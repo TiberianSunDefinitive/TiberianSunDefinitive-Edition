@@ -1,8 +1,21 @@
 name: Manual
 
-# Fork: runs on pushes to main and on request. The Pages steps run only when the repository variable
-# PAGES_ENABLED is 'true' (a private repository on the free plan has no Pages).
+# Fork: the Pages steps run only when the repository variable PAGES_ENABLED is 'true' (a private repository on the
+# free plan has no Pages), and the runner image is pinned (ubuntu-latest moved to a release without the Python the
+# manual pins).
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "manual/**"
+      - "README.md"
+      - "CONTRIBUTING.md"
+      - "AGENTS.md"
+      - "LICENSE.md"
+      - "docs/**"
+      - "code/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/manual-pages.yml"
   push:
     branches: [main]
     paths:
@@ -23,9 +36,12 @@ permissions:
 jobs:
   validate-and-build:
     name: Validate and build manual
+    # A draft pull request validates nothing; the ready_for_review trigger above
+    # starts the check when the pull request is marked ready.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     concurrency:
-      group: manual-validation-${{ github.ref }}
+      group: manual-validation-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     env:
       DOCS_SITE: https://${{ github.repository_owner }}.github.io

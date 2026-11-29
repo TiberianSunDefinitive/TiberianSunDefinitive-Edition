@@ -2876,7 +2876,7 @@ void CellClass::Draw_Shadow_Cast(Point2D const & point, Rect const & cliprect)
 /// <param name="icon">Set to the tile variation to draw.</param>
 /// <param name="doicon">Should the tile variation be fetched as well?</param>
 /// <remarks>The icon pointer is only written when doicon is true; pass NULL otherwise.</remarks>
-inline void CellClass::Fetch_Icon(IsometricTileTypeClass *& ittype, int & subtile, int * icon, bool doicon) const
+void CellClass::Fetch_Icon(IsometricTileTypeClass *& ittype, int & subtile, int * icon, bool doicon) const
 {
 	if (ITType != ISOTILE_NONE) {
 		ittype = IsometricTileTypes[ITType];

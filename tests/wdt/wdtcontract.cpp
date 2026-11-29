@@ -249,7 +249,12 @@ static void Test_Mix_Mount_And_FastKey(void)
 	ASSERT_TRUE(FastKey.Plain_Block_Size() > 0);
 
 	CDFileClass::Add_Search_Drive("c:\\Westwood\\SUN\\");
-	ASSERT_TRUE(CCFileClass("WDT.MIX").Is_Available());
+	if (!CCFileClass("WDT.MIX").Is_Available()) {
+		// Needs the installed game data, which a fresh clone does not have: ctest reports it as skipped.
+		std::printf("SKIP: WDT.MIX is not available (game data not installed)\n");
+		std::fflush(stdout);
+		std::exit(77);
+	}
 
 	// Mount encrypted WDT.MIX
 	MFCD * wdtmix = new MFCD("WDT.MIX", &FastKey);

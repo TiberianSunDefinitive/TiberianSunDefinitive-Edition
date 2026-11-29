@@ -68,3 +68,5 @@ set_target_properties(WdtContract PROPERTIES
 )
 
 add_test(NAME wdtcontract COMMAND WdtContract)
+# Exit code 77 means the game data (WDT.MIX) is not installed, as in a fresh clone: skipped, not failed.
+set_tests_properties(wdtcontract PROPERTIES SKIP_RETURN_CODE 77)
