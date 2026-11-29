@@ -42,10 +42,11 @@ with instructions if the submodule is missing. Update the pinned tag in a
 separate change.
 
 The engine also links the `OpenTSModernization` library, compiled from the
-`src/` and `include/` folders under `OPENTS_MODERNIZATION_DIR`, which defaults
-to `$SUN_DEV_DIR/modernization` when that environment variable is set, else the `modernization` folder
-beside the checkout (`../modernization`, or `../../modernization` from a worktree), else
-`c:/Westwood/SUN/modernization`. Configuration stops if that folder has no
+`src/` and `include/` folders under `OPENTS_MODERNIZATION_DIR`. The first of these that has a `src` folder is used:
+an explicit `-DOPENTS_MODERNIZATION_DIR=<path>`, `$SUN_DEV_DIR/modernization` when that environment variable is set,
+a `modernization` folder inside the repository root (the published layout), the `modernization` folder beside the
+checkout (`../modernization`, or `../../modernization` from a worktree), else `c:/Westwood/SUN/modernization`.
+Configuration stops if that folder has no
 sources. `-DOPENTS_MODERNIZATION_FROM_SOURCE=OFF` links its prebuilt
 `lib/OpenTSModernization.lib` instead, which exists only for Win32.
 

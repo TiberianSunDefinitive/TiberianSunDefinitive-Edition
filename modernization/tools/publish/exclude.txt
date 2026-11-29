@@ -1,0 +1,18 @@
+# Paths (fnmatch patterns, relative to the repository root) that are never published. Each line names a file the
+# denial scan of the first publication held back, or a file that cannot be published. Add a line when a scan hit
+# is left out; never write a name or a personal path here.
+modernization/tools/graphics/cameo_render/posegrid.py
+modernization/tools/territories/findmix.py
+modernization/docs/accessibility.md
+modernization/docs/unit_voices.md
+modernization/tools/audio/build_chatter.py
+modernization/tools/audio/captions/asr_second_pass.py
+modernization/tools/captions/common.py
+modernization/tools/shellshot/shellshot.cpp
+modernization/tools/shellshot/shim/profile.h
+modernization/tools/shellshot/_gen/profile.h
+modernization/tools/shellshot/fixtures/as_built.ini
+modernization/tools/shellshot/fixtures/rich.ini
+# stock-named map files (their names equal stock archive ids)
+game/root/NOD1A.MAP
+game/root/NOD5A.MAP

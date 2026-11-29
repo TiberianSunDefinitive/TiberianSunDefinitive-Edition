@@ -65,14 +65,20 @@ try {
         $names = if ($x64) { @('Game.exe', 'Game.pdb', 'Game.map', 'Language.dll') } else { @('Game.exe', 'Game.pdb', 'Game.map') }
         try {
             if ($BackupTag -ne '') {
+                # Backups go to <DIST>\_archive\builds, never into the game folder. The linker map lives in <DIST>\symbols
+                # (the game does not read it; Game.pdb stays beside Game.exe because the crash handler reads it there).
                 foreach ($f in $names) {
-                    $to = Join-Path $Deploy $f
+                    $to = if ($f -eq 'Game.map') { Join-Path $SunDist 'symbols\Game.map' } else { Join-Path $Deploy $f }
                     $bakDir = Join-Path $SunDist '_archive\builds'; New-Item -ItemType Directory -Force -Path $bakDir | Out-Null
                     $bak = Join-Path $bakDir ((Split-Path $to -Leaf) + ".$BackupTag.bak")
                     if ((Test-Path $to) -and -not (Test-Path $bak)) { Copy-Item $to $bak -ErrorAction Stop }
                 }
             }
-            foreach ($f in $names) { Copy-Item (Join-Path $src $f) (Join-Path $Deploy $f) -Force -ErrorAction Stop }
+            foreach ($f in $names) {
+                $dest = if ($f -eq 'Game.map') { Join-Path $SunDist 'symbols' } else { $Deploy }
+                New-Item -ItemType Directory -Force -Path $dest | Out-Null
+                Copy-Item (Join-Path $src $f) (Join-Path $dest $f) -Force -ErrorAction Stop
+            }
             $exe = Get-Item (Join-Path $Deploy 'Game.exe')
             Write-Output ('DEPLOY: OK ' + $exe.Length + ' bytes ' + (Get-FileHash $exe.FullName -Algorithm SHA1).Hash.Substring(0, 12))
         }
