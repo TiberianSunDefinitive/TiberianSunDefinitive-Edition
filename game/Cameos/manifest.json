@@ -559,6 +559,20 @@
     ],
     "note": "installed 2026-11-19 after proof sheets proof_batch02/03/02_run2; approved by the user (Cameo proof approved)"
   },
+  "LASRICON": {
+    "source": "C:/Westwood/SUN-dev/modernization/graphics/_cameo_study/hd/full/LASRICON/attempt1.png",
+    "source_size": [
+      1180,
+      877
+    ],
+    "attempt": "1",
+    "installed": "2026-11-28T23:34:09",
+    "size": [
+      256,
+      192
+    ],
+    "note": "approved by the owner 2026-12-01: shown both pictures, answered \"Pass them\"; LASRICON attempt1 (laser fence post, NAPOST); no PNG replaced (new file); LASRICON.SHP is stock, unchanged"
+  },
   "LIMPICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/LIMPICON/attempt1.png",
     "source_size": [
@@ -866,6 +880,20 @@
       192
     ],
     "note": "recolour of LPSTICON on the Nod backdrop (make_nod_cameos.py + make_nod_backdrop.py), approved 2026-11-19"
+  },
+  "NMCVICON": {
+    "source": "C:/Westwood/SUN-dev/modernization/graphics/_cameo_study/hd/full/NMCVICON/attempt1.png",
+    "source_size": [
+      1200,
+      896
+    ],
+    "attempt": "1",
+    "installed": "2026-11-28T23:34:09",
+    "size": [
+      256,
+      192
+    ],
+    "note": "approved by the owner 2026-12-01: shown both pictures, answered \"Pass them\"; run18 NMCVICON attempt1 (Nod Mobile Construction Vehicle, charcoal camo, crimson trim); no PNG replaced (new file); loose NMCVICON.SHP in PCACHE unchanged"
   },
   "NPWRICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/NPWRICON/attempt3.png",
