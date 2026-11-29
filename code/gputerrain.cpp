@@ -62,6 +62,7 @@
 #include <array>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 extern PaletteClass IsoTilePalette;
@@ -1657,8 +1658,8 @@ static void Ground_Step(GpuTerrainView const & view)
 }
 
 
-/// The ground class of a tile (gputerrain.h GpuGroundClassId) from its tile set and land type.
-static int Ground_Class(IsometricTileTypeClass const * tile, int subtile, bool snow, int tile_index)
+/// The ground class of a tile whose set the theatre INI keys name (or the DES sets); GROUND_NONE for any other set.
+static int Ground_Class_Keyed(IsometricTileTypeClass const * tile, int subtile, bool snow, int tile_index)
 {
 	if (tile == nullptr) {
 		return GROUND_NONE;
@@ -1712,6 +1713,29 @@ static int Ground_Class(IsometricTileTypeClass const * tile, int subtile, bool s
 }
 
 
+/// The ground class of a tile (gputerrain.h GpuGroundClassId) from its tile set and land type.
+static int Ground_Class(IsometricTileTypeClass const * tile, int subtile, bool snow, int tile_index)
+{
+	int const keyed = Ground_Class_Keyed(tile, subtile, snow, tile_index);
+	if (keyed != GROUND_NONE || tile == nullptr) {
+		return keyed;
+	}
+	// Any other set of open ground that no key names (the "Clear" snow patches, ramp edge fixups, blank and obsolete height
+	// pieces, and the like) is ground like the rest: it takes the class of its land type, so the ground effects (tint,
+	// relief, variation, scatter) cover it and it does not stand out against the tiles beside it. Logged once a set.
+	LandType const land = tile->Land_Type(subtile);
+	if ((land != LAND_CLEAR && land != LAND_ROUGH) || (snow && land == LAND_ICE)) {
+		return GROUND_NONE;
+	}
+	int const by_land = (land == LAND_ROUGH) ? GROUND_ROUGH : (snow ? GROUND_CLEAR : GROUND_PLAIN);
+	static std::unordered_set<int> noted;
+	if (noted.insert(tile->TileSetBaseID).second) {
+		DebugString("[GROUND] open set without a class: set base %d file %s land %d -> class %d\n", int(tile->TileSetBaseID), tile->Filename, int(land), by_land);
+	}
+	return by_land;
+}
+
+
 /// The grass blade uniform block (layout in fs_gputerrain.sc u_grass). Reduced flashes keep the sheen but stop the pixel sway.
 static void Grass_Fill_Params(float * out16)
 {
@@ -1737,7 +1761,7 @@ static bool Gvar_Varies(IsometricTileTypeClass const * tile, int subtile, bool s
 	if (subtile != 0 || tile->NumTileTypesInSet <= 1 || tile->Get_Image_Data() == nullptr || tile->Is_Randomized(0)) {
 		return false;
 	}
-	int const cls = Ground_Class(tile, 0, snow, tile_index);
+	int const cls = Ground_Class_Keyed(tile, 0, snow, tile_index);
 	if (cls != GROUND_CLEAR && cls != GROUND_GREEN && cls != GROUND_ROUGH && cls != GROUND_SAND && cls != GROUND_PLAIN) {
 		return false;
 	}

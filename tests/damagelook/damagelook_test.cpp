@@ -36,6 +36,10 @@ int main()
 {
 	using namespace DamageLook;
 
+	Check(Ember_Level(0.0f) == 1.0f && Ember_Level(Look::EMBER_LIFE_S - Look::EMBER_FADE_S) == 1.0f, "a broken end's embers hold full at first");
+	Check(Near(Ember_Level(Look::EMBER_LIFE_S - Look::EMBER_FADE_S * 0.5f), 0.5f), "they fade out over the last of their life");
+	Check(Ember_Level(Look::EMBER_LIFE_S) == 0.0f && Ember_Level(1000000.0f) == 0.0f, "and are gone after it, for good");
+
 	Check(Stage_Strength(0, 3) == 0.0f, "stage 0 is clean");
 	Check(Stage_Strength(3, 3) == 1.0f && Stage_Strength(5, 3) == 1.0f, "the last stage and beyond is full");
 	Check(Near(Stage_Strength(1, 3), Look::STAGE_FIRST), "stage 1 shows the first strength");

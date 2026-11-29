@@ -135,17 +135,17 @@ namespace GpuLightLook {
 	 * the lamps within LAMP_KEY_CELLS of the footprint summed at their weighted centre, lit in screen space by
 	 * the baked normal averaged over a few texels, plus LAMP_FILL of it evenly over the body.
 	 */
-	static constexpr float LAMP_REACH = 420.0f;			// Body lamps (windows, floodlights), leptons.
-	static constexpr float LAMP_REACH_BLINK = 340.0f;	// Animation lamps (beacons, blinkers).
-	static constexpr float LAMP_GAIN = 0.55f;			// Light colour = lamp colour x flare strength x this.
-	static constexpr float LAMP_GAIN_BLINK = 1.40f;		// Animation lamps: their flare strength carries the 0.45 overlay scale.
+	static constexpr float LAMP_REACH = 340.0f;			// Body lamps (windows, floodlights), leptons.
+	static constexpr float LAMP_REACH_BLINK = 260.0f;	// Animation lamps (beacons, blinkers).
+	static constexpr float LAMP_GAIN = 0.40f;			// Light colour = lamp colour x flare strength x this.
+	static constexpr float LAMP_GAIN_BLINK = 1.00f;		// Animation lamps: their flare strength carries the 0.45 overlay scale.
 	static constexpr float LAMP_STANDOFF = 0.30f;		// The lamp's distance off its surface, share of its reach (screen space).
 	static constexpr float LAMP_FLOOR = 0.55f;			// Share kept on a surface turned away from the lamp ...
 	static constexpr float LAMP_PEAK = 1.10f;			// ... and on one facing it squarely.
 	static constexpr float LAMP_AO = 0.3f;				// Baked AO's share of the darkening.
-	static constexpr float LAMP_EMISSIVE = 0.9f;		// Extra light on emissive (window, panel) pixels near a lamp, times the emissive value.
+	static constexpr float LAMP_EMISSIVE = 0.65f;		// Extra light on emissive (window, panel) pixels near a lamp, times the emissive value.
 	static constexpr float LAMP_NORMAL_STEP = 2.0f;		// Texels between the 3 x 3 taps the lamp's normal is averaged over (a 5 x 5 box).
-	static constexpr float LAMP_FILL = 0.35f;			// Share of the key light laid evenly over the whole body.
+	static constexpr float LAMP_FILL = 0.25f;			// Share of the key light laid evenly over the whole body.
 	static constexpr float LAMP_KEY_CELLS = 2.0f;		// Lamps this many cells or nearer to a footprint light it.
 	static constexpr float LAMP_KEY_REACH = 1.5f;		// Key light reach, times the footprint diagonal ...
 	static constexpr float LAMP_KEY_REACH_MIN = 384.0f;	// ... at least, leptons ...
@@ -186,7 +186,7 @@ namespace GpuLightLook {
 	 * exp(-S / cap)) with cap LAMP_LIFT_MAX, a soft knee. It never passes the daylight colour, so texture and
 	 * house colour stay.
 	 */
-	static constexpr float LAMP_LIFT_MAX = 0.50f;
+	static constexpr float LAMP_LIFT_MAX = 0.38f;
 	/*
 	 * Light posts (d22, tactical.cpp; fs_worldlight.sc GPU_LIGHT_PANEL): the rules light of a post comes from its lamp
 	 * panels, found in the post's art (GALITE frame 0: two pale panels either side of the head, facing +Y and +X, 20 px

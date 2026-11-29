@@ -84,11 +84,23 @@ namespace Look {
 	static constexpr float SMOULDER_GLOW_A = 0.35f;
 	static constexpr float SMOULDER_SMOKE_A = 0.22f;
 	static constexpr int MAX_SMOULDERS = 40;
+	// How long the embers of a bridge end last after the stage that broke it, seconds; the last EMBER_FADE_S of it fade out.
+	static constexpr float EMBER_LIFE_S = 20.0f;
+	static constexpr float EMBER_FADE_S = 8.0f;
 }
 
 inline float Clamp01(float v)
 {
 	return std::min(1.0f, std::max(0.0f, v));
+}
+
+// Strength 0 .. 1 of a broken bridge end's embers, glow and smoke `age_seconds` after it broke: full, then fading out, then none.
+inline float Ember_Level(float age_seconds)
+{
+	if (age_seconds <= Look::EMBER_LIFE_S - Look::EMBER_FADE_S) {
+		return 1.0f;
+	}
+	return Clamp01((Look::EMBER_LIFE_S - age_seconds) / Look::EMBER_FADE_S);
 }
 
 // Damage 0 .. 1 from a health ratio (1 whole, 0 dead): nothing above start, full at full.

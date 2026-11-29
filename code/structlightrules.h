@@ -279,6 +279,20 @@ inline bool Structure_Anim_Is_Glint(char const * anim_name)
 	return(false);
 }
 
+// An animation whose lamps throw no ground or body light (StructureNoGroundLightAnims): the refinery's top lights keep their flares only.
+inline bool Structure_Anim_Has_No_Ground_Light(char const * anim_name)
+{
+	if (anim_name == nullptr) {
+		return(false);
+	}
+	for (char const * n : StructureNoGroundLightAnims) {
+		if (_strnicmp(anim_name, n, std::strlen(n)) == 0) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
 inline bool Structure_Name_Has_Word(char const * name, char const * word)
 {
 	size_t const len = std::strlen(word);

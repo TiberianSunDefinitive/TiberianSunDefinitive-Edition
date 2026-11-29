@@ -1704,34 +1704,6 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 	**	contact, he must be unloading a constructed vehicle, so draw that
 	**	vehicle before drawing the overlay.
 	*/
-	if (BState != BSTATE_CONSTRUCTION) {
-
-		/*
-		**	Draw any repair feedback graphic required.
-		*/
-		if (IsRepairing) {
-			if (!Map.Is_Shrouded_Apparent(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged) && Visual_Character() != VISUAL_HIDDEN) {
-				Point2D drawpoint = point;
-				if (!IsOn) drawpoint = point - Point2D(5, 5);
-				int frame = Options.Normalize_Delay(14) / 4;
-				if (frame < 2) frame = 2;
-				Draw_Shape(*LogicalSurface, *MouseDrawer, (ShapeSet const *)BuildingTypeClass::WrenchShapes, 6 * (Frame % frame) / (frame - 1), drawpoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA));
-
-			}
-		}
-
-		if (!IsOn && House->Is_Player_Control()) {
-			if (!Map.Is_Shrouded_Apparent(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged)) {
-				Point2D drawpoint = point;
-				if (IsRepairing) drawpoint = point + Point2D(10, 10);
-				int frame = Options.Normalize_Delay(14) / 4;
-				if (frame < 2) frame = 2;
-				Draw_Shape(*LogicalSurface, *MouseDrawer, (ShapeSet const *)BuildingTypeClass::PowerOffShapes, 6 * (Frame % frame) / (frame - 1), drawpoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA));
-
-			}
-		}
-	}
-
 	if (IsSelected && (House->Shares_View_With(PlayerPtr) || Is_Spied_By_Player())) {
 		Draw_Text_Overlay(point + Point2D(-10, 10), point, cliprect);
 	}
@@ -1822,6 +1794,45 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 				}
 			}
 		}
+	}
+
+	// The repair wrench and the power-off sign are drawn last of the selection display, over the box, the health bar,
+	// the pips and the queue number. In the GPU world view those are overlay primitives drawn after the world sprites,
+	// so the two icons go to the CPU overlay layer, which is drawn after them (render only).
+	struct IconsOnTop {
+		bool Saved;
+		IconsOnTop(void) : Saved(GpuSprite_Active) { GpuSprite_Active = false; }
+		~IconsOnTop(void) { GpuSprite_Active = Saved; }
+	};
+	{
+		IconsOnTop const icons_on_top;
+		if (BState != BSTATE_CONSTRUCTION) {
+
+			/*
+			**	Draw any repair feedback graphic required.
+			*/
+			if (IsRepairing) {
+				if (!Map.Is_Shrouded_Apparent(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged) && Visual_Character() != VISUAL_HIDDEN) {
+					Point2D drawpoint = point;
+					if (!IsOn) drawpoint = point - Point2D(5, 5);
+					int frame = Options.Normalize_Delay(14) / 4;
+					if (frame < 2) frame = 2;
+					Draw_Shape(*LogicalSurface, *MouseDrawer, (ShapeSet const *)BuildingTypeClass::WrenchShapes, 6 * (Frame % frame) / (frame - 1), drawpoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA));
+
+				}
+			}
+
+			if (!IsOn && House->Is_Player_Control()) {
+				if (!Map.Is_Shrouded_Apparent(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged)) {
+					Point2D drawpoint = point;
+					if (IsRepairing) drawpoint = point + Point2D(10, 10);
+					int frame = Options.Normalize_Delay(14) / 4;
+					if (frame < 2) frame = 2;
+					Draw_Shape(*LogicalSurface, *MouseDrawer, (ShapeSet const *)BuildingTypeClass::PowerOffShapes, 6 * (Frame % frame) / (frame - 1), drawpoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA));
+
+				}
+			}
+	}
 	}
 }
 

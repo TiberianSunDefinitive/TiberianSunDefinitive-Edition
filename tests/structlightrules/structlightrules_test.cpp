@@ -58,6 +58,8 @@ int main(void)
 	Check(Lamp_Patch_Limit(true, false) > 48, "overlay patch limit is larger");
 	Check(Lamp_Patch_Limit(true, true) > Lamp_Patch_Limit(true, false), "glow patch limit is larger still");
 	Check(Structure_Overlay_Glow_Index("NTPYRA_A") >= 16, "NTPYRA_A has a glow ramp");
+	Check(Structure_Anim_Has_No_Ground_Light("NAREFN_C") && Structure_Anim_Has_No_Ground_Light("NAREFN_CD"), "the refinery top lights throw no ground light");
+	Check(!Structure_Anim_Has_No_Ground_Light("GAPOWR_A") && !Structure_Anim_Has_No_Ground_Light(nullptr), "other animations keep their ground light");
 	Check(Structure_Overlay_Glow_Index("ntpyra_a") == Structure_Overlay_Glow_Index("NTPYRA_A"), "glow lookup ignores case");
 	Check(Structure_Overlay_Glow_Index("GAHPAD_A") == 0, "a lamp block overlay needs no glow entry");
 	Check(Structure_Overlay_Glow_Index(nullptr) == 0, "no name, no glow");

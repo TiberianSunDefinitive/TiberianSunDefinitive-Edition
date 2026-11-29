@@ -974,7 +974,9 @@ vec3 Damage_Structure(vec3 color, float keep, vec2 g, float cv, float mode, floa
 	if (cue > 1.5 && cue < 2.5) {
 		vec2 ec = floor(g / 2.0);
 		float ember = step(0.93, Dmg_Hash(ec)) * (0.5 + 0.5 * sin(t * 3.0 + Dmg_Hash(ec + vec2(3.0, 9.0)) * 6.2832));
-		color += vec3(1.0, 0.42, 0.10) * (ember * 0.45 * (0.4 + crack + chip));
+		// The cue's fraction over 2 is how far the embers have faded since the end broke (0 full, 0.49 none).
+		float efade = clamp(1.0 - (cue - 2.0) / 0.49, 0.0, 1.0);
+		color += vec3(1.0, 0.42, 0.10) * (ember * 0.45 * (0.4 + crack + chip) * efade);
 	}
 	return color;
 }

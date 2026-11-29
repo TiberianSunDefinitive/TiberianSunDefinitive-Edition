@@ -160,6 +160,7 @@
 #include "bsurface.h"
 #include "building.h"
 #include "builtype.h"
+#include "buildqueue.h"
 #include "factory.h"
 #include "wallcost.h"
 #include "bullet.h"
@@ -923,11 +924,9 @@ int TechnoClass::Time_To_Build_For(TechnoTypeClass const & type, HouseClass cons
 	power = std::max(power, Rule->MinLowPowerProductionSpeed);
 	val /= power;
 
-	// With a queue per factory building the buildings work side by side rather than speed one queue; aircraft keep their one queue and the stock bonus for several helipads.
-	int divisor = (house.Has_Build_Queues() && type.RTTI != RTTI_AIRCRAFTTYPE) ? 1 : house.Factory_Count(type.RTTI);
-	if (divisor > 1 && Rule->MultipleFactory > 0) {
-		val *= 1.0 / ((divisor - 1) * Rule->MultipleFactory);
-	}
+	// Barracks and war factories each build in a queue of their own under the queue rule, side by side. Construction Yards and helipads share one queue each, which several of them speed up by the multiple factory bonus.
+	bool const own_queue = house.Has_Build_Queues() && (type.RTTI == RTTI_INFANTRYTYPE || type.RTTI == RTTI_UNITTYPE);
+	val *= BuildQueue::Time_Scale(own_queue ? 1 : house.Factory_Count(type.RTTI), Rule->MultipleFactory);
 	if (type.RTTI == RTTI_BUILDINGTYPE && ((BuildingTypeClass const &)type).IsWall) {
 		val *= Rule->WallBuildSpeedCoefficient;
 	}

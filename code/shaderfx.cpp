@@ -6038,6 +6038,61 @@ void Flame_Smoke(float cx, float top, float half, float heat, unsigned id, float
 }
 
 
+// The Devil's Tongue's two nozzles, from the model (SUBTANK.VXL: the fuel pipes end in a row of nozzles at its front).
+// Presentation only: the one weapon, its stream and its damage are the simulation's. Leptons, in the unit's frame:
+// forward, to each side, up.
+static bool Is_Nozzle_Tank(UnitClass const & unit)
+{
+	return unit.Class != nullptr && _stricmp(unit.Class->Name(), LFL::NOZZLE_TYPE) == 0;
+}
+
+
+// Where a fuel particle's flame is drawn: from the nozzle on each side (2) or from the stream's own start (1). The offsets
+// are screen pixels from the stream's own start; they ease away as the particle ages, so the two flames close on the one
+// stream the simulation throws and each leaves its nozzle.
+static int Flame_Origins(ParticleClass const & particle, float age, float & lift, float (&dx)[2], float (&dy)[2])
+{
+	lift = 0.0f;
+	ParticleSystemClass const * system = particle.System;
+	AbstractClass const * source = (system != nullptr) ? system->Source_Object() : nullptr;
+	if (source == nullptr || source->RTTI != RTTI_UNIT) {
+		return 1;
+	}
+	UnitClass const & unit = *static_cast<UnitClass const *>(source);
+	if (!unit.IsActive || !Is_Nozzle_Tank(unit)) {
+		return 1;
+	}
+	Coord const base = unit.Render_Coord();
+	Coord const muzzle = unit.Fire_Coord(0);
+	float const mx = static_cast<float>(muzzle.X - base.X);
+	float const my = static_cast<float>(muzzle.Y - base.Y);
+	float const len = std::sqrt(mx * mx + my * my);
+	if (len < 1.0f) {
+		return 1;
+	}
+	float const fx = mx / len;
+	float const fy = my / len;
+	float const forward = LFL::NOZZLE_FORWARD - len;
+	float const up = LFL::NOZZLE_UP - static_cast<float>(muzzle.Z - base.Z);
+	float mxp, myp;
+	Project(muzzle, mxp, myp);
+	float const settle = 1.0f - std::clamp(age / LFL::NOZZLE_EASE, 0.0f, 1.0f);
+	for (int side = 0; side < 2; side++) {
+		float const lateral = (side == 0 ? -1.0f : 1.0f) * LFL::NOZZLE_SIDE;
+		Coord n = muzzle;
+		n.X += static_cast<int>(fx * forward - fy * lateral);
+		n.Y += static_cast<int>(fy * forward + fx * lateral);
+		n.Z += static_cast<int>(up);
+		float nx, ny;
+		Project(n, nx, ny);
+		dx[side] = (nx - mxp) * settle;
+		dy[side] = (ny - myp) * settle;
+	}
+	lift = 15.0f * settle;		// The ball is drawn this high over its point (below); at the nozzle its centre is on it.
+	return 2;
+}
+
+
 // A burning-fuel particle of a fire warhead (the flame tank's stream) as a ball of flame; true: its sprite is left out.
 bool Flame_Particle(ParticleClass const & particle)
 {
@@ -6064,7 +6119,6 @@ bool Flame_Particle(ParticleClass const & particle)
 	if (r.Width <= 0 || r.Height <= 0) {
 		return true;
 	}
-	_BallCount++;
 	float x, y;
 	Project(at, x, y);
 	// Drawn this high above its point, as ParticleClass::Draw_It draws the sprite; the frame's own bounds give the centre.
@@ -6074,19 +6128,26 @@ bool Flame_Particle(ParticleClass const & particle)
 	float const rad = LFL::BALL_SHARE * static_cast<float>(std::max(r.Width, r.Height));
 	int const span = std::max(1, static_cast<int>(particle.Class->EndStateAI) - static_cast<int>(particle.Class->StartStateAI));
 	float const age = std::clamp(static_cast<float>(particle.StateAI - particle.Class->StartStateAI) / static_cast<float>(span), 0.0f, 1.0f);
-	GpuCfxShape s;
-	s.List = GPU_CFX_LIGHT;
-	s.Blend = GPU_CFX_ALPHA;
-	s.Kind = GPU_CFX_FLAME;
-	s.Seed = ShaderFX::Hash(static_cast<unsigned>(particle.ID), 17u);
-	s.Age = age;
-	s.Time = Clock();
-	s.A = LFL::A * (1.0f - 0.6f * std::clamp((age - 0.55f) / 0.45f, 0.0f, 1.0f));
-	s.P[0] = rad;
-	s.P[2] = 1.0f;
-	s.P[3] = 1.0f - 0.5f * age;
-	s.P[4] = Flame_Flicker();
-	GpuCfx_Box(s, cx + 0.5f, cy + 0.5f, rad, rad, Depth(at, 30.0f));
+	float lift = 0.0f;
+	float odx[2] = {}, ody[2] = {};
+	int const origins = Flame_Origins(particle, age, lift, odx, ody);
+	float const share = (origins > 1) ? LFL::NOZZLE_SHARE : 1.0f;
+	for (int o = 0; o < origins && _BallCount < LFL::MAX_BALLS; o++) {
+		_BallCount++;
+		GpuCfxShape s;
+		s.List = GPU_CFX_LIGHT;
+		s.Blend = GPU_CFX_ALPHA;
+		s.Kind = GPU_CFX_FLAME;
+		s.Seed = ShaderFX::Hash(static_cast<unsigned>(particle.ID), 17u + static_cast<unsigned>(o));
+		s.Age = age;
+		s.Time = Clock();
+		s.A = LFL::A * share * (1.0f - 0.6f * std::clamp((age - 0.55f) / 0.45f, 0.0f, 1.0f));
+		s.P[0] = rad;
+		s.P[2] = 1.0f;
+		s.P[3] = 1.0f - 0.5f * age;
+		s.P[4] = Flame_Flicker();
+		GpuCfx_Box(s, cx + odx[o] + 0.5f, cy + lift + ody[o] + 0.5f, rad, rad, Depth(at, 30.0f));
+	}
 	return true;
 }
 

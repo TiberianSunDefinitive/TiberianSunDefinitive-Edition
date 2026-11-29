@@ -49,6 +49,15 @@ static char const * const StructureGlintAnims[] = {
 };
 
 /*
+ * Animations whose lamps keep their flares and halos but throw no light on the ground or the building body: the
+ * refinery's blinking top lights (NAREFN_C, and its damaged variant) lit the bay pad in front of the ramp as a spotlight.
+ * Matched on the start of the animation type name.
+ */
+static char const * const StructureNoGroundLightAnims[] = {
+	"NAREFN_C",
+};
+
+/*
  * Tower and door lights whose lamp block step reads as a different colour from the art's own lamp pixel: the colour
  * their flares and lights take instead (the owner's colour plays no part). Matched on the start of the animation type
  * name, so the damaged variant (_AD) takes the same colour.
