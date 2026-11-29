@@ -158,7 +158,8 @@ namespace SunShadow
 		float const now = Occlusion(slope, s.Tan);
 		float const ref = Occlusion(slope, s.TanRef);
 		float const f = (1.0f - s.Dark * now) / (1.0f - s.DarkRef * ref);
-		return std::clamp(f, FACTOR_MIN, 1.0f / (1.0f - s.DarkRef));
+		// Never above 1: the ground art carries no reference shadow to lift (a lift drew a bright strip along the foot of a cliff that runs along the sun).
+		return std::clamp(f, FACTOR_MIN, 1.0f);
 	}
 
 	/// Colour scale of a sprite standing in a shadow: no baked shadow to reconcile, so the shadow's own darkness.

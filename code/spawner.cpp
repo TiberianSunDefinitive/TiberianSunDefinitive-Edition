@@ -73,6 +73,7 @@ static bool FrameChecksum = false;
  * capture, cursor or hotkey calls, real input ignored, no audio device opened. Off unless asked for.
  */
 static bool BackgroundMode = false;
+static bool AudioLogMode = false;
 static volatile bool BackgroundQuit = false;
 static int BackgroundWaitSeconds = 90;
 
@@ -102,6 +103,13 @@ bool Spawner_Background(void)
 }
 
 
+/// <summary>Does this background test run record its sound file requests ([Benchmark] AudioLog=yes)?</summary>
+bool Spawner_Audio_Log(void)
+{
+	return(AudioLogMode);
+}
+
+
 /// <summary>
 /// Reads only [Benchmark] Background, early in startup, because the window and the audio device
 /// are made long before the launch file is read in full. Does nothing unless a launch was requested.
@@ -118,6 +126,7 @@ void Spawner_Read_Background(void)
 	CCINIClass ini;
 	ini.Load(file, false);
 	BackgroundMode = ini.Get_Bool("Benchmark", "Background", false);
+	AudioLogMode = BackgroundMode && ini.Get_Bool("Benchmark", "AudioLog", false);
 	BackgroundWaitSeconds = std::max(5, ini.Get_Int("Benchmark", "BackgroundWaitSec", 90));
 	if (BackgroundMode) {
 		DebugString("[Spawner] Background mode: no focus, capture, cursor or audio device; input ignored\n");
@@ -730,6 +739,7 @@ bool Spawner_Prepare(bool & gameloaded)
 	BenchmarkFrames = std::max(0, ini.Get_Int("Benchmark", "BenchmarkFrames", 0));
 	FrameChecksum = ini.Get_Bool("Benchmark", "FrameChecksum", false);
 	BackgroundMode = ini.Get_Bool("Benchmark", "Background", false);
+	AudioLogMode = BackgroundMode && ini.Get_Bool("Benchmark", "AudioLog", false);
 	Soak_Inject_Configure(ini, 0);
 	Viewdiag_Configure(ini);
 	Phase1_Optimisations = ini.Get_Bool("Benchmark", "Phase1Opt", true);

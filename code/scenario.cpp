@@ -203,6 +203,7 @@
 #include "tube.h"
 #include "unit.h"
 #include "unitchatter.h"
+#include "audiolog.h"
 #include "unittype.h"
 #include "vein.h"
 #include "vox.h"
@@ -1249,6 +1250,7 @@ void Clear_Scenario(void)
 	Scout_Order_Clear();	// And which units scout, which is not saved: a loaded unit finishes its leg and stops (scoutorder.h).
 	Cheats::Reset();	// And the cheats, with whether the match was unrated (cheats.h).
 	UnitChatter::Reset();	// And unit voice lines and what they remember, keyed by object ID (unitchatter.h).
+	Audio_Log_All();	// A test run that asked for it records the sound files the game would ask for (audiolog.h).
 	AIVision::Reset();	// And the ground the computers have scouted, which is not saved: a load must not inherit another match's (aivision.h).
 	Observer_Zoom_Reset();	// And the camera zoom, which starts each match and each load afresh (observerzoom.h).
 

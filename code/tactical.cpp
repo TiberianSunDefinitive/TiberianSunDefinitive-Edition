@@ -4916,7 +4916,9 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 								 * choice after its lamps are all gathered.
 								 */
 								float const zpx = Gpu_Light_ZPix();
-								if (kind != LAMP_BODY && kind != LAMP_PULSE && Structure_Anim_Has_No_Ground_Light(lamp_src)) {
+								if (vent) {
+									dbg_light = -5;	// The Nod factory's roof vents glow where they are: the lamp light is placed on the footprint's front face, which put their light on the ground before the door side and across one end of the pad, cut by the building's own body.
+								} else if (kind != LAMP_BODY && kind != LAMP_PULSE && Structure_Anim_Has_No_Ground_Light(lamp_src)) {
 									dbg_light = -5;	// The refinery's top lights throw no ground light (structlight_overrides.h).
 								} else if (base_strength >= LAMP_MIN_STRENGTH && zpx > 0.0f) {
 									float const fx0 = static_cast<float>(corner.X);
@@ -5380,6 +5382,8 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 							disc.Clear = 0.5f * std::sqrt(fw * fw + fh * fh) * static_cast<float>(CELL_LEPTON) + 64.0f;
 							float const run = std::sqrt((disc.X - disc.LampX) * (disc.X - disc.LampX) + (disc.Y - disc.LampY) * (disc.Y - disc.LampY));
 							disc.ConeZ = std::max(disc.LampZ, disc.Z + GpuLightLook::TOWER_CONE_STEEP * run);
+							if (Viewdiag_Spot_Debug() & 1) disc.Flags = 0;
+							if (Viewdiag_Spot_Debug() & 2) disc.ConeZ = disc.LampZ;
 						}
 						disc.Reach = 40.0f * GPU_LIGHT_LEPTONS_PER_PX;
 						disc.R = static_cast<float>(peak_r) / 255.0f;
@@ -6738,9 +6742,14 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 		// GPU lights and weather particles stop at the edge box in both views; the map editor shows the whole map.
 		if (Debug_Map) {
 			Video_Set_Map_Clip(false, 0, 0, 0, 0);
+			Video_Set_Map_Edge(false, 0, 0, 0, 0);
 		} else {
 			Rect const edge_clip = Edge_Box_Screen_Rect();
 			Video_Set_Map_Clip(true, edge_clip.X, edge_clip.Y, edge_clip.Width, edge_clip.Height);
+			// The whole edge box, not cut to the view: the soft fade to black lies along its sides, and a side that is off screen must not fade the view's own border.
+			MapBounds::Box const play = MapBounds::Play_Area(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
+			MapBounds::Box const whole = MapBounds::To_View(MapBounds::Edge_Box(play), TacticalRect.X, TacticalRect.Y, TacPixelX, TacPixelY);
+			Video_Set_Map_Edge(true, whole.X, whole.Y, whole.Width, whole.Height);
 		}
 
 #if OPENTS_GPU_TERRAIN

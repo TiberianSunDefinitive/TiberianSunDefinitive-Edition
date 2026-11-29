@@ -88,6 +88,8 @@ int Viewdiag_Edge_Debug(void);
 // [Benchmark] EdgeOverscroll=n: the view may run n pixels past every scroll limit, so a shot can show what lies beyond the map edge
 //   with the sidebar out of the way. Bench only: 0 (the default) leaves the limits as they are.
 int Viewdiag_Edge_Overscroll(void);
+// Bench only ([Benchmark] SpotDebug): bit 1 leaves the shadow trace out of a light tower's pool, bit 2 projects its cone from the lamp itself.
+int Viewdiag_Spot_Debug(void);
 // [Benchmark] ShotViews entry 900:n puts the camera on a scroll limit (1 left, 2 right, 3 top, 4 bottom, 5 to 8 the corners).
 // [Benchmark] DriveFrame=n with DriveType, DriveFromX/Y, DriveCount and DriveX/Y: at that frame DriveCount units of DriveType are made for the
 //   local house near DriveFrom and ordered to DriveX,DriveY (bench only, changes that run's simulation), so shroud is revealed by a unit moving.

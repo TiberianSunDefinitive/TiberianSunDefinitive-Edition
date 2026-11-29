@@ -47,7 +47,7 @@ site_exclusions:
 
   - path: code/spawner.cpp
     function: Spawner_Read_Background
-    keys: [Background, BackgroundWaitSec]
+    keys: [AudioLog, Background, BackgroundWaitSec]
     classification: excluded
     reason: Test harness switches for unattended background runs; they are not authored settings.
 
@@ -59,7 +59,7 @@ site_exclusions:
 
   - path: code/spawner.cpp
     function: Spawner_Prepare
-    keys: [Background]
+    keys: [AudioLog, Background]
     classification: excluded
     reason: Test harness switch for unattended background runs; it is not an authored setting.
 
@@ -354,7 +354,7 @@ site_exclusions:
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
-    keys: [CursorDump, DriveCount, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, ForceDamage, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, LampDebug, LampMarks, LampsOff, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, StatusSheet, Zoom]
+    keys: [AttackMarks, CursorDump, DriveCount, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, ForceDamage, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, LampDebug, LampMarks, LampsOff, NozzleTune, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, Zoom]
     classification: excluded
     reason: A hidden benchmark or test-harness switch for unattended runs; it is not a supported setting.
 

@@ -6038,7 +6038,7 @@ void Flame_Smoke(float cx, float top, float half, float heat, unsigned id, float
 }
 
 
-// The Devil's Tongue's two nozzles, from the model (SUBTANK.VXL: the fuel pipes end in a row of nozzles at its front).
+// The Devil's Tongue's two nozzles, from the model (SUBTANK.VXL: a tube along each side ends beside the drum at its front).
 // Presentation only: the one weapon, its stream and its damage are the simulation's. Leptons, in the unit's frame:
 // forward, to each side, up.
 static bool Is_Nozzle_Tank(UnitClass const & unit)
@@ -6047,20 +6047,15 @@ static bool Is_Nozzle_Tank(UnitClass const & unit)
 }
 
 
-// Where a fuel particle's flame is drawn: from the nozzle on each side (2) or from the stream's own start (1). The offsets
-// are screen pixels from the stream's own start; they ease away as the particle ages, so the two flames close on the one
-// stream the simulation throws and each leaves its nozzle.
-static int Flame_Origins(ParticleClass const & particle, float age, float & lift, float (&dx)[2], float (&dy)[2])
+// Bench only ([Benchmark] NozzleTune): replaces the nozzle place, for measuring against the drawn model without a rebuild.
+static float _NozzleForward = LFL::NOZZLE_FORWARD, _NozzleSide = LFL::NOZZLE_SIDE, _NozzleUp = LFL::NOZZLE_UP;
+
+
+// The world points of the two side nozzles of a Devil's Tongue: from the unit's own place along the way its gun points (its muzzle), to each side and up. False for any other unit.
+static bool Nozzle_Points_Of(UnitClass const & unit, Coord (&out)[2])
 {
-	lift = 0.0f;
-	ParticleSystemClass const * system = particle.System;
-	AbstractClass const * source = (system != nullptr) ? system->Source_Object() : nullptr;
-	if (source == nullptr || source->RTTI != RTTI_UNIT) {
-		return 1;
-	}
-	UnitClass const & unit = *static_cast<UnitClass const *>(source);
 	if (!unit.IsActive || !Is_Nozzle_Tank(unit)) {
-		return 1;
+		return false;
 	}
 	Coord const base = unit.Render_Coord();
 	Coord const muzzle = unit.Fire_Coord(0);
@@ -6068,27 +6063,45 @@ static int Flame_Origins(ParticleClass const & particle, float age, float & lift
 	float const my = static_cast<float>(muzzle.Y - base.Y);
 	float const len = std::sqrt(mx * mx + my * my);
 	if (len < 1.0f) {
-		return 1;
+		return false;
 	}
 	float const fx = mx / len;
 	float const fy = my / len;
-	float const forward = LFL::NOZZLE_FORWARD - len;
-	float const up = LFL::NOZZLE_UP - static_cast<float>(muzzle.Z - base.Z);
+	for (int side = 0; side < 2; side++) {
+		float const lateral = (side == 0 ? -1.0f : 1.0f) * _NozzleSide;
+		out[side] = base;
+		out[side].X += static_cast<int>(std::lround(fx * _NozzleForward - fy * lateral));
+		out[side].Y += static_cast<int>(std::lround(fy * _NozzleForward + fx * lateral));
+		out[side].Z += static_cast<int>(std::lround(_NozzleUp));
+	}
+	return true;
+}
+
+
+// Where a fuel particle's flame is drawn: from the nozzle on each side (2) or from the stream's own start (1). The offsets
+// are screen pixels from the stream's own start; they ease away as the particle ages, so the two flames close on the one
+// stream the simulation throws and each leaves its nozzle.
+static int Flame_Origins(ParticleClass const & particle, float age, float (&dx)[2], float (&dy)[2])
+{
+	ParticleSystemClass const * system = particle.System;
+	AbstractClass const * source = (system != nullptr) ? system->Source_Object() : nullptr;
+	if (source == nullptr || source->RTTI != RTTI_UNIT) {
+		return 1;
+	}
+	UnitClass const & unit = *static_cast<UnitClass const *>(source);
+	Coord nozzle[2];
+	if (!Nozzle_Points_Of(unit, nozzle)) {
+		return 1;
+	}
 	float mxp, myp;
-	Project(muzzle, mxp, myp);
+	Project(unit.Fire_Coord(0), mxp, myp);
 	float const settle = 1.0f - std::clamp(age / LFL::NOZZLE_EASE, 0.0f, 1.0f);
 	for (int side = 0; side < 2; side++) {
-		float const lateral = (side == 0 ? -1.0f : 1.0f) * LFL::NOZZLE_SIDE;
-		Coord n = muzzle;
-		n.X += static_cast<int>(fx * forward - fy * lateral);
-		n.Y += static_cast<int>(fy * forward + fx * lateral);
-		n.Z += static_cast<int>(up);
 		float nx, ny;
-		Project(n, nx, ny);
+		Project(nozzle[side], nx, ny);
 		dx[side] = (nx - mxp) * settle;
 		dy[side] = (ny - myp) * settle;
 	}
-	lift = 15.0f * settle;		// The ball is drawn this high over its point (below); at the nozzle its centre is on it.
 	return 2;
 }
 
@@ -6121,16 +6134,14 @@ bool Flame_Particle(ParticleClass const & particle)
 	}
 	float x, y;
 	Project(at, x, y);
-	// Drawn this high above its point, as ParticleClass::Draw_It draws the sprite; the frame's own bounds give the centre.
-	y -= 15.0f + static_cast<float>(Tactical::Z_Lepton_To_Pixel(particle.Height));
+	// Drawn at its own point, as ParticleClass::Draw_It draws the sprite (the number that routine passes with the height is the sprite's depth, not a lift); the frame's own bounds give the centre.
 	float const cx = x - static_cast<float>(shapes->Get_Width() / 2) + static_cast<float>(r.X) + 0.5f * static_cast<float>(r.Width);
 	float const cy = y - static_cast<float>(shapes->Get_Height() / 2) + static_cast<float>(r.Y) + 0.5f * static_cast<float>(r.Height);
 	float const rad = LFL::BALL_SHARE * static_cast<float>(std::max(r.Width, r.Height));
 	int const span = std::max(1, static_cast<int>(particle.Class->EndStateAI) - static_cast<int>(particle.Class->StartStateAI));
 	float const age = std::clamp(static_cast<float>(particle.StateAI - particle.Class->StartStateAI) / static_cast<float>(span), 0.0f, 1.0f);
-	float lift = 0.0f;
 	float odx[2] = {}, ody[2] = {};
-	int const origins = Flame_Origins(particle, age, lift, odx, ody);
+	int const origins = Flame_Origins(particle, age, odx, ody);
 	float const share = (origins > 1) ? LFL::NOZZLE_SHARE : 1.0f;
 	for (int o = 0; o < origins && _BallCount < LFL::MAX_BALLS; o++) {
 		_BallCount++;
@@ -6146,7 +6157,7 @@ bool Flame_Particle(ParticleClass const & particle)
 		s.P[2] = 1.0f;
 		s.P[3] = 1.0f - 0.5f * age;
 		s.P[4] = Flame_Flicker();
-		GpuCfx_Box(s, cx + odx[o] + 0.5f, cy + lift + ody[o] + 0.5f, rad, rad, Depth(at, 30.0f));
+		GpuCfx_Box(s, cx + odx[o] + 0.5f, cy + ody[o] + 0.5f, rad, rad, Depth(at, 30.0f));
 	}
 	return true;
 }
@@ -7661,6 +7672,20 @@ static void Gas_Cloud_Hd(GpuCfxShape & s, ParticleClass const & particle, float 
 }
 
 
+bool ShaderFX::Nozzle_Points(UnitClass const & unit, Coord (&out)[2])
+{
+	return Nozzle_Points_Of(unit, out);
+}
+
+
+void ShaderFX::Bench_Nozzle(float forward, float side, float up)
+{
+	_NozzleForward = forward;
+	_NozzleSide = side;
+	_NozzleUp = up;
+}
+
+
 bool ShaderFX::Particle_Cloud(ParticleClass const & particle)
 {
 	namespace LT = ShaderFxLook::Tib;
@@ -7674,7 +7699,7 @@ bool ShaderFX::Particle_Cloud(ParticleClass const & particle)
 		// Fire particles keep their art; the air above them wavers (heat shimmer).
 		namespace LH = ShaderFxLook::Heat;
 		Frame_Counters();
-		Shimmer(particle.PositionCoord, LH::FIRE_LIFT_PX + static_cast<float>(Tactical::Z_Lepton_To_Pixel(particle.Height)),
+		Shimmer(particle.PositionCoord, LH::FIRE_LIFT_PX,
 			LH::FIRE_RX, LH::FIRE_RY, LH::FIRE_PX, static_cast<unsigned>(particle.ID));
 		return Flame_Particle(particle);
 	}

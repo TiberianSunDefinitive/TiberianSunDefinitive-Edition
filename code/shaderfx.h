@@ -797,8 +797,10 @@ namespace ShaderFxLook {
 		static constexpr int MAX_BALLS = 400;				// Burning-fuel particles a frame.
 		static constexpr float BALL_SHARE = 0.55f;			// Ball radius over the particle frame's larger half size.
 		// The Devil's Tongue (SUBTANK) draws its one stream as two flames, one from each side nozzle of the model (leptons, unit frame).
+		// SUBTANK.VXL: a tube runs along the top of each side (columns 0..1 and 26..27 of 28) and ends beside the digging drum at the front
+		// (row 44 of 47, layer 9 of 13). A model unit is 7.6 leptons as drawn (the 46.2 unit body measures 352 leptons on screen).
 		static constexpr char const * NOZZLE_TYPE = "SUBTANK";
-		static constexpr float NOZZLE_FORWARD = 114.0f, NOZZLE_SIDE = 28.0f, NOZZLE_UP = 84.0f;
+		static constexpr float NOZZLE_FORWARD = 161.0f, NOZZLE_SIDE = 97.0f, NOZZLE_UP = 70.0f;
 		static constexpr float NOZZLE_EASE = 0.45f;			// Share of a particle's life over which it leaves its nozzle for the stream.
 		static constexpr float NOZZLE_SHARE = 0.70f;		// Each of the two flames' strength over one flame's, so the stream is not twice as bright.
 		static constexpr int MAX_SMOKE = 48;				// Flames that send up a wisp of smoke a frame.
@@ -849,6 +851,8 @@ namespace ShaderFxLook {
 		static constexpr float HEAT_BOTTOM_PX = 1.3f;		// ... and at its bottom.
 	}
 }
+
+class UnitClass;
 
 namespace ShaderFX {
 	// 0..1 hash of two integers (render-side variation; never the simulation's generator).
@@ -924,6 +928,9 @@ namespace ShaderFX {
 	// ParticleClass::Draw_It (shape-drawn kinds): a gas or smoke particle drawn as a shader cloud
 	// at its own position for its own life (true: the sprite is not drawn).
 	bool Particle_Cloud(ParticleClass const & particle);
+	// The two side nozzles of a Devil's Tongue in the world (false for any other unit), and the bench-only replacement of their place.
+	bool Nozzle_Points(UnitClass const & unit, Coord (&out)[2]);
+	void Bench_Nozzle(float forward, float side, float up);
 
 	// aircraft.cpp Draw_Rotors: the Orca fan blur disc is replaced by the shader jet (true).
 	bool Replaces_Orca_Fans(AircraftClass const & aircraft);

@@ -299,6 +299,21 @@ void Backend_Set_Map_Clip(bool on, int x, int y, int width, int height)
 }
 
 
+// The whole edge box in frame pixels, not cut to the view (Backend_Set_Map_Edge): the map mask fades the world to black towards its sides.
+static bool _MapEdgeOn = false;
+static int _MapEdge[4] = { 0, 0, 0, 0 };
+
+
+void Backend_Set_Map_Edge(bool on, int x, int y, int width, int height)
+{
+	_MapEdgeOn = on;
+	_MapEdge[0] = x;
+	_MapEdge[1] = y;
+	_MapEdge[2] = x + std::max(width, 0);
+	_MapEdge[3] = y + std::max(height, 0);
+}
+
+
 // Cuts the pieces to the map clip in place and returns how many remain (0 when none is left).
 template<class Piece>
 static int Clip_Pieces_To_Map(Piece * pieces, int count)
@@ -1730,7 +1745,10 @@ static void Submit_Map_Mask(bgfx::ViewId view, OverlayPiece const * pieces, int 
 	for (int pi = 0; pi < piece_count; pi++) {
 		mask_pieces[pi] = { pieces[pi].X0, pieces[pi].Y0, pieces[pi].X1, pieces[pi].Y1 };
 	}
-	GpuPost_Submit_Map_Mask(view, world_idx, _WorldX, _WorldY, _WorldW, _WorldH, bgfx::getCaps()->originBottomLeft, slabs, count, mask_pieces, piece_count);
+	GpuPostRect const inside = { bx0, by0, bx1, by1 };
+	GpuPostRect const edge = { _MapEdge[0], _MapEdge[1], _MapEdge[2], _MapEdge[3] };
+	bool const fade = _MapEdgeOn && bx1 > bx0 && by1 > by0 && edge.X1 > edge.X0 && edge.Y1 > edge.Y0;
+	GpuPost_Submit_Map_Mask(view, world_idx, _WorldX, _WorldY, _WorldW, _WorldH, bgfx::getCaps()->originBottomLeft, slabs, count, mask_pieces, piece_count, fade ? &inside : nullptr, fade ? &edge : nullptr);
 #else
 	(void)view;
 	(void)pieces;

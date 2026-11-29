@@ -15,6 +15,10 @@
 #include "_weapon.h"
 #include "ccfile.h"
 #include "ccini.h"
+#include "audiolog.h"
+#include "spawner.h"
+#include "unitchatter.h"
+#include "theme.h"
 #include "dbgprint.h"
 #include "globals.h"
 #include "goptions.h"
@@ -324,6 +328,19 @@ int SpatialAudio::Impl::Find(int handle) const
 
 
 /// <summary>
+/// The file a sample is read from. The ambient layer's samples live in the Ambient folder beside
+/// the game; anything not found there is looked for in the mixfiles and the game folder.
+/// </summary>
+static std::string Sample_File(std::string const & key)
+{
+	std::string file_name = key;
+	if (file_name.find('.') == std::string::npos) file_name += ".WAV";
+	std::string const in_folder = "Ambient\\" + file_name;
+	return(CCFileClass(in_folder.c_str()).Is_Available() ? in_folder : file_name);
+}
+
+
+/// <summary>
 /// Finds the named sample in the mixfiles or the game folder, and hands its bytes to the
 /// audio engine's resource manager, which decodes PCM and ADPCM WAV data on load.
 /// </summary>
@@ -334,15 +351,8 @@ bool SpatialAudio::Impl::Load_Sample(std::string const & sample)
 	if (found != Samples.end()) return(found->second);
 
 	bool ok = false;
-	std::string file_name = key;
-	if (file_name.find('.') == std::string::npos) file_name += ".WAV";
-
-	/*
-	**	The ambient layer's samples live in the Ambient folder beside the game; anything not
-	**	found there is looked for in the mixfiles and the game folder as before.
-	*/
-	std::string in_folder = "Ambient\\" + file_name;
-	CCFileClass file(CCFileClass(in_folder.c_str()).Is_Available() ? in_folder.c_str() : file_name.c_str());
+	std::string const file_name = Sample_File(key);
+	CCFileClass file(file_name.c_str());
 	if (file.Is_Available()) {
 		int size = file.Size();
 		if (size > 0) {
@@ -356,6 +366,7 @@ bool SpatialAudio::Impl::Load_Sample(std::string const & sample)
 		file.Close();
 	}
 	if (!ok) DebugString("SPATIAL: sample %s not available\n", file_name.c_str());
+	if (Spawner_Audio_Log()) DebugString("AUDIOREQ played %s %s\n", file_name.c_str(), ok ? "found" : "missing");
 	Samples[key] = ok;
 	return(ok);
 }
@@ -431,6 +442,7 @@ std::shared_ptr<VoiceSample> SpatialAudio::Impl::Load_Voice(std::string const & 
 		}
 		file.Close();
 	}
+	if (Spawner_Audio_Log()) DebugString("AUDIOREQ played %s %s\n", key.c_str(), sample != nullptr ? "found" : "missing");
 	if (sample == nullptr) {
 		DebugString("SPATIAL: voice %s not available\n", key.c_str());
 		if (VoiceFailed.size() < 4096) VoiceFailed.insert(key);
@@ -1170,7 +1182,7 @@ void SpatialAudio::Impl::Build_Radio_Bus(void)
 }
 
 
-bool SpatialAudio::Init(void)
+bool SpatialAudio::Init(bool no_device)
 {
 	if (Ready) return(true);
 
@@ -1179,6 +1191,10 @@ bool SpatialAudio::Init(void)
 	config.channels = 2;
 	config.listenerCount = 1;
 	config.gainSmoothTimeInMilliseconds = 25;
+	if (no_device) {
+		config.noDevice = MA_TRUE;
+		config.sampleRate = 48000;
+	}
 	if (ma_engine_init(&config, &P->Engine) != MA_SUCCESS) {
 		DebugString("SPATIAL: audio engine failed to start\n");
 		delete P;
@@ -1869,4 +1885,53 @@ void SpatialAudio::Update(void)
 	}
 	RealVoices = real;
 	LiveEmitters = live;
+}
+
+
+/// <summary>
+/// Writes one line of the request record: is the file there, asked the way the game opens it?
+/// </summary>
+void Audio_Log_Request(char const * family, char const * name)
+{
+	CCFileClass file(name);
+	bool const found = file.Is_Available() && file.Size() > 0;
+	DebugString("AUDIOREQ %s %s %s\n", family, name, found ? "found" : "missing");
+}
+
+
+/// <summary>
+/// Records every sample the profiles, the swapped game sounds and the firing loops name.
+/// </summary>
+void SpatialAudio::Log_Requests(void)
+{
+	if (!Ready) return;
+	DebugString("AUDIOREQ count spatial-profiles %d\n", (int)P->Profiles.size());
+	for (Profile const & p : P->Profiles) {
+		if (!p.Sample.empty()) Audio_Log_Request("spatial", Sample_File(Upper(p.Sample)).c_str());
+		for (std::string const & sample : p.Samples) Audio_Log_Request("spatial", Sample_File(Upper(sample)).c_str());
+	}
+	for (auto const & swap : P->WorldSwap) {
+		for (std::string const & sample : swap.second.second) Audio_Log_Request("worldswap", Sample_File(Upper(sample)).c_str());
+	}
+	for (auto const & loop : P->WorldLoop) {
+		if (!loop.second.Sample.empty()) Audio_Log_Request("worldloop", Sample_File(Upper(loop.second.Sample)).c_str());
+		if (!loop.second.Shot.empty()) Audio_Log_Request("worldloop", Sample_File(Upper(loop.second.Shot)).c_str());
+	}
+}
+
+
+/// <summary>
+/// Records, once in a test run that asked for it, every sound file each sound system would ask for.
+/// </summary>
+void Audio_Log_All(void)
+{
+	static bool done = false;
+	if (done || !Spawner_Audio_Log()) return;
+	done = true;
+	Spatial.Log_Requests();
+	UnitChatter::Log_Requests();
+	Taunt_Log_Requests();
+	Speech_Log_Requests();
+	Theme.Log_Requests();
+	DebugString("AUDIOREQ done\n");
 }

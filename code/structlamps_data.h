@@ -37,10 +37,11 @@ static StructurePlacedLamp const StructurePlacedLamps[] = {
 	{ "NAGATE_B", -20, 17, 1.0f, 0.15f, 0.10f, 0.6f, 0, 0 },	// Nod gate, closed: red emblem.
 	// Nod War Factory: the three red oval vents on the roof. Their flash (NAWEAP_A, a production animation) is not an animation of
 	// the game, so what the art shows is the steady red of the vents: a steady glow, in the owner's colour.
-	{ "NAWEAP", -6, 21, 1.0f, 0.85f, 0.80f, 1.0f, 0, 1, 0.7f },
-	{ "NAWEAP", 7, 16, 1.0f, 0.85f, 0.80f, 1.0f, 0, 1, 0.7f },
-	{ "NAWEAP", 20, 10, 1.0f, 0.85f, 0.80f, 1.0f, 0, 1, 0.7f },
-	{ "NTWEAP", -6, 21, 1.0f, 0.85f, 0.80f, 1.0f, 0, 1, 0.7f },
-	{ "NTWEAP", 7, 16, 1.0f, 0.85f, 0.80f, 1.0f, 0, 1, 0.7f },
-	{ "NTWEAP", 20, 10, 1.0f, 0.85f, 0.80f, 1.0f, 0, 1, 0.7f },
+	// They glow on the roof only (no light on the ground, tactical.cpp), at the strength of the other structure lamps.
+	{ "NAWEAP", -6, 21, 1.0f, 0.85f, 0.80f, 0.6f, 0, 1, 0.7f },
+	{ "NAWEAP", 7, 16, 1.0f, 0.85f, 0.80f, 0.6f, 0, 1, 0.7f },
+	{ "NAWEAP", 20, 10, 1.0f, 0.85f, 0.80f, 0.6f, 0, 1, 0.7f },
+	{ "NTWEAP", -6, 21, 1.0f, 0.85f, 0.80f, 0.6f, 0, 1, 0.7f },
+	{ "NTWEAP", 7, 16, 1.0f, 0.85f, 0.80f, 0.6f, 0, 1, 0.7f },
+	{ "NTWEAP", 20, 10, 1.0f, 0.85f, 0.80f, 0.6f, 0, 1, 0.7f },
 };

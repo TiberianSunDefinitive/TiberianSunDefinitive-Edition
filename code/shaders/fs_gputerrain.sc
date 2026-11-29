@@ -1407,7 +1407,8 @@ void main()
 		float occ_now = smoothstep(1.0 - k, 1.0 + k, slope * u_sunShadow[1].x);
 		float occ_ref = smoothstep(1.0 - k, 1.0 + k, slope * u_sunShadow[1].y);
 		float sun_f = (1.0 - u_sunShadow[1].z * occ_now) / (1.0 - u_sunShadow[1].w * occ_ref);
-		rgb *= clamp(sun_f, 0.35, 1.0 / (1.0 - u_sunShadow[1].w));
+		// Never above 1: the ground is not painted with the reference shadow, so lifting it out of one drew a bright strip along the foot of a cliff that runs along the sun (the low side of the height step), at night and under cloud.
+		rgb *= clamp(sun_f, 0.35, 1.0);
 		rgb = min(rgb, vec3(1.0, 1.0, 1.0));
 	}
 

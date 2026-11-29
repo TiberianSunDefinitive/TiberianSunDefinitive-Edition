@@ -143,9 +143,9 @@ void Test_Dusk_And_Night_Scales(void)
 	SunShadow::State const night = SunShadow::Make_State(true, 0.25f, 1.0f);
 	float const foot = SunShadow::Horizon_Slope(f, 20.5f, CLIFF_ROW - 0.5f, night);
 	float const f_night = SunShadow::Ground_Factor(night, foot);
-	Check(f_night > 1.2f && f_night <= 2.0f, "the baked foot is lighter at night (darkness 0.25 against 0.5)");
+	Check(std::fabs(f_night - 1.0f) < 1.0e-5f, "the foot is never lifted above the art at night (darkness 0.25 against 0.5)");
 	SunShadow::State const storm = SunShadow::Make_State(true, 0.1f, 1.0f);
-	Check(SunShadow::Ground_Factor(storm, foot) > f_night, "and lighter still under heavy cloud");
+	Check(std::fabs(SunShadow::Ground_Factor(storm, foot) - 1.0f) < 1.0e-5f, "nor under heavy cloud");
 }
 
 void Test_Sides_Edge_And_Shroud(void)

@@ -10,6 +10,7 @@
 #include "always.h"
 
 #include "taunt.h"
+#include "audiolog.h"
 
 #include "_command.h"
 #include "_rules.h"
@@ -363,6 +364,16 @@ class TauntCommandClass : public CommandClass
 
 
 }	// namespace
+
+
+/// <summary>Records every recording the taunt table names (audiolog.h).</summary>
+void Taunt_Log_Requests(void)
+{
+	Load_Table();
+	for (int side = 0; side < TAUNT_SIDES; side++) {
+		for (TauntEntryType const & entry : _Table[side]) Audio_Log_Request("taunt", ("Taunts\\" + entry.File).c_str());
+	}
+}
 
 
 bool Taunt_Read_Sound(char const * name, std::vector<unsigned char> & sample)

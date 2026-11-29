@@ -14,6 +14,7 @@
 #include "always.h"
 
 #include "vox.h"
+#include "audiolog.h"
 
 #include "accessoptions.h"
 #include "audio.h"
@@ -1362,4 +1363,27 @@ void Set_Speech_State(bool state)
 bool Get_Speech_State(void)
 {
 	return(SpeechEnabled);
+}
+
+
+/// <summary>
+/// Records the file of every added announcer line for both voices, and of the duel lines (audiolog.h).
+/// </summary>
+void Speech_Log_Requests(void)
+{
+	char path[MAX_PATH];
+	for (int cabal = 0; cabal < 2; cabal++) {
+		for (char const * name : ExtendedNames) {
+			std::snprintf(path, sizeof(path), "Speech\\%s\\%s.wav", cabal ? "CABAL" : "EVA", name);
+			Audio_Log_Request("speech", path);
+		}
+		for (int line = 1; line <= 15; line++) {
+			std::snprintf(path, sizeof(path), "Speech\\Duel\\%s\\%02d.wav", cabal ? "CABAL" : "EVA", line);
+			Audio_Log_Request("duel", path);
+		}
+	}
+	for (MissingVoxType const & line : MissingLines) {
+		std::snprintf(path, sizeof(path), "Speech\\%s\\%s.wav", line.Cabal ? "CABAL" : "EVA", line.Name);
+		Audio_Log_Request("speech", path);
+	}
 }

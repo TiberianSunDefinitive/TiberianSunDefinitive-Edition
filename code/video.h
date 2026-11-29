@@ -139,6 +139,7 @@ bool Video_Gpu_World_Start_Failed(void);
 bool Video_Gpu_World_Active(void);
 void Video_Set_Gpu_World_Rect(int x, int y, int width, int height);
 void Video_Set_Map_Clip(bool on, int x, int y, int width, int height);
+void Video_Set_Map_Edge(bool on, int x, int y, int width, int height);
 
 VideoScaleInfo const & Video_Get_Scale_Info(void);
 

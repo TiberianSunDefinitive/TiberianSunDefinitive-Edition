@@ -23,6 +23,8 @@
 #include "ion.h"
 #include "building.h"
 #include "gpusprite.h"
+#include "gpupost.h"
+#include "shaderfx.h"
 #include "gputerrain.h"
 #include "infantry.h"
 #include "objtype.h"
@@ -85,6 +87,27 @@ struct BridgeTest
 	int HutX, HutY, DestroyFrame, RepairFrame, AimX, AimY;
 };
 std::vector<BridgeTest> _BridgeTests;
+
+// Bench only: [Benchmark] Attack<n>=TYPE:x:y:targetX:targetY:frame makes a unit of that type for the local house at cell x,y, above ground and facing the target cell, and at
+// that frame orders it to fire on the target cell, again every 40 frames. Changes the simulation of that run.
+struct AttackTest
+{
+	char Type[24];
+	int X, Y, TargetX, TargetY, StartFrame;
+	UnitClass * Unit;
+};
+std::vector<AttackTest> _AttackTests;
+bool _AttackMarks = false;
+int _SpotDebug = 0;
+
+// Bench only: [Benchmark] Place<n>=TYPE:x:y[:1] puts a finished structure of that type for the local house at cell x,y on frame 5; a trailing 1 keeps it selected. Changes the simulation of that run.
+struct PlaceTest
+{
+	char Type[24];
+	int X, Y, Select;
+	BuildingClass * Building;
+};
+std::vector<PlaceTest> _PlaceTests;
 std::string _ShotDir;
 std::string _DetailType;
 bool _SlotReserve = true;
@@ -266,6 +289,39 @@ void Viewdiag_Configure(INIClass const & ini)
 			_BridgeTests.push_back(t);
 		}
 	}
+	_PlaceTests.clear();
+	for (int i = 0; i < 32; i++) {
+		char key[32];
+		char text[96];
+		snprintf(key, sizeof(key), "Place%d", i);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		PlaceTest t = {};
+		if (text[0] != 0 && sscanf(text, "%23[^:]:%d:%d:%d", t.Type, &t.X, &t.Y, &t.Select) >= 3) {
+			_PlaceTests.push_back(t);
+		}
+	}
+	_AttackTests.clear();
+	_AttackMarks = ini.Get_Bool("Benchmark", "AttackMarks", false);
+	_SpotDebug = ini.Get_Int("Benchmark", "SpotDebug", 0);
+	{
+		// Bench only: NozzleTune=forward:side:up (leptons) replaces the Devil's Tongue's nozzle place.
+		char text[64];
+		float f = 0.0f, s = 0.0f, u = 0.0f;
+		ini.Get_String("Benchmark", "NozzleTune", "", text, sizeof(text));
+		if (text[0] != 0 && sscanf(text, "%f:%f:%f", &f, &s, &u) == 3) {
+			ShaderFX::Bench_Nozzle(f, s, u);
+		}
+	}
+	for (int i = 0; i < 8; i++) {
+		char key[32];
+		char text[96];
+		snprintf(key, sizeof(key), "Attack%d", i);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		AttackTest t = {};
+		if (text[0] != 0 && sscanf(text, "%23[^:]:%d:%d:%d:%d:%d", t.Type, &t.X, &t.Y, &t.TargetX, &t.TargetY, &t.StartFrame) == 6) {
+			_AttackTests.push_back(t);
+		}
+	}
 	_Shots.clear();
 	_Next = 0;
 	for (char * token = strtok(frames, ","); token != NULL; token = strtok(NULL, ",")) {
@@ -325,8 +381,10 @@ void Viewdiag_Tick(void)
 		int const t = ((int)Frame - 2) * _ScrollSpeed;
 		TacticalMap->Set_Tactical_Position(_ScrollOrigin + Point2D(Triangle(t, 1400) - 700, Triangle(t * 5 / 8, 800) - 400));
 	}
-	if (_Zoom > 1.0f && TacticalMap != NULL && Frame == 3) {
-		Camera_Zoom_Step(4.0f * std::log2(_Zoom), false);
+	if (_Zoom > 1.0f && TacticalMap != NULL && Frame >= 3 && Frame <= 90 && Camera_Zoom_Target() < _Zoom - 0.01f) {
+		// Asked again while the target is short of it: the start of a match puts the zoom back to its starting value.
+		Camera_Zoom_Step(4.0f * std::log2(_Zoom / Camera_Zoom_Target()), false);
+		DebugString("[VIEWDIAG] zoom asked=%.2f takes_input=%d target=%.2f\n", _Zoom, (int)Camera_Zoom_Takes_Input(), Camera_Zoom_Target());
 	}
 	if ((_ForceSelect || _ForceDamage || _ForceRepair || _ForcePowerOff || _ForceLoad) && TacticalMap != NULL && Frame >= 2) {
 		Force_Indicators();
@@ -418,6 +476,60 @@ void Viewdiag_Tick(void)
 		if (Frame == t.RepairFrame) {
 			Map.Repair_Bridge(hut);
 			DebugString("[VIEWDIAG] bridge test: repair at %d,%d\n", t.HutX, t.HutY);
+		}
+	}
+	for (PlaceTest & t : _PlaceTests) {
+		if (PlayerPtr == NULL) break;
+		if (Frame == 5 && t.Building == NULL) {
+			StructType const id = BuildingTypeClass::From_Name(t.Type);
+			if (id != STRUCT_NONE) {
+				// The nearest cell to the one asked for that takes it (a ring search, as for the second yard above).
+				for (int ring = 0; ring < 6 && t.Building == NULL; ring++) {
+					for (int dy = -ring; dy <= ring && t.Building == NULL; dy++) {
+						for (int dx = -ring; dx <= ring && t.Building == NULL; dx++) {
+							if (std::max(std::abs(dx), std::abs(dy)) != ring) continue;
+							BuildingClass * building = (BuildingClass *)BuildingTypes[(int)id]->Create_One_Of(PlayerPtr);
+							if (building != NULL && building->Unlimbo(Coord(Cell(t.X + dx, t.Y + dy)), DIR_N)) {
+								t.Building = building;
+								DebugString("[VIEWDIAG] placed %s at %d,%d\n", t.Type, t.X + dx, t.Y + dy);
+							} else if (building != NULL) {
+								delete building;
+							}
+						}
+					}
+				}
+				if (t.Building == NULL) DebugString("[VIEWDIAG] could not place %s near %d,%d\n", t.Type, t.X, t.Y);
+			}
+		}
+		if (t.Building != NULL && t.Select != 0 && Frame > 5 && t.Building->IsActive) {
+			t.Building->IsSelected = true;
+		}
+	}
+	for (AttackTest & t : _AttackTests) {
+		if (PlayerPtr == NULL) break;
+		if (Frame == 10 && t.Unit == NULL) {
+			UnitType const id = UnitTypeClass::From_Name(t.Type);
+			if (id != UNIT_NONE) {
+				UnitClass * unit = (UnitClass *)UnitTypes[(int)id]->Create_One_Of(PlayerPtr);
+				Coord const from(Cell(t.X, t.Y), 0);
+				Coord const to(Cell(t.TargetX, t.TargetY), 0);
+				if (unit != NULL && unit->Unlimbo(from, (Dir256)(DirType(std::atan2((double)(from.Y - to.Y), (double)(to.X - from.X))).Round_To_256() & 255))) {
+					t.Unit = unit;
+					unit->Assign_Mission(MISSION_GUARD);
+					DebugString("[VIEWDIAG] attack made %s at %d,%d\n", t.Type, t.X, t.Y);
+				} else if (unit != NULL) {
+					delete unit;
+				}
+			}
+		}
+		if (t.Unit != NULL && Frame >= t.StartFrame && (Frame - t.StartFrame) % 40 == 0 && t.Unit->IsActive && !t.Unit->IsInLimbo) {
+			t.Unit->Assign_Target(&Map[Cell(t.TargetX, t.TargetY)]);
+			t.Unit->Assign_Mission(MISSION_ATTACK);
+		}
+		if (t.Unit != NULL && Frame >= t.StartFrame && Frame % 10 == 0 && t.Unit->IsActive) {
+			Coord const at = t.Unit->Center_Coord();
+			Coord const fire = t.Unit->Fire_Coord(0);
+			DebugString("[VIEWDIAG] attack %s frame=%d at=%d,%d,%d fire=%d,%d,%d facing=%d mission=%d arm=%d\n", t.Type, (int)Frame, at.X, at.Y, at.Z, fire.X, fire.Y, fire.Z, (int)t.Unit->PrimaryFacing.Current().Round_To_256(), (int)t.Unit->Get_Mission(), (int)t.Unit->Arm.Value());
 		}
 	}
 	if (_CursorDump && Frame == 3) {
@@ -553,6 +665,12 @@ int Viewdiag_Edge_Debug(void)
 }
 
 
+int Viewdiag_Spot_Debug(void)
+{
+	return(_SpotDebug);
+}
+
+
 int Viewdiag_Edge_Overscroll(void)
 {
 	return(_EdgeOverscroll);
@@ -608,6 +726,25 @@ void Viewdiag_Frame_Drawn(void)
 		}
 
 		UnitInd_Status_Sheet(Point2D(TacticalRect.X + 40, TacticalRect.Y + 40));
+	}
+	if (_AttackMarks && TacticalMap != NULL) {
+		// Bench only: one pixel marks on each attack unit: white its own place, green the weapon's muzzle, magenta the two nozzles the flames are drawn from.
+		auto mark = [](Coord const & at, float r, float g, float b) {
+			Point2D p(0, 0);
+			TacticalMap->Coord_To_Pixel(at, p);
+			float const x = (float)(p.X + TacticalRect.X), y = (float)(p.Y + TacticalRect.Y);
+			GpuPost_Add_Overlay_Rect(x, y, x + 1.0f, y + 1.0f, r, g, b, 1.0f);
+		};
+		for (AttackTest const & t : _AttackTests) {
+			if (t.Unit == NULL || !t.Unit->IsActive || t.Unit->IsInLimbo) continue;
+			mark(t.Unit->Render_Coord(), 1.0f, 1.0f, 1.0f);
+			mark(t.Unit->Fire_Coord(0), 0.0f, 1.0f, 0.0f);
+			Coord nozzle[2];
+			if (ShaderFX::Nozzle_Points(*t.Unit, nozzle)) {
+				mark(nozzle[0], 1.0f, 0.0f, 1.0f);
+				mark(nozzle[1], 1.0f, 0.0f, 1.0f);
+			}
+		}
 	}
 	if (_Logging && _DumpShot >= 0) {
 		Viewdiag_Dump(_DumpShot);

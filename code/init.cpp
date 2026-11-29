@@ -111,6 +111,7 @@
 #include "dbgprint.h"
 #include "dialog.h"
 #include "dsaudio.h"
+#include "spatialaudio.h"
 #include "dsurface.h"
 #include "egos.h"
 #include "empulse.h"
@@ -384,6 +385,15 @@ int Init_Game(int , char * [])
 	}
 
 	DebugStringNoPrefix(" ...OK\n");
+
+	/*
+	**	The audio engine starts before any archive is mounted, so a SPATIAL.INI that lives in a
+	**	project archive was not there to read then. Read the profiles again now that it is.
+	*/
+	if (Spatial.Available()) {
+		int const profiles = Spatial.Load_Profiles();
+		DebugString("SPATIAL: %d profiles after the archives were mounted\n", profiles);
+	}
 
 	/*
 	**	Check for an initialize a working mouse pointer. Display error and bail if
