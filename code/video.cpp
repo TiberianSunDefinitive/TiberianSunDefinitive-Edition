@@ -1031,6 +1031,23 @@ void Video_Set_Map_Clip(bool on, int x, int y, int width, int height)
 
 
 /// <summary>
+/// Names the whole edge box of the map in tactical view pixels, not cut to the view: the soft fade to black of the map edge lies along its sides.
+/// </summary>
+void Video_Set_Map_Edge(bool on, int x, int y, int width, int height)
+{
+	if (!_Initialized) {
+		return;
+	}
+
+	int mapx = 0;
+	if (!Options.IsSidebarOnRight && !Debug_Map && SidebarSurface != NULL) {
+		mapx = SidebarSurface->Get_Width();
+	}
+	Backend_Set_Map_Edge(on, mapx + x, y, width, height);
+}
+
+
+/// <summary>
 /// Records that the visible surface has been drawn to since the last present.
 /// </summary>
 void Video_Mark_Dirty(void)

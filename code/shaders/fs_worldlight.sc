@@ -1260,6 +1260,16 @@ void main()
 			if (cone) {
 				// Projected from the steepened apex t3.z above the lamp (gpulight.h TOWER_CONE_STEEP): one terrain level moves the pool by half a level, not a pool radius.
 				g = t3.xy + (wp.xy - t3.xy) * ((apex - t0.z) / (apex - wp.z)) - t0.xy;
+				/*
+				 * Ground within a level or so of the pool (a ramp, a ridge, rough ground) takes the pool as the
+				 * view shows it: the point of the pool's own plane that lies under this pixel on the screen. A
+				 * pixel's height comes from its depth key, which steps from tile to tile on such ground, and the
+				 * cone projection turned each step into a straight cut through the pool. A real drop or rise
+				 * (two levels and more) keeps the cone.
+				 */
+				float dz = wp.z - t0.z;
+				vec2 g_view = wp.xy - vec2_splat(0.5 * dz * u_wlProj.w * (256.0 / 12.0)) - t0.xy;
+				g = mix(g_view, g, smoothstep(130.0, 234.0, abs(dz)));
 			}
 			float dd = sqrt(dot(g, g)) / reach;
 			if (dd < 1.0 && !past_lamp && !disc_body) {

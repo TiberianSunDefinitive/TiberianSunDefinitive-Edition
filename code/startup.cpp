@@ -700,6 +700,7 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 			Spatial.Init();
 		} else {
 			DebugString("Background mode: audio device not opened\n");
+			if (Spawner_Audio_Log()) Spatial.Init(true);
 		}
 
 		int drawablewidth = 0;

@@ -30,6 +30,7 @@
 #include "rules.h"
 #include "scenario.h"
 #include "spatialaudio.h"
+#include "audiolog.h"
 #include "stimer.h"
 #include "tactical.h"
 #include "techno.h"
@@ -1992,4 +1993,29 @@ void UnitChatter::Building_Select(TechnoClass * techno)
 	Spatial.Set_Voice_Level(Bus_Level());
 	std::string const path = _BuildFolder + "\\" + pick->File + ".wav";
 	Spatial.Play_Voice(path.c_str(), NULL, _BuildLevel * pick->Level, false);
+}
+
+
+/// <summary>
+/// Records every voice line, conversation turn and building sound the tables name (audiolog.h).
+/// </summary>
+void UnitChatter::Log_Requests(void)
+{
+	Ensure_Loaded();
+	DebugString("AUDIOREQ count chatter-sets %d\n", (int)_Sets.size());
+	for (VoiceSet const & set : _Sets) {
+		for (int event = 0; event < EV_COUNT; event++) {
+			for (Line const & line : set.Lines[event]) Audio_Log_Request("chatter", line.File.c_str());
+		}
+	}
+	for (Conversation const & talk : _Conversations) {
+		for (Turn const & turn : talk.Turns) Audio_Log_Request("chatter", turn.File.c_str());
+	}
+	if (!_BuildLoaded) Load_Building_Select();
+	for (auto const & one : _BuildTypes) {
+		if (!one.second.File.empty()) Audio_Log_Request("building", (_BuildFolder + "\\" + one.second.File + ".wav").c_str());
+	}
+	for (auto const & one : _BuildClasses) {
+		if (!one.second.File.empty()) Audio_Log_Request("building", (_BuildFolder + "\\" + one.second.File + ".wav").c_str());
+	}
 }

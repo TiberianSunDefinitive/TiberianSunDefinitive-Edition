@@ -383,9 +383,13 @@ void GpuPost_Submit_Ui_Restore(uint16_t view_id, uint16_t frame_tex_idx, uint16_
 /*
  * The map edge mask (fs_mapmask.sc): the rectangles (frame pixels, cut by the pieces) painted black, except where the
  * world target's alpha marks an object lit per object. The world target is shown 1:1 at (world_x, world_y).
+ * With `inside` (the part of the edge box in view) and `edge` (the whole edge box, frame pixels) the world also fades
+ * to black over the last MAP_EDGE_FADE_X by MAP_EDGE_FADE_Y pixels inside each side of the edge box.
  */
+int const MAP_EDGE_FADE_X = 48;
+int const MAP_EDGE_FADE_Y = 24;
 bool GpuPost_Map_Mask_Available(void);
-void GpuPost_Submit_Map_Mask(uint16_t view_id, uint16_t world_tex_idx, int world_x, int world_y, int world_w, int world_h, bool flip_v, GpuPostRect const * rects, int rect_count, GpuPostRect const * pieces, int piece_count);
+void GpuPost_Submit_Map_Mask(uint16_t view_id, uint16_t world_tex_idx, int world_x, int world_y, int world_w, int world_h, bool flip_v, GpuPostRect const * rects, int rect_count, GpuPostRect const * pieces, int piece_count, GpuPostRect const * inside = nullptr, GpuPostRect const * edge = nullptr);
 
 // Only called by bgfx renderer translation units.
 void GpuPost_Submit(

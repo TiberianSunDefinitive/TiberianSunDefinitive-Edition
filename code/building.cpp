@@ -1679,6 +1679,18 @@ static void Draw_Spy_Intel(BuildingClass const * building, FactoryClass * factor
 
 
 /// <summary>
+/// Where a readout under the building is centred (the power figures of a power plant, the queue number of a factory):
+/// under the near corner of its foundation, clear of the body and the selection brackets, by the interface scale only.
+/// </summary>
+/// <param name="point">The pixel location the overlays are centred about.</param>
+Point2D BuildingClass::Readout_Point(Point2D const & point) const
+{
+	Point2D const near_corner = TacticalMap->Coord_To_Pixel_Absolute(Coord(Class->Width() * CELL_LEPTON, Class->Height(false) * CELL_LEPTON, 0));
+	return(point + near_corner + Point2D(0, (int)(9.0f + 5.5f * UnitInd_Scale())));
+}
+
+
+/// <summary>
 /// Draws the informational overlays that sit on top of the building.
 /// This routine handles the repair wrench, the power-off warning, the selection text
 /// and, for a factory the player has managed to infiltrate, the cameo of whatever is
@@ -1717,8 +1729,8 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 		&& !Map.Is_Shrouded_Apparent(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged) && Visual_Character() != VISUAL_HIDDEN) {
 		char number[8];
 		sprintf(number, "%d", QueueNumber);
-		float const world = UnitInd_World_Pixel();
-		if (!(UnitInd_Active() && UnitInd_Text(point + Point2D(IsOn ? 0 : (int)(-16.0f * world), (int)(14.0f * world)), number, 0xF4F8FC, 9.5f * world, 1))) {
+		// The same size and place as the power readout of a power plant (TechnoClass::Draw_Text_Overlay): the interface scale only, never the camera zoom, under the footprint's near corner.
+		if (!(UnitInd_Active() && UnitInd_Text(Readout_Point(point), number, 0xF4F8FC, READOUT_TEXT_SIZE, 1))) {
 			Plain_Text_Print(number, *LogicalSurface, cliprect, point + Point2D(IsOn ? 0 : -14, 8), WHITE, TBLACK, TextPrintType(TPF_CENTER|TPF_FULLSHADOW|TPF_EFNT), 0, 1);
 		}
 	}

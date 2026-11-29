@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.23)
 # Releases are numbered by date, YY.MM.patch: 26.11.0 is the first release of November 2026, a later
 # release in that month raises the patch, and the first release of a new month is YY.MM.0. Releases up
 # to 0.2.41 used the older 0.2.x numbers. The version is not the save format stamp (code/savestamps.h).
-project(OpenTS VERSION 26.11.26 LANGUAGES C CXX)
+project(OpenTS VERSION 26.11.27 LANGUAGES C CXX)
 
 # A SemVer prerelease label, which project() cannot carry because it takes numbers only. Set it
 # to "beta1" and the version reads 0.1.0-beta1; leave it empty outside a prerelease series. The

@@ -81,7 +81,7 @@ def selection():
         for rel, full in walk(src, pub + '/'):
             if os.path.splitext(rel)[1].lower() in exts and not skip_name(os.path.basename(rel)):
                 out[rel] = full
-    for n in ['CNCNET.INI', 'SNIPER.INI', 'MUSCHAIR.INI', 'TACITUS.INI']:
+    for n in ['CNCNET.INI', 'SNIPER.INI', 'MUSCHAIR.INI', 'TACITUS.INI', 'SPATIAL.INI']:
         if os.path.isfile(GAME + '/' + n):
             out['game/root/' + n] = GAME + '/' + n
     return {k: v for k, v in out.items() if not excluded(k, excl) and os.path.getsize(v) <= MAXSIZE}

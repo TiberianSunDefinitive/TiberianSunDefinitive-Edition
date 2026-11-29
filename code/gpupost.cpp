@@ -2611,7 +2611,7 @@ bool GpuPost_Map_Mask_Available(void)
 /// Paints the given rectangles (frame pixels, cut by the pieces) black, except where the world target's alpha is set
 /// (the objects lit per object). The world target is shown 1:1 at (world_x, world_y), world_w by world_h.
 /// </summary>
-void GpuPost_Submit_Map_Mask(uint16_t view_id, uint16_t world_tex_idx, int world_x, int world_y, int world_w, int world_h, bool flip_v, GpuPostRect const * rects, int rect_count, GpuPostRect const * pieces, int piece_count)
+void GpuPost_Submit_Map_Mask(uint16_t view_id, uint16_t world_tex_idx, int world_x, int world_y, int world_w, int world_h, bool flip_v, GpuPostRect const * rects, int rect_count, GpuPostRect const * pieces, int piece_count, GpuPostRect const * inside, GpuPostRect const * edge)
 {
 	if (!GpuPost_Map_Mask_Available() || rects == nullptr || rect_count <= 0 || pieces == nullptr || piece_count <= 0 || world_w <= 0 || world_h <= 0) {
 		return;
@@ -2637,7 +2637,21 @@ void GpuPost_Submit_Map_Mask(uint16_t view_id, uint16_t world_tex_idx, int world
 			float(r.X0), float(r.Y0), float(r.X1), float(r.Y1),
 			float(r.X0 - world_x) * iw, flip_v ? 1.0f - v0 : v0, float(r.X1 - world_x) * iw, flip_v ? 1.0f - v1 : v1,
 			0.0f, 0.0f, 0.0f, 0.0f,
-			1.0f, 1.0f, 1.0f, 1.0f);
+			1.0f, 1.0f, 0.0f, 1.0f);
+	}
+	if (inside != nullptr && edge != nullptr && inside->X0 < inside->X1 && inside->Y0 < inside->Y1) {
+		// The soft edge: one quad over the edge box in view. It carries the whole box in the world target's texture coordinates and the fade widths, and the shader darkens by the distance to the nearest side.
+		GpuPostRect const & r = *inside;
+		float const v0 = float(r.Y0 - world_y) * ih;
+		float const v1 = float(r.Y1 - world_y) * ih;
+		float const e0 = float(edge->Y0 - world_y) * ih;
+		float const e1 = float(edge->Y1 - world_y) * ih;
+		Append_Quad(
+			s_verts,
+			float(r.X0), float(r.Y0), float(r.X1), float(r.Y1),
+			float(r.X0 - world_x) * iw, flip_v ? 1.0f - v0 : v0, float(r.X1 - world_x) * iw, flip_v ? 1.0f - v1 : v1,
+			float(edge->X0 - world_x) * iw, flip_v ? 1.0f - e0 : e0, float(edge->X1 - world_x) * iw, flip_v ? 1.0f - e1 : e1,
+			float(MAP_EDGE_FADE_X) * iw, float(MAP_EDGE_FADE_Y) * ih, 1.0f, 1.0f);
 	}
 	int const quads = int(s_verts.size() / 4u);
 	if (quads <= 0) {
@@ -2679,7 +2693,7 @@ void GpuPost_Submit_Map_Mask(uint16_t view_id, uint16_t world_tex_idx, int world
 			bgfx::setVertexBuffer(0, &tvb);
 			bgfx::setIndexBuffer(&tib);
 			bgfx::setTexture(0, _MapMaskSampler, world, point);
-			bgfx::setState(BGFX_STATE_WRITE_RGB);
+			bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_ALPHA);
 			bgfx::submit(view_id, _MapMaskProg);
 		}
 		offset += batch;

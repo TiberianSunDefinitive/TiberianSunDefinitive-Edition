@@ -133,6 +133,7 @@ void Backend_Set_Shroud_Overlay(int x, int y, int width, int height, float const
 // shown as before) whenever the world target has no finished frame of the same size.
 void Backend_Set_Gpu_World_Rect(int x, int y, int width, int height);
 void Backend_Set_Map_Clip(bool on, int x, int y, int width, int height);
+void Backend_Set_Map_Edge(bool on, int x, int y, int width, int height);
 // GPU world view, slice 2: whether the CPU composite inside the world rectangle holds only the
 // overlay set over the given 565 key (then it is drawn keyed over the world target and uploaded
 // in full where it changed). Set once per rendered frame by GScreenClass::Render.

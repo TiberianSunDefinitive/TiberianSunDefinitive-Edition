@@ -141,6 +141,7 @@ class ThemeClass
 		char const * Base_Name(ThemeType index) const;
 		char const * Full_Name(ThemeType index) const;
 		int Max_Themes(void) const {return(Themes.Count());}
+		void Log_Requests(void);
 		int Play_Song(ThemeType index);
 		bool Seek_Fraction(float fraction);
 		bool Still_Playing(void) const;

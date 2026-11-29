@@ -62,6 +62,7 @@
 #include "themeplan.h"
 #include "vector.h"
 
+#include "audiolog.h"
 #include <algorithm>
 #include <random>
 #include <vector>
@@ -1320,4 +1321,13 @@ void ThemeClass::Play_Screen_Song(ThemeType theme)
 	LoopNext = true;
 	Play_Song(theme);
 	LoopNext = false;
+}
+
+
+/// <summary>Records the file each theme would play from (audiolog.h).</summary>
+void ThemeClass::Log_Requests(void)
+{
+	for (int index = 0; index < Themes.Count(); index++) {
+		Audio_Log_Request("music", Theme_File_Name((ThemeType)index));
+	}
 }

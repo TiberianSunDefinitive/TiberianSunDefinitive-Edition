@@ -464,6 +464,9 @@ class BuildingClass : public TechnoClass
 		virtual void Draw_Radial_Indicator(void) const override;
 		virtual void Draw_Pips(Point2D const & bottomleft, Point2D const & center, Rect const & rect) const override;
 		void Draw_Overlays(Point2D const & point, Rect const & cliprect) const;
+		// One rule for the readouts under a building (power figures, queue number): the place and the text size.
+		static constexpr float READOUT_TEXT_SIZE = 9.5f;
+		Point2D Readout_Point(Point2D const & point) const;
 		void Begin_Mode(BStateType bstate);
 		virtual void Draw_Extras(Point2D &point, Rect &rect);
 		virtual DirType Aim_Direction(AbstractClass * target) const;

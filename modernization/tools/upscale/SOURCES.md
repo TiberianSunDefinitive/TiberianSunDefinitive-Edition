@@ -64,3 +64,13 @@ Everything lives in `interp/` (own code `fp_*.py`; `.gitignore` keeps venv, weig
 | FILM code, commit 69f8708f08e62c2edf46a27616a4bfcf083e2076 (reference only) | https://github.com/google-research/frame-interpolation | Apache-2.0 (LICENSE file) | `interp/film_repo`, repo archived Oct 2025 |
 | FILM saved model (TF Hub `google/film/1`), `film.tar.gz`, 128,259,939 bytes, SHA-256 f1d044762913d2dba32a927c12b8b03384c04efe9bc9dd4cf6cbc13f98c3ded2 | https://tfhub.dev/google/film/1 (redirects to Kaggle Models, the repo README links the TF Hub release) | Repo is Apache-2.0 with no separate weight terms. The repo's own Google Drive folder returned 404; the Kaggle page did not render a licence line to me, so the weights' licence rests on the repo statement. Owner may veto. | `interp/weights/film` |
 | Python venv `interp/venv`: opencv-python-headless 5.1.0.95, tensorflow-cpu 2.21.0, keras 3.15.1, numpy 2.5.5, gdown 6.5.2, pillow | PyPI (official) | Apache-2.0 / MIT / BSD | RIFE runs in the existing ComfyUI embedded python (torch 2.14.1), CPU. Not installed: GIMM-VFI, Wan, any generative model. |
+
+## Round 7 downloads (SeedVR2 + 4x-SGI) (2026-11-29)
+Official Hugging Face / OpenModelDB weights, no login or API key; exact byte sizes and SHA-256 digests verified after download.
+
+| What | URL | Size (bytes) | SHA-256 | Licence |
+|---|---|---|---|---|
+| Comfy-Org/SeedVR2 (ByteDance SeedVR2 7B Sharp FP8 e4m3fn) (`seedvr2_7b_sharp_fp8_e4m3fn.safetensors`) | https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/diffusion_models/seedvr2_7b_sharp_fp8_e4m3fn.safetensors | 8,240,979,248 | 7602c5f70868d28e7730035e4e9d745b05d661c8f0a7eb758e63f9c8603596ef | Apache-2.0 |
+| Comfy-Org/SeedVR2 (ByteDance SeedVR2 3B FP8 e4m3fn) (`seedvr2_3b_fp8_e4m3fn.safetensors`) | https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/diffusion_models/seedvr2_3b_fp8_e4m3fn.safetensors | 3,392,794,232 | a0226eaa2c3e6f47ae5ce83225120f16479da890ced1a3bc32b1a14619787914 | Apache-2.0 |
+| Comfy-Org/SeedVR2 (SeedVR2 EMA VAE fp16) (`seedvr2_ema_vae_fp16.safetensors`) | https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/vae/seedvr2_ema_vae_fp16.safetensors | 501,324,814 | 20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1 | Apache-2.0 |
+| OpenModelDB 4x-SGI by ChrisNonyminus (Google Drive direct) (`4x-SGI.pth`) | https://drive.usercontent.google.com/download?id=1kNSz5f2_krdlsJ700DwH78OEPYkkcjW5&export=download&confirm=t | 66,961,958 | d6745bf5e30f5387b605a44eaa72b5e26585d145f516a9b377788b9c633eec58 | GPL-3.0-only |

@@ -39,7 +39,9 @@ class SpatialAudio
 			VOICE_CACHE_BYTES = 8 * 1024 * 1024	// Decoded voice lines kept between plays.
 		};
 
-		bool Init(void);
+		/// With no_device the engine mixes nothing and opens no device: a test run that only records requests.
+		bool Init(bool no_device = false);
+		void Log_Requests(void);
 		void Shutdown(void);
 		bool Available(void) const { return(Ready); }
 

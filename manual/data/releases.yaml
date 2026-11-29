@@ -210,4 +210,7 @@ releases:
     status: released
     date: '2026-12-01'
   - version: 26.11.26
+    status: released
+    date: '2026-12-02'
+  - version: 26.11.27
     status: development

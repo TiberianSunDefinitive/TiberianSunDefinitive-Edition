@@ -33,6 +33,7 @@ bool Spawner_Frame_Checksum(void);
  */
 bool Spawner_Background(void);
 void Spawner_Read_Background(void);
+bool Spawner_Audio_Log(void);
 void Spawner_Background_Request_Quit(void);
 bool Spawner_Background_Quit(void);
 bool Spawner_Background_Wait_Expired(unsigned start_ms);

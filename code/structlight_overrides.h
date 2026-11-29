@@ -55,6 +55,7 @@ static char const * const StructureGlintAnims[] = {
  */
 static char const * const StructureNoGroundLightAnims[] = {
 	"NAREFN_C",
+	"GASPOT_A",		// Light tower: the three marker lamps under its head stand 430 leptons up; their light was thrown from the foot instead, a yellow patch on the ground cut by the tower's own body.
 };
 
 /*

@@ -9183,9 +9183,7 @@ void TechnoClass::Draw_Text_Overlay(Point2D const & point1, Point2D const & poin
 				if (line > 0) readout += '\n';
 				readout += UnitIndLogic::Tidy_Readout(std::string(buffer + start, (size_t)length));
 			}
-			Point3D const dim = TClass->Lepton_Dimensions();
-			Point2D const near_corner = TacticalMap->Coord_To_Pixel_Absolute(Coord(dim.X / 2, dim.Y / 2, 0));
-			drawn = UnitInd_Text(point2 + near_corner + Point2D(0, (int)(9.0f + 5.5f * UnitInd_Scale())), readout.c_str(), low ? 0xFF6858 : 0xF4F8FC, 9.5f, 1);
+			drawn = UnitInd_Text(((BuildingClass const *)this)->Readout_Point(point2), readout.c_str(), low ? 0xFF6858 : 0xF4F8FC, BuildingClass::READOUT_TEXT_SIZE, 1);
 		}
 		if (!drawn) {
 			Plain_Text_Print(buffer, *LogicalSurface, cliprect, point2, WHITE, TBLACK, TextPrintType(TPF_CENTER|TPF_FULLSHADOW|TPF_EFNT), 0, 1);
