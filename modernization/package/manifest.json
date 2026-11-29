@@ -379,6 +379,17 @@
    "note": "Firestorm rules."
   },
   {
+   "path": "SPATIAL.INI",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Sound profiles, replaced game sounds and the ambient layer. Loose on purpose: the sound engine reads it before any archive is mounted, so a copy inside an archive is not found by the 26.11.26 game."
+  },
+  {
    "path": "SUNFIRST.MIX",
    "type": "file",
    "class": "required",
@@ -409,7 +420,7 @@
     "full",
     "public"
    ],
-   "note": "Project INI archive built from game-src/EXPAND99: 16 rule, mode and feature INI files, Taunts\\TAUNTS.INI and the 4 spatial-audio WAV files. The mode overlays named by Rules= in MODES.INI are in it."
+   "note": "Project INI archive built from game-src/EXPAND99: 15 rule, mode and feature INI files (SPATIAL.INI is not in it: it stays loose), Taunts\\TAUNTS.INI and the 4 spatial-audio WAV files. The mode overlays named by Rules= in MODES.INI are in it."
   },
   {
    "path": "EXPAND98.MIX",
