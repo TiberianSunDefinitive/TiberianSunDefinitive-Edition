@@ -1,18 +1,8 @@
 name: Manual
 
+# Fork: runs on pushes to main and on request. The Pages steps run only when the repository variable
+# PAGES_ENABLED is 'true' (a private repository on the free plan has no Pages).
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "manual/**"
-      - "README.md"
-      - "CONTRIBUTING.md"
-      - "AGENTS.md"
-      - "LICENSE.md"
-      - "docs/**"
-      - "code/**"
-      - "CMakeLists.txt"
-      - ".github/workflows/manual-pages.yml"
   push:
     branches: [main]
     paths:
@@ -33,12 +23,9 @@ permissions:
 jobs:
   validate-and-build:
     name: Validate and build manual
-    # A draft pull request validates nothing; the ready_for_review trigger above
-    # starts the check when the pull request is marked ready.
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     concurrency:
-      group: manual-validation-${{ github.event.pull_request.number || github.ref }}
+      group: manual-validation-${{ github.ref }}
       cancel-in-progress: true
     env:
       DOCS_SITE: https://${{ github.repository_owner }}.github.io
@@ -124,20 +111,20 @@ jobs:
         working-directory: manual/site
 
       - name: Configure GitHub Pages
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: vars.PAGES_ENABLED == 'true' && github.ref == 'refs/heads/main'
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
 
       - name: Upload Pages artifact
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: vars.PAGES_ENABLED == 'true' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: manual/site/dist
 
   deploy:
     name: Deploy manual to GitHub Pages
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: vars.PAGES_ENABLED == 'true' && github.ref == 'refs/heads/main'
     needs: validate-and-build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       pages: write

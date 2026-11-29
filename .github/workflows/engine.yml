@@ -1,18 +1,8 @@
 name: Engine
 
+# Fork: a private repository on the free plan has limited Actions minutes and Windows runners count double, so
+# the build runs on pushes to main (one per release) and on request, not on pull requests or other branches.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "code/**"
-      - "cmake/**"
-      - "tests/**"
-      - "thirdparty/**"
-      - "CMakeLists.txt"
-      - ".gitmodules"
-      - ".github/msvc-problem-matcher.json"
-      - ".github/workflows/engine.yml"
-      - ".github/workflows/engine-build.yml"
   push:
     branches: [main]
     paths:
@@ -31,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: engine-${{ github.event.pull_request.number || github.ref }}
+  group: engine-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -39,7 +29,6 @@ jobs:
     name: Build
     # A draft pull request builds nothing; the ready_for_review trigger above
     # starts the build when the pull request is marked ready.
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     uses: ./.github/workflows/engine-build.yml
     with:
       artifact-prefix: opents

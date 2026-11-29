@@ -144,19 +144,25 @@ add_subdirectory(vqalib)
 #
 # The library is compiled from its sources. The prebuilt lib/OpenTSModernization.lib is Win32-only
 # and stays reachable for a Win32 build with OPENTS_MODERNIZATION_FROM_SOURCE=OFF.
-# Where the modernization folder is: $SUN_DEV_DIR/modernization when SUN_DEV_DIR is set, else the folder beside the
-# checkout (the main checkout and a worktree both sit one or two levels below the folder that holds it), else the old place.
+# Where the modernization folder is, first match wins: an explicit -DOPENTS_MODERNIZATION_DIR (the cache entry
+# below), $SUN_DEV_DIR/modernization when SUN_DEV_DIR is set, a modernization folder inside the repository root (the
+# published layout), the folder beside the checkout (the main checkout and a worktree both sit one or two levels
+# below the folder that holds it), else the old place.
 set(_OPENTS_MOD_DEFAULT "c:/Westwood/SUN/modernization")
-if(DEFINED ENV{SUN_DEV_DIR} AND EXISTS "$ENV{SUN_DEV_DIR}/modernization/src")
-    set(_OPENTS_MOD_DEFAULT "$ENV{SUN_DEV_DIR}/modernization")
-else()
-    foreach(_ots_cand "${CMAKE_CURRENT_LIST_DIR}/../../modernization" "${CMAKE_CURRENT_LIST_DIR}/../../../modernization")
-        if(EXISTS "${_ots_cand}/src")
-            get_filename_component(_OPENTS_MOD_DEFAULT "${_ots_cand}" ABSOLUTE)
-            break()
-        endif()
-    endforeach()
+set(_ots_cands)
+if(DEFINED ENV{SUN_DEV_DIR})
+    list(APPEND _ots_cands "$ENV{SUN_DEV_DIR}/modernization")
 endif()
+list(APPEND _ots_cands
+    "${CMAKE_CURRENT_LIST_DIR}/../modernization"
+    "${CMAKE_CURRENT_LIST_DIR}/../../modernization"
+    "${CMAKE_CURRENT_LIST_DIR}/../../../modernization")
+foreach(_ots_cand IN LISTS _ots_cands)
+    if(EXISTS "${_ots_cand}/src")
+        get_filename_component(_OPENTS_MOD_DEFAULT "${_ots_cand}" ABSOLUTE)
+        break()
+    endif()
+endforeach()
 set(OPENTS_MODERNIZATION_DIR "${_OPENTS_MOD_DEFAULT}" CACHE PATH "Modernization library root (include, lib, src)")
 option(OPENTS_MODERNIZATION_FROM_SOURCE "Compile the modernization library from its sources" ON)
 
