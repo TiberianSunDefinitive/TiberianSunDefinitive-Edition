@@ -154,14 +154,14 @@ A vehicle carrying [`Weeder=yes`](/keys/weeder/#scope-unittype) takes the vein b
 
 ### Finding a patch
 
-A harvester that is not full first heads back to the patch it recorded on its last trip, and otherwise searches out to [`TiberiumFarScan`](/keys/tiberiumfarscan/). The plain search takes the harvester's own cell when that is already Tiberium ground; otherwise it walks outward one ring at a time and takes the richest qualifying cell in the first ring that yields any. A cell is skipped when any of these holds, tested in this order:
+A harvester that is not full first heads back to the patch it recorded on its last trip, and otherwise searches out to [`TiberiumFarScan`](/keys/tiberiumfarscan/). The search takes the harvester's own cell when that is already Tiberium ground; otherwise it scans every cell inside that radius and prefers a **field edge** — a Tiberium cell with at least one neighbor that is not Tiberium, or that lies outside the playable area. Among those edges it takes the cell closest to the house's nearest building named in the harvester's [`Dock`](/keys/dock/) list, and the richest cell when two sit at the same distance. With no dock standing it uses distance from the harvester instead. A cell that is not an edge is used only when the scan finds no edge at all. A cell is skipped when any of these holds, tested in this order:
 
 1. it lies outside the playable area;
 2. the match is a campaign, the local player owns the harvester, and the cell is shrouded;
 3. it sits in a different [movement zone](/glossary/#movement-zone) from the harvester's destination;
 4. the harvester could not enter it, or it is not Tiberium ground.
 
-A computer-controlled harvester in a skirmish or multiplayer game uses a weighted search instead. It scans every ring out to the limit, offers only the first cell of each unbroken run along a side so that the candidates spread across the field, and draws one at random with a weight of at least 1 taken from the cell's worth divided by the ring's span over the number of harvesters the house owns. That census counts the first entry of [`HarvesterUnit`](/keys/harvesterunit/) whatever the searching vehicle's own type is.
+Player and computer harvesters use that same pick. A cell already occupied by another harvester fails the enter test, so the next-nearest home-side edge is taken.
 
 With no patch and nowhere to go, the harvester is marked useless, its house is flagged short of Tiberium, and it retries after 7 seconds; the idle branch sends it to the repair bay when the house owns one and to hunt otherwise.
 

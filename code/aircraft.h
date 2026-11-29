@@ -88,6 +88,7 @@ class AircraftClass : public FootClass, public IFlyControl
 		virtual int Do_MISSION_MOVE(void) override;
 		virtual int Do_MISSION_ENTER(void) override;
 		virtual int Do_MISSION_GUARD(void) override;
+		bool Near_Friendly_Structure(void) const;
 		virtual int Do_MISSION_GUARD_AREA(void) override;
 		virtual int Do_MISSION_PATROL(void) override;
 
@@ -113,6 +114,11 @@ class AircraftClass : public FootClass, public IFlyControl
 		AbstractClass * Good_LZ(void) const;
 		virtual DirType Fire_Direction(void) const override;
 		virtual bool Can_Player_Fire(void) const override;
+		bool Can_Engage_Air(void) const;
+		bool Engage_Air_Threat(void);
+		bool Target_Hidden_Unfirable(void) const;
+		bool Fires_While_Moving(void);
+		bool Can_Shoot_In_Motion(void);
 		virtual FireErrorType Can_Fire(AbstractClass * target, int which) const override;
 		virtual bool Should_Delete_Off_Map(void) override;
 
@@ -131,6 +137,9 @@ class AircraftClass : public FootClass, public IFlyControl
 		**	object interacts with the map and thus indirectly controls rendering.
 		*/
 		virtual void Look(bool incremental=false, bool=false) override;
+		virtual int Look_Range(void) const override;
+		bool Is_Rotorcraft(void) const;
+		void Process_Rotor_Wash(void);
 		void Draw_Rotors(Point2D const & xy, Rect const & cliprect) const;
 		virtual int Exit_Object(TechnoClass *) override;
 		virtual void Draw_It(Point2D const & point, Rect const & cliprect) const override;
@@ -157,7 +166,7 @@ class AircraftClass : public FootClass, public IFlyControl
 		void Drop_Off_Cargo(void);
 		virtual void AI(void) override;
 		virtual bool Enter_Idle_Mode(bool initial = false, bool = true) override;
-		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, int & param) override;
+		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, intptr_t & param) override;
 		virtual void Scatter(Coord const & threat, bool forced=false, bool nokidding=false) override;
 
 		/*
@@ -222,6 +231,29 @@ class AircraftClass : public FootClass, public IFlyControl
 		 * flag will be set to true.
 		 */
 		bool IsReadyToCommence;
+
+		/*
+		 * Consecutive game frames the current target has been one this aircraft cannot fire
+		 * on. When it reaches Rule->AircraftGiveUpFrames the target is dropped.
+		 */
+		int CantFireFrames;
+
+		/*
+		 * The weapon (0 primary, 1 secondary) the attack mission uses for the current pass.
+		 * It changes only when a new attack location is picked, because the locomotor reads
+		 * it through Is_Strafe and must see the same answer for a whole pass.
+		 */
+		int ActiveWeapon;
+
+		// Diagnostic only: the game frame of the last "cannot fire" log line. Not saved or checksummed.
+		int CantFireLogFrame;
+
+		bool Is_Target_Unfirable(void) const;
+		bool Weapon_Can_Hit(AbstractClass * target, int which) const;
+		bool Secondary_Engages_Air(void) const;
+		int Pick_Attack_Weapon(void) const;
+		WeaponTypeClass const * Active_Weapon(void) const;
+		void Log_Cant_Fire(char const * state);
 
 		int Do_MISSION_MOVE_Carryall(void);
 		int Do_MISSION_MOVE_Normal(void);

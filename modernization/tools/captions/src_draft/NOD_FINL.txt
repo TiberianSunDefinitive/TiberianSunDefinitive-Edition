@@ -1,0 +1,29 @@
+# NOD_FINL  (141.2s)  sources: MOVIES02/NOD_FINL.VQA
+# dropped (hallucination): 0.56 1.38 Thank you for watching!
+6.26 7.06 | | Peaceful,  ## only heard by large_clips_f
+7.46 7.96 | | Peaceful, isn't it?
+#     alt large_clips_f: isn't it?
+#     alt large_novad_f: isn't it?
+9.27 9.53 | | I don't know.  ## low-confidence 0.04
+12.10 12.74 | | No!  ## only heard by large_novad_f
+19.76 20.40 | | Good  ## only heard by large_novad_f
+20.37 21.11 | | Good welcome, citizens.
+21.57 26.23 | | It is with the highest honor and the greatest joy that I bring you, Cain.
+26.16 27.00 | | this  ## low-confidence 0.01
+28.02 31.80 | | This morning was the most glorious morning in the history of the Earth.
+33.86 40.82 | | Peace is upon us, a gift to every man, woman, and child from the Brotherhood of Nod.
+42.77 43.31 | | Victory!
+43.94 44.56 | | victory  ## only heard by large_novad_f
+44.85 48.05 | | Not just for our people, but for our species!
+50.04 50.88 | | The  ## only heard by large_novad_f
+50.64 53.02 | | The time for questioning is over.
+54.55 58.31 | | Rising from our trenches, our bunkers, our factories.
+58.87 63.65 | | We must all now partake in the technology of peace.
+65.49 68.47 | | One purpose, one vision.
+70.26 72.30 | | Tiberium is the way and the life.
+74.48 78.34 | | Today the sun rises on a new world, and a new people.
+80.06 82.52 | | The is  ## only heard by large_novad_f
+80.63 80.99 | | The end.  ## only heard by large_clips_f
+82.29 83.07 | | It's the beginning.  ## only heard by large_clips_f
+119.30 128.48 | | To be continued...  ## low-confidence 0.02
+# dropped (hallucination): 138.38 141.18 Thanks for watching!

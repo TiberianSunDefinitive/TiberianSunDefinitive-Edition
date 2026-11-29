@@ -1,0 +1,8 @@
+miniaudio v0.11.26 -- https://miniaud.io -- by David Reid (mackron)
+
+Used for the world (spatial) audio system (code/spatialaudio.cpp). The single header is
+thirdparty/miniaudio/miniaudio.h and it is compiled by code/miniaudio_impl.c.
+
+miniaudio is dual-licensed: public domain (Unlicense) or MIT No Attribution, at your choice.
+The full text of both is at the end of miniaudio.h. It also embeds dr_wav (WAV and ADPCM
+decoding), likewise public domain / MIT-0.

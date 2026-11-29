@@ -152,8 +152,33 @@ void Test_Reader(void)
 void Test_Event_Contract(void)
 {
 	Check(EventClass::LATENCYFUDGE == 35, "the last inherited event keeps numeric ID 35");
-	Check(EventClass::LAST_EVENT == 36, "the decoder preserves the inherited event range");
-	Check(sizeof(EventClass) == 46 && EnvelopeSize == 17, "full and envelope event layouts match the legacy wire");
+	Check(EventClass::PAVE_PLAN == 49 && EventClass::DROP_CUTOFF == 50, "the added events keep their numbers");
+	Check(EventClass::STANCE_SET == 51 && EventClass::DROP_REPORT == 52 && EventClass::DROP_QUERY == 53 && EventClass::DROP_NEED == 54
+		&& EventClass::DROP_RELAY == 55 && EventClass::LAST_EVENT == 56, "the drop agreement events follow the highest event in use");
+	Check(EventClass::EventLength[EventClass::STANCE_SET] == sizeof(std::declval<EventClass>().Data.Stance),
+		"the stance order carries the unit and the stance");
+	Check(EventClass::PAVE_PLAN == 49, "the pavement plan order keeps numeric ID 49");
+	Check(EventClass::EventLength[EventClass::PAVE_PLAN] == sizeof(std::declval<EventClass>().Data.PavePlan),
+		"the pavement plan order carries the type, the flags and two cells");
+	Check(std::strcmp(EventClass::EventNames[EventClass::PAVE_PLAN], "PAVE_PLAN") == 0, "the pavement plan order is named in the event table");
+	Check(EventClass::WALL_PLAN == 48, "the wall plan order keeps numeric ID 48");
+	Check(EventClass::EventLength[EventClass::WALL_PLAN] == sizeof(std::declval<EventClass>().Data.WallPlan),
+		"the wall plan order carries the type, the mode and two cells");
+	Check(EventClass::BUILD_QUEUE == 47, "the build queue selection keeps numeric ID 47");
+	Check(EventClass::EventLength[EventClass::BUILD_QUEUE] == sizeof(std::declval<EventClass>().Data.General),
+		"the build queue selection carries one value");
+	Check(EventClass::HORDE_SEND_NOW == 45, "the Horde Defence send now order keeps numeric ID 45");
+	Check(EventClass::EventLength[EventClass::HORDE_SEND_NOW] == 0, "the Horde Defence send now order carries no data");
+	Check(EventClass::HORDE_VOTE_HARDER == 46, "the Horde Defence difficulty vote keeps numeric ID 46");
+	Check(EventClass::EventLength[EventClass::HORDE_VOTE_HARDER] == 0, "the Horde Defence difficulty vote carries no data");
+	Check(EventClass::PRONE_HOLD == 44, "the prone hold order keeps numeric ID 44");
+	Check(EventClass::EventLength[EventClass::PRONE_HOLD] == sizeof(std::declval<EventClass>().Data.Stance),
+		"the prone hold order carries the soldier and the switch");
+	Check(EventClass::REVERSE_MOVE == 43, "the reverse move order keeps numeric ID 43");
+	Check(EventClass::EventLength[EventClass::REVERSE_MOVE] == sizeof(std::declval<EventClass>().Data.NavCom),
+		"the reverse move order carries the unit and the cell");
+	Check(std::strcmp(EventClass::EventNames[EventClass::REVERSE_MOVE], "REVERSE_MOVE") == 0, "the reverse move order is named in the event table");
+	Check(sizeof(EventClass) == 46 && EnvelopeSize == 18, "the envelope carries the checksum parts byte on top of the legacy wire");
 }
 
 
@@ -216,6 +241,21 @@ void Test_Envelope_Rules(void)
 			NetPacket::Decode_Event_Packet(framesync, encoding, Sender),
 			NetPacket::DecodeError::FRAMESYNC_NOT_ALONE,
 			"FRAMESYNC rejects every trailing byte");
+
+		for (std::uint8_t drop_type : {EventClass::DROP_CUTOFF, EventClass::DROP_REPORT, EventClass::DROP_QUERY, EventClass::DROP_NEED}) {
+			Bytes cutoff = Envelope(drop_type);
+			result = NetPacket::Decode_Event_Packet(cutoff, encoding, Sender);
+			char label[96];
+			std::snprintf(label, sizeof(label), "a sole %s is accepted, exposed, and not queued", EventClass::EventNames[drop_type]);
+			Check(result.Succeeded() && result.Events.empty() && result.HasEnvelope && result.Envelope.Type == drop_type, label);
+
+			cutoff.push_back(std::byte{0});
+			std::snprintf(label, sizeof(label), "%s rejects every trailing byte", EventClass::EventNames[drop_type]);
+			Check_Error(
+				NetPacket::Decode_Event_Packet(cutoff, encoding, Sender),
+				NetPacket::DecodeError::FRAMESYNC_NOT_ALONE,
+				label);
+		}
 	}
 
 	Bytes nested = Compressed_Packet();
@@ -323,7 +363,9 @@ void Test_Full_Compressed_Table(void)
 {
 	for (int index = 0; index < EventClass::LAST_EVENT; index++) {
 		std::uint8_t const type = static_cast<std::uint8_t>(index);
-		if (type == EventClass::FRAMEINFO || type == EventClass::FRAMESYNC) {
+		if (type == EventClass::FRAMEINFO || type == EventClass::FRAMESYNC || type == EventClass::DROP_CUTOFF
+			|| type == EventClass::DROP_REPORT || type == EventClass::DROP_QUERY || type == EventClass::DROP_NEED
+			|| type == EventClass::DROP_RELAY) {
 			continue;
 		}
 
@@ -410,6 +452,37 @@ void Test_Mega_Mission(void)
 		NetPacket::Decode_Event_Packet(packet, NetPacket::Encoding::COMPRESSED, Sender),
 		NetPacket::DecodeError::TRUNCATED_MEGAMISSION,
 		"a truncated repeated MEGAMISSION rejects the whole packet");
+}
+
+
+// Two reverse orders in one packet arrive whole and in order, each with its own unit and cell.
+void Test_Reverse_Move(void)
+{
+	using NavComType = decltype(std::declval<EventClass>().Data.NavCom);
+	std::size_t const data_size = EventClass::EventLength[EventClass::REVERSE_MOVE];
+	std::array<int, 4> const first{2, 1201, 4, 0x00300041};
+	std::array<int, 4> const second{2, 1202, 4, 0x00300042};
+	static_assert(sizeof(first) == sizeof(NavComType), "the test record matches the {Whom, Where} layout");
+
+	Bytes packet = Compressed_Packet();
+	Add_Compressed_Event(packet, EventClass::REVERSE_MOVE, std::as_bytes(std::span(first)));
+	Add_Compressed_Event(packet, EventClass::REVERSE_MOVE, std::as_bytes(std::span(second)));
+
+	NetPacket::DecodeResult result = NetPacket::Decode_Event_Packet(packet, NetPacket::Encoding::COMPRESSED, Sender);
+	Check(data_size == sizeof(first) && result.Succeeded() && result.Events.size() == 3, "two REVERSE_MOVE events decode from one packet");
+	if (result.Succeeded() && result.Events.size() == 3) {
+		Check(result.Events[1].Event.Type == EventClass::REVERSE_MOVE && result.Events[1].Event.ID == Sender,
+			"a REVERSE_MOVE keeps its type and sender");
+		Check(std::memcmp(&result.Events[1].Event.Data.NavCom, first.data(), sizeof(first)) == 0
+			&& std::memcmp(&result.Events[2].Event.Data.NavCom, second.data(), sizeof(second)) == 0,
+			"each REVERSE_MOVE keeps its own unit and cell");
+	}
+
+	packet.pop_back();
+	Check_Error(
+		NetPacket::Decode_Event_Packet(packet, NetPacket::Encoding::COMPRESSED, Sender),
+		NetPacket::DecodeError::TRUNCATED_EVENT,
+		"a truncated REVERSE_MOVE rejects the whole packet");
 }
 
 
@@ -872,6 +945,103 @@ void Test_Global_Packets(void)
 }	// namespace
 
 
+namespace {
+
+Bytes Relay_Envelope(int relayer, unsigned int command_frame, unsigned short ordinal, int victim)
+{
+	EventClass head;
+	std::memset(&head, 0, sizeof(head));
+	head.Type = EventClass::DROP_RELAY;
+	head.Frame = Frame;
+	head.ID = relayer;
+	head.Data.DropCutoff.CutFrame = command_frame;
+	head.Data.DropCutoff.Count = ordinal;
+	head.Data.DropCutoff.Delay = 4;
+	head.Data.DropCutoff.House = static_cast<unsigned char>(victim);
+	Bytes bytes(sizeof(head));
+	std::memcpy(bytes.data(), &head, sizeof(head));
+	bytes.resize(EnvelopeSize);
+	return(bytes);
+}
+
+
+void Test_Relay(void)
+{
+	// A command of house 1, relayed by house 3 (the demultiplexer sender).
+	EventClass command;
+	std::memset(&command, 0, sizeof(command));
+	command.Type = EventClass::SELL;
+	command.Frame = 140;
+	command.ID = 1;
+	std::array<std::byte, 64> body{};
+	std::size_t const body_length = NetPacket::Encode_Relay_Body(command, body);
+	Check(body_length == 1 + EventClass::EventLength[EventClass::SELL], "a relay body is the type byte and the compact data");
+
+	Bytes packet = Relay_Envelope(Sender, 140, 77, 1);
+	Append_Bytes(packet, std::span<std::byte const>(body.data(), body_length));
+	NetPacket::DecodeResult result = NetPacket::Decode_Event_Packet(packet, NetPacket::Encoding::COMPRESSED, Sender);
+	Check(result.Succeeded() && result.HasEnvelope && result.Envelope.Type == EventClass::DROP_RELAY && result.Events.size() == 2,
+		"a relay packet decodes to its envelope and one command");
+	Check(result.Succeeded() && result.Events.size() == 2 && result.Events[1].Event.Type == EventClass::SELL
+		&& result.Events[1].Event.ID == 1 && result.Events[1].Event.Frame == 140,
+		"the relayed command keeps its owner and its original frame");
+	Check(result.Succeeded() && result.Envelope.ID == Sender, "the envelope names the relayer, not the owner");
+
+	Check_Error(NetPacket::Decode_Event_Packet(packet, NetPacket::Encoding::COMPRESSED, Sender + 1),
+		NetPacket::DecodeError::SENDER_MISMATCH, "a relay must come from the connection it names");
+	Check(!NetPacket::Decode_Event_Packet(packet, NetPacket::Encoding::UNCOMPRESSED, Sender).Succeeded(),
+		"an uncompressed stream carries no relays");
+
+	Bytes trailing = packet;
+	trailing.push_back(std::byte{0});
+	Check_Error(NetPacket::Decode_Event_Packet(trailing, NetPacket::Encoding::COMPRESSED, Sender),
+		NetPacket::DecodeError::TRAILING_BYTES, "a relay carries exactly one command");
+
+	Bytes truncated = packet;
+	truncated.pop_back();
+	Check_Error(NetPacket::Decode_Event_Packet(truncated, NetPacket::Encoding::COMPRESSED, Sender),
+		NetPacket::DecodeError::TRUNCATED_EVENT, "a relay cut short is refused");
+
+	Bytes empty = Relay_Envelope(Sender, 140, 77, 1);
+	Check_Error(NetPacket::Decode_Event_Packet(empty, NetPacket::Encoding::COMPRESSED, Sender),
+		NetPacket::DecodeError::TRUNCATED_EVENT, "a relay with no command is refused");
+
+	std::array<std::uint8_t, 6> const refused = {EventClass::FRAMEINFO, EventClass::FRAMESYNC, EventClass::DROP_CUTOFF, EventClass::DROP_RELAY,
+		EventClass::ADDPLAYER, EventClass::LAST_EVENT};
+	for (std::uint8_t bad : refused) {
+		Bytes forged = Relay_Envelope(Sender, 140, 77, 1);
+		forged.push_back(static_cast<std::byte>(bad));
+		forged.insert(forged.end(), 32, std::byte{0});
+		char label[96];
+		std::snprintf(label, sizeof(label), "a relay may not carry type %d", static_cast<int>(bad));
+		Check(!NetPacket::Decode_Event_Packet(forged, NetPacket::Encoding::COMPRESSED, Sender).Succeeded(), label);
+	}
+
+	Bytes late = Relay_Envelope(Sender, 0xFFFFFFFFu, 77, 1);
+	Append_Bytes(late, std::span<std::byte const>(body.data(), body_length));
+	Check_Error(NetPacket::Decode_Event_Packet(late, NetPacket::Encoding::COMPRESSED, Sender),
+		NetPacket::DecodeError::INVALID_FRAME_ARITHMETIC, "a relayed command frame beyond the frame range is refused");
+
+	EventClass response;
+	std::memset(&response, 0, sizeof(response));
+	response.Type = EventClass::RESPONSE_TIME;
+	response.Data.FrameInfo.Delay = 42;
+	std::size_t const response_length = NetPacket::Encode_Relay_Body(response, body);
+	Bytes timed = Relay_Envelope(Sender, 140, 78, 1);
+	Append_Bytes(timed, std::span<std::byte const>(body.data(), response_length));
+	NetPacket::DecodeResult timed_result = NetPacket::Decode_Event_Packet(timed, NetPacket::Encoding::COMPRESSED, Sender);
+	Check(timed_result.Succeeded() && timed_result.Events.size() == 2 && timed_result.Events[1].Event.Data.FrameInfo.Delay == 42,
+		"a relayed RESPONSE_TIME keeps its byte at FrameInfo.Delay");
+
+	Check(!NetPacket::Is_Relayable(EventClass::ADDPLAYER) && !NetPacket::Is_Relayable(EventClass::FRAMEINFO)
+		&& !NetPacket::Is_Relayable(EventClass::DROP_QUERY) && NetPacket::Is_Relayable(EventClass::MEGAMISSION),
+		"only ordinary commands may be relayed");
+	std::array<std::byte, 2> tiny{};
+	Check(NetPacket::Encode_Relay_Body(command, tiny) == 0, "a body that does not fit is not written");
+}
+
+}	// namespace
+
 int main(void)
 {
 	Test_Reader();
@@ -880,7 +1050,9 @@ int main(void)
 	Test_Frame_Arithmetic();
 	Test_Event_Semantics();
 	Test_Full_Compressed_Table();
+	Test_Relay();
 	Test_Mega_Mission();
+	Test_Reverse_Move();
 	Test_Add_Player();
 	Test_Uncompressed();
 	Test_Datagram_Admission();

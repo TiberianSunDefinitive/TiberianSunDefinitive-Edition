@@ -76,6 +76,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "ambience.h"
 
 #include "cell.h"
 
@@ -89,17 +90,27 @@
 #include "_surface.h"
 #include "_tactica.h"
 #include "abuffer.h"
+#include "achievements.h"
 #include "anim.h"
 #include "astar.h"
 #include "bench.h"
+#include "buildgrid.h"
+#include "buildplan.h"
+#include "paveplan.h"
+#include "rulegate.h"
+#include "wallrise.h"
 #include "building.h"
 #include "builtype.h"
 #include "combat.h"
 #include "dbgprint.h"
 #include "draw.h"
 #include "dsurface.h"
+#include "shroudfx.h"
 #include "fog.h"
+#include "gamemode.h"
 #include "globals.h"
+#include "gpusprite.h"
+#include "horde.h"
 #include "houstype.h"
 #include "incdec.h"
 #include "infatype.h"
@@ -118,10 +129,14 @@
 #include "scheme.h"
 #include "session.h"
 #include "shapeset.h"
+#include "spritefx.h"
+#include "damagefx.h"
 #include "smudtype.h"
 #include "sun.h"
 #include "super.h"
 #include "suprtype.h"
+#include "survivorcrates.h"
+#include "survivorpick.h"
 #include "tactical.h"
 #include "tag.h"
 #include "terrain.h"
@@ -134,6 +149,7 @@
 #include "vox.h"
 #include "warhead.h"
 
+#include "shroudsync.h"
 #include "bench.hh"
 #include "ramp.hh"
 #include "tube.hh"
@@ -372,6 +388,39 @@ int CellClass::Preview_Cell_Color(unsigned char & unknown, bool terrainonly) con
 	IsometricTileTypeClass * next_isotype = ittype->Next_Tile_From_Set(icon);
 	unsigned short * tile = next_isotype->Preview_Tile(SubTile, Height);
 	return(((tile[0] << 16) | tile[1]));
+}
+
+
+/// <summary>
+/// Fetches the terrain tile artwork record for this cell.
+/// This routine is used by the map preview, which samples the real tile art instead of the two
+/// baked colors. The artwork is loaded if it is not in memory yet.
+/// </summary>
+/// <returns>Returns with the record of the standard sized diamond tile art under this cell, or
+/// NULL if the cell has no art of that kind.</returns>
+IsoTileRecord const * CellClass::Terrain_Art(void) const
+{
+	IsometricTileTypeClass * ittype = NULL;
+	int subtile = 0;
+	int icon = 0;
+	Fetch_Icon(ittype, subtile, &icon, true);
+	if (ittype == NULL) {
+		return(NULL);
+	}
+
+	IsometricTileTypeClass * next = ittype->Next_Tile_From_Set(icon);
+	if (next == NULL) {
+		return(NULL);
+	}
+	if (next->ImageData == NULL && next->IsFileLoaded) {
+		next->Load_Tile_Image();
+	}
+
+	IsoTileSet const * set = (IsoTileSet const *)next->ImageData;
+	if (set == NULL || set->Pixel_Width() != 48 || set->Pixel_Height() != 24 || subtile < 0 || subtile >= set->Tile_Count()) {
+		return(NULL);
+	}
+	return(set->Fetch_Record_Pointer_Unsafe(subtile));
 }
 
 
@@ -706,12 +755,14 @@ ObjectClass * CellClass::Cell_Object(Point2D const & xy, bool bridge) const
  *   06/25/1996 JLB : Handles different locomotion types.                                      *
  *   10/05/1996 JLB : Checks for crushable walls and crushable object.                         *
  *=============================================================================================*/
-bool CellClass::Is_Clear_To_Build(SpeedType loco, BuildingTypeClass * what, HouseClass * who) const
+bool CellClass::Is_Clear_To_Build(SpeedType loco, BuildingTypeClass * what, HouseClass * who, bool ignore_ramp, bool ignore_structure) const
 {
 	/*
 	**	During scenario initialization, passability is always guaranteed.
 	*/
 	if (ScenarioInit) return(true);
+
+	if (what != NULL && Horde::Blocks_Build(CellID)) return(false);
 
 	if (what) {
 		if (what->IsLaserFence) {
@@ -744,7 +795,8 @@ bool CellClass::Is_Clear_To_Build(SpeedType loco, BuildingTypeClass * what, Hous
 					return(false);
 				}
 
-				if (Cell_Building() != NULL) {
+				// ignore_structure asks whether the cell would take pavement under the structure standing on it (paveplan.h).
+				if (!ignore_structure && Cell_Building() != NULL) {
 					return(false);
 				}
 			}
@@ -820,7 +872,10 @@ bool CellClass::Is_Clear_To_Build(SpeedType loco, BuildingTypeClass * what, Hous
 			}
 		}
 
-		if (!Debug_Map || OverlayTypes[Overlay]->IsWall) {
+		// ignore_structure also lets a pavement tile go under the house's own wall (paveplan.h).
+		if (ignore_structure && what != NULL && what->ToTile != NULL && OverlayTypes[Overlay]->IsWall && owner == who) {
+			// The cell takes the tile with the wall standing on it.
+		} else if (!Debug_Map || OverlayTypes[Overlay]->IsWall) {
 			return(false);
 		}
 	}
@@ -831,7 +886,11 @@ bool CellClass::Is_Clear_To_Build(SpeedType loco, BuildingTypeClass * what, Hous
 	**	for the purposes of building.
 	*/
 	if (loco == SPEED_NONE) {
-		if (Is_Bridge_Here() || WasUnderBridge || Ramp != RAMP_NONE) {
+		// An overlay wall may stand on a straight ramp (RuleGate::Walls_On_Slopes); it is drawn lifted to the slope's middle.
+		bool const slope_wall = what != NULL && what->IsWall && what->ToOverlay != NULL && what->ToOverlay->IsWall
+			&& Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH && RuleGate::Walls_On_Slopes() && who != NULL && who->Is_Human_Player();
+		// ignore_ramp asks whether the cell would take pavement once levelled (paveplan.h).
+		if (Is_Bridge_Here() || WasUnderBridge || (Ramp != RAMP_NONE && !slope_wall && !ignore_ramp)) {
 			return(false);
 		}
 
@@ -859,6 +918,7 @@ bool CellClass::Is_Clear_To_Build(SpeedType loco, BuildingTypeClass * what, Hous
 /// <returns>true if the cell's tile type was changed by this call.</returns>
 bool CellClass::Fixup_LAT(void)
 {
+	ShroudSync::TerrainWatch terrain_watch(ITType, SubTile, Height);
 	/*
 	 * Fetch the ranges of the LAT transition tile sets. A range is invalid
 	 * (and its family is skipped) if the theater lacks the tile set.
@@ -1222,6 +1282,7 @@ void CellClass::Set_Wall_Owner(void)
  *=============================================================================================*/
 void CellClass::Recalc_Attributes(int cell_height)
 {
+	ShroudSync::TerrainWatch terrain_watch(ITType, SubTile, Height);
 	if (this == &BlubCell) {
 		return;
 	}
@@ -1432,6 +1493,7 @@ void CellClass::Destroy_Bridge(void)
 		}
 
 		Map.PendingBridgeCells.Add(CellID);
+		Ambience::Event(Ambience::EVENT_COLLAPSE, Cell_Coord());	// Sound only; queues, touches no game state.
 
 		if (Rule->BridgeExplosions.Count() > 0 && Random_Double(0.0, 1.0) < 0.95) {
 			Coord coord = CellID;
@@ -1759,7 +1821,11 @@ void CellClass::Occupy_Down(ObjectClass * object, bool bridge)
 	**	If being placed down on a visible square, then flag this
 	**	techno object as being revealed to the player.
 	*/
-	if (!Map.Is_Shrouded(Cell_Coord()) && !Map.Is_Fogged(Cell_Coord()) || Session.Type != GAME_NORMAL) {
+	if (Session.Type != GAME_NORMAL) {
+		object->Revealed(PlayerPtr);
+	} else if (object->Is_Techno() && ((TechnoClass *)object)->IsOwnedByPlayer) {
+		object->Revealed(PlayerPtr);
+	} else if (Debug_Map && !Map.Is_Shrouded(Cell_Coord()) && !Map.Is_Fogged(Cell_Coord())) {
 		object->Revealed(PlayerPtr);
 	}
 
@@ -1906,6 +1972,12 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 	point.X = ISO_TILE_PIXEL_W / 2;
 
 	bool ok = false;
+
+	// The paint brush is drawn instead while a pavement type is carried: one cell, widened by a drag (paveplan.h).
+	if (PavePlan::Brush_Active()) {
+		return(ok);
+	}
+
 	if (IsCursorHere) {
 
 		/*
@@ -1968,12 +2040,14 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 
 				/*
 				 * Normal placement. The footprint must be clear to build, and a
-				 * tile-laying building may not be placed on top of a road.
+				 * tile-laying building may not be placed on top of a road. Pavement
+				 * that levels takes each cell's verdict from its plan (paveplan.h).
 				 */
+				bool const paves = ptype->ToTile != NULL && ptype->IsPaveLevels && RuleGate::Pavement_Levels();
 				if (Map.ProximityCheck && Map.PendingObject != NULL
 						&& Map.PendingObject->RTTI == RTTI_BUILDINGTYPE
-						&& Is_Clear_To_Build(loco, ptype, PlayerPtr)
-						&& !(ptype->ToTile != NULL && Land == LAND_ROAD)) {
+						&& (paves ? PavePlan::Cursor_Cell_Ok(*this)
+							: (Is_Clear_To_Build(loco, ptype, PlayerPtr) && !(ptype->ToTile != NULL && Land == LAND_ROAD)))) {
 					ok = true;
 				}
 			}
@@ -1987,12 +2061,22 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 			? SHAPE_ZERO_ALPHA|SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_TRANSLUCENT50
 			: SHAPE_NONZERO_ALPHA|SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_TRANSLUCENT50);
 
-		if (ok) {
-			Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet *)DisplayClass::PlacementShapes,
-				0, point + xpoint, cliprect, flags, 0, height_offset);
-		} else {
-			Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet *)DisplayClass::PlacementShapes,
-				Ramp + 1, point + xpoint, cliprect, flags, 0, height_offset);
+		/*
+		 * The build-area display draws the footprint cell itself (buildgrid.h): solid green
+		 * where the cell accepts the object, solid red with a cross where it does not, and an
+		 * outline round the whole footprint. The old cursor shape is kept for the map editor
+		 * and for a surface the display cannot blend into.
+		 */
+		bool const movable = !ok && Map.ProximityCheck && Map.PendingObject->RTTI == RTTI_BUILDINGTYPE
+			&& BuildPlan::Cell_Waits_For_Units(*this, (BuildingTypeClass const *)Map.PendingObject);
+		if (!BuildGrid_Footprint_Cell(*this, ok, zeroalpha, movable)) {
+			if (ok) {
+				Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet *)DisplayClass::PlacementShapes,
+					0, point + xpoint, cliprect, flags, 0, height_offset);
+			} else {
+				Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet *)DisplayClass::PlacementShapes,
+					Ramp + 1, point + xpoint, cliprect, flags, 0, height_offset);
+			}
 		}
 	}
 
@@ -2000,11 +2084,72 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 }
 
 
+static unsigned short * Alpha_At_View(int viewx, int viewy)
+{
+	if (AlphaBuffer == NULL) {
+		return(NULL);
+	}
+
+	uintptr_t addr = AlphaBuffer->Get_Buffer_Offset(Point2D(viewx - TacticalRect.X, viewy - TacticalRect.Y));
+	if (!AlphaBuffer->Contains_Address(addr)) {
+		return(NULL);
+	}
+	return((unsigned short *)addr);
+}
+
+
+static bool Alpha_Row_Is_Linear(int viewx, int viewy, int width)
+{
+	if (AlphaBuffer == NULL || width <= 0) {
+		return(false);
+	}
+
+	uintptr_t first = AlphaBuffer->Get_Buffer_Offset(Point2D(viewx - TacticalRect.X, viewy - TacticalRect.Y));
+	if (!AlphaBuffer->Contains_Address(first)) {
+		return(false);
+	}
+
+	uintptr_t last = first + (uintptr_t)(width - 1) * sizeof(unsigned short);
+	return(last >= first && AlphaBuffer->Contains_Address(last));
+}
+
+
+/*
+ * Phase 1 (S2): Alpha_Row_Is_Linear followed by Alpha_At_View on the same point, with the
+ * buffer offset computed once. Returns the row's first alpha pixel when the whole run of
+ * 'width' pixels is contiguous inside the buffer, or NULL when it is not (callers then take
+ * the per-pixel path). A linear row always has a non-NULL Alpha_At_View, so this is exactly
+ * "linear ? Alpha_At_View(viewx, viewy) : NULL".
+ */
+static unsigned short * Alpha_Row_Linear(int viewx, int viewy, int width)
+{
+	if (!Phase1_Optimisations) {
+		return(Alpha_Row_Is_Linear(viewx, viewy, width) ? Alpha_At_View(viewx, viewy) : NULL);
+	}
+
+	if (AlphaBuffer == NULL || width <= 0) {
+		return(NULL);
+	}
+
+	uintptr_t first = AlphaBuffer->Get_Buffer_Offset(Point2D(viewx - TacticalRect.X, viewy - TacticalRect.Y));
+	if (!AlphaBuffer->Contains_Address(first)) {
+		return(NULL);
+	}
+
+	uintptr_t last = first + (uintptr_t)(width - 1) * sizeof(unsigned short);
+	if (last < first || !AlphaBuffer->Contains_Address(last)) {
+		return(NULL);
+	}
+	return((unsigned short *)first);
+}
+
+
 /// <summary>
-/// Draws one shroud shape into the alpha buffer.
-/// The artwork comes from the fog shape set when the scenario is playing with fog of war and
-/// from the shroud set otherwise. Unlike the fog pass, the shape is laid straight over
-/// whatever the alpha buffer already held.
+/// Draws one shroud or fog shape into the alpha buffer.
+/// Unexplored shroud shapes are drawn at full opacity (black), while fog shapes
+/// <summary>
+/// Draws one shroud or fog shape into the alpha buffer.
+/// Shroud is opaque black (alpha 0); fog is half-intensity.
 /// </summary>
 /// <param name="drawpoint">The pixel position to draw the shape at.</param>
 /// <param name="cliprect">The clipping rectangle to draw within.</param>
@@ -2022,13 +2167,22 @@ void CellClass::Draw_Shroud_Or_Fog_Shape(Point2D const & drawpoint, Rect const &
 	}
 
 	ShapeSet const * shapes;
-	if (Scen->Special.IsFogOfWar) {
+	if (Scen->Special.IsFogOfWar && !ShroudFX_Replaces_Edges()) {
 		shapes = fog_shapes;
 	} else {
 		shapes = shadow_shapes;
 	}
 
-	Rect shaperect = shapes->Get_Rect(shapenum);
+	if (shapes == NULL) {
+		return;
+	}
+
+	int frame = (shapenum == -2) ? 15 : shapenum;	// Frame 0 is the neutral (clear) tile; frame 15 is the fully shrouded one.
+	if (frame < 0 || frame >= shapes->Get_Count()) {
+		return;
+	}
+
+	Rect shaperect = shapes->Get_Rect(frame);
 
 	if (drawpoint.Y + shaperect.Y + shaperect.Height < cliprect.Y + 1) return;
 	if (drawpoint.Y >= cliprect.Height + cliprect.Y) return;
@@ -2042,40 +2196,42 @@ void CellClass::Draw_Shroud_Or_Fog_Shape(Point2D const & drawpoint, Rect const &
 	int inter_left = std::max(cliprect.X, drawpoint.X + shaperect.X);
 	int src_x = inter_left - drawpoint.X - shaperect.X;
 	int inter_right = std::min(drawpoint.X + shaperect.X + shaperect.Width, cliprect.X + cliprect.Width);
+	int row_width = inter_right - inter_left;
+	if (row_width <= 0) {
+		return;
+	}
 
 	int shape_skip = drawpoint.X - inter_right + shaperect.X + shaperect.Width + src_x;
-	int alpha_skip = inter_left - inter_right + AlphaBuffer->Get_Buffer_Width();
 
-	unsigned char * shapedata = (unsigned char *)shapes->Get_Data(shapenum);
-	unsigned short * alphaptr = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(Point2D(inter_left, inter_top - TacticalRect.Y));
-
+	unsigned char * shapedata = (unsigned char *)shapes->Get_Data(frame);
+	if (shapedata == NULL) {
+		return;
+	}
 	unsigned char * shapeptr = (unsigned char *)&shapedata[src_x + src_y * shaperect.Width];
-	if (&alphaptr[inter_right - inter_left + (inter_bottom - inter_top) * AlphaBuffer->Get_Buffer_Width() + 2] >= (unsigned short *)AlphaBuffer->Get_Buffer_End()) {
-		for (int i = inter_top; i < inter_bottom; i++) {
-			for (int j = inter_left; j < inter_right; j++) {
-				unsigned char pixel = *shapeptr++;
-				if (pixel != 0xFE) {
-					*alphaptr = pixel;
-				}
-				alphaptr++;
-				alphaptr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned)alphaptr);
-			}
-			shapeptr += shape_skip;
-			alphaptr += alpha_skip;
-			alphaptr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned)alphaptr);
-		}
-	} else {
-		for (int i = inter_top; i < inter_bottom; i++) {
-			for (int j = inter_left; j < inter_right; j++) {
+
+	for (int y = inter_top; y < inter_bottom; y++) {
+		unsigned short * rowalpha = Alpha_Row_Linear(inter_left, y, row_width);
+		if (rowalpha != NULL) {
+			unsigned short * alphaptr = rowalpha;
+			for (int x = 0; x < row_width; x++) {
 				unsigned char pixel = *shapeptr++;
 				if (pixel != 0xFE) {
 					*alphaptr = pixel;
 				}
 				++alphaptr;
 			}
-			shapeptr += shape_skip;
-			alphaptr += alpha_skip;
+		} else {
+			for (int x = 0; x < row_width; x++) {
+				unsigned char pixel = *shapeptr++;
+				if (pixel != 0xFE) {
+					unsigned short * alphaptr = Alpha_At_View(inter_left + x, y);
+					if (alphaptr != NULL) {
+						*alphaptr = pixel;
+					}
+				}
+			}
 		}
+		shapeptr += shape_skip;
 	}
 }
 
@@ -2099,7 +2255,16 @@ void CellClass::Draw_Fog_Shape(Point2D const & drawpoint, Rect const & cliprect,
 		shapes = (ShapeSet const *)MFCD::Retrieve("FOG.SHP");
 	}
 
-	Rect shaperect = shapes->Get_Rect(shapenum);
+	if (shapes == NULL) {
+		return;
+	}
+
+	int frame = (shapenum == -2) ? 15 : shapenum;	// Frame 0 is the neutral (clear) tile; frame 15 is the fully shrouded one.
+	if (frame < 0 || frame >= shapes->Get_Count()) {
+		return;
+	}
+
+	Rect shaperect = shapes->Get_Rect(frame);
 
 	if (drawpoint.Y + shaperect.Y + shaperect.Height < cliprect.Y + 1) return;
 	if (drawpoint.Y >= cliprect.Height + cliprect.Y) return;
@@ -2113,36 +2278,24 @@ void CellClass::Draw_Fog_Shape(Point2D const & drawpoint, Rect const & cliprect,
 	int inter_left = std::max(cliprect.X, drawpoint.X + shaperect.X);
 	int src_x = inter_left - drawpoint.X - shaperect.X;
 	int inter_right = std::min(drawpoint.X + shaperect.X + shaperect.Width, cliprect.X + cliprect.Width);
+	int row_width = inter_right - inter_left;
+	if (row_width <= 0) {
+		return;
+	}
 
 	int shape_skip = drawpoint.X - inter_right + shaperect.X + shaperect.Width + src_x;
-	int alpha_skip = inter_left - inter_right + AlphaBuffer->Get_Buffer_Width();
 
-	unsigned char * shapedata = (unsigned char *)shapes->Get_Data(shapenum);
-	unsigned short * alphaptr = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(Point2D(inter_left, inter_top - TacticalRect.Y));
-
+	unsigned char * shapedata = (unsigned char *)shapes->Get_Data(frame);
+	if (shapedata == NULL) {
+		return;
+	}
 	unsigned char * shapeptr = (unsigned char *)&shapedata[src_x + src_y * shaperect.Width];
-	if (&alphaptr[inter_right - inter_left + (inter_bottom - inter_top) * AlphaBuffer->Get_Buffer_Width() + 2] >= (unsigned short *)AlphaBuffer->Get_Buffer_End()) {
-		for (int i = inter_top; i < inter_bottom; i++) {
-			for (int j = inter_left; j < inter_right; j++) {
-				unsigned char pixel = *shapeptr++;
-				if (pixel <= 0x7F) {
-					if (*alphaptr == 127) {
-						*alphaptr = pixel;
-					} else {
-						int value = (unsigned short)*alphaptr + pixel - 127;
-						*alphaptr = (value <= 0) ? 0 : value;
-					}
-				}
-				alphaptr++;
-				alphaptr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned)alphaptr);
-			}
-			shapeptr += shape_skip;
-			alphaptr += alpha_skip;
-			alphaptr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned)alphaptr);
-		}
-	} else {
-		for (int i = inter_top; i < inter_bottom; i++) {
-			for (int j = inter_left; j < inter_right; j++) {
+
+	for (int y = inter_top; y < inter_bottom; y++) {
+		unsigned short * rowalpha = Alpha_Row_Linear(inter_left, y, row_width);
+		if (rowalpha != NULL) {
+			unsigned short * alphaptr = rowalpha;
+			for (int x = 0; x < row_width; x++) {
 				unsigned char pixel = *shapeptr++;
 				if (pixel <= 0x7F) {
 					if (*alphaptr == 127) {
@@ -2154,9 +2307,94 @@ void CellClass::Draw_Fog_Shape(Point2D const & drawpoint, Rect const & cliprect,
 				}
 				++alphaptr;
 			}
-			shapeptr += shape_skip;
-			alphaptr += alpha_skip;
+		} else {
+			for (int x = 0; x < row_width; x++) {
+				unsigned char pixel = *shapeptr++;
+				if (pixel <= 0x7F) {
+					unsigned short * alphaptr = Alpha_At_View(inter_left + x, y);
+					if (alphaptr != NULL) {
+						if (*alphaptr == 127) {
+							*alphaptr = pixel;
+						} else {
+							int value = (unsigned short)*alphaptr + pixel - 127;
+							*alphaptr = (value <= 0) ? 0 : value;
+						}
+					}
+				}
+			}
 		}
+		shapeptr += shape_skip;
+	}
+}
+
+
+/// <summary>
+/// Clears the isometric diamond area of this cell in the alpha buffer back to neutral 127.
+/// </summary>
+/// <param name="drawpoint">The pixel position of the cell.</param>
+/// <param name="cliprect">The clipping rectangle to draw within.</param>
+void CellClass::Clear_Alpha_Tile(Point2D const & drawpoint, Rect const & cliprect)
+{
+	static bool shapes_loaded = false;
+	static ShapeSet const * shapes = NULL;
+
+	if (!shapes_loaded) {
+		shapes_loaded = true;
+		shapes = (ShapeSet const *)MFCD::Retrieve("SHROUD.SHP");
+	}
+
+	if (shapes == NULL || shapes->Get_Count() <= 0) {
+		return;
+	}
+
+	Rect shaperect = shapes->Get_Rect(0);
+
+	if (drawpoint.Y + shaperect.Y + shaperect.Height < cliprect.Y + 1) return;
+	if (drawpoint.Y >= cliprect.Height + cliprect.Y) return;
+	if (drawpoint.X + shaperect.X + shaperect.Width < cliprect.X + 1) return;
+	if (drawpoint.X >= cliprect.X + cliprect.Width) return;
+
+	int inter_top = std::max(cliprect.Y, drawpoint.Y + shaperect.Y);
+	int src_y = inter_top - drawpoint.Y - shaperect.Y;
+	int inter_bottom = std::min(cliprect.Y + cliprect.Height, drawpoint.Y + shaperect.Y + shaperect.Height);
+
+	int inter_left = std::max(cliprect.X, drawpoint.X + shaperect.X);
+	int src_x = inter_left - drawpoint.X - shaperect.X;
+	int inter_right = std::min(drawpoint.X + shaperect.X + shaperect.Width, cliprect.X + cliprect.Width);
+	int row_width = inter_right - inter_left;
+	if (row_width <= 0) {
+		return;
+	}
+
+	int shape_skip = drawpoint.X - inter_right + shaperect.X + shaperect.Width + src_x;
+
+	unsigned char * shapedata = (unsigned char *)shapes->Get_Data(0);
+	if (shapedata == NULL) {
+		return;
+	}
+	unsigned char * shapeptr = (unsigned char *)&shapedata[src_x + src_y * shaperect.Width];
+
+	for (int y = inter_top; y < inter_bottom; y++) {
+		unsigned short * rowalpha = Alpha_Row_Linear(inter_left, y, row_width);
+		if (rowalpha != NULL) {
+			unsigned short * alphaptr = rowalpha;
+			for (int x = 0; x < row_width; x++) {
+				if (*shapeptr++ != 0xFE) {
+					*alphaptr = 127;
+				}
+				++alphaptr;
+			}
+		} else {
+			for (int x = 0; x < row_width; x++) {
+				if (*shapeptr++ != 0xFE) {
+					unsigned short * alphaptr = Alpha_At_View(inter_left + x, y);
+					if (alphaptr != NULL) {
+						*alphaptr = 127;
+					}
+				}
+			}
+		}
+		shapeptr += shape_skip;
 	}
 }
 
@@ -2172,6 +2410,12 @@ static ShapeSet const * Tiberium_Overlay_Image(CellClass const & cell, TiberiumC
 		overlay += cell.CellID.X * cell.CellID.Y % tiberium.Variety;
 	}
 	return((ShapeSet const *)OverlayTypes[overlay]->Get_Image_Data());
+}
+
+
+static int Draw_Tile_Brightness(CellClass const & cell)
+{
+	return(cell.TileBrightness);
 }
 
 
@@ -2206,9 +2450,17 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 			point += Point2D(-(ISO_TILE_PIXEL_W / 4), ISO_TILE_PIXEL_H / 4);
 		}
 	}
+	if (overlay->IsWall && WallRise::Hides_Shadow(CellID)) {
+		return;
+	}
+	if (overlay->IsWall && Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH && RuleGate::Walls_On_Slopes()) {
+		point.Y -= LEVEL_PIXEL_H_1 / 2;
+		yoffset += LEVEL_PIXEL_H_1 / 2;
+	}
 	if (Drawer == NULL) {
 		Init_Drawer();
 	}
+	DamageShadowScope const build_in(*this);	// GPU world view: a bridge segment still coming in shows its shadow with it.
 	Draw_Shape(
 		*LogicalSurface,
 		*Drawer,
@@ -2238,6 +2490,7 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 	}
 
 	OverlayTypeClass * otype = OverlayTypes[Overlay];
+	DamageCellScope const damage_look(*this);	// GPU world view: damage look of bridges and walls by their own stage (render only).
 
 	ShapeSet const * shape = (ShapeSet const *)otype->Get_Image_Data();
 
@@ -2252,7 +2505,8 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 	}
 
 	if (IsBridgeDeck) {
-		if (LastBridgeDrawFrame != Frame || LastBridgeDrawRedraws != Map.Redraws || LastBridgeDrawRect != cliprect) {
+		// The GPU view rebuilds its sprite records on every render, so the deck is recorded each time.
+		if (GpuSprite_Skip_Cpu || LastBridgeDrawFrame != Frame || LastBridgeDrawRedraws != Map.Redraws || LastBridgeDrawRect != cliprect) {
 
 			int shapenum = OverlayData;
 			if (shapenum == 0 || shapenum == 9) {
@@ -2289,26 +2543,48 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 			return;
 		}
 
+		// Render-only: full light, less in an ion storm so the crystals do not blaze over the darkened ground.
+		int const tiberium_light = static_cast<int>(static_cast<float>(NORMAL_LIGHT) * IonStormClass::Render_Tiberium_Share(false) + 0.5f);
 		if (Ramp != RAMP_NONE) {
-			Draw_Shape(*LogicalSurface, *scheme->Converter, tibshape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, NORMAL_LIGHT, SlopeZShapes[Ramp - 1]);
+			Draw_Shape(*LogicalSurface, *scheme->Converter, tibshape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, tiberium_light, SlopeZShapes[Ramp - 1]);
 		} else {
-			Draw_Shape(*LogicalSurface, *scheme->Converter, tibshape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, NORMAL_LIGHT);
+			Draw_Shape(*LogicalSurface, *scheme->Converter, tibshape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, tiberium_light);
 		}
 	} else if (otype->IsWall) {
-		Draw_Shape(*LogicalSurface, *ColorSchemes[PlayerPtr->Scheme]->Converter, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_90DEG, Brightness);
-	} else if (otype->HeapID == OVERLAY_VEINS) {
-		ConvertClass *drawer = ColorSchemes[PlayerPtr->Scheme]->Converter;
-		if (Ramp != RAMP_NONE) {
-			Draw_Shape(*LogicalSurface, *drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, TileBrightness, SlopeZShapes[Ramp - 1], 0, Point2D(CELL_PIXEL_W, -2));
+		// A wall on a straight ramp (RuleGate::Walls_On_Slopes) stands on the slope's middle, half a level up.
+		int const slope_lift = (Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH && RuleGate::Walls_On_Slopes()) ? LEVEL_PIXEL_H_1 / 2 : 0;
+		int sink = 0;
+		int dx = 0;
+		if (WallRise::State(CellID, sink, dx)) {
+			WallRise::Draw(*this, shape, OverlayData, *ColorSchemes[PlayerPtr->Scheme]->Converter, point - Point2D(0, slope_lift), cliprect, SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE, -2 - yoffset - slope_lift, Brightness, sink, dx);
 		} else {
-			Draw_Shape(*LogicalSurface, *drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, TileBrightness);
+			Draw_Shape(*LogicalSurface, *ColorSchemes[PlayerPtr->Scheme]->Converter, shape, OverlayData, point - Point2D(0, slope_lift), cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset - slope_lift, ZGRAD_90DEG, Brightness);
+		}
+	} else if (otype->HeapID == OVERLAY_VEINS) {
+		int tile_brightness = Draw_Tile_Brightness(*this);
+		int offsetY = -12;
+		ColorScheme * scheme = ColorSchemes[PlayerPtr->Scheme];
+		ConvertClass * drawer = (scheme != NULL) ? scheme->Converter_For_Tint(RedTint, GreenTint, BlueTint) : NULL;
+		if (drawer == NULL && scheme != NULL) drawer = scheme->Converter;
+		if (drawer == NULL) drawer = Drawer;
+		if (drawer != NULL) {
+			// GPU world view: pulse, sheen, growth, wither (spritefx.cpp). Nothing under fog.
+			bool const vein_fx = SpriteFx_Tag_Vein(*this, point.X, point.Y, offsetY - yoffset - 2, tile_brightness, int(Ramp));
+			// GPU world view: veins are ground, so they test the depth but never write it. The depth they wrote sat 12 rows nearer than the ground and hid the lower body of whatever stood on them.
+			int const vein_depth = SpriteFx_Active() ? SHAPE_ZGRAD : SHAPE_ZWRITE;
+			if (Ramp != RAMP_NONE) {
+				Draw_Shape(*LogicalSurface, *drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | vein_depth), 0, offsetY - yoffset - 2, ZGRAD_GROUND, tile_brightness, SlopeZShapes[Ramp - 1]);
+			} else {
+				Draw_Shape(*LogicalSurface, *drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | vein_depth), 0, offsetY - yoffset - 2, ZGRAD_GROUND, tile_brightness);
+			}
+			SpriteFx_Clear(vein_fx);
 		}
 	} else {
 		int offsetY = (otype->IsDrawFlat) ? 0 : CELL_PIXEL_W / -2;
 		if (otype->IsARock) {
 			offsetY = 0;
 		}
-		Draw_Shape(*LogicalSurface, *Drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, TileBrightness);
+		Draw_Shape(*LogicalSurface, *Drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, Draw_Tile_Brightness(*this));
 	}
 }
 
@@ -2354,7 +2630,29 @@ Rect CellClass::Overlay_Render_Rect(void) const
 	int height = image->Get_Height() / 2;
 	Point2D rect_point = point;
 	rect_point -= Point2D(width, height);
-	return(image->Get_Rect(OverlayData) + rect_point);
+	Rect rect = image->Get_Rect(OverlayData) + rect_point;
+	if (IsBridgeDeck) {
+		/*
+		**	Draw_Overlay picks deck frames 0 and 9 from a 4-frame variation set (_bridge_variation),
+		**	so cover every frame it may draw here.
+		*/
+		if (OverlayData == 0 || OverlayData == 9) {
+			for (int v = 1; v < 4 && OverlayData + v < image->Get_Count(); v++) {
+				rect = Union(rect, image->Get_Rect(OverlayData + v) + rect_point);
+			}
+		}
+
+		/*
+		**	The deck lift is already in Overlay_Draw_Offset, and Draw_Overlay draws the deck at
+		**	exactly rect_point (yoffset there is only the depth bias). Shifting the rectangle up by
+		**	the bridge height moved it off the drawn deck, so tactical.cpp's dirty-area cull
+		**	skipped decks whose lower half was dirtied (holes / trails under units crossing).
+		**	Grow the rectangle upward instead of moving it, so both are covered.
+		*/
+		rect.Y -= LEVEL_PIXEL_H_1 * BRIDGE_CELL_HEIGHT;
+		rect.Height += LEVEL_PIXEL_H_1 * BRIDGE_CELL_HEIGHT;
+	}
+	return(rect);
 }
 
 
@@ -2451,6 +2749,25 @@ Rect CellClass::Cell_Render_Rect(void) const
 
 
 /// <summary>
+/// Returns how many pixels Cell_Render_Rect reaches above the cell's flat ground rectangle.
+/// </summary>
+int CellClass::Render_Rise(void) const
+{
+	int rise = LEVEL_PIXEL_H * (int)Height;
+	if (ITType >= ISOTILE_FIRST && ITType < IsometricTileTypes.Count()) {
+		IsoTileSet const * image = (IsoTileSet const *)IsometricTileTypes[ITType]->Get_Image_Data();
+		if (image != NULL) {
+			IsoTileRecord const * tile = image->Fetch_Record_Pointer_Unsafe(std::min((int)SubTile, image->Tile_Count() - 1));
+			if (tile->IsHasExtraData) {
+				rise += std::max(0, tile->Y - tile->ExtraY);
+			}
+		}
+	}
+	return(std::max(0, rise));
+}
+
+
+/// <summary>
 /// Fetches the pixel offset this cell's overlay is drawn at.
 /// This routine takes the offset that belongs to the overlay type and adjusts it for the
 /// cell's height level and, on a bridge deck, for the lift of the raised roadway.
@@ -2485,40 +2802,46 @@ void CellClass::Wipe_Depth(Point2D const & point, Rect const & cliprect)
 
 
 /// <summary>
-/// Draws the shroud and the fog covering this cell.
-/// This routine asks the tactical map which shroud and fog frames the cell currently needs and
-/// then renders them into the alpha buffer. The fog pass is skipped when fog of war is not in
-/// play, or once the player has been given the whole map.
+/// Sets ShadowFrame and FogFrame from the current mapped and visible flags of this cell and its neighbours.
+/// </summary>
+void CellClass::Sync_Shroud_Frames(void)
+{
+	ShadowFrame = TacticalMap->Cell_Shadow(CellID, false);
+	FogFrame = TacticalMap->Cell_Shadow(CellID, true);
+}
+
+
+/// <summary>
+/// Records and renders the shroud and fog shapes covering this cell into the alpha buffer.
+/// Unexplored cells receive 100% black shroud. Explored cells outside current friendly vision
+/// receive 50% Fog of War dimming. Cells currently in friendly sight remain 100% visible.
 /// </summary>
 /// <param name="point">The pixel position to draw the cell at.</param>
 /// <param name="cliprect">The clipping rectangle to draw within.</param>
-void CellClass::Draw_Shroud_And_Fog(Point2D const & point, Rect const & cliprect)
+/// <param name="alpha_is_neutral">The caller guarantees this cell's alpha footprint already
+/// holds 127 and no other cell's shroud/fog can land in it, so the clear is a no-op.</param>
+void CellClass::Draw_Shroud_And_Fog(Point2D const & point, Rect const & cliprect, bool alpha_is_neutral)
 {
-	ShadowFrame = TacticalMap->Cell_Shadow(CellID, false);
+	Sync_Shroud_Frames();
 
-	int shadow_frame = ShadowFrame;
-	if (shadow_frame == -2) {
-		shadow_frame = 15;
-	} else if (shadow_frame == -1) {
-		shadow_frame = 0;
+	if ((ShroudFX_Replaces_Edges() || ShadowFrame != -2) && !alpha_is_neutral) {
+		Clear_Alpha_Tile(point, cliprect);
 	}
 
-	Draw_Shroud_Or_Fog_Shape(point, cliprect, shadow_frame);
-
-	FogFrame = TacticalMap->Cell_Shadow(CellID, true);
-
-	if (!Scen->Special.IsFogOfWar || Session.ObiWan) {
-		return;
+	/*
+	 * Soft shroud/fog (shroudfx.cpp): mask updates are driven by cell state changes rather
+	 * than draw calls. When ShroudFX_Replaces_Edges() is active, the CPU pass skips both
+	 * stepped/black SHROUD.SHP and FOG.SHP draws so Z=0 alpha cutouts never slice elevated cliffs,
+	 * letting the GPU overlay draw smooth height-projected shroud and fog.
+	 */
+	if (!ShroudFX_Replaces_Edges()) {
+		if (ShadowFrame == -2 || ShadowFrame >= 0) {
+			Draw_Shroud_Or_Fog_Shape(point, cliprect, ShadowFrame);
+		}
+		if (Scen->Special.IsFogOfWar && !Session.ObiWan && FogFrame != -1) {
+			Draw_Fog_Shape(point, cliprect, FogFrame);
+		}
 	}
-
-	int fog_frame = FogFrame;
-	if (fog_frame == -2) {
-		fog_frame = 15;
-	} else if (fog_frame == -1) {
-		fog_frame = 0;
-	}
-
-	Draw_Fog_Shape(point, cliprect, fog_frame);
 }
 
 
@@ -2623,7 +2946,7 @@ void CellClass::Draw_It(Point2D const & xdrawpoint, Rect const & cliprect, bool 
 		**	This is the underlying terrain icon.
 		*/
 		if (ittype->Get_Image_Data()) {
-			ittype->Draw_Tile(Drawer, subtile, *LogicalSurface, drawpoint.X, drawpoint.Y + TacticalRect.Y, cliprect, Height, TileBrightness, true, icon, false, false, false, 0);
+			ittype->Draw_Tile(Drawer, subtile, *LogicalSurface, drawpoint.X, drawpoint.Y + TacticalRect.Y, cliprect, Height, Draw_Tile_Brightness(*this), true, icon, false, false, false, 0, true);
 		}
 
 		/*
@@ -3195,11 +3518,14 @@ int CellClass::Clear_Icon(IsometricTileType type, int seq_length) const
 	if (!_init) {
 		_init = true;
 		memset(_large_pattern, 0xFF, sizeof(_large_pattern));
+		// A fixed generator: the pattern is drawn, so it must not depend on the shared visual random stream or on when it is first needed.
+		uint32_t pattern_state = 0x2545F491u;
 
 		for (int i = 0; i < ARRAY_SIZE(_large_pattern); ++i) {
 			int random = -1;
 			for (int j = 0; j < ARRAY_SIZE(_large_pattern); j++) {
-				random = NonCriticalRandomNumber() & 7;
+				pattern_state = pattern_state * 1664525u + 1013904223u;
+				random = (int)((pattern_state >> 16) & 7);
 				bool duplicate = false;
 
 				for (int k = 0; k < ARRAY_SIZE(_adjacent_icon); ++k) {
@@ -3393,7 +3719,9 @@ int CellClass::Tiberium_Adjust(bool pregame)
 			*/
 			int value = tiberium->CreditValue;
 			if (pregame) {
-				Overlay = (OverlayType)Random_Pick((int)tiberium->Overlay, (int)&tiberium->Overlay[tiberium->Variety - 1]);
+				// The flat overlay types follow one another by heap ID, not in memory.
+				int const first = tiberium->Overlay->HeapID;
+				Overlay = (OverlayType)Random_Pick(first, first + tiberium->Variety - 1);
 			}
 
 			/*
@@ -3436,6 +3764,11 @@ int CellClass::Tiberium_Adjust(bool pregame)
  *=============================================================================================*/
 bool CellClass::Goodie_Check(FootClass * object)
 {
+	// A mode that turns money off must not get it back through a failed squad crate.
+	auto Squad_Crate_Fallback = []() -> CrateType {
+		return(CrateShares[CRATE_MONEY] > 0 ? CRATE_MONEY : CRATE_HEAL_BASE);
+	};
+
 	if (object != NULL && Overlay != OVERLAY_NONE && OverlayTypes[Overlay]->IsCrate) {
 		bool force_mcv = false;
 		int force_money = 0;
@@ -3461,11 +3794,12 @@ bool CellClass::Goodie_Check(FootClass * object)
 		**	Determine the total number of shares for all the crate powerups. This is used as
 		**	the base pool to determine the odds from.
 		*/
-		int total_shares = 0;
+		int shares[CRATE_COUNT];
 		int index;
 		for (index = CRATE_FIRST; index < CRATE_COUNT; index++) {
-			total_shares += CrateShares[index];
+			shares[index] = SurvivorCrates::Is_Super_Crate((CrateType)index) ? SurvivorCrates::Share((CrateType)index, object->House) : CrateShares[index];
 		}
+		int total_shares = SurvivorPick::Total(shares, CRATE_COUNT);
 
 		/*
 		**	Pick a random crate powerup according to the shares allotted to each powerup.
@@ -3496,12 +3830,9 @@ bool CellClass::Goodie_Check(FootClass * object)
 		} else {
 			int pick = Random_Pick(1, total_shares);
 
-			int share_count = 0;
-			for (powerup = CRATE_FIRST; powerup < CRATE_COUNT; powerup++) {
-				share_count += CrateShares[powerup];
-				if (pick <= share_count) break;
-			}
-			assert(powerup != CRATE_COUNT);
+			int const picked = SurvivorPick::Index(shares, CRATE_COUNT, pick);
+			assert(picked != -1);
+			powerup = (picked != -1) ? (CrateType)picked : CRATE_MONEY;
 
 			/*
 			**	Possibly force it to be an MCV if there is
@@ -3509,7 +3840,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 			*/
 			if (object->House->CurBuildings == 0 &&
 					object->House->Available_Money() > 1500 &&
-					object->House->UQuantity.Value(Rule->BaseUnit->HeapID) == 0 &&
+					object->House->UQuantity.Value(Rule->Base_Unit_For(object->House->Class->HeapID)->HeapID) == 0 &&
 					Session.Options.Bases) {
 				powerup = CRATE_UNIT;
 				force_mcv = true;
@@ -3525,7 +3856,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 					break;
 
 				case CRATE_SQUAD:
-					if (object->House->CurInfantry > 100) powerup = CRATE_MONEY;
+					if (object->House->CurInfantry > 100) powerup = Squad_Crate_Fallback();
 					break;
 
 				case CRATE_DARKNESS:
@@ -3611,7 +3942,13 @@ bool CellClass::Goodie_Check(FootClass * object)
 			Map.Place_Random_Crate();
 		}
 
-		if (powerup == CRATE_SQUAD) {
+		if (powerup == CRATE_SQUAD && !GameModes::Active().SoleSurvivor) {
+			powerup = CRATE_MONEY;
+		}
+		Achievements_Note_Crate(object->House, powerup == CRATE_UNIT || powerup == CRATE_SQUAD);
+
+		// Orbital Drop's super weapon crate holds the drop pods, which only Firestorm rules define.
+		if (powerup == CRATE_ICBM && GameModes::Is_Drop_Active() && SuperWeaponTypeClass::From_Action(ACTION_DROP_POD) == NULL) {
 			powerup = CRATE_MONEY;
 		}
 
@@ -3634,6 +3971,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 			 */
 			case CRATE_GAS: {
 				DebugString("Crate at %d,%d contains poison gas\n", CellID.X, CellID.Y);
+				if (object != NULL && object->IsOwnedByPlayer) Speak(VOX_CRATE_TRAP);
 				WarheadTypeClass * gas = WarheadTypeClass::From_Name("GAS");
 				damage = data;
 				Explosion_Damage(Center_Coord(), damage, NULL, gas, false);
@@ -3669,6 +4007,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 				if (object->House->Is_Player_Control()) {
 					Map.Shroud_The_Map();
 				}
+				if (object->IsOwnedByPlayer) Speak(VOX_CRATE_DARKNESS);
 				break;
 
 			/*
@@ -3694,7 +4033,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 				**	give him another one.
 				*/
 				if (force_mcv) {
-					utp = Rule->BaseUnit;
+					utp = Rule->Base_Unit_For(object->House->Class->HeapID);	// GDI: MCV, Nod: NMCV
 				}
 
 				/*
@@ -3717,7 +4056,7 @@ bool CellClass::Goodie_Check(FootClass * object)
 				*/
 				while (utp == NULL) {
 					utp = UnitTypes[Random_Pick(UNIT_FIRST, (UnitType)(UnitTypes.Count()-1))];
-					if (utp->IsCrateGoodie && (utp->Ownable & (1 << object->Owner_HouseClass()->Class->HeapID)) && (Session.Options.Bases || Rule->BaseUnit != utp)) {
+					if (utp->IsCrateGoodie && (utp->Ownable & (1 << object->Owner_HouseClass()->Class->HeapID)) && (Session.Options.Bases || !Rule->Is_Base_Unit(utp))) {
 						break;
 					}
 					utp = NULL;
@@ -3750,22 +4089,44 @@ bool CellClass::Goodie_Check(FootClass * object)
 			**	Create a squad of miscellaneous composition.
 			*/
 			case CRATE_SQUAD:
-#if NEVER
-				for (index = 0; index < 5; index++) {
-					static InfantryType _inf[] = {
-						INFANTRY_E1,INFANTRY_E1,INFANTRY_E1,INFANTRY_E1,INFANTRY_E1,INFANTRY_E1,
-						INFANTRY_E2,
-						INFANTRY_E3,
-						INFANTRY_ENGINEER
-					};
-					if (!InfantryTypes[_inf[Random_Pick(0, ARRAY_SIZE(_inf)-1)]]->Create_And_Place(Fetch_CellID(), object->Owner_HouseClass())) {
-						if (index == 0) {
-							goto crate_money;
-						}
+			{
+				// Only infantry opted in with CrateGoodie=yes, in InfantryTypes index order.
+				DynamicVectorClass<InfantryTypeClass const *> choices;
+				for (int i = 0; i < InfantryTypes.Count(); i++) {
+					InfantryTypeClass const * itp = InfantryTypes[i];
+					if (itp->IsCrateGoodie && (itp->Ownable & (1 << object->Owner_HouseClass()->Class->HeapID))) {
+						choices.Add(itp);
 					}
 				}
-				return(false);
-#endif
+
+				int placed = 0;
+				bool on_crate_cell = false;
+				if (choices.Count() > 0) {
+					int max_count = (data >= 1) ? (int)data : 3;
+					int count = (max_count > 1) ? Random_Pick(1, max_count) : 1;
+					for (int n = 0; n < count; n++) {
+						InfantryTypeClass const * itp = choices[Random_Pick(0, choices.Count() - 1)];
+						ObjectClass * soldier = itp->Create_One_Of(object->House);
+						if (soldier == NULL) break;
+						if (soldier->Unlimbo(Cell_Coord())) {
+							on_crate_cell = true;
+						} else {
+							Cell cell = Map.Nearby_Location(Fetch_CellID(), SPEED_FOOT);
+							if (cell == CELL_NONE || !soldier->Unlimbo(cell)) {
+								delete soldier;
+								continue;
+							}
+						}
+						((TechnoClass *)soldier)->Set_Mission(object->House->Is_Human_Player() ? MISSION_GUARD : MISSION_HUNT);
+						placed++;
+					}
+				}
+				if (placed == 0) {
+					if (Squad_Crate_Fallback() == CRATE_MONEY) goto crate_money;
+					goto crate_heal;
+				}
+				if (on_crate_cell) return(false);
+			}
 				break;
 
 			/*
@@ -3789,6 +4150,7 @@ crate_money:
 			*/
 			case CRATE_EXPLOSION:
 				DebugString("Crate at %d,%d contains explosives\n", CellID.X, CellID.Y);
+				if (object != NULL && object->IsOwnedByPlayer) Speak(VOX_CRATE_TRAP);
 				damage = data;
 				if (object != NULL) {
 					int d = damage;
@@ -3808,6 +4170,7 @@ crate_money:
 			*/
 			case CRATE_NAPALM:
 				DebugString("Crate at %d,%d contains napalm\n", CellID.X, CellID.Y);
+				if (object != NULL && object->IsOwnedByPlayer) Speak(VOX_CRATE_TRAP);
 				coord = (Cell_Coord() + object->Center_Coord()) / 2;
 				new AnimClass(AnimTypes[ANIM_NAPALM3], coord);
 				damage = data;
@@ -3830,6 +4193,7 @@ crate_money:
 						((TechnoClass *)obj)->IsCloakable = true;
 					}
 				}
+				if (object->IsOwnedByPlayer) Speak(VOX_CRATE_CLOAK);
 				break;
 
 			/*
@@ -3850,12 +4214,14 @@ crate_money:
 						}
 					}
 				}
+				if (object->IsOwnedByPlayer) Speak(VOX_CRATE_VETERAN);
 				break;
 
 			/*
 			**	All of the player's objects heal up.
 			*/
 			case CRATE_HEAL_BASE:
+crate_heal:
 				DebugString("Crate at %d,%d contains base healing\n", CellID.X, CellID.Y);
 				if (object->IsOwnedByPlayer) {
 					Sound_Effect(Rule->HealCrateSound, object->Center_Coord());
@@ -3871,8 +4237,9 @@ crate_money:
 				break;
 
 			case CRATE_ICBM: {
-				DebugString("Crate at %d,%d contains ICBM\n", CellID.X, CellID.Y);
-				SuperWeaponTypeClass * super = SuperWeaponTypeClass::From_Action(ACTION_NUKE_BOMB);
+				bool const pods = GameModes::Is_Drop_Active();
+				DebugString("Crate at %d,%d contains %s\n", CellID.X, CellID.Y, pods ? "drop pods" : "ICBM");
+				SuperWeaponTypeClass * super = SuperWeaponTypeClass::From_Action(pods ? ACTION_DROP_POD : ACTION_NUKE_BOMB);
 				int sindex = -1;
 				for (index = 0; index < object->House->SuperWeapon.Count(); index++) {
 					if (object->House->SuperWeapon[index]->Class->Type == SUPER_FIRST) {
@@ -3880,12 +4247,24 @@ crate_money:
 						break;
 					}
 				}
-				if (sindex != -1 && object->House->SuperWeapon[super->HeapID]->Enable(true, false, false) && object->IsOwnedByPlayer) {
+				// A campaign ignores the match's superweapon rule, as HouseClass::Can_Build does.
+				bool const allowed = Session.Type == GAME_NORMAL || Session.Options.AllowSuperweapons;
+				if (super != NULL && sindex != -1 && allowed && object->House->SuperWeapon[super->HeapID]->Enable(true, false, false) && object->IsOwnedByPlayer) {
 					Map.Add(RTTI_SPECIAL, super->HeapID);
 					Map.Column[1].Flag_To_Redraw();
 				}
 				break;
 			}
+
+			case CRATE_ION_CANNON:
+			case CRATE_MULTI_MISSILE:
+			case CRATE_CHEM_MISSILE:
+				DebugString("Crate at %d,%d contains a one-shot %s\n", CellID.X, CellID.Y, CrateNames[powerup]);
+				if (!SurvivorCrates::Active() || !SurvivorCrates::Grant(powerup, object->House)) {
+					if (Squad_Crate_Fallback() == CRATE_MONEY) goto crate_money;
+					goto crate_heal;
+				}
+				break;
 
 			case CRATE_ARMOR:
 				DebugString("Crate at %d,%d contains armor\n", CellID.X, CellID.Y);
@@ -4321,6 +4700,9 @@ bool CellClass::Spread_Tiberium(bool forced)
  *=============================================================================================*/
 bool CellClass::Can_Tiberium_Germinate(TiberiumClass const * tiberium) const
 {
+	// Every source of new Tiberium (spread, trees, meteors, crates, deaths) asks here first.
+	if (GameModes::Is_Tiberium_Free()) return(false);
+
 	if (!Map.In_Local_Radar(CellID)) return(false);
 
 	if (IsUnderBridge || WasUnderBridge) return(false);
@@ -4356,6 +4738,7 @@ void CellClass::Serialize(SaveStreamClass & stream)
 {
 	BASECLASS::Serialize(stream);
 
+	ShroudSync::Touch_All();
 	stream.Serialize(CellID);
 
 	/*
@@ -4720,27 +5103,7 @@ void CellClass::Init_Light(int & intensity, int & ambient, int & brightness, int
 		blue_tint = NORMAL_LIGHT * Scen->BlueTint / 100;
 		ambient = 0;
 
-		for (int i = 0; i < LightSources.Count(); i++) {
-			LightSourceClass * light = LightSources[i];
-			if (light->Is_Enabled()) {
-				Coord cc = Cell_Coord();
-				unsigned int visibility = light->Visibility;
-				unsigned int dx = cc.X - ((Coord)light->Position).X;
-				unsigned int dy = cc.Y - ((Coord)light->Position).Y;
-				if (dx * dx + dy * dy <= visibility * visibility) {
-					dx = cc.X - ((Coord)light->Position).X;
-					dy = cc.Y - ((Coord)light->Position).Y;
-					unsigned int dist = Point2D(dx, dy).Length();
-					if (dist <= visibility) {
-						int num = (NORMAL_LIGHT * visibility - NORMAL_LIGHT * dist) / visibility;
-						ambient += (num * light->Intensity) / NORMAL_LIGHT;
-						red_tint += (num * light->RedTint) / NORMAL_LIGHT;
-						green_tint += (num * light->GreenTint) / NORMAL_LIGHT;
-						blue_tint += (num * light->BlueTint) / NORMAL_LIGHT;
-					}
-				}
-			}
-		}
+		LightSourceClass::Gather_Cell_Light(Cell_Coord(), ambient, red_tint, green_tint, blue_tint);
 
 		brightness += ambient;
 		alt_brightness = brightness;
@@ -5854,6 +6217,8 @@ void CellClass::Fog_Cell(void)
 					fogged_objects->Set_Growth_Step(1);
 
 					cptr->IsFogged = true;
+					ShroudFX_Note_Cell(cptr->CellID);
+					Map.Radar_Cell(cptr->CellID);
 					ObjectClass * occupier = cptr->Cell_Occupier();
 
 					while (occupier != NULL) {
@@ -5903,6 +6268,8 @@ void CellClass::Unfog_Cell(void)
 		if (height >= i - 2 && height <= i) {
 			cptr->IsFogged = false;
 			cptr->Remove_Fogged_Objects();
+			ShroudFX_Note_Cell(cptr->CellID);
+			Map.Radar_Cell(cptr->CellID);
 		}
 		cell += Cell(1,1);
 	}

@@ -64,6 +64,7 @@
 #include "vidscale.h"
 #include "win.h"
 #include "wincursor.h"
+#include "spawner.h"
 
 
 /// <summary>
@@ -126,7 +127,7 @@ void WWMouseClass::Calc_Confining_Rect(void)
  *=============================================================================================*/
 int WWMouseClass::Get_Mouse_State(void) const
 {
-	if (!Is_Captured()) {
+	if (!Is_Captured() && !Spawner_Background()) {
 		ShowCursor(FALSE);
 		int state = ShowCursor(TRUE);
 		return(state);
@@ -181,6 +182,12 @@ void WWMouseClass::Set_Cursor(Point2D const & hotspot, ShapeSet const * cursor, 
  *=============================================================================================*/
 void WWMouseClass::Show_Mouse(void)
 {
+	if (Spawner_Background()) {
+		// A background run never touches the system pointer; only the game's own state moves.
+		MouseState++;
+		if (MouseState > 0) MouseState = 0;
+		return;
+	}
 	if (!Is_Captured()) {
 		ShowCursor(TRUE);
 	} else {
@@ -208,6 +215,10 @@ void WWMouseClass::Show_Mouse(void)
  *=============================================================================================*/
 void WWMouseClass::Hide_Mouse(void)
 {
+	if (Spawner_Background()) {
+		MouseState--;
+		return;
+	}
 	if (!Is_Captured()) {
 		ShowCursor(FALSE);
 	} else {
@@ -237,6 +248,12 @@ void WWMouseClass::Capture_Mouse(void)
 {
 	if (this != NULL && !Is_Captured()) {
 		DebugString("Capture_Mouse()\n");
+		if (Spawner_Background()) {
+			// Nothing is captured, clipped or hidden: the game only records that it owns its pointer.
+			IsCaptured = true;
+			MouseState = 0;
+			return;
+		}
 		Hide_Mouse();
 		IsCaptured = true;
 
@@ -288,6 +305,10 @@ void WWMouseClass::Release_Mouse(void)
 {
 	if (this != NULL && Is_Captured()) {
 		DebugString("Release_Mouse()\n");
+		if (Spawner_Background()) {
+			IsCaptured = false;
+			return;
+		}
 		Hide_Mouse();
 		IsCaptured = false;
 		ClipCursor(NULL);
@@ -396,7 +417,7 @@ void WWMouseClass::Get_Bounded_Position(int & x, int & y) const
 	**	Get the mouse's current real cursor position
 	*/
 	POINT pt;
-	GetCursorPos(&pt);			// get the current cursor position
+	Win_Get_Cursor_Pos(&pt);			// get the current cursor position
 	x = pt.x;
 	y = pt.y;
 	Convert_Coordinate(x, y);

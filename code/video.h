@@ -46,8 +46,99 @@ void Video_On_Resize(int drawablewidth, int drawableheight);
 void Video_Set_Refresh_Rate(int refreshrate);
 
 void Video_Mark_Dirty(void);
+void Video_Set_Playfield_Present(bool playfield);
+bool Video_Get_Playfield_Present(void);
 void Video_Present(void);
 void Video_Present_If_Dirty(void);
+void Video_Present_Playfield(void);
+void Video_Present_Playfield_If_Dirty(void);
+void Video_Apply_Display_Options(void);
+bool Video_Frame_Is_565(void);
+double Video_Gpu_Time_Ms(void);
+bool Video_Gpu_Post_Available(void);
+
+struct GpuGlow;
+struct GpuHazeParams;
+struct GpuHazeSource;
+using VideoCompareCpuApplyFn = void (*)(unsigned short * buffer, int pitch, int clip_x, int clip_y, int clip_w, int clip_h);
+
+void Video_Set_Glows_And_Haze(
+	int sim_frame,
+	int clip_x,
+	int clip_y,
+	int clip_w,
+	int clip_h,
+	GpuGlow const * glows,
+	int glow_count,
+	GpuHazeParams const & haze_params,
+	GpuHazeSource const * haze_sources,
+	int haze_count,
+	VideoCompareCpuApplyFn compare_apply_fn);
+
+// GPU weather layer and world grade (gpupost.h); the frame is in composite surface pixels and is
+// moved beside the sidebar like the other overlays. Render-only.
+struct GpuWeatherFrame;
+bool Video_Gpu_Weather_Available(void);
+void Video_Set_Weather(GpuWeatherFrame const & frame);
+
+/*
+ * Interface scopes (weather_audit.md section 9): the weather grade, clouds, dust veil and
+ * lightning flash never touch the interface. Wrap every interface or tracer draw into the
+ * composite in a scope, and before drawing name the composite pixels it may touch (a generous
+ * rectangle or a line with padding). Scopes nest; the outermost one counts.
+ *
+ * Normal display path: the pixels a scope changes become interface pixels, unless something
+ * outside a scope (the world) is drawn over them later; at present the presenter puts those
+ * pixels back as drawn, after every weather operation. Pixels a scope draws outside what it
+ * named stay graded (never the reverse: the world is never left ungraded). GPU world view: the
+ * interface sprites recorded inside a scope go to a layer drawn after the weather (gpusprite.h).
+ *
+ * Video_Ui_Begin_Frame starts a rendered frame (after the foreground restore, before the first
+ * scope). Coordinates are composite surface pixels. Render-only; costs nothing when no scope
+ * names anything, and a copy and a compare of the named 32 x 32 tiles otherwise.
+ */
+class Surface;
+void Video_Ui_Begin_Frame(Surface * composite);
+void Video_Ui_Scope_Open(void);
+void Video_Ui_Scope_Rect(int x, int y, int width, int height);
+void Video_Ui_Scope_Line(int x0, int y0, int x1, int y1, int pad);
+void Video_Ui_Scope_Close(void);
+
+// Camera zoom (observerzoom.cpp). The shown rectangle is the part of the composite, in fractional
+// pixels inside the drawn view, that is magnified over the full one; equal sizes turn it off.
+void Video_Set_Tactical_Zoom(float shownx, float showny, float shownwidth, float shownheight, int fullx, int fully, int fullwidth, int fullheight);
+// A new match or load: the zoom is off until published again, and the held zoomed frame is forgotten.
+void Video_Reset_Tactical_Zoom(void);
+// Marks the interface scope drawn over the finished battlefield (buttons, messages, tooltip):
+// while the view is zoomed, what it draws is kept at native size instead of being magnified.
+void Video_Ui_Screen_Layer(bool on);
+
+struct VideoUiScope
+{
+	VideoUiScope(void) { Video_Ui_Scope_Open(); }
+	~VideoUiScope(void) { Video_Ui_Scope_Close(); }
+	VideoUiScope(VideoUiScope const &) = delete;
+	VideoUiScope & operator=(VideoUiScope const &) = delete;
+};
+
+// GPU cloud shadows over a rectangle of the composite (playfield) surface; see bgfxbackend.h.
+void Video_Set_Cloud_Overlay(int x, int y, int width, int height, float const * cloud_uv, float cloud_strength, float const * dust_uv, float dust_strength);
+void Video_Hold_Cloud_Overlay(bool hold);
+void Video_Set_Light_Overlay(struct BackendLight const * lights, int count, int x, int y);
+
+// GPU soft shroud mask and overlay (shroudfx.cpp); see bgfxbackend.h.
+bool Video_Shroud_Overlay_Available(void);
+int Video_Set_Shroud_Mask_Size(int width, int height);
+void Video_Update_Shroud_Mask(int x, int y, int width, int height, unsigned int const * texels, int pitch);
+void Video_Set_Shroud_Params(float const * params);	// 20 floats for fs_shroud.sc (bgfxbackend.h).
+void Video_Set_Shroud_Overlay(int x, int y, int width, int height, float const * uv, float hazer, float hazeg, float hazeb);
+
+// GPU world view (gputerrain.h): the only world renderer. Video_Init fails when it cannot start and
+// Video_Gpu_World_Start_Failed then says so. The rectangle is the tactical view in composite surface pixels.
+bool Video_Gpu_World_Start_Failed(void);
+bool Video_Gpu_World_Active(void);
+void Video_Set_Gpu_World_Rect(int x, int y, int width, int height);
+void Video_Set_Map_Clip(bool on, int x, int y, int width, int height);
 
 VideoScaleInfo const & Video_Get_Scale_Info(void);
 

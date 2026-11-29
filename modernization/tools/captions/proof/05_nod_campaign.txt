@@ -1,0 +1,316 @@
+@@ INTR1
+# Nod intro (INTRO.VQA on the Nod disc, MOVIES02.MIX; the game names it INTR1)
+4.92 6.92 | Announcer | Battle Day 12-32-71.
+7.30 8.20 | Announcer | Good welcome, citizens.
+8.84 12.18 | Announcer | Our united efforts continue to be rewarded in the struggle for peace.
+12.48 18.40 | Announcer | Wherever there is oppression, Nod is there. Not with empty promises of propaganda, but with divination.
+26.90 33.36 | Anchor | Good evening. By permission of General Hassan himself, it is with great honor that we bring you the following live execution.
+33.86 35.50 | Anchor | One vision, one purpose. Oxanna?
+35.70 37.60 | Oxanna | One vision, one purpose, Machek.  ## the co-anchor's name is heard as "Maycheck" / "Maychek"
+38.42 42.70 | Oxanna | I can tell from all the vert-com traffic tonight that this termination is a special one.  ## "vert-com" uncertain
+42.80 44.10 | Machek | Yes, very special.
+44.30 48.74 | Machek | I've been told the mixture this evening is 100% toxin and no sedative.
+48.78 53.56 | Machek | If everything goes as planned, our traitor should remain fully conscious to the painful end.
+53.76 55.06 | Oxanna | We'll keep our fingers crossed.
+55.52 57.04 | Oxanna | General Hassan has joined us.
+57.78 60.10 | Hassan | One vision, one purpose.
+60.50 62.30 | Hassan | The technology of peace.
+62.70 63.60 | Hassan | Be seated.  ## heard as "Deceiving" in two passes
+65.14 71.82 | Hassan | One death is not enough for Anton Slavik, for attempting to give our enemy our most vital secrets.
+72.90 76.34 | Hassan | The GDI spy should die a thousand times.
+76.96 78.34 | Hassan | In the name of Kane!
+78.88 80.46 | Crowd | Kane lives in death!  ## heard as "Cain does not die" / "Cain should die"; wording not certain
+83.25 84.81 | | Sweet dreams, Slavik.
+107.80 109.50 | | [explosion]  ## sound tag inferred from a loud low-frequency burst in a gap in the speech; not confirmed by ear
+112.60 113.54 | Oxanna | Dead and back, Commander.  ## speaker inferred
+114.84 115.56 | Oxanna | Dead and back.
+124.12 126.90 | Oxanna | Sir, it's an honor to have you back.
+129.24 129.68 | | Traitor.
+140.76 141.80 | Slavik | CABAL, situation?
+142.40 147.34 | CABAL | A division of Hassan's elite guard is closing in on our position.
+147.87 152.00 | CABAL | The probability of a favorable outcome can be increased
+152.00 157.06 | CABAL | if we can return to your main base and engage the enemy as we move.
+157.52 159.20 | Slavik | Define "favorable outcome," CABAL.
+159.60 160.86 | CABAL | They all die.
+162.00 162.76 | Slavik | That'll do.
+163.34 165.72 | Slavik | Let's go. No man or structure stays standing.  ## second review: was "Let no man or structure stay standing"; every pass hears "No man or structure stay(s) standing" and forced scoring rejects "Let no man"
+
+@@ NOD01_SB
+0.31 3.43 | | We need more men! Drain them from the Hand of Nod!
+
+@@ NOD02_SB
+0.00 3.56 | | Sir, the Tacitus is gone. Vega's men must have grabbed it.
+3.66 5.68 | | Looks like they're going to ship it via bullet train.
+
+@@ NOD06ABW
+1.87 2.71 | | Sickening specimen.
+4.12 5.00 | | Strong nonetheless.
+8.50 9.12 | Slavik | Prisoner.  ## the interrogation speakers are inferred
+10.58 11.72 | Slavik | I will not ask again.
+12.80 14.72 | Slavik | Where is the Tacitus?
+18.13 20.79 | Slavik | You have gained much from the technology of peace, mutant.
+21.05 22.60 | Slavik | Why betray your Brotherhood?
+22.90 25.45 | Umagon | Divination is a lie. It's killing us.
+25.91 27.41 | Umagon | Kane is using you.
+28.51 29.50 | | Terminate the bitch.
+29.50 29.90 | Slavik | Wait.
+31.67 32.59 | Slavik | She may know something.
+33.49 34.33 | | What is she doing?
+36.12 38.02 | Slavik | She's pinching her carotid artery against her spine.
+38.62 40.20 | Slavik | I've seen it before in the camps.
+40.70 41.90 | Slavik | But she'll pass out.
+42.08 42.62 | Slavik | She'll die.
+43.48 43.92 | Slavik | Intervene!
+49.56 53.81 | Slavik | Wait. The tracking device has been activated. She'll take us where we want to go.
+65.24 67.78 | | Umagon has led us to the mutant headquarters here in the north.  ## speaker: Slavik or CABAL
+68.36 70.56 | | You will attack posing as a GDI force.
+70.96 74.48 | | The mutants will blame GDI, and we will gain their support.
+75.36 81.10 | | We must first capture a small Global Defense Initiative outpost here, and use it to manufacture our attack units.  ## "Global" not heard; the draft read "defense initiative outpost"
+81.40 82.12 | | Good luck.
+83.51 84.27 | | GDI.  ## heard as "G.D.I." / "Good luck, GDI"
+
+@@ NOD_FINL
+# Nod ending
+6.26 7.96 | | Peaceful, isn't it?
+12.10 12.74 | | No!
+19.76 21.11 | Anchor | Good welcome, citizens.
+21.57 26.23 | Anchor | It is with the highest honor and the greatest joy that I bring you Kane.
+28.02 31.80 | Kane | This morning was the most glorious morning in the history of the Earth.
+33.86 40.82 | Kane | Peace is upon us, a gift to every man, woman, and child from the Brotherhood of Nod.
+42.77 43.31 | Kane | Victory!
+44.85 48.05 | Kane | Not just for our people, but for our species!
+50.64 53.02 | Kane | The time for questioning is over.
+54.55 58.31 | Kane | Rising from our trenches, our bunkers, our factories,
+58.87 63.65 | Kane | we must all now partake in the technology of peace.
+65.49 68.47 | Kane | One purpose, one vision.
+70.26 72.30 | Kane | Tiberium is the way and the life.
+74.48 78.34 | Kane | Today the sun rises on a new world, and a new people.
+80.52 83.28 | Kane | The end is the beginning.
+
+@@ NOD_M02
+# unclear speech around 14-24 s
+15.00 16.60 | | Incoming transmission.  ## second review: added; heard by three of eight prompt-free passes (distil-large-v3, large-v3 sampled) at 0-16 s; position and speaker (CABAL?) not confirmed
+22.85 23.64 | Hassan | I have trouble.  ## speakers in the opening exchange are inferred (Hassan, Kane)
+26.55 28.07 | Kane | Just tell me Slavik is dead.
+29.14 29.70 | Hassan | Escaped.
+31.00 32.26 | Kane | Do you expect me to believe that?
+33.22 35.68 | Kane | Framing him as one of your spies was a big mistake.
+35.96 37.80 | Kane | He has more support than we thought.
+38.14 41.84 | Kane | Then cover it up and kill him before the truth comes out.
+42.28 43.80 | Kane | And Hassan,  ## heard as "Azan" / "as on"
+44.15 50.67 | Kane | if he gains more power, you will become useless to us, and useless things have a way of disappearing.
+54.52 58.52 | Anchor | The result being GDI forces retreating further and losing valuable ground.
+59.32 66.00 | Anchor | In other news, Anton Slavik's body was burned in the smelting fires of an unnamed factory, as is the custom for traitors.
+66.58 74.42 | Anchor | In a related story, we were all saddened to learn that our colleague, Oxanna Kristos, was killed in a tunnel collapse near her home.  ## surname heard as "Christos"; first name as "Oksana" / "Oxana"
+76.21 77.93 | Anchor | The death was ruled accidental by authorities.  ## heard as "by employees" / "by her doors" in other passes
+79.12 80.16 | Slavik | I hear you're dead, Lieutenant.
+80.62 82.20 | Slavik | Rest in peace.
+82.50 86.28 | Slavik | The Brotherhood is in chaos. A strategic opportunity presents itself.
+87.41 88.83 | Slavik | They're desperate for a new leader.
+89.78 94.32 | Slavik | When we destroy the rest of Hassan's elite guard, the people will sway with us. In the name of Kane.
+95.02 96.52 | Oxanna | Kane lives in death.
+97.36 103.90 | Slavik | We have reached the Benghazi border. The elite guard division we will engage is located here, on this island.
+105.27 106.69 | Slavik | Take the bridge out and they're cut off.
+107.21 108.27 | Slavik | The island is a tomb.
+109.43 114.57 | Slavik | Shut down the enemy's power, and protect your own. A large force is approaching from the south.
+114.79 118.61 | Oxanna | Their directive is to protect the guard, but I think they can be persuaded otherwise.
+120.29 121.95 | Oxanna | Coordinates, broadcast studio.
+122.91 126.81 | Oxanna | Get me an engineer into that TV station, and I'll take care of the rest.
+127.35 129.93 | Oxanna | Control the media. Control the mind.
+131.19 131.49 | Slavik | Let's go.
+
+@@ NOD_M03
+0.31 10.99 | Anchor | Reliable sources on board the orbiting Philadelphia have confirmed that GDI scientists working on biological weapons intended for innocent civilians released a deadly virus into the...
+17.36 18.78 | | Well, this is a surprise.  ## speaker not identified
+19.40 20.54 | | Please, continue.
+25.17 29.55 | Anchor | Head of GDI forces, General Solomon, is said to have become mentally unstable.
+33.49 44.25 | Anchor | In other news, General Hassan's weak and impotent rule was overthrown today, when forces within the Brotherhood rose up to unite Nod under a new leader, Anton Slavik,
+44.57 50.09 | Anchor | rescued from death by the spirit hand of Kane, and vindicated of all crimes against the state.
+50.39 52.95 | Anchor | He steps forward now to lead us.
+53.45 55.85 | Anchor | Follow him as you would follow Kane.
+59.99 61.07 | Slavik | It's time to finish Hassan.
+61.97 66.27 | Slavik | Cairo: build and protect your base, then take the would-be pharaoh.
+
+@@ NOD_M04
+# Kane's return; the rally crowd answers him
+0.00 8.42 | Kane | Brotherhood! We are whole again!
+12.50 20.22 | Kane | The sickness has been cut out!
+32.24 34.00 | Crowd | In the name of Kane!
+34.20 36.00 | Crowd | In the name of Kane!
+36.30 38.00 | Crowd | In the name of Kane!
+38.30 43.30 | Crowd | Kane lives! Kane lives!
+48.74 53.06 | Kane | You can't kill the Messiah.  ## words before this line unclear (heard as "You're the thumb of Saul" / "You're the son of Hassan" / "Rule of thumb has solved")
+66.08 70.90 | Kane | I have returned, never to leave your side again.
+73.59 75.23 | Kane | GDI sought to destroy me,
+75.42 77.95 | Kane | but they have only made me stronger.
+80.26 85.28 | Kane | Today, we march forward into our future, a stronger people,
+85.50 90.96 | Kane | a divine people, enhanced for the Tiberium world!
+92.76 96.55 | Kane | The time has come to claim this world as our own!
+97.84 101.54 | Kane | The time has come to destroy GDI!
+103.20 105.06 | Kane | One vision, one purpose!
+105.40 108.40 | Crowd | Peace through power!
+108.90 110.20 | Crowd | Peace through power!
+110.30 111.80 | Crowd | Peace through power!
+118.66 120.03 | Kane | You have done well.
+121.04 122.00 | Kane | We have waited a long time.
+122.54 125.56 | Kane | All of the pieces are in place for our final victory.
+126.96 127.56 | Kane | Except one.
+128.64 136.60 | Kane | Our temple at Sarajevo must be recaptured. GDI is excavating and is getting dangerously close to something they must not discover.
+137.46 140.14 | Kane | General Vega is attempting to reach the site from the north.
+140.26 143.38 | Kane | Once you have recaptured the temple, I will give you further instructions.
+143.86 146.26 | Kane | GDI has made Sarajevo secure territory.
+147.18 150.84 | Kane | Destroying their comm center here will prevent them from alerting Command as well.  ## heard as "learning command" by three models; "alerting" is a guess
+151.48 153.90 | Slavik | If we start from the south, we can cut off their reinforcements.  ## speaker: Slavik?
+155.57 157.13 | Kane | There's no time to start in the south.
+157.65 160.05 | Kane | GDI is too close to excavating our secrets.
+
+@@ NOD_M05
+0.00 1.56 | EVA | Encoded data burst downloading.  ## speaker: EVA or CABAL
+2.08 7.76 | Kane | The underground hangar you're about to enter houses an alien warship constructed at the end of the last war.
+9.56 13.92 | Kane | The technology in this ship is more valuable to the Brotherhood than anything that has come before.
+15.52 16.78 | Kane | Return it to me in Cairo.
+40.40 42.40 | Slavik | There's no warship here. It's gone.
+43.02 44.46 | EVA | Incoming emergency message.  ## second review: speaker label not confirmed; the Tiberian Sun Nod computer voice is CABAL, not EVA
+44.86 46.10 | Vega | Slavik, are you getting this?
+46.94 47.50 | Slavik | Vega?
+47.80 51.20 | Vega | I borrowed this stupid ship
+51.16 54.46 | Vega | to settle an old score in South America, and we can't control it.
+55.99 56.60 | Slavik | Idiot.
+56.90 59.55 | Vega | We're somewhere southwest of the Great Antilles.
+64.02 64.40 | Vega | Mayday!
+65.59 65.97 | Vega | Mayday!
+68.73 71.65 | Slavik | CABAL, inform Battle Grid Response. We are going to North America.
+71.91 73.17 | Slavik | And notify Kane.
+73.53 74.95 | Slavik | He will not be pleased.
+77.92 78.58 | Slavik | Vega's lucky.
+80.02 80.98 | Slavik | He'll die in the crash.
+81.92 84.20 | Slavik | If GDI gets to that ship before...
+84.20 86.32 | Kane | We will locate that craft before GDI.
+
+@@ NOD_M06
+0.00 3.06 | Soldier | The ship is immobilized, sir. Vega's men are ready to blow down the sinkhole.
+3.40 4.28 | Kane | And the Tacitus?
+4.76 6.76 | Soldier | There's no sign of the object which you describe, sir.
+7.38 9.86 | Kane | The Tacitus is the source, Slavik.
+10.58 13.64 | Kane | Its Tiberium secrets can make or break empires.
+14.64 15.24 | Kane | Find it.
+15.74 17.08 | Kane | Locate that Tacitus, soldier,
+18.90 21.02 | Kane | or I will bury your team in that hole.
+21.48 22.12 | Soldier | Yes, sir.
+23.30 24.92 | Soldier | Hang on, sir. There's movement here.
+33.56 34.92 | Slavik | CABAL, replay.
+36.95 37.51 | Slavik | Detail.
+40.40 41.04 | Slavik | Frame forward.
+43.92 44.50 | Slavik | Cycle.
+46.56 47.00 | Slavik | Freeze.
+47.92 49.16 | Slavik | Extrapolate for missing data.
+56.63 57.29 | CABAL | Mutants.
+61.30 61.88 | Slavik | CABAL.
+65.36 66.38 | Slavik | How do we find her?
+67.24 75.22 | CABAL | Probability suggests she will return to the GDI medical colony near Provo, or enter the Underground Railroad here, near New Detroit.
+75.54 77.72 | CABAL | The decision is yours, Commander Slavik.  ## heard as "Commander Solic" by one pass
+
+@@ NOD_M07
+0.15 1.11 | Anchor | Good welcome, citizens.
+1.53 11.21 | Anchor | Battle Grid Response has reported that a GDI battalion rolled into an undefended mutant camp today, killing all but a few of the long-suffering Forgotten who live there.
+11.41 19.07 | Anchor | While their diplomats talk of finding a peaceful solution, it appears GDI's appetite for the blood of innocents continues to grow.
+19.37 22.45 | Anchor | The Brotherhood asks all citizens to join them.
+22.80 26.52 | Anchor | Receive divination and fight the Great Oppressor.
+27.92 32.42 | GDI spokesman | GDI takes no responsibility for the attack that occurred earlier today.
+32.84 40.30 | GDI spokesman | We consider the Forgotten to be our allies, and they must trust us when we say this was a Brotherhood trick.
+41.91 44.00 | | Never say "trust us" to a mutant.  ## speakers from here on are not identified (Slavik and Kane inferred)
+44.20 46.51 | | The more GDI denies, the guiltier they look.
+46.75 49.00 | | The Tacitus is back in our hands.
+49.20 52.37 | | The mutants are convinced GDI is responsible for the attack.
+52.49 52.83 | | Good.
+54.64 55.42 | | But I am disturbed.
+58.07 62.71 | | Interrogation reveals GDI may have a serum to reverse the effect of Tiberium divination.
+63.47 64.01 | | Impossible.
+64.43 69.59 | | If it is true, it could compromise the Great Plan. It must be located and destroyed.
+70.35 73.11 | | Nothing must interfere with the technology of peace.
+73.67 74.50 | | Nothing will.
+74.80 76.65 | | The mutants believe we are an ally now.
+77.72 78.36 | | Use them.
+
+@@ NOD_M08
+6.29 7.63 | Slavik | I should have known this would be a trap.  ## speakers in this scene are inferred
+8.09 8.91 | McNeil | I would have.
+9.57 11.33 | McNeil | There's no antidote for Tiberium.
+11.89 14.11 | McNeil | Divination is death for the weak.
+14.79 17.29 | McNeil | We'll see how strong you are back at Interrogation.
+18.19 22.07 | McNeil | Tell me, Slavik, did your all-knowing God mention that you would die today?
+22.37 23.29 | Slavik | I live for Kane.
+24.13 25.23 | Slavik | And I die for Kane.
+25.91 27.15 | Slavik | The difference is trivial.
+29.62 31.60 | McNeil | How does it feel to be the guinea pig this time?
+39.28 41.42 | McNeil | The name is McNeil when they ask who beat you.
+69.28 77.40 | | You have been taken to a high-security prison 70 miles south of Hammerfest, Norway. GDI presence is at full saturation.  ## heard only in one pass; place name read as "Hamifest"
+78.10 82.16 | | A small Nod commando team is positioned by the north entrance of the facility.
+82.48 86.84 | | They will help you escape, but you must rescue Oxanna and get to them first.  ## heard as "Oksana"
+87.14 91.28 | | The C4 in this device will detonate in five seconds.
+
+@@ NOD_M09
+2.45 3.67 | Kane | I am disappointed.
+4.53 8.85 | Kane | There was no excuse for our capture. The Brotherhood cannot afford ignorant mistakes.
+10.39 11.51 | Kane | McNeil will pay.
+12.03 15.83 | Kane | Our scientists have perfected the next generation of Tiberium-based missiles.
+17.40 20.54 | Kane | I'm transferring control. I want you to test them.
+
+@@ NOD_M10
+0.50 3.88 | Kane | I'm lending you a squadron of attack fighters from my elite guard.
+4.36 8.46 | Kane | I want you to destroy the mammoth prototype GDI has constructed.
+8.74 10.66 | Kane | They're praying it's their salvation.
+11.88 14.54 | Kane | Remind them whose side the gods are on.
+
+@@ NOD_M11
+0.53 1.95 | Kane | I am pleased with your success.
+2.85 4.30 | Kane | Your thoughts are my actions.
+4.60 8.05 | Kane | The time has come to deal GDI a blow from which it cannot recover.
+9.23 10.83 | Kane | Hammerfest must be crushed.
+11.37 13.25 | Kane | It's their last hope, and it is well defended.
+13.65 16.33 | Kane | The Brotherhood has been unable to penetrate the perimeter.
+17.13 19.13 | Kane | Find a way to shut their defenses down.
+21.34 23.80 | Kane | CABAL, analyze Hammerfest integrity.
+24.20 30.50 | CABAL | The systems are impenetrable. There are no weak points. The technology is without flaw.
+30.82 35.04 | CABAL | The human element, as always, is riddled with imperfection.
+35.66 40.14 | CABAL | A personnel inventory of the base has revealed an ironic coincidence.
+40.90 43.00 | CABAL | This is Jake McNeil.
+43.35 44.85 | CABAL | I believe you know his brother.
+45.21 48.79 | CABAL | He will be leading an inspection convoy outside the base perimeter.
+49.31 52.35 | Kane | Capture a GDI outpost before the convoy arrives.
+52.81 55.97 | Kane | Attack the convoy and prevent them from returning to the base.
+56.21 60.57 | Kane | You must not be detected. Destroy only what is necessary for the capture.
+
+@@ NOD_M12
+2.07 3.60 | Slavik | Sorry to interrupt your patrol, soldier.  ## speakers: Slavik talking to the captured Jake McNeil (inferred)
+3.80 4.75 | Jake | I'm not gonna talk.
+7.96 9.16 | Slavik | We don't need you to talk.
+11.19 12.17 | Slavik | We need you to listen.
+15.64 17.14 | Jake | I should have gotten captured a long time ago.
+19.17 20.67 | Slavik | Your brother doesn't think much of you, Jake.
+22.74 23.60 | Slavik | I was just curious.
+25.42 27.78 | Slavik | How is it he's a hotshot commander, and you're the smart one?
+30.07 32.11 | Slavik | If you believe your propaganda, you won't believe this.
+33.78 36.30 | Slavik | But the Brotherhood
+36.50 38.16 | Slavik | is only interested in peace.
+38.84 40.62 | Slavik | Your brother's in it for the glory.
+41.08 44.22 | Slavik | A real hero fights for peace.
+45.30 46.04 | Jake | I want peace.
+46.82 47.90 | Slavik | We need you, Jake.
+48.66 50.38 | Slavik | We see what GDI doesn't.
+52.88 54.40 | Slavik | We see the undiscovered warrior.
+54.86 58.30 | Slavik | And we're willing to give you everything to come fight for us.
+59.86 60.38 | Slavik | Power.  ## second review: was "Jake: Power?"; every pass hears one list, "for us. Power, divination, respect, everything", so all four words are Slavik's offer (inferred)
+61.88 62.64 | Slavik | Divination.
+62.88 64.92 | Slavik | Respect.
+68.66 69.34 | Slavik | Everything.
+74.84 77.06 | EVA | Data burst transmission. From the inside.  ## second review: speaker label not confirmed; the Tiberian Sun Nod computer voice is CABAL, not EVA
+80.82 85.74 | Jake | I did it. The perimeter will be down in an hour. All clear in an hour.  ## second review: "I did it." added, heard by all eight prompt-free passes; speaker Jake inferred
+87.64 88.28 | Slavik | Nice work!
+89.40 90.64 | Kane | Take Hammerfest, Slavik.  ## heard as "Amethyst, Slavic" / "Amethyst Lovik"
+91.14 92.62 | Kane | Bring it to its knees.
+94.10 96.98 | Kane | You will find in your control three ICBM launching platforms.
+97.30 99.96 | Kane | You must get them to their assigned points inside the base.
+100.70 104.98 | Kane | GDI's Philadelphia Space Station will orbit overhead three times.
+105.08 113.66 | Kane | You must get all three ICBMs in place and fire them before the third orbit is complete, or they will have time to target and destroy you.
+113.98 120.05 | Kane | When the battle is finished, we will be victorious, and the technology of peace shall flow across the land.

@@ -33,3 +33,6 @@
 #pragma once
 
 void Choose_Side(int side = 0);
+
+// The name of a side's campaign intro (0 GDI, 1 Nod): each disc's own INTRO.VQA, told apart.
+char const * Side_Intro(int side);

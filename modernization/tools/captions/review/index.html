@@ -1,0 +1,1328 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caption Review</title>
+<style>
+:root {
+	--bg: #121417; --panel: #1a1d22; --panel2: #22262d; --line: #323843; --text: #e4e7ec; --dim: #9aa3b0;
+	--accent: #5aa9ff; --accent2: #2b5d93; --warn: #e8b84a; --bad: #ff6b5e; --ok: #59c27a; --cue: #3f7fc4;
+	--cue-sel: #f0a640; --play: #ffffff;
+	color-scheme: dark;
+}
+html { font-size: clamp(13px, 0.72vw, 22px); }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 1rem/1.4 "Segoe UI", system-ui, sans-serif; height: 100vh; overflow: hidden; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { background: var(--panel2); border: 1px solid var(--line); border-radius: 0.3rem; padding: 0.25rem 0.6rem; cursor: pointer; white-space: nowrap; }
+button:hover { border-color: var(--accent); }
+button.on { background: var(--accent2); border-color: var(--accent); }
+button:disabled { opacity: 0.45; cursor: default; }
+input[type=text], textarea, select { background: #0e1013; border: 1px solid var(--line); border-radius: 0.25rem; padding: 0.15rem 0.35rem; }
+input[type=text]:focus, textarea:focus { outline: none; border-color: var(--accent); }
+.app { display: grid; grid-template-columns: 15rem minmax(0, 1fr) minmax(0, 1.05fr); grid-template-rows: 100vh; }
+.col { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+/* movie list */
+.list-head { padding: 0.6rem; display: flex; flex-direction: column; gap: 0.4rem; border-bottom: 1px solid var(--line); }
+.list-head h1 { font-size: 1.1rem; margin: 0; }
+.seg { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+.seg button { flex: 1 1 45%; padding: 0.2rem 0.3rem; font-size: 0.85rem; }
+.movies { overflow-y: auto; flex: 1; }
+.movie { display: grid; grid-template-columns: 1fr auto auto; gap: 0.4rem; align-items: center; padding: 0.3rem 0.6rem; cursor: pointer; border-bottom: 1px solid #1f2329; }
+.movie:hover { background: var(--panel2); }
+.movie.sel { background: var(--accent2); }
+.movie .nm { font-weight: 600; }
+.movie .fd { font-size: 0.78rem; color: var(--dim); }
+.pill { font-size: 0.78rem; padding: 0 0.4rem; border-radius: 1rem; background: var(--panel2); color: var(--dim); min-width: 1.6rem; text-align: center; }
+.pill.rev { background: #5a3d10; color: #ffd27a; }
+.pill.none { opacity: 0.4; }
+/* centre */
+.centre { padding: 0.6rem; gap: 0.5rem; overflow-y: auto; }
+.titlebar { display: flex; align-items: baseline; gap: 0.8rem; }
+.titlebar h2 { margin: 0; font-size: 1.3rem; }
+.dirty { color: var(--warn); font-weight: 700; }
+.stage { position: relative; background: #000; width: 100%; aspect-ratio: 640 / 400; max-height: 58vh; margin: 0 auto; }
+.stage video { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+.stage .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--dim); text-align: center; padding: 1rem; }
+.overlay { position: absolute; left: 4%; right: 4%; bottom: 5%; display: flex; flex-direction: column; align-items: center; pointer-events: none; }
+.overlay .box { background: rgba(0, 0, 0, 0.62); padding: 0.15em 0.55em; border-radius: 0.15em; text-align: center; color: #fff; font-weight: 600;
+	text-shadow: 0 0 2px #000, 1px 1px 1px #000; white-space: pre-line; line-height: 1.25; }
+.overlay .who { color: #ffd27a; }
+.transport { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+.transport .time { font-variant-numeric: tabular-nums; min-width: 12rem; }
+.wave-wrap { position: relative; height: 7rem; background: #0b0d10; border: 1px solid var(--line); border-radius: 0.3rem; user-select: none; }
+.wave-wrap canvas { width: 100%; height: 100%; display: block; }
+.hint { color: var(--dim); font-size: 0.85rem; }
+.tools { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.tools .grp { display: flex; gap: 0.2rem; padding-right: 0.5rem; border-right: 1px solid var(--line); align-items: center; }
+.tools .grp:last-child { border-right: 0; }
+.tools .lbl { color: var(--dim); font-size: 0.82rem; margin-right: 0.15rem; }
+/* right */
+.right { border-right: 0; }
+.tabs { display: flex; gap: 0.25rem; padding: 0.5rem 0.6rem 0; border-bottom: 1px solid var(--line); }
+.tabs button { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: 0; }
+.pane { flex: 1; overflow-y: auto; min-height: 0; }
+table { border-collapse: collapse; width: 100%; }
+th { position: sticky; top: 0; background: var(--panel); text-align: left; font-weight: 600; font-size: 0.85rem; color: var(--dim); padding: 0.3rem; z-index: 1; }
+td { padding: 0.25rem 0.3rem; vertical-align: top; border-bottom: 1px solid #23272e; }
+tr.cue.sel td { background: #1d2a3a; }
+tr.cue.playing td:first-child { box-shadow: inset 0.25rem 0 0 var(--ok); }
+tr.cue.reviewed td:first-child { color: #ffd27a; }
+td.n { color: var(--dim); font-size: 0.85rem; width: 2.2rem; cursor: pointer; }
+td input.t { width: 7.6rem; font-variant-numeric: tabular-nums; }
+td input.sp { width: 7.5rem; }
+td textarea { width: 100%; min-width: 14rem; resize: vertical; height: 3.1em; line-height: 1.35; }
+.flags { display: flex; flex-wrap: wrap; gap: 0.2rem; margin-top: 0.2rem; }
+.flag { font-size: 0.72rem; padding: 0 0.35rem; border-radius: 0.2rem; background: #4a3a14; color: #ffd98a; }
+.flag.hard { background: #5a1f1a; color: #ffb3aa; }
+.flag.info { background: #23324a; color: #a9cdf5; }
+.review-entry { padding: 0.5rem 0.6rem; border-bottom: 1px solid var(--line); display: grid; gap: 0.25rem; }
+.review-entry.done { opacity: 0.55; }
+.review-entry .top { display: flex; gap: 0.5rem; align-items: baseline; flex-wrap: wrap; }
+.review-entry .cuetext { font-weight: 600; }
+.review-entry .doubt { color: var(--dim); font-size: 0.9rem; }
+.review-entry textarea { width: 100%; height: 2.6em; }
+a.jump { color: var(--accent); cursor: pointer; text-decoration: underline; font-variant-numeric: tabular-nums; }
+.empty { padding: 1rem; color: var(--dim); }
+.toast { position: fixed; right: 1rem; bottom: 1rem; background: var(--panel2); border: 1px solid var(--line); padding: 0.5rem 0.8rem; border-radius: 0.3rem; max-width: 40rem; z-index: 20; white-space: pre-line; }
+.toast.err { border-color: var(--bad); }
+.help { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.7); display: none; align-items: center; justify-content: center; z-index: 30; }
+.help.show { display: flex; }
+.help .card { background: var(--panel); border: 1px solid var(--line); border-radius: 0.4rem; padding: 1rem 1.4rem; max-height: 90vh; overflow-y: auto; max-width: 52rem; }
+.keys { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 1.2rem; }
+kbd { background: var(--panel2); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 0.25rem; padding: 0 0.35rem; font: 0.88rem Consolas, monospace; }
+.keyline { font-size: 0.82rem; color: var(--dim); }
+/* full review */
+.pill.done { background: #1d4a2c; color: #9be3b2; }
+.pill.part { background: #23324a; color: #a9cdf5; }
+.pill.prop { background: #43285a; color: #dcb8ff; }
+.ck-top { padding: 0.5rem 0.6rem; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; position: sticky; top: 0; background: var(--panel); z-index: 2; }
+.ck-top .prog { font-weight: 600; margin-right: auto; }
+.ck-note { padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 0.88rem; }
+.ck-note.warn { color: #ffd27a; }
+.ck-row { padding: 0.45rem 0.6rem; border-bottom: 1px solid #23272e; display: grid; gap: 0.3rem; border-left: 0.25rem solid transparent; }
+.ck-row.sel { background: #1d2a3a; }
+.ck-row.playing { border-left-color: var(--ok); }
+.ck-row.checked { background: #142019; }
+.ck-row.checked.sel { background: #1b3328; }
+.ck-head { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
+.ck-head .num { color: var(--dim); font-size: 0.85rem; min-width: 2rem; }
+.ck-head .tm { font-variant-numeric: tabular-nums; }
+.ck-head select { max-width: 11rem; }
+.ck-head label { margin-left: auto; display: flex; gap: 0.3rem; align-items: center; cursor: pointer; }
+.ck-row.checked .ck-head label { color: var(--ok); font-weight: 600; }
+.ck-row textarea { width: 100%; resize: vertical; height: 3.1em; line-height: 1.35; }
+.ck-prop { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: baseline; background: #2a1d38; border: 1px solid #5b3d7a; border-radius: 0.3rem; padding: 0.3rem 0.5rem; font-size: 0.9rem; }
+.ck-prop.taken { background: transparent; border-color: #3a2f47; color: var(--dim); }
+.ck-prop b { color: #dcb8ff; }
+.ck-prop .why { color: var(--dim); flex-basis: 100%; }
+.ck-stale { color: #ffd27a; font-size: 0.85rem; }
+@media (max-width: 1100px) {
+	body { overflow: auto; height: auto; }
+	.app { grid-template-columns: 1fr; grid-template-rows: auto; }
+	.col { max-height: none; }
+	.movies { max-height: 30vh; }
+	.pane { max-height: 70vh; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+	<div class="col">
+		<div class="list-head">
+			<h1>Cutscene captions</h1>
+			<div class="hint"><a id="otherTool" href="http://127.0.0.1:8775/" target="_blank" rel="noopener" style="color: var(--accent)" title="Opens the sound assignment tool (units, announcer lines, ambient sounds)">Sound assignment</a> <span id="otherState"></span></div>
+			<input type="text" id="filter" placeholder="Filter movies">
+			<div class="seg" id="listMode">
+				<button data-mode="full" title="Every captioned movie with cues checked of total">Full review</button>
+				<button data-mode="review" title="Movies with open REVIEW.md doubts">Open review</button>
+				<button data-mode="captions">Captioned</button>
+				<button data-mode="all">All</button>
+			</div>
+			<div class="hint" id="listCount"></div>
+		</div>
+		<div class="movies" id="movies"></div>
+	</div>
+
+	<div class="col centre">
+		<div class="titlebar">
+			<h2 id="title">No movie open</h2>
+			<span id="dirty" class="dirty"></span>
+			<span class="hint" id="subtitle"></span>
+		</div>
+		<div class="stage" id="stage">
+			<video id="video" preload="auto"></video>
+			<div class="overlay" id="overlay"></div>
+			<div class="msg" id="stageMsg">Pick a movie on the left.</div>
+		</div>
+		<div class="transport">
+			<button id="bPlay" title="Space">Play</button>
+			<button id="bBack" title="Shift+Left">-1 s</button>
+			<button id="bFrameBack" title="Left">-1 frame</button>
+			<button id="bFrameFwd" title="Right">+1 frame</button>
+			<button id="bFwd" title="Shift+Right">+1 s</button>
+			<span class="time" id="time">0:00.000 / 0:00.000</span>
+			<label class="hint">Speed
+				<select id="speed">
+					<option>0.5</option><option>0.6</option><option>0.75</option><option>0.9</option><option selected>1</option><option>1.25</option><option>1.5</option>
+				</select></label>
+			<button id="bLoop" title="R">Loop cue</button>
+			<button id="bSpeaker" class="on" title="V">Speaker names</button>
+			<button id="bHelp" title="?">Keys (?)</button>
+		</div>
+		<div class="wave-wrap" id="waveWrap"><canvas id="wave"></canvas></div>
+		<div class="hint">Waveform: click to seek, drag a cue's edge to retime it, click a cue to select it, wheel to zoom, Shift+wheel or drag empty space to scroll.</div>
+		<div class="tools">
+			<div class="grp"><span class="lbl">Start</span>
+				<button id="bSetStart" title="I">= playhead</button>
+				<button data-nudge="start,-50" title="[">-0.05</button><button data-nudge="start,50" title="]">+0.05</button>
+				<button data-nudge="start,-frame" title="Shift+[">-1f</button><button data-nudge="start,frame" title="Shift+]">+1f</button>
+			</div>
+			<div class="grp"><span class="lbl">End</span>
+				<button id="bSetEnd" title="O">= playhead</button>
+				<button data-nudge="end,-50" title=";">-0.05</button><button data-nudge="end,50" title="'">+0.05</button>
+				<button data-nudge="end,-frame" title="Shift+;">-1f</button><button data-nudge="end,frame" title="Shift+'">+1f</button>
+			</div>
+			<div class="grp">
+				<button id="bAdd" title="N">Add at playhead</button>
+				<button id="bSplit" title="S, or Ctrl+Enter in the text">Split</button>
+				<button id="bMerge" title="M">Merge next</button>
+				<button id="bShift" title="T">Shift from here</button>
+				<button id="bDelete" title="Delete">Delete</button>
+			</div>
+			<div class="grp">
+				<button id="bUndo" title="Ctrl+Z">Undo</button>
+				<button id="bRedo" title="Ctrl+Y">Redo</button>
+				<button id="bSave" title="Ctrl+S">Save</button>
+			</div>
+		</div>
+		<div class="keyline"><b>Check tab:</b> Enter next cue &middot; P replay &middot; A accept and next &middot; C check &middot; Y use proposal &middot; U next unchecked &middot; Ctrl+S save</div>
+		<div class="keyline">Space play/pause &middot; Left/Right frame &middot; Shift+Left/Right 1 s &middot; J K L back/pause/play &middot; I O set start/end &middot; Enter next cue &middot; N add &middot; S split &middot; M merge &middot; Delete &middot; Ctrl+Z/Y undo/redo &middot; Ctrl+S save &middot; ? all keys</div>
+	</div>
+
+	<div class="col right">
+		<div class="tabs">
+			<button id="tabCheck" class="on" title="Every cue in order: play, fix the speaker and text, mark it checked">Check <span id="chkCount"></span></button>
+			<button id="tabCues">Cues <span id="cueCount"></span></button>
+			<button id="tabReview">Review list <span id="revCount"></span></button>
+		</div>
+		<div class="pane" id="paneCheck"></div>
+		<div class="pane" id="paneCues" hidden>
+			<table>
+				<thead><tr><th>#</th><th>Start / End</th><th>Speaker</th><th>Text</th></tr></thead>
+				<tbody id="cueRows"></tbody>
+			</table>
+			<div class="empty" id="cueEmpty" hidden>No captions for this movie. Add a cue at the playhead (N) to start a file; it is created on Save.</div>
+		</div>
+		<div class="pane" id="paneReview" hidden></div>
+	</div>
+</div>
+
+<datalist id="speakers"></datalist>
+<div class="toast" id="toast" hidden></div>
+
+<div class="help" id="help">
+	<div class="card">
+		<h2 style="margin-top:0">Keys</h2>
+		<p class="hint">Keys work when no text field has focus; Ctrl combinations also work while typing. Esc leaves a text field.</p>
+		<div class="keys">
+			<kbd>Space</kbd><span>Play / pause</span>
+			<kbd>Left</kbd> <span>Back one frame (1/15 s); Shift: one second</span>
+			<kbd>Right</kbd><span>Forward one frame; Shift: one second</span>
+			<kbd>J</kbd><span>Back 3 seconds and play</span>
+			<kbd>K</kbd><span>Pause</span>
+			<kbd>L</kbd><span>Play; again to speed up (up to 1.5)</span>
+			<kbd>- / =</kbd><span>Slower / faster</span>
+			<kbd>Enter</kbd><span>Select the next cue and jump to it (in the Check tab it also plays it); Shift+Enter the previous one</span>
+			<kbd>Up / Down</kbd><span>Select the previous / next cue without seeking</span>
+			<kbd>P</kbd><span>Replay the selected cue from its start; it stops at the cue's end (unless Loop is on)</span>
+			<kbd>A</kbd><span>Accept: mark the selected cue checked, go to the next cue and play it (Alt+A also works in a text box)</span>
+			<kbd>C</kbd><span>Mark the selected cue checked / not checked, without moving</span>
+			<kbd>Y</kbd><span>Use the proposed speaker for the selected cue (only when a proposal is shown)</span>
+			<kbd>U</kbd><span>Go to the next cue that is not checked yet and play it</span>
+			<kbd>I</kbd><span>Set the selected cue's start to the playhead</span>
+			<kbd>O</kbd><span>Set the selected cue's end to the playhead</span>
+			<kbd>[ / ]</kbd><span>Start -/+ 0.05 s; with Shift one frame</span>
+			<kbd>; / '</kbd><span>End -/+ 0.05 s; with Shift one frame</span>
+			<kbd>N</kbd><span>Add a cue at the playhead</span>
+			<kbd>S</kbd><span>Split the selected cue at the playhead (text at the last cursor position)</span>
+			<kbd>Ctrl+Enter</kbd><span>In a cue's text: split there, at the cursor</span>
+			<kbd>M</kbd><span>Merge the selected cue with the next one</span>
+			<kbd>T</kbd><span>Shift the selected cue and every later cue by an amount you type</span>
+			<kbd>Delete</kbd><span>Delete the selected cue</span>
+			<kbd>E</kbd><span>Edit the selected cue's text</span>
+			<kbd>R</kbd><span>Loop the selected cue on / off</span>
+			<kbd>V</kbd><span>Show speaker names on the picture on / off</span>
+			<kbd>Ctrl+Z</kbd><span>Undo</span>
+			<kbd>Ctrl+Y</kbd><span>Redo (also Ctrl+Shift+Z)</span>
+			<kbd>Ctrl+S</kbd><span>Save</span>
+			<kbd>?</kbd><span>This help; Esc closes it</span>
+		</div>
+		<h3>Checks</h3>
+		<p class="hint">Flags follow the house rules in Captions/README.md and never block saving: a line over 42 characters, more than two lines,
+		reading speed over 17 characters a second (yellow) or 30 (red), a cue shorter than 0.6 s or longer than 8.7 s, overlap with or start before
+		the previous cue, an end past the movie's end, a speaker name over 24 characters (the game cuts it). Save refuses only what the game would
+		drop or misread: an end not after the start, a cue with no text, a blank line in the text, "-->" in the text, or &lt; &gt; in a speaker name.</p>
+	</div>
+</div>
+
+<script>
+'use strict';
+const FRAME = 1000 / 15;
+const SPEAKERS = ['Anchor', 'Announcer', 'Boudreau', 'CABAL', 'Chandra', 'Cortez', 'Crowd', 'EVA', 'GDI spokesman', 'Hassan', 'Inner Circle', 'Jake',
+	'Kane', 'Machek', 'Marzak', 'McNeil', 'Oxanna', 'Scout', 'Slavik', 'Soldier', 'Solomon', 'Tratos', 'Umagon', 'Vega'];
+const TOKEN = '__REVIEW_TOKEN__';
+const $ = (id) => document.getElementById(id);
+const video = $('video');
+
+const S = {
+	movies: [], mode: 'review', filter: '', name: null, movie: null,
+	doc: null, cues: [], sel: -1, undo: [], redo: [], dirty: false, saving: false,
+	review: [], peaks: null, loop: false, showSpeaker: true,
+	view: { start: 0, span: 20000 }, caret: null, editSnap: null, tab: 'check',
+	// full review: check marks and stale marks by cue uid, speaker proposals by cue uid, the speaker list
+	checked: new Set(), stale: new Set(), props: new Map(), unmatched: [], propProblem: '', speakers: [], uidSeq: 0, stopAt: null,
+};
+function tagCue(c) { if (!c.uid) c.uid = ++S.uidSeq; return c; }
+// The cue list without the page's own uid field, for "has it changed since the last save" tests.
+function docJSON(cues) { return JSON.stringify(cues.map((c) => { const o = Object.assign({}, c); delete o.uid; return o; })); }
+// Same keys as the server's cue_keys(): start as hh:mm:ss.mmm and its rank among cues with that start.
+function cueKeys(cues) {
+	const seen = {};
+	return cues.map((c) => { const t = fmt(c.start); const n = seen[t] || 0; seen[t] = n + 1; return t + '|' + n; });
+}
+
+function loadPref(key, fallback) { try { const v = localStorage.getItem('capreview.' + key); return v === null ? fallback : JSON.parse(v); } catch (e) { return fallback; } }
+function savePref(key, value) { try { localStorage.setItem('capreview.' + key, JSON.stringify(value)); } catch (e) { /* storage unavailable */ } }
+
+/* ------------------------------------------------------------------ helpers */
+function fmt(ms) {
+	ms = Math.max(0, Math.round(ms));
+	const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, s = Math.floor(ms / 1000) % 60, r = ms % 1000;
+	return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0') + '.' + String(r).padStart(3, '0');
+}
+function fmtShort(ms) {
+	ms = Math.max(0, Math.round(ms));
+	return Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0') + '.' + String(ms % 1000).padStart(3, '0');
+}
+function parseTime(text) {
+	const m = /^\s*(?:(?:(\d+):)?(\d{1,2}):)?(\d{1,2})(?:[.,](\d{1,3}))?\s*$/.exec(text);
+	if (!m) return null;
+	return ((+(m[1] || 0) * 60 + +(m[2] || 0)) * 60 + +m[3]) * 1000 + +((m[4] || '0').padEnd(3, '0'));
+}
+function esc(t) { return String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function nowMs() { return Math.round(video.currentTime * 1000); }
+function durationMs() {
+	if (isFinite(video.duration) && video.duration > 0) return video.duration * 1000;
+	return S.movie && S.movie.duration ? S.movie.duration * 1000 : 0;
+}
+let toastTimer = null;
+function toast(text, err) {
+	const t = $('toast');
+	t.textContent = text; t.hidden = false; t.className = 'toast' + (err ? ' err' : '');
+	clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, err ? 9000 : 2500);
+}
+async function api(path, opts) {
+	opts = Object.assign({}, opts);
+	if (opts.method === 'PUT') opts.headers = Object.assign({ 'X-Review-Token': TOKEN }, opts.headers);
+	const r = await fetch(path, opts);
+	let body = null;
+	try { body = await r.json(); } catch (e) { body = null; }
+	if (!r.ok && !(body && body.errors)) throw new Error((body && body.error) || ('HTTP ' + r.status));
+	return { status: r.status, body };
+}
+function isTyping(el) {
+	el = el || document.activeElement;
+	return el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && el.type === 'text') || el.isContentEditable || el.tagName === 'SELECT');
+}
+
+/* ------------------------------------------------------------------ movie list */
+async function loadMovies() {
+	const r = await api('/api/movies');
+	S.movies = r.body.movies;
+	renderMovies();
+}
+function renderMovies() {
+	const f = S.filter.trim().toUpperCase();
+	const rows = S.movies.filter((m) => {
+		if (f && !m.name.includes(f) && !m.folder.toUpperCase().includes(f)) return false;
+		if (S.mode === 'review') return m.openReview > 0;
+		if (S.mode === 'captions' || S.mode === 'full') return m.hasCaptions;
+		return true;
+	});
+	for (const b of $('listMode').children) b.classList.toggle('on', b.dataset.mode === S.mode);
+	if (S.mode === 'full') {
+		let total = 0, done = 0, movies = 0;
+		for (const m of rows) { total += Math.max(0, m.cues); done += m.checked || 0; if (m.cues > 0 && m.checked >= m.cues) movies++; }
+		$('listCount').textContent = done + ' of ' + total + ' cues checked; ' + movies + ' of ' + rows.length + ' movies done';
+	} else $('listCount').textContent = rows.length + ' of ' + S.movies.length + ' movies';
+	$('movies').innerHTML = rows.map((m) => {
+		let pills;
+		if (S.mode === 'full') {
+			const cls = m.cues > 0 && m.checked >= m.cues ? ' done' : m.checked ? ' part' : '';
+			pills = (m.openProposals ? '<span class="pill prop" title="speaker proposals waiting">' + m.openProposals + ' sp</span>' : '<span></span>') +
+				'<span class="pill' + cls + '" title="cues checked of total">' + (m.checked || 0) + '/' + m.cues + '</span>';
+		} else {
+			pills = '<span class="pill' + (m.hasCaptions ? '' : ' none') + '" title="cues">' + (m.hasCaptions ? m.cues : '&ndash;') + '</span>' +
+				'<span class="pill' + (m.openReview ? ' rev' : ' none') + '" title="open review entries">' + (m.reviewEntries ? m.openReview : '&ndash;') + '</span>';
+		}
+		return '<div class="movie' + (m.name === S.name ? ' sel' : '') + '" data-name="' + esc(m.name) + '">' +
+			'<div><div class="nm">' + esc(m.name) + '</div><div class="fd">' + esc(m.folder || 'no movie file') +
+			(m.alsoIn.length ? ' +' + m.alsoIn.length : '') + (m.duration ? ' &middot; ' + fmtShort(m.duration * 1000).replace(/\.\d+$/, '') : '') + '</div></div>' +
+			pills + '</div>';
+	}).join('') || '<div class="empty">Nothing matches.</div>';
+}
+$('movies').addEventListener('click', (e) => {
+	const row = e.target.closest('.movie');
+	if (row) openMovie(row.dataset.name);
+});
+$('filter').addEventListener('input', (e) => { S.filter = e.target.value; renderMovies(); });
+$('listMode').addEventListener('click', (e) => {
+	if (e.target.dataset.mode) {
+		S.mode = e.target.dataset.mode; savePref('mode2', S.mode); renderMovies();
+		if (S.mode === 'full') showTab('check'); else if (S.mode === 'review' && S.tab === 'check') showTab('review');
+	}
+});
+
+/* ------------------------------------------------------------------ open a movie */
+let openSeq = 0;
+async function openMovie(name) {
+	if (S.dirty && !confirm('Discard unsaved changes to ' + S.name + '?')) return;
+	const seq = ++openSeq;
+	S.doc = null; S.cues = []; S.review = []; S.clean = '[]';
+	S.checked = new Set(); S.stale = new Set(); S.props = new Map(); S.unmatched = []; S.propProblem = ''; S.stopAt = null;
+	setDirty(false);
+	S.name = name;
+	S.movie = S.movies.find((m) => m.name === name) || null;
+	location.hash = name;
+	renderMovies();
+	$('title').textContent = name;
+	$('subtitle').textContent = S.movie ? (S.movie.folder + (S.movie.alsoIn.length ? ' (also ' + S.movie.alsoIn.join(', ') + ')' : '')) : '';
+	S.undo = []; S.redo = []; S.sel = -1; S.peaks = null; S.view.start = 0; S.caret = null;
+	video.removeAttribute('src'); video.load();
+	renderCues(); renderReview(); drawWave(); updateOverlay();
+	let cap, rev;
+	try {
+		[cap, rev] = await Promise.all([api('/api/captions/' + name), api('/api/review/' + name)]);
+	} catch (e) {
+		if (seq === openSeq) { $('stageMsg').hidden = false; $('stageMsg').textContent = 'Could not load the captions: ' + e.message; }
+		return;
+	}
+	if (seq !== openSeq) return;
+	S.doc = cap.body.doc;
+	S.cues = S.doc.cues;
+	S.cues.forEach(tagCue);
+	S.exists = cap.body.exists;
+	S.review = rev.body.entries;
+	// check marks hold only while the cue keeps the speaker and text it was checked with
+	const marks = cap.body.checks || {};
+	cueKeys(S.cues).forEach((k, i) => {
+		const m = marks[k], c = S.cues[i];
+		if (!m || !m.checked) return;
+		if ((m.speaker || '') === c.speaker && (m.text || '') === c.text) S.checked.add(c.uid); else S.stale.add(c.uid);
+	});
+	for (const p of cap.body.proposals || []) {
+		if (p.cue === null || p.cue === undefined || !S.cues[p.cue] || S.props.has(S.cues[p.cue].uid)) S.unmatched.push(p);
+		else S.props.set(S.cues[p.cue].uid, p);
+	}
+	S.propProblem = cap.body.proposalProblem || '';
+	const firstOpen = S.cues.findIndex((c) => !S.checked.has(c.uid));
+	S.sel = S.cues.length ? Math.max(0, firstOpen) : -1;
+	S.clean = docJSON(S.cues);
+	setDirty(false);
+	renderCues(); renderReview(); drawWave(); updateOverlay();
+	if (S.sel >= 0) selectCue(S.sel, false);
+	if (S.movie && S.movie.playable) {
+		$('stageMsg').hidden = false;
+		$('stageMsg').textContent = S.movie.proxyReady ? 'Loading...' : 'Making a playable copy of ' + name + ' (first time only, a few seconds)...';
+		try {
+			await api('/api/movie/' + name + '/prepare');
+			if (seq !== openSeq) return;
+			S.movie.proxyReady = true;
+			video.src = '/api/movie/' + name + '/video.mp4';
+			video.playbackRate = +$('speed').value;
+			const p = await api('/api/movie/' + name + '/peaks');
+			if (seq !== openSeq) return;
+			S.peaks = p.body;
+			drawWave();
+		} catch (e) {
+			if (seq === openSeq) $('stageMsg').textContent = 'Could not prepare the movie: ' + e.message;
+		}
+	} else {
+		$('stageMsg').hidden = false;
+		$('stageMsg').textContent = 'No movie file for ' + name + '.';
+	}
+}
+video.addEventListener('loadeddata', () => { $('stageMsg').hidden = true; renderCues(); drawWave(); });
+video.addEventListener('error', () => { if (video.getAttribute('src')) { $('stageMsg').hidden = false; $('stageMsg').textContent = 'The browser could not play the proxy.'; } });
+
+/* ------------------------------------------------------------------ edits and undo */
+function snapshot() { return JSON.stringify({ cues: S.cues, sel: S.sel, tail: S.doc ? S.doc.tail : [] }); }
+function restore(snap) { const o = JSON.parse(snap); S.cues = o.cues; S.doc.cues = S.cues; S.doc.tail = o.tail; S.sel = o.sel; }
+function change(fn, keepRows) {
+	S.undo.push(snapshot());
+	if (S.undo.length > 500) S.undo.shift();
+	S.redo = [];
+	fn();
+	setDirty(true);
+	if (!keepRows) renderCues(); else refreshFlags();
+	drawWave(); updateOverlay();
+}
+function undo() {
+	commitEditing();
+	if (!S.undo.length) return toast('Nothing to undo');
+	S.redo.push(snapshot()); restore(S.undo.pop()); setDirty(docJSON(S.cues) !== S.clean); renderCues(); drawWave(); updateOverlay();
+}
+function redo() {
+	commitEditing();
+	if (!S.redo.length) return toast('Nothing to redo');
+	S.undo.push(snapshot()); restore(S.redo.pop()); setDirty(docJSON(S.cues) !== S.clean); renderCues(); drawWave(); updateOverlay();
+}
+function setDirty(d) {
+	S.dirty = d;
+	$('dirty').textContent = d ? '● unsaved' : '';
+	$('bSave').textContent = d ? 'Save ●' : 'Save';
+	const ckSave = document.querySelector('#paneCheck [data-act="save"]');
+	if (ckSave) ckSave.textContent = d ? 'Save ●' : 'Save';
+	document.title = (d ? '● ' : '') + (S.name ? S.name + ' - ' : '') + 'Caption Review';
+}
+function commitEditing() { if (isTyping()) document.activeElement.blur(); }
+function sortCues() {
+	const cur = S.cues[S.sel];
+	S.cues.sort((a, b) => a.start - b.start || a.end - b.end);
+	S.sel = cur ? S.cues.indexOf(cur) : -1;
+}
+function selected() { return S.sel >= 0 && S.sel < S.cues.length ? S.cues[S.sel] : null; }
+function needSel() { const c = selected(); if (!c) toast('Select a cue first'); return c; }
+function newCue(start, end, speaker, text) { return tagCue({ start, end, speaker: speaker || '', text: text || '', settings: '', id: null, pre: [] }); }
+
+function setEdge(edge, ms) {
+	const c = needSel(); if (!c) return;
+	change(() => { c[edge] = Math.max(0, Math.round(ms)); if (edge === 'start') sortCues(); });
+}
+function nudge(edge, delta) {
+	const c = needSel(); if (!c) return;
+	setEdge(edge, c[edge] + delta);
+}
+function addCue() {
+	const t = nowMs();
+	const next = S.cues.find((c) => c.start > t);
+	let end = t + 2000;
+	if (next) end = Math.min(end, next.start - 40);
+	if (end - t < 600) end = t + 600;
+	const cue = newCue(t, end, '', '');
+	change(() => { S.cues.push(cue); sortCues(); S.sel = S.cues.indexOf(cue); });
+	focusText(S.sel);
+}
+function deleteCue() {
+	const c = needSel(); if (!c) return;
+	change(() => {
+		const keepPre = c.pre && c.pre.length ? c.pre : null;
+		S.cues.splice(S.sel, 1);
+		if (keepPre && S.cues[S.sel]) S.cues[S.sel].pre = keepPre.concat(S.cues[S.sel].pre || []);
+		else if (keepPre) S.doc.tail = keepPre.concat(S.doc.tail || []);
+		if (S.sel >= S.cues.length) S.sel = S.cues.length - 1;
+	});
+}
+function splitCue(textPos) {
+	const c = needSel(); if (!c) return;
+	const t = nowMs();
+	const at = t > c.start + 100 && t < c.end - 100 ? t : Math.round((c.start + c.end) / 2);
+	const flat = c.text;
+	let pos = textPos;
+	if (pos == null && S.caret && S.caret.cue === c) pos = S.caret.pos;
+	if (pos == null || pos <= 0 || pos >= flat.length) {
+		const want = flat.length * (at - c.start) / (c.end - c.start);
+		let best = -1;
+		for (let i = 1; i < flat.length; i++) if (/\s/.test(flat[i]) && (best < 0 || Math.abs(i - want) < Math.abs(best - want))) best = i;
+		pos = best > 0 ? best : Math.floor(flat.length / 2);
+	}
+	const a = flat.slice(0, pos).replace(/\s+$/, ''), b = flat.slice(pos).replace(/^\s+/, '');
+	const second = newCue(at, c.end, c.speaker, b.replace(/\n/g, ' '));
+	change(() => {
+		c.end = at;
+		c.text = a;
+		S.cues.splice(S.sel + 1, 0, second);
+		S.caret = null;
+	});
+}
+function mergeNext() {
+	const c = needSel(); if (!c) return;
+	const n = S.cues[S.sel + 1];
+	if (!n) return toast('No next cue');
+	change(() => {
+		const sameSpeaker = !n.speaker || n.speaker === c.speaker;
+		c.text = (c.text.replace(/\n/g, ' ') + ' ' + (sameSpeaker ? '' : '- ') + n.text.replace(/\n/g, ' ')).trim();
+		c.end = Math.max(c.end, n.end);
+		if (n.pre && n.pre.length) {
+			const after = S.cues[S.sel + 2];
+			if (after) after.pre = n.pre.concat(after.pre || []); else S.doc.tail = n.pre.concat(S.doc.tail || []);
+		}
+		S.cues.splice(S.sel + 1, 1);
+	});
+	if (selected() && selected().text.length > 42) toast('Merged. The text is one line now; put a line break where it should wrap.');
+}
+function shiftFrom() {
+	const c = needSel(); if (!c) return;
+	const text = prompt('Shift cue ' + (S.sel + 1) + ' and every later cue by how many seconds? (for example 0.25 or -1.5)', '0.0');
+	if (text === null) return;
+	const sec = parseFloat(text.replace(',', '.'));
+	if (!isFinite(sec) || sec === 0) return;
+	const delta = Math.round(sec * 1000);
+	if (S.cues[S.sel].start + delta < 0) return toast('That would move a cue before 0:00', true);
+	change(() => { for (let i = S.sel; i < S.cues.length; i++) { S.cues[i].start += delta; S.cues[i].end += delta; } });
+}
+
+/* ------------------------------------------------------------------ checks */
+function cueFlags(i) {
+	const c = S.cues[i], out = [];
+	const lines = c.text.split('\n');
+	const len = lines.map((l) => l.replace(/<[^>]*>/g, '').length);
+	const chars = c.text.replace(/<[^>]*>/g, '').replace(/\n/g, ' ').trim().length;
+	const dur = (c.end - c.start) / 1000;
+	if (c.end <= c.start) out.push(['hard', 'end not after start']);
+	else {
+		const cps = chars / dur;
+		if (cps > 30) out.push(['hard', cps.toFixed(1) + ' chars/s']);
+		else if (cps > 17) out.push(['', cps.toFixed(1) + ' chars/s']);
+		if (dur < 0.6) out.push(['', 'short ' + dur.toFixed(2) + ' s']);
+		if (dur > 8.7) out.push(['', 'long ' + dur.toFixed(2) + ' s']);
+	}
+	if (!c.text.trim()) out.push(['hard', 'no text']);
+	len.forEach((n, k) => { if (n > 42) out.push(['', 'line ' + (k + 1) + ': ' + n + ' chars']); });
+	if (lines.length > 2) out.push(['', lines.length + ' lines']);
+	if (/\n\s*\n/.test(c.text) || /^\s*\n|\n\s*$/.test(c.text)) out.push(['hard', 'blank line']);
+	if (c.text.includes('-->')) out.push(['hard', '--> in text']);
+	if (/[<>]/.test(c.speaker)) out.push(['hard', '< > in speaker']);
+	if (c.speaker.length > 24) out.push(['', 'speaker over 24 chars']);
+	if (/[<&]/.test(c.text)) out.push(['info', 'markup character in text']);
+	const prev = S.cues[i - 1];
+	if (prev) {
+		if (c.start < prev.start) out.push(['hard', 'out of order']);
+		else if (c.start < prev.end) out.push(['', 'overlaps previous by ' + ((prev.end - c.start) / 1000).toFixed(2) + ' s']);
+	}
+	const dm = durationMs();
+	if (dm && c.end > dm + 1) out.push(['', 'ends after the movie']);
+	if (reviewFor(c)) out.push(['info', 'in review list']);
+	return out;
+}
+function flagsHtml(i) { return cueFlags(i).map(([k, t]) => '<span class="flag ' + k + '">' + esc(t) + '</span>').join(''); }
+function reviewFor(c) { return S.review.find((e) => !e.resolved && Math.abs(e.ms - c.start) <= 60); }
+function refreshFlags() {
+	const rows = $('cueRows').children;
+	for (let i = 0; i < rows.length; i++) {
+		const f = rows[i].querySelector('.flags');
+		if (f) f.innerHTML = flagsHtml(i);
+	}
+}
+
+/* ------------------------------------------------------------------ cue table */
+function renderCues() {
+	$('cueCount').textContent = S.cues.length ? '(' + S.cues.length + ')' : '';
+	$('cueEmpty').hidden = !!S.cues.length || !S.name;
+	$('cueRows').innerHTML = S.cues.map((c, i) =>
+		'<tr class="cue' + (i === S.sel ? ' sel' : '') + (reviewFor(c) ? ' reviewed' : '') + '" data-i="' + i + '">' +
+		'<td class="n" title="Jump here">' + (i + 1) + '</td>' +
+		'<td><input type="text" class="t" data-f="start" value="' + fmt(c.start) + '"><br><input type="text" class="t" data-f="end" value="' + fmt(c.end) + '"></td>' +
+		'<td><input type="text" class="sp" data-f="speaker" list="speakers" value="' + esc(c.speaker) + '"></td>' +
+		'<td><textarea data-f="text" rows="2" spellcheck="true">' + esc(c.text) + '</textarea><div class="flags">' + flagsHtml(i) + '</div></td></tr>'
+	).join('');
+	renderCheck();
+	markPlaying(true);
+}
+function selectCue(i, seek, scroll) {
+	if (i < 0 || i >= S.cues.length) return;
+	const old = $('cueRows').children[S.sel];
+	if (old) old.classList.remove('sel');
+	const oldCk = ckRow(S.sel);
+	if (oldCk) oldCk.classList.remove('sel');
+	S.sel = i;
+	const row = $('cueRows').children[i];
+	if (row) { row.classList.add('sel'); if (scroll !== false && S.tab === 'cues') row.scrollIntoView({ block: 'nearest' }); }
+	const ck = ckRow(i);
+	if (ck) { ck.classList.add('sel'); if (scroll !== false && S.tab === 'check') ck.scrollIntoView({ block: 'nearest' }); }
+	if (seek) seekTo(S.cues[i].start);
+	ensureVisible(S.cues[i].start, S.cues[i].end);
+	drawWave(); updateOverlay();
+}
+function focusText(i) {
+	const row = $('cueRows').children[i];
+	if (row) { const t = row.querySelector('textarea'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
+}
+const rowsEl = $('cueRows');
+rowsEl.addEventListener('click', (e) => {
+	const row = e.target.closest('tr.cue'); if (!row) return;
+	const i = +row.dataset.i;
+	if (e.target.classList.contains('n')) selectCue(i, true);
+	else if (i !== S.sel) selectCue(i, !isTyping(e.target), false);
+});
+rowsEl.addEventListener('focusin', (e) => {
+	const row = e.target.closest('tr.cue'); if (!row) return;
+	const i = +row.dataset.i;
+	if (i !== S.sel) selectCue(i, false, false);
+	S.editSnap = { snap: snapshot(), pushed: false };
+});
+rowsEl.addEventListener('input', (e) => {
+	const row = e.target.closest('tr.cue'); if (!row) return;
+	const c = S.cues[+row.dataset.i], f = e.target.dataset.f;
+	if (f !== 'text' && f !== 'speaker') return;
+	if (S.editSnap && !S.editSnap.pushed) { S.undo.push(S.editSnap.snap); S.redo = []; S.editSnap.pushed = true; }
+	let v = e.target.value;
+	if (f === 'text') v = v.replace(/\r/g, '').replace(/\n[ \t]*\n+/g, '\n');
+	if (f === 'speaker') v = v.replace(/[<>\n]/g, '');
+	c[f] = f === 'speaker' ? v.trim() : v;
+	setDirty(true);
+	row.querySelector('.flags').innerHTML = flagsHtml(+row.dataset.i);
+	updateOverlay();
+});
+rowsEl.addEventListener('change', (e) => {
+	const row = e.target.closest('tr.cue'); if (!row) return;
+	const i = +row.dataset.i, c = S.cues[i], f = e.target.dataset.f;
+	if (f === 'start' || f === 'end') {
+		const ms = parseTime(e.target.value);
+		if (ms === null) { e.target.value = fmt(c[f]); return toast('Times are hh:mm:ss.mmm, m:ss.mmm or seconds', true); }
+		if (ms === c[f]) { e.target.value = fmt(ms); return; }
+		S.sel = i;
+		change(() => { c[f] = ms; if (f === 'start') sortCues(); });
+	} else if (f === 'text') {
+		const clean = c.text.replace(/^\s+|\s+$/g, '');
+		if (clean !== c.text) { c.text = clean; e.target.value = clean; refreshFlags(); }
+	}
+});
+rowsEl.addEventListener('keyup', rememberCaret);
+rowsEl.addEventListener('mouseup', rememberCaret);
+function rememberCaret(e) {
+	if (e.target.tagName !== 'TEXTAREA') return;
+	const row = e.target.closest('tr.cue');
+	S.caret = { cue: S.cues[+row.dataset.i], pos: e.target.selectionStart };
+}
+
+/* ------------------------------------------------------------------ full review (Check tab) */
+function ckRow(i) { return i >= 0 ? $('paneCheck').querySelector('.ck-row[data-i="' + i + '"]') : null; }
+function checkedCount() { return S.cues.reduce((n, c) => n + (S.checked.has(c.uid) ? 1 : 0), 0); }
+function speakerLabel(s) { return s ? s : '(no speaker)'; }
+function speakerOptions(cur) {
+	const names = S.speakers.slice();
+	if (cur && !names.includes(cur)) names.push(cur);
+	return '<option value=""' + (cur ? '' : ' selected') + '>(no speaker)</option>' +
+		names.map((n) => '<option value="' + esc(n) + '"' + (n === cur ? ' selected' : '') + '>' + esc(n) + '</option>').join('') +
+		'<option value="' + esc(cur) + '" data-other="1">Other name...</option>';
+}
+function openProposal(c) {
+	const p = S.props.get(c.uid);
+	return p && p.state !== 'unmatched' && c.speaker !== p.proposed ? p : null;
+}
+function renderCheck() {
+	const pane = $('paneCheck');
+	const done = checkedCount();
+	$('chkCount').textContent = S.cues.length ? '(' + done + '/' + S.cues.length + ')' : '';
+	if (!S.name) { pane.innerHTML = '<div class="empty">Pick a movie on the left. "Full review" lists every captioned movie with its cues checked of total.</div>'; return; }
+	if (!S.doc) { pane.innerHTML = '<div class="empty">Loading...</div>'; return; }
+	const waiting = S.cues.filter((c) => openProposal(c)).length;
+	let html = '<div class="ck-top"><span class="prog">' + done + ' of ' + S.cues.length + ' cues checked' +
+		(waiting ? ' &middot; ' + waiting + ' speaker proposal' + (waiting === 1 ? '' : 's') : '') + '</span>' +
+		'<button data-act="nextopen" title="U">Next unchecked</button>' +
+		'<button data-act="save" title="Ctrl+S">' + (S.dirty ? 'Save &#9679;' : 'Save') + '</button></div>';
+	if (S.propProblem) html += '<div class="ck-note warn">' + esc(S.propProblem) + '</div>';
+	const lost = S.unmatched.filter((p) => p.state !== 'done');
+	if (lost.length) {
+		html += '<div class="ck-note warn">Speaker proposals that match no cue now (the cue was moved or changed):<br>' +
+			lost.map((p) => esc(String(p.start)) + ' #' + esc(String(p.cue_index)) + ': ' + esc(speakerLabel(p.current)) + ' &rarr; ' + esc(speakerLabel(p.proposed)) +
+				(p.reason ? ' (' + esc(p.reason) + ')' : '')).join('<br>') + '</div>';
+	}
+	if (!S.cues.length) html += '<div class="empty">This movie has no captions.</div>';
+	html += S.cues.map((c, i) => {
+		const on = S.checked.has(c.uid);
+		const p = S.props.get(c.uid);
+		let prop = '';
+		if (p && p.state !== 'unmatched') {
+			const conf = p.confidence === null || p.confidence === undefined || p.confidence === '' ? '' : ' &middot; confidence ' + esc(String(p.confidence));
+			if (c.speaker !== p.proposed) {
+				prop = '<div class="ck-prop"><span>Proposed speaker: <b>' + esc(speakerLabel(p.proposed)) + '</b> (was ' + esc(speakerLabel(p.current)) + ')' + conf + '</span>' +
+					'<button data-act="take" title="Y">Use ' + esc(speakerLabel(p.proposed)) + '</button>' +
+					(p.reason ? '<span class="why">' + esc(p.reason) + '</span>' : '') + '</div>';
+			} else {
+				prop = '<div class="ck-prop taken">Proposal used: ' + esc(speakerLabel(p.proposed)) + ' (was ' + esc(speakerLabel(p.current)) + ')' + conf + '</div>';
+			}
+		}
+		return '<div class="ck-row' + (i === S.sel ? ' sel' : '') + (on ? ' checked' : '') + '" data-i="' + i + '">' +
+			'<div class="ck-head"><button data-act="play" title="Play this cue (P)">&#9654; Play</button>' +
+			'<span class="num">#' + (i + 1) + '</span><a class="jump tm" data-act="seek" title="Jump here">' + fmt(c.start) + '</a>' +
+			'<select data-f="speaker" title="Speaker">' + speakerOptions(c.speaker) + '</select>' +
+			'<label title="C; A checks and moves on"><input type="checkbox" data-act="check"' + (on ? ' checked' : '') + '> checked</label></div>' +
+			'<textarea data-f="text" rows="2" spellcheck="true">' + esc(c.text) + '</textarea>' +
+			(S.stale.has(c.uid) && !on ? '<div class="ck-stale">Checked before, but the speaker or text has changed since. Check it again.</div>' : '') +
+			prop + '</div>';
+	}).join('');
+	pane.innerHTML = html;
+}
+function updateCheckHead() {
+	const done = checkedCount();
+	$('chkCount').textContent = S.cues.length ? '(' + done + '/' + S.cues.length + ')' : '';
+	const prog = $('paneCheck').querySelector('.prog');
+	const waiting = S.cues.filter((c) => openProposal(c)).length;
+	if (prog) prog.innerHTML = done + ' of ' + S.cues.length + ' cues checked' + (waiting ? ' &middot; ' + waiting + ' speaker proposal' + (waiting === 1 ? '' : 's') : '');
+	const m = S.movies.find((x) => x.name === S.name);
+	if (m && S.doc) { m.checked = done; m.openProposals = waiting; renderMovies(); }
+}
+let checkTimer = null, checkSeq = 0;
+// Sends the check marks of the open movie (with each cue's current start, speaker and text) to review_status.json.
+function persistChecks(now) {
+	clearTimeout(checkTimer);
+	if (!S.name || !S.doc) return;
+	const name = S.name;
+	const cues = S.cues.map((c) => ({ start: c.start, speaker: c.speaker, text: c.text, checked: S.checked.has(c.uid) }));
+	const send = async () => {
+		const seq = ++checkSeq;
+		try {
+			await api('/api/checks/' + name, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cues }) });
+			if (seq === checkSeq && S.name === name) updateCheckHead();
+		} catch (e) { toast('Could not store the check marks: ' + e.message, true); }
+	};
+	if (now) send(); else checkTimer = setTimeout(send, 250);
+}
+function setChecked(i, on) {
+	const c = S.cues[i]; if (!c) return;
+	if (on) { S.checked.add(c.uid); S.stale.delete(c.uid); } else S.checked.delete(c.uid);
+	const row = ckRow(i);
+	if (row) { row.classList.toggle('checked', on); const box = row.querySelector('input[data-act="check"]'); if (box) box.checked = on; const st = row.querySelector('.ck-stale'); if (st && on) st.remove(); }
+	updateCheckHead();
+	persistChecks();
+}
+function acceptCue() {
+	const c = needSel(); if (!c) return;
+	commitEditing();
+	setChecked(S.sel, true);
+	if (S.sel + 1 < S.cues.length) playCue(S.sel + 1);
+	else toast('Last cue. ' + checkedCount() + ' of ' + S.cues.length + ' checked.' + (S.dirty ? ' Save your changes (Ctrl+S).' : ''));
+}
+function nextUnchecked() {
+	const from = S.sel;
+	for (let k = 1; k <= S.cues.length; k++) {
+		const i = (from + k + S.cues.length) % S.cues.length;
+		if (!S.checked.has(S.cues[i].uid)) return playCue(i);
+	}
+	toast('Every cue of ' + S.name + ' is checked.' + (S.dirty ? ' Save your changes (Ctrl+S).' : ''));
+}
+function takeProposal(i) {
+	const c = S.cues[i]; if (!c) return;
+	const p = openProposal(c);
+	if (!p) return toast('No speaker proposal for this cue');
+	S.sel = i;
+	change(() => { c.speaker = p.proposed; });
+	toast('Speaker set to ' + speakerLabel(p.proposed) + '. Save to write the file.');
+}
+function setSpeaker(i, value) {
+	const c = S.cues[i]; if (!c) return;
+	value = value.replace(/[<>\n\r]/g, '').trim();
+	if (value === c.speaker) return;
+	if (value && !S.speakers.includes(value)) { S.speakers.push(value); S.speakers.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase())); }
+	S.sel = i;
+	change(() => { c.speaker = value; });
+}
+const ckEl = $('paneCheck');
+ckEl.addEventListener('click', (e) => {
+	const act = e.target.dataset && e.target.dataset.act;
+	if (act === 'nextopen') return nextUnchecked();
+	if (act === 'save') return save();
+	const row = e.target.closest('.ck-row'); if (!row) return;
+	const i = +row.dataset.i;
+	if (act === 'play') return playCue(i);
+	if (act === 'seek') { selectCue(i, true); return; }
+	if (act === 'take') return takeProposal(i);
+	if (act === 'check') return;
+	if (i !== S.sel) selectCue(i, false, false);
+});
+ckEl.addEventListener('change', (e) => {
+	const row = e.target.closest('.ck-row'); if (!row) return;
+	const i = +row.dataset.i, c = S.cues[i];
+	if (e.target.dataset.act === 'check') return setChecked(i, e.target.checked);
+	if (e.target.dataset.f === 'speaker') {
+		let v = e.target.value;
+		const opt = e.target.selectedOptions && e.target.selectedOptions[0];
+		if (opt && opt.dataset.other) {
+			const typed = prompt('Speaker name for cue ' + (i + 1) + ' (leave empty for no speaker):', c.speaker);
+			if (typed === null) { e.target.innerHTML = speakerOptions(c.speaker); e.target.blur(); return; }
+			v = typed;
+		}
+		e.target.blur();
+		setSpeaker(i, v);
+	} else if (e.target.dataset.f === 'text') {
+		const clean = c.text.replace(/^\s+|\s+$/g, '');
+		if (clean !== c.text) { c.text = clean; e.target.value = clean; }
+	}
+});
+ckEl.addEventListener('focusin', (e) => {
+	const row = e.target.closest('.ck-row'); if (!row || e.target.tagName !== 'TEXTAREA') return;
+	const i = +row.dataset.i;
+	if (i !== S.sel) selectCue(i, false, false);
+	S.editSnap = { snap: snapshot(), pushed: false };
+});
+ckEl.addEventListener('input', (e) => {
+	const row = e.target.closest('.ck-row'); if (!row || e.target.dataset.f !== 'text') return;
+	const c = S.cues[+row.dataset.i];
+	if (S.editSnap && !S.editSnap.pushed) { S.undo.push(S.editSnap.snap); S.redo = []; S.editSnap.pushed = true; }
+	c.text = e.target.value.replace(/\r/g, '').replace(/\n[ \t]*\n+/g, '\n');
+	setDirty(true);
+	updateOverlay();
+});
+ckEl.addEventListener('keyup', (e) => { if (e.target.tagName === 'TEXTAREA') S.caret = { cue: S.cues[+e.target.closest('.ck-row').dataset.i], pos: e.target.selectionStart }; });
+
+/* ------------------------------------------------------------------ review panel */
+function renderReview() {
+	const open = S.review.filter((e) => !e.resolved).length;
+	$('revCount').textContent = S.review.length ? '(' + open + '/' + S.review.length + ')' : '';
+	$('paneReview').innerHTML = S.review.length ? S.review.map((e, k) =>
+		'<div class="review-entry' + (e.resolved ? ' done' : '') + '" data-k="' + k + '">' +
+		'<div class="top"><a class="jump" data-ms="' + e.ms + '">' + esc(e.time) + '</a>' +
+		(e.speaker ? '<span class="who">' + esc(e.speaker) + '</span>' : '') +
+		'<label style="margin-left:auto"><input type="checkbox" data-r="1"' + (e.resolved ? ' checked' : '') + '> resolved</label></div>' +
+		'<div class="cuetext">' + esc(e.text) + '</div><div class="doubt">' + esc(e.doubt) + '</div>' +
+		'<textarea placeholder="Your note" data-note="1">' + esc(e.note || '') + '</textarea></div>'
+	).join('') : '<div class="empty">No REVIEW.md entries for this movie.</div>';
+}
+$('paneReview').addEventListener('click', (e) => {
+	if (e.target.classList.contains('jump')) {
+		const ms = +e.target.dataset.ms;
+		seekTo(ms);
+		const i = S.cues.findIndex((c) => Math.abs(c.start - ms) <= 60 || (ms >= c.start && ms < c.end));
+		if (i >= 0) selectCue(i, false);
+	}
+});
+$('paneReview').addEventListener('change', async (e) => {
+	const box = e.target.closest('.review-entry'); if (!box) return;
+	const entry = S.review[+box.dataset.k];
+	const nm = S.name, list = S.review;
+	const body = { key: entry.key };
+	if (e.target.dataset.r) body.resolved = e.target.checked;
+	if (e.target.dataset.note) body.note = e.target.value;
+	try {
+		await api('/api/status', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+		if ('resolved' in body) entry.resolved = body.resolved;
+		if ('note' in body) entry.note = body.note;
+		const m = S.movies.find((x) => x.name === nm);
+		if (m) { m.openReview = list.filter((x) => !x.resolved).length; renderMovies(); }
+		if (S.name !== nm) return;
+		box.classList.toggle('done', entry.resolved);
+		$('revCount').textContent = '(' + S.review.filter((x) => !x.resolved).length + '/' + S.review.length + ')';
+		renderCues();
+		toast('Review status saved');
+	} catch (err) { toast('Could not save the review status: ' + err.message, true); }
+});
+function showTab(t) {
+	commitEditing();
+	S.tab = t;
+	savePref('tab', t);
+	$('tabCheck').classList.toggle('on', t === 'check');
+	$('tabCues').classList.toggle('on', t === 'cues'); $('tabReview').classList.toggle('on', t === 'review');
+	$('paneCheck').hidden = t !== 'check'; $('paneCues').hidden = t !== 'cues'; $('paneReview').hidden = t !== 'review';
+	if (t !== 'review') { renderCues(); if (S.sel >= 0) selectCue(S.sel, false); }
+}
+$('tabCheck').onclick = () => showTab('check');
+$('tabCues').onclick = () => showTab('cues');
+$('tabReview').onclick = () => showTab('review');
+
+/* ------------------------------------------------------------------ playback */
+function seekTo(ms) {
+	S.stopAt = null;
+	const dm = durationMs();
+	ms = Math.max(0, dm ? Math.min(ms, dm) : ms);
+	video.currentTime = ms / 1000;
+	ensureVisible(ms, ms);
+	tick(true);
+}
+// play() returns a promise that rejects when the browser blocks playback; report it instead of leaving it unhandled.
+function startPlay() { const p = video.play(); if (p && p.catch) p.catch((e) => { if (e.name !== 'AbortError') toast('Could not play: ' + e.message, true); }); }
+function togglePlay() { if (!video.getAttribute('src')) return; S.stopAt = null; if (video.paused) startPlay(); else video.pause(); }
+// Plays one cue from its start and stops just after its end (Loop on: keeps looping it instead).
+function playCue(i) {
+	if (i < 0 || i >= S.cues.length) return;
+	selectCue(i, false);
+	if (!video.getAttribute('src')) return toast(S.movie && S.movie.playable ? 'The movie is still loading' : 'No movie file to play');
+	const c = S.cues[i];
+	seekTo(c.start);
+	S.stopAt = S.loop ? null : c.end + 250;
+	startPlay();
+}
+function step(ms) { video.pause(); seekTo(nowMs() + ms); }
+function setSpeed(v) {
+	v = Math.min(1.5, Math.max(0.5, v));
+	const sel = $('speed');
+	let best = sel.options[0];
+	for (const o of sel.options) if (Math.abs(+o.value - v) < Math.abs(+best.value - v)) best = o;
+	sel.value = best.value; video.playbackRate = +best.value;
+}
+$('speed').addEventListener('change', () => { video.playbackRate = +$('speed').value; $('speed').blur(); });
+document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('button'); if (b) b.blur(); });
+video.addEventListener('play', () => { $('bPlay').textContent = 'Pause'; });
+video.addEventListener('pause', () => { $('bPlay').textContent = 'Play'; });
+
+let lastPlaying = -2;
+function playingIndex(ms) {
+	for (let i = S.cues.length - 1; i >= 0; i--) if (ms >= S.cues[i].start && ms < S.cues[i].end) return i;
+	return -1;
+}
+function markPlaying(force) {
+	const i = playingIndex(nowMs());
+	if (i === lastPlaying && !force) return;
+	const rows = $('cueRows').children;
+	if (rows[lastPlaying]) rows[lastPlaying].classList.remove('playing');
+	if (rows[i]) rows[i].classList.add('playing');
+	if (i >= 0 && !video.paused && !isTyping() && rows[i] && S.tab === 'cues') rows[i].scrollIntoView({ block: 'nearest' });
+	const ckOld = ckRow(lastPlaying), ckNew = ckRow(i);
+	if (ckOld) ckOld.classList.remove('playing');
+	if (ckNew) { ckNew.classList.add('playing'); if (!video.paused && !isTyping() && S.tab === 'check') ckNew.scrollIntoView({ block: 'nearest' }); }
+	lastPlaying = i;
+}
+function updateOverlay() {
+	const ms = nowMs();
+	const active = S.cues.filter((c) => ms >= c.start && ms < c.end);
+	const h = $('stage').clientHeight;
+	$('overlay').style.fontSize = Math.max(12, h * 0.052) + 'px';
+	$('overlay').innerHTML = active.map((c) => {
+		const lines = esc(c.text.replace(/<[^>]*>/g, ''));
+		return '<div class="box">' + (S.showSpeaker && c.speaker ? '<span class="who">' + esc(c.speaker) + ': </span>' : '') + lines + '</div>';
+	}).join('');
+}
+function tick(force) {
+	const ms = nowMs();
+	$('time').textContent = fmtShort(ms) + ' / ' + fmtShort(durationMs());
+	if (S.stopAt !== null && !video.paused && ms >= S.stopAt) { video.pause(); S.stopAt = null; }
+	if (S.loop && !video.paused) {
+		const c = selected();
+		if (c && (ms >= c.end || ms < c.start - 250)) { video.currentTime = c.start / 1000; }
+	}
+	if (!video.paused) {
+		const v = S.view;
+		if (ms > v.start + v.span * 0.85 || ms < v.start) v.start = Math.max(0, ms - v.span * 0.15);
+	}
+	markPlaying(force);
+	updateOverlay();
+	drawWave();
+}
+function loop() { if (!video.paused || drag) tick(false); requestAnimationFrame(loop); }
+video.addEventListener('seeked', () => tick(true));
+video.addEventListener('timeupdate', () => { if (video.paused) tick(true); });
+
+/* ------------------------------------------------------------------ waveform */
+const canvas = $('wave'), ctx = canvas.getContext('2d');
+let drag = null;
+function ensureVisible(a, b) {
+	const v = S.view;
+	if (a < v.start || b > v.start + v.span) v.start = Math.max(0, a - v.span * 0.15);
+}
+function xOf(ms, w) { return (ms - S.view.start) / S.view.span * w; }
+function msOf(x, w) { return S.view.start + x / w * S.view.span; }
+function drawWave() {
+	const dpr = window.devicePixelRatio || 1;
+	const w = canvas.clientWidth, h = canvas.clientHeight;
+	if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+	ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+	ctx.clearRect(0, 0, w, h);
+	const v = S.view, rulerH = 16, cueTop = h * 0.62, cueH = h - cueTop - 3;
+	// seconds ruler
+	ctx.fillStyle = '#7d8693'; ctx.font = '11px Segoe UI, sans-serif';
+	const stepS = v.span > 60000 ? 10 : v.span > 25000 ? 5 : v.span > 8000 ? 1 : 0.5;
+	for (let s = Math.ceil(v.start / 1000 / stepS) * stepS; s * 1000 < v.start + v.span; s += stepS) {
+		const x = xOf(s * 1000, w);
+		ctx.fillRect(x, 0, 1, 5);
+		let lab = fmtShort(s * 1000);
+		if (lab.includes('.')) lab = lab.replace(/0+$/, '').replace(/\.$/, '');
+		ctx.fillText(lab, x + 3, 11);
+	}
+	// peaks
+	if (S.peaks) {
+		const rate = S.peaks.rate, p = S.peaks.peaks, mid = rulerH + (cueTop - rulerH) / 2, amp = (cueTop - rulerH) / 2 - 2;
+		ctx.fillStyle = '#3d6b8f';
+		for (let x = 0; x < w; x++) {
+			const a = Math.floor(msOf(x, w) / 1000 * rate), b = Math.max(a + 1, Math.floor(msOf(x + 1, w) / 1000 * rate));
+			let m = 0;
+			for (let k = Math.max(0, a); k < Math.min(p.length, b); k++) if (p[k] > m) m = p[k];
+			const hh = m / 255 * amp;
+			ctx.fillRect(x, mid - hh, 1, Math.max(1, hh * 2));
+		}
+	} else if (S.name) {
+		ctx.fillStyle = '#5c6470'; ctx.fillText('waveform loading...', 8, 34);
+	}
+	// end of movie
+	const dm = durationMs();
+	if (dm) { const x = xOf(dm, w); if (x < w) { ctx.fillStyle = 'rgba(255,107,94,0.18)'; ctx.fillRect(x, 0, w - x, h); } }
+	// review marks
+	ctx.fillStyle = '#ffcf5a';
+	for (const e of S.review) { if (e.resolved) continue; const x = xOf(e.ms, w); if (x >= -4 && x <= w + 4) { ctx.beginPath(); ctx.moveTo(x - 5, rulerH); ctx.lineTo(x + 5, rulerH); ctx.lineTo(x, rulerH + 8); ctx.fill(); } }
+	// cues
+	ctx.font = '12px Segoe UI, sans-serif';
+	S.cues.forEach((c, i) => {
+		const x1 = xOf(c.start, w), x2 = xOf(c.end, w);
+		if (x2 < 0 || x1 > w) return;
+		const isSel = i === S.sel;
+		ctx.fillStyle = isSel ? 'rgba(240,166,64,0.85)' : 'rgba(63,127,196,0.75)';
+		ctx.fillRect(x1, cueTop, Math.max(2, x2 - x1), cueH);
+		ctx.fillStyle = isSel ? '#ffe0a8' : '#9cc8f5';
+		ctx.fillRect(x1, cueTop, 2, cueH); ctx.fillRect(x2 - 2, cueTop, 2, cueH);
+		ctx.save(); ctx.beginPath(); ctx.rect(x1 + 3, cueTop, Math.max(0, x2 - x1 - 6), cueH); ctx.clip();
+		ctx.fillStyle = '#fff';
+		ctx.fillText((i + 1) + ' ' + c.text.replace(/\n/g, ' / '), x1 + 5, cueTop + cueH / 2 + 4);
+		ctx.restore();
+	});
+	// playhead
+	const px = xOf(nowMs(), w);
+	ctx.fillStyle = '#fff'; ctx.fillRect(px - 1, 0, 2, h);
+}
+function hit(x, w) {
+	const tol = 6;
+	if (S.sel >= 0) {
+		const c = S.cues[S.sel];
+		const x1 = xOf(c.start, w), x2 = xOf(c.end, w);
+		if (Math.abs(x - x1) <= tol) return { i: S.sel, edge: 'start' };
+		if (Math.abs(x - x2) <= tol) return { i: S.sel, edge: 'end' };
+	}
+	for (let i = 0; i < S.cues.length; i++) {
+		const x1 = xOf(S.cues[i].start, w), x2 = xOf(S.cues[i].end, w);
+		if (Math.abs(x - x1) <= tol) return { i, edge: 'start' };
+		if (Math.abs(x - x2) <= tol) return { i, edge: 'end' };
+	}
+	for (let i = 0; i < S.cues.length; i++) {
+		if (x > xOf(S.cues[i].start, w) && x < xOf(S.cues[i].end, w)) return { i, edge: null };
+	}
+	return null;
+}
+canvas.addEventListener('mousemove', (e) => {
+	if (drag) return;
+	const r = canvas.getBoundingClientRect(), y = e.clientY - r.top;
+	const h = y > r.height * 0.62 ? hit(e.clientX - r.left, r.width) : null;
+	canvas.style.cursor = h && h.edge ? 'ew-resize' : h ? 'pointer' : 'crosshair';
+});
+canvas.addEventListener('mousedown', (e) => {
+	if (e.button !== 0) return;
+	commitEditing();
+	const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+	const h = y > r.height * 0.62 ? hit(x, r.width) : null;
+	if (h && h.edge) {
+		if (h.i !== S.sel) selectCue(h.i, false);
+		drag = { kind: 'edge', edge: h.edge, cue: S.cues[h.i], snap: snapshot(), orig: S.cues[h.i][h.edge] };
+	} else if (h) {
+		selectCue(h.i, false);
+		drag = { kind: 'seek' };
+		seekTo(msOf(x, r.width));
+	} else {
+		drag = { kind: 'pan', x0: e.clientX, start0: S.view.start, moved: false };
+	}
+	e.preventDefault();
+});
+window.addEventListener('mousemove', (e) => {
+	if (!drag) return;
+	const r = canvas.getBoundingClientRect(), x = e.clientX - r.left;
+	if (drag.kind === 'edge') {
+		let ms = Math.round(msOf(x, r.width));
+		const c = drag.cue;
+		if (drag.edge === 'start') ms = Math.min(ms, c.end - 100); else ms = Math.max(ms, c.start + 100);
+		c[drag.edge] = Math.max(0, ms);
+		drag.changed = true;
+		drawWave(); updateOverlay();
+	} else if (drag.kind === 'seek') {
+		seekTo(msOf(x, r.width));
+	} else if (drag.kind === 'pan') {
+		const dx = e.clientX - drag.x0;
+		if (Math.abs(dx) > 3) drag.moved = true;
+		if (drag.moved) { S.view.start = Math.max(0, drag.start0 - dx / r.width * S.view.span); drawWave(); }
+	}
+});
+window.addEventListener('mouseup', (e) => {
+	if (!drag) return;
+	const d = drag; drag = null;
+	if (d.kind === 'edge' && d.changed) {
+		S.undo.push(d.snap); S.redo = [];
+		const c = d.cue;
+		sortCues(); S.sel = S.cues.indexOf(c);
+		setDirty(true); renderCues(); drawWave();
+	} else if (d.kind === 'pan' && !d.moved) {
+		const r = canvas.getBoundingClientRect();
+		seekTo(msOf(e.clientX - r.left, r.width));
+	}
+});
+canvas.addEventListener('wheel', (e) => {
+	e.preventDefault();
+	const r = canvas.getBoundingClientRect(), x = e.clientX - r.left;
+	if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+		const d = (e.shiftKey ? e.deltaY : e.deltaX) || e.deltaY;
+		S.view.start = Math.max(0, S.view.start + d / r.width * S.view.span);
+	} else {
+		const at = msOf(x, r.width);
+		S.view.span = Math.min(300000, Math.max(2000, S.view.span * (e.deltaY > 0 ? 1.2 : 1 / 1.2)));
+		S.view.start = Math.max(0, at - x / r.width * S.view.span);
+	}
+	drawWave();
+}, { passive: false });
+window.addEventListener('resize', () => { drawWave(); updateOverlay(); });
+
+/* ------------------------------------------------------------------ save */
+async function save() {
+	if (!S.name || !S.doc || S.saving) return;
+	commitEditing();
+	if (!S.dirty) return toast('No changes to save');
+	S.saving = true;
+	const name = S.name, seq = openSeq, sent = docJSON(S.cues);
+	const sentUids = S.cues.slice().sort((a, b) => a.start - b.start || a.end - b.end).map((c) => c.uid);
+	try {
+		const doc = Object.assign({}, S.doc, { cues: JSON.parse(sent) });
+		const r = await api('/api/captions/' + name, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ doc }) });
+		if (r.status === 422) { toast('Not saved:\n' + r.body.errors.join('\n'), true); return; }
+		const m = S.movies.find((x) => x.name === name);
+		if (m) { m.hasCaptions = true; m.cues = r.body.doc.cues.length; renderMovies(); }
+		if (seq !== openSeq) { toast('Saved ' + name + '.vtt'); return; }
+		if (docJSON(S.cues) !== sent) {
+			S.clean = docJSON(r.body.doc.cues);
+			setDirty(true);
+			persistChecks(true);
+			toast('Saved ' + name + '.vtt, but you changed it while saving; save again');
+			return;
+		}
+		const cur = selected();
+		const curUid = cur ? cur.uid : null;
+		S.doc = r.body.doc; S.cues = S.doc.cues;
+		// the server sorts by start and end like the page, so the returned cues line up with the sent ones
+		if (S.cues.length === sentUids.length) S.cues.forEach((c, k) => { c.uid = sentUids[k]; });
+		S.cues.forEach(tagCue);
+		S.sel = curUid === null ? -1 : Math.max(0, S.cues.findIndex((c) => c.uid === curUid));
+		S.clean = docJSON(S.cues);
+		setDirty(false); S.exists = true;
+		renderCues(); drawWave();
+		persistChecks(true);
+		toast('Saved ' + name + '.vtt');
+	} catch (e) {
+		toast('Save failed: ' + e.message, true);
+	} finally { S.saving = false; }
+}
+window.addEventListener('beforeunload', (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+/* ------------------------------------------------------------------ buttons */
+$('bPlay').onclick = togglePlay;
+$('bBack').onclick = () => step(-1000);
+$('bFwd').onclick = () => step(1000);
+$('bFrameBack').onclick = () => step(-FRAME);
+$('bFrameFwd').onclick = () => step(FRAME);
+$('bLoop').onclick = () => { S.loop = !S.loop; $('bLoop').classList.toggle('on', S.loop); };
+$('bSpeaker').onclick = () => { S.showSpeaker = !S.showSpeaker; $('bSpeaker').classList.toggle('on', S.showSpeaker); savePref('speaker', S.showSpeaker); updateOverlay(); };
+$('bHelp').onclick = () => $('help').classList.add('show');
+// link to the sound assignment tool: its real address when it is running (it may have moved to a later port)
+fetch('/api/links').then(r => r.json()).then(d => {
+	$('otherTool').href = d.url;
+	$('otherState').textContent = d.running ? '(running)' : '(not running: start it with Assign sounds.bat)';
+}).catch(() => { /* keep the usual address */ });
+$('help').onclick = (e) => { if (e.target === $('help')) $('help').classList.remove('show'); };
+$('bSetStart').onclick = () => setEdge('start', nowMs());
+$('bSetEnd').onclick = () => setEdge('end', nowMs());
+document.querySelectorAll('[data-nudge]').forEach((b) => {
+	b.addEventListener('mousedown', (e) => e.preventDefault());
+	b.onclick = () => { const [edge, d] = b.dataset.nudge.split(','); nudge(edge, d === 'frame' ? FRAME : d === '-frame' ? -FRAME : +d); };
+});
+$('bAdd').onclick = addCue;
+$('bSplit').addEventListener('mousedown', (e) => e.preventDefault());
+$('bSplit').onclick = () => splitCue(null);
+$('bMerge').onclick = mergeNext;
+$('bShift').onclick = shiftFrom;
+$('bDelete').onclick = deleteCue;
+$('bUndo').onclick = undo;
+$('bRedo').onclick = redo;
+$('bSave').onclick = save;
+
+/* ------------------------------------------------------------------ keyboard */
+document.addEventListener('keydown', (e) => {
+	const typing = isTyping(e.target);
+	const ctrl = e.ctrlKey || e.metaKey;
+	if (ctrl) {
+		const k = e.key.toLowerCase();
+		if (k === 's') { e.preventDefault(); save(); return; }
+		if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
+		if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); return; }
+		if (e.key === 'Enter' && e.target.tagName === 'TEXTAREA' && (e.target.closest('tr.cue') || e.target.closest('.ck-row'))) {
+			e.preventDefault();
+			const row = e.target.closest('tr.cue') || e.target.closest('.ck-row'), pos = e.target.selectionStart;
+			selectCue(+row.dataset.i, false, false);
+			e.target.blur();
+			splitCue(pos);
+			return;
+		}
+		return;
+	}
+	if (e.altKey && !e.shiftKey && e.code === 'KeyA') { e.preventDefault(); acceptCue(); return; }
+	if (e.key === 'Escape') {
+		if ($('help').classList.contains('show')) { $('help').classList.remove('show'); return; }
+		if (typing) { e.target.blur(); return; }
+	}
+	if (typing) {
+		if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.target.blur();
+		return;
+	}
+	if (e.altKey) return;
+	let handled = true;
+	switch (e.code) {
+		case 'Space': togglePlay(); break;
+		case 'ArrowLeft': step(e.shiftKey ? -1000 : -FRAME); break;
+		case 'ArrowRight': step(e.shiftKey ? 1000 : FRAME); break;
+		case 'ArrowUp': selectCue(Math.max(0, S.sel - 1), false); break;
+		case 'ArrowDown': selectCue(Math.min(S.cues.length - 1, S.sel + 1), false); break;
+		case 'KeyJ': seekTo(nowMs() - 3000); if (video.paused) startPlay(); break;
+		case 'KeyK': video.pause(); break;
+		case 'KeyL': if (video.paused) { startPlay(); } else setSpeed(video.playbackRate + 0.25); break;
+		case 'Minus': case 'NumpadSubtract': setSpeed(video.playbackRate - 0.25); break;
+		case 'Equal': case 'NumpadAdd': setSpeed(video.playbackRate + 0.25); break;
+		case 'Enter': case 'NumpadEnter': {
+			const ms = nowMs();
+			let i;
+			if (e.shiftKey) { i = S.sel > 0 ? S.sel - 1 : 0; }
+			else { i = S.sel + 1; if (S.sel < 0) i = S.cues.findIndex((c) => c.start > ms); }
+			if (i >= 0 && i < S.cues.length) { if (S.tab === 'check') playCue(i); else selectCue(i, true); }
+			break;
+		}
+		case 'KeyP': if (selected()) playCue(S.sel); break;
+		case 'KeyA': acceptCue(); break;
+		case 'KeyC': if (needSel()) setChecked(S.sel, !S.checked.has(selected().uid)); break;
+		case 'KeyY': if (needSel()) takeProposal(S.sel); break;
+		case 'KeyU': if (S.cues.length) nextUnchecked(); break;
+		case 'KeyI': setEdge('start', nowMs()); break;
+		case 'KeyO': setEdge('end', nowMs()); break;
+		case 'BracketLeft': nudge('start', e.shiftKey ? -FRAME : -50); break;
+		case 'BracketRight': nudge('start', e.shiftKey ? FRAME : 50); break;
+		case 'Semicolon': nudge('end', e.shiftKey ? -FRAME : -50); break;
+		case 'Quote': nudge('end', e.shiftKey ? FRAME : 50); break;
+		case 'KeyN': addCue(); break;
+		case 'KeyS': splitCue(null); break;
+		case 'KeyM': mergeNext(); break;
+		case 'KeyT': shiftFrom(); break;
+		case 'Delete': case 'Backspace': deleteCue(); break;
+		case 'KeyE': if (S.sel >= 0) focusText(S.sel); break;
+		case 'KeyR': $('bLoop').click(); break;
+		case 'KeyV': $('bSpeaker').click(); break;
+		default:
+			if (e.key === '?') $('help').classList.toggle('show'); else handled = false;
+	}
+	if (handled) e.preventDefault();
+});
+
+/* ------------------------------------------------------------------ start */
+$('speakers').innerHTML = SPEAKERS.map((s) => '<option value="' + esc(s) + '">').join('');
+S.speakers = SPEAKERS.slice();
+api('/api/speakers').then((r) => {
+	S.speakers = r.body.speakers;
+	$('speakers').innerHTML = S.speakers.map((s) => '<option value="' + esc(s) + '">').join('');
+	if (S.doc) renderCheck();
+}).catch(() => { /* keep the built-in list */ });
+S.mode = loadPref('mode2', 'full');
+{ const t = loadPref('tab', 'check'); showTab(['check', 'cues', 'review'].includes(t) ? t : 'check'); }
+S.showSpeaker = loadPref('speaker', true);
+$('bSpeaker').classList.toggle('on', S.showSpeaker);
+setDirty(false);
+loadMovies().then(() => {
+	const want = decodeURIComponent(location.hash.slice(1)).toUpperCase();
+	if (want && S.movies.some((m) => m.name === want)) openMovie(want);
+	else if (S.mode === 'review' && !S.movies.some((m) => m.openReview > 0)) { S.mode = 'all'; renderMovies(); }
+}).catch((e) => toast('Could not load the movie list: ' + e.message, true));
+requestAnimationFrame(loop);
+drawWave();
+</script>
+</body>
+</html>

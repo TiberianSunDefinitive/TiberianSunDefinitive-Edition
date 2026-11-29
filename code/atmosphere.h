@@ -1,0 +1,795 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// Atmosphere: the per-environment range of ambient weather the presentation layer draws on top of the
+// director's rain, snow, dust storms and ion storms. Presentation only: nothing here is saved, hashed or
+// read by the simulation, and no synchronised random numbers are used. The state is a pure function of
+// the environment, the mode, the game frame, a seed and the day clock, so it is the same class of look
+// on every peer and can be tested without the game.
+//
+// Every environment has a profile (the tables at the end of this file): the light dustings that are
+// always in the air, and the events it can change between, each with day-part weights, an intensity
+// range, a length range and a colour. Tune the tables, not the code.
+
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+
+namespace Atmosphere {
+
+// The environments a game is played in: the random map generator's biomes (mapgen.h BiomeType) in the
+// same order. Tundra and Taiga are the snow theatre, Temperate and Desert the temperate theatre, and
+// Mutated is the Firestorm environment (also on the temperate theatre).
+enum Env {
+	ENV_TUNDRA = 0,
+	ENV_TAIGA,
+	ENV_TEMPERATE,
+	ENV_DESERT,
+	ENV_MUTATED,
+	ENV_COUNT
+};
+
+// The Weather option on the Video page.
+enum Mode {
+	MODE_OFF = 0,
+	MODE_LIGHT,		// Default: the thin dusting, and rare mild events.
+	MODE_VARIED,	// The whole range of the environment.
+	MODE_HEAVY,		// Frequent, stronger events and a denser dusting.
+	MODE_COUNT
+};
+
+enum Kind {
+	KIND_NONE = 0,
+	// Light dustings (also usable as stronger events).
+	KIND_TIB_DUST,			// Green-gold Tiberium dust motes.
+	KIND_POLLEN,			// Warm pale spores and pollen.
+	KIND_FLURRY,			// Thin snow flurries.
+	KIND_DIAMOND_DUST,		// Ice crystals that glint, most at night.
+	KIND_OCHRE_DUST,		// Fine ochre desert dust.
+	KIND_TEAL_SPORES,		// Cold blue-green spores of the taiga.
+	KIND_SPORE_BLOOM,		// A dense release of green spores from a blossom tree (a brief event).
+	KIND_TIB_SPORES,		// Drifting green Tiberium spores of the mutated lands.
+	KIND_VINIFERA_SPORES,	// Rarer blue spores, as near Vinifera.
+	// Events.
+	KIND_GROUND_MIST,		// Green-tinged ground mist.
+	KIND_ACID_DRIZZLE,		// Light yellow-green drizzle.
+	KIND_ACID_SHOWER,		// Heavier acid rain with distant thunder.
+	KIND_SPINDRIFT,			// Snow blown along the ground.
+	KIND_ICE_FOG,			// Pale blue ice fog.
+	KIND_WHITEOUT,			// Dense wind-driven snow.
+	KIND_HEAT_SHIMMER,		// Heat haze over sand.
+	KIND_DUST_DEVIL,		// A whirl of dust that crosses the map.
+	KIND_OCHRE_STORM,		// A dry, ochre dust storm (look only; the director's dust storm cuts sight).
+	KIND_DRY_LIGHTNING,		// Flashes in a dry sky.
+	KIND_SLEET,				// Cold grey-blue sleet.
+	KIND_WET_SNOW,			// Large, heavy flakes.
+	KIND_VALLEY_MIST,		// Cold blue-green mist.
+	KIND_TIB_GAS,			// Low orange-brown Tiberium gas, the colour of the veins.
+	KIND_CRYSTAL_DUST,		// Fine Tiberium crystal dust, blue-green glints carried on the wind.
+	KIND_ION_CHARGE,		// Ion charge: pale blue-violet motes and frequent silent sky flickers (short of a storm).
+	KIND_TIB_HAZE,			// Thick Tiberium haze: a dense green-teal fog that dims the light.
+	KIND_RAIN,				// Ordinary rain: neutral water streaks under an ordinary overcast.
+	KIND_COUNT
+};
+
+// How a kind's particles are drawn and move.
+enum Style {
+	STYLE_NONE = 0,
+	STYLE_MOTE,			// Soft disc drifting with the wind and rising or sinking slowly.
+	STYLE_FLAKE,		// Disc falling with sway.
+	STYLE_RAIN,			// Slanted falling streak.
+	STYLE_WIND_STREAK,	// Streak blown along the wind near the ground.
+	STYLE_ASH,			// Flat tumbling disc falling slowly.
+	STYLE_EMBER,		// Additive warm spark rising and drifting.
+	STYLE_GLINT,		// Stationary additive glint that twinkles.
+	STYLE_DEVIL,		// Particles orbiting a centre that crosses the view.
+	STYLE_BANK,			// Large soft puff lying low on the ground, so a mist or gas reads as low and patchy.
+	STYLE_SHARD			// Sharp angular glint that drifts and turns, as a crystal fragment.
+};
+
+// Drawing extras of a kind. Len multiplies streak length (0 = 1), Slant the lean of rain (0 = 1), Edge is the opacity
+// share of a darker outline under flakes (banks: of a darker core), Flash the gain of the sky flashes of a kind that has Strikes
+// (0 = faint) and FlashRgb their colour (all 0 = the kind's own colour lightened), Splash the opacity of the glint where a raindrop
+// lands (0 none), Cluster the radius in cells of the clouds the kind gathers in around Tiberium cells in view (0 = spread evenly).
+struct KindLook {
+	float Len;
+	float Slant;
+	float Edge;
+	float EdgeRgb[3];
+	float Flash;
+	float Splash;
+	float Cluster;
+	float FlashRgb[3];
+};
+
+struct KindInfo {
+	char const * Name;
+	Style Draw;
+	float Rgb[3];			// Colour 0..1 at full light.
+	bool Additive;			// Drawn as light rather than as matter.
+	float Count;			// Particles in a full, 4K-sized view at level 1.
+	float Size;				// Radius in world pixels (the tactical view's own pixels, one per sprite pixel, so an infantryman is about 14) at mid depth; streaks: half width.
+	float Speed;			// Fall (rise for embers and motes, negative) or streak speed, px per second.
+	float Drift;			// Share of the wind carried, 1 = moves with it at DRIFT_PX px per second.
+	float Alpha;			// Opacity at the head at level 1.
+	float Life;				// Seconds a particle lives.
+	float NightGain;		// Multiplies opacity at full night (additive kinds glow more in the dark).
+	float Fog;				// Ground fog (DaylightLookType::Fog) at level 1, 0 .. 0.3.
+	float FogRgb[3];
+	float Heat;				// Heat shimmer at level 1.
+	float Strikes;			// Dry flashes per minute at level 1 (0 none).
+	float SeaWind;			// Sea state inputs at level 1 (seastate.h).
+	float SeaRain;
+	float SeaDust;
+	float Wind;				// Extra wind at level 1 for trees and gusts.
+	KindLook Look;
+};
+
+constexpr float DRIFT_PX = 60.0f;	// Wind carries a drift-1 particle this fast.
+constexpr float FOG_MAX = 0.6f;		// The strongest fog veil any atmosphere asks for.
+
+// The particle pool of the drawer (ion.cpp): all layers together, and one layer.
+constexpr int ATMO_POOL = 21000;
+constexpr int ATMO_LAYER_POOL = 16000;
+
+// Particle execution. The view is drawn in world pixels, so a size in pixels is already a size against the
+// sprites and zoom stretches both together. A particle has a depth 0 (far) .. 1 (near): near ones are larger,
+// faster and stronger, far ones smaller, slower and fainter.
+constexpr float DEPTH_SIZE_LO = 0.6f;	// Size factor at depth 0 ...
+constexpr float DEPTH_SIZE_HI = 1.4f;	// ... and at depth 1.
+constexpr float MAX_POINT_RADIUS = 2.6f;	// The largest half width or radius of a flake, mote, streak or glint at depth 1, world pixels.
+constexpr float EXPOSURE_S = 0.045f;	// Motion blur: a streak is as long as the particle moves in this time.
+constexpr float DEVIL_HEIGHT_PX = 200.0f;	// Height of a dust devil's column.
+
+inline float Depth_Size(float depth)  { return DEPTH_SIZE_LO + (DEPTH_SIZE_HI - DEPTH_SIZE_LO) * std::clamp(depth, 0.0f, 1.0f); }
+inline float Depth_Speed(float depth) { return 0.75f + 0.5f * std::clamp(depth, 0.0f, 1.0f); }
+inline float Depth_Alpha(float depth) { return 0.6f + 0.8f * std::clamp(depth, 0.0f, 1.0f); }
+
+/// Length in pixels of the motion-blur streak of a particle moving at (vx, vy) pixels per second;
+/// boost > 1 lengthens it for kinds that ask for it, and a streak is never shorter than min_len.
+inline float Blur_Length(float vx, float vy, float boost, float min_len)
+{
+	return std::max(std::sqrt(vx * vx + vy * vy) * EXPOSURE_S * boost, min_len);
+}
+
+/// The dust devil column: its radius (pixels) at a height above its foot, and how much of the dust is left there.
+inline float Devil_Radius(float height_px)  { return 4.0f + 0.10f * height_px; }
+inline float Devil_Density(float height_px)
+{
+	float const t = std::clamp(height_px / DEVIL_HEIGHT_PX, 0.0f, 1.0f);
+	float const u = std::clamp((t - 0.30f) / 0.70f, 0.0f, 1.0f);
+	return 1.0f - u * u * (3.0f - 2.0f * u);
+}
+/// How dark the dust is at a height: darker than the ground at the foot, paling towards the top.
+inline float Devil_Shade(float height_px)
+{
+	return 0.20f + 0.40f * std::clamp(height_px / DEVIL_HEIGHT_PX, 0.0f, 1.0f);
+}
+
+inline KindInfo const * Kinds()
+{
+		static KindInfo const table[KIND_COUNT] = {
+			{"None", STYLE_NONE, {1, 1, 1}, false, 0, 0, 0, 0, 0, 1, 1, 0, {1, 1, 1}, 0, 0, 0, 0, 0, 0},
+			//                                       rgb                      add    count size speed  drift alpha life night fog   fog rgb                heat strk sw    sr    sd    wind   look: len slant edge edge rgb flash
+			{"Tiberium dust",  STYLE_MOTE,        {0.55f, 0.95f, 0.42f},    true,  1500, 1.3f, -9,    0.9f, 0.85f, 14, 2.6f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {0, 0, 0, {0, 0, 0}, 0, 0, 2.5f}},
+			{"Pollen",         STYLE_MOTE,        {1.00f, 0.84f, 0.30f},    true,  2200, 1.6f, -6,    1.8f, 0.75f, 14, 1.2f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f},
+			{"Flurry",         STYLE_FLAKE,       {0.88f, 0.93f, 1.00f},    false, 900,  1.2f, 38,    0.8f, 0.85f, 12, 1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {0, 0, 0.60f, {0.50f, 0.62f, 0.82f}, 0}},
+			{"Diamond dust",   STYLE_GLINT,       {0.80f, 0.94f, 1.00f},    true,  1400, 1.1f, 0,     0.0f, 1.00f, 4,  1.8f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f},
+			{"Ochre dust",     STYLE_MOTE,        {0.38f, 0.19f, 0.08f},    false, 2000, 1.5f, 0,     1.6f, 0.70f, 10, 1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.1f, 0.00f},
+			{"Teal spores",    STYLE_MOTE,        {0.30f, 0.95f, 0.80f},    true,  1100,  1.5f, -7,    0.6f, 0.90f, 14, 2.2f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {0, 0, 0, {0, 0, 0}, 0, 0, 3.0f}},
+			{"Spore bloom",    STYLE_MOTE,        {0.46f, 1.00f, 0.42f},    true,  2200, 1.5f, -12,   1.1f, 0.85f, 12, 1.9f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.04f, {0, 0, 0, {0, 0, 0}, 0, 0, 2.5f}},
+			{"Tiberium spores", STYLE_MOTE,       {0.48f, 0.96f, 0.40f},    true,  1200, 1.4f, -9,    0.8f, 0.80f, 14, 2.0f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f},
+			{"Vinifera spores", STYLE_MOTE,       {0.36f, 0.66f, 1.00f},    true,  300,  1.2f, -8,    0.7f, 0.85f, 14, 2.0f, 0.0f,  {1, 1, 1},             0, 0,    0.0f, 0.0f, 0.0f, 0.00f},
+
+			{"Ground mist",    STYLE_BANK,        {0.86f, 0.84f, 0.52f},    false, 260,  150.0f, 0,   0.5f, 0.34f, 14, 1.0f, 0.12f, {0.86f, 0.84f, 0.52f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.00f},
+			{"Acid drizzle",   STYLE_RAIN,        {0.78f, 0.94f, 0.40f},    false, 1100,  0.6f, 480,   0.3f, 0.55f, 2,  1.0f, 0.12f, {0.34f, 0.42f, 0.22f}, 0, 0,    0.0f, 0.25f, 0.0f, 0.05f, {2.8f, 0, 0, {0, 0, 0}, 0}},
+			{"Acid shower",    STYLE_RAIN,        {0.86f, 0.98f, 0.34f},    false, 3400, 0.8f, 560,   0.5f, 0.80f, 2,  1.0f, 0.15f, {0.26f, 0.32f, 0.16f}, 0, 3.0f,  0.0f, 0.55f, 0.0f, 0.15f, {3.4f, 0, 0, {0, 0, 0}, 0.15f, 0, 0, {0.80f, 0.95f, 0.50f}}},
+			{"Spindrift",      STYLE_WIND_STREAK, {0.86f, 0.93f, 1.00f},    false, 6000, 0.8f, 330,   1.0f, 0.80f, 3,  1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.5f, 0.0f, 0.0f, 0.45f},
+			{"Ice fog",        STYLE_BANK,        {0.97f, 0.86f, 0.92f},    false, 340,  150.0f, 0,   0.4f, 0.38f, 14, 1.0f, 0.12f, {0.97f, 0.86f, 0.92f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.00f},
+			{"Whiteout",       STYLE_FLAKE,       {0.98f, 0.94f, 0.85f},    false, 20000, 1.1f, 70,    2.0f, 1.00f, 5,  1.0f, 0.50f, {0.97f, 0.92f, 0.84f}, 0, 0,    0.8f, 0.0f, 0.0f, 0.80f, {4.4f, 0, 0.50f, {0.55f, 0.64f, 0.80f}, 0}},
+			{"Heat shimmer",   STYLE_GLINT,       {1.00f, 0.92f, 0.68f},    true,  420,  0.9f, 0,     0.0f, 0.70f, 3,  1.0f, 0.10f, {1.00f, 0.84f, 0.52f}, 2.4f, 0, 0.0f, 0.0f, 0.0f, 0.00f},
+			{"Dust devil",     STYLE_DEVIL,       {0.90f, 0.72f, 0.46f},    false, 4500, 2.2f, 70,    0.7f, 0.85f, 4,  1.0f, 0.0f,  {1, 1, 1},             0, 0,    0.2f, 0.0f, 0.2f, 0.25f},
+			{"Ochre storm",    STYLE_WIND_STREAK, {0.82f, 0.58f, 0.30f},    false, 6000, 0.8f, 420,   1.0f, 0.75f, 3,  1.0f, 0.45f, {0.75f, 0.50f, 0.25f}, 0, 0,    0.6f, 0.0f, 0.5f, 0.70f},
+			{"Dry lightning",  STYLE_NONE,        {0.95f, 0.72f, 1.00f},    false, 0,    0,    0,     0.0f, 0.00f, 10, 1.0f, 0.04f, {0.70f, 0.58f, 0.46f}, 0, 7.0f,  0.2f, 0.0f, 0.0f, 0.15f, {0, 0, 0, {0, 0, 0}, 0.20f, 0, 0, {0.96f, 0.80f, 1.00f}}},
+			{"Sleet",          STYLE_RAIN,        {0.50f, 0.68f, 0.86f},    false, 3800, 0.6f, 380,   0.7f, 0.70f, 2,  1.0f, 0.12f, {0.45f, 0.56f, 0.58f}, 0, 0,    0.0f, 0.30f, 0.0f, 0.10f, {1.0f, 2.5f, 0, {0, 0, 0}, 0}},
+			{"Wet snow",       STYLE_FLAKE,       {0.68f, 0.80f, 0.78f},    false, 8000, 1.7f, 55,    0.5f, 0.90f, 6,  1.0f, 0.14f, {0.46f, 0.58f, 0.52f}, 0, 0,    0.0f, 0.15f, 0.0f, 0.05f, {0.7f, 0, 0, {0, 0, 0}, 0}},
+			{"Valley mist",    STYLE_BANK,        {0.50f, 0.80f, 0.72f},    false, 420,  150.0f, 0,   0.4f, 0.42f, 14, 1.0f, 0.10f, {0.50f, 0.80f, 0.72f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.00f},
+			{"Tiberium gas",   STYLE_BANK,        {0.66f, 0.80f, 0.22f},    false, 360,  150.0f, 0,   0.5f, 0.50f, 14, 1.0f, 0.12f, {0.44f, 0.54f, 0.16f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.00f, {0, 0, 0.60f, {0.22f, 0.28f, 0.06f}, 0}},
+			{"Crystal dust",   STYLE_SHARD,       {0.36f, 0.95f, 0.92f},    true,  900,  1.2f, 0,     1.8f, 0.90f, 8,  2.0f, 0.0f,  {1, 1, 1},             0, 0,    0.1f, 0.0f, 0.1f, 0.10f},
+			{"Ion charge",     STYLE_MOTE,        {0.55f, 0.62f, 1.00f},    true,  160,  1.1f, -4,    0.6f, 0.60f, 12, 2.0f, 0.03f, {0.52f, 0.50f, 0.86f}, 0, 6.0f,  0.0f, 0.0f, 0.0f, 0.06f, {0, 0, 0, {0, 0, 0}, 0.20f, 0, 0, {0.64f, 0.95f, 0.78f}}},
+			{"Tiberium haze",  STYLE_MOTE,        {0.40f, 0.82f, 0.44f},    true,  160,  1.4f, -3,    0.5f, 0.40f, 14, 1.4f, 0.30f, {0.30f, 0.56f, 0.34f}, 0, 0,    0.0f, 0.0f, 0.0f, 0.02f},
+			{"Rain",           STYLE_RAIN,        {0.67f, 0.73f, 0.83f},    false, 4100, 0.55f, 520,  0.4f, 0.50f, 2,  1.0f, 0.10f, {0.44f, 0.49f, 0.57f}, 0, 0,    0.0f, 0.45f, 0.0f, 0.12f, {0, 0, 0, {0, 0, 0}, 0, 0.12f}},
+		};
+	return table;
+}
+
+inline KindInfo const & Info(Kind kind)
+{
+	return Kinds()[std::clamp(static_cast<int>(kind), 0, static_cast<int>(KIND_COUNT) - 1)];
+}
+
+/// Quads one particle of the kind emits while it is in view (a soft streak, point, wisp or disc is one).
+inline int Quads_Per_Particle(Kind kind)
+{
+	KindInfo const & k = Info(kind);
+	switch (k.Draw) {
+		case STYLE_NONE:
+			return 0;
+		case STYLE_FLAKE:
+		case STYLE_BANK:
+			return k.Look.Edge > 0.0f ? 2 : 1;
+		case STYLE_SHARD:
+			return 3;
+		case STYLE_GLINT:
+			return 4;
+		default:
+			return 1;
+	}
+}
+
+// Quads the drawer may emit in one frame, all layers together. Four vertices of 48 bytes each,
+// so the budget is 5.5 MiB of the transient vertex buffer (16 MiB, bgfxbackend.cpp), which the
+// rest of the frame shares. The densest field at the largest view needs about 34000.
+constexpr int ATMO_QUAD_BUDGET = 30000;
+// Quads at which the drawer stops drawing whatever is left: the budget plus the splashes of landing rain.
+constexpr int ATMO_QUAD_LIMIT = ATMO_QUAD_BUDGET + ATMO_QUAD_BUDGET / 8;
+
+/// The view's size against the 3672 x 2128 reference, within 0.15 and 1.1: a bigger view holds no more particles.
+inline float View_Area(int width, int height)
+{
+	return std::clamp(static_cast<float>(width) * static_cast<float>(height) / (3672.0f * 2128.0f), 0.15f, 1.1f);
+}
+
+/// Particles a layer holds for a view of the given area (1 = the 3672 x 2128 reference): the kind's
+/// density at the level, within the layer's pool.
+inline int Layer_Wanted(Kind kind, float level, float area)
+{
+	return std::clamp(static_cast<int>(Info(kind).Count * area * level), 0, ATMO_LAYER_POOL);
+}
+
+/// The share of every layer's particles that fits the quad budget: 1 when all of them do.
+/// Thinning every layer by the same share keeps the field even.
+inline float Budget_Keep(Kind const kinds[3], int const wanted[3], int budget = ATMO_QUAD_BUDGET)
+{
+	long long quads = 0;
+	for (int i = 0; i < 3; i++) {
+		quads += static_cast<long long>(wanted[i]) * Quads_Per_Particle(kinds[i]);
+	}
+	if (quads <= budget) {
+		return 1.0f;
+	}
+	return static_cast<float>(budget) / static_cast<float>(quads);
+}
+
+/// The kind whose name matches (case-insensitive, spaces and underscores ignored); KIND_NONE if none.
+inline Kind Kind_From_Name(char const * name)
+{
+	if (name == nullptr) {
+		return KIND_NONE;
+	}
+	auto squeeze = [](char const * s, char * out, int size) {
+		int n = 0;
+		for (; *s != '\0' && n < size - 1; s++) {
+			char c = *s;
+			if (c == ' ' || c == '_' || c == '-') {
+				continue;
+			}
+			out[n++] = static_cast<char>((c >= 'A' && c <= 'Z') ? c + 32 : c);
+		}
+		out[n] = '\0';
+	};
+	char want[40];
+	squeeze(name, want, sizeof(want));
+	for (int i = 1; i < KIND_COUNT; i++) {
+		char have[40];
+		squeeze(Kinds()[i].Name, have, sizeof(have));
+		if (std::strcmp(want, have) == 0) {
+			return static_cast<Kind>(i);
+		}
+	}
+	return KIND_NONE;
+}
+
+inline Env Env_From_Name(char const * name, Env fallback)
+{
+	static char const * const names[ENV_COUNT] = {"tundra", "taiga", "temperate", "desert", "mutated"};
+	if (name == nullptr) {
+		return fallback;
+	}
+	for (int i = 0; i < ENV_COUNT; i++) {
+		char const * a = name;
+		char const * b = names[i];
+		while (*a != '\0' && *b != '\0' && ((*a >= 'A' && *a <= 'Z') ? *a + 32 : *a) == *b) {
+			a++;
+			b++;
+		}
+		if (*a == '\0' && *b == '\0') {
+			return static_cast<Env>(i);
+		}
+	}
+	return fallback;
+}
+
+/// One entry of an environment's event table. Weights are for dawn, day, dusk and night.
+struct EventEntry {
+	Kind What;
+	float Weight[4];
+	float LevelLo;		// Event intensity range 0..1.
+	float LevelHi;
+	float LengthLo;		// Seconds.
+	float LengthHi;
+};
+
+struct Dusting {
+	Kind What;
+	float Level;		// The default level 0..1: thin, slow and low-contrast.
+};
+
+constexpr int ATMO_MAX_EVENTS = 6;
+
+/// Everything that makes one environment's weather its own.
+struct Profile {
+	char const * Name;
+	Dusting Dust[2];
+	float SlotSeconds;			// Length of one slot; each holds at most one event, so this is how often the weather can change.
+	float EventChance;			// Chance a slot holds an event, in Varied.
+	EventEntry Events[ATMO_MAX_EVENTS];
+	float WindScale;			// Multiplies the director's wind for the drift of particles.
+	float GustScale;			// How strongly gusts rise and fall (0 steady).
+	float WindWander;			// How far the heading wanders from the wind, radians each way.
+	float NightDust;			// Share of the dusting kept at full night.
+	float Haze;					// Standing haze (ground fog 0 .. 0.3) in Light and Varied; it also dims the sun a little. 0 none.
+	float HazeRgb[3];			// Its colour.
+	float GradeSun[3];			// The environment's own light: highlight and shadow colour over the hour's, luma about 1.
+	float GradeSky[3];
+	float GradeGain[4];			// How much of it shows at dawn, day, dusk and night (0..1).
+	float Desat;				// Share of colour the environment's air takes at all times, 0 .. 0.35.
+	float NightSun[3];			// The grade at full night; it takes over from GradeSun as the night comes on.
+	float NightSky[3];
+	float Dim;					// Share of the sun's strength the environment's air takes at all times, 0 .. 0.3.
+	float DayTint[3];			// Multiplies the whole picture by day and at full night: a map's night ambient is blue, this turns it to the environment's own.
+	float NightTint[3];
+};
+
+inline Profile const & Get_Profile(Env env)
+{
+	static Profile const table[ENV_COUNT] = {
+		// Tundra: open frozen plains. Crisp blue-white, glints, ground blizzards, sudden whiteouts.
+		{"Tundra", {{KIND_FLURRY, 0.34f}, {KIND_DIAMOND_DUST, 0.30f}}, 360.0f, 0.55f,
+			{{KIND_SPINDRIFT,  {1.0f, 2.0f, 1.0f, 1.0f}, 0.30f, 0.80f, 60, 150},
+			 {KIND_ICE_FOG,    {3.0f, 0.7f, 2.0f, 1.5f}, 0.40f, 0.90f, 90, 200},
+			 {KIND_WHITEOUT,   {0.3f, 0.4f, 0.3f, 0.6f}, 0.50f, 1.00f, 50, 110},
+			 {KIND_DIAMOND_DUST, {0.5f, 1.2f, 1.0f, 3.0f}, 0.60f, 1.00f, 80, 180},
+			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0},
+			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0}},
+			1.4f, 1.5f, 0.15f, 0.8f, 0.0f, {1.0f, 1.0f, 1.0f},
+				{1.08f, 1.00f, 0.94f}, {0.97f, 0.98f, 1.05f}, {1.0f, 0.10f, 1.0f, 1.0f}, 0.0f,
+				{1.20f, 1.02f, 0.76f}, {1.30f, 1.00f, 0.62f}, 0.0f,
+				{1.00f, 1.00f, 1.00f}, {1.18f, 1.00f, 0.76f}},
+		// Taiga: cold forest. Sheltered and damp, teal spores in the dusk, valley mist, sleet and heavy wet snow.
+		{"Taiga", {{KIND_TEAL_SPORES, 0.32f}, {KIND_FLURRY, 0.14f}}, 300.0f, 0.60f,
+			{{KIND_VALLEY_MIST, {3.0f, 1.0f, 2.5f, 2.0f}, 0.40f, 0.90f, 120, 240},
+			 {KIND_SLEET,       {1.0f, 1.5f, 1.5f, 1.0f}, 0.30f, 0.80f, 60, 150},
+			 {KIND_WET_SNOW,    {1.0f, 1.4f, 1.0f, 1.2f}, 0.30f, 0.90f, 80, 180},
+			 {KIND_TEAL_SPORES, {0.5f, 0.4f, 1.5f, 2.0f}, 0.60f, 1.00f, 60, 120},
+			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0},
+			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0}},
+			0.6f, 0.7f, 0.30f, 0.9f, 0.08f, {0.42f, 0.74f, 0.66f},
+				{0.84f, 1.08f, 1.04f}, {0.72f, 1.14f, 1.06f}, {1.0f, 0.90f, 1.0f, 1.0f}, 0.0f,
+				{0.62f, 1.12f, 1.00f}, {0.50f, 1.18f, 1.00f}, 0.0f,
+				{0.96f, 1.03f, 0.96f}, {0.95f, 1.18f, 0.84f}},
+		// Temperate: drifting Tiberium dust and pollen, green dawn mist, acid drizzle, rare thunder.
+		{"Temperate", {{KIND_TIB_DUST, 0.34f}, {KIND_POLLEN, 0.28f}}, 300.0f, 0.50f,
+			{{KIND_GROUND_MIST,  {3.0f, 0.4f, 1.2f, 1.5f}, 0.40f, 0.90f, 100, 220},
+			 {KIND_ACID_DRIZZLE, {0.6f, 1.2f, 1.5f, 1.0f}, 0.25f, 0.70f, 70, 170},
+			 {KIND_ACID_SHOWER,  {0.1f, 0.3f, 0.6f, 0.5f}, 0.60f, 1.00f, 40, 90},
+			 {KIND_TIB_DUST,     {0.5f, 0.6f, 1.4f, 1.8f}, 0.55f, 1.00f, 60, 140},
+			 {KIND_POLLEN,       {0.8f, 1.6f, 0.6f, 0.0f}, 0.55f, 1.00f, 60, 140},
+			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0}},
+			1.0f, 1.0f, 0.20f, 0.7f, 0.0f, {1.0f, 1.0f, 1.0f},
+				{1.10f, 1.08f, 0.84f}, {1.04f, 1.10f, 0.88f}, {0.8f, 0.7f, 0.8f, 0.9f}, 0.0f,
+				{0.94f, 1.08f, 1.00f}, {0.76f, 1.10f, 1.00f}, 0.0f,
+				{1.02f, 1.03f, 0.94f}, {0.85f, 1.18f, 1.18f}},
+		// Desert: dry and hot. Ochre dust, heat shimmer by day, dust devils, rare ochre storms, dry lightning.
+		{"Desert", {{KIND_OCHRE_DUST, 0.40f}, {KIND_TIB_DUST, 0.12f}}, 270.0f, 0.55f,
+			{{KIND_HEAT_SHIMMER,  {0.0f, 3.0f, 0.6f, 0.0f}, 0.50f, 1.00f, 100, 220},
+			 {KIND_DUST_DEVIL,    {0.2f, 2.0f, 1.0f, 0.0f}, 0.40f, 1.00f, 50, 110},
+			 {KIND_OCHRE_STORM,   {0.3f, 0.8f, 0.8f, 0.3f}, 0.50f, 1.00f, 60, 140},
+			 {KIND_DRY_LIGHTNING, {0.0f, 0.2f, 0.9f, 1.6f}, 0.40f, 1.00f, 40, 100},
+			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0},
+			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0}},
+			1.5f, 1.8f, 0.25f, 0.5f, 0.0f, {1.0f, 1.0f, 1.0f},
+				{1.14f, 1.00f, 0.82f}, {1.30f, 0.94f, 1.16f}, {0.8f, 0.5f, 0.9f, 1.0f}, 0.0f,
+				{1.30f, 0.96f, 0.86f}, {1.20f, 0.88f, 1.16f}, 0.0f,
+				{1.04f, 1.00f, 0.92f}, {1.18f, 0.95f, 1.08f}},
+		// Mutated (Firestorm): the Tiberian Sun-era counterpart of a red zone. Tiberium-laden air is the baseline: a standing
+		// dim green-teal haze, green spores with rarer blue ones. Events: low vein-coloured gas, thick Tiberium haze, spore blooms,
+		// crystal dust, frequent ion charge, and a regular, ordinary rain (owner: rain in red zones per the cinematics).
+		{"Mutated", {{KIND_TIB_SPORES, 0.40f}, {KIND_VINIFERA_SPORES, 0.12f}}, 240.0f, 0.75f,
+			{{KIND_TIB_GAS,      {3.0f, 0.5f, 1.5f, 1.2f}, 0.40f, 0.90f, 100, 200},
+			 {KIND_TIB_HAZE,     {2.0f, 1.2f, 1.6f, 1.4f}, 0.40f, 1.00f, 110, 200},
+			 {KIND_SPORE_BLOOM,  {1.5f, 2.0f, 1.8f, 1.6f}, 0.50f, 1.00f, 25, 55},
+			 {KIND_CRYSTAL_DUST, {0.6f, 1.4f, 1.0f, 1.2f}, 0.45f, 1.00f, 70, 160},
+			 {KIND_ION_CHARGE,   {1.2f, 1.2f, 1.8f, 2.6f}, 0.40f, 0.85f, 80, 180},
+			 {KIND_RAIN,         {2.6f, 3.0f, 3.0f, 2.6f}, 0.45f, 1.00f, 70, 160}},
+			1.1f, 1.0f, 0.40f, 0.9f,
+			0.22f, {0.35f, 0.62f, 0.26f},
+				{1.06f, 1.12f, 0.52f}, {1.26f, 0.84f, 1.16f}, {1.0f, 1.0f, 1.0f, 1.0f}, 0.34f,
+				{1.06f, 1.08f, 0.62f}, {1.24f, 0.88f, 1.20f}, 0.26f,
+				{1.10f, 1.04f, 0.78f}, {1.12f, 1.06f, 0.92f}},
+	};
+	return table[std::clamp(static_cast<int>(env), 0, static_cast<int>(ENV_COUNT) - 1)];
+}
+
+// How a mode changes what the profile gives.
+struct ModeScale {
+	float DustScale;		// Dusting level multiplier (0 = none).
+	float EventChance;		// Multiplies the profile's chance of an event.
+	float EventLevel;		// Multiplies an event's level.
+	float EventCap;			// An event's level never exceeds this.
+};
+
+inline ModeScale Get_Mode_Scale(Mode mode)
+{
+	switch (mode) {
+		case MODE_OFF:    return {0.0f, 0.0f, 0.0f, 0.0f};
+		case MODE_LIGHT:  return {1.0f, 0.40f, 0.60f, 0.55f};
+		case MODE_VARIED: return {1.0f, 1.0f, 1.0f, 1.0f};
+		case MODE_HEAVY:  return {1.7f, 1.5f, 1.2f, 1.0f};
+		default:          return {1.0f, 0.40f, 0.60f, 0.55f};
+	}
+}
+
+/// A map or mission's request: a pinned event kind and level (0..1), and a pinned environment.
+struct Override {
+	Kind What = KIND_NONE;
+	float Level = 0.0f;
+	bool Quiet = false;		// The scenario pins the director's weather: no random events, the dusting stays.
+};
+
+/// The day clock the schedule reads: hour of day at a frame, if the map has a time of day.
+struct Clock {
+	float DayFrames = 0.0f;		// Frames per full day; 0 = no clock (noon).
+	float StartHour = 8.0f;
+	float Hour_At(int frame) const
+	{
+		if (DayFrames <= 1.0f) {
+			return 12.0f;
+		}
+		float h = StartHour + static_cast<float>(frame) * 24.0f / DayFrames;
+		return h - 24.0f * std::floor(h / 24.0f);
+	}
+};
+
+constexpr int FRAMES_PER_SECOND = 15;
+constexpr float RAMP_SECONDS = 20.0f;
+
+struct State {
+	Kind Event = KIND_NONE;
+	float EventLevel = 0.0f;			// 0..1 after ramps.
+	Kind Dust[2] = {KIND_NONE, KIND_NONE};
+	float DustLevel[2] = {0.0f, 0.0f};
+	float Gust = 0.5f;					// 0..1.
+	float WindScale = 1.0f;
+	float WindWander = 0.0f;			// Radians, offset of the heading from the wind right now.
+	float Night = 0.0f;
+	float Fog = 0.0f;
+	float FogRgb[3] = {1.0f, 1.0f, 1.0f};
+	float Heat = 0.0f;
+	float Strikes = 0.0f;				// Dry flashes per minute.
+	float SeaWind = 0.0f;				// Presentation inputs for the sea state (0..1).
+	float SeaRain = 0.0f;
+	float SeaDust = 0.0f;
+	float Wind = 0.0f;					// Extra wind for trees (0..1).
+	float HazeFog = 0.0f;				// The standing haze's share of Fog.
+	float GradeSun[3] = {1.0f, 1.0f, 1.0f};
+	float GradeSky[3] = {1.0f, 1.0f, 1.0f};
+	float GradeMix = 0.0f;				// 0..1 now: the profile's grade at this hour.
+	float Desat = 0.0f;
+	float Dim = 0.0f;
+	float WorldTint[3] = {1.0f, 1.0f, 1.0f};	// The picture's multiply now, between DayTint and NightTint.
+};
+
+inline std::uint32_t Hash3(std::uint32_t a, std::uint32_t b, std::uint32_t c)
+{
+	std::uint32_t h = a * 0x9E3779B1u;
+	h ^= (b + 0x7F4A7C15u) * 0x85EBCA77u;
+	h ^= (c + 0x165667B1u) * 0xC2B2AE3Du;
+	h ^= h >> 15;
+	h *= 0x2C1B3C6Du;
+	h ^= h >> 12;
+	h *= 0x297A2D39u;
+	h ^= h >> 15;
+	return h;
+}
+
+inline float Unit(std::uint32_t h)
+{
+	return static_cast<float>(h & 0xFFFFFFu) / 16777216.0f;
+}
+
+inline float Smooth(float x)
+{
+	x = std::clamp(x, 0.0f, 1.0f);
+	return x * x * (3.0f - 2.0f * x);
+}
+
+/// Day-part weight index blend: weights for dawn (4..9), day (9..17), dusk (17..21) and night (21..4) at an hour.
+inline void Daypart_Mix(float hour, float mix[4])
+{
+	auto band = [hour](float a, float b, float c, float d) {
+		// 0 below a, rising to 1 by b, 1 until c, falling to 0 by d (hours, no wrap).
+		if (hour <= a || hour >= d) return 0.0f;
+		if (hour < b) return Smooth((hour - a) / (b - a));
+		if (hour <= c) return 1.0f;
+		return 1.0f - Smooth((hour - c) / (d - c));
+	};
+	mix[0] = band(3.5f, 5.0f, 7.0f, 9.5f);
+	mix[1] = band(7.5f, 10.0f, 15.5f, 18.0f);
+	mix[2] = band(15.5f, 17.5f, 19.5f, 21.5f);
+	float const night_late = band(19.5f, 22.0f, 25.0f, 26.0f);
+	float const night_early = (hour < 5.0f) ? 1.0f - Smooth((hour - 3.5f) / 1.5f) : 0.0f;
+	mix[3] = std::max(night_late, night_early);
+	float sum = mix[0] + mix[1] + mix[2] + mix[3];
+	if (sum < 0.001f) {
+		mix[1] = 1.0f;
+		sum = 1.0f;
+	}
+	for (int i = 0; i < 4; i++) {
+		mix[i] /= sum;
+	}
+}
+
+inline float Night_At(float hour)
+{
+	float mix[4];
+	Daypart_Mix(hour, mix);
+	return mix[3] + 0.25f * (mix[0] + mix[2]);
+}
+
+/// Smooth value noise 0..1 at t: one hashed knot per unit.
+inline float Noise(float t, std::uint32_t seed, std::uint32_t salt)
+{
+	float const f = std::floor(t);
+	float const u = Smooth(t - f);
+	int const i = static_cast<int>(f);
+	float const a = Unit(Hash3(seed, static_cast<std::uint32_t>(i), salt));
+	float const b = Unit(Hash3(seed, static_cast<std::uint32_t>(i + 1), salt));
+	return a + (b - a) * u;
+}
+
+inline float Gust_At(Profile const & p, int frame, std::uint32_t seed)
+{
+	float const t = static_cast<float>(frame) / static_cast<float>(FRAMES_PER_SECOND);
+	float const slow = Noise(t / 7.0f, seed, 0x61u);
+	float const fast = Noise(t / 2.5f, seed, 0x62u);
+	float const g = Smooth((0.65f * slow + 0.35f * fast - 0.25f) / 0.5f);
+	return std::clamp(0.5f + (g - 0.5f) * std::clamp(p.GustScale, 0.0f, 2.0f), 0.0f, 1.0f);
+}
+
+/// Picks the event of the slot, or KIND_NONE. Pure function of the slot, seed, environment and day part.
+struct SlotEvent {
+	Kind What = KIND_NONE;
+	float StartSec = 0.0f;		// From the slot start.
+	float LengthSec = 0.0f;
+	float Level = 0.0f;
+};
+
+inline SlotEvent Slot_Event(Env env, Mode mode, int slot, std::uint32_t seed, Clock const & clock)
+{
+	SlotEvent ev;
+	Profile const & p = Get_Profile(env);
+	ModeScale const ms = Get_Mode_Scale(mode);
+	std::uint32_t const k = static_cast<std::uint32_t>(slot);
+	std::uint32_t const e = static_cast<std::uint32_t>(env) * 0x10001u;
+	float const chance = std::clamp(p.EventChance * ms.EventChance, 0.0f, 0.9f);
+	if (Unit(Hash3(seed ^ e, k, 0xA1u)) >= chance) {
+		return ev;
+	}
+	// The day part at the middle of the slot.
+	int const mid_frame = static_cast<int>((static_cast<float>(slot) + 0.5f) * p.SlotSeconds * FRAMES_PER_SECOND);
+	float mix[4];
+	Daypart_Mix(clock.Hour_At(mid_frame), mix);
+	float weight[ATMO_MAX_EVENTS];
+	float total = 0.0f;
+	for (int i = 0; i < ATMO_MAX_EVENTS; i++) {
+		EventEntry const & en = p.Events[i];
+		float w = 0.0f;
+		if (en.What != KIND_NONE) {
+			w = en.Weight[0] * mix[0] + en.Weight[1] * mix[1] + en.Weight[2] * mix[2] + en.Weight[3] * mix[3];
+		}
+		weight[i] = w;
+		total += w;
+	}
+	if (total <= 0.0001f) {
+		return ev;
+	}
+	float pick = Unit(Hash3(seed ^ e, k, 0xB2u)) * total;
+	int chosen = 0;
+	for (int i = 0; i < ATMO_MAX_EVENTS; i++) {
+		if (weight[i] <= 0.0f) {
+			continue;
+		}
+		chosen = i;
+		if (pick < weight[i]) {
+			break;
+		}
+		pick -= weight[i];
+	}
+	EventEntry const & en = p.Events[chosen];
+	float const r_len = Unit(Hash3(seed ^ e, k, 0xC3u));
+	float const r_lvl = Unit(Hash3(seed ^ e, k, 0xD4u));
+	float const r_start = Unit(Hash3(seed ^ e, k, 0xE5u));
+	float length = en.LengthLo + (en.LengthHi - en.LengthLo) * r_len;
+	float const slot_s = p.SlotSeconds;
+	length = std::min(length, slot_s - 2.0f * RAMP_SECONDS);
+	float const room = std::max(slot_s - length, 0.0f);
+	ev.What = en.What;
+	ev.LengthSec = length;
+	ev.StartSec = room * (0.1f + 0.8f * r_start);
+	float level = (en.LevelLo + (en.LevelHi - en.LevelLo) * r_lvl) * ms.EventLevel;
+	ev.Level = std::clamp(std::min(level, ms.EventCap), 0.0f, 1.0f);
+	return ev;
+}
+
+/// The atmosphere at a frame.
+inline State Evaluate(Env env, Mode mode, int frame, std::uint32_t seed, Clock const & clock, Override const & ovr)
+{
+	State s;
+	if (mode == MODE_OFF) {
+		return s;
+	}
+	Profile const & p = Get_Profile(env);
+	ModeScale const ms = Get_Mode_Scale(mode);
+	frame = std::max(frame, 0);
+	float const sec = static_cast<float>(frame) / static_cast<float>(FRAMES_PER_SECOND);
+	float hour_mix[4];
+	Daypart_Mix(clock.Hour_At(frame), hour_mix);
+	s.Night = Night_At(clock.Hour_At(frame));
+	for (int c = 0; c < 3; c++) {
+		s.GradeSun[c] = p.GradeSun[c] + (p.NightSun[c] - p.GradeSun[c]) * s.Night;
+		s.GradeSky[c] = p.GradeSky[c] + (p.NightSky[c] - p.GradeSky[c]) * s.Night;
+	}
+	for (int i = 0; i < 4; i++) {
+		s.GradeMix += hour_mix[i] * p.GradeGain[i];
+	}
+	s.GradeMix = std::clamp(s.GradeMix, 0.0f, 1.0f);
+	s.Desat = p.Desat;
+	s.Dim = p.Dim;
+	for (int c = 0; c < 3; c++) {
+		s.WorldTint[c] = p.DayTint[c] + (p.NightTint[c] - p.DayTint[c]) * std::clamp(s.Night, 0.0f, 1.0f);
+	}
+	s.WindScale = p.WindScale;
+	s.Gust = Gust_At(p, frame, seed);
+	s.WindWander = (Noise(sec / 40.0f, seed, 0x71u) - 0.5f) * 2.0f * p.WindWander;
+
+	// The dusting breathes between 70 % and 100 % over a few minutes and thins at night.
+	float const breath = 0.70f + 0.30f * Noise(sec / 90.0f, seed, 0x72u);
+	float const night_keep = 1.0f - (1.0f - p.NightDust) * s.Night;
+	for (int i = 0; i < 2; i++) {
+		s.Dust[i] = p.Dust[i].What;
+		float night_k = night_keep;
+		if (p.Dust[i].What == KIND_DIAMOND_DUST || p.Dust[i].What == KIND_TEAL_SPORES
+			|| p.Dust[i].What == KIND_TIB_SPORES || p.Dust[i].What == KIND_VINIFERA_SPORES) {
+			night_k = 1.0f;		// These glow in the dark.
+		}
+		s.DustLevel[i] = std::clamp(p.Dust[i].Level * ms.DustScale * breath * night_k, 0.0f, 1.0f);
+	}
+
+	// The standing haze: the environment's baseline air (Mutated: dim Tiberium green), scaled with the dusting level.
+	float const haze = std::clamp(p.Haze * ms.DustScale, 0.0f, 0.3f);
+	if (haze > 0.0f) {
+		s.Fog = haze;
+		s.HazeFog = haze;
+		for (int c = 0; c < 3; c++) {
+			s.FogRgb[c] = p.HazeRgb[c];
+		}
+	}
+
+	Kind event = KIND_NONE;
+	float level = 0.0f;
+	if (ovr.What != KIND_NONE) {
+		event = ovr.What;
+		level = std::clamp(ovr.Level, 0.0f, 1.0f);
+	} else if (!ovr.Quiet) {
+		int const slot_frames = std::max(1, static_cast<int>(p.SlotSeconds * FRAMES_PER_SECOND));
+		int const slot = frame / slot_frames;
+		SlotEvent const ev = Slot_Event(env, mode, slot, seed, clock);
+		if (ev.What != KIND_NONE) {
+			float const t = static_cast<float>(frame - slot * slot_frames) / static_cast<float>(FRAMES_PER_SECOND) - ev.StartSec;
+			float const rise = Smooth(t / RAMP_SECONDS);
+			float const fall = Smooth((ev.LengthSec - t) / RAMP_SECONDS);
+			float const k = std::min(rise, fall);
+			if (t > -0.0001f && t < ev.LengthSec && k > 0.0f) {
+				event = ev.What;
+				level = ev.Level * k;
+			}
+		}
+	}
+	if (event != KIND_NONE && level > 0.0f) {
+		KindInfo const & ki = Info(event);
+		s.Event = event;
+		s.EventLevel = level;
+		s.Fog = ki.Fog * level;
+		for (int c = 0; c < 3; c++) {
+			s.FogRgb[c] = ki.FogRgb[c];
+		}
+		if (haze > s.Fog) {
+			// The standing haze is the floor; the event's fog tints it by its share.
+			float const share = s.Fog / (s.Fog + haze);
+			for (int c = 0; c < 3; c++) {
+				s.FogRgb[c] = p.HazeRgb[c] + (ki.FogRgb[c] - p.HazeRgb[c]) * share;
+			}
+			s.Fog = haze;
+		}
+		s.Heat = ki.Heat * level * std::clamp(1.0f - 2.5f * s.Night, 0.0f, 1.0f);
+		s.Strikes = ki.Strikes * level;
+		float const gust_k = 0.6f + 0.8f * s.Gust;
+		s.SeaWind = std::clamp(ki.SeaWind * level * gust_k, 0.0f, 1.0f);
+		s.SeaRain = std::clamp(ki.SeaRain * level, 0.0f, 1.0f);
+		s.SeaDust = std::clamp(ki.SeaDust * level, 0.0f, 1.0f);
+		s.Wind = std::clamp(ki.Wind * level * gust_k, 0.0f, 1.0f);
+	}
+	return s;
+}
+
+/// The environment a game is in: an explicit request wins, then a biome the scenario file names
+/// (the random map generator's), then the theatre (snow: Tundra; otherwise Temperate).
+inline Env Resolve_Env(int requested, int biome, bool snow_theatre)
+{
+	if (requested >= 0 && requested < ENV_COUNT) {
+		return static_cast<Env>(requested);
+	}
+	if (biome >= 0 && biome < ENV_COUNT) {
+		return static_cast<Env>(biome);
+	}
+	return snow_theatre ? ENV_TUNDRA : ENV_TEMPERATE;
+}
+
+/// Hook for an ion storm (or any storm the director raises): how much of the atmosphere survives it.
+/// storm 0 gives 1, storm 1 gives 0, so the storm look owns the sky at its extreme.
+inline float Storm_Suppression(float storm)
+{
+	return 1.0f - Smooth(std::clamp(storm, 0.0f, 1.0f));
+}
+
+/// The state with a storm's share taken out. storm_events (0..1) hides events as the director's
+/// precipitation, dust storm or ion storm rises; storm_dust (0..1) thins the dusting less.
+inline State Apply_Storm(State s, float storm_events, float storm_dust)
+{
+	float const k = Storm_Suppression(storm_events);
+	float const d = 1.0f - 0.7f * std::clamp(storm_dust, 0.0f, 1.0f);
+	s.EventLevel *= k;
+	s.GradeMix *= k;
+	s.Desat *= k;
+	s.Dim *= k;
+	for (int c = 0; c < 3; c++) {
+		s.WorldTint[c] = 1.0f + (s.WorldTint[c] - 1.0f) * k;
+	}
+	s.HazeFog *= k;
+	s.Fog *= k;
+	s.Heat *= k;
+	s.Strikes *= k;
+	s.SeaWind *= k;
+	s.SeaRain *= k;
+	s.SeaDust *= k;
+	s.Wind *= k;
+	if (s.EventLevel < 0.01f) {
+		s.Event = KIND_NONE;
+		s.EventLevel = 0.0f;
+	}
+	s.DustLevel[0] *= d;
+	s.DustLevel[1] *= d;
+	return s;
+}
+
+}	// namespace Atmosphere

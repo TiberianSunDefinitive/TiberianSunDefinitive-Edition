@@ -44,6 +44,8 @@
 
 #include "wwfont.h"
 
+#include "compositedirty.h"
+
 #include "_convert.h"
 #include "convert.h"
 
@@ -431,7 +433,11 @@ Point2D WWFontClass::Print(char const * string, Surface & surface, Rect const & 
 	/*
 	**	Check to see if access to the surface buffer is possible.
 	*/
-	void * buffer = surface.Lock();
+	void * buffer = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		buffer = surface.Lock();
+	}
 	if (buffer != NULL) {
 		int startx = xpos;
 		unsigned char * fontwidth = ((unsigned char*)FontData) + FontData->WidthBlockOffset;
@@ -480,6 +486,7 @@ Point2D WWFontClass::Print(char const * string, Surface & surface, Rect const & 
 			*/
 			crect = Intersect(crect, cliprect);
 			if (crect.Is_Valid()) {
+				CompositeDirty_Mark_Surface(&surface, crect);
 
 				/*
 				**	Fill the background of the character if the background

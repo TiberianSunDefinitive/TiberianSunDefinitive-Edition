@@ -1,7 +1,7 @@
 # Building OpenTS
 
 > [!IMPORTANT]
-> OpenTS supports Visual Studio 2022 Win32 Debug and Release builds. Both were
+> OpenTS supports Visual Studio 2022 x64 Debug and Release builds. Both were
 > verified from a fresh CMake configuration. A successful build does not
 > verify runtime behavior.
 
@@ -9,7 +9,7 @@
 
 | Component | Requirement |
 | --- | --- |
-| Host and architecture | Windows, 32-bit (`Win32`) target |
+| Host and architecture | Windows, 64-bit (`x64`) target |
 | Processor | SSE2, so a Pentium 4 or Athlon 64 onward |
 | Generator and compiler | Visual Studio 2022 MSVC 19.30 or newer |
 | Windows SDK | A Visual Studio-installed Windows SDK |
@@ -18,7 +18,9 @@
 | Configurations | Debug and Release |
 
 Other generators, compilers, architectures, and configurations are currently
-unsupported.
+unsupported. A 32-bit (`-A Win32`) configuration still builds, but a 32-bit
+and a 64-bit build refuse to play each other, and a 64-bit save does not load
+in a 32-bit build.
 
 Install Visual Studio 2022 with the **Desktop development with C++** workload,
 a Windows SDK, and CMake 3.23 or newer. Git for Windows is needed to clone the
@@ -39,12 +41,27 @@ For a fresh clone, use `git clone --recurse-submodules`. Configuration stops
 with instructions if the submodule is missing. Update the pinned tag in a
 separate change.
 
+The engine also links the `OpenTSModernization` library, compiled from the
+`src/` and `include/` folders under `OPENTS_MODERNIZATION_DIR`, which defaults
+to `$SUN_DEV_DIR/modernization` when that environment variable is set, else the `modernization` folder
+beside the checkout (`../modernization`, or `../../modernization` from a worktree), else
+`c:/Westwood/SUN/modernization`. Configuration stops if that folder has no
+sources. `-DOPENTS_MODERNIZATION_FROM_SOURCE=OFF` links its prebuilt
+`lib/OpenTSModernization.lib` instead, which exists only for Win32.
+
+Compression uses [LZO](https://www.oberhumer.com/opensource/lzo/) 2.10,
+vendored under `thirdparty/lzo` and built by `thirdparty/CMakeLists.txt`.
+Upstream publishes releases as a tarball rather than through a repository, so
+this copy is checked in instead of pinned as a submodule. It holds only the
+LZO1X-1 sources the engine calls; take a later release by extracting it over
+the files already there, in a separate change.
+
 ## Configure and build
 
 Run these commands from the repository root in PowerShell:
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A Win32
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Debug
 cmake --build build --config Release
 ```
@@ -64,7 +81,9 @@ files to `TS_RUN_DIR`, which defaults to `Run/`:
 
 `Language.dll` has the same name in both configurations, so the most recently
 built configuration replaces the previous copy in `Run/`. Compiler and linker
-intermediates stay in the selected build directory.
+intermediates stay in the selected build directory. The executable loads only a
+`Language.dll` built for its own architecture, so a 64-bit `Game.exe` needs the
+64-bit library beside it.
 
 ## Experimental clang-cl cross-build
 
@@ -122,10 +141,20 @@ state:
 | `opents_version.h` | The version components, the version string, a prerelease flag, and the packed version number |
 | `opents_build.h` | The commit, branch, commit date, whether tracked files were modified, and the version as it is displayed |
 
-The packed version stores the major, minor, and patch components in one byte
-each. Saves and network peers reject a different number. Builds within one
-release cycle, including prereleases, share it, but their saves, replays, and
-network sessions may still be incompatible.
+Releases are numbered by date, `YY.MM.patch`: `26.11.0` is the first release of
+November 2026, a later release in that month raises the patch, and the first
+release of a new month is `YY.MM.0`. Releases up to 0.2.41 used `0.2.x` numbers.
+The packed version stores the year, month, and patch components in one byte
+each. Network peers reject a different number. Builds within one release
+cycle, including prereleases, share it, but their replays and network sessions
+may still be incompatible.
+
+Saves do not use the release number. The save format stamp is a counter of its
+own (`code/savestamps.h`) that grows by one when the saved layout changes. Every
+stamp ever issued keeps its value, and a save carrying any listed stamp loads.
+The network identity (`Network_Build_Id`) is the packed release number, the low
+seven bits of the newest save stamp, and a top bit set on 64-bit builds, so a
+build whose saved layout differs does not join a match with another.
 
 The version resources in `Game.exe` and `Language.dll`, the title screen,
 version dialog, crash report, and debug log banner all read these headers. A
@@ -159,7 +188,7 @@ commit is at least 25 hours old; manually started runs always build. This keeps
 the latest successful scheduled run attached to downloadable artifacts.
 
 Both use the reusable `Engine build` workflow. On a Windows runner with Visual
-Studio 2022, it configures and builds Win32 Debug and Release with the commands
+Studio 2022, it configures and builds x64 Debug and Release with the commands
 above, runs CTest, and uploads each configuration's executable, language
 library, symbol file, and license notices. Artifact names contain the
 configuration and short commit. Linker maps are omitted because the symbol
@@ -180,11 +209,13 @@ free of unrelated runtime files.
 
 ## Verification boundary
 
-The supported matrix was verified on August 16, 2026 with CMake 4.3.3, Visual
-Studio 2022 Community 17.14.37328.6, MSVC 19.44.35228, and Windows SDK
-10.0.26100. Fresh Win32 Debug and Release builds completed successfully. The
-builds retain inherited MSVC warnings; warnings are not treated as errors, but
-contributions should not add new warnings.
+The supported matrix was verified on November 21, 2026 with CMake 4.4.3, Visual
+Studio 2022 Build Tools 17.14.39, MSVC 19.44.35228, and Windows SDK 10.0.26100.
+Fresh x64 Debug and Release builds completed successfully, as did a Win32
+Release build. The builds retain inherited MSVC warnings; warnings are not
+treated as errors, but contributions should not add new warnings. Casts that
+truncate a pointer to a smaller integer or widen one from it (C4311, C4312,
+C4302) are errors.
 
 This verifies only that the supported toolchain compiles, links, and produces
 the listed files. Runtime behavior requires separate play testing.

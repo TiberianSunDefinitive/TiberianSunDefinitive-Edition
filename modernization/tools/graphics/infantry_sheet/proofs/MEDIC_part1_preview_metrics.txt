@@ -1,0 +1,16 @@
+MEDIC part-1 preview metrics (4x texels = 0.25 game px). foot = lowest opaque row, footx = mean x of the lowest 8 rows, bodyx = mean x of the whole figure.
+
+drawn     idle       f0   foot range 127..127 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   0.5 (incl. loop wrap)
+drawn     idle       f1   foot range 127..127 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   0.5 (incl. loop wrap)
+drawn     idle       f2   foot range 127..127 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   0.5 (incl. loop wrap)
+drawn     idle       f3   foot range 127..127 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   0.4 (incl. loop wrap)
+drawn     walk       f0   foot range 120..130 (+2.5 game px)  footx range   9.4  max footx step   5.7  max bodyx step   2.2 (incl. loop wrap)
+drawn     walk       f1   foot range 120..127 (+1.8 game px)  footx range  18.5  max footx step  10.6  max bodyx step   2.2 (incl. loop wrap)
+drawn     walk       f2   foot range 119..129 (+2.5 game px)  footx range  18.3  max footx step  12.3  max bodyx step   1.1 (incl. loop wrap)
+drawn     walk       f3   foot range 120..131 (+2.8 game px)  footx range   9.8  max footx step   9.8  max bodyx step   1.8 (incl. loop wrap)
+drawn     heal       heal foot range 127..131 (+1.0 game px)  footx range  21.0  max footx step  21.0  max bodyx step   6.8 (incl. loop wrap)
+mirrored  walk       f5   foot range 120..131 (+2.8 game px)  footx range   9.8  max footx step   9.8  max bodyx step   1.8 (incl. loop wrap)
+mirrored  walk       f6   foot range 119..129 (+2.5 game px)  footx range  18.3  max footx step  12.3  max bodyx step   1.1 (incl. loop wrap)
+mirrored  walk       f7   foot range 120..127 (+1.8 game px)  footx range  18.5  max footx step  10.6  max bodyx step   2.2 (incl. loop wrap)
+
+heal block has 15 frames, part 1 covers the first 8

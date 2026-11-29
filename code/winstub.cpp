@@ -43,6 +43,8 @@
 #include "always.h"
 
 #include "winstub.h"
+#include "buildid.h"
+#include "savestamps.h"
 
 #include "_keyboar.h"
 #include "_map.h"
@@ -62,6 +64,7 @@
 #include "misc.h"
 #include "movie.h"
 #include "msgroute.h"
+#include "overlayhost.h"
 #include "nativewindow.hh"
 #include "pcx.h"
 #include "queue.h"
@@ -78,6 +81,7 @@
 #include "mainopt.h"
 #include "conquer.h"
 #include "opents_version.h"
+#include "spawner.h"
 
 #include <algorithm>
 #include <commctrl.h>
@@ -110,8 +114,6 @@ bool _MouseCaptured;
 extern	void VQA_PauseAudio(void);
 extern	void VQA_ResumeAudio(void);
 
-ThemeType OldTheme = THEME_NONE;
-
 
 /***********************************************************************************************
  * Focus_Loss -- this function is called when a library function detects focus loss            *
@@ -132,11 +134,11 @@ void Focus_Loss(void)
 {
 	DebugString("Focus_Loss()\n");
 	Pause_Ingame_Movie(true);
-	OldTheme = Theme.What_Is_Playing();
 	Theme.Suspend();
 	if (Audio_Available()) Audio.Stop_Primary_Sound_Buffer();
 	if (MouseCursor) {
-		_MouseCaptured = MouseCursor->Is_Captured();
+		bool const held_for_overlay = Overlay_Focus_Lost();
+		_MouseCaptured = MouseCursor->Is_Captured() || held_for_overlay;
 		DebugString("Focus_Loss(): _MouseCaptured = %s\n", _MouseCaptured ? "true" : "false");
 		MouseCursor->Release_Mouse();
 	}
@@ -160,7 +162,7 @@ void Focus_Restore(void)
 	Heal_Dialog_Controls();
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 	InvalidateRect(MainWindow, 0, 0);
-	Theme.Play_Song(OldTheme);
+	Theme.Resume();
 	Pause_Ingame_Movie(false);
 	if (WS_Top_Window()) {
 		SetActiveWindow(WS_Top_Window());
@@ -179,8 +181,58 @@ extern bool InMovie;
 /// locking and shutdown -- and passes everything else back to Windows.
 /// </summary>
 /// <returns>Returns with the result Windows expects for the message handled.</returns>
-LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lParam)
+LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
+	/*
+	 * A background test run (SPAWN.INI [Benchmark] Background=yes) takes no real input, does not follow
+	 * activation, display or size changes, and leaves when it is closed.
+	 */
+	if (Spawner_Background()) {
+		switch (message) {
+			case WM_KEYDOWN: case WM_KEYUP: case WM_CHAR: case WM_DEADCHAR: case WM_SYSKEYDOWN: case WM_SYSKEYUP:
+			case WM_SYSCHAR: case WM_SYSDEADCHAR: case WM_UNICHAR: case WM_IME_CHAR: case WM_HOTKEY:
+			case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+			case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK: case WM_MBUTTONDOWN:
+			case WM_MBUTTONUP: case WM_MBUTTONDBLCLK: case WM_XBUTTONDOWN: case WM_XBUTTONUP:
+			case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: case WM_INPUT: case WM_TOUCH: case WM_POINTERDOWN:
+			case WM_POINTERUPDATE: case WM_POINTERUP: case WM_MOUSEACTIVATE: case WM_NCHITTEST:
+				return(message == WM_MOUSEACTIVATE ? MA_NOACTIVATE : (message == WM_NCHITTEST ? HTTRANSPARENT : 0));
+
+			case WM_ACTIVATEAPP: case WM_ACTIVATE: case WM_SETFOCUS: case WM_KILLFOCUS: case WM_NCACTIVATE:
+				GameInFocus = true;
+				return(message == WM_NCACTIVATE ? TRUE : 0);
+
+			case WM_SIZE:
+				// The drawable size still follows the window; no mode, rate or mouse-area change does.
+				if (wParam != SIZE_MINIMIZED && hwnd == MainWindow) {
+					Video_On_Resize(LOWORD(lParam), HIWORD(lParam));
+				}
+				return(0);
+
+			case WM_DISPLAYCHANGE: case WM_DPICHANGED: case WM_MOVE:
+				return(0);
+
+			case WM_MOVING: case WM_SIZING:
+				return(TRUE);
+
+			case WM_CLOSE:
+				Spawner_Background_Request_Quit();
+				return(0);
+
+			case WM_SYSCOMMAND:
+				if ((wParam & 0xFFF0) == SC_CLOSE) {
+					Spawner_Background_Request_Quit();
+					return(0);
+				}
+				if ((wParam & 0xFFF0) == SC_MINIMIZE || (wParam & 0xFFF0) == SC_MAXIMIZE || (wParam & 0xFFF0) == SC_MOVE
+					|| (wParam & 0xFFF0) == SC_SIZE || (wParam & 0xFFF0) == SC_KEYMENU || (wParam & 0xFFF0) == SC_RESTORE) {
+					return(0);
+				}
+				break;
+		}
+	}
+
+	Overlay_Note_Message(message);
 
 	/*
 	 * The frame may be drawn scaled, so a click has to be matched against where the
@@ -191,7 +243,7 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, UINT wPa
 		if (Route_Mouse_Message(hwnd, message, wParam, lParam, &translated_lparam)) {
 			return(0);
 		}
-		lParam = (LONG)translated_lparam;
+		lParam = translated_lparam;
 	}
 
 	int	low_param = LOWORD(wParam);
@@ -221,6 +273,14 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, UINT wPa
 		case WM_EXCEPTION_TEST:
 			Exception_Wndproc_Test_Fault();
 			return(0);
+
+		// An Alt+letter hotkey has already been read from WM_SYSKEYDOWN; passed on, the window
+		// (which has no menu) would answer the character with the system's error sound.
+		case WM_SYSCHAR:
+			if (GameActive && wParam != ' ') {
+				return(0);
+			}
+			break;
 
 //		case WM_SYSKEYDOWN:
 //			Mono_Printf("wparam=%08X lparam=%08X\n", (long)wParam, (long)lParam);
@@ -330,14 +390,18 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, UINT wPa
 			return(0);
 
 		case WM_RBUTTONUP:
-			Game_Window_On_Right_Mouse_Up();
+			if (!Spawner_Frame_Checksum()) {
+				Game_Window_On_Right_Mouse_Up();
+			}
 			break;
 
 		case WM_MOVING:
 			return(On_WM_MOVING(hwnd, wParam, lParam));
 
 		case WM_MOUSEWHEEL:
-			Game_Window_On_Mouse_Wheel(GET_WHEEL_DELTA_WPARAM(wParam));
+			if (!Spawner_Frame_Checksum()) {
+				Game_Window_On_Mouse_Wheel(GET_WHEEL_DELTA_WPARAM(wParam));
+			}
 			break;
 
 		case WM_SYSCOMMAND:
@@ -421,6 +485,16 @@ unsigned int Build_Number(void)
 }
 
 
+/// <summary>
+/// Fetches the identity every machine in a match must share: the release number and the newest
+/// save format stamp, with the top bit set on 64-bit builds (see buildid.h).
+/// </summary>
+unsigned int Network_Build_Id(void)
+{
+	return(BuildId::Compose(Build_Number(), SaveStamps::Newest, sizeof(void *) == 8));
+}
+
+
 /***********************************************************************************************
  * Create_Main_Window -- opens the MainWindow for C&C                                          *
  *                                                                                             *
@@ -477,12 +551,13 @@ void Create_Main_Window ( HINSTANCE instance , int command_show , int width , in
 	 * windows, so clipping their regions out of the main window would leave holes where
 	 * they sit.
 	 */
-	if (WindowedMode) {
+	if (WindowedMode || Spawner_Background()) {
 		int clientwidth = (Options.WindowWidth > 0) ? Options.WindowWidth : width;
 		int clientheight = (Options.WindowHeight > 0) ? Options.WindowHeight : height;
 
+		// A background test run never takes the activation: no taskbar button, never topmost.
 		MainWindow = CreateWindowEx (
-								0,
+								Spawner_Background() ? (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) : 0,
 								WINDOW_NAME,
 								WINDOW_NAME,
 								WS_OVERLAPPEDWINDOW,
@@ -503,8 +578,15 @@ void Create_Main_Window ( HINSTANCE instance , int command_show , int width , in
 		int windowheight = rect.bottom - rect.top;
 		int x = (GetSystemMetrics(SM_CXSCREEN) - windowwidth) / 2;
 		int y = (GetSystemMetrics(SM_CYSCREEN) - windowheight) / 2;
+		x = std::max(x, 0);
+		y = std::max(y, 0);
+		if (Spawner_Background()) {
+			// Past the right edge of every monitor, outside the work area, so it can cover nothing.
+			x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 64;
+			y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+		}
 
-		MoveWindow(MainWindow, std::max(x, 0), std::max(y, 0), windowwidth, windowheight, 1);
+		MoveWindow(MainWindow, x, y, windowwidth, windowheight, 1);
 
 	} else {
 		/*
@@ -526,12 +608,20 @@ void Create_Main_Window ( HINSTANCE instance , int command_show , int width , in
 								NULL );
 	}
 
-	ShowWindow (MainWindow, SW_NORMAL);
-	ShowCommand = command_show;
-	UpdateWindow (MainWindow);
-	SetFocus (MainWindow);
+	if (Spawner_Background()) {
+		// Shown without activation, no focus, no global hotkey: a test run owns none of the owner's input.
+		ShowWindow (MainWindow, SW_SHOWNOACTIVATE);
+		ShowCommand = command_show;
+		UpdateWindow (MainWindow);
+		GameInFocus = true;
+	} else {
+		ShowWindow (MainWindow, SW_NORMAL);
+		ShowCommand = command_show;
+		UpdateWindow (MainWindow);
+		SetFocus (MainWindow);
 
-	RegisterHotKey(MainWindow, 1, MOD_ALT|MOD_CONTROL|MOD_SHIFT, VK_M);
+		RegisterHotKey(MainWindow, 1, MOD_ALT|MOD_CONTROL|MOD_SHIFT, VK_M);
+	}
 
 	SetCursor(LoadCursor(ProgramInstance, MAKEINTRESOURCE(CC_CURSOR)));
 	Audio.Audio_Focus_Loss_Function = Focus_Loss;

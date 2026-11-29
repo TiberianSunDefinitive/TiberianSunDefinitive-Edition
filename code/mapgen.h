@@ -462,6 +462,19 @@ class MapSeedClass : public LoadOptionsClass
 		int VeinholeMonsters;
 
 		/*
+		 * This is the most neutral tech structures (hospital, machine shop, airport, oil
+		 * derrick) the map is to be given (1 - 8). It only matters when UseTechStructures is
+		 * set. A crowded map, or one with few contestable sectors, simply ends up with fewer.
+		 */
+		int TechStructures;
+
+		/*
+		 * If the map is to be dotted with neutral capturable tech structures, then this flag
+		 * will be true. It is on unless the player turns it off.
+		 */
+		bool UseTechStructures;
+
+		/*
 		 * If the map is to suffer ion storms, then this flag will be true. The generator then
 		 * folds ION.INI into the rules and the lighting. Firestorm only.
 		 */
@@ -573,6 +586,7 @@ class MapGeneratorClass
 		void Generate_Rural_Buildings(const Cell & cell);
 		void Generate_Rural_Units(const Cell & cell);
 		bool Generate_Rural_Roads(const Cell & cell);
+		void Generate_Tech_Structures(void);
 		void Generate_Lights(void);
 		void Generate_Veinholes(void);
 
@@ -678,6 +692,17 @@ inline bool My_In_Radar(Cell const &cell)
 }
 
 void Do_Random_Map(HWND, bool (*callback)());
+
+// Raise whenever the generator's output for a given seed changes, so cached previews of generated maps are rebuilt.
+int const RMG_OUTPUT_REVISION = 3;
+
+// Generates the map RandomMapGen.SeedData describes and writes its full-colour preview with start
+// markers to path (MapPreviewClass::Write_Raw). Nothing else is written; RandMap.img and the rmcache stay as they were.
+bool Render_Random_Map_Preview(char const * path, bool (*callback)());
+
+// Set while the shell draws generation progress itself; the percentage generation has reached.
+extern bool RMGQuietProgress;
+extern int RMGProgressPercent;
 int Do_Random_Map_Dialog(bool (*callback)());
 
 extern MapRegionClass::CellData *RMGCellData;

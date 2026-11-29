@@ -9,6 +9,7 @@
 
 #include "netpacket.h"
 
+#include "dropcut.h"
 #include "netreader.h"
 
 #include <array>
@@ -27,6 +28,7 @@ namespace NetPacket
 		using MegaMissionType = decltype(std::declval<EventClass>().Data.MegaMission);
 		using VariableDataType = decltype(std::declval<EventClass>().Data.Variable);
 		using VariableSizeType = decltype(std::declval<VariableDataType>().Size);
+		using DropCutoffType = decltype(std::declval<EventClass>().Data.DropCutoff);
 		using EventTypeField = decltype(std::declval<EventClass>().Type);
 		using EventFrameField = decltype(std::declval<EventClass>().Frame);
 		using EventExecutedField = decltype(std::declval<EventClass>().IsExecuted);
@@ -87,7 +89,17 @@ namespace NetPacket
 		/// <summary>Identifies packet-level synchronization events.</summary>
 		bool Is_Envelope(std::uint8_t type)
 		{
-			return(type == EventClass::FRAMEINFO || type == EventClass::FRAMESYNC);
+			return(type == EventClass::FRAMEINFO || type == EventClass::FRAMESYNC || type == EventClass::DROP_CUTOFF
+				|| type == EventClass::DROP_REPORT || type == EventClass::DROP_QUERY || type == EventClass::DROP_NEED
+				|| type == EventClass::DROP_RELAY);
+		}
+
+
+		/// <summary>Identifies envelopes that travel alone and are never scheduled.</summary>
+		bool Is_Standalone(std::uint8_t type)
+		{
+			return(type == EventClass::FRAMESYNC || type == EventClass::DROP_CUTOFF
+				|| type == EventClass::DROP_REPORT || type == EventClass::DROP_QUERY || type == EventClass::DROP_NEED);
 		}
 
 
@@ -283,6 +295,61 @@ namespace NetPacket
 		}
 
 
+		/// <summary>Decodes a DROP_RELAY packet: its envelope and the one command of the dropped player behind it.</summary>
+		DecodeResult Decode_Relay(Reader & reader, PacketEnvelope const & envelope)
+		{
+			DecodeFailure failure;
+			if (!Validate_Envelope_Frame(envelope.Frame, envelope.FrameInfo, envelope.Type, failure)) {
+				DecodeResult result;
+				result.Failure = failure;
+				return(result);
+			}
+
+			std::size_t const event_offset = reader.Offset();
+			auto type_value = reader.Read_Value<std::uint8_t>();
+			if (!type_value) {
+				return(Failed(DecodeError::TRUNCATED_EVENT, event_offset, envelope.Type));
+			}
+			std::uint8_t const type = *type_value;
+			if (!Is_Known_Event(type) || !Is_Relayable(type)) {
+				return(Failed(DecodeError::INVALID_EVENT_TYPE, event_offset, type));
+			}
+
+			std::size_t data_length = 0;
+			if (!Event_Data_Length(type, event_offset, data_length, failure)) {
+				DecodeResult result;
+				result.Failure = failure;
+				return(result);
+			}
+			auto data = reader.Take(data_length);
+			if (!data) {
+				return(Failed(DecodeError::TRUNCATED_EVENT, event_offset, type));
+			}
+			if (!reader.Empty()) {
+				return(Failed(DecodeError::TRAILING_BYTES, reader.Offset(), envelope.Type));
+			}
+
+			std::uint32_t command_frame = 0;
+			std::memcpy(&command_frame, envelope.FrameInfo.data() + offsetof(DropCutoffType, CutFrame), sizeof(command_frame));
+			if (command_frame > static_cast<std::uint32_t>((std::numeric_limits<int>::max)())) {
+				return(Failed(DecodeError::INVALID_FRAME_ARITHMETIC, EVENT_FRAME_OFFSET, envelope.Type));
+			}
+			std::uint8_t house = 0;
+			std::memcpy(&house, envelope.FrameInfo.data() + offsetof(DropCutoffType, House), sizeof(house));
+
+			PendingEvent command;
+			command.Type = type;
+			command.Frame = static_cast<int>(command_frame);
+			command.Sender = DropCut::House_Of(house);
+			Copy_Event_Data(command, type, *data);
+
+			std::vector<PendingEvent> events;
+			events.push_back(Pending_From_Envelope(envelope));
+			events.push_back(std::move(command));
+			return(Materialize(std::move(events)));
+		}
+
+
 		/// <summary>Decodes a compressed event packet transactionally.</summary>
 		DecodeResult Decode_Compressed(std::span<std::byte const> packet, int expected_sender)
 		{
@@ -306,7 +373,10 @@ namespace NetPacket
 			if (envelope.Sender != expected_sender) {
 				return(Failed(DecodeError::SENDER_MISMATCH, EVENT_SENDER_OFFSET, envelope.Type));
 			}
-			if (envelope.Type == EventClass::FRAMESYNC) {
+			if (envelope.Type == EventClass::DROP_RELAY) {
+				return(Decode_Relay(reader, envelope));
+			}
+			if (Is_Standalone(envelope.Type)) {
 				if (!reader.Empty()) {
 					return(Failed(DecodeError::FRAMESYNC_NOT_ALONE, reader.Offset(), envelope.Type));
 				}
@@ -460,7 +530,7 @@ namespace NetPacket
 				return(Failed(DecodeError::INVALID_PREFIX, 0, first_type));
 			}
 
-			if (first_type == EventClass::FRAMESYNC) {
+			if (Is_Standalone(first_type)) {
 				Reader reader(packet);
 				PacketEnvelope envelope;
 				DecodeFailure failure;
@@ -630,6 +700,30 @@ namespace NetPacket
 		std::optional<std::int64_t> const reported = Compute_Reported_Frame(event_frame, delay);
 		std::int64_t const maximum = static_cast<std::int64_t>(receiver_frame) + maximum_lead;
 		return(reported && *reported <= maximum ? reported : std::nullopt);
+	}
+
+
+	/// <summary>Identifies commands a survivor may relay for a dropped player.</summary>
+	bool Is_Relayable(std::uint8_t type) noexcept
+	{
+		return(Is_Known_Event(type) && !Is_Envelope(type) && type != EventClass::ADDPLAYER && type != EventClass::EMPTY);
+	}
+
+
+	/// <summary>Writes the body of a DROP_RELAY packet: the command's type byte and compact data.</summary>
+	std::size_t Encode_Relay_Body(EventClass const & event, std::span<std::byte> out) noexcept
+	{
+		if (!Is_Relayable(event.Type)) {
+			return(0);
+		}
+		std::size_t const length = EventClass::EventLength[event.Type];
+		if (out.size() < length + 1 || length > EVENT_DATA_SIZE) {
+			return(0);
+		}
+		std::size_t const offset = event.Type == EventClass::RESPONSE_TIME ? FRAMEINFO_DELAY_OFFSET : 0;
+		out[0] = static_cast<std::byte>(event.Type);
+		std::memcpy(out.data() + 1, reinterpret_cast<std::byte const *>(&event.Data) + offset, length);
+		return(length + 1);
 	}
 
 

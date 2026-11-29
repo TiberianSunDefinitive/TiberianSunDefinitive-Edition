@@ -56,7 +56,9 @@
 
 #include "_xmouse.h"
 #include "msgloop.h"
+#include "overlayhost.h"
 #include "vidscale.h"
+#include "spawner.h"
 
 #include <cmath>
 
@@ -376,6 +378,9 @@ char WWKeyboardClass::To_ASCII(unsigned short key)
  *=============================================================================================*/
 bool WWKeyboardClass::Down(unsigned short key)
 {
+	if (Spawner_Frame_Checksum()) {
+		return(false);
+	}
 	key &= 0xFF;
 
 	if ((key == VK_LBUTTON || key == VK_RBUTTON) && GetSystemMetrics(SM_SWAPBUTTON) == TRUE) {
@@ -605,6 +610,23 @@ void WWKeyboardClass::Clear(void)
 int WWKeyboardClass::Message_Handler(HWND window, UINT message, UINT wParam, LONG lParam)
 {
 	bool processed = false;
+
+	/*
+	 * A frame-checksum run is hands-off: keys and mouse buttons from the real devices never reach
+	 * the game, so nothing a person does at the machine can move the camera or start a command.
+	 */
+	if (Spawner_Frame_Checksum() && (message == WM_SYSKEYDOWN || message == WM_KEYDOWN || message == WM_SYSKEYUP || message == WM_KEYUP
+		|| (message >= WM_LBUTTONDOWN && message <= WM_MBUTTONDBLCLK && message != WM_MOUSEMOVE))) {
+		DefWindowProc(window, message, wParam, lParam);
+		return(true);
+	}
+
+	// Presses meant for an open overlay are not the game's; releases still pass so no key sticks.
+	if (Overlay_Is_Active() && (message == WM_SYSKEYDOWN || message == WM_KEYDOWN || message == WM_LBUTTONDOWN
+		|| message == WM_MBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_MBUTTONDBLCLK)) {
+		DefWindowProc(window, message, wParam, lParam);
+		return(true);
+	}
 
 	/*
 	 * The message router has already put mouse positions into frame coordinates, so

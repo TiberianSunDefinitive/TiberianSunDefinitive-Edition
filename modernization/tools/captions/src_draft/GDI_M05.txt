@@ -1,0 +1,39 @@
+# GDI_M05  (100.8s)  sources: MOVIES01/GDI_M05.VQA
+9.96 10.44 | | Stay  ## only heard by large_novad_f
+10.45 10.99 | | Stay alert, people.  ## low-confidence 0.03
+12.38 13.04 | | Just because  ## only heard by large_novad_f
+13.24 14.82 | | If your lights are off, doesn't mean nobody's home.  ## low-confidence 0.08
+#     alt large_novad_f: because the lights are off doesn't mean nobody's home.
+19.04 19.86 | | This is some  ## only heard by large_novad_f
+20.08 21.00 | | Crazy technology.
+22.20 22.68 | | You  ## only heard by large_novad_f
+22.61 26.01 | | Get nishana recording the whole thing sir looks like a big  ## low-confidence 0.11
+#     alt large_clips_f: Getting a shot on her? Recording the whole thing, sir. Looks like Vega's boys
+#     alt large_novad_f: You getting this, Chandra? Recording the whole thing, sir. Looks like Vega's boys
+26.20 27.14 | | boys cleaned it out.  ## only heard by large_clips_f
+32.96 33.44 | | You're  ## only heard by large_novad_f
+33.43 34.45 | | It's bad for a blunt.
+#     alt large_clips_f: Too bad for a blunt.
+#     alt large_novad_f: You're bad for a blunt.
+35.01 35.79 | | Mutant Shire.
+#     alt large_clips_f: We will show you.
+#     alt large_novad_f: Mutant shiner.
+36.49 38.57 | | My name's Umagaan and you better use it.
+39.67 41.21 | | Unless you want your head cut off.
+42.36 42.84 | | I  ## only heard by large_novad_f
+42.77 43.31 | | I don't.
+45.97 46.83 | | I can help you.
+48.21 50.23 | | I can help you find Vega. Vega?
+53.43 57.55 | | The Brotherhood holds our leader, Tratos, in a highly secured medical colony south of here.
+58.21 62.21 | | We don't have the resources to break him out without you.  ## low-confidence 0.35
+63.54 65.80 | | But you can't find Vega without us.
+67.60 68.70 | | Why should I trust you?
+69.22 70.44 | | Unlike you blunts!
+71.96 73.42 | | The Forgotten are a people of honor.
+81.04 83.58 | | I have pinpointed the location of the Nod prison camp.
+84.70 85.14 | | An  ## low-confidence 0.29
+85.11 87.87 | | An array of sensor towers has been installed around the perimeter.
+88.69 91.09 | | If we don't take that array out first, they'll know we're coming.
+91.49 92.45 | | Trotters will be killed.  ## low-confidence 0.35
+#     alt large_novad_f: Tritos will be killed.
+96.44 97.92 | | Ava, give us an approach assessment.

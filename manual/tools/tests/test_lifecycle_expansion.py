@@ -122,12 +122,12 @@ class BreakingChangeTests(unittest.TestCase):
                 "released lifecycle field migration is immutable" in error
                 for error in errors
             ))
-    def test_schema_and_validation_require_an_author(self):
-        without_author = self.change()
-        without_author.pop("credit")
+    def test_credit_is_optional_but_not_empty(self):
+        without_credit = self.change()
+        without_credit.pop("credit")
         missing = schema_validation.errors_for(
-            without_author, "authored-change.schema.json", "missing credit")
-        self.assertTrue(any("credit" in error for error in missing))
+            without_credit, "authored-change.schema.json", "missing credit")
+        self.assertEqual([], missing)
 
         empty = schema_validation.errors_for(
             self.change(credit=[]),
@@ -158,8 +158,22 @@ class BreakingChangeTests(unittest.TestCase):
             errors = []
             versioning.validate_changes(
                 errors, manual, registry, {}, {}, {}, [])
+            self.assertFalse(any("credit" in error for error in errors))
+            (changes / "unattributed.md").write_text(
+                "---\n"
+                "title: Unattributed change\n"
+                "category: fix\n"
+                "release: 1.0.0\n"
+                "targets: []\n"
+                "credit: []\n"
+                "---\n",
+                encoding="utf-8",
+            )
+            errors = []
+            versioning.validate_changes(
+                errors, manual, registry, {}, {}, {}, [])
         self.assertTrue(any(
-            "credit must name at least one author" in error
+            "credit, when present, must be a non-empty" in error
             for error in errors))
 
     def test_change_id_cannot_equal_release_version(self):

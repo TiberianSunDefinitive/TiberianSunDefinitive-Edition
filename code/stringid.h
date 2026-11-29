@@ -135,10 +135,10 @@ struct TStringID
 		 * These match the way the game looks names up in its INI files, which
 		 * ignores case.
 		 */
-		bool operator==(char const * string) const {return(stricmp(StringBuffer, string) == 0);}
-		bool operator!=(char const * string) const {return(stricmp(StringBuffer, string) != 0);}
-		bool operator==(TStringID const & that) const {return(stricmp(StringBuffer, that.StringBuffer) == 0);}
-		bool operator!=(TStringID const & that) const {return(stricmp(StringBuffer, that.StringBuffer) != 0);}
+		bool operator==(char const * string) const {return(this != nullptr && string != nullptr && stricmp(StringBuffer, string) == 0);}
+		bool operator!=(char const * string) const {return(this == nullptr || string == nullptr ? (this != nullptr && StringBuffer[0] != '\0') : (stricmp(StringBuffer, string) != 0));}
+		bool operator==(TStringID const & that) const {return(this != nullptr && &that != nullptr && stricmp(StringBuffer, that.StringBuffer) == 0);}
+		bool operator!=(TStringID const & that) const {return(this == nullptr || &that == nullptr ? true : (stricmp(StringBuffer, that.StringBuffer) != 0));}
 
 		[[nodiscard]] bool starts_with(std::string_view string) const noexcept {return(View().starts_with(string));}
 		[[nodiscard]] bool ends_with(std::string_view string) const noexcept {return(View().ends_with(string));}

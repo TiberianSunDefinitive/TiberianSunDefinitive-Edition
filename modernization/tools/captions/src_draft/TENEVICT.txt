@@ -1,0 +1,2 @@
+# TENEVICT  (20.3s)  sources: MOVIES02/TENEVICT.VQA
+# dropped (hallucination): 11.00 20.24 Thank you for watching and see you in the next video!

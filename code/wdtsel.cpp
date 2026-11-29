@@ -14,8 +14,12 @@
 #include "_surface.h"
 #include "ccfile.h"
 #include "convert.h"
+#include "aipersonality.h"
 #include "data.h"
+#include "dbgprint.h"
+#include "gamemode.h"
 #include "globals.h"
+#include "goptions.h"
 #include "ini.h"
 #include "keyboard.h"
 #include "mschoice.h"
@@ -29,6 +33,8 @@
 #include "vector.h"
 #include "wdtnet.h"
 #include "worlddom.h"
+
+#include <algorithm>
 
 typedef VectorClass<Point2D> POINT2D_LIST;
 
@@ -217,7 +223,8 @@ void Selection::Init_Dimensions(INIClass const & ini, const char * section)
 /// <param name="vq_anim">Should the backdrop play as a movie rather than a still image?</param>
 void Selection::Init_Regions(INIClass const & ini, const char * section, bool vq_anim)
 {
-	char const * faction_name = TourCampaign->PlayerFaction == 3 ? "NOD" : "GDI";
+	bool is_nod = (TourCampaign->PlayerFaction == 3 || TourCampaign->PlayerFaction == 5);
+	char const * faction_name = is_nod ? "NOD" : "GDI";
 
 	char region_name[64];
 	ini.Get_String(section, "RegionName", NULL, region_name, sizeof(region_name));
@@ -241,7 +248,7 @@ void Selection::Init_Regions(INIClass const & ini, const char * section, bool vq
 	ClickMapImage = Read_PCX_File(click_map_file);
 	click_map_file.Close();
 
-	char const * faction_prefix = TourCampaign->PlayerFaction == 3 ? "nr" : "gr";
+	char const * faction_prefix = is_nod ? "nr" : "gr";
 
 	char region_prefix[64];
 	ini.Get_String(section, "RegionPrefix", NULL, region_prefix, sizeof(region_prefix));
@@ -286,7 +293,8 @@ void Selection::Init_Art(INIClass const & ini, const char * section)
 void Selection::Init_Logo(INIClass const & ini, const char * section)
 {
 	char buffer[64];
-	char const * faction_name = TourCampaign->PlayerFaction == 3 ? "NOD" : "GDI";
+	bool is_nod = (TourCampaign->PlayerFaction == 3 || TourCampaign->PlayerFaction == 5);
+	char const * faction_name = is_nod ? "NOD" : "GDI";
 
 	sprintf(buffer, "%sLogo.PAL", faction_name);
 	LogoDrawer = Create_Drawer(buffer);
@@ -312,7 +320,8 @@ void Selection::Init_Target(INIClass const & ini, const char * section)
 {
 	char buffer[64];
 	char buffer2[64];
-	char const * faction_name = TourCampaign->PlayerFaction == 3 ? "NOD" : "GDI";
+	bool is_nod = (TourCampaign->PlayerFaction == 3 || TourCampaign->PlayerFaction == 5);
+	char const * faction_name = is_nod ? "NOD" : "GDI";
 
 	sprintf(buffer2, "%sZoomingTarget", faction_name);
 	if (ini.Get_String(section, buffer2, NULL, buffer, sizeof(buffer)) > 0) {
@@ -647,7 +656,8 @@ bool Selection::Select_Territory(Territory * territory)
 	int territory_state = CurrentState.Get_Territory_State(id);
 	int outcome = 2;
 	if (territory_state >= 2 && territory_state <= 3) {
-		outcome = TourCampaign->PlayerFaction != territory_state;
+		int player_side = (TourCampaign->PlayerFaction == 3 || TourCampaign->PlayerFaction == 5) ? 3 : 2;
+		outcome = player_side != territory_state;
 	}
 	VoicePlayer.Queue(Voices::VOICECAT_TERRITORY, (Outcome)outcome, false, false, 30);
 
@@ -825,7 +835,7 @@ void Selection::Do_Target_Selection(void)
 Outcome Selection::Get_Outcome(int tick, bool & mega)
 {
 	State state = TourCampaign->CycleHistory.Get_State(tick);
-	int faction = TourCampaign->PlayerFaction;
+	int faction = (TourCampaign->PlayerFaction == 3 || TourCampaign->PlayerFaction == 5) ? 3 : 2;
 	int owned = state.Count_Owned_Territories(faction);
 
 	if (owned <= LosingThreshold) {
@@ -919,7 +929,7 @@ void Selection::Presentation(void)
 	}
 
 	State previous_state = TourCampaign->CycleHistory.Get_State(previous_tick);
-	int faction = TourCampaign->PlayerFaction;
+	int faction = (TourCampaign->PlayerFaction == 3 || TourCampaign->PlayerFaction == 5) ? 3 : 2;
 	int owned = previous_state.Count_Owned_Territories(faction);
 
 	if (owned >= MegaWinningThreshold) {
@@ -950,10 +960,9 @@ void Selection::Presentation(void)
 bool Selection::Present_History(int tick_from, int tick_to)
 {
 	State current_state = TourCampaign->CycleHistory.Get_State(tick_from);
-	int faction = TourCampaign->PlayerFaction;
+	int faction = (TourCampaign->PlayerFaction == 3 || TourCampaign->PlayerFaction == 5) ? 3 : 2;
 	int current_terr = current_state.Count_Owned_Territories(faction);
 	State previous_state = TourCampaign->CycleHistory.Get_State(tick_to);
-	faction = TourCampaign->PlayerFaction;
 	int previous_terr = previous_state.Count_Owned_Territories(faction);
 	int d_terr = previous_terr - current_terr;
 
@@ -1059,6 +1068,9 @@ void Selection::Set_Long_Description(void)
 /// <param name="campaign">The campaign whose history is to be replayed.</param>
 void WDT_Review_Campaign(Campaign * campaign)
 {
+	if (!WDT_Has_World_Map()) {
+		return;
+	}
 	Keyboard->Clear();
 	Selection sel(campaign, false);
 	sel.Presentation();
@@ -1066,44 +1078,86 @@ void WDT_Review_Campaign(Campaign * campaign)
 
 
 /// <summary>
+/// Copies one territory's battle settings into the session.
+/// </summary>
+/// <returns>bool; Did that territory resolve to a playable fight?</returns>
+bool WDT_Commit_Territory(int index)
+{
+	Session.WDTTerritory = index;
+	WDTTerritory *terr = WDT_Get_Territory(index);
+	if (terr == NULL) {
+		return(false);
+	}
+
+	Session.Options.UnitCount = terr->UnitCount;
+	BuildLevel = terr->TechLevel;
+	Session.Options.Credits = terr->StartingCredits;
+	Session.Options.AlliesAllowed = terr->AlliesAllowed;
+	Session.Options.HarvTruce = terr->HarvTruce;
+	Session.Options.Bases = terr->Bases;
+	Session.Options.MCVRedeploy = terr->MCVRedeploy;
+	Session.Options.FogOfWar = terr->FogOfWar;
+	Session.Options.BridgeDestruction = terr->BridgeDestruction;
+	Session.Options.Goodies = terr->Goodies;
+	// Without bases a side starts with no building and no MCV, which the short game counts as beaten.
+	Session.Options.ShortGame = terr->ShortGame && terr->Bases;
+	Session.Options.CrapEngineers = terr->CrapEngineer;
+	Session.Options.Shroud = true;
+	// Weather stays on so a territory's ion storms can form; the territory picks whether they strike.
+	Session.Options.Weather = true;
+	Session.Options.SupportPowers = true;
+	Session.Options.MultipleQueues = Options.CampaignBuildQueues;
+	Session.Options.FriendlyFire = true;
+	Session.Options.GameMode = 0;
+	Session.Options.TimeLimit = 0;
+	Session.Options.Ruleset = RULESET_DEFINITIVE;
+	Session.Options.AIStyle = AIP_BALANCED;
+	Session.Options.CTF = false;
+	Session.Options.Ghosts = false;
+	Session.Options.CoachMode = false;
+	Session.Options.AITakeover = true;
+	// A tour battle runs at the player's own speed setting, as a campaign mission does.
+	Session.Options.GameSpeed = std::clamp(Options.GameSpeed, 0, 6);
+
+	WDTTerritoryRulesView const rules = WDT_Territory_Rules(index);
+	Session.Options.AllowMCV = rules.AllowMCV;
+	Session.Options.AllowSuperweapons = rules.Superweapons;
+	Session.Options.AIPlayers = 0;
+	Session.Options.AIDifficulty = DIFF_NORMAL;
+	WDT_Mark_Battle(index);
+	return(true);
+}
+
+
+/// <summary>
 /// Handles the world domination territory selection screen.
 /// This routine runs the selection screen for the campaign supplied and then copies the
-/// chosen territory's game options into the session so that the mission may start.
+/// chosen territory's game options into the session so that the mission may start. A
+/// missing map control file or region artwork opens the compiled territory list instead.
 /// </summary>
 /// <param name="campaign">The campaign whose map and conflicts are to be presented.</param>
 /// <param name="vq_anim">Should the animated backdrop be used?</param>
 /// <returns>bool; Was a playable territory chosen?</returns>
 bool WDT_Select_Campaign(Campaign * campaign, bool vq_anim)
 {
+	if (!WDT_Has_World_Map()) {
+		DebugString("WDT: world map art missing, using territory list\n");
+		int index = WDT_Pick_Local_Territory(campaign);
+		if (index < 0) {
+			return(false);
+		}
+		DebugString("WDT: territory %d chosen\n", index);
+		return(WDT_Commit_Territory(index));
+	}
+
 	Selection sel(campaign, vq_anim);
 	sel.Set_Long_Description();
 	sel.Do_Target_Selection();
 	Territory *selterr = sel.Pick_Territory();
-	bool valid = selterr != NULL;
-	if (valid) {
-		int index = selterr->ID;
-		Session.WDTTerritory = index;
-		WDTTerritory *terr = WDT_Get_Territory(index);
-		if (terr != NULL) {
-			Session.Options.UnitCount = terr->UnitCount;
-			BuildLevel = terr->TechLevel;
-			Session.Options.Credits = terr->StartingCredits;
-			Session.Options.AlliesAllowed = terr->AlliesAllowed;
-			Session.Options.HarvTruce = terr->HarvTruce;
-			Session.Options.Bases = terr->Bases;
-			Session.Options.MCVRedeploy = terr->MCVRedeploy;
-			Session.Options.FogOfWar = terr->FogOfWar;
-			Session.Options.BridgeDestruction = terr->BridgeDestruction;
-			Session.Options.Goodies = terr->Goodies;
-			Session.Options.ShortGame = terr->ShortGame;
-			Session.Options.AIPlayers = 0;
-			Session.Options.AIDifficulty = DIFF_NORMAL;
-		} else {
-			valid = false;
-		}
+	if (selterr == NULL) {
+		return(false);
 	}
-
-	return(valid);
+	return(WDT_Commit_Territory(selterr->ID));
 }
 
 
@@ -1117,7 +1171,7 @@ void Selection::Start(void)
 	OwnerDraw::Capture_Mouse();
 	if (ThemeName != NULL) {
 		Theme.Play_Song(Theme.From_Name(ThemeName));
-		Theme.Set_Repeat(true);
+		Theme.Set_Repeat_Mode(THEME_REPEAT_ONE);
 	}
 	Hide_Mouse();
 	AlternateSurface->Fill(0);
@@ -1141,6 +1195,7 @@ void Selection::End(void)
 {
 	Hide_Mouse();
 	Theme.Fade_Out();
+	Theme.Set_Repeat_Mode((ThemeRepeatType)Options.ScoreRepeatMode);
 	AlternateSurface->Fill(0);
 	Draw_Menu_Background();
 	Show_Mouse();

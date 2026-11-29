@@ -1,0 +1,23 @@
+# GDI_M06  (70.5s)  sources: MOVIES01/GDI_M06.VQA
+4.10 6.10 | | He's still out, but he'll live.
+6.78 9.76 | | As long as he lives long enough to tell us where Vega is, I'll be happy.
+10.10 12.22 | | Do you love nothing? I love to win.
+13.41 14.69 | | Our deal is done, Blunt.
+17.18 19.02 | | Oh my god! What's happening? No!
+19.76 20.18 | | No.
+20.58 22.70 | | It's a penthouse. A vision.
+#     alt large_clips_f: It's a pentate. A vision.
+29.65 30.21 | | Cane.
+#     alt large_clips_f: Okay.
+#     alt large_novad_f: Cain
+31.16 32.36 | | as the Tacitus.  ## low-confidence 0.07
+#     alt large_clips_f: ...as Thetacetus.
+#     alt large_novad_f: has the Tacitus.
+43.34 44.06 | | According  ## only heard by large_novad_f
+44.28 48.48 | | According to Tratos, Vegas' base is 760 clicks south.
+#     alt large_novad_f: to Tratos, Vegas base is 760 clicks south.
+49.06 51.14 | | The ion storms have knocked out our satellites.
+51.52 56.66 | | He pulls his power from an old dam nearby, which is heavily protected by a large base.
+58.48 62.16 | | Taking out the dam and the power plants first will neutralize enemy air defenses.
+64.02 66.14 | | Well, our approach to Vega's fortress would be easier.
+67.43 68.37 | | Are you with me, Ava?

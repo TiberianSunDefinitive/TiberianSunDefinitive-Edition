@@ -34,6 +34,7 @@
 
 #include "_house.h"
 #include "base.h"
+#include "buildqueue.h"
 #include "coord.h"
 #include "counter.h"
 #include "credits.h"
@@ -536,6 +537,15 @@ class HouseClass : public AbstractClass
 		FactoryClass * InfantryFactory;
 		FactoryClass * UnitFactory;
 		FactoryClass * BuildingFactory;
+		FactoryClass * DefenseFactory;
+
+		/*
+		 * Multiple build queues (buildqueue.h). The selected queue of each kind lives in the
+		 * factory pointers above, so every production path acts on it; the other queues' factories
+		 * wait here, indexed by BuildQueue::SlotType and queue. The selected queue's entry is NULL.
+		 */
+		int QueueSelected[BuildQueue::KIND_COUNT];
+		FactoryClass * QueueParked[BuildQueue::SLOT_COUNT][BuildQueue::MAX];
 
 		/*
 		**	This target value specifies where the flag is located. It might be a cell
@@ -607,6 +617,31 @@ class HouseClass : public AbstractClass
 		**	map based on the cells that this house's units reveal.
 		*/
 		int RadarSpied;
+
+		/*
+		 * Game frames at which a spy's radar and power blackouts on this house end; zero when
+		 * none is running (Rule->SpyEffects).
+		 */
+		int SpyRadarBlackoutEnd;
+		int SpyPowerBlackoutEnd;
+
+		bool Is_Radar_Blacked_Out(void) const;
+		bool Is_Power_Blacked_Out(void) const;
+		void Spy_Blackout(bool radar, bool power);
+
+		/*
+		 * The house's Threat Rating Node (BuildingType ThreatNode=, Definitive rules): placed once
+		 * per match, then lost for good to an enemy spy or with the structure holding it.
+		 * ThreatNodeHost is that structure's ID while the node works, -1 otherwise.
+		 */
+		bool IsThreatNodeBuilt;
+		bool IsThreatNodeLost;
+		int ThreatNodeHost;
+
+		void Threat_Node_Placed(BuildingClass const * host);
+		void Threat_Node_Lost(bool sabotaged);
+		bool Is_Threat_Node_Host(BuildingClass const * building) const;
+		bool Is_Threat_Node_Spent(ObjectTypeClass const * type) const;
 
 		/*
 		**	Running score, based on units destroyed and units lost.
@@ -771,8 +806,9 @@ class HouseClass : public AbstractClass
 		ZoneType Which_Zone(Cell const & cell) const;
 		Cell Find_Cell_In_Zone(TechnoClass const * techno, ZoneType zone) const;
 		ProdFailType Begin_Production(RTTIType type, int id, bool resume=false);
-		ProdFailType Suspend_Production(RTTIType type);
-		ProdFailType Abandon_Production(RTTIType type, int id);
+		ProdFailType Suspend_Production(RTTIType type, int id = -1);
+		// placed: the factory's object has just left it, so a queued copy of its type is kept.
+		ProdFailType Abandon_Production(RTTIType type, int id, bool placed = false);
 		bool Place_Object(RTTIType type, Cell const & cell);
 		bool Manual_Place(BuildingClass * builder, BuildingClass * object);
 		void Just_Built(TechnoClass * product);
@@ -819,7 +855,15 @@ class HouseClass : public AbstractClass
 		void Make_Base_Nodes(void);
 		static int Base_Cell_Weight_By_Distance(HouseClass const & house, Cell const & cell, int tie_breaker, int context);
 		static int Base_Cell_Weight_By_Defense_Coverage(HouseClass const & house, Cell const & cell, int tie_breaker, int context);
-		Cell Where_To_Place_Upgrade(BuildingTypeClass const * upgrade) const;
+		Cell Where_To_Place_Upgrade(BuildingTypeClass const * upgrade, bool skip_super_duplicate = false) const;
+		bool Upgrade_Slot_Missing(BuildingTypeClass const * upgrade) const;
+		int Upgrade_Slots_Free(BuildingTypeClass const * upgrade) const;
+		int Upgrade_Slots_Pending(BuildingTypeClass const * upgrade) const;
+		bool Is_Upgrade_Queue_Full(TechnoTypeClass const * type) const;
+		void Trim_Upgrade_Queues(void);
+		int Plugs_Placed(BuildingTypeClass const * plug) const;
+		bool Is_Plug_Limited(TechnoTypeClass const * type) const;
+		static RTTIType Building_Place_RTTI(BuildingTypeClass const * type);
 		Cell Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*func)(HouseClass const &, Cell const &, int, int), int context);
 		void Calculate_Defense_Values(BuildingClass const * building, int value, int * values, Rect const & area) const;
 		DynamicVectorClass<BuildingTypeClass *> Get_Anti_Air_Defense_Buildings(DynamicVectorClass<BuildingTypeClass const *> & owned) const;
@@ -853,8 +897,25 @@ class HouseClass : public AbstractClass
 		bool Can_Add_Waypoint_To_Path(void) const;
 
 		// Factory controls.
-		FactoryClass * Fetch_Factory(RTTIType rtti) const;
-		void Set_Factory(RTTIType rtti, FactoryClass * factory);
+		FactoryClass * Fetch_Factory(RTTIType rtti, int id = -1) const;
+		void Set_Factory(RTTIType rtti, FactoryClass * factory, int id = -1);
+
+		// Multiple build queues (buildqueue.h); with the rule off a house has one queue per kind.
+		bool Has_Build_Queues(void) const;
+		int Build_Queue_Count(int kind) const;
+		int Build_Queue_Live(int kind, bool * live) const;
+		bool Build_Queue_Is_Live(int kind, int queue) const;
+		int Build_Queue_At(int kind, int ordinal) const;
+		void Bind_Build_Queues(void);
+		int Build_Queue_Selected(int kind) const;
+		BuildingClass * Build_Queue_Building(int kind, int queue) const;
+		BuildingClass * Build_Queue_Exit(TechnoClass const * object) const;
+		FactoryClass * Build_Queue_Factory(int slot, int queue) const;
+		void Select_Build_Queue(int kind, int queue);
+		void Build_Queue_Event(int value);
+		void Build_Queue_AI(void);
+		void Collapse_Aircraft_Queues(void);
+		void Held_Production_AI(void);
 		void Update_Production_Mode(RTTIType type);
 		void Production_Status_Changed(void) {IsRecalcNeeded = true;}
 
@@ -900,12 +961,18 @@ class HouseClass : public AbstractClass
 		void AI_Multi_Missile(SuperClass * super);
 		void AI_Chem_Missile(SuperClass * super);
 		void AI_Drop_Pods(SuperClass * super);
+		void AI_Air_Raid(SuperClass * super);
+		void AI_Seed_Tiberium(SuperClass * super);
 
 		void AI_Takeover(void);
 
 		void Activate_Firestorm(void);
 		void Deactivate_Firestorm(void);
 		void Lost_Firestorm_Generator(void);
+
+		int Granted_Veterancy(void) const;
+		int Granted_Veterancy_Rank(void) const;
+		void Apply_Granted_Veterancy(TechnoClass * techno) const;
 
 		bool Can_Make_Money(void);
 
@@ -1106,7 +1173,7 @@ class HouseClass : public AbstractClass
 		double DefenseCostMultiplier;
 
 		/// Unused
-		int field_10E38;
+		int Personality;	// Playing style in skirmish and multiplayer (AIPersonalityIndex). Took the place of an unused member.
 
 		/*
 		 * These are the shares of armor, air and infantry the house expects the enemy to

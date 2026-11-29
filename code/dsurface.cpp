@@ -49,8 +49,13 @@
 
 #include "dsurface.h"
 
+#include "_rect.h"
+#include "_surface.h"
 #include "blit.h"
+#include "compositedirty.h"
 #include "dbgprint.h"
+#include "gpupost.h"
+#include "gpusprite.h"
 #include "misc.h"
 #include "video.h"
 
@@ -257,6 +262,10 @@ HDC DSurface::GetDC(void)
 		return(NULL);
 	}
 
+	if (!CompositeDirty_Is_Known_Lock()) {
+		CompositeDirty_Force_Full_Surface(this);
+	}
+
 	/*
 	 * The count is raised so the software blitter keeps off the pixels while GDI is
 	 * drawing on them, which is what it did when this context came from DirectDraw.
@@ -358,8 +367,10 @@ int DSurface::Stride(void) const
 void * DSurface::Lock(Point2D point) const
 {
 	if (GDIBuffer == NULL) return(NULL);
-	if (point.X < 0 || point.Y < 0) return(NULL);
 
+	if (!CompositeDirty_Is_Known_Lock()) {
+		CompositeDirty_Force_Full_Surface(this);
+	}
 	BASECLASS::Lock();
 	return(((char *)GDIBuffer) + point.Y * Stride() + point.X * Bytes_Per_Pixel());
 }
@@ -499,6 +510,8 @@ bool DSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 
 	drect = Intersect(drect, Intersect(dcliprect, Get_Rect()));
 	if (!drect.Is_Valid()) return(false);
+	CompositeDirtyKnownLockScope known_lock;
+	CompositeDirty_Mark_Surface(this, drect);
 
 	/*
 	 * Both sets of pixels are read and written directly elsewhere, so any drawing GDI
@@ -506,7 +519,8 @@ bool DSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 	 */
 	GdiFlush();
 
-	SetStretchBltMode(GDIDC, COLORONCOLOR);
+	SetStretchBltMode(GDIDC, HALFTONE);
+	SetBrushOrgEx(GDIDC, 0, 0, NULL);
 	bool result = StretchBlt(GDIDC, drect.X, drect.Y, drect.Width, drect.Height,
 		source.GDIDC, srect.X, srect.Y, srect.Width, srect.Height, SRCCOPY) != 0;
 
@@ -609,6 +623,39 @@ bool DSurface::Fill_Rect_Trans(Rect const & xcliprect, const RGBClass & color, u
 		return(false);
 	}
 
+	/*
+	**	GPU world view, slice 2: inside the tactical view the composite holds no world to blend
+	**	over, so that part becomes a translucent GPU quad drawn over the world (under the CPU
+	**	overlay, as text on the box needs). Strips outside the view are filled here as before.
+	*/
+	if (GpuSprite_Skip_Cpu && this == CompositeSurface) {
+		Rect const inside = Intersect(cliprect, TacticalRect);
+		if (inside.Is_Valid()) {
+			if (opacity > 100) {
+				opacity = 100;
+			}
+			GpuPost_Add_Overlay_Rect(float(inside.X - TacticalRect.X), float(inside.Y - TacticalRect.Y),
+				float(inside.X + inside.Width - TacticalRect.X), float(inside.Y + inside.Height - TacticalRect.Y),
+				color.Get_Red() / 255.0f, color.Get_Green() / 255.0f, color.Get_Blue() / 255.0f, float(opacity) / 100.0f);
+			int const cy0 = cliprect.Y;
+			int const cy1 = cliprect.Y + cliprect.Height;
+			int const iy0 = inside.Y;
+			int const iy1 = inside.Y + inside.Height;
+			Rect const strips[4] = {
+				Rect(cliprect.X, cy0, cliprect.Width, iy0 - cy0),
+				Rect(cliprect.X, iy1, cliprect.Width, cy1 - iy1),
+				Rect(cliprect.X, iy0, inside.X - cliprect.X, inside.Height),
+				Rect(inside.X + inside.Width, iy0, cliprect.X + cliprect.Width - inside.X - inside.Width, inside.Height)
+			};
+			for (Rect const & strip : strips) {
+				if (strip.Width > 0 && strip.Height > 0) {
+					Fill_Rect_Trans(strip, color, opacity);
+				}
+			}
+			return(true);
+		}
+	}
+
 	unsigned short r_mask;
 	unsigned short g_mask;
 	unsigned short b_mask;
@@ -625,10 +672,15 @@ bool DSurface::Fill_Rect_Trans(Rect const & xcliprect, const RGBClass & color, u
 	g_mask <<= (unsigned short)GreenRight;
 	b_mask <<= (unsigned short)BlueRight;
 
-	unsigned short *ptr = (unsigned short *)Lock(cliprect.Top_Left());
+	unsigned short *ptr = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		ptr = (unsigned short *)Lock(cliprect.Top_Left());
+	}
 	if (ptr == NULL) {
 		return(false);
 	}
+	CompositeDirty_Mark_Surface(this, cliprect);
 
 	if (opacity > 100) {
 		opacity = 100;
@@ -827,6 +879,14 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 	Point2D end;
 
 	/*
+	**	GPU world view, slice 2: this brightens the pixels already there, which the composite
+	**	does not hold while the GPU draws the world. Left out then (not yet a GPU effect).
+	*/
+	if (GpuSprite_Skip_Cpu && this == CompositeSurface) {
+		return(true);
+	}
+
+	/*
 	**	Ensure that the clipping rectangle is legal.
 	*/
 	Rect rect = Intersect(cliprect, Get_Rect());
@@ -894,11 +954,16 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 	}
 
 	Bytes_Per_Pixel();
-	void * buffer = Lock(start);
+	void * buffer = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		buffer = Lock(start);
+	}
 
 	if (DepthBuffer != NULL) {
 
 	Point2D point = start;
+	point.X -= DepthBuffer->Get_Bounds().X;
 	point.Y -= DepthBuffer->Get_Bounds().Y;
 	unsigned short * zbuffer = (unsigned short *)DepthBuffer->Get_Buffer_Offset(point);
 
@@ -909,6 +974,7 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 	int zwidth = depth_buffer->Get_Buffer_Width();
 
 	if (buffer != NULL) {
+		CompositeDirty_Mark_Surface(this, Rect(std::min(start.X, end.X), std::min(start.Y, end.Y), abs(end.X - start.X) + 1, abs(end.Y - start.Y) + 1));
 
 	/*
 	 * Distances to x, y and depth.
@@ -972,9 +1038,9 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 					xdelta -= dz2;
 					zbuffer += zwidth;
 					if (zwidth > 0) {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 					} else {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((uintptr_t)zbuffer);
 					}
 					z += zwrap;
 				}
@@ -982,7 +1048,7 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 				if (ydelta > 0) {
 					zbuffer++;
 					offset += 2;
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 					ydelta -= dz2;
 				}
 
@@ -1028,9 +1094,9 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 					ydelta -= dx2;
 					zbuffer += zwidth;
 					if (zwidth > 0) {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 					} else {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((uintptr_t)zbuffer);
 					}
 					z += zwrap;
 				}
@@ -1043,7 +1109,7 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 				zbuffer++;
 				ydelta += dy2;
 				zdelta += dz2;
-				zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+				zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 
 			} while (++offset < xcount);
 		}
@@ -1081,7 +1147,7 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 				if (xdelta > 0) {
 					zbuffer++;
 					offset += 2;
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 					xdelta -= dy2;
 				}
 
@@ -1095,9 +1161,9 @@ bool DSurface::Draw_Depth_Glow_Line(Rect const & cliprect, Point2D const & start
 				buffer = (unsigned char *)buffer + pitch;
 				zbuffer += zwidth;
 				if (zwidth > 0) {
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 				} else {
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((uintptr_t)zbuffer);
 				}
 				z += zwrap;
 			}
@@ -1172,6 +1238,27 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 	int blue = color.Get_Blue();
 
 	/*
+	 * GPU world view, slice 2: the beam blends toward its colour over the ground, which the
+	 * composite does not hold then. It becomes an additive anti-aliased GPU line over the world
+	 * (the blended channels only, scaled by the intensity), not depth tested and not dimmed by
+	 * the shroud alpha as the CPU line is (see dx12_gpu_plan.md section 12).
+	 */
+	if (GpuSprite_Skip_Cpu && this == CompositeSurface) {
+		Point2D a = Bias_To(startpoint, clip);
+		Point2D b = Bias_To(endpoint, clip);
+		if (Clip_Line_To_Rect(a, b, clip)) {
+			float const k = std::clamp(intensity, 0.0f, 1.0f) / 255.0f;
+			GpuPost_Add_Overlay_Line(
+				float(a.X - TacticalRect.X) + 0.5f, float(a.Y - TacticalRect.Y) + 0.5f,
+				float(b.X - TacticalRect.X) + 0.5f, float(b.Y - TacticalRect.Y) + 0.5f,
+				1.0f,
+				blend_red ? red * k : 0.0f, blend_green ? green * k : 0.0f, blend_blue ? blue * k : 0.0f,
+				1.0f, GPU_WEATHER_ADD);
+		}
+		return(true);
+	}
+
+	/*
 	 * Bias both endpoints into the clipping rectangle, then order them left to right,
 	 * carrying the alpha values with them.
 	 */
@@ -1221,14 +1308,18 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 		}
 	}
 
-	void * buffer = Lock(start);
+	void * buffer = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		buffer = Lock(start);
+	}
 
 	if (DepthBuffer == NULL) {
 		Unlock();
 		return(false);
 	}
 
-	unsigned short * zbuffer = (unsigned short *)DepthBuffer->Get_Buffer_Offset(Point2D(start.X, start.Y - DepthBuffer->Get_Bounds().Y));
+	unsigned short * zbuffer = (unsigned short *)DepthBuffer->Get_Buffer_Offset(Point2D(start.X - DepthBuffer->Get_Bounds().X, start.Y - DepthBuffer->Get_Bounds().Y));
 	unsigned short * abuffer = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(Point2D(start.X - AlphaBuffer->Get_Bounds().X, start.Y - AlphaBuffer->Get_Bounds().Y));
 
 	int zwidth = DepthBuffer->Get_Buffer_Width();
@@ -1239,6 +1330,7 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 		Unlock();
 		return(false);
 	}
+	CompositeDirty_Mark_Surface(this, Rect(std::min(start.X, end.X), std::min(start.Y, end.Y), abs(end.X - start.X) + 1, abs(end.Y - start.Y) + 1));
 
 	/*
 	 * Distances to x, y and alpha.
@@ -1355,15 +1447,15 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 							buffer = (unsigned char *)buffer + pitch;
 							zbuffer += zwidth;
 							if (zwidth > 0) {
-								zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+								zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 							} else {
-								zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+								zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((uintptr_t)zbuffer);
 							}
 							abuffer += zwidth;
 							if (zwidth > 0) {
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 							} else {
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 							}
 							z += zwrap;
 						}
@@ -1375,9 +1467,9 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 
 						adda += adelta2;
 						zbuffer++;
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 						abuffer++;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 						xoff++;
 						neighoff += 2;
 					} while (xoff < xcount);
@@ -1458,9 +1550,9 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 							weight += 256;
 							byteoff += 2;
 							zbuffer++;
-							zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+							zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 						}
 
 						if (adda > 0) {
@@ -1473,15 +1565,15 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 						z += zwrap;
 						zbuffer += zwidth;
 						if (zwidth > 0) {
-							zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+							zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 						} else {
-							zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+							zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((uintptr_t)zbuffer);
 						}
 						abuffer += zwidth;
 						if (zwidth > 0) {
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 						} else {
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 						}
 						i--;
 					} while (i != 0);
@@ -1571,24 +1663,24 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 							weight += 256;
 							zbuffer += zwidth;
 							if (zwidth > 0) {
-								zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+								zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 							} else {
-								zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+								zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((uintptr_t)zbuffer);
 							}
 							abuffer += zwidth;
 							if (zwidth > 0) {
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 							} else {
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 							}
 							z += zwrap;
 						}
 
 						z += astep;
 						zbuffer++;
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 						abuffer++;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 						xoff += 2;
 						neighoff += 4;
 					} while (xoff < xcount);
@@ -1672,23 +1764,23 @@ bool DSurface::Draw_Depth_Antialiased_Line(Rect const & cliprect, Point2D const 
 							weight += 256;
 							byteoff += 2;
 							zbuffer++;
-							zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+							zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 						}
 
 						buffer = (unsigned char *)buffer + pitch;
 						zbuffer += zwidth;
 						if (zwidth > 0) {
-							zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+							zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 						} else {
-							zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+							zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((uintptr_t)zbuffer);
 						}
 						abuffer += zwidth;
 						if (zwidth > 0) {
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 						} else {
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 						}
 						z += yadjust;
 						i--;
@@ -1775,8 +1867,13 @@ bool DSurface::Draw_Ping_Pong_Gradient_Line(Rect const & cliprect, Point2D const
 
 	if (Bytes_Per_Pixel() == 2) {
 
-		void * buffer = Lock(start);
+		void * buffer = NULL;
+		{
+			CompositeDirtyKnownLockScope known_lock;
+			buffer = Lock(start);
+		}
 		if (buffer != NULL) {
+			CompositeDirty_Mark_Surface(this, Rect(std::min(start.X, end.X), std::min(start.Y, end.Y), abs(end.X - start.X) + 1, abs(end.Y - start.Y) + 1));
 
 			if (start.Y == end.Y) {
 
@@ -1945,6 +2042,56 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 	}
 
 	/*
+	 * GPU world view (dx12_gpu_plan.md section 12): the CPU depth buffer holds no tiles or sprites
+	 * on these frames, so the line goes to the GPU LIGHT list (after the weather, ungraded, as the
+	 * overlay showed it) one pixel at a time: the same pixels from start to end (the end pixel
+	 * left out, as the CPU loops do), each darkened by the alpha buffer exactly as below and
+	 * tested in the shader against the world depth with the CPU's depth for that pixel. The depth
+	 * buffer is not written (write_depth only fed later CPU tests, which do not run here).
+	 */
+	if (GpuPost_Fx_Recording() && this == CompositeSurface) {
+		if (DepthBuffer == NULL || AlphaBuffer == NULL) {
+			return(false);
+		}
+		Point2D const a = Bias_To(startpoint, clipped_rect);
+		Point2D const b = Bias_To(endpoint, clipped_rect);
+		int const ldx = b.X - a.X;
+		int const ldy = b.Y - a.Y;
+		int const steps = std::max(abs(ldx), abs(ldy));
+		Rect const & zb = DepthBuffer->Get_Bounds();
+		Rect const & ab = AlphaBuffer->Get_Bounds();
+		int const r8 = (unsigned char)(((unsigned short)color >> RedRight) << RedLeft);
+		int const g8 = (unsigned char)(((unsigned short)color >> GreenRight) << GreenLeft);
+		int const b8 = (unsigned char)(((unsigned short)color >> BlueRight) << BlueLeft);
+		bool drawn = false;
+		for (int i = 0; i < steps; i++) {
+			int const x = a.X + (int)std::lround((double)ldx * i / steps);
+			int const y = a.Y + (int)std::lround((double)ldy * i / steps);
+			if (!clipped_rect.Is_Point_Within(Point2D(x, y))) {
+				continue;
+			}
+			int const v = *(unsigned short *)AlphaBuffer->Get_Buffer_Offset(Point2D(x - ab.X, y - ab.Y));
+			if (v == 0) {
+				continue;
+			}
+			unsigned short pixel = (unsigned short)color;
+			if (v != 127) {
+				pixel = (unsigned short)((((r8 * v) >> 7 >> RedLeft) << RedRight) | (((g8 * v) >> 7 >> GreenLeft) << GreenRight) | (((b8 * v) >> 7 >> BlueLeft) << BlueRight));
+			}
+			int const zline = start_depth + (int)(((long long)(end_depth - start_depth) * i) / steps);
+			int const zcpu = (unsigned short)(zline + (short)DepthBuffer->Get_Scroll_Delta(y + clipped_rect.Y - zb.Y));
+			int const pr = ((pixel >> 11) & 0x1F);
+			int const pg = ((pixel >> 5) & 0x3F);
+			int const pb = (pixel & 0x1F);
+			GpuPost_Fx_Pixel(GPU_FX_LIGHT, GPU_FX_ALPHA, x - TacticalRect.X, y - TacticalRect.Y,
+				(float)((pr << 3) | (pr >> 2)) / 255.0f, (float)((pg << 2) | (pg >> 4)) / 255.0f, (float)((pb << 3) | (pb >> 2)) / 255.0f, 1.0f,
+				GpuPost_Fx_Depth_From_Cpu(zcpu));
+			drawn = true;
+		}
+		return(drawn);
+	}
+
+	/*
 	**	High-speed working variables for the clipping rectangle and clipping operation.
 	*/
 	Point2D start = Bias_To(startpoint, clipped_rect);
@@ -2023,16 +2170,22 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 	}
 
 	Bytes_Per_Pixel();
-	void * buffer = Lock(start);
+	void * buffer = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		buffer = Lock(start);
+	}
 
 	if (DepthBuffer == NULL) {
 		return(false);
 	}
 
 	Point2D point = start;
+	point.X -= DepthBuffer->Get_Bounds().X;
 	point.Y -= DepthBuffer->Get_Bounds().Y;
 	unsigned short * zbuffer = (unsigned short *)DepthBuffer->Get_Buffer_Offset(point);
 	point = start;
+	point.X -= AlphaBuffer->Get_Bounds().X;
 	point.Y -= AlphaBuffer->Get_Bounds().Y;
 	unsigned short * abuffer = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(point);
 
@@ -2046,6 +2199,7 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 	int blue;
 
 	if (buffer != NULL) {
+		CompositeDirty_Mark_Surface(this, Rect(std::min(start.X, end.X), std::min(start.Y, end.Y), abs(end.X - start.X) + 1, abs(end.Y - start.Y) + 1));
 		/// Decompose the source color into its gun components so each plotted pixel
 		/// can be darkened by the alpha-buffer brightness value.
 		RGBClass rgb(
@@ -2112,15 +2266,15 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 					xdelta -= dz2;
 					zbuffer += zwidth;
 					if (zwidth > 0) {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 					} else {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((uintptr_t)zbuffer);
 					}
 					abuffer += zwidth;
 					if (zwidth > 0) {
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 					} else {
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 					}
 					z += zwrap;
 				}
@@ -2128,9 +2282,9 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 				if (ydelta > 0) {
 					zbuffer++;
 					offset += 2;
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 					abuffer++;
-					abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+					abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 					ydelta -= dz2;
 				}
 
@@ -2167,16 +2321,16 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 					ydelta -= 2 * dx;
 					zbuffer += zwidth;
 					if (zwidth > 0) {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 					} else {
-						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+						zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((uintptr_t)zbuffer);
 					}
 					z += zwrap;
 					abuffer += zwidth;
 					if (zwidth > 0) {
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 					} else {
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 					}
 				}
 
@@ -2188,9 +2342,9 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 				zbuffer++;
 				ydelta += dy2;
 				zdelta += dz2;
-				zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+				zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 				abuffer++;
-				abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+				abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 			}
 		}
 	} else {
@@ -2220,9 +2374,9 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 				if (xdelta > 0) {
 					zbuffer++;
 					offset += 2;
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 					abuffer++;
-					abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+					abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 					xdelta -= dy2;
 				}
 
@@ -2237,16 +2391,16 @@ bool DSurface::Draw_Depth_Shaded_Line(Rect const & cliprect, Point2D const & sta
 
 				zbuffer += zwidth;
 				if (zwidth > 0) {
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Overflow((uintptr_t)zbuffer);
 				} else {
-					zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((unsigned int)zbuffer);
+					zbuffer = (unsigned short *)DepthBuffer->Wrap_Underflow((uintptr_t)zbuffer);
 				}
 				z += zwrap;
 				abuffer += zwidth;
 				if (zwidth > 0) {
-					abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+					abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 				} else {
-					abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+					abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 				}
 
 				i--;
@@ -2295,13 +2449,19 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 	}
 
 	Point2D point = start;
+	point.X -= AlphaBuffer->Get_Bounds().X;
 	point.Y -= AlphaBuffer->Get_Bounds().Y;
 	unsigned short * abuffer = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(point);
 	int astride = AlphaBuffer->Get_Buffer_Width();
 	if (start.Y > end.Y) astride = -astride;
 
-	void * buffer = (unsigned short *)Lock(start);
+	void * buffer = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		buffer = Lock(start);
+	}
 	if (buffer != NULL) {
+		CompositeDirty_Mark_Surface(this, Rect(std::min(start.X, end.X), std::min(start.Y, end.Y), abs(end.X - start.X) + 1, abs(end.Y - start.Y) + 1));
 		if (draw_on_zero_alpha) {
 
 			if (start.Y == end.Y) {
@@ -2323,10 +2483,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 					if (astride > 0) {
 						abuffer++;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 					} else {
 						abuffer++;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 					}
 				}
 			} else if (start.X == end.X) {
@@ -2352,10 +2512,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 					if (astride > 0) {
 						abuffer += astride;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 					} else {
 						abuffer += astride;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 					}
 				}
 			} else {
@@ -2401,7 +2561,7 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 						if (delta > 0) {
 							buffer = (unsigned char *)buffer + pitch;
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 							delta -= dx2;
 						}
 
@@ -2409,10 +2569,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 						if (astride > 0) {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 						} else {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 						}
 					}
 				} else {
@@ -2440,7 +2600,7 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 						if (delta > 0) {
 							k++;
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 							delta -= dy2;
 						}
 
@@ -2449,10 +2609,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 						if (astride > 0) {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 						} else {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 						}
 					}
 				}
@@ -2478,10 +2638,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 					if (astride > 0) {
 						abuffer++;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 					} else {
 						abuffer++;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 					}
 				}
 			} else if (start.X == end.X) {
@@ -2507,10 +2667,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 					if (astride > 0) {
 						abuffer += astride;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 					} else {
 						abuffer += astride;
-						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+						abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 					}
 				}
 			} else {
@@ -2556,7 +2716,7 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 						if (delta > 0) {
 							buffer = (unsigned char *)buffer + pitch;
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 							delta -= dx2;
 						}
 
@@ -2564,10 +2724,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 						if (astride > 0) {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 						} else {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 						}
 					}
 				} else {
@@ -2595,7 +2755,7 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 						if (delta > 0) {
 							k++;
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 							delta -= dy2;
 						}
 
@@ -2604,10 +2764,10 @@ int DSurface::Draw_Masked_Dashed_Line(Point2D const & startpoint, Point2D const 
 
 						if (astride > 0) {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 						} else {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 						}
 					}
 				}
@@ -2652,13 +2812,19 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 		}
 
 		Point2D point = start;
+		point.X -= AlphaBuffer->Get_Bounds().X;
 		point.Y -= AlphaBuffer->Get_Bounds().Y;
 		unsigned short * abuffer = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(point);
 		int astride = AlphaBuffer->Get_Buffer_Width();
 		if (start.Y > end.Y) astride = -astride;
 
-		void * buffer = (unsigned short *)Lock(start);
+		void * buffer = NULL;
+		{
+			CompositeDirtyKnownLockScope known_lock;
+			buffer = Lock(start);
+		}
 		if (buffer != NULL) {
+			CompositeDirty_Mark_Surface(this, Rect(std::min(start.X, end.X), std::min(start.Y, end.Y), abs(end.X - start.X) + 1, abs(end.Y - start.Y) + 1));
 			if (draw_on_zero_alpha) {
 
 				if (start.Y == end.Y) {
@@ -2673,10 +2839,10 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 
 						if (astride > 0) {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 						} else {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 						}
 					}
 				} else if (start.X == end.X) {
@@ -2693,10 +2859,10 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 
 						if (astride > 0) {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 						} else {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 						}
 
 						buffer = (unsigned char *)buffer + pitch;
@@ -2737,16 +2903,16 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 							if (delta > 0) {
 								buffer = (unsigned char *)buffer + pitch;
 								abuffer += astride;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 								delta -= dx2;
 							}
 
 							if (astride > 0) {
 								abuffer++;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 							} else {
 								abuffer++;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 							}
 
 							delta += dy2;
@@ -2770,7 +2936,7 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 								k++;
 								delta -= dy2;
 								abuffer++;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 							}
 
 							delta += dx2;
@@ -2778,10 +2944,10 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 
 							if (astride > 0) {
 								abuffer += astride;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 							} else {
 								abuffer += astride;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 							}
 						}
 					}
@@ -2800,10 +2966,10 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 
 						if (astride > 0) {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 						} else {
 							abuffer++;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 						}
 					}
 				} else if (start.X == end.X) {
@@ -2820,10 +2986,10 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 
 						if (astride > 0) {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 						} else {
 							abuffer += astride;
-							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+							abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 						}
 
 						buffer = (unsigned char *)buffer + pitch;
@@ -2864,16 +3030,16 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 							if (delta > 0) {
 								buffer = (unsigned char *)buffer + pitch;
 								abuffer += astride;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 								delta -= dx2;
 							}
 
 							if (astride > 0) {
 								abuffer++;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 							} else {
 								abuffer++;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 							}
 
 							delta += dy2;
@@ -2897,7 +3063,7 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 								k++;
 								delta -= dy2;
 								abuffer++;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 							}
 
 							delta += dx2;
@@ -2905,10 +3071,10 @@ bool DSurface::Draw_Masked_Line(Point2D const & startpoint, Point2D const & endp
 
 							if (astride > 0) {
 								abuffer += astride;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)abuffer);
 							} else {
 								abuffer += astride;
-								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((unsigned int)abuffer);
+								abuffer = (unsigned short *)AlphaBuffer->Wrap_Underflow((uintptr_t)abuffer);
 							}
 						}
 					}

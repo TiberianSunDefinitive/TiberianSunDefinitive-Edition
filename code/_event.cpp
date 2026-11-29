@@ -57,6 +57,26 @@ unsigned char EventClass::EventLength[EventClass::LAST_EVENT] = {
 	0,                                               // PAGEUSER
 	size_of(EventClass, Data.General),               // REMOVEPLAYER
 	size_of(EventClass, Data.General),               // LATENCYFUDGE
+	size_of(EventClass, Data.Beacon),                // BEACON_PLACE
+	size_of(EventClass, Data.Beacon),                // BEACON_REMOVE
+	size_of(EventClass, Data.Beacon),                // BEACON_TEXT
+	size_of(EventClass, Data.General),               // TAUNT
+	size_of(EventClass, Data.SellCell),              // DROP_SET_LZ
+	size_of(EventClass, Data.General),               // CHEATS
+	size_of(EventClass, Data.General),               // DROP_MANIFEST
+	size_of(EventClass, Data.NavCom),                // REVERSE_MOVE
+	size_of(EventClass, Data.Stance),                // PRONE_HOLD
+	0,                                               // HORDE_SEND_NOW
+	0,                                               // HORDE_VOTE_HARDER
+	size_of(EventClass, Data.General),               // BUILD_QUEUE
+	size_of(EventClass, Data.WallPlan),              // WALL_PLAN
+	size_of(EventClass, Data.PavePlan),              // PAVE_PLAN
+	size_of(EventClass, Data.DropCutoff),            // DROP_CUTOFF
+	size_of(EventClass, Data.Stance),                // STANCE_SET
+	size_of(EventClass, Data.DropCutoff),            // DROP_REPORT
+	size_of(EventClass, Data.DropCutoff),            // DROP_QUERY
+	size_of(EventClass, Data.DropCutoff),            // DROP_NEED
+	size_of(EventClass, Data.DropCutoff),            // DROP_RELAY
 };
 
 char const * EventClass::EventNames[EventClass::LAST_EVENT] = {
@@ -96,4 +116,29 @@ char const * EventClass::EventNames[EventClass::LAST_EVENT] = {
 	"PAGEUSER",
 	"REMOVEPLAYER",
 	"LATENCYFUDGE",
+	"BEACON_PLACE",
+	"BEACON_REMOVE",
+	"BEACON_TEXT",
+	"TAUNT",
+	"DROP_SET_LZ",
+	"CHEATS",
+	"DROP_MANIFEST",
+	"REVERSE_MOVE",
+	"PRONE_HOLD",
+	"HORDE_SEND_NOW",
+	"HORDE_VOTE_HARDER",
+	"BUILD_QUEUE",
+	"WALL_PLAN",
+	"PAVE_PLAN",
+	"DROP_CUTOFF",
+	"STANCE_SET",
+	"DROP_REPORT",
+	"DROP_QUERY",
+	"DROP_NEED",
+	"DROP_RELAY",
 };
+
+static_assert(offsetof(EventClass, Data.DropCutoff.Delay) - offsetof(EventClass, Data.DropCutoff) ==
+	offsetof(EventClass, Data.FrameInfo.Delay) - offsetof(EventClass, Data.FrameInfo),
+	"DROP_CUTOFF must keep the FRAMEINFO delay offset");
+static_assert(size_of(EventClass, Data.DropCutoff) == size_of(EventClass, Data.FrameInfo));

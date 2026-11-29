@@ -62,14 +62,14 @@ An aircraft a full height level or more above the ground is reached by nothing a
 
 Anything actually tunneling inside the radius — a tunnel-locomotor object is only underground while it is burrowing, and stands in its cell like anything else at either end of the trip — is stunned next. The pulse's three range tests are not one test: the aircraft pass above measures a distance, while this pass and the cell sweep after it compare whole-cell offsets, and those two part at the boundary. The underground pass takes a cell strictly inside the radius; the cell sweep takes one at exactly `Spread` cells as well, so it reaches a ring the underground pass leaves alone. That sweep covers every valid cell it takes:
 
-- **Buildings** register only on the cell holding their center. An [`InvisibleInGame=yes`](/keys/invisibleingame/) building is skipped, a limpet mine is destroyed outright with the firer credited, and a building whose type is [`IsCoreDefender=yes`](/keys/iscoredefender/#scope-buildingtype) springs its trigger without being stunned. Every other building is powered off, stunned, and — when its type is [one of the deployed-vehicle kinds](/keys/deploysinto/), the eight marks that make a structure the deployed form of a vehicle — given an [`EMPulseSparkles`](/keys/empulsesparkles/) animation.
+- **Buildings** register only on the cell holding their center. An [`InvisibleInGame=yes`](/keys/invisibleingame/) building is skipped, a limpet mine is destroyed outright with the firer credited, and a building whose type is immune to the pulse springs its trigger without being stunned. A type is immune when it sets [`ImmuneToEMP=yes`](/keys/immunetoemp/), or when it leaves the key unset and is [`IsCoreDefender=yes`](/keys/iscoredefender/#scope-buildingtype). Every other building is powered off, stunned, and — when its type is [one of the deployed-vehicle kinds](/keys/deploysinto/), the eight marks that make a structure the deployed form of a vehicle — given an [`EMPulseSparkles`](/keys/empulsesparkles/) animation.
 - **Ground objects** in a cell that holds no building are stunned while **all of**:
   - **Any of:**
-    - **All of:** it is a vehicle or an aircraft, it carries a locomotor, its type is not [`IsCoreDefender=yes`](/keys/iscoredefender/#scope-unittype) — a term the engine reaches through a vehicle alone, so an aircraft never consults it — and it is not the object that fired the pulse;
+    - **All of:** it is a vehicle or an aircraft, it carries a locomotor, its type is not immune to the pulse ([`ImmuneToEMP`](/keys/immunetoemp/), which for a vehicle type that leaves it unset follows [`IsCoreDefender`](/keys/iscoredefender/#scope-unittype)) — `IsCoreDefender` is reached through a vehicle alone, so an aircraft type is immune only with `ImmuneToEMP=yes` — and it is not the object that fired the pulse;
     - it is an infantryman whose type is a cyborg;
   - it is not a large or small visceroid.
 
-A core-defender vehicle still springs the paralyzed event, which is the one thing it is given in place of the stun. A visceroid, and the vehicle or aircraft that fired the pulse, are passed over without one.
+A core-defender vehicle that is immune still springs the paralyzed event, which is the one thing it is given in place of the stun. A visceroid, and the vehicle or aircraft that fired the pulse, are passed over without one.
 
 :::caution[Non-cyborg infantry are never affected]
 The cell sweep stuns an infantryman only when the type is a cyborg. Ordinary infantry pass through a pulse untouched.

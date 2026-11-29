@@ -62,6 +62,7 @@
 
 #include "_map.h"
 #include "_mixfile.h"
+#include "_pk.h"
 #include "_rules.h"
 #include "_theater.h"
 #include "airctype.h"
@@ -71,9 +72,14 @@
 #include "ccfile.h"
 #include "cell.h"
 #include "data.h"
+#include "dbgprint.h"
 #include "findmake.h"
 #include "foot.h"
+#include "gamemode.h"
 #include "globals.h"
+#include "gpumaterial.h"
+#include "rmgtech.h"
+#include "wallcost.h"
 #include "house.h"
 #include "incdec.h"
 #include "isotype.h"
@@ -82,6 +88,7 @@
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
+#include "session.h"
 #include "shapeset.h"
 #include "sun.h"
 #include "swizzle.h"
@@ -91,6 +98,7 @@
 #include "weapon.h"
 
 #include <algorithm>
+#include <cstdio>
 
 void const * BuildingTypeClass::BuildingZShape;
 void const * BuildingTypeClass::PowerOffShapes;
@@ -211,6 +219,157 @@ int BuildingTypeClass::SizeHeight[BSIZE_COUNT] = {
 };
 
 
+/*
+ * Returns the cached IniName matches used by the tech building behaviours. The name never
+ * changes after construction, so the case-insensitive compares are done once per type.
+ */
+unsigned char BuildingTypeClass::Tech_Name_Flags(void) const
+{
+	if ((TechNameCache & TECHNAME_VALID) == 0) {
+		unsigned char flags = TECHNAME_VALID;
+		if (stricmp(IniName, "CAOIILD") == 0) flags |= TECHNAME_OIL_DERRICK;
+		if (stricmp(IniName, "CAHOSP") == 0) flags |= TECHNAME_HOSPITAL;
+		if (stricmp(IniName, "HOSP") == 0) flags |= TECHNAME_HOSP;
+		if (stricmp(IniName, "CAMACH") == 0) flags |= TECHNAME_MACHINE_SHOP | TECHNAME_MECH_BAY;
+		if (stricmp(IniName, "ABAN16") == 0 || stricmp(IniName, "CITY19") == 0) flags |= TECHNAME_MECH_BAY;
+		if (stricmp(IniName, "CA0008") == 0) flags |= TECHNAME_MUTANT_HOVEL;	// CA0009 (the doorless dwelling) is a stock civilian building again
+		if (stricmp(IniName, "CASENSOR") == 0) flags |= TECHNAME_CIVILIAN_ARRAY;
+		TechNameCache = flags;
+	}
+	return TechNameCache;
+}
+
+
+// Only the Definitive rules make Hospital= and Armory= types capturable without a Capturable= key.
+static inline bool Tech_Defaults_Capturable(void) { return(Rulesets::Is_Definitive()); }
+
+
+/*
+ * Can an engineer capture this type in the current game? The campaign's Civilian Array rule is in
+ * the data: Reset_Mission_Capture and the mission's own rules set IsCaptureable.
+ */
+bool BuildingTypeClass::Is_Captureable_Here(void) const
+{
+	return(IsCaptureable);
+}
+
+
+bool BuildingTypeClass::Is_Original_Civilian_Array(void) const
+{
+	return(stricmp(IniName, "CAARAY") == 0);
+}
+
+
+bool BuildingTypeClass::Is_Tech_Structure(void) const
+{
+	RMGTech::TypeKeys keys;
+	keys.Capturable = IsCaptureable;
+	keys.TechBuilding = IsTechBuilding;
+	keys.Hospital = IsHospital;
+	keys.Armory = IsArmory;
+	keys.GrantsVeterancy = GrantsVeterancy;
+	keys.ProduceCashAmount = ProduceCashAmount;
+	keys.BridgeRepairHut = IsBridgeRepairHut;
+	return(RMGTech::Is_Tech(keys));
+}
+
+
+int BuildingTypeClass::Cells_Per_Purchase(void) const
+{
+	if (!Rulesets::Is_Definitive()) {
+		return(1);
+	}
+	if (IsFirestormWall || (ToOverlay != NULL && ToOverlay->IsWall)) {
+		return(std::max(1, ThreatRange >> 8));
+	}
+	if (ToTile != NULL && IsPaveLevels) {
+		return(std::max(1, Width() * Height()));
+	}
+	return(1);
+}
+
+
+int BuildingTypeClass::Cells_Priced(HouseClass const * house) const
+{
+	// The computer lays walls and pavement one purchase at a time, as stock; a null house is the local player's view (cameo, tip).
+	if (house != NULL && !house->Is_Human_Player()) {
+		return(1);
+	}
+	return(Cells_Per_Purchase());
+}
+
+
+StructType BuildingTypeClass::Scenario_Placed_Type(StructType type)
+{
+	if (Session.Type == GAME_NORMAL || type == STRUCT_NONE || !BuildingTypes[type]->Is_Original_Civilian_Array()) {
+		return(type);
+	}
+	StructType const sensor = From_Name("CASENSOR");
+	return((sensor != STRUCT_NONE) ? sensor : type);
+}
+
+
+void BuildingTypeClass::Reset_Mission_Capture(void)
+{
+	for (int index = 0; index < BuildingTypes.Count(); index++) {
+		BuildingTypeClass * btype = BuildingTypes[index];
+		if (btype->Is_Original_Civilian_Array()) {
+			btype->IsCaptureable = false;
+		}
+	}
+}
+
+
+void BuildingTypeClass::Reread_Mission_Capture(char const * scenario_name)
+{
+	if (scenario_name == NULL || scenario_name[0] == '\0') return;
+
+	CCFileClass mapfile(scenario_name);
+	CCINIClass mapini;
+	if (!mapfile.Is_Available() || mapini.Load(mapfile, false) == 0) return;
+
+	char name[_MAX_FNAME + 8] = "";
+	_splitpath(scenario_name, NULL, NULL, name, NULL);
+	strcat(name, ".INI");
+	CCFileClass missionfile(name);
+	CCINIClass missionini;
+	bool const mission = missionfile.Is_Available() && missionini.Load(missionfile, false) != 0;
+
+	Reset_Mission_Capture();
+	for (int index = 0; index < BuildingTypes.Count(); index++) {
+		BuildingTypeClass * btype = BuildingTypes[index];
+		if (!btype->Is_Original_Civilian_Array()) continue;
+		btype->IsCaptureable = mapini.Get_Bool(btype->Name(), "Capturable", btype->IsCaptureable);
+		if (mission) {
+			btype->IsCaptureable = missionini.Get_Bool(btype->Name(), "Capturable", btype->IsCaptureable);
+		}
+	}
+}
+
+
+void BuildingTypeClass::Read_Threat_Sensor(CCINIClass const & ini)
+{
+	IsThreatSensor = ini.Get_Bool(Name(), "ThreatSensor", IsThreatSensor);
+	IsThreatSensorNeedsPower = ini.Get_Bool(Name(), "ThreatSensorNeedsPower", IsThreatSensorNeedsPower);
+	IsThreatSensorSeesCloaked = ini.Get_Bool(Name(), "ThreatSensorSeesCloaked", IsThreatSensorSeesCloaked);
+	ThreatSensorRadius = std::max(0, ini.Get_Int(Name(), "ThreatSensorRadius", ThreatSensorRadius));
+	ThreatSensorApproachRange = std::max(0, ini.Get_Int(Name(), "ThreatSensorApproachRange", ThreatSensorApproachRange));
+}
+
+
+void BuildingTypeClass::Read_Proximity_Mine(CCINIClass const & ini)
+{
+	IsProximityMine = ini.Get_Bool(Name(), "ProximityMine", IsProximityMine);
+	// The campaign keeps the latch-on drone: its maps wait on TEVENT_LIMPED (Firestorm Nod 3, "Tratos' Final Act").
+	if (Session.Type == GAME_NORMAL) {
+		IsProximityMine = false;
+	}
+	ProximityMineRange =std::max(0, (int)ini.Get_Lepton(Name(), "ProximityMineRange", ProximityMineRange));
+	ProximityMineEMPRadius = std::max(0, ini.Get_Int(Name(), "ProximityMineEMPRadius", ProximityMineEMPRadius));
+	ProximityMineEMPDuration = std::max(0, ini.Get_Int(Name(), "ProximityMineEMPDuration", ProximityMineEMPDuration));
+}
+
+
 /***********************************************************************************************
  * BuildingTypeClass::BuildingTypeClass -- This is the constructor for the building types.     *
  *                                                                                             *
@@ -280,6 +439,7 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	IsCaptureable(false),
 	IsPowered(false),
 	IsUnsellable(false),
+	IsTechBuilding(false),
 	IsRadar(false),
 	IsHasChargeAnim(false),
 	IsSiloDamage(false),
@@ -302,6 +462,25 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	IsFirestormWall(false),
 	IsHospital(false),
 	IsArmory(false),
+	GrantsVeterancy(0),
+	IsIndestructible(false),
+	IsProximityMine(false),
+	ProximityMineRange(CELL_LEPTON_W + CELL_LEPTON_W / 2),
+	ProximityMineEMPRadius(2),
+	ProximityMineEMPDuration(90),
+	IsThreatSensor(false),
+	IsThreatSensorNeedsPower(false),
+	IsThreatSensorSeesCloaked(false),
+	ThreatSensorRadius(24),
+	ThreatSensorApproachRange(0),
+	IsThreatNode(false),
+	IsPaveLevels(false),
+	PaveLevelReach(2),
+	PaveLevelCost(10),
+	PaveMaxSpan(16),
+	PaveSlopeSpan(4),
+	GateUpSound(VOC_NONE),
+	GateDownSound(VOC_NONE),
 	IsEMPulseCannon(false),
 	IsTickTank(false),
 	IsTurretAnimAVoxel(false),
@@ -337,7 +516,17 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	IsDemandLoad(false),
 	IsDemandLoadBuildup(false),
 	IsFreeBuildup(false),
-	IsThreatRatingNode(false)
+	IsThreatRatingNode(false),
+	CanBeOccupied(false),
+	CanOccupyFire(false),
+	MaxNumberOccupants(0),
+	UCPassThroughChance(15),
+	ProduceCashStartup(0),
+	ProduceCashAmount(0),
+	ProduceCashDelay(0),
+	IsSecretLab(false),
+	IsCloningFacility(false),
+	IsGrinder(false)
 {
 	Create_ID();
 	BuildingTypes.Add(this);
@@ -844,6 +1033,17 @@ int BuildingTypeClass::Raw_Cost(void) const
  *=============================================================================================*/
 int BuildingTypeClass::Cost_Of(HouseClass * house) const
 {
+	// A human player pays walls and pavement by the cell; the computer lays them one purchase at a time, as stock.
+	int const cells = Cells_Priced(house);
+	if (cells > 1) {
+		return(WallCost::Cell_Price(Purchase_Cost_Of(house), cells));
+	}
+	return(Purchase_Cost_Of(house));
+}
+
+
+int BuildingTypeClass::Purchase_Cost_Of(HouseClass * house) const
+{
 	int cost = BASECLASS::Cost_Of(house);
 
 	if (this == Rule->PadAircraft[0]->Dock[0] && !Rule->IsSeparate) {
@@ -936,6 +1136,9 @@ void const * BuildingTypeClass::Get_Image_Data(void) const
 		if (TheaterImageFile[0] != '\0') {
 			CCFileClass file(TheaterImageFile);
 			(void *&)ImageData = Load_Alloc_Data(file);
+			if (ImageData != NULL) {
+				GpuMaterial_On_Shp_Retrieved(TheaterImageFile, ImageData);	// Baked maps by file name (loose art: LOOSE.MATP).
+			}
 		}
 		return(ImageData);
 	}
@@ -1035,6 +1238,20 @@ void BuildingTypeClass::Fetch_Building_Normal_Image(TheaterType theater)
 	*/
 	if (!IsDemandLoad) {
 		ImageData = MFCD::Retrieve(fullname);
+
+		// Art that exists only for temperate (the cut dropship bay's GTDROP.SHP) is read from the
+		// temperate archive rather than leaving the building invisible on other theaters.
+		if (ImageData == NULL && IsNewTheater && !IsTheater && theater != THEATER_NONE && theater != THEATER_TEMPERATE) {
+			char temperate[MAX_PATH];
+			strcpy(temperate, fullname);
+			ObjectTypeClass::Theater_Naming_Convention(temperate, THEATER_TEMPERATE);
+			if (stricmp(temperate, fullname) != 0) {
+				char mixname[32];
+				std::snprintf(mixname, sizeof(mixname), "%s.MIX", Theaters[THEATER_TEMPERATE].Root);
+				ImageData = MFCD::Retrieve_From(mixname, temperate, &FastKey);
+				DebugString("%s: no %s, %s temperate art %s\n", Name(), fullname, ImageData != NULL ? "using" : "and no", temperate);
+			}
+		}
 	}
 
 	Fetch_Building_Voxel_Image();
@@ -1153,10 +1370,10 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		IsRadar = ini.Get_Bool(Name(), "Radar", IsRadar);
 		Speed = ini.Get_Bool(Name(), "WaterBound", Speed == SPEED_FLOAT) ? SPEED_FLOAT : SPEED_NONE;
 		Adjacent = ini.Get_Int(Name(), "Adjacent", Adjacent);
-		IsCaptureable = ini.Get_Bool(Name(), "Capturable", IsCaptureable);
 		IsPowered = ini.Get_Bool(Name(), "Powered", IsPowered);
 		IsBibbed = ini.Get_Bool(Name(), "Bib", IsBibbed);
 		IsUnsellable = ini.Get_Bool(Name(), "Unsellable", IsUnsellable);
+		IsTechBuilding = ini.Get_Bool(Name(), "TechBuilding", IsTechBuilding);
 
 		IsBase = ini.Get_Bool(Name(), "BaseNormal", IsBase);
 		if (!stricmp(Name(), "NAFNCE") || !stricmp(Name(), "NAPOST")) {
@@ -1206,6 +1423,11 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		IsFirestormWall = ini.Get_Bool(Name(), "FirestormWall", IsFirestormWall);
 		IsHospital = ini.Get_Bool(Name(), "Hospital", IsHospital);
 		IsArmory = ini.Get_Bool(Name(), "Armory", IsArmory);
+		IsCaptureable = ini.Get_Bool(Name(), "Capturable", IsCaptureable || (Tech_Defaults_Capturable() && (IsHospital || IsArmory)));
+		GrantsVeterancy = std::max(0, ini.Get_Int(Name(), "GrantsVeterancy", GrantsVeterancy));
+		IsIndestructible = ini.Get_Bool(Name(), "Indestructible", IsIndestructible);
+		Read_Proximity_Mine(ini);
+		Read_Threat_Sensor(ini);
 		IsGDIBarracks = ini.Get_Bool(Name(), "GDIBarracks", IsGDIBarracks);
 		IsNODBarracks = ini.Get_Bool(Name(), "NODBarracks", IsNODBarracks);
 		IsEMPulseCannon = ini.Get_Bool(Name(), "EMPulseCannon", IsEMPulseCannon);
@@ -1215,6 +1437,16 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		IsCloakGenerator = ini.Get_Bool(Name(), "CloakGenerator", IsCloakGenerator);
 		IsSensorArray = ini.Get_Bool(Name(), "SensorArray", IsSensorArray);
 		CloakRadiusInCells = ini.Get_Int(Name(), "CloakRadiusInCells", CloakRadiusInCells);
+		CanBeOccupied = ini.Get_Bool(Name(), "CanBeOccupied", CanBeOccupied);
+		CanOccupyFire = ini.Get_Bool(Name(), "CanOccupyFire", CanOccupyFire);
+		MaxNumberOccupants = ini.Get_Int(Name(), "MaxNumberOccupants", MaxNumberOccupants);
+		UCPassThroughChance = ini.Get_Int(Name(), "UC.PassThrough", UCPassThroughChance);
+		ProduceCashStartup = ini.Get_Int(Name(), "ProduceCashStartup", ProduceCashStartup);
+		ProduceCashAmount = ini.Get_Int(Name(), "ProduceCashAmount", ProduceCashAmount);
+		ProduceCashDelay = ini.Get_Int(Name(), "ProduceCashDelay", ProduceCashDelay);
+		IsSecretLab = ini.Get_Bool(Name(), "SecretLab", IsSecretLab);
+		IsCloningFacility = ini.Get_Bool(Name(), "Cloning", IsCloningFacility);
+		IsGrinder = ini.Get_Bool(Name(), "Grinding", IsGrinder);
 
 		LightVisibility = ini.Get_Int(Name(), "LightVisibility", LightVisibility);
 		LightIntensity = (ini.Get_Float(Name(), "LightIntensity", LightIntensity / NORMAL_LIGHT) * (double)NORMAL_LIGHT) + 0.1;
@@ -1243,6 +1475,15 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		CanAIBuildThis = ini.Get_Bool(Name(), "AIBuildThis", CanAIBuildThis);
 		IsBaseDefense = ini.Get_Bool(Name(), "IsBaseDefense", IsBaseDefense);
 		IsThreatRatingNode = ini.Get_Bool(Name(), "IsThreatRatingNode", IsThreatRatingNode);
+		// The types outlive a match, so a later match on another ruleset must not keep it.
+		IsThreatNode = Rulesets::Is_Definitive() && ini.Get_Bool(Name(), "ThreatNode", IsThreatNode);
+		IsPaveLevels = Rulesets::Is_Definitive() && ini.Get_Bool(Name(), "PaveLevels", IsPaveLevels);
+		PaveLevelReach = std::clamp(ini.Get_Int(Name(), "PaveLevelReach", PaveLevelReach), 0, 12);
+		PaveLevelCost = std::max(0, ini.Get_Int(Name(), "PaveLevelCost", PaveLevelCost));
+		PaveMaxSpan = std::clamp(ini.Get_Int(Name(), "PaveMaxSpan", PaveMaxSpan), 1, 32);
+		PaveSlopeSpan = std::clamp(ini.Get_Int(Name(), "PaveSlopeSpan", PaveSlopeSpan), 0, 11);
+		GateUpSound = ini.Get_VocType(Name(), "GateUpSound", GateUpSound);
+		GateDownSound = ini.Get_VocType(Name(), "GateDownSound", GateDownSound);
 		Rotation = IsTurretEquipped ? 32 : 1;
 
 		Power = ini.Get_Int(Name(), "Power", (Power > 0) ? Power : -Drain);
@@ -1686,6 +1927,7 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsCaptureable);
 	crc(IsPowered);
 	crc(IsUnsellable);
+	crc(IsTechBuilding);
 	crc(IsRadar);
 	crc(IsHasChargeAnim);
 	crc(IsSiloDamage);
@@ -1723,6 +1965,19 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsExtraDamageStage);
 	crc(IsHospital);
 	crc(IsArmory);
+	crc(GrantsVeterancy);
+	crc(IsIndestructible);
+	crc(IsProximityMine);
+	crc(ProximityMineRange);
+	crc(ProximityMineEMPRadius);
+	crc(ProximityMineEMPDuration);
+	crc(IsThreatNode);
+	if (IsPaveLevels) {
+		crc(PaveLevelReach);
+		crc(PaveLevelCost);
+		crc(PaveMaxSpan);
+		crc(PaveSlopeSpan);
+	}
 	crc(GateStages);
 	crc(PowersUpToLevel);
 	crc(IsDamagedDoor);
@@ -1887,6 +2142,37 @@ void BuildingTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsFreeBuildup);
 	stream.Serialize(IsThreatRatingNode);
 	stream.Serialize(TheaterImageFile);
+	if (stream.Version() >= 0x000213) {
+		stream.Serialize(IsTechBuilding);
+	}
+	if (stream.Version() >= 0x000214) {
+		stream.Serialize(GrantsVeterancy);
+	}
+	if (stream.Version() >= 0x000216) {
+		stream.Serialize(IsIndestructible);
+	}
+	if (stream.Version() >= 0x000217) {
+		stream.Serialize(IsProximityMine);
+		stream.Serialize(ProximityMineRange);
+		stream.Serialize(ProximityMineEMPRadius);
+		stream.Serialize(ProximityMineEMPDuration);
+	}
+	if (stream.Version() >= 0x000219) {
+		stream.Serialize(IsThreatNode);
+	}
+	if (stream.Version() >= 0x000232) {
+		stream.Serialize(IsPaveLevels);
+		stream.Serialize(PaveLevelReach);
+		stream.Serialize(PaveLevelCost);
+		stream.Serialize(PaveMaxSpan);
+		stream.Serialize(PaveSlopeSpan);
+	} else if (stream.Is_Loading()) {
+		IsPaveLevels = false;
+	}
+	if (stream.Version() >= 0x000235) {
+		stream.Serialize(GateUpSound);
+		stream.Serialize(GateDownSound);
+	}
 }
 
 
@@ -2047,6 +2333,7 @@ void const * BuildingTypeClass::Get_Buildup_Data(void) const
 			ShapeSet * data = (ShapeSet *)Load_Alloc_Data(file);
 			((void const *&)BuildupData) = data;
 			if (BuildupData != NULL) {
+				GpuMaterial_On_Shp_Retrieved(fullname, BuildupData);
 				int timedelay = 1;
 				int count = ((ShapeSet const *)BuildupData)->Get_Count()/2;
 				if (IsGate) {
@@ -2145,6 +2432,15 @@ bool BuildingTypeClass::Can_Always_Undeploy(void) const
 bool BuildingTypeClass::Is_Mobile_Deployer(void) const
 {
 	return(IsSensorArray || IsTickTank || IsICBMLauncher || IsArtillary || IsMobileStealth || IsJuggernaut || IsCoreDefender || IsLimpetMine);
+}
+
+
+/// <summary>
+/// Does an EM pulse leave this type alone? Unset, a structure follows IsCoreDefender.
+/// </summary>
+bool BuildingTypeClass::Is_Immune_To_EMP(void) const
+{
+	return(EMPImmunity::Resolve(IsImmuneToEMP, IsCoreDefender));
 }
 
 

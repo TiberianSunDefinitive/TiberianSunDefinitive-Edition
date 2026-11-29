@@ -76,6 +76,9 @@ class AITriggerTypeClass : public AbstractTypeClass
 
 		bool Process(HouseClass *house, HouseClass *enemy, bool skip_base_defense);
 
+		// May a house at this level spring the trigger? The difficulty part of Process only.
+		bool Is_Enabled_For_Level(HouseClass const * house) const;
+
 		double Get_Current_Weight(void) const { return(CurWeight); }
 
 		void Set_Condition_Object(TechnoTypeClass *obj);

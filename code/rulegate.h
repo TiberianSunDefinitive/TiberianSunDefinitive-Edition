@@ -1,0 +1,190 @@
+#pragma once
+
+#include "gamemode.h"
+
+// Simulation changes of the Definitive rules that have no tuning value, so they follow the active
+// ruleset instead of a rules key. Off, each keeps the original game. The active ruleset is saved
+// and shared by every player, so the simulation may test it. Computer-player switches live in aifix.h.
+namespace RuleGate
+{
+	// Target scans treat an object as hidden by its visual character, so a building fading in or out
+	// of stealth counts; the original hides only a fully cloaked object on a cell the house does not sense.
+	inline bool Stealth_By_Visual_Character(void) { return(Rulesets::Is_Definitive()); }
+
+	// A skirmish reveals every moving enemy to the player; the original reveals one only on a cell the
+	// player sees. A network match keeps the reveal in every ruleset: the original test reads the local
+	// player's view there and could desync.
+	inline bool Skirmish_Reveals_On_Move(void) { return(Rulesets::Is_Definitive()); }
+
+	// A structure factory queues up to five structures; the original takes one structure at a time
+	// and a new order abandons the one in production (b55-leaks-world).
+	inline bool Structure_Queue(void) { return(Rulesets::Is_Definitive()); }
+
+	// Defences have their own structure factory, so a player builds a defence and another structure
+	// at once; the original builds every structure in one factory.
+	inline bool Separate_Defense_Factory(void) { return(Rulesets::Is_Definitive()); }
+
+	// A cloaked unit outside every field of its own house uncloaks at once, and a field reaching a
+	// foreign unit uncloaks it; the original leaves both to Cloaking_AI.
+	inline bool Field_Uncloaks_Occupants(void) { return(Rulesets::Is_Definitive()); }
+
+	// The player's Prone order holds infantry down (proneorder.h); the original has no such order and
+	// refuses its event.
+	inline bool Prone_Order(void) { return(Rulesets::Is_Definitive()); }
+
+	// A kill with no living killer (a super weapon's blast or gas cloud, a firestorm wall, a shot
+	// whose firer died in its flight) counts in the stock kill tallies and score for the house that
+	// fired it; the original counts it for nobody. Mode scoring credits it on every ruleset
+	// (GameModes::Scores_Kills).
+	inline bool Credit_Kills_Without_Killer(void) { return(Rulesets::Is_Definitive()); }
+
+	// A unit queue left idle after its factory is lost restarts once the queue is pruned; the original
+	// leaves it idle until the player clears it.
+	inline bool Restart_Pruned_Queue(void) { return(Rulesets::Is_Definitive()); }
+
+	// A player's vehicle from a unit factory without a drive-out track (the Abandoned War Factory)
+	// moves on to the rally point or clear of the exit ring; the original stops it on its exit cell.
+	inline bool Generic_Exit_Moves_On(void) { return(Rulesets::Is_Definitive()); }
+
+	// Marking a factory primary clears only factories of the same kind (tech structure or not), so the
+	// Abandoned War Factory and a war factory each keep their own primary mark.
+	inline bool Primary_Per_Roster(void) { return(Rulesets::Is_Definitive()); }
+
+	// A dropship (LegalTarget=no, so no automatic scan picks it) that no team commands is still
+	// picked by an anti-aircraft-only defence while it is in the air; the original's SAM sites
+	// ignore it too. A team's dropship, a scripted reinforcement, stays untargetable.
+	inline bool SAM_Tracks_Dropships(void) { return(Rulesets::Is_Definitive()); }
+
+	// A support power's dropship is a legal target for every scan and for hand orders, despite its
+	// type's LegalTarget=no; the Drop-mode, Horde and campaign dropships keep the rule above.
+	inline bool Support_Dropship_Targetable(void) { return(Rulesets::Is_Definitive()); }
+
+	// Support power craft, and an aircraft whose factory has no free pad, enter from the map edge on
+	// the owner's start side; the original took the edge nearest the target, or a fixed edge.
+	inline bool Start_Side_Arrivals(void) { return(Rulesets::Is_Definitive()); }
+
+	// A player's armed vehicle that deploys (Artillery, Tick Tank) keeps a deploy order given on the
+	// move when it halts at the cell centre; the original's idle call at the end of the track replaced
+	// the deploy with Guard, which only an unarmed deployer such as the MCV was spared.
+	inline bool Deploy_Survives_Halt(void) { return(Rulesets::Is_Definitive()); }
+
+	// A train's cars are sent along the locomotive's whole route, a car stays coupled when it cloaks
+	// or is otherwise only hidden, and the locomotive does not wreck its own cars when it runs into
+	// them; the original steered every car by the route's last step, uncoupled a car on any detach
+	// and destroyed whatever stood in the locomotive's next cell.
+	inline bool Train_Cars_Follow_Route(void) { return(Rulesets::Is_Definitive()); }
+
+	// A human player's harvester whose house has no room for its load keeps it and waits a few cells clear
+	// of every refinery lane, then docks in line order once there is room; the original unloads and the
+	// excess is lost.
+	inline bool Harvester_Waits_For_Storage(void) { return(Rulesets::Is_Definitive()); }
+
+	// Vehicles sent to a busy service depot wait in a line of their own cells beside it and take the pad in
+	// turn; the original crowds them round the nearest free cell.
+	inline bool Depot_Waiting_Line(void) { return(Rulesets::Is_Definitive()); }
+
+	// A player's aircraft idle on the ground short of ammunition within ten cells of a friendly
+	// structure flies to its own free helipad by itself; the original waits for an order.
+	inline bool Idle_Aircraft_Seeks_Pad(void) { return(Rulesets::Is_Definitive()); }
+
+	// A human player's WALL_PLAN event queues walls along a run, a box outline or the base perimeter,
+	// laid one section every three frames (fence posts at the stock purchase pace), and holds,
+	// resumes or cancels them by type (buildplan.h); the original has no such event and refuses it.
+	inline bool Smart_Walls(void) { return(Rulesets::Is_Definitive()); }
+
+	// A new overlay wall section is drawn rising out of the ground with dust and a grind, and the
+	// stock placement slam gives way to one slam when the rising stops (wallrise.h, drawing only);
+	// the original pops the wall in with a slam.
+	inline bool Walls_Rise(void) { return(Rulesets::Is_Definitive()); }
+
+	// No wall, gate or fence post counts as base for the proximity check, and an owned wall cell
+	// does not let the next wall be placed (wallreach.h); the original lets walls creep outward.
+	inline bool Walls_Not_Base(void) { return(Rulesets::Is_Definitive()); }
+
+	// A human player's structure placed over the house's own or allied mobile units orders them off
+	// and is placed once the cells clear (buildplan.h); the original refuses the placement.
+	inline bool Place_Over_Units(void) { return(Rulesets::Is_Definitive()); }
+
+	// A human player's pavement (PaveLevels=yes) levels its ground before it is laid, and a drag
+	// paints a rectangle at once through PAVE_PLAN (paveplan.h); the original paves flat cells only.
+	inline bool Pavement_Levels(void) { return(Rulesets::Is_Definitive()); }
+
+	// Overlay walls (concrete, sandbags, fences) may stand on a straight ramp; the original refuses
+	// every structure on a sloped cell.
+	inline bool Walls_On_Slopes(void) { return(Rulesets::Is_Definitive()); }
+
+	// A rival's spy in an Upgrade Center hijacks its Ion Cannon unannounced: the owner's next Ion
+	// Cannon strikes that Upgrade Center (BuildingClass::IsIonHijacked). The original has no hijack.
+	inline bool Spy_Ion_Hijack(void) { return(Rulesets::Is_Definitive()); }
+
+	// A human house's finished vehicle, infantry or aircraft that finds no exit is held in its factory
+	// and cancelled with a refund after Rule->HeldUnitTimeout seconds (0 waits for ever); the original
+	// refunds it at once.
+	inline bool Held_Unit_Timeout(void) { return(Rulesets::Is_Definitive()); }
+
+	// Enable Trigger leaves a trigger that is already enabled alone, so a running Elapsed Time or Random
+	// Delay countdown keeps running; the original restarts it. Rule->EnableTriggerKeepsTimer switches it off.
+	inline bool Enable_Trigger_Keeps_Timer(void) { return(Rulesets::Is_Definitive()); }
+
+	// A structure with a charging weapon (Charges=yes) keeps charging and firing while its house is short
+	// of power; the original needs full power for it. A Powered=yes structure that draws power is still
+	// out of service in a shortage by the operational test. Rule->ChargeThroughLowPower switches it off.
+	inline bool Charge_Through_Low_Power(void) { return(Rulesets::Is_Definitive()); }
+
+	// Stop (the IDLE event) puts every ground unit and soldier except a harvester on guard where it
+	// stands; the original only does so for a harvester that was harvesting, and a stopped unit keeps its
+	// order. Rule->StopGuardsInPlace switches it off.
+	inline bool Stop_Guards_In_Place(void) { return(Rulesets::Is_Definitive()); }
+
+	// A crate drawn into a map's overlay layer stays in skirmish and network games; the original removes
+	// it outside campaigns. Rule->MapCratesKept switches it off. The lobby Crates option governs random crates only.
+	inline bool Map_Crates_Kept(void) { return(Rulesets::Is_Definitive()); }
+
+	// A soldier that Tiberium hurts pays more to path through Tiberium and steps off a Tiberium cell it
+	// idles on; the original lets it stand in the field. Rule->AvoidTiberium switches it off.
+	inline bool Tiberium_Avoidance(void) { return(Rulesets::Is_Definitive()); }
+
+	// The Forgotten Mutant, Mutant Soldier and Mutant Sergeant are one unit: a Mutant (MUTANT) that
+	// is trained or joins a Forgotten squad becomes one of the three at random. YRPARITY.INI gives
+	// them one name and takes the other two off the build list.
+	inline bool Mutant_Soldier_Variants(void) { return(Rulesets::Is_Definitive()); }
+
+	// The lobby rule "Multiple build queues" (buildqueue.h): outside the campaign a human house builds
+	// in one queue per production building of a kind. Off, and under the other rulesets, a house has
+	// one queue per kind as in the original. Defined in house.cpp, as it reads the session options.
+	bool Build_Queues(void);
+
+	// A support power gains the levels its type's Upgrade keys set as its owner's match score rises
+	// (SuperWeaponTypeClass::Upgrade_Level); the original has no support powers.
+	inline bool Support_Power_Upgrades(void) { return(Rulesets::Is_Definitive()); }
+
+	// A radar scan maps every cell in its radius for the owner and allies, shrouded or higher ground
+	// included; off, it only clears fog over cells already explored and not above the scan's height.
+	inline bool Radar_Scan_Maps_Shroud(void) { return(Rulesets::Is_Definitive()); }
+
+	// A player (not only an observer) may use the camera zoom (observerzoom.h). A local input and
+	// display gate, not a simulation change: nothing the simulation reads depends on it.
+	inline bool Player_Camera_Zoom(void) { return(Rulesets::Is_Definitive()); }
+
+	// A wall section of the unit's own house or an ally (the cell's Owner) is a hard obstacle: no
+	// path crushes or shoots through it and a blocked unit does not attack it; only a force-fire
+	// order does. The original lets crushers and wall-breaking weapons path through such walls.
+	inline bool Allied_Walls_Inviolate(void) { return(Rulesets::Is_Definitive()); }
+
+	// A structure that is not powered on (stunned by an EM pulse, switched off, or a consumer short of
+	// power) holds its Powered= animations and keeps its PoweredLight= ones out until it runs again
+	// (BuildingClass::Powered_Anims_Held). The original stops them at the pulse or switch-off, but the
+	// house's next power recalculation at full power, or a damage-state swap, starts them again.
+	inline bool Disabled_Structure_Anims_Hold(void) { return(Rulesets::Is_Definitive()); }
+
+	// Outside the campaign the Definitive rules change ion storms (ion.cpp): a dropship flies through
+	// one (fly.cpp), an air raid, a seeding run and the radar scan wait until it passes (super.cpp),
+	// and its breaking and its end are announced. Defined in ion.cpp, as it reads the session.
+	bool Ion_Storm_Rules(void);
+
+	// Ion_Storm_Rules, and not a World Domination Tour battle (whose territory sets its storms): every
+	// ion system of the weather cycle is a gameplay ion storm, snow maps included. The original raised
+	// storms only from triggers; Classic and CnCNet also raise them on maps with [SpecialFlags]
+	// IonStorms=yes, and never on snow maps. Defined in ion.cpp.
+	bool Weather_Ion_Storms(void);
+}

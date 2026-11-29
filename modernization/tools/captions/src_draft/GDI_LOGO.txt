@@ -1,0 +1,2 @@
+# GDI_LOGO  (7.9s)  sources: MOVIES02/GDI_LOGO.VQA
+# dropped (hallucination): 0.00 5.90 Thank you for watching, and I'll see you in the next video.

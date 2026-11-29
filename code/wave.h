@@ -42,10 +42,21 @@ class WaveClass : public ObjectClass
 		virtual void Draw_It(Point2D const & point, Rect const & cliprect) const override;
 		void Draw_Sonic(Point2D const & point, Rect const & cliprect);
 		void Draw_Laser(Point2D const & point, Rect const & cliprect);
+		void Draw_Sonic_Gpu(Point2D const & point, Rect const & cliprect);
+		void Draw_Laser_Gpu(Point2D const & point, Rect const & cliprect);
 
 		virtual void AI(void) override;
 
 		static void Init_Statics(void);
+
+		WaveType Fetch_Wave_Type(void) const { return Type; }
+		Coord const & Fetch_Start(void) const { return StartCoord; }
+		Coord const & Fetch_End(void) const { return EndCoord; }
+		/// Render-only views of the sonic wave's drawn extent: it covers [Fetch_Fade_Progress, Fetch_Progress] of the line of fire.
+		double Fetch_Progress(void) const { return WaveProgress; }
+		double Fetch_Fade_Progress(void) const { return FadeProgress; }
+		bool Is_Wave_Active(void) const { return IsWaveActive; }
+		int Fetch_Wave_Life(void) const { return WaveEC; }
 
 	private:
 		void Set_Sonic_Pixel(int x, int xoff, int y, int yscreen, unsigned short * buffer, Rect const & cliprect) const;

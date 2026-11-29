@@ -41,6 +41,7 @@
 #include "always.h"
 
 #include "random.h"
+#include "mainthread.h"
 
 #include "syncrechook.h"
 
@@ -190,6 +191,7 @@ Random2Class::Random2Class(unsigned seed) :
  *=============================================================================================*/
 int Random2Class::operator() (void)
 {
+	MAIN_THREAD_ASSERT("Random2Class draw");
 	Table[Index1] ^= Table[Index2];
 	int val = Table[Index1];
 
@@ -199,7 +201,7 @@ int Random2Class::operator() (void)
 	if (Index1 >= TABLE_SIZE) Index1 = 0;
 	if (Index2 >= TABLE_SIZE) Index2 = 0;
 
-	Sync_Record_Random(*this, val, 0, 0, false, (unsigned)(uintptr_t)_ReturnAddress());
+	Sync_Record_Random(*this, val, 0, 0, false, _ReturnAddress());
 	return(val);
 }
 
@@ -223,10 +225,11 @@ int Random2Class::operator() (void)
  *=============================================================================================*/
 int Random2Class::operator() (int minval, int maxval)
 {
+	MAIN_THREAD_ASSERT("Random2Class ranged draw");
 	SyncRecorder.Begin_Ranged_Draw();
 	int val = Pick_Random_Number(*this, minval, maxval);
 	SyncRecorder.End_Ranged_Draw();
-	Sync_Record_Random(*this, val, minval, maxval, true, (unsigned)(uintptr_t)_ReturnAddress());
+	Sync_Record_Random(*this, val, minval, maxval, true, _ReturnAddress());
 	return(val);
 }
 

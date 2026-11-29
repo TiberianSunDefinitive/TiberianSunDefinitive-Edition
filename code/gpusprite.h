@@ -1,0 +1,412 @@
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 OpenTS contributors
+
+// GPU sprite pass, Stage 4 of modernization/docs/dx12_gpu_plan.md, in shadow mode.
+//
+// While a compare is asked for ([Debug] CompareInterval above zero), on the frames a compare
+// reads, every paletted shape and voxel block the CPU draws into the tactical view is also
+// recorded here, in draw order, and drawn as a quad over the GPU terrain into the same
+// off-screen world target. Nothing presents that target: on compare frames it is read back and
+// measured against the CPU composite, and the result goes to the debug log as a
+// [GPUSPRITE_COMPARE] line. With CompareInterval at zero the recorder is off and the only cost
+// is one bool test per sink.
+//
+// The GPU world view (gputerrain.h) is the only world renderer: every frame is recorded and drawn,
+// and the backend presents the world target inside the tactical rectangle instead of the CPU composite.
+//
+// No bgfx type appears here, so engine code may include this header freely. Nothing in this
+// pass reads or writes simulation state.
+
+#pragma once
+
+#include "rect.h"
+
+#include <cstdint>
+
+class Blitter;
+class ConvertClass;
+class ShapeSet;
+class Surface;
+
+// True while shapes should be recorded. Set once a frame by GpuSprite_Begin_Frame.
+extern bool GpuSprite_Active;
+
+/*
+ * Stage 5, slice 2: true on the frames where the GPU world view replaces the CPU picture of the
+ * tactical view (view active, not a compare frame, the GPU overlay layer available; see
+ * gpupost.h). Then the sinks record and skip the CPU pixel write of every draw the GPU shows
+ * (the Record functions below return true), Draw_Tile writes nothing into the tile layer, and
+ * the composite inside the tactical view holds only the CPU overlay set over this key colour.
+ * Everything else a draw does (selection rectangles, dirty flags, voxel renders and cache
+ * fills) still happens. Off: every draw is exactly as before. Set by GpuSprite_Begin_Frame.
+ */
+extern bool GpuSprite_Skip_Cpu;
+static constexpr unsigned short GPU_WORLD_OVERLAY_KEY = 0x0801;	// 565 (8, 0, 8): near black, rare as a drawn colour (a pixel that hits it shows the world).
+
+/*
+ * Interface layer (weather_audit.md section 9). Above zero while the CPU draws interface items
+ * (health bars, pips, selection brackets, talk bubbles, insignia, waypoint and placement
+ * cursors): video.cpp's interface scopes (Video_Ui_Scope_Open/Close) keep it. Records made
+ * meanwhile are drawn, on frames that are not compared, into a separate transparent target of
+ * the tactical view's size instead of the world target, and the backend lays that target over
+ * the scene after every weather operation, so no weather grade, cloud, dust veil or flash ever
+ * touches them. Render-only.
+ */
+extern int GpuSprite_Ui_Depth;
+
+/*
+ * GPU world view light pass (gpulight.h, docs/gpu_lighting.md). Render-only.
+ * Light frame: this frame's world is lit by the light pass. TC32 emissive masks then hold their
+ * art's own brightness however dark the cell (true-colour frames only).
+ * Object light: while on, every record made for the world (not the interface) is drawn with
+ * its colour times (1 + gain) and marks the world target's alpha with its coverage, so the
+ * light pass leaves those pixels to this per-object light. tactical.cpp sets it round each
+ * unit, infantry and aircraft it draws, from the lights at that object. Both are cleared by
+ * GpuSprite_Begin_Frame; neither is ever set on compare frames or with the view off.
+ */
+void GpuSprite_Set_Light_Frame(bool on);
+bool GpuSprite_Light_Frame(void);
+void GpuSprite_Set_Object_Light(bool on, float gain_r, float gain_g, float gain_b);
+/*
+ * Unit shadows from lights (gpulight.h GpuLightCaster, docs/gpu_lighting.md section 16). While
+ * count > 0, every world record made (not the interface) carries copies of these casters; at the
+ * bake each opaque one drawn from the 8-bit atlas hands them to the light pass with its place in
+ * the atlas. tactical.cpp sets them round each vehicle and aircraft it draws (count 0 clears).
+ * Cleared by GpuSprite_Begin_Frame; never set with the view off or on compare frames.
+ */
+struct GpuLightCaster;
+void GpuSprite_Set_Light_Casters(int count, GpuLightCaster const * casters);
+/*
+ * Direction-aware light on voxel images (docs/gpu_lighting.md section 17): the object light's
+ * main direction in the voxel view's screen frame (x right, y up, z toward the viewer, unit
+ * length) and how much of the light comes from it (0 .. 1; 0: no direction, the gain is used
+ * as it is). Taken by the records made until GpuSprite_Set_Object_Light(false, ...), which
+ * clears it. Only voxel images drawn from their true-colour twin with a normal use it.
+ */
+void GpuSprite_Set_Object_Light_Dir(float x, float y, float z, float share);
+/*
+ * Depth units a GPU voxel vehicle's per-pixel depth key is taken nearer than its rows' ground
+ * (docs/gpu_voxels.md section 10). The light pass takes them off again to rebuild the pixel's
+ * position (docs/gpu_lighting.md section 18).
+ */
+static constexpr int GPU_VOXEL_DEPTH_NEAR = 2;
+
+/*
+ * Weather on surfaces: temporary weathering of vehicles and structures (gputerrain.h
+ * GpuSurfaceLook, docs/gpu_weather_surfaces.md section 3). Render-only.
+ * GpuSprite_Set_Surface_Weather: this frame's surface state (IonStormClass::Render_Surface_State:
+ * wetness, falling rain, snow dusting, dust film, each 0..1), the scene's light level for the
+ * films (1 day .. lower at night) and the render clock (game frames).
+ * GpuSprite_Set_Weathering: while on, every opaque world record made (not the interface) is drawn
+ * with a wet sheen, a snow dusting on parts that face up and a dust film, each as strong as its
+ * state. Voxel images use their per-pixel normals; other images guess "facing up" from the
+ * screen row: top and height give the object's rows in tactical view pixels, height <= 0 means
+ * each image's own rows. tactical.cpp sets it round each uncloaked vehicle, aircraft and
+ * structure it draws; a record tagged for the stealth shader never takes it.
+ * Both are cleared by GpuSprite_Begin_Frame; only true-colour frames of the world view draw it
+ * (never a compare or parity frame, never with the view off).
+ */
+void GpuSprite_Set_Surface_Weather(float wet, float rain, float snow, float dust, float ambient, float clock);
+// charge: the object's ion storm crackle now as ioncharge.h Code gives it (1: none).
+void GpuSprite_Set_Weathering(bool on, int top, int height, float charge = 1.0f);
+// Ion storm charge on weathered records: the storm 0 .. 2 (0 off; also off with calm, Reduce flashes) and a
+// clock in game seconds that re-draws a running crackle. Cleared with the surface weather.
+void GpuSprite_Set_Ion_Radiance(float storm, bool calm, float seconds);
+// The crackle's colour (ion.h StormPaletteType Sheen); kept until set again.
+void GpuSprite_Set_Ion_Sheen(float r, float g, float b);
+
+/*
+ * Ground apron painted into a structure's body frame (docs/gpu_lighting.md section 23). Render-only,
+ * true-colour world view frames only. While on, each z-shaped, opaque world record made draws the
+ * apron's pixels at the depth a bib would have there: canvas rows row0 .. row1, canvas x below
+ * x0 + slope * (row - row0), palette index outside the house colour (16 .. 31). z_delta is the bib's
+ * z adjust less the body's. The light pass then lights those pixels as ground. Cleared by
+ * GpuSprite_Begin_Frame.
+ */
+void GpuSprite_Set_Apron(bool on, int row0, int row1, int x0, float slope, int z_delta);
+
+/*
+ * A building body's depth key for the light pass (gpulight.h GpuLight_Set_Building_Body). Begin before the body
+ * draw; End returns true when that draw made an 8-bit z-shaped world record that writes depth, with its key less
+ * the z-shape byte (key), and the view pixel where the z-shape's first byte lies (zox, zoy), so the key the record
+ * wrote at view pixel (x, y) is key - zshape[(y - zoy) x width + x - zox].
+ */
+void GpuSprite_Begin_Body_Key(void);
+bool GpuSprite_End_Body_Key(int & key, int & zox, int & zoy);
+
+/*
+ * A run drawn in front of a building's body and over it (the front half of the garrison sandbag ring,
+ * docs/garrison_clearing.md). While on, each 8-bit world record made that writes depth, has no z-shape and is not a
+ * shadow is keyed no deeper than one less than the body's own key on the pixels the body's image covers, so the body
+ * never hides it there; elsewhere it keeps its own key. The body is the one the last GpuSprite_End_Body_Key returned
+ * true for since the last GpuSprite_Begin_Body_Key; without one, on does nothing. Render-only, true-colour world view
+ * frames only. Cleared by GpuSprite_Begin_Frame.
+ */
+void GpuSprite_Set_Body_Front(bool on);
+
+/*
+ * Damage look (damagefx.h, docs/gpu_combat_effects.md section 23). Render-only, true-colour world
+ * view frames only. While set, every opaque world record made (tile layer included, not the
+ * interface, never a cloaked record) carries these eight values for fs_gpusprite.sc's damage
+ * look: damage 0 .. 2, mode + seed (mode 0 metal, 1 flesh; seed 0 .. 1), the object's anchor (x,
+ * y, view pixels), hull facing (radians + 10, or 0 for none), the last hit's offset from the
+ * anchor (x, y, view pixels) and its radius in whole pixels + fade 0 .. 0.99. nullptr clears.
+ * Cleared by GpuSprite_Begin_Frame.
+ */
+void GpuSprite_Set_Damage(float const * params, float build = -1.0f, float build_glow = 0.0f);
+// build 0 .. 1 (below 0 for none) is the bridge build-in reveal of the tagged records, build_glow the strength of its glowing edge.
+
+/*
+ * Glow of building windows, lamps and signs (docs/gpu_material_maps.md section 13). Render-only,
+ * light frames in true colour only.
+ * GpuSprite_Set_Emissive_Scene: this frame's switch (the "Building lights at night" option) and the
+ * scene darkness 0 .. 1 that scales the glow. GpuSprite_Emissive_Dark: that darkness when the glow is
+ * on, else 0 (the light pass lowers its lamp flares on glowing pixels by it).
+ * GpuSprite_Set_Emissive: while above 0, every opaque world record made (not the interface) holds
+ * its baked emissive pixels at this share of the glow; tactical.cpp and anim.cpp set the building's
+ * own level (0 for a building that is dark, under construction, cloaked or not shown), 0 clears.
+ * lamp: a building animation (beacons, blinkers), whose glow keeps GpuMaterialLook::EM_LAMP_DAY of
+ * the darkness by day and lifts more (EM_LAMP_LIFT).
+ * The scene is cleared by GpuSprite_Begin_Frame.
+ */
+void GpuSprite_Set_Emissive_Scene(bool on, float dark);
+float GpuSprite_Emissive_Dark(void);
+void GpuSprite_Set_Emissive(float level, bool lamp = false);
+
+/*
+ * Sun shading (docs/gpu_material_maps.md section 14). Render-only, light frames in true colour only.
+ * This frame's sun: its direction in the voxel view's frame (x right, y up the screen, z toward the
+ * viewer) and in ground axes (x right, y toward the viewer, z up), strength (0 off), colour (luma 1)
+ * and the share of a voxel's own key-light contrast kept. Cleared by GpuSprite_Begin_Frame.
+ */
+struct GpuSunState
+{
+	float View[3] = { 0.0f, 0.0f, 1.0f };
+	float Ground[3] = { 0.0f, 0.0f, 1.0f };
+	float Strength = 0.0f;
+	float Rgb[3] = { 1.0f, 1.0f, 1.0f };
+	float VoxelKeep = 1.0f;
+	float Rim = 0.0f;			// Night rim on structure outlines (gpumaterial.h SUN_NIGHT_RIM), 0 by day.
+};
+void GpuSprite_Set_Sun(bool on, GpuSunState const & sun);
+bool GpuSprite_Get_Sun(GpuSunState & sun);
+/*
+ * Painted shadows by the hour and weather (docs/gpu_lighting.md section 20), true colour only: the
+ * share of the light a darkening blit removes (stock 0.5) and how much longer the shadow is drawn
+ * along its own painted direction (1 = as painted, 1.3 at sunrise and sunset). Set every frame.
+ */
+void GpuSprite_Set_Painted_Shadow(float darkness, float stretch);
+/*
+ * Cliff shadows on objects (docs/gpu_lighting.md section 27): while above 0, every opaque world record made (not the
+ * interface) loses this share of its colour. tactical.cpp sets it round each ground unit, infantryman and structure
+ * standing in a shadow of the ground (0 clears). True colour only.
+ */
+void GpuSprite_Set_Sun_Shade(float deficit);
+
+/*
+ * Sprite effects (spritefx.h, docs/gpu_foliage_veins.md): foliage in the wind, waterfall streaks,
+ * veins and the veinhole monster. Render-only, GPU world view frames only.
+ * GpuSprite_Set_Fx: every world record made (not the interface) until GpuSprite_Clear_Fx carries
+ * this effect kind (GPU_FX_*) and three parameters, whose meaning depends on the kind (see
+ * fs_gpusprite.sc, "Sprite effects"). Cost: one int per record; a tagged record's three
+ * parameters ride in the ninth parameter texel (otherwise used only by weathering and hidden
+ * outlines, which a tagged record never takes) and its kind in p2.w (x4), so no sprite grows.
+ * GpuSprite_Set_Fx_Frame: the frame's shared inputs and look values (48 floats = u_spriteFx[12],
+ * layout in fs_gpusprite.sc); spritefx.cpp sets it once a frame, when the first record is tagged.
+ * Both are cleared by GpuSprite_Begin_Frame.
+ */
+enum GpuSpriteFxKind
+{
+	GPU_FX_NONE = 0,
+	GPU_FX_FOLIAGE = 1,
+	GPU_FX_WATERFALL = 2,
+	GPU_FX_VEIN = 3,
+	GPU_FX_VEINHOLE = 4,
+	GPU_FX_FLOATER = 5,
+	GPU_FX_FIEND = 6,
+	GPU_FX_DOME = 7,
+	GPU_FX_EXPLOSION = 8,		// Explosion fireball (shaderfx.cpp): colour only (progress 0..1, strength, seed).
+	GPU_FX_GOO = 9,			// Visceroid body (spritefx.cpp): wet sheen, inner glow, bubbles (phase rad, size 0 small / 1 large, 1 = Reduce flashes).
+	GPU_FX_TIBERIUM = 10,		// Horde Defence unit (spritefx.cpp): green crystalline tint and a faint pulse (phase rad, tint 0..1, glow 0..1); colour only.
+	GPU_FX_FRAME_BLEND = 11,	// The next frame of a structure animation laid over the current one (-, opacity 0..1, -); alpha only.
+	GPU_FX_FRAME_FADE = 12,		// The current frame under it, faded where the next frame does not cover (next frame, share 0..1, -); alpha only.
+	GPU_FX_FLORA = 13			// Tiberium flora (spritefx.cpp): crystals lit and pulsing, gentle sway (along wind, phase rad + 8 x mask, sway x 200 + 256 x glow x 255).
+};
+void GpuSprite_Set_Fx(int kind, float p0, float p1, float p2);
+void GpuSprite_Clear_Fx(void);
+bool GpuSprite_Fx_Frame_Is_Set(void);
+void GpuSprite_Set_Fx_Frame(float const * values);
+static constexpr int GPU_FX_FRAME_FLOATS = 48;		// u_spriteFx[12]
+
+/*
+ * Show hidden objects (docs/gpu_hidden_objects.md, Options.ShowHiddenObjects). Render-only, GPU
+ * world view frames only (never a compare or parity frame, never with the view off).
+ * GpuSprite_Set_Hidden_Outline: while fade > 0, every world record made (not the interface, not
+ * a darkened shadow) is drawn a second time in the interface layer, under every interface
+ * record, as a thin outline in rgb (0..1) with a faint fill, only on its pixels the world depth
+ * puts behind terrain or a structure (the parts the world pass hid). tactical.cpp sets it round
+ * each unit the player sees normally that stands near something that can cover it. fade 0 ends it.
+ * GpuSprite_Add_Ground_Mark: an underground unit the player may know about: a dashed, pulsing
+ * ground-level ellipse and a soft ripple, centre (x, y) in tactical view pixels, half width rx
+ * pixels (half height rx / 2), colour rgb, fade 0..1, clock in game frames (smoothed).
+ * Both are cleared by GpuSprite_Begin_Frame.
+ */
+struct GpuHiddenLook
+{
+	// Covered unit outline (fs_gpusprite.sc overlay kind 0). Alphas are of the interface layer.
+	static constexpr float FILL = 0.14f;				// Faint fill on the covered pixels.
+	static constexpr float OUTLINE = 0.60f;				// Outline at the shape's edge (1-pixel ring).
+	static constexpr float OUTLINE_OUTER = 0.55f;		// Share of OUTLINE on the second pixel in.
+	static constexpr float BRIGHT = 0.85f;				// House colour scale (never brighter than the art).
+	static constexpr float DEPTH_MARGIN = 6.0f;			// Behind the world depth by more than this (z units) to count as covered.
+	static constexpr float DEPTH_RAMP = 10.0f;			// Then fades in over this many z units.
+	// Underground ground mark (overlay kind 1).
+	static constexpr float RING = 0.55f;				// Dashed ellipse at ground level.
+	static constexpr float RING_PX = 1.5f;				// Its half thickness, pixels.
+	static constexpr float DASHES = 12.0f;				// Dashes round the ellipse.
+	static constexpr float RIPPLE = 0.16f;				// Soft ripple rings inside it.
+	static constexpr float MARK_FILL = 0.06f;			// Faint disturbed-earth fill inside it.
+	static constexpr float MARK_EXTENT = 1.25f;			// Quad half width per unit of rx.
+	static constexpr float MARK_RX = 26.0f;				// Ellipse half width, pixels (a cell is 48 wide).
+	// Both (tactical.cpp): fade in and out over this many game frames.
+	static constexpr float FADE_FRAMES = 6.0f;
+};
+void GpuSprite_Set_Hidden_Outline(float fade, float r, float g, float b);
+// Is an outline set (fade > 0) for the records being made now? A unit riding a map tunnel draws its body only then.
+bool GpuSprite_Hidden_Outline_Open(void);
+void GpuSprite_Add_Ground_Mark(float x, float y, float rx, float r, float g, float b, float fade, float clock);
+
+// The view the interface layer is drawn in (set by the backend, which also orders it after the
+// object view). The texture is valid once a frame drew the layer, until a frame no longer does.
+void GpuSprite_Set_Ui_View(uint16_t view_ui);
+// The view the sprites' material pass is drawn in (right after the object view; the backend
+// sets it): baked material maps into the partial G-buffer (docs/gpu_material_maps.md section 4).
+void GpuSprite_Set_Material_View(uint16_t view_material);
+bool GpuSprite_Get_Ui_Texture(uint16_t * tex_idx, int * width, int * height);
+
+bool GpuSprite_Init(void);
+void GpuSprite_Shutdown(void);
+bool GpuSprite_Is_Available(void);
+
+// Drops the colour tables (theater change, relight, drawers freed).
+void GpuSprite_Invalidate(void);
+
+// Starts a frame's recording. Call before the tactical passes.
+void GpuSprite_Begin_Frame(void);
+
+// One Draw_Shape call. x and y are the frame's top left relative to the window, after the
+// centre and frame-offset adjustments. flags are the final ShapeFlags_Type bits. The z-shape
+// arguments are Draw_Shape's own: z_shapefile may be NULL, zpoint_x/y is its final zpoint.
+// The three Record functions return true only while GpuSprite_Skip_Cpu is on and the GPU will
+// show this draw in the view (the CPU draw may then be skipped): a drawable record wholly inside
+// the tactical rectangle, or any draw into the tile layer, which the view does not show.
+bool GpuSprite_Record_Shape(Surface const & surface, ConvertClass const & convert, ShapeSet const * shapefile, int shapenum, int x, int y, Rect const & window, unsigned int flags, unsigned char const * remap, int height_offset, int zgrad, int intensity, ShapeSet const * z_shapefile, int z_shapenum, int zpoint_x, int zpoint_y);
+
+// The Draw_Shape just recorded was drawn from its true-colour TC32 sidecar instead of the
+// 8-bit frame. base_x/base_y are the position Tc32_Try_Draw_Shape was given.
+void GpuSprite_Record_Tc32(ShapeSet const * shapefile, int shapenum, int base_x, int base_y, Rect const & window);
+
+// One Bit_Blit of an 8-bit block (voxel sprites and voxel shadows through Blit_Block, or a
+// direct Bit_Blit). The arguments are Bit_Blit's own; the blitter is matched back to the
+// flags that select it from convert, and the source pixels are copied for this frame.
+bool GpuSprite_Record_Bit_Blit(Surface const & dest, ConvertClass const & convert, Blitter const * blitter, unsigned char const * remap, Rect const & dcliprect, Rect const & ddrect, Surface const & source, Rect const & scliprect, Rect const & ssrect, int zdepth, int zgrad, int intensity);
+
+// One RLE_Blit of a cached voxel image (Techno_Blit_Voxel). rle_data holds width x height
+// pixels in the shape RLE row format; flags are the ones RLEBlitter_From_Flags was given.
+bool GpuSprite_Record_Rle(Surface const & dest, ConvertClass const & convert, unsigned int flags, void const * rle_data, int width, int height, Rect const & dcliprect, Rect const & ddrect, int zdepth, int zgrad, int intensity);
+
+/*
+ * True-colour voxel images (modernization/docs/true_32bit_colour.md, section 2; voxtc.h). The
+ * next GpuSprite_Record_Rle takes the true-colour twin (width x height pixels of colour index |
+ * shade code << 8, 0 transparent) kept on the GPU's voxel page under key. pixels may be NULL:
+ * then the call only tells whether that key is on the page (true) and the caller must hand the
+ * pixels in a second call. key 0 forgets the pending image. Voxel blocks recorded through
+ * Bit_Blit (uncached voxels, the turret compositor) find theirs by themselves (voxtc.h
+ * Build_Image). Only used on true-colour frames of the world view; compare frames and parity
+ * frames draw the 8-bit images as before.
+ */
+// normals (optional, with pixels): each pixel's view-space normal code (voxtc.h NormalViewCode),
+// kept in the page's alpha for the direction-aware light of the light pass (0 = none).
+bool GpuSprite_Voxel_Tc_Next(uint64_t key, uint16_t const * pixels, int width, int height, uint8_t const * normals = nullptr);
+
+/*
+ * GPU voxels (gpuvoxel.h, modernization/docs/gpu_voxels.md). True-colour frames of the world
+ * view only. GpuSprite_Gpu_Voxel_Page: the true-colour voxel page (as a bgfx texture index) and
+ * the quadrant kept for the images the GPU makes; false when compute cannot write it.
+ * GpuSprite_Casters_Active: unit shadows from lights are being recorded for the object drawn now.
+ * The two record makers are GpuSprite_Record_Rle and GpuSprite_Record_Bit_Blit with the pixels
+ * taken from the job's image instead (source rectangles in the job's source space). They return
+ * false when the GPU will not show the draw; the caller then draws the object on the CPU.
+ */
+bool GpuSprite_Gpu_Voxel_Page(uint16_t * tex_idx, int * x0, int * y0, int * size);
+bool GpuSprite_Casters_Active(void);
+bool GpuSprite_Record_Gpu_Voxel_Rle(int job, Surface const & dest, ConvertClass const & convert, unsigned int flags, int width, int height, Rect const & dcliprect, Rect const & ddrect, int zdepth, int zgrad, int intensity);
+bool GpuSprite_Record_Gpu_Voxel_Blit(int job, Surface const & dest, ConvertClass const & convert, Blitter const * blitter, Rect const & dcliprect, Rect const & ddrect, Rect const & scliprect, Rect const & ssrect, int zdepth, int zgrad, int intensity);
+
+// Keeps the CPU composite of a compare frame as the reference.
+void GpuSprite_Capture_Cpu_Compare(int frame, Surface & composite);
+
+// Colour precision of the next GpuSprite_Submit, set by the terrain pass to its own mode for the
+// frame (gputerrain.h). True colour: colour tables at 8 bits per channel, lighting interpolated
+// between level rows, TC32 frames drawn from their RGBA art. A frame with a compare capture is
+// always drawn in parity whatever is asked here.
+void GpuSprite_Set_True_Colour(bool on);
+
+// Draws the frame's records. The handles are bgfx indices owned by the terrain pass.
+// tex_band_remap is no longer read: the sprite pass builds its own band tables per level count.
+void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb_world, uint16_t tex_world_color, uint16_t tex_light, uint16_t tex_band_remap, int tactw, int tacth, float const * proj);
+
+/*
+ * Record lifetime (2026-11-15). Records point into game data (drawers, remaps, shape sets) that
+ * may be freed once the frame that recorded them is finished, so the frame is emitted ("baked")
+ * when its recording ends and the submit, whenever the present comes, only draws what was baked.
+ * GpuSprite_Bake: emits the recorded frame now (gputerrain.cpp, at the end of the recording).
+ * GpuSprite_End_Recording: the frame's recording is over (GScreenClass::Render, before its
+ * present). GpuSprite_Render_Ended: the render returned (after its present, taken or held back).
+ * GpuSprite_Is_Recording: a world view frame is being recorded; a present now would show half
+ * of it, so the presenter waits (counted by GpuSprite_Note_Mid_Frame_Present).
+ * GpuSprite_Defer_Delete: hands over a delete of something records may point at; returns false
+ * when no record is pending (then the caller deletes at once, exactly as before). The delete
+ * runs once the records are baked or dropped.
+ */
+void GpuSprite_Bake(int tactw, int tacth);
+void GpuSprite_End_Recording(void);
+void GpuSprite_Render_Ended(void);
+bool GpuSprite_Is_Recording(void);
+
+// Records made so far this frame (view diagnosis, viewdiag.h).
+int GpuSprite_Record_Count(void);
+
+// Describes record index into text (view diagnosis); false when there is none.
+bool GpuSprite_Describe_Record(int index, char * text, int size);
+void GpuSprite_Note_Mid_Frame_Present(void);
+bool GpuSprite_Defer_Delete(void (*fn)(void *), void * ptr);
+
+/*
+ * Stealth (gpu_water_stealth.md). GpuSprite_Tag_Cloak: the record made last is the image of a
+ * cloaked or (de)cloaking object the player may see (cloak.cpp calls it only after every
+ * visibility test); its silhouette will refract the world in the scene pass. x0..y1: the
+ * object's rectangle, view pixels; the record must overlap it. Params as cloak.cpp computes them
+ * (phase, distortion strength, edge highlight, sweep progress). Returns false when nothing was
+ * tagged (the caller then keeps its old elliptical field). Only on frames the GPU draws the world.
+ * GpuSprite_Get_Atlas: the 8-bit sprite atlas the silhouettes are read from, and its size.
+ */
+bool GpuSprite_Tag_Cloak(int x0, int y0, int x1, int y1, float phase, float strength, float edge, float sweep);
+/*
+ * Stealth on buildings (gpu_water_stealth.md section 2.1). Between Begin and End every world
+ * record made belongs to owner's silhouette; all records of one owner in a frame (body, bib,
+ * door, turret, overlays, its animations, drawn in any order) are joined into one silhouette at
+ * the bake. GpuSprite_Tag_Cloak on such a record is taken in by the group (returns true, no
+ * per-image silhouette). owner is only compared, never read. Begin returns the group open
+ * before it, to hand back to End (calls nest). Only on frames the GPU draws the world; a call
+ * at any other time does nothing.
+ */
+int GpuSprite_Begin_Cloak_Group(void const * owner, float phase, float strength, float edge, float sweep);
+void GpuSprite_End_Cloak_Group(int previous);
+// Closes whatever group is open (a vehicle drawn through a factory door is not the building);
+// hand the result to GpuSprite_End_Cloak_Group to reopen it.
+int GpuSprite_Suspend_Cloak_Group(void);
+bool GpuSprite_Get_Atlas(uint16_t * tex_idx, int * size);
+
+void GpuSprite_On_Frame_End(uint32_t completed_frame);

@@ -21,6 +21,14 @@
 void Set_Data_Directory(char const * path);
 void Set_User_Directory(char const * path);
 
+/*
+ * The user directory as a prefix a name can be appended to, empty when it is the game's own.
+ * The profile that the command line asked for, if it named one.
+ */
+std::string User_Directory_Name(void);
+void Set_Profile_Request(char const * name);
+char const * Profile_Request(void);
+
 bool Apply_Game_Directories(void);
 void Init_Search_Folders(void);
 

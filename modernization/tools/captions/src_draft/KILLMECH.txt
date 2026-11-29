@@ -1,0 +1,3 @@
+# KILLMECH  (20.6s)  sources: MOVIES01/KILLMECH.VQA, MOVIES02/KILLMECH.VQA
+# dropped (hallucination): 6.26 12.84 Thank you for watching!
+11.92 20.30 | | for watching!  ## low-confidence 0.20

@@ -59,12 +59,17 @@
 #include "always.h"
 
 #include "options.h"
+#include "profile.h"
+
+#include "accessoptions.h"
+#include "devoptions.h"
 
 #include "_command.h"
 #include "_map.h"
 #include "_rules.h"
 #include "ccfile.h"
 #include "ccrand.h"
+#include "cheats.h"
 #include "command.h"
 #include "dbgprint.h"
 #include "dsurface.h"
@@ -77,7 +82,10 @@
 #include "msgbox.h"
 #include "ownrdraw.h"
 #include "rules.h"
+#include "savemgr.h"
 #include "session.h"
+#include "shellsetup.h"
+#include "shroudfx.h"
 #include "techno.h"
 #include "theme.h"
 #include "vector.h"
@@ -89,7 +97,29 @@
 #include <algorithm>
 
 
+
 char const * const OptionsClass::HotkeyName = "WinHotkeys";
+
+
+namespace {
+
+// The [Cheats] keys of SUN.INI, one for each CheatFlags bit.
+struct CheatKeyType {
+	char const * Key;
+	int Flag;
+};
+
+CheatKeyType const CheatKeys[] = {
+	{"GodMode", CHEAT_GOD_MODE},
+	{"Moneybags", CHEAT_MONEYBAGS},
+	{"SocialEngineering", CHEAT_SOCIAL_ENGINEERING},
+	{"ManifestDestiny", CHEAT_MANIFEST_DESTINY},
+	{"ICanSeeEverything", CHEAT_SEE_EVERYTHING},
+};
+
+int const CHEAT_KEY_COUNT = (int)(sizeof(CheatKeys) / sizeof(CheatKeys[0]));
+
+}
 
 
 /***********************************************************************************************
@@ -115,14 +145,51 @@ OptionsClass::OptionsClass(void) :
 	VoiceVolume(1.0f),
 	ScoreVolume(.5f),
 	AutoScroll(true),
+	DisableEdgeScrolling(false),
+	CameraZoom(true),
+	CameraZoomStart(0),
+	ClickScheme(CLICK_SCHEME_CLASSIC),
+	DamagedHealthBars(true),
+	HdUnitIndicators(true),
+	CampaignBuildQueues(true),
+	FirestormMissionMap(true),
+	ShowKeyHints(false),
+	AutoAssignUpgrades(true),
+	CheatFlags(0),
 	IsScoreRepeat(false),
+	ScoreRepeatMode(THEME_REPEAT_ALL),
 	IsScoreShuffle(false),
+	IsScoreFade(true),
+	IsAmbient(false),
+	IsExtendedAnnouncer(true),
+	IsAnnouncerDuck(true),
+	IsExtendedUnitVoices(true),
+	IsIdleChatter(true),
+	ChatterVolume(1.0f),
+	IsBuildingSelectSounds(true),
+	IsIonStormRadio(true),
+	AmbientVolume(.3f),
+	AmbientVehicles(1.0f),
+	AmbientInfantry(1.0f),
+	AmbientAircraft(1.0f),
+	AmbientWeather(1.0f),
+	AmbientBase(1.0f),
+	AmbientEnvironment(0.5f),
+	EffectsWeapons(1.0f),
+	EffectsExplosions(1.0f),
+	EffectsOther(1.0f),
+	EffectsIncome(1.0f),
 	IsSidebarOnRight(true),
 	SidebarCameoText(true),
 	ActionLines(true),
+	BoxSelectSkipsHarvesters(true),
 	ToolTips(true),
 	TextBackgroundColor(0),
-	AutoSaveInterval(10800),
+	AutoSaveInterval(5 * 900),
+	AutoSave(true),
+	MenuScanlines(true),
+	MenuNoise(true),
+	AutoSaveMinutes(5),
 	ScreenWidth(-1),
 	ScreenHeight(-1),
 	ScrollMethod(0),
@@ -134,8 +201,27 @@ OptionsClass::OptionsClass(void) :
 	ScaleMode(VIDEO_SCALE_PIXELART),
 	IntegerScaling(false),
 	VSync(false),
+	IsoSort(true),
+	ShowHiddenObjects(true),
+	BuildingNightLights(true),
+	SmoothStructureAnims(true),
+	SunShading(true),
+	SunShadingStrength(1.0f),
+	BlendGround(true),
+	GroundVariation(true),
+	DamageDetail(true),
+	VoxelSupersample(true),
+	SmoothTurning(true),
+	VehicleIdleAnimations(2),
+	AtmosphereMode(1),
 	Renderer(0),
 	CursorScale(0),
+	VectorCursor(true),
+	RenderFPS(0),
+	ShroudFeatherWidth(0.5f),
+	ShroudBorderWidth(0.5f),
+	ShroudHaze(1.0f),
+	ShroudDebugOverlay(false),
 	SoundLatency(9),
 	KeyForceMove1(KN_LALT),
 	KeyForceMove2(KN_LALT),
@@ -210,9 +296,62 @@ void OptionsClass::Set_Shuffle(bool on)
  *=============================================================================================*/
 void OptionsClass::Set_Repeat(bool on)
 {
-	IsScoreRepeat = on;
-	Theme.Set_Repeat(on);
-	DebugString("ScoreRepeat is %s\n", IsScoreRepeat == true ? "ON" : "OFF");
+	Set_Repeat_Mode(on ? THEME_REPEAT_ONE : THEME_REPEAT_ALL);
+}
+
+
+/// <summary>
+/// Sets what follows the end of a score (a ThemeRepeatType); IsScoreRepeat follows repeat one.
+/// </summary>
+void OptionsClass::Set_Repeat_Mode(int mode)
+{
+	ScoreRepeatMode = std::clamp(mode, (int)THEME_REPEAT_OFF, (int)THEME_REPEAT_COUNT - 1);
+	IsScoreRepeat = ScoreRepeatMode == THEME_REPEAT_ONE;
+	Theme.Set_Repeat_Mode((ThemeRepeatType)ScoreRepeatMode);
+	DebugString("ScoreRepeatMode is %d\n", ScoreRepeatMode);
+}
+
+
+/// <summary>
+/// Controls whether scores fade into each other.
+/// On (the default) the next score is faded in as the current one is faded out, so the two
+/// overlap as a crossfade; off, scores start and stop with a hard cut.
+/// </summary>
+/// <param name="on">Should scores fade between each other?</param>
+void OptionsClass::Set_Score_Fade(bool on)
+{
+	IsScoreFade = on;
+	Theme.Set_Fade(on);
+	DebugString("ScoreFade is %s\n", IsScoreFade == true ? "ON" : "OFF");
+}
+
+
+static std::string Normalize_Theme_Key(char const * name)
+{
+	std::string key = name ? name : "";
+	for (char & c : key) {
+		c = (char)toupper((unsigned char)c);
+	}
+	return(key);
+}
+
+
+bool OptionsClass::Is_Theme_Enabled(char const * name) const
+{
+	if (name == NULL || name[0] == '\0') return(true);
+	return(DisabledThemes.find(Normalize_Theme_Key(name)) == DisabledThemes.end());
+}
+
+
+void OptionsClass::Set_Theme_Enabled(char const * name, bool on)
+{
+	if (name == NULL || name[0] == '\0') return;
+	std::string key = Normalize_Theme_Key(name);
+	if (on) {
+		DisabledThemes.erase(key);
+	} else {
+		DisabledThemes.insert(key);
+	}
 }
 
 
@@ -354,6 +493,9 @@ void OptionsClass::Load_Settings(void)
 {
 	DebugString("--------- Loading SUN.INI settings ---------------\n");
 
+	// The gameplay options belong to the player's profile. Video and audio stay shared.
+	Profiles.Overlay_Options(ConfigINI);
+
 	/*
 	**	Read in the Options values
 	*/
@@ -374,6 +516,29 @@ void OptionsClass::Load_Settings(void)
 	AutoScroll = ConfigINI.Get_Bool("Options", "AutoScroll", AutoScroll);
 	DebugString("AutoScroll is %s\n", AutoScroll == true ? "ON" : "OFF");
 
+	DisableEdgeScrolling = ConfigINI.Get_Bool("Options", "DisableEdgeScrolling", DisableEdgeScrolling);
+	DebugString("Edge scrolling is %s\n", DisableEdgeScrolling == true ? "OFF" : "ON");
+
+	CameraZoom = ConfigINI.Get_Bool("Options", "CameraZoom", CameraZoom);
+	CameraZoomStart = std::clamp(ConfigINI.Get_Int("Options", "CameraZoomStart", CameraZoomStart), 0, 4);
+
+	ClickScheme = ConfigINI.Get_Int("Options", "ClickScheme", ClickScheme);
+	if (ClickScheme != CLICK_SCHEME_MODERN) {
+		ClickScheme = CLICK_SCHEME_CLASSIC;
+	}
+	DamagedHealthBars = ConfigINI.Get_Bool("Options", "DamagedHealthBars", DamagedHealthBars);
+	HdUnitIndicators = ConfigINI.Get_Bool("Options", "HdUnitIndicators", HdUnitIndicators);
+	CampaignBuildQueues = ConfigINI.Get_Bool("Options", "CampaignBuildQueues", CampaignBuildQueues);
+	FirestormMissionMap = ConfigINI.Get_Bool("Options", "FirestormMissionMap", FirestormMissionMap);
+	ShowKeyHints = ConfigINI.Get_Bool("Options", "ShowKeyHints", ShowKeyHints);
+	AutoAssignUpgrades = ConfigINI.Get_Bool("Options", "AutoAssignUpgrades", AutoAssignUpgrades);
+	CheatFlags = 0;
+	for (int index = 0; index < CHEAT_KEY_COUNT; index++) {
+		if (ConfigINI.Get_Bool("Cheats", CheatKeys[index].Key, false)) {
+			CheatFlags |= CheatKeys[index].Flag;
+		}
+	}
+
 	DetailLevel = ConfigINI.Get_Int("Options", "DetailLevel", DetailLevel);
 	DetailLevel = std::min(DetailLevel, 2);
 	DetailLevel = std::max(DetailLevel, 0);
@@ -388,14 +553,31 @@ void OptionsClass::Load_Settings(void)
 	ActionLines = ConfigINI.Get_Bool("Options", "UnitActionLines", ActionLines);
 	DebugString("ActionLines are %s\n", ActionLines == true ? "ON" : "OFF");
 
+	BoxSelectSkipsHarvesters = ConfigINI.Get_Bool("Options", "BoxSelectSkipsHarvesters", BoxSelectSkipsHarvesters);
+
 	ToolTips = ConfigINI.Get_Bool("Options", "ToolTips", ToolTips);
 	DebugString("ToolTips are %s\n", ToolTips == true ? "ON" : "OFF");
 
 	TextBackgroundColor = ConfigINI.Get_Int("Options", "TextBackgroundColor", TextBackgroundColor);
 	DebugString("TextBackgroundColor = %d\n", TextBackgroundColor);
 
-	AutoSaveInterval = ConfigINI.Get_Int("Options", "AutoSaveInterval", AutoSaveInterval);
-	DebugString("AutoSaveInterval = %d\n", AutoSaveInterval);
+	// A file from before the setting existed has only the interval in frames: it is kept as
+	// minutes, and an interval of nothing means the player had switched saving off.
+	AutoSave = ConfigINI.Get_Bool("Options", "AutoSave", AutoSave);
+	MenuScanlines = ConfigINI.Get_Bool("Options", "MenuScanlines", MenuScanlines);
+	MenuNoise = ConfigINI.Get_Bool("Options", "MenuNoise", MenuNoise);
+	AutoSaveMinutes = ConfigINI.Get_Int("Options", "AutoSaveMinutes", AutoSaveMinutes);
+	if (!ConfigINI.Is_Present("Options", "AutoSaveMinutes") && ConfigINI.Is_Present("Options", "AutoSaveInterval")) {
+		int legacy = ConfigINI.Get_Int("Options", "AutoSaveInterval", 0);
+		if (legacy > 0) {
+			AutoSaveMinutes = (legacy + AUTOSAVE_FRAMES_PER_MINUTE / 2) / AUTOSAVE_FRAMES_PER_MINUTE;
+		} else if (!ConfigINI.Is_Present("Options", "AutoSave")) {
+			AutoSave = false;
+		}
+	}
+	AutoSaveMinutes = std::clamp(AutoSaveMinutes, 1, 60);
+	AutoSaveInterval = AutoSave ? AutoSaveMinutes * AUTOSAVE_FRAMES_PER_MINUTE : 0;
+	DebugString("AutoSave = %d, every %d minutes\n", AutoSave ? 1 : 0, AutoSaveMinutes);
 
 	ScreenWidth = ConfigINI.Get_Int("Video", "ScreenWidth", ScreenWidth);
 	ScreenHeight = ConfigINI.Get_Int("Video", "ScreenHeight", ScreenHeight);
@@ -411,20 +593,86 @@ void OptionsClass::Load_Settings(void)
 	ScaleMode = Scale_Mode_From_Name(scalename, ScaleMode);
 	DebugString("ScaleMode is %d, IntegerScaling is %s\n", ScaleMode, IntegerScaling == true ? "ON" : "OFF");
 
-	CursorScale = ConfigINI.Get_Int("Video", "CursorScale", CursorScale);
+	IsoSort = ConfigINI.Get_Bool("Video", "IsoSort", IsoSort);
+	ShowHiddenObjects = ConfigINI.Get_Bool("Video", "ShowHiddenObjects", ShowHiddenObjects);
+	BuildingNightLights = ConfigINI.Get_Bool("Video", "BuildingNightLights", BuildingNightLights);
+	SmoothStructureAnims = ConfigINI.Get_Bool("Video", "SmoothStructureAnims", SmoothStructureAnims);
+	SunShading = ConfigINI.Get_Bool("Video", "SunShading", SunShading);
+	SunShadingStrength = std::clamp(static_cast<float>(ConfigINI.Get_Float("Video", "SunShadingStrength", SunShadingStrength)), 0.0f, 2.0f);
+	BlendGround = ConfigINI.Get_Bool("Video", "BlendGround", BlendGround);
+	GroundVariation = ConfigINI.Get_Bool("Video", "GroundVariation", GroundVariation);
+	DamageDetail = ConfigINI.Get_Bool("Video", "DamageDetail", DamageDetail);
+	VoxelSupersample = ConfigINI.Get_Bool("Video", "VoxelSupersample", VoxelSupersample);
+	SmoothTurning = ConfigINI.Get_Bool("Video", "SmoothTurning", SmoothTurning);
+	{
+		char idle[16];
+		ConfigINI.Get_String("Video", "VehicleIdleAnimations", "All", idle, sizeof(idle));
+		VehicleIdleAnimations = _stricmp(idle, "Off") == 0 ? 0 : (_stricmp(idle, "Subtle") == 0 ? 1 : 2);
+	}
+	{
+		char weather[16];
+		ConfigINI.Get_String("Video", "Weather", "Light", weather, sizeof(weather));
+		AtmosphereMode = _stricmp(weather, "Off") == 0 ? 0 : (_stricmp(weather, "Varied") == 0 ? 2 : (_stricmp(weather, "Heavy") == 0 ? 3 : 1));
+	}
+
+	// A negative size was the old row's Classic, which also hid the vector pointers; read it as Auto.
+	CursorScale = std::clamp(ConfigINI.Get_Int("Video", "CursorScale", CursorScale), 0, 8);
+	VectorCursor = ConfigINI.Get_Bool("Video", "VectorCursor", VectorCursor);
+
+	RenderFPS = ConfigINI.Get_Int("Video", "RenderFPS", RenderFPS);
+	DebugString("RenderFPS = %d%s\n", RenderFPS, RenderFPS <= 0 ? " (display refresh rate)" : "");
+
+	ShroudFeatherWidth = ConfigINI.Get_Float("Video", "ShroudFeatherWidth", ShroudFeatherWidth);
+	ShroudBorderWidth = ConfigINI.Get_Float("Video", "ShroudBorderWidth", ShroudBorderWidth);
+	ShroudHaze = ConfigINI.Get_Float("Video", "ShroudHaze", ShroudHaze);
+	ShroudDebugOverlay = ConfigINI.Get_Bool("Video", "ShroudDebugOverlay", ShroudDebugOverlay);
+	DevOptions.Load(ConfigINI);		// Before the shroud is configured: its softness scale applies there.
+	ShroudFX_Configure(ShroudFeatherWidth, ShroudBorderWidth, ShroudHaze);
+	ShroudFX_Set_Debug_Overlay(ShroudDebugOverlay);
 
 	Set_Sound_Volume(ConfigINI.Get_Float("Audio", "SoundVolume", SoundVolume), false);
 	Set_Voice_Volume(ConfigINI.Get_Float("Audio", "VoiceVolume", VoiceVolume), false);
 	Set_Score_Volume(ConfigINI.Get_Float("Audio", "ScoreVolume", ScoreVolume), false);
 
 	Set_Repeat(ConfigINI.Get_Bool("Audio", "IsScoreRepeat", IsScoreRepeat));
+	Set_Repeat_Mode(ConfigINI.Get_Int("Audio", "ScoreRepeatMode", ScoreRepeatMode));
 	Set_Shuffle(ConfigINI.Get_Bool("Audio", "IsScoreShuffle", IsScoreShuffle));
+	Set_Score_Fade(ConfigINI.Get_Bool("Audio", "IsScoreFade", IsScoreFade));
+	IsAmbient = ConfigINI.Get_Bool("Audio", "IsAmbient", IsAmbient);
+	IsExtendedAnnouncer = ConfigINI.Get_Bool("Audio", "ExtendedAnnouncer", IsExtendedAnnouncer);
+	IsAnnouncerDuck = ConfigINI.Get_Bool("Audio", "AnnouncerDuck", IsAnnouncerDuck);
+	IsExtendedUnitVoices = ConfigINI.Get_Bool("Audio", "ExtendedUnitVoices", IsExtendedUnitVoices);
+	IsIdleChatter = ConfigINI.Get_Bool("Audio", "IdleChatter", IsIdleChatter);
+	ChatterVolume = std::clamp((float)ConfigINI.Get_Float("Audio", "ChatterVolume", ChatterVolume), 0.0f, 1.0f);
+	IsBuildingSelectSounds = ConfigINI.Get_Bool("Audio", "BuildingSelectSounds", IsBuildingSelectSounds);
+	IsIonStormRadio = ConfigINI.Get_Bool("Audio", "IonStormInterference", IsIonStormRadio);
+	AmbientVolume =std::clamp((float)ConfigINI.Get_Float("Audio", "AmbientVolume", AmbientVolume), 0.0f, 1.0f);
+	AmbientVehicles = std::clamp((float)ConfigINI.Get_Float("Audio", "AmbientVehicles", AmbientVehicles), 0.0f, 1.0f);
+	AmbientInfantry = std::clamp((float)ConfigINI.Get_Float("Audio", "AmbientInfantry", AmbientInfantry), 0.0f, 1.0f);
+	AmbientAircraft = std::clamp((float)ConfigINI.Get_Float("Audio", "AmbientAircraft", AmbientAircraft), 0.0f, 1.0f);
+	AmbientWeather = std::clamp((float)ConfigINI.Get_Float("Audio", "AmbientWeather", AmbientWeather), 0.0f, 1.0f);
+	AmbientBase = std::clamp((float)ConfigINI.Get_Float("Audio", "AmbientBase", AmbientBase), 0.0f, 1.0f);
+	AmbientEnvironment = std::clamp((float)ConfigINI.Get_Float("Audio", "AmbientEnvironment", AmbientEnvironment), 0.0f, 1.0f);
+	EffectsWeapons = std::clamp((float)ConfigINI.Get_Float("Audio", "EffectsWeapons", EffectsWeapons), 0.0f, 1.0f);
+	EffectsExplosions = std::clamp((float)ConfigINI.Get_Float("Audio", "EffectsExplosions", EffectsExplosions), 0.0f, 1.0f);
+	EffectsOther = std::clamp((float)ConfigINI.Get_Float("Audio", "EffectsOther", EffectsOther), 0.0f, 1.0f);
+	EffectsIncome = std::clamp((float)ConfigINI.Get_Float("Audio", "EffectsIncome", EffectsIncome), 0.0f, 1.0f);
+
+	DisabledThemes.clear();
+	int playlist_count = ConfigINI.Entry_Count("MusicPlaylist");
+	for (int i = 0; i < playlist_count; i++) {
+		char const * entry = ConfigINI.Get_Entry("MusicPlaylist", i);
+		if (entry != NULL && !ConfigINI.Get_Bool("MusicPlaylist", entry, true)) {
+			DisabledThemes.insert(Normalize_Theme_Key(entry));
+		}
+	}
 
 	SoundLatency = ConfigINI.Get_Int("Audio", "SoundLatency", SoundLatency);
 	DebugString("Emulated sound card latency default = %d\n", SoundLatency);
 
 	DebugString("--------- Complete -------------------------------\n");
 
+	AccessOptions.Load(ConfigINI);
 	Map.Toggle_Cameo_Text(SidebarCameoText);
 	TechnoClass::Set_Action_Lines(ActionLines);
 }
@@ -461,12 +709,29 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Int("Options", "ScrollMethod", ScrollMethod);
 	ConfigINI.Put_Int("Options", "ScrollRate", ScrollRate);
 	ConfigINI.Put_Bool("Options", "AutoScroll", AutoScroll);
+	ConfigINI.Put_Bool("Options", "DisableEdgeScrolling", DisableEdgeScrolling);
+	ConfigINI.Put_Bool("Options", "CameraZoom", CameraZoom);
+	ConfigINI.Put_Int("Options", "CameraZoomStart", CameraZoomStart);
+	ConfigINI.Put_Int("Options", "ClickScheme", ClickScheme);
+	ConfigINI.Put_Bool("Options", "DamagedHealthBars", DamagedHealthBars);
+	ConfigINI.Put_Bool("Options", "HdUnitIndicators", HdUnitIndicators);
+	ConfigINI.Put_Bool("Options", "CampaignBuildQueues", CampaignBuildQueues);
+	ConfigINI.Put_Bool("Options", "FirestormMissionMap", FirestormMissionMap);
+	ConfigINI.Put_Bool("Options", "ShowKeyHints", ShowKeyHints);
+	ConfigINI.Put_Bool("Options", "AutoAssignUpgrades", AutoAssignUpgrades);
+	for (int index = 0; index < CHEAT_KEY_COUNT; index++) {
+		ConfigINI.Put_Bool("Cheats", CheatKeys[index].Key, (CheatFlags & CheatKeys[index].Flag) != 0);
+	}
 	ConfigINI.Put_Int("Options", "DetailLevel", DetailLevel);
 	ConfigINI.Put_Bool("Options", "SidebarCameoText", SidebarCameoText);
 	ConfigINI.Put_Bool("Options", "UnitActionLines", ActionLines);
+	ConfigINI.Put_Bool("Options", "BoxSelectSkipsHarvesters", BoxSelectSkipsHarvesters);
 	ConfigINI.Put_Bool("Options", "ToolTips", ToolTips);
 	ConfigINI.Put_Int("Options", "TextBackgroundColor", TextBackgroundColor);
-	ConfigINI.Put_Int("Options", "AutoSaveInterval", AutoSaveInterval);
+	ConfigINI.Put_Bool("Options", "AutoSave", AutoSave);
+	ConfigINI.Put_Bool("Options", "MenuScanlines", MenuScanlines);
+	ConfigINI.Put_Bool("Options", "MenuNoise", MenuNoise);
+	ConfigINI.Put_Int("Options", "AutoSaveMinutes", AutoSaveMinutes);
 	ConfigINI.Put_Int("Video", "ScreenWidth", ScreenWidth);
 	ConfigINI.Put_Int("Video", "ScreenHeight", ScreenHeight);
 	ConfigINI.Put_Bool("Video", "StretchMovies", StretchMovies);
@@ -476,14 +741,72 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_String("Video", "ScaleMode", (char *)Scale_Mode_Name(ScaleMode));
 	ConfigINI.Put_Bool("Video", "IntegerScaling", IntegerScaling);
 	ConfigINI.Put_Bool("Video", "VSync", VSync);
+	ConfigINI.Put_Bool("Video", "IsoSort", IsoSort);
+	ConfigINI.Put_Bool("Video", "ShowHiddenObjects", ShowHiddenObjects);
+	ConfigINI.Put_Bool("Video", "BuildingNightLights", BuildingNightLights);
+	ConfigINI.Put_Bool("Video", "SmoothStructureAnims", SmoothStructureAnims);
+	ConfigINI.Put_Bool("Video", "SunShading", SunShading);
+	ConfigINI.Put_Float("Video", "SunShadingStrength", SunShadingStrength);
+	ConfigINI.Put_Bool("Video", "BlendGround", BlendGround);
+	ConfigINI.Put_Bool("Video", "GroundVariation", GroundVariation);
+	ConfigINI.Put_Bool("Video", "DamageDetail", DamageDetail);
+	ConfigINI.Put_Bool("Video", "VoxelSupersample", VoxelSupersample);
+	ConfigINI.Put_Bool("Video", "SmoothTurning", SmoothTurning);
+	ConfigINI.Put_String("Video", "VehicleIdleAnimations", VehicleIdleAnimations <= 0 ? "Off" : (VehicleIdleAnimations == 1 ? "Subtle" : "All"));
+	{
+		static char const * const names[4] = {"Off", "Light", "Varied", "Heavy"};
+		ConfigINI.Put_String("Video", "Weather", names[std::clamp(AtmosphereMode, 0, 3)]);
+	}
 	ConfigINI.Put_Int("Video", "Renderer", Renderer);
 	ConfigINI.Put_Int("Video", "CursorScale", CursorScale);
+	ConfigINI.Put_Bool("Video", "VectorCursor", VectorCursor);
+	ConfigINI.Put_Int("Video", "RenderFPS", RenderFPS);
+	ShroudDebugOverlay = ShroudFX_Debug_Overlay_Enabled();
+	ConfigINI.Put_Float("Video", "ShroudFeatherWidth", ShroudFeatherWidth);
+	ConfigINI.Put_Float("Video", "ShroudBorderWidth", ShroudBorderWidth);
+	ConfigINI.Put_Float("Video", "ShroudHaze", ShroudHaze);
+	ConfigINI.Put_Bool("Video", "ShroudDebugOverlay", ShroudDebugOverlay);
 	ConfigINI.Put_Float("Audio", "SoundVolume", SoundVolume);
 	ConfigINI.Put_Float("Audio", "VoiceVolume", VoiceVolume);
 	ConfigINI.Put_Float("Audio", "ScoreVolume", ScoreVolume);
 	ConfigINI.Put_Bool("Audio", "IsScoreRepeat", IsScoreRepeat);
+	ConfigINI.Put_Int("Audio", "ScoreRepeatMode", ScoreRepeatMode);
 	ConfigINI.Put_Bool("Audio", "IsScoreShuffle", IsScoreShuffle);
+	ConfigINI.Put_Bool("Audio", "IsScoreFade", IsScoreFade);
+	ConfigINI.Put_Bool("Audio", "IsAmbient", IsAmbient);
+	ConfigINI.Put_Bool("Audio", "ExtendedAnnouncer", IsExtendedAnnouncer);
+	ConfigINI.Put_Bool("Audio", "AnnouncerDuck", IsAnnouncerDuck);
+	ConfigINI.Put_Bool("Audio", "ExtendedUnitVoices", IsExtendedUnitVoices);
+	ConfigINI.Put_Bool("Audio", "IdleChatter", IsIdleChatter);
+	ConfigINI.Put_Float("Audio", "ChatterVolume", ChatterVolume);
+	ConfigINI.Put_Bool("Audio", "BuildingSelectSounds", IsBuildingSelectSounds);
+	ConfigINI.Put_Bool("Audio", "IonStormInterference", IsIonStormRadio);
+	ConfigINI.Put_Float("Audio", "AmbientVolume", AmbientVolume);
+	ConfigINI.Put_Float("Audio", "AmbientVehicles", AmbientVehicles);
+	ConfigINI.Put_Float("Audio", "AmbientInfantry", AmbientInfantry);
+	ConfigINI.Put_Float("Audio", "AmbientAircraft", AmbientAircraft);
+	ConfigINI.Put_Float("Audio", "AmbientWeather", AmbientWeather);
+	ConfigINI.Put_Float("Audio", "AmbientBase", AmbientBase);
+	ConfigINI.Put_Float("Audio", "AmbientEnvironment", AmbientEnvironment);
+	ConfigINI.Put_Float("Audio", "EffectsWeapons", EffectsWeapons);
+	ConfigINI.Put_Float("Audio", "EffectsExplosions", EffectsExplosions);
+	ConfigINI.Put_Float("Audio", "EffectsOther", EffectsOther);
+	ConfigINI.Put_Float("Audio", "EffectsIncome", EffectsIncome);
 	ConfigINI.Put_Int("Audio", "SoundLatency", SoundLatency);
+
+	ConfigINI.Clear("MusicPlaylist");
+	for (std::string const & name : DisabledThemes) {
+		ConfigINI.Put_Bool("MusicPlaylist", name.c_str(), false);
+	}
+
+	AccessOptions.Save(ConfigINI);
+	DevOptions.Save(ConfigINI);
+
+	/*
+	**	Keep the gameplay options with the profile as well. What the shared file holds for
+	**	them is then only the starting point a new profile begins from.
+	*/
+	Profiles.Store_Options(ConfigINI);
 
 	/*
 	**	Write the INI data out to a file.
@@ -512,8 +835,9 @@ void OptionsClass::Set(void)
 	Set_Sound_Volume(SoundVolume, false);
 	Set_Voice_Volume(VoiceVolume, false);
 	Set_Score_Volume(ScoreVolume, false);
-	Set_Repeat(IsScoreRepeat);
+	Set_Repeat_Mode(ScoreRepeatMode);
 	Set_Shuffle(IsScoreShuffle);
+	Set_Score_Fade(IsScoreFade);
 	Map.Toggle_Cameo_Text(SidebarCameoText);
 	TechnoClass::Set_Action_Lines(ActionLines);
 }
@@ -597,18 +921,18 @@ int OptionsClass::Normalize_Volume(int volume) const
 /// KEYBOARD.INI; canceling puts the previous assignments back.
 /// </summary>
 /// <returns>Returns with TRUE if the message was consumed by this dialog.</returns>
-BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	char buffer[64];
 	int * retval;
 	static int current_selection = -1;
 
-	int result = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR result = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 	if (result) {
 		return(result);
 	}
 
-	retval = (int *)GetWindowLong(window, DWL_USER);
+	retval = (int *)GetWindowLongPtr(window, DWLP_USER);
 
 	switch (message) {
 		case WM_COMMAND:
@@ -624,7 +948,7 @@ BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 							ini.Put_Int("Hotkey", cmd->Get_Unique_Name(), key);
 						}
 
-						CDFileClass file("Keyboard.ini");
+						CCFileClass file("KEYBOARD.INI");
 						ini.Save(file, false);
 						*retval = IDOK;
 						return(TRUE);
@@ -811,10 +1135,14 @@ bool OptionsClass::Hotkey_Dialog(void)
 	HWND handle;
 	int res = -1;
 
+	if (Shell_Hotkey_Editor()) {
+		return(true);
+	}
+
 	handle = OwnerDraw::Begin_Dialog(IDD_OPT_KEYBOARD, Hotkey_Dialog_Proc);
 
 	if (handle != NULL) {
-		SetWindowLong(handle, DWL_USER, (LONG)&res);
+		SetWindowLongPtr(handle, DWLP_USER, (LONG_PTR)&res);
 		OwnerDraw::Display_Dialog(handle);
 
 		while (res < 0) {
@@ -838,4 +1166,17 @@ bool OptionsClass::Hotkey_Dialog(void)
 int OptionsClass::Get_Scroll_Method(void) const
 {
 	return(ScrollMethod);
+}
+
+
+/// <summary>
+/// Puts the automatic saving settings in force at once: the interval the game reads is worked
+/// out again, and the timer for the next save starts over from now.
+/// </summary>
+void OptionsClass::Apply_AutoSave(void)
+{
+	AutoSaveMinutes = std::clamp(AutoSaveMinutes, 1, 60);
+	AutoSaveInterval = AutoSave ? AutoSaveMinutes * AUTOSAVE_FRAMES_PER_MINUTE : 0;
+	SaveManager.Autosave.Set_Interval(AutoSaveInterval);
+	SaveManager.Autosave.Schedule(Frame);
 }

@@ -1,0 +1,37 @@
+# FSGDIM04  (125.8s)  sources: MOVIES03/FSGDIM04.VQA
+0.31 5.27 | | Commander, stand by. I'm having EVA conference Dr. Boudreau into this debriefing.
+5.41 5.97 | | EVA?
+7.67 10.35 | | Incoming transmission from Daedalus Research Complex.
+10.75 11.81 | | Please stand by.
+12.17 14.71 | | What are you doing about the assassination of Tratos, General?
+14.89 19.63 | | How could GDI let this happen? He was an integral - Our forces have been spread thin, Doctor.  ## low-confidence 0.26
+20.07 22.61 | | Not to mention, we're still unable to raise the Philadelphia.
+22.95 29.33 | | I was there. I saw the Kodiak go down, and lest you forget, the point of this entire operation was to get the Tacitus to Tratos.
+29.69 31.21 | | Let's save the recriminations.
+33.52 34.44 | | What do you have for us?
+36.12 40.20 | | The Daedalus team and I are still convinced that Tacitus is our best approach.
+40.94 45.20 | | The assassination of Tratos has put us months, if not years, off schedule.
+46.93 55.81 | | At the present rate of Tiberium organic synthesis, within a year, maybe less, our atmosphere will be 100 % toxic to humans.
+57.13 61.29 | | Eva, what alternatives to deciphering this Tacitus are at our disposal?
+61.73 63.93 | | Actually, Paul, I have an idea.
+65.06 66.06 | | You're not gonna like it.
+#     alt large_novad_f: You're not going to like it.
+67.18 67.70 | | Cabal.
+67.62 68.24 | | Cabal,  ## only heard by large_novad_f
+68.34 69.04 | | Cane's AI.
+#     alt large_clips_f: Cabal, Cane's AI.
+#     alt large_novad_f: Kane's AI.
+71.57 72.13 | | You're serious?
+#     alt large_clips_f: Are you serious?
+74.04 75.26 | | Eva, analysis.
+76.44 83.74 | | Analysis of data from Cain's temple indicates that Cain's master computer Cabal assisted Tratos in the translation of the Tacitus.
+85.88 87.84 | | Current intel on Cabal status and location?
+88.74 92.64 | | Interception of recent coded signals indicates that Cabal is back online.
+93.02 97.82 | | If Cabal could be captured intact, it could translate the tacit test for GDI.
+98.68 101.70 | | I have pinpointed the location of Cabal's data core.
+104.08 104.58 | | Commander.
+104.96 105.60 | | Commander,  ## only heard by large_novad_f
+105.97 107.89 | | as distasteful as the idea sounds.
+109.27 112.63 | | It appears that Cabal is our best shot at stopping Tiberium contamination.
+116.12 120.24 | | Think of this as a prisoner's snatch. I want a hard target recovery of Cabal.
+120.32 124.20 | | Use whatever means you deem necessary, but get that machine intact.

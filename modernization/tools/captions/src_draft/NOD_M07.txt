@@ -1,0 +1,22 @@
+# NOD_M07  (80.1s)  sources: MOVIES02/NOD_M07.VQA
+0.15 1.11 | | Good welcome, citizens.
+1.53 11.21 | | Battle Grid Response has reported that a GDI battalion rolled into an undefended mutant camp today, killing all but a few of the long -suffering Forgotten who live there.
+11.41 19.07 | | While their diplomats talk of finding a peaceful solution, it appears GDI's appetite for the blood of innocents continues to grow.
+19.37 22.45 | | The Brotherhood asks all citizens to join them.
+22.80 26.52 | | Receive divination and fight the Great Oppressor.
+27.92 32.42 | | GDI takes no responsibility for the attack that occurred earlier today.
+#     alt large_clips_f: G .D .I. takes no responsibility for the attack that occurred earlier today.
+#     alt large_novad_f: G .D .I. takes no responsibility for the attack that occurred earlier today.
+32.84 40.30 | | We consider the Forgotten to be our allies, and they must trust us when we say this was a Brotherhood trick.
+41.91 46.51 | | Never say trust us to a mutant. The more GDI denies, the guiltier they look.
+46.75 52.37 | | The Tacitus is back in our hands. The mutants are convinced GDI is responsible for the attack.
+52.49 52.83 | | Good.
+#     alt large_clips_f: attack. Good.
+#     alt large_novad_f: attack. Good.
+54.64 55.42 | | But I am disturbed.
+58.07 62.71 | | Interrogation reveals G .D .I. may have a serum to reverse the effect of Tiberium divination.
+63.47 64.01 | | Impossible.
+64.43 69.59 | | If it is true, it could compromise the Great Plan. It must be located and destroyed.
+70.35 73.11 | | Nothing must interfere with the technology of peace.
+73.67 76.65 | | Nothing will. The mutants believe we are an ally now.
+77.72 78.36 | | Use them.

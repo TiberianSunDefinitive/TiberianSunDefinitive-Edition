@@ -30,12 +30,12 @@
 
 static uintptr_t ModuleBase = 0;
 static uint32_t ModuleSize = 0;
-static uint32_t MapImageBase = 0;
+static uint64_t MapImageBase = 0;
 
 
-static uint32_t Sync_Caller_RVA(unsigned caller)
+static uint32_t Sync_Caller_RVA(void const * caller)
 {
-	uintptr_t const address = caller;
+	uintptr_t const address = (uintptr_t)caller;
 	if (ModuleBase != 0 && address >= ModuleBase && address < ModuleBase + ModuleSize) {
 		uint32_t const rva = (uint32_t)(address - ModuleBase);
 		// The flag bit is only free because the image is far smaller than two gigabytes, so an
@@ -70,7 +70,7 @@ namespace {
 /// randomization makes the normal case, so the answer only survives in the file itself.
 /// </summary>
 /// <returns>The preferred base, or zero when the header could not be read.</returns>
-static uint32_t Sync_Preferred_Image_Base(void)
+static uintptr_t Sync_Preferred_Image_Base(void)
 {
 	char path[MAX_PATH];
 	if (GetModuleFileName(GetModuleHandle(nullptr), path, sizeof(path)) == 0) {
@@ -83,7 +83,7 @@ static uint32_t Sync_Preferred_Image_Base(void)
 		return(0);
 	}
 
-	uint32_t base = 0;
+	uintptr_t base = 0;
 	IMAGE_DOS_HEADER dos = {};
 	DWORD read = 0;
 
@@ -91,12 +91,12 @@ static uint32_t Sync_Preferred_Image_Base(void)
 		&& dos.e_magic == IMAGE_DOS_SIGNATURE
 		&& SetFilePointer(file, dos.e_lfanew, nullptr, FILE_BEGIN) != INVALID_SET_FILE_POINTER) {
 
-		IMAGE_NT_HEADERS32 nt = {};
+		IMAGE_NT_HEADERS nt = {};
 		if (ReadFile(file, &nt, sizeof(nt), &read, nullptr) && read == sizeof(nt)
 			&& nt.Signature == IMAGE_NT_SIGNATURE
-			&& nt.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
+			&& nt.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR_MAGIC) {
 
-			base = nt.OptionalHeader.ImageBase;
+			base = (uintptr_t)nt.OptionalHeader.ImageBase;
 		}
 	}
 
@@ -133,7 +133,7 @@ static char const * Sync_Describe_Caller(uint32_t rva)
 }
 
 
-void Sync_Record_Random_Impl(Random2Class const & gen, int value, int minval, int maxval, bool ranged, unsigned caller)
+void Sync_Record_Random_Impl(Random2Class const & gen, int value, int minval, int maxval, bool ranged, void const * caller)
 {
 	SyncRandomEntryType entry {};
 	entry.Frame = Frame;
@@ -149,7 +149,7 @@ void Sync_Record_Random_Impl(Random2Class const & gen, int value, int minval, in
 }
 
 
-void Sync_Record_Facing_Impl(DirType const & facing, unsigned caller)
+void Sync_Record_Facing_Impl(DirType const & facing, void const * caller)
 {
 	SyncFacingEntryType entry {};
 	entry.Frame = Frame;
@@ -160,7 +160,7 @@ void Sync_Record_Facing_Impl(DirType const & facing, unsigned caller)
 }
 
 
-void Sync_Record_Target_Impl(AbstractClass const & subject, AbstractClass const * target, unsigned caller)
+void Sync_Record_Target_Impl(AbstractClass const & subject, AbstractClass const * target, void const * caller)
 {
 	SyncTargetEntryType entry {};
 	entry.Frame = Frame;
@@ -173,7 +173,7 @@ void Sync_Record_Target_Impl(AbstractClass const & subject, AbstractClass const 
 }
 
 
-void Sync_Record_Mission_Impl(ObjectClass const & subject, int before, int after, int kind, unsigned caller)
+void Sync_Record_Mission_Impl(ObjectClass const & subject, int before, int after, int kind, void const * caller)
 {
 	SyncMissionEntryType entry {};
 	entry.Frame = Frame;
@@ -187,7 +187,7 @@ void Sync_Record_Mission_Impl(ObjectClass const & subject, int before, int after
 }
 
 
-void Sync_Record_Anim_Impl(AnimClass const & anim, Coord const & coord, unsigned caller)
+void Sync_Record_Anim_Impl(AnimClass const & anim, Coord const & coord, void const * caller)
 {
 	SyncAnimEntryType entry {};
 	entry.Frame = Frame;

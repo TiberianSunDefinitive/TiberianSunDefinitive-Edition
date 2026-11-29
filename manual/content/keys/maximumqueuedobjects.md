@@ -1,12 +1,11 @@
 ---
 key: MaximumQueuedObjects
-summary: The most entries a production queue may hold.
+summary: Parsed value that the engine never uses.
+no_effect: true
 see_also: ["system:production"]
 when_omitted:
   kind: value
   value: "5"
 ---
 
-The count is of entries waiting behind the object under construction, not of objects outstanding, so a house can have this many plus one on order for each kind of object. An order that would exceed it is dropped and plays [`ScoldSound`](/keys/scoldsound/) for a player-controlled house.
-
-Structures are never queued, so the value has no bearing on them; [the queue](/systems/production/#the-queue) covers what a second structure order does instead.
+The assignment is read and stored, and a save carries it. Nothing in production consults the value. Infantry, vehicle and aircraft orders queue without a length limit; structures are still never queued. [The queue](/systems/production/#the-queue) covers what a second structure order does instead.

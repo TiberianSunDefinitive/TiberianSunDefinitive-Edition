@@ -1,0 +1,11 @@
+# GDIM09D1  (37.3s)  sources: MOVIES01/GDIM09D1.VQA
+1.59 4.17 | | Get in there and knock this missile plant out, Mac.
+4.31 6.75 | | Its destructive power is hard to believe.
+7.45 11.27 | | If there really is a Tacitus, and Kane has it, we'll lose.
+16.98 17.54 | | I  ## only heard by large_novad_f
+17.49 18.31 | | And I hate to lose.  ## low-confidence 0.25
+20.48 25.70 | | Evasive maneuvers, manual override. Nod forces have deployed an unidentified fighter prototype, sir.
+25.98 28.12 | | All forces, converge in the missile plant.
+30.93 33.17 | | That's not really fair advice, we're gonna use UFOs.
+#     alt large_novad_f: I'll
+33.29 36.11 | | I'll write a letter of complaint sir, if we make it out alive.

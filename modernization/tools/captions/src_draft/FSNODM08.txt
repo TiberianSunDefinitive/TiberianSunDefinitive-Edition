@@ -1,0 +1,36 @@
+# FSNODM08  (95.5s)  sources: MOVIES03/FSNODM08.VQA
+0.78 2.46 | | Have you reached your decision, Cortez?
+3.99 4.45 | | Yes.
+5.04 5.56 | | Yes.  ## only heard by large_novad_f
+5.91 6.67 | | I cease fire.  ## low-confidence 0.28
+#     alt large_clips_f: A ceasefire.
+#     alt large_novad_f: A ceasefire.
+7.80 11.72 | | A joint operation to neutralize the genie you people let out of the bottle.
+11.98 13.94 | | May God have mercy on us all.
+14.92 15.44 | | But  ## only heard by large_novad_f
+15.48 16.72 | | Do you listen to me, Slavic?
+#     alt large_clips_f: But you listen to me, Slavic.
+#     alt large_novad_f: But you listen to me, Slavik.
+17.78 19.72 | | They used to call you the Serbian Wolf, right?
+21.78 24.82 | | Bite me and I'll put you down like I would any wild dog.
+25.68 28.50 | | This is a joint command, little nod, soldier boy.
+29.24 31.00 | | Brought on by your incompetence.
+31.78 32.52 | | Remember that.
+33.46 35.06 | | You'll find I need to bite only once.
+#     alt large_clips_f: You'll find I need to buy the only ones.
+36.15 37.43 | | And I always aim for the throat.
+39.22 42.42 | | I would have never approached you, Cortez, if the situation wasn't so desperate.
+46.72 47.14 | | When  ## only heard by large_novad_f
+47.12 48.06 | | when Cabal has been dealt with.
+49.88 51.30 | | There will be reckoning for Cortez.
+52.53 53.93 | | He has made an enemy today.
+57.17 60.83 | | Cabal's core component has been located through the use of both Nod and GDI data.
+61.63 66.55 | | It is too well defended for a direct assault, so we have to attack its support facility first.
+67.15 69.23 | | GDI is handling the cyborg production station.
+69.93 72.29 | | We will deal with Cabal's Tiberian harvesting station.
+73.13 73.61 | | Eva?
+74.61 77.49 | | Cabal's primary harvesting facility must be destroyed.
+77.94 81.24 | | A non -civilian town in this sector is also at risk.
+82.22 88.54 | | Cabal is likely to target the town for cyborg recruitment, destroy the facility, and defend the civilians.
+89.16 90.88 | | I want a hard target sweep, Commander.
+91.46 93.74 | | Wipe Cabal's forces from the face of the Earth.

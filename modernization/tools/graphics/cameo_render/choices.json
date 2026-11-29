@@ -1,0 +1,487 @@
+{
+ "APCHICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Harpy voxel (APACHE.VXL has no rotor section and the library has no rotor model) with a procedural rotor disc, motion-blurred blades and hub drawn at the mast; smaller and softer than the cameo."
+ },
+ "APCICON": {
+  "method": "vox",
+  "grade": "good",
+  "note": "Clean smoothed render, same three-quarter pose and size as the cameo; less hull detail than the pre-rendered original."
+ },
+ "ARTYICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Hull + turret + barrel assembled; pose approximates the cameo, the voxel barrel is shorter and blockier than the cameo gun."
+ },
+ "BGGYICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Right subject and pose; the game voxel is a simpler buggy without the cameo track and guard detail."
+ },
+ "CRRYICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Orca Transport voxel on the GDI sky backdrop; the cameo is a longer, more detailed pre-render, pose close."
+ },
+ "CYCLICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Attack Cycle matches colours; the voxel bike is chunkier and seen from a different side than the cameo. No longer clipped by the frame."
+ },
+ "HARVICON": {
+  "method": "vox",
+  "grade": "good",
+  "note": "Harvester with claws and hopper, framed like the cameo."
+ },
+ "HMECICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Mammoth Mk II, all 13 sections from HVA frame 0; no longer clipped at the top; the cameo is a more spindly pre-render."
+ },
+ "HOVRICON": {
+  "method": "vox",
+  "grade": "weak",
+  "note": "Hover MLRS: the game voxel really is a hull with a turret whose launchers are two upright tubes (HVRTUR); dark indices are lifted so they read as metal, but the red-lit rocket pods of the cameo are not in the game model and cannot be made without art the game does not have."
+ },
+ "LPSTICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Mobile Sensor Array: original cut-out (the voxel is the folded crane truck, no mast)."
+ },
+ "MCVICON": {
+  "method": "vox",
+  "grade": "good",
+  "note": "MCV with the large rear roll, framed like the cameo."
+ },
+ "MEMPICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Mobile EMP: original cut-out (the voxel is a different vehicle)."
+ },
+ "MSTLICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Mobile Stealth Generator in the Nod charcoal ramp (same as STNK); the blue emissive dome is a procedural overlay at the dome position."
+ },
+ "MWARICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Mobile War Factory voxel, pose and size matched; blockier and a different silhouette than the cameo truck."
+ },
+ "OBMBICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Orca Bomber on the sky variant; cockpit glass palette violet replaced by a dark blue-grey; the cameo is a lower, longer pre-render."
+ },
+ "ORCAICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Orca Fighter on the sky variant with the shared GDI ramp; the voxel is compact so it fills less of the frame than the cameo."
+ },
+ "OTRNICON": {
+  "method": "vox",
+  "grade": "good",
+  "note": "Carryall with four rotor pods, framed like the original."
+ },
+ "PROICON": {
+  "method": "vox",
+  "grade": "weak",
+  "note": "Banshee: the SCRIN voxel is a thick, rounded slab, so it still reads as a soft red-grey craft rather than the swept wing of the cameo."
+ },
+ "RBOTICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Repair vehicle from REPAIR.VXL; the cameo repair arm is not in the voxel, so it reads as a generic red tank."
+ },
+ "SAPCICON": {
+  "method": "vox",
+  "grade": "good",
+  "note": "Subterranean APC with drill nose, pose close to the cameo."
+ },
+ "SONIICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Disruptor hull + both SONICTUR layers; the cameo emitter dish is a pre-rendered effect the voxel only approximates."
+ },
+ "STNKICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Lower pose (elevation 27) with cyan sensor lights added as emissive dots; still blockier than the cameo."
+ },
+ "SUBTICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Devil's Tongue: original cut-out (the voxel is a plain slab)."
+ },
+ "TICKICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Tick Tank with turret and barrel; 6x supersampling + unsharp; the cameo has far more battle-worn detail."
+ },
+ "WEEDICON": {
+  "method": "vox",
+  "grade": "acceptable",
+  "note": "Weed Eater, correct model and Nod colours, no longer clipped by the left edge."
+ },
+ "APWRICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "Sprite with the power-station animation overlay, fills the frame."
+ },
+ "BRRKICON": {
+  "method": "spr",
+  "grade": "acceptable",
+  "note": "Sprite is wide and low; fills the frame now; the cameo shows the flag."
+ },
+ "CHAMICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Mutant Hijacker: sprite is a 15x30 px figure; the cameo is a close-up portrait, so the original cut-out is better."
+ },
+ "CHEMICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Super weapon icon: the whole missile is kept, the grid is removed by its exact palette, so the solid green body survives."
+ },
+ "CLCKICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "Dome and spikes from the building sprite plus its animation."
+ },
+ "CYBCICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Cyborg Commando: the sprite is far smaller than the close-up cameo; original cut-out used."
+ },
+ "CYBIICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Cyborg: original cut-out with the median-backdrop subtraction; legs and rifle are now solid."
+ },
+ "DETNICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Hunter-Seeker special icon: droid cut-out, the reticle is redrawn as a clean vector overlay (ring, ticks, crosshair, red sector)."
+ },
+ "E1ICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Light Infantry: sprite is a 15x20 px figure in another pose; original cut-out used (user directive: pose and zoom match the original)."
+ },
+ "E2ICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Disc Thrower: original cut-out (sprite too small)."
+ },
+ "E4ICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Rocket Infantry: original cut-out."
+ },
+ "EMPICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "EMP Cannon: the building sprite lacks its voxel turret, original cut-out used."
+ },
+ "ENGNICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Engineer: original cut-out."
+ },
+ "FIXICON": {
+  "method": "spr",
+  "grade": "acceptable",
+  "note": "Pad drawn with the BibShape slab; looks different from the cameo's plain grey disc."
+ },
+ "FSDICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "Firestorm generator with its energy animation."
+ },
+ "FSPICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Firestorm wall: the sprite is 29x16 px; original cut-out used."
+ },
+ "FSTDICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Super weapon icon, original cut-out."
+ },
+ "GAT2ICON": {
+  "method": "spr",
+  "grade": "acceptable",
+  "note": "Gate sprite, thin; fills the width."
+ },
+ "GATEICON": {
+  "method": "spr",
+  "grade": "acceptable",
+  "note": "Gate sprite, thin; fills the width."
+ },
+ "GOSTICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Ghost Stalker portrait cut from its green grid with the exact grid palette."
+ },
+ "HANDICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Hand of Nod: original cut-out; the sprite is sparse red outlines. A little floor-coloured debris remains under the right edge."
+ },
+ "HELIICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "Helipad with its bib slab and animation parts."
+ },
+ "IONCICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Ion Cannon icon: original cut-out; the black patch is gone, thin struts intact."
+ },
+ "JJETICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Jumpjet: original cut-out; the dark flame region is partly lost."
+ },
+ "JUGGICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Juggernaut: the sprite is a 20 px walker; original cut-out used, mud under the feet peeled, a few dark leg pixels lost."
+ },
+ "LASRICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Laser fence post: the sprite shows only the post, the cameo shows the beams; original cut-out."
+ },
+ "LIMPICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Limpet drone: original cut-out."
+ },
+ "LITEICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Light post: original cut-out."
+ },
+ "MEDIICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Medic: original cut-out."
+ },
+ "MLTIICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Multi-Missile icon, original cut-out."
+ },
+ "MMCHICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Titan: the SHP is legs only (the gun is the voxel MMCHBARL), so the original cut-out is used; a few dark leg pixels lost."
+ },
+ "MSSLICON": {
+  "method": "spr",
+  "grade": "acceptable",
+  "note": "Doors closed in the sprite; the cameo shows them open at a closer angle."
+ },
+ "MUTCICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Three mutant portraits: whole cameo kept, grid backdrop replaced."
+ },
+ "NGA2ICON": {
+  "method": "spr",
+  "grade": "acceptable",
+  "note": "Gate sprite; fills the width."
+ },
+ "NGATICON": {
+  "method": "spr",
+  "grade": "acceptable",
+  "note": "Gate sprite; fills the width."
+ },
+ "NHPDICON": {
+  "method": "spr",
+  "grade": "acceptable",
+  "note": "Nod helipad with bib and animation, now scaled to the frame."
+ },
+ "NPWRICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "Power plant sprite with animation."
+ },
+ "NRADICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "Radar with the dish animation overlay."
+ },
+ "NSPTICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "Light tower with the searchlight cone added (red-tinted)."
+ },
+ "NTCHICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "Tech center with its overlay."
+ },
+ "NWALICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Nod wall: the sprite is a few pixels of wall pieces, original cut-out used."
+ },
+ "NWEPICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "War factory sprite, framed like the cameo."
+ },
+ "OBLIICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "Obelisk with laser animation parts."
+ },
+ "PAVEICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Pavement: grey slab only (the dark soil that read as table legs is dropped); the slab edge is slightly washed."
+ },
+ "PLTICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Nod laser turret: its gun is a voxel (LASER), the sprite is only the base; original cut-out used."
+ },
+ "PLUGICON": {
+  "method": "spr",
+  "grade": "acceptable",
+  "note": "Upgrade center scaled to about 92 percent of the width."
+ },
+ "PODSICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Drop Pod icon: original cut-out; the black wall slab is gone, thin legs partly lost."
+ },
+ "POWRICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "Power plant with its animation."
+ },
+ "PULSICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "E.M. Pulse icon, original cut-out; now on the neutral theme like the EMP Cannon."
+ },
+ "RAD1ICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Radar plug upgrade icon: whole building + pad + arrow kept; slight mud fringe at the bottom edge."
+ },
+ "RAD2ICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Radar plug upgrade icon: whole building + pad + arrow kept; slight mud fringe at the bottom edge."
+ },
+ "RAD3ICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Radar plug upgrade icon: whole building + pad + arrow kept; slight mud fringe at the bottom edge."
+ },
+ "RADRICON": {
+  "method": "spr",
+  "grade": "acceptable",
+  "note": "Radar tower scaled to the frame; the sprite is a lower view than the cameo."
+ },
+ "REAPICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Cyborg Reaper: original cut-out."
+ },
+ "REFICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Refinery: original cut-out (the sprite is a smaller, different view)."
+ },
+ "SAMICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "SAM site: the sprite lacks its missile launcher; original cut-out; the base triangle is slightly speckled."
+ },
+ "SBAGICON": {
+  "method": "proc",
+  "grade": "acceptable",
+  "note": "Procedural: two courses of rounded pillow sandbags (height field, lit and ambient-occluded, tied ends), colours from the original; reads as sandbags but is a clean stand-in, not the cameo drawing."
+ },
+ "SILOICON": {
+  "method": "spr",
+  "grade": "acceptable",
+  "note": "Silo sprite scaled to the frame; the sprite dome is brown, re-tinted blue-grey by colour class to match the cameo."
+ },
+ "SMCHICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Wolverine: the sprite is 19x30 px, the original cut-out is far clearer."
+ },
+ "SPOTICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "Light tower with the searchlight cone added (warm)."
+ },
+ "TECHICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "Tech center."
+ },
+ "TMPLICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Temple of Nod: original cut-out; the sprite is a different angle and smaller than the cameo crop."
+ },
+ "TOWRICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "Component tower."
+ },
+ "TURBICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Power turbine upgrade icon: all three turbines + arrow kept; slight mud fringe at the base."
+ },
+ "TWR1ICON": {
+  "method": "alt",
+  "grade": "weak",
+  "note": "Tower upgrade icon: gun, arrow and pad kept, but the near-black gun barrels are partly transparent because they match the old black wall, and the pad has floor-coloured flecks."
+ },
+ "TWR2ICON": {
+  "method": "alt",
+  "grade": "weak",
+  "note": "Tower upgrade icon: gun and arrow kept, but the pad is thinned by the mud peel and still has a few floor-coloured flecks at its sides, so it reads as damaged."
+ },
+ "TWR3ICON": {
+  "method": "alt",
+  "grade": "weak",
+  "note": "Tower upgrade icon: gun and arrow kept, but the pad is thinned by the mud peel and still has a few floor-coloured flecks at its sides, so it reads as damaged."
+ },
+ "UMAGICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Umagon portrait cut from its green grid with the exact grid palette."
+ },
+ "WALLICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Concrete wall: the sprite is a few pixels, original cut-out used."
+ },
+ "WASTICON": {
+  "method": "spr",
+  "grade": "acceptable",
+  "note": "Waste facility sprite with animation overlays, now scaled to fill the frame (was 30 percent); the cameo also shows loose barrels."
+ },
+ "WEAPICON": {
+  "method": "spr",
+  "grade": "good",
+  "note": "Weapons factory sprite, matches the cameo framing."
+ },
+ "WEATICON": {
+  "method": "alt",
+  "grade": "acceptable",
+  "note": "Chem spray infantry: original cut-out."
+ }
+}

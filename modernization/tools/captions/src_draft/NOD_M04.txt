@@ -1,0 +1,43 @@
+# NOD_M04  (162.9s)  sources: MOVIES02/NOD_M04.VQA
+0.00 2.12 | | Brotherhood!  ## only heard by large_novad_f
+1.33 1.89 | | Brotherhood!
+3.70 8.42 | | We are whole again!  ## only heard by large_novad_f
+13.00 20.22 | | The sickness has been cut out!  ## only heard by large_novad_f
+32.24 43.30 | | In the name of Cain! Cain lives and dies! In the name of Cain! Cain lives and dies! In the name of Cain! Cain lives! Cain lives!  ## only heard by large_novad_f
+48.74 50.28 | | You're the thumb of Saul.  ## only heard by large_novad_f
+51.24 53.06 | | You can't kill the Messiah.  ## only heard by large_novad_f
+66.08 69.58 | | I have returned, never  ## low-confidence 0.06
+69.46 70.90 | | Never to leave your side again.
+73.59 75.23 | | GDI sought to destroy me.
+75.42 76.64 | | but  ## only heard by large_novad_f
+76.47 77.95 | | But they have only made me stronger.
+80.26 85.28 | | Today, we march forward into our future, a stronger people.
+85.50 86.74 | | a  ## only heard by large_novad_f
+86.48 90.96 | | A divine people, enhanced for the Tiberium world!  ## low-confidence 0.32
+#     alt large_clips_f: A DIVINE PEOPLE! And hats for the Tiberium world!
+#     alt large_novad_f: divine people, People, enhance for the Tiberium world.
+92.76 93.76 | | The time has come!
+93.84 94.78 | | to  ## only heard by large_novad_f
+95.09 96.55 | | This world is our own!  ## low-confidence 0.13
+#     alt large_clips_f: this world as our own.
+#     alt large_novad_f: claim this world as our own.
+97.84 98.78 | | The time has come!
+#     alt large_clips_f: has come!
+98.84 101.54 | | to destroy GDI.  ## only heard by large_novad_f
+103.20 110.10 | | One vision, one purpose. Peace through power. Peace through power.  ## only heard by large_novad_f
+118.66 119.22 | | You  ## only heard by large_novad_f
+119.41 120.03 | | You have done well.  ## only heard by large_clips_f
+120.56 121.12 | | We  ## only heard by large_novad_f
+121.04 122.00 | | We have waited a long time.
+122.54 123.10 | | All  ## only heard by large_novad_f
+123.12 125.56 | | All of the pieces are in place for our final victory.
+126.96 127.56 | | Except one.
+128.64 129.20 | | Our  ## only heard by large_novad_f
+129.14 136.60 | | Our temple at Sarajevo must be recaptured. GDI is excavating and is getting dangerously close to something they must not discover.
+137.46 140.14 | | General Vega is attempting to reach the site from the north.
+140.26 143.38 | | Once you have recaptured the temple, I will give you further instructions.
+143.86 146.26 | | GDI has made Sarajevo secure territory.
+147.18 150.84 | | Destroying their comm center here will prevent them from learning command as well.
+151.48 153.90 | | If we start from the south, we can cut off their reinforcements.
+155.57 157.13 | | There's no time to start in the South.
+157.65 160.05 | | GDI is too close to excavating our secrets.

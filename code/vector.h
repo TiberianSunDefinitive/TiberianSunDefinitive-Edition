@@ -518,13 +518,20 @@ class DynamicVectorClass : public VectorClass<T>
 			stream.Serialize(count);
 
 			if (stream.Is_Loading()) {
-				if (count < 0) {
+				/*
+				 * A misaligned older save can hand back an enormous length. Refuse it
+				 * rather than throwing from the allocator.
+				 */
+				if (count < 0 || count > 1000000) {
 					stream.Fail();
 					return;
 				}
 				Clear();
 				if (count > 0) {
-					Resize(count);
+					if (!Resize(count)) {
+						stream.Fail();
+						return;
+					}
 				}
 				ActiveCount = count;
 			}

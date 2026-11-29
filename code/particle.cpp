@@ -28,6 +28,8 @@
 #include "dsurface.h"
 #include "globals.h"
 #include "goptions.h"
+#include "gpupost.h"
+#include "gamemode.h"
 #include "house.h"
 #include "houstype.h"
 #include "inline.h"
@@ -39,11 +41,13 @@
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
+#include "shaderfx.h"
 #include "sun.h"
 #include "surface.h"
 #include "tactical.h"
 #include "tracker.h"
 #include "unit.h"
+#include "warhead.h"
 #include "wave.h"
 #include "zbuffer.h"
 
@@ -89,7 +93,8 @@ ParticleClass::ParticleClass(ParticleTypeClass const * type, Coord const & origi
 	StateAI(Class->StartStateAI),
 	Translucency(Class->Translucency),
 	WasSaved(false),
-	IsToDie(false)
+	IsToDie(false),
+	CreditHouse(-1)
 {
 	Create_ID();
 	Particles.Add(this);
@@ -177,7 +182,8 @@ ParticleClass::ParticleClass(void) :
 	StateAI(0),
 	Translucency(0),
 	WasSaved(false),
-	IsToDie(false)
+	IsToDie(false),
+	CreditHouse(-1)
 {
 	Particles.Add(this);
 }
@@ -318,12 +324,16 @@ void ParticleClass::Gas_Behavior_AI(void)
 	if (Class->BehavesLike != BEHAVIOR_WEAKGAS && RemainingDC == 0) {
 		if (Class->Damage) {
 			RemainingDC = Class->MaxDC;
+			int const credit = GameModes::Arena_Credit(CreditHouse);
 			ObjectClass * occupier = Map[Get_Coord()].Cell_Occupier();
 			while (occupier) {
 				Coord delta = Get_Coord() - occupier->Get_Coord();
 				ObjectClass * next = occupier->Next;
 				Coord ocoord = occupier->Get_Coord();
 				ResultType result = RESULT_NONE;
+				// Only soldiers and the crews of vehicles leave a visceroid behind; read before the hit can delete the object.
+				TechnoClass const * occupier_techno = occupier->Is_Techno() ? (TechnoClass const *)occupier : NULL;
+				bool const crewed = occupier->RTTI == RTTI_INFANTRY || (occupier_techno != NULL && occupier_techno->Techno_Type_Class() != NULL && occupier_techno->Techno_Type_Class()->IsCrew);
 				if (occupier->IsActive) {
 					if (occupier->Strength > 0) {
 						int damage = Class->Damage;
@@ -333,7 +343,7 @@ void ParticleClass::Gas_Behavior_AI(void)
 				occupier = next;
 
 				if (result == RESULT_DESTROYED) {
-					if (Scen->IsTiberiumDeathToVisceroid) {
+					if (Scen->IsTiberiumDeathToVisceroid && crewed) {
 						UnitClass * visc = new UnitClass(Rule->SmallVisceroid, House_From_HousesType(HouseTypeClass::From_Name("Neutral")));
 						if (visc) {
 							Coord coord = Map[ocoord].Cell_Coord();
@@ -346,6 +356,7 @@ void ParticleClass::Gas_Behavior_AI(void)
 					}
 				}
 			}
+			GameModes::Arena_Credit(credit);
 		}
 	}
 	if (((Class->MaxEC - RemainingEC + Fetch_ID()) % (Class->StateAIAdvance + (Fetch_ID() & 1))) == 0) {
@@ -566,7 +577,13 @@ void ParticleClass::Fire_Behavior_AI(void)
 				int damage = ptype->Damage;
 				if ( optr->Strength > 0 && optr->IsActive && optr != System->Source_Object() )
 				{
-					optr->Take_Damage(damage, dist / 10, ptype->Warhead, 0, 0, 0);
+					// A warhead that reaches garrisons (Definitive rules only) credits the flame's firer; the original passes none.
+					TechnoClass * source = NULL;
+					AbstractClass * firer = System->Source_Object();
+					if (ptype->Warhead != NULL && ptype->Warhead->GarrisonDamage > 0 && firer != NULL && firer->Is_Techno()) {
+						source = static_cast<TechnoClass *>(firer);
+					}
+					optr->Take_Damage(damage, dist / 10, ptype->Warhead, source, 0, 0);
 				}
 				optr = optr->Next;
 			}
@@ -662,9 +679,14 @@ void ParticleClass::Behavior_AI(void)
 void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
 	if (Options.DetailLevel != 0 || Class->BehavesLike != BEHAVIOR_SMOKE && Class->BehavesLike != BEHAVIOR_SPARK) {
-		if (Debug_Map || MainWindow == 0 || !Scen->Special.IsFogOfWar || !Map.Is_Fogged((Coord const &)PositionCoord)) {
+		if (Debug_Map || MainWindow == 0 || !Scen->Special.IsFogOfWar || !Map.Is_Fogged_Apparent((Coord const &)PositionCoord)) {
 
 			if (Class->BehavesLike != BEHAVIOR_SPARK && Class->BehavesLike != BEHAVIOR_RAILGUN) {
+				// GPU world view: gas and smoke particles as shader clouds at the same place for the
+				// same life (shaderfx.h group E / C); the sprite is then not drawn.
+				if (LogicalSurface == CompositeSurface && ShaderFX::Particle_Cloud(*this)) {
+					return;
+				}
 				int height_offset = -15 - TacticalMap->Z_Lepton_To_Pixel(Height);
 				ShapeSet const * shape = (ShapeSet const *)Get_Image_Data();
 				if (shape != NULL) {
@@ -692,18 +714,37 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 						Point2D depth_point = pixel - Point2D(0, DepthBuffer->Get_Bounds().Y);
 						int zdepth = (unsigned short)(DepthBuffer->Get_Bounds().Y + DepthBuffer->Get_Scroll_Delta(pixel.Y)) - TacticalMap->Z_Lepton_To_Pixel(PositionCoord.Z) - 50;
 						int depth = *(unsigned short*)DepthBuffer->Get_Buffer_Offset(depth_point);
-						if (zdepth < depth) {
-							RGBClass color1 = ColorIndex == 0 ? Color : Class->ColorList[ColorIndex];
-							RGBClass color2 = Class->ColorList[ColorIndex + 1];
-							int red = color1.Get_Red() * (1.0 - ColorAccum) + color2.Get_Red() * ColorAccum;
-							int green = color1.Get_Green() * (1.0 - ColorAccum) + color2.Get_Green() * ColorAccum;
-							int blue = color1.Get_Blue() * (1.0 - ColorAccum) + color2.Get_Blue() * ColorAccum;
+						// GPU world view: the CPU depth buffer holds no tiles or sprites; the pixel goes to the
+						// GPU world list and is tested there against the world depth (same z, same rule).
+						bool const gpu_fx = GpuPost_Fx_Recording() && LogicalSurface == CompositeSurface;
+						if (gpu_fx || zdepth < depth) {
+							int red, green, blue;
+							if (Color.Get_Red() != 0 || Color.Get_Green() != 0 || Color.Get_Blue() != 0) {
+								float fade = (Class->MaxEC > 0) ? std::clamp((float)RemainingEC / (float)Class->MaxEC, 0.0f, 1.0f) : 1.0f;
+								red = (int)(Color.Get_Red() * fade);
+								green = (int)(Color.Get_Green() * fade);
+								blue = (int)(Color.Get_Blue() * fade);
+							} else {
+								RGBClass color1 = ColorIndex == 0 ? Color : Class->ColorList[ColorIndex];
+								RGBClass color2 = Class->ColorList[ColorIndex + 1];
+								red = color1.Get_Red() * (1.0 - ColorAccum) + color2.Get_Red() * ColorAccum;
+								green = color1.Get_Green() * (1.0 - ColorAccum) + color2.Get_Green() * ColorAccum;
+								blue = color1.Get_Blue() * (1.0 - ColorAccum) + color2.Get_Blue() * ColorAccum;
+							}
 							if (alpha < 127) {
 								red = (int)(red * alpha) >> 7;
 								green = (int)(green * alpha) >> 7;
 								blue = (int)(blue * alpha) >> 7;
 							}
-							LogicalSurface->Put_Pixel(pixel, (unsigned short)DSurface::Build_Hicolor_Pixel(red, green, blue));
+							if (gpu_fx && Class->BehavesLike == BEHAVIOR_RAILGUN && ShaderFX::Rail_Particle(*this, red, green, blue)) {
+								// Railgun coil: a soft glow at the particle (shaderfx.h) instead of one pixel.
+							} else if (gpu_fx) {
+								GpuPost_Fx_Pixel(GPU_FX_WORLD, GPU_FX_ALPHA, pixel.X - TacticalRect.X, pixel.Y - TacticalRect.Y,
+									(float)std::clamp(red, 0, 255) / 255.0f, (float)std::clamp(green, 0, 255) / 255.0f, (float)std::clamp(blue, 0, 255) / 255.0f, 1.0f,
+									GpuPost_Fx_Depth_From_Cpu(zdepth));
+							} else {
+								LogicalSurface->Put_Pixel(pixel, (unsigned short)DSurface::Build_Hicolor_Pixel(red, green, blue));
+							}
 						}
 					}
 				}
@@ -921,6 +962,11 @@ void ParticleClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(Translucency);
 	stream.Serialize(WasSaved);
 	stream.Serialize(IsToDie);
+	if (stream.Version() >= 0x000220) {
+		stream.Serialize(CreditHouse);
+	} else if (stream.Is_Loading()) {
+		CreditHouse = -1;
+	}
 }
 
 

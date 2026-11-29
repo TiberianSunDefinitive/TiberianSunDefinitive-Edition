@@ -1,0 +1,18 @@
+# NOD_M11  (61.3s)  sources: MOVIES02/NOD_M11.VQA
+0.53 1.95 | | I am pleased with your success.
+2.85 8.05 | | Your thoughts are my actions. The time has come to deal GDI a blow from which it cannot recover.
+9.23 10.83 | | Hammerfest must be crushed.
+11.37 13.25 | | It's their last hope, and it is well defended.
+13.65 16.33 | | The Brotherhood has been unable to penetrate the perimeter.
+17.13 19.13 | | Find a way to shut their defenses down.
+20.76 21.52 | | Cabal.  ## only heard by large_clips_f
+21.34 26.16 | | Cabal, analyze Hammerfest integrity. The systems are impenetrable.
+26.30 30.50 | | There are no weak points. The technology is without flaw.
+30.82 35.04 | | The human element, as always, is riddled with imperfection.
+35.66 40.14 | | A personnel inventory of the base has revealed an ironic coincidence.
+40.90 43.00 | | This is Jake McNeil.
+43.35 44.85 | | I believe you know his brother.
+45.21 48.79 | | He will be leading an inspection convoy outside the base perimeter.
+49.31 52.35 | | Capture a GDI outpost before the convoy arrives.
+52.81 55.97 | | Attack the convoy and prevent them from returning to the base.
+56.21 60.57 | | You must not be detected. Destroy only what is necessary for the capture.

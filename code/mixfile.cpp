@@ -41,6 +41,7 @@
  *   MixFileClass::~MixFileClass -- Destructor for the mixfile object.                         *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+#include "tc_engine_glue.h"
 #include "always.h"
 
 #include "mixfile.h"
@@ -55,6 +56,10 @@
 #include "pkstraw.h"
 #include "shastraw.h"
 #include "xstraw.h"
+#include <string>
+#include <vector>
+#include <unordered_map>
+#include <cctype>
 
 
 //template<class T> int Compare(T const *obj1, T const *obj2) {
@@ -70,6 +75,37 @@
 */
 //template<class T>
 List<MixFileClass *> MixFileClass::List;
+
+
+namespace {
+
+struct MixAliasType
+{
+	std::string Name;
+	std::string Mix;
+	std::string Real;
+};
+
+std::vector<MixAliasType> & Mix_Aliases(void)
+{
+	static std::vector<MixAliasType> _aliases;
+	return(_aliases);
+}
+
+}
+
+
+void MixFileClass::Alias(char const * name, char const * mixname, char const * realname)
+{
+	for (MixAliasType & alias : Mix_Aliases()) {
+		if (_stricmp(alias.Name.c_str(), name) == 0) {
+			alias.Mix = mixname;
+			alias.Real = realname;
+			return;
+		}
+	}
+	Mix_Aliases().push_back({name, mixname, realname});
+}
 
 /// template class MixFileClass<CCFileClass>;
 
@@ -280,8 +316,102 @@ void const * MixFileClass::Retrieve(char const * filename)
 {
 	void * ptr = NULL;
 	Offset(filename, &ptr);
+	if (ptr != NULL) Tc32_On_Shp_Retrieved(filename, ptr);
 	return(ptr);
 };
+
+
+/// <summary>
+/// Retrieve, with a loose-file fallback. The stock Retrieve only finds files inside cached
+/// mixfiles, so art shipped as a loose file in the game folder (e.g. WEEDGUY.SHP, CHEMFLAM.SHP,
+/// CHEMSPLT.SHP) came back NULL and the object drew nothing. A loose file is read once and kept
+/// for the whole session (never freed: callers must not hand the pointer to a demand-load free).
+/// Misses are remembered so they are not probed on disk again.
+/// </summary>
+void const * MixFileClass::Retrieve_Or_Loose(char const * filename)
+{
+	void const * ptr = Retrieve(filename);
+	if (ptr != NULL || filename == NULL || *filename == '\0') return(ptr);
+
+	static std::unordered_map<std::string, void const *> _loose;
+	std::string key(filename);
+	for (char & c : key) c = (char)toupper((unsigned char)c);
+	auto found = _loose.find(key);
+	if (found != _loose.end()) return(found->second);
+
+	void * data = NULL;
+	CCFileClass file(filename);
+	if (file.Is_Available()) {
+		int size = file.Size();
+		if (size > 0) {
+			data = new char[size];
+			if (file.Read(data, size) != size) {
+				delete [] (char *)data;
+				data = NULL;
+			}
+		}
+		file.Close();
+	}
+	_loose[key] = data;
+	if (data != NULL) Tc32_On_Shp_Retrieved(filename, data);
+	return(data);
+}
+
+
+void const * MixFileClass::Retrieve_From(char const * mixname, char const * filename, PKey const * key)
+{
+	if (mixname == NULL || filename == NULL || *mixname == '\0' || *filename == '\0') return(NULL);
+
+	static std::unordered_map<std::string, void const *> _copies;
+	std::string real(filename);
+	for (char & c : real) c = (char)toupper((unsigned char)c);
+	std::string id(mixname);
+	for (char & c : id) c = (char)toupper((unsigned char)c);
+	id += '/';
+	id += real;
+	auto found = _copies.find(id);
+	if (found != _copies.end()) return(found->second);
+
+	// A mixfile opened here is closed again before returning, so other lookups never see it.
+	MixFileClass * owner = Finder(mixname);
+	MixFileClass * opened = NULL;
+	if (owner == NULL) {
+		opened = new MixFileClass(mixname, key);
+		owner = opened;
+	}
+
+	char * data = NULL;
+	if (owner->HeaderBuffer != NULL && owner->Count > 0) {
+		SubBlock search;
+		search.CRC = CRCEngine()(real.c_str(), (int)real.size());
+		SubBlock const * block = Binary_Search<SubBlock>(owner->HeaderBuffer, owner->Count, search);
+		if (block != NULL && block->Size > 0) {
+			data = new char[block->Size];
+			if (owner->Data != NULL) {
+				memcpy(data, (char const *)owner->Data + block->Offset, block->Size);
+			} else {
+				CCFileClass file(owner->Filename);
+				bool ok = file.Open(FileClass::READ);
+				if (ok) {
+					file.Bias(0);
+					file.Bias(owner->DataStart + block->Offset, block->Size);
+					file.Seek(0, SEEK_SET);
+					ok = (file.Read(data, block->Size) == block->Size);
+					file.Close();
+				}
+				if (!ok) {
+					delete [] data;
+					data = NULL;
+				}
+			}
+		}
+	}
+	delete opened;
+
+	_copies[id] = data;
+	if (data != NULL) Tc32_On_Shp_Retrieved(real.c_str(), data);
+	return(data);
+}
 
 
 /***********************************************************************************************
@@ -532,6 +662,26 @@ bool MixFileClass::Offset(char const * filename, void ** realptr, MixFileClass *
 	/*
 	**	Create the key block that will be used to binary search for the file.
 	*/
+
+	/*
+	**	A name given to a file in one particular mixfile is looked for there alone.
+	*/
+	for (MixAliasType const & alias : Mix_Aliases()) {
+		if (_stricmp(alias.Name.c_str(), filename) != 0) continue;
+		MixFileClass * owner = Finder(alias.Mix.c_str());
+		if (owner == NULL) return(false);
+		std::string real = alias.Real;
+		for (char & ch : real) ch = (char)toupper((unsigned char)ch);
+		SubBlock aliaskey;
+		aliaskey.CRC = CRCEngine()(real.c_str(), (int)real.size());
+		SubBlock * found = Binary_Search<SubBlock>(owner->HeaderBuffer, owner->Count, aliaskey);
+		if (found == NULL) return(false);
+		if (mixfile != NULL) *mixfile = owner;
+		if (size != NULL) *size = found->Size;
+		if (realptr != NULL) *realptr = (owner->Data != NULL) ? (char *)owner->Data + found->Offset : NULL;
+		if (offset != NULL) *offset = found->Offset + (owner->Data == NULL ? owner->DataStart : 0);
+		return(true);
+	}
 
 	/// Can't call strupr on a const string.
 	int crc = (CRCEngine()(strupr((char *)filename), strlen(filename))); //Calculate_CRC(strupr((char *)filename), strlen(filename));

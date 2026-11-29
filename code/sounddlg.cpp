@@ -72,16 +72,36 @@ void SoundControlsClass::Dialog(void)
 
 	if (dialog) {
 
-		SetWindowLong(dialog, DWL_USER, (LONG)&rc);
+		SetWindowLongPtr(dialog, DWLP_USER, (LONG_PTR)&rc);
 
 		OwnerDraw::Display_Dialog(dialog);
 
+		ThemeType last_playing = THEME_NONE;
 		while (rc == -1) {
 			if (OwnerDraw::Dialog_Message_Handler() == true) {
 				rc = 2;
 			}
 			if (!GameActive) {
 				Title_Screen_Restore();
+			}
+			Theme.AI();
+
+			if (GameActive && dialog != NULL) {
+				ThemeType current_playing = Theme.What_Is_Playing();
+				if (current_playing != last_playing) {
+					HWND list = GetDlgItem(dialog, IDC_SOUND_TRACKLIST);
+					if (list != NULL) {
+						int count = ListBox_GetCount(list);
+						for (int row = 0; row < count; row++) {
+							if ((ThemeType)ListBox_GetItemData(list, row) == current_playing) {
+								ListBox_SetCurSel(list, row);
+								ListBox_SetTopIndex(list, std::max(0, row - 2));
+								break;
+							}
+						}
+					}
+					last_playing = current_playing;
+				}
 			}
 		}
 
@@ -106,9 +126,9 @@ void SoundControlsClass::Dialog(void)
  *                                                                                             *
  * HISTORY:    12/31/1994 MML : Created.                                                       *
  *=============================================================================================*/
-BOOL CALLBACK SoundControlsClass::Sound_Option_Dialog_Func(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK SoundControlsClass::Sound_Option_Dialog_Func(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
-	int rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 
 	if (rc == 0) {
 		switch (message) {
@@ -178,7 +198,7 @@ BOOL CALLBACK SoundControlsClass::Sound_Option_Dialog_Func(HWND window, UINT mes
 							ListBox_ResetContent(list);
 
 							for (ThemeType index = THEME_FIRST; index < Theme.Max_Themes(); index++) {
-								if (Theme.Is_Allowed(index)) {
+								if (Theme.Is_Available(index)) {
 									char buffer[100];
 									int length = Theme.Track_Length(index);
 									char const * fullname = Theme.Full_Name(index);
@@ -210,14 +230,36 @@ BOOL CALLBACK SoundControlsClass::Sound_Option_Dialog_Func(HWND window, UINT mes
 			case WM_COMMAND:
 				switch (LOWORD(wparam)) {
 
+					case IDC_SOUND_TRACKLIST:
+						if (HIWORD(wparam) == LBN_DBLCLK) {
+							HWND list = GetDlgItem(window, IDC_SOUND_TRACKLIST);
+							if (list) {
+								int row = ListBox_GetCurSel(list);
+								if (row != LB_ERR) {
+									ThemeType theme = (ThemeType)ListBox_GetItemData(list, row);
+									Theme.Play_Song(theme);
+								}
+							}
+						}
+						break;
+
 					/*
 					**	Toggle the shuffle button.
 					*/
 					case IDC_SOUND_SHUFFLE:
-						Options.Set_Shuffle(Button_GetCheck((HWND)lparam) == BST_CHECKED);
-						if (Button_GetCheck((HWND)lparam) == BST_CHECKED) {
-							SendDlgItemMessage(window, IDC_SOUND_REPEAT, BM_SETCHECK, BST_UNCHECKED, 0);
-							Options.Set_Repeat(false);
+						{
+							bool on = (Button_GetCheck((HWND)lparam) == BST_CHECKED);
+							Options.Set_Shuffle(on);
+							if (on) {
+								SendDlgItemMessage(window, IDC_SOUND_REPEAT, BM_SETCHECK, BST_UNCHECKED, 0);
+								Options.Set_Repeat(false);
+								Theme.Set_Shuffle(true);
+								ThemeType next = Theme.Next_Song(Theme.What_Is_Playing());
+								if (next != THEME_NONE) {
+									Theme.Queue_Song(next);
+								}
+							}
+							Options.Save_Settings();
 						}
 						break;
 
@@ -225,10 +267,15 @@ BOOL CALLBACK SoundControlsClass::Sound_Option_Dialog_Func(HWND window, UINT mes
 					**	Toggle the repeat button.
 					*/
 					case IDC_SOUND_REPEAT:
-						Options.Set_Repeat(Button_GetCheck((HWND)lparam) == BST_CHECKED);
-						if (Button_GetCheck((HWND)lparam) == BST_CHECKED) {
-							SendDlgItemMessage(window, IDC_SOUND_SHUFFLE, BM_SETCHECK, BST_UNCHECKED, 0);
-							Options.Set_Shuffle(false);
+						{
+							bool on = (Button_GetCheck((HWND)lparam) == BST_CHECKED);
+							Options.Set_Repeat(on);
+							if (on) {
+								SendDlgItemMessage(window, IDC_SOUND_SHUFFLE, BM_SETCHECK, BST_UNCHECKED, 0);
+								Options.Set_Shuffle(false);
+								Theme.Set_Shuffle(false);
+							}
+							Options.Save_Settings();
 						}
 						break;
 
@@ -237,7 +284,7 @@ BOOL CALLBACK SoundControlsClass::Sound_Option_Dialog_Func(HWND window, UINT mes
 					*/
 					case IDC_SOUND_STOP:
 						if (HIWORD(wparam) == 0) {
-							Theme.Queue_Song(THEME_QUIET);
+							Theme.Stop(true);
 						}
 						break;
 
@@ -255,7 +302,8 @@ BOOL CALLBACK SoundControlsClass::Sound_Option_Dialog_Func(HWND window, UINT mes
 							if (button) {
 								Options.Set_Voice_Volume(Slider_GetPos(button) / (double)VOLUME_LEVELS, false);
 							}
-							int * res = (int *)GetWindowLong(window, DWL_USER);
+							Options.Save_Settings();
+							int * res = (int *)GetWindowLongPtr(window, DWLP_USER);
 							*res = IDOK;
 						}
 						break;
@@ -270,8 +318,7 @@ BOOL CALLBACK SoundControlsClass::Sound_Option_Dialog_Func(HWND window, UINT mes
 								int row = ListBox_GetCurSel(list);
 								if (row != LB_ERR) {
 									ThemeType theme = (ThemeType)ListBox_GetItemData(list, row);
-									Theme.Stop();
-									Theme.Queue_Song(theme);
+									Theme.Play_Song(theme);
 								}
 							}
 						}

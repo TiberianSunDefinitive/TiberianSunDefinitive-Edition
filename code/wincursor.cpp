@@ -16,7 +16,9 @@
 #include "convert.h"
 #include "globals.h"
 #include "goptions.h"
+#include "mouse.h"
 #include "shapeset.h"
+#include "vcursor.h"
 #include "video.h"
 #include "win.h"
 #include "xmouse.h"
@@ -82,6 +84,13 @@ static HCURSOR Build_Cursor(ShapeSet const * shape, int frame, int hotx, int hot
 {
 	if (shape == NULL || MouseDrawer == NULL) {
 		return(NULL);
+	}
+
+	if (shape == MouseClass::MouseShapes && Options.VectorCursor) {
+		HCURSOR vec = Vector_Cursor_Build(frame);
+		if (vec != NULL) {
+			return(vec);
+		}
 	}
 
 	Rect rect = shape->Get_Rect(frame);
@@ -288,6 +297,16 @@ void Win_Cursor_Refresh(void)
 		Win_Cursor_Set(_CurrentShape, _CurrentFrame, _CurrentHotX, _CurrentHotY,
 			MouseCursor != NULL && MouseCursor->Is_Captured());
 	}
+}
+
+
+/// <summary>
+/// Rebuilds the pointer after [Video] CursorScale or VectorCursor was changed from the options screen.
+/// </summary>
+void Win_Cursor_Rebuild(void)
+{
+	_CacheScale = 0;
+	Win_Cursor_Refresh();
 }
 
 

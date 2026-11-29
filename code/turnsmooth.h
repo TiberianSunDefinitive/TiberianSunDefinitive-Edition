@@ -1,0 +1,195 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+
+/*
+ * Pure logic of the Smooth turning option (docs/smooth_turning.md): how a vehicle's drawn angle and
+ * position are derived from the simulation's per-tick states. Presentation only: it reads facings and
+ * coordinates and never writes them. Angles are 16-bit binary angles (65536 per turn, 0 = north,
+ * clockwise, as DirType); coordinates are leptons (256 per cell), X east and Y south.
+ */
+namespace TurnSmooth
+{
+	/* Tuning constants. */
+
+	// The pose cache holds this many body facings (voxel.h VoxelFacing::CACHED_FACINGS).
+	int const CACHE_FACINGS = 128;
+
+	/*
+	 * A body angle within this many units of a cached pose (64 of 65536 is 0.35 degrees, 1/8 of a
+	 * cache step) draws from the cache; any other angle is drawn exactly and uncached.
+	 */
+	int const CACHE_SNAP_UNITS = 64;
+
+	// The drawn position never leaves the tick-to-tick straight line by more than this: 24 leptons, 0.09 cell.
+	int const MAX_OFFSET_LEPTONS = 24;
+
+	// The drawn heading never differs from the simulation's facing by more than this: 728 units, 4 degrees.
+	int const MAX_HEADING_UNITS = 728;
+
+	// The tangent heading needs a tick step of at least MIN and has full weight from FULL (leptons).
+	int const MIN_STEP_LEPTONS = 6;
+	int const FULL_STEP_LEPTONS = 14;
+
+	double const PI = 3.14159265358979323846;
+	double const UNITS_PER_TURN = 65536.0;
+
+
+	/* Angles. */
+
+	// The shortest signed turn from one angle to the other, in units: -32768 to 32767.
+	inline int Angle_Delta(unsigned short from, unsigned short to)
+	{
+		return(static_cast<int>(static_cast<short>(static_cast<unsigned short>(to - from))));
+	}
+
+	// From toward to by the shortest way, across the wrap at north, rounded to a whole unit.
+	inline unsigned short Lerp_Angle(unsigned short from, unsigned short to, double alpha)
+	{
+		double const diff = static_cast<double>(Angle_Delta(from, to));
+		return(static_cast<unsigned short>(static_cast<int>(from) + static_cast<int>(std::lround(diff * alpha))));
+	}
+
+	// The angle as radians in the voxel convention (0 = north, clockwise, as VoxelFacing).
+	inline double Radian_Of(unsigned short angle)
+	{
+		return(PI / 2.0 - static_cast<double>(angle) * (2.0 * PI / UNITS_PER_TURN));
+	}
+
+
+	/* Cached poses. */
+
+	// The nearest cached pose index of an angle.
+	inline int Cache_Index(unsigned short angle)
+	{
+		int const step = 65536 / CACHE_FACINGS;
+		return(((static_cast<int>(angle) + step / 2) / step) % CACHE_FACINGS);
+	}
+
+	// Distance in units from an angle to the centre of a cached pose.
+	inline int Cache_Error(unsigned short angle, int index)
+	{
+		int const step = 65536 / CACHE_FACINGS;
+		return(std::abs(Angle_Delta(static_cast<unsigned short>(index * step), angle)));
+	}
+
+	/*
+	 * Should a body at this angle be drawn from the pose cache (true, with its index) or exactly,
+	 * uncached (false)? Cached only where the cached pose is no more than CACHE_SNAP_UNITS away.
+	 */
+	inline bool Use_Cached_Pose(unsigned short angle, int & index)
+	{
+		index = Cache_Index(angle);
+		return(Cache_Error(angle, index) <= CACHE_SNAP_UNITS);
+	}
+
+	/* Motion. */
+
+	struct Vec
+	{
+		double X;
+		double Y;
+	};
+
+	// Cubic Hermite curve through p0 (t = 0) and p1 (t = 1) with end tangents m0 and m1.
+	inline Vec Hermite_Point(Vec p0, Vec p1, Vec m0, Vec m1, double t)
+	{
+		double const t2 = t * t;
+		double const t3 = t2 * t;
+		double const h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+		double const h10 = t3 - 2.0 * t2 + t;
+		double const h01 = -2.0 * t3 + 3.0 * t2;
+		double const h11 = t3 - t2;
+		return(Vec{h00 * p0.X + h10 * m0.X + h01 * p1.X + h11 * m1.X, h00 * p0.Y + h10 * m0.Y + h01 * p1.Y + h11 * m1.Y});
+	}
+
+	// The curve's direction of travel at t (derivative with respect to t; not normalised).
+	inline Vec Hermite_Tangent(Vec p0, Vec p1, Vec m0, Vec m1, double t)
+	{
+		double const t2 = t * t;
+		double const d00 = 6.0 * t2 - 6.0 * t;
+		double const d10 = 3.0 * t2 - 4.0 * t + 1.0;
+		double const d01 = -6.0 * t2 + 6.0 * t;
+		double const d11 = 3.0 * t2 - 2.0 * t;
+		return(Vec{d00 * p0.X + d10 * m0.X + d01 * p1.X + d11 * m1.X, d00 * p0.Y + d10 * m0.Y + d01 * p1.Y + d11 * m1.Y});
+	}
+
+	// The spline point, held to within max leptons of the straight line between the two tick positions.
+	inline Vec Cap_Offset(Vec linear, Vec spline, double max)
+	{
+		double const dx = spline.X - linear.X;
+		double const dy = spline.Y - linear.Y;
+		double const length = std::sqrt(dx * dx + dy * dy);
+		if (length <= max || length <= 0.0) {
+			return(spline);
+		}
+		double const scale = max / length;
+		return(Vec{linear.X + dx * scale, linear.Y + dy * scale});
+	}
+
+	/*
+	 * The path between two tick positions, from the tick before (older, when there was one), the
+	 * tick the drawing starts from (prev) and the tick it runs to (curr). The end tangents are the
+	 * average of the two steps at prev and the last step at curr, so steady motion stays a straight
+	 * line. The point is capped to MAX_OFFSET_LEPTONS from that line; tangent is the direction of
+	 * travel there.
+	 */
+	struct PathSample
+	{
+		Vec Point;
+		Vec Tangent;
+	};
+
+	inline PathSample Sample_Path(Vec older, bool has_older, Vec prev, Vec curr, double t)
+	{
+		Vec const step{curr.X - prev.X, curr.Y - prev.Y};
+		Vec const m0 = has_older ? Vec{(curr.X - older.X) * 0.5, (curr.Y - older.Y) * 0.5} : step;
+		Vec const linear{prev.X + step.X * t, prev.Y + step.Y * t};
+		Vec const point = Cap_Offset(linear, Hermite_Point(prev, curr, m0, step, t), static_cast<double>(MAX_OFFSET_LEPTONS));
+		return(PathSample{point, Hermite_Tangent(prev, curr, m0, step, t)});
+	}
+
+	// The 16-bit angle of a direction of travel (X east, Y south), 0 = north, clockwise.
+	inline unsigned short Heading_Of(double dx, double dy)
+	{
+		double const radian = std::atan2(-dy, dx);
+		double units = (PI / 2.0 - radian) * (UNITS_PER_TURN / (2.0 * PI));
+		units = std::fmod(units, UNITS_PER_TURN);
+		if (units < 0.0) {
+			units += UNITS_PER_TURN;
+		}
+		return(static_cast<unsigned short>(static_cast<int>(std::lround(units)) & 0xFFFF));
+	}
+
+	/*
+	 * The drawn heading of a moving vehicle: the simulation's facing nudged toward the curve's
+	 * tangent by at most MAX_HEADING_UNITS. A tangent pointing backward (reverse driving) is
+	 * turned half a turn first. A tick step shorter than MIN_STEP_LEPTONS leaves the facing alone,
+	 * and the nudge grows to its full size at FULL_STEP_LEPTONS.
+	 */
+	inline unsigned short Tangent_Heading(unsigned short facing, Vec tangent, double step_leptons)
+	{
+		double const weight = std::clamp((step_leptons - MIN_STEP_LEPTONS) / double(FULL_STEP_LEPTONS - MIN_STEP_LEPTONS), 0.0, 1.0);
+		if (weight <= 0.0 || (tangent.X == 0.0 && tangent.Y == 0.0)) {
+			return(facing);
+		}
+		unsigned short heading = Heading_Of(tangent.X, tangent.Y);
+		if (std::abs(Angle_Delta(facing, heading)) > 16384) {
+			heading = static_cast<unsigned short>(heading + 32768);
+		}
+		int const delta = std::clamp(Angle_Delta(facing, heading), -MAX_HEADING_UNITS, MAX_HEADING_UNITS);
+		return(static_cast<unsigned short>(static_cast<int>(facing) + static_cast<int>(std::lround(delta * weight))));
+	}
+}

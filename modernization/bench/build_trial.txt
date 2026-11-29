@@ -1,0 +1,28 @@
+﻿MSBuild version 17.14.51+25f168cee for .NET Framework
+
+  Checking File Globs
+  Stamping the build identity
+  ActionIds.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\ActionIds.exe
+  Autosave.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\Autosave.exe
+  ColorOps.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\ColorOps.exe
+  CpuDetect.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\CpuDetect.exe
+  Desync.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\Desync.exe
+  GameDirs.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\GameDirs.exe
+  IniContract.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\IniContract.exe
+  Language.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\code\language\Release\Language.dll
+  LcwBlock.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\LcwBlock.exe
+  LcwComp.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\LcwComp.exe
+  LogStress.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\LogStress.exe
+  NetContract.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\NetContract.exe
+  VQALib.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\lib\Release\VQALib.lib
+  bx.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\thirdparty\bgfx.cmake\cmake\bx\Release\bx.lib
+  bimg.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\thirdparty\bgfx.cmake\cmake\bimg\Release\bimg.lib
+  bgfx.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\thirdparty\bgfx.cmake\cmake\bgfx\Release\bgfx.lib
+  OpenTS.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\Game.exe
+  SosParity.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\SosParity.exe
+  SpawnContract.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\SpawnContract.exe
+  SpawnHouse.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\SpawnHouse.exe
+  SyncRec.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\SyncRec.exe
+  UnvqDec.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\UnvqDec.exe
+  VoxelDraw.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\VoxelDraw.exe
+  WdtContract.vcxproj -> C:\Westwood\SUN\OpenTS-src\build\bin\Release\WdtContract.exe

@@ -1,0 +1,7 @@
+# NOD_M09  (21.5s)  sources: MOVIES02/NOD_M09.VQA
+2.45 3.67 | | I am disappointed.
+4.53 8.85 | | There was no excuse for our capture. The Brotherhood cannot afford ignorant mistakes.
+10.39 11.51 | | McNeil will pay.
+12.03 15.83 | | Our scientists have perfected the next generation of Tiberium -based missiles.
+17.40 20.54 | | I'm transferring control. I want you to test them.
+#     alt large_novad_f: I am transferring control. I want you to test them.

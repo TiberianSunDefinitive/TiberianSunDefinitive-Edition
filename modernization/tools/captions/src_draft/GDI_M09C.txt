@@ -1,0 +1,9 @@
+# GDI_M09C  (27.1s)  sources: MOVIES01/GDI_M09C.VQA
+3.60 5.08 | | Sure you know where this train is headed?
+6.61 7.99 | | You sure you brought enough C4?
+#     alt large_clips_f: You sure you brought in a C4?
+10.32 13.70 | | There's enough explosives in the mixcar to blow us back in time.
+14.48 17.22 | | Just make sure you sink the stuff at all the power plants.
+18.14 20.26 | | No detonation until we get back above ground.
+20.98 21.44 | | Agreed?
+22.32 22.78 | | Agreed.

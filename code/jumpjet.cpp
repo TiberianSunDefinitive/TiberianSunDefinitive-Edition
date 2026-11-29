@@ -13,16 +13,20 @@
 
 #include "_map.h"
 #include "_rules.h"
+#include "aivision.h"
 #include "building.h"
+#include "builtype.h"
 #include "cell.h"
 #include "foot.h"
 #include "globals.h"
 #include "house.h"
+#include "houstype.h"
 #include "inline.h"
 #include "ion.h"
 #include "mouse.h"
 #include "rules.h"
 #include "savestream.h"
+#include "session.h"
 
 #include "layer.hh"
 
@@ -96,6 +100,17 @@ boolean STDMETHODCALLTYPE JumpjetLocomotionClass::Process(void)
 {
 	LayerType layer = In_Which_Layer();
 
+	/*
+	**	A grounded jumpjet with no orders takes off where it stands when a hostile structure
+	**	comes close. It is given its own spot as a destination, so it climbs, hovers there
+	**	while the structure stays near, and settles back down once it is not.
+	*/
+	if (CurrentState == GROUNDED && !IsMoving && !LinkedTo->IsInLimbo && !IonStormClass::Is_Ion_Storm_Active()
+		&& Hostile_Structure_Distance() <= TAKEOFF_CELLS) {
+		HeadToCoord = LinkedTo->PositionCoord;
+		IsMoving = true;
+	}
+
 	if (Is_Moving() || Is_Moving_Now()) {
 		Movement_AI();
 		if (!LinkedTo->IsActive) {
@@ -145,7 +160,9 @@ boolean STDMETHODCALLTYPE JumpjetLocomotionClass::Process(void)
 		}
 
 		if (!LinkedTo->IsDiscoveredByPlayer && LinkedTo->House != PlayerPtr) {
-			if (!Map.Is_Shrouded(LinkedTo->PositionCoord)) {
+			if (Session.Type == GAME_NORMAL) {
+				LinkedTo->Revealed_If_Seen_By_Player();
+			} else if (!Map.Is_Shrouded(LinkedTo->PositionCoord)) {
 				LinkedTo->Revealed(PlayerPtr);
 			}
 		}
@@ -333,7 +350,7 @@ void JumpjetLocomotionClass::Process_Ascent(void)
 
 	if (height >= FlightLevel) {
 		CurrentState = HOVERING;
-	} else if (height > FlightLevel / 4) {
+	} else if (height > FlightLevel / 4 && (!Rule->JumpjetHoldsNearStructures || Point2D(HeadToCoord) != Point2D(LinkedTo->PositionCoord))) {
 		TargetSpeed = Rule->JumpjetSpeed;
 		Facing.Set_Desired(DirType().Direction(LinkedTo->PositionCoord, HeadToCoord));
 	}
@@ -351,7 +368,7 @@ void JumpjetLocomotionClass::Process_Hover(void)
 		Coord headto = HeadToCoord;
 		Coord position = LinkedTo->PositionCoord;
 		if (Point2D(headto) == Point2D(position)) {
-			if (LinkedTo->TarCom == NULL) {
+			if (LinkedTo->TarCom == NULL && !Hold_Altitude()) {
 				CurrentState = DESCENDING;
 			}
 		} else {
@@ -383,7 +400,7 @@ void JumpjetLocomotionClass::Process_Cruise(void)
 		LinkedTo->IsDown = false;
 		LinkedTo->Set_Coord(position);
 		LinkedTo->IsDown = down;
-		if (LinkedTo->TarCom == NULL) {
+		if (LinkedTo->TarCom == NULL && !Hold_Altitude()) {
 			FlightLevel = 0;
 			CurrentState = DESCENDING;
 		} else {
@@ -391,7 +408,7 @@ void JumpjetLocomotionClass::Process_Cruise(void)
 		}
 	} else if (distance < CELL_LEPTON) {
 		TargetSpeed = Rule->JumpjetSpeed * 0.3;
-		if (LinkedTo->TarCom == NULL) {
+		if (LinkedTo->TarCom == NULL && !Hold_Altitude()) {
 			FlightLevel = Rule->JumpjetCruiseHeight * 0.75;
 		}
 	} else if (distance < CELL_LEPTON * 2) {
@@ -709,4 +726,82 @@ Coord STDMETHODCALLTYPE JumpjetLocomotionClass::Head_To_Coord(void)
 	} else {
 		return(HeadToCoord);
 	}
+}
+
+/// <summary>
+/// How far, in cells, the nearest hostile structure the owner knows of is from the jumpjet.
+/// Hostile means an unallied side's structure; civilian buildings and walls do not count.
+/// Looked up every HOSTILE_CHECK_FRAMES frames, with the units spread across those frames.
+/// Without [General] JumpjetHoldsNearStructures it is always 1000, so a jumpjet behaves as in the original.
+/// </summary>
+int JumpjetLocomotionClass::Hostile_Structure_Distance(void)
+{
+	if (!Rule->JumpjetHoldsNearStructures || LinkedTo == NULL || LinkedTo->House == NULL) {
+		return(1000);
+	}
+	if (Frame - HostileCheckFrame < HOSTILE_CHECK_FRAMES && Frame >= HostileCheckFrame) {
+		return(HostileDistance);
+	}
+	HostileCheckFrame = Frame;
+
+	HouseClass * house = LinkedTo->House;
+	bool human = house->Is_Human_Player();
+	Cell here = LinkedTo->Center_Coord().As_Cell();
+	int best = 1000;
+
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass const * building = Buildings[index];
+		if (building == NULL || !building->IsActive || building->IsInLimbo || building->Strength <= 0 || building->House == NULL) {
+			continue;
+		}
+		BuildingTypeClass const * type = building->Class;
+		if (type->IsWall || type->IsInvisibleInGame || type->IsLaserFence) {
+			continue;
+		}
+		if (house->Is_Ally(building->House) || (building->House->Class != NULL && building->House->Class->IsMultiplayPassive)) {
+			continue;
+		}
+
+		Cell corner = building->PositionCoord.As_Cell();
+		int dx = 0;
+		int dy = 0;
+		if (here.X < corner.X) {
+			dx = corner.X - here.X;
+		} else if (here.X >= corner.X + type->Width()) {
+			dx = here.X - (corner.X + type->Width() - 1);
+		}
+		if (here.Y < corner.Y) {
+			dy = corner.Y - here.Y;
+		} else if (here.Y >= corner.Y + type->Height()) {
+			dy = here.Y - (corner.Y + type->Height() - 1);
+		}
+		int dist = std::max(dx, dy);
+		if (dist >= best || dist > HOLD_CELLS) {
+			continue;
+		}
+
+		// Only what the owner knows is there. The shroud is the local player's, so it stands for a
+		// human house only where that house is the one human; a network match counts every structure.
+		bool const local_view = Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH;
+		if (human ? (local_view && Map.Is_Shrouded(building->Center_Coord())) : !AIVision::Is_Known(building, house)) {
+			continue;
+		}
+		best = dist;
+	}
+
+	HostileDistance = best;
+	return(best);
+}
+
+
+/// <summary>
+/// Should a jumpjet in the air stay there rather than settle? It does while a hostile
+/// structure is close.
+/// </summary>
+bool JumpjetLocomotionClass::Hold_Altitude(void)
+{
+	if (IonStormClass::Is_Ion_Storm_Active()) {
+		return(false);
+	}
+	return(Hostile_Structure_Distance() <= HOLD_CELLS);
 }

@@ -14,6 +14,8 @@
 
 #include "_map.h"
 #include "_mixfile.h"
+#include "_weapon.h"
+#include "alertlist.h"
 #include "building.h"
 #include "builtype.h"
 #include "cell.h"
@@ -21,10 +23,75 @@
 #include "globals.h"
 #include "mixfile.h"
 #include "mouse.h"
+#include "rulegate.h"
 #include "savestream.h"
 #include "sun.h"
 #include "swizzle.h"
+#include "house.h"
+#include "houstype.h"
+#include "techtype.h"
+#include "warhead.h"
 #include "weapon.h"
+
+#include <algorithm>
+
+
+// Looks up any unit, infantry, aircraft or building type by the rules name an entry holds.
+static TechnoTypeClass const * Techno_Type_Named(CCINIClass const & ini, char const * section, char const * entry, TechnoTypeClass const * defvalue)
+{
+	char name[32];
+	if (ini.Get_String(section, entry, "", name, sizeof(name)) <= 0) {
+		return(defvalue);
+	}
+	for (int index = 0; index < TechnoTypes.Count(); index++) {
+		if (!strcmpi(name, TechnoTypes[index]->Name())) {
+			return(TechnoTypes[index]);
+		}
+	}
+	return(NULL);
+}
+
+
+// Reads up to max comma separated numbers; with percent, multipliers such as 1.25 come back as 125.
+static int Read_Number_List(CCINIClass const & ini, char const * section, char const * entry, int * out, int max, bool percent)
+{
+	char buffer[128];
+	if (ini.Get_String(section, entry, "", buffer, sizeof(buffer)) <= 0) {
+		return(-1);
+	}
+	int count = 0;
+	for (char * token = strtok(buffer, ", \t"); token != NULL && count < max; token = strtok(NULL, ", \t")) {
+		out[count++] = percent ? (int)(atof(token) * 100.0 + 0.5) : atoi(token);
+	}
+	return(count);
+}
+
+
+// UpgradeScore=, UpgradeStrength=, UpgradeArea=: one entry per level above the first.
+static void Read_Upgrades(CCINIClass const & ini, char const * section, SuperWeaponTypeClass & type)
+{
+	int const max = SuperWeaponTypeClass::UPGRADE_MAX;
+	int scores[max];
+	int const count = Read_Number_List(ini, section, "UpgradeScore", scores, max, false);
+	if (count >= 0) {
+		type.UpgradeCount = count;
+		for (int index = 0; index < max; index++) {
+			int const floor = (index > 0) ? type.UpgradeScore[index - 1] : 0;
+			type.UpgradeScore[index] = (index < count) ? std::max(scores[index], floor) : 0;
+			type.UpgradeStrength[index] = 100;
+			type.UpgradeArea[index] = 100;
+		}
+	}
+	int values[max];
+	int const strengths = Read_Number_List(ini, section, "UpgradeStrength", values, max, true);
+	for (int index = 0; index < strengths; index++) {
+		type.UpgradeStrength[index] = std::clamp(values[index], 10, 400);
+	}
+	int const areas = Read_Number_List(ini, section, "UpgradeArea", values, max, true);
+	for (int index = 0; index < areas; index++) {
+		type.UpgradeArea[index] = std::clamp(values[index], 10, 300);
+	}
+}
 
 
 /// <summary>
@@ -43,7 +110,11 @@ SuperWeaponType Special_From_Name(char const * name)
 		"IonCannon",
 		"HunterSeeker",
 		"ChemMissile",
-		"DropPod"
+		"DropPod",
+		"SupportDrop",
+		"AirRaid",
+		"RadarScan",
+		"SeedTiberium"
 	};
 
 	for (int i = SUPER_FIRST; i < SUPER_COUNT; i++) {
@@ -76,7 +147,25 @@ SuperWeaponTypeClass::SuperWeaponTypeClass(char const * ininame) :
 	SidebarImage(),
 	UseChargeDrain(false),
 	IsPowered(true),
-	IsManualControl(false)
+	IsManualControl(false),
+	Cost(0),
+	IsSupportPower(false),
+	IsInAlertList(true),
+	Aircraft(NULL),
+	AircraftCount(1),
+	Transport(NULL),
+	Payload(),
+	RevealRadius(0),
+	IsBuildingTarget(false),
+	IsShroudTarget(true),
+	LaunchSound(VOC_NONE),
+	ArriveSound(VOC_NONE),
+	EffectSound(VOC_NONE),
+	AreaRadius(-1),
+	UpgradeCount(0),
+	UpgradeScore(),
+	UpgradeStrength(),
+	UpgradeArea()
 {
 	Create_ID();
 	HeapID = (SuperWeaponType)SuperWeaponTypes.Count();
@@ -151,6 +240,29 @@ void SuperWeaponTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(UseChargeDrain);
 	stream.Serialize(IsPowered);
 	stream.Serialize(IsManualControl);
+	if (stream.Version() >= 0x00021B) {
+		stream.Serialize(Cost);
+		stream.Serialize(IsSupportPower);
+		stream.Serialize(Aircraft);
+		stream.Serialize(AircraftCount);
+		stream.Serialize(Transport);
+		stream.Serialize(Payload);
+		stream.Serialize(RevealRadius);
+		stream.Serialize(IsBuildingTarget);
+		stream.Serialize(IsShroudTarget);
+	}
+	if (stream.Version() >= 0x000225) {
+		stream.Serialize(LaunchSound);
+		stream.Serialize(ArriveSound);
+		stream.Serialize(EffectSound);
+		stream.Serialize(AreaRadius);
+	}
+	if (stream.Version() >= 0x00022C) {
+		stream.Serialize(UpgradeCount);
+		stream.Serialize(UpgradeScore);
+		stream.Serialize(UpgradeStrength);
+		stream.Serialize(UpgradeArea);
+	}
 }
 
 
@@ -183,6 +295,20 @@ void SuperWeaponTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(Type);
 	crc(UseChargeDrain);
 	crc(IsManualControl);
+	crc(Cost);
+	crc(IsSupportPower);
+	crc(AircraftCount);
+	crc(Payload.Count());
+	crc(RevealRadius);
+	crc(IsBuildingTarget);
+	crc(IsShroudTarget);
+	crc(AreaRadius);
+	crc(UpgradeCount);
+	for (int index = 0; index < UpgradeCount; index++) {
+		crc(UpgradeScore[index]);
+		crc(UpgradeStrength[index]);
+		crc(UpgradeArea[index]);
+	}
 }
 
 
@@ -228,6 +354,22 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass const & ini)
 		UseChargeDrain = ini.Get_Bool(IniName, "UseChargeDrain", UseChargeDrain);
 		IsManualControl = ini.Get_Bool(IniName, "ManualControl", IsManualControl);
 
+		Cost = std::max(0, ini.Get_Int(IniName, "Cost", Cost));
+		IsSupportPower = ini.Get_Bool(IniName, "SupportPower", IsSupportPower);
+		IsInAlertList = ini.Get_Bool(IniName, "ShowInAlertList", IsInAlertList);
+		Aircraft = Techno_Type_Named(ini, IniName, "Aircraft", Aircraft);
+		AircraftCount = std::clamp(ini.Get_Int(IniName, "AircraftCount", AircraftCount), 1, 10);
+		Transport = Techno_Type_Named(ini, IniName, "Transport", Transport);
+		Payload = ini.Get_TechnoType_List(IniName, "Payload", Payload);
+		RevealRadius = std::clamp(ini.Get_Int(IniName, "RevealRadius", RevealRadius), 0, 10);
+		IsBuildingTarget = ini.Get_Bool(IniName, "TargetBuildingsOnly", IsBuildingTarget);
+		IsShroudTarget = ini.Get_Bool(IniName, "AllowShroudTarget", IsShroudTarget);
+		LaunchSound = ini.Get_VocType(IniName, "LaunchSound", LaunchSound);
+		ArriveSound = ini.Get_VocType(IniName, "ArriveSound", ArriveSound);
+		EffectSound = ini.Get_VocType(IniName, "EffectSound", EffectSound);
+		AreaRadius = std::clamp(ini.Get_Int(IniName, "AreaRadius", AreaRadius), -1, 10);
+		Read_Upgrades(ini, IniName, *this);
+
 		float recharge = ini.Get_Float(IniName, "RechargeTime");
 		if (recharge != 0.0) {
 			RechargeTime = recharge * TICKS_PER_MINUTE;
@@ -245,6 +387,27 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass const & ini)
 		return(true);
 	}
 	return(false);
+}
+
+
+/// <summary>
+/// True if the rivals' alert list, its notices and its announcements may mention this weapon.
+/// </summary>
+bool SuperWeaponTypeClass::Shows_In_Alert_List(void) const
+{
+	return(Alert_List_Shows(IsSupportPower, IsInAlertList));
+}
+
+
+/// <summary>
+/// Re-reads ShowInAlertList= for every type after a load, since the flag is not saved.
+/// </summary>
+void Super_Read_Alert_List_Flags(CCINIClass const & ini)
+{
+	for (int index = 0; index < SuperWeaponTypes.Count(); index++) {
+		SuperWeaponTypeClass * type = SuperWeaponTypes[index];
+		type->IsInAlertList = ini.Get_Bool(type->IniName, "ShowInAlertList", true);
+	}
 }
 
 
@@ -297,6 +460,190 @@ SuperWeaponTypeClass * SuperWeaponTypeClass::Find_Or_Make(const char *name)
 
 
 /// <summary>
+/// Can this support power be aimed at the cell specified?
+/// Every machine runs this as the weapon fires, so without seen it reads synced state only.
+/// </summary>
+/// <param name="object">The object under the cursor, or NULL to look at the cell alone.</param>
+/// <param name="seen">For the cursor only: a structure under the local player's shroud does
+/// not count, so that the cursor cannot be used to find one.</param>
+bool SuperWeaponTypeClass::Is_Valid_Target(Cell const & cell, ObjectClass const * object, HouseClass const * house, bool seen) const
+{
+	if (!Map.In_Local_Radar(cell)) {
+		return(false);
+	}
+	if (IsBuildingTarget) {
+		int const radius = Area_Radius(house);
+		for (int dy = -radius; dy <= radius; dy++) {
+			for (int dx = -radius; dx <= radius; dx++) {
+				Cell const spot(cell.X + dx, cell.Y + dy);
+				if (dx * dx + dy * dy > radius * radius || !Map.In_Local_Radar(spot)) continue;
+				if (seen && Map[spot].Is_Shrouded()) continue;
+				if (Is_Raid_Target(Map[spot].Cell_Building(), house, dx == 0 && dy == 0)) {
+					return(true);
+				}
+			}
+		}
+		return(false);
+	}
+	return(true);
+}
+
+
+/// <summary>
+/// May an air raid of this house strike the object? An object of a house that takes no part in
+/// the match (a civilian or tech structure) counts only when the raid is aimed straight at it.
+/// The answer depends on synced state alone, so every machine agrees.
+/// </summary>
+bool SuperWeaponTypeClass::Is_Raid_Target(TechnoClass const * techno, HouseClass const * house, bool aimed)
+{
+	if (techno == NULL || house == NULL || techno->IsInLimbo || !techno->IsActive || techno->Strength <= 0) {
+		return(false);
+	}
+	if (house->Is_Ally(techno) || !techno->TClass->IsLegalTarget || techno->TClass->IsInvisible || techno->In_Air()) {
+		return(false);
+	}
+	if (techno->RTTI == RTTI_BUILDING && ((BuildingClass const *)techno)->Class->IsInvisibleInGame) {
+		return(false);
+	}
+	if (techno->Cloak == CLOAKED && !Map[techno->Get_Coord().As_Cell()].Is_Sensed(house->HeapID)) {
+		return(false);
+	}
+	return(aimed || !techno->House->Class->IsMultiplayPassive);
+}
+
+
+/// <summary>
+/// Fetches the radius in cells of the area this power acts on around its aim point. A radar
+/// scan's is its RevealRadius and a seeding run's is the diamond its bomb seeds, whatever
+/// AreaRadius= says, so that the answer is what the simulation does. For the rest it is
+/// AreaRadius= when set, else 3 for an air raid or a drop and 0 for any other super weapon.
+/// </summary>
+int SuperWeaponTypeClass::Area_Radius(void) const
+{
+	if (Type == SUPER_RADAR_SCAN) {
+		return(RevealRadius);
+	}
+	if (Type == SUPER_SEED_TIBERIUM && Aircraft != NULL) {
+		WeaponDataStruct const * data = Aircraft->Get_Weapon(0);
+		WarheadTypeClass const * warhead = (data != NULL && data->Weapon != NULL) ? data->Weapon->WarheadPtr : NULL;
+		if (warhead != NULL && warhead->SeedTiberium >= 0) {
+			return(warhead->SeedRadius);
+		}
+	}
+	if (AreaRadius >= 0) {
+		return(AreaRadius);
+	}
+	switch (Type) {
+		case SUPER_AIR_RAID: return(3);
+		case SUPER_SUPPORT_DROP: return(3);
+		case SUPER_SEED_TIBERIUM: return(2);
+		default: return(0);
+	}
+}
+
+
+/// <summary>
+/// Fetches the level, 0 for the first, this support power has for the house. It follows the
+/// house's match score, which every machine keeps alike, so the simulation may act on it.
+/// </summary>
+int SuperWeaponTypeClass::Upgrade_Level(HouseClass const * house) const
+{
+	if (house == NULL || !IsSupportPower || UpgradeCount <= 0 || !RuleGate::Support_Power_Upgrades()) {
+		return(0);
+	}
+	int level = 0;
+	while (level < UpgradeCount && house->PointTotal >= UpgradeScore[level]) {
+		level++;
+	}
+	return(level);
+}
+
+
+/// <summary>
+/// Fetches the percentage this power's strength has at the house's level: what its craft hit
+/// for and, for a drop, what its units take and deal.
+/// </summary>
+int SuperWeaponTypeClass::Strength_Percent(HouseClass const * house) const
+{
+	int const level = Upgrade_Level(house);
+	return(level > 0 ? UpgradeStrength[level - 1] : 100);
+}
+
+
+/// <summary>
+/// Fetches the radius of this power's area at the house's level (Area_Radius scaled by the
+/// level's UpgradeArea), within what the effect can reach.
+/// </summary>
+int SuperWeaponTypeClass::Area_Radius(HouseClass const * house) const
+{
+	int const base = Area_Radius();
+	int const level = Upgrade_Level(house);
+	if (level == 0) {
+		return(base);
+	}
+	int const radius = (base * UpgradeArea[level - 1] + 50) / 100;
+	return(std::clamp(radius, 0, Type == SUPER_SEED_TIBERIUM ? 5 : 10));
+}
+
+
+/// <summary>
+/// Fetches the radius a seeding warhead plants at when the source dropped it: the warhead's own
+/// radius, scaled by the seeding power's level when the source is that power's craft.
+/// </summary>
+int SuperWeaponTypeClass::Seed_Radius(TechnoClass const * source, int radius)
+{
+	if (source == NULL || !source->IsALoaner) {
+		return(radius);
+	}
+	SuperWeaponTypeClass const * power = Support_Power_Of(source->TClass);
+	if (power == NULL || power->Type != SUPER_SEED_TIBERIUM || power->Aircraft != source->TClass) {
+		return(radius);
+	}
+	int const level = power->Upgrade_Level(source->House);
+	if (level == 0) {
+		return(radius);
+	}
+	return(std::clamp((radius * power->UpgradeArea[level - 1] + 50) / 100, 0, 5));
+}
+
+
+/// <summary>
+/// Fetches the support power that sends craft of this type, or NULL if none does.
+/// </summary>
+SuperWeaponTypeClass const * SuperWeaponTypeClass::Support_Power_Of(TechnoTypeClass const * type)
+{
+	if (type == NULL) {
+		return(NULL);
+	}
+	for (int index = 0; index < SuperWeaponTypes.Count(); index++) {
+		SuperWeaponTypeClass const * super = SuperWeaponTypes[index];
+		if (super->IsSupportPower && (super->Aircraft == type || super->Transport == type)) {
+			return(super);
+		}
+	}
+	return(NULL);
+}
+
+
+/// <summary>
+/// Is the craft type one that support powers send in and take back off the map?
+/// </summary>
+bool SuperWeaponTypeClass::Is_Support_Aircraft(TechnoTypeClass const * type)
+{
+	if (type == NULL) {
+		return(false);
+	}
+	for (int index = 0; index < SuperWeaponTypes.Count(); index++) {
+		SuperWeaponTypeClass const * super = SuperWeaponTypes[index];
+		if (super->IsSupportPower && (super->Aircraft == type || super->Transport == type)) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
 /// Determines the action to perform when this super weapon is aimed at a target.
 /// Most super weapons simply report the action their rules entry names. The EM pulse is
 /// the exception, since it must be delivered by a powered pulse cannon -- this routine
@@ -308,6 +655,13 @@ SuperWeaponTypeClass * SuperWeaponTypeClass::Find_Or_Make(const char *name)
 /// shape.</returns>
 ActionType SuperWeaponTypeClass::What_Action(Cell const & cell, ObjectClass * object)
 {
+	if (IsSupportPower) {
+		if (!IsShroudTarget && Map[cell].Is_Shrouded()) {
+			return(ACTION_SUPPORT_NO);
+		}
+		return(Is_Valid_Target(cell, object, PlayerPtr, !IsShroudTarget) ? Action : ACTION_SUPPORT_NO);
+	}
+
 	if (Type != SUPER_EM_PULSE) {
 		return(Action);
 	}

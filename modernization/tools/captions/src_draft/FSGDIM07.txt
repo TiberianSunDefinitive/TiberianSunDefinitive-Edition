@@ -1,0 +1,16 @@
+# FSGDIM07  (64.8s)  sources: MOVIES03/FSGDIM07.VQA
+0.00 1.58 | | Analysis complete.
+1.94 6.26 | | Neither segment of the Tacitus remains within the Daedalus Complex's core.
+6.82 9.58 | | CABAL's core components were not found at the site.
+9.96 13.50 | | Data conduits suggest that CABAL remotely controlled the site.
+14.00 16.02 | | Tertiary connections are still hot.
+16.64 20.18 | | CABAL continues to maintain access to the Daedalus Complex.
+20.82 23.74 | | Attempting to access Cabal's communications links.
+26.42 29.20 | | Accessing Nod communication links. Stand by.
+#     alt large_novad_f: Accessing Nod communication links. Standby.
+31.70 35.50 | | Connection established. Localizing Cabal's command transmission system.
+37.62 39.22 | | Initiate culling procedures.
+39.86 42.42 | | Organisms deemed weak are to be terminated.
+42.78 47.66 | | Remaining humans are to be secured from processing at my cybernetic facilities.
+50.10 56.46 | | Analysis of recent Cabal troop movements would indicate that Colony 6 is Cabal's next target for civilian harvesting.
+57.33 61.82 | | It is imperative that you alert the civilian population to the threat Cabal poses.

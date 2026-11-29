@@ -1,0 +1,36 @@
+# NOD_M02  (133.0s)  sources: MOVIES02/NOD_M02.VQA
+14.56 16.02 | | Incoming transmission.  ## only heard by large_novad_f
+22.85 23.64 | | I have trouble.  ## only heard by large_novad_f
+25.90 26.76 | | Just  ## only heard by large_novad_f
+26.55 28.07 | | Just tell me Slavik is dead.
+29.14 29.70 | | ESCAPED
+31.00 32.26 | | Do you expect me to believe that?
+33.22 35.68 | | Framing him as one of your spies was a big mistake.
+35.96 41.84 | | He has more support than we thought. Then, cover it up and kill him before the truth comes out.
+42.28 43.22 | | And as on...  ## low-confidence 0.32
+#     alt large_clips_f: And Azan...
+#     alt large_novad_f: And Azan,
+43.22 44.44 | | if  ## only heard by large_novad_f
+44.15 50.67 | | If he gains more power, you will become useless to us, and useless things have a way of disappearing.
+50.82 51.04 | | appearing.  ## low-confidence 0.03
+54.52 58.52 | | The result being GDI forces retreating further and losing valuable ground.
+59.32 66.00 | | In other news, Anton Slavik's body was burned in the smelting fires of an unnamed factory, as is the custom for traitors.
+66.58 74.42 | | In a related story, we were all saddened to learn that our colleague, Oksana Christos, was killed in a tunnel collapse near her home.
+76.21 77.93 | | The death was ruled accidental by employees.  ## low-confidence 0.21
+#     alt large_clips_f: The death was ruled accidental by our lords.
+#     alt large_novad_f: The death was ruled accidental by our lawyers.
+79.12 80.16 | | I hear you're dead, Lieutenant.
+80.62 86.28 | | Rest in peace. The Brotherhood is in chaos. A strategic opportunity presents itself.
+87.41 88.83 | | They're desperate for a new leader.
+89.78 94.32 | | When we destroy the rest of Hassan's elite guard, the people will sway with us in the name of Cain.
+95.02 96.52 | | Cain lives in death.
+#     alt large_clips_f: Kane lives in death.
+97.36 103.90 | | We have reached the Benghazi border. The elite guard division we will engage is located here, on this island.
+105.27 106.69 | | Take the bridge out and they're cut off.
+107.21 108.27 | | The island is a tomb.
+109.43 114.57 | | Shut down the enemy's power, and protect your own. A large force is approaching from the south.
+114.79 118.61 | | Their directive is to protect the guard, but I think they can be persuaded otherwise.
+120.29 121.95 | | Coordinates, broadcast studio.
+122.91 126.81 | | Get me an engineer into that TV station, and I'll take care of the rest.
+127.35 129.93 | | Control the media. Control the mind.
+131.19 131.49 | | Let's go.

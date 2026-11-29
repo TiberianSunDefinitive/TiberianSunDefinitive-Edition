@@ -22,6 +22,7 @@
 #include "dsurface.h"
 #include "gamedlg.h"
 #include "globals.h"
+#include "hud.h"
 #include "init.h"
 #include "language/language.h"
 #include "misc.h"
@@ -30,6 +31,8 @@
 #include "msgbox.h"
 #include "newmenu.h"
 #include "ownrdraw.h"
+#include "shellmenu.h"
+#include "shellsetup.h"
 #include "sidebar.h"
 #include "sounddlg.h"
 #include "stimer.h"
@@ -39,11 +42,11 @@
 #include "color.hh"
 
 
-BOOL CALLBACK Main_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-BOOL CALLBACK Display_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+INT_PTR CALLBACK Main_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+INT_PTR CALLBACK Display_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 bool Change_Display_Mode(int width, int height);
 bool Test_Display_Mode_Dialog(int width, int height);
-BOOL CALLBACK Test_Display_Mode_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+INT_PTR CALLBACK Test_Display_Mode_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 
 GameOptionsClass TempOptions;
 
@@ -57,6 +60,11 @@ GameOptionsClass TempOptions;
 /// <remarks>Game logic is suspended for the duration of this routine.</remarks>
 void Main_Options_Dialog(void)
 {
+	// The options entry on the main menu is the only caller, so the shell can take it over.
+	if (Shell_Menu_Wanted() && Shell_Options_Setup()) {
+		return;
+	}
+
 	bool old_game_active = GameActive;
 	GameActive = false;
 
@@ -71,7 +79,7 @@ void Main_Options_Dialog(void)
 			main_rc = -1;
 			main_handle = OwnerDraw::Begin_Dialog(IDD_OPT_MAIN, Main_Options_Dialog_Proc);
 		} while (main_handle == 0);
-		SetWindowLong(main_handle, DWL_USER, (LONG)&main_rc);
+		SetWindowLongPtr(main_handle, DWLP_USER, (LONG_PTR)&main_rc);
 
 		OwnerDraw::Move_Dialog(main_handle, -1, (HiddenSurface->Get_Height() - 400) / 2 + 147);
 		OwnerDraw::Display_Dialog(main_handle);
@@ -97,7 +105,7 @@ void Main_Options_Dialog(void)
 						in_rc = -1;
 						in_handle = OwnerDraw::Begin_Dialog(IDD_OPT_DISPLAY, Display_Options_Dialog_Proc);
 					} while (in_handle == 0);
-					SetWindowLong(in_handle, DWL_USER, (LONG)&in_rc);
+					SetWindowLongPtr(in_handle, DWLP_USER, (LONG_PTR)&in_rc);
 					OwnerDraw::Display_Dialog(in_handle);
 
 					while (in_rc < 0) {
@@ -118,6 +126,9 @@ void Main_Options_Dialog(void)
 
 						if (WWMessageBox().Process(TXT_ABOUT_TO_TRY_MODE, TXT_OK, TXT_CANCEL) == 0) {
 							if (!Test_Display_Mode_Dialog(TempOptions.ScreenWidth, TempOptions.ScreenHeight)) {
+								if (!old_game_active) {
+									Enter_Menu_Display_Mode();
+								}
 								continue;
 							}
 							Options.ScreenWidth = TempOptions.ScreenWidth;
@@ -125,6 +136,9 @@ void Main_Options_Dialog(void)
 						}
 
 					break;
+				}
+				if (!old_game_active) {
+					Enter_Menu_Display_Mode();
 				}
 			}
 			break;
@@ -152,14 +166,14 @@ void Main_Options_Dialog(void)
 /// that it can bring up the appropriate sub dialog. The sound button is disabled when there
 /// is no audio hardware to talk to.
 /// </summary>
-BOOL CALLBACK Main_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK Main_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	int *result;
 	HWND handle;
 
-	int rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 	if (rc == 0) {
-		result = (int *)GetWindowLong(window, DWL_USER);
+		result = (int *)GetWindowLongPtr(window, DWLP_USER);
 		switch (message) {
 
 			case WM_COMMAND:
@@ -177,6 +191,52 @@ BOOL CALLBACK Main_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 		return(0);
 	}
 	return(rc);
+}
+
+
+/*
+ * Title screens and owner-draw menus are authored at 640 by 400. When the play resolution
+ * is larger, the menus sit as a small patch in the middle of a black frame. Dropping the
+ * render size to that art size lets the presenter scale the whole picture into the window.
+ */
+static int const MENU_DISPLAY_WIDTH = 640;
+static int const MENU_DISPLAY_HEIGHT = 400;
+
+
+/// <summary>
+/// Renders menus at the title-art size so they fill the window.
+/// Call this while the main menu and mission selection are up. A play resolution that is
+/// already 640 by 400 is left alone.
+/// </summary>
+/// <returns>bool; Is the display ready for menus?</returns>
+bool Enter_Menu_Display_Mode(void)
+{
+	// The v2 shell draws every screen at the play resolution, so there is no separate menu
+	// display: the old 640 x 400 mode is kept only for when the shell cannot run.
+	if (Shell_Menu_Wanted()) {
+		return(Enter_Play_Display_Mode());
+	}
+
+	if (Options.ScreenWidth == MENU_DISPLAY_WIDTH && Options.ScreenHeight == MENU_DISPLAY_HEIGHT) {
+		return(true);
+	}
+	if (VisibleRect.Width == MENU_DISPLAY_WIDTH && VisibleRect.Height == MENU_DISPLAY_HEIGHT) {
+		return(true);
+	}
+	return(Change_Display_Mode(MENU_DISPLAY_WIDTH, MENU_DISPLAY_HEIGHT));
+}
+
+
+/// <summary>
+/// Restores the configured play resolution after leaving the menus.
+/// </summary>
+/// <returns>bool; Is the display ready for play?</returns>
+bool Enter_Play_Display_Mode(void)
+{
+	if (VisibleRect.Width == Options.ScreenWidth && VisibleRect.Height == Options.ScreenHeight) {
+		return(true);
+	}
+	return(Change_Display_Mode(Options.ScreenWidth, Options.ScreenHeight));
 }
 
 
@@ -278,12 +338,12 @@ bool Change_Display_Mode(int width, int height)
 	}
 
 	Rect temp = VisibleRect;
-	temp.X = ((Options.IsSidebarOnRight || Debug_Map) ? 0 : SidebarClass::SIDE_WIDTH);
-	temp.Y = 16;
-	temp.Width -= SidebarClass::SIDE_WIDTH;
-	temp.Height -= 16;
+	temp.X = ((Options.IsSidebarOnRight || Debug_Map) ? 0 : Hud_Side_Width());
+	temp.Y = Hud_Top_Height();
+	temp.Width -= Hud_Side_Width();
+	temp.Height -= Hud_Top_Height() + Hud_Bottom_Height();
 
-	Allocate_Surfaces(VisibleRect, Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, SidebarClass::SIDE_WIDTH, VisibleRect.Height));
+	Allocate_Surfaces(VisibleRect, Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, Hud_Side_Width(), VisibleRect.Height));
 	LogicalSurface = HiddenSurface;
 
 	if (MouseCursor != NULL) {
@@ -339,7 +399,7 @@ bool Test_Display_Mode_Dialog(int width, int height)
 
 	HWND dialog = OwnerDraw::Begin_Dialog(IDD_OPT_CONFIRM_MODE, Test_Display_Mode_Dialog_Proc);
 	if (dialog) {
-		SetWindowLong(dialog, DWL_USER, (LONG)&rc);
+		SetWindowLongPtr(dialog, DWLP_USER, (LONG_PTR)&rc);
 		OwnerDraw::Display_Dialog(dialog);
 
 		CDTimerClass<SystemTimerClass> timer = 10 * TIMER_SECOND;
@@ -357,6 +417,10 @@ bool Test_Display_Mode_Dialog(int width, int height)
 		OwnerDraw::End_Dialog(dialog);
 		if (rc != IDOK) {
 			DebugString("Resetting display mode @ %dx%d\n", Options.ScreenWidth, Options.ScreenHeight);
+			/*
+			 * Rejected modes restore the saved play size. Menu callers switch back to the
+			 * title-art size afterwards so the options UI is not left as a tiny centered patch.
+			 */
 			Change_Display_Mode(Options.ScreenWidth, Options.ScreenHeight);
 			LogicalSurface = HiddenSurface;
 			return(false);
@@ -374,14 +438,14 @@ bool Test_Display_Mode_Dialog(int width, int height)
 /// This routine records the button the player pressed so that the mode test can tell
 /// whether the new resolution was accepted or rejected.
 /// </summary>
-BOOL CALLBACK Test_Display_Mode_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK Test_Display_Mode_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	int * result;
 	int id;
 
-	int rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 	if (rc == 0) {
-		result = (int *)GetWindowLong(window, DWL_USER);
+		result = (int *)GetWindowLongPtr(window, DWLP_USER);
 		switch (message) {
 			case WM_COMMAND:
 				id = LOWORD(wparam);
@@ -417,7 +481,7 @@ static __forceinline BOOL Display_Options_Dialog_Body(HWND window, UINT message,
 	static int _previous_mode = -1;
 	static bool _initialized = true;
 
-	int * result = (int *)GetWindowLong(window, DWL_USER);
+	int * result = (int *)GetWindowLongPtr(window, DWLP_USER);
 	switch (message) {
 		case WM_COMMAND:
 			switch (LOWORD(wparam)) {
@@ -445,6 +509,22 @@ static __forceinline BOOL Display_Options_Dialog_Body(HWND window, UINT message,
 					if (button) {
 						Options.StretchMovies = Button_GetCheck(button) == BST_CHECKED;
 					}
+					HWND scale = GetDlgItem(window, IDC_SCALE_MODE);
+					if (scale) {
+						int sel = ComboBox_GetCurSel(scale);
+						if (sel != CB_ERR) {
+							Options.ScaleMode = (int)ComboBox_GetItemData(scale, sel);
+						}
+					}
+					HWND integer_scaling = GetDlgItem(window, IDC_INTEGER_SCALING);
+					if (integer_scaling) {
+						Options.IntegerScaling = Button_GetCheck(integer_scaling) == BST_CHECKED;
+					}
+					HWND vsync = GetDlgItem(window, IDC_VSYNC);
+					if (vsync) {
+						Options.VSync = Button_GetCheck(vsync) == BST_CHECKED;
+					}
+					Video_Apply_Display_Options();
 				}
 				break;
 
@@ -486,6 +566,30 @@ static __forceinline BOOL Display_Options_Dialog_Body(HWND window, UINT message,
 			if (button) {
 				Button_SetCheck(button, Options.StretchMovies != false);
 			}
+
+			HWND scale = GetDlgItem(window, IDC_SCALE_MODE);
+			if (scale) {
+				int modes[3] = { VIDEO_SCALE_PIXELART, VIDEO_SCALE_NEAREST, VIDEO_SCALE_LINEAR };
+				char const * names[3] = { "PixelArt", "Nearest", "Linear" };
+				int selected = 0;
+				for (int i = 0; i < 3; i++) {
+					ComboBox_AddString(scale, names[i]);
+					ComboBox_SetItemData(scale, i, modes[i]);
+					if (modes[i] == Options.ScaleMode) {
+						selected = i;
+					}
+				}
+				ComboBox_SetCurSel(scale, selected);
+			}
+
+			HWND integer_scaling = GetDlgItem(window, IDC_INTEGER_SCALING);
+			if (integer_scaling) {
+				Button_SetCheck(integer_scaling, Options.IntegerScaling != false);
+			}
+			HWND vsync = GetDlgItem(window, IDC_VSYNC);
+			if (vsync) {
+				Button_SetCheck(vsync, Options.VSync != false);
+			}
 		}
 		break;
 
@@ -499,9 +603,9 @@ static __forceinline BOOL Display_Options_Dialog_Body(HWND window, UINT message,
 /// This routine gives the owner draw dialog system first refusal on the message and only
 /// deals with what it leaves behind.
 /// </summary>
-BOOL CALLBACK Display_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK Display_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
-	int rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 	if (rc == 0) {
 		return(Display_Options_Dialog_Body(window, message, wparam));
 	}

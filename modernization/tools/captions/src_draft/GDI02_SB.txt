@@ -1,0 +1,3 @@
+# GDI02_SB  (5.4s)  sources: MOVIES01/GDI02_SB.VQA
+0.34 2.02 | | I believe there's an old GDI base near.
+2.80 3.94 | | Could be worth looking into.

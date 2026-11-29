@@ -556,11 +556,12 @@ class CellClass : public AbstractClass
 		TerrainClass * Cell_Terrain(bool bridge=false) const;
 		UnitClass * Cell_Unit(bool bridge=false) const;
 		bool Goodie_Check(FootClass * object);
-		bool Is_Clear_To_Build(SpeedType loco = SPEED_TRACK, BuildingTypeClass * what = NULL, HouseClass * who = NULL) const;
+		bool Is_Clear_To_Build(SpeedType loco = SPEED_TRACK, BuildingTypeClass * what = NULL, HouseClass * who = NULL, bool ignore_ramp = false, bool ignore_structure = false) const;
 		bool Is_Clear_To_Move(SpeedType loco, bool ignoreinfantry, bool ignorevehicles, int zone=-1, MZoneType check=MZONE_NORMAL, int cell_height=-1, bool checkbridge=true) const;
 		bool Is_Spot_Free(int spot_index, bool bridge=false) const;
 		void Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const;
 		int Preview_Cell_Color(unsigned char & unknown, bool terrainonly) const;
+		struct IsoTileRecord const * Terrain_Art(void) const;
 		int Clear_Icon(IsometricTileType type, int seq_length) const;
 		static int Spot_Index(Coord const & coord);
 		bool Has_Tunnel(void) const;
@@ -632,7 +633,9 @@ class CellClass : public AbstractClass
 		**	Display and rendering controls.
 		*/
 		void Wipe_Depth(Point2D const & point, Rect const & cliprect);
-		void Draw_Shroud_And_Fog(Point2D const & point, Rect const & cliprect);
+		void Sync_Shroud_Frames(void);
+		int Render_Rise(void) const;
+		void Draw_Shroud_And_Fog(Point2D const & point, Rect const & cliprect, bool alpha_is_neutral = false);
 		void Draw_Shadow_Cast(Point2D const & point, Rect const & cliprect);
 		void Draw_It(Point2D const & xy, Rect const & cliprect, bool objects=false) const;
 		void Shimmer(void);
@@ -646,6 +649,7 @@ class CellClass : public AbstractClass
 		bool Draw_Placement_Cursor(Point2D const & xpoint, Rect const & cliprect, bool zeroalpha);
 		void Draw_Shroud_Or_Fog_Shape(Point2D const & xpoint, Rect const & cliprect, int index);
 		void Draw_Fog_Shape(Point2D const & xpoint, Rect const & cliprect, int index);
+		void Clear_Alpha_Tile(Point2D const & point, Rect const & cliprect);
 		void Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprect);
 		void Draw_Overlay(Point2D const & point, Rect const & cliprect);
 		Point2D Overlay_Draw_Offset(void) const;

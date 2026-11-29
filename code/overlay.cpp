@@ -61,6 +61,7 @@
 #include "lcwstraw.h"
 #include "lightcon.h"
 #include "overtype.h"
+#include "rulegate.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
@@ -346,7 +347,7 @@ bool OverlayClass::Mark(MarkType mark)
 						TiberiumClass *tiberium = Tiberiums[tibtype];
 						if (tiberium != NULL) {
 							aptr->AlternativeDrawer = ColorSchemes[tiberium->Color]->Converter;
-							aptr->AlternativeBrightness = cellptr->Brightness;
+							aptr->AlternativeBrightness = cellptr->TileBrightness;
 						}
 					}
 				}
@@ -417,7 +418,7 @@ void OverlayClass::Read_INI(CCINIClass const & ini)
 						/*
 						**	Don't allow placement of crates in the multiplayer scenarios.
 						*/
-						if (Session.Type == GAME_NORMAL || !OverlayTypes[classid]->IsCrate) {
+						if (Session.Type == GAME_NORMAL || !OverlayTypes[classid]->IsCrate || (RuleGate::Map_Crates_Kept() && Rule->MapCratesKept)) {
 
 							/*
 							**	Don't allow placement of overlays on the top or bottom rows of

@@ -111,7 +111,7 @@ int CampaignProperties::Get_Map_ID(void) const
 	if (TourState != NULL) {
 		return(TourState->MapID);
 	}
-	return(1);
+	return(0);
 }
 
 

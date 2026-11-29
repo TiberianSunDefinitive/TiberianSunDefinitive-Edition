@@ -18,17 +18,24 @@
 #include "_keyboar.h"
 #include "_map.h"
 #include "_rect.h"
+#include "_rules.h"
 #include "_surface.h"
+#include "captions.h"
 #include "ccfile.h"
 #include "dbgprint.h"
 #include "dsurface.h"
+#include "gpumovie.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gscreen.h"
 #include "movies.h"
 #include "movieskip.h"
+#include "moviestill.h"
 #include "session.h"
 #include "vector.h"
+#include "vidscale.h"
+#include "video.h"
+#include "conquer.h"
 #include "vqa.h"
 
 #include "vq.hh"
@@ -75,6 +82,123 @@ unsigned			PaletteCounter;
  * HISTORY:                                                                                    *
  *   12/19/1994 JLB : Created.                                                                 *
  *=============================================================================================*/
+namespace {
+
+std::vector<std::string> _MovieLog;
+
+void Movie_Log_Add(char const * name)
+{
+	if (name == NULL || *name == '\0') return;
+	if (!_MovieLog.empty() && stricmp(_MovieLog.back().c_str(), name) == 0) return;
+	_MovieLog.push_back(name);
+	if (_MovieLog.size() > 8) _MovieLog.erase(_MovieLog.begin());
+}
+
+}
+
+
+std::vector<std::string> const & Movie_Log(void)
+{
+	return(_MovieLog);
+}
+
+
+void Movie_Log_Clear(void)
+{
+	_MovieLog.clear();
+}
+
+
+void Movie_Log_Set(std::vector<std::string> const & movies)
+{
+	_MovieLog = movies;
+}
+
+
+namespace {
+
+// [Debug] MovieParity=yes draws each frame of a colour mode 4 movie on the GPU as well, unseen,
+// and logs how it compares with the CPU decoder's picture.
+class ParitySink : public VqaRawSink
+{
+	public:
+		void On_Raw_Frame(VqaRawFrame const & frame) override
+		{
+			GpuMovie_Submit(frame);
+		}
+};
+
+ParitySink _ParitySink;
+bool _ParityActive = false;
+bool _ParityListRun = false;
+
+bool Movie_Parity_Wanted(void)
+{
+	static int setting = -1;
+	if (setting < 0) {
+		setting = ConfigINI.Get_Bool("Debug", "MovieParity", false) ? 1 : 0;
+	}
+	return(setting == 1);
+}
+
+bool Movie_Parity_Exit_Wanted(void)
+{
+	static int setting = -1;
+	if (setting < 0) {
+		setting = ConfigINI.Get_Bool("Debug", "MovieParityExit", false) ? 1 : 0;
+	}
+	return(setting == 1);
+}
+
+}	// namespace
+
+
+/// <summary>
+/// Set while [Debug] MovieParityPlay plays several movies: only its own end exits the process.
+/// </summary>
+void Movie_Parity_List_Run(bool on)
+{
+	_ParityListRun = on;
+}
+
+
+/// <summary>
+/// Lets bgfx finish the read-backs of a parity run, so the summary line reaches the log.
+/// </summary>
+void Movie_Parity_Drain(void)
+{
+	for (int i = 0; i < 600 && GpuMovie_Busy(); i++) {
+		Video_Present();
+		Sleep(5);
+	}
+}
+
+
+/// <summary>
+/// Ends the process after a parity run, the way the CRC trap does.
+/// </summary>
+void Movie_Parity_Exit(void)
+{
+	DebugString("[MOVIE_PARITY] exiting\n");
+	Emergency_Exit();
+	exit(EXIT_SUCCESS);
+}
+
+
+void Movie_Parity_Frame_Done(Surface & surface, Rect const & rect)
+{
+	if (!_ParityActive || surface.Bytes_Per_Pixel() != 2 || rect.Width <= 0 || rect.Height <= 0) {
+		return;
+	}
+
+	uint16_t const * pixels = (uint16_t const *)surface.Lock(Point2D(rect.X, rect.Y));
+	if (pixels != NULL) {
+		GpuMovie_Parity_Frame(pixels, surface.Stride() / 2, rect.Width, rect.Height, DSurface::Get_Primary_Color_Mode() == COLORMODE_555);
+		surface.Unlock();
+	}
+}
+
+
 void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool stretch, bool clrscrn_before)
 {
 	// Outside a campaign, movies play only when the launch file asked for them.
@@ -82,37 +206,49 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 		return;
 	}
 
+	// Skip startup logos and intro movies cleanly when intro is disabled for instant launch
+	if (name != NULL) {
+		bool is_intro = (stricmp(name, "WWLOGO.VQA") == 0 || stricmp(name, "WWLOGO") == 0 ||
+		                 stricmp(name, "STARTUP.VQA") == 0 || stricmp(name, "STARTUP") == 0 ||
+		                 stricmp(name, "FS_TITLE.VQA") == 0 || stricmp(name, "FS_TITLE") == 0 ||
+		                 stricmp(name, "EVA.VQA") == 0 || stricmp(name, "EVA") == 0);
+		if (is_intro && !ConfigINI.Get_Bool("Intro", "PlayIntro", false) && !_ParityListRun) {
+			return;
+		}
+	}
+
 	// Opened ahead of the file test so the other machines count this movie even if it is missing here.
 	MovieSkip::Playback playback(name);
 
 	if (!CCFileClass(name).Is_Available()) {
+		DebugString("Movie %s is not available.\n", name);
 		return;
 	}
 
+	Movie_Log_Add(name);
 	Keyboard->Clear();
 
 	VQHandle * vqa = Movie_Create(name, HiddenSurface, Rect(0,0,0,0), Rect(0,0,0,0), int(Options.SoundVolume * 255.0), 1);
+	if (vqa == NULL) {
+		DebugString("Movie %s could not be opened.\n", name);
+	}
 
 	if (vqa != NULL) {
 
-		if (vqa->VQA->Get_VQA_Width() < 320 && vqa->VQA->Get_VQA_Height() < 200) {
+		if (vqa->VQA->Get_VQA_Width() < 320 && vqa->VQA->Get_VQA_Height() < 200 && !Movie_Parity_Wanted()) {
 			Movie_Destroy(vqa);
 			delete vqa;
 			return;
 		}
 
-		bool dostretch = (stretch == true && Options.StretchMovies == true);
+		bool dostretch = (stretch == true && (Options.StretchMovies == true || VisibleRect.Width > vqa->InitialRect.Width || VisibleRect.Height > vqa->InitialRect.Height));
 
 		if (DSurface::AllowStretchBlits == true && dostretch == true && vqa->InitialRect.Is_Valid()) {
-			double scalex = (double)VisibleRect.Width / (double)vqa->InitialRect.Width;
-			double scaley = (double)VisibleRect.Height / (double)vqa->InitialRect.Height;
-			double scale = (scalex < scaley) ? scalex : scaley;
-
-			vqa->StretchRect.Width = (int)(vqa->InitialRect.Width * scale);
-			vqa->StretchRect.Height = (int)(vqa->InitialRect.Height * scale);
-			vqa->StretchRect.X = (VisibleRect.Width - vqa->StretchRect.Width) / 2;
-			vqa->StretchRect.Y = (VisibleRect.Height - vqa->StretchRect.Height) / 2;
-			DebugString("Stretching movie %dx%d -> %dx%d\n", vqa->InitialRect.Width, vqa->InitialRect.Height, vqa->StretchRect.Width, vqa->StretchRect.Height);
+			vqa->StretchRect = Video_Calculate_FMV_Rect(vqa->InitialRect.Width, vqa->InitialRect.Height, VisibleRect.Width, VisibleRect.Height);
+			DebugString("Stretching movie %dx%d (4:3 DAR) -> %dx%d at (%d, %d)\n",
+				vqa->InitialRect.Width, vqa->InitialRect.Height,
+				vqa->StretchRect.Width, vqa->StretchRect.Height,
+				vqa->StretchRect.X, vqa->StretchRect.Y);
 		}
 
 		/*
@@ -132,7 +268,28 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 			vqa->VQA->Set_Pause_On_Focus_Loss(false);
 		}
 
+		// The clearest frame is kept as the movie's still, for the mission briefing screen.
+		bool const parity = Movie_Parity_Wanted() && !_ParityActive && vqa->VQA->Get_Desired_Color_Mode() == 4
+			&& GpuMovie_Begin(name, vqa->VQA->Get_VQA_Width(), vqa->VQA->Get_VQA_Height(), true);
+		if (parity) {
+			vqa->VQA->Set_Raw_Sink(&_ParitySink);
+			_ParityActive = true;
+		}
+
+		Movie_Still_Begin(name);
 		Movie_Play(vqa, true, theme, false);
+		Movie_Still_End();
+
+		if (parity) {
+			_ParityActive = false;
+			vqa->VQA->Set_Raw_Sink(NULL);
+			GpuMovie_End();
+			if (Movie_Parity_Exit_Wanted() && !_ParityListRun) {
+				Movie_Parity_Drain();
+				Movie_Parity_Exit();
+			}
+		}
+
 		Movie_Destroy(vqa);
 		delete vqa;
 
@@ -161,6 +318,17 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 /// <param name="theme">The optional theme to play behind the movie.</param>
 void _Play_Movie(char const * name, ThemeType theme)
 {
+	// Skip startup logos and intro movies cleanly when intro is disabled for instant launch
+	if (name != NULL) {
+		bool is_intro = (stricmp(name, "WWLOGO.VQA") == 0 || stricmp(name, "WWLOGO") == 0 ||
+		                 stricmp(name, "STARTUP.VQA") == 0 || stricmp(name, "STARTUP") == 0 ||
+		                 stricmp(name, "FS_TITLE.VQA") == 0 || stricmp(name, "FS_TITLE") == 0 ||
+		                 stricmp(name, "EVA.VQA") == 0 || stricmp(name, "EVA") == 0);
+		if (is_intro && !ConfigINI.Get_Bool("Intro", "PlayIntro", false)) {
+			return;
+		}
+	}
+
 	bool notavailable = CCFileClass(name).Is_Available() == false;
 	if (!notavailable) {
 		HiddenSurface->Fill(0);
@@ -168,6 +336,10 @@ void _Play_Movie(char const * name, ThemeType theme)
 		Keyboard->Clear();
 		VQHandle * vqa = Movie_Create(name, HiddenSurface, Rect(0,0,0,0), Rect(0,0,0,0), -1, true);
 		if (vqa != NULL) {
+			if (DSurface::AllowStretchBlits == true && vqa->InitialRect.Is_Valid() &&
+			    (VisibleRect.Width > vqa->InitialRect.Width || VisibleRect.Height > vqa->InitialRect.Height)) {
+				vqa->StretchRect = Video_Calculate_FMV_Rect(vqa->InitialRect.Width, vqa->InitialRect.Height, VisibleRect.Width, VisibleRect.Height);
+			}
 			Movie_Play(vqa, true, theme, true);
 			Movie_Destroy(vqa);
 			delete vqa;
@@ -184,10 +356,10 @@ void _Play_Movie(char const * name, ThemeType theme)
 /// </summary>
 void Play_Movie(VQType vq, ThemeType theme, bool clrscrn, bool stretch)
 {
-	static char _buf[20];
-	if (vq != VQ_NONE) {
-		strcpy(_buf, Movies[vq]);
-		strcpy(_buf + strlen(Movies[vq]), ".VQA");
+	static char _buf[64];
+	// A map can name a movie the list does not hold; that is no movie, not a read past the list.
+	if (vq >= 0 && vq < Movies.Count()) {
+		snprintf(_buf, sizeof(_buf), "%s.VQA", Movies[vq]);
 		Play_Movie(_buf, theme, clrscrn, stretch, true);
 	}
 }
@@ -219,10 +391,10 @@ void Play_Ingame_Movie(const char * name)
 /// </summary>
 void Play_Ingame_Movie(VQType vq)
 {
-	static char _buf[20];
-	if (vq != VQ_NONE) {
-		strcpy(_buf, Movies[vq]);
-		strcpy(_buf + strlen(Movies[vq]), ".VQA");
+	static char _buf[64];
+	// A map can name a movie the list does not hold; that is no movie, not a read past the list.
+	if (vq >= 0 && vq < Movies.Count()) {
+		snprintf(_buf, sizeof(_buf), "%s.VQA", Movies[vq]);
 		Play_Ingame_Movie(_buf);
 	}
 }
@@ -244,6 +416,8 @@ void Stop_Ingame_Movie(void)
 	}
 
 	IngameVQ.Clear();
+	Caption_Radar_End();
+	Radar_Movie_Volume_Reset();
 }
 
 

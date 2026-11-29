@@ -59,17 +59,35 @@
 #include "dbgprint.h"
 #include "dialog.h"
 #include "font.h"
+#include "globals.h"
+#include "hud.h"
 #include "keyboard.h"
 #include "rules.h"
 #include "scheme.h"
+#include "spawner.h"
 #include "surface.h"
 #include "txtlabel.h"
 #include "vector.h"
+#include "video.h"
 
+#include <algorithm>
 #include <cstdio>
 
 
 /**************************** Globals **************************************/
+
+/// <summary>
+/// The tick count message timeouts run on: the system tick count in normal play, game time in
+/// frame-checksum mode so a line expires on the same frame in every run of a match.
+/// </summary>
+static int Message_Ticks(void)
+{
+	if (Spawner_Frame_Checksum()) {
+		return(static_cast<int>(Spawner_Render_Clock_Ms() / 16u));
+	}
+	return((int)TickCount);
+}
+
 
 
 /************************************************************************** *
@@ -430,13 +448,16 @@ TextLabelClass * MessageListClass::Add_Message(char const * name, int id, char c
 	//------------------------------------------------------------------------
 	// Create the message
 	//------------------------------------------------------------------------
+	if (ScenarioActive) {
+		Hud_Log_Message(message, color);		// The v2 HUD's recap of what has been said.
+	}
 	txtlabel = new TextLabelClass (message, MessageX, MessageY,
 		color, style);
 	if (timeout==-1) {
 		txtlabel->UserData1 = 0;
 	}
 	else {
-		txtlabel->UserData1 = TickCount + timeout;
+		txtlabel->UserData1 = Message_Ticks() + timeout;
 	}
 	txtlabel->UserData2 = id;
 
@@ -693,7 +714,7 @@ int MessageListClass::Concat_Message(char const * name, int id, char const * txt
 		tlabel->UserData1 = 0;
 	}
 	else {
-		tlabel->UserData1 = TickCount + timeout;
+		tlabel->UserData1 = Message_Ticks() + timeout;
 	}
 
 	return(1);
@@ -958,7 +979,7 @@ int MessageListClass::Manage (void)
 		//.....................................................................
 		// If this message's time is up, remove it from the list
 		//.....................................................................
-		if (txtlabel->UserData1 != 0 && TickCount > (int)txtlabel->UserData1) {
+		if (txtlabel->UserData1 != 0 && Message_Ticks() > (int)txtlabel->UserData1) {
 
 			//..................................................................
 			//	Save the next ptr in the list; remove this entry
@@ -1187,6 +1208,35 @@ int MessageListClass::Input(KeyNumType &input)
 void MessageListClass::Draw(void)
 {
 	char txt[2] = {0,0};
+
+	/*
+	 * With the v2 HUD the in-game list is drawn in its style. The lines, their timing and the
+	 * typing are untouched; only the drawing is handed over.
+	 */
+	if (Hud_Active() && ScenarioActive && LogicalSurface == CompositeSurface && CompositeSurface != NULL) {
+		HudMessageStruct lines[24];
+		int count = 0;
+		for (GadgetClass * gadget = MessageList; gadget != NULL && count < 24; gadget = (GadgetClass *)gadget->Get_Next()) {
+			TextLabelClass * label = (TextLabelClass *)gadget;
+			lines[count].Text = label->Text;
+			lines[count].Color = label->Color;
+			lines[count].Remaining = (label->UserData1 != 0) ? std::max(0, (int)label->UserData1 - Message_Ticks()) : -1;
+			count++;
+		}
+		Hud_Messages(MessageX, MessageY, lines, count, (IsEdit && EditLabel != NULL) ? EditLabel->Text : NULL);
+		return;
+	}
+
+	/*
+	 * Interface: the message lines (and the edit field) are kept out of the weather grade
+	 * (video.h scopes; the caller holds the scope). Generous: every line the list can hold.
+	 */
+	if (MessageList != NULL) {
+		Video_Ui_Scope_Rect(MessageX - 8, MessageY - 8, std::max(Width, 1024) + 16, Height * (MaxMessages + 2) + 16);
+	}
+	if (IsEdit && EditLabel != NULL) {
+		Video_Ui_Scope_Rect(EditLabel->X - 8, EditLabel->Y - 8, std::max(Width, 1024) + 16, Height + 16);
+	}
 
 	if (IsEdit) {
 		Hide_Mouse();

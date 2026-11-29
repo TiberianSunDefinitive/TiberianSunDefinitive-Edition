@@ -1,0 +1,4 @@
+{
+ "EVA":   {"ref": "ann", "steps": 64, "guidance": 2.0, "t_shift": 0.1, "pos_temp": 5.0, "class_temp": 0.0, "denoise": true,  "speeds": [1.0, 1.05, 1.1]},
+ "CABAL": {"ref": "ann2", "steps": 64, "guidance": 2.0, "t_shift": 0.1, "pos_temp": 5.0, "class_temp": 0.0, "denoise": false, "speeds": [1.0, 1.05, 1.1]}
+}

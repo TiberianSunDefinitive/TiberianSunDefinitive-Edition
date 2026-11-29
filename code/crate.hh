@@ -36,6 +36,9 @@ enum CrateType {
 	CRATE_GAS,
 	CRATE_TIBERIUM,
 	CRATE_POD,
+	CRATE_ION_CANNON,		// Sole Survivor only: one-shot super weapons.
+	CRATE_MULTI_MISSILE,
+	CRATE_CHEM_MISSILE,
 
 	CRATE_COUNT,
 	CRATE_FIRST=0

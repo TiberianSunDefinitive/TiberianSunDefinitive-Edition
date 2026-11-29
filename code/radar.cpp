@@ -68,16 +68,23 @@
 
 #include "radar.h"
 
+#include "_bench.h"
 #include "_convert.h"
 #include "_keyboar.h"
 #include "_map.h"
+#include "observerzoom.h"
 #include "_mixfile.h"
 #include "_rect.h"
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "beacon.h"
+#include "zonedraw.h"
+#include "bench.h"
+#include "bench.hh"
 #include "bsurface.h"
 #include "builtype.h"
+#include "captions.h"
 #include "cell.h"
 #include "convert.h"
 #include "dbgprint.h"
@@ -88,6 +95,8 @@
 #include "goptions.h"
 #include "house.h"
 #include "houstype.h"
+#include "hud.h"
+#include "frameprof.h"
 #include "incdec.h"
 #include "infantry.h"
 #include "infatype.h"
@@ -101,25 +110,61 @@
 #include "savestream.h"
 #include "scheme.h"
 #include "tactical.h"
+#include "threatsensor.h"
 #include "voc.h"
 #include "vox.h"
 #include "vqa.h"
+#include "gamemode.h"
+#include "horde.h"
 
 #include <algorithm>
 
 
-/// <summary>
-/// Should this tracked object go at the head of its hash bucket?
-/// The radar draws only the first object it finds on any given pixel, so the local player's
-/// own units are placed at the front of the bucket and win the blip.
-/// </summary>
-/// <returns>bool; Does the tracked object belong to the local player?</returns>
-inline bool RadarTrackingStruct::Use_Head(void) const { return(Object->House == PlayerPtr); }
+// Fetches a cell's radar colors with a relief shade from its height difference to the cell above it on screen, matching the map preview.
+static void Radar_Relief_Color(CellClass const * cptr, RGBClass & low, RGBClass & high)
+{
+	cptr->Cell_Color(low, high);
+
+	Cell cell = cptr->CellID;
+	Cell above(cell.X - 1, cell.Y - 1);
+	if (!Map.In_Radar(above) || cptr->Cell_Building() != NULL) {
+		return;
+	}
+
+	int percent = ((int)cptr->Height - (int)Map[above].Height) * 10;
+	percent = std::max(-30, std::min(30, percent));
+	if (percent == 0) {
+		return;
+	}
+
+	RGBClass * colors[2] = { &low, &high };
+	for (RGBClass * color : colors) {
+		int channel[3] = { color->Get_Red(), color->Get_Green(), color->Get_Blue() };
+		for (int & value : channel) {
+			value += (percent >= 0) ? (255 - value) * percent / 100 : value * percent / 100;
+		}
+		*color = RGBClass((unsigned char)channel[0], (unsigned char)channel[1], (unsigned char)channel[2]);
+	}
+}
 
 
 RadarClass::RTacticalClass RadarClass::RadarButton;
 
 void const * RadarClass::RadarAnim  = NULL;
+
+
+/// <summary>
+/// Draws one frame of the radar pane's frame artwork.
+/// The v2 HUD frames the pane itself, so with it the pane is simply cleared.
+/// </summary>
+static void Draw_Radar_Frame(void const * art, int frame)
+{
+	if (Hud_Active()) {
+		Hud_Radar_Backdrop();
+		return;
+	}
+	Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)art, frame, Point2D(Map.RadX, Map.RadY), SidebarSurface->Get_Rect());
+}
 
 
 /***********************************************************************************************
@@ -155,7 +200,6 @@ RadarClass::RadarClass(void) :
 	RadarCellWidth(0),
 	RadarCellHeight(0),
 	CellRedrawRect(0,0,0,0),
-	RadarTrackingTable(0),
 	PixelFlags(0),
 	ZoomFactor(0),
 	RadarScale(1),
@@ -178,7 +222,7 @@ RadarClass::RadarClass(void) :
 
 
 /// <summary>
-/// Destroys the radar map, releasing its surfaces and object tracking table.
+/// Destroys the radar map, releasing its surfaces and dropping its object tracking.
 /// </summary>
 RadarClass::~RadarClass(void)
 {
@@ -296,6 +340,7 @@ void RadarClass::Init_For_House(void)
  *=============================================================================================*/
 void RadarClass::Draw_It(bool forced)
 {
+	FrameProf::Scope prof_radar(FrameProf::S_Radar);
 	BASECLASS::Draw_It(forced);
 
 	if (Debug_Map) {
@@ -306,6 +351,23 @@ void RadarClass::Draw_It(bool forced)
 
 	FullRedraw = FullRedraw == true || forced == true;
 	IsToRedraw = IsToRedraw == true || FullRedraw == true;
+
+	/*
+	**	The v2 HUD draws the pane's power-up and collapse itself, so the radar's own frame
+	**	animation is not stepped through.
+	*/
+	if (Hud_Active()) {
+		if (RadarState == RSTATE_DEACTIVATING) {
+			RadarAnimFrame = 0;
+			RadarState = RSTATE_INACTIVE;
+			IsToRedraw = true;
+		} else if (RadarState == RSTATE_ACTIVATING) {
+			RadarAnimFrame = MAX_RADAR_FRAMES;
+			RadarState = RSTATE_ACTIVE;
+			FullRedraw = true;
+			IsToRedraw = true;
+		}
+	}
 
 	if (RadarState != RSTATE_ACTIVE) {
 
@@ -331,13 +393,18 @@ void RadarClass::Draw_It(bool forced)
 
 		if (IsToRedraw == true) {
 			IsToRedraw = (FullRedraw == true);
-			Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)RadarAnim, RadarAnimFrame, Point2D(RadX, RadY), SidebarSurface->Get_Rect());
+			Draw_Radar_Frame(RadarAnim, RadarAnimFrame);
 			LastDrawRect = Rect(RadX, RadY, RadWidth, RadHeight);
 		}
 	}
 
 	Process_Radar_Events();
+	Beacon_Radar_Process();		// Team beacon blips (beacon.h): put back what they covered.
+	ZoneDraw_Radar_Process();	// The shrinking zone's lines (zonedraw.h): likewise.
+	ThreatSensor_Radar_Process();	// Threat sensor marks (threatsensor.h): likewise.
+	BStart(BENCH_RADAR);
 	Render_Radar();
+	BEnd(BENCH_RADAR);
 
 	if (RadarState == RSTATE_ACTIVE) {
 		switch (RadarMode) {
@@ -348,7 +415,7 @@ void RadarClass::Draw_It(bool forced)
 				if (IsToRedraw == true) {
 					IsToRedraw = false;
 					if (FullRedraw) {
-						Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)RadarAnim, MAX_RADAR_FRAMES, Point2D(RadX, RadY), SidebarSurface->Get_Rect());
+						Draw_Radar_Frame(RadarAnim, MAX_RADAR_FRAMES);
 						Draw_Names();
 						LastDrawRect = Rect(RadX, RadY, RadWidth, RadHeight);
 					} else {
@@ -365,7 +432,7 @@ void RadarClass::Draw_It(bool forced)
 			default:
 				if (IsToRedraw == true) {
 					IsToRedraw = false;
-					Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)RadarAnim, 0, Point2D(RadX, RadY), SidebarSurface->Get_Rect());
+					Draw_Radar_Frame(RadarAnim, 0);
 					LastDrawRect = Rect(RadX, RadY, RadWidth, RadHeight);
 				}
 				break;
@@ -374,10 +441,12 @@ void RadarClass::Draw_It(bool forced)
 
 	if (FullRedraw == true) {
 		FullRedraw = false;
-		Map.Repair.Draw_Me(true);
-		Map.Power.Draw_Me(true);
-		Map.Upgrade.Draw_Me(true);
-		Map.Waypoint.Draw_Me(true);
+		if (!Hud_Active()) {
+			Map.Repair.Draw_Me(true);
+			Map.Power.Draw_Me(true);
+			Map.Upgrade.Draw_Me(true);
+			Map.Waypoint.Draw_Me(true);
+		}
 	}
 }
 
@@ -472,7 +541,7 @@ void RadarClass::AI(KeyNumType & input, Point2D const & xy)
 {
 	BASECLASS::AI(input, xy);
 
-	if (IngameVQ.Count() > 0 && RadarMode != RMODE_MOVIE && !Is_Speaking()) {
+	if (IngameVQ.Count() > 0 && RadarMode != RMODE_MOVIE && !Is_Speaking() && !Hud_Active()) {
 		Speak(VOX_INCOMING_TRANSMISSION, true);
 		SuspendedRadarMode = RadarMode;
 		Radar_Activate(3);
@@ -527,7 +596,7 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key)
 	}
 
 
-	x -= Options.IsSidebarOnRight ? TacticalRect.Width : 0;
+	x -= Options.IsSidebarOnRight ? Tactical_Screen_Rect().X + Tactical_Screen_Rect().Width : 0;
 
 	/*
 	**	See if the mouse is over the radar general area, but not yet
@@ -551,7 +620,7 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key)
 	if (cell != CELL_NONE) {
 		Coord coord = cell.As_Coord();
 		coord.Z = Map.Get_Height_GL(coord);
-		shadow	= (Map.Is_Shrouded(coord) && MainWindow);
+		shadow	= (Map.Is_Shrouded_Apparent(coord) && MainWindow);
 
 		/*
 		**	If there is a currently selected object, then the action to perform if
@@ -560,6 +629,10 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key)
 		if (CurrentObject.Count()) {
 			if (object) {
 				action = Best_Selected_Object()->What_Action(object);
+				// No attacking, capturing or entering another player's things during a truce (gamemode.h).
+				if (GameModes::Truce_Between(Best_Selected_Object()->Owner_HouseClass(), object)) {
+					action = ACTION_NONE;
+				}
 			} else {
 				action = Best_Selected_Object()->What_Action(cell);
 			}
@@ -582,6 +655,22 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key)
 					action = ACTION_NONE;
 					object = NULL;
 					break;
+			}
+		}
+
+		/*
+		**	Modern click scheme ([Options] ClickScheme): on the radar the right button gives the
+		**	selection its order and the left button only moves the view.
+		*/
+		if (action != ACTION_NONE && Options.ClickScheme == OptionsClass::CLICK_SCHEME_MODERN && !Map.Click_Mode_Active()) {
+			if (flags & RIGHTRELEASE) {
+				Map.Mouse_Right_Order(Coord(cell), cell, object, action, true);
+				GadgetClass::Action(0, key);
+				return(true);
+			}
+			if (flags & (LEFTPRESS | LEFTRELEASE)) {
+				action = ACTION_NONE;
+				object = NULL;
 			}
 		}
 
@@ -624,21 +713,23 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key)
 					 * limit is the play area pulled in by half the tactical view, so the view
 					 * stays on the map.
 					 */
-					int side_edge = Map.PlayRect.Width - (TacticalRect.Width / ISO_TILE_PIXEL_W + 2) / 2 - 1;
+					int half_view_width = (TacticalRect.Width / ISO_TILE_PIXEL_W + 2) / 2;
+					int left_edge = Map.PlayRect.Width - 2 * Map.LocalRect.X - half_view_width - 1;
+					int right_edge = 2 * (Map.LocalRect.X + Map.LocalRect.Width) - Map.PlayRect.Width - half_view_width - 1;
 					int half_view_height = TacticalRect.Height / (2 * ISO_TILE_PIXEL_H);
-					int top_edge = half_view_height + Map.PlayRect.Width + 1;
-					int bottom_edge = 2 * Map.PlayRect.Height - half_view_height + Map.PlayRect.Width - 1;
+					int top_edge = half_view_height + Map.PlayRect.Width + 2 * Map.LocalRect.Y + 1;
+					int bottom_edge = 2 * (Map.LocalRect.Y + Map.LocalRect.Height) - half_view_height + Map.PlayRect.Width - 1;
 
 					int adjust;
 
-					if ((cell.Y - cell.X) > side_edge) {
-						adjust = (cell.Y - cell.X) - side_edge;
+					if ((cell.Y - cell.X) > left_edge) {
+						adjust = (cell.Y - cell.X) - left_edge;
 						cell.Y -= adjust;
 						cell.X += adjust;
 					}
 
-					if ((cell.X - cell.Y) > side_edge - 1) {
-						adjust = (cell.X - cell.Y) - side_edge + 1;
+					if ((cell.X - cell.Y) > right_edge - 1) {
+						adjust = (cell.X - cell.Y) - right_edge + 1;
 						cell.Y += adjust;
 						cell.X -= adjust;
 					}
@@ -767,7 +858,7 @@ void RadarClass::Draw_Names(void)
 		return;
 	}
 
-	Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)RadarAnim, 40, Point2D(RadX, RadY), SidebarSurface->Get_Rect());
+	Draw_Radar_Frame(RadarAnim, 40);
 
 	y = RadY + RadOffY+(2);
 
@@ -781,7 +872,7 @@ void RadarClass::Draw_Names(void)
 	for (house = HOUSE_FIRST; house < Houses.Count(); house++) {
 		ptr = Houses[house];
 
-		if (!ptr || !ptr->Class->IsMultiplay || ptr->IsObserver) continue;
+		if (!ptr || !ptr->Class->IsMultiplay || ptr->IsObserver || Horde::Is_Horde(ptr)) continue;
 
 		/*
 		**	Decode this house's color
@@ -837,7 +928,8 @@ void RadarClass::Draw_Names(void)
 void RadarClass::Reposition_Sidebar(void)
 {
 	BASECLASS::Reposition_Sidebar();
-	RadarButton.Set_Position(RadX + (Options.IsSidebarOnRight ? TacticalRect.Width : 0), RadY);
+	RadarButton.Set_Position(RadX + (Options.IsSidebarOnRight ? Tactical_Screen_Rect().X + Tactical_Screen_Rect().Width : 0), RadY);
+	RadarButton.Set_Size(RadWidth, RadHeight);
 	RadarButton.Flag_To_Redraw();
 	FullRedraw = true;
 }
@@ -934,13 +1026,13 @@ void RadarClass::Compute_Radar_Image(void)
 	RadarRect.Height = BackgroundSurface->Get_Height();
 
 	RadarRect.X = RadX + RadOffX;
-	if (RadarRect.Width < 140) {
-		RadarRect.X += (140 - RadarRect.Width) / 2;
+	if (RadarRect.Width < RadIWidth) {
+		RadarRect.X += (RadIWidth - RadarRect.Width) / 2;
 	}
 
 	RadarRect.Y = RadY + RadOffY;
-	if (RadarRect.Height < 108) {
-		RadarRect.Y += (108 - RadarRect.Height) / 2;
+	if (RadarRect.Height < RadIHeight) {
+		RadarRect.Y += (RadIHeight - RadarRect.Height) / 2;
 	}
 
 	if (RadarSurface != NULL) {
@@ -1006,24 +1098,24 @@ Rect RadarClass::Compute_Background(Rect const & cell_rect, Rect & update_rect, 
 		/*
 		 * If the drawing surface does not exist, calculate zoom and surface size.
 		 */
-		zoom_scale = 140 / (float)rect1_width;
+		zoom_scale = RadIWidth / (float)rect1_width;
 		float scaled_height = cell_rect.Height * zoom_scale;
-		if (scaled_height < 108) {
+		if (scaled_height < RadIHeight) {
 
 			/*
 			 * Height fits within limit.
 			 */
-			surface_width = 140;
+			surface_width = RadIWidth;
 			surface_height = scaled_height;
 		} else {
 
 			/*
 			 * Otherwise scale to fit height and adjust width.
 			 */
-			zoom_scale = 108 / (float)cell_rect.Height;
+			zoom_scale = RadIHeight / (float)cell_rect.Height;
 			float scaled_width = rect1_width * zoom_scale;
 			surface_width = scaled_width;
-			surface_height = 108;
+			surface_height = RadIHeight;
 		}
 		ZoomFactor = zoom_scale;
 
@@ -1203,7 +1295,7 @@ void RadarClass::Fill_In_Background(Rect const & cell_rect, Rect const & update_
 			mrect = Intersect(mrect, update_rect);
 			if (mrect.Is_Valid()) {
 				int idx = mrect.X + mrect.Y * cell_rect.Width;
-				iter->Cell_Color(low, high);
+				Radar_Relief_Color(iter, low, high);
 				if (origx == update_rect.X - 1) {
 					BackgroundColors[idx] = high;
 				} else if (origx == update_rect.Width + update_rect.X - 1) {
@@ -1266,12 +1358,17 @@ Rect RadarClass::Cell_To_Radar_Pixel(Cell const & cell)
 /// <returns>Returns with the map cell that the radar pixel stands for.</returns>
 Cell RadarClass::Radar_Pixel_To_Cell(Point2D const& point)
 {
-	float x = (point.X / ZoomFactor) - RadarX;
-	float y = (point.Y / ZoomFactor) + RadarY;
+	int x = (int)floorf(point.X / ZoomFactor) - RadarX;
+	int y = (int)floorf(point.Y / ZoomFactor) + RadarY;
+
+	// A cell is two radar pixels wide; its right-hand pixel has the opposite parity and belongs to the same cell.
+	if ((x - y) & 1) {
+		x--;
+	}
 
 	Cell cell;
-	cell.X = int(((x + y) / 2) + 0.5);
-	cell.Y = int(((y - x) / 2) + 0.5);
+	cell.X = (x + y) / 2;
+	cell.Y = (y - x) / 2;
 
 	return(cell);
 }
@@ -1317,7 +1414,7 @@ void RadarClass::Plot_Radar_Background(void)
 
 				CellClass * cptr = &Map[cell];
 				int idx = update_rect.X + update_rect.Y * RadarCellWidth;
-				cptr->Cell_Color(low, high);
+				Radar_Relief_Color(cptr, low, high);
 
 				if (x == 0 && update_rect.Width == 1) {
 					BackgroundColors[idx+1] = high;
@@ -1341,7 +1438,7 @@ void RadarClass::Plot_Radar_Background(void)
 
 
 /// <summary>
-/// Adds an object to the radar tracking table.
+/// Adds an object to the radar tracking.
 /// This routine registers the object at a radar pixel so that it will be drawn as a blip on
 /// the next radar render. A unit that lands outside the radar surface is pulled back to the
 /// nearest edge pixel; a building in that position is simply not tracked.
@@ -1369,12 +1466,9 @@ void RadarClass::Radar_Track(TechnoClass * techno, Point2D point)
 		techno->RadarPos = point;
 	}
 
-	RADAR_HASH_TABLE::ObjectType track;
-	track.Key.Position = point;
-	track.Key.Object = techno;
-	track.Value = techno;
-
-	if (RadarTrackingTable->Add_Object(track, true)) {
+	// The radar draws only the head of a pixel's list, so the local player's own objects go
+	// there and win the blip.
+	if (RadarTracking.Track(point, techno, techno->House == PlayerPtr)) {
 		Radar_Pixel(point);
 		IsToRedraw = true;
 	}
@@ -1382,7 +1476,7 @@ void RadarClass::Radar_Track(TechnoClass * techno, Point2D point)
 
 
 /// <summary>
-/// Removes an object from the radar tracking table.
+/// Removes an object from the radar tracking.
 /// This routine is called when a tracked object moves off a radar pixel or leaves the game.
 /// The vacated pixel is flagged for redraw so that whatever lies beneath it shows through
 /// again.
@@ -1390,10 +1484,7 @@ void RadarClass::Radar_Track(TechnoClass * techno, Point2D point)
 /// <param name="point">The radar pixel the object was being tracked at.</param>
 void RadarClass::Radar_Untrack(TechnoClass * techno, Point2D point)
 {
-	RadarTrackingStruct track;
-	track.Object = techno;
-	track.Position = point;
-	if (RadarTrackingTable->Remove_Object(track, techno)) {
+	if (RadarTracking.Untrack(point, techno)) {
 		Radar_Pixel(point);
 		IsToRedraw = true;
 	}
@@ -1428,38 +1519,75 @@ Point2D RadarClass::Coord_To_Radar_Pixel(Coord const & coord, bool clip)
 }
 
 
-int RadarTrackingStruct::Hash_Old(RadarTrackingStruct const & s)
+bool RadarTrackingClass::Track(Point2D const & pixel, TechnoClass * object, bool head)
 {
-	return(((unsigned int)s.Object) + 251 * s.Position.X);
+	std::vector<TechnoClass *> & objects = Blips[std::pair<int, int>(pixel.X, pixel.Y)];
+
+	if (std::find(objects.begin(), objects.end(), object) != objects.end()) {
+		return(false);
+	}
+
+	if (head) {
+		objects.insert(objects.begin(), object);
+	} else {
+		objects.push_back(object);
+	}
+	return(true);
 }
 
-int RadarTrackingStruct::Hash2(RadarTrackingStruct const & s)
+
+bool RadarTrackingClass::Untrack(Point2D const & pixel, TechnoClass * object)
 {
-	return(s.Position.X + 251 * s.Position.Y);
+	auto found = Blips.find(std::pair<int, int>(pixel.X, pixel.Y));
+	if (found == Blips.end()) {
+		return(false);
+	}
+
+	std::vector<TechnoClass *> & objects = found->second;
+	auto entry = std::find(objects.begin(), objects.end(), object);
+	if (entry == objects.end()) {
+		return(false);
+	}
+
+	objects.erase(entry);
+	if (objects.empty()) {
+		Blips.erase(found);
+	}
+	return(true);
+}
+
+
+TechnoClass * RadarTrackingClass::First(Point2D const & pixel) const
+{
+	auto found = Blips.find(std::pair<int, int>(pixel.X, pixel.Y));
+	return(found == Blips.end() ? NULL : found->second.front());
+}
+
+
+TechnoClass * RadarTrackingClass::Last(Point2D const & pixel) const
+{
+	auto found = Blips.find(std::pair<int, int>(pixel.X, pixel.Y));
+	return(found == Blips.end() ? NULL : found->second.back());
 }
 
 
 /// <summary>
-/// Creates the radar's object tracking table.
+/// Empties the radar's object tracking.
 /// </summary>
 void RadarClass::Init_Radar(void)
 {
-	RadarTrackingTable = new RADAR_HASH_TABLE(10, 256, RadarTrackingStruct::Hash2);
+	RadarTracking.Clear();
 }
 
 
 /// <summary>
 /// Resets the radar map back to a blank slate.
-/// This routine throws the object tracking table away and rebuilds the radar image from the
+/// This routine throws the object tracking away and rebuilds the radar image from the
 /// current local map bounds. Every object is marked as untracked so that it registers itself
 /// again on its next logic pass.
 /// </summary>
 void RadarClass::Reset_Radar(void)
 {
-	if (RadarTrackingTable != NULL) {
-		delete RadarTrackingTable;
-	}
-
 	Init_Radar();
 	Map.Set_Local_Dimensions(Map.LocalRect);
 	Compute_Radar_Image();
@@ -1487,10 +1615,7 @@ void RadarClass::Clear_Radar(void)
 		delete BackgroundColors;
 		BackgroundColors = NULL;
 	}
-	if (RadarTrackingTable != NULL) {
-		delete RadarTrackingTable;
-		RadarTrackingTable = NULL;
-	}
+	RadarTracking.Clear();
 	if (PixelFlags != NULL) {
 		delete [] PixelFlags;
 		PixelFlags = NULL;
@@ -1500,7 +1625,7 @@ void RadarClass::Clear_Radar(void)
 
 /// <summary>
 /// Handles the radar repairs needed after a save game is loaded.
-/// The radar's surfaces and object tracking table are never saved, so this routine releases
+/// The radar's surfaces and object tracking are never saved, so this routine releases
 /// the ones the previous scenario left behind and builds fresh ones from the loaded map.
 /// Every object is marked as untracked so that it registers itself again as the game resumes.
 /// </summary>
@@ -1553,22 +1678,15 @@ void RadarClass::Plot_Radar_Pixel(Point2D const & point)
 
 		Coord coord = Radar_Pixel_To_Cell(point);
 		coord.Z = Map.Get_Height_GL(coord);
-		bool shadow	= (MainWindow && Map.Is_Shrouded(coord));
+		Cell const cell = coord.As_Cell();
+		CellVisibility const vis = MainWindow ? Map.Cell_Visibility(cell) : CellVisibility::Visible;
 
-		RadarTrackingStruct track;
-		track.Position = point;
-		track.Object = 0;
+		TechnoClass *tech = RadarTracking.First(point);
 
-		TechnoClass *tech = NULL;
-
-		RADAR_HASH_TABLE::BucketType &bucket = RadarTrackingTable->Buckets[track.Hash()];
-		int count = bucket.Count();
-
-		for (int index = 0; index < count; index++) {
-			TechnoClass *candidate = bucket[index].Key.Object;
-			if (bucket[index].Key == track) {
-				tech = candidate;
-				break;
+		if (tech != NULL) {
+			bool const own_or_ally = tech->House->Is_Player_Control() || (Rule->IsAllyReveal && tech->House->Is_Ally(PlayerPtr));
+			if (!own_or_ally && (vis == CellVisibility::Unexplored || (vis == CellVisibility::Explored && tech->What_Am_I() != RTTI_BUILDING))) {
+				tech = NULL;
 			}
 		}
 
@@ -1593,8 +1711,11 @@ void RadarClass::Plot_Radar_Pixel(Point2D const & point)
 
 		} else {
 
-			if (!shadow) {
+			if (vis == CellVisibility::Visible) {
 				RadarSurface->Put_Pixel(point, BackgroundSurface->Get_Pixel(point));
+			} else if (vis == CellVisibility::Explored) {
+				unsigned short const p = (unsigned short)BackgroundSurface->Get_Pixel(point);
+				RadarSurface->Put_Pixel(point, (p >> 1) & DSurface::Get_Halfbright_Mask());
 			} else {
 				RadarSurface->Put_Pixel(point, 0);
 			}
@@ -1616,48 +1737,36 @@ void RadarClass::Render_Tracked_Objects(void)
 {
 	memset(PixelFlags, 0, RadarSurface->Get_Width() * RadarSurface->Get_Height() / 8 + 1);
 
-	for (int b = 0; b < 256; b++) {
+	RadarTracking.For_Each_Pixel([this](Point2D const & pixel, TechnoClass * tech) {
+		int id = pixel.X + pixel.Y * RadarSurface->Get_Width();
+		int i = id >> 3;
+		int bit = 1 << (id & 7);
 
-		RADAR_HASH_TABLE::BucketType &bucket = RadarTrackingTable->Buckets[b];
+		if ((PixelFlags[i] & bit) == 0) {
+			PixelFlags[i] |= bit;
 
-		int count = bucket.Count();
+			ColorScheme *scheme = ColorSchemes[tech->House->Scheme];
 
-		RADAR_HASH_TABLE::ObjectType *ptr = &bucket[0];
-
-		for (int t = 0; t < count; t++) {
-			RadarTrackingStruct *track = &ptr[t].Key;
-			TechnoClass *tech = track->Object;
-
-			int id = track->Position.X + track->Position.Y * RadarSurface->Get_Width();
-			int i = id >> 3;
-			int bit = 1 << (id & 7);
-
-			if ((PixelFlags[i] & bit) == 0) {
-				PixelFlags[i] |= bit;
-
-				ColorScheme *scheme = ColorSchemes[tech->House->Scheme];
-
-				if (tech->RTTI == RTTI_INFANTRY) {
-					InfantryClass *inf = (InfantryClass *)tech;
-					if (inf->Class->IsDisguised) {
-						scheme = ColorSchemes[PlayerPtr->Scheme];
-					}
+			if (tech->RTTI == RTTI_INFANTRY) {
+				InfantryClass *inf = (InfantryClass *)tech;
+				if (inf->Class->IsDisguised) {
+					scheme = ColorSchemes[PlayerPtr->Scheme];
 				}
-
-				int color = scheme->Bright;
-				ConvertClass *drawer = scheme->Converter;
-				if (drawer->Bytes_Per_Pixel() == 1) {
-					unsigned char *translator = (unsigned char *)drawer->Get_Translate_Table();
-					color = translator[color];
-				} else {
-					unsigned short *translator = (unsigned short *)drawer->Get_Translate_Table();
-					color = translator[color];
-				}
-
-				RadarSurface->Put_Pixel(track->Position, color);
 			}
+
+			int color = scheme->Bright;
+			ConvertClass *drawer = scheme->Converter;
+			if (drawer->Bytes_Per_Pixel() == 1) {
+				unsigned char *translator = (unsigned char *)drawer->Get_Translate_Table();
+				color = translator[color];
+			} else {
+				unsigned short *translator = (unsigned short *)drawer->Get_Translate_Table();
+				color = translator[color];
+			}
+
+			RadarSurface->Put_Pixel(pixel, color);
 		}
-	}
+	});
 }
 
 
@@ -1830,15 +1939,9 @@ void RadarClass::Resolve_Radar_Point(Point2D const & point, Cell & cell, ObjectC
 {
 	Point2D pt = point - RadarRect.TopLeft;
 
-	RadarTrackingStruct track;
-	track.Object = NULL;
-	track.Position = pt;
-
-	/*
-	 * The lookup key carries no object, so Get matches on position alone (via the
-	 * non-const, position-only RadarTrackingStruct::operator==).
-	 */
-	RadarTrackingTable->Get(track, (TechnoClass *&)object);
+	// A click takes the object at the tail of the pixel's list, which is the last one to have
+	// been tracked there that did not go to the head.
+	object = RadarTracking.Last(pt);
 
 	if (object != NULL) {
 		cell = object->Destination_Coord();
@@ -1851,7 +1954,7 @@ void RadarClass::Resolve_Radar_Point(Point2D const & point, Cell & cell, ObjectC
 /// <summary>
 /// Lists the members the radar map holds.
 /// Only the pending update lists and the state of the radar display itself travel. The radar
-/// surfaces, the object tracking table and the picture geometry are all rebuilt from the
+/// surfaces, the object tracking and the picture geometry are all rebuilt from the
 /// loaded map by Post_Load_Radar_Fixup.
 /// </summary>
 /// <param name="stream">The stream carrying the members.</param>
@@ -1880,7 +1983,7 @@ void RadarClass::Serialize(SaveStreamClass & stream)
 	// RadarCellWidth -- measured again while the radar background is resampled.
 	// RadarCellHeight
 	// CellRedrawRect
-	// RadarTrackingTable -- rebuilt by Post_Load_Radar_Fixup, which also marks every object
+	// RadarTracking -- rebuilt by Post_Load_Radar_Fixup, which also marks every object
 	// untracked so that it registers itself again.
 	stream.Serialize(PixelStack);
 
@@ -2212,11 +2315,14 @@ void RadarClass::Render_Radar(void)
 		PixelStack.Clear();
 
 		RadarEventClass::Draw_Events();
+		Beacon_Radar_Draw(RadarRect);
+		ZoneDraw_Radar_Draw(RadarRect);
+		ThreatSensor_Radar_Draw(RadarRect);
 
 		if (is_tactical) {
 			if (FullRedraw) {
 				LastDrawRect = RadarRect;
-				Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)RadarAnim, MAX_RADAR_FRAMES, Point2D(RadX, RadY), SidebarSurface->Get_Rect());
+				Draw_Radar_Frame(RadarAnim, MAX_RADAR_FRAMES);
 			}
 
 			if (LastDrawRect.Is_Valid()) {
@@ -2247,6 +2353,21 @@ void RadarClass::Render_Radar(void)
 }
 
 
+// The volume the radar movie ducked the game to, and whether it still has to duck it.
+static int prev_volume = 0;
+static bool needs_volume_adjustment = true;
+
+
+/// <summary>
+/// Forgets a radar movie that was cut short and gives back the volume it ducked.
+/// </summary>
+void Radar_Movie_Volume_Reset(void)
+{
+	needs_volume_adjustment = true;
+	Audio.Release_Volume_Duck();
+}
+
+
 /// <summary>
 /// Handles the movie playing in the radar pane.
 /// This routine ducks the game volume for the duration, advances the current in-game VQA by
@@ -2257,9 +2378,6 @@ void RadarClass::Render_Radar(void)
 /// mode.</remarks>
 void RadarClass::Play_Movie(void)
 {
-	static int prev_volume = 0;
-	static bool needs_volume_adjustment = true;
-
 	VQHandle * handle = NULL;
 
 	if (needs_volume_adjustment == true && !Is_Speaking()) {
@@ -2268,7 +2386,7 @@ void RadarClass::Play_Movie(void)
 	}
 
 	if (FullRedraw == true) {
-		Draw_Shape(*SidebarSurface, *SidebarDrawer, (ShapeSet const *)RadarAnim, MAX_RADAR_FRAMES, Point2D(RadX, RadY), SidebarSurface->Get_Rect());
+		Draw_Radar_Frame(RadarAnim, MAX_RADAR_FRAMES);
 		LastDrawRect = Rect(RadX, RadY, RadWidth, RadHeight);
 		DebugString("Radar: Movie full redrawn\n");
 	}
@@ -2279,6 +2397,7 @@ void RadarClass::Play_Movie(void)
 			if (!handle->VQA->Is_Paused()) {
 				if (Movie_Advance_Frame(handle, needs_volume_adjustment) == true) {
 					LastDrawRect = Rect(RadX, RadY, RadWidth, RadHeight);
+					Caption_Radar_Update(*handle->VQA);
 				}
 			} else {
 				DebugString("Radar: Movie paused\n");
@@ -2289,6 +2408,7 @@ void RadarClass::Play_Movie(void)
 	}
 
 	if (handle && needs_volume_adjustment == true) {
+		Caption_Radar_End();
 		Movie_Destroy(handle);
 		IngameVQ.Delete(handle);
 		delete handle;

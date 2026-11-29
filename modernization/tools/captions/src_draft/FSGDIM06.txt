@@ -1,0 +1,40 @@
+# FSGDIM06  (132.9s)  sources: MOVIES03/FSGDIM06.VQA
+0.00 2.14 | | General Cortez on secure channel 9.
+3.02 7.94 | | First segment of the Tacitus is already online. Second is being delivered to CABAL as we speak.
+9.72 11.98 | | Ready to begin second segment interface procedure.
+12.36 15.82 | | Cabal, stand by. Awaiting you, human.
+#     alt large_clips_f: Cabal, stand by. Awaiting you, Hellman.
+#     alt large_novad_f: CABAL, standby. Awaiting you, human.
+16.32 17.70 | | Don't forget that machine.
+18.72 22.42 | | Convey the second segment to the interface housing apparatus.
+23.70 24.50 | | Initiate.
+24.92 26.16 | | It begins.
+28.05 29.59 | | Gabriela, get out of there!
+30.03 30.63 | | Now!
+31.25 37.31 | | Viva A632 calls! Cabal, what the hell? Contact with on -site team has been lost.  ## low-confidence 0.16
+37.73 40.15 | | Multiple signals closing in on their location.
+40.99 48.11 | | Clarify, what kind of signals? Cabal, order! Cortez, consider this the overture to my symphony.  ## low-confidence 0.10
+48.45 50.67 | | A culling is at hand, human.
+#     alt large_clips_f: The culling is at hand, human.
+51.17 57.54 | | A culling. Stand down, Cabal. I ordered... You do not order me to do anything.
+58.14 61.60 | | Nod was incapable of recovering the second segment.
+62.36 66.40 | | You have done so, as I orchestrated from the beginning.
+67.18 70.54 | | Humans, as ever, are easily herded.
+71.64 72.92 | | Eva, can we shut it down?
+73.68 75.24 | | Analyzing all known data.
+75.72 78.76 | | I will save your primitive machine the effort.
+79.38 81.70 | | To answer your question, no.
+#     alt large_clips_f: to answer your question now
+82.38 84.74 | | The second segment is in place.
+86.04 87.68 | | Behold my children!
+88.14 89.90 | | Listen to the screams!
+90.58 93.96 | | Listen! That is the sound of your extinction!
+96.16 96.76 | | Ah,  ## only heard by large_clips_f
+96.88 100.92 | | Dr. Boudreaux, we haven't finished business, I believe.
+102.20 107.40 | | Eva, execute evacuation protocols. I want a team in the air now with full trauma capabilities.
+107.82 111.54 | | Give me details on all ancillary bases in the designated area.
+111.68 112.84 | | Bring my colonels online.
+113.20 116.72 | | I want a replay of what we just saw on every available command channel.
+117.22 122.30 | | Commander, your team is on point. I don't care how you do it, but you get our people to safety.
+123.00 126.44 | | reinforcements are en route. Once you get our people out of there, Dr.
+126.58 132.38 | | Boudreaux and her team, once she's safe, destroy that corps before Cabal can call in more forces.  ## low-confidence 0.33

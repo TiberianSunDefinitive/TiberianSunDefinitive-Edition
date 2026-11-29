@@ -22,14 +22,18 @@
 #include "ccrand.h"
 #include "cell.h"
 #include "combat.h"
+#include "compositedirty.h"
 #include "dsurface.h"
 #include "globals.h"
 #include "goptions.h"
+#include "gpupost.h"
+#include "gpusprite.h"
 #include "logic.h"
 #include "overtype.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
+#include "shaderfx.h"
 #include "sun.h"
 #include "tactical.h"
 #include "techno.h"
@@ -40,6 +44,7 @@
 #include "zbuffer.h"
 
 #include <algorithm>
+#include <vector>
 
 
 FacingType Facing_Between_Points(Point2D const & pt1, Point2D const & pt2);
@@ -569,7 +574,24 @@ bool WaveClass::Limbo(void)
 /// <param name="cliprect">The clipping rectangle to draw within.</param>
 void WaveClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
-	if (Scen->Special.IsFogOfWar && Map.Is_Fogged(StartCoord) && Map.Is_Fogged(EndCoord)) return;
+	if (Scen->Special.IsFogOfWar && Map.Is_Fogged_Apparent(StartCoord) && Map.Is_Fogged_Apparent(EndCoord)) return;
+	// GPU world view, slice 2: both kinds rework the pixels under the wave, which the composite
+	// does not hold while the GPU draws the world. Drawing only (no wave state changes here):
+	// the same rows are handed to the GPU scene list instead (read after the sprites).
+	if (GpuSprite_Skip_Cpu && LogicalSurface == CompositeSurface) {
+		if (GpuPost_Fx_Scene_Recording()) {
+			switch (Type) {
+				case WAVE_SONIC:
+					((WaveClass *)this)->Draw_Sonic_Gpu(point, cliprect);
+					break;
+				case WAVE_BIG_LASER:
+				case WAVE_LASER:
+					((WaveClass *)this)->Draw_Laser_Gpu(point, cliprect);
+					break;
+			}
+		}
+		return;
+	}
 
 	switch (Type) {
 		case WAVE_SONIC:
@@ -580,6 +602,34 @@ void WaveClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			((WaveClass *)this)->Draw_Laser(point, cliprect);
 			break;
 	}
+}
+
+
+/// <summary>
+/// True when a wave may walk depth samples with a linear pointer.
+/// Out-of-range rows and a ring-rotated depth buffer both fail this test, so the
+/// per-pixel offset path must be used instead of a contiguous walk. The old end-address
+/// check alone can pass when Get_Buffer_Offset has already returned the discard word.
+/// </summary>
+static bool Wave_Depth_Walk_Is_Safe(int starty, int endy)
+{
+	int zy0 = starty - TacticalRect.Y;
+	int zy1 = endy - TacticalRect.Y;
+	int height = DepthBuffer->Get_Bounds().Height;
+	if (endy < starty || zy0 < 0 || zy1 < 0 || zy0 >= height || zy1 >= height) {
+		return(false);
+	}
+
+	uintptr_t a = DepthBuffer->Get_Buffer_Offset(Point2D(0, zy0));
+	uintptr_t b = DepthBuffer->Get_Buffer_Offset(Point2D(0, zy1));
+	if (!DepthBuffer->Contains_Address(a) || !DepthBuffer->Contains_Address(b)) {
+		return(false);
+	}
+
+	unsigned int rows = (unsigned int)(zy1 - zy0);
+	unsigned int expect = rows * DepthBuffer->Get_Buffer_Width() * sizeof(unsigned short);
+	unsigned int delta = (a > b) ? (a - b) : (b - a);
+	return(delta == expect);
 }
 
 
@@ -595,7 +645,11 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 {
 	int zpix = Tactical::Z_Lepton_To_Pixel(StartCoord.Z);
 
-	unsigned short * surfptr = (unsigned short *)LogicalSurface->Lock();
+	unsigned short * surfptr = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		surfptr = (unsigned short *)LogicalSurface->Lock();
+	}
 	if (surfptr != NULL) {
 
 		// The walk may draw to the clip's very edge because a replacement pixel that
@@ -614,17 +668,36 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 
 			int starty = yoff + TacticalRect.Y + DrawData.BaseY;
 			int endy = std::min(DrawData.Count + starty - 1, cliprect.Height + cliprect.Y);
+			int const cy0 = std::max(starty, top);
+			int const cy1 = std::min(endy, bottom);
+			if (cy0 <= cy1) {
+				int min_x = right + 1;
+				int max_x = left - 1;
+				for (int y = cy0; y <= cy1; ++y) {
+					int const rx0 = std::max(left, DrawData.Points[y - starty].X + xoff);
+					int const rx1 = std::min(right, DrawData.Points[y - starty].Y + xoff);
+					if (rx0 <= rx1) {
+						min_x = std::min(min_x, rx0);
+						max_x = std::max(max_x, rx1);
+					}
+				}
+				if (min_x <= max_x) {
+					CompositeDirty_Mark_Surface(LogicalSurface, Rect(min_x, cy0, max_x - min_x + 1, cy1 - cy0 + 1));
+				}
+			}
 
 			Init_Offset_Tables();
+
+			bool walk_depth = Wave_Depth_Walk_Is_Safe(starty, endy);
 
 			if (Direction > FACING_NE && Direction < FACING_W) {
 				unsigned short base_z = DepthBuffer->Get_Scroll_Delta(zpix);
 				unsigned short zval = base_z - starty - 2;
-				unsigned int zoffset = DepthBuffer->Get_Buffer_Offset(Point2D(0, starty - TacticalRect.Y));
+				uintptr_t zoffset = DepthBuffer->Get_Buffer_Offset(Point2D(0, starty - TacticalRect.Y));
 				int width = LogicalSurface->Get_Width();
 				int zwidth = DepthBuffer->Get_Buffer_Width();
 
-				if (zoffset + 2 * (width + zwidth * (endy - starty + 1)) < DepthBuffer->Get_Buffer_End()) {
+				if (walk_depth && zoffset + 2 * (width + zwidth * (endy - starty + 1)) < DepthBuffer->Get_Buffer_End()) {
 
 					int stride = LogicalSurface->Stride() >> 1;
 					unsigned short * dest = surfptr + starty * stride;
@@ -641,7 +714,7 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 								xstart = points->X + xoff;
 							}
 
-							zoffset += 2 * xstart;
+							zoffset += 2 * (xstart - TacticalRect.X);
 							dest += xstart;
 
 							int x;
@@ -653,7 +726,7 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 								zoffset += 2;
 								dest++;
 							}
-							zoffset -= 2 * x;
+							zoffset -= 2 * (x - TacticalRect.X);
 							dest -= x;
 						}
 						dest += stride;
@@ -682,7 +755,7 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 							int zy = y - TacticalRect.Y;
 							int ypos = abs(y - yoff - WaveStartMiddle.Y);
 							for (int x = xstart; x <= xstop; x++) {
-								if (*(unsigned short *)DepthBuffer->Get_Buffer_Offset(Point2D(xpos, zy)) > zval) {
+								if (*(unsigned short *)DepthBuffer->Get_Buffer_Offset(Point2D(xpos - TacticalRect.X, zy)) > zval) {
 									Set_Sonic_Pixel(x, xoff, ypos, y, dest, cliprect);
 								}
 								xpos++;
@@ -696,12 +769,12 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 
 			} else {
 
-				unsigned int zoffset = DepthBuffer->Get_Buffer_Offset(Point2D(0, starty - TacticalRect.Y));
+				uintptr_t zoffset = DepthBuffer->Get_Buffer_Offset(Point2D(0, starty - TacticalRect.Y));
 				int width = LogicalSurface->Get_Width();
 				int rows = endy - starty;
 				int zwidth = DepthBuffer->Get_Buffer_Width();
 
-				if (zoffset + 2 * (width + zwidth * (rows + 1)) < DepthBuffer->Get_Buffer_End()) {
+				if (walk_depth && zoffset + 2 * (width + zwidth * (rows + 1)) < DepthBuffer->Get_Buffer_End()) {
 
 					int stride = LogicalSurface->Stride() >> 1;
 					unsigned short * dest = surfptr + endy * stride;
@@ -721,8 +794,13 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 								xstop = left;
 							}
 
+							/*
+							 * Depth columns are relative to the tactical origin. Screen X
+							 * includes TacticalRect.X, so the linear cursor must skip that.
+							 */
+							int zx = xstart - TacticalRect.X;
 							dest += xstart;
-							zptr += xstart;
+							zptr += zx;
 
 							int x;
 							int ypos = abs(y - yoff - WaveStartMiddle.Y);
@@ -733,7 +811,7 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 								zptr--;
 								dest--;
 							}
-							zptr -= x;
+							zptr -= (x - TacticalRect.X);
 							dest -= x;
 						}
 						dest -= stride;
@@ -764,7 +842,7 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 							int xpos = xstart;
 							int ypos = abs(y - yoff - WaveStartMiddle.Y);
 							for (int x = xstart; x >= xstop; x--) {
-								if (*(unsigned short *)DepthBuffer->Get_Buffer_Offset(Point2D(xpos, zy)) > zval) {
+								if (*(unsigned short *)DepthBuffer->Get_Buffer_Offset(Point2D(xpos - TacticalRect.X, zy)) > zval) {
 									Set_Sonic_Pixel(x, xoff, ypos, y, dest, cliprect);
 								}
 								xpos--;
@@ -802,7 +880,11 @@ void WaveClass::Draw_Laser(Point2D const & point, Rect const & cliprect)
 	if (Options.DetailLevel == 2) {
 		int zpix = Tactical::Z_Lepton_To_Pixel(StartCoord.Z);
 
-		unsigned short * buffer = (unsigned short *)LogicalSurface->Lock();
+		unsigned short * buffer = NULL;
+		{
+			CompositeDirtyKnownLockScope known_lock;
+			buffer = (unsigned short *)LogicalSurface->Lock();
+		}
 		if (buffer != NULL) {
 
 			int top = cliprect.Y;
@@ -819,14 +901,32 @@ void WaveClass::Draw_Laser(Point2D const & point, Rect const & cliprect)
 
 				int ystart = yoff + DrawData.BaseY;
 				int yend = std::min(DrawData.Count + ystart - 1, bottom);
+				int const cy0 = std::max(ystart, top);
+				int const cy1 = std::min(yend, bottom);
+				if (cy0 <= cy1) {
+					int min_x = right + 1;
+					int max_x = left - 1;
+					for (int y = cy0; y <= cy1; ++y) {
+						int const rx0 = std::max(left, DrawData.Points[y - ystart].X + xoff);
+						int const rx1 = std::min(right, DrawData.Points[y - ystart].Y + xoff);
+						if (rx0 <= rx1) {
+							min_x = std::min(min_x, rx0);
+							max_x = std::max(max_x, rx1);
+						}
+					}
+					if (min_x <= max_x) {
+						CompositeDirty_Mark_Surface(LogicalSurface, Rect(min_x, cy0, max_x - min_x + 1, cy1 - cy0 + 1));
+					}
+				}
 
 				unsigned short base_z = DepthBuffer->Get_Scroll_Delta(zpix);
 				unsigned short depth = base_z - ystart - 2;
-				unsigned int zoff = DepthBuffer->Get_Buffer_Offset(Point2D(0, ystart - TacticalRect.Y));
+				uintptr_t zoff = DepthBuffer->Get_Buffer_Offset(Point2D(0, ystart - TacticalRect.Y));
 				int surfwidth = LogicalSurface->Get_Width();
 				int zwidth = DepthBuffer->Get_Buffer_Width();
+				bool walk_depth = Wave_Depth_Walk_Is_Safe(ystart, yend);
 
-				if (zoff + 2 * (surfwidth + (yend - ystart + 1) * zwidth) < DepthBuffer->Get_Buffer_End()) {
+				if (walk_depth && zoff + 2 * (surfwidth + (yend - ystart + 1) * zwidth) < DepthBuffer->Get_Buffer_End()) {
 
 					/*
 					 * The wave lies entirely within the depth buffer, so the depth buffer
@@ -848,7 +948,7 @@ void WaveClass::Draw_Laser(Point2D const & point, Rect const & cliprect)
 								xstart = left;
 							}
 
-							zoff += 2 * xstart;
+							zoff += 2 * (xstart - TacticalRect.X);
 							scrptr += xstart;
 
 							int x = xstart;
@@ -860,7 +960,7 @@ void WaveClass::Draw_Laser(Point2D const & point, Rect const & cliprect)
 								scrptr++;
 							}
 
-							zoff -= 2 * x;
+							zoff -= 2 * (x - TacticalRect.X);
 							scrptr -= x;
 						}
 						scrptr += stride;
@@ -892,7 +992,7 @@ void WaveClass::Draw_Laser(Point2D const & point, Rect const & cliprect)
 							int ypos = y - TacticalRect.Y;
 
 							for (int x = xstart; x <= xstop; x++) {
-								if (*(unsigned short *)DepthBuffer->Get_Buffer_Offset(Point2D(x, ypos)) > depth) {
+								if (*(unsigned short *)DepthBuffer->Get_Buffer_Offset(Point2D(x - TacticalRect.X, ypos)) > depth) {
 									Set_Laser_Pixel(scrptr, LaserEC);
 								}
 								scrptr++;
@@ -912,6 +1012,131 @@ void WaveClass::Draw_Laser(Point2D const & point, Rect const & cliprect)
 			}
 		}
 	}
+}
+
+
+/// <summary>
+/// GPU world view: true the first time this wave asks in a rendered frame (the tactical view
+/// may draw an object more than once per frame; the scene list must hold it once).
+/// </summary>
+static bool Wave_Gpu_First_Record(WaveClass const * wave)
+{
+	static unsigned serial = 0;
+	static std::vector<WaveClass const *> recorded;
+	if (serial != GpuPost_Fx_Serial()) {
+		serial = GpuPost_Fx_Serial();
+		recorded.clear();
+	}
+	if (std::find(recorded.begin(), recorded.end(), wave) != recorded.end()) {
+		return(false);
+	}
+	recorded.push_back(wave);
+	return(true);
+}
+
+
+/// <summary>
+/// GPU world view version of Draw_Sonic: the same rows and spans, each handed to the scene list
+/// with the row's depth (the CPU's zval, moved into the world pass's domain) and the wave's
+/// lookup state; the shader does Set_Sonic_Pixel per pixel on a copy taken after the sprites.
+/// Drawing only: nothing here changes the wave.
+/// </summary>
+void WaveClass::Draw_Sonic_Gpu(Point2D const & point, Rect const & cliprect)
+{
+	if (!Wave_Gpu_First_Record(this)) {
+		return;
+	}
+	if (!GpuPost_Fx_Has_Wave_Tables()) {
+		GpuPost_Fx_Set_Wave_Tables(&RadiusTable[0][0], SineTable);
+		if (!GpuPost_Fx_Has_Wave_Tables()) {
+			return;
+		}
+	}
+	int zpix = Tactical::Z_Lepton_To_Pixel(StartCoord.Z);
+	int const scroll = (DepthBuffer != NULL) ? DepthBuffer->Get_Scroll() : 0x8000;
+
+	int top = cliprect.Y;
+	int bottom = cliprect.Y + cliprect.Height - 1;
+	int left = cliprect.X;
+	int right = cliprect.X + cliprect.Width - 1;
+
+	int xoff = point.X - WaveStartMiddle.X;
+	int yoff = point.Y - WaveStartMiddle.Y;
+
+	Rasterize_Polygon(WaveShape, DrawData);
+	if (DrawData.Points == NULL) {
+		return;
+	}
+
+	int starty = yoff + TacticalRect.Y + DrawData.BaseY;
+	int endy = std::min(DrawData.Count + starty - 1, cliprect.Height + cliprect.Y);
+	int const col_step = _facing_col_steps[Direction];
+	int const row_step = _facing_row_steps[Direction];
+	for (int y = std::max(starty, top); y <= std::min(endy, bottom); y++) {
+		Point2D const & entry = DrawData.Points[y - starty];
+		int const xstart = std::max(left, entry.X + xoff);
+		int const xstop = std::min(right, entry.Y + xoff);
+		if (xstart > xstop) {
+			continue;
+		}
+		// The CPU's zval for this row: Get_Scroll_Delta(zpix) - row - 2 (both walk orders).
+		float const z = GpuPost_Fx_Depth_From_Cpu(scroll - zpix - y - 2);
+		GpuPost_Fx_Scene_Sonic_Span(
+			float(xstart - TacticalRect.X), float(xstop + 1 - TacticalRect.X), float(y - TacticalRect.Y),
+			float(TacticalRect.X - point.X), float(TacticalRect.Y - point.Y), WaveEC, col_step, row_step, z);
+	}
+
+	delete [] DrawData.Points;
+	DrawData.Points = NULL;
+}
+
+
+/// <summary>
+/// GPU world view version of Draw_Laser: the same rows and spans at the highest detail level,
+/// handed to the scene list as a red gain of LaserEC / 256 with the row's depth.
+/// Drawing only: nothing here changes the wave.
+/// </summary>
+void WaveClass::Draw_Laser_Gpu(Point2D const & point, Rect const & cliprect)
+{
+	// The laser's red glow is part of the beam shader now (shaderfx.h): not drawn twice.
+	if (ShaderFX::Replaces_Laser_Waves()) {
+		return;
+	}
+	if (Options.DetailLevel != 2 || !Wave_Gpu_First_Record(this)) {
+		return;
+	}
+	int zpix = Tactical::Z_Lepton_To_Pixel(StartCoord.Z);
+	int const scroll = (DepthBuffer != NULL) ? DepthBuffer->Get_Scroll() : 0x8000;
+
+	int top = cliprect.Y;
+	int bottom = cliprect.Y + cliprect.Height - 1;
+	int left = cliprect.X;
+	int right = cliprect.X + cliprect.Width - 1;
+
+	int xoff = point.X - WaveStartMiddle.X;
+	int yoff = point.Y - WaveStartMiddle.Y + TacticalRect.Y;
+
+	Rasterize_Polygon(WaveShape, DrawData);
+	if (DrawData.Points == NULL) {
+		return;
+	}
+
+	int ystart = yoff + DrawData.BaseY;
+	int yend = std::min(DrawData.Count + ystart - 1, bottom);
+	float const gain = float(LaserEC) / 256.0f;
+	for (int y = std::max(ystart, top); y <= yend; y++) {
+		Point2D const & entry = DrawData.Points[y - ystart];
+		int const xstart = std::max(left, entry.X + xoff);
+		int const xstop = std::min(right, entry.Y + xoff);
+		if (xstart > xstop) {
+			continue;
+		}
+		float const z = GpuPost_Fx_Depth_From_Cpu(scroll - zpix - y - 2);
+		GpuPost_Fx_Scene_Gain_Span(float(xstart - TacticalRect.X), float(xstop + 1 - TacticalRect.X), float(y - TacticalRect.Y), gain, 0.0f, 0.0f, z);
+	}
+
+	delete [] DrawData.Points;
+	DrawData.Points = NULL;
 }
 
 

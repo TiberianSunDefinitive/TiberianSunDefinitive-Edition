@@ -1,0 +1,2 @@
+# FS_TITLE  (6.1s)  sources: MOVIES03/FS_TITLE.VQA
+# dropped (hallucination): 0.00 6.04 Thank you for watching!

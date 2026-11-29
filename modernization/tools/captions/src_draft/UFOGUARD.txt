@@ -1,0 +1,5 @@
+# UFOGUARD  (17.3s)  sources: MOVIES01/UFOGUARD.VQA
+1.98 4.46 | | Subtitles by the  ## low-confidence 0.17
+5.92 7.28 | | The end of  ## low-confidence 0.01
+# dropped (hallucination): 7.06 8.66 I'm sorry for the long wait. I'm sorry for the long wait.
+# dropped (hallucination): 8.66 16.96 I'm sorry for the long wait.

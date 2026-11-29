@@ -12,6 +12,7 @@
 #include "lightcon.h"
 
 #include "dsurface.h"
+#include "gputerrain.h"
 #include "globals.h"
 #include "ion.h"
 #include "scenario.h"
@@ -80,7 +81,7 @@ LightConvertClass::LightConvertClass(PaletteClass const & artpalette, PaletteCla
 			PrimaryColorMode = (DSurfaceColorMode)DSurface::Get_Primary_Color_Mode();
 		}
 
-		if (IonStormClass::Is_Ion_Storm_Active()) {
+		if (IonStormClass::Ion_Tint_In_Drawers()) {	// Not when the storm is a GPU grade (ion.cpp, V6).
 			if (red_tint == -1) {
 				NormalRedTint = NORMAL_LIGHT;
 				NormalGreenTint = NORMAL_LIGHT;
@@ -157,6 +158,18 @@ void LightConvertClass::Apply_Tint(int red_tint, int green_tint, int blue_tint, 
 		int blue_step = (int)((double)(NORMAL_LIGHT * blue_tint) * (65536.0 / (double)(NORMAL_LIGHT * NORMAL_LIGHT)));
 
 		unsigned short * translator = (unsigned short *)IntensityTranslator;
+
+		// TC32: scales from the identical steps, plus the house-colour ramp (art palette 16..31, 16 = lightest).
+		TcLighting.BuildFromSteps(IntensityLevels, red_step, green_step, blue_step);
+		{
+			unsigned char ramp16[16][3];
+			for (int i = 0; i < 16; i++) {
+				ramp16[i][0] = (unsigned char)ArtPalette[16 + i].Get_Red();
+				ramp16[i][1] = (unsigned char)ArtPalette[16 + i].Get_Green();
+				ramp16[i][2] = (unsigned char)ArtPalette[16 + i].Get_Blue();
+			}
+			TcLighting.SetRampFromIndices16(ramp16);
+		}
 
 		int level_count = IntensityLevels - 1;
 
@@ -244,6 +257,7 @@ void LightConvertClass::Apply_Tint(int red_tint, int green_tint, int blue_tint, 
 			}
 		}
 	}
+	GpuTerrain_Invalidate_Drawers();
 }
 
 

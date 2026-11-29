@@ -1,4 +1,4 @@
-/*******************************************************************************
+/*
  *                                O P E N  T S
  *******************************************************************************
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -104,8 +104,16 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "aieconomy.h"
+#include "aifix.h"
+#include "savestamps.h"
+#include "ailog.h"
+#include "aipersonality.h"
+#include "urbanplan.h"
 
 #include "building.h"
+
+extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch)
 
 #include "_convert.h"
 #include "_keyboar.h"
@@ -114,7 +122,10 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "_weapon.h"
+#include "achievements.h"
 #include "aircraft.h"
+#include "airctype.h"
 #include "anim.h"
 #include "animtype.h"
 #include "blight.h"
@@ -122,20 +133,29 @@
 #include "builtype.h"
 #include "bullet.h"
 #include "bullettype.h"
+#include "ccfile.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "cheats.h"
 #include "combat.h"
 #include "conquer.h"
+#include "data.h"
 #include "dbgprint.h"
+#include "defenceresponse.h"
+#include "dialog.h"
 #include "draw.h"
 #include "drive.h"
 #include "dsurface.h"
+#include "empulse.h"
 #include "event.h"
 #include "factory.h"
 #include "fog.h"
 #include "globals.h"
 #include "goptions.h"
+#include "gpumaterial.h"
+#include "horde.h"
 #include "house.h"
+#include "hud.h"
 #include "houstype.h"
 #include "iloco.h"
 #include "ilocos.h"
@@ -150,6 +170,7 @@
 #include "light.h"
 #include "lightcon.h"
 #include "mono.h"
+#include "musicalchairs.h"
 #include "overlay.h"
 #include "overtype.h"
 #include "partsys.h"
@@ -170,17 +191,51 @@
 #include "tag.h"
 #include "tagtype.h"
 #include "techtype.h"
+#include "threatsensor.h"
 #include "tiberium.h"
 #include "tracker.h"
+#include "tube.hh"
 #include "unit.h"
 #include "unittype.h"
+#include "video.h"
 #include "vox.h"
+#include "wallsight.h"
 #include "warhead.h"
 #include "weapon.h"
+#include "convert.h"
+#include "palette.h"
+#include "_palette.h"
+#include "voc.h"
 
 #include "color.hh"
 
+#include "renderinterp.h"
+#include "gamemode.h"
+#include "rulegate.h"
+#include "paveplan.h"
+#include "wallrise.h"
+#include "cloak.h"
+#include "gpusprite.h"
+#include "gpulight.h"
+#include "gpupost.h"
+#include "devoptions.h"
+#include "compositedirty.h"
+#include "spritefx.h"
+
 #include <algorithm>
+#include "voxel.h"
+#include "spawner.h"
+#include "unitind.h"
+#include "unitindlogic.h"
+
+#include <climits>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <tuple>
+#include <unordered_map>
+#include <vector>
 
 
 char const * const BuildingClass::INI_NAME = "Structures";
@@ -193,6 +248,269 @@ enum SAMState {
 	SAM_READY,					// Launcher can be facing any direction tracking targets.
 	SAM_FIRING					// Stationary while missile is being fired.
 };
+
+
+static bool Is_Neutral_Or_Special_House(HouseClass const * house)
+{
+	if (house == NULL || house->Class == NULL) {
+		return(true);
+	}
+	if (house->Class->House == HOUSE_NEUTRAL || house->Class->Side == SIDE_CIVILIAN) {
+		return(true);
+	}
+	if (house->Class->IniName[0] != '\0') {
+		if (stricmp(house->Class->IniName, "Neutral") == 0 || stricmp(house->Class->IniName, "Special") == 0) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+// Announcer lines for structures. Presentation only: these read synced state, write none,
+// and every new line falls back to what the original game said at the same event.
+static BuildingClass const * BreachedGarrison = NULL;	// garrison an assaulter is clearing this frame
+static int BreachedGarrisonFrame = -1;
+static int GarrisonTransferDepth = 0;	// above zero while a garrison hands a structure over
+
+struct GarrisonTransferScope {
+	GarrisonTransferScope(void) {GarrisonTransferDepth++;}
+	~GarrisonTransferScope(void) {GarrisonTransferDepth--;}
+};
+
+bool BuildingClass::Is_Garrison_Transfer(void)
+{
+	return(GarrisonTransferDepth > 0);
+}
+
+
+static VoxType Tech_Capture_Line(BuildingTypeClass const * type)
+{
+	unsigned char const names = type->Tech_Name_Flags();
+	if (type->IsHospital || (names & (BuildingTypeClass::TECHNAME_HOSPITAL | BuildingTypeClass::TECHNAME_HOSP)) != 0) return(VOX_HOSPITAL_CAPTURED);
+	if (type->IsArmory || type->GrantsVeterancy > 0) return(VOX_ARMORY_CAPTURED);
+	if (Rulesets::Is_Definitive() && (names & BuildingTypeClass::TECHNAME_MECH_BAY) != 0) return(VOX_MECH_BAY_CAPTURED);
+	if ((names & BuildingTypeClass::TECHNAME_MUTANT_HOVEL) != 0) return(VOX_MUTANT_HOVEL_CAPTURED);
+	if ((names & BuildingTypeClass::TECHNAME_CIVILIAN_ARRAY) != 0) return(VOX_ARRAY_CAPTURED);
+	return(VOX_NONE);
+}
+
+
+static VoxType Structure_Lost_Line(BuildingClass const * building, bool destroyed)
+{
+	BuildingTypeClass const * type = building->Class;
+	if (destroyed && GameModes::Is_Drop_Bay_Type(type)) return(VOX_DROP_BAY_LOST);
+	if (type->CanBeOccupied) return(VOX_GARRISON_LOST);
+	if (type->IsConstructionYard) return(VOX_CONYARD_LOST);
+	if (type->IsWeaponsFactory) return(VOX_WAR_FACTORY_LOST);
+	if (type->IsRefinery) return(VOX_REFINERY_LOST);
+	if (stricmp(type->IniName, "TSPIKE") == 0) return(Extended_Voice_Or(VOX_DERRICK_LOST, destroyed ? VOX_TECH_DESTROYED : VOX_TECH_LOST));
+	if (type->IsTechBuilding || Tech_Capture_Line(type) != VOX_NONE) return(destroyed ? VOX_TECH_DESTROYED : VOX_TECH_LOST);
+	return(VOX_NONE);
+}
+
+
+/// <summary>
+/// Will the owner have exactly one structure left once this one is gone? Counts what the
+/// short-game defeat check counts (HouseClass::Tracking_Add).
+/// </summary>
+static bool Is_Last_Structure_Left(BuildingClass const * building)
+{
+	if (building->Class->IsInsignificant || building->Considered_Vehicle()) return(false);
+	int left = 0;
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass const * other = Buildings[index];
+		if (other == building || other->House != building->House || !other->IsActive || other->Strength <= 0) continue;
+		if (other->Class->IsInsignificant || other->Considered_Vehicle()) continue;
+		if (++left > 1) return(false);
+	}
+	return(left == 1);
+}
+
+
+/// <summary>
+/// Picks the line for a capture that the local player makes or suffers.
+/// </summary>
+static VoxType Capture_Voice(BuildingClass const * building, HouseClass const * newowner)
+{
+	BuildingTypeClass const * type = building->Class;
+	if (newowner->Is_Player_Control()) {
+		if (type->CanBeOccupied) return(Extended_Voice_Or(VOX_STRUCTURE_GARRISONED, VOX_BUILDING_CAPTURED));
+		if (stricmp(type->IniName, "TSPIKE") == 0) return(Extended_Voice_Or(VOX_DERRICK_CAPTURED, VOX_BUILDING_CAPTURED));
+		VoxType const specific = Tech_Capture_Line(type);
+		if (type->IsTechBuilding || specific != VOX_NONE) {
+			return(Extended_Voice_Or(specific, Extended_Voice_Or(VOX_TECH_CAPTURED, VOX_BUILDING_CAPTURED)));
+		}
+		return(VOX_BUILDING_CAPTURED);
+	}
+
+	bool const breached = BreachedGarrison == building && BreachedGarrisonFrame == Frame;
+	if (type->CanBeOccupied) {
+		bool const abandoned = !breached && Is_Neutral_Or_Special_House(newowner);
+		return(Extended_Voice_Or(abandoned ? VOX_STRUCTURE_ABANDONED : VOX_GARRISON_LOST, VOX_BUILDING_CAPTURED));
+	}
+	if (Is_Neutral_Or_Special_House(newowner)) return(VOX_BUILDING_CAPTURED);
+	VoxType voice = Extended_Voice_Or(Structure_Lost_Line(building, false), Extended_Voice_Or(VOX_OUR_BUILDING_CAPTURED, VOX_BUILDING_CAPTURED));
+	if (Is_Extended_Voice_Ready(VOX_LAST_STRUCTURE) && Is_Last_Structure_Left(building)) {
+		voice = VOX_LAST_STRUCTURE;
+	}
+	return(voice);
+}
+
+
+/// <summary>
+/// Speaks the under-attack line for a garrison or tech structure of the local player. These
+/// types are Insignificant, so HouseClass::Attacked (and its base alert) never sees them.
+/// </summary>
+static void Announce_Structure_Attacked(BuildingClass const * building, TechnoClass const * source)
+{
+	static CDTimerClass<SystemTimerClass> _garrison_delay;
+	static CDTimerClass<SystemTimerClass> _tech_delay;
+
+	if (!building->House->Is_Player_Control() || building->House->Is_Ally(source)) return;
+	bool const garrison = building->Class->CanBeOccupied && building->Cargo.How_Many() > 0;
+	VoxType voice = garrison ? VOX_GARRISON_UNDER_ATTACK : (building->Class->IsTechBuilding ? VOX_TECH_UNDER_ATTACK : VOX_NONE);
+	if (voice == VOX_TECH_UNDER_ATTACK && stricmp(building->Class->IniName, "TSPIKE") == 0) {
+		voice = Extended_Voice_Or(VOX_DERRICK_UNDER_ATTACK, VOX_TECH_UNDER_ATTACK);
+	}
+	CDTimerClass<SystemTimerClass> & delay = garrison ? _garrison_delay : _tech_delay;
+	if (voice == VOX_NONE || delay > 0 || !Is_Extended_Voice_Ready(voice)) return;
+	Speak(voice);
+	delay = int(TIMER_MINUTE * Rule->SpeakDelay);
+}
+
+
+/*
+**	Garrison fire bookkeeping. While a garrisoned structure lets one of its occupants
+**	shoot, these name that occupant and its cargo slot so the weapon, range, rate of fire
+**	and muzzle queries answer for that soldier. They are set and cleared within a single
+**	call of BuildingClass::Garrison_Fire_AI (never across ticks), so they hold no game
+**	state and need no saving.
+*/
+static BuildingClass const * GarrisonShooterHost = NULL;
+static InfantryClass const * GarrisonShooter = NULL;
+static int GarrisonShooterSlot = 0;
+
+enum {
+	GARRISON_PIP_STEP = 4,			// Pixels between occupant pips, as a unit's transport pips.
+	GARRISON_PIP_MAX = 20
+};
+
+
+/*
+**	Garrison sandbag ring (render only; defined beside BuildingClass::Draw_Garrison_Look).
+*/
+static bool Garrison_Sandbags_Shown(BuildingClass const * building);
+static void Pave_Around(BuildingClass * building);
+static void Draw_Garrison_Sandbags(BuildingClass const * building, Point2D const & point, Rect const & cliprect, bool back);
+static Rect Garrison_Sandbag_Rect(BuildingClass const * building);
+static void Garrison_Sandbag_Change_Check(BuildingClass const * building);
+static bool Tech_Flag_Type(BuildingTypeClass const * type);
+static bool Tech_Flag_Owned(BuildingClass const * building);
+static bool Tech_Flag_Shown(BuildingClass const * building);
+static void Draw_Garrison_Flag(BuildingClass const * building, Point2D const & point, Rect const & cliprect);
+static Rect Garrison_Flag_Rect(BuildingClass const * building);
+static void Draw_Garrison_Barricades(BuildingClass const * building, Point2D const & point, Rect const & cliprect);
+static void Draw_Garrison_Accent(BuildingClass const * building, ShapeSet const * art, int frame, Point2D const & point, Rect const & cliprect);
+static Rect Garrison_Barricade_Rect(BuildingClass const * building);
+static bool Garrison_Damaged_Look(BuildingClass const * building);
+static bool Garrison_Muzzle_Coord(BuildingClass const * building, int slot, Coord & coord);
+static void Garrison_Note_Shot(BuildingClass const * building, Coord const & target, WeaponTypeClass const * weapon);
+static void Draw_Garrison_Effects(BuildingClass const * building, Point2D const & point, Rect const & cliprect);
+
+
+/// <summary>
+/// Fetches the weapon a garrison occupant fires from inside a structure: the elite or
+/// normal OccupyWeapon of its type, falling back to its own primary weapon.
+/// </summary>
+static WeaponTypeClass * Garrison_Occupant_Weapon(InfantryClass const * inf)
+{
+	if (inf == NULL) return(NULL);
+	TechnoTypeClass const * itype = inf->Techno_Type_Class();
+	if (itype != NULL) {
+		if (inf->Veterancy.Is_Elite() && itype->EliteOccupyWeapon != NULL) {
+			return(itype->EliteOccupyWeapon);
+		}
+		if (itype->OccupyWeapon != NULL) {
+			return(itype->OccupyWeapon);
+		}
+	}
+	WeaponDataStruct const * wdata = inf->Get_Class_Weapon_Data(0);
+	if (wdata != NULL && wdata->Weapon != NULL && wdata->Weapon->Attack > 0) {
+		return(wdata->Weapon);
+	}
+	return(NULL);
+}
+
+
+/// <summary>
+/// The range of a weapon fired from a garrison: 120% of the weapon's own range.
+/// </summary>
+static int Garrison_Range(WeaponTypeClass const * weapon)
+{
+	if (weapon == NULL) return(0);
+	return((weapon->Range * 6) / 5);
+}
+
+
+static RGBClass Get_House_Garrison_RGB(HouseClass const * house)
+{
+	if (house != NULL) {
+		RGBClass const & rgb = house->RemapColorRGB;
+		if (rgb.Get_Red() != 0 || rgb.Get_Green() != 0 || rgb.Get_Blue() != 0) {
+			return(rgb);
+		}
+		if (house->Class != NULL) {
+			if (house->Class->House == HOUSE_GOOD || house->Class->Side == SIDE_GDI || house->ActLike == HOUSE_GOOD) {
+				return(RGBClass(255, 210, 48));
+			}
+			if (house->Class->House == HOUSE_BAD || house->Class->Side == SIDE_NOD || house->ActLike == HOUSE_BAD) {
+				return(RGBClass(230, 32, 32));
+			}
+			if (house->Class->House == HOUSE_MUTANT || house->Class->Side == SIDE_MUTANT) {
+				return(RGBClass(64, 210, 80));
+			}
+		}
+		if (house->Is_Player_Control()) {
+			return(RGBClass(255, 210, 48));
+		}
+	}
+	return(RGBClass(200, 200, 200));
+}
+
+
+[[maybe_unused]] static PipEnum Get_House_Garrison_Pip(HouseClass const * house)
+{
+	RGBClass rgb = Get_House_Garrison_RGB(house);
+	int r = rgb.Get_Red();
+	int g = rgb.Get_Green();
+	int b = rgb.Get_Blue();
+
+	if (r > 160 && g > 130 && b < 110) {
+		return(PIP_YELLOW);
+	}
+	if (r > g + 40 && r > b + 40) {
+		return(PIP_RED);
+	}
+	if (b > r + 30 && b >= g) {
+		return(PIP_BLUE);
+	}
+	if (g > r + 20 && g > b + 20) {
+		return(PIP_GREEN);
+	}
+	if (r > 180 && g > 180 && b > 180) {
+		return(PIP_WHITE);
+	}
+	if (house != NULL && house->Class != NULL) {
+		if (house->Class->House == HOUSE_GOOD || house->Class->Side == SIDE_GDI || house->ActLike == HOUSE_GOOD) {
+			return(PIP_YELLOW);
+		}
+		if (house->Class->House == HOUSE_BAD || house->Class->Side == SIDE_NOD || house->ActLike == HOUSE_BAD) {
+			return(PIP_RED);
+		}
+	}
+	return(house != NULL && house->Is_Player_Control() ? PIP_GREEN : PIP_BLUE);
+}
 
 
 /***********************************************************************************************
@@ -255,6 +573,7 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	LastRenderCoord(COORD_NONE),
 	LastRenderOffset(Point2D(0,0)),
 	UnusedBuildingBool1(false),
+	IsIonHijacked(false),
 	IsDamagedAnims(false),
 	IsFogged(false),
 	HasBuildupData(false),
@@ -264,7 +583,8 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	TranslucencyLevel(0),
 	Brightness(NORMAL_LIGHT),
 	UpgradeLevel(0),
-	GateFrame(-1)
+	GateFrame(-1),
+	QueueNumber(0)
 {
 	Create_ID();
 
@@ -313,7 +633,7 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 BuildingClass::~BuildingClass(void)
 {
 	if (LightSource != NULL) {
-		LightSource->Disable();
+		LightSource->Disable(false);
 		delete LightSource;
 		LightSource = NULL;
 	}
@@ -384,7 +704,7 @@ BuildingClass::~BuildingClass(void)
  *   06/26/1995 JLB : Forces refinery load anim to start immediately.                          *
  *   08/13/1995 JLB : Uses ScenarioInit for special loose "CAN_LOAD" check.                    *
  *=============================================================================================*/
-RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageType message, int & param)
+RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageType message, intptr_t & param)
 {
 	switch (message) {
 
@@ -394,6 +714,16 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 		*/
 		case RADIO_CAN_LOAD:
 			BASECLASS::Receive_Message(from, message, param);
+			if (Class->CanBeOccupied && from != NULL && from->RTTI == RTTI_INFANTRY) {
+				/*
+				**	Garrison: the decision is shared with the mouse-action query so that the
+				**	cursor and the simulation always agree.
+				*/
+				if (Garrison_Entry_Type(static_cast<InfantryClass *>(from)) != 0) {
+					return(RADIO_ROGER);
+				}
+				return(RADIO_NEGATIVE);
+			}
 			if (!House->Is_Ally(from)) return(RADIO_STATIC);
 			if (Mission == MISSION_CONSTRUCTION || Mission == MISSION_DECONSTRUCTION || BState == BSTATE_CONSTRUCTION || (!ScenarioInit && In_Radio_Contact() && Contact_With_Whom() != from)) return(RADIO_NEGATIVE);
 			if (!IsOn) return(RADIO_NEGATIVE);
@@ -434,6 +764,73 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 		case RADIO_IM_IN:
 			if (Mission == MISSION_DECONSTRUCTION) {
 				return(RADIO_NEGATIVE);
+			}
+			if (Class->CanBeOccupied && from != NULL && from->RTTI == RTTI_INFANTRY) {
+				InfantryClass * inf = static_cast<InfantryClass *>(from);
+				int entry = Garrison_Entry_Type(inf);
+				if (entry == 0) {
+					return(RADIO_NEGATIVE);
+				}
+				if (entry == 2) {
+					/*
+					**	Assaulter breach: the enemy garrison is wiped out and the
+					**	assaulter takes the building over.
+					*/
+					BreachedGarrison = this;
+					BreachedGarrisonFrame = Frame;
+					Kill_Cargo(inf);
+					Assign_Target(NULL);
+					if (inf->Class == NULL || !inf->Class->IsOccupier) {
+						/*
+						**	A pure assaulter (not an occupier) only clears the structure;
+						**	it reverts to neutral and the assaulter steps back out.
+						*/
+						Eject_Garrison(true);
+						return(RADIO_NEGATIVE);
+					}
+				}
+				if (Cargo.How_Many() >= Max_Occupants()) {
+					return(RADIO_NEGATIVE);
+				}
+				if (House != inf->House && (Cargo.How_Many() == 0 || Is_Neutral_Or_Special_House(House) || !House->Is_Ally(inf))) {
+
+					/*
+					**	The change of owner detaches this structure from every navigation
+					**	computer in the game, which would leave the rest of a squad that was
+					**	ordered in together standing outside. Remember the soldiers of the
+					**	new owner's side still walking in (scanned in the fixed Infantry
+					**	vector order) and hand them their destination back afterwards.
+					*/
+					enum { MAX_ENTRANTS = 64 };
+					InfantryClass * entrants[MAX_ENTRANTS];
+					int entrantcount = 0;
+					for (int index = 0; index < Infantry.Count() && entrantcount < MAX_ENTRANTS; index++) {
+						InfantryClass * other = Infantry[index];
+						if (other == NULL || other == inf || !other->IsActive || other->IsInLimbo) continue;
+						if (other->NavCom != this) continue;
+						if (other->Mission != MISSION_ENTER && other->MissionQueue != MISSION_ENTER) continue;
+						if (other->House == NULL || !other->House->Is_Ally(inf->House)) continue;
+						entrants[entrantcount++] = other;
+					}
+
+					{
+						GarrisonTransferScope transfer;
+						Captured(inf->House);
+					}
+
+					for (int index = 0; index < entrantcount; index++) {
+						InfantryClass * other = entrants[index];
+						if (other->IsActive && !other->IsInLimbo && other->NavCom == NULL) {
+							other->NavCom = this;
+						}
+					}
+				}
+				if (Mission != MISSION_ATTACK) {
+					Assign_Mission(MISSION_GUARD);
+				}
+				IsReadyToCommence = true;
+				Mark(MARK_CHANGE);
+				return(RADIO_ROGER);
 			}
 			if (Class->IsCanUnitRepair || Class->IsCanUnitReload || Class->IsHospital || Class->IsArmory) {
 				IsReadyToCommence = true;
@@ -493,7 +890,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 					}
 					Transmit_Message(RADIO_RUN_AWAY);
 				} else {
-					param = (int)&Map[Get_Coord()];
+					param = (intptr_t)&Map[Get_Coord()];
 					Transmit_Message(RADIO_MOVE_HERE, param);
 				}
 				return(RADIO_ROGER);
@@ -528,9 +925,9 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 			}
 
 			if (Transmit_Message(RADIO_NEED_TO_MOVE) == RADIO_ROGER || needs_to_move) {
-				param = (int)this;
+				param = (intptr_t)this;
 				if (Class->IsDockUnload || Class->IsWeeder) {
-					param = (int)&Map[Get_Cell() + Cell(2, 1)];
+					param = (intptr_t)&Map[Get_Cell() + Cell(2, 1)];
 
 					/*
 					**	Tell the harvester to move to the docking pad of the building.
@@ -547,7 +944,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 						}
 					}
 				} else if (Class->IsHelipad) {
-					param = (int)this;
+					param = (intptr_t)this;
 					if (Transmit_Message(RADIO_MOVE_HERE, param) == RADIO_YEA_NOW_WHAT) {
 						Transmit_Message(RADIO_TETHER);
 					}
@@ -686,6 +1083,9 @@ void BuildingClass::Debug_Dump(MonoClass * mono) const
 bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
 {
 	if (Debug_Map || !MainWindow || ((forced || IsToDisplay) && IsDown && !IsInLimbo)) {
+		if (MainWindow && !Debug_Map && Visual_Character() == VISUAL_HIDDEN) {
+			return(false);
+		}
 		IsToDisplay = false;
 		rect = Intersect(rect, TacticalRect);
 
@@ -700,6 +1100,8 @@ bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
 				point.Y += TacticalRect.Y - rect.Y;
 			}
 
+			// GPU world view: a cloaked or fading building is one stealth silhouette (cloak.h).
+			int const cloak_group = StealthEngineClass::Gpu_Building_Group_Begin(this);
 			if (extras_only) {
 				if (!IsFogged) {
 					((BuildingClass *)this)->Draw_Extras(point, rect);
@@ -707,6 +1109,7 @@ bool BuildingClass::Render(Rect & rect, bool forced, bool extras_only) const
 			} else {
 				Draw_It(point, rect);
 			}
+			StealthEngineClass::Gpu_Building_Group_End(cloak_group);
 			return(true);
 		}
 	}
@@ -759,7 +1162,7 @@ void BuildingClass::Editor_Draw_It(Point2D const & xdrawpoint, Rect const & xcli
 			/*
 			**	Actually draw the building shape.
 			*/
-			Techno_Draw_Object(shapefile, Shape_Number(), drawpoint, cliprect, DIR_N, 256, -2 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_90DEG, false, Map[cell].Brightness);
+			Techno_Draw_Object(shapefile, Shape_Number(), drawpoint, cliprect, DIR_N, 256, -2 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_90DEG, false, Map[cell].TileBrightness);
 		}
 
 		cliprect = xcliprect;
@@ -777,10 +1180,49 @@ void BuildingClass::Editor_Draw_It(Point2D const & xdrawpoint, Rect const & xcli
 		}
 
 		if (cliprect.Height > 0) {
-			Techno_Draw_Object(shapefile, Shape_Number(), xy, cliprect, DIR_N, 256, -TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, false, Map[cell].Brightness);
+			Techno_Draw_Object(shapefile, Shape_Number(), xy, cliprect, DIR_N, 256, -TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, false, Map[cell].TileBrightness);
 		}
 
 	}
+}
+
+
+/*
+ * Ground aprons painted into body art (gpusprite.h GpuSprite_Set_Apron, docs/gpu_lighting.md section 23),
+ * measured on the art of both theatres. The apron is canvas rows Row0 .. Row1 left of
+ * X0 + Slope * (row - Row0); body frames take it, build-up frames from BuildupFrom on, where the
+ * build-up shows the finished apron pixel for pixel.
+ */
+struct BuildingApronRow
+{
+	char const * Image;
+	int Row0;
+	int Row1;
+	int X0;
+	float Slope;
+	int BuildupFrom;
+};
+
+static BuildingApronRow const BuildingApronRows[] = {
+	{ "GACNST", 99, 136, 44, 0.5f, 20 },
+};
+
+static BuildingApronRow const * Building_Apron_Row(BuildingTypeClass const * type, ShapeSet const * shapefile, int frame)
+{
+	if (type == NULL || shapefile == NULL || frame < 0 || frame >= shapefile->Get_Count() / 2) {
+		return NULL;
+	}
+	bool const body = shapefile == static_cast<ShapeSet const *>(type->Get_Image_Data());
+	bool const buildup = !body && shapefile == static_cast<ShapeSet const *>(type->Get_Buildup_Data());
+	if (!body && !buildup) {
+		return NULL;
+	}
+	for (BuildingApronRow const & row : BuildingApronRows) {
+		if (stricmp(type->Graphic_Name(), row.Image) == 0) {
+			return (body || frame >= row.BuildupFrom) ? &row : NULL;
+		}
+	}
+	return NULL;
 }
 
 /***********************************************************************************************
@@ -850,7 +1292,7 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 		}
 
 		shapenum += (HealthRatio <= Rule->ConditionYellow ? (Class->GateStages + 1) : 0);
-		Techno_Draw_Object(shapefile, shapenum, xdrawpoint, xcliprect, DIR_N, 256, zadjust - TacticalMap->Z_Lepton_To_Pixel(Height), zgrad, true, Map[cell].Brightness);
+		Techno_Draw_Object(shapefile, shapenum, xdrawpoint, xcliprect, DIR_N, 256, zadjust - TacticalMap->Z_Lepton_To_Pixel(Height), zgrad, true, Map[cell].TileBrightness);
 
 		return;
 	}
@@ -860,6 +1302,14 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 			shapefile = Class->DeployingAnim;
 			zadjust = 0;
 		}
+	}
+
+	/*
+	**	Garrison sandbag ring, back half: the segments that lie behind the structure in the
+	**	isometric view are laid down before the body so the body paints over them.
+	*/
+	if (Garrison_Sandbags_Shown(this)) {
+		Draw_Garrison_Sandbags(this, xdrawpoint, xcliprect, true);
 	}
 
 	Point2D drawpoint = xdrawpoint;
@@ -878,6 +1328,7 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 	if (Class->Width() >= 6) {
 		zshapefile = NULL;
 	}
+	bool body_keyed = false;
 
 	if (cliprect.Height > 0) {
 
@@ -885,9 +1336,30 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 		**	Actually draw the building shape.
 		*/
 		if ((Class->IsLaserFence && (LaserFenceFrame == 12 || LaserFenceFrame == 8)) || Class->IsFirestormWall) {
-			Techno_Draw_Object(shapefile, Shape_Number(), drawpoint, cliprect, DIR_N, 256, -1 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].Brightness + Class->ExtraLight);
+			Techno_Draw_Object(shapefile, Shape_Number(), drawpoint, cliprect, DIR_N, 256, -1 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].TileBrightness + Class->ExtraLight);
 		} else {
-			Techno_Draw_Object(shapefile, Shape_Number() < shapefile->Get_Count() / 2 ? Shape_Number() : shapefile->Get_Count() / 2, drawpoint, cliprect, DIR_N, 256, zadjust - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_90DEG, true, Map[cell].Brightness + Class->ExtraLight, zshapefile, 0, zdrawpoint);
+			int const body_frame = Shape_Number() < shapefile->Get_Count() / 2 ? Shape_Number() : shapefile->Get_Count() / 2;
+			bool const dome_fx = SpriteFx_Tag_Dome(*this, shapefile, body_frame);
+			BuildingApronRow const * apron = (TranslucencyLevel == 0) ? Building_Apron_Row(Class, shapefile, body_frame) : NULL;
+			if (apron != NULL) {
+				// The bib's z adjust (-1 less the height) less the body's (zadjust less the height).
+				GpuSprite_Set_Apron(true, apron->Row0, apron->Row1, apron->X0, apron->Slope, -1 - zadjust);
+			}
+			GpuSprite_Begin_Body_Key();
+			Techno_Draw_Object(shapefile, body_frame, drawpoint, cliprect, DIR_N, 256, zadjust - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_90DEG, true, Map[cell].TileBrightness + Class->ExtraLight, zshapefile, 0, zdrawpoint);
+			int body_key = 0;
+			int body_zox = 0;
+			int body_zoy = 0;
+			if (GpuSprite_End_Body_Key(body_key, body_zox, body_zoy) && zshapefile != NULL) {
+				body_keyed = true;
+				Rect const zrect = zshapefile->Get_Rect(0);
+				GpuLight_Set_Building_Body(this, body_key, body_zox, body_zoy, static_cast<unsigned char const *>(zshapefile->Get_Data(0)), zrect.Width, zrect.Height);
+			}
+			if (apron != NULL) {
+				GpuSprite_Set_Apron(false, 0, 0, 0, 0.0f, 0);
+			}
+			SpriteFx_Clear(dome_fx);
+			Draw_Garrison_Accent(this, shapefile, body_frame, drawpoint, cliprect);
 		}
 	}
 
@@ -895,11 +1367,24 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 	**	Draw the weapon factory custom overlay graphic.
 	*/
 	if (Class->BibShape && BState != BSTATE_CONSTRUCTION) {
-		Techno_Draw_Object(Class->BibShape, Shape_Number(), xdrawpoint, xcliprect, DIR_N, 256, -1 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].Brightness + Class->ExtraLight);
+		Techno_Draw_Object(Class->BibShape, Shape_Number(), xdrawpoint, xcliprect, DIR_N, 256, -1 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].TileBrightness + Class->ExtraLight);
 	}
 
 	if (Mission == MISSION_UNLOAD && Class->UnderDoorAnim != NULL) {
-		Techno_Draw_Object(Class->UnderDoorAnim, HealthRatio <= Rule->ConditionYellow ? 1 : 0, xdrawpoint, xcliprect, DIR_N, 256, -TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].Brightness + Class->ExtraLight);
+		Techno_Draw_Object(Class->UnderDoorAnim, HealthRatio <= Rule->ConditionYellow ? 1 : 0, xdrawpoint, xcliprect, DIR_N, 256, -TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].TileBrightness + Class->ExtraLight);
+	}
+
+	/*
+	**	Garrisoned look: window barricades and the front half of the sandbag ring
+	**	around its footprint.
+	*/
+	if (Class->CanBeOccupied && Cargo.How_Many() > 0) {
+		if (!Map.Is_Shrouded_Apparent(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged)) {
+			// GPU world view: the body's own depth never hides the front sandbags where they overlap it.
+			GpuSprite_Set_Body_Front(body_keyed);
+			Draw_Garrison_Look(xdrawpoint, xcliprect);
+			GpuSprite_Set_Body_Front(false);
+		}
 	}
 }
 
@@ -930,10 +1415,24 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 			Coord coord = techno->Destination_Coord();
 			coord.Z = techno->PositionCoord.Z;
 
-			if (!MainWindow || Debug_Map || !Scen->Special.IsFogOfWar || (!Map.Is_Fogged(techno->PositionCoord) && !Map.Is_Fogged(coord))) {
+			if (!MainWindow || Debug_Map || !Scen->Special.IsFogOfWar || (!Map.Is_Fogged_Apparent(techno->PositionCoord) && !Map.Is_Fogged_Apparent(coord))) {
+
+				/*
+				 * The leaving vehicle is drawn here rather than by the layer pass, which
+				 * smooths every other vehicle between logic ticks and draws this one's
+				 * shadow and selection box at the smoothed spot. Apply the same shift so
+				 * the body stays with them instead of stepping once per tick.
+				 */
+				Coord drawcoord;
+				if (RenderInterp::Lerp(techno, drawcoord)) {
+					RenderInterp::DrawOffset = TacticalMap->Coord_To_Pixel_Absolute(drawcoord) - TacticalMap->Coord_To_Pixel_Absolute(techno->Center_Coord());
+				}
 				Point2D point;
 				TacticalMap->Coord_To_Pixel(techno->Render_Coord(), point);
+				int const cloak_group = GpuSprite_Suspend_Cloak_Group();	// The vehicle is not part of the building's silhouette.
 				techno->Draw_It(point, rect);
+				GpuSprite_End_Cloak_Group(cloak_group);
+				RenderInterp::DrawOffset = Point2D(0, 0);
 			}
 		}
 	}
@@ -964,7 +1463,7 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 			}
 
 			int zadjust = -5 - Tactical::Z_Lepton_To_Pixel(Height);
-			Techno_Draw_Object(Class->DoorAnim, shapenum, xy, rect, DIR_N, 256, zadjust, ZGRAD_GROUND, false, Map[cell].Brightness);
+			Techno_Draw_Object(Class->DoorAnim, shapenum, xy, rect, DIR_N, 256, zadjust, ZGRAD_GROUND, false, Map[cell].TileBrightness);
 
 			if (Door.Is_Door_Closing() && shapenum == 0) {
 				IsToDisplay = true;
@@ -992,7 +1491,8 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 
 			if (Class->AuxVoxel.VoxLib != NULL) {
 
-				matrix.Rotate_Z(PrimaryFacing.Current().As_Radian32());
+				/// Turrets are drawn uncached, so draw them at the exact facing (render-only, voxel.h).
+				matrix.Rotate_Z(VoxelFacing::Exact_Radian(PrimaryFacing.Current()));
 				matrix.Translate_X(Class->TurretOffset / 8);
 
 				/*
@@ -1026,18 +1526,18 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 					draw_barrel = false;
 					voxl = &Class->AuxVoxel2;
 					if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
-						Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * barrel_matrix, Map[cell].Brightness, SHAPE_NORMAL);
+						Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * barrel_matrix, Map[cell].TileBrightness, SHAPE_NORMAL);
 					}
 				} else {
 					draw_barrel = true;
 				}
 
-				Draw_Voxel(Class->AuxVoxel, 0, -1, &Class->AuxVoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * matrix, Map[cell].Brightness, SHAPE_NORMAL);
+				Draw_Voxel(Class->AuxVoxel, 0, -1, &Class->AuxVoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * matrix, Map[cell].TileBrightness, SHAPE_NORMAL);
 
 				if (draw_barrel) {
 					voxl = &Class->AuxVoxel2;
 					if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
-						Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * barrel_matrix, Map[cell].Brightness, SHAPE_NORMAL);
+						Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * barrel_matrix, Map[cell].TileBrightness, SHAPE_NORMAL);
 					}
 				}
 
@@ -1046,7 +1546,7 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 				Vector3 vec2 = Vector3(matrix.Get_X_Translation(), matrix.Get_Y_Translation(), matrix.Get_Z_Translation());
 				matrix.Translate(-vec2);
 
-				matrix.Rotate_Z(PrimaryFacing.Current().As_Radian32());
+				matrix.Rotate_Z(VoxelFacing::Exact_Radian(PrimaryFacing.Current()));
 
 				Vector3 flh;
 				if (Class->TurretNotExportedOnGround) {
@@ -1060,7 +1560,7 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 				matrix.Translate(flh);
 				matrix.Translate(vec2);
 
-				Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, rect, xy + Class->AnimData[BANIM_TURRET].Location, Get_Isometric_View_Matrix() * matrix, Map[cell].Brightness, SHAPE_NORMAL);
+				Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, rect, xy + Class->AnimData[BANIM_TURRET].Location, Get_Isometric_View_Matrix() * matrix, Map[cell].TileBrightness, SHAPE_NORMAL);
 			}
 		}
 
@@ -1092,7 +1592,7 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 				}
 			}
 
-			Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, rect, xy + Class->AnimData[BANIM_TURRET].Location, Get_Isometric_View_Matrix() * matrix, Map[cell].Brightness, SHAPE_NORMAL);
+			Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, rect, xy + Class->AnimData[BANIM_TURRET].Location, Get_Isometric_View_Matrix() * matrix, Map[cell].TileBrightness, SHAPE_NORMAL);
 
 			if (!in_front) {
 				if (anim != NULL) {
@@ -1104,6 +1604,76 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 				}
 			}
 		}
+	}
+
+	// The flag animates, so it is drawn here every frame rather than into the cached background.
+	Draw_Garrison_Flag(this, xy, rect);
+	Draw_Garrison_Effects(this, xy, rect);
+}
+
+
+static void Spy_Intel_Line(char const * text, Point2D const & point, int & row, Rect const & cliprect)
+{
+	Plain_Text_Print(text, *LogicalSurface, cliprect, point + Point2D(0, 28 + row * 12), WHITE, TBLACK, TextPrintType(TPF_CENTER|TPF_FULLSHADOW|TPF_EFNT), 0, 1);
+	row++;
+}
+
+
+static void Spy_Intel_Clock(char * buffer, size_t size, char const * label, int frames)
+{
+	int const seconds = (std::max(frames, 0) + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND;
+	snprintf(buffer, size, "%s %d:%02d", label, seconds / 60, seconds % 60);
+}
+
+
+/// <summary>
+/// Draws the intelligence an infiltrated enemy building gives away under its selection: what
+/// its factory is building and how far along, the owner's money at a refinery or silo, its
+/// super weapon's charge, and any spy blackout the owner is under. Presentation only.
+/// </summary>
+static void Draw_Spy_Intel(BuildingClass const * building, FactoryClass * factory, Point2D const & point, Rect const & cliprect)
+{
+	HouseClass * owner = building->House;
+	BuildingTypeClass const * type = building->Class;
+	char buffer[128];
+	int row = 0;
+
+	if (factory != NULL && type->ToBuild != RTTI_NONE) {
+		TechnoClass const * obj = factory->Get_Object();
+		if (obj != NULL) {
+			int const percent = std::clamp(factory->Completion() * 100 / FactoryClass::STEP_COUNT, 0, 100);
+			snprintf(buffer, sizeof(buffer), "%s %d%%", obj->TClass->Full_Name(), percent);
+			Spy_Intel_Line(buffer, point, row, cliprect);
+		}
+	}
+
+	if (type->IsRefinery || type->Capacity > 0) {
+		snprintf(buffer, sizeof(buffer), "Credits: %d", owner->Available_Money());
+		Spy_Intel_Line(buffer, point, row, cliprect);
+	}
+
+	SuperWeaponType const supers[2] = {type->SuperWeapon, type->SuperWeapon2};
+	for (SuperWeaponType special : supers) {
+		if (special < 0 || special >= owner->SuperWeapon.Count()) continue;
+		SuperClass const * super = owner->SuperWeapon[special];
+		if (super == NULL || !super->Is_Present()) continue;
+		if (super->Is_Ready()) {
+			snprintf(buffer, sizeof(buffer), "%s: Ready", super->Class->Full_Name());
+		} else {
+			char label[96];
+			snprintf(label, sizeof(label), "%s:", super->Class->Full_Name());
+			Spy_Intel_Clock(buffer, sizeof(buffer), label, (int)super->Control);
+		}
+		Spy_Intel_Line(buffer, point, row, cliprect);
+	}
+
+	if (type->Power > 0 && owner->Is_Power_Blacked_Out()) {
+		Spy_Intel_Clock(buffer, sizeof(buffer), "Power blackout", owner->SpyPowerBlackoutEnd - Frame);
+		Spy_Intel_Line(buffer, point, row, cliprect);
+	}
+	if (type->IsRadar && owner->Is_Radar_Blacked_Out()) {
+		Spy_Intel_Clock(buffer, sizeof(buffer), "Radar offline", owner->SpyRadarBlackoutEnd - Frame);
+		Spy_Intel_Line(buffer, point, row, cliprect);
 	}
 }
 
@@ -1121,6 +1691,14 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 	Cell cell = PositionCell;
 
 	/*
+	**	Garrison sandbags live in the cached background; dirty them once when the garrison
+	**	state (occupied / owner) flips, never per frame.
+	*/
+	if (Class->CanBeOccupied || Tech_Flag_Type(Class)) {
+		Garrison_Sandbag_Change_Check(this);
+	}
+
+	/*
 	**	Patch for adding overlay onto weapon factory.  Only add the overlay if
 	**	the building has more than 1 hp.  Also, if the building's in radio
 	**	contact, he must be unloading a constructed vehicle, so draw that
@@ -1132,7 +1710,7 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 		**	Draw any repair feedback graphic required.
 		*/
 		if (IsRepairing) {
-			if (!Map.Is_Shrouded(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged) && Visual_Character() != VISUAL_HIDDEN) {
+			if (!Map.Is_Shrouded_Apparent(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged) && Visual_Character() != VISUAL_HIDDEN) {
 				Point2D drawpoint = point;
 				if (!IsOn) drawpoint = point - Point2D(5, 5);
 				int frame = Options.Normalize_Delay(14) / 4;
@@ -1143,7 +1721,7 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 		}
 
 		if (!IsOn && House->Is_Player_Control()) {
-			if (!Map.Is_Shrouded(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged)) {
+			if (!Map.Is_Shrouded_Apparent(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged)) {
 				Point2D drawpoint = point;
 				if (IsRepairing) drawpoint = point + Point2D(10, 10);
 				int frame = Options.Normalize_Delay(14) / 4;
@@ -1154,15 +1732,30 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 		}
 	}
 
-	if (IsSelected && (House->Shares_View_With(PlayerPtr) || SpiedBy & (1<<(PlayerPtr->Class->House)))) {
+	if (IsSelected && (House->Shares_View_With(PlayerPtr) || Is_Spied_By_Player())) {
 		Draw_Text_Overlay(point + Point2D(-10, 10), point, cliprect);
+	}
+
+	/*
+	**	The queue number of a vehicle or infantry factory building, the number its sidebar tab shows,
+	**	while the building is selected. Only its owner,
+	**	the owner's allies and an observer see it.
+	*/
+	if (UnitIndLogic::Queue_Number_Shows(IsSelected, Class->ToBuild == RTTI_BUILDINGTYPE || Class->ToBuild == RTTI_AIRCRAFTTYPE, QueueNumber) && BState != BSTATE_CONSTRUCTION && (House->Shares_View_With(PlayerPtr) || Session.ObiWan) && House->Has_Build_Queues()
+		&& !Map.Is_Shrouded_Apparent(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged) && Visual_Character() != VISUAL_HIDDEN) {
+		char number[8];
+		sprintf(number, "%d", QueueNumber);
+		float const world = UnitInd_World_Pixel();
+		if (!(UnitInd_Active() && UnitInd_Text(point + Point2D(IsOn ? 0 : (int)(-16.0f * world), (int)(14.0f * world)), number, 0xF4F8FC, 9.5f * world, 1))) {
+			Plain_Text_Print(number, *LogicalSurface, cliprect, point + Point2D(IsOn ? 0 : -14, 8), WHITE, TBLACK, TextPrintType(TPF_CENTER|TPF_FULLSHADOW|TPF_EFNT), 0, 1);
+		}
 	}
 
 	/*
 	**	If this is a factory that we're spying on, or the player has the whole map, show what
 	**	it's producing
 	*/
-	if ((SpiedBy & (1<<(PlayerPtr->Class->House)) || Session.ObiWan) && IsSelected) {
+	if ((Is_Spied_By_Player() || Session.ObiWan) && IsSelected) {
 
 		/*
 		**	Fetch the factory that is associate with this building. For computer controlled buildings, the
@@ -1183,8 +1776,2083 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 		if (factory != NULL) {
 			TechnoClass * obj = factory->Get_Object();
 			if (obj != NULL) {
-				Draw_Shape(*LogicalSurface, *CameoDrawer, (ShapeSet const *)obj->TClass->Get_Cameo_Data(), 0, point, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL);
+				Draw_Shape(*LogicalSurface, *CameoDrawer, Sidebar_Cameo_For_House(obj->TClass, House), 0, point, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL);
 			}
+		}
+
+		if (Rule->SpyEffects && !House->Shares_View_With(PlayerPtr)) {
+			Draw_Spy_Intel(this, factory, point, cliprect);
+		}
+	}
+
+	/*
+	**	Occupant pips over a garrisoned structure, as the transport pips of a unit: one per place,
+	**	filled with the occupant's own pip, empty for a free place. Everyone who can see the
+	**	structure sees them, as they see the flag and the manned window barricades.
+	*/
+	if (Class->CanBeOccupied && Cargo.How_Many() > 0 && BState != BSTATE_CONSTRUCTION) {
+		ShapeSet const * pip_shapes = (ShapeSet const *)ObjectTypeClass::Pip2Shapes;
+		int const places = std::min(Max_Occupants(), (int)GARRISON_PIP_MAX);
+		if (pip_shapes != NULL && places > 0 && !Map.Is_Shrouded_Apparent(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged)) {
+			int top_offset = -28;
+			if (Class->DrawRect != RECT_NONE && Class->DrawRect.Y < 0) {
+				top_offset = Class->DrawRect.Y - 6;
+			} else {
+				Point3D dims = Class->Pixel_Dimensions();
+				if (dims.Y > 0) {
+					top_offset = -(dims.Y / 2) - 6;
+				}
+			}
+
+			Point2D const first = point + Point2D(-((places - 1) * GARRISON_PIP_STEP) / 2, top_offset);
+			ObjectClass const * object = Cargo.Attached_Object();
+			for (int index = 0; index < places; index++) {
+				int pip = PIP_EMPTY;
+				if (object != NULL) {
+					pip = PIP_GREEN;
+					if (object->RTTI == RTTI_INFANTRY) {
+						pip = static_cast<InfantryClass const *>(object)->Class->Pip;
+					}
+					object = object->Next;
+				}
+				if (UnitInd_Active()) {
+					UnitInd_Pip(first + Point2D(index * GARRISON_PIP_STEP, 0), (pip >= UNITIND_PIP_EMPTY && pip <= UNITIND_PIP_BLUE) ? pip : UNITIND_PIP_GREEN);
+				} else {
+					Draw_Shape(*LogicalSurface, *NormalDrawer, pip_shapes, pip, first + Point2D(index * GARRISON_PIP_STEP, 0), cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
+				}
+			}
+		}
+	}
+}
+
+
+/*
+**	Garrison sandbag ring.
+**
+**	A garrisoned civilian structure is ringed by the game's own sandbag wall art
+**	(OverlayTypes[OVERLAY_SANDBAG_WALL] = GASAND.SHP; frames 0-15 are the healthy
+**	connection frames). Every type has wall data, so the ring follows its walls
+**	(Garrison_Wall_Bags), in the holder's scheme. The cell ring below is the fallback for art
+**	without walls: every cell 8-adjacent to the footprint that is not part
+**	of it (cells holding another building, a real wall or a bridge deck are left out). Each
+**	ring cell takes the wall connection frame from its ring neighbours exactly as
+**	CellClass::Wall_Update builds it (N=1, E=2, S=4, W=8), so the wall closes around the
+**	corners. Each segment is drawn the way CellClass::Draw_Overlay draws a wall overlay: at
+**	its own cell height, through the player's scheme converter with the cell's Brightness,
+**	depth-written with ZGRAD_90DEG.
+**
+**	Drawing happens only in the background pass (BuildingClass::Draw_It, into the cached
+**	tile surface): segments behind the structure before its body, the rest after it. While
+**	garrisoned, the render rectangle covers exactly the ring, and a change of garrison state
+**	dirties the ring area once, so the cache never keeps a partial or stale ring.
+*/
+struct GarrisonBagStruct
+{
+	Cell Pos;
+	int Frame;
+	bool Back;
+};
+
+// A sandbag segment of the ring round the structure's art: its ground point, pixels from the draw point.
+struct GarrisonWallBagStruct
+{
+	Point2D At;
+	int Frame;
+	bool Back;		// Behind the structure: drawn before its body.
+};
+
+enum {
+	GARRISON_BAG_OUT = 4,			// How far out from the wall base a segment lies (twice this across, iso).
+	GARRISON_BAG_PITCH = 24			// One segment per this many pixels of wall, a cell edge's width.
+};
+
+static std::vector<GarrisonWallBagStruct> const & Garrison_Wall_Bags(BuildingClass const * building);
+
+struct GarrisonRingCacheStruct
+{
+	int ID = -1;
+	int Frame = -1;
+	int X = -1;
+	int Y = -1;
+	std::vector<GarrisonBagStruct> Bags;
+};
+
+
+static ShapeSet const * Garrison_Sandbag_Shape(void)
+{
+	if (OverlayTypes.Count() <= (int)OVERLAY_SANDBAG_WALL) return(NULL);
+	OverlayTypeClass * otype = OverlayTypes[OVERLAY_SANDBAG_WALL];
+	if (otype == NULL) return(NULL);
+	ShapeSet const * shape = (ShapeSet const *)otype->Get_Image_Data();
+	if (shape == NULL || shape->Get_Count() < 16) return(NULL);
+	return(shape);
+}
+
+
+/// <summary>
+/// Fetches the ring of sandbag segments around a structure's footprint, in back-to-front
+/// draw order. Recomputed at most once per game frame per structure.
+/// </summary>
+static std::vector<GarrisonBagStruct> const & Garrison_Ring(BuildingClass const * building)
+{
+	static std::unordered_map<BuildingClass const *, GarrisonRingCacheStruct> _cache;
+
+	GarrisonRingCacheStruct & entry = _cache[building];
+	if (entry.ID == building->ID && entry.Frame == Frame && entry.X == building->PositionCell.X && entry.Y == building->PositionCell.Y) {
+		return(entry.Bags);
+	}
+	entry.ID = building->ID;
+	entry.Frame = Frame;
+	entry.X = building->PositionCell.X;
+	entry.Y = building->PositionCell.Y;
+	entry.Bags.clear();
+
+	enum { FOOT_MAX = 128 };
+	Cell foot[FOOT_MAX];
+	int nfoot = 0;
+	Cell const * occ = building->Occupy_List();
+	if (occ != NULL) {
+		while (*occ != REFRESH_EOL && nfoot < FOOT_MAX) {
+			foot[nfoot++] = building->PositionCell + *occ;
+			occ++;
+		}
+	}
+	if (nfoot == 0) {
+		return(entry.Bags);
+	}
+
+	auto in_foot = [&](int x, int y) -> bool {
+		for (int i = 0; i < nfoot; i++) {
+			if (foot[i].X == x && foot[i].Y == y) return(true);
+		}
+		return(false);
+	};
+	auto in_ring = [&](int x, int y) -> bool {
+		for (GarrisonBagStruct const & bag : entry.Bags) {
+			if (bag.Pos.X == x && bag.Pos.Y == y) return(true);
+		}
+		return(false);
+	};
+
+	for (int i = 0; i < nfoot; i++) {
+		for (int f = 0; f < FACING_COUNT; f++) {
+			Cell c = foot[i] + AdjacentCell[f];
+			if (in_foot(c.X, c.Y) || in_ring(c.X, c.Y)) continue;
+			if (!Map.In_Radar(c)) continue;
+			CellClass & cellref = Map[c];
+			if (cellref.Cell_Building() != NULL) continue;
+			if (cellref.IsBridgeDeck) continue;
+			if (cellref.Overlay != OVERLAY_NONE && OverlayTypes[cellref.Overlay]->IsWall) continue;
+
+			GarrisonBagStruct bag;
+			bag.Pos = c;
+			bag.Frame = 0;
+			/*
+			**	A segment is behind the structure when a footprint cell lies to its south,
+			**	east or south-east (i.e. further down the screen).
+			*/
+			bag.Back = in_foot(c.X + 1, c.Y) || in_foot(c.X, c.Y + 1) || in_foot(c.X + 1, c.Y + 1);
+			entry.Bags.push_back(bag);
+		}
+	}
+
+	for (GarrisonBagStruct & bag : entry.Bags) {
+		int frame = 0;
+		if (in_ring(bag.Pos.X, bag.Pos.Y - 1)) frame |= 1;		// N
+		if (in_ring(bag.Pos.X + 1, bag.Pos.Y)) frame |= 2;		// E
+		if (in_ring(bag.Pos.X, bag.Pos.Y + 1)) frame |= 4;		// S
+		if (in_ring(bag.Pos.X - 1, bag.Pos.Y)) frame |= 8;		// W
+		bag.Frame = frame;
+	}
+
+	std::sort(entry.Bags.begin(), entry.Bags.end(), [](GarrisonBagStruct const & a, GarrisonBagStruct const & b) {
+		int da = a.Pos.X + a.Pos.Y;
+		int db = b.Pos.X + b.Pos.Y;
+		if (da != db) return(da < db);
+		return(a.Pos.X < b.Pos.X);
+	});
+
+	return(entry.Bags);
+}
+
+
+/// <summary>
+/// Fetches the absolute map pixel a sandbag segment on this cell is drawn centred on;
+/// the same placement CellClass::Draw_Overlay gives a wall overlay on that cell.
+/// </summary>
+static Point2D Garrison_Bag_Point(Cell const & cell)
+{
+	CellClass & cellref = Map[cell];
+	Point2D point = TacticalMap->Coord_To_Pixel_Absolute(Coord_Whole(Coord(cell)));
+	point += ::Overlay_Draw_Offset(OVERLAY_SANDBAG_WALL);
+	point.Y += ISO_TILE_PIXEL_H / 2 - LEVEL_PIXEL_H_1 * cellref.Height;
+	return(point);
+}
+
+
+/// <summary>
+/// Fetches the offset from a ground point to where a sandbag segment standing on it is drawn
+/// centred, as Garrison_Bag_Point places one on a cell's centre.
+/// </summary>
+static Point2D Garrison_Bag_Anchor(void)
+{
+	Cell const cell(1, 1);
+	Point2D point = TacticalMap->Coord_To_Pixel_Absolute(Coord_Whole(Coord(cell)));
+	point += ::Overlay_Draw_Offset(OVERLAY_SANDBAG_WALL);
+	point.Y += ISO_TILE_PIXEL_H / 2;
+	return(point - TacticalMap->Coord_To_Pixel_Absolute(Coord(cell)));
+}
+
+
+/// <summary>
+/// Is the sandbag ring of this structure to be drawn at all?
+/// </summary>
+static bool Garrison_Sandbags_Shown(BuildingClass const * building)
+{
+	if (building->Class == NULL || !building->Class->CanBeOccupied) return(false);
+	if (building->Cargo.How_Many() <= 0 || building->BState == BSTATE_CONSTRUCTION) return(false);
+	if (Map.Is_Shrouded_Apparent(building->Center_Coord())) return(false);
+	if (Scen->Special.IsFogOfWar && building->IsFogged) return(false);
+	return(true);
+}
+
+
+/// <summary>
+/// Plays the garrison sound at a structure whose occupants changed since its last logic frame:
+/// GarrisonEnterSound when it is taken (first occupant, or a new holder), GarrisonJoinSound for each
+/// further occupant, GarrisonLeaveSound when occupants leave or are killed inside. The keys are
+/// [AudioVisual] entries of the rules (YRPARITY.INI sets them); a missing key is silent. Heard only
+/// where the local player may see the structure, as for the flag. Reads synced state and keeps its
+/// own record; writes nothing the simulation reads.
+/// </summary>
+static void Garrison_Sound_AI(BuildingClass const * building)
+{
+	struct StateStruct
+	{
+		int ID;
+		int Count;
+		HouseClass const * House;
+	};
+	static std::unordered_map<BuildingClass const *, StateStruct> _state;
+	static int _frame = -1;
+
+	// A break in the frame count is a new or loaded game, whose structures must not be compared with the last one's.
+	if (Frame != _frame && Frame != _frame + 1) _state.clear();
+	_frame = Frame;
+
+	if (building->Class == NULL || !building->Class->CanBeOccupied) return;
+	int const count = building->Cargo.How_Many();
+	auto found = _state.find(building);
+	if (found == _state.end() || found->second.ID != building->ID) {
+		_state[building] = StateStruct{ building->ID, count, building->House };
+		return;
+	}
+	StateStruct & state = found->second;
+	if (count == state.Count && (count == 0 || building->House == state.House)) return;
+
+	char const * key = NULL;
+	char const * context = NULL;
+	if (count > 0 && (state.Count == 0 || building->House != state.House)) {
+		key = "GarrisonEnterSound";
+		context = "GarrisonEnter";
+	} else if (count > state.Count) {
+		key = "GarrisonJoinSound";
+		context = "GarrisonJoin";
+	} else {
+		key = "GarrisonLeaveSound";
+		context = "GarrisonLeave";
+	}
+	state.Count = count;
+	state.House = building->House;
+
+	if (RuleINI == NULL || Map.Is_Shrouded_Apparent(building->Center_Coord())) return;
+	if (Scen->Special.IsFogOfWar && building->IsFogged) return;
+	VocType const voc = RuleINI->Get_VocType("AudioVisual", key, VOC_NONE);
+	if (voc != VOC_NONE) {
+		Sound_Effect(voc, building->Center_Coord(), WORLD_OTHER, context);
+	}
+}
+
+
+/// <summary>
+/// Draws the back (or front) half of a structure's sandbag ring.
+/// </summary>
+/// <param name="point">The structure's draw point, as handed to Draw_It.</param>
+/// <param name="cliprect">The clipping rectangle to draw within.</param>
+/// <param name="back">Draw the segments behind the structure rather than those in front?</param>
+static void Draw_Garrison_Sandbags(BuildingClass const * building, Point2D const & point, Rect const & cliprect, bool back)
+{
+	if (LogicalSurface == NULL || TacticalMap == NULL || PlayerPtr == NULL) return;
+
+	ShapeSet const * shape = Garrison_Sandbag_Shape();
+	if (shape == NULL) return;
+
+	ColorScheme * scheme = ColorSchemes[PlayerPtr->Scheme];
+	if (scheme == NULL || scheme->Converter == NULL) return;
+
+	/*
+	**	The ring follows the walls of the art: the camera-facing runs go over the body and the
+	**	barricades, the runs behind the structure are laid down before the body.
+	*/
+	std::vector<GarrisonWallBagStruct> const & wall_bags = Garrison_Wall_Bags(building);
+	if (!wall_bags.empty()) {
+		HouseClass const * house = building->House;
+		if (house != NULL && house->Scheme >= 0 && house->Scheme < ColorSchemes.Count() && ColorSchemes[house->Scheme] != NULL && ColorSchemes[house->Scheme]->Converter != NULL) {
+			scheme = ColorSchemes[house->Scheme];
+		}
+		CellClass & cellref = Map[building->PositionCell];
+		int yoffset = LEVEL_PIXEL_H_1 * cellref.Height;
+		Point2D const anchor = Garrison_Bag_Anchor();
+		for (GarrisonWallBagStruct const & bag : wall_bags) {
+			if (bag.Back != back) continue;
+			Draw_Shape(*LogicalSurface, *scheme->Converter, shape, bag.Frame, point + bag.At + anchor, cliprect,
+				ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE),
+				0, -2 - yoffset, ZGRAD_90DEG, cellref.Brightness);
+		}
+		return;
+	}
+
+	std::vector<GarrisonBagStruct> const & bags = Garrison_Ring(building);
+	if (bags.empty()) return;
+
+	Point2D origin = point - TacticalMap->Coord_To_Pixel_Absolute(building->Render_Coord());
+
+	for (GarrisonBagStruct const & bag : bags) {
+		if (bag.Back != back) continue;
+		CellClass & cellref = Map[bag.Pos];
+		Point2D at = origin + Garrison_Bag_Point(bag.Pos);
+		int yoffset = LEVEL_PIXEL_H_1 * cellref.Height;
+		Draw_Shape(*LogicalSurface, *scheme->Converter, shape, bag.Frame, at, cliprect,
+			ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE),
+			0, -2 - yoffset, ZGRAD_90DEG, cellref.Brightness);
+	}
+}
+
+
+/// <summary>
+/// Fetches the screen rectangle (tactical-relative, like Get_Render_Rect) the structure's
+/// sandbag ring covers, whether or not it is currently garrisoned.
+/// </summary>
+static Rect Garrison_Sandbag_Rect(BuildingClass const * building)
+{
+	Rect result(0, 0, 0, 0);
+	if (TacticalMap == NULL) return(result);
+
+	ShapeSet const * shape = Garrison_Sandbag_Shape();
+	if (shape == NULL) return(result);
+
+	int w = shape->Get_Width();
+	int h = shape->Get_Height();
+	Point2D tac(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
+
+	std::vector<GarrisonWallBagStruct> const & wall_bags = Garrison_Wall_Bags(building);
+	if (!wall_bags.empty()) {
+		Point2D const base = TacticalMap->Coord_To_Pixel_Absolute(building->Render_Coord()) - tac + Garrison_Bag_Anchor();
+		for (GarrisonWallBagStruct const & bag : wall_bags) {
+			Point2D const at = base + bag.At;
+			Rect r(at.X - w / 2 - 1, at.Y - h / 2 - 1, w + 2, h + 2);
+			result = result.Is_Valid() ? Union(result, r) : r;
+		}
+		return(result);
+	}
+
+	std::vector<GarrisonBagStruct> const & bags = Garrison_Ring(building);
+	for (GarrisonBagStruct const & bag : bags) {
+		Point2D at = Garrison_Bag_Point(bag.Pos) - tac;
+		Rect r(at.X - w / 2 - 1, at.Y - h / 2 - 1, w + 2, h + 2);
+		result = result.Is_Valid() ? Union(result, r) : r;
+	}
+	return(result);
+}
+
+
+/// <summary>
+/// Dirties the ring area once whenever the structure's garrison look changes (occupied or
+/// not, and by whom), so the cached background is rebuilt with or without the ring.
+/// Called every frame from the foreground decoration pass; costs one hash lookup.
+/// </summary>
+static void Garrison_Sandbag_Change_Check(BuildingClass const * building)
+{
+	struct StateStruct
+	{
+		int ID;
+		int Signature;
+	};
+	static std::unordered_map<BuildingClass const *, StateStruct> _state;
+
+	/*
+	**	The window barricades show which slots are manned and whether the art is damaged, so
+	**	the occupant count and the damaged look are part of the signature as well.
+	*/
+	int signature = 0;
+	if (building->Cargo.How_Many() > 0 && building->BState != BSTATE_CONSTRUCTION) {
+		int house = (building->House != NULL ? building->House->ID + 1 : 0);
+		int manned = std::min(building->Cargo.How_Many(), 63);
+		signature = 1 + ((house * 64 + manned) * 2 + (Garrison_Damaged_Look(building) ? 1 : 0));
+	} else if (Tech_Flag_Owned(building) && building->House != NULL) {
+		// A tech structure's roof takes its owner's colour, so a capture redraws it.
+		signature = 1 + (building->House->ID + 1) * 2 + (Garrison_Damaged_Look(building) ? 1 : 0);
+	}
+
+	bool changed;
+	auto found = _state.find(building);
+	if (found == _state.end() || found->second.ID != building->ID) {
+		changed = (signature != 0);
+		_state[building] = StateStruct{ building->ID, signature };
+	} else {
+		changed = (found->second.Signature != signature);
+		found->second.Signature = signature;
+	}
+
+	if (!changed || TacticalMap == NULL) return;
+
+	Rect area = const_cast<BuildingClass *>(building)->Get_Render_Rect();
+	Rect bags = Garrison_Sandbag_Rect(building);
+	if (bags.Is_Valid()) {
+		area = area.Is_Valid() ? Union(area, bags) : bags;
+	}
+	Rect bars = Garrison_Barricade_Rect(building);
+	if (bars.Is_Valid()) {
+		area = area.Is_Valid() ? Union(area, bars) : bars;
+	}
+	if (area.Is_Valid()) {
+		TacticalMap->Register_Dirty_Area(area);
+	}
+}
+
+
+//----------------------------------------------------------------------------------------------
+// Garrison roof flag and tech structure flag (render only). GARFLAG.SHP (22x37 canvas) holds a
+// 7-frame intact waving loop followed by a 7-frame tattered loop; the cloth uses the remap
+// ramp (17-31) and the pole base - the attachment point - is canvas (1,36).
+//----------------------------------------------------------------------------------------------
+enum {
+	GARRISON_FLAG_LOOP = 7,
+	GARRISON_FLAG_FRAMES = GARRISON_FLAG_LOOP * 2,
+	GARRISON_FLAG_WIDTH = 22,
+	GARRISON_FLAG_HEIGHT = 37,
+	GARRISON_FLAG_POLE_X = 1,
+	GARRISON_FLAG_POLE_Y = 36,
+	GARRISON_FLAG_RATE = 220,		// Rate= of the GDI barracks flag, GAPILE_C.
+	GARRISON_FLAG_ROOF_INSET = 2,
+	GARRISON_FLAG_ROOF_BAND = 3
+};
+
+
+static ShapeSet const * Garrison_Flag_Shape(void)
+{
+	static ShapeSet const * _shape = NULL;
+	static bool _loaded = false;
+
+	if (!_loaded) {
+		_loaded = true;
+		CCFileClass file("GARFLAG.SHP");
+		if (file.Is_Available()) {
+			ShapeSet const * shape = (ShapeSet const *)Load_Alloc_Data(file);
+			// The anchor maths assumes the 22x37 canvas with at least 14 frames; any other GARFLAG.SHP is refused.
+			if (shape != NULL && shape->Get_Count() >= GARRISON_FLAG_FRAMES && shape->Get_Width() == GARRISON_FLAG_WIDTH && shape->Get_Height() == GARRISON_FLAG_HEIGHT) {
+				_shape = shape;
+				GpuMaterial_On_Shp_Retrieved("GARFLAG.SHP", shape);
+			}
+		}
+	}
+	return(_shape);
+}
+
+
+/// <summary>
+/// Fetches the first opaque row of one column of a shape frame, relative to the frame's
+/// data rectangle, or -1 when that column has no pixels.
+/// </summary>
+static int Shape_Column_Top(ShapeSet const * shape, int frame, int column)
+{
+	Rect rect = shape->Get_Rect(frame);
+	unsigned char const * data = (unsigned char const *)shape->Get_Data(frame);
+	if (data == NULL || column < 0 || column >= rect.Width) return(-1);
+
+	if (!shape->Is_RLE_Compressed(frame)) {
+		for (int row = 0; row < rect.Height; row++) {
+			if (data[row * rect.Width + column] != 0) return(row);
+		}
+		return(-1);
+	}
+
+	unsigned char const * line = data;
+	for (int row = 0; row < rect.Height; row++) {
+		int length = line[0] | (line[1] << 8);
+		if (length < 2) return(-1);
+		unsigned char const * p = line + 2;
+		unsigned char const * end = line + length;
+		int x = 0;
+		while (p < end && x <= column) {
+			unsigned char value = *p++;
+			if (value == 0) {
+				if (p >= end) break;
+				x += *p++;
+			} else {
+				if (x == column) return(row);
+				x++;
+			}
+		}
+		line = end;
+	}
+	return(-1);
+}
+
+
+/// <summary>
+/// Fetches the art frame the structure body is drawn with (as BuildingClass::Draw_It picks
+/// it) and whether that frame is the damaged art.
+/// </summary>
+static int Garrison_Flag_Art_Frame(BuildingClass const * building, ShapeSet const * art, bool & damaged)
+{
+	int count = art->Get_Count();
+	int shapenum = building->Shape_Number();
+	int frame = (shapenum < count / 2) ? shapenum : count / 2;
+	if (frame < 0 || frame >= count) frame = 0;
+	damaged = (building->HealthRatio <= Rule->ConditionYellow) && shapenum < count / 2;
+	return(frame);
+}
+
+
+/// <summary>
+/// Fetches where the flag's pole base stands, relative to the structure's draw point: on the
+/// top edge of the drawn art, straight above the middle of the foundation. The result depends
+/// only on the type and art frame, so it is worked out once per frame of art.
+/// </summary>
+static Point2D Garrison_Flag_Base(BuildingClass const * building, ShapeSet const * art, int frame)
+{
+	static std::map<std::tuple<void const *, void const *, int>, Point2D> _cache;
+
+	auto key = std::make_tuple((void const *)building->Class, (void const *)art, frame);
+	auto found = _cache.find(key);
+	if (found != _cache.end()) {
+		return(found->second);
+	}
+
+	Point2D middle = TacticalMap->Coord_To_Pixel_Absolute(building->Center_Coord()) - TacticalMap->Coord_To_Pixel_Absolute(building->Render_Coord());
+	int half_w = art->Get_Width() / 2;
+	int half_h = art->Get_Height() / 2;
+	Rect rect = art->Get_Rect(frame);
+	int column = half_w + middle.X - rect.X;
+
+	int top = -1;
+	for (int dx = -GARRISON_FLAG_ROOF_BAND; dx <= GARRISON_FLAG_ROOF_BAND; dx++) {
+		int row = Shape_Column_Top(art, frame, column + dx);
+		if (row >= 0 && (top < 0 || row < top)) top = row;
+	}
+
+	// Art with nothing above the foundation middle: stand on the nearest column that has pixels.
+	for (int reach = GARRISON_FLAG_ROOF_BAND + 1; top < 0 && reach < rect.Width; reach++) {
+		int left = Shape_Column_Top(art, frame, column - reach);
+		int right = Shape_Column_Top(art, frame, column + reach);
+		if (left >= 0) top = left;
+		if (right >= 0 && (top < 0 || right < top)) top = right;
+	}
+	if (top < 0) top = 0;
+
+	int y = std::min(top + GARRISON_FLAG_ROOF_INSET, std::max(rect.Height - 1, 0));
+	Point2D base(middle.X, rect.Y + y - half_h);
+	_cache[key] = base;
+	return(base);
+}
+
+
+/// <summary>
+/// Does this type fly its owner's flag while a player holds it? Every capturable civilian
+/// tech structure does (Tech Hospital, Tech Mech Bay, Mutant Hovel, oil derrick, Civilian
+/// Array...): not house-remapped art and no faction owner. The Civilian Armory is left out
+/// because its own art already carries a flagpole.
+/// </summary>
+static bool Tech_Flag_Type(BuildingTypeClass const * type);
+
+
+// A type no player faction builds: no Owner=, or an Owner= naming only neutral or civilian houses.
+static bool Owned_Only_By_Passive_Houses(BuildingTypeClass const * type)
+{
+	int const ownable = type->Get_Ownable();
+	if (ownable == 0) return(true);
+	for (int index = 0; index < HouseTypes.Count(); index++) {
+		HouseTypeClass const * house = HouseTypes[index];
+		if (house != NULL && (ownable & (1 << index)) != 0 && house->House != HOUSE_NEUTRAL && house->Side != SIDE_CIVILIAN) {
+			return(false);
+		}
+	}
+	return(true);
+}
+
+
+static bool Tech_Flag_Type(BuildingTypeClass const * type)
+{
+	if (type == NULL) return(false);
+
+	// Not cached: Is_Tech_Structure follows rules a later game may read differently.
+	unsigned char const named = BuildingTypeClass::TECHNAME_OIL_DERRICK | BuildingTypeClass::TECHNAME_HOSPITAL |
+		BuildingTypeClass::TECHNAME_MECH_BAY | BuildingTypeClass::TECHNAME_MUTANT_HOVEL | BuildingTypeClass::TECHNAME_MACHINE_SHOP |
+		BuildingTypeClass::TECHNAME_CIVILIAN_ARRAY;
+	if (type->IsRemappable || type->IsWall || type->IsGate || type->LightIntensity != 0 || type->IsInvisibleInGame || type->IsBridgeRepairHut) return(false);
+	if (!type->Is_Tech_Structure() && (type->Tech_Name_Flags() & named) == 0 && !type->Is_Original_Civilian_Array()) return(false);
+	if (!Owned_Only_By_Passive_Houses(type)) return(false);
+	return(stricmp(type->IniName, "CAARMR") != 0);		// flagpole drawn into CTARMR.SHP
+}
+
+/// <summary>
+/// Is the structure's tech flag to be drawn? Always for a tech structure: in the neutral grey
+/// while a neutral/civilian house holds it (see Draw_Garrison_Flag), in the owner's colour once
+/// captured. Never on top of a garrison flag, and not on an original Civilian Array (CAARAY) that
+/// cannot be captured (most campaign missions).
+/// </summary>
+static bool Tech_Flag_Owned(BuildingClass const * building)
+{
+	if (building->Class == NULL || !Tech_Flag_Type(building->Class)) return(false);
+	if (!building->Class->Is_Captureable_Here() && building->Class->Is_Original_Civilian_Array()) return(false);
+	if (building->BState == BSTATE_CONSTRUCTION) return(false);
+	if (building->Class->CanBeOccupied && building->Cargo.How_Many() > 0) return(false);
+	return(true);
+}
+
+
+static bool Tech_Flag_Shown(BuildingClass const * building)
+{
+	if (!Tech_Flag_Owned(building)) return(false);
+	if (Map.Is_Shrouded_Apparent(building->Center_Coord())) return(false);
+	if (Scen->Special.IsFogOfWar && building->IsFogged) return(false);
+	return(true);
+}
+
+
+/// <summary>
+/// Fetches where the flag's pole base stands, relative to the structure's draw point (the top corner of
+/// its foundation). A tech structure's pole stands on the ground at the foundation's right corner, so the
+/// cloth flies outward and never hangs on a roof or a dish; any other structure keeps the roof anchor.
+/// </summary>
+static Point2D Flag_Anchor(BuildingClass const * building, ShapeSet const * art, int frame)
+{
+	if (!Tech_Flag_Owned(building)) {
+		return(Garrison_Flag_Base(building, art, frame));
+	}
+
+	// The occupied cell furthest right on the screen (x - y), the lowest of a tie; a footprint that is not a rectangle has no box corner to use.
+	enum { INSET = 48 };		// Leptons the pole stands inside the cell's edges.
+	int best_right = INT_MIN;
+	int best_low = INT_MIN;
+	int cell_x = 0;
+	int cell_y = 0;
+	Cell const * occ = building->Occupy_List();
+	if (occ != NULL) {
+		for (; *occ != REFRESH_EOL; occ++) {
+			int const right = occ->X - occ->Y;
+			int const low = occ->X + occ->Y;
+			if (right > best_right || (right == best_right && low > best_low)) {
+				best_right = right;
+				best_low = low;
+				cell_x = occ->X;
+				cell_y = occ->Y;
+			}
+		}
+	}
+	Point2D const corner(cell_x * CELL_LEPTON + CELL_LEPTON - INSET, cell_y * CELL_LEPTON + INSET);
+	return(TacticalMap->Coord_To_Pixel_Absolute(corner) - TacticalMap->Coord_To_Pixel_Absolute(Point2D(0, 0)));
+}
+
+
+/// <summary>
+/// Fetches the screen rectangle (tactical-relative, like Get_Render_Rect) the structure's
+/// flag covers, or an invalid rectangle when no flag can be drawn.
+/// </summary>
+static Rect Garrison_Flag_Rect(BuildingClass const * building)
+{
+	ShapeSet const * flag = Garrison_Flag_Shape();
+	ShapeSet const * art = (ShapeSet const *)building->Get_Image_Data();
+	if (flag == NULL || art == NULL || art->Get_Count() <= 0 || TacticalMap == NULL) return(Rect(0, 0, 0, 0));
+
+	bool damaged;
+	int frame = Garrison_Flag_Art_Frame(building, art, damaged);
+	Point2D tac(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
+	Point2D base = TacticalMap->Coord_To_Pixel_Absolute(building->Render_Coord()) - tac + Flag_Anchor(building, art, frame);
+	return(Rect(base.X - GARRISON_FLAG_POLE_X - 1, base.Y - GARRISON_FLAG_POLE_Y - 1, flag->Get_Width() + 2, flag->Get_Height() + 2));
+}
+
+
+/// <summary>
+/// Draws the waving flag of the occupying house on the roof of a garrisoned structure, as
+/// seen by every player that can see the structure, and likewise the flag of a tech structure
+/// (Tech_Flag_Shown): neutral grey while unowned, the owner's colour once captured. Takes the
+/// structure's draw point.
+/// </summary>
+static void Draw_Garrison_Flag(BuildingClass const * building, Point2D const & point, Rect const & cliprect)
+{
+	if (LogicalSurface == NULL || TacticalMap == NULL) return;
+
+	if (!Garrison_Sandbags_Shown(building) && !Tech_Flag_Shown(building)) return;
+
+	HouseClass const * house = building->House;
+	if (house == NULL) return;
+	// A neutral or special house holds no flag on a structure that is not a tech structure.
+	if (Is_Neutral_Or_Special_House(house) && !Tech_Flag_Type(building->Class)) return;
+
+	int schemeindex = house->Scheme;
+
+	/*
+	**	A neutral tech structure flies a neutral flag. The Neutral/Special houses use LightGrey in
+	**	multiplayer (scenario.cpp) and Color=Grey in campaign; both are kept as they are. Should
+	**	a map give the neutral house a hued colour, LightGrey is used instead.
+	*/
+	if (Is_Neutral_Or_Special_House(house)) {
+		bool grey = schemeindex >= 0 && schemeindex < ColorSchemes.Count() && ColorSchemes[schemeindex] != NULL &&
+			ColorSchemes[schemeindex]->HSV.Get_Saturation() <= 32 && ColorSchemes[schemeindex]->HSV.Get_Value() >= 128;
+		if (!grey) {
+			int lightgrey = Fetch_Scheme_Index_By_Name("LightGrey", NUM_INTENSITY_LEVELS);
+			if (lightgrey >= 0) schemeindex = lightgrey;
+		}
+	}
+	if (schemeindex < 0 || schemeindex >= ColorSchemes.Count()) return;
+	ColorScheme * scheme = ColorSchemes[schemeindex];
+	ShapeSet const * flag = Garrison_Flag_Shape();
+	ShapeSet const * art = (ShapeSet const *)building->Get_Image_Data();
+	if (scheme == NULL || flag == NULL || art == NULL || art->Get_Count() <= 0) return;
+
+	// Civilian structures use the terrain palette; the flag always takes the unit palette remap.
+	CellClass * cell = building->Get_Cell_Ptr();
+	ConvertClass * convert = scheme->Converter_For_Tint(cell->RedTint, cell->GreenTint, cell->BlueTint);
+	if (convert == NULL) return;
+
+	bool damaged;
+	int artframe = Garrison_Flag_Art_Frame(building, art, damaged);
+	Point2D base = point + Flag_Anchor(building, art, artframe);
+
+	int delay = std::max(1, Options.Normalize_Delay(TICKS_PER_MINUTE / GARRISON_FLAG_RATE));
+	unsigned stage = (unsigned(Frame) / unsigned(delay) + unsigned(building->ID) * 3u) % GARRISON_FLAG_LOOP;
+	int shapenum = int(stage) + (damaged ? GARRISON_FLAG_LOOP : 0);
+
+	Point2D at = base + Point2D(flag->Get_Width() / 2 - GARRISON_FLAG_POLE_X, flag->Get_Height() / 2 - GARRISON_FLAG_POLE_Y);
+
+	// Depth level with the bottom of the body art, so the body never hides the flag but
+	// anything standing in front of the structure still does.
+	Rect artrect = art->Get_Rect(artframe);
+	Rect flagrect = flag->Get_Rect(shapenum);
+	int artbottom = point.Y - art->Get_Height() / 2 + artrect.Y + artrect.Height - 1;
+	int flagbottom = at.Y - flag->Get_Height() / 2 + flagrect.Y + flagrect.Height - 1;
+	int zadjust = (flagbottom - artbottom) + building->Class->NormalZAdjust - TacticalMap->Z_Lepton_To_Pixel(building->Height) - 4;
+
+	Draw_Shape(*LogicalSurface, *convert, flag, shapenum, at, cliprect,
+		ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD),
+		NULL, zadjust, ZGRAD_90DEG, building->Apparent_Brightness(cell->TileBrightness));
+}
+
+
+//----------------------------------------------------------------------------------------------
+// Garrison window barricades.
+//
+// While garrisoned, the camera-facing walls of a civilian structure are fortified: each slot is
+// a sheet-metal plate over a ground-floor window with sandbags at its foot (GARBARR.SHP, built
+// only from Westwood pixels - GTWALL slab, GTSAND bags, E1 helmet - by
+// modernization/tools/garbarr/make_art.py). There is one slot per occupant the walls can hold
+// (MaxNumberOccupants, capped by how many fit at GARRISON_BAR_PITCH spacing). A manned slot (an
+// occupant fills it) carries a house-coloured painted stripe and a dark firing slit with a
+// helmet in it; an empty slot is a plain plate. The damaged art (HealthRatio <= ConditionYellow,
+// as for the flag) switches to torn, holed plates with burst bags and scratched paint.
+//
+// The art records no windows, so each type's wall bases are taken from a table: GarrisonAutoV
+// is the art's bottom edge fitted with the two iso wall slopes by tools/garbarr/vfit.py (bottom
+// corner + left/right wall lengths, pixels from the draw point); GarrisonSegTable overrides it
+// for multi-block or face-on art. Any other type uses its foundation's two front edges. Every
+// figure is plain integer maths on type data, so the shooter's muzzle (Turret_Coord) stands at
+// its own slot and all peers agree.
+//
+// Drawn in the cached background (Draw_Garrison_Look) between the body and the front sandbags,
+// with no depth write, so the plates share the facade's depth. Garrison_Sandbag_Change_Check
+// dirties the area when the manned count, owner or damaged look changes; nothing is per frame.
+//
+// GARBARR.SHP frame = variant*12 + face*4 + damaged*2 + manned (face 0 = south-west wall "\",
+// 1 = south-east wall "/", 2 = face-on wall); 24x24 canvas, wall-base point at canvas (12,16).
+//----------------------------------------------------------------------------------------------
+enum {
+	GARRISON_BAR_FRAMES = 24,
+	GARRISON_BAR_VARIANT = 12,
+	GARRISON_BAR_LIFT = 4,			// canvas centre (12,12) sits 4 px above the wall-base point (12,16)
+	GARRISON_BAR_EXTENT = 13,		// half the canvas, plus a pixel of slack
+	GARRISON_BAR_PITCH = 15,		// minimum spacing between slots, in pixels along the wall
+	GARRISON_BAR_MARGIN = 6,		// clearance at each end of a wall
+	GARRISON_BAR_SLIT = 6,			// firing slit height above the wall base, in pixels
+	GARRISON_BAR_MAX_SEGS = 4,
+	GARRISON_BAR_MAX_SLOTS = 16
+};
+
+struct GarrisonSegStruct
+{
+	int Face;		// 0 = "\" wall, 1 = "/" wall, 2 = face-on wall
+	int X;			// left end of the wall base, pixels from the draw point
+	int Y;
+	int Len;		// horizontal extent in pixels
+};
+
+struct GarrisonAutoVStruct
+{
+	char const * Name;
+	int X, Y;		// bottom corner of the two camera-facing walls
+	int Left;		// horizontal extent of the "\" wall, left of the corner
+	int Right;		// horizontal extent of the "/" wall, right of the corner
+};
+
+struct GarrisonSegTableStruct
+{
+	char const * Name;
+	int Count;
+	GarrisonSegStruct Segs[GARRISON_BAR_MAX_SEGS];
+};
+
+/*
+**	Fitted by tools/garbarr/vfit.py on each type's art (CA* on the temperate CT* art).
+*/
+static GarrisonAutoVStruct const GarrisonAutoV[] = {
+	{ "ABAN01", -96, 81, 28, 121 },
+	{ "ABAN02", 62, 86, 64, 46 },
+	{ "ABAN03", -59, 66, 60, 85 },
+	{ "ABAN04", 52, 61, 80, 20 },
+	{ "ABAN05", 22, 55, 25, 38 },
+	{ "ABAN06", 1, 41, 20, 35 },
+	{ "ABAN07", 0, 43, 40, 37 },
+	{ "ABAN08", 0, 43, 44, 43 },
+	{ "ABAN09", 2, 32, 42, 15 },
+	{ "ABAN10", 2, 35, 31, 34 },
+	{ "ABAN11", 0, 37, 30, 22 },
+	{ "ABAN12", -6, 35, 30, 30 },
+	{ "ABAN13", 5, 15, 15, 12 },
+	{ "ABAN14", 3, 21, 21, 16 },
+	{ "ABAN15", 3, 17, 20, 14 },
+	{ "CA0002", 0, 66, 27, 24 },
+	{ "CA0004", -21, 33, 25, 36 },
+	{ "CA0005", -25, 31, 21, 42 },
+	{ "CA0006", -26, 31, 20, 43 },
+	{ "CA0010", -1, 42, 45, 14 },
+	{ "CA0015", 0, 19, 22, 21 },
+	{ "CA0016", 0, 19, 22, 21 },
+	{ "CITY01", 36, 50, 68, 31 },
+	{ "CITY02", -30, 54, 27, 54 },
+	{ "CITY03", 29, 55, 69, 30 },
+	{ "CITY04", 18, 53, 46, 15 },
+	{ "CITY05", 27, 52, 65, 13 },
+	{ "CITY07", 34, 59, 78, 27 },
+	{ "CITY09", 2, 44, 40, 41 },
+	{ "CITY10", 0, 46, 48, 47 },
+	{ "CITY11", 1, 45, 32, 9 },
+	{ "CITY12", 1, 38, 33, 10 },
+	{ "CITY13", 5, 36, 39, 9 },
+	{ "CITY14", 0, 22, 22, 21 },
+	{ "CITY15", 51, 69, 96, 41 },
+	{ "CITY16", 48, 57, 82, 27 },
+	{ "CITY22", 0, 43, 38, 40 },
+};
+
+/*
+**	Per-type overrides where one V does not describe the walls (checked by eye on the
+**	contact sheets in modernization/assets/garrison_barricades).
+*/
+static GarrisonSegTableStruct const GarrisonSegTable[] = {
+	{ "CITY17", 2, { { 0, -69, 35, 49 }, { 2, -15, 59, 77 } } },						// low block + face-on tower
+	{ "CITY18", 3, { { 0, -99, 64, 36 }, { 1, -63, 82, 27 }, { 1, -23, 77, 79 } } },	// L-shaped block
+	{ "CITY06", 2, { { 2, -2, 53, 64 }, { 1, 64, 62, 21 } } },							// face-on blocks + east block
+	{ "CITY08", 1, { { 2, -25, 36, 49 } } },												// face-on block
+	{ "CA0003", 3, { { 0, -40, 25, 24 }, { 2, -16, 33, 32 }, { 1, 16, 33, 22 } } },		// pod, not the crate below it
+	{ "CA0001", 2, { { 0, -48, 35, 40 }, { 1, -8, 54, 44 } } },							// hull edge, not the debris
+};
+
+struct GarrisonRingStruct
+{
+	char const * Name;
+	int Front;					// Front corners of the body's ground contact, left to right ...
+	int Count;					// ... then any back corners, right to left; none completes the back as for wall ends.
+	Point2D Corner[GARRISON_BAR_MAX_SEGS * 2];
+};
+
+/*
+**	Sandbag ring outlines for types whose barricade walls are not the body's ground contact (a
+**	yard, forecourt or annex in front of or beside the habitable block). Twin of RING in
+**	modernization/tools/garrison_accent/accent.py.
+*/
+static GarrisonRingStruct const GarrisonRingTable[] = {
+	{ "CA0002", 4, 4, { Point2D(-32, 28), Point2D(-16, 38), Point2D(16, 38), Point2D(32, 28) } },	// module on stilts, not the courtyard
+	{ "ABAN02", 3, 3, { Point2D(-36, 37), Point2D(62, 86), Point2D(108, 63) } },					// whole church, not the annex alone
+	{ "ABAN03", 3, 3, { Point2D(-100, 46), Point2D(-59, 66), Point2D(26, 24) } },					// house, not the lamp post
+	{ "CITY15", 3, 3, { Point2D(-45, 21), Point2D(38, 62), Point2D(62, 50) } },					// shop, not the planted forecourt
+	{ "CA0010", 3, 5, { Point2D(-46, 19), Point2D(-1, 42), Point2D(46, 22), Point2D(0, 0), Point2D(-20, 4) } },	// module and the hall behind it
+};
+
+struct GarrisonSlotStruct
+{
+	int Face;
+	int X;			// wall-base point of the slot, pixels from the draw point
+	int Y;
+};
+
+struct GarrisonLayoutStruct
+{
+	int Count = 0;
+	GarrisonSlotStruct Slots[GARRISON_BAR_MAX_SLOTS];	// in manning order
+	int DrawOrder[GARRISON_BAR_MAX_SLOTS];				// back to front
+	Rect Bounds;										// sprite area, relative to the draw point
+};
+
+
+static Point2D Garrison_Seg_Point(GarrisonSegStruct const & seg, int t)
+{
+	if (seg.Face == 0) return(Point2D(seg.X + t, seg.Y + t / 2));
+	if (seg.Face == 1) return(Point2D(seg.X + t, seg.Y - t / 2));
+	return(Point2D(seg.X + t, seg.Y));
+}
+
+
+/// <summary>
+/// Fetches the camera-facing wall bases of a structure type, pixels from its draw point: the
+/// per-type table where one exists, else the fitted V, else the foundation's two front edges.
+/// </summary>
+static int Garrison_Wall_Segs(BuildingTypeClass const * type, GarrisonSegStruct * segs)
+{
+	int nsegs = 0;
+	for (GarrisonSegTableStruct const & entry : GarrisonSegTable) {
+		if (stricmp(entry.Name, type->IniName) == 0) {
+			for (int i = 0; i < entry.Count && nsegs < GARRISON_BAR_MAX_SEGS; i++) {
+				segs[nsegs++] = entry.Segs[i];
+			}
+			break;
+		}
+	}
+	if (nsegs == 0) {
+		int bx = (type->Width() - type->Height()) * 24;
+		int by = (type->Width() + type->Height()) * 12 - 6;
+		int left = type->Height() * 24 - 12;
+		int right = type->Width() * 24 - 12;
+		for (GarrisonAutoVStruct const & entry : GarrisonAutoV) {
+			if (stricmp(entry.Name, type->IniName) == 0) {
+				bx = entry.X;
+				by = entry.Y;
+				left = entry.Left;
+				right = entry.Right;
+				break;
+			}
+		}
+		if (left > 0) segs[nsegs++] = GarrisonSegStruct{ 0, bx - left, by - left / 2, left };
+		if (right > 0) segs[nsegs++] = GarrisonSegStruct{ 1, bx, by, right };
+	}
+	return(nsegs);
+}
+
+
+/// <summary>
+/// Fetches the step bits of a sandbag ring edge running (dx, dy) on screen (the wall connection
+/// bits toward the next and the previous segment) and its outward offset from the walls.
+/// </summary>
+static void Garrison_Bag_Step(double dx, double dy, int & forward, int & backward, Point2D & out)
+{
+	if (dy == 0 || std::fabs(dx) >= 4 * std::fabs(dy)) {
+		// Face-on, joined east and west as the face-on wall runs are.
+		forward = dx > 0 ? 2 : 8;
+		backward = dx > 0 ? 8 : 2;
+		out = Point2D(0, dx > 0 ? GARRISON_BAG_OUT + 2 : -(GARRISON_BAG_OUT + 2));
+	} else if (dx >= 0 && dy > 0) {
+		forward = 2;
+		backward = 8;
+		out = Point2D(-GARRISON_BAG_OUT * 2, GARRISON_BAG_OUT);
+	} else if (dx >= 0) {
+		forward = 1;
+		backward = 4;
+		out = Point2D(GARRISON_BAG_OUT * 2, GARRISON_BAG_OUT);
+	} else if (dy < 0) {
+		forward = 8;
+		backward = 2;
+		out = Point2D(GARRISON_BAG_OUT * 2, -GARRISON_BAG_OUT);
+	} else {
+		forward = 4;
+		backward = 1;
+		out = Point2D(-GARRISON_BAG_OUT * 2, -GARRISON_BAG_OUT);
+	}
+}
+
+
+/// <summary>
+/// Fetches the sandbag ring of a garrisoned structure, in back-to-front order: the front runs along
+/// the type's ring outline (GarrisonRingTable) or else the same camera-facing wall bases as the barricades, closed behind the structure by two runs
+/// parallel to them that meet at the back corner, a little out from the walls, with a segment at
+/// every corner and at most a cell length between segments. Worked out once per type. Mirrors
+/// wall_bags() in modernization/tools/garrison_accent/accent.py.
+/// </summary>
+static std::vector<GarrisonWallBagStruct> const & Garrison_Wall_Bags(BuildingClass const * building)
+{
+	static std::map<BuildingTypeClass const *, std::vector<GarrisonWallBagStruct>> _cache;
+
+	BuildingTypeClass const * type = building->Class;
+	auto found = _cache.find(type);
+	if (found != _cache.end()) {
+		return(found->second);
+	}
+	std::vector<GarrisonWallBagStruct> & bags = _cache[type];
+
+	GarrisonSegStruct segs[GARRISON_BAR_MAX_SEGS];
+	int const nsegs = Garrison_Wall_Segs(type, segs);
+	std::stable_sort(segs, segs + nsegs, [](GarrisonSegStruct const & a, GarrisonSegStruct const & b) { return(a.X < b.X); });
+
+	/*
+	**	Ring corners, clockwise on screen: the wall ends from left to right, then the back corner,
+	**	where a "/" run up from the left end meets a "\" run up from the right end.
+	*/
+	enum { CORNER_MAX = GARRISON_BAR_MAX_SEGS * 2 + 1 };
+	double cx[CORNER_MAX];
+	double cy[CORNER_MAX];
+	int n = 0;
+	for (int i = 0; i < nsegs; i++) {
+		for (int t : { 0, segs[i].Len }) {
+			Point2D const p = Garrison_Seg_Point(segs[i], t);
+			if (n > 0 && cx[n - 1] == p.X && cy[n - 1] == p.Y) continue;
+			cx[n] = p.X;
+			cy[n] = p.Y;
+			n++;
+		}
+	}
+	int nfront = n;
+	bool complete = true;
+	for (GarrisonRingStruct const & ring : GarrisonRingTable) {
+		if (stricmp(ring.Name, type->IniName) != 0) continue;
+		n = 0;
+		for (int i = 0; i < ring.Count && i < GARRISON_BAR_MAX_SEGS * 2; i++) {
+			cx[n] = ring.Corner[i].X;
+			cy[n] = ring.Corner[i].Y;
+			n++;
+		}
+		nfront = std::min(ring.Front, n);
+		complete = (n == nfront);
+		break;
+	}
+	if (nfront < 2) return(bags);
+	if (complete) {
+		cx[n] = (cx[0] + cx[nfront - 1]) / 2 + (cy[0] - cy[nfront - 1]);
+		cy[n] = (cy[0] + cy[nfront - 1]) / 2 - (cx[nfront - 1] - cx[0]) / 4;
+		n++;
+	}
+
+	// Each edge moved out from the walls; neighbouring moved edges meet at the moved corners.
+	double ox[CORNER_MAX];
+	double oy[CORNER_MAX];
+	for (int i = 0; i < n; i++) {
+		int const j = (i + 1) % n;
+		int fwd, bwd;
+		Point2D out;
+		Garrison_Bag_Step(cx[j] - cx[i], cy[j] - cy[i], fwd, bwd, out);
+		ox[i] = cx[i] + out.X;
+		oy[i] = cy[i] + out.Y;
+	}
+	double mx[CORNER_MAX];
+	double my[CORNER_MAX];
+	for (int i = 0; i < n; i++) {
+		int const p = (i + n - 1) % n;
+		double const d1x = cx[i] - cx[p];
+		double const d1y = cy[i] - cy[p];
+		double const d2x = cx[(i + 1) % n] - cx[i];
+		double const d2y = cy[(i + 1) % n] - cy[i];
+		double const den = d1x * d2y - d1y * d2x;
+		if (den == 0) {
+			mx[i] = ox[i];
+			my[i] = oy[i];
+		} else {
+			double const s = ((ox[i] - ox[p]) * d2y - (oy[i] - oy[p]) * d2x) / den;
+			mx[i] = ox[p] + s * d1x;
+			my[i] = oy[p] + s * d1y;
+		}
+	}
+
+	for (int i = 0; i < n; i++) {
+		int const j = (i + 1) % n;
+		int const p = (i + n - 1) % n;
+		double const dx = mx[j] - mx[i];
+		double const dy = my[j] - my[i];
+		int fwd, bwd, pfwd, pbwd;
+		Point2D out;
+		Garrison_Bag_Step(dx, dy, fwd, bwd, out);
+		Garrison_Bag_Step(mx[i] - mx[p], my[i] - my[p], pfwd, pbwd, out);
+		int const run = int(std::floor(std::fabs(dx) + 0.5));
+		int const count = std::max(1, (run + GARRISON_BAG_PITCH - 1) / GARRISON_BAG_PITCH);
+		bool const back = (i >= nfront - 1);
+		for (int k = 0; k < count; k++) {
+			GarrisonWallBagStruct bag;
+			bag.At = Point2D(int(std::floor(mx[i] + dx * k / count + 0.5)), int(std::floor(my[i] + dy * k / count + 0.5)));
+			bag.Frame = fwd | (k == 0 ? pbwd : bwd);
+			// The right-hand corner stands beside the body, so it is drawn with the front runs.
+			bag.Back = back && !(k == 0 && i == nfront - 1);
+			bags.push_back(bag);
+		}
+	}
+
+	std::stable_sort(bags.begin(), bags.end(), [](GarrisonWallBagStruct const & a, GarrisonWallBagStruct const & b) {
+		if (a.At.Y != b.At.Y) return(a.At.Y < b.At.Y);
+		return(a.At.X < b.At.X);
+	});
+	return(bags);
+}
+
+
+/// <summary>
+/// Fetches the barricade slots of a structure type: where each slot stands, the order in
+/// which occupants man them (the front-most first, then always the slot farthest from those
+/// already manned, so a part-filled garrison spreads over the facade) and the order to draw
+/// them in. Worked out once per type. Mirrors slots.layout() in tools/garbarr/slots.py.
+/// </summary>
+static GarrisonLayoutStruct const & Garrison_Slot_Layout(BuildingClass const * building)
+{
+	static std::map<BuildingTypeClass const *, GarrisonLayoutStruct> _cache;
+
+	BuildingTypeClass const * type = building->Class;
+	auto found = _cache.find(type);
+	if (found != _cache.end()) {
+		return(found->second);
+	}
+	GarrisonLayoutStruct & layout = _cache[type];
+
+	GarrisonSegStruct segs[GARRISON_BAR_MAX_SEGS];
+	int const nsegs = Garrison_Wall_Segs(type, segs);
+
+	/*
+	**	Capacity of each wall, then the slots dealt one at a time to the wall with the most
+	**	capacity left per slot already given to it.
+	*/
+	int caps[GARRISON_BAR_MAX_SEGS] = {};
+	int share[GARRISON_BAR_MAX_SEGS] = {};
+	int total = 0;
+	for (int i = 0; i < nsegs; i++) {
+		int usable = segs[i].Len - 2 * GARRISON_BAR_MARGIN;
+		caps[i] = (usable >= 0) ? (usable / GARRISON_BAR_PITCH + 1) : (segs[i].Len >= 8 ? 1 : 0);
+		total += caps[i];
+	}
+	int count = std::min(std::min(building->Max_Occupants(), total), (int)GARRISON_BAR_MAX_SLOTS);
+	for (int n = 0; n < count; n++) {
+		int best = -1;
+		for (int i = 0; i < nsegs; i++) {
+			if (share[i] >= caps[i]) continue;
+			if (best < 0 || caps[i] * (share[best] + 1) > caps[best] * (share[i] + 1)) best = i;
+		}
+		if (best < 0) break;
+		share[best]++;
+	}
+
+	GarrisonSlotStruct pts[GARRISON_BAR_MAX_SLOTS];
+	int npts = 0;
+	for (int i = 0; i < nsegs; i++) {
+		int usable = segs[i].Len - 2 * GARRISON_BAR_MARGIN;
+		for (int j = 0; j < share[i] && npts < GARRISON_BAR_MAX_SLOTS; j++) {
+			int t;
+			if (usable < 0) {
+				t = segs[i].Len / 2;
+			} else if (share[i] == 1) {
+				t = GARRISON_BAR_MARGIN + usable / 2;
+			} else {
+				t = GARRISON_BAR_MARGIN + usable * j / (share[i] - 1);
+			}
+			Point2D at = Garrison_Seg_Point(segs[i], t);
+			pts[npts++] = GarrisonSlotStruct{ segs[i].Face, at.X, at.Y };
+		}
+	}
+
+	/*
+	**	Manning order.
+	*/
+	bool taken[GARRISON_BAR_MAX_SLOTS] = {};
+	for (int k = 0; k < npts; k++) {
+		int best = -1;
+		int bestgap = -1;
+		for (int i = 0; i < npts; i++) {
+			if (taken[i]) continue;
+			int gap;
+			if (k == 0) {
+				gap = pts[i].Y;
+			} else {
+				gap = 0x7FFFFFFF;
+				for (int j = 0; j < k; j++) {
+					int dx = pts[i].X - layout.Slots[j].X;
+					int dy = pts[i].Y - layout.Slots[j].Y;
+					gap = std::min(gap, dx * dx + dy * dy);
+				}
+			}
+			if (best < 0 || gap > bestgap) {
+				best = i;
+				bestgap = gap;
+			}
+		}
+		taken[best] = true;
+		layout.Slots[k] = pts[best];
+	}
+	layout.Count = npts;
+
+	for (int k = 0; k < npts; k++) layout.DrawOrder[k] = k;
+	std::sort(layout.DrawOrder, layout.DrawOrder + npts, [&layout](int a, int b) {
+		GarrisonSlotStruct const & sa = layout.Slots[a];
+		GarrisonSlotStruct const & sb = layout.Slots[b];
+		if (sa.Y != sb.Y) return(sa.Y < sb.Y);
+		if (sa.X != sb.X) return(sa.X < sb.X);
+		return(a < b);
+	});
+
+	layout.Bounds = Rect(0, 0, 0, 0);
+	for (int k = 0; k < npts; k++) {
+		Rect r(layout.Slots[k].X - GARRISON_BAR_EXTENT, layout.Slots[k].Y - GARRISON_BAR_LIFT - GARRISON_BAR_EXTENT, GARRISON_BAR_EXTENT * 2, GARRISON_BAR_EXTENT * 2);
+		layout.Bounds = layout.Bounds.Is_Valid() ? Union(layout.Bounds, r) : r;
+	}
+	return(layout);
+}
+
+
+static ShapeSet const * Garrison_Barricade_Shape(void)
+{
+	static ShapeSet const * _shape = NULL;
+	static bool _loaded = false;
+
+	if (!_loaded) {
+		_loaded = true;
+		CCFileClass file("GARBARR.SHP");
+		if (file.Is_Available()) {
+			ShapeSet const * shape = (ShapeSet const *)Load_Alloc_Data(file);
+			if (shape != NULL && shape->Get_Count() >= GARRISON_BAR_FRAMES) {
+				_shape = shape;
+				GpuMaterial_On_Shp_Retrieved("GARBARR.SHP", shape);
+			}
+		}
+	}
+	return(_shape);
+}
+
+
+static bool Shape_Frame_Pixels(ShapeSet const * shape, int frame, std::vector<unsigned char> & out);
+static int Garrison_Ramp_Index(int bright);
+static void Garrison_Luma_Table(PaletteClass const & palette, int lum[256], int sat[256]);
+static unsigned Garrison_Palette_Key(PaletteClass const & palette);
+
+
+/// <summary>
+/// Fetches the window barricades with their plate metal in the house ramp, for art drawn through
+/// the given palette (the house remap ramp of the palette is ignored). The plates keep their own
+/// shading; the sandbags, slit and occupant keep their colours. NULL when the art is missing.
+/// Mirrors bar_plate() in modernization/tools/garrison_accent/accent.py.
+/// </summary>
+static ShapeSet const * Garrison_Barricade_House_Shape(PaletteClass const & palette)
+{
+	enum {
+		PLATE_SAT = 8,			// A pixel this grey ...
+		PLATE_LIGHT = 60,		// ... and at least this bright is plate metal.
+		PLATE_DARK = 60,		// Plate luma PLATE_DARK..PLATE_BRIGHT spans ramp brightness 51..243.
+		PLATE_BRIGHT = 180
+	};
+	static std::map<unsigned, ShapeSet const *> _cache;
+
+	ShapeSet const * plain = Garrison_Barricade_Shape();
+	if (plain == NULL) return(NULL);
+	unsigned const key = Garrison_Palette_Key(palette);
+	auto found = _cache.find(key);
+	if (found != _cache.end()) return(found->second);
+	_cache[key] = NULL;
+
+	CCFileClass file("GARBARR.SHP");
+	if (!file.Is_Available()) return(NULL);
+	ShapeSet * shape = (ShapeSet *)Load_Alloc_Data(file);
+	if (shape == NULL || shape->Get_Count() != plain->Get_Count()) return(NULL);
+
+	int lum[256];
+	int sat[256];
+	Garrison_Luma_Table(palette, lum, sat);
+	unsigned char map[256];
+	for (int i = 0; i < 256; i++) {
+		map[i] = (unsigned char)i;
+		if (i == 0 || (i >= 16 && i <= 31) || sat[i] > PLATE_SAT || lum[i] < PLATE_LIGHT) continue;
+		int const t = std::clamp((lum[i] - PLATE_DARK) * 256 / (PLATE_BRIGHT - PLATE_DARK), 0, 256);
+		map[i] = (unsigned char)Garrison_Ramp_Index(51 + t * 192 / 256);
+	}
+
+	// Only colour bytes change, so an RLE frame keeps its layout.
+	for (int frame = 0; frame < shape->Get_Count(); frame++) {
+		Rect const rect = shape->Get_Rect(frame);
+		unsigned char * data = (unsigned char *)shape->Get_Data(frame);
+		if (data == NULL || rect.Width <= 0 || rect.Height <= 0) continue;
+		if (!shape->Is_RLE_Compressed(frame)) {
+			for (int k = 0; k < rect.Width * rect.Height; k++) data[k] = map[data[k]];
+			continue;
+		}
+		unsigned char * line = data;
+		for (int row = 0; row < rect.Height; row++) {
+			int const length = line[0] | (line[1] << 8);
+			if (length < 2) break;
+			unsigned char * p = line + 2;
+			unsigned char * end = line + length;
+			while (p < end) {
+				if (*p == 0) {
+					p += 2;
+				} else {
+					*p = map[*p];
+					p++;
+				}
+			}
+			line = end;
+		}
+	}
+	GpuMaterial_On_Shp_Retrieved("GARBARR.SHP", shape);
+	_cache[key] = shape;
+	return(shape);
+}
+
+
+/// <summary>
+/// Is the structure showing its damaged art (as Draw_It picks it)?
+/// </summary>
+static bool Garrison_Damaged_Look(BuildingClass const * building)
+{
+	ShapeSet const * art = (ShapeSet const *)building->Get_Image_Data();
+	if (art == NULL || art->Get_Count() <= 0) return(false);
+	bool damaged = false;
+	Garrison_Flag_Art_Frame(building, art, damaged);
+	return(damaged);
+}
+
+
+/// <summary>
+/// Fetches the spot the garrison occupant in the given cargo slot fires from: the firing slit
+/// of the barricade it mans. Integer maths on type data only (no art), so it is safe to use
+/// for the projectile's launch point on every peer.
+/// </summary>
+/// <returns>false when the type has no barricade slots.</returns>
+static bool Garrison_Muzzle_Coord(BuildingClass const * building, int slot, Coord & coord)
+{
+	if (building->Class == NULL || !building->Class->CanBeOccupied) return(false);
+	GarrisonLayoutStruct const & layout = Garrison_Slot_Layout(building);
+	if (layout.Count <= 0) return(false);
+
+	GarrisonSlotStruct const & spot = layout.Slots[slot % layout.Count];
+
+	/*
+	**	Screen offset to ground leptons: x = (X - Y) * 24 / 256, y = (X + Y) * 12 / 256.
+	*/
+	int lx = (spot.X * 16 + spot.Y * 32) / 3;
+	int ly = (spot.Y * 32 - spot.X * 16) / 3;
+	coord = building->Render_Coord();
+	coord.X += lx;
+	coord.Y += ly;
+	coord.Z += GARRISON_BAR_SLIT * LEVEL_LEPTON_H / LEVEL_PIXEL_H_1;
+	return(true);
+}
+
+
+/// <summary>
+/// Fetches the screen rectangle (tactical-relative, like Get_Render_Rect) the structure's
+/// window barricades cover, whether or not it is currently garrisoned.
+/// </summary>
+static Rect Garrison_Barricade_Rect(BuildingClass const * building)
+{
+	if (TacticalMap == NULL || building->Class == NULL || !building->Class->CanBeOccupied) return(Rect(0, 0, 0, 0));
+	GarrisonLayoutStruct const & layout = Garrison_Slot_Layout(building);
+	if (layout.Count <= 0) return(Rect(0, 0, 0, 0));
+	Point2D tac(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
+	Point2D base = TacticalMap->Coord_To_Pixel_Absolute(building->Render_Coord()) - tac;
+	return(layout.Bounds + base);
+}
+
+
+/// <summary>
+/// Draws the window barricades of a garrisoned structure (see the block comment above).
+/// Takes the structure's draw point; drawn into the cached background.
+/// </summary>
+static void Draw_Garrison_Barricades(BuildingClass const * building, Point2D const & point, Rect const & cliprect)
+{
+	if (LogicalSurface == NULL || TacticalMap == NULL || building->Class == NULL) return;
+
+	HouseClass const * house = building->House;
+	if (house == NULL || house->Scheme < 0 || house->Scheme >= ColorSchemes.Count()) return;
+	ColorScheme * scheme = ColorSchemes[house->Scheme];
+	ShapeSet const * shape = Garrison_Barricade_Shape();
+	if (scheme == NULL || shape == NULL) return;
+
+	GarrisonLayoutStruct const & layout = Garrison_Slot_Layout(building);
+	if (layout.Count <= 0) return;
+
+	// Civilian structures use the terrain palette; the barricades take the unit palette remap.
+	CellClass * cell = building->Get_Cell_Ptr();
+	LightConvertClass * convert = scheme->Converter_For_Tint(cell->RedTint, cell->GreenTint, cell->BlueTint);
+	if (convert == NULL) return;
+	ShapeSet const * painted = Garrison_Barricade_House_Shape(convert->Get_Art_Palette());
+	if (painted != NULL) shape = painted;
+
+	int manned = building->Cargo.How_Many();
+	int damaged = Garrison_Damaged_Look(building) ? 2 : 0;
+	int brightness = building->Apparent_Brightness(cell->TileBrightness);
+
+	for (int d = 0; d < layout.Count; d++) {
+		int k = layout.DrawOrder[d];
+		GarrisonSlotStruct const & slot = layout.Slots[k];
+		int frame = (k & 1) * GARRISON_BAR_VARIANT + slot.Face * 4 + damaged + (k < manned ? 1 : 0);
+		Draw_Shape(*LogicalSurface, *convert, shape, frame, point + Point2D(slot.X, slot.Y - GARRISON_BAR_LIFT), cliprect,
+			ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA), NULL, 0, ZGRAD_90DEG, brightness);
+	}
+}
+
+
+//----------------------------------------------------------------------------------------------
+// Garrison house colour on the roof (render only).
+//
+// While a non-neutral house holds a civilian structure, its roof carries the house colour the way
+// Red Alert 2 shows it: the parapet as one continuous band round the roof outline, and the rooftop
+// fixtures (huts, tanks) as solid blocks. The walls keep their own colours. Every painted pixel
+// takes the house ramp entry for the art's own luma, so the art's shading stays. The outlines are
+// designed per art frame in GarrisonRoofs; pitched roofs and glass modules carry a fixture along
+// the top few rows of their silhouette (ridge and eaves). A frame without a row (most ruins) has no
+// accent, and the barricades and the flag carry the colour there. The table and the
+// mask rules are the twins of ROOFS and roof_mask() in modernization/tools/garrison_accent/accent.py,
+// which also writes the table ("accent.py emit").
+//----------------------------------------------------------------------------------------------
+struct GarrisonRoofStruct
+{
+	char const * Image;		// The type's art name.
+	char Theater;			// 'T' temperate or 'A' snow art only; 0 both.
+	int Frame;				// Art frame: 0 normal, 1 damaged.
+	bool Fixture;			// A filled fixture rather than a parapet outline.
+	char const * Points;	// "x,y ..." in pixels from the draw point; "x,y!" leaves the edge from that point unpainted.
+};
+
+static GarrisonRoofStruct const GarrisonRoofs[] = {
+	{ "ABAN01", 0, 0, true, "-131,62 -122,55 -121,35 -86,17 -85,-8 -84,-9 -42,-30 -29,-30 -28,-29 -25,-29 -23,-28 -19,-24 -18,-24 -13,-19 -6,-23 -3,-23 -2,-24 10,-23 15,-20 15,-15 10,-18 -2,-19 -3,-18 -6,-18 -13,-14 -18,-19 -19,-19 -23,-23 -25,-24 -28,-24 -29,-25 -42,-25 -84,-4 -85,-3 -86,22 -121,40 -122,60 -131,67" },
+	{ "ABAN02", 0, 0, true, "-41,-7 -34,-13 -33,-15 -31,-17 -30,-17 -26,-21 -25,-21 -23,-23 -18,-24 -17,-52 -15,-53 -15,-48 -17,-47 -18,-19 -23,-18 -25,-16 -26,-16 -30,-12 -31,-12 -33,-10 -34,-8 -41,-2" },
+	{ "ABAN02", 0, 0, true, "55,-17 72,-9 74,-9 75,17 76,18 108,34 111,34 111,39 108,39 76,23 75,22 74,-4 72,-4 55,-12" },
+	{ "ABAN03", 0, 0, true, "-106,57 -98,53 -97,23 -77,16 -72,6 -70,14 -61,8 -58,-7 -52,-10 -40,-7 -38,-13 -36,-6 -24,-15 -19,-9 -11,-19 0,-20 26,7 27,21 32,23 32,28 27,26 26,12 0,-15 -11,-14 -19,-4 -24,-10 -36,-1 -38,-8 -40,-2 -52,-5 -58,-2 -61,13 -70,19 -72,11 -77,21 -97,28 -98,58 -106,62" },
+	{ "ABAN04", 0, 0, false, "-28,-48 -8,-58 72,-18 52,-8" },
+	{ "ABAN05", 0, 0, true, "-47,22 -45,20 -40,16 -39,-7 -29,-16 -24,-19 -23,-22 -21,-26 -19,-26 -18,-25 -16,-26 -10,-26 9,-16 10,-21 11,-22 15,-22 18,-20 19,-11 36,-3 36,2 19,-6 18,-15 15,-17 11,-17 10,-16 9,-11 -10,-21 -16,-21 -18,-20 -19,-21 -21,-21 -23,-17 -24,-14 -29,-11 -39,-2 -40,21 -45,25 -47,27" },
+	{ "ABAN06", 0, 0, true, "-31,-15 -27,-17 -26,-22 -25,-23 -23,-23 -21,-26 -14,-27 -13,-26 -6,-25 19,-38 22,-38 24,-36 28,-29 36,-19 36,-14 28,-24 24,-31 22,-33 19,-33 -6,-20 -13,-21 -14,-22 -21,-21 -23,-18 -25,-18 -26,-17 -27,-12 -31,-10" },
+	{ "ABAN07", 0, 0, true, "-41,4 -37,1 -34,-5 -31,-15 -24,-27 -15,-22 -9,-26 -8,-28 -3,-49 -2,-49 3,-27 8,-24 9,-21 18,-27 21,-25 29,-6 33,2 37,7 40,19 40,24 37,12 33,7 29,-1 21,-20 18,-22 9,-16 8,-19 3,-22 -2,-44 -3,-44 -8,-23 -9,-21 -15,-17 -24,-22 -31,-10 -34,0 -37,6 -41,9" },
+	{ "ABAN08", 0, 0, false, "-44,-25 -1,-46 43,-24 0,-3" },
+	{ "ABAN09", 0, 0, true, "-41,7 -38,4 -35,-2 -31,-8 -25,-19 -23,-20 18,1 22,2 25,5 26,5 29,8 31,8 31,13 29,13 26,10 25,10 22,7 18,6 -23,-15 -25,-14 -31,-3 -35,3 -38,9 -41,12" },
+	{ "ABAN10", 0, 0, false, "-29,-20 5,-37 36,-22 2,-5" },
+	{ "ABAN11", 0, 0, false, "-30,-3 -8,-14 22,1 0,12" },
+	{ "ABAN12", 0, 0, true, "-31,-5 -28,-5 -24,-7 -22,-9 -14,-13 -12,-13 -10,-22 -8,-23 -5,-23 -3,-20 -2,-21 2,-20 9,-24 11,-24 14,-22 20,-13 22,-9 26,-5 26,0 22,-4 20,-8 14,-17 11,-19 9,-19 2,-15 -2,-16 -3,-15 -5,-18 -8,-18 -10,-17 -12,-8 -14,-8 -22,-4 -24,-2 -28,0 -31,0" },
+	{ "ABAN13", 0, 0, false, "-10,-4 2,-10 17,-3 5,3" },
+	{ "ABAN14", 0, 0, false, "-18,-2 -2,-10 19,0 3,8" },
+	{ "ABAN15", 0, 0, false, "-17,-6 -3,-13 17,-3 3,4" },
+	{ "CA0001", 'T', 0, true, "-46,5 -42,2 -26,-6 -22,-6 -18,-10 -1,-18 0,-23 2,-26 3,-24 4,-25 5,-16 17,-10 21,-6 25,-6 40,2 41,-7 42,3 46,6 46,11 42,8 41,-2 40,7 25,-1 21,-1 17,-5 5,-11 4,-20 3,-19 2,-21 0,-18 -1,-13 -18,-5 -22,-1 -26,-1 -42,7 -46,10" },
+	{ "CA0001", 'A', 0, true, "-46,5 -41,1 -27,-6 -23,-6 -19,-10 -3,-18 -1,-18 0,-23 2,-26 3,-24 4,-25 5,-16 16,-11 21,-6 26,-6 40,1 41,-7 42,2 46,5 46,10 42,7 41,-2 40,6 26,-1 21,-1 16,-6 5,-11 4,-20 3,-19 2,-21 0,-18 -1,-13 -3,-13 -19,-5 -23,-1 -27,-1 -41,6 -46,10" },
+	{ "CA0001", 'T', 1, true, "-46,11 -44,6 -37,5 -35,0 -33,3 -28,-3 -1,-20 1,-17 4,-18 7,-12 9,-14 21,-6 27,-5 28,0 29,1 34,-2 35,6 39,10 46,10 46,15 39,15 35,11 34,3 29,6 28,5 27,0 21,-1 9,-9 7,-7 4,-13 1,-12 -1,-15 -28,2 -33,8 -35,5 -37,10 -44,11 -46,16" },
+	{ "CA0001", 'A', 1, true, "-46,9 -34,0 -24,-4 -18,-10 -3,-18 1,-18 2,-15 4,-14 5,-10 7,-9 8,-11 10,-8 17,-10 21,-6 29,-4 40,4 41,4 42,-1 46,-5 46,0 42,4 41,9 40,9 29,1 21,-1 17,-5 10,-3 8,-6 7,-4 5,-5 4,-9 2,-10 1,-13 -3,-13 -18,-5 -24,1 -34,5 -46,14" },
+	{ "CA0002", 'T', 0, true, "-38,43 -36,11 -35,11 -33,9 -32,9 -30,7 -29,7 -27,5 -26,5 -22,2 7,2 9,0 13,0 15,2 32,2 34,9 36,11 36,16 34,14 32,7 15,7 13,5 9,5 7,7 -22,7 -26,10 -27,10 -29,12 -30,12 -32,14 -33,14 -35,16 -36,16 -38,48" },
+	{ "CA0002", 'A', 0, true, "-38,42 -36,11 -35,11 -33,9 -32,9 -30,7 -29,7 -27,5 -26,5 -22,2 7,2 9,0 13,0 15,2 32,2 34,9 36,11 36,16 34,14 32,7 15,7 13,5 9,5 7,7 -22,7 -26,10 -27,10 -29,12 -30,12 -32,14 -33,14 -35,16 -36,16 -38,47" },
+	{ "CA0003", 'T', 0, true, "-37,11 -35,11 -33,9 -32,9 -30,7 -29,7 -27,5 -26,5 -22,2 22,2 25,5 26,5 34,11 36,11 36,16 34,16 26,10 25,10 22,7 -22,7 -26,10 -27,10 -29,12 -30,12 -32,14 -33,14 -35,16 -37,16" },
+	{ "CA0003", 'A', 0, true, "-37,11 -35,11 -27,5 -26,5 -23,2 -22,2 -21,0 -20,-12 -18,-14 -15,-14 -13,-12 -12,2 7,2 9,0 13,0 15,2 32,2 34,9 36,11 36,16 34,14 32,7 15,7 13,5 9,5 7,7 -12,7 -13,-7 -15,-9 -18,-9 -20,-7 -21,5 -22,7 -23,7 -26,10 -27,10 -35,16 -37,16" },
+	{ "CA0003", 'T', 1, true, "-40,18 -37,15 -36,11 -35,11 -28,6 -27,1 -26,0 -8,0 -7,2 -5,1 22,2 29,8 30,11 31,11 32,8 33,8 35,11 36,17 38,18 38,23 36,22 35,16 33,13 32,13 31,16 30,16 29,13 22,7 -5,6 -7,7 -8,5 -26,5 -27,6 -28,11 -35,16 -36,16 -37,20 -40,23" },
+	{ "CA0003", 'A', 1, true, "-41,22 -38,23 -37,16 -36,11 -26,5 -24,2 -21,1 -19,1 -18,3 -16,2 15,2 16,1 20,1 28,7 35,11 36,14 37,24 38,22 41,21 41,26 38,27 37,29 36,19 35,16 28,12 20,6 16,6 15,7 -16,7 -18,8 -19,6 -21,6 -24,7 -26,10 -36,16 -37,21 -38,28 -41,27" },
+	{ "CA0004", 0, 0, false, "-46,9 -10,-9 15,3 -21,21" },
+	{ "CA0004", 0, 1, false, "-46,9 -10,-9 15,3 -21,21" },
+	{ "CA0005", 0, 0, false, "-46,11 -4,-10 17,0 -25,21" },
+	{ "CA0005", 0, 1, false, "-46,11 -4,-10 17,0 -25,21" },
+	{ "CA0006", 0, 0, false, "-46,11 -3,-10 17,0 -26,21" },
+	{ "CA0008", 0, 0, false, "-57,27 2,-2 9,-3 18,5 18,11 -4,25 -36,40 -60,31" },
+	{ "CA0008", 0, 1, false, "-57,27 2,-2 9,-3 18,5 18,11 -4,25 -36,40 -60,31" },
+	{ "CA0010", 'T', 0, true, "-49,8 -40,0 -26,-7 -23,-7 -14,-2 -12,-5 -10,-6 -9,-23 -7,-7 -7,-2 -9,-18 -10,-1 -12,0 -14,3 -23,-2 -26,-2 -40,5 -49,13" },
+	{ "CA0010", 'A', 0, true, "-49,8 -40,0 -26,-7 -23,-7 -14,-2 -10,-6 -9,-23 -7,-7 -7,-2 -9,-18 -10,-1 -14,3 -23,-2 -26,-2 -40,5 -49,13" },
+	{ "CA0010", 0, 0, true, "1,-12 5,-9 9,-7 12,-7 15,-4 19,-2 22,-2 25,1 29,3 32,3 33,4 34,-3 35,6 39,8 42,8 48,13 48,18 42,13 39,13 35,11 34,2 33,9 32,8 29,8 25,6 22,3 19,3 15,1 12,-2 9,-2 5,-4 1,-7" },
+	{ "CA0015", 0, 0, false, "-22,-7 -1,-17 21,-6 0,4" },
+	{ "CA0015", 0, 1, false, "-22,-7 -1,-17 21,-6 0,4" },
+	{ "CA0016", 0, 0, false, "-22,-31 -1,-41 21,-30 0,-20" },
+	{ "CAARAY", 0, 0, false, "-42,21! 2,-1! 42,23 -1,45" },
+	{ "CAARAY", 0, 1, false, "-42,21! 2,-1! 42,23 -1,45" },
+	{ "CAHOSP", 'T', 0, false, "-79,30 -57,19 -5,24 5,29 5,30 -29,47 -46,48 -78,32" },
+	{ "CAHOSP", 'A', 0, false, "-79,30 -57,19 -7,23 5,30 -5,36 -30,47 -46,48 -71,36" },
+	{ "CAHOSP", 'T', 0, false, "-44,-8 -27,-16 12,-16 24,-6 28,11 12,19 -28,19 -44,11" },
+	{ "CAHOSP", 'A', 0, false, "-44,-8 -39,-17 12,-16 24,-6 28,11 13,18 -28,19 -44,11" },
+	{ "CAHOSP", 'T', 1, false, "-79,30 -57,19 -5,24 5,29 5,30 -29,47 -46,48 -78,32" },
+	{ "CAHOSP", 'A', 1, false, "-79,30 -57,19 -7,23 5,30 -5,36 -30,47 -46,48 -71,36" },
+	{ "CAHOSP", 'T', 1, false, "-44,-8 -27,-16 12,-16 24,-6 28,11 12,19 -28,19 -44,11" },
+	{ "CAHOSP", 'A', 1, false, "-44,-8 -39,-17 12,-16 24,-6 28,11 13,18 -28,19 -44,11" },
+	{ "CITY01", 0, 0, false, "-32,-44 -1,-59 67,-25 36,-10" },
+	{ "CITY01", 0, 0, true, "-15,-52 -2,-59 8,-54 8,-50 -6,-43 -15,-47" },
+	{ "CITY01", 0, 1, false, "-32,-42 -1,-57 67,-23 36,-8" },
+	{ "CITY02", 0, 0, false, "-56,-30 -31,-17 24,-44 26,-51 14,-55 -1,-57" },
+	{ "CITY02", 0, 0, true, "-30,-55 -21,-62 -10,-59 -10,-52 -26,-47 -30,-49" },
+	{ "CITY02", 0, 1, false, "-56,-30 -31,-17 24,-44 26,-51 14,-55 -1,-57" },
+	{ "CITY02", 0, 1, true, "-30,-55 -21,-62 -10,-59 -10,-52 -26,-47 -30,-49" },
+	{ "CITY03", 0, 0, false, "-40,-51 -10,-66 59,-32 29,-17" },
+	{ "CITY04", 0, 0, false, "-28,-75 -13,-82 33,-59 18,-52" },
+	{ "CITY05", 0, 0, false, "-38,-92 -25,-98 40,-66 27,-60" },
+	{ "CITY06", 0, 0, true, "-39,-5 -26,-2 -25,4 -24,28 -23,-47 -14,-48 -7,-54 -4,-52 3,-58 21,-56 22,-50 29,-47 30,-37 31,-36 57,-27 61,-21 62,-23 63,-19 76,-18 76,-13 63,-14 62,-18 61,-16 57,-22 31,-31 30,-32 29,-42 22,-45 21,-51 3,-53 -4,-47 -7,-49 -14,-43 -23,-42 -24,33 -25,9 -26,3 -39,0" },
+	{ "CITY07", 0, 0, false, "-44,-40 -17,-53 61,-14 34,-1" },
+	{ "CITY08", 0, 0, true, "-27,1 15,1 15,6 -27,6" },
+	{ "CITY08", 0, 1, true, "-27,7 -22,2 -17,2 -16,1 -8,1 -7,10 -5,12 -1,12 1,13 2,9 3,8 4,9 5,8 9,9 10,12 11,12 13,10 15,12 15,17 13,15 11,17 10,17 9,14 5,13 4,14 3,13 2,14 1,18 -1,17 -5,17 -7,15 -8,6 -16,6 -17,7 -22,7 -27,12" },
+	{ "CITY09", 0, 0, false, "-26,-21 -1,-33 24,-21 -1,-9" },
+	{ "CITY10", 0, 0, false, "-48,-23 -1,-46 47,-22 0,1" },
+	{ "CITY11", 0, 0, false, "8,-43 6,-39 2,-36 -4,-34 -12,-33 -20,-34 -26,-36 -30,-39 -32,-43 -30,-47 -26,-50 -20,-52 -12,-53 -4,-52 2,-50 6,-47" },
+	{ "CITY11", 0, 0, false, "46,-48 45,-45 40,-42 34,-40 27,-39 20,-40 14,-42 9,-45 8,-48 9,-51 14,-54 20,-56 27,-57 34,-56 40,-54 45,-51" },
+	{ "CITY12", 0, 0, false, "20,-61 18,-58 14,-56 6,-55 -2,-54 -10,-55 -18,-56 -22,-58 -24,-61 -22,-64 -18,-66 -10,-67 -2,-68 6,-67 14,-66 18,-64" },
+	{ "CITY13", 0, 0, false, "20,-60 19,-57 14,-55 8,-54 1,-53 -6,-54 -12,-55 -17,-57 -18,-60 -17,-63 -12,-65 -6,-66 1,-67 8,-66 14,-65 19,-63" },
+	{ "CITY13", 0, 0, false, "-8,-46 -9,-44 -12,-42 -16,-40 -21,-40 -26,-40 -30,-42 -33,-44 -34,-46 -33,-48 -30,-50 -26,-52 -21,-52 -16,-52 -12,-50 -9,-48" },
+	{ "CITY14", 0, 0, false, "21,-58 19,-54 15,-50 8,-48 0,-47 -8,-48 -15,-50 -19,-54 -21,-58 -19,-62 -15,-66 -8,-68 0,-69 8,-68 15,-66 19,-62" },
+	{ "CITY15", 0, 0, false, "-45,-6 -4,-26 92,22 51,42" },
+	{ "CITY16", 0, 0, false, "-34,-51 -7,-64 75,-23 48,-10" },
+	{ "CITY17", 0, 0, false, "-15,-79 60,-79 60,-43 -15,-43" },
+	{ "CITY17", 0, 0, false, "-69,-16 -37,-32 -20,-24! -20,8" },
+	{ "CITY17", 0, 0, true, "-13,-83 1,-83 1,-69 -13,-69" },
+	{ "CITY18", 0, 0, false, "-99,-12 -63,6 -36,-8 -23,1 56,-38 -20,-63 -78,-34 -78,-23" },
+	{ "CITY18", 0, 0, true, "-2,-38 2,-41 10,-41 14,-38 14,-27 -2,-27" },
+	{ "CITY19", 0, 0, false, "-39,10 -3,-8 1,-8 41,12 41,15 26,24 23,24 -28,16" },
+	{ "CITY19", 0, 1, false, "-39,10 -3,-8 1,-8 41,12 41,15 26,24 23,24 -28,16" },
+	{ "CITY22", 0, 0, true, "-36,4 -32,-1 -29,-11 -23,-23 -11,-17 -10,-21 -6,-23 -1,-46 0,-46 2,-36 5,-24 6,-22 9,-21 10,-18 11,-18 22,-23 26,-16 31,-3 36,5 36,10 31,2 26,-11 22,-18 11,-13 10,-13 9,-16 6,-17 5,-19 2,-31 0,-41 -1,-41 -6,-18 -10,-16 -11,-12 -23,-18 -29,-6 -32,4 -36,9" },
+	{ "CITY22", 0, 1, true, "-36,4 -31,-4 -29,-4 -24,-11 -18,-13 -13,-10 -12,-11 -11,-17 -3,-18 10,-37 11,-13 17,-12 18,-6 21,-7 22,0 25,1 27,10 30,11 35,22 35,27 30,16 27,15 25,6 22,5 21,-2 18,-1 17,-7 11,-8 10,-32 -3,-13 -11,-12 -12,-6 -13,-5 -18,-8 -24,-6 -29,1 -31,1 -36,9" },
+};
+
+enum {
+	GARRISON_ROOF_MIX = 128,		// Band brightness: own luma and its edge's median luma mixed, own share of 256.
+	GARRISON_ROOF_GAIN = 420,		// Band ramp brightness = luma * gain / 256.
+	GARRISON_FIXTURE_GAIN = 360,
+	GARRISON_ROOF_MAX_POINTS = 40,
+	GARRISON_REMAP_FIRST = 16,
+	GARRISON_REMAP_LAST = 31
+};
+
+static float const GARRISON_ROOF_BAND_IN = 1.6f;	// The band reaches this far inside the outline ...
+static float const GARRISON_ROOF_BAND_OUT = 2.2f;	// ... and this far below a front edge (the parapet's face).
+
+
+/// <summary>
+/// Fetches the house ramp index (16 brightest .. 31 darkest) for a brightness 0..255.
+/// </summary>
+static int Garrison_Ramp_Index(int bright)
+{
+	bright = std::clamp(bright, 0, 255);
+	return(GARRISON_REMAP_FIRST + std::clamp((255 - bright) * 15 / 255, 0, 15));
+}
+
+
+/// <summary>
+/// Fills the luma and saturation (0..255) of every palette entry, scaled so the brightest entry
+/// outside the remap ramp is 255.
+/// </summary>
+static void Garrison_Luma_Table(PaletteClass const & palette, int lum[256], int sat[256])
+{
+	int top = 1;
+	for (int i = 1; i < 256; i++) {
+		if (i >= GARRISON_REMAP_FIRST && i <= GARRISON_REMAP_LAST) continue;
+		top = std::max({ top, (int)palette[i].Get_Red(), (int)palette[i].Get_Green(), (int)palette[i].Get_Blue() });
+	}
+	for (int i = 0; i < 256; i++) {
+		int const r = palette[i].Get_Red() * 255 / top;
+		int const g = palette[i].Get_Green() * 255 / top;
+		int const b = palette[i].Get_Blue() * 255 / top;
+		lum[i] = (r * 77 + g * 150 + b * 29) >> 8;
+		int const hi = std::max({ r, g, b });
+		int const lo = std::min({ r, g, b });
+		sat[i] = (hi == 0) ? 0 : (hi - lo) * 255 / hi;
+	}
+}
+
+
+/// <summary>
+/// Fetches a checksum of the palette outside its remap ramp: houses drawing the same art share it.
+/// </summary>
+static unsigned Garrison_Palette_Key(PaletteClass const & palette)
+{
+	unsigned sum = 0;
+	for (int i = 0; i < 256; i++) {
+		if (i >= GARRISON_REMAP_FIRST && i <= GARRISON_REMAP_LAST) continue;
+		sum = sum * 31 + (unsigned(palette[i].Get_Red()) << 16 | unsigned(palette[i].Get_Green()) << 8 | unsigned(palette[i].Get_Blue()));
+	}
+	return(sum);
+}
+
+
+static bool Shape_Frame_Pixels(ShapeSet const * shape, int frame, std::vector<unsigned char> & out)
+{
+	Rect rect = shape->Get_Rect(frame);
+	unsigned char const * data = (unsigned char const *)shape->Get_Data(frame);
+	if (data == NULL || rect.Width <= 0 || rect.Height <= 0) return(false);
+	out.assign(size_t(rect.Width) * rect.Height, 0);
+
+	if (!shape->Is_RLE_Compressed(frame)) {
+		std::memcpy(out.data(), data, out.size());
+		return(true);
+	}
+
+	unsigned char const * line = data;
+	for (int row = 0; row < rect.Height; row++) {
+		int length = line[0] | (line[1] << 8);
+		if (length < 2) return(false);
+		unsigned char const * p = line + 2;
+		unsigned char const * end = line + length;
+		int x = 0;
+		while (p < end && x < rect.Width) {
+			unsigned char value = *p++;
+			if (value == 0) {
+				if (p >= end) break;
+				x += *p++;
+			} else {
+				out[size_t(row) * rect.Width + x++] = value;
+			}
+		}
+		line = end;
+	}
+	return(true);
+}
+
+
+static bool Garrison_Roof_Inside(float const * px, float const * py, int n, float x, float y)
+{
+	bool in = false;
+	for (int i = 0; i < n; i++) {
+		int const j = (i + 1) % n;
+		if ((py[i] > y) != (py[j] > y)) {
+			float const xc = px[i] + (y - py[i]) * (px[j] - px[i]) / (py[j] - py[i]);
+			if (x < xc) in = !in;
+		}
+	}
+	return(in);
+}
+
+
+static float Garrison_Segment_Distance(float x, float y, float ax, float ay, float bx, float by)
+{
+	float const dx = bx - ax;
+	float const dy = by - ay;
+	float const ll = dx * dx + dy * dy;
+	float const t = (ll == 0.0f) ? 0.0f : std::clamp(((x - ax) * dx + (y - ay) * dy) / ll, 0.0f, 1.0f);
+	return(std::hypot(x - (ax + t * dx), y - (ay + t * dy)));
+}
+
+
+/// <summary>
+/// Fetches the roof accent of one art frame of a type (see the block comment above): a one-frame
+/// shape on the art's canvas holding the painted pixels as house ramp indices, or NULL when the
+/// type and frame have no roof design or nothing of it is drawn. The palette is the one the art is
+/// drawn with. The result lives for the whole session.
+/// </summary>
+static bool Garrison_Roof_Applies(GarrisonRoofStruct const & roof, char const * image, int frame)
+{
+	if (roof.Frame != frame || stricmp(roof.Image, image) != 0) return(false);
+	if (roof.Theater == 0) return(true);
+	bool const snow = (Scen != NULL && Scen->Theater == THEATER_SNOW);
+	return((roof.Theater == 'A') == snow);
+}
+
+
+static ShapeSet const * Garrison_Roof_Shape(char const * image, ShapeSet const * art, int frame, PaletteClass const & palette)
+{
+	struct EntryStruct
+	{
+		bool Built = false;
+		void const * Data = NULL;
+		int X = 0, Y = 0, W = 0, H = 0;
+		ShapeSet const * Shape = NULL;
+	};
+	static std::map<std::tuple<void const *, int, unsigned>, EntryStruct> _cache;
+
+	if (image == NULL || art == NULL || frame < 0 || frame >= art->Get_Count()) return(NULL);
+	bool designed = false;
+	for (GarrisonRoofStruct const & roof : GarrisonRoofs) {
+		if (Garrison_Roof_Applies(roof, image, frame)) designed = true;
+	}
+	if (!designed) return(NULL);
+
+	void const * data = art->Get_Data(frame);
+	Rect const rect = art->Get_Rect(frame);
+
+	/*
+	**	Art freed and reloaded at the same address (a new theater) is told apart by its frame. An
+	**	outdated mask is never freed, since the GPU pass may still hold this frame's records.
+	*/
+	EntryStruct & entry = _cache[std::make_tuple((void const *)art, frame, Garrison_Palette_Key(palette))];
+	if (entry.Built && entry.Data == data && entry.X == rect.X && entry.Y == rect.Y && entry.W == rect.Width && entry.H == rect.Height) {
+		return(entry.Shape);
+	}
+	entry = EntryStruct{ true, data, rect.X, rect.Y, rect.Width, rect.Height, NULL };
+
+	std::vector<unsigned char> pix;
+	if (!Shape_Frame_Pixels(art, frame, pix)) return(NULL);
+	int const w = rect.Width;
+	int const h = rect.Height;
+	int const ox = rect.X - art->Get_Width() / 2;
+	int const oy = rect.Y - art->Get_Height() / 2;
+
+	int lum[256];
+	int sat[256];
+	Garrison_Luma_Table(palette, lum, sat);
+
+	std::vector<unsigned char> out(pix.size(), 0);
+	bool any = false;
+	for (GarrisonRoofStruct const & roof : GarrisonRoofs) {
+		if (!Garrison_Roof_Applies(roof, image, frame)) continue;
+
+		float px[GARRISON_ROOF_MAX_POINTS];
+		float py[GARRISON_ROOF_MAX_POINTS];
+		bool painted[GARRISON_ROOF_MAX_POINTS];
+		int n = 0;
+		for (char const * s = roof.Points; *s != '\0' && n < GARRISON_ROOF_MAX_POINTS;) {
+			char * next = NULL;
+			long const x = std::strtol(s, &next, 10);
+			if (next == s || *next != ',') break;
+			s = next + 1;
+			long const y = std::strtol(s, &next, 10);
+			if (next == s) break;
+			s = next;
+			px[n] = (float)x;
+			py[n] = (float)y;
+			painted[n] = true;
+			if (*s == '!') {
+				painted[n] = false;
+				s++;
+			}
+			n++;
+			while (*s == ' ') s++;
+		}
+		if (n < 3) continue;
+
+		int left = INT_MAX, right = INT_MIN, top = INT_MAX, bottom = INT_MIN;
+		for (int i = 0; i < n; i++) {
+			left = std::min(left, (int)px[i]);
+			right = std::max(right, (int)px[i]);
+			top = std::min(top, (int)py[i]);
+			bottom = std::max(bottom, (int)py[i]);
+		}
+
+		if (roof.Fixture) {
+			for (int y = std::max(0, top - oy); y < std::min(h, bottom - oy + 1); y++) {
+				for (int x = std::max(0, left - ox); x < std::min(w, right - ox + 1); x++) {
+					int const v = pix[size_t(y) * w + x];
+					if (v == 0 || !Garrison_Roof_Inside(px, py, n, (float)(x + ox), (float)(y + oy))) continue;
+					out[size_t(y) * w + x] = (unsigned char)Garrison_Ramp_Index(lum[v] * GARRISON_FIXTURE_GAIN / 256);
+					any = true;
+				}
+			}
+			continue;
+		}
+
+		// An edge is a front edge when the outline's outside lies below it.
+		float area = 0.0f;
+		for (int i = 0; i < n; i++) {
+			int const j = (i + 1) % n;
+			area += px[i] * py[j] - px[j] * py[i];
+		}
+		bool front[GARRISON_ROOF_MAX_POINTS];
+		for (int i = 0; i < n; i++) {
+			int const j = (i + 1) % n;
+			float const dx = px[j] - px[i];
+			float const dy = py[j] - py[i];
+			float const ny = (area > 0.0f) ? -dx : dx;
+			front[i] = ny > 0.3f * std::hypot(dx, dy);
+		}
+
+		std::vector<signed char> hit(pix.size(), -1);
+		std::vector<int> lums[GARRISON_ROOF_MAX_POINTS];
+		for (int y = std::max(0, top - oy - 3); y < std::min(h, bottom - oy + 4); y++) {
+			for (int x = std::max(0, left - ox - 3); x < std::min(w, right - ox + 4); x++) {
+				int const v = pix[size_t(y) * w + x];
+				if (v == 0) continue;
+				float const fx = (float)(x + ox);
+				float const fy = (float)(y + oy);
+				float best = 1e9f;
+				int edge = -1;
+				for (int i = 0; i < n; i++) {
+					if (!painted[i]) continue;
+					int const j = (i + 1) % n;
+					float const d = Garrison_Segment_Distance(fx, fy, px[i], py[i], px[j], py[j]);
+					if (d < best) {
+						best = d;
+						edge = i;
+					}
+				}
+				if (edge < 0) continue;
+				bool const band = Garrison_Roof_Inside(px, py, n, fx, fy) ? (best <= GARRISON_ROOF_BAND_IN) : (best <= GARRISON_ROOF_BAND_OUT && front[edge]);
+				if (!band) continue;
+				hit[size_t(y) * w + x] = (signed char)edge;
+				lums[edge].push_back(lum[v]);
+			}
+		}
+
+		// Each edge is shaded towards its median luma, so a face reads as one painted strip.
+		int median[GARRISON_ROOF_MAX_POINTS];
+		for (int i = 0; i < n; i++) {
+			std::sort(lums[i].begin(), lums[i].end());
+			median[i] = lums[i].empty() ? 0 : lums[i][lums[i].size() / 2];
+		}
+		for (size_t k = 0; k < pix.size(); k++) {
+			if (hit[k] < 0) continue;
+			int const b = (lum[pix[k]] * GARRISON_ROOF_MIX + median[hit[k]] * (256 - GARRISON_ROOF_MIX)) / 256;
+			out[k] = (unsigned char)Garrison_Ramp_Index(b * GARRISON_ROOF_GAIN / 256);
+			any = true;
+		}
+	}
+	if (!any) return(NULL);
+
+	/*
+	**	One uncompressed frame in the ShapeSet file layout: an 8-byte header, one 24-byte frame
+	**	record (rectangle, flags, size, colour, data offset at byte 20), then the pixels.
+	*/
+	static_assert(sizeof(ShapeSet) == 8, "ShapeSet header layout");
+	size_t const header = 8 + 24;
+	unsigned char * memory = new unsigned char[header + out.size()]();
+	short * head = reinterpret_cast<short *>(memory);
+	head[0] = 0;
+	head[1] = short(art->Get_Width());
+	head[2] = short(art->Get_Height());
+	head[3] = 1;
+	short * record = reinterpret_cast<short *>(memory + 8);
+	record[0] = short(rect.X);
+	record[1] = short(rect.Y);
+	record[2] = short(w);
+	record[3] = short(h);
+	record[4] = 0x01;		// transparent pixels, not RLE
+	record[5] = short(std::min<size_t>(out.size(), 0x7FFF));
+	int const offset = int(header);
+	std::memcpy(memory + 8 + 20, &offset, sizeof(offset));
+	std::memcpy(memory + header, out.data(), out.size());
+
+	entry.Shape = reinterpret_cast<ShapeSet const *>(memory);
+	return(entry.Shape);
+}
+
+
+/// <summary>
+/// Draws the house-colour roof accent over the body of a garrisoned structure or of a tech structure
+/// a player has captured. Takes the art and frame the body was just drawn with, its draw point and
+/// clipping rectangle. Shown to whoever sees the flag (Garrison_Sandbags_Shown, Tech_Flag_Shown);
+/// not for a neutral holder, nor while the structure is cloaked.
+/// </summary>
+static void Draw_Garrison_Accent(BuildingClass const * building, ShapeSet const * art, int frame, Point2D const & point, Rect const & cliprect)
+{
+	if (LogicalSurface == NULL || (!Garrison_Sandbags_Shown(building) && !Tech_Flag_Shown(building))) return;
+	if (building->Visual_Character() != VISUAL_NORMAL) return;
+
+	HouseClass const * house = building->House;
+	if (house == NULL || Is_Neutral_Or_Special_House(house) || house->Scheme < 0 || house->Scheme >= ColorSchemes.Count()) return;
+	ColorScheme * scheme = ColorSchemes[house->Scheme];
+	if (scheme == NULL) return;
+
+	LightConvertClass const * body = dynamic_cast<LightConvertClass const *>(building->Object_Converter());
+	if (body == NULL) return;
+	ShapeSet const * accent = Garrison_Roof_Shape(building->Class->Graphic_Name(), art, frame, body->Get_Art_Palette());
+	if (accent == NULL) return;
+
+	// The art may use the terrain palette; the accent always takes the unit palette remap.
+	CellClass * cell = building->Get_Cell_Ptr();
+	ConvertClass * convert = scheme->Converter_For_Tint(cell->RedTint, cell->GreenTint, cell->BlueTint);
+	if (convert == NULL) return;
+
+	Draw_Shape(*LogicalSurface, *convert, accent, 0, point, cliprect,
+		ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA), NULL, 0, ZGRAD_90DEG, building->Apparent_Brightness(cell->TileBrightness));
+}
+
+
+/// <summary>
+/// Draws the garrisoned appearance of an occupied civilian structure: the window barricades,
+/// then the front half of the sandbag ring (the back half and the house-colour accent are drawn
+/// with the body in Draw_It).
+/// </summary>
+void BuildingClass::Draw_Garrison_Look(Point2D const & point, Rect const & cliprect) const
+{
+	if (LogicalSurface == NULL || TacticalMap == NULL || Class == NULL) return;
+
+	/*
+	**	Window barricades on the camera-facing walls, then the front half of the sandbag ring:
+	**	the ring segments in front of the structure in the isometric view go over the body and
+	**	the barricades (the back half was laid down before the body).
+	*/
+	if (BState != BSTATE_CONSTRUCTION) {
+		if (Mission != MISSION_OPEN && !Class->IsInvisibleInGame) {
+			Draw_Garrison_Barricades(this, point, cliprect);
+		}
+		Draw_Garrison_Sandbags(this, point, cliprect, false);
+	}
+}
+
+
+//----------------------------------------------------------------------------------------------
+// Garrison fire and door dust, GPU world view only.
+//
+// Garrison_Fire_AI notes each shot in a small ring that nothing in the simulation reads. The
+// structure's per-frame draw then flashes a manned window on the wall face nearest the target
+// (the barricade slots, so the positions come from the building's own walls) and, for an
+// instant-hit weapon, sends a tracer streak at the target. A change in the occupant count raises
+// dust at the door, the front corner of the walls. The projectile itself still leaves from the
+// shooter's own slot (Garrison_Muzzle_Coord), as before.
+//----------------------------------------------------------------------------------------------
+enum {
+	GARRISON_SHOT_RING = 64,
+	GARRISON_FLASH_FRAMES = 3,		// Game frames a muzzle flash and its tracer last.
+	GARRISON_TRACER_LENGTH = 36,	// Longest tracer streak, in pixels.
+	GARRISON_DUST_FRAMES = 24,
+	GARRISON_DUST_PUFFS = 5
+};
+
+struct GarrisonShotStruct
+{
+	BuildingClass const * Building = NULL;
+	int ID = -1;
+	int Frame = -1;
+	int Order = 0;			// Shots the structure fired earlier in the same frame.
+	Coord Target;
+	bool Tracer = false;
+};
+
+static GarrisonShotStruct GarrisonShots[GARRISON_SHOT_RING];
+static int GarrisonShotHead = 0;
+
+
+static void Garrison_Note_Shot(BuildingClass const * building, Coord const & target, WeaponTypeClass const * weapon)
+{
+	int order = 0;
+	for (GarrisonShotStruct const & shot : GarrisonShots) {
+		if (shot.Building == building && shot.ID == building->ID && shot.Frame == Frame) order++;
+	}
+	GarrisonShotStruct & shot = GarrisonShots[GarrisonShotHead];
+	GarrisonShotHead = (GarrisonShotHead + 1) % GARRISON_SHOT_RING;
+	shot.Building = building;
+	shot.ID = building->ID;
+	shot.Frame = Frame;
+	shot.Order = order;
+	shot.Target = target;
+	shot.Tracer = weapon != NULL && weapon->Bullet != NULL && weapon->Bullet->IsInvisible;
+}
+
+
+/// <summary>
+/// Fetches the door of a structure, pixels from its draw point: the lowest point of its
+/// camera-facing wall bases.
+/// </summary>
+static Point2D Garrison_Door_Point(BuildingTypeClass const * type)
+{
+	GarrisonSegStruct segs[GARRISON_BAR_MAX_SEGS];
+	int const nsegs = Garrison_Wall_Segs(type, segs);
+	Point2D door(0, 0);
+	bool found = false;
+	for (int i = 0; i < nsegs; i++) {
+		Point2D const ends[2] = { Garrison_Seg_Point(segs[i], 0), Garrison_Seg_Point(segs[i], segs[i].Len) };
+		for (Point2D const & end : ends) {
+			if (!found || end.Y > door.Y) {
+				door = end;
+				found = true;
+			}
+		}
+	}
+	return(door);
+}
+
+
+/// <summary>
+/// Draws a garrisoned structure's window fire and the dust of soldiers entering or leaving
+/// (see the block comment above). Takes the structure's draw point; render only, records
+/// nothing outside the GPU world view.
+/// </summary>
+static void Draw_Garrison_Effects(BuildingClass const * building, Point2D const & point, Rect const & cliprect)
+{
+	if (!GpuPost_Fx_Recording() || TacticalMap == NULL || building->Class == NULL || !building->Class->CanBeOccupied) return;
+
+	struct StateStruct
+	{
+		int ID;
+		int Count;
+		int Seen;
+		int DustFrame;
+		unsigned Serial;
+	};
+	static std::unordered_map<BuildingClass const *, StateStruct> _state;
+
+	unsigned const serial = GpuPost_Fx_Serial();
+	int const count = building->Cargo.How_Many();
+	auto found = _state.find(building);
+	if (found == _state.end() || found->second.ID != building->ID) {
+		found = _state.insert_or_assign(building, StateStruct{ building->ID, count, Frame, -1, serial - 1u }).first;
+	}
+	StateStruct & state = found->second;
+	if (state.Serial == serial) return;
+	state.Serial = serial;
+
+	// A count that changed while the structure was out of view raises no dust.
+	if (count != state.Count) {
+		if (Frame - state.Seen <= 2 && building->BState != BSTATE_CONSTRUCTION) state.DustFrame = Frame;
+		state.Count = count;
+	}
+	state.Seen = Frame;
+
+	if (Map.Is_Shrouded_Apparent(building->Center_Coord())) return;
+	if (Scen->Special.IsFogOfWar && building->IsFogged) return;
+	float const look = Dev_Look(DEVLOOK_GARRISON);
+	if (look <= 0.0f) return;
+
+	float const ox = (float)(cliprect.X - TacticalRect.X + point.X);
+	float const oy = (float)(cliprect.Y - TacticalRect.Y + point.Y);
+
+	int const dust_age = Frame - state.DustFrame;
+	if (state.DustFrame >= 0 && dust_age >= 0 && dust_age < GARRISON_DUST_FRAMES) {
+		bool const snow = Scen->Theater == THEATER_SNOW;
+		float const dr = (snow ? 216 : 168) / 255.0f;
+		float const dg = (snow ? 228 : 148) / 255.0f;
+		float const db = (snow ? 240 : 114) / 255.0f;
+		Point2D const door = Garrison_Door_Point(building->Class);
+		float const p = (float)dust_age / (float)GARRISON_DUST_FRAMES;
+		for (int i = 0; i < GARRISON_DUST_PUFFS; i++) {
+			int const turn = (building->ID * 37 + state.DustFrame * 11 + i * (256 / GARRISON_DUST_PUFFS)) & 0xFF;
+			float const angle = (float)turn * (6.2831853f / 256.0f);
+			float const reach = 3.0f + 11.0f * p + (float)(i & 1) * 2.0f;
+			float const cx = ox + (float)door.X + std::cos(angle) * reach;
+			float const cy = oy + (float)door.Y + std::sin(angle) * reach * 0.5f - 4.0f * p;
+			float const radius = 2.5f + 5.5f * p + (float)(i % 3);
+			float const alpha = std::min(1.0f, 0.42f * (1.0f - p) * (1.0f - p) * look);
+			GpuPost_Fx_Ellipse(GPU_FX_WORLD, GPU_FX_ALPHA, cx, cy, radius, radius * 0.7f, 1.0f, dr, dg, db, alpha);
+		}
+	}
+
+	if (count <= 0) return;
+	GarrisonLayoutStruct const & layout = Garrison_Slot_Layout(building);
+	int const manned = std::min(count, layout.Count);
+	if (manned <= 0) return;
+
+	Point2D const origin = TacticalMap->Coord_To_Pixel_Absolute(building->Render_Coord());
+	Point2D const middle = TacticalMap->Coord_To_Pixel_Absolute(building->Center_Coord()) - origin;
+
+	for (GarrisonShotStruct const & shot : GarrisonShots) {
+		if (shot.Building != building || shot.ID != building->ID) continue;
+		int const age = Frame - shot.Frame;
+		if (age < 0 || age >= GARRISON_FLASH_FRAMES) continue;
+
+		// The manned window whose wall faces the target best, then the others on that wall in turn.
+		Point2D const aim = TacticalMap->Coord_To_Pixel_Absolute(shot.Target) - origin;
+		float const ax = (float)(aim.X - middle.X);
+		float const ay = (float)(aim.Y - middle.Y) * 2.0f;
+		int best = 0;
+		float best_score = 0.0f;
+		for (int k = 0; k < manned; k++) {
+			float const sx = (float)(layout.Slots[k].X - middle.X);
+			float const sy = (float)(layout.Slots[k].Y - middle.Y) * 2.0f;
+			float const length = std::max(1.0f, std::sqrt(sx * sx + sy * sy));
+			float const score = (sx * ax + sy * ay) / length;
+			if (k == 0 || score > best_score) {
+				best = k;
+				best_score = score;
+			}
+		}
+		int same[GARRISON_BAR_MAX_SLOTS];
+		int nsame = 0;
+		for (int k = 0; k < manned; k++) {
+			if (layout.Slots[k].Face == layout.Slots[best].Face) same[nsame++] = k;
+		}
+		GarrisonSlotStruct const & slot = layout.Slots[same[shot.Order % nsame]];
+
+		float const mx0 = ox + (float)slot.X;
+		float const my0 = oy + (float)(slot.Y - GARRISON_BAR_SLIT);
+		float dx = ox + (float)aim.X - mx0;
+		float dy = oy + (float)aim.Y - my0;
+		float const distance = std::sqrt(dx * dx + dy * dy);
+		if (distance < 1.0f) continue;
+		dx /= distance;
+		dy /= distance;
+		float const mx = mx0 + dx * 2.0f;
+		float const my = my0 + dy;
+		float const fade = 1.0f - (float)age / (float)GARRISON_FLASH_FRAMES;
+
+		GpuPost_Fx_Ellipse(GPU_FX_LIGHT, GPU_FX_ADD, mx + dx * 2.0f, my + dy, 5.0f, 3.5f, 1.5f, 1.0f, 0.78f, 0.38f, std::min(1.0f, 0.9f * fade * look));
+		if (age == 0) {
+			GpuPost_Fx_Ellipse(GPU_FX_LIGHT, GPU_FX_ADD, mx, my, 2.0f, 1.5f, 1.0f, 1.0f, 0.97f, 0.85f, std::min(1.0f, look));
+		}
+
+		if (shot.Tracer) {
+			float const head = distance * (float)(age + 1) / (float)GARRISON_FLASH_FRAMES;
+			float const tail = std::max(0.0f, head - (float)GARRISON_TRACER_LENGTH);
+			GpuPost_Fx_Line(GPU_FX_LIGHT, GPU_FX_ADD, mx0 + dx * tail, my0 + dy * tail, mx0 + dx * head, my0 + dy * head, 0.7f,
+				1.0f, 0.85f, 0.5f, std::min(1.0f, 0.15f * look), std::min(1.0f, 0.85f * look));
 		}
 	}
 }
@@ -1450,6 +4118,44 @@ int BuildingClass::Shape_Number(void) const
 }
 
 
+/// <summary>
+/// Lays the type's tile (ToTile) on one cell for the house, as a placed pad does: the cell must
+/// pass the stock placement test, or stand under the house's own structure (PavePlan::Under_Ok),
+/// and be neither the tile already nor road. Its smudge is removed
+/// and the owner sees round it. Returns true when the tile was laid.
+/// </summary>
+bool Pave_Cell(BuildingTypeClass const * type, HouseClass * house, Cell const & cell)
+{
+	CellClass * cptr = &Map[cell];
+	if (!cptr->Is_Clear_To_Build(type->Speed, (BuildingTypeClass *)type, house) && !PavePlan::Under_Ok(house, type, *cptr)) {
+		return(false);
+	}
+	if (cptr->ITType == type->ToTile->HeapID || cptr->Land_Type() == LAND_ROAD) {
+		return(false);
+	}
+	if (cptr->Smudge != SMUDGE_NONE) {
+		SmudgeTypeClass *sptr = SmudgeTypes[cptr->Smudge];
+		Cell position = cptr->CellID;
+		int width = sptr->Width;
+		int xx = cptr->SmudgeData % width;
+		int yy = cptr->SmudgeData / width;
+		position -= Cell(xx, yy);
+		for (int smy = 0; smy < sptr->Height; smy++) {
+			for (int smx = 0; smx < sptr->Width; smx++) {
+				Map[position + Cell(smx, smy)].Smudge = SMUDGE_NONE;
+				Map[position + Cell(smx, smy)].Register_As_Dirty();
+			}
+		}
+	}
+	IsometricTileClass *iptr = (IsometricTileClass *)type->ToTile->Create_One_Of(house);
+	iptr->Unlimbo(Coord(cell));
+	if (house == PlayerPtr) {
+		Map.Sight_From(cell, 1, PlayerPtr);
+	}
+	return(true);
+}
+
+
 /***********************************************************************************************
  * BuildingClass::Mark -- Building interface to map rendering system.                          *
  *                                                                                             *
@@ -1498,30 +4204,8 @@ bool BuildingClass::Mark(MarkType mark)
 						for (y = 0; y < h; y++) {
 							for (x = 0; x < w; x++) {
 								Cell newcell = cell + Cell(x, y);
-								if (Map[newcell].Is_Clear_To_Build(Class->Speed, Class, House)) {
-									if (Map[newcell].ITType != Class->ToTile->HeapID && Map[newcell].Land_Type() != LAND_ROAD) {
-										CellClass *cptr = &Map[newcell];
-										if (cptr->Smudge != SMUDGE_NONE) {
-											SmudgeTypeClass *sptr = SmudgeTypes[cptr->Smudge];
-											Cell position = cptr->CellID;
-											int width = sptr->Width;
-											int xx = cptr->SmudgeData % width;
-											int yy = cptr->SmudgeData / width;
-											position -= Cell(xx, yy);
-											for (int smy = 0; smy < sptr->Height; smy++) {
-												for (int smx = 0; smx < sptr->Width; smx++) {
-													Map[position + Cell(smx, smy)].Smudge = SMUDGE_NONE;
-													Map[position + Cell(smx, smy)].Register_As_Dirty();
-												}
-											}
-										}
-										IsometricTileClass *iptr = (IsometricTileClass *)Class->ToTile->Create_One_Of(House);
-										iptr->Unlimbo(Coord(newcell));
-										if (House == PlayerPtr) {
-											Map.Sight_From(newcell, 1, PlayerPtr);
-										}
-										any_created = true;
-									}
+								if (Pave_Cell(Class, House, newcell)) {
+									any_created = true;
 								}
 							}
 						}
@@ -1577,6 +4261,161 @@ bool BuildingClass::Mark(MarkType mark)
 		return(true);
 	}
 	return(false);
+}
+
+
+namespace {
+
+struct ProximityMineHit
+{
+	BuildingClass * Mine;
+	TechnoClass * Victim;
+	Coord Where;
+};
+
+
+// A hostile vehicle or soldier on the ground: not airborne, underground, in a tunnel or on a bridge.
+bool Sets_Off_Proximity_Mine(BuildingClass const * mine, ObjectClass const * object)
+{
+	if (object->RTTI != RTTI_UNIT && object->RTTI != RTTI_INFANTRY) {
+		return(false);
+	}
+	FootClass const * foot = (FootClass const *)object;
+	if (!foot->IsActive || foot->IsInLimbo || !foot->IsDown || foot->Strength <= 0) {
+		return(false);
+	}
+	if (foot->IsOnBridge || foot->In_Air() || foot->CurrentTube != TUBE_NONE || foot->In_Which_Layer() == LAYER_UNDERGROUND) {
+		return(false);
+	}
+	if (foot->House == NULL || mine->House->Is_Ally(foot->House)) {
+		return(false);
+	}
+	// A mode's truce: the blast could not hurt this player and the pulse would break the ceasefire.
+	return(!GameModes::Truce_Between(mine->House, foot->House));
+}
+
+
+// The nearest such unit within the mine's range, the lowest ID on a tie.
+TechnoClass * Proximity_Mine_Victim(BuildingClass const * mine, Coord const & center)
+{
+	int const range = mine->Class->ProximityMineRange;
+	if (range <= 0) {
+		return(NULL);
+	}
+	long long const limit = (long long)range * range;
+	int const reach = range / CELL_LEPTON_W + 1;
+	Cell const middle = center.As_Cell();
+
+	TechnoClass * best = NULL;
+	long long best_distance = 0;
+	for (int y = -reach; y <= reach; y++) {
+		for (int x = -reach; x <= reach; x++) {
+			Cell const cell = Cell(x, y) + middle;
+			if (cell.X < 0 || cell.X >= MAP_CELL_W || cell.Y < 0 || cell.Y >= MAP_CELL_H || !Map.Is_Valid(cell)) {
+				continue;
+			}
+			for (ObjectClass * object = Map[cell].Cell_Occupier(false); object != NULL; object = object->Next) {
+				if (!Sets_Off_Proximity_Mine(mine, object)) {
+					continue;
+				}
+				Coord const at = object->Center_Coord();
+				long long const dx = at.X - center.X;
+				long long const dy = at.Y - center.Y;
+				long long const distance = dx * dx + dy * dy;
+				if (distance > limit) {
+					continue;
+				}
+				if (best == NULL || distance < best_distance || (distance == best_distance && object->ID < best->ID)) {
+					best = (TechnoClass *)object;
+					best_distance = distance;
+				}
+			}
+		}
+	}
+	return(best);
+}
+
+
+void Detonate_Proximity_Mine(ProximityMineHit const & hit)
+{
+	BuildingClass * mine = hit.Mine;
+	Cell const cell = hit.Where.As_Cell();
+
+	WeaponTypeClass const * weapon = mine->Get_Primary_Weapon();
+	WarheadTypeClass const * warhead = (weapon != NULL) ? weapon->WarheadPtr : NULL;
+	int damage = (weapon != NULL) ? weapon->Attack : 0;
+	if (warhead == NULL || warhead->LimpetFactor > 0 || damage <= 1) {
+		warhead = Rule->C4Warhead;
+		damage = 300;
+	}
+
+	DebugString("Limpet mine %s detonated by %s\n", (char const *)mine->Class->IniName, (char const *)hit.Victim->TClass->IniName);
+	Achievements_Note_Limpet(mine->House, hit.Victim);
+
+	// A mine an earlier blast this frame already destroyed still goes off, but credits nobody.
+	bool const standing = mine->IsActive && !mine->IsInLimbo && mine->Strength > 0;
+	if (warhead != NULL) {
+		Explosion_Damage(hit.Where, damage, standing ? mine : NULL, warhead, true);
+
+		AnimTypeClass const * anim = Combat_Anim(damage, warhead, Map[cell].Land_Type(), hit.Where);
+		if (anim != NULL) {
+			new AnimClass(anim, hit.Where, 0, 1, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER), Get_Explosion_Z(hit.Where));
+		}
+	}
+
+	if (mine->IsActive && !mine->IsInLimbo && mine->Strength > 0) {
+		int kill = mine->Strength;
+		mine->Take_Damage(kill, 0, Rule->C4Warhead, NULL, true);
+	}
+	if (mine->IsActive && !mine->IsInLimbo && mine->Strength > 0) {
+		mine->Do_Destruction(NULL, NULL, true, mine->Occupy_List());
+	}
+}
+
+}
+
+
+/// <summary>
+/// Detonates every ProximityMine limpet mine that has a hostile ground unit within its range.
+/// Called once per logic frame. Which mines go off is decided for all of them before any
+/// blast, so a neighbour's blast or pulse never sets a mine off or stops one; mines then
+/// detonate in ID order, and their EM pulses follow once every blast is done, each affecting
+/// everything in its radius (the owner's units and any remaining mines included).
+/// </summary>
+void Proximity_Mines_AI(void)
+{
+	std::vector<ProximityMineHit> hits;
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass * mine = Buildings[index];
+		if (mine == NULL || !mine->Class->IsLimpetMine || !mine->Class->IsProximityMine) {
+			continue;
+		}
+		if (!mine->IsActive || mine->IsInLimbo || mine->Strength <= 0 || mine->House == NULL) {
+			continue;
+		}
+		Coord const center = mine->Center_Coord();
+		if (!Map.Is_Valid(center.As_Cell())) {
+			continue;
+		}
+		TechnoClass * victim = Proximity_Mine_Victim(mine, center);
+		if (victim != NULL) {
+			hits.push_back({mine, victim, center});
+		}
+	}
+	if (hits.empty()) {
+		return;
+	}
+
+	std::sort(hits.begin(), hits.end(), [](ProximityMineHit const & a, ProximityMineHit const & b) {return(a.Mine->ID < b.Mine->ID);});
+	for (ProximityMineHit const & hit : hits) {
+		Detonate_Proximity_Mine(hit);
+	}
+	for (ProximityMineHit const & hit : hits) {
+		BuildingTypeClass const * mclass = hit.Mine->Class;
+		if (mclass->ProximityMineEMPRadius > 0 && mclass->ProximityMineEMPDuration > 0) {
+			new EMPulseClass(hit.Where.As_Cell(), mclass->ProximityMineEMPRadius, mclass->ProximityMineEMPDuration, NULL);
+		}
+	}
 }
 
 
@@ -1643,6 +4482,32 @@ void BuildingClass::AI(void)
 	*/
 	if (!IsActive) {
 		return;
+	}
+
+	/*
+	** Auto-evacuate civilian garrison if heavily damaged
+	*/
+	if (Class->CanBeOccupied && Cargo.How_Many() > 0 && Get_Health_Ratio() <= Rule->ConditionRed) {
+		Evacuate_Garrison();
+	}
+	Garrison_Sound_AI(this);
+
+	/*
+	** Tech Structure Periodic Mechanics (active, non-limbo, non-neutral owner):
+	** 1. Oil Derrick (CAOIILD): Periodic cash production
+	** The hospital (infantry) and mech bay (vehicle) map-wide healing is applied per house,
+	** not per building, so owning two of them is capped: see Tech_Structure_Heal_AI, called
+	** from HouseClass::AI.
+	*/
+	if (!IsInLimbo && House != NULL && !Is_Neutral_Or_Special_House(House)) {
+		const unsigned char tech_flags = Phase2_Optimisations ? Class->Tech_Name_Flags() : 0;
+		if (Class->ProduceCashAmount > 0 || (Phase2_Optimisations ? (tech_flags & BuildingTypeClass::TECHNAME_OIL_DERRICK) != 0 : stricmp(Class->IniName, "CAOIILD") == 0)) {
+			int cash_delay = Class->ProduceCashDelay > 0 ? Class->ProduceCashDelay : 100;
+			int cash_amount = Class->ProduceCashAmount > 0 ? Class->ProduceCashAmount : 20;
+			if (Frame > 0 && (Frame % cash_delay) == 0) {
+				House->Refund_Money(GameModes::Income_Cash(Class, cash_amount, cash_delay));
+			}
+		}
 	}
 
 	/*
@@ -1740,7 +4605,15 @@ void BuildingClass::AI(void)
 	if (IsGoingToBlow && CountDown == 0) {
 		TechnoClass *saboteur = (TechnoClass *)(WhomToRepay);
 		int damage = Strength;
-		Take_Damage(damage, 0, Rule->C4Warhead, saboteur, true);
+		if (Class->IsBridgeRepairHut) {
+			// The hut survives its charge so that an engineer can repair the bridge it took down.
+			IsGoingToBlow = false;
+			if (Map.Destroy_Bridge_Near(Center_Coord().As_Cell())) {
+				Achievements_Note_Hazard(Center_Coord(), saboteur, ACH_HAZARD_BRIDGE);
+			}
+		} else {
+			Take_Damage(damage, 0, Rule->C4Warhead, saboteur, true);
+		}
 		if (!IsActive) {
 			return;
 		}
@@ -1794,6 +4667,7 @@ void BuildingClass::AI(void)
 bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 {
 	bool ok = Can_Enter_Cell(&Map[coord], FACING_NONE) == MOVE_OK;
+	bool renewed = false;
 
 	if (ok) {
 		if (Class == Rule->WallTower) {
@@ -1816,6 +4690,7 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 			if (owner == House) {
 				if (cellptr->Overlay == Class->ToOverlay->HeapID) {
 					House->Sell_Wall(cellptr->CellID);
+					renewed = true;
 				}
 			}
 		} else if (Class->IsGate) {
@@ -1851,7 +4726,11 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 			if (o && o->Unlimbo(coord)) {
 				Map[coord].Owner = House->HeapID;
 				Transmit_Message(RADIO_OVER_OUT);
-				Map.Sight_From(coord, Class->SightRange, House);
+				Map.Sight_From(coord, IonStormClass::Sim_Sight_Range(Class->SightRange), House);
+				// A renewed section is replaced where it stands; a new one is drawn rising (presentation only).
+				if (!renewed) {
+					WallRise::Start(coord.As_Cell(), true);
+				}
 				Delete_Me();
 				return(true);
 			}
@@ -1900,6 +4779,12 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 				if (Class->IsThreatRatingNode) {
 					House->Activate_Threat_Node();
 				}
+				if (Class->IsThreatNode) {
+					House->Threat_Node_Placed(building);
+				}
+				if (House == PlayerPtr && !ScenarioInit) {
+					Speak(VOX_UPGRADE_INSTALLED);
+				}
 				Delete_Me();
 				return(true);
 			}
@@ -1926,7 +4811,13 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 
 	/*
 	**	Normal building unlimbo process.
+	**	Initialize construction state early so the building never renders
+	**	its completed shape for a single frame before buildup begins.
 	*/
+	if (!ScenarioInit && Class->IsDemandLoadBuildup) {
+		BState = BSTATE_CONSTRUCTION;
+		CurrentMission = MISSION_CONSTRUCTION;
+	}
 	if (BASECLASS::Unlimbo(coord, dir)) {
 
 		if (Class->IsCloakGenerator) {
@@ -1950,6 +4841,7 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 
 		if (!Considered_Vehicle()) {
 			Reserve_Base_Area();
+			Pave_Around(this);
 		}
 
 		int width = Class->Width();
@@ -1965,6 +4857,7 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 
 		if (Class->IsFirestormWall) {
 			Update_FS_Wall_State();
+			WallRise::Start(coord.As_Cell(), false);
 			CellClass * cellptr = &Map[coord];
 			for (int facing = FACING_N; facing < FACING_COUNT; facing += FACING_90) {
 				BuildingClass * building = cellptr->Adjacent_Cell((FacingType)facing).Cell_Building();
@@ -1990,7 +4883,7 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 		House->IsRecalcNeeded = true;
 		LastStrength = 0;
 
-		if ((!IsDiscoveredByPlayer && Map[coord].IsVisible) || Session.Type != GAME_NORMAL) {
+		if (Session.Type != GAME_NORMAL || IsOwnedByPlayer) {
 			Revealed(PlayerPtr);
 		} else if (Class->LightIntensity != 0) {
 			if (LightSource == NULL) {
@@ -2047,7 +4940,7 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 			BuildingLight = new BuildingLightClass(this);
 		}
 
-		if (Class->ToBuild != RTTI_NONE && House->ABQuantity.Value(Class->RTTI) > 1) {
+		if (Class->ToBuild != RTTI_NONE && House->ABQuantity.Value(Class->RTTI) > 1 && !House->Has_Build_Queues()) {
 			IsLeader = true;
 		}
 
@@ -2082,6 +4975,14 @@ void BuildingClass::Do_Destruction(TechnoClass *last_contact, TechnoClass *sourc
 	int i;
 
 	/*
+	**	A garrisoned civilian structure throws its occupants out before it collapses
+	**	(RA2 behaviour); only those that cannot be placed die with it below.
+	*/
+	if (!forced && Class->CanBeOccupied && Cargo.How_Many() > 0) {
+		Eject_Garrison(false);
+	}
+
+	/*
 	**	Destroy all attached objects.
 	*/
 	Kill_Cargo(source);
@@ -2107,7 +5008,7 @@ void BuildingClass::Do_Destruction(TechnoClass *last_contact, TechnoClass *sourc
 		Update_Laser_Fence_Connections(true);
 	}
 
-	Sound_Effect(Rule->CrumbleSound, PositionCoord);
+	Sound_Effect(Rule->CrumbleSound, PositionCoord, WORLD_EXPLOSION);
 
 	if (Class->Width() >= 2 && Class->Height() >= 2) {
 		if (Class->Width() > 2) {
@@ -2172,9 +5073,11 @@ void BuildingClass::Do_Destruction(TechnoClass *last_contact, TechnoClass *sourc
 		Map[coord].Place_Tiberium((TiberiumType)slot, 1);
 	}
 
-	shakes = Class->Cost_Of(House) / Rule->ShakeScreen;
-	if (shakes > 0) {
-		Shake_The_Screen(shakes);
+	if (Rule->ShakeScreen > 0) {
+		shakes = Class->Cost_Of(House) / Rule->ShakeScreen;
+		if (shakes > 0) {
+			Shake_The_Screen(shakes);
+		}
 	}
 
 	if (Mission == MISSION_DECONSTRUCTION || Class->IsExploding) {
@@ -2233,6 +5136,16 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 	ResultType res = RESULT_NONE;
 	int i;
 
+	if (Class->IsIndestructible && damage > 0) {
+		damage = 0;
+		return(RESULT_NONE);
+	}
+
+	if (Friendly_Fire_Spares(damage, warhead, source, forced)) {
+		damage = 0;
+		return(RESULT_NONE);
+	}
+
 	if (this != source /*&& !Class->IsInsignificant*/) {
 
 		float healthratio = HealthRatio;
@@ -2242,6 +5155,9 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 			House->LATime = Frame;
 			House->LAEnemy = source->Owner_HouseClass()->HeapID;
 			Base_Is_Attacked(source);
+			if (damage > 0) {
+				DefenceResponse::Structure_Attacked(this, source);
+			}
 		}
 
 		Cell const * offset = Occupy_List();
@@ -2262,7 +5178,8 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 		if (Class->IsFirestormWall && House->FirestormDefenseActivated) {
 			for (i = 0; i < House->SuperWeapon.Count(); i++) {
 				if (House->SuperWeapon[i]->Class->Type == SUPER_FIRESTORM) {
-					double delay = House->SuperWeapon[i]->Control - (double)damage * Rule->DamageToFirestormDamageCoefficient;
+					double const drain = (warhead != NULL && !forced) ? (double)damage / warhead->DamageSplit : (double)damage;
+					double delay = House->SuperWeapon[i]->Control - drain * Rule->DamageToFirestormDamageCoefficient;
 					House->SuperWeapon[i]->Control = std::max<double>(0.0, delay);
 					return(RESULT_NONE);
 				}
@@ -2270,6 +5187,10 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 		}
 
 		if (Strength != 0) {
+			if (!forced) {
+				Hurt_Garrison(damage, warhead, source);
+			}
+
 			/*
 			**	Perform the low level damage assessment.
 			*/
@@ -2283,6 +5204,7 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 					return(res);
 
 				case RESULT_DESTROYED:
+					Death_Announcement(source);
 
 					/*
 					 * A unit that is in radio contact with this building (e.g., docked
@@ -2318,7 +5240,7 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 					// Fall into next case.
 
 				case RESULT_MAJOR:
-					Sound_Effect(Rule->BlowupSound, PositionCoord);
+					Sound_Effect(Rule->BlowupSound, PositionCoord, WORLD_EXPLOSION);
 					while (*offset != REFRESH_EOL) {
 						Cell cell = Cell(*offset++) + PositionCell;
 						AnimClass * anim = NULL;
@@ -2395,6 +5317,8 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 			*/
 			if (!Class->IsInsignificant && !Considered_Vehicle()) {
 				House->Attacked(this);
+			} else {
+				Announce_Structure_Attacked(this, source);
 			}
 
 			/*
@@ -2430,6 +5354,9 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 
 		if (res != RESULT_NONE) {
 			Set_Anim_Damage_State(HealthRatio <= Rule->ConditionYellow);
+			if (IsActive && res != RESULT_DESTROYED && Class->CanBeOccupied && Cargo.How_Many() > 0 && Get_Health_Ratio() <= Rule->ConditionRed) {
+				Evacuate_Garrison();
+			}
 		}
 
 		if (shapenum != Shape_Number()) {
@@ -2611,7 +5538,11 @@ bool BuildingClass::Active_Click_With(ActionType action, ObjectClass * object, b
 	}
 
 	if (action == ACTION_SELF) {
-		if (Class->Is_Factory()) {
+		if (Class->CanBeOccupied && Cargo.How_Many() > 0) {
+			Player_Assign_Mission(MISSION_UNLOAD);
+			return(true);
+		}
+		if (Class->Is_Factory() && !House->Has_Build_Queues()) {
 			OutList.push_back(EventClass(Owner(), EventClass::PRIMARY, TargetClass(this)));
 			return(true);
 		}
@@ -2620,11 +5551,17 @@ bool BuildingClass::Active_Click_With(ActionType action, ObjectClass * object, b
 
 	if (action == ACTION_MOVE) {
 		OutList.push_back(EventClass(Owner(), EventClass::ARCHIVE, TargetClass(this), TargetClass(object)));
+		if (Is_Move_Override() && House == PlayerPtr) {
+			Speak(VOX_RALLY_POINT_SET);
+		}
 		return(true);
 	}
 
 	if (action == ACTION_RALLY_TO_POINT) {
-		Assign_Rally_Point(object->Center_Coord().As_Cell());
+		// The owner hears the rally point confirmed; the line is silent outside the Definitive ruleset (vox.hh).
+		if (Assign_Rally_Point(object->Center_Coord().As_Cell()) && House == PlayerPtr) {
+			Speak(VOX_RALLY_POINT_SET);
+		}
 		return(true);
 	}
 
@@ -2666,7 +5603,9 @@ bool BuildingClass::Active_Click_With(ActionType action, Cell const & cell, bool
 	}
 
 	if (action == ACTION_RALLY_TO_POINT) {
-		Assign_Rally_Point(cell);
+		if (Assign_Rally_Point(cell) && House == PlayerPtr) {
+			Speak(VOX_RALLY_POINT_SET);
+		}
 		return(true);
 	}
 
@@ -2681,7 +5620,8 @@ bool BuildingClass::Active_Click_With(ActionType action, Cell const & cell, bool
 /// every machine in the game agrees on where the rally point ended up.
 /// </summary>
 /// <param name="cell">The map cell designated as the rally point.</param>
-void BuildingClass::Assign_Rally_Point(Cell const & cell)
+/// <returns>bool; Was a rally point submitted? The construction yard's own-centre fallback does not count.</returns>
+bool BuildingClass::Assign_Rally_Point(Cell const & cell)
 {
 	SpeedType speed = SPEED_FOOT;
 	MZoneType mzone = MZONE_NORMAL;
@@ -2699,11 +5639,12 @@ void BuildingClass::Assign_Rally_Point(Cell const & cell)
 
 	if (nearbyloc != CELL_NONE) {
 		OutList.push_back(EventClass(Owner(), EventClass::ARCHIVE, TargetClass(this), TargetClass(&Map[nearbyloc])));
-	} else {
-		if (Class->IsConstructionYard && House->Is_Human_Player() && Session.Type != GAME_NORMAL && Session.Options.MCVRedeploy) {
-			OutList.push_back(EventClass(Owner(), EventClass::ARCHIVE, TargetClass(this), TargetClass(&Map[Center_Coord()])));
-		}
+		return(true);
 	}
+	if (Class->IsConstructionYard && House->Is_Human_Player() && Session.Type != GAME_NORMAL && Session.Options.MCVRedeploy) {
+		OutList.push_back(EventClass(Owner(), EventClass::ARCHIVE, TargetClass(this), TargetClass(&Map[Center_Coord()])));
+	}
+	return(false);
 }
 
 
@@ -2734,7 +5675,7 @@ void BuildingClass::Assign_Target(AbstractClass * target)
 			target = NULL;
 			BASECLASS::Assign_Target(target);
 			if (Class->IsTickTank || Class->IsArtillary || Class->IsJuggernaut) {
-				if (!House->Is_Human_Player() && !Is_Immobilized()) {
+				if (!House->Is_Human_Player() && !Is_Immobilized() && Class->UndeploysInto != NULL) {
 					Assign_Mission(MISSION_DECONSTRUCTION);
 					Commence();
 				}
@@ -2743,6 +5684,65 @@ void BuildingClass::Assign_Target(AbstractClass * target)
 		}
 	}
 	BASECLASS::Assign_Target(target);
+}
+
+
+// Nearest legal spot within a few cells of the base centre, ignoring base spacing; CELL_NONE if there is none.
+static Cell AI_Fallback_Placement(HouseClass * house, BuildingTypeClass * type)
+{
+	Cell center = house->Base.PlacementCenter;
+	if (center == Cell(0, 0)) {
+		center = house->Center.As_Cell();
+	}
+	if (!Map.In_Radar(center)) {
+		return(CELL_NONE);
+	}
+	int const base_height = Map[center].Height;
+	for (int radius = 1; radius <= AIEconomy::PLACEMENT_FALLBACK_RADIUS; radius++) {
+		for (int index = 0; index < AIEconomy::Ring_Cell_Count(radius); index++) {
+			int dx = 0;
+			int dy = 0;
+			AIEconomy::Ring_Cell(radius, index, dx, dy);
+			Cell pos(center.X + dx, center.Y + dy);
+			if (Map.In_Radar(pos) && type->Legal_Placement(pos, house) && abs(base_height - Map[pos].Height) < 3 && house->Can_Build_Here(type, pos)) {
+				return(pos);
+			}
+		}
+	}
+	return(CELL_NONE);
+}
+
+
+// Where_To_Place_Building reports no room as Cell(0,0), which Coord() turns into a real coordinate rather than COORD_NONE.
+static Coord AI_Placement_Coord(HouseClass * house, BuildingTypeClass * type)
+{
+	Cell cell = house->Where_To_Place_Building(type, HouseClass::Base_Cell_Weight_By_Distance, -1);
+	// A base plan the map made keeps the original search and the original failure.
+	if (!AIFix::Placement_Fallback() || Scen->Is_Campaign_Base_AI()) {
+		return(Coord(cell));
+	}
+	if (cell == CELL_NONE) {
+		cell = AI_Fallback_Placement(house, type);
+		if (cell == CELL_NONE) {
+			AI_Log(house, "build: no room for %s, structure refunded", (char const *)type->IniName);
+		} else {
+			AI_Log(house, "build: fallback search found a spot for %s at %d,%d", (char const *)type->IniName, (int)cell.X, (int)cell.Y);
+		}
+	}
+	return(cell == CELL_NONE ? COORD_NONE : Coord(cell));
+}
+
+
+// Takes a node that fits nowhere out of the way of the plan. A factory or refinery goes to the back
+// to be tried again, since dropping it would end that production for the match.
+static void AI_Shelve_Node(HouseClass * house, BaseNodeClass * node)
+{
+	StructType const type = node->Type;
+	house->Base.Nodes.Delete_Index(house->Base.Nodes.ID(node));
+	if (type >= STRUCT_FIRST && (BuildingTypes[type]->Is_Factory() || BuildingTypes[type]->IsRefinery)) {
+		house->Base.Nodes.Add(BaseNodeClass(type, Cell(0, 0)));
+		AI_Log(house, "build: %s goes to the back of the plan", (char const *)BuildingTypes[type]->IniName);
+	}
 }
 
 
@@ -2840,8 +5840,16 @@ int BuildingClass::Exit_Object(TechnoClass * base)
 				}
 
 				Cell spawncell = cell;
-				int random = Random_Pick(0, Map.LocalRect.Height);
-				spawncell = spawncell + Cell(random, random);
+				if (RuleGate::Start_Side_Arrivals()) {
+					Cell const entry = SuperClass::Support_Arrival_Cell(House, Center_Coord().As_Cell());
+					spawncell = Adjacent_Cell(entry, FacingType(Random_Pick(0, FACING_COUNT - 1)));
+					if (!Map.In_Radar(spawncell)) {
+						spawncell = entry;
+					}
+				} else {
+					int random = Random_Pick(0, Map.LocalRect.Height);
+					spawncell = spawncell + Cell(random, random);
+				}
 
 				ScenarioInit++;
 				if (base->Unlimbo(Coord(spawncell, 0), DIR_N)) {
@@ -2980,6 +5988,23 @@ int BuildingClass::Exit_Object(TechnoClass * base)
 								((FootClass *)base)->Queue_Navigation_List(&Map[cell]);
 							} else {
 								base->Assign_Archive_Target(NULL);
+							}
+						} else if (Class->ToBuild == RTTI_UNITTYPE && RuleGate::Generic_Exit_Moves_On()) {
+
+							// A vehicle left on the exit ring takes a cell the next one needs, and a full ring refunds it.
+							FootClass * foot = (FootClass *)base;
+							if (ArchiveTarget != NULL) {
+								foot->Queue_Navigation_List(ArchiveTarget);
+							} else {
+								Cell beyond(exitcell.X + 2 * (exitcell.X - to.X), exitcell.Y + 2 * (exitcell.Y - to.Y));
+								if (!Map.In_Radar(beyond)) {
+									beyond = exitcell;
+								}
+								TechnoTypeClass const * ttype = base->Techno_Type_Class();
+								Cell clear = Map.Nearby_Location(beyond, ttype->Speed, Map.Get_Cell_Zone(exitcell, ttype->MZone), ttype->MZone);
+								if (clear != CELL_NONE && clear != exitcell) {
+									foot->Queue_Navigation_List(&Map[clear]);
+								}
 							}
 						}
 
@@ -3132,8 +6157,12 @@ int BuildingClass::Exit_Object(TechnoClass * base)
 						/*
 						**	Find a suitable new spot to place.
 						*/
-						placementcoord = Coord(House->Where_To_Place_Building(buildingtype, HouseClass::Base_Cell_Weight_By_Distance, -1));
+						placementcoord = AI_Placement_Coord(House, buildingtype);
 						if (placementcoord == COORD_NONE) {
+							// Otherwise the plan would rebuild this structure forever and never reach what follows it.
+							if (AIFix::Placement_Fallback() && !Scen->Is_Campaign_Base_AI()) {
+								AI_Shelve_Node(House, node);
+							}
 							return(0);
 						}
 						node->CellID = placementcoord.As_Cell();
@@ -3142,7 +6171,7 @@ int BuildingClass::Exit_Object(TechnoClass * base)
 				} else {
 
 					if (buildingtype->PowersUpBuilding.empty()) {
-						placementcoord = Coord(House->Where_To_Place_Building(buildingtype, HouseClass::Base_Cell_Weight_By_Distance, -1));
+						placementcoord = AI_Placement_Coord(House, buildingtype);
 					} else {
 						cell = House->Where_To_Place_Upgrade(buildingtype);
 						if (cell != CELL_NONE) {
@@ -3221,8 +6250,13 @@ int BuildingClass::Exit_Object(TechnoClass * base)
 
 					if (!buildingtype->PowersUpBuilding.empty()) {
 						if (House->Base.Next_Buildable(STRUCT_NONE) == node) {
-							House->Base.Nodes.Delete_Index(House->Base.Next_Buildable_Index(STRUCT_NONE));
+							int const waiting = House->Base.Next_Buildable_Index(STRUCT_NONE);
+							if (waiting >= 0) {
+								House->Base.Nodes.Delete_Index(waiting);
+							}
 						}
+					} else if (AIFix::Placement_Fallback() && !Scen->Is_Campaign_Base_AI() && node != NULL) {
+						AI_Shelve_Node(House, node);
 					}
 				}
 			}
@@ -3266,7 +6300,7 @@ void BuildingClass::Update_Buildables(void)
 
 			case RTTI_BUILDINGTYPE:
 				for (i = STRUCT_FIRST; i < BuildingTypes.Count(); i++) {
-					if (PlayerPtr->Can_Build((const ObjectTypeClass *)BuildingTypes[i], false, true)) {
+					if (PlayerPtr->Can_Build((const ObjectTypeClass *)BuildingTypes[i], false, true) && BuildingTypes[i]->Who_Can_Build_Me(true, false, false, PlayerPtr) != NULL) {
 						Map.Add(RTTI_BUILDINGTYPE, i);
 					}
 				}
@@ -3274,7 +6308,7 @@ void BuildingClass::Update_Buildables(void)
 
 			case RTTI_UNITTYPE:
 				for (u = UNIT_FIRST; u < UnitTypes.Count(); u++) {
-					if (PlayerPtr->Can_Build((const ObjectTypeClass *)UnitTypes[u], false, true)) {
+					if (PlayerPtr->Can_Build((const ObjectTypeClass *)UnitTypes[u], false, true) && UnitTypes[u]->Who_Can_Build_Me(true, false, false, PlayerPtr) != NULL) {
 						Map.Add(RTTI_UNITTYPE, u);
 					}
 				}
@@ -3282,7 +6316,7 @@ void BuildingClass::Update_Buildables(void)
 
 			case RTTI_INFANTRYTYPE:
 				for (f = INFANTRY_FIRST; f < InfantryTypes.Count(); f++) {
-					if (PlayerPtr->Can_Build((const ObjectTypeClass *)InfantryTypes[f], false, true)) {
+					if (PlayerPtr->Can_Build((const ObjectTypeClass *)InfantryTypes[f], false, true) && InfantryTypes[f]->Who_Can_Build_Me(true, false, false, PlayerPtr) != NULL) {
 						Map.Add(RTTI_INFANTRYTYPE, f);
 					}
 				}
@@ -3290,7 +6324,7 @@ void BuildingClass::Update_Buildables(void)
 
 			case RTTI_AIRCRAFTTYPE:
 				for (a = AIRCRAFT_FIRST; a < AircraftTypes.Count(); a++) {
-					if (PlayerPtr->Can_Build((const ObjectTypeClass *)AircraftTypes[a], false, true)) {
+					if (PlayerPtr->Can_Build((const ObjectTypeClass *)AircraftTypes[a], false, true) && AircraftTypes[a]->Who_Can_Build_Me(true, false, false, PlayerPtr) != NULL) {
 						Map.Add(RTTI_AIRCRAFTTYPE, a);
 					}
 				}
@@ -3300,6 +6334,20 @@ void BuildingClass::Update_Buildables(void)
 				break;
 		}
 	}
+}
+
+
+// A spy shares a house's radar view only while that house owns a radar the spy is in.
+static void Recalc_Radar_Spied(HouseClass * house, BuildingClass const * gone)
+{
+	house->RadarSpied = 0;
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass const * obj = Buildings[index];
+		if (obj != NULL && obj != gone && !obj->IsInLimbo && obj->House == house && obj->Class->IsRadar) {
+			house->RadarSpied |= obj->SpiedBy;
+		}
+	}
+	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 }
 
 
@@ -3347,6 +6395,11 @@ bool BuildingClass::Limbo(void)
 				threatnode = true;
 				break;
 			}
+		}
+
+		// Destroyed or sold, the structure takes its owner's Threat Rating Node with it for good.
+		if (GameActive && House->Is_Threat_Node_Host(this)) {
+			House->Threat_Node_Lost(false);
 		}
 
 		if (!GameActive) {
@@ -3419,6 +6472,10 @@ bool BuildingClass::Limbo(void)
 			}
 
 			House->Invalidate_Base_Node_Position(this);
+
+			if (Rule->SpyEffects && Class->IsRadar && SpiedBy != 0) {
+				Recalc_Radar_Spied(House, this);
+			}
 		}
 	}
 
@@ -3754,6 +6811,10 @@ void BuildingClass::Repair(int control)
  *=============================================================================================*/
 void BuildingClass::Sell_Back(int control)
 {
+	// Every sale passes through here (player event, computer, capture, trigger), so this is the one gate.
+	if (control != 0 && Class->IsTechBuilding) return;
+	if (control != 0 && Horde::Keeps_Yard(this)) return;
+
 	if (HasBuildupData) {
 		bool decon = false;
 		switch (control) {
@@ -3835,7 +6896,9 @@ ActionType BuildingClass::What_Action(ObjectClass const * object, bool disallow_
 
 	if (action == ACTION_SELF) {
 		int index;
-		if (StunDuration == 0 && Class->Is_Factory() && PlayerPtr == House && *House->Factory_Counter(Class->ToBuild) > 1) {
+		if (StunDuration == 0 && Class->CanBeOccupied && Cargo.How_Many() > 0 && PlayerPtr == House) {
+			action = ACTION_SELF;
+		} else if (StunDuration == 0 && Class->Is_Factory() && PlayerPtr == House && !House->Has_Build_Queues() && *House->Factory_Counter(Class->ToBuild) > 1) {
 			switch (Class->ToBuild) {
 				case RTTI_INFANTRYTYPE:
 				case RTTI_INFANTRY:
@@ -3882,7 +6945,7 @@ ActionType BuildingClass::What_Action(ObjectClass const * object, bool disallow_
 		if (!Can_Player_Move()) {
 			action = ACTION_SELECT;
 		} else if (Class->ToBuild == RTTI_INFANTRYTYPE || Class->ToBuild == RTTI_UNITTYPE || Class->ToBuild == RTTI_AIRCRAFTTYPE) {
-			bool altdown = (Keyboard->Down(Options.KeyForceMove1) || Keyboard->Down(Options.KeyForceMove2));
+			bool altdown = (Keyboard->Down(Options.KeyForceMove1) || Keyboard->Down(Options.KeyForceMove2) || Hud_Force_Move());
 			if (!altdown) {
 				action = ACTION_SELECT;
 			} else {
@@ -4109,11 +7172,12 @@ Coord BuildingClass::Destination_Coord(void) const
  *=============================================================================================*/
 FireErrorType BuildingClass::Can_Fire(AbstractClass * target, int which) const
 {
-	if (Class->IsEMPulseCannon) {
+	// A ProximityMine limpet mine never fires its latch weapon; Proximity_Mines_AI sets it off.
+	if (Class->IsEMPulseCannon || (Class->IsLimpetMine && Class->IsProximityMine)) {
 		return(FIRE_CANT);
 	}
 
-	if (!Is_Powered_On()) {
+	if (!Is_Powered_On() && (!Class->CanBeOccupied || Cargo.How_Many() == 0)) {
 		return(FIRE_CANT);
 	}
 
@@ -4180,13 +7244,19 @@ bool BuildingClass::Toggle_Primary(void)
 		return(IsLeader);
 	}
 
+	// With a queue per factory building there is no primary: every factory owns its queue.
+	if (House->Has_Build_Queues()) {
+		return(false);
+	}
+
 	if (IsLeader) {
 		IsLeader = false;
 	} else {
 		for (int index = 0; index < Buildings.Count(); index++) {
 			BuildingClass * building = Buildings[index];
 
-			if (!building->IsInLimbo && building->House == House && building->Class->ToBuild == Class->ToBuild) {
+			if (!building->IsInLimbo && building->House == House && building->Class->ToBuild == Class->ToBuild
+				&& (!RuleGate::Primary_Per_Roster() || building->Class->IsTechBuilding == Class->IsTechBuilding)) {
 				building->IsLeader = false;
 			}
 		}
@@ -4222,6 +7292,8 @@ bool BuildingClass::Captured(HouseClass * newowner)
 {
 	if (newowner != House) {
 
+		IsIonHijacked = false;
+
 		if (Class->IsCloakGenerator) {
 			newowner->HasCloakGenerator = true;
 		}
@@ -4230,31 +7302,57 @@ bool BuildingClass::Captured(HouseClass * newowner)
 		**	Make sure the capturer isn't spying on his own building, and if
 		**	it was a radar facility, update the target house's RadarSpied field.
 		*/
-		if (SpiedBy & (1<<(newowner->Class->House)) ) {
-			SpiedBy -= (1<<(newowner->Class->House));
+		if (SpiedBy & (1<<(newowner->HeapID)) ) {
+			SpiedBy -= (1<<(newowner->HeapID));
 			if (Class->IsRadar) {
 				Update_Radar_Spied();
 			}
 		}
 
 		IsLeader = false;
+		QueueNumber = 0;
 
 		if (Class->IsLaserFencePost) {
 			Update_Laser_Fence_Connections(0);
 		}
 
+		// A Musical Chairs swap hands a whole base over: no voice, record or capture pay per building.
+		bool const swap = MusicalChairs::Is_Swapping();
 		if (House->Is_Player_Control() || newowner->Is_Player_Control()) {
-			Speak(VOX_BUILDING_CAPTURED);
+			if (!swap) {
+				Speak(Capture_Voice(this, newowner));
+			}
 			Map.PowerClass::IsToRedraw = true;
 			Map.Flag_To_Redraw(GS_REDRAW_DIRTY);
 		}
 
 		IsToDisplay = true;
 
+		if (!swap) {
+			Achievements_Note_Capture(this, House, newowner, nullptr);
+			ThreatSensor_Note_Capture(this, House, newowner);
+		}
+		// The captor gets the structure, never the Threat Rating Node plugged into it.
+		if (House->Is_Threat_Node_Host(this)) {
+			House->Threat_Node_Lost(false);
+		}
+
+		/*
+		** Tech structure capture bonus:
+		** Oil Derrick (CAOIILD): startup credits
+		*/
+		int startup = Class->ProduceCashStartup;
+		if (startup == 0 && (Phase2_Optimisations ? (Class->Tech_Name_Flags() & BuildingTypeClass::TECHNAME_OIL_DERRICK) != 0 : stricmp(Class->IniName, "CAOIILD") == 0)) {
+			startup = 1000;
+		}
+		if (startup > 0 && newowner != NULL && !Is_Neutral_Or_Special_House(newowner) && !swap) {
+			newowner->Refund_Money(startup);
+		}
+
 		/*
 		**	Add this building to the list of buildings captured this game. For internet stats purposes.
 		*/
-		if (Session.Type == GAME_INTERNET) {
+		if (Session.Type == GAME_INTERNET && !swap) {
 			newowner->CapturedBuildings->Increment_Unit_Total (Class->HeapID);
 		}
 
@@ -4362,8 +7460,16 @@ bool BuildingClass::Captured(HouseClass * newowner)
 		**	If it was spied upon by the player who just captured it, clear the
 		**	spiedby flag for that house.
 		*/
-		if (SpiedBy & (1 << (newowner->Class->House))) {
-			SpiedBy &= ~(1 << (newowner->Class->House));
+		if (SpiedBy & (1 << (newowner->HeapID))) {
+			SpiedBy &= ~(1 << (newowner->HeapID));
+		}
+		if (Rule->SpyEffects) {
+			// A change of owner ends every spy's access; running blackouts on the old owner keep their timers.
+			SpiedBy = 0;
+			if (Class->IsRadar) {
+				Recalc_Radar_Spied(oldowner, NULL);
+				Recalc_Radar_Spied(House, NULL);
+			}
 		}
 
 		Update_Anim_Appearance();
@@ -4385,7 +7491,7 @@ bool BuildingClass::Captured(HouseClass * newowner)
 			}
 		}
 
-		if (Session.Type != GAME_NORMAL && !newowner->Is_Human_Player()) {
+		if (Session.Type != GAME_NORMAL && !newowner->Is_Human_Player() && !swap) {
 			if (newowner->ABQuantity.Value(Class->HeapID) > 1 || Class->ToBuild != RTTI_BUILDINGTYPE) {
 				Sell_All_Upgrades();
 			}
@@ -4476,7 +7582,7 @@ MoveType BuildingClass::Can_Enter_Cell(CellClass const * cell, FacingType dir, i
  *=============================================================================================*/
 bool BuildingClass::Can_Demolish(void) const
 {
-	if (Class->IsUnsellable) return(false);
+	if (Class->IsUnsellable || Class->IsTechBuilding || Horde::Keeps_Yard(this)) return(false);
 
 	if (HasBuildupData && BState != BSTATE_CONSTRUCTION && Mission != MISSION_DECONSTRUCTION && Mission != MISSION_CONSTRUCTION) {
 		//if (*this == STRUCT_REFINERY && Is_Something_Attached()) return(false);
@@ -4528,6 +7634,66 @@ bool BuildingClass::Clear_Weapons_Factory_Bib(void)
 	return(false);
 }
 
+
+/*
+**	Idle turret sweep for turreted defenses (component tower + Vulcan/RPG/SAM upgrades, Nod
+**	laser turret, SAM site, any building with a rotating turret). Obelisk-style structures
+**	(Turret=no, or a charge animation that is driven off PrimaryFacing) are left alone.
+**
+**	This is simulation state, not render-only: PrimaryFacing decides how long a turret must
+**	turn before it may fire (Can_Fire FIRE_FACING), so the sweep runs from the guard mission
+**	in the fixed building processing order and draws from the scenario RNG (Random_Pick).
+**	The hold interval lives in TechnoClass::IdleTimer, which buildings did not otherwise use
+**	and which is already saved and CRC'd.
+**
+**	Every 5..8 seconds the turret turns by 45..135 degrees at its normal ROT and then holds.
+**	It runs only under [General] DefenseIdleSweep=yes, which only the Definitive overlay sets.
+**	Note: DirType(int) is a raw 16-bit binary angle, so a 0..255 pick must go through Dir256
+**	(the earlier 'static_cast<DirType>(Random_Pick(0, 255))' turned turrets by < 1.5 degrees).
+*/
+static bool Building_Has_Idle_Turret(BuildingClass const * bld)
+{
+	if (bld == NULL || bld->Class == NULL) return(false);
+	if (!bld->Is_Turret_Equipped() || !bld->Is_Weapon_Equipped()) return(false);
+	if (bld->Class->IsHasChargeAnim || bld->Class->IsEMPulseCannon) return(false);
+	if (_stricmp(bld->Class->IniName, "NAOBEL") == 0) return(false);
+	return(true);
+}
+
+/*
+**	Hold time between idle turns: 5..8 s from the sim RNG, plus a fixed per-building phase
+**	(ID*37 mod 1 s) so turrets placed together never turn on the same frame.
+*/
+static int Building_Idle_Turret_Delay(BuildingClass const * bld)
+{
+	return(Random_Pick(5 * TICKS_PER_SECOND, 8 * TICKS_PER_SECOND) + (int)(((unsigned)bld->Fetch_ID() * 37u) % TICKS_PER_SECOND));
+}
+
+static void Building_Idle_Turret_Hold(BuildingClass * bld)
+{
+	if (Building_Has_Idle_Turret(bld)) {
+		bld->IdleTimer = Building_Idle_Turret_Delay(bld);
+	}
+}
+
+static void Building_Idle_Turret_Sweep(BuildingClass * bld)
+{
+	if (!Building_Has_Idle_Turret(bld)) return;
+	if (!bld->IsActive || bld->IsInLimbo || !bld->Is_Powered_On()) return;
+	if (bld->PrimaryFacing.Is_Rotating()) return;
+	if (bld->IdleTimer != 0) return;
+
+	/*
+	**	Turn 45..135 degrees either way (short turns keep the rotating -- and so redrawn --
+	**	time down to well under a second at stock ROT), then hold.
+	*/
+	int const current = (int)bld->PrimaryFacing.Current().As_Dir256();
+	int turn = Random_Pick((int)DIR_STEP_8, (int)(DIR_STEP_8 + DIR_STEP_4));
+	if (Random_Pick(0, 1) == 0) turn = -turn;
+	bld->PrimaryFacing.Set_Desired(DirType((Dir256)((current + turn) & DIR_MAX)));
+	bld->IdleTimer = Building_Idle_Turret_Delay(bld);
+}
+
 /***********************************************************************************************
  * BuildingClass::Mission_Guard -- Handles guard mission for combat buildings.                 *
  *                                                                                             *
@@ -4574,6 +7740,15 @@ int BuildingClass::Do_MISSION_GUARD(void)
 			if (TarCom == NULL) {
 				ThreatType threat = THREAT_NORMAL;
 				Assign_Target(Greatest_Threat(threat, PositionCoord, false));
+
+				// Idle turret sweep (see Building_Idle_Turret_Sweep); Definitive rules only, the original turret holds still.
+				if (Rule->DefenseIdleSweep) {
+					if (TarCom == NULL) {
+						Building_Idle_Turret_Sweep(this);
+					} else {
+						Building_Idle_Turret_Hold(this);
+					}
+				}
 			}
 
 			/*
@@ -4818,7 +7993,9 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 			**	it will be sold. If there is nothing on the repair bay, then
 			**	the repair bay itself will be sold.
 			*/
-			if (Class->IsCanUnitRepair && Transmit_Message(RADIO_NEED_TO_MOVE) == RADIO_ROGER && ::Distance(Center_Coord(), Contact_With_Whom()->Center_Coord()) < CELL_LEPTON / 2) {
+			// A commandeered vehicle cannot be sold (FootClass::Sell_Back), so the bay under one is sold itself.
+			if (Class->IsCanUnitRepair && Transmit_Message(RADIO_NEED_TO_MOVE) == RADIO_ROGER && ::Distance(Center_Coord(), Contact_With_Whom()->Center_Coord()) < CELL_LEPTON / 2
+				&& !(Contact_With_Whom()->RTTI == RTTI_UNIT && ((UnitClass *)Contact_With_Whom())->CommandeeredFrom != HOUSE_NONE)) {
 				TechnoClass * tech = Contact_With_Whom();
 				Transmit_Message(RADIO_OVER_OUT);
 				if (IsOwnedByPlayer) Speak(VOX_UNIT_SOLD);
@@ -4972,8 +8149,16 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 						return(1);
 					}
 
+					/*
+					**	A construction yard reverts to its side's own base unit: a yard that
+					**	acts like Nod undeploys into NMCV, a GDI one into MCV (see BaseUnit=).
+					*/
+					UnitTypeClass const * undeploy = Class->UndeploysInto;
+					if (Rule->Is_Base_Unit(undeploy)) {
+						undeploy = Rule->Base_Unit_For(ActLike);
+					}
 					ScenarioInit++;
-					UnitClass * unit = new UnitClass(Class->UndeploysInto, House);
+					UnitClass * unit = new UnitClass(undeploy, House);
 					ScenarioInit--;
 					if (unit != NULL) {
 
@@ -4994,7 +8179,7 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 						}
 
 						if (LightSource != NULL) {
-							LightSource->Disable();
+							LightSource->Disable(false);
 						}
 
 						DynamicVectorClass<TechnoClass *> targetters;
@@ -5060,6 +8245,7 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 							**	map, then give the player some money to compensate.
 							*/
 							House->Refund_Money(money);
+							delete unit;
 						}
 					} else {
 						House->Refund_Money(Refund_Amount());
@@ -5088,7 +8274,7 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 					Record_The_Kill(NULL);
 
 					if (LightSource != NULL) {
-						LightSource->Disable();
+						LightSource->Disable(false);
 					}
 
 					/*
@@ -5168,12 +8354,24 @@ int BuildingClass::Do_MISSION_ATTACK(void)
 					Commence();
 					return(1);
 				} else {
-					if (!PrimaryFacing.Is_Rotating()) {
-						if (DIR_STEP_8 >= (PrimaryFacing.Current() - Aim_Direction(TarCom))) {
-							Status = SAM_FIRING;
-						} else {
-							PrimaryFacing.Set_Desired(Aim_Direction(TarCom));
+					/*
+					**	SAMTracksWhileTurning re-aims every pass so the turret tracks a moving aircraft
+					**	continuously; the original finishes each turn before it looks again.
+					*/
+					if (!Rule->SAMTracksWhileTurning) {
+						if (!PrimaryFacing.Is_Rotating()) {
+							if (DIR_STEP_8 >= (PrimaryFacing.Current() - Aim_Direction(TarCom))) {
+								Status = SAM_FIRING;
+							} else {
+								PrimaryFacing.Set_Desired(Aim_Direction(TarCom));
+							}
 						}
+					} else {
+						DirType aim = Aim_Direction(TarCom);
+						if (DIR_STEP_8 >= (PrimaryFacing.Current() - aim)) {
+							Status = SAM_FIRING;
+						}
+						PrimaryFacing.Set_Desired(aim);
 					}
 				}
 				return(1);
@@ -5212,6 +8410,13 @@ int BuildingClass::Do_MISSION_ATTACK(void)
 
 		return(Current_Mission_Control().AA_Delay() + Random_Pick(0, 2));
 
+	}
+
+	/*
+	**	A garrisoned civilian structure: every soldier inside fires on its own.
+	*/
+	if (Is_Garrison_Firing()) {
+		return(Garrison_Fire_AI());
 	}
 
 	if (TarCom == NULL) {
@@ -5368,6 +8573,17 @@ int BuildingClass::Do_MISSION_HARVEST(void)
 }
 
 
+// The reload rate of the aircraft this building is serving, which may set its own ReloadRate=.
+static double Contact_Reload_Rate(BuildingClass * building)
+{
+	RadioClass * contact = building->Contact_With_Whom();
+	if (contact != NULL && contact->RTTI == RTTI_AIRCRAFT) {
+		return(((AircraftClass *)contact)->Class->Reload_Rate());
+	}
+	return(Rule->ReloadRate);
+}
+
+
 /***********************************************************************************************
  * BuildingClass::Mission_Repair -- Handles the repair (active) state for building.            *
  *                                                                                             *
@@ -5426,8 +8642,14 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 				IsReadyToCommence = false;
 				BuildingStage.Set_Stage(0);
 				BuildingStage.Set_Rate(1);
-				Ammo--;
-				Ammo = std::max(Ammo, 0);
+				/*
+				**	A hospital with Ammo=-1 (the RA2 tech hospital) treats patients without
+				**	limit; a positive Ammo is a fixed number of treatments, as in stock TS.
+				*/
+				if (Class->MaxAmmo > 0) {
+					Ammo--;
+					Ammo = std::max(Ammo, 0);
+				}
 				break;
 
 			case DURING:
@@ -5724,7 +8946,7 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 					Begin_Mode(BSTATE_ACTIVE);
 					Contact_With_Whom()->Assign_Mission(MISSION_SLEEP);
 					Status = DURING;
-					return(int(Rule->ReloadRate * TICKS_PER_MINUTE)); //return(1);
+					return(int(Contact_Reload_Rate(this) * TICKS_PER_MINUTE)); //return(1);
 				}
 				if (In_Radio_Contact()) {
 					Contact_With_Whom()->Advance_Waypoint_Path();
@@ -5772,7 +8994,7 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 //						time = (TICKS_PER_SECOND*3) - time;
 						//IsReadyToCommence = false;
 						//return(time);
-						return(int(Rule->ReloadRate * TICKS_PER_MINUTE)); //return(1);
+						return(int(Contact_Reload_Rate(this) * TICKS_PER_MINUTE)); //return(1);
 					}
 				//}
 				break;
@@ -5973,7 +9195,7 @@ int BuildingClass::Do_MISSION_MISSILE(void)
 							if (Is_Turret_Equipped()) {
 								IsInRecoilState = true;
 							}
-							Sound_Effect((VocType)weap->Sound.Pick(NonCriticalRandomNumber), Fire_Coord(0));
+							Sound_Effect((VocType)weap->Sound.Pick(NonCriticalRandomNumber), Fire_Coord(0), WORLD_WEAPON, weap->Name());
 							Status = DONE;
 							return(1);
 						} else {
@@ -6135,8 +9357,15 @@ int BuildingClass::Pip_Count(void) const
 void BuildingClass::Death_Announcement(TechnoClass const * source) const
 {
 	if (source != NULL && House->Is_Player_Control()) {
-		LastRadarEventCell = Destination_Coord().As_Cell();
-		Speak(VOX_STRUCTURE_DESTROYED);
+		// The original game never announced a destroyed structure, so only the new lines speak here.
+		VoxType voice = Extended_Voice_Or(Structure_Lost_Line(this, true), VOX_NONE);
+		if (Is_Extended_Voice_Ready(VOX_LAST_STRUCTURE) && Is_Last_Structure_Left(this)) {
+			voice = VOX_LAST_STRUCTURE;
+		}
+		if (voice != VOX_NONE) {
+			LastRadarEventCell = Destination_Coord().As_Cell();
+			Speak(voice);
+		}
 	}
 }
 
@@ -6188,6 +9417,12 @@ DirType BuildingClass::Fire_Direction(void) const
  *=============================================================================================*/
 int BuildingClass::Do_MISSION_UNLOAD(void)
 {
+	if (Class->CanBeOccupied && Cargo.How_Many() > 0) {
+		Evacuate_Garrison();
+		Assign_Mission(MISSION_GUARD);
+		return(1);
+	}
+
 	if (Class->IsWeaponsFactory) {
 		Cell exitcell(Class->ExitList[8]);
 		Coord coord(exitcell + PositionCell);
@@ -6367,7 +9602,7 @@ int BuildingClass::Do_MISSION_OPEN(void)
 						Door.Reverse();
 					} else {
 						Door.Open_Door(Class->DeployTime);
-						Sound_Effect(Rule->GateDownSound, PositionCoord);
+						Sound_Effect(Class->GateDownSound != VOC_NONE ? Class->GateDownSound : Rule->GateDownSound, PositionCoord);
 						Rect redrawrect = Get_Render_Rect();
 						TacticalMap->Register_Dirty_Area(redrawrect);
 					}
@@ -6379,7 +9614,7 @@ int BuildingClass::Do_MISSION_OPEN(void)
 			case START_CLOSING:
 				Door.Close_Door(Class->DeployTime);
 				Status = CLOSING;
-				Sound_Effect(Rule->GateUpSound, PositionCoord);
+				Sound_Effect(Class->GateUpSound != VOC_NONE ? Class->GateUpSound : Rule->GateUpSound, PositionCoord);
 				return(0);
 
 			case OPEN:
@@ -6439,6 +9674,13 @@ int BuildingClass::Do_MISSION_OPEN(void)
  *=============================================================================================*/
 int BuildingClass::Power_Output(void) const
 {
+	/*
+	**	A garrisonable civilian structure is never part of anyone's base: whoever holds it
+	**	gets neither its power nor its drain.
+	*/
+	if (Class->CanBeOccupied) {
+		return(0);
+	}
 	int power = Class->Power;
 	if (UpgradeLevel != 0) {
 		for (int i = 0; i < BUILDING_UPGRADE_MAX; i++) {
@@ -6464,6 +9706,9 @@ int BuildingClass::Power_Output(void) const
 /// <returns>Returns with the amount of power drained from the owning house.</returns>
 int BuildingClass::Power_Drain(void) const
 {
+	if (Class->CanBeOccupied) {
+		return(0);
+	}
 	if (IsOn) {
 		int drain = Class->Drain;
 		if (UpgradeLevel != 0) {
@@ -6921,7 +10166,7 @@ void BuildingClass::Read_INI(CCINIClass const & ini)
 		/*
 		**	2nd token: building name.
 		*/
-		classid = BuildingTypeClass::From_Name(strtok(NULL, ","));
+		classid = BuildingTypeClass::Scenario_Placed_Type(BuildingTypeClass::From_Name(strtok(NULL, ",")));
 
 		if (classid != STRUCT_NONE) {
 			int	strength;
@@ -7225,6 +10470,9 @@ void BuildingClass::Factory_AI(void)
 			*/
 			case 2:
 				House->Just_Built(product);
+				if (product->RTTI == RTTI_INFANTRY) {
+					((InfantryClass *)product)->Take_Soldier_Variant();
+				}
 //				fact->Completed();
 				Factory->Completed();
 //				delete fact;
@@ -7265,7 +10513,7 @@ void BuildingClass::Factory_AI(void)
 				**	money available. In cases where there is no practical money left, then
 				**	production can never complete -- don't bother starting it.
 				*/
-				if (House->IsStarted && House->Available_Money() > 10) {
+				if (House->IsStarted && House->Available_Money() > 10 && !(Class->IsTechBuilding && AIFix::Tech_Factories_Idle())) {
 					TechnoTypeClass const * techno = House->Suggest_New_Object(Class->ToBuild, false);
 
 					/*
@@ -7310,7 +10558,7 @@ void BuildingClass::Factory_AI(void)
 void BuildingClass::Charging_AI(void)
 {
 	if (PrimaryWeapon != NULL && PrimaryWeapon->IsElectric && BState != BSTATE_CONSTRUCTION) {
-		if (TarCom != NULL && House->Power_Fraction() >= 1 && IsOn) {
+		if (TarCom != NULL && (House->Power_Fraction() >= 1 || (RuleGate::Charge_Through_Low_Power() && Rule->ChargeThroughLowPower)) && IsOn) {
 			if (!IsCharged) {
 				if (IsCharging) {
 					BuildingStage.Graphic_Logic();
@@ -7598,8 +10846,11 @@ int BuildingClass::How_Many_Survivors(void) const
  *=============================================================================================*/
 void const * BuildingClass::Get_Image_Data(void) const
 {
-	if (BState == BSTATE_CONSTRUCTION) {
-		return(Class->Get_Buildup_Data());
+	if (BState == BSTATE_CONSTRUCTION || CurrentMission == MISSION_CONSTRUCTION || MissionQueue == MISSION_CONSTRUCTION) {
+		void const * buildup = Class->Get_Buildup_Data();
+		if (buildup != NULL) {
+			return(buildup);
+		}
 	}
 	return(Class->Get_Image_Data());
 }
@@ -7666,6 +10917,11 @@ bool BuildingClass::Remove_Upgrade(void)
 		super = true;
 	}
 
+	// A Threat Rating Node sold off its host is gone for good.
+	if (Upgrades[UpgradeLevel-1] != NULL && Upgrades[UpgradeLevel-1]->IsThreatNode && House->Is_Threat_Node_Host(this)) {
+		House->Threat_Node_Lost(false);
+	}
+
 	if (Upgrades[UpgradeLevel-1] != NULL && Upgrades[UpgradeLevel-1]->IsTurretEquipped) {
 		End_Anim(BANIM_TURRET);
 		Upgrades[UpgradeLevel-1] = NULL;
@@ -7694,6 +10950,10 @@ bool BuildingClass::Remove_Upgrade(void)
 /// <param name="delay">The delay in game frames before the animation begins.</param>
 void BuildingClass::Begin_Anim(BAnimType anim, bool damaged, int delay)
 {
+	if (Class->AnimData[anim].PoweredLight && Powered_Anims_Held()) {
+		return;
+	}
+
 	char const * name = NULL;
 	if (damaged) {
 		name = Class->AnimData[anim].AnimDamaged ;
@@ -7758,6 +11018,9 @@ void BuildingClass::Create_Anim(char const * name, BAnimType anim, bool damaged,
 			AnimClass * oldanim = Anims[anim];
 			Anims[anim] = NULL;
 			delete oldanim;
+			if (Class->AnimData[anim].Powered && Powered_Anims_Held()) {
+				animptr->Disable();
+			}
 		}
 
 		Anims[anim] = animptr;
@@ -7789,7 +11052,7 @@ void BuildingClass::Detach_Anim(AnimClass * anim)
 				Anims[i] = NULL;
 				if (i == BANIM_SPECIAL_ONE && Class->IsCanUnitRepair) {
 					if (In_Radio_Contact() && Mission == MISSION_REPAIR) {
-						Begin_Anim(BANIM_SPECIAL_TWO, false);
+						Begin_Anim(BANIM_SPECIAL_TWO, HealthRatio <= Rule->ConditionYellow);
 					}
 				}
 				break;
@@ -7874,8 +11137,8 @@ void BuildingClass::Set_Anim_Drawer(ConvertClass * drawer, int brightness)
 /// </summary>
 void BuildingClass::Update_Anim_Appearance(void)
 {
-	Brightness = Apparent_Brightness(Get_Cell_Ptr()->Brightness);
-	ConvertClass * converter = ColorSchemes[House->Scheme]->Converter;
+	Brightness = Apparent_Brightness(Get_Cell_Ptr()->TileBrightness);
+	ConvertClass * converter = Object_Converter();
 	Set_Anim_Drawer(converter, Brightness);
 	Set_Anim_Translucency(TranslucencyLevel);
 }
@@ -7884,20 +11147,82 @@ void BuildingClass::Update_Anim_Appearance(void)
 /// <summary>
 /// Sets the translucency of this building's animations.
 /// This routine keeps the attached animations as transparent as the building they
-/// belong to. A building that has faded from sight pushes its animations one step
-/// further so that they disappear along with it.
+/// belong to. A building hidden from the local player keeps its animations off.
 /// </summary>
 /// <param name="translucency">The translucency level to apply.</param>
 void BuildingClass::Set_Anim_Translucency(int translucency)
 {
 	int trans = translucency;
-	if (trans == 15 && Visual_Character() == VISUAL_HIDDEN) {
+	if (MainWindow && !Debug_Map && Visual_Character() == VISUAL_HIDDEN) {
 		trans = 16;
 	}
 
 	for (int i = 0; i < BANIM_COUNT; i++) {
 		if (Anims[i] != NULL) {
 			Anims[i]->TranslucencyLevel = trans;
+		}
+	}
+}
+
+
+/// <summary>
+/// Hooks this building back to the light it owns, or makes one if none is left.
+/// A save drops the pointer, so power changes after a load would otherwise leave
+/// the loaded light running with no owner.
+/// </summary>
+void BuildingClass::Restore_Light_Source(void)
+{
+	if (Class == NULL || Class->LightIntensity == 0) {
+		return;
+	}
+
+	Coord center = Center_Coord();
+	if (LightSource == NULL) {
+		for (int i = 0; i < LightSources.Count(); i++) {
+			LightSourceClass * light = LightSources[i];
+			if (light != NULL && light->Position.X == center.X && light->Position.Y == center.Y) {
+				LightSource = light;
+				break;
+			}
+		}
+	}
+
+	if (LightSource == NULL) {
+		LightSource = new LightSourceClass(center, Class->LightVisibility, Class->LightIntensity, Class->LightRedTint, Class->LightGreenTint, Class->LightBlueTint);
+	}
+
+	if (IsPoweredOn) {
+		LightSource->Enable();
+	} else {
+		LightSource->Disable(false);
+	}
+}
+
+
+/// <summary>
+/// Repaints the tiles under this building so a skipped draw cannot leave its last frame.
+/// Buildings are laid into the cached tile surface; hiding one without this pass leaves
+/// the structure standing for every house that should no longer see it.
+/// </summary>
+void BuildingClass::Refresh_Hidden_Footprint(void)
+{
+	if (TacticalMap == NULL) {
+		return;
+	}
+
+	IsToDisplay = true;
+	TacticalMap->Register_Dirty_Area(Get_Render_Rect(), true);
+
+	Cell const * list = Occupy_List();
+	if (list == NULL) {
+		return;
+	}
+
+	while (*list != REFRESH_EOL) {
+		Cell cell = PositionCell + *list++;
+		if (Map.Is_Valid(cell)) {
+			Map[cell].Register_For_Redraw();
+			TacticalMap->Flag_Cell(Map[cell]);
 		}
 	}
 }
@@ -7992,8 +11317,9 @@ void BuildingClass::Power_On(void)
 		Toggle_Laser_Fence_Post(false);
 	}
 
+	bool const held = Powered_Anims_Held();
 	for (int i = 0; i < BANIM_COUNT; i++) {
-		if (Class->AnimData[i].Powered && Anims[i] != NULL) {
+		if (Class->AnimData[i].Powered && Anims[i] != NULL && !held) {
 			Anims[i]->Enable();
 		}
 	}
@@ -8012,7 +11338,7 @@ void BuildingClass::Power_Off(void)
 	Adjust_House_Power(House);
 
 	if (LightSource) {
-		LightSource->Disable();
+		LightSource->Disable(false);
 	}
 
 	Disable_Cloak_Generator();
@@ -8024,6 +11350,8 @@ void BuildingClass::Power_Off(void)
 	for (int i = 0; i < BANIM_COUNT; i++) {
 		if (Class->AnimData[i].Powered && Anims[i] != NULL) {
 			Anims[i]->Disable();
+		} else if (Class->AnimData[i].PoweredLight && RuleGate::Disabled_Structure_Anims_Hold()) {
+			End_Anim((BAnimType)i);
 		}
 	}
 }
@@ -8052,6 +11380,80 @@ bool BuildingClass::Open_Gate(void)
 
 	return(false);
 
+}
+
+
+/// <summary>
+/// Pushes back the moment an open gate will start to close, so it stays up for a unit that is
+/// still on its way.
+/// </summary>
+void BuildingClass::Hold_Gate_Open(void)
+{
+	if (Class->IsGate && Mission == MISSION_OPEN && (Status == 1 || Status == 2)) {
+		GateTimer = int(Class->GateCloseDelay * TICKS_PER_MINUTE);
+	}
+}
+
+
+/// <summary>
+/// Opens friendly gates ahead of the units that are about to use them.
+/// Units used to ask for a gate only on reaching its cell and then wait for it to open. Here
+/// every few frames each moving friendly ground unit's planned path is read a few cells ahead
+/// (the path is what it will actually walk, so a unit that merely passes close by does not
+/// trigger anything) and a gate on it is told to open, so it is up by the time the unit
+/// arrives. Fast vehicles look further ahead than infantry. A gate already open is kept open
+/// while a unit is still coming. Enemy gates are left alone, as in MapClass::Try_Open_Gate.
+/// Derived each pass from the units' paths, so nothing is saved; the work is spread over
+/// frames and does nothing on a map with no gates, or without [General] AnticipateGates.
+/// </summary>
+void BuildingClass::Anticipate_Gates(void)
+{
+	if (!Rule->AnticipateGates || Frame % 3 != 0) {
+		return;
+	}
+
+	bool any_gate = false;
+	for (int index = 0; index < Buildings.Count() && !any_gate; index++) {
+		BuildingClass * gate = Buildings[index];
+		any_gate = gate != NULL && gate->Class->IsGate && !gate->IsInLimbo && gate->Strength > 0;
+	}
+	if (!any_gate) {
+		return;
+	}
+
+	auto look = [](FootClass * foot) {
+		if (foot == NULL || foot->IsInLimbo || foot->Strength <= 0 || foot->NavCom == NULL) {
+			return;
+		}
+		if (foot->Path[0] == FACING_NONE) {
+			return;
+		}
+
+		int const ahead = foot->RTTI == RTTI_UNIT ? 12 : 6;
+		Cell cell = foot->Center_Coord().As_Cell();
+		for (int step = 0; step < ahead && step < (int)ARRAY_SIZE(foot->Path); step++) {
+			FacingType face = foot->Path[step];
+			if (face == FACING_NONE || face < FACING_FIRST || face >= FACING_COUNT) {
+				break;
+			}
+			cell = Adjacent_Cell(cell, face);
+			if (!Map.In_Radar(cell)) {
+				break;
+			}
+			BuildingClass * gate = Map[cell].Get_Gate();
+			if (gate != NULL && !gate->IsInLimbo && gate->Strength > 0 && gate->House->Is_Ally(foot)) {
+				if (gate->Is_Gate_Open()) {
+					gate->Hold_Gate_Open();
+				} else {
+					gate->Open_Gate();
+				}
+				break;
+			}
+		}
+	};
+
+	for (int index = 0; index < Units.Count(); index++) look(Units[index]);
+	for (int index = 0; index < Infantry.Count(); index++) look(Infantry[index]);
 }
 
 
@@ -8147,7 +11549,574 @@ WeaponDataStruct const * BuildingClass::Get_Class_Weapon_Data(int which) const
 			}
 		}
 	}
+
+	if (which == 0 && Is_Garrison_Firing()) {
+		static WeaponDataStruct s_garrison_weapon_data;
+		FootClass * occ = Cargo.Attached_Object();
+		if (occ != NULL) {
+			WeaponTypeClass * wtype = NULL;
+			if (GarrisonShooterHost == this && GarrisonShooter != NULL) {
+
+				/*
+				**	One occupant is taking its shot right now: answer with its weapon.
+				*/
+				wtype = Garrison_Occupant_Weapon(GarrisonShooter);
+			} else {
+
+				/*
+				**	Otherwise the structure is described by the longest reaching weapon among
+				**	its occupants (first in cargo order on a tie), so that target acquisition
+				**	and range checks consider everything any soldier inside could hit.
+				*/
+				int best = -1;
+				for (ObjectClass const * o = occ; o != NULL; o = o->Next) {
+					if (o->RTTI != RTTI_INFANTRY) continue;
+					WeaponTypeClass * w = Garrison_Occupant_Weapon(static_cast<InfantryClass const *>(o));
+					if (w != NULL && w->Range > best) {
+						best = w->Range;
+						wtype = w;
+					}
+				}
+			}
+			if (wtype == NULL) {
+				WeaponType wt = WeaponTypeClass::From_Name("UCM1Carbine");
+				if (wt == WEAPON_NONE) {
+					wt = WeaponTypeClass::From_Name("Minigun");
+				}
+				if (wt != WEAPON_NONE && (int)wt < Weapons.Count()) {
+					wtype = Weapons[(int)wt];
+				}
+			}
+			if (wtype != NULL) {
+				s_garrison_weapon_data.Weapon = wtype;
+				s_garrison_weapon_data.FireFLH = TPoint3D<int>(0, 0, 32);
+				s_garrison_weapon_data.BarrelLength = 0;
+				s_garrison_weapon_data.BarrelThickness = 0;
+				return(&s_garrison_weapon_data);
+			}
+		}
+	}
+
 	return(BASECLASS::Get_Class_Weapon_Data(which));
+}
+
+
+/***********************************************************************************************
+ * BuildingClass::Fire_At -- Fires weapon at target specified.                                 *
+ *                                                                                             *
+ * INPUT:   target -- Target to fire at.                                                       *
+ *          which  -- Which weapon slot to fire (0=primary).                                   *
+ *                                                                                             *
+ * OUTPUT:  Returns pointer to the bullet created.                                             *
+ *=============================================================================================*/
+BulletClass * BuildingClass::Fire_At(AbstractClass * target, int which)
+{
+	BulletClass * bullet = BASECLASS::Fire_At(target, which);
+	if (bullet != NULL && Class != NULL && Class->CanBeOccupied && Cargo.How_Many() > 0) {
+		AnimType anim_type = AnimTypeClass::From_Name("GUNFIRE");
+		if (anim_type != ANIM_NONE && (int)anim_type < AnimTypes.Count()) {
+			new AnimClass(AnimTypes[anim_type], Fire_Coord(which));
+		}
+
+		/*
+		**	TechnoClass::Fire_At already played the weapon's Report sound. Occupy weapons whose
+		**	Report names a sound this game does not have (RA2 names such as GUN11) parse to an
+		**	empty list and would fire silently, so fall back to the occupant's own primary
+		**	weapon report, and finally to the standard infantry rifle report.
+		*/
+		WeaponTypeClass const * weapon = Get_Class_Weapon_Data(which)->Weapon;
+		if (weapon != NULL && weapon->Sound.Count() == 0) {
+			VocType voc = VOC_NONE;
+			char const * context = weapon->Name();
+			if (GarrisonShooterHost == this && GarrisonShooter != NULL) {
+				WeaponDataStruct const * own = GarrisonShooter->Get_Class_Weapon_Data(0);
+				if (own != NULL && own->Weapon != NULL && own->Weapon->Sound.Count() > 0) {
+					voc = (VocType)own->Weapon->Sound.Pick(SoundRandomSeed);
+					context = own->Weapon->Name();
+				}
+			}
+			if (voc == VOC_NONE) {
+				static bool _looked = false;
+				static VocType _rifle = VOC_NONE;
+				if (!_looked) {
+					_looked = true;
+					VocClass * rifle = VocClass_From_Name("INFGUN3");
+					if (rifle != NULL) _rifle = rifle->Voc_Type();
+				}
+				voc = _rifle;
+			}
+			if (voc != VOC_NONE) {
+				Sound_Effect(voc, Fire_Coord(which), WORLD_WEAPON, context);
+			}
+		}
+	}
+	return(bullet);
+}
+
+
+/// <summary>
+/// Is this a garrisoned civilian structure whose occupants fire out of it?
+/// </summary>
+bool BuildingClass::Is_Garrison_Firing(void) const
+{
+	return(Class != NULL && Class->CanBeOccupied && Class->CanOccupyFire && Cargo.How_Many() > 0);
+}
+
+
+/// <summary>
+/// Weapon range of a garrisoned structure: 120% of the occupant weapon's range (the shooter
+/// taking its shot, otherwise the longest reaching occupant).
+/// </summary>
+int BuildingClass::Weapon_Range(int which) const
+{
+	if (which == 0 && Is_Garrison_Firing()) {
+		return(Garrison_Range(Get_Class_Weapon_Data(0)->Weapon));
+	}
+	return(BASECLASS::Weapon_Range(which));
+}
+
+
+/// <summary>
+/// Range check for a garrisoned structure. Each occupant reaches 120% of its weapon's range,
+/// measured from the structure's center (plus the usual allowance for a target building's
+/// size). With no shooter selected, the target counts as in range if any occupant reaches it.
+/// </summary>
+bool BuildingClass::In_Range(AbstractClass * target, int which) const
+{
+	if (target == NULL || which != 0 || !Is_Garrison_Firing()) {
+		return(BASECLASS::In_Range(target, which));
+	}
+
+	Coord coord = Center_Coord();
+	Coord tcoord = target->Center_Coord();
+	int dist = (coord - tcoord).Length();
+	int bonus = 0;
+	BuildingClass const * building = target->As_BuildingClass();
+	if (building != NULL) {
+		bonus = (building->Class->Width() + building->Class->Height()) * (CELL_LEPTON_W / 4);
+	}
+
+	for (ObjectClass const * o = Cargo.Attached_Object(); o != NULL; o = o->Next) {
+		if (o->RTTI != RTTI_INFANTRY) continue;
+		InfantryClass const * inf = static_cast<InfantryClass const *>(o);
+		if (GarrisonShooterHost == this && GarrisonShooter != NULL && inf != GarrisonShooter) continue;
+		WeaponTypeClass const * weapon = Garrison_Occupant_Weapon(inf);
+		if (weapon == NULL) continue;
+		if (weapon->MinimumRange != 0 && dist < weapon->MinimumRange) continue;
+		int range = Garrison_Range(weapon) - CELL_LEPTON / 3 + bonus;
+		if (dist <= range) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Attack handling for a garrisoned structure: every occupant is one shooter. The occupants
+/// are walked in cargo order and each one that has re-armed and can reach the target fires
+/// its own occupy weapon from its own spot on the structure. Each soldier's re-arm countdown
+/// is kept in that soldier's own (saved) Arm timer and its burst position in its own
+/// BurstIndex, so no new structure state is needed and every peer fires the same shots in
+/// the same order.
+/// </summary>
+/// <returns>Returns with the number of game frames to delay before calling again.</returns>
+int BuildingClass::Garrison_Fire_AI(void)
+{
+	if (TarCom == NULL) {
+		Assign_Target(NULL);
+		Assign_Mission(MISSION_GUARD);
+		Commence();
+		return(1);
+	}
+
+	IsReadyToCommence = true;
+
+	bool any_reaches = false;
+	double const firepower_bias = FirepowerBias;
+	int const burst_index = BurstIndex;
+	int slot = 0;
+
+	for (ObjectClass * o = Cargo.Attached_Object(); o != NULL && TarCom != NULL; o = o->Next, slot++) {
+		if (o->RTTI != RTTI_INFANTRY) continue;
+		InfantryClass * inf = static_cast<InfantryClass *>(o);
+
+		GarrisonShooterHost = this;
+		GarrisonShooter = inf;
+		GarrisonShooterSlot = slot;
+
+		/*
+		**	The structure's own re-arm timer plays no part in garrison fire; the soldier's
+		**	timer below is what paces each shooter.
+		*/
+		Arm = 0;
+		FireErrorType fire = Can_Fire(TarCom, 0);
+
+		if (fire == FIRE_CLOAKED) {
+			Do_Uncloak();
+			fire = Can_Fire(TarCom, 0);
+		}
+
+		if (fire == FIRE_OK) {
+			any_reaches = true;
+			if (inf->Arm == 0) {
+
+				/*
+				**	The soldier's veterancy drives its firepower (and, through Rearm_Delay, its
+				**	rate of fire); its burst position travels with it.
+				*/
+				if (inf->Has_Ability(ABILITY_FIREPOWER) && !Has_Ability(ABILITY_FIREPOWER)) {
+					FirepowerBias = firepower_bias * (Rule->VeteranCombat + 1.0);
+				}
+				BurstIndex = inf->BurstIndex;
+				Coord const aimed = TarCom->Center_Coord();
+				if (Fire_At(TarCom, 0) != NULL) {
+					inf->Arm = (int)Arm;
+					Garrison_Note_Shot(this, aimed, Garrison_Occupant_Weapon(inf));
+				}
+				inf->BurstIndex = BurstIndex;
+				FirepowerBias = firepower_bias;
+			}
+		} else if (fire == FIRE_REARM || fire == FIRE_BUSY || fire == FIRE_FACING) {
+			any_reaches = true;
+		}
+	}
+
+	GarrisonShooterHost = NULL;
+	GarrisonShooter = NULL;
+	GarrisonShooterSlot = 0;
+	BurstIndex = burst_index;
+	Arm = 0;
+
+	if (TarCom != NULL && !any_reaches) {
+		Assign_Target(NULL);
+		Assign_Mission(MISSION_GUARD);
+		Commence();
+	}
+	return(1);
+}
+
+
+/// <summary>
+/// Shares a kill made by a garrisoned structure among the soldiers inside it, so that
+/// occupants gain experience for what they shoot. Each trainable occupant is credited an
+/// equal share of the victim's value, in cargo order.
+/// </summary>
+/// <param name="points">The point value of the victim.</param>
+/// <param name="victim_house">The house of the victim (allied kills earn nothing).</param>
+void BuildingClass::Garrison_Credit_Kill(int points, HouseClass const * victim_house)
+{
+	if (!Is_Garrison_Firing() || victim_house == NULL) return;
+
+	int count = 0;
+	for (ObjectClass const * o = Cargo.Attached_Object(); o != NULL; o = o->Next) {
+		if (o->Is_Techno() && static_cast<TechnoClass const *>(o)->TClass->IsTrainable) count++;
+	}
+	if (count == 0) return;
+
+	int share = points / count;
+	if (share <= 0) return;
+	for (ObjectClass * o = Cargo.Attached_Object(); o != NULL; o = o->Next) {
+		if (!o->Is_Techno()) continue;
+		TechnoClass * techno = static_cast<TechnoClass *>(o);
+		if (techno->TClass->IsTrainable && !victim_house->Is_Ally(techno->House)) {
+			int cost = techno->TClass->Cost_Of(techno->House);
+			if (cost > 0) {
+				techno->Veterancy.Made_A_Kill(cost, share);
+			}
+		}
+	}
+}
+
+
+/***********************************************************************************************
+ * BuildingClass::Max_Occupants -- Maximum garrison passenger capacity.                        *
+ *=============================================================================================*/
+int BuildingClass::Max_Occupants(void) const
+{
+	if (Class != NULL && Class->MaxNumberOccupants > 0) {
+		return(Class->MaxNumberOccupants);
+	}
+	return(5);
+}
+
+
+/***********************************************************************************************
+ * BuildingClass::Evacuate_Garrison -- Evacuate all occupants and revert ownership to neutral. *
+ *=============================================================================================*/
+void BuildingClass::Evacuate_Garrison(void)
+{
+	Eject_Garrison(true);
+}
+
+
+/// <summary>
+/// Finds the house an emptied civilian structure reverts to.
+/// The scenario house list is scanned in its fixed order (never by pointer), so every
+/// peer picks the same house. The Neutral house is preferred, then any civilian-side
+/// house, then Special. NULL means the scenario has none of them.
+/// </summary>
+static HouseClass * Find_Garrison_Revert_House(void)
+{
+	HouseClass * civilian = NULL;
+	HouseClass * special = NULL;
+	for (int index = 0; index < Houses.Count(); index++) {
+		HouseClass * housep = Houses[index];
+		if (housep == NULL || housep->Class == NULL) continue;
+		if (housep->Class->House == HOUSE_NEUTRAL || stricmp(housep->Class->IniName, "Neutral") == 0) {
+			return(housep);
+		}
+		if (civilian == NULL && housep->Class->Side == SIDE_CIVILIAN) {
+			civilian = housep;
+		}
+		if (special == NULL && stricmp(housep->Class->IniName, "Special") == 0) {
+			special = housep;
+		}
+	}
+	return(civilian != NULL ? civilian : special);
+}
+
+
+/// <summary>
+/// Can the given object garrison this structure right now?
+/// Shared by the mouse cursor query (InfantryClass::What_Action) and the radio protocol
+/// (RADIO_CAN_LOAD / RADIO_IM_IN) so both always agree. Pure query: no side effects.
+/// </summary>
+/// <returns>0 = refused, 1 = may enter, 2 = may enter by breaching an enemy garrison.</returns>
+int BuildingClass::Garrison_Entry_Type(TechnoClass const * occupant) const
+{
+	if (occupant == NULL || Class == NULL || !Class->CanBeOccupied) return(0);
+	if (!IsActive || IsInLimbo || Strength <= 0 || House == NULL) return(0);
+	if (occupant->RTTI != RTTI_INFANTRY) return(0);
+
+	InfantryClass const * inf = static_cast<InfantryClass const *>(occupant);
+	if (inf->Class == NULL || inf->House == NULL) return(0);
+	if (!inf->Class->IsOccupier && !inf->Class->IsAssaulter) return(0);
+	if (Mission == MISSION_DECONSTRUCTION || BState == BSTATE_CONSTRUCTION) return(0);
+	if (HealthRatio <= Rule->ConditionRed) return(0);
+
+	bool neutral = Is_Neutral_Or_Special_House(House);
+
+	/*
+	**	Enemy-held garrison: only an assaulter may go in (and clears it out).
+	*/
+	if (!neutral && !House->Is_Ally(occupant)) {
+		if (Cargo.How_Many() > 0 && inf->Class->IsAssaulter) {
+			return(2);
+		}
+		return(0);
+	}
+
+	if (!inf->Class->IsOccupier) return(0);
+	if (Cargo.How_Many() >= Max_Occupants()) return(0);
+	return(1);
+}
+
+
+/// <summary>
+/// Puts every occupant back on the map in the free cells bordering the structure.
+/// Cells are tried in a fixed order (foundation list, then facings) so every peer places
+/// the same soldier in the same spot. Anyone who cannot be placed stays inside (a dying
+/// structure then kills them through Kill_Cargo).
+/// </summary>
+/// <param name="revert_owner">Hand an empty structure back to its neutral owner?</param>
+void BuildingClass::Eject_Garrison(bool revert_owner)
+{
+	if (Class == NULL || !Class->CanBeOccupied) return;
+
+	if (Cargo.How_Many() > 0) {
+
+		/*
+		**	Collect the distinct cells that touch the foundation.
+		*/
+		enum { MAX_EXITS = 64 };
+		Cell exits[MAX_EXITS];
+		int exitcount = 0;
+		Cell base = Get_Cell();
+		Cell const * list = Class->Occupy_List(false);
+		while (list != NULL && *list != REFRESH_EOL && exitcount < MAX_EXITS) {
+			Cell fcell = base + *list++;
+			for (FacingType face = FACING_N; face < FACING_COUNT && exitcount < MAX_EXITS; face++) {
+				Cell adj = Adjacent_Cell(fcell, face);
+				if (!Map.In_Local_Radar(adj)) continue;
+				CellClass const & cref = Map[adj];
+				if (cref.Cell_Building() != NULL) continue;
+				bool dup = false;
+				for (int i = 0; i < exitcount; i++) {
+					if (exits[i] == adj) {
+						dup = true;
+						break;
+					}
+				}
+				if (!dup) exits[exitcount++] = adj;
+			}
+		}
+
+		FootClass * stuck[32];
+		int stuckcount = 0;
+		int next = 0;
+
+		while (Cargo.Is_Something_Attached()) {
+			FootClass * passenger = Cargo.Detach_Object();
+			if (passenger == NULL) break;
+
+			SpeedType speed = passenger->Techno_Type_Class()->Speed;
+			bool placed = false;
+			for (int tries = 0; tries < exitcount && !placed; tries++) {
+				int idx = (next + tries) % exitcount;
+				CellClass & cellref = Map[exits[idx]];
+				if (cellref.IsUnderBridge) continue;
+				if (!cellref.Is_Clear_To_Move(speed, true, false)) continue;
+				Coord coord = Map.Closest_Free_Spot(cellref.Cell_Coord());
+				FacingType face = FacingType(idx % FACING_COUNT);
+				if (passenger->Unlimbo(coord, Facing_Dir(face))) {
+					placed = true;
+					next = idx + 1;
+				}
+			}
+
+			if (placed) {
+				passenger->Assign_Target(NULL);
+				passenger->Assign_Destination(NULL);
+				passenger->Assign_Mission(MISSION_GUARD);
+				passenger->Commence();
+			} else if (stuckcount < 32) {
+				stuck[stuckcount++] = passenger;
+			} else {
+				Cargo.Attach(passenger);
+				break;
+			}
+		}
+
+		for (int i = 0; i < stuckcount; i++) {
+			Cargo.Attach(stuck[i]);
+		}
+		Mark(MARK_CHANGE);
+	}
+
+	if (Cargo.How_Many() == 0) {
+		Assign_Target(NULL);
+		if (revert_owner) {
+			HouseClass * neutral = Find_Garrison_Revert_House();
+			if (neutral != NULL && House != neutral) {
+				GarrisonTransferScope transfer;
+				Captured(neutral);
+			}
+		}
+		Assign_Mission(MISSION_GUARD);
+	}
+}
+
+
+/// <summary>
+/// Passes the warhead's GarrisonDamage share of a raw hit on this building to every occupant,
+/// through the occupant's own armour, house and veteran armour; a Tiberium-healing warhead heals
+/// the occupants Tiberium is kind to instead. An occupant it kills is credited to source and
+/// removed; an emptied building reverts to neutral as after an assault.
+/// </summary>
+void BuildingClass::Hurt_Garrison(int damage, WarheadTypeClass const * warhead, TechnoClass * source)
+{
+	if (damage <= 0 || warhead == NULL || warhead->GarrisonDamage <= 0 || Class == NULL || !Class->CanBeOccupied || Cargo.How_Many() == 0) return;
+
+	// Garrison_Fire_AI still points at an occupant while it takes its shot.
+	if (GarrisonShooterHost == this && GarrisonShooter != NULL) return;
+
+	// What spares an object on the map (TechnoClass::Take_Damage) spares an occupant too.
+	if (source != NULL && GameModes::Truce_Between(source->House, House)) return;
+
+	enum { MAX_HELD = 64 };
+	FootClass * held[MAX_HELD];
+	int count = 0;
+	for (ObjectClass * object = Cargo.Attached_Object(); object != NULL && object->Is_Foot() && count < MAX_HELD; object = object->Next) {
+		held[count++] = static_cast<FootClass *>(object);
+		if (count >= Cargo.How_Many()) break;
+	}
+
+	bool killed = false;
+	for (int i = 0; i < count; i++) {
+		FootClass * foot = held[i];
+		if (foot->Strength <= 0 || foot->Class_Of()->IsImmune) continue;
+		int const max_strength = (int)foot->Techno_Type_Class()->MaxStrength;
+		int const armoured = Modify_Damage(damage, warhead, foot->Class_Of()->Armor, 0);
+		if (armoured <= 0) continue;
+
+		if (warhead->TiberiumFriendlyHeal > 0 && foot->Is_Tiberium_Friendly()) {
+			int const heal = std::max(1, (int)(armoured * warhead->GarrisonDamage * warhead->TiberiumFriendlyHeal / warhead->DamageSplit + 0.5));
+			foot->Strength = std::min(max_strength, foot->Strength + heal);
+			continue;
+		}
+
+		if (Cheats::Is_On(foot->House, CHEAT_GOD_MODE)) continue;
+		double share = armoured * warhead->GarrisonDamage / (foot->House->ArmorBias * foot->ArmorBias * warhead->DamageSplit);
+		if (foot->Has_Ability(ABILITY_STRONGER)) {
+			share /= Rule->VeteranArmor + 1.0;
+		}
+		int const hurt = std::max(1, (int)(share + 0.5));
+		if (hurt < foot->Strength) {
+			foot->Strength -= hurt;
+			continue;
+		}
+
+		Cargo.Detach(foot);
+		foot->Remove_From_Team();
+		foot->Record_The_Kill(source);
+		delete foot;
+		killed = true;
+	}
+
+	if (killed) {
+		Mark(MARK_CHANGE);
+		if (Cargo.How_Many() == 0) {
+			Eject_Garrison(true);
+		}
+	}
+}
+
+
+/// <summary>
+/// Re-arm delay. While a garrison occupant takes its shot (Garrison_Fire_AI), the delay is
+/// that soldier's: its occupy weapon's burst delay or ROF, scaled by the house ROF bias and
+/// by the soldier's own veteran rate-of-fire ability. Otherwise the normal rules apply.
+/// </summary>
+int BuildingClass::Rearm_Delay(int which) const
+{
+	if (which == 0 && GarrisonShooterHost == this && GarrisonShooter != NULL && Is_Garrison_Firing()) {
+		WeaponTypeClass const * weapon = Get_Class_Weapon_Data(0)->Weapon;
+		if (weapon == NULL) {
+			return(1);
+		}
+		if (BurstIndex < weapon->Burst) {
+			int delay = -1;
+			if (BurstIndex > 0 && BurstIndex <= 4) {
+				delay = weapon->BurstDelay[BurstIndex - 1];
+			}
+			if (delay == -1) delay = Random_Pick(3, 5);
+			return(delay);
+		}
+		int delay = weapon->ROF * House->ROFBias + Random_Pick(0, 2);
+		if (GarrisonShooter->Has_Ability(ABILITY_ROF)) {
+			delay = (1.0 / (Rule->VeteranROF + 1.0)) * delay;
+		}
+		return(std::max(delay, 1));
+	}
+	return(BASECLASS::Rearm_Delay(which));
+}
+
+
+/***********************************************************************************************
+ * BuildingClass::Draw_Pips -- Draw occupant pips in owning house color when selected.         *
+ *=============================================================================================*/
+void BuildingClass::Draw_Pips(Point2D const & bottomleft, Point2D const & center, Rect const & rect) const
+{
+	if (Class != NULL && Class->CanBeOccupied && Cargo.How_Many() > 0) {
+		/*
+		**	The garrison marker (per-occupant pips) is drawn
+		**	permanently by Draw_Overlays whenever the structure is occupied, so the
+		**	selection-time pip row would only duplicate it.
+		*/
+		return;
+	}
+	BASECLASS::Draw_Pips(bottomleft, center, rect);
 }
 
 
@@ -8625,6 +12594,9 @@ void BuildingClass::Toggle_Laser_Fence_Post(bool force)
 /// <returns>Returns with the coordinate that the projectile should appear at.</returns>
 Coord BuildingClass::Fire_Coord(int slot) const
 {
+	if (slot == 0 && GarrisonShooterHost == this && GarrisonShooter != NULL) {
+		return(Turret_Coord(0));
+	}
 	if (Class->PrimaryFirePixelOffset != Point2D(0xFFFF, 0xFFFF)) {
 		Coord pt(TacticalMap->Pixel_To_Lepton(Class->PrimaryFirePixelOffset), 0);
 		return(Render_Coord() + pt);
@@ -8652,6 +12624,31 @@ Coord BuildingClass::Fire_Coord(int slot) const
 /// <returns>Returns with the coordinate that the projectile should appear at.</returns>
 Coord BuildingClass::Turret_Coord(int slot) const
 {
+	/*
+	**	A garrison occupant shoots from its own window: the firing slit of the barricade its
+	**	cargo slot mans (Garrison_Muzzle_Coord). A type without barricade slots falls back to
+	**	one of nine fixed spots spread over the footprint (corners first, then edge midpoints,
+	**	then the middle), raised to about half the structure's height. Both are pure integer
+	**	math on type data, so every peer launches the shot from the same place.
+	*/
+	if (slot == 0 && GarrisonShooterHost == this && GarrisonShooter != NULL) {
+		Coord muzzle;
+		if (Garrison_Muzzle_Coord(this, GarrisonShooterSlot, muzzle)) {
+			return(muzzle);
+		}
+		static int const _spot[9][2] = {
+			{-1, -1}, {1, 1}, {1, -1}, {-1, 1}, {0, -1}, {0, 1}, {-1, 0}, {1, 0}, {0, 0}
+		};
+		int index = GarrisonShooterSlot % 9;
+		int halfx = (Class->Width() * CELL_LEPTON) / 3;
+		int halfy = (Class->Height() * CELL_LEPTON) / 3;
+		int z = std::clamp(Class->ZHeight * 100, (int)LEVEL_LEPTON_H, 4 * (int)LEVEL_LEPTON_H);
+		Coord coord = Center_Coord();
+		coord.X += _spot[index][0] * halfx;
+		coord.Y += _spot[index][1] * halfy;
+		coord.Z += z;
+		return(coord);
+	}
 	if (Class->PrimaryFirePixelOffset != Point2D(0xFFFF, 0xFFFF)) {
 		Coord pt(TacticalMap->Pixel_To_Lepton(Class->PrimaryFirePixelOffset), 0);
 		return(Render_Coord() + pt);
@@ -8811,6 +12808,16 @@ void BuildingClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(Brightness);
 	stream.Serialize(UpgradeLevel);
 	stream.Serialize(GateFrame);
+	if (stream.Version() >= 0x00022B) {
+		stream.Serialize(IsIonHijacked);
+	} else if (stream.Is_Loading()) {
+		IsIonHijacked = false;
+	}
+	if (stream.Version() >= SaveStamps::Build_Queue_Numbers) {
+		stream.Serialize(QueueNumber);
+	} else if (stream.Is_Loading()) {
+		QueueNumber = 0;
+	}
 }
 
 
@@ -8883,17 +12890,24 @@ void BuildingClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsCaptured);
 	crc(HasOpened);
 	crc(UnusedBuildingBool1);
+	if (IsIonHijacked) {
+		crc(IsIonHijacked);
+	}
 	crc(IsDamagedAnims);
 	crc(Brightness);
 	crc(UpgradeLevel);
+	if (QueueNumber != 0) {
+		crc(QueueNumber);
+	}
 }
 
 
 /// <summary>
 /// Determines how visible this building appears.
-/// A cloaked building is hidden outright unless the observer owns it or is sensing the
-/// cell it stands on, and a building part way through cloaking is drawn progressively
-/// dimmer. Anything not cloaked falls back to the normal object visibility rules.
+/// An unallied observer sees the fade and is shown nothing once the cloak is
+/// complete. A building part way through cloaking is drawn progressively dimmer
+/// for a house that may see it. Anything not cloaked falls back to the normal
+/// object visibility rules.
 /// </summary>
 /// <param name="raw">Should the answer be given for the specified house rather than for
 /// the local player?</param>
@@ -8901,6 +12915,18 @@ void BuildingClass::Compute_CRC(CRCEngine & crc) const
 /// <returns>Returns with the visual style the building should be rendered with.</returns>
 VisualType BuildingClass::Visual_Character(bool raw, HouseClass const * house) const
 {
+	bool hidden = (Cloak == CLOAKED || TranslucencyLevel > 10);
+	if (hidden) {
+		if (!raw && !Is_Cloak_Visible_To_Local_Player()) {
+			return(VISUAL_HIDDEN);
+		}
+		if (raw && house != NULL && house != House
+			&& !Map[Get_Coord().As_Cell()].Is_Sensed(house->HeapID)
+			&& !house->Is_Ally(House)) {
+			return(VISUAL_HIDDEN);
+		}
+	}
+
 	if (TranslucencyLevel != 0) {
 		if (TranslucencyLevel > 10) {
 			if (raw) {
@@ -8910,7 +12936,7 @@ VisualType BuildingClass::Visual_Character(bool raw, HouseClass const * house) c
 					}
 				}
 			} else {
-				if (IsOwnedByPlayer || Is_Sensed_By_Player() || !MainWindow || (Session.Type != GAME_NORMAL && House != NULL && PlayerPtr != NULL && PlayerPtr->Shares_View_With(House) && House->Shares_View_With(PlayerPtr))) {
+				if (Is_Cloak_Visible_To_Local_Player()) {
 					return(VISUAL_SHADOWY);
 				}
 			}
@@ -8956,7 +12982,8 @@ void Adjust_House_Power(HouseClass * house)
 			}
 
 			if (fraction >= 1.0) {
-				for (int banim = 0; banim < BANIM_COUNT; banim++) {
+				bool const held = bptr->Powered_Anims_Held();
+				for (int banim = 0; banim < BANIM_COUNT && !held; banim++) {
 					if (bptr->Class->AnimData[banim].Powered) {
 						if (bptr->Anims[banim] != NULL) {
 							bptr->Anims[banim]->Enable();
@@ -9024,8 +13051,9 @@ void BuildingClass::Disable_Cloak_Generator(void)
 
 /// <summary>
 /// Asks everything standing in the cell to reconsider cloaking.
-/// Use this routine after the cloak coverage of a cell has changed. Only the mobile
-/// occupants are given the chance; buildings look after their own cloaking.
+/// Use this routine after the cloak coverage of a cell has changed. Mobile
+/// occupants are asked to hide. A structure that is now hidden from the local
+/// player has its animations taken down and its footprint repainted.
 /// </summary>
 /// <param name="cellptr">Pointer to the cell whose occupants are to be prompted.</param>
 void Cloak_Cell_Occupiers(CellClass * cellptr)
@@ -9034,7 +13062,18 @@ void Cloak_Cell_Occupiers(CellClass * cellptr)
 	while (occupier != NULL) {
 		RTTIType rtti = occupier->RTTI;
 		if (rtti == RTTI_UNIT || rtti == RTTI_INFANTRY || rtti == RTTI_AIRCRAFT) {
-			((FootClass *)occupier)->Try_To_Cloak();
+			FootClass * foot = (FootClass *)occupier;
+			if (!RuleGate::Field_Uncloaks_Occupants() || cellptr->Is_Cloaked(foot->House->HeapID)) {
+				foot->Try_To_Cloak();
+			} else if (foot->Should_Uncloak()) {
+				foot->Do_Uncloak();
+			}
+		} else if (rtti == RTTI_BUILDING) {
+			BuildingClass * building = (BuildingClass *)occupier;
+			building->Set_Anim_Translucency(building->TranslucencyLevel);
+			if (building->Visual_Character() == VISUAL_HIDDEN) {
+				building->Refresh_Hidden_Footprint();
+			}
 		}
 		occupier = occupier->Next;
 	}
@@ -9062,6 +13101,9 @@ void BuildingClass::Cloaking_AI(bool fast)
 			TranslucencyLevel++;
 			if (TranslucencyLevel == 1 || TranslucencyLevel == 6 || TranslucencyLevel == 11) {
 				IsToDisplay = true;
+				if (Visual_Character() == VISUAL_HIDDEN) {
+					Refresh_Hidden_Footprint();
+				}
 			}
 			Set_Anim_Translucency(TranslucencyLevel);
 			if (TranslucencyLevel == 15) {
@@ -9228,6 +13270,35 @@ bool BuildingClass::Is_Powered_On(void) const
 
 
 /// <summary>
+/// Must this building's Powered= animations stand still and its PoweredLight= ones stay out?
+/// True under the Definitive rules while the building is not powered on (switched off, stunned by
+/// an EM pulse, or a consumer short of power); always false under the other rulesets, which keep
+/// the original restarts. Reads synced state only.
+/// </summary>
+bool BuildingClass::Powered_Anims_Held(void) const
+{
+	return(RuleGate::Disabled_Structure_Anims_Hold() && !Is_Powered_On());
+}
+
+
+/// <summary>
+/// Render-only: true when this structure's lamps and blinking light art should be dark, that is
+/// when it is switched off, stunned, dead, or a power consumer while its house is short of power.
+/// A powered lamp type (a light post: Powered=yes with a LightIntensity) follows power only when a
+/// factory built it (PurchasePrice is set by FactoryClass::Set and is 0 for map-placed structures);
+/// map-placed posts keep the original rule, their own on/off state. Reads synced state and changes none.
+/// </summary>
+bool BuildingClass::Lights_Dark(void) const
+{
+	if (!IsOn || StunDuration > 0 || Strength == 0) {
+		return(true);
+	}
+	bool const needs_power = Class->Drain > 0 || (Class->IsPowered && Class->LightIntensity > 0 && PurchasePrice > 0);
+	return(needs_power && House != NULL && House->Power_Fraction() < 1.0);
+}
+
+
+/// <summary>
 /// Switches this sensor array off.
 /// The sensed flag is lifted from every cell within the array's radius, so that cloaked
 /// objects standing there are hidden again. The house's other sensor arrays are then
@@ -9296,6 +13367,7 @@ void BuildingClass::Enable_Sensor_Array(void)
 				}
 			}
 		}
+		WallSight::Reveal_Sensor_Range(this);
 	}
 }
 
@@ -9415,8 +13487,11 @@ void BuildingClass::Update_FS_Wall_State(void)
 bool BuildingClass::Crossing_Firestorm(ObjectClass * object, bool do_damage)
 {
 	if (object && object->Strength > 0) {
+		Achievements_Note_Firestorm(House, object);
 		if (do_damage) {
+			int const credit = GameModes::Arena_Credit(House->HeapID);
 			object->Take_Damage(object->Strength, 0, Rule->FirestormWarhead, NULL, true, true);
+			GameModes::Arena_Credit(credit);
 		}
 		if (object->HeightAGL > 100) {
 			new AnimClass(Rule->FirestormAirAnim, object->PositionCoord, 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), -10);
@@ -9441,11 +13516,54 @@ Rect BuildingClass::Get_Render_Rect(void)
 	Point2D tac(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
 	Rect rect;
 
+	/*
+	**	A garrisoned structure also covers its sandbag ring, window barricades and roof flag. That rectangle is
+	**	never stored in the cache below, so the cache always holds the plain body rectangle
+	**	and a change of garrison state can never leave a stale size behind.
+	*/
+	if (Class->CanBeOccupied && Cargo.How_Many() > 0 && BState != BSTATE_CONSTRUCTION) {
+		Point2D pixel = TacticalMap->Coord_To_Pixel_Absolute(render) - tac;
+		rect = Class->Get_Draw_Rect() + pixel;
+		Rect bags = Garrison_Sandbag_Rect(this);
+		if (bags.Is_Valid()) {
+			rect = Union(rect, bags);
+		}
+		Rect flag = Garrison_Flag_Rect(this);
+		if (flag.Is_Valid()) {
+			rect = Union(rect, flag);
+		}
+		Rect bars = Garrison_Barricade_Rect(this);
+		if (bars.Is_Valid()) {
+			rect = Union(rect, bars);
+		}
+		// The occupant pip row sits just above the body rectangle (Draw_Overlays).
+		Rect body = Class->Get_Draw_Rect() + pixel;
+		rect = Union(rect, Rect(pixel.X - (GARRISON_PIP_MAX * GARRISON_PIP_STEP) / 2 - 4, body.Y - 14, GARRISON_PIP_MAX * GARRISON_PIP_STEP + 8, 14));
+		return(rect);
+	}
+
+	/*
+	**	A tech structure flies its flag (neutral or owner's) above the roof (uncached, as above).
+	*/
+	if (Tech_Flag_Owned(this)) {
+		Point2D pixel = TacticalMap->Coord_To_Pixel_Absolute(render) - tac;
+		rect = Class->Get_Draw_Rect() + pixel;
+		Rect flag = Garrison_Flag_Rect(this);
+		if (flag.Is_Valid()) {
+			rect = Union(rect, flag);
+		}
+		return(rect);
+	}
+
 	if (render == LastRenderCoord && tac == LastRenderOffset) {
 		rect = LastRenderRect;
 	} else {
-		Point2D pixel;
-		TacticalMap->Coord_To_Pixel(render, pixel);
+		/*
+		 * Coord_To_Pixel adds the render smoothing shift of whatever mobile object is being
+		 * drawn at the time. A building never moves, and this rectangle is cached, so work
+		 * from the unshifted position or a rect asked for mid-draw would stick off target.
+		 */
+		Point2D pixel = TacticalMap->Coord_To_Pixel_Absolute(render) - tac;
 		rect = Class->Get_Draw_Rect() + pixel;
 		LastRenderCoord = render;
 		LastRenderOffset = tac;
@@ -9762,6 +13880,11 @@ void BuildingClass::Draw_Radial_Indicator(void) const
 {
 	static const int _iso_tile_edge = 34;
 
+	// The GPU view draws a sensor array's radius with the range rings (rangering.cpp).
+	if (GpuSprite_Skip_Cpu && Class->IsSensorArray && !Class->IsCloakGenerator) {
+		return;
+	}
+
 	if (Class->IsSensorArray || Class->IsCloakGenerator) {
 
 		/*
@@ -9792,6 +13915,7 @@ void BuildingClass::Draw_Radial_Indicator(void) const
 				Rect clipped = Intersect(bounds, TacticalRect);
 
 				if (clipped.Is_Valid()) {
+					Video_Ui_Scope_Rect(clipped.X - 2, clipped.Y - 2, clipped.Width + 4, clipped.Height + 4);	// Interface: kept out of the weather grade.
 					LogicalSurface->Draw_Ellipse(center, radius, radius / 2, TacticalRect, DSurface::Build_Hicolor_Pixel(Class->RadialColor.Get_Red(), Class->RadialColor.Get_Green(), Class->RadialColor.Get_Blue()));
 
 					static double _transparencies[] = { 0.05, 0.2, 0.4, 1.0 };
@@ -9894,9 +14018,9 @@ bool BuildingClass::Is_Radar_Visible(DetectedType & detected) const
 
 		int height = Class->Height() * CELL_LEPTON_H - CELL_LEPTON;
 		int width = Class->Width() * CELL_LEPTON_W - CELL_LEPTON;
-		bool shrouded = Map.Is_Shrouded(PositionCoord) && Map.Is_Shrouded(PositionCoord + Coord(width, height)) && MainWindow;
+		bool shrouded = Map.Is_Shrouded_Apparent(PositionCoord) && Map.Is_Shrouded_Apparent(PositionCoord + Coord(width, height)) && MainWindow;
 
-		if (Cloak != CLOAKED && TranslucencyLevel != 15 && !IsFogged && !shrouded) {
+		if (Visual_Character() != VISUAL_HIDDEN && !IsFogged && !shrouded) {
 			return(true);
 		}
 		if (!Is_Sensed_By_Player()) {
@@ -9915,18 +14039,99 @@ bool BuildingClass::Is_Radar_Visible(DetectedType & detected) const
 /// Records that a spy has infiltrated this building.
 /// This routine is called when a spy makes it inside. The spying house is handed whatever
 /// intelligence this building type is worth -- radar coverage and power plant readings.
+/// With Rule->SpyEffects the owner also suffers a radar or power blackout, and a refinery or
+/// silo hands the spying house a share of the owner's money.
 /// </summary>
 /// <param name="house">The house that has gained the intelligence.</param>
-void BuildingClass::Spied_By(HouseClass * house)
+/// <returns>Returns with the credits stolen.</returns>
+int BuildingClass::Spied_By(HouseClass * house)
 {
-	SpiedBy |= 1 << house->Class->House;
+	// Keyed by house, not side: several players in one match can share a side.
+	SpiedBy |= 1 << house->HeapID;
 	if (Class->IsRadar) {
 		House->Update_Spied_Radar(house);
 	}
 	if (Class->Power > 0) {
 		House->Update_Spied_Power_Plants();
 	}
+	if (!House->Is_Ally(house) && House->Is_Threat_Node_Host(this)) {
+		House->Threat_Node_Lost(true);
+	}
+	if (RuleGate::Spy_Ion_Hijack() && !House->Is_Ally(house) && Is_Ion_Host()) {
+		IsIonHijacked = true;
+	}
+
+	int stolen = 0;
+	if (Rule->SpyEffects && !House->Is_Ally(house)) {
+		House->Spy_Blackout(Class->IsRadar, Class->Power > 0);
+
+		if (Class->IsRefinery || Class->Capacity > 0) {
+			long long share = (long long)std::max(House->Available_Money(), 0) * Rule->SpyMoneyStealPercent / 100;
+			if (Rule->SpyMoneyStealMax > 0) {
+				share = std::min<long long>(share, Rule->SpyMoneyStealMax);
+			}
+			stolen = (int)share;
+			if (stolen > 0) {
+				// A theft is not spending, so the owner's spent-credits score stays as it was.
+				unsigned spent = House->CreditsSpent;
+				int const before = House->Available_Money();
+				House->Spend_Money(stolen);
+				House->CreditsSpent = spent;
+				// Only what the owner really lost changes hands; Spend_Money may take nothing.
+				stolen = std::clamp(before - House->Available_Money(), 0, stolen);
+				house->Refund_Money(stolen);
+			}
+		}
+	}
 	Mark(MARK_CHANGE);
+	return(stolen);
+}
+
+
+/// <summary>
+/// Reports whether this building hosts an Ion Cannon: a plug that powers it up, or the building
+/// itself, grants a super weapon of the Ion Cannon kind (the GDI Upgrade Center and its uplink).
+/// </summary>
+bool BuildingClass::Is_Ion_Host(void) const
+{
+	auto const is_ion = [](int super) {
+		return(super >= 0 && super < SuperWeaponTypes.Count() && SuperWeaponTypes[super]->Type == SUPER_ION_CANNON);
+	};
+	if (is_ion(Class->SuperWeapon) || is_ion(Class->SuperWeapon2)) {
+		return(true);
+	}
+	for (int index = 0; index < BuildingTypes.Count(); index++) {
+		BuildingTypeClass const * plug = BuildingTypes[index];
+		if (plug != NULL && !plug->PowersUpBuilding.empty() && stricmp(plug->PowersUpBuilding, Class->IniName) == 0
+			&& (is_ion(plug->SuperWeapon) || is_ion(plug->SuperWeapon2))) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Reports whether the local player's house, or with Rule->SpyEffects one of its allies, has
+/// infiltrated this building. Presentation only.
+/// </summary>
+bool BuildingClass::Is_Spied_By_Player(void) const
+{
+	if (PlayerPtr == NULL || SpiedBy == 0) {
+		return(false);
+	}
+	if (SpiedBy & (1 << PlayerPtr->HeapID)) {
+		return(true);
+	}
+	if (Rule->SpyEffects) {
+		for (int index = 0; index < Houses.Count(); index++) {
+			HouseClass const * house = Houses[index];
+			if (house != NULL && house != PlayerPtr && (SpiedBy & (1 << house->HeapID)) && PlayerPtr->Is_Ally(house)) {
+				return(true);
+			}
+		}
+	}
+	return(false);
 }
 
 
@@ -9937,6 +14142,8 @@ void BuildingClass::Spied_By(HouseClass * house)
 /// </summary>
 void BuildingClass::Sell_All_Upgrades(void)
 {
+	if (Class->IsTechBuilding) return;
+
 	char level = UpgradeLevel;
 	while (level > 0) {
 		int cost = Upgrades[level - 1]->Cost_Of(House);
@@ -10298,4 +14505,277 @@ ObjectTypeClass const * BuildingClass::Class_Of(void) const
 Coord BuildingClass::Render_Coord(void) const
 {
 	return(PositionCoord - Coord(CELL_LEPTON/2,CELL_LEPTON/2,0));
+}
+
+
+/*
+**	RA2/Yuri's Revenge tech structures.
+**
+**	  Tech Hospital  -- any Hospital=yes type (CAHOSP). While a house owns one, all of its
+**	                    infantry anywhere on the map heal gradually (YR Tech Hospital).
+**	                    Injured infantry may still be ordered inside for a full heal.
+**	  Tech Mech Bay  -- the gas stations ABAN16 / CITY19 (and an RA2-named CAMACH, if a mod
+**	                    adds one). While a house owns one, all of its ground/naval vehicles
+**	                    repair gradually anywhere on the map (YR Tech Machine Shop). Aircraft
+**	                    and infantry (cyborgs included) are not repaired by it.
+**	  Mutant Hovel   -- the subterranean dwellings CA0008 / CA0009. A Prerequisite= naming
+**	                    either is met by owning any hovel; it gates the mutant infantry for
+**	                    human and computer houses alike (see HouseClass::Can_Build).
+**
+**	All three are neutral map objects captured by engineers. The kind of a type comes from its
+**	saved Hospital= flag or from its fixed IniName (Tech_Name_Flags), so no saved state is
+**	added. Ownership is read from the house's ABQuantity counters, which follow capture and
+**	destruction. Several hospitals (or mech bays) stack, as in YR, but only up to
+**	TECH_STACK_CAP of them count.
+*/
+// An owned hospital heals its owner's infantry map-wide only under the Definitive rules.
+static inline bool Hospital_Heals_Map_Wide(void) { return(Rulesets::Is_Definitive()); }
+
+static bool Tech_Kind_Match(BuildingTypeClass const * btype, int kind)
+{
+	switch (kind) {
+		case TECHKIND_HOSPITAL:
+			return(Hospital_Heals_Map_Wide() && btype->IsHospital);
+		case TECHKIND_MECH_BAY:
+			// The gas stations are plain civilian buildings in the other rulesets, whoever a map gives them to.
+			return(Rulesets::Is_Definitive() && (btype->Tech_Name_Flags() & BuildingTypeClass::TECHNAME_MECH_BAY) != 0);
+		case TECHKIND_MUTANT_HOVEL:
+			return((btype->Tech_Name_Flags() & BuildingTypeClass::TECHNAME_MUTANT_HOVEL) != 0);
+		default:
+			return(false);
+	}
+}
+
+
+/// <summary>
+/// Counts the active tech structures of one kind that a house owns (TECHKIND_*).
+/// </summary>
+int Tech_Structure_Count(HouseClass const * house, int kind)
+{
+	if (house == NULL) return(0);
+	int count = 0;
+	for (int index = 0; index < BuildingTypes.Count(); index++) {
+		BuildingTypeClass const * btype = BuildingTypes[index];
+		if (btype != NULL && Tech_Kind_Match(btype, kind)) {
+			count += house->ABQuantity.Value(btype->Fetch_Heap_ID());
+		}
+	}
+	return(count);
+}
+
+
+/// <summary>
+/// Is a building-type prerequisite met by this house? A Mutant Hovel prerequisite is met by
+/// owning any hovel type; every other type must be owned itself.
+/// </summary>
+bool Tech_Prerequisite_Met(HouseClass const * house, BuildingTypeClass const * btype)
+{
+	if (house == NULL || btype == NULL) return(false);
+	if (house->ABQuantity.Value(btype->Fetch_Heap_ID()) > 0) return(true);
+	if (Tech_Kind_Match(btype, TECHKIND_MUTANT_HOVEL)) {
+		// A mode with the Forgotten on every side waives the hovel.
+		return(GameModes::Active().Forgotten || Tech_Structure_Count(house, TECHKIND_MUTANT_HOVEL) > 0);
+	}
+	return(false);
+}
+
+
+enum { TECH_STACK_CAP = 2 };
+
+
+/// <summary>
+/// Map-wide healing granted by owned tech structures. Called by HouseClass::AI every frame;
+/// a house only does work on its own staggered tick ([General] SelfHealInfantryFrames /
+/// SelfHealUnitFrames, offset by the house ID), then makes one pass over the fixed-order
+/// Infantry or Units vector. Integer math only, no random numbers.
+/// </summary>
+void Tech_Structure_Heal_AI(HouseClass * house)
+{
+	if (house == NULL || house->IsDefeated || Frame <= 0 || Is_Neutral_Or_Special_House(house)) return;
+
+	int const inf_frames = Rule->SelfHealInfantryFrames > 0 ? Rule->SelfHealInfantryFrames : 50;
+	int const unit_frames = Rule->SelfHealUnitFrames > 0 ? Rule->SelfHealUnitFrames : 75;
+	int const stagger = (house->ID & 0xFF) * 7;
+	bool const inf_tick = ((Frame + stagger) % inf_frames) == 0;
+	bool const unit_tick = ((Frame + stagger) % unit_frames) == 0;
+	if (!inf_tick && !unit_tick) return;
+
+	if (inf_tick) {
+		int const hospitals = std::min<int>(Tech_Structure_Count(house, TECHKIND_HOSPITAL), TECH_STACK_CAP);
+		if (hospitals > 0) {
+			int const amount = (Rule->SelfHealInfantryAmount > 0 ? Rule->SelfHealInfantryAmount : 20) * hospitals;
+			for (int index = 0; index < Infantry.Count(); index++) {
+				InfantryClass * inf = Infantry[index];
+				if (inf == NULL || inf->House != house || !inf->IsActive || inf->IsInLimbo || inf->Strength <= 0) continue;
+				int const max = inf->Class->MaxStrength;
+				if (inf->Strength < max) {
+					inf->Strength = std::min(max, (int)inf->Strength + amount);
+				}
+			}
+		}
+	}
+
+	if (unit_tick) {
+		int const bays = std::min<int>(Tech_Structure_Count(house, TECHKIND_MECH_BAY), TECH_STACK_CAP);
+		if (bays > 0) {
+			int const amount = (Rule->SelfHealUnitAmount > 0 ? Rule->SelfHealUnitAmount : 5) * bays;
+			for (int index = 0; index < Units.Count(); index++) {
+				UnitClass * unit = Units[index];
+				if (unit == NULL || unit->House != house || !unit->IsActive || unit->IsInLimbo || unit->Strength <= 0) continue;
+				if (!unit->Considered_Vehicle()) continue;
+				int const max = unit->Class->MaxStrength;
+				if (unit->Strength < max) {
+					unit->Strength = std::min(max, (int)unit->Strength + amount);
+					/*
+					**	As with SelfHealing=yes: a vehicle repaired out of the yellow stops smoking.
+					*/
+					if (unit->HealthRatio > Rule->ConditionYellow && unit->ParticleSystems[ATTACHED_PARTICLE_DAMAGE] != NULL) {
+						unit->ParticleSystems[ATTACHED_PARTICLE_DAMAGE]->Delete_Me();
+					}
+				}
+			}
+		}
+	}
+}
+
+
+/// <summary>
+/// Render-only query for the healing indicator drawn by TechnoClass::Draw_Insignia.
+/// Returns 1 for an injured infantryman whose house owns a hospital (red cross), 2 for a
+/// damaged vehicle whose house owns a mech bay (wrench), otherwise 0. House ownership is
+/// cached per house for one game frame; the cache is presentation state only.
+/// </summary>
+int Tech_Heal_Indicator(TechnoClass const * techno)
+{
+	if (techno == NULL || techno->House == NULL || techno->TClass == NULL) return(0);
+	if (techno->Strength <= 0 || techno->Strength >= techno->TClass->MaxStrength) return(0);
+
+	int kind;
+	if (techno->RTTI == RTTI_INFANTRY) {
+		kind = TECHKIND_HOSPITAL;
+	} else if (techno->RTTI == RTTI_UNIT && techno->Considered_Vehicle()) {
+		kind = TECHKIND_MECH_BAY;
+	} else {
+		return(0);
+	}
+
+	struct TechHealCacheStruct {
+		HouseClass const * House = NULL;
+		int Frame = -1;
+		bool Hospital = false;
+		bool MechBay = false;
+	};
+	static std::vector<TechHealCacheStruct> _cache;
+
+	HouseClass const * house = techno->House;
+	int const slot = (int)house->HeapID;
+	if (slot < 0 || slot > 255) return(0);
+	if ((int)_cache.size() <= slot) _cache.resize(slot + 1);
+	TechHealCacheStruct & entry = _cache[slot];
+	if (entry.House != house || entry.Frame != Frame) {
+		entry.House = house;
+		entry.Frame = Frame;
+		bool const eligible = !house->IsDefeated && !Is_Neutral_Or_Special_House(house);
+		entry.Hospital = eligible && Tech_Structure_Count(house, TECHKIND_HOSPITAL) > 0;
+		entry.MechBay = eligible && Tech_Structure_Count(house, TECHKIND_MECH_BAY) > 0;
+	}
+
+	if (kind == TECHKIND_HOSPITAL) return(entry.Hospital ? 1 : 0);
+	return(entry.MechBay ? 2 : 0);
+}
+
+/// <summary>
+/// Paves the open ground bordering a structure.
+/// A house that keeps a paved base (see aipersonality.h) calls this as each structure goes
+/// up, so that the spacing its planner leaves between structures fills in as streets. Only
+/// level, clear ground at the structure's own height is paved.
+/// </summary>
+static void Pave_Around(BuildingClass * building)
+{
+	HouseClass * house = building->House;
+	if (ScenarioInit || house == NULL || !AIPersonality::Of(house).PavesBase) {
+		return;
+	}
+
+	BuildingTypeClass const * type = building->Class;
+	if (type->IsWall || type->IsGate || type->IsLaserFence || type->IsLaserFencePost || type->IsFirestormWall || type->ToTile != NULL || type->IsInvisibleInGame) {
+		return;
+	}
+
+	/*
+	**	The pavement the house's own side builds, or failing that anyone's.
+	*/
+	BuildingTypeClass * paver = NULL;
+	int ownable = 1 << HouseTypes.ID(house->Class);
+	for (int index = 0; index < BuildingTypes.Count(); index++) {
+		BuildingTypeClass * candidate = BuildingTypes[index];
+		if (candidate != NULL && candidate->ToTile != NULL) {
+			if (candidate->Ownable & ownable) {
+				paver = candidate;
+				break;
+			}
+			if (paver == NULL) {
+				paver = candidate;
+			}
+		}
+	}
+	if (paver == NULL) {
+		return;
+	}
+
+	Cell origin = building->PositionCoord.As_Cell();
+	int width = type->Width();
+	int height = type->Height();
+	int level = Map[origin].Height;
+
+	/*
+	**	Normally the one cell border of the structure. In a planned base it is the whole
+	**	district the structure stands in, with the roads around it.
+	*/
+	int left = -1;
+	int top = -1;
+	int right = width;
+	int bottom = height;
+	Rect tile;
+	if (AIPersonality::Of(house).GridBase && UrbanPlan::Tile_Rect(house, origin, tile)) {
+		left = tile.X - origin.X;
+		top = tile.Y - origin.Y;
+		right = left + tile.Width - 1;
+		bottom = top + tile.Height - 1;
+	}
+
+	for (int y = top; y <= bottom; y++) {
+		for (int x = left; x <= right; x++) {
+			if (x >= 0 && x < width && y >= 0 && y < height) {
+				continue;
+			}
+			Cell cell = origin + Cell(x, y);
+			if (!Map.In_Radar(cell) || !Map.In_Local_Radar(cell, false)) {
+				continue;
+			}
+			CellClass * cptr = &Map[cell];
+			if (cptr->Ramp != 0 || cptr->Height != level || cptr->Smudge != SMUDGE_NONE) {
+				continue;
+			}
+			if (cptr->ITType == paver->ToTile->HeapID || cptr->Land_Type() == LAND_ROAD || cptr->Land_Type() == LAND_TIBERIUM) {
+				continue;
+			}
+			if (!cptr->Is_Clear_To_Build(paver->Speed, paver, house)) {
+				continue;
+			}
+			IsometricTileClass * paving = (IsometricTileClass *)paver->ToTile->Create_One_Of(house);
+			if (paving != NULL) {
+				paving->Unlimbo(Coord(cell));
+			}
+		}
+	}
+
+	for (int y = top - 1; y <= bottom + 1; y++) {
+		for (int x = left - 1; x <= right + 1; x++) {
+			Cell cell = origin + Cell(x, y);
+			if (Map.In_Radar(cell)) {
+				Map[cell].Register_For_Redraw();
+			}
+		}
+	}
 }

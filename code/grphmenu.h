@@ -145,3 +145,5 @@ class GraphicMenu
 
 
 GraphicMenu * Do_Graphic_Menu(const char * ini, const char * name);
+void Modern_Draw_Menu_Frame(Surface * surface, Rect const & menu_rect);
+

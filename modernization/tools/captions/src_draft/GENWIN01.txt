@@ -1,0 +1,6 @@
+# GENWIN01  (9.3s)  sources: MOVIES01/GENWIN01.VQA, MOVIES02/GENWIN01.VQA
+0.00 1.60 | | This is a work of fiction.  ## low-confidence 0.01
+#     alt large_clips_f: Subtitles by
+#     alt large_novad_f: Thank you
+# dropped (hallucination): 3.26 8.68 Any resemblance to actual people, living or dead, is coincidental.
+9.30 9.30 | | watching!  ## only heard by large_novad_f

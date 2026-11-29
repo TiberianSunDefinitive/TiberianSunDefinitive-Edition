@@ -112,6 +112,7 @@
 #include "cell.h"
 #include "combat.h"
 #include "conquer.h"
+#include "damagekeys.h"
 #include "foot.h"
 #include "infantry.h"
 #include "infatype.h"
@@ -129,6 +130,7 @@
 #include "tag.h"
 #include "tagtype.h"
 #include "tracker.h"
+#include "warhead.h"
 
 #include <algorithm>
 #include <cassert>
@@ -1049,6 +1051,13 @@ bool ObjectClass::Select(void)
 		return(false);
 	}
 
+	/*
+	**	An observer watches the match and takes nothing in hand.
+	*/
+	if (!Debug_Map && Session.Type != GAME_NORMAL && PlayerPtr != NULL && PlayerPtr->IsObserver) {
+		return(false);
+	}
+
 	TechnoClass * techno = Dynamic_Cast<TechnoClass *>(this);
 	if (!Debug_Map && Can_Player_Move() && techno && techno->IsALoaner) {
 		return(false);
@@ -1080,6 +1089,7 @@ bool ObjectClass::Select(void)
 	}
 
 	IsSelected = true;
+	SelectionSerial++;
 
 	return(true);
 }
@@ -1558,7 +1568,7 @@ void ObjectClass::Detach_All(bool all)
  * HISTORY:                                                                                    *
  *   09/24/1994 JLB : Created.                                                                 *
  *=============================================================================================*/
-RadioMessageType ObjectClass::Receive_Message(RadioClass *, RadioMessageType message, int & )
+RadioMessageType ObjectClass::Receive_Message(RadioClass *, RadioMessageType message, intptr_t & )
 {
 	assert(this != NULL);
 
@@ -1629,6 +1639,10 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		*/
 		if (!forced) {
 			damage = Modify_Damage(damage, warhead, Class_Of()->Armor, distance);
+			if (warhead != NULL) {
+				damage = DamageKeys::Apply_Kind_Modifier(damage, warhead->Kind_Modifier(RTTI));
+				damage = warhead->Split_Damage(damage);
+			}
 		}
 		if (damage == 0) return(RESULT_NONE);
 
@@ -1783,6 +1797,9 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		} else {
 			return(RESULT_ALREADY_DESTROYED);
 		}
+	} else if (!forced && warhead != NULL && warhead->DamageSplit > 1) {
+		// Callers weigh even a turned-away hit (anger), so it leaves in points too.
+		damage /= warhead->DamageSplit;
 	}
 
 	/*

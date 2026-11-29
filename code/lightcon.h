@@ -13,6 +13,8 @@
 
 #include <cstddef>
 
+#include "tc32/tc_light.hpp"  // TC32 sidecar lighting scales
+
 
 class Surface;
 class PaletteClass;
@@ -44,8 +46,13 @@ class LightConvertClass : public ConvertClass
 
 		bool * TintMask; /// colors with "true" are tinted, colors with "false" are just shaded
 	public:
-		/// The routine that consumed this count, IsometricTileTypeClass::Free_Unused_Drawers,
-		/// ships as a stub, so nothing ever reads it.
+		/// TC32 true-colour lighting scales, rebuilt in Apply_Tint from the same steps as the 8-bit tables.
+		tc32::TcLight TcLighting;
+		int Tc_Levels(void) const {return IntensityLevels;}
+
+		/// Read-only inputs of the colour tables, for the GPU true-colour tables (gputerrain.cpp).
+		PaletteClass const & Get_Art_Palette(void) const {return(ArtPalette);}
+		bool const * Get_Tint_Mask(void) const {return(TintMask);}
 
 		/*
 		 * This is the running count of the cells currently drawing through this converter.

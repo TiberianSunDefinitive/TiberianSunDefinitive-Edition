@@ -36,6 +36,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 
 /// <summary>
@@ -188,6 +189,150 @@ uint32_t LCW_Uncomp(void const * source, void * dest, unsigned long length)
 			}
 		}
 	}
+}
+
+
+/// <summary>
+/// Decompresses an LCW block like LCW_Uncomp without trusting the stream.
+///
+/// Fails when a command reads past sourcelen, when a copy reaches before dest or past the end
+/// of the destination, or when the stream ends without its terminator before the destination
+/// fills. A stream that fills the destination early is cut there, as LCW_Uncomp cuts it.
+/// </summary>
+/// <param name="written">Receives the destination bytes written, also on failure.</param>
+/// <returns>bool; true when the block decoded cleanly.</returns>
+bool LCW_Uncomp_Checked(void const * source, unsigned long sourcelen, void * dest, unsigned long destlen, unsigned long * written)
+{
+	unsigned char const * src = (unsigned char const *) source;
+	unsigned char const * const src_end = src + sourcelen;
+	unsigned char * const base = (unsigned char *) dest;
+	unsigned char * dst = base;
+	unsigned char * const end = base + destlen;
+	bool ok = false;
+
+	if (written != nullptr) {
+		*written = 0;
+	}
+
+	if (source == nullptr || dest == nullptr || destlen == 0 || sourcelen == 0) {
+		return(false);
+	}
+
+	bool const relative = (*src == 0);
+	if (relative) {
+		src++;
+	}
+
+	for (;;) {
+		if (dst >= end) {
+			ok = true;
+			break;
+		}
+
+		if (src >= src_end) {
+			break;
+		}
+
+		unsigned char const op_code = *src++;
+		size_t const room = (size_t)(end - dst);
+		size_t count = 0;
+		unsigned char const * copy = nullptr;
+		bool run = false;
+		unsigned char fill = 0;
+
+		if (!(op_code & 0x80)) {
+			if (src >= src_end) {
+				break;
+			}
+			count = (size_t)(op_code >> 4) + 3;
+			size_t const offset = (size_t)*src++ + (((size_t)op_code & 0x0f) << 8);
+			if (offset > (size_t)(dst - base)) {
+				break;
+			}
+			copy = dst - offset;
+
+		} else if (!(op_code & 0x40)) {
+			if (op_code == 0x80) {
+				ok = true;
+				break;
+			}
+			count = op_code & 0x3f;
+			if (count > room) {
+				count = room;
+			}
+			if ((size_t)(src_end - src) < count) {
+				break;
+			}
+			std::memcpy(dst, src, count);
+			dst += count;
+			src += count;
+			continue;
+
+		} else if (op_code == 0xfe) {
+			if ((size_t)(src_end - src) < 3) {
+				break;
+			}
+			count = (size_t)src[0] + ((size_t)src[1] << 8);
+			fill = src[2];
+			src += 3;
+			run = true;
+
+		} else {
+			size_t offset;
+			if (op_code == 0xff) {
+				if ((size_t)(src_end - src) < 4) {
+					break;
+				}
+				count = (size_t)src[0] + ((size_t)src[1] << 8);
+				offset = (size_t)src[2] + ((size_t)src[3] << 8);
+				src += 4;
+			} else {
+				if ((size_t)(src_end - src) < 2) {
+					break;
+				}
+				count = (size_t)(op_code & 0x3f) + 3;
+				offset = (size_t)src[0] + ((size_t)src[1] << 8);
+				src += 2;
+			}
+
+			if (relative) {
+				if (offset > (size_t)(dst - base)) {
+					break;
+				}
+				copy = dst - offset;
+			} else {
+				if (offset >= destlen) {
+					break;
+				}
+				copy = base + offset;
+			}
+		}
+
+		if (count > room) {
+			count = room;
+		}
+
+		if (run) {
+			std::memset(dst, fill, count);
+			dst += count;
+			continue;
+		}
+
+		if (copy + count > end) {
+			break;
+		}
+
+		// Byte order matters: an overlapping copy repeats what it has just written.
+		while (count--) {
+			*dst++ = *copy++;
+		}
+	}
+
+	if (written != nullptr) {
+		*written = (unsigned long)(dst - base);
+	}
+
+	return(ok);
 }
 
 

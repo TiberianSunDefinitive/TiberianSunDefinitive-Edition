@@ -214,3 +214,48 @@
     - "-MESSAGES"
     - Disable network protection
   summary: Let in-game chat from outside the match through. Removed when a line began to be accepted only from a seat of the match.
+- type: key
+  id: LevelsTerrain
+  route: /keys/levelsterrain/
+  search_aliases:
+    - LevelsTerrain
+  summary: Let a vehicle type level the ground around it on the deploy order. Removed with the excavator; pavement levels the ground.
+- type: key
+  id: LevelRate
+  route: /keys/levelrate/
+  search_aliases:
+    - LevelRate
+  summary: Set the game frames an excavator took per height step. Removed with the excavator; pavement levels the ground.
+- type: key
+  id: LevelAnim
+  route: /keys/levelanim/
+  search_aliases:
+    - LevelAnim
+  summary: Named the animation played on each cell an excavator levelled. Removed with the excavator; pavement levels the ground.
+- type: key
+  id: LevelCharges
+  route: /keys/levelcharges/
+  search_aliases:
+    - LevelCharges
+  summary: Set how many levelling jobs an excavator could do. Removed with the excavator; pavement levels the ground.
+- type: key
+  id: LevelCooldown
+  route: /keys/levelcooldown/
+  search_aliases:
+    - LevelCooldown
+  summary: Set the game frames an excavator waited between levelling jobs. Removed with the excavator; pavement levels the ground.
+- type: key
+  id: LightBlending
+  route: /keys/lightblending/
+  search_aliases:
+    - LightBlending
+    - Glow lights
+    - Light blending
+  summary: Chose how the GPU world view blended lamps, fires and Tiberium glow into the scene. Removed with the Glow lights row; the spotlight style is the only one.
+- type: key
+  id: GpuWorld
+  route: /keys/gpuworld/
+  search_aliases:
+    - GpuWorld
+    - GPU world view
+  summary: Switched the GPU world view on or off. Removed because the GPU world view is the only way the game draws the world; the key is ignored.

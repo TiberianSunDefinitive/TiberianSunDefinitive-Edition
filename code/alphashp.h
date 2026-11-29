@@ -46,6 +46,7 @@ class AlphaShapeClass : public AbstractClass
 		static void Draw_In_Area(Point2D const & point, Rect const & cliprect);
 		static void Draw_All(Rect const & rect);
 		static void Calculate_Brightness_Table(void);
+		void Update_Draw_Rect(void);
 
 	public:
 		/*

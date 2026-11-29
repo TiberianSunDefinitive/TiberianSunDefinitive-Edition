@@ -1,0 +1,1344 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ ******************************************************************************/
+
+/*
+**	Sprite-side shader effects of the GPU world view (spritefx.h, docs/gpu_foliage_veins.md).
+**
+**	Render-only. This file decides which sprites an effect applies to and what its parameters are
+**	(reading the game, never changing it), tags the sprite records the game then draws
+**	(GpuSprite_Set_Fx), and keeps the little render-side memory the veins need to animate the
+**	simulation's changes after the fact. The pixels are changed by fs_gpusprite.sc. Nothing here is
+**	saved, synced or read by the simulation; the only random-looking numbers are hashes of map
+**	positions, and nothing is read back from the GPU.
+*/
+#include "always.h"
+#include "spritefx.h"
+#include "florastruct.h"
+#include "shapeset.h"
+#include "structlights.h"
+
+#include "_map.h"
+#include "_rules.h"
+#include "_tactica.h"
+#include "accessoptions.h"
+#include "animtype.h"
+#include "astar.h"
+#include "bgfxbackend.h"
+#include "building.h"
+#include "builtype.h"
+#include "cell.h"
+#include "coord.h"
+#include "devoptions.h"
+#include "globals.h"
+#include "goptions.h"
+#include "gpusprite.h"
+#include "groundvar.h"
+#include "horde.h"
+#include "infantry.h"
+#include "ion.h"
+#include "isotype.h"
+#include "map.h"
+#include "overtype.h"
+#include "palette.h"
+#include "renderinterp.h"
+#include "rules.h"
+#include "shaderfx.h"
+#include "shapeset.h"
+#include "structlights.h"
+#include "tactical.h"
+#include "terrtype.h"
+#include "tibflora.h"
+#include "unit.h"
+#include "unittype.h"
+#include "vein.h"
+#include "viewdiag.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <unordered_map>
+#include <vector>
+
+
+namespace
+{
+	float const TWO_PI = 6.28318531f;
+
+	float Smooth(float e0, float e1, float x)
+	{
+		float const t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+		return t * t * (3.0f - 2.0f * t);
+	}
+
+	// A hash of two integers to 0 .. 1 (map positions and ids: the only variation source; no simulation random numbers).
+	float Hash01(int a, int b)
+	{
+		uint32_t h = uint32_t(a) * 73856093u ^ uint32_t(b) * 19349663u ^ 0x9E3779B9u;
+		h ^= h >> 15;
+		h *= 0x85EBCA6Bu;
+		h ^= h >> 13;
+		h *= 0xC2B2AE35u;
+		h ^= h >> 16;
+		return float(h & 0xFFFFFFu) / float(0x1000000);
+	}
+
+	// ---- The frame: shared inputs, once per rendered frame, when the first record is tagged. ----
+
+	float _Clock = 0.0f;			// Real time in 1/15 s units; holds still while paused.
+	float _ClockPrev = -1.0f;
+	float _Storm = 0.0f;			// 0 .. 1, smoothed over game frames.
+	float _FlutterPhase = 0.0f;		// Integrated, so a change of storm (a gust) speeds the sway up without jumping it.
+	GroundVar::PhaseClock _FlutterClock;
+	int _Serial = 0;				// Rendered frames that tagged something.
+	int _TacX = 0, _TacY = 0;		// This frame's scroll, and last frame's.
+	int _PrevTacX = 0, _PrevTacY = 0;
+	bool _HavePrevTac = false;
+
+	float Game_Clock(void)
+	{
+		// Real seconds at the 15 per second unit the shader and the duration constants use.
+		return static_cast<float>(std::fmod(RenderInterp::Wall_Seconds(), 60000.0) * GpuFoliageLook::GAME_FPS);
+	}
+
+	void Ensure_Frame(void)
+	{
+		if (GpuSprite_Fx_Frame_Is_Set()) {
+			return;
+		}
+		++_Serial;
+		_Clock = Game_Clock();
+		float const clock_prev = _ClockPrev;
+		// A first frame or a jump of the clock: the flutter starts again from the clock itself, whichever frame was drawn first.
+		bool const restart = _Serial <= 1 || _Clock < clock_prev || _Clock - clock_prev >= 120.0f;
+		float const dc = restart ? 0.0f : (_Clock - clock_prev);
+		// With both ground options off the release's integrated flutter is kept, so the classic picture matches it pixel for pixel.
+		bool const classic = !Options.BlendGround && !Options.GroundVariation;
+		float const classic_dc = (clock_prev >= 0.0f && _Clock >= clock_prev && _Clock - clock_prev < 120.0f) ? (_Clock - clock_prev) : 0.0f;
+		_ClockPrev = _Clock;
+
+		float wet = 0.0f, rain = 0.0f, snow = 0.0f, dust = 0.0f;
+		IonStormClass::Render_Surface_State(wet, rain, snow, dust);
+		float wind_east = 1.0f, wind_north = 0.0f;
+		IonStormClass::Render_Wind(wind_east, wind_north);
+		float const wl = std::sqrt(wind_east * wind_east + wind_north * wind_north);
+		float const wx = (wl > 0.001f) ? wind_east / wl : 1.0f;
+		float const wy = (wl > 0.001f) ? -wind_north / wl : 0.0f;	// Screen axes, as the cloud layers take it.
+		float const night = std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
+
+		float target = (IonStormClass::Is_Ion_Storm_Active() || IonStormClass::Render_Is_Blizzard()) ? 1.0f : 0.0f;
+		target = std::max(target, std::clamp(rain, 0.0f, 1.0f) * 0.6f);
+		target = std::max(target, std::clamp(IonStormClass::Render_Dust_Level(), 0.0f, 1.0f) * 0.8f);
+		if (classic ? (classic_dc <= 0.0f && _Serial <= 1) : restart) {
+			_Storm = target;
+		} else {
+			_Storm += (target - _Storm) * (1.0f - std::exp(-(classic ? classic_dc : dc) / 90.0f));
+		}
+
+		if (TacticalMap != nullptr) {
+			_PrevTacX = _TacX;
+			_PrevTacY = _TacY;
+			_HavePrevTac = (_Serial > 1);
+			_TacX = TacticalMap->TacPixelX;
+			_TacY = TacticalMap->TacPixelY;
+		}
+
+		float v[GPU_FX_FRAME_FLOATS] = {};
+		auto put = [&v](int i, float a, float b, float c, float d) { v[i * 4 + 0] = a; v[i * 4 + 1] = b; v[i * 4 + 2] = c; v[i * 4 + 3] = d; };
+		// The light wind storm's gusts reach the trees directly (not through the slow storm easing), so each gust bends them.
+		float const storm = std::max(_Storm, std::clamp(IonStormClass::Render_Wind_Storm(), 0.0f, 1.0f) * 0.7f);
+		float const flutter_speed = GpuFoliageLook::FLUTTER_SPEED / GpuFoliageLook::GAME_FPS * (1.0f + 0.7f * storm);
+		if (restart) {
+			_FlutterClock.Restart(flutter_speed);
+		} else {
+			_FlutterClock.Set_Speed(flutter_speed, clock_prev);
+		}
+		if (classic) {
+			_FlutterPhase = std::fmod(_FlutterPhase + classic_dc / GpuFoliageLook::GAME_FPS * GpuFoliageLook::FLUTTER_SPEED * (1.0f + 0.7f * storm), TWO_PI);
+		} else {
+			_FlutterPhase = float(_FlutterClock.Wrapped(_Clock, 6.283185307179586));
+		}
+		put(0, _Clock, wx, wy, storm);
+		put(1, std::clamp(wet, 0.0f, 1.0f), std::clamp(rain, 0.0f, 1.0f), night, GpuFloaterLook::SWAY_PX);
+		put(2, GpuFoliageLook::SHIFT_PX, GpuFoliageLook::REF_H, GpuFoliageLook::BEND_EXP, GpuFoliageLook::MAX_SHIFT);
+		put(3, GpuFoliageLook::GUST_WAVELENGTH, GpuFoliageLook::GUST_SPEED, GpuFoliageLook::STORM_GAIN, GpuFoliageLook::FLUTTER);
+		put(4, GpuWaterfallLook::FALL_SPEED, GpuWaterfallLook::STREAK_PERIOD, GpuWaterfallLook::STREAK_GAIN, GpuWaterfallLook::BASE);
+		put(5, GpuWaterfallLook::RAIN_GAIN, GpuWaterfallLook::FOAM_TOP, GpuWaterfallLook::FOAM_TOP_ROWS, GpuWaterfallLook::FOAM_FOOT);
+		// The scroll lets the vein throb read its noise at each pixel's map position (fs_gpusprite.sc Fx_Colour).
+		put(6, GpuWaterfallLook::FOAM_FOOT_ROWS, float(_TacX), float(_TacY), GpuWaterfallLook::SPECK);
+		put(7, GpuWaterfallLook::NIGHT_DIM, GpuFoliageLook::FOOT_PX, GpuFoliageLook::LEAN, _FlutterPhase);
+		put(8, GpuVeinLook::THROB_SPEED, GpuVeinLook::PULSE_DEPTH, GpuVeinLook::SHEEN, GpuVeinLook::SHEEN_SPEED);
+		put(9, GpuVeinLook::SHEEN_NIGHT, GpuVeinLook::WITHER_DARKEN, GpuFloaterLook::BOB_PX, GpuVeinLook::AGIT_SPEED);
+		put(10, GpuVeinLook::AGIT_GAIN, GpuVeinLook::AGIT_STEPS, GpuFloaterLook::GLOW, GpuFloaterLook::CLEAR);
+		put(11, GpuVeinLook::BREATH_AMOUNT, GpuFloaterLook::FLASH, GpuVeinLook::EXCITE_SPEED, GpuVeinLook::EXCITE_AMOUNT - 1.0f);
+		GpuSprite_Set_Fx_Frame(v);
+	}
+}
+
+
+void SpriteFx_Ensure_Frame(void)
+{
+	Ensure_Frame();
+}
+
+
+bool SpriteFx_Active(void)
+{
+	return GpuSprite_Skip_Cpu && Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD;
+}
+
+
+void SpriteFx_Clear(bool tagged)
+{
+	if (tagged) {
+		GpuSprite_Clear_Fx();
+	}
+}
+
+
+// ------------------------------------------------------------------------------------------
+// 1. Foliage
+// ------------------------------------------------------------------------------------------
+
+namespace
+{
+	std::vector<signed char> _Sways;
+	int _SwayCount = -1;
+	void const * _SwayRules = nullptr;
+}
+
+/*
+**	The rule: a terrain object type is vegetation, and sways, when its rules say it burns
+**	(IsFlammable=yes, which the rules give the trees and nothing else), and it is not animated
+**	(IsAnimated), does not spawn Tiberium (SpawnsTiberium), is not the veinhole's tree
+**	(IsVeinhole), is not water bound (WaterBound) and is not Tiberium flora of the mutation chain
+**	(TiberiumFloraStage 1 or 2: blighted and crystallised trees). Rocks, boxes, ice floes, signs,
+**	lamp posts and the Tiberium trees therefore stand still. Nothing depends on a name.
+*/
+bool SpriteFx_Type_Sways(TerrainTypeClass const & type)
+{
+	int const count = TerrainTypes.Count();
+	if (_SwayCount != count || _SwayRules != static_cast<void const *>(RuleINI)) {
+		_Sways.assign(size_t(std::max(count, 0)), signed char(-1));
+		_SwayCount = count;
+		_SwayRules = static_cast<void const *>(RuleINI);
+	}
+	int const id = int(type.HeapID);
+	if (id < 0 || id >= count) {
+		return false;
+	}
+	signed char & slot = _Sways[size_t(id)];
+	if (slot < 0) {
+		bool const sways = type.IsFlammable && !type.IsAnimated && !type.IsTiberiumSpawn && !type.IsVeinhole && !type.IsWaterBased
+			&& TiberiumFlora::Stage(&type) == 0;
+		slot = sways ? 1 : 0;
+	}
+	return slot == 1;
+}
+
+
+bool SpriteFx_Tag_Foliage(TerrainTypeClass const & type, int cx, int cy)
+{
+	if (!SpriteFx_Active() || !SpriteFx_Type_Sways(type)) {
+		return false;
+	}
+	Ensure_Frame();
+	// Position along the wind: screen axes of the cell grid (x = cx - cy, y = (cx + cy) / 2), against the unit wind in screen axes.
+	// The wind itself is read by the shader (u_spriteFx[0]); here it only needs the cell's own place, so the crest
+	// position is computed there from along = x * wind.x + y * wind.y: we pass x and y packed as two numbers through P0 and P1?
+	// No: the shader gets one number, so the dot product is taken here with the frame's wind.
+	float wind_east = 1.0f, wind_north = 0.0f;
+	IonStormClass::Render_Wind(wind_east, wind_north);
+	float const wl = std::sqrt(wind_east * wind_east + wind_north * wind_north);
+	float const wx = (wl > 0.001f) ? wind_east / wl : 1.0f;
+	float const wy = (wl > 0.001f) ? -wind_north / wl : 0.0f;
+	float const sx = float(cx - cy);
+	float const sy = float(cx + cy) * 0.5f;
+	float const along = sx * wx + sy * wy;
+	float const phase = Hash01(cx, cy) * TWO_PI;
+	float const strength = 1.0f + GpuFoliageLook::VARIATION * (2.0f * Hash01(cy + 7919, cx + 104729) - 1.0f);
+	GpuSprite_Set_Fx(GPU_FX_FOLIAGE, along, phase, strength);
+	return true;
+}
+
+
+// ------------------------------------------------------------------------------------------
+// 2. Waterfalls
+// ------------------------------------------------------------------------------------------
+
+namespace
+{
+	std::vector<unsigned char> _FallAnims;		// By AnimType id: 1 if a tile of a waterfall set attaches it.
+	int _FallTiles = -1;
+	int _FallAnimCount = -1;
+}
+
+/*
+**	The animation types are read from the tile data, as the water field finds the falls
+**	(gputerrain.cpp Water_Is_Fall_Tile): the theatre's WaterfallEast / West / North / South tile
+**	sets ([General] in the theatre INI) and, for every tile of those sets, the animation the tile
+**	attaches (IsometricTileTypeClass::Anim: WA01X .. WD04X). An animation attached to a cell
+**	(AnimClass::IsAttachedToCell) of one of those types is a waterfall's falling water.
+*/
+bool SpriteFx_Anim_Is_Waterfall(AnimTypeClass const & type)
+{
+	int const tiles = IsometricTileTypes.Count();
+	int const anims = AnimTypes.Count();
+	if (_FallTiles != tiles || _FallAnimCount != anims) {
+		_FallAnims.assign(size_t(std::max(anims, 0)), 0);
+		_FallTiles = tiles;
+		_FallAnimCount = anims;
+		IsometricTileType const sets[4] = {
+			IsometricTileTypeClass::WaterfallEast, IsometricTileTypeClass::WaterfallWest,
+			IsometricTileTypeClass::WaterfallNorth, IsometricTileTypeClass::WaterfallSouth
+		};
+		int const counts[4] = { WATERFALL_EAST_COUNT, WATERFALL_WEST_COUNT, WATERFALL_NORTH_COUNT, WATERFALL_SOUTH_COUNT };
+		for (int s = 0; s < 4; ++s) {
+			if (sets[s] == ISOTILE_INVALID) {
+				continue;
+			}
+			for (int i = 0; i < counts[s]; ++i) {
+				int const id = int(sets[s]) + i;
+				if (id < 0 || id >= tiles || IsometricTileTypes[id] == nullptr) {
+					continue;
+				}
+				int const a = int(IsometricTileTypes[id]->Anim);
+				if (a > 0 && a < anims) {
+					_FallAnims[size_t(a)] = 1;
+				}
+			}
+		}
+	}
+	int const id = int(type.HeapID);
+	return id >= 0 && id < int(_FallAnims.size()) && _FallAnims[size_t(id)] != 0;
+}
+
+
+bool SpriteFx_Tag_Waterfall(AnimTypeClass const & type, int cx, int cy, float opacity)
+{
+	if (!SpriteFx_Active() || !SpriteFx_Anim_Is_Waterfall(type)) {
+		return false;
+	}
+	Ensure_Frame();
+	// The two passes stack, so a pixel in both frames is covered a + b - ab; (1 - (1 - o)^s) / o keeps the spray's
+	// total coverage at one frame's through the whole fade for an overlap share o (linear shares dip 15 percent mid-fade).
+	float const o = GpuWaterfallLook::SPRAY_OVERLAP;
+	float const share = std::clamp(opacity, 0.0f, 1.0f);
+	float const alpha = (share >= 1.0f) ? 1.0f : (1.0f - std::pow(1.0f - o, share)) / o;
+	GpuSprite_Set_Fx(GPU_FX_WATERFALL, Hash01(cx, cy) * 64.0f, std::clamp(alpha, 0.0f, 1.0f), 0.0f);
+	return true;
+}
+
+
+/*
+**	Frame 0 of every waterfall animation is a 16 or 17 pixel patch of rock, not spray (all 31 WA..WD
+**	art files; the spray frames are 1 to 7), so a frame with under 60 percent of the loop's median
+**	frame area is left out of the cycle. The cycle length is a whole number of frames in exact
+**	seconds, so the clock wraps with no jump; a step between two frames is a linear cross-fade.
+*/
+bool SpriteFx_Waterfall_Frames(ShapeSet const & shapes, int first, int last, int & frame_a, int & frame_b, float & blend)
+{
+	int const max_frames = 32;
+	last = std::min(last, first + max_frames);
+	if (first < 0 || last <= first) {
+		return false;
+	}
+	int areas[max_frames];
+	int sorted[max_frames];
+	int const total = last - first;
+	for (int i = 0; i < total; ++i) {
+		Rect const r = shapes.Get_Rect(first + i);
+		areas[i] = r.Is_Valid() ? r.Width * r.Height : 0;
+		sorted[i] = areas[i];
+	}
+	std::sort(sorted, sorted + total);
+	int const median = sorted[total / 2];
+	int ids[max_frames];
+	int count = 0;
+	for (int i = 0; i < total; ++i) {
+		if (areas[i] > 0 && areas[i] * 5 >= median * 3) {
+			ids[count++] = first + i;
+		}
+	}
+	if (count == 0) {
+		return false;
+	}
+	double const period = double(count) / double(GpuWaterfallLook::SPRAY_FPS);
+	double const pos = std::fmod(RenderInterp::Wall_Seconds(), period) * double(GpuWaterfallLook::SPRAY_FPS);
+	int const step = std::clamp(int(pos), 0, count - 1);
+	float const s = std::clamp(float(pos - double(step)), 0.0f, 1.0f);
+	frame_a = ids[step];
+	frame_b = ids[(step + 1) % count];
+	blend = s;		// Linear: an eased fade holds each frame and then changes fast, which reads as a beat at the frame rate.
+	return true;
+}
+
+
+// ------------------------------------------------------------------------------------------
+// 3. Veins and the veinhole monster
+// ------------------------------------------------------------------------------------------
+
+namespace
+{
+	struct VeinCell
+	{
+		int Data = 0;					// Overlay data when last drawn.
+		int LastSerial = 0;				// Rendered frame it was last drawn in.
+		float ChangeClock = -1.0e9f;	// Game clock of the change the simulation made (seen while on screen).
+		int Style = 0;					// 0 settled, 1 appeared, 2 changed stage, 3 shrivelled (dead patch).
+		float Agit = 0.0f;				// Agitation level, smoothed.
+		float AgitClock = 0.0f;
+		int PointX = 0, PointY = 0;		// The draw point at the last draw, and the scroll then.
+		int TacX = 0, TacY = 0;
+		int ZAdjust = 0, Brightness = 0, Ramp = 0;
+		bool Ghost = false;
+		float GhostStart = 0.0f;
+	};
+
+	std::unordered_map<int, VeinCell> _VeinCells;
+	int _VeinPruneAt = 0;
+
+	// The thick picture of a vein cell that has just thinned, drawn once more over the thin one while it fades.
+	struct VeinFade
+	{
+		int CellX, CellY;
+		int Data;
+		int PointX, PointY;
+		int TacX, TacY;
+		int ZAdjust, Brightness, Ramp;
+		float Start;
+	};
+	std::vector<VeinFade> _VeinFades;
+
+	// Frames a removed or thinned vein takes to fade (the Developer page's Tiberium scale stretches it; 0: none).
+	float Vein_Fade_Frames(void)
+	{
+		return GpuVeinLook::GHOST_SECONDS * GpuFoliageLook::GAME_FPS * Dev_Look(DEVLOOK_TIBERIUM);
+	}
+
+	int Vein_Key(int cx, int cy)
+	{
+		return (cy << 16) | (cx & 0xFFFF);
+	}
+
+	struct DeadMark
+	{
+		void const * Id;
+		float Clock0;
+		int Serial;
+	};
+	std::vector<DeadMark> _Dead;
+
+	// The monster whose patch holds this cell (the simulation's GrowthState, read safely), or null.
+	VeinholeMonsterClass const * Vein_Owner(Cell const & cell)
+	{
+		int const index = Map_Cell_Index(cell);
+		if (index < 0 || index >= Map_Cell_Count()) {
+			return nullptr;
+		}
+		for (int i = VeinholeMonsterClass::VeinholeMonsters.Count() - 1; i >= 0; --i) {
+			VeinholeMonsterClass const * m = VeinholeMonsterClass::VeinholeMonsters[i];
+			if (m != nullptr && m->GrowthState != nullptr && m->GrowthState[index]) {
+				return m;
+			}
+		}
+		return nullptr;
+	}
+
+	// How far into its death the monster is, game frames since this render side first saw it dead.
+	float Dead_Age(VeinholeMonsterClass const * m)
+	{
+		for (DeadMark & d : _Dead) {
+			if (d.Id == m) {
+				d.Serial = _Serial;
+				return _Clock - d.Clock0;
+			}
+		}
+		_Dead.push_back({ m, _Clock, _Serial });
+		return 0.0f;
+	}
+
+	bool Was_Visible(int px, int py)
+	{
+		if (!_HavePrevTac) {
+			return false;
+		}
+		int const x = px + (_TacX - _PrevTacX);		// Where it was drawn last frame.
+		int const y = py + (_TacY - _PrevTacY);
+		int const margin = 24;
+		return x >= margin && y >= margin && x < TacticalRect.Width - margin && y < TacticalRect.Height - margin;
+	}
+
+	bool Has_Live_Neighbour(int cx, int cy)
+	{
+		static int const dx[4] = { 1, -1, 0, 0 };
+		static int const dy[4] = { 0, 0, 1, -1 };
+		for (int i = 0; i < 4; ++i) {
+			auto it = _VeinCells.find(Vein_Key(cx + dx[i], cy + dy[i]));
+			if (it != _VeinCells.end() && !it->second.Ghost && it->second.LastSerial >= _Serial - 2) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// p0 carries the pulse phase (0 .. 2pi) plus 8 per step of the 16-way screen direction away from the hole (16: none).
+	void Pack_Vein(float phase, int dir16, float scale, float fade, float wither, float agit, float & p0, float & p1, float & p2)
+	{
+		int const sq = int(std::clamp(scale, 0.0f, 1.0f) * 255.0f + 0.5f);
+		int const fq = int(std::clamp(fade, 0.0f, 1.0f) * 255.0f + 0.5f);
+		int const wq = int(std::clamp(wither, 0.0f, 1.0f) * 255.0f + 0.5f);
+		int const aq = int(std::clamp(agit, 0.0f, 1.0f) * GpuVeinLook::AGIT_STEPS + 0.5f);
+		p0 = phase + 8.0f * float(dir16);
+		p1 = float(sq * 256 + fq);
+		p2 = float(wq * 8 + std::min(aq, 7));
+	}
+}
+
+
+/*
+**	Vein cells. Everything is decided when the cell is drawn: the throb phase from smooth noise
+**	over the cell position, growth from changes of the cell's overlay data seen while it stays
+**	on screen, wither from the owner's IsDead (the patch from the simulation's GrowthState, read
+**	only), agitation from
+**	IsAnimAttached (the vein-attack animation Trigger_Veins attaches while a unit stands in the
+**	veins). The cell's real state is never touched: a cell that appears or changes is animated
+**	after the fact, over GROW_SECONDS, from the moment the render side first sees the change.
+*/
+bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zadjust, int brightness, int ramp)
+{
+	if (!SpriteFx_Active() || cell.IsFogged) {
+		return false;
+	}
+	Ensure_Frame();
+	int const cx = cell.CellID.X;
+	int const cy = cell.CellID.Y;
+	int const data = int(cell.OverlayData);
+	VeinholeMonsterClass const * owner = Vein_Owner(cell.CellID);
+	bool const dead = owner != nullptr && owner->IsDead;
+
+	int const key = Vein_Key(cx, cy);
+	auto it = _VeinCells.find(key);
+	bool const continuous = (it != _VeinCells.end()) && !it->second.Ghost && (_Serial - it->second.LastSerial <= 2);
+	if (it == _VeinCells.end()) {
+		VeinCell e;
+		e.Data = data;
+		e.AgitClock = _Clock;
+		if (Was_Visible(point_x, point_y) && Has_Live_Neighbour(cx, cy)) {
+			e.ChangeClock = _Clock;
+			e.Style = 1;
+		}
+		it = _VeinCells.emplace(key, e).first;
+	} else if (!continuous) {
+		it->second.Data = data;
+		it->second.ChangeClock = -1.0e9f;
+		it->second.Style = 0;
+		it->second.Agit = 0.0f;
+		it->second.AgitClock = _Clock;
+		it->second.Ghost = false;
+	} else if (it->second.Data != data) {
+		bool const solid_now = data >= OVERLAYDATA_FIRST_SOLID_VEIN;
+		bool const solid_was = it->second.Data >= OVERLAYDATA_FIRST_SOLID_VEIN;
+		it->second.Style = dead ? 3 : ((solid_now && !solid_was) ? 1 : 2);
+		if (solid_was && !solid_now && _VeinFades.size() < 512) {
+			// Thinned (harvested, or a dead patch shrinking): the thick vein it was fades out over the thin one it is now.
+			VeinCell const & old = it->second;
+			_VeinFades.push_back({ cx, cy, old.Data, old.PointX, old.PointY, old.TacX, old.TacY, old.ZAdjust, old.Brightness, old.Ramp, _Clock });
+			if (!dead) {
+				it->second.Style = 0;
+			}
+		}
+		it->second.ChangeClock = _Clock;
+		it->second.Data = data;
+	}
+	VeinCell & e = it->second;
+	e.LastSerial = _Serial;
+	e.PointX = point_x;
+	e.PointY = point_y;
+	e.TacX = _TacX;
+	e.TacY = _TacY;
+	e.ZAdjust = zadjust;
+	e.Brightness = brightness;
+	e.Ramp = ramp;
+
+	// Writhe phase per cell, from smooth noise over the map; the throb reads its own noise per pixel in the shader.
+	float const nx = float(cx) / GpuVeinLook::THROB_CELLS;
+	float const ny = float(cy) / GpuVeinLook::THROB_CELLS;
+	int const ix = int(std::floor(nx));
+	int const iy = int(std::floor(ny));
+	float const fx = Smooth(0.0f, 1.0f, nx - float(ix));
+	float const fy = Smooth(0.0f, 1.0f, ny - float(iy));
+	float const top = Hash01(ix, iy) + (Hash01(ix + 1, iy) - Hash01(ix, iy)) * fx;
+	float const bot = Hash01(ix, iy + 1) + (Hash01(ix + 1, iy + 1) - Hash01(ix, iy + 1)) * fx;
+	float const phase = (top + (bot - top) * fy) * TWO_PI;
+	int const dir16 = 16;
+
+	// Growth: creep and fade in over GROW_SECONDS of game time after the change.
+	float scale = 1.0f;
+	float fade = 1.0f;
+	float const frames = GpuVeinLook::GROW_SECONDS * GpuFoliageLook::GAME_FPS;
+	float const age = (_Clock - e.ChangeClock) / frames;
+	float pulse_wither = 0.0f;
+	if (e.Style != 0 && age >= 0.0f && age < 1.0f) {
+		float const u = Smooth(0.0f, 1.0f, age);
+		if (e.Style == 1) {
+			scale = GpuVeinLook::APPEAR_SCALE + (1.0f - GpuVeinLook::APPEAR_SCALE) * u;
+			fade = GpuVeinLook::APPEAR_FADE + (1.0f - GpuVeinLook::APPEAR_FADE) * u;
+		} else if (e.Style == 2) {
+			scale = GpuVeinLook::ADVANCE_SCALE + (1.0f - GpuVeinLook::ADVANCE_SCALE) * u;
+			fade = GpuVeinLook::ADVANCE_FADE + (1.0f - GpuVeinLook::ADVANCE_FADE) * u;
+		} else {
+			pulse_wither = 1.0f - u;	// A cell of a dead patch that just thinned: shrivels, then settles at the patch's level.
+		}
+	}
+
+	// Wither: every cell of a destroyed veinhole's patch darkens and shrinks as the patch dies.
+	float wither = 0.0f;
+	if (dead) {
+		float const ramp_frames = GpuVeinLook::WITHER_RAMP * GpuFoliageLook::GAME_FPS;
+		wither = GpuVeinLook::WITHER_LEVEL * Smooth(0.0f, 1.0f, Dead_Age(owner) / ramp_frames);
+	}
+	wither = wither + (1.0f - wither) * pulse_wither;
+	scale *= 1.0f - GpuVeinLook::WITHER_SHRINK * wither;
+
+	// Agitation: the vein-attack animation is alive on this cell (a unit is being hurt there).
+	float const dc = (_Clock >= e.AgitClock && _Clock - e.AgitClock < 120.0f) ? (_Clock - e.AgitClock) : 0.0f;
+	e.AgitClock = _Clock;
+	float const target = cell.IsAnimAttached ? 1.0f : 0.0f;
+	e.Agit += (target - e.Agit) * (1.0f - std::exp(-dc / 3.0f));
+
+	float p0, p1, p2;
+	Pack_Vein(phase, dir16, scale, fade, wither, e.Agit, p0, p1, p2);
+	GpuSprite_Set_Fx(GPU_FX_VEIN, p0, p1, p2);
+	return true;
+}
+
+
+int SpriteFx_Vein_Ghosts(SpriteFxVeinGhost * out, int max_count)
+{
+	if (_VeinCells.empty() || out == nullptr || max_count <= 0 || !SpriteFx_Active()) {
+		return 0;
+	}
+	Ensure_Frame();
+	int n = 0;
+	float const frames = std::max(Vein_Fade_Frames(), 0.001f);
+	for (size_t i = 0; i < _VeinFades.size();) {
+		VeinFade const & f = _VeinFades[i];
+		float const u = (_Clock - f.Start) / frames;
+		if (u >= 1.0f || u < 0.0f) {
+			_VeinFades[i] = _VeinFades.back();
+			_VeinFades.pop_back();
+			continue;
+		}
+		Cell const c(f.CellX, f.CellY);
+		if (n < max_count && Map.Is_Valid(c) && !Map[c].IsFogged && !Map.Is_Shrouded_Apparent(c.As_Coord())) {
+			SpriteFxVeinGhost & g = out[n++];
+			g.CellX = f.CellX;
+			g.CellY = f.CellY;
+			g.Data = f.Data;
+			g.PointX = f.PointX + (f.TacX - _TacX);
+			g.PointY = f.PointY + (f.TacY - _TacY);
+			g.ZAdjust = f.ZAdjust;
+			g.Brightness = f.Brightness;
+			g.Ramp = f.Ramp;
+			g.Progress = u;
+		}
+		++i;
+	}
+	for (auto it = _VeinCells.begin(); it != _VeinCells.end();) {
+		VeinCell & e = it->second;
+		int const cx = it->first & 0xFFFF;
+		int const cy = it->first >> 16;
+		bool erase = false;
+		if (e.Ghost) {
+			float const u = (_Clock - e.GhostStart) / frames;
+			if (u >= 1.0f || u < 0.0f) {
+				erase = true;
+			} else if (n < max_count) {
+				SpriteFxVeinGhost & g = out[n++];
+				g.CellX = cx;
+				g.CellY = cy;
+				g.Data = e.Data;
+				g.PointX = e.PointX + (e.TacX - _TacX);
+				g.PointY = e.PointY + (e.TacY - _TacY);
+				g.ZAdjust = e.ZAdjust;
+				g.Brightness = e.Brightness;
+				g.Ramp = e.Ramp;
+				g.Progress = u;
+			}
+		} else if (e.LastSerial == _Serial - 1) {
+			// Drawn last frame, not yet this one. If the simulation has removed the veins from the cell and the cell is
+			// still on screen (not scrolled away), and not under shroud or fog, it withers out.
+			Cell const c(cx, cy);
+			if (Map.Is_Valid(c)) {
+				CellClass const & cc = Map[c];
+				int const x = e.PointX + (e.TacX - _TacX);
+				int const y = e.PointY + (e.TacY - _TacY);
+				bool const inside = x >= 0 && y >= 0 && x < TacticalRect.Width && y < TacticalRect.Height;
+				bool const gone = cc.Overlay != OVERLAY_VEINS;
+				if (inside && gone && !cc.IsFogged && !Map.Is_Shrouded_Apparent(c.As_Coord()) && e.Style != -1) {
+					e.Ghost = true;
+					e.GhostStart = _Clock;
+				}
+			}
+		} else if (e.LastSerial < _Serial - 1800) {
+			erase = true;
+		}
+		if (erase) {
+			it = _VeinCells.erase(it);
+		} else {
+			++it;
+		}
+	}
+	for (size_t i = 0; i < _Dead.size();) {
+		if (_Dead[i].Serial < _Serial - 1800) {
+			_Dead.erase(_Dead.begin() + std::ptrdiff_t(i));
+		} else {
+			++i;
+		}
+	}
+	return n;
+}
+
+
+bool SpriteFx_Tag_Vein_Ghost(SpriteFxVeinGhost const & g)
+{
+	if (!SpriteFx_Active()) {
+		return false;
+	}
+	Ensure_Frame();
+	float const u = Smooth(0.0f, 1.0f, g.Progress);
+	float const scale = 1.0f - GpuVeinLook::WITHER_SHRINK * 2.0f * u;
+	float const fade = 1.0f - u;
+	float const wither = 0.35f + 0.65f * u;
+	float p0, p1, p2;
+	Pack_Vein(0.0f, 16, scale, fade, wither, 0.0f, p0, p1, p2);
+	GpuSprite_Set_Fx(GPU_FX_VEIN, p0, p1, p2);
+	return true;
+}
+
+
+namespace
+{
+	struct HoleState
+	{
+		void const * Id;
+		float Phase;			// Breath phase, radians, integrated over game time.
+		float Clock;
+		float Excite;			// 0 .. 1, set by a hit or a gas puff, decays over EXCITE_SECONDS.
+		int LastTimer;
+		bool LastPuff;
+		int Serial;
+	};
+	std::vector<HoleState> _Holes;
+}
+
+
+/*
+**	The veinhole monster's sprite swells slowly (breathing), quicker and deeper for
+**	EXCITE_SECONDS after the simulation has hurt it (its LogicTimer is restarted) or it releases
+**	gas (IsToPuffGas rises). Both are read from the monster when it is drawn, never written.
+**	Not while it is under fog (the monster draws its shut mouth there).
+*/
+bool SpriteFx_Tag_Veinhole(VeinholeMonsterClass const & m)
+{
+	if (!SpriteFx_Active() || m.IsDead || Map[m.CellID.As_Coord()].IsFogged) {
+		return false;
+	}
+	Ensure_Frame();
+	HoleState * h = nullptr;
+	for (HoleState & s : _Holes) {
+		if (s.Id == &m) {
+			h = &s;
+			break;
+		}
+	}
+	int const timer = m.LogicTimer.Value();
+	if (_Holes.size() > 64) {
+		_Holes.erase(std::remove_if(_Holes.begin(), _Holes.end(), [](HoleState const & s) { return s.Serial < _Serial - 1800; }), _Holes.end());
+		h = nullptr;
+		for (HoleState & s : _Holes) {
+			if (s.Id == &m) { h = &s; break; }
+		}
+	}
+	if (h == nullptr) {
+		HoleState s;
+		s.Id = &m;
+		s.Phase = Hash01(m.CellID.X, m.CellID.Y) * TWO_PI;
+		s.Clock = _Clock;
+		s.Excite = 0.0f;
+		s.LastTimer = timer;
+		s.LastPuff = m.IsToPuffGas;
+		s.Serial = _Serial;
+		_Holes.push_back(s);
+		h = &_Holes.back();
+	}
+	float const dc = (_Clock >= h->Clock && _Clock - h->Clock < 120.0f) ? (_Clock - h->Clock) : 0.0f;
+	h->Clock = _Clock;
+	h->Serial = _Serial;
+	if (timer > h->LastTimer + 20 || (h->LastTimer == 0 && timer > 0)) {
+		h->Excite = 1.0f;		// Hurt: the simulation restarted its alert timer.
+	}
+	if (m.IsToPuffGas && !h->LastPuff) {
+		h->Excite = 1.0f;		// A gas cloud was just released.
+	}
+	h->LastTimer = timer;
+	h->LastPuff = m.IsToPuffGas;
+	h->Excite = std::max(0.0f, h->Excite - dc / (GpuVeinLook::EXCITE_SECONDS * GpuFoliageLook::GAME_FPS));
+	float const ex = Smooth(0.0f, 1.0f, h->Excite);
+	float const rate = TWO_PI / (GpuVeinLook::BREATH_PERIOD * GpuFoliageLook::GAME_FPS);
+	h->Phase = std::fmod(h->Phase + dc * rate * (1.0f + (GpuVeinLook::EXCITE_SPEED - 1.0f) * ex), TWO_PI);
+	GpuSprite_Set_Fx(GPU_FX_VEINHOLE, h->Phase, ex, 0.0f);
+	return true;
+}
+
+
+// The Floater's voxel carries a per-creature phase and the discharge level (ShaderFX::Floater_Discharge), both read only.
+bool SpriteFx_Tag_Floater(UnitClass const & unit)
+{
+	if (!SpriteFx_Active()) {
+		return false;
+	}
+	Ensure_Frame();
+	float const phase = Hash01(unit.ID, 4242) * TWO_PI;
+	GpuSprite_Set_Fx(GPU_FX_FLOATER, phase, ShaderFX::Floater_Discharge(unit.ID), 0.0f);
+	return true;
+}
+
+
+// The Fiend carries a per-creature glint phase and the attack flare (ShaderFX::Fiend_Flare), both read only.
+bool SpriteFx_Tag_Fiend(InfantryClass const & dog)
+{
+	if (!SpriteFx_Active()) {
+		return false;
+	}
+	Ensure_Frame();
+	float const phase = Hash01(dog.ID, 7311) * TWO_PI;
+	GpuSprite_Set_Fx(GPU_FX_FIEND, phase, ShaderFX::Fiend_Flare(dog.ID), 0.0f);
+	return true;
+}
+
+
+// A visceroid's body is liquid goo: a per-creature phase and its size class (the adult is larger and slower to ripple).
+bool SpriteFx_Tag_Visceroid(UnitClass const & unit)
+{
+	if (!SpriteFx_Active()) {
+		return false;
+	}
+	Ensure_Frame();
+	float const phase = Hash01(unit.ID, 9157) * TWO_PI;
+	GpuSprite_Set_Fx(GPU_FX_GOO, phase, (unit.Class != nullptr && unit.Class->IsLargeVisceroid) ? 1.0f : 0.0f,
+		(AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED) ? 1.0f : 0.0f);
+	return true;
+}
+
+
+// A horde unit's contaminated look: a per-unit phase so a crowd does not pulse in step.
+bool SpriteFx_Tag_Horde(ObjectClass const & object)
+{
+	if (!SpriteFx_Active()) {
+		return false;
+	}
+	float tint = GpuHordeLook::TINT;
+	float glow = GpuHordeLook::GLOW;
+	Horde::Look(tint, glow);
+	Ensure_Frame();
+	GpuSprite_Set_Fx(GPU_FX_TIBERIUM, Hash01(object.ID, 4271) * TWO_PI, tint, glow);
+	return true;
+}
+
+
+// The radar dishes by animation name, both theatres (the theatre picks the SHP, not the animation).
+bool SpriteFx_Anim_Blends_Frames(AnimTypeClass const & type)
+{
+	if (!SpriteFx_Active()) {
+		return false;
+	}
+	static char const * const names[] = { "GARADR_A", "GARADR_AD", "NARADR_A", "NARADR_AD" };
+	for (char const * name : names) {
+		if (stricmp(type.IniName, name) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
+bool SpriteFx_Tag_Frame_Blend(float opacity)
+{
+	if (!SpriteFx_Active() || opacity <= 0.0f) {
+		return false;
+	}
+	Ensure_Frame();
+	GpuSprite_Set_Fx(GPU_FX_FRAME_BLEND, 0.0f, std::clamp(opacity, 0.0f, 1.0f), 0.0f);
+	return true;
+}
+
+
+bool SpriteFx_Tag_Frame_Fade(float share, ShapeSet const & shapes, int next_frame)
+{
+	if (!SpriteFx_Active() || share <= 0.0f || next_frame < 0 || next_frame >= shapes.Get_Count()) {
+		return false;
+	}
+	Ensure_Frame();
+	GpuSprite_Set_Fx(GPU_FX_FRAME_FADE, float(next_frame), std::clamp(share, 0.0f, 1.0f), 0.0f);
+	return true;
+}
+
+
+/*
+ * The GDI Tech Center dome (GATECH). The body frame and the dome animation both carry the glass; the dome
+ * region is found from the animation's own pixels laid over the body frame, never from a fixed rectangle.
+ */
+namespace
+{
+	struct DomeFit
+	{
+		unsigned char const * Data = nullptr;
+		int RX = 0, RY = 0, RW = 0, RH = 0;
+		ShapeSet const * Anim = nullptr;
+		bool Valid = false;
+		float Cx = 0.0f, Cy = 0.0f, Rx = 0.0f, Ry = 0.0f;
+	};
+	std::unordered_map<uint64_t, DomeFit> _DomeFits;
+
+	struct DomeLight { float Level; double Time; };
+	std::unordered_map<int, DomeLight> _DomeLights;
+
+	bool Is_Dome_Building(BuildingClass const & b)
+	{
+		return b.Class != nullptr && stricmp(b.Class->IniName, "GATECH") == 0;
+	}
+
+	ShapeSet const * Dome_Anim_Shape(BuildingClass const & b, bool damaged = false)
+	{
+		char const * name = damaged ? b.Class->AnimData[BANIM_ACTIVE_ONE].AnimDamaged : b.Class->AnimData[BANIM_ACTIVE_ONE].Anim;
+		if (name[0] == '\0') {
+			return nullptr;
+		}
+		AnimType const type = AnimTypeClass::From_Name(name);
+		if (type == ANIM_NONE) {
+			return nullptr;
+		}
+		return static_cast<ShapeSet const *>(AnimTypes[type]->Get_Image_Data());
+	}
+
+	// Interior light 0 .. 1: eased over half a second to off while the structure is dark (unpowered, off, EMP).
+	float Dome_Level(BuildingClass const & b)
+	{
+		double const now = RenderInterp::Wall_Seconds();
+		float const target = b.Lights_Dark() ? 0.0f : 1.0f;
+		auto it = _DomeLights.find(b.ID);
+		if (it == _DomeLights.end()) {
+			if (_DomeLights.size() > 256) {
+				_DomeLights.clear();
+			}
+			it = _DomeLights.emplace(b.ID, DomeLight{ target, now }).first;
+		}
+		DomeLight & st = it->second;
+		float const step = float(std::clamp(now - st.Time, 0.0, 0.1)) * 2.0f;
+		st.Time = now;
+		st.Level = (st.Level < target) ? std::min(target, st.Level + step) : std::max(target, st.Level - step);
+		return st.Level;
+	}
+
+	// The glass of one body frame: the ellipse round its house-ramp pixels that lie under the animation's pixels.
+	DomeFit const & Dome_Fit(BuildingClass const & b, ShapeSet const * body, int frame, ShapeSet const * anim)
+	{
+		uint64_t const key = (uint64_t(uintptr_t(body)) << 20) ^ uint64_t(unsigned(frame));
+		DomeFit & fit = _DomeFits[key];
+		Rect const rect = body->Get_Rect(frame);
+		unsigned char const * data = static_cast<unsigned char const *>(body->Get_Data(frame));
+		if (fit.Data == data && fit.Anim == anim && fit.RX == rect.X && fit.RY == rect.Y && fit.RW == rect.Width && fit.RH == rect.Height) {
+			return fit;
+		}
+		fit = DomeFit();
+		fit.Data = data;
+		fit.Anim = anim;
+		fit.RX = rect.X;
+		fit.RY = rect.Y;
+		fit.RW = rect.Width;
+		fit.RH = rect.Height;
+
+		int const SPAN = 512;
+		std::vector<unsigned char> cover(size_t(SPAN) * size_t(SPAN), 0);
+		std::vector<unsigned char> pix;
+		int w = 0, h = 0, ox = 0, oy = 0;
+		Point2D const loc = b.Class->AnimData[BANIM_ACTIVE_ONE].Location;
+		for (int f = 0; f < anim->Get_Count(); f++) {
+			if (!Structure_Frame_Indices(anim, f, pix, w, h, ox, oy)) {
+				continue;
+			}
+			for (int y = 0; y < h; y++) {
+				for (int x = 0; x < w; x++) {
+					int const cx = ox + x + loc.X + SPAN / 2;
+					int const cy = oy + y + loc.Y + SPAN / 2;
+					if (pix[size_t(y) * size_t(w) + size_t(x)] != 0 && cx >= 0 && cy >= 0 && cx < SPAN && cy < SPAN) {
+						cover[size_t(cy) * size_t(SPAN) + size_t(cx)] = 1;
+					}
+				}
+			}
+		}
+		if (!Structure_Frame_Indices(body, frame, pix, w, h, ox, oy)) {
+			return fit;
+		}
+		int x0 = w, x1 = -1, y0 = h, y1 = -1, count = 0;
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
+				unsigned char const v = pix[size_t(y) * size_t(w) + size_t(x)];
+				int const cx = ox + x + SPAN / 2;
+				int const cy = oy + y + SPAN / 2;
+				if (v < 16 || v > 31 || cx < 0 || cy < 0 || cx >= SPAN || cy >= SPAN || !cover[size_t(cy) * size_t(SPAN) + size_t(cx)]) {
+					continue;
+				}
+				x0 = std::min(x0, x);
+				x1 = std::max(x1, x);
+				y0 = std::min(y0, y);
+				y1 = std::max(y1, y);
+				count++;
+			}
+		}
+		if (count < 150) {
+			return fit;
+		}
+		fit.Valid = true;
+		fit.Cx = float(x0 + x1 + 1) * 0.5f;
+		fit.Cy = float(y0 + y1 + 1) * 0.5f;
+		fit.Rx = float(x1 - x0 + 1) * 0.5f;
+		fit.Ry = float(y1 - y0 + 1) * 0.5f;
+		return fit;
+	}
+
+	float Pack16(float a, float b)
+	{
+		return float(int(a * 16.0f + 0.5f) + 4096 * int(b * 16.0f + 0.5f));
+	}
+}
+
+bool SpriteFx_Tag_Dome(BuildingClass const & b, ShapeSet const * body, int frame)
+{
+	if (!SpriteFx_Active() || body == nullptr || !Is_Dome_Building(b) || b.BState == BSTATE_CONSTRUCTION || b.TranslucencyLevel > 0) {
+		return false;
+	}
+	if (body != static_cast<ShapeSet const *>(b.Class->Get_Image_Data()) || frame < 0 || frame >= body->Get_Count()) {
+		return false;
+	}
+	ShapeSet const * anim = Dome_Anim_Shape(b);
+	if (anim == nullptr) {
+		return false;
+	}
+	DomeFit const & fit = Dome_Fit(b, body, frame, anim);
+	if (!fit.Valid) {
+		return false;
+	}
+	Ensure_Frame();
+	GpuSprite_Set_Fx(GPU_FX_DOME, Pack16(fit.Cx, fit.Cy), Pack16(fit.Rx * 0.92f, fit.Ry * 0.92f), Dome_Level(b));
+	return true;
+}
+
+bool SpriteFx_Tag_Fire(float phase, float strength, float seed, bool reduced)
+{
+	if (!SpriteFx_Active() || strength <= 0.0f) {
+		return false;
+	}
+	Ensure_Frame();
+	// The explosion kind with progress above 1: p0 = 2 + phase, the seed's upper half flags Reduce flashes.
+	GpuSprite_Set_Fx(GPU_FX_EXPLOSION, 2.0f + std::clamp(phase, 0.0f, 1.0f), std::clamp(strength, 0.0f, 1.0f), std::clamp(seed, 0.0f, 0.49f) + (reduced ? 0.5f : 0.0f));
+	return true;
+}
+
+
+bool SpriteFx_Tag_Dome_Anim(BuildingClass const & b, ShapeSet const * anim_shape)
+{
+	if (!SpriteFx_Active() || anim_shape == nullptr || !Is_Dome_Building(b) || b.TranslucencyLevel > 0
+		|| (anim_shape != Dome_Anim_Shape(b) && anim_shape != Dome_Anim_Shape(b, true))) {
+		return false;
+	}
+	Ensure_Frame();
+	GpuSprite_Set_Fx(GPU_FX_DOME, 0.0f, 0.0f, Dome_Level(b));
+	return true;
+}
+
+
+bool SpriteFx_Tag_Explosion(float progress, float strength, float seed)
+{
+	if (!SpriteFx_Active() || strength <= 0.0f) {
+		return false;
+	}
+	Ensure_Frame();
+	GpuSprite_Set_Fx(GPU_FX_EXPLOSION, std::clamp(progress, 0.0f, 1.0f), std::clamp(strength, 0.0f, 1.0f), std::clamp(seed, 0.0f, 1.0f));
+	return true;
+}
+
+
+// ------------------------------------------------------------------------------------------
+// 11. Tiberium flora
+// ------------------------------------------------------------------------------------------
+
+extern PaletteClass IsoTilePalette;
+
+namespace
+{
+	struct FloraSlot
+	{
+		void const * Image = nullptr;
+		int Palette = -1;
+		bool Done = false;
+		bool Is = false;
+		SpriteFxFlora Info = {};
+	};
+	std::vector<FloraSlot> _Flora;
+	int _FloraCount = -1;
+	void const * _FloraRules = nullptr;
+
+	// Does the theatre palette carry the Tiberium green ramp at 208 .. 219? ISOTEM does; ISOSNO has a tan ramp there.
+	bool Iso_Has_Green_Ramp(void)
+	{
+		for (int i = 208; i <= 219; i++) {
+			RGBClass const & c = IsoTilePalette[i];
+			if (c.Get_Green() < c.Get_Red() + 24 || c.Get_Green() < c.Get_Blue() + 24) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// The crystal weight of palette index v in mask family m: 1, GpuFloraLook::PALE or 0. Fx_Flora_Mask in fs_gpusprite.sc is the same rule.
+	float Flora_Index_Weight(int m, int v)
+	{
+		switch (m) {
+			case 1:		// Unit palette through a Tiberium colour scheme, as the Tiberium overlays: the remap ramp; the whitest greys.
+				if (v >= 16 && v <= 31) return 1.0f;
+				return (v >= 32 && v <= 36) ? GpuFloraLook::PALE : 0.0f;
+			case 2:		// Theatre palette: the green ramp; the light ends of the three pale ramps.
+				if (v >= 208 && v <= 219) return 1.0f;
+				return ((v >= 96 && v <= 103) || (v >= 144 && v <= 151) || (v >= 160 && v <= 167)) ? GpuFloraLook::PALE : 0.0f;
+			case 3:		// Unit palette as it is (the spawners): the green ramp (spores) and the blue-violet ramp (crystals).
+				return ((v >= 168 && v <= 175) || (v >= 192 && v <= 199)) ? 1.0f : 0.0f;
+			default:
+				return 0.0f;
+		}
+	}
+
+	/*
+	**	A terrain type is Tiberium flora when it is a mutated tree (TiberiumFloraStage), spawns Tiberium (SpawnsTiberium),
+	**	or, drawn in a theatre palette that has the Tiberium green ramp, it does not burn, animate, float or hold a veinhole
+	**	and its art shows at least MIN_PX green crystal pixels, or MIN_PX pale crystal tips on a body at least BLUE_POD
+	**	on the blue ramp (the Fona plants; trees burn, and rocks, boxes and walls show neither). Nothing depends on a name.
+	*/
+	bool Flora_Describe(TerrainTypeClass const & type, ShapeSet const * shapes, SpriteFxFlora & out)
+	{
+		int mask = 0;
+		if (TiberiumFlora::Stage(&type) > 0) {
+			mask = 1;
+		} else if (type.IsTiberiumSpawn) {
+			mask = 3;
+		} else if (!type.IsFlammable && !type.IsAnimated && !type.IsWaterBased && !type.IsVeinhole && Iso_Has_Green_Ramp()) {
+			mask = 2;
+		} else {
+			return false;
+		}
+		std::vector<unsigned char> pix;
+		int w = 0, h = 0, ox = 0, oy = 0;
+		if (shapes == nullptr || !Structure_Frame_Indices(shapes, 0, pix, w, h, ox, oy)) {
+			return false;
+		}
+		float total = 0.0f, green = 0.0f, sx = 0.0f, sy = 0.0f;
+		int opaque = 0, green_px = 0, pale_px = 0, blue_px = 0, bark_px = 0;
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
+				int const v = pix[size_t(y) * size_t(w) + size_t(x)];
+				if (v == 0) {
+					continue;
+				}
+				opaque++;
+				if (v <= 15) {
+					blue_px++;
+				}
+				if (v >= 32 && v <= 47) {
+					bark_px++;
+				}
+				float const k = Flora_Index_Weight(mask, v);
+				if (k <= 0.0f) {
+					continue;
+				}
+				total += k;
+				sx += k * (float(x) + 0.5f);
+				sy += k * (float(y) + 0.5f);
+				bool const greenish = (mask == 1) ? (v <= 31) : ((mask == 2) ? (v >= 208) : (v <= 175));
+				if (greenish) {
+					green += k;
+					green_px++;
+				} else {
+					pale_px++;
+				}
+			}
+		}
+		if (mask == 2) {
+			bool const pod = pale_px >= GpuFloraLook::MIN_PX && float(blue_px) >= GpuFloraLook::BLUE_POD * float(opaque);
+			if (green_px < GpuFloraLook::MIN_PX && !pod) {
+				return false;
+			}
+		}
+		out = SpriteFxFlora();
+		out.Mask = mask;
+		out.Weight = int(256.0f * std::min(1.0f, total / GpuFloraLook::MATURE_PX) + 0.5f);
+		if (out.Weight < 12) {
+			out.Weight = 0;
+		}
+		out.Species = (green * 2.0f >= total) ? 0 : 1;
+		float const cx = (total > 0.0f) ? sx / total : float(w) * 0.5f;
+		float const cy = (total > 0.0f) ? sy / total : float(h) * 0.5f;
+		out.OffsetX = int(std::lround(float(ox) + cx));
+		out.OffsetY = int(std::lround(float(oy) + cy)) + type.YDrawFudge - (type.IsTiberiumSpawn ? 16 : 0);
+		// An animated type whose picture frames all keep frame 0's rectangle is a loop (BIGBLUE3's shimmer); frames that
+		// change shape are a one-shot the simulation plays (TIBTRE's spore puff).
+		int const frames = shapes->Get_Count() / 2;
+		if (type.IsAnimated && frames >= 3) {
+			Rect const r0 = shapes->Get_Rect(0);
+			bool same = true;
+			for (int f = 1; f < frames && same; f++) {
+				Rect const r = shapes->Get_Rect(f);
+				same = r.X == r0.X && r.Y == r0.Y && r.Width == r0.Width && r.Height == r0.Height;
+			}
+			if (same) {
+				out.LoopFrames = frames;
+				out.LoopFps = GpuFoliageLook::GAME_FPS / float(std::max(type.AnimationRate, 1));
+			}
+		}
+		// Structure by the art: an art loop is a rigid crystal; a spawner without one is a stalk with pods; a theatre-palette plant
+		// with no dark bark is a pod plant; a trunk (bark) or a mutated tree is a tree.
+		if (out.LoopFrames > 0) {
+			out.Form = 3;
+		} else if (mask == 3) {
+			out.Form = 2;
+		} else if (mask == 2 && float(bark_px) < GpuFloraLook::BARK_SHARE * float(opaque)) {
+			out.Form = 1;
+		}
+		return true;
+	}
+
+	float Wind_Along(int cx, int cy)
+	{
+		float wind_east = 1.0f, wind_north = 0.0f;
+		IonStormClass::Render_Wind(wind_east, wind_north);
+		float const wl = std::sqrt(wind_east * wind_east + wind_north * wind_north);
+		float const wx = (wl > 0.001f) ? wind_east / wl : 1.0f;
+		float const wy = (wl > 0.001f) ? -wind_north / wl : 0.0f;
+		return float(cx - cy) * wx + float(cx + cy) * 0.5f * wy;
+	}
+}
+
+
+SpriteFxFlora const * SpriteFx_Flora(TerrainTypeClass const & type)
+{
+	if (!SpriteFx_Active()) {
+		return nullptr;
+	}
+	int const count = TerrainTypes.Count();
+	if (_FloraCount != count || _FloraRules != static_cast<void const *>(RuleINI)) {
+		_Flora.assign(size_t(std::max(count, 0)), FloraSlot());
+		_FloraCount = count;
+		_FloraRules = static_cast<void const *>(RuleINI);
+	}
+	int const id = int(type.HeapID);
+	if (id < 0 || id >= count) {
+		return nullptr;
+	}
+	FloraSlot & slot = _Flora[size_t(id)];
+	void const * image = type.Get_Image_Data();
+	// The theatre's art can be reloaded at the same address; its palette tells the theatres apart.
+	RGBClass const & mark = IsoTilePalette[214];
+	int const palette = mark.Get_Red() + 256 * mark.Get_Green() + 65536 * mark.Get_Blue();
+	if (!slot.Done || slot.Image != image || slot.Palette != palette) {
+		slot.Done = true;
+		slot.Image = image;
+		slot.Palette = palette;
+		slot.Is = Flora_Describe(type, static_cast<ShapeSet const *>(image), slot.Info);
+	}
+	return slot.Is ? &slot.Info : nullptr;
+}
+
+
+bool SpriteFx_Tag_Flora(TerrainTypeClass const & type, int cx, int cy, bool idle)
+{
+	SpriteFxFlora const * flora = SpriteFx_Flora(type);
+	if (flora == nullptr) {
+		return false;
+	}
+	Ensure_Frame();
+	float const phase = Hash01(cx, cy) * TWO_PI;
+	float const vary = 1.0f + GpuFoliageLook::VARIATION * (2.0f * Hash01(cy + 7919, cx + 104729) - 1.0f);
+	float const sway = (idle && flora->LoopFrames == 0) ? std::clamp(GpuFloraLook::SWAY * vary, 0.0f, 1.25f) : 0.0f;
+	float const glow = ((Viewdiag_Effects_Off() & VIEWDIAG_OFF_TIBERIUM_GLOW) != 0) ? 0.0f : std::clamp(Dev_Look(DEVLOOK_TIBERIUM), 0.0f, 1.0f) * IonStormClass::Render_Tiberium_Share(false);
+	// Pods and stalks breathe from the foot while the simulation plays none of their frames (the spore puff keeps the art's own).
+	bool const breathes = idle && (flora->Form == 1 || flora->Form == 2);
+	float const amp = breathes ? std::clamp((flora->Form == 1 ? GpuFloraLook::BREATH_POD : GpuFloraLook::BREATH_STALK) * vary, 0.0f, GpuFloraLook::BREATH_MAX) : 0.0f;
+	float const pod = breathes ? float(flora->Form) : 0.0f;
+	GpuSprite_Set_Fx(GPU_FX_FLORA, Wind_Along(cx, cy), phase + 8.0f * float(flora->Mask) + 32.0f * pod,
+		std::round(sway * 200.0f) + 256.0f * std::round(glow * 255.0f) + 65536.0f * std::round(amp * 4000.0f));
+	return true;
+}
+
+
+int SpriteFx_Flora_Frame(TerrainTypeClass const & type, int cx, int cy, int frame)
+{
+	SpriteFxFlora const * flora = SpriteFx_Flora(type);
+	if (flora == nullptr || flora->LoopFrames < 2) {
+		return frame;
+	}
+	double const n = double(flora->LoopFrames);
+	double const s = std::fmod(RenderInterp::Wall_Seconds(), 60000.0) * double(flora->LoopFps) + double(Hash01(cx + 31, cy + 17)) * n;
+	return std::clamp(int(std::fmod(s, n)), 0, flora->LoopFrames - 1);
+}
+
+bool SpriteFx_Flora_Structure(ShapeSet const * shape, int frame, FloraStructure & out)
+{
+	// Keyed by the shape's address and frame; the frame's size and first row guard against shape memory reused for other art.
+	struct Entry { int W, H, Hash; FloraStructure Structure; };
+	static std::unordered_map<uint64_t, Entry> cache;
+	if (shape == nullptr || frame < 0 || frame >= shape->Get_Count()) {
+		return false;
+	}
+	std::vector<unsigned char> pixels;
+	int w = 0;
+	int h = 0;
+	int ox = 0;
+	int oy = 0;
+	uint64_t const key = (uint64_t(uintptr_t(shape)) << 12) ^ uint64_t(unsigned(frame) & 0xFFF);
+	auto found = cache.find(key);
+	Rect const rect = shape->Get_Rect(frame);
+	if (found != cache.end() && found->second.W == rect.Width && found->second.H == rect.Height) {
+		unsigned char const * data = static_cast<unsigned char const *>(shape->Get_Data(frame));
+		int hash = 17;
+		for (int i = 0; data != nullptr && i < 16; i++) {
+			hash = hash * 31 + data[i];
+		}
+		if (found->second.Hash == hash) {
+			out = found->second.Structure;
+			return out.Valid;
+		}
+	}
+	if (!Structure_Frame_Indices(shape, frame, pixels, w, h, ox, oy)) {
+		return false;
+	}
+	for (unsigned char & p : pixels) {
+		p = (p != 0) ? 1 : 0;
+	}
+	Entry e;
+	e.W = rect.Width;
+	e.H = rect.Height;
+	unsigned char const * data = static_cast<unsigned char const *>(shape->Get_Data(frame));
+	e.Hash = 17;
+	for (int i = 0; data != nullptr && i < 16; i++) {
+		e.Hash = e.Hash * 31 + data[i];
+	}
+	e.Structure = Flora_Analyse(pixels.data(), w, h);
+	cache[key] = e;
+	out = e.Structure;
+	return out.Valid;
+}
+

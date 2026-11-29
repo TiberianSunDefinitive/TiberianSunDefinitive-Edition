@@ -1,0 +1,24 @@
+# FSGDIM05  (75.5s)  sources: MOVIES03/FSGDIM05.VQA
+0.00 5.88 | | Dr. Boudreau on Secure Channel 4 The Nod AI is now online.  ## low-confidence 0.13
+7.60 8.24 | | I'll be damned.
+9.54 11.56 | | Cabal, can you translate the Tacitus?
+12.95 13.69 | | Affirmative.  ## only heard by large_clips_f
+15.12 17.26 | | Farewell Cabal Begin Translation  ## low-confidence 0.27
+21.24 22.88 | | Unable to complete request.
+23.36 24.40 | | Clarify why.
+25.36 28.36 | | A second segment of the Tacitus exists.
+29.08 32.08 | | It is needed to complete the data recovery process.
+32.74 34.80 | | I have noted its current location.
+36.34 38.46 | | Cabal, run self -diagnostic.
+38.88 39.62 | | Comply.
+41.27 41.77 | | Completed.
+#     alt large_novad_f: Complete.
+42.10 42.82 | | All  ## only heard by large_novad_f
+43.00 46.38 | | systems functioning at optimal levels. What?
+47.76 51.80 | | I know that look, Dr. Boudreaux. Nothing. Just being thorough.
+52.34 55.92 | | This would explain why we've been unable to translate the Tacitus.
+57.14 58.24 | | Boudreaux is correct.
+58.64 59.12 | | I  ## only heard by large_clips_f
+59.16 64.06 | | I advise immediate recovery of the second segment to continue Tacitus translation.
+66.10 68.80 | | Commander, this is a top -priority operation.
+69.26 74.16 | | Recover the second segment with all due haste. Utilize any means necessary.

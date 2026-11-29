@@ -1,0 +1,2 @@
+# WWLOGO  (8.7s)  sources: MOVIES01/WWLOGO.VQA, MOVIES02/WWLOGO.VQA, MOVIES03/WWLOGO.VQA
+# dropped (hallucination): 0.00 8.64 Thank you for watching!

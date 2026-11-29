@@ -43,6 +43,11 @@ class EMPulseClass : public AbstractClass
 		 */
 		static DynamicVectorClass<EMPulseClass *> EMPulses;
 
+		// Read-only state for the render side (GPU effects).
+		Cell Center_Cell(void) const {return CellID;}
+		int Radius_Cells(void) const {return Spread;}
+		int Frames_Alive(void) const {return Frame - CreationFrame;}
+
 	private:
 		void Create(TechnoClass * source);
 		void Destroy(void);

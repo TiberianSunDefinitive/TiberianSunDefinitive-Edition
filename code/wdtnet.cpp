@@ -111,15 +111,19 @@ GameOptionsType *WDTTerritory::Get_Game_Options(void)
 /// This routine is used when no tour data has been received, so the state is left holding
 /// no territories and no ownership history.
 /// </summary>
-WDTState::WDTState(void)
+WDTState::WDTState(void) :
+	ShortDesc(NULL),
+	LongDesc(NULL),
+	WebURL(NULL),
+	MapID(0),
+	CycleID(0),
+	CycleLength(0),
+	NumTerritories(0),
+	NumTicks(0),
+	TickTime(1000000),
+	OwnerHistory(NULL),
+	IsPreviousCycle(false)
 {
-	MapID=0;
-	CycleID=0;
-	NumTerritories=0;
-	NumTicks=0;
-	TickTime=1000000;
-	Territories = NULL;
-	OwnerHistory = NULL;
 }
 
 
@@ -242,7 +246,7 @@ WDTState::WDTState(void *data) :
 WDTState::~WDTState(void)
 {
 	if (!IsPreviousCycle) {
-		for (int i = 0; i < (int)NumTerritories; i++) {
+		for (int i = 0; i < Territories.Count(); i++) {
 			if (Territories[i] != NULL) {
 				delete Territories[i];
 			}

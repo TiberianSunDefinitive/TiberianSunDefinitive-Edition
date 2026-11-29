@@ -23,6 +23,7 @@
 #include "conquer.h"
 #include "data.h"
 #include "dbgprint.h"
+#include "gamemode.h"
 #include "globals.h"
 #include "goptions.h"
 #include "houstype.h"
@@ -38,6 +39,7 @@
 #include "ownrdraw.h"
 #include "rules.h"
 #include "scenario.h"
+#include "shelllobby.h"
 #include "sendfile.h"
 #include "srfcache.h"
 #include "stimer.h"
@@ -57,9 +59,9 @@ static void Unjoin_Game(int game_index);
 static void Send_Join_Queries(int gamenow, int playernow, int chatnow, int init = 0);
 static void Get_Join_Responses(void);
 
-BOOL CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-BOOL CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-BOOL CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+INT_PTR CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+INT_PTR CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+INT_PTR CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 bool Net2ReadyToGo(int load_game);
 
 int CurGame;
@@ -374,12 +376,14 @@ void Net2EncodeGameopt(char *out)
 {
 	static char useroptions[512];
 
-	sprintf(out,"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
-		"%s,%d,%d,%s,%s:",
+	sprintf(out,"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
+		"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%d,%d,%s,%s:",
 		Session.Options.UnitCount,
 		BuildLevel,
 		Session.Options.Credits,
 		Session.Options.FogOfWar,
+		Session.Options.Shroud,
+		Session.Options.Weather,
 		Session.Options.BridgeDestruction,
 		Session.Options.Goodies,
 		Session.Options.MCVRedeploy,
@@ -394,6 +398,17 @@ void Net2EncodeGameopt(char *out)
 		Session.Options.ShortGame,
 		Session.Options.CrapEngineers,
 		Session.Options.GameSpeed,
+		Session.Options.AIStyle,
+		Session.Options.Ruleset,
+		Session.Options.GameMode,
+		Session.Options.SupportPowers,
+		// The minutes the host resolved, so a guest whose MODES.INI differs plays the same limit.
+		GameModes::Time_Limit(Session.Options.GameMode, Session.Options.TimeLimit),
+		Session.Options.HordeSetup,
+		Session.Options.MultipleQueues,
+		Session.Options.IonStorms,
+		Session.Options.ShrinkingZone,
+		Session.Options.FriendlyFire,
 		Session.Options.ScenarioDescription,
 		Session.ScenarioIsOfficial,
 		Session.ScenarioFileLength,
@@ -469,6 +484,34 @@ int Net2GetAccept(char * who)
 
 
 /// <summary>
+/// Takes a side named for this machine's own seat. Observer leaves the side it had in
+/// Session.House, so the seat goes back to it when it stops watching.
+/// </summary>
+static void Lobby_Take_Local_House(int house)
+{
+	if (house == LOBBY_OBSERVER_HOUSE) {
+		Session.Observe = true;
+	} else {
+		Session.Observe = false;
+		Session.House = house;
+	}
+}
+
+
+/// <summary>
+/// Adds Observer below the sides in a side picker and selects it when this seat is watching.
+/// </summary>
+static void Lobby_Add_Observer_Side(HWND window)
+{
+	int item = SendDlgItemMessage(window, IDC_YOURSIDE, CB_INSERTSTRING, (WPARAM)-1, (LPARAM)"Observer");
+	SendDlgItemMessage(window, IDC_YOURSIDE, CB_SETITEMDATA, item, LOBBY_OBSERVER_HOUSE);
+	if (Session.Observe) {
+		SendDlgItemMessage(window, IDC_YOURSIDE, CB_SETCURSEL, item, 0);
+	}
+}
+
+
+/// <summary>
 /// Sets the house and color of a player in the game.
 /// This routine is called as the option packets arrive from the other machines. The
 /// player list is redisplayed, and when it is this machine's own entry that changed, the
@@ -511,7 +554,7 @@ int Net2SetHouseAndColor(char *who, int house, int color)
 
 	if (offset == 0) {
 		Session.ColorIdx=color;
-		Session.House=house;
+		Lobby_Take_Local_House(house);
 	}
 
 	return(retval);
@@ -657,6 +700,13 @@ bool Net2Remote_Connect(void)
 
 	OwnerDraw::Register_Control_Classes();
 
+	// The v2 lobby draws over the dialogs, which keep running hidden underneath it.
+	Shell_Lobby_Begin();
+	struct LobbyGuard {
+		bool Starting = false;
+		~LobbyGuard(void) {Shell_Lobby_End(Starting);}
+	} lobby_guard;
+
 	HWND game_list_dialog = WS_Create_Dialog(ProgramInstance, IDD_MPLAYER_GAME_LIST, MainWindow, MPlayer_Game_List_Dialog_Proc, FALSE);
 	Center_Window_Within_Window(game_list_dialog);
 	OwnerDraw::Subclass_Dialog(game_list_dialog, 0);
@@ -689,6 +739,7 @@ bool Net2Remote_Connect(void)
 			}
 
 			Call_Back();
+			Shell_Lobby_Frame();
 			if (_netresponse != 0) {
 				break;
 			}
@@ -853,7 +904,7 @@ bool Net2Remote_Connect(void)
 				NodeNameType * who = new NodeNameType;
 				strcpy(who->Name, Session.Handle);
 				strcpy(who->Player.Serial, SerialNumber);
-				who->Player.House = Session.House;
+				who->Player.House = LOBBY_LOCAL_HOUSE();
 				who->Player.Color = Session.ColorIdx;
 				Session.Players.Add(who);
 
@@ -937,9 +988,28 @@ bool Net2Remote_Connect(void)
 			break;
 		}
 
+		/*
+		 * Observers take no start position, so only the seats that play are held against the
+		 * map. Every seat, observers too, still needs one of the game's houses.
+		 */
 		int waypoints = RandomMapWaypointCount(Session.Options.ScenarioIndex);
-		if (waypoints < SendDlgItemMessage(game_list_dialog, IDC_AIPLAYERS, TBM_GETPOS, 0, 0) + Session.Players.Count()) {
+		int const ai_players = (int)SendDlgItemMessage(game_list_dialog, IDC_AIPLAYERS, TBM_GETPOS, 0, 0);
+		int playing = ai_players;
+		for (int i = 0; i < Session.Players.Count(); i++) {
+			if (Session.Players[i]->Player.House != LOBBY_OBSERVER_HOUSE) playing++;
+		}
+		if (waypoints < playing) {
 			PMessagePrintf(-1, Fetch_String(TXT_SCENARIO_TOO_SMALL));
+			EnableWindow(GetDlgItem(WS_Top_Window(), IDC_GO), TRUE);
+			_netresponse = 0;
+		} else if (_netresponse == IDC_GO && (playing < 2 || playing > MAX_PLAYERS)) {
+			PMessagePrintf(-1, playing < 2 ? "An observed match needs two players or computer players." : "Too many players: close a computer seat.");
+			EnableWindow(GetDlgItem(WS_Top_Window(), IDC_GO), TRUE);
+			_netresponse = 0;
+		} else if (_netresponse == IDC_GO && playing > GameModes::At(Session.Options.GameMode).MaxPlayers) {
+			// The mode's own seat limit (Horde Defence: four), as the skirmish and CnCNet rooms refuse it.
+			GameModeType const & mode = GameModes::At(Session.Options.GameMode);
+			PMessagePrintf(-1, "%s seats %d players: close a seat.", mode.Name, mode.MaxPlayers);
 			EnableWindow(GetDlgItem(WS_Top_Window(), IDC_GO), TRUE);
 			_netresponse = 0;
 		} else {
@@ -1070,6 +1140,7 @@ bool Net2Remote_Connect(void)
 
 	Session.NetOpen = false;
 	Session.Write_MultiPlayer_Settings();
+	lobby_guard.Starting = true;
 	return(true);
 
 } /* end of Remote_Connect */
@@ -1082,7 +1153,7 @@ bool Net2Remote_Connect(void)
 /// pressed so that the driver loop knows whether to move on to the host or guest dialog.
 /// </summary>
 /// <returns>Returns with TRUE if the message was consumed by this dialog.</returns>
-BOOL CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	switch (message) {
 
@@ -1264,7 +1335,7 @@ BOOL CALLBACK MPlayer_Game_List_Dialog_Proc(HWND window, UINT message, WPARAM wp
 /// kick somebody out of it -- and finally the button that starts the match.
 /// </summary>
 /// <returns>Returns with TRUE if the message was consumed by this dialog.</returns>
-BOOL CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	/*
 	 * ------------------------------------------------------------------------
@@ -1396,6 +1467,40 @@ BOOL CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 					Session.Options.FogOfWar = true;
 				}
 				break;
+
+			/*
+			 * ................................................................
+			 * Shroud.
+			 * ................................................................
+			 */
+			case IDC_SHROUD:
+				Session.Options.Shroud = false;
+				if (SendDlgItemMessage(window, IDC_SHROUD, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+					Session.Options.Shroud = true;
+				}
+				break;
+
+			case IDC_WEATHER:
+				Session.Options.Weather = false;
+				if (SendDlgItemMessage(window, IDC_WEATHER, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+					Session.Options.Weather = true;
+				}
+				break;
+
+			case IDC_SUPPORT_POWERS:
+				Session.Options.SupportPowers = false;
+				if (SendDlgItemMessage(window, IDC_SUPPORT_POWERS, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+					Session.Options.SupportPowers = true;
+				}
+				break;
+
+			case IDC_MULTIPLE_QUEUES:
+				Session.Options.MultipleQueues = SendDlgItemMessage(window, IDC_MULTIPLE_QUEUES, BM_GETCHECK, 0, 0) == BST_CHECKED;
+				break;
+
+			case IDC_FRIENDLY_FIRE:
+				Session.Options.FriendlyFire = SendDlgItemMessage(window, IDC_FRIENDLY_FIRE, BM_GETCHECK, 0, 0) == BST_CHECKED;
+				break;
 			}
 			break;
 
@@ -1467,18 +1572,28 @@ BOOL CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 		Set_Scenario_Info_From_Index(0);
 		Session.Options.ScenarioIndex = 0;
 
+		// A new game starts on its mode's own time limit and Horde setup, not the last match's.
+		Session.Options.TimeLimit = -1;
+		Session.Options.HordeSetup = -1;
+
 		Center_Window_Within_Window(window);
 
 		SendDlgItemMessage(window, IDC_YOURSIDE, CB_RESETCONTENT, 0, 0);
 
+		int sel_index = 0;
 		for (int i = 0; i < HouseTypes.Count(); ++i) {
 			HouseTypeClass * house = HouseTypes[i];
 			if (house->IsMultiplay) {
-				SendDlgItemMessage(window, IDC_YOURSIDE, CB_INSERTSTRING, -1, (LPARAM)(char const *)house->GivenName);
+				int item = SendDlgItemMessage(window, IDC_YOURSIDE, CB_INSERTSTRING, -1, (LPARAM)(char const *)house->GivenName);
+				SendDlgItemMessage(window, IDC_YOURSIDE, CB_SETITEMDATA, item, house->House);
+				if (house->House == Session.House) {
+					sel_index = item;
+				}
 			}
 		}
 
-		SendDlgItemMessage(window, IDC_YOURSIDE, CB_SETCURSEL, Session.House, 0);
+		SendDlgItemMessage(window, IDC_YOURSIDE, CB_SETCURSEL, sel_index, 0);
+		Lobby_Add_Observer_Side(window);
 
 		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_RESETCONTENT, 0, 0);
 
@@ -1528,8 +1643,11 @@ BOOL CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 
 		case IDC_YOURSIDE:
 			if (HIWORD(wparam) == CBN_SELCHANGE && !Net2GameStarted) {
-				Session.House = SendDlgItemMessage(window, IDC_YOURSIDE, CB_GETCURSEL, 0, 0);
-				Session.Players[0]->Player.House = Session.House;
+				int sel = SendDlgItemMessage(window, IDC_YOURSIDE, CB_GETCURSEL, 0, 0);
+				if (sel != CB_ERR) {
+					Lobby_Take_Local_House((int)SendDlgItemMessage(window, IDC_YOURSIDE, CB_GETITEMDATA, sel, 0));
+				}
+				Session.Players[0]->Player.House = LOBBY_LOCAL_HOUSE();
 
 				PumpGameopts(1, 0);
 				_Net2DisplayUsers();
@@ -1936,14 +2054,14 @@ static int Request_To_Join(int join_index)
 	Session.GPacket.Command = NET_QUERY_JOIN;
 	strcpy (Session.GPacket.Name, Session.Handle);
 	strcpy (Session.GPacket.Serial, SerialNumber);
-	Session.GPacket.PlayerInfo.House = Session.House;
+	Session.GPacket.PlayerInfo.House = LOBBY_LOCAL_HOUSE();
 	Session.GPacket.PlayerInfo.Color = Session.ColorIdx;
 	Session.GPacket.PlayerInfo.MinVersion = VerNum.Min_Version();
 	Session.GPacket.PlayerInfo.MaxVersion = VerNum.Max_Version();
 	Session.GPacket.PlayerInfo.CheatCheck = RulesID;
 	Session.GPacket.PlayerInfo.ArtCheatCheck = ArtID;
 	Session.GPacket.PlayerInfo.AICheatCheck = AIID;
-	Session.GPacket.PlayerInfo.BuildNumber = Build_Number();
+	Session.GPacket.PlayerInfo.BuildNumber = Network_Build_Id();
 
 	DebugString("RulesID = %lX\n", RulesID);
 	DebugString("ArtID = %lX\n", ArtID);
@@ -2233,7 +2351,7 @@ bool Process_Global_Packet(GlobalPacketType *packet, IPXAddressClass *address)
 		mypacket.Command = NET_ANSWER_PLAYER;
 		strcpy(mypacket.Name, Session.Handle);
 		strcpy(mypacket.Serial, SerialNumber);
-		mypacket.PlayerInfo.House = Session.House;
+		mypacket.PlayerInfo.House = LOBBY_LOCAL_HOUSE();
 		mypacket.PlayerInfo.Color = Session.ColorIdx;
 		mypacket.PlayerInfo.NameCRC = Compute_Name_CRC(Session.GameName);
 
@@ -2520,7 +2638,7 @@ static void Get_Join_Responses(void)
 			if ( JoinState != JOIN_CONFIRMED) {
 				JoinState = JOIN_CONFIRMED;
 				strcpy (Session.GameName, Session.GPacket.Name);
-				Session.House = Session.GPacket.PlayerInfo.House;
+				Lobby_Take_Local_House(Session.GPacket.PlayerInfo.House);
 				Session.ColorIdx = Session.GPacket.PlayerInfo.Color;
 
 				//...............................................................
@@ -2530,7 +2648,7 @@ static void Get_Join_Responses(void)
 
 				who = new NodeNameType;
 				strcpy(who->Name, Session.Handle);
-				who->Player.House = Session.House;
+				who->Player.House = LOBBY_LOCAL_HOUSE();
 				who->Player.Color = Session.ColorIdx;
 				Session.Players.Add (who);
 
@@ -3007,7 +3125,19 @@ static void Get_Join_Responses(void)
 			//.....................................................................
 			// Reject if there are too many players
 			//.....................................................................
-			else if ( (Session.Players.Count() >= Session.MaxPlayers) && !resend) {
+			/*
+			** Players are held to the player limit and observers are not; every machine, an
+			** observer's too, still needs one of the network's connections.
+			*/
+			else if (!resend && [] {
+					bool const observer = Session.GPacket.PlayerInfo.House == LOBBY_OBSERVER_HOUSE;
+					int playing = 0;
+					for (int p = 0; p < Session.Players.Count(); p++) {
+						if (Session.Players[p]->Player.House != LOBBY_OBSERVER_HOUSE) playing++;
+					}
+					bool const machines_full = Session.Players.Count() >= CONNECT_MAX + 1;
+					return(machines_full || (!observer && playing >= Session.MaxPlayers));
+				}()) {
 				memset (&packet, 0, sizeof(GlobalPacketType));
 				packet.Command = NET_REJECT_JOIN;
 				packet.Reject.Why = (int)REJECT_GAME_FULL;
@@ -3027,7 +3157,7 @@ static void Get_Join_Responses(void)
 				if (Session.GPacket.PlayerInfo.CheatCheck != RulesID) { match = false; }
 				if (Session.GPacket.PlayerInfo.AICheatCheck != RulesClass::Get_AI_Unique_ID()) { match = false; }
 				if (Session.GPacket.PlayerInfo.ArtCheatCheck != ArtID) { match = false; }
-				if (Session.GPacket.PlayerInfo.BuildNumber != Build_Number()) { match = false; }
+				if (Session.GPacket.PlayerInfo.BuildNumber != Network_Build_Id()) { match = false; }
 			}
 			int dups = 0;
 			for (i = 0; i < Session.Players.Count(); i++) {
@@ -3270,22 +3400,27 @@ bool Net2ReadyToGo(int load_game)
 /// host when it is happy for the game to begin.
 /// </summary>
 /// <returns>Returns with TRUE if the message was consumed by this dialog.</returns>
-BOOL CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	switch (message) {
 
 	case WM_INITDIALOG: {
 		SendDlgItemMessage(window, IDC_YOURSIDE, CB_RESETCONTENT, 0, 0);
 
-		int i;
-		for (i = 0; i < HouseTypes.Count(); i++) {
+		int sel_index2 = 0;
+		for (int i = 0; i < HouseTypes.Count(); i++) {
 			HouseTypeClass * house = HouseTypes[i];
 			if (house->IsMultiplay) {
-				SendDlgItemMessage(window, IDC_YOURSIDE, CB_INSERTSTRING, (WPARAM)-1, (LPARAM)(char const *)house->GivenName);
+				int item = SendDlgItemMessage(window, IDC_YOURSIDE, CB_INSERTSTRING, (WPARAM)-1, (LPARAM)(char const *)house->GivenName);
+				SendDlgItemMessage(window, IDC_YOURSIDE, CB_SETITEMDATA, item, house->House);
+				if (house->House == Session.House) {
+					sel_index2 = item;
+				}
 			}
 		}
 
-		SendDlgItemMessage(window, IDC_YOURSIDE, CB_SETCURSEL, Session.House, 0);
+		SendDlgItemMessage(window, IDC_YOURSIDE, CB_SETCURSEL, sel_index2, 0);
+		Lobby_Add_Observer_Side(window);
 
 		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_RESETCONTENT, 0, 0);
 
@@ -3303,7 +3438,7 @@ BOOL CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 		EnableWindow(GetDlgItem(window, IDC_ACCEPT), FALSE);
 
 		int self_index = -1;
-		for (i = 0; i < Session.Players.Count(); ++i) {
+		for (int i = 0; i < Session.Players.Count(); ++i) {
 			if (!strcmp(Session.Players[i]->Name, Session.Handle)) {
 				self_index = i;
 			}
@@ -3341,12 +3476,13 @@ BOOL CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 			if (HIWORD(wparam) == CBN_SELCHANGE) {
 				LRESULT color = SendDlgItemMessage(window, IDC_YOURCOLOR, CB_GETCURSEL, 0, 0);
 
-				LRESULT house = SendDlgItemMessage(window, IDC_YOURSIDE, CB_GETCURSEL, 0, 0);
+				int sel = SendDlgItemMessage(window, IDC_YOURSIDE, CB_GETCURSEL, 0, 0);
+				LRESULT house = sel != CB_ERR ? SendDlgItemMessage(window, IDC_YOURSIDE, CB_GETITEMDATA, sel, 0) : 0;
 
 				Session.PrefColor = color;
 
 				char dest[64];
-				sprintf(dest, "R%d,%d", house, color);
+				sprintf(dest, "R%d,%d", (int)house, (int)color);
 				SendPrivateGameopts(Session.GameName, dest);
 			}
 			return(0);
@@ -3453,4 +3589,315 @@ BOOL CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wparam
 	}
 
 	return(0);
+}
+
+
+/*
+**	The v2 lobby works through these, so that what it does takes the same path as the
+**	dialog controls it stands in for.
+*/
+
+int Net2_Shell_Dialog(void)
+{
+	return(WS_Top_Window_ID());
+}
+
+
+int Net2_Shell_Current_Game(void)
+{
+	return(CurGame);
+}
+
+
+int Net2_Shell_Join_State(void)
+{
+	return((int)JoinState);
+}
+
+
+bool Net2_Shell_Game_Started(void)
+{
+	return(Net2GameStarted);
+}
+
+
+/// <summary>
+/// Hides the lobby dialogs, which carry on working out of sight, and keeps the keyboard
+/// with the game window so the v2 lobby receives it.
+/// </summary>
+void Net2_Shell_Hide_Dialogs(void)
+{
+	for (HWND window = WS_Top_Window(); window != NULL; window = WS_Next_Lower_Dialog(window)) {
+		if (IsWindowVisible(window)) {
+			ShowWindow(window, SW_HIDE);
+		}
+	}
+	if (GetFocus() != MainWindow) {
+		SetFocus(MainWindow);
+	}
+}
+
+
+bool Net2_Shell_Enabled(int id)
+{
+	HWND control = GetDlgItem(WS_Top_Window(), id);
+	return(control != NULL && IsWindowEnabled(control));
+}
+
+
+bool Net2_Shell_Has(int id)
+{
+	return(GetDlgItem(WS_Top_Window(), id) != NULL);
+}
+
+
+void Net2_Shell_Command(int id)
+{
+	HWND window = WS_Top_Window();
+	HWND control = GetDlgItem(window, id);
+	SendMessage(window, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), (LPARAM)control);
+}
+
+
+void Net2_Shell_Respond(int response)
+{
+	_netresponse = response;
+}
+
+
+void Net2_Shell_Start(void)
+{
+	HWND window = WS_Find_Dialog(IDD_MPLAYER_HOST);
+	if (window == NULL || Net2GameStarted || !IsWindowEnabled(GetDlgItem(window, IDC_GO))) {
+		return;
+	}
+	EnableWindow(GetDlgItem(window, IDC_GO), FALSE);
+	Net2GameStarted = true;
+	_netresponse = IDC_GO;
+}
+
+
+/// <summary>
+/// Picks a game in the list, as clicking it in the dialog does; joining it if asked.
+/// </summary>
+void Net2_Shell_Select_Game(int sel, bool join)
+{
+	if (JoinState > JOIN_NOTHING || sel < 0 || sel >= Session.Games.Count() || !Net2IsGameListActive) {
+		return;
+	}
+	HWND window = WS_Find_Dialog(IDD_MPLAYER_GAME_LIST);
+	int old_game = CurGame;
+	CurGame = sel;
+	strcpy(Session.GameName, Session.Games[sel]->Name);
+	if (window != NULL) {
+		SendDlgItemMessage(window, IDC_GAMELIST, LB_SETCURSEL, sel, 0);
+	}
+	Clear_Vector(&Session.Players);
+	if (old_game != CurGame) {
+		Send_Join_Queries(1, 1, 1, 0);
+	}
+	_Net2DisplayUsers();
+	if (join && sel > 0) {
+		_netresponse = IDC_GAMELIST_JOIN;
+	}
+}
+
+
+void Net2_Shell_Set_Name(char const * name)
+{
+	if (name == NULL || name[0] == '\0' || strcmp(name, Session.Handle) == 0) {
+		return;
+	}
+	strncpy(Session.Handle, name, sizeof(Session.Handle) - 1);
+	Session.Handle[sizeof(Session.Handle) - 1] = '\0';
+	HWND window = WS_Find_Dialog(IDD_MPLAYER_GAME_LIST);
+	if (window != NULL) {
+		SetDlgItemText(window, IDC_YOURNAME, Session.Handle);
+	}
+	Send_Join_Queries(0, 0, 1, 0);
+	_Net2DisplayUsers();
+}
+
+
+void Net2_Shell_Set_Lobby_Color(int color)
+{
+	Session.ColorIdx = color;
+	Session.PrefColor = color;
+	HWND window = WS_Find_Dialog(IDD_MPLAYER_GAME_LIST);
+	if (window != NULL) {
+		SendDlgItemMessage(window, IDC_YOURCOLOR, LB_SETCURSEL, color, 0);
+	}
+}
+
+
+/// <summary>
+/// Sends a chat line to everyone in the lobby, or in the game once joined to one.
+/// </summary>
+void Net2_Shell_Send_Chat(char const * text)
+{
+	if (text == NULL || text[0] == '\0') {
+		return;
+	}
+	PMessagePrintf(ColorMe, "[%s] %s", Session.Handle, text);
+
+	GlobalPacketType gpacket;
+	memset(&gpacket, 0, sizeof(gpacket));
+	gpacket.Command = NET_MESSAGE;
+	strcpy(gpacket.Name, Session.Handle);
+	strncpy(gpacket.Message.Buf, text, sizeof(gpacket.Message.Buf) - 1);
+	gpacket.Message.Color = Session.ColorIdx;
+	gpacket.Message.NameCRC = Compute_Name_CRC(Session.GameName);
+
+	if (JoinState == JOIN_CONFIRMED) {
+		for (int i = 1; i < Session.Players.Count(); ++i) {
+			Ipx.Send_Global_Message(&gpacket, sizeof(gpacket), 1, &Session.Players[i]->Address);
+			Call_Back();
+		}
+	} else {
+		for (int i = 1; i < Session.Chat.Count(); ++i) {
+			Ipx.Send_Global_Message(&gpacket, sizeof(gpacket), 1, &Session.Chat[i]->Address);
+			Call_Back();
+		}
+	}
+}
+
+
+/// <summary>
+/// Sets one of the side or color pickers in the host or guest dialog and lets the dialog act
+/// on it, which sends the change to the other machines.
+/// </summary>
+void Net2_Shell_Set_Combo(int id, int index)
+{
+	HWND window = WS_Top_Window();
+	HWND control = GetDlgItem(window, id);
+	if (control == NULL) return;
+	SendMessage(control, CB_SETCURSEL, index, 0);
+	SendMessage(window, WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), (LPARAM)control);
+}
+
+
+int Net2_Shell_Get_Combo(int id)
+{
+	HWND control = GetDlgItem(WS_Top_Window(), id);
+	return(control != NULL ? (int)SendMessage(control, CB_GETCURSEL, 0, 0) : -1);
+}
+
+
+int Net2_Shell_Combo_Count(int id)
+{
+	HWND control = GetDlgItem(WS_Top_Window(), id);
+	return(control != NULL ? (int)SendMessage(control, CB_GETCOUNT, 0, 0) : 0);
+}
+
+
+int Net2_Shell_Combo_Data(int id, int index)
+{
+	HWND control = GetDlgItem(WS_Top_Window(), id);
+	return(control != NULL ? (int)SendMessage(control, CB_GETITEMDATA, index, 0) : -1);
+}
+
+
+void Net2_Shell_Set_Check(int id, bool on)
+{
+	HWND window = WS_Top_Window();
+	HWND control = GetDlgItem(window, id);
+	if (control == NULL || !IsWindowEnabled(control)) return;
+	SendMessage(control, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0);
+	SendMessage(window, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), (LPARAM)control);
+}
+
+
+bool Net2_Shell_Get_Check(int id)
+{
+	HWND control = GetDlgItem(WS_Top_Window(), id);
+	return(control != NULL && SendMessage(control, BM_GETCHECK, 0, 0) == BST_CHECKED);
+}
+
+
+bool Net2_Shell_Get_Slider(int id, int & low, int & high, int & pos)
+{
+	HWND control = GetDlgItem(WS_Top_Window(), id);
+	if (control == NULL) return(false);
+	if (id == IDC_AIPLAYERS) {
+		// Observers take no seat: the computer seats follow the playing humans as they change.
+		int playing = 0;
+		for (int i = 0; i < Session.Players.Count(); i++) {
+			if (Session.Players[i]->Player.House != LOBBY_OBSERVER_HOUSE) playing++;
+		}
+		int const most = std::clamp(MAX_PLAYERS - std::max(playing, 1), 0, MAX_PLAYERS - 1);
+		if ((int)SendMessage(control, TBM_GETRANGEMAX, 0, 0) != most) {
+			SendMessage(control, TBM_SETRANGE, TRUE, MAKELONG(0, most));
+		}
+	}
+	low = (int)SendMessage(control, TBM_GETRANGEMIN, 0, 0);
+	high = (int)SendMessage(control, TBM_GETRANGEMAX, 0, 0);
+	pos = (int)SendMessage(control, TBM_GETPOS, 0, 0);
+	return(true);
+}
+
+
+void Net2_Shell_Set_Slider(int id, int pos)
+{
+	HWND window = WS_Top_Window();
+	HWND control = GetDlgItem(window, id);
+	if (control == NULL || !IsWindowEnabled(control)) return;
+	SendMessage(control, TBM_SETPOS, TRUE, pos);
+	SendMessage(window, WM_HSCROLL, MAKEWPARAM(SB_THUMBPOSITION, pos), (LPARAM)control);
+}
+
+
+/// <summary>
+/// Changes the host's map, as picking one from the map list does in the dialog.
+/// </summary>
+void Net2_Shell_Set_Scenario(int index)
+{
+	HWND window = WS_Find_Dialog(IDD_MPLAYER_HOST);
+	if (window == NULL || Net2GameStarted || index < 0 || index >= Session.Scenarios.Count()) {
+		return;
+	}
+
+	int old = Session.Options.ScenarioIndex;
+	Session.Options.ScenarioIndex = index;
+	IsRandomMap = false;
+	if (!Set_Scenario_Info_From_Index(index)) {
+		Session.Options.ScenarioIndex = old;
+		Set_Scenario_Info_From_Index(old);
+	}
+	IsRandomMap = true;
+
+	SendDlgItemMessage(window, IDC_SCENARIONAME, WM_SETTEXT, 0, (LPARAM)Session.Options.ScenarioDescription);
+
+	if (!stricmp(Session.Scenarios[Session.Options.ScenarioIndex]->Get_Filename(), "RandMap.Sed")) {
+		if (MultiplayerMapPreview != NULL) {
+			delete MultiplayerMapPreview;
+		}
+		MultiplayerMapPreview = new MapPreviewClass;
+		MultiplayerMapPreview->Read_PCX_Preview("RandMap.img");
+		if (MultiplayerMapPreview->Get_Preview_Surface() == NULL) {
+			Update_Network_Dialog_Preview(window);
+		}
+	} else {
+		Update_Network_Dialog_Preview(window);
+	}
+
+	PumpGameopts(1, 0);
+}
+
+
+/// <summary>
+/// Puts a player out of the host's game, as the kick button does.
+/// </summary>
+void Net2_Shell_Kick(int index)
+{
+	if (WS_Find_Dialog(IDD_MPLAYER_HOST) == NULL || index <= 0 || index >= Session.Players.Count()) {
+		return;
+	}
+	if (strcmp(Session.Players[index]->Name, Session.Handle) == 0) {
+		return;
+	}
+	memset(&Session.GPacket, 0, sizeof(Session.GPacket));
+	Session.GPacket.Command = NET_REJECT_JOIN;
+	Session.GPacket.Reject.Why = (int)REJECT_BY_OWNER;
+	Ipx.Send_Global_Message(&Session.GPacket, 455, 1, &Session.Players[index]->Address);
+	_Net2DisplayUsers();
 }

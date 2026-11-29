@@ -13,15 +13,27 @@
 #include "partsys.h"
 
 #include "_map.h"
+#include "_rect.h"
 #include "_rtti.h"
+#include "_surface.h"
+#include "_tactica.h"
+#include "bgfxbackend.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "compositedirty.h"
+#include "devoptions.h"
+#include "dsurface.h"
 #include "foot.h"
 #include "globals.h"
 #include "goptions.h"
+#include "gpupost.h"
+#include "gpusprite.h"
+#include "house.h"
 #include "inline.h"
 #include "laser.h"
+#include "light.h"
 #include "matrix3d.h"
+#include "motlib.h"
 #include "ovrlight.h"
 #include "particle.h"
 #include "psystype.h"
@@ -29,12 +41,24 @@
 #include "savestream.h"
 #include "scenario.h"
 #include "sun.h"
+#include "tactical.h"
 #include "techno.h"
+#include "techtype.h"
 #include "tracker.h"
+#include "unit.h"
+#include "unittype.h"
 #include "vector.h"
+#include "voxlib.h"
 #include "wave.h"
 
 #include <algorithm>
+#include <cctype>
+#include <climits>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <unordered_map>
+#include <vector>
 
 extern short SineTable[];
 
@@ -206,7 +230,7 @@ ParticleClass * ParticleSystemClass::Spawn_Held_Particle(Coord const & coord1, C
 /// <returns>Returns with a pointer to the particle created. Otherwise, NULL is returned.</returns>
 ParticleClass * ParticleSystemClass::Spawn_Particle(ParticleTypeClass * type, Coord const & coord)
 {
-	ParticleClass * particle = new ParticleClass(type, coord, COORD_NONE, NULL);
+	ParticleClass * particle = new ParticleClass(type, coord, COORD_NONE, this);
 	if (particle != NULL) {
 		SystemParticles.Add(particle);
 		return(particle);
@@ -314,6 +338,7 @@ void ParticleSystemClass::Gas_AI(void)
 					SystemParticles.Add(npart);
 					npart->Speed = spart->Speed;
 					npart->GasDrift = spart->GasDrift;
+					npart->CreditHouse = spart->CreditHouse;
 				}
 			}
 			spart->Delete_Me();
@@ -377,6 +402,10 @@ void ParticleSystemClass::Spark_AI(void)
 			if (Options.DetailLevel == 2) {
 				if (SparkSpawnFrames == Class->SparkSpawnFrames && Class->LightSize > 0 && !Class->OneFrameLight) {
 					new SpotLightClass(PositionCoord, Class->LightSize);
+
+					// Modern HD draws this as a small soft glow instead of the spot light box.
+					LightSourceClass::Register_Dynamic_Light(PositionCoord, CELL_LEPTON, 1400, 1400, 1150, 700, 2,
+						FALLOFF_INVERSE_SQUARE, std::clamp(Class->LightSize / 2, 8, 20), DLIGHT_EXPLOSION);
 				}
 			}
 		}
@@ -603,7 +632,8 @@ void ParticleSystemClass::Railgun_AI(void)
 		}
 
 		if (Class->IsLaser) {
-			new LaserDrawClass(PositionCoord, SpawnCoord, 0, true, Class->LaserColor, RGBClass(0, 0, 0), RGBClass(0, 0, 0), 10, false, true, 0.5f, 0.0f);
+			LaserDrawClass * const rail_core = new LaserDrawClass(PositionCoord, SpawnCoord, 0, true, Class->LaserColor, RGBClass(0, 0, 0), RGBClass(0, 0, 0), 10, false, true, 0.5f, 0.0f);
+			rail_core->FxStyle = LaserDrawClass::FX_RAIL;	// Render-only (shaderfx.h).
 		}
 
 		IsMarkedForDeletion = true;
@@ -666,6 +696,13 @@ void ParticleSystemClass::Fire_AI(void)
 				reaimed = true;
 			}
 		}
+		// A firer that has moved since the stream began carries the muzzle with it, so the jet leaves the gun and not an old spot.
+		if (source->IsActive && !reaimed) {
+			Coord const muzzle = source->Fire_Coord(0);
+			if (muzzle != Get_Coord()) {
+				Set_Coord(muzzle);
+			}
+		}
 		if (!source->IsActive) {
 			Delete_Me();
 		}
@@ -725,6 +762,7 @@ void ParticleSystemClass::Web_AI(void)
 					SystemParticles.Add(npart);
 					npart->Speed = spart->Speed;
 					npart->GasDrift = spart->GasDrift;
+					npart->CreditHouse = spart->CreditHouse;
 				}
 			}
 			spart->Delete_Me();
@@ -905,3 +943,1420 @@ ObjectTypeClass const * ParticleSystemClass::Class_Of(void) const
 {
 	return(Class);
 }
+
+
+/***********************************************************************************************
+ * GroundMarkSystem & Non-Sync Modern HD In-Motion VFX Implementation                          *
+ *                                                                                             *
+ *    Provides persistent fading vehicle tread/tire tracks, alternating infantry boot          *
+ *    footprints, terrain dust clouds, heavy diesel exhaust plumes, and low-altitude           *
+ *    rotorcraft ground/water wash ripples.                                                    *
+ *                                                                                             *
+ *    DETERMINISM INVARIANT: All state and random variation below are 100% client-visual       *
+ *    only. Never touches Scen->RandomNumber, Create_ID(), or authoritative simulation         *
+ *    object lists/CRCs.                                                                       *
+ *=============================================================================================*/
+
+GroundMarkEntry GroundMarkSystem::Marks[GroundMarkSystem::MAX_MARKS] = {};
+int GroundMarkSystem::Head = 0;
+
+namespace {
+
+enum VisualPuffKind : uint8_t {
+	VPUFF_DUST = 0,
+	VPUFF_EXHAUST = 1,
+	VPUFF_ROTOR_RING = 2,
+	VPUFF_WATER_RIPPLE = 3,
+	VPUFF_CLOD = 4			// A clod of earth: falls under gravity, drawn small and dark like dust.
+};
+
+struct VisualPuffEntry {
+	float X;
+	float Y;
+	float Z;
+	float VelX;
+	float VelY;
+	float VelZ;
+	float StartRadius;
+	float EndRadius;
+	uint8_t R;
+	uint8_t G;
+	uint8_t B;
+	uint8_t MaxAlpha;
+	int16_t InitialLifetime;
+	int16_t RemainingFrames;
+	VisualPuffKind Kind;
+	bool Active;
+};
+
+static const int MAX_VISUAL_PUFFS = 512;
+static VisualPuffEntry _VisualPuffs[MAX_VISUAL_PUFFS] = {};
+static int _VisualPuffHead = 0;
+static int _LastGroundMarkUpdateFrame = -1;
+static uint32_t _VisualVfxRng = 0xA53C9E21u;
+
+static inline int Vfx_Visual_Random(int range)
+{
+	if (range <= 1) return 0;
+	_VisualVfxRng = _VisualVfxRng * 1664525u + 1013904223u;
+	return static_cast<int>((_VisualVfxRng >> 8) % static_cast<uint32_t>(range));
+}
+
+static bool Vfx_Contains_Ignore_Case(char const * haystack, char const * needle)
+{
+	if (haystack == NULL || needle == NULL || *needle == '\0') return false;
+	for (char const * h = haystack; *h != '\0'; ++h) {
+		char const * p = h;
+		char const * n = needle;
+		while (*p != '\0' && *n != '\0' &&
+		       std::tolower(static_cast<unsigned char>(*p)) == std::tolower(static_cast<unsigned char>(*n))) {
+			++p;
+			++n;
+		}
+		if (*n == '\0') return true;
+	}
+	return false;
+}
+
+static inline void Vfx_Unpack_Hicolor(uint16_t pixel, int & r, int & g, int & b)
+{
+	r = ((pixel >> DSurface::RedRight) << DSurface::RedLeft) & 0xFF;
+	g = ((pixel >> DSurface::GreenRight) << DSurface::GreenLeft) & 0xFF;
+	b = ((pixel >> DSurface::BlueRight) << DSurface::BlueLeft) & 0xFF;
+}
+
+static inline uint16_t Vfx_Blend_Hicolor(uint16_t dst_pixel, int src_r, int src_g, int src_b, int alpha_256)
+{
+	if (alpha_256 <= 0) return dst_pixel;
+	if (alpha_256 >= 256) return static_cast<uint16_t>(DSurface::Build_Hicolor_Pixel(src_r, src_g, src_b));
+	int dr, dg, db;
+	Vfx_Unpack_Hicolor(dst_pixel, dr, dg, db);
+	int inv = 256 - alpha_256;
+	int nr = (dr * inv + src_r * alpha_256) >> 8;
+	int ng = (dg * inv + src_g * alpha_256) >> 8;
+	int nb = (db * inv + src_b * alpha_256) >> 8;
+	return static_cast<uint16_t>(DSurface::Build_Hicolor_Pixel(nr, ng, nb));
+}
+
+static inline void Vfx_Blend_Pixel(void * buffer, int stride, Rect const & clip, int sx, int sy, int r, int g, int b, int alpha_256)
+{
+	if (alpha_256 <= 0) return;
+	if (sx < clip.X || sx >= clip.X + clip.Width || sy < clip.Y || sy >= clip.Y + clip.Height) return;
+	uint16_t * ptr = reinterpret_cast<uint16_t *>(static_cast<char *>(buffer) + sy * stride + sx * 2);
+	*ptr = Vfx_Blend_Hicolor(*ptr, r, g, b, alpha_256);
+}
+
+static void Vfx_Draw_Blended_Segment(
+	void * buffer, int stride, Rect const & clip,
+	int x0, int y0, int x1, int y1,
+	int r, int g, int b, int alpha_256, bool thick)
+{
+	if (alpha_256 <= 0) return;
+
+	int min_x = std::min(x0, x1) - 1;
+	int max_x = std::max(x0, x1) + 1;
+	int min_y = std::min(y0, y1) - 1;
+	int max_y = std::max(y0, y1) + 1;
+	if (max_x < clip.X || min_x >= clip.X + clip.Width || max_y < clip.Y || min_y >= clip.Y + clip.Height) {
+		return;
+	}
+
+	int dx = std::abs(x1 - x0);
+	int sx = (x0 < x1) ? 1 : -1;
+	int dy = -std::abs(y1 - y0);
+	int sy = (y0 < y1) ? 1 : -1;
+	int err = dx + dy;
+	int steps = 0;
+
+	for (;;) {
+		Vfx_Blend_Pixel(buffer, stride, clip, x0, y0, r, g, b, alpha_256);
+		if (thick) {
+			int edge_alpha = (alpha_256 * 5) >> 3;
+			if (dx >= -dy) {
+				Vfx_Blend_Pixel(buffer, stride, clip, x0, y0 + 1, r, g, b, edge_alpha);
+			} else {
+				Vfx_Blend_Pixel(buffer, stride, clip, x0 + 1, y0, r, g, b, edge_alpha);
+			}
+		}
+		if (x0 == x1 && y0 == y1) break;
+		if (++steps > 32) break;
+		int e2 = 2 * err;
+		if (e2 >= dy) {
+			err += dy;
+			x0 += sx;
+		}
+		if (e2 <= dx) {
+			err += dx;
+			y0 += sy;
+		}
+	}
+}
+
+static void Vfx_Draw_Iso_Ring(
+	void * buffer, int stride, Rect const & clip,
+	int cx, int cy, int rx, int ry,
+	int r, int g, int b, int alpha_256)
+{
+	if (alpha_256 <= 0 || rx <= 1 || ry <= 0) return;
+	if (cx + rx < clip.X || cx - rx >= clip.X + clip.Width ||
+	    cy + ry < clip.Y || cy - ry >= clip.Y + clip.Height) {
+		return;
+	}
+
+	int samples = std::clamp((rx + ry) * 2, 16, 64);
+	float step = 6.2831853f / static_cast<float>(samples);
+	int last_x = -99999;
+	int last_y = -99999;
+
+	for (int i = 0; i < samples; i++) {
+		float ang = static_cast<float>(i) * step;
+		int px = cx + static_cast<int>(std::lround(std::cos(ang) * static_cast<float>(rx)));
+		int py = cy + static_cast<int>(std::lround(std::sin(ang) * static_cast<float>(ry)));
+		if (px != last_x || py != last_y) {
+			Vfx_Blend_Pixel(buffer, stride, clip, px, py, r, g, b, alpha_256);
+			Vfx_Blend_Pixel(buffer, stride, clip, px, py + 1, r, g, b, alpha_256 >> 1);
+			last_x = px;
+			last_y = py;
+		}
+	}
+}
+
+static void Vfx_Draw_Soft_Puff(
+	void * buffer, int stride, Rect const & clip,
+	int cx, int cy, int rad,
+	int r, int g, int b, int peak_alpha_256)
+{
+	if (peak_alpha_256 <= 0 || rad <= 0) return;
+	int ry = std::max(1, (rad * 4 + 2) / 5);
+	if (cx + rad < clip.X || cx - rad >= clip.X + clip.Width ||
+	    cy + ry < clip.Y || cy - ry >= clip.Y + clip.Height) {
+		return;
+	}
+
+	int x_start = std::max(clip.X, cx - rad);
+	int x_end = std::min(clip.X + clip.Width - 1, cx + rad);
+	int y_start = std::max(clip.Y, cy - ry);
+	int y_end = std::min(clip.Y + clip.Height - 1, cy + ry);
+
+	int rad_sq = std::max(1, rad * rad);
+	int ry_sq = std::max(1, ry * ry);
+
+	for (int py = y_start; py <= y_end; py++) {
+		int dy = py - cy;
+		int dy_norm_256 = (dy * dy * 256) / ry_sq;
+		if (dy_norm_256 >= 256) continue;
+
+		uint16_t * row = reinterpret_cast<uint16_t *>(static_cast<char *>(buffer) + py * stride);
+		for (int px = x_start; px <= x_end; px++) {
+			int dx = px - cx;
+			int d_norm_256 = dy_norm_256 + (dx * dx * 256) / rad_sq;
+			if (d_norm_256 >= 256) continue;
+
+			int falloff = 256 - d_norm_256;
+			int local_alpha = (peak_alpha_256 * falloff * falloff) >> 16;
+			if (local_alpha > 1) {
+				row[px] = Vfx_Blend_Hicolor(row[px], r, g, b, local_alpha);
+			}
+		}
+	}
+}
+
+/*
+ * GPU world view (gpupost.h GpuPost_Fx_*): the same shapes recorded in tactical-view pixels on
+ * the frames the GPU draws the world (the composite holds no ground to blend into then). (ox, oy)
+ * is the view's origin on the composite; pixel centres are at +0.5. 8 bits per channel.
+ */
+/*
+ * Depth for a track, tyre mark or footprint: the mark is a groove, so its wall on the sun's side lies in shadow and
+ * the far wall catches the light. A dark line toward the sun and a light one away from it, each wall pixels from the
+ * mark's middle, as strong as the mark and as square to the sun as the mark lies. The sun is the frame's sun shading
+ * direction in ground axes (x right, y toward the viewer, the screen's down); without it a fixed key light from the
+ * upper left, softer.
+ */
+static void Vfx_Gpu_Groove(float sx, float sy, float ex, float ey, float a, float wall = 1.0f)
+{
+	float const dev = Dev_Look(DEVLOOK_RELIEF);
+	float const lx = ex - sx;
+	float const ly = ey - sy;
+	float const len = std::sqrt(lx * lx + ly * ly);
+	if (dev <= 0.0f || a <= 0.0f || len < 0.5f) return;
+	GpuSunState sun;
+	bool const lit = GpuSprite_Get_Sun(sun);
+	float ux = lit ? sun.Ground[0] : -0.45f;
+	float uy = lit ? sun.Ground[1] : -0.50f;
+	float const ul = std::sqrt(ux * ux + uy * uy);
+	if (ul < 0.05f) return;		// The sun straight overhead: no wall in shadow.
+	ux /= ul;
+	uy /= ul;
+	float nx = -ly / len;
+	float ny = lx / len;
+	float side = nx * ux + ny * uy;
+	if (side < 0.0f) {
+		nx = -nx;
+		ny = -ny;
+		side = -side;
+	}
+	float const k = std::min(1.0f, side * 1.2f) * dev * (lit ? 1.0f : 0.6f);
+	bool const snow = (Scen != NULL && Scen->Theater == THEATER_SNOW);
+	float const dark = std::min(1.0f, a * 0.9f * k);
+	float const light = std::min(1.0f, a * (snow ? 0.8f : 0.6f) * k);
+	nx *= wall;
+	ny *= wall;
+	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx + nx, sy + ny, ex + nx, ey + ny, 0.5f, 0.05f, 0.045f, 0.04f, dark, dark);
+	if (snow) {
+		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx - nx, sy - ny, ex - nx, ey - ny, 0.5f, 0.97f, 0.98f, 1.0f, light, light);
+	} else {
+		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx - nx, sy - ny, ex - nx, ey - ny, 0.5f, 0.80f, 0.74f, 0.62f, light, light);
+	}
+}
+
+static void Vfx_Gpu_Segment(float ox, float oy, int x0, int y0, int x1, int y1, int r, int g, int b, int alpha_256, bool thick)
+{
+	if (alpha_256 <= 0) return;
+	int const adx = std::abs(x1 - x0);
+	int const ady = std::abs(y1 - y0);
+	int const major = std::max(adx, ady);
+	float ex = static_cast<float>(x1);
+	float ey = static_cast<float>(y1);
+	if (major > 32) {
+		// Vfx_Draw_Blended_Segment stops after 33 pixels.
+		ex = static_cast<float>(x0) + static_cast<float>(x1 - x0) * 32.0f / static_cast<float>(major);
+		ey = static_cast<float>(y0) + static_cast<float>(y1 - y0) * 32.0f / static_cast<float>(major);
+	}
+	float const sx = static_cast<float>(x0) - ox + 0.5f;
+	float const sy = static_cast<float>(y0) - oy + 0.5f;
+	ex += 0.5f - ox;
+	ey += 0.5f - oy;
+	float const a = static_cast<float>(std::min(alpha_256, 256)) / 256.0f;
+	Vfx_Gpu_Groove(sx, sy, ex, ey, a);
+	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx, sy, ex, ey, 0.5f, r / 255.0f, g / 255.0f, b / 255.0f, a, a);
+	if (thick) {
+		// The edge pixel below (shallow) or to the right (steep) at five eighths.
+		float const ea = static_cast<float>(std::min((alpha_256 * 5) >> 3, 256)) / 256.0f;
+		float const offx = (adx >= ady) ? 0.0f : 1.0f;
+		float const offy = (adx >= ady) ? 1.0f : 0.0f;
+		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx + offx, sy + offy, ex + offx, ey + offy, 0.5f, r / 255.0f, g / 255.0f, b / 255.0f, ea, ea);
+	}
+}
+
+/*
+ * One contact strip of a vehicle track: a band from (x0, y0) to (x1, y1) in composite pixels, half pixels either side
+ * of that line, with its groove walls on the band's edges. A band wider than a line is pressed earth rather than a
+ * stroke, so its middle is drawn up to 30% lighter than a one pixel mark.
+ */
+static void Vfx_Gpu_Band(float ox, float oy, float x0, float y0, float x1, float y1, float half, int r, int g, int b, int alpha_256)
+{
+	if (alpha_256 <= 0) return;
+	half = std::max(half, 0.5f);
+	float const sx = x0 - ox + 0.5f;
+	float const sy = y0 - oy + 0.5f;
+	float const ex = x1 - ox + 0.5f;
+	float const ey = y1 - oy + 0.5f;
+	float const a = static_cast<float>(std::min(alpha_256, 256)) / 256.0f;
+	float const fill = a * std::clamp(1.15f - 0.3f * half, 0.7f, 1.0f);
+	Vfx_Gpu_Groove(sx, sy, ex, ey, a, half);
+	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx, sy, ex, ey, half, r / 255.0f, g / 255.0f, b / 255.0f, fill, fill);
+}
+
+static void Vfx_Gpu_Iso_Ring(float ox, float oy, int cx, int cy, int rx, int ry, int r, int g, int b, int alpha_256)
+{
+	if (alpha_256 <= 0 || rx <= 1 || ry <= 0) return;
+	float const x = static_cast<float>(cx) - ox + 0.5f;
+	float const y = static_cast<float>(cy) - oy + 0.5f;
+	// The rim, and the pixel row below it at half strength.
+	GpuPost_Fx_Outline(GPU_FX_GROUND, GPU_FX_ALPHA, x, y, static_cast<float>(rx), static_cast<float>(ry), r / 255.0f, g / 255.0f, b / 255.0f, static_cast<float>(std::min(alpha_256, 256)) / 256.0f);
+	GpuPost_Fx_Outline(GPU_FX_GROUND, GPU_FX_ALPHA, x, y + 1.0f, static_cast<float>(rx), static_cast<float>(ry), r / 255.0f, g / 255.0f, b / 255.0f, static_cast<float>(std::min(alpha_256 >> 1, 256)) / 256.0f);
+}
+
+static void Vfx_Gpu_Soft_Puff(float ox, float oy, int cx, int cy, int rad, int r, int g, int b, int peak_alpha_256)
+{
+	if (peak_alpha_256 <= 0 || rad <= 0) return;
+	int const ry = std::max(1, (rad * 4 + 2) / 5);
+	GpuPost_Fx_Ellipse(GPU_FX_WORLD, GPU_FX_ALPHA, static_cast<float>(cx) - ox + 0.5f, static_cast<float>(cy) - oy + 0.5f,
+		static_cast<float>(rad), static_cast<float>(ry), 2.0f, r / 255.0f, g / 255.0f, b / 255.0f, static_cast<float>(std::min(peak_alpha_256, 256)) / 256.0f);
+}
+
+/// GPU world view: true the first time this rendered frame (serial from gpupost.h), so a draw
+/// called twice in one frame records once.
+static bool Vfx_Gpu_First_Call(unsigned & last_serial)
+{
+	unsigned const serial = GpuPost_Fx_Serial();
+	if (serial == last_serial) return false;
+	last_serial = serial;
+	return true;
+}
+
+static unsigned _GpuMarksSerial = 0;
+static unsigned _GpuPuffsSerial = 0;
+
+static void Vfx_Push_Puff(VisualPuffEntry const & entry)
+{
+	_VisualPuffs[_VisualPuffHead] = entry;
+	_VisualPuffHead = (_VisualPuffHead + 1) % MAX_VISUAL_PUFFS;
+}
+
+static bool Vfx_Is_Cell_Revealed_For_Marks(Cell const & cell)
+{
+	if (!Map.In_Radar(cell)) return false;
+	if (Debug_Map || Debug_Unshroud) return true;
+	CellClass const * cellptr = &Map[cell];
+	if (Scen != NULL && Scen->Special.IsFogOfWar) {
+		return cellptr->IsFogVisible || cellptr->IsFogMapped;
+	}
+	return cellptr->IsVisible || cellptr->IsMapped;
+}
+
+static bool Vfx_Is_Cell_Actively_Visible(Cell const & cell)
+{
+	if (!Map.In_Radar(cell)) return false;
+	if (Debug_Map || Debug_Unshroud) return true;
+	CellClass const * cellptr = &Map[cell];
+	if (Scen != NULL && Scen->Special.IsFogOfWar) {
+		return cellptr->IsFogVisible;
+	}
+	return cellptr->IsVisible || cellptr->IsMapped;
+}
+
+// A ground offset in leptons carried to screen pixels by the 2:1 projection (Rectangular_To_Isometric), unrounded.
+static inline void Vfx_Ground_To_Screen(float x, float y, float & sx, float & sy)
+{
+	sx = (x - y) * static_cast<float>(ISO_TILE_PIXEL_W / 2) / static_cast<float>(CELL_LEPTON);
+	sy = (x + y) * static_cast<float>(ISO_TILE_PIXEL_H / 2) / static_cast<float>(CELL_LEPTON);
+}
+
+// Gauges measured so far, by voxel body; each client measures its own model files.
+static std::unordered_map<VoxelLibrary const *, TrackGauge> _TrackGauges;
+
+/*
+ * Finds where a voxel body meets the ground: the lowest voxel of every column (first animation frame applied), the
+ * rows of those within half a voxel of the ground counted across the hull, and the outermost well filled runs of rows
+ * on either side taken as the wheels or treads. False when the body is empty. One voxel-space unit is one screen pixel
+ * across, which is CELL_LEPTON / (ISO_TILE_PIXEL_W / 2 * sqrt 2) leptons on the ground.
+ * modernization/docs/_triage/s22-work/tracks/make_proof.py repeats this offline.
+ */
+static bool Measure_Track_Gauge(VoxelDataStruct const & voxel, TrackGauge & gauge)
+{
+	VoxelLibrary * voxlib = voxel.VoxLib;
+	if (voxlib == NULL || voxlib->Load_Failed()) return false;
+	MotionLibrary const * motlib = voxel.MotLib;
+	if (motlib != NULL && (motlib->Load_Failed() || motlib->Get_Frame_Count() <= 0)) {
+		motlib = NULL;
+	}
+
+	struct Bottom {
+		float Y;
+		float Z;
+	};
+	std::vector<Bottom> bottoms;
+	float size_y = 0.0f;
+	float size_z = 0.0f;
+	for (unsigned layer = 0; layer < voxlib->Get_Layer_Count(); layer++) {
+		VoxelLibrary::LayerInfoStruct const & info = voxlib->Get_Layer_Info(layer, 0);
+		if (info.XSize == 0 || info.YSize == 0 || info.ZSize == 0 || info.StartOffset == NULL || info.DataOffset == NULL) continue;
+		Matrix3D mtx(true);
+		if (motlib != NULL && static_cast<int>(layer) < motlib->Get_Layer_Count()) {
+			mtx = motlib->Get_Layer_Matrix(layer, 0);
+		}
+		Vector3 const lo = info.BoxCorner[2];
+		Vector3 const hi = info.BoxCorner[4];
+		float const vx = (hi.X - lo.X) / info.XSize;
+		float const vy = (hi.Y - lo.Y) / info.YSize;
+		float const vz = (hi.Z - lo.Z) / info.ZSize;
+		size_y = std::max(size_y, vy);
+		size_z = std::max(size_z, vz);
+		int32_t const * starts = reinterpret_cast<int32_t const *>(info.StartOffset);
+		for (int column = 0; column < info.XSize * info.YSize; column++) {
+			if (starts[column] < 0) continue;
+			// Spans are (skip, count, count colour and normal pairs, count), bottom up.
+			unsigned char const * span = info.DataOffset + starts[column];
+			int z = 0;
+			bool found = false;
+			for (int guard = 0; guard <= info.ZSize && z < info.ZSize; guard++) {
+				z += span[0];
+				if (span[1] != 0) {
+					found = true;
+					break;
+				}
+				span += 3;
+			}
+			if (!found || z >= info.ZSize) continue;
+			int const x = column % info.XSize;
+			int const y = column / info.XSize;
+			Vector3 const p = mtx * Vector3(lo.X + (x + 0.5f) * vx, lo.Y + (y + 0.5f) * vy, lo.Z + (z + 0.5f) * vz);
+			bottoms.push_back({ p.Y, p.Z });
+		}
+	}
+	if (bottoms.size() < 8 || size_y < 0.01f) return false;
+
+	std::vector<float> heights;
+	heights.reserve(bottoms.size());
+	float hull_lo = bottoms[0].Y;
+	float hull_hi = bottoms[0].Y;
+	for (Bottom const & b : bottoms) {
+		heights.push_back(b.Z);
+		hull_lo = std::min(hull_lo, b.Y);
+		hull_hi = std::max(hull_hi, b.Y);
+	}
+	// The eighth lowest, so that a stray low voxel does not set the ground.
+	std::nth_element(heights.begin(), heights.begin() + 7, heights.end());
+	float const ground = heights[7] + 0.5f * size_z;
+
+	float row_base = hull_hi;
+	for (Bottom const & b : bottoms) {
+		if (b.Z <= ground) row_base = std::min(row_base, b.Y);
+	}
+	int const MAX_ROWS = 128;
+	auto const row_of = [&](Bottom const & b) {
+		return static_cast<int>(std::floor((b.Y - row_base) / size_y + 0.5f));
+	};
+	int rows[MAX_ROWS] = {};
+	for (Bottom const & b : bottoms) {
+		int const row = row_of(b);
+		if (b.Z <= ground && row >= 0 && row < MAX_ROWS) rows[row]++;
+	}
+	int busiest = 0;
+	for (int row = 0; row < MAX_ROWS; row++) {
+		busiest = std::max(busiest, rows[row]);
+	}
+	int const need = std::max(2, (busiest + 2) / 3);
+	int first = -1;
+	int last = -1;
+	for (int row = 0; row < MAX_ROWS; row++) {
+		if (rows[row] >= need) {
+			if (first < 0) first = row;
+			last = row;
+		}
+	}
+	if (first < 0) return false;
+
+	int right_end = first;
+	while (right_end < last && rows[right_end + 1] >= need) right_end++;
+	int left_begin = last;
+	while (left_begin > first && rows[left_begin - 1] >= need) left_begin--;
+	if (right_end >= left_begin) {
+		int const span = last - first + 1;
+		if (span * size_y * 2.0f <= hull_hi - hull_lo + size_y) {
+			// One narrow strip on the centre line (a bike): a single track.
+			right_end = last;
+			left_begin = first;
+		} else {
+			// One flat run across the hull: its outer quarters.
+			int const quarter = std::max(1, span / 4);
+			right_end = first + quarter - 1;
+			left_begin = last - quarter + 1;
+		}
+	}
+
+	auto const strip = [&](int from, int to, float & middle, float & width) {
+		float lo = hull_hi;
+		float hi = hull_lo;
+		for (Bottom const & b : bottoms) {
+			int const row = row_of(b);
+			if (b.Z > ground || row < from || row > to || rows[row] < need) continue;
+			lo = std::min(lo, b.Y);
+			hi = std::max(hi, b.Y);
+		}
+		middle = (lo + hi) * 0.5f;
+		width = hi - lo + size_y;
+	};
+	float right_middle = 0.0f;
+	float right_width = 0.0f;
+	float left_middle = 0.0f;
+	float left_width = 0.0f;
+	strip(first, right_end, right_middle, right_width);
+	strip(left_begin, last, left_middle, left_width);
+
+	float const leptons = static_cast<float>(CELL_LEPTON) / (static_cast<float>(ISO_TILE_PIXEL_W / 2) * std::sqrt(2.0f));
+	gauge.Left = static_cast<short>(std::clamp(static_cast<int>(std::lround(left_middle * leptons)), -256, 256));
+	gauge.Right = static_cast<short>(std::clamp(static_cast<int>(std::lround(right_middle * leptons)), -256, 256));
+	gauge.Contact = static_cast<short>(std::clamp(static_cast<int>(std::lround((left_width + right_width) * 0.5f * leptons)), 8, 96));
+	return true;
+}
+
+// The widths drive.cpp used before gauges were measured; kept for a vehicle drawn without a voxel.
+static TrackGauge Fixed_Track_Gauge(TechnoClass const * vehicle)
+{
+	int width = 14;
+	if (Is_Heavy_Vehicle(vehicle)) {
+		width = 18;
+		if (vehicle->RTTI == RTTI_UNIT) {
+			UnitType const type = static_cast<UnitClass const *>(vehicle)->Class->HeapID;
+			if (type == UNIT_4TNK || type == UNIT_HMEC || type == UNIT_MCV || type == UNIT_HARV || type == UNIT_WEED ||
+			    type == UNIT_MOBWARG || type == UNIT_MOBWARN) {
+				width = 20;
+			}
+		}
+	} else if (vehicle != NULL && vehicle->RTTI == RTTI_UNIT) {
+		UnitType const type = static_cast<UnitClass const *>(vehicle)->Class->HeapID;
+		if (type == UNIT_BIKE || type == UNIT_BGGY || type == UNIT_JEEP || type == UNIT_CAR || type == UNIT_PICK) {
+			width = 10;
+		}
+	}
+	TrackGauge gauge;
+	gauge.Left = static_cast<short>(width * 4);
+	gauge.Right = static_cast<short>(-width * 4);
+	gauge.Contact = static_cast<short>(width >= 16 ? 15 : 8);
+	return gauge;
+}
+
+} // anonymous namespace
+
+
+void GroundMarkSystem::Clear(void)
+{
+	std::memset(Marks, 0, sizeof(Marks));
+	Head = 0;
+	std::memset(_VisualPuffs, 0, sizeof(_VisualPuffs));
+	_VisualPuffHead = 0;
+	_TrackGauges.clear();
+}
+
+
+TrackGauge GroundMarkSystem::Track_Gauge(TechnoClass const * vehicle)
+{
+	if (vehicle == NULL || vehicle->TClass == NULL || !vehicle->TClass->IsVoxel || vehicle->TClass->Voxel.VoxLib == NULL) {
+		return Fixed_Track_Gauge(vehicle);
+	}
+	VoxelLibrary const * key = vehicle->TClass->Voxel.VoxLib;
+	auto const known = _TrackGauges.find(key);
+	if (known != _TrackGauges.end()) return known->second;
+	TrackGauge gauge;
+	if (!Measure_Track_Gauge(vehicle->TClass->Voxel, gauge)) {
+		gauge = Fixed_Track_Gauge(vehicle);
+	}
+	_TrackGauges.emplace(key, gauge);
+	return gauge;
+}
+
+
+void GroundMarkSystem::Add_Track(Coord const & coord, Dir256 facing, TrackGauge const & gauge, int lifetime)
+{
+	if (lifetime <= 0) return;
+
+	Cell cell = coord.As_Cell();
+	if (!Map.In_Radar(cell)) return;
+
+	CellClass const * cellptr = &Map[cell];
+	int ground_z = Map.Get_Height_GL(coord);
+	bool on_bridge = cellptr->IsUnderBridge && (coord.Z >= ground_z + (BRIDGE_LEPTON_HEIGHT / 2));
+
+	if (!on_bridge) {
+		LandType land = cellptr->Land_Type();
+		if (land == LAND_WATER || land == LAND_TUNNEL || cellptr->Is_Tile_Cliff()) {
+			return;
+		}
+	}
+
+	GroundMarkEntry & entry = Marks[Head];
+	entry.Location = coord;
+	if (!on_bridge) {
+		entry.Location.Z = ground_z;
+	}
+	entry.Facing = facing;
+	entry.Type = GROUND_MARK_TRACK;
+	entry.InitialLifetime = lifetime;
+	entry.RemainingFrames = lifetime;
+	entry.Width = gauge.Contact;
+	entry.Gauge = gauge;
+	entry.LeftFoot = false;
+	entry.Active = true;
+
+	Head = (Head + 1) % MAX_MARKS;
+}
+
+
+bool GroundMarkSystem::Can_Leave_Marks(TechnoClass const * object)
+{
+	if (object == NULL || !object->IsActive || object->IsInLimbo) return false;
+	if (object->TClass == NULL || object->TClass->IsInvisible) return false;
+
+	/* Cloaked, cloaking or uncloaking (own stealth or stealth generator) leave nothing. */
+	if (object->Cloak != UNCLOAKED) return false;
+	if (object->Visual_Character(false) == VISUAL_HIDDEN) return false;
+
+	/* Burrowed / subterranean / sinking. */
+	if (object->HeightAGL < 0 || object->IsSinking) return false;
+
+	Cell cell = object->Center_Coord().As_Cell();
+	if (!Map.In_Radar(cell)) return false;
+
+	/* Standing inside stealth generator coverage for its own house. */
+	if (object->House != NULL && Map[cell].Is_Cloaked(object->House->HeapID)) return false;
+
+	/* Anything not owned/allied to the local player must be in actively visible (unfogged) terrain. */
+	if (!object->IsOwnedByPlayer && !object->Is_Cloak_Visible_To_Local_Player()) {
+		if (!Vfx_Is_Cell_Actively_Visible(cell)) return false;
+	}
+	return true;
+}
+
+
+int GroundMarkSystem::Walker_Footprint_Size(TechnoClass const * walker)
+{
+	// 10 is the smallest size drawn as a broad mech foot.
+	if (walker == NULL || walker->TClass == NULL || walker->TClass->MaxSize <= 0) return 12;
+	return std::clamp(walker->TClass->MaxSize / 4, 10, 20);
+}
+
+
+void GroundMarkSystem::Add_Footprint(Coord const & coord, Dir256 facing, bool left_foot, int lifetime, int size)
+{
+	if (lifetime <= 0) return;
+
+	Cell cell = coord.As_Cell();
+	if (!Map.In_Radar(cell)) return;
+
+	CellClass const * cellptr = &Map[cell];
+	int ground_z = Map.Get_Height_GL(coord);
+	bool on_bridge = cellptr->IsUnderBridge && (coord.Z >= ground_z + (BRIDGE_LEPTON_HEIGHT / 2));
+	if (on_bridge) return;
+
+	LandType land = cellptr->Land_Type();
+	if (land == LAND_WATER || land == LAND_ROCK || land == LAND_WALL ||
+	    land == LAND_TUNNEL || land == LAND_RAILROAD || land == LAND_ROAD || cellptr->Is_Tile_Cliff()) {
+		return;
+	}
+
+	GroundMarkEntry & entry = Marks[Head];
+	entry.Location = coord;
+	entry.Location.Z = ground_z;
+	entry.Facing = facing;
+	entry.Type = GROUND_MARK_FOOTPRINT;
+	entry.InitialLifetime = lifetime;
+	entry.RemainingFrames = lifetime;
+	entry.Width = std::clamp(size, 3, 28);
+	entry.Gauge = TrackGauge{};
+	entry.LeftFoot = left_foot;
+	entry.Active = true;
+
+	Head = (Head + 1) % MAX_MARKS;
+}
+
+
+void GroundMarkSystem::Update(void)
+{
+	if (_LastGroundMarkUpdateFrame >= 0 && (Frame < _LastGroundMarkUpdateFrame || Frame == 0)) {
+		Clear();
+	}
+	if (Frame == _LastGroundMarkUpdateFrame) {
+		return;
+	}
+	_LastGroundMarkUpdateFrame = Frame;
+
+	for (int i = 0; i < MAX_MARKS; i++) {
+		GroundMarkEntry & m = Marks[i];
+		if (!m.Active) continue;
+		m.RemainingFrames--;
+		if (m.RemainingFrames <= 0) {
+			m.Active = false;
+		}
+	}
+
+	for (int i = 0; i < MAX_VISUAL_PUFFS; i++) {
+		VisualPuffEntry & p = _VisualPuffs[i];
+		if (!p.Active) continue;
+		p.RemainingFrames--;
+		if (p.RemainingFrames <= 0) {
+			p.Active = false;
+			continue;
+		}
+		p.X += p.VelX;
+		p.Y += p.VelY;
+		p.Z += p.VelZ;
+		p.VelX *= 0.96f;
+		p.VelY *= 0.96f;
+		if (p.Kind == VPUFF_DUST) {
+			p.VelZ *= 0.92f;
+		} else if (p.Kind == VPUFF_CLOD) {
+			p.VelZ -= 2.4f;
+		}
+	}
+}
+
+
+void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
+{
+	if (Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD) return;
+	if (TacticalMap == NULL) return;
+
+	/*
+	 * GPU world view: the marks and rotor rings go to the GPU's ground list (into the world
+	 * target before the sprites, as here before the objects), once per rendered frame.
+	 */
+	bool const gpu = GpuPost_Fx_Recording();
+	if (gpu && !Vfx_Gpu_First_Call(_GpuMarksSerial)) return;
+	float const gox = static_cast<float>(TacticalRect.X);	// Absolute composite pixels to view pixels.
+	float const goy = static_cast<float>(TacticalRect.Y);
+
+	Surface * surf = (LogicalSurface != NULL) ? LogicalSurface : CompositeSurface;
+	if (!gpu && (surf == NULL || surf->Bytes_Per_Pixel() != 2)) return;
+
+	Rect clip = gpu ? cliprect : Intersect(cliprect, surf->Get_Rect());
+	if (!clip.Is_Valid()) return;
+
+	void * buffer = NULL;
+	if (!gpu) {
+		{
+			CompositeDirtyKnownLockScope known_lock;
+			buffer = surf->Lock();
+		}
+		if (buffer == NULL) return;
+	}
+
+	int stride = gpu ? 0 : surf->Stride();
+	bool snow_theater = (Scen != NULL && Scen->Theater == THEATER_SNOW);
+
+	int track_r = snow_theater ? 92 : 40;
+	int track_g = snow_theater ? 108 : 34;
+	int track_b = snow_theater ? 128 : 26;
+
+	for (int step = 0; step < MAX_MARKS; step++) {
+		int idx = (Head + step) % MAX_MARKS;
+		GroundMarkEntry const & m = Marks[idx];
+		if (!m.Active || m.RemainingFrames <= 0 || m.InitialLifetime <= 0) continue;
+
+		Cell cell = m.Location.As_Cell();
+		if (!Vfx_Is_Cell_Revealed_For_Marks(cell)) continue;
+
+		CellClass const * cellptr = &Map[cell];
+		int ground_z = Map.Get_Height_GL(m.Location);
+		bool on_bridge = cellptr->IsUnderBridge && (m.Location.Z >= ground_z + (BRIDGE_LEPTON_HEIGHT / 2));
+		if (!on_bridge) {
+			LandType land = cellptr->Land_Type();
+			if (land == LAND_WATER || cellptr->Is_Tile_Cliff()) continue;
+		}
+
+		Point2D center_px;
+		if (!TacticalMap->Coord_To_Pixel(m.Location, center_px)) continue;
+
+		if (m.Type == GROUND_MARK_TRACK) {
+			int max_alpha = on_bridge ? 52 : (snow_theater ? 92 : 84);
+			if (!on_bridge && cellptr->Land_Type() == LAND_ROAD) {
+				max_alpha = 48;
+			}
+			int alpha = (max_alpha * m.RemainingFrames) / m.InitialLifetime;
+			if (alpha <= 2) continue;
+
+			/*
+			 * Each contact strip is a band along the facing, as wide as the strip, both laid out on the ground in
+			 * leptons and carried to the screen by the 2:1 projection, so the marks keep the vehicle's own gauge at
+			 * every facing.
+			 */
+			double const radians = DirType(m.Facing).As_Radian();
+			float const fwd_x = static_cast<float>(std::cos(radians));
+			float const fwd_y = static_cast<float>(-std::sin(radians));
+			float half_x, half_y;		// Half a segment (26 leptons) along the facing.
+			Vfx_Ground_To_Screen(fwd_x * 26.0f, fwd_y * 26.0f, half_x, half_y);
+			float left_x, left_y;		// One lepton to the vehicle's left, as Move_Coord has facing + 192.
+			Vfx_Ground_To_Screen(fwd_y, -fwd_x, left_x, left_y);
+			float const half_len = std::sqrt(half_x * half_x + half_y * half_y);
+			float const band = (half_len > 0.0f) ? std::abs(half_x * left_y - half_y * left_x) / half_len * m.Gauge.Contact : 1.0f;
+			float const cx = static_cast<float>(center_px.X + cliprect.X);
+			float const cy = static_cast<float>(center_px.Y + cliprect.Y);
+			int const strips = (m.Gauge.Left == m.Gauge.Right) ? 1 : 2;
+			if (gpu) {
+				for (int side = 0; side < strips; side++) {
+					float const off = static_cast<float>(side == 0 ? m.Gauge.Left : m.Gauge.Right);
+					float const mx = cx + left_x * off;
+					float const my = cy + left_y * off;
+					Vfx_Gpu_Band(gox, goy, mx - half_x, my - half_y, mx + half_x, my + half_y, band * 0.5f, track_r, track_g, track_b, alpha);
+				}
+				continue;
+			}
+			// One pixel lines laid across the strip, about a pixel apart.
+			int const lines = std::clamp(static_cast<int>(band + 0.5f), 1, 6);
+			int minx = INT_MAX;
+			int miny = INT_MAX;
+			int maxx = INT_MIN;
+			int maxy = INT_MIN;
+			for (int side = 0; side < strips; side++) {
+				float const off = static_cast<float>(side == 0 ? m.Gauge.Left : m.Gauge.Right);
+				for (int i = 0; i < lines; i++) {
+					float const o = off + m.Gauge.Contact * ((i + 0.5f) / lines - 0.5f);
+					int const x0 = static_cast<int>(std::lround(cx + left_x * o - half_x));
+					int const y0 = static_cast<int>(std::lround(cy + left_y * o - half_y));
+					int const x1 = static_cast<int>(std::lround(cx + left_x * o + half_x));
+					int const y1 = static_cast<int>(std::lround(cy + left_y * o + half_y));
+					Vfx_Draw_Blended_Segment(buffer, stride, clip, x0, y0, x1, y1, track_r, track_g, track_b, alpha, false);
+					minx = std::min({minx, x0, x1});
+					miny = std::min({miny, y0, y1});
+					maxx = std::max({maxx, x0, x1});
+					maxy = std::max({maxy, y0, y1});
+				}
+			}
+			CompositeDirty_Mark_Surface(surf, Intersect(clip, Rect(minx - 2, miny - 2, maxx - minx + 5, maxy - miny + 5)));
+		} else {
+			int max_alpha = snow_theater ? 78 : 68;
+			int alpha = (max_alpha * m.RemainingFrames) / m.InitialLifetime;
+			if (alpha <= 2) continue;
+
+			bool big_foot = (m.Width >= 10);
+			DirType side_dir(static_cast<Dir256>((static_cast<int>(m.Facing) + (m.LeftFoot ? 192 : 64)) & 0xFF));
+			DirType fwd_dir(m.Facing);
+			DirType back_dir(static_cast<Dir256>((static_cast<int>(m.Facing) + 128) & 0xFF));
+			int side_off = big_foot ? (m.Width * 3) : 18;
+			int half_len = big_foot ? (m.Width * 3) : 12;
+			if (big_foot) alpha = std::min(255, alpha + (alpha >> 1));
+
+			Coord boot_c = Move_Coord(m.Location, side_dir, side_off);
+			Coord toe_c = Move_Coord(boot_c, fwd_dir, half_len);
+			Coord heel_c = Move_Coord(boot_c, back_dir, half_len);
+			Point2D toe_p, heel_p;
+			TacticalMap->Coord_To_Pixel(toe_c, toe_p);
+			TacticalMap->Coord_To_Pixel(heel_c, heel_p);
+
+			if (gpu) {
+				Vfx_Gpu_Segment(gox, goy, heel_p.X + cliprect.X, heel_p.Y + cliprect.Y, toe_p.X + cliprect.X, toe_p.Y + cliprect.Y, track_r, track_g, track_b, alpha, true);
+				if (big_foot) {
+					Coord o_c = Move_Coord(boot_c, side_dir, m.Width);
+					Point2D o_toe, o_heel;
+					TacticalMap->Coord_To_Pixel(Move_Coord(o_c, fwd_dir, half_len), o_toe);
+					TacticalMap->Coord_To_Pixel(Move_Coord(o_c, back_dir, half_len), o_heel);
+					Vfx_Gpu_Segment(gox, goy, o_heel.X + cliprect.X, o_heel.Y + cliprect.Y, o_toe.X + cliprect.X, o_toe.Y + cliprect.Y, track_r, track_g, track_b, (alpha * 3) >> 2, true);
+				}
+				continue;
+			}
+			Vfx_Draw_Blended_Segment(
+				buffer, stride, clip,
+				heel_p.X + cliprect.X, heel_p.Y + cliprect.Y,
+				toe_p.X + cliprect.X, toe_p.Y + cliprect.Y,
+				track_r, track_g, track_b, alpha, true);
+			CompositeDirty_Mark_Surface(surf, Intersect(clip, Rect(
+				std::min(heel_p.X, toe_p.X) + cliprect.X - 2,
+				std::min(heel_p.Y, toe_p.Y) + cliprect.Y - 2,
+				std::abs(toe_p.X - heel_p.X) + 5,
+				std::abs(toe_p.Y - heel_p.Y) + 5)));
+			if (big_foot) {
+				/* Broad sole: a second, outward-offset stroke. */
+				Coord o_c = Move_Coord(boot_c, side_dir, m.Width);
+				Point2D o_toe, o_heel;
+				TacticalMap->Coord_To_Pixel(Move_Coord(o_c, fwd_dir, half_len), o_toe);
+				TacticalMap->Coord_To_Pixel(Move_Coord(o_c, back_dir, half_len), o_heel);
+				Vfx_Draw_Blended_Segment(
+					buffer, stride, clip,
+					o_heel.X + cliprect.X, o_heel.Y + cliprect.Y,
+					o_toe.X + cliprect.X, o_toe.Y + cliprect.Y,
+					track_r, track_g, track_b, (alpha * 3) >> 2, true);
+				CompositeDirty_Mark_Surface(surf, Intersect(clip, Rect(
+					std::min(o_heel.X, o_toe.X) + cliprect.X - 2,
+					std::min(o_heel.Y, o_toe.Y) + cliprect.Y - 2,
+					std::abs(o_toe.X - o_heel.X) + 5,
+					std::abs(o_toe.Y - o_heel.Y) + 5)));
+			}
+		}
+	}
+
+	/*
+	 * Render expanding ground-plane rotor-wash dust rings and water wake ripples
+	 * beneath hovering/low-flying rotorcraft before airborne puffs.
+	 */
+	for (int step = 0; step < MAX_VISUAL_PUFFS; step++) {
+		int idx = (_VisualPuffHead + step) % MAX_VISUAL_PUFFS;
+		VisualPuffEntry const & p = _VisualPuffs[idx];
+		if (!p.Active || p.RemainingFrames <= 0 || p.InitialLifetime <= 0) continue;
+		if (p.Kind != VPUFF_ROTOR_RING && p.Kind != VPUFF_WATER_RIPPLE) continue;
+
+		Coord c(static_cast<int>(p.X), static_cast<int>(p.Y), static_cast<int>(p.Z));
+		if (!Vfx_Is_Cell_Actively_Visible(c.As_Cell())) continue;
+
+		Point2D px;
+		if (!TacticalMap->Coord_To_Pixel(c, px)) continue;
+
+		float t = 1.0f - (static_cast<float>(p.RemainingFrames) / static_cast<float>(p.InitialLifetime));
+		int rx = static_cast<int>(std::lround(p.StartRadius + (p.EndRadius - p.StartRadius) * t));
+		int ry = std::max(1, rx / 2);
+		int alpha = static_cast<int>(static_cast<float>(p.MaxAlpha) * (1.0f - t));
+
+		if (gpu) {
+			Vfx_Gpu_Iso_Ring(gox, goy, px.X + cliprect.X, px.Y + cliprect.Y, rx, ry, p.R, p.G, p.B, alpha);
+			continue;
+		}
+		Vfx_Draw_Iso_Ring(
+			buffer, stride, clip,
+			px.X + cliprect.X, px.Y + cliprect.Y,
+			rx, ry, p.R, p.G, p.B, alpha);
+		CompositeDirty_Mark_Surface(surf, Intersect(clip, Rect(px.X + cliprect.X - rx - 2, px.Y + cliprect.Y - ry - 2, rx * 2 + 5, ry * 2 + 5)));
+	}
+
+	if (!gpu) {
+		surf->Unlock();
+	}
+}
+
+
+void GroundMarkSystem::Render_Particles(Rect const & cliprect)
+{
+	if (Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD) return;
+	if (TacticalMap == NULL) return;
+
+	// GPU world view: the puffs go to the GPU's world list (over the sprites), once per frame.
+	bool const gpu = GpuPost_Fx_Recording();
+	if (gpu && !Vfx_Gpu_First_Call(_GpuPuffsSerial)) return;
+	float const gox = static_cast<float>(TacticalRect.X);
+	float const goy = static_cast<float>(TacticalRect.Y);
+
+	Surface * surf = (LogicalSurface != NULL) ? LogicalSurface : CompositeSurface;
+	if (!gpu && (surf == NULL || surf->Bytes_Per_Pixel() != 2)) return;
+
+	Rect clip = gpu ? cliprect : Intersect(cliprect, surf->Get_Rect());
+	if (!clip.Is_Valid()) return;
+
+	void * buffer = NULL;
+	if (!gpu) {
+		{
+			CompositeDirtyKnownLockScope known_lock;
+			buffer = surf->Lock();
+		}
+		if (buffer == NULL) return;
+	}
+
+	int stride = gpu ? 0 : surf->Stride();
+
+	for (int step = 0; step < MAX_VISUAL_PUFFS; step++) {
+		int idx = (_VisualPuffHead + step) % MAX_VISUAL_PUFFS;
+		VisualPuffEntry const & p = _VisualPuffs[idx];
+		if (!p.Active || p.RemainingFrames <= 0 || p.InitialLifetime <= 0) continue;
+		if (p.Kind != VPUFF_DUST && p.Kind != VPUFF_EXHAUST && p.Kind != VPUFF_CLOD) continue;
+
+		Coord c(static_cast<int>(p.X), static_cast<int>(p.Y), static_cast<int>(p.Z));
+		if (!Vfx_Is_Cell_Actively_Visible(c.As_Cell())) continue;
+
+		Point2D px;
+		if (!TacticalMap->Coord_To_Pixel(c, px)) continue;
+
+		float life_frac = static_cast<float>(p.RemainingFrames) / static_cast<float>(p.InitialLifetime);
+		float age_frac = 1.0f - life_frac;
+		int rad = std::clamp(static_cast<int>(std::lround(p.StartRadius + (p.EndRadius - p.StartRadius) * age_frac)), 0, 32);
+		float fade = (age_frac < 0.18f) ? (age_frac / 0.18f) : life_frac;
+		int alpha = static_cast<int>(static_cast<float>(p.MaxAlpha) * fade);
+
+		// Coord_To_Pixel is relative to the view, as for the ground marks above.
+		if (gpu) {
+			Vfx_Gpu_Soft_Puff(gox, goy, px.X + cliprect.X, px.Y + cliprect.Y, rad, p.R, p.G, p.B, alpha);
+			continue;
+		}
+		Vfx_Draw_Soft_Puff(
+			buffer, stride, clip,
+			px.X + cliprect.X, px.Y + cliprect.Y,
+			rad, p.R, p.G, p.B, alpha);
+		CompositeDirty_Mark_Surface(surf, Intersect(clip, Rect(px.X + cliprect.X - rad - 1, px.Y + cliprect.Y - rad - 1, rad * 2 + 3, rad * 2 + 3)));
+	}
+
+	if (!gpu) {
+		surf->Unlock();
+	}
+}
+
+
+void GroundMarkSystem::Render(Rect const & cliprect)
+{
+	Render_Ground_Marks(cliprect);
+	Render_Particles(cliprect);
+}
+
+
+bool Is_Heavy_Vehicle(TechnoClass const * vehicle)
+{
+	if (vehicle == NULL || vehicle->RTTI != RTTI_UNIT) return false;
+	if (!vehicle->Considered_Vehicle()) return false;
+
+	UnitClass const * unit = static_cast<UnitClass const *>(vehicle);
+	UnitTypeClass const * utype = unit->Class;
+	if (utype == NULL) return false;
+	if (utype->IsNonVehicle || utype->IsSmallVisceroid || utype->IsLargeVisceroid ||
+	    utype->IsJellyfish || utype->IsLimpetDrone) {
+		return false;
+	}
+
+	switch (utype->HeapID) {
+		case UNIT_MCV:
+		case UNIT_HARV:
+		case UNIT_4TNK:
+		case UNIT_MMCH:
+		case UNIT_ART2:
+		case UNIT_HMEC:
+		case UNIT_LOCOMOTIVE:
+		case UNIT_SUBTANK:
+		case UNIT_ICBM:
+		case UNIT_WEED:
+		case UNIT_JUGG:
+		case UNIT_MOBILEMP:
+		case UNIT_CMOBILEMP:
+		case UNIT_SGEN:
+		case UNIT_MOBWARG:
+		case UNIT_MOBWARN:
+		case UNIT_FLMTNK:
+		case UNIT_REPAIR:
+		case UNIT_SONIC:
+		case UNIT_TTNK:
+		case UNIT_DEFENDER:
+		case UNIT_LPST:
+		case UNIT_HORV:
+			return true;
+		default:
+			break;
+	}
+
+	if (utype->Weight >= 3.0 || utype->IsTooBigToFitUnderBridge) {
+		return true;
+	}
+
+	char const * name = utype->Graphic_Name();
+	if (name != NULL) {
+		if (Vfx_Contains_Ignore_Case(name, "TITAN") ||
+		    Vfx_Contains_Ignore_Case(name, "MMCH") ||
+		    Vfx_Contains_Ignore_Case(name, "MAMM") ||
+		    Vfx_Contains_Ignore_Case(name, "HARV") ||
+		    Vfx_Contains_Ignore_Case(name, "MCV") ||
+		    Vfx_Contains_Ignore_Case(name, "ART") ||
+		    Vfx_Contains_Ignore_Case(name, "JUGG") ||
+		    Vfx_Contains_Ignore_Case(name, "SUBT") ||
+		    Vfx_Contains_Ignore_Case(name, "FLMT") ||
+		    Vfx_Contains_Ignore_Case(name, "DEVIL")) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+
+void Spawn_Vehicle_Dust(TechnoClass * vehicle, Coord const & coord, Dir256 facing, double speed)
+{
+	if (vehicle == NULL || speed <= 0.02) return;
+	if (!vehicle->Considered_Vehicle()) return;
+
+	Cell cell = coord.As_Cell();
+	if (!Map.In_Radar(cell)) return;
+
+	CellClass const * cellptr = &Map[cell];
+	int ground_z = Map.Get_Height_GL(coord);
+	bool on_bridge = cellptr->IsUnderBridge && (coord.Z >= ground_z + (BRIDGE_LEPTON_HEIGHT / 2));
+	if (on_bridge) return;
+
+	LandType land = cellptr->Land_Type();
+	if (land == LAND_WATER || land == LAND_ROCK || land == LAND_WALL ||
+	    land == LAND_TUNNEL || land == LAND_RAILROAD) {
+		return;
+	}
+
+	bool heavy = Is_Heavy_Vehicle(vehicle);
+	bool snow_theater = (Scen != NULL && Scen->Theater == THEATER_SNOW);
+
+	uint8_t dust_r = 168;
+	uint8_t dust_g = 148;
+	uint8_t dust_b = 114;
+	int base_alpha = heavy ? 92 : 68;
+
+	if (snow_theater || land == LAND_ICE) {
+		dust_r = 216;
+		dust_g = 228;
+		dust_b = 240;
+		base_alpha = heavy ? 86 : 62;
+	} else if (land == LAND_TIBERIUM) {
+		dust_r = 142;
+		dust_g = 156;
+		dust_b = 104;
+	} else if (land == LAND_WEEDS) {
+		dust_r = 162;
+		dust_g = 136;
+		dust_b = 98;
+	} else if (land == LAND_ROAD) {
+		base_alpha = heavy ? 44 : 28;
+	}
+
+	float speed_scale = std::clamp(static_cast<float>(speed), 0.25f, 1.25f);
+	DirType rear_dir(static_cast<Dir256>((static_cast<int>(facing) + 128) & 0xFF));
+	Coord rear_base = Move_Coord(coord, rear_dir, heavy ? 78 : 56);
+	rear_base.Z = ground_z + 6;
+
+	int puff_count = heavy ? 2 : 1;
+	for (int i = 0; i < puff_count; i++) {
+		int side_sign = ((Frame + vehicle->Fetch_ID() + i) & 1) ? 64 : 192;
+		DirType side_dir(static_cast<Dir256>((static_cast<int>(facing) + side_sign) & 0xFF));
+		Coord spawn = Move_Coord(rear_base, side_dir, (heavy ? 48 : 34) + Vfx_Visual_Random(16));
+
+		double rear_rad = rear_dir.As_Radian();
+		VisualPuffEntry p = {};
+		p.X = static_cast<float>(spawn.X + Vfx_Visual_Random(15) - 7);
+		p.Y = static_cast<float>(spawn.Y + Vfx_Visual_Random(15) - 7);
+		p.Z = static_cast<float>(spawn.Z);
+		p.VelX = static_cast<float>(std::cos(rear_rad)) * (1.2f * speed_scale) + static_cast<float>(Vfx_Visual_Random(9) - 4) * 0.15f;
+		p.VelY = static_cast<float>(-std::sin(rear_rad)) * (1.2f * speed_scale) + static_cast<float>(Vfx_Visual_Random(9) - 4) * 0.15f;
+		p.VelZ = (heavy ? 0.95f : 0.70f) + static_cast<float>(Vfx_Visual_Random(6)) * 0.08f;
+		p.StartRadius = heavy ? 3.0f : 2.2f;
+		p.EndRadius = (heavy ? 8.5f : 6.0f) * (0.8f + 0.3f * speed_scale);
+		int tone_jitter = Vfx_Visual_Random(17) - 8;
+		p.R = static_cast<uint8_t>(std::clamp(static_cast<int>(dust_r) + tone_jitter, 0, 255));
+		p.G = static_cast<uint8_t>(std::clamp(static_cast<int>(dust_g) + tone_jitter, 0, 255));
+		p.B = static_cast<uint8_t>(std::clamp(static_cast<int>(dust_b) + tone_jitter, 0, 255));
+		p.MaxAlpha = static_cast<uint8_t>(std::clamp(static_cast<int>(base_alpha * speed_scale), 20, 128));
+		int16_t life = static_cast<int16_t>((heavy ? 32 : 24) + Vfx_Visual_Random(10));
+		p.InitialLifetime = life;
+		p.RemainingFrames = life;
+		p.Kind = VPUFF_DUST;
+		p.Active = true;
+		Vfx_Push_Puff(p);
+	}
+}
+
+
+void Spawn_Dig_Effects(Coord const & coord, bool light)
+{
+	if (!Map.In_Radar(coord.As_Cell())) return;
+
+	uint8_t earth_r = 122;
+	uint8_t earth_g = 98;
+	uint8_t earth_b = 70;
+	if (Scen != NULL && Scen->Theater == THEATER_SNOW) {
+		earth_r = 150;
+		earth_g = 140;
+		earth_b = 128;
+	}
+	int const ground_z = Map.Get_Height_GL(coord);
+
+	// A cloud of dust over the worked ground.
+	int const puffs = light ? 1 : 3;
+	for (int i = 0; i < puffs; i++) {
+		VisualPuffEntry p = {};
+		p.X = static_cast<float>(coord.X + Vfx_Visual_Random(97) - 48);
+		p.Y = static_cast<float>(coord.Y + Vfx_Visual_Random(97) - 48);
+		p.Z = static_cast<float>(ground_z + 8);
+		p.VelX = static_cast<float>(Vfx_Visual_Random(9) - 4) * 0.25f;
+		p.VelY = static_cast<float>(Vfx_Visual_Random(9) - 4) * 0.25f;
+		p.VelZ = 0.9f + static_cast<float>(Vfx_Visual_Random(6)) * 0.1f;
+		p.StartRadius = light ? 2.0f : 3.0f;
+		p.EndRadius = light ? 6.0f : 9.5f;
+		p.R = static_cast<uint8_t>(std::min(255, earth_r + 46));
+		p.G = static_cast<uint8_t>(std::min(255, earth_g + 46));
+		p.B = static_cast<uint8_t>(std::min(255, earth_b + 40));
+		p.MaxAlpha = static_cast<uint8_t>(light ? 54 : 90);
+		int16_t life = static_cast<int16_t>(28 + Vfx_Visual_Random(12));
+		p.InitialLifetime = life;
+		p.RemainingFrames = life;
+		p.Kind = VPUFF_DUST;
+		p.Active = true;
+		Vfx_Push_Puff(p);
+	}
+	if (light) return;
+
+	// Clods of earth thrown up and falling back.
+	for (int i = 0; i < 6; i++) {
+		VisualPuffEntry p = {};
+		p.X = static_cast<float>(coord.X + Vfx_Visual_Random(49) - 24);
+		p.Y = static_cast<float>(coord.Y + Vfx_Visual_Random(49) - 24);
+		p.Z = static_cast<float>(ground_z + 6);
+		p.VelX = static_cast<float>(Vfx_Visual_Random(13) - 6);
+		p.VelY = static_cast<float>(Vfx_Visual_Random(13) - 6);
+		p.VelZ = 18.0f + static_cast<float>(Vfx_Visual_Random(10));
+		p.StartRadius = 1.8f;
+		p.EndRadius = 1.2f;
+		int const tone = Vfx_Visual_Random(21) - 10;
+		p.R = static_cast<uint8_t>(std::clamp(static_cast<int>(earth_r) + tone, 0, 255));
+		p.G = static_cast<uint8_t>(std::clamp(static_cast<int>(earth_g) + tone, 0, 255));
+		p.B = static_cast<uint8_t>(std::clamp(static_cast<int>(earth_b) + tone, 0, 255));
+		p.MaxAlpha = 220;
+		int16_t life = static_cast<int16_t>(14 + Vfx_Visual_Random(5));
+		p.InitialLifetime = life;
+		p.RemainingFrames = life;
+		p.Kind = VPUFF_CLOD;
+		p.Active = true;
+		Vfx_Push_Puff(p);
+	}
+}
+
+
+void Spawn_Vehicle_Exhaust(TechnoClass * vehicle, Coord const & coord, Dir256 facing, bool accelerating_or_turning)
+{
+	if (vehicle == NULL || !vehicle->Considered_Vehicle()) return;
+
+	bool heavy = Is_Heavy_Vehicle(vehicle);
+	if (!heavy && !accelerating_or_turning) return;
+
+	if (vehicle->RTTI == RTTI_UNIT) {
+		UnitClass const * u = static_cast<UnitClass const *>(vehicle);
+		if (u->Class != NULL &&
+		    (u->Class->IsNonVehicle || u->Class->IsSmallVisceroid || u->Class->IsLargeVisceroid ||
+		     u->Class->IsJellyfish || u->Class->IsLimpetDrone)) {
+			return;
+		}
+	}
+
+	Cell cell = coord.As_Cell();
+	if (!Map.In_Radar(cell)) return;
+
+	DirType rear_dir(static_cast<Dir256>((static_cast<int>(facing) + 128) & 0xFF));
+	DirType side_dir(static_cast<Dir256>((static_cast<int>(facing) + 64) & 0xFF));
+	Coord stack_coord = Move_Coord(coord, rear_dir, heavy ? 68 : 52);
+	stack_coord = Move_Coord(stack_coord, side_dir, heavy ? 22 : 14);
+	stack_coord.Z = coord.Z + (heavy ? 46 : 30);
+
+	int puffs = (heavy && accelerating_or_turning) ? 2 : 1;
+	double rear_rad = rear_dir.As_Radian();
+
+	for (int i = 0; i < puffs; i++) {
+		VisualPuffEntry p = {};
+		Coord c = (i == 1)
+			? Move_Coord(stack_coord, DirType(static_cast<Dir256>((static_cast<int>(facing) + 192) & 0xFF)), 44)
+			: stack_coord;
+
+		p.X = static_cast<float>(c.X + Vfx_Visual_Random(11) - 5);
+		p.Y = static_cast<float>(c.Y + Vfx_Visual_Random(11) - 5);
+		p.Z = static_cast<float>(c.Z + Vfx_Visual_Random(8));
+		p.VelX = static_cast<float>(std::cos(rear_rad)) * (accelerating_or_turning ? 1.1f : 0.6f) + static_cast<float>(Vfx_Visual_Random(7) - 3) * 0.14f;
+		p.VelY = static_cast<float>(-std::sin(rear_rad)) * (accelerating_or_turning ? 1.1f : 0.6f) + static_cast<float>(Vfx_Visual_Random(7) - 3) * 0.14f;
+		p.VelZ = (accelerating_or_turning ? 2.2f : 1.5f) + static_cast<float>(Vfx_Visual_Random(6)) * 0.12f;
+		p.StartRadius = heavy ? 2.0f : 1.5f;
+		p.EndRadius = heavy ? (accelerating_or_turning ? 7.5f : 5.8f) : 4.5f;
+
+		int soot = (heavy ? (accelerating_or_turning ? 36 : 52) : 74) + Vfx_Visual_Random(14);
+		p.R = static_cast<uint8_t>(soot);
+		p.G = static_cast<uint8_t>(soot + 2);
+		p.B = static_cast<uint8_t>(soot + 5);
+		p.MaxAlpha = static_cast<uint8_t>(heavy ? (accelerating_or_turning ? 118 : 82) : 56);
+
+		int16_t life = static_cast<int16_t>((heavy ? 34 : 22) + Vfx_Visual_Random(10));
+		p.InitialLifetime = life;
+		p.RemainingFrames = life;
+		p.Kind = VPUFF_EXHAUST;
+		p.Active = true;
+		Vfx_Push_Puff(p);
+	}
+}
+
+
+void Spawn_Rotor_Wash(Coord const & ground_coord, bool over_water, int strength_pct)
+{
+	if (strength_pct <= 0) return;
+
+	Cell cell = ground_coord.As_Cell();
+	if (!Map.In_Radar(cell)) return;
+
+	float scale = std::clamp(static_cast<float>(strength_pct) / 100.0f, 0.25f, 1.25f);
+	bool snow_theater = (Scen != NULL && Scen->Theater == THEATER_SNOW);
+
+	if (over_water) {
+		VisualPuffEntry ring = {};
+		ring.X = static_cast<float>(ground_coord.X + Vfx_Visual_Random(17) - 8);
+		ring.Y = static_cast<float>(ground_coord.Y + Vfx_Visual_Random(17) - 8);
+		ring.Z = static_cast<float>(ground_coord.Z);
+		ring.StartRadius = 5.0f;
+		ring.EndRadius = 16.0f + 8.0f * scale;	// Was 26 + 10: rings reached ~1.5 cells.
+		ring.R = 190;
+		ring.G = 228;
+		ring.B = 250;
+		ring.MaxAlpha = static_cast<uint8_t>(std::clamp(static_cast<int>(115.0f * scale), 32, 136));
+		ring.InitialLifetime = 24;
+		ring.RemainingFrames = 24;
+		ring.Kind = VPUFF_WATER_RIPPLE;
+		ring.Active = true;
+		Vfx_Push_Puff(ring);
+		return;
+	}
+
+	CellClass const * cellptr = &Map[cell];
+	LandType land = cellptr->Land_Type();
+	if (land == LAND_ROCK || land == LAND_TUNNEL) return;
+
+	uint8_t wash_r = snow_theater ? 220 : 176;
+	uint8_t wash_g = snow_theater ? 232 : 156;
+	uint8_t wash_b = snow_theater ? 245 : 122;
+	if (!snow_theater && land == LAND_TIBERIUM) {
+		wash_r = 148;
+		wash_g = 164;
+		wash_b = 110;
+	}
+
+	VisualPuffEntry ring = {};
+	ring.X = static_cast<float>(ground_coord.X);
+	ring.Y = static_cast<float>(ground_coord.Y);
+	ring.Z = static_cast<float>(ground_coord.Z + 2);
+	ring.StartRadius = 7.0f;
+	ring.EndRadius = 18.0f + 8.0f * scale;	// Was 30 + 10: about one cell across, not two.
+	ring.R = wash_r;
+	ring.G = wash_g;
+	ring.B = wash_b;
+	ring.MaxAlpha = static_cast<uint8_t>(std::clamp(static_cast<int>(84.0f * scale), 24, 104));
+	ring.InitialLifetime = 20;
+	ring.RemainingFrames = 20;
+	ring.Kind = VPUFF_ROTOR_RING;
+	ring.Active = true;
+	Vfx_Push_Puff(ring);
+
+	for (int i = 0; i < 3; i++) {
+		int ang_idx = Vfx_Visual_Random(256);
+		DirType out_dir(static_cast<Dir256>(ang_idx));
+		Coord start_c = Move_Coord(ground_coord, out_dir, 24 + Vfx_Visual_Random(24));
+		double rad = out_dir.As_Radian();
+
+		VisualPuffEntry p = {};
+		p.X = static_cast<float>(start_c.X);
+		p.Y = static_cast<float>(start_c.Y);
+		p.Z = static_cast<float>(ground_coord.Z + 4);
+		p.VelX = static_cast<float>(std::cos(rad)) * (3.2f * scale);
+		p.VelY = static_cast<float>(-std::sin(rad)) * (3.2f * scale);
+		p.VelZ = 0.45f;
+		p.StartRadius = 2.5f;
+		p.EndRadius = 7.5f * scale + 2.0f;
+		p.R = wash_r;
+		p.G = wash_g;
+		p.B = wash_b;
+		p.MaxAlpha = static_cast<uint8_t>(std::clamp(static_cast<int>(78.0f * scale), 22, 98));
+		int16_t life = static_cast<int16_t>(18 + Vfx_Visual_Random(8));
+		p.InitialLifetime = life;
+		p.RemainingFrames = life;
+		p.Kind = VPUFF_DUST;
+		p.Active = true;
+		Vfx_Push_Puff(p);
+	}
+}
+
+
+void Spawn_Muzzle_Particulates(Coord const & coord, Dir256 facing, bool heavy)
+{
+	Cell cell = coord.As_Cell();
+	if (!Map.In_Radar(cell)) return;
+
+	double rad = DirType(facing).As_Radian();
+	float forward_x = static_cast<float>(std::cos(rad));
+	float forward_y = static_cast<float>(-std::sin(rad));
+
+	int count = heavy ? 4 : 2;
+	for (int i = 0; i < count; i++) {
+		VisualPuffEntry p = {};
+		p.X = static_cast<float>(coord.X) + forward_x * (8.0f + static_cast<float>(i * 12));
+		p.Y = static_cast<float>(coord.Y) + forward_y * (8.0f + static_cast<float>(i * 12));
+		p.Z = static_cast<float>(coord.Z + 4);
+
+		float speed = (heavy ? 4.5f : 3.2f) + static_cast<float>(Vfx_Visual_Random(5)) * 0.3f;
+		p.VelX = forward_x * speed + static_cast<float>(Vfx_Visual_Random(7) - 3) * 0.2f;
+		p.VelY = forward_y * speed + static_cast<float>(Vfx_Visual_Random(7) - 3) * 0.2f;
+		p.VelZ = 0.8f + static_cast<float>(Vfx_Visual_Random(6)) * 0.15f;
+
+		p.StartRadius = heavy ? 4.5f : 3.0f;
+		p.EndRadius = heavy ? (14.0f + static_cast<float>(i * 4)) : (9.0f + static_cast<float>(i * 3));
+
+		if (i == 0) {
+			p.R = 255;
+			p.G = 220;
+			p.B = 110;
+			p.MaxAlpha = 180;
+			p.InitialLifetime = 8;
+			p.RemainingFrames = 8;
+		} else {
+			int soot = 180 + Vfx_Visual_Random(40);
+			p.R = static_cast<uint8_t>(soot);
+			p.G = static_cast<uint8_t>(soot);
+			p.B = static_cast<uint8_t>(soot);
+			p.MaxAlpha = heavy ? 140 : 100;
+			int16_t life = static_cast<int16_t>((heavy ? 28 : 20) + Vfx_Visual_Random(8));
+			p.InitialLifetime = life;
+			p.RemainingFrames = life;
+		}
+
+		p.Kind = VPUFF_EXHAUST;
+		p.Active = true;
+		Vfx_Push_Puff(p);
+	}
+}
+

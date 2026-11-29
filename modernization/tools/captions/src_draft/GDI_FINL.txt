@@ -1,0 +1,49 @@
+# GDI_FINL  (175.3s)  sources: MOVIES01/GDI_FINL.VQA
+1.17 1.73 | | Let her go!  ## only heard by large_clips_f
+2.27 3.79 | | Still giving orders, Commander.  ## low-confidence 0.03
+4.21 6.55 | | You really should learn to PAY ATTENTION.
+7.35 9.65 | | I have your mutant, and I have your wolf.
+10.23 10.89 | | Kill him!
+11.45 12.47 | | Forget about me!
+13.31 14.53 | | Don't let him win!
+16.63 17.61 | | Your missiles are grounded.
+#     alt large_clips_f: Your mission's grounded.
+#     alt large_novad_f: Your missiles grounded me.
+17.68 17.94 | | me.  ## only heard by large_novad_f
+18.26 18.66 | | It's over.
+19.08 19.64 | | You're  ## only heard by large_novad_f
+19.67 20.45 | | delaying the inevitable.  ## only heard by large_clips_f
+21.68 22.90 | | I have the Tacitus.
+23.46 24.74 | | I am invincible.
+26.80 27.40 | | The  ## only heard by large_novad_f
+27.44 34.80 | | The Tacitus told me of Tiberium missiles, of invulnerable flying ships, of real -time genetic mutation.
+36.12 36.90 | | More than alien.
+37.46 38.46 | | More than human.
+39.14 41.74 | | The next step in our evolution as a species.
+42.60 44.08 | | You're not God, Kane.
+45.39 45.83 | | No.
+45.99 46.39 | | No,  ## only heard by large_clips_f
+46.35 47.17 | | I'm not God.
+47.38 48.80 | | but  ## only heard by large_novad_f
+49.01 49.71 | | I'm a close second.
+#     alt large_clips_f: close second
+51.60 51.80 | | Gah!
+52.03 53.73 | | Gah! Gah!  ## only heard by large_clips_f
+60.70 62.12 | | I am the future.  ## only heard by large_novad_f
+64.53 66.19 | | The Tiberian sun has risen!
+76.12 77.24 | | Not in my world!
+87.60 88.18 | | That's an order.  ## only heard by large_clips_f
+107.90 108.88 | | Will it work?  ## only heard by large_novad_f
+109.75 110.61 | | Might. Might  ## only heard by large_clips_f
+110.61 111.31 | | I'd also kill her.
+#     alt large_clips_f: Might also kill her.
+#     alt large_novad_f: Might also kill her.
+111.71 112.77 | | We have to test it.
+113.34 113.90 | | I  ## only heard by large_novad_f
+114.13 114.99 | | could save my people.  ## low-confidence 0.25
+118.16 118.46 | | If  ## only heard by large_clips_f
+118.68 120.28 | | This is a... If I...
+122.07 122.53 | | Thanks, Mick.  ## only heard by large_clips_f
+151.60 152.88 | | I don't love to win.  ## only heard by large_novad_f
+156.92 158.30 | | Not bad for a blunt.  ## only heard by large_novad_f
+172.78 173.44 | | you  ## low-confidence 0.30

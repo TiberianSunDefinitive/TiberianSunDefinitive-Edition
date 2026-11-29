@@ -1,0 +1,145 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// The decisions of the HD unit indicators (unitindlogic.h).
+
+#include "unitindlogic.h"
+
+#include <cstdio>
+
+using namespace UnitIndLogic;
+
+static int Failures = 0;
+
+static void Check(bool condition, char const * what)
+{
+	std::printf("%-72s %s\n", what, condition ? "ok" : "FAILED");
+	if (!condition) {
+		Failures++;
+	}
+}
+
+int main()
+{
+	Check(Bar_Tone(1.0f, 0.5f, 0.25f) == TONE_GREEN && Bar_Tone(0.51f, 0.5f, 0.25f) == TONE_GREEN, "above the yellow limit is green");
+	Check(Bar_Tone(0.5f, 0.5f, 0.25f) == TONE_YELLOW && Bar_Tone(0.26f, 0.5f, 0.25f) == TONE_YELLOW, "up to the yellow limit is yellow");
+	Check(Bar_Tone(0.25f, 0.5f, 0.25f) == TONE_RED && Bar_Tone(0.0f, 0.5f, 0.25f) == TONE_RED, "at or below the red limit is red");
+
+	BarState bar;
+	Bar_Update(bar, 0.8f, 1000);
+	Check(bar.Shown == 0.8f && bar.Ghost == 0.8f && Ghost_Alpha(bar, 1000) == 0.0f, "a first sight shows the ratio with no ghost");
+
+	Bar_Update(bar, 0.5f, 1016);
+	Check(bar.Shown == 0.5f && bar.Ghost == 0.8f, "damage cuts the fill at once and keeps the lost part");
+	Check(Ghost_Alpha(bar, 1016 + GHOST_HOLD_MS) == 1.0f, "the ghost is full through its hold");
+	float const mid = Ghost_Alpha(bar, 1016 + GHOST_HOLD_MS + GHOST_FADE_MS / 2);
+	Check(mid > 0.4f && mid < 0.6f, "the ghost fades by half halfway through the fade");
+	Check(Ghost_Alpha(bar, 1016 + GHOST_HOLD_MS + GHOST_FADE_MS) == 0.0f, "the ghost is gone after the fade");
+	Bar_Update(bar, 0.5f, 1016 + GHOST_HOLD_MS + GHOST_FADE_MS + 20);
+	Check(bar.Ghost == bar.Shown, "the state drops the ghost once it has faded");
+
+	unsigned const base = bar.Ms;
+	Bar_Update(bar, 0.9f, base + 20);
+	Check(bar.Shown > 0.5f && bar.Shown < 0.9f, "healing eases the fill up rather than jumping");
+	for (unsigned t = base + 70; t < base + 1600; t += 50) Bar_Update(bar, 0.9f, t);
+	Check(bar.Shown == 0.9f, "the fill settles on the ratio");
+
+	BarState again = bar;
+	Bar_Update(again, 0.9f, again.Ms);
+	Check(again.Shown == bar.Shown, "the same time again changes nothing");
+
+	BarState stale = bar;
+	Bar_Update(stale, 0.2f, stale.Ms + 10000);
+	Check(stale.Shown == 0.2f && stale.Ghost == 0.2f, "a long gap shows the ratio at once");
+
+	BarState clamp;
+	Bar_Update(clamp, 7.0f, 5);
+	Check(clamp.Shown == 1.0f, "a ratio above full is clamped");
+
+	Check(Scale_For_Height(720) == 1.0f && Scale_For_Height(1080) == 1.0f, "1080 lines and below draw at 1x");
+	Check(Scale_For_Height(2160) == 2.0f, "2160 lines draw at 2x");
+	Check(Scale_For_Height(1440) == 1.25f, "scale follows the height in quarter steps");
+	Check(Scale_For_Height(8000) == 3.0f, "scale never passes 3x");
+
+	Check(Bar_Style(true, false) == STYLE_BLOCKS, "a structure, deployed vehicles included, gets the block bar");
+	Check(Bar_Style(false, true) == STYLE_BLOCKS, "a core defender gets the block bar");
+	Check(Bar_Style(false, false) == STYLE_UNIT, "a unit or infantryman gets the horizontal bar");
+
+	Check(Block_Count(12) == 6, "a one-cell footprint gets six blocks");
+	Check(Block_Count(36) == 18, "a three-cell edge gets eighteen blocks");
+	Check(Block_Count(0) == 1 && Block_Count(-8) == 1, "a degenerate edge keeps one block");
+	Check(Block_Count(100000) == BLOCKS_MAX, "the block count is capped");
+	Check(Blocks_Filled(6, 1.0f) == 6 && Blocks_Filled(6, 0.5f) == 3, "blocks lit follow the share");
+	Check(Blocks_Filled(6, 0.0f) == 1 && Blocks_Filled(6, 0.01f) == 1, "a living object always shows one block");
+	Check(Blocks_Filled(6, 0.99f) == 5 && Blocks_Filled(6, 2.0f) == 6, "blocks lit round down and never exceed the count");
+
+	Check(Opacity_Target(false, false, false) == OPACITY_IDLE, "an idle object's bar is translucent");
+	Check(Opacity_Target(true, false, false) == 1.0f && Opacity_Target(false, true, false) == 1.0f && Opacity_Target(false, false, true) == 1.0f,
+		"selected, hovered or newly hit is opaque");
+
+	BarState op;
+	Bar_Update(op, 1.0f, 1000);
+	Check(Opacity_Update(op, false, false, 1000) == OPACITY_IDLE, "a first sight takes the target at once");
+	float const half = Opacity_Update(op, true, false, 1000 + (unsigned)(OPACITY_EASE_MS / 2));
+	Check(half > OPACITY_IDLE && half < 1.0f, "selecting eases the opacity up");
+	Check(Opacity_Update(op, true, false, 1000 + (unsigned)OPACITY_EASE_MS + 10) == 1.0f, "the ease finishes within its time");
+	float const down = Opacity_Update(op, false, false, 1000 + (unsigned)OPACITY_EASE_MS + 10 + (unsigned)(OPACITY_EASE_MS / 2));
+	Check(down < 1.0f && down > OPACITY_IDLE, "deselecting eases the opacity down");
+	Check(Opacity_Update(op, false, false, 5000) == OPACITY_IDLE, "a long gap takes the target at once");
+
+	BarState hit;
+	Bar_Update(hit, 1.0f, 10000);
+	Opacity_Update(hit, false, false, 10000);
+	Bar_Update(hit, 0.7f, 10020);
+	for (unsigned t = 10040; t < 10040 + 400; t += 20) Opacity_Update(hit, false, false, t);
+	Check(hit.Opacity == 1.0f, "an object just hit rises to full opacity unselected");
+	for (unsigned t = 10440; t < 10020 + DAMAGE_FULL_MS + 600; t += 20) Opacity_Update(hit, false, false, t);
+	Check(hit.Opacity == OPACITY_IDLE, "an object not hit lately falls back to the idle opacity");
+
+	BarState group;
+	Bar_Update(group, 1.0f, 20000);
+	BarState other = group;
+	Opacity_Update(group, false, false, 20000);
+	Opacity_Update(other, false, false, 20000);
+	for (unsigned t = 20016; t <= 20080; t += 16) {
+		Opacity_Update(group, true, false, t);
+		Opacity_Update(other, true, false, t);
+	}
+	Check(group.Opacity == other.Opacity && group.Opacity < 1.0f, "a group selected together fades together");
+
+	int fx = 0, fy = 0;
+	Block_First(-20, 30, Block_Count(12), fx, fy);
+	Check(Block_Count(12) == 6 && fx == -20 + 27 && fy == 30 - 8, "a one-cell edge starts its six blocks at the stock offset from the edge end");
+	Block_First(0, 0, Block_Count(36), fx, fy);
+	Check(Block_Count(36) == 18 && fx == 75 && fy == -32, "a four by three factory's eighteen blocks start at the stock offset");
+	Block_First(10, 10, 6, fx, fy);
+	int lx = fx - BLOCK_STEP_X * 5, ly = fy + BLOCK_STEP_Y * 5;
+	Check(lx == 10 + 7 && ly == 10 + 4 - 12 + 10, "the last block of the row lies on the edge's lower end");
+
+	Check(Status_Frame(0) == 0 && Status_Frame(STATUS_FRAME_MS) == 1 && Status_Frame(STATUS_FRAME_MS * 6) == 6, "the status art steps one frame at a time");
+	Check(Status_Frame(STATUS_FRAME_MS * STATUS_FRAMES) == 0 && Status_Frame(STATUS_FRAME_MS * STATUS_FRAMES * 40 + 5) == 0, "the status art loops after seven frames");
+	Check(Wrench_Hi(0) != Wrench_Hi(4) && Wrench_Hi(2) == Wrench_Hi(6) && Wrench_Lo(3) == Wrench_Lo(5), "the wrench colour pulses and returns");
+
+	Check(Queue_Number_Shows(true, false, 2), "a selected vehicle or infantry factory shows its number");
+	Check(!Queue_Number_Shows(false, false, 2), "an unselected factory shows no number");
+	Check(!Queue_Number_Shows(true, true, 1), "a selected construction yard or helipad shows no number");
+	Check(!Queue_Number_Shows(true, false, 0), "a building without a queue number shows none");
+
+	int start = 0, length = 0;
+	char const * power = "Power = 191\rDrain = 100";
+	Check(Line_Of(power, 0, start, length) && start == 0 && length == 11, "a readout's first line ends at the carriage return");
+	Check(Line_Of(power, 1, start, length) && start == 12 && length == 11, "its second line follows it");
+	Check(!Line_Of(power, 2, start, length), "there is no third line");
+	char const * dos = "A\r\nB";
+	Check(Line_Of(dos, 1, start, length) && start == 3 && length == 1, "a CR LF pair is one break");
+	Check(Tidy_Readout("Power = 191") == "Power: 191" && Tidy_Readout("Drain") == "Drain", "the equals sign becomes a colon");
+
+	std::printf("%d failure(s)\n", Failures);
+	return(Failures == 0 ? 0 : 1);
+}

@@ -227,6 +227,7 @@ struct NodeNameType {
 			int SquadID;				//
 			int SpawnChoice;			// starting waypoint asked for; -1 = the engine picks
 			int Handicap;				// difficulty asked for; -1 = the session default
+			int Personality;			// playing style asked for (AIPersonalityIndex); -1 = the session default
 			unsigned AlliesMask;		// seats allied with, one bit per seat index
 			bool IsObserver;			// watches rather than plays; the house it becomes starts defeated
 		} Player;
@@ -243,6 +244,7 @@ struct NodeNameType {
 		memset(this, 0, sizeof(*this));
 		Player.SpawnChoice = -1;
 		Player.Handicap = -1;
+		Player.Personality = -1;
 
 		// The memset above wipes the broadcast address the default constructor supplies.
 		Address = IPXAddressClass();
@@ -265,6 +267,17 @@ struct RemoteFileTransferType {
 	 */
 	unsigned char 		RawData	[546 - 64 - 3];
 };
+
+
+/*
+ * The side a network lobby seat names when it watches instead of plays. It travels wherever a
+ * seat's side does (join requests, player answers, the options string), so nothing in the
+ * lobby's traffic changes shape; Assign_Houses turns it into an observer seat at the start.
+ */
+int const LOBBY_OBSERVER_HOUSE = 0x100;
+
+// The side this machine's seat shows to the other machines.
+#define LOBBY_LOCAL_HOUSE() (Session.Observe ? LOBBY_OBSERVER_HOUSE : Session.House)
 
 
 //...........................................................................
@@ -444,13 +457,27 @@ struct GameOptionsType {
 	int 		UnitCount;
 	int 		AIPlayers;			// # of AI players allowed to be built
 	DiffType	AIDifficulty;		/// Difficulty applied to every AI house.
+	int			AIStyle;			/// Playing style of AI houses that name none of their own (AIPersonalityIndex).
+	int			Ruleset;			// The balance the match is played on (RulesetType).
+	int			GameMode;			// Index of the match's mode in the MODES.INI list; 0 is the standard game.
+	int			TimeLimit;			// Match time limit in minutes, 0 for none, -1 for the mode's own (GameModes::Time_Limit).
+	int			HordeSetup;			// Horde Defence: difficulty, levels and co-op or Versus (HordeWave::Setup_Pack), -1 for the mode's own.
 	bool		AlliesAllowed;		/// Alliances can be formed and broken during the game.
 	bool		HarvTruce;			/// Harvesters are immune from attack.
 	bool		CTF;				/// Play as capture the flag.
 	bool		FogOfWar;			/// Ground the player can no longer see fogs back over.
+	bool		Shroud;				/// Unexplored ground starts covered by black shroud.
+	bool		Weather;			/// Active weather: rain, snow, storms and blizzards come and go (off = clear skies).
+	int			IonStorms;			// Lobby "Ion storms" (Definitive): -1 the map's [SpecialFlags] IonStorms, 0 off, 1 on (IonStormClass::Weather_Lobby_Ion_Storms).
+	bool		SupportPowers;		/// Support powers (superweapons and the like) may be built and fired.
+	bool		MultipleQueues;		// A human house gets a build queue per production building (RuleGate::Build_Queues).
+	bool		FriendlyFire;		// Damage from the victim's own house or an ally lands (the original game); off turns it away (FriendlyFire::Spares). Only a multiplayer or skirmish match offers it.
+	bool		ShrinkingZone;		// Sole Survivor: the safe zone shrinks and what stays outside is destroyed (ZoneMode); the lobby row "Shrinking zone".
 	bool		MCVRedeploy;		/// A construction yard can be sold back into an MCV.
 	bool		CoachMode;			// A defeated player keeps allied vision and private chat, and gets no map reveal.
 	bool		AITakeover;			/// A departed player's house is handed to the computer rather than destroyed.
+	bool		AllowMCV;			// Houses may build an MCV. Only a World Domination territory clears it.
+	bool		AllowSuperweapons;	// Superweapon buildings may be built and their powers granted. Only a World Domination territory clears it.
 	char		ScenarioDescription [DESCRIP_MAX];	//Used on client machines only
 
 	bool Save(IStream * stream);
@@ -555,6 +582,7 @@ class SessionClass
 		int PrefColor;                      // preferred color index
 		int ColorIdx;                       // actual color index
 		int House;                          // GDI / NOD
+		bool Observe;                       // the local seat watches a network match instead of playing; House keeps its side
 		int ObiWan;                         // 1 = player can see all
 		bool AIOnly;                        // no human seat plays; only the last enemy falling ends the match
 		int Solo;                           // 1 = player can play alone

@@ -1,0 +1,936 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sound Assignment</title>
+<style>
+:root {
+	--bg: #121417; --panel: #1a1d22; --panel2: #22262d; --line: #323843; --text: #e4e7ec; --dim: #9aa3b0;
+	--accent: #5aa9ff; --accent2: #2b5d93; --warn: #e8b84a; --bad: #ff6b5e; --ok: #59c27a;
+	--chip: #263241; --chip-edit: #3b3216; --chip-set: #2d2a45; --chip-extra: #1c2027;
+	color-scheme: dark;
+}
+html { font-size: clamp(13px, 0.72vw, 22px); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 1rem/1.4 "Segoe UI", system-ui, sans-serif; height: 100vh; overflow: hidden; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { background: var(--panel2); border: 1px solid var(--line); border-radius: 0.3rem; padding: 0.2rem 0.55rem; cursor: pointer; white-space: nowrap; }
+button:hover { border-color: var(--accent); }
+button.on { background: var(--accent2); border-color: var(--accent); }
+button:disabled { opacity: 0.45; cursor: default; }
+button.small { padding: 0 0.4rem; font-size: 0.85rem; }
+input[type=text], textarea, select { background: #0e1013; border: 1px solid var(--line); border-radius: 0.25rem; padding: 0.15rem 0.35rem; }
+input[type=text]:focus, textarea:focus { outline: none; border-color: var(--accent); }
+.app { display: grid; grid-template-columns: 19rem minmax(0, 1fr) 27rem; grid-template-rows: 100vh; }
+.col { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+.head { padding: 0.6rem; display: flex; flex-direction: column; gap: 0.4rem; border-bottom: 1px solid var(--line); }
+.head h1 { font-size: 1.1rem; margin: 0; }
+.seg { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+.seg button { padding: 0.1rem 0.4rem; font-size: 0.82rem; }
+.scroll { overflow-y: auto; flex: 1; min-height: 0; }
+.hint { color: var(--dim); font-size: 0.85rem; }
+/* item list */
+.grp { padding: 0.35rem 0.6rem 0.2rem; font-weight: 700; color: var(--accent); display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; background: var(--bg); z-index: 1; border-bottom: 1px solid #1f2329; }
+.sub { padding: 0.15rem 0.6rem 0.15rem 1rem; font-size: 0.82rem; color: var(--dim); display: flex; justify-content: space-between; align-items: center; }
+.item { display: grid; grid-template-columns: auto 1fr auto; gap: 0.4rem; align-items: center; padding: 0.15rem 0.6rem 0.15rem 1rem; cursor: pointer; border-bottom: 1px solid #1a1d22; user-select: none; }
+.item:hover { background: var(--panel2); }
+.item.sel { background: #1f3654; }
+.item .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item .id { font-size: 0.75rem; color: var(--dim); }
+.badge { font-size: 0.72rem; padding: 0 0.35rem; border-radius: 1rem; background: var(--panel2); color: var(--dim); }
+.badge.ed { background: #5a3d10; color: #ffd27a; }
+.badge.done { background: #1e4a2c; color: #9fe3b4; }
+.badge.new { background: #1f3a5a; color: #9fd0ff; }
+.badge.sm { margin-left: 0.3rem; }
+.crumbs { display: flex; gap: 0.8rem; flex-wrap: wrap; font-size: 0.82rem; }
+.crumbs a { color: var(--accent); }
+/* middle */
+.mid { padding: 0.6rem 0.8rem; gap: 0.6rem; overflow-y: auto; }
+.titlebar { display: flex; align-items: baseline; gap: 0.7rem; flex-wrap: wrap; }
+.titlebar h2 { margin: 0; font-size: 1.3rem; }
+.dirty { color: var(--warn); font-weight: 700; }
+.bar { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+.meta { color: var(--dim); font-size: 0.88rem; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 0.35rem; padding: 0.45rem 0.6rem; display: flex; flex-direction: column; gap: 0.35rem; }
+.card.target { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.card.drop { background: #1b2a3c; }
+.card .ch { display: flex; gap: 0.5rem; align-items: baseline; flex-wrap: wrap; }
+.card .ch h3 { margin: 0; font-size: 1rem; }
+.card .src { color: var(--dim); font-size: 0.78rem; word-break: break-word; }
+.edited { color: #ffd27a; font-size: 0.78rem; font-weight: 700; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.25rem; min-height: 1.6rem; align-items: center; }
+.chips.was { opacity: 0.6; }
+.chips .lbl { color: var(--dim); font-size: 0.78rem; margin-right: 0.2rem; }
+.chip { display: inline-flex; align-items: center; gap: 0.25rem; background: var(--chip); border: 1px solid #34465c; border-radius: 1rem; padding: 0 0.15rem 0 0.55rem; font-size: 0.85rem; cursor: pointer; max-width: 22rem; }
+.chip > span.t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip.new { background: var(--chip-edit); border-color: #7a6526; }
+.chip.set { background: var(--chip-set); border-color: #574f8a; }
+.chip.extra { background: var(--chip-extra); border-color: #2b313b; color: var(--dim); padding-right: 0.55rem; }
+.side { font-size: 0.68rem; padding: 0 0.3rem; border-radius: 0.6rem; font-weight: 700; margin-right: 0.1rem; background: #2a2f38; color: var(--dim); white-space: nowrap; }
+.side.s-gdi { background: #5c4a12; color: #ffe08a; }
+.side.s-nod { background: #5a1f1f; color: #ffb0a8; }
+.side.s-mutant { background: #2c4a22; color: #b6e59c; }
+.side.s-civilian { background: #2a4a52; color: #a6dbe8; }
+.side.s-shared { background: #3a3350; color: #cfc4f2; }
+.chip.cross { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad) inset; }
+.crosswarn { color: #ffb3aa; background: #3a1c1a; border: 1px solid var(--bad); border-radius: 0.3rem; padding: 0.25rem 0.5rem; font-size: 0.85rem; }
+.chip.missing { border-color: var(--bad); color: #ffb3aa; }
+.chip.playing { box-shadow: 0 0 0 2px var(--ok); }
+.chip .x { border: 0; background: none; padding: 0 0.3rem; color: var(--dim); font-size: 0.9rem; line-height: 1.2; }
+.chip .x:hover { color: var(--bad); }
+.chip .len { color: var(--dim); font-size: 0.72rem; }
+.empty { color: var(--dim); font-size: 0.85rem; font-style: italic; }
+.perrow { display: grid; grid-template-columns: 9rem 1fr auto; gap: 0.4rem; align-items: start; border-top: 1px dashed #2a2f37; padding-top: 0.25rem; }
+.perrow .who { font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+textarea.note { width: 100%; height: 3.4em; resize: vertical; }
+.weap { display: grid; grid-template-columns: 11rem 1fr auto; gap: 0.4rem; align-items: center; }
+a.link { color: var(--accent); cursor: pointer; text-decoration: underline; }
+/* library */
+.lib-row { display: grid; grid-template-columns: auto 1fr auto auto; gap: 0.4rem; align-items: center; padding: 0.12rem 0.6rem; border-bottom: 1px solid #1a1d22; cursor: pointer; }
+.lib-row:hover { background: var(--panel2); }
+.lib-row.playing { background: #1d3524; }
+.lib-row .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.9rem; }
+.lib-row .w { display: block; color: var(--dim); font-size: 0.75rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-row .len { color: var(--dim); font-size: 0.78rem; font-variant-numeric: tabular-nums; }
+.lib-row .warn { color: var(--warn); font-size: 0.7rem; }
+.lib-dir { padding: 0.3rem 0.6rem 0.15rem; font-size: 0.82rem; color: var(--accent); display: flex; justify-content: space-between; align-items: center; gap: 0.4rem; background: #15181c; position: sticky; top: 0; }
+.lib-dir span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.play { width: 1.6rem; height: 1.6rem; padding: 0; border-radius: 50%; font-size: 0.75rem; }
+.roots { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+.roots label { font-size: 0.8rem; background: var(--panel2); border: 1px solid var(--line); border-radius: 1rem; padding: 0 0.45rem; cursor: pointer; user-select: none; }
+.roots label.on { background: var(--accent2); border-color: var(--accent); }
+.roots input { display: none; }
+.toast { position: fixed; right: 1rem; bottom: 1rem; background: var(--panel2); border: 1px solid var(--line); padding: 0.5rem 0.8rem; border-radius: 0.3rem; max-width: 40rem; z-index: 20; white-space: pre-line; }
+.toast.err { border-color: var(--bad); }
+.modal { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.7); display: none; align-items: center; justify-content: center; z-index: 30; }
+.modal.show { display: flex; }
+.modal .box { background: var(--panel); border: 1px solid var(--line); border-radius: 0.4rem; padding: 1rem 1.3rem; max-height: 88vh; overflow: auto; width: min(70rem, 94vw); }
+.modal pre { white-space: pre-wrap; font: 0.85rem/1.4 Consolas, monospace; }
+kbd { background: var(--panel2); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 0.25rem; padding: 0 0.35rem; font: 0.85rem Consolas, monospace; }
+@media (max-width: 1100px) {
+	body { overflow: auto; height: auto; }
+	.app { grid-template-columns: 1fr; grid-template-rows: auto; }
+	.scroll { max-height: 45vh; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+	<div class="col">
+		<div class="head">
+			<h1>Sound assignment</h1>
+			<div class="crumbs"><a href="http://127.0.0.1:8765/" id="capLink" target="_blank" rel="noopener" title="Opens the cutscene caption review tool">Caption review</a> <span class="hint" id="capState"></span></div>
+			<input type="text" id="itemFilter" placeholder="Search name or ID (Ctrl+F)">
+			<div class="seg" id="kindSeg">
+				<button data-k="all" class="on">All</button><button data-k="infantry">Infantry</button><button data-k="vehicle">Vehicles</button>
+				<button data-k="aircraft">Aircraft</button><button data-k="building">Structures</button><button data-k="weapon">Weapons</button>
+				<button data-k="feature" title="Announcer lines, superweapons, UI and world sounds, ambient layers, animation sounds">Features</button>
+			</div>
+			<div class="seg">
+				<button id="fEdited">Edited only</button><button id="fHideDone">Hide done</button><button id="fUnused">Show unused weapons</button>
+				<button id="fUnassigned" title="Items with at least one slot that has no sound (nothing plays today and none is chosen)">Unassigned</button>
+				<button id="fNew" title="Items or keys that come from YRPARITY.INI or other Definitive data, not rules.ini or firestrm.ini">New in Definitive</button>
+			</div>
+			<div class="hint" id="itemCount"></div>
+			<div class="hint">Click picks one; Ctrl+click adds or removes; Shift+click picks a range.</div>
+		</div>
+		<div class="scroll" id="items"></div>
+	</div>
+
+	<div class="col mid" id="mid">
+		<div class="titlebar">
+			<h2 id="title">Nothing selected</h2>
+			<span id="dirty" class="dirty"></span>
+			<span class="meta" id="subtitle"></span>
+		</div>
+		<div class="bar">
+			<button id="bSave" title="Ctrl+S">Save</button>
+			<button id="bUndo" title="Ctrl+Z">Undo</button>
+			<button id="bRedo" title="Ctrl+Y">Redo</button>
+			<button id="bStop" title="Esc">Stop sound</button>
+			<button id="bPreview" title="What apply_assignments.py would change, from the saved file">Preview INI changes</button>
+			<button id="bExport" title="Writes the proposed INI fragment of the saved file to a dated file beside assignments.json">Export</button>
+			<button id="bProposals" title="Renegade lines and sounds found for these slots; audition each and accept or reject it">Proposals</button>
+			<button id="bHelp">Help</button>
+			<span class="hint" id="saveInfo"></span>
+		</div>
+		<div id="editor"><div class="empty">Pick a unit, structure or weapon on the left. Pick several to give them the same sounds.</div></div>
+	</div>
+
+	<div class="col">
+		<div class="head">
+			<h1>Libraries</h1>
+			<input type="text" id="libFilter" placeholder="Search name, words or folder (several words: all must match)">
+			<div class="roots" id="roots"></div>
+			<div class="hint" id="libCount"></div>
+			<div class="hint">Click a row to hear it. <b>+</b> adds it to the highlighted slot; or drag it onto any slot.</div>
+		</div>
+		<div class="scroll" id="lib"></div>
+	</div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+<div class="modal" id="modal"><div class="box"><div style="display:flex;justify-content:space-between;align-items:center"><h2 id="modalTitle" style="margin:0"></h2><button id="modalClose">Close</button></div><div id="modalBody"></div></div></div>
+
+<script>
+'use strict';
+const TOKEN = '__ASSIGN_TOKEN__';
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const KIND_LABEL = {infantry: 'Infantry', vehicle: 'Vehicles', aircraft: 'Aircraft', building: 'Structures', weapon: 'Weapons'};
+const SIDE_ORDER = ['GDI', 'Nod', 'GDI and Nod', 'Forgotten', 'Civilian', 'Other', 'Unused'];
+const DEFAULT_ROOTS = ['stock', 'chatter', 'ambient', 'newsounds', 'buildingsounds', 'library', 'speech'];
+
+let items = [], byKey = {}, slotLabels = {}, voicesets = {};
+let doc = {items: {}}, rev = 'none', dirty = false;
+let undo = [], redo = [];
+let selection = [], anchor = null, targetSlot = null;
+let kindFilter = 'all', editedOnly = false, hideDone = false, showUnused = false, unassignedOnly = false, newOnly = false;
+let roots = [], rootOn = new Set(), libs = {}, libIndex = new Map();
+let libLimit = 600;
+let showExtra = new Set();
+
+// ------------------------------------------------------------------ helpers
+function toast(msg, err) {
+	const t = $('toast');
+	t.textContent = msg; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false;
+	clearTimeout(toast.timer); toast.timer = setTimeout(() => t.hidden = true, err ? 9000 : 3500);
+}
+async function api(path, opts) {
+	const r = await fetch(path, opts);
+	let data = null;
+	try { data = await r.json(); } catch (e) { /* not json */ }
+	if (!r.ok) throw Object.assign(new Error((data && (data.error || (data.errors || []).join('\n'))) || r.statusText), {status: r.status, data});
+	return data;
+}
+function refSplit(ref) { const i = ref.indexOf(':'); return [ref.slice(0, i), ref.slice(i + 1)]; }
+function refName(ref) {
+	const [root, rel] = refSplit(ref);
+	if (root === 'voiceset') return 'set: ' + rel;
+	if (root === 'stock') return rel;
+	if (root === 'vox') { const i = libIndex.get(ref); return rel + (i && i.w ? ' "' + i.w + '"' : ''); }
+	const base = rel.split('/').pop();
+	return base.replace(/\.(wav|mp3|ogg|flac)$/i, '');
+}
+function refInfo(ref) { return libIndex.get(ref); }
+// side labels come from the Side= of each voice set in CHATTER.INI (the faction table build_chatter.py writes); other sounds have none
+function refSide(ref) {
+	const [root, rel] = refSplit(ref);
+	const set = root === 'voiceset' ? rel : root === 'chatter' ? rel.split('/')[0] : null;
+	return set && voicesets[set] ? voicesets[set].label : '';
+}
+function itemSide(it) {
+	return {'GDI': 'GDI', 'Nod': 'Nod', 'GDI and Nod': 'shared', 'Forgotten': 'Mutant', 'Civilian': 'Civilian'}[it.side] || '';
+}
+function sideBadge(label) { return label ? `<span class="side s-${label.toLowerCase()}">${esc(label)}</span>` : ''; }
+// why a sound does not belong on an item, or '' when it does
+function sidedProfiles(it) {
+	const s = it.slots && it.slots.voicesets ? it.slots.voicesets.source || '' : '';
+	return /@GDI\)/i.test(s) && /@NOD\)/i.test(s);
+}
+function crossReason(it, ref, slot) {
+	const u = itemSide(it), c = refSide(ref);
+	if ((u === 'GDI' || u === 'Nod') && (c === 'GDI' || c === 'Nod') && u !== c) return c + ' voice on a ' + u + ' unit';
+	// a voice set on a type with a profile per side is written to its own side's profile, so it does not cross
+	if (u === 'shared' && (c === 'GDI' || c === 'Nod') && !(slot === 'voicesets' && refSplit(ref)[0] === 'voiceset' && sidedProfiles(it))) return c + ' voice on a unit both sides build: it also speaks for the other side';
+	return '';
+}
+function crossFor(keys, ref, slot) {
+	for (const k of keys || []) { const it = byKey[k]; const r = it && crossReason(it, ref, slot); if (r) return r; }
+	return '';
+}
+function crossWarn(keys, slot) {
+	const out = [];
+	for (const k of keys) {
+		const it = byKey[k];
+		if (!it || !slotIsVoice(slot)) continue;
+		const bad = [...new Set(effective(k, slot).filter(r => crossReason(it, r, slot)))];
+		if (bad.length) out.push(`${keys.length > 1 ? esc(it.name) + ': ' : ''}${bad.map(r => esc(refName(r)) + ' (' + esc(crossReason(it, r, slot)) + ')').join(', ')}`);
+	}
+	return out.length ? `<div class="crosswarn">Crosses sides: ${out.join('; ')}. Applying it is held back for you to decide.</div>` : '';
+}
+function slotLabel(s, keys) {
+	if (slotLabels[s]) return slotLabels[s];
+	for (const k of keys || selection) { const it = byKey[k]; if (it && it.slots[s] && it.slots[s].label) return it.slots[s].label; }
+	return s;
+}
+function playable(ref) {
+	const [root] = refSplit(ref);
+	if (root !== 'vox') return true;
+	const i = libIndex.get(ref);
+	return !i || !!i.a;
+}
+function slotIsVoice(slot) { return ['select', 'move', 'attack', 'fear', 'death', 'voicesets'].includes(slot); }
+function refMissing(ref) {
+	const [root, rel] = refSplit(ref);
+	if (root === 'voiceset') return !voicesets[rel];
+	if (!libs[root]) return false; // library not loaded, cannot tell
+	return !libIndex.has(ref);
+}
+function fmtLen(s) { return s == null ? '' : (s < 10 ? s.toFixed(2) : s.toFixed(1)) + ' s'; }
+function audioUrl(ref) {
+	const [root, rel] = refSplit(ref);
+	return '/api/audio/' + encodeURIComponent(root) + '/' + rel.split('/').map(encodeURIComponent).join('/');
+}
+function snapshot() { return JSON.stringify(doc.items); }
+function change(fn) {
+	undo.push(snapshot()); if (undo.length > 200) undo.shift(); redo = [];
+	fn(); setDirty(true); renderAll();
+}
+// unsaved = differs from what was last loaded or saved (so undoing back to the saved state is not "unsaved")
+let savedSnap = '{}';
+function canon() {
+	const out = {};
+	for (const k of Object.keys(doc.items).sort()) {
+		const e = doc.items[k], slots = {};
+		for (const s of Object.keys(e.slots || {}).sort()) slots[s] = e.slots[s];
+		if (Object.keys(slots).length || e.note || e.done) out[k] = [e.note || '', !!e.done, slots];
+	}
+	return JSON.stringify(out);
+}
+function setDirty(v) { dirty = !!v && canon() !== savedSnap; $('dirty').textContent = dirty ? 'unsaved changes' : ''; }
+
+// assignment state
+function entry(key, create) {
+	let e = doc.items[key];
+	if (!e && create) e = doc.items[key] = {note: '', done: false, slots: {}};
+	return e;
+}
+function effective(key, slot) {
+	const e = doc.items[key];
+	if (e && e.slots && e.slots[slot]) return e.slots[slot];
+	const it = byKey[key];
+	return it && it.slots[slot] ? it.slots[slot].current : [];
+}
+function isEdited(key, slot) {
+	const e = doc.items[key];
+	if (!e || !e.slots || !e.slots[slot]) return false;
+	const cur = (byKey[key].slots[slot] || {current: []}).current;
+	return JSON.stringify(cur) !== JSON.stringify(e.slots[slot]);
+}
+function itemEdited(key) { const e = doc.items[key]; return !!e && Object.keys(e.slots || {}).some(s => isEdited(key, s)); }
+function setSlot(key, slot, list) {
+	const e = entry(key, true);
+	const cur = (byKey[key].slots[slot] || {current: []}).current;
+	if (JSON.stringify(cur) === JSON.stringify(list)) delete e.slots[slot];
+	else e.slots[slot] = list.slice();
+	tidy(key);
+}
+function tidy(key) {
+	const e = doc.items[key];
+	if (e && !Object.keys(e.slots || {}).length && !e.note && !e.done) delete doc.items[key];
+}
+function slotAllowed(key, slot) {
+	const it = byKey[key];
+	if (!it) return false;
+	if (it.slots[slot]) return true;
+	if (it.feature) return false;
+	if (it.kind === 'weapon') return slot === 'fire' || slot === 'loop';
+	if (it.kind === 'building') return slot === 'bselect' || ['select', 'move', 'attack', 'fear', 'death'].includes(slot);
+	return ['select', 'move', 'attack', 'fear', 'death', 'voicesets', 'engine'].includes(slot);
+}
+function acceptsRef(slot, ref, keys) {
+	const root = refSplit(ref)[0];
+	if (slot === 'voicesets') return root === 'voiceset';
+	const info = (keys || selection).map(k => byKey[k] && byKey[k].slots[slot]).find(Boolean);
+	const acc = info && info.accepts;
+	if (acc === 'vox') return root === 'vox';
+	if (acc === 'wav') return root !== 'voiceset' && root !== 'vox' && root !== 'stock';
+	return root !== 'voiceset' && root !== 'vox';
+}
+function itemUnassigned(it) {
+	return Object.keys(it.slots).some(s => effective(it.key, s).length === 0);
+}
+
+// ------------------------------------------------------------------ playback
+const player = new Audio();
+// queue entries: {ref: the file that plays, mark: the chip or row to light up (a voice set chip plays one of its lines)}
+let queue = [], playingRef = null, playingMark = null, queueGap = 120, playGen = 0;
+player.addEventListener('ended', () => { const gen = playGen; setTimeout(() => { if (gen === playGen) next(); }, queueGap); });
+player.addEventListener('error', () => {
+	if (!playingRef || !player.getAttribute('src')) return;
+	toast('Cannot play ' + playingRef, true);
+	const gen = playGen; setTimeout(() => { if (gen === playGen) next(); }, 50);
+});
+function play(ref) { playList([ref]); }
+function playList(refs, gap) {
+	stop();
+	queue = refs.map(r => ({ref: voicesetLine(r), mark: r})).filter(q => q.ref && playable(q.ref));
+	queueGap = gap || 120;
+	if (!queue.length && refs.length) toast(refs.some(r => !playable(r)) ? 'No recording to play: the original announcer lines are on the game disc, not in the installed archives.' : 'Nothing to play: the voice set has no lines.', true);
+	next();
+}
+function voicesetLine(ref) {
+	const [root, rel] = refSplit(ref);
+	if (root !== 'voiceset') return ref;
+	const vs = voicesets[rel];
+	if (!vs) return null;
+	const lines = vs.events.Select || vs.events.Move || Object.values(vs.events)[0] || [];
+	return lines.length ? lines[Math.floor(Math.random() * lines.length)] : null;
+}
+function next() {
+	playGen++;
+	if (!queue.length) { playingRef = playingMark = null; markPlaying(); return; }
+	const q = queue.shift();
+	playingRef = q.ref; playingMark = q.mark;
+	player.src = audioUrl(playingRef);
+	player.play().catch(() => { /* superseded by the next play or stop; load errors arrive as 'error' */ });
+	markPlaying();
+}
+function stop() { playGen++; queue = []; player.pause(); playingRef = playingMark = null; markPlaying(); }
+function markPlaying() {
+	document.querySelectorAll('.playing').forEach(el => el.classList.remove('playing'));
+	if (!playingRef) return;
+	document.querySelectorAll('.chip[data-ref], .lib-row[data-ref]').forEach(el => {
+		if (el.dataset.ref === playingRef || el.dataset.ref === playingMark) el.classList.add('playing');
+	});
+}
+
+// ------------------------------------------------------------------ item list
+function visibleItems() {
+	const words = $('itemFilter').value.toLowerCase().split(/\s+/).filter(Boolean);
+	return items.filter(it => {
+		if (kindFilter === 'feature' ? !it.feature : (kindFilter !== 'all' && it.kind !== kindFilter)) return false;
+		if (unassignedOnly && !itemUnassigned(it)) return false;
+		if (newOnly && !it.new) return false;
+		if (!showUnused && it.side === 'Unused' && !selection.includes(it.key)) return false;
+		if (editedOnly && !itemEdited(it.key)) return false;
+		if (hideDone && doc.items[it.key] && doc.items[it.key].done) return false;
+		const hay = (it.name + ' ' + it.id + ' ' + it.side + ' ' + it.kind + ' ' + (KIND_LABEL[it.kind] || '') + ' ' + (it.words || '')).toLowerCase();
+		return words.every(w => hay.includes(w));
+	});
+}
+let listOrder = [];
+function renderItems() {
+	const vis = visibleItems();
+	const groups = {};
+	for (const it of vis) ((groups[it.side] = groups[it.side] || {})[it.kind] = groups[it.side][it.kind] || []).push(it);
+	const sides = Object.keys(groups).sort((a, b) => (SIDE_ORDER.indexOf(a) + 99 * (SIDE_ORDER.indexOf(a) < 0)) - (SIDE_ORDER.indexOf(b) + 99 * (SIDE_ORDER.indexOf(b) < 0)));
+	const html = [];
+	listOrder = [];
+	for (const side of sides) {
+		html.push(`<div class="grp"><span>${esc(side)}</span><button class="small" data-pickgroup="${esc(side)}|">pick all</button></div>`);
+		for (const kind of Object.keys(KIND_LABEL)) {
+			const list = groups[side][kind];
+			if (!list) continue;
+			list.sort((a, b) => a.name.localeCompare(b.name));
+			html.push(`<div class="sub"><span>${KIND_LABEL[kind]} (${list.length})</span><button class="small" data-pickgroup="${esc(side)}|${kind}">pick</button></div>`);
+			for (const it of list) {
+				listOrder.push(it.key);
+				const e = doc.items[it.key];
+				const sel = selection.includes(it.key) ? ' sel' : '';
+				const badges = (it.new ? '<span class="badge new" title="From YRPARITY.INI or other Definitive data">new</span>' : '') + (itemEdited(it.key) ? '<span class="badge ed">edited</span>' : '') + (e && e.done ? '<span class="badge done">done</span>' : '');
+				html.push(`<div class="item${sel}" data-key="${esc(it.key)}"><input type="checkbox" tabindex="-1" ${sel ? 'checked' : ''}><span class="nm">${esc(it.name)} <span class="id">${esc(it.id)}</span></span><span>${sideBadge(itemSide(it))}${badges}</span></div>`);
+			}
+		}
+	}
+	$('items').innerHTML = html.join('') || '<div class="empty" style="padding:0.6rem">Nothing matches.</div>';
+	const edited = items.filter(it => itemEdited(it.key)).length;
+	const unassigned = items.filter(itemUnassigned).length, fresh = items.filter(it => it.new).length;
+	const done = items.filter(it => doc.items[it.key] && doc.items[it.key].done).length;
+	$('itemCount').textContent = `${vis.length} shown of ${items.length} · ${edited} edited · ${done} done · ${unassigned} with an empty slot · ${fresh} new in Definitive · ${selection.length} picked`;
+}
+$('items').addEventListener('click', ev => {
+	const pg = ev.target.closest('[data-pickgroup]');
+	if (pg) {
+		const [side, kind] = pg.dataset.pickgroup.split('|');
+		const keys = visibleItems().filter(it => it.side === side && (!kind || it.kind === kind)).map(it => it.key);
+		selection = ev.ctrlKey || ev.metaKey ? [...new Set(selection.concat(keys))] : keys;
+		targetSlot = null; renderAll(); return;
+	}
+	const row = ev.target.closest('.item');
+	if (!row) return;
+	const key = row.dataset.key;
+	if (ev.shiftKey && anchor && listOrder.includes(anchor)) {
+		const a = listOrder.indexOf(anchor), b = listOrder.indexOf(key);
+		const range = listOrder.slice(Math.min(a, b), Math.max(a, b) + 1);
+		selection = [...new Set(((ev.ctrlKey || ev.metaKey) ? selection : []).concat(range))];
+	} else if (ev.ctrlKey || ev.metaKey || ev.target.type === 'checkbox') {
+		selection = selection.includes(key) ? selection.filter(k => k !== key) : selection.concat(key);
+		anchor = key;
+	} else {
+		selection = [key]; anchor = key;
+	}
+	renderAll();
+});
+
+// ------------------------------------------------------------------ editor
+function chipHtml(ref, opts) {
+	opts = opts || {};
+	const info = refInfo(ref);
+	const [root] = refSplit(ref);
+	const cls = ['chip'];
+	const side = refSide(ref);
+	const cross = opts.keys ? crossFor(opts.keys, ref, opts.slot) : '';
+	if (cross) cls.push('cross');
+	if (root === 'voiceset') cls.push('set');
+	if (opts.extra) cls.push('extra');
+	if (opts.isNew) cls.push('new');
+	if (refMissing(ref)) cls.push('missing');
+	const title = [ref, info && info.w ? '"' + info.w + '"' : '', info && info.s != null ? fmtLen(info.s) : '', side ? 'side: ' + side : '', cross ? 'CROSSES SIDES: ' + cross : '', refMissing(ref) ? 'NOT FOUND in the library' : ''].filter(Boolean).join('\n');
+	const x = opts.remove ? `<button class="x" title="Remove" data-remove="${esc(opts.remove)}" data-ref="${esc(ref)}">&times;</button>` : '';
+	const len = info && info.s != null ? `<span class="len">${fmtLen(info.s)}</span>` : '';
+	return `<span class="${cls.join(' ')}" data-ref="${esc(ref)}" data-playref="${esc(ref)}" title="${esc(title)}">${sideBadge(side)}<span class="t">${esc(refName(ref))}</span>${len}${x}</span>`;
+}
+function slotsFor(keys) {
+	const order = Object.keys(slotLabels);
+	const present = new Set();
+	const dyn = [];
+	for (const k of keys) {
+		for (const s of Object.keys(byKey[k].slots)) { present.add(s); if (!slotLabels[s] && !dyn.includes(s)) dyn.push(s); }
+		const e = doc.items[k];
+		if (e && e.slots) for (const s of Object.keys(e.slots)) { present.add(s); if (!slotLabels[s] && !dyn.includes(s)) dyn.push(s); }
+	}
+	return order.filter(s => present.has(s)).concat(dyn);
+}
+function renderEditor() {
+	const ed = $('editor');
+	if (!selection.length) {
+		$('title').textContent = 'Nothing selected'; $('subtitle').textContent = '';
+		ed.innerHTML = '<div class="empty">Pick a unit, structure or weapon on the left. Pick several to give them the same sounds.</div>';
+		return;
+	}
+	const keys = selection.filter(k => byKey[k]);
+	const slots = slotsFor(keys);
+	if (!targetSlot || !slots.includes(targetSlot)) targetSlot = slots[0] || null;
+	const html = [];
+	if (keys.length === 1) {
+		const it = byKey[keys[0]];
+		const e = doc.items[it.key] || {};
+		$('title').textContent = it.name;
+		$('subtitle').textContent = `${it.id} · ${KIND_LABEL[it.kind] || it.kind}${it.feature ? '' : ' · ' + (itemSide(it) || it.side)}${it.new ? ' · new in Definitive' : ''}`;
+		const meta = [];
+		if (it.owners && it.owners.length) meta.push('Owner=' + it.owners.join(','));
+		if (it.feature) { if (it.words) meta.push('Says: "' + it.words + '"'); for (const m of it.meta || []) meta.push(m); }
+		if (it.kind === 'weapon') {
+			meta.push('Report=' + (it.reports.join(',') || '(none)'));
+			if (it.rof) meta.push('ROF=' + it.rof);
+			meta.push('used by ' + (it.users.length ? it.users.map(u => `<a class="link" data-open="type:${esc(u)}">${esc(byKey['type:' + u] ? byKey['type:' + u].name : u)}</a>`).join(', ') : 'nothing in the type lists'));
+		}
+		html.push(`<div class="meta">${meta.map(m => m.startsWith('used by') ? m : esc(m)).join(' · ')}</div>`);
+		html.push(`<div class="card"><div class="bar"><label><input type="checkbox" id="doneTick" ${e.done ? 'checked' : ''}> Done</label><span class="hint">Note for this item (what you want, what is wrong):</span></div><textarea class="note" id="noteBox" placeholder="Free note">${esc(e.note || '')}</textarea></div>`);
+		for (const s of slots) html.push(slotCardSingle(it, s));
+		if (it.weapons && it.weapons.length) {
+			html.push('<div class="card"><div class="ch"><h3>Weapons</h3><span class="src">what each weapon fires with today; open one to change it, or Ctrl+click its name to add it to the picked items</span></div>');
+			for (const w of it.weapons) {
+				const wi = byKey[w.key];
+				if (!wi) continue;
+				const fire = effective(w.key, 'fire').map(r => chipHtml(r)).join('') || '<span class="empty">no report</span>';
+				const loop = effective(w.key, 'loop');
+				html.push(`<div class="weap"><span><a class="link" data-open="${esc(w.key)}">${esc(wi.name)}</a> <span class="hint">${esc(w.role)}</span></span><span class="chips">${fire}${loop.length ? '<span class="lbl">loop</span>' + loop.map(r => chipHtml(r)).join('') : ''}</span><button class="small" data-playall="${esc(w.key)}|fire">Play</button></div>`);
+			}
+			html.push('</div>');
+		}
+	} else {
+		$('title').textContent = keys.length + ' picked';
+		const kinds = [...new Set(keys.map(k => byKey[k].kind))];
+		$('subtitle').textContent = kinds.map(k => KIND_LABEL[k] || k).join(', ');
+		const allDone = keys.every(k => doc.items[k] && doc.items[k].done);
+		html.push(`<div class="card"><div class="bar"><label><input type="checkbox" id="doneAll" ${allDone ? 'checked' : ''}> Done on all ${keys.length}</label><input type="text" id="noteAll" placeholder="Add a line to the note of all ${keys.length}" style="flex:1;min-width:12rem"><button id="bNoteAll">Add note</button></div><div class="hint">Anything you add to a slot here goes to every picked item that has that slot. "Use for all" copies one item's list to the others.</div></div>`);
+		for (const s of slots) html.push(slotCardMulti(keys, s));
+	}
+	// a re-render (a library finishing loading, a save) must not take the caret out of a box being typed in
+	const act = document.activeElement;
+	const keep = act && ed.contains(act) && act.id ? {id: act.id, a: act.selectionStart, b: act.selectionEnd} : null;
+	ed.innerHTML = html.join('');
+	markPlaying();
+	if (keep && $(keep.id)) {
+		const el = $(keep.id);
+		el.focus();
+		try { el.setSelectionRange(keep.a, keep.b); } catch (e) { /* not a text box */ }
+	}
+	const note = $('noteBox');
+	if (note) {
+		// the note goes into the document as it is typed, so Save (or Ctrl+S) in the box keeps it;
+		// one undo step per edit of the box
+		const k = keys[0];
+		let before = null;
+		note.addEventListener('input', () => {
+			if (before === null) { before = snapshot(); undo.push(before); if (undo.length > 200) undo.shift(); redo = []; }
+			entry(k, true).note = note.value; tidy(k); setDirty(true);
+		});
+		note.addEventListener('blur', () => { before = null; });
+	}
+}
+function slotHead(s, src, extraBtns, keys) {
+	return `<div class="ch"><h3>${esc(slotLabel(s, keys))}</h3>${extraBtns || ''}<span class="src">${esc(src || '')}</span></div>`;
+}
+function slotCardSingle(it, s) {
+	const key = it.key;
+	const info = it.slots[s] || {current: [], source: 'no current entry'};
+	const list = effective(key, s);
+	const edited = isEdited(key, s);
+	const cur = info.current;
+	const chips = list.map((r, i) => chipHtml(r, {remove: key + '|' + s + '|' + i, isNew: edited && !cur.includes(r), keys: [key], slot: s})).join('') || '<span class="empty">none: drop sounds here</span>';
+	const btns = `<button class="small" data-playall="${esc(key)}|${s}">Play all</button><button class="small" data-playone="${esc(key)}|${s}">Play one</button>` +
+		(edited ? `<button class="small" data-reset="${esc(key)}|${s}">Reset</button><span class="edited">edited</span>` : '') +
+		(list.length ? `<button class="small" data-clear="${esc(key)}|${s}">Clear</button>` : '');
+	const hint = info.accepts === 'vox' ? ' · takes announcer line names: use the "Announcer line names" library' : info.accepts === 'wav' ? ' · takes a WAV file, copied to the Speech folder' : '';
+	const parts = [`<div class="card${targetSlot === s ? ' target' : ''}" data-slot="${s}" data-keys="${esc(key)}">`, slotHead(s, (info.new ? '[new in Definitive] ' : '') + info.source + hint, btns, [key]), `<div class="chips">${chips}</div>`, crossWarn([key], s)];
+	if (edited) parts.push(`<div class="chips was"><span class="lbl">was:</span>${cur.map(r => chipHtml(r)).join('') || '<span class="empty">none</span>'}</div>`);
+	if (info.extra && info.extra.length) {
+		const open = showExtra.has(key + '|' + s);
+		parts.push(`<div class="chips"><a class="link" data-extra="${esc(key)}|${s}">${open ? 'hide' : 'show'} ${info.extra.length} ${esc(info.extraLabel || 'more')}</a>${open ? `<button class="small" data-playextra="${esc(key)}|${s}">Play these</button>` : ''}</div>`);
+		if (open) parts.push(`<div class="chips">${info.extra.map(r => chipHtml(r, {extra: true})).join('')}</div>`);
+	}
+	parts.push('</div>');
+	return parts.join('');
+}
+function slotCardMulti(keys, s) {
+	const have = keys.filter(k => slotAllowed(k, s));
+	const lists = have.map(k => effective(k, s));
+	const common = lists.length ? lists[0].filter((r, i, a) => a.indexOf(r) === i && lists.every(l => l.includes(r))) : [];
+	const same = lists.every(l => JSON.stringify(l) === JSON.stringify(lists[0]));
+	const anyEdited = have.some(k => isEdited(k, s));
+	const btns = `<button class="small" data-playgroup="${s}" title="One line from each picked item in turn">Play group</button>` +
+		(anyEdited ? `<button class="small" data-resetall="${s}">Reset all</button>` : '') +
+		`<button class="small" data-clearall="${s}">Clear all</button>` +
+		`<span class="${same ? 'hint' : 'edited'}">${same ? 'all the same' : 'they differ'}</span>`;
+	const src = `${have.length} of ${keys.length} picked have this slot`;
+	const parts = [`<div class="card${targetSlot === s ? ' target' : ''}" data-slot="${s}" data-keys="${esc(have.join(','))}">`, slotHead(s, src, btns, have)];
+	parts.push(`<div class="chips"><span class="lbl">in all:</span>${common.map((r) => chipHtml(r, {remove: '*|' + s + '|' + r, keys: have, slot: s})).join('') || '<span class="empty">nothing shared: drop a sound here to add it to all</span>'}</div>`);
+	for (const k of have) {
+		const it = byKey[k];
+		const l = effective(k, s);
+		parts.push(`<div class="perrow"><span class="who" title="${esc(it.id)}">${esc(it.name)}${isEdited(k, s) ? ' <span class="edited">*</span>' : ''}</span><span class="chips">${l.map((r, i) => chipHtml(r, {remove: k + '|' + s + '|' + i, keys: [k], slot: s})).join('') || '<span class="empty">none</span>'}</span><span><button class="small" data-useforall="${esc(k)}|${s}" title="Give every picked item this list">Use for all</button></span></div>`);
+	}
+	parts.push(crossWarn(have, s));
+	parts.push('</div>');
+	return parts.join('');
+}
+function addToSlot(keys, s, refs) {
+	refs = refs.filter(r => acceptsRef(s, r, keys));
+	if (!refs.length) {
+		const info = keys.map(k => byKey[k] && byKey[k].slots[s]).find(Boolean);
+		toast(s === 'voicesets' ? 'Voice sets take whole Chatter sets: use "set" on a Chatter folder.'
+			: info && info.accepts === 'vox' ? 'This key takes announcer line names: add one from the "Announcer line names" library.'
+			: info && info.accepts === 'wav' ? 'This slot takes a WAV file (not a stock sound or a name).'
+			: 'A voice set goes in the Voice sets slot; announcer line names only fit a superweapon Voice key.', true);
+		return;
+	}
+	const targets = keys.filter(k => slotAllowed(k, s));
+	if (!targets.length) { toast('No picked item has a ' + slotLabel(s, keys) + ' slot.', true); return; }
+	change(() => {
+		for (const k of targets) {
+			const info = byKey[k].slots[s];
+			if (info && info.list === false) { setSlot(k, s, [refs[refs.length - 1]]); continue; }   // a key that takes one name: replace
+			const l = effective(k, s).slice();
+			for (const r of refs) if (s === 'voicesets' || !l.includes(r)) l.push(r);
+			setSlot(k, s, l);
+		}
+	});
+	toast(`Added ${refs.length === 1 ? refName(refs[0]) : refs.length + ' sounds'} to ${slotLabel(s, keys)} of ${targets.length} item${targets.length > 1 ? 's' : ''}`);
+}
+
+$('editor').addEventListener('click', ev => {
+	const t = ev.target;
+	const d = t.dataset || {};
+	const keys = selection.filter(k => byKey[k]);
+	if (d.remove) {
+		ev.stopPropagation();
+		const [k, s, idx] = d.remove.split('|');
+		change(() => {
+			if (k === '*') {
+				const ref = d.remove.split('|').slice(2).join('|');
+				for (const kk of keys) if (slotAllowed(kk, s)) setSlot(kk, s, effective(kk, s).filter(r => r !== ref));
+			} else {
+				const l = effective(k, s).slice(); l.splice(+idx, 1); setSlot(k, s, l);
+			}
+		});
+		return;
+	}
+	if (d.open) { selection = [d.open]; anchor = d.open; if (ev.ctrlKey || ev.metaKey) selection = [...new Set(keys.concat(d.open))]; renderAll(); return; }
+	if (d.playall) { const [k, s] = d.playall.split('|'); playList(effective(k, s)); return; }
+	if (d.playone) { const [k, s] = d.playone.split('|'); const l = effective(k, s); if (l.length) play(l[Math.floor(Math.random() * l.length)]); return; }
+	if (d.playextra) { const [k, s] = d.playextra.split('|'); playList(byKey[k].slots[s].extra || []); return; }
+	if (d.extra) { showExtra.has(d.extra) ? showExtra.delete(d.extra) : showExtra.add(d.extra); renderEditor(); return; }
+	if (d.reset) { const [k, s] = d.reset.split('|'); change(() => { const e = doc.items[k]; if (e) { delete e.slots[s]; tidy(k); } }); return; }
+	if (d.clear) { const [k, s] = d.clear.split('|'); change(() => setSlot(k, s, [])); return; }
+	if (d.resetall) { const s = d.resetall; change(() => { for (const k of keys) { const e = doc.items[k]; if (e) { delete e.slots[s]; tidy(k); } } }); return; }
+	if (d.clearall) { const s = d.clearall; if (!confirm(`Empty ${slotLabel(s, keys)} on all ${keys.length} picked items?`)) return; change(() => { for (const k of keys) if (slotAllowed(k, s)) setSlot(k, s, []); }); return; }
+	if (d.useforall) { const [src, s] = d.useforall.split('|'); const l = effective(src, s); change(() => { for (const k of keys) if (slotAllowed(k, s)) setSlot(k, s, l); }); toast('Copied to ' + keys.length + ' items'); return; }
+	if (d.playgroup) {
+		const s = d.playgroup;
+		const picks = keys.map(k => { const l = effective(k, s); return l.length ? l[Math.floor(Math.random() * l.length)] : null; }).filter(Boolean);
+		playList(picks, 150); return;
+	}
+	if (t.id === 'bNoteAll') {
+		const line = $('noteAll').value.trim();
+		if (!line) return;
+		change(() => { for (const k of keys) { const e = entry(k, true); e.note = e.note ? e.note + '\n' + line : line; } });
+		return;
+	}
+	const chip = t.closest('[data-playref]');
+	if (chip) { play(chip.dataset.playref); }
+	const card = t.closest('.card[data-slot]');
+	if (card && targetSlot !== card.dataset.slot) {
+		targetSlot = card.dataset.slot;
+		document.querySelectorAll('.card[data-slot]').forEach(c => c.classList.toggle('target', c.dataset.slot === targetSlot));
+	}
+});
+$('editor').addEventListener('change', ev => {
+	const keys = selection.filter(k => byKey[k]);
+	if (ev.target.id === 'doneTick') { change(() => { entry(keys[0], true).done = ev.target.checked; tidy(keys[0]); }); }
+	if (ev.target.id === 'doneAll') { change(() => { for (const k of keys) { entry(k, true).done = ev.target.checked; tidy(k); } }); }
+});
+// drag and drop onto slot cards
+$('editor').addEventListener('dragover', ev => {
+	const card = ev.target.closest('.card[data-slot]');
+	if (!card) return;
+	ev.preventDefault(); ev.dataTransfer.dropEffect = 'copy';
+	document.querySelectorAll('.card.drop').forEach(c => c !== card && c.classList.remove('drop'));
+	card.classList.add('drop');
+});
+$('editor').addEventListener('dragleave', ev => { const card = ev.target.closest('.card[data-slot]'); if (card && !card.contains(ev.relatedTarget)) card.classList.remove('drop'); });
+$('editor').addEventListener('drop', ev => {
+	const card = ev.target.closest('.card[data-slot]');
+	document.querySelectorAll('.card.drop').forEach(c => c.classList.remove('drop'));
+	if (!card) return;
+	ev.preventDefault();
+	let refs = [];
+	try { refs = JSON.parse(ev.dataTransfer.getData('application/x-sound-refs') || '[]'); } catch (e) { refs = []; }
+	if (!refs.length) { const t = ev.dataTransfer.getData('text/plain'); if (t) refs = [t]; }
+	targetSlot = card.dataset.slot;
+	addToSlot(selection.filter(k => byKey[k]), card.dataset.slot, refs);
+});
+
+// ------------------------------------------------------------------ library
+function renderRoots() {
+	$('roots').innerHTML = roots.map(r => `<label class="${rootOn.has(r.id) ? 'on' : ''}" title="${esc(r.path)}"><input type="checkbox" data-root="${r.id}" ${rootOn.has(r.id) ? 'checked' : ''} ${r.exists ? '' : 'disabled'}>${esc(r.label)}${libs[r.id] ? ' (' + libs[r.id].length + ')' : ''}</label>`).join('');
+}
+$('roots').addEventListener('change', ev => {
+	const id = ev.target.dataset.root;
+	if (!id) return;
+	ev.target.checked ? rootOn.add(id) : rootOn.delete(id);
+	try { localStorage.setItem('assignRoots', JSON.stringify([...rootOn])); } catch (e) { /* storage blocked */ }
+	renderRoots();
+	if (ev.target.checked && !libs[id]) loadRoot(id); else renderLib();
+});
+async function loadRoot(id) {
+	$('libCount').textContent = 'Loading ' + id + '...';
+	try {
+		const data = await api('/api/library/' + id);
+		libs[id] = data.files;
+		for (const f of data.files) libIndex.set(id + ':' + f.p, f);
+	} catch (e) { toast('Library ' + id + ': ' + e.message, true); libs[id] = []; }
+	renderRoots(); renderLib(); renderEditor();
+}
+let libRows = [];
+function renderLib() {
+	const words = $('libFilter').value.toLowerCase().split(/\s+/).filter(Boolean);
+	const rows = [];
+	for (const r of roots) {
+		if (!rootOn.has(r.id) || !libs[r.id]) continue;
+		for (const f of libs[r.id]) {
+			if (words.length) {
+				const hay = (r.id + ' ' + f.p + ' ' + (f.w || '')).toLowerCase();
+				if (!words.every(w => hay.includes(w))) continue;
+			}
+			rows.push([r.id, f]);
+		}
+	}
+	libRows = rows;
+	const html = [];
+	let lastDir = null;
+	for (const [root, f] of rows.slice(0, libLimit)) {
+		const dir = root + '/' + f.f;
+		if (dir !== lastDir) {
+			lastDir = dir;
+			const isSet = root === 'chatter' && f.f && voicesets[f.f];
+			const lbl = (roots.find(x => x.id === root) || {label: root}).label + (f.f ? ' / ' + f.f : '');
+			html.push(`<div class="lib-dir" ${isSet ? `draggable="true" data-setdrag="${esc(f.f)}"` : ''}><span title="${esc(lbl)}">${isSet ? sideBadge(voicesets[f.f].label) : ''}${esc(lbl)}</span>${isSet ? `<span><button class="small" data-setplay="${esc(f.f)}" title="Play a few of its select lines">hear</button> <button class="small" data-setadd="${esc(f.f)}" title="Add this whole voice set to the Voice sets slot of the picked items">set</button></span>` : ''}</div>`);
+		}
+		const ref = root + ':' + f.p;
+		const name = f.p.split('/').pop();
+		html.push(`<div class="lib-row" draggable="true" data-ref="${esc(ref)}" data-libref="${esc(ref)}"><button class="play" tabindex="-1">&#9654;</button><span class="nm" title="${esc(ref)}">${sideBadge(root === 'chatter' ? refSide(ref) : '')}${esc(name)}${f.w ? `<span class="w">${esc(f.w)}</span>` : ''}</span><span class="len">${fmtLen(f.s)}</span><button class="small" data-add="${esc(ref)}" title="Add to the highlighted slot">+</button></div>`);
+	}
+	if (rows.length > libLimit) html.push(`<div style="padding:0.5rem"><button id="libMore">Show ${Math.min(600, rows.length - libLimit)} more</button></div>`);
+	$('lib').innerHTML = html.join('') || '<div class="empty" style="padding:0.6rem">Nothing matches.</div>';
+	$('libCount').textContent = `${rows.length} sounds` + (rows.length > libLimit ? `, first ${libLimit} shown` : '');
+	markPlaying();
+}
+$('lib').addEventListener('click', ev => {
+	const t = ev.target;
+	if (t.id === 'libMore') { libLimit += 600; renderLib(); return; }
+	if (t.dataset.add) {
+		ev.stopPropagation();
+		if (!selection.length) { toast('Pick an item on the left first.', true); return; }
+		if (!targetSlot) { toast('Click a slot in the middle to choose where sounds go.', true); return; }
+		addToSlot(selection.filter(k => byKey[k]), targetSlot, [t.dataset.add]);
+		return;
+	}
+	if (t.dataset.setadd) {
+		if (!selection.length) { toast('Pick an item on the left first.', true); return; }
+		addToSlot(selection.filter(k => byKey[k]), 'voicesets', ['voiceset:' + t.dataset.setadd]);
+		return;
+	}
+	if (t.dataset.setplay) {
+		const vs = voicesets[t.dataset.setplay];
+		const lines = (vs && (vs.events.Select || [])).slice(0, 4);
+		playList(lines, 200); return;
+	}
+	const row = t.closest('.lib-row');
+	if (row) play(row.dataset.libref);
+});
+$('lib').addEventListener('dragstart', ev => {
+	const set = ev.target.closest('[data-setdrag]');
+	const row = ev.target.closest('.lib-row');
+	let refs = [];
+	if (set) refs = ['voiceset:' + set.dataset.setdrag];
+	else if (row) refs = [row.dataset.libref];
+	if (!refs.length) return;
+	ev.dataTransfer.setData('application/x-sound-refs', JSON.stringify(refs));
+	ev.dataTransfer.setData('text/plain', refs[0]);
+	ev.dataTransfer.effectAllowed = 'copy';
+});
+
+// ------------------------------------------------------------------ saving
+async function save() {
+	try {
+		const res = await api('/api/assignments', {method: 'PUT', headers: {'Content-Type': 'application/json', 'X-Assign-Token': TOKEN},
+			body: JSON.stringify({doc: {format: doc.format, items: doc.items}, rev})});
+		rev = res.rev; doc = res.doc; savedSnap = canon(); setDirty(false);
+		$('saveInfo').textContent = 'Saved ' + new Date().toLocaleTimeString() + ' · ' + Object.keys(doc.items).length + ' items in assignments.json';
+		renderAll();
+		toast('Saved');
+	} catch (e) {
+		toast('Not saved: ' + e.message, true);
+	}
+}
+$('bSave').onclick = save;
+$('bUndo').onclick = () => { if (!undo.length) return; redo.push(snapshot()); doc.items = JSON.parse(undo.pop()); setDirty(true); renderAll(); };
+$('bRedo').onclick = () => { if (!redo.length) return; undo.push(snapshot()); doc.items = JSON.parse(redo.pop()); setDirty(true); renderAll(); };
+$('bStop').onclick = stop;
+$('bPreview').onclick = async () => {
+	try {
+		const r = await api('/api/preview');
+		showModal('INI changes apply_assignments.py would make', (dirty ? '<p class="dirty">Unsaved changes are not included: this is the saved file.</p>' : '') + '<pre>' + esc(r.text) + '</pre><p class="hint">Nothing is written. Run <kbd>py -I apply_assignments.py --write</kbd> to make these changes.</p>');
+	} catch (e) { toast(e.message, true); }
+};
+$('bExport').onclick = async () => {
+	try {
+		if (dirty) { await save(); if (dirty) return; }
+		const r = await api('/api/export', {method: 'POST', headers: {'X-Assign-Token': TOKEN}});
+		showModal('Exported INI fragment', `<p>Written to <b><code>${esc(r.path)}</code></b> (${r.lines} lines), from the saved assignments file. Nothing was applied to any game file.</p><pre>${esc(r.text)}</pre>`);
+		toast('Exported to ' + r.path);
+	} catch (e) { toast('Not exported: ' + e.message, true); }
+};
+$('bHelp').onclick = () => showModal('How it works', `
+<p><b>Left</b>: every infantry, vehicle, aircraft and structure in the type lists of rules.ini, firestrm.ini and YRPARITY.INI, and every weapon, grouped by side (from <code>Owner=</code>; weapons by the side of the units that carry them).</p>
+<p><b>Middle</b>: each slot shows what plays today (its source line is under the title). Click a chip to hear it, &times; to remove it. Click a slot to highlight it: <b>+</b> in the library adds to that slot. Or drag a library row onto any slot. <i>Play all</i> plays the slot's sounds in turn; <i>Play one</i> plays a random one, as the game does.</p>
+<p><b>Several picked</b>: anything added goes to every picked item; &times; on an "in all" chip removes it from all; <i>Use for all</i> copies one item's list to the rest; <i>Play group</i> plays one random line of each picked item in turn. (In the game a box-selected group answers with one voice only: the first unit's.)</p>
+<p><b>Voice sets</b>: Chatter folders have <i>set</i> (add the whole set to the picked items' Voice sets slot; adding a set twice doubles its weight) and <i>hear</i>.</p>
+<p><b>Features</b> (button above the list): announcer lines (the loose lines in the Speech folder), superweapons, command and UI sounds, world and weather sounds, crates, garrison sounds, animation sounds from art.ini and the ambient layers of SPATIAL.INI. <b>Unassigned</b> keeps items with at least one slot that has no sound; <b>New in Definitive</b> keeps items and keys that come from YRPARITY.INI or other Definitive data. <b>Export</b> writes the proposed INI lines of the saved file to a dated <code>proposed_sound_changes_*.ini</code> beside assignments.json.</p>
+<p><b>Saving</b> writes only <code>assignments.json</code> beside the tool. No game file changes. <i>Preview INI changes</i> shows what <code>apply_assignments.py</code> would change from the saved file.</p>
+<p>Keys: <kbd>Ctrl+S</kbd> save · <kbd>Ctrl+Z</kbd>/<kbd>Ctrl+Y</kbd> undo/redo · <kbd>Esc</kbd> stop sound · <kbd>Ctrl+F</kbd> search items · <kbd>Ctrl+L</kbd> search library.</p>`);
+
+// ------------------------------------------------------------------ Renegade 1219 proposals (tier B): audition, accept or reject
+let prop = null, propKind = 'all', propStatus = 'open', propFilter = '';
+const PROP_KINDS = {voice: 'Unit voice lines', fire: 'Weapon sounds', bselect: 'Structure select', ambient: 'Ambient', announce: 'Announcer'};
+function propRef(p) { return p.kind === 'ambient' ? 'ambient:' + p.ambient_name : 'staged1219:' + p.staged; }
+async function openProposals() {
+	try { prop = await api('/api/proposals'); } catch (e) { toast(e.message, true); return; }
+	showModal('Renegade proposals (tier B)', '<div id="propBox"></div>');
+	renderProposals();
+}
+function renderProposals() {
+	const box = $('propBox'); if (!box || !prop) return;
+	const st = prop.state || {};
+	const all = prop.proposals || [];
+	const cnt = {open: 0, accepted: 0, rejected: 0};
+	all.forEach(p => cnt[(st[p.id] || {}).status || 'open']++);
+	const words = propFilter.toLowerCase().split(/\s+/).filter(Boolean);
+	const rows = all.filter(p => (propKind === 'all' || p.kind === propKind) && ((st[p.id] || {}).status || 'open') === propStatus || (propStatus === 'all' && (propKind === 'all' || p.kind === propKind)))
+		.filter(p => { const h = (p.item_label + ' ' + p.text + ' ' + p.reason + ' ' + p.speaker + ' ' + p.units + ' ' + p.slot).toLowerCase(); return words.every(w => h.includes(w)); });
+	let h = '<p class="hint">These are Renegade files that looked plausible but need your ear. Click a row\'s play button to hear it. <b>Accept</b> and <b>Reject</b> only record your choice (<code>proposals_state.json</code>); nothing in the game changes until you run <kbd>py -I apply_proposals.py --write</kbd>, which backs up every file it changes. Voice lines are staged exactly as they would install: the same radio treatment as the older Renegade chatter (600 Hz high-pass, 6 kHz low-pass, hiss, class loudness, limiter); weapon, building and announcer files are original Renegade sound, trimmed, resampled to 22050 Hz and given one gain.</p>';
+	h += '<div class="seg" style="margin:.4rem 0">' + ['all'].concat(Object.keys(PROP_KINDS)).map(k => '<button data-pk="' + k + '" class="' + (propKind === k ? 'on' : '') + '">' + (k === 'all' ? 'All' : PROP_KINDS[k]) + '</button>').join('')
+		+ ' &nbsp; ' + ['open', 'accepted', 'rejected', 'all'].map(k => '<button data-ps="' + k + '" class="' + (propStatus === k ? 'on' : '') + '">' + k[0].toUpperCase() + k.slice(1) + (cnt[k] !== undefined ? ' ' + cnt[k] : '') + '</button>').join('')
+		+ ' <input type="text" id="propFilter" placeholder="Filter words" value="' + esc(propFilter) + '" style="width:12rem"></div>';
+	h += '<div class="hint">' + rows.length + ' shown</div>';
+	h += rows.slice(0, 400).map(p => {
+		const s = (st[p.id] || {}).status || 'open';
+		return '<div class="prop" data-id="' + esc(p.id) + '" style="border-top:1px solid var(--line);padding:.45rem 0;display:grid;grid-template-columns:auto 1fr auto;gap:.6rem;align-items:start">'
+			+ '<button data-play="' + esc(propRef(p)) + '" title="Hear it">&#9654;</button>'
+			+ '<div><b>' + esc(p.item_label) + '</b>' + (p.units ? ' <span class="hint">used by ' + esc(p.units) + '</span>' : '')
+			+ (p.text ? '<div>&ldquo;' + esc(p.text) + '&rdquo;' + (p.heard && p.heard.toLowerCase() !== p.text.toLowerCase() ? ' <span class="hint">(Whisper heard: ' + esc(p.heard) + ')</span>' : '') + '</div>' : '')
+			+ (p.current ? '<div class="hint">today: ' + esc(p.current) + '</div>' : '')
+			+ '<div class="hint">' + esc(p.reason) + (p.speaker ? ' &middot; ' + esc(p.speaker) : '') + (p.seconds ? ' &middot; ' + Number(p.seconds).toFixed(2) + ' s' : '') + '</div>'
+			+ (p.needs ? '<div class="hint dirty">' + esc(p.needs) + '</div>' : '') + (p.listen ? '<div class="hint dirty">' + esc(p.listen) + '</div>' : '')
+			+ '<div class="hint">source ' + esc(p.source) + '</div></div>'
+			+ '<div style="white-space:nowrap"><button data-set="accepted" class="' + (s === 'accepted' ? 'on' : '') + '">Accept</button> <button data-set="rejected" class="' + (s === 'rejected' ? 'on' : '') + '">Reject</button></div></div>';
+	}).join('');
+	if (rows.length > 400) h += '<div class="hint">First 400 shown; narrow the filter.</div>';
+	box.innerHTML = h;
+	box.querySelectorAll('[data-pk]').forEach(b => b.onclick = () => { propKind = b.dataset.pk; renderProposals(); });
+	box.querySelectorAll('[data-ps]').forEach(b => b.onclick = () => { propStatus = b.dataset.ps; renderProposals(); });
+	const f = $('propFilter'); f.oninput = () => { propFilter = f.value; clearTimeout(f.t); f.t = setTimeout(() => { renderProposals(); const g = $('propFilter'); g.focus(); g.setSelectionRange(g.value.length, g.value.length); }, 300); };
+	box.querySelectorAll('[data-play]').forEach(b => b.onclick = () => play(b.dataset.play));
+	box.querySelectorAll('[data-set]').forEach(b => b.onclick = async () => {
+		const id = b.closest('.prop').dataset.id;
+		const cur = ((prop.state || {})[id] || {}).status || 'open';
+		const want = cur === b.dataset.set ? 'open' : b.dataset.set;
+		try {
+			const r = await api('/api/proposal', {method: 'POST', headers: {'X-Assign-Token': TOKEN, 'Content-Type': 'application/json'}, body: JSON.stringify({id, status: want})});
+			prop.state = r.state; renderProposals();
+		} catch (e) { toast('Not recorded: ' + e.message, true); }
+	});
+}
+$('bProposals').onclick = openProposals;
+function showModal(title, html) { $('modalTitle').textContent = title; $('modalBody').innerHTML = html; $('modal').classList.add('show'); }
+$('modalClose').onclick = () => $('modal').classList.remove('show');
+$('modal').addEventListener('click', ev => { if (ev.target.id === 'modal') $('modal').classList.remove('show'); });
+
+document.addEventListener('keydown', ev => {
+	const typing = ev.target.matches('input[type=text], textarea');
+	if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); save(); return; }
+	if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') { ev.preventDefault(); $('itemFilter').focus(); $('itemFilter').select(); return; }
+	if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'l') { ev.preventDefault(); $('libFilter').focus(); $('libFilter').select(); return; }
+	if (typing) { if (ev.key === 'Escape') ev.target.blur(); return; }
+	if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') { ev.preventDefault(); $('bUndo').click(); return; }
+	if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'y') { ev.preventDefault(); $('bRedo').click(); return; }
+	if (ev.key === 'Escape') { stop(); $('modal').classList.remove('show'); }
+});
+window.addEventListener('beforeunload', ev => { if (dirty) { ev.preventDefault(); ev.returnValue = ''; } });
+
+// ------------------------------------------------------------------ filters
+// one timer per box: a shared one let typing in the library box cancel the item list's pending filter
+let itemFilterTimer = null, libFilterTimer = null;
+$('itemFilter').addEventListener('input', () => { clearTimeout(itemFilterTimer); itemFilterTimer = setTimeout(renderItems, 120); });
+$('libFilter').addEventListener('input', () => { clearTimeout(libFilterTimer); libFilterTimer = setTimeout(() => { libLimit = 600; renderLib(); }, 150); });
+$('kindSeg').addEventListener('click', ev => {
+	const b = ev.target.closest('button'); if (!b) return;
+	kindFilter = b.dataset.k;
+	$('kindSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+	renderItems();
+});
+$('fEdited').onclick = () => { editedOnly = !editedOnly; $('fEdited').classList.toggle('on', editedOnly); renderItems(); };
+$('fHideDone').onclick = () => { hideDone = !hideDone; $('fHideDone').classList.toggle('on', hideDone); renderItems(); };
+$('fUnassigned').onclick = () => { unassignedOnly = !unassignedOnly; $('fUnassigned').classList.toggle('on', unassignedOnly); renderItems(); };
+$('fNew').onclick = () => { newOnly = !newOnly; $('fNew').classList.toggle('on', newOnly); renderItems(); };
+$('fUnused').onclick = () => { showUnused = !showUnused; $('fUnused').classList.toggle('on', showUnused); renderItems(); };
+
+function renderAll() { renderItems(); renderEditor(); }
+
+// ------------------------------------------------------------------ start
+(async function start() {
+	try {
+		const [it, vs, rs, as] = await Promise.all([api('/api/items'), api('/api/voicesets'), api('/api/roots'), api('/api/assignments')]);
+		items = it.items; slotLabels = it.slotLabels; Object.assign(KIND_LABEL, it.kinds || {}); voicesets = vs.voicesets; roots = rs.roots;
+		for (const x of items) byKey[x.key] = x;
+		doc = as.doc; rev = as.rev; savedSnap = canon();
+		if (it.archiveError) toast('Stock sounds cannot be read: ' + it.archiveError, true);
+		let saved = null;
+		try { saved = JSON.parse(localStorage.getItem('assignRoots') || 'null'); } catch (e) { saved = null; }
+		rootOn = new Set(Array.isArray(saved) ? saved : DEFAULT_ROOTS);
+		$('saveInfo').textContent = Object.keys(doc.items).length + ' items in assignments.json' + (doc.saved ? ' (saved ' + doc.saved.replace('T', ' ') + ')' : '');
+		renderRoots(); renderAll();
+		api('/api/links').then(d => { $('capLink').href = d.url; $('capState').textContent = d.running ? '(running)' : '(not running: start it with Review captions.bat)'; }).catch(() => { /* keep the usual address */ });
+		for (const r of roots) if ((rootOn.has(r.id) || r.id === 'vox') && r.exists) loadRoot(r.id);
+	} catch (e) {
+		toast('Could not load: ' + e.message, true);
+	}
+})();
+</script>
+</body>
+</html>

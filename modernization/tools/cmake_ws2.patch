@@ -1,0 +1,21 @@
+diff --git a/code/CMakeLists.txt b/code/CMakeLists.txt
+--- a/code/CMakeLists.txt
++++ b/code/CMakeLists.txt
+@@ -347,7 +347,7 @@ message(STATUS "${PROJECT_NAME}: Applying linker options...")
+ #  DSound.lib
+ #  Version.lib
+ #  Winmm.lib
+-#  wsock32.lib
++#  ws2_32.lib (not wsock32: a wsock32.dll left in the game folder by old network patches would be loaded in its place)
+ #  + all Win32 libs
+ #
+ 
+@@ -365,7 +365,7 @@ target_link_libraries(OpenTS PRIVATE
+     psapi
+     version
+     winmm
+-    wsock32
++    ws2_32
+     kernel32 user32 gdi32 winspool comdlg32 advapi32 shell32
+     ole32 oleaut32 uuid odbc32 odbccp32
+ )

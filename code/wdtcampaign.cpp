@@ -12,6 +12,7 @@
 #include "ccfile.h"
 #include "ini.h"
 #include "wdtnet.h"
+#include "worlddom.h"
 
 using namespace WorldDominationTour;
 
@@ -26,12 +27,9 @@ using namespace WorldDominationTour;
 /// entry for that campaign.</returns>
 int WDT_Get_Campaign_ID(const char * section)
 {
-	CDFileClass file("WDTHist.INI");
-	if (file.Is_Available()) {
-		INIClass ini;
-		ini.Load(file);
-		file.Close();
-		return(ini.Get_Int(section, "CampaignID", -1));
+	INIClass ini;
+	if (WDT_Load_Tour_Record(ini, section)) {
+		return(ini.Get_Int("Tour", "CycleID", -1));
 	}
 	return(-1);
 }
@@ -51,10 +49,16 @@ Campaign::Campaign(char const *name, CampaignProperties const &props) :
 	IsContinued(true),
 	CycleHistory(props.TourState),
 	Conflicts(4),
+	CycleID(0),
 	PreviousTick(0),
 	PlayerFaction(0)
 {
-	strncpy(Name, name, sizeof(Name));
+	if (name == NULL) {
+		Name[0] = '\0';
+	} else {
+		strncpy(Name, name, sizeof(Name) - 1);
+		Name[sizeof(Name) - 1] = '\0';
+	}
 
 	if (props.TourState != NULL) {
 		State state = CycleHistory.Get_State(props.Get_Current_Tick());
@@ -73,17 +77,14 @@ Campaign::Campaign(char const *name, CampaignProperties const &props) :
 		}
 	}
 
-	CDFileClass file("WDTHist.INI");
-	if (file.Is_Available()) {
-		INIClass ini;
-		ini.Load(file);
-		file.Close();
-		int cycle_id = ini.Get_Int(Name, "CampaignID", -1);
+	INIClass ini;
+	if (WDT_Load_Tour_Record(ini, Name)) {
+		int cycle_id = ini.Get_Int("Tour", "CycleID", -1);
 		CycleID = cycle_id < 0 ? 0 : cycle_id;
 		if (CycleID == props.Get_Cycle_ID()) {
-			int previous_tick = ini.Get_Int(Name, "Previous", 0);
+			int previous_tick = ini.Get_Int("Tour", "Previous", 0);
 			PreviousTick = previous_tick < 0 ? 0 : previous_tick;
-			PlayerFaction = ini.Get_Int(Name, "PlayerFaction", PlayerFaction);
+			PlayerFaction = ini.Get_Int("Tour", "Side", PlayerFaction);
 		} else {
 			PreviousTick = 0;
 			IsContinued = false;
@@ -136,11 +137,9 @@ void Campaign::Write_INI(void)
 	PreviousTick = Properties.Get_Current_Tick();
 	INIClass ini;
 	Load_INI(ini);
-	ini.Put_Int(Name, "CampaignID", CycleID, 0);
-	ini.Put_Int(Name, "Previous", PreviousTick, 0);
-	CDFileClass file;
-	file.Open("WDTHist.ini", 2);
-	ini.Save(file);
+	ini.Put_Int("Tour", "CycleID", CycleID, 0);
+	ini.Put_Int("Tour", "Previous", PreviousTick, 0);
+	WDT_Save_Tour_Record(ini);
 }
 
 
@@ -153,11 +152,9 @@ void Campaign::Reset_INI(void)
 {
 	INIClass ini;
 	Load_INI(ini);
-	ini.Put_Int(Name, "CampaignID", 0, 0);
-	ini.Put_Int(Name, "Previous", 0, 0);
-	CDFileClass file;
-	file.Open("WDTHist.ini", 2);
-	ini.Save(file);
+	ini.Put_Int("Tour", "CycleID", 0, 0);
+	ini.Put_Int("Tour", "Previous", 0, 0);
+	WDT_Save_Tour_Record(ini);
 	IsContinued = false;
 }
 
@@ -193,29 +190,19 @@ void Campaign::Set_Faction(int faction)
 		PlayerFaction = faction;
 		INIClass ini;
 		Load_INI(ini);
-		ini.Put_Int(Name, "PlayerFaction", PlayerFaction);
-		CDFileClass file;
-		file.Open("WDTHist.ini", 2);
-		ini.Save(file);
+		ini.Put_Int("Tour", "Side", PlayerFaction);
+		WDT_Save_Tour_Record(ini);
 	}
 }
 
 
 /// <summary>
-/// Loads the tour history file into an INI database.
-/// This routine is used by the routines that record campaign progress. The history file is
-/// created empty when it is missing, so the caller always ends up with a usable database.
+/// Loads the active profile's tour record into an INI database.
+/// A profile with no record yet leaves the database empty, so the caller always ends up with
+/// a usable one.
 /// </summary>
-/// <param name="ini">The INI database to load the history into.</param>
+/// <param name="ini">The INI database to load the record into.</param>
 void Campaign::Load_INI(INIClass & ini)
 {
-	CDFileClass file;
-	file.Open("WDTHist.ini");
-	if (!file.Is_Available()) {
-		file.Create();
-		file.Close();
-		file.Open("WDTHist.ini");
-	}
-	ini.Load(file);
-	file.Close();
+	WDT_Load_Tour_Record(ini, Name);
 }

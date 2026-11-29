@@ -86,6 +86,7 @@
 #include "always.h"
 
 #include "display.h"
+#include "shroudsync.h"
 
 #include "_alpha.h"
 #include "_astar.h"
@@ -104,12 +105,19 @@
 #include "airctype.h"
 #include "animtype.h"
 #include "astar.h"
+#include "beacon.h"
+#include "buildplan.h"
+#include "paveplan.h"
+#include "rulegate.h"
+#include "wallreach.h"
+#include "dropmode.h"
 #include "bsurface.h"
 #include "building.h"
 #include "builtype.h"
 #include "bullettype.h"
 #include "cctooltip.h"
 #include "cell.h"
+#include "cheats.h"
 #include "conquer.h"
 #include "convert.h"
 #include "data.h"
@@ -119,6 +127,7 @@
 #include "foot.h"
 #include "globals.h"
 #include "goptions.h"
+#include "hud.h"
 #include "incdec.h"
 #include "infatype.h"
 #include "inline.h"
@@ -127,12 +136,14 @@
 #include "language/language.h"
 #include "logic.h"
 #include "mixfile.h"
+#include "ordermode.h"
 #include "overtype.h"
 #include "palette.h"
 #include "queue.h"
 #include "rules.h"
 #include "savestream.h"
 #include "session.h"
+#include "shroudfx.h"
 #include "smudtype.h"
 #include "sidebar.h"
 #include "suprtype.h"
@@ -141,6 +152,8 @@
 #include "tag.h"
 #include "tagtype.h"
 #include "terrtype.h"
+#include "threatsensor.h"
+#include "unit.h"
 #include "unittype.h"
 #include "vein.h"
 #include "vector3.h"
@@ -149,9 +162,12 @@
 #include "xpipe.h"
 #include "xstraw.h"
 #include "zbuffer.h"
+#include "observerview.h"
+#include "observerzoom.h"
 
 #include "color.hh"
 #include "super.hh"
+#include "gamemode.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -254,11 +270,11 @@ void DisplayClass::One_Time(void)
 	if (Options.IsSidebarOnRight || Debug_Map) {
 		rect.X = 0;
 	} else {
-		rect.X = SidebarClass::SIDE_WIDTH;
+		rect.X = Hud_Side_Width();
 	}
-	rect.Y = 16;
-	rect.Width = rect.Width - SidebarClass::SIDE_WIDTH;
-	rect.Height = rect.Height - 16;
+	rect.Y = Hud_Top_Height();
+	rect.Width = rect.Width - Hud_Side_Width();
+	rect.Height = rect.Height - Hud_Top_Height() - Hud_Bottom_Height();
 	Set_View_Dimensions(rect);
 }
 
@@ -362,7 +378,17 @@ void DisplayClass::Set_View_Dimensions(Rect const & dimensions)
 {
 	DebugString("Set_View_Dimensions(%d,%d,%d,%d)\n", dimensions.X, dimensions.Y, dimensions.Width, dimensions.Height);
 
-	TacticalRect = dimensions;
+	/*
+	**	The dimensions are the screen area the tactical view fills. The camera zoom draws the
+	**	view into part of it (observerzoom.h). A caller handing back the zoomed view itself means
+	**	the same screen area as before.
+	*/
+	Rect full = dimensions;
+	if (TacticalScreenRect.Width > 0 && dimensions == TacticalRect && !(TacticalRect == TacticalScreenRect)) {
+		full = TacticalScreenRect;
+	}
+	TacticalScreenRect = full;
+	TacticalRect = Observer_Zoom_View_Rect(full);
 
 	if (TacticalMap != NULL) {
 		TacticalMap->Set_View_Dimensions(TacticalRect);
@@ -393,16 +419,17 @@ void DisplayClass::Set_View_Dimensions(Rect const & dimensions)
 
 	Map.Reposition_Sidebar();
 
-	TacButton.X = TacticalRect.X;
-	TacButton.Y = TacticalRect.Y;
-	TacButton.Width = TacticalRect.Width;
-	TacButton.Height = TacticalRect.Height;
+	// The mouse is taken over the whole screen area; a zoomed point is mapped into the view.
+	TacButton.X = full.X;
+	TacButton.Y = full.Y;
+	TacButton.Width = full.Width;
+	TacButton.Height = full.Height;
 
 	if (ToolTips != NULL) {
 		ToolTip tooltip;
 		tooltip.ID = 500;
 		tooltip.Text = TXT_NONE;
-		tooltip.Region = TacticalRect;
+		tooltip.Region = full;
 		ToolTips->Remove(500);
 		ToolTips->Add(&tooltip);
 	}
@@ -412,8 +439,9 @@ void DisplayClass::Set_View_Dimensions(Rect const & dimensions)
 	**	Do this after loading the scenario, so the map's upper-left corner is
 	**	properly set.
 	*/
-	Session.Messages.Init(
-		TacticalRect.X, TacticalRect.Y,     // x,y for messages
+	// A zoom step keeps the screen area, and the messages already showing on it.
+	if (!Observer_Zoom_Is_Resizing()) Session.Messages.Init(
+		full.X, full.Y,                     // x,y for messages
 		6,                                  // max # msgs
 		MAX_MESSAGE_LENGTH-14,              // max msg length
 		7 * 2/*RESFACTOR*/,                 // font height in pixels
@@ -421,9 +449,11 @@ void DisplayClass::Set_View_Dimensions(Rect const & dimensions)
 		0,                                  /// enable edit overflow
 		20,                                 // min,
 		MAX_MESSAGE_LENGTH - 14,            // max for trimming overflow
-		TacticalRect.Width);                // Width in pixels of buffer
+		full.Width);                        // Width in pixels of buffer
 
-	Session.Messages.Set_Width(TacticalRect.Width);
+	Session.Messages.Set_Width(full.Width);
+
+	Observer_Zoom_Publish();
 
 	DebugString("Set_View_Dimensions(exit)\n");
 }
@@ -538,6 +568,10 @@ bool DisplayClass::Passes_Proximity_Check(ObjectTypeClass const * object, Houses
 
 	bool retval = false;
 
+	// A levelling pad may pave under the player's structures, so its own cells count too (paveplan.h).
+	bool const inside_counts = building->ToTile != NULL && building->IsPaveLevels && RuleGate::Pavement_Levels();
+	bool const walls_not_base = RuleGate::Walls_Not_Base();
+
 	/*
 	**	Scan through all cells that the building foundation would cover. If any adjacent
 	**	cells to these are of friendly persuasion, then consider the proximity check to
@@ -547,7 +581,7 @@ bool DisplayClass::Passes_Proximity_Check(ObjectTypeClass const * object, Houses
 		for (int y = ymin; y < ymax; y++) {
 			Cell newcell(x, y);
 
-			if ((short)x < tryX || (short)x >= tryX + width || (short)y < tryY || (short)y >= tryY + height) {
+			if (inside_counts || (short)x < tryX || (short)x >= tryX + width || (short)y < tryY || (short)y >= tryY + height) {
 				CellClass * cellptr = &Map[newcell];
 
 				/*
@@ -556,20 +590,12 @@ bool DisplayClass::Passes_Proximity_Check(ObjectTypeClass const * object, Houses
 				**	building located there.
 				*/
 				//BG: Modified so only walls can be placed next to walls - buildings can't.
-				if (building->IsWall) {
-
-					if (cellptr->Owner == house) {
-						retval = true;
-						//break;
-					}
-				}
-
+				// A garrisoned civilian structure is held, not built, so it never extends the
+				// occupier's base; under the Definitive rules neither do walls (wallreach.h).
 				BuildingClass * newbase = cellptr->Cell_Building();
-
-				// we've found a building...
-				if (newbase != NULL && newbase->House->HeapID == house && ((BuildingClass *)newbase)->Class->IsBase) {
+				bool const base_there = newbase != NULL && newbase->House->HeapID == house && BuildPlan::Is_Base_Structure(newbase);
+				if (WallReach::Is_Source(building->IsWall, cellptr->Owner == house, base_there, walls_not_base)) {
 					retval = true;
-					//break;
 				}
 			}
 		}
@@ -670,14 +696,13 @@ Cell DisplayClass::Set_Cursor_Pos(Cell const & xpos)
 	*/
 	if (pos == CELL_NONE) {
 		Point2D tl = TacticalRect.TopLeft;
-		if (TacticalRect.Is_Point_Within(MouseCursor->Get_Mouse_Point())) {
-			Point2D mouse = MouseCursor->Get_Mouse_Point();
+		Point2D mouse;
+		if (Camera_Zoom_Mouse(mouse)) {
 			Cell click = Map.Click_Cell_Calc(mouse);
 			if (click != CELL_NONE) {
 				pos = click;
 			}
 		} else {
-			Point2D mouse = MouseCursor->Get_Mouse_Point();
 			mouse -= tl;
 			pos = TacticalMap->Pixel_To_Cell(mouse);
 		}
@@ -1004,8 +1029,89 @@ bool DisplayClass::Scroll_Map(FacingType facing, int & distance, bool really)
  *   05/24/1994 JLB : Takes pointer to HouseClass.                                             *
  *   02/20/1996 JLB : Allied units reveal the map for the player.                              *
  *=============================================================================================*/
+static void Sync_Mapped_Layer_Neighbors(DisplayClass * disp, Cell const & cell, HouseClass * house, bool fog, bool (DisplayClass::*recurse)(Cell const &, HouseClass *))
+{
+	for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
+		Cell c = Adjacent_Cell(cell, dir);
+		if (c == cell || !disp->In_Local_Radar(c, true)) {
+			continue;
+		}
+		CellClass * cptr = &(*disp)[c];
+		bool is_visible = fog ? cptr->IsFogVisible : cptr->IsVisible;
+		if (is_visible) {
+			continue;
+		}
+
+		int frame = TacticalMap->Cell_Shadow(c, fog);
+		bool is_mapped = fog ? cptr->IsFogMapped : cptr->IsMapped;
+
+		if (frame == -1) {
+			if (!is_mapped) {
+				if (!ShroudFX_Replaces_Edges()) {
+					(disp->*recurse)(c, house);
+				}
+			} else {
+				if (fog) {
+					if (cptr->IsFogVisible != true) {
+						ShroudSync::Touch_Cell(cptr->CellID.X, cptr->CellID.Y);
+					}
+					cptr->IsFogVisible = true;
+				} else {
+					if (cptr->IsVisible != true) {
+						ShroudSync::Touch_Cell(cptr->CellID.X, cptr->CellID.Y);
+					}
+					cptr->IsVisible = true;
+				}
+				TacticalMap->Flag_Cell(*cptr);
+				for (FacingType dir2 = FACING_FIRST; dir2 < FACING_COUNT; dir2++) {
+					Cell cc = Adjacent_Cell(c, dir2);
+					if (!disp->In_Local_Radar(cc, true)) {
+						continue;
+					}
+					CellClass * ncptr = &(*disp)[cc];
+					signed char nframe = TacticalMap->Cell_Shadow(cc, fog);
+					if (fog) {
+						if (nframe != ncptr->FogFrame) {
+							ncptr->FogFrame = nframe;
+							TacticalMap->Flag_Cell(*ncptr);
+						}
+					} else {
+						if (nframe != ncptr->ShadowFrame) {
+							ncptr->ShadowFrame = nframe;
+							TacticalMap->Flag_Cell(*ncptr);
+						}
+					}
+				}
+			}
+		} else {
+			if (frame != -2 && !is_mapped) {
+				if (!ShroudFX_Replaces_Edges()) {
+					(disp->*recurse)(c, house);
+				}
+			} else if (frame >= 0) {
+				if (fog) {
+					if (frame != cptr->FogFrame) {
+						cptr->FogFrame = frame;
+						TacticalMap->Flag_Cell(*cptr);
+					}
+				} else {
+					if (frame != cptr->ShadowFrame) {
+						cptr->ShadowFrame = frame;
+						TacticalMap->Flag_Cell(*cptr);
+					}
+				}
+			}
+		}
+	}
+}
+
+
 bool DisplayClass::Map_Cell(Cell const & cell, HouseClass * house)
 {
+	if (!In_Local_Radar(cell, true)) {
+		return(false);
+	}
+
 	CellClass * cellptr = &(*this)[cell];
 
 	bool wasfogged = cellptr->IsFogMapped == false;
@@ -1019,7 +1125,13 @@ bool DisplayClass::Map_Cell(Cell const & cell, HouseClass * house)
 	**	if the IsVisible flag must be set, then it might affect the
 	**	adjacent cell processing.
 	*/
+	if (cellptr->IsFogMapped != true) {
+		ShroudSync::Touch_Cell(cellptr->CellID.X, cellptr->CellID.Y);
+	}
 	cellptr->IsFogMapped = true;
+	if (cellptr->IsMapped != true) {
+		ShroudSync::Touch_Cell(cellptr->CellID.X, cellptr->CellID.Y);
+	}
 	cellptr->IsMapped = true;
 
 	signed char sframe = TacticalMap->Cell_Shadow(cell, false);
@@ -1028,6 +1140,9 @@ bool DisplayClass::Map_Cell(Cell const & cell, HouseClass * house)
 		cellptr->ShadowFrame = sframe;
 	}
 	if (cellptr->ShadowFrame == -1) {
+		if (cellptr->IsVisible != true) {
+			ShroudSync::Touch_Cell(cellptr->CellID.X, cellptr->CellID.Y);
+		}
 		cellptr->IsVisible = true;
 	}
 
@@ -1037,6 +1152,9 @@ bool DisplayClass::Map_Cell(Cell const & cell, HouseClass * house)
 		cellptr->FogFrame = fframe;
 	}
 	if (cellptr->FogFrame == -1) {
+		if (cellptr->IsFogVisible != true) {
+			ShroudSync::Touch_Cell(cellptr->CellID.X, cellptr->CellID.Y);
+		}
 		cellptr->IsFogVisible = true;
 	}
 
@@ -1044,85 +1162,13 @@ bool DisplayClass::Map_Cell(Cell const & cell, HouseClass * house)
 		TacticalMap->Flag_Cell(*cellptr);
 	}
 
-	/*
-	**	Check out all adjacent cells to see if they need
-	**	to be mapped as well. This is necessary because of the
-	**	"unique" method of showing shadowed cells. Many combinations
-	**	are not allowed, and to fix this, just map the cells until
-	**	all is ok.
-	*/
-	for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
-		int	shadow;
-		int fog;
-
-		Cell c = Adjacent_Cell(cell, dir);
-		CellClass * cptr = &(*this)[c];
-
-		if (c != cell && !cptr->IsVisible) {
-			shadow = TacticalMap->Cell_Shadow(c, false);
-
-			if (shadow == -1) {
-				if (!cptr->IsMapped) {
-					Map_Cell(c, house);
-				} else {
-					cptr->IsVisible = true;
-					TacticalMap->Flag_Cell(*cptr);
-					for (FacingType dir2 = FACING_FIRST; dir2 < FACING_COUNT; dir2++) {
-						Cell cc = Adjacent_Cell(c, dir2);
-						CellClass * scptr = &(*this)[cc];
-						signed char sframe = TacticalMap->Cell_Shadow(cc, false);
-						if (sframe != scptr->ShadowFrame) {
-							scptr->ShadowFrame = sframe;
-							TacticalMap->Flag_Cell(*scptr);
-						}
-					}
-				}
-			} else {
-				if (shadow != -2 && !cptr->IsMapped) {
-					Map_Cell(c, house);
-				} else {
-					if (shadow >= 0 && shadow != cptr->ShadowFrame) {
-						cptr->ShadowFrame = shadow;
-						TacticalMap->Flag_Cell(*cptr);
-					}
-				}
-			}
-		}
-
-		if (c != cell && !cptr->IsFogVisible) {
-			fog = TacticalMap->Cell_Shadow(c, true);
-
-			if (fog == -1) {
-				if (!cptr->IsFogMapped) {
-					Map_Cell(c, house);
-				} else {
-					cptr->IsFogVisible = true;
-					TacticalMap->Flag_Cell(*cptr);
-					for (FacingType dir2 = FACING_FIRST; dir2 < FACING_COUNT; dir2++) {
-						Cell cc = Adjacent_Cell(c, dir2);
-						CellClass * fcptr = &(*this)[cc];
-						signed char fframe = TacticalMap->Cell_Shadow(cc, true);
-						if (fframe != fcptr->FogFrame) {
-							fcptr->FogFrame = fframe;
-							TacticalMap->Flag_Cell(*fcptr);
-						}
-					}
-				}
-			} else {
-				if (fog != -2 && !cptr->IsFogMapped) {
-					Map_Cell(c, house);
-				} else {
-					if (fog >= 0 && fog != cptr->FogFrame) {
-						cptr->FogFrame = fog;
-						TacticalMap->Flag_Cell(*cptr);
-					}
-				}
-			}
-		}
-	}
+	Sync_Mapped_Layer_Neighbors(this, cell, house, false, &DisplayClass::Map_Cell);
+	Sync_Mapped_Layer_Neighbors(this, cell, house, true, &DisplayClass::Map_Cell);
 
 	if (changed) {
 		Map.Reveal_Nearby_Technos(cellptr, house, newlymapped);
+		ShroudFX_Note_Cell(cell);
+		Map.Radar_Cell(cell);
 	}
 
 	if (cellptr->IsFogMapped && wasfogged && Scen->Special.IsFogOfWar) {
@@ -1157,6 +1203,9 @@ bool DisplayClass::Fog_Map_Cell(Cell const & cell, HouseClass * house)
 	**	if the IsVisible flag must be set, then it might affect the
 	**	adjacent cell processing.
 	*/
+	if (cellptr->IsFogMapped != true) {
+		ShroudSync::Touch_Cell(cellptr->CellID.X, cellptr->CellID.Y);
+	}
 	cellptr->IsFogMapped = true;
 
 	signed char fframe = TacticalMap->Cell_Shadow(cell, true);
@@ -1165,6 +1214,9 @@ bool DisplayClass::Fog_Map_Cell(Cell const & cell, HouseClass * house)
 		cellptr->FogFrame = fframe;
 	}
 	if (cellptr->FogFrame == -1) {
+		if (cellptr->IsFogVisible != true) {
+			ShroudSync::Touch_Cell(cellptr->CellID.X, cellptr->CellID.Y);
+		}
 		cellptr->IsFogVisible = true;
 	}
 
@@ -1192,6 +1244,9 @@ bool DisplayClass::Fog_Map_Cell(Cell const & cell, HouseClass * house)
 				if (!cptr->IsFogMapped) {
 					Fog_Map_Cell(c, house);
 				} else {
+					if (cptr->IsFogVisible != true) {
+						ShroudSync::Touch_Cell(cptr->CellID.X, cptr->CellID.Y);
+					}
 					cptr->IsFogVisible = true;
 					TacticalMap->Flag_Cell(*cptr);
 					for (int dir2 = FACING_FIRST; dir2 < FACING_COUNT; dir2++) {
@@ -1253,6 +1308,9 @@ bool DisplayClass::Shadow_Map_Cell(Cell const & cell, HouseClass * house)
 	**	if the IsVisible flag must be set, then it might affect the
 	**	adjacent cell processing.
 	*/
+	if (cellptr->IsMapped != true) {
+		ShroudSync::Touch_Cell(cellptr->CellID.X, cellptr->CellID.Y);
+	}
 	cellptr->IsMapped = true;
 
 	signed char sframe = TacticalMap->Cell_Shadow(cell, false);
@@ -1261,6 +1319,9 @@ bool DisplayClass::Shadow_Map_Cell(Cell const & cell, HouseClass * house)
 		cellptr->ShadowFrame = sframe;
 	}
 	if (cellptr->ShadowFrame == -1) {
+		if (cellptr->IsVisible != true) {
+			ShroudSync::Touch_Cell(cellptr->CellID.X, cellptr->CellID.Y);
+		}
 		cellptr->IsVisible = true;
 	}
 
@@ -1288,6 +1349,9 @@ bool DisplayClass::Shadow_Map_Cell(Cell const & cell, HouseClass * house)
 				if (!cptr->IsMapped) {
 					Shadow_Map_Cell(c, house);
 				} else {
+					if (cptr->IsVisible != true) {
+						ShroudSync::Touch_Cell(cptr->CellID.X, cptr->CellID.Y);
+					}
 					cptr->IsVisible = true;
 					TacticalMap->Flag_Cell(*cptr);
 					for (FacingType dir2 = FACING_FIRST; dir2 < FACING_COUNT; dir2++) {
@@ -1373,6 +1437,7 @@ ObjectClass * DisplayClass::Next_Object(ObjectClass * object) const
 	}
 
 	static LayerType _layers[] = {
+		LAYER_UNDERGROUND,
 		LAYER_GROUND,
 		LAYER_AIR,
 		LAYER_TOP
@@ -1424,7 +1489,8 @@ ObjectClass * DisplayClass::Prev_Object(ObjectClass * object)  const
 	static LayerType _layers[] = {
 		LAYER_TOP,
 		LAYER_AIR,
-		LAYER_GROUND
+		LAYER_GROUND,
+		LAYER_UNDERGROUND
 	};
 
 	for (int lindex = 0; lindex < ARRAY_SIZE(_layers); lindex++) {
@@ -1765,6 +1831,7 @@ int DisplayClass::TacticalClass::Action(unsigned flags, KeyNumType & key)
 		y = Get_Mouse_Y();
 		pixel = Get_Mouse_Point();
 	}
+	pixel = Observer_Zoom_Screen_To_View(pixel);	// A zoomed observer view shows the drawn view magnified.
 
 	Coord coord;
 	TacticalMap->Pixel_To_Coord(pixel);
@@ -1807,6 +1874,68 @@ void DisplayClass::Mouse_Right_Press(Point2D const & point)
 }
 
 
+/*
+**	Modern click scheme ([Options] ClickScheme = 1). True while Mouse_Left_Release is being run
+**	for a right click that gives the selection its order (Mouse_Right_Order).
+*/
+static bool _ClickIsOrder = false;
+
+
+/// <summary>
+/// Is the action one the left button keeps in the modern click scheme?
+/// Selecting, and picking up or dragging a waypoint, stay on the left button. Every other
+/// action is an order to the selection and moves to the right button.
+/// </summary>
+static bool Is_Selection_Action(ActionType action)
+{
+	switch (action) {
+		case ACTION_NONE:
+		case ACTION_SELECT:
+		case ACTION_TOGGLE_SELECT:
+		case ACTION_ENTER_WAYPOINT_MODE:
+		case ACTION_SELECT_WAYPOINT:
+		case ACTION_DRAG_WAYPOINT:
+		case ACTION_LOOP_WAYPOINT_PATH:
+			return(true);
+
+		default:
+			break;
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Is a placement or targeting mode up?
+/// This is every state a right click cancels before it would do anything else: an object
+/// waiting to be placed, repair, sell and power mode, super weapon targeting, waypoint mode
+/// and team beacon placement. While one is up the modern click scheme stands aside: the left
+/// button confirms and the right button cancels, exactly as in the classic scheme.
+/// </summary>
+bool DisplayClass::Click_Mode_Active(void) const
+{
+	return(PendingObjectPtr != NULL || PendingObject != NULL || IsRepairMode || IsSellMode || IsPowerMode
+		|| IsTargettingMode != SUPER_NONE || IsWaypointMode || Beacon_Is_Placing() || Drop_LZ_Is_Placing() || Order_Mode() != ORDER_MODE_NONE);
+}
+
+
+/// <summary>
+/// Gives the selection its order from a right click (modern click scheme).
+/// The order is the one a left click on the same spot gives in the classic scheme, modifier
+/// keys included, and it runs through the same code. A spot that would only select does
+/// nothing. The caller has made sure that no placement or targeting mode is up.
+/// </summary>
+void DisplayClass::Mouse_Right_Order(Coord const & coord, Cell const & cell, ObjectClass * object, ActionType action, bool wsmall)
+{
+	if (CurrentObject.Count() == 0 || IsRubberBand || Click_Mode_Active() || Is_Selection_Action(action)) {
+		return;
+	}
+	_ClickIsOrder = true;
+	Mouse_Left_Release(coord, cell, object, action, wsmall);
+	_ClickIsOrder = false;
+}
+
+
 /// <summary>
 /// Handles the right mouse button being released.
 /// This routine cancels whatever mode or process is currently active -- pending placement
@@ -1815,8 +1944,25 @@ void DisplayClass::Mouse_Right_Press(Point2D const & point)
 /// </summary>
 void DisplayClass::Mouse_Right_Release(Point2D const & point)
 {
+	// A right click during a pavement drag ends the drag and keeps the pad (paveplan.h).
+	if (PavePlan::Cancel_Drag()) {
+		return;
+	}
+
+	// A right click during a wall drag drops the drag and keeps the wall on the cursor (buildplan.h).
+	if (BuildPlan::Cancel_Drag()) {
+		return;
+	}
+
+	// A right click leaves team beacon placement, as it does the other modes (beacon.h).
+	if (Beacon_Cancel_Placement() || Drop_LZ_Cancel() || Order_Mode_Cancel()) {
+		Set_Default_Mouse(MOUSE_NORMAL, Map.IsSmall);
+		return;
+	}
+
 	if (PendingObjectPtr && PendingObjectPtr->Is_Techno()) {
 		//PendingObjectPtr->Transmit_Message(RADIO_OVER_OUT);
+		BuildPlan::Cursor_Put_Away();	// A wall that planned is handed back (buildplan.h).
 		PendingObjectPtr = NULL;
 		PendingObject = NULL;
 		PendingHouse = HOUSE_NONE;
@@ -1836,8 +1982,8 @@ void DisplayClass::Mouse_Right_Release(Point2D const & point)
 					} else {
 						if (IsWaypointMode) {
 							Waypoint_Mode_Control(0);
-						} else {
-							Unselect_All();
+						} else if (Options.ClickScheme != OptionsClass::CLICK_SCHEME_MODERN || Debug_Map) {
+							Unselect_All();		// Modern scheme: the right button orders; a left click on open ground deselects.
 						}
 					}
 				}
@@ -1876,6 +2022,12 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 {
 	IsTentative = false;
 
+	// While a team beacon is being placed the cursor is the placement marker (beacon.h).
+	if (Beacon_Is_Placing() || Drop_LZ_Is_Placing()) {
+		Set_Default_Mouse(MOUSE_PLACE_WAYPOINT, wsmall);
+		return;
+	}
+
 	AbstractClass * target = NULL;
 	if (object != NULL) {
 		target = object;
@@ -1892,7 +2044,10 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 		}
 	}
 
-	ActionType waypoint_action = Action_To_Waypoint_Action(action, cell);
+	// While attack-move is latched a click on open ground is that order, never a waypoint order (ordermode.h).
+	bool const attack_move = Order_Attack_Move() && (action == ACTION_PATROL_WAYPOINT || (action == ACTION_MOVE && object == NULL));
+	bool const reverse_move = Order_Reverse_Move() && action == ACTION_MOVE && object == NULL;
+	ActionType waypoint_action = (attack_move || reverse_move) ? ACTION_MOVE : Action_To_Waypoint_Action(action, cell);
 
 	if (WaypointColor == RGBClass(0, 0, 0)) {
 		unsigned short color = ((unsigned short *)MouseDrawer->Get_Translate_Table())[1];
@@ -1937,12 +2092,16 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 		}
 	}
 
+	if (attack_move) {
+		Set_Default_Mouse(MOUSE_ATTACK_WAYPOINT, wsmall);
+		return;
+	}
+
 	/*
-	**	Don't allow selection of an object that is located in shadowed terrain.
-	**	In fact, just show the normal move cursor in order to keep the shadowed
-	**	terrain a mystery.
+	**	Empty shrouded ground keeps the mystery cursor. A drawn object on that
+	**	ground keeps its ordinary action.
 	*/
-	if (shadow) {
+	if (shadow && object == NULL) {
 		switch (waypoint_action) {
 			case ACTION_TOTE:
 				Set_Default_Mouse(MOUSE_NO_TOTE, wsmall);
@@ -2004,7 +2163,18 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 
 			case ACTION_ION_CANNON:
 			case ACTION_DROP_POD:
+			case ACTION_SUPPORT_DROP:
+			case ACTION_AIR_RAID:
+			case ACTION_RADAR_SCAN:
 				Set_Default_Mouse(MOUSE_AIR_STRIKE, wsmall);
+				break;
+
+			case ACTION_SEED_TIBERIUM:
+				Set_Default_Mouse(MOUSE_CHEMBOMB, wsmall);
+				break;
+
+			case ACTION_SUPPORT_NO:
+				Set_Default_Mouse(MOUSE_NO_MOVE, wsmall);
 				break;
 
 			case ACTION_EMPULSE_RANGE:
@@ -2182,7 +2352,18 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 
 			case ACTION_ION_CANNON:
 			case ACTION_DROP_POD:
+			case ACTION_SUPPORT_DROP:
+			case ACTION_AIR_RAID:
+			case ACTION_RADAR_SCAN:
 				Set_Default_Mouse(MOUSE_AIR_STRIKE, wsmall);
+				break;
+
+			case ACTION_SEED_TIBERIUM:
+				Set_Default_Mouse(MOUSE_CHEMBOMB, wsmall);
+				break;
+
+			case ACTION_SUPPORT_NO:
+				Set_Default_Mouse(MOUSE_NO_MOVE, wsmall);
 				break;
 
 			case ACTION_HEAL:
@@ -2265,6 +2446,56 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 		object = NULL;
 	}
 
+	// A click that places a team beacon, or selects one of the player's own, ends here (beacon.h).
+	// So does a click that sets the Orbital Drop landing zone (dropmode.h).
+	if (!PendingObjectPtr && Drop_LZ_Left_Click(cell)) {
+		IsTentative = false;
+		return;
+	}
+	if (!_ClickIsOrder && !PendingObjectPtr && Beacon_Left_Click(cell, object, IsRubberBand, wsmall)) {
+		IsTentative = false;
+		return;
+	}
+
+	// A spectator's click picks the house to watch, or on open ground drops it (observerview.h).
+	if (!_ClickIsOrder && !wsmall && !IsRubberBand && !PendingObjectPtr) {
+		Observer_View_Left_Click(object);
+	}
+
+	/*
+	**	Modern click scheme: the left button only selects. Where the click would have given the
+	**	selection an order, it selects what is under the mouse instead, or, on open ground,
+	**	drops the selection (the shift key keeps it, as it does for a band box). The order
+	**	itself comes from the right button (Mouse_Right_Order). Nothing changes while a placement
+	**	or targeting mode is up, where the left button confirms as it always has.
+	*/
+	if (!_ClickIsOrder && Options.ClickScheme == OptionsClass::CLICK_SCHEME_MODERN && !Debug_Map && !IsRubberBand && !Click_Mode_Active()) {
+		bool const order = !Is_Selection_Action(action);
+		if (order && wsmall) {
+			IsTentative = false;		// On the radar the left button gives no order.
+			return;
+		}
+		if (order || (action == ACTION_NONE && object == NULL && CurrentObject.Count() > 0)) {
+			bool const keep = Keyboard->Down(KN_LSHIFT) || Keyboard->Down(KN_RSHIFT);
+			if (object != NULL && object->Class_Of() != NULL && object->Class_Of()->IsSelectable && object->Visual_Character() != VISUAL_HIDDEN) {
+				if (keep && object->IsSelected) {
+					object->Unselect();
+				} else {
+					if (!keep) {
+						Unselect_All();
+					}
+					object->Select();
+				}
+			} else if (!keep) {
+				Unselect_All();
+			}
+			Set_Default_Mouse(MOUSE_NORMAL, wsmall);
+			TechnoClass::Reset_Action_Line_Timer();
+			IsTentative = false;
+			return;
+		}
+	}
+
 	if (PendingObjectPtr) {
 
 		if (PendingObject->RTTI == RTTI_BUILDINGTYPE) {
@@ -2278,11 +2509,28 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			}
 		}
 
+		// A wall cursor's drag, Ctrl gesture or refused click may send a wall plan instead (buildplan.h).
+		if (BuildPlan::Mouse_Release(cell + ZoneOffset)) {
+			IsTentative = false;
+			return;
+		}
+
+		// A pavement drag paints the rectangle instead (paveplan.h).
+		if (PavePlan::Mouse_Release(cell + ZoneOffset)) {
+			IsTentative = false;
+			return;
+		}
+
 		/*
 		**	Try to place the pending object onto the map.
 		*/
 		if (ProximityCheck && ShroudCheck) {
-			OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::PLACE, PendingObjectPtr->RTTI, cell + ZoneOffset));
+			RTTIType rtti = PendingObjectPtr->RTTI;
+			if (rtti == RTTI_BUILDING) {
+				rtti = HouseClass::Building_Place_RTTI(((BuildingClass *)PendingObjectPtr)->Class);
+			}
+			OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::PLACE, rtti, cell + ZoneOffset));
+			BuildPlan::Place_Sent();
 		} else {
 			Speak(VOX_DEPLOY);
 		}
@@ -2325,8 +2573,7 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			**	Selection of other object action.
 			*/
 			if ((action == ACTION_SELECT && object != NULL) || (action == ACTION_NONE && object && object->Class_Of()->IsSelectable && !object->IsSelected)) {
-				BuildingClass *building = (BuildingClass *)object;
-				if (building->RTTI != RTTI_BUILDING || building->House->Is_Player_Control() || building->TranslucencyLevel != 15 || building->Is_Sensed_By_Player()) {
+				if (object->Visual_Character() != VISUAL_HIDDEN) {
 					Unselect_All();
 					object->Select();
 					Set_Default_Mouse(MOUSE_NORMAL, wsmall);
@@ -2338,7 +2585,7 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			**	If an action was detected as possible, then pass this action event
 			**	to all selected objects.
 			*/
-			if (action != ACTION_NONE && action != ACTION_SELECT) {
+			if (action != ACTION_NONE && action != ACTION_SELECT && action != ACTION_TOGGLE_SELECT) {
 
 				/*
 				**	Pass the action to all the selected objects. But first, redetermine
@@ -2428,13 +2675,26 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::SELLCELL, cell));
 					}
 				}
+				if (action == ACTION_NO_SELL && IsSellMode && object != NULL && object->Owner_HouseClass() == PlayerPtr) {
+					Speak(VOX_CANNOT_SELL);
+				}
 
 				SuperWeaponTypeClass *stype = SuperWeaponTypeClass::From_Action(action);
+				// GDI and Nod versions of a support power share an action; the armed weapon decides.
+				if (stype != NULL && IsTargettingMode != SUPER_NONE && (unsigned)IsTargettingMode < (unsigned)SuperWeaponTypes.Count() && SuperWeaponTypes[IsTargettingMode]->Action == action) {
+					stype = SuperWeaponTypes[IsTargettingMode];
+				}
 				if (stype != NULL) {
 					OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::SPECIAL_PLACE, stype->HeapID, cell));
 				}
 			}
 
+			if (IsTargettingMode != SUPER_NONE && SuperWeaponTypeClass::From_Action(action) == NULL) {
+				DebugString("Targeting click at %d,%d sent no super weapon event (action %d, selected %d)\n", (int)cell.X, (int)cell.Y, (int)action, CurrentObject.Count());
+			}
+
+			// A latched order mode is used up by this click, whatever it did (ordermode.h).
+			Order_Mode_Clear();
 			IsTentative = false;
 		}
 	}
@@ -2494,7 +2754,11 @@ void Bandbox_Selection_Callback(ObjectClass *object)
  *=============================================================================================*/
 void DisplayClass::Mouse_Left_Press(Point2D const & point)
 {
-	if (!IsRepairMode && !IsPowerMode && !IsSellMode && IsTargettingMode == SUPER_NONE && !PendingObject) {
+	if (PendingObject != NULL) {
+		BuildPlan::Mouse_Press(ZoneCell + ZoneOffset);	// The start of a wall plan's drag (buildplan.h).
+		PavePlan::Mouse_Press(ZoneCell + ZoneOffset);	// The start of a pavement drag (paveplan.h).
+	}
+	if (!IsRepairMode && !IsPowerMode && !IsSellMode && IsTargettingMode == SUPER_NONE && !PendingObject && !Beacon_Is_Placing() && !Drop_LZ_Is_Placing() && Order_Mode() == ORDER_MODE_NONE) {
 		IsTentative = true;
 		BandX = point.X;
 		BandY = point.Y;
@@ -2615,9 +2879,44 @@ void DisplayClass::Compute_Start_Pos(void)
 	*/
 	if (num != 0) {
 		coord /= num;
+
+		/*
+		**	Skirmish / multiplayer: centre the view on the start itself rather than on the
+		**	average of every starting unit. Prefer the player's construction yard (or MCV),
+		**	else the start waypoint cell recorded in Create_Units. The average stays as the
+		**	fallback. (Local display state only; the view is not part of the sync.)
+		*/
+		if (Session.Type != GAME_NORMAL && !PlayerPtr->IsObserver) {
+			Coord start = COORD_NONE;
+			for (int i = 0; i < Technos.Count() && start == COORD_NONE; i++) {
+				TechnoClass * tech = Technos[i];
+				if (tech != NULL && !tech->IsInLimbo && tech->House == PlayerPtr && tech->What_Am_I() == RTTI_BUILDING) {
+					BuildingClass * bptr = static_cast<BuildingClass *>(tech);
+					if (Rule->BuildConst.Is_In_List(bptr->Class)) {
+						start = bptr->Center_Coord();
+					}
+				}
+			}
+			for (int i = 0; i < Technos.Count() && start == COORD_NONE; i++) {
+				TechnoClass * tech = Technos[i];
+				if (tech != NULL && !tech->IsInLimbo && tech->House == PlayerPtr && tech->What_Am_I() == RTTI_UNIT) {
+					UnitClass * uptr = static_cast<UnitClass *>(tech);
+					if (Rule->Is_Base_Unit(uptr->Class)) {
+						start = uptr->Center_Coord();
+					}
+				}
+			}
+			if (start == COORD_NONE && PlayerPtr->Center != Coord(0,0,0)) {
+				start = PlayerPtr->Center;
+			}
+			if (start != COORD_NONE) {
+				coord = start;
+			}
+		}
+		coord.Z = Map.Get_Height_GL(coord);
 	} else if (PlayerPtr->IsObserver) {
 		coord = PlayerPtr->Center;
-		coord.Z = 0;
+		coord.Z = Map.Get_Height_GL(coord);
 	}
 
 	/*
@@ -2897,8 +3196,8 @@ bool DisplayClass::Is_Spot_Free(Coord const & coord, bool bridge) const
  *=============================================================================================*/
 void DisplayClass::Encroach_Shadow(void)
 {
-	// A player given the whole map keeps it.
-	if (Session.ObiWan) {
+	// "I can see everything" (cheats.h) keeps the shroud from growing back, as watching does.
+	if (Debug_Map || Session.ObiWan || Cheats::Is_On(PlayerPtr, CHEAT_SEE_EVERYTHING)) {
 		return;
 	}
 
@@ -2910,7 +3209,7 @@ void DisplayClass::Encroach_Shadow(void)
 		for (x = 0; x < MAP_CELL_W; x++) {
 			cell.X = x;
 			cell.Y = y;
-			if (!In_Radar(cell)) continue;
+			if (!In_Local_Radar(cell, true)) continue;
 			Cell c;
 			c.X = x;
 			c.Y = y;
@@ -2929,7 +3228,7 @@ void DisplayClass::Encroach_Shadow(void)
 		for (x = 0; x < MAP_CELL_W; x++) {
 			cell.X = x;
 			cell.Y = y;
-			if (!In_Radar(cell)) continue;
+			if (!In_Local_Radar(cell, true)) continue;
 
 			if ((*this)[cell].IsToShroud) {
 				(*this)[cell].IsToShroud = false;
@@ -2952,7 +3251,7 @@ void DisplayClass::Encroach_Shadow(void)
 /// </summary>
 void DisplayClass::Encroach_Fog(void)
 {
-	if (Session.ObiWan) {
+	if (Debug_Map || Session.ObiWan) {
 		return;
 	}
 
@@ -2986,7 +3285,7 @@ void DisplayClass::Encroach_Fog(void)
 /// <param name="cell">The cell that the fog is to be regrown upon.</param>
 void DisplayClass::Fog_Cell(Cell const & cell)
 {
-	if (!In_Radar(cell)) return;
+	if (!In_Local_Radar(cell, true)) return;
 
 	CellClass * cellptr = &(*this)[cell];
 	bool fog = false;
@@ -2995,7 +3294,13 @@ void DisplayClass::Fog_Cell(Cell const & cell)
 		fog = true;
 	}
 
+	if (cellptr->IsFogMapped != false) {
+		ShroudSync::Touch_Cell(cellptr->CellID.X, cellptr->CellID.Y);
+	}
 	cellptr->IsFogMapped = false;
+	if (cellptr->IsFogVisible != false) {
+		ShroudSync::Touch_Cell(cellptr->CellID.X, cellptr->CellID.Y);
+	}
 	cellptr->IsFogVisible = false;
 	cellptr->FogFrame = -2;
 
@@ -3005,15 +3310,34 @@ void DisplayClass::Fog_Cell(Cell const & cell)
 
 	for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
 		Cell c = Adjacent_Cell(cell, dir);
+		if (!In_Local_Radar(c, true)) {
+			continue;
+		}
 		CellClass * cptr = &(*this)[c];
 		int fog = TacticalMap->Cell_Shadow(cptr->Fetch_CellID(), true);
 
 		if (fog == -2 && cptr->FogFrame != -2) {
-			Fog_Cell(c);
+			if (!ShroudFX_Replaces_Edges()) {
+				Fog_Cell(c);
+			} else if (cptr->IsFogMapped && cptr->FogFrame >= -1) {
+				// The soft shroud fogs an isolated explored cell in place, without the classic cascade.
+				cptr->FogFrame = -2;
+				if (cptr->IsFogVisible != false) {
+					ShroudSync::Touch_Cell(cptr->CellID.X, cptr->CellID.Y);
+				}
+				cptr->IsFogVisible = false;
+				TacticalMap->Flag_Cell(*cptr);
+			}
 		} else {
 			if ((cptr->IsFogVisible || fog != cptr->FogFrame) && fog >= 0 && cptr->FogFrame >= -1) {
 				cptr->FogFrame = fog;
+				if (cptr->IsFogMapped != true) {
+					ShroudSync::Touch_Cell(cptr->CellID.X, cptr->CellID.Y);
+				}
 				cptr->IsFogMapped = true;
+				if (cptr->IsFogVisible != false) {
+					ShroudSync::Touch_Cell(cptr->CellID.X, cptr->CellID.Y);
+				}
 				cptr->IsFogVisible = false;
 				TacticalMap->Flag_Cell(*cptr);
 			}
@@ -3022,6 +3346,8 @@ void DisplayClass::Fog_Cell(Cell const & cell)
 	if (fog) {
 		cellptr->Fog_Cell();
 	}
+	ShroudFX_Note_Cell(cell);
+	Map.Radar_Cell(cell);
 }
 
 
@@ -3045,12 +3371,18 @@ void DisplayClass::Fog_Cell(Cell const & cell)
  *=============================================================================================*/
 void DisplayClass::Shroud_Cell(Cell const & cell)
 {
-	if (!In_Radar(cell)) return;
+	if (!In_Local_Radar(cell, true)) return;
 
 	CellClass * cellptr = &(*this)[cell];
 	if (cellptr->IsMapped) {
 
+		if (cellptr->IsMapped != false) {
+			ShroudSync::Touch_Cell(cellptr->CellID.X, cellptr->CellID.Y);
+		}
 		cellptr->IsMapped = false;
+		if (cellptr->IsVisible != false) {
+			ShroudSync::Touch_Cell(cellptr->CellID.X, cellptr->CellID.Y);
+		}
 		cellptr->IsVisible = false;
 		TacticalMap->Flag_Cell(*cellptr);
 
@@ -3061,6 +3393,9 @@ void DisplayClass::Shroud_Cell(Cell const & cell)
 		*/
 		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
 			Cell c = Adjacent_Cell(cell, dir);
+			if (!In_Local_Radar(c, true)) {
+				continue;
+			}
 			CellClass * cptr = &(*this)[c];
 
 			/*
@@ -3069,10 +3404,16 @@ void DisplayClass::Shroud_Cell(Cell const & cell)
 			**	shroud that cell.
 			*/
 			if (c != cell) {
+				if (cptr->IsVisible != false) {
+					ShroudSync::Touch_Cell(cptr->CellID.X, cptr->CellID.Y);
+				}
 				cptr->IsVisible = false;
 				TacticalMap->Flag_Cell(*cptr);
 			}
 		}
+
+		ShroudFX_Note_Cell(cell);
+		Map.Radar_Cell(cell);
 	}
 }
 
@@ -3085,14 +3426,14 @@ void DisplayClass::Shroud_Cell(Cell const & cell)
  *                                                                                             *
  * INPUT:   buffer   -- Pointer to the loaded INI file data.                                   *
  *                                                                                             *
- * OUTPUT:  none                                                                               *
+ * OUTPUT:  bool; Was the whole map read? False if a terrain pack was damaged.                 *
  *                                                                                             *
  * WARNINGS:   The TriggerClass INI data must have been read before calling this function.     *
  *                                                                                             *
  * HISTORY:                                                                                    *
  *   05/27/1994 JLB : Created.                                                                 *
  *=============================================================================================*/
-void DisplayClass::Read_INI(CCINIClass const & ini)
+bool DisplayClass::Read_INI(CCINIClass const & ini)
 {
 	/*
 	**	Read the map dimensions.
@@ -3158,6 +3499,10 @@ void DisplayClass::Read_INI(CCINIClass const & ini)
 	AircraftTypeClass::Init(Scen->Theater);
 	SmudgeTypeClass::Init(Scen->Theater);
 	VeinholeMonsterClass::Init(Scen->Theater);
+
+	// The type data above stays loaded even when the scenario is abandoned below, and the next
+	// scenario decides what to reload by comparing against this.
+	LastTheater = Scen->Theater;
 
 	Session.Update_Progress(65);
 	Call_Back();
@@ -3226,11 +3571,13 @@ void DisplayClass::Read_INI(CCINIClass const & ini)
 
 	int size = (staging_buffer.Width * staging_buffer.BBP) * staging_buffer.Height;
 
+	char const * damaged_section = NULL;
+
 	static char const * const ISOMAPPACK1 = "IsoMapPack";
 	len = ini.Get_UUBlock(ISOMAPPACK1, staging_buffer.Lock(), size);
 	if (len > 0) {
 		BufferStraw bstraw(staging_buffer.Lock(), len);
-		Map.Read_Binary_1(bstraw);
+		if (!Map.Read_Binary_1(bstraw)) { damaged_section = ISOMAPPACK1; }
 		staging_buffer.Unlock();
 	}
 	staging_buffer.Unlock();
@@ -3239,7 +3586,7 @@ void DisplayClass::Read_INI(CCINIClass const & ini)
 	len = ini.Get_UUBlock(ISOMAPPACK2, staging_buffer.Lock(), size);
 	if (len > 0) {
 		BufferStraw bstraw(staging_buffer.Lock(), len);
-		Map.Read_Binary_2(bstraw);
+		if (!Map.Read_Binary_2(bstraw)) { damaged_section = ISOMAPPACK2; }
 		staging_buffer.Unlock();
 	}
 	staging_buffer.Unlock();
@@ -3248,7 +3595,7 @@ void DisplayClass::Read_INI(CCINIClass const & ini)
 	len = ini.Get_UUBlock(ISOMAPPACK3, staging_buffer.Lock(), size);
 	if (len > 0) {
 		BufferStraw bstraw(staging_buffer.Lock(), len);
-		Map.Read_Binary_3(bstraw);
+		if (!Map.Read_Binary_3(bstraw)) { damaged_section = ISOMAPPACK3; }
 		staging_buffer.Unlock();
 	}
 	staging_buffer.Unlock();
@@ -3257,7 +3604,7 @@ void DisplayClass::Read_INI(CCINIClass const & ini)
 	len = ini.Get_UUBlock(ISOMAPPACK4, staging_buffer.Lock(), size);
 	if (len > 0) {
 		BufferStraw bstraw(staging_buffer.Lock(), len);
-		Map.Read_Binary_4(bstraw);
+		if (!Map.Read_Binary_4(bstraw)) { damaged_section = ISOMAPPACK4; }
 		staging_buffer.Unlock();
 	}
 	staging_buffer.Unlock();
@@ -3276,10 +3623,17 @@ void DisplayClass::Read_INI(CCINIClass const & ini)
 		len = ini.Get_UUBlock(ISOMAPPACK5, decoded.data(), static_cast<int>(decoded.size()));
 		if (len > 0 && static_cast<std::size_t>(len) < decoded.size()) {
 			BufferStraw bstraw(decoded.data(), len);
-			Map.Read_Binary_5(bstraw);
+			if (!Map.Read_Binary_5(bstraw)) { damaged_section = ISOMAPPACK5; }
 		} else if (len > 0) {
-			DebugString("IsoMapPack5 exceeds the maximum terrain payload; ignoring the section.\n");
+			DebugString("IsoMapPack5 exceeds the maximum terrain payload.\n");
+			damaged_section = ISOMAPPACK5;
 		}
+	}
+
+	if (damaged_section != NULL) {
+		DebugString("Scenario %s: the terrain data in [%s] is damaged.\n",
+			Scen->ScenarioName, damaged_section);
+		return(false);
 	}
 
 	Session.Update_Progress(68);
@@ -3294,7 +3648,7 @@ void DisplayClass::Read_INI(CCINIClass const & ini)
 
 	Map.Set_Local_Dimensions(LocalRect);
 
-	LastTheater = Scen->Theater;
+	return(true);
 }
 
 
@@ -3453,14 +3807,14 @@ int DisplayClass::Stash_Map_State(void * stash, int)
 		(*(unsigned char *)data) = cptr->IsIceGrowthAllowed;
 		data += sizeof(cptr->IsIceGrowthAllowed);
 
-		unsigned int tag = 0;
+		uintptr_t tag = 0;
 		if (cptr->Tag != NULL) {
 			if (cptr->Tag->Class != NULL) {
-				tag = (unsigned int)cptr->Tag->Class;
+				tag = (uintptr_t)cptr->Tag->Class;
 			}
 		}
 
-		(*(unsigned int *)data) = tag;
+		(*(uintptr_t *)data) = tag;
 		data += sizeof(tag);
 
 		cnum++;
@@ -3468,7 +3822,7 @@ int DisplayClass::Stash_Map_State(void * stash, int)
 	}
 	*nptr = cnum;
 
-	return(data - (unsigned char *)stash);
+	return((int)(data - (unsigned char *)stash));
 }
 
 
@@ -3539,7 +3893,7 @@ void DisplayClass::Restore_Map_State(void * stash)
 		cptr->IsIceGrowthAllowed = (*(unsigned char *)data);
 		data += sizeof(cptr->IsIceGrowthAllowed);
 
-		int tag = (*(unsigned int *)data);
+		uintptr_t tag = (*(uintptr_t *)data);
 		data += sizeof(tag);
 
 		cptr = Iterate();
@@ -3577,6 +3931,18 @@ void DisplayClass::All_To_Look(bool units_only, bool is_fog)
 			} else {
 				if (tech->RTTI == RTTI_BUILDING && Rule->IsAllyReveal && tech->House->Is_Ally(PlayerPtr)) {
 					tech->Look(is_fog, false);
+				}
+			}
+		}
+	}
+
+	// The original looks with grounded objects only, so fog regrowth covered the ground under flying aircraft.
+	if (Rule->AircraftLookPerCell) {
+		for (LayerType layer : { LAYER_AIR, LAYER_TOP }) {
+			for (int index = 0; index < Layer[layer].Count(); index++) {
+				TechnoClass * tech = Dynamic_Cast<TechnoClass *>(Layer[layer][index]);
+				if (tech != NULL && !tech->IsInLimbo && tech->House->Is_Player_Control() && tech->IsDiscoveredByPlayer) {
+					tech->Look(false, is_fog);
 				}
 			}
 		}
@@ -3722,23 +4088,18 @@ char const * DisplayClass::Help_Text(int id)
 	ObjectClass * object;
 	bool fog, shadow;
 
-	Map.Resolve_Point(Get_Mouse_Point() - TacticalRect.TopLeft, cell, coord, object, fog, shadow);
+	Map.Resolve_Point(Observer_Zoom_Screen_To_View(Get_Mouse_Point()) - TacticalRect.TopLeft, cell, coord, object, fog, shadow);
 
 	/*
 	**	Give a generic help message when over shadow terrain.
 	*/
-	if (!Map[coord].IsMapped && MainWindow) {
+	if (object == NULL && !Map[coord].IsMapped && MainWindow) {
 		return(Fetch_String(TXT_SHADOW));
 	}
 
 	TechnoClass * techno = Dynamic_Cast<TechnoClass *>(object);
-	if (techno != NULL && !techno->IsOwnedByPlayer) {
-		if (techno->Cloak == CLOAKED && !techno->Is_Sensed_By_Player()) {
-			return(NULL);
-		}
-		if (techno->TClass->IsInvisible) {
-			return(NULL);
-		}
+	if (techno != NULL && techno->Visual_Character() == VISUAL_HIDDEN) {
+		return(NULL);
 	}
 
 	/*
@@ -3775,6 +4136,14 @@ char const * DisplayClass::Help_Text(int id)
 								break;
 						}
 					}
+				}
+			}
+			if (object->RTTI == RTTI_BUILDING && text == object->Full_Name()) {
+				BuildingClass const * building = (BuildingClass const *)object;
+				// The label is a short identifier: the name and at most one state word, never a description.
+				char const * sensor_text = ThreatSensor_Help_Text(building, text);
+				if (sensor_text != NULL) {
+					text = sensor_text;
 				}
 			}
 		} else {
@@ -3919,7 +4288,14 @@ void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType acti
 	}
 
 	cell = Map.Clip_To_Map(cell);
-	WaypointClass * waypoint = PlayerPtr->Waypoint_At(cell);
+
+	/*
+	**	Attack-move (ordermode.h) is a patrol to the cell, never a waypoint patrol: a waypoint
+	**	there is not taken up, and only the units that take the order are marked as patrolling,
+	**	by their own action, so the rest of the group gets its plain order.
+	*/
+	bool const attack_move = Order_Attack_Move();
+	WaypointClass * waypoint = (attack_move || Order_Reverse_Move()) ? NULL : PlayerPtr->Waypoint_At(cell);
 	if (waypoint != NULL) {
 		PlayerPtr->Fetch_Waypoint_Data(waypoint, waypoint_path, waypoint_id);
 	}
@@ -3932,9 +4308,31 @@ void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType acti
 	}
 
 	if (object != NULL) {
+		bool group_attacks = false;
+		if (Rule->HealerEscort && !GameModes::Truce_Between(PlayerPtr, object)) {
+			for (index = 0; index < CurrentObject.Count() && !group_attacks; index++) {
+				FootClass const * foot = dynamic_cast<FootClass const *>(CurrentObject[index]);
+				if ((foot == NULL || !foot->Is_Escort_Healer()) && CurrentObject[index]->What_Action(object) == ACTION_ATTACK) {
+					group_attacks = true;
+				}
+			}
+		}
+
 		for (index = 0; index < CurrentObject.Count(); index++) {
 			ObjectClass * tobject = CurrentObject[index];
-			tobject->Active_Click_With(tobject->What_Action(object), object, false);
+			ActionType click = tobject->What_Action(object);
+			// No attacking, capturing or entering another player's things during a truce (gamemode.h).
+			if (GameModes::Truce_Between(tobject->Owner_HouseClass(), object)) {
+				click = ACTION_NONE;
+			}
+
+			// A healer that cannot act on the enemy escorts the group that attacks it (FootClass::Escort_Group_AI).
+			FootClass * healer = dynamic_cast<FootClass *>(tobject);
+			if (group_attacks && click == ACTION_ATTACK_SUPPORT && healer != NULL && healer->Is_Escort_Healer() && healer->Can_Player_Move()) {
+				healer->Player_Assign_Mission(MISSION_GUARD_AREA, healer, object);
+			} else {
+				tobject->Active_Click_With(click, object, false);
+			}
 			AllowVoice = false;
 		}
 	} else if (action == ACTION_MOVE || action == ACTION_PATROL_WAYPOINT) {
@@ -3964,7 +4362,7 @@ void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType acti
 
 			for (index = 0; index < movers.Count(); index++) {
 				distance_sorted.Add_Index(index + 1000 * Distance(movers[index]->Center_Coord(), anchor->PositionCoord), movers[index]);
-				if (action == ACTION_PATROL_WAYPOINT) {
+				if (action == ACTION_PATROL_WAYPOINT && !attack_move) {
 					((TechnoClass *)movers[index])->IsOnWaypointPatrol = true;
 				}
 			}

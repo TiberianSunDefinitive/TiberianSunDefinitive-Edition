@@ -14,6 +14,7 @@
 #include "diff.hh"
 #include "ini.h"
 
+#include <cstdlib>
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
@@ -135,10 +136,12 @@ void SpawnerConfigClass::Read_Slots(INIClass const & ini)
 			slot.Country = ini.Get_Int(section.c_str(), "Side", -1);
 			slot.Address = Read_Text(ini, section.c_str(), "Ip", slot.Address);
 			slot.Port = ini.Get_Int(section.c_str(), "Port", 0);
+			slot.TunnelId3 = (unsigned)std::strtoul(Read_Text(ini, section.c_str(), "TunnelId", "0").c_str(), nullptr, 10);
 		} else {
 			slot.Color = Read_Slot_Int(ini, "HouseColors", index, -1);
 			slot.Country = Read_Slot_Int(ini, "HouseCountries", index, -1);
 			slot.Handicap = Read_Slot_Int(ini, "HouseHandicaps", index, -1);
+			slot.Personality = Read_Slot_Int(ini, "HousePersonalities", index, -1);
 		}
 	}
 
@@ -233,6 +236,17 @@ SpawnerConfigClass::LaunchType SpawnerConfigClass::Launch_Type(void) const
 
 
 /// <summary>
+/// The seed the file asks the random number generator to start from. A missing key or zero asks
+/// for none, and the caller keeps what it had.
+/// </summary>
+/// <param name="fallback">The seed in force when the file names none.</param>
+int SpawnerConfigClass::Seed_Or(int fallback) const
+{
+	return(Seed != 0 ? Seed : fallback);
+}
+
+
+/// <summary>
 /// The identity of the match this file asks for. It covers every value the course of the
 /// match depends on and nothing merely displayed, so two machines handed the same match
 /// agree. The version comes first: one file read two ways is not one match.
@@ -262,9 +276,20 @@ int SpawnerConfigClass::Session_Identity_CRC(void) const
 	crc(UnitCount);
 	crc(AIPlayers);
 	crc(AIDifficulty);
+	crc(AIStyle);
+	crc(Ruleset.c_str());
+	crc(GameMode.c_str());
+	crc(TimeLimit);
+	crc(HordeSetup);
 	crc(AlliesAllowed);
 	crc(HarvesterTruce);
 	crc(FogOfWar);
+	crc(Shroud);
+	crc(Weather);
+	crc(IonStorms);
+	crc(SupportPowers);
+	crc(MultipleQueues);
+	crc(FriendlyFire);
 	crc(MCVRedeploy);
 	crc(Seed);
 	crc(TechLevel);
@@ -287,6 +312,7 @@ int SpawnerConfigClass::Session_Identity_CRC(void) const
 		crc(slot.Color);
 		crc(slot.Country);
 		crc(slot.Handicap);
+		crc(slot.Personality);
 		crc(slot.IsSpectator);
 		crc(slot.StartingPosition);
 
@@ -381,9 +407,17 @@ bool SpawnerConfigClass::Is_Playable(int countries, int colors, std::string & fa
 					TunnelAddress.c_str()));
 			}
 
-			if (!Is_Tunnel_Number(TunnelId)) {
+			if (TunnelVersion != 2 && TunnelVersion != 3) {
+				return(Fault(fault, "The tunnel speaks version %d, which this game does not.", TunnelVersion));
+			}
+
+			if (TunnelVersion == 2 && !Is_Tunnel_Number(TunnelId)) {
 				return(Fault(fault, "The tunnel knows this machine as %d, which is not a tunnel number.",
 					TunnelId));
+			}
+
+			if (TunnelVersion == 3 && TunnelId3 == 0) {
+				return(Fault(fault, "The version 3 tunnel was given no ID for this machine."));
 			}
 		} else if (ListenPort < 1 || ListenPort > 65535) {
 			return(Fault(fault, "This machine listens on port %d, which is not a port.", ListenPort));
@@ -453,7 +487,11 @@ bool SpawnerConfigClass::Is_Playable(int countries, int colors, std::string & fa
 			 * it either way.
 			 */
 			if (index != LocalSlot) {
-				if (TunnelPort != 0 && !Is_Tunnel_Number(slot.Port)) {
+				if (TunnelPort != 0 && TunnelVersion == 3 && slot.TunnelId3 == 0) {
+					return(Fault(fault, "The version 3 tunnel was given no ID for seat %d.", index + 1));
+				}
+
+				if (TunnelPort != 0 && TunnelVersion == 2 && !Is_Tunnel_Number(slot.Port)) {
 					return(Fault(fault, "The tunnel knows seat %d as %d, which is not a tunnel number.",
 						index + 1, slot.Port));
 				}
@@ -517,9 +555,22 @@ void SpawnerConfigClass::Read_INI(INIClass const & ini)
 	UnitCount = ini.Get_Int(SETTINGS, "UnitCount", UnitCount);
 	AIPlayers = ini.Get_Int(SETTINGS, "AIPlayers", AIPlayers);
 	AIDifficulty = ini.Get_Int(SETTINGS, "AIDifficulty", AIDifficulty);
+	AIStyle = ini.Get_Int(SETTINGS, "AIPersonality", AIStyle);
+	Ruleset = Read_Text(ini, SETTINGS, "Ruleset", Ruleset);
+	GameMode = Read_Text(ini, SETTINGS, "UIGameMode", GameMode);
+	TimeLimit = ini.Get_Int(SETTINGS, "TimeLimit", TimeLimit);
+	HordeSetup = ini.Get_Int(SETTINGS, "HordeSetup", HordeSetup);
 	AlliesAllowed = ini.Get_Bool(SETTINGS, "AlliesAllowed", AlliesAllowed);
 	HarvesterTruce = ini.Get_Bool(SETTINGS, "HarvesterTruce", HarvesterTruce);
 	FogOfWar = ini.Get_Bool(SETTINGS, "FogOfWar", FogOfWar);
+	Shroud = ini.Get_Bool(SETTINGS, "Shroud", Shroud);
+	Weather = ini.Get_Bool(SETTINGS, "Weather", Weather);
+	if (ini.Is_Present(SETTINGS, "IonStorms")) {
+		IonStorms = ini.Get_Bool(SETTINGS, "IonStorms", false) ? 1 : 0;
+	}
+	SupportPowers = ini.Get_Bool(SETTINGS, "SupportPowers", SupportPowers);
+	MultipleQueues = ini.Get_Bool(SETTINGS, "MultipleQueues", MultipleQueues);
+	FriendlyFire = ini.Get_Bool(SETTINGS, "FriendlyFire", FriendlyFire);
 	MCVRedeploy = ini.Get_Bool(SETTINGS, "MCVRedeploy", MCVRedeploy);
 	Seed = ini.Get_Int(SETTINGS, "Seed", Seed);
 	TechLevel = ini.Get_Int(SETTINGS, "TechLevel", TechLevel);
@@ -535,6 +586,8 @@ void SpawnerConfigClass::Read_INI(INIClass const & ini)
 	ListenPort = ini.Get_Int(SETTINGS, "Port", ListenPort);
 	TunnelAddress = Read_Text(ini, "Tunnel", "Ip", TunnelAddress);
 	TunnelPort = ini.Get_Int("Tunnel", "Port", TunnelPort);
+	TunnelVersion = ini.Get_Int("Tunnel", "Version", TunnelVersion);
+	TunnelId3 = (unsigned)std::strtoul(Read_Text(ini, SETTINGS, "TunnelId", "0").c_str(), nullptr, 10);
 
 	ConnTimeout = Clamp_Timeout(ini.Get_Int(SETTINGS, "ConnTimeout", ConnTimeout));
 	ReconnectTimeout = Clamp_Timeout(ini.Get_Int(SETTINGS, "ReconnectTimeout", ReconnectTimeout));

@@ -38,6 +38,17 @@ class MixFileClass : public Node<MixFileClass *>
 		static bool Cache(char const *filename, Buffer const * buffer=NULL);
 		static bool Offset(char const *filename, void ** realptr = 0, MixFileClass ** mixfile = 0, int * offset = 0, int * size = 0);
 		static void const * Retrieve(char const *filename);
+		static void const * Retrieve_Or_Loose(char const *filename);
+
+		// Returns a copy of one file from the named mixfile, which need not be registered (another
+		// theater's archive); the copy lives for the session and is never to be freed. NULL if
+		// either is missing.
+		static void const * Retrieve_From(char const * mixname, char const * filename, PKey const * key);
+
+		// Gives a file inside one particular mixfile a name of its own. Both game discs carry
+		// a file called INTRO.VQA, so only the first one registered can be found by that name;
+		// an alias lets the other be opened as well.
+		static void Alias(char const * name, char const * mixname, char const * realname);
 
 		struct SubBlock {
 			int CRC;				// CRC code for embedded file.

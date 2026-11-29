@@ -1,0 +1,3 @@
+# NOD_FLAG  (10.1s)  sources: MOVIES01/NOD_FLAG.VQA, MOVIES02/NOD_FLAG.VQA
+# dropped (hallucination): 0.00 7.00 Thank you for watching, and I'll see you in the
+# dropped (hallucination): 7.10 10.04 Thanks for watching!

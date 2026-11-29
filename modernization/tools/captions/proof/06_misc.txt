@@ -1,0 +1,7 @@
+@@ EVA
+# EVA installation video: only the clearly heard lines are captioned
+0.18 2.08 | EVA | Installing. Please stand by.
+29.60 37.50 | | ## UNCLEAR: spoken lines between about 29 s and 37 s are not intelligible (heard as "I'm sorry... You don't have a choice... It's not as much as a full counterattack"); not captioned. Second review: "I'm sorry" near 30 s and "...mounted a full counterattack" near 34-37 s recur; the montage may reuse GDI_M12A ("Nod's mounted a full counterattack", "I'm sorry, sir"); the repeated "no, no, no" some passes give is invented
+38.50 40.30 | EVA | Establishing battlefield control.
+40.60 43.30 | EVA | Stand by. Primary objectives achieved.
+46.60 47.90 | EVA | Welcome back, Commander.

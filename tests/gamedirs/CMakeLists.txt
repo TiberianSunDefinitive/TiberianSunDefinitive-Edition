@@ -4,6 +4,7 @@
 add_executable(GameDirs
     "${CMAKE_CURRENT_SOURCE_DIR}/gamedirscontract.cpp"
     "${CMAKE_SOURCE_DIR}/code/gamedirs.cpp"
+    "${CMAKE_SOURCE_DIR}/code/profile.cpp"
     "${CMAKE_SOURCE_DIR}/code/cdfile.cpp"
     "${CMAKE_SOURCE_DIR}/code/bfiofile.cpp"
     "${CMAKE_SOURCE_DIR}/code/rawfile.cpp"

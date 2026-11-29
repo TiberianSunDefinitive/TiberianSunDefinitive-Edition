@@ -1,0 +1,3 @@
+# N_LOGO_W  (12.1s)  sources: MOVIES01/N_LOGO_W.VQA, MOVIES02/N_LOGO_W.VQA
+0.00 11.22 | | Subtitles by the Amara .org  ## low-confidence 0.11
+# dropped (hallucination): 9.24 12.04 Thanks for watching!

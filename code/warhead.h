@@ -64,6 +64,18 @@ class WarheadTypeClass : public AbstractTypeClass
 
 		bool Read_INI(CCINIClass const & ini);
 
+		/// Takes TiberiumFriendlyHeal from the rules given, keeping the current value if they do not set it.
+		void Read_Tiberium_Friendly_Heal(CCINIClass const & ini);
+
+		// Takes SeedTiberium from the rules given, keeping the current value if they do not set it.
+		void Read_Seed_Tiberium(CCINIClass const & ini);
+
+		// Takes GarrisonDamage from the rules given, keeping the current value if they do not set it.
+		void Read_Garrison_Damage(CCINIClass const & ini);
+
+		// Takes VisceroidChance from the rules given, keeping the current value if they do not set it.
+		void Read_Visceroid_Chance(CCINIClass const & ini);
+
 		static WarheadTypeClass *Find_Or_Make(const char *name);
 		static WarheadTypeClass *From_Name(char const * name);
 
@@ -216,5 +228,87 @@ class WarheadTypeClass : public AbstractTypeClass
 		 * retaliates against the veinhole that owns the veins it is standing in.
 		 */
 		bool IsVeinhole;
+
+		/*
+		 * The share of the damage this warhead would deal that it instead restores to an object
+		 * Tiberium heals or cannot hurt (TechnoClass::Is_Tiberium_Friendly), whoever owns it.
+		 * Zero, the default, leaves such objects taking the damage as normal.
+		 */
+		double TiberiumFriendlyHeal;
+
+		/*
+		 * A projectile hit counts DamageScale times its damage through prone, veterancy, house
+		 * armour, armour and distance, then deals the result divided by DamageSplit; the remainder
+		 * is one more point with remainder in DamageSplit odds (a synced random roll). So small fast
+		 * shots average exactly one big shot, minimum damage included. Both one: whole points, as
+		 * the original game. Only Explosion_Damage scales, so direct Take_Damage callers must not
+		 * use a split warhead. A split above one also makes TechnoClass::Rearm_Delay and the anger
+		 * in TechnoClass::Take_Damage keep their fractions by chance.
+		 */
+		int DamageScale;
+		int DamageSplit;
+
+		/*
+		 * A detonation plants this Tiberium (SeedTiberium=) on every cell within SeedRadius of
+		 * the blast that can take it, at growth stage SeedStage. TIBERIUM_NONE plants nothing.
+		 */
+		int SeedTiberium;
+		int SeedRadius;
+		int SeedStage;
+
+		/*
+		 * The share of a hit's damage on a garrisoned building that each occupant also takes,
+		 * through its own armour (GarrisonDamage=, BuildingClass::Hurt_Garrison). Zero, the
+		 * default, leaves occupants untouched as the original game does.
+		 */
+		double GarrisonDamage;
+
+		/*
+		 * The percent chance that this warhead killing an infantryman leaves a baby visceroid on its
+		 * cell (VisceroidChance=). Zero, the default, never does. Read from the rules on every load,
+		 * not saved.
+		 */
+		int VisceroidChance;
+
+		/*
+		 * The least damage a close hit deals (MinDamage=). Negative, the default, uses
+		 * [CombatDamage] MinDamage=.
+		 */
+		int MinDamage;
+
+		/*
+		 * Damage through armour and distance is scaled by the entry for the kind of object hit
+		 * (InfantryModifier=, VehicleModifier=, AircraftModifier=, BuildingModifier=,
+		 * TerrainModifier=). One, the default, leaves damage alone; see damagekeys.h.
+		 */
+		double InfantryModifier;
+		double VehicleModifier;
+		double AircraftModifier;
+		double BuildingModifier;
+		double TerrainModifier;
+
+		/*
+		 * Whether a blast hurts objects of the side that fired it and its allies
+		 * (AffectsAllies=). A blast with no firing object always does.
+		 */
+		bool AffectsAllies;
+
+		/*
+		 * Whether a wall this warhead can already damage is destroyed outright however little
+		 * damage the hit carried (WallAbsoluteDestroyer=).
+		 */
+		bool IsWallAbsoluteDestroyer;
+
+		/// <summary>
+		/// Turns damage counted DamageScale times through the armour chain into the points dealt.
+		/// Consumes a synced random number when the division leaves a remainder.
+		/// </summary>
+		int Split_Damage(int damage) const;
+
+		/// <summary>
+		/// The modifier this warhead applies to damage dealt to the given kind of object; one
+		/// for any kind the five keys do not name.
+		/// </summary>
+		double Kind_Modifier(RTTIType rtti) const;
 
 };

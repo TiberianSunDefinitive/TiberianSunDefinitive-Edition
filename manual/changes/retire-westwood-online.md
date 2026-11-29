@@ -4,7 +4,7 @@ category: feature
 release: 0.2.0
 breaking: true
 migration:
-- Play over a network or in skirmish instead. A Westwood Online game can no longer be started, and the World Domination Tour it hosted can no longer be entered.
+- Play over a network or in skirmish instead. A Westwood Online game can no longer be started. The World Domination Tour is entered from the Firestorm menu as a local cycle; it no longer talks to that service.
 - Delete the `[WOnline]` section from `sun.ini`, along with `PreferredServer`, `Locale`, `StoreNick` and `LastNickSlot` from `[MultiPlayer]`, or leave them to be ignored.
 - Rebind whatever key was set to Page User. The command is gone, and the `[Hotkey]` entry naming it is ignored.
 targets:
@@ -46,9 +46,9 @@ through, listed games on and reported ladder results to has not answered for yea
 the login, lobby, ladder and paging screens are gone.
 
 The Internet button remains on the main menu and in the multiplayer game-type dialog, but
-it is disabled. So is the World Domination Tour button: the tour was reached over the same
-service, and while its screens and its maps are still in the game, no tour server can be
-asked for a campaign.
+it is disabled. The World Domination Tour button is live again on the Firestorm menu; the
+tour now builds a local cycle from the shipped world map instead of asking that service
+for a campaign.
 
 A network game is unaffected, and so is everything the game does with a match once it has
 started. The game still builds its results at the end of a match, describing the same

@@ -1,0 +1,4 @@
+# NOD02_SB  (6.4s)  sources: MOVIES02/NOD02_SB.VQA
+0.00 3.56 | | Sir, the Tacitus is gone. Vegas men must have grabbed it.
+3.66 5.68 | | Looks like they're gonna ship it via bullet train.
+#     alt large_novad_f: it. Looks like they're going to ship it via bullet train.

@@ -1,0 +1,10 @@
+; Chem Spray Infantry weapon
+[ChemSpray]
+Damage=20
+ROF=25
+Range=2.75
+Projectile=Invisible
+Speed=100
+Warhead=Chemical
+Report=FLAMTNK1
+AttachedParticleSystem=GasCloudSys

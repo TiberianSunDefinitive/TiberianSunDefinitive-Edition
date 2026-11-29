@@ -54,6 +54,7 @@
 #include "always.h"
 
 #include "anim.h"
+#include "framesmooth.h"
 
 #include "_bench.h"
 #include "_convert.h"
@@ -64,6 +65,8 @@
 #include "_surface.h"
 #include "_tactica.h"
 #include "animtype.h"
+#include "building.h"
+#include "structlights.h"
 #include "bench.h"
 #include "ccrand.h"
 #include "cell.h"
@@ -73,6 +76,7 @@
 #include "draw.h"
 #include "globals.h"
 #include "goptions.h"
+#include "gpusprite.h"
 #include "house.h"
 #include "incdec.h"
 #include "inline.h"
@@ -83,20 +87,101 @@
 #include "savestream.h"
 #include "scenario.h"
 #include "scheme.h"
+#include "damagefx.h"
+#include "devoptions.h"
+#include "renderinterp.h"
+#include "shaderfx.h"
 #include "session.h"
 #include "shapeset.h"
 #include "smudtype.h"
 #include "sun.h"
 #include "syncrechook.h"
+#include "spritefx.h"
 #include "tactical.h"
 #include "techno.h"
+#include "gamemode.h"
 #include "tiberium.h"
 #include "tracker.h"
 
 #include "bench.hh"
+#include "cloak.h"
+#include "spawner.h"
+#include "tibmix.h"
 
 #include <algorithm>
 #include <intrin.h>
+#include <unordered_map>
+
+
+struct SiloLookState
+{
+	float Share;
+	float Level;
+	int Blue;
+	int Stage;
+	unsigned Ms;
+};
+
+/// <summary>
+/// The palette remap that colours a silo's fill crystals by the Tiberium that silo holds
+/// (tibmix.h), or null when the animation is not a silo's fill or none of it is blue. The
+/// colour holds against small changes of the mix and fades on the render clock; stage is set
+/// to the fill stage to draw, held against rounding jitter, or left alone when no silo is found.
+/// Render only: reads the silo's storage.
+/// </summary>
+static unsigned char const * Silo_Fill_Remap(AnimClass const & anim, int & stage)
+{
+	static unsigned char tables[TibMix::FILL_COUNT + 1][256];
+	static bool built = false;
+	static std::unordered_map<BuildingClass const *, SiloLookState> states;
+	if (!built) {
+		for (int count = 0; count <= TibMix::FILL_COUNT; count++) {
+			TibMix::Build_Fill_Remap_Count(count, tables[count]);
+		}
+		built = true;
+	}
+
+	// Building animations are not attached to their building, so the silo is found under the fill.
+	Cell const at = anim.Center_Coord().As_Cell();
+	for (int dy = -1; dy <= 1; dy++) {
+		for (int dx = -1; dx <= 1; dx++) {
+			Cell const cell(at.X + dx, at.Y + dy);
+			if (!Map.Is_Valid(cell)) continue;
+			BuildingClass const * b = Map[cell].Cell_Building();
+			if (b == NULL || !b->Class->IsSiloDamage || b->Anims[BANIM_SPECIAL_ONE] != &anim) continue;
+			int const green = b->Storage.Get_Amount(0);
+			int const total = b->Storage.Get_Total_Amount();
+			float const share = (total > 0) ? (float)(total - green) / (float)total : 0.0f;
+			unsigned const now = Spawner_Render_Clock_Ms();
+
+			if (states.size() > 512) states.clear();
+			auto found = states.find(b);
+			if (found == states.end()) {
+				SiloLookState first;
+				first.Share = share;
+				first.Blue = TibMix::Target_Blue(share, 0);
+				first.Level = (float)first.Blue;
+				first.Stage = 0;
+				first.Ms = now;
+				found = states.emplace(b, first).first;
+			}
+			SiloLookState & state = found->second;
+			if (now != state.Ms) {
+				state.Share = TibMix::Hold_Share(state.Share, share);
+				state.Blue = TibMix::Target_Blue(state.Share, state.Blue);
+				state.Level = TibMix::Fade_Level(state.Level, state.Blue, (float)(now - state.Ms));
+				state.Ms = now;
+			}
+			if (b->Class->Capacity > 0) {
+				state.Stage = TibMix::Hold_Stage(state.Stage, 4.0f * (float)total / (float)b->Class->Capacity);
+				stage = state.Stage;
+			}
+			int const count = (int)(state.Level + 0.5f);
+			return (count <= 0) ? nullptr : tables[std::min(count, (int)TibMix::FILL_COUNT)];
+		}
+	}
+	return nullptr;
+}
 
 
 /***********************************************************************************************
@@ -152,7 +237,7 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	ShapeFlags(flags)
 {
 	Create_ID();
-	Sync_Record_Anim(*this, coord, (unsigned)(uintptr_t)_ReturnAddress());
+	Sync_Record_Anim(*this, coord, _ReturnAddress());
 	Anims.Add(this);
 	IsActive = true;
 
@@ -495,7 +580,86 @@ bool AnimClass::Render(Rect & rect, bool forced, bool extras_only) const
  *=============================================================================================*/
 void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
-	if (!IsInvisible && Class->DetailLevel <= Options.DetailLevel && (!IsFogged || !Class->IsShouldFogRemove)) {
+	// The dirt shader draws the dig effect on GPU frames; the animation object itself still runs.
+	if (Class != NULL && Rule != NULL && Class == Rule->Dig && ShaderFX::Replaces_Dig_Anim()) {
+		return;
+	}
+
+	// The shader wake of a hull, hover or levitating craft replaces the classic sprite on GPU frames; the animation still runs.
+	if (Class != NULL && Rule != NULL && Class == Rule->Wake && ShaderFX::Replaces_Wake_Anim(*this)) {
+		return;
+	}
+
+	// GPU world view: a fire is a shader flame sized and timed from the frame it replaces (shaderfx.cpp); the animation still runs.
+	if (Class != NULL && !IsBuildingAnim && Class->DetailLevel <= Options.DetailLevel && (!IsFogged || !Class->IsShouldFogRemove)
+		&& ShaderFX::Flame_Anim(*this, ZAdjust)) {
+		return;
+	}
+
+	// A small-arms hit on the ground is a shader puff and pock mark on GPU frames; the animation still runs.
+	if (DamageFX::Replaces_Hit_Anim(*this)) {
+		return;
+	}
+
+	if (IsBuildingAnim && xObject != NULL && xObject->RTTI == RTTI_BUILDING && MainWindow && !Debug_Map && ((TechnoClass *)xObject)->Visual_Character() == VISUAL_HIDDEN) {
+		return;
+	}
+
+	// GPU world view: a blinking light overlay goes dark with its structure on low power or EMP (render only).
+	if (GpuSprite_Skip_Cpu && IsBuildingAnim && xObject != NULL && xObject->RTTI == RTTI_BUILDING && ((BuildingClass const *)xObject)->Lights_Dark() && Structure_Overlay_Is_Light(static_cast<ShapeSet const *>(Get_Image_Data()), Structure_Overlay_Glow_Index(Class->IniName), Class->Start + (Class->LoopEnd > Class->LoopStart ? Class->LoopStart : 0), Class->Start + (Class->LoopEnd > Class->LoopStart ? Class->LoopEnd : Class->Stages))) {
+		return;
+	}
+
+	/*
+	 * GPU world view: a cloaked or fading building's animations are part of its one stealth
+	 * silhouette (cloak.h Gpu_Building_Group_Begin; nothing on any other frame).
+	 */
+	struct CloakGroupScope {
+		int Token;
+		~CloakGroupScope() { StealthEngineClass::Gpu_Building_Group_End(Token); }
+	} const cloak_scope{ (IsBuildingAnim && xObject != NULL && xObject->RTTI == RTTI_BUILDING) ? StealthEngineClass::Gpu_Building_Group_Begin((TechnoClass const *)xObject) : 0 };
+	(void)cloak_scope;
+
+	// GPU world view: the GDI Tech Center's dome animation is glass (spritefx.cpp).
+	struct DomeFxScope {
+		bool Tagged;
+		~DomeFxScope() { SpriteFx_Clear(Tagged); }
+	} const dome_scope{ IsBuildingAnim && xObject != NULL && xObject->RTTI == RTTI_BUILDING
+		&& SpriteFx_Tag_Dome_Anim(*static_cast<BuildingClass const *>(xObject), static_cast<ShapeSet const *>(Get_Image_Data())) };
+	(void)dome_scope;
+
+	// GPU world view: an explosion fireball burns brighter from its own art and cools toward smoke (shaderfx.cpp).
+	struct ExplosionFxScope {
+		bool Tagged;
+		~ExplosionFxScope() { SpriteFx_Clear(Tagged); }
+	} const explosion_scope{ !IsBuildingAnim && (ShaderFX::Tag_Fire_Anim(*this) || ShaderFX::Tag_Explosion_Anim(*this) || ShaderFX::Tag_Energy_Death_Anim(*this)) };
+	(void)explosion_scope;
+
+	// GPU world view: a building's animation holds its baked glowing pixels at its owner's glow level (tactical.cpp).
+	struct GlowScope {
+		bool Set;
+		~GlowScope() { if (Set) GpuSprite_Set_Emissive(0.0f); }
+	} const glow_scope{ [&]() {
+		if (!(GpuSprite_Skip_Cpu && IsBuildingAnim && xObject != NULL && xObject->RTTI == RTTI_BUILDING)) return false;
+		float const level = Gpu_Building_Glow_Level(static_cast<BuildingClass const *>(xObject));
+		if (level <= 0.0f) return false;
+		// Only a lamp-sized frame glows by day; a larger one's emissive pixels are lit windows and highlights.
+		GpuSprite_Set_Emissive(level, Structure_Frame_Is_Lamp_Sprite(static_cast<ShapeSet const *>(Get_Image_Data()), Class->Start + Fetch_Stage()));
+		return true;
+	}() };
+	(void)glow_scope;
+
+	/*
+	**	Stock TS culls an animation whose art DetailLevel exceeds the player's visual detail
+	**	setting. That hides about half of the building animations (power plant turbines,
+	**	factory/refinery/silo lights, helipad beacons...) at Low detail, leaving the bare body
+	**	frame so the structure looks frozen. A building's own animations are a handful of
+	**	sprites per structure and cost nothing on modern hardware, so they are always shown;
+	**	detail culling still applies to effects such as explosions and smoke.
+	*/
+	bool detail_ok = IsBuildingAnim || Class->DetailLevel <= Options.DetailLevel;
+
+	if (!IsInvisible && detail_ok && (!IsFogged || !Class->IsShouldFogRemove)) {
 		BStart(BENCH_ANIMS);
 		ShapeSet const * shapefile = (ShapeSet const *)Get_Image_Data();
 
@@ -571,8 +735,17 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 					convert = ColorSchemes[0]->Converter;
 				}
 				if (!Class->IsUseNormalLight) {
-					brightness = Map[Render_Coord().As_Cell()].Brightness;
+					brightness = Map[Render_Coord().As_Cell()].TileBrightness;
 				}
+			}
+
+			// A remap draws opaque, so a shadow or translucent draw keeps the art's own colours.
+			unsigned char const * fill_remap = NULL;
+			if (IsBuildingAnim && !IsAttachedToCell && !Class->IsVeins && AlternativeDrawer != NULL
+				&& (flags & (SHAPE_DARKEN|SHAPE_TRANSLUCENT75)) == 0) {
+				int silo_stage = -1;
+				fill_remap = Silo_Fill_Remap(*this, silo_stage);
+				if (silo_stage > 0 && silo_stage < Class->Stages) shapenum = Class->Start + silo_stage;
 			}
 
 			/*
@@ -583,22 +756,92 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, drawpoint, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), NULL, Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height));
 			}
 
-			if (Class->IsTiled) {
-				int frameheight = shapefile->Get_Rect(0).Height;
-				Point2D origin = point;
-				Point2D drawpoint = origin - Point2D(0, frameheight / 2);
-				bool done = false;
-				int height_offset = ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2;
-				while (!done) {
-					Draw_Shape(*LogicalSurface, *AnimDrawer, shapefile, shapenum, Point2D(origin.X, drawpoint.Y + Class->YDrawOffset), TacticalRect, flags, NULL, height_offset, ZGRAD_90DEG, brightness);
-					if (drawpoint.Y < 0) done = true;
-					height_offset -= frameheight;
-					drawpoint.Y -= frameheight;
+			/*
+			**	GPU world view: a radar dish turns smoothly (spritefx.h SpriteFx_Anim_Blends_Frames). Its current frame fades
+			**	out where the next one does not cover and the next frame is laid over at the share of the stage already run,
+			**	which cross-fades the two. Stage, timer, rate and step are only read. A disabled (unpowered) dish coasts to
+			**	its next frame within the step and stands there; the power's return then advances the stage to that same
+			**	frame at share 0.
+			*/
+			int dish_frame_b = -1;
+			float dish_share = 0.0f;
+			bool const soft_anim = !IsBuildingAnim && Delay == 0 && SpriteFx_Active() && FrameSmooth::Is_Soft_Anim(Class->IniName);
+			if (Options.SmoothStructureAnims && TranslucencyLevel == 0 && !Class->IsTiled && !Class->IsFlat && Fetch_Rate() > 0 && Fetch_Step() != 0
+				&& ((IsBuildingAnim && SpriteFx_Anim_Blends_Frames(*Class)) || soft_anim)) {
+				int const stage = Fetch_Stage();
+				int const next = FrameSmooth::Next_Stage(stage, Fetch_Step(), Class->Stages, Class->LoopStart - Class->Start, Class->LoopEnd - Class->Start,
+					Class->IsPingPong, IsBuildingAnim || Loops > 1);
+				int const frame_b = Class->Start + next;
+				// The damaged GDI dish has no Start, so its sweep runs through the healthy frames: never blend across that cut.
+				bool const cut = (Class->Start + stage >= Class->LoopStart) != (frame_b >= Class->LoopStart);
+				// The drawn timer runs from Rate - 1 down to 0; a disabled one stops at 0 and takes no render phase.
+				float const share = FrameSmooth::Blend_Share(Fetch_Rate(), Fetch_Timer(), RenderInterp::Alpha(), IsDisabled, Dev_Look(DEVLOOK_STRUCTURE_FX));
+				int const extra = FrameSmooth::Extra_Frame(Class->IniName, stage, share);
+				if (extra >= 0 && extra < shapefile->Get_Count()) {
+					shapenum = extra;
+				} else if (!cut && next >= 0 && next != stage && frame_b < shapefile->Get_Count() && share > 0.0f) {
+					dish_frame_b = frame_b;
+					dish_share = share;
 				}
-			} else if (Class->IsFlat) {
-				Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), NULL, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2, ZGRAD_GROUND, brightness);
-			} else {
-				Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), NULL, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2, ZGRAD_90DEG, brightness);
+			}
+
+			/*
+			**	GPU world view: a waterfall tile's attached animation gets falling streaks (spritefx.cpp).
+			*/
+			bool fall_fx = false;
+			int fall_cx = 0, fall_cy = 0;
+			int fall_frame_b = -1;
+			float fall_blend = 0.0f;
+			if (IsAttachedToCell) {
+				Cell const fall_cell = Render_Coord().As_Cell();
+				fall_cx = int(fall_cell.X);
+				fall_cy = int(fall_cell.Y);
+				int frame_a = shapenum, frame_b = shapenum;
+				float blend = 0.0f;
+				if (Class->LoopEnd - Class->LoopStart > 1 && SpriteFx_Active() && SpriteFx_Anim_Is_Waterfall(*Class)
+					&& SpriteFx_Waterfall_Frames(*shapefile, Class->LoopStart, Class->LoopEnd, frame_a, frame_b, blend)) {
+					shapenum = frame_a;
+					if (frame_b != frame_a && blend > 0.0f) {
+						fall_frame_b = frame_b;
+						fall_blend = blend;
+					}
+				}
+				fall_fx = SpriteFx_Tag_Waterfall(*Class, fall_cx, fall_cy, (fall_frame_b >= 0) ? 1.0f - fall_blend : 1.0f);
+			}
+
+			// The spray is two frames cross-faded: the second pass draws the frame being taken over to.
+			for (int pass = 0; pass < ((fall_frame_b >= 0) ? 2 : 1); ++pass) {
+				if (pass == 1) {
+					shapenum = fall_frame_b;
+					SpriteFx_Tag_Waterfall(*Class, fall_cx, fall_cy, fall_blend);
+				}
+
+				if (Class->IsTiled) {
+					int frameheight = shapefile->Get_Rect(0).Height;
+					Point2D origin = point;
+					Point2D drawpoint = origin - Point2D(0, frameheight / 2);
+					bool done = false;
+					int height_offset = ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2;
+					while (!done) {
+						Draw_Shape(*LogicalSurface, *AnimDrawer, shapefile, shapenum, Point2D(origin.X, drawpoint.Y + Class->YDrawOffset), TacticalRect, flags, NULL, height_offset, ZGRAD_90DEG, brightness);
+						if (drawpoint.Y < 0) done = true;
+						height_offset -= frameheight;
+						drawpoint.Y -= frameheight;
+					}
+				} else if (Class->IsFlat) {
+					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), fill_remap, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2, ZGRAD_GROUND, brightness);
+				} else {
+					bool const dish_fade = dish_frame_b >= 0 && SpriteFx_Tag_Frame_Fade(dish_share, *shapefile, dish_frame_b);
+					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), fill_remap, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2, ZGRAD_90DEG, brightness);
+					SpriteFx_Clear(dish_fade);
+				}
+				SpriteFx_Clear(fall_fx);
+			}
+
+			// The dish's next frame over the faded current one, one depth step nearer so it is not lost in a tie.
+			if (dish_frame_b >= 0 && SpriteFx_Tag_Frame_Blend(dish_share)) {
+				Draw_Shape(*LogicalSurface, *convert, shapefile, dish_frame_b, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), NULL, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 3, ZGRAD_90DEG, brightness);
+				SpriteFx_Clear(true);
 			}
 
 			if (Class->IsFlamingGuy && !IsFalling) {
@@ -681,7 +924,7 @@ BounceResultType AnimClass::Bounce_AI(void)
 				new AnimClass(Class->BounceAnim, Center_Coord());
 			}
 			if ((unsigned char)Class->BounceSound != UCHAR_MAX) {
-				Sound_Effect(Class->BounceSound, Center_Coord());
+				Sound_Effect(Class->BounceSound, Center_Coord(), WORLD_EXPLOSION);
 			}
 			ObjectClass * optr = Map[bounce.Get_Bounce_Coord()].Cell_Occupier();
 			while (optr != NULL) {
@@ -749,7 +992,7 @@ void AnimClass::AI(void)
 					Combat_Lighting(Bounce.Get_Bounce_Coord(), Class->Damage, Class->Warhead);
 				}
 				if (Class->ExpireSound != VOC_NONE) {
-					Sound_Effect(Class->ExpireSound, Center_Coord());
+					Sound_Effect(Class->ExpireSound, Center_Coord(), WORLD_EXPLOSION);
 				}
 			}
 
@@ -785,6 +1028,9 @@ void AnimClass::AI(void)
 								if (cellptr->Can_Tiberium_Germinate(NULL) && Class->TiberiumSpawnType != NULL) {
 									new OverlayClass(OverlayTypes[Class->TiberiumSpawnType->HeapID + Random_Pick(0, 3)], cellptr->Fetch_CellID());
 									cellptr->OverlayData = Random_Pick(0, 2);
+									if (cellptr->Tiberium_Type_Here() != TIBERIUM_NONE) {
+										Tiberiums[cellptr->Tiberium_Type_Here()]->Queue_Growth(cellptr->Fetch_CellID());
+									}
 									Rect overlayrect = cellptr->Overlay_Render_Rect();
 									overlayrect.Y -= TacticalRect.Y;
 									updaterect = Union(updaterect, overlayrect);
@@ -892,7 +1138,7 @@ void AnimClass::AI(void)
 					if (strcmp(Class->IniName, "INVISO") == 0) {
 						Explosion_Damage(Center_Coord(), damage, NULL, Rule->C4Warhead);
 					} else {
-						Explosion_Damage(Center_Coord(), damage, NULL, Rule->FlameDamage2);
+						Explosion_Damage(Center_Coord(), damage, NULL, (Class->Warhead != NULL && Rulesets::Is_Definitive()) ? Class->Warhead : Rule->FlameDamage2);
 					}
 					if (!IsActive) {
 						return;
@@ -970,6 +1216,9 @@ void AnimClass::AI(void)
 						Set_Stage(Class->Start);
 						Start();
 					} else {
+						if (Class->StopSound != VOC_NONE) {
+							Sound_Effect(Class->StopSound, Center_Coord(), WORLD_EXPLOSION);
+						}
 						Delete_Me();
 					}
 				}
@@ -1102,7 +1351,7 @@ void AnimClass::Start(void)
 		/*
 		**	Play the sound effect for this animation.
 		*/
-		Sound_Effect(Class->Sound, Center_Coord());
+		Sound_Effect(Class->Sound, Center_Coord(), WORLD_EXPLOSION);
 	}
 
 	/*
@@ -1585,7 +1834,8 @@ void AnimClass::Flaming_Guy_AI(void)
 		Set_Stage(stage + Frame / _frame_divisor % Class->RunningFrames);
 		return;
 	} else {
-		int stage = ((ShapeSet const *)Get_Image_Data())->Get_Count() / 2 - 1;
+		ShapeSet const * shape = (ShapeSet const *)Get_Image_Data();
+		int stage = (shape != NULL ? shape->Get_Count() : 0) / 2 - 1;
 		if (Fetch_Stage() >= stage) {
 			Delete_Me();
 		}

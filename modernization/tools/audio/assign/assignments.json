@@ -1,0 +1,154 @@
+{
+ "format": "sun-sound-assignments/1",
+ "saved": "2026-11-26T22:53:59",
+ "items": {
+  "type:APC": {
+   "kind": "vehicle",
+   "name": "Amphibious APC",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:TW_GDI_APC",
+     "voiceset:TW_GDI_APC",
+     "voiceset:TW_GDI_APC"
+    ],
+    "move": [],
+    "select": [],
+    "attack": []
+   }
+  },
+  "type:E1": {
+   "kind": "infantry",
+   "name": "Light Infantry",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:GDI_Officer",
+     "voiceset:GDI_Officer",
+     "voiceset:GDI_Elite",
+     "voiceset:GDI_Elite",
+     "voiceset:TW_GDI_Rifleman",
+     "voiceset:Nod_Soldier",
+     "voiceset:Nod_Soldier",
+     "voiceset:Nod_Elite"
+    ]
+   }
+  },
+  "type:ELCAD": {
+   "kind": "infantry",
+   "name": "Elite Cadre",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:TW_Nod_BlackHand",
+     "voiceset:TW_Nod_BlackHand"
+    ],
+    "select": []
+   }
+  },
+  "type:ENGINEER": {
+   "kind": "infantry",
+   "name": "Engineer",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:GDI_Engineer",
+     "voiceset:GDI_EliteEngineer",
+     "voiceset:TW_GDI_Engineer",
+     "voiceset:TW_GDI_Engineer",
+     "voiceset:Nod_Engineer",
+     "voiceset:TW_Nod_Saboteur",
+     "voiceset:TW_Nod_Saboteur"
+    ]
+   }
+  },
+  "type:GEXC": {
+   "kind": "?",
+   "name": "",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:GDI_EliteEngineer_Veh",
+     "voiceset:TW_GDI_Rig",
+     "voiceset:TW_GDI_Rig",
+     "voiceset:TW_GDI_Rig"
+    ]
+   }
+  },
+  "type:HARV": {
+   "kind": "vehicle",
+   "name": "Harvester",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:TW_GDI_Harvester",
+     "voiceset:TW_GDI_Harvester",
+     "voiceset:TW_GDI_Harvester",
+     "voiceset:Nod_Crew",
+     "voiceset:Nod_Crew",
+     "voiceset:Nod_Engineer_Veh",
+     "voiceset:TW_Nod_Harvester",
+     "voiceset:TW_Nod_Harvester",
+     "voiceset:TW_Nod_Harvester"
+    ]
+   }
+  },
+  "type:HVR": {
+   "kind": "vehicle",
+   "name": "Hover MLRS",
+   "note": "",
+   "done": true,
+   "slots": {
+    "voicesets": [
+     "voiceset:GDI_EliteGrenadier_Veh",
+     "voiceset:GDI_Elite_Veh",
+     "voiceset:GDI_EliteEngineer_Veh",
+     "voiceset:TW_GDI_TankCrew",
+     "voiceset:TW_GDI_TankCrew",
+     "voiceset:TW_GDI_Pitbull"
+    ]
+   }
+  },
+  "type:JUGG": {
+   "kind": "vehicle",
+   "name": "Juggernaut",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:TW_GDI_Juggernaut",
+     "voiceset:TW_GDI_Juggernaut",
+     "voiceset:TW_GDI_Juggernaut"
+    ]
+   }
+  },
+  "type:JUMPJET": {
+   "kind": "infantry",
+   "name": "Jumpjet Infantry",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:GDI_RocketElite"
+    ]
+   }
+  },
+  "type:WEEDGUY": {
+   "kind": "infantry",
+   "name": "Chem Spray Infantry",
+   "note": "",
+   "done": false,
+   "slots": {
+    "move": [],
+    "select": [],
+    "attack": []
+   }
+  }
+ }
+}

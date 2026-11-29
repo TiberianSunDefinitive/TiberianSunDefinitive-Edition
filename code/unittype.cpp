@@ -54,6 +54,7 @@
 #include "_mixfile.h"
 #include "_palette.h"
 #include "_rules.h"
+#include "animtype.h"
 #include "bsurface.h"
 #include "convert.h"
 #include "face.h"
@@ -109,6 +110,7 @@ UnitTypeClass::UnitTypeClass(char const * ininame) :
 	IsToVeinHarvest(false),
 	IsFireAnim(false),
 	IsTilter(true),
+	IsRestsOnGround(false),
 	DeathFrameRate(1),
 	IsLockTurret(false),
 	IsNoFireWhileMoving(false),
@@ -128,6 +130,10 @@ UnitTypeClass::UnitTypeClass(char const * ininame) :
 	DeathFrames(0),
 	MaxCharge(0),
 	StartCharge(0),
+	IsReverse(true),
+	IsCommandeerable(false),
+	TurretArc(0),
+	BarrelOffset(0, 0, 0),
 	StartStandFrame(-1),
 	StartWalkFrame(-1),
 	StartFiringFrame(-1),
@@ -376,6 +382,7 @@ bool UnitTypeClass::Read_INI(CCINIClass const & ini)
 		Speed = ini.Get_SpeedType(Name(), "SpeedType", Speed);
 
 		IsTilter = ini.Get_Bool(Name(), "IsTilter", IsTilter);
+		IsRestsOnGround = ini.Get_Bool(Name(), "RestsOnGround", IsRestsOnGround);
 		IsCarriesCrate = ini.Get_Bool(Name(), "CarriesCrate", IsCarriesCrate);
 		IsLockTurret = !IsTurretEquipped;
 		IsTooBigToFitUnderBridge = ini.Get_Bool(Name(), "TooBigToFitUnderBridge", IsTooBigToFitUnderBridge);
@@ -406,6 +413,10 @@ bool UnitTypeClass::Read_INI(CCINIClass const & ini)
 		IsMobileEMP = ini.Get_Bool(Name(), "IsMobileEMP", IsMobileEMP);
 		MaxCharge = ini.Get_Int(Name(), "MaxCharge", MaxCharge);
 		StartCharge = ini.Get_Int(Name(), "StartCharge", StartCharge);
+		IsReverse = ini.Get_Bool(Name(), "Reverse", IsReverse);
+		IsCommandeerable = ini.Get_Bool(Name(), "Commandeerable", IsCommandeerable);
+		TurretArc = std::clamp(ini.Get_Int(Name(), "TurretArc", TurretArc), 0, 180);
+		BarrelOffset = ArtINI.Get_Point(Graphic_Name(), "BarrelOffset", BarrelOffset);
 
 		if (FiringFrames > 0) {
 			StandingFrames = 1;
@@ -490,6 +501,15 @@ int UnitTypeClass::Repair_Step(void) const
 
 
 /// <summary>
+/// Does an EM pulse leave this type alone? Unset, a vehicle follows IsCoreDefender.
+/// </summary>
+bool UnitTypeClass::Is_Immune_To_EMP(void) const
+{
+	return(EMPImmunity::Resolve(IsImmuneToEMP, IsCoreDefender));
+}
+
+
+/// <summary>
 /// Fetches the persistent class identifier for the unit type.
 /// </summary>
 /// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
@@ -519,6 +539,15 @@ void UnitTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsNoFireWhileMoving);
 	crc(IsTilter);
 	crc(IsUseTurretShadow);
+	if (!IsReverse) {
+		crc(IsReverse);
+	}
+	if (IsCommandeerable) {
+		crc(IsCommandeerable);
+	}
+	if (TurretArc != 0) {
+		crc(TurretArc);
+	}
 }
 
 
@@ -578,6 +607,26 @@ void UnitTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(DeathFrameRate);
 	stream.Serialize(MaxCharge);
 	stream.Serialize(StartCharge);
+	// Excavator keys of saves 0x00020F to 0x000231, read and dropped; the animation pointer is not remapped.
+	if (stream.Is_Loading() && stream.Version() >= 0x00020F && stream.Version() < 0x000232) {
+		bool levels_terrain = false;
+		int level_rate = 0;
+		uint32_t level_anim = 0;
+		stream.Serialize(levels_terrain);
+		stream.Serialize(level_rate);
+		stream.Serialize_Bytes(&level_anim, sizeof(level_anim));
+		if (stream.Version() >= 0x000212) {
+			int level_charges = 0;
+			int level_cooldown = 0;
+			stream.Serialize(level_charges);
+			stream.Serialize(level_cooldown);
+		}
+	}
+	if (stream.Version() >= 0x000218) {
+		stream.Serialize(IsReverse);
+	} else if (stream.Is_Loading()) {
+		IsReverse = true;
+	}
 	stream.Serialize(FiringSyncFrame);
 	stream.Serialize(StartStandFrame);
 	stream.Serialize(StartWalkFrame);
@@ -588,6 +637,21 @@ void UnitTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(WalkFrames);
 	stream.Serialize(FiringFrames);
 	stream.Serialize(AltImageFile);
+	if (stream.Version() >= 0x000224) {
+		stream.Serialize(IsCommandeerable);
+	} else if (stream.Is_Loading()) {
+		IsCommandeerable = false;
+	}
+	if (stream.Version() >= 0x000226) {
+		stream.Serialize(TurretArc);
+	} else if (stream.Is_Loading()) {
+		TurretArc = 0;
+	}
+	if (stream.Version() >= 0x000233) {
+		stream.Serialize(BarrelOffset);
+	} else if (stream.Is_Loading()) {
+		BarrelOffset = TPoint3D<int>(0, 0, 0);
+	}
 }
 
 

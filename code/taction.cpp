@@ -44,6 +44,7 @@
 #include "always.h"
 
 #include "taction.h"
+#include "missiontrace.h"
 
 #include "_keyboar.h"
 #include "_map.h"
@@ -58,9 +59,11 @@
 #include "bullet.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "cheats.h"
 #include "combat.h"
 #include "empulse.h"
 #include "foot.h"
+#include "gamemode.h"
 #include "globals.h"
 #include "house.h"
 #include "houstype.h"
@@ -73,6 +76,7 @@
 #include "partsys.h"
 #include "reinf.h"
 #include "revent.h"
+#include "rulegate.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
@@ -533,6 +537,8 @@ bool TActionClass::operator() (HouseClass * house, ObjectClass * object, Trigger
 	Coord coord;
 
 	bool success = true;
+
+	MissionTrace::Log("  action %d value %d", (int)Action, (int)Data.Value);
 
 	/*
 	**	Ensure that the specified object is not actually dead. A dead object could
@@ -1080,19 +1086,31 @@ bool TActionClass::TAction_TURN_ON_ATTACHED(HouseClass * , ObjectClass * , Trigg
 }
 
 
+// Under the Definitive rules the object that sprang the trigger changes hands too; the original hands over only the tagged objects.
+static inline bool Change_House_Takes_Trigger_Object(void) { return(Rulesets::Is_Definitive()); }
+
+
 /// <summary>
 /// Hands the objects attached to the trigger over to another house.
-/// This routine handles the trigger action that captures the tagged units and buildings for
-/// the house named in the action data.
+/// The object that sprang the trigger is transferred as well as every tagged object the
+/// trigger is attached to.
 /// </summary>
 /// <returns>bool; Was anything captured?</returns>
-bool TActionClass::TAction_CHANGE_HOUSE(HouseClass * , ObjectClass * , TriggerClass * trig, Cell const & )
+bool TActionClass::TAction_CHANGE_HOUSE(HouseClass * , ObjectClass * object, TriggerClass * trig, Cell const & )
 {
 	bool success = false;
 
 	HouseClass * newowner = House_From_HousesType(Data.House);
 	if (newowner == NULL) {
 		return(false);
+	}
+
+	if (Change_House_Takes_Trigger_Object() && object != NULL && object->Is_Techno()) {
+		TechnoClass * techno = (TechnoClass *)object;
+		if (techno->IsActive && techno->IsDown && !techno->IsInLimbo) {
+			techno->Captured(newowner);
+			success = true;
+		}
 	}
 
 	for (int index = 0; index < Technos.Count(); index++) {
@@ -1163,7 +1181,9 @@ bool TActionClass::TAction_TEXT_TRIGGER(HouseClass * , ObjectClass * , TriggerCl
 	/*
 	**	Display a text message overlayed onto the tactical map.
 	*/
-	Session.Messages.Add_Message(NULL, 0, TutorialText[Data.Value], 0, TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), Rule->MessageDelay * TICKS_PER_MINUTE);
+	if (TutorialText.Is_Present(Data.Value)) {
+		Session.Messages.Add_Message(NULL, 0, TutorialText[Data.Value], 0, TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), Rule->MessageDelay * TICKS_PER_MINUTE);
+	}
 	return(true);
 }
 
@@ -1476,11 +1496,13 @@ bool TActionClass::TAction_PLAY_SOUND_RANDOM(HouseClass * , ObjectClass * , Trig
 	for (int index = 0; index < WAYPT_COUNT; index++) {
 		if (Scen->Is_Valid_Waypoint(index)) {
 			list[count++] = Scen->Get_Waypoint_Cell(index);
-			if (count == sizeof(list)) break;
+			if (count == ARRAY_SIZE(list)) break;
 		}
 	}
 
-	Sound_Effect(Data.Sound, Coord(list[Random_Pick(0, count-1)]));
+	if (count > 0) {
+		Sound_Effect(Data.Sound, Coord(list[Random_Pick(0, count - 1)]));
+	}
 	return(true);
 }
 
@@ -1503,7 +1525,7 @@ bool TActionClass::TAction_PLAY_SOUND_AT(HouseClass * , ObjectClass * , TriggerC
 /// </summary>
 bool TActionClass::TAction_PLAY_MUSIC(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
-	Theme.Queue_Song(Data.Theme);
+	Theme.Request_Mission_Song(Data.Theme);
 	return(true);
 }
 
@@ -1866,6 +1888,8 @@ bool TActionClass::TAction_RESIZE_PLAYER_VIEW(HouseClass * , ObjectClass * , Tri
 		Buildings[i]->Update_Radar_Position(true);
 	}
 
+	Cheats::Map_Resized();
+
 	Speak(VOX_NEW_TERRAIN);
 	return(true);
 }
@@ -2172,7 +2196,7 @@ bool TActionClass::TAction_ENABLE_TRIGGER(HouseClass * , ObjectClass * , Trigger
 {
 	if (Trigger != NULL && Trigger->Is_Enabled_At(Scen->Difficulty)) {
 		for (int index = 0; index < Triggers.Count(); index++) {
-			if (Triggers[index]->Class == Trigger) {
+			if (Triggers[index]->Class == Trigger && !(RuleGate::Enable_Trigger_Keeps_Timer() && Rule->EnableTriggerKeepsTimer && Triggers[index]->Is_Enabled())) {
 				Triggers[index]->Enable();
 			}
 		}
@@ -2303,6 +2327,7 @@ bool TActionClass::TAction_SET_AMBIENT_LIGHT(HouseClass * , ObjectClass * , Trig
 	if ( !IonStormClass::Is_Ion_Storm_Active() ) {
 		Scen->DesiredAmbientLight = Scen->AmbientLight;
 	}
+	IonStormClass::Weather_Script_Lighting(Scen->AmbientLight);
 	return(true);
 }
 

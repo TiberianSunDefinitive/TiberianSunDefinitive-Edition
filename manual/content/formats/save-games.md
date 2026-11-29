@@ -87,6 +87,13 @@ Development snapshots within one cycle share the stamp, and their save layouts
 may still differ. A listed save that was not made in a campaign is marked with a
 leading `*`.
 
+A reference from one object to another is stored as the address the target had
+when the game was saved, and the load maps it to the target's new address. Saves
+of the current format store each address in eight bytes on every build; earlier
+formats, written only by 32-bit builds, store four, and a 64-bit build reads
+those as well. A 32-bit build refuses a 64-bit build's save, whose addresses do
+not fit in four bytes.
+
 Beyond that stamp and the add-on the scenario declares, nothing about a save is measured against the game it is being loaded into. A save made under one set of rules and loaded under another is not detected, and the type definitions stored in the file are simply restored over the ones the rules built.
 
 Reading `CONTENTS` clears the scenario before it starts and gives up at the first record it cannot restore. A load that stops there fails, rather than carrying on into a scenario that was cleared and never refilled.

@@ -1,0 +1,24 @@
+# NOD_M05  (87.3s)  sources: MOVIES02/NOD_M05.VQA
+0.00 1.56 | | Encoded data burst downloading.
+2.08 7.76 | | The underground hangar you're about to enter houses an alien warship constructed at the end of the last war.
+9.56 13.92 | | The technology in this ship is more valuable to the Brotherhood than anything that has come before.
+15.52 16.78 | | Return it to me in Cairo.
+40.40 42.40 | | There's no warship here. It's gone.
+43.02 44.46 | | Incoming emergency message.
+44.86 46.10 | | Slavic, are you getting this?
+46.94 49.88 | | Vega? I borrowed this stupid ship.
+49.88 51.20 | | to  ## only heard by large_novad_f
+51.16 54.46 | | to settle an old score in South America, and we can't control it.
+55.99 59.55 | | Idiot. We're somewhere southwest of the Great Antilles.
+64.02 64.40 | | Mayday!
+64.78 65.34 | | Mayday!  ## only heard by large_novad_f
+65.59 65.97 | | Mayday!
+68.20 68.68 | | Mayday!  ## only heard by large_clips_f
+68.73 71.65 | | Khabal, inform Battle Grid Response. We are going to North America.
+71.91 73.17 | | And notify Kane.
+73.53 74.95 | | He will not be pleased.
+77.92 78.58 | | Vega's lucky.
+#     alt large_novad_f: If Vigor's lucky,
+78.72 80.34 | | he'll  ## only heard by large_novad_f
+80.02 80.98 | | He'll die in the crash.
+81.92 86.32 | | If GDI gets to that ship before... We will locate that craft before GDI.

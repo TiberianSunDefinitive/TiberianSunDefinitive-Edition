@@ -1,0 +1,12 @@
+# GDI_M02  (33.1s)  sources: MOVIES01/GDI_M02.VQA
+0.37 1.73 | | Nice job, McNeil.
+2.45 3.57 | | Nod is on the run.
+4.29 6.11 | | And I wish we could say the same for Phoenix.
+6.71 8.29 | | We just recovered this transmission.
+9.19 10.57 | | Smile for the camera, Commander.
+12.31 14.63 | | We must look our best when the Brotherhood comes to visit.
+15.80 17.62 | | The least you could do is wear a tie.
+18.22 20.60 | | That drug -dealing animal is... There you are.  ## low-confidence 0.06
+21.12 24.44 | | King of the eye candy trade. He's been dealing that poison for years.
+24.70 30.90 | | Looks to me like he's his own best customer. Get back there, take out the SAM sites, then destroy the Nod base.
+31.12 32.44 | | The Ava unit has the data.

@@ -1,0 +1,2 @@
+# NOWCNOT  (19.1s)  sources: MOVIES01/NOWCNOT.VQA, MOVIES02/NOWCNOT.VQA
+# dropped (hallucination): 10.88 19.10 Thank you for watching!

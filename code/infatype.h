@@ -119,6 +119,11 @@ class InfantryTypeClass : public TechnoTypeClass
 		bool IsEngineer;
 
 		/*
+		 * Set by CrateGoodie=yes. Only such types can appear in a squad crate.
+		 */
+		bool IsCrateGoodie;
+
+		/*
 		 * If this infantry type masquerades as somebody else, then this flag will be true. To
 		 * every house but its owner it is drawn and named as the Disguise rule's type, and no
 		 * enemy will willingly shoot at it.
@@ -165,6 +170,12 @@ class InfantryTypeClass : public TechnoTypeClass
 		 * Everyone else is snared in place and struggles for as long as the warhead specifies.
 		 */
 		bool IsWebImmune;
+
+		/*
+		 * If this infantry type may climb into an unarmed civilian vehicle (Commandeerable=) and
+		 * drive it for its house, then this flag will be true (Commandeer=).
+		 */
+		bool IsCommandeer;
 
 		/*
 		**	This is the explicit infantry type class constructor.

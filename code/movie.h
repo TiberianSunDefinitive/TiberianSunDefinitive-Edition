@@ -16,6 +16,9 @@
 #include "theme.hh"
 #include "vq.hh"
 
+#include <string>
+#include <vector>
+
 template<class T> class DynamicVectorClass;
 
 extern DynamicVectorClass<char const *> Movies;
@@ -25,4 +28,20 @@ void Play_Movie(VQType vq, ThemeType theme=THEME_NONE, bool clrscrn=true, bool s
 void Play_Ingame_Movie(VQType vq);
 void Pause_Ingame_Movie(bool pause);
 void Stop_Ingame_Movie(void);
+void Radar_Movie_Volume_Reset(void);
 bool Has_Ingame_Movies(void);
+
+// The movies the player has watched full screen since the log was last cleared, oldest first.
+// Between missions this is what the next briefing shows and replays, whichever screens came
+// in between.
+std::vector<std::string> const & Movie_Log(void);
+void Movie_Log_Clear(void);
+
+// Puts the log back as it was, from a copy taken earlier.
+void Movie_Log_Set(std::vector<std::string> const & movies);
+
+// Hidden diagnostics for [Debug] MovieParity: wait for the GPU read-backs to be logged, then end
+// the process.
+void Movie_Parity_List_Run(bool on);
+void Movie_Parity_Drain(void);
+void Movie_Parity_Exit(void);

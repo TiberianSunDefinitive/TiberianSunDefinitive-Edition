@@ -1,0 +1,30 @@
+E3 part-1 preview metrics (4x texels = 0.25 game px). foot = lowest opaque row, footx = mean x of the lowest 8 rows, bodyx = mean x of the whole figure.
+
+drawn     idle       f0   foot range 127..127 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   0.5 (incl. loop wrap)
+drawn     idle       f1   foot range 126..126 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   0.5 (incl. loop wrap)
+drawn     idle       f2   foot range 127..127 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   0.6 (incl. loop wrap)
+drawn     idle       f3   foot range 135..135 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   0.6 (incl. loop wrap)
+drawn     walk       f0   foot range 120..130 (+2.5 game px)  footx range  15.1  max footx step   8.6  max bodyx step   2.1 (incl. loop wrap)
+drawn     walk       f1   foot range 120..126 (+1.5 game px)  footx range  10.6  max footx step   6.9  max bodyx step   1.5 (incl. loop wrap)
+drawn     walk       f2   foot range 118..129 (+2.8 game px)  footx range  24.7  max footx step  15.4  max bodyx step   2.0 (incl. loop wrap)
+drawn     walk       f3   foot range 124..139 (+3.8 game px)  footx range  17.8  max footx step  10.9  max bodyx step   0.9 (incl. loop wrap)
+drawn     fire       f0   foot range 127..127 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   1.2 (incl. loop wrap)
+drawn     fire       f1   foot range 127..127 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   7.2 (incl. loop wrap)
+drawn     fire       f2   foot range 131..131 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   9.7 (incl. loop wrap)
+drawn     fire       f3   foot range 131..131 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   0.0 (incl. loop wrap)
+drawn     fireprone  f0   foot range 155..155 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   1.3 (incl. loop wrap)
+drawn     fireprone  f1   foot range 143..143 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   8.1 (incl. loop wrap)
+drawn     fireprone  f2   foot range 143..143 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step  12.8 (incl. loop wrap)
+drawn     fireprone  f3   foot range 149..149 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   0.0 (incl. loop wrap)
+mirrored  walk       f5   foot range 124..139 (+3.8 game px)  footx range  17.8  max footx step  10.9  max bodyx step   0.9 (incl. loop wrap)
+mirrored  walk       f6   foot range 118..129 (+2.8 game px)  footx range  24.7  max footx step  15.4  max bodyx step   2.0 (incl. loop wrap)
+mirrored  walk       f7   foot range 120..126 (+1.5 game px)  footx range  10.6  max footx step   6.9  max bodyx step   1.5 (incl. loop wrap)
+mirrored  fire       f5   foot range 131..131 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   0.0 (incl. loop wrap)
+mirrored  fire       f6   foot range 131..131 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   9.7 (incl. loop wrap)
+mirrored  fire       f7   foot range 127..127 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   7.2 (incl. loop wrap)
+mirrored  fireprone  f5   foot range 149..149 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   0.0 (incl. loop wrap)
+mirrored  fireprone  f6   foot range 143..143 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step  12.8 (incl. loop wrap)
+mirrored  fireprone  f7   foot range 143..143 (+0.0 game px)  footx range   0.0  max footx step   0.0  max bodyx step   8.1 (incl. loop wrap)
+
+FireUp flash frames (original sprite): [0, 0, 1, 1, 1, 0]
+FireProne flash frames (original sprite): [0, 0, 1, 1, 1, 0]

@@ -104,6 +104,10 @@ class ConvertClass
 
 		static void Reinitialize_Hicolor_Tables(int redleft, int redright, int greenleft, int greenright, int blueleft, int blueright);
 
+		int Intensity_Levels(void) const {return(IntensityLevels);}
+		void const * Intensity_Translator(void) const {return(IntensityTranslator);}
+		void const * Plain_Translator(void) const {return(Translator);}
+
 	protected:
 		/*
 		**	Bytes per pixel in screen format.

@@ -14,9 +14,15 @@
 #define INCLUDE_COM
 #include "always.h"
 
-#include "tactical.h"
+#include "frameprof.h"
+#include "shroudsync.h"
 
+#include "tactical.h"
+#include "viewdiag.h"
+
+#include "accessoptions.h"
 #include "_alpha.h"
+#include "_bench.h"
 #include "_convert.h"
 #include "_font.h"
 #include "_map.h"
@@ -29,12 +35,25 @@
 #include "alphashp.h"
 #include "anim.h"
 #include "animtype.h"
+#include "beacon.h"
+#include "bench.h"
 #include "building.h"
+#include "buildgrid.h"
+#include "buildplan.h"
+#include "paveplan.h"
+#include "rangering.h"
+#include "zonedraw.h"
+#include "rulegate.h"
+#include "gamemode.h"
 #include "builtype.h"
+#include "bsurface.h"
 #include "cell.h"
+#include "combatfx.h"
+#include "compositedirty.h"
 #include "convert.h"
 #include "coord.h"
 #include "data.h"
+#include "devoptions.h"
 #include "dialog.h"
 #include "display.h"
 #include "draw.h"
@@ -42,37 +61,2436 @@
 #include "fog.h"
 #include "font.h"
 #include "globals.h"
+#include "goptions.h"
+#include "groupselect.h"
 #include "house.h"
+#include "houstype.h"
 #include "incdec.h"
 #include "inline.h"
+#include "ion.h"
+#include "ioncharge.h"
+#include "unit.h"
+#include "unittype.h"
+#include "unitactivity.h"
+#include "infantry.h"
+#include "infatype.h"
+#include "vehiclelights_data.h"
+#include "vehiclelamps_data.h"
+#include "voxlib.h"
+#include "structlights.h"
+#include "structlamps_data.h"
+#include "blight.h"
+#include "shapeset.h"
+#include "rules.h"
+#include <unordered_map>
+#include <chrono>
+#include <cstdio>
 #include "ionblast.h"
 #include "isotype.h"
 #include "laser.h"
 #include "layer.h"
+#include "light.h"
 #include "mixfile.h"
 #include "mouse.h"
+#include "mapbounds.h"
+#include "observerzoom.h"
 #include "overtype.h"
 #include "ovrlight.h"
+#include "partsys.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scheme.h"
 #include "session.h"
+#include "cliffcollapse.h"
+#include "damagefx.h"
+#include "shaderfx.h"
+#include "shapeset.h"
+#include "spawner.h"
+#include "spritefx.h"
 #include "stimer.h"
 #include "sun.h"
 #include "terrain.h"
+#include "threatsensor.h"
+#include "tibflora.h"
+#include "tiberium.h"
 #include "terrtype.h"
 #include "vector.h"
 #include "vein.h"
+#include "wave.h"
 #include "waypoint.h"
 #include "zbuffer.h"
 
 #include "ramp.hh"
 #include "scrspeed.hh"
+#include "bench.hh"
 
+#include "opents/subsystems/clustered_lighting_bridge.hpp"
+#include "bgfxbackend.h"
+#include "gpucompare.h"
+#include "gpucfx.h"
+#include "gpulight.h"
+#include "gpumaterial.h"
+#include "voxtc.h"
+#include "_voxel.h"
+#include "gpupost.h"
+#include "gpusprite.h"
+#include "gputerrain.h"
+#include "renderinterp.h"
+#include "shroudfx.h"
+#include "stealthfx.h"
+#include "video.h"
+#include "wallrise.h"
+
+#include <cmath>
+#include <algorithm>
+#include <memory>
+#include <unordered_map>
 #include <utility>
 
 
+// Benchmark-only: cleared by SPAWN.INI [Benchmark] Phase1Opt=no so the Phase 1 render
+// optimisations can be checksummed against the original code paths. Never read from SUN.INI.
+bool Phase1_Optimisations = true;
+
+// Perf counters for the BENCH line (gscreen.cpp prints and clears them every 128 frames):
+// background passes that rebuilt the whole tile cache, and ones that rebuilt only dirty areas.
+int Tactical_Perf_FullRedraws = 0;
+int Tactical_Perf_DirtyRebuilds = 0;
+
 extern Point2D Lerp(Point2D const & a, Point2D const & b, float t);
+
+static opents::subsystems::ClusteredLightingBridge _LightingBridge;
+
+// Always null; RenderInterp::DrawOffset replaced it. Kept only until Draw_Shroud stops testing it.
+static ObjectClass const * _ActiveRenderingObject = nullptr;
+
+static int _LightingBridgeW = 0;
+static int _LightingBridgeH = 0;
+
+#if OPENTS_GPU_TERRAIN
+static int _LastTerrainCompareFrame = -1;
+static std::unique_ptr<BSurface> _CmpSurface;
+static std::unique_ptr<ZBuffer> _CmpDepth;
+#endif
+
+
+/*
+ * GPU world view (dx12_gpu_plan.md section 12, "closing the speed gap"): on the frames where the
+ * GPU draws the world (GpuSprite_Skip_Cpu) every pass is a full redraw, and nothing but the
+ * overlay writers touches the depth buffer and nothing but the alpha shapes the alpha buffer
+ * (tile and sprite draws record and return; with ShroudFX replacing the edges no shroud or fog
+ * shape is stamped). So after such a frame the depth buffer is 0xFFFF except under the
+ * composite's dirty tiles, and the alpha buffer 127 except under that frame's alpha shapes, and
+ * the next such frame resets only those pixels instead of filling 2 x 16 MB. The result is
+ * the same buffer content, pan origin and scroll as the full fill. A buffer pointer here is
+ * the buffer that holds that state; any other frame (view off, compare frame, a pan without a
+ * full redraw, a first render) clears it, so the next frame fills in full again.
+ */
+static ZBuffer * _SkipDepthClean = NULL;
+static ABuffer * _SkipAlphaClean = NULL;
+static std::vector<Rect> _SkipAlphaRects;		// Alpha buffer pixels the last skip frame's shapes may have changed.
+
+// [Debug] ShroudWalkLegacy=yes keeps the full per-cell shroud walk on every frame, for comparison.
+static bool Shroud_Walk_Legacy(void)
+{
+	static int setting = -1;
+	if (setting < 0) {
+		setting = ConfigINI.Get_Bool("Debug", "ShroudWalkLegacy", false) ? 1 : 0;
+	}
+	return(setting == 1);
+}
+
+static void Skip_Buffers_Forget(void)
+{
+	_SkipDepthClean = NULL;
+	_SkipAlphaClean = NULL;
+}
+
+/*
+ * Resets what the previous skip frame left in the depth buffer. False: fill it in full.
+ */
+static bool Skip_Depth_Reset(void)
+{
+	if (DepthBuffer == NULL || _SkipDepthClean != DepthBuffer) {
+		return(false);
+	}
+	Rect rects[CompositeDirtyGrid::MAX_OUT_RECTS];
+	int const count = CompositeDirty_Pending_Restore_Rects(TacticalRect, rects, CompositeDirtyGrid::MAX_OUT_RECTS);
+	if (count < 0) {
+		return(false);
+	}
+	Rect const whole(0, 0, TacticalRect.Width, TacticalRect.Height);
+	for (int i = 0; i < count; i++) {
+		Rect const r = Intersect(Rect(rects[i].X - TacticalRect.X, rects[i].Y - TacticalRect.Y, rects[i].Width, rects[i].Height), whole);
+		if (r.Is_Valid()) {
+			DepthBuffer->Fill(0xFFFFu, r);
+		}
+	}
+	return(true);
+}
+
+/*
+ * Resets what the previous skip frame's alpha shapes left in the alpha buffer. False: fill it
+ * in full.
+ */
+static bool Skip_Alpha_Reset(void)
+{
+	if (AlphaBuffer == NULL || _SkipAlphaClean != AlphaBuffer) {
+		return(false);
+	}
+	for (int i = 0; i < (int)_SkipAlphaRects.size(); i++) {
+		AlphaBuffer->Fill(127u, _SkipAlphaRects[i]);
+	}
+	return(true);
+}
+
+/*
+ * After a skip frame's full shroud pass: where AlphaShapeClass::Draw_All (and the dirty-area
+ * Draw_All calls after it) can have written, in buffer pixels. Draw_All writes inside the
+ * shape's frame 0 rectangle at DrawRect, clipped to the view; the union with DrawRect is kept
+ * as a margin. A shape it never reached still has no image and wrote nothing.
+ */
+static void Skip_Alpha_Note(int tacpixelx, int tacpixely)
+{
+	_SkipAlphaRects.clear();
+	Rect const whole(0, 0, TacticalRect.Width, TacticalRect.Height);
+	for (int i = 0; i < AlphaShapes.Count(); i++) {
+		AlphaShapeClass const * ashp = AlphaShapes[i];
+		if (ashp == NULL || ashp->IsToDelete || ashp->ImageData == NULL) {
+			continue;
+		}
+		Rect r1 = ashp->DrawRect;
+		r1 -= Point2D(tacpixelx, tacpixely);
+		r1 += TacticalRect.Top_Left();
+		Rect const sr = ashp->ImageData->Get_Rect(0);
+		Rect const shape(r1.X + sr.X, r1.Y + sr.Y, sr.Width, sr.Height);
+		Rect hit = Intersect(Union(r1, shape), TacticalRect);
+		if (hit.Is_Valid()) {
+			hit = Intersect(Rect(hit.X - TacticalRect.X, hit.Y - TacticalRect.Y, hit.Width, hit.Height), whole);
+			if (hit.Is_Valid()) {
+				_SkipAlphaRects.push_back(hit);
+			}
+		}
+	}
+}
+
+
+/*
+ * Soft light glows for the modern lighting pass, blended straight into the composite. The
+ * surfaces are always 565 (DSurface::PrimaryColorMode never changes). Each glow is an
+ * isometric ellipse half as tall as it is wide, weighted (1 - d^2)^2 and screen blended
+ * (dst + src * (255 - dst) / 256), so channels saturate smoothly instead of clipping.
+ */
+struct TacticalGlow {
+	int X;
+	int Y;
+	int Radius;
+	int Red;
+	int Green;
+	int Blue;
+};
+
+static const int MAX_TACTICAL_GLOWS = 768;
+static const int MAX_TRANSIENT_GLOWS = 96;
+static const int MAX_GLOW_RADIUS = 96;
+static const int MAX_SPORE_SOURCES = 256;
+
+static TacticalGlow _Glows[MAX_TACTICAL_GLOWS];
+static int _GlowCount = 0;
+
+static Coord _SporeSources[MAX_SPORE_SOURCES];
+static uint8_t _SporeSpecies[MAX_SPORE_SOURCES];
+
+
+/// <summary>
+/// Non-negative modulo, so patch anchors stay stable for cells left of or above the map origin.
+/// </summary>
+static inline int Cell_Mod(int value, int divisor)
+{
+	int const m = value % divisor;
+	return(m < 0 ? m + divisor : m);
+}
+
+/// <summary>
+/// Hash of absolute cell coordinates only, used to pick glows and spore emitters independently of the view.
+/// </summary>
+static inline unsigned int Cell_Hash(int x, int y)
+{
+	unsigned int h = static_cast<unsigned int>(x) * 73856093u ^ static_cast<unsigned int>(y) * 19349663u;
+	h ^= h >> 13;
+	h *= 0x85ebca6bu;
+	h ^= h >> 16;
+	h *= 0xc2b2ae35u;
+	h ^= h >> 15;
+	return(h);
+}
+
+/*
+ * Falloff indexed by normalised squared distance (0..256), so one table serves every radius.
+ * Precomputed ellipse spans remove per-scanline std::sqrt for smooth 60+ FPS rendering.
+ */
+static unsigned short _GlowFalloff[257];
+static short _EllipseSpan[MAX_GLOW_RADIUS + 1][MAX_GLOW_RADIUS / 2 + 1];
+static bool _GlowFalloffReady = false;
+
+
+static void Glow_Build_Falloff(void)
+{
+	for (int i = 0; i <= 256; i++) {
+		int const t = 256 - i;
+		_GlowFalloff[i] = static_cast<unsigned short>((t * t) >> 8);
+	}
+	for (int rx = 0; rx <= MAX_GLOW_RADIUS; rx++) {
+		int const ry = std::max(1, rx / 2);
+		for (int dy = 0; dy <= ry; dy++) {
+			float const row = static_cast<float>(dy * dy) / static_cast<float>(ry * ry);
+			if (row >= 1.0f) {
+				_EllipseSpan[rx][dy] = 0;
+			} else {
+				_EllipseSpan[rx][dy] = static_cast<short>(static_cast<float>(rx) * std::sqrt(1.0f - row));
+			}
+		}
+	}
+	_GlowFalloffReady = true;
+}
+
+
+/// <summary>
+/// Builds a glow record from a composite pixel position, a radius and a colour. Returns false
+/// if the glow would be too faint or lies entirely outside the clip rectangle.
+/// </summary>
+static bool Glow_Make(TacticalGlow & glow, Point2D const & center, int radius, float red, float green, float blue, float strength, Rect const & clip)
+{
+	radius = std::clamp(radius, 0, MAX_GLOW_RADIUS);
+	if (radius < 3) {
+		return(false);
+	}
+
+	int const half_h = radius / 2;
+	if (center.X + radius < clip.X || center.X - radius >= clip.X + clip.Width ||
+		center.Y + half_h < clip.Y || center.Y - half_h >= clip.Y + clip.Height) {
+		return(false);
+	}
+
+	float const peak = std::clamp(strength, 0.0f, 1.0f) * 255.0f;
+	glow.X = center.X;
+	glow.Y = center.Y;
+	glow.Radius = radius;
+	glow.Red = static_cast<int>(std::clamp(red, 0.0f, 1.0f) * peak);
+	glow.Green = static_cast<int>(std::clamp(green, 0.0f, 1.0f) * peak);
+	glow.Blue = static_cast<int>(std::clamp(blue, 0.0f, 1.0f) * peak);
+	return((glow.Red | glow.Green | glow.Blue) >= 4);
+}
+
+
+/// <summary>
+/// Blends one glow into a locked 565 buffer, clipped to the rectangle given.
+/// </summary>
+static void Glow_Draw(unsigned short * buffer, int pitch, Rect const & clip, TacticalGlow const & glow)
+{
+	/*
+	 * The glow is an ellipse rx by rx/2 and touches only pixels strictly inside it; rows and
+	 * spans are clipped to the ellipse first and to 'clip' second, so no input can widen the
+	 * write into a box. 64-bit intermediates keep the fixed point terms exact for any radius.
+	 */
+	int const rx = std::clamp(glow.Radius, 0, MAX_GLOW_RADIUS);
+	if (rx < 2 || !clip.Is_Valid()) {
+		return;
+	}
+	int const ry = std::max(1, rx / 2);
+	int const top = std::max(glow.Y - ry, clip.Y);
+	int const bottom = std::min(glow.Y + ry, clip.Y + clip.Height - 1);
+	if (top > bottom) {
+		return;
+	}
+
+	long long const one = 256LL << 16;
+	long long const kx = one / (static_cast<long long>(rx) * rx);
+	long long const ky = one / (static_cast<long long>(ry) * ry);
+
+	for (int y = top; y <= bottom; y++) {
+		int const abs_dy = std::abs(y - glow.Y);
+		if (abs_dy > ry) {
+			continue;
+		}
+		int const half = _EllipseSpan[rx][abs_dy];
+		if (half <= 0) {
+			continue;
+		}
+
+		long long const dy = abs_dy;
+		long long const row = dy * dy * ky;
+		int const left = std::max(glow.X - half, clip.X);
+		int const right = std::min(glow.X + half, clip.X + clip.Width - 1);
+		if (left > right) {
+			continue;
+		}
+
+		unsigned short * line = reinterpret_cast<unsigned short *>(reinterpret_cast<char *>(buffer) + static_cast<ptrdiff_t>(y) * pitch);
+		for (int x = left; x <= right; x++) {
+			long long const dx = x - glow.X;
+			long long const d2 = (row + dx * dx * kx) >> 16;
+			if (d2 >= 256) {
+				continue;
+			}
+			int const w = _GlowFalloff[d2];
+			int const ar = (glow.Red * w) >> 8;
+			int const ag = (glow.Green * w) >> 8;
+			int const ab = (glow.Blue * w) >> 8;
+			if ((ar | ag | ab) == 0) {
+				continue;
+			}
+
+			unsigned int const p = line[x];
+			int const r8 = (p >> 8) & 0xF8;
+			int const g8 = (p >> 3) & 0xFC;
+			int const b8 = (p << 3) & 0xF8;
+			int const nr = r8 + ((ar * (255 - r8)) >> 8);
+			int const ng = g8 + ((ag * (255 - g8)) >> 8);
+			int const nb = b8 + ((ab * (255 - b8)) >> 8);
+			line[x] = static_cast<unsigned short>(((nr & 0xF8) << 8) | ((ng & 0xFC) << 3) | (nb >> 3));
+		}
+	}
+}
+
+
+
+/*
+ * Ground light occlusion (render only). Structures are part of the cached ground picture the
+ * ground lights are blended into, so without this a light behind a building would shine through
+ * it. Each frame a quarter resolution mask records, per 4x4 pixels, which structure's art covers
+ * that spot (the frontmost one); a light whose ground point lies behind that structure (inside
+ * the quarter-plane behind its foundation's front corner) leaves those pixels alone, while a light
+ * in front of it falls on the structure's face, a little dimmer, as light bouncing off the wall.
+ */
+struct GroundOccluder { int X1; int Y1; int X0; int Y0; };		// Foundation front corner, and back (top left) corner, in leptons.
+
+/// <summary>
+/// How much of a light at (light_x, light_y) reaches a structure's face: 0..256.
+/// In front of the structure: its face is lit (a little less than open ground unless full_on_face).
+/// Over its footprint (a unit crossing it, a pool landing on it): lit in full.
+/// Just behind it: only a faint bounce on the structure; further behind: hidden.
+/// </summary>
+static inline int Occluder_Weight(GroundOccluder const & o, int light_x, int light_y, bool full_on_face)
+{
+	if (light_x >= o.X1 || light_y >= o.Y1) return(full_on_face ? 256 : 230);
+	if (light_x >= o.X0 && light_y >= o.Y0) return(256);
+	int const margin = 384;
+	if (light_x >= o.X0 - margin && light_y >= o.Y0 - margin) return(60);
+	return(0);
+}
+static std::vector<unsigned short> _GroundOcc;
+static std::vector<GroundOccluder> _GroundOccluders;
+static Rect _GroundOccRect;
+static int _GroundOccW = 0;
+static int _GroundOccH = 0;
+
+
+static void Glow_Draw_Occluded(unsigned short * buffer, int pitch, Rect const & clip, TacticalGlow const & glow, int light_x, int light_y)
+{
+	int const rx = std::clamp(glow.Radius, 0, MAX_GLOW_RADIUS);
+	if (rx < 2 || !clip.Is_Valid()) {
+		return;
+	}
+	int const ry = std::max(1, rx / 2);
+	int const top = std::max(glow.Y - ry, clip.Y);
+	int const bottom = std::min(glow.Y + ry, clip.Y + clip.Height - 1);
+	if (top > bottom) {
+		return;
+	}
+	bool const masked = !_GroundOcc.empty();
+
+	long long const one = 256LL << 16;
+	long long const kx = one / (static_cast<long long>(rx) * rx);
+	long long const ky = one / (static_cast<long long>(ry) * ry);
+
+	for (int y = top; y <= bottom; y++) {
+		int const abs_dy = std::abs(y - glow.Y);
+		if (abs_dy > ry) continue;
+		int const half = _EllipseSpan[rx][abs_dy];
+		if (half <= 0) continue;
+		long long const row = static_cast<long long>(abs_dy) * abs_dy * ky;
+		int const left = std::max(glow.X - half, clip.X);
+		int const right = std::min(glow.X + half, clip.X + clip.Width - 1);
+		if (left > right) continue;
+
+		int const qy = (y - _GroundOccRect.Y) >> 2;
+		unsigned short const * occ_row = (masked && qy >= 0 && qy < _GroundOccH) ? &_GroundOcc[size_t(qy) * size_t(_GroundOccW)] : NULL;
+
+		unsigned short * line = reinterpret_cast<unsigned short *>(reinterpret_cast<char *>(buffer) + static_cast<ptrdiff_t>(y) * pitch);
+		for (int x = left; x <= right; x++) {
+			long long const dx = x - glow.X;
+			long long const d2 = (row + dx * dx * kx) >> 16;
+			if (d2 >= 256) continue;
+			int w = _GlowFalloff[d2];
+
+			if (occ_row != NULL) {
+				int const qx = (x - _GroundOccRect.X) >> 2;
+				if (qx >= 0 && qx < _GroundOccW && occ_row[qx] != 0) {
+					GroundOccluder const & o = _GroundOccluders[occ_row[qx] - 1];
+					w = (w * Occluder_Weight(o, light_x, light_y, false)) >> 8;
+					if (w <= 0) continue;	// Behind this structure: hidden by it.
+				}
+			}
+
+			int const ar = (glow.Red * w) >> 8;
+			int const ag = (glow.Green * w) >> 8;
+			int const ab = (glow.Blue * w) >> 8;
+			if ((ar | ag | ab) == 0) continue;
+			unsigned int const p = line[x];
+			int const r8 = (p >> 8) & 0xF8;
+			int const g8 = (p >> 3) & 0xFC;
+			int const b8 = (p << 3) & 0xF8;
+			int const nr = r8 + ((ar * (255 - r8)) >> 8);
+			int const ng = g8 + ((ag * (255 - g8)) >> 8);
+			int const nb = b8 + ((ab * (255 - b8)) >> 8);
+			line[x] = static_cast<unsigned short>(((nr & 0xF8) << 8) | ((ng & 0xFC) << 3) | (nb >> 3));
+		}
+	}
+}
+
+
+/*
+ * Shaped lights (render only), drawn after the ground glows through the same occlusion mask:
+ *  - a flare: a small round light where a lamp physically is on a structure, a tight core and
+ *    a faint halo (two records), optionally with a short horizontal lens streak. It is never
+ *    hidden by its own structure (its light point sits on that structure's front corner) and
+ *    keeps full strength on it; a structure standing in front of it does hide it.
+ *  - a spot: an iso ellipse lit evenly to a short soft rim, for the light tower's pool.
+ */
+struct ShapedLight
+{
+	int X, Y, RX, RY;		// Composite pixels.
+	int Red, Green, Blue;	// Peak 0..255.
+	int LightX, LightY;		// World point the light stands for (occlusion).
+	bool Flare;				// Flare falloff and full strength on its own structure; else spot.
+	bool Streak;			// Add a horizontal lens streak (flares only).
+};
+static std::vector<ShapedLight> _ShapedLights;
+
+
+static inline void Screen_Blend(unsigned short & pixel, int ar, int ag, int ab)
+{
+	unsigned int const p = pixel;
+	int const r8 = (p >> 8) & 0xF8;
+	int const g8 = (p >> 3) & 0xFC;
+	int const b8 = (p << 3) & 0xF8;
+	int const nr = r8 + ((ar * (255 - r8)) >> 8);
+	int const ng = g8 + ((ag * (255 - g8)) >> 8);
+	int const nb = b8 + ((ab * (255 - b8)) >> 8);
+	pixel = static_cast<unsigned short>(((nr & 0xF8) << 8) | ((ng & 0xFC) << 3) | (nb >> 3));
+}
+
+
+/// <summary>
+/// Is a light standing at (light_x, light_y) hidden at composite pixel (x, y) by a structure?
+/// Returns 0 hidden, 256 open ground, or a lower weight on a structure's face it lights.
+/// </summary>
+static inline int Occlusion_Weight(int x, int y, int light_x, int light_y, bool full_on_face)
+{
+	if (_GroundOcc.empty()) return(256);
+	int const qx = (x - _GroundOccRect.X) >> 2;
+	int const qy = (y - _GroundOccRect.Y) >> 2;
+	if (qx < 0 || qy < 0 || qx >= _GroundOccW || qy >= _GroundOccH) return(256);
+	unsigned short const id = _GroundOcc[size_t(qy) * size_t(_GroundOccW) + size_t(qx)];
+	if (id == 0) return(256);
+	GroundOccluder const & o = _GroundOccluders[id - 1];
+	return(Occluder_Weight(o, light_x, light_y, full_on_face));
+}
+
+
+static void Shaped_Draw(unsigned short * buffer, int pitch, Rect const & clip, ShapedLight const & s)
+{
+	int const rx = std::max(1, s.RX);
+	int const ry = std::max(1, s.RY);
+	int const top = std::max(s.Y - ry, clip.Y);
+	int const bottom = std::min(s.Y + ry, clip.Y + clip.Height - 1);
+	int const left = std::max(s.X - rx, clip.X);
+	int const right = std::min(s.X + rx, clip.X + clip.Width - 1);
+	float const irx2 = 1.0f / float(rx * rx);
+	float const iry2 = 1.0f / float(ry * ry);
+
+	for (int y = top; y <= bottom; y++) {
+		unsigned short * line = reinterpret_cast<unsigned short *>(reinterpret_cast<char *>(buffer) + static_cast<ptrdiff_t>(y) * pitch);
+		float const dy2 = float((y - s.Y) * (y - s.Y)) * iry2;
+		for (int x = left; x <= right; x++) {
+			float const d2 = float((x - s.X) * (x - s.X)) * irx2 + dy2;
+			if (d2 >= 1.0f) continue;
+			float w;
+			if (s.Flare) {
+				float const t = 1.0f - std::sqrt(d2);
+				w = t * t * t;
+			} else {
+				float const d = std::sqrt(d2);
+				w = d <= 0.82f ? 1.0f : 1.0f - (d - 0.82f) / 0.18f;
+				w = w * w * (3.0f - 2.0f * w);
+			}
+			int wi = int(w * 256.0f);
+			if (wi <= 0) continue;
+			wi = (wi * Occlusion_Weight(x, y, s.LightX, s.LightY, s.Flare)) >> 8;
+			if (wi <= 0) continue;
+			Screen_Blend(line[x], (s.Red * wi) >> 8, (s.Green * wi) >> 8, (s.Blue * wi) >> 8);
+		}
+	}
+
+	if (s.Flare && s.Streak && s.Y >= clip.Y && s.Y < clip.Y + clip.Height) {
+		int const len = rx * 3;
+		unsigned short * line = reinterpret_cast<unsigned short *>(reinterpret_cast<char *>(buffer) + static_cast<ptrdiff_t>(s.Y) * pitch);
+		for (int x = std::max(s.X - len, clip.X); x <= std::min(s.X + len, clip.X + clip.Width - 1); x++) {
+			float const t = 1.0f - float(std::abs(x - s.X)) / float(len);
+			int wi = int(t * t * 110.0f);
+			wi = (wi * Occlusion_Weight(x, s.Y, s.LightX, s.LightY, true)) >> 8;
+			if (wi <= 0) continue;
+			Screen_Blend(line[x], (s.Red * wi) >> 8, (s.Green * wi) >> 8, (s.Blue * wi) >> 8);
+		}
+	}
+}
+
+/*
+ * GPU world view light pass (gpulight.h, modernization/docs/gpu_lighting.md). Render-only. On
+ * frames the GPU draws the world (GpuSprite_Skip_Cpu) in Modern HD, the ground lights and the
+ * transient glows gathered below go to the light pass as world lights instead of glows: the
+ * same sources, positions, colours and strengths, now applied per pixel at each pixel's world
+ * position. Units, infantry and aircraft are lit per object from the same lights (they write no
+ * depth of their own). Off (view off, compare frames, Classic): nothing here runs.
+ */
+struct GpuGroundLightCtx {
+	void const * Owner = NULL;		// The structure the light stands for (per-object occlusion), or NULL.
+	bool OnGround = false;			// Put the light on the ground under its point.
+	bool Pool = false;				// A headlight pool: the beam fields below apply.
+	float LampX = 0.0f, LampY = 0.0f, LampZ = 0.0f, Cut = 1.0e9f, DirX = 0.0f, DirY = 0.0f, Slope = 0.0f, Start = 0.0f;
+	// Shadows (gpulight.h GPU_LIGHT_SHADOW): the source's height above the light's point and the
+	// radius round it where occluders do not count. Owner structures set both; else unit lamps.
+	float ShadowLift = GpuLightLook::SHADOW_UNIT_LIFT;
+	float Clear = 0.0f;
+	float OwnRadius = 0.0f;			// A structure's own light: its footprint radius (gpulight.h GpuWorldLight).
+	float Lift = 0.0f;				// Height of the source above the ground at its point, leptons (OnGround only).
+	float ShadowOff = 0.0f;			// Share of its traced shadows left out (gpulight.h GpuWorldLight).
+};
+
+static bool _GpuLights = false;							// This frame's lights go to the light pass.
+static std::vector<GpuWorldLight> _GpuObjLights;		// The WORLD list without flares, for the per-object light.
+static std::vector<void const *> _GpuObjOwners;
+static std::vector<int> _GpuObjIndex;					// Each one's index in the WORLD list (-1: dropped), for unit shadows.
+static std::vector<GpuWorldLight> _GpuTibLights;		// Tiberium lights (gathered after the objects: used one frame late).
+static const float GPU_LIGHT_OBJECT_GAIN = 2.0f;		// Object colour x (1 + gain x light), light combined as the screen blend.
+static const float GPU_LIGHT_POINT_KZ = 2.0f;			// Height distance counts double for ground lights: pools stop at cliffs.
+static const float GPU_LIGHT_LEPTONS_PER_PX = 256.0f / 33.94f;	// Ground radius per pixel of glow half width.
+
+
+/// <summary>
+/// The water treatment's clock (docs/gpu_water_stealth.md section 3): game frames, carried
+/// between ticks by the render interpolation, so it runs with the game and holds still while the
+/// game is paused. Render-only; read when the frame is recorded.
+/// </summary>
+static float Gpu_Water_Clock(void)
+{
+	return static_cast<float>(Frame % 1000000) - (1.0f - RenderInterp::Alpha());
+}
+
+
+/*
+ * Weather on surfaces (docs/gpu_weather_surfaces.md): the consumer side of
+ * IonStormClass::Render_Surface_State. Only on frames the GPU draws the world in Modern HD
+ * (never a compare frame, never with the view off): then wet pavement goes to the terrain and
+ * light passes and the temporary weathering to the sprite records of vehicles and structures.
+ * Render-only: nothing here is saved or read by the simulation, and no random numbers are used.
+ */
+struct GpuSurfaceWeather
+{
+	bool On = false;			// Something is wet, snow-dusted or dust-filmed on a GPU-drawn Modern HD frame.
+	float Wet = 0.0f;
+	float Rain = 0.0f;
+	float Snow = 0.0f;
+	float Dust = 0.0f;
+	float Ion = 0.0f;			// Ion storm radiance on metal 0 .. 2 (the storm times the Developer slider).
+};
+
+
+/// <summary>
+/// This frame's surface state, read once per game frame (the state only moves with the frame
+/// counter). Everything is zero and On is false on frames the GPU does not draw the world.
+/// </summary>
+static GpuSurfaceWeather Gpu_Surface_Weather(void)
+{
+	static int _frame = -1;
+	static float _state[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	GpuSurfaceWeather s;
+	if (!GpuSprite_Skip_Cpu || Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD) {
+		return s;
+	}
+	if (_frame != static_cast<int>(Frame)) {
+		IonStormClass::Render_Surface_State(_state[0], _state[1], _state[2], _state[3]);
+		_frame = static_cast<int>(Frame);
+	}
+	s.Wet = _state[0];
+	s.Rain = _state[1];
+	s.Snow = _state[2];
+	s.Dust = _state[3];
+	s.Ion = IonStormClass::Render_Ion_Storm();
+	s.On = s.Wet >= GpuSurfaceLook::MIN_STATE || s.Snow >= GpuSurfaceLook::MIN_STATE || s.Dust >= GpuSurfaceLook::MIN_STATE
+		|| s.Ion >= GpuSurfaceLook::MIN_STATE;
+	return s;
+}
+
+
+/// <summary>
+/// Ion storm charge (render only): the crackle running on obj now as a sprite record tag (ioncharge.h Code),
+/// 1 for none. From the object's own schedule on the render clock and from a bolt that landed near it,
+/// keyed by the object's own number and kind, so nothing is stored. height is the object's height on
+/// screen in pixels (0 if unknown); storm is the ion storm 0 .. 2.
+/// </summary>
+static float Gpu_Ion_Charge(ObjectClass const * obj, int height, float storm_level)
+{
+	if (storm_level < GpuSurfaceLook::MIN_STATE || IonStormClass::Render_Ion_Calm()) {
+		return 1.0f;
+	}
+	uint32_t const key = IonCharge::Key(static_cast<uint32_t>(obj->ID), static_cast<uint32_t>(obj->RTTI));
+	float const storm = std::min(storm_level, 1.0f);
+	float const eager = (obj->RTTI == RTTI_BUILDING) ? IonCharge::Eagerness(static_cast<float>(height)) : IonCharge::VEHICLE_EAGER;
+	IonCharge::Event event = IonCharge::Scheduled(key, Spawner_Render_Clock_Ms(), eager, storm);
+	unsigned strike = 0;
+	unsigned since_ms = 0;
+	float strike_x = 0.0f;
+	float strike_y = 0.0f;
+	Point2D at;
+	if (IonStormClass::Render_Ion_Strike(strike, since_ms, strike_x, strike_y) && TacticalMap != NULL) {
+		TacticalMap->Coord_To_Pixel(obj->Center_Coord(), at);
+		float const nearness = IonCharge::Nearness(static_cast<float>(at.X) - strike_x, static_cast<float>(at.Y) - strike_y);
+		event = IonCharge::Stronger(event, IonCharge::Struck(key, strike, since_ms, nearness * storm));
+	}
+	return IonCharge::Code(event);
+}
+
+
+/// <summary>
+/// Temporary weathering (docs/gpu_weather_surfaces.md section 3): tags the sprite records made
+/// for obj until Gpu_Weathering_End, if it is a vehicle, an aircraft or a structure the player
+/// sees normally. Infantry, animations and anything cloaked, cloaking or seen as anything but
+/// normal take nothing, so a hidden or stealthed object is never given away. A structure hands
+/// its screen rows over for the "facing up" guess; vehicles use their voxel normals.
+/// </summary>
+/// <returns>bool; were records tagged (then Gpu_Weathering_End must follow)?</returns>
+static bool Gpu_Weathering_Begin(ObjectClass * obj)
+{
+	if (obj == NULL) {
+		return false;
+	}
+	RTTIType const rtti = obj->RTTI;
+	if (rtti != RTTI_UNIT && rtti != RTTI_AIRCRAFT && rtti != RTTI_BUILDING) {
+		return false;
+	}
+	GpuSurfaceWeather const s = Gpu_Surface_Weather();
+	if (!s.On) {
+		return false;
+	}
+	TechnoClass const * tech = static_cast<TechnoClass const *>(obj);
+	if (tech->Cloak != UNCLOAKED || tech->Visual_Character() != VISUAL_NORMAL) {
+		return false;
+	}
+	int top = 0;
+	int height = 0;
+	if (rtti == RTTI_BUILDING) {
+		Rect const rows = obj->Get_Render_Rect();
+		if (rows.Is_Valid()) {
+			top = rows.Y;
+			height = rows.Height;
+		}
+	}
+	float const night = std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
+	GpuSprite_Set_Surface_Weather(s.Wet, s.Rain, s.Snow, s.Dust, 1.0f - GpuSurfaceLook::NIGHT_DIM * night, Gpu_Water_Clock());
+	bool const no_crackle = IonStormClass::Render_Ion_Calm() || (Viewdiag_Effects_Off() & VIEWDIAG_OFF_CRACKLE) != 0;
+	GpuSprite_Set_Ion_Radiance(s.Ion, no_crackle, Gpu_Water_Clock() / static_cast<float>(TICKS_PER_SECOND));
+	GpuSprite_Set_Weathering(true, top, height, Gpu_Ion_Charge(obj, height, s.Ion));
+	return true;
+}
+
+
+/// <summary>
+/// Render only: a number that changes whenever the ion crackle drawn on a structure's body has to be drawn
+/// again (it starts, ends or changes level by a quarter); 0 while it has none. The body lives in the cached
+/// tile layer, so this is what gets it re-recorded.
+/// </summary>
+static unsigned int Gpu_Ion_Body_Step(BuildingClass * building)
+{
+	GpuSurfaceWeather const s = Gpu_Surface_Weather();
+	if (!s.On || building->Cloak != UNCLOAKED || building->Visual_Character() != VISUAL_NORMAL) {
+		return 0u;
+	}
+	Rect const rows = building->Get_Render_Rect();
+	float const code = Gpu_Ion_Charge(building, rows.Is_Valid() ? rows.Height : 0, s.Ion);
+	if (code <= 1.0f) {
+		return 0u;
+	}
+	float strength = 0.0f;
+	float seed = 0.0f;
+	IonCharge::Decode(code, strength, seed);
+	return 1u + static_cast<unsigned int>(strength * 3.999f) + 4u * static_cast<unsigned int>(seed * 255.0f + 0.5f);
+}
+
+
+static void Gpu_Weathering_End(bool begun)
+{
+	if (begun) {
+		GpuSprite_Set_Weathering(false, 0, 0);
+	}
+}
+
+
+/*
+ * Glow of building windows, lamps and signs (docs/gpu_material_maps.md section 13). Render-only: reads the
+ * structure's synced state and changes none. A structure's level is 0 while it is dark (Lights_Dark: off,
+ * stunned, destroyed, power-short, eased over half a second with a flicker), under construction or being
+ * sold, not shown (cloaked, shrouded or fogged) or not on the map, scaled down while it fades in or out of
+ * cloak and flickering when damaged (hard at red health).
+ */
+struct GpuGlowFade { float Level; unsigned int Gen; };
+static std::unordered_map<BuildingClass const *, GpuGlowFade> _GlowFade;
+static unsigned int _GlowGen = 0;
+static float _GlowDt = 0.0f;
+static bool _GlowOn = false;
+
+/// <summary>
+/// Once per light frame: whether the glow is on (the option and the light pass) and the scene darkness
+/// 0 .. 1 that scales it, handed to the sprite pass.
+/// </summary>
+static void Gpu_Glow_Begin_Frame(bool on, float darkness)
+{
+	if (Spawner_Frame_Checksum()) {
+		static int _GlowFrame = -1;
+		_GlowDt = Spawner_Render_Step_Dt(&_GlowFrame);
+	} else {
+		static std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+		auto const now = std::chrono::steady_clock::now();
+		_GlowDt = std::min(0.1f, std::chrono::duration<float>(now - last).count());
+		last = now;
+	}
+	_GlowOn = on;
+	++_GlowGen;
+	if ((_GlowGen & 127u) == 0u) {
+		for (auto it = _GlowFade.begin(); it != _GlowFade.end();) {
+			if (it->second.Gen + 2u < _GlowGen) it = _GlowFade.erase(it);
+			else ++it;
+		}
+	}
+	GpuSprite_Set_Emissive_Scene(on, darkness);
+}
+
+
+/// <summary>
+/// The share of its glow this structure's baked windows and lamps give this frame, 0 .. 1 (0 when the
+/// glow is off). Valid within a light frame; also used by its animations (anim.cpp).
+/// </summary>
+float Gpu_Building_Glow_Level(BuildingClass const * b)
+{
+	if (!_GlowOn || b == NULL || !b->IsActive || b->IsInLimbo || !b->IsDown || b->Class == NULL
+		|| b->Class->IsInvisibleInGame || b->Class->IsWall || b->IsFogged || b->BState == BSTATE_CONSTRUCTION) {
+		return 0.0f;
+	}
+	MissionType const mission = b->Get_Mission();
+	if (mission == MISSION_CONSTRUCTION || mission == MISSION_DECONSTRUCTION) {
+		return 0.0f;
+	}
+	if (MainWindow && !Debug_Map && b->Visual_Character() == VISUAL_HIDDEN) {
+		return 0.0f;
+	}
+	Coord const center = b->Center_Coord();
+	if (Map.Is_Shrouded_Apparent(center) || Map.Is_Fogged_Apparent(center)) {
+		return 0.0f;
+	}
+
+	float const target = b->Lights_Dark() ? 0.0f : 1.0f;
+	auto fade = _GlowFade.find(b);
+	if (fade == _GlowFade.end()) {
+		fade = _GlowFade.emplace(b, GpuGlowFade{ target, _GlowGen }).first;
+	}
+	GpuGlowFade & st = fade->second;
+	if (st.Gen != _GlowGen) {
+		st.Gen = _GlowGen;
+		if (st.Level < target) st.Level = std::min(target, st.Level + _GlowDt * 2.0f);
+		else if (st.Level > target) st.Level = std::max(target, st.Level - _GlowDt * 2.0f);
+	}
+	float level = st.Level;
+	if (level <= 0.0f) {
+		return 0.0f;
+	}
+	unsigned int const flick = Cell_Hash(b->Fetch_ID(), static_cast<int>(static_cast<unsigned int>(Frame) / 3u)) & 255u;
+	// The Accessibility page's Reduce flashes holds the flicker at a steady middle level.
+	float const noise = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED) ? 0.5f : static_cast<float>(flick) / 255.0f;
+	if (level < 1.0f) {
+		level *= 0.65f + 0.35f * noise;
+	}
+	double const health = b->Get_Health_Ratio();
+	if (health <= Rule->ConditionRed) {
+		level *= (noise < 0.3f) ? 0.15f : 0.45f + 0.55f * noise;
+	} else if (health <= Rule->ConditionYellow) {
+		level *= 0.8f + 0.2f * noise;
+	}
+	if (b->TranslucencyLevel > 0) {
+		level *= 1.0f - std::clamp(static_cast<float>(b->TranslucencyLevel) / 15.0f, 0.0f, 1.0f);
+	}
+	return level;
+}
+
+
+static bool Gpu_Glow_Begin(ObjectClass * obj)
+{
+	if (!_GlowOn || obj == NULL || obj->RTTI != RTTI_BUILDING) {
+		return false;
+	}
+	float const level = Gpu_Building_Glow_Level(static_cast<BuildingClass const *>(obj));
+	if (level <= 0.0f) {
+		return false;
+	}
+	GpuSprite_Set_Emissive(level);
+	return true;
+}
+
+
+static void Gpu_Glow_End(bool begun)
+{
+	if (begun) {
+		GpuSprite_Set_Emissive(0.0f);
+	}
+}
+
+
+static inline float Gpu_Light_Smooth(float e0, float e1, float x)
+{
+	float const t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+	return t * t * (3.0f - 2.0f * t);
+}
+
+
+/// <summary>
+/// Sun shading (docs/gpu_material_maps.md section 14): this frame's sun or moon from the map's lighting as it
+/// stands now (ambient less Ground, red/green/blue tints, Level; the ion storm's set while one rages), the
+/// night level, the storm darkness and the theatre. Its direction is the engine's voxel light, which the
+/// painted art and shadows agree with. Render-only: reads the scenario and weather state, changes nothing.
+/// </summary>
+/// <returns>bool; is the sun shading on for this frame (the option, GPU world view, Modern HD)?</returns>
+static bool Gpu_Sun_State(GpuSunState & sun)
+{
+	using namespace GpuMaterialLook;
+	sun = GpuSunState();
+	float const strength = Options.SunShadingStrength * Dev_Look(DEVLOOK_SUN);
+	if (!Options.SunShading || strength <= 0.0f || Scen == NULL || !GpuSprite_Skip_Cpu
+		|| Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD) {
+		return false;
+	}
+	Vector3 const l = VoxelLightSource;
+	float const ll = std::sqrt(l.X * l.X + l.Y * l.Y + l.Z * l.Z);
+	if (ll < 1.0e-4f) {
+		return false;
+	}
+	float up_y = 0.866f;
+	float up_z = 0.5f;
+	VoxelTc::View_Up(up_y, up_z);
+	sun.View[0] = l.X / ll;
+	sun.View[1] = l.Y / ll;
+	sun.View[2] = l.Z / ll;
+	sun.Ground[0] = sun.View[0];
+	sun.Ground[1] = -sun.View[1] * up_z + sun.View[2] * up_y;
+	sun.Ground[2] = sun.View[1] * up_y + sun.View[2] * up_z;
+
+	bool const ion = IonStormClass::Is_Ion_Storm_Active();
+	// The ambient in force walks toward the ion storm's own (and back), so the sun does not step when a storm starts or ends.
+	float const amb = static_cast<float>(Scen->CurrentAmbientLight) / 100.0f;
+	float const ground = static_cast<float>(ion ? Scen->IonGroundLight : Scen->GroundLight) / static_cast<float>(NORMAL_LIGHT);
+	float const level = static_cast<float>(ion ? Scen->IonLevelLight : Scen->LevelLight) / static_cast<float>(NORMAL_LIGHT);
+	int tint[3] = { Scen->RedTint, Scen->GreenTint, Scen->BlueTint };
+	if (ion && Scen->IonRedTint > 0 && Scen->IonGreenTint > 0 && Scen->IonBlueTint > 0) {
+		tint[0] = Scen->IonRedTint;
+		tint[1] = Scen->IonGreenTint;
+		tint[2] = Scen->IonBlueTint;
+	}
+	float const night = std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
+	float const storm = std::clamp(IonStormClass::Render_Storm_Darkness(), 0.0f, 1.0f);
+	float const moon = std::max(night, 1.0f - Gpu_Light_Smooth(SUN_AMB_NIGHT, SUN_AMB_DAY, amb - ground));
+
+	// The hour table gives the sun's colour and strength by the hour and weather (gpu_lighting.md section 20).
+	DaylightLookType look;
+	IonStormClass::Render_Daylight_Look(look);
+	if (look.Hourly) {
+		float const day_k = Dev_Look(DEVLOOK_DAYLIGHT);
+		sun.Strength = strength * std::clamp(1.0f + (look.SunStrength - 1.0f) * day_k, 0.0f, 1.5f)
+			* std::clamp(SUN_LEVEL_BASE + SUN_LEVEL_GAIN * level, SUN_LEVEL_MIN, SUN_LEVEL_MAX);
+		float const snow_k = (Scen->Theater == THEATER_SNOW) ? 1.0f : 0.0f;
+		float rgb[3];
+		for (int c = 0; c < 3; ++c) {
+			float v = 1.0f + (look.Sun[c] - 1.0f) * day_k;
+			v += (SUN_STORM_RGB[c] - v) * storm;
+			rgb[c] = v * (1.0f + (SUN_SNOW_RGB[c] - 1.0f) * snow_k);
+		}
+		float const luma = std::max(0.299f * rgb[0] + 0.587f * rgb[1] + 0.114f * rgb[2], 0.01f);
+		for (int c = 0; c < 3; ++c) {
+			sun.Rgb[c] = std::clamp(rgb[c] / luma, 0.75f, 1.30f);
+		}
+		float const keep = (1.0f + (SUN_VOXEL_MOON - 1.0f) * look.Moon) * (1.0f - SUN_VOXEL_STORM * storm);
+		sun.VoxelKeep = 1.0f + (keep - 1.0f) * std::min(strength, 1.0f);
+		sun.Rim = SUN_NIGHT_RIM * std::max(look.Moon, night) * Dev_Look(DEVLOOK_BUILDING_LAMPS);
+		return sun.Strength > 0.0f;
+	}
+
+	sun.Strength = strength * (1.0f + (SUN_MOON - 1.0f) * moon) * (1.0f - SUN_STORM * storm)
+		* std::clamp(SUN_LEVEL_BASE + SUN_LEVEL_GAIN * level, SUN_LEVEL_MIN, SUN_LEVEL_MAX);
+	float const snow = (Scen->Theater == THEATER_SNOW) ? 1.0f : 0.0f;
+	float rgb[3];
+	float tl[3];
+	for (int c = 0; c < 3; ++c) {
+		tl[c] = std::max(static_cast<float>(tint[c]), 1.0f) / 100.0f;
+	}
+	float const tluma = std::max(0.299f * tl[0] + 0.587f * tl[1] + 0.114f * tl[2], 0.01f);
+	for (int c = 0; c < 3; ++c) {
+		float v = SUN_DAY_RGB[c] + (SUN_MOON_RGB[c] - SUN_DAY_RGB[c]) * moon;
+		v += (SUN_STORM_RGB[c] - v) * storm;
+		v *= 1.0f + (SUN_SNOW_RGB[c] - 1.0f) * snow;
+		v *= std::pow(tl[c] / tluma, SUN_TINT_SHARE);
+		rgb[c] = v;
+	}
+	float const luma = std::max(0.299f * rgb[0] + 0.587f * rgb[1] + 0.114f * rgb[2], 0.01f);
+	for (int c = 0; c < 3; ++c) {
+		sun.Rgb[c] = std::clamp(rgb[c] / luma, 0.75f, 1.30f);
+	}
+	float const keep = (1.0f + (SUN_VOXEL_MOON - 1.0f) * moon) * (1.0f - SUN_VOXEL_STORM * storm);
+	sun.VoxelKeep = 1.0f + (keep - 1.0f) * std::min(strength, 1.0f);
+	sun.Rim = SUN_NIGHT_RIM * moon * Dev_Look(DEVLOOK_BUILDING_LAMPS);
+	return sun.Strength > 0.0f;
+}
+
+
+static float Gpu_Light_ZPix(void)
+{
+	static float zpx = 0.0f;
+	if (zpx <= 0.0f) {
+		int const ref = LEVEL_LEPTON_H * 10;
+		zpx = static_cast<float>(Tactical::Z_Lepton_To_Pixel(ref)) / static_cast<float>(ref);
+	}
+	return zpx;
+}
+
+
+/// <summary>
+/// How the world depth relates to the ground row (depth = 0x8000 - ground row + bias): bare
+/// terrain sampled through GpuTerrain_Ground_Depth and the median taken, as the weather layer
+/// calibrates its particle depths. Rerun when the view moves or every 250 ms. Read-only.
+/// </summary>
+static float Gpu_Light_Depth_Bias(int w, int h)
+{
+	static int _px = INT_MIN;
+	static int _py = INT_MIN;
+	static unsigned int _bucket = 0xFFFFFFFFu;
+	static float _bias = 0.0f;
+	if (TacticalMap == NULL || w <= 0 || h <= 0) {
+		return _bias;
+	}
+	int const px = TacticalMap->TacPixelX;
+	int const py = TacticalMap->TacPixelY;
+	unsigned int const bucket = Spawner_Render_Clock_Ms() / 250u;
+	if (px == _px && py == _py && bucket == _bucket) {
+		return _bias;
+	}
+	_px = px;
+	_py = py;
+	_bucket = bucket;
+
+	float const zpx = Gpu_Light_ZPix();
+	int samples[48];
+	int count = 0;
+	for (int gy = 0; gy < 6; gy++) {
+		for (int gx = 0; gx < 8; gx++) {
+			float const vx = (static_cast<float>(gx) + 0.5f) * static_cast<float>(w) / 8.0f;
+			float const vg = (static_cast<float>(gy) + 0.5f) * static_cast<float>(h) / 6.0f;
+			float const a = (vg + static_cast<float>(py)) * static_cast<float>(CELL_LEPTON) / 12.0f;
+			float const b = (vx + static_cast<float>(px)) * static_cast<float>(CELL_LEPTON) / 24.0f;
+			float const wx = (a + b) * 0.5f;
+			float const wy = (a - b) * 0.5f;
+			if (wx < 0.0f || wy < 0.0f) continue;
+			int const cx = static_cast<int>(wx) / CELL_LEPTON;
+			int const cy = static_cast<int>(wy) / CELL_LEPTON;
+			Cell const c(cx, cy);
+			if (!Map.Is_Valid(c)) continue;
+			CellClass & cell = Map[c];
+			if (cell.Cell_Building() != NULL) continue;
+			int const sy = static_cast<int>(vg - static_cast<float>(cell.Height * LEVEL_LEPTON_H) * zpx);
+			int const sx = static_cast<int>(vx);
+			if (sy < 0 || sy >= h) continue;
+			int stored = 0;
+			if (!GpuTerrain_Ground_Depth(cx, cy, sx, sy, &stored)) continue;
+			samples[count++] = stored - (0x8000 - static_cast<int>(vg));
+		}
+	}
+	if (count >= 5) {
+		std::nth_element(samples, samples + count / 2, samples + count);
+		if (std::abs(samples[count / 2]) < 4096) {
+			_bias = static_cast<float>(samples[count / 2]);
+		}
+	}
+	return _bias;
+}
+
+
+static void Gpu_Light_Add_World(GpuWorldLight const & l, void const * owner)
+{
+	int const index = GpuLight_Add(GPU_LIGHT_WORLD, l);
+	if (l.Kind != GPU_LIGHT_FLARE) {
+		_GpuObjLights.push_back(l);
+		_GpuObjOwners.push_back(owner);
+		_GpuObjIndex.push_back(index);
+	}
+}
+
+
+/// <summary>
+/// One ground glow of the gather below as a world light: the same point, reach (capped where
+/// the glow capped its radius), colour and strength, culled where the glow was culled (radius
+/// under 3 pixels, peak under 4 / 255) and well outside the view.
+/// </summary>
+static void Gpu_Light_Ground(Coord const & at, float reach, float red, float green, float blue, float strength, GpuGroundLightCtx const & ctx)
+{
+	if (TacticalMap == NULL) return;
+	float const capped = std::min(reach, static_cast<float>(MAX_GLOW_RADIUS) * GPU_LIGHT_LEPTONS_PER_PX);
+	int const radius = static_cast<int>(capped * (33.94f / static_cast<float>(CELL_LEPTON)) + 0.5f);
+	if (radius < 3) return;
+	float const s = std::clamp(strength, 0.0f, 1.0f);
+	float const r = std::clamp(red, 0.0f, 1.0f) * s;
+	float const g = std::clamp(green, 0.0f, 1.0f) * s;
+	float const b = std::clamp(blue, 0.0f, 1.0f) * s;
+	if (std::max({ r, g, b }) * 255.0f < 4.0f) return;
+
+	GpuWorldLight l;
+	l.X = static_cast<float>(at.X);
+	l.Y = static_cast<float>(at.Y);
+	l.Z = static_cast<float>(ctx.OnGround ? Map.Get_Height_GL(at) : at.Z) + (ctx.OnGround ? ctx.Lift : 0.0f);
+	float const sx = (l.X - l.Y) * (24.0f / 256.0f) - static_cast<float>(TacticalMap->TacPixelX);
+	float const sy = (l.X + l.Y) * (12.0f / 256.0f) - static_cast<float>(TacticalMap->TacPixelY) - l.Z * Gpu_Light_ZPix();
+	float const margin = static_cast<float>(radius) + 256.0f;
+	if (sx < -margin || sy < -margin || sx > static_cast<float>(TacticalRect.Width) + margin || sy > static_cast<float>(TacticalRect.Height) + margin) return;
+	l.Reach = capped;
+	l.R = r;
+	l.G = g;
+	l.B = b;
+	l.Flags = GPU_LIGHT_SHADOW;		// Structures and high ground block it per pixel.
+	l.Clear = ctx.Clear;
+	if (ctx.Pool) {
+		l.Kind = GPU_LIGHT_POOL;
+		l.LampX = ctx.LampX;
+		l.LampY = ctx.LampY;
+		l.LampZ = ctx.LampZ;
+		l.Cut = ctx.Cut;
+		l.DirX = ctx.DirX;
+		l.DirY = ctx.DirY;
+		l.Slope = ctx.Slope;
+		l.Start = ctx.Start;
+	} else {
+		l.Kind = GPU_LIGHT_POINT;
+		l.KZ = GPU_LIGHT_POINT_KZ;
+		l.ShadowZ = l.Z + ctx.ShadowLift;
+		l.OwnRadius = ctx.OwnRadius;
+		l.ShadowOff = ctx.ShadowOff;
+	}
+	Gpu_Light_Add_World(l, ctx.Owner);
+}
+
+
+/*
+ * Where a type's headlamp is in the GPU world view (docs/gpu_lighting.md section 22), leptons from
+ * the object centre: forward along its facing (or its turret's), side to its right (a pair: half the
+ * spacing), height above the ground, and the turret pivot ahead of the centre.
+ */
+struct HeadlampPlace {
+	float Fwd = 0.0f;
+	float Side = 0.0f;
+	float Height = 90.0f;
+	float Pivot = 0.0f;
+	bool Pair = false;
+	bool Turret = false;
+};
+
+static constexpr float HEADLAMP_SCALE_MAX = 3.0f;			// Pool distances grow with lamp height up to this many times.
+static constexpr float HEADLAMP_START_PER_HEIGHT = 1.0f;	// The beam's lower edge meets level ground this far ahead per lepton of height.
+static constexpr float HEADLAMP_START_MIN = 48.0f;			// The start's soft edge is 48 leptons either way: no light behind the lamp.
+static constexpr float HEADLAMP_OFFSET_MAX = 1024.0f;		// HeadlightOffset values are held to four cells.
+
+
+/// <summary>
+/// The headlamp of a type, cached per type: the art scan (vehiclelamps_data.h), else a height from
+/// the voxel model's bounds, then the art keys HeadlightOffset=forward,side,height and
+/// HeadlightOnTurret=yes/no under the type's image or its ID (the ID wins). Render-only.
+/// </summary>
+static HeadlampPlace Headlamp_Place(TechnoTypeClass const * type, VehicleLightDef const & def, bool infantry)
+{
+	// A type's address can be reused by another type after a scenario change: the name confirms a hit.
+	struct Entry {
+		HeadlampPlace Place;
+		std::string Name;
+	};
+	static std::unordered_map<void const *, Entry> _places;
+	auto cached = _places.find(type);
+	if (cached != _places.end() && _stricmp(cached->second.Name.c_str(), type->Name()) == 0) {
+		return cached->second.Place;
+	}
+	HeadlampPlace p;
+	p.Fwd = static_cast<float>(def.HeadFwd);
+	p.Side = static_cast<float>(def.HeadHalf);
+	p.Pair = (def.Flags & VLF_ONE_HEAD) == 0;
+	p.Height = infantry ? 70.0f : 90.0f;
+	bool scanned = false;
+	for (VehicleLampDef const & d : VehicleLampDefs) {
+		if (_stricmp(d.Name, type->Name()) == 0) {
+			p.Fwd = static_cast<float>(d.Fwd);
+			p.Side = static_cast<float>(d.Side);
+			p.Height = static_cast<float>(d.Height);
+			p.Pivot = static_cast<float>(d.Pivot);
+			p.Pair = (d.Flags & VLAMP_PAIR) != 0;
+			p.Turret = (d.Flags & VLAMP_TURRET) != 0;
+			scanned = true;
+			break;
+		}
+	}
+	if (!scanned && type->IsVoxel && type->Voxel.VoxLib != NULL && !type->Voxel.VoxLib->Load_Failed()) {
+		VoxelLibrary * lib = type->Voxel.VoxLib;
+		float top = 0.0f;
+		for (unsigned int li = 0; li < lib->Get_Layer_Count(); li++) {
+			VoxelLibrary::LayerInfoStruct const & info = lib->Get_Layer_Info(li, 0);
+			for (int c = 0; c < VOXEL_BOUNDS_COUNT; c++) {
+				top = std::max(top, info.BoxCorner[c].Z);
+			}
+		}
+		if (top > 0.0f) {
+			p.Height = std::max(24.0f, 0.6f * top * GPU_LIGHT_LEPTONS_PER_PX);	// One model unit is one view pixel across.
+		}
+	}
+	char const * const sections[2] = { type->Graphic_Name(), type->Name() };
+	for (char const * section : sections) {
+		if (section == NULL || section[0] == '\0') continue;
+		char buffer[64];
+		if (ArtINI.Get_String(section, "HeadlightOffset", "", buffer, sizeof(buffer)) > 0) {
+			float f = 0.0f, s = 0.0f, h = 0.0f;
+			if (std::sscanf(buffer, "%f,%f,%f", &f, &s, &h) == 3 && std::isfinite(f) && std::isfinite(s) && std::isfinite(h)) {
+				p.Fwd = std::clamp(f, -HEADLAMP_OFFSET_MAX, HEADLAMP_OFFSET_MAX);
+				p.Side = std::clamp(s, -HEADLAMP_OFFSET_MAX, HEADLAMP_OFFSET_MAX);
+				p.Height = std::clamp(h, 0.0f, HEADLAMP_OFFSET_MAX);
+			}
+		}
+		if (ArtINI.Is_Present(section, "HeadlightOnTurret")) {
+			p.Turret = ArtINI.Get_Bool(section, "HeadlightOnTurret", p.Turret);
+			if (p.Turret && type->IsVoxel) {
+				p.Pivot = static_cast<float>(type->TurretOffset);
+			}
+		}
+	}
+	p.Turret = p.Turret && type->IsTurretEquipped;
+	_places[type] = Entry{ p, type->Name() };
+	return p;
+}
+
+
+/// <summary>
+/// True where the soft shroud lets the world show (not shrouded, not fogged, by the apparent rule it
+/// draws by), so a light or glow reveals at the same edge as the ground and objects under it.
+/// </summary>
+static bool Gpu_Light_Seen(Coord const & at)
+{
+	return !Map.Is_Shrouded_Apparent(at) && !Map.Is_Fogged_Apparent(at);
+}
+
+
+/// <summary>
+/// One transient glow (muzzle, explosion, laser end, sonic wave, firestorm, laser fence) as a
+/// FLASH light at its world point, keeping the glow itself for the pixels of units.
+/// </summary>
+static void Gpu_Light_Flash(Coord const & at, TacticalGlow const & g, bool shadow = true)
+{
+	GpuWorldLight l;
+	l.Kind = GPU_LIGHT_POINT;
+	l.X = static_cast<float>(at.X);
+	l.Y = static_cast<float>(at.Y);
+	l.Z = static_cast<float>(at.Z);
+	l.Reach = static_cast<float>(g.Radius) * GPU_LIGHT_LEPTONS_PER_PX;
+	l.R = static_cast<float>(g.Red) / 255.0f;
+	l.G = static_cast<float>(g.Green) / 255.0f;
+	l.B = static_cast<float>(g.Blue) / 255.0f;
+	l.KZ = 1.0f;
+	l.ScreenX = static_cast<float>(g.X - TacticalRect.X);
+	l.ScreenY = static_cast<float>(g.Y - TacticalRect.Y);
+	l.ScreenR = static_cast<float>(g.Radius);
+	l.Flags = shadow ? GPU_LIGHT_SHADOW : 0;
+	l.ShadowZ = l.Z + GpuLightLook::SHADOW_FLASH_LIFT;
+	l.Clear = GpuLightLook::SHADOW_FLASH_CLEAR;
+	GpuLight_Add(GPU_LIGHT_FLASH, l);
+}
+
+
+/// <summary>
+/// The shader's falloff (fs_worldlight.sc) at a world point, for the per-object light.
+/// </summary>
+static float Gpu_Light_Weight(GpuWorldLight const & l, float x, float y, float z)
+{
+	float const reach = std::max(l.Reach, 1.0f);
+	float const dx = x - l.X;
+	float const dy = y - l.Y;
+	if (l.Kind == GPU_LIGHT_POINT) {
+		float const dz = (z - l.Z) * l.KZ;
+		float const q = (dx * dx + dy * dy + dz * dz) / (reach * reach);
+		float w = (q < 1.0f) ? (1.0f - q) * (1.0f - q) : 0.0f;
+		if (w > 0.0f && (l.Flags & GPU_LIGHT_SOFT)) {
+			float const r = 1.0f - std::sqrt(q);		// As fs_worldlight.sc Soft_Profile.
+			w = r * r * (3.0f - 2.0f * r);
+		}
+		if (w > 0.0f && (l.Flags & GPU_LIGHT_PANEL)) {
+			// As fs_worldlight.sc: mostly the way the panel faces.
+			float const gl = std::sqrt(dx * dx + dy * dy);
+			float const ps = 0.5f + 0.5f * (dx * l.DirX + dy * l.DirY) / std::max(gl, 1.0f);
+			float const t = std::clamp(gl / 96.0f, 0.0f, 1.0f);
+			float const lobe = GpuLightLook::PANEL_BACK + (1.0f - GpuLightLook::PANEL_BACK) * ps * ps;
+			w *= 1.0f + (lobe - 1.0f) * t * t * (3.0f - 2.0f * t);
+		}
+		return w;
+	}
+	if (l.Kind == GPU_LIGHT_DISC) {
+		// The lamp's cone as fs_worldlight.sc DISC: the object's own point is projected from the lamp onto the pool's plane; the foot share stays.
+		float gx = dx;
+		float gy = dy;
+		float foot = l.Z;
+		if (l.LampZ > l.Z + 32.0f) {
+			Coord const at(static_cast<int>(x), static_cast<int>(y), 0);
+			foot = static_cast<float>(Map.Get_Height_GL(at));
+			CellClass const & cell = Map[at];
+			if (cell.IsUnderBridge && !cell.IsBridgeDamaged && z - foot >= static_cast<float>(BRIDGE_LEPTON_HEIGHT)) {
+				foot += static_cast<float>(BRIDGE_LEPTON_HEIGHT);	// On the deck.
+			}
+			if (z > l.LampZ - 16.0f || z < l.Z - 2.0f * (l.LampZ - l.Z)) return 0.0f;
+			float const apex = std::max(l.ConeZ, l.LampZ);
+			float const k = (apex - l.Z) / (apex - z);
+			gx = l.LampX + (x - l.LampX) * k - l.X;
+			gy = l.LampY + (y - l.LampY) * k - l.Y;
+		}
+		float const dd = std::sqrt(gx * gx + gy * gy) / reach;
+		if (dd >= 1.0f) return 0.0f;
+		float const inner = std::clamp(l.KZ, 0.0f, 0.99f);
+		float const r = (dd <= inner) ? 1.0f : 1.0f - (dd - inner) / (1.0f - inner);
+		return r * r * (3.0f - 2.0f * r) * (1.0f - Gpu_Light_Smooth(16.0f, 56.0f, z - foot));
+	}
+	if (l.Kind == GPU_LIGHT_POOL) {
+		float const q = (dx * dx + dy * dy) / (reach * reach);
+		if (q >= 1.0f) return 0.0f;
+		float w = (1.0f - q) * (1.0f - q);
+		float const along = (x - l.LampX) * l.DirX + (y - l.LampY) * l.DirY;
+		w *= Gpu_Light_Smooth(l.Start - 48.0f, l.Start + 48.0f, along);
+		w *= 1.0f - Gpu_Light_Smooth(l.Cut, l.Cut + 64.0f, along);
+		float const beam = l.LampZ - l.Slope * std::max(along, 0.0f);
+		w *= 1.0f - std::clamp((z - beam - 100.0f) / 150.0f, 0.0f, 1.0f);
+		return w;
+	}
+	return 0.0f;
+}
+
+
+/*
+ * A structure type's body box for the tower beams (gpulight.h GpuLight_Add_Building, docs/gpu_lighting.md section
+ * 26), from frame 0 of its art: the foundation cells whose centre shows the bib and not the body are flat pads; the
+ * box is the other cells' bounding rectangle, as high as the least box whose outline holds every body pixel in its
+ * columns. Its roof per screen column (Roof, GpuLightLook ROOF_*) puts each column's top pixel on the box's back edge.
+ * Cached per type and art (a theatre change reloads the art).
+ */
+struct GpuLightBodyBox
+{
+	ShapeSet const * Body = NULL;
+	ShapeSet const * Bib = NULL;
+	int Width = 0;
+	int Height = 0;
+	int X0 = 0, Y0 = 0, X1 = 0, Y1 = 0;		// Body cells from the foundation's corner, x1 / y1 exclusive.
+	int Tall = 0;							// Leptons; 0 when the art could not be read.
+	std::vector<uint8_t> Pad;				// Width x Height, row-major: 1 on a flat pad cell.
+	std::vector<float> Roof;				// Leptons above the base, one per column of frame 0 from RoofX.
+	int RoofX = 0;							// Canvas pixels from the canvas centre to the first column's left edge.
+};
+
+static GpuLightBodyBox const & Gpu_Light_Body_Box(BuildingTypeClass const * type)
+{
+	static std::unordered_map<BuildingTypeClass const *, GpuLightBodyBox> _boxes;
+	ShapeSet const * body = static_cast<ShapeSet const *>(type->Get_Image_Data());
+	ShapeSet const * bib = type->BibShape;
+	int const w = std::clamp(type->Width(), 1, 16);
+	int const h = std::clamp(type->Height(), 1, 16);
+	GpuLightBodyBox & box = _boxes[type];
+	if (box.Width == w && box.Height == h && box.Body == body && box.Bib == bib) {
+		return box;
+	}
+	box = GpuLightBodyBox();
+	box.Body = body;
+	box.Bib = bib;
+	box.Width = w;
+	box.Height = h;
+	box.X1 = w;
+	box.Y1 = h;
+	box.Pad.assign(size_t(w) * size_t(h), 0);
+	StructureMask const * mb = (body != NULL) ? Structure_Frame_Mask(body, 0) : NULL;
+	if (mb == NULL) {
+		return box;
+	}
+	// Canvas centre on the foundation's top corner (Render_Coord): a ground point (X, Y) leptons from it is drawn
+	// (X - Y) x 24/256 right and (X + Y) x 12/256 down.
+	auto opaque = [](StructureMask const * m, float px, float py) {
+		int const x = static_cast<int>(std::floor(px - static_cast<float>(m->X)));
+		int const y = static_cast<int>(std::floor(py - static_cast<float>(m->Y)));
+		return x >= 0 && y >= 0 && x < m->Width && y < m->Height && m->Opaque[size_t(y) * size_t(m->Width) + size_t(x)] != 0;
+	};
+	StructureMask const * mp = (bib != NULL) ? Structure_Frame_Mask(bib, 0) : NULL;
+	int pads = 0;
+	if (mp != NULL) {
+		for (int cy = 0; cy < h; cy++) {
+			for (int cx = 0; cx < w; cx++) {
+				float const gx = static_cast<float>(cx * CELL_LEPTON + CELL_LEPTON / 2);
+				float const gy = static_cast<float>(cy * CELL_LEPTON + CELL_LEPTON / 2);
+				float const sx = (gx - gy) * (24.0f / 256.0f);
+				float const sy = (gx + gy) * (12.0f / 256.0f);
+				if (opaque(mp, sx, sy) && !opaque(mb, sx, sy)) {
+					box.Pad[size_t(cy) * size_t(w) + size_t(cx)] = 1;
+					pads++;
+				}
+			}
+		}
+	}
+	if (pads > 0 && pads < w * h) {
+		box.X0 = w;
+		box.Y0 = h;
+		box.X1 = 0;
+		box.Y1 = 0;
+		for (int cy = 0; cy < h; cy++) {
+			for (int cx = 0; cx < w; cx++) {
+				if (box.Pad[size_t(cy) * size_t(w) + size_t(cx)] == 0) {
+					box.X0 = std::min(box.X0, cx);
+					box.Y0 = std::min(box.Y0, cy);
+					box.X1 = std::max(box.X1, cx + 1);
+					box.Y1 = std::max(box.Y1, cy + 1);
+				}
+			}
+		}
+	} else {
+		std::fill(box.Pad.begin(), box.Pad.end(), uint8_t(0));
+	}
+	// Along a pixel's view ray X - Y is fixed by its column and X + Y grows 256/12 per row of height.
+	float const zpx = Gpu_Light_ZPix();
+	float const ux0 = static_cast<float>(box.X0 * CELL_LEPTON);
+	float const ux1 = static_cast<float>(box.X1 * CELL_LEPTON);
+	float const vy0 = static_cast<float>(box.Y0 * CELL_LEPTON);
+	float const vy1 = static_cast<float>(box.Y1 * CELL_LEPTON);
+	float tall = 0.0f;
+	for (int j = 0; j < mb->Height; j++) {
+		for (int i = 0; i < mb->Width; i++) {
+			if (mb->Opaque[size_t(j) * size_t(mb->Width) + size_t(i)] == 0) continue;
+			float const dx = static_cast<float>(mb->X + i) + 0.5f;
+			float const dy = static_cast<float>(mb->Y + j) + 0.5f;
+			float const b = dx * (256.0f / 24.0f);
+			float const lo = std::max(2.0f * ux0 - b, 2.0f * vy0 + b);
+			float const hi = std::min(2.0f * ux1 - b, 2.0f * vy1 + b);
+			if (lo > hi || dy * (256.0f / 12.0f) > hi) continue;		// Beside the box, or in front of its foot.
+			tall = std::max(tall, (lo * (12.0f / 256.0f) - dy) / zpx);
+		}
+	}
+	box.Tall = std::clamp(static_cast<int>(std::ceil(tall)), 50, 2000);
+
+	// The same fit per column, then narrow plateaus opened away and the rest blurred, so the roof has no steps.
+	int const n = mb->Width;
+	std::vector<float> raw(size_t(n), 0.0f);
+	for (int i = 0; i < n; i++) {
+		float const b = (static_cast<float>(mb->X + i) + 0.5f) * (256.0f / 24.0f);
+		float const lo = std::max(2.0f * ux0 - b, 2.0f * vy0 + b);
+		float const hi = std::min(2.0f * ux1 - b, 2.0f * vy1 + b);
+		if (lo > hi) continue;
+		float t = 0.0f;
+		for (int j = 0; j < mb->Height; j++) {
+			if (mb->Opaque[size_t(j) * size_t(mb->Width) + size_t(i)] == 0) continue;
+			float const dy = static_cast<float>(mb->Y + j) + 0.5f;
+			if (dy * (256.0f / 12.0f) > hi) continue;
+			t = std::max(t, (lo * (12.0f / 256.0f) - dy) / zpx);
+		}
+		raw[size_t(i)] = std::clamp(t, 0.0f, static_cast<float>(box.Tall));
+	}
+	auto window = [n](std::vector<float> const & v, int i, int k, bool most) {
+		float r = v[size_t(i)];
+		for (int d = std::max(i - k, 0); d <= std::min(i + k, n - 1); d++) {
+			r = most ? std::max(r, v[size_t(d)]) : std::min(r, v[size_t(d)]);
+		}
+		return r;
+	};
+	int const ks = GpuLightLook::ROOF_SPIKE_COLS / 2;
+	std::vector<float> low(static_cast<size_t>(n));
+	for (int i = 0; i < n; i++) low[size_t(i)] = window(raw, i, ks, false);
+	std::vector<float> opened(static_cast<size_t>(n));
+	for (int i = 0; i < n; i++) opened[size_t(i)] = window(low, i, ks, true);
+	int const kb = GpuLightLook::ROOF_BLUR_COLS / 2;
+	box.Roof.assign(size_t(n), 0.0f);
+	for (int i = 0; i < n; i++) {
+		float acc = 0.0f;
+		float sum = 0.0f;
+		for (int d = -kb; d <= kb; d++) {
+			float const wt = static_cast<float>(kb + 1 - std::abs(d));
+			acc += wt * opened[size_t(std::clamp(i + d, 0, n - 1))];
+			sum += wt;
+		}
+		box.Roof[size_t(i)] = std::max(acc / sum, GpuLightLook::ROOF_FLOOR);
+	}
+	box.RoofX = mb->X;
+	return box;
+}
+
+
+/// <summary>
+/// Simple occlusion for the per-object light: a visible structure other than the light's own
+/// standing on the line from the light to the object (sampled at a quarter, half and three
+/// quarters of the way) keeps that light off it. Read-only map queries. With pads_open (tower
+/// pools), a flat pad cell (Gpu_Light_Body_Box) blocks nothing.
+/// </summary>
+static bool Gpu_Light_Blocked(float lx, float ly, float x, float y, void const * owner, bool pads_open = false)
+{
+	for (int k = 1; k <= 3; k++) {
+		float const f = static_cast<float>(k) * 0.25f;
+		Coord const p(static_cast<int>(lx + (x - lx) * f), static_cast<int>(ly + (y - ly) * f), 0);
+		if (p.X < 0 || p.Y < 0) continue;
+		Cell const c = p.As_Cell();
+		if (!Map.Is_Valid(c)) continue;
+		BuildingClass const * b = Map[c].Cell_Building();
+		if (b == NULL || static_cast<void const *>(b) == owner || b->IsInLimbo || b->Class == NULL || b->Class->IsInvisibleInGame) continue;
+		if (Map.Is_Fogged_Apparent(p) || Map.Is_Shrouded_Apparent(p)) continue;
+		if (pads_open && !b->Class->IsWall) {
+			GpuLightBodyBox const & box = Gpu_Light_Body_Box(b->Class);
+			Coord const corner = b->Render_Coord();
+			int const px = c.X - corner.X / CELL_LEPTON;
+			int const py = c.Y - corner.Y / CELL_LEPTON;
+			if (px >= 0 && py >= 0 && px < box.Width && py < box.Height && box.Pad[size_t(py) * size_t(box.Width) + size_t(px)] != 0) continue;
+		}
+		return true;
+	}
+	return false;
+}
+
+
+/*
+ * Shadows from lights (light pass only): the occluder height map (gpulight.h GPU_LIGHT_OCC_*),
+ * one value per map cell, kept here from render-only reads of the map.
+ *  - Ground: the cell's height (Height x LEVEL_LEPTON_H); 0 under shroud, so nothing unexplored
+ *    casts a shadow. Refreshed GPU_LIGHT_OCC_ROWS rows a frame (the whole map in 64 frames), and
+ *    whole on the first frame or when the frame counter went back (a new game).
+ *  - Structures: each one that is drawn and visible (not in limbo, not cloaked or cloaking, not
+ *    under shroud or fog) raises its foundation cells to its top: ground + 200 x art Height=
+ *    (the height BuildingTypeClass uses for its own 3D size), walls 120. Last frame's raised cells
+ *    are put back first, so a sold, destroyed, cloaked or fogged structure stops casting.
+ *  - The tower beams' copy (GpuLight_Tower_Occluders) raises only a structure's body cells, to the
+ *    height of its art (Gpu_Light_Body_Box); its flat pad cells stay ground.
+ * Only the cells whose value changed are marked for upload (gpulight.cpp, one rectangle).
+ */
+static int const GPU_LIGHT_OCC_ROWS = 8;
+
+static void Gpu_Light_Update_Occluders(void)
+{
+	FrameProf::Scope prof_occ(FrameProf::S_Light_Occ);
+	static std::vector<uint16_t> _ground;
+	static std::vector<uint16_t> _want;
+	static std::vector<uint16_t> _want_tower;		// The tower beams' copy (GpuLight_Tower_Occluders).
+	static std::vector<int> _stamped;
+	static std::vector<int> _stamped_next;
+	static int _row = 0;
+	static long _last_frame = -1;
+	int const W = GPU_LIGHT_OCC_W;
+	int const H = GPU_LIGHT_OCC_H;
+	uint16_t * occ = GpuLight_Occluders();
+	uint16_t * occ_tower = GpuLight_Tower_Occluders();
+	uint16_t * occ_ground = GpuLight_Ground_Occluders();
+	if (occ == NULL || occ_tower == NULL || occ_ground == NULL) return;
+
+	bool const full = _ground.empty() || static_cast<long>(Frame) < _last_frame;
+	_last_frame = static_cast<long>(Frame);
+	if (_ground.empty()) {
+		_ground.assign(size_t(W) * size_t(H), 0);
+		_want.assign(occ, occ + size_t(W) * size_t(H));
+		_want_tower.assign(occ_tower, occ_tower + size_t(W) * size_t(H));
+	}
+	if (full) {
+		_stamped.clear();
+	}
+
+	int dx0 = W, dy0 = H, dx1 = 0, dy1 = 0;
+	auto sync = [&](int idx) {
+		if (occ[idx] != _want[idx] || occ_tower[idx] != _want_tower[idx] || occ_ground[idx] != _ground[idx]) {
+			occ[idx] = _want[idx];
+			occ_tower[idx] = _want_tower[idx];
+			occ_ground[idx] = _ground[idx];
+			int const x = idx % W;
+			int const y = idx / W;
+			dx0 = std::min(dx0, x);
+			dy0 = std::min(dy0, y);
+			dx1 = std::max(dx1, x + 1);
+			dy1 = std::max(dy1, y + 1);
+		}
+	};
+	auto encode = [](int leptons) {
+		return static_cast<uint16_t>(std::clamp(static_cast<int>(static_cast<float>(leptons) * GPU_LIGHT_OCC_SCALE), 0, 65535));
+	};
+
+	// Ground rows.
+	int const rows = full ? H : GPU_LIGHT_OCC_ROWS;
+	for (int r = 0; r < rows; r++) {
+		int const y = full ? r : (_row + r) % H;
+		for (int x = 0; x < W; x++) {
+			int const idx = y * W + x;
+			uint16_t g = 0;
+			Cell const c(x, y);
+			if (Map.Is_Valid(c)) {
+				CellClass const & cell = Map[c];
+				if (!Map.Is_Shrouded_Apparent(cell.Cell_Coord())) {
+					g = encode(static_cast<int>(cell.Height) * LEVEL_LEPTON_H);
+				}
+			}
+			_ground[size_t(idx)] = g;
+			_want[size_t(idx)] = g;
+			_want_tower[size_t(idx)] = g;
+		}
+	}
+	if (!full) {
+		_row = (_row + GPU_LIGHT_OCC_ROWS) % H;
+	}
+
+	// Last frame's raised cells back to the ground, then this frame's structures.
+	for (int idx : _stamped) {
+		_want[size_t(idx)] = _ground[size_t(idx)];
+		_want_tower[size_t(idx)] = _ground[size_t(idx)];
+	}
+	_stamped_next.clear();
+	for (int bi = 0; bi < Buildings.Count(); bi++) {
+		BuildingClass * b = Buildings[bi];		// Read only.
+		if (b == NULL || b->IsInLimbo || !b->IsActive || b->Class == NULL || b->Class->IsInvisibleInGame) continue;
+		if (b->Cloak != UNCLOAKED) continue;
+		/*
+		 * A structure the player is not shown (an enemy one inside a stealth field, an invisible
+		 * type: VISUAL_HIDDEN, as the draw tests) casts nothing and darkens nothing (2026-11-15,
+		 * docs/gpu_material_maps.md 5a: the ambient darkening reads this map; before, its light
+		 * shadows could already outline such a structure).
+		 */
+		if (MainWindow && !Debug_Map && b->Visual_Character() == VISUAL_HIDDEN) continue;
+		Coord const center = b->Center_Coord();
+		if (Map.Is_Shrouded_Apparent(center) || Map.Is_Fogged_Apparent(center)) continue;
+		Coord const corner = b->Render_Coord();
+		if (corner.X < 0 || corner.Y < 0) continue;
+		int const cx0 = corner.X / CELL_LEPTON;
+		int const cy0 = corner.Y / CELL_LEPTON;
+		int const cw = std::clamp(b->Class->Width(), 1, 16);
+		int const ch = std::clamp(b->Class->Height(), 1, 16);
+		Cell const cc = center.As_Cell();
+		int const base = Map.Is_Valid(cc) ? static_cast<int>(Map[cc].Height) * LEVEL_LEPTON_H : 0;
+		int const tall = b->Class->IsWall ? 120 : 200 * std::clamp(b->Class->ZHeight, 1, 8);
+		uint16_t const top = encode(base + tall);
+		// The tower beams' copy: the body cells only, as high as the art (pads are ground).
+		GpuLightBodyBox const * body = b->Class->IsWall ? NULL : &Gpu_Light_Body_Box(b->Class);
+		int const body_tall = (body != NULL && body->Tall > 0) ? body->Tall : tall;
+		uint16_t const top_tower = encode(base + body_tall);
+		/*
+		 * Side and height shading of the light pass (gpulight.h GpuLight_Add_Building): the same
+		 * visible, uncloaked, unfogged structures, walls left out (each wall piece is its own
+		 * building, so a run of them would change shading from piece to piece).
+		 */
+		if (body != NULL) {
+			float const body_box[4] = {
+				static_cast<float>(corner.X + body->X0 * CELL_LEPTON), static_cast<float>(corner.Y + body->Y0 * CELL_LEPTON),
+				static_cast<float>(corner.X + body->X1 * CELL_LEPTON), static_cast<float>(corner.Y + body->Y1 * CELL_LEPTON)
+			};
+			// A light post is not identified by its key, so its own key and lamp light stay as d22 left them.
+			bool const post = stricmp(b->Class->Graphic_Name(), "GALITE") == 0;
+			float const roof_b0 = static_cast<float>(corner.X - corner.Y) + (static_cast<float>(body->RoofX) + 0.5f) * (256.0f / 24.0f);
+			GpuLight_Add_Building(static_cast<float>(corner.X), static_cast<float>(corner.Y), cw, ch,
+				static_cast<float>(base), static_cast<float>(tall), post ? NULL : b, body_box, static_cast<float>(body_tall),
+				body->Roof.empty() ? NULL : body->Roof.data(), static_cast<int>(body->Roof.size()), roof_b0);
+		}
+		for (int y = cy0; y < cy0 + ch; y++) {
+			if (y < 0 || y >= H) continue;
+			for (int x = cx0; x < cx0 + cw; x++) {
+				if (x < 0 || x >= W) continue;
+				int const idx = y * W + x;
+				if (top > _want[size_t(idx)]) {
+					_want[size_t(idx)] = top;
+				}
+				bool const pad = body != NULL && body->Pad[size_t(y - cy0) * size_t(body->Width) + size_t(x - cx0)] != 0;
+				if (!pad && top_tower > _want_tower[size_t(idx)]) {
+					_want_tower[size_t(idx)] = top_tower;
+				}
+				_stamped_next.push_back(idx);
+			}
+		}
+	}
+
+	// Upload only what changed: the refreshed rows, the old and the new raised cells.
+	for (int r = 0; r < rows; r++) {
+		int const y = full ? r : (_row - GPU_LIGHT_OCC_ROWS + r + H) % H;
+		for (int x = 0; x < W; x++) {
+			sync(y * W + x);
+		}
+	}
+	for (int idx : _stamped) sync(idx);
+	for (int idx : _stamped_next) sync(idx);
+	_stamped.swap(_stamped_next);
+	if (dx0 < dx1 && dy0 < dy1) {
+		GpuLight_Occluders_Changed(dx0, dy0, dx1, dy1);
+	}
+	GpuLight_Occluders_Set_Ready(true);
+}
+
+
+/*
+ * Tiberium as light (light pass only). The field haze already lights the ground, so these light
+ * only what stands above it (objects only): units in a field, structure walls beside one. The
+ * visible Tiberium cells the haze scan visits are summed per 3 x 3 cell patch (anchored to the
+ * map), weighted by their haze weight; each patch is one light at its weighted centre, two cells
+ * of reach, the dominant species' colour, at the haze's own peak times how full the patch is.
+ */
+struct GpuTibPatch {
+	float W = 0.0f, X = 0.0f, Y = 0.0f, Z = 0.0f;
+	float S[3] = { 0.0f, 0.0f, 0.0f };
+};
+static std::unordered_map<int, GpuTibPatch> _GpuTibPatches;
+static int _GpuSpillCount = 0;		// Spill lights this frame (gpumaterial.h SPILL_MAX).
+// Tiberium patch lights: reach (cells) wide enough that neighbouring 3 x 3 patches overlap into one pool, and the gain that keeps a full field's summed light near the old flat-topped pools' peak.
+static float const TIB_PATCH_REACH = 3.5f;
+static float const TIB_PATCH_GAIN = 0.65f;
+
+
+static void Gpu_Light_Tib_Add(int cx, int cy, Coord const & at, int species, int weight)
+{
+	if (weight <= 0 || species < 0 || species > 2) return;
+	int const key = ((cx + 3) / 3) * 4096 + ((cy + 3) / 3);
+	GpuTibPatch & p = _GpuTibPatches[key];
+	float const w = static_cast<float>(weight);
+	p.W += w;
+	p.X += static_cast<float>(at.X) * w;
+	p.Y += static_cast<float>(at.Y) * w;
+	p.Z += static_cast<float>(at.Z) * w;
+	p.S[species] += w;
+}
+
+
+static void Gpu_Light_Tib_Finish(float peak, float const (*species_rgb)[3])
+{
+	_GpuTibLights.clear();
+	for (auto const & kv : _GpuTibPatches) {
+		GpuTibPatch const & p = kv.second;
+		if (p.W <= 0.0f) continue;
+		int sp = 0;
+		if (p.S[1] > p.S[sp]) sp = 1;
+		if (p.S[2] > p.S[sp]) sp = 2;
+		float const s = peak * TIB_PATCH_GAIN * std::min(1.0f, p.W / (9.0f * 256.0f)) * Dev_Look(DEVLOOK_TIBERIUM);
+		GpuWorldLight l;
+		l.Kind = GPU_LIGHT_POINT;
+		l.Flags = GPU_LIGHT_SOFT;	// The spotlight style lights the ground too (the haze is reduced to match).
+		l.X = p.X / p.W;
+		l.Y = p.Y / p.W;
+		l.Z = p.Z / p.W;
+		l.Reach = static_cast<float>(CELL_LEPTON) * TIB_PATCH_REACH;
+		l.KZ = 1.0f;
+		l.R = species_rgb[sp][0] * s;
+		l.G = species_rgb[sp][1] * s;
+		l.B = species_rgb[sp][2] * s;
+		if (std::max({ l.R, l.G, l.B }) * 255.0f < 4.0f) continue;
+		_GpuTibLights.push_back(l);
+		GpuLight_Add(GPU_LIGHT_WORLD, l);
+
+		/*
+		 * Coloured spill (docs/gpu_material_maps.md 5b): a fairly full patch also throws a wide,
+		 * weak light of its colour onto the ground and structures around the field. Added here,
+		 * after the objects were drawn, and not kept for them: units are not lit by it.
+		 */
+		namespace ML = GpuMaterialLook;
+		if (_GpuSpillCount < ML::SPILL_MAX && p.W >= ML::SPILL_TIB_FILL * 9.0f * 256.0f) {
+			GpuWorldLight sl = l;
+			sl.Flags = GPU_LIGHT_NOT_UNITS | GPU_LIGHT_SOFT;
+			sl.Reach = static_cast<float>(CELL_LEPTON) * ML::SPILL_TIB_REACH;
+			sl.KZ = 1.0f;
+			sl.R = l.R * ML::SPILL_TIB_SHARE;
+			sl.G = l.G * ML::SPILL_TIB_SHARE;
+			sl.B = l.B * ML::SPILL_TIB_SHARE;
+			if (std::max({ sl.R, sl.G, sl.B }) * 255.0f >= 3.0f) {
+				GpuLight_Add(GPU_LIGHT_WORLD, sl);
+				_GpuSpillCount++;
+			}
+		}
+	}
+	_GpuTibPatches.clear();
+}
+
+
+/*
+ * Coloured spill from fires (docs/gpu_material_maps.md 5b): every vehicle or structure burning
+ * (health at or below the red condition, as the combat effects layer's heat shimmer picks them)
+ * every active Firestorm wall post and every powered laser fence post (and every second fence
+ * section) throws a wide, weak light on the ground and structures around it. Only what the player is shown: not cloaked, not hidden, not under shroud
+ * or fog. Steady (no flicker, no random numbers). Added after the objects were drawn: units are
+ * not lit by it. Light pass frames only.
+ */
+static void Gpu_Light_Spill(float night)
+{
+	namespace ML = GpuMaterialLook;
+	if (Rule == NULL) return;
+	float const red = static_cast<float>(Rule->ConditionRed);
+	float const level = (0.35f + 0.65f * std::clamp(night, 0.0f, 1.0f)) * Dev_Look(DEVLOOK_FIRE);
+	auto shown = [](TechnoClass * t) {
+		if (t->Cloak != UNCLOAKED) return false;
+		if (MainWindow && !Debug_Map && t->Visual_Character() == VISUAL_HIDDEN) return false;
+		Coord const c = t->Center_Coord();
+		return !Map.Is_Shrouded_Apparent(c) && !Map.Is_Fogged_Apparent(c);
+	};
+	for (int i = 0; i < Technos.Count() && _GpuSpillCount < ML::SPILL_MAX; i++) {
+		TechnoClass * t = Technos[i];		// Read only.
+		if (t == NULL || !t->IsActive || t->IsInLimbo || t->Strength <= 0 || t->RTTI == RTTI_INFANTRY || t->RTTI == RTTI_AIRCRAFT) continue;
+		bool const building = (t->RTTI == RTTI_BUILDING);
+		bool const wall = building && static_cast<BuildingClass *>(t)->Class->IsFirestormWall
+			&& t->House != NULL && t->House->FirestormDefenseActivated;
+		bool const burning = static_cast<float>(t->Get_Health_Ratio()) <= red;
+		bool fence = false;
+		if (building) {
+			BuildingClass const * fb = static_cast<BuildingClass *>(t);
+			if (fb->Class->IsLaserFencePost) {
+				fence = fb->IsOn && fb->Is_Powered_On();
+			} else if (fb->Class->IsLaserFence && fb->IsOn && fb->Is_Powered_On() && fb->LaserFenceFrame < 8) {
+				Cell const fc = fb->Center_Coord().As_Cell();
+				fence = ((fc.X + fc.Y) & 1) == 0;	// Every second section, to stay inside SPILL_MAX.
+			}
+		}
+		if (!wall && !burning && !fence) continue;
+		if (!shown(t)) continue;
+		Coord const c = t->Center_Coord();
+		GpuWorldLight l;
+		l.Kind = GPU_LIGHT_POINT;
+		l.Flags = GPU_LIGHT_NOT_UNITS | GPU_LIGHT_OWN_FALLOFF;
+		l.X = static_cast<float>(c.X);
+		l.Y = static_cast<float>(c.Y);
+		l.Z = static_cast<float>(c.Z) + 48.0f;
+		l.KZ = 1.0f;
+		float s;
+		float const * rgb;
+		if (wall) {
+			l.Reach = static_cast<float>(CELL_LEPTON) * ML::SPILL_FIRESTORM_REACH;
+			s = ML::SPILL_FIRESTORM * level;
+			rgb = ML::SPILL_FIRESTORM_RGB;
+		} else if (fence && !burning) {
+			l.Reach = static_cast<float>(CELL_LEPTON) * ML::SPILL_FENCE_REACH;
+			s = ML::SPILL_FENCE * level;
+			rgb = ML::SPILL_FENCE_RGB;
+		} else {
+			l.Reach = static_cast<float>(CELL_LEPTON) * ML::SPILL_BURN_REACH * (building ? 1.4f : 1.0f);
+			s = ML::SPILL_BURN * level;
+			rgb = ML::SPILL_BURN_RGB;
+		}
+		l.R = rgb[0] * s;
+		l.G = rgb[1] * s;
+		l.B = rgb[2] * s;
+		GpuLight_Add(GPU_LIGHT_WORLD, l);
+		_GpuSpillCount++;
+	}
+}
+
+
+/*
+ * Tiberium glow of silos: each silo throws a point light on the ground and structures around it,
+ * coloured by the stored Tiberium types and scaled by how full that silo is (its own Storage over
+ * its Capacity, the same fill the dome animation shows). Shown like the fire spill. Light pass
+ * frames only.
+ */
+static void Gpu_Light_Silos(float night, uint8_t const * tib_species, int species_count, float const (*species_rgb)[3])
+{
+	namespace ML = GpuMaterialLook;
+	float const level = 0.35f + 0.65f * std::clamp(night, 0.0f, 1.0f);
+	for (int i = 0; i < Buildings.Count() && _GpuSpillCount < ML::SPILL_MAX; i++) {
+		BuildingClass * b = Buildings[i];		// Read only.
+		if (b == NULL || !b->IsActive || b->IsInLimbo || b->Strength <= 0) continue;
+		if (!b->Class->IsSiloDamage || b->Class->Capacity <= 0) continue;
+		int const total = b->Storage.Get_Total_Amount();
+		float const fill = std::clamp(static_cast<float>(total) / static_cast<float>(b->Class->Capacity), 0.0f, 1.0f);
+		if (fill <= ML::SPILL_SILO_MIN_FILL) continue;
+		if (b->Cloak != UNCLOAKED) continue;
+		if (MainWindow && !Debug_Map && b->Visual_Character() == VISUAL_HIDDEN) continue;
+		Coord const c = b->Center_Coord();
+		if (Map.Is_Shrouded_Apparent(c) || Map.Is_Fogged_Apparent(c)) continue;
+
+		float mix[3] = { 0.0f, 0.0f, 0.0f };
+		for (int t = 0; t < Tiberiums.Count(); t++) {
+			int const amount = b->Storage.Get_Amount(t);
+			if (amount <= 0) continue;
+			int const sp = (t < species_count) ? tib_species[t] : 0;
+			float const w = static_cast<float>(amount) / static_cast<float>(total);
+			for (int k = 0; k < 3; k++) mix[k] += species_rgb[sp][k] * w;
+		}
+
+		float const body = 0.25f + 0.75f * fill;
+		float const s = ML::SPILL_SILO * body * std::sqrt(body) * (0.5f + 0.5f * level) * Dev_Look(DEVLOOK_TIBERIUM);
+		GpuWorldLight l;
+		l.Kind = GPU_LIGHT_POINT;
+		l.Flags = GPU_LIGHT_NOT_UNITS;
+		l.X = static_cast<float>(c.X);
+		l.Y = static_cast<float>(c.Y);
+		l.Z = static_cast<float>(c.Z) + 160.0f;
+		l.KZ = 1.0f;
+		l.Reach = static_cast<float>(CELL_LEPTON) * (ML::SPILL_SILO_REACH + ML::SPILL_SILO_REACH_FILL * fill);
+		l.R = mix[0] * s;
+		l.G = mix[1] * s;
+		l.B = mix[2] * s;
+		GpuLight_Add(GPU_LIGHT_WORLD, l);
+		_GpuSpillCount++;
+	}
+}
+
+
+/// <summary>
+/// Unit shadows (gpulight.h GpuLightCaster): how far a shadow may reach from the unit before it
+/// would fall on fogged or shrouded ground (or off the map), sampled every CAST_FOG_STEP leptons
+/// along its middle and both edges (the edges widen away from the light as the shadow does).
+/// Render-only map reads.
+/// </summary>
+static float Gpu_Cast_Clear_Length(float gx, float gy, float dx, float dy, float half_w, float src_dist, float max_len)
+{
+	float const step = GpuLightLook::CAST_FOG_STEP;
+	for (float s = 0.0f; s <= max_len + 0.5f; s += step) {
+		float const wide = half_w * std::min(1.0f + s / std::max(src_dist, 1.0f), 4.0f);
+		for (int k = -1; k <= 1; k++) {
+			float const px = gx + dx * s - dy * wide * static_cast<float>(k);
+			float const py = gy + dy * s + dx * wide * static_cast<float>(k);
+			bool hidden = px < 0.0f || py < 0.0f;
+			if (!hidden) {
+				Coord const p(static_cast<int>(px), static_cast<int>(py), 0);
+				hidden = !Map.Is_Valid(p.As_Cell()) || Map.Is_Shrouded_Apparent(p) || Map.Is_Fogged_Apparent(p);
+			}
+			if (hidden) {
+				return std::max(s - step * 0.5f, 0.0f);
+			}
+		}
+	}
+	return max_len;
+}
+
+
+static SunShadow::State _SunShadow;		// This frame's sun shadow (docs/gpu_lighting.md section 27), shared by terrain and objects.
+
+/// <summary>
+/// Shades the records made until GpuSprite_Set_Sun_Shade(0) by the cliff or ridge shadow at the object's ground
+/// point; false when the sun shadows are off or the object stands in the sun.
+/// </summary>
+static bool Gpu_Sun_Shade_Begin(Coord const & at)
+{
+	if (!_SunShadow.On) {
+		return false;
+	}
+	SunShadow::Field field;
+	field.W = GPU_LIGHT_OCC_W;
+	field.H = GPU_LIGHT_OCC_H;
+	field.Cells = GpuLight_Ground_Occluders();
+	float const deficit = SunShadow::Sprite_Deficit(_SunShadow, field, static_cast<float>(at.X) / 256.0f, static_cast<float>(at.Y) / 256.0f);
+	if (deficit <= 0.002f) {
+		return false;
+	}
+	GpuSprite_Set_Sun_Shade(deficit);
+	return true;
+}
+
+
+/// <summary>
+/// Sets the sprite pass's per-object light for one unit, infantryman or aircraft: every WORLD
+/// light (and last frame's Tiberium lights) at a point a little above its centre, combined as
+/// the screen blend combines them, as a gain on its colour. Also picks the lights its shadow is
+/// cast from (drawn: where the object is drawn this frame, render smoothing included).
+/// </summary>
+static void Gpu_Light_Object(ObjectClass * obj, Coord const & drawn)
+{
+	Coord const c = obj->Center_Coord();
+	float const x = static_cast<float>(c.X);
+	float const y = static_cast<float>(c.Y);
+	float const z = static_cast<float>(c.Z) + 40.0f;
+	float keep[3] = { 1.0f, 1.0f, 1.0f };
+	float keep_lamp[3] = { 1.0f, 1.0f, 1.0f };		// Lamp lights lift toward the daylight colour instead (GpuLightLook::LAMP_LIFT_MAX).
+
+	/*
+	 * Unit shadows from lights (2026-11-15): the strongest CAST_LIGHTS lights at the unit's
+	 * drawn position (no cell snapping), from any light whose shadows are traced, that is not
+	 * the unit's own lamp and not blocked by a structure on the way.
+	 */
+	struct CastPick { int Light; float Amount; GpuWorldLight const * L; };
+	CastPick picks[GpuLightLook::CAST_LIGHTS];
+	int pick_count = 0;
+	float const dxw = static_cast<float>(drawn.X);
+	float const dyw = static_cast<float>(drawn.Y);
+	float const dzw = static_cast<float>(drawn.Z);
+	TechnoClass const * techno = obj->Is_Techno() ? static_cast<TechnoClass const *>(obj) : NULL;
+	bool const may_cast = techno != NULL && techno->Cloak == UNCLOAKED;
+	float dir_sum[3] = { 0.0f, 0.0f, 0.0f };	// Direction-aware light: weighted directions to the lights.
+	float dir_total = 0.0f;
+
+	auto apply = [&](GpuWorldLight const & l, void const * owner, int index) {
+		float const span = std::max(l.Reach, 1.0f);
+		if (std::fabs(x - l.X) >= span || std::fabs(y - l.Y) >= span) return;
+		float const w = Gpu_Light_Weight(l, x, y, z);
+		bool tested = false;
+		if (w > 0.0f) {
+			if (l.Kind != GPU_LIGHT_POOL && Gpu_Light_Blocked(l.X, l.Y, x, y, owner, l.Kind == GPU_LIGHT_DISC)) return;
+			tested = true;
+			float * const k = (l.Flags & GPU_LIGHT_LAMP) ? keep_lamp : keep;
+			k[0] *= 1.0f - std::min(1.0f, l.R * w);
+			k[1] *= 1.0f - std::min(1.0f, l.G * w);
+			k[2] *= 1.0f - std::min(1.0f, l.B * w);
+			// Direction-aware light on vehicles: where this light comes from, weighted by its share.
+			float sx = l.X, sy = l.Y, sz = (l.Flags & GPU_LIGHT_SHADOW) ? l.ShadowZ : l.Z;
+			if (l.Kind == GPU_LIGHT_POOL || l.Kind == GPU_LIGHT_DISC) {
+				sx = l.LampX;
+				sy = l.LampY;
+				sz = l.LampZ;
+			}
+			float const vx = sx - x;
+			float const vy = sy - y;
+			float const vz = sz - z;
+			float const vl = std::sqrt(vx * vx + vy * vy + vz * vz);
+			float const a = std::max({ l.R, l.G, l.B }) * w;
+			if (vl > 1.0f && a > 0.0f) {
+				dir_sum[0] += vx / vl * a;
+				dir_sum[1] += vy / vl * a;
+				dir_sum[2] += vz / vl * a;
+				dir_total += a;
+			}
+		}
+		if (!may_cast || index < 0 || (l.Flags & GPU_LIGHT_SHADOW) == 0 || (l.Flags & GPU_LIGHT_OBJECTS_ONLY) != 0) return;
+		if (l.Kind != GPU_LIGHT_POINT && l.Kind != GPU_LIGHT_POOL && l.Kind != GPU_LIGHT_DISC) return;
+		// The light on the ground the unit stands on (a tower pool lights only the ground).
+		float const amount = std::max({ l.R, l.G, l.B }) * Gpu_Light_Weight(l, dxw, dyw, dzw + 8.0f);
+		if (amount < GpuLightLook::CAST_MIN) return;
+		if (!tested && l.Kind != GPU_LIGHT_POOL && Gpu_Light_Blocked(l.X, l.Y, x, y, owner, l.Kind == GPU_LIGHT_DISC)) return;
+		int slot = pick_count;
+		if (pick_count < GpuLightLook::CAST_LIGHTS) {
+			pick_count++;
+		} else {
+			slot = 0;
+			for (int k = 1; k < pick_count; k++) {
+				if (picks[k].Amount < picks[slot].Amount) slot = k;
+			}
+			if (picks[slot].Amount >= amount) return;
+		}
+		picks[slot] = CastPick{ index, amount, &l };
+	};
+	for (size_t i = 0; i < _GpuObjLights.size(); i++) {
+		apply(_GpuObjLights[i], _GpuObjOwners[i], (i < _GpuObjIndex.size()) ? _GpuObjIndex[i] : -1);
+	}
+
+	GpuLightCaster casters[GpuLightLook::CAST_LIGHTS];
+	int cast_count = 0;
+	bool const infantry = obj->What_Am_I() == RTTI_INFANTRY;
+	for (int k = 0; k < pick_count; k++) {
+		GpuWorldLight const & l = *picks[k].L;
+		GpuLightCaster cc;
+		cc.Light = picks[k].Light;
+		cc.GX = dxw;
+		cc.GY = dyw;
+		cc.GZ = dzw;
+		if (l.Kind == GPU_LIGHT_POINT) {
+			cc.SX = l.X;
+			cc.SY = l.Y;
+			cc.SZ = l.ShadowZ;
+		} else {
+			cc.SX = l.LampX;
+			cc.SY = l.LampY;
+			cc.SZ = l.LampZ;
+		}
+		float ddx = cc.GX - cc.SX;
+		float ddy = cc.GY - cc.SY;
+		float const dist = std::sqrt(ddx * ddx + ddy * ddy);
+		if (dist < GpuLightLook::CAST_OWN_RADIUS) continue;		// Its own lamp, or one right over it.
+		ddx /= dist;
+		ddy /= dist;
+		cc.Strength = Gpu_Light_Smooth(GpuLightLook::CAST_MIN, GpuLightLook::CAST_FULL, picks[k].Amount);
+		float const half_w = infantry ? GpuLightLook::CAST_INF_RADIUS * 1.5f : static_cast<float>(CELL_LEPTON) * 0.6f;
+		cc.MaxLen = Gpu_Cast_Clear_Length(cc.GX, cc.GY, ddx, ddy, half_w, dist, GpuLightLook::CAST_MAX_LEN);
+		if (cc.MaxLen < 32.0f || cc.Strength <= 0.0f) continue;
+		if (infantry) {
+			cc.Shape = GPU_CAST_ELLIPSE;
+			cc.AX = GpuLightLook::CAST_INF_RADIUS;
+			cc.AY = GpuLightLook::CAST_INF_HEIGHT;
+			GpuLight_Add_Caster(cc);
+		} else {
+			cc.Shape = GPU_CAST_OUTLINE;
+			casters[cast_count++] = cc;
+		}
+	}
+	for (GpuWorldLight const & l : _GpuTibLights) {
+		apply(l, NULL, -1);
+	}
+	// Vehicles and aircraft: the records drawn next carry these; their outlines come at the bake.
+	GpuSprite_Set_Light_Casters(cast_count, casters);
+	float const lamp_room = IonStormClass::Render_Night_Headroom(true);
+	float lamp_tint[3];
+	IonStormClass::Render_Night_Tint(lamp_tint);
+	auto lamp_gain = [&](int ch) { return std::max(lamp_room * lamp_tint[ch] - 1.0f, 0.0f) * std::min(1.0f - keep_lamp[ch], GpuLightLook::LAMP_LIFT_MAX); };
+	GpuSprite_Set_Object_Light(true,
+		GPU_LIGHT_OBJECT_GAIN * (1.0f - keep[0]) + lamp_gain(0),
+		GPU_LIGHT_OBJECT_GAIN * (1.0f - keep[1]) + lamp_gain(1),
+		GPU_LIGHT_OBJECT_GAIN * (1.0f - keep[2]) + lamp_gain(2));
+
+	/*
+	 * Direction-aware light on vehicles (docs/gpu_lighting.md section 17): the lights' main
+	 * direction, turned into the voxel view's screen frame (x right, y up, z toward the viewer;
+	 * a lepton X step goes right and down the screen, Y left and down), and how much of the
+	 * light comes from it (lights from opposite sides cancel to no direction).
+	 */
+	float const dl = std::sqrt(dir_sum[0] * dir_sum[0] + dir_sum[1] * dir_sum[1] + dir_sum[2] * dir_sum[2]);
+	if (dir_total > 0.0f && dl > 1.0e-4f) {
+		float const lx = dir_sum[0] / dl;
+		float const ly = dir_sum[1] / dl;
+		float const lz = dir_sum[2] / dl;
+		float up_y = 0.866f, up_z = 0.5f;		// cos and sin of the view's elevation.
+		VoxelTc::View_Up(up_y, up_z);
+		float const right = (lx - ly) * 0.70710678f;
+		float const away = -(lx + ly) * 0.70710678f;		// Along the ground, away from the viewer.
+		float vx = right;
+		float vy = away * up_z + lz * up_y;
+		float vz = -away * up_y + lz * up_z;
+		float const vl = std::sqrt(vx * vx + vy * vy + vz * vz);
+		if (vl > 1.0e-4f) {
+			GpuSprite_Set_Object_Light_Dir(vx / vl, vy / vl, vz / vl, dl / dir_total);
+		}
+	}
+}
+
+
+/*
+ * Tiberium field haze (render only).
+ *
+ * One round glow per Tiberium cell read as a dot grid with hot spots where dots overlapped.
+ * Instead every visible Tiberium cell is splatted, weighted by its growth stage, into a
+ * quarter resolution accumulation grid (one sample per 4x4 pixels) whose samples sit on
+ * world pixel multiples of 4, so the haze is fixed to the map and cannot shimmer while the
+ * view scrolls. The splat (48x24 px half axes, (1-d^2)^2) is wide enough for neighbouring
+ * cells to merge into an even sheet. The summed field goes through a saturating curve
+ * (1 - e^-x) on its total, so a dense mature field reaches a flat plateau instead of
+ * piling up where splats overlap, while a lone young crystal stays faint. Species are
+ * accumulated apart and mixed by weight, so each field keeps its own colour. The grid is
+ * upsampled bilinearly and screen blended into the composite only inside 64x64 px tiles a
+ * splat touched, so the cost follows the Tiberium on screen, never the full view.
+ */
+static const int TIBHAZE_SCALE = 4;			// Composite pixels per haze sample, each axis.
+static const int TIBHAZE_RX = 12;			// Splat half width in samples (48 px).
+static const int TIBHAZE_RY = 6;			// Splat half height in samples (24 px).
+static const int TIBHAZE_TILE = 16;			// Samples per tile side (64 px).
+static const int TIBHAZE_LUT_SIZE = 2048;
+static const float TIBHAZE_KNEE = 260.0f;	// Accumulated weight at which the haze reaches ~63% of its peak.
+
+struct TibHazeState {
+	int W = 0;
+	int H = 0;
+	int TW = 0;
+	int TH = 0;
+	int BaseX = 0;		// World sample index of sample column 0.
+	int BaseY = 0;		// World sample index of sample row 0.
+	std::vector<uint16_t> Acc[3];
+	std::vector<uint32_t> Out;
+	std::vector<uint8_t> TileMark;
+	std::vector<int> Tiles;
+	unsigned short Kernel[2 * TIBHAZE_RY + 1][2 * TIBHAZE_RX + 1];
+	unsigned short Lut[TIBHAZE_LUT_SIZE];
+	int LutPeak = -1;
+	bool KernelReady = false;
+};
+static TibHazeState _TibHaze;
+
+// Species colours, 0..255: Riparius green, blue (Vinifera / Cruentus), red.
+static const int TibHaze_Color[3][3] = {
+	{ 51, 217, 64 },
+	{ 20, 166, 255 },
+	{ 242, 51, 38 },
+};
+
+
+static inline int Haze_Floor_Div(int value, int divisor)
+{
+	return(value >= 0 ? value / divisor : -((-value + divisor - 1) / divisor));
+}
+
+
+/// <summary>
+/// Prepares the haze grid for a frame. world_x0/world_y0 are the absolute (TacPixel space)
+/// pixel coordinates of the clip rectangle's top left corner. The grid is always left clean
+/// by TibHaze_Resolve, so only its size and anchor change here.
+/// </summary>
+static void TibHaze_Begin(Rect const & clip, int world_x0, int world_y0, int peak)
+{
+	TibHazeState & s = _TibHaze;
+	if (!s.KernelReady) {
+		for (int dy = -TIBHAZE_RY; dy <= TIBHAZE_RY; dy++) {
+			for (int dx = -TIBHAZE_RX; dx <= TIBHAZE_RX; dx++) {
+				float const nx = static_cast<float>(dx) / static_cast<float>(TIBHAZE_RX);
+				float const ny = static_cast<float>(dy) / static_cast<float>(TIBHAZE_RY);
+				float const d2 = nx * nx + ny * ny;
+				float const t = d2 < 1.0f ? (1.0f - d2) : 0.0f;
+				s.Kernel[dy + TIBHAZE_RY][dx + TIBHAZE_RX] = static_cast<unsigned short>(t * t * 256.0f + 0.5f);
+			}
+		}
+		s.KernelReady = true;
+	}
+
+	int const w = std::max(1, clip.Width / TIBHAZE_SCALE + 3);
+	int const h = std::max(1, clip.Height / TIBHAZE_SCALE + 3);
+	if (w != s.W || h != s.H) {
+		s.W = w;
+		s.H = h;
+		s.TW = (w + TIBHAZE_TILE - 1) / TIBHAZE_TILE;
+		s.TH = (h + TIBHAZE_TILE - 1) / TIBHAZE_TILE;
+		for (int sp = 0; sp < 3; sp++) {
+			s.Acc[sp].assign(static_cast<size_t>(w) * h, 0);
+		}
+		s.Out.assign(static_cast<size_t>(w) * h, 0);
+		s.TileMark.assign(static_cast<size_t>(s.TW) * s.TH, 0);
+	}
+	s.BaseX = Haze_Floor_Div(world_x0, TIBHAZE_SCALE) - 1;
+	s.BaseY = Haze_Floor_Div(world_y0, TIBHAZE_SCALE) - 1;
+	s.Tiles.clear();
+
+	if (peak != s.LutPeak) {
+		for (int t = 0; t < TIBHAZE_LUT_SIZE; t++) {
+			float const v = static_cast<float>(peak) * (1.0f - std::exp(-static_cast<float>(t) / TIBHAZE_KNEE));
+			s.Lut[t] = static_cast<unsigned short>(std::clamp(static_cast<int>(v + 0.5f), 0, 255));
+		}
+		s.LutPeak = peak;
+	}
+}
+
+
+/// <summary>
+/// Adds one Tiberium cell to the haze. abs_x/abs_y are its absolute (TacPixel space) pixel
+/// position, height included; weight is 0..~300 (growth stage times species strength).
+/// </summary>
+static void TibHaze_Splat(int abs_x, int abs_y, int species, int weight)
+{
+	TibHazeState & s = _TibHaze;
+	if (s.W <= 0 || weight <= 0 || species < 0 || species > 2) {
+		return;
+	}
+	int const ci = Haze_Floor_Div(abs_x + TIBHAZE_SCALE / 2, TIBHAZE_SCALE) - s.BaseX;
+	int const cj = Haze_Floor_Div(abs_y + TIBHAZE_SCALE / 2, TIBHAZE_SCALE) - s.BaseY;
+	int const i0 = std::max(ci - TIBHAZE_RX, 0);
+	int const i1 = std::min(ci + TIBHAZE_RX, s.W - 1);
+	int const j0 = std::max(cj - TIBHAZE_RY, 0);
+	int const j1 = std::min(cj + TIBHAZE_RY, s.H - 1);
+	if (i0 > i1 || j0 > j1) {
+		return;
+	}
+
+	for (int tj = std::max(j0 - 1, 0) / TIBHAZE_TILE; tj <= j1 / TIBHAZE_TILE; tj++) {
+		for (int ti = std::max(i0 - 1, 0) / TIBHAZE_TILE; ti <= i1 / TIBHAZE_TILE; ti++) {
+			int const t = tj * s.TW + ti;
+			if (!s.TileMark[t]) {
+				s.TileMark[t] = 1;
+				s.Tiles.push_back(t);
+			}
+		}
+	}
+
+	uint16_t * acc = s.Acc[species].data();
+	for (int j = j0; j <= j1; j++) {
+		uint16_t * row = acc + static_cast<size_t>(j) * s.W;
+		unsigned short const * krow = s.Kernel[j - cj + TIBHAZE_RY];
+		for (int i = i0; i <= i1; i++) {
+			int const v = row[i] + ((krow[i - ci + TIBHAZE_RX] * weight) >> 8);
+			row[i] = static_cast<uint16_t>(std::min(v, 65535));
+		}
+	}
+}
+
+
+/// <summary>
+/// Tone maps the accumulated haze, screen blends it into the locked 565 buffer within 'clip'
+/// and leaves the grid clean for the next frame. origin_x/origin_y are the composite pixel
+/// position of the world point that sample (0, 0) stands for.
+/// </summary>
+static void TibHaze_Resolve(unsigned short * buffer, int pitch, Rect const & clip, int origin_x, int origin_y)
+{
+	TibHazeState & s = _TibHaze;
+	if (s.Tiles.empty()) {
+		return;
+	}
+
+	uint16_t const * a0 = s.Acc[0].data();
+	uint16_t const * a1 = s.Acc[1].data();
+	uint16_t const * a2 = s.Acc[2].data();
+	uint32_t * out = s.Out.data();
+
+	/*
+	 * Tone map: total weight -> level through the saturating curve; colour is the
+	 * weight-mixed species colour, so a green/blue boundary blends instead of brightening.
+	 */
+	for (int t : s.Tiles) {
+		int const ti = t % s.TW;
+		int const tj = t / s.TW;
+		int const ie = std::min((ti + 1) * TIBHAZE_TILE, s.W);
+		int const je = std::min((tj + 1) * TIBHAZE_TILE, s.H);
+		for (int j = tj * TIBHAZE_TILE; j < je; j++) {
+			size_t const rowbase = static_cast<size_t>(j) * s.W;
+			for (int i = ti * TIBHAZE_TILE; i < ie; i++) {
+				size_t const k = rowbase + i;
+				int const g0 = a0[k];
+				int const g1 = a1[k];
+				int const g2 = a2[k];
+				int const tot = g0 + g1 + g2;
+				if (tot == 0) {
+					continue;
+				}
+				int const lvl = s.Lut[std::min(tot, TIBHAZE_LUT_SIZE - 1)];
+				if (lvl == 0) {
+					continue;
+				}
+				int const r = (g0 * TibHaze_Color[0][0] + g1 * TibHaze_Color[1][0] + g2 * TibHaze_Color[2][0]) / tot;
+				int const g = (g0 * TibHaze_Color[0][1] + g1 * TibHaze_Color[1][1] + g2 * TibHaze_Color[2][1]) / tot;
+				int const b = (g0 * TibHaze_Color[0][2] + g1 * TibHaze_Color[1][2] + g2 * TibHaze_Color[2][2]) / tot;
+				out[k] = (static_cast<uint32_t>((r * lvl) >> 8) << 16) | (static_cast<uint32_t>((g * lvl) >> 8) << 8) | static_cast<uint32_t>((b * lvl) >> 8);
+			}
+		}
+	}
+
+	/*
+	 * Bilinear upsample: quad (i, j) spans the 4x4 pixels between samples i..i+1, j..j+1.
+	 */
+	int const clip_r = clip.X + clip.Width - 1;
+	int const clip_b = clip.Y + clip.Height - 1;
+	for (int t : s.Tiles) {
+		int const ti = t % s.TW;
+		int const tj = t / s.TW;
+		int const ie = std::min((ti + 1) * TIBHAZE_TILE, s.W - 1);
+		int const je = std::min((tj + 1) * TIBHAZE_TILE, s.H - 1);
+		for (int j = tj * TIBHAZE_TILE; j < je; j++) {
+			int const py0 = origin_y + j * TIBHAZE_SCALE;
+			if (py0 > clip_b || py0 + TIBHAZE_SCALE - 1 < clip.Y) {
+				continue;
+			}
+			for (int i = ti * TIBHAZE_TILE; i < ie; i++) {
+				size_t const k = static_cast<size_t>(j) * s.W + i;
+				uint32_t const c00 = out[k];
+				uint32_t const c10 = out[k + 1];
+				uint32_t const c01 = out[k + s.W];
+				uint32_t const c11 = out[k + s.W + 1];
+				if ((c00 | c10 | c01 | c11) == 0) {
+					continue;
+				}
+				int const px0 = origin_x + i * TIBHAZE_SCALE;
+				if (px0 > clip_r || px0 + TIBHAZE_SCALE - 1 < clip.X) {
+					continue;
+				}
+				int const r00 = (c00 >> 16) & 0xFF, g00 = (c00 >> 8) & 0xFF, b00 = c00 & 0xFF;
+				int const r10 = (c10 >> 16) & 0xFF, g10 = (c10 >> 8) & 0xFF, b10 = c10 & 0xFF;
+				int const r01 = (c01 >> 16) & 0xFF, g01 = (c01 >> 8) & 0xFF, b01 = c01 & 0xFF;
+				int const r11 = (c11 >> 16) & 0xFF, g11 = (c11 >> 8) & 0xFF, b11 = c11 & 0xFF;
+				int const xs = std::max(0, clip.X - px0);
+				int const xe = std::min(TIBHAZE_SCALE - 1, clip_r - px0);
+				int const ys = std::max(0, clip.Y - py0);
+				int const ye = std::min(TIBHAZE_SCALE - 1, clip_b - py0);
+				for (int fy = ys; fy <= ye; fy++) {
+					// Left and right edge colours of this row, scaled by 4.
+					int const lr = r00 * (TIBHAZE_SCALE - fy) + r01 * fy;
+					int const lg = g00 * (TIBHAZE_SCALE - fy) + g01 * fy;
+					int const lb = b00 * (TIBHAZE_SCALE - fy) + b01 * fy;
+					int const rr = r10 * (TIBHAZE_SCALE - fy) + r11 * fy;
+					int const rg = g10 * (TIBHAZE_SCALE - fy) + g11 * fy;
+					int const rb = b10 * (TIBHAZE_SCALE - fy) + b11 * fy;
+					unsigned short * line = reinterpret_cast<unsigned short *>(reinterpret_cast<char *>(buffer) + static_cast<ptrdiff_t>(py0 + fy) * pitch) + px0;
+					for (int fx = xs; fx <= xe; fx++) {
+						int const ar = (lr * (TIBHAZE_SCALE - fx) + rr * fx) >> 4;
+						int const ag = (lg * (TIBHAZE_SCALE - fx) + rg * fx) >> 4;
+						int const ab = (lb * (TIBHAZE_SCALE - fx) + rb * fx) >> 4;
+						if ((ar | ag | ab) == 0) {
+							continue;
+						}
+						unsigned int const p = line[fx];
+						int const r8 = (p >> 8) & 0xF8;
+						int const g8 = (p >> 3) & 0xFC;
+						int const b8 = (p << 3) & 0xF8;
+						int const nr = r8 + ((ar * (255 - r8)) >> 8);
+						int const ng = g8 + ((ag * (255 - g8)) >> 8);
+						int const nb = b8 + ((ab * (255 - b8)) >> 8);
+						line[fx] = static_cast<unsigned short>(((nr & 0xF8) << 8) | ((ng & 0xFC) << 3) | (nb >> 3));
+					}
+				}
+			}
+		}
+	}
+
+	// Leave the grid clean: only the touched tiles hold data.
+	for (int t : s.Tiles) {
+		int const ti = t % s.TW;
+		int const tj = t / s.TW;
+		int const i0 = ti * TIBHAZE_TILE;
+		int const n = std::min((ti + 1) * TIBHAZE_TILE, s.W) - i0;
+		int const je = std::min((tj + 1) * TIBHAZE_TILE, s.H);
+		for (int j = tj * TIBHAZE_TILE; j < je; j++) {
+			size_t const k = static_cast<size_t>(j) * s.W + i0;
+			for (int sp = 0; sp < 3; sp++) {
+				std::fill_n(s.Acc[sp].data() + k, n, static_cast<uint16_t>(0));
+			}
+			std::fill_n(out + k, n, 0u);
+		}
+		s.TileMark[t] = 0;
+	}
+	s.Tiles.clear();
+}
+
+
+/// <summary>
+/// Drops any haze accumulated this frame without drawing it (composite not drawable).
+/// </summary>
+static void TibHaze_Discard(void)
+{
+	TibHazeState & s = _TibHaze;
+	for (int t : s.Tiles) {
+		int const ti = t % s.TW;
+		int const tj = t / s.TW;
+		int const i0 = ti * TIBHAZE_TILE;
+		int const n = std::min((ti + 1) * TIBHAZE_TILE, s.W) - i0;
+		int const je = std::min((tj + 1) * TIBHAZE_TILE, s.H);
+		for (int j = tj * TIBHAZE_TILE; j < je; j++) {
+			size_t const k = static_cast<size_t>(j) * s.W + i0;
+			for (int sp = 0; sp < 3; sp++) {
+				std::fill_n(s.Acc[sp].data() + k, n, static_cast<uint16_t>(0));
+			}
+		}
+		s.TileMark[t] = 0;
+	}
+	s.Tiles.clear();
+}
+
+
+struct CompareCpuPostSnapshot {
+	Rect Clip;
+	std::vector<TacticalGlow> Glows;
+	bool HasHaze = false;
+	int HazePeak = 0;
+	int HazeOriginX = 0;
+	int HazeOriginY = 0;
+	int WorldX0 = 0;
+	int WorldY0 = 0;
+	std::vector<GpuHazeSource> HazeSources;
+};
+static CompareCpuPostSnapshot _CompareSnapshot;
+static std::vector<GpuHazeSource> _GpuHazeSources;
+static std::vector<GpuGlow> _GpuGlows;
+
+static void Tactical_Apply_Compare_Cpu_Post(unsigned short * buffer, int pitch, int /*clip_x*/, int /*clip_y*/, int /*clip_w*/, int /*clip_h*/)
+{
+	if (buffer == NULL || !_CompareSnapshot.Clip.Is_Valid()) {
+		return;
+	}
+	if (!_GlowFalloffReady) {
+		Glow_Build_Falloff();
+	}
+	if (_CompareSnapshot.HasHaze && !_CompareSnapshot.HazeSources.empty()) {
+		TibHaze_Begin(_CompareSnapshot.Clip, _CompareSnapshot.WorldX0, _CompareSnapshot.WorldY0, _CompareSnapshot.HazePeak);
+		for (GpuHazeSource const & s : _CompareSnapshot.HazeSources) {
+			TibHaze_Splat(s.AbsX, s.AbsY, s.Species, s.Weight);
+		}
+		TibHaze_Resolve(buffer, pitch, _CompareSnapshot.Clip, _CompareSnapshot.HazeOriginX, _CompareSnapshot.HazeOriginY);
+	}
+	for (int gi = static_cast<int>(_CompareSnapshot.Glows.size()) - 1; gi >= 0; gi--) {
+		Glow_Draw(buffer, pitch, _CompareSnapshot.Clip, _CompareSnapshot.Glows[gi]);
+	}
+}
 
 #ifdef _DEBUG
 bool DrawOccupierLinks = false;
@@ -119,8 +2537,10 @@ Tactical::Tactical(void) :
 	RubberBandStart(0,0),
 	RubberBandEnd(0,0),
 	WaypointAnimCounter(0),
-	WaypointAnimTimer()
+	WaypointAnimTimer(),
+	VisualModeBannerTimer(0)
 {
+	VisualModeBannerText[0] = '\0';
 	ScreenText[0] = '\0';
 
 	CoordToPixelMatrix.Make_Identity();
@@ -310,6 +2730,9 @@ bool Tactical::Coord_To_Pixel(Coord const & coord, Point2D & pixel)
 	pixel = Coord_To_Pixel_Absolute(coord);
 	pixel -= Point2D(TacPixelX, TacPixelY);
 
+	// Zero except while the tactical draw loop renders a smoothed mobile object.
+	pixel += RenderInterp::DrawOffset;
+
 	if (pixel.X < -EDGE_ZONE_W) {
 		return(false);
 	}
@@ -410,7 +2833,7 @@ void Tactical::Setup_Trigger_Scroll(Coord const & coord, int speed)
 	};
 
 	MoveFactor = 0;
-	MoveSpeed = _speeds[speed];
+	MoveSpeed = _speeds[std::clamp(speed, 0, (int)SCROLL_SPEED_COUNT - 1)];
 
 	Point2D to;
 	Coord_To_Pixel(coord, to);
@@ -438,6 +2861,12 @@ void Tactical::AI(void)
 	}
 
 	if (LastAIFrame != Frame) {
+
+		if (VisualModeBannerTimer > 0) {
+			VisualModeBannerTimer--;
+			IsToRedraw = true;
+		}
+
 		if (ScenarioActive) {
 			if (MoveTo != COORD_NONE && MoveSpeed != 0) {
 				MoveFactor += MoveSpeed;
@@ -469,6 +2898,21 @@ void Tactical::AI(void)
 
 	if (DesiredTacticalCoord != TacticalCoord && !coordchanged) {
 		Set_Tactical_Position(DesiredTacticalCoord);
+	}
+}
+
+
+/// <summary>
+/// Triggers a brief on-screen banner notifying the player of visual mode changes.
+/// </summary>
+/// <param name="message">The banner text to display.</param>
+void Tactical::Flash_Visual_Mode_Banner(char const * message)
+{
+	if (message != NULL) {
+		strncpy(VisualModeBannerText, message, sizeof(VisualModeBannerText) - 1);
+		VisualModeBannerText[sizeof(VisualModeBannerText) - 1] = '\0';
+		VisualModeBannerTimer = 15 * 3;
+		IsToRedraw = true;
 	}
 }
 
@@ -572,6 +3016,37 @@ void Tactical::Wipe_Depth(bool fullredraw, int xoff, int yoff, Rect const & clip
 
 
 /// <summary>
+/// Fetches the region a cell flagged for redraw (CellRedraw) refreshes in the tile cache.
+/// It covers the cell's ground diamond at level zero (the rectangle the stock per-cell passes
+/// used) and the cell's tile as drawn at its own height, extra image included. Draw_Tiles(Cell)
+/// clips the tiles it repaints to this region and Render_Overlays repaints the overlays over
+/// the same region, so no tile can be laid over overlay artwork (a high bridge's railing, say)
+/// that is not then drawn back on top.
+/// </summary>
+/// <param name="tactical">The tactical view the cell is drawn in.</param>
+/// <param name="cell">The cell flagged for redraw.</param>
+/// <returns>Returns with the region in tile-cache pixels, clipped to the tactical view.</returns>
+static Rect Cell_Redraw_Region(Tactical & tactical, CellClass const & cell)
+{
+	Coord coord = Coord_Whole(Coord(cell.CellID));
+	Point2D pixel;
+	tactical.Coord_To_Pixel(coord, pixel);
+
+	Rect rect;
+	rect.X = pixel.X - ISO_TILE_PIXEL_W / 2;
+	rect.Y = pixel.Y + TacticalRect.Y;
+	rect.Width = ISO_TILE_PIXEL_W;
+	rect.Height = ISO_TILE_PIXEL_H;
+
+	Rect tile = cell.Cell_Render_Rect();
+	if (tile.Is_Valid()) {
+		rect = Union(rect, tile);
+	}
+	return(Intersect(TacticalRect, rect));
+}
+
+
+/// <summary>
 /// Renders the iso tiles that need refreshing this frame.
 /// This routine is called by Render as part of the background pass. The cells flagged for
 /// redraw and the registered dirty areas are refreshed, along with either the whole view or
@@ -588,10 +3063,20 @@ void Tactical::Render_Tiles(Rect const & xpanrect, Rect const & ypanrect, bool f
 	if (fullredraw) {
 		Draw_Tiles(TacticalRect, TacticalRect);
 	} else {
+		/*
+		 * Clip to the strip itself, as upstream does. Everything outside the strip was blitted
+		 * across from the cache and is still valid; the overlay, terrain, building and shadow
+		 * passes only repaint the strip. Clipping the tiles to the whole view let tiles that
+		 * merely touch the strip paint over cached artwork beyond it -- most visibly the far
+		 * railing of high bridges, which is drawn well above its cells and came out cut into
+		 * stepped blocks after scrolling.
+		 */
 		if (xpanrect.Is_Valid()) {
+			LogicalSurface->Fill_Rect(xpanrect, TBLACK);
 			Draw_Tiles(xpanrect, xpanrect);
 		}
 		if (ypanrect.Is_Valid()) {
+			LogicalSurface->Fill_Rect(ypanrect, TBLACK);
 			Draw_Tiles(ypanrect, ypanrect);
 		}
 	}
@@ -615,7 +3100,10 @@ void Tactical::Render_Tiles(Rect const & xpanrect, Rect const & ypanrect, bool f
 			Rect inter = Intersect(TacticalRect, rect);
 
 			if (inter.Is_Valid()) {
-				Draw_Tiles(CellRedraw[i]->Fetch_CellID(), rect);
+				Rect region = Cell_Redraw_Region(*this, *CellRedraw[i]);
+				if (region.Is_Valid()) {
+					Draw_Tiles(CellRedraw[i]->Fetch_CellID(), region);
+				}
 			}
 		}
 	}
@@ -744,7 +3232,13 @@ void Tactical::Render_Overlays(Rect const & xpanrect, Rect const & ypanrect, boo
 			rect.Height = ISO_TILE_PIXEL_H;
 			rect.Y += TacticalRect.Y;
 
-			Draw_Overlays(rect);
+			/*
+			 * Render_Tiles repainted the tiles over Cell_Redraw_Region, so the overlays are
+			 * drawn back over that same region (a high bridge's railing hangs well above the
+			 * cells it crosses). Fall back to the ground rectangle off the view.
+			 */
+			Rect region = Cell_Redraw_Region(*this, *CellRedraw[i]);
+			Draw_Overlays(region.Is_Valid() ? region : rect);
 		}
 	}
 
@@ -762,6 +3256,15 @@ void Tactical::Render_Overlays(Rect const & xpanrect, Rect const & ypanrect, boo
 			}
 		}
 	}
+}
+
+
+void Tactical::Render_Tiberium_Radiance(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw)
+{
+}
+
+void Tactical::Draw_Tiberium_Radiance(Rect const & area)
+{
 }
 
 
@@ -826,6 +3329,187 @@ void Tactical::Render_Fogged_Objects(Rect const & xpanrect, Rect const & ypanrec
 }
 
 
+/*
+ * Phase 1 (S1) support: the set of alpha-buffer pixels, relative to a cell's draw point, that
+ * one SHROUD.SHP/FOG.SHP frame touches through the cell.cpp alpha routines. Those routines
+ * read the frame as raw Width x Height bytes at (Get_Rect().X, Get_Rect().Y) and write every
+ * byte other than 0xFE (Draw_Fog_Shape writes a subset: bytes <= 0x7F).
+ */
+struct ShroudPixelMask {
+	int X;
+	int Y;
+	int Width;
+	int Height;
+	std::vector<unsigned char> Bits;
+
+	bool Contains(int x, int y) const
+	{
+		if (x < X || y < Y || x >= X + Width || y >= Y + Height) {
+			return(false);
+		}
+		return(Bits[(y - Y) * Width + (x - X)] != 0);
+	}
+};
+
+
+/// <summary>
+/// Builds the pixel set one shroud or fog frame writes into the alpha buffer.
+/// A frame with no data or an empty rectangle writes nothing and yields an empty set.
+/// </summary>
+/// <param name="shapes">The shape set (SHROUD.SHP or FOG.SHP).</param>
+/// <param name="frame">The frame to examine.</param>
+/// <param name="mask">Receives the pixel set.</param>
+static void Shroud_Pixel_Set(ShapeSet const * shapes, int frame, ShroudPixelMask & mask)
+{
+	mask.X = 0;
+	mask.Y = 0;
+	mask.Width = 0;
+	mask.Height = 0;
+	mask.Bits.clear();
+
+	if (shapes == NULL || frame < 0 || frame >= shapes->Get_Count()) {
+		return;
+	}
+
+	Rect rect = shapes->Get_Rect(frame);
+	unsigned char const * data = (unsigned char const *)shapes->Get_Data(frame);
+	if (data == NULL || rect.Width <= 0 || rect.Height <= 0) {
+		return;
+	}
+
+	mask.X = rect.X;
+	mask.Y = rect.Y;
+	mask.Width = rect.Width;
+	mask.Height = rect.Height;
+	mask.Bits.resize((size_t)rect.Width * rect.Height);
+	for (size_t i = 0; i < mask.Bits.size(); ++i) {
+		mask.Bits[i] = (data[i] != 0xFE) ? 1 : 0;
+	}
+}
+
+
+/// <summary>
+/// Proves, once per loaded SHROUD.SHP/FOG.SHP pair, that skipping Clear_Alpha_Tile on a full
+/// redraw cannot change the alpha buffer. Two facts are checked: every pixel any shroud or fog
+/// frame can write lies inside the clear footprint (SHROUD.SHP frame 0, non-0xFE bytes), and
+/// the clear footprints of two different cells never overlap. Together they mean that no
+/// cell's clear can touch a pixel written by another cell, so over a buffer already at 127
+/// every clear writes 127 onto 127.
+/// </summary>
+/// <param name="tactical">The tactical map, for the cell-to-pixel projection.</param>
+/// <returns>bool; Is it safe to skip the per-cell clear?</returns>
+static bool Shroud_Tiles_Are_Disjoint(Tactical & tactical)
+{
+	static ShapeSet const * _checked_shroud = NULL;
+	static ShapeSet const * _checked_fog = NULL;
+	static bool _checked = false;
+	static bool _result = false;
+
+	ShapeSet const * shroud = (ShapeSet const *)MixFileClass::Retrieve("SHROUD.SHP");
+	ShapeSet const * fog = (ShapeSet const *)MixFileClass::Retrieve("FOG.SHP");
+	if (shroud == NULL) {
+		return(false);
+	}
+	if (_checked && shroud == _checked_shroud && fog == _checked_fog) {
+		return(_result);
+	}
+	_checked = true;
+	_checked_shroud = shroud;
+	_checked_fog = fog;
+	_result = false;
+
+	ShroudPixelMask clear;
+	Shroud_Pixel_Set(shroud, 0, clear);
+	if (clear.Bits.empty()) {
+		DebugString("Phase1 S1: SHROUD.SHP frame 0 is empty, per-cell alpha clears kept.\n");
+		return(false);
+	}
+
+	/*
+	 * Containment: every frame of both sets, as either routine may draw it.
+	 */
+	ShapeSet const * sets[2] = {shroud, fog};
+	ShroudPixelMask frame;
+	for (int s = 0; s < 2; ++s) {
+		if (sets[s] == NULL) {
+			continue;
+		}
+		for (int f = 0; f < sets[s]->Get_Count(); ++f) {
+			Shroud_Pixel_Set(sets[s], f, frame);
+			for (int y = 0; y < frame.Height; ++y) {
+				for (int x = 0; x < frame.Width; ++x) {
+					if (frame.Bits[y * frame.Width + x] && !clear.Contains(frame.X + x, frame.Y + y)) {
+						DebugString("Phase1 S1: %s frame %d leaves the clear footprint, per-cell alpha clears kept.\n", s == 0 ? "SHROUD.SHP" : "FOG.SHP", f);
+						return(false);
+					}
+				}
+			}
+		}
+	}
+
+	/*
+	 * The cell draw points form a lattice, projected exactly as Draw_Shroud does (the view
+	 * origin and the half-tile shift are the same for every cell and cancel out).
+	 */
+	Point2D p00 = tactical.Coord_To_Pixel_Absolute(Coord_Whole(Coord(Cell(0, 0))));
+	Point2D p10 = tactical.Coord_To_Pixel_Absolute(Coord_Whole(Coord(Cell(1, 0))));
+	Point2D p01 = tactical.Coord_To_Pixel_Absolute(Coord_Whole(Coord(Cell(0, 1))));
+	int ux = p10.X - p00.X;
+	int uy = p10.Y - p00.Y;
+	int vx = p01.X - p00.X;
+	int vy = p01.Y - p00.Y;
+
+	static int const _samples[][2] = {{1, 1}, {2, 3}, {7, 5}, {40, 13}, {13, 40}, {200, 150}, {511, 3}};
+	for (int i = 0; i < (int)(sizeof(_samples) / sizeof(_samples[0])); ++i) {
+		int a = _samples[i][0];
+		int b = _samples[i][1];
+		Point2D p = tactical.Coord_To_Pixel_Absolute(Coord_Whole(Coord(Cell(a, b))));
+		if (p.X - p00.X != a * ux + b * vx || p.Y - p00.Y != a * uy + b * vy) {
+			DebugString("Phase1 S1: cell projection is not a lattice, per-cell alpha clears kept.\n");
+			return(false);
+		}
+	}
+
+	long long det = (long long)ux * vy - (long long)uy * vx;
+	if (det == 0) {
+		return(false);
+	}
+	long long adet = (det < 0) ? -det : det;
+
+	/*
+	 * Two footprints can only meet when the shift between their cells is smaller than the
+	 * footprint box on both axes; Cramer's rule bounds the cell offsets that can do that.
+	 */
+	long long range_a = ((long long)clear.Width * std::abs(vy) + (long long)clear.Height * std::abs(vx)) / adet + 1;
+	long long range_b = ((long long)clear.Height * std::abs(ux) + (long long)clear.Width * std::abs(uy)) / adet + 1;
+
+	for (long long a = -range_a; a <= range_a; ++a) {
+		for (long long b = -range_b; b <= range_b; ++b) {
+			if (a == 0 && b == 0) {
+				continue;
+			}
+			long long dx = a * ux + b * vx;
+			long long dy = a * uy + b * vy;
+			if (dx <= -clear.Width || dx >= clear.Width || dy <= -clear.Height || dy >= clear.Height) {
+				continue;
+			}
+			for (int y = 0; y < clear.Height; ++y) {
+				for (int x = 0; x < clear.Width; ++x) {
+					if (clear.Bits[y * clear.Width + x] && clear.Contains(clear.X + x + (int)dx, clear.Y + y + (int)dy)) {
+						DebugString("Phase1 S1: neighbouring clear footprints overlap, per-cell alpha clears kept.\n");
+						return(false);
+					}
+				}
+			}
+		}
+	}
+
+	DebugString("Phase1 S1: shroud art is disjoint, full-redraw alpha clears skipped.\n");
+	_result = true;
+	return(true);
+}
+
+
 /// <summary>
 /// Renders the shroud and fog over the view.
 /// This routine is called by Render alongside the other layer renderers. The cells flagged
@@ -838,16 +3522,17 @@ void Tactical::Render_Fogged_Objects(Rect const & xpanrect, Rect const & ypanrec
 /// <param name="fullredraw">Redraw the whole view rather than just the scrolled strips?</param>
 void Tactical::Render_Shroud(Rect const & xpanrect, Rect const & ypanrect, Rect const & cliprect, bool fullredraw)
 {
-	/*
-	 * The cells that were flagged for redraw.
-	 */
+	BStart(BENCH_SHROUD);
+	FrameProf::Scope prof_shroud(FrameProf::S_Shroud);
+	ShroudFX_Begin_Shroud_Pass(fullredraw);
+
 	if (!CellRedraw.empty() && !fullredraw) {
 		for (int i = 0; i < (int)CellRedraw.size(); i++) {
 			Coord coord = CellRedraw[i]->Cell_Coord();
 			coord.Z = 0;
 			Point2D pixel;
 			Coord_To_Pixel(coord, pixel);
-			pixel += Point2D(ISO_TILE_PIXEL_W, ISO_TILE_PIXEL_H) / -2;
+			pixel.X += ISO_TILE_PIXEL_W / -2;
 			pixel += TacticalRect.TopLeft;
 
 			if (MainWindow) {
@@ -856,12 +3541,26 @@ void Tactical::Render_Shroud(Rect const & xpanrect, Rect const & ypanrect, Rect 
 			AlphaShapeClass::Draw_In_Area(pixel, cliprect);
 		}
 	} else if (fullredraw) {
-		Draw_Shroud(TacticalRect);
+		/*
+		 * Phase 1 (S1): on a full redraw Render has just filled the whole alpha buffer with 127
+		 * (and Wipe_Depth does nothing to it), so each cell's Clear_Alpha_Tile could only undo
+		 * a write made by another cell earlier in this pass. Shroud_Tiles_Are_Disjoint proves
+		 * from the loaded art that no such write can land in another cell's footprint, which
+		 * makes every clear a no-op. The dirty-area redraws below still clear as before.
+		 * GPU world view (skip frames): with ShroudFX replacing the edges no cell stamps a
+		 * shroud or fog shape and the alpha shapes are drawn after all cells, so each clear
+		 * writes 127 over 127 whatever the art; they are skipped there. ShadowFrame and
+		 * FogFrame are still worked out for every cell, as before.
+		 */
+		bool alpha_is_neutral = GpuSprite_Skip_Cpu && ShroudFX_Replaces_Edges() && AlphaBuffer != NULL;
+		if (alpha_is_neutral && !Shroud_Walk_Legacy()) {
+			Sync_Shroud_Frames(TacticalRect);
+		} else {
+			ShroudSync::Get().Invalidate();
+			Draw_Shroud(TacticalRect, alpha_is_neutral);
+		}
 	}
 
-	/*
-	 * The strips the pan exposed. A full redraw has already covered them.
-	 */
 	if (xpanrect.Is_Valid() && !fullredraw) {
 		Draw_Shroud(xpanrect);
 	}
@@ -869,9 +3568,6 @@ void Tactical::Render_Shroud(Rect const & xpanrect, Rect const & ypanrect, Rect 
 		Draw_Shroud(ypanrect);
 	}
 
-	/*
-	 * The areas that were registered as dirty.
-	 */
 	for (int i = 0; i < DirtyAreas.Count(); i++) {
 		Rect redraw = DirtyAreas[i].Area + TacticalRect.TopLeft;
 		Rect inter = Intersect(redraw, cliprect);
@@ -881,6 +3577,9 @@ void Tactical::Render_Shroud(Rect const & xpanrect, Rect const & ypanrect, Rect 
 			Draw_Shroud(inter);
 		}
 	}
+
+	ShroudFX_End_Shroud_Pass();
+	BEnd(BENCH_SHROUD);
 }
 
 
@@ -1027,31 +3726,219 @@ void Tactical::Render_Terrain(Rect const & xpanrect, Rect const & ypanrect, bool
 /// <param name="surface">The composite surface to paint on. It must already be locked.</param>
 void Tactical::Render_Outside_Map(Surface & surface)
 {
-	Point2D minimum;
-	Point2D maximum;
-	Tactical_Position_Limits(minimum, maximum);
+	/*
+	 * Do not AABB-fill the void here. A keep-box over LocalRect cuts through revealed
+	 * terrain and leaves units drawn on the composite floating in black. Out-of-view
+	 * stamps are stopped in the depth/alpha offset path instead.
+	 */
+	(void)surface;
+}
 
-	// The box spans everything the view can show across the whole legal scroll range.
-	int left = minimum.X - TacticalRect.Width / 2 - TacPixelX;
-	int right = maximum.X + TacticalRect.Width / 2 - TacPixelX;
-	int top = TacticalRect.Y + minimum.Y - TacticalRect.Height / 2 - TacPixelY;
-	int bottom = TacticalRect.Y + maximum.Y + TacticalRect.Height / 2 - TacPixelY;
 
-	if (left > TacticalRect.X) {
-		surface.Fill_Rect(Rect(TacticalRect.X, TacticalRect.Y, left - TacticalRect.X, TacticalRect.Height), TBLACK);
+/// <summary>
+/// Draws the map as the classic view shows it, without shroud, units or interface, into a scratch surface.
+/// `area` is in absolute world pixels and `surface` is a locked-free surface at least as large; the picture is
+/// 1:1 with the top left of the surface at the top left of `area`. The live view is left as it was apart from a
+/// full redraw being flagged. Render-side only: no simulation state is read for a decision or written.
+/// </summary>
+/// <returns>bool; Was the area drawn?</returns>
+bool Tactical::Render_Snapshot(Rect const & area, Surface & surface)
+{
+	int const width = std::min(area.Width, surface.Get_Width());
+	int const height = std::min(area.Height, surface.Get_Height());
+	if (width <= 0 || height <= 0 || LogicalSurface == &surface) {
+		return(false);
 	}
 
-	if (right < TacticalRect.X + TacticalRect.Width) {
-		surface.Fill_Rect(Rect(right, TacticalRect.Y, TacticalRect.X + TacticalRect.Width - right, TacticalRect.Height), TBLACK);
+	Rect const saved_rect = TacticalRect;
+	Rect const saved_dimensions = TacticalDimensions;
+	int const saved_x = TacPixelX;
+	int const saved_y = TacPixelY;
+	Surface * const saved_logical = LogicalSurface;
+	ZBuffer * const saved_depth = DepthBuffer;
+	ABuffer * const saved_alpha = AlphaBuffer;
+	bool const saved_skip = GpuSprite_Skip_Cpu;
+
+	Rect const view(0, 0, width, height);
+	TacticalRect = view;
+	TacticalDimensions = view;
+	TacPixelX = area.X;
+	TacPixelY = area.Y;
+	LogicalSurface = &surface;
+	GpuSprite_Skip_Cpu = false;
+	DepthBuffer = new ZBuffer(view);
+	DepthBuffer->Set_Scroll(ZBUFFER_MAX);
+	DepthBuffer->Fill(0xFFFFu);
+	AlphaBuffer = new ABuffer(view);
+	AlphaBuffer->Fill(127u);
+
+	surface.Fill_Rect(view, TBLACK);
+	surface.Lock();
+
+	Draw_Tiles(view, view);
+	Draw_Overlays(view);
+	Draw_Terrain(true, view, view);
+	Draw_Tile_Shadows(view, view);
+
+	for (int i = 0; i < DisplayClass::Layer[LAYER_GROUND].Count(); i++) {
+		ObjectClass * obj = DisplayClass::Layer[LAYER_GROUND][i];
+		if (obj->RTTI == RTTI_BUILDING && !obj->Is_Inactive()) {
+			Rect const render = obj->Get_Render_Rect();
+			if (render.Is_Overlapping(view)) {
+				Rect clip = view;
+				obj->Render(clip, true, false);
+			}
+		}
 	}
 
-	if (top > TacticalRect.Y) {
-		surface.Fill_Rect(Rect(TacticalRect.X, TacticalRect.Y, TacticalRect.Width, top - TacticalRect.Y), TBLACK);
+	surface.Unlock();
+
+	delete AlphaBuffer;
+	delete DepthBuffer;
+	AlphaBuffer = saved_alpha;
+	DepthBuffer = saved_depth;
+	GpuSprite_Skip_Cpu = saved_skip;
+	LogicalSurface = saved_logical;
+	TacPixelX = saved_x;
+	TacPixelY = saved_y;
+	TacticalDimensions = saved_dimensions;
+	TacticalRect = saved_rect;
+
+	Map.Flag_To_Redraw(GS_REDRAW_ALL);
+	return(true);
+}
+
+
+/*
+ * Building body appearance tracking (render side only).
+ *
+ * The stock redraw path lays building bodies into the cached tile surface and repaints one
+ * only when it is flagged (IsToDisplay -> Register_Dirty_Buildings) or its area is dirtied.
+ * Several state changes alter what BuildingClass::Draw_It paints without flagging anything:
+ * a queued mission or BState taking effect (factory DeployingAnim/UnderDoorAnim art going
+ * away after a unit has left, active/idle body frames), charge stages of turreted or
+ * charge-animated buildings, damage frames, and lighting. While the view was rebuilt every
+ * frame this went unnoticed; with the cache it leaves the body showing a stale frame.
+ *
+ * Each frame a cheap key of everything Draw_It depends on is compared with the key seen
+ * last frame, and a building whose key changed has its body area dirtied. Nothing here is
+ * simulation state, so it has no effect on sync.
+ */
+namespace
+{
+	struct BodyKeyEntry
+	{
+		int ID = 0;
+		unsigned int Key = 0;
+		unsigned int Sweep = 0;
+	};
+
+	std::unordered_map<BuildingClass const *, BodyKeyEntry> _BodyKeys;
+	unsigned int _BodyKeySweep = 0;
+
+
+	unsigned int Body_Key_Mix(unsigned int hash, unsigned int value)
+	{
+		hash ^= value + 0x9E3779B9u + (hash << 6) + (hash >> 2);
+		return(hash);
 	}
 
-	if (bottom < TacticalRect.Y + TacticalRect.Height) {
-		surface.Fill_Rect(Rect(TacticalRect.X, bottom, TacticalRect.Width, TacticalRect.Y + TacticalRect.Height - bottom), TBLACK);
+
+	unsigned int Building_Body_Key(BuildingClass const * building)
+	{
+		unsigned int key = 2166136261u;
+		key = Body_Key_Mix(key, (unsigned int)(uintptr_t)building->Get_Image_Data());
+		key = Body_Key_Mix(key, (unsigned int)building->Shape_Number());
+		key = Body_Key_Mix(key, (unsigned int)building->Mission);
+		key = Body_Key_Mix(key, (unsigned int)building->BState);
+		key = Body_Key_Mix(key, building->HealthRatio <= Rule->ConditionYellow ? 1u : 0u);
+		key = Body_Key_Mix(key, building->IsFogged ? 1u : 0u);
+		key = Body_Key_Mix(key, (unsigned int)building->TranslucencyLevel);
+		key = Body_Key_Mix(key, (unsigned int)building->Height);
+		key = Body_Key_Mix(key, (unsigned int)building->Cargo.How_Many());
+		key = Body_Key_Mix(key, building->House != NULL ? (unsigned int)building->House->ID : 0xFFFFu);
+
+		/*
+		 * A gate in motion paints its door frame as part of the body.
+		 */
+		if (building->Mission == MISSION_OPEN && !building->Door.Is_Ready_To_Open() && building->Class->GateStages > 0) {
+			int gate = int(building->Door.Percent_Complete() * building->Class->GateStages);
+			key = Body_Key_Mix(key, (unsigned int)gate);
+			key = Body_Key_Mix(key, (building->Door.Is_Door_Closing() ? 2u : 0u) | (building->Door.Is_Door_Open() ? 4u : 0u) | (building->Door.Is_Door_Closed() ? 8u : 0u));
+		}
+
+		Cell cell = building->Get_Cell();
+		if (Map.In_Radar(cell)) {
+			key = Body_Key_Mix(key, (unsigned int)Map[cell].TileBrightness);
+		}
+		return(key);
 	}
+}
+
+
+/// <summary>
+/// Dirties the cached body of every on-screen building whose appearance has changed since
+/// the previous frame without the building flagging itself for redraw.
+/// </summary>
+/// <param name="area">The screen region (tactical window plus margin) to consider.</param>
+static void Refresh_Changed_Building_Bodies(Tactical & tactical, Rect const & area)
+{
+	_BodyKeySweep++;
+
+	for (int i = 0; i < DisplayClass::Layer[LAYER_GROUND].Count(); i++) {
+		ObjectClass * obj = DisplayClass::Layer[LAYER_GROUND][i];
+		if (obj == NULL || obj->RTTI != RTTI_BUILDING || obj->IsInLimbo || !obj->IsDown) {
+			continue;
+		}
+
+		BuildingClass * building = (BuildingClass *)obj;
+		unsigned int key = Body_Key_Mix(Building_Body_Key(building), Gpu_Ion_Body_Step(building));
+
+		auto found = _BodyKeys.find(building);
+		bool fresh = (found == _BodyKeys.end() || found->second.ID != building->ID);
+		BodyKeyEntry & entry = _BodyKeys[building];
+
+		if (!fresh && entry.Key != key) {
+			Rect render = building->Get_Render_Rect();
+			if (area.Is_Overlapping(render + Point2D(TacticalRect.X, TacticalRect.Y))) {
+				tactical.Register_Dirty_Area(render);
+			}
+		}
+
+		entry.ID = building->ID;
+		entry.Key = key;
+		entry.Sweep = _BodyKeySweep;
+	}
+
+	for (auto it = _BodyKeys.begin(); it != _BodyKeys.end(); ) {
+		if (it->second.Sweep != _BodyKeySweep) {
+			it = _BodyKeys.erase(it);
+		} else {
+			++it;
+		}
+	}
+}
+
+
+/// <summary>
+/// With Reduce flashes on, limits how fast the smoothed ambient brightness the lighting bridge is
+/// given can change, so a lightning spike in it becomes a slow swell. Only the value handed to the
+/// renderer is limited; the smoothed value itself is not touched.
+/// </summary>
+static float Soften_Smooth_Ambient(float ambient)
+{
+	static float _shown = -1.0f;
+	static unsigned int _last = 0;
+	unsigned int const now = Spawner_Render_Clock_Ms();
+	unsigned int const elapsed = now - _last;
+	_last = now;
+	if (_shown < 0.0f || elapsed > 500u) {
+		_shown = ambient;
+		return(_shown);
+	}
+	float const step = 0.8f * static_cast<float>(elapsed) / 1000.0f;
+	_shown += std::clamp(ambient - _shown, -step, step);
+	return(_shown);
 }
 
 
@@ -1067,11 +3954,19 @@ void Tactical::Render_Outside_Map(Surface & surface)
 /// <param name="drawpass">Which rendering pass to perform. See DrawPassType.</param>
 void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 {
+	BStart(BENCH_TACTICAL);
+
+	/*
+	 * The view is always drawn at the tick's own TacPixel position (no camera sub-pixel
+	 * offset): the cached tile surface is only valid for whole-pixel pans, as upstream.
+	 */
+
 	/*
 	 * Set true when the view scrolled further than one screen, so the still-valid region can no
 	 * longer be blitted and a full redraw is forced. It persists across the passes of a frame.
 	 */
 	static bool scrolled_off_screen = false;
+	static bool copied_tiles = false;
 
 	/*
 	 * The composite surface to draw the foreground objects onto. This tracks the front buffer
@@ -1080,6 +3975,19 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 	Surface * composite = &surface;
 
 	SelectableObjects.clear();
+
+	if (!GpuSprite_Skip_Cpu || IsFirstRender) {
+		Skip_Buffers_Forget();	// GPU world view buffer resets: only from one skip frame to the next.
+	}
+
+	/*
+	 * Once per frame (the pan pass opens it), dirty any building body whose appearance changed
+	 * without the building flagging itself, before the passes decide whether to rebuild.
+	 */
+	if ((drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) && !Debug_Map && MainWindow) {
+		Refresh_Changed_Building_Bodies(*this, Rect(TacticalRect.X - 64, TacticalRect.Y - 64, TacticalRect.Width + 128, TacticalRect.Height + 128));
+	}
+
 	bool has_selectable_buildings = Contains_Selectable_Buildings(TacticalRect);
 
 	/*
@@ -1091,7 +3999,34 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 	int yoffset = LastTacPixelY - TacPixelY;
 
 	if (drawpass == DRAW_PASS_PAN) {
-		if (abs(xoffset) < TacticalRect.Width && abs(yoffset) < TacticalRect.Height) {
+		copied_tiles = false;
+
+		/*
+		 * A map that does not fill an axis has no legal pan there. Sliding the tile
+		 * cache on that axis copies the terrain into the empty margins as a frozen still.
+		 * The first frame must also rebuild from scratch: LastTacPixel starts at zero, so a
+		 * pan blit would otherwise shift an empty cache and only redraw the exposed strips.
+		 */
+		Point2D minimum;
+		Point2D maximum;
+		Tactical_Position_Limits(minimum, maximum);
+		if (maximum.X < minimum.X) {
+			xoffset = 0;
+		}
+		if (maximum.Y < minimum.Y) {
+			yoffset = 0;
+		}
+
+		/*
+		 * Stock behaviour: only the first frame, an off-screen jump or a whole-map view
+		 * rebuilds everything. Otherwise the tile cache is panned and only the exposed strips
+		 * and dirty areas are redrawn. (A forced every-frame rebuild at >800px / Modern HD
+		 * used to live here and cost ~10x the tactical time at 4K.)
+		 */
+		if (IsFirstRender || (View_Shows_Whole_Map() && (LastTacPixelX != TacPixelX || LastTacPixelY != TacPixelY))) {
+			fullredraw = true;
+			scrolled_off_screen = true;
+		} else if (abs(xoffset) < TacticalRect.Width && abs(yoffset) < TacticalRect.Height) {
 			scrolled_off_screen = false;
 		} else {
 			fullredraw = true;
@@ -1110,6 +4045,9 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 		xoffset = 0;
 		yoffset = 0;
 	}
+	if (fullredraw || xoffset != 0 || yoffset != 0 || IsFirstRender) {
+		CompositeDirty_Notify_Full_Tactical();
+	}
 
 	/*
 	 * Decide whether the cached layers actually need to be rebuilt this pass. A pending redraw,
@@ -1117,6 +4055,10 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 	 * frame has been rendered, a pan is only honoured if the world coordinate also changed. The
 	 * foreground pass never rebuilds the cached layers.
 	 */
+	// Rising walls register their dirty areas before the decision, so the cached layers are rebuilt under them.
+	if (drawpass != DRAW_PASS_FOREGROUND) {
+		WallRise::Frame_Begin();
+	}
 	bool render;
 	/*
 	 * Either the whole view, or just the strips the pan exposed.
@@ -1158,7 +4100,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 
 		if (xoffset != 0 || yoffset != 0) {
 			if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
-				CompositeSurface->Blit_From(destrect, *TileSurface, sourcerect);
+				TileSurface->Blit_From(destrect, *TileSurface, sourcerect);
 			}
 			if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
 				DepthBuffer->Pan(-xoffset, -yoffset, 0xFFFFu);
@@ -1166,26 +4108,22 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 			if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
 				AlphaBuffer->Pan(-xoffset, -yoffset, 0x7Fu);
 			}
-			if (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL) {
-
-				/*
-				 * Swap the composite and tile surfaces so the freshly-panned image becomes the
-				 * render target.
-				 */
-				Surface * oldcomp = CompositeSurface;
-				CompositeSurface = TileSurface;
-				TileSurface = oldcomp;
-				composite = CompositeSurface;
-				LogicalSurface = CompositeSurface;
-			}
 		} else {
-			if (fullredraw && (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL)) {
+			/*
+			 * Phase 1 (A): the PAN pass no longer fills. gscreen.cpp always follows PAN with
+			 * BACKGROUND under the same redraw flag, and BACKGROUND's fullredraw is a superset of
+			 * PAN's (scrolled_off_screen carries it), so the fill below in the BACKGROUND/FULL
+			 * branch always runs on the same frames. DRAW_PASS_FULL keeps its fill here.
+			 */
+			bool pan_fill = Phase1_Optimisations ? (drawpass == DRAW_PASS_FULL) : (drawpass == DRAW_PASS_PAN || drawpass == DRAW_PASS_FULL);
+			if (fullredraw && pan_fill) {
 				DepthBuffer->Fill(0xFFFFu);
 				AlphaBuffer->Fill(127u);
 			}
 		}
 
 		if (drawpass == DRAW_PASS_PAN) {
+			BEnd(BENCH_TACTICAL);
 			return;
 		}
 
@@ -1195,7 +4133,10 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 
 		Surface * prevlogical = LogicalSurface;
 		LogicalSurface = TileSurface;
-		LogicalSurface->Lock();
+		{
+			CompositeDirtyKnownLockScope known_lock;
+			LogicalSurface->Lock();
+		}
 
 		if (drawpass == DRAW_PASS_BACKGROUND || drawpass == DRAW_PASS_FULL) {
 
@@ -1245,16 +4186,77 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 				ypanrect = bottomclip;
 			}
 
-			Wipe_Depth(fullredraw, xoffset, yoffset, bounds);
+			/*
+			 * Cells are isometric diamonds. Pixels the map does not own â€” the margins around a
+			 * small map, and the corners of edge tiles â€” keep whatever the cache last held,
+			 * which reads as a still copy of the terrain. Paint those pixels black before the
+			 * cells are drawn so the leftover space matches the shroud.
+			 */
+			if (fullredraw) {
+				Tactical_Perf_FullRedraws++;
+			} else {
+				Tactical_Perf_DirtyRebuilds++;
+			}
+
+			if (fullredraw) {
+				// GPU world view, slice 2: the tile layer is not shown while the GPU draws the world.
+				if (!GpuSprite_Skip_Cpu) {
+					LogicalSurface->Fill_Rect(TacticalRect, TBLACK);
+				}
+				/*
+				 * The colour cache is linear on a full rebuild. If the depth/alpha pan origin
+				 * still sits mid-ring from an earlier scroll, shroud and z-tests land on the
+				 * wrong pixels and out-of-view draws stamp the opposite rim.
+				 * GPU world view: from one skip frame to the next only the pixels written since
+				 * are reset (Skip_Depth_Reset, Skip_Alpha_Reset); same content as the full fill.
+				 */
+				FrameProf::Scope prof_fill(FrameProf::S_Buf_Fill);
+				bool const depth_reset = GpuSprite_Skip_Cpu && Skip_Depth_Reset();
+				bool const alpha_reset = GpuSprite_Skip_Cpu && Skip_Alpha_Reset();
+				if (DepthBuffer != NULL && !depth_reset) {
+					DepthBuffer->Fill(0xFFFFu);
+				}
+				if (AlphaBuffer != NULL && !alpha_reset) {
+					AlphaBuffer->Fill(127u);
+				}
+			} else if (GpuSprite_Skip_Cpu) {
+				Skip_Buffers_Forget();
+			}
+
+			{
+				FrameProf::Scope prof_wipe(FrameProf::S_Buf_Fill);
+				Wipe_Depth(fullredraw, xoffset, yoffset, bounds);
+			}
 			Render_Shroud(xpanrect, ypanrect, bounds, fullredraw);
+			if (GpuSprite_Skip_Cpu) {
+				if (fullredraw && ShroudFX_Replaces_Edges()) {
+					// The buffers now hold what Skip_Depth_Reset and Skip_Alpha_Reset undo next frame.
+					Skip_Alpha_Note(TacPixelX, TacPixelY);
+					_SkipDepthClean = DepthBuffer;
+					_SkipAlphaClean = AlphaBuffer;
+				} else {
+					Skip_Buffers_Forget();
+				}
+			}
+			FrameProf::Mark prof_scans;
 			Render_Tiles(xpanrect, ypanrect, fullredraw);
+#if OPENTS_GPU_TERRAIN
+			if (fullredraw && GpuTerrain_Want_Compare(Frame) && LogicalSurface != NULL) {
+				GpuTerrain_Capture_Cpu_Compare(Frame, *LogicalSurface);
+				_LastTerrainCompareFrame = Frame;
+			}
+#endif
 			Render_Fogged_Objects(xpanrect, ypanrect, fullredraw);
 			Render_Overlays(xpanrect, ypanrect, fullredraw);
 			Render_Terrain(xpanrect, ypanrect, fullredraw);
 			Render_Tile_Shadows(xpanrect, ypanrect, fullredraw);
 			Render_Buildings(xpanrect, ypanrect, fullredraw);
+			prof_scans.Stop(FrameProf::S_Bg_Scans);
 
 			for (int index = DirtyAreas.Count() - 1; index >= 0; index--) {
+				Rect redraw = DirtyAreas[index].Area;
+				redraw.Y += TacticalRect.Y;
+				CompositeDirty_Notify_Tile_Updated(Intersect(TacticalRect, redraw));
 				DirtyAreas.Delete_Index(index);
 			}
 
@@ -1272,30 +4274,1598 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 	LastTacPixelX = TacPixelX;
 	LastTacPixelY = TacPixelY;
 
-	if (drawpass == DRAW_PASS_BACKGROUND || drawpass == DRAW_PASS_FULL) {
-		LogicalSurface->Blit_From(TacticalRect, *TileSurface, TacticalRect);
-	}
-
 	if (drawpass == DRAW_PASS_FOREGROUND || drawpass == DRAW_PASS_FULL) {
 		int i;
+		FrameProf::Mark prof_fg_pre;
+
+		if (!copied_tiles || drawpass == DRAW_PASS_FULL) {
+			CompositeDirty_Begin_Foreground_Restore(*composite, *TileSurface, TacticalRect, Frame);
+			copied_tiles = true;
+		}
 
 		Add_Buildings_To_Selectable(TacticalRect);
-		composite->Lock();
+		{
+			CompositeDirtyKnownLockScope known_lock;
+			composite->Lock();
+		}
 		Surface * savedlogical = LogicalSurface;
 		LogicalSurface = composite;
+
+		/*
+		 * Interface scopes (video.h; weather_audit.md section 9): everything drawn inside one is
+		 * kept out of the weather grade, clouds, dust veil and lightning flash. Draw order is
+		 * unchanged; the objects drawn after these first markers still cover them.
+		 */
+		Video_Ui_Begin_Frame(composite);
+		GameModes::Draw_Hill(*composite);	// King of the Hill zone (gamemode.h): under the build grid, the objects and the cursor.
+		BuildGrid_Draw_Deploy_Preview(*composite);	// Faint build zone of a selected MCV (buildgrid.h).
+		BuildGrid_Draw(*composite);	// Build-range grid while placing (buildgrid.h): under the objects and the cursor.
+		BuildPlan::Draw_Ground(*composite);	// Wall plans and waiting placements (buildplan.h).
+		PavePlan::Draw_Ground(*composite);	// The carried pavement's levelling and paint plan (paveplan.h).
+		RangeRing_Draw();	// Minimum / maximum range rings of selected artillery (rangering.h): GPU overlay lists only.
+		ZoneDraw_World();	// Sole Survivor's shrinking zone (zonedraw.h): GPU overlay lists only.
+		Video_Ui_Scope_Open();
 		Draw_Waypoints(false);
 		Draw_Rally_Points(false);
 		Draw_Placement(false);
+		Video_Ui_Scope_Close();
+		prof_fg_pre.Stop(FrameProf::S_Fg_Prelude);
 
 #ifdef _DEBUG
 		if (DrawOccupierLinks) Debug_Draw_Occupier_Links();
 		if (OccupationBitPrint) Debug_Draw_Occupation_Flags();
 #endif
 
+		/*
+		 * Ground lighting, render-only: soft glows from powered structures and from vehicle head and
+		 * taillights. They are blended into the composite here, after the terrain and before any object
+		 * is drawn, so structures and vehicles (voxels included) always stand above the light. Strongest
+		 * at night. Vehicle lights follow each model's own size (vehiclelights_data.h, generated from the
+		 * body voxel bounds). Lights in shroud or fog and cloaked vehicles are never shown.
+		 */
+		{
+			FrameProf::Scope prof_ground_light(FrameProf::S_Ground_Light);
+			static const int MAX_GROUND_GLOWS = 1024;
+			static TacticalGlow _GroundGlows[MAX_GROUND_GLOWS];
+			static int _GroundAtX[MAX_GROUND_GLOWS];	// World point each glow stands for (occlusion).
+			static int _GroundAtY[MAX_GROUND_GLOWS];
+			static std::unordered_map<void const *, VehicleLightDef const *> _VehicleLightCache;
+			static VehicleLightDef const _DefaultVehicleLight = { "", 110, 55, 110, 55, 70, 300, 280, 560, 420, 1.0f, 0 };
+
+			int ground_count = 0;
+			Rect const ground_clip = Intersect(TacticalRect, composite->Get_Rect());
+
+			/*
+			 * GPU world view light pass (gpulight.h): while the GPU draws the world, this frame's
+			 * lights go to it as world lights instead of glows (see Gpu_Light_Ground). Every other
+			 * frame (view off, compare frames, Classic) is exactly as before and leaves it empty.
+			 */
+			_GpuLights = GpuSprite_Skip_Cpu && Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD && TacticalMap != NULL
+				&& GpuLight_Is_Available() && GpuTerrain_Get_World_Depth(NULL);
+			_GpuObjLights.clear();
+			_GpuObjOwners.clear();
+			_GpuObjIndex.clear();
+			if (_GpuLights) {
+				GpuLightView light_view;
+				light_view.TacPixelX = TacPixelX;
+				light_view.TacPixelY = TacPixelY;
+				light_view.Width = TacticalRect.Width;
+				light_view.Height = TacticalRect.Height;
+				light_view.ZPixPerLepton = Gpu_Light_ZPix();
+				light_view.DepthBias = Gpu_Light_Depth_Bias(TacticalRect.Width, TacticalRect.Height);
+				light_view.Water = true;			// _GpuLights already means a GPU-drawn Modern HD frame.
+				light_view.WaterClock = Gpu_Water_Clock();
+				// Wet pavement (docs/gpu_weather_surfaces.md section 2): lights reflect on it while it is wet.
+				GpuSurfaceWeather const surface = Gpu_Surface_Weather();
+				light_view.PaveWet = surface.Wet;
+				light_view.PaveRain = surface.Rain;
+				light_view.NightHeadroom = IonStormClass::Render_Night_Headroom(false);
+				light_view.NightHeadroomObject = IonStormClass::Render_Night_Headroom(true);
+				IonStormClass::Render_Night_Tint(light_view.NightTint);
+				GpuLight_Begin_Frame(light_view);
+				Gpu_Light_Update_Occluders();		// Shadows: ground and structure heights per cell.
+			} else {
+				GpuLight_Clear();
+				_GpuTibLights.clear();
+			}
+			GpuSprite_Set_Light_Frame(_GpuLights);
+			{
+				float const glow_night = std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
+				float const glow_dark = std::max(glow_night, IonStormClass::Render_Storm_Darkness() * GpuMaterialLook::EM_STORM_SHARE);
+				Gpu_Glow_Begin_Frame(_GpuLights && Options.BuildingNightLights, Gpu_Light_Smooth(GpuMaterialLook::EM_NIGHT_ON, GpuMaterialLook::EM_NIGHT_FULL, glow_dark));
+			}
+			{
+				GpuSunState sun;
+				bool const sun_on = Gpu_Sun_State(sun);
+				GpuSprite_Set_Sun(_GpuLights && sun_on, sun);
+				// Painted shadows by the hour and weather (gpu_lighting.md section 20).
+				DaylightLookType look;
+				IonStormClass::Render_Daylight_Look(look);
+				float const day_k = Dev_Look(DEVLOOK_DAYLIGHT);
+				float const shadow_dark = 0.5f + (look.ShadowDark - 0.5f) * day_k;
+				float const shadow_stretch = 1.0f + (look.ShadowStretch - 1.0f) * day_k;
+				GpuSprite_Set_Painted_Shadow(shadow_dark, shadow_stretch);
+				// The terrain's and the objects' shadow from cliffs takes the same two numbers (not on a fixed time of day).
+				_SunShadow = SunShadow::Make_State(Options.SunShading && _GpuLights && look.Hourly && day_k > 0.0f
+					&& GpuLight_Get_Occluder_Texture(NULL), shadow_dark, shadow_stretch);
+				GpuTerrain_Set_Sun_Shadow(_SunShadow);
+			}
+			GpuGroundLightCtx gl_ctx;
+
+			if (Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD && ground_clip.Is_Valid() && (GpuSprite_Skip_Cpu || composite->Bytes_Per_Pixel() == 2)) {
+				float const night = std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
+				if (!_GlowFalloffReady) {
+					Glow_Build_Falloff();
+				}
+
+				auto add_glow = [&](Coord const & at, float reach, float red, float green, float blue, float strength) {
+					if (ground_count >= MAX_GROUND_GLOWS || strength < 0.02f) {
+						return;
+					}
+					if (_GpuLights) {
+						Gpu_Light_Ground(at, reach, red, green, blue, strength, gl_ctx);
+						return;
+					}
+					Point2D lpt;
+					if (!Coord_To_Pixel(at, lpt)) {
+						return;
+					}
+					lpt += Point2D(TacticalRect.X, TacticalRect.Y);
+					int const radius = static_cast<int>(reach * (33.94f / static_cast<float>(CELL_LEPTON)) + 0.5f);
+					if (Glow_Make(_GroundGlows[ground_count], lpt, radius, red, green, blue, strength, ground_clip)) {
+						_GroundAtX[ground_count] = at.X;
+						_GroundAtY[ground_count] = at.Y;
+						ground_count++;
+					}
+				};
+
+				/*
+				 * The structure mask for occluding these lights (see Glow_Draw_Occluded). Not needed while
+				 * the GPU draws the world: its lights go down before the sprites, so they are covered there.
+				 */
+				_GroundOcc.clear();
+				_GroundOccluders.clear();
+				_ShapedLights.clear();
+				if (!GpuSprite_Skip_Cpu) {
+					_GroundOccRect = ground_clip;
+					_GroundOccW = (ground_clip.Width + 3) / 4;
+					_GroundOccH = (ground_clip.Height + 3) / 4;
+					_GroundOcc.assign(size_t(_GroundOccW) * size_t(_GroundOccH), 0);
+					for (int bi = 0; bi < Buildings.Count() && _GroundOccluders.size() < 65000; bi++) {
+						BuildingClass * b = Buildings[bi];
+						if (b == NULL || b->IsInLimbo || !b->IsActive || b->Class == NULL || b->Class->IsInvisibleInGame) continue;
+						// A structure the player is not shown blocks no light (it would outline itself).
+						if (!b->IsDown || (MainWindow && !Debug_Map && b->Visual_Character() == VISUAL_HIDDEN)) continue;
+						StructureMask const * mask = Structure_Frame_Mask(static_cast<ShapeSet const *>(b->Get_Image_Data()), b->Shape_Number());
+						if (mask == NULL) continue;
+						Point2D bp;
+						Coord_To_Pixel(b->Render_Coord(), bp);
+						bp += Point2D(TacticalRect.X, TacticalRect.Y);
+						int const left = bp.X + mask->X;
+						int const top = bp.Y + mask->Y;
+						if (left >= ground_clip.X + ground_clip.Width || left + mask->Width <= ground_clip.X ||
+							top >= ground_clip.Y + ground_clip.Height || top + mask->Height <= ground_clip.Y) {
+							continue;
+						}
+						Coord const corner = b->Render_Coord();
+						GroundOccluder occluder = { corner.X + b->Class->Width() * CELL_LEPTON, corner.Y + b->Class->Height() * CELL_LEPTON, corner.X, corner.Y };
+						_GroundOccluders.push_back(occluder);
+						unsigned short const id = static_cast<unsigned short>(_GroundOccluders.size());
+						int const depth = occluder.X1 + occluder.Y1;
+
+						int const qx0 = std::max(0, (left - ground_clip.X) / 4);
+						int const qx1 = std::min(_GroundOccW - 1, (left + mask->Width - ground_clip.X) / 4);
+						int const qy0 = std::max(0, (top - ground_clip.Y) / 4);
+						int const qy1 = std::min(_GroundOccH - 1, (top + mask->Height - ground_clip.Y) / 4);
+						for (int qy = qy0; qy <= qy1; qy++) {
+							int const my = ground_clip.Y + qy * 4 + 2 - top;
+							if (my < 0 || my >= mask->Height) continue;
+							unsigned char const * mrow = &mask->Opaque[size_t(my) * size_t(mask->Width)];
+							unsigned short * orow = &_GroundOcc[size_t(qy) * size_t(_GroundOccW)];
+							for (int qx = qx0; qx <= qx1; qx++) {
+								int const mx = ground_clip.X + qx * 4 + 2 - left;
+								if (mx < 0 || mx >= mask->Width || !mrow[mx]) continue;
+								unsigned short const cur = orow[qx];
+								if (cur == 0 || _GroundOccluders[cur - 1].X1 + _GroundOccluders[cur - 1].Y1 < depth) {
+									orow[qx] = id;
+								}
+							}
+						}
+					}
+				}
+
+				/*
+				 * Structures. Two layers, both on the ground around the building and under its art:
+				 *  - the rules light source (LightIntensity etc.) as one broad glow, as before;
+				 *  - lamps found in the building's own art (windows, lamps, beacons; structlights.cpp), each
+				 *    thrown onto the ground at the foundation's front edge below it, wider and softer the
+				 *    higher it sits on the building. Lamps are a night feature.
+				 * Unbuilt structures are dark; switched off, stunned or power-short ones fade out
+				 * (Lights_Dark). A damaged structure's lamps waver slowly and the worst hit go out.
+				 */
+				float const day_factor = 0.35f + 0.65f * night;
+				float const lamp_night = std::clamp((night - 0.05f) / 0.40f, 0.0f, 1.0f);
+
+				/*
+				 * Screen pixels per cell along the world X and Y axes (iso projection), for placing lamps.
+				 */
+				float ax = 0.0f, ay = 0.0f, bx = 0.0f, by = 0.0f;
+				{
+					Point2D p0, px, py;
+					Coord_To_Pixel(Coord(0, 0, 0), p0);
+					Coord_To_Pixel(Coord(CELL_LEPTON * 8, 0, 0), px);
+					Coord_To_Pixel(Coord(0, CELL_LEPTON * 8, 0), py);
+					ax = static_cast<float>(px.X - p0.X) / 8.0f;
+					ay = static_cast<float>(px.Y - p0.Y) / 8.0f;
+					bx = static_cast<float>(py.X - p0.X) / 8.0f;
+					by = static_cast<float>(py.Y - p0.Y) / 8.0f;
+				}
+
+				/*
+				 * GPU view lamp log (2026-11-15, "[GPULIGHT_LAMPS]"): every 256th light frame, a few of
+				 * the lamps sent as flares (building type, cell, sprite-space offset from the building's
+				 * Render_Coord pixel, final view pixel) and how many structures gave no light because
+				 * the player is not shown them. Logging only.
+				 */
+				struct LampLogEntry { char const * Type; int CellX, CellY, DX, DY, SX, SY, PX, PY; bool Overlay; };
+				static unsigned int _LampLogFrames = 0;
+				LampLogEntry lamp_log[6];
+				int lamp_log_count = 0;
+				int lamp_log_total = 0;
+				int lamp_log_hidden = 0;
+				bool const lamp_log_on = _GpuLights && ((_LampLogFrames++ & 255u) == 0u);
+
+				struct LightFadeState { float Level; unsigned int Gen; float LampSum; };
+				static std::unordered_map<BuildingClass const *, LightFadeState> _LightFade;
+				static unsigned int _LightFadeGen = 0;
+				static std::chrono::steady_clock::time_point _LightFadeLast = std::chrono::steady_clock::now();
+				static std::chrono::steady_clock::time_point const _LampClockStart = std::chrono::steady_clock::now();
+				unsigned int const light_fade_gen = ++_LightFadeGen;
+				float light_fade_dt;
+				float lamp_clock;
+				if (Spawner_Frame_Checksum()) {
+					// Bench checksum runs ease and pulse on game time so repeated runs draw the same pixels.
+					static int _LightFadeFrame = -1;
+					light_fade_dt = Spawner_Render_Step_Dt(&_LightFadeFrame);
+					lamp_clock = static_cast<float>(Spawner_Render_Clock_Ms()) * 0.001f;
+				} else {
+					auto const fade_now = std::chrono::steady_clock::now();
+					light_fade_dt = std::min(0.1f, std::chrono::duration<float>(fade_now - _LightFadeLast).count());
+					_LightFadeLast = fade_now;
+					lamp_clock = std::chrono::duration<float>(fade_now - _LampClockStart).count();
+				}
+
+				// A blinking animation lamp's light eases toward its frame on the render clock.
+				struct BlinkState { float Env; unsigned int Gen; };
+				static std::unordered_map<AnimClass const *, BlinkState> _LampBlink;
+
+				// Damage waver: smooth value noise, 0..1, at LAMP_DAMAGE_HZ.
+				auto lamp_waver = [&](int seed) {
+					float const t = lamp_clock * GpuLightLook::LAMP_DAMAGE_HZ;
+					float const i = std::floor(t);
+					float const f = t - i;
+					float const a = static_cast<float>(Cell_Hash(seed, static_cast<int>(i)) & 255u) / 255.0f;
+					float const c = static_cast<float>(Cell_Hash(seed, static_cast<int>(i) + 1) & 255u) / 255.0f;
+					return a + (c - a) * f * f * (3.0f - 2.0f * f);
+				};
+
+				/*
+				 * Lamp lights (GPU_LIGHT_LAMP) light the ground, units and trees; each building's body takes one key light
+				 * from the lamps near it, made after the loop. The list share is fixed here, before the first building, so
+				 * which lamps get a light does not change with what was added before them.
+				 */
+				struct LampKeyBuilding { BuildingClass const * B; float X0, Y0, X1, Y1, BaseZ, ArtH, ScreenX, ScreenY, Diag; };
+				std::vector<LampKeyBuilding> lamp_key_buildings;
+				std::vector<GpuWorldLight> lamp_lights_frame;
+				struct LampCand { GpuWorldLight L; float Rank; bool Blink; float Key; };
+				std::vector<LampCand> lamp_lights_bld;
+				int lamp_budget = GPU_LIGHT_MAX * 3 / 4 - GpuLight_Count(GPU_LIGHT_WORLD);
+				// Bench aid ([Benchmark] LampDebug / LampMarks, viewdiag.h): every lamp site and what became of it is logged for the shot frames.
+				bool const lamp_dbg = Viewdiag_Lamp_Debug();
+				bool const lamp_marks = Viewdiag_Lamp_Marks();
+				bool const glow_lamp_room = GpuLight_Count(GPU_LIGHT_WORLD) < GPU_LIGHT_MAX / 2;
+				float dbg_shown[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+				if (lamp_dbg) Camera_Zoom_Shown(dbg_shown[0], dbg_shown[1], dbg_shown[2], dbg_shown[3]);
+				if (lamp_dbg) DebugString("[LAMPDBG_FRAME] frame=%d night=%.2f lamp_night=%.2f gpu_lights=%d BuildingNightLights=%d lamp_budget=%d world_lights_so_far=%d glow_lamp_room=%d dev_lights=%.2f dev_building_lamps=%.2f ground_count=%d tactical_rect=%d,%d,%d,%d tac_pixel=%d,%d zoom=%.2f shown=%.1f,%.1f,%.1f,%.1f\n", (int)Frame, night, lamp_night, _GpuLights ? 1 : 0, Options.BuildingNightLights ? 1 : 0, lamp_budget, GpuLight_Count(GPU_LIGHT_WORLD), glow_lamp_room ? 1 : 0, Dev_Look(DEVLOOK_LIGHTS), Dev_Look(DEVLOOK_BUILDING_LAMPS), ground_count, TacticalRect.X, TacticalRect.Y, TacticalRect.Width, TacticalRect.Height, (int)TacPixelX, (int)TacPixelY, Camera_Zoom(), dbg_shown[0], dbg_shown[1], dbg_shown[2], dbg_shown[3]);
+
+				for (int bi = 0; bi < Buildings.Count(); bi++) {
+					BuildingClass * b = Buildings[bi];
+					if (ground_count >= 512) {
+						if (lamp_dbg && b != NULL && b->Class != NULL) DebugString("[LAMPDBG] frame=%d bld=%s id=%d SKIPPED whole structure: ground glow count %d reached 512\n", (int)Frame, b->Class->IniName, (int)b->Fetch_ID(), ground_count);
+						continue;
+					}
+					if (b == NULL || b->IsInLimbo || !b->IsActive || b->Class == NULL) continue;
+					if (b->Class->IsInvisibleInGame || b->Class->IsWall || b->BState == BSTATE_CONSTRUCTION) continue;
+
+					/*
+					 * GPU view (2026-11-15): a structure the draw leaves out gives no light and no lamps,
+					 * by the same test BuildingClass::Render and Draw_Objects use (not down, or
+					 * VISUAL_HIDDEN: an enemy structure cloaked by a stealth generator, an invisible
+					 * type of another house). Before, its lamps were thrown as flares onto the empty
+					 * ground where it stands unseen ("blinking lights off the structure"), and its
+					 * light pool showed it. 2026-11-15 (later, user approved): the view-off path
+					 * takes the same test, so its lamps and glow pool are gone too; a frame with no
+					 * such structure in view is unchanged (compare/parity frames differ only then).
+					 */
+					if (!b->IsDown || (MainWindow && !Debug_Map && b->Visual_Character() == VISUAL_HIDDEN)) {
+						lamp_log_hidden++;
+						if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d SKIPPED structure: not drawn (down=%d visual_hidden=%d)\n", (int)Frame, b->Class->IniName, (int)b->Fetch_ID(), b->IsDown ? 1 : 0, b->Visual_Character() == VISUAL_HIDDEN ? 1 : 0);
+						continue;
+					}
+
+					Coord const center = b->Center_Coord();
+					if (Map.Is_Shrouded_Apparent(center) || Map.Is_Fogged_Apparent(center)) {
+						if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d SKIPPED structure: shrouded or fogged\n", (int)Frame, b->Class->IniName, (int)b->Fetch_ID());
+						continue;
+					}
+
+					if (_GpuLights) {
+						Coord const kc = b->Render_Coord();
+						float const kx0 = static_cast<float>(kc.X);
+						float const ky0 = static_cast<float>(kc.Y);
+						float const kw = static_cast<float>(b->Class->Width());
+						float const kh = static_cast<float>(b->Class->Height());
+						lamp_key_buildings.push_back({ b, kx0, ky0, kx0 + kw * CELL_LEPTON, ky0 + kh * CELL_LEPTON, static_cast<float>(kc.Z),
+							200.0f * static_cast<float>(std::clamp(b->Class->ZHeight, 1, 8)),
+							(kx0 - ky0 + 128.0f * (kw - kh)) * 0.70710678f, (kx0 + ky0 + 128.0f * (kw + kh)) * 0.70710678f,
+							std::sqrt(kw * kw + kh * kh) * static_cast<float>(CELL_LEPTON) });
+					}
+
+					/*
+					 * Lights go out, with a half second ease, when the structure is switched off, stunned
+					 * (EMP) or a consumer short of power. A building first seen dark starts dark.
+					 */
+					float level = 1.0f;
+					LightFadeState * lamp_state = NULL;
+					{
+						float const target = b->Lights_Dark() ? 0.0f : 1.0f;
+						auto fade = _LightFade.find(b);
+						if (fade == _LightFade.end()) fade = _LightFade.emplace(b, LightFadeState{ target, light_fade_gen, -1.0f }).first;
+						LightFadeState & st = fade->second;
+						lamp_state = &st;
+						st.Gen = light_fade_gen;
+						if (st.Level < target) st.Level = std::min(target, st.Level + light_fade_dt * 2.0f);
+						else if (st.Level > target) st.Level = std::max(target, st.Level - light_fade_dt * 2.0f);
+						if (st.Level <= 0.0f) {
+							if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d SKIPPED structure: lights dark (switched off, stunned or power short) level=%.2f\n", (int)Frame, b->Class->IniName, (int)b->Fetch_ID(), st.Level);
+							continue;
+						}
+						if (st.Level < 1.0f) {
+							float const flicker = _GpuLights ? lamp_waver(static_cast<int>(b->Fetch_ID()))
+								: static_cast<float>(Cell_Hash(bi, static_cast<int>(static_cast<unsigned int>(Frame) / 3)) & 255u) / 255.0f;
+							level = st.Level * (0.65f + 0.35f * flicker);
+						}
+					}
+					/*
+					 * GPU world view, stealth on buildings (docs/gpu_water_stealth.md section 2.1): a
+					 * structure the player is still shown while it cloaks (his own, an ally's, or an
+					 * enemy's in the first part of its fade) gives less light as it fades, and none at a
+					 * full cloak, so a stealthed base does not glow. Render-only; view off unchanged.
+					 */
+					if (GpuSprite_Skip_Cpu && b->TranslucencyLevel > 0) {
+						level *= 1.0f - std::clamp(static_cast<float>(b->TranslucencyLevel) / 15.0f, 0.0f, 1.0f);
+						if (level <= 0.0f) {
+							if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d SKIPPED structure: cloaked (translucency %d)\n", (int)Frame, b->Class->IniName, (int)b->Fetch_ID(), (int)b->TranslucencyLevel);
+							continue;
+						}
+					}
+
+					bool const dome_lit = _GpuLights && stricmp(b->Class->IniName, "GATECH") == 0;
+					// A light post (its art, any type drawn with it): the light comes from the two lamp panels on its head (GpuLightLook PANEL_*).
+					bool const post_panels = _GpuLights && stricmp(b->Class->Graphic_Name(), "GALITE") == 0;
+					if (!dome_lit && b->Class->LightIntensity > 0 && b->LightSource != NULL && b->LightSource->Is_Enabled()) {
+						int const tint_max = std::max({b->Class->LightRedTint, b->Class->LightGreenTint, b->Class->LightBlueTint});
+						if (tint_max > 0) {
+							float const reach = std::clamp(static_cast<float>(b->Class->LightVisibility) * 0.4f, 384.0f, 1400.0f);
+							float const bright = std::clamp(static_cast<float>(b->Class->LightIntensity) / 200.0f, 0.0f, 1.0f);
+							float const inv = 1.0f / static_cast<float>(tint_max);
+							gl_ctx.Owner = b;			// Light pass: on the ground at the structure, its own light.
+							gl_ctx.OnGround = true;
+							// Shadows: cast from high on the structure (art Height=, 200 leptons a unit),
+							// its own foundation never in the way.
+							gl_ctx.ShadowLift = GpuLightLook::SHADOW_STRUCTURE_LIFT * static_cast<float>(200 * std::clamp(b->Class->ZHeight, 1, 8));
+							gl_ctx.Clear = 0.5f * std::sqrt(static_cast<float>(b->Class->Width() * b->Class->Width() + b->Class->Height() * b->Class->Height()))
+								* static_cast<float>(CELL_LEPTON) + 64.0f;
+							// Its own body is lit only modestly (fs_worldlight.sc), as the CPU leaves it to the cell tint.
+							gl_ctx.OwnRadius = gl_ctx.Clear;
+							float const tr = std::max(0, b->Class->LightRedTint) * inv;
+							float const tg = std::max(0, b->Class->LightGreenTint) * inv;
+							float const tb = std::max(0, b->Class->LightBlueTint) * inv;
+							float const rules_strength = (0.32f + 0.18f * bright) * day_factor * level * Dev_Look(DEVLOOK_LIGHTS);
+							if (post_panels) {
+								/*
+								 * GPU light pass, light posts: one pool from each lamp panel's height, most of it the way the panel
+								 * faces, multiplying the ground's colour (fs_worldlight.sc GPU_LIGHT_PANEL) instead of a flat glow
+								 * round the foot. The panels' flares are thrown with the lamps below.
+								 */
+								float const zpx = Gpu_Light_ZPix();
+								float const ps = std::clamp(rules_strength * GpuLightLook::PANEL_SHARE, 0.0f, 1.0f);
+								float const foot = static_cast<float>(Map.Get_Height_GL(center));
+								float const lift = (zpx > 0.0f) ? GpuLightLook::PANEL_ROWS / zpx : 140.0f;
+								static float const faces[2][2] = { { 0.0f, 1.0f }, { 1.0f, 0.0f } };	// The two panels drawn: toward +Y and +X.
+								for (auto const & face : faces) {
+									GpuWorldLight pl;
+									pl.Kind = GPU_LIGHT_POINT;
+									pl.Flags = GPU_LIGHT_SHADOW | GPU_LIGHT_PANEL;
+									pl.X = static_cast<float>(center.X) + face[0] * GpuLightLook::PANEL_OUT;
+									pl.Y = static_cast<float>(center.Y) + face[1] * GpuLightLook::PANEL_OUT;
+									pl.Z = foot + lift;
+									pl.Reach = GpuLightLook::PANEL_REACH;
+									pl.KZ = 1.0f;
+									pl.R = std::min(1.0f, tr * ps);
+									pl.G = std::min(1.0f, tg * ps);
+									pl.B = std::min(1.0f, tb * ps);
+									pl.ShadowZ = pl.Z;
+									pl.Clear = gl_ctx.Clear;
+									pl.DirX = face[0];
+									pl.DirY = face[1];
+									float const psx = (pl.X - pl.Y) * (24.0f / 256.0f) - static_cast<float>(TacPixelX);
+									float const psy = (pl.X + pl.Y) * (12.0f / 256.0f) - static_cast<float>(TacPixelY) - pl.Z * zpx;
+									float const margin = GpuLightLook::PANEL_REACH * (33.94f / static_cast<float>(CELL_LEPTON)) + 256.0f;
+									if (std::max({ pl.R, pl.G, pl.B }) * 255.0f < 4.0f || psx < -margin || psy < -margin
+										|| psx > static_cast<float>(TacticalRect.Width) + margin || psy > static_cast<float>(TacticalRect.Height) + margin) continue;
+									Gpu_Light_Add_World(pl, b);
+								}
+							} else {
+								add_glow(center, reach, tr, tg, tb, rules_strength);
+							}
+							gl_ctx = GpuGroundLightCtx();
+						}
+					}
+
+					// The GDI Tech Center's glass dome is the light: a point light at the dome's height, so its roof, the pylons and the ground are lit in 3D.
+					if (_GpuLights && lamp_night > 0.0f && b->BState != BSTATE_CONSTRUCTION && stricmp(b->Class->IniName, "GATECH") == 0) {
+						gl_ctx.Owner = b;
+						gl_ctx.OnGround = true;
+						gl_ctx.Lift = 110.0f * static_cast<float>(std::clamp(b->Class->ZHeight, 1, 8));
+						gl_ctx.ShadowLift = 48.0f;
+						gl_ctx.Clear = 0.5f * std::sqrt(static_cast<float>(b->Class->Width() * b->Class->Width() + b->Class->Height() * b->Class->Height()))
+							* static_cast<float>(CELL_LEPTON) + 64.0f;
+						gl_ctx.OwnRadius = gl_ctx.Clear;
+						add_glow(center, 1000.0f, 1.0f, 0.78f, 0.46f, 0.42f * lamp_night * level * Dev_Look(DEVLOOK_LIGHTS));
+						gl_ctx = GpuGroundLightCtx();
+					}
+
+					// Crash and wreck objects glow from their emissive art only: no flares, lens glows, streaks or lamp lights.
+					if (Structure_Is_Crash_Asset(b->Class->IniName, b->Class->Graphic_Name())) {
+						if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d SKIPPED lamps: crash asset\n", (int)Frame, b->Class->IniName, (int)b->Fetch_ID());
+						continue;
+					}
+
+					// Gates and solar panels keep their lamps but throw no horizontal lens streak.
+					bool const no_streak = Structure_Has_No_Streak(b->Class->IniName, b->Class->Graphic_Name());
+
+					if (std::fabs(ax) < 1.0f || std::fabs(bx) < 1.0f) continue;	// Window lamps need night; blinkers show faintly by day.
+
+					double const health = b->Get_Health_Ratio();
+					bool const yellow = health <= Rule->ConditionYellow;
+					bool const red = health <= Rule->ConditionRed;
+
+					Coord const corner = b->Render_Coord();
+					float const wl = static_cast<float>(b->Class->Width());		// Foundation, cells along X and Y.
+					float const hl = static_cast<float>(b->Class->Height());
+					Point2D bpx;
+					Coord_To_Pixel(corner, bpx);
+					if (lamp_dbg) {
+						Cell const dbg_cell = b->Get_Cell();
+						DebugString("[LAMPDBG_B] frame=%d bld=%s id=%d cell=%d,%d size=%dx%d view=%d,%d house=%d shape=%d health=%.2f powered=%d\n", (int)Frame, b->Class->IniName, (int)b->Fetch_ID(), (int)dbg_cell.X, (int)dbg_cell.Y, b->Class->Width(), b->Class->Height(), bpx.X, bpx.Y, b->House != NULL ? (int)b->House->HeapID : -1, (int)b->Shape_Number(), health, b->Lights_Dark() ? 0 : 1);
+					}
+
+					/*
+					 * One lamp as a small lens flare where it physically is on the art. sx/sy are its screen
+					 * offset from the building's Render_Coord pixel. Its light point is this structure's front
+					 * corner, so the structure never hides its own lamps but anything in front of it does.
+					 * Body lamps (windows, floodlights) carry a faint streak; overlay blinkers are small and soft.
+					 */
+					int const own_x1 = corner.X + b->Class->Width() * CELL_LEPTON;
+					int const own_y1 = corner.Y + b->Class->Height() * CELL_LEPTON;
+					lamp_lights_bld.clear();
+					/*
+					 * kind: LAMP_BODY a body or glow lamp (flare and light); LAMP_PULSE a status dot (flare only, faint
+					 * bloom); LAMP_ANIM_FLARE an animation lamp's flare as drawn; LAMP_ANIM_LIGHT an animation's light
+					 * at its loop's fixed place, scaled by mod (no flare).
+					 */
+					enum { LAMP_BODY, LAMP_PULSE, LAMP_ANIM_FLARE, LAMP_ANIM_LIGHT };
+					int const bid = static_cast<int>(b->Fetch_ID());
+					// The animation type name of the lamps being thrown (or their source kind), for the colour and pool lookups and the debug lines.
+					char const * lamp_src = "body";
+					static char const * const kind_names[] = { "body", "pulse", "anim-flare", "anim-light" };
+					// One "[LAMPDBG]" line (and, with LampMarks, a marker) for a lamp site and what became of it.
+					auto lamp_note = [&](StructureLamp const & l, float sx, float sy, int kind, float base, float strength, char const * outcome, int flare_idx, int light_state, int mark) {
+						if (!lamp_dbg) return;
+						int const vx = bpx.X + static_cast<int>(sx);
+						int const vy = bpx.Y + static_cast<int>(sy);
+						DebugString("[LAMPDBG] frame=%d bld=%s id=%d src=%s kind=%s view=%d,%d px=%d weight=%.2f house=%.2f rgb=%.2f,%.2f,%.2f base=%.3f strength=%.3f flare_index=%d light=%d outcome=%s\n",
+							(int)Frame, b->Class->IniName, bid, lamp_src, kind_names[kind], vx, vy, l.Pixels, l.Weight, l.House, l.Red, l.Green, l.Blue, base, strength, flare_idx, light_state, outcome);
+						if (lamp_marks && mark > 0 && _GpuLights) {
+							GpuWorldLight m;
+							m.Kind = GPU_LIGHT_FLARE;
+							m.X = static_cast<float>(vx);
+							m.Y = static_cast<float>(vy);
+							m.Z = 400.0f;
+							m.Reach = 7.0f;
+							m.R = (mark == 3) ? 1.0f : 0.0f;
+							m.G = (mark == 1 || mark == 2) ? 1.0f : 0.0f;
+							m.B = (mark == 4) ? 1.0f : 0.0f;
+							if (mark == 2) m.R = 1.0f;
+							Gpu_Light_Add_World(m, NULL);
+						}
+					};
+					auto throw_lamp = [&](StructureLamp const & lamp_in, float sx, float sy, int kind, float mod) {
+						if (Viewdiag_Lamps_Off()) return;
+						if ((GpuSprite_Skip_Cpu && !_GpuLights) || _ShapedLights.size() >= 1500) {
+							lamp_note(lamp_in, sx, sy, kind, 0.0f, 0.0f, "dropped: shaped light list full or cpu path", -1, 0, 3);
+							return;
+						}
+						// A light drawn in the house colour ramp shines in its owner's colour.
+						StructureLamp lamp = lamp_in;
+						if (lamp.House > 0.0f && b->House != NULL) {
+							RGBClass const & owner = b->House->RemapColorRGB;
+							float const top = static_cast<float>(std::max({ static_cast<int>(owner.Get_Red()), static_cast<int>(owner.Get_Green()), static_cast<int>(owner.Get_Blue()), 1 }));
+							lamp.Red += (static_cast<float>(owner.Get_Red()) / top - lamp.Red) * lamp.House;
+							lamp.Green += (static_cast<float>(owner.Get_Green()) / top - lamp.Green) * lamp.House;
+							lamp.Blue += (static_cast<float>(owner.Get_Blue()) / top - lamp.Blue) * lamp.House;
+						}
+						if (kind != LAMP_BODY && kind != LAMP_PULSE) {
+							if (StructureLampTint const * const tint = Structure_Lamp_Tint(lamp_src)) {
+								lamp.Red = tint->Red;
+								lamp.Green = tint->Green;
+								lamp.Blue = tint->Blue;
+								lamp.House = 0.0f;
+							}
+						}
+						if (kind == LAMP_ANIM_LIGHT && !_GpuLights) return;
+						int const place = static_cast<int>(sx) * 1024 + static_cast<int>(sy);
+						if (red && (Cell_Hash(bid, place) & 3u) == 0) {
+							lamp_note(lamp, sx, sy, kind, 0.0f, 0.0f, "dropped: wrecked building, this lamp is out", -1, 0, 3);
+							return;		// Some lamps of a wrecked building are out.
+						}
+						float lamp_level = level;
+						if (yellow && _GpuLights) {
+							lamp_level *= GpuLightLook::LAMP_DAMAGE_LOW + (1.0f - GpuLightLook::LAMP_DAMAGE_LOW) * lamp_waver(bid * 4096 + place);
+						} else if (yellow) {
+							lamp_level *= 0.55f + 0.45f * static_cast<float>(Cell_Hash(bid * 16 + place, static_cast<int>(static_cast<unsigned int>(Frame) / 3)) & 255u) / 255.0f;
+						}
+						bool const blinker = kind != LAMP_BODY;
+						float const scale = blinker ? 0.85f : 1.0f;
+						// In the GPU view an animation lamp's flare goes by its size, so a one-pixel status dot is not as strong as a row of lights.
+						float const lamp_weight = (_GpuLights && blinker)
+							? std::clamp(0.6f + static_cast<float>(lamp.Pixels) / 30.0f, 0.6f, 1.0f) : lamp.Weight;
+						float const base_strength = scale * lamp_weight * lamp_level * (blinker ? (0.50f + 0.50f * lamp_night) : lamp_night) * Dev_Look(DEVLOOK_LIGHTS);	// Blinkers half strength by day.
+						float const strength = base_strength * mod;
+						if (base_strength < 0.03f) {
+							lamp_note(lamp, sx, sy, kind, base_strength, strength, "dropped: base strength under 0.03", -1, 0, 3);
+							return;
+						}
+
+						int const px = bpx.X + TacticalRect.X + static_cast<int>(sx);
+						int const py = bpx.Y + TacticalRect.Y + static_cast<int>(sy);
+						// The lamp's light reaches about 80 px, so it is kept while the lamp is that far outside the view.
+						int const lamp_margin = 96;
+						if (px < ground_clip.X - lamp_margin || px >= ground_clip.X + ground_clip.Width + lamp_margin ||
+							py < ground_clip.Y - lamp_margin || py >= ground_clip.Y + ground_clip.Height + lamp_margin) {
+							lamp_note(lamp, sx, sy, kind, base_strength, strength, "dropped: outside the view margin", -1, 0, 0);
+							return;
+						}
+						bool const flare_in_view = px >= ground_clip.X - 16 && px < ground_clip.X + ground_clip.Width + 16 &&
+							py >= ground_clip.Y - 16 && py < ground_clip.Y + ground_clip.Height + 16;
+						if (!_GpuLights && !flare_in_view) {
+							lamp_note(lamp, sx, sy, kind, base_strength, strength, "dropped: cpu path, flare out of view", -1, 0, 3);
+							return;
+						}
+
+						auto peak = [](float c, float s) { return std::clamp(static_cast<int>(c * s * 255.0f), 0, 255); };
+						float const core_s = std::min(1.0f, strength * 0.95f);
+						bool const vent = lamp.Pixels == 0 && lamp.House > 0.0f;	// A placed lamp in the owner's colour (the Nod factory vents).
+						float const halo_s = strength * (blinker ? 0.85f : (vent ? 0.60f : 0.30f));
+						// Core: lamp colour washed toward white, as a hot light reads.
+						float const cr = 0.5f + 0.5f * lamp.Red;
+						float const cg = 0.5f + 0.5f * lamp.Green;
+						float const cb = 0.5f + 0.5f * lamp.Blue;
+						int const core_r = blinker ? 4 : 3;
+						int const halo_r = (blinker || vent) ? GpuLightLook::LAMP_BLINK_HALO_PX : 10;
+
+						if (_GpuLights) {
+							/*
+							 * Light pass: the same halo and core as emissive flares at the lamp's pixel,
+							 * hidden by anything nearer than this structure's front corner.
+							 */
+							float const front_row = static_cast<float>(own_x1 + own_y1) * (12.0f / 256.0f) - static_cast<float>(TacPixelY);
+							GpuWorldLight flare;
+							flare.Kind = GPU_LIGHT_FLARE;
+							flare.X = static_cast<float>(px - TacticalRect.X);
+							flare.Y = static_cast<float>(py - TacticalRect.Y);
+							flare.Z = front_row + ((blinker || lamp.Pixels == 0) ? 48.0f : 0.0f);	// A tall mast lamp stands over its own body in the depth key.
+							flare.Reach = static_cast<float>(halo_r);
+							flare.R = static_cast<float>(peak(lamp.Red, halo_s)) / 255.0f;
+							flare.G = static_cast<float>(peak(lamp.Green, halo_s)) / 255.0f;
+							flare.B = static_cast<float>(peak(lamp.Blue, halo_s)) / 255.0f;
+							bool const show_flare = flare_in_view && kind != LAMP_ANIM_LIGHT;
+							int dbg_flare_index = -2;
+							if (show_flare) {
+								dbg_flare_index = GpuLight_Count(GPU_LIGHT_WORLD);
+								Gpu_Light_Add_World(flare, NULL);
+								if (GpuLight_Count(GPU_LIGHT_WORLD) == dbg_flare_index) dbg_flare_index = -1;
+							}
+							int dbg_light = 0;
+							flare.Reach = static_cast<float>(core_r);
+							flare.R = static_cast<float>(peak(cr, core_s)) / 255.0f;
+							flare.G = static_cast<float>(peak(cg, core_s)) / 255.0f;
+							flare.B = static_cast<float>(peak(cb, core_s)) / 255.0f;
+							flare.Flags = (!blinker && !no_streak && strength > 0.25f) ? GPU_LIGHT_STREAK : 0;
+							if (show_flare) Gpu_Light_Add_World(flare, NULL);
+							float const lamp_look = Dev_Look(DEVLOOK_BUILDING_LAMPS);
+							if (lamp_look > 0.0f) {
+								using namespace GpuLightLook;
+								// A soft bloom round the lamp, so a lamp reads as a light and not a dot.
+								float const bloom_k = (kind == LAMP_PULSE) ? LAMP_BLOOM_PULSE : ((blinker || vent) ? LAMP_BLOOM : LAMP_BLOOM_BODY);
+								float const bloom_s = std::min(1.0f, strength * bloom_k * lamp_look);
+								if (bloom_s >= 0.01f && show_flare) {
+									flare.Flags = 0;
+									flare.Reach = static_cast<float>(halo_r) * ((blinker || vent) ? LAMP_BLINK_BLOOM_RADIUS : LAMP_BLOOM_RADIUS);
+									flare.R = lamp.Red * bloom_s;
+									flare.G = lamp.Green * bloom_s;
+									flare.B = lamp.Blue * bloom_s;
+									Gpu_Light_Add_World(flare, NULL);
+								}
+								/*
+								 * The lamp as a light on the ground and what stands near it. Its place: the view column
+								 * fixes X - Y; it stands on the footprint's face toward the viewer at that column (or on
+								 * the roof when the art rises above Height=), LAMP_FRONT in front of it. An animation's
+								 * light comes at its loop's mean place, so it never moves. Kept for the building's
+								 * choice after its lamps are all gathered.
+								 */
+								float const zpx = Gpu_Light_ZPix();
+								if (base_strength >= LAMP_MIN_STRENGTH && zpx > 0.0f) {
+									float const fx0 = static_cast<float>(corner.X);
+									float const fy0 = static_cast<float>(corner.Y);
+									float const fx1 = static_cast<float>(own_x1);
+									float const fy1 = static_cast<float>(own_y1);
+									float const base_z = static_cast<float>(corner.Z);
+									float const art_h = 200.0f * static_cast<float>(std::clamp(b->Class->ZHeight, 1, 8));
+									float const d = std::clamp((flare.X + 0.5f + static_cast<float>(TacPixelX)) * (256.0f / 24.0f), fx0 - fy1, fx1 - fy0);
+									float sum = std::min(2.0f * fx1 - d, 2.0f * fy1 + d);
+									float const row_lamp = flare.Y + 0.5f;
+									float h = ((sum * (12.0f / 256.0f) - static_cast<float>(TacPixelY) - base_z * zpx) - row_lamp) / zpx;
+									if (h > art_h) {
+										h = art_h;
+										sum = std::max((row_lamp + static_cast<float>(TacPixelY) + (base_z + art_h) * zpx) * (256.0f / 12.0f),
+											std::max(2.0f * fx0 - d, 2.0f * fy0 + d));
+									}
+									h = std::max(h, 8.0f);
+									// A light high on a mast or door would never reach the ground within its reach: its pool comes from a lower point of the same column.
+									if (blinker || vent) h = std::min(h, LAMP_BLINK_Z);
+									sum += LAMP_FRONT;
+									// A blinker keeps only a fifth of its light by day, so a beacon does not tint the ground in sunlight.
+									float const day_share = blinker ? 0.2f + 0.8f * lamp_night : 1.0f;
+									float gain = ((blinker || vent) ? LAMP_GAIN_BLINK : LAMP_GAIN) * strength * lamp_look * day_share;
+									GpuWorldLight ll;
+									ll.Kind = GPU_LIGHT_POINT;
+									ll.Flags = GPU_LIGHT_SHADOW | GPU_LIGHT_LAMP;
+									ll.X = (sum + d) * 0.5f;
+									ll.Y = (sum - d) * 0.5f;
+									ll.Z = base_z + h;
+									ll.Reach = blinker ? LAMP_REACH_BLINK : LAMP_REACH;
+									if (blinker && strnicmp(lamp_src, "GAPOWR", 6) == 0) {
+										ll.Reach *= LAMP_POOL_GAPOWR;	// The GDI power plant's tower pool stays no bigger than the depot's.
+										gain *= LAMP_POOL_GAPOWR;
+									}
+									ll.R = std::min(1.0f, lamp.Red * gain);
+									ll.G = std::min(1.0f, lamp.Green * gain);
+									ll.B = std::min(1.0f, lamp.Blue * gain);
+									ll.KZ = 1.0f;
+									ll.ShadowZ = ll.Z;
+									ll.Clear = LAMP_CLEAR;
+									// Its building, as GpuLight_Add_Building keys it (footprint centre across and into the screen).
+									ll.ScreenX = (fx0 - fy0 + 128.0f * (wl - hl)) * 0.70710678f;
+									ll.ScreenY = (fx0 + fy0 + 128.0f * (wl + hl)) * 0.70710678f;
+									if (std::max({ ll.R, ll.G, ll.B }) * 255.0f >= 3.0f) {
+										lamp_lights_bld.push_back({ ll, base_strength * ((blinker || vent) ? LAMP_GAIN_BLINK : LAMP_GAIN), blinker, blinker ? 0.0f : (vent ? LAMP_KEY_VENT_SHARE : 1.0f) });
+										dbg_light = 1;
+									} else {
+										dbg_light = -2;	// Light colour under 3/255.
+									}
+								} else if (zpx > 0.0f) {
+									dbg_light = -3;	// Strength under LAMP_MIN_STRENGTH.
+								} else {
+									dbg_light = -4;	// A pulse or an anim flare: no light by design.
+								}
+							}
+							lamp_note(lamp, sx, sy, kind, base_strength, strength,
+								show_flare ? (dbg_flare_index >= 0 ? "flare submitted" : "flare REFUSED (light list full)") : (kind == LAMP_ANIM_LIGHT ? "light-only site (no flare by design)" : "flare not shown: outside the 16 px view margin"),
+								dbg_flare_index, dbg_light, (show_flare && dbg_flare_index >= 0) ? (dbg_light == 1 ? 1 : 2) : ((kind == LAMP_ANIM_LIGHT && dbg_light == 1) ? 4 : 3));
+							lamp_log_total++;
+							if (lamp_log_on && lamp_log_count < 6) {
+								Cell const bc = b->Get_Cell();
+								lamp_log[lamp_log_count++] = { b->Class->IniName, bc.X, bc.Y, lamp.DX, lamp.DY,
+									static_cast<int>(sx), static_cast<int>(sy), px - TacticalRect.X, py - TacticalRect.Y, blinker };
+							}
+							return;
+						}
+						ShapedLight halo = { px, py, halo_r, halo_r, peak(lamp.Red, halo_s), peak(lamp.Green, halo_s), peak(lamp.Blue, halo_s), own_x1, own_y1, true, false };
+						ShapedLight core = { px, py, core_r, core_r, peak(cr, core_s), peak(cg, core_s), peak(cb, core_s), own_x1, own_y1, true, !blinker && !no_streak && strength > 0.25f };
+						_ShapedLights.push_back(halo);
+						_ShapedLights.push_back(core);
+					};
+
+					/*
+					 * The body's current frame (a damaged frame shows its own lamps, broken ones gone).
+					 */
+					// A light post's two lamp panels (GALITE frame 0: pale panels either side of its head, centres -5,-7 and 4,-7); the damaged frame keeps the lamps its own scan finds.
+					static short const post_panel_at[2][2] = { { -5, -7 }, { 4, -7 } };
+					int const post_tint_max = std::max({ b->Class->LightRedTint, b->Class->LightGreenTint, b->Class->LightBlueTint });
+					bool const post_flares = post_panels && b->Shape_Number() == 0 && post_tint_max > 0
+						&& b->Class->LightIntensity > 0 && b->LightSource != NULL && b->LightSource->Is_Enabled();
+					for (StructureLamp const & lamp : Structure_Lamps(static_cast<ShapeSet const *>(b->Get_Image_Data()), b->Shape_Number(), false)) {
+						if (post_flares) {
+							// The scan merges the two panels into one lamp between them: the panel flares stand for it.
+							bool on_panel = false;
+							for (auto const & at : post_panel_at) {
+								int const dx = lamp.DX - at[0];
+								int const dy = lamp.DY - at[1];
+								on_panel = on_panel || dx * dx + dy * dy <= 81;
+							}
+							if (on_panel) continue;
+						}
+						throw_lamp(lamp, static_cast<float>(lamp.DX), static_cast<float>(lamp.DY), LAMP_BODY, 1.0f);
+					}
+					// Window and sign clusters the baked emissive maps mark that no lamp above covers: a faint halo (GPU view only).
+					// They stop at half the light list, so the tower pools, headlights and spill lights gathered later keep their places.
+					lamp_src = "glow";
+					if (lamp_dbg && _GpuLights && !(Options.BuildingNightLights && glow_lamp_room)) DebugString("[LAMPDBG] frame=%d bld=%s id=%d glow lamps SKIPPED: BuildingNightLights=%d glow_lamp_room=%d\n", (int)Frame, b->Class->IniName, bid, Options.BuildingNightLights ? 1 : 0, glow_lamp_room ? 1 : 0);
+					if (_GpuLights && Options.BuildingNightLights && glow_lamp_room) {
+						for (StructureLamp const & lamp : Structure_Glow_Lamps(static_cast<ShapeSet const *>(b->Get_Image_Data()), b->Shape_Number())) {
+							throw_lamp(lamp, static_cast<float>(lamp.DX), static_cast<float>(lamp.DY), LAMP_BODY, 1.0f);
+						}
+					}
+
+					lamp_src = "placed";
+					for (StructurePlacedLamp const & placed : StructurePlacedLamps) {
+						if (_GpuLights && Options.BuildingNightLights && stricmp(b->Class->Graphic_Name(), placed.Image) == 0
+							&& b->Shape_Number() >= placed.Frame0 && b->Shape_Number() <= placed.Frame1) {
+							StructureLamp lamp;
+							lamp.DX = placed.DX;
+							lamp.DY = placed.DY;
+							lamp.Red = placed.Red;
+							lamp.Green = placed.Green;
+							lamp.Blue = placed.Blue;
+							lamp.Weight = placed.Weight;
+							lamp.Pixels = 0;
+							lamp.House = placed.House;
+							throw_lamp(lamp, static_cast<float>(lamp.DX), static_cast<float>(lamp.DY), LAMP_BODY, 1.0f);
+						}
+					}
+
+					lamp_src = "post";
+					if (post_flares) {
+						for (auto const & at : post_panel_at) {
+							StructureLamp lamp;
+							lamp.DX = at[0];
+							lamp.DY = at[1];
+							lamp.Red = static_cast<float>(std::max(0, b->Class->LightRedTint)) / static_cast<float>(post_tint_max);
+							lamp.Green = static_cast<float>(std::max(0, b->Class->LightGreenTint)) / static_cast<float>(post_tint_max);
+							lamp.Blue = static_cast<float>(std::max(0, b->Class->LightBlueTint)) / static_cast<float>(post_tint_max);
+							lamp.Weight = 1.0f;
+							lamp.Pixels = 0;
+							lamp.House = 0.0f;
+							throw_lamp(lamp, static_cast<float>(lamp.DX), static_cast<float>(lamp.DY), LAMP_BODY, 1.0f);
+						}
+					}
+
+					/*
+					 * The overlay animations (blinking lights, glowing panels): their flares as the current frame
+					 * draws them, their light by the loop's kind (Structure_Anim_Lamps). An overlay is drawn
+					 * centred half its height above its own coordinate's pixel, lowered by the type's YDrawOffset.
+					 */
+					for (int ai = 0; ai < BANIM_COUNT; ai++) {
+						AnimClass const * anim = b->Anims[ai];
+						if (anim == NULL) continue;
+						lamp_src = (anim->Class != NULL) ? static_cast<char const *>(anim->Class->IniName) : "?";
+						if (anim->Is_Invisible() || anim->IsInLimbo || anim->Class == NULL) {
+							if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d anim=%s SKIPPED: invisible=%d limbo=%d\n", (int)Frame, b->Class->IniName, bid, lamp_src, anim->Is_Invisible() ? 1 : 0, anim->IsInLimbo ? 1 : 0);
+							continue;
+						}
+						// A powered light held still without power gives no light, whatever frame it froze on.
+						if (anim->Is_Disabled() && b->Powered_Anims_Held()) {
+							if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d anim=%s SKIPPED: disabled and held without power\n", (int)Frame, b->Class->IniName, bid, lamp_src);
+							continue;
+						}
+						ShapeSet const * ashape = static_cast<ShapeSet const *>(anim->Get_Image_Data());
+						if (ashape == NULL) {
+							if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d anim=%s SKIPPED: no image data\n", (int)Frame, b->Class->IniName, bid, lamp_src);
+							continue;
+						}
+						bool const looped = anim->Class->LoopEnd > anim->Class->LoopStart;
+						int const loop0 = anim->Class->Start + (looped ? anim->Class->LoopStart : 0);
+						int const loop1 = anim->Class->Start + (looped ? anim->Class->LoopEnd : anim->Class->Stages);
+						int const aglow = Structure_Overlay_Glow_Index(anim->Class->IniName);
+						StructureAnimLamps const & aclass = Structure_Anim_Lamps(ashape, loop0, loop1, aglow);
+						StructureAnimSites const * asites = _GpuLights ? &Structure_Anim_Lamp_Sites(ashape, loop0, loop1, aglow) : NULL;
+						if (_GpuLights) Structure_Anim_Lamps_Log(b->Class->IniName, anim->Class->IniName, loop0, loop1, aclass, asites);
+						int const aframe = anim->Class->Start + anim->Fetch_Stage();
+						if (lamp_dbg) {
+							static char const * const class_names[] = { "none", "pulse", "blink", "chase" };
+							DebugString("[LAMPDBG] frame=%d bld=%s id=%d anim=%s class=%s aframe=%d loop=%d..%d lit_frames=%d dark_frames=%d maxpx=%d minpx=%d move=%.1f fixed_sites=%d sites=%d image_frames=%d stage=%d delay=%d\n",
+								(int)Frame, b->Class->IniName, bid, lamp_src, class_names[std::clamp(int(aclass.Kind), 0, 3)], aframe, loop0, loop1 - 1,
+								aclass.LitFrames, aclass.DarkFrames, aclass.MaxPixels, aclass.MinPixels, aclass.Move, (asites != NULL && asites->Fixed) ? 1 : 0,
+								asites != NULL ? int(asites->Sites.size()) : -1, (int)ashape->Get_Count(), (int)anim->Fetch_Stage(), (int)anim->Class->Delay);
+						}
+						if (aclass.Kind == STRUCTURE_ANIM_NONE) continue;
+						if (Structure_Anim_Is_Glint(anim->Class->IniName)) {
+							if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d anim=%s SKIPPED: glint on a turning surface, not a light\n", (int)Frame, b->Class->IniName, bid, lamp_src);
+							continue;
+						}
+						std::vector<StructureLamp> const & alamps = Structure_Lamps(ashape, aframe, true, aglow, loop0, loop1);
+						Point2D apx;
+						Coord_To_Pixel(anim->Render_Coord(), apx);
+						float const ox = static_cast<float>(apx.X - bpx.X);
+						float const oy = static_cast<float>(apx.Y - bpx.Y + anim->Class->YDrawOffset);	// Drawn SHAPE_CENTER at the pixel plus YDrawOffset, like Scanner's frame origin.
+						int const flare_kind = (aclass.Kind == STRUCTURE_ANIM_PULSE) ? LAMP_PULSE : LAMP_ANIM_FLARE;
+						int frame_pixels = 0;
+						for (StructureLamp const & lamp : alamps) {
+							frame_pixels += lamp.Pixels;
+						}
+						/*
+						 * GPU view: lamps that stay in place in the art keep one flare place each for the whole loop, its
+						 * strength by how many of its pixels this frame lights. Per frame, neighbouring lamps pair up
+						 * differently as one dims, and the flares slid along a row of lights.
+						 */
+						if (asites != NULL && asites->Fixed && aframe >= asites->First && aframe < asites->First + asites->Frames) {
+							size_t const nsites = asites->Sites.size();
+							unsigned short const * lit = &asites->Lit[size_t(aframe - asites->First) * nsites];
+							for (size_t si = 0; si < nsites; si++) {
+								if (lit[si] == 0) continue;
+								StructureAnimSite const & site = asites->Sites[si];
+								StructureLamp lamp;
+								lamp.DX = site.DX;
+								lamp.DY = site.DY;
+								lamp.Red = site.Red;
+								lamp.Green = site.Green;
+								lamp.Blue = site.Blue;
+								lamp.Weight = 1.0f;
+								lamp.Pixels = lit[si];
+								lamp.House = site.House;
+								if (lamp.House > 0.5f && lamp.Pixels >= GpuLightLook::LAMP_PAINT_PATCH) continue;	// A big patch of the owner's colour pulsing is paint (the tower's top ring), not a lamp.
+								throw_lamp(lamp, ox + static_cast<float>(lamp.DX), oy + static_cast<float>(lamp.DY), flare_kind, 1.0f);
+							}
+						} else {
+							for (StructureLamp const & lamp : alamps) {
+								if (lamp.House > 0.5f && lamp.Pixels >= GpuLightLook::LAMP_PAINT_PATCH) continue;
+								throw_lamp(lamp, ox + static_cast<float>(lamp.DX), oy + static_cast<float>(lamp.DY), flare_kind, 1.0f);
+							}
+						}
+						if (aclass.Kind == STRUCTURE_ANIM_PULSE) continue;
+						float mod = 1.0f;
+						if (aclass.Kind == STRUCTURE_ANIM_BLINK) {
+							auto blink = _LampBlink.find(anim);
+							float const lit = alamps.empty() ? 0.0f : 1.0f;
+							if (blink == _LampBlink.end()) blink = _LampBlink.emplace(anim, BlinkState{ lit, light_fade_gen }).first;
+							BlinkState & bs = blink->second;
+							bs.Gen = light_fade_gen;
+							float const tau = (lit > bs.Env) ? GpuLightLook::LAMP_BLINK_RISE : GpuLightLook::LAMP_BLINK_FALL;
+							bs.Env += (lit - bs.Env) * (1.0f - std::exp(-light_fade_dt / tau));
+							mod = GpuLightLook::LAMP_BLINK_LOW + (1.0f - GpuLightLook::LAMP_BLINK_LOW) * bs.Env;
+						} else {
+							float const share = static_cast<float>(frame_pixels) / static_cast<float>(std::max(aclass.MaxPixels, 1));
+							mod = (frame_pixels == 0) ? 0.0f : GpuLightLook::LAMP_CHASE_LOW + (1.0f - GpuLightLook::LAMP_CHASE_LOW) * std::min(share, 1.0f);	// Dark between pulses: a frame that lights nothing throws no pool.
+						}
+						// Reduce flashes holds the light a blinker throws on its surroundings at a steady middle level; the lamp itself still blinks with the art.
+						if (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED) {
+							float const low = (aclass.Kind == STRUCTURE_ANIM_BLINK) ? GpuLightLook::LAMP_BLINK_LOW : GpuLightLook::LAMP_CHASE_LOW;
+							mod = 0.5f * (low + 1.0f);
+						}
+						StructureLamp mean;
+						mean.DX = static_cast<short>(std::lround(aclass.DX));
+						mean.DY = static_cast<short>(std::lround(aclass.DY));
+						mean.Red = aclass.Red;
+						mean.Green = aclass.Green;
+						mean.Blue = aclass.Blue;
+						mean.Weight = aclass.Weight;
+						mean.Pixels = aclass.MaxPixels;
+						mean.House = aclass.House;
+						throw_lamp(mean, ox + aclass.DX, oy + aclass.DY, LAMP_ANIM_LIGHT, mod);
+					}
+
+					/*
+					 * A factory's bay floor and door are shapes the building draws itself while it unloads (UnderDoorAnim,
+					 * DoorAnim), not animations: their lamps are thrown as flares at the frame being drawn.
+					 */
+					if (b->Mission == MISSION_UNLOAD) {
+						ShapeSet const * const under = b->Class->UnderDoorAnim;
+						lamp_src = "underdoor";
+						if (under != NULL) {
+							int const uframe = yellow ? 1 : 0;
+							for (StructureLamp const & lamp : Structure_Lamps(under, uframe, true, 0)) {
+								throw_lamp(lamp, static_cast<float>(lamp.DX), static_cast<float>(lamp.DY), LAMP_ANIM_FLARE, 1.0f);
+							}
+						}
+						ShapeSet const * const door = b->Class->DoorAnim;
+						lamp_src = "door";
+						if (door != NULL && b->Class->DoorStages > 0) {
+							int dframe = static_cast<int>(b->Door.Percent_Complete() * b->Class->DoorStages);
+							if (b->Door.Is_Door_Closing()) dframe = b->Class->DoorStages - dframe;
+							if (b->Door.Is_Door_Closed()) dframe = 0;
+							dframe = std::clamp(dframe, 0, b->Class->DoorStages - 1);
+							if (yellow && b->Class->IsDamagedDoor) dframe += b->Class->DoorStages;
+							for (StructureLamp const & lamp : Structure_Lamps(door, dframe, true, 0)) {
+								throw_lamp(lamp, static_cast<float>(lamp.DX), static_cast<float>(lamp.DY), LAMP_ANIM_FLARE, 1.0f);
+							}
+						}
+					}
+
+					/*
+					 * The building's lamp lights: the strongest by their steady strength, then by place, so the choice
+					 * holds from frame to frame; their sum follows the lamps over LAMP_SMOOTH.
+					 */
+					if (!lamp_lights_bld.empty() && lamp_state != NULL) {
+						std::sort(lamp_lights_bld.begin(), lamp_lights_bld.end(), [](LampCand const & a, LampCand const & c) {
+							if (a.Rank != c.Rank) return a.Rank > c.Rank;
+							if (a.L.X != c.L.X) return a.L.X < c.L.X;
+							return a.L.Y < c.L.Y;
+						});
+						if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d lamp light candidates=%d keep=%d lamp_budget=%d level=%.2f lamp_night=%.2f night=%.2f yellow=%d red=%d\n", (int)Frame, b->Class->IniName, bid, (int)lamp_lights_bld.size(), GpuLightLook::LAMP_LIGHTS_PER_BUILDING, lamp_budget, level, lamp_night, night, yellow ? 1 : 0, red ? 1 : 0);
+						{
+							int body_kept = 0;
+							int blink_kept = 0;
+							size_t out = 0;
+							for (size_t ci = 0; ci < lamp_lights_bld.size(); ci++) {
+								bool const extra = lamp_lights_bld[ci].Key < 1.0f;
+								int & kept = extra ? blink_kept : body_kept;
+								if (kept >= (extra ? GpuLightLook::LAMP_BLINK_LIGHTS_PER_BUILDING : GpuLightLook::LAMP_LIGHTS_PER_BUILDING)) continue;
+								kept++;
+								lamp_lights_bld[out++] = lamp_lights_bld[ci];
+							}
+							if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d lamp lights kept body=%d blink=%d of %d candidates\n", (int)Frame, b->Class->IniName, bid, body_kept, blink_kept, (int)lamp_lights_bld.size());
+							lamp_lights_bld.resize(out);
+						}
+						float target = 0.0f;
+						for (LampCand const & c : lamp_lights_bld) {
+							target += std::max({ c.L.R, c.L.G, c.L.B });
+						}
+						LightFadeState & st = *lamp_state;
+						if (st.LampSum < 0.0f) st.LampSum = target;
+						else st.LampSum += (target - st.LampSum) * (1.0f - std::exp(-light_fade_dt / GpuLightLook::LAMP_SMOOTH));
+						float const k = (target > 0.0f) ? st.LampSum / target : 0.0f;
+						for (LampCand & c : lamp_lights_bld) {
+							if (lamp_budget <= 0) {
+								if (lamp_dbg) DebugString("[LAMPDBG] frame=%d bld=%s id=%d lamp lights DROPPED: lamp budget spent\n", (int)Frame, b->Class->IniName, bid);
+								break;
+							}
+							c.L.R = std::min(1.0f, c.L.R * k);
+							c.L.G = std::min(1.0f, c.L.G * k);
+							c.L.B = std::min(1.0f, c.L.B * k);
+							Gpu_Light_Add_World(c.L, b);
+							lamp_budget--;
+							// A blinker takes no part in the body key light (an even fill over the whole body): its light on the building is the lamp's own halo, so a dark tower never washes pale.
+							if (c.Key > 0.0f) {
+								GpuWorldLight key_share = c.L;
+								key_share.R *= c.Key;
+								key_share.G *= c.Key;
+								key_share.B *= c.Key;
+								lamp_lights_frame.push_back(key_share);
+							}
+						}
+					}
+				}
+
+				/*
+				 * One key light per building body (GPU_LIGHT_LAMP_KEY): every lamp light within LAMP_KEY_CELLS of its
+				 * footprint, nearer ones counting more, summed at their weighted centre with their mixed colour. So a
+				 * building between two lamps is lit from the side they are on, in the tone they make together.
+				 */
+				for (LampKeyBuilding const & kb : lamp_key_buildings) {
+					using namespace GpuLightLook;
+					if (lamp_budget <= 0 || lamp_lights_frame.empty()) break;
+					float const range = LAMP_KEY_CELLS * static_cast<float>(CELL_LEPTON);
+					float sr = 0.0f, sg = 0.0f, sb = 0.0f, sw = 0.0f, sx = 0.0f, sy = 0.0f, sz = 0.0f;
+					for (GpuWorldLight const & l : lamp_lights_frame) {
+						float const dx = std::max({ kb.X0 - l.X, 0.0f, l.X - kb.X1 });
+						float const dy = std::max({ kb.Y0 - l.Y, 0.0f, l.Y - kb.Y1 });
+						float const d = std::sqrt(dx * dx + dy * dy) / range;
+						if (d >= 1.0f) continue;
+						float const nearness = 1.0f - d * d * (3.0f - 2.0f * d);
+						sr += l.R * nearness;
+						sg += l.G * nearness;
+						sb += l.B * nearness;
+						float const wgt = std::max({ l.R, l.G, l.B }) * nearness;
+						sw += wgt;
+						sx += l.X * wgt;
+						sy += l.Y * wgt;
+						sz += l.Z * wgt;
+					}
+					if (sw <= 0.0f || std::max({ sr, sg, sb }) * 255.0f < 3.0f) continue;
+					GpuWorldLight key;
+					key.Kind = GPU_LIGHT_POINT;
+					key.Flags = GPU_LIGHT_LAMP | GPU_LIGHT_LAMP_KEY | GPU_LIGHT_NOT_UNITS;
+					key.X = sx / sw;
+					key.Y = sy / sw;
+					key.Z = sz / sw;
+					// At least far enough to bin every tile of the body, so the even fill has no tile edge.
+					float const off_centre = std::hypot(key.X - 0.5f * (kb.X0 + kb.X1), key.Y - 0.5f * (kb.Y0 + kb.Y1));
+					key.Reach = std::max(std::clamp(LAMP_KEY_REACH * kb.Diag, LAMP_KEY_REACH_MIN, LAMP_KEY_REACH_MAX),
+						off_centre + 0.5f * kb.Diag + static_cast<float>(BLD_MARGIN));
+					// Only its screen-space path lights anything; this KZ stretches the binned rectangle up to the art's top.
+					key.KZ = std::clamp(key.Reach / (key.Reach + kb.ArtH + std::max(kb.BaseZ - key.Z, 0.0f)), 0.25f, 1.0f);
+					key.R = std::min(1.0f, sr);
+					key.G = std::min(1.0f, sg);
+					key.B = std::min(1.0f, sb);
+					key.ScreenX = kb.ScreenX;
+					key.ScreenY = kb.ScreenY;
+					GpuLight_Add(GPU_LIGHT_WORLD, key);
+					lamp_budget--;
+				}
+				for (auto blink = _LampBlink.begin(); blink != _LampBlink.end();) {
+					if (blink->second.Gen != light_fade_gen) blink = _LampBlink.erase(blink);
+					else ++blink;
+				}
+				for (auto fade = _LightFade.begin(); fade != _LightFade.end();) {
+					if (fade->second.Gen != light_fade_gen) fade = _LightFade.erase(fade);
+					else ++fade;
+				}
+				if (lamp_log_on) {
+					char line[640];
+					int len = std::snprintf(line, sizeof(line), "[GPULIGHT_LAMPS] flares=%d hidden_structures=%d view=%d,%d", lamp_log_total, lamp_log_hidden, TacPixelX, TacPixelY);
+					for (int li = 0; li < lamp_log_count && len > 0 && len < static_cast<int>(sizeof(line)); li++) {
+						LampLogEntry const & e = lamp_log[li];
+						len += std::snprintf(line + len, sizeof(line) - size_t(len), " | %s cell=%d,%d %s lamp=%d,%d off=%d,%d px=%d,%d",
+							e.Type, e.CellX, e.CellY, e.Overlay ? "overlay" : "body", e.DX, e.DY, e.SX, e.SY, e.PX, e.PY);
+					}
+					DebugString("%s\n", line);
+					// Tower pool roofs (gpu_lighting.md 26.7): the last staged frame's building records and their body keys.
+					GpuLightRoofStats rs;
+					GpuLight_Get_Roof_Stats(rs);
+					DebugString("[GPULIGHT_ROOF] records=%d owners=%d bodies=%d keyed=%d unmatched=%d box_only=%d profiles=%d roof_columns=%d staged=%d zshape=%d pools=%d pool_records=%d\n",
+						rs.Records, rs.Owners, rs.Bodies, rs.Keyed, rs.Unmatched, rs.BoxOnly, rs.Profiles, rs.Columns,
+						rs.Staged ? 1 : 0, rs.ZShape ? 1 : 0, rs.Pools, rs.PoolRecords);
+				}
+
+				/*
+				 * Light tower spotlights. The pool on the ground is a crisp, evenly lit disc with a short soft
+				 * rim and a hotter centre (the 1999 fixed box ring is left to the classic mode, see
+				 * BuildingLightClass::Draw_It). The beam's edge lines are still drawn by the light itself.
+				 * Visible by day, stronger at night; dark when the tower is unpowered or hidden in fog.
+				 */
+				for (int li = 0; li < BuildingLights.Count() && ground_count < MAX_GROUND_GLOWS - 8; li++) {
+					BuildingLightClass const * bl = BuildingLights[li];
+					if (bl == NULL || bl->Behavior == 0 || bl->Owner == NULL || bl->Owner->RTTI != RTTI_BUILDING) continue;
+					BuildingClass const * tower = static_cast<BuildingClass const *>(bl->Owner);
+					if (!tower->IsActive || tower->IsInLimbo || !tower->Is_Powered_On() || tower->IsFogged) continue;
+					if (MainWindow && !Debug_Map && tower->Visual_Character() == VISUAL_HIDDEN) continue;	// A tower the player is not shown lights nothing (both paths since 2026-11-15).
+
+					Coord spot = bl->Get_Coord();
+					if (Map.Is_Shrouded_Apparent(spot) || Map.Is_Fogged_Apparent(spot)) continue;
+					spot.Z = Map.Get_Height_GL(spot);
+
+					float const s = (0.55f + 0.35f * night) * Dev_Look(DEVLOOK_LIGHTS);
+					if (_GpuLights) {
+						/*
+						 * Light pass: the same evenly lit disc with its soft rim and hotter centre as the
+						 * CPU draws (Shaped_Draw spot: 40 x 20 px and 22 x 11 px, flat to 0.82), as ground
+						 * discs: 40 px of half width is 302 leptons of radius, 22 px 166.
+						 */
+						int const peak_r = std::clamp(static_cast<int>(255.0f * 0.46f * s), 0, 255);
+						GpuWorldLight disc;
+						disc.Kind = GPU_LIGHT_DISC;
+						disc.X = static_cast<float>(spot.X);
+						disc.Y = static_cast<float>(spot.Y);
+						disc.Z = static_cast<float>(spot.Z);
+						if (Map[spot].IsUnderBridge && !Map[spot].IsBridgeDamaged) {
+							disc.Z += static_cast<float>(BRIDGE_LEPTON_HEIGHT);		// The beam meets the deck first.
+						}
+						/*
+						 * GPU light pass: evenly lit to 45% of the radius, then the smooth rim (the
+						 * CPU's 0.82 read as a hard opaque cream disc on a dark night ground,
+						 * 2026-11-15). Only the ground is lit by it (fs_worldlight.sc DISC).
+						 */
+						disc.KZ = 0.45f;
+						/*
+						 * Shadows (2026-11-15): a spotlight from the tower's lamp, the point the
+						 * beam lines start from (blight.cpp Draw_It: the tower's centre plus 430
+						 * leptons); its own foundation never shades it (clear radius as for
+						 * structure lights). The lamp is also the apex of the cone the shader
+						 * lights: the disc is its cross-section at the ground under the spot.
+						 * This disc is the tower's only pool while the light pass runs (Draw_It
+						 * then leaves out the 1999 ring).
+						 */
+						{
+							Coord const lamp = tower->Center_Coord();
+							disc.Flags = GPU_LIGHT_SHADOW;
+							disc.LampX = static_cast<float>(lamp.X);
+							disc.LampY = static_cast<float>(lamp.Y);
+							disc.LampZ = static_cast<float>(lamp.Z) + GpuLightLook::SHADOW_TOWER_LAMP_Z;
+							float const fw = static_cast<float>(tower->Class->Width());
+							float const fh = static_cast<float>(tower->Class->Height());
+							disc.Clear = 0.5f * std::sqrt(fw * fw + fh * fh) * static_cast<float>(CELL_LEPTON) + 64.0f;
+							float const run = std::sqrt((disc.X - disc.LampX) * (disc.X - disc.LampX) + (disc.Y - disc.LampY) * (disc.Y - disc.LampY));
+							disc.ConeZ = std::max(disc.LampZ, disc.Z + GpuLightLook::TOWER_CONE_STEEP * run);
+						}
+						disc.Reach = 40.0f * GPU_LIGHT_LEPTONS_PER_PX;
+						disc.R = static_cast<float>(peak_r) / 255.0f;
+						disc.G = static_cast<float>((peak_r * 248) >> 8) / 255.0f;
+						disc.B = static_cast<float>((peak_r * 226) >> 8) / 255.0f;
+						Gpu_Light_Add_World(disc, tower);
+						disc.Reach = 22.0f * GPU_LIGHT_LEPTONS_PER_PX;
+						disc.R = static_cast<float>(peak_r / 3) / 255.0f;
+						disc.G = static_cast<float>((peak_r * 82) >> 8) / 255.0f;
+						disc.B = static_cast<float>((peak_r * 76) >> 8) / 255.0f;
+						Gpu_Light_Add_World(disc, tower);
+						continue;
+					}
+					if (GpuSprite_Skip_Cpu) {
+						add_glow(spot, 300.0f, 1.0f, 0.97f, 0.88f, 0.50f * s);		// GPU view: its glow path only.
+						continue;
+					}
+					Point2D spx;
+					if (!Coord_To_Pixel(spot, spx)) continue;
+					spx += Point2D(TacticalRect.X, TacticalRect.Y);
+					int const peak_r = std::clamp(static_cast<int>(255.0f * 0.46f * s), 0, 255);
+					ShapedLight disc = { spx.X, spx.Y, 40, 20, peak_r, (peak_r * 248) >> 8, (peak_r * 226) >> 8, spot.X, spot.Y, false, false };
+					_ShapedLights.push_back(disc);
+					ShapedLight hot = { spx.X, spx.Y, 22, 11, peak_r / 3, (peak_r * 82) >> 8, (peak_r * 76) >> 8, spot.X, spot.Y, false, false };
+					_ShapedLights.push_back(hot);
+				}
+
+				/*
+				 * Vehicle and infantry lights (vehiclelights_data.h). Headlights throw two soft pools ahead,
+				 * taillights are a red pair; mechs carry one headlamp, light infantry a small helmet lamp.
+				 * Full beams while under way or held up, then a few seconds' grace after stopping before they
+				 * drop to dim parking lights, so a vehicle pausing between moves does not blink its lights.
+				 * Held-up vehicles show bright brake lights.
+				 *
+				 * The beam follows the ground: it is marched forward from the lamp (a little above the body)
+				 * and slopes down to meet level ground at the far pool. Rising ground (a ramp or cliff face)
+				 * stops it where it strikes, gathering the light there; past a drop it carries on to fall on
+				 * the lower ground, fainter with the extra distance. Pools are placed at the ground height
+				 * where they land, so they sit on the terrain as drawn.
+				 */
+				float const lamp_dark = std::max(night, IonStormClass::Render_Storm_Darkness() * 0.9f);
+				float const head_level = std::clamp((lamp_dark - 0.20f) / 0.35f, 0.0f, 1.0f);
+				float const tail_level = std::clamp((lamp_dark - 0.10f) / 0.35f, 0.0f, 1.0f);
+				/*
+				 * Per object render state: when its beams were last needed, and the smoothed placement of its
+				 * two headlight pools, which glide toward where the beam lands rather than stepping with it.
+				 */
+				struct LightTrack {
+					long Active = -1000000;
+					long Seen = 0;
+					bool Init = false;
+					float X[2] = { 0, 0 }, Y[2] = { 0, 0 }, Z[2] = { 0, 0 };
+					float Reach[2] = { 0, 0 }, Str[2] = { 0, 0 };
+					float Cut = 0.0f;			// Light pass: where the beam stops along its axis (eased like the pools).
+				};
+				static std::unordered_map<void const *, LightTrack> _LightTracks;
+				static long _LightPruneFrame = 0;
+				static const long LIGHT_GRACE = UnitActivity::GRACE;		// Full beams kept this long after stopping (shared with the ambient sound).
+				static const long LIGHT_FADE = UnitActivity::FADE;			// ... then eased down to parking lights.
+				static const float POOL_EASE = 0.18f;						// Fraction of the way to the target per drawn frame.
+				long const now = static_cast<long>(Frame);
+				if (now - _LightPruneFrame > TICKS_PER_SECOND * 30 || now < _LightPruneFrame || _LightTracks.size() > 4096) {
+					for (auto it = _LightTracks.begin(); it != _LightTracks.end(); ) {
+						it = (now - it->second.Seen > TICKS_PER_SECOND * 10 || now < it->second.Seen) ? _LightTracks.erase(it) : std::next(it);
+					}
+					_LightPruneFrame = now;
+				}
+
+				auto find_def = [&](void const * type_key, char const * name) -> VehicleLightDef const * {
+					auto cached = _VehicleLightCache.find(type_key);
+					if (cached != _VehicleLightCache.end()) {
+						return cached->second;
+					}
+					VehicleLightDef const * found = NULL;
+					for (size_t di = 0; di < sizeof(VehicleLightDefs) / sizeof(VehicleLightDefs[0]); di++) {
+						if (_stricmp(VehicleLightDefs[di].Name, name) == 0) {
+							found = &VehicleLightDefs[di];
+							break;
+						}
+					}
+					_VehicleLightCache[type_key] = found;
+					return found;
+				};
+
+				/*
+				 * Ground (or deck) height the light meets at a point. A unit on a bridge lights the deck, so
+				 * cells under the deck read at deck height for it.
+				 */
+				auto light_ground_z = [&](Coord const & p, bool on_bridge) -> int {
+					int z = Map.Get_Height_GL(p);
+					if (on_bridge && Map[p].IsUnderBridge && !Map[p].IsBridgeDamaged) {
+						z += BRIDGE_LEPTON_HEIGHT;
+					}
+					return z;
+				};
+
+				/*
+				 * A unit below a bridge cannot light anything the deck covers: the deck is part of the terrain
+				 * drawn before these glows, so the glow would land on top of it.
+				 */
+				/*
+				 * A structure the player can see stands in the way of a unit's light: a beam stops at it,
+				 * and no unit light lands on its footprint (the building art would hide it anyway, and the
+				 * glow would bleed out round its edges). Light never lands in fog or shroud, so it cannot
+				 * outline anything hidden there.
+				 */
+				auto blocks_light = [&](Coord const & p) -> bool {
+					BuildingClass const * occupier = Map[p].Cell_Building();
+					return(occupier != NULL && !occupier->IsInLimbo && !occupier->Class->IsInvisibleInGame && !Map.Is_Fogged_Apparent(p) && !Map.Is_Shrouded_Apparent(p));
+				};
+
+				auto add_unit_glow = [&](Coord const & at, bool on_bridge, float reach, float red, float green, float blue, float strength) {
+					if (!on_bridge && Map[at].IsUnderBridge && !Map[at].IsBridgeDamaged) {
+						return;
+					}
+					if (Map.Is_Shrouded_Apparent(at) || Map.Is_Fogged_Apparent(at) || blocks_light(at)) {
+						return;
+					}
+					// Vehicle lamps read brighter and more saturated than a plain glow (they looked dull).
+					float const vlum = 0.299f * red + 0.587f * green + 0.114f * blue;
+					float const vsat = _GpuLights ? GpuLightLook::VEHICLE_SATURATION : 1.0f;
+					add_glow(at, reach, std::clamp(vlum + (red - vlum) * vsat, 0.0f, 1.0f), std::clamp(vlum + (green - vlum) * vsat, 0.0f, 1.0f), std::clamp(vlum + (blue - vlum) * vsat, 0.0f, 1.0f), strength * (_GpuLights ? GpuLightLook::VEHICLE_GAIN : 1.0f) * Dev_Look(DEVLOOK_VEHICLE_LIGHTS));
+				};
+
+				auto light_object = [&](FootClass * obj, VehicleLightDef const * def, bool fallback_to_default, bool infantry, bool harvester) {
+					if (def == NULL) {
+						if (!fallback_to_default) return;
+						def = &_DefaultVehicleLight;
+					}
+					if ((def->Flags & VLF_NONE) != 0) return;
+
+					if (obj->CurrentTube >= 0) return;	// Riding a tunnel: its lamps are under the hill, not on it.
+					Coord const center = obj->Center_Coord();
+					if (Map.Is_Shrouded_Apparent(center) || Map.Is_Fogged_Apparent(center)) return;
+
+					bool const on_bridge = obj->IsOnBridge;
+					bool const under_way = UnitActivity::Under_Way(obj);
+					bool const held_up = UnitActivity::Held_Up(obj);
+					bool const working = UnitActivity::Working(obj, harvester);	// Harvesting or unloading: lights stay on.
+
+					LightTrack & track = _LightTracks[obj];
+					track.Seen = now;
+
+					/*
+					 * Beam level: 1 while active, held for the grace period after, then eased to 0 (parking).
+					 */
+					float beam = 0.0f;
+					if (under_way || held_up || working) {
+						track.Active = now;
+						beam = 1.0f;
+					} else {
+						long const idle = now - track.Active;
+						if (idle >= 0 && idle < LIGHT_GRACE) {
+							beam = 1.0f;
+						} else if (idle >= 0 && idle < LIGHT_GRACE + LIGHT_FADE) {
+							beam = 1.0f - static_cast<float>(idle - LIGHT_GRACE) / static_cast<float>(LIGHT_FADE);
+						}
+					}
+
+					DirType const forward = obj->PrimaryFacing.Current();
+					DirType const left = forward.Left_90();
+					DirType const right = forward.Right_90();
+					DirType const back = forward.Right_180();
+
+					if (head_level > 0.0f && (def->Flags & VLF_NO_HEAD) == 0) {
+						float const on = 0.22f + 0.78f * beam;
+						float const s = head_level * on * def->Strength;
+						/*
+						 * The beam's geometry. Without the light pass (CPU glows) it is as it always was: from
+						 * the centre along the hull, the lamp 90 (infantry 70) leptons up at the nose. In the
+						 * light pass it starts where the lamp is on the model (Headlamp_Place), turned with the
+						 * turret where the lamp is mounted there, and the pools are those of the old lamp height
+						 * scaled by the lamp's own (a higher lamp throws them further out and lights nothing
+						 * nearer than its height ahead).
+						 */
+						Coord origin = center;
+						DirType aim = forward;
+						int head_fwd = def->HeadFwd;
+						int pool1_dist = def->Pool1Dist;
+						int pool2_dist = def->Pool2Dist;
+						float pool1_reach = static_cast<float>(def->Pool1Reach);
+						float pool2_reach = static_cast<float>(def->Pool2Reach);
+						int lamp_lift = infantry ? 70 : 90;
+						float beam_start = 0.0f;
+						HeadlampPlace lamp;
+						if (_GpuLights) {
+							lamp = Headlamp_Place(obj->Techno_Type_Class(), *def, infantry);
+							float const k = std::clamp(lamp.Height / static_cast<float>(lamp_lift), 1.0f, HEADLAMP_SCALE_MAX);
+							Coord base = center;
+							if (lamp.Turret) {
+								base = Move_Coord(center, forward, static_cast<int>(lamp.Pivot));
+								aim = obj->SecondaryFacing.Current();
+							}
+							origin = Move_Coord(base, aim, static_cast<int>(lamp.Fwd));
+							if (!lamp.Pair && lamp.Side != 0.0f) {
+								origin = Move_Coord(origin, aim.Right_90(), static_cast<int>(lamp.Side));
+							}
+							head_fwd = 0;
+							pool1_dist = static_cast<int>(static_cast<float>(def->Pool1Dist - def->HeadFwd) * k);
+							pool2_dist = static_cast<int>(static_cast<float>(def->Pool2Dist - def->HeadFwd) * k);
+							pool1_reach *= std::sqrt(k);
+							pool2_reach *= std::sqrt(k);
+							lamp_lift = std::max(1, static_cast<int>(lamp.Height));
+							beam_start = std::max(lamp.Height * HEADLAMP_START_PER_HEIGHT, HEADLAMP_START_MIN);
+						}
+
+						Coord const nose = Move_Coord(origin, aim, head_fwd);
+						float const dot = static_cast<float>(def->DotReach);
+						if (_GpuLights) {
+							// The lamp's own glow at the lamp: it lights the unit and what is near it, not the ground under it.
+							Coord at = nose;
+							at.Z = light_ground_z(origin, on_bridge) + lamp_lift;
+							if (lamp.Pair) {
+								add_unit_glow(Move_Coord(at, aim.Left_90(), static_cast<int>(lamp.Side)), on_bridge, dot, 1.0f, 0.93f, 0.72f, 0.60f * s);
+								add_unit_glow(Move_Coord(at, aim.Right_90(), static_cast<int>(lamp.Side)), on_bridge, dot, 1.0f, 0.93f, 0.72f, 0.60f * s);
+							} else {
+								add_unit_glow(at, on_bridge, dot, 1.0f, 0.93f, 0.72f, 0.60f * s);
+							}
+						} else if ((def->Flags & VLF_ONE_HEAD) != 0) {
+							add_unit_glow(nose, on_bridge, dot, 1.0f, 0.93f, 0.72f, 0.60f * s);
+						} else {
+							add_unit_glow(Move_Coord(nose, left, def->HeadHalf), on_bridge, dot, 1.0f, 0.93f, 0.72f, 0.60f * s);
+							add_unit_glow(Move_Coord(nose, right, def->HeadHalf), on_bridge, dot, 1.0f, 0.93f, 0.72f, 0.60f * s);
+						}
+
+						/*
+						 * Where the two pools should be this frame (slot 0 near, slot 1 far).
+						 */
+						float tx[2] = { 0, 0 }, ty[2] = { 0, 0 }, tz[2] = { 0, 0 }, tr[2] = { 0, 0 }, ts[2] = { 0, 0 };
+						float beam_lamp_z = static_cast<float>(origin.Z + lamp_lift);	// Light pass: the beam's lamp,
+						float beam_slope = 0.0f;										// its fall per lepton and
+						float beam_cut = 2048.0f;										// where it stops (from the lamp; past every pool).
+						if (def->Pool1Reach > 0) {
+							int const ground0 = light_ground_z(origin, on_bridge);
+							int const lamp_z = ground0 + lamp_lift;
+							int const far_dist = def->Pool2Reach > 0 ? pool2_dist : pool1_dist;
+							float const slope = static_cast<float>(lamp_z - ground0) / static_cast<float>(std::max(1, far_dist));
+							int const max_dist = far_dist + (far_dist / 2);
+							int const step = CELL_LEPTON / 8;
+
+							/*
+							 * March the beam over the ground. The strike point is interpolated between the last
+							 * sample above ground and the first at or below it, so it moves smoothly.
+							 */
+							float hit_dist = -1.0f;
+							bool hit_structure = false;
+							float hit_z = static_cast<float>(ground0);
+							int last_z = ground0;
+							float prev_gap = static_cast<float>(lamp_z - ground0);
+							int prev_z = ground0;
+							int d = head_fwd;
+							for (d = head_fwd + step; d <= max_dist; d += step) {
+								Coord const sample = Move_Coord(origin, aim, d);
+								int const gz = light_ground_z(sample, on_bridge);
+								last_z = gz;
+								if (!on_bridge && blocks_light(sample)) {
+									hit_dist = static_cast<float>(std::max(head_fwd, d - step));
+									hit_z = static_cast<float>(prev_z);
+									hit_structure = true;
+									break;
+								}
+								float const gap = (static_cast<float>(lamp_z) - slope * static_cast<float>(d)) - static_cast<float>(gz);
+								if (gap <= 0.0f) {
+									float const f = prev_gap / std::max(0.001f, prev_gap - gap);
+									hit_dist = static_cast<float>(d - step) + f * static_cast<float>(step);
+									hit_z = static_cast<float>(prev_z) + f * static_cast<float>(gz - prev_z);
+									break;
+								}
+								prev_gap = gap;
+								prev_z = gz;
+							}
+
+							/*
+							 * Light pass: the beam as the march sees it, measured from the lamp at the nose. Rising
+							 * ground needs no cut (what stands above the beam is not lit); a structure stops the
+							 * beam a cell and a half past where it struck, so its face is lit and what is behind
+							 * it is not.
+							 */
+							beam_lamp_z = static_cast<float>(lamp_z) - slope * static_cast<float>(head_fwd);
+							beam_slope = slope;
+							if (hit_structure) {
+								beam_cut = hit_dist - static_cast<float>(head_fwd) + 384.0f;
+							}
+
+							auto set_slot = [&](int slot, float dist, float z, float reach, float str) {
+								Coord const p = Move_Coord(origin, aim, static_cast<int>(dist + 0.5f));
+								tx[slot] = static_cast<float>(p.X);
+								ty[slot] = static_cast<float>(p.Y);
+								tz[slot] = z;
+								tr[slot] = reach;
+								ts[slot] = str;
+							};
+							auto ground_at = [&](float dist) -> float {
+								return static_cast<float>(light_ground_z(Move_Coord(origin, aim, static_cast<int>(dist + 0.5f)), on_bridge));
+							};
+
+							float const p1 = static_cast<float>(pool1_dist);
+							float const p2 = static_cast<float>(pool2_dist);
+							if (hit_dist >= 0.0f && hit_dist < p1) {
+								/*
+								 * Struck rising ground before the near pool: one tight, brighter splash on the face.
+								 */
+								set_slot(0, hit_dist, hit_z, pool1_reach * 0.65f, 0.32f);
+							} else {
+								set_slot(0, p1, ground_at(p1), pool1_reach, 0.22f);
+								if (def->Pool2Reach > 0) {
+									if (hit_dist >= 0.0f && hit_dist < p2) {
+										set_slot(1, hit_dist, hit_z, pool2_reach * 0.7f, 0.18f);
+									} else if (hit_dist >= 0.0f) {
+										set_slot(1, p2, ground_at(p2), pool2_reach, 0.13f);
+									} else {
+										/*
+										 * No ground met (a drop ahead): the light lands further out on the low ground, fainter.
+										 */
+										float const fall = std::clamp(static_cast<float>(ground0 - last_z) / 416.0f, 0.0f, 1.0f);
+										set_slot(1, static_cast<float>(max_dist), static_cast<float>(last_z),
+											pool2_reach * (1.0f + 0.3f * fall), 0.13f * (1.0f - 0.5f * fall));
+									}
+								}
+							}
+						}
+
+						/*
+						 * Ease each pool toward its target. A pool appearing from nothing takes its place at once
+						 * (only its strength fades in); a jump of more than two cells (a teleport, a new unit at a
+						 * recycled address) snaps.
+						 */
+						track.Cut = track.Init ? track.Cut + (beam_cut - track.Cut) * POOL_EASE : beam_cut;	// Light pass only.
+						for (int slot = 0; slot < 2; slot++) {
+							float const dx = tx[slot] - track.X[slot];
+							float const dy = ty[slot] - track.Y[slot];
+							bool const snap = !track.Init || track.Str[slot] < 0.005f || (dx * dx + dy * dy) > static_cast<float>(CELL_LEPTON * CELL_LEPTON * 4);
+							float const k = snap ? 1.0f : POOL_EASE;
+							if (ts[slot] > 0.0f || !snap) {
+								track.X[slot] += (tx[slot] - track.X[slot]) * (ts[slot] > 0.0f ? k : 0.0f);
+								track.Y[slot] += (ty[slot] - track.Y[slot]) * (ts[slot] > 0.0f ? k : 0.0f);
+								track.Z[slot] += (tz[slot] - track.Z[slot]) * (ts[slot] > 0.0f ? k : 0.0f);
+								track.Reach[slot] += (tr[slot] - track.Reach[slot]) * (ts[slot] > 0.0f ? k : 0.0f);
+							}
+							float const want = ts[slot] * beam;
+							track.Str[slot] += (want - track.Str[slot]) * POOL_EASE;
+							if (snap && want > 0.0f && track.Str[slot] < 0.005f) {
+								track.Str[slot] = want * POOL_EASE;
+							}
+
+							if (track.Str[slot] > 0.005f) {
+								Coord p(static_cast<int>(track.X[slot] + 0.5f), static_cast<int>(track.Y[slot] + 0.5f), static_cast<int>(track.Z[slot] + 0.5f));
+								if (_GpuLights) {
+									/*
+									 * Light pass: this pool as a ground disc cut to the lamp's beam (nothing
+									 * behind the lamp, nothing above the beam, nothing past where it stopped).
+									 */
+									Coord const ahead = Move_Coord(nose, aim, CELL_LEPTON);
+									float const dir_x = static_cast<float>(ahead.X - nose.X);
+									float const dir_y = static_cast<float>(ahead.Y - nose.Y);
+									float const len = std::max(1.0f, std::sqrt(dir_x * dir_x + dir_y * dir_y));
+									gl_ctx.Pool = true;
+									gl_ctx.LampX = static_cast<float>(nose.X);
+									gl_ctx.LampY = static_cast<float>(nose.Y);
+									gl_ctx.LampZ = beam_lamp_z;
+									gl_ctx.Cut = track.Cut;
+									gl_ctx.DirX = dir_x / len;
+									gl_ctx.DirY = dir_y / len;
+									gl_ctx.Slope = beam_slope;
+									gl_ctx.Start = beam_start;
+								}
+								add_unit_glow(p, on_bridge, track.Reach[slot], 1.0f, slot == 0 ? 0.90f : 0.88f, slot == 0 ? 0.62f : 0.58f, track.Str[slot] * s);
+								gl_ctx = GpuGroundLightCtx();
+							}
+						}
+						track.Init = true;
+					}
+
+					// Taillights belong to wheeled and tracked hulls, decided by locomotor and not by name.
+					CLSID const loco_id = obj->Techno_Type_Class()->Locomotor;
+					bool const legged = !infantry && (loco_id == CLSID_MechLocomotion || loco_id == CLSID_WalkLocomotion
+						|| loco_id == CLSID_JumpjetLocomotion || loco_id == CLSID_LevitateLocomotion);
+					if (tail_level > 0.0f && (def->Flags & VLF_NO_TAIL) == 0 && !legged) {
+						float const on = held_up ? 1.0f : (0.20f + 0.30f * beam);
+						float const s = tail_level * on * def->Strength;
+						Coord const rear = Move_Coord(center, back, def->TailBack);
+						float const dot = static_cast<float>(def->DotReach) * 0.9f;
+						if ((def->Flags & VLF_ONE_TAIL) != 0) {
+							add_unit_glow(rear, on_bridge, dot, 1.0f, 0.07f, 0.04f, 0.65f * s);
+						} else {
+							add_unit_glow(Move_Coord(rear, left, def->TailHalf), on_bridge, dot, 1.0f, 0.07f, 0.04f, 0.65f * s);
+							add_unit_glow(Move_Coord(rear, right, def->TailHalf), on_bridge, dot, 1.0f, 0.07f, 0.04f, 0.65f * s);
+						}
+					}
+				};
+
+				if (head_level > 0.0f || tail_level > 0.0f) {
+					for (int ui = 0; ui < Units.Count() && ground_count < MAX_GROUND_GLOWS - 8; ui++) {
+						UnitClass * u = Units[ui];
+						if (u == NULL || u->IsInLimbo || !u->IsActive || u->Class == NULL) continue;
+						if (u->Cloak != UNCLOAKED || u->Visual_Character() != VISUAL_NORMAL) continue;	// Any stealth state: no light.
+						light_object(u, find_def(u->Class, u->Class->Name()), true, false, u->Class->IsToHarvest || u->Class->IsToVeinHarvest);
+					}
+					for (int ii = 0; ii < Infantry.Count() && ground_count < MAX_GROUND_GLOWS - 4; ii++) {
+						InfantryClass * inf = Infantry[ii];
+						if (inf == NULL || inf->IsInLimbo || !inf->IsActive || inf->Class == NULL) continue;
+						if (inf->Cloak != UNCLOAKED || inf->Visual_Character() != VISUAL_NORMAL) continue;
+						light_object(inf, find_def(inf->Class, inf->Class->Name()), false, true, false);
+					}
+				}
+			}
+
+			/*
+			 * GPU world view, slice 2: the composite holds no ground then, so the same glows go to
+			 * the GPU, which draws them into the world target before the sprites (same falloff and
+			 * screen blend as Glow_Draw), in tactical pixels.
+			 */
+			if (GpuSprite_Skip_Cpu) {
+				static std::vector<GpuGlow> _GpuGroundGlows;
+				_GpuGroundGlows.clear();
+				for (int gi = ground_count - 1; gi >= 0; gi--) {
+					TacticalGlow const & g = _GroundGlows[gi];
+					_GpuGroundGlows.push_back(GpuGlow{ g.X - TacticalRect.X, g.Y - TacticalRect.Y, g.Radius, g.Red, g.Green, g.Blue });
+				}
+				GpuPost_Set_Ground_Glows(_GpuGroundGlows.empty() ? nullptr : _GpuGroundGlows.data(), static_cast<int>(_GpuGroundGlows.size()));
+				ground_count = 0;
+			}
+
+			if (ground_count > 0 || !_ShapedLights.empty()) {
+				unsigned short * ground_pixels = NULL;
+				{
+					CompositeDirtyKnownLockScope known_lock;
+					ground_pixels = static_cast<unsigned short *>(composite->Lock());
+				}
+				if (ground_pixels != NULL) {
+					int const ground_pitch = composite->Stride();
+					for (int gi = ground_count - 1; gi >= 0; gi--) {
+						TacticalGlow const & g = _GroundGlows[gi];
+						Glow_Draw_Occluded(ground_pixels, ground_pitch, ground_clip, g, _GroundAtX[gi], _GroundAtY[gi]);
+						CompositeDirty_Mark_Surface(composite, Intersect(ground_clip, Rect(g.X - g.Radius - 1, g.Y - g.Radius - 1, g.Radius * 2 + 3, g.Radius * 2 + 3)));
+					}
+					for (ShapedLight const & s : _ShapedLights) {
+						Shaped_Draw(ground_pixels, ground_pitch, ground_clip, s);
+						int const ext = s.Streak ? s.RX * 3 : s.RX;
+						CompositeDirty_Mark_Surface(composite, Intersect(ground_clip, Rect(s.X - ext - 1, s.Y - s.RY - 1, ext * 2 + 3, s.RY * 2 + 3)));
+					}
+					composite->Unlock();
+				}
+			}
+		}
+
+		/*
+		 * GPU world view, slice 2: ground marks, soft puffs and the ion blast distortion blend
+		 * into (or move) the pixels of the world, which the composite does not hold while the GPU
+		 * draws it. They only draw (no state changes), so they are left out then; not yet GPU
+		 * effects (see dx12_gpu_plan.md section 12).
+		 */
+		if (!GpuSprite_Skip_Cpu) {
+			GroundMarkSystem::Render_Ground_Marks(TacticalRect);
+		}
 		VeinholeMonsterClass::Draw_All();
-		IonBlastClass::Draw_All();
-		Draw_Objects(true);
-		SpotLightClass::Draw_All();
+		if (!GpuSprite_Skip_Cpu) {
+			IonBlastClass::Draw_All();
+		}
+		BStart(BENCH_OBJECTS);
+		{
+			FrameProf::Scope prof_rec(FrameProf::S_Sprite_Rec);
+			Draw_Objects(true);
+		}
+		BEnd(BENCH_OBJECTS);
+		Viewdiag_Frame_Drawn();
+		if (!GpuSprite_Skip_Cpu) {
+			GroundMarkSystem::Render_Particles(TacticalRect);
+		}
+
+		/*
+		 * The 1999 spot lights brighten a fixed 255x127 box through a ring bitmap whose size
+		 * does not follow the blast. In Modern HD every one of them (Combat_Lighting, spark
+		 * systems) has already registered a dynamic light that is drawn below as a soft
+		 * ellipse, so the box blit is left to the classic mode. Building search lights and
+		 * one-frame particle lights draw through their own objects and are unaffected.
+		 */
+		if (Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD && !GpuSprite_Skip_Cpu) {
+			SpotLightClass::Draw_All();
+		}
+
+		/*
+		 * Laser beams, radial indicators, rubber band, waypoints, rally points, placement cursor
+		 * and order lines: interface (or light) in one scope. Each names its own pixels (beams and
+		 * order lines in laser.cpp and actionline.cpp, the radial indicator in building.cpp).
+		 */
+		FrameProf::Mark prof_fg_ui;
+		Video_Ui_Scope_Open();
 		LaserDrawClass::Draw_All();
 
 		for (i = 0; i < CurrentObject.Count(); i++) {
@@ -1305,10 +5875,29 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 			}
 		}
 
+		if (RubberBandStart != Point2D(0, 0)) {
+			// The band's four edges only, named both window-relative and absolute (either way
+			// Draw_Rect may place it; naming a few extra tiles costs little).
+			for (int k = 0; k < 2; k++) {
+				int const ox = (k == 0) ? 0 : TacticalRect.X;
+				int const oy = (k == 0) ? 0 : TacticalRect.Y;
+				int const bx0 = std::min(RubberBandStart.X, RubberBandEnd.X) + ox;
+				int const by0 = std::min(RubberBandStart.Y, RubberBandEnd.Y) + oy;
+				int const bx1 = std::max(RubberBandStart.X, RubberBandEnd.X) + ox;
+				int const by1 = std::max(RubberBandStart.Y, RubberBandEnd.Y) + oy;
+				Video_Ui_Scope_Rect(bx0 - 4, by0 - 4, bx1 - bx0 + 9, 9);
+				Video_Ui_Scope_Rect(bx0 - 4, by1 - 4, bx1 - bx0 + 9, 9);
+				Video_Ui_Scope_Rect(bx0 - 4, by0 - 4, 9, by1 - by0 + 9);
+				Video_Ui_Scope_Rect(bx1 - 4, by0 - 4, 9, by1 - by0 + 9);
+			}
+		}
 		Draw_Rubber_Band();
 		Draw_Waypoints(true);
 		Draw_Rally_Points(true);
+		Beacon_Draw(*composite);	// Team beacons (beacon.h): interface, over the shroud, never revealing it.
 		Draw_Placement(true);
+		BuildPlan::Draw_Cursor(*composite);	// A planned wall run in the cursor's look and its count and price (buildplan.h).
+		PavePlan::Draw_Hint(*composite);	// The carried pavement's paint size, level work and price (paveplan.h).
 
 		for (i = 0; i < CurrentObject.Count(); i++) {
 			ObjectClass * object = CurrentObject[i];
@@ -1319,16 +5908,952 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 			}
 		}
 
-		Render_Outside_Map(*composite);
+		/*
+		 * An observer commands nothing, but sees every side's attacks: each attacker on the
+		 * field draws its line to its target in its owner's colour.
+		 */
+		if (Session.Type != GAME_NORMAL && PlayerPtr != NULL && PlayerPtr->IsObserver) {
+			for (i = 0; i < Technos.Count(); i++) {
+				Technos[i]->Draw_Observer_Attack_Line();
+			}
+		}
+		ThreatSensor_Draw_Lines();	// Threat sensor (threatsensor.h): enemy attacks on the player's structures.
+		Video_Ui_Scope_Close();
+		prof_fg_ui.Stop(FrameProf::S_Fg_Ui);
+
+		/*
+		 * Void blackout already ran on the tile cache. Running it again here cuts units
+		 * that sit past a cell origin into the margin.
+		 */
+
+		bool const modern_lighting = (Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD);
+		float const night_glow = static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f;	// Render-only: glows read stronger at night.
+		// Nothing glows past the playable edge: the haze and every glow are clipped to the edge box.
+		Rect const glow_clip = Debug_Map ? Intersect(TacticalRect, composite->Get_Rect())
+			: Intersect(Intersect(TacticalRect, composite->Get_Rect()), Edge_Box_Screen_Rect());
+		_GlowCount = 0;
+
+		BStart(BENCH_GLOW);
+		BStart(BENCH_GLOW_GATHER);
+		FrameProf::Mark prof_gather;
+
+		int spore_sources = 0;
+		int tiberium_samples = 0;
+
+		/*
+		 * Species (0 green, 1 blue, 2 red) per Tiberium type, resolved once per frame instead of
+		 * per cell (the colour-scheme name lookup used strstr for every visible Tiberium cell).
+		 */
+		static const int MAX_TIB_SPECIES_CACHE = 16;
+		uint8_t tib_species[MAX_TIB_SPECIES_CACHE];
+		for (int ti = 0; ti < MAX_TIB_SPECIES_CACHE; ti++) {
+			uint8_t sp = 0;
+			if (ti == TIBERIUM_RIPARIUS) {
+				sp = 0;
+			} else if (ti == TIBERIUM_VINIFERA) {
+				sp = 1;
+			} else {
+				bool is_red = false;
+				bool is_blue = (ti == TIBERIUM_CRUENTUS);	// Stock TS Cruentus is NeonBlue (BTIB crystals).
+				if (ti < Tiberiums.Count() && Tiberiums[ti]->Color >= 0 && Tiberiums[ti]->Color < ColorSchemes.Count()) {
+					char const * sname = ColorSchemes[Tiberiums[ti]->Color]->Name;
+					if (sname != NULL) {
+						if (strstr(sname, "Red") != NULL || strstr(sname, "RED") != NULL) is_red = true;
+						else if (strstr(sname, "Blue") != NULL || strstr(sname, "BLUE") != NULL || strstr(sname, "Cyan") != NULL) is_blue = true;
+					}
+				}
+				sp = is_red ? 2 : (is_blue ? 1 : 0);
+			}
+			tib_species[ti] = sp;
+		}
+		static const float species_rgb[3][3] = {
+			{ 0.20f, 0.85f, 0.25f },	// Riparius green
+			{ 0.08f, 0.65f, 1.00f },	// Blue: rich cyan-blue
+			{ 0.95f, 0.20f, 0.15f },	// Red
+		};
+
+		/*
+		 * Visible Tiberium is sampled once per frame in 3x3 cell patches. Patches are anchored at
+		 * absolute map cells with X % 3 == 0 and Y % 3 == 0, so the grid is fixed to the map and
+		 * never moves with the camera. Every cell feeds the field haze (TibHaze_Splat), and a
+		 * hash of the cell coordinates alone decides which Tiberium cells emit spores. The range
+		 * is widened by one patch on every side so glows do not pop at the screen edges.
+		 */
+		struct SporeCand {
+			unsigned int hash;
+			Coord coord;
+			uint8_t species;
+		};
+		static std::vector<SporeCand> spore_candidates;
+		spore_candidates.clear();
+
+		/*
+		 * Tiberium haze grid for this frame (see TibHaze_Begin), anchored to world pixels.
+		 * Peak brightness rises a little at night like every other glow.
+		 */
+		bool const gpu_post = Video_Gpu_Post_Available();
+		bool const tib_haze = modern_lighting && glow_clip.Is_Valid();
+		int const haze_world_x0 = TacPixelX + (glow_clip.X - TacticalRect.X);
+		int const haze_world_y0 = TacPixelY + (glow_clip.Y - TacticalRect.Y);
+		// In an ion storm the haze and the patch lights dim with the crystals and the ground (they are drawn after the storm's exposure).
+		int const haze_full = tib_haze ? std::clamp(static_cast<int>(255.0f * 0.18f * (1.0f + 0.35f * night_glow) * IonStormClass::Render_Tiberium_Share(true) + 0.5f), 0, 255) : 0;
+		// GPU light frames light the ground from the patch lights, so the haze halves.
+		int const haze_peak = !_GpuLights ? haze_full : haze_full / 2;
+		GpuHazeParams gpu_haze_params = {};
+		_GpuHazeSources.clear();
+		if (tib_haze) {
+			if (gpu_post) {
+				gpu_haze_params.Active = true;
+				gpu_haze_params.GridW = std::max(1, glow_clip.Width / TIBHAZE_SCALE + 3);
+				gpu_haze_params.GridH = std::max(1, glow_clip.Height / TIBHAZE_SCALE + 3);
+				gpu_haze_params.BaseX = Haze_Floor_Div(haze_world_x0, TIBHAZE_SCALE) - 1;
+				gpu_haze_params.BaseY = Haze_Floor_Div(haze_world_y0, TIBHAZE_SCALE) - 1;
+				gpu_haze_params.OriginX = gpu_haze_params.BaseX * TIBHAZE_SCALE - TacPixelX + TacticalRect.X;
+				gpu_haze_params.OriginY = gpu_haze_params.BaseY * TIBHAZE_SCALE - TacPixelY + TacticalRect.Y;
+				gpu_haze_params.Peak = haze_peak;
+			} else {
+				TibHaze_Begin(glow_clip, haze_world_x0, haze_world_y0, haze_peak);
+			}
+		}
+
+		struct SpeciesCentroid {
+			double sum_x = 0;
+			double sum_y = 0;
+			double sum_z = 0;
+			int count = 0;
+			float r = 0, g = 0, b = 0;
+		};
+		SpeciesCentroid centroids[3];
+
+		// Spores are always emitted from Tiberium fields on screen regardless of weather
+		{
+			int const mx = ISO_TILE_PIXEL_W * 4;
+			int const my_top = ISO_TILE_PIXEL_H * 4;
+			int const my_bot = ISO_TILE_PIXEL_H * 10;
+			int const view_l = -mx;
+			int const view_t = -my_top;
+			int const view_r = TacticalRect.Width + mx;
+			int const view_b = TacticalRect.Height + my_bot;
+			Point2D const corners[4] = {
+				Point2D(TacPixelX + view_l, TacPixelY + view_t), Point2D(TacPixelX + view_r, TacPixelY + view_t),
+				Point2D(TacPixelX + view_l, TacPixelY + view_b), Point2D(TacPixelX + view_r, TacPixelY + view_b)
+			};
+			int min_cx = INT_MAX, min_cy = INT_MAX, max_cx = INT_MIN, max_cy = INT_MIN;
+			for (int ci = 0; ci < 4; ci++) {
+				Point2D const lep = Pixel_To_Lepton(corners[ci]);
+				int const ccx = lep.X >= 0 ? lep.X / CELL_LEPTON : -((-lep.X + CELL_LEPTON - 1) / CELL_LEPTON);
+				int const ccy = lep.Y >= 0 ? lep.Y / CELL_LEPTON : -((-lep.Y + CELL_LEPTON - 1) / CELL_LEPTON);
+				min_cx = std::min(min_cx, ccx);
+				min_cy = std::min(min_cy, ccy);
+				max_cx = std::max(max_cx, ccx);
+				max_cy = std::max(max_cy, ccy);
+			}
+			min_cx = std::max(min_cx, 0) - 2;
+			min_cy = std::max(min_cy, 0) - 2;
+			max_cx += 2;
+			max_cy += 2;
+			bool const flora_any = TiberiumFlora::Any();
+			bool const flora_gpu = SpriteFx_Active();	// GPU world view: every Tiberium plant's crystals light like the field (spritefx.h 11).
+
+			for (int cy = min_cy; cy <= max_cy; cy++) {
+				for (int cx = min_cx; cx <= max_cx; cx++) {
+					Cell c(cx, cy);
+					if (!Map.In_Local_Radar(c, true)) continue;
+					CellClass * cellptr = &Map[c];
+					// The soft shroud draws by the apparent rule (height-aware stand-in cell); a glow must reveal at the same edge.
+					if (!cellptr->IsMapped || cellptr->Get_Height() != 0) {
+						if (Map.Is_Shrouded_Apparent(cellptr->Cell_Coord())) continue;
+					}
+					TiberiumType tib = cellptr->Tiberium_Type_Here();
+					if (tib == TIBERIUM_NONE) {
+						/*
+						 * Tiberium-mutated trees (tibflora.cpp) glow softly like a field cell,
+						 * centred up in the crown; crystallized ones also shed spores. In the GPU
+						 * world view every Tiberium plant (spritefx.h 11) glows and lights from its
+						 * crystals instead. The occupation bits are a cheap pre-test: every tree
+						 * sets some of them.
+						 */
+						if ((flora_any || flora_gpu) && (cellptr->Flag.Composite & 0x1C) != 0) {
+							TerrainClass const * tree = cellptr->Cell_Terrain();
+							int const fstage = (tree != NULL) ? TiberiumFlora::Stage(tree->Class) : 0;
+							SpriteFxFlora const * flora = (flora_gpu && tree != NULL) ? SpriteFx_Flora(*tree->Class) : NULL;
+							if (flora != NULL && flora->Weight <= 0 && fstage == 0) {
+								flora = NULL;
+							}
+							if (fstage > 0 || flora != NULL) {
+								Coord const tree_coord = cellptr->Cell_Coord();
+								Point2D const tree_pt = Coord_To_Pixel_Absolute(tree_coord);
+								int const tx = tree_pt.X - TacPixelX;
+								int const ty = tree_pt.Y - TacPixelY;
+								if (tx >= view_l && tx <= view_r && ty >= view_t && ty <= view_b) {
+									if (fstage >= 2) {
+										tiberium_samples++;
+										unsigned int const fh = Cell_Hash(cx, cy);
+										if ((fh & 3u) == 0u) {
+											spore_candidates.push_back({ fh >> 3, tree_coord, 0 });
+										}
+									}
+									if (tib_haze && flora != NULL) {
+										// The field's haze from the crystals' centre, and its light, weighted like a Tiberium cell;
+										// a mutated tree never less than its 0.2.31 haze (the blue-pod crystallized forms show few remap crystals).
+										int const fw = std::max(flora->Weight, fstage >= 2 ? 190 : (fstage > 0 ? 95 : 0));
+										int const hx = tree_pt.X + flora->OffsetX;
+										int const hy = tree_pt.Y + flora->OffsetY;
+										if (gpu_post) {
+											_GpuHazeSources.push_back(GpuHazeSource{ hx, hy, flora->Species, fw });
+										} else {
+											TibHaze_Splat(hx, hy, flora->Species, fw);
+										}
+										if (_GpuLights) {
+											Gpu_Light_Tib_Add(cx, cy, tree_coord, flora->Species, fw);
+										}
+									} else if (tib_haze) {
+										int const tree_wt = fstage >= 2 ? 190 : 95;
+										if (gpu_post) {
+											_GpuHazeSources.push_back(GpuHazeSource{ tree_pt.X, tree_pt.Y - 18, 0, tree_wt });
+										} else {
+											TibHaze_Splat(tree_pt.X, tree_pt.Y - 18, 0, tree_wt);
+										}
+									}
+								}
+							}
+						}
+						continue;
+					}
+
+					/*
+					 * Project the cell centre with its terrain height (Coord overload: Z lift), the
+					 * same projection the tile and overlay art use. The flat Point2D overload drew
+					 * every glow Z pixels too low on raised ground ("glows below the fields").
+					 */
+					Coord cell_coord = cellptr->Cell_Coord();
+					Point2D const abs_pt = Coord_To_Pixel_Absolute(cell_coord);
+					int const px = abs_pt.X - TacPixelX;
+					int const py = abs_pt.Y - TacPixelY;
+					if (px < view_l || px > view_r || py < view_t || py > view_b) {
+						continue;
+					}
+
+					tiberium_samples++;
+
+					uint8_t const species = (tib >= 0 && tib < MAX_TIB_SPECIES_CACHE) ? tib_species[tib] : 0;
+					float const r = species_rgb[species][0];
+					float const g = species_rgb[species][1];
+					float const b = species_rgb[species][2];
+
+					unsigned int const h = Cell_Hash(cx, cy);
+					if ((h & 7u) == 0u) {
+						spore_candidates.push_back({ h >> 3, cell_coord, species });
+					}
+					// GPU world view: rising motes over the field (shaderfx.h group E).
+					ShaderFX::Tiberium_Cell(cell_coord, species, std::clamp(static_cast<float>(cellptr->OverlayData) / 11.0f, 0.15f, 1.0f), h);
+
+					if (modern_lighting) {
+						if (tib_haze) {
+							/*
+							 * Weight by growth: OverlayData is the stage, 0 (young sprouts) up to
+							 * FrameCount-1 (mature). Young cells give ~30%, mature 100%; blue and
+							 * red crystals read a little hotter than Riparius.
+							 */
+							int max_stage = 11;
+							if (tib < Tiberiums.Count() && Tiberiums[tib]->FrameCount > 1) {
+								max_stage = Tiberiums[tib]->FrameCount - 1;
+							}
+							int const stage = std::clamp(static_cast<int>(cellptr->OverlayData), 0, max_stage);
+							int weight = 77 + (179 * stage) / max_stage;
+							static const int species_gain[3] = { 256, 294, 282 };
+							weight = (weight * species_gain[species]) >> 8;
+							if (_GpuLights) {
+								Gpu_Light_Tib_Add(cx, cy, cell_coord, species, weight);	// Light pass: per 3 x 3 patch.
+							}
+							if (gpu_post) {
+								_GpuHazeSources.push_back(GpuHazeSource{ abs_pt.X, abs_pt.Y, species, weight });
+							} else {
+								TibHaze_Splat(abs_pt.X, abs_pt.Y, species, weight);
+							}
+						}
+						centroids[species].sum_x += cell_coord.X;
+						centroids[species].sum_y += cell_coord.Y;
+						centroids[species].sum_z += cell_coord.Z;
+						centroids[species].count++;
+						centroids[species].r = r;
+						centroids[species].g = g;
+						centroids[species].b = b;
+					}
+				}
+			}
+		}
+
+		if (spore_candidates.size() > static_cast<size_t>(MAX_SPORE_SOURCES)) {
+			std::nth_element(spore_candidates.begin(), spore_candidates.begin() + MAX_SPORE_SOURCES, spore_candidates.end(),
+				[](SporeCand const & a, SporeCand const & b) { return(a.hash < b.hash); });
+			spore_candidates.resize(MAX_SPORE_SOURCES);
+		}
+		for (size_t sc = 0; sc < spore_candidates.size(); sc++) {
+			_SporeSources[spore_sources] = spore_candidates[sc].coord;
+			_SporeSpecies[spore_sources] = spore_candidates[sc].species;
+			spore_sources++;
+		}
+
+		unsigned int const spore_time = Spawner_Frame_Checksum() ? static_cast<unsigned int>(Frame) * (1000 / TICKS_PER_SECOND) : static_cast<unsigned int>(timeGetTime());
+		IonStormClass::Weather_Set_Spore_Sources(_SporeSources, _SporeSpecies, spore_sources, tiberium_samples, spore_time);
+
+		if (modern_lighting) {
+			if (_LightingBridgeW != TacticalRect.Width || _LightingBridgeH != TacticalRect.Height) {
+				_LightingBridge.Initialize(TacticalRect.Width, TacticalRect.Height);
+				_LightingBridgeW = TacticalRect.Width;
+				_LightingBridgeH = TacticalRect.Height;
+			}
+			_LightingBridge.ClearTransientLights();
+			if (!_GlowFalloffReady) {
+				Glow_Build_Falloff();
+			}
+
+			// Add at most 3 centroid point lights across the scene for the GPU clustered lighting pass
+			for (int sp = 0; sp < 3; sp++) {
+				if (centroids[sp].count > 0) {
+					opents::gfx::ClusteredPointLightGpu clight{};
+					clight.world_leptons[0] = static_cast<float>(centroids[sp].sum_x / centroids[sp].count);
+					clight.world_leptons[1] = static_cast<float>(centroids[sp].sum_y / centroids[sp].count);
+					clight.world_leptons[2] = static_cast<float>(centroids[sp].sum_z / centroids[sp].count + 24);
+					clight.radius_leptons = 650.0f;
+					clight.color_rgb[0] = centroids[sp].r;
+					clight.color_rgb[1] = centroids[sp].g;
+					clight.color_rgb[2] = centroids[sp].b;
+					clight.intensity = 0.9f * (1.0f + 0.35f * night_glow);
+					_LightingBridge.AddPointLight(clight, opents::subsystems::LightSourceType::PointExplosion, 0.0f);
+				}
+			}
+
+			// Tiberium cells were splatted into the field haze during the scan above.
+
+			// Active Firestorm wall and online Laser fence glows
+			for (int bi = 0; bi < Buildings.Count(); bi++) {
+				BuildingClass * b = Buildings[bi];
+				if (b == NULL || b->IsInLimbo) continue;
+				// A wall or fence post the player is not shown (cloaked) glows nowhere (2026-11-15).
+				if (MainWindow && !Debug_Map && b->Visual_Character() == VISUAL_HIDDEN) continue;
+				if (MainWindow && !Debug_Map) {
+					Cell const bcell = b->Center_Coord().As_Cell();
+					if (!Map.In_Local_Radar(bcell, true) || (!Session.ObiWan && !Map[bcell].IsMapped)) {
+						continue;
+					}
+				}
+
+				if (b->Class->IsFirestormWall && b->House != NULL && b->House->FirestormDefenseActivated) {
+					Point2D bpt;
+					if (Coord_To_Pixel(b->Center_Coord(), bpt)) {
+						bpt += Point2D(TacticalRect.X, TacticalRect.Y);
+						TacticalGlow g;
+						// Blue only under the GPU view's blue curtain; the classic view keeps the orange of the wall art.
+						bool const blue = _GpuLights;
+						if (Glow_Make(g, bpt, 28, blue ? 0.30f : 1.0f, blue ? 0.55f : 0.45f, blue ? 1.0f : 0.08f, blue ? 0.22f : 0.40f, glow_clip)) {
+							_Glows[_GlowCount++] = g;
+							if (_GpuLights && Gpu_Light_Seen(b->Center_Coord())) {
+								Gpu_Light_Flash(b->Center_Coord(), g, false);		// Light pass; a fogged wall shows no live glow.
+							}
+							if (_GlowCount >= MAX_TRANSIENT_GLOWS) break;
+						}
+					}
+				} else if (b->Class->IsLaserFence && b->IsOn && b->Is_Powered_On() && b->LaserFenceFrame < 8) {
+					Point2D bpt;
+					if (Coord_To_Pixel(b->Center_Coord(), bpt)) {
+						bpt += Point2D(TacticalRect.X, TacticalRect.Y);
+						TacticalGlow g;
+						if (Glow_Make(g, bpt, 22, 0.15f, 0.70f, 1.0f, 0.35f, glow_clip)) {
+							_Glows[_GlowCount++] = g;
+							if (_GpuLights && Gpu_Light_Seen(b->Center_Coord())) {
+								Gpu_Light_Flash(b->Center_Coord(), g, false);		// Light pass; a fogged wall shows no live glow.
+							}
+							if (_GlowCount >= MAX_TRANSIENT_GLOWS) break;
+						}
+					}
+				}
+			}
+
+			/*
+			 * Disruptor sonic wave glows. They follow the wave as drawn (WaveClass::Wave_Shape_AI):
+			 * the wave front leaves the emitter and runs out to the target (WaveProgress 0 -> 1);
+			 * once the link breaks its tail is drawn in after it (FadeProgress), so the glow lies
+			 * only over [FadeProgress, WaveProgress] of the line of fire. The leading front is the
+			 * brightest part, the glow widens a little with distance as the wave does, and the
+			 * whole train dims as the tail retracts.
+			 */
+			for (int wi = 0; wi < Waves.Count() && _GlowCount < MAX_TRANSIENT_GLOWS; wi++) {
+				WaveClass * w = Waves[wi];
+				if (w == NULL || w->Fetch_Wave_Type() != WAVE_SONIC) {
+					continue;
+				}
+				float const head = std::clamp(static_cast<float>(w->Fetch_Progress()), 0.0f, 1.0f);
+				float const tail = std::clamp(static_cast<float>(w->Fetch_Fade_Progress()), 0.0f, head);
+				if (head - tail < 0.01f) {
+					continue;
+				}
+				float fade = 1.0f;
+				if (!w->Is_Wave_Active()) {
+					fade = std::clamp((head - tail) / std::max(head, 0.05f), 0.0f, 1.0f);
+				}
+				fade *= std::clamp(static_cast<float>(w->Fetch_Wave_Life()) / 20.0f, 0.0f, 1.0f);
+				if (fade <= 0.02f) {
+					continue;
+				}
+
+				Coord const start = w->Fetch_Start();
+				Coord const end = w->Fetch_End();
+				float const span_leptons = static_cast<float>((end - start).Length()) * (head - tail);
+				int const count = std::clamp(static_cast<int>(span_leptons / static_cast<float>(CELL_LEPTON / 2)) + 1, 1, 10);
+				for (int step = 0; step < count && _GlowCount < MAX_TRANSIENT_GLOWS; step++) {
+					// Glows sit from the tail to the head, the last one on the wave front itself.
+					float const along = (count == 1) ? 1.0f : static_cast<float>(step) / static_cast<float>(count - 1);
+					float const t = tail + (head - tail) * along;
+					Point2D wpt;
+					if (!Coord_To_Pixel(Lerp(start, end, t), wpt)) {
+						continue;
+					}
+					wpt += Point2D(TacticalRect.X, TacticalRect.Y);
+					int const radius = 16 + static_cast<int>(10.0f * t);
+					float const strength = (0.22f + 0.20f * along) * fade;
+					if (Glow_Make(_Glows[_GlowCount], wpt, radius, 0.25f, 0.85f, 1.0f, strength, glow_clip)) {
+						if (_GpuLights && Gpu_Light_Seen(Lerp(start, end, t))) {
+							Gpu_Light_Flash(Lerp(start, end, t), _Glows[_GlowCount]);	// Light pass; none from the fog.
+						}
+						_GlowCount++;
+					}
+				}
+			}
+
+			/*
+			 * Muzzle flashes, explosions and laser points all arrive as registered dynamic
+			 * lights. Spot lights and laser beams are not harvested again here, as they already
+			 * registered one of these and draw their own effect.
+			 */
+			for (int dl = 0; dl < LightSourceClass::Get_Dynamic_Lights().Count(); dl++) {
+				const auto & dlight = LightSourceClass::Get_Dynamic_Lights()[dl];
+				if (dlight.RemainingFrames <= 0 || dlight.Visibility <= 0) {
+					continue;
+				}
+				if (MainWindow && !Debug_Map) {
+					Cell const dlcell = dlight.Position.As_Cell();
+					if (!Map.In_Local_Radar(dlcell, true) || (!Session.ObiWan && !Map[dlcell].IsMapped)) {
+						continue;
+					}
+				}
+
+				int const tint_max = std::max({dlight.RedTint, dlight.GreenTint, dlight.BlueTint, 1});
+				float const r = static_cast<float>(dlight.RedTint) / static_cast<float>(tint_max);
+				float const g = static_cast<float>(dlight.GreenTint) / static_cast<float>(tint_max);
+				float const b = static_cast<float>(dlight.BlueTint) / static_cast<float>(tint_max);
+
+				opents::gfx::ClusteredPointLightGpu light{};
+				light.world_leptons[0] = static_cast<float>(dlight.Position.X);
+				light.world_leptons[1] = static_cast<float>(dlight.Position.Y);
+				light.world_leptons[2] = static_cast<float>(dlight.Position.Z);
+				light.radius_leptons = static_cast<float>(dlight.Visibility);
+				light.color_rgb[0] = r;
+				light.color_rgb[1] = g;
+				light.color_rgb[2] = b;
+				light.intensity = static_cast<float>(dlight.Intensity) / 1000.0f;
+				_LightingBridge.AddPointLight(light, opents::subsystems::LightSourceType::PointExplosion, 0.0f);
+
+				if (_GlowCount >= MAX_TRANSIENT_GLOWS) {
+					continue;
+				}
+
+				Point2D pt;
+				if (!Coord_To_Pixel(dlight.Position, pt)) {
+					continue;
+				}
+				pt += Point2D(TacticalRect.X, TacticalRect.Y);
+
+				/*
+				 * Life runs 1 -> 0 across the light's ticks and is eased within the current
+				 * tick by the render fraction, so a two-tick muzzle flash fades over every
+				 * frame drawn rather than stepping. Squaring it makes the tail drop quickly.
+				 * The radius comes from the light itself (muzzle 8..24 px, explosion up to
+				 * 80 px, laser ends 10..14 px) and only spreads a little as it fades.
+				 */
+				float const total = static_cast<float>(std::max(1, dlight.TotalFrames));
+				float const remaining = static_cast<float>(dlight.RemainingFrames) - std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f);
+				float const life = std::clamp(remaining / total, 0.0f, 1.0f);
+				float const fade = life * life;
+
+				float peak = 0.55f;
+				switch (dlight.Kind) {
+					case DLIGHT_MUZZLE: peak = 0.70f; break;
+					case DLIGHT_EXPLOSION: peak = 0.62f; break;
+					case DLIGHT_LASER: peak = 0.55f; break;
+					default: break;
+				}
+				// Reduce flashes (Accessibility) halves the brightness of explosion flashes.
+				if (dlight.Kind == DLIGHT_EXPLOSION && AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED) {
+					peak *= ShaderFxLook::Blast::REDUCED_FLASH;
+				}
+				float const strength = std::min(0.92f, peak * (1.0f + 0.35f * night_glow)) * fade;
+
+				int const base_radius = std::clamp(dlight.GlowRadius > 0 ? dlight.GlowRadius : (dlight.Visibility * 3) / 64, 0, DLIGHT_MAX_GLOW_RADIUS);
+				int const radius = std::min(DLIGHT_MAX_GLOW_RADIUS, static_cast<int>(static_cast<float>(base_radius) * (1.15f - 0.15f * life)));
+
+				if (Glow_Make(_Glows[_GlowCount], pt, radius, r, g, b, strength, glow_clip)) {
+					if (_GpuLights && Gpu_Light_Seen(dlight.Position)) {
+						Gpu_Light_Flash(dlight.Position, _Glows[_GlowCount]);	// Light pass; none from the fog.
+					}
+					_GlowCount++;
+				}
+			}
+
+			// Synchronize continuous smooth ambient and weather modulation with clustered bridge
+			float smooth_r = 1.0f, smooth_g = 1.0f, smooth_b = 1.0f;
+			LightSourceClass::Get_Smooth_Tint(smooth_r, smooth_g, smooth_b);
+			float smooth_amb = LightSourceClass::Get_Smooth_Ambient() / 100.0f;
+			if (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED) {
+				smooth_amb = Soften_Smooth_Ambient(smooth_amb);
+			}
+			_LightingBridge.SetAmbientLighting(smooth_r, smooth_g, smooth_b, smooth_amb);
+			if (LightSourceClass::Get_Weather_State() == WEATHER_ILLUM_ION_STORM) {
+				_LightingBridge.SetIonStormActive(true, smooth_amb, smooth_r, smooth_g, smooth_b);
+			} else {
+				_LightingBridge.SetIonStormActive(false);
+			}
+
+			/*
+			 * GPU world view light pass: Tiberium lights, then both lists binned for the presents to
+			 * come. The transient glows then do not go to the GPU post layer (they are FLASH lights).
+			 */
+			if (_GpuLights) {
+				_GpuSpillCount = 0;
+				Gpu_Light_Tib_Finish(static_cast<float>(haze_full) / 255.0f, species_rgb);
+				Gpu_Light_Spill(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f);	// Fires, Firestorm walls.
+				Gpu_Light_Silos(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, tib_species, MAX_TIB_SPECIES_CACHE, species_rgb);
+				ShaderFX::Add_Lights();		// Beams, flashes and fires of the combat effects layer (shaderfx.h).
+				DamageFX::Add_Lights();		// Repair welding (damagefx.h).
+				CliffFX::Add_Lights();		// Cliff collapse flash (cliffcollapse.h).
+				GpuLight_End_Frame();
+			}
+
+			BEnd(BENCH_GLOW_GATHER);
+			prof_gather.Stop(FrameProf::S_Light_Lists);
+			FrameProf::Mark prof_glow;
+			BStart(BENCH_GLOW_PIXELS);
+
+			if (gpu_post) {
+				if (tib_haze && !_GpuHazeSources.empty()) {
+					// Keep _GpuHazeSources intact for GPU splatting.
+				} else {
+					gpu_haze_params.Active = false;
+					_GpuHazeSources.clear();
+				}
+
+				_GpuGlows.clear();
+				if (glow_clip.Is_Valid() && _GlowCount > 0 && !_GpuLights) {
+					_GpuGlows.reserve(static_cast<size_t>(_GlowCount));
+					for (int gi = _GlowCount - 1; gi >= 0; gi--) {
+						TacticalGlow const & src = _Glows[gi];
+						_GpuGlows.push_back(GpuGlow{ src.X, src.Y, src.Radius, src.Red, src.Green, src.Blue });
+					}
+				}
+
+				bool const want_compare = GpuCompare_Should_Capture(Frame) && composite->Bytes_Per_Pixel() == 2 && glow_clip.Is_Valid() && (!_GpuGlows.empty() || gpu_haze_params.Active);
+				if (want_compare) {
+					_CompareSnapshot.Clip = glow_clip;
+					_CompareSnapshot.Glows.assign(_Glows, _Glows + _GlowCount);
+					_CompareSnapshot.HasHaze = gpu_haze_params.Active;
+					_CompareSnapshot.HazePeak = haze_peak;
+					_CompareSnapshot.HazeOriginX = gpu_haze_params.OriginX;
+					_CompareSnapshot.HazeOriginY = gpu_haze_params.OriginY;
+					_CompareSnapshot.WorldX0 = haze_world_x0;
+					_CompareSnapshot.WorldY0 = haze_world_y0;
+					_CompareSnapshot.HazeSources = _GpuHazeSources;
+				}
+
+				Video_Set_Glows_And_Haze(
+					Frame,
+					glow_clip.Is_Valid() ? glow_clip.X : 0,
+					glow_clip.Is_Valid() ? glow_clip.Y : 0,
+					glow_clip.Is_Valid() ? glow_clip.Width : 0,
+					glow_clip.Is_Valid() ? glow_clip.Height : 0,
+					_GpuGlows.empty() ? nullptr : _GpuGlows.data(),
+					static_cast<int>(_GpuGlows.size()),
+					gpu_haze_params,
+					_GpuHazeSources.empty() ? nullptr : _GpuHazeSources.data(),
+					static_cast<int>(_GpuHazeSources.size()),
+					want_compare ? Tactical_Apply_Compare_Cpu_Post : nullptr);
+			} else {
+				GpuHazeParams empty_haze = {};
+				Video_Set_Glows_And_Haze(Frame, 0, 0, 0, 0, nullptr, 0, empty_haze, nullptr, 0, nullptr);
+
+				bool haze_drawn = false;
+				if ((_GlowCount > 0 || (tib_haze && !_TibHaze.Tiles.empty())) && composite->Bytes_Per_Pixel() == 2 && glow_clip.Is_Valid()) {
+					unsigned short * pixels = NULL;
+					{
+						CompositeDirtyKnownLockScope known_lock;
+						pixels = static_cast<unsigned short *>(composite->Lock());
+					}
+					if (pixels != NULL) {
+						int const pitch = composite->Stride();
+
+						/*
+						 * Faint ambient Tiberium haze first, bright transient flashes on top.
+						 */
+						if (tib_haze) {
+							int const origin_x = _TibHaze.BaseX * TIBHAZE_SCALE - TacPixelX + TacticalRect.X;
+							int const origin_y = _TibHaze.BaseY * TIBHAZE_SCALE - TacPixelY + TacticalRect.Y;
+							TibHaze_Resolve(pixels, pitch, glow_clip, origin_x, origin_y);
+							haze_drawn = true;
+							CompositeDirty_Mark_Surface(composite, glow_clip);
+						}
+						for (int gi = _GlowCount - 1; gi >= 0; gi--) {
+							Glow_Draw(pixels, pitch, glow_clip, _Glows[gi]);
+							CompositeDirty_Mark_Surface(composite, Intersect(glow_clip, Rect(_Glows[gi].X - _Glows[gi].Radius - 1, _Glows[gi].Y - _Glows[gi].Radius - 1, _Glows[gi].Radius * 2 + 3, _Glows[gi].Radius * 2 + 3)));
+						}
+						composite->Unlock();
+					}
+				}
+				if (tib_haze && !haze_drawn) {
+					TibHaze_Discard();
+				}
+			}
+
+			prof_glow.Stop(FrameProf::S_Glow_Pixels);
+			BEnd(BENCH_GLOW_PIXELS);
+		} else {
+			BEnd(BENCH_GLOW_GATHER);
+			prof_gather.Stop(FrameProf::S_Light_Lists);
+			if (tib_haze && !gpu_post) {
+				TibHaze_Discard();
+			}
+			GpuHazeParams empty_haze = {};
+			Video_Set_Glows_And_Haze(Frame, 0, 0, 0, 0, nullptr, 0, empty_haze, nullptr, 0, nullptr);
+		}
+
+		BEnd(BENCH_GLOW);
+
+		/*
+		 * Cosmetic combat layers: tracer glows, missile vapour, impact sparks/dust/splash,
+		 * shockwave rings, smoke columns and damage smoke (combatfx.cpp). Render-only pool
+		 * of CombatFX::POOL_MAX particles with a per-frame pixel budget.
+		 */
+		BStart(BENCH_COMBATFX);
+		{
+			FrameProf::Scope prof_combat(FrameProf::S_Combat_Fx);
+			CombatFX::Render(*composite, TacticalRect);
+		}
+		BEnd(BENCH_COMBATFX);
+
+		// Render dynamic atmospheric weather (Rain streaks, Snow flurries, Tiberium spore drift)
+		BStart(BENCH_WEATHER);
+		{
+			FrameProf::Scope prof_weather(FrameProf::S_Weather);
+			IonStormClass::Weather_Render(*composite, TacticalRect);
+		}
+		BEnd(BENCH_WEATHER);
+
+		/*
+		 * Cloud shadows (and dust storm haze): drawn by the GPU at present time (bgfxbackend.cpp),
+		 * zero CPU pixels. The noise is laid on the isometric ground plane: a screen pixel (px, py)
+		 * of the world maps to the 2:1 diamond axes a = (px + 2py) / 2, b = (2py - px) / 2, so the
+		 * texture axes run along the cell diagonals and are squashed by half vertically, like the
+		 * tiles. It is anchored to the world through TacPixel, so it stays put while the view
+		 * scrolls, and drifts on game time (Frame + render fraction), so it stops while the game
+		 * is paused and never jumps on pause/resume. Render-only floats.
+		 *
+		 * Both layers follow the weather director's one wind (IonStormClass::Render_Wind, west ->
+		 * east along the map's E-W axis by default; the same wind steers combat smoke). On the
+		 * ground plane a points east (screen down-right) and b points south (down-left), with equal
+		 * ground scale, so the wind (east, north) is the ground direction (east, -north) in (a, b).
+		 * Each layer is sampled in wind-aligned axes: 'along' the wind and 'across' it. The dust
+		 * banks are stretched along the wind and narrow across it, and both layers slide downwind.
+		 */
+		{
+			FrameProf::Scope prof_cloud(FrameProf::S_Cloud_Setup);
+			static const double CLOUD_TILE_PX = 1600.0;		// Ground pixels per texture repeat along each iso axis.
+			static const double CLOUD_WIND = 6.0;			// Ground pixels per game second (~7 screen px/s, downwind).
+			static const double DUST_TILE_A = 2100.0;		// Broad dust banks stretched along the wind ...
+			static const double DUST_TILE_B = 850.0;		// ... and narrow across it.
+			static const double DUST_WIND = 65.0;			// Ground pixels per game second (downwind).
+			static const double DUST_TILE_A2 = 1310.0;		// Second incommensurate layer breaks up tiling.
+			static const double DUST_TILE_B2 = 530.0;
+			static const double DUST_WIND2 = 95.0;
+
+			double const game_seconds = (static_cast<double>(Frame) + static_cast<double>(std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f))) / static_cast<double>(TICKS_PER_SECOND);
+			double const px = static_cast<double>(TacPixelX);
+			double const py = static_cast<double>(TacPixelY);
+			double const a0 = (px + 2.0 * py) * 0.5;
+			double const b0 = (2.0 * py - px) * 0.5;
+			auto frac = [](double v) { return v - std::floor(v); };
+
+			float wind_east = 1.0f;
+			float wind_north = 0.0f;
+			IonStormClass::Render_Wind(wind_east, wind_north);
+			double const wa = static_cast<double>(wind_east);		// Wind as a unit ground vector in (a, b).
+			double const wb = -static_cast<double>(wind_north);
+
+			/*
+			 * along = a * wa + b * wb, across = b * wa - a * wb. Per screen pixel: da = (0.5, 1),
+			 * db = (-0.5, 1), so d(along) = (0.5 * (wa - wb), wa + wb) and
+			 * d(across) = (-0.5 * (wa + wb), wa - wb). For the default east wind these are a and b.
+			 */
+			double const along0 = a0 * wa + b0 * wb;
+			double const across0 = b0 * wa - a0 * wb;
+			double const along_dx = 0.5 * (wa - wb);
+			double const along_dy = wa + wb;
+			double const across_dx = -0.5 * (wa + wb);
+			double const across_dy = wa - wb;
+
+			double const cu = (along0 - game_seconds * CLOUD_WIND) / CLOUD_TILE_PX;
+			double const cv = across0 / CLOUD_TILE_PX;
+			float const cloud_uv[6] = {
+				static_cast<float>(frac(cu)), static_cast<float>(along_dx / CLOUD_TILE_PX), static_cast<float>(along_dy / CLOUD_TILE_PX),
+				static_cast<float>(frac(cv)), static_cast<float>(across_dx / CLOUD_TILE_PX), static_cast<float>(across_dy / CLOUD_TILE_PX)
+			};
+
+			// A blizzard's banks of blown snow race past far faster than drifting dust, and the light wind
+			// storm's gusts speed them up. The banks keep their own clock, integrated so that a change of speed never jumps them.
+			bool const blizzard = IonStormClass::Render_Is_Blizzard();
+			float const wind_storm = IonStormClass::Render_Wind_Storm();
+			static double dust_clock = 0.0;
+			static double dust_clock_game = -1.0;
+			if (dust_clock_game >= 0.0 && game_seconds >= dust_clock_game && game_seconds - dust_clock_game < 2.0) {
+				dust_clock += (game_seconds - dust_clock_game)
+					* (1.0 + (blizzard ? 3.0 * static_cast<double>(IonStormClass::Render_Dust_Level()) : 0.0) + 1.2 * static_cast<double>(wind_storm));
+			} else {
+				dust_clock = game_seconds;	// New game, load or jump: restart from game time, as every player does.
+			}
+			dust_clock_game = game_seconds;
+			double const du = (along0 - dust_clock * DUST_WIND) / DUST_TILE_A;
+			double const dv = across0 / DUST_TILE_B;
+			float const dust_uv[6] = {
+				static_cast<float>(frac(du)), static_cast<float>(along_dx / DUST_TILE_A), static_cast<float>(along_dy / DUST_TILE_A),
+				static_cast<float>(frac(dv)), static_cast<float>(across_dx / DUST_TILE_B), static_cast<float>(across_dy / DUST_TILE_B)
+			};
+
+			// Second layer rotated ~16 degrees relative to the wind and drifting faster so the two
+			// banks shear past each other without a visible repeating grid.
+			double const cs2 = 0.96126;
+			double const sn2 = 0.27564;
+			double const along2_0 = along0 * cs2 - across0 * sn2;
+			double const across2_0 = along0 * sn2 + across0 * cs2;
+			double const along2_dx = along_dx * cs2 - across_dx * sn2;
+			double const along2_dy = along_dy * cs2 - across_dy * sn2;
+			double const across2_dx = along_dx * sn2 + across_dx * cs2;
+			double const across2_dy = along_dy * sn2 + across_dy * cs2;
+			double const du2 = (along2_0 - dust_clock * DUST_WIND2) / DUST_TILE_A2 + 0.37;
+			double const dv2 = across2_0 / DUST_TILE_B2 + 0.71;
+			float const dust_uv2[6] = {
+				static_cast<float>(frac(du2)), static_cast<float>(along2_dx / DUST_TILE_A2), static_cast<float>(along2_dy / DUST_TILE_A2),
+				static_cast<float>(frac(dv2)), static_cast<float>(across2_dx / DUST_TILE_B2), static_cast<float>(across2_dy / DUST_TILE_B2)
+			};
+
+			/*
+			 * Fair-weather cloud patches (weather_audit.md section 11): their own, larger repeat on
+			 * the same drift, offset so their patches do not sit on the overcast layer's.
+			 */
+			double const fair_tile = CLOUD_TILE_PX * static_cast<double>(IonStormClass::Render_Fair_Cloud_Tile_Scale());
+			double const fu = (along0 - game_seconds * CLOUD_WIND) / fair_tile + 0.43;
+			double const fv = across0 / fair_tile + 0.19;
+			float const fair_uv[6] = {
+				static_cast<float>(frac(fu)), static_cast<float>(along_dx / fair_tile), static_cast<float>(along_dy / fair_tile),
+				static_cast<float>(frac(fv)), static_cast<float>(across_dx / fair_tile), static_cast<float>(across_dy / fair_tile)
+			};
+			float fair_core = 0.0f;
+			float fair_edge = 0.0f;
+			IonStormClass::Render_Fair_Cloud_Cover(fair_core, fair_edge);
+			// GPU world view only (docs/gpu_weather_surfaces.md section 4): with the view off the
+			// strength is zero, so the presented picture is what it was before these existed.
+			float const weather_k = Dev_Look(DEVLOOK_WEATHER);
+			Backend_Set_Fair_Clouds(fair_uv, GpuTerrain_World_View_Active() ? IonStormClass::Render_Fair_Cloud_Shadow() * weather_k : 0.0f, fair_core, fair_edge);
+
+			Backend_Set_Storm_Blizzard(blizzard);
+			Backend_Set_Dust_Layer2(dust_uv2);
+			Video_Set_Cloud_Overlay(TacticalRect.X, TacticalRect.Y, TacticalRect.Width, TacticalRect.Height,
+				cloud_uv, IonStormClass::Render_Cloud_Shadow() * weather_k,
+				dust_uv, std::min(std::max(IonStormClass::Render_Dust_Level(), wind_storm * 0.30f) * weather_k, 1.0f));
+		}
+
+		/*
+		 * Soft shroud: the feathered, hazy edge of the unexplored area, drawn by the GPU at present
+		 * time from a per-cell mask that is only rebuilt around cells whose shroud changed.
+		 */
+		{
+			FrameProf::Scope prof_shroudfx(FrameProf::S_Shroudfx_Update);
+			ShroudFX_Update(TacticalRect, TacPixelX, TacPixelY);
+		}
+
+		if (ShroudFX_Debug_Overlay_Enabled()) {
+			int const ox = TacticalRect.X - TacPixelX;
+			int const oy = TacticalRect.Y - TacPixelY;
+			Rect const full_world(
+				-(ISO_TILE_PIXEL_W >> 1) * Map.PlayRect.Width,
+				(ISO_TILE_PIXEL_H >> 1) * Map.PlayRect.Width,
+				ISO_TILE_PIXEL_W * Map.PlayRect.Width,
+				ISO_TILE_PIXEL_H * Map.PlayRect.Height
+			);
+			Rect const full_screen(ox + full_world.X, oy + full_world.Y, full_world.Width, full_world.Height);
+			LogicalSurface->Draw_Rect(TacticalRect, full_screen, DSurface::Build_Hicolor_Pixel(255, 255, 0));
+
+			Rect const play_screen = Play_Area_Screen_Rect();
+			if (play_screen.Width > 0 && play_screen.Height > 0) {
+				LogicalSurface->Draw_Rect(TacticalRect, play_screen, DSurface::Build_Hicolor_Pixel(0, 255, 255));
+			}
+
+			Rect const play_world = Play_Area_World_Rect();
+			int const bpx = (int)(std::min(std::max(Options.ShroudBorderWidth, 0.0f), 8.0f) * (float)ISO_TILE_PIXEL_W + 0.5f);
+			int const bpy = (int)(std::min(std::max(Options.ShroudBorderWidth, 0.0f), 8.0f) * (float)ISO_TILE_PIXEL_H + 0.5f);
+			int const vx0 = ox + play_world.X + 24 + bpx;
+			int const vy0 = oy + play_world.Y + 12 + bpy;
+			int const vx1 = ox + play_world.X + play_world.Width - 24 - bpx;
+			int const vy1 = oy + play_world.Y + play_world.Height - 12 - bpy;
+			if (vx1 > vx0 && vy1 > vy0) {
+				LogicalSurface->Draw_Rect(TacticalRect, Rect(vx0, vy0, vx1 - vx0, vy1 - vy0), DSurface::Build_Hicolor_Pixel(255, 0, 255));
+			}
+		}
 
 		LogicalSurface = savedlogical;
 		composite->Unlock();
+
+		// Screen text and the visual-mode banner: interface (weather_audit.md section 9), kept at
+		// native size over a zoomed view and laid out on the screen area, not the drawn view.
+		Rect const & screen = Tactical_Screen_Rect();
+		Video_Ui_Screen_Layer(true);
+		Video_Ui_Scope_Open();
+		if (ScreenText[0] != '\0') {
+			Video_Ui_Scope_Rect(screen.X, screen.Y + screen.Height / 2 - 40, screen.Width, 80);
+		}
 		Draw_Screen_Text(ScreenText);
+
+		if (VisualModeBannerTimer > 0 && VisualModeBannerText[0] != '\0') {
+			Video_Ui_Scope_Rect(screen.X + 24 - 40, screen.Y + 24 - 40, 1400, 120);
+			Fancy_Text_Print(VisualModeBannerText, *composite, screen,
+				Point2D(screen.X + 24, screen.Y + 24),
+				Fetch_Scheme_By_Name("Green"), TBLACK,
+				TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW));
+		}
+		Video_Ui_Scope_Close();
+		Video_Ui_Screen_Layer(false);
 
 		IsFirstRender = false;
 		IsToRedraw = false;
+
+		// GPU lights and weather particles stop at the edge box in both views; the map editor shows the whole map.
+		if (Debug_Map) {
+			Video_Set_Map_Clip(false, 0, 0, 0, 0);
+		} else {
+			Rect const edge_clip = Edge_Box_Screen_Rect();
+			Video_Set_Map_Clip(true, edge_clip.X, edge_clip.Y, edge_clip.Width, edge_clip.Height);
+		}
+
+#if OPENTS_GPU_TERRAIN
+		if (VisibleSurface != NULL && TacticalRect.Is_Valid() && !Debug_Map) {
+			GpuTerrainView view;
+			view.TactX = TacticalRect.X;
+			view.TactY = TacticalRect.Y;
+			view.TactW = TacticalRect.Width;
+			view.TactH = TacticalRect.Height;
+			view.TacPixelX = TacPixelX;
+			view.TacPixelY = TacPixelY;
+			view.FrameW = VisibleSurface ? VisibleSurface->Get_Width() : TacticalRect.Width;
+			view.FrameH = VisibleSurface ? VisibleSurface->Get_Height() : TacticalRect.Height;
+			view.FrameNumber = Frame;
+			view.ReplaceEdges = ShroudFX_Replaces_Edges();
+			view.FogOfWar = (Scen != NULL && Scen->Special.IsFogOfWar);
+			view.ObiWan = (Session.ObiWan != 0);
+			// Water treatment (docs/gpu_water_stealth.md section 3): GPU-drawn frames in Modern HD only.
+			view.Water = GpuSprite_Skip_Cpu && Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD;
+			view.WaterClock = Gpu_Water_Clock();
+			// Wet pavement (docs/gpu_weather_surfaces.md section 2): zero unless this is such a frame and it is wet.
+			GpuSurfaceWeather const surface = Gpu_Surface_Weather();
+			view.PaveWet = surface.Wet;
+			view.PaveRain = surface.Rain;
+			// Layered water, waterfalls, puddles and mist (docs/gpu_water_stealth.md section 3):
+			// the director's state as it is now, read-only. The wind (east, north) is the ground
+			// direction (east, -north) in screen axes, as the cloud layers take it.
+			if (view.Water) {
+				float wind_east = 1.0f;
+				float wind_north = 0.0f;
+				IonStormClass::Render_Wind(wind_east, wind_north);
+				float const wl = std::sqrt(wind_east * wind_east + wind_north * wind_north);
+				view.WindX = (wl > 0.001f) ? wind_east / wl : 1.0f;
+				view.WindY = (wl > 0.001f) ? -wind_north / wl : 0.0f;
+				view.SnowTheatre = (Scen != NULL && Scen->Theater == THEATER_SNOW);
+				view.Night = std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f);
+				view.Dust = std::clamp(IonStormClass::Render_Dust_Level(), 0.0f, 1.0f);
+				view.Wind = std::clamp(IonStormClass::Render_Wind_Storm(), 0.0f, 1.0f);
+				float atmo_wind = 0.0f;
+				IonStormClass::Render_Atmosphere_Sea(atmo_wind, view.AtmoRain, view.AtmoDust);
+				view.Wind = std::max(view.Wind, atmo_wind);
+				view.Storm = IonStormClass::Is_Ion_Storm_Active() || IonStormClass::Render_Is_Blizzard();
+				view.Ion = std::clamp(IonStormClass::Render_Ion_Storm(), 0.0f, 1.0f);
+				view.Flash = IonStormClass::Render_Lightning_Flash();
+				StormPaletteType storm_palette;
+				IonStormClass::Render_Storm_Palette(storm_palette);
+				for (int c = 0; c < 3; ++c) {
+					view.StormTint[c] = storm_palette.Sheen[c];
+				}
+				view.ZPixPerLepton = Gpu_Light_ZPix();
+				view.DepthBias = Gpu_Light_Depth_Bias(TacticalRect.Width, TacticalRect.Height);
+			}
+			{
+				// Sun shading: the ground relief takes the sun's direction on the ground (toward the light), only in
+				// frames whose sprites take the sun too (they need the light pass).
+				GpuSunState sun;
+				if (_GpuLights && Gpu_Sun_State(sun)) {
+					float const gl = std::sqrt(sun.Ground[0] * sun.Ground[0] + sun.Ground[1] * sun.Ground[1]);
+					if (gl > 1.0e-3f) {
+						view.Sun = true;
+						view.SunX = sun.Ground[0] / gl;
+						view.SunY = sun.Ground[1] / gl;
+					}
+				}
+			}
+			GpuTerrain_Prepare_Tactical(view);
+
+			// GPU world view: where the presenter puts the world target (composite pixels).
+			if (GpuTerrain_World_View_Active()) {
+				Video_Set_Gpu_World_Rect(TacticalRect.X, TacticalRect.Y, TacticalRect.Width, TacticalRect.Height);
+			}
+		}
+
+		if (GpuTerrain_Want_Compare(Frame) && _LastTerrainCompareFrame != Frame && TacticalRect.Is_Valid() && AlphaBuffer != NULL && VisibleSurface != NULL) {
+			int const cmp_w = VisibleSurface->Get_Width();
+			int const cmp_h = VisibleSurface->Get_Height();
+			if (!_CmpSurface || _CmpSurface->Get_Width() != cmp_w || _CmpSurface->Get_Height() != cmp_h) {
+				_CmpSurface = std::make_unique<BSurface>(cmp_w, cmp_h, 2);
+			}
+			if (!_CmpDepth || _CmpDepth->Get_Bounds() != TacticalRect) {
+				_CmpDepth = std::make_unique<ZBuffer>(TacticalRect);
+			}
+			_CmpDepth->Fill(0xFFFFu);
+			_CmpDepth->Set_Scroll(ZBUFFER_MAX);
+
+			_CmpSurface->Fill_Rect(TacticalRect, TBLACK);
+			_CmpSurface->Lock();
+
+			Surface * const orig_logical = LogicalSurface;
+			ZBuffer * const orig_depth = DepthBuffer;
+
+			LogicalSurface = _CmpSurface.get();
+			DepthBuffer = _CmpDepth.get();
+
+			Draw_Tiles(TacticalRect, TacticalRect);
+
+			_CmpSurface->Unlock();
+			LogicalSurface = orig_logical;
+			DepthBuffer = orig_depth;
+
+			GpuTerrain_Capture_Cpu_Compare(Frame, *_CmpSurface);
+			_LastTerrainCompareFrame = Frame;
+		}
+
+		// The sprite compare measures against the finished composite of the same frame.
+		if (_LastTerrainCompareFrame == Frame && CompositeSurface != NULL) {
+			GpuSprite_Capture_Cpu_Compare(Frame, *CompositeSurface);
+		}
+#endif
 	}
+
+	BEnd(BENCH_TACTICAL);
 }
+
+
 
 
 /// <summary>
@@ -1373,12 +6898,17 @@ void Tactical::Draw_Screen_Text(char const * text)
 	}
 	if (CompositeSurface->Is_GDI_Backed()) {
 		DSurface * surface = (DSurface *)CompositeSurface;
-		Rect rect = TacticalRect;
-		HDC hdc = surface->GetDC();
+		Rect const rect = Tactical_Screen_Rect();
+		HDC hdc = NULL;
+		{
+			CompositeDirtyKnownLockScope known_lock;
+			hdc = surface->GetDC();
+		}
 		if (hdc != NULL) {
+			CompositeDirty_Mark_Surface(surface, Intersect(rect, Rect(rect.X, rect.Y + rect.Height / 2 - 32, rect.Width, 64)));
 			HFONT font = CreateFont(28, 20, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, ANSI_CHARSET, OUT_RASTER_PRECIS, CLIP_DEFAULT_PRECIS, PROOF_QUALITY, FF_SWISS | DEFAULT_PITCH, NULL);
 			HGDIOBJ h = SelectObject(hdc, font);
-			Point2D point = Point2D(TacticalRect.Width / 2, TacticalRect.Height / 2);
+			Point2D point = Point2D(rect.Width / 2, rect.Height / 2);
 			SetBkMode(hdc, TRANSPARENT);
 			SetTextAlign(hdc, TA_CENTER);
 			SetTextColor(hdc, RGB(255, 255, 255));
@@ -1406,8 +6936,8 @@ void Tactical::Draw_Placement(bool drawtrans)
 		return;
 	}
 
-	Point2D mouse = MouseCursor->Get_Mouse_Point();
-	if (!TacticalRect.Is_Point_Within(mouse)) {
+	Point2D mouse;
+	if (!Camera_Zoom_Mouse(mouse)) {
 		return;
 	}
 
@@ -1436,6 +6966,8 @@ void Tactical::Draw_Placement(bool drawtrans)
 			pixel.X = ISO_TILE_PIXEL_W / -2 + pixel.X;
 			if (Map.In_Radar(cell)) {
 				CellClass * cellptr = &Map[cell];
+				// Interface (the caller holds the scope): the cell's cursor, raised up to its height.
+				Video_Ui_Scope_Rect(TacticalRect.X + pixel.X - 8, TacticalRect.Y + pixel.Y - 120, ISO_TILE_PIXEL_W + 16, ISO_TILE_PIXEL_H + 140);
 				all_valid = cellptr->Draw_Placement_Cursor(pixel, TacticalRect, drawtrans) && all_valid;
 			}
 		}
@@ -1466,10 +6998,17 @@ void Tactical::Draw_Placement(bool drawtrans)
 	 * would connect into is previewed as well. Only do so where the object could
 	 * actually be placed.
 	 */
-	if (all_valid && Map.PendingObjectPtr != NULL && Map.PendingObjectPtr->Fetch_RTTI() == RTTI_BUILDING) {
+	// Not while a planned wall run is shown (buildplan.h): the run is what a release will lay.
+	if (all_valid && !BuildPlan::Run_Shown() && Map.PendingObjectPtr != NULL && Map.PendingObjectPtr->Fetch_RTTI() == RTTI_BUILDING) {
 		BuildingClass * bptr = (BuildingClass *)Map.PendingObjectPtr;
+		// The run previews reach a few cells out: name a generous box round the cursor (interface).
+		if (bptr->Class->IsLaserFencePost || bptr->Class->IsFirestormWall || (bptr->Class->ToOverlay != NULL && bptr->Class->ToOverlay->IsWall)) {
+			Video_Ui_Scope_Rect(mouse.X - 600, mouse.Y - 360, 1200, 720);
+		}
 		if (bptr->Class->IsLaserFencePost) {
 			Draw_Fence_Placement(drawtrans, Cell(start.X, start.Y) + Map.ZoneCell + Map.ZoneOffset);
+		} else if (RuleGate::Smart_Walls()) {
+			// A click lays one cell and a drag lays more, so no fill run is promised (map.cpp).
 		} else if (bptr->Class->IsFirestormWall) {
 			Draw_Firestorm_Wall_Placement(drawtrans, Cell(start.X, start.Y) + Map.ZoneCell + Map.ZoneOffset);
 		} else if (bptr->Class->ToOverlay != NULL && bptr->Class->ToOverlay->IsWall) {
@@ -1540,7 +7079,10 @@ void Tactical::Draw_Fence_Placement(bool drawtrans, Cell cell)
 				Point2D point;
 				point.X = ISO_TILE_PIXEL_W / -2 + pixel.X + ISO_TILE_PIXEL_W / 2;
 				point.Y = pixel.Y + yoff;
-				Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)DisplayClass::PlacementShapes, 0, point, TacticalRect, (ShapeFlags_Type)flags, 0, zoff);
+				// The cells the stock click would fill are drawn as cursor cells joined to the cursor (buildgrid.h).
+				if (!BuildGrid_Footprint_Cell(Map[drawcell], true, drawtrans)) {
+					Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)DisplayClass::PlacementShapes, 0, point, TacticalRect, (ShapeFlags_Type)flags, 0, zoff);
+				}
 				drawcell = Adjacent_Cell(drawcell, facing);
 			}
 		}
@@ -1602,7 +7144,10 @@ void Tactical::Draw_Firestorm_Wall_Placement(bool drawtrans, Cell cell)
 				Point2D point;
 				point.X = ISO_TILE_PIXEL_W / -2 + pixel.X + ISO_TILE_PIXEL_W / 2;
 				point.Y = pixel.Y + yoff;
-				Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)DisplayClass::PlacementShapes, 0, point, TacticalRect, (ShapeFlags_Type)flags, 0, zoff);
+				// The cells the stock click would fill are drawn as cursor cells joined to the cursor (buildgrid.h).
+				if (!BuildGrid_Footprint_Cell(Map[drawcell], true, drawtrans)) {
+					Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)DisplayClass::PlacementShapes, 0, point, TacticalRect, (ShapeFlags_Type)flags, 0, zoff);
+				}
 				drawcell = Adjacent_Cell(drawcell, facing);
 			}
 		}
@@ -1668,7 +7213,10 @@ void Tactical::Draw_Wall_Placement(bool drawtrans, Cell cell)
 				Point2D point;
 				point.X = ISO_TILE_PIXEL_W / -2 + pixel.X + ISO_TILE_PIXEL_W / 2;
 				point.Y = pixel.Y + yoff;
-				Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)DisplayClass::PlacementShapes, 0, point, TacticalRect, (ShapeFlags_Type)flags, 0, zoff);
+				// The cells the stock click would fill are drawn as cursor cells joined to the cursor (buildgrid.h).
+				if (!BuildGrid_Footprint_Cell(Map[drawcell], true, drawtrans)) {
+					Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet const *)DisplayClass::PlacementShapes, 0, point, TacticalRect, (ShapeFlags_Type)flags, 0, zoff);
+				}
 				drawcell = Adjacent_Cell(drawcell, facing);
 			}
 		}
@@ -2076,6 +7624,13 @@ CellClass * Tactical::Find_Bridge_Owner_Cell(Cell const & cell)
 }
 
 
+// Raised ground on the top rows of the playable map is drawn whole in the GPU world view with the soft shroud (as gputerrain.cpp), so its overlays are too.
+static bool Raised_Top_Overlay_Cell(Cell const & cell)
+{
+	return(GpuTerrain_World_View_Active() && ShroudFX_Replaces_Edges() && ShroudFX_Raised_Top_Cell(cell));
+}
+
+
 /// <summary>
 /// Draws the cell overlays that fall within the given region of the view.
 /// This routine is called by Render_Overlays for each part of the tactical view that needs
@@ -2085,16 +7640,13 @@ CellClass * Tactical::Find_Bridge_Owner_Cell(Cell const & cell)
 void Tactical::Draw_Overlays(Rect const & area)
 {
 	Coord lepton = Coord(Pixel_To_Lepton(Point2D(TacPixelX, TacPixelY) + area.Top_Left() - TacticalRect.Top_Left()), 0);
-	if (lepton.X < 0) lepton.X = 0;
-	if (lepton.Y < 0) lepton.Y = 0;
+	Cell origin = lepton.As_Cell();
 
-	Cell origin = Map[lepton].CellID;
-
-	int ycount = area.Height / (ISO_TILE_PIXEL_H / 2) + 20;
-	int xcount = area.Width / ISO_TILE_PIXEL_W + 4;
+	int ycount = area.Height / (ISO_TILE_PIXEL_H / 2) + 28;
+	int xcount = area.Width / ISO_TILE_PIXEL_W + 16;
 
 	Rect cliprect = Intersect(TacticalRect, area);
-	Cell base(origin.X - 2, origin.Y);
+	Cell base(origin.X - 6, origin.Y - 6);
 
 	/*
 	 * The overlay graphics first...
@@ -2105,7 +7657,7 @@ void Tactical::Draw_Overlays(Rect const & area)
 		Cell cell = base + step;
 
 		for (ix = xcount; ix > 0; ix--) {
-			if (Map.In_Radar(cell)) {
+			if (Map.In_Local_Radar(cell, true) || Raised_Top_Overlay_Cell(cell)) {
 				CellClass * cellptr = &Map[cell];
 				if (cellptr->Overlay != OVERLAY_NONE) {
 					Rect render = cellptr->Overlay_Render_Rect();
@@ -2129,7 +7681,7 @@ void Tactical::Draw_Overlays(Rect const & area)
 		Cell cell = base + step;
 
 		for (ix = xcount; ix > 0; ix--) {
-			if (Map.In_Radar(cell)) {
+			if (Map.In_Local_Radar(cell, true) || Raised_Top_Overlay_Cell(cell)) {
 				CellClass * cellptr = &Map[cell];
 				if (cellptr->Overlay != OVERLAY_NONE) {
 					Rect shadow = cellptr->Overlay_Shadow_Render_Rect();
@@ -2148,6 +7700,23 @@ void Tactical::Draw_Overlays(Rect const & area)
 
 
 /// <summary>
+/// Returns the cells that Draw_Shroud visits for the given region of the tactical view.
+/// </summary>
+ShroudSync::Band Tactical::Shroud_Band(Rect const & area)
+{
+	Coord lepton = Coord(Pixel_To_Lepton(Point2D(TacPixelX, TacPixelY) + area.Top_Left() - TacticalRect.Top_Left()), 0);
+	Cell origin = lepton.As_Cell();
+
+	ShroudSync::Band band;
+	band.BaseX = origin.X - 6;
+	band.BaseY = origin.Y - 6;
+	band.XCount = area.Width / ISO_TILE_PIXEL_W + 16;
+	band.YCount = area.Height / (ISO_TILE_PIXEL_H / 2) + 28;
+	return(band);
+}
+
+
+/// <summary>
 /// Draws the shroud and fog for the iso tiles whose visual footprint falls within the given
 /// clip rectangle. The rectangle origin is projected back into cell space to find the start
 /// cell, then the resulting diagonal band of cells is scanned and each cell that is in the
@@ -2155,18 +7724,22 @@ void Tactical::Draw_Overlays(Rect const & area)
 /// by drawing all alpha shapes within the clip rectangle.
 /// </summary>
 /// <param name="area">The region of the tactical view to draw the shroud and fog within.</param>
-void Tactical::Draw_Shroud(Rect const & area)
+/// <param name="alpha_is_neutral">The alpha buffer is known to hold 127 everywhere and the
+/// shroud art passed Shroud_Tiles_Are_Disjoint, so the per-cell alpha clear can be skipped.</param>
+void Tactical::Draw_Shroud(Rect const & area, bool alpha_is_neutral)
 {
-	Coord lepton = Coord(Pixel_To_Lepton(Point2D(TacPixelX, TacPixelY) + area.Top_Left() - TacticalRect.Top_Left()), 0);
-	if (lepton.Y < 0) lepton.Y = 0;
-	if (lepton.X < 0) lepton.X = 0;
+	FrameProf::Mark prof_cells;	// The cell walk alone; the alpha shapes below are S_Shroud_Alpha.
+	ShroudSync::Band const band = Shroud_Band(area);
 
-	Cell origin = Map[lepton].CellID;
+	int ycount = band.YCount;
+	int xcount = band.XCount;
 
-	int ycount = area.Height / (ISO_TILE_PIXEL_H / 2) + 17;
-	int xcount = area.Width / ISO_TILE_PIXEL_W + 4;
+	Cell base(band.BaseX, band.BaseY);
 
-	Cell base(origin.X - 2, origin.Y);
+	/*
+	 * Phase 1 (S4): the clip rectangle does not depend on the cell, so it is worked out once.
+	 */
+	Rect const hoisted_drawrect = Intersect(TacticalRect, area);
 
 	if (MainWindow != NULL) {
 		int ix, iy;
@@ -2183,12 +7756,12 @@ void Tactical::Draw_Shroud(Rect const & area)
 					Coord_To_Pixel(coord, pixel);
 					pixel.X += ISO_TILE_PIXEL_W / -2;
 
-					Rect cellrect(pixel.X, TacticalRect.Y + pixel.Y, ISO_TILE_PIXEL_W, ISO_TILE_PIXEL_H);
-					Rect inter = Intersect(cellrect, area);
-					Rect drawrect = Intersect(TacticalRect, inter);
+					Rect ground(pixel.X, TacticalRect.Y + pixel.Y, ISO_TILE_PIXEL_W, ISO_TILE_PIXEL_H);
+					Rect cover = Union(ground, cellptr->Cell_Render_Rect());
+					Rect drawrect = Phase1_Optimisations ? hoisted_drawrect : Intersect(TacticalRect, area);
 
-					if (drawrect.Is_Valid()) {
-						cellptr->Draw_Shroud_And_Fog(pixel + TacticalRect.Top_Left(), drawrect);
+					if (drawrect.Is_Valid() && Intersect(cover, area).Is_Valid()) {
+						cellptr->Draw_Shroud_And_Fog(pixel + TacticalRect.Top_Left(), drawrect, alpha_is_neutral);
 					}
 				}
 				cell += Cell(1, -1);
@@ -2196,7 +7769,102 @@ void Tactical::Draw_Shroud(Rect const & area)
 		}
 	}
 
+	prof_cells.Stop(FrameProf::S_Shroud_Cells);
 	AlphaShapeClass::Draw_All(area);
+}
+
+
+/// <summary>
+/// Brings ShadowFrame and FogFrame up to date for the cells in the view, for frames where the
+/// shroud shapes are drawn by the GPU and the alpha buffer needs no clearing. Cells are
+/// rewritten only after a flag changed or the view moved; the result is what the full cell
+/// walk of Draw_Shroud leaves behind. The alpha shapes are drawn as Draw_Shroud does.
+/// </summary>
+/// <param name=area>The region of the tactical view to cover.</param>
+void Tactical::Sync_Shroud_Frames(Rect const & area)
+{
+	ShroudSync::Tracker & tracker = ShroudSync::Get();
+	ShroudSync::View const view = {
+		TacPixelX, TacPixelY, area.X, area.Y, area.Width, area.Height,
+		Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height, Map.PlayRect.Width, TacticalRect.Y
+	};
+	ShroudSync::Band const band = Shroud_Band(area);
+
+	ShroudSync::Plan const plan = tracker.Plan_For(view);
+	if (plan == ShroudSync::Plan::Full) {
+		Draw_Shroud(area, true);
+		tracker.Done(view, band);
+		return;
+	}
+
+	if (plan != ShroudSync::Plan::Skip && MainWindow != NULL) {
+		FrameProf::Mark prof_cells;
+		Rect const clip = Intersect(TacticalRect, area);
+		if (clip.Is_Valid()) {
+			// The same test the full walk applies to each cell of the band.
+			auto refresh = [&](int x, int y) {
+				Cell const cell(x, y);
+				if (!band.Contains(cell.X, cell.Y) || !Map.In_Radar(cell)) {
+					return;
+				}
+				CellClass * cellptr = &Map[cell];
+
+				Point2D pixel;
+				Coord_To_Pixel(Coord_Whole(Coord(cell)), pixel);
+				pixel.X += ISO_TILE_PIXEL_W / -2;
+
+				Rect const ground(pixel.X, TacticalRect.Y + pixel.Y, ISO_TILE_PIXEL_W, ISO_TILE_PIXEL_H);
+				Rect const cover = Union(ground, cellptr->Cell_Render_Rect());
+				if (Intersect(cover, area).Is_Valid()) {
+					cellptr->Sync_Shroud_Frames();
+				}
+			};
+
+			if (plan == ShroudSync::Plan::Moved) {
+				if (!tracker.Rise_Known()) {
+					tracker.Set_Max_Rise(Scan_Max_Cover_Rise());
+				}
+				ShroudSync::View const & was = tracker.Walked_View();
+				ShroudSync::Window const old_win = {area.X + was.PixelX, area.Y - was.TacticalY + was.PixelY, area.Width, area.Height};
+				ShroudSync::Window const new_win = {area.X + TacPixelX, area.Y - TacticalRect.Y + TacPixelY, area.Width, area.Height};
+				ShroudSync::Enter_Cells(tracker.Walked_Band(), band, old_win, new_win, ISO_TILE_PIXEL_W, ISO_TILE_PIXEL_H, tracker.Max_Rise(), refresh);
+			}
+
+			std::vector<uint32_t> const & dirty = tracker.Dirty_Cells();
+			for (size_t i = 0; i < dirty.size(); i++) {
+				for (int dy = -1; dy <= 1; dy++) {
+					for (int dx = -1; dx <= 1; dx++) {
+						refresh(ShroudSync::Tracker::Unpack_X(dirty[i]) + dx, ShroudSync::Tracker::Unpack_Y(dirty[i]) + dy);
+					}
+				}
+			}
+		}
+		prof_cells.Stop(FrameProf::S_Shroud_Cells);
+	}
+
+	if (plan != ShroudSync::Plan::Skip) {
+		tracker.Done(view, band);
+	}
+	AlphaShapeClass::Draw_All(area);
+}
+
+
+/// <summary>
+/// Returns the most pixels any cell's terrain art reaches above its ground rectangle, with a
+/// margin, for the incremental shroud walk.
+/// </summary>
+int Tactical::Scan_Max_Cover_Rise(void)
+{
+	int rise = 0;
+	for (int y = 0; y < MAP_CELL_H; y++) {
+		for (int x = 0; x < MAP_CELL_W; x++) {
+			Cell const cell(x, y);
+			if (Map.In_Radar(cell)) {
+				rise = std::max(rise, Map[cell].Render_Rise());
+			}
+		}
+	}
+	return(rise + LEVEL_PIXEL_H);
 }
 
 
@@ -2212,10 +7880,10 @@ void Tactical::Draw_Tiles(Rect const & area, Rect const & cliprect)
 {
 	Coord lepton = Coord(Pixel_To_Lepton(Point2D(TacPixelX, TacPixelY) + area.Top_Left() - TacticalRect.Top_Left()), 0);
 	Cell origin = lepton.As_Cell();
-	Cell base(origin.X - 2, origin.Y);
+	Cell base(origin.X - 6, origin.Y - 6);
 
-	int ycount = area.Height / (ISO_TILE_PIXEL_H / 2) + 17;
-	int xcount = area.Width / ISO_TILE_PIXEL_W + 4;
+	int ycount = area.Height / (ISO_TILE_PIXEL_H / 2) + 28;
+	int xcount = area.Width / ISO_TILE_PIXEL_W + 16;
 
 	int ix, iy;
 	for (iy = 0; iy < ycount; iy++) {
@@ -2223,14 +7891,15 @@ void Tactical::Draw_Tiles(Rect const & area, Rect const & cliprect)
 		Cell cell = base + step;
 
 		for (ix = xcount; ix > 0; ix--) {
-			if (Map.In_Radar(cell)) {
+			bool const local = Map.In_Local_Radar(cell, true);
+			if (local) {
 				CellClass * cellptr = &Map[cell];
-				Rect render = cellptr->Cell_Render_Rect();
-				Rect inter = Intersect(area, render);
 				Coord coord = Coord_Whole(Coord(cell));
 				Point2D pixel;
 				Coord_To_Pixel(coord, pixel);
 				pixel.X += ISO_TILE_PIXEL_W / -2;
+				Rect render = cellptr->Cell_Render_Rect();
+				Rect inter = Intersect(area, render);
 				if (render.Is_Valid() && inter.Is_Valid()) {
 					cellptr->Draw_It(pixel, cliprect, 0);
 				}
@@ -2253,14 +7922,14 @@ void Tactical::Draw_Tile_Shadows(Rect const & area, Rect const & cliprect)
 {
 	Coord lepton = Coord(Pixel_To_Lepton(Point2D(TacPixelX, TacPixelY) + area.Top_Left() - TacticalRect.Top_Left()), 0);
 	Cell origin = lepton.As_Cell();
-	Cell base(origin.X - 2, origin.Y);
+	Cell base(origin.X - 6, origin.Y - 6);
 
 	lepton = Coord(Pixel_To_Lepton(Point2D(TacPixelX, TacPixelY) + area.Top_Left() - TacticalRect.Top_Left()), 0);
 	origin = Map[lepton].CellID;
-	base = Cell(origin.X - 2, origin.Y + 3);
+	base = Cell(origin.X - 6, origin.Y - 6);
 
-	int ycount = area.Height / (ISO_TILE_PIXEL_H / 2) + 20;
-	int xcount = area.Width / ISO_TILE_PIXEL_W + 7;
+	int ycount = area.Height / (ISO_TILE_PIXEL_H / 2) + 28;
+	int xcount = area.Width / ISO_TILE_PIXEL_W + 16;
 
 	int ix, iy;
 	for (iy = 0; iy < ycount; iy++) {
@@ -2288,17 +7957,25 @@ void Tactical::Draw_Tile_Shadows(Rect const & area, Rect const & cliprect)
 /// as well or the repaired cell punches a hole through the cliff face above it.
 /// </summary>
 /// <param name="cell">The cell whose tile needs refreshing.</param>
-/// <param name="cliprect">Not referenced; the tiles clip to the tactical rectangle.</param>
+/// <param name="cliprect">The region being refreshed (Cell_Redraw_Region). Every tile drawn
+/// here is clipped to it: the overhanging tiles are only redrawn to repair the cell's own
+/// footprint, and Render_Overlays only redraws the overlays over this region, so a tile
+/// painted beyond it would cover overlay artwork (high bridge railings) for good.</param>
 void Tactical::Draw_Tiles(Cell const & cell, Rect const & cliprect)
 {
 	CellClass * basecell = &Map[cell];
+
+	Rect const clip = Intersect(TacticalRect, cliprect);
+	if (!clip.Is_Valid()) {
+		return;
+	}
 
 	Coord coord = Coord_Whole(Coord(cell));
 	Point2D screen = Coord_To_Pixel_Absolute(coord);
 	if (basecell->Height < 2) {
 		Point2D pixel = screen - Point2D(TacPixelX, TacPixelY);
 		pixel.X -= ISO_TILE_PIXEL_W / 2;
-		basecell->Draw_It(pixel, TacticalRect, 0);
+		basecell->Draw_It(pixel, clip, 0);
 	}
 
 	int x = cell.X;
@@ -2307,7 +7984,7 @@ void Tactical::Draw_Tiles(Cell const & cell, Rect const & cliprect)
 		for (int col = 0; col < 3; col++) {
 			int cx = x + ((col + 1) >> 1);
 			int cy = y - (col >> 1) + 1;
-			if (Map.In_Radar(Cell(cx, cy))) {
+			if (Map.In_Local_Radar(Cell(cx, cy), true)) {
 				CellClass * cellptr = &Map[Cell(cx, cy)];
 				bool draw = false;
 				int height = cellptr->Height;
@@ -2378,7 +8055,7 @@ void Tactical::Draw_Tiles(Cell const & cell, Rect const & cliprect)
 				Point2D pixel;
 				Coord_To_Pixel(coord, pixel);
 				pixel.X -= ISO_TILE_PIXEL_W / 2;
-				Map[above].Draw_It(pixel, TacticalRect, 0);
+				Map[above].Draw_It(pixel, clip, 0);
 			}
 		}
 		x++;
@@ -2396,16 +8073,7 @@ void Tactical::Draw_Tiles(Cell const & cell, Rect const & cliprect)
 void Tactical::Draw_Tile_Shadows(int, Rect const & area)
 {
 	Coord lepton = Coord(Pixel_To_Lepton(Point2D(TacPixelX, TacPixelY) + area.Top_Left() - TacticalRect.Top_Left()), 0);
-	if (lepton.Y < 0) {
-		lepton.X -= lepton.Y;
-		lepton.Y = 0;
-	}
-	if (lepton.X < 0) {
-		lepton.Y -= lepton.X;
-		lepton.X = 0;
-	}
-
-	Cell origin = Map[lepton].CellID;
+	Cell origin = lepton.As_Cell();
 	Cell base(origin.X - 2, origin.Y + 3);
 
 	int xcount = area.Width / ISO_TILE_PIXEL_W + 7;
@@ -2467,11 +8135,26 @@ void Tactical::Scroll_Map(FacingType facing, int distance)
 		Point2D(-1, -1)
 	};
 
+	Point2D minimum;
+	Point2D maximum;
+	Tactical_Position_Limits(minimum, maximum);
+
 	int & old_x = TacticalCoord.X;
 	int & old_y = TacticalCoord.Y;
 
 	int new_x = old_x + distance * _scroll[facing].X;
 	int new_y = old_y + distance * _scroll[facing].Y;
+
+	/*
+	 * An axis the map cannot fill has only one legal view position. Adding a scroll
+	 * delta there would be clamped straight back, which snaps the picture in the window.
+	 */
+	if (maximum.X < minimum.X) {
+		new_x = old_x;
+	}
+	if (maximum.Y < minimum.Y) {
+		new_y = old_y;
+	}
 
 	if (old_x != new_x || old_y != new_y) {
 		new_x = new_x - old_x;
@@ -2489,11 +8172,99 @@ void Tactical::Scroll_Map(FacingType facing, int distance)
 /// </summary>
 void Tactical::Tactical_Position_Limits(Point2D & minimum, Point2D & maximum)
 {
-	minimum.X = TacticalRect.Width / 2 - (ISO_TILE_PIXEL_W >> 1) * (Map.PlayRect.Width - 2 * Map.LocalRect.X);
-	maximum.X = minimum.X + ISO_TILE_PIXEL_W * Map.LocalRect.Width - TacticalRect.Width;
+	Rect const play = Play_Area_World_Rect();
 
-	minimum.Y = TacticalRect.Height / 2 + (ISO_TILE_PIXEL_H >> 1) * (Map.PlayRect.Width + 2 * Map.LocalRect.Y - 5);
-	maximum.Y = minimum.Y + ISO_TILE_PIXEL_H * (2 * Map.LocalRect.Height + 9) / 2 - TacticalRect.Height;
+	/*
+	 * The sides and the bottom stop on the outer tips of the outermost cells, as in the original game.
+	 * Above the top tips the view may run six half-rows in the GPU world view, so tall art on the first
+	 * row can be seen and clicked, and half a row (the soft border) otherwise.
+	 */
+	int bx = 0;
+	int by = 0;
+	ShroudFX_Border_Pixels(bx, by);
+	int const top_buffer = GpuTerrain_World_View_Active() ? std::max(by, MapBounds::TOP_HALF_ROWS * (ISO_TILE_PIXEL_H >> 1)) : by;
+
+	MapBounds::Box box;
+	box.X = play.X;
+	box.Y = play.Y;
+	box.Width = play.Width;
+	box.Height = play.Height;
+	// Without the soft edge the valleys of the cell sawtooth are never filled, so the view stops half a cell inside the tips.
+	bool const whole_cells_only = !ShroudFX_Replaces_Edges();
+	MapBounds::Limits const limits = MapBounds::View_Limits(box, TacticalRect.Width, TacticalRect.Height, top_buffer,
+		whole_cells_only ? ISO_TILE_PIXEL_W / 2 : 0, whole_cells_only ? ISO_TILE_PIXEL_H / 2 : 0);
+	minimum.X = limits.MinX;
+	maximum.X = limits.MaxX;
+	minimum.Y = limits.MinY;
+	maximum.Y = limits.MaxY;
+	int const overscroll = Viewdiag_Edge_Overscroll();
+	if (overscroll > 0) {
+		minimum.X -= overscroll;
+		maximum.X += overscroll;
+		minimum.Y -= overscroll;
+		maximum.Y += overscroll;
+	}
+}
+
+
+/***********************************************************************************************
+ * Tactical::Play_Area_World_Rect -- Playable map bounds in world pixels.                      *
+ *                                                                                             *
+ *    Matches Tactical_Position_Limits so scroll bounds, GPU shroud clipping, and border       *
+ *    vignettes share a single definition of the playable area.                                *
+ *                                                                                             *
+ * OUTPUT:   Returns the playable area rectangle in absolute world pixel coordinates.          *
+ *=============================================================================================*/
+Rect Tactical::Play_Area_World_Rect(void) const
+{
+	MapBounds::Box const box = MapBounds::Play_Area(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
+	return Rect(box.X, box.Y, box.Width, box.Height);
+}
+
+
+/// <summary>
+/// The playable area widened by half a cell on every side, in tactical view pixels and clipped to
+/// the view. Lights, glows and haze are cut off at its edge. Empty when it lies outside the view.
+/// </summary>
+Rect Tactical::Edge_Box_Screen_Rect(void) const
+{
+	MapBounds::Box const play = MapBounds::Play_Area(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
+	MapBounds::Box const edge = MapBounds::To_View(MapBounds::Edge_Box(play), TacticalRect.X, TacticalRect.Y, TacPixelX, TacPixelY);
+	MapBounds::Box const view = { TacticalRect.X, TacticalRect.Y, TacticalRect.Width, TacticalRect.Height };
+	MapBounds::Box const shown = MapBounds::Intersect(edge, view);
+	return Rect(shown.X, shown.Y, shown.Width, shown.Height);
+}
+
+
+/***********************************************************************************************
+ * Tactical::Play_Area_Screen_Rect -- Playable map bounds clipped to TacticalRect.             *
+ *                                                                                             *
+ * OUTPUT:   Returns the visible playable area in tactical viewport pixel coordinates.         *
+ *=============================================================================================*/
+Rect Tactical::Play_Area_Screen_Rect(void) const
+{
+	Rect world = Play_Area_World_Rect();
+	Rect screen(
+		TacticalRect.X + world.X - TacPixelX,
+		TacticalRect.Y + world.Y - TacPixelY,
+		world.Width,
+		world.Height
+	);
+	return Intersect(screen, TacticalRect);
+}
+
+
+/// <summary>
+/// Reports whether the playable map fits inside the tactical view on both axes.
+/// When it does, the view sits still at the centre and the margins around the map are empty.
+/// </summary>
+/// <returns>bool; Does the map fit entirely inside the view?</returns>
+bool Tactical::View_Shows_Whole_Map(void)
+{
+	Point2D minimum;
+	Point2D maximum;
+	Tactical_Position_Limits(minimum, maximum);
+	return(maximum.X < minimum.X && maximum.Y < minimum.Y);
 }
 
 
@@ -2600,7 +8371,26 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 
 	int index = 0, value = -1;
 
+	if (!Map.In_Local_Radar(cell, true)) {
+		return(-2);
+	}
+
 	CellClass const * cellptr = &Map[cell];
+
+	static struct {
+		int dx;
+		int dy;
+		int bit;
+	} const _neighbors[8] = {
+		{-1, -1, 0x40},
+		{+0, -1, 0x80},
+		{+1, -1, 0x01},
+		{-1, +0, 0x20},
+		{+1, +0, 0x02},
+		{-1, +1, 0x10},
+		{+0, +1, 0x08},
+		{+1, +1, 0x04},
+	};
 
 	if (fog) {
 		/*
@@ -2615,23 +8405,12 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 			**	of black cells.  Bit numbering starts at the upper-right corner and
 			**	goes around the cell clockwise, so 0x80 = directly north.
 			*/
-			Cell c;
-			c = cell + Cell(-1, -1);
-			if (!Map[c].IsFogMapped) index |= 0x40;
-			c = cell + Cell(+0, -1);
-			if (!Map[c].IsFogMapped) index |= 0x80;
-			c = cell + Cell(+1, -1);
-			if (!Map[c].IsFogMapped) index |= 0x01;
-			c = cell + Cell(-1, +0);
-			if (!Map[c].IsFogMapped) index |= 0x20;
-			c = cell + Cell(+1, +0);
-			if (!Map[c].IsFogMapped) index |= 0x02;
-			c = cell + Cell(-1, +1);
-			if (!Map[c].IsFogMapped) index |= 0x10;
-			c = cell + Cell(+0, +1);
-			if (!Map[c].IsFogMapped) index |= 0x08;
-			c = cell + Cell(+1, +1);
-			if (!Map[c].IsFogMapped) index |= 0x04;
+			for (int i = 0; i < 8; i++) {
+				Cell c = cell + Cell(_neighbors[i].dx, _neighbors[i].dy);
+				if (Map.In_Local_Radar(c, true) && !Map[c].IsFogMapped) {
+					index |= _neighbors[i].bit;
+				}
+			}
 
 			value = _shadow[index];
 		}
@@ -2649,23 +8428,12 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 			**	of black cells.  Bit numbering starts at the upper-right corner and
 			**	goes around the cell clockwise, so 0x80 = directly north.
 			*/
-			Cell c;
-			c = cell + Cell(-1, -1);
-			if (!Map[c].IsMapped) index |= 0x40;
-			c = cell + Cell(+0, -1);
-			if (!Map[c].IsMapped) index |= 0x80;
-			c = cell + Cell(+1, -1);
-			if (!Map[c].IsMapped) index |= 0x01;
-			c = cell + Cell(-1, +0);
-			if (!Map[c].IsMapped) index |= 0x20;
-			c = cell + Cell(+1, +0);
-			if (!Map[c].IsMapped) index |= 0x02;
-			c = cell + Cell(-1, +1);
-			if (!Map[c].IsMapped) index |= 0x10;
-			c = cell + Cell(+0, +1);
-			if (!Map[c].IsMapped) index |= 0x08;
-			c = cell + Cell(+1, +1);
-			if (!Map[c].IsMapped) index |= 0x04;
+			for (int i = 0; i < 8; i++) {
+				Cell c = cell + Cell(_neighbors[i].dx, _neighbors[i].dy);
+				if (Map.In_Local_Radar(c, true) && !Map[c].IsMapped) {
+					index |= _neighbors[i].bit;
+				}
+			}
 
 			value = _shadow[index];
 		}
@@ -2710,6 +8478,285 @@ void Tactical::Update_Visible_Cells(void)
 }
 
 
+/*
+ * ============================================================================================
+ *  Show hidden objects (docs/gpu_hidden_objects.md, Options.ShowHiddenObjects). GPU world view
+ *  frames only; render-only (reads the game, changes nothing, no simulation random numbers).
+ * ============================================================================================
+ */
+
+/// One unit's overlay fade, carried between rendered frames on the game-frame clock.
+struct HiddenFadeState
+{
+	float Fade;
+	float Clock;
+	unsigned Serial;
+};
+static std::unordered_map<ObjectClass const *, HiddenFadeState> _HiddenFades;
+static unsigned _HiddenFadeSerial = 0;
+
+
+/// <summary>
+/// Moves obj's overlay fade toward target (0 or 1) by the game frames passed since the last
+/// rendered frame (smoothed between ticks, still while paused) and returns it. Entries of
+/// objects not drawn for a while are dropped now and then; a reused pointer only inherits a fade.
+/// </summary>
+static float Hidden_Fade_Step(ObjectClass const * obj, bool target)
+{
+	float const clock = Gpu_Water_Clock();
+	auto it = _HiddenFades.find(obj);
+	if (it == _HiddenFades.end()) {
+		if (!target) {
+			return 0.0f;
+		}
+		it = _HiddenFades.emplace(obj, HiddenFadeState{ 0.0f, clock, _HiddenFadeSerial }).first;
+	}
+	HiddenFadeState & s = it->second;
+	float dt = clock - s.Clock;
+	if (dt < 0.0f || dt > 60.0f || s.Serial + 8u < _HiddenFadeSerial) {
+		dt = 0.0f;
+		s.Fade = target ? 0.0f : s.Fade;	// Back after a break (load, long pause in drawing): start over.
+	}
+	s.Clock = clock;
+	s.Serial = _HiddenFadeSerial;
+	float const step = dt / GpuHiddenLook::FADE_FRAMES;
+	s.Fade = target ? std::min(1.0f, s.Fade + step) : std::max(0.0f, s.Fade - step);
+	float const fade = s.Fade;
+	if (!target && fade <= 0.0f) {
+		_HiddenFades.erase(it);
+	}
+	return fade;
+}
+
+
+/// <summary>
+/// Once per drawn tactical frame: ages the fade table.
+/// </summary>
+static void Hidden_Fade_Frame(void)
+{
+	++_HiddenFadeSerial;
+	if ((_HiddenFadeSerial & 63u) == 0u) {
+		for (auto it = _HiddenFades.begin(); it != _HiddenFades.end();) {
+			if (it->second.Serial + 64u < _HiddenFadeSerial) {
+				it = _HiddenFades.erase(it);
+			} else {
+				++it;
+			}
+		}
+	}
+}
+
+
+/// <summary>
+/// Is this unit or soldier travelling through a map tunnel (TubeClass)? It is then under the
+/// hill, drawn only through the covered-unit outline.
+/// </summary>
+static bool Hidden_In_Tube(ObjectClass const * obj)
+{
+	RTTIType const rtti = obj->RTTI;
+	return (rtti == RTTI_UNIT || rtti == RTTI_INFANTRY) && static_cast<FootClass const *>(obj)->CurrentTube >= 0;
+}
+
+
+/// <summary>
+/// May the local player see this tunnelling unit? Only his own and his allies' (and everything for
+/// an observer): nothing marks an enemy in a tunnel in the original game, whose depth test hides the
+/// body, whose box and bar only follow sensed units below the ground (HeightAGL, which stays 0 in a
+/// tunnel), and a sensor reveals it no further.
+/// </summary>
+static bool Hidden_Tube_Visible(TechnoClass const * tech)
+{
+	if (Debug_Map || Session.ObiWan || tech->IsOwnedByPlayer || tech->House == PlayerPtr) {
+		return true;
+	}
+	return PlayerPtr != NULL && tech->House != NULL && (tech->House->Is_Player_Control() || PlayerPtr->Is_Ally(tech->House));
+}
+
+
+/// <summary>
+/// May something stand between the viewer and this unit? A cheap gate so the outline costs
+/// nothing in the open: a structure, a terrain object (tree, rock) or a bridge in a cell drawn
+/// in front of it (up to four cells toward the bottom of the screen, one to either side), a cell
+/// there higher than the unit's own, or a bridge over the unit. The world depth then decides
+/// per pixel what is actually covered.
+/// </summary>
+static bool Hidden_Cover_Near(TechnoClass const * tech)
+{
+	Cell const cell = tech->Center_Coord().As_Cell();
+	if (!Map.In_Radar(cell)) {
+		return false;
+	}
+	CellClass const & here = Map[cell];
+	if (here.IsUnderBridge) {
+		return true;
+	}
+	for (int dy = -1; dy <= 3; ++dy) {
+		for (int dx = -1; dx <= 3; ++dx) {
+			int const ahead = dx + dy;
+			if (ahead < 1 || ahead > 4) {
+				continue;
+			}
+			Cell const n(cell.X + dx, cell.Y + dy);
+			if (!Map.In_Radar(n)) {
+				continue;
+			}
+			CellClass const & c = Map[n];
+			if (c.Height > here.Height || c.IsUnderBridge || c.Cell_Building() != NULL || c.Cell_Terrain() != NULL) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+
+/// <summary>
+/// Is this object one of the player's own or an ally's (or does the player see everything)?
+/// The same entitlement the cloak uses (TechnoClass::Is_Cloak_Visible_To_Local_Player).
+/// </summary>
+static bool Hidden_Is_Friendly(TechnoClass const * tech)
+{
+	return tech->Is_Cloak_Visible_To_Local_Player();
+}
+
+
+/// <summary>
+/// Covered units: called round obj->Render for a unit or soldier the draw has let through.
+/// Opens the outline (GpuSprite_Set_Hidden_Outline) when the option is on, the unit is seen
+/// normally (any cloak state, a ripple or a stealth fade takes nothing), its cell is neither
+/// shrouded nor fogged, and something near could cover it; fades it in and out. Returns
+/// whether it opened one (then Hidden_Outline_End must follow).
+/// </summary>
+static bool Hidden_Outline_Begin(ObjectClass * obj)
+{
+	RTTIType const rtti = obj->RTTI;
+	if (!GpuSprite_Skip_Cpu || (rtti != RTTI_UNIT && rtti != RTTI_INFANTRY)) {
+		return false;
+	}
+	TechnoClass const * tech = static_cast<TechnoClass const *>(obj);
+	// A friendly unit in a tunnel is known to its player wherever the ground above it stands (no sight is cast from inside a tube), and the hill is the cover.
+	bool const in_tube = Hidden_In_Tube(obj);
+	bool const tube_known = in_tube && Hidden_Tube_Visible(tech);
+	bool const unseen = !tube_known && (Map.Is_Shrouded_Apparent(obj->PositionCoord) || Map.Is_Fogged_Apparent(obj->PositionCoord));
+	bool target = Options.ShowHiddenObjects && tech->House != NULL && tech->Cloak == UNCLOAKED
+		&& tech->Visual_Character() == VISUAL_NORMAL && !tech->TClass->IsInvisible
+		&& !unseen && (!in_tube || tube_known);
+	if (target && !in_tube) {
+		target = Hidden_Cover_Near(tech);
+	}
+	float const fade = Hidden_Fade_Step(obj, target);
+	// While fading out after the conditions ended, only a fade from cover (never from a cloak,
+	// shroud or fog: those end at once).
+	if (fade <= 0.0f || (!target && (tech->Cloak != UNCLOAKED || tech->Visual_Character() != VISUAL_NORMAL
+		|| unseen || (in_tube && !tube_known) || !Options.ShowHiddenObjects))) {
+		return false;
+	}
+	RGBClass const & rgb = tech->House->RemapColorRGB;
+	GpuSprite_Set_Hidden_Outline(fade, rgb.Get_Red() / 255.0f, rgb.Get_Green() / 255.0f, rgb.Get_Blue() / 255.0f);
+	return true;
+}
+
+
+static void Hidden_Outline_End(bool begun)
+{
+	if (begun) {
+		GpuSprite_Set_Hidden_Outline(0.0f, 0.0f, 0.0f, 0.0f);
+	}
+}
+
+
+/// <summary>
+/// The tactical-relative pixel of the ground point above a drawn coordinate; false if off the view.
+/// </summary>
+static bool Hidden_Ground_Pixel(Coord const & drawn, Point2D & pixel)
+{
+	Coord ground = drawn;
+	ground.Z = Map.Get_Height_GL(ground);
+	return TacticalMap->Coord_To_Pixel(ground, pixel);
+}
+
+
+/// <summary>
+/// Underground units: obj travels underground (its body is not drawn on these frames). The
+/// ground mark follows exactly what the game already lets this player know of it: his own and
+/// allied units always; another house's only while the cell it is under is sensed by the player
+/// and it is deep enough to count as underground (HeightAGL < -20), the test by which
+/// TechnoClass::Draw_Post_Render shows a sensed underground unit's box and health bar (and the
+/// radar, TechnoClass::Is_Radar_Visible, reports it as DETECTED_SUBTERRANEAN). The draw loop
+/// has already left out fogged units, shrouded enemies and anything VISUAL_HIDDEN; the mark is
+/// also never drawn over shroud or fog for anyone. drawn: where the unit is drawn this frame.
+/// </summary>
+static void Hidden_Ground_Mark(ObjectClass * obj, Coord const & drawn)
+{
+	RTTIType const rtti = obj->RTTI;
+	if (!GpuSprite_Skip_Cpu || (rtti != RTTI_UNIT && rtti != RTTI_INFANTRY && rtti != RTTI_AIRCRAFT) || PlayerPtr == NULL) {
+		return;
+	}
+	TechnoClass const * tech = static_cast<TechnoClass const *>(obj);
+	bool entitled = Hidden_Is_Friendly(tech);
+	if (!entitled) {
+		CellClass const * cell = tech->Get_Cell_Ptr();
+		entitled = tech->HeightAGL < -20 && cell != NULL && cell->Is_Sensed(PlayerPtr->HeapID);
+	}
+	bool const target = Options.ShowHiddenObjects && entitled && tech->House != NULL
+		&& tech->Visual_Character() != VISUAL_HIDDEN
+		&& !Map.Is_Shrouded_Apparent(obj->PositionCoord) && !Map.Is_Fogged_Apparent(obj->PositionCoord);
+	float const fade = Hidden_Fade_Step(obj, target);
+	if (!target || fade <= 0.0f) {
+		return;		// Detection lost, shroud, fog or option off: gone at once, no fade-out hint.
+	}
+	Point2D pixel;
+	if (!Hidden_Ground_Pixel(drawn, pixel)) {
+		return;
+	}
+	RGBClass const & rgb = tech->House->RemapColorRGB;
+	GpuSprite_Add_Ground_Mark(float(pixel.X), float(pixel.Y), GpuHiddenLook::MARK_RX,
+		rgb.Get_Red() / 255.0f, rgb.Get_Green() / 255.0f, rgb.Get_Blue() / 255.0f, fade, Gpu_Water_Clock());
+}
+
+
+/// <summary>
+/// Names the composite pixels an object's interface decorations may touch (selection brackets,
+/// health bar, pips and group number, insignia, talk bubble) for the open interface scope
+/// (video.h; weather_audit.md section 9). Only objects that draw such a decoration are named,
+/// so the cost follows what is on screen, not how many objects are in view: selected, under
+/// the mouse, speaking, or allied with an insignia or a wounded soldier's health bar.
+/// </summary>
+static void Ui_Scope_Object(ObjectClass * object, Point2D const & pixel)
+{
+	if (object == NULL || !object->Is_Techno()) {
+		return;
+	}
+	TechnoClass const * techno = (TechnoClass const *)object;
+	if (Is_Firestorm_Wall_Section(techno)) {
+		return;
+	}
+	bool decorated = object->IsSelected || Map.HoverObject == object || TechnoClass::TalkBubbleOwner == techno;
+	// The Accessibility page's Health bars row: every visible object draws a bar (TechnoClass::Draw_Post_Render).
+	decorated = decorated || (AccessOptions.HealthBars == ACCESS_BARS_ALL && techno->HeightAGL >= -4);
+	if (!decorated && PlayerPtr != NULL && techno->House != NULL && techno->House->Shares_View_With(PlayerPtr)) {
+		decorated = techno->Veterancy.Is_Veteran() || techno->Veterancy.Is_Elite() || techno->Veterancy.Is_Dumbass()
+			|| (object->RTTI == RTTI_INFANTRY && (techno->Strength < (int)techno->TClass->MaxStrength || techno->Combat_Damage() < 0))
+			|| ((object->RTTI == RTTI_UNIT || object->RTTI == RTTI_AIRCRAFT) && (Options.DamagedHealthBars || AccessOptions.HealthBars >= ACCESS_BARS_DAMAGED)
+				&& techno->Strength > 0 && techno->Strength * 100 < (int)techno->TClass->MaxStrength * 95 && techno->HeightAGL >= -4)
+			|| (object->RTTI == RTTI_BUILDING && AccessOptions.HealthBars >= ACCESS_BARS_DAMAGED
+				&& techno->Strength > 0 && techno->Strength * 100 < (int)techno->TClass->MaxStrength * 95);
+	}
+	if (!decorated) {
+		return;
+	}
+	int const ax = TacticalRect.X + pixel.X + RenderInterp::DrawOffset.X;
+	int const ay = TacticalRect.Y + pixel.Y + RenderInterp::DrawOffset.Y;
+	Video_Ui_Scope_Rect(ax - 48, ay - 80, 96, 124);
+	if (object->RTTI == RTTI_BUILDING || object->IsSelected) {
+		Rect const render = object->Get_Render_Rect();
+		if (render.Is_Valid()) {
+			Video_Ui_Scope_Rect(TacticalRect.X + render.X - 24, TacticalRect.Y + render.Y - 24, render.Width + 48, render.Height + 48);
+		}
+	}
+}
+
+
 /// <summary>
 /// Computes an object's on-screen pixel position, clip-tests it against the tactical window
 /// (with a 6-tile edge zone), and if visible draws its pre- and post-render decorations.
@@ -2720,9 +8767,100 @@ void Tactical::Draw_Render_Hooks(ObjectClass * object, Rect const & cliprect)
 {
 	Point2D pixel;
 	if (TacticalMap->Coord_To_Pixel(object->Center_Coord(), pixel)) {
+		VideoUiScope scope;	// Selection brackets, health bar, pips: interface (weather_audit.md section 9).
+		Ui_Scope_Object(object, pixel);
 		object->Draw_Pre_Render(pixel, cliprect);
 		object->Draw_Post_Render(pixel, cliprect);
 	}
+}
+
+
+// True while the current frame draws the ground layer in screen-depth order; click picking then
+// prefers the later-drawn (front-most) of two nearly equally close candidates.
+static bool _IsoSortActive = false;
+
+// Screen depth is X + Y; the simulation list is keyed on lepton Y alone and must stay that way.
+static int Render_Depth_Key(ObjectClass * obj)
+{
+	Coord coord = obj->Render_Coord();
+	RTTIType rtti = obj->RTTI;
+	if (rtti == RTTI_UNIT || rtti == RTTI_INFANTRY || rtti == RTTI_AIRCRAFT) {
+		Coord smoothed;
+		if (RenderInterp::Lerp(obj, smoothed)) {
+			coord = smoothed;
+		}
+	}
+	return((int)coord.X + obj->Sort_Y() - (int)obj->Render_Coord().Y + (int)coord.Y);
+}
+
+
+// Map edge diagnosis (R4): mobile objects on cells past the height-aware play area, drawn or held back by a gate.
+static void Note_Edge_Object(ObjectClass const * obj, int gate)
+{
+	static int _counts[5] = {};
+	static int _last_frame = -100000;
+	static Cell _first(-1, -1);
+	Cell const cell = obj->PositionCoord.As_Cell();
+	if (!Map.In_Local_Radar(cell, true)) {
+		if (_counts[0] + _counts[1] + _counts[2] + _counts[3] == 0) {
+			_first = cell;
+		}
+		_counts[gate]++;
+	}
+	if (Frame - _last_frame >= 450) {
+		if (_counts[0] + _counts[1] + _counts[2] + _counts[3] + _counts[4] > 0) {
+			DebugString("[EDGE_OBJECTS] frame=%d past_local_rect drawn=%d fog_gate=%d shroud_gate=%d hidden=%d kept_by_edge_rule=%d first=%d,%d\n",
+				(int)Frame, _counts[0], _counts[1], _counts[2], _counts[3], _counts[4], (int)_first.X, (int)_first.Y);
+		}
+		_last_frame = Frame;
+		_counts[0] = _counts[1] = _counts[2] = _counts[3] = _counts[4] = 0;
+	}
+}
+
+
+/*
+ * Fog or shroud gate for a mobile object, as drawn. Cells past the height-aware play area are never
+ * mapped, even with the shroud off, so a unit on one, or lifted over the top line, would vanish
+ * whenever its apparent lookup lands there; it takes the flags of the nearest mappable cell instead.
+ */
+static bool Mobile_Gate_Hidden(ObjectClass const * obj, bool fog)
+{
+	Coord const & coord = obj->PositionCoord;
+	if (!(fog ? Map.Is_Fogged_Apparent(coord) : Map.Is_Shrouded_Apparent(coord))) {
+		return(false);
+	}
+	Cell const cell = coord.As_Cell();
+	int const level = coord.Z / LEVEL_LEPTON_H;
+	int const lift = level / 2 + (level & 1);
+	// Map.Is_Valid indexes the cell array unchecked, and both an off-map aircraft and the search below can leave it.
+	auto const mappable = [](Cell const & c) {
+		return(c.X >= 0 && c.Y >= 0 && c.X < MAP_CELL_W && c.Y < MAP_CELL_H && Map.Is_Valid(c) && Map.In_Local_Radar(c, true));
+	};
+	bool const own_mappable = mappable(cell);
+	if (own_mappable && Map.In_Local_Radar(Cell(cell.X - lift, cell.Y - lift), false)) {
+		return(true);
+	}
+	bool hidden = true;
+	if (own_mappable) {
+		hidden = fog ? !Map[cell].IsFogMapped : !Map[cell].IsMapped;
+	} else {
+		static int const dirs[8][2] = {{1, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+		bool found = false;
+		for (int k = 1; k <= 16 && !found; k++) {
+			for (int d = 0; d < 8; d++) {
+				Cell const c(cell.X + dirs[d][0] * k, cell.Y + dirs[d][1] * k);
+				if (mappable(c)) {
+					hidden = fog ? !Map[c].IsFogMapped : !Map[c].IsMapped;
+					found = true;
+					break;
+				}
+			}
+		}
+	}
+	if (!hidden && !fog) {
+		Note_Edge_Object(obj, 4);
+	}
+	return(hidden);
 }
 
 
@@ -2736,9 +8874,28 @@ void Tactical::Draw_Render_Hooks(ObjectClass * object, Rect const & cliprect)
 /// <param name="forced">Forwarded to each object's Render to force a full redraw.</param>
 void Tactical::Draw_Objects(bool forced)
 {
+	if (GpuSprite_Skip_Cpu) {
+		Hidden_Fade_Frame();	// Show hidden objects: ages the overlay fades (GPU world view only).
+	}
+	static std::vector<std::pair<int, ObjectClass *> > ground_order;
+	_IsoSortActive = false;
 	for (int layer = LAYER_FIRST; layer < LAYER_COUNT; layer++) {
-		for (int index = 0; index < DisplayClass::Layer[layer].Count(); index++) {
-			ObjectClass * obj = DisplayClass::Layer[layer][index];
+		FrameProf::Scope prof_layer(static_cast<FrameProf::Stage>(FrameProf::S_Layer_Underground + layer));
+		bool const sorted = layer == LAYER_GROUND && GpuSprite_Skip_Cpu && Options.IsoSort;
+		if (sorted) {
+			FrameProf::Scope prof_sort(FrameProf::S_Obj_Sort);
+			ground_order.clear();
+			for (int index = 0; index < DisplayClass::Layer[layer].Count(); index++) {
+				ObjectClass * obj = DisplayClass::Layer[layer][index];
+				ground_order.push_back(std::make_pair(Render_Depth_Key(obj), obj));
+			}
+			std::stable_sort(ground_order.begin(), ground_order.end(),
+				[](std::pair<int, ObjectClass *> const & a, std::pair<int, ObjectClass *> const & b) { return a.first < b.first; });
+			_IsoSortActive = true;
+		}
+		int const layer_count = sorted ? (int)ground_order.size() : DisplayClass::Layer[layer].Count();
+		for (int index = 0; index < layer_count; index++) {
+			ObjectClass * obj = sorted ? ground_order[index].second : DisplayClass::Layer[layer][index];
 			RTTIType rtti = obj->RTTI;
 
 			if (rtti == RTTI_BUILDING || (rtti == RTTI_TERRAIN && !((TerrainClass *)obj)->Is_Animating())) {
@@ -2749,9 +8906,27 @@ void Tactical::Draw_Objects(bool forced)
 				 * already laid into the cached tile surface by the background pass, so
 				 * drawing it a second time would merely cost time.
 				 */
+				if (rtti == RTTI_BUILDING && MainWindow && !Debug_Map && ((TechnoClass *)obj)->Visual_Character() == VISUAL_HIDDEN) {
+					Viewdiag_Event(obj, "DO:visual_hidden");
+					continue;
+				}
 				Draw_Render_Hooks(obj,TacticalRect);
 				if (rtti == RTTI_BUILDING) {
-					obj->Render(TacticalRect, forced, true);
+					bool const weathering = Gpu_Weathering_Begin(obj);	// Temporary weathering (render only).
+					bool const glow = Gpu_Glow_Begin(obj);				// Window and lamp glow (render only).
+					bool const damage = DamageFX::Begin(obj);			// Damage marks (render only).
+					bool const sun_shade = Gpu_Sun_Shade_Begin(obj->Center_Coord());
+					int const vd_before = Viewdiag_Records();
+					bool const vd_ret = obj->Render(TacticalRect, forced, true);
+					Viewdiag_Event(obj, "DO:extras_ret", vd_ret ? 1 : 0);
+					Viewdiag_Describe(obj, "DOx", vd_before);
+					Viewdiag_Event(obj, "DO:extras_recs", Viewdiag_Records() - vd_before);
+					if (sun_shade) {
+						GpuSprite_Set_Sun_Shade(0.0f);
+					}
+					DamageFX::End(damage);
+					Gpu_Glow_End(glow);
+					Gpu_Weathering_End(weathering);
 				}
 			}
 			else if (rtti == RTTI_TERRAIN) {
@@ -2761,10 +8936,14 @@ void Tactical::Draw_Objects(bool forced)
 				 * cached and must render here. Under the fog it stays hidden -- the fog
 				 * layer shows it as the player last saw it.
 				 */
-				if (MainWindow && !Debug_Map && Map.Is_Fogged(obj->PositionCoord)) {
+				if (MainWindow && !Debug_Map && Map.Is_Fogged_Apparent(obj->PositionCoord)) {
+					Viewdiag_Event(obj, "DO:terrain_fogged");
 					continue;
 				}
-				obj->Render(TacticalRect, forced, false);
+				int const vd_before = Viewdiag_Records();
+				bool const vd_ret = obj->Render(TacticalRect, forced, false);
+				Viewdiag_Event(obj, "DO:terrain_anim_ret", vd_ret ? 1 : 0);
+				Viewdiag_Event(obj, "DO:terrain_anim_recs", Viewdiag_Records() - vd_before);
 			}
 			else if (rtti == RTTI_ANIM) {
 
@@ -2776,11 +8955,22 @@ void Tactical::Draw_Objects(bool forced)
 				 * already given itself away.
 				 */
 				AnimClass * anim = (AnimClass *)obj;
-				if (MainWindow && !Debug_Map && Map.Is_Fogged(anim->Center_Coord())
+				if (MainWindow && !Debug_Map && Map.Is_Fogged_Apparent(anim->Center_Coord())
 					&& !anim->IsBuildingAnim && anim->Class->IsShouldFogRemove) {
+					Viewdiag_Event(obj, "DO:anim_fogged");
 					continue;
 				}
-				anim->Render(TacticalRect, forced, false);
+				// An effect attached to a moving host keeps pace with the host's smoothed position (presentation only).
+				int host_dx, host_dy, host_dz;
+				if (!anim->IsBuildingAnim && !anim->IsAttachedToCell && RenderInterp::Host_Shift(anim->xObject, host_dx, host_dy, host_dz)) {
+					Coord const sim_at = anim->Center_Coord();
+					RenderInterp::DrawOffset = Coord_To_Pixel_Absolute(Coord(sim_at.X + host_dx, sim_at.Y + host_dy, sim_at.Z + host_dz)) - Coord_To_Pixel_Absolute(sim_at);
+				}
+				int const vd_before = Viewdiag_Records();
+				bool const vd_ret = anim->Render(TacticalRect, forced, false);
+				RenderInterp::DrawOffset = Point2D(0, 0);
+				Viewdiag_Event(obj, "DO:anim_ret", vd_ret ? 1 : 0);
+				Viewdiag_Event(obj, "DO:anim_recs", Viewdiag_Records() - vd_before);
 			}
 			else {
 
@@ -2799,21 +8989,136 @@ void Tactical::Draw_Objects(bool forced)
 					 * A unit that has slipped back under the fog of war is not drawn at
 					 * all. What the player remembers of it is drawn by the fog layer.
 					 */
-					if (MainWindow && !Debug_Map && Scen->Special.IsFogOfWar && Map.Is_Fogged(obj->PositionCoord)) {
+					TechnoClass * tech = (TechnoClass *)obj;
+					if (MainWindow && !Debug_Map && !Session.ObiWan && !(GpuSprite_Skip_Cpu && Hidden_In_Tube(obj) && Hidden_Tube_Visible(tech))) {
+						if (Scen->Special.IsFogOfWar && Mobile_Gate_Hidden(obj, true)) {
+							Note_Edge_Object(obj, 1);
+							Viewdiag_Event(obj, "DO:fog_gate");
+							continue;
+						}
+						bool const allied = tech->IsOwnedByPlayer || tech->House == PlayerPtr || (PlayerPtr != NULL && tech->House != NULL && PlayerPtr->Is_Ally(tech->House));
+						if (!allied && Mobile_Gate_Hidden(obj, false)) {
+							Note_Edge_Object(obj, 2);
+							Viewdiag_Event(obj, "DO:shroud_gate");
+							continue;
+						}
+					}
+					if (MainWindow && !Debug_Map && tech->Visual_Character() == VISUAL_HIDDEN) {
+						Note_Edge_Object(obj, 3);
+						Viewdiag_Event(obj, "DO:visual_hidden");
 						continue;
 					}
+					Note_Edge_Object(obj, 0);
+				}
+
+				/*
+				 * A smoothed object is shifted as a whole, so its body, turret, shadow and
+				 * decorations stay together. Only drawing sees the shift.
+				 */
+				Coord sim_coord = obj->Center_Coord();
+				Coord draw_coord;
+				bool const smoothed = RenderInterp::Lerp(obj, draw_coord);
+				if (smoothed) {
+					RenderInterp::DrawOffset = Coord_To_Pixel_Absolute(draw_coord) - Coord_To_Pixel_Absolute(sim_coord);
 				}
 
 				Point2D pixel;
-				if (TacticalMap->Coord_To_Pixel(obj->Center_Coord(), pixel)) {
-					obj->Draw_Pre_Render(pixel, TacticalRect);
-					obj->Render(TacticalRect, forced, false);
-					obj->Draw_Post_Render(pixel, TacticalRect);
+				if (Viewdiag_Logging()) {
+					Point2D vd_pixel;
+					Viewdiag_Event(obj, "DO:coord_to_pixel", TacticalMap->Coord_To_Pixel(sim_coord, vd_pixel) ? 1 : 0);
 				}
+				if (TacticalMap->Coord_To_Pixel(sim_coord, pixel)) {
+					/*
+					 * The decorations are interface (weather_audit.md section 9); the body is world.
+					 * The pre-render hook draws only for buildings, which take Draw_Render_Hooks.
+					 */
+					/*
+					 * GPU world view light pass: units, infantry and aircraft write no depth, so they are
+					 * lit as whole objects from the lights at them (render only; off on every other frame).
+					 */
+					/*
+					 * GPU world view, underground (docs/gpu_hidden_objects.md section 3): a unit
+					 * travelling underground (TunnelLocomotionClass, LAYER_UNDERGROUND) is below the
+					 * ground the CPU's depth test puts in front of it, so its body is never seen there.
+					 * The GPU view records no body for it at all (no image, light, shadow, weathering
+					 * or stealth tag can give it away); the decorations (Draw_Post_Render: a selected
+					 * unit's box, a sensed one's health bar) are drawn as before. Render-only.
+					 */
+					bool const gpu_underground = GpuSprite_Skip_Cpu && (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY)
+						&& obj->In_Which_Layer() == LAYER_UNDERGROUND;
+					bool const object_light = _GpuLights && !gpu_underground && !Hidden_In_Tube(obj) && (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY);
+					if (object_light) {
+						Gpu_Light_Object(obj, smoothed ? draw_coord : sim_coord);
+					}
+					bool const sun_shade = !gpu_underground && (rtti == RTTI_UNIT || rtti == RTTI_INFANTRY) && Gpu_Sun_Shade_Begin(smoothed ? draw_coord : sim_coord);
+					obj->Draw_Pre_Render(pixel, TacticalRect);
+
+					/*
+					 * Stealth: a cloaked unit the player may see (own or allied) is drawn as a shimmering
+					 * refraction of what is behind it (stealthfx.h), infantry and vehicles alike. Objects
+					 * the player may not see are never drawn at all (Visual_Character).
+					 */
+					StealthFxSnapshot stealth_snap;
+					bool stealth_fx = false;
+					float stealth_strength = 1.0f;
+					float stealth_keep = 0.30f;
+					if (!GpuSprite_Skip_Cpu && (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY) &&
+						Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD && LogicalSurface != NULL) {
+						TechnoClass const * stech = static_cast<TechnoClass const *>(obj);
+						VisualType const sv = stech->Visual_Character();
+						if (stech->Cloak != UNCLOAKED && sv != VISUAL_NORMAL && sv != VISUAL_HIDDEN) {
+							if (sv == VISUAL_INDISTINCT) { stealth_strength = 0.35f; stealth_keep = 0.70f; }
+							else if (sv == VISUAL_DARKEN) { stealth_strength = 0.65f; stealth_keep = 0.50f; }
+							Rect area = obj->Get_Render_Rect() + Point2D(TacticalRect.X, TacticalRect.Y);
+							area.X -= 6; area.Y -= 6; area.Width += 12; area.Height += 12;
+							stealth_fx = Stealth_Fx_Begin(*LogicalSurface, Intersect(area, TacticalRect), stealth_snap);
+						}
+					}
+					if (!gpu_underground) {
+						bool const weathering = Gpu_Weathering_Begin(obj);	// Temporary weathering: vehicles and aircraft (render only).
+						bool const outline = Hidden_Outline_Begin(obj);		// Show hidden objects: outline where covered.
+						bool const damage = DamageFX::Begin(obj);			// Damage marks and wounding (render only).
+						int const vd_before = Viewdiag_Records();
+						bool const vd_ret = obj->Render(TacticalRect, forced, false);
+						Viewdiag_Event(obj, "DO:mobile_ret", vd_ret ? 1 : 0);
+						Viewdiag_Describe(obj, "DOm", vd_before);
+						Viewdiag_Event(obj, "DO:mobile_recs", Viewdiag_Records() - vd_before);
+						DamageFX::End(damage);
+						Hidden_Outline_End(outline);
+						Gpu_Weathering_End(weathering);
+					} else {
+						// The skipped body is what registers a unit as clickable, so own and allied ones register at their ground point.
+						if (Hidden_Is_Friendly(static_cast<TechnoClass const *>(obj))) {
+							Point2D ground_pixel;
+							if (Hidden_Ground_Pixel(smoothed ? draw_coord : sim_coord, ground_pixel)) {
+								Add_To_Selectables(obj, ground_pixel);
+							}
+						}
+						Hidden_Ground_Mark(obj, smoothed ? draw_coord : sim_coord);	// Show hidden objects: underground.
+					}
+					if (stealth_fx) {
+						Stealth_Fx_End(*LogicalSurface, stealth_snap, stealth_strength, stealth_keep, obj->Fetch_ID());
+					}
+					if (object_light) {
+						GpuSprite_Set_Object_Light(false, 0.0f, 0.0f, 0.0f);
+						GpuSprite_Set_Light_Casters(0, NULL);
+					}
+					if (sun_shade) {
+						GpuSprite_Set_Sun_Shade(0.0f);
+					}
+					Video_Ui_Scope_Open();
+					Ui_Scope_Object(obj, pixel);
+					if (!(GpuSprite_Skip_Cpu && Hidden_In_Tube(obj) && !Hidden_Tube_Visible(static_cast<TechnoClass const *>(obj)))) {
+						obj->Draw_Post_Render(pixel, TacticalRect);	// An enemy in a tunnel gets no box or bar.
+					}
+					Video_Ui_Scope_Close();
+				}
+				RenderInterp::DrawOffset = Point2D(0, 0);
 			}
 		}
 
 		if (layer == LAYER_GROUND) {
+			FrameProf::Scope prof_attach(FrameProf::S_Obj_Attach);
 
 			/*
 			 * The ground layer is finished, so the pieces that hang off a building -- its
@@ -2823,10 +9128,19 @@ void Tactical::Draw_Objects(bool forced)
 			for (int bindex = 0; bindex < Buildings.Count(); bindex++) {
 				BuildingClass * bptr = Buildings[bindex];
 				if (bptr->IsDown) {
+					if (MainWindow && !Debug_Map && bptr->Visual_Character() == VISUAL_HIDDEN) {
+						continue;
+					}
 					Point2D pixel;
 					if (Coord_To_Pixel(bptr->Render_Coord(), pixel)) {
 						Rect rect = TacticalRect;
+						bool const weathering = Gpu_Weathering_Begin(bptr);	// Temporary weathering (render only).
+						bool const glow = Gpu_Glow_Begin(bptr);
+						bool const damage = DamageFX::Begin(bptr);
 						bptr->Draw_Overlays(pixel, rect);
+						DamageFX::End(damage);
+						Gpu_Glow_End(glow);
+						Gpu_Weathering_End(weathering);
 					}
 				}
 			}
@@ -2852,8 +9166,14 @@ void Tactical::Draw_Terrain(bool forced, Rect const & area, Rect const & cliprec
 			Rect render = obj->Get_Render_Rect() + Point2D(TacticalRect.X, TacticalRect.Y);
 			if (render.Is_Overlapping(inter)) {
 				Rect clip = cliprect;
-				obj->Render(clip, forced, false);
+				int const vd_before = Viewdiag_Records();
+				bool const vd_ret = obj->Render(clip, forced, false);
+				Viewdiag_Event(obj, "DT:ret", vd_ret ? 1 : 0);
+				Viewdiag_Describe(obj, "DT", vd_before);
+				Viewdiag_Event(obj, "DT:recs", Viewdiag_Records() - vd_before);
 				obj->IsToDisplay = false;
+			} else {
+				Viewdiag_Event(obj, "DT:no_overlap");
 			}
 		}
 	}
@@ -2884,12 +9204,31 @@ void Tactical::Draw_Buildings(bool forced, Rect const & area, Rect const & clipr
 	Rect inter = Intersect(area, cliprect);
 	for (int i = 0; i < DisplayClass::Layer[LAYER_GROUND].Count(); i++) {
 		ObjectClass * obj = DisplayClass::Layer[LAYER_GROUND][i];
+		if (obj->RTTI == RTTI_BUILDING && ((BuildingClass*)obj)->IsFogged && !Debug_Map) {
+			Viewdiag_Event(obj, "DB:fogged");
+		}
 		if (obj->RTTI == RTTI_BUILDING && (!((BuildingClass*)obj)->IsFogged || Debug_Map)) {
+			if (MainWindow && !Debug_Map && ((TechnoClass *)obj)->Visual_Character() == VISUAL_HIDDEN) {
+				Viewdiag_Event(obj, "DB:visual_hidden");
+				continue;
+			}
 			Rect render = obj->Get_Render_Rect() + Point2D(TacticalRect.X, TacticalRect.Y);
 			if (render.Is_Overlapping(inter)) {
 				Rect clip = cliprect;
-				obj->Render(clip, forced, false);
+				bool const weathering = Gpu_Weathering_Begin(obj);	// Temporary weathering (render only).
+				bool const glow = Gpu_Glow_Begin(obj);
+				bool const damage = DamageFX::Begin(obj);
+				int const vd_before = Viewdiag_Records();
+				bool const vd_ret = obj->Render(clip, forced, false);
+				Viewdiag_Event(obj, "DB:ret", vd_ret ? 1 : 0);
+				Viewdiag_Describe(obj, "DB", vd_before);
+				Viewdiag_Event(obj, "DB:recs", Viewdiag_Records() - vd_before);
+				DamageFX::End(damage);
+				Gpu_Glow_End(glow);
+				Gpu_Weathering_End(weathering);
 				obj->IsToDisplay = false;
+			} else {
+				Viewdiag_Event(obj, "DB:no_overlap");
 			}
 		}
 	}
@@ -3175,6 +9514,7 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 {
 	ObjectClass * best = NULL;
 	unsigned int bestdist = -1;
+	unsigned int nearest = -1;
 
 	Point2D pixel;
 	pixel.X = point.X + TacPixelX;
@@ -3191,7 +9531,7 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 
 			if (tech != NULL) {
 				if (obj->IsActive && !tech->IsInLimbo) {
-					if (tech->IsOwnedByPlayer || tech->Cloak != CLOAKED || tech->Is_Sensed_By_Player()) {
+					if (tech->Visual_Character() != VISUAL_HIDDEN) {
 						pass = true;
 					}
 				}
@@ -3209,9 +9549,12 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 			if (pass) {
 				Point2D pos = sel.Position - pixel;
 				unsigned int dist = int(double(pos.X * pos.X) + double(pos.Y * pos.Y) * 0.5);
-				if (dist < bestdist && dist < 200) {
-					bestdist = dist;
+				if (dist < 200 && (dist < bestdist || (_IsoSortActive && dist <= nearest + 8))) {
 					best = obj;
+					bestdist = dist;
+				}
+				if (dist < nearest) {
+					nearest = dist;
 				}
 			}
 		}
@@ -3220,9 +9563,14 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 		return(best);
 	}
 
-	/// nothing is in selectables so get whatever is on the cell
 	Cell cell = Pixel_To_Cell(TacticalRect.Top_Left() + point);
-	return(Map[cell].Cell_Occupier());
+	for (ObjectClass * occupier = Map[cell].Cell_Occupier(); occupier != NULL; occupier = occupier->Next) {
+		TechnoClass const * occupier_tech = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)occupier);
+		if (occupier_tech == NULL || occupier_tech->Visual_Character() != VISUAL_HIDDEN) {
+			return(occupier);
+		}
+	}
+	return(NULL);
 }
 
 
@@ -3261,11 +9609,56 @@ void Tactical::Detach(AbstractClass const * target, bool all)
  *   04/25/1995 JLB : Limited to non-building type.                                            *
  *   03/06/1996 JLB : Allows selection of aircraft with bounding box.                          *
  *=============================================================================================*/
+void Bandbox_Selection_Callback(ObjectClass * object);
+
+namespace {
+	bool Is_Harvester_Unit(ObjectClass const * object)
+	{
+		UnitClass const * unit = (object->RTTI == RTTI_UNIT) ? static_cast<UnitClass const *>(object) : NULL;
+		return(unit != NULL && (unit->Class->IsToHarvest || unit->Class->IsToVeinHarvest));
+	}
+
+	// Would the box select this object, as Bandbox_Selection_Callback and the default sweep decide it?
+	bool Is_Box_Selectable(ObjectClass const * object)
+	{
+		HouseClass * house = object->Owner_HouseClass();
+		if (house == NULL || !house->Is_Player_Control() || !object->Class_Of()->IsSelectable || object->IsInLimbo) {
+			return(false);
+		}
+		if (object->RTTI == RTTI_BUILDING) {
+			BuildingTypeClass const * type = static_cast<BuildingClass const *>(object)->Class;
+			return(type->UndeploysInto != NULL && !type->IsConstructionYard);
+		}
+		return(true);
+	}
+}
+
+
 void Tactical::Select_These(Rect const & rect, void (*select_callback)(ObjectClass * object))
 {
 	AllowVoice = true;
 
 	if (rect.Is_Valid()) {
+
+		// A drag box and select-all-in-view leave harvesters out when the sweep also holds another unit. The select-by-type
+		// sweep passes its own callback and keeps every harvester of the sought type.
+		bool skip_harvesters = false;
+		if (Options.BoxSelectSkipsHarvesters && (select_callback == NULL || select_callback == Bandbox_Selection_Callback)) {
+			bool harvesters = false;
+			bool others = false;
+			for (int index = 0; index < (int)SelectableObjects.size() && !others; index++) {
+				ObjectClass * obj = SelectableObjects[index].Object;
+				if (obj == NULL || !obj->IsActive || !rect.Is_Point_Within(SelectableObjects[index].Position - Point2D(TacPixelX, TacPixelY)) || !Is_Box_Selectable(obj)) {
+					continue;
+				}
+				if (Is_Harvester_Unit(obj)) {
+					harvesters = true;
+				} else {
+					others = true;
+				}
+			}
+			skip_harvesters = GroupSelect::Skips_Harvester(true, harvesters, others);
+		}
 
 		/*
 		 * Sweep through all selectable objects and select the ones within the
@@ -3286,6 +9679,10 @@ void Tactical::Select_These(Rect const & rect, void (*select_callback)(ObjectCla
 			**	selected, and are within the bounding box.
 			*/
 			if (!rect.Is_Point_Within(pos)) {
+				continue;
+			}
+
+			if (skip_harvesters && Is_Harvester_Unit(obj)) {
 				continue;
 			}
 
@@ -3382,7 +9779,15 @@ void Tactical::Reset_Dirty_Rectangles(void)
 /// <param name="inshroud">Should the line be drawn through shrouded/unmapped cells?</param>
 void Tactical::Draw_Rally_Points(bool inshroud)
 {
-	static bool _pattern[8] = {
+	static bool _pattern[16] = {
+		true,
+		true,
+		true,
+		true,
+		true,
+		false,
+		false,
+		false,
 		true,
 		true,
 		true,
@@ -3460,6 +9865,7 @@ void Tactical::Draw_Rally_Points(bool inshroud)
 		 * Clip the line to the tactical view and draw it as a marching green dash.
 		 */
 		if (Clip_Line_To_Rect(start, end, TacticalRect)) {
+			Video_Ui_Scope_Line(start.X, start.Y, end.X, end.Y, 4);	// Interface (the caller holds the scope).
 			LogicalSurface->Draw_Masked_Dashed_Line(start, end, DSurface::Build_Hicolor_Pixel(0, 255, 0), _pattern, phase, inshroud);
 		}
 	}
@@ -3469,7 +9875,15 @@ void Tactical::Draw_Rally_Points(bool inshroud)
 /*
  * Dash pattern for the animated "marching" line that joins the selected waypoint path.
  */
-static bool Draw_WaypointPoint_Line_Style[8] = {
+static bool Draw_WaypointPoint_Line_Style[16] = {
+	true,
+	true,
+	true,
+	true,
+	true,
+	false,
+	false,
+	false,
 	true,
 	true,
 	true,
@@ -3532,15 +9946,16 @@ void Tactical::Draw_Waypoints(bool inshroud)
 			bool onscreen = false;
 			if (Coord_To_Pixel(waypoint->Location, pixel)) {
 				if (inshroud) {
-					onscreen = Map.Is_Shrouded(waypoint->Location);
+					onscreen = Map.Is_Shrouded_Apparent(waypoint->Location);
 				} else {
-					onscreen = !Map.Is_Shrouded(waypoint->Location);
+					onscreen = !Map.Is_Shrouded_Apparent(waypoint->Location);
 				}
 			}
 
 			pixel.Y += TacticalRect.Y;
 
 			if (onscreen) {
+				Video_Ui_Scope_Rect(TacticalRect.X + pixel.X - 40, pixel.Y - 72, 80, 112);	// Cursor and number: interface (the caller holds the scope).
 				Point2D cursor(pixel.X, pixel.Y - (TacticalRect.Y + 1));
 				Draw_Shape(*LogicalSurface, *MouseDrawer, mouseshapes, frame, cursor, TacticalRect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL));
 
@@ -3560,6 +9975,7 @@ void Tactical::Draw_Waypoints(bool inshroud)
 				nextpixel.Y += TacticalRect.Y;
 
 				if (Clip_Line_To_Rect(pixel, nextpixel, TacticalRect)) {
+					Video_Ui_Scope_Line(pixel.X, pixel.Y, nextpixel.X, nextpixel.Y, 4);
 					unsigned color = MouseDrawer->Convert_Pixel(3);
 					if (path == PlayerPtr->SelectedPath) {
 						phase = LogicalSurface->Draw_Masked_Dashed_Line(pixel, nextpixel, color, Draw_WaypointPoint_Line_Style, phase, inshroud);

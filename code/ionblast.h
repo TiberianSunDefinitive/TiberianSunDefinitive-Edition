@@ -16,7 +16,7 @@ template<class T> class DynamicVectorClass;
 class IonBlastClass
 {
 	public:
-		IonBlastClass(Coord coord);
+		IonBlastClass(Coord coord, int house = -1);
 		~IonBlastClass(void);
 
 		void AI(void);
@@ -26,6 +26,9 @@ class IonBlastClass
 		static void Update_All(void);
 		static void Clear_All(void);
 		static void Draw_All(void);
+
+		// Read-only view of blast 'index' for the GPU effects layer: its landing point and age in frames.
+		static bool Fetch_Render_State(int index, Coord & position, int & lifetime);
 
 	private:
 		/*
@@ -41,6 +44,10 @@ class IonBlastClass
 		 * of them the wave has run its course and the blast deletes itself.
 		 */
 		int Lifetime;
+
+		// HeapID of the house that fired the cannon, credited with its kills; -1 for none. Blasts
+		// are not saved, so neither is this.
+		int House;
 
 	public:
 		/*

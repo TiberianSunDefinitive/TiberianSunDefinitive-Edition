@@ -70,7 +70,12 @@ class BulletClass : public ObjectClass
 		*/
 		TechnoClass * Payback;
 
+		// HeapID of the house that fired it, kept after Payback is gone; -1 for none.
+		int PaybackHouse;
+
 	public:
+		// Names the house credited with the projectile's kills when nothing fired it (a super weapon).
+		void Set_Payback_House(int house) { PaybackHouse = house; }
 
 		/*---------------------------------------------------------------------
 		**	Constructors, Destructors, and overloaded operators.
@@ -103,6 +108,24 @@ class BulletClass : public ObjectClass
 		bool Is_Homing(void) const;
 		void Draw_Voxel(VoxelDataStruct const & voxeldata, Matrix3D const & transform, Point2D const & drawpoint, Rect const & cliprect, int frame, ShapeFlags_Type flags, int brightness) const;
 		void Detonate(Coord const & coord);
+
+		/*
+		 * Night accuracy penalty (simulation). Night_Aim_Offset returns the extra aim error for
+		 * one shot (draws from the synchronized RNG only when a penalty applies). For visible
+		 * projectiles the caller bends the launch displacement; for instant-hit (invisible)
+		 * projectiles it parks the offset in NightImpactOffset, which the very next Unlimbo
+		 * consumes and clears, so it never outlives the call and needs no saving.
+		 */
+		static Coord Night_Aim_Offset(WeaponTypeClass const * weapon, BulletTypeClass const & btype);
+		static Coord NightImpactOffset;
+
+		/*
+		 * Fire-on-the-move accuracy penalty (simulation). Same contract as Night_Aim_Offset:
+		 * the caller only asks for a shot fired by a moving ground vehicle, and the result is
+		 * added to the launch displacement (visible projectiles) or to NightImpactOffset
+		 * (instant-hit projectiles).
+		 */
+		static Coord Moving_Aim_Offset(WeaponTypeClass const * weapon, BulletTypeClass const & btype);
 
 		/*
 		**	If this bullet is forced to be inaccurate because of some outside means. A tank

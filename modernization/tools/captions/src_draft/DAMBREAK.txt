@@ -1,0 +1,5 @@
+# DAMBREAK  (32.3s)  sources: MOVIES02/DAMBREAK.VQA
+# dropped (hallucination): 15.44 20.80 This is a work of fiction. Any resemblance to actual
+# dropped (hallucination): 22.52 29.90 This is a work of fiction. Any resemblance to actual persons, living or dead, is purely coincidental.
+# dropped (hallucination): 30.00 30.82 Thanks for watching!
+31.26 32.30 | | for watching!  ## only heard by large_clips_f

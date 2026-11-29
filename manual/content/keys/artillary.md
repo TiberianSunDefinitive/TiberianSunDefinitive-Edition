@@ -16,7 +16,7 @@ Four effects follow from this flag.
 - The undeploy is held at its last step — the deconstruction animation already run — until the barrel pitch has come back to [`StartPitch`](/keys/startpitch/) and the body to [`StartFacing`](/keys/startfacing/); the vehicle is then created with its barrel already at `StartPitch`. An [`IsJuggernaut=yes`](/keys/isjuggernaut/) structure runs the same wait at its first step instead.
 - A structure drawing its turret from a voxel model keeps drawing it at all times, where every other [`TurretAnimIsVoxel=yes`](/keys/turretanimisvoxel/) structure hides the turret while its build-up animation runs and again once deconstruction is past its first frame.
 
-A computer-owned artillery structure also packs itself up when it is handed a target beyond the range of a primary weapon that is not anti-aircraft: the target is dropped and the structure is sent straight into deconstruction, unless it is immobilized. `TickTank=yes` and `IsJuggernaut=yes` structures share that.
+A computer-owned artillery structure also packs itself up when it is handed a target beyond the range of a primary weapon that is not anti-aircraft: the target is dropped and the structure is sent straight into deconstruction, unless it is immobilized. A structure with no [`UndeploysInto`](/keys/undeploysinto/) vehicle stays deployed. `TickTank=yes` and `IsJuggernaut=yes` structures share that.
 
 One reader sits on the vehicle rather than the structure. A human player's vehicle whose [`DeploysInto`](/keys/deploysinto/) names an `Artillary=yes` structure never retaliates on its own.
 

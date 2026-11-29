@@ -117,6 +117,14 @@ class SaveStreamClass
 		void Serialize_Bytes(void * data, int length);
 
 		/*
+		 * A swizzle identity: an object's own, or the one a pointer slot names. It is
+		 * eight bytes on disk from save format 0x000234 whatever the build, and four in
+		 * the older saves, all of which the 32-bit game wrote. A 32-bit build fails the
+		 * pass on an identity too wide for it rather than cut it short.
+		 */
+		void Serialize_Identity(uintptr_t & id);
+
+		/*
 		 * Numbers and enumerations travel as their declared width.
 		 */
 		template<typename T> requires (std::is_arithmetic_v<T> || std::is_enum_v<T>)
@@ -133,9 +141,11 @@ class SaveStreamClass
 		template<SwizzleTarget T>
 		void Serialize(T * & pointer, std::source_location const & where = std::source_location::current())
 		{
-			Serialize_Bytes((void *)&pointer, sizeof(pointer));
+			uintptr_t id = (uintptr_t)pointer;
+			Serialize_Identity(id);
 
 			if (Is_Loading() && !Was_Error()) {
+				pointer = (T *)id;
 				Swizzler.Swizzle((void **)&pointer, OwnerType, OwnerID, typeid(T).name(), where.file_name(), where.line());
 			}
 		}
@@ -202,7 +212,7 @@ class SaveStreamClass
 			Serialize(count);
 
 			if (Is_Loading()) {
-				if (count < 0) {
+				if (count < 0 || count > 1000000) {
 					Fail();
 					return;
 				}
@@ -253,7 +263,7 @@ class SaveStreamClass
 			Serialize(count);
 
 			if (Is_Loading()) {
-				if (count < 0) {
+				if (count < 0 || count > 1000000) {
 					Fail();
 					return;
 				}
@@ -277,7 +287,7 @@ class SaveStreamClass
 			Serialize(count);
 
 			if (Is_Loading()) {
-				if (count < 0) {
+				if (count < 0 || count > 1000000) {
 					Fail();
 					return;
 				}
@@ -300,7 +310,7 @@ class SaveStreamClass
 			Serialize(count);
 
 			if (Is_Loading()) {
-				if (count < 0) {
+				if (count < 0 || count > 1000000) {
 					Fail();
 					return;
 				}

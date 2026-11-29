@@ -14,15 +14,19 @@
 #pragma once
 
 #include "abstype.h"
+#include "typelist.h"
 
 #include "action.hh"
 #include "overlay.hh"
 #include "super.hh"
+#include "voc.hh"
 #include "vox.hh"
 
 class BuildingTypeClass;
 class SuperWeaponTypeClass;
 class ShapeSet;
+class TechnoClass;
+class TechnoTypeClass;
 class WeaponTypeClass;
 
 class SuperWeaponTypeClass : public AbstractTypeClass
@@ -45,6 +49,11 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 		virtual bool Read_INI(CCINIClass const & ini) override;
 
 		virtual ActionType What_Action(Cell const & cell, ObjectClass * object);
+		bool Is_Valid_Target(Cell const & cell, ObjectClass const * object, HouseClass const * house, bool seen = false) const;
+		int Area_Radius(void) const;
+		static bool Is_Raid_Target(TechnoClass const * techno, HouseClass const * house, bool aimed);
+		static bool Is_Support_Aircraft(TechnoTypeClass const * type);
+		static SuperWeaponTypeClass const * Support_Power_Of(TechnoTypeClass const * type);
 
 		static SuperWeaponTypeClass * Find_Or_Make(const char * name);
 		static SuperWeaponTypeClass * From_Action(ActionType action);
@@ -130,6 +139,76 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 		 * after every firing, so something else must decide when it becomes ready.
 		 */
 		bool IsManualControl;
+
+		/*
+		 * Support powers. Cost is charged each time the weapon fires and blocks firing while the
+		 * owner cannot pay. IsSupportPower puts the weapon under the Support Powers match rule
+		 * rather than the superweapons rule.
+		 */
+		int Cost;
+		bool IsSupportPower;
+
+		/*
+		 * ShowInAlertList=no keeps the weapon out of the rivals' alert list, its ready notices and the
+		 * enemy charging and launch announcements. Display only: not saved, not in the match checksum;
+		 * a load reads it from the rules again (Super_Read_Alert_List_Flags).
+		 */
+		bool IsInAlertList;
+		bool Shows_In_Alert_List(void) const;
+
+		/*
+		 * The craft a support power sends: AircraftCount of Aircraft for a raid or a seeding run,
+		 * or one Transport (an aircraft or a tunnelling vehicle) carrying Payload for a drop.
+		 */
+		TechnoTypeClass const * Aircraft;
+		int AircraftCount;
+		TechnoTypeClass const * Transport;
+		TypeList<TechnoTypeClass *> Payload;
+
+		/*
+		 * Cells revealed around the target by a radar scan.
+		 */
+		int RevealRadius;
+
+		/*
+		 * Aiming limits: an enemy structure must stand within the power's area, and the target
+		 * cell may lie under shroud.
+		 */
+		bool IsBuildingTarget;
+		bool IsShroudTarget;
+
+		/*
+		 * Support power sounds: LaunchSound plays to the owner when the power fires, ArriveSound
+		 * at the target as the units are sent, EffectSound at the target when a radar scan lands
+		 * (heard by the owner only).
+		 */
+		VocType LaunchSound;
+		VocType ArriveSound;
+		VocType EffectSound;
+
+		/*
+		 * Radius in cells of the area a support power acts on around its aim point (AreaRadius=);
+		 * -1 takes the default of its kind, see Area_Radius.
+		 */
+		int AreaRadius;
+
+		/*
+		 * Support power levels earned by the owner's match score (HouseClass::PointTotal), on the
+		 * Definitive rules only. Level n + 1 is reached at UpgradeScore[n] points and multiplies the
+		 * power's strength and area by UpgradeStrength[n] and UpgradeArea[n] percent. UpgradeCount
+		 * 0 (the default) means one level and no upgrades.
+		 */
+		static int const UPGRADE_MAX = 4;
+		int UpgradeCount;
+		int UpgradeScore[UPGRADE_MAX];
+		int UpgradeStrength[UPGRADE_MAX];
+		int UpgradeArea[UPGRADE_MAX];
+
+		int Upgrade_Level(HouseClass const * house) const;
+		int Strength_Percent(HouseClass const * house) const;
+		int Area_Radius(HouseClass const * house) const;
+		static int Seed_Radius(TechnoClass const * source, int radius);
 };
 
 SuperWeaponType Special_From_Name(char const * name);
+void Super_Read_Alert_List_Flags(CCINIClass const & ini);

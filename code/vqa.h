@@ -21,6 +21,11 @@
 
 #include <vqaplay.h>
 
+#include "vqaraw.h"
+
+#include <cstdint>
+#include <vector>
+
 //==========================================================================
 // PUBLIC FUNCTIONS
 //==========================================================================
@@ -118,6 +123,9 @@ class VQAClass
 		int Event3Frame;
 		bool IsPaused;
 		bool IsAdvanceReady;
+		VqaRawSink * RawSink;
+		std::vector<uint16_t> RawCodebook;
+		uint32_t RawGeneration;
 
 	public:
 		VQAClass(char const * filename, int flags, VQA_SURF_LOCK_CALLBACK surface_lock, VQA_SURF_UNLOCK_CALLBACK surface_unlock, VQA_SURF_DRAW_CALLBACK surface_draw, VQA_IDLE_CALLBACK idle = NULL, int frame_rate = -1, int draw_rate = -1);
@@ -141,14 +149,23 @@ class VQAClass
 		void Set_Primary_Color_Mode(int mode);
 
 		int Get_VQA_Width(void) const;
+		int Get_Current_Frame(void) const {return(CurrentFrame);}
+		int Get_Total_Frames(void) const {return(TotalFrames);}
+		char const * Get_Filename(void) const {return(Filename);}
 		int Get_VQA_Height(void) const;
 		int Get_VQA_Version(void) const;
+		int Get_Frame_Rate(void) const;
 
 		int Set_VQA_Volume(int vol);
 
 		bool Seek_To_Stored_Frame(void);
 
 		void Handle_Codebook_Event(void *buf, unsigned int num);
+		void Handle_Frame_Pointers(VQAFramePtrs const & ptrs);
+
+		// The sink sees every colour mode 4 frame before it is drawn. It must outlive the movie or be
+		// cleared first; with none set the decoder does no extra work.
+		void Set_Raw_Sink(VqaRawSink * sink);
 		void *Handle_Lock_Event(void);
 		bool Handle_Unlock_Event(void);
 

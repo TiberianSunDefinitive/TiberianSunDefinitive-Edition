@@ -11,6 +11,16 @@ before any event enters the simulation queue. Its leading `FRAMEINFO`, or sole
 `FRAMESYNC`, supplies the frame and the identity already assigned to that
 connection; compact events inherit that identity.
 
+When a match starts or a saved game resumes, each machine's `FRAMESYNC` carries a
+check value made from the game's version and whether it is a 32-bit or 64-bit
+build, combined with the saved game's checksum when one is resumed. A machine
+whose value differs ends the match, with a message that the other players have
+a different version of the game or of the saved game; a version whose packets
+no longer decode is reported as not responding instead. Machines on different
+versions, or a 32-bit and a 64-bit build of one version, therefore never play
+together, whether the match was arranged in the network lobby or started from a
+[launch file](/formats/spawn-ini/).
+
 Frame arithmetic, collection indexes, animation selectors, production and
 superweapon selectors, unit mission numbers, game speed, and the legacy latency
 selector are checked before use. A production order names an existing vehicle,

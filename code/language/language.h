@@ -873,6 +873,7 @@
 #define TXT_LOADING_SAVED_GAME          1115
 #define TXT_CHAT_HINT                   1116
 #define TXT_DIFFICULTY_LEVEL            1117
+#define TXT_SCENARIO_DATA_DAMAGED       1118
 #define IDC_LADDER_TYPE                 1043
 #define IDC_LADDER_LOCATION             1044
 #define IDC_FINDGAME_LOCATION           1046
@@ -1150,6 +1151,10 @@
 #define IDD_SELECT_GAME_TYPE            3004
 #define IDD_DESYNC_HOST                 3005
 #define IDD_DESYNC_WAIT                 3006
+#define IDD_WDT_SELECT                  3007
+#define IDD_WDT_SELECT_PLAIN            3008
+#define IDC_WDT_SELECT_TITLE            1718
+#define IDC_WDT_SELECT_INFO             1719
 #define IDC_DESYNC_HEADER               1705
 #define IDC_DESYNC_PLAYER_LIST          1706
 #define IDC_DESYNC_CHAT_LIST            1707
@@ -1159,14 +1164,68 @@
 #define IDC_DESYNC_LOAD                 1711
 #define IDC_DESYNC_CONTINUE             1712
 #define IDC_DESYNC_QUIT                 1713
+#define IDC_SCALE_MODE_LABEL            1714
+#define IDC_SCALE_MODE                  1715
+#define IDC_INTEGER_SCALING             1716
+#define IDC_VSYNC                       1717
+
+// RA2-style Skirmish Lobby controls
+#define IDC_SKIRMISH_STATUS_1           1751
+#define IDC_SKIRMISH_STATUS_2           1752
+#define IDC_SKIRMISH_STATUS_3           1753
+#define IDC_SKIRMISH_STATUS_4           1754
+#define IDC_SKIRMISH_STATUS_5           1755
+#define IDC_SKIRMISH_STATUS_6           1756
+#define IDC_SKIRMISH_STATUS_7           1757
+
+#define IDC_SKIRMISH_SIDE_1             1761
+#define IDC_SKIRMISH_SIDE_2             1762
+#define IDC_SKIRMISH_SIDE_3             1763
+#define IDC_SKIRMISH_SIDE_4             1764
+#define IDC_SKIRMISH_SIDE_5             1765
+#define IDC_SKIRMISH_SIDE_6             1766
+#define IDC_SKIRMISH_SIDE_7             1767
+
+#define IDC_SKIRMISH_COLOR_1            1771
+#define IDC_SKIRMISH_COLOR_2            1772
+#define IDC_SKIRMISH_COLOR_3            1773
+#define IDC_SKIRMISH_COLOR_4            1774
+#define IDC_SKIRMISH_COLOR_5            1775
+#define IDC_SKIRMISH_COLOR_6            1776
+#define IDC_SKIRMISH_COLOR_7            1777
+
+#define IDC_SKIRMISH_START_0            1780
+#define IDC_SKIRMISH_START_1            1781
+#define IDC_SKIRMISH_START_2            1782
+#define IDC_SKIRMISH_START_3            1783
+#define IDC_SKIRMISH_START_4            1784
+#define IDC_SKIRMISH_START_5            1785
+#define IDC_SKIRMISH_START_6            1786
+#define IDC_SKIRMISH_START_7            1787
+
+#define IDC_SKIRMISH_TEAM_0             1790
+#define IDC_SKIRMISH_TEAM_1             1791
+#define IDC_SKIRMISH_TEAM_2             1792
+#define IDC_SKIRMISH_TEAM_3             1793
+#define IDC_SKIRMISH_TEAM_4             1794
+#define IDC_SKIRMISH_TEAM_5             1795
+#define IDC_SKIRMISH_TEAM_6             1796
+#define IDC_SKIRMISH_TEAM_7             1797
+
+#define IDC_SHROUD                      1720
+#define IDC_SKIRMISH_SHROUD             1721
+#define IDC_WEATHER                     1722
+#define IDC_SUPPORT_POWERS              1723
+#define IDC_MULTIPLE_QUEUES             1724
+#define IDC_FRIENDLY_FIRE               1725
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        3007
+#define _APS_NEXT_RESOURCE_VALUE        3008
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1714
+#define _APS_NEXT_CONTROL_VALUE         1720
 #define _APS_NEXT_SYMED_VALUE           3105
 #endif
 #endif

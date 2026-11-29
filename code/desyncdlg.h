@@ -10,6 +10,7 @@
 #pragma once
 
 #include "desync.h"
+#include "shelldesync.h"
 #include "win.h"
 
 #include <cstdint>
@@ -34,7 +35,7 @@ class DesyncDialogClass
 		// Blocks until a decision has been made; the network is serviced throughout.
 		OutcomeType Run(void);
 
-		bool Is_Active(void) const {return(Window != NULL);}
+		bool Is_Active(void) const {return(Window != NULL || ShellShown);}
 
 		// Sends the heartbeat and drops silent players; called from the network maintenance
 		// so that both outlive a nested dialog's message loop.
@@ -53,6 +54,8 @@ class DesyncDialogClass
 		void Fit_To_Screen(void);
 		void Become_Host_If_Promoted(void);
 		void Update_Player_List(void);
+		void Build_View(ShellDesyncViewType & view) const;
+		char const * Player_Name(int house) const;
 		void Refill_Chat_List(void);
 		void Append_Chat_Line(char const * line);
 		void Send_Chat(void);
@@ -63,9 +66,12 @@ class DesyncDialogClass
 		void Start_Countdown(void);
 		void Update_Countdown_Text(void);
 		void Draw_Countdown_Bar(HWND window);
-		static BOOL CALLBACK Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+		static INT_PTR CALLBACK Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 
 		HWND Window = NULL;
+		bool ShellShown = false;
+		mutable std::int64_t LoadCheckedAt = INT64_MIN;
+		mutable bool LoadFilesPresent = false;
 		bool IsHostDialog = false;
 		int Decision = 0;
 		bool ContinueReceived = false;

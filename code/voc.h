@@ -24,8 +24,22 @@ void Init_Vocs(CCINIClass const &ini);
 void Free_Vocs(void);
 
 int Sound_Effect(VocType voc, float volume=1, int=0);
+// Plays a short repeating sound only when no earlier copy of it is still sounding, so copies never stack.
+int Sound_Effect_Single(VocType voc, float volume=1);
 int Voice_Sound_Effect(VocType voc, float volume=1);
-int Sound_Effect(VocType voc, Coord const & coord);
+// Plays a unit's spoken response as heard over the radio, which an ion storm breaks up (ionradio.h).
+int Radio_Sound_Effect(VocType voc);
+/*
+**	What kind of world sound a positional effect is; each kind has its own level in the
+**	audio options.
+*/
+enum WorldSoundKind {
+	WORLD_OTHER,
+	WORLD_WEAPON,
+	WORLD_EXPLOSION,
+	WORLD_LIFEFORM		// A Tiberium lifeform: heard only near the view, under the ambience level (ambience.h).
+};
+int Sound_Effect(VocType voc, Coord const & coord, int kind = WORLD_OTHER, char const * context = NULL);
 VocClass * VocClass_From_Name(char const * name);
 char const * Voc_Name(VocType voc);
 
@@ -46,8 +60,10 @@ class VocClass
 		bool Fill_In(CCINIClass const &ini);
 
 		bool Can_Play(void);
-		int Play(float vol, int var);
+		bool Is_Playing(void);
+		int Play(float vol, int var, int pan = 0, int freq_scale_permille = 1000);
 		int Play(float vol);
+		bool Play_World(Coord const & coord, float trim = 1.0f, char const * context = NULL, bool ambient = false);	// Through the spatial audio; false if it must go the old way.
 
 		VocType Voc_Type(void);
 

@@ -1,0 +1,20 @@
+{
+ "report": {
+  "OBJECTS": {
+   "entries": 207,
+   "frames_with_data": 381,
+   "raw": 4410596,
+   "packed": 1137348
+  }
+ },
+ "seconds": 1.4605233669281006,
+ "args": {
+  "out": "out_flora",
+  "only": "objects,overlays",
+  "limit": 0,
+  "workers": 31,
+  "tiles": false,
+  "tile_limit": 0,
+  "verify": true
+ }
+}

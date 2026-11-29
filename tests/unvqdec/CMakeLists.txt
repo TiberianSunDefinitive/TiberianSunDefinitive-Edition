@@ -17,8 +17,8 @@ target_compile_definitions(UnvqDec PRIVATE WIN32 _WINDOWS _MBCS)
 # The engine builds this source with SSE2 and precise floating point. The harness matches that
 # so a result here carries over to the engine.
 target_compile_options(UnvqDec PRIVATE
-    $<$<CONFIG:Debug>:/MTd /EHsc /Zc:__cplusplus /arch:SSE2 /fp:precise>
-    $<$<CONFIG:Release>:/MT /EHsc /Zc:__cplusplus /arch:SSE2 /fp:precise>
+    $<$<CONFIG:Debug>:/MTd /EHsc /Zc:__cplusplus ${OPENTS_ARCH_SSE2} /fp:precise>
+    $<$<CONFIG:Release>:/MT /EHsc /Zc:__cplusplus ${OPENTS_ARCH_SSE2} /fp:precise>
 )
 
 target_link_libraries(UnvqDec PRIVATE kernel32 user32 shell32)

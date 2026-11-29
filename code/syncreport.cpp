@@ -39,6 +39,7 @@
 #include "empulse.h"
 #include "event.h"
 #include "factory.h"
+#include "gamemode.h"
 #include "getcpu.h"
 #include "globals.h"
 #include "goptions.h"
@@ -67,6 +68,8 @@
 #include "smudge.h"
 #include "smudtype.h"
 #include "spawner.h"
+#include "syncparts.h"
+#include "syncprint.h"
 #include "syncrechook.h"
 #include "taction.h"
 #include "tag.h"
@@ -98,6 +101,9 @@ namespace {
 	int LastReportFrame = -1;
 	int ReportsThisSession = 0;
 	bool OutOfSyncPlayer[MAX_PLAYERS] = {};
+	unsigned int DivergedParts = 0;
+	char DivergedPartsText[64] = "";
+	char LastReportPath[512] = "";
 	constexpr int SYNC_REPORT_MAX_AGE_DAYS = 30;
 	constexpr int SYNC_REPORT_SESSION_CAP = 3;
 }
@@ -110,7 +116,90 @@ void Sync_Report_Reset(void)
 {
 	LastReportFrame = -1;
 	ReportsThisSession = 0;
+	LastReportPath[0] = '\0';
+	Sync_Fingerprints().Reset();
 	memset(OutOfSyncPlayer, 0, sizeof(OutOfSyncPlayer));
+	DivergedParts = 0;
+	DivergedPartsText[0] = '\0';
+	Queue_Reset_Sync_Parts();
+}
+
+
+void Sync_Fingerprint_Record(void)
+{
+	static constexpr int FINGERPRINT_INTERVAL = 32;
+	if ((Frame % FINGERPRINT_INTERVAL) != 0) {
+		return;
+	}
+
+	// The ring is a few hundred KB, so the working copy lives off the stack.
+	static SyncFingerprint print;
+	print.Clear();
+	print.Frame = Frame;
+	print.ClockMs = GameModes::Clock_Ms();
+	// The cursors are read, not drawn from, so the shared generator is not advanced.
+	print.RandomIndex1 = Scen->RandomNumber.Index_1();
+	print.RandomIndex2 = Scen->RandomNumber.Index_2();
+	Add_Heap_Fingerprints(print);
+	for (int index = 0; index < Units.Count(); index++) {
+		print.Strength[0] += Units[index]->Strength;
+	}
+	for (int index = 0; index < Infantry.Count(); index++) {
+		print.Strength[1] += Infantry[index]->Strength;
+	}
+	for (int index = 0; index < Buildings.Count(); index++) {
+		print.Strength[2] += Buildings[index]->Strength;
+	}
+	for (int index = 0; index < Aircraft.Count(); index++) {
+		print.Strength[3] += Aircraft[index]->Strength;
+	}
+	for (int y = 0; y < MAP_CELL_H; y++) {
+		for (int x = 0; x < MAP_CELL_W; x++) {
+			Cell const cell(x, y);
+			if (Map.Is_Valid(cell)) {
+				print.TiberiumValue += Map[cell].Tiberium_Value();
+			}
+		}
+	}
+	for (int index = 0; index < Houses.Count(); index++) {
+		HouseClass const * house = Houses[index];
+		if (house == NULL) {
+			print.Add_House(0, 0, 0, 0, 0);
+			continue;
+		}
+		int kills = 0;
+		for (int other = 0; other < 20; other++) {
+			kills += house->UnitsKilled[other] + house->BuildingsKilled[other];
+		}
+		print.Add_House(house->Credits, house->Power, house->Drain, kills, house->UnitsLost + house->BuildingsLost);
+	}
+	Sync_Fingerprints().Record(print);
+}
+
+
+/// <summary>
+/// Notes the parts that differ for a house. The first mismatch of a match fixes the answer, so a later frame, where
+/// the damage has spread, does not rename it; a mismatch that names nothing leaves it open for the next one.
+/// </summary>
+void Sync_Set_Diverged_Parts(int house_id, unsigned int parts)
+{
+	if (DivergedParts != 0 || parts == 0) {
+		return;
+	}
+	DivergedParts = parts;
+	SyncParts::Describe(parts, DivergedPartsText, sizeof(DivergedPartsText));
+}
+
+
+char const * Sync_Diverged_Parts_Text(void)
+{
+	return(DivergedPartsText);
+}
+
+
+char const * Sync_Last_Report_Path(void)
+{
+	return(LastReportPath);
 }
 
 
@@ -216,6 +305,7 @@ void Print_CRCs(EventClass const * events, int count, unsigned const * crc_ring,
 		return;
 	}
 	DebugString("Writing out-of-sync report to %s\n", filename);
+	snprintf(LastReportPath, sizeof(LastReportPath), "%s", filename);
 
 	fprintf(fp, "TS Sync\n");
 
@@ -277,6 +367,19 @@ void Print_CRCs(EventClass const * events, int count, unsigned const * crc_ring,
 	//
 	// Houses
 	//
+	fprintf(fp, "\n----- Checksum parts (checksum revision %u, newest first) -----\n", SyncParts::CHECK_REVISION);
+	fprintf(fp, "First difference: %s\n", DivergedPartsText[0] != '\0' ? DivergedPartsText : "not told by the hint; compare the SYNCPARTS lines of two reports");
+	{
+		int const first = Frame + 1 < (int)ring_size ? 0 : Frame - (int)ring_size + 1;
+		for (int frame = Frame; frame >= first; frame--) {
+			SyncParts::Digests parts;
+			if (Queue_Frame_Parts(frame, parts)) {
+				fprintf(fp, "SYNCPARTS frame=%d units=%08x credits=%08x power=%08x ore=%08x\n", frame,
+					parts.Value[SyncParts::UNITS], parts.Value[SyncParts::CREDITS], parts.Value[SyncParts::POWER], parts.Value[SyncParts::ORE]);
+			}
+		}
+	}
+
 	fprintf(fp, "\n----- Houses -----\n");
 	for (house = HOUSE_FIRST; house < Houses.Count(); house++) {
 		GameCRC = 0;
@@ -287,8 +390,9 @@ void Print_CRCs(EventClass const * events, int count, unsigned const * crc_ring,
 			ColorSchemes[housep->Class->Scheme]->Name,
 			housep->HeapID,
 			HouseTypes[housep->Class->HeapID]->Name());
-		//Add_CRC (&GameCRC, (int)housep->Credits + (int)housep->Power +
-		//	(int)housep->Drain);
+		fprintf(fp, "             Credits:%d Tiberium:%d,%d,%d,%d Power:%d Drain:%d\n", housep->Credits,
+			housep->Tiberium.Get_Amount(0), housep->Tiberium.Get_Amount(1), housep->Tiberium.Get_Amount(2), housep->Tiberium.Get_Amount(3),
+			housep->Power, housep->Drain);
 		Mono_Printf("House %s:%x\n",housep->Class->Name(),GameCRC);
 	}
 
@@ -394,10 +498,11 @@ void Print_CRCs(EventClass const * events, int count, unsigned const * crc_ring,
 				snprintf(tarcom_text, sizeof(tarcom_text), "%s(%d)", tarcom_name, tarcom_index);
 				snprintf(navcom_text, sizeof(navcom_text), "%s(%d)", navcom_name, navcom_index);
 
-				fprintf(fp,"COORD:%6d,%6d,%5d  Facing:%3d  Facing2:%3d  Mission:%2d  Type:%-14s Tgt:%-16s NavCom:%-16s TrkNum:%3d TrkInd:%3d SpdAc:%d\n",
+				fprintf(fp,"COORD:%6d,%6d,%5d  Facing:%3d  Facing2:%3d  Mission:%2d  Type:%-14s Tgt:%-16s NavCom:%-16s TrkNum:%3d TrkInd:%3d SpdAc:%d Rev:%d%d\n",
 					coord.X,coord.Y,coord.Z,(int)unitp->PrimaryFacing.Current().As_Dir256(),(int)unitp->SecondaryFacing.Current().As_Dir256(),unitp->Get_Mission(),
 					type_text, tarcom_text, navcom_text,
-					unitp->Locomotion->Get_Track_Number(), unitp->Locomotion->Get_Track_Index(), unitp->Locomotion->Get_Speed_Accum());
+					unitp->Locomotion->Get_Track_Number(), unitp->Locomotion->Get_Track_Index(), unitp->Locomotion->Get_Speed_Accum(),
+					unitp->ReverseCell != NULL ? 1 : 0, unitp->IsReverseDriving ? 1 : 0);
 			}
 		}
 		Mono_Printf("%s Units:%x\n",housep->Class->Name(),GameCRC);
@@ -600,6 +705,7 @@ void Print_CRCs(EventClass const * events, int count, unsigned const * crc_ring,
 	SyncRecorder.Print_All(fp, Sync_Engine_Names());
 
 	Print_Heap_CRCs(fp);
+	Sync_Fingerprints().Write(fp);
 
 	fclose(fp);
 

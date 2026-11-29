@@ -1,0 +1,77 @@
+# FSGDIINT  (249.8s)  sources: MOVIES03/FSGDIINT.VQA
+0.00 0.96 | | Priority transmission.
+1.32 5.84 | | Eyes only. Dr. Gabriela Boudreau, Director, Daedalus Team.
+6.14 7.86 | | Awaiting security identification.
+9.65 11.11 | | Eva, this is Dr. Boudreaux.
+#     alt large_novad_f: Eva, this is Dr. Boudreau.
+11.61 14.95 | | Security code Delta Epsilon -4. Access transmission.
+17.88 18.40 | | Tratos.  ## only heard by large_novad_f
+19.05 21.03 | | Tratos, have you any idea what time it is?
+21.64 22.16 | | Doctor,  ## only heard by large_novad_f
+22.20 22.94 | | I'm sorry to wake you up.  ## low-confidence 0.32
+#     alt large_novad_f: Doctor, I'm sorry to waken you,
+23.06 29.38 | | you, but the Daedalus Team must be recalled to the complex at once. I have made a grievous error.  ## only heard by large_novad_f
+33.16 36.26 | | Gabriela, that creature was on the card.  ## only heard by large_novad_f
+37.16 49.84 | | My original antigen doesn't work, and time is running out. The creatures here in my sanctuary are the most advanced Tiberian mutations I have seen.  ## only heard by large_novad_f
+51.28 56.96 | | The team has been assembled to retrieve the Tacitus data matrix and deliver it to us.  ## only heard by large_novad_f
+58.02 63.42 | | I want you to be there in Cairo to oversee the operation. We  ## only heard by large_novad_f
+63.73 64.31 | | You must have won.  ## low-confidence 0.10
+64.58 65.42 | | of Kane's  ## only heard by large_novad_f
+65.49 65.97 | | archives.  ## only heard by large_clips_f
+67.30 67.62 | | We  ## only heard by large_novad_f
+67.80 69.98 | | We must have the Tacitus and Cain's  ## low-confidence 0.17
+#     alt large_clips_f: We must have the Tacitus.
+#     alt large_novad_f: must have the Tacitus and Kane's nodes
+70.23 71.89 | | to uncover the secret.  ## low-confidence 0.23
+73.74 78.78 | | Doctor, my time's very short. I need you to pick up where I've left off.  ## only heard by large_novad_f
+79.84 81.98 | | I need you to continue my work.  ## only heard by large_novad_f
+88.22 91.74 | | Say again, Southern Cross. You're breaking up. We're under heavy sniper fire.  ## only heard by large_novad_f
+92.21 98.09 | | but the data matrix and kate's archives are ready accessing video  ## low-confidence 0.26
+96.08 101.36 | | Accessing Video comms app uplink signal lost Searching
+#     alt large_clips_f: accessing video concept uplink signal lost searching
+#     alt large_novad_f: Accessing. Video commsat uplink signal lost. Searching.
+99.93 101.21 | | searching  ## only heard by large_clips_f
+110.72 114.44 | | The package is being loaded. Repeat, the package is being loaded.  ## only heard by large_novad_f
+116.57 117.21 | | Accessing.
+117.75 120.21 | | Video comms app uplink signal lost.
+#     alt large_clips_f: Video com set up link signal lost.
+#     alt large_novad_f: Video comsat uplink signal lost.
+121.09 121.73 | | Searching.
+122.36 124.90 | | I need that feed now! What the hell is going on?  ## only heard by large_clips_f
+125.47 127.77 | | I am unable to sustain a link with Philadelphia.
+128.61 130.07 | | Attempting to reroute signal.
+131.60 132.12 | | We're  ## only heard by large_novad_f
+132.02 133.10 | | We're clear. Five by five.
+#     alt large_clips_f: Five by five.
+#     alt large_novad_f: We're clear, 5 by 5.
+133.62 134.26 | | Thanks, Southern  ## only heard by large_clips_f
+134.54 136.92 | | Cross, stand clear for Kodiak dust -off.
+137.28 138.38 | | Watch yourselves, people.
+141.96 144.14 | | Heading 3 -0 -9 -er, north by  ## low-confidence 0.34
+144.31 144.71 | | North -West.  ## low-confidence 0.03
+146.70 148.40 | | Southern Cross, come in.  ## only heard by large_novad_f
+149.20 150.90 | | Experience increased ion particle accuracy.  ## low-confidence 0.08
+153.06 157.84 | | What the hell was that? Philadelphia? Anybody? Mayday! Mayday! Mayday!  ## only heard by large_novad_f
+160.92 162.42 | | Unable to reestablish contact.
+162.86 163.70 | | Image lost.
+#     alt large_novad_f: Image lost. Lost.
+165.72 166.34 | | Stand by.
+167.22 169.90 | | Accessing GDI Command Base, Southern Cross.
+175.62 180.26 | | Commander, you've been recalled from Operation Lazarus to head up the Firestorm Task Force.
+181.17 185.07 | | We've got a crisis here. We're at OPCON 2 tactical alert.
+185.57 187.49 | | Eva, bring the commander up to speed.
+188.13 190.27 | | Initiating global search for Kodiak location.
+190.75 193.27 | | All global satellites, down.
+193.87 196.49 | | Contact with the Philadelphia, down.
+198.39 203.17 | | Southern Cross is assuming GDI global command until the situation can be rectified.
+203.33 207.45 | | Be advised, what you are about to see is classified, eyes only.
+209.46 210.10 | | This  ## only heard by large_novad_f
+209.94 217.78 | | This is the Tacitus data matrix. Our scientists claim that Kane's Tiberium experiments were conducted using knowledge gained from the device.
+218.50 223.32 | | Unfortunately, the Kodiak crashed off the coast of North Africa while transporting the device.
+223.74 229.52 | | Eva, do you have that report online yet? The Kodiak's beacon has allowed us to pinpoint its location.
+230.12 231.76 | | Uploading tactical data now.
+232.82 233.38 | | The  ## only heard by large_novad_f
+233.30 236.40 | | The Tacitus was en route to Tratos when the Kodiak went down.
+236.76 239.92 | | Tratos is the only person that can translate the damn thing.
+240.22 243.36 | | This is a straightforward recovery operation, Commander.
+243.66 249.08 | | Get to the site, locate any survivors, recover the Tacitus, and return to base.

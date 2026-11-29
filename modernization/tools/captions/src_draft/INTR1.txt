@@ -1,0 +1,43 @@
+# INTR1  (167.1s)  sources: MOVIES02/INTRO.VQA
+# dropped (hallucination): 2.13 2.83 Thanks for watching!
+4.92 6.92 | | Battle Day 12 -32 -71.  ## low-confidence 0.25
+#     alt large_clips_f: Battleday 12 -32 -71.
+7.30 8.20 | | Good welcome, citizens.
+8.84 12.18 | | Our united efforts continue to be rewarded in the struggle for peace.
+12.48 18.40 | | Wherever there is oppression, Nod is there. Not with empty promises of propaganda, but with divination.
+26.90 33.36 | | Good evening. By permission of General Hassan himself, it is with great honor that we bring you the following live execution.
+33.86 37.60 | | One vision, one purpose. Exana? One vision, one purpose, Maycheck.
+37.70 38.48 | | I  ## only heard by large_novad_f
+38.42 42.70 | | I can tell from all the vert -com traffic tonight that this termination is a special one.
+#     alt large_novad_f: can tell from all the Vertcom traffic tonight that this termination is a special one Yes,
+42.80 48.74 | | Yes, very special. I've been told the mixture this evening is 100 % toxin and no sedative.
+48.78 53.56 | | If everything goes as planned, our trader should remain fully conscious to the painful end.
+53.76 55.06 | | We'll keep our fingers crossed.
+55.52 57.04 | | General Hassan has joined us.
+57.78 63.54 | | One vision, one purpose. The technology of peace. Be seated.
+#     alt large_clips_f: One vision, one purpose. The technology of peace. Deceiving.
+#     alt large_novad_f: One vision, one purpose. The technology of peace. Deceiving.
+65.14 71.82 | | One death is not enough for Anton Slavic, for attempting to give our enemy our most vital secrets.
+71.80 72.90 | | The  ## low-confidence 0.34
+73.14 76.34 | | The GDI spy should die a thousand times.
+76.96 78.34 | | In the name of Cain!
+78.88 80.46 | | Cain does not die!
+#     alt large_novad_f: Cain, you should die!
+83.25 84.81 | | Sweet dreams, Slavek.
+#     alt large_clips_f: Sweet dreams, Slavik.
+#     alt large_novad_f: Sweet dreams, Slavik.
+112.60 113.54 | | Dead and back, Commander.
+114.84 115.56 | | Dead and back.
+124.12 124.50 | | Sir!
+125.68 126.90 | | It's an honor to have you back.
+129.24 129.68 | | Traitor.
+140.76 141.52 | | Cabal,  ## only heard by large_novad_f
+141.40 147.34 | | all situation a division of a son's elite guard is closing in on our position  ## low-confidence 0.03
+#     alt large_clips_f: Cabal, situation? A division of Hassan's elite guard is closing in on our position.
+#     alt large_novad_f: Cabal, situation? A division of Hassan's elite guard is closing in on our position.
+147.87 148.45 | | The  ## only heard by large_clips_f
+148.44 157.06 | | The probability of a favorable outcome can be increased if we can return to your main base and engage the enemy as we move.
+157.52 159.20 | | Define favorable outcome, Cabal.
+159.60 160.86 | | They all die.
+162.00 162.76 | | That'll do.
+163.34 165.72 | | Let's go. No man or structure stay standing.

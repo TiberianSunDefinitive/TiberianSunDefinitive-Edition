@@ -10,6 +10,7 @@
 #include "always.h"
 
 #include "preview.h"
+#include "previewscale.h"
 
 #include "_map.h"
 #include "_surface.h"
@@ -19,13 +20,22 @@
 #include "cell.h"
 #include "dbgprint.h"
 #include "dsurface.h"
+#include "globals.h"
+#include "house.h"
+#include "inline.h"
+#include "isotype.h"
 #include "language/language.h"
+#include "lightcon.h"
 #include "lzopipe.h"
 #include "lzostraw.h"
 #include "overtype.h"
 #include "ownrdraw.h"
 #include "pcx.h"
+#include "mainopt.h"
+#include "mapgen.h"
+#include "mplayer.h"
 #include "scenario.h"
+#include "session.h"
 #include "surface.h"
 #include "tactical.h"
 #include "terrain.h"
@@ -36,6 +46,9 @@
 #include "color.hh"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <vector>
 
 
 /// <summary>
@@ -44,8 +57,14 @@
 /// before the preview can be drawn.
 /// </summary>
 MapPreviewClass::MapPreviewClass(void) :
-	SurfacePtr(NULL)
+	SurfacePtr(NULL),
+	Scale(1)
 {
+	for (int i = 0; i < MAX_PREVIEW_WAYPOINTS; i++) {
+		Waypoints[i].Valid = false;
+		Waypoints[i].NormX = 0.0f;
+		Waypoints[i].NormY = 0.0f;
+	}
 }
 
 
@@ -84,11 +103,159 @@ void MapPreviewClass::Blit_Preview(HWND window)
 		destrect.Width = (scale * srcrect.Width) / 1000;
 		destrect.Height = (scale * srcrect.Height) / 1000;
 		AlternateSurface->Blit_From(destrect, *SurfacePtr, SurfacePtr->Get_Rect(), false, false);
+
+		// Draw numbered start position markers onto AlternateSurface
+		void * vbuf = AlternateSurface->Lock();
+		if (vbuf != NULL) {
+			int stride = AlternateSurface->Stride();
+			char * base = (char *)vbuf;
+			int const r = 6;
+			int const r_sq = r * r;
+			int const r_inner_sq = (r - 1) * (r - 1);
+			uint16_t const color_border = (uint16_t)DSurface::Build_Hicolor_Pixel(235, 240, 245);
+			uint16_t const color_bg = (uint16_t)DSurface::Build_Hicolor_Pixel(14, 22, 30); // Dark neutral disc, clear of house and vein colors
+			uint16_t const color_fg = (uint16_t)DSurface::Build_Hicolor_Pixel(235, 240, 245);
+
+			// 3x5 font bitmaps for digits 1..8 (each row 3 bits wide)
+			static unsigned char const digit_font[8][5] = {
+				{ 0x02, 0x06, 0x02, 0x02, 0x07 }, // 1
+				{ 0x07, 0x01, 0x07, 0x04, 0x07 }, // 2
+				{ 0x07, 0x01, 0x07, 0x01, 0x07 }, // 3
+				{ 0x05, 0x05, 0x07, 0x01, 0x01 }, // 4
+				{ 0x07, 0x04, 0x07, 0x01, 0x07 }, // 5
+				{ 0x07, 0x04, 0x07, 0x05, 0x07 }, // 6
+				{ 0x07, 0x01, 0x01, 0x01, 0x01 }, // 7
+				{ 0x07, 0x05, 0x07, 0x05, 0x07 }  // 8
+			};
+
+			// Scale ticks along the top and left edges, every tenth of the image with longer ones at the ends and middle.
+			uint16_t const color_tick = (uint16_t)DSurface::Build_Hicolor_Pixel(200, 206, 212);
+			for (int step = 0; step <= 10; step++) {
+				int const len = (step % 5 == 0) ? 8 : 4;
+				int const tx = std::min(destrect.X + destrect.Width * step / 10, destrect.X + destrect.Width - 1);
+				int const ty = std::min(destrect.Y + destrect.Height * step / 10, destrect.Y + destrect.Height - 1);
+				for (int i = 0; i < len; i++) {
+					if (destrect.Y + i < destrect.Y + destrect.Height) {
+						((uint16_t *)(base + (destrect.Y + i) * stride))[tx] = color_tick;
+					}
+					if (destrect.X + i < destrect.X + destrect.Width) {
+						((uint16_t *)(base + ty * stride))[destrect.X + i] = color_tick;
+					}
+				}
+			}
+
+			for (int w = 0; w < MAX_PREVIEW_WAYPOINTS; w++) {
+				if (!Waypoints[w].Valid) {
+					continue;
+				}
+				int center_x = destrect.X + (int)(Waypoints[w].NormX * (float)destrect.Width + 0.5f);
+				int center_y = destrect.Y + (int)(Waypoints[w].NormY * (float)destrect.Height + 0.5f);
+
+				// Draw badge circle
+				for (int dy = -r; dy <= r; dy++) {
+					int const py = center_y + dy;
+					if (py < destrect.Y || py >= destrect.Y + destrect.Height) continue;
+					uint16_t * line = (uint16_t *)(base + py * stride);
+					for (int dx = -r; dx <= r; dx++) {
+						int const px = center_x + dx;
+						if (px < destrect.X || px >= destrect.X + destrect.Width) continue;
+						int dist_sq = dx * dx + dy * dy;
+						if (dist_sq <= r_sq) {
+							line[px] = (dist_sq >= r_inner_sq) ? color_border : color_bg;
+						}
+					}
+				}
+
+				// Draw digit centered in badge
+				if (w < 8) {
+					for (int row = 0; row < 5; row++) {
+						int const py = center_y - 2 + row;
+						if (py < destrect.Y || py >= destrect.Y + destrect.Height) continue;
+						uint16_t * line = (uint16_t *)(base + py * stride);
+						unsigned char bits = digit_font[w][row];
+						for (int col = 0; col < 3; col++) {
+							if (bits & (0x04 >> col)) {
+								int const px = center_x - 1 + col;
+								if (px >= destrect.X && px < destrect.X + destrect.Width) {
+									line[px] = color_fg;
+								}
+							}
+						}
+					}
+				}
+			}
+			AlternateSurface->Unlock();
+		}
+
+		if (VisibleSurface != NULL) {
+			VisibleSurface->Blit_From(destrect, *AlternateSurface, destrect, false, false);
+		}
 	}
 }
 
 
+// Gives a cell a relief shade from its height difference to the cell above it on screen, lit from the top.
+static int Preview_Relief_Percent(CellClass const * cptr)
+{
+	Cell cell = cptr->CellID;
+	Cell above(cell.X - 1, cell.Y - 1);
+	if (!Map.In_Radar(above) || cptr->Cell_Building() != NULL) {
+		return(0);
+	}
+	int delta = (int)cptr->Height - (int)Map[above].Height;
+	if (delta > 3) delta = 3;
+	if (delta < -3) delta = -3;
+	return(delta * 10);
+}
+
+
 /// <summary>
+/// <summary>
+/// The width in pixels of one row of the diamond shaped terrain tile art.
+/// The art is stored as only the pixels inside the diamond, row after row, so a row's width
+/// says how many entries it takes.
+/// </summary>
+static int Iso_Art_Row_Width(int row)
+{
+	return((row < 12) ? 4 * (row + 1) : 4 * (23 - row));
+}
+
+
+/// <summary>
+/// Converts a map cell into the map pixel at the center of its terrain tile.
+/// </summary>
+static Point2D Cell_To_Map_Pixel(Cell cell)
+{
+	int x;
+	int y;
+	TacticalMap->Lepton_To_Map_Pixel(Coord(cell).X, Coord(cell).Y, x, y);
+	return(Point2D(x, y));
+}
+
+
+/// <summary>
+/// Lightens or darkens a color by a percentage, towards white or towards black.
+/// </summary>
+static int Shade_Preview_Channel(int value, int percent)
+{
+	if (percent > 0) {
+		value += (255 - value) * percent / 100;
+	} else if (percent < 0) {
+		value += value * percent / 100;
+	}
+	return(std::clamp(value, 0, 255));
+}
+
+
+struct PreviewSum
+{
+	unsigned R;
+	unsigned G;
+	unsigned B;
+	unsigned N;
+};
+
+
 /// Converts a map cell into its location on the preview.
 /// </summary>
 /// <returns>Returns with the preview pixel that the cell falls on.</returns>
@@ -102,49 +269,174 @@ Point2D MapPreviewClass::Cell_To_Preview_Pixel(Cell cell) const
 
 
 /// <summary>
+/// Makes the preview from the classic view's own drawing of the whole playable area, averaged down in linear
+/// light with start positions marked. Returns false, leaving the object as it was, when no view exists to draw with.
+/// </summary>
+bool MapPreviewClass::Create_Rendered_Preview(int scale)
+{
+	if (TacticalMap == NULL || Map.LocalRect.Width <= 0 || Map.LocalRect.Height <= 0) {
+		return(false);
+	}
+
+	Rect const world = TacticalMap->Play_Area_World_Rect();
+	if (world.Width <= 0 || world.Height <= 0) {
+		return(false);
+	}
+
+	static int const TILE_W = 1024;
+	static int const TILE_H = 768;
+	DSurface tile(TILE_W, TILE_H);
+	if (tile.Bytes_Per_Pixel() != 2) {
+		return(false);
+	}
+
+	// Every 16-bit pixel value to 8-bit channels once, so the format of the surface need not be assumed.
+	static std::vector<unsigned char> channels;
+	if (channels.empty()) {
+		channels.resize(65536 * 3);
+		for (int value = 0; value < 65536; value++) {
+			RGBClass const rgb = DSurface::Deconstruct_Hicolor_Pixel(value);
+			channels[value * 3 + 0] = (unsigned char)rgb.Get_Red();
+			channels[value * 3 + 1] = (unsigned char)rgb.Get_Green();
+			channels[value * 3 + 2] = (unsigned char)rgb.Get_Blue();
+		}
+	}
+
+	// Wall and vein drawing dereference PlayerPtr, which is NULL in the menus and the random map generator.
+	struct PlayerStandIn
+	{
+		HouseClass * Saved;
+		PlayerStandIn() : Saved(PlayerPtr) { if (PlayerPtr == NULL && Houses.Count() > 0) PlayerPtr = Houses[0]; }
+		~PlayerStandIn() { PlayerPtr = Saved; }
+	} const stand_in;
+	if (PlayerPtr == NULL) {
+		return(false);
+	}
+
+	PreviewScale::Accumulator average(world.Width, world.Height, scale);
+
+	for (int ty = 0; ty < world.Height; ty += TILE_H) {
+		for (int tx = 0; tx < world.Width; tx += TILE_W) {
+			int const w = std::min(TILE_W, world.Width - tx);
+			int const h = std::min(TILE_H, world.Height - ty);
+			if (!TacticalMap->Render_Snapshot(Rect(world.X + tx, world.Y + ty, w, h), tile)) {
+				return(false);
+			}
+
+			unsigned char const * base = (unsigned char const *)tile.Lock();
+			if (base == NULL) {
+				return(false);
+			}
+			int const stride = tile.Stride();
+			for (int y = 0; y < h; y++) {
+				unsigned short const * line = (unsigned short const *)(base + y * stride);
+				for (int x = 0; x < w; x++) {
+					unsigned char const * rgb = &channels[line[x] * 3];
+					average.Add(tx + x, ty + y, rgb[0], rgb[1], rgb[2]);
+				}
+			}
+			tile.Unlock();
+		}
+	}
+
+	if (SurfacePtr != NULL) {
+		delete SurfacePtr;
+	}
+	Scale = scale;
+	SurfacePtr = new DSurface(average.Out_Width(), average.Out_Height());
+	SurfacePtr->Fill(0);
+	SurfacePtr->Lock();
+	for (int y = 0; y < average.Out_Height(); y++) {
+		for (int x = 0; x < average.Out_Width(); x++) {
+			int r, g, b;
+			if (average.Resolve(x, y, r, g, b)) {
+				SurfacePtr->Put_Pixel(Point2D(x, y), DSurface::Build_Hicolor_Pixel(r, g, b));
+			}
+		}
+	}
+	SurfacePtr->Unlock();
+
+	for (int i = 0; i < MAX_PREVIEW_WAYPOINTS; i++) {
+		Waypoints[i].Valid = false;
+	}
+	for (int i = 0; i < MAX_PLAYERS && i < MAX_PREVIEW_WAYPOINTS; i++) {
+		if (Scen->Is_Valid_Waypoint(i)) {
+			Cell const cell = Scen->Get_Waypoint_Cell(i);
+			Point2D pos = TacticalMap->Coord_To_Pixel_Absolute(Coord_Whole(Coord(cell)));
+			pos.Y += ISO_TILE_PIXEL_H / 2 - Map[cell].Height * (ISO_TILE_PIXEL_H / 2);
+			Waypoints[i].NormX = (float)(pos.X - world.X) / (float)world.Width;
+			Waypoints[i].NormY = (float)(pos.Y - world.Y) / (float)world.Height;
+			Waypoints[i].Valid = true;
+		}
+	}
+	return(true);
+}
+
+
+/// <summary>
 /// Creates the preview image of the current map.
 /// This routine renders the playable area of the map into a miniature picture, coloring
 /// each cell according to its terrain, tiberium, and overlay, and marking the player
 /// starting positions. The picture becomes this object's current preview.
 /// </summary>
-void MapPreviewClass::Create_Preview(void)
+void MapPreviewClass::Create_Preview(int scale, bool rendered)
 {
 	CellClass *cptr;
 
-	Map.Reset_Iterator();
+	if (scale < 1) scale = 1;
+	if (rendered && Create_Rendered_Preview(scale)) {
+		return;
+	}
+	Scale = scale;
 
-	int minx = 10000;
-	int maxx = 0;
-	int miny = 10000;
-	int originx = 10000;
-	int originy = 10000;
-	int maxy = 0;
-
-	cptr = Map.Iterate();
-	while (cptr != NULL) {
-		if (Map.In_Radar(cptr->CellID)) {
-			Point2D pixel = Cell_To_Preview_Pixel(cptr->CellID);
-			if (pixel.X < minx) {
-				originx = pixel.X;
-				minx = pixel.X;
-			}
-			if (pixel.X > maxx) {
-				maxx = pixel.X;
-			}
-			if (pixel.Y < miny) {
-				originy = pixel.Y;
-				miny = pixel.Y;
-			}
-			if (pixel.Y > maxy) {
-				maxy = pixel.Y;
-			}
+	/*
+	**	The terrain art is turned into colors through the standard tile drawer at normal lighting.
+	*/
+	int palette_r[256];
+	int palette_g[256];
+	int palette_b[256];
+	bool have_palette = false;
+	LightConvertClass * drawer = IsometricTileTypeClass::Find_Or_Make_Drawer(1000, 1000, 1000);
+	if (drawer != NULL) {
+		for (int i = 0; i < 256; i++) {
+			RGBClass rgb = DSurface::Deconstruct_Hicolor_Pixel(drawer->Convert_Pixel(i));
+			palette_r[i] = rgb.Get_Red();
+			palette_g[i] = rgb.Get_Green();
+			palette_b[i] = rgb.Get_Blue();
 		}
-		cptr = Map.Iterate();
-
+		have_palette = true;
 	}
 
-	int width = 2 * (maxx - minx);
-	int height = maxy - miny;
+	/*
+	**	Find the map pixel area that the playable cells cover, tile art included. One preview pixel
+	**	stands for 24 / scale map pixels in each direction.
+	*/
+	int const art_w = 48;
+	int const art_h = 24;
+	int minx = 1000000;
+	int miny = 1000000;
+	int maxx = -1000000;
+	int maxy = -1000000;
+
+	Map.Reset_Iterator();
+	cptr = Map.Iterate();
+	while (cptr != NULL) {
+		if (Map.In_Local_Radar(cptr->CellID, false)) {
+			Point2D pos = Cell_To_Map_Pixel(cptr->CellID);
+			minx = std::min(minx, pos.X - art_w / 2);
+			maxx = std::max(maxx, pos.X + art_w / 2);
+			miny = std::min(miny, pos.Y - art_h / 2);
+			maxy = std::max(maxy, pos.Y + art_h / 2);
+		}
+		cptr = Map.Iterate();
+	}
+	if (maxx < minx || maxy < miny) {
+		minx = miny = 0;
+		maxx = maxy = 24;
+	}
+
+	int const width = std::max(1, ((maxx - minx) * scale) / 24 + 1);
+	int const height = std::max(1, ((maxy - miny) * scale) / 24 + 1);
 
 	if (SurfacePtr != NULL) {
 		delete SurfacePtr;
@@ -153,20 +445,31 @@ void MapPreviewClass::Create_Preview(void)
 	SurfacePtr = new DSurface(width, height);
 	SurfacePtr->Fill(0);
 
+	int rowbase[24];
+	int run = 0;
+	for (int row = 0; row < art_h; row++) {
+		rowbase[row] = run;
+		run += Iso_Art_Row_Width(row);
+	}
+
+	/*
+	**	Every pixel of every cell's tile art is dropped onto the preview pixel it falls on, and the
+	**	preview pixel shows the average of what landed on it.
+	*/
+	std::vector<PreviewSum> sums((size_t)width * height, PreviewSum{0, 0, 0, 0});
+
 	Map.Reset_Iterator();
-
 	cptr = Map.Iterate();
-
-	SurfacePtr->Lock();
 	while (cptr != NULL) {
 		Cell cell = cptr->Fetch_CellID();
-		if (Map.In_Radar(cell)) {
+		if (Map.In_Local_Radar(cell, false)) {
 			unsigned char unknown = 0;
-			unsigned int lowcolor = Map[cell].Preview_Cell_Color(unknown, false);
-			Point2D pixel = Cell_To_Preview_Pixel(cell);
+			unsigned int packed = Map[cell].Preview_Cell_Color(unknown, false);
+			unsigned int terrain_packed = Map[cell].Preview_Cell_Color(unknown, true);
+			Point2D pos = Cell_To_Map_Pixel(cell);
 
-			int x = 2 * (pixel.X - minx);
-			int y = pixel.Y - miny;
+			/// A building or a high bridge paints the whole cell in one color.
+			bool const flat = (packed != terrain_packed) || cptr->IsUnderBridge;
 
 			bool hasradarcolor = false;
 			int level = 100;
@@ -176,6 +479,7 @@ void MapPreviewClass::Create_Preview(void)
 				OverlayTypeClass *optr = OverlayTypes[cptr->Overlay];
 				RGBClass rgb = optr->Get_Radar_Color(cptr->OverlayData);
 				if (optr->IsTiberium) {
+					// Tiberium shows through over the ground, thicker where the field is denser.
 					level = 75;
 					hasradarcolor = true;
 					radarcolor = DSurface::Build_Hicolor_Pixel(rgb.Get_Red(), rgb.Get_Green(), rgb.Get_Blue());
@@ -184,13 +488,17 @@ void MapPreviewClass::Create_Preview(void)
 					} else if (cptr->OverlayData < 5) {
 						level = 50;
 					}
-					lowcolor = DSurface::Blend_Pixel(radarcolor, lowcolor, level);
+				} else if (optr->Land == LAND_RAILROAD || optr->HeapID == OVERLAY_BRIDGE1 || optr->HeapID == OVERLAY_BRIDGE2 || optr->HeapID == OVERLAY_RAIL_BRIDGE1 || optr->HeapID == OVERLAY_RAIL_BRIDGE2 || (optr->HeapID >= OVERLAY_LOWBRIDGE_01 && optr->HeapID <= OVERLAY_LOWBRIDGE_28)) {
+					// Bridges and railways get a neutral span color, distinct from veins and house colors.
+					hasradarcolor = true;
+					radarcolor = DSurface::Build_Hicolor_Pixel(112, 106, 98);
+				} else if (optr->IsVeins || optr->IsVeinholeMonster || optr->HeapID == OVERLAY_VEINHOLE || optr->HeapID == OVERLAY_VEINHOLE_DUMMY) {
+					// The veinhole art has no usable radar color; use a fixed orange-brown that stays clear of the house colors.
+					hasradarcolor = true;
+					radarcolor = DSurface::Build_Hicolor_Pixel(140, 70, 25);
 				} else {
-					/*
-					 * Non-Tiberium overlays flag the cell as colored but never set
-					 * radarcolor, so the cell draws black on the preview.
-					 */
-					if (DSurface::Build_Hicolor_Pixel(rgb.Get_Red(), rgb.Get_Green(), rgb.Get_Blue()) != 0) {
+					radarcolor = DSurface::Build_Hicolor_Pixel(rgb.Get_Red(), rgb.Get_Green(), rgb.Get_Blue());
+					if (radarcolor != 0) {
 						hasradarcolor = true;
 					}
 				}
@@ -202,43 +510,96 @@ void MapPreviewClass::Create_Preview(void)
 					radarcolor = DSurface::Build_Hicolor_Pixel(optr->Class->RadarColor.Get_Red(), optr->Class->RadarColor.Get_Green(), optr->Class->RadarColor.Get_Blue());
 				}
 			}
-			/// The cell's low and high preview colors arrive packed into one value.
-			int highcolor = lowcolor & 0x0000FFFF;
-			lowcolor >>= 16;
-			if (hasradarcolor) {
-				if (level == 100) {
-					highcolor = radarcolor;
-					lowcolor = radarcolor;
-				} else {
-					highcolor = DSurface::Blend_Pixel(radarcolor, highcolor, level);
-					lowcolor = DSurface::Blend_Pixel(radarcolor, lowcolor, level);
+
+			RGBClass const overlay_rgb = DSurface::Deconstruct_Hicolor_Pixel(radarcolor);
+			int const relief = Preview_Relief_Percent(cptr);
+
+			RGBClass const lowrgb = DSurface::Deconstruct_Hicolor_Pixel((int)(packed >> 16));
+			RGBClass const highrgb = DSurface::Deconstruct_Hicolor_Pixel((int)(packed & 0xFFFF));
+
+			IsoTileRecord const * record = (!flat && have_palette) ? cptr->Terrain_Art() : NULL;
+			unsigned char const * art = (record != NULL) ? (unsigned char const *)(record + 1) : NULL;
+
+			for (int py = 0; py < art_h; py++) {
+				int const rowwidth = Iso_Art_Row_Width(py);
+				int const start = (art_w - rowwidth) / 2;
+				for (int i = 0; i < rowwidth; i++) {
+					int const px = start + i;
+					int r;
+					int g;
+					int b;
+					if (flat) {
+						r = lowrgb.Get_Red();
+						g = lowrgb.Get_Green();
+						b = lowrgb.Get_Blue();
+					} else if (art != NULL) {
+						int const index = art[rowbase[py] + i];
+						r = palette_r[index];
+						g = palette_g[index];
+						b = palette_b[index];
+					} else {
+						RGBClass const & pick = (px < art_w / 2) ? lowrgb : highrgb;
+						r = pick.Get_Red();
+						g = pick.Get_Green();
+						b = pick.Get_Blue();
+					}
+
+					if (hasradarcolor) {
+						if (level == 100) {
+							r = overlay_rgb.Get_Red();
+							g = overlay_rgb.Get_Green();
+							b = overlay_rgb.Get_Blue();
+						} else {
+							r = (overlay_rgb.Get_Red() * level + r * (100 - level)) / 100;
+							g = (overlay_rgb.Get_Green() * level + g * (100 - level)) / 100;
+							b = (overlay_rgb.Get_Blue() * level + b * (100 - level)) / 100;
+						}
+					}
+
+					if (relief != 0) {
+						r = Shade_Preview_Channel(r, relief);
+						g = Shade_Preview_Channel(g, relief);
+						b = Shade_Preview_Channel(b, relief);
+					}
+
+					int const ux = ((pos.X - art_w / 2 + px - minx) * scale) / 24;
+					int const uy = ((pos.Y - art_h / 2 + py - miny) * scale) / 24;
+					if (ux >= 0 && ux < width && uy >= 0 && uy < height) {
+						PreviewSum & sum = sums[(size_t)uy * width + ux];
+						sum.R += r;
+						sum.G += g;
+						sum.B += b;
+						sum.N++;
+					}
 				}
 			}
-
-			SurfacePtr->Put_Pixel_Clip(Point2D(x, y), lowcolor, SurfacePtr->Get_Rect());
-			SurfacePtr->Put_Pixel_Clip(Point2D(x + 1, y), highcolor, SurfacePtr->Get_Rect());
-
-			minx = originx;
-			miny = originy;
 		}
 		cptr = Map.Iterate();
 	}
 
-	for (int i = 0; i < MAX_PLAYERS; i++) {
-		if (Scen->Is_Valid_Waypoint(i)) {
-			Cell cell = Scen->Get_Waypoint_Cell(i);
-			Point2D pixel = Cell_To_Preview_Pixel(cell);
-			Rect rect;
-			rect.X = 2 * (pixel.X - minx) - 1;
-			rect.Y = pixel.Y - miny - 1;
-			rect.Width = 4;
-			rect.Height = 4;
-			SurfacePtr->Fill_Rect(SurfacePtr->Get_Rect(), rect, DSurface::Build_Hicolor_Pixel(240, 0, 0));
-			miny = originy;
+	SurfacePtr->Lock();
+	for (int y = 0; y < height; y++) {
+		for (int x = 0; x < width; x++) {
+			PreviewSum const & sum = sums[(size_t)y * width + x];
+			if (sum.N > 0) {
+				SurfacePtr->Put_Pixel(Point2D(x, y), DSurface::Build_Hicolor_Pixel(sum.R / sum.N, sum.G / sum.N, sum.B / sum.N));
+			}
 		}
 	}
-
 	SurfacePtr->Unlock();
+
+	for (int i = 0; i < MAX_PREVIEW_WAYPOINTS; i++) {
+		Waypoints[i].Valid = false;
+	}
+	for (int i = 0; i < MAX_PLAYERS && i < MAX_PREVIEW_WAYPOINTS; i++) {
+		if (Scen->Is_Valid_Waypoint(i)) {
+			Cell cell = Scen->Get_Waypoint_Cell(i);
+			Point2D pos = Cell_To_Map_Pixel(cell);
+			Waypoints[i].NormX = (((float)((pos.X - minx) * scale) / 24.0f) + 0.5f) / (float)width;
+			Waypoints[i].NormY = (((float)((pos.Y - miny) * scale) / 24.0f) + 0.5f) / (float)height;
+			Waypoints[i].Valid = true;
+		}
+	}
 }
 
 
@@ -253,11 +614,16 @@ bool MapPreviewClass::Write_INI(CCINIClass & ini)
 	static char const * const PREVIEW = "Preview";
 	static char const * const PREVIEWPACK = "PreviewPack";
 
-	bool created = false;
-	if (SurfacePtr == NULL) {
-		Create_Preview();
-		created = true;
+	/*
+	**	Map files carry the original sized picture, so a larger preview is rendered again at that size.
+	*/
+	if (SurfacePtr == NULL || Scale != 1) {
+		MapPreviewClass original;
+		original.Create_Preview(1, false);
+		return(original.Write_INI(ini));
 	}
+
+	bool created = false;
 
 	ini.Clear(PREVIEW);
 
@@ -329,6 +695,8 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 		unsigned char rgb[3] = {0,0,0};
 		SurfacePtr->Lock();
 
+		std::vector<Point2D> raw_red_pts;
+		std::vector<unsigned char> black_mask(SurfacePtr->Get_Width() * SurfacePtr->Get_Height(), 0);
 		for (int y = 0; y < SurfacePtr->Get_Height(); y++) {
 			for (int x = 0; x < SurfacePtr->Get_Width(); x++) {
 				if (uncomp.Get(rgb, sizeof(rgb)) != sizeof(rgb)) {
@@ -338,13 +706,237 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 					return(false);
 				}
 				SurfacePtr->Put_Pixel(Point2D(x,y), DSurface::Build_Hicolor_Pixel(rgb[0], rgb[1], rgb[2]));
+				if (rgb[0] == 0 && rgb[1] == 0 && rgb[2] == 0) {
+					black_mask[y * SurfacePtr->Get_Width() + x] = 1;
+				}
+				// Detect raw red start position marker pixels baked into PreviewPack
+				// Pure red start marker dots from Westwood map editor are saturated red
+				if (rgb[0] >= 180 && rgb[1] <= 55 && rgb[2] <= 55) {
+					raw_red_pts.push_back(Point2D(x, y));
+				}
 			}
 		}
 
 		SurfacePtr->Unlock();
 		AlternateSurface->Unlock();
+		AlternateSurface->Unlock();
+
+		// Stored previews bake veinholes, bridges and railways in as pure black. Chunky blobs are
+		// veinholes, thin runs are spans, and black joined to the image border is background.
+		{
+			int const w = SurfacePtr->Get_Width();
+			int const h = SurfacePtr->Get_Height();
+			auto is_black = [&](int bx, int by) { return(bx >= 0 && by >= 0 && bx < w && by < h && black_mask[by * w + bx] != 0); };
+
+			std::vector<unsigned char> background(w * h, 0);
+			std::vector<int> pending;
+			for (int by = 0; by < h; by++) {
+				for (int bx = 0; bx < w; bx++) {
+					if ((bx == 0 || by == 0 || bx == w - 1 || by == h - 1) && is_black(bx, by)) {
+						background[by * w + bx] = 1;
+						pending.push_back(by * w + bx);
+					}
+				}
+			}
+			while (!pending.empty()) {
+				int const at = pending.back();
+				pending.pop_back();
+				int const ax = at % w;
+				int const ay = at / w;
+				int const step_x[4] = { 1, -1, 0, 0 };
+				int const step_y[4] = { 0, 0, 1, -1 };
+				for (int n = 0; n < 4; n++) {
+					int const nx = ax + step_x[n];
+					int const ny = ay + step_y[n];
+					if (is_black(nx, ny) && !background[ny * w + nx]) {
+						background[ny * w + nx] = 1;
+						pending.push_back(ny * w + nx);
+					}
+				}
+			}
+
+			std::vector<unsigned char> vein(w * h, 0);
+			for (int by = 0; by < h; by++) {
+				for (int bx = 0; bx < w; bx++) {
+					bool core = true;
+					for (int dy = -1; dy <= 1 && core; dy++) {
+						for (int dx = -1; dx <= 1; dx++) {
+							if (!is_black(bx + dx, by + dy)) {
+								core = false;
+								break;
+							}
+						}
+					}
+					if (core) {
+						for (int dy = -1; dy <= 1; dy++) {
+							for (int dx = -1; dx <= 1; dx++) {
+								vein[(by + dy) * w + bx + dx] = 1;
+							}
+						}
+					}
+				}
+			}
+
+			int const vein_color = DSurface::Build_Hicolor_Pixel(140, 70, 25);
+			int const span_color = DSurface::Build_Hicolor_Pixel(112, 106, 98);
+			SurfacePtr->Lock();
+			for (int by = 0; by < h; by++) {
+				for (int bx = 0; bx < w; bx++) {
+					if (is_black(bx, by) && !background[by * w + bx]) {
+						SurfacePtr->Put_Pixel(Point2D(bx, by), vein[by * w + bx] ? vein_color : span_color);
+					}
+				}
+			}
+			SurfacePtr->Unlock();
+		}
+
+		// Cluster connected red pixels into start position dots
+		struct DetectedDot {
+			float cx;
+			float cy;
+			int count;
+			bool matched;
+		};
+		std::vector<DetectedDot> red_dots;
+		std::vector<bool> pt_used(raw_red_pts.size(), false);
+		for (size_t i = 0; i < raw_red_pts.size(); i++) {
+			if (pt_used[i]) continue;
+			pt_used[i] = true;
+			std::vector<size_t> cluster;
+			cluster.push_back(i);
+			size_t qhead = 0;
+			while (qhead < cluster.size()) {
+				size_t curr = cluster[qhead++];
+				Point2D p1 = raw_red_pts[curr];
+				for (size_t j = 0; j < raw_red_pts.size(); j++) {
+					if (!pt_used[j]) {
+						Point2D p2 = raw_red_pts[j];
+						if (std::abs(p1.X - p2.X) <= 3 && std::abs(p1.Y - p2.Y) <= 3) {
+							pt_used[j] = true;
+							cluster.push_back(j);
+						}
+					}
+				}
+			}
+			if (cluster.size() >= 1) {
+				double sx = 0, sy = 0;
+				for (size_t c : cluster) {
+					sx += raw_red_pts[c].X;
+					sy += raw_red_pts[c].Y;
+				}
+				DetectedDot dot;
+				dot.cx = (float)(sx / cluster.size());
+				dot.cy = (float)(sy / cluster.size());
+				dot.count = (int)cluster.size();
+				dot.matched = false;
+				red_dots.push_back(dot);
+			}
+		}
+
+		Rect map_size = ini.Get_Rect("Map", "Size", Rect(0, 0, 100, 100));
+		Rect local_size = ini.Get_Rect("Map", "LocalSize", map_size);
+		int lx = local_size.X;
+		int ly = local_size.Y;
+		int lw = local_size.Width > 0 ? local_size.Width : 100;
+		int lh = local_size.Height > 0 ? local_size.Height : 100;
+		int mw = map_size.Width > 0 ? map_size.Width : 100;
+
+		// Exact isometric bounds of the playable LocalRect within cell space (px - py and px + py)
+		float const min_d = (float)(2 * lx - mw);
+		float const max_d = (float)(2 * (lx + lw) - mw);
+		float const min_sum = (float)(mw + 2 * ly);
+		float const max_sum = (float)(mw + 2 * (ly + lh));
+		float const span_d = (max_d > min_d) ? (max_d - min_d) : 1.0f;
+		float const span_sum = (max_sum > min_sum) ? (max_sum - min_sum) : 1.0f;
+
+		struct WpInfo {
+			int cell_x;
+			int cell_y;
+			bool valid;
+		};
+		WpInfo wp_info[MAX_PREVIEW_WAYPOINTS];
+
+		for (int i = 0; i < MAX_PREVIEW_WAYPOINTS; i++) {
+			Waypoints[i].Valid = false;
+			wp_info[i].valid = false;
+			char key[16];
+			sprintf(key, "%d", i);
+			int val = ini.Get_Int("Waypoints", key, -1);
+			if (val > 0) {
+				wp_info[i].cell_x = val % 1000;
+				wp_info[i].cell_y = val / 1000;
+				wp_info[i].valid = true;
+			}
+		}
+
+		int const sw = SurfacePtr->Get_Width();
+		int const sh = SurfacePtr->Get_Height();
+		float const fsw = (sw > 0) ? (float)sw : 1.0f;
+		float const fsh = (sh > 0) ? (float)sh : 1.0f;
+
+		float exp_nx[MAX_PREVIEW_WAYPOINTS];
+		float exp_ny[MAX_PREVIEW_WAYPOINTS];
+		bool wp_matched[MAX_PREVIEW_WAYPOINTS] = { false };
+
+		for (int i = 0; i < MAX_PREVIEW_WAYPOINTS; i++) {
+			if (wp_info[i].valid) {
+				float const d = (float)(wp_info[i].cell_x - wp_info[i].cell_y);
+				float const sum = (float)(wp_info[i].cell_x + wp_info[i].cell_y);
+				exp_nx[i] = std::clamp((d - min_d) / span_d, 0.0f, 1.0f);
+				exp_ny[i] = std::clamp((sum - min_sum) / span_sum, 0.0f, 1.0f);
+			} else {
+				exp_nx[i] = 0.5f;
+				exp_ny[i] = 0.5f;
+			}
+		}
+
+		// When baked red dots exist, match valid waypoints to nearby detected dots (within search radius)
+		if (!red_dots.empty()) {
+			while (true) {
+				int best_wp = -1;
+				int best_dot = -1;
+				float best_dist_sq = 0.0036f; // search radius ~6% of preview dimension (~15 preview pixels)
+
+				for (int i = 0; i < MAX_PREVIEW_WAYPOINTS; i++) {
+					if (!wp_info[i].valid || wp_matched[i]) continue;
+
+					for (size_t d = 0; d < red_dots.size(); d++) {
+						if (red_dots[d].matched || red_dots[d].count < 3) continue;
+						float dot_nx = (red_dots[d].cx + 0.5f) / fsw;
+						float dot_ny = (red_dots[d].cy + 0.5f) / fsh;
+						float dx = dot_nx - exp_nx[i];
+						float dy = dot_ny - exp_ny[i];
+						float dist_sq = dx * dx + dy * dy;
+						if (dist_sq < best_dist_sq) {
+							best_dist_sq = dist_sq;
+							best_wp = i;
+							best_dot = (int)d;
+						}
+					}
+				}
+
+				if (best_wp < 0 || best_dot < 0) {
+					break;
+				}
+
+				red_dots[best_dot].matched = true;
+				wp_matched[best_wp] = true;
+				Waypoints[best_wp].NormX = (red_dots[best_dot].cx + 0.5f) / fsw;
+				Waypoints[best_wp].NormY = (red_dots[best_dot].cy + 0.5f) / fsh;
+				Waypoints[best_wp].Valid = true;
+			}
+		}
+
+		// If a waypoint had no matching baked red dot, use its exact projected position
+		for (int i = 0; i < MAX_PREVIEW_WAYPOINTS; i++) {
+			if (!wp_info[i].valid || wp_matched[i]) continue;
+
+			Waypoints[i].NormX = std::clamp(exp_nx[i], 0.05f, 0.95f);
+			Waypoints[i].NormY = std::clamp(exp_ny[i], 0.05f, 0.95f);
+			Waypoints[i].Valid = true;
+		}
 	}
-	AlternateSurface->Unlock();
+
 	return(true);
 }
 
@@ -358,6 +950,32 @@ bool MapPreviewClass::Read_INI(CCINIClass const & ini)
 /// <returns>bool; Was the preview picture loaded?</returns>
 bool MapPreviewClass::Read_PCX_Preview(char const * filename)
 {
+	/*
+	**	A full-color copy with the start markers sits beside the picture file when the map generator
+	**	made it. It is only trusted if it is not older than the picture file it belongs to.
+	*/
+	char sidecar[MAX_PATH];
+	_snprintf(sidecar, sizeof(sidecar), "%s.pv4", filename);
+	sidecar[sizeof(sidecar) - 1] = '\0';
+	WIN32_FILE_ATTRIBUTE_DATA sideinfo;
+	WIN32_FILE_ATTRIBUTE_DATA pcxinfo;
+	if (GetFileAttributesExA(sidecar, GetFileExInfoStandard, &sideinfo)) {
+		bool fresh = true;
+		if (GetFileAttributesExA(filename, GetFileExInfoStandard, &pcxinfo)) {
+			ULARGE_INTEGER side;
+			ULARGE_INTEGER pcx;
+			side.LowPart = sideinfo.ftLastWriteTime.dwLowDateTime;
+			side.HighPart = sideinfo.ftLastWriteTime.dwHighDateTime;
+			pcx.LowPart = pcxinfo.ftLastWriteTime.dwLowDateTime;
+			pcx.HighPart = pcxinfo.ftLastWriteTime.dwHighDateTime;
+			// File times count 100 nanosecond steps; allow the picture file to be up to 10 seconds newer.
+			fresh = side.QuadPart + 100000000ULL >= pcx.QuadPart;
+		}
+		if (fresh && Read_Raw(sidecar)) {
+			return(true);
+		}
+	}
+
 	CCFileClass file(filename);
 
 	if (file.Is_Available()) {
@@ -390,6 +1008,10 @@ bool MapPreviewClass::Read_PCX_Preview(char const * filename)
 /// <returns>bool; Was a preview image recovered from the file?</returns>
 bool MapPreviewClass::Read_INI_Preview(char const * filename)
 {
+	if (Read_Cache(filename)) {
+		return(true);
+	}
+
 	CCFileClass file(filename);
 	if (file.Is_Available() && file.Open(FileClass::READ)) {
 		int percent_load = 0;
@@ -411,11 +1033,15 @@ bool MapPreviewClass::Read_INI_Preview(char const * filename)
 			file.Read(buffer, length);
 			buffer[length] = '\0';
 
-			char * section = strstr(buffer, "[Map]");
-			if (section != NULL) {
-				section[0] = '\0';
+			char * section = strstr(buffer, "[IsoMapPack");
+			if (section == NULL) section = strstr(buffer, "[MapPack");
+			if (section == NULL) section = strstr(buffer, "[OverlayPack");
+			if (section != NULL || percent_load >= 100) {
+				if (section != NULL) {
+					section[0] = '\0';
+				}
 				CCINIClass ini;
-				BufferStraw straw(buffer, section - buffer - 1);
+				BufferStraw straw(buffer, (section != NULL) ? (section - buffer - 1) : length);
 				ini.Load(straw, false);
 				bool result = Read_INI(ini);
 				delete [] buffer;
@@ -425,6 +1051,309 @@ bool MapPreviewClass::Read_INI_Preview(char const * filename)
 		delete [] buffer;
 	}
 	return(false);
+}
+
+
+// Bump this whenever the preview renderer changes so that old cached pictures are rebuilt.
+static int const PREVIEW_CACHE_VERSION = 5;
+
+int MapPreviewClass::Cache_Version(void)
+{
+	return(PREVIEW_CACHE_VERSION);
+}
+
+/// <summary>
+/// Works out where the cached preview of a scenario file lives.
+/// The name is keyed by the scenario file name and its size, so an edited map gets a fresh picture.
+/// </summary>
+static bool Preview_Cache_Path(char const * filename, char * path, int size)
+{
+	if (filename == NULL || filename[0] == '\0') {
+		return(false);
+	}
+
+	long length = 0;
+	CCFileClass file(filename);
+	if (!file.Is_Available() || !file.Open(FileClass::READ)) {
+		return(false);
+	}
+	length = (long)file.Size();
+	file.Close();
+
+	char const * base = filename;
+	for (char const * scan = filename; *scan != '\0'; scan++) {
+		if (*scan == '\\' || *scan == '/') {
+			base = scan + 1;
+		}
+	}
+
+	char name[96];
+	strncpy(name, base, sizeof(name) - 1);
+	name[sizeof(name) - 1] = '\0';
+	strupr(name);
+	for (char * scan = name; *scan != '\0'; scan++) {
+		if (!isalnum((unsigned char)*scan) && *scan != '.' && *scan != '_' && *scan != '-') {
+			*scan = '_';
+		}
+	}
+
+	_snprintf(path, size, "Cache\\Previews\\%s_%ld_v%d.pvw", name, length, PREVIEW_CACHE_VERSION);
+	path[size - 1] = '\0';
+	return(true);
+}
+
+
+/// <summary>
+/// Loads the cached full-fidelity preview of a scenario file, if one was filed away earlier.
+/// </summary>
+/// <param name="filename">The scenario file the preview belongs to.</param>
+/// <returns>bool; Was a cached picture found and loaded?</returns>
+bool MapPreviewClass::Read_Cache(char const * filename)
+{
+	char path[MAX_PATH];
+	if (!Preview_Cache_Path(filename, path, sizeof(path))) {
+		return(false);
+	}
+	return(Read_Raw(path));
+}
+
+
+/// <summary>
+/// Loads a full-color preview file written by Write_Raw, with its start position markers.
+/// </summary>
+/// <param name="path">The preview file to load.</param>
+/// <returns>bool; Was the picture loaded?</returns>
+bool MapPreviewClass::Read_Raw(char const * path)
+{
+	FILE * fp = fopen(path, "rb");
+	if (fp == NULL) {
+		return(false);
+	}
+
+	char magic[4];
+	int width = 0;
+	int height = 0;
+	WaypointMarker markers[MAX_PREVIEW_WAYPOINTS];
+	bool ok = fread(magic, 4, 1, fp) == 1 && memcmp(magic, "OPV1", 4) == 0 &&
+		fread(&width, sizeof(width), 1, fp) == 1 && fread(&height, sizeof(height), 1, fp) == 1 &&
+		width > 0 && width <= 8192 && height > 0 && height <= 8192 &&
+		fread(markers, sizeof(markers), 1, fp) == 1;
+
+	std::vector<unsigned short> pixels;
+	if (ok) {
+		pixels.resize((size_t)width * height);
+		ok = fread(pixels.data(), sizeof(unsigned short), pixels.size(), fp) == pixels.size();
+	}
+	fclose(fp);
+	if (!ok) {
+		return(false);
+	}
+
+	if (SurfacePtr != NULL) {
+		delete SurfacePtr;
+		SurfacePtr = NULL;
+	}
+	SurfacePtr = new DSurface(width, height);
+	if (SurfacePtr->Bytes_Per_Pixel() != 2) {
+		delete SurfacePtr;
+		SurfacePtr = NULL;
+		return(false);
+	}
+
+	unsigned char * base = (unsigned char *)SurfacePtr->Lock();
+	if (base == NULL) {
+		delete SurfacePtr;
+		SurfacePtr = NULL;
+		return(false);
+	}
+	int stride = SurfacePtr->Stride();
+	for (int y = 0; y < height; y++) {
+		memcpy(base + y * stride, &pixels[(size_t)y * width], width * sizeof(unsigned short));
+	}
+	SurfacePtr->Unlock();
+
+	memcpy(Waypoints, markers, sizeof(Waypoints));
+	Scale = PREVIEW_SCALE;
+	return(true);
+}
+
+
+/// <summary>
+/// Files this rendered preview away in the preview cache.
+/// </summary>
+/// <param name="filename">The scenario file the preview belongs to.</param>
+/// <returns>bool; Is the picture now in the cache?</returns>
+bool MapPreviewClass::Write_Cache(char const * filename) const
+{
+	if (SurfacePtr == NULL || SurfacePtr->Bytes_Per_Pixel() != 2) {
+		return(false);
+	}
+
+	char path[MAX_PATH];
+	if (!Preview_Cache_Path(filename, path, sizeof(path))) {
+		return(false);
+	}
+	if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
+		return(true);
+	}
+
+	CreateDirectoryA("Cache", NULL);
+	CreateDirectoryA("Cache\\Previews", NULL);
+	return(Write_Raw(path));
+}
+
+
+/// <summary>
+/// Writes this preview to a file in full color, together with its start position markers.
+/// Paletted picture files cannot hold either, so random maps keep a copy like this beside theirs.
+/// </summary>
+/// <param name="path">The file to write.</param>
+/// <returns>bool; Was the file written?</returns>
+bool MapPreviewClass::Write_Raw(char const * path) const
+{
+	if (SurfacePtr == NULL || SurfacePtr->Bytes_Per_Pixel() != 2) {
+		return(false);
+	}
+
+	FILE * fp = fopen(path, "wb");
+	if (fp == NULL) {
+		return(false);
+	}
+
+	int width = SurfacePtr->Get_Width();
+	int height = SurfacePtr->Get_Height();
+	fwrite("OPV1", 4, 1, fp);
+	fwrite(&width, sizeof(width), 1, fp);
+	fwrite(&height, sizeof(height), 1, fp);
+	fwrite(Waypoints, sizeof(Waypoints), 1, fp);
+
+	bool ok = true;
+	unsigned char const * base = (unsigned char const *)SurfacePtr->Lock();
+	if (base != NULL) {
+		int stride = SurfacePtr->Stride();
+		for (int y = 0; y < height; y++) {
+			if (fwrite(base + y * stride, sizeof(unsigned short), width, fp) != (size_t)width) {
+				ok = false;
+				break;
+			}
+		}
+		SurfacePtr->Unlock();
+	} else {
+		ok = false;
+	}
+	fclose(fp);
+
+	if (!ok) {
+		DeleteFileA(path);
+	}
+	return(ok);
+}
+
+
+/// <summary>
+/// Renders the map that is loaded right now and files the picture in the preview cache.
+/// Call this once a scenario has been read in, so the pickers can show it at full fidelity next time.
+/// </summary>
+/// <param name="filename">The scenario file that was loaded.</param>
+void MapPreviewClass::Cache_Loaded_Map(char const * filename)
+{
+	char path[MAX_PATH];
+	if (!Preview_Cache_Path(filename, path, sizeof(path)) || GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
+		return;
+	}
+
+	MapPreviewClass preview;
+	preview.Create_Preview();
+	preview.Write_Cache(filename);
+}
+
+
+/// <summary>
+/// Renders a full-fidelity preview for every multiplayer map that does not have one yet.
+/// This runs once per renderer version, when the skirmish setup is first opened after an update,
+/// so the pickers show the new previews for existing maps without any of them being played. A
+/// head to head game is set up for the loads, since every map seats at least two, and the
+/// setup is cleared again afterwards. Each load clears the game state before it starts.
+/// </summary>
+void MapPreviewClass::Render_Missing_Previews(void)
+{
+	char marker[MAX_PATH];
+	_snprintf(marker, sizeof(marker), "Cache\\Previews\\all_v%d.done", PREVIEW_CACHE_VERSION);
+	marker[sizeof(marker) - 1] = '\0';
+	if (GetFileAttributesA(marker) != INVALID_FILE_ATTRIBUTES || Session.Type != GAME_SKIRMISH) {
+		return;
+	}
+
+	// The marker is written first, so that a map that cannot be loaded never makes this run again.
+	CreateDirectoryA("Cache", NULL);
+	CreateDirectoryA("Cache\\Previews", NULL);
+	FILE * done = fopen(marker, "wb");
+	if (done == NULL) {
+		return;
+	}
+	fclose(done);
+
+	/*
+	**	Work out which maps have no preview yet, so that nothing is touched if there are none.
+	*/
+	std::vector<int> missing;
+	for (int index = 0; index < Session.Scenarios.Count(); index++) {
+		char const * filename = Session.Scenarios[index]->Get_Filename();
+		if (filename == NULL || stricmp(filename, RANDOM_MAP_FILE_NAME) == 0 || !CCFileClass(filename).Is_Available()) {
+			continue;
+		}
+
+		char path[MAX_PATH];
+		if (Preview_Cache_Path(filename, path, sizeof(path)) && GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
+			missing.push_back(index);
+		}
+	}
+	if (missing.empty()) {
+		return;
+	}
+
+	Enter_Play_Display_Mode();
+
+	Clear_Vector(&Session.Players);
+	Clear_Vector(&Session.Computers);
+
+	NodeNameType * human = new NodeNameType;
+	strcpy(human->Name, "Player");
+	human->Player.House = Session.House;
+	human->Player.Color = Session.ColorIdx;
+	human->Player.SpawnChoice = -1;
+	human->Player.ProcessTime = -1;
+	human->Player.IsObserver = false;
+	human->Player.AlliesMask = 0;
+	Session.Players.Add(human);
+
+	NodeNameType * bot = new NodeNameType;
+	strcpy(bot->Name, "Medium Enemy 1");
+	bot->Player.Handicap = DIFF_NORMAL;
+	bot->Player.House = -1;
+	bot->Player.Color = (Session.ColorIdx == 0) ? 1 : 0;
+	bot->Player.SpawnChoice = -1;
+	bot->Player.ProcessTime = -1;
+	bot->Player.IsObserver = false;
+	bot->Player.AlliesMask = 0;
+	Session.Computers.Add(bot);
+
+	int const old_ai_players = Session.Options.AIPlayers;
+	Session.Options.AIPlayers = 1;
+
+	for (int entry : missing) {
+		char const * filename = Session.Scenarios[entry]->Get_Filename();
+		DebugString("Rendering preview for %s\n", filename);
+		if (Read_Scenario(filename)) {
+			Cache_Loaded_Map(filename);
+		}
+	}
+
+	Session.Options.AIPlayers = old_ai_players;
+	Clear_Vector(&Session.Players);
+	Clear_Vector(&Session.Computers);
+
+	Enter_Menu_Display_Mode();
 }
 
 
@@ -449,7 +1378,7 @@ unsigned * MapPreviewClass::Create_Paletted_Preview(int colorcount, int & size)
 		return(NULL);
 	}
 
-	DSurface surf(SurfacePtr->Get_Width() / 2, SurfacePtr->Get_Height() / 2);
+	DSurface surf(SurfacePtr->Get_Width() / (2 * Scale), SurfacePtr->Get_Height() / (2 * Scale));
 	surf.Blit_From(surf.Get_Rect(), *SurfacePtr, SurfacePtr->Get_Rect(), false, false);
 
 	int *counts = new int[4096];

@@ -1,0 +1,14 @@
+; Chem Spray Infantry weapon: short-range green liquid stream.
+; UseFireParticles draws ChemSpraySys (rules.ini; CHEMFLAM.SHP = flamethrower jet recoloured green).
+; The instant Invisible hit applies the Chemical warhead: damage + CHEMSPLT green splash at impact.
+; (Engine: UseFireParticles no longer zeroes the hit's damage; FireballLauncher has Damage=0 so is unchanged.)
+[ChemSpray]
+Damage=30
+ROF=30
+Range=3
+Projectile=Invisible
+Speed=100
+Warhead=Chemical
+Report=FLAMTNK1
+UseFireParticles=yes
+AttachedParticleSystem=ChemSpraySys

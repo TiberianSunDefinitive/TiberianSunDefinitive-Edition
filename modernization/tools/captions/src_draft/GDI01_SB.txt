@@ -1,0 +1,4 @@
+# GDI01_SB  (7.7s)  sources: MOVIES01/GDI01_SB.VQA
+0.56 1.22 | | It's Nod, sir.
+1.70 2.64 | | They came out of nowhere.
+3.20 6.56 | | We have to get back to the base and rebuild the refinery and barracks before they hit us again.

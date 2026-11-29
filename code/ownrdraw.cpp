@@ -39,6 +39,7 @@
 #include "rgb.h"
 #include "rules.h"
 #include "session.h"
+#include "spawner.h"
 #include "srfcache.h"
 #include "theme.h"
 #include "voc.h"
@@ -116,7 +117,7 @@ LRESULT CALLBACK ProgressBarCtrlProc(HWND window, UINT message, WPARAM wparam, L
 LRESULT CALLBACK TrackBarCtrlProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 LRESULT CALLBACK GroupBoxCtrlProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 LRESULT CALLBACK HotkeyCtrlProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-LRESULT CALLBACK Custom_Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+INT_PTR CALLBACK Custom_Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 
 BOOL CALLBACK ODRemoveFromDict(HWND window, LPARAM);
 int WINAPI ODUpdateWindowRect(HWND window, RECT *rect);
@@ -154,7 +155,7 @@ OwnerDraw::CellData::CellData(void)
 /// <returns>Returns with the handle itself, taken as an unsigned value.</returns>
 unsigned int Hash_HWND(HWND &key)
 {
-	return(*(unsigned int*)&key);
+	return((unsigned int)(uintptr_t)key);
 }
 
 
@@ -166,7 +167,7 @@ unsigned int Hash_HWND(HWND &key)
 /// <returns>Returns with the hash value formed from the window and the message.</returns>
 unsigned int Hash_CtrlMsg(CtrlMsgData &key)
 {
-	return((unsigned int)((int)key.message * (int)key.window));
+	return((unsigned int)((int)key.message * (int)(uintptr_t)key.window));
 }
 
 
@@ -873,7 +874,7 @@ BOOL CALLBACK InitializeCtrl(HWND window, LPARAM lparam)
 		customProc = DefaultCtrlProc;
 	}
 
-	WNDPROC originalProc = (WNDPROC)SetWindowLong(window, GWL_WNDPROC, (LONG)CtrlProc);
+	WNDPROC originalProc = (WNDPROC)SetWindowLongPtr(window, GWLP_WNDPROC, (LONG_PTR)CtrlProc);
 
 	if (!CustomWndProcs.contains(window)) {
 		CustomWndProcs.add(window, customProc);
@@ -1615,7 +1616,7 @@ static LRESULT CALLBACK CtrlProc_Internal(HWND window, UINT message, WPARAM wpar
 			 */
 			owner = window;
 			while (owner != NULL) {
-				if (GetWindowLong(owner, DWL_DLGPROC) != 0) {
+				if (GetWindowLongPtr(owner, DWLP_DLGPROC) != 0) {
 					break;
 				}
 				owner = GetParent(owner);
@@ -1705,7 +1706,7 @@ static LRESULT CALLBACK CtrlProc_Internal(HWND window, UINT message, WPARAM wpar
 					if (sibling == NULL) {
 						break;
 					}
-					if (GetWindowLong(sibling, DWL_DLGPROC)) {
+					if (GetWindowLongPtr(sibling, DWLP_DLGPROC)) {
 						Rect sibling_rect;
 						Get_Display_Rect(sibling, (LPRECT)&sibling_rect);
 						RECT intersect;
@@ -1727,7 +1728,7 @@ cleanup:
 	ctrlmessages.remove(key);
 
 	if (is_paint) {
-		if (GetWindowLong(window, DWL_DLGPROC)) {
+		if (GetWindowLongPtr(window, DWLP_DLGPROC)) {
 			if (num_rect_updates > 1) {
 				data->animState = 2;
 			}
@@ -1747,7 +1748,7 @@ cleanup:
 				screen_rect.Width = max_update_rect.x - min_update_rect.x;
 				screen_rect.Height = max_update_rect.y - min_update_rect.y;
 
-				if (GetWindowLong(window, DWL_DLGPROC) && data->animState == 1) {
+				if (GetWindowLongPtr(window, DWLP_DLGPROC) && data->animState == 1) {
 
 					/*
 					 * Animated dialog reveal -- the screen wipes open from the
@@ -3302,6 +3303,9 @@ LRESULT CALLBACK ListBoxCtrlProc(HWND window, UINT message, WPARAM wparam, LPARA
 
 	WinData * data = NULL;
 	ODWinData.getPointer(window, &data);
+	if (data == NULL) {
+		return(DefWindowProc(window, message, wparam, lparam));
+	}
 
 	int scrollbar_width = 2 * ODBorderThickness + 18;
 
@@ -3334,7 +3338,7 @@ LRESULT CALLBACK ListBoxCtrlProc(HWND window, UINT message, WPARAM wparam, LPARA
 		}
 		needs_scrollbar = (count * item_height > client_rect.bottom - client_rect.top);
 		max_position = count - (client_rect.bottom - client_rect.top) / item_height;
-		if ((unsigned int)data->attachedWindow > 1) {
+		if ((UINT_PTR)data->attachedWindow > 1) {
 			SCROLLINFO info;
 			info.fMask = SIF_RANGE | SIF_POS;
 			info.nMin = 0;
@@ -3526,7 +3530,7 @@ LRESULT CALLBACK ListBoxCtrlProc(HWND window, UINT message, WPARAM wparam, LPARA
 		}
 
 		case WM_SIZE: {
-			if ((int)data->attachedWindow > 1) {
+			if ((INT_PTR)data->attachedWindow > 1) {
 				RECT parent_display;
 				Get_Display_Rect(GetParent(window), &parent_display);
 				Rect win_display;
@@ -4024,7 +4028,7 @@ LRESULT CALLBACK ListBoxCtrlProc(HWND window, UINT message, WPARAM wparam, LPARA
 	if (needs_scrollbar == 1) {
 		if (data->attachedWindow == NULL) {
 			data->attachedWindow = (HWND)1;
-			GetWindowLong(window, GWL_WNDPROC);
+			GetWindowLongPtr(window, GWLP_WNDPROC);
 			parent = GetParent(window);
 			RECT parent_display;
 			Get_Display_Rect(parent, &parent_display);
@@ -5950,7 +5954,7 @@ void ODDrawCharRemap(Surface & dst_surf, const char *text, int max_chars, Rect c
 				int src_y = (glyph / chars_per_row) * cell_h;
 
 				int src_y_end = src_y + cell_h;
-				int src_delta = src_i - src_a;
+				ptrdiff_t src_delta = src_i - src_a;
 				unsigned char *alpha_col = src_a + (src_y * src_stride + src_x);
 				unsigned char *dst_col = dst + 2 * (dst_stride * draw_rect.Y + x);
 
@@ -6032,6 +6036,12 @@ bool ODGetFontMetrics(char const * font_name, FontMetrics * metrics)
 
 	char * basePtr = (char *)surf->Lock();
 	int stride = surf->Stride();
+	if (basePtr == NULL || stride <= 0) {
+		if (basePtr != NULL) {
+			surf->Unlock();
+		}
+		return(false);
+	}
 
 	/*
 	 * ----------------------------------------------------------------
@@ -6078,7 +6088,16 @@ bool ODGetFontMetrics(char const * font_name, FontMetrics * metrics)
 	 * ----------------------------------------------------------------
 	 */
 	int width = surf->Get_Width();
-	int charsPerRow = width / (left + temp.glyphWidth);
+	int cell_width = left + temp.glyphWidth;
+	if (temp.glyphWidth <= 0 || cell_width <= 0) {
+		surf->Unlock();
+		return(false);
+	}
+	int charsPerRow = width / cell_width;
+	if (charsPerRow <= 0) {
+		surf->Unlock();
+		return(false);
+	}
 	for (int ch = 0; ch < 256; ++ch) {
 
 		int left = temp.leftMargin;
@@ -6117,6 +6136,9 @@ bool ODGetFontMetrics(char const * font_name, FontMetrics * metrics)
 	 * Store result in caller's buffer
 	 * ----------------------------------------------------------------
 	 */
+	if (metrics == NULL) {
+		return(false);
+	}
 	memcpy(metrics, &temp, sizeof(FontMetrics));
 
 	metricsDict.add(name, temp);
@@ -6489,6 +6511,9 @@ void OwnerDraw::Draw_Dialog_Back(HWND window)
 	if (ODWinData.getEntries() != 0) {
 		ODWinData.getPointer(window, &entry);
 	}
+	if (entry == NULL) {
+		return;
+	}
 
 	/*
 	 * Compute client rect and display rect; expand to max of each dimension.
@@ -6519,20 +6544,17 @@ void OwnerDraw::Draw_Dialog_Back(HWND window)
 		surf->Fill(0);
 
 		Surface * back = SurfaceCache.GetSurface("dbak6440.pcx");
-
-		Rect dst = rFull;
-		Rect src = rFull;
-
-		dst -= Point2D(rcDisp.left, rcDisp.top);
-
-		if (VideoModeWidth > back->Get_Width()) {
-			src.X += (VideoModeWidth - back->Get_Width()) / -2;
+		if (back != NULL) {
+			int bx = (VideoModeWidth - back->Get_Width()) / 2;
+			int by = (VideoModeHeight - back->Get_Height()) / 2;
+			Rect back_rect(bx, by, back->Get_Width(), back->Get_Height());
+			Rect isect = Intersect(rFull, back_rect);
+			if (isect.Is_Valid()) {
+				Rect dst = isect - Point2D(rcDisp.left, rcDisp.top);
+				Rect src = isect - Point2D(bx, by);
+				surf->Blit_From(dst, *back, src);
+			}
 		}
-		if (VideoModeHeight > back->Get_Height()) {
-			src.Y += (VideoModeHeight - back->Get_Height()) / -2;
-		}
-
-		surf->Blit_From(dst, *back, src);
 
 		/// Side bars
 		Surface * leftbar  = SurfaceCache.GetSurface("leftbar.pcx");
@@ -6554,36 +6576,44 @@ void OwnerDraw::Draw_Dialog_Back(HWND window)
 		}
 
 		Surface * bar_ul = SurfaceCache.GetSurface("bar_ul.pcx");
-		Rect srcCorner;
-		srcCorner.Y = 0;
-		srcCorner.X = 0;
-		srcCorner.Width = bar_ul->Get_Width();
-		srcCorner.Height = bar_ul->Get_Height();
+		if (bar_ul != NULL) {
+			Rect srcCorner;
+			srcCorner.Y = 0;
+			srcCorner.X = 0;
+			srcCorner.Width = bar_ul->Get_Width();
+			srcCorner.Height = bar_ul->Get_Height();
 
-		/// dst rect used for each corner
-		Rect dstCorner;
-		dstCorner.X = 0;
-		dstCorner.Y = 0;
-		dstCorner.Width = srcCorner.Width;
-		dstCorner.Height = srcCorner.Height;
+			/// dst rect used for each corner
+			Rect dstCorner;
+			dstCorner.X = 0;
+			dstCorner.Y = 0;
+			dstCorner.Width = srcCorner.Width;
+			dstCorner.Height = srcCorner.Height;
 
-		surf->Blit_From(dstCorner, *bar_ul, srcCorner);
+			surf->Blit_From(dstCorner, *bar_ul, srcCorner);
 
-		Surface * bar_ll = SurfaceCache.GetSurface("bar_ll.pcx");
-		dstCorner.Y = rFull.Height - srcCorner.Height;
-		surf->Blit_From(dstCorner, *bar_ll, srcCorner);
+			Surface * bar_ll = SurfaceCache.GetSurface("bar_ll.pcx");
+			if (bar_ll != NULL) {
+				dstCorner.Y = rFull.Height - srcCorner.Height;
+				surf->Blit_From(dstCorner, *bar_ll, srcCorner);
+			}
 
-		Surface * bar_ur = SurfaceCache.GetSurface("bar_ur.pcx");
-		dstCorner.Y = 0;
-		dstCorner.X = rFull.Width - srcCorner.Width;
-		surf->Blit_From(dstCorner, *bar_ur, srcCorner);
+			Surface * bar_ur = SurfaceCache.GetSurface("bar_ur.pcx");
+			if (bar_ur != NULL) {
+				dstCorner.Y = 0;
+				dstCorner.X = rFull.Width - srcCorner.Width;
+				surf->Blit_From(dstCorner, *bar_ur, srcCorner);
+			}
 
-		Surface * bar_lr = SurfaceCache.GetSurface("bar_lr.pcx");
-		dstCorner.Y = rFull.Height - srcCorner.Height;
-		surf->Blit_From(dstCorner, *bar_lr, srcCorner);
+			Surface * bar_lr = SurfaceCache.GetSurface("bar_lr.pcx");
+			if (bar_lr != NULL) {
+				dstCorner.Y = rFull.Height - srcCorner.Height;
+				surf->Blit_From(dstCorner, *bar_lr, srcCorner);
+			}
+		}
 
 		// Edge glow loops (layers 0..15)
-		for (int layer = 0; layer < 16; ++layer) {
+		for (int layer = 0; leftbar != NULL && rightbar != NULL && layer < 16; ++layer) {
 
 			/*
 			 * Top edge between left and right bars. The bar widths are re-fetched
@@ -6728,7 +6758,7 @@ int OwnerDraw::Release_Mouse(void)
 /// <remarks>Every dialog begun with this routine must be finished with End_Dialog.</remarks>
 HWND OwnerDraw::Begin_Dialog(int id, DLGPROC proc)
 {
-	LPCDLGTEMPLATE templ = (LPCDLGTEMPLATE)Fetch_Resource((LPCSTR)(int)MAKEINTRESOURCE(id), (LPCSTR)RT_DIALOG);
+	LPCDLGTEMPLATE templ = (LPCDLGTEMPLATE)Fetch_Resource(MAKEINTRESOURCE(id), (LPCSTR)RT_DIALOG);
 	if (templ == NULL) {
 		return(NULL);
 	}
@@ -6745,14 +6775,14 @@ HWND OwnerDraw::Begin_Dialog(int id, DLGPROC proc)
 	}
 
 	g_Dialogs[idx].handle = handle;
-	g_Dialogs[idx].id = (int)MAKEINTRESOURCE(id);
+	g_Dialogs[idx].id = (int)(INT_PTR)MAKEINTRESOURCE(id);
 
 	Capture_Mouse();
 
 	Add_Modeless_Dialog(handle);
 
 	g_TopWindow = handle;
-	g_TopWindowID = (int)MAKEINTRESOURCE(id);
+	g_TopWindowID = (int)(INT_PTR)MAKEINTRESOURCE(id);
 
 	return(handle);
 }
@@ -6782,13 +6812,17 @@ void OwnerDraw::End_Dialog(HWND window)
 				g_TopWindow	= g_Dialogs[g_DialogCount - 1].handle;
 				g_TopWindowID = g_Dialogs[g_DialogCount - 1].id;
 
-				SetForegroundWindow(g_TopWindow);
+				if (!Spawner_Background()) {
+					SetForegroundWindow(g_TopWindow);
+				}
 				SetFocus(g_TopWindow);
 			} else {
 				g_TopWindow	= NULL;
 				g_TopWindowID = 0;
 
-				SetForegroundWindow(MainWindow);
+				if (!Spawner_Background()) {
+					SetForegroundWindow(MainWindow);
+				}
 				SetFocus(MainWindow);
 			}
 			break;
@@ -6807,8 +6841,12 @@ void OwnerDraw::End_Dialog(HWND window)
 /// </summary>
 void OwnerDraw::Display_Dialog(HWND window)
 {
-	ShowWindow(window, SW_SHOWNORMAL);
-	SetForegroundWindow(window);
+	if (Spawner_Background()) {
+		ShowWindow(window, SW_SHOWNOACTIVATE);
+	} else {
+		ShowWindow(window, SW_SHOWNORMAL);
+		SetForegroundWindow(window);
+	}
 	Keyboard->Clear();
 }
 
@@ -6820,7 +6858,7 @@ void OwnerDraw::Display_Dialog(HWND window)
 /// background painting and control coloring that all dialogs share is performed.
 /// </summary>
 /// <returns>Returns with the message result, or zero if the caller should handle it.</returns>
-int OwnerDraw::Default_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR OwnerDraw::Default_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	switch (message) {
 		case WM_DRAWITEM:
@@ -6856,7 +6894,7 @@ int OwnerDraw::Default_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPA
 		case WM_CTLCOLORDLG:
 		case WM_CTLCOLORSCROLLBAR:
 		case WM_CTLCOLORSTATIC:
-			return((int)GetStockObject(BLACK_BRUSH));
+			return((INT_PTR)GetStockObject(BLACK_BRUSH));
 
 		case OD_SUBCLASSED:
 			SendMessage(window, OD_SETTOP, (WPARAM)window, 1);
@@ -6927,16 +6965,18 @@ int OwnerDraw::Move_Dialog(HWND window, int x, int y)
 	rect2.bottom -= rect2.top;
 
 	if (x == -1) {
-		xpos = rect2.left - rect1.left;
+		xpos = rect1.left + (VideoModeWidth - rect2.right) / 2;
+		if (xpos < rect1.left) xpos = rect1.left;
 	} else {
-		xpos = x;
+		xpos = rect1.left + x;
 	}
 	rect2.left = xpos;
 
 	if (y == -1) {
-		ypos = rect2.top - rect1.top;
+		ypos = rect1.top + (VideoModeHeight - rect2.bottom) / 2;
+		if (ypos < rect1.top) ypos = rect1.top;
 	} else {
-		ypos = y;
+		ypos = rect1.top + y;
 	}
 	rect2.top = ypos;
 
@@ -6958,7 +6998,7 @@ HWND OwnerDraw::Custom_Message_Box(const char *btn1txt, const char *btn2txt, boo
 {
 	HWND dlg = OwnerDraw::Begin_Dialog(IDD_MSGBOX_1, (DLGPROC)Custom_Message_Box_Proc);
 
-	SetWindowLong(dlg, 8, (LONG)cancelled);
+	SetWindowLongPtr(dlg, DWLP_USER, (LONG_PTR)cancelled);
 	SetDlgItemText(dlg, IDC_MSGBOX_TEXT, btn1txt);
 
 	if (btn2txt) {
@@ -6979,13 +7019,13 @@ HWND OwnerDraw::Custom_Message_Box(const char *btn1txt, const char *btn2txt, boo
 /// keyboard and raises the flag the box was opened with.
 /// </summary>
 /// <returns>Returns with the message result, or zero when the message was consumed here.</returns>
-LRESULT CALLBACK Custom_Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK Custom_Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
-	LRESULT res = Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR res = Default_Dialog_Proc(window, message, wparam, lparam);
 
 	if (res == 0) {
 		if (message == WM_COMMAND && wparam == IDCANCEL) {
-			bool * cancelled = (bool *)GetWindowLong(window, DWL_USER);
+			bool * cancelled = (bool *)GetWindowLongPtr(window, DWLP_USER);
 			if (cancelled) {
 				Keyboard->Put(KN_ESC);
 				*cancelled = true;

@@ -1,0 +1,2 @@
+# GDI_FLAG  (10.0s)  sources: MOVIES02/GDI_FLAG.VQA
+# dropped (hallucination): 0.00 7.62 Thank you for watching and see you in the next video!

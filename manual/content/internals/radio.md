@@ -81,7 +81,7 @@ Some handled cases call the base implementation before applying class-specific e
 
 ## Parameter channel
 
-The message parameter is an `int&`. It is used for both input and output:
+The message parameter is an `intptr_t&`. It is used for both input and output:
 
 - `FootClass` returns its current `NavCom` through `RADIO_NEED_TO_MOVE`.
 - `RADIO_MOVE_HERE` interprets the value as an `ObjectClass*`.
@@ -89,7 +89,7 @@ The message parameter is an `int&`. It is used for both input and output:
 - Building and aircraft handlers place cell or object pointers in it before sending a movement request.
 
 :::danger[The parameter carries pointers]
-The implementation casts pointers through `int`. This is valid only under the supported 32-bit build. A pointer-width change requires a complete audit of radio senders and receivers; changing the signature alone is not sufficient.
+The parameter is an `intptr_t`, so a pointer survives the round trip on both 32-bit and 64-bit builds. A sender that stores a pointer must cast it through `intptr_t`, never through `int`.
 :::
 
 The overload without an explicit parameter passes the global `LParam` by reference. It is appropriate only for messages that do not consume or modify the parameter. Parameterized or nested protocols should use an explicit local value; otherwise a nested call can overwrite state shared with its caller.

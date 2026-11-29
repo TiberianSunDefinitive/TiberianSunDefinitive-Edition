@@ -1,0 +1,10 @@
+# FSNODM06  (34.8s)  sources: MOVIES03/FSNODM06.VQA
+0.40 1.92 | | The inner circle has been destroyed.
+3.62 5.10 | | Nod is in greater disarray than ever.
+6.26 8.26 | | However, your actions of today will not be forgotten.
+9.20 11.44 | | Like the phoenix, we will rise out of the ashes reborn.
+13.30 15.20 | | Organization and communication are the key.
+16.72 18.92 | | With Cabal's betrayal, we need a new tactical computer.
+20.66 23.42 | | This GDI outpost is large enough to contain its own EVA unit.
+24.10 28.56 | | Although not as sophisticated an AI as Cabal, we can be certain it won't try to kill us.
+30.10 33.68 | | Get me the AP unit for me and Nod.  ## low-confidence 0.13

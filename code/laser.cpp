@@ -21,10 +21,13 @@
 #include "globals.h"
 #include "goptions.h"
 #include "inline.h"
+#include "light.h"
 #include "mouse.h"
 #include "rgb.h"
 #include "scenario.h"
+#include "shaderfx.h"
 #include "tactical.h"
+#include "video.h"
 
 #include <algorithm>
 
@@ -43,7 +46,7 @@ DynamicVectorClass<LaserDrawClass *> LaserDrawClass::LaserDraws;
 /// <param name="duration">The lifetime of the beam, in game frames.</param>
 /// <param name="blinks">Should the beam flicker on and off as it ages?</param>
 /// <param name="fades">Should the beam's intensity slide from start to end over its life?</param>
-LaserDrawClass::LaserDrawClass(Coord start, Coord end, int zadjust, bool unknown, RGBClass inner_color, RGBClass outer_color, RGBClass outer_spread, int duration, bool blinks, bool fades, float start_intensity, float end_intensity) :
+LaserDrawClass::LaserDrawClass(Coord start, Coord end, int zadjust, bool unknown, RGBClass inner_color, RGBClass outer_color, RGBClass outer_spread, int duration, bool blinks, bool fades, float start_intensity, float end_intensity, bool register_light) :
 	StageClass(),
 	Start(start),
 	End(end),
@@ -67,6 +70,20 @@ LaserDrawClass::LaserDrawClass(Coord start, Coord end, int zadjust, bool unknown
 	OuterSpread = outer_spread;
 
 	LaserDraws.Add(this);
+
+	if (!register_light) {
+		return;
+	}
+
+	// Register dynamic point lights at target impact and along the beam path
+	LightSourceClass::Register_Laser_Light(
+		start,
+		end,
+		static_cast<int>(inner_color.Get_Red()) * 4,
+		static_cast<int>(inner_color.Get_Green()) * 4,
+		static_cast<int>(inner_color.Get_Blue()) * 4,
+		std::max(1, duration)
+	);
 }
 
 
@@ -148,7 +165,11 @@ void LaserDrawClass::Draw_All(void)
 /// </summary>
 void LaserDrawClass::Draw_It(void)
 {
-	if (!Scen->Special.IsFogOfWar || !Map.Is_Fogged(Start) || !Map.Is_Fogged(End)) {
+	// GPU world view: weapon lasers and railgun cores are drawn by the beam shader (shaderfx.h).
+	if (ShaderFX::Laser(*this)) {
+		return;
+	}
+	if (!Scen->Special.IsFogOfWar || !Map.Is_Fogged_Apparent(Start) || !Map.Is_Fogged_Apparent(End)) {
 		static Point2D _glow_offsets[16] = {
 			Point2D(0, -1),
 			Point2D(1, 0),
@@ -195,6 +216,9 @@ void LaserDrawClass::Draw_It(void)
 
 			int start_z = ZAdjust - TacticalMap->Z_Lepton_To_Pixel(Start.Z) - 2;
 			int end_z = -TacticalMap->Z_Lepton_To_Pixel(End.Z) - 2;
+
+			// The beam reads as light: no weather grade reaches it (video.h interface scopes).
+			Video_Ui_Scope_Line(start_pixel.X + TacticalRect.X, start_pixel.Y + TacticalRect.Y, end_pixel.X + TacticalRect.X, end_pixel.Y + TacticalRect.Y, 6);
 
 			RGBClass outer_color;
 			int outer_hicolor = 0;

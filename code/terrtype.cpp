@@ -53,17 +53,25 @@
 #include "_mixfile.h"
 #include "_rules.h"
 #include "_theater.h"
+#include "ccfile.h"
+#include "data.h"
 #include "findmake.h"
 #include "globals.h"
+#include "gpumaterial.h"
 #include "incdec.h"
 #include "mixfile.h"
 #include "rules.h"
 #include "savestream.h"
+#include "scenario.h"
 #include "shapeset.h"
 #include "sun.h"
 #include "terrain.h"
 #include "terrtype.h"
 #include "tracker.h"
+
+#include <cctype>
+#include <string>
+#include <unordered_map>
 
 static Cell const _OccupyLists[BSIZE_COUNT][10] = {
 	/* BSIZE_11,	*/	{ Cell(0, 0), REFRESH_EOL },
@@ -153,6 +161,36 @@ TerrainTypeClass::~TerrainTypeClass(void)
 }
 
 
+/// <summary>
+/// Fetches theater artwork for a terrain type: first from the cached mixfiles (the stock
+/// path), then as a loose file in the game folders. The loose fallback is how the batch 14
+/// Tiberium-mutated tree art (TREEnnTI / TREEnnTC .TEM/.SNO) is found. Loose images are read
+/// once and kept for the session; a miss is remembered too so it is not probed again.
+/// </summary>
+static ShapeSet const * Terrain_Image(char const * filename)
+{
+	ShapeSet const * image = (ShapeSet const *)MFCD::Retrieve(filename);
+	if (image != NULL) return(image);
+
+	static std::unordered_map<std::string, ShapeSet const *> _loose;
+	std::string key(filename);
+	for (char & c : key) c = (char)toupper((unsigned char)c);
+	auto found = _loose.find(key);
+	if (found != _loose.end()) return(found->second);
+
+	ShapeSet const * loaded = NULL;
+	CCFileClass file(filename);
+	if (file.Is_Available()) {
+		loaded = (ShapeSet const *)Load_Alloc_Data(file);
+	}
+	_loose[key] = loaded;
+	if (loaded != NULL) {
+		GpuMaterial_On_Shp_Retrieved(filename, loaded);	// Baked maps (MatMaps\LOOSE.MATP) by file name.
+	}
+	return(loaded);
+}
+
+
 /***********************************************************************************************
  * TerrainTypeClass::Init -- Loads terrain object shape files.                                 *
  *                                                                                             *
@@ -187,7 +225,7 @@ void TerrainTypeClass::Init(TheaterType theater)
 				**	Load in the appropriate object shape data.
 				*/
 				_makepath(fullname, NULL, NULL, terrain->Name(), Theaters[theater].Suffix);
-				terrain->ImageData = (ShapeSet const *)MFCD::Retrieve(fullname);
+				terrain->ImageData = Terrain_Image(fullname);
 
 			}
 		}
@@ -400,6 +438,11 @@ void TerrainTypeClass::Post_Load(void)
 
 	Fetch_Voxel_Image();
 	Fetch_Normal_Image();
+	if (ImageData == NULL && IsTheater) {
+		char fullname[_MAX_FNAME+_MAX_EXT];
+		_makepath(fullname, NULL, NULL, Name(), Theaters[Scen->Theater].Suffix);
+		ImageData = Terrain_Image(fullname);
+	}
 	Occupy = _OccupyLists[Foundation];
 }
 

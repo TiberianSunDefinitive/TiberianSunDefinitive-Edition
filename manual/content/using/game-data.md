@@ -6,7 +6,6 @@ source_files:
   - README.md
   - code/addon.cpp
   - docs/BUILDING.md
-  - Run/place_steam_build_here
 related:
   - type: using
     id: build-and-run
@@ -22,7 +21,7 @@ related:
 
 The repository contains engine source and build inputs. It does not contain maps, movies, audio, or other proprietary game assets.
 
-Place data from a legitimate copy of Tiberian Sun under `Run/`. The tracked `Run/place_steam_build_here` marker identifies this local run tree; the directory's populated contents are ignored by Git.
+Place data from a legitimate copy of Tiberian Sun under `Run/`. Git ignores the directory's contents.
 
 Firestorm counts as installed when the game finds `FIRESTRM.INI`. That one file decides it, so a deployment keeping the expansion's content in archives of its own is still played as the expansion, and one without that file is played as the base game.
 

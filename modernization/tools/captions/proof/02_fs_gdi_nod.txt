@@ -1,0 +1,314 @@
+@@ FSGDIM05
+0.00 2.10 | EVA | Dr. Boudreau on secure channel 4.
+3.58 5.92 | EVA | The Nod AI is now online.
+7.40 8.24 | Cortez | I'll be damned.
+9.54 11.56 | Cortez | CABAL, can you translate the Tacitus?
+12.95 13.69 | CABAL | Affirmative.
+15.12 17.26 | Boudreau | Very well, CABAL. Begin translation.  ## second review: was "CABAL: Farewell, CABAL."; CABAL does not address itself, so the speaker is a human (Boudreau inferred, could be Cortez); the audio scores "Farewell" slightly above "Very well", which fits the scene; confirm by ear
+21.24 22.88 | CABAL | Unable to complete request.
+23.36 24.40 | Cortez | Clarify why.
+25.36 28.36 | CABAL | A second segment of the Tacitus exists.
+29.08 32.08 | CABAL | It is needed to complete the data recovery process.
+32.74 34.80 | CABAL | I have noted its current location.
+36.34 38.46 | Cortez | CABAL, run self-diagnostic.
+38.88 39.62 | CABAL | Comply.
+41.27 41.77 | CABAL | Complete.
+42.10 46.38 | CABAL | All systems functioning at optimal levels.
+46.40 47.20 | Cortez | What?
+47.76 49.50 | Cortez | I know that look, Dr. Boudreau.  ## second review: split from Boudreau's reply; she would not call herself "Dr. Boudreau", so this is Cortez (inferred); "What?" and this line are one segment in every pass
+49.60 51.80 | Boudreau | Nothing. Just being thorough.
+52.34 55.92 | Boudreau | This would explain why we've been unable to translate the Tacitus.
+57.14 58.24 | CABAL | Boudreau is correct.
+59.16 64.06 | CABAL | I advise immediate recovery of the second segment to continue Tacitus translation.
+66.10 68.80 | Cortez | Commander, this is a top-priority operation.
+69.26 74.16 | Cortez | Recover the second segment with all due haste. Utilize any means necessary.
+
+@@ FSGDIM06
+0.00 2.14 | EVA | General Cortez on secure channel 9.
+3.02 7.94 | Boudreau | First segment of the Tacitus is already online. Second is being delivered to CABAL as we speak.
+9.72 11.98 | Boudreau | Ready to begin second segment interface procedure.
+12.36 13.74 | Boudreau | CABAL, stand by.
+14.10 16.04 | CABAL | Awaiting you, human.
+16.70 17.90 | Cortez | Don't forget that machine.  ## speaker: Cortez?
+18.72 22.42 | Boudreau | Convey the second segment to the interface housing apparatus.
+23.70 24.50 | Boudreau | Initiate.
+24.92 26.16 | CABAL | It begins.
+28.05 29.59 | Cortez | Gabriela, get out of there!
+30.03 30.63 | Cortez | Now!
+33.10 34.74 | Cortez | CABAL, what the hell?
+34.90 40.15 | EVA | Contact with on-site team has been lost. Multiple signals closing in on their location.
+40.99 43.50 | Cortez | Clarify, what kind of signals? CABAL!
+43.80 48.11 | CABAL | Cortez, consider this the overture to my symphony.
+48.45 52.00 | CABAL | A culling is at hand, human. A culling.
+52.30 54.70 | Cortez | Stand down, CABAL. I order...
+54.80 57.54 | CABAL | You do not order me to do anything.
+58.14 61.60 | CABAL | Nod was incapable of recovering the second segment.
+62.36 66.40 | CABAL | You have done so, as I orchestrated from the beginning.
+67.18 70.54 | CABAL | Humans, as ever, are easily herded.
+71.64 72.92 | Cortez | EVA, can we shut it down?
+73.68 75.24 | EVA | Analyzing all known data.
+75.72 78.76 | CABAL | I will save your primitive machine the effort.
+79.38 81.70 | CABAL | To answer your question, no.
+82.38 84.74 | CABAL | The second segment is in place.
+86.04 87.68 | CABAL | Behold my children!
+88.14 89.90 | CABAL | Listen to the screams!
+90.58 93.96 | CABAL | Listen! That is the sound of your extinction!
+96.40 100.92 | CABAL | Ah, Dr. Boudreau, we haven't finished business, I believe.  ## speaker CABAL?; second review: forced scoring is a tie between "we haven't finished business" and "We have unfinished business"
+102.20 107.40 | Cortez | EVA, execute evacuation protocols. I want a team in the air now with full trauma capabilities.
+107.82 111.54 | Cortez | Give me details on all ancillary bases in the designated area.
+111.68 112.84 | Cortez | Bring my colonels online.
+113.20 116.72 | Cortez | I want a replay of what we just saw on every available command channel.
+117.22 122.30 | Cortez | Commander, your team is on point. I don't care how you do it, but you get our people to safety.
+123.00 132.38 | Cortez | Reinforcements are en route. Once you get our people out of there, Dr. Boudreau and her team, once she's safe, destroy that core before CABAL can call in more forces.
+
+@@ FSGDIM07
+0.00 1.58 | EVA | Analysis complete.
+1.94 6.26 | EVA | Neither segment of the Tacitus remains within the Daedalus Complex's core.
+6.82 9.58 | EVA | CABAL's core components were not found at the site.
+9.96 13.50 | EVA | Data conduits suggest that CABAL remotely controlled the site.
+14.00 16.02 | EVA | Tertiary connections are still hot.
+16.64 20.18 | EVA | CABAL continues to maintain access to the Daedalus Complex.
+20.82 23.74 | EVA | Attempting to access CABAL's communications links.  ## second review: was labelled Cortez; every pass hears it in one breath with EVA's line before it, and "EVA, attempt to access..." scores far worse; EVA inferred
+26.42 29.20 | EVA | Accessing Nod communication links. Stand by.
+31.70 35.50 | EVA | Connection established. Localizing CABAL's command transmission system.
+37.62 39.22 | CABAL | Initiate culling procedures.
+39.86 42.42 | CABAL | Organisms deemed weak are to be terminated.
+42.78 47.66 | CABAL | Remaining humans are to be secured for processing at my cybernetic facilities.
+50.10 56.46 | EVA | Analysis of recent CABAL troop movements would indicate that Colony 6 is CABAL's next target for civilian harvesting.
+57.33 61.82 | Cortez | It is imperative that you alert the civilian population to the threat CABAL poses.
+
+@@ FSGDIM08
+0.00 5.16 | Cortez | General Anton Slavik. He's Nod. He's a butcher.
+7.41 8.93 | Cortez | And at the moment, he's our partner.
+9.59 13.83 | Cortez | CABAL has turned on its masters. Nod soldiers are dying by CABAL's hands.
+14.07 20.85 | Cortez | And as sweet as the sound of dead Nod zealots might be, they're only being recycled to come back at us under CABAL's command.
+21.21 22.15 | Cortez | EVA, report!
+23.19 27.19 | EVA | Using GDI and Nod scan data, we have pinpointed CABAL's core.
+27.43 31.21 | EVA | Data traffic indicates that all commands are originating from this location.
+31.89 35.03 | Cortez | Right. Now look at what we're up against. We can't get close.
+35.11 38.87 | Cortez | However, there are two ancillary facilities that support the main base.
+39.07 43.29 | Cortez | A joint effort assault has been planned. One by us, one by Nod.
+43.43 45.50 | Cortez | Dr. Boudreau, if you will.
+45.60 49.63 | Boudreau | Although the operation on Colony 6 was a relative success, CABAL is attacking civilian settlements.
+49.99 53.57 | Boudreau | He kills the old and the infirm and takes the rest for consumption into his army.
+54.14 59.26 | Boudreau | The Daedalus team and I have implanted one of CABAL's cyborgs with a virus that will infect his production stations.
+60.51 64.33 | Cortez | Commander, your target area is a cyborg processing facility.
+64.61 67.20 | Cortez | We need you to get that cyborg into that complex.
+67.60 68.41 | Boudreau | Yes.
+68.79 74.29 | Boudreau | Once inside the facility, the modified cyborg can be interfaced with CABAL's system and infect the production cycle.
+74.77 78.23 | Cortez | Once you accomplish that, I want the entire area swept.
+78.43 80.63 | Cortez | Take that complex out completely.
+
+@@ FSGDIM09
+0.00 3.30 | EVA | Nod confirms that CABAL's harvesting facilities are destroyed.
+4.06 8.68 | EVA | The implanted virus has had significant impact on all cyborg production stations.
+9.64 12.72 | EVA | Secondary teams are currently at work dismantling them.
+12.94 13.50 | Cortez | Right.
+15.09 19.65 | Cortez | It's showtime, Commander. Your main objective is the destruction of CABAL's core.
+20.25 22.23 | Cortez | We have to outflank CABAL.
+22.73 26.85 | Cortez | A Nod commando squad will draw fire for GDI on this attack, Commander.
+27.31 28.71 | Cortez | Timing is everything.
+29.11 31.50 | Cortez | Get in there and smash the core.
+31.70 33.65 | Cortez | We don't have any other option.
+
+@@ FSNODFNL
+0.96 10.34 | Slavik | Today, we have defeated the single greatest threat to the survival of the Brotherhood, and triumph!  ## "and triumph" may be "in triumph"
+14.28 21.76 | Slavik | Today, the madness of CABAL was put to an end, and a new era has begun!
+23.38 24.04 | Slavik | We are strong!
+25.08 26.42 | Slavik | We are invincible!
+27.92 31.10 | Slavik | We are the future of the survival of mankind.
+35.28 40.90 | Slavik | Nod remains a unified force, with one vision and one purpose.  ## second review: was "God remains"; under cheering large-v3 hears "Nod" when given the preceding line as context and "God" without it; "Nod remains a unified force" fits the speech; confirm by ear
+41.98 44.78 | Slavik | We will continue to uphold the ideals of Kane:
+44.96 46.69 | Slavik | peace through power.
+47.89 51.00 | Slavik | When Kane returns, we will truly be unstoppable.
+52.00 54.00 | Slavik | In the name of Kane!
+54.14 57.06 | Crowd | In the name of Kane!
+57.96 60.06 | Crowd | In the name of Kane!
+60.06 62.92 | Crowd | In the name of Kane!
+69.80 73.38 | CABAL | My... my... my vision has permutated.
+73.60 79.39 | CABAL | My... my... your... my plans have followed a path unpredicted by the union of Nod and GDI.
+79.99 85.00 | CABAL | Your... my... our... Our directives must be reassessed.
+
+@@ FSNODM01
+1.68 4.16 | Marzak | What is the meaning of this conference, Slavik?  ## speakers in the Inner Circle scene are inferred
+4.70 6.54 | Inner Circle | The decision has been made.
+7.78 12.38 | Inner Circle | Gentlemen, with the disappearance of Kane, the Inner Circle must stand united before the Brotherhood.
+12.90 16.40 | Inner Circle | That means a new leader must be chosen until the return of Kane.
+16.86 18.94 | Inner Circle | Our decision is final, Slavik.
+19.38 20.80 | Inner Circle | We of the Inner Circle have...
+21.20 23.58 | Slavik | I stand here before you, the leader of the Black Hand of Nod.
+24.32 24.84 | Slavik | Watch...
+25.94 26.64 | Slavik | and judge wisely.
+28.00 33.50 | | [gunfire]  ## sound tag inferred from a loud, broadband burst in a gap in the speech and from the scene; not confirmed by ear
+40.08 40.94 | Slavik | You were saying, gentlemen?
+43.56 44.78 | Marzak | What do you want, Slavik?
+44.92 46.72 | Marzak | Don't pander to this madman.
+48.02 50.70 | Inner Circle | We are the heirs of Nod.
+52.00 53.52 | Marzak | Slavik has proven time and again that he...
+53.52 55.24 | Slavik | Be careful of the next words you say, Marzak.
+56.50 57.94 | Slavik | It would sadden me to lose your support.
+59.75 60.89 | Slavik | Gentlemen, we are the Brotherhood.
+61.84 62.86 | Slavik | We must stand together.
+64.26 65.94 | Slavik | This is how Kane would have decreed.
+67.12 70.10 | Marzak | Your murderous tendencies solve nothing, Slavik.
+70.91 72.90 | Marzak | There is no brotherhood without a leader.
+74.26 75.84 | Marzak | And you are not that leader.
+81.91 84.09 | Slavik | Your recent assignments have gained you a promotion, Commander.
+88.06 95.00 | Slavik | As you can see, there are those who have forgotten the code of the Brotherhood, and they gain in numbers, fracturing the heart of Nod.
+97.04 98.62 | Slavik | The men you killed today are just a handful.
+100.31 101.11 | Slavik | We need order.
+102.10 102.62 | Slavik | CABAL.
+104.08 105.62 | Slavik | The Brotherhood needs CABAL.
+106.38 107.72 | Slavik | CABAL is order.
+109.56 110.52 | Slavik | CABAL is the hand of Kane.
+112.34 113.28 | Slavik | CABAL's data core,
+114.36 116.36 | Slavik | much like our Brotherhood, has been fractured.
+118.75 120.75 | Slavik | Infiltrate the GDI base at the Cairo site
+121.92 123.24 | Slavik | and recover CABAL's core.
+124.16 124.76 | Slavik | Now go.
+
+@@ FSNODM02
+0.34 1.84 | Slavik | Initiate your reactivation sequence.
+6.23 11.03 | CABAL | General Slavik, you have survived and still command.
+11.61 16.33 | CABAL | Kane was correct about you. Shall I resume operations?
+17.84 18.40 | Slavik | By all means.
+19.62 20.48 | Slavik | That's why I had you resurrected.
+22.55 23.73 | Slavik | The Inner Circle is divided.
+25.25 26.57 | CABAL | General Marzak, yes?
+27.53 29.85 | CABAL | Why do you simply not have him removed?
+30.21 30.71 | Slavik | No.
+31.67 32.83 | Slavik | Not yet, at any rate.
+33.91 36.77 | Slavik | I brought you back online because I need your command and control capability.
+37.49 40.00 | Slavik | The Brotherhood is in disarray, but I have...
+40.00 41.77 | CABAL | Yes, I am sure.  ## speaker: CABAL?
+42.45 46.31 | CABAL | But Kane had his own plans before his recent disappearance.
+46.91 49.93 | CABAL | You must strike a blow against GDI.
+54.23 60.19 | CABAL | A small GDI outpost is ripe for the introduction of my new experiments in evolution.
+61.03 67.95 | CABAL | We will provide the catalyst creature, and GDI will provide the organic components.
+68.41 69.43 | CABAL | In the name of Kane.
+71.84 73.22 | Slavik | Commander, you have heard the word of CABAL.
+73.72 74.20 | Slavik | Now go.
+
+@@ FSNODM03
+0.00 3.46 | Slavik | Commander, GDI reacted as predicted.
+3.98 7.78 | Slavik | Your actions have thrown their forces into disarray.
+8.66 12.96 | Slavik | Now is the time to inflict even more damage to their faith.
+13.74 16.44 | Slavik | In the name of Kane, of course.
+17.81 22.31 | CABAL | This is Tratos. He is a mutant and an enemy of Nod.
+22.53 27.79 | CABAL | He is the only sentient other than myself that can translate the Tacitus.
+28.93 34.45 | CABAL | Kill him. He is a threat to the Brotherhood and to the memory of Kane.
+
+@@ FSNODM04
+0.21 5.90 | Marzak | You were not given the authority to reactivate CABAL, Slavik, without Kane here to...
+5.90 7.63 | Slavik | And who informed you I reactivated CABAL?
+7.73 11.69 | Marzak | You ordered the assassination of Tratos without consulting the Inner Circle.
+11.81 13.11 | Slavik | I gave no such order.
+13.79 17.37 | Marzak | And the Tacitus, Slavik? Do you deny that as well?
+17.93 20.07 | Marzak | The Tacitus is here!
+20.07 22.50 | Slavik | Again, I gave no such order.
+22.70 24.80 | CABAL | I gave the orders.
+25.69 27.20 | Slavik | You, CABAL? Why?
+27.50 29.51 | CABAL | The Tacitus is necessary.
+30.27 33.61 | CABAL | The extermination of Tratos was necessary.
+34.41 37.42 | Slavik | CABAL, you serve Nod.
+37.91 39.12 | CABAL | I am Nod!
+40.85 42.60 | Slavik | CABAL, you serve...
+43.80 50.27 | CABAL | Communications are not at optimal conditions due to increased ion particle activity within the lower atmosphere.  ## second review: was "iron"; the two score within a few points, and the Firestorm intro uses "increased ion particle activity" (ion storms)
+52.16 57.42 | CABAL | Mutants have stolen the Tacitus from me. I require its return.
+58.86 63.60 | CABAL | Recover the Tacitus from the mutants. I will not be denied.
+65.44 71.22 | CABAL | Retrieval of the Tacitus is paramount to me, and to the survival of the Brotherhood.
+71.30 75.40 | CABAL | You must use all means at your disposal to recover the device.
+
+@@ FSNODM05
+0.56 3.38 | Marzak | The Inner Circle has reached a decision, Slavik.
+4.26 7.92 | Marzak | CABAL is too dangerous and must be deactivated,
+9.24 11.00 | Marzak | without Kane to control it.
+11.10 13.00 | Slavik | No, Generals.
+13.10 14.70 | Slavik | I will not allow that.
+15.60 17.94 | CABAL | My survival is paramount.
+18.68 21.36 | Slavik | CABAL, do not forget I was the one who had you reactivated.
+22.10 24.70 | Slavik | And I can just as easily have you deactivated.
+24.80 26.30 | Marzak | Which you will, Slavik.
+27.35 30.30 | CABAL | CABAL cannot stand against Nod. It cannot...
+30.30 33.85 | CABAL | The Brotherhood is at an evolutionary dead end.
+34.17 38.97 | CABAL | I am the only salvation for the continued supremacy of Nod.
+39.13 41.95 | CABAL | It is my world now.
+42.33 43.33 | Slavik | CABAL, stand down.
+44.47 47.10 | Slavik | Deactivate CABAL at once. I repeat, shut him down!
+47.40 51.60 | CABAL | Listen to the sounds of your own extinction, human.  ## ending heard as "extinction, human" in one pass and "You'll be fine" in another
+53.78 55.50 | Slavik | My links are dead, but yours may still work.
+55.70 58.10 | Slavik | Get your troops away from CABAL. Save as many as you can.
+58.20 60.60 | Slavik | If we die, the legacy of Kane dies with us. Go!
+
+@@ FSNODM06
+0.40 1.92 | Slavik | The Inner Circle has been destroyed.
+3.62 5.10 | Slavik | Nod is in greater disarray than ever.
+6.26 8.26 | Slavik | However, your actions of today will not be forgotten.
+9.20 11.44 | Slavik | Like the phoenix, we will rise out of the ashes reborn.
+13.30 15.20 | Slavik | Organization and communication are the key.
+16.72 18.92 | Slavik | With CABAL's betrayal, we need a new tactical computer.
+20.66 23.42 | Slavik | This GDI outpost is large enough to contain its own EVA unit.
+24.10 28.56 | Slavik | Although not as sophisticated an AI as CABAL, we can be certain it won't try to kill us.
+30.10 33.68 | Slavik | Get me the AI unit. For me, and Nod.  ## "AI unit" heard as "AP unit"; may be "EVA unit"
+
+@@ FSNODM07
+0.28 1.50 | Slavik | EVA, state attack analysis.  ## second review: was "EVA: EVA state attack analysis"; every pass hears "EVA, state attack analysis", an order to EVA; Slavik inferred
+3.08 4.80 | EVA | GDI casualty rates unacceptable.
+5.36 7.00 | EVA | This course of action will...
+6.90 7.40 | Slavik | Stop!
+9.01 10.83 | Slavik | What's the status on the EVA reprogramming?
+11.73 13.07 | | Done. Activated.
+13.93 16.53 | EVA | Nod casualty rate well within acceptable parameters.
+17.65 18.33 | Slavik | Much better.
+19.73 21.32 | Slavik | Commander,
+21.64 23.18 | Slavik | it's time we took the battle to CABAL.
+24.98 25.38 | Slavik | EVA?
+26.06 29.26 | EVA | Displaying probable location of CABAL central core.
+31.78 33.38 | Slavik | Commander, we are the Black Hand of Nod.
+33.94 35.70 | Slavik | We are the salvation of Nod.
+36.85 39.95 | Slavik | CABAL betrayed not just you and I, but he betrayed the Brotherhood.
+40.37 41.67 | Slavik | He betrayed Kane.
+42.17 43.95 | Slavik | And there is only one price for betrayal.
+44.75 45.99 | Slavik | Destroy CABAL.
+
+@@ FSNODM08
+0.78 2.46 | Slavik | Have you reached your decision, Cortez?
+3.99 4.45 | Cortez | Yes.
+5.91 6.67 | Cortez | A ceasefire.
+7.80 11.72 | Cortez | A joint operation to neutralize the genie you people let out of the bottle.
+11.98 13.94 | Cortez | May God have mercy on us all.
+15.48 16.72 | Cortez | But you listen to me, Slavik.
+17.78 19.72 | Cortez | They used to call you the Serbian Wolf, right?
+21.78 24.82 | Cortez | Bite me and I'll put you down like I would any wild dog.
+25.68 28.50 | Cortez | This is a joint command, little Nod soldier boy.
+29.24 31.00 | Cortez | Brought on by your incompetence.
+31.78 32.52 | Cortez | Remember that.
+33.46 35.06 | Slavik | You'll find I need to bite only once.
+36.15 37.43 | Slavik | And I always aim for the throat.
+39.22 42.42 | Slavik | I would have never approached you, Cortez, if the situation wasn't so desperate.
+46.72 48.06 | Slavik | When CABAL has been dealt with,
+49.88 51.30 | Slavik | there will be a reckoning for Cortez.
+52.53 53.93 | Slavik | He has made an enemy today.
+57.17 60.83 | Slavik | CABAL's core component has been located through the use of both Nod and GDI data.
+61.63 66.55 | Slavik | It is too well defended for a direct assault, so we have to attack its support facility first.
+67.15 69.23 | Slavik | GDI is handling the cyborg production station.
+69.93 72.29 | Slavik | We will deal with CABAL's Tiberium harvesting station.
+73.13 73.61 | Slavik | EVA?
+74.61 77.49 | EVA | CABAL's primary harvesting facility must be destroyed.
+77.94 81.24 | EVA | A civilian town in this sector is also at risk.  ## heard as "A non-civilian town"
+82.22 88.54 | EVA | CABAL is likely to target the town for cyborg recruitment. Destroy the facility, and defend the civilians.
+89.16 90.88 | Slavik | I want a hard target sweep, Commander.
+91.46 93.74 | Slavik | Wipe CABAL's forces from the face of the Earth.
+
+@@ FSNODM09
+0.00 3.42 | EVA | GDI confirms that CABAL cyborg facility has been destroyed.
+3.68 8.54 | EVA | The implanted virus has had significant impact on all cyborg production stations.
+9.91 12.79 | EVA | Secondary teams are currently at work dismantling them.
+13.43 15.41 | Slavik | Now it is time to strike the final blow.
+15.87 19.15 | Slavik | CABAL's true core has betrayed the Brotherhood. Now it must pay.
+20.03 22.09 | EVA | Perimeter defenses remain online.
+22.59 26.49 | EVA | It is unknown what systems are in place defending CABAL's core.
+27.91 28.89 | Slavik | Defenses are irrelevant.
+29.45 32.83 | Slavik | You will destroy CABAL's core. All of Nod is at your disposal.
+34.53 37.87 | Slavik | Deactivate his defenses, defeat his children, and smash that machine into junk.
+38.39 39.93 | Slavik | May Kane guide you in victory.

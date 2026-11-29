@@ -28,3 +28,5 @@ every save records where the rings stand so that a loaded game continues from th
 
 Saves made by earlier development snapshots of this cycle no longer load, because the
 record of loose global values grew by the two ring positions.
+
+Automatic saving is now a setting, on by default: the Gameplay group of the options has an **Auto-save** switch and an **Auto-save every** choice of 2, 5, 10 or 15 minutes (5 by default). A change takes effect at once and restarts the timer. They are kept as `[Options] AutoSave` and `AutoSaveMinutes` in `SUN.INI`; an older file's `AutoSaveInterval` is converted to minutes, and an interval of nothing switches the setting off.

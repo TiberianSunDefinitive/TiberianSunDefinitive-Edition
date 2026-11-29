@@ -1,7 +1,7 @@
 # Contributing to OpenTS
 
 OpenTS welcomes focused bug reports, proposals, documentation changes, and
-pull requests. Visual Studio 2022 Win32 Debug and Release are the supported
+pull requests. Visual Studio 2022 x64 Debug and Release are the supported
 development targets. A successful build is not runtime evidence.
 
 ## Before starting
@@ -65,11 +65,12 @@ Before changing a boundary:
 4. Update the owning documentation in the same pull request.
 5. Give practical migration steps for an incompatible change.
 
-Compatibility across versions exists only where documented. Saves and network
-sessions carry the project version, so different releases cannot exchange
-saves or play together. Development snapshots in one release cycle share that
-version stamp even when their saves, replays, network protocol, or simulation
-differ. Do not assume snapshots work together. Test the current snapshot,
+Compatibility across versions exists only where documented. Network sessions
+carry the project version, so different releases cannot play together. Saves
+carry a save format stamp that is a counter of its own and does not follow the
+release number; every stamp ever issued still loads. Development snapshots in
+one release cycle share the version even when their replays, network protocol,
+or simulation differ. Do not assume snapshots work together. Test the current snapshot,
 describe the release impact, and open a new development version only through
 the release process in
 [Maintaining](manual/MAINTAINING.md). [Build identity](docs/BUILDING.md#build-identity)
@@ -134,7 +135,7 @@ or behavior that optimization may affect. Existing MSVC warnings remain;
 identify new warnings instead of describing the build as warning-free.
 
 Behavior changes need focused, reproducible evidence. Automated tests must not
-require proprietary game assets or original executables. CI builds Win32 Debug
+require proprietary game assets or original executables. CI builds x64 Debug
 and Release and runs CTest for ready engine pull requests; draft pull requests
 do not run these checks until marked ready. This is build evidence and does not
 replace any runtime testing the change needs.

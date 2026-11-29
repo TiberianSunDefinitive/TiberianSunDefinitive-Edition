@@ -61,6 +61,7 @@
 #include "zgrad.hh"
 
 
+class ConvertClass;
 class ParticleSystemClass;
 class WaveClass;
 class WeaponTypeClass;
@@ -177,6 +178,21 @@ class TechnoClass :	public RadioClass,
 		**	to reload the weapon.
 		*/
 		CDTimerClass<FrameTimerClass> Arm;
+
+		/*
+		**	This is the arming countdown of the tertiary weapon (tertiary.h). The tertiary weapon
+		**	rearms on its own, so firing it neither waits for nor delays the other two. Saved from
+		**	save format 0x00023A.
+		*/
+		CDTimerClass<FrameTimerClass> TertiaryArm;
+
+		/*
+		**	The target and scan countdown of an independent tertiary weapon (TertiaryIndependent=,
+		**	tertiary.h). The target is the turret's own, apart from TarCom, and the countdown spaces
+		**	its scans. Saved from save format 0x00023A.
+		*/
+		AbstractClass * TertiaryTarget;
+		CDTimerClass<FrameTimerClass> TertiaryScan;
 
 		/*
 		**	The number of shot this object can fire before running out of ammo. If this
@@ -389,6 +405,15 @@ class TechnoClass :	public RadioClass,
 		bool IsDiscoveredByComputer;
 
 		/*
+		**	What each computer controlled house currently knows about this object (see
+		**	aivision.h). Derived each few frames from the simulation, so it is not saved.
+		**	AISeenFrame holds the low 16 bits of the frame the object was last seen by that
+		**	house, 0 for never. AIEverSeen has a bit per house that has seen this structure.
+		*/
+		unsigned short AISeenFrame[16] = {};
+		unsigned int AIEverSeen = 0;
+
+		/*
 		**	Some game objects can be of the "lemon" variety. This means that they take damage
 		**	even when everything is ok. This adds a little variety to the game.
 		*/
@@ -544,12 +569,25 @@ class TechnoClass :	public RadioClass,
 		virtual bool Is_Radar_Visible(DetectedType & detected) const;
 		virtual bool Is_Sensed_By_Player(void) const;
 		virtual bool Is_Sensed_By_House(HouseClass const * house) const;
+		bool Is_Cloak_Visible_To_Local_Player(void) const;
+		bool Is_Using_Stealth(void) const;
+		bool Is_Stealth_Hidden_From(HouseClass const * house) const;
+		ConvertClass * Object_Converter(void) const;
 		virtual bool Is_Renovator(void) const;
 		virtual void Advance_Waypoint_Path(void);
 
 		bool Is_Allowed_To_Retaliate(TechnoClass const * source, WarheadTypeClass const * warhead) const;
+
+		// True while a human's attack order (current or queued) must keep its target out of range or reach (PlayerAttackKeepsTarget).
+		bool Keeps_Player_Attack(void) const;
 		virtual bool Is_Players_Army(void) const override;
 		int Combat_Damage(int which=-1) const;
+
+		/// Is this an object Tiberium heals or cannot hurt (TiberiumHeal, TiberiumProof or the matching veteran ability)?
+		bool Is_Tiberium_Friendly(void) const;
+
+		/// Does the primary weapon heal Tiberium-friendly objects it would otherwise damage (warhead TiberiumFriendlyHeal)?
+		bool Is_Tiberium_Healer(void) const;
 
 		Cell Nearby_Location(TechnoClass const * from=NULL) const;
 		//bool Is_Visible_On_Radar(void) const;
@@ -557,6 +595,7 @@ class TechnoClass :	public RadioClass,
 		int Anti_Armor(void) const;
 		int Anti_Infantry(void) const;
 		int Time_To_Build(void) const;
+		static int Time_To_Build_For(TechnoTypeClass const & type, HouseClass const & house);
 		virtual ActionType What_Action(ObjectClass const *, bool disallow_force = false) const override;
 		virtual ActionType What_Action(Cell const &, bool check_fog = false, bool disallow_force = false) const override;
 		virtual Coord Fire_Coord(int which) const override;
@@ -590,6 +629,10 @@ class TechnoClass :	public RadioClass,
 		virtual void Record_The_Kill(TechnoClass * source) override;
 		virtual void Reduce_Ammunition(void);
 		virtual bool Target_Something_Nearby(Coord const & coord, ThreatType threat=THREAT_NORMAL);
+		void Tertiary_AI(void);
+		bool Has_Independent_Tertiary(void) const;
+		AbstractClass * Tertiary_Threat(void) const;
+		bool Tertiary_Can_Hit(TechnoClass const * target) const;
 		virtual void Stun(void);
 		virtual bool In_Range(Coord const & coord, int which=0) const override;
 		virtual bool In_Range(AbstractClass * target, int which=0) const;
@@ -614,6 +657,7 @@ class TechnoClass :	public RadioClass,
 		double Target_Threat(TechnoClass * target, Coord const & firing_coord = COORD_NONE) const;
 
 		virtual ResultType Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source=0, bool forced=false, bool=false) override;
+		bool Friendly_Fire_Spares(int damage, WarheadTypeClass const * warhead, TechnoClass const * source, bool forced) const;
 		bool Evaluate_Cell(ThreatType method, int mask, Cell const & cell, int range, TechnoClass const ** object, int & value, int zone=0) const;
 		bool Evaluate_Object(ThreatType method, int mask, int range, TechnoClass const * object, int & value, int zone=-1, Coord const & coord=COORD_NONE) const;
 		int Evaluate_Just_Cell(Cell const & cell) const;
@@ -635,7 +679,7 @@ class TechnoClass :	public RadioClass,
 		virtual void Renovate(void);
 		virtual void AI(void) override;
 		virtual bool Revealed(HouseClass * house) override;
-		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, int & param) override;
+		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, intptr_t & param) override;
 		virtual void Cloaking_AI(bool=false);
 		virtual void Rocking_AI(void);
 		virtual void Try_To_Cloak(void);
@@ -660,12 +704,15 @@ class TechnoClass :	public RadioClass,
 		virtual void Draw_Voxel(VoxelDataStruct const & voxeldata, int frame, int key, VoxelIndexClass * cache, Rect const & cliprect, Point2D const & point, Matrix3D const & matrix, int brightness, ShapeFlags_Type negflags) const;
 
 		void Techno_Blit_Voxel(StaticBufferClass::Entry const & cache, Point2D const & point, Rect const & cliprect, ShapeFlags_Type flags, int brightness) const;
+		// GPU voxels (gpuvoxel.h): may this draw make its voxel image on the GPU? Render-only.
+		bool Gpu_Voxel_Eligible(void) const;
 		void Techno_Draw_Voxel_Shadow(VoxelDataStruct const & voxeldata, int layer_index, int key, VoxelIndexClass * cache, Rect const & cliprect, Point2D const & point, Matrix3D const & matrix, bool force_cache) const;
 		SurfaceRegion Techno_Render_Voxel_Object(VoxelDataStruct const & voxeldata, Matrix3D const & matrix, Point2D const & point, Rect const & cliprect, int frame, ShapeFlags_Type flags, int brightness) const;
 		SurfaceRegion Techno_Render_Voxel_Shadow(VoxelDataStruct const & voxeldata, Matrix3D const & matrix, Point2D const & point, Rect const & cliprect, int layer_index, ShapeFlags_Type flags, bool cached) const;
 
 		bool Is_Decoration_Visible(void) const;
 		Point2D Pip_Origin(Point2D const & point) const;
+		void Draw_Load_Pips(Point2D const & bottomleft, Rect const & rect) const;
 		virtual void Draw_Health_Bar_Old(Point2D const & point, Rect const & rect) const;
 		virtual void Draw_Health_Bar(Point2D const & point, Rect const & rect) const;
 		virtual void Draw_Pips(Point2D const & bottomleft, Point2D const & bottomright, Rect const & rect) const;
@@ -680,6 +727,7 @@ class TechnoClass :	public RadioClass,
 		int Get_Predator_Offset(void) const;
 		void Calculate_Sinking_Offset(short height, int y);
 		void Draw_Target_Laser(void) const;
+		void Draw_Observer_Attack_Line(void) const;
 		static void Draw_Double_Selection_Bracket(Coord const & coord1, Coord const & coord2, int color);
 		static void Draw_Single_Selection_Bracket(Coord const & coord1, Coord const & coord2, int color);
 
@@ -693,6 +741,9 @@ class TechnoClass :	public RadioClass,
 		virtual void Per_Cell_Process(PCPType why) override;
 		virtual bool Enter_Idle_Mode(bool initial=false, bool = true);
 		virtual void Look(bool incremental=false, bool dontmap=false) override;
+		virtual int Look_Range(void) const;
+		void Discover_Seen_Objects(int sight_range);
+		void Revealed_If_Seen_By_Player(void);
 		virtual void Radar_Track(void);
 		virtual void Radar_Untrack(void);
 		virtual void Plot_On_Radar(void) const;

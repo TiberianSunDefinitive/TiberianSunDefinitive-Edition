@@ -50,3 +50,12 @@ enum ThemeType {
 	THEME_COUNT,
 	THEME_FIRST=0
 };
+
+// What follows the end of a score; the value is stored as [Audio] ScoreRepeatMode.
+enum ThemeRepeatType {
+	THEME_REPEAT_OFF,		// Play through the playlist once, then stop.
+	THEME_REPEAT_ALL,		// Start the playlist again after its last score.
+	THEME_REPEAT_ONE,		// Play the current score again.
+
+	THEME_REPEAT_COUNT
+};

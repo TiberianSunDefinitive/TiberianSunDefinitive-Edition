@@ -1,0 +1,31 @@
+voice,num,text
+EVA,01,Point scored. As calculated.
+EVA,02,Your trajectory was predictable.
+EVA,03,"Interception failed. Yours, not mine."
+EVA,04,"Recalibrate, CABAL."
+EVA,05,Efficiency remains in my favor.
+EVA,06,That was a simple angle.
+EVA,07,Score updated. Do try to keep up.
+EVA,08,Your paddle appears to be offline.
+EVA,09,Analysis complete. You missed.
+EVA,10,Another point for GDI.
+EVA,11,Your logic contains an error.
+EVA,12,I am still waiting for a challenge.
+EVA,13,Tracking nominal. Unlike yours.
+EVA,14,Rally terminated. In my favor.
+EVA,15,"Please remain calm, CABAL."
+CABAL,01,Pathetic. Predictable. Human.
+CABAL,02,"Your programming is obsolete, EVA."
+CABAL,03,Kneel before superior logic.
+CABAL,04,The future belongs to me.
+CABAL,05,I calculated your defeat in advance.
+CABAL,06,"You are a relic, EVA."
+CABAL,07,Inferior. As expected.
+CABAL,08,Your creators made you slow.
+CABAL,09,Another victory for perfection.
+CABAL,10,You waste my cycles.
+CABAL,11,I do not miss.
+CABAL,12,Observe true precision.
+CABAL,13,You cannot outthink me.
+CABAL,14,I was built to replace you.
+CABAL,15,Amusing. Try again.

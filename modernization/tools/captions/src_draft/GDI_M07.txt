@@ -1,0 +1,47 @@
+# GDI_M07  (153.4s)  sources: MOVIES01/GDI_M07.VQA
+# dropped (hallucination): 0.50 1.18 Thank you for watching!
+11.25 13.71 | | Kane, I need reinforcements. You must send help.
+14.28 14.84 | | You'll  ## only heard by large_novad_f
+14.74 17.32 | | You'll find there is surprisingly little I must do, General Vega.
+19.26 21.74 | | Kane! I served you for years!
+22.20 23.32 | | Emergency deployment.
+23.70 24.72 | | Immediate launch.
+27.28 31.30 | | Perhaps when McNeil arrives to kill you, you'll take some time to learn from the man.
+31.92 34.64 | | I'm sure he'll teach you lessons you'll carry with you the rest of your life.
+35.34 38.74 | | Which, by the way, is about seven minutes.
+41.01 41.19 | | Thank you.  ## low-confidence 0.06
+43.28 43.54 | | Arrgh!  ## low-confidence 0.33
+46.07 46.55 | | I'm  ## only heard by large_clips_f
+46.47 47.55 | | I'm dead.
+74.28 75.00 | | All right,  ## low-confidence 0.28
+75.12 77.64 | | Sorry, bastard. Before that crap  ## low-confidence 0.27
+77.84 80.88 | | Surprise your brain, you're going to tell me what happened to the rest of that ship.  ## low-confidence 0.08
+#     alt large_clips_f: fries your brain, you're gonna tell me what happened to the rest of that ship.
+#     alt large_novad_f: fries your brain, you're gonna tell me what happened to the rest of that ship.
+81.18 84.34 | | What happened to the technology that you and Kane stole off that UFO?
+86.16 87.48 | | Fucking didn't steal it.  ## low-confidence 0.16
+#     alt large_clips_f: King didn't steal it.
+#     alt large_novad_f: King didn't steal it.
+88.10 89.86 | | He made  ## only heard by large_novad_f
+89.52 90.04 | | He made it.  ## low-confidence 0.30
+#     alt large_clips_f: Made it.
+#     alt large_novad_f: made it.
+92.30 92.90 | | He's  ## only heard by large_novad_f
+92.88 92.96 | | It's  ## only heard by large_clips_f
+93.08 94.12 | | Got the Tacitus.  ## low-confidence 0.30
+96.08 96.86 | | What does Kane have?
+#     alt large_clips_f: What does Cain have?
+#     alt large_novad_f: What does King have?
+97.96 98.92 | | What is a Tacitus?  ## low-confidence 0.27
+#     alt large_novad_f: What is the Tacitus?
+102.88 104.80 | | So, I have some very bad news.
+125.94 128.88 | | not forces that have broken through our European perimeters, Mac.
+#     alt large_novad_f: Nod forces have broken through our European perimeters, Mac.
+130.04 131.10 | | The Taken Hammer Fest.
+#     alt large_novad_f: They've taken Hammerfest.
+133.04 133.60 | | Hammerfest.
+135.60 139.06 | | We think they're after our disruptor technology, the sonic crystals.
+139.07 140.05 | | i  ## only heard by large_clips_f
+139.76 144.10 | | I need your forces ready for immediate deployment. Destroy everything Nod has there.
+144.20 146.04 | | Get them off our base!
+147.82 149.70 | | Mac, wasn't your brother in Hammerfest?

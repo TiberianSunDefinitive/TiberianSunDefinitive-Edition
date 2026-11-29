@@ -95,6 +95,23 @@ class InfantryClass : public FootClass
 		bool IsProne;
 
 		/*
+		 * The player's Prone order holds this infantry down (proneorder.h; Definitive rules only). It
+		 * lies down when it can, crawls when moving and does not get up until the hold is released.
+		 */
+		bool IsHoldingProne = false;
+
+		/*
+		 * Fire on the move (Definitive rules, [General] InfantryFireOnMove). MoveFireCell is the
+		 * destination of a move order kept while the soldier stands for one shot, NULL otherwise.
+		 * MoveFireFrame is the frame the stop began, or while walking the first frame another stop
+		 * may begin. IsMoveFireShot says the shot of the current stop has started. Saved from save
+		 * format 0x00022D.
+		 */
+		CellClass * MoveFireCell = nullptr;
+		int MoveFireFrame = 0;
+		bool IsMoveFireShot = false;
+
+		/*
 		**	If the infantry is allowed to move one cell from one zone to another, then this
 		**	flag will be true. It exists only so that when a bridge is destroyed, the bomb
 		**	placer is allowed to run from the destroyed bridge cell back onto a real cell.
@@ -113,6 +130,11 @@ class InfantryClass : public FootClass
 		 * frames. While it counts down the infantry cannot move and struggles in place.
 		 */
 		CDTimerClass<FrameTimerClass> ProneStruggleTimer;
+
+		// Developer log only; never saved and never read by the simulation.
+		int AnimWatchDoing;
+		int AnimWatchSince;
+		bool AnimWatchReported;
 
 		/*
 		 * This is the countdown between map reveals for a moving infantry. Revealing the
@@ -137,6 +159,7 @@ class InfantryClass : public FootClass
 		virtual void Init(void) override;
 
 		virtual void Assign_Destination(AbstractClass *, bool=true) override;
+		void Take_Soldier_Variant(void);
 
 		/*
 		**	Query functions.
@@ -146,8 +169,12 @@ class InfantryClass : public FootClass
 		virtual bool Is_Ready_To_Random_Animate(void) const override;
 		virtual void const * Get_Image_Data(void) const override;
 		int Shape_Number(void) const;
+		int Render_Shape_Number(void const * shapefile) const;
 		virtual ObjectTypeClass const * Class_Of(void) const override;
 		virtual const char * Full_Name(void) const override;
+
+		// Is the disguise what the local player sees? Only enemies do; the owner and allies see the real soldier.
+		bool Is_Disguise_Shown(void) const;
 
 		/*
 		**	Object entry and exit from the game system.
@@ -197,10 +224,29 @@ class InfantryClass : public FootClass
 		*/
 		virtual void AI(void) override;
 		void Fear_AI(void);
+
+		// Does Tiberium hurt this soldier (alive, not proof, not a healer)?
+		bool Is_Hurt_By_Tiberium(void) const;
+
+		// A cell with no Tiberium next to the given one for a soldier that Tiberium hurts to end a move on, or the given cell.
+		Cell Clear_Of_Tiberium(Cell const & cell) const;
+
+		// Steps an idle soldier off a damaging Tiberium cell (Rule->AvoidTiberium); true if it ordered a move.
+		bool Tiberium_Step_Off(void);
+
+		// Can the Prone order hold this soldier down: a crawling type with lying-down art that walks on the ground and does not panic?
+		bool Can_Hold_Prone(void) const;
+
+		// Holds the soldier down or releases it; a soldier that cannot hold is always released.
+		void Set_Hold_Prone(bool hold);
+
+		// Is this a player's armed soldier on a move order that stops to shoot at enemies in range (InfantryFireOnMove)?
+		bool Fires_On_Move(void) const;
 		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) const override;
 		virtual bool Ready_To_Commence(void) override;
 		virtual int Do_MISSION_ATTACK(void) override;
 		virtual int Do_MISSION_GUARD(void) override;
+		virtual int Do_MISSION_MOVE(void) override;
 		virtual void Berzerk(void) override;
 		virtual void Start_Fear(void) override;
 		virtual void Stop_Fear(void) override;

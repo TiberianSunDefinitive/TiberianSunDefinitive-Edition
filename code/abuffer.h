@@ -10,6 +10,7 @@
 #pragma once
 
 #include "rect.h"
+#include <cstdint>
 
 class Surface;
 
@@ -27,7 +28,7 @@ class ABuffer
 
 		void Copy_To(Surface * surface, Rect rect);
 
-		void Set(unsigned int dst, int size, unsigned short value);
+		void Set(uintptr_t dst, int size, unsigned short value);
 
 		void Pan(int x_delta, int y_delta, unsigned short value);
 
@@ -36,16 +37,17 @@ class ABuffer
 
 		void Update(Rect rect);
 
-		unsigned int Get_Buffer_Offset(Point2D position);
+		uintptr_t Get_Buffer_Offset(Point2D position);
 
-		unsigned int Wrap_Overflow(unsigned int position) const;
-		unsigned int Wrap_Underflow(unsigned int position) const;
+		uintptr_t Wrap_Overflow(uintptr_t position) const;
+		uintptr_t Wrap_Underflow(uintptr_t position) const;
+		bool Contains_Address(uintptr_t position) const;
 
 		Surface * Get_Surface(void) const { return(SurfacePtr); }
 
 		Rect const & Get_Bounds(void) const { return(Bounds); }
 		unsigned int Get_Buffer_Width(void) const { return(BufferWidth); }
-		unsigned int Get_Buffer_End(void) const { return(BufferEnd); }
+		uintptr_t Get_Buffer_End(void) const { return(BufferEnd); }
 
 	private:
 		void Release_Surface(void);
@@ -77,9 +79,9 @@ class ABuffer
 		 * end, and the number of bytes between the two. The buffer is treated as a ring, so
 		 * an address that walks off either end is folded back around by that size.
 		 */
-		unsigned int BufferStart;
-		unsigned int BufferEnd;
-		unsigned int BufferSize;
+		uintptr_t BufferStart;
+		uintptr_t BufferEnd;
+		uintptr_t BufferSize;
 
 		/*
 		 * This is the bias carried along by every vertical pan, starting at the middle of
@@ -95,23 +97,46 @@ class ABuffer
 		 */
 		int BufferWidth;
 		int BufferHeight;
+
+		/*
+		 * Out-of-view alpha writes land here. Wrap only folds addresses that stay inside
+		 * the real ring; anything else stays on this word so it cannot stamp a visible edge.
+		 */
+		static unsigned short DiscardWord;
 };
 
-inline unsigned int ABuffer::Wrap_Overflow(unsigned int position) const
+inline bool ABuffer::Contains_Address(uintptr_t position) const
 {
-	if (position >= BufferEnd) {
-		position -= BufferSize;
-	}
-	return(position);
+	return(position >= BufferStart && position < BufferEnd);
 }
 
 
-inline unsigned int ABuffer::Wrap_Underflow(unsigned int position) const
+inline uintptr_t ABuffer::Wrap_Overflow(uintptr_t position) const
 {
-	if (position < BufferStart) {
-		position += BufferSize;
+	if (position >= BufferStart && position < BufferEnd) {
+		return(position);
 	}
-	return(position);
+	// Only fold a one-ring overflow. A discard address minus BufferSize can land
+	// inside the view at 4K and stamp the opposite edge.
+	if (position >= BufferEnd && position < BufferEnd + BufferSize) {
+		return(position - BufferSize);
+	}
+	return((uintptr_t)&DiscardWord);
+}
+
+
+inline uintptr_t ABuffer::Wrap_Underflow(uintptr_t position) const
+{
+	if (position >= BufferStart && position < BufferEnd) {
+		return(position);
+	}
+	if (position < BufferStart && BufferStart - position <= BufferSize) {
+		uintptr_t wrapped = position + BufferSize;
+		if (wrapped >= BufferStart && wrapped < BufferEnd) {
+			return(wrapped);
+		}
+	}
+	return((uintptr_t)&DiscardWord);
 }
 
 
@@ -120,5 +145,9 @@ extern ABuffer * AlphaBuffer;
 
 inline unsigned short *Blit_Wrap_A_Buffer(unsigned short *buf)
 {
-	return((unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned int)buf));
+	uintptr_t position = (uintptr_t)buf;
+	if (AlphaBuffer->Contains_Address(position)) {
+		return(buf);
+	}
+	return((unsigned short *)AlphaBuffer->Wrap_Overflow(position));
 }

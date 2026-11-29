@@ -10,11 +10,18 @@
 #include "always.h"
 
 #include "_voxel.h"
+#include "bgfxbackend.h"
 #include "globals.h"
+#include "goptions.h"
 #include "inline.h"
 #include "matrix3d.h"
 #include "objtype.h"
 #include "quat.h"
+#include "renderinterp.h"
+#include "spawner.h"
+#include "techno.h"
+#include "turnsmooth.h"
+#include "voxel.h"
 
 #include "ramp.hh"
 
@@ -368,4 +375,144 @@ Matrix3D Get_Bounce_Matrix(FacingType facing)
 		facing = FacingType(facing - FACING_S);
 	}
 	return(BounceMatrices[facing]);
+}
+
+
+/*
+ * Render-only smooth voxel rotation (see voxel.h). State of the object being drawn.
+ */
+namespace
+{
+	bool _FacingActive = false;
+	ObjectClass const * _FacingObject = nullptr;
+	unsigned short _FacingBody = 0;
+	unsigned short _FacingTurret = 0;
+	double _FacingBodyRadian = 0.0;
+	int _FacingLastMode = -1;
+
+	double Radian_Of_16(unsigned short facing)
+	{
+		/// As_Radian32 convention: 0 = north (+pi/2), clockwise.
+		return(M_PI / 2.0 - static_cast<double>(facing) * (2.0 * M_PI / 65536.0));
+	}
+
+	int Cached_Index(unsigned short facing)
+	{
+		/// Nearest of CACHED_FACINGS, the Round_To_32 pattern at 128.
+		static_assert(VoxelFacing::CACHED_FACINGS == 128, "Cached_Index assumes 128 facings");
+		return(static_cast<int>((((static_cast<unsigned int>(facing) >> 8) + 1) >> 1) % VoxelFacing::CACHED_FACINGS));
+	}
+
+	double Radian_Of_Index(int index)
+	{
+		return((index - VoxelFacing::CACHED_FACINGS / 4) * -(2.0 * M_PI / VoxelFacing::CACHED_FACINGS));
+	}
+}
+
+
+bool VoxelFacing::Is_Smooth(void)
+{
+	return(Backend_Get_Visual_Mode() != VISUAL_MODE_CLASSIC_1999);
+}
+
+
+VoxelFacing::Scope::Scope(TechnoClass const * object) :
+	WasActive(_FacingActive),
+	WasObject(_FacingObject),
+	WasBody(_FacingBody),
+	WasTurret(_FacingTurret)
+{
+	bool const smooth = Is_Smooth();
+
+	/*
+	 * The cache keys differ between the two modes (Dir32 vs 128 facings), so a switch of
+	 * mode drops the cached images rather than mixing the two key layouts.
+	 */
+	int const mode = smooth ? 1 : 0;
+	if (_FacingLastMode != -1 && _FacingLastMode != mode) {
+		Clear_Voxel_Indexes();
+	}
+	_FacingLastMode = mode;
+
+	if (!smooth || object == nullptr) {
+		_FacingActive = false;
+		_FacingObject = nullptr;
+		return;
+	}
+
+	Coord coord;
+	unsigned short body = 0;
+	unsigned short turret = 0;
+	if (!RenderInterp::Lerp(object, coord, &body, &turret)) {
+		body = static_cast<unsigned short>(object->PrimaryFacing.Current().As_Int());
+		turret = static_cast<unsigned short>(object->SecondaryFacing.Current().As_Int());
+	}
+
+	_FacingActive = true;
+	_FacingObject = object;
+	_FacingBody = body;
+	_FacingTurret = turret;
+	_FacingBodyRadian = Radian_Of_16(body);
+}
+
+
+VoxelFacing::Scope::~Scope(void)
+{
+	_FacingActive = WasActive;
+	_FacingObject = WasObject;
+	_FacingBody = WasBody;
+	_FacingTurret = WasTurret;
+}
+
+
+double VoxelFacing::Apply(ObjectClass const * object, bool secondary, DirType const & sim, int * key)
+{
+	bool const cached = (key != nullptr && *key != -1);
+
+	if (!_FacingActive || key == nullptr || object != _FacingObject) {
+		if (cached) {
+			*key *= 32;
+			*key |= sim.As_Dir32();
+		}
+		return(sim.As_Radian32());
+	}
+
+	unsigned short const facing = secondary ? _FacingTurret : _FacingBody;
+	double radian;
+	int snapped = 0;
+	if (cached && Options.SmoothTurning && !TurnSmooth::Use_Cached_Pose(facing, snapped)) {
+		// Too far from any cached pose: draw the exact angle uncached.
+		*key = -1;
+		radian = Radian_Of_16(facing);
+	} else if (cached) {
+		int const index = Cached_Index(facing);
+		*key *= CACHED_FACINGS;
+		*key |= index;
+		radian = Radian_Of_Index(index);
+	} else {
+		radian = Radian_Of_16(facing);
+	}
+
+	if (!secondary) {
+		_FacingBodyRadian = radian;
+	}
+	return(radian);
+}
+
+
+double VoxelFacing::Turret_Relative(TechnoClass const * object)
+{
+	if (!_FacingActive || object != _FacingObject) {
+		return(object->SecondaryFacing.Current().As_Radian32() - object->PrimaryFacing.Current().As_Radian32());
+	}
+	return(Radian_Of_16(_FacingTurret) - _FacingBodyRadian);
+}
+
+
+double VoxelFacing::Exact_Radian(DirType const & facing)
+{
+	if (!Is_Smooth()) {
+		return(facing.As_Radian32());
+	}
+	return(Radian_Of_16(static_cast<unsigned short>(facing.As_Int())));
 }

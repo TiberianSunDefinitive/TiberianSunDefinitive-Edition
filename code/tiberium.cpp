@@ -13,28 +13,60 @@
 #include "tiberium.h"
 
 #include "_map.h"
+#include "_rules.h"
+#include "anim.h"
 #include "animtype.h"
 #include "astar.h"
 #include "ccini.h"
+#include "ccrand.h"
 #include "cell.h"
 #include "findmake.h"
 #include "globals.h"
 #include "incdec.h"
+#include "inline.h"
 #include "overtype.h"
+#include "particle.h"
+#include "partsys.h"
 #include "priority.h"
+#include "ptype.h"
+#include "rgb.h"
+#include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
+#include "scheme.h"
+#include "session.h"
+#include "gamemode.h"
+#include "_convert.h"
+#include "lightcon.h"
 #include "sun.h"
 #include "swizzle.h"
+#include "terrain.h"
+#include "terrtype.h"
 #include "tracker.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 
 #define MAX_SPREAD_DELAY	50
 #define MAX_GROWTH_DELAY	50
 #define MAX_GROWTH_STAGE	11
 
 DynamicVectorClass<TiberiumClass *> Tiberiums;
+
+static bool _HasExplicitTiberiumRulesetMode = false;
+static bool _ExplicitTiberiumYRParityMode = false;
+
+// The Classic and CnCNet rules keep the original stepped growth and spread passes, random draws included.
+static inline bool Original_Tiberium_Passes(void) { return(!Rulesets::Is_Definitive()); }
+
+static int Tiberium_Spatial_Hash(int x, int y, int salt)
+{
+	unsigned int h = (unsigned int)(x * 374761393u) ^ (unsigned int)(y * 668265263u) ^ (unsigned int)(salt * 1442695041u);
+	h = (h ^ (h >> 13)) * 1274126177u;
+	h = h ^ (h >> 16);
+	return (int)(h & 0x7FFFFFFFu);
+}
 
 
 /// <summary>
@@ -157,6 +189,12 @@ bool TiberiumClass::Read_INI(CCINIClass const & ini)
 /// </summary>
 bool TiberiumClass::Process(CCINIClass const & ini)
 {
+	char mode_buf[64];
+	if (ini.Get_String("General", "RulesetMode", "", mode_buf, sizeof(mode_buf)) > 0) {
+		_HasExplicitTiberiumRulesetMode = true;
+		_ExplicitTiberiumYRParityMode = (stricmp(mode_buf, "YRParity") == 0);
+	}
+
 	char buffer[24];
 	int count = ini.Entry_Count("Tiberiums");
 	for (int i = 0; i < count; i++) {
@@ -291,7 +329,9 @@ void TiberiumClass::Tiberium_Spread(void)
 		for (int i = 0; i < Tiberiums.Count(); i++) {
 			if (!Tiberiums[i]->SpreadTimer) {
 				Tiberiums[i]->Spread_AI();
-				Tiberiums[i]->SpreadTimer = Tiberiums[i]->SpreadDelay;
+				if (Original_Tiberium_Passes()) {
+					Tiberiums[i]->SpreadTimer = Tiberiums[i]->SpreadDelay;
+				}
 			}
 		}
 	}
@@ -325,66 +365,227 @@ void TiberiumClass::Deinit_Tiberium_Spread_System(void)
 
 
 /// <summary>
+/// Returns whether modernized YRParity continuous organic Tiberium growth and tendril
+/// spreading is active, preserving classic stepped passes in Purist and solo campaign play.
+/// </summary>
+bool TiberiumClass::Is_Organic_Growth_Active(void)
+{
+	if (Session.Type == GAME_NORMAL || !Rulesets::Is_Definitive()) {
+		return(false);
+	}
+
+	if (_HasExplicitTiberiumRulesetMode) {
+		return(_ExplicitTiberiumYRParityMode);
+	}
+
+	if (RuleINI != NULL) {
+		char mode_buf[64];
+		if (RuleINI->Get_String("General", "RulesetMode", "", mode_buf, sizeof(mode_buf)) > 0) {
+			_HasExplicitTiberiumRulesetMode = true;
+			_ExplicitTiberiumYRParityMode = (stricmp(mode_buf, "YRParity") == 0);
+			return(_ExplicitTiberiumYRParityMode);
+		}
+	}
+
+	return(Rule != NULL && Rule->MaximumQueuedObjects >= 30);
+}
+
+
+/// <summary>
 /// Handles the spreading logic for this tiberium type.
-/// This routine seeds new tiberium from a share of the enqueued cells, keeping any cell
-/// that still has room around it in the queue for a later pass. The share taken is
-/// randomized so that the spreading does not look mechanical.
+/// Replaces coarse timer bursts in YRParity mode with continuous, per-tick deterministic
+/// pacing ordered by staggered per-cell priority-queue frame timestamps and neighbor-density
+/// tendril diffusion.
 /// </summary>
 void TiberiumClass::Spread_AI(void)
 {
+	if (Original_Tiberium_Passes()) {
+		if (SpreadQueue && SpreadQueue->Count() && SpreadPercentage > 0.00001) {
+			int count = std::min(25, std::max(5, (int)(SpreadQueue->Count() * SpreadPercentage)));
+			count = (abs(Scen->RandomNumber()) % count) + 1;
+
+			if (SpreadQueue->Count() > Map_Cell_Count() - 20) {
+				Recalc_Spread();
+			}
+
+			int index = 0;
+			CellNode * node = SpreadQueue->Extract_Min();
+
+			while (index < count && node != NULL) {
+				CellClass * cellptr = &Map[node->Element];
+				int possible_spreads = 0;
+
+				for (FacingType facing = FACING_N; facing < FACING_COUNT; facing++) {
+					CellClass & adjacent = cellptr->Adjacent_Cell(facing);
+					if (adjacent.Can_Tiberium_Germinate(NULL)) {
+						possible_spreads++;
+					}
+				}
+
+				if (possible_spreads != 0) {
+					cellptr->Spread_Tiberium();
+					index++;
+
+					if (possible_spreads > 1) {
+						// The original wrote past the node array here; a rebuild already re-queues the cell.
+						if (SpreadCount >= Map_Cell_Count()) {
+							Recalc_Spread();
+						} else {
+							SpreadNodes[SpreadCount].Element = cellptr->CellID;
+							SpreadNodes[SpreadCount].Score = 0;
+							SpreadQueue->Insert(SpreadNodes[SpreadCount++]);
+							SpreadState[Map_Cell_Index(cellptr->CellID)] = true;
+						}
+					}
+				} else {
+					SpreadState[Map_Cell_Index(cellptr->CellID)] = false;
+				}
+
+				if (index < count) {
+					node = SpreadQueue->Extract_Min();
+				}
+			}
+		}
+		return;
+	}
+
 	if (SpreadQueue && SpreadQueue->Count() && SpreadPercentage > 0.00001) {
 
-		/*
-		 * The amount we spread depends on how many spreads are enqueued.
-		 * Randomize it so that it feels more natural.
-		 */
-		int count = std::min(25, std::max(5, (int)(SpreadQueue->Count() * SpreadPercentage)));
-		count = (abs(Scen->RandomNumber()) % count) + 1;
+		if (!Is_Organic_Growth_Active()) {
+			SpreadTimer = std::max(1, SpreadDelay);
+
+			if (SpreadCount >= Map_Cell_Count() - 20) {
+				Recalc_Spread();
+			}
+
+			int count = std::max(1, (int)(SpreadQueue->Count() * SpreadPercentage));
+			for (int index = 0; index < count && SpreadQueue->Count() > 0; index++) {
+				CellNode * node = SpreadQueue->Extract_Min();
+				if (node == NULL) break;
+
+				CellClass * cellptr = &Map[node->Element];
+				int possible_spreads = 0;
+
+				for (FacingType facing = FACING_N; facing < FACING_COUNT; facing++) {
+					CellClass & adjacent = cellptr->Adjacent_Cell(facing);
+					if (adjacent.Can_Tiberium_Germinate(this)) {
+						possible_spreads++;
+					}
+				}
+
+				if (possible_spreads != 0) {
+					cellptr->Spread_Tiberium();
+
+					if (possible_spreads > 1 && SpreadCount < Map_Cell_Count() - 10) {
+						SpreadNodes[SpreadCount].Element = cellptr->CellID;
+						SpreadNodes[SpreadCount].Score = float(Frame + abs(Scen->RandomNumber() % MAX_SPREAD_DELAY));
+						SpreadQueue->Insert(SpreadNodes[SpreadCount++]);
+						SpreadState[Map_Cell_Index(cellptr->CellID)] = true;
+					} else {
+						SpreadState[Map_Cell_Index(cellptr->CellID)] = false;
+					}
+				} else {
+					SpreadState[Map_Cell_Index(cellptr->CellID)] = false;
+				}
+			}
+			return;
+		}
+
+		int queue_count = SpreadQueue->Count();
+		int effective_delay = std::max(1, SpreadDelay);
+		int spread_ppm = std::max(1, (int)(SpreadPercentage * 10000.0 + 0.5));
 
 		/*
-		 * SpreadQueue does not recycle its entries.
-		 * When space runs low, we need to clear and recalculate it.
+		 * Continuous deterministic integer pacing:
+		 * Spread spores smoothly one cell at a time across jittered frame intervals
+		 * rather than jumping hundreds of cells on the same SpreadDelay tick.
 		 */
-		if (SpreadQueue->Count() > Map_Cell_Count() - 20) {
+		int target_per_cycle_x100 = (queue_count * spread_ppm) / 100;
+		int spreads_to_do = 1;
+		int next_delay = 1;
+
+		if (target_per_cycle_x100 <= effective_delay * 100) {
+			spreads_to_do = 1;
+			int mean_interval = (effective_delay * 100) / std::max(100, target_per_cycle_x100);
+			int jitter_pct = 70 + (abs(Scen->RandomNumber()) % 61);
+			next_delay = std::max(1, (mean_interval * jitter_pct) / 100);
+		} else {
+			int denom = std::max(1, effective_delay * 100);
+			int whole = target_per_cycle_x100 / denom;
+			int rem_pct = ((target_per_cycle_x100 % denom) * 100) / denom;
+			spreads_to_do = whole + ((abs(Scen->RandomNumber()) % 100) < rem_pct ? 1 : 0);
+			spreads_to_do = std::clamp(spreads_to_do, 1, 4);
+			next_delay = 1;
+		}
+
+		SpreadTimer = next_delay;
+
+		/*
+		 * SpreadQueue does not recycle its node pool entries.
+		 * Rebuild from the map when the SpreadCount cursor runs low on slots.
+		 */
+		if (SpreadCount >= Map_Cell_Count() - 32) {
 			Recalc_Spread();
 		}
 
-		int index = 0;
-		CellNode * node = SpreadQueue->Extract_Min();
+		int done = 0;
+		int attempts = 0;
+		int max_attempts = spreads_to_do * 6 + 4;
 
-		while (index < count && node != NULL) {
+		while (done < spreads_to_do && attempts < max_attempts && SpreadQueue->Count() > 0) {
+			CellNode * node = SpreadQueue->Extract_Min();
+			if (node == NULL) break;
+			attempts++;
+
 			CellClass * cellptr = &Map[node->Element];
-			int possible_spreads = 0;
+			int cell_idx = Map_Cell_Index(cellptr->CellID);
+			if (cell_idx < 0 || cell_idx >= Map_Cell_Count()) {
+				continue;
+			}
 
-			/*
-			 * Count how many neighbors we can spread Tiberium to.
-			 */
+			if (cellptr->Tiberium_Type_Here() != HeapID || !cellptr->Can_Tiberium_Spread()) {
+				SpreadState[cell_idx] = false;
+				continue;
+			}
+
+			int possible_spreads = 0;
 			for (FacingType facing = FACING_N; facing < FACING_COUNT; facing++) {
 				CellClass & adjacent = cellptr->Adjacent_Cell(facing);
-				if (adjacent.Can_Tiberium_Germinate(NULL)) {
+				if (adjacent.Can_Tiberium_Germinate(this)) {
 					possible_spreads++;
 				}
 			}
 
 			if (possible_spreads != 0) {
-				cellptr->Spread_Tiberium();
-				index++;
+				Cell sprouted_cell = cellptr->CellID;
+				if (Spread_Organic_Tendril(cellptr, sprouted_cell)) {
+					done++;
+					possible_spreads--;
+					Spawn_Sprout_Visuals(sprouted_cell, true);
+				}
 
 				/*
-				 * If there's more than one possibility, then re-enqueue this cell to spread again later.
+				 * Re-enqueue with a staggered per-cell due-frame timestamp weighted by
+				 * local crystal maturity and diffusion density so mature clusters seed
+				 * tendrils faster than isolated fringe sprouts.
 				 */
-				if (possible_spreads > 1) {
+				if (possible_spreads > 0 && SpreadCount < Map_Cell_Count() - 16) {
+					int diff_permille = (int)(Calculate_Diffusion_Weight(cellptr->CellID) * 1000.0);
+					int max_stage = std::max(1, FrameCount - 1);
+					int maturity_pct = ((int)cellptr->OverlayData * 100) / max_stage;
+					int weight_scale = 150 - (diff_permille * 60) / 1000 - (maturity_pct * 30) / 100;
+					int due_offset = std::max(12, (effective_delay * weight_scale) / 100);
+					int jitter = abs(Scen->RandomNumber()) % std::max(10, effective_delay / 6);
+
 					SpreadNodes[SpreadCount].Element = cellptr->CellID;
-					SpreadNodes[SpreadCount].Score = 0;
+					SpreadNodes[SpreadCount].Score = float(Frame + due_offset + jitter);
 					SpreadQueue->Insert(SpreadNodes[SpreadCount++]);
-					SpreadState[Map_Cell_Index(cellptr->CellID)] = true;
+					SpreadState[cell_idx] = true;
+				} else {
+					SpreadState[cell_idx] = false;
 				}
 			} else {
-				SpreadState[Map_Cell_Index(cellptr->CellID)] = false;
-			}
-
-			if (index < count) {
-				node = SpreadQueue->Extract_Min();
+				SpreadState[cell_idx] = false;
 			}
 		}
 	}
@@ -415,6 +616,10 @@ void TiberiumClass::Init_Spread(void)
 /// </summary>
 void TiberiumClass::Recalc_Spread(void)
 {
+	if (SpreadQueue == NULL || SpreadNodes == NULL || SpreadState == NULL) {
+		return;
+	}
+
 	SpreadCount = 0;
 	SpreadQueue->Clear();
 
@@ -422,13 +627,29 @@ void TiberiumClass::Recalc_Spread(void)
 		SpreadState[i] = false;
 	}
 
+	bool organic = Is_Organic_Growth_Active();
+	int span = std::max(MAX_SPREAD_DELAY, SpreadDelay);
+
 	Map.Reset_Iterator();
 	CellClass * iter = Map.Iterate();
 	while (iter) {
 
-		if (iter->Tiberium_Type_Here() == HeapID && iter->Can_Tiberium_Spread()) {
+		if (iter->Tiberium_Type_Here() == HeapID && iter->Can_Tiberium_Spread() && SpreadCount < Map_Cell_Count() - 4) {
+			float score;
+			if (organic) {
+				int diff_permille = (int)(Calculate_Diffusion_Weight(iter->CellID) * 1000.0);
+				int max_stage = std::max(1, FrameCount - 1);
+				int maturity_pct = ((int)iter->OverlayData * 100) / max_stage;
+				int stagger = ((1000 - diff_permille) * (span / 2)) / 1000 + ((100 - maturity_pct) * (span / 3)) / 100;
+				score = float(Frame + stagger + (abs(Scen->RandomNumber()) % std::max(10, span / 4)));
+			} else if (Original_Tiberium_Passes()) {
+				score = 0.0;
+			} else {
+				score = float(Frame + abs(Scen->RandomNumber() % MAX_SPREAD_DELAY));
+			}
+
 			SpreadNodes[SpreadCount].Element = iter->CellID;
-			SpreadNodes[SpreadCount].Score = 0.0;
+			SpreadNodes[SpreadCount].Score = score;
 			SpreadQueue->Insert(SpreadNodes[SpreadCount++]);
 			SpreadState[Map_Cell_Index(iter->CellID)] = true;
 		}
@@ -473,8 +694,13 @@ void TiberiumClass::Clear_Spread(void)
 void TiberiumClass::Clear_Spread_State(Cell const & cell)
 {
 	int cellindex = Map_Cell_Index(cell);
+	if (cellindex < 0 || cellindex >= Map_Cell_Count()) {
+		return;
+	}
 	for (int i = 0; i < Tiberiums.Count(); i++) {
-		Tiberiums[i]->SpreadState[cellindex] = false;
+		if (Tiberiums[i]->SpreadState != NULL) {
+			Tiberiums[i]->SpreadState[cellindex] = false;
+		}
 	}
 }
 
@@ -486,7 +712,15 @@ void TiberiumClass::Clear_Spread_State(Cell const & cell)
 /// </summary>
 void TiberiumClass::Queue_Spread(Cell const & cell)
 {
+	if (SpreadQueue == NULL || SpreadNodes == NULL || SpreadState == NULL) {
+		return;
+	}
+
 	int cellindex = Map_Cell_Index(cell);
+	if (cellindex < 0 || cellindex >= Map_Cell_Count()) {
+		return;
+	}
+
 	if (Map[cell].Can_Tiberium_Spread() && !SpreadState[cellindex]) {
 
 		/*
@@ -495,12 +729,29 @@ void TiberiumClass::Queue_Spread(Cell const & cell)
 		 */
 		if (SpreadCount >= Map_Cell_Count() - 20) {
 			Recalc_Spread();
+			if (Original_Tiberium_Passes() ? SpreadCount >= Map_Cell_Count() : (SpreadState[cellindex] || SpreadCount >= Map_Cell_Count() - 4)) {
+				return;
+			}
+		}
+
+		float priority_score;
+		if (Is_Organic_Growth_Active()) {
+			int span = std::max(MAX_SPREAD_DELAY, SpreadDelay);
+			int diff_permille = (int)(Calculate_Diffusion_Weight(cell) * 1000.0);
+			int max_stage = std::max(1, FrameCount - 1);
+			int maturity_pct = ((int)Map[cell].OverlayData * 100) / max_stage;
+			int due_offset = ((1000 - diff_permille) * (span / 2)) / 1000 + ((100 - maturity_pct) * (span / 4)) / 100;
+			priority_score = float(Frame + std::max(8, due_offset) + (abs(Scen->RandomNumber()) % std::max(10, span / 5)));
+		} else if (Original_Tiberium_Passes()) {
+			priority_score = float(Frame + abs(Scen->RandomNumber()) % MAX_SPREAD_DELAY);
+		} else {
+			priority_score = float(Frame + abs(Scen->RandomNumber() % MAX_SPREAD_DELAY));
 		}
 
 		SpreadNodes[SpreadCount].Element = cell;
-		SpreadNodes[SpreadCount].Score = float(Frame + abs(Scen->RandomNumber()) % MAX_SPREAD_DELAY);
+		SpreadNodes[SpreadCount].Score = priority_score;
 		SpreadQueue->Insert(SpreadNodes[SpreadCount++]);
-		SpreadState[Map_Cell_Index(cell)] = true;
+		SpreadState[cellindex] = true;
 	}
 }
 
@@ -517,7 +768,9 @@ void TiberiumClass::Tiberium_Growth(void)
 		for (int i = 0; i < Tiberiums.Count(); i++) {
 			if (!Tiberiums[i]->GrowthTimer) {
 				Tiberiums[i]->Growth_AI();
-				Tiberiums[i]->GrowthTimer = Tiberiums[i]->GrowthDelay * (Scen->Special.IsTGrowth ? 0.3 : 1.0);
+				if (Original_Tiberium_Passes()) {
+					Tiberiums[i]->GrowthTimer = Tiberiums[i]->GrowthDelay * (Scen->Special.IsTGrowth ? 0.3 : 1.0);
+				}
 			}
 		}
 	}
@@ -552,56 +805,177 @@ void TiberiumClass::Deinit_Tiberium_Growth_System(void)
 
 /// <summary>
 /// Handles the growth logic for this tiberium type.
-/// This routine ripens a share of the enqueued cells, keeping any cell that has not
-/// reached full bloom in the queue and offering it to the spread system as it matures.
-/// The share taken is randomized so that the growth does not look mechanical.
+/// In YRParity mode, eliminates simultaneous batch stage jumps by ripening crystals
+/// continuously across staggered per-cell priority-queue frame timestamps weighted by
+/// neighbor crystal maturity and Blossom Tree proximity.
 /// </summary>
 void TiberiumClass::Growth_AI(void)
 {
+	if (Original_Tiberium_Passes()) {
+		if (GrowthQueue && GrowthQueue->Count() && GrowthPercentage > 0.00001) {
+			int count = std::min(50, std::max(5, (int)(GrowthQueue->Count() * GrowthPercentage)));
+			count = (abs(Scen->RandomNumber()) % count) + 1;
+
+			if (GrowthQueue->Count() > Map_Cell_Count() - 2 * count) {
+				Recalc_Growth();
+			}
+
+			int index = 0;
+			CellNode * node = GrowthQueue->Extract_Min();
+
+			while (index < count && node != NULL) {
+				CellClass * cellptr = &Map[node->Element];
+
+				if (cellptr->Tiberium_Type_Here() == HeapID) {
+					cellptr->Grow_Tiberium();
+
+					if (cellptr->OverlayData < MAX_GROWTH_STAGE) {
+						// The original wrote past the node array here; a rebuild already re-queues the cell.
+						if (GrowthCount >= Map_Cell_Count()) {
+							Cell grown = node->Element;
+							Recalc_Growth();
+							Queue_Spread(grown);
+						} else {
+							GrowthNodes[GrowthCount].Element = node->Element;
+							GrowthNodes[GrowthCount].Score = float(Frame + abs(Scen->RandomNumber() % MAX_GROWTH_DELAY));
+							GrowthState[Map_Cell_Index(node->Element)] = true;
+							GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
+							Queue_Spread(node->Element);
+						}
+					} else {
+						GrowthState[Map_Cell_Index(node->Element)] = false;
+					}
+				}
+
+				index++;
+				if (index < count) {
+					node = GrowthQueue->Extract_Min();
+				}
+			}
+		}
+		return;
+	}
+
 	if (GrowthQueue && GrowthQueue->Count() && GrowthPercentage > 0.00001) {
 
-		/*
-		 * The amount we grow depends on how many growths are enqueued.
-		 * Randomize it so that it feels more natural.
-		 */
-		int count = std::min(50, std::max(5, (int)(GrowthQueue->Count() * GrowthPercentage)));
-		count = (abs(Scen->RandomNumber()) % count) + 1;
+		int effective_delay = std::max(1, Scen->Special.IsTGrowth ? (GrowthDelay * 3) / 10 : GrowthDelay);
+		int max_stage = std::max(1, FrameCount - 1);
+
+		if (!Is_Organic_Growth_Active()) {
+			GrowthTimer = effective_delay;
+
+			if (GrowthCount >= Map_Cell_Count() - 20) {
+				Recalc_Growth();
+			}
+
+			int count = std::max(1, (int)(GrowthQueue->Count() * GrowthPercentage));
+			for (int index = 0; index < count && GrowthQueue->Count() > 0; index++) {
+				CellNode * node = GrowthQueue->Extract_Min();
+				if (node == NULL) break;
+
+				CellClass * cellptr = &Map[node->Element];
+				int cell_idx = Map_Cell_Index(node->Element);
+				if (cellptr->Tiberium_Type_Here() == HeapID && cellptr->Can_Tiberium_Grow()) {
+					cellptr->Grow_Tiberium();
+
+					if (cellptr->OverlayData < max_stage && GrowthCount < Map_Cell_Count() - 10) {
+						GrowthNodes[GrowthCount].Element = node->Element;
+						GrowthNodes[GrowthCount].Score = float(Frame + abs(Scen->RandomNumber() % MAX_GROWTH_DELAY));
+						GrowthState[cell_idx] = true;
+						GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
+					} else {
+						GrowthState[cell_idx] = false;
+					}
+					Queue_Spread(node->Element);
+				} else if (cell_idx >= 0 && cell_idx < Map_Cell_Count()) {
+					GrowthState[cell_idx] = false;
+				}
+			}
+			return;
+		}
+
+		int queue_count = GrowthQueue->Count();
+		int growth_ppm = std::max(1, (int)(GrowthPercentage * 10000.0 + 0.5));
+		// Compensate smoothly for newly spread tendrils germinating as young stage-0/1 buds.
+		growth_ppm = (growth_ppm * 115) / 100;
 
 		/*
-		 * GrowthQueue does not recycle its entries.
-		 * When space runs low, we need to clear and recalculate it.
+		 * Continuous per-tick deterministic pacing:
+		 * Calculate expected crystal maturation rate across the field so growth unfolds
+		 * smoothly frame by frame with zero stepped batch jumps.
 		 */
-		if (GrowthQueue->Count() > Map_Cell_Count() - 2 * count) {
+		int target_per_cycle_x100 = (queue_count * growth_ppm) / 100;
+		int crystals_to_grow = 1;
+		int next_delay = 1;
+
+		if (target_per_cycle_x100 <= effective_delay * 100) {
+			crystals_to_grow = 1;
+			int mean_interval = (effective_delay * 100) / std::max(100, target_per_cycle_x100);
+			int jitter_pct = 65 + (abs(Scen->RandomNumber()) % 71);
+			next_delay = std::max(1, (mean_interval * jitter_pct) / 100);
+		} else {
+			int denom = std::max(1, effective_delay * 100);
+			int whole = target_per_cycle_x100 / denom;
+			int rem_pct = ((target_per_cycle_x100 % denom) * 100) / denom;
+			crystals_to_grow = whole + ((abs(Scen->RandomNumber()) % 100) < rem_pct ? 1 : 0);
+			crystals_to_grow = std::clamp(crystals_to_grow, 1, 6);
+			next_delay = 1;
+		}
+
+		GrowthTimer = next_delay;
+
+		/*
+		 * GrowthQueue does not recycle its node pool entries.
+		 * Rebuild from the map when the GrowthCount cursor runs low on slots.
+		 */
+		if (GrowthCount >= Map_Cell_Count() - 32) {
 			Recalc_Growth();
 		}
 
-		int index = 0;
-		CellNode * node = GrowthQueue->Extract_Min();
+		int grown = 0;
+		int attempts = 0;
+		int max_attempts = crystals_to_grow * 6 + 4;
 
-		while (index < count && node != NULL) {
-			CellClass * cellptr = &Map[node->Element];
+		while (grown < crystals_to_grow && attempts < max_attempts && GrowthQueue->Count() > 0) {
+			CellNode * node = GrowthQueue->Extract_Min();
+			if (node == NULL) break;
+			attempts++;
 
-			if (cellptr->Tiberium_Type_Here() == HeapID) {
-				cellptr->Grow_Tiberium();
-
-				/*
-				 * If we haven't reached the max growth stage yet, then re-enqueue this cell to grow again later.
-				 * Also, take this opportunity to queue this cell to spread, if possible.
-				 */
-				if (cellptr->OverlayData < MAX_GROWTH_STAGE) {
-					GrowthNodes[GrowthCount].Element = node->Element;
-					GrowthNodes[GrowthCount].Score = float(Frame + abs(Scen->RandomNumber() % MAX_GROWTH_DELAY));
-					GrowthState[Map_Cell_Index(node->Element)] = true;
-					GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
-					Queue_Spread(node->Element);
-				} else {
-					GrowthState[Map_Cell_Index(node->Element)] = false;
-				}
+			int cell_idx = Map_Cell_Index(node->Element);
+			if (cell_idx < 0 || cell_idx >= Map_Cell_Count()) {
+				continue;
 			}
 
-			index++;
-			if (index < count) {
-				node = GrowthQueue->Extract_Min();
+			CellClass * cellptr = &Map[node->Element];
+			if (cellptr->Tiberium_Type_Here() == HeapID && cellptr->Can_Tiberium_Grow()) {
+				if (cellptr->Grow_Tiberium()) {
+					Spawn_Sprout_Visuals(node->Element, false);
+					grown++;
+				}
+
+				/*
+				 * Schedule next maturation using staggered per-cell priority-queue frame
+				 * timestamps: cells surrounded by mature Riparius/Vinifera/Cruentus crystals
+				 * or Blossom Trees ripen nearly twice as quickly as isolated outer spores,
+				 * and young sprouts bud briskly through their early tender stages.
+				 */
+				if (cellptr->OverlayData < max_stage && GrowthCount < Map_Cell_Count() - 16) {
+					int diff_permille = (int)(Calculate_Diffusion_Weight(node->Element) * 1000.0);
+					int stage_factor = (cellptr->OverlayData < 4) ? 60 : 100;
+					int weight_scale = 145 - (diff_permille * 80) / 1000;
+					int due_offset = std::max(6, (effective_delay * weight_scale * stage_factor) / 10000);
+					int jitter = abs(Scen->RandomNumber()) % std::max(8, effective_delay / 8);
+
+					GrowthNodes[GrowthCount].Element = node->Element;
+					GrowthNodes[GrowthCount].Score = float(Frame + due_offset + jitter);
+					GrowthState[cell_idx] = true;
+					GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
+				} else {
+					GrowthState[cell_idx] = false;
+				}
+				Queue_Spread(node->Element);
+			} else {
+				GrowthState[cell_idx] = false;
 			}
 		}
 	}
@@ -632,6 +1006,10 @@ void TiberiumClass::Init_Growth(void)
 /// </summary>
 void TiberiumClass::Recalc_Growth(void)
 {
+	if (GrowthQueue == NULL || GrowthNodes == NULL || GrowthState == NULL) {
+		return;
+	}
+
 	GrowthCount = 0;
 	GrowthQueue->Clear();
 
@@ -639,12 +1017,26 @@ void TiberiumClass::Recalc_Growth(void)
 		GrowthState[i] = false;
 	}
 
+	bool organic = Is_Organic_Growth_Active();
+	int span = std::max(MAX_GROWTH_DELAY, Scen->Special.IsTGrowth ? (GrowthDelay * 3) / 10 : GrowthDelay);
+
 	Map.Reset_Iterator();
 	CellClass * iter = Map.Iterate();
 	while (iter) {
-		if (iter->Tiberium_Type_Here() == HeapID && iter->Can_Tiberium_Grow()) {
+		if (iter->Tiberium_Type_Here() == HeapID && iter->Can_Tiberium_Grow() && GrowthCount < Map_Cell_Count() - 4) {
+			float score;
+			if (organic) {
+				int diff_permille = (int)(Calculate_Diffusion_Weight(iter->CellID) * 1000.0);
+				int stagger = ((1000 - diff_permille) * (span * 2 / 3)) / 1000;
+				score = float(Frame + stagger + (abs(Scen->RandomNumber()) % std::max(10, span / 4)));
+			} else if (Original_Tiberium_Passes()) {
+				score = 0.0;
+			} else {
+				score = float(Frame + abs(Scen->RandomNumber() % MAX_GROWTH_DELAY));
+			}
+
 			GrowthNodes[GrowthCount].Element = iter->CellID;
-			GrowthNodes[GrowthCount].Score = 0.0;
+			GrowthNodes[GrowthCount].Score = score;
 			GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
 			GrowthState[Map_Cell_Index(iter->CellID)] = true;
 		}
@@ -687,21 +1079,317 @@ void TiberiumClass::Clear_Growth(void)
 /// </summary>
 void TiberiumClass::Queue_Growth(Cell const & cell)
 {
+	if (GrowthQueue == NULL || GrowthNodes == NULL || GrowthState == NULL) {
+		return;
+	}
+
 	int cellindex = Map_Cell_Index(cell);
-	if (Map[cell].OverlayData < MAX_GROWTH_STAGE) {
+	if (cellindex < 0 || cellindex >= Map_Cell_Count()) {
+		return;
+	}
+
+	if (Original_Tiberium_Passes()) {
+		if (Map[cell].OverlayData < MAX_GROWTH_STAGE) {
+			if (GrowthCount > Map_Cell_Count() - 10) {
+				Recalc_Growth();
+			}
+
+			GrowthNodes[GrowthCount].Element = cell;
+			GrowthNodes[GrowthCount].Score = float(Frame + abs(Scen->RandomNumber()) % MAX_GROWTH_DELAY);
+			GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
+			GrowthState[cellindex] = true;
+		}
+		return;
+	}
+
+	int max_stage = std::max(1, FrameCount - 1);
+	if (!GrowthState[cellindex] && Map[cell].OverlayData < max_stage) {
 
 		/*
 		 * GrowthQueue does not recycle its entries.
 		 * When space runs low, we need to clear and recalculate it.
 		 */
-		if (GrowthCount > Map_Cell_Count() - 10) {
+		if (GrowthCount >= Map_Cell_Count() - 20) {
 			Recalc_Growth();
+			if (GrowthState[cellindex] || GrowthCount >= Map_Cell_Count() - 4) {
+				return;
+			}
+		}
+
+		float priority_score;
+		if (Is_Organic_Growth_Active()) {
+			int span = std::max(MAX_GROWTH_DELAY, Scen->Special.IsTGrowth ? (GrowthDelay * 3) / 10 : GrowthDelay);
+			int diff_permille = (int)(Calculate_Diffusion_Weight(cell) * 1000.0);
+			int stage_factor = (Map[cell].OverlayData < 4) ? 45 : 85;
+			int due_offset = (((1200 - diff_permille) * span) / 1000 * stage_factor) / 100;
+			priority_score = float(Frame + std::max(6, due_offset / 2) + (abs(Scen->RandomNumber()) % std::max(10, span / 6)));
+		} else {
+			priority_score = float(Frame + abs(Scen->RandomNumber() % MAX_GROWTH_DELAY));
 		}
 
 		GrowthNodes[GrowthCount].Element = cell;
-		GrowthNodes[GrowthCount].Score = float(Frame + abs(Scen->RandomNumber()) % MAX_GROWTH_DELAY);
+		GrowthNodes[GrowthCount].Score = priority_score;
 		GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
 		GrowthState[cellindex] = true;
+	}
+}
+
+
+/// <summary>
+/// Calculates the deterministic organic neighbor-density diffusion weight for a cell.
+/// Scales with proximity to mature Blossom Trees (IsTiberiumSpawn) and surrounding mature
+/// Riparius, Vinifera, Cruentus, and Aboreus crystals using pure integer arithmetic.
+/// </summary>
+double TiberiumClass::Calculate_Diffusion_Weight(Cell const & cell) const
+{
+	/*
+	 * 1. Proximity to mature Tiberium Blossom Trees (IsTiberiumSpawn):
+	 * Exact integer rational bell-curve falloff (~12-cell characteristic radius).
+	 */
+	int tree_permille = 0;
+	int tree_count = Terrains.Count();
+	for (int i = 0; i < tree_count; i++) {
+		TerrainClass const * terrain = Terrains[i];
+		if (terrain != NULL && terrain->Class != NULL && terrain->Class->IsTiberiumSpawn) {
+			Cell tcell = terrain->Get_Cell();
+			int dx = (int)cell.X - (int)tcell.X;
+			int dy = (int)cell.Y - (int)tcell.Y;
+			int dist_sq = dx * dx + dy * dy;
+			if (dist_sq < 900) {
+				int factor = (288 * 1000) / (288 + dist_sq);
+				if (factor > tree_permille) {
+					tree_permille = factor;
+				}
+			}
+		}
+	}
+
+	/*
+	 * 2. Local crystal neighborhood density and maturity:
+	 * Cells nestled beside mature Riparius, Vinifera, or large Cruentus crystals
+	 * receive strong catalytic nourishment.
+	 */
+	int maturity_sum = 0;
+	for (FacingType facing = FACING_FIRST; facing < FACING_COUNT; facing++) {
+		CellClass const & adj_cell = Map[cell].Adjacent_Cell(facing);
+		Cell adjacent = adj_cell.CellID;
+		if (Map.In_Local_Radar(adjacent)) {
+			TiberiumType adj_tib = adj_cell.Tiberium_Type_Here();
+			if (adj_tib != TIBERIUM_NONE && adj_tib < Tiberiums.Count()) {
+				TiberiumClass const * adj_type = Tiberiums[adj_tib];
+				if (adj_tib == TIBERIUM_CRUENTUS || (adj_type != NULL && adj_type->FrameCount <= 1)) {
+					// Large Cruentus monolith crystals act as rich mature anchors.
+					maturity_sum += 165;
+				} else if (adj_tib == HeapID) {
+					int max_stage = std::max(1, FrameCount - 1);
+					int stage_permille = ((int)adj_cell.OverlayData * 1000) / max_stage;
+					maturity_sum += 40 + (stage_permille * 115) / 1000;
+				} else {
+					int max_stage = std::max(1, (adj_type != NULL ? adj_type->FrameCount : 12) - 1);
+					int stage_permille = ((int)adj_cell.OverlayData * 1000) / max_stage;
+					maturity_sum += 25 + (stage_permille * 80) / 1000;
+				}
+			}
+		}
+	}
+
+	int density_permille = std::min(1000, maturity_sum);
+	int core_permille = std::max(tree_permille, density_permille);
+	int base_permille = 260 + (720 * core_permille) / 1000;
+
+	/*
+	 * 3. Deterministic spatial perturbation for irregular organic field contours.
+	 */
+	int hash = Tiberium_Spatial_Hash(cell.X, cell.Y, (int)HeapID + 17);
+	int noise_permille = 820 + (hash % 361);
+	int final_permille = std::clamp((base_permille * noise_permille) / 1000, 200, 980);
+
+	return (double)final_permille / 1000.0;
+}
+
+
+/// <summary>
+/// Scores a candidate empty neighbor cell for organic tendril/cluster germination.
+/// Favors axial crystal filament extension and irregular cluster lobes while penalizing
+/// enclosed pockets so fields branch into natural tendrils rather than square blobs.
+/// </summary>
+int TiberiumClass::Calculate_Tendril_Spread_Score(Cell const & parent, FacingType facing, Cell const & target) const
+{
+	int adj_tib_neighbors = 0;
+	int adj_maturity_bonus = 0;
+
+	for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
+		CellClass const & nref = Map[target].Adjacent_Cell(dir);
+		Cell ncell = nref.CellID;
+		if (Map.In_Local_Radar(ncell)) {
+			TiberiumType ntib = nref.Tiberium_Type_Here();
+			if (ntib != TIBERIUM_NONE && ntib < Tiberiums.Count()) {
+				adj_tib_neighbors++;
+				if (ntib == TIBERIUM_CRUENTUS || Tiberiums[ntib]->FrameCount <= 1) {
+					adj_maturity_bonus += 35;
+				} else {
+					adj_maturity_bonus += ((int)nref.OverlayData * 28) / std::max(1, Tiberiums[ntib]->FrameCount - 1);
+				}
+			}
+		}
+	}
+
+	int morphology_score = 0;
+	if (adj_tib_neighbors <= 2) {
+		// Outward crystal tendril tip or nascent cluster bud.
+		morphology_score = 260;
+	} else if (adj_tib_neighbors == 3) {
+		// Natural irregular cluster lobe.
+		morphology_score = 215;
+	} else if (adj_tib_neighbors == 4) {
+		morphology_score = 125;
+	} else {
+		// Concave interior pocket: resist filling into a uniform square/circle blob.
+		morphology_score = 35;
+	}
+
+	/*
+	 * Axial filament continuity: if the cell behind the parent along the opposite
+	 * compass axis is also mature Tiberium or a Blossom Tree, reinforce the tendril spine.
+	 */
+	FacingType opposite = FacingType(((int)facing + 4) & 7);
+	CellClass const & back_ref = Map[parent].Adjacent_Cell(opposite);
+	Cell back_cell = back_ref.CellID;
+	int axial_bonus = 0;
+	if (Map.In_Local_Radar(back_cell)) {
+		TiberiumType btib = back_ref.Tiberium_Type_Here();
+		if (btib == TIBERIUM_CRUENTUS || (btib != TIBERIUM_NONE && back_ref.OverlayData >= 5)) {
+			axial_bonus = 135;
+		} else {
+			TerrainClass const * bterr = back_ref.Cell_Terrain();
+			if (bterr != NULL && bterr->Class != NULL && bterr->Class->IsTiberiumSpawn) {
+				axial_bonus = 160;
+			}
+		}
+	}
+
+	int channel_noise = Tiberium_Spatial_Hash(target.X / 2, target.Y / 2, (int)HeapID + 91) % 160;
+	int fine_jitter = abs(Scen->RandomNumber()) % 110;
+
+	return morphology_score + adj_maturity_bonus + axial_bonus + channel_noise + fine_jitter;
+}
+
+
+/// <summary>
+/// Germinates a new crystal sprout from parent_cell into the highest-scoring neighbor
+/// along an organic tendril/cluster contour, starting as a tender early-stage bud.
+/// </summary>
+bool TiberiumClass::Spread_Organic_Tendril(CellClass * parent_cell, Cell & out_sprouted) const
+{
+	if (parent_cell == NULL || !parent_cell->Can_Tiberium_Spread()) {
+		return(false);
+	}
+
+	CellClass * best_target = NULL;
+	int best_score = -1;
+
+	FacingType start_facing = Random_Pick(FACING_N, FACING_NW);
+	for (int step = 0; step < (int)FACING_COUNT; step++) {
+		FacingType facing = FacingType(((int)start_facing + step) & 7);
+		CellClass const & adj_cand = parent_cell->Adjacent_Cell(facing);
+		Cell adj_id = adj_cand.CellID;
+		if (!Map.In_Local_Radar(adj_id)) {
+			continue;
+		}
+
+		CellClass * candidate = &Map[adj_id];
+		if (candidate->Can_Tiberium_Germinate(this)) {
+			int score = Calculate_Tendril_Spread_Score(parent_cell->CellID, facing, adj_id);
+			if (score > best_score) {
+				best_score = score;
+				best_target = candidate;
+			}
+		}
+	}
+
+	if (best_target != NULL) {
+		int max_sprout = std::max(0, FrameCount - 1);
+		int sprout_stage = (parent_cell->OverlayData >= 9 && max_sprout >= 2) ? 1 : 0;
+		if (best_target->Place_Tiberium(HeapID, sprout_stage)) {
+			out_sprouted = best_target->CellID;
+			return(true);
+		}
+	}
+
+	return(false);
+}
+
+
+/// <summary>
+/// Spawns subtle deterministic crystalline shimmer and spore micro-particles at a cell
+/// to visually communicate organic crystal emergence and stage advancement without
+/// risking multiplayer lockstep desync.
+/// </summary>
+void TiberiumClass::Spawn_Sprout_Visuals(Cell const & cell, bool is_new_sprout) const
+{
+	if (!Is_Organic_Growth_Active() || GasSystem == NULL) {
+		return;
+	}
+
+	Coord center = cell.As_Coord();
+	center.Z = Map.Get_Height_GL(center);
+
+	/*
+	 * If this Tiberium defines harmless crystal shard animations (free of warhead/impact
+	 * damage), occasionally toss a tiny tinted crystal glint on fresh tendril germination.
+	 */
+	if (is_new_sprout && Debris.Count() > 0 && (abs(Scen->RandomNumber()) % 5) == 0) {
+		int idx = abs(Scen->RandomNumber()) % Debris.Count();
+		AnimTypeClass const * shard_type = Debris[idx];
+		if (shard_type != NULL && shard_type->Damage <= 0.0 && shard_type->ExpireAnim == NULL && !shard_type->IsTiberiumChainReaction) {
+			AnimClass * shard = new AnimClass(shard_type, center + Coord(0, 0, 8));
+			if (shard != NULL) {
+				shard->IsInert = true;
+				if (Color >= 0 && Color < ColorSchemes.Count() && ColorSchemes[Color] != NULL) {
+					shard->AlternativeDrawer = ColorSchemes[Color]->Converter;
+				}
+				shard->AlternativeBrightness = Map[cell].Brightness;
+			}
+		}
+	}
+
+	ParticleType ptype = ParticleTypeClass::From_Name("Spark");
+	if (ptype == PARTICLE_NONE || Particles.Count() > 450) {
+		return;
+	}
+
+	int count = is_new_sprout ? (2 + (abs(Scen->RandomNumber()) % 2)) : (1 + (abs(Scen->RandomNumber()) % 2));
+	for (int i = 0; i < count; i++) {
+		int ox = (abs(Scen->RandomNumber()) % 96) - 48;
+		int oy = (abs(Scen->RandomNumber()) % 96) - 48;
+		Coord spawn_pos(center.X + ox, center.Y + oy, center.Z + 8);
+
+		ParticleClass * particle = GasSystem->Spawn_Particle(ParticleTypes[ptype], spawn_pos);
+		if (particle != NULL) {
+			/*
+			 * Color-tune the crystalline shimmer according to the Tiberium species, and
+			 * keep lifetime concise so ColorIndex remains on slot 0 (emerald / cyan).
+			 */
+			if (HeapID == TIBERIUM_RIPARIUS) {
+				particle->Color = RGBClass(45 + (abs(Scen->RandomNumber()) % 45),
+				                           225 + (abs(Scen->RandomNumber()) % 30),
+				                           65 + (abs(Scen->RandomNumber()) % 45));
+			} else {
+				particle->Color = RGBClass(55 + (abs(Scen->RandomNumber()) % 45),
+				                           180 + (abs(Scen->RandomNumber()) % 55),
+				                           240 + (abs(Scen->RandomNumber()) % 16));
+			}
+			particle->ColorIndex = 0;
+			particle->ColorAccum = 0.0;
+
+			// Upward emergence arc calibrated against Spark_Behavior_AI's 2x Rule->Gravity step.
+			int vx = (abs(Scen->RandomNumber()) % 5) - 2;
+			int vy = (abs(Scen->RandomNumber()) % 5) - 2;
+			int vz = 18 + (abs(Scen->RandomNumber()) % 8);
+			particle->MovementDirection = Vector3((float)vx, (float)vy, (float)vz);
+			particle->Speed = 1.0f;
+			particle->RemainingEC = (unsigned short)(5 + (abs(Scen->RandomNumber()) % 4));
+		}
 	}
 }
 

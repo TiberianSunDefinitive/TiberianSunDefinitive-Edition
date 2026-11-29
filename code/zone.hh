@@ -17,9 +17,7 @@
 #include "vector.h"
 
 #include "passblty.hh"
-
-template<typename K, typename V>
-class HashTableClass;
+#include "zonelinks.h"
 
 /**********************************************************************
 **	A base is broken up into several zones. This type enumerates the
@@ -160,13 +158,22 @@ struct CellZoneStruct
 	unsigned char Height;
 
 	/*
+	 * The alignment gap ahead of ZoneID, named and cleared because a save carries this
+	 * struct as raw bytes.
+	 */
+	unsigned short Padding;
+
+	/*
 	 * This is the base terrain zone the cell was flood filled into, or 0 for a cell that
 	 * lies outside the playfield. It indexes the Zones layers to give the movement zone.
+	 * It is 32 bits wide: a large map has more than 65535 zones.
 	 */
-	unsigned short ZoneID;
+	int ZoneID;
 
-	CellZoneStruct(void) : Passability(PASSABLE_OUTSIDE), Height(0) {}
+	CellZoneStruct(void) : Passability(PASSABLE_OUTSIDE), Height(0), Padding(0), ZoneID(0) {}
 };
+
+static_assert(sizeof(CellZoneStruct) == 8, "a save carries this struct as raw bytes");
 
 
 /*
@@ -178,13 +185,13 @@ struct CellSubzoneStruct
 	 * This is the subzone the cell belongs to at each level of pathfinding coarseness
 	 * (SubzoneLevelType), or 0 where the cell has none at that level.
 	 */
-	signed short SubzoneID[SUBZONE_COUNT];
+	int SubzoneID[SUBZONE_COUNT];
 
 	/*
 	 * This is the base terrain zone of the cell, cached from CellZones on each rebuild. A
 	 * subzone never spans two zones, so the fill spreads only while this value matches.
 	 */
-	signed short ZoneID;
+	int ZoneID;
 
 	/*
 	 * This is the ground level height of the cell, cached alongside its zone. A subzone
@@ -203,17 +210,13 @@ struct CellSubzoneStruct
 struct SubzoneConnectionStruct
 {
 	SubzoneConnectionStruct(void) : SubzoneID(0), IsCrossBlock(false) {}
-	SubzoneConnectionStruct(int subzone_id) : SubzoneID(subzone_id), IsCrossBlock(false) {}
 	SubzoneConnectionStruct(SubzoneConnectionStruct const &that) : SubzoneID(that.SubzoneID), IsCrossBlock(that.IsCrossBlock) {}
 
 	bool operator==(const SubzoneConnectionStruct & that) const { return(SubzoneID == that.SubzoneID); }
 	bool operator!=(const SubzoneConnectionStruct & that) const { return(SubzoneID != that.SubzoneID); }
 
 	/*
-	 * This is the subzone that the owning subzone connects to. While a connection is still
-	 * staged in the SubzoneConnectionHashTable this holds both IDs packed together instead, as
-	 * (neighbor << 16) | subzone, so that duplicate pairs fall out of the staging set before
-	 * they are unpacked into the two subzones' adjacency lists.
+	 * This is the subzone that the owning subzone connects to.
 	 */
 	int SubzoneID;
 
@@ -254,7 +257,7 @@ struct SubzoneTrackingStruct
 	 * expand a subzone whose parent lay on the route the coarser level settled on, which is
 	 * what keeps a long path cheap to find.
 	 */
-	unsigned short ParentSubzoneID;
+	int ParentSubzoneID;
 
 	/*
 	 * This is the passability shared by all of this subzone's cells -- a subzone never spans
@@ -272,5 +275,7 @@ struct SubzoneTrackingStruct
 	int ThreatRegion;
 };
 
-typedef HashTableClass<unsigned int, unsigned int> ZONE_PAIR_HASH_SET;
-typedef HashTableClass<unsigned int, SubzoneConnectionStruct> SUBZONE_CONNECTION_HASH_SET;
+/*
+ * ZonePair, ZonePairSet and ZoneLinkStaging, the containers the rebuilds gather pairs of ids in,
+ * are in zonelinks.h.
+ */

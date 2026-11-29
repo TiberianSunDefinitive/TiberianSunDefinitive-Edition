@@ -178,7 +178,7 @@ bool VoxelAnimClass::Render(Rect &cliprect, bool forced, bool extras_only) const
 /// <param name="cliprect">The clipping rectangle to draw within.</param>
 void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 {
-	if (!Scen->Special.IsFogOfWar || !Map.Is_Fogged(Coord(Position))) {
+	if (!Scen->Special.IsFogOfWar || !Map.Is_Fogged_Apparent(Coord(Position))) {
 		Point2D point = xpoint;
 		Coord pos = Position;
 		pos.Z = Map.Get_Height_GL(pos);
@@ -236,7 +236,7 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 					flags = ShapeFlags_Type(SHAPE_TRANSLUCENT50|SHAPE_ALPHA|SHAPE_ZGRAD);
 				}
 
-				int brightness = Map[Coord(Position)].Brightness;
+				int brightness = Map[Coord(Position)].TileBrightness;
 
 				ConvertClass * drawer;
 				if (House != NULL) {
@@ -388,11 +388,13 @@ void VoxelAnimClass::AI(void)
 						CellClass * cellptr = &Map[cell];
 						if (cellptr->Can_Tiberium_Germinate(NULL)) {
 							TiberiumClass * tiberium = Tiberiums[Which_Tiberium_Type(OVERLAY_TIBERIUM2_01)];
+							int overlay = tiberium->Overlay->HeapID;
 							if (cellptr->Ramp) {
-								new OverlayClass(Scen->RandomNumber(0, 1) + *(&OverlayTypes[2 * cellptr->Ramp - 2] + tiberium->Variety + tiberium->Overlay->HeapID), cellptr->CellID, HOUSE_NONE);
+								overlay += tiberium->Variety + 2 * cellptr->Ramp - 2 + Scen->RandomNumber(0, 1);
 							} else {
-								new OverlayClass(*(&OverlayTypes[Scen->RandomNumber(0, 11)] + tiberium->Overlay->HeapID), cellptr->CellID, HOUSE_NONE);
+								overlay += Scen->RandomNumber(0, 11);
 							}
+							new OverlayClass(OverlayTypes[overlay], cellptr->CellID, HOUSE_NONE);
 							tiberium->Queue_Growth(cellptr->CellID);
 							cellptr->OverlayData = 0;
 
@@ -419,11 +421,13 @@ void VoxelAnimClass::AI(void)
 				CellClass * cellptr = &Map[Get_Bounce_Coord()];
 				if (cellptr->Can_Tiberium_Germinate(NULL)) {
 					TiberiumClass * tiberium = Tiberiums[Which_Tiberium_Type(OVERLAY_TIBERIUM2_01)];
+					int overlay = tiberium->Overlay->HeapID;
 					if (cellptr->Ramp) {
-						new OverlayClass(Scen->RandomNumber(0, 1) + *(&OverlayTypes[2 * cellptr->Ramp - 2] + tiberium->Variety + tiberium->Overlay->HeapID), cellptr->CellID, HOUSE_NONE);
+						overlay += tiberium->Variety + 2 * cellptr->Ramp - 2 + Scen->RandomNumber(0, 1);
 					} else {
-						new OverlayClass(*(&OverlayTypes[Scen->RandomNumber(0, 11)] + tiberium->Overlay->HeapID), cellptr->CellID, HOUSE_NONE);
+						overlay += Scen->RandomNumber(0, 11);
 					}
+					new OverlayClass(OverlayTypes[overlay], cellptr->CellID, HOUSE_NONE);
 					tiberium->Queue_Growth(cellptr->CellID);
 					cellptr->OverlayData = 0;
 					cellptr->Overlay_Render_Rect();

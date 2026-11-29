@@ -1,0 +1,2 @@
+# N_LOGO_L  (12.1s)  sources: MOVIES02/N_LOGO_L.VQA
+# dropped (hallucination): 0.00 12.04 Thank you for watching!

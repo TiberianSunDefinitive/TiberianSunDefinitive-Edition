@@ -37,6 +37,7 @@
 #include "always.h"
 
 #include "msgloop.h"
+#include "overlayhost.h"
 
 #include "_tooltip.h"
 #include "cctooltip.h"
@@ -165,6 +166,7 @@ void Windows_Message_Handler(void)
 	 * reach the screen.
 	 */
 	Video_Present_If_Dirty();
+	Overlay_Poll();
 }
 
 

@@ -72,6 +72,8 @@
 #include	<string.h>
 #include	"video.h"
 #include    "../lcw.h"
+#include    "../vqaraw.h"
+#include    "vqadebug.h"
 
 //forward declarations
 _STATIC long Select_Frame(VQAHandleP *vqap);
@@ -405,9 +407,7 @@ STATIC long Select_Frame(VQAHandleP *vqap)
 
 			/* Un-LCW if needed */
 			if (curframe->Flags & VQAFRMF_PALCOMP) {
-				curframe->PaletteSize = LCW_Uncomp((char *)curframe->Palette
-						+ curframe->PalOffset, (char *)curframe->Palette,
-						vqap->Max_Pal_Size);
+				curframe->PaletteSize = VQA_Expand_Palette(vqap, curframe);
 
 				curframe->Flags &= ~VQAFRMF_PALCOMP;
 			}
@@ -421,12 +421,12 @@ STATIC long Select_Frame(VQAHandleP *vqap)
 		/* Dispatch any pending frame events. */
 		if (config->EventHandler != NULL) {
 			if (curframe->Flags & VQAFRMF_LOOPED) {
-				config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPED, (void *)curframe->FrameNum, vqap->LoopID);
+				config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPED, (void *)(intptr_t)curframe->FrameNum, vqap->LoopID);
 				curframe->Flags &= ~VQAFRMF_LOOPED;
 			}
 
 			if (curframe->Flags & VQAFRMF_LOOPJMP) {
-				config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPJUMP, (void *)curframe->FrameNum, vqap->LoopID);
+				config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPJUMP, (void *)(intptr_t)curframe->FrameNum, vqap->LoopID);
 				curframe->Flags &= ~VQAFRMF_LOOPJMP;
 			}
 
@@ -721,6 +721,22 @@ void VQA_SetPreviousFrameNode(VQAHandleP *vqap)
 *
 ****************************************************************************/
 
+/// <summary>
+/// Expands the frame's compressed palette in place and returns its size in bytes, zero when the
+/// chunk is damaged. The size never exceeds VQA_PALETTE_BYTES.
+/// </summary>
+long VQA_Expand_Palette(VQAHandleP *vqap, VQAFrameNode *frame)
+{
+	unsigned long written = 0;
+	if (frame->PalCompSize <= 0) {
+		written = LCW_Uncomp((char *)frame->Palette + frame->PalOffset, (char *)frame->Palette, vqap->Max_Pal_Size);
+	} else if (!LCW_Uncomp_Checked(frame->Palette + frame->PalOffset, (unsigned long)frame->PalCompSize, frame->Palette, (unsigned long)vqap->Max_Pal_Size, &written)) {
+		written = 0;
+	}
+	return(VQA_Palette_Bytes(written));
+}
+
+
 STATIC void Prepare_Frame(VQAHandleP *vqap)
 {
 	VQADrawer    *drawer;
@@ -748,7 +764,19 @@ STATIC void Prepare_Frame(VQAHandleP *vqap)
 			cbbuffer = codebook->Buffer;
 		}
 
-		codebook->CodebookSize = LCW_Uncomp((char *)(codebook->Buffer + codebook->CBOffset), (char *)cbbuffer, vqap->CBBufferSize);
+		if (codebook->CompSize == 0) {
+			codebook->CodebookSize = LCW_Uncomp((char *)(codebook->Buffer + codebook->CBOffset), (char *)cbbuffer, vqap->CBBufferSize);
+		} else {
+			unsigned long written = 0;
+			if (LCW_Uncomp_Checked(codebook->Buffer + codebook->CBOffset, codebook->CompSize, cbbuffer, (unsigned long)vqap->CBBufferSize, &written)) {
+				codebook->CodebookSize = (int)written;
+			} else {
+				// Nothing of a damaged codebook is kept: no entry exists to draw from.
+				memset(cbbuffer, 0, (size_t)vqap->CBBufferSize);
+				codebook->CodebookSize = 0;
+				DebugString("VQA: damaged codebook in frame %ld\n", curframe->FrameNum);
+			}
+		}
 
 		/* Mark as uncompressed for the next time we use it */
 		codebook->Flags &= (~VQACBF_CBCOMP);
@@ -756,8 +784,7 @@ STATIC void Prepare_Frame(VQAHandleP *vqap)
 
 	/* Decompress the palette, if needed */
 	if (curframe->Flags & VQAFRMF_PALCOMP) {
-		curframe->PaletteSize = LCW_Uncomp((char *)curframe->Palette +
-				curframe->PalOffset,(char *)curframe->Palette,vqap->Max_Pal_Size);
+		curframe->PaletteSize = VQA_Expand_Palette(vqap, curframe);
 
 		/* Mark as uncompressed */
 		curframe->Flags &= ~VQAFRMF_PALCOMP;
@@ -772,12 +799,66 @@ STATIC void Prepare_Frame(VQAHandleP *vqap)
 		} else {
 			ptrbuffer = curframe->Pointers;
 		}
-		LCW_Uncomp((char *)curframe->Pointers + curframe->PtrOffset,
-				(char *)ptrbuffer, vqap->PtrBufferSize);
+		if (curframe->PtrCompSize == 0) {
+			LCW_Uncomp((char *)curframe->Pointers + curframe->PtrOffset,
+					(char *)ptrbuffer, vqap->PtrBufferSize);
+		} else {
+			unsigned long written = 0;
+			if (!LCW_Uncomp_Checked(curframe->Pointers + curframe->PtrOffset, (unsigned long)curframe->PtrCompSize,
+					ptrbuffer, (unsigned long)vqap->PtrBufferSize, &written)) {
+				written = 0;
+				memset(ptrbuffer, 0, (size_t)vqap->PtrBufferSize);
+			}
+			curframe->PtrSize = (long)written;
+		}
 
 		/* Mark as uncompressed */
 		curframe->Flags &= ~VQAFRMF_PTRCOMP;
 	}
+}
+
+
+/// <summary>
+/// Checks the pointer data of a frame before it is decoded. Returns -1 when the data is damaged
+/// and must not be decoded, 1 when it is a colour mode 4 command stream that expanded cleanly
+/// (raw describes it), 0 for any other format, which the decoders take as they always have.
+/// </summary>
+static int Check_Frame_Pointers(VQAHandleP *vqap, VQAFrameNode *frame, unsigned char *pointers, VQACBNode *codebk, VQAFramePtrs *raw)
+{
+	VQADrawer *drawer = &vqap->Drawer;
+	VQAHeader *header = &vqap->Header;
+
+	if (frame->PtrCompSize != 0 && frame->PtrSize == 0) {
+		return(-1);
+	}
+
+	if (!(frame->Flags & VQAFRMF_RSDCOMP) || header->ColorMode != 4 || header->BlockWidth != 4
+			|| (header->BlockHeight != 4 && header->BlockHeight != 2)) {
+		return(0);
+	}
+
+	long const blocks = drawer->BlocksPerRow * drawer->NumRows;
+	if (blocks <= 0 || blocks > vqap->RawBlocks || vqap->RawEntries == NULL || vqap->RawMasked == NULL || pointers == NULL) {
+		return(-1);
+	}
+
+	long const block_bytes = header->BlockWidth * header->BlockHeight * 2;
+	unsigned long const entries = (codebk->CodebookSize > 0) ? (unsigned long)(codebk->CodebookSize / block_bytes) : 0;
+
+	if (frame->PtrSize <= 0 || !Vqa_Rsd_Expand(pointers, (size_t)frame->PtrSize, (int)drawer->BlocksPerRow, (int)drawer->NumRows, (uint32_t)entries, vqap->RawEntries, vqap->RawMasked)) {
+		return(-1);
+	}
+
+	raw->FrameNum = frame->FrameNum;
+	raw->BlockWidth = header->BlockWidth;
+	raw->BlockHeight = header->BlockHeight;
+	raw->BlocksPerRow = drawer->BlocksPerRow;
+	raw->NumRows = drawer->NumRows;
+	raw->Pointers = pointers;
+	raw->PointerBytes = frame->PtrSize;
+	raw->Entries = vqap->RawEntries;
+	raw->Masked = vqap->RawMasked;
+	return(1);
 }
 
 
@@ -804,6 +885,30 @@ void VQA_UnVQFrame(VQAHandleP *vqap, VQAFrameNode *frame)
 	if (!(drawer->Flags & VQADRWF_STEP)) {
 
 		unsigned char * buf = NULL;
+		unsigned char * codebook;
+		unsigned char * pointers;
+
+		if ((frame->Flags & VQAFRMF_ALTPTR)) {
+			pointers =  (unsigned char *)vqap->AltPtrBuffer;
+		} else {
+			pointers = frame->Pointers;
+		}
+
+		if ((codebk->Flags & VQACBF_ALTPTR)) {
+			codebook =  (unsigned char *)vqap->AltCBBuffer;
+		} else {
+			codebook = codebk->Buffer;
+		}
+
+		// A frame whose pointer data cannot be trusted is not drawn; the picture stays as it was.
+		VQAFramePtrs raw;
+		int const verdict = Check_Frame_Pointers(vqap, frame, pointers, codebk, &raw);
+		if (verdict < 0) {
+			if (vqap->BadPtrFrames++ == 0) {
+				DebugString("VQA: frame %ld skipped, damaged pointer data\n", frame->FrameNum);
+			}
+			return;
+		}
 
 		if (config->EventHandler != NULL) {
 			buf = (unsigned char *)config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOCK, NULL, 0);
@@ -820,27 +925,16 @@ void VQA_UnVQFrame(VQAHandleP *vqap, VQAFrameNode *frame)
 		unsigned char * buffer = buf + drawer->ScreenOffset;
 		long blocksperrow = drawer->BlocksPerRow;
 		long numrows = drawer->NumRows;
-		unsigned char * codebook;
-		unsigned char * pointers;
-
-		if ((frame->Flags & VQAFRMF_ALTPTR)) {
-			pointers =  (unsigned char *)vqap->AltPtrBuffer;
-		} else {
-			pointers = frame->Pointers;
-		}
-
-
-		if ((codebk->Flags & VQACBF_ALTPTR)) {
-			codebook =  (unsigned char *)vqap->AltCBBuffer;
-		} else {
-			codebook = codebk->Buffer;
-		}
 
 		if (config->EventHandler != NULL) {
 			if ((codebk->Flags & VQACBF_CBFULL)) {
 				codebk->Flags &= ~VQACBF_CBFULL;
 				config->EventHandler((VQAHandle *)vqap, VQAEVENT_CODEBOOK, codebook, codebk->CodebookSize);
 			}
+		}
+
+		if (verdict > 0 && config->EventHandler != NULL) {
+			config->EventHandler((VQAHandle *)vqap, VQAEVENT_FRAMEPTRS, &raw, (long)sizeof(raw));
 		}
 
 		if (!(frame->Flags & VQAFRMF_RSDCOMP)) {

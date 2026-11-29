@@ -13,6 +13,7 @@
 #include "aitrig.h"
 
 #include "_rules.h"
+#include "aidefence.h"
 #include "airctype.h"
 #include "builtype.h"
 #include "crc.h"
@@ -29,6 +30,7 @@
 #include "swizzle.h"
 #include "taskforc.h"
 #include "techtype.h"
+#include "gamemode.h"
 #include "trim.h"
 #include "unittype.h"
 #include "vector.h"
@@ -228,40 +230,8 @@ bool AITriggerTypeClass::Process(HouseClass *house, HouseClass *enemy, bool skip
 		return(false);
 	}
 
-	int diff;
-	if (Session.Type == GAME_NORMAL) {
-
-		diff = Scen->Difficulty;
-		if (diff == DIFF_EASY) {
-			if (!IsEnabledInEasy) {
-				return(false);
-			}
-		} else if (diff == DIFF_NORMAL) {
-			if (!IsEnabledInMedium) {
-				return(false);
-			}
-		} else if (diff == DIFF_HARD) {
-			if (!IsEnabledInHard) {
-				return(false);
-			}
-		}
-
-	} else {
-
-		diff = house->Difficulty;
-		if (diff == DIFF_EASY) {
-			if (!IsEnabledInHard) {
-				return(false);
-			}
-		} else if (diff == DIFF_NORMAL) {
-			if (!IsEnabledInMedium) {
-				return(false);
-			}
-		} else if (diff == DIFF_HARD) {
-			if (!IsEnabledInEasy) {
-				return(false);
-			}
-		}
+	if (!Is_Enabled_For_Level(house)) {
+		return(false);
 	}
 
 	if (Session.Type == GAME_NORMAL) {
@@ -273,12 +243,13 @@ bool AITriggerTypeClass::Process(HouseClass *house, HouseClass *enemy, bool skip
 		}
 	}
 
+	// In a dual faction match a house also takes the other side's teams once it builds from that side.
 	if (MultiSide == 1) {
-		if (house->ActLike != HOUSE_GOOD) {
+		if (!GameModes::Acts_Like(house, HOUSE_GOOD)) {
 			return(false);
 		}
 	} else if (MultiSide == 2) {
-		if (house->ActLike != HOUSE_BAD) {
+		if (!GameModes::Acts_Like(house, HOUSE_BAD)) {
 			return(false);
 		}
 	}
@@ -336,6 +307,14 @@ bool AITriggerTypeClass::Process(HouseClass *house, HouseClass *enemy, bool skip
 	}
 
 	return(true);
+}
+
+
+bool AITriggerTypeClass::Is_Enabled_For_Level(HouseClass const * house) const
+{
+	bool const campaign = Session.Type == GAME_NORMAL;
+	return(AIDefence::Trigger_Level_Enabled(campaign, campaign ? (int)Scen->Difficulty : (int)house->Difficulty,
+		IsEnabledInEasy, IsEnabledInMedium, IsEnabledInHard));
 }
 
 

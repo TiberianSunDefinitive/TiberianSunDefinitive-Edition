@@ -1,0 +1,2 @@
+# STARTUP  (6.0s)  sources: MOVIES01/STARTUP.VQA, MOVIES02/STARTUP.VQA
+# dropped (hallucination): 0.00 5.96 Thank you for watching!

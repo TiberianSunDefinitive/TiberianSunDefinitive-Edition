@@ -132,7 +132,7 @@ Filling those teams is then the teams' own work, and the members they are still 
 
 ## When the pass runs
 
-The countdown starts at `175 * <the house's position in the house list> + TeamDelays`, so houses do not all run their pass on the same frame, and it is reset to [`TeamDelays`](/keys/teamdelays/) alone after every pass. Every house runs the pass, computer or human. Whether it reaches the AI triggers depends on two further gates: a `1` to `100` roll must come out at or below the house's [`RatioAITriggerTeam`](/keys/ratioaitriggerteam/), and the house's AI-trigger switch must be on. When either fails the pass ends with no suggestion and the countdown restarts anyway; a failed roll does not raise some other kind of team instead.
+The countdown starts at `175 * <the house's position in the house list> + TeamDelays`, so houses do not all run their pass on the same frame, and it is reset to [`TeamDelays`](/keys/teamdelays/) alone after every pass. Only a computer house raises teams in the pass; a human house raises none, even with its switch on. For a computer house, whether the pass reaches the AI triggers depends on two further gates: a `1` to `100` roll must come out at or below the house's [`RatioAITriggerTeam`](/keys/ratioaitriggerteam/), and the house's AI-trigger switch must be on. When either fails the pass ends with no suggestion and the countdown restarts anyway; a failed roll does not raise some other kind of team instead.
 
 The switch starts off for every house, and exactly four things turn it on or off. The table shows what each of the four does to it; outside a campaign game the third row is the only one that fires on its own, which is what the caution below turns on.
 
@@ -203,8 +203,6 @@ In a campaign game the flag tested is simply the one matching the scenario's dif
 | Easy | 2, the `[Difficult]` section | Easy |
 | Normal | 1, the `[Normal]` section | Medium |
 | Hard | 0, the `[Easy]` section | Hard |
-
-A human house switched into the pass outside a campaign sits in slot 1 whatever the session was set to, so it always tests the Medium flag.
 
 The per-difficulty lists in `[General]` get no second inversion. Each is indexed with the raw slot, so entry 0 is the hardest game setting and entry 2 the easiest: [`TeamDelays`](/keys/teamdelays/), [`TotalAITeamCap`](/keys/totalaiteamcap/), [`MinimumAIDefensiveTeams`](/keys/minimumaidefensiveteams/), [`MaximumAIDefensiveTeams`](/keys/maximumaidefensiveteams/), [`FillEarliestTeamProbability`](/keys/fillearliestteamprobability/) and [`AIHateDelays`](/keys/aihatedelays/).
 

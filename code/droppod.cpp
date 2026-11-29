@@ -144,7 +144,7 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 			if (Frame % 3 == 0) {
 				if (!LinkedTo->House->Is_Ally(Map[DestinationCoord].Cell_Techno())) {
 					Coord scattered_coord = Coord_Scatter(DestinationCoord, CELL_LEPTON / 3, false);
-					Sound_Effect((VocType)weapon->Sound.Pick(NonCriticalRandomNumber), coord);
+					Sound_Effect((VocType)weapon->Sound.Pick(NonCriticalRandomNumber), coord, WORLD_WEAPON, weapon->Name());
 					Explosion_Damage(scattered_coord, 2 * weapon->Attack, LinkedTo, weapon->WarheadPtr);
 					new AnimClass(Combat_Anim(2 * weapon->Attack, weapon->WarheadPtr, LAND_CLEAR, scattered_coord), scattered_coord, 0, 1, ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ZGRAD), Get_Explosion_Z(scattered_coord));
 				}

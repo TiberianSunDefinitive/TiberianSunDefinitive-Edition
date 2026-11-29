@@ -87,6 +87,12 @@
 #include "alphashp.h"
 #include "anim.h"
 #include "autosave.h"
+#include "beacon.h"
+#include "dropmode.h"
+#include "horde.h"
+#include "ordermode.h"
+#include "scoutorder.h"
+#include "proneorder.h"
 #include "bench.h"
 #include "blight.h"
 #include "building.h"
@@ -99,6 +105,7 @@
 #include "cell.h"
 #include "chat.h"
 #include "command.h"
+#include "computerlevel.h"
 #include "conquer.h"
 #include "data.h"
 #include "dbgprint.h"
@@ -117,6 +124,7 @@
 #include "getcpu.h"
 #include "globals.h"
 #include "houstype.h"
+#include "hud.h"
 #include "incdec.h"
 #include "infatype.h"
 #include "inline.h"
@@ -141,6 +149,7 @@
 #include "netdlg2.h"
 #include "newmenu.h"
 #include "obscure.h"
+#include "observerzoom.h"
 #include "opents_build.h"
 #include "overlay.h"
 #include "overtype.h"
@@ -160,12 +169,18 @@
 #include "scheme.h"
 #include "script.h"
 #include "session.h"
+#include "shelldialogs.h"
+#include "shellload.h"
+#include "shellmenu.h"
+#include "gamemode.h"
 #include "spawner.h"
+#include "viewdiag.h"
 #include "side.h"
 #include "skirmish.h"
 #include "smudtype.h"
 #include "stimer.h"
 #include "tactical.h"
+#include "taunt.h"
 #include "tag.h"
 #include "team.h"
 #include "techno.h"
@@ -177,6 +192,7 @@
 #include "tube.h"
 #include "uicontrol.h"
 #include "unit.h"
+#include "unitchatter.h"
 #include "unittype.h"
 #include "vein.h"
 #include "voc.h"
@@ -185,6 +201,7 @@
 #include "wave.h"
 #include "waypoint.h"
 #include "winstub.h"
+#include "worlddom.h"
 #include "wsproto.h"
 #include "wspudp.h"
 #include "wwfont.h"
@@ -251,8 +268,8 @@ static void Init_Threads(void);
 void Draw_Version_Text(Surface * surface);
 void Version_Dialog(void);
 
-BOOL CALLBACK Rules_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-BOOL CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+INT_PTR CALLBACK Rules_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+INT_PTR CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 
 void Init_Random(void);
 
@@ -344,14 +361,8 @@ int Init_Game(int , char * [])
 		return(-1);
 	}
 
-	/*
-	**	Allocate the benchmark tracking objects in debug builds; no runtime capability check
-	**	is needed since the supported minimum hardware always qualifies.
-	*/
-#ifdef _DEBUG
 	DebugString("Creating benchmarks\n");
 	Benches = new Benchmark [BENCH_COUNT];
-#endif
 
 	/*
 	**	Initialize the encryption keys.
@@ -423,19 +434,40 @@ int Init_Game(int , char * [])
 	/*
 	**	Play the startup animation.
 	*/
-	if (!Spawner_Is_Requested()) {
-		if (Special.IsFromInstall == true) {
-			DebugString("Playing first time intro sequence.\n");
-			Play_Movie("EVA.VQA", THEME_NONE, false);
+	// Hidden diagnostic: [Debug] MovieParityPlay=A.VQA,B.VQA plays the named movies in place of the
+	// startup movies and ends the process once their [Debug] MovieParity summaries are logged.
+	{
+		char parity_list[512];
+		ConfigINI.Get_String("Debug", "MovieParityPlay", "", parity_list, sizeof(parity_list));
+		if (parity_list[0] != '\0' && !Spawner_Is_Requested()) {
+			char * context = NULL;
+			Movie_Parity_List_Run(true);
+			for (char * token = strtok_s(parity_list, ", ", &context); token != NULL; token = strtok_s(NULL, ", ", &context)) {
+				DebugString("Playing %s for the movie parity check.\n", token);
+				Play_Movie(token, THEME_NONE, false);
+				Movie_Parity_Drain();
+			}
+			Movie_Parity_Drain();
+			Movie_Parity_Exit();
 		}
+	}
 
-		DebugString("Playing startup movies.\n");
-		Play_Movie("WWLOGO.VQA", THEME_NONE);
-		if (!Get_New_Menu()->MixFile) {
-			if (CCFileClass("FS_TITLE.VQA").Is_Available() == true) {
-				Play_Movie("FS_TITLE.VQA", THEME_NONE, false);
-			} else {
-				Play_Movie("STARTUP.VQA", THEME_NONE, false);
+	if (!Spawner_Is_Requested()) {
+		// Modernization: Skip startup logos and intro movies cleanly unless explicitly configured
+		if (ConfigINI.Get_Bool("Intro", "PlayIntro", false)) {
+			if (Special.IsFromInstall == true) {
+				DebugString("Playing first time intro sequence.\n");
+				Play_Movie("EVA.VQA", THEME_NONE, false);
+			}
+
+			DebugString("Playing startup movies.\n");
+			Play_Movie("WWLOGO.VQA", THEME_NONE);
+			if (!Get_New_Menu()->MixFile) {
+				if (CCFileClass("FS_TITLE.VQA").Is_Available() == true) {
+					Play_Movie("FS_TITLE.VQA", THEME_NONE, false);
+				} else {
+					Play_Movie("STARTUP.VQA", THEME_NONE, false);
+				}
 			}
 		}
 	}
@@ -569,7 +601,7 @@ int Init_Game(int , char * [])
 /// with the index of the one that the player settled upon.
 /// </summary>
 /// <remarks>The dialog must be created with the vector of rules files as its parameter.</remarks>
-static BOOL CALLBACK Rules_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+static INT_PTR CALLBACK Rules_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	char buffer[128];
 
@@ -712,12 +744,12 @@ static bool Campaign_Available(CampaignClass * campaign)
 /// This routine lists the campaigns that the player is entitled to play, drives the
 /// difficulty slider, and leaves the choice where Choose_Campaign will collect it.
 /// </summary>
-static BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+static INT_PTR CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	HWND item;
 	struct ChooseCampaignStruct * state;
 
-	int rc;
+	INT_PTR rc;
 	rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 
 	if (rc) {
@@ -760,7 +792,7 @@ static BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPAR
 			switch (LOWORD(wparam)) {
 				case IDOK:
 					if (HIWORD(wparam) == BN_CLICKED) {
-						state = (ChooseCampaignStruct *)GetWindowLong(window, DWL_USER);
+						state = (ChooseCampaignStruct *)GetWindowLongPtr(window, DWLP_USER);
 
 						if (state != NULL) {
 							item = GetDlgItem(window, IDC_LIST);
@@ -782,7 +814,7 @@ static BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPAR
 
 				case IDCANCEL:
 					if (HIWORD(wparam) == BN_CLICKED) {
-						state = (ChooseCampaignStruct *)GetWindowLong(window, DWL_USER);
+						state = (ChooseCampaignStruct *)GetWindowLongPtr(window, DWLP_USER);
 
 						if (state != NULL) {
 							state->ChosenCampaign = CAMPAIGN_NONE;
@@ -820,8 +852,138 @@ static BOOL CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPAR
 /// runs the campaign dialog until the player either commits or backs out.
 /// </summary>
 /// <returns>Returns with the campaign chosen, or CAMPAIGN_NONE if the player backed out.</returns>
+// A campaign the front-end shell has already chosen, consumed by the next Choose_Campaign.
+static CampaignType _PreselectedCampaign = CAMPAIGN_NONE;
+
+
+/// <summary>
+/// Makes the next campaign start use this campaign without asking the player.
+/// </summary>
+void Preselect_Campaign(int campaign)
+{
+	_PreselectedCampaign = (CampaignType)campaign;
+}
+
+
+// A mission the campaign page asked to be played again: waiting to start, being played, and
+// just ended. Only one of the three holds at a time.
+static bool _ReplayPending = false;
+static bool _ReplayActive = false;
+static int _ReplayReturned = -1;
+static int _ReplayCampaign = -1;
+static int _ReplayNumber = 1;
+static int _ReplayDifficulty = 1;
+
+// The map selection stage to carry on from when the mission is the campaign's own next one
+// rather than a replay; -1 for a replay.
+static int _ReplayStage = -1;
+
+// The movies that lead into the mission, played ahead of it; empty where there are none.
+static char _ReplayLeadIn[2][_MAX_FNAME + _MAX_EXT] = {"", ""};
+static char _ReplayScenario[_MAX_FNAME + _MAX_EXT] = "";
+
+
+/// <summary>
+/// Makes the next campaign start a replay of one completed mission instead of the campaign's
+/// opening mission. The campaign itself is preselected as well, so nothing is asked.
+/// </summary>
+/// <param name="number">The mission's number within its campaign, from 1.</param>
+/// <param name="difficulty">How hard to play it: 0 easy, 1 normal, 2 hard.</param>
+void Preselect_Mission_Replay(int campaign, char const * scenario_name, int number, int difficulty)
+{
+	if (scenario_name == NULL || scenario_name[0] == '\0' || campaign < 0) {
+		return;
+	}
+
+	Preselect_Campaign(campaign);
+	_ReplayPending = true;
+	_ReplayStage = -1;
+	_ReplayLeadIn[0][0] = '\0';
+	_ReplayLeadIn[1][0] = '\0';
+	_ReplayCampaign = campaign;
+	_ReplayNumber = number > 0 ? number : 1;
+	_ReplayDifficulty = difficulty < 0 ? 0 : (difficulty >= DIFF_COUNT ? DIFF_COUNT - 1 : difficulty);
+	strncpy(_ReplayScenario, scenario_name, sizeof(_ReplayScenario) - 1);
+	_ReplayScenario[sizeof(_ReplayScenario) - 1] = '\0';
+}
+
+
+/// <summary>
+/// Makes the next campaign start pick the campaign up at the mission named, which the player
+/// has reached but not won. It starts like a replay does, but it is the campaign proper: it
+/// leads on to the next mission when won, from the map selection stage given.
+/// </summary>
+void Preselect_Mission_Continue(int campaign, char const * scenario_name, int number, int difficulty, int stage)
+{
+	Preselect_Mission_Replay(campaign, scenario_name, number, difficulty);
+	if (_ReplayPending) {
+		_ReplayStage = stage < 0 ? 0 : stage;
+	}
+}
+
+
+/// <summary>
+/// Names the movies that lead into the mission preselected, for the start to play ahead of it.
+/// </summary>
+void Preselect_Mission_Lead_In(char const * first, char const * second)
+{
+	char const * const names[2] = {first, second};
+	for (int index = 0; index < 2; index++) {
+		strncpy(_ReplayLeadIn[index], names[index] != NULL ? names[index] : "", sizeof(_ReplayLeadIn[index]) - 1);
+		_ReplayLeadIn[index][sizeof(_ReplayLeadIn[index]) - 1] = '\0';
+	}
+}
+
+
+/// <summary>
+/// Is the mission being played a replay from the campaign page? Such a mission ends back at
+/// the menu whether it is won or lost, and never moves the campaign on.
+/// </summary>
+bool Mission_Replay_Active(void)
+{
+	return(_ReplayActive && _ReplayStage < 0);
+}
+
+
+/// <summary>
+/// Sets whether the game in play is a replay, for a game brought back from a save: a save made
+/// during a replay is still one, and any other save is not.
+/// </summary>
+void Mission_Replay_Restore(bool active)
+{
+	_ReplayActive = active;
+	_ReplayPending = false;
+	_ReplayStage = -1;
+	if (active && Scen != NULL) {
+		_ReplayCampaign = (int)Scen->Campaign;
+	}
+}
+
+
+/// <summary>
+/// Did the game just return to the menus from a replayed mission? Answers once, with the
+/// campaign the mission belongs to, so the menu can open on that campaign's mission list.
+/// </summary>
+bool Mission_Replay_Returned(int & campaign)
+{
+	if (_ReplayReturned < 0) {
+		return(false);
+	}
+
+	campaign = _ReplayReturned;
+	_ReplayReturned = -1;
+	return(true);
+}
+
+
 static CampaignType Choose_Campaign(void)
 {
+	if (_PreselectedCampaign != CAMPAIGN_NONE) {
+		CampaignType chosen = _PreselectedCampaign;
+		_PreselectedCampaign = CAMPAIGN_NONE;
+		return(chosen);
+	}
+
 	HWND dialog;
 	struct ChooseCampaignStruct state;
 
@@ -839,7 +1001,7 @@ static CampaignType Choose_Campaign(void)
 	dialog = OwnerDraw::Begin_Dialog(IDD_CAMPAIGN, (DLGPROC) Campaign_Choice_Dialog_Proc);
 
 	if (dialog != NULL) {
-		SetWindowLong(dialog, DWL_USER, (LONG) &state);
+		SetWindowLongPtr(dialog, DWLP_USER, (LONG_PTR)&state);
 
 		OwnerDraw::Move_Dialog(dialog, -1, (HiddenSurface->Get_Height() - 400) / 2 + 147);
 		OwnerDraw::Display_Dialog(dialog);
@@ -937,6 +1099,17 @@ static bool Init_Rules(void)
 		RuleINI = Rules[rules_choice];
 	}
 
+	CCFileClass yr_file("YRPARITY.INI");
+	if (!yr_file.Is_Available()) {
+		yr_file.Set_Name("YRPARITY_COMPLETE.INI");
+	}
+	if (yr_file.Is_Available()) {
+		RuleINI->Load(yr_file, false);
+		ArtINI.Load(yr_file, false);
+	}
+	Rulesets::Capture_Base();
+	GameModes::Load();
+
 	Rule->Color_Schemes(*RuleINI);
 	Rule->Do_Movies(ArtINI);
 	Rule->Do_Movies(art_ini);
@@ -947,6 +1120,12 @@ static bool Init_Rules(void)
 	BuildLevel = Rule->MPBuildLevel;
 	Session.Options.Credits = Rule->MPMoney;
 	Session.Options.FogOfWar = false;
+	Session.Options.Shroud = true;
+	Session.Options.Weather = true;
+	Session.Options.SupportPowers = true;
+	Session.Options.MultipleQueues = true;
+	Session.Options.ShrinkingZone = true;
+	Session.Options.FriendlyFire = true;
 	Session.Options.BridgeDestruction = Rule->IsMPBridgeDestruction;
 	Session.Options.Goodies = Rule->IsMPCrates;
 	Session.Options.Bases = Rule->IsMPBasesOn;
@@ -1022,6 +1201,12 @@ restart:
 	gameloaded = false;
 	process = true;
 
+	// A replayed mission has ended by the time the menus are back; the menu is told once.
+	if (Mission_Replay_Active()) {
+		_ReplayReturned = _ReplayCampaign;
+	}
+	_ReplayActive = false;
+
 	/*
 	**	[Re]set any globals that need it, in preparation for a new scenario
 	*/
@@ -1077,6 +1262,16 @@ restart:
 	*/
 	if (Session.Type == GAME_NORMAL) {
 		selection = SEL_NONE;
+	} else if (Session.IsWDT) {
+		if (!WDT_Is_Allowed() || !WDT_Play_Next_Battle(false)) {
+			Session.Type = GAME_NORMAL;
+			Session.IsWDT = false;
+			Session.Options.AllowMCV = true;
+			Session.Options.AllowSuperweapons = true;
+			selection = SEL_NONE;
+		} else {
+			selection = SEL_MULTIPLAYER_GAME;
+		}
 	} else {
 		selection = SEL_MULTIPLAYER_GAME;
 	}
@@ -1122,6 +1317,8 @@ restart:
 			/*
 			**	Display menu and fetch selection from player.
 			*/
+			Enter_Menu_Display_Mode();
+
 			if (PacketTransport) {
 				Ipx.Shutdown();
 			}
@@ -1158,10 +1355,17 @@ restart:
 
 					Scen->Campaign = Choose_Campaign();
 					if (Scen->Campaign == CAMPAIGN_NONE) {
+						_ReplayPending = false;
 						process = true;
 						selection = SEL_NONE;
 						break;
 					}
+
+					// A replay starts at the mission asked for; a campaign at its first, whatever
+					// mission the last game left off on.
+					_ReplayActive = _ReplayPending && (int)Scen->Campaign == _ReplayCampaign;
+					_ReplayPending = false;
+					Scen->Scenario = _ReplayActive ? _ReplayNumber : 1;
 
 					Theme.Stop(true);
 
@@ -1213,6 +1417,8 @@ restart:
 							if (Get_New_Menu()->MixFile == NULL) {
 								Session.Type = Select_MPlayer_Game();
 								Session.IsWDT = false;
+								Session.Options.AllowMCV = true;
+								Session.Options.AllowSuperweapons = true;
 								if (Session.Type == GAME_NORMAL) {
 									selection = SEL_NONE;
 								}
@@ -1226,7 +1432,7 @@ restart:
 							break;
 
 						case GAME_SKIRMISH:
-							if (!Skirmish_Mode_Dialog()) {
+							if (!Session.IsWDT && !Skirmish_Mode_Dialog()) {
 								Session.Type = GAME_NORMAL;
 								selection = SEL_NONE;
 							}
@@ -1378,6 +1584,12 @@ restart:
 	SaveManager.Reset_Multiplayer_Save_State();
 
 	/*
+	 * Menus rendered at 640 by 400; restore the configured play size before the mission
+	 * loads so the tactical view and surfaces match ScreenWidth by ScreenHeight.
+	 */
+	Enter_Play_Display_Mode();
+
+	/*
 	**	Initialize the random number generator(s)
 	*/
 	Init_Random();
@@ -1387,6 +1599,13 @@ restart:
 	*/
 	if (!gameloaded && !Session.LoadGame) {
 		DebugString("About to load a %d player game.\n",Session.Players.Count());
+
+		// A loaded World Domination battle leaves its MCV and superweapon rules in the session
+		// options; a new match that is not one starts with both allowed.
+		if (!Session.IsWDT) {
+			Session.Options.AllowMCV = true;
+			Session.Options.AllowSuperweapons = true;
+		}
 
 		/*
 		**	Start_Scenario() changes the palette; so, fade out & clear the screen
@@ -1402,17 +1621,29 @@ restart:
 		Show_Mouse();
 
 		if (Session.Type != GAME_NORMAL) {
-			Session.PlayerIsGDI = stricmp(HouseTypes[Session.Players[0]->Player.House]->Name(), "GDI") == 0;
+			int const forced = GameModes::Forced_House_Type();
+			int const side = forced >= 0 ? forced : Session.Players[0]->Player.House;
+			Session.PlayerIsGDI = stricmp(HouseTypes[side]->Name(), "GDI") == 0;
 		}
 
 		// The menu sets the difficulty pair on every path but a client launch, which chose it.
 		if (!Spawner_Is_Active()) {
 			Session.CampaignDifficulty = (DiffType)Options.Difficulty;
-			Session.CampaignCDifficulty = (DiffType)(DIFF_COUNT - 1 - Options.Difficulty);
+			Session.CampaignCDifficulty = Computer_Handicap(Options.Difficulty);
+		}
+
+		// A replayed mission is played on the difficulty picked for it, which leaves the
+		// player's own difficulty setting as it was.
+		bool const replaying = _ReplayActive && selection == SEL_CAMPAIGN_GAME && Session.Type == GAME_NORMAL && !Session.Play && !Spawner_Is_Active() && !Debug_ForceScenario;
+		if (replaying) {
+			Session.CampaignDifficulty = (DiffType)_ReplayDifficulty;
+			Session.CampaignCDifficulty = Computer_Handicap(_ReplayDifficulty);
+		} else {
+			_ReplayActive = false;
 		}
 
 		if (Session.Type != GAME_NORMAL || Debug_ForceScenario || Session.Play || Spawner_Is_Active()) {
-			if (!Start_Scenario(Scen->ScenarioName, true, Spawner_Is_Active() ? Scen->Campaign : CAMPAIGN_NONE)) {
+			if (!Start_Scenario(Scen->ScenarioName, !Viewdiag_Active(), Spawner_Is_Active() ? Scen->Campaign : CAMPAIGN_NONE)) {
 				if (Debug_Map) {
 					return(false);
 				} else {
@@ -1420,12 +1651,51 @@ restart:
 				}
 			}
 		} else {
-			if (!Start_Scenario(Campaigns[Scen->Campaign]->ScenarioName, true, Scen->Campaign)) {
+			/*
+			 * A mission started from the mission record opens the way it does when the campaign
+			 * reaches it: on the movies that lead into it, which the mission before it plays on
+			 * the way out. They are logged as they play, so the briefing that follows shows them
+			 * and plays them again, along with the mission's own.
+			 */
+			if (replaying) {
+				Movie_Log_Clear();
+				for (int index = 0; index < 2; index++) {
+					if (_ReplayLeadIn[index][0] != '\0') {
+						Play_Movie(_ReplayLeadIn[index]);
+					}
+				}
+			}
+
+			if (replaying) {
+				Shell_Load_Screen_Back("MISSIONS", "FOR THE MISSION LIST");
+			} else {
+				Shell_Load_Screen_Back("MAIN MENU", "FOR THE MAIN MENU");
+			}
+			bool const started = Start_Scenario(replaying ? _ReplayScenario : Campaigns[Scen->Campaign]->ScenarioName, true, Scen->Campaign);
+			Shell_Load_Screen_Back(nullptr, nullptr);
+			if (!started) {
+				// A player who left the briefing lands where the mission was started from: the
+				// mission list when it was picked there, else the main menu.
+				if (Start_Scenario_Went_Back() && replaying) {
+					_ReplayReturned = _ReplayCampaign;
+					_ReplayStage = -1;
+				}
+				_ReplayActive = false;
 				if (Debug_Map) {
 					return(false);
 				} else {
 					goto restart;
 				}
+			}
+
+			// A campaign picked up at the mission it had reached carries on from that
+			// mission's place on the campaign map. The stage is kept where a restarted
+			// mission gets it back from, too. From here on it is the campaign as usual.
+			if (replaying && _ReplayStage >= 0) {
+				Scen->Stage = (unsigned short)_ReplayStage;
+				Environment.Stage = (unsigned short)_ReplayStage;
+				_ReplayActive = false;
+				_ReplayStage = -1;
 			}
 		}
 
@@ -1524,6 +1794,11 @@ restart:
  *=============================================================================================*/
 static void Play_Intro(bool sequenced)
 {
+	// Skip intro sequence immediately if disabled
+	if (!ConfigINI.Get_Bool("Intro", "PlayIntro", false)) {
+		return;
+	}
+
 	static VQType _counter = VQ_FIRST;
 
 	//Keyboard->Clear();
@@ -1686,6 +1961,11 @@ bool Parse_Command_Line(int argc, char * argv[])
 
 		if (strnicmp(string, "-USERDIR=", strlen("-USERDIR=")) == 0) {
 			Set_User_Directory(&original[strlen("-USERDIR=")]);
+			continue;
+		}
+
+		if (strnicmp(string, "-PROFILE=", strlen("-PROFILE=")) == 0) {
+			Set_Profile_Request(&original[strlen("-PROFILE=")]);
 			continue;
 		}
 
@@ -2995,19 +3275,19 @@ bool Cheat_Key_Process(char chr)
 /// stamp, and a description of the processor it finds itself running upon. It is the
 /// first thing to ask for when a player reports a problem.
 /// </summary>
-BOOL CALLBACK Version_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK Version_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	HWND handle;
 	int *res;
 	char buffer[256];
 
-	int rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 
 	if (rc) {
 		return(rc);
 	}
 
-	res = (int *)GetWindowLong(window, DWL_USER);
+	res = (int *)GetWindowLongPtr(window, DWLP_USER);
 
 	switch (message) {
 		case WM_INITDIALOG:
@@ -3071,13 +3351,18 @@ BOOL CALLBACK Version_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPAR
 /// </summary>
 void Version_Dialog(void)
 {
+	if (Shell_Menu_Available()) {
+		Shell_Version_Dialog();
+		return;
+	}
+
 	HWND dialog;
 	int res = 0;
 
 	dialog = OwnerDraw::Begin_Dialog(IDD_VERSION, (DLGPROC)Version_Dialog_Proc);
 
 	if (dialog != NULL) {
-		SetWindowLong(dialog, DWL_USER, (LONG)&res);
+		SetWindowLongPtr(dialog, DWLP_USER, (LONG_PTR)&res);
 		OwnerDraw::Display_Dialog(dialog);
 
 		while (res == 0) {
@@ -3117,7 +3402,7 @@ int Main_Menu(unsigned int timeout)
 	assert(dialog != NULL);
 
 	if (dialog != NULL) {
-		SetWindowLong(dialog, DWL_USER, (LONG)&retval);
+		SetWindowLongPtr(dialog, DWLP_USER, (LONG_PTR)&retval);
 		char *menu = Get_New_Menu()->Background;
 		Load_Title_Screen(menu, HiddenSurface, &CCPalette);
 		Draw_Version_Text(HiddenSurface);
@@ -3185,16 +3470,16 @@ int Main_Menu(unsigned int timeout)
 /// This routine records the button the player pressed into the result that Main_Menu is
 /// waiting upon, and greys out the load button when there is nothing to load.
 /// </summary>
-BOOL CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	int * res;
 
-	int rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 	if (rc) {
 		return(rc);
 	}
 
-	res = (int *) GetWindowLong(window, DWL_USER);
+	res = (int *) GetWindowLongPtr(window, DWLP_USER);
 
 	switch (message) {
 		case WM_INITDIALOG: {
@@ -3283,14 +3568,27 @@ void Draw_Version_Text(Surface * surface)
 
 	rect = surface->Get_Rect();
 
+	int text_x = rect.X + rect.Width - 2;
+	int text_y_ver = rect.Y + rect.Height - 20;
+	int text_y_cpr = rect.Y + rect.Height - 10;
+
+	// Anchor cleanly relative to centered 4:3 menu box at high resolutions (1080p, 1440p, 4K)
+	if (rect.Width > 640 || rect.Height > 400) {
+		int menu_x = (rect.Width - 640) / 2;
+		int menu_y = (rect.Height - 400) / 2;
+		text_x = menu_x + 640 - 4;
+		text_y_ver = menu_y + 400 - 22;
+		text_y_cpr = menu_y + 400 - 10;
+	}
+
 	Fancy_Text_Print(
 		"V%s",
 		*surface,
 		rect,
-		Point2D(rect.X + rect.Width - 2, rect.Y + rect.Height - 20),
+		Point2D(text_x, text_y_ver),
 		Fetch_Scheme_By_Name("Green"),
 		TBLACK,
-		(TextPrintType)(TPF_EFNT|TPF_NOSHADOW|TPF_RIGHT),
+		(TextPrintType)(TPF_6POINT|TPF_DROPSHADOW|TPF_RIGHT),
 		version
 	);
 
@@ -3298,10 +3596,10 @@ void Draw_Version_Text(Surface * surface)
 		Fetch_String(TXT_COPYRIGHT),
 		*surface,
 		rect,
-		Point2D(rect.X + rect.Width - 2, rect.Y + rect.Height - 10),
+		Point2D(text_x, text_y_cpr),
 		Fetch_Scheme_By_Name("Green"),
 		TBLACK,
-		(TextPrintType)(TPF_EFNT|TPF_NOSHADOW|TPF_RIGHT)
+		(TextPrintType)(TPF_6POINT|TPF_DROPSHADOW|TPF_RIGHT)
 	);
 }
 
@@ -3600,6 +3898,10 @@ class DeployCommandClass : public CommandClass
 						TechnoClass * tech = dynamic_cast<TechnoClass *>(obj);
 						if (tech == NULL || (tech->Can_Attack_Now() && tech->Can_Deploy_Now())) {
 							OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::DEPLOY, TargetClass(obj)));
+							if (tech != NULL) {
+								UnitChatter::Note_Order(tech, MISSION_UNLOAD, NULL, NULL);
+								UnitChatter::Response(tech, UnitChatter::RESPONSE_MOVE);
+							}
 							done = true;
 							AllowVoice = false;
 						}
@@ -3653,6 +3955,11 @@ class GuardCommandClass : public CommandClass
 						// Without an anchor cell the object guards where it stands instead of walking to its destination.
 						tech->Player_Assign_Mission(MISSION_GUARD_AREA);
 						AllowVoice = false;
+
+						// The Guard order is also the guard stance, the default.
+						if (Order_Modes_Available() && Order_Can_Hold_Ground(tech)) {
+							Order_Send_Stance(static_cast<FootClass *>(tech), STANCE_GUARD);
+						}
 					}
 				}
 				Sound_Effect(Rule->GuardSound);
@@ -3769,7 +4076,7 @@ class CenterBaseCommandClass : public CommandClass
 				if (PlayerPtr->CurUnits) {
 					for (index = 0; index < Units.Count(); index++) {
 						UnitClass * unit = Units[index];
-						if (unit != NULL && !unit->IsInLimbo && unit->House->Is_Player_Control() && unit->Class == Rule->BaseUnit) {
+						if (unit != NULL && !unit->IsInLimbo && unit->House->Is_Player_Control() && Rule->Is_Base_Unit(unit->Class)) {
 							conyard_coord = unit->Center_Coord();
 							break;
 						}
@@ -4093,6 +4400,76 @@ class RSidebarPageUpCommandClass : public CommandClass
 
 		virtual void Execute(void) const {
 			Map.SidebarClass::Page(true, 1);
+		}
+};
+
+
+/*
+**	Camera zoom (observerzoom.h): one step closer or further, about the view's centre. The unique
+**	names are kept so saved key bindings still load. Where the zoom is not allowed the keys do nothing.
+*/
+class ObserverZoomInCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("ObserverZoomIn");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Camera zoom in");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Zooms the view in.");
+		}
+
+		virtual void Execute(void) const {
+			Camera_Zoom_Step(1.0f, false);
+		}
+};
+
+
+class ObserverZoomOutCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("ObserverZoomOut");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Camera zoom out");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Zooms the view out.");
+		}
+
+		virtual void Execute(void) const {
+			Camera_Zoom_Step(-1.0f, false);
+		}
+};
+
+
+class CameraZoomResetCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("CameraZoomReset");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Camera zoom reset");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Returns the view to 1x.");
+		}
+
+		virtual void Execute(void) const {
+			Camera_Zoom_Reset_View();
 		}
 };
 
@@ -4816,6 +5193,80 @@ class WaypointCommandClass : public CommandClass
 		}
 };
 
+class ChatLogCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("ChatLog");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Chat panel");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String(TXT_CHAT));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Opens or closes the chat panel: everything said and announced this game, with a line to type in. Escape also closes it.");
+		}
+
+		virtual void Execute(void) const {
+			Hud_Log_Toggle();
+		}
+};
+
+
+class TauntMenuCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("TauntMenu");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Taunt menu");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String(TXT_CHAT));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Opens the taunt menu: pick one of eight taunts with the mouse or the keys 1 to 8. Skirmish and network games only.");
+		}
+
+		virtual void Execute(void) const {
+			Hud_Taunt_Toggle();
+		}
+};
+
+
+class SuperweaponCommandClass : public CommandClass
+{
+	public:
+		SuperweaponCommandClass(int number) : Number(number) {}
+
+		virtual char const * Get_Unique_Name(void) const {
+			sprintf(_cmd_buffer, "Superweapon%d", Number);
+			return(_cmd_buffer);
+		}
+		virtual char const * Get_Display_Name(void) const {
+			sprintf(_cmd_buffer, "Superweapon %d", Number);
+			return(_cmd_buffer);
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			sprintf(_cmd_buffer, "Aims superweapon %d, counted as the cards over the command bar are: the same as clicking its card. Pressing it again cancels.", Number);
+			return(_cmd_buffer);
+		}
+
+		virtual void Execute(void) const {
+			Hud_Super_Activate(Number);
+		}
+
+	private:
+		int Number;
+};
+
+
 /*
  * Capture the screen to SCRNnnnn.PCX file.
  */
@@ -5350,7 +5801,8 @@ class ManualPlaceCommandClass : public CommandClass
 
 /// <summary>
 /// Queues another of the last completed item of one kind while the sidebar still offers it.
-/// Structures do not queue, so one already under way or waiting to be placed refuses.
+/// A structure is refused once its factory's queue is full, or while one of its type waits
+/// to be placed: that order would do nothing.
 /// </summary>
 static void Repeat_Last_Production(RTTIType type, int id)
 {
@@ -5359,17 +5811,17 @@ static void Repeat_Last_Production(RTTIType type, int id)
 	}
 
 	if (type == RTTI_BUILDINGTYPE) {
-		FactoryClass * factory = PlayerPtr->Fetch_Factory(type);
-		if (factory != NULL && factory->Get_Object() != NULL) {
-			if (factory->Is_Building() || factory->Has_Production_Target()) {
-				Speak(VOX_NO_FACTORY);
-			}
+		FactoryClass * factory = PlayerPtr->Fetch_Factory(type, id);
+		if (factory != NULL && (factory->Is_Building_Queue_Full() || (factory->Has_Completed() && factory->Is_Currently_Producing(Fetch_Techno_Type(type, id))))) {
+			Speak(VOX_NO_FACTORY);
 			return;
 		}
 	}
 
 	Speak(type == RTTI_INFANTRYTYPE ? VOX_TRAINING : VOX_BUILDING);
-	OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::PRODUCE, type, id));
+	if (!Hud_Mirror_Send(BuildQueue::COMMAND_PRODUCE, type, id, 1, false)) {
+		OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::PRODUCE, type, id));
+	}
 }
 
 
@@ -5524,7 +5976,7 @@ class QuickLoadCommandClass : public CommandClass
 
 			AutosaveClass::KindType kind = Session.Type == GAME_NORMAL ? AutosaveClass::KindType::Campaign : AutosaveClass::KindType::Skirmish;
 			SaveVersionInfo info;
-			if (!Get_Savefile_Info(Quick_Save_File_Name(kind).c_str(), &info) || info.Get_Internal_Version() != ExpectedGameVersion) {
+			if (!Get_Savefile_Info(Quick_Save_File_Name(kind).c_str(), &info) || !Is_Compatible_Save_Version(info.Get_Internal_Version())) {
 				SaveManager.Post_Save_Notice(TXT_NO_QUICKSAVE);
 				return;
 			}
@@ -5552,7 +6004,9 @@ class ChatToAllCommandClass : public CommandClass
 		}
 
 		virtual void Execute(void) const {
-			Chat_Begin(ChatScopeType::Everyone);
+			if (!Chat_Begin(ChatScopeType::Everyone) && Session.Type != GAME_IPX && Session.Type != GAME_INTERNET) {
+				Hud_Chat_Open();
+			}
 		}
 };
 
@@ -5575,7 +6029,9 @@ class ChatToAlliesCommandClass : public CommandClass
 
 		virtual void Execute(void) const {
 			// An observer holds no allies; its team is the other observers.
-			Chat_Begin(PlayerPtr->IsObserver ? ChatScopeType::Observers : ChatScopeType::Allies);
+			if (!Chat_Begin(PlayerPtr->IsObserver ? ChatScopeType::Observers : ChatScopeType::Allies) && Session.Type != GAME_IPX && Session.Type != GAME_INTERNET) {
+				Hud_Chat_Open();
+			}
 		}
 };
 
@@ -5773,6 +6229,17 @@ static void Init_Commands(void)
 
 	AllCommands.Add(new WaypointCommandClass);
 
+	const CommandClass * tauntmenucmd = new TauntMenuCommandClass;		// "TauntMenu" (hud.h).
+	AllCommands.Add(tauntmenucmd);
+	const CommandClass * chatlogcmd = new ChatLogCommandClass;		// "ChatLog" (hud.h).
+	AllCommands.Add(chatlogcmd);
+
+	const CommandClass * superweaponcmds[4];		// "Superweapon1" to "Superweapon4" (hud.h).
+	for (int number = 0; number < 4; number++) {
+		superweaponcmds[number] = new SuperweaponCommandClass(number + 1);
+		AllCommands.Add(superweaponcmds[number]);
+	}
+
 	AllCommands.Add(new ScreenCaptureCommandClass);
 
 	AllCommands.Add(new PrevThemeCommandClass);
@@ -5805,6 +6272,55 @@ static void Init_Commands(void)
 	const CommandClass * delwpcmd = new DeleteWaypointCommandClass;
 	AllCommands.Add(delwpcmd);
 
+	const CommandClass * zoomincmd = new ObserverZoomInCommandClass;
+	AllCommands.Add(zoomincmd);
+	const CommandClass * zoomoutcmd = new ObserverZoomOutCommandClass;
+	AllCommands.Add(zoomoutcmd);
+	const CommandClass * zoomresetcmd = new CameraZoomResetCommandClass;
+	AllCommands.Add(zoomresetcmd);
+
+	const CommandClass * beaconcmd = Beacon_Create_Command();	// "PlaceBeacon" (beacon.h).
+	AllCommands.Add(beaconcmd);
+
+	const CommandClass * dropzonecmd = Drop_LZ_Create_Command();	// "SetDropZone" (dropmode.h).
+	AllCommands.Add(dropzonecmd);
+
+	const CommandClass * dropbaycmd = Drop_Bay_Create_Command();	// "DropshipBay" (dropmode.h).
+	AllCommands.Add(dropbaycmd);
+
+	const CommandClass * attackmovecmd = Order_Create_Attack_Move_Command();	// "AttackMove" (ordermode.h).
+	AllCommands.Add(attackmovecmd);
+
+	const CommandClass * holdgroundcmd = Order_Create_Hold_Ground_Command();	// "HoldGround" (ordermode.h).
+	AllCommands.Add(holdgroundcmd);
+
+	const CommandClass * aggressivecmd = Order_Create_Aggressive_Command();	// "AggressiveStance" (ordermode.h).
+	AllCommands.Add(aggressivecmd);
+
+	const CommandClass * holdfirecmd = Order_Create_Hold_Fire_Command();	// "HoldFire" (ordermode.h).
+	AllCommands.Add(holdfirecmd);
+
+	const CommandClass * reversemovecmd = Order_Create_Reverse_Move_Command();	// "ReverseMove" (ordermode.h).
+	AllCommands.Add(reversemovecmd);
+
+	const CommandClass * scoutcmd = Scout_Create_Command();	// "ScoutOrder" (scoutorder.h).
+	AllCommands.Add(scoutcmd);
+
+	const CommandClass * pronecmd = Prone_Create_Command();	// "ProneOrder" (proneorder.h).
+	AllCommands.Add(pronecmd);
+
+	const CommandClass * hordesendcmd = Horde_Create_Send_Now_Command();	// "HordeSendNow" (horde.h).
+	AllCommands.Add(hordesendcmd);
+
+	const CommandClass * hordevotecmd = Horde_Create_Vote_Command();	// "HordeVoteHarder" (horde.h).
+	AllCommands.Add(hordevotecmd);
+
+	const CommandClass * tauntcmds[TAUNT_COUNT];		// "Taunt1" to "Taunt8" (taunt.h).
+	for (int taunt = 0; taunt < TAUNT_COUNT; taunt++) {
+		tauntcmds[taunt] = Taunt_Create_Command(taunt);
+		AllCommands.Add(tauntcmds[taunt]);
+	}
+
 	Init_Hotkeys();
 
 	if (HotkeyCommands.Is_Present(KN_DELETE)) {
@@ -5819,6 +6335,41 @@ static void Init_Commands(void)
 
 	Claim_Free_Key(KN_RETURN, chatallcmd);
 	Claim_Free_Key(KN_BACKSPACE, chatteamcmd);
+	Claim_Free_Key(KN_KEYPAD_PLUS, zoomincmd);
+	Claim_Free_Key(KN_KEYPAD_MINUS, zoomoutcmd);
+	Claim_Free_Key(KN_KEYPAD_ASTERISK, zoomresetcmd);
+	Claim_Free_Key(KN_B, beaconcmd);
+	Claim_Free_Key(KN_L, dropzonecmd);
+	Claim_Free_Key(KN_K, dropbaycmd);
+	Claim_Free_Key((KeyNumType)(KN_A | KN_ALT_BIT), attackmovecmd);
+	Claim_Free_Key((KeyNumType)(KN_H | KN_ALT_BIT), holdgroundcmd);
+	Claim_Free_Key((KeyNumType)(KN_G | KN_ALT_BIT), aggressivecmd);
+	Claim_Free_Key((KeyNumType)(KN_F | KN_ALT_BIT), holdfirecmd);
+	Claim_Free_Key((KeyNumType)(KN_D | KN_ALT_BIT), reversemovecmd);
+	Claim_Free_Key((KeyNumType)(KN_S | KN_ALT_BIT), scoutcmd);
+	Claim_Free_Key((KeyNumType)(KN_P | KN_ALT_BIT), pronecmd);
+	Claim_Free_Key((KeyNumType)(KN_N | KN_ALT_BIT), hordesendcmd);
+	Claim_Free_Key((KeyNumType)(KN_L | KN_CTRL_BIT), chatlogcmd);
+	Claim_Free_Key((KeyNumType)(KN_T | KN_CTRL_BIT), tauntmenucmd);
+
+	/*
+	**	The superweapon commands take Shift+F1 to Shift+F4 where the keyboard file left them free.
+	**	Plain F1 and up chat to a player in a network game, so the shifted keys are the free ones.
+	*/
+	for (int number = 0; number < 4; number++) {
+		Claim_Free_Key((KeyNumType)(KN_F1 + number | KN_SHIFT_BIT), superweaponcmds[number]);
+	}
+
+	/*
+	**	The taunts take F5 to F12 where the keyboard file left them free. F11 is not offered:
+	**	it switches the visual mode whatever the hotkeys say, so the seventh taunt starts unbound.
+	*/
+	static KeyNumType const tauntkeys[TAUNT_COUNT] = {KN_F5, KN_F6, KN_F7, KN_F8, KN_F9, KN_F10, KN_NONE, KN_F12};
+	for (int taunt = 0; taunt < TAUNT_COUNT; taunt++) {
+		if (tauntkeys[taunt] != KN_NONE) {
+			Claim_Free_Key(tauntkeys[taunt], tauntcmds[taunt]);
+		}
+	}
 }
 
 
@@ -6290,6 +6841,28 @@ bool Prep_For_Side(SideType side)
 
 	DebugString("Preparing Mixfiles for Side %02d.\n", side);
 
+	// The required archives are checked first so that a side that cannot be mounted leaves the
+	// current side in place.
+	{
+		int const wanted_id = (int)side + 1;
+		sprintf(name, "SIDEC%02d.MIX", wanted_id);
+		if (!CCFileClass(name).Is_Available()) {
+			DebugString("     %s is missing; keeping the current side\n", name);
+			return(false);
+		}
+		if (Session.Type == GAME_NORMAL) {
+			if (Addon_Enabled(ADDON_ANY) == false) {
+				sprintf(name, "SIDECD%02d.MIX", wanted_id);
+			} else {
+				sprintf(name, "E%02dSCD%02d.MIX", Get_Required_Addon(), wanted_id);
+			}
+			if (!CCFileClass(name).Is_Available()) {
+				DebugString("     %s is missing; keeping the current side\n", name);
+				return(false);
+			}
+		}
+	}
+
 	if (SideCMix != NULL) {
 		DebugString("     Releasing %s\n", SideCMix->Filename);
 		delete SideCMix;
@@ -6418,6 +6991,7 @@ bool Prep_Speech_For_Side(SideType side)
 	}
 
 	id = (int)side + 1;
+	Set_Speech_Voice(side == SIDE_NOD);
 
 	for (AddonType addon = ADDON_COUNT; addon > 0; --addon) {
 		if (Addon_Enabled(addon) == true) {
@@ -6433,6 +7007,11 @@ bool Prep_Speech_For_Side(SideType side)
 
 	sprintf(name, "SPEECH%02d.MIX", id);
 	DebugString("     Initilizing %s\n", name);
+	if (!CCFileClass(name).Is_Available()) {
+		// Fall back to standard GDI (1) or Nod (2) speech if faction has no separate mix
+		id = (side == SIDE_NOD) ? 2 : 1;
+		sprintf(name, "SPEECH%02d.MIX", id);
+	}
 	if (CCFileClass(name).Is_Available()) {
 		SpeechMix = new MFCD(name, &FastKey);
 	}
@@ -6453,6 +7032,13 @@ bool Prep_Speech_For_Side(SideType side)
 /// expansion is installed.</returns>
 ThemeType Fetch_Main_Menu_Theme(void)
 {
+	// Renegade's menu score leads the front end whenever it has been installed.
+	if (CCFileClass("Music\\RENMENU.WAV").Is_Available() || CCFileClass("RENMENU.WAV").Is_Available()) {
+		ThemeType theme = Theme.From_Name("RENMENU");
+		if (theme != THEME_NONE) {
+			return(theme);
+		}
+	}
 	if (Addon_Installed(ADDON_FIRESTORM)) {
 		ThemeType theme = Theme.From_Name("FSMENU");
 		if (theme != THEME_NONE) {
@@ -6538,6 +7124,9 @@ int New_Main_Menu(void)
 
 	Session.Type = GAME_NORMAL;
 	Session.IsWDT = false;
+	// Only a World Domination territory forbids MCVs or superweapons; any other game starts with both.
+	Session.Options.AllowMCV = true;
+	Session.Options.AllowSuperweapons = true;
 
 	int selection = newmenu->Process_Game_Select();
 
@@ -6557,6 +7146,15 @@ int New_Main_Menu(void)
 			break;
 
 		case NSEL_SKIRMISH:
+			Session.Type = GAME_SKIRMISH;
+			break;
+
+		case NSEL_WDT:
+			Session.IsWDT = true;
+			if (!WDT_Is_Allowed() || !WDT_Setup_Game(true)) {
+				Session.IsWDT = false;
+				return(SEL_NONE);
+			}
 			Session.Type = GAME_SKIRMISH;
 			break;
 
@@ -6586,6 +7184,11 @@ int New_Main_Menu(void)
 		}
 		Session.Suspended = false;
 		Session.Read_Scenario_Descriptions();
+		if (Session.IsWDT && !WDT_Accept_Battlefield()) {
+			Session.Type = GAME_NORMAL;
+			Session.IsWDT = false;
+			return(SEL_NONE);
+		}
 		return(SEL_MULTIPLAYER_GAME);
 	}
 

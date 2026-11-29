@@ -1,0 +1,23 @@
+# FSNODM02  (76.6s)  sources: MOVIES03/FSNODM02.VQA
+0.34 1.84 | | Initiate your reactivation sequence.
+6.23 11.03 | | General Slavik, you have survived and still command.
+11.61 16.33 | | Kane was correct about you. Shall I resume operations?
+17.20 18.00 | | By  ## only heard by large_novad_f
+17.84 18.40 | | By all means.
+19.00 19.80 | | That's  ## only heard by large_novad_f
+19.62 20.48 | | That's why I had you resurrected.
+22.55 23.73 | | The inner circle is divided.
+25.25 26.57 | | General Marzak, yes?
+27.53 29.85 | | Why do you simply not have him removed?
+30.21 30.71 | | No.
+31.67 32.83 | | Not yet, at any rate.
+33.91 36.77 | | I brought you back online because I need your command and control capability.
+37.49 41.77 | | The Brotherhood is in disarray, but I have - Yes, I am sure.  ## low-confidence 0.30
+42.45 46.31 | | But Kane had his own plans before his recent disappearance.
+46.91 49.93 | | You must strike a blow against GDI.
+53.80 54.28 | | A  ## only heard by large_novad_f
+54.23 60.19 | | A small GDI outpost is ripe for the introduction of my new experiments in evolution.
+61.03 67.95 | | We will provide the catalyst creature, and GDI will provide the organic components.
+68.41 69.43 | | In the name of Kane.
+71.84 73.22 | | Commander, you have heard the word of Cabal.
+73.72 74.20 | | Now go.

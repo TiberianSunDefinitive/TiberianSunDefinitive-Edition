@@ -51,6 +51,7 @@
 #include "always.h"
 
 #include "factory.h"
+#include "rulegate.h"
 
 #include "_rules.h"
 #include "building.h"
@@ -94,7 +95,8 @@ FactoryClass::FactoryClass(void) :
 	SpecialItem(SUPER_NONE),
 	House(0),
 	IsSuspended(false),
-	IsOnHold(true)
+	IsOnHold(true),
+	HeldSince(0)
 {
 	Create_ID();
 
@@ -186,6 +188,9 @@ void FactoryClass::AI(void)
 					Set_Rate(0);
 					House->Spend_Money(Balance);
 					Balance = 0;
+					if (Object != NULL) {
+						House->Apply_Granted_Veterancy(Object);
+					}
 				}
 			}
 		}
@@ -217,6 +222,13 @@ bool FactoryClass::Has_Changed(void)
 }
 
 
+// Without the structure queue a factory holds one structure, so the sidebar refuses a second order as the original does.
+bool FactoryClass::Is_Building_Queue_Full(void) const
+{
+	return(Pending_Count() >= (RuleGate::Structure_Queue() ? (int)MAX_BUILDING_QUEUE : 1));
+}
+
+
 /***********************************************************************************************
  * FactoryClass::Set -- Assigns a factory to produce an object.                                *
  *                                                                                             *
@@ -241,22 +253,27 @@ bool FactoryClass::Has_Changed(void)
  *=============================================================================================*/
 bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool resume)
 {
-	/*
-	**	If there is any production currently in progress, abandon it.
-	*/
-	if (object.RTTI == RTTI_BUILDINGTYPE) {
-		Abandon();
-	}
+	if ((Is_Building() || QueuedObjects.Count() > 0 || Is_Suspended()) && !resume && (object.RTTI != RTTI_BUILDINGTYPE || RuleGate::Structure_Queue())) {
+		int max_queued = Rule->MaximumQueuedObjects > 0 ? Rule->MaximumQueuedObjects : 30;
+		bool full = (object.RTTI == RTTI_BUILDINGTYPE) ? Is_Building_Queue_Full() : (QueuedObjects.Count() >= max_queued);
+		if (full) {
+			if (house.Is_Player_Control()) {
+				Sound_Effect(Rule->ScoldSound);
+			}
+			return(false);
+		}
 
-	if (object.RTTI != RTTI_BUILDINGTYPE && (Is_Building() || QueuedObjects.Count() > 0 || Is_Suspended()) && !resume) {
-		if (QueuedObjects.Count() < Rule->MaximumQueuedObjects && !House->Is_Build_Limited(&object)) {
-			QueuedObjects.Add(&object);
+		if (!House->Is_Build_Limited(&object) && QueuedObjects.Add(&object)) {
 			return(true);
 		}
 		if (house.Is_Player_Control()) {
 			Sound_Effect(Rule->ScoldSound);
 		}
 		return(false);
+	}
+
+	if (object.RTTI == RTTI_BUILDINGTYPE) {
+		Abandon();
 	}
 
 	/*
@@ -731,6 +748,16 @@ void FactoryClass::Resume_Queue(void)
 /// <returns>bool; Was a queued object of that type found and removed?</returns>
 bool FactoryClass::Remove_From_Queue(const TechnoTypeClass *type)
 {
+	// Structures give up their most recently queued copy; other kinds keep the stock first-copy rule.
+	if (type != NULL && type->RTTI == RTTI_BUILDINGTYPE) {
+		for (int i = QueuedObjects.Count() - 1; i >= 0; i--) {
+			if (QueuedObjects[i] == type) {
+				QueuedObjects.Delete_Index(i);
+				return(true);
+			}
+		}
+		return(false);
+	}
 	return(QueuedObjects.Delete(type));
 }
 

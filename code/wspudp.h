@@ -71,6 +71,13 @@ class UDPInterfaceClass : public WinsockInterfaceClass {
 		 */
 		void Configure_Tunnel(unsigned short local_id, unsigned long tunnel_ip, unsigned short tunnel_port);
 
+		/*
+		 * The same through a version 3 tunnel, whose routing header names the sender and the
+		 * recipient by 32 bit IDs, and which forwards only to machines that have registered
+		 * with it lately. A player is addressed by the ID held where the IP address goes.
+		 */
+		void Configure_Tunnel_V3(unsigned long local_id, unsigned long tunnel_ip, unsigned short tunnel_port);
+
 		virtual ProtocolEnum Get_Protocol (void) override {
 			return(PROTOCOL_UDP);
 		};
@@ -97,6 +104,7 @@ class UDPInterfaceClass : public WinsockInterfaceClass {
 		 */
 		int Send_To(const char *buffer, int buffer_len, sockaddr_in *destination);
 		int Receive_From(char *buffer, int buffer_len, sockaddr_in *source);
+		void Register_V3(bool force);
 
 		/*
 		**	Addresses to send to when broadcasting a packet.
@@ -118,4 +126,12 @@ class UDPInterfaceClass : public WinsockInterfaceClass {
 		unsigned short TunnelID;
 		unsigned long TunnelIP;
 		unsigned short TunnelPort;
+
+		// A version 3 tunnel is in use when TunnelV3 is set.
+		bool TunnelV3;
+		unsigned long TunnelID3;
+		unsigned long LastRegister;
 };
+
+// What a version 3 tunnel peer carries where the port goes, so its address is told apart.
+#define TUNNEL_V3_PEER_PORT 0x0300

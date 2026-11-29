@@ -1,0 +1,13 @@
+# GDI_M12A  (47.5s)  sources: MOVIES01/GDI_M12A.VQA
+0.00 6.22 | | Mack, Nala's mounted a full counter -attack. We've hit him on the southern front, but - Distress call coming in, sir.  ## low-confidence 0.14
+6.64 9.24 | | Source, outside Cairo. Boost it!
+9.78 11.82 | | I fear my mission has failed.
+12.48 18.12 | | At Kane's temple in Cairo, I've found a missile that will soon destroy the Earth.
+19.16 20.44 | | And Umagon...  ## only heard by large_novad_f
+20.73 23.19 | | Ava, green light all forces. Set coordinates for Cairo.
+#     alt large_novad_f: Eva, greenlight all forces. Set coordinates for Cairo. We
+23.29 26.01 | | We need a larger attack force. More time to plan.
+26.51 31.13 | | If Kane's back is to the wall, he could unleash the Tiberium effect all over the world.
+31.27 33.41 | | I will not authorize it! I'm sorry, sir.
+34.61 35.15 | | I'm going in.
+39.25 40.37 | | RRRRRRRRRRRR  ## only heard by large_clips_f

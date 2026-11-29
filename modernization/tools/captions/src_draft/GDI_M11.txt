@@ -1,0 +1,30 @@
+# GDI_M11  (116.9s)  sources: MOVIES01/GDI_M11.VQA
+7.60 8.20 | | All  ## only heard by large_novad_f
+8.15 9.79 | | All external systems are blind, sir.
+10.17 13.59 | | The ship's status is non -operational until the ion storm passes.
+22.66 25.32 | | In the storm. Not now.  ## only heard by large_novad_f
+28.86 29.34 | | I  ## only heard by large_novad_f
+29.52 32.76 | | I can't wait forever, MacNeil. If I must take the fight to you...
+#     alt large_novad_f: can't wait forever, McNeil, if I must take the fight to you. It's a
+32.76 33.94 | | It's a fight you will lose.
+39.76 41.10 | | I've already won the fight.
+42.24 42.72 | | As  ## only heard by large_novad_f
+42.68 42.78 | | As  ## only heard by large_clips_f
+42.90 54.46 | | As we speak, the Earth is transforming itself into a virgin paradise, an Eden, awaiting the birth of a new race, a race of which you will be the newest member in a matter of hours.  ## low-confidence 0.18
+56.06 56.94 | | McNeil will come.
+58.29 60.73 | | He stopped your missiles, he'll stop you.
+62.20 64.40 | | It's time you saw the future.
+65.40 66.08 | | While  ## only heard by large_novad_f
+66.00 68.00 | | while you still have human eyes.
+#     alt large_clips_f: Are you still half human?
+74.80 79.46 | | I have concentrated enough Tiberium in this single warhead to convert the entire planet!
+79.70 81.34 | | He'll never fire it.
+82.77 84.01 | | You should pray that I do.
+84.89 89.15 | | I doubt there'd be much of a life for a freak like you in GDI's sanitized world.
+90.77 93.03 | | Prepare the patient for her final Tiberium enhancement.
+96.50 99.20 | | And let's send a little welcoming party for her friends.
+103.53 103.99 | | What was that?
+106.58 108.02 | | We better get hot right now!
+110.52 111.00 | | Battle  ## only heard by large_novad_f
+110.96 113.62 | | Battle stations! Protect the Kodiak at all costs!
+# dropped (hallucination): 115.32 116.18 © transcript Emily Beynon

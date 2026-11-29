@@ -57,7 +57,7 @@ related:
     id: CenterOnRadarEvent
 ---
 
-Two covers hide terrain: the shroud, which every scenario starts with everywhere, and the fog of war, which only a skirmish or multiplayer lobby switches on. Both are held on the cells themselves, and both exist once.
+Play does not hide the tactical view, the radar, or orders behind shroud or fog. Every scenario opens with the whole map mapped, fog of war is left off, and `Is_Shrouded` and `Is_Fogged` answer false. [Reshroud map](/mapping/actions/taction-reshroud/), shroud regrowth, and fog regrowth do not put cover back. Cells still store cover flags for the look and trigger code that writes them. A cloaked object of another house is not drawn, including while it is fading in or out; [cloaking and detection](/systems/cloaking/#on-the-tactical-map) owns that test. The map editor still consults the stored cover flags.
 
 :::caution[The shroud is not per-house knowledge]
 A **look** is the scan an object takes of the cells around itself, lifting cover from each cell it reaches; the object taking it is the **looker**. Every look is filtered before it touches a cell, and one performed for a house other than the one at this machine does nothing at all unless it is first redirected to the local player. **Any of** these redirects it, in the order they are asked:
@@ -71,9 +71,9 @@ A computer house has no cover to see through and none to hide behind. What it kn
 
 ## Cell state
 
-Each cell carries two independent pairs of states, one pair for the shroud and one for the fog. A cell is **mapped** when some part of it is out from under its cover, and **clear** when no piece of that cover is left over it at all. The partial piece drawn over a mapped cell is chosen from which of the eight neighbors are still unmapped, and a combination with no legal artwork is not allowed to occur: revealing one cell reveals any neighbor that would need such a piece, so one reveal can open several cells.
+Each cell carries two independent pairs of states, one pair for the shroud and one for the fog. A cell is **mapped** when some part of it is out from under its cover, and **clear** when no piece of that cover is left over it at all. The partial piece a mapped cell would show is chosen from which of the eight neighbors are still unmapped, and a combination with no legal artwork is not allowed to occur: revealing one cell reveals any neighbor that would need such a piece, so one reveal can open several cells.
 
-Every cell is built shrouded and fogged, and reading a scenario's `[Map]` [`Size`](/keys/size/) rebuilds them all in that state. That assignment declares the playfield: every cell the map has, with nothing outside it. Every map therefore begins fully dark. No setting opens a scenario revealed; a scenario that starts with the map uncovered does it with a trigger.
+Every cell is built shrouded and fogged, and reading a scenario's `[Map]` [`Size`](/keys/size/) rebuilds them all in that state. That assignment declares the playfield: every cell the map has, with nothing outside it. Every map therefore begins fully covered. No setting opens a scenario revealed; a scenario that starts with the map uncovered does it with a trigger.
 
 ### Which cell a coordinate is tested against
 
@@ -138,7 +138,9 @@ An aircraft of the local player's house that fires from or at shrouded ground re
 
 ## The fog of war
 
-Fog is a lobby option outside a campaign and a map setting inside one. A campaign clears the flag before the scenario file is read, after which the map's [`FogOfWar=yes`](/keys/fogofwar/) is the only thing that can set it again; a skirmish or network game takes it from the game options and ignores the map. Either way, when it is on the fog is raised over every cell at the end of scenario loading. While it is running the shroud is drawn with the fog artwork rather than its own, so both covers match.
+Fog of war is forced off when a scenario finishes loading, so a lobby option or a map's [`FogOfWar=yes`](/keys/fogofwar/) does not hide the view. The rest of this section describes the cover flags the look code still writes.
+
+Fog is a lobby option outside a campaign and a map setting inside one. A campaign clears the flag before the scenario file is read, after which the map's `FogOfWar=yes` is the only thing that can set it again; a skirmish or network game takes it from the game options and ignores the map. While the flag is on both covers use the same neighbor table, so a fogged cell and a shrouded cell ask the same lookup.
 
 A cell passing under the fog photographs what stands on it. A structure whose every footprint cell is fogged leaves a stand-in attached to each of those cells and keeps being drawn from it; a vehicle, infantryman or aircraft leaves nothing at all and is merely deselected, so mobile objects simply vanish. Lifting the fog throws the stand-ins away, unhooking a multi-cell one from every cell it was attached to first.
 
@@ -148,11 +150,11 @@ A player who has been given the whole map — an observer, or a defeated player 
 
 ## Losing ground again
 
-Neither pass below runs for a player who has been given the whole map; [observers and coach mode](/systems/observers/) says who that is.
+Neither pass below runs in play. The map editor still runs them when it is testing cover.
 
 ### Shroud regrowth
 
-While [`ShroudGrow=yes`](/keys/shroudgrow/) and [`ShroudRate`](/keys/shroudrate/) is not zero, a pass runs every `ShroudRate` game minutes. It marks only the fringe — cells that are mapped but still carry a partial shroud piece — shrouds each mark, and then has everything still watching the map look again. A cell well inside a revealed area is clear rather than merely mapped, so it never qualifies; the only cells that do are the one-cell ring where the partial pieces are drawn. That is why the shroud creeps inward exactly one cell per pass and never reappears in the middle of a revealed area. The timer starts at zero, so the first eligible frame runs a pass immediately and the interval spaces only the passes after it. [Creep shadow back in](/mapping/actions/taction-creep-shadow/) runs the same pass on demand, whatever the two settings say.
+While [`ShroudGrow=yes`](/keys/shroudgrow/) and [`ShroudRate`](/keys/shroudrate/) is not zero, a pass runs every `ShroudRate` game minutes. It marks only the fringe — cells that are mapped but still carry a partial shroud piece — shrouds each mark, and then has everything still watching the map look again. A cell well inside a revealed area is clear rather than merely mapped, so it never qualifies; the only cells that do are the one-cell ring that still carries a partial shroud piece. That is why the shroud creeps inward exactly one cell per pass and never reappears in the middle of a revealed area. The timer starts at zero, so the first eligible frame runs a pass immediately and the interval spaces only the passes after it. [Creep shadow back in](/mapping/actions/taction-creep-shadow/) runs the same pass on demand, whatever the two settings say.
 
 ### Fog regrowth
 
@@ -164,7 +166,7 @@ The sweep sends the local player's own objects through the mark-clearing look, b
 
 ### Re-shrouding everything
 
-[Reshroud map](/mapping/actions/taction-reshroud/) and its [team mission](/mapping/missions/tmission-reshroud/) clear both covers' states on every cell, have everything still watching look again, and clear the mark that says the player sees everything — which is what lets the reveal actions work once more.
+[Reshroud map](/mapping/actions/taction-reshroud/) and its [team mission](/mapping/missions/tmission-reshroud/) do nothing in play. In the map editor they still clear both covers' states on every cell, have everything still watching look again, and clear the mark that says the player sees everything.
 
 ## The radar map
 
@@ -179,20 +181,20 @@ A white rectangle marks the part of the map the tactical view is showing, and a 
 ### What it refuses to draw
 
 :::caution[Nothing censors the picture itself]
-No branch of the terrain color lookup consults the shroud, the fog or ownership, so the background image is a true-color picture of every cell of the playable area at all times. What hides it is a single test taken as each pixel is plotted: the engine asks whether the coordinate under that pixel is shrouded and writes black if it is. That per-pixel question is the entire terrain censorship the radar performs.
+No branch of the terrain color lookup consults the shroud, the fog or ownership, so the background image is a true-color picture of every cell of the playable area at all times. Play answers that every coordinate is unshrouded, so the radar does not black those pixels. The map editor still writes black when the stored cover flag says the cell is shrouded.
 :::
 
-Fog is never asked about for terrain. Fogged ground keeps its true color on the radar even while the tactical view shows nothing there; only objects drop out under fog.
+Fog is never asked about for terrain. Fogged ground keeps its true color on the radar; only objects drop out under fog.
 
 Three further conditions govern the pane rather than the terrain. Nothing at all is drawn in the map editor. While the pane is opening or closing only the frame animation is drawn, forty frames at four system ticks each, with [`RadarOn`](/keys/radaron/) and [`RadarOff`](/keys/radaroff/) played as the change starts. And clicks on the pane are refused unless it is currently showing the tactical map. Whether the pane is raised at all is decided elsewhere: [power output and drain](/systems/power/#radar) covers the availability test, and [ion storms](/systems/ion-storms/#radar) the suppression that overrides it.
 
 ## What the other houses know
 
-Discovery is per object, not per cell. One flag records that the local player has seen the object; a single second flag records that some house other than the player's has, shared by all of them and never cleared. Discovering an object of another house springs the [Discovered by player](/mapping/events/tevent-discovered/) event on its tag, and a discovered object takes a fresh look — one of the player's own in a campaign, any object outside one. The player's flag is given up again in two places: an object of a computer house loses it whenever it goes into [limbo](/glossary/#limbo), boarding a transport for instance, and any object unlimboed outside the playable area starts undiscovered. An object of a human house never gives it up that first way.
+Discovery is per object, not per cell. One flag records that the local player has seen the object; a single second flag records that some house other than the player's has, shared by all of them and never cleared. Discovering an object of another house springs the [Discovered by player](/mapping/events/tevent-discovered/) event on its tag, and a discovered object takes a fresh look — one of the player's own in a campaign, any object outside one. The spring is withheld while the scenario is still being set up. Play leaves the map unshrouded, so a campaign does not treat every mapped cell as a discovery: after setup finishes, an object of a house that does not answer to the local player is discovered when a player-controlled infantry, vehicle, aircraft or structure has it inside its sight range, and objects already inside that range are offered once. The player's flag is given up again in two places: an object of a computer house loses it whenever it goes into [limbo](/glossary/#limbo), boarding a transport for instance, and any object unlimboed outside the playable area starts undiscovered. An object of a human house never gives it up that first way.
 
-Campaign rules are stricter than the rest. Outside a campaign every object is revealed the moment it is placed on a cell and every structure the moment it is unlimboed. In a campaign a placed object waits for its cell to be free of both covers and a structure waits for its cell to be completely clear of shroud, every object is marked discovered as soon as its own coordinate is out from under the shroud, and a player-controlled house's threat evaluation skips an object of another house it has not discovered — an aircraft excepted.
+Campaign rules are stricter than the rest. Outside a campaign every object is revealed the moment it is placed on a cell and every structure the moment it is unlimboed. In a campaign a placed object of another house waits for a player-controlled object's sight range rather than for its cell to leave the shroud, and a player-controlled house's threat evaluation skips an object of another house it has not discovered — an aircraft excepted.
 
-The shroud also gates orders. An order onto a shrouded cell is refused unless the type is [`MoveToShroud=yes`](/keys/movetoshroud/) and the cell lies inside the playable area, and when it is allowed the order is reduced to a plain move, a patrol waypoint order excepted. Clicking a subterranean unit onto a shrouded object does nothing at all unless [`AllowShroudedSubteranneanMoves=yes`](/keys/allowshroudedsubteranneanmoves/); an aircraft is refused that way regardless.
+Those order gates still sit in the code, but play answers that no cell is shrouded, so they do not refuse a move. The map editor still applies them when a cell's stored cover flag is set.
 
 :::caution[There is no gap generator or GPS reveal, and nothing jams the radar]
 Three paths survive in the tree only as disabled code: the gap generator's cleanup, the block that would have jammed the radar or lifted it through a GPS reading, and the branch that made an aircraft's [`Camera=yes`](/keys/camera/) weapon photograph the ground instead of firing. None of it compiles into the game and nothing replaces it, so no structure, weapon or setting hides ground from an opponent; the map a scenario re-shrouds, it re-shrouds for the player at this machine. Only that weapon's reveal is dead, not the setting: the flag is still read as an aircraft enters the map, where it marks the aircraft a loaner.

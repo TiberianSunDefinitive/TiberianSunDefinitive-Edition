@@ -1,0 +1,26 @@
+# FSGDIFNL  (87.6s)  sources: MOVIES03/FSGDIFNL.VQA
+1.16 2.86 | | Operation Lazarus will want you back, Commander.
+3.44 6.32 | | Good luck. Dr. Boudreau on secure time of war. Stand by, Commander.  ## low-confidence 0.12
+8.22 14.94 | | Gabriella. General Cortez, we've recovered the segments of the Tacitus, or what used to be segments.
+15.18 20.66 | | The two segments have somehow merged. Keep in mind we're dealing with complete unknowns regarding the Tacitus.
+20.88 21.84 | | I don't know...
+24.37 25.13 | | My god!
+#     alt large_clips_f: Oh, my God!
+28.08 30.92 | | Doctor, what's happened? We found the Rosetta Stone.
+31.94 33.22 | | Data, Paul.
+33.62 35.74 | | Millions of teraquads of data.
+37.24 38.26 | | Readable data.
+39.78 40.26 | | I  ## only heard by large_novad_f
+40.44 43.08 | | I think we've got an answer. It was like an incomplete lens.
+43.24 45.08 | | The data wouldn't focus without the second piece.
+46.94 50.40 | | We're seeing formulas, engineering data, genetic codes.
+51.12 52.94 | | Material I can't even begin to recognize.
+53.76 56.54 | | It'll take some time, but at least now we have all the pieces.
+56.66 58.52 | | We can reconstruct the puzzle from this.
+59.76 62.86 | | Dr. Boudreaux, we made a very good team on this one.
+63.96 65.88 | | Too bad we couldn't say the same for our marriage.
+66.94 68.28 | | I've got work to do, Paul.
+69.28 69.94 | | Boudreaux out.
+70.38 75.28 | | General Cortez, initial contact with Philadelphia EVA unit is re -established.
+75.80 78.72 | | Attempting prompt reinstatement of voice and video contact.
+81.01 84.89 | | Put them on, Eva. I think we finally got some news they're really gonna want to hear.

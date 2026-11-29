@@ -1,0 +1,119 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+#include "always.h"
+
+#include "devoptions.h"
+
+#include "bgfxbackend.h"
+#include "ini.h"
+
+#include <algorithm>
+
+
+DevOptionsType DevOptions;
+
+
+namespace {
+
+char const SECTION[] = "Developer";
+
+struct DevLookInfo {
+	char const * Key;
+	char const * Label;
+};
+
+DevLookInfo const LookInfo[DEVLOOK_COUNT] = {
+	{"SunShading", "Sun shading"},
+	{"Lights", "Structure lights and lamps"},
+	{"VehicleLights", "Vehicle lights"},
+	{"LightShadows", "Light-cast shadows"},
+	{"Relief", "Material and normal relief"},
+	{"Bloom", "Bloom and glow"},
+	{"FireGlow", "Fire glow"},
+	{"TiberiumGlow", "Tiberium glow"},
+	{"Water", "Water"},
+	{"CombatEffects", "Tracers and impacts"},
+	{"Weather", "Weather and fog"},
+	{"ShroudSoftness", "Shroud softness"},
+	{"IdleAnimationRate", "Idle animation rate"},
+	{"DamageEffects", "Damage, blood and repair"},
+	{"Flames", "Shader flames"},
+	{"BurrowDirt", "Burrowing earth"},
+	{"StructureEffects", "Radar dishes and Firestorm generator"},
+	{"Daylight", "Time of day look"},
+	{"Haze", "Fog and haze"},
+	{"IonStorm", "Ion storm interference"},
+	{"GroundVariation", "Ground variation"},
+	{"BuildingLamps", "Building lamp light"},
+	{"GarrisonEffects", "Garrison fire and dust"},
+};
+
+}
+
+
+char const * Dev_Look_Key(int group)
+{
+	return(LookInfo[std::clamp(group, 0, DEVLOOK_COUNT - 1)].Key);
+}
+
+
+char const * Dev_Look_Label(int group)
+{
+	return(LookInfo[std::clamp(group, 0, DEVLOOK_COUNT - 1)].Label);
+}
+
+
+/// <summary>
+/// Reads [Debug] Developer and the [Developer] values. A missing key keeps its code default (off,
+/// every scale 1); a scale is held to 0 .. DEVLOOK_MAX.
+/// </summary>
+void DevOptionsType::Load(INIClass const & ini)
+{
+	Enabled = ini.Get_Bool("Debug", "Developer", false);
+	FrameStats = ini.Get_Bool(SECTION, "FrameStats", false);
+	InfantryAnimLog = ini.Get_Bool(SECTION, "InfantryAnimLog", false);
+	InfantryAnimLogFrames = std::clamp(ini.Get_Int(SECTION, "InfantryAnimLogFrames", 300), 30, 100000);
+	for (int group = 0; group < DEVLOOK_COUNT; group++) {
+		Look[group] = std::clamp(static_cast<float>(ini.Get_Float(SECTION, LookInfo[group].Key, 1.0)), 0.0f, DEVLOOK_MAX);
+	}
+	Dev_Apply_Frame_Stats();
+}
+
+
+/// <summary>
+/// Writes [Developer] while Developer mode is on; otherwise leaves SUN.INI as it is, so a player
+/// who never turns the mode on never gets the section.
+/// </summary>
+void DevOptionsType::Save(INIClass & ini) const
+{
+	if (!Enabled) {
+		return;
+	}
+	ini.Put_Bool(SECTION, "FrameStats", FrameStats);
+	ini.Put_Bool(SECTION, "InfantryAnimLog", InfantryAnimLog);
+	ini.Put_Int(SECTION, "InfantryAnimLogFrames", InfantryAnimLogFrames);
+	for (int group = 0; group < DEVLOOK_COUNT; group++) {
+		ini.Put_Float(SECTION, LookInfo[group].Key, Look[group]);
+	}
+}
+
+
+void DevOptionsType::Reset(void)
+{
+	for (float & value : Look) {
+		value = 1.0f;
+	}
+}
+
+
+void Dev_Apply_Frame_Stats(void)
+{
+	Backend_Set_Stats_Overlay(DevOptions.Enabled && DevOptions.FrameStats);
+}

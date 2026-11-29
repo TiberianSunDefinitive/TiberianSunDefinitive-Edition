@@ -1,0 +1,488 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// The v2 hotkey editor. It edits the same command table the keyboard dialog does and saves
+// it to the same file.
+
+#include "always.h"
+
+#include "shellsetup.h"
+
+#include "_command.h"
+#include "ccfile.h"
+#include "ccini.h"
+#include "cdfile.h"
+#include "command.h"
+#include "globals.h"
+#include "init.h"
+#include "keyboard.h"
+#include "language/language.h"
+#include "msgbox.h"
+#include "ownrdraw.h"
+#include "shellscreen.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+
+namespace {
+
+enum KeyHitType {
+	KH_CATEGORY,
+	KH_COMMAND,
+	KH_SCROLL,
+	KH_SET,
+	KH_CLEAR,
+	KH_CANCEL,
+	KH_RESET,
+	KH_SAVE,
+};
+
+int const MODIFIER_BITS = WWKEY_SHIFT_BIT | WWKEY_CTRL_BIT | WWKEY_ALT_BIT;
+
+
+class HotkeyScreenClass : public ShellScreenClass
+{
+	public:
+		HotkeyScreenClass(void);
+
+	protected:
+		virtual void Render(ShellCanvasClass & canvas) override;
+		virtual int Click(int id, int arg, int direction) override;
+		virtual int Key(int code, int key) override;
+		virtual void Drag(int id, int arg, float fraction) override;
+		virtual void Wheel(int id, int arg, int steps) override;
+		virtual bool Tick(DWORD now) override;
+		virtual int Abandoned(void) override {Init_Hotkeys(); return(0);}
+
+	private:
+		void Fill_Commands(void);
+		int Key_Of(CommandClass const * command) const;
+		void Unbind(CommandClass const * command);
+		void Assign(CommandClass const * command, int key);
+		void Keep_Visible(void);
+		std::string Key_Name(int key) const;
+		CommandClass const * Current(void) const;
+
+		std::vector<std::string> Categories;
+		int Category;
+		std::vector<CommandClass const *> Commands;
+		int Selected;
+		int Scroll;
+		int Rows;
+		bool Capturing;
+		std::string Status;
+		bool Changed;
+};
+
+
+HotkeyScreenClass::HotkeyScreenClass(void) :
+	Categories(),
+	Category(0),
+	Commands(),
+	Selected(0),
+	Scroll(0),
+	Rows(18),
+	Capturing(false),
+	Status(),
+	Changed(false)
+{
+	if (GameActive) {
+		Use_Backdrop(215);
+	}
+	for (int index = 0; index < AllCommands.Count(); index++) {
+		char const * name = AllCommands[index]->Get_Category();
+		if (name == nullptr) continue;
+		bool known = false;
+		for (std::string const & category : Categories) {
+			if (stricmp(category.c_str(), name) == 0) known = true;
+		}
+		if (!known) Categories.push_back(name);
+	}
+	Fill_Commands();
+}
+
+
+void HotkeyScreenClass::Fill_Commands(void)
+{
+	Commands.clear();
+	if (Category < 0 || Category >= (int)Categories.size()) {
+		return;
+	}
+	for (int index = 0; index < AllCommands.Count(); index++) {
+		CommandClass const * command = AllCommands[index];
+		char const * name = command->Get_Category();
+		if (name != nullptr && stricmp(name, Categories[Category].c_str()) == 0) {
+			Commands.push_back(command);
+		}
+	}
+	Selected = 0;
+	Scroll = 0;
+	Capturing = false;
+}
+
+
+CommandClass const * HotkeyScreenClass::Current(void) const
+{
+	if (Selected < 0 || Selected >= (int)Commands.size()) return(nullptr);
+	return(Commands[Selected]);
+}
+
+
+int HotkeyScreenClass::Key_Of(CommandClass const * command) const
+{
+	for (int index = 0; index < HotkeyCommands.Count(); index++) {
+		if (HotkeyCommands.Fetch_By_Position(index) == command) {
+			return(HotkeyCommands.Fetch_ID_By_Position(index));
+		}
+	}
+	return(0);
+}
+
+
+void HotkeyScreenClass::Unbind(CommandClass const * command)
+{
+	for (int key = Key_Of(command); key != 0; key = Key_Of(command)) {
+		HotkeyCommands.Remove_Index(key);
+	}
+}
+
+
+/// <summary>
+/// Gives the command the key, taking the key off whatever held it before, as the dialog's
+/// assign button does.
+/// </summary>
+void HotkeyScreenClass::Assign(CommandClass const * command, int key)
+{
+	Status.clear();
+	if (HotkeyCommands.Is_Present(key)) {
+		CommandClass const * previous = HotkeyCommands[key];
+		if (previous != nullptr && previous != command) {
+			Status = "TOOK " + Shell_Upper(Key_Name(key).c_str()) + " FROM " + Shell_Upper(previous->Get_Display_Name());
+		}
+	}
+	Unbind(command);
+	HotkeyCommands.Remove_Index(key);
+	HotkeyCommands.Add_Index(key, command);
+	Changed = true;
+}
+
+
+std::string HotkeyScreenClass::Key_Name(int key) const
+{
+	if (key == 0) {
+		return(std::string());
+	}
+	char buffer[128];
+	buffer[0] = '\0';
+	Build_Hotkey_String((KeyNumType)key, buffer);
+	return(std::string(buffer));
+}
+
+
+void HotkeyScreenClass::Keep_Visible(void)
+{
+	if (Selected < Scroll) Scroll = Selected;
+	if (Selected >= Scroll + Rows) Scroll = Selected - Rows + 1;
+	Scroll = std::clamp(Scroll, 0, std::max(0, (int)Commands.size() - Rows));
+}
+
+
+bool HotkeyScreenClass::Tick(DWORD now)
+{
+	// The capture prompt pulses while it waits for a key.
+	return(Capturing);
+}
+
+
+void HotkeyScreenClass::Render(ShellCanvasClass & canvas)
+{
+	std::vector<ShellTileType> tiles = {
+		{"COMMANDS", std::to_string(AllCommands.Count()), SHELL_WHITE, SHELL_BLACK},
+		{"STATUS", Changed ? "UNSAVED" : "SAVED", Changed ? SHELL_AMBER : SHELL_GREEN, SHELL_BLACK},
+	};
+	Header(canvas, "HOTKEYS", "KEY 01 " SHELL_DOT " PICK A COMMAND, THEN PRESS ITS NEW KEY", tiles);
+
+	// Categories.
+	float navx = SHELL_MARGIN;
+	float navw = 600.0f;
+	float ny = SHELL_BODY_Y;
+	for (int index = 0; index < (int)Categories.size() && ny + 92.0f < SHELL_FOOT_Y - 40.0f; index++) {
+		bool on = index == Category;
+		bool hover = Is_Hover(KH_CATEGORY, index);
+		canvas.Fill(navx, ny, navw, 92.0f, on ? SHELL_WHITE : SHELL_BLACK, on ? 255 : 0);
+		canvas.Frame(navx, ny, navw, 92.0f, 2.0f, on || hover ? SHELL_WHITE : SHELL_RULE);
+		std::string name = Fit(canvas, Shell_Upper(Categories[index].c_str()).c_str(), SHELL_FONT_DISPLAY, 28.0f, navw - 64.0f, 0.08f);
+		canvas.Text(navx + 32.0f, ny + 28.0f, name.c_str(), SHELL_FONT_DISPLAY, 28.0f, on ? SHELL_BLACK : SHELL_WHITE, SHELL_ALIGN_LEFT, 0.08f);
+		Hit(navx, ny, navw, 92.0f, KH_CATEGORY, index);
+		ny += 102.0f;
+	}
+
+	// Commands.
+	float listx = navx + navw + 40.0f;
+	float listw = 1640.0f;
+	float listy = SHELL_BODY_Y;
+	float listh = SHELL_FOOT_Y - 40.0f - listy;
+	float rowh = 72.0f;
+	Panel(canvas, listx, listy, listw, listh);
+	canvas.Text(listx + 32.0f, listy + 22.0f, "COMMAND", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+	canvas.Text(listx + listw - 64.0f, listy + 22.0f, "KEY", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+	canvas.Fill(listx, listy + 68.0f, listw, 2.0f, SHELL_RULE);
+	float rowsy = listy + 78.0f;
+	Rows = std::max(1, (int)((listh - 86.0f) / rowh));
+	Scroll = std::clamp(Scroll, 0, std::max(0, (int)Commands.size() - Rows));
+	Hit(listx, rowsy, listw, Rows * rowh, KH_COMMAND, -1);
+	for (int row = 0; row < Rows && Scroll + row < (int)Commands.size(); row++) {
+		int index = Scroll + row;
+		CommandClass const * command = Commands[index];
+		float ry = rowsy + row * rowh;
+		bool selected = index == Selected;
+		bool hover = Is_Hover(KH_COMMAND, index);
+		if (selected || hover) {
+			canvas.Fill(listx + 8.0f, ry, listw - 48.0f, rowh - 6.0f, selected ? SHELL_WHITE : SHELL_PANEL2);
+		}
+		std::string name = Fit(canvas, command->Get_Display_Name(), SHELL_FONT_BODY, 30.0f, listw - 620.0f);
+		canvas.Text(listx + 32.0f, ry + 16.0f, name.c_str(), SHELL_FONT_BODY, 30.0f, selected ? SHELL_BLACK : SHELL_WHITE);
+		std::string key = Key_Name(Key_Of(command));
+		if (!key.empty()) {
+			float kw = canvas.Measure(key.c_str(), SHELL_FONT_MONO, 24.0f) + 32.0f;
+			float kx = listx + listw - 64.0f - kw;
+			canvas.Frame(kx, ry + 12.0f, kw, rowh - 30.0f, 2.0f, selected ? SHELL_BLACK : SHELL_RULE2);
+			canvas.Text(kx + 16.0f, ry + 20.0f, key.c_str(), SHELL_FONT_MONO, 24.0f, selected ? SHELL_BLACK : SHELL_SOFT);
+		} else {
+			canvas.Text(listx + listw - 64.0f, ry + 20.0f, SHELL_EN_DASH, SHELL_FONT_MONO, 24.0f, selected ? SHELL_RULE : SHELL_RULE2, SHELL_ALIGN_RIGHT);
+		}
+		Hit(listx + 8.0f, ry, listw - 48.0f, rowh - 6.0f, KH_COMMAND, index);
+	}
+	if ((int)Commands.size() > Rows) {
+		float trackh = Rows * rowh;
+		float thumb = std::max(60.0f, trackh * Rows / Commands.size());
+		float ty = rowsy + (trackh - thumb) * (Scroll / (float)(Commands.size() - Rows));
+		canvas.Fill(listx + listw - 24.0f, rowsy, 8.0f, trackh, SHELL_RULE);
+		canvas.Fill(listx + listw - 24.0f, ty, 8.0f, thumb, Is_Hover_Id(KH_SCROLL) ? SHELL_WHITE : SHELL_SOFT);
+		Hit(listx + listw - 36.0f, rowsy, 32.0f, trackh, KH_SCROLL, 0, SHELL_HIT_DRAG);
+	}
+
+	// The command picked, its key, and the capture.
+	float px = listx + listw + 40.0f;
+	float pw = SHELL_MARGIN + SHELL_CONTENT_W - px;
+	Panel(canvas, px, listy, pw, listh);
+	float y = Panel_Head(canvas, px, listy, pw, "CMD", "ASSIGNMENT", SHELL_BLUE) + 40.0f;
+	CommandClass const * command = Current();
+	if (command != nullptr) {
+		std::vector<std::string> title = Shell_Wrap(canvas, command->Get_Display_Name(), SHELL_FONT_DISPLAY, 36.0f, pw - 80.0f);
+		for (std::string const & line : title) {
+			canvas.Text(px + 40.0f, y, line.c_str(), SHELL_FONT_DISPLAY, 36.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
+			y += 52.0f;
+		}
+		y += 16.0f;
+		char const * text = command->Get_Description();
+		std::vector<std::string> lines = Shell_Wrap(canvas, text != nullptr ? text : "", SHELL_FONT_BODY, 28.0f, pw - 80.0f);
+		for (std::string const & line : lines) {
+			canvas.Text(px + 40.0f, y, line.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_SOFT);
+			y += 42.0f;
+		}
+
+		y = std::max(y + 40.0f, listy + 620.0f);
+		canvas.Text(px + 40.0f, y, "CURRENT KEY", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		float boxy = y + 34.0f;
+		float boxh = 150.0f;
+		if (Capturing) {
+			int pulse = 120 + (int)(100.0f * (0.5f + 0.5f * std::sin(GetTickCount() / 160.0f)));
+			canvas.Fill(px + 40.0f, boxy, pw - 80.0f, boxh, SHELL_AMBER, pulse);
+			canvas.Text(px + pw / 2.0f, boxy + 36.0f, "PRESS A KEY", SHELL_FONT_DISPLAY, 40.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
+			canvas.Text(px + pw / 2.0f, boxy + 96.0f, "WITH SHIFT, CTRL OR ALT IF YOU LIKE " SHELL_DOT " ESC TO CANCEL", SHELL_FONT_MONO, 20.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
+		} else {
+			std::string key = Key_Name(Key_Of(command));
+			canvas.Fill(px + 40.0f, boxy, pw - 80.0f, boxh, SHELL_BLACK);
+			canvas.Frame(px + 40.0f, boxy, pw - 80.0f, boxh, 2.0f, SHELL_RULE2);
+			canvas.Text(px + pw / 2.0f, boxy + 46.0f, key.empty() ? "NOT ASSIGNED" : key.c_str(), SHELL_FONT_DISPLAY, 44.0f, key.empty() ? SHELL_MUTED : SHELL_WHITE, SHELL_ALIGN_CENTER, 0.08f);
+		}
+
+		float by = boxy + boxh + 32.0f;
+		float bw = (pw - 80.0f - 24.0f) / 2.0f;
+		Button(canvas, px + 40.0f, by, bw, 96.0f, Capturing ? "WAITING" SHELL_ELLIPSIS : "SET KEY", KH_SET, 0, true, !Capturing);
+		Button(canvas, px + 40.0f + bw + 24.0f, by, bw, 96.0f, "CLEAR", KH_CLEAR, 0, false, Key_Of(command) != 0);
+
+		if (!Status.empty()) {
+			std::vector<std::string> notes = Shell_Wrap(canvas, Status.c_str(), SHELL_FONT_MONO, 22.0f, pw - 80.0f);
+			float ny2 = by + 130.0f;
+			for (std::string const & line : notes) {
+				canvas.Text(px + 40.0f, ny2, line.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.1f);
+				ny2 += 34.0f;
+			}
+		}
+	}
+
+	Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, "CANCEL", KH_CANCEL, 0, false);
+	Button(canvas, SHELL_MARGIN + 464.0f, SHELL_FOOT_Y, 520.0f, SHELL_FOOT_H, "RESET ALL", KH_RESET, 0, false);
+	Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - 560.0f, SHELL_FOOT_Y, 560.0f, SHELL_FOOT_H, "SAVE", KH_SAVE, 0, true);
+}
+
+
+void HotkeyScreenClass::Drag(int id, int arg, float fraction)
+{
+	if (id == KH_SCROLL) {
+		Scroll = (int)(fraction * std::max(0, (int)Commands.size() - Rows) + 0.5f);
+	}
+}
+
+
+void HotkeyScreenClass::Wheel(int id, int arg, int steps)
+{
+	if (id == KH_COMMAND || id == KH_SCROLL) {
+		Scroll = std::clamp(Scroll - steps * 3, 0, std::max(0, (int)Commands.size() - Rows));
+	} else if (id == KH_CATEGORY) {
+		Category = std::clamp(Category - steps, 0, std::max(0, (int)Categories.size() - 1));
+		Fill_Commands();
+	}
+}
+
+
+int HotkeyScreenClass::Click(int id, int arg, int direction)
+{
+	if (Capturing && id != KH_SET) {
+		Capturing = false;
+	}
+
+	switch (id) {
+		case KH_CATEGORY:
+			if (arg != Category) {
+				Category = arg;
+				Fill_Commands();
+				Status.clear();
+			}
+			break;
+
+		case KH_COMMAND:
+			if (arg >= 0) {
+				Selected = arg;
+				Status.clear();
+			}
+			break;
+
+		case KH_SET:
+			if (Current() != nullptr) {
+				Capturing = true;
+				Status.clear();
+			}
+			break;
+
+		case KH_CLEAR:
+			if (Current() != nullptr) {
+				Unbind(Current());
+				Changed = true;
+				Status.clear();
+			}
+			break;
+
+		case KH_CANCEL:
+			Init_Hotkeys();
+			return(0);
+
+		case KH_RESET:
+			if (WWMessageBox()._Process(TXT_RESET_HOTKEYS, 1, TXT_YES, TXT_NO, TXT_NONE, false) == 0) {
+				// Only the player's own file goes; the defaults a deployment ships remain.
+				CCFileClass file("KEYBOARD.INI");
+				file.Delete();
+				Init_Hotkeys();
+				Changed = false;
+				Status = "KEYS RESET TO THE DEFAULTS";
+			}
+			break;
+
+		case KH_SAVE: {
+			CCINIClass ini;
+			ini.Clear();
+			for (int index = 0; index < HotkeyCommands.Count(); index++) {
+				CommandClass const * command = HotkeyCommands.Fetch_By_Position(index);
+				ini.Put_Int("Hotkey", command->Get_Unique_Name(), HotkeyCommands.Fetch_ID_By_Position(index));
+			}
+			CCFileClass file("KEYBOARD.INI");
+			ini.Save(file, false);
+			return(1);
+		}
+	}
+	return(-1);
+}
+
+
+int HotkeyScreenClass::Key(int code, int key)
+{
+	if (Capturing) {
+		// The modifiers alone are not a key; the capture waits for what they go with.
+		if (code == VK_SHIFT || code == VK_CONTROL || code == VK_MENU || code == VK_LSHIFT || code == VK_RSHIFT ||
+			code == VK_LCONTROL || code == VK_RCONTROL || code == VK_LMENU || code == VK_RMENU || code == VK_LWIN || code == VK_RWIN) {
+			return(-1);
+		}
+		if (code == VK_ESCAPE && (key & MODIFIER_BITS) == 0) {
+			Capturing = false;
+			return(-1);
+		}
+		Capturing = false;
+		if (Current() != nullptr) {
+			Assign(Current(), code | (key & MODIFIER_BITS));
+		}
+		return(-1);
+	}
+
+	switch (code) {
+		case VK_ESCAPE:
+			Init_Hotkeys();
+			return(0);
+		case VK_RETURN:
+			if (Current() != nullptr) Capturing = true;
+			break;
+		case VK_DELETE:
+		case VK_BACK:
+			if (Current() != nullptr) {
+				Unbind(Current());
+				Changed = true;
+			}
+			break;
+		case VK_UP:
+			Selected = std::max(0, Selected - 1);
+			Keep_Visible();
+			break;
+		case VK_DOWN:
+			Selected = std::min((int)Commands.size() - 1, Selected + 1);
+			Keep_Visible();
+			break;
+		case VK_LEFT:
+		case VK_RIGHT:
+			if (!Categories.empty()) {
+				int count = (int)Categories.size();
+				Category = (Category + (code == VK_LEFT ? count - 1 : 1)) % count;
+				Fill_Commands();
+			}
+			break;
+	}
+	return(-1);
+}
+
+}
+
+
+/// <summary>
+/// Runs the v2 hotkey editor in place of the keyboard dialog.
+/// </summary>
+/// <returns>bool; Did the editor run? If not, the dialog should be used.</returns>
+bool Shell_Hotkey_Editor(void)
+{
+	if (!Shell_Dialogs_Available()) {
+		return(false);
+	}
+	HotkeyScreenClass screen;
+	screen.Run();
+	return(true);
+}

@@ -1,0 +1,674 @@
+{
+ "schema": 1,
+ "comment": "Package manifest for Tiberian Sun Definitive Edition. Paths are relative to the game folder (C:/Westwood/SUN). Read by modernization/package/build_package.ps1. JSON has no comments, so notes live in 'comment' and 'note' fields. Layout after the cleanup (2026-11-28): the project art, INI files and sounds that can be read from an archive are in PCACHE, EXPAND99, EXPAND98 and EXPAND97 (sources in SUN-dev/game-src); the kinds the engine reads only loose stay as files and folders.",
+ "public_package_notice": "A public package contains NO original Westwood/EA archives (*.MIX), movies or music, and no loose copies of the original maps. A player therefore needs their own Tiberian Sun and Firestorm game data copied beside it. The public package is not playable on its own. Only the full package, for private use, contains the original data and must never be published.",
+ "packages": {
+  "full": "Private use. Includes the original game data so it runs as it is.",
+  "public": "For anything public. Project files, third-party items with their notices, no original game data."
+ },
+ "classes": {
+  "required": "The game does not start or a listed mode breaks without it.",
+  "optional feature": "The game runs without it and the named feature degrades."
+ },
+ "licence_groups": {
+  "project files": "Files of the Definitive Edition that are not original game data or third-party items.",
+  "original game data": "Original Westwood/EA game data. Full package only.",
+  "third-party with notice": "Third-party software or assets that ship with their licence notice."
+ },
+ "entry_types": {
+  "file": "one file",
+  "glob": "pattern in the game folder root only, not recursive",
+  "dir": "a folder; 'include' patterns match file names, 'recurse' says whether sub-folders are searched"
+ },
+ "missing_rule": "An entry that matches no file stops the build with an error.",
+ "version_source": "OpenTS-src/CMakeLists.txt, line project(OpenTS VERSION x.y.z ...)",
+ "generated_by_build": [
+  "PACKAGE-INFO.txt",
+  "SHA256SUMS.txt",
+  "FILECOUNT.txt"
+ ],
+ "exclude": [
+  "*.bak",
+  "*.bak-*",
+  "*.pre-*",
+  "*.*-bak",
+  "*_backup_*",
+  "*.pdb",
+  "*.log",
+  "*.dmp",
+  "*.orig",
+  "*.support-powers"
+ ],
+ "never_in_a_package": [
+  "Profiles/",
+  "Saved Games/",
+  "Saved/",
+  "Cache/",
+  "rmcache/",
+  "Debug/",
+  "Exceptions/",
+  "SUN.INI",
+  "HALLFAME.DAT",
+  "LASTGAME.*",
+  "RandMap.*",
+  "WDTHist.ini*",
+  "Game.pdb",
+  "Game.map",
+  "wsock32.dll",
+  "ddraw.dll",
+  "BLOWFISH.DLL",
+  "OpenTS-src/",
+  "_worktrees/",
+  "modernization/",
+  "Reference/",
+  "Extras/",
+  "Documentation/",
+  "Chatter_untreated/",
+  "discord_social_sdk/",
+  "CnCNet5/"
+ ],
+ "never_in_public": [
+  "*.mix",
+  "Music/",
+  "cutscenes/",
+  "MOVIES*",
+  "Maps/Standards/",
+  "Maps/Firestorm/"
+ ],
+ "entries": [
+  {
+   "path": "Game.exe",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "The engine, x64, deployed from the OpenTS-src build."
+  },
+  {
+   "path": "Language.dll",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Loaded by the engine at start (data.cpp)."
+  },
+  {
+   "path": "TIBSUN.MIX",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Core game archive."
+  },
+  {
+   "path": "patch.mix",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Original Westwood/EA archive."
+  },
+  {
+   "path": "multi.mix",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Original Westwood/EA archive."
+  },
+  {
+   "path": "scores.mix",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Original Westwood/EA archive."
+  },
+  {
+   "path": "gmenu.mix",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Menus."
+  },
+  {
+   "path": "sidecd01.mix",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Original Westwood/EA archive."
+  },
+  {
+   "path": "sidecd02.mix",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Original Westwood/EA archive."
+  },
+  {
+   "path": "e01scd01.mix",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Original Westwood/EA archive."
+  },
+  {
+   "path": "e01scd02.mix",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Original Westwood/EA archive."
+  },
+  {
+   "path": "expand01.mix",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Firestorm expansion."
+  },
+  {
+   "path": "MAPS01.MIX",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Missions and maps."
+  },
+  {
+   "path": "MAPS02.MIX",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Original Westwood/EA archive."
+  },
+  {
+   "path": "maps03.mix",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Original Westwood/EA archive."
+  },
+  {
+   "path": "WDT.MIX",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "World Domination Tour data."
+  },
+  {
+   "path": "WDTVOX.MIX",
+   "type": "file",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "World Domination Tour voice lines."
+  },
+  {
+   "path": "MOVIES01.MIX",
+   "type": "file",
+   "class": "optional feature",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Original cutscene archive (about 0.46-0.49 GB). The game runs without it but has no cutscenes."
+  },
+  {
+   "path": "MOVIES02.MIX",
+   "type": "file",
+   "class": "optional feature",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Original cutscene archive (about 0.46-0.49 GB). The game runs without it but has no cutscenes."
+  },
+  {
+   "path": "MOVIES03.MIX",
+   "type": "file",
+   "class": "optional feature",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Original cutscene archive (about 0.46-0.49 GB). The game runs without it but has no cutscenes."
+  },
+  {
+   "path": "Music",
+   "type": "dir",
+   "class": "optional feature",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "include": [
+    "*.WAV"
+   ],
+   "recurse": false,
+   "note": "Stock soundtrack as WAV (134 files, about 5 GB, includes RENMENU.WAV). The 21 mp3 files are not read and are not listed."
+  },
+  {
+   "path": "cutscenes/_Upscale",
+   "type": "dir",
+   "class": "optional feature",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "include": [
+    "*.mp4"
+   ],
+   "recurse": true,
+   "note": "Upscaled cutscene clips for the skirmish feed and tour screens."
+  },
+  {
+   "path": "Maps/Standards",
+   "type": "dir",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "include": [
+    "*.map"
+   ],
+   "recurse": false,
+   "note": "Original multiplayer maps, loose copies."
+  },
+  {
+   "path": "Maps/Firestorm",
+   "type": "dir",
+   "class": "required",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "include": [
+    "*.map"
+   ],
+   "recurse": false,
+   "note": "Original Firestorm multiplayer maps, loose copies."
+  },
+  {
+   "path": "rules.ini",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Edited rules derived from the original game rules."
+  },
+  {
+   "path": "art.ini",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Edited art rules derived from the original."
+  },
+  {
+   "path": "AI.INI",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Game rules file."
+  },
+  {
+   "path": "AIFS.INI",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Game rules file."
+  },
+  {
+   "path": "firestrm.ini",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Firestorm rules."
+  },
+  {
+   "path": "MAPSEL01.INI",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Game rules file."
+  },
+  {
+   "path": "THEME01.INI",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Music themes."
+  },
+  {
+   "path": "WDTChoice.ini",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Game rules file."
+  },
+  {
+   "path": "MUSCHAIR.INI",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Rule overlay named by Rules= in MODES.INI; the mode breaks without it. Kept loose (nothing reads it today); not in EXPAND99.MIX."
+  },
+  {
+   "path": "SNIPER.INI",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Rule overlay named by Rules= in MODES.INI; the mode breaks without it. Kept loose (nothing reads it today); not in EXPAND99.MIX."
+  },
+  {
+   "path": "TACITUS.INI",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Rule overlay named by Rules= in MODES.INI; the mode breaks without it. Kept loose (nothing reads it today); not in EXPAND99.MIX."
+  },
+  {
+   "path": "*.SHP",
+   "type": "glob",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Loose art in the game folder root (not recursive): the 7 project SHP files that share a stock file name (CA0008 CT0008 CHAMSPY SBAGICON UMAGICON WEATICON WEEDICON). The other project SHP, VXL and HVA files are in PCACHE.MIX."
+  },
+  {
+   "path": "*.TEM",
+   "type": "glob",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Loose tree art in the game folder root (not recursive): 100 infected and crystallised tree files, kept loose because no archive load was proven for them."
+  },
+  {
+   "path": "*.SNO",
+   "type": "glob",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Loose tree art in the game folder root (not recursive): 100 infected and crystallised tree files, kept loose because no archive load was proven for them."
+  },
+  {
+   "path": "PCACHE.MIX",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Project art archive built from game-src/PCACHE: 55 SHP, 20 VXL, 20 HVA. Mounted by name at start."
+  },
+  {
+   "path": "EXPAND99.MIX",
+   "type": "file",
+   "class": "required",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Project INI archive built from game-src/EXPAND99: 16 rule, mode and feature INI files, Taunts\\TAUNTS.INI and the 4 spatial-audio WAV files. The mode overlays named by Rules= in MODES.INI are in it."
+  },
+  {
+   "path": "EXPAND98.MIX",
+   "type": "file",
+   "class": "optional feature",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Project sound archive built from game-src/EXPAND98: Speech (EVA, CABAL, Duel), Taunts, BuildingSounds, Ambient. The public package gets a build of only Speech and Taunts (public_variant); BuildingSounds and Ambient hold sounds derived from C&C Renegade and stay in the full package.",
+   "public_variant": {
+    "archive": "EXPAND98",
+    "folders": [
+     "Speech",
+     "Taunts"
+    ]
+   },
+   "review_licence": true
+  },
+  {
+   "path": "EXPAND97.MIX",
+   "type": "file",
+   "class": "optional feature",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "note": "Unit chatter sets built from game-src/EXPAND97 (3,745 WAV). Built from C&C Renegade and Tiberium Wars voice files (Electronic Arts). Full package only until a licence review says otherwise.",
+   "review_licence": true
+  },
+  {
+   "path": "NOD1A.MAP",
+   "type": "file",
+   "class": "optional feature",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Patched mission map."
+  },
+  {
+   "path": "NOD5A.MAP",
+   "type": "file",
+   "class": "optional feature",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "Patched mission map."
+  },
+  {
+   "path": "CNCNET.INI",
+   "type": "file",
+   "class": "optional feature",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "note": "CnCNet lobby and Discord presence settings (holds no player data). Kept loose (only the deprecated CnCNet ruleset path reads it)."
+  },
+  {
+   "path": "Cameos",
+   "type": "dir",
+   "class": "optional feature",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "include": [
+    "*.PNG"
+   ],
+   "recurse": false,
+   "note": "HD cameo images. The _backup_* folders and manifest files are not shipped."
+  },
+  {
+   "path": "Captions/en",
+   "type": "dir",
+   "class": "optional feature",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "include": [
+    "*.vtt",
+    "speech.csv"
+   ],
+   "recurse": false,
+   "note": "Cutscene and speech captions. README, review files and _history are not shipped."
+  },
+  {
+   "path": "MatMaps",
+   "type": "dir",
+   "class": "optional feature",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "include": [
+    "*.MATP"
+   ],
+   "recurse": false,
+   "note": "GPU material packs (presentation only). The .pre-*.bak copies are not shipped."
+  },
+  {
+   "path": "Fonts",
+   "type": "dir",
+   "class": "optional feature",
+   "licence": "third-party with notice",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "include": [
+    "*"
+   ],
+   "recurse": false,
+   "note": "Michroma and IBM Plex Mono with their SIL OFL licence texts. The texts must ship with the fonts."
+  },
+  {
+   "path": "Shell",
+   "type": "dir",
+   "class": "optional feature",
+   "licence": "project files",
+   "packages": [
+    "full",
+    "public"
+   ],
+   "include": [
+    "*"
+   ],
+   "recurse": false,
+   "note": "New shell menu art and data. Backup copies are not shipped."
+  },
+  {
+   "path": "Piper",
+   "type": "dir",
+   "class": "optional feature",
+   "licence": "third-party with notice",
+   "packages": [
+    "full"
+   ],
+   "include": [
+    "*"
+   ],
+   "recurse": true,
+   "note": "Piper text-to-speech for the optional chat read-aloud (MIT, with eSpeak NG GPL parts); the licences folder ships with it. Full package only."
+  }
+ ],
+ "project_archives": [
+  "PCACHE.MIX",
+  "EXPAND99.MIX",
+  "EXPAND98.MIX",
+  "EXPAND97.MIX"
+ ],
+ "project_archives_note": "The four project archives are the only *.MIX files a public package may hold (never_in_public bans the stock ones). They are built by modernization/tools/mix/pack_game_data.ps1 from SUN-dev/game-src."
+}

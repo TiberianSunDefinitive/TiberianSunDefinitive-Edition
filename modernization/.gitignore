@@ -1,0 +1,12 @@
+# Build output, results and local state never belong here
+__pycache__/
+*.pyc
+*.log
+*.bak
+*.exe
+*.dll
+*.pdb
+*.obj
+*.lib
+/bench/results/
+/snapshots/

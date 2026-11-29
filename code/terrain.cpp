@@ -77,9 +77,12 @@
 #include "savestream.h"
 #include "scenario.h"
 #include "shapeset.h"
+#include "spritefx.h"
+#include "damagefx.h"
 #include "sun.h"
 #include "tactical.h"
 #include "terrtype.h"
+#include "tibflora.h"
 #include "tracker.h"
 #include "warhead.h"
 
@@ -224,8 +227,8 @@ TerrainClass::TerrainClass(TerrainTypeClass const * type, Cell const & cell) :
 	Class((TerrainTypeClass *)type),
 	IsOnFire(false),
 	IsCrumbling(false),
-	Unused1(0),
-	Unused2(0),
+	TiberiumExposure(0),
+	TiberiumThreshold(0),
 	RenderPixelPos(0,0)
 {
 	Create_ID();
@@ -253,8 +256,8 @@ TerrainClass::TerrainClass(void) :
 	Class(NULL),
 	IsOnFire(false),
 	IsCrumbling(false),
-	Unused1(0),
-	Unused2(0),
+	TiberiumExposure(0),
+	TiberiumThreshold(0),
 	RenderPixelPos(0,0)
 {
 	Terrains.Add(this);
@@ -394,6 +397,8 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		*/
 		if (Class->IsAnimated) {
 			shapenum = Fetch_Stage();
+			// GPU world view: art whose frames loop (the blue Tiberium tree's shimmer) plays it on the render clock.
+			shapenum = SpriteFx_Flora_Frame(*Class, int(cell.X), int(cell.Y), shapenum);
 		} else if (IsCrumbling) {
 			shapenum = Fetch_Stage() + IsCrumbling;
 		} else {
@@ -422,13 +427,35 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		} else {
 			drawer = cellptr.Drawer;
 			tint = cellptr.TileBrightness;
+
+			/*
+			**	Tiberium-mutated vegetation is authored in the unit palette with its crystals on
+			**	the remap ramp, so it draws through the Riparius colour scheme (tinted to the
+			**	cell's light like the veins) and the crystals come out the field's own green.
+			*/
+			if (TiberiumFlora::Stage(Class) > 0) {
+				ConvertClass * flora = TiberiumFlora::Drawer(cellptr);
+				if (flora != NULL) drawer = flora;
+			}
 		}
 
 		ShapeFlags_Type flags = ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA);
 		if (!Is_Animating()) {
 			flags = ShapeFlags_Type(flags | SHAPE_ZWRITE);
 		}
+		/*
+		**	GPU world view: living trees sway (spritefx.cpp). The tag covers the tree sprite only; its shadow
+		**	is a separate, untagged draw and stays still. Not while crumbling, dying or animating.
+		*/
+		bool const fx = Strength >= 2 && !IsCrumbling && !Class->IsAnimated && !Is_Animating()
+			&& SpriteFx_Tag_Foliage(*Class, int(cell.X), int(cell.Y));
+		// Tiberium flora: its crystals light and pulse like the field; it sways while the simulation plays none of its frames.
+		bool const flora_fx = !fx && Strength >= 2 && !IsCrumbling
+			&& SpriteFx_Tag_Flora(*Class, int(cell.X), int(cell.Y), !Class->IsAnimated || (Fetch_Rate() == 0 && Fetch_Stage() == 0));
+		bool const damage_look = DamageFX::Begin_Terrain(*this);	// Damage marks by health (render only).
 		Draw_Shape(*LogicalSurface, *drawer, shapedata, shapenum, drawpoint, cliprect, flags, NULL, zadjust - 12, ZGRAD_90DEG, tint);
+		DamageFX::End(damage_look);
+		SpriteFx_Clear(fx || flora_fx);
 		if (DrawShapeShadows) {
 			Draw_Shape(*LogicalSurface, *cellptr.Drawer, shapedata, shapenum + shapedata->Get_Count() / 2, drawpoint, cliprect, ShapeFlags_Type(flags|SHAPE_DARKEN), NULL, zadjust - 2);
 		}
@@ -552,7 +579,7 @@ MoveType TerrainClass::Can_Enter_Cell(CellClass const * cell, FacingType, int ce
  *=============================================================================================*/
 bool TerrainClass::Catch_Fire(void)
 {
-	if (!IsCrumbling && !IsOnFire && Class->Armor == ARMOR_WOOD && !Class->IsTiberiumSpawn) {
+	if (!IsCrumbling && !IsOnFire && Class->Armor == ARMOR_WOOD && !Class->IsTiberiumSpawn && TiberiumFlora::Stage(Class) < 2) {
 		int randomnum = Scen->RandomNumber();
 		AnimClass * anim = new AnimClass(Rule->TreeFire[randomnum & 1], Center_Coord() + Coord(0, 0, 80), 0, 255);
 		if (anim) {
@@ -932,8 +959,8 @@ void TerrainClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(Class);
 	stream.Serialize(IsOnFire);
 	stream.Serialize(IsCrumbling);
-	stream.Serialize(Unused1);
-	stream.Serialize(Unused2);
+	stream.Serialize(TiberiumExposure);		// Was Unused1 (always 0): same slot, same size.
+	stream.Serialize(TiberiumThreshold);	// Was Unused2.
 	stream.Serialize(RenderPixelPos);
 }
 
@@ -964,8 +991,8 @@ void TerrainClass::Compute_CRC(CRCEngine &crc) const
 	crc(Class->Fetch_ID());
 	crc(IsOnFire);
 	crc(IsCrumbling);
-	crc(Unused1);
-	crc(Unused2);
+	crc(TiberiumExposure);
+	crc(TiberiumThreshold);
 }
 
 
@@ -1049,7 +1076,9 @@ ObjectTypeClass const * TerrainClass::Class_Of(void) const
 /// RECT_NONE is returned.</returns>
 Rect TerrainClass::Get_Render_Rect(void)
 {
-	Point2D drawpoint = RenderPixelPos - Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
+	Point2D drawpoint;
+	TacticalMap->Coord_To_Pixel(Render_Coord(), drawpoint);
+	drawpoint.Y += Class->YDrawFudge;
 	ShapeSet const * sdata = (ShapeSet const *)TerrainClass::Get_Image_Data();
 	if (sdata == NULL) {
 		return(RECT_NONE);

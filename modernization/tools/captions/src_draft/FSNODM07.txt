@@ -1,0 +1,19 @@
+# FSNODM07  (47.4s)  sources: MOVIES03/FSNODM07.VQA
+0.28 1.50 | | EVA State Attack Analysis  ## low-confidence 0.33
+3.08 4.80 | | GDI casualty rates unacceptable.
+5.36 7.00 | | This course of action will - Stop!  ## low-confidence 0.22
+9.01 10.83 | | What's the status on the EVO reprogramming?
+11.73 13.07 | | Done. Activated.
+13.93 16.53 | | Nod casualty rate well within acceptable parameters.
+17.65 18.33 | | Much better.
+19.73 20.25 | | Commander.
+20.72 21.32 | | Commander,  ## only heard by large_novad_f
+21.64 23.18 | | It's time we took the battle to Cabal.
+24.98 25.38 | | Eva?
+26.06 29.26 | | Displaying probable location of Cabal central core.
+31.78 33.38 | | Commander, we are the Black Hand of Nod.
+33.94 35.70 | | We are the salvation of Nod.
+36.85 39.95 | | Cabal betrayed just now you and I, but he betrayed the Brotherhood.
+40.37 41.67 | | He betrayed Kane.
+42.17 43.95 | | And there is only one price for betrayal.
+44.75 45.99 | | Destroy Cabal.

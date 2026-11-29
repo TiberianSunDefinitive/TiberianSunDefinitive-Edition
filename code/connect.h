@@ -137,6 +137,7 @@ class ConnectionClass
 			PACKET_DATA_ACK = static_cast<int>(NetAdmission::PacketCode::DATA_ACK),       // this is a data packet requiring an ACK
 			PACKET_DATA_NOACK = static_cast<int>(NetAdmission::PacketCode::DATA_NOACK),   // this is a data packet not requiring an ACK
 			PACKET_ACK = static_cast<int>(NetAdmission::PacketCode::ACK),                 // this is an ACK for a packet
+			PACKET_BUNDLE = static_cast<int>(NetAdmission::PacketCode::BUNDLE),           // this carries several complete packets (netbundle.h)
 			PACKET_COUNT = static_cast<int>(NetAdmission::PacketCode::COUNT)              // for computational purposes
 		};
 
@@ -188,6 +189,7 @@ class ConnectionClass
 		static const char * Command_Name(int command);
 
 		int Num_Resends(void) const { return(NumResends); }
+		int Num_Bundled(void) const { return(NumBundled); }
 		int Num_Lost(void) const { return(NumLost); }
 		int Percent_Lost(void) const { return(PercentLost); }
 		int Missed_Overall(void) const { return(MissedOverall); }
@@ -219,6 +221,7 @@ class ConnectionClass
 		Routines to service the Send & Receive queues.
 		.....................................................................*/
 		virtual int Service_Send_Queue(void);
+		void Send_With_Bundle(SendQueueType * primary);
 		virtual int Service_Receive_Queue(void);
 
 		/*.....................................................................
@@ -237,6 +240,9 @@ class ConnectionClass
 		 * came back for it within the retry delay.
 		 */
 		int NumResends;
+
+		// Unacknowledged packets that rode along in another datagram.
+		int NumBundled;
 
 		/*
 		 * These record how many of the packets sent without an ACK request never reached
@@ -320,6 +326,20 @@ class ConnectionClass
 		.....................................................................*/
 		static char const * Commands[PACKET_COUNT];
 };
+
+
+/// <summary>Whole-session counts of packet bundles (netbundle.h), for the soak harness's log. Diagnostics only.</summary>
+struct NetBundleCounts {
+	unsigned Sent;				// datagrams sent as a bundle
+	unsigned SentParts;			// packets carried by those bundles
+	unsigned Plain;				// reliable-channel datagrams sent without a bundle
+	unsigned Received;			// bundles received and split
+	unsigned ReceivedParts;		// parts handed on from received bundles
+	unsigned Malformed;			// received bundles refused as malformed
+};
+
+NetBundleCounts Net_Bundle_Counts(void);
+void Net_Bundle_Log(char const * when);
 
 
 /**************************** end of connect.h *****************************/

@@ -1,0 +1,128 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// The save stamp list, the compatibility check, the stamp's independence of the release number, and
+// the network build identity on date-based release numbers.
+
+// A release number that is huge and unrelated to every stamp. The stamp header must not read it.
+#define OPENTS_VERSION_PACKED 0x7F7F7F
+
+#include "buildid.h"
+#include "empimmunity.h"
+#include "savestamps.h"
+
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+
+namespace {
+
+int Failures = 0;
+
+
+void Check(bool condition, char const * what)
+{
+	std::printf("%-72s %s\n", what, condition ? "ok" : "FAILED");
+	if (!condition) {
+		Failures++;
+	}
+}
+
+
+// The release number the way GitStamp.cmake packs it: one byte for year, month and patch.
+unsigned int Pack(unsigned int major, unsigned int minor, unsigned int patch)
+{
+	return((major << 16) | (minor << 8) | patch);
+}
+
+
+void Test_Stamp_List()
+{
+	// Every stamp ever issued keeps its value: these are the values older builds wrote.
+	bool all_known = SaveStamps::Is_Known(0x000100) && SaveStamps::Is_Known(0x000200);
+	for (unsigned int stamp = 0x000201; stamp <= 0x00023C; stamp++) {
+		all_known = all_known && SaveStamps::Is_Known(stamp);
+	}
+	Check(all_known, "0.1.0, the bare 0.2.0 stamp and 0x000201 to 0x00023C all load");
+	Check(SaveStamps::Is_Known(SaveStamps::Newest), "the newest stamp loads");
+	Check(!SaveStamps::Is_Known(SaveStamps::Newest + 1), "a stamp newer than this build does not");
+	Check(!SaveStamps::Is_Known(0), "zero is not a stamp");
+	Check(!SaveStamps::Is_Known(0x000101) && !SaveStamps::Is_Known(0x0001FF), "the gap between 0.1.0 and 0.2.0 is not accepted");
+	Check(!SaveStamps::Is_Known(0x03000300), "upstream's 0x03000300 stamp is not accepted");
+	Check(SaveStamps::Newest >= 0x00023C, "the stamp counter never goes backwards");
+	Check(SaveStamps::Immunity_Tristate == 0x000237 && SaveStamps::Newest > SaveStamps::Immunity_Tristate, "the three-valued ImmuneToEMP takes stamp 0x000237");
+	Check(SaveStamps::Build_Queue_Numbers == 0x000238 && SaveStamps::Newest > SaveStamps::Build_Queue_Numbers, "the build queue numbers take stamp 0x000238");
+	Check(SaveStamps::Unit_Stances == 0x000239 && SaveStamps::Newest > SaveStamps::Unit_Stances, "the unit stances take stamp 0x000239");
+	Check(SaveStamps::Tertiary_Weapon == 0x00023A && SaveStamps::Newest > SaveStamps::Tertiary_Weapon, "the tertiary weapon timer takes stamp 0x00023A");
+	Check(SaveStamps::Shrinking_Zone == 0x00023B && SaveStamps::Newest > SaveStamps::Shrinking_Zone, "the shrinking zone takes stamp 0x00023B");
+	Check(SaveStamps::Friendly_Fire == 0x00023C && SaveStamps::Newest == SaveStamps::Friendly_Fire, "the friendly fire option takes stamp 0x00023C, now the newest");
+	Check(SaveStamps::Is_Known(0x000229) && SaveStamps::Is_Known(0x000237), "saves from before the queue numbers still load");
+	Check(SaveStamps::Is_Known(0x000236) && SaveStamps::Is_Known(0x000235), "saves with the plain ImmuneToEMP flag still load");
+}
+
+
+void Test_Emp_Immunity()
+{
+	Check(EMPImmunity::From_Legacy_Flag(true) == std::optional<bool>(true), "an old save's yes loads as yes");
+	Check(!EMPImmunity::From_Legacy_Flag(false).has_value(), "an old save's no loads as unset");
+	Check(EMPImmunity::Resolve(std::nullopt, true) && !EMPImmunity::Resolve(std::nullopt, false), "unset follows IsCoreDefender");
+	Check(EMPImmunity::Resolve(true, false) && EMPImmunity::Resolve(true, true), "yes is immune whatever IsCoreDefender says");
+	Check(!EMPImmunity::Resolve(false, true) && !EMPImmunity::Resolve(false, false), "an explicit no makes a core defender vulnerable");
+	Check(EMPImmunity::Resolve(EMPImmunity::From_Legacy_Flag(false), true), "a core defender from an old save stays immune");
+}
+
+
+void Test_Release_Number_Is_Not_A_Stamp()
+{
+	// A dated release packs far above every stamp, and none of them reads as a stamp.
+	unsigned int const nov = Pack(26, 11, 0);
+	Check(nov == 0x1A0B00, "26.11.0 packs to 0x1A0B00");
+	Check(!SaveStamps::Is_Known(nov), "a packed 26.11.0 is not a save stamp");
+	Check(!SaveStamps::Is_Known(Pack(26, 12, 3)) && !SaveStamps::Is_Known(Pack(27, 1, 0)), "later dated releases are not save stamps");
+	Check(Pack(0, 2, 41) == 0x000229, "the last 0.2.x release packed to 0x000229, below the stamps");
+
+	// The stamp header never reads the release number, so changing it cannot move the stamp.
+	Check(SaveStamps::Newest != OPENTS_VERSION_PACKED, "the newest stamp is independent of the version macro");
+	std::string const path = SAVESTAMPS_HEADER;
+	std::ifstream file(path, std::ios::binary);
+	std::string const text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+	Check(!text.empty(), "savestamps.h could be read");
+	Check(text.find("opents_version.h") == std::string::npos && text.find("OPENTS_VERSION") == std::string::npos,
+		"savestamps.h does not reference the release number");
+}
+
+
+void Test_Network_Build_Id()
+{
+	unsigned int const nov = Pack(26, 11, 0);
+	unsigned int const id32 = BuildId::Compose(nov, SaveStamps::Newest, false);
+	unsigned int const id64 = BuildId::Compose(nov, SaveStamps::Newest, true);
+	Check(id32 != id64 && (id64 & 0x80000000u) != 0 && (id32 & 0x80000000u) == 0, "32-bit and 64-bit builds never match");
+	Check((id32 & 0x00FFFFFFu) == nov, "the release number sits in the low 24 bits unchanged");
+	Check(BuildId::Compose(nov, SaveStamps::Newest + 1, false) != id32, "a new save stamp changes the build id");
+	Check(BuildId::Compose(Pack(26, 12, 0), SaveStamps::Newest, false) != id32, "a new release changes the build id");
+	Check(BuildId::Compose(Pack(26, 11, 1), SaveStamps::Newest, false) != id32, "a patch release changes the build id");
+	Check(BuildId::Compose(Pack(255, 255, 255), 0x7F, false) == 0x7FFFFFFFu, "the largest release number stays inside 31 bits");
+	Check(BuildId::Compose(nov, SaveStamps::Newest, false) == BuildId::Compose(nov, SaveStamps::Newest, false), "the id is repeatable");
+}
+
+}
+
+
+int main()
+{
+	Test_Stamp_List();
+	Test_Emp_Immunity();
+	Test_Release_Number_Is_Not_A_Stamp();
+	Test_Network_Build_Id();
+	std::printf("%s\n", Failures == 0 ? "PASS" : "FAIL");
+	return(Failures == 0 ? 0 : 1);
+}

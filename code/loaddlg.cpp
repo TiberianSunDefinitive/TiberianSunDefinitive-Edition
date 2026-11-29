@@ -47,6 +47,7 @@
 #include "conquer.h"
 #include "data.h"
 #include "gamedirs.h"
+#include "savethumb.h"
 #include "globals.h"
 #include "houstype.h"
 #include "init.h"
@@ -173,7 +174,7 @@ bool LoadOptionsClass::Delete(void)
 /// <param name="id">The notification code that accompanied the control.</param>
 void LoadOptionsClass::Load_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPARAM lparam, int id)
 {
-	LoadOptionsClass * _this = (LoadOptionsClass *)GetWindowLong(window, DWL_USER);
+	LoadOptionsClass * _this = (LoadOptionsClass *)GetWindowLongPtr(window, DWLP_USER);
 	switch ((int)wparam) {
 		case IDC_MISSION_LOAD_LIST:
 			if (id == 2 && ListBox_GetCount((HWND)lparam) > 0) {
@@ -202,7 +203,7 @@ void LoadOptionsClass::Load_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPA
 /// <param name="id">The notification code that accompanied the control.</param>
 void LoadOptionsClass::Save_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPARAM lparam, int id)
 {
-	LoadOptionsClass * _this = (LoadOptionsClass *)GetWindowLong(window, DWL_USER);
+	LoadOptionsClass * _this = (LoadOptionsClass *)GetWindowLongPtr(window, DWLP_USER);
 	switch ((int)wparam) {
 		case IDC_MISSION_SAVE_LIST:
 
@@ -250,7 +251,7 @@ void LoadOptionsClass::Save_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPA
 /// <param name="id">The notification code that accompanied the control.</param>
 void LoadOptionsClass::Delete_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPARAM lparam, int id)
 {
-	LoadOptionsClass * _this = (LoadOptionsClass *)GetWindowLong(window, DWL_USER);
+	LoadOptionsClass * _this = (LoadOptionsClass *)GetWindowLongPtr(window, DWLP_USER);
 	switch ((int)wparam) {
 		case IDOK:
 		case IDCANCEL:
@@ -269,9 +270,9 @@ void LoadOptionsClass::Delete_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, L
 /// command handler.
 /// </summary>
 /// <returns>Returns with the message result, or FALSE if nothing here dealt with it.</returns>
-LRESULT CALLBACK LoadOptionsClass::Load_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK LoadOptionsClass::Load_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
-	int rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 
 	if (rc == 0) {
 
@@ -302,9 +303,9 @@ LRESULT CALLBACK LoadOptionsClass::Load_Dialog_Proc(HWND window, UINT message, W
 /// may type, and pass control activity along to the command handler.
 /// </summary>
 /// <returns>Returns with the message result, or FALSE if nothing here dealt with it.</returns>
-LRESULT CALLBACK LoadOptionsClass::Save_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK LoadOptionsClass::Save_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
-	int rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 
 	if (rc == 0) {
 
@@ -339,9 +340,9 @@ LRESULT CALLBACK LoadOptionsClass::Save_Dialog_Proc(HWND window, UINT message, W
 /// command handler.
 /// </summary>
 /// <returns>Returns with the message result, or FALSE if nothing here dealt with it.</returns>
-LRESULT CALLBACK LoadOptionsClass::Delete_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK LoadOptionsClass::Delete_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
-	int rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 
 	if (rc == 0) {
 
@@ -400,6 +401,12 @@ bool LoadOptionsClass::Dialog(void)
 
 	char buffer[256];
 
+	// The v2 list stands in for the dialog wherever the shell can draw.
+	bool native = false;
+	if (Native_Dialog(native)) {
+		return(native);
+	}
+
 	switch (Style) {
 		case LOAD:
 			dialog = OwnerDraw::Begin_Dialog(IDD_MISSION_LOAD, (DLGPROC)Load_Dialog_Proc);
@@ -428,7 +435,7 @@ bool LoadOptionsClass::Dialog(void)
 		/*
 		**	Initialize.
 		*/
-		SetWindowLong(dialog, DWL_USER, (LONG)this);
+		SetWindowLongPtr(dialog, DWLP_USER, (LONG_PTR)this);
 
 		if (list != 0) {
 			Fill_List(list);
@@ -843,44 +850,27 @@ int __cdecl LoadOptionsClass::Compare(const void * p1, const void * p2)
 
 /// <summary>
 /// Restores the game held in the file specified.
-/// A message box is displayed while the load runs, and the scenario is taken out of
-/// play first so that nothing tries to tick while the game state is being replaced.
+/// The scenario is taken out of play first so that nothing tries to tick while the game
+/// state is being replaced. No legacy dialog is shown; the caller reports the outcome.
 /// </summary>
 /// <returns>bool; Was the game loaded?</returns>
 bool LoadOptionsClass::Load_File(const char * file_name)
 {
-	HWND dialog = OwnerDraw::Custom_Message_Box(Fetch_String(TXT_LOADING), NULL, NULL);
-	if (dialog != 0) {
-		OwnerDraw::Display_Dialog(dialog);
-	}
 	ScenarioActive = false;
 	TacticalActive = false;
-	bool loaded = Load_Game(file_name);
-	if (dialog != 0) {
-		OwnerDraw::End_Dialog(dialog);
-	}
-	return(loaded);
+	return(Load_Game(file_name));
 }
 
 
 /// <summary>
 /// Saves the current game to the file specified.
-/// A message box is displayed while the save runs, since writing a save game takes long
-/// enough that the player would otherwise think the game had locked up.
+/// No legacy dialog is shown; the caller reports the outcome in the v2 style.
 /// </summary>
 /// <param name="descr">The description to record alongside the saved game.</param>
 /// <returns>bool; Was the game saved?</returns>
 bool LoadOptionsClass::Save_File(const char * file_name, const char * descr)
 {
-	HWND dialog = OwnerDraw::Custom_Message_Box(Fetch_String(TXT_SAVING_GAME), NULL, NULL);
-	if (dialog != 0) {
-		OwnerDraw::Display_Dialog(dialog);
-	}
-	bool saved = SaveManager.Request_Save_Game(file_name, descr);
-	if (dialog != 0) {
-		OwnerDraw::End_Dialog(dialog);
-	}
-	return(saved);
+	return(SaveManager.Request_Save_Game(file_name, descr));
 }
 
 
@@ -891,6 +881,8 @@ bool LoadOptionsClass::Save_File(const char * file_name, const char * descr)
 bool LoadOptionsClass::Delete_File(const char * file_name)
 {
 	if (DeleteFile(Saved_Game_Name(file_name).c_str()) == TRUE) {
+		// The picture kept beside the save goes with it.
+		Save_Thumbnail_Delete(file_name);
 		return(true);
 	}
 	return(false);
@@ -922,16 +914,23 @@ bool LoadOptionsClass::Read_File(FileEntryClass * fdata, WIN32_FIND_DATAA * ff)
 		return(false);
 	}
 
-	if (savever.Get_Internal_Version() != ExpectedGameVersion) {
+	if (!Is_Compatible_Save_Version(savever.Get_Internal_Version())) {
 		return(false);
 	}
 
 	wsprintf(fdata->Descr, "%s", savever.Get_Scenario_Description());
+	if (savever.Get_Internal_Version() != ExpectedGameVersion) {
+		char marked[sizeof(fdata->Descr)];
+		wsprintf(marked, "(old) %s", fdata->Descr);
+		strncpy(fdata->Descr, marked, sizeof(fdata->Descr) - 1);
+		fdata->Descr[sizeof(fdata->Descr) - 1] = '\0';
+	}
 
 	fdata->Valid = ok;
 	fdata->Scenario = savever.Get_Scenario_Number();
 	fdata->Num = savever.Get_Campaign_Number();
 	fdata->Type = (GameType)savever.Get_Game_Type();
+	fdata->Unrated = Savefile_Is_Unrated(ff->cFileName);
 	strcpy(fdata->Filename, ff->cFileName);
 	strcpy(fdata->PlayerName, savever.Get_Player_House());
 	if (strlen(fdata->Filename) == 0) {

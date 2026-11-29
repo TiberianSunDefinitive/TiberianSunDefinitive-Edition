@@ -1,0 +1,82 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+#pragma once
+
+#include <type_traits>
+
+class INIClass;
+
+// Shader effect groups the Developer page scales (modernization/docs/developer_options.md).
+enum DevLookType {
+	DEVLOOK_SUN,			// Sun and moon shading.
+	DEVLOOK_LIGHTS,			// Structure lights, lamps and light tower pools.
+	DEVLOOK_VEHICLE_LIGHTS,	// Head- and taillights of vehicles and infantry.
+	DEVLOOK_SHADOWS,		// Shadows cast from lights (structures, ground and units).
+	DEVLOOK_RELIEF,			// Material normals and ground relief.
+	DEVLOOK_BLOOM,			// HDR bloom and the emissive glow of buildings.
+	DEVLOOK_FIRE,			// Light spilled by fires, Firestorm walls and laser fences.
+	DEVLOOK_TIBERIUM,		// Tiberium fields, silos, motes, living Tiberium ground and Tiberium creatures.
+	DEVLOOK_WATER,			// Water shading, foam, caustics and light reflections on water.
+	DEVLOOK_COMBAT,			// Weapon beams, tracers, muzzle flashes, impacts and their flash lights.
+	DEVLOOK_WEATHER,		// Weather grade, precipitation, lightning flash, cloud shadows and dust fog.
+	DEVLOOK_SHROUD,			// Soft shroud edge width and haze.
+	DEVLOOK_IDLE_RATE,		// How often idle vehicle animations start.
+	DEVLOOK_DAMAGE,			// Damage marks, low-health sparks, blood stains and repair welding.
+	DEVLOOK_FLAMES,			// Shader flames that replace the fire sprites, their embers, smoke and ground light.
+	DEVLOOK_BURROW,			// Cracks, flung earth and dust of units surfacing and diving.
+	DEVLOOK_STRUCTURE_FX,	// Radar dish frame smoothing and the Firestorm generator's coil energy.
+	DEVLOOK_DAYLIGHT,		// The hour's look: sun colour and strength, colour ramp, painted shadow darkness and length.
+	DEVLOOK_HAZE,			// Fog, Tiberium field haze and midday heat haze.
+	DEVLOOK_ION_STORM,		// Ion storm interference on the view and radiance on metal.
+	DEVLOOK_GROUND_VARIATION,	// Large-scale brightness and warmth variation of plain ground.
+	DEVLOOK_BUILDING_LAMPS,	// Structure lamps lighting their building and the ground, lamp bloom and the night rim on buildings.
+	DEVLOOK_GARRISON,		// Window fire, tracers and door dust of garrisoned structures.
+
+	DEVLOOK_COUNT
+};
+
+/*
+ * Developer settings, read from SUN.INI [Debug] Developer and [Developer]. Local presentation only:
+ * nothing the simulation reads, nothing in a save, a recording or a network packet. They stay plain
+ * data and outside OptionsClass, which init.cpp writes raw into RECORD.BIN. With Developer off every
+ * scale is 1 and the frame stats overlay is off, whatever [Developer] holds.
+ */
+struct DevOptionsType
+{
+	bool Enabled = false;
+	bool FrameStats = false;
+	bool InfantryAnimLog = false;
+	int InfantryAnimLogFrames = 300;
+	float Look[DEVLOOK_COUNT] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+
+	void Load(INIClass const & ini);
+	void Save(INIClass & ini) const;
+	void Reset(void);
+};
+
+static_assert(std::is_trivially_copyable_v<DevOptionsType>, "DevOptionsType must stay plain data");
+static_assert(DEVLOOK_COUNT == 23, "DevOptionsType::Look's initialiser lists every group");
+
+extern DevOptionsType DevOptions;
+
+float const DEVLOOK_MAX = 2.0f;
+
+// The INI key under [Developer] and the Developer page label of a group.
+char const * Dev_Look_Key(int group);
+char const * Dev_Look_Label(int group);
+
+// The multiplier on a group's shipped strength: 1 unless Developer mode is on.
+inline float Dev_Look(int group)
+{
+	return(DevOptions.Enabled ? DevOptions.Look[group] : 1.0f);
+}
+
+// The frame stats overlay follows Developer mode and FrameStats; call after either changes.
+void Dev_Apply_Frame_Stats(void);

@@ -115,11 +115,16 @@ class IsoTileSet
 
 		IsoTileRecord const * Fetch_Record_Pointer(int index) const
 		{
-			return(Tiles[index % Tile_Count()]);
+			return(Record(index % Tile_Count()));
 		}
 		IsoTileRecord const * Fetch_Record_Pointer_Unsafe(int index) const
 		{
-			return(Tiles[index]);
+			return(Record(index));
+		}
+		IsoTileRecord * Record(int index) const
+		{
+			uint32_t offset = TileOffsets[index];
+			return(offset != 0 ? (IsoTileRecord *)((unsigned char *)this + offset) : NULL);
 		}
 
 		/*
@@ -160,11 +165,11 @@ class IsoTileSet
 		int Height;
 
 		/*
-		 * This is the first of the tile set's image record pointers, one per sub-tile, held in
-		 * the file as offsets from the start of the set and converted in place by the loader.
-		 * Reach a record through Fetch_Record_Pointer rather than through the array.
+		 * This is the first of the tile set's image record offsets, one per sub-tile, counted in
+		 * bytes from the start of the set (zero for an empty sub-tile). They keep the 32-bit
+		 * file layout, so reach a record through Record or Fetch_Record_Pointer.
 		 */
-		IsoTileRecord *Tiles[1];
+		uint32_t TileOffsets[1];
 
 
 	/*
@@ -217,7 +222,7 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		IsometricTileTypeClass *Next_Tile_From_Set(int index);
 		static IsometricTileType Fixup_Tile_Type(IsometricTileType current_type);
 		static LightConvertClass * Find_Or_Make_Drawer(int r, int g, int b);
-		static bool Free_Unused_Drawers(int time_budget_ms, bool force);
+		static bool Free_Unused_Drawers(int drawer_budget, bool force);
 		static void Init_Drawers(void);
 		static void Read_Control_File(TheaterType theater, bool from_ccfile);
 		static void Load_Tiles(bool,bool);
@@ -228,7 +233,7 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		bool Is_Randomized(int tile) const;
 		void Draw_Shadow_Caster(int index, Surface * surf, Point2D pt, Rect rect, int offset);
 		Cell const * Shadow_Caster_List(void) const;
-		void Draw_Tile(LightConvertClass * drawer, int subtile, Surface & surface, int x, int y, Rect cliprect, int height, int brightness, bool use_z, int cell_variation, bool fill, bool depth_only, bool fog, signed int fog_color) const;
+		void Draw_Tile(LightConvertClass * drawer, int subtile, Surface & surface, int x, int y, Rect cliprect, int height, int brightness, bool use_z, int cell_variation, bool fill, bool depth_only, bool fog, signed int fog_color, bool draw_extra = true) const;
 		bool Get_Tile_Image(int tilenum, unsigned char **buffer, int width, int height);
 		int Get_Y_Offset(int index);
 		static void Clear_Z_Shapes(void);

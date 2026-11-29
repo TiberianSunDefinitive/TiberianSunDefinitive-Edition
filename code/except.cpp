@@ -48,6 +48,7 @@
 
 #include "misc.h"
 #include "resource.h"
+#include "spawner.h"
 #include "version.h"
 #include "win.h"
 
@@ -77,6 +78,12 @@
 #define DUMPER_TIMEOUT_MS					60000
 #define LOG_TAIL_BYTES						(256 * 1024)
 #define EXCEPTION_FOLDER_DAYS				30
+
+#if defined(_M_X64)
+#define EXCEPTION_MACHINE_TYPE				IMAGE_FILE_MACHINE_AMD64
+#else
+#define EXCEPTION_MACHINE_TYPE				IMAGE_FILE_MACHINE_I386
+#endif
 
 // DbgHelp is not reentrant, and it is also the part of the report most likely to fault on a
 // corrupt stack. Everything that enters it, MiniDumpWriteDump included, holds this.
@@ -120,6 +127,7 @@ static DWORD CrashedThreadId = 0;
 static SYSTEMTIME CrashTime;
 
 static DWORD MainThreadId = 0;
+static std::atomic<DWORD> RenderThreadId{ 0 };
 static char ExecutableDirectory[MAX_PATH];
 static char ExecutablePath[MAX_PATH];
 static char ArtifactFolder[MAX_PATH];
@@ -422,7 +430,7 @@ static BOOL Guarded_Sym_Get_Line(DWORD_PTR address, DWORD * displacement, IMAGEH
 static BOOL Guarded_Stack_Walk(STACKFRAME64 * frame, CONTEXT * context)
 {
 	__try {
-		return(StackWalk64(IMAGE_FILE_MACHINE_I386, GetCurrentProcess(), GetCurrentThread(),
+		return(StackWalk64(EXCEPTION_MACHINE_TYPE, GetCurrentProcess(), GetCurrentThread(),
 					frame, context, NULL, SymFunctionTableAccess64, SymGetModuleBase64, NULL));
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		return(FALSE);
@@ -551,6 +559,17 @@ bool Describe_Code_Address(void const * address, char * buffer, unsigned size)
 }
 
 
+#if defined(_M_X64)
+static DWORD_PTR Context_Pc(CONTEXT const * context) { return((DWORD_PTR)context->Rip); }
+static DWORD_PTR Context_Sp(CONTEXT const * context) { return((DWORD_PTR)context->Rsp); }
+static DWORD_PTR Context_Fp(CONTEXT const * context) { return((DWORD_PTR)context->Rbp); }
+#else
+static DWORD_PTR Context_Pc(CONTEXT const * context) { return((DWORD_PTR)context->Eip); }
+static DWORD_PTR Context_Sp(CONTEXT const * context) { return((DWORD_PTR)context->Esp); }
+static DWORD_PTR Context_Fp(CONTEXT const * context) { return((DWORD_PTR)context->Ebp); }
+#endif
+
+
 /// <summary>
 /// Decodes one of the eight 80 bit x87 registers into an ordinary double.
 /// </summary>
@@ -650,17 +669,32 @@ static void Append_Exception_Description(EXCEPTION_RECORD const * record)
 static void Append_Registers(CONTEXT const * context)
 {
 	Exception_Printf("\r\nRegisters\r\n---------\r\n");
+#if defined(_M_X64)
+	Exception_Printf("Rip:%016I64X  Rsp:%016I64X  Rbp:%016I64X\r\n", context->Rip, context->Rsp, context->Rbp);
+	Exception_Printf("Rax:%016I64X  Rbx:%016I64X  Rcx:%016I64X\r\n", context->Rax, context->Rbx, context->Rcx);
+	Exception_Printf("Rdx:%016I64X  Rsi:%016I64X  Rdi:%016I64X\r\n", context->Rdx, context->Rsi, context->Rdi);
+	Exception_Printf("R8 :%016I64X  R9 :%016I64X  R10:%016I64X\r\n", context->R8, context->R9, context->R10);
+	Exception_Printf("R11:%016I64X  R12:%016I64X  R13:%016I64X\r\n", context->R11, context->R12, context->R13);
+	Exception_Printf("R14:%016I64X  R15:%016I64X\r\n", context->R14, context->R15);
+#else
 	Exception_Printf("Eip:%08X  Esp:%08X  Ebp:%08X\r\n", context->Eip, context->Esp, context->Ebp);
 	Exception_Printf("Eax:%08X  Ebx:%08X  Ecx:%08X\r\n", context->Eax, context->Ebx, context->Ecx);
 	Exception_Printf("Edx:%08X  Esi:%08X  Edi:%08X\r\n", context->Edx, context->Esi, context->Edi);
+#endif
 	Exception_Printf("EFlags:%08X\r\n", context->EFlags);
 	Exception_Printf("CS:%04X  SS:%04X  DS:%04X  ES:%04X  FS:%04X  GS:%04X\r\n",
 				context->SegCs, context->SegSs, context->SegDs, context->SegEs, context->SegFs, context->SegGs);
 
 	if ((context->ContextFlags & CONTEXT_DEBUG_REGISTERS) == CONTEXT_DEBUG_REGISTERS) {
+#if defined(_M_X64)
+		Exception_Printf("Dr0:%016I64X  Dr1:%016I64X  Dr2:%016I64X  Dr3:%016I64X\r\n",
+					context->Dr0, context->Dr1, context->Dr2, context->Dr3);
+		Exception_Printf("Dr6:%016I64X  Dr7:%016I64X\r\n", context->Dr6, context->Dr7);
+#else
 		Exception_Printf("Dr0:%08X  Dr1:%08X  Dr2:%08X  Dr3:%08X\r\n",
 					context->Dr0, context->Dr1, context->Dr2, context->Dr3);
 		Exception_Printf("Dr6:%08X  Dr7:%08X\r\n", context->Dr6, context->Dr7);
+#endif
 	}
 }
 
@@ -674,6 +708,35 @@ static void Append_Floating_Point(CONTEXT const * context)
 		return;
 	}
 
+#if defined(_M_X64)
+	// On this architecture the FXSAVE image is the floating point context itself, holding both
+	// the x87 stack and all sixteen XMM registers.
+	XMM_SAVE_AREA32 const & save = context->FltSave;
+
+	Exception_Printf("\r\nFloating point\r\n--------------\r\n");
+	Exception_Printf("Control:%04X  Status:%04X  Tag:%02X  Opcode:%04X\r\n",
+				save.ControlWord, save.StatusWord, save.TagWord, save.ErrorOpcode);
+	Exception_Printf("ErrorOffset:%08X  ErrorSelector:%04X\r\n", save.ErrorOffset, save.ErrorSelector);
+	Exception_Printf("DataOffset:%08X  DataSelector:%04X\r\n", save.DataOffset, save.DataSelector);
+
+	for (unsigned index = 0; index < 8; index++) {
+		BYTE const * const bytes = (BYTE const *)&save.FloatRegisters[index];
+
+		Exception_Printf("ST%u : ", index);
+		for (int position = 9; position >= 0; position--) {
+			Exception_Printf("%02X", bytes[position]);
+		}
+		Exception_Printf("   %+.17e\r\n", Read_X87_Register(bytes));
+	}
+
+	Exception_Printf("MXCSR:%08X\r\n", save.MxCsr);
+
+	for (unsigned index = 0; index < 16; index++) {
+		unsigned word[4];
+		memcpy(word, &save.XmmRegisters[index], sizeof(word));
+		Exception_Printf("XMM%-2u: %08X %08X %08X %08X\r\n", index, word[3], word[2], word[1], word[0]);
+	}
+#else
 	FLOATING_SAVE_AREA const & save = context->FloatSave;
 
 	Exception_Printf("\r\nFloating point\r\n--------------\r\n");
@@ -707,6 +770,7 @@ static void Append_Floating_Point(CONTEXT const * context)
 			Exception_Printf("XMM%u: %08X %08X %08X %08X\r\n", index, word[3], word[2], word[1], word[0]);
 		}
 	}
+#endif
 }
 
 
@@ -715,7 +779,7 @@ static void Append_Floating_Point(CONTEXT const * context)
 /// </summary>
 static void Append_Code_Bytes(CONTEXT const * context)
 {
-	BYTE const * const code = (BYTE const *)context->Eip;
+	BYTE const * const code = (BYTE const *)Context_Pc(context);
 
 	Exception_Printf("Bytes       : ");
 	for (unsigned index = 0; index < NUM_CODE_BYTES; index++) {
@@ -730,15 +794,59 @@ static void Append_Code_Bytes(CONTEXT const * context)
 
 
 /// <summary>
-/// Appends the return addresses reachable by following the saved frame pointer chain.
+/// Appends the return addresses reachable without the symbol handler: the saved frame pointer
+/// chain on x86, the image unwind tables on x64.
 /// </summary>
 /// <remarks>
-/// This needs no symbol handler, so it still produces a usable list of return addresses when
-/// the symbol driven walk below fails outright. Optimized builds omit the frame pointer, so a
-/// short result here is expected rather than a sign of damage.
+/// This still produces a usable list of return addresses when the symbol driven walk below
+/// fails outright. On x86, optimized builds omit the frame pointer, so a short result there is
+/// expected rather than a sign of damage.
 /// </remarks>
 static void Append_Frame_Chain(CONTEXT const * context)
 {
+#if defined(_M_X64)
+	Exception_Printf("\r\nCall stack (unwind tables)\r\n--------------------------\r\n");
+
+	// Unwinding rewrites the context it is given, and the rest of the report still needs the
+	// original.
+	CONTEXT working = *context;
+
+	for (unsigned depth = 0; depth < MAX_FRAME_DEPTH; depth++) {
+		if (working.Rip == 0) {
+			break;
+		}
+
+		Append_Address((DWORD_PTR)working.Rip, "  ");
+
+		DWORD64 const previous = working.Rsp;
+		DWORD64 image_base = 0;
+		// A caller's return address can sit just past its function when its last call never returns,
+		// so caller frames are looked up from the call instruction instead.
+		DWORD64 const lookup_pc = (depth > 0) ? working.Rip - 1 : working.Rip;
+		PRUNTIME_FUNCTION const entry = RtlLookupFunctionEntry(lookup_pc, &image_base, NULL);
+
+		if (entry == NULL) {
+			// A leaf function, or a jump to a bad address, leaves the return address on top
+			// of the stack with no unwind data to describe it.
+			if (IsBadReadPtr((void const *)working.Rsp, sizeof(DWORD64))) {
+				break;
+			}
+			working.Rip = *(DWORD64 const *)working.Rsp;
+			working.Rsp += sizeof(DWORD64);
+		} else {
+			PVOID handler_data = NULL;
+			DWORD64 establisher = 0;
+			RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, lookup_pc, entry, &working,
+						&handler_data, &establisher, NULL);
+		}
+
+		// Every real unwind pops at least a return address, so a stack that does not move up
+		// is a corrupt or looping chain rather than a caller.
+		if (working.Rsp <= previous) {
+			break;
+		}
+	}
+#else
 	Exception_Printf("\r\nCall stack (frame chain)\r\n------------------------\r\n");
 
 	// The chain records return addresses, so the faulting instruction is not in it and is
@@ -765,6 +873,7 @@ static void Append_Frame_Chain(CONTEXT const * context)
 		previous = (DWORD_PTR)frame;
 		frame = (DWORD_PTR const *)frame[0];
 	}
+#endif
 }
 
 
@@ -786,11 +895,11 @@ static void Append_Call_Stack(CONTEXT const * context)
 
 	STACKFRAME64 frame;
 	memset(&frame, 0, sizeof(frame));
-	frame.AddrPC.Offset = working.Eip;
+	frame.AddrPC.Offset = Context_Pc(&working);
 	frame.AddrPC.Mode = AddrModeFlat;
-	frame.AddrFrame.Offset = working.Ebp;
+	frame.AddrFrame.Offset = Context_Fp(&working);
 	frame.AddrFrame.Mode = AddrModeFlat;
-	frame.AddrStack.Offset = working.Esp;
+	frame.AddrStack.Offset = Context_Sp(&working);
 	frame.AddrStack.Mode = AddrModeFlat;
 
 	for (unsigned depth = 0; depth < MAX_FRAME_DEPTH; depth++) {
@@ -853,7 +962,7 @@ static void Append_Stack_Dump(CONTEXT const * context)
 	Exception_Printf("\r\nStack dump (* marks a possible code address)\r\n");
 	Exception_Printf("-------------------------------------------\r\n");
 
-	DWORD_PTR const * const stack = (DWORD_PTR const *)context->Esp;
+	DWORD_PTR const * const stack = (DWORD_PTR const *)Context_Sp(context);
 
 	for (unsigned index = 0; index < MAX_STACK_DUMP; index++) {
 		DWORD_PTR const * const slot = stack + index;
@@ -895,7 +1004,7 @@ static void Guarded_Crash_Site(CONTEXT const * context)
 {
 	__try {
 		Exception_Printf("\r\nCrash site\r\n----------\r\n");
-		Append_Address((DWORD_PTR)context->Eip, "Address     : ");
+		Append_Address(Context_Pc(context), "Address     : ");
 		Append_Code_Bytes(context);
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		Exception_Printf("  <crash site faulted>\r\n");
@@ -1044,7 +1153,8 @@ static void Build_Exception_Report(EXCEPTION_POINTERS * e_info, DWORD crashed_th
 	Exception_Printf("Executable  : %s\r\n", ExecutablePath);
 	Exception_Printf("Command line: %s\r\n", GetCommandLineA());
 	Exception_Printf("Thread      : 0x%04X%s\r\n", crashed_thread,
-				(crashed_thread == MainThreadId) ? " (main thread)" : "");
+				(crashed_thread == MainThreadId) ? " (main thread)"
+				: (crashed_thread == RenderThreadId.load() && crashed_thread != 0) ? " (render thread)" : "");
 
 	if (!Symbols_Usable()) {
 		Exception_Printf("Symbols     : unavailable, so addresses are reported without names\r\n");
@@ -1404,7 +1514,9 @@ static void Show_Recursion_Notice(void)
 					"The game crashed again while reporting a crash, before anything could be saved.");
 	}
 
-	MessageBoxA(NULL, message, "OpenTS", MB_OK | MB_ICONSTOP | MB_SYSTEMMODAL | MB_SETFOREGROUND);
+	if (!Spawner_Background()) {
+		MessageBoxA(NULL, message, "OpenTS", MB_OK | MB_ICONSTOP | MB_SYSTEMMODAL | MB_SETFOREGROUND);
+	}
 }
 
 
@@ -1413,6 +1525,11 @@ static void Show_Recursion_Notice(void)
 /// </summary>
 [[noreturn]] static void Show_Exception_Dialog(void)
 {
+	// A background test run has nobody to click: the report is already on disk, so it just ends.
+	if (Spawner_Background()) {
+		Terminate_Now();
+	}
+
 	Release_Display();
 
 	INT_PTR const result = DialogBoxParam(ProgramInstance, MAKEINTRESOURCE(IDD_EXCEPTION), NULL,
@@ -1871,6 +1988,12 @@ void Install_Exception_Handler(void)
 /// Records where the debug log is, so that a crash can copy it without asking the logger.
 /// </summary>
 /// <param name="path">The log file's full path.</param>
+void Exception_Register_Render_Thread(unsigned long thread_id)
+{
+	RenderThreadId.store((DWORD)thread_id);
+}
+
+
 void Exception_Register_Log_File(char const * path)
 {
 	if (path == NULL) {

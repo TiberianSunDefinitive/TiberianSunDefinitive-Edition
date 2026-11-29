@@ -13,8 +13,9 @@
 # OPENTS_VERSION_PRERELEASE, OPENTS_OFFICIAL_BUILD, OPENTS_SOURCE_DIR, OPENTS_VERSION_HEADER,
 # and OPENTS_STAMP_HEADER to be set.
 
-# The packed form spends one byte on each component, and the save and network stamps are
-# compared for exact equality. Development snapshots in one cycle deliberately share it;
+# The packed form spends one byte on each component (year, month and patch for a dated release,
+# YY.MM.patch), and the network version check compares it for exact equality. Save stamps do not
+# use it (code/savestamps.h). Development snapshots in one cycle deliberately share it;
 # the separate commit stamp identifies the build for diagnostics. A component that does not
 # fit would silently collide with another release-cycle version.
 foreach(part MAJOR MINOR PATCH)
@@ -77,6 +78,7 @@ set(OPENTS_COMMIT "unknown")
 set(OPENTS_BRANCH "unknown")
 set(OPENTS_COMMIT_DATE "unknown")
 set(OPENTS_COMMIT_DIRTY 0)
+set(OPENTS_TREE_DIGEST "00000000")
 
 find_package(Git QUIET)
 
@@ -161,6 +163,23 @@ if(GIT_FOUND AND EXISTS "${OPENTS_SOURCE_DIR}/.git")
     )
     if(GIT_STATUS_RESULT EQUAL 0 AND NOT GIT_STATUS STREQUAL "")
         set(OPENTS_COMMIT_DIRTY 1)
+
+        # A modified tree is told apart from a clean one of the same commit, and from another
+        # modified one, by a digest of its tracked changes. An official build is named by its
+        # release alone and keeps the zero digest.
+        if(NOT OPENTS_OFFICIAL_BUILD)
+            execute_process(
+                COMMAND "${GIT_EXECUTABLE}" diff HEAD --no-color --no-ext-diff
+                WORKING_DIRECTORY "${OPENTS_SOURCE_DIR}"
+                OUTPUT_VARIABLE GIT_TREE_DIFF
+                ERROR_QUIET
+                RESULT_VARIABLE GIT_DIFF_RESULT
+            )
+            if(GIT_DIFF_RESULT EQUAL 0)
+                string(SHA1 GIT_TREE_SHA "${GIT_TREE_DIFF}")
+                string(SUBSTRING "${GIT_TREE_SHA}" 0 8 OPENTS_TREE_DIGEST)
+            endif()
+        endif()
     endif()
 
 endif()
@@ -202,6 +221,9 @@ set(STAMP_CONTENT
 #define OPENTS_BRANCH            \"${OPENTS_BRANCH}\"
 #define OPENTS_COMMIT_DATE       \"${OPENTS_COMMIT_DATE}\"
 #define OPENTS_COMMIT_DIRTY      ${OPENTS_COMMIT_DIRTY}
+
+/* Eight hex digits over the tracked changes of a modified tree, 00000000 for a clean or official build. */
+#define OPENTS_TREE_DIGEST       \"${OPENTS_TREE_DIGEST}\"
 
 /* The commit and branch as one line, for reports with no room to lay the parts out. */
 #define OPENTS_BUILD_DESCRIPTION \"${OPENTS_BUILD_DESCRIPTION}\"

@@ -1,0 +1,12 @@
+# EVA  (53.0s)  sources: MOVIES01/EVA.VQA, MOVIES02/EVA.VQA
+0.18 2.08 | | Installing. Please stand by.
+29.60 32.46 | | No, I'm safe. Now we just need to...  ## low-confidence 0.04
+#     alt large_clips_f: I'm sent out just for you, sir.
+#     alt large_novad_f: I'm sent out just in time
+32.57 33.55 | | Superpower released.  ## low-confidence 0.04
+33.94 36.84 | | Incoming transmission. Not as much as a full counter -attack.  ## low-confidence 0.31
+37.11 38.17 | | We're putting this on hold.  ## low-confidence 0.07
+38.56 40.10 | | Establishing battlefield control.
+40.54 43.14 | | Standby. Primary objective achieved.
+46.58 47.22 | | Welcome  ## only heard by large_novad_f
+47.06 47.90 | | Welcome back, Commander.

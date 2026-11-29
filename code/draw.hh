@@ -37,4 +37,5 @@ enum ShapeFlags_Type {
 	SHAPE_ALPHA_WRITE		= 1 << 15,				/// Write the alpha buffer (draws no color), unscaled.
 	SHAPE_ZERO_ALPHA		= 1 << 16,				/// Draw only where the alpha buffer is zero.
 	SHAPE_NONZERO_ALPHA		= 1 << 17,				/// Draw only where the alpha buffer is nonzero.
+	SHAPE_NO_TC32			= 1 << 18,				/// Bypass TC32 true-colour sidecar (e.g. Nod E1 uses standard E1.SHP).
 };

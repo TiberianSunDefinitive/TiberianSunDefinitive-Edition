@@ -1,0 +1,2 @@
+# EMPULSE  (23.7s)  sources: MOVIES01/EMPULSE.VQA
+# dropped (hallucination): 20.90 23.70 Thank you for watching!

@@ -84,7 +84,7 @@ constexpr uint32_t SYNC_CALLER_EXTERN = 0x80000000u;
 struct SyncCallerContextType {
 	// The base the build's map file is written against, taken from the image's own header rather
 	// than assumed, and added to a recorded offset to give the address the map file lists.
-	uint32_t MapImageBase;
+	uint64_t MapImageBase;
 
 	// Names the call site at an offset, or answers null when no symbols are loaded.
 	char const * (*Describe)(uint32_t rva);

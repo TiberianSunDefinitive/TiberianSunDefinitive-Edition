@@ -11,6 +11,7 @@
 #include "always.h"
 
 #include "alphashp.h"
+#include "frameprof.h"
 
 #include "_alpha.h"
 #include "_tactica.h"
@@ -184,6 +185,33 @@ void AlphaShapeClass::Update_All(void)
 
 
 /// <summary>
+/// Places this glow on the owner's current cell.
+/// The rectangle is stored in world pixels so a later view move or a new
+/// tactical map does not leave the glow where the owner used to be drawn.
+/// </summary>
+void AlphaShapeClass::Update_Draw_Rect(void)
+{
+	if (Owner == NULL || TacticalMap == NULL) {
+		return;
+	}
+
+	ObjectTypeClass const * objclass = Owner->Class_Of();
+	if (objclass == NULL || objclass->AlphaImageData == NULL) {
+		return;
+	}
+
+	ShapeSet const * alpha = (ShapeSet const *)objclass->AlphaImageData;
+	ImageData = alpha;
+
+	Point2D point;
+	TacticalMap->Coord_To_Pixel(Owner->Center_Coord(), point);
+	point += Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
+	point -= Point2D(alpha->Get_Width() / 2, alpha->Get_Height() / 2);
+	DrawRect = Rect(point.X, point.Y, alpha->Get_Width(), alpha->Get_Height());
+}
+
+
+/// <summary>
 /// Draws the alpha shapes that fall across a single map tile.
 /// This routine is the per cell counterpart to Draw_All. Each shape's light is blended
 /// into the alpha buffer as usual, but only where it lands inside the diamond of the
@@ -193,6 +221,7 @@ void AlphaShapeClass::Update_All(void)
 /// <param name="cliprect">The clipping rectangle to draw within.</param>
 void AlphaShapeClass::Draw_In_Area(Point2D const & point, Rect const & cliprect)
 {
+	FrameProf::Scope prof_alpha(FrameProf::S_Shroud_Alpha);
 	/// The table is spelled with literal 0x20 (space) and 0xDB (solid block) characters,
 	/// written as escapes here so that it survives text encoding conversions.
 	#define __ "\x20"
@@ -230,6 +259,7 @@ void AlphaShapeClass::Draw_In_Area(Point2D const & point, Rect const & cliprect)
 
 	for (int i = 0; i < AlphaShapes.Count(); i++) {
 		if (!AlphaShapes[i]->IsToDelete) {
+			AlphaShapes[i]->Update_Draw_Rect();
 			Rect r1 = AlphaShapes[i]->DrawRect;
 			r1 -= Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
 			r1 += TacticalRect.Top_Left();
@@ -259,9 +289,9 @@ void AlphaShapeClass::Draw_In_Area(Point2D const & point, Rect const & cliprect)
 				const unsigned char * maskptr = &_tilemask[ISO_TILE_PIXEL_W * dy + dx];
 				unsigned char * shapedata = (unsigned char *)shape->Get_Data(0);
 
-				unsigned short * alphaptr = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(Point2D(left, top - TacticalRect.Y));
+				unsigned short * alphaptr = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(Point2D(left - TacticalRect.X, top - TacticalRect.Y));
 				unsigned char * shapeptr = (unsigned char *)&shapedata[src_x + src_y * shape_rect.Width];
-				if (&alphaptr[right - left + (bottom - top) * AlphaBuffer->Get_Buffer_Width() + 2] >= (unsigned short *)AlphaBuffer->Get_Buffer_End()) {
+				if (&alphaptr[right - left + (bottom - top) * (int)AlphaBuffer->Get_Buffer_Width() + 2] >= (unsigned short *)AlphaBuffer->Get_Buffer_End()) {
 					for (int i = top; i < bottom; i++) {
 						for (int j = left; j < right; j++) {
 							unsigned char pixel = *shapeptr++;
@@ -269,12 +299,12 @@ void AlphaShapeClass::Draw_In_Area(Point2D const & point, Rect const & cliprect)
 								*alphaptr = BrightnessTable[pixel][*alphaptr];
 							}
 							alphaptr++;
-							alphaptr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned)alphaptr);
+							alphaptr = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)alphaptr);
 						}
 						shapeptr += shape_skip;
 						maskptr += mask_skip;
 						alphaptr += alpha_skip;
-						alphaptr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned)alphaptr);
+						alphaptr = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)alphaptr);
 					}
 				} else {
 					for (int i = top; i < bottom; i++) {
@@ -305,8 +335,13 @@ void AlphaShapeClass::Draw_In_Area(Point2D const & point, Rect const & cliprect)
 /// <param name="cliprect">The clipping rectangle to draw within.</param>
 void AlphaShapeClass::Draw_All(Rect const & cliprect)
 {
+	FrameProf::Scope prof_alpha(FrameProf::S_Shroud_Alpha);
 	for (int i = 0; i < AlphaShapes.Count(); i++) {
+		if (AlphaShapes[i]->IsToDelete) {
+			continue;
+		}
 		{
+			AlphaShapes[i]->Update_Draw_Rect();
 			Rect r1 = AlphaShapes[i]->DrawRect;
 			r1 -= Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
 			r1 += TacticalRect.Top_Left();
@@ -340,17 +375,17 @@ void AlphaShapeClass::Draw_All(Rect const & cliprect)
 				unsigned short * alphaptr = (unsigned short *)AlphaBuffer->Get_Buffer_Offset(Point2D(left - TacticalRect.X, top - TacticalRect.Y));
 
 				unsigned char * shapeptr = (unsigned char *)&shapedata[src_x + src_y * shape_rect.Width];
-				if (&alphaptr[right - left + (bottom - top) * AlphaBuffer->Get_Buffer_Width() + 2] >= (unsigned short *)AlphaBuffer->Get_Buffer_End()) {
+				if (&alphaptr[right - left + (bottom - top) * (int)AlphaBuffer->Get_Buffer_Width() + 2] >= (unsigned short *)AlphaBuffer->Get_Buffer_End()) {
 					for (int i = top; i < bottom; i++) {
 						for (int j = left; j < right; j++) {
 							unsigned char pixel = *shapeptr++;
 							*alphaptr = BrightnessTable[pixel][*alphaptr];
 							alphaptr++;
-							alphaptr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned)alphaptr);
+							alphaptr = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)alphaptr);
 						}
 						shapeptr += shape_skip;
 						alphaptr += alpha_skip;
-						alphaptr = (unsigned short *)AlphaBuffer->Wrap_Overflow((unsigned)alphaptr);
+						alphaptr = (unsigned short *)AlphaBuffer->Wrap_Overflow((uintptr_t)alphaptr);
 					}
 				} else {
 					for (int i = top; i < bottom; i++) {

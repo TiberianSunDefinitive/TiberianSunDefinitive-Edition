@@ -36,12 +36,15 @@
 #include "msgbox.h"
 
 #include "data.h"
+#include "dbgprint.h"
 #include "globals.h"
 #include "init.h"
 #include "ownrdraw.h"
+#include "shelldialogs.h"
+#include "spawner.h"
 #include "winfix.h"
 
-BOOL CALLBACK Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+INT_PTR CALLBACK Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 void Message_Box_On_WM_COMMAND(HWND window, int id, int control, int notify_code);
 
 int _default_response = 0;
@@ -80,12 +83,24 @@ int WWMessageBox::_Process(const char * msg, int defresponse, const char * b1txt
 	int retval = -1;
 	int numbuttons = 0;
 
+	// A background test run ignores real input, so nobody could answer: it takes the Enter answer.
+	if (Spawner_Background()) {
+		DebugString("Background mode: message box answered %d: %s\n", defresponse, msg != NULL ? msg : "");
+		return(defresponse);
+	}
+
+	// The v2 box takes over whenever the shell is in use and the display is up to draw it.
+	int shell = Shell_Message_Box(msg, b1txt, b2txt, b3txt, defresponse);
+	if (shell >= 0) {
+		return(shell);
+	}
+
 	_default_response = defresponse;
 
 	HWND dialog = OwnerDraw::Begin_Dialog(IDD_MSGBOX_3, Message_Box_Proc);
 
 	if (dialog != NULL) {
-		SetWindowLong(dialog, DWL_USER, (LONG)&retval);
+		SetWindowLongPtr(dialog, DWLP_USER, (LONG_PTR)&retval);
 
 		if (msg != NULL && msg[0] != '\0') {
 			SetDlgItemText(dialog, IDC_MSGBOX_TEXT, msg);
@@ -153,9 +168,9 @@ int WWMessageBox::_Process(const char * msg, int defresponse, const char * b1txt
 /// with.
 /// </summary>
 /// <returns>BOOL; Was the message handled here?</returns>
-BOOL CALLBACK Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
-	BOOL rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 
 	if (rc == FALSE) {
 		switch (message) {
@@ -188,7 +203,7 @@ BOOL CALLBACK Message_Box_Proc(HWND window, UINT message, WPARAM wparam, LPARAM 
 /// <param name="id">The identifier of the control that sent the notification.</param>
 void Message_Box_On_WM_COMMAND(HWND window, int id, int control, int notify_code)
 {
-	int *retval = (int*)GetWindowLong(window, DWL_USER);
+	int *retval = (int*)GetWindowLongPtr(window, DWLP_USER);
 	switch (id) {
 
 		case IDOK:

@@ -1,0 +1,7 @@
+# GDIM09CW  (16.3s)  sources: MOVIES01/GDIM09CW.VQA
+9.72 12.52 | | That my  ## low-confidence 0.12
+10.23 10.89 | | Didn't they when ready?  ## low-confidence 0.34
+#     alt large_clips_f: Send me when ready.
+#     alt large_novad_f: That may win Reddy,
+12.53 12.93 | | My friend.
+#     alt large_novad_f: friend.

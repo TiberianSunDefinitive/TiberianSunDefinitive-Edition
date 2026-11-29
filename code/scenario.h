@@ -587,15 +587,28 @@ class ScenarioClass {
 
 
 void Write_Scenario_INI(char const * root, bool mplayer=false);
-bool Read_Scenario_INI(char const * root, bool fresh=true);
-bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen=false);
+
+// Why a scenario read stopped. Scoped because success is zero, which an unscoped result would
+// let a caller test as a bool and read backwards.
+enum class ScenarioState {
+	Ok,
+	NotRead,
+	TerrainDamaged,
+};
+
+ScenarioState Read_Scenario_INI(char const * root, bool fresh=true);
+ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen=false);
 int Scan_Place_Object(ObjectClass * obj, Cell const & cell, int min_dist = 1, int max_dist = 31);
 void Assign_Houses(void);
+
+// Megawealth's map conversion (registered in modemaps.cpp); returns the spikes placed.
+int Convert_Tiberium_To_Spikes(void);
 
 void Post_Load_Game(void);
 bool End_Game(void);
 bool Read_Scenario(char const * root);
 bool Start_Scenario(char const * name, bool briefing, CampaignType campaign);
+bool Start_Scenario_Went_Back(void);
 HousesType Select_House(void);
 void Clear_Scenario(void);
 void Do_Lose(void);
@@ -616,3 +629,4 @@ void Toggle_Display_Mode(bool ingame);
 
 extern ScenarioClass * Scen;
 extern unsigned int ScenarioCRC;
+extern unsigned int ScenarioMapDigest;

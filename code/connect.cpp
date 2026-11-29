@@ -47,9 +47,27 @@
 #include "_timer.h"
 #include "dbgprint.h"
 
+#include "netbundle.h"
+#include "nettiming.h"
+
 #include <cstdio>
 #include <cstring>
+#include <span>
 #include <sys\timeb.h>
+
+static NetBundleCounts BundleCounts = {};
+
+NetBundleCounts Net_Bundle_Counts(void)
+{
+	return(BundleCounts);
+}
+
+/// <summary>Writes the bundle counts to the debug log, with when they were taken.</summary>
+void Net_Bundle_Log(char const * when)
+{
+	DebugString("NETBUNDLE %s sent=%u sent_parts=%u plain=%u received=%u received_parts=%u malformed=%u\n", when,
+		BundleCounts.Sent, BundleCounts.SentParts, BundleCounts.Plain, BundleCounts.Received, BundleCounts.ReceivedParts, BundleCounts.Malformed);
+}
 
 
 /*
@@ -58,7 +76,8 @@
 char const * ConnectionClass::Commands[PACKET_COUNT] = {
 	"ADATA",
 	"NDATA",
-	"ACK"
+	"ACK",
+	"BUNDLE"
 };
 
 
@@ -183,6 +202,7 @@ void ConnectionClass::Init (void)
 	NumSendAck = 0;
 
 	NumResends = 0;
+	NumBundled = 0;
 	NumLost = 0;
 	PercentLost = 0;
 	MissedOverall = 0;
@@ -318,6 +338,25 @@ int ConnectionClass::Receive_Packet (void * buf, int buflen)
 	if (packet->MagicNumber != MagicNum) {
 		MissedMagic++;
 		return(0);
+	}
+
+	/*------------------------------------------------------------------------
+	A bundle is handled part by part, exactly as if the parts had arrived in
+	separate datagrams. A part that is itself a bundle is dropped.
+	------------------------------------------------------------------------*/
+	if (packet->Code == PACKET_BUNDLE) {
+		BundleCounts.Received++;
+		bool const well_formed = NetBundle::Split(admission.Payload, [&](std::span<std::byte const> part) {
+			if (part.size() > sizeof(CommHeaderType) && static_cast<std::uint8_t>(part[sizeof(std::uint16_t)]) != PACKET_BUNDLE) {
+				BundleCounts.ReceivedParts++;
+				ConnectionClass::Receive_Packet(const_cast<std::byte *>(part.data()), static_cast<int>(part.size()));
+			}
+		});
+		if (!well_formed) {
+			BundleCounts.Malformed++;
+			Record_Packet_Drop(CONNECTION_DROP_INVALID_LENGTH);
+		}
+		return(1);
 	}
 
 	/*------------------------------------------------------------------------
@@ -801,13 +840,12 @@ int ConnectionClass::Service_Send_Queue (void)
 		first time through, the delta time will appear large.)
 		.....................................................................*/
 		curtime = Time();
-		if (curtime - send_entry->LastTime > RetryDelta) {
+		if (curtime - send_entry->LastTime > NetTiming::Retry_Interval(RetryDelta, send_entry->SendCount)) {
 
 			/*..................................................................
 			Send the message
 			..................................................................*/
-			Send (send_entry->Buffer, send_entry->BufLen, send_entry->ExtraBuffer,
-				send_entry->ExtraLen);
+			Send_With_Bundle(send_entry);
 
 			/*..................................................................
 			Fill in Time fields
@@ -860,6 +898,51 @@ int ConnectionClass::Service_Send_Queue (void)
 	}
 
 }	/* end of Service_Send_Queue */
+
+
+/// <summary>
+/// Sends one queued packet, with the oldest packets still waiting for an acknowledgement
+/// riding along in the same datagram when they fit. The extra copies do not count as resends.
+/// </summary>
+void ConnectionClass::Send_With_Bundle(SendQueueType * primary)
+{
+	std::size_t const limit = static_cast<std::size_t>(MaxPacketLen);
+	char buffer[2048];
+	// Entries with extra data (the global channel's destination address) are never bundled.
+	if (primary->BufLen <= 0 || primary->ExtraLen != 0 || limit > sizeof(buffer) || static_cast<std::size_t>(primary->BufLen) + 2 * NetBundle::PART_LENGTH_SIZE >= limit) {
+		BundleCounts.Plain++;
+		Send(primary->Buffer, primary->BufLen, primary->ExtraBuffer, primary->ExtraLen);
+		return;
+	}
+
+	CommHeaderType * header = reinterpret_cast<CommHeaderType *>(buffer);
+	header->MagicNumber = MagicNum;
+	header->Code = PACKET_BUNDLE;
+	header->PacketID = 0;
+	NetBundle::Builder bundle(std::span<std::byte>(reinterpret_cast<std::byte *>(buffer), limit), sizeof(CommHeaderType));
+	bundle.Add(std::span<std::byte const>(reinterpret_cast<std::byte const *>(primary->Buffer), static_cast<std::size_t>(primary->BufLen)));
+
+	for (int i = 0; i < Queue->Num_Send(); i++) {
+		SendQueueType * entry = Queue->Get_Send(i);
+		if (entry == NULL || entry == primary || entry->IsACK || entry->IsUndeliverable || entry->SendCount == 0 || entry->ExtraLen != 0
+			|| entry->BufLen < (int)sizeof(CommHeaderType)
+			|| ((CommHeaderType *)entry->Buffer)->Code != PACKET_DATA_ACK) {
+			continue;
+		}
+		if (bundle.Add(std::span<std::byte const>(reinterpret_cast<std::byte const *>(entry->Buffer), static_cast<std::size_t>(entry->BufLen)))) {
+			NumBundled++;
+		}
+	}
+
+	if (bundle.Parts() < 2) {
+		BundleCounts.Plain++;
+		Send(primary->Buffer, primary->BufLen, primary->ExtraBuffer, primary->ExtraLen);
+		return;
+	}
+	BundleCounts.Sent++;
+	BundleCounts.SentParts += static_cast<unsigned>(bundle.Parts());
+	Send(buffer, static_cast<int>(bundle.Size()), NULL, 0);
+}
 
 
 /// <summary>

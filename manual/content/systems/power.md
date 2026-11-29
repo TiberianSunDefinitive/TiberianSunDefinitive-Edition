@@ -120,15 +120,13 @@ The fraction is turned into a production multiplier on a fixed ladder. Each row 
 | Power fraction | Production multiplier |
 | --- | --- |
 | 1 | 1 |
-| 0.75 up to but not including 1 | 0.75 |
-| 0.5 up to but not including 0.75 | the fraction itself |
-| below 0.5 | 0.5 |
+| above `BestLowPowerBuildRateCoefficient`, below 1 | `BestLowPowerBuildRateCoefficient` |
+| from `WorstLowPowerBuildRateCoefficient` to `BestLowPowerBuildRateCoefficient` | the fraction itself |
+| below `WorstLowPowerBuildRateCoefficient` | `WorstLowPowerBuildRateCoefficient` |
 
-The multiplier is then raised to [`MinProductionSpeed`](/keys/minproductionspeed/) when it falls below it, and the object's build time is divided by the result — 0.75 makes a build a third longer, 0.5 doubles it.
+If the multiplier is below [`MinProductionSpeed`](/keys/minproductionspeed/), it is raised to that value. A multiplier of 0.75 makes a build take a third longer, and 0.5 doubles it.
 
-:::caution[The middle band is the only one that tracks the shortfall]
-Between half and three quarters the multiplier is the raw fraction, so a house at 0.6 builds slower than one at 0.74. Above and below that band the penalty is flat. At the default `MinProductionSpeed` the floor sits exactly on the bottom step, so it changes nothing until it is moved; raising it lifts the whole ladder at once.
-:::
+[`BestLowPowerBuildRateCoefficient`](/keys/bestlowpowerbuildratecoefficient/) defaults to 0.75, [`WorstLowPowerBuildRateCoefficient`](/keys/worstlowpowerbuildratecoefficient/) to 0.3 and `MinProductionSpeed` to 0.5, all in `[General]`. With those values, a house below half power builds at half speed, a house from half to three-quarter power builds at its power fraction, and a house above three-quarter power builds at 0.75. A `WorstLowPowerBuildRateCoefficient` below `MinProductionSpeed` therefore changes nothing.
 
 Build time reaches that division already shaped: it starts from the object's cost through [`BuildSpeed`](/keys/buildspeed/), is multiplied by the country and difficulty [`BuildTime`](/keys/buildtime/) figures the house was handed, and after the power division is adjusted for the number of factories through [`MultipleFactory`](/keys/multiplefactory/) and, for a wall, by [`WallBuildSpeedCoefficient`](/keys/wallbuildspeedcoefficient/).
 
@@ -179,7 +177,7 @@ Three separate tests stand between a shortfall and a silent defense, and they do
 
 3. **SAM tracking.** A [`SAM=yes`](/keys/sam/) launcher stalls in its ready state under the same `Powered`/drain/fraction test, so it never turns toward its target in the first place.
 
-A structure whose primary weapon is an electric weapon charges only while it holds a target, its house is at full power, and it is switched on. That branch consults neither `Powered` nor `TogglePower`, so a defense of this kind that draws no power at all still refuses to charge while its house is short, and an uncharged electric weapon reports that it needs to rearm.
+Under the Definitive rules, a structure whose primary weapon is an electric weapon charges while it holds a target and is switched on, whatever its house's power; [`ChargeThroughLowPower=no`](/keys/chargethroughlowpower/) and the original rules also require full power. A defense that is `Powered=yes` and draws power is still out of service in a shortage and cannot fire, but keeps a charge it holds until power returns. The rest of this paragraph describes the full-power requirement. That branch consults neither `Powered` nor `TogglePower`, so a defense of this kind that draws no power at all still refuses to charge while its house is short, and an uncharged electric weapon reports that it needs to rearm.
 
 ### Fields, fences and lights
 
@@ -212,7 +210,3 @@ The sidebar power bar is measured differently from the tally that runs the game.
 ## Scripting
 
 The [Power Low](/mapping/events/tevent-low-power/) trigger event holds while the named house's fraction is below 1. The [Turn off building](/mapping/actions/taction-turn-off-attached/) and [Turn on building](/mapping/actions/taction-turn-on-attached/) actions reach the same switch the power cursor does, for every structure tagged with the trigger that is on the map: the first takes only the structures currently on, the second only those currently off, and a stunned structure refuses to come back on.
-
-## Parsed settings without effect
-
-The production ladder above is fixed in the engine. [`WorstLowPowerBuildRateCoefficient`](/keys/worstlowpowerbuildratecoefficient/) and [`BestLowPowerBuildRateCoefficient`](/keys/bestlowpowerbuildratecoefficient/) in `[General]` are read into the rules and never consulted, and the gentler hard-coded step is 0.75 — the same figure `BestLowPowerBuildRateCoefficient` already defaults to, which is why moving it appears to do nothing.

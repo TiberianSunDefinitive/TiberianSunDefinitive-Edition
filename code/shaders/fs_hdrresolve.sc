@@ -1,0 +1,59 @@
+$input v_color0, v_texcoord0, v_texcoord1
+
+#include <bgfx_shader.sh>
+
+/*
+ * GPU world view simulated HDR resolve (gpulight.cpp, docs/gpu_lighting.md section 10). Drawn
+ * with plain RGB writes, no blending, where the FLASH list was blended before, over the flash
+ * tiles plus the bloom's reach.
+ *
+ *   S  the scene as it stood (a copy taken at the start of this view: world, WORLD lights,
+ *      grade, weather, haze), 8 bits per channel.
+ *   E  the FLASH lights' energy (float target): sum over lights of -ln(1 - a).
+ *   B  the bloom: the blurred part of E past u_hrTone.x, from the bloom chain (half size).
+ *
+ * Shown as D = S + max(b - S, 0) (1 - exp(-E')), E' = E + spill + gain x B, b the backdrop
+ * brightness (1 in play). With E' = E (no spill, no bloom) and b = 1 this is exactly the screen
+ * blend the FLASH list used, S + (1 - S)(1 - prod(1 - a)): every flash that stays in range looks as
+ * before. A pixel with E' = 0 is discarded, so it keeps its colour bit for bit.
+ */
+SAMPLER2D(s_hrBase, 0);
+SAMPLER2D(s_hrEnergy, 1);
+SAMPLER2D(s_hrBloom, 2);
+uniform vec4 u_hrView;	// xy: the world target's top left in frame pixels, zw: its size.
+uniform vec4 u_hrMode;	// x 0 classic screen add, else the overlay model; y light gain; z hot core share (Light blending).
+uniform vec4 u_hrTone;// x hot threshold, y spill, z bloom gain (already over the four levels), w brightness.
+
+void main()
+{
+	vec2 at = floor(gl_FragCoord.xy) - u_hrView.xy;
+	if (at.x < 0.0 || at.y < 0.0 || at.x >= u_hrView.z || at.y >= u_hrView.w) {
+		discard;
+	}
+	vec2 uv = (at + 0.5) / u_hrView.zw;
+	vec3 e = max(texture2DLod(s_hrEnergy, uv, 0.0).rgb, vec3(0.0, 0.0, 0.0));
+	vec3 bl = max(texture2DLod(s_hrBloom, uv, 0.0).rgb, vec3(0.0, 0.0, 0.0)) * u_hrTone.z;
+	float hot = max(e.r, max(e.g, e.b));
+	vec3 en = e + bl + vec3(1.0, 1.0, 1.0) * (u_hrTone.y * max(hot - u_hrTone.x, 0.0));
+	if (max(en.r, max(en.g, en.b)) <= 1.0e-5) {
+		discard;
+	}
+	vec3 s = texture2DLod(s_hrBase, uv, 0.0).rgb;
+	if (u_hrMode.x > 0.5) {
+		// Overlay and Light map (Light blending): the light is a multiple of the scene colour, so hue and relief stay,
+		// with the light tower's dark-ground boost and soft shoulder, and a small additive core where the light is hot.
+		vec3 light = vec3(1.0, 1.0, 1.0) - exp(-(e + bl));
+		float lum = max(dot(s, vec3(0.299, 0.587, 0.114)), 0.05);
+		float g = u_hrMode.y * clamp(0.28 / lum, 1.0, 2.8);
+		vec3 t = s * (vec3(1.0, 1.0, 1.0) + g * light);
+		vec3 over = max(t - vec3(0.8, 0.8, 0.8), vec3(0.0, 0.0, 0.0));
+		vec3 target = min(t, vec3(0.8, 0.8, 0.8)) + 0.2 * (vec3(1.0, 1.0, 1.0) - exp(-over * 5.0));
+		target = target + (vec3(1.0, 1.0, 1.0) - target) * (light * light * u_hrMode.z);
+		float k = min(u_hrTone.w, 1.0);
+		gl_FragColor = vec4(mix(s, max(target, s), k), 1.0);
+		return;
+	}
+	vec3 room = max(vec3(u_hrTone.w, u_hrTone.w, u_hrTone.w) - s, vec3(0.0, 0.0, 0.0));
+	vec3 d = s + room * (vec3(1.0, 1.0, 1.0) - exp(-en));
+	gl_FragColor = vec4(d, 1.0);
+}

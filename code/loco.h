@@ -26,6 +26,9 @@ class LocomotionClass : public IPersistStream, public ILocomotion
 		virtual ULONG STDMETHODCALLTYPE Release() override;
 
 		virtual LONG STDMETHODCALLTYPE IsDirty(void) override {return(Dirty ? S_OK : S_FALSE);}
+
+		// True while something besides a LocomotorHold keeps this locomotor alive, which is false once the object has let go of it.
+		bool Is_Still_Owned(void) const {return(RefCount > 1);}
 		virtual HRESULT STDMETHODCALLTYPE Load(IStream * stream) override;
 		virtual HRESULT STDMETHODCALLTYPE Save(IStream * stream, BOOL cleardirty) override;
 		virtual LONG STDMETHODCALLTYPE GetSizeMax(ULARGE_INTEGER *pcbSize) override;
@@ -128,4 +131,20 @@ class LocomotionClass : public IPersistStream, public ILocomotion
 		 * the COM interfaces it presents.
 		 */
 		LONG RefCount;
+};
+
+/*
+ * Keeps a locomotor alive across a call that may end a piggyback and so release the object's own
+ * reference to it.
+ */
+class LocomotorHold
+{
+	public:
+		explicit LocomotorHold(LocomotionClass * loco) : Loco(loco) {Loco->AddRef();}
+		~LocomotorHold() {Loco->Release();}
+		LocomotorHold(LocomotorHold const &) = delete;
+		LocomotorHold & operator=(LocomotorHold const &) = delete;
+
+	private:
+		LocomotionClass * Loco;
 };

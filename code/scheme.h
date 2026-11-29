@@ -32,6 +32,8 @@ class ColorScheme
 		~ColorScheme(void);
 
 		void Build_Light_Converters(const PaletteClass & base, const PaletteClass & screenpalette, int r = 1000, int g = 1000, int b = 1000);
+		LightConvertClass * Converter_For_Tint(int red, int green, int blue);
+		static void Retint_Object_Converters(int red, int green, int blue, bool ion_light);
 
 		bool operator==(const ColorScheme &that);
 		bool operator!=(const ColorScheme &that);

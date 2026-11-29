@@ -47,13 +47,16 @@
 #include "restate.h"
 #include "savemgr.h"
 #include "scenario.h"
+#include "shelldialogs.h"
+#include "shellload.h"
 #include "stats.h"
+#include "video.h"
 
 #include "special.hh"
 
 void Game_Options_On_INITDIALOG(HWND window);
-BOOL CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-BOOL CALLBACK Abort_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+INT_PTR CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+INT_PTR CALLBACK Abort_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 void Abort_Dialog_On_COMMAND(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 
 /// <summary>
@@ -67,8 +70,15 @@ void Game_Options_Dialog(void)
 {
 	int rc = 0;
 
-	HWND dialog;
-	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
+	IgnoreInput = true;
+	Keyboard->Clear();
+
+	// The v2 menu stands in for the dialog wherever it can; it returns the same results.
+	HWND dialog = NULL;
+	int shell = Shell_Game_Options();
+	if (shell >= 0) {
+		rc = shell;
+	} else if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
 		dialog = OwnerDraw::Begin_Dialog(IDD_OPT_CTRL_SP, (DLGPROC)Game_Options_Dialog_Proc);
 	} else if (Session.Type == GAME_INTERNET) {
 		dialog = OwnerDraw::Begin_Dialog(IDD_OPT_CTRL_WOL, (DLGPROC)Game_Options_Dialog_Proc);
@@ -76,12 +86,9 @@ void Game_Options_Dialog(void)
 		dialog = OwnerDraw::Begin_Dialog(IDD_OPT_CTRL_MP, (DLGPROC)Game_Options_Dialog_Proc);
 	}
 
-	IgnoreInput = true;
-	Keyboard->Clear();
-
 	if (dialog) {
 
-		SetWindowLong(dialog, DWL_USER, (LONG)&rc);
+		SetWindowLongPtr(dialog, DWLP_USER, (LONG_PTR)&rc);
 
 		OwnerDraw::Display_Dialog(dialog);
 
@@ -96,7 +103,10 @@ void Game_Options_Dialog(void)
 	Keyboard->Clear();
 
 	if (rc == IDC_BRIEFING) {
-		Restate_Mission(Scen);
+		Video_Hold_Cloud_Overlay(false);
+		if (!Shell_Restate_Mission()) {
+			Restate_Mission(Scen);
+		}
 	}
 
 	IgnoreInput = Scen->IsInputLocked;
@@ -124,7 +134,7 @@ void Game_Options_Dialog(void)
 /// connection quality slider updates the label beside it.
 /// </summary>
 /// <returns>Returns with TRUE if the owner draw system consumed the message.</returns>
-BOOL CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	static int GameConnectionQualityNames[] = {
 		TXT_WORST_CONNECTION,
@@ -133,7 +143,7 @@ BOOL CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 		TXT_BEST_CONNECTION
 	};
 
-	BOOL rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 
 	HWND handle;
 
@@ -149,7 +159,7 @@ BOOL CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 
 		case WM_COMMAND: {
 			int code = HIWORD(wparam);
-			int* retval = (int *)GetWindowLong(window, DWL_USER);
+			int* retval = (int *)GetWindowLongPtr(window, DWLP_USER);
 
 			switch (LOWORD(wparam)) {
 
@@ -358,13 +368,17 @@ void Game_Options_On_INITDIALOG(HWND window)
 /// IDCANCEL to carry on playing.</returns>
 int Abort_Dialog(void)
 {
-	int rc = 0;
+	int rc = Shell_Abort_Dialog();
+	if (rc >= 0) {
+		return(rc);
+	}
+	rc = 0;
 
 	HWND dialog = OwnerDraw::Begin_Dialog(IDD_MISSION_ABORT, (DLGPROC)Abort_Dialog_Proc);
 
 	if (dialog) {
 
-		SetWindowLong(dialog, DWL_USER, (LONG)&rc);
+		SetWindowLongPtr(dialog, DWLP_USER, (LONG_PTR)&rc);
 
 		OwnerDraw::Display_Dialog(dialog);
 
@@ -386,11 +400,11 @@ int Abort_Dialog(void)
 /// presses along to Abort_Dialog_On_COMMAND.
 /// </summary>
 /// <returns>Returns with the result of the owner draw default dialog handler.</returns>
-BOOL CALLBACK Abort_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK Abort_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	HWND handle;
 
-	int rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 	if (rc == 0) {
 		switch (message) {
 			case WM_INITDIALOG:
@@ -422,7 +436,7 @@ BOOL CALLBACK Abort_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM
 /// <param name="lparam">The notification code that came with the button press.</param>
 void Abort_Dialog_On_COMMAND(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
-	int* retval = (int *)GetWindowLong(window, DWL_USER);
+	int* retval = (int *)GetWindowLongPtr(window, DWLP_USER);
 
 	switch ((int)message) {
 		case IDC_ABORT_MISSION:

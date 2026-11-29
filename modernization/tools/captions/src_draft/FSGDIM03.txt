@@ -1,0 +1,6 @@
+# FSGDIM03  (26.5s)  sources: MOVIES03/FSGDIM03.VQA
+0.00 4.06 | | Priority emergency request for aid has come from Colony 3.
+4.68 7.76 | | Mutant population destroying agricultural facilities.
+8.92 13.02 | | Destruction could cause widespread famine among civilian and mutant populations.
+13.70 15.00 | | Intervention is recommended.
+15.78 22.44 | | Riot control teams are at your disposal. Use non -lethal tactics to stop the riot and keep the station operational.

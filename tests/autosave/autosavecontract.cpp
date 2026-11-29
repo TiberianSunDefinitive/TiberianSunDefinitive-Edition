@@ -131,6 +131,54 @@ int main(void)
 	}
 
 	/*
+	 * Single-player saves count real time: five minutes of clock make one due whatever number of
+	 * frames passed, a pause or a menu adds almost nothing, and a completed save starts over.
+	 */
+	{
+		AutosaveClass autosave;
+
+		autosave.Set_Interval(5 * AutosaveClass::FRAMES_PER_MINUTE);
+		Check(autosave.Interval_Ms() == 5 * 60000, "five minutes of frames is five minutes of real time");
+		autosave.Schedule(0);
+
+		unsigned long long now = 1000;
+		autosave.Tick_Real(now);
+		for (int step = 0; step < 299 * 4; step++) {
+			now += 250;
+			autosave.Tick_Real(now);
+		}
+		Check(!autosave.Is_Real_Due(), "just under five minutes of steps is not due");
+		for (int step = 0; step < 4; step++) {
+			now += 250;
+			autosave.Tick_Real(now);
+		}
+		Check(autosave.Is_Real_Due(), "five minutes of steps is due");
+
+		autosave.Schedule(1);
+		now += 3600000;
+		autosave.Tick_Real(now);
+		now += 3600000;
+		autosave.Tick_Real(now);
+		Check(!autosave.Is_Real_Due(), "an hour away from the game counts for two steps only");
+
+		autosave.Arm();
+		for (int step = 0; step < 5 * 60 * 4; step++) {
+			now += 250;
+			autosave.Tick_Real(now);
+		}
+		Check(!autosave.Is_Real_Due(), "an armed request is not due again");
+		Check(autosave.Take_Armed(), "the armed request is still there to take");
+
+		autosave.Set_Interval(0);
+		autosave.Schedule(2);
+		for (int step = 0; step < 100000; step++) {
+			now += 250;
+			autosave.Tick_Real(now);
+		}
+		Check(!autosave.Is_Real_Due(), "no interval means no real-time save");
+	}
+
+	/*
 	 * Multiplayer saves are numbered in the pattern the client lists.
 	 */
 	{

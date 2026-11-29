@@ -1,0 +1,593 @@
+$input v_color0, v_texcoord0, v_texcoord1
+
+#include <bgfx_shader.sh>
+
+/*
+ * GPU world view effects that read the picture after the sprites (gpupost.cpp, the scene list,
+ * drawn with vs_glow on the scene target right after the world target, before the grade): the
+ * sonic and laser waves (wave.cpp) and the MODERN_HD optical camouflage (cloak.cpp). They read
+ * s_fxScene, a copy of the world target taken in the same view (after every sprite and the
+ * world effects), and test depth per pixel against the world depth target as the CPU tested
+ * its depth buffer ((z + 0.25) / 65535 < buffer, so a tie fails; z < 0 = no test).
+ *
+ * v_texcoord1.x = kind, .w = depth (z-buffer units of the world pass).
+ *  0  gain:  dst * (1 + rgb), drawn with (DST_COLOR, ONE): the laser wave's red gain.
+ *  1  sonic: texcoord0 = (TacticalRect.X - point.X, TacticalRect.Y - point.Y), y = WaveEC,
+ *            z = column step + 1 + 3 * (row step + 1). WaveClass::Set_Sonic_Pixel: the pixel
+ *            is lifted from count strides along the direction (if inside the view) and its
+ *            green and blue raised by (110 + 8 * amplitude) / 256.
+ *  5  heat shimmer, 6 shock ring, 7 atmosphere: see their branches below.
+ *  2  camouflage: texcoord0 = unit bounds top left (composite pixels), y z = its size;
+ *            v_color0 = (phase, distortion strength, chromatic aberration, sweep progress).
+ *            StealthEngineClass::Render_Optical_Camouflage per pixel.
+ * u_fxView:  xy = the world target's top left in frame pixels, zw = TacticalRect's top left in
+ *            composite pixels (the CPU effects work in composite pixels).
+ * u_fxCopy:  xy = 1 / view size, zw = view size (the copy and the depth have the view's size).
+ * u_fxTable: xy = 1 / wave table size (R16: rows 0..299 RadiusTable, rows 300 and 301 the
+ *            absolute SineTable entries 0..299 and 300..499).
+ */
+SAMPLER2D(s_fxScene, 0);
+SAMPLER2D(s_fxDepth, 1);
+SAMPLER2D(s_fxTable, 2);
+SAMPLER2D(s_fxAtlas, 3);
+uniform vec4 u_fxView;
+uniform vec4 u_fxCopy;
+uniform vec4 u_fxTable;		// z: 1 / sprite atlas size (kind 3).
+/*
+ * Kind 3, stealth silhouette refraction (gpupost.h GpuCloakLook, docs/gpu_water_stealth.md 2):
+ *   [0] ripple px per strength, bend px per strength, ripple wave number, ripple speed
+ *   [1] highlight, highlight per strength, blend per strength, blend max
+ *   [2] sweep band half height px, sweep glow, halo px, unused
+ * texcoord0 = atlas texel minus view pixel; y = w + 1024 h; z = ay + 4096 edge level (0..15);
+ * colour = (phase, strength, sweep progress, ax). The atlas is the 8-bit sprite atlas: index 0
+ * is empty, anything else is the object.
+ */
+uniform vec4 u_fxCloak[3];
+/*
+ * Kind 4, a building's silhouette (docs/gpu_water_stealth.md 2.1): the union of up to 16 of its
+ * images. [0] = (top row of the building's drawn parts, their height, member count, unused);
+ * member i: [1 + 2i] = (image top left x, y in view pixels, its place x, y in the atlas),
+ * [2 + 2i] = the drawn part (x0, y0, x1, y1, view pixels, end exclusive). Colour = (phase,
+ * strength, sweep progress, edge level 0..1). u_fxCloak[2].w: blend max for buildings.
+ */
+uniform vec4 u_fxGroup[33];
+/*
+ * Atmosphere (gpupost.h GpuAtmosphere, docs/gpu_lighting.md section 20), applied by Scene_At to
+ * every fetch so effects drawn after the kind 7 pass keep it:
+ *   [0] sky colour over noon's (luma 1), share in the darkest tones
+ *   [1] sun colour over noon's (luma 1), share in the brightest tones
+ *   [2] desaturate, fog veil, interference 0..1, clock (s)
+ *   [3] fog colour, static share
+ *   [4] row shift px, colour split px, burst seed, on (1)
+ *   [5] ion storm 0..1 (0 none), its exposure gain, flash light in the sky, share of its colour on the scene
+ *   [6] that flash's centre x, y (world target px), the view's top left on the map x, y (map px; fog uses it too)
+ *   [7] the flash light's colour, aurora gain (0 none)
+ *   [8] aurora clock (s), surge after a strike 0..1 (around [11].zw), fine rays move (1) or hold still (0), share of its colour bright ground gives up at night
+ *   [9] aurora curtain heading (rad), the sky's warmth (green 0 .. amber 1), activity, how much of the night it is (0 day .. 1)
+ *   [10] the playable map's box in world target px: left, top, right, bottom (the aurora's light stops there)
+ *   [11] aurora light as a multiple of the colour under it, as glow in the air, the surge's centre x, y (world target px)
+ *   [12] the storm's colour where it is greenest (a multiply per channel at luma 1), share of the aurora's colour held back on bright ground
+ *   [13] the storm's colour where it is most amber, how far toward it the colour is at the least
+ */
+uniform vec4 u_fxAtmos[14];
+
+float Atmos_Hash(vec2 p)
+{
+	return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+}
+
+float Aurora_Hash(vec2 p)
+{
+	vec3 p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+
+// Value noise 0..1, one hashed knot per unit, quintic fade.
+float Aurora_Noise(vec2 p)
+{
+	vec2 i = floor(p);
+	vec2 f = p - i;
+	f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	float a = Aurora_Hash(i);
+	float b = Aurora_Hash(i + vec2(1.0, 0.0));
+	float c = Aurora_Hash(i + vec2(0.0, 1.0));
+	float d = Aurora_Hash(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// The curtain of lattice cell j at lattice position c and time t (ionaurora.h Curtain).
+float Aurora_Curtain(vec2 c, vec2 j, float t)
+{
+	float h1 = Aurora_Hash(j);
+	float h2 = Aurora_Hash(j + vec2(37.0, 11.0));
+	float h3 = Aurora_Hash(j + vec2(71.0, 53.0));
+	float h4 = Aurora_Hash(j + vec2(113.0, 29.0));
+	float h5 = Aurora_Hash(j + vec2(5.0, 89.0));
+	vec2 o = (c - (j + 0.5 + (vec2(h1, h2) - 0.5) * 0.60)) * vec2(1.00, 0.56);
+	float ang = (h3 - 0.5) * 1.10;
+	float ca = cos(ang);
+	float sa = sin(ang);
+	float u = ca * o.x + sa * o.y;
+	float half_len = mix(0.23, 0.37, h4);
+	float v = (-sa * o.x + ca * o.y) - (h5 - 0.5) * 1.2 * u * u / half_len;
+	float d = v / mix(0.13, 0.18, fract(h4 * 7.0 + h1 * 3.0));
+	d = (d > 0.0) ? d * (1.0 / 1.6) : d;
+	float ends = 1.0 - smoothstep(0.30, 1.0, abs(u) / half_len);
+	float life = smoothstep(0.10, 0.42, Aurora_Noise(vec2(t * (1.0 / 19.0) + h2 * 91.0, h3 * 57.0 + j.x * 0.37)));
+	return exp(-d * d) * ends * life;
+}
+
+/*
+ * The ion storm's aurora as a share of light at ground point g (map pixels, y doubled) and time t: short curved
+ * curtains, one at most in each cell of a warped lattice, each with its own place, heading, length, width, bend and
+ * life, one side fading quickly and the other slowly, with unlit ground between them. Everything is hashed from the
+ * lattice cell or is value noise at unrelated scales, so nothing repeats in space or time. surge is the strike's
+ * surge that reaches the point (0..1) and warm where the storm's colour is there (green 0 .. amber 1). ionaurora.h
+ * Light is the same field with the same numbers (its tests cover the repeat distance, the range, the curtains'
+ * length, the steadiness and the colours); change both together. wash returns the curtains alone.
+ */
+vec3 Aurora_Light(vec2 g, float t, float surge, float warm, out float wash)
+{
+	vec2 q = g * (1.0 / 960.0);
+	vec2 w1 = vec2(Aurora_Noise(q * 0.47 + vec2(t * 0.006, 7.3)), Aurora_Noise(q * 0.47 + vec2(31.7, -t * 0.005))) - 0.5;
+	float ca = cos(u_fxAtmos[9].x);
+	float sa = sin(u_fxAtmos[9].x);
+	vec2 w2 = vec2(Aurora_Noise(q * 1.9 + vec2(53.1, t * 0.004)), Aurora_Noise(q * 1.9 + vec2(-t * 0.003, 87.7))) - 0.5;
+	vec2 p = vec2(ca * q.x + sa * q.y, -sa * q.x + ca * q.y) + w1 * 0.45 + w2 * 0.12 + vec2(t * 0.006, t * 0.016);
+	// The curtains of the nine lattice cells around the point; every other row is shifted half a cell.
+	float cv = p.y * (1.0 / 0.56);
+	float iv = floor(cv);
+	float dark = 1.0;
+	for (int dj = -1; dj <= 1; dj++) {
+		float jv = iv + float(dj);
+		float cu = p.x + 0.5 * (jv - 2.0 * floor(jv * 0.5));
+		float iu = floor(cu);
+		for (int di = -1; di <= 1; di++) {
+			dark *= 1.0 - Aurora_Curtain(vec2(cu, cv), vec2(iu + float(di), jv), t);
+		}
+	}
+	wash = 1.0 - dark;
+	// How active the sky is: a slow, large gate on rotated, warped coordinates, never shut.
+	vec2 ap = vec2(0.4267 * q.x + 0.9044 * q.y, -0.9044 * q.x + 0.4267 * q.y) * 0.17 + w1 * 0.3;
+	float act = clamp(mix(0.85, 1.0, smoothstep(0.14, 0.40, Aurora_Noise(ap + vec2(91.0 - t * 0.004, t * 0.003)))) * u_fxAtmos[9].z, 0.0, 1.0);
+	float rays = mix(0.5, 1.15 * Aurora_Noise(vec2(p.x * 9.0 + t * 0.6, p.y * 1.5 - t * 0.15)), u_fxAtmos[8].z);
+
+	float calm = act * wash * (0.50 + 0.16 * rays);
+	// A green core that leans amber with the storm's warmth; amber where a curtain fades out (ionaurora.h Band_Rgb).
+	float edge = 1.0 - smoothstep(0.08, 0.40, wash);
+	vec3 band = mix(vec3(0.52, 0.96, 0.30), vec3(1.00, 0.74, 0.30), clamp(max(0.40 * warm, edge * (0.45 + 0.55 * warm)), 0.0, 1.0));
+	// The surge's own light is amber-white.
+	return band * calm + vec3(1.00, 0.90, 0.66) * (calm * 0.60 * surge + 0.10 * surge);
+}
+
+// Where the storm's colour is between green (0) and amber (1) at ground point g and time t (ionaurora.h Warmth).
+float Aurora_Warmth(vec2 g, float t)
+{
+	vec2 h = g * (0.31 / 960.0) + vec2(60.0 + t * 0.014, 3.0 - t * 0.011);
+	return clamp((Aurora_Noise(h) - 0.5) * 1.6 + u_fxAtmos[9].y, 0.0, 1.0);
+}
+
+// 1 inside the playable map's box, 0 past it, fading over the last 64 pixels so ground drawn past the box shows no seam.
+float Atmos_In_Map(vec2 at)
+{
+	vec2 near = min(at - u_fxAtmos[10].xy, u_fxAtmos[10].zw - at);
+	return clamp(min(near.x, near.y) / 64.0, 0.0, 1.0);
+}
+
+vec3 Atmos(vec3 c, vec2 at)
+{
+	if (u_fxAtmos[4].w < 0.5) {
+		return c;
+	}
+	float lum = dot(c, vec3(0.299, 0.587, 0.114));
+	c = mix(c, vec3(lum, lum, lum), u_fxAtmos[2].x);
+	float lo = 1.0 - smoothstep(0.0, 0.30, lum);
+	float hi = smoothstep(0.55, 1.0, lum);
+	c *= mix(vec3(1.0, 1.0, 1.0), u_fxAtmos[0].rgb, lo * u_fxAtmos[0].w);
+	c *= mix(vec3(1.0, 1.0, 1.0), u_fxAtmos[1].rgb, hi * u_fxAtmos[1].w);
+	if (u_fxAtmos[2].y > 0.0) {
+		// Banks drifting slowly over the map: fixed to the ground, without a period.
+		float t = u_fxAtmos[2].w;
+		vec2 fg = (at + u_fxAtmos[6].zw) * vec2(1.0, 2.0);
+		float n = 0.6 * Aurora_Noise(fg * (1.0 / 1400.0) + vec2(t * 0.012, t * 0.004)) + 0.4 * Aurora_Noise(fg * (1.0 / 610.0) + vec2(23.0 - t * 0.007, t * 0.009));
+		c = mix(c, u_fxAtmos[3].rgb, clamp(u_fxAtmos[2].y * mix(0.7, 1.2, n), 0.0, 0.62));
+	}
+	if (u_fxAtmos[5].x > 0.0) {
+		/*
+		 * Ion storm. One even exposure over the view sets how dark the storm is: above 1 it lifts the dark and
+		 * middle tones, bright ground a little less, and leaves 1 at 1, so lights and Tiberium keep their place over
+		 * the ground (ionaurora.h Expose). Firelight takes none of the gain above 1 (ionaurora.h Fire_Hold). Then the
+		 * storm's colour, a multiply between green and amber that drifts over the map and in time (ionaurora.h Grade).
+		 */
+		float gain = u_fxAtmos[5].y;
+		vec2 g = (at + u_fxAtmos[6].zw) * vec2(1.0, 2.0);
+		float warm = Aurora_Warmth(g, u_fxAtmos[8].x);
+		if (gain > 1.0) {
+			gain = mix(gain, 1.0, smoothstep(0.35, 0.65, c.r) * smoothstep(0.22, 0.45, c.r - c.b));
+			float g2 = gain * gain;
+			vec3 c2 = c * c;
+			c = c * gain / sqrt(sqrt(vec3(1.0, 1.0, 1.0) + (g2 * g2 - 1.0) * c2 * c2));
+		} else {
+			c *= gain;
+		}
+		vec3 storm_rgb = mix(u_fxAtmos[12].rgb, u_fxAtmos[13].rgb, mix(u_fxAtmos[13].w, 1.0, warm));
+		c *= mix(vec3(1.0, 1.0, 1.0), storm_rgb, u_fxAtmos[5].w);
+		float inside = Atmos_In_Map(at);
+		if (inside > 0.0 && (u_fxAtmos[7].w > 0.0 || u_fxAtmos[5].z > 0.0)) {
+			// The aurora and the flash in the sky are light on what is there: mostly a multiple of the picture's own colour.
+			float storm_lum = dot(c, vec3(0.299, 0.587, 0.114));
+			// At night snow is no brighter than middle ground by day, so ground counts as bright from a lower level (ionaurora.h Night_Bright).
+			float bright = smoothstep(mix(0.20, 0.10, u_fxAtmos[9].w), mix(0.60, 0.40, u_fxAtmos[9].w), storm_lum);
+			float wash = 0.0;
+			// The surge after a strike reaches the ground around where the bolt landed (ionaurora.h Surge_Local).
+			vec2 sd = (at - u_fxAtmos[11].zw) * vec2(1.0, 2.0) * (1.0 / 1200.0);
+			float surge = u_fxAtmos[8].y * exp(-dot(sd, sd));
+			vec3 light = Aurora_Light(g, u_fxAtmos[8].x, surge, warm, wash) * u_fxAtmos[7].w;
+			if (u_fxAtmos[5].z > 0.0) {
+				vec2 d = (at - u_fxAtmos[6].xy) * vec2(1.0, 2.0) / 600.0;
+				light += u_fxAtmos[7].rgb * (0.30 * u_fxAtmos[5].z * exp(-2.0 * dot(d, d)) * (0.5 + 0.5 * wash));
+			}
+			// Bright ground would show the light's colour in full (lime snow) and blow out: there it goes toward its own grey and is held back (ionaurora.h Light_Taken).
+			float grey = dot(light, vec3(0.299, 0.587, 0.114));
+			light = mix(light, vec3(grey, grey, grey), u_fxAtmos[12].w * bright) * (1.0 - mix(0.40, 0.85, smoothstep(0.60, 0.90, storm_lum)) * bright) * inside;
+			// Under the light at night, bright ground gives up part of its own colour: a green light on the moon's blue snow is teal (ionaurora.h Neutral).
+			c = mix(c, vec3(storm_lum, storm_lum, storm_lum), u_fxAtmos[8].w * bright * clamp(grey * 4.0, 0.0, 1.0));
+			c += (c * u_fxAtmos[11].x + vec3(u_fxAtmos[11].y, u_fxAtmos[11].y, u_fxAtmos[11].y)) * light;
+		}
+	}
+	return min(c, vec3(1.0, 1.0, 1.0));
+}
+
+float Atlas_Cover(vec2 t, vec4 box)
+{
+	if (t.x < box.x || t.y < box.y || t.x >= box.z || t.y >= box.w) {
+		return 0.0;
+	}
+	float idx = texture2DLod(s_fxAtlas, (t + 0.5) * u_fxTable.z, 0.0).r;
+	return (idx > 0.5 / 255.0) ? 1.0 : 0.0;
+}
+
+float Group_Cover(vec2 p)
+{
+	float c = 0.0;
+	float n = u_fxGroup[0].z;
+	for (int i = 0; i < 16; ++i) {
+		if (float(i) < n && c < 0.5) {
+			vec4 m0 = u_fxGroup[1 + i * 2];
+			vec4 m1 = u_fxGroup[2 + i * 2];
+			if (p.x >= m1.x && p.y >= m1.y && p.x < m1.z && p.y < m1.w) {
+				vec2 t = m0.zw + (p - m0.xy);
+				float idx = texture2DLod(s_fxAtlas, (t + 0.5) * u_fxTable.z, 0.0).r;
+				c = (idx > 0.5 / 255.0) ? 1.0 : 0.0;
+			}
+		}
+	}
+	return c;
+}
+
+vec3 Scene_At(vec2 at)
+{
+	return Atmos(texture2DLod(s_fxScene, (at + 0.5) * u_fxCopy.xy, 0.0).rgb, at);
+}
+
+/*
+ * Silhouette refraction shared by kinds 3 (one image) and 4 (a building): the field and its
+ * inward gradient from five coverage taps, the ripple and edge bend, a one pixel fringe, the
+ * edge highlight and the (de)cloak sweep band from top over height ih.
+ */
+vec4 Refract(vec2 at, float c0, float cl, float cr, float cu, float cd, float phase, float strength, float sweep, float edge01, float top, float ih, float blend_max)
+{
+	float field = (2.0 * c0 + cl + cr + cu + cd) / 6.0;
+	vec2 grad = vec2(cr - cl, cd - cu) * 0.5;	// Points into the object.
+
+	float k = u_fxCloak[0].z;
+	float sp = phase * u_fxCloak[0].w;
+	vec2 ripple = vec2(
+		sin(at.y * k + sp) * cos(at.x * k * 0.37 - sp * 0.5),
+		cos(at.x * k + sp * 0.8) * sin(at.y * k * 0.41 + sp * 0.6));
+	vec2 disp = (ripple * u_fxCloak[0].x + grad * u_fxCloak[0].y) * strength * field;
+	vec2 s = clamp(at + floor(disp + 0.5), vec2(0.0, 0.0), u_fxCopy.zw - 1.0);
+	vec3 base = Scene_At(at);
+	vec3 bent = Scene_At(s);
+	// A one pixel colour fringe across the edge, as light splits at a lens rim.
+	vec2 fr = clamp(s + grad * 2.0, vec2(0.0, 0.0), u_fxCopy.zw - 1.0);
+	vec2 fb = clamp(s - grad * 2.0, vec2(0.0, 0.0), u_fxCopy.zw - 1.0);
+	bent.r = Scene_At(fr).r;
+	bent.b = Scene_At(fb).b;
+
+	float edge_mask = clamp(length(grad) * 1.6, 0.0, 1.0);
+	float edge_gain = min(strength * u_fxCloak[1].y, 1.0) * edge01;
+	float pulse = 0.65 + 0.35 * sin(phase * 1.7 + (at.x + at.y) * 0.12);
+	vec3 glow = vec3(0.55, 0.85, 1.0) * (u_fxCloak[1].x * edge_gain * edge_mask * pulse);
+
+	float sweep_e = 0.0;
+	if (sweep > 0.005 && sweep < 0.995) {
+		float band = top + sweep * ih;
+		float d = (at.y - band) / max(u_fxCloak[2].x, 1.0);
+		sweep_e = max(1.0 - abs(d), 0.0);
+		sweep_e = sweep_e * sweep_e * (3.0 - 2.0 * sweep_e) * field;
+		vec3 sweep_col = mix(vec3(0.22, 0.88, 1.0), vec3(0.6, 0.3, 0.96), clamp(0.5 + d * 0.5, 0.0, 1.0));
+		glow += sweep_col * (u_fxCloak[2].y * sweep_e);
+	}
+
+	float blend = clamp(strength * u_fxCloak[1].z, 0.0, blend_max) * field;
+	blend = max(blend, sweep_e * 0.6);
+	vec3 outc = mix(base, bent, blend) + glow;
+	return vec4(min(outc, vec3(1.0, 1.0, 1.0)), 1.0);
+}
+
+float Table_At(vec2 at)
+{
+	return floor(texture2DLod(s_fxTable, (at + 0.5) * u_fxTable.xy, 0.0).r * 65535.0 + 0.5);
+}
+
+void main()
+{
+	float kind = v_texcoord1.x;
+	vec2 at = floor(gl_FragCoord.xy) - u_fxView.xy;		// World target (view) pixel.
+	if (at.x < 0.0 || at.y < 0.0 || at.x >= u_fxCopy.z || at.y >= u_fxCopy.w) {
+		discard;
+	}
+	if (v_texcoord1.w >= 0.0) {
+		float buffer_z = texture2DLod(s_fxDepth, (at + 0.5) * u_fxCopy.xy, 0.0).r;
+		if (!((floor(v_texcoord1.w + 0.5) + 0.25) / 65535.0 < buffer_z)) {
+			discard;
+		}
+	}
+
+	if (kind < 0.5) {
+		gl_FragColor = vec4(v_color0.rgb, 1.0);
+		return;
+	}
+
+	if (kind < 1.5) {
+		// RadiusTable[ypos][xx] read as the flat array the CPU indexes (a column past 299 runs on
+		// into the next rows); SineTable[WaveEC + radius].
+		float xx = abs(at.x + v_texcoord0.x);
+		float ypos = abs(at.y + v_texcoord0.y);
+		float fidx = min(ypos * 300.0 + xx, 89999.0);
+		float row = floor(fidx / 300.0);
+		float radius = Table_At(vec2(fidx - row * 300.0, row));
+		float si = min(v_texcoord1.y + radius, 499.0);
+		float amp = (si < 300.0) ? Table_At(vec2(si, 300.0)) : Table_At(vec2(si - 300.0, 301.0));
+		amp = min(amp, 12.0);
+		float count = (amp < 1.5) ? 0.0 : ((amp < 6.5) ? 1.0 : ((amp < 9.5) ? 2.0 : 3.0));
+		float code = floor(v_texcoord1.z + 0.5);
+		float rstep = floor(code / 3.0) - 1.0;
+		float cstep = code - (rstep + 1.0) * 3.0 - 1.0;
+		vec2 src = at + count * vec2(cstep, rstep);
+		vec3 c = Scene_At(at);
+		if (src.x >= 0.0 && src.y >= 0.0 && src.x < u_fxCopy.z && src.y < u_fxCopy.w) {
+			c = Scene_At(src);
+		}
+		float mult = (110.0 + 8.0 * amp) / 256.0;
+		gl_FragColor = vec4(c.r, min(c.g * (1.0 + mult), 1.0), min(c.b * (1.0 + mult), 1.0), 1.0);
+		return;
+	}
+
+	if (kind > 6.5) {
+		// Atmosphere over the whole view, with an ion storm's interference: some bands of rows
+		// shift sideways, the colours split and static crackles while a burst lasts.
+		float burst = u_fxAtmos[2].z;
+		vec2 src = at;
+		bool shifted = false;
+		if (burst > 0.0) {
+			float band = floor(at.y / 3.0);
+			float r = Atmos_Hash(vec2(band, u_fxAtmos[4].z));
+			shifted = r < 0.35;
+			float shift = (r < 0.35) ? (Atmos_Hash(vec2(band + 7.0, u_fxAtmos[4].z)) - 0.5) * 2.0 * u_fxAtmos[4].x * burst : 0.0;
+			src = clamp(at + vec2(floor(shift + 0.5), 0.0), vec2(0.0, 0.0), u_fxCopy.zw - 1.0);
+		}
+		vec3 c = Scene_At(src);
+		if (burst > 0.0) {
+			float split = floor(u_fxAtmos[4].y * burst + 0.5);
+			if (split > 0.0 && shifted) {
+				c.r = Scene_At(clamp(src + vec2(split, 0.0), vec2(0.0, 0.0), u_fxCopy.zw - 1.0)).r;
+				c.b = Scene_At(clamp(src - vec2(split, 0.0), vec2(0.0, 0.0), u_fxCopy.zw - 1.0)).b;
+			}
+			// Static in proportion to the picture, so it is no bright grain over dark ground.
+			float noise = Atmos_Hash(at + vec2(fract(u_fxAtmos[2].w) * 61.0, u_fxAtmos[4].z * 13.0)) - 0.5;
+			float level = clamp(0.15 + 2.2 * dot(c, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+			c = clamp(c + vec3(noise, noise, noise) * (u_fxAtmos[3].w * burst * 2.0 * level * Atmos_In_Map(at)), vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+		}
+		gl_FragColor = vec4(c, 1.0);
+		return;
+	}
+
+	if (kind > 5.5) {
+		// Shock ring (gpupost.h GpuPost_Fx_Scene_Ring, docs/gpu_combat_effects.md section 20): a ring on the
+		// ground (2:1) bends the picture behind it, pushed outward ahead of the front and pulled back behind it.
+		// texcoord0 = offset in radii, y = strength (pixels), z = ring centre (radii); colour = (band half width in
+		// radii, seed, unused, unused). Whole-pixel fetches, clamped to the view; nothing outside the band.
+		vec2 q = v_texcoord0;
+		float d = length(q);
+		float hw = max(v_color0.r, 0.01);
+		float side = (d - v_texcoord1.z) / hw;
+		if (d >= 1.0 || abs(side) >= 1.0) {
+			discard;
+		}
+		float band = 1.0 - abs(side);
+		band = band * band * (3.0 - 2.0 * band);
+		float wob = 0.85 + 0.15 * sin(atan2(q.y, q.x) * 9.0 + v_color0.g * 40.0);
+		vec2 dir = q / max(d, 0.001) * vec2(1.0, 0.5);
+		dir = dir / max(length(dir), 0.001);
+		vec2 dsp = dir * (sin(side * 3.14159265) * band * wob * v_texcoord1.y);
+		vec2 src = clamp(at + floor(dsp + 0.5), vec2(0.0, 0.0), u_fxCopy.zw - 1.0);
+		gl_FragColor = vec4(Scene_At(src), 1.0);
+		return;
+	}
+
+	if (kind > 4.5) {
+		// Heat shimmer (gpupost.h GpuPost_Fx_Scene_Heat, docs/gpu_combat_effects.md): the picture
+		// behind a fire, an exhaust or a fresh blast wavers by at most a few pixels, rising.
+		// texcoord0 = offset in radii, y = strength (pixels), z = rise speed (radians per second);
+		// colour = (clock in seconds, seed, unused, unused). Whole-pixel fetches, clamped to the view.
+		vec2 q = v_texcoord0;
+		float d2 = dot(q, q);
+		if (d2 >= 1.0) {
+			discard;
+		}
+		float fall = (1.0 - d2) * (1.0 - d2);
+		float tt = v_color0.r;
+		float sd = v_color0.g * 6.283;
+		vec2 wob = vec2(
+			sin(at.y * 0.55 + tt * v_texcoord1.z + sd) * 0.7 + sin(at.y * 1.31 - tt * v_texcoord1.z * 1.7 + sd * 2.0) * 0.3,
+			sin(at.x * 0.47 + tt * v_texcoord1.z * 0.8 + sd * 3.0) * 0.35);
+		vec2 dsp = wob * v_texcoord1.y * fall;
+		vec2 src = clamp(at + floor(dsp + 0.5), vec2(0.0, 0.0), u_fxCopy.zw - 1.0);
+		gl_FragColor = vec4(Scene_At(src), 1.0);
+		return;
+	}
+
+	if (kind > 3.5) {
+		// Stealth on a building: the union of its images is one silhouette.
+		float g0 = Group_Cover(at);
+		float gw = Group_Cover(at + vec2(-2.0, 0.0));
+		float ge = Group_Cover(at + vec2(2.0, 0.0));
+		float gu = Group_Cover(at + vec2(0.0, -2.0));
+		float gd = Group_Cover(at + vec2(0.0, 2.0));
+		if (g0 + gw + ge + gu + gd <= 0.0) {
+			discard;
+		}
+		// A unit drawn in front (lit per object: marked in the world alpha) is left as it is.
+		if (texture2DLod(s_fxScene, (at + 0.5) * u_fxCopy.xy, 0.0).a > 0.5) {
+			discard;
+		}
+		gl_FragColor = Refract(at, g0, gw, ge, gu, gd, v_color0.r, v_color0.g, v_color0.b, v_color0.a,
+			u_fxGroup[0].x, u_fxGroup[0].y, u_fxCloak[2].w);
+		return;
+	}
+
+	if (kind > 2.5) {
+		// Stealth: the object's own silhouette (from the sprite atlas) bends the picture behind
+		// it with a moving ripple, a faint edge highlight and the (de)cloak sweep band.
+		float packed = floor(v_texcoord1.y + 0.5);
+		float ih = floor(packed / 1024.0);
+		float iw = packed - ih * 1024.0;
+		float p2 = floor(v_texcoord1.z + 0.5);
+		float edge_level = floor(p2 / 4096.0);
+		float ay = p2 - edge_level * 4096.0;
+		float ax = floor(v_color0.a + 0.5);
+		vec4 box = vec4(ax, ay, ax + iw, ay + ih);
+		vec2 delta = floor(v_texcoord0 + 0.5);
+		vec2 t = at + delta;
+		float phase = v_color0.r;
+		float strength = v_color0.g;
+		float sweep = v_color0.b;
+
+		float c0 = Atlas_Cover(t, box);
+		float cl = Atlas_Cover(t + vec2(-2.0, 0.0), box);
+		float cr = Atlas_Cover(t + vec2(2.0, 0.0), box);
+		float cu = Atlas_Cover(t + vec2(0.0, -2.0), box);
+		float cd = Atlas_Cover(t + vec2(0.0, 2.0), box);
+		float field = (2.0 * c0 + cl + cr + cu + cd) / 6.0;
+		if (field <= 0.0) {
+			discard;	// Outside the silhouette and its halo: the picture is left as it is.
+		}
+		vec2 grad = vec2(cr - cl, cd - cu) * 0.5;	// Points into the object.
+
+		float k = u_fxCloak[0].z;
+		float sp = phase * u_fxCloak[0].w;
+		vec2 ripple = vec2(
+			sin(at.y * k + sp) * cos(at.x * k * 0.37 - sp * 0.5),
+			cos(at.x * k + sp * 0.8) * sin(at.y * k * 0.41 + sp * 0.6));
+		vec2 disp = (ripple * u_fxCloak[0].x + grad * u_fxCloak[0].y) * strength * field;
+		vec2 s = clamp(at + floor(disp + 0.5), vec2(0.0, 0.0), u_fxCopy.zw - 1.0);
+		vec3 base = Scene_At(at);
+		vec3 bent = Scene_At(s);
+		// A one pixel colour fringe across the edge, as light splits at a lens rim.
+		vec2 fr = clamp(s + grad * 2.0, vec2(0.0, 0.0), u_fxCopy.zw - 1.0);
+		vec2 fb = clamp(s - grad * 2.0, vec2(0.0, 0.0), u_fxCopy.zw - 1.0);
+		bent.r = Scene_At(fr).r;
+		bent.b = Scene_At(fb).b;
+
+		float edge_mask = clamp(length(grad) * 1.6, 0.0, 1.0);
+		float edge_gain = min(strength * u_fxCloak[1].y, 1.0) * (edge_level / 15.0);
+		float pulse = 0.65 + 0.35 * sin(phase * 1.7 + (at.x + at.y) * 0.12);
+		vec3 glow = vec3(0.55, 0.85, 1.0) * (u_fxCloak[1].x * edge_gain * edge_mask * pulse);
+
+		float sweep_e = 0.0;
+		if (sweep > 0.005 && sweep < 0.995) {
+			float top = ay - delta.y;
+			float band = top + sweep * ih;
+			float d = (at.y - band) / max(u_fxCloak[2].x, 1.0);
+			sweep_e = max(1.0 - abs(d), 0.0);
+			sweep_e = sweep_e * sweep_e * (3.0 - 2.0 * sweep_e) * field;
+			vec3 sweep_col = mix(vec3(0.22, 0.88, 1.0), vec3(0.6, 0.3, 0.96), clamp(0.5 + d * 0.5, 0.0, 1.0));
+			glow += sweep_col * (u_fxCloak[2].y * sweep_e);
+		}
+
+		float blend = clamp(strength * u_fxCloak[1].z, 0.0, u_fxCloak[1].w) * field;
+		blend = max(blend, sweep_e * 0.6);
+		vec3 outc = mix(base, bent, blend) + glow;
+		gl_FragColor = vec4(min(outc, vec3(1.0, 1.0, 1.0)), 1.0);
+		return;
+	}
+
+	// Optical camouflage, in composite pixels as the CPU computes it.
+	vec2 p = at + u_fxView.zw;
+	vec2 bpos = v_texcoord0;
+	vec2 bsize = v_texcoord1.yz;
+	float phase = v_color0.r;
+	float ds = v_color0.g;
+	float ca = v_color0.b;
+	float progress = v_color0.a;
+
+	vec2 half_size = max(vec2(1.0, 1.0), bsize * 0.5);
+	vec2 centre = bpos + half_size;
+	vec2 n = (p + 0.5 - centre) / half_size;
+	float rad_sq = dot(n, n);
+	if (rad_sq >= 1.0) {
+		discard;
+	}
+	float edge_t = clamp((1.0 - sqrt(rad_sq)) / 0.35, 0.0, 1.0);
+	float mask = edge_t * edge_t * (3.0 - 2.0 * edge_t);
+
+	float wave_x = sin(p.y * 0.16 + phase) * cos(p.y * 0.06 - phase * 0.5);
+	float wave_y = cos(p.x * 0.16 + phase) * sin(p.x * 0.06 + phase * 0.5);
+	float sweep_y = bpos.y + progress * bsize.y;
+	bool has_sweep = progress > 0.005 && progress < 0.995;
+	float signed_sweep = has_sweep ? ((p.y - sweep_y) / 14.0) : 99.0;
+	float abs_sweep = abs(signed_sweep);
+	float sweep_energy = (abs_sweep < 1.0) ? (1.0 - abs_sweep) : 0.0;
+	sweep_energy = sweep_energy * sweep_energy * (3.0 - 2.0 * sweep_energy);
+
+	// The CPU's snapshot: the unit bounds widened by the largest displacement, inside the view.
+	float max_disp = ceil(ds * 14.0) + ceil(ca * 20.0) + 2.0;
+	vec2 lo = max(bpos - max_disp, u_fxView.zw);
+	vec2 hi = min(bpos + bsize + max_disp, u_fxView.zw + u_fxCopy.zw) - 1.0;
+
+	// round() as std::round (half away from zero).
+	float dxf = wave_x * ds * 12.0 * mask;
+	float dyf = wave_y * ds * 9.0 * mask;
+	vec2 d = sign(vec2(dxf, dyf)) * floor(abs(vec2(dxf, dyf)) + 0.5);
+	vec2 s = clamp(p + d, lo, hi);
+	vec3 base = Scene_At(at);
+	vec3 c = Scene_At(s - u_fxView.zw);
+
+	float chroma = clamp(floor(ca * 18.0 + 0.5), 0.0, 4.0);
+	if (chroma > 0.0) {
+		float eff = max(1.0, floor(chroma * mask + 0.5));
+		float rx = clamp(s.x + eff, lo.x, hi.x);
+		float bx = clamp(s.x - eff, lo.x, hi.x);
+		c.r = Scene_At(vec2(rx, s.y) - u_fxView.zw).r;
+		c.b = Scene_At(vec2(bx, s.y) - u_fxView.zw).b;
+	}
+
+	float local_sweep = sweep_energy * mask;
+	if (local_sweep > 0.001) {
+		float violet_mix = clamp(0.5 + signed_sweep * 0.5, 0.0, 1.0);
+		vec3 glow = mix(vec3(55.0, 225.0, 255.0), vec3(155.0, 75.0, 245.0), violet_mix) * local_sweep / 255.0;
+		c = min(c + glow, vec3(1.0, 1.0, 1.0));
+	}
+
+	float shimmer_pulse = 0.5 + 0.5 * sin(phase * 1.5 + n.x * 3.0 + n.y * 3.0);
+	float rim = clamp(rad_sq * 1.15, 0.0, 1.0) * mask * shimmer_pulse * ds * 3.0;
+	if (rim > 0.002) {
+		c = min(c + vec3(45.0, 135.0, 190.0) * rim / 255.0, vec3(1.0, 1.0, 1.0));
+	}
+
+	float blend = clamp((ds * 9.5 + local_sweep * 0.75) * mask, 0.0, 0.88);
+	gl_FragColor = vec4(mix(base, c, blend), 1.0);
+}

@@ -37,10 +37,11 @@
 
 /*
 **	Maximum number of sound effects that may run at once.
+**	 Note: MUTEX_COUNT = 1 + MAX_SFX must remain <= MAXIMUM_WAIT_OBJECTS (64).
 */
-#define	MAX_SFX		5
+#define	MAX_SFX		32
 
 /*
-**	Size of temp HMI low memory staging buffer.
+**	Size of secondary DirectSound ring buffer (128 KB gives ~743 ms at 44.1 kHz 16-bit stereo).
 */
-#define	SECONDARY_BUFFER_SIZE		(1024*32)
+#define	SECONDARY_BUFFER_SIZE		(1024*128)

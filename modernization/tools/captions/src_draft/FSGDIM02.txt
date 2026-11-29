@@ -1,0 +1,3 @@
+# FSGDIM02  (11.6s)  sources: MOVIES03/FSGDIM02.VQA
+0.00 5.66 | | Hostile Tiberium lifeforms have been detected at multiple locations surrounding Colony 3.
+6.06 8.40 | | Immediate civilian evacuation advised.

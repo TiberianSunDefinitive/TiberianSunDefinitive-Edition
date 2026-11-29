@@ -713,7 +713,7 @@ void WinsockInterfaceClass::WriteTo(void *buffer, int buffer_len, void *address,
 	/*
 	**	Send a message to ourselves so that we can initiate a write if Winsock is idle.
 	*/
-	SendMessage ( MainWindow, Protocol_Event_Message(), 0, (LONG)FD_WRITE );
+	SendMessage ( MainWindow, Protocol_Event_Message(), 0, (LPARAM)FD_WRITE );
 
 	/*
 	**	Make sure the message loop gets called.
@@ -773,7 +773,7 @@ void WinsockInterfaceClass::Broadcast (void *buffer, int buffer_len)
 	/*
 	**	Send a message to ourselves so that we can initiate a write if Winsock is idle.
 	*/
-	SendMessage ( MainWindow, Protocol_Event_Message(), 0, (LONG)FD_WRITE );
+	SendMessage ( MainWindow, Protocol_Event_Message(), 0, (LPARAM)FD_WRITE );
 
 	/*
 	**	Make sure the message loop gets called.

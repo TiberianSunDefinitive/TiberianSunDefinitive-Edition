@@ -1,0 +1,2 @@
+# BEACHEAD  (17.9s)  sources: MOVIES01/BEACHEAD.VQA
+# dropped (hallucination): 9.44 16.48 Thank you for watching!

@@ -1,0 +1,49 @@
+# INTR0  (181.1s)  sources: MOVIES01/INTRO.VQA
+16.70 27.00 | | This is Base Commander Tau reporting. A number of enemy craft are hitting us all over the place. They cut us by surprise. We're severely outnumbered.  ## low-confidence 0.26
+28.78 35.14 | | All GDI forces have been destroyed. Repeat, send reinforcements right away. God damn it.  ## only heard by large_novad_f
+35.98 36.56 | | Makes  ## only heard by large_novad_f
+36.69 37.09 | | It makes no sense.  ## low-confidence 0.04
+38.32 38.90 | | Hot  ## only heard by large_novad_f
+38.96 39.60 | | spots everywhere.  ## only heard by large_clips_f
+41.14 42.48 | | Why is Southwest set at 9?
+#     alt large_novad_f: Why Southwest Sector 9?
+43.22 44.92 | | Someone's jamming the secure channel, sir.
+46.04 48.88 | | You'll come for the sunshine, but you'll stay for the people.
+#     alt large_novad_f: He'll come for the sunshine, but he'll stay for the meteor.
+49.10 51.26 | | What the hell is this? It's not possible!
+52.94 53.80 | | Punch up the main screen!
+56.00 58.14 | | If I am cut, do  ## low-confidence 0.35
+57.97 59.19 | | Do I not believe death?  ## low-confidence 0.28
+#     alt large_clips_f: Do I not bleed?
+#     alt large_novad_f: do I not bleed?
+61.14 61.66 | | It  ## only heard by large_novad_f
+61.78 66.26 | | It would be a sad error in judgment, General Solomon, to mistake me for a corpse.
+66.42 67.64 | | My judgment is sound, Kane.
+68.44 70.32 | | And I'm not afraid of ghosts or you.
+71.26 72.28 | | Perhaps you should be.
+73.33 74.55 | | I've seen the future.
+75.23 76.83 | | Our Tiberian future.
+77.31 81.99 | | And as you watch this battle just beginning to unfold, I've already seen the final act.
+81.98 82.34 | | It  ## only heard by large_novad_f
+82.49 87.21 | | It is my destiny to lead the way for all mankind. Mankind has forgotten you, Kane.
+90.68 92.54 | | Signal, sir. He's in the southwest.
+94.58 95.76 | | Get me McNeil.
+105.50 107.50 | | Hello, Recon. What's the intel up ahead?  ## only heard by large_novad_f
+115.28 115.82 | | Chandra,  ## only heard by large_novad_f
+116.28 117.36 | | You son of a bitch.
+119.22 121.28 | | Solomon needs you for the X -Wing.  ## low-confidence 0.10
+135.90 136.44 | | General  ## only heard by large_novad_f
+136.50 138.16 | | General Solomon on Secure Channel 4.
+#     alt large_novad_f: Solomon on secure channel four.
+140.56 141.48 | | Good to see you again, Mac.
+142.71 143.91 | | I wish it were under better circumstances.
+146.16 148.46 | | It's a light show, all right. It's more than that.
+149.46 150.18 | | It's Kane.
+150.60 154.40 | | Sir? We lost contact with Phoenix at 0800 Zulu.
+154.92 156.96 | | I'm not losing that base, Matt.
+#     alt large_novad_f: I'm not losing that base, Mac.
+158.04 161.24 | | I'll give you a squad of our best jump troopers to clear the way for your arrival.
+162.52 163.20 | | Good luck, Commander.
+164.66 165.50 | | The game's afoot.
+168.34 169.12 | | Let's kick some ass.
+# dropped (hallucination): 171.98 173.40 We'll be right back.

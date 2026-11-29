@@ -21,6 +21,7 @@
 #include "savestream.h"
 #include "swizzle.h"
 #include "tactical.h"
+#include "voxel.h"
 
 #include "fire.hh"
 #include "move.hh"
@@ -83,12 +84,8 @@ Matrix3D STDMETHODCALLTYPE LocomotionClass::Draw_Matrix(int *key)
 {
 	Matrix3D draw_matrix(true);
 
-	draw_matrix.Rotate_Z(LinkedTo->PrimaryFacing.Current().As_Radian32());
-
-	if (key && *key != -1) {
-		*key *= 32;
-		*key |= LinkedTo->PrimaryFacing.Current().As_Dir32();
-	}
+	/// Classic Dir32 unless a render-only smooth-rotation scope is open (voxel.h).
+	draw_matrix.Rotate_Z(VoxelFacing::Apply(LinkedTo, false, LinkedTo->PrimaryFacing.Current(), key));
 	return(draw_matrix);
 }
 
@@ -106,12 +103,12 @@ Matrix3D STDMETHODCALLTYPE LocomotionClass::Shadow_Matrix(int *key)
 	int ramp = Map[LinkedTo->Get_Coord()].Ramp;
 
 	Matrix3D draw_matrix(Get_Slope_Matrix(ramp));
-	draw_matrix.Rotate_Z(LinkedTo->PrimaryFacing.Current().As_Radian32());
 
 	if (key && *key != -1) {
-		*key = 32 * (ramp + (*key << 6));
-		*key |= LinkedTo->PrimaryFacing.Current().As_Dir32();
+		*key = ramp + (*key << 6);
 	}
+	/// Classic Dir32 unless a render-only smooth-rotation scope is open (voxel.h).
+	draw_matrix.Rotate_Z(VoxelFacing::Apply(LinkedTo, false, LinkedTo->PrimaryFacing.Current(), key));
 	return(draw_matrix);
 }
 
@@ -303,14 +300,14 @@ HRESULT LocomotionClass::Save_Members(IStream * stream, BOOL cleardirty)
 		return(E_POINTER);
 	}
 
-	uintptr_t id = (uintptr_t)(this);
+	SaveStreamClass savestream(stream, SaveStreamClass::MODE_SAVE);
 
-	HRESULT result = stream->Write(&id, sizeof(id), NULL);
-	if (FAILED(result)) {
-		return(result);
+	uintptr_t id = (uintptr_t)(this);
+	savestream.Serialize_Identity(id);
+	if (savestream.Was_Error()) {
+		return(savestream.Result());
 	}
 
-	SaveStreamClass savestream(stream, SaveStreamClass::MODE_SAVE);
 	Serialize(savestream);
 
 	if (SUCCEEDED(savestream.Result()) && cleardirty) {
@@ -334,17 +331,17 @@ HRESULT LocomotionClass::Load_Members(IStream * stream)
 		return(E_POINTER);
 	}
 
-	uintptr_t id;
+	SaveStreamClass savestream(stream, SaveStreamClass::MODE_LOAD);
 
-	HRESULT result = stream->Read(&id, sizeof(id), NULL);
-	if (FAILED(result)) {
-		return(result);
+	uintptr_t id = 0;
+	savestream.Serialize_Identity(id);
+	if (savestream.Was_Error()) {
+		return(savestream.Result());
 	}
 
 	assert(id != 0);
 	Swizzle_Here_I_Am(id, this);
 
-	SaveStreamClass savestream(stream, SaveStreamClass::MODE_LOAD);
 	savestream.Set_Context(typeid(*this).name(), id);
 	Serialize(savestream);
 

@@ -284,6 +284,7 @@ void Conflict::Deinit_Game_Options(void)
 			delete WDTGameOptionList[i];
 		}
 	}
+	WDTGameOptionList.Clear();
 }
 
 

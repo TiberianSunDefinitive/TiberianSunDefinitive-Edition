@@ -72,6 +72,10 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "aieconomy.h"
+#include "aifix.h"
+#include "ailog.h"
+#include "aipersonality.h"
 
 #include "team.h"
 
@@ -80,7 +84,9 @@
 #include "_rules.h"
 #include "_tactica.h"
 #include "aircraft.h"
+#include "aitarget.h"
 #include "aitrig.h"
+#include "aivision.h"
 #include "anim.h"
 #include "building.h"
 #include "cell.h"
@@ -205,6 +211,49 @@ static inline bool _Is_It_Playing(FootClass const * object)
 	**	information.
 	*/
 	return(true);
+}
+
+
+// Does an attack step of this team look for a target its house has not found yet, rather than end?
+// Scripted campaign teams keep the scripts their missions wrote.
+static bool Team_Scouts_First(TeamClass const & team)
+{
+	return(AIFix::Attack_Teams_Scout_First() && team.Class->IsAutocreate && !team.House->Is_Human_Player() && AIVision::Governs(team.House));
+}
+
+
+// Sends the team toward ground its house has not seen lately. False when there is nowhere to go.
+static bool Team_Scout_Leg(TeamClass & team, FootClass const * leader)
+{
+	if (leader == NULL) {
+		return(false);
+	}
+	if (leader->NavCom != NULL || leader->Locomotion->Is_Moving()) {
+		return(true);
+	}
+	Cell cell;
+	if (!AIVision::Pick_Scout_Cell(leader, cell)) {
+		return(false);
+	}
+	// Members still catching up go straight to the same ground; nothing conscripts them while scouting.
+	for (FootClass * unit = team.Member; unit != NULL; unit = unit->Member) {
+		if (_Is_It_Breathing(unit)) {
+			unit->Assign_Mission(MISSION_MOVE);
+			if (unit->Ready_To_Commence()) {
+				unit->Commence();
+			}
+			unit->Assign_Destination(&Map[cell]);
+		}
+	}
+	AI_Log(team.House, "TEAM %s scouts toward %d,%d: no target known", team.Class->Name(), cell.X, cell.Y);
+	return(true);
+}
+
+
+static char const * Team_Target_Name(AbstractClass const * target)
+{
+	ObjectClass const * object = dynamic_cast<ObjectClass const *>(target);
+	return((object != NULL && object->Class_Of() != NULL) ? object->Class_Of()->Name() : "cell");
 }
 
 
@@ -352,12 +401,15 @@ TeamClass::~TeamClass(void)
 {
 	for (int i = 0; i < AITriggerTypes.Count(); i++) {
 		AITriggerTypeClass *ptr = AITriggerTypes[i];
-		if (ptr->Get_First_TeamType() == Class) {
+		// Medium and Hard triggers share team types, so only those this house's level could spring learn from it.
+		if (ptr->Get_First_TeamType() == Class && (!AIFix::Trigger_Credit_By_Level() || House == NULL || ptr->Is_Enabled_For_Level(House))) {
 			if (Succeeded) {
 				ptr->Record_Success();
 			} else {
 				ptr->Record_Failure();
 			}
+			if (GameActive && !ScenarioInit && Class != NULL) AI_Log(House, "trigger %s credited with a %s by team %s, weight now %.1f", ptr->Name(), Succeeded ? "success" : "failure",
+				Class->Name(), ptr->Get_Current_Weight());
 		}
 	}
 
@@ -478,6 +530,24 @@ void TeamClass::Assign_Mission_Target(AbstractClass * new_target)
 }
 
 
+// False when a missing member is a type the owning house can no longer build: no factory for it, or its BuildLimit reached.
+static bool Team_Can_Still_Fill(TeamClass const & team)
+{
+	HouseClass * house = team.House;
+	TaskForceClass const * force = team.Class->TaskForce;
+	for (int index = 0; index < force->ClassCount; index++) {
+		if (team.Quantity[index] >= force->Members[index].Quantity) {
+			continue;
+		}
+		TechnoTypeClass const * ttype = Rule->Base_Unit_Substitute(force->Members[index].Class, house->ActLike);
+		if (ttype == NULL || ttype->Who_Can_Build_Me(true, true, true, house) == NULL || house->Can_Build(ttype, false, true) <= 0) {
+			return(false);
+		}
+	}
+	return(true);
+}
+
+
 /***********************************************************************************************
  * TeamClass::AI -- Process team logic.                                                        *
  *                                                                                             *
@@ -551,6 +621,18 @@ void TeamClass::AI(void)
 			if (Quantity[index] < Class->TaskForce->Members[index].Quantity) {
 				Recruit(index);
 			}
+		}
+	}
+
+	/*
+	 * A computer team still forming waits for every member, so one that can never fill would sit at
+	 * home for the rest of the match. Campaign teams keep the wait their missions rely on.
+	 */
+	if (AIFix::Launch_Unfillable_Teams() && !IsMoving && Member != NULL && Session.Type != GAME_NORMAL && Class->IsAutocreate && !Class->IsReinforcable
+		&& !House->Is_Human_Player() && Frame - CreationFrame > Rule->DissolveUnfilledTeamDelay) {
+		if (AIEconomy::Launch_Unfilled_Team(Frame - CreationFrame, Rule->DissolveUnfilledTeamDelay, true, Team_Can_Still_Fill(*this))) {
+			AI_Log(House, "team %s launched part-filled (%d members): a missing member can no longer be built", (char const *)Class->IniName, Total);
+			Flag_Into_Action();
 		}
 	}
 
@@ -723,6 +805,14 @@ void TeamClass::Flag_Into_Action(void)
 	Script->Stop_Script();
 	IsNextMission = true;
 //	IsForcedActive = false;
+
+	if (House != NULL && !House->Is_Human_Player() && !ScenarioInit) {
+		AI_Log(House, "TEAM %s launched with %d members%s%s", Class->Name(), Total,
+			Class->IsBaseDefense ? " (pool)" : "", IsFullStrength ? "" : " (not full)");
+		if (!Class->IsBaseDefense) {
+			AI_Log_First_Attack(House);
+		}
+	}
 }
 
 
@@ -1015,7 +1105,7 @@ bool TeamClass::Can_Add(FootClass * obj, int & typeindex) const
 	**	occur.
 	*/
 	for (typeindex = 0; typeindex < Class->TaskForce->ClassCount; typeindex++) {
-		if (Class->TaskForce->Members[typeindex].Class == obj->Class_Of()) {
+		if (Rule->Is_Same_Team_Member(Class->TaskForce->Members[typeindex].Class, static_cast<TechnoTypeClass const *>(obj->Class_Of()))) {
 			break;
 		}
 	}
@@ -1088,7 +1178,7 @@ bool TeamClass::Remove(FootClass * obj, int typeindex)
 	*/
 	if (typeindex == -1 && Class != NULL && Class->TaskForce != NULL) {
 		for (typeindex = 0; typeindex < Class->TaskForce->ClassCount; typeindex++) {
-			if (Class->TaskForce->Members[typeindex].Class == obj->Class_Of()) {
+			if (Rule->Is_Same_Team_Member(Class->TaskForce->Members[typeindex].Class, static_cast<TechnoTypeClass const *>(obj->Class_Of()))) {
 				break;
 			}
 		}
@@ -1295,7 +1385,7 @@ int TeamClass::Recruit(int typeindex)
 								d += 12800;
 							}
 
-							if (unit->House == House && unit->Class == Class->TaskForce->Members[typeindex].Class) {
+							if (unit->House == House && Rule->Is_Same_Team_Member(Class->TaskForce->Members[typeindex].Class, unit->Class)) {
 
 								if ((d < bestdist || bestdist == -1) && Can_Add(unit, typeindex)) {
 									best = unit;
@@ -2647,8 +2737,21 @@ void TeamClass::TMission_SCRIPT(TeamMissionClass * mission, bool)
  * HISTORY:                                                                                    *
  *   08/06/1996 JLB : Created.                                                                 *
  *=============================================================================================*/
-void TeamClass::TMission_ATTACK(TeamMissionClass * mission, bool)
+void TeamClass::TMission_ATTACK(TeamMissionClass * mission, bool first_time)
 {
+	bool const scouts = Team_Scouts_First(*this);
+	if (scouts && first_time) {
+		TimeOut = AITarget::TEAM_SCOUT_FRAMES;
+	}
+
+	// On a scouting leg the full-map search runs every eighth frame, not every frame.
+	if (scouts && MissionTarget == NULL && Target == NULL && !first_time && (Frame % 8) != 0 && TimeOut != 0) {
+		FootClass const * leader = Fetch_A_Leader();
+		if (leader != NULL && leader->Mission == MISSION_MOVE && leader->NavCom != NULL) {
+			return;
+		}
+	}
+
 	if (MissionTarget == NULL && Member != NULL) {
 
 		/*
@@ -2661,7 +2764,16 @@ void TeamClass::TMission_ATTACK(TeamMissionClass * mission, bool)
 		/*
 		**	Have the team leader pick what the next team target will be.
 		*/
-		switch (mission->Data.Quarry) {
+		/*
+		**	A raiding house goes for the enemy's income and power before anything else.
+		*/
+		if (candidate != NULL && AIPersonality::Of(House).RaidsEconomy) {
+			Assign_Mission_Target(candidate->Greatest_Threat(THREAT_TIBERIUM, candidate->PositionCoord, Class->OnlyTargetHouseEnemy));
+			if (MissionTarget == NULL) {
+				Assign_Mission_Target(candidate->Greatest_Threat(THREAT_POWER, candidate->PositionCoord, Class->OnlyTargetHouseEnemy));
+			}
+		}
+		switch (MissionTarget != NULL ? -1 : (int)mission->Data.Quarry) {
 			case QUARRY_ANYTHING:
 				Assign_Mission_Target(candidate->Greatest_Threat(THREAT_NORMAL, candidate->PositionCoord, Class->OnlyTargetHouseEnemy));
 				break;
@@ -2700,6 +2812,17 @@ void TeamClass::TMission_ATTACK(TeamMissionClass * mission, bool)
 
 			default:
 				break;
+		}
+		if (MissionTarget != NULL) {
+			if (!House->Is_Human_Player()) {
+				Cell const cell = MissionTarget->Center_Coord().As_Cell();
+				AI_Log(House, "TEAM %s targets %s of %s at %d,%d", Class->Name(), Team_Target_Name(MissionTarget),
+					MissionTarget->Owner_HouseClass() != NULL ? (char const *)MissionTarget->Owner_HouseClass()->IniName : "none", cell.X, cell.Y);
+			}
+		} else if (AITarget::Keeps_Scouting(scouts, Target != NULL, (int)TimeOut, Ammo_Check()) && Team_Scout_Leg(*this, candidate)) {
+			return;
+		} else if (!House->Is_Human_Player() && AI_Log_Due(House, 0, 450)) {
+			AI_Log(House, "TEAM %s: no known target, the attack step ends", Class->Name());
 		}
 		if (MissionTarget == NULL || !Ammo_Check()) IsNextMission = true;
 	}
@@ -3203,7 +3326,7 @@ void TeamClass::TMission_PLAY_MOVIE(TeamMissionClass * mission, bool)
 /// </summary>
 void TeamClass::TMission_PLAY_MUSIC(TeamMissionClass * mission, bool)
 {
-	Theme.Queue_Song(mission->Data.Theme);
+	Theme.Request_Mission_Song(mission->Data.Theme);
 	IsNextMission = true;
 }
 
@@ -3425,8 +3548,13 @@ void TeamClass::TMission_LOAD_TRUCK(TeamMissionClass * mission, bool)
 /// This routine picks the enemy building that best matches the scripted property and then
 /// turns the team loose on it.
 /// </summary>
-void TeamClass::TMission_ATTACK_BUILDING_WITH_PROPERTY(TeamMissionClass * mission, bool)
+void TeamClass::TMission_ATTACK_BUILDING_WITH_PROPERTY(TeamMissionClass * mission, bool first_time)
 {
+	bool const scouts = Team_Scouts_First(*this);
+	if (scouts && first_time) {
+		TimeOut = AITarget::TEAM_SCOUT_FRAMES;
+	}
+
 	if (MissionTarget == NULL) {
 		FootClass *unit = Member;
 		if (unit != NULL) {
@@ -3442,6 +3570,12 @@ void TeamClass::TMission_ATTACK_BUILDING_WITH_PROPERTY(TeamMissionClass * missio
 			BuildingClass * bptr = Pick_Building_With_Property(btype, eptr, unit, prop, Class->OnlyTargetHouseEnemy);
 			if (bptr != NULL) {
 				Assign_Mission_Target(bptr);
+				if (!House->Is_Human_Player()) {
+					Cell const cell = bptr->Center_Coord().As_Cell();
+					AI_Log(House, "TEAM %s targets %s of %s at %d,%d", Class->Name(), bptr->Class->Name(), (char const *)bptr->House->IniName, cell.X, cell.Y);
+				}
+			} else if (AITarget::Keeps_Scouting(scouts, Target != NULL, (int)TimeOut, Ammo_Check()) && Team_Scout_Leg(*this, Fetch_A_Leader())) {
+				return;
 			}
 			if (MissionTarget == NULL) {
 				IsNextMission = true;
@@ -3457,8 +3591,13 @@ void TeamClass::TMission_ATTACK_BUILDING_WITH_PROPERTY(TeamMissionClass * missio
 /// This routine picks the enemy building that best matches the scripted property and then
 /// sends the team to a cell alongside it.
 /// </summary>
-void TeamClass::TMission_MOVETO_BUILDING_WITH_PROPERTY(TeamMissionClass * mission, bool)
+void TeamClass::TMission_MOVETO_BUILDING_WITH_PROPERTY(TeamMissionClass * mission, bool first_time)
 {
+	bool const scouts = Team_Scouts_First(*this);
+	if (scouts && first_time) {
+		TimeOut = AITarget::TEAM_SCOUT_FRAMES;
+	}
+
 	if (MissionTarget == NULL) {
 		FootClass *unit = Member;
 		if (unit != NULL) {
@@ -3481,6 +3620,9 @@ void TeamClass::TMission_MOVETO_BUILDING_WITH_PROPERTY(TeamMissionClass * missio
 				} else {
 					Assign_Mission_Target(NULL);
 				}
+			} else if (AITarget::Keeps_Scouting(scouts, Target != NULL, (int)TimeOut, true) && Team_Scout_Leg(*this, Fetch_A_Leader())) {
+				// Without this the transport would unload at home and the script would record a success.
+				return;
 			}
 			if (MissionTarget == NULL) {
 				IsNextMission = true;
@@ -3595,6 +3737,9 @@ BuildingClass *Pick_Building_With_Property(BuildingTypeClass *type, HouseClass *
 	int best_dist = -1;
 	BuildingClass *best_ptr = NULL;
 
+	// A campaign script's own team may still be sent at what the mission placed for it.
+	bool const known_only = AIFix::Building_Picks_Need_Vision() && unit->Team != NULL && unit->Team->Class->IsAutocreate;
+
 	for (int index = 0; index < Buildings.Count(); index++) {
 
 		BuildingClass *ptr = Buildings[index];
@@ -3602,6 +3747,14 @@ BuildingClass *Pick_Building_With_Property(BuildingTypeClass *type, HouseClass *
 		HouseClass *hptr = ptr->House;
 
 		bool same_house = hptr == house;
+
+		if (Rulesets::Is_Definitive() && (!ptr->IsActive || ptr->IsInLimbo || !ptr->IsDown)) {
+			continue;
+		}
+
+		if (known_only && !AIVision::Is_Known(ptr, unit->House)) {
+			continue;
+		}
 
 		if (ptr->Class == type && (same_house || !unit->House->Is_Ally(ptr->House))) {
 
@@ -3785,7 +3938,11 @@ bool TeamClass::Has_Air_Transport(void) const
 void TeamClass::Team_Members(TEAM_MEMBER_LIST & list)
 {
 	for (int i = 0; i < Class->TaskForce->ClassCount; i++) {
+		// A task force "MCV" is built as the house's own base unit (NMCV for Nod).
 		TechnoTypeClass const * techtype = Class->TaskForce->Members[i].Class;
+		if (House != NULL) {
+			techtype = Rule->Base_Unit_Substitute(techtype, House->ActLike);
+		}
 		int count = Class->TaskForce->Members[i].Quantity;
 		while (count > 0) {
 			list.Add(techtype);
@@ -3795,7 +3952,9 @@ void TeamClass::Team_Members(TEAM_MEMBER_LIST & list)
 
 	FootClass *unit = Member;
 	while (unit != NULL) {
-		list.Delete(unit->TClass);
+		if (!list.Delete(unit->TClass) && House != NULL && Rule->Is_Base_Unit(unit->TClass)) {
+			list.Delete(Rule->Base_Unit_Substitute(unit->TClass, House->ActLike));
+		}
 		unit = unit->Member;
 	}
 }

@@ -1,0 +1,8 @@
+# FSNODM03  (36.0s)  sources: MOVIES03/FSNODM03.VQA
+0.00 3.46 | | Commander, GDI reacted as predicted.
+3.98 7.78 | | Your actions have thrown their forces into disarray.
+8.66 12.96 | | Now is the time to inflict even more damage to their faith.
+13.74 16.44 | | In the name of Kane, of course.  ## low-confidence 0.03
+17.81 22.31 | | This is Trotos. He is a mutant and an enemy of Nod.
+22.53 27.79 | | He is the only sentient other than myself that can translate to Tacitus.
+28.93 34.45 | | Kill him. He is a threat to the Brotherhood and to the memory of Cain.

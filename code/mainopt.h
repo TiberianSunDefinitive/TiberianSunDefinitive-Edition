@@ -10,4 +10,6 @@
 #pragma once
 
 bool Change_Display_Mode(int width, int height);
+bool Enter_Menu_Display_Mode(void);
+bool Enter_Play_Display_Mode(void);
 void Main_Options_Dialog(void);

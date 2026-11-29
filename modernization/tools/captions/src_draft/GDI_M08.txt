@@ -1,0 +1,16 @@
+# GDI_M08  (60.6s)  sources: MOVIES01/GDI_M08.VQA
+5.08 6.34 | | I think you better see this, sir.
+13.75 17.69 | | Now that I've destroyed Hammerfest and stolen GDI's Sonic Crystals, I  ## only heard by large_clips_f
+18.00 21.88 | | I felt it would be bad form to leave without expressing my gratitude, Commander.
+22.56 27.12 | | I'm something of a tank enthusiast, and the Sonic Tank will make an excellent addition to my collection.
+28.26 29.80 | | Oh, by the way...
+29.78 31.04 | | sorry  ## only heard by large_novad_f
+30.74 34.00 | | Sorry to hear about your brother, MacNeil. I hear he died a...
+34.00 35.50 | | very slow...
+#     alt large_clips_f: a... very slow...
+#     alt large_novad_f: a very slow and
+35.68 37.22 | | painful death.  ## only heard by large_novad_f
+45.36 49.02 | | We're picking up sonic vibrations from a not -bullet train here to the south.
+50.15 51.05 | | This has got to be the crystals.
+52.21 56.29 | | If we hit the train before it gets to the Nod base, we might have a chance of getting them back.
+56.85 59.93 | | We can't let Kane get his hands on those crystals, Mac.

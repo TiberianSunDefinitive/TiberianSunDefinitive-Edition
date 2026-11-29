@@ -16,6 +16,7 @@
 #include "sun.h"
 
 #include <algorithm>
+#include <cmath>
 
 
 /// <summary>
@@ -56,11 +57,10 @@ void Adjust_Tile_RGB(int & intensity, int & light, int & red, int & green, int &
 			} else {
 				red = NORMAL_LIGHT;
 
-				green = (((double)green * 65536) / (double)temp);
-				blue = (((double)blue * 65536) / (double)temp);
+				green = static_cast<int>(((double)green * 65536.0) / temp);
+				blue = static_cast<int>(((double)blue * 65536.0) / temp);
 
-				light *= intensity;
-				light >>= 16;
+				light = static_cast<int>((static_cast<long long>(light) * static_cast<long long>(intensity)) >> 16);
 			}
 		} else if (green >= red && green >= blue) {
 			temp = ((double)green * 65536) / NORMAL_LIGHT;
@@ -75,11 +75,10 @@ void Adjust_Tile_RGB(int & intensity, int & light, int & red, int & green, int &
 			} else {
 				green = NORMAL_LIGHT;
 
-				red = (((double)red * 65536) / (double)intensity);
-				blue = (((double)blue * 65536) / (double)intensity);
+				red = static_cast<int>(((double)red * 65536.0) / (double)intensity);
+				blue = static_cast<int>(((double)blue * 65536.0) / (double)intensity);
 
-				light *= intensity;
-				light >>= 16;
+				light = static_cast<int>((static_cast<long long>(light) * static_cast<long long>(intensity)) >> 16);
 			}
 		} else {
 			temp = ((double)blue * 65536) / NORMAL_LIGHT;
@@ -94,53 +93,36 @@ void Adjust_Tile_RGB(int & intensity, int & light, int & red, int & green, int &
 			} else {
 				blue = NORMAL_LIGHT;
 
-				red = (((double)red * 65536) / (double)intensity);
-				green = (((double)green * 65536) / (double)intensity);
+				red = static_cast<int>(((double)red * 65536.0) / (double)intensity);
+				green = static_cast<int>(((double)green * 65536.0) / (double)intensity);
 
-				light *= intensity;
-				light >>= 16;
+				light = static_cast<int>((static_cast<long long>(light) * static_cast<long long>(intensity)) >> 16);
 			}
 		}
 	}
 
-	light = light >= 2000 ? 2000 : light;
+	light = std::clamp(light, 0, 2000);
 }
 
 
 /// <summary>
 /// Clamps and quantizes a tile lighting tint.
-/// This routine is used before a tint is looked up in a tile's drawer cache. The lower the
-/// detail level, the more coarsely the tint is rounded off, so that neighboring shades
-/// share one drawer rather than each building a conversion table of its own.
+/// This routine is used before a tint is looked up in a tile's drawer cache. The tint is
+/// rounded to a step set by the detail level so neighboring shades share one drawer.
 /// </summary>
 /// <param name="red">The red tint level, where 1000 is full strength.</param>
 /// <param name="green">The green tint level, where 1000 is full strength.</param>
 /// <param name="blue">The blue tint level, where 1000 is full strength.</param>
 void Clamp_Tile_RGB(int & red, int & green, int & blue)
 {
-	red = std::min(red, NORMAL_LIGHT);
-	green = std::min(green, NORMAL_LIGHT);
-	blue = std::min(blue, NORMAL_LIGHT);
+	red = std::clamp(red, 0, 2000);
+	green = std::clamp(green, 0, 2000);
+	blue = std::clamp(blue, 0, 2000);
 
-	red = std::max(red, 0);
-	green = std::max(green, 0);
-	blue = std::max(blue, 0);
-
-	/// Apply quantization based on DetailLevel
+	/// Apply smooth quantization based on DetailLevel without color banding
 	switch (Options.DetailLevel) {
 
 		case 0:
-			red &= ~((1 << 6) - 1);
-			red += (red >> 4);
-
-			green &= ~((1 << 6) - 1);
-			green += (green >> 4);
-
-			blue &= ~((1 << 6) - 1);
-			blue += (blue >> 4);
-			break;
-
-		case 1:
 			red &= ~((1 << 5) - 1);
 			red += (red >> 5);
 
@@ -151,7 +133,7 @@ void Clamp_Tile_RGB(int & red, int & green, int & blue)
 			blue += (blue >> 5);
 			break;
 
-		case 2:
+		case 1:
 			red &= ~((1 << 4) - 1);
 			red += (red >> 6);
 
@@ -163,9 +145,146 @@ void Clamp_Tile_RGB(int & red, int & green, int & blue)
 			break;
 
 		default:
-			/*
-			 * High detail (3 or more): no quantization applied
-			 */
+			// Each distinct tint is a drawer with its own colour tables, and the GPU view holds a fixed number of them.
+			red &= ~((1 << 4) - 1);
+			red += (red >> 6);
+
+			green &= ~((1 << 4) - 1);
+			green += (green >> 6);
+
+			blue &= ~((1 << 4) - 1);
+			blue += (blue >> 6);
+			break;
+	}
+
+	red = std::clamp(red, 0, 2000);
+	green = std::clamp(green, 0, 2000);
+	blue = std::clamp(blue, 0, 2000);
+}
+
+
+/// <summary>
+/// Converts blackbody color temperature in Kelvin to linear RGB multipliers.
+/// Uses the Planckian locus approximation (Tanner-Helland curve) to ensure
+/// smooth, continuous spectral temperature modulation.
+/// </summary>
+void Color_Temperature_To_RGB(float kelvin, float & r, float & g, float & b)
+{
+	float k = std::clamp(kelvin, 1000.0f, 40000.0f) / 100.0f;
+
+	// Red channel
+	if (k <= 66.0f) {
+		r = 1.0f;
+	} else {
+		float tr = k - 60.0f;
+		r = (329.698727446f * std::pow(tr, -0.1332047592f)) / 255.0f;
+		r = std::clamp(r, 0.0f, 1.0f);
+	}
+
+	// Green channel
+	if (k <= 66.0f) {
+		g = (99.4708025861f * std::log(k) - 161.1195681661f) / 255.0f;
+	} else {
+		float tg = k - 60.0f;
+		g = (288.1221695283f * std::pow(tg, -0.0755148492f)) / 255.0f;
+	}
+	g = std::clamp(g, 0.0f, 1.0f);
+
+	// Blue channel
+	if (k >= 66.0f) {
+		b = 1.0f;
+	} else if (k <= 19.0f) {
+		b = 0.0f;
+	} else {
+		float tb = k - 10.0f;
+		b = (138.5177312231f * std::log(tb) - 305.0447927307f) / 255.0f;
+		b = std::clamp(b, 0.0f, 1.0f);
+	}
+}
+
+
+/// <summary>
+/// Evaluates ambient light luminance scale and RGB color temperature modulation
+/// for dynamic weather illumination states.
+/// </summary>
+void Calculate_Weather_Illumination(int weather_type, float base_ambient, float & out_ambient, float & out_r, float & out_g, float & out_b, unsigned long frame, float lightning_flash)
+{
+	base_ambient = std::max(0.0f, base_ambient);
+	float const flash = std::clamp(lightning_flash, 0.0f, 1.0f);
+
+	switch (weather_type) {
+		case 1: // WEATHER_ILLUM_OVERCAST: Cool slate-grey diffuse overcast
+			out_ambient = base_ambient * 0.80f;
+			out_r = 0.84f;
+			out_g = 0.89f;
+			out_b = 0.98f;
+			break;
+
+		case 2: // WEATHER_ILLUM_RAIN: Atmospheric storm rain with cool blue-slate ambient
+			out_ambient = base_ambient * 0.74f;
+			out_r = 0.80f;
+			out_g = 0.86f;
+			out_b = 1.02f;
+			break;
+
+		case 3: // WEATHER_ILLUM_THUNDERSTORM_LIGHTNING: Storm base + intense full-screen flash decaying smoothly
+			out_ambient = base_ambient * (0.72f + flash * 0.85f);
+			out_r = 0.80f + flash * 0.75f;
+			out_g = 0.86f + flash * 0.85f;
+			out_b = 1.02f + flash * 1.05f;
+			break;
+
+		case 4: { // WEATHER_ILLUM_ION_STORM: Iconic Tiberian Sun electric yellow-amber glow with oscillating ambient pulse
+			float const pulse = 0.72f + 0.14f * std::sin(static_cast<float>(frame) * 0.12f) + flash * 0.65f;
+			float const shimmer = 0.04f * std::sin(static_cast<float>(frame) * 0.40f);
+			out_ambient = base_ambient * pulse;
+			out_r = 1.35f + shimmer + flash * 0.45f;
+			out_g = 0.95f + shimmer * 0.75f + flash * 0.50f;
+			out_b = 0.35f + flash * 0.75f;
+			break;
+		}
+
+		case 5: // WEATHER_ILLUM_NIGHT_DUSK: Deep indigo ambient with vibrant local light highlights
+			out_ambient = base_ambient * 0.42f;
+			out_r = 0.48f;
+			out_g = 0.55f;
+			out_b = 1.25f;
+			break;
+
+		case 6: // WEATHER_ILLUM_SNOW: Crisp arctic snow flurries with cool blue-white ambient tint
+			out_ambient = base_ambient * 0.95f;
+			out_r = 0.88f;
+			out_g = 0.95f;
+			out_b = 1.12f;
+			break;
+
+		case 7: // WEATHER_ILLUM_TIBERIUM_SPORE: scenario brightness kept, barely green tint
+			out_ambient = base_ambient;
+			out_r = 0.97f;
+			out_g = 1.03f;
+			out_b = 0.97f;
+			break;
+
+		case 9: // WEATHER_ILLUM_BLIZZARD: dim, flat, cold blue-white light under a white-out
+			out_ambient = base_ambient * 0.80f;
+			out_r = 0.86f;
+			out_g = 0.93f;
+			out_b = 1.16f;
+			break;
+
+		case 8: // WEATHER_ILLUM_DUST_STORM: Warm desert dust storm with rich amber-ochre haze
+			out_ambient = base_ambient * 0.78f;
+			out_r = 1.18f;
+			out_g = 0.92f;
+			out_b = 0.62f;
+			break;
+
+		case 0: // WEATHER_ILLUM_CLEAR: High-contrast directional sunlight with crisp shadows
+		default:
+			out_ambient = base_ambient * (1.00f + flash * 0.75f);
+			out_r = 1.00f + flash * 0.55f;
+			out_g = 0.99f + flash * 0.65f;
+			out_b = 0.96f + flash * 0.80f;
 			break;
 	}
 }

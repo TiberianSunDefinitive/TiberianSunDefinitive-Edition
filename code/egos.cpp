@@ -58,6 +58,7 @@
 #include "misc.h"
 #include "ownrdraw.h"
 #include "scheme.h"
+#include "shellcredits.h"
 #include "theme.h"
 #include "vector.h"
 #include "windlg.h"
@@ -267,6 +268,12 @@ void Show_Who_Was_Responsible (void)
 	**	Deault speed of credits scolling. This is the frame delay between pixel scrolls.
 	*/
 	static int speed = 2;
+
+	/*
+	**	The v2 shell has its own credits screen, which shows under Firestorm as well. The
+	**	original roll below is kept for displays the shell cannot draw on.
+	*/
+	if (Shell_Credits_Screen()) return;
 
 	if (Addon_Enabled(ADDON_FIRESTORM) == true) return;
 

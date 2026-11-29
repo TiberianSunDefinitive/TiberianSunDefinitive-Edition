@@ -37,6 +37,7 @@
 
 #include "credits.h"
 
+#include "audiotick.h"
 #include "_bench.h"
 #include "_map.h"
 #include "_rules.h"
@@ -45,7 +46,9 @@
 #include "dialog.h"
 #include "dsurface.h"
 #include "globals.h"
+#include "goptions.h"
 #include "house.h"
+#include "hud.h"
 #include "language/language.h"
 #include "rules.h"
 #include "scenario.h"
@@ -58,6 +61,42 @@
 #include "color.hh"
 
 #include <algorithm>
+#include <chrono>
+
+
+namespace {
+
+AudioTick::TickState CreditTick;
+
+
+int64_t Credit_Tick_Clock_Us(void)
+{
+	return(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+
+void Start_Due_Credit_Tick(int64_t now_us)
+{
+	if (!AudioTick::Take_Due(CreditTick, now_us)) {
+		return;
+	}
+	int const kind = CreditTick.Up ? 0 : 1;
+	if (Rule != NULL && kind < Rule->CreditTicks.Count()) {
+		Sound_Effect(VocType(Rule->CreditTicks[kind]), .5f * Options.EffectsIncome);
+	}
+}
+
+}
+
+
+/// <summary>
+/// Starts a money tick that is owed but was held back by the tick interval. Called from the
+/// frame-wait loop so the ticks keep an even spacing between frames.
+/// </summary>
+void Credit_Tick_Service(void)
+{
+	Start_Due_Credit_Tick(Credit_Tick_Clock_Us());
+}
 
 
 /***********************************************************************************************
@@ -114,20 +153,22 @@ void CreditClass::Graphic_Logic(bool forced)
 		**	Play a sound effect when the money display changes, but only if a sound
 		**	effect was requested.
 		*/
+		int64_t const now_us = Credit_Tick_Clock_Us();
 		if (IsAudible) {
-			if (IsUp) {
-				Sound_Effect(VocType(Rule->CreditTicks[0]), .5);
-			} else  {
-				Sound_Effect(VocType(Rule->CreditTicks[1]), .5);
-			}
+			AudioTick::Note_Step(CreditTick, IsUp, now_us);
 		}
+		Start_Due_Credit_Tick(now_us);
 
 		/*
 		**	Display the new current value.
 		*/
 		TabClass::Draw_Credits_Tab();
 
-		if (PlayerPtr->IsObserver) {
+		if (Hud_Active()) {
+			/*
+			**	The v2 HUD draws the credits and the objective time limit itself.
+			*/
+		} else if (PlayerPtr->IsObserver) {
 			int hours = Current / 3600;
 			int minutes = (Current / 60) % 60;
 			int seconds = Current % 60;
@@ -150,33 +191,30 @@ void CreditClass::Graphic_Logic(bool forced)
 			/*
 			**	Speak mission timer reminders.
 			*/
+			//	A redraw can skip the exact tick of a minute mark, so the reminder fires when the timer
+			//	crosses it; a jump of more than half a minute (a new scenario, a loaded save or a
+			//	trigger cutting the timer) only primes the comparison.
+			static const struct { int Minutes; VoxType Vox; } marks[] = {
+				{1, VOX_TIME_1}, {2, VOX_TIME_2}, {3, VOX_TIME_3}, {4, VOX_TIME_4},
+				{5, VOX_TIME_5}, {10, VOX_TIME_10}, {20, VOX_TIME_20}
+			};
+			static int last_timer = -1;
+			int timer_now = (int)Scen->MissionTimer;
 			VoxType vox = VOX_NONE;
-			switch ((int)Scen->MissionTimer) {
-				case (1 * TICKS_PER_MINUTE):
-					vox = VOX_TIME_1;
-					break;
-				case (2 * TICKS_PER_MINUTE):
-					vox = VOX_TIME_2;
-					break;
-				case (3 * TICKS_PER_MINUTE):
-					vox = VOX_TIME_3;
-					break;
-				case (4 * TICKS_PER_MINUTE):
-					vox = VOX_TIME_4;
-					break;
-				case (5 * TICKS_PER_MINUTE):
-					vox = VOX_TIME_5;
-					break;
-				case (10 * TICKS_PER_MINUTE):
-					vox = VOX_TIME_10;
-					break;
-				case (20 * TICKS_PER_MINUTE):
-					vox = VOX_TIME_20;
-					break;
+			if (last_timer >= 0 && timer_now <= last_timer && last_timer - timer_now <= TICKS_PER_MINUTE / 2) {
+				for (int m = 0; m < (int)(sizeof(marks) / sizeof(marks[0])); m++) {
+					int mark = marks[m].Minutes * TICKS_PER_MINUTE;
+					if (last_timer > mark && timer_now <= mark) {
+						vox = marks[m].Vox;
+						break;
+					}
+				}
 			}
+			last_timer = timer_now;
 			if (vox != VOX_NONE) {
 				Speak(vox);
 				Map.FlasherTimer = 7;
+				Hud_Timer_Flash();
 			}
 		}
 

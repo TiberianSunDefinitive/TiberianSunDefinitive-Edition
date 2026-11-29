@@ -22,6 +22,7 @@
 #include <vector>
 
 template<class T> class DynamicVectorClass;
+namespace ShroudSync { struct Band; }
 class CellClass;
 class Cell;
 class ShadowControlClass;
@@ -150,6 +151,10 @@ class Tactical : public AbstractClass
 		Point2D Get_Relative_Tactical_Position(void);
 
 		void Tactical_Position_Limits(Point2D & minimum, Point2D & maximum);
+		Rect Play_Area_World_Rect(void) const;
+		Rect Play_Area_Screen_Rect(void) const;
+		Rect Edge_Box_Screen_Rect(void) const;
+		bool View_Shows_Whole_Map(void);
 		bool Clamp_To_Tactical_Rect(Point2D & pixel);
 		Point2D Clamp_Pixel_To_Tactical(Point2D const & pixel);
 
@@ -188,6 +193,7 @@ class Tactical : public AbstractClass
 		void Wipe_Depth(bool fullredraw, int xoff, int yoff, Rect const & cliprect);
 		void Render_Tiles(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw);
 		void Render_Tile_Shadows(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw);
+		void Render_Tiberium_Radiance(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw);
 		void Render_Overlays(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw);
 		void Render_Fogged_Objects(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw);
 		void Render_Shroud(Rect const & xpanrect, Rect const & ypanrect, Rect const & cliprect, bool fullredraw);
@@ -195,14 +201,20 @@ class Tactical : public AbstractClass
 		void Render_Terrain(Rect const & xpanrect, Rect const & ypanrect, bool fullredraw);
 		void Render_Outside_Map(Surface & surface);
 		void Render(Surface & surface, bool fullredraw, int drawpass);
+		bool Render_Snapshot(Rect const & area, Surface & surface);
+		void Flash_Visual_Mode_Banner(char const * message);
 		bool Blit_Tiles(void);
 
 		/*
 		 * Map and object drawing.
 		 */
 		virtual bool Draw_3D_Line(Coord const & coord1, Coord const & coord2, int color, bool write_depth);
+		void Draw_Tiberium_Radiance(Rect const & area);
 		void Draw_Overlays(Rect const & area);
-		void Draw_Shroud(Rect const & area);
+		void Draw_Shroud(Rect const & area, bool alpha_is_neutral = false);
+		void Sync_Shroud_Frames(Rect const & area);
+		ShroudSync::Band Shroud_Band(Rect const & area);
+		int Scan_Max_Cover_Rise(void);
 		void Draw_Tiles(Rect const & area, Rect const & cliprect);
 		void Draw_Tile_Shadows(Rect const & area, Rect const & cliprect);
 		void Draw_Tiles(Cell const & cell, Rect const & cliprect);
@@ -391,6 +403,9 @@ class Tactical : public AbstractClass
 		int WaypointAnimCounter;
 		CDTimerClass<SystemTimerClass> WaypointAnimTimer;
 
+		int VisualModeBannerTimer;
+		char VisualModeBannerText[128];
+
 		/*
 		 * This is the forward isometric projection, built at construction from a 60 degree
 		 * tilt, a 45 degree rotation and the tile-to-cell scale. The forward conversions work
@@ -420,8 +435,23 @@ class Tactical : public AbstractClass
 };
 
 
+/*
+ * Render-only: the share of its window and lamp glow a structure gives this light frame, 0 .. 1
+ * (0 when dark, under construction, not shown, or with the "Building lights at night" option off).
+ * Defined in tactical.cpp; building animations (anim.cpp) take their owner's.
+ */
+class BuildingClass;
+float Gpu_Building_Glow_Level(BuildingClass const * b);
+
 #ifdef _DEBUG
 extern bool DrawOccupierLinks;
 extern bool OccupationBitPrint;
 extern bool PassabilityPrint;
 #endif
+
+/*
+ * Benchmark-only switch for the Phase 1 byte-identical render optimisations. Always true in
+ * normal play; SPAWN.INI [Benchmark] Phase1Opt=no clears it so one build can produce the
+ * baseline frames for checksum comparison. Defined in tactical.cpp.
+ */
+extern bool Phase1_Optimisations;

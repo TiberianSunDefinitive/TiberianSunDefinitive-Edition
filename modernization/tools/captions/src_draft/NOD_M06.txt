@@ -1,0 +1,24 @@
+# NOD_M06  (78.4s)  sources: MOVIES02/NOD_M06.VQA
+0.00 3.06 | | The ship is immobilized, sir. Vega's men are ready to blow down the sinkhole.
+3.40 4.28 | | And the Tacitus?
+4.76 6.76 | | There's no sign of the object which you describe, sir.
+7.38 9.86 | | The Tacitus is the source, Slavik.
+10.58 13.64 | | Its Tiberium secrets can make or break empires.
+14.64 15.24 | | Find it.
+15.74 17.08 | | Locate that Tacitus soldier.
+17.36 19.18 | | or  ## only heard by large_novad_f
+18.90 21.02 | | Or I will bury your team in that hole.
+21.48 22.12 | | Yes, sir.
+23.30 24.92 | | Hang on, sir. There's movement here.
+33.56 34.92 | | Cabal, replay.
+36.95 37.51 | | Detail.
+40.40 41.04 | | Frame forward.
+43.92 44.50 | | cycle
+46.56 47.00 | | Freeze.
+47.92 49.16 | | Extrapolate for missing data.
+56.63 57.29 | | Mew tubes.
+#     alt large_novad_f: Mutants.
+61.30 61.88 | | Cabal.
+65.36 66.38 | | How do we find her?
+67.24 75.22 | | Probability suggests she will return to the GTI medical colony near Provo, or enter the Underground Railroad here, near New Detroit.
+75.54 77.72 | | The decision is yours, Commander Slavik.

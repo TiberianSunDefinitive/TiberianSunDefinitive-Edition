@@ -1,0 +1,3 @@
+# KILL_GDI  (20.5s)  sources: MOVIES02/KILL_GDI.VQA
+0.00 6.92 | | Thank you for  ## low-confidence 0.02
+# dropped (hallucination): 7.98 17.20 Thanks for watching!

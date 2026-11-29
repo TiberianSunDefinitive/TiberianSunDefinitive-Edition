@@ -13,3 +13,5 @@ The cost is unused space, and it can be a lot of it. A 640 by 400 picture in a 1
 This applies only while the picture is being enlarged. A window smaller than the rendering resolution shrinks the picture as usual, since rounding down there would leave nothing to show.
 
 [`ScaleMode`](/keys/scalemode/) chooses how the picture is filtered. Its `PixelArt` setting already keeps pixels sharp at fractional sizes, so switching this on as well is only needed when exactly equal pixels matter more than window space.
+
+The display options screen has a checkbox for this setting. Confirming the dialog applies it at once.

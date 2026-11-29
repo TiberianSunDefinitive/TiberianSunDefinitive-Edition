@@ -1,0 +1,76 @@
+@@ INTR0
+# GDI intro (INTRO.VQA on the GDI disc, MOVIES01.MIX; the game names it INTR0)
+16.70 18.70 | Base commander | This is Base Commander Tau reporting.  ## name heard as "Tau" (large model) and "Ace ... Tau" (small model)
+18.90 22.50 | Base commander | A number of enemy craft are hitting us all over the place.
+23.20 25.10 | Base commander | They've cut us by surprise. We're severely outnumbered.
+28.70 30.90 | Base commander | All GDI forces have been destroyed.
+31.30 33.80 | Base commander | Repeat, send reinforcements right away.
+34.00 35.14 | Base commander | God damn it.
+35.92 37.10 | Solomon | Makes no sense.  ## speakers in this scene are inferred
+38.26 39.62 | Solomon | Hot spots everywhere.
+40.90 42.50 | | And why Southwest Sector 9?  ## second review: prompt-free passes and forced scoring favour "And why Southwest Sector 9?" well over the earlier "Why is Southwest set at 9?"; speaker (Solomon?) not identified
+43.20 44.92 | | Someone's jamming the secure channel, sir.
+45.90 48.88 | | You'll come for the sunshine, but you'll stay for the people.  ## heard as "He'll come ... he'll stay for the meteor" in one pass
+49.10 51.26 | Solomon | What the hell is this? It's not possible!
+52.94 53.80 | Solomon | Punch up the main screen!
+56.18 58.84 | Kane | If I am cut, do I not bleed?
+61.50 66.26 | Kane | It would be a sad error in judgment, General Solomon, to mistake me for a corpse.
+66.42 70.32 | Solomon | My judgment is sound, Kane. And I'm not afraid of ghosts, or you.
+71.26 72.28 | Kane | Perhaps you should be.
+73.33 76.83 | Kane | I've seen the future. Our Tiberian future.
+77.31 81.99 | Kane | And as you watch this battle just beginning to unfold, I've already seen the final act.
+82.49 85.40 | Kane | It is my destiny to lead the way for all mankind.
+85.60 87.21 | Solomon | Mankind has forgotten you, Kane.
+90.68 92.54 | | Signal, sir. He's in the southwest.
+94.58 95.76 | Solomon | Get me McNeil.
+105.56 107.50 | McNeil | Hello, Recon. What's the intel up ahead?
+115.60 117.40 | | Chandra, you son of a bitch.  ## speaker unclear
+119.20 121.28 | | Solomon needs you for the X-Wing.  ## second review: "X-Wing" is still what large-v3 hears ("ex-way" from distil-large-v3); "for the X-Wing" scores above "Go to the X-Wing", and "for the briefing" / "on the bridge" score far worse; wording unconfirmed
+130.00 133.00 | | ## second review: possible further speech near 130 s (heard as "For the X-Wing" / "Police for the air"); not captioned
+136.30 138.20 | EVA | General Solomon on secure channel 4.
+140.30 141.50 | Solomon | Good to see you again, Mac.
+142.60 144.06 | Solomon | I wish it were under better circumstances.
+145.80 147.22 | McNeil | It's a light show, all right.
+147.56 148.50 | Solomon | It's more than that.
+149.46 150.20 | Solomon | It's Kane.
+150.72 151.20 | McNeil | Sir?
+151.58 154.40 | Solomon | We lost contact with Phoenix at 0800 Zulu.
+154.92 156.96 | Solomon | I'm not losing that base, Mac.
+157.90 161.24 | Solomon | I'll give you a squad of our best jump troopers to clear the way for your arrival.
+162.50 163.30 | Solomon | Good luck, Commander.
+164.66 165.50 | | The game's afoot.
+168.34 169.12 | | Let's kick some ass.
+
+@@ GDI_FINL
+# GDI ending
+1.04 1.80 | McNeil | Let her go!
+2.30 3.80 | Kane | Still giving orders, Commander?
+4.21 6.55 | Kane | You really should learn to pay attention!  ## second review: was "I really should"; "You" (or "He") scores well above "I" on both models
+7.35 9.65 | Kane | I have your mutant, and I have your world.  ## "world" heard as "wolf" / "worm" on other passes
+10.23 12.60 | Umagon | Kill him! Forget about me!
+13.31 14.53 | Umagon | Don't let him win!
+16.50 17.90 | Kane | Your mission's grounded.  ## second review: was "Your missiles are grounded"; both models score "Your mission's grounded" clearly higher; still unconfirmed
+18.26 18.66 | Kane | It's over.
+19.08 20.46 | Kane | You're only delaying the inevitable.
+21.68 22.90 | Kane | I have the Tacitus.
+23.46 24.74 | Kane | I am invincible.
+26.80 34.80 | Kane | The Tacitus told me of Tiberium missiles, of invulnerable flying ships, of real-time genetic mutation.
+36.12 36.90 | Kane | More than alien.
+37.46 38.46 | Kane | More than human.
+39.14 41.74 | Kane | The next step in our evolution as a species.
+42.60 44.08 | McNeil | You're not God, Kane.
+45.39 46.80 | Kane | No. I'm not God.
+47.38 49.71 | Kane | But I'm a close second.
+60.70 62.12 | Kane | I am the future.
+64.53 66.19 | Kane | The Tiberian sun has risen!
+76.12 77.24 | McNeil | Not in my world!
+87.60 88.18 | | That's an order.  ## speaker unclear
+108.00 108.84 | | Will it work?  ## speakers in this exchange are unclear
+109.60 111.30 | | Might. Might also kill her.
+111.71 112.77 | | We have to test it.
+113.54 115.00 | | I could save my people.  ## second review: was "It could"; 7 of 8 prompt-free passes and forced scoring hear "I could"; speaker (Umagon?) not identified
+117.96 119.08 | | If this is a...
+119.08 120.32 | | If I...
+121.60 122.60 | Umagon | Thanks, Mac.  ## speaker: Umagon?
+151.60 152.88 | McNeil | I love to win.  ## heard as "I don't love to win" in one pass; echoes GDI_M06
+156.82 158.30 | Umagon | Not bad for a blunt.

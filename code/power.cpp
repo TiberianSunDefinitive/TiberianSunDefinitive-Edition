@@ -56,6 +56,7 @@
 #include "draw.h"
 #include "globals.h"
 #include "house.h"
+#include "hud.h"
 #include "language/language.h"
 #include "mixfile.h"
 #include "savestream.h"
@@ -230,11 +231,29 @@ int PowerClass::Desired_Power_Height(void)
 		}
 	}
 
-	int empty_pips = (400.0 / ((drain + power) + 400.0) * max_pips);
-	empty_pips = std::max(empty_pips, 0);
-	empty_pips = std::min(empty_pips, max_pips - 1);
+	/*
+	**	The bar's fill is a fraction of the pip count the stock sidebar would have at this
+	**	resolution, so each pip stands for the same amount of power as in the original. The
+	**	tab row can cost the strips (and so the bar) one cameo row; when it does, the extra
+	**	pips the stock bar would have had at the top are simply not drawn.
+	*/
+	int ref_pips = std::max(Reference_Power_Height(), max_pips);
 
-	return(max_pips - empty_pips);
+	int empty_pips = (400.0 / ((drain + power) + 400.0) * ref_pips);
+	empty_pips = std::max(empty_pips, 0);
+	empty_pips = std::min(empty_pips, ref_pips - 1);
+
+	return(std::max(1, std::min(ref_pips - empty_pips, max_pips)));
+}
+
+
+/// <summary>
+/// Fetches the pip count the stock (tab-less) power bar would have at the current sidebar
+/// size. It sets the power-per-pip scale; Max_Power_Height is what is actually drawn.
+/// </summary>
+int PowerClass::Reference_Power_Height(void)
+{
+	return(SidebarClass::StripClass::SideBarGeneralEnums::OBJECT_HEIGHT * Map.Stock_Max_Visible() / POWER_PIP_HEIGHT);
 }
 
 
@@ -351,7 +370,9 @@ void PowerClass::Draw_It(bool complete)
 	if (complete || IsToRedraw) {
 		BStart(BENCH_POWER);
 
-		if (Map.IsSidebarActive) {
+		if (Hud_Active()) {
+			IsToRedraw = false;		// The v2 HUD shows the power figures itself.
+		} else if (Map.IsSidebarActive) {
 			IsToRedraw = false;
 			Map.IsToBlitSidebar = true;
 

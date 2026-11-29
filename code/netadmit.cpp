@@ -102,7 +102,8 @@ namespace NetAdmission
 		bool const ack_has_payload = result.Code == static_cast<std::uint8_t>(PacketCode::ACK) && !result.Payload.empty();
 		bool const data_has_no_payload =
 			(result.Code == static_cast<std::uint8_t>(PacketCode::DATA_ACK)
-				|| result.Code == static_cast<std::uint8_t>(PacketCode::DATA_NOACK))
+				|| result.Code == static_cast<std::uint8_t>(PacketCode::DATA_NOACK)
+				|| result.Code == static_cast<std::uint8_t>(PacketCode::BUNDLE))
 			&& result.Payload.empty();
 		if (ack_has_payload || data_has_no_payload) {
 			result.Payload = {};

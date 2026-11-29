@@ -1,0 +1,13 @@
+; Chem Spray Infantry weapon (firestrm.ini [ChemSpray] carries the same values and wins)
+; Short-range green liquid stream: UseFireParticles draws ChemSpraySys (green flamethrower jet),
+; the instant Invisible hit applies the Chemical warhead (damage + CHEMSPLT green splash).
+[ChemSpray]
+Damage=30
+ROF=30
+Range=3
+Projectile=Invisible
+Speed=100
+Warhead=Chemical
+Report=FLAMTNK1
+UseFireParticles=yes
+AttachedParticleSystem=ChemSpraySys

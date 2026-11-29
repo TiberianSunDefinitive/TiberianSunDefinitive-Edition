@@ -1,0 +1,41 @@
+# FSNODM01  (128.0s)  sources: MOVIES03/FSNODM01.VQA
+1.68 4.16 | | What is the meaning of this conference, Slavik?
+4.70 6.54 | | The decision has been made.
+7.78 12.38 | | Gentlemen, with the disappearance of Kane, the Inner Circle must stand united before the Brotherhood.  ## low-confidence 0.20
+12.90 16.40 | | That means a new leader must be chosen until the return of Kane.
+16.86 18.94 | | Our decision is final, Slavik.
+19.38 23.58 | | We of the Inner Circle have... I stand here before you, the leader of the Black Hand of Nod.
+24.32 24.84 | | Watch.
+24.84 26.00 | | and  ## only heard by large_novad_f
+25.94 26.64 | | and judge wisely.
+#     alt large_novad_f: judge wisely.
+40.08 40.94 | | You were saying, gentlemen?
+43.56 46.72 | | What do you want, Slavik? Don't pander to this madman.
+48.02 50.70 | | We are the Heirs of Nod.
+52.00 55.24 | | Slavik has proven time and again that he can - Be careful of the next words you say, Marzak.  ## low-confidence 0.25
+56.50 57.94 | | It would sadden me to lose your support.
+58.90 59.46 | | Gentlemen,  ## only heard by large_novad_f
+59.75 60.89 | | Gentlemen, we are the Brotherhood.
+61.84 62.86 | | We must stand together.
+64.26 65.94 | | This is how Cain would have decreed.
+67.12 70.10 | | Your murderous tendencies solve nothing, Slavic.
+70.91 72.90 | | There is no brotherhood without a leader.
+73.82 74.38 | | And  ## only heard by large_novad_f
+74.26 75.84 | | And you are not that leader.
+81.91 84.09 | | Your recent assignments have gained you a promotion, Commander.
+88.06 88.72 | | As you can see,
+88.88 90.46 | | there  ## only heard by large_novad_f
+90.20 95.00 | | There are those who have forgotten the code of the Brotherhood, and they gain in numbers fracturing the heart of Nod.
+97.04 98.62 | | The men you killed today are just a handful.
+100.31 101.11 | | We need order.
+102.10 102.62 | | Cabal
+104.08 105.62 | | The Brotherhood needs Cabal.
+106.38 107.72 | | Cabal is order.
+109.56 110.52 | | Kabbalah is the hand of Cain.
+#     alt large_novad_f: Cabal is the Hand of Cain.
+112.34 113.28 | | Cabal's data core.
+114.36 116.36 | | Much like our brotherhood has been fractured.
+118.75 120.75 | | infiltrate the GDI base at the Cairo site.
+120.92 122.28 | | and  ## only heard by large_novad_f
+122.04 123.24 | | and recover Cabal's core.
+124.16 124.76 | | Now go.

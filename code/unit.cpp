@@ -109,6 +109,10 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "_weapon.h"
+#include "achievements.h"
+#include "aifix.h"
+#include "rulegate.h"
 #include "aircraft.h"
 #include "airctype.h"
 #include "anim.h"
@@ -119,14 +123,24 @@
 #include "builtype.h"
 #include "bullet.h"
 #include "bullettype.h"
+#include "ccfile.h"
 #include "ccrand.h"
 #include "cell.h"
 #include "combat.h"
+#include "commandeerpick.h"
 #include "conquer.h"
 #include "draw.h"
 #include "fog.h"
+#include "gpusprite.h"
+#include "gpuvoxel.h"
+#include "voxdrsys.h"
+#include "depotwait.h"
+#include "harvwait.h"
 #include "house.h"
+#include "horde.h"
 #include "houstype.h"
+#include "hoverfx.h"
+#include "idleanim.h"
 #include "ilocos.h"
 #include "incdec.h"
 #include "infantry.h"
@@ -142,17 +156,24 @@
 #include "overtype.h"
 #include "partsys.h"
 #include "revent.h"
+#include "reversemove.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scheme.h"
 #include "session.h"
 #include "shapeset.h"
+#include "suprtype.h"
+#include "super.h"
 #include "sun.h"
 #include "swizzle.h"
 #include "tactical.h"
 #include "tag.h"
 #include "tagtype.h"
+#include "gamemode.h"
+#include "taskforc.h"
 #include "team.h"
+#include "teamtype.h"
+#include "tertiary.h"
 #include "tiberium.h"
 #include "tracker.h"
 #include "tube.h"
@@ -165,6 +186,11 @@
 #include "bench.hh"
 #include "color.hh"
 #include "tube.hh"
+
+#include "spritefx.h"
+#include "unitchatter.h"
+#include "voxel.h"
+#include "voxtc.h"
 
 #include <algorithm>
 #include <vector>
@@ -213,10 +239,14 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 	FiringSyncDelay(-1),
 	VisceroidFacing(FACING_NONE),
 	DeathCounter(-1),
+	HarvesterDockID(0),
+	CommandeeredFrom(HOUSE_NONE),
 	FollowingMe(NULL),
 	IsFollowing(false),
 	IsCompositingToEightBitSurface(false),
-	Charge(0)
+	Charge(0),
+	IFVMode(0),
+	TurretIndex(0)
 {
 	Create_ID();
 	Units.Add(this);
@@ -503,6 +533,10 @@ void UnitClass::AI(void)
 	}
 	BASECLASS::AI();
 
+	if (Class != NULL && (Class->IsGunner || Class->IFVMode != 0 || Class->IniName == "FV")) {
+		Update_Gunner_Weapon();
+	}
+
 	if (IsSinking) {
 		static Coord _sink_coords[] = {
 			Coord( 0, -1, 0),
@@ -527,6 +561,10 @@ void UnitClass::AI(void)
 	}
 
 	if (!IsActive) {
+		return;
+	}
+
+	if (SuperClass::Support_Loaner_AI(this)) {
 		return;
 	}
 
@@ -612,7 +650,7 @@ void UnitClass::AI(void)
 
 	if ((unsigned)Frame % 16 == 0) {
 		if ((CurrentMission == MISSION_GUARD_AREA || CurrentMission ==  MISSION_GUARD) && !House->Is_Human_Player() && MissionQueue == MISSION_NONE) {
-			if (Strength < Class->MaxStrength && (ArchiveTarget == NULL || CurrentMission == MISSION_GUARD_AREA) && !Class->IsToHarvest && !Class->IsToVeinHarvest) {
+			if (Strength < Class->MaxStrength && (ArchiveTarget == NULL || CurrentMission == MISSION_GUARD_AREA) && !Class->IsToHarvest && !Class->IsToVeinHarvest && !IsHoldingHill) {
 				BuildingClass * repair = Find_Unit_Repair_Facility(House, this);
 				if (repair != NULL) {
 					if (ArchiveTarget == NULL) {
@@ -682,13 +720,28 @@ void UnitClass::Rotation_AI(void)
 				}
 			} else {
 				if (TarCom == NULL) {
-					if (NavCom == NULL) {
+					// A reversing unit keeps its turret over the hull, toward what it backs away from.
+					if (NavCom == NULL || Is_Reversing()) {
 						SecondaryFacing.Set_Desired(PrimaryFacing.Current());
 					} else {
 						SecondaryFacing.Set_Desired(Direction(NavCom));
 					}
 				}
 			}
+		}
+	}
+
+	// TurretArc: the turret stays within its arc of the hull and is carried round when the hull turns past it.
+	if (Class->TurretArc > 0 && Class->IsTurretEquipped && !Class->IsRadarEquipped) {
+		int const arc = ReverseMove::Arc_From_Degrees(Class->TurretArc);
+		int const hull = PrimaryFacing.Current().Facing;
+		int const want = std::clamp<int>(static_cast<short>(SecondaryFacing.Desired().Facing - hull), -arc, arc);
+		int const now = static_cast<short>(SecondaryFacing.Current().Facing - hull);
+		if (now > arc || now < -arc) {
+			SecondaryFacing.Set(DirType(hull + std::clamp(now, -arc, arc)));
+		}
+		if (static_cast<short>(SecondaryFacing.Desired().Facing - hull) != want) {
+			SecondaryFacing.Set_Desired(DirType(hull + want));
 		}
 	}
 }
@@ -857,7 +910,7 @@ void UnitClass::Firing_AI(void)
 					Set_Rate(5);
 				}
 
-				if (primary != 1) {
+				if (primary != 1 && primary != TertiaryWeapon::Slot) {
 					WeaponTypeClass const * weap = Get_Class_Weapon_Data(primary)->Weapon;
 					if (weap != NULL) {
 						int burst = BurstIndex % weap->Burst;
@@ -886,6 +939,19 @@ void UnitClass::Firing_AI(void)
 					if (NavCom == NULL && !Locomotion->Is_Moving()) {
 						PrimaryFacing.Set_Desired(Direction(TarCom));
 						SecondaryFacing.Set_Desired(PrimaryFacing.Desired());
+					} else if (Is_Reversing() || Fires_On_Route()) {
+						// A fixed gun on a reverse or a route never turns to its target, so one that left the arc is dropped for another.
+						IsFiring = false;
+						Assign_Target(NULL);
+					}
+				} else if (Class->TurretArc > 0 && !ReverseMove::In_Arc(PrimaryFacing.Current().Facing, Direction(TarCom).Facing, ReverseMove::Arc_From_Degrees(Class->TurretArc))) {
+					// Outside the turret's arc: a stopped vehicle turns its hull; one on a route drops the target, as a fixed gun does.
+					SecondaryFacing.Set_Desired(Direction(TarCom));
+					if (NavCom == NULL && !Locomotion->Is_Moving()) {
+						PrimaryFacing.Set_Desired(Direction(TarCom));
+					} else if (Is_Reversing() || Fires_On_Route()) {
+						IsFiring = false;
+						Assign_Target(NULL);
 					}
 				} else {
 					SecondaryFacing.Set_Desired(Direction(TarCom));
@@ -898,6 +964,19 @@ void UnitClass::Firing_AI(void)
 				break;
 
 			case FIRE_RANGE:
+				/*
+				**	MoveDropsTarget (Definitive rules): a player's vehicle on a move order only shoots
+				**	at targets of opportunity; once the target is out of range it is dropped instead
+				**	of chased, so the move order is never hijacked.
+				*/
+				if ((Rule->MoveDropsTarget && Mission == MISSION_MOVE && House->Is_Human_Player() && MissionQueue != MISSION_ATTACK)
+					|| (Mission != MISSION_MOVE && Fires_On_Route())) {
+					IsFiring = false;
+					Assign_Target(NULL);
+					break;
+				}
+				[[fallthrough]];
+
 			case FIRE_MUST_DEPLOY:
 				IsFiring = false;
 				Approach_Target();
@@ -1037,7 +1116,7 @@ void UnitClass::Jellyfish_AI(void)
 						}
 					}
 					if (attacked) {
-						Sound_Effect((VocType)weapon->Sound.Pick(Scen->RandomNumber));
+						Sound_Effect((VocType)weapon->Sound.Pick(Scen->RandomNumber), Center_Coord(), WORLD_LIFEFORM);
 					}
 				}
 			}
@@ -1111,9 +1190,26 @@ void UnitClass::Jellyfish_AI(void)
  * HISTORY:                                                                                    *
  *   05/22/1994 JLB : Created.                                                                 *
  *=============================================================================================*/
-RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType message, int & param)
+RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType message, intptr_t & param)
 {
 	switch (message) {
+
+		/*
+		**	Red Alert 2 style: a harvester set down by a carryall goes back to work by itself.
+		*/
+		case RADIO_UNTETHER:
+			if (Rule->IsHarvesterAutoSeek && Class->IsToHarvest && !IsInLimbo && from != NULL &&
+				(Mission == MISSION_SLEEP || MissionQueue == MISSION_SLEEP)) {
+				AircraftClass * carrier = dynamic_cast<AircraftClass *>(from);
+				if (carrier != NULL && carrier->Class->IsCarryall) {
+					RadioMessageType result = BASECLASS::Receive_Message(from, message, param);
+					Assign_Destination(NULL);
+					Assign_Mission(MISSION_HARVEST);
+					Commence();
+					return(result);
+				}
+			}
+			break;
 
 		case RADIO_WANT_RIDE:
 			if (!Map[Destination_Coord()].IsUnderBridge || Is_Moving_Onto_Bridge()) {
@@ -1186,6 +1282,7 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 			if (Cargo.How_Many() == Class->Max_Passengers()) {
 				APC_Close_Door();
 			}
+			Update_Gunner_Weapon();
 			return(RADIO_ATTACH);
 
 		/*
@@ -1248,7 +1345,7 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 						**	already at the staging location, then tell it to move onto the transport
 						**	directly.
 						*/
-						param = (int)this;
+						param = (intptr_t)this;
 						if (Transmit_Message(RADIO_MOVE_HERE, param, from) != RADIO_ROGER) {
 							Transmit_Message(RADIO_OVER_OUT, from);
 						}
@@ -1483,7 +1580,8 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 			InfantryClass * i = NULL;
 
 			if (EnteredByInfType == INFANTRY_NONE) {
-				if (!no_crew && Class->IsCrew && Class->Max_Passengers() == 0) {
+				// A commandeered vehicle's only crew is the driver in its cargo hold, who has got out or died above.
+				if (!no_crew && Class->IsCrew && Class->Max_Passengers() == 0 && CommandeeredFrom == HOUSE_NONE) {
 					if (Rule->CrewEscape > Random_Double(0.0, 1.0)) {
 						if (EnteredByInfType != INFANTRY_NONE) {
 							make_infiltrator = true;
@@ -1544,7 +1642,7 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 
 	} else {
 
-		if (res != RESULT_NONE) {
+		if (res != RESULT_NONE && source != NULL) {
 			if (Class->IsToHarvest && House == PlayerPtr) {
 				if (Submit_Radar_Event(RADAREVENT_HARVESTER_ATTACKED, Destination_Coord().As_Cell())) {
 					Speak(VOX_HARVESTER_UNDER_ATTACK);
@@ -1703,6 +1801,8 @@ bool UnitClass::Active_Click_With(ActionType action, Cell const & cell, bool is_
  *   06/03/1994 JLB : Fixed to handle non-combat vehicles.                                     *
  *   06/18/1995 JLB : Allows a harvester to stop harvesting.                                   *
  *=============================================================================================*/
+static bool Harvester_Is_Dock_Type(UnitClass const * unit, BuildingTypeClass const * type);
+
 bool UnitClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 {
 	MissionType	order = MISSION_GUARD;
@@ -1717,6 +1817,48 @@ bool UnitClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 		Transmit_Message(RADIO_OVER_OUT);
 	}
 
+	/*
+	**	A harvester whose attempt to dock at a refinery failed (the refinery lost power, was
+	**	sold or destroyed, or would not take it) goes back to the harvest mission, which picks
+	**	a dock again and queues for it, instead of driving on to its last waypoint (the dock
+	**	pad or its waiting spot) and then standing guard there. Only an enter mission aimed
+	**	at a refinery counts, so moves ordered by the player are unaffected.
+	*/
+	if ((Class->IsToHarvest || Class->IsToVeinHarvest) && Mission == MISSION_ENTER && MissionQueue == MISSION_NONE &&
+		!In_Radio_Contact() && (Rule->IsHarvesterAutoSeek || Rule->HarvesterQueuePenalty > 0)) {
+		/*
+		**	The building being entered is the one the harvester is heading for (or onto), or
+		**	the one it was told to wait for. Without either, the refinery it chose to dock at
+		**	(HarvesterDockID) says this was a refinery approach. Any other building (a repair
+		**	depot, say) keeps the normal idle handling.
+		*/
+		BuildingClass * target = NULL;
+		if (NavCom != NULL) {
+			target = dynamic_cast<BuildingClass *>(NavCom);
+			if (target == NULL && Is_Target_Cell(NavCom) && NavCom != &BlubCell) {
+				target = static_cast<CellClass *>(NavCom)->Cell_Building();
+			}
+		}
+		if (target == NULL && ArchiveTarget != NULL) {
+			target = dynamic_cast<BuildingClass *>(ArchiveTarget);
+		}
+		bool dock_target;
+		if (target != NULL) {
+			dock_target = (target->Class != NULL && Harvester_Is_Dock_Type(this, target->Class));
+		} else {
+			dock_target = (HarvesterDockID != 0);
+		}
+		if (dock_target) {
+			if (dynamic_cast<BuildingClass *>(ArchiveTarget) != NULL) {
+				ArchiveTarget = NULL;
+			}
+			Assign_Target(NULL);
+			Assign_Destination(NULL);
+			Assign_Mission(MISSION_HARVEST);
+			return(res);
+		}
+	}
+
 	Handle_Navigation_List();
 	if (NavCom != NULL) {
 		order = MISSION_MOVE;
@@ -1726,7 +1868,12 @@ bool UnitClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 			if (!Is_Weapon_Equipped()) {
 				if (Class->IsToHarvest || Class->IsToVeinHarvest) {
 					if (!In_Radio_Contact() && Mission != MISSION_HARVEST && MissionQueue != MISSION_HARVEST) {
-						if (initial || !House->Is_Human_Player() || Map[Get_Coord()].Land_Type() == (Class->IsToHarvest ? LAND_TIBERIUM : LAND_WEEDS)) {
+						/*
+						**	A harvester that lost its refinery while docking or unloading goes
+						**	back to work by itself (Red Alert 2 style) instead of standing guard.
+						*/
+						bool lost_dock = Rule->IsHarvesterAutoSeek && (Mission == MISSION_ENTER || Mission == MISSION_UNLOAD);
+						if (initial || lost_dock || !House->Is_Human_Player() || Map[Get_Coord()].Land_Type() == (Class->IsToHarvest ? LAND_TIBERIUM : LAND_WEEDS)) {
 							order = MISSION_HARVEST;
 						} else {
 							order = MISSION_GUARD;
@@ -1739,6 +1886,8 @@ bool UnitClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 				} else {
 					if (IsALoaner && Class->Max_Passengers() > 0 && Cargo.Is_Something_Attached() && Team == NULL) {
 						order = MISSION_UNLOAD;
+					} else if (IsALoaner && Team == NULL && SuperWeaponTypeClass::Is_Support_Aircraft(Class)) {
+						order = MISSION_RETREAT;
 					} else {
 						if (!IsDeploying && (CurrentMission != MISSION_UNLOAD || Class->DeploysInto == NULL) && CurrentMission != MISSION_GUARD_AREA) {
 							order = MISSION_GUARD;
@@ -1755,7 +1904,13 @@ bool UnitClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 					return(res);
 				}
 
-				if (House->IQ < Rule->IQGuardArea && !Has_Ability(ABILITY_GUARD_AREA) || Team != NULL) {
+				// The end of a track calls for idle (FootClass::Is_Docked_For_Repair) just as a player's deploy order given on the move starts, and the guard order below would replace it; a deploy that was tried and refused still ends in guard.
+				if (RuleGate::Deploy_Survives_Halt() && House->Is_Human_Player() && Class->DeploysInto != NULL
+					&& (MissionQueue == MISSION_UNLOAD || (CurrentMission == MISSION_UNLOAD && (Status < 2 || IsDeploying)))) {
+					return(res);
+				}
+
+				if (House->IQ < Rule->IQGuardArea && !Has_Ability(ABILITY_GUARD_AREA) || Team != NULL || IsHoldingHill) {
 					order = MISSION_GUARD;
 				} else {
 					order = MISSION_GUARD_AREA;
@@ -2049,6 +2204,10 @@ bool UnitClass::Try_To_Deploy(void)
 }
 
 
+// Under the Definitive rules whoever was attacking an absorbed small visceroid turns on the merged adult.
+static inline bool Merged_Visceroid_Keeps_Attackers(void) { return(Rulesets::Is_Definitive()); }
+
+
 /***********************************************************************************************
  * UnitClass::Per_Cell_Process -- Performs operations necessary on a per cell basis.           *
  *                                                                                             *
@@ -2092,7 +2251,14 @@ void UnitClass::Per_Cell_Process(PCPType why)
 					if (Center_Coord().As_Cell() == NavCom->Center_Coord().As_Cell()) {
 						unit->Class = const_cast<UnitTypeClass *>(Rule->LargeVisceroid);
 						unit->Strength = unit->Class->MaxStrength;
+						Achievements_Note_Visceroid(unit->Center_Coord());
 						Map[unit->LastAdjacencyCell].Adjust_Threat(unit->Owner(), unit->Risk());
+						// Attackers of the absorbed visceroid carry on against the merged adult.
+						for (int i = 0; Merged_Visceroid_Keeps_Attackers() && i < Technos.Count(); i++) {
+							if (Technos[i]->TarCom == this && Technos[i] != unit) {
+								Technos[i]->Assign_Target(unit);
+							}
+						}
 						Delete_Me();
 						BEnd(BENCH_PCP);
 						return;
@@ -2187,7 +2353,26 @@ void UnitClass::Per_Cell_Process(PCPType why)
 				TechnoClass * contact = Contact_With_Whom();
 				if (arrived || contact == NULL || contact->RTTI != RTTI_BUILDING || !static_cast<BuildingClass *>(contact)->Class->IsWeaponsFactory || Map[(Coord const &)PositionCoord].Cell_Building() != contact) {
 					RadioMessageType response = Transmit_Message(RADIO_UNLOADED);
-					if (response == RADIO_RUN_AWAY) {
+					BuildingClass * exitfactory = dynamic_cast<BuildingClass *>(contact);
+					if (response != RADIO_NEGATIVE && Rule->IsHarvesterAutoSeek && Class->IsToHarvest &&
+						House->Is_Human_Player() && exitfactory != NULL && exitfactory->Class->IsWeaponsFactory) {
+
+						/*
+						**	Red Alert 2 style: a freshly built harvester goes straight to work for
+						**	the player too. A rally point on Tiberium becomes the field it works;
+						**	any other rally point is ignored.
+						*/
+						AbstractClass * rally = ArchiveTarget;
+						ArchiveTarget = NULL;
+						NavQueue.Clear();
+						if (rally != NULL && Is_Target_Cell(rally) && rally != &BlubCell &&
+							static_cast<CellClass *>(rally)->Land_Type() == LAND_TIBERIUM) {
+							Set_Harvest_Field(static_cast<CellClass *>(rally)->CellID);
+						}
+						Assign_Destination(NULL);
+						Assign_Mission(MISSION_HARVEST);
+						Commence();
+					} else if (response == RADIO_RUN_AWAY) {
 						if (NavCom != NULL && NavCom != Get_Cell_Ptr()) {
 
 							/*
@@ -2326,12 +2511,18 @@ void UnitClass::Per_Cell_Process(PCPType why)
 		CellClass * cellptr = &Map[(Coord const &)PositionCoord];
 		LandType land = cellptr->Land_Type();
 		if (!Locomotion->Is_Moving() && Can_Enter_Cell(cellptr) == MOVE_NO && (!IsOnBridge || !cellptr->IsUnderBridge) && !IsSinking) {
-			new AnimClass(Combat_Anim(Strength, Rule->C4Warhead, land, PositionCoord), PositionCoord, 0, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), Get_Explosion_Z(PositionCoord));
-			int damage = Strength;
-			Combat_Lighting(Center_Coord(), damage, Rule->C4Warhead, false);
-			Take_Damage(damage, 0, Rule->C4Warhead, NULL, true);
-			BEnd(BENCH_PCP);
-			return;
+
+			// A vehicle blocked by a structure, such as a service depot it lost contact with, is sent off the cell instead.
+			if (cellptr->Cell_Building() != NULL) {
+				Scatter(COORD_NONE, true, true);
+			} else {
+				new AnimClass(Combat_Anim(Strength, Rule->C4Warhead, land, PositionCoord), PositionCoord, 0, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZGRAD), Get_Explosion_Z(PositionCoord));
+				int damage = Strength;
+				Combat_Lighting(Center_Coord(), damage, Rule->C4Warhead, false);
+				Take_Damage(damage, 0, Rule->C4Warhead, NULL, true);
+				BEnd(BENCH_PCP);
+				return;
+			}
 		}
 	}
 
@@ -2392,6 +2583,33 @@ bool UnitClass::Render(Rect & rect, bool forced, bool extras_only) const
 
 
 /// <summary>
+/// GPU voxels (gpuvoxel.h): the turret compositor writes each voxel pixel through
+/// EightBitDrawer's translation; the GPU composes the voxel's own index. They are the same
+/// picture while that translation maps no drawn index to transparent: the true-colour image
+/// keeps the voxel's own index, so an index moved onto a duplicate palette entry (the game
+/// palette's placeholder entries) changes nothing, and only coverage could differ. When it
+/// does not hold, turreted vehicles stay on the CPU path.
+/// </summary>
+static bool Gpu_Compose_Keeps_Coverage(void)
+{
+	bool keeps = false;
+	if (EightBitDrawer != NULL && EightBitDrawer->Bytes_Per_Pixel() == 1) {
+		unsigned char const * xlat = static_cast<unsigned char const *>(EightBitDrawer->Plain_Translator());
+		keeps = xlat != NULL;
+		for (int i = 1; keeps && i < 256; i++) {
+			keeps = xlat[i] != 0;
+		}
+	}
+	static int logged = -1;
+	if (logged != int(keeps)) {
+		logged = int(keeps);
+		DebugString("[GPUVOXEL] turret compositor translation %s: turreted vehicles %s\n", keeps ? "keeps coverage" : "drops an index to transparent", keeps ? "may be drawn on the GPU" : "stay on the CPU path");
+	}
+	return keeps;
+}
+
+
+/// <summary>
 /// Transfers the composed unit image to the destination surface.
 /// This routine is the last step of drawing a turreted vehicle. The image built up on the
 /// scratch surface is blitted out with whatever cloaking or translucency effect the unit's
@@ -2422,31 +2640,40 @@ void UnitClass::Unit_Blit_Voxel(Surface & surface, Point2D drawpoint, Rect clipr
 		}
 	}
 
+	if (Visual_Character() == VISUAL_HIDDEN) {
+		return;
+	}
+
+	ConvertClass * converter = Object_Converter();
+	if (converter == NULL) {
+		return;
+	}
+
 	Blitter const * blitter = NULL;
 	int predoffset = 0;
 
 	switch (Visual_Character()) {
 
 	case VISUAL_INDISTINCT:
-		blitter = ColorSchemes[House->Scheme]->Converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_TRANSLUCENT25 | SHAPE_ZGRAD));
+		blitter = converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_TRANSLUCENT25 | SHAPE_ZGRAD));
 		break;
 
 	case VISUAL_DARKEN:
-		blitter = ColorSchemes[House->Scheme]->Converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_TRANSLUCENT50 | SHAPE_ZGRAD));
+		blitter = converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_TRANSLUCENT50 | SHAPE_ZGRAD));
 		break;
 
 	case VISUAL_SHADOWY:
-		blitter = ColorSchemes[House->Scheme]->Converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_TRANSLUCENT50 | SHAPE_ZGRAD));
+		blitter = converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_TRANSLUCENT50 | SHAPE_ZGRAD));
 		break;
 
 	case VISUAL_RIPPLE: {
 		int stage = CloakingDevice.Fetch_Stage();
 		if (stage == 0) {
-			blitter = ColorSchemes[House->Scheme]->Converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_TRANSLUCENT25 | SHAPE_PREDATOR | SHAPE_ZGRAD));
+			blitter = converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_TRANSLUCENT25 | SHAPE_PREDATOR | SHAPE_ZGRAD));
 		} else if (stage == 1) {
-			blitter = ColorSchemes[House->Scheme]->Converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_TRANSLUCENT50 | SHAPE_PREDATOR | SHAPE_ZGRAD));
+			blitter = converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_TRANSLUCENT50 | SHAPE_PREDATOR | SHAPE_ZGRAD));
 		} else {
-			blitter = ColorSchemes[House->Scheme]->Converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_TRANSLUCENT50 | SHAPE_PREDATOR | SHAPE_ZGRAD));
+			blitter = converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_TRANSLUCENT50 | SHAPE_PREDATOR | SHAPE_ZGRAD));
 		}
 
 		predoffset = Get_Predator_Offset();
@@ -2457,7 +2684,7 @@ void UnitClass::Unit_Blit_Voxel(Surface & surface, Point2D drawpoint, Rect clipr
 		break;
 
 	default:
-		blitter = ColorSchemes[House->Scheme]->Converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_ZGRAD));
+		blitter = converter->Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_ZGRAD));
 		break;
 	}
 
@@ -2471,19 +2698,51 @@ void UnitClass::Unit_Blit_Voxel(Surface & surface, Point2D drawpoint, Rect clipr
 		((UnitClass *)this)->Calculate_Sinking_Offset(rect.Y + cliprect.Y, UnitCompositeDirtyRect.Height);
 	}
 
+	/*
+	 * GPU voxels (gpuvoxel.h): when the composition was captured as a GPU job, the same blits
+	 * are recorded from the job's image (the compose surface holds nothing). A refusal fails the
+	 * job, and Unit_Draw_Voxel composes and draws the unit again on the CPU.
+	 */
+	int const gpu_job = GpuVoxel_Capture_Job();
+
 	if (fudge) {
+		// The two halves sort against the bridge deck by their own depth adjustments: no per-pixel depth.
+		GpuVoxel_Set_Depth(gpu_job, false);
 		Rect source_rect;
 		rect.Height = 32;
 		source_rect = UnitCompositeDirtyRect;
 		source_rect.Height = 32;
-		Bit_Blit(surface, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), source_rect, *blitter, Get_Z_Adjust() - (UnitCompositeDirtyRect.Height - 32) / 3, ZGRAD_GROUND, brightness, predoffset);
+		if (gpu_job >= 0) {
+			if (!GpuSprite_Record_Gpu_Voxel_Blit(gpu_job, surface, *converter, blitter, cliprect, rect, LogicalSurface->Get_Rect(), source_rect, Get_Z_Adjust() - (UnitCompositeDirtyRect.Height - 32) / 3, (int)ZGRAD_GROUND, brightness)) {
+				GpuVoxel_Capture_Fail();
+			}
+		} else
+		// Shadow-mode GPU sprite pass: off unless a compare is asked for (see gpusprite.h).
+		// GPU world view, slice 2: what the GPU shows is not blitted by the CPU.
+		if (!(GpuSprite_Active && GpuSprite_Record_Bit_Blit(surface, *converter, blitter, NULL, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), source_rect, Get_Z_Adjust() - (UnitCompositeDirtyRect.Height - 32) / 3, (int)ZGRAD_GROUND, brightness))) {
+			Bit_Blit(surface, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), source_rect, *blitter, Get_Z_Adjust() - (UnitCompositeDirtyRect.Height - 32) / 3, ZGRAD_GROUND, brightness, predoffset);
+		}
 		rect.Y += 32;
 		rect.Height = UnitCompositeDirtyRect.Height - 32;
 		source_rect = Rect(UnitCompositeDirtyRect.X, UnitCompositeDirtyRect.Y + 32, UnitCompositeDirtyRect.Width, UnitCompositeDirtyRect.Height);
 		source_rect.Height -= 32;
-		Bit_Blit(surface, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), source_rect, *blitter, Get_Z_Adjust(), ZGRAD_90DEG, brightness, predoffset);
+		if (gpu_job >= 0) {
+			if (!GpuSprite_Record_Gpu_Voxel_Blit(gpu_job, surface, *converter, blitter, cliprect, rect, LogicalSurface->Get_Rect(), source_rect, Get_Z_Adjust(), (int)ZGRAD_90DEG, brightness)) {
+				GpuVoxel_Capture_Fail();
+			}
+		} else
+		if (!(GpuSprite_Active && GpuSprite_Record_Bit_Blit(surface, *converter, blitter, NULL, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), source_rect, Get_Z_Adjust(), (int)ZGRAD_90DEG, brightness))) {
+			Bit_Blit(surface, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), source_rect, *blitter, Get_Z_Adjust(), ZGRAD_90DEG, brightness, predoffset);
+		}
 	} else {
-		Bit_Blit(surface, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), UnitCompositeDirtyRect, *blitter, Get_Z_Adjust(), Get_Z_Gradient(), brightness, predoffset);
+		if (gpu_job >= 0) {
+			if (!GpuSprite_Record_Gpu_Voxel_Blit(gpu_job, surface, *converter, blitter, cliprect, rect, LogicalSurface->Get_Rect(), UnitCompositeDirtyRect, Get_Z_Adjust(), (int)Get_Z_Gradient(), brightness)) {
+				GpuVoxel_Capture_Fail();
+			}
+		} else
+		if (!(GpuSprite_Active && GpuSprite_Record_Bit_Blit(surface, *converter, blitter, NULL, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), UnitCompositeDirtyRect, Get_Z_Adjust(), (int)Get_Z_Gradient(), brightness))) {
+			Bit_Blit(surface, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), UnitCompositeDirtyRect, *blitter, Get_Z_Adjust(), Get_Z_Gradient(), brightness, predoffset);
+		}
 	}
 
 
@@ -2506,7 +2765,19 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	Point2D offset(0, 0);
 	Matrix3D main_matrix;
 
-	int frame = TotalFramesWalked / 2 % Class->Voxel.MotLib->Get_Frame_Count();
+	/// Render-only smooth rotation of body, shadow and turret for this draw (voxel.h).
+	VoxelFacing::Scope smooth_facing(this);
+
+	// Idle animation (idleanim.h), render-only: the slide moves body and shadow, the lift only the body.
+	IdleAnim::DrawPose const idle = IdleAnim::Pose_For(*this);
+	xdrawpoint += Point2D(idle.SlideX, idle.SlideY);
+	DirType const turret_dir(SecondaryFacing.Current().As_Int() + idle.TurretFacing);
+
+	int frame = ReverseMove::Walk_Frame(TotalFramesWalked, 2 * Class->Voxel.MotLib->Get_Frame_Count()) / 2;
+	int const idle_frame = idle.Walk_Frame(Class->Voxel.MotLib->Get_Frame_Count());
+	if (idle_frame >= 0) {
+		frame = idle_frame;
+	}
 
 	switch (frame) {
 		case 0:
@@ -2534,10 +2805,13 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		has_turret = true;
 	}
 
-	int key = 0;
+	int key = idle.BodyYaw != 0.0f ? -1 : 0;
 	main_matrix = Locomotion->Shadow_Matrix(&key);
+	if (idle.BodyYaw != 0.0f) {
+		main_matrix.Rotate_Z(idle.BodyYaw);
+	}
 
-	if (!IsSinking) {
+	if (!IsSinking && CurrentTube < 0 && Visual_Character() != VISUAL_HIDDEN) {
 		Point2D shadow_drawpoint = xdrawpoint;
 		if (Class->IsHunterSeeker) {
 			Coord coord = PositionCoord;
@@ -2546,14 +2820,14 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			shadow_drawpoint += Locomotion->Shadow_Point();
 		}
 
-		if (IsInTransport) {
+		if (IsInTransport && IsInLimbo) {
 			shadow_drawpoint.Y -= 14;
 		}
 
 		int height = HeightAGL;
 		CellClass * cellptr = &Map[Get_Coord()];
 
-		if (IsInTransport) {
+		if (IsInTransport && IsInLimbo) {
 			if (!IsOnBridge && height >= BRIDGE_LEPTON_HEIGHT) {
 				if (cellptr->IsUnderBridge && (cellptr->IsBridgeEastWest && cellptr->Adjacent_Cell(FACING_N).IsUnderBridge ||
 					!cellptr->IsBridgeEastWest && cellptr->Adjacent_Cell(FACING_W).IsUnderBridge)) {
@@ -2562,105 +2836,199 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			}
 		}
 
+		if (!(IsInTransport && IsInLimbo) && CurrentTube < 0 && Cloak == UNCLOAKED && Locomotion != NULL && !IsCompositingToEightBitSurface) {
+			IPersistPtr loco(Locomotion);
+			CLSID clsid;
+			if (SUCCEEDED(loco->GetClassID(&clsid)) && clsid == CLSID_HoverLocomotion) {
+				bool const water = !IsOnBridge && cellptr->Land_Type() == LAND_WATER;
+				Point2D const ground = xdrawpoint + Point2D(Locomotion->Shadow_Point());
+
+				/*
+				 * The downwash follows the cushion: full at hover height, fading as the craft settles
+				 * (a RestsOnGround type parked on land, or one whose power has been cut) and gone once it
+				 * sits on the ground; it returns as the craft lifts off again.
+				 */
+				float const lift = Rule->HoverHeight > 0 ? std::clamp(float(HeightAGL) / (0.6f * float(Rule->HoverHeight)), 0.0f, 1.0f) : 1.0f;
+				HoverFX::Draw_Ground_Effect(*LogicalSurface, xcliprect, ground, water, Locomotion->Is_Moving() != 0, (int)PrimaryFacing.Current().As_Dir8(), (unsigned)(uintptr_t)this >> 4, lift * lift);
+			}
+		}
+
 		Draw_Voxel_Shadow(Class->Voxel, Class->ShadowIndex, key, &Class->ShadowVoxelIndex, xcliprect, shadow_drawpoint, Get_Isometric_View_Matrix() * main_matrix, true);
 	}
 
-	Surface * old_surface = LogicalSurface;
-	if (has_turret) {
-		LogicalSurface = EightBitSurface;
-		drawpoint = Point2D(80, 80);
-		flags = ShapeFlags_Type(SHAPE_ALPHA|SHAPE_ZGRAD);
-		cliprect = LogicalSurface->Get_Rect();
-		IsCompositingToEightBitSurface = true;
-	}
-
-	if (UseVoxelCache) {
-		key = 0;
-	} else {
-		key = -1;
-	}
-
-	main_matrix = Locomotion->Draw_Matrix(&key);
-
-	if (key != -1) {
-		key = frame | (key << 5);
-	}
-
-	Rect rect = cliprect;
-	if (!has_turret && SinkingYOffset > 0) {
-		rect = Intersect(rect, Rect(0, 0, TacticalRect.Width, SinkingYOffset - TacticalMap->TacPixelY));
-	}
-
-	UnitCompositeDirtyRect = RECT_NONE;
-
-	if (strcmp(Class->IniName, "APC") == 0 && Map[Get_Coord()].Land_Type() == LAND_WATER && !IsOnBridge && HeightAGL < LEVEL_LEPTON_H) {
-		Draw_Voxel(Class->AuxVoxel, frame, -1, NULL, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, flags);
-	} else {
-		Draw_Voxel(Class->Voxel, frame, key, &Class->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, flags);
-	}
-
 	/*
-	**	If there is a turret, then it must be rendered as well. This may include
-	**	firing animation if required.
-	*/
-	if (Class->IsTurretEquipped && Class->AuxVoxel.VoxLib != NULL) {
-		main_matrix.Translate_X(Class->TurretOffset / 8);
-		main_matrix.Rotate_Z(SecondaryFacing.Current().As_Radian32() - PrimaryFacing.Current().As_Radian32());
+	 * GPU voxels (gpuvoxel.h, docs/gpu_voxels.md): on true-colour frames of the GPU world view an
+	 * uncloaked, normally seen vehicle is first drawn as a GPU job (hull, turret and barrel are
+	 * prepared, not rasterised; their image is made on the GPU). If anything in it cannot be
+	 * done that way the job is dropped and the very same code runs again on the CPU, as before.
+	 * The shadow above is drawn once, by the CPU path, either way. Render-only.
+	 */
+	xdrawpoint.Y -= idle.Lift;
+	bool const gpu_first = Gpu_Voxel_Eligible() && (!has_turret || Gpu_Compose_Keeps_Coverage());
+	for (int attempt = gpu_first ? 0 : 1; attempt < 2; attempt++) {
+		int gpu_job = -1;
+		if (attempt == 0) {
+			Rect const compose_rect = EightBitSurface->Get_Rect();
+			gpu_job = GpuVoxel_Open_Job(has_turret ? &compose_rect : nullptr);
+			if (gpu_job < 0) {
+				continue;
+			}
+			GpuVoxel_Set_Depth(gpu_job, true);
+		}
+		drawpoint = xdrawpoint;
+		cliprect = xcliprect;
+		flags = SHAPE_NORMAL;
 
-		/*
-		**	A recoiling turret moves "backward" one pixel.
-		*/
-		if (IsInRecoilState) {
-			main_matrix.Translate_X(-2);
+		Surface * old_surface = LogicalSurface;
+		if (has_turret) {
+			LogicalSurface = EightBitSurface;
+			drawpoint = Point2D(80, 80);
+			flags = ShapeFlags_Type(SHAPE_ALPHA|SHAPE_ZGRAD);
+			cliprect = LogicalSurface->Get_Rect();
+			IsCompositingToEightBitSurface = true;
+			VoxelTc::Begin_Compose();	/// GPU world view, true colour: a new composition (voxtc.h).
 		}
 
-		Matrix3D barrel_matrix = main_matrix;
-		Vector3 vec2 = main_matrix.Get_Translation();
-		barrel_matrix.Translate(-vec2);
-
-		Vector3 flh = Vector3(-Get_Class_Weapon_Data(0)->FireFLH.X / 8, 0, -Get_Class_Weapon_Data(0)->FireFLH.Z / 8);
-		barrel_matrix.Translate(-flh);
-		barrel_matrix.Rotate_Y(-BarrelPitch.Current().As_Radian32());
-		barrel_matrix.Translate(flh);
-		barrel_matrix.Translate(vec2);
-
-		bool draw_barrel;
-		if (SecondaryFacing.Current().As_Dir4() <= 0 || SecondaryFacing.Current().As_Dir4() >= 3) {
-			draw_barrel = false;
-			voxl = &Class->AuxVoxel2;
-			if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
-				Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, cliprect, drawpoint + offset, Get_Isometric_View_Matrix() * barrel_matrix, brightness, flags);
-			}
+		if (UseVoxelCache && !idle.Rotates) {
+			key = 0;
 		} else {
-			draw_barrel = true;
+			key = -1;
 		}
 
-		Draw_Voxel(Class->AuxVoxel, frame, -1, &Class->AuxVoxelIndex, cliprect, drawpoint + offset, Get_Isometric_View_Matrix() * main_matrix, brightness, flags);
+		main_matrix = Locomotion->Draw_Matrix(&key);
 
-		if (draw_barrel) {
-			voxl = &Class->AuxVoxel2;
-			if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
-				Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, cliprect, drawpoint + offset, Get_Isometric_View_Matrix() * barrel_matrix, brightness, flags);
-			}
+		if (key != -1) {
+			key = frame | (key << 5);
 		}
-	} else {
-		voxl = &Class->AuxVoxel2;
-		if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
-			main_matrix.Rotate_Y(-(BarrelPitch.Current().As_Radian32() - main_matrix.Get_Y_Rotation()));
-			main_matrix.Translate(Get_Class_Weapon_Data(0)->FireFLH.X / 8, 0, Get_Class_Weapon_Data(0)->FireFLH.Z / 8);
-			Draw_Voxel(Class->AuxVoxel2, frame, -1, &Class->VoxelIndex, cliprect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, SHAPE_NORMAL);
-		}
-	}
 
-	if (has_turret) {
-		rect = xcliprect;
-		if (SinkingYOffset > 0) {
+		if (idle.Rotates) {
+			main_matrix.Rotate_Z(idle.BodyYaw);
+			main_matrix.Rotate_Y(-idle.Pitch);
+			main_matrix.Rotate_X(idle.Roll);
+		}
+
+		Rect rect = cliprect;
+		if (!has_turret && SinkingYOffset > 0) {
 			rect = Intersect(rect, Rect(0, 0, TacticalRect.Width, SinkingYOffset - TacticalMap->TacPixelY));
 		}
-		Unit_Blit_Voxel(*old_surface, xdrawpoint, rect, brightness);
-		LogicalSurface->Fill_Rect(UnitCompositeDirtyRect, TBLACK);
-		LogicalSurface = old_surface;
-		IsCompositingToEightBitSurface = false;
+
+		UnitCompositeDirtyRect = RECT_NONE;
+
+		if (strcmp(Class->IniName, "APC") == 0 && Map[Get_Coord()].Land_Type() == LAND_WATER && !IsOnBridge && HeightAGL < LEVEL_LEPTON_H) {
+			Draw_Voxel(Class->AuxVoxel, frame, -1, NULL, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, flags);
+		} else {
+			Draw_Voxel(Class->Voxel, frame, key, &Class->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, flags);
+		}
+
+		/*
+		**	If there is a turret, then it must be rendered as well. This may include
+		**	firing animation if required.
+		*/
+		if (Class->IsTurretEquipped && Class->AuxVoxel.VoxLib != NULL) {
+			main_matrix.Translate_X(Class->TurretOffset / 8);
+			main_matrix.Rotate_Z(VoxelFacing::Turret_Relative(this));
+			if (idle.TurretYaw != 0.0f) {
+				main_matrix.Rotate_Z(idle.TurretYaw);
+			}
+
+			/*
+			**	A recoiling turret moves "backward" one pixel.
+			*/
+			if (IsInRecoilState) {
+				main_matrix.Translate_X(-2);
+			}
+
+			Matrix3D barrel_matrix = main_matrix;
+			TPoint3D<int> const & barrel_root = Class->BarrelOffset;
+			if (barrel_root.X != 0 || barrel_root.Y != 0 || barrel_root.Z != 0) {
+				barrel_matrix.Translate(Vector3(barrel_root.X / 8.0f, barrel_root.Y / 8.0f, barrel_root.Z / 8.0f));
+				barrel_matrix.Rotate_Y(-BarrelPitch.Current().As_Radian32());
+			} else {
+				Vector3 vec2 = main_matrix.Get_Translation();
+				barrel_matrix.Translate(-vec2);
+
+				Vector3 flh = Vector3(-Get_Class_Weapon_Data(0)->FireFLH.X / 8, 0, -Get_Class_Weapon_Data(0)->FireFLH.Z / 8);
+				barrel_matrix.Translate(-flh);
+				barrel_matrix.Rotate_Y(-BarrelPitch.Current().As_Radian32());
+				barrel_matrix.Translate(flh);
+				barrel_matrix.Translate(vec2);
+			}
+
+			bool draw_barrel;
+			if (turret_dir.As_Dir4() <= 0 || turret_dir.As_Dir4() >= 3) {
+				draw_barrel = false;
+				voxl = &Class->AuxVoxel2;
+				if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
+					Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, cliprect, drawpoint + offset, Get_Isometric_View_Matrix() * barrel_matrix, brightness, flags);
+				}
+			} else {
+				draw_barrel = true;
+			}
+
+			VoxelDataStruct const * turret_vxl = &Class->AuxVoxel;
+			VoxelIndexClass const * turret_idx = &Class->AuxVoxelIndex;
+			static VoxelDataStruct s_ifv_turrets[8] = {};
+			static VoxelIndexClass s_ifv_indices[8] = {};
+			static bool s_ifv_checked[8] = {};
+
+			if (Class != NULL && Class->IsGunner && TurretIndex > 0 && TurretIndex < 8) {
+				if (!s_ifv_checked[TurretIndex]) {
+					s_ifv_checked[TurretIndex] = true;
+					char vname[32];
+					sprintf(vname, "FVTUR%d.VXL", TurretIndex);
+					CCFileClass file(vname);
+					if (file.Is_Available()) {
+						s_ifv_turrets[TurretIndex].VoxLib = new VoxelLibrary(file);
+						if (s_ifv_turrets[TurretIndex].VoxLib && !s_ifv_turrets[TurretIndex].VoxLib->Load_Failed()) {
+							sprintf(vname, "FVTUR%d.HVA", TurretIndex);
+							CCFileClass hfile(vname);
+							if (hfile.Is_Available()) {
+								s_ifv_turrets[TurretIndex].MotLib = new MotionLibrary(hfile);
+								s_ifv_turrets[TurretIndex].MotLib->Scale(s_ifv_turrets[TurretIndex].VoxLib->Get_Layer_Info(0, 0).Scale);
+							}
+						} else {
+							delete s_ifv_turrets[TurretIndex].VoxLib;
+							s_ifv_turrets[TurretIndex].VoxLib = NULL;
+						}
+					}
+				}
+				if (s_ifv_turrets[TurretIndex].VoxLib != NULL) {
+					turret_vxl = &s_ifv_turrets[TurretIndex];
+					turret_idx = &s_ifv_indices[TurretIndex];
+				}
+			}
+
+			Draw_Voxel(*turret_vxl, frame, -1, (VoxelIndexClass *)turret_idx, cliprect, drawpoint + offset, Get_Isometric_View_Matrix() * main_matrix, brightness, flags);
+
+			if (draw_barrel) {
+				voxl = &Class->AuxVoxel2;
+				if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
+					Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, cliprect, drawpoint + offset, Get_Isometric_View_Matrix() * barrel_matrix, brightness, flags);
+				}
+			}
+		} else {
+			voxl = &Class->AuxVoxel2;
+			if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
+				main_matrix.Rotate_Y(-(BarrelPitch.Current().As_Radian32() - main_matrix.Get_Y_Rotation()));
+				main_matrix.Translate(Get_Class_Weapon_Data(0)->FireFLH.X / 8, 0, Get_Class_Weapon_Data(0)->FireFLH.Z / 8);
+				Draw_Voxel(Class->AuxVoxel2, frame, -1, &Class->VoxelIndex, cliprect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, SHAPE_NORMAL);
+			}
+		}
+
+		if (has_turret) {
+			rect = xcliprect;
+			if (SinkingYOffset > 0) {
+				rect = Intersect(rect, Rect(0, 0, TacticalRect.Width, SinkingYOffset - TacticalMap->TacPixelY));
+			}
+			Unit_Blit_Voxel(*old_surface, xdrawpoint, rect, brightness);
+			LogicalSurface->Fill_Rect(UnitCompositeDirtyRect, TBLACK);
+			LogicalSurface = old_surface;
+			IsCompositingToEightBitSurface = false;
+		}
+
+		if (gpu_job >= 0 && GpuVoxel_Close_Job(gpu_job)) {
+			break;
+		}
 	}
 
 }
@@ -2687,6 +3055,11 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 	*/
 	shapefile = (ShapeSet const *)Get_Image_Data();
 	bool barrel_above_turret = true;
+
+	// Idle animation (idleanim.h), render-only: slide, turret turn and walk frame; lift only where the shadow is drawn apart.
+	IdleAnim::DrawPose const idle = IdleAnim::Pose_For(*this);
+	xdrawpoint += Point2D(idle.SlideX, idle.SlideY);
+	DirType const turret_dir(SecondaryFacing.Current().As_Int() + idle.TurretFacing);
 
 	if (Class->IsSmallVisceroid || Class->IsLargeVisceroid) {
 		if (VisceroidsAsSnoBees) {
@@ -2742,7 +3115,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 	}
 
 	if (Locomotion->Is_Moving()) {
-		shapenum = Class->StartWalkFrame + shapenum * Class->WalkFrames + TotalFramesWalked % Class->WalkFrames;
+		shapenum = Class->StartWalkFrame + shapenum * Class->WalkFrames + ReverseMove::Walk_Frame(TotalFramesWalked, Class->WalkFrames);
 	} else {
 		if (FiringSyncDelay >= 0) {
 			shapenum = Class->StartFiringFrame + FiringSyncDelay / 2 + shapenum * Class->FiringFrames;
@@ -2756,7 +3129,10 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 				}
 				shapenum = deathframe + StartDeathFrame;
 			} else if (IsOccupyingCell) {
-				if (Class->StandingFrames == 0) {
+				int const idle_frame = idle.Walk_Frame(Class->WalkFrames);
+				if (idle_frame >= 0) {
+					shapenum = Class->StartWalkFrame + shapenum * Class->WalkFrames + idle_frame;
+				} else if (Class->StandingFrames == 0) {
 					shapenum = Class->StartWalkFrame + shapenum * Class->WalkFrames;
 				} else {
 					shapenum = Class->StartStandFrame + shapenum * Class->StandingFrames;
@@ -2772,7 +3148,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 	if (Class->IsTurretEquipped) {
 
 		Point2D drawpoint = xdrawpoint;
-		if (IsInTransport) {
+		if (IsInTransport && IsInLimbo) {
 			drawpoint.Y -= 14;
 		}
 
@@ -2788,6 +3164,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		Matrix3D nmtx;
 		Rect srect = LogicalSurface->Get_Rect();
 		IsCompositingToEightBitSurface = true;
+		VoxelTc::Begin_Compose();	/// GPU world view, true colour: a new composition (voxtc.h).
 		UnitCompositeDirtyRect = RECT_NONE;
 
 		voxl = &Class->AuxVoxel2;
@@ -2795,7 +3172,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			int key = -1;
 			Matrix3D mtx = Locomotion->Draw_Matrix(&key);
 			mtx.Translate_X(Class->TurretOffset / 8);
-			double sec = SecondaryFacing.Current().As_Radian32();
+			double sec = turret_dir.As_Radian32();
 			double pri = PrimaryFacing.Current().As_Radian32();
 			mtx.Rotate_Z(sec - pri);
 
@@ -2829,8 +3206,8 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			nmtx.Rotate_Y(-facing.As_Radian32());
 			nmtx.Translate(flh);
 			nmtx.Translate(trans);
-			if (SecondaryFacing.Current().As_Dir4() > 0) {
-				DirType dir = SecondaryFacing.Current();
+			if (turret_dir.As_Dir4() > 0) {
+				DirType dir = turret_dir;
 				barrel_above_turret = true;
 				if (dir.As_Dir4() >= 3) {
 					barrel_above_turret = false;
@@ -2851,7 +3228,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			Draw_Voxel(Class->AuxVoxel2, 0, -1, 0, srect, pt, Get_Isometric_View_Matrix() * nmtx, brightness, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_ALPHA));
 		}
 
-		Dir32 d = SecondaryFacing.Current().As_Dir32();
+		Dir32 d = turret_dir.As_Dir32();
 		Draw_Object(shapefile, ((d + 4) % 32U) + 8 * Class->WalkFrames, pt, srect, DIR_N, 256, 0, ZGRAD_GROUND, false, brightness, NULL, 0, Point2D(0, 0), ShapeFlags_Type(SHAPE_NOTRANS|SHAPE_ALPHA|SHAPE_ZGRAD));
 
 		/*
@@ -2863,7 +3240,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		}
 
 		int apparent_brightness = Apparent_Brightness(brightness);
-		Unit_Blit_Voxel(*old_surface, xdrawpoint, xcliprect, apparent_brightness);
+		Unit_Blit_Voxel(*old_surface, xdrawpoint - Point2D(0, idle.Lift), xcliprect, apparent_brightness);
 		LogicalSurface->Fill_Rect(UnitCompositeDirtyRect, 0);
 		LogicalSurface = old_surface;
 		IsCompositingToEightBitSurface = false;
@@ -2903,7 +3280,8 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 	Point2D adjusted_point = point;
 	adjusted_point.Y -= IonBlastYDrawOffset;
 	Point2D raw_point = adjusted_point;
-	if (IsInTransport) {
+	// Only when hung under a carrier (which draws it from limbo): units unloaded by some scripted transports keep the flag.
+	if (IsInTransport && IsInLimbo) {
 		adjusted_point.Y += 14;
 	}
 
@@ -2924,9 +3302,9 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				(cptr->IsUnderBridge &&
 					(cptr->IsBridgeEastWest && cptr->Adjacent_Cell(FACING_N).IsUnderBridge ||
 					!cptr->IsBridgeEastWest && cptr->Adjacent_Cell(FACING_W).IsUnderBridge))) {
-			brightness = Map[cell].Brightness + (4 * (IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLevelLight : Scen->LevelLight));
+			brightness = Map[cell].TileBrightness + (4 * (IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLevelLight : Scen->LevelLight));
 		} else {
-			brightness = Map[cell].Brightness + (Map[cell].IsOvershadowed ? -500 : 0);
+			brightness = Map[cell].TileBrightness + (Map[cell].IsOvershadowed ? -500 : 0);
 		}
 		brightness += Rule->ExtraUnitLight;
 
@@ -2947,13 +3325,22 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		/*
 		**	Actually perform the draw. Overlay an optional shimmer effect as necessary.
 		*/
-		if (CurrentTube == TUBE_NONE) {
+		// In a map tunnel the body is drawn only for the covered-unit outline (gpu_hidden_objects.md 3.1); the hill hides it.
+		if (CurrentTube == TUBE_NONE || GpuSprite_Hidden_Outline_Open()) {
 			if (Class->IsVoxel) {
 				if (Class->Voxel.VoxLib != NULL) {
+					// GPU world view: the Floater's glow, bob and sway (spritefx.cpp).
+					bool const fx = (Class->IsJellyfish && SpriteFx_Tag_Floater(*this)) || (Horde::Is_Horde(House) && SpriteFx_Tag_Horde(*this));
 					Unit_Draw_Voxel(adjusted_point, cliprect, brightness);
+					SpriteFx_Clear(fx);
 				}
 			} else {
+				// GPU world view: the visceroids' liquid body (spritefx.cpp).
+				bool const fx = (Class->IsJellyfish && SpriteFx_Tag_Floater(*this))
+					|| ((Class->IsSmallVisceroid || Class->IsLargeVisceroid) && SpriteFx_Tag_Visceroid(*this))
+					|| (Horde::Is_Horde(House) && SpriteFx_Tag_Horde(*this));
 				Unit_Draw_Shape(adjusted_point, cliprect, brightness);
+				SpriteFx_Clear(fx);
 			}
 		}
 
@@ -3055,6 +3442,9 @@ bool UnitClass::Harvesting(void)
 }
 
 
+static bool Harvester_Storage_Full(UnitClass const * unit);
+
+
 /***********************************************************************************************
  * UnitClass::Mission_Unload -- Handles unloading cargo.                                       *
  *                                                                                             *
@@ -3084,7 +3474,7 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 	Cell		cell;
 	BuildingClass * building;
 
-	if (Class->Max_Passengers() > 0) {
+	if (Class->Max_Passengers() > 0 || CommandeeredFrom != HOUSE_NONE) {
 		/// derives from RA's UNIT_TRUCK
 		switch (Status) {
 			case INITIAL_CHECK:
@@ -3097,6 +3487,9 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					Status = MANEUVERING;
 					return(1);
 				} else {
+					if (CommandeeredFrom != HOUSE_NONE && Cargo.How_Many() == 0) {
+						Release_Commandeer();
+					}
 					Assign_Mission(MISSION_GUARD);
 				}
 				break;
@@ -3138,10 +3531,23 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 
 
 						if (placed) {
+							if (Class->LeaveTransportSound != VOC_NONE) {
+								Sound_Effect(Class->LeaveTransportSound, PositionCoord);
+							}
+							// A passenger of a support power's transport (super.cpp) carries the mark only while aboard.
+							if (IsALoaner) {
+								passenger->IsInTransport = false;
+							}
 							passenger->Assign_Mission(MISSION_MOVE);
 							passenger->Assign_Destination(&Map[newcell]);
 							if (Team != NULL) {
 								Team->Add(passenger);
+							}
+							Update_Gunner_Weapon();
+
+							// Handed back with the last occupant out, so that an order given before the door closes cannot keep it.
+							if (CommandeeredFrom != HOUSE_NONE && !Cargo.Is_Something_Attached()) {
+								Release_Commandeer();
 							}
 						} else {
 							/*
@@ -3162,7 +3568,12 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 			**	Close APC door in preparation for normal operation.
 			*/
 			case CLOSING_DOOR:
-				Assign_Mission(MISSION_GUARD);
+				if (CommandeeredFrom != HOUSE_NONE && Cargo.How_Many() == 0) {
+					Release_Commandeer();
+				}
+
+				// Nothing sends a vehicle on guard into its idle handling, so a support power's emptied transport is told to leave here.
+				Assign_Mission((Cargo.How_Many() == 0 && SuperClass::Is_Support_Loaner(this)) ? MISSION_RETREAT : MISSION_GUARD);
 				IsMissionUnloadStandby = true;
 				break;
 		}
@@ -3190,6 +3601,7 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 
 		if (!IsDumping) {
 			IsDumping = true;
+			HarvesterDockID = 0;
 			Set_Stage(0);
 			Set_Rate(1);
 
@@ -3252,22 +3664,46 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 					}
 					break;
 
-				case 3:
+				case 3: {
 					building = Map[Adjacent_Cell(PositionCell, FACING_W)].Cell_Building();
-					if (Fetch_Stage() >= Rule->HarvesterDumpRate * TICKS_PER_MINUTE) {
+
+					/*
+					**	Red Alert 2 style pacing: a full load empties in HarvesterUnloadTime
+					**	frames whatever the capacity, a partial load proportionally sooner. The
+					**	credits arrive in chunks of one or more bails as the dock works.
+					*/
+					int unload_time = Rule->HarvesterUnloadTime;
+					int capacity = Class->Capacity;
+					bool step_due;
+					int bails = 1;
+					if (unload_time > 0 && capacity > 0) {
+						int step = std::max(1, unload_time / capacity);
+						bails = std::max(1, (capacity * step + unload_time - 1) / unload_time);
+						step_due = (Fetch_Stage() >= step);
+					} else {
+						step_due = (Fetch_Stage() >= Rule->HarvesterDumpRate * TICKS_PER_MINUTE);
+					}
+
+					if (step_due) {
 						bool dumped = false;
-						int slot = Storage.First_Used_Slot();
-						if (slot != -1) {
-							int amount = Storage.Decrease_Amount(1, slot);
-							if (amount > 0) {
-								dumped = true;
-								if (Class->IsToVeinHarvest) {
-									House->Harvested_Weed(amount, slot);
-								} else {
-									House->Harvested(amount, (TiberiumType)slot);
-								}
-								Set_Stage(0);
+						for (int bail = 0; bail < bails; bail++) {
+							int slot = Storage.First_Used_Slot();
+							if (slot == -1 || Harvester_Storage_Full(this)) {
+								break;
 							}
+							int amount = Storage.Decrease_Amount(1, slot);
+							if (amount <= 0) {
+								break;
+							}
+							dumped = true;
+							if (Class->IsToVeinHarvest) {
+								House->Harvested_Weed(amount, slot);
+							} else {
+								House->Harvested(amount, (TiberiumType)slot);
+							}
+						}
+						if (dumped) {
+							Set_Stage(0);
 						}
 						if (!dumped) {
 							if (building != NULL && building->Class->IsRefinery) {
@@ -3285,6 +3721,7 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 						}
 					}
 					return(1);
+				}
 
 				default:
 					break;
@@ -3340,6 +3777,1054 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 	}
 
 	return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
+}
+
+
+/*
+ * Status values of the harvest mission state machine. Do_MISSION_HARVEST keeps its own copy
+ * of this list; these names let the refinery queue helpers inspect other harvesters.
+ */
+enum {
+	HARVEST_LOOKING,
+	HARVEST_HARVESTING,
+	HARVEST_FINDHOME,
+	HARVEST_HEADINGHOME,
+	HARVEST_GOINGTOIDLE
+};
+
+
+/// <summary>
+/// Can this unit keep a harvester field memory? Only Tiberium harvesters whose type does not
+/// use the EM pulse charge (whose save slot the memory borrows) qualify.
+/// </summary>
+bool UnitClass::Has_Field_Memory(void) const
+{
+	return(Class != NULL && Class->IsToHarvest && Class->MaxCharge == 0);
+}
+
+
+/// <summary>
+/// Fetches the remembered harvest field, or CELL_NONE. Stored as (Y+1) << 16 | X so that
+/// zero (the value of every old save and new unit) means "none".
+/// </summary>
+Cell UnitClass::Get_Harvest_Field(void) const
+{
+	if (!Has_Field_Memory() || Charge == 0) {
+		return(CELL_NONE);
+	}
+	int x = (int)(Charge & 0xFFFF);
+	int y = (int)((Charge >> 16) & 0xFFFF) - 1;
+	Cell cell((short)x, (short)y);
+	if (y < 0 || !Map.In_Local_Radar(cell)) {
+		return(CELL_NONE);
+	}
+	return(cell);
+}
+
+
+/// <summary>
+/// Records (or with CELL_NONE, forgets) the harvest field this harvester works.
+/// </summary>
+void UnitClass::Set_Harvest_Field(Cell const & cell)
+{
+	if (!Has_Field_Memory()) {
+		return;
+	}
+	if (cell == CELL_NONE || cell.X < 0 || cell.Y < 0 || !Map.In_Local_Radar(cell)) {
+		Charge = 0;
+		return;
+	}
+	Charge = ((unsigned)(cell.Y + 1) << 16) | (unsigned)(cell.X & 0xFFFF);
+}
+
+
+/// <summary>
+/// Approximates the driving distance between two cells in tenths of a cell (octile metric).
+/// Integer only, so that every peer arrives at the same refinery and queue choices.
+/// </summary>
+static int Harvester_Path_Estimate(Cell const & from, Cell const & to)
+{
+	int dx = std::abs((int)from.X - (int)to.X);
+	int dy = std::abs((int)from.Y - (int)to.Y);
+	int lo = std::min(dx, dy);
+	int hi = std::max(dx, dy);
+	return((hi - lo) * 10 + lo * 14);
+}
+
+
+/// <summary>
+/// Determines whether the building type is one this harvester may unload at.
+/// </summary>
+static bool Harvester_Is_Dock_Type(UnitClass const * unit, BuildingTypeClass const * type)
+{
+	for (int i = 0; i < unit->Class->Dock.Count(); i++) {
+		if (unit->Class->Dock[i] == type) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Determines whether the harvester could unload at this building, ignoring whether the
+/// building is busy with another harvester right now and whether the harvester can reach it
+/// (Harvester_Dock_Open).
+/// </summary>
+static bool Harvester_Dock_Usable(UnitClass * unit, BuildingClass * building)
+{
+	if (building == NULL || !building->IsActive || building->IsInLimbo || building->Strength <= 0) {
+		return(false);
+	}
+	if (building->House != unit->House || !Harvester_Is_Dock_Type(unit, building->Class)) {
+		return(false);
+	}
+	if (!building->IsOn || building->BState == BSTATE_CONSTRUCTION) {
+		return(false);
+	}
+	if (building->CurrentMission == MISSION_CONSTRUCTION || building->CurrentMission == MISSION_DECONSTRUCTION || building->MissionQueue == MISSION_DECONSTRUCTION) {
+		return(false);
+	}
+	return(true);
+}
+
+
+/// <summary>
+/// Looks up the dock building whose identity is recorded (either sign) in a harvester.
+/// </summary>
+/// <returns>Returns with the building if it still exists and is usable; otherwise NULL.</returns>
+static BuildingClass * Harvester_Dock_By_ID(UnitClass * unit, int id)
+{
+	if (id < 0) {
+		id = -id;
+	}
+	if (id == 0) {
+		return(NULL);
+	}
+	for (int i = 0; i < Buildings.Count(); i++) {
+		BuildingClass * building = Buildings[i];
+		if (building != NULL && building->Fetch_ID() == id) {
+			return(Harvester_Dock_Usable(unit, building) ? building : NULL);
+		}
+	}
+	return(NULL);
+}
+
+
+/// <summary>
+/// Determines whether another harvester is queued (waiting its turn) for the dock given.
+/// </summary>
+static bool Harvester_Is_Waiting_Beside(UnitClass const * unit, BuildingClass const * building);
+
+/// <summary>
+/// Ring number of a cell around a building footprint: 0 on it, 1 for the cells right next
+/// to it, and so on.
+/// </summary>
+static int Harvester_Ring(Cell const & here, BuildingClass const * building)
+{
+	Cell origin = building->Get_Cell();
+	int width = building->Class->Width();
+	int height = building->Class->Height();
+	int ox = (here.X < origin.X) ? (origin.X - here.X) : ((here.X > origin.X + width - 1) ? (here.X - (origin.X + width - 1)) : 0);
+	int oy = (here.Y < origin.Y) ? (origin.Y - here.Y) : ((here.Y > origin.Y + height - 1) ? (here.Y - (origin.Y + height - 1)) : 0);
+	return(std::max(ox, oy));
+}
+
+/// <summary>
+/// Is the other harvester physically standing in the queue beside this dock? Only harvesters
+/// that actually arrived and stopped there count; ones still driving toward it do not, nor does
+/// one that recently failed to reach the dock and only parks by it.
+/// </summary>
+static bool Harvester_Is_Waiting_For(UnitClass const * other, BuildingClass const * building)
+{
+	int id = building->Fetch_ID();
+	return(other->CurrentMission == MISSION_HARVEST && other->Status == HARVEST_FINDHOME &&
+		(other->HarvesterDockID == id || other->HarvesterDockID == -id) &&
+		other->NavCom == NULL && (other->UnreachableTarget != building || Frame - other->UnreachableFrame >= FootClass::UNREACHABLE_FRAMES) &&
+		Harvester_Is_Waiting_Beside(other, building));
+}
+
+
+/// <summary>
+/// Counts how many harvesters are ahead of this one at a dock: the one docking or unloading
+/// there, plus every other harvester of the house queued for it. The unit list is walked in
+/// its fixed creation order.
+/// </summary>
+static int Harvester_Dock_Queue(UnitClass const * unit, BuildingClass const * building)
+{
+	int queue = 0;
+	TechnoClass const * contact = building->Contact_With_Whom();
+	if (contact != NULL && contact != unit && Harvester_Ring(contact->Center_Coord().As_Cell(), building) <= 2) {
+		queue++;
+	}
+
+	for (int i = 0; i < Units.Count(); i++) {
+		UnitClass const * other = Units[i];
+		if (other == NULL || other == unit || other == contact || other->House != unit->House || !other->IsActive || other->IsInLimbo) {
+			continue;
+		}
+		if (Harvester_Is_Waiting_For(other, building)) {
+			queue++;
+		}
+	}
+	return(queue);
+}
+
+
+static bool Harvester_Survey(UnitClass const * unit, BuildingClass const * building, HarvWait::Grid & grid);
+static bool Harvester_Dock_Open(UnitClass const * unit, BuildingClass const * building, HarvWait::Grid & grid);
+
+/// <summary>
+/// Picks the refinery this harvester should unload at: the lowest of path estimate plus
+/// HarvesterQueuePenalty cells for each harvester ahead of it, among those whose pad it can
+/// drive to. The refinery already chosen gets a two cell allowance and the primary (leader)
+/// building a one cell allowance, so harvesters do not flip back and forth between two equally
+/// good refineries. When none of the best few can be reached, the best is returned with open
+/// false so that the harvester parks by it.
+/// </summary>
+/// <returns>Returns with the refinery, or NULL if the house has none usable; grid then holds its survey.</returns>
+static BuildingClass * Harvester_Best_Dock(UnitClass * unit, HarvWait::Grid & grid, bool & open)
+{
+	enum {TRIES = 6};
+	Cell here = unit->Center_Coord().As_Cell();
+	int current = std::abs(unit->HarvesterDockID);
+	BuildingClass * closed[TRIES] = {};
+	BuildingClass * surveyed = NULL;
+	open = false;
+
+	for (int tries = 0; tries < TRIES; tries++) {
+		BuildingClass * best = NULL;
+		int bestscore = 0;
+		for (int i = 0; i < Buildings.Count(); i++) {
+			BuildingClass * building = Buildings[i];
+			if (!Harvester_Dock_Usable(unit, building)) {
+				continue;
+			}
+			bool rejected = false;
+			for (int t = 0; t < tries; t++) {
+				rejected |= (closed[t] == building);
+			}
+			if (rejected) {
+				continue;
+			}
+
+			int score = Harvester_Path_Estimate(here, building->Center_Coord().As_Cell());
+			score += Harvester_Dock_Queue(unit, building) * Rule->HarvesterQueuePenalty * 10;
+			if (building->Fetch_ID() == current) {
+				score -= 20;
+			}
+			if (building->IsLeader) {
+				score -= 10;
+			}
+			if (best == NULL || score < bestscore) {
+				best = building;
+				bestscore = score;
+			}
+		}
+		if (best == NULL) {
+			break;
+		}
+		surveyed = best;
+		if (Harvester_Dock_Open(unit, best, grid)) {
+			open = true;
+			return(best);
+		}
+		closed[tries] = best;
+	}
+
+	if (closed[0] != NULL && surveyed != closed[0]) {
+		Harvester_Survey(unit, closed[0], grid);
+	}
+	return(closed[0]);
+}
+
+
+/// <summary>
+/// The cell just outside the refinery footprint that a docking harvester drives through to
+/// reach the pad (and that the unloaded harvester drives out through).
+/// </summary>
+static Cell Harvester_Dock_Approach(BuildingClass const * building)
+{
+	Cell origin = building->Get_Cell();
+	return(Cell(origin.X + building->Class->Width(), origin.Y + 1));
+}
+
+
+/// <summary>
+/// Does this building leave the given cell of its footprint open to the harvester? Follows
+/// the building rules of UnitClass::Can_Enter_Cell: a gate the harvester may pass, invisible
+/// buildings, limpets, an open laser fence, a firestorm wall that is down, the +X column of a
+/// bibbed building, and the pad of a mutually allied refinery or weeder of its kind.
+/// </summary>
+static bool Harvester_Building_Passable(UnitClass const * unit, BuildingClass const * building, Cell const & cell)
+{
+	BuildingTypeClass const * type = building->Class;
+	if (type->IsGate) {
+		return(building->Is_Gate_Open() || building->House->Is_Ally(unit->House) || unit->Is_Weapon_Equipped());
+	}
+	if (type->IsInvisibleInGame || type->IsLimpetMine) {
+		return(true);
+	}
+	if (type->IsLaserFence) {
+		return(building->LaserFenceFrame == 12 || building->LaserFenceFrame == 8);
+	}
+	if (type->IsFirestormWall) {
+		return(!building->House->FirestormDefenseActivated);
+	}
+	if (type->IsBibbed) {
+		if (Map[Adjacent_Cell(cell, FACING_E)].Cell_Building() != building) {
+			return(true);
+		}
+		if (unit->House->Is_Ally(building->House) && building->House->Is_Ally(unit->House) && cell == building->PositionCell + Cell(2, 1) &&
+			((unit->Class->IsToHarvest && type->IsRefinery) || (unit->Class->IsToVeinHarvest && type->IsWeeder))) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Could the harvester drive through this cell? Judges the ground by movement zone, then
+/// allied walls and structures; units are ignored, since they move.
+/// </summary>
+static bool Harvester_Cell_Open(UnitClass const * unit, Cell const & cell, int zone)
+{
+	if (!Map.Is_Valid(cell) || !Map.In_Local_Radar(cell)) {
+		return(false);
+	}
+	CellClass * cptr = &Map[cell];
+	MZoneType mzone = unit->Class->MZone;
+	if (Map.Get_Cell_Zone(cell, mzone, false) != zone && (!cptr->IsUnderBridge || Map.Get_Cell_Zone(cell, mzone, true) != zone)) {
+		return(false);
+	}
+	if (cptr->Overlay != OVERLAY_NONE && OverlayTypes[cptr->Overlay]->IsWall && RuleGate::Allied_Walls_Inviolate() && unit->House->Is_Ally(cptr->Owner)) {
+		return(false);
+	}
+	for (ObjectClass * obj = cptr->Cell_Occupier(); obj != NULL; obj = obj->Next) {
+		if (obj->RTTI == RTTI_BUILDING && !Harvester_Building_Passable(unit, static_cast<BuildingClass *>(obj), cell)) {
+			return(false);
+		}
+	}
+	return(true);
+}
+
+
+/// <summary>
+/// The movement zone the harvester drives in. One off the playable area takes the zone of the
+/// dock's pad.
+/// </summary>
+static int Harvester_Zone(UnitClass const * unit, BuildingClass const * building)
+{
+	Cell here = unit->Center_Coord().As_Cell();
+	if (Map.Is_Valid(here) && Map.In_Local_Radar(here)) {
+		return(Map.Get_Cell_Zone(here, unit->Class->MZone, unit->IsOnBridge));
+	}
+	return(Map.Get_Cell_Zone(building->Get_Cell() + Cell(2, 1), unit->Class->MZone, false));
+}
+
+
+/// <summary>
+/// Surveys the ground round a dock for this harvester (HarvWait::Survey).
+/// </summary>
+/// <returns>Returns false, leaving the grid invalid, when the footprint is too large to plan on.</returns>
+static bool Harvester_Survey(UnitClass const * unit, BuildingClass const * building, HarvWait::Grid & grid)
+{
+	Cell origin = building->Get_Cell();
+	int zone = Harvester_Zone(unit, building);
+	HarvWait::Rect footprint{origin.X, origin.Y, building->Class->Width(), building->Class->Height()};
+	HarvWait::Point pad{origin.X + 2, origin.Y + 1};
+	return(HarvWait::Survey(grid, footprint, pad, [unit, zone](int x, int y) {
+		return(Harvester_Cell_Open(unit, Cell((short)x, (short)y), zone));
+	}));
+}
+
+
+/// <summary>
+/// Surveys a dock and determines whether this harvester can drive onto its pad, around the
+/// structures near it. A dock the harvester recently failed to reach (Harvester_No_Route)
+/// counts as closed for UNREACHABLE_FRAMES. A footprint too large to plan on is judged by
+/// movement zone alone.
+/// </summary>
+static bool Harvester_Dock_Open(UnitClass const * unit, BuildingClass const * building, HarvWait::Grid & grid)
+{
+	bool planned = Harvester_Survey(unit, building, grid);
+	if (unit->UnreachableTarget == building && Frame - unit->UnreachableFrame < FootClass::UNREACHABLE_FRAMES) {
+		return(false);
+	}
+	Cell here = unit->Center_Coord().As_Cell();
+	if (!planned) {
+		return(Map.Is_Same_Cell_Zone(here, building->Center_Coord().As_Cell(), unit->Class->MZone, false, false, false));
+	}
+	return(HarvWait::Reachable(grid, HarvWait::Point{here.X, here.Y}));
+}
+
+
+/// <summary>
+/// Describes a dock to the waiting planner (harvwait.h). The cells kept clear so the docked
+/// harvester can come and go are the pad and the lane leading to it (x 2 to width + 1, y 0 to
+/// 2 from the origin) and, when the approach cell itself is shut, the cells across both ends of
+/// the bib column, the only ways left onto the pad.
+/// </summary>
+static HarvWait::Request Harvester_Wait_Request(UnitClass const * unit, BuildingClass const * building)
+{
+	Cell origin = building->Get_Cell();
+	int width = building->Class->Width();
+	int height = building->Class->Height();
+	Cell approach = Harvester_Dock_Approach(building);
+	Cell here = unit->Center_Coord().As_Cell();
+
+	HarvWait::Request req;
+	req.Footprint = HarvWait::Rect{origin.X, origin.Y, width, height};
+	req.Pad = HarvWait::Point{origin.X + 2, origin.Y + 1};
+	req.Mouth = HarvWait::Point{approach.X, approach.Y};
+	req.Keep[0] = HarvWait::Rect{origin.X + 2, origin.Y, width, 3};
+	req.KeepCount = 1;
+	if (!Harvester_Cell_Open(unit, approach, Harvester_Zone(unit, building))) {
+		req.Keep[1] = HarvWait::Rect{origin.X + width - 2, origin.Y - 1, 3, 1};
+		req.Keep[2] = HarvWait::Rect{origin.X + width - 2, origin.Y + height, 3, 1};
+		req.KeepCount = 3;
+	}
+	req.Self = HarvWait::Point{here.X, here.Y};
+	return(req);
+}
+
+
+/// <summary>
+/// Could the harvester park on this cell now? It must be free of buildings, other objects and
+/// Tiberium, not under a bridge, enterable, and not a waiting cell it recently failed to reach.
+/// </summary>
+static bool Harvester_Wait_Cell_Ok(UnitClass * unit, Cell const & cell)
+{
+	if (!Map.Is_Valid(cell) || !Map.In_Local_Radar(cell)) {
+		return(false);
+	}
+	CellClass * cptr = &Map[cell];
+	if (cptr == &BlubCell || cptr->Cell_Building() != NULL || cptr->IsUnderBridge || cptr->Land_Type() == LAND_TIBERIUM) {
+		return(false);
+	}
+	for (ObjectClass * obj = cptr->Cell_Occupier(); obj != NULL; obj = obj->Next) {
+		if (obj != unit) {
+			return(false);
+		}
+	}
+	if (cell != unit->Center_Coord().As_Cell()) {
+		MoveType move = unit->Can_Enter_Cell(cptr);
+		if (move != MOVE_OK && move != MOVE_CLOAK) {
+			return(false);
+		}
+	}
+	return(unit->UnreachableTarget != cptr || Frame - unit->UnreachableFrame >= FootClass::UNREACHABLE_FRAMES);
+}
+
+
+/// <summary>
+/// Chooses where a harvester waits by a dock. By a dock it can reach (open), that is the free
+/// cell nearest the pad along the ground, around structures, that leaves every way onto the pad
+/// clear (HarvWait::Pick); by one it cannot reach, the free cell it can drive to nearest the
+/// dock (HarvWait::Park). Cells other units of the house are heading for, and cells where its
+/// harvesters already wait, are taken. The pad lane of every other refinery or weeder of the
+/// house or an ally in the window is never stood on. With clear, no cell within HarvWait::CLEAR cells of
+/// any such lane is used either.
+/// </summary>
+/// <returns>Returns with the cell to wait at, or CELL_NONE if none is suitable.</returns>
+static Cell Harvester_Place(UnitClass * unit, BuildingClass const * building, HarvWait::Grid const & grid, bool open, bool clear)
+{
+	enum {MAX_BAYS = 32};
+	if (!grid.Valid) {
+		return(CELL_NONE);
+	}
+	HarvWait::Request req = Harvester_Wait_Request(unit, building);
+	HarvWait::Rect const & area = grid.Area;
+	bool claims[HarvWait::CELLS] = {};
+	auto claim = [&area, &claims](Cell const & cell) {
+		int x = cell.X - area.X;
+		int y = cell.Y - area.Y;
+		if (x >= 0 && y >= 0 && x < area.W && y < area.H) {
+			claims[x + y * area.W] = true;
+		}
+	};
+	for (int i = 0; i < Units.Count(); i++) {
+		UnitClass const * other = Units[i];
+		if (other == NULL || other == unit || other->House != unit->House || !other->IsActive || other->IsInLimbo) {
+			continue;
+		}
+		if (other->NavCom != NULL && Is_Target_Cell(other->NavCom)) {
+			claim(static_cast<CellClass const *>(other->NavCom)->CellID);
+		}
+		if ((other->Class->IsToHarvest || other->Class->IsToVeinHarvest) && other->NavCom == NULL &&
+			other->CurrentMission == MISSION_HARVEST && other->Status == HARVEST_FINDHOME) {
+			claim(other->Center_Coord().As_Cell());
+		}
+	}
+	bool lanes[HarvWait::CELLS] = {};
+	HarvWait::Rect bays[MAX_BAYS];
+	int bay_count = 0;
+	for (int i = 0; i < Buildings.Count(); i++) {
+		BuildingClass const * other = Buildings[i];
+		if (other != NULL && clear && bay_count < MAX_BAYS && !other->IsInLimbo && unit->House->Is_Ally(other->House) && (other->Class->IsRefinery || other->Class->IsWeeder)) {
+			Cell corner = other->Get_Cell();
+			HarvWait::Rect lane = HarvWait::Lane_Of(HarvWait::Rect{corner.X, corner.Y, other->Class->Width(), other->Class->Height()});
+			if (HarvWait::Lane_Reaches(lane, area)) {
+				bays[bay_count++] = lane;
+			}
+		}
+		if (other == NULL || other == building || other->IsInLimbo || !unit->House->Is_Ally(other->House) || (!other->Class->IsRefinery && !other->Class->IsWeeder)) {
+			continue;
+		}
+		Cell corner = other->Get_Cell();
+		int const x0 = std::max<int>(corner.X + 2, area.X);
+		int const x1 = std::min<int>(corner.X + 2 + other->Class->Width(), area.X + area.W);
+		int const y0 = std::max<int>(corner.Y, area.Y);
+		int const y1 = std::min<int>(corner.Y + 3, area.Y + area.H);
+		for (int y = y0; y < y1; y++) {
+			for (int x = x0; x < x1; x++) {
+				lanes[(x - area.X) + (y - area.Y) * area.W] = true;
+			}
+		}
+	}
+	auto claimed = [&area, &claims](int x, int y) { return(claims[(x - area.X) + (y - area.Y) * area.W]); };
+	auto stand = [unit, &area, &lanes, &bays, &bay_count](int x, int y) {
+		for (int b = 0; b < bay_count; b++) {
+			if (HarvWait::Near_Lane(bays[b], HarvWait::Point{x, y})) {
+				return(false);
+			}
+		}
+		return(!lanes[(x - area.X) + (y - area.Y) * area.W] && Harvester_Wait_Cell_Ok(unit, Cell((short)x, (short)y)));
+	};
+
+	HarvWait::Point spot;
+	if (open) {
+		if (HarvWait::Pick(grid, req, stand, claimed, spot) != HarvWait::Status::Ok) {
+			return(CELL_NONE);
+		}
+	} else if (!HarvWait::Park(grid, req, stand, claimed, spot)) {
+		return(CELL_NONE);
+	}
+	return(Cell((short)spot.X, (short)spot.Y));
+}
+
+
+/// <summary>
+/// Finds a spot to wait in line beside a refinery (Harvester_Place), surveying it first.
+/// </summary>
+/// <returns>Returns with the cell to wait at, or CELL_NONE if none is suitable.</returns>
+static Cell Harvester_Wait_Cell(UnitClass * unit, BuildingClass * building)
+{
+	HarvWait::Grid grid;
+	bool open = Harvester_Dock_Open(unit, building, grid);
+	return(Harvester_Place(unit, building, grid, open, false));
+}
+
+
+/// <summary>
+/// Is the harvester already standing somewhere fit to wait in line at this refinery (within
+/// HarvWait::RADIUS rings of it, off building cells, Tiberium and bridges, and out of the cells
+/// kept clear for the docking harvester)?
+/// </summary>
+static bool Harvester_Is_Waiting_Beside(UnitClass const * unit, BuildingClass const * building)
+{
+	Cell here = unit->Center_Coord().As_Cell();
+	int ring = Harvester_Ring(here, building);
+	if (ring < 1 || ring > HarvWait::RADIUS || !Map.Is_Valid(here)) {
+		return(false);
+	}
+	CellClass const & cell = Map[here];
+	if (cell.Cell_Building() != NULL || cell.Land_Type() == LAND_TIBERIUM || cell.IsUnderBridge) {
+		return(false);
+	}
+	return(!HarvWait::Kept(Harvester_Wait_Request(unit, building), HarvWait::Point{here.X, here.Y}));
+}
+
+
+/// <summary>
+/// Steps from the dock's pad to the cell along the ground; cells with no way to the pad come last.
+/// </summary>
+static int Harvester_Line_Ring(HarvWait::Grid const & grid, Cell const & cell)
+{
+	int ring = HarvWait::Ring_Of(grid, HarvWait::Point{cell.X, cell.Y});
+	return(ring == HarvWait::UNREACHED ? HarvWait::CELLS : ring);
+}
+
+
+static bool Depot_Is_Waiting_For(UnitClass const * other, BuildingClass const * depot)
+{
+	return(other->IsActive && !other->IsInLimbo && other->NearbyObject == depot);
+}
+
+
+/// <summary>
+/// Chooses the cell this vehicle waits at for a busy service depot: the free cell nearest the pad along the
+/// ground that leaves the pad and the cells round the depot clear, and that no other waiting vehicle of the
+/// house stands on or heads for (HarvWait::Pick).
+/// </summary>
+/// <returns>Returns the cell, or CELL_NONE when the line does not apply (outside the Definitive rules, a
+/// depot too large to plan on, or no way to the pad) and the caller keeps the nearby cell.</returns>
+Cell UnitClass::Depot_Wait_Cell(BuildingClass const * depot)
+{
+	if (!RuleGate::Depot_Waiting_Line() || Fetch_RTTI() != RTTI_UNIT || depot == NULL || depot->IsInLimbo) {
+		return(CELL_NONE);
+	}
+	Cell origin = depot->Get_Cell();
+	HarvWait::Rect footprint{origin.X, origin.Y, depot->Class->Width(), depot->Class->Height()};
+	Cell centre = depot->Center_Coord().As_Cell();
+	HarvWait::Point pad{centre.X, centre.Y};
+	if (!footprint.Contains(pad)) {
+		return(CELL_NONE);
+	}
+	int zone = Harvester_Zone(this, depot);
+	HarvWait::Grid grid;
+	bool planned = HarvWait::Survey(grid, footprint, pad, [this, zone, &footprint](int x, int y) {
+		return(footprint.Contains(HarvWait::Point{x, y}) || Harvester_Cell_Open(this, Cell((short)x, (short)y), zone));
+	});
+	if (!planned) {
+		return(CELL_NONE);
+	}
+	Cell exit = depot->Find_Exit_Cell(this);
+	HarvWait::Point mouth = (exit != CELL_NONE) ? HarvWait::Point{exit.X, exit.Y} : HarvWait::Point{pad.X, footprint.Y + footprint.H};
+	Cell here = Center_Coord().As_Cell();
+	HarvWait::Request req = DepotWait::Make_Request(footprint, pad, mouth, HarvWait::Point{here.X, here.Y});
+
+	HarvWait::Rect const & area = grid.Area;
+	bool claims[HarvWait::CELLS] = {};
+	for (int i = 0; i < Units.Count(); i++) {
+		UnitClass const * other = Units[i];
+		if (other == NULL || other == this || other->House != House || !Depot_Is_Waiting_For(other, depot)) {
+			continue;
+		}
+		Cell taken = other->Center_Coord().As_Cell();
+		if (other->NavCom != NULL && Is_Target_Cell(other->NavCom)) {
+			taken = static_cast<CellClass const *>(other->NavCom)->CellID;
+		}
+		int x = taken.X - area.X;
+		int y = taken.Y - area.Y;
+		if (x >= 0 && y >= 0 && x < area.W && y < area.H) {
+			claims[x + y * area.W] = true;
+		}
+	}
+	auto claimed = [&area, &claims](int x, int y) { return(claims[(x - area.X) + (y - area.Y) * area.W]); };
+	auto stand = [this](int x, int y) { return(Harvester_Wait_Cell_Ok(this, Cell((short)x, (short)y))); };
+	HarvWait::Point spot;
+	if (HarvWait::Pick(grid, req, stand, claimed, spot) != HarvWait::Status::Ok) {
+		return(CELL_NONE);
+	}
+	return(Cell((short)spot.X, (short)spot.Y));
+}
+
+
+/// <summary>
+/// Is this vehicle first in the line for the depot? Vehicles standing idle at the depot's movement zone
+/// count, nearest the depot first and the lower ID on a tie. A vehicle that cannot reach the depot's zone is
+/// not in the line and always has its turn.
+/// </summary>
+bool UnitClass::Depot_Has_Turn(BuildingClass const * depot) const
+{
+	if (!RuleGate::Depot_Waiting_Line() || depot == NULL) {
+		return(true);
+	}
+	Cell here = Center_Coord().As_Cell();
+	Cell pad = depot->Center_Coord().As_Cell();
+	if (!Map.Is_Same_Cell_Zone(here, pad, Class->MZone, false, false, false)) {
+		return(true);
+	}
+	int distance = Distance(depot->Center_Coord());
+	for (int i = 0; i < Units.Count(); i++) {
+		UnitClass const * other = Units[i];
+		if (other == NULL || other == this || other->House != House || !Depot_Is_Waiting_For(other, depot) || other->NavCom != NULL || other->Locomotion->Is_Moving()) {
+			continue;
+		}
+		if (!Map.Is_Same_Cell_Zone(other->Center_Coord().As_Cell(), pad, other->Class->MZone, false, false, false)) {
+			continue;
+		}
+		if (DepotWait::Ahead(other->Distance(depot->Center_Coord()), other->Fetch_ID(), distance, Fetch_ID())) {
+			return(false);
+		}
+	}
+	return(true);
+}
+
+
+/// <summary>
+/// Is the cell in, or within HarvWait::CLEAR cells of, the lane of a refinery or weeder of the house or
+/// an ally? A harvester there is in somebody's way and does not wait on.
+/// </summary>
+static bool Harvester_Near_Bay(UnitClass const * unit, Cell const & here)
+{
+	for (int i = 0; i < Buildings.Count(); i++) {
+		BuildingClass const * other = Buildings[i];
+		if (other == NULL || other->IsInLimbo || !unit->House->Is_Ally(other->House) || (!other->Class->IsRefinery && !other->Class->IsWeeder)) {
+			continue;
+		}
+		Cell corner = other->Get_Cell();
+		HarvWait::Rect lane = HarvWait::Lane_Of(HarvWait::Rect{corner.X, corner.Y, other->Class->Width(), other->Class->Height()});
+		if (HarvWait::Near_Lane(lane, HarvWait::Point{here.X, here.Y})) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Sends a harvester to its waiting cell by a dock (Harvester_Place). One already waiting
+/// there (beside) only moves up, to a free cell nearer the pad along the ground (or, by a dock
+/// it cannot reach, fewer rings from it).
+/// </summary>
+static void Harvester_Take_Place(UnitClass * unit, BuildingClass * dock, HarvWait::Grid const & grid, bool open, bool beside)
+{
+	Cell here = unit->Center_Coord().As_Cell();
+	if (beside && Harvester_Near_Bay(unit, here)) {
+		beside = false;
+	}
+	Cell spot = Harvester_Place(unit, dock, grid, open, true);
+	if (spot == CELL_NONE && !beside) {
+		spot = Harvester_Place(unit, dock, grid, open, false);
+	}
+	if (spot == CELL_NONE || spot == here) {
+		return;
+	}
+	if (beside) {
+		bool nearer = open ? (Harvester_Line_Ring(grid, spot) < Harvester_Line_Ring(grid, here)) : (Harvester_Ring(spot, dock) < Harvester_Ring(here, dock));
+		if (!nearer) {
+			return;
+		}
+	}
+	unit->Assign_Destination(&Map[spot]);
+}
+
+
+/// <summary>
+/// Determines whether this harvester may take the dock now. A harvester that is not standing
+/// in the queue (it is just arriving) takes a free dock at once only when nobody is queued
+/// for it; otherwise it joins the end of the line, so queued harvesters are never starved by
+/// new arrivals. A harvester in the queue yields only to another queued harvester that is
+/// ahead of it: fewer steps from the pad along the ground (grid, the dock's survey), then
+/// nearer the dock approach (the queue cells are filled nearest-first, so that is arrival
+/// order), then the lower ID.
+/// </summary>
+static bool Harvester_Is_First_In_Line(UnitClass const * unit, BuildingClass const * building, HarvWait::Grid const & grid)
+{
+	if (!Harvester_Is_Waiting_Beside(unit, building)) {
+		for (int i = 0; i < Units.Count(); i++) {
+			UnitClass const * other = Units[i];
+			if (other == NULL || other == unit || other->House != unit->House || !other->IsActive || other->IsInLimbo) {
+				continue;
+			}
+			if (Harvester_Is_Waiting_For(other, building)) {
+				return(false);
+			}
+		}
+		return(true);
+	}
+	Cell approach = Harvester_Dock_Approach(building);
+	Cell here = unit->Center_Coord().As_Cell();
+	int myring = Harvester_Line_Ring(grid, here);
+	int mine = Harvester_Path_Estimate(here, approach);
+
+	for (int i = 0; i < Units.Count(); i++) {
+		UnitClass const * other = Units[i];
+		if (other == NULL || other == unit || other->House != unit->House || !other->IsActive || other->IsInLimbo) {
+			continue;
+		}
+		if (!Harvester_Is_Waiting_For(other, building)) {
+			continue;
+		}
+		Cell there = other->Center_Coord().As_Cell();
+		int theirring = Harvester_Line_Ring(grid, there);
+		int theirs = Harvester_Path_Estimate(there, approach);
+		if (theirring < myring || (theirring == myring && (theirs < mine || (theirs == mine && other->Fetch_ID() < unit->Fetch_ID())))) {
+			return(false);
+		}
+	}
+	return(true);
+}
+
+
+/// <summary>
+/// Frees a refinery whose radio contact no longer means anybody is using the dock, so the
+/// harvesters queued for it are not kept waiting forever. That is the case when the partner
+/// is gone (dead or in limbo), when the contact is one-sided (the partner talks to someone
+/// else), or when the partner is a harvester that has finished with the dock and gone back
+/// to harvesting without saying so (it only signs off when it next crosses a cell, so one
+/// that left the pad and stopped would otherwise hold the dock), or one that is no longer in
+/// the harvest, enter or unload mission and is not on the refinery (a guard order, say). A
+/// harvester still docking, unloading or just granted the dock is left alone.
+/// </summary>
+static void Harvester_Release_Stale_Dock(BuildingClass * building)
+{
+	TechnoClass * contact = building->Contact_With_Whom();
+	if (contact == NULL) {
+		return;
+	}
+	if (!contact->IsActive || contact->IsInLimbo || contact->Strength <= 0 || contact->Contact_With_Whom() != building) {
+		building->Radio_Off();
+		return;
+	}
+	if (contact->RTTI != RTTI_UNIT) {
+		return;
+	}
+	UnitClass * unit = static_cast<UnitClass *>(contact);
+	if (unit->Class == NULL || (!unit->Class->IsToHarvest && !unit->Class->IsToVeinHarvest)) {
+		return;
+	}
+	if (unit->CurrentMission == MISSION_HARVEST && !unit->IsDumping &&
+		unit->MissionQueue != MISSION_ENTER && unit->MissionQueue != MISSION_UNLOAD &&
+		unit->Status != HARVEST_FINDHOME && unit->Status != HARVEST_HEADINGHOME &&
+		Map[unit->Center_Coord().As_Cell()].Cell_Building() != building) {
+		unit->Transmit_Message(RADIO_OVER_OUT);
+		return;
+	}
+	MissionType current = unit->CurrentMission;
+	MissionType queued = unit->MissionQueue;
+	if (!unit->IsDumping &&
+		current != MISSION_HARVEST && current != MISSION_ENTER && current != MISSION_UNLOAD &&
+		queued != MISSION_HARVEST && queued != MISSION_ENTER && queued != MISSION_UNLOAD &&
+		Map[unit->Center_Coord().As_Cell()].Cell_Building() != building) {
+		unit->Transmit_Message(RADIO_OVER_OUT);
+	}
+}
+
+
+/// <summary>
+/// Is the harvester holding still after a failed route (Harvester_No_Route)? It waits three
+/// seconds before it chooses again, so a way that stays shut costs one path search per pause.
+/// </summary>
+static bool Harvester_Route_Resting(UnitClass const * unit)
+{
+	return(unit->NavCom == NULL && unit->UnreachableTarget != NULL && Frame - unit->UnreachableFrame < TICKS_PER_SECOND * 3);
+}
+
+
+/// <summary>
+/// Runs one step of the Red Alert 2 style refinery choice for a harvester heading home.
+/// The best refinery it can drive to is (re)chosen every time, so a harvester switches when
+/// its refinery is lost, built in or a nearer one frees up. If the choice is free and this
+/// harvester is first in line, radio contact is established. Otherwise the harvester parks by
+/// it to wait its turn; when no refinery can be reached, it parks as near the best one as it
+/// can get and docks once a way opens. A negative HarvesterDockID (the player's choice) pins
+/// the refinery while it remains and can be reached.
+/// </summary>
+/// <returns>Returns true if radio contact with the refinery has been established.</returns>
+static bool Harvester_Seek_Dock(UnitClass * unit)
+{
+	if (Harvester_Route_Resting(unit)) {
+		return(false);
+	}
+	int previous = unit->HarvesterDockID;
+	bool forced = (previous < 0);
+	bool open = false;
+	HarvWait::Grid grid;
+	BuildingClass * dock = NULL;
+	if (forced) {
+		dock = Harvester_Dock_By_ID(unit, previous);
+		if (dock != NULL && !Harvester_Dock_Open(unit, dock, grid)) {
+			dock = NULL;
+		}
+		forced = (dock != NULL);
+		open = forced;
+	}
+	if (dock == NULL) {
+		dock = Harvester_Best_Dock(unit, grid, open);
+	}
+	if (dock == NULL) {
+		unit->HarvesterDockID = 0;
+		return(false);
+	}
+
+	int id = dock->Fetch_ID();
+	unit->HarvesterDockID = forced ? -id : id;
+
+	if (open) {
+		if (dock->Contact_With_Whom() != unit) {
+			Harvester_Release_Stale_Dock(dock);
+		}
+
+		if (Harvester_Is_First_In_Line(unit, dock, grid) &&
+			unit->Transmit_Message(RADIO_CAN_LOAD, dock) == RADIO_ROGER &&
+			unit->Transmit_Message(RADIO_HELLO, dock) == RADIO_ROGER) {
+			return(true);
+		}
+	}
+
+	/*
+	**	Wait in line by the refinery, clear of the dock pad and its lane. Only (re)position
+	**	when idle, or when the choice of refinery just changed (the old waiting spot belongs
+	**	to the other refinery); an idle harvester already waiting beside it only moves up.
+	*/
+	bool switched = (std::abs(previous) != id);
+	bool idle = (unit->NavCom == NULL);
+	bool beside = Harvester_Is_Waiting_Beside(unit, dock);
+	if (idle || (switched && !beside)) {
+		Harvester_Take_Place(unit, dock, grid, open, beside);
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Sends a harvester toward Tiberium using the progressively widening search.
+/// </summary>
+/// <returns>Returns true if the harvester is already standing on Tiberium.</returns>
+static bool Harvester_Goto_Tiberium(UnitClass * unit, int rad)
+{
+	if (unit->NavCom != NULL) {
+		return(false);
+	}
+	Cell cell = unit->Search_For_Tiberium_Progressive(rad);
+	if (cell == CELL_NONE || !Map.In_Local_Radar(cell)) {
+		return(false);
+	}
+
+	/*
+	**	Field memory: the cell chosen is in the field this harvester now works (the search
+	**	only leaves the remembered field once it is spent).
+	*/
+	unit->Set_Harvest_Field(cell);
+
+	if (cell == unit->Center_Coord().As_Cell()) {
+		return(true);
+	}
+	unit->Assign_Destination(&Map[cell]);
+	return(false);
+}
+
+
+/// <summary>
+/// Determines whether the harvester's navigation target is a Tiberium cell, which is how a
+/// player's "harvest here" order shows up while the harvest mission is already running.
+/// </summary>
+static bool Harvester_Heading_To_Tiberium(UnitClass const * unit)
+{
+	if (!unit->Class->IsToHarvest || unit->NavCom == NULL || !Is_Target_Cell(unit->NavCom)) {
+		return(false);
+	}
+	return(static_cast<CellClass *>(unit->NavCom)->Land_Type() == LAND_TIBERIUM);
+}
+
+
+/// <summary>
+/// Has the harvester's house nowhere left to put Tiberium? Only a human player's house counts:
+/// a computer in skirmish is paid outright (HouseClass::Harvested), and one in a campaign
+/// unloads as in the original.
+/// </summary>
+static bool Harvester_Storage_Full(UnitClass const * unit)
+{
+	if (!RuleGate::Harvester_Waits_For_Storage() || !unit->Class->IsToHarvest) {
+		return(false);
+	}
+	HouseClass * house = unit->House;
+	if (!house->Is_Human_Player()) {
+		return(false);
+	}
+	return(house->Tiberium.Get_Total_Amount() >= house->Capacity);
+}
+
+
+/// <summary>
+/// Has the harvester's house too little room for the whole load it carries? Such a harvester does not
+/// dock: one bail of room would send each queued harvester round the bay for nothing.
+/// </summary>
+static bool Harvester_Storage_Short(UnitClass const * unit)
+{
+	if (!Harvester_Storage_Full(unit)) {
+		HouseClass * house = unit->House;
+		return(RuleGate::Harvester_Waits_For_Storage() && unit->Class->IsToHarvest && house->Is_Human_Player() &&
+			HarvWait::Room_Short(house->Tiberium.Get_Total_Amount(), house->Capacity, unit->Storage.Get_Total_Amount()));
+	}
+	return(true);
+}
+
+
+/// <summary>
+/// Parks a harvester in the waiting line by its refinery, clear of every refinery lane, while its house
+/// has no storage room. It keeps its dock choice, so it counts in the line (Harvester_Is_Waiting_For) and
+/// the order it docks in is the order of the line when room comes. A load too big for the silos ever
+/// is not waited for.
+/// </summary>
+/// <returns>The delay before the harvest mission looks again.</returns>
+static int Harvester_Wait_For_Storage(UnitClass * unit)
+{
+	if (!Harvester_Route_Resting(unit)) {
+		HarvWait::Grid grid;
+		bool open = false;
+		BuildingClass * dock = NULL;
+		int previous = unit->HarvesterDockID;
+
+		// The dock is not chosen again while it lasts: a harvester driving between lines counts in neither, so
+		// rechoosing every second would send waiters back and forth between two refineries.
+		if (previous != 0) {
+			dock = Harvester_Dock_By_ID(unit, previous);
+			if (dock != NULL && Harvester_Dock_Open(unit, dock, grid)) {
+				open = true;
+			} else {
+				dock = NULL;
+			}
+		}
+		if (dock == NULL && (unit->NavCom == NULL || previous == 0)) {
+			dock = Harvester_Best_Dock(unit, grid, open);
+		}
+		if (dock != NULL) {
+			unit->HarvesterDockID = (std::abs(previous) == dock->Fetch_ID()) ? previous : dock->Fetch_ID();
+			if (unit->NavCom == NULL) {
+				Harvester_Take_Place(unit, dock, grid, open, Harvester_Is_Waiting_Beside(unit, dock));
+			}
+		}
+	}
+	return(TICKS_PER_SECOND);
+}
+
+
+/// <summary>
+/// Handles a failed route (FootClass::Basic_Path) for a harvester heading home or entering its
+/// refinery under the Definitive queue. Instead of the original drop to guard, it stays in (or
+/// goes back to) the harvest mission, gives up the dock if it held it, and avoids that refinery
+/// or waiting cell for UNREACHABLE_FRAMES, so the queue sends it to the next nearest cell or
+/// refinery. Any other route failure is left to the original handling.
+/// </summary>
+/// <returns>Returns true if the failure was handled here.</returns>
+bool UnitClass::Harvester_No_Route(Cell const & cell)
+{
+	if (Rule->HarvesterQueuePenalty <= 0 || (!Class->IsToHarvest && !Class->IsToVeinHarvest)) {
+		return(false);
+	}
+
+	BuildingClass * dock = NULL;
+	TechnoClass * contact = Contact_With_Whom();
+	if (contact != NULL && contact->RTTI == RTTI_BUILDING && Harvester_Is_Dock_Type(this, static_cast<BuildingClass *>(contact)->Class)) {
+		dock = static_cast<BuildingClass *>(contact);
+	}
+	bool entering = (dock != NULL && (CurrentMission == MISSION_ENTER || MissionQueue == MISSION_ENTER) &&
+		(MissionQueue == MISSION_NONE || MissionQueue == MISSION_ENTER));
+	bool homeward = (CurrentMission == MISSION_HARVEST && MissionQueue == MISSION_NONE &&
+		(Status == HARVEST_FINDHOME || Status == HARVEST_HEADINGHOME));
+	if (!entering && !homeward) {
+		return(false);
+	}
+
+	BuildingClass * target = dock;
+	if (!entering) {
+		target = Map.Is_Valid(cell) ? Map[cell].Cell_Building() : NULL;
+		if (target != NULL && !Harvester_Is_Dock_Type(this, target->Class)) {
+			target = NULL;
+		}
+	}
+	if (target != NULL) {
+		UnreachableTarget = target;
+		UnreachableFrame = Frame;
+	} else if (Map.Is_Valid(cell)) {
+		UnreachableTarget = &Map[cell];
+		UnreachableFrame = Frame;
+	}
+
+	if (dock != NULL) {
+		Transmit_Message(RADIO_OVER_OUT);
+	}
+	DebugString("[HARV] %s %d has no route to %s at %d,%d\n", Class->Name(), Fetch_ID(),
+		target != NULL ? target->Class->Name() : "its waiting cell", (int)cell.X, (int)cell.Y);
+	if (entering) {
+		Assign_Mission(MISSION_HARVEST);
+	}
+	return(true);
 }
 
 
@@ -3399,6 +4884,20 @@ int UnitClass::Do_MISSION_HARVEST(void)
 		**	Go and find a Tiberium field to harvest.
 		*/
 		case LOOKING:
+
+			/*
+			**	A refinery choice only matters while heading home. A negative choice is the
+			**	player's order to unload at that refinery (the harvester was sent to one that
+			**	was busy), so honor it now unless the player has since pointed at Tiberium.
+			*/
+			if (HarvesterDockID != 0) {
+				if (HarvesterDockID < 0 && Rule->HarvesterQueuePenalty > 0 && !Harvester_Heading_To_Tiberium(this) && Harvester_Dock_By_ID(this, HarvesterDockID) != NULL) {
+					Status = FINDHOME;
+					return(1);
+				}
+				HarvesterDockID = 0;
+			}
+
 			if (Class->IsToVeinHarvest) {
 				if (Weed_Load() == 1) {
 					Status = FINDHOME;
@@ -3421,6 +4920,17 @@ int UnitClass::Do_MISSION_HARVEST(void)
 				**	Look for ore where we last found some - mine the same patch
 				*/
 				bool hastarget = true;
+				if (ArchiveTarget != NULL && Rule->IsHarvesterAutoSeek && Class->IsToHarvest &&
+					Is_Target_Cell(ArchiveTarget) && ArchiveTarget != &BlubCell &&
+					static_cast<CellClass *>(ArchiveTarget)->Land_Type() == LAND_TIBERIUM) {
+
+					/*
+					**	Field memory: a remembered Tiberium cell names the field to go back to;
+					**	the search picks the best cell left in it.
+					*/
+					Set_Harvest_Field(static_cast<CellClass *>(ArchiveTarget)->CellID);
+					ArchiveTarget = 0;
+				}
 				if (ArchiveTarget != NULL) {
 					Assign_Destination(ArchiveTarget);
 					ArchiveTarget = 0;
@@ -3430,10 +4940,15 @@ int UnitClass::Do_MISSION_HARVEST(void)
 				bool ok = false;
 				if (Class->IsToVeinHarvest) {
 					ok = Goto_Weed(Rule->TiberiumLongScan / CELL_LEPTON_W);
+				} else if (Rule->IsHarvesterAutoSeek) {
+					ok = Harvester_Goto_Tiberium(this, Rule->TiberiumLongScan / CELL_LEPTON_W);
 				} else {
 					ok = Goto_Tiberium(Rule->TiberiumLongScan / CELL_LEPTON_W, hastarget);
 				}
 				if (ok) {
+					if (Rule->IsHarvesterAutoSeek) {
+						IsUseless = false;
+					}
 					IsHarvesting = true;
 					Set_Rate(2);
 					Set_Stage(0);
@@ -3456,6 +4971,14 @@ int UnitClass::Do_MISSION_HARVEST(void)
 						*/
 						if (ArchiveTarget != NULL) {
 							Assign_Destination(ArchiveTarget);
+						} else if (Rule->IsHarvesterAutoSeek && Class->IsToHarvest && Tiberium_Load() > 0) {
+
+							/*
+							**	Nothing left to harvest anywhere: deliver the partial load
+							**	rather than sitting on it.
+							*/
+							Status = FINDHOME;
+							return(1);
 						} else {
 							Status = GOINGTOIDLE;
 							IsUseless = true;
@@ -3486,7 +5009,25 @@ int UnitClass::Do_MISSION_HARVEST(void)
 				if ((Class->IsToHarvest && Tiberium_Load() == 1) || (Class->IsToVeinHarvest && Weed_Load() == 1)) {
 					Status = FINDHOME;
 					Cell cell;
-					if (Class->IsToHarvest) {
+					if (Class->IsToHarvest && Rule->IsHarvesterAutoSeek && Has_Field_Memory()) {
+
+						/*
+						**	Field memory: come back to the field being worked. The choice of cell
+						**	(or of a new field, should this one be spent by then) is made when
+						**	the harvester sets out again.
+						*/
+						if (Get_Harvest_Field() == CELL_NONE) {
+							Set_Harvest_Field(Center_Coord().As_Cell());
+						}
+						cell = CELL_NONE;
+					} else if (Class->IsToHarvest && Rule->IsHarvesterAutoSeek) {
+
+						/*
+						**	Remember where to come back to; if this field is spent, that is
+						**	the next nearest field (anywhere on the map).
+						*/
+						cell = Search_For_Tiberium_Progressive(Rule->TiberiumLongScan / CELL_LEPTON_W);
+					} else if (Class->IsToHarvest) {
 						cell = Search_For_Tiberium(Rule->TiberiumShortScan / CELL_LEPTON_W);
 					} else {
 						cell = Search_For_Weed(Rule->TiberiumShortScan / CELL_LEPTON_W);
@@ -3498,7 +5039,14 @@ int UnitClass::Do_MISSION_HARVEST(void)
 					}
 				} else {
 					bool ok;
-					if (Class->IsToHarvest) {
+					if (Class->IsToHarvest && Rule->IsHarvesterAutoSeek) {
+
+						/*
+						**	Patch spent but not full yet: move on to the next nearest Tiberium,
+						**	widening the search as needed, before thinking about going home.
+						*/
+						ok = Harvester_Goto_Tiberium(this, Rule->TiberiumLongScan / CELL_LEPTON_W);
+					} else if (Class->IsToHarvest) {
 						ok = Goto_Tiberium(Rule->TiberiumShortScan / CELL_LEPTON_W);
 					} else {
 						ok = Goto_Weed(Rule->TiberiumShortScan / CELL_LEPTON_W);
@@ -3520,6 +5068,44 @@ int UnitClass::Do_MISSION_HARVEST(void)
 		**	Find and head to refinery.
 		*/
 		case FINDHOME:
+			if (Harvester_Storage_Short(this)) {
+				return(Harvester_Wait_For_Storage(this));
+			}
+			if (Rule->HarvesterQueuePenalty > 0) {
+
+				/*
+				**	The player pointed this harvester at Tiberium: an empty-ish harvester goes
+				**	to harvest it, a full one remembers it as the place to return to.
+				*/
+				if (Harvester_Heading_To_Tiberium(this)) {
+					if (Tiberium_Load() < 1) {
+						HarvesterDockID = 0;
+						Status = LOOKING;
+						return(1);
+					}
+					Set_Harvest_Field(static_cast<CellClass *>(NavCom)->CellID);
+					ArchiveTarget = NavCom;
+				}
+
+				/*
+				**	Red Alert 2 style: choose the refinery by distance plus queue length,
+				**	re-evaluating every pass, and wait in line beside it when it is busy.
+				*/
+				if (Harvester_Seek_Dock(this)) {
+
+					/*
+					**	Docking granted: switch to the enter mission at once. Waiting a mission
+					**	tick would let a cell crossing in between sign the harvester off from
+					**	the refinery again (Per_Cell_Process drops refinery contact outside
+					**	the enter/unload missions), leaving the dock seemingly taken.
+					*/
+					Status = HEADINGHOME;
+					Assign_Mission(MISSION_ENTER);
+					return(1);
+				}
+				break;
+			}
+
 			if (NavCom == NULL) {
 
 				/*
@@ -3582,6 +5168,20 @@ int UnitClass::Do_MISSION_HARVEST(void)
 		**	no where to go.
 		*/
 		case GOINGTOIDLE:
+			if (Rule->IsHarvesterAutoSeek && Class->IsToHarvest) {
+
+				/*
+				**	Red Alert 2 style: an out-of-work harvester never gives up. It clears the
+				**	refinery pad and looks again from time to time, so it resumes by itself
+				**	when Tiberium grows back or new fields come within reach.
+				*/
+				BuildingClass * pad = Map[(Coord const &)PositionCoord].Cell_Building();
+				if (pad != NULL && NavCom == NULL && (pad->Class->IsRefinery || pad->Class->IsWeeder)) {
+					Assign_Destination(&Map[Nearby_Location(pad)]);
+				}
+				Status = LOOKING;
+				return(TICKS_PER_SECOND*10);
+			}
 			if (IsUseless) {
 				if (House->BQuantity.Value(Rule->RepairBay->HeapID) > 0) {
 					Assign_Mission(MISSION_REPAIR);
@@ -3626,7 +5226,71 @@ int UnitClass::Do_MISSION_HARVEST(void)
  *=============================================================================================*/
 int UnitClass::Do_MISSION_HUNT(void)
 {
-	if (Class->DeploysInto != NULL && (Class->DeploysInto == Rule->BuildConst[0] || TarCom != NULL || House->Is_Human_Player())) {
+	/*
+	**	Computer-owned limpet drones whose mine has ProximityMine=yes lay it on the approach to
+	**	their own base: travel to a point one third of the way from the base center toward the
+	**	current enemy's base (jittered +/-2 cells with the sim RNG, drawn in a fixed order), then
+	**	deploy at the nearest legal spot. Uses only the existing Status field, so nothing new is
+	**	saved. Without the key the original hunt below applies.
+	*/
+	if (Class->IsLimpetDrone && Class->DeploysInto != NULL && Class->DeploysInto->IsLimpetMine && Class->DeploysInto->IsProximityMine && !House->Is_Human_Player()) {
+		enum {
+			LM_PICK,
+			LM_TRAVEL,
+			LM_FIND_SPOT,
+			LM_WAITING
+		};
+
+		switch (Status) {
+			case LM_PICK: {
+				Status = LM_FIND_SPOT;
+				Cell here = Center_Coord().As_Cell();
+				Cell own = here;
+				if (House->Center.X != 0 || House->Center.Y != 0) {
+					own = House->Center.As_Cell();
+				}
+				if (House->Enemy != HOUSE_NONE && (int)House->Enemy >= 0 && (int)House->Enemy < Houses.Count()) {
+					HouseClass * enemy = Houses[House->Enemy];
+					if (enemy != NULL && !enemy->IsDefeated && (enemy->Center.X != 0 || enemy->Center.Y != 0)) {
+						Cell them = enemy->Center.As_Cell();
+						int jx = Random_Pick(-2, 2);
+						int jy = Random_Pick(-2, 2);
+						Cell dest((short)(own.X + (them.X - own.X) / 3 + jx), (short)(own.Y + (them.Y - own.Y) / 3 + jy));
+						if (Map.Is_Valid(dest) && dest != here) {
+							Assign_Destination(&Map[dest]);
+							Status = LM_TRAVEL;
+						}
+					}
+				}
+				break;
+			}
+
+			case LM_TRAVEL:
+				if (NavCom == NULL) {
+					Status = LM_FIND_SPOT;
+				}
+				break;
+
+			case LM_FIND_SPOT:
+				if (Goto_Clear_Spot()) {
+					if (Try_To_Deploy()) {
+						Status = LM_WAITING;
+					}
+				}
+				break;
+
+			case LM_WAITING:
+			default:
+				if (!IsDeploying) {
+					Status = LM_FIND_SPOT;
+				}
+				break;
+		}
+		return(Current_Mission_Control().Normal_Delay()+Random_Pick(0, 2));
+	}
+
+	// A Horde Defence vehicle that deployed (a Tick Tank) would stop counting in its level and stay as a structure.
+	if (Class->DeploysInto != NULL && !Horde::Is_Horde(House) && (Class->DeploysInto == Rule->BuildConst[0] || TarCom != NULL || House->Is_Human_Player())) {
 		enum {
 			FIND_SPOT,
 			WAITING
@@ -3655,6 +5319,11 @@ int UnitClass::Do_MISSION_HUNT(void)
 				if (!IsDeploying) {
 					Status = FIND_SPOT;
 				}
+				break;
+
+			// A drone caught in the mine-laying statuses above when its rules or owner changed starts over.
+			default:
+				Status = FIND_SPOT;
 				break;
 		}
 	} else {
@@ -3782,6 +5451,9 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 		}
 
 		if (optr->IsWall) {
+			if (RuleGate::Allied_Walls_Inviolate() && House->Is_Ally(cellptr->Owner)) {
+				return(MOVE_NO);
+			}
 
 			/*
 			**	If the blocking wall is crushable (and not owned by this player or one of this players
@@ -3935,8 +5607,12 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 
 			if (House->Is_Ally(obj)) {
 				if (is_moving) {
-					int face = PrimaryFacing.Current().As_Dir8();
-					DirType d = ((FootClass const *)obj)->PrimaryFacing.Current().Right_180();
+					// Head-on is judged by where each unit travels, which is not where a reversing hull points.
+					int face = Travel_Facing().As_Dir8();
+					if (dir >= FACING_FIRST && dir < FACING_COUNT && Is_Reversing()) {
+						face = dir;
+					}
+					DirType d = ((FootClass const *)obj)->Travel_Facing().Right_180();
 					int techface = d.As_Dir8();
 					DirType direction = ::Direction(PositionCoord, ((ObjectClass *)obj)->PositionCoord);
 					if (face == techface && Distance(((ObjectClass *)obj)->Center_Coord()) <= 2 * CELL_LEPTON - 1 && direction.As_Dir8() == face) {
@@ -3973,7 +5649,7 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 					**	doesn't contain a legitimate weapon.
 					*/
 					bool crusher = Class->IsCrusher || Has_Ability(ABILITY_CRUSHER);
-					if (!crusher || !obj->Class_Of()->IsCrushable) {
+					if (!crusher || !obj->Class_Of()->IsCrushable || Horde::Is_Uncrushable(obj)) {
 
 						/*
 						 * Any non-allied blockage is considered impassable if the unit
@@ -4128,7 +5804,7 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 	**	the object as a movable location.
 	*/
 	if (action == ACTION_ATTACK && !Can_Player_Fire()) {
-		if ((Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && object->Class_Of()->IsCrushable) {
+		if ((Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && object->Class_Of()->IsCrushable && !Horde::Is_Uncrushable(object)) {
 			action = ACTION_MOVE;
 		} else {
 			action = ACTION_SELECT;
@@ -4173,7 +5849,7 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 			**	passengers and are a transport vehicle. Otherwise, they cannot
 			**	perform any self action.
 			*/
-			if (Class->Max_Passengers() > 0) {
+			if (Class->Max_Passengers() > 0 || CommandeeredFrom != HOUSE_NONE) {
 				if (Cargo.How_Many() == 0) {
 					action = ACTION_NO_DEPLOY;
 				} else {
@@ -4215,6 +5891,18 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 	if (House->Is_Player_Control() && techno != NULL && techno->House->Is_Ally(this) && House->Is_Ally(techno->House)) {
 		if (object->RTTI == RTTI_BUILDING && ((UnitClass *)this)->Transmit_Message(RADIO_CAN_LOAD, (TechnoClass*)object) == RADIO_ROGER) {
 			action = ACTION_ENTER;
+		}
+
+		/*
+		**	A harvester may also be sent to one of its own refineries that is busy right now;
+		**	it will then queue for it (Red Alert 2 style).
+		*/
+		if (object->RTTI == RTTI_BUILDING && Rule->HarvesterQueuePenalty > 0 && (Class->IsToHarvest || Class->IsToVeinHarvest) && action != ACTION_ENTER) {
+			BuildingClass const * building = (BuildingClass const *)object;
+			if (building->House == House && Harvester_Is_Dock_Type(this, building->Class) && building->IsOn && !building->IsInLimbo &&
+				building->CurrentMission != MISSION_CONSTRUCTION && building->CurrentMission != MISSION_DECONSTRUCTION) {
+				action = ACTION_ENTER;
+			}
 		}
 	}
 
@@ -4316,7 +6004,7 @@ ActionType UnitClass::What_Action(Cell const & cell, bool check_fog, bool disall
 		coord.Z += BRIDGE_LEPTON_HEIGHT;
 	}
 
-	if (!Map.Is_Shrouded(coord)) {
+	if (!Map.Is_Shrouded(coord) && !cellptr->IsUnderBridge) {
 		if (action == ACTION_MOVE) {
 			if ((cellptr->Land_Type() == LAND_TIBERIUM || overlay != OVERLAY_NONE && OverlayTypes[overlay]->IsTiberium && check_fog) && Class->IsToHarvest) {
 				return(ACTION_HARVEST);
@@ -4418,7 +6106,39 @@ int UnitClass::Do_MISSION_MOVE(void)
 		APC_Close_Door();
 	}
 
-	return(BASECLASS::Do_MISSION_MOVE());
+	/*
+	**	VehicleFireOnMove (Definitive rules), RA2 style: a player's armed vehicle keeps driving but engages any
+	**	enemy that comes within weapon range (the base class already does this for computer
+	**	houses). Out-of-range targets are dropped, never chased (see Firing_AI). Harvesters,
+	**	stealth units, healers and vehicles that must stop or deploy to fire are left alone.
+	*/
+	bool const scan = Fires_On_Route() && (NavCom != NULL || Locomotion->Is_Moving());
+	if (scan) {
+		Target_Something_Nearby(Get_Coord(), THREAT_RANGE);
+	}
+
+	int const delay = BASECLASS::Do_MISSION_MOVE();
+	return(scan ? std::min(delay, ROUTE_FIRE_SCAN_DELAY) : delay);
+}
+
+
+/// <summary>
+/// Can this vehicle pick up targets of opportunity while it executes a move order?
+/// Only armed, damaging vehicles that are allowed to fire while moving qualify; harvesters,
+/// deploy-to-fire vehicles, cloaking units and units with stream weapons that cannot fire on
+/// the move are excluded. A Tick Tank qualifies until it is deployed: a player's never digs in by itself.
+/// </summary>
+/// <returns>bool; Should the unit scan for targets in range while moving?</returns>
+bool UnitClass::Can_Acquire_While_Moving(void) const
+{
+	if (PrimaryWeapon == NULL || !Is_Weapon_Equipped() || Combat_Damage() <= 0) return(false);
+	if (Class->IsToHarvest || Class->IsToVeinHarvest) return(false);
+	if (Class->IsNoFireWhileMoving || Class->IsDeployToFire) return(false);
+	if (Class->IsSmallVisceroid || Class->IsLargeVisceroid || Class->IsJellyfish) return(false);
+	if (PrimaryWeapon->UseSparkParticles || PrimaryWeapon->UseFireParticles) return(false);
+	if (Is_Allowed_To_Recloak() || Has_Ability(ABILITY_CLOAK)) return(false);
+	if (IsTethered || Team != NULL) return(false);
+	return(true);
 }
 
 
@@ -4830,11 +6550,11 @@ FireErrorType UnitClass::Can_Fire(AbstractClass * target, int which) const
 		**	If the turret is rotating and the projectile isn't a homing type, then
 		**	firing must be delayed until the rotation stops.
 		*/
-		if (!IsFiring && IsRotating && weapon->Bullet->ROT == 0) {
+		if (!IsFiring && IsRotating && weapon->Bullet->ROT == 0 && !weapon->IsOmniFire) {
 			return(FIRE_ROTATING);
 		}
 
-		if (!Class->IsLargeVisceroid && !Class->IsSmallVisceroid && !Class->IsJellyfish) {
+		if (!Class->IsLargeVisceroid && !Class->IsSmallVisceroid && !Class->IsJellyfish && !weapon->IsOmniFire) {
 			DirType turret;
 			/*
 			**	Determine if the turret facing isn't too far off of facing the target.
@@ -4845,6 +6565,11 @@ FireErrorType UnitClass::Can_Fire(AbstractClass * target, int which) const
 				turret = PrimaryFacing.Current();
 			}
 			DirType rot = (weapon->Bullet->ROT ? DIR_STEP_16 : DIR_STEP_32);
+
+			// ReverseFireArc: a fixed gun that reverses or fires from its route covers the octant its hull points into.
+			if ((!Class->IsTurretEquipped || Class->IsLockTurret) && (Is_Reversing() || Fires_On_Route())) {
+				rot = DirType(ReverseMove::Fixed_Gun_Arc(rot.Facing, ReverseMove::Arc_From_Degrees(Rule->ReverseFireArc)));
+			}
 			if (rot < (turret - Direction(target))) {
 				return(FIRE_FACING);
 			} else {
@@ -4888,7 +6613,7 @@ BulletClass * UnitClass::Fire_At(AbstractClass * target, int which)
 	if (weap == NULL) return(NULL);
 
 	bool sync = false;
-	if (which != 1) {
+	if (which != 1 && which != TertiaryWeapon::Slot) {
 		int burst = BurstIndex % weap->Burst;
 		int frame = burst < 2 ? Class->FiringSyncFrame[burst] : -1;
 		sync = FiringSyncDelay != -1 && frame != -1;
@@ -4908,6 +6633,13 @@ BulletClass * UnitClass::Fire_At(AbstractClass * target, int which)
 
 			if (!sync && Class->FiringFrames > 0) {
 				FiringSyncDelay = 2 * Class->FiringFrames - 1;
+			}
+
+			/*
+			** If open-topped transport, passengers also fire upon target
+			*/
+			if (Class->IsOpenTopped && Cargo.Is_Something_Attached()) {
+				Cargo.Fire_Open_Topped(this, target);
 			}
 		}
 	}
@@ -4991,7 +6723,7 @@ void UnitClass::Approach_Target(void)
 		**	to drive over the infantry instead of firing on it.
 		*/
 		TechnoClass * target = Dynamic_Cast<TechnoClass *>(TarCom);
-		if ((Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && Distance(TarCom) < Rule->CrushDistance && target && ((TechnoTypeClass const *)(target->Class_Of()))->IsCrushable && (Class->IsAutoCrush || !House->Is_Human_Player())) {
+		if ((Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && Distance(TarCom) < Rule->CrushDistance && target && ((TechnoTypeClass const *)(target->Class_Of()))->IsCrushable && !Horde::Is_Uncrushable(target) && (Class->IsAutoCrush || !House->Is_Human_Player())) {
 			Assign_Destination(TarCom);
 			return;
 		}
@@ -5063,7 +6795,7 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 			ObjectClass * object = cellptr->Cell_Occupier(isbridge);
 			int crushed = false;
 			while (object != NULL) {
-				if (object->Class_Of()->IsCrushable && (!House->Is_Ally(object) || Class->IsTrain) && Relative_Distance(object->Center_Coord()) < CELL_LEPTON*64) {
+				if (object->Class_Of()->IsCrushable && !Horde::Is_Uncrushable(object) && (!House->Is_Ally(object) || Class->IsTrain) && Relative_Distance(object->Center_Coord()) < CELL_LEPTON*64) {
 
 					/*
 					**	If we're running over infantry, let's see if the infantry we're
@@ -5073,6 +6805,7 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 						ObjectClass * next = object->Next;
 						IsOwnedByPlayer = ((InfantryClass *)object)->IsOwnedByPlayer;
 						Detach_All(false);
+						Achievements_Note_Capture(this, House, ((InfantryClass *)object)->House, (InfantryClass *)object);
 						Captured(((InfantryClass *)object)->House);
 						object->Delete_Me();
 						object = next;
@@ -5085,6 +6818,7 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 						**	Record credit for the kill(s)
 						*/
 						Sound_Effect(object->Class_Of()->CrushSound, PositionCoord);
+						UnitChatter::Note_Crush(this);	// Presentation only: the kill noted next is a crush.
 						object->Record_The_Kill(this);
 						object->Mark(MARK_UP);
 						object->Limbo();
@@ -5122,7 +6856,10 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 	/*
 	**	Abort early if there is anything wrong with the parameters
 	**	or the unit already is assigned the specified destination.
+	**	The map's scratch cell (handed out for any off-map lookup) is never a legal ground
+	**	destination: its CellID changes with every off-map lookup, so treat it as "stop".
 	*/
+	if (target == &BlubCell) target = NULL;
 	if (target == NavCom) return;
 
 	/*
@@ -5410,7 +7147,28 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 	 * Harvesters and weeders automatically enter their dock building when the
 	 * clicked target is that building (and the houses are allied).
 	 */
-	if (b != NULL && Class->Dock.Count() > 0 && b->Class == (BuildingTypeClass *)Class->Dock[0] &&
+	if (b != NULL && Rule->HarvesterQueuePenalty > 0 && (Class->IsToHarvest || Class->IsToVeinHarvest) &&
+		Mission != MISSION_UNLOAD && b->House == House && Harvester_Is_Dock_Type(this, b->Class) && Contact_With_Whom() != b) {
+
+		/*
+		**	Red Alert 2 style: sent to one of its refineries, a harvester docks at once when
+		**	the refinery is free. When it is busy, the harvester queues for it (beside it) and
+		**	unloads whatever it carries when its turn comes; it stays with this refinery.
+		*/
+		if (!b->In_Radio_Contact() && Transmit_Message(RADIO_CAN_LOAD, b) == RADIO_ROGER && Transmit_Message(RADIO_HELLO, b) == RADIO_ROGER) {
+			HarvesterDockID = b->Fetch_ID();
+			Assign_Mission(MISSION_ENTER);
+			target = NULL;
+		} else {
+			HarvesterDockID = -b->Fetch_ID();
+			Assign_Mission(MISSION_HARVEST);
+			if (CurrentMission == MISSION_HARVEST && MissionQueue == MISSION_NONE) {
+				Status = HARVEST_FINDHOME;
+			}
+			Cell spot = Harvester_Wait_Cell(this, b);
+			target = (spot != CELL_NONE) ? &Map[spot] : NULL;
+		}
+	} else if (b != NULL && Class->Dock.Count() > 0 && b->Class == (BuildingTypeClass *)Class->Dock[0] &&
 		Fetch_RTTI() == RTTI_UNIT && (Class->IsToHarvest || Class->IsToVeinHarvest) &&
 		Mission != MISSION_UNLOAD && b->House->Is_Ally(House) && House->Is_Ally(b->House)) {
 
@@ -5448,6 +7206,16 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 		}
 	}
 
+	/*
+	**	Field memory: a harvester sent to Tiberium (by the player or by its own search)
+	**	remembers that field. Waiting in line at a refinery does not count.
+	*/
+	if (target != NULL && Rule->IsHarvesterAutoSeek && Has_Field_Memory() && Is_Target_Cell(target) &&
+		!(Mission == MISSION_HARVEST && Status == HARVEST_FINDHOME) &&
+		static_cast<CellClass *>(target)->Land_Type() == LAND_TIBERIUM) {
+		Set_Harvest_Field(static_cast<CellClass *>(target)->CellID);
+	}
+
 	BASECLASS::Assign_Destination(target, immediate);
 }
 
@@ -5479,6 +7247,10 @@ AbstractClass * UnitClass::Greatest_Threat(ThreatType threat, Coord const & coor
 		}
 		if (SecondaryWeapon != NULL) {
 			threat = ThreatType(threat | SecondaryWeapon->Allowed_Threats());
+		}
+		WeaponTypeClass const * tertiary = Get_Class_Weapon_Data(TertiaryWeapon::Slot)->Weapon;
+		if (tertiary != NULL && !Class->IsTertiaryIndependent) {
+			threat = ThreatType(threat | tertiary->Allowed_Threats());
 		}
 	}
 
@@ -5729,7 +7501,7 @@ bool UnitClass::Should_Crush_It(TechnoClass const * it) const
 	**	If this unit cannot crush anything or the candidate object cannot be crushed,
 	**	then it obviously should not try to crush it -- return negative answer.
 	*/
-	if (!(Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) || it == NULL || !it->TClass->IsCrushable) return(false);
+	if (!(Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) || it == NULL || !it->TClass->IsCrushable || Horde::Is_Uncrushable(it)) return(false);
 
 	/*
 	**	Objects that are far away should really be fired upon rather than crushed.
@@ -5740,7 +7512,8 @@ bool UnitClass::Should_Crush_It(TechnoClass const * it) const
 	**	Human controlled units don't automatically crush. Neither do computer controlled ones
 	**	if they are at difficult setting.
 	*/
-	if ((House->Is_Human_Player() && !Rule->IsAutoCrush && !Class->IsAutoCrush) || House->Difficulty == DIFF_HARD) return(false);
+	// A human's house also carries the campaign difficulty, so the Hard test is meant for computers only.
+	if ((House->Is_Human_Player() && !Rule->IsAutoCrush && !Class->IsAutoCrush) || (House->Difficulty == DIFF_HARD && !(AIFix::Crush_Hard_Computer_Only() && House->Is_Human_Player()))) return(false);
 
 	/*
 	**	If the house IQ indicates that crushing should not be allowed, then don't
@@ -5972,7 +7745,9 @@ void UnitClass::Clear_Occupy_Bit(Coord const & coord)
 /// <returns>bool; Is the unit ready to begin its next mission?</returns>
 bool UnitClass::Ready_To_Commence(void)
 {
-	if (CurrentMission == MISSION_STICKY || CurrentMission == MISSION_RESCUE) {
+	// StickyTakesOrders (Definitive rules): a player's vehicle holding ground takes its next order as one on guard does.
+	bool const sticky = CurrentMission == MISSION_STICKY && !(Rule->StickyTakesOrders && House->Is_Human_Player());
+	if (sticky || CurrentMission == MISSION_RESCUE) {
 		return(false);
 	}
 
@@ -5980,7 +7755,13 @@ bool UnitClass::Ready_To_Commence(void)
 		return(false);
 	}
 
-	if (MissionQueue != MISSION_ENTER) {
+	// VehicleFireOnMove: a player's move or attack-move given on the roll replaces the route mission now, so it fires from the new route.
+	bool const reroute = Rule->VehicleFireOnMove && House->Is_Human_Player()
+		&& (MissionQueue == MISSION_MOVE || MissionQueue == MISSION_PATROL)
+		&& (Mission == MISSION_MOVE || Mission == MISSION_PATROL || Mission == MISSION_GUARD_AREA)
+		&& Can_Acquire_While_Moving();
+
+	if (MissionQueue != MISSION_ENTER && !reroute) {
 		if (Locomotion->Is_Moving_Now() && HeightAGL >= 0 &&
 			Mission != MISSION_GUARD && (Mission != MISSION_ATTACK || TarCom != NULL) && !IsMissionUnloadStandby) {
 
@@ -6043,7 +7824,21 @@ void UnitClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(VisceroidFacing);
 	stream.Serialize(Charge);
 	stream.Serialize(DeathCounter);
-	stream.Serialize(Unused1);
+	stream.Serialize(HarvesterDockID);
+	// Excavator fields of saves 0x000212 to 0x000231, read and dropped.
+	if (stream.Is_Loading() && stream.Version() >= 0x000212 && stream.Version() < 0x000232) {
+		int level_uses = 0;
+		CDTimerClass<FrameTimerClass> level_cooldown;
+		int level_fade = 0;
+		stream.Serialize(level_uses);
+		stream.Serialize(level_cooldown);
+		stream.Serialize(level_fade);
+	}
+	if (stream.Version() >= 0x000224) {
+		stream.Serialize(CommandeeredFrom);
+	} else if (stream.Is_Loading()) {
+		CommandeeredFrom = HOUSE_NONE;
+	}
 }
 
 
@@ -6055,6 +7850,7 @@ void UnitClass::Post_Load(void)
 	BASECLASS::Post_Load();
 
 	TargetTracker.Add_Index(Fetch_ID(), this);
+	Update_Gunner_Weapon();
 }
 
 
@@ -6079,6 +7875,10 @@ void UnitClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsDumping);
 	crc(IsHarvesting);
 	crc(IsToScatter);
+	crc(HarvesterDockID);
+	if (CommandeeredFrom != HOUSE_NONE) {
+		crc(CommandeeredFrom);
+	}
 }
 
 
@@ -6092,7 +7892,7 @@ void UnitClass::Compute_CRC(CRCEngine & crc) const
 void UnitClass::Detach(AbstractClass const * target, bool all)
 {
 	BASECLASS::Detach(target, all);
-	if (FollowingMe == target) {
+	if (FollowingMe == target && (all || !RuleGate::Train_Cars_Follow_Route())) {
 		FollowingMe = NULL;
 	}
 	if (Class == target) {
@@ -6517,6 +8317,15 @@ bool UnitClass::Captured(HouseClass * house)
 {
 	if (house != House) {
 		UnitClass * follower = FollowingMe;
+
+		// A partial detach keeps a car coupled (UnitClass::Detach), so the car ahead lets go of a captured car here.
+		if (IsFollowing && RuleGate::Train_Cars_Follow_Route()) {
+			for (int i = 0; i < Units.Count(); i++) {
+				if (Units[i]->FollowingMe == this) {
+					Units[i]->FollowingMe = NULL;
+				}
+			}
+		}
 		IsFollowing = NULL;
 
 		if (follower != NULL) {
@@ -6525,9 +8334,152 @@ bool UnitClass::Captured(HouseClass * house)
 			follower->IsFollowing = true;
 		}
 
+		// A commandeered vehicle that is captured or stolen stays with its captor once its occupants are out.
+		if (CommandeeredFrom != HOUSE_NONE) {
+			CommandeeredFrom = house->HeapID;
+		}
+
 		return(BASECLASS::Captured(house));
 	}
 	return(false);
+}
+
+
+/// <summary>
+/// Reports whether a team type of the vehicle's house lists its type and may still recruit it, as a mission
+/// script does with a parked civilian truck.
+/// </summary>
+static bool Wanted_By_Team_Type(UnitClass const * unit)
+{
+	for (int index = 0; index < TeamTypes.Count(); index++) {
+		TeamTypeClass const * type = TeamTypes[index];
+		if (type == NULL || type->House != unit->House || type->TaskForce == NULL) {
+			continue;
+		}
+		if (!(type->IsAutocreate ? unit->IsAutocreateRecruitable : unit->IsTeamRecruitable)) {
+			continue;
+		}
+		for (int member = 0; member < type->TaskForce->ClassCount; member++) {
+			if (type->TaskForce->Members[member].Class == unit->Class) {
+				return(true);
+			}
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Reports whether the soldier may climb into this civilian vehicle and drive it now.
+/// Only Commandeer= soldiers of human players qualify, and only for an unarmed Commandeerable= vehicle of a passive
+/// house that is empty, outside any team, wanted by no team type of its house and has no trigger. The answer
+/// depends on synchronised state only.
+/// </summary>
+bool UnitClass::Can_Be_Commandeered_By(InfantryClass const * infantry) const
+{
+	if (infantry == NULL || !Class->IsCommandeerable || !infantry->Class->IsCommandeer) {
+		return(false);
+	}
+
+	CommandeerPick::DriverFacts driver{};
+	driver.Marked = infantry->Class->IsCommandeer;
+	driver.HumanHouse = infantry->House != NULL && infantry->House->Is_Human_Player();
+	driver.OnMap = infantry->IsActive && !infantry->IsInLimbo && infantry->Strength > 0;
+
+	CommandeerPick::VehicleFacts vehicle{};
+	vehicle.Marked = Class->IsCommandeerable;
+	vehicle.Armed = Class->Get_Weapon(0)->Weapon != NULL || Class->Get_Weapon(1)->Weapon != NULL || Class->Get_Weapon(2)->Weapon != NULL || Is_Weapon_Equipped();
+	vehicle.Train = Class->IsTrain || FollowingMe != NULL || IsFollowing;
+	vehicle.PassiveHouse = House != NULL && House->Class->IsMultiplayPassive;
+	vehicle.InTeam = Team != NULL || Wanted_By_Team_Type(this);
+	vehicle.Tagged = Tag != NULL;
+	vehicle.Driven = CommandeeredFrom != HOUSE_NONE;
+	vehicle.Occupants = Cargo.How_Many();
+	vehicle.OnMap = IsActive && !IsInLimbo && Strength > 0 && !IsTethered;
+	vehicle.SelfDeploys = Class->DeploysInto != NULL || Class->IsMobileEMP || Class->IsToHarvest || Class->IsToVeinHarvest;
+
+	return(CommandeerPick::Check(driver, vehicle) == CommandeerPick::COMMANDEER_OK);
+}
+
+
+/// <summary>
+/// Hands this vehicle to the driver's house and takes the driver, already in limbo, into the cargo hold.
+/// The house it came from is remembered for Release_Commandeer.
+/// </summary>
+void UnitClass::Commandeer(InfantryClass * driver)
+{
+	HousesType const from = House->HeapID;
+	Lend_To(driver->House);
+	CommandeeredFrom = from;
+
+	// A team type of the driver's house must not recruit a vehicle on loan; its own house had none that wanted it.
+	IsTeamRecruitable = false;
+	IsAutocreateRecruitable = false;
+
+	Cargo.Attach(driver);
+}
+
+
+/// <summary>
+/// Returns a commandeered vehicle whose occupants have all got out to the house it was taken from, and stops it.
+/// A vehicle that was captured or stolen meanwhile stays with the house that holds it.
+/// </summary>
+void UnitClass::Release_Commandeer(void)
+{
+	HousesType const home = CommandeeredFrom;
+	CommandeeredFrom = HOUSE_NONE;
+	if (home >= 0 && home < Houses.Count() && Houses[home] != NULL && Houses[home] != House) {
+		Unselect();
+		Lend_To(Houses[home]);
+	}
+	Assign_Destination(NULL);
+	Assign_Target(NULL);
+}
+
+
+/// <summary>
+/// Moves this vehicle to another house without the records of a capture. No kill, loss or score is counted and
+/// no trigger springs, so a vehicle that is taken and handed back leaves every count as it was.
+/// </summary>
+void UnitClass::Lend_To(HouseClass * newowner)
+{
+	if (newowner == NULL || newowner == House) {
+		return;
+	}
+
+	Transmit_Message(RADIO_OVER_OUT);
+	Assign_Target(NULL);
+	Assign_Destination(NULL);
+	Clear_Navigation_List();
+
+	House->Tracking_Active_Remove(this, false);
+	House->Tracking_Remove(this);
+	newowner->Tracking_Add(this);
+
+	if (!IsInLimbo) {
+		Mark(MARK_UP);
+	}
+	Detach_All(false);
+	if (!IsInLimbo) {
+		Mark(MARK_DOWN_FORCED);
+
+		CellClass * cptr = &Map[LastAdjacencyCell];
+		cptr->Adjust_Threat(House->HeapID, -Risk());
+		cptr->Adjust_Threat(newowner->HeapID, Risk());
+	}
+
+	House = newowner;
+	IsOwnedByPlayer = House->Is_Player_Control();
+	newowner->Tracking_Active_Add(this, true);
+
+	if (!IsInLimbo) {
+		Enter_Idle_Mode();
+		Radar_Untrack();
+		Radar_Track();
+	}
+	if (!In_Air()) {
+		LastAdjacencyCell = PositionCell;
+	}
 }
 
 
@@ -6604,7 +8556,7 @@ void UnitClass::Explode(void)
 		**	Very strong units that have an explosion will also rock the
 		**	screen when they are destroyed.
 		*/
-		if (Class->MaxStrength > Rule->ShakeScreen) {
+		if (Rule->ShakeScreen / 2 > 0 && Class->MaxStrength > Rule->ShakeScreen) {
 			int shakes = Class->MaxStrength / (Rule->ShakeScreen / 2) + 3;
 			shakes = std::min(shakes, 6);
 			Shake_The_Screen(shakes);
@@ -6672,3 +8624,147 @@ DirType UnitClass::Turret_Facing(void) const
 		return(PrimaryFacing.Current());
 	}
 }
+
+
+/***********************************************************************************************
+ * UnitClass::Update_Gunner_Weapon -- Updates gunner weapon and turret based on cargo.        *
+ *                                                                                             *
+ * INPUT:   none                                                                               *
+ *                                                                                             *
+ * OUTPUT:  none                                                                               *
+ *                                                                                             *
+ * WARNINGS:   none                                                                            *
+ *                                                                                             *
+ * HISTORY:                                                                                    *
+ *   2026 OpenTS Modernization                                                                 *
+ *=============================================================================================*/
+void UnitClass::Update_Gunner_Weapon(void)
+{
+	if (Class == NULL) return;
+	if (!Class->IsGunner && Class->IFVMode == 0 && Class->IniName != "FV") {
+		return;
+	}
+
+	int old_mode = IFVMode;
+	int mode = 0;
+	int turret = 0;
+
+	if (Cargo.Is_Something_Attached() && Cargo.How_Many() > 0) {
+		FootClass * passenger = Cargo.Attached_Object();
+		if (passenger != NULL) {
+			TechnoTypeClass const * ptype = passenger->Techno_Type_Class();
+			InfantryClass const * inf = (passenger->Fetch_RTTI() == RTTI_INFANTRY) ? static_cast<InfantryClass const *>(passenger) : NULL;
+			InfantryTypeClass const * itype = (inf != NULL) ? inf->Class : NULL;
+
+			if (ptype != NULL && ptype->IFVMode > 0 && ptype->IFVMode <= 8) {
+				mode = ptype->IFVMode;
+			} else if (itype != NULL) {
+				WeaponDataStruct const * pwdata = itype->Get_Weapon(0);
+				bool has_heal_weapon = (pwdata != NULL && pwdata->Weapon != NULL && pwdata->Weapon->Attack < 0);
+
+				if (itype->IsEngineer || stricmp(itype->IniName, "ENGINEER") == 0 || stricmp(itype->IniName, "CTECH") == 0) {
+					mode = 1; // Engineer: Mechanical Repair turret
+				} else if (itype->Pip == PIP_MEDIC || stricmp(itype->IniName, "MEDIC") == 0 || has_heal_weapon) {
+					mode = 8; // Medic: Infantry Heal mode (uses repair/support turret 1)
+				} else if (itype->IsJumpJet || stricmp(itype->IniName, "E3") == 0 || stricmp(itype->IniName, "JUMPJET") == 0) {
+					mode = 4; // Rocket / Jumpjet: Pack Missile AA/AT turret
+				} else if (itype->IsBomber || stricmp(itype->IniName, "GHOST") == 0 || stricmp(itype->IniName, "UMAGON") == 0 || stricmp(itype->IniName, "SLAV") == 0 || stricmp(itype->IniName, "SNIPER") == 0) {
+					mode = 6; // GhostStalker / Commando / Sniper: Mini-Railgun turret
+				} else if (itype->IsAssaulter || stricmp(itype->IniName, "E2") == 0) {
+					mode = 3; // Disc Thrower / Grenadier: Cluster Grenade turret
+				} else if (itype->IsAgent || itype->IsThief || stricmp(itype->IniName, "CHAMSPY") == 0 || stricmp(itype->IniName, "SPY") == 0 || stricmp(itype->IniName, "MHIJACK") == 0) {
+					mode = 5; // Spy / Agent / Hijacker: Recon Sensor turret
+				} else if (itype->IsCyborg || stricmp(itype->IniName, "CYBORG") == 0 || stricmp(itype->IniName, "CYC2") == 0 || stricmp(itype->IniName, "WEEDGUY") == 0 || stricmp(itype->IniName, "CHEM") == 0) {
+					mode = 7; // Cyborg / Shock / Chem: Plasma / Chem turret
+				} else {
+					mode = 2; // Standard Infantry (E1, Mutant, etc.): Vulcan MG turret
+				}
+			} else if (ptype != NULL) {
+				mode = 2;
+			}
+		}
+	}
+
+	if (mode < 0 || mode > 8) {
+		mode = 0;
+	}
+	turret = (mode == 8) ? 1 : mode;
+
+	IFVMode = mode;
+	TurretIndex = turret;
+	if (old_mode != mode) {
+		Mark(MARK_CHANGE);
+	}
+}
+
+
+/// <summary>
+/// Fetches the weapon data for the specified slot.
+/// </summary>
+/// <param name="which">The weapon slot index (0 for primary, 1 for secondary).</param>
+/// <returns>Returns a pointer to the weapon data struct.</returns>
+WeaponDataStruct const * UnitClass::Get_Class_Weapon_Data(int which) const
+{
+	static char const * const s_mode_weapons[9][2] = {
+		{ "HoverMissile", "HoverMissileE" },           // Mode 0: Default
+		{ "IFVRepairBullet", "IFVRepairBulletE" },     // Mode 1: Engineer Repair
+		{ "IFVVulcanMG", "IFVVulcanMGE" },             // Mode 2: Standard Infantry MG
+		{ "IFVClusterGrenade", "IFVClusterGrenadeE" }, // Mode 3: Grenade / Assaulter
+		{ "IFVPackMissile", "IFVPackMissileE" },       // Mode 4: Rocket / Jumpjet Missile
+		{ "IFVSensorPulse", "IFVSensorPulse" },        // Mode 5: Sensor / Spy
+		{ "IFVMiniRailgun", "IFVMiniRailgunE" },       // Mode 6: GhostStalker / Commando Railgun
+		{ "IFVChemSprayer", "IFVChemSprayerE" },       // Mode 7: Cyborg / Shock / Chem
+		{ "Heal", "Heal" }                             // Mode 8: Medic Heal
+	};
+
+	static char const * const s_fallback_weapons[9] = {
+		"HoverMissile",
+		"RepairBullet",
+		"Vulcan",
+		"Grenade",
+		"BAZOOKA",
+		"Vulcan",
+		"MechRailgun",
+		"Vulcan2",
+		"Heal"
+	};
+
+	if (which == 0 && Class != NULL && (Class->IsGunner || Class->IFVMode != 0 || Class->IniName == "FV") && IFVMode > 0 && IFVMode <= 8) {
+		static WeaponDataStruct s_gunner_weap_data;
+		bool elite = Veterancy.Is_Elite();
+		char const * weap_name = s_mode_weapons[IFVMode][elite ? 1 : 0];
+		WeaponType wtype = WeaponTypeClass::From_Name(weap_name);
+		if (wtype == WEAPON_NONE && elite) {
+			wtype = WeaponTypeClass::From_Name(s_mode_weapons[IFVMode][0]);
+		}
+		if (wtype == WEAPON_NONE) {
+			wtype = WeaponTypeClass::From_Name(s_fallback_weapons[IFVMode]);
+		}
+
+		WeaponTypeClass * resolved_weapon = NULL;
+		if (wtype != WEAPON_NONE && (int)wtype < Weapons.Count()) {
+			resolved_weapon = Weapons[(int)wtype];
+		} else if (Cargo.How_Many() > 0 && Cargo.Attached_Object() != NULL) {
+			WeaponDataStruct const * pdata = Cargo.Attached_Object()->Get_Class_Weapon_Data(0);
+			if (pdata != NULL && pdata->Weapon != NULL) {
+				resolved_weapon = pdata->Weapon;
+			}
+		}
+
+		if (resolved_weapon != NULL) {
+			WeaponDataStruct const * base_data = BASECLASS::Get_Class_Weapon_Data(0);
+			if (base_data != NULL) {
+				s_gunner_weap_data = *base_data;
+			} else {
+				s_gunner_weap_data.FireFLH = TPoint3D<int>(0, 0, 0);
+				s_gunner_weap_data.BarrelLength = 0;
+				s_gunner_weap_data.BarrelThickness = 0;
+			}
+			s_gunner_weap_data.Weapon = resolved_weapon;
+			return(&s_gunner_weap_data);
+		}
+	}
+
+	return(BASECLASS::Get_Class_Weapon_Data(which));
+}
+

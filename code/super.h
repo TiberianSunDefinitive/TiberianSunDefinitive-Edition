@@ -38,6 +38,8 @@
 
 class SuperWeaponTypeClass;
 class HouseClass;
+class FootClass;
+class ObjectClass;
 
 class SuperClass : public AbstractClass
 {
@@ -65,6 +67,17 @@ class SuperClass : public AbstractClass
 		void Forced_Charge(bool player=false);
 		void Place(Cell const & cell, bool player);
 		void Drop_Pods(Cell const & cell) const;
+		void Launch_Support_Aircraft(Cell const & cell, AbstractClass * target) const;
+		bool Launch_Support_Transport(Cell const & cell) const;
+		static bool Is_Support_Loaner(FootClass const * foot);
+		static Cell Support_Exit_Cell(Cell const & from);
+		static Cell Start_Side_Cell(HouseClass const * house, Cell const & fallback);
+		static Cell Support_Arrival_Cell(HouseClass const * house, Cell const & target);
+		static bool Support_Arrives_From_Edge(SuperWeaponTypeClass const * type);
+		static bool Is_Borrowed_Dropship(ObjectClass const * object);
+		static bool Is_Shielded_Dropship(ObjectClass const * object);
+		static bool Support_Loaner_AI(FootClass * foot);
+		static AbstractClass * Support_Next_Target(FootClass const * foot);
 		void Deactivate_Firestorm(int, bool player) const;
 		bool AI(bool player=false);
 		bool Remove(void);
@@ -72,6 +85,8 @@ class SuperClass : public AbstractClass
 		int Anim_Stage(void) const;
 		bool Discharged(bool player, Cell const & cell);
 		bool Can_Place(void) const;
+		bool Is_Storm_Bound(void) const;
+		bool Is_Unaffordable(void) const;
 		bool Is_Charging(void) const;
 		bool Is_Powered(void) const;
 		bool Is_Ready(void) const {return(IsReady);}

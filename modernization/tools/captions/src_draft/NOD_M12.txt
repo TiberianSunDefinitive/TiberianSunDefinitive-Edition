@@ -1,0 +1,41 @@
+# NOD_M12  (123.1s)  sources: MOVIES02/NOD_M12.VQA
+2.07 4.75 | | Sorry to interrupt your patrol, soldier. I'm not gonna talk.
+7.96 9.16 | | We don't need you to talk.
+11.19 12.17 | | I need you to listen.  ## low-confidence 0.20
+#     alt large_clips_f: We need you to listen.
+#     alt large_novad_f: We need you to listen.
+15.64 17.14 | | I should have gotten captured a long time ago.
+#     alt large_novad_f: I should've gotten captured a long time ago.
+19.17 20.67 | | Your brother doesn't think much of you, Jake.
+22.74 23.60 | | I was just curious.
+25.42 27.78 | | How is it he's a hotshot, Commander, and you're the smart one?
+30.07 32.11 | | If you believe your propaganda, you won't believe this.
+33.78 34.58 | | But the brotherhood?  ## low-confidence 0.33
+34.62 36.30 | | is  ## only heard by large_novad_f
+36.50 38.16 | | is only interested in peace.
+38.84 40.62 | | Your brother's in it for the glory.
+41.08 44.22 | | A real hero fights for peace.
+45.30 46.04 | | I want peace.
+46.82 47.90 | | We need you, Jake.
+48.66 50.38 | | We see what GDI doesn't.
+52.88 54.40 | | We see the undiscovered warrior.
+54.86 58.30 | | And we're willing to give you everything to come fight for us.
+59.86 60.38 | | power  ## low-confidence 0.33
+61.88 62.64 | | Divination.  ## only heard by large_clips_f
+62.88 64.92 | | Divination, respect.
+#     alt large_clips_f: Respect.
+#     alt large_novad_f: Respect.
+68.66 69.34 | | Everything.  ## only heard by large_novad_f
+74.84 77.06 | | Dataverse Transmission. From the inside.
+#     alt large_novad_f: Data burst transmission. From the inside.
+80.82 85.74 | | Did it the perimeter will be down in an hour all clear in an hour  ## low-confidence 0.14
+87.64 88.28 | | Nice work!
+89.40 90.64 | | Take Amethyst Slavic.
+#     alt large_clips_f: Take Amethyst, Lovik.
+#     alt large_novad_f: Take Amethyst Lovik.
+91.14 92.62 | | Bring it to its knees.
+94.10 96.98 | | You will find in your control three ICBM launching platforms.
+97.30 99.96 | | You must get them to their assigned points inside the base.
+100.70 104.98 | | GDI's Philadelphia Space Station will orbit overhead three times.
+105.08 113.66 | | You must get all three ICBMs in place and fire them before the third orbit is complete, or they will have time to target and destroy you.
+113.98 120.05 | | When the battle is finished, We will be victorious and the technology of peace shall flow across the land.

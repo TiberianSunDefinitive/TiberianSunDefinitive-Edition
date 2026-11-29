@@ -1,0 +1,14 @@
+# NOD_M03  (67.1s)  sources: MOVIES02/NOD_M03.VQA
+0.31 10.99 | | Reliable sources on board the orbiting Philadelphia have confirmed that GDI scientists working on biological weapons intended for innocent civilians released a deadly virus into the...
+15.92 16.72 | | Well,  ## only heard by large_novad_f
+17.36 18.78 | | Well, this is a surprise.
+19.40 20.54 | | Please, continue.
+24.70 25.30 | | The  ## low-confidence 0.10
+25.17 29.55 | | Head of GDI forces, General Solomon, is said to have become mentally unstable.
+33.49 44.25 | | In other news, General Hassan's weak and impotent rule was overthrown today when forces within the Brotherhood rose up to unite Nod under a new leader, Anton Slavik.
+44.57 50.09 | | Rescued from death by the spirit hand of Cain, has been vindicated of all crimes against the state.
+50.39 52.95 | | He steps forward now to lead us.
+53.45 55.85 | | Follow him as you would follow Cain.
+59.99 61.07 | | It's time to finish Assad.  ## low-confidence 0.28
+#     alt large_clips_f: It's time to finish Hassan.
+61.97 66.27 | | Cairo, build and protect your base, then take the would -be pharaoh.

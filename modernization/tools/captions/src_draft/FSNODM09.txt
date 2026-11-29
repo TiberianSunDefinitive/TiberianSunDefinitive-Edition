@@ -1,0 +1,15 @@
+# FSNODM09  (41.1s)  sources: MOVIES03/FSNODM09.VQA
+0.00 3.42 | | GDI confirms that CABAL cyborg facility has been destroyed.
+3.68 8.54 | | The implanted virus has had significant impact on all cyborg production stations.
+9.91 12.79 | | Secondary teams are currently at work dismantling them.
+13.43 15.41 | | Now it is time to strike the final blow.
+15.87 19.15 | | Cabal's II Corps has betrayed the Brotherhood. Now it must pay.
+#     alt large_clips_f: CABAL's True Core has betrayed the Brotherhood. Now it must pay.
+#     alt large_novad_f: CABAL's true core has betrayed the Brotherhood. Now it must pay.
+20.03 22.09 | | Perimeter defenses remain online.
+22.59 26.49 | | It is unknown what systems are in place defending Cabal's Corps.
+27.91 28.89 | | Defenses are irrelevant.
+29.45 32.83 | | You will destroy Cabal's core. All of Nod is at your disposal.
+34.53 37.87 | | Deactivate his defenses, defeat his children, and smash that machine into junk.
+38.39 39.93 | | May Kain guide you in victory.
+#     alt large_novad_f: May Cain guide you in victory.

@@ -63,10 +63,16 @@ class SidebarClass : public PowerClass
 			SIDE_BODY_Y=138,				/// Y position where the sidebar body (below the radar) begins.
 			CREDITS_HEIGHT=16,				/// Height of the credits readout area at the top of the sidebar.
 
+			TAB_X=24,						/// Left edge of the tab button row.
+			TAB_Y=26,						/// Top of the tab button row (just below the mode buttons).
+			TAB_WIDTH=33,					/// Width of one tab button cell (four span both strips).
+			TAB_HEIGHT=26,					/// Height of the tab button row (icon over label); the strips sit below it.
+			TAB_FLASH_FRAMES=90,			/// Game frames a tab flashes after something new arrives on it.
+
 			COLUMN_ONE_X=24,				// Sidestrip upper left coordinates...
-			COLUMN_ONE_Y=26,
+			COLUMN_ONE_Y=TAB_Y+TAB_HEIGHT,
 			COLUMN_TWO_X=92,
-			COLUMN_TWO_Y=26,
+			COLUMN_TWO_Y=TAB_Y+TAB_HEIGHT,
 
 			BUTTON_ONE_X=31,				// Left button X coordinate.
 			BUTTON_ONE_Y=-9,				// Left button Y coordinate.
@@ -74,8 +80,38 @@ class SidebarClass : public PowerClass
 
 			GADGET_CAMEO=1000,				/// Tooltip ID of the first cameo slot.
 
-			COLUMNS=2						// Number of side strips on sidebar.
+			COLUMNS=2,						// Number of side strips on sidebar.
+			GRID_COLUMNS=3					// Cameos across in the v2 HUD's build grid; strip 0 owns columns 0 and 2, strip 1 column 1.
 		};
+
+		/*
+		**	Sidebar Tab layout categories, RA2 style (Q: BLD, W: DEF, E: INF, R: VEH).
+		**	The legacy TAB_STRUCTURES/INFANTRY/VEHICLES/SUPPORT names are kept as positional
+		**	aliases (Q/W/E/R slot) because mainloop.cpp's hotkeys still reference them.
+		*/
+		enum SidebarTabType {
+			TAB_BLD = 0,					// Tab 0: Structures + superweapon/special cameos - Hotkey: Q
+			TAB_DEF = 1,					// Tab 1: Defenses (walls, gates, armed/SAM/laser/firestorm, sensor/cloak) - Hotkey: W
+			TAB_INF = 2,					// Tab 2: Infantry - Hotkey: E
+			TAB_VEH = 3,					// Tab 3: Vehicles + aircraft - Hotkey: R
+			TAB_COUNT = 4,
+
+			TAB_STRUCTURES = TAB_BLD,		// legacy alias, slot Q
+			TAB_INFANTRY = TAB_DEF,			// legacy alias, slot W (now Defenses)
+			TAB_VEHICLES = TAB_INF,			// legacy alias, slot E (now Infantry)
+			TAB_SUPPORT = TAB_VEH			// legacy alias, slot R (now Vehicles)
+		};
+
+		int ActiveTab = 0;
+		void Set_Active_Tab(int tab);
+		static int Tab_For_Type(RTTIType type, int id = -1);
+		static bool Is_Defense_Building(int id);
+		void Flash_Tab(int tab);
+		void Add_First_Button(GadgetClass & gadget);
+		void Refresh_Tab_List(void);
+		int Tab_Row_Count(void);
+		bool Tab_Item(int item, int & column, int & index);
+		Rect Tab_Rect(int tab) const;
 
 		static ShapeSet const * SidebarShape;
 
@@ -125,6 +161,15 @@ class SidebarClass : public PowerClass
 		bool Is_On_Sidebar(RTTIType type, int id) const;
 
 		int Max_Visible(void);
+		int Stock_Max_Visible(void);
+
+		/*
+		 * How many cameos make up one row of the active tab's list, and how many select
+		 * buttons per column a strip registers. The old sidebar shows COLUMNS across; the
+		 * v2 HUD shows GRID_COLUMNS across and registers every row it could ever show.
+		 */
+		int Grid_Columns(void) const;
+		int Button_Slots(void);
 
 		void Set_Cameo_Text(bool state);
 
@@ -142,10 +187,17 @@ class SidebarClass : public PowerClass
 				public:
 					SelectClass(void);
 
-					void Set_Owner(StripClass & strip, int index);
+					void Set_Owner(StripClass & strip, int index, int gridcolumn);
+
+					/*
+					 * Carries out a click on one build item, whichever slot shows it: build,
+					 * place, hold, cancel, or fire a special. Returns the flags left over.
+					 */
+					static unsigned Item_Action(RTTIType otype, int oid, FactoryClass * factory, unsigned flags);
 
 					StripClass * Strip;
-					int Index;
+					int Index;				// The row, counted from the top of the visible page.
+					int GridColumn;			// The place across the row; Strip->ID in the old sidebar.
 
 				protected:
 					virtual int Action(unsigned flags, KeyNumType & key) override;
@@ -346,9 +398,37 @@ class SidebarClass : public PowerClass
 
 				static ShapeButtonClass UpButton[COLUMNS];
 				static ShapeButtonClass DownButton[COLUMNS];
-				static SelectClass SelectButton[COLUMNS][MAX_SLOTS];
+				static SelectClass SelectButton[GRID_COLUMNS][MAX_SLOTS];
 
 		} Column[COLUMNS];
+
+		/*
+		 * The active tab's buildables, gathered from both strips in display order. Item k
+		 * is shown on row (k / Grid_Columns()) at place (k % Grid_Columns()), so the list is
+		 * laid out left to right and then down. Rebuilt whenever a strip's contents
+		 * or the active tab change.
+		 */
+		short TabItemColumn[COLUMNS * StripClass::MAX_BUILDABLES] = {};
+		short TabItemIndex[COLUMNS * StripClass::MAX_BUILDABLES] = {};
+		int TabItemCount = 0;
+		int TabOrdinaryCount = 0;		// Items ahead of the specials that end the list.
+		int TabListCounts[COLUMNS] = {-1, -1};
+		int TabListTab = -1;
+		unsigned TabListSignature = 0;	// Which types the strips hold and which of them are hidden.
+		bool IsTabListDirty = true;
+
+		/*
+		 * Game frame until which each tab flashes, the tab state last rendered, and
+		 * whether the tab row must be drawn again.
+		 */
+		int TabFlashFrame[TAB_COUNT] = {};
+		int LastTabState = -1;
+		bool IsTabsToRedraw = true;
+
+		int Tab_State(void);
+		void Draw_Tabs(void);
+		void Clamp_Tab_Scroll(void);
+		int Tab_Paged_Count(void) const;
 
 		/*
 		 * If the player has asked for cameo text, then this flag will be true. With it
@@ -419,3 +499,10 @@ class SidebarClass : public PowerClass
 		bool IsUpgradeActive;
 		bool IsDemolishActive;
 };
+
+bool Is_Defense_Building(int id);
+
+class TechnoTypeClass;
+class HouseClass;
+ShapeSet const * Sidebar_Cameo_For_Player(TechnoTypeClass const * obj);
+ShapeSet const * Sidebar_Cameo_For_House(TechnoTypeClass const * obj, HouseClass const * house);

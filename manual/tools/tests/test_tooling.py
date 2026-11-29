@@ -322,7 +322,7 @@ class ScaffoldTests(unittest.TestCase):
         self.assertIn("scope: global-rules", result)
         self.assertIn("credit:", result)
 
-    def test_change_scaffold_marks_missing_credit(self):
+    def test_change_scaffold_omits_credit_by_default(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             manual, data = self._paths(root)
@@ -341,7 +341,8 @@ class ScaffoldTests(unittest.TestCase):
                 contributor.scaffold_change(arguments)
             result = (manual / "changes" / "fix-unattributed.md").read_text(
                 encoding="utf-8")
-        self.assertIn("TODO: name the author", result)
+        self.assertNotIn("credit:", result)
+        self.assertNotIn("name the author", result)
 
 
 if __name__ == "__main__":

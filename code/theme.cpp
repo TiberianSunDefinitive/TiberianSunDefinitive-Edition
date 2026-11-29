@@ -57,10 +57,34 @@
 #include "globals.h"
 #include "houstype.h"
 #include "incdec.h"
+#include "goptions.h"
 #include "session.h"
+#include "themeplan.h"
 #include "vector.h"
 
 #include <algorithm>
+#include <random>
+#include <vector>
+
+/// <summary>
+/// Private random source for picking scores. It is deliberately not the simulation generator
+/// (NonCriticalRandomNumber is reseeded from the shared game seed, so it repeats from game to
+/// game and drawing from it here would perturb a stream other code relies on). Seeded from the
+/// performance counter and the tick count so every game starts differently.
+/// </summary>
+static int Theme_Random(int low, int high)
+{
+	static std::mt19937 engine;
+	static bool seeded = false;
+	if (!seeded) {
+		LARGE_INTEGER qpc;
+		QueryPerformanceCounter(&qpc);
+		std::seed_seq seq{ (unsigned)qpc.LowPart, (unsigned)qpc.HighPart, (unsigned)GetTickCount(), (unsigned)GetCurrentProcessId() };
+		engine.seed(seq);
+		seeded = true;
+	}
+	return(std::uniform_int_distribution<int>(low, high)(engine));
+}
 
 
 /// <summary>
@@ -74,7 +98,11 @@ ThemeControl::ThemeControl(void) :
 	Normal(true),
 	Repeat(false),
 	Available(false),
-	Owner(-1)
+	Enabled(true),
+	Channels(0),
+	FailCount(0),
+	Owner(-1),
+	ExactLength(false)
 {
 	Name[0] = '\0';
 	Fullname[0] = '\0';
@@ -97,7 +125,23 @@ bool ThemeControl::Fill_In(CCINIClass const & ini)
 		Duration = ini.Get_Float(Name, "Length", Duration);
 		Normal = ini.Get_Bool(Name, "Normal", Normal);
 		Repeat = ini.Get_Bool(Name, "Repeat", Repeat);
-		Owner = ini.Get_Side(Name, "Side", (SideType)Owner);
+		/*
+		**	A side must be named. A bare number (such as "0") or "none" means any side may play the
+		**	score; passing it to Get_Side would register a bogus side called "0" and restrict the
+		**	score to that nonexistent side, which makes every score unplayable in game.
+		*/
+		char sidename[64];
+		if (ini.Get_String(Name, "Side", "", sidename, sizeof(sidename))) {
+			bool numeric = sidename[0] != '\0';
+			for (char const * p = sidename; *p; p++) {
+				if (*p < '0' || *p > '9') numeric = false;
+			}
+			if (numeric || sidename[0] == '\0' || !strcmpi(sidename, "none")) {
+				Owner = -1;
+			} else {
+				Owner = ini.Get_Side(Name, "Side", (SideType)Owner);
+			}
+		}
 		return(true);
 	}
 	return(false);
@@ -114,12 +158,29 @@ bool ThemeControl::Fill_In(CCINIClass const & ini)
 void ThemeClass::Init_Themes(CCINIClass const & ini)
 {
 	ThemeControl *ctrl;
+
+	// The original scores keep their original numbers, which maps use, whatever the files number them.
+	std::size_t original_count = 0;
+	ThemePlan::OriginalScore const * originals = ThemePlan::Original_Scores(original_count);
+	for (std::size_t index = 0; index < original_count; index++) {
+		if (Find_Exact(originals[index].Name) == THEME_NONE) {
+			ctrl = new ThemeControl;
+			strcpy(ctrl->Name, originals[index].Name);
+			strcpy(ctrl->Fullname, originals[index].Fullname);
+			ctrl->Scenario = 1;
+			ctrl->Duration = originals[index].Length;
+			ctrl->Normal = originals[index].Normal;
+			ctrl->Repeat = originals[index].Repeat;
+			Themes.Add(ctrl);
+		}
+	}
+
 	int count = ini.Entry_Count("Themes");
 	for (int i = 0; i < count; i++) {
 		char name[32];
 		if (ini.Get_String("Themes", ini.Get_Entry("Themes", i), "", name, sizeof(name))) {
 
-			ThemeType theme = From_Name(name);
+			ThemeType theme = Find_Exact(name);
 			if (theme == THEME_NONE) {
 				ctrl = new ThemeControl;
 				strcpy(ctrl->Name, name);
@@ -129,8 +190,24 @@ void ThemeClass::Init_Themes(CCINIClass const & ini)
 			}
 
 			ctrl->Fill_In(ini);
+			ctrl->Enabled = Options.Is_Theme_Enabled(ctrl->Name);
 		}
 	}
+}
+
+
+/// <summary>
+/// Finds a score by its whole name, ignoring letter case.
+/// Unlike From_Name it never matches part of another score's title.
+/// </summary>
+ThemeType ThemeClass::Find_Exact(char const * name) const
+{
+	for (int theme = THEME_FIRST; theme < Themes.Count(); theme++) {
+		if (ThemePlan::Same_Name(Themes[theme]->Name, name)) {
+			return((ThemeType)theme);
+		}
+	}
+	return(THEME_NONE);
 }
 
 
@@ -145,6 +222,8 @@ void ThemeClass::Free_Themes(void)
 		delete Themes[0];
 		Themes.Delete_Index(0);
 	}
+	ShuffleDeck.clear();
+	ShuffleIndex = 0;
 }
 
 
@@ -165,14 +244,84 @@ void ThemeClass::Free_Themes(void)
  * HISTORY:                                                                                    *
  *   01/04/1996 JLB : Created.                                                                 *
  *=============================================================================================*/
+/// <summary>
+/// Reads the playing time of a PCM .WAV score from its header, in minutes.
+/// Only the headers are read; the (tens of megabytes of) sample data never is.
+/// </summary>
+/// <returns>float; The length in minutes, or zero if the file is not a readable WAV.</returns>
+static float Probe_Audio_Header(char const * fname, int & channels_out)
+{
+	channels_out = 0;
+	if (fname == NULL) return(0.0f);
+	char const * ext = strrchr(fname, '.');
+
+	CCFileClass file(fname);
+	if (!file.Is_Available() || !file.Open()) return(0.0f);
+
+	float minutes = 0.0f;
+	if (ext != NULL && stricmp(ext, ".WAV") == 0) {
+		unsigned char riff[12];
+		if (file.Read(riff, 12) == 12 && memcmp(riff, "RIFF", 4) == 0 && memcmp(riff + 8, "WAVE", 4) == 0) {
+			unsigned int byte_rate = 0;
+			unsigned char chunk[8];
+			while (file.Read(chunk, 8) == 8) {
+				unsigned int size = *(unsigned int *)(chunk + 4);
+				if (memcmp(chunk, "fmt ", 4) == 0 && size >= 16) {
+					unsigned char fmt[16];
+					if (file.Read(fmt, 16) != 16) break;
+					channels_out = (int)*(unsigned short *)(fmt + 2);
+					byte_rate = *(unsigned int *)(fmt + 8);
+					file.Seek((int)(((size - 16) + 1u) & ~1u), SEEK_CUR);
+				} else if (memcmp(chunk, "data", 4) == 0) {
+					int remaining = file.Size() - file.Seek(0, SEEK_CUR);
+					if (remaining < 0) remaining = 0;
+					if (size == 0 || size > (unsigned int)remaining) size = (unsigned int)remaining;
+					if (byte_rate != 0) minutes = ((float)size / (float)byte_rate) / 60.0f;
+					break;
+				} else {
+					file.Seek((int)((size + 1u) & ~1u), SEEK_CUR);
+				}
+			}
+		}
+	} else if (ext != NULL && stricmp(ext, ".AUD") == 0) {
+		unsigned char aud[12];
+		if (file.Read(aud, 12) == 12) {
+			channels_out = (aud[10] & 1) ? 2 : 1;
+		}
+	}
+	file.Close();
+	return(minutes);
+}
+
+
 void ThemeClass::Scan(void)
 {
-	char name[_MAX_FNAME+_MAX_EXT];
-
 	if (ScoresPresent && Audio_Available() && !Debug_Quiet) {
 		for (ThemeType theme = THEME_FIRST; theme < Themes.Count(); theme++) {
-			_makepath(name, NULL, NULL, Themes[theme]->Name, ".AUD");
-			Themes[theme]->Available = CCFileClass(name).Is_Available();
+			char const * fname = Theme_File_Name(theme);
+			bool present = (fname != NULL && fname[0] != '\0' && CCFileClass(fname).Is_Available());
+			Themes[theme]->Available = present;
+			Themes[theme]->FailCount = 0;
+			Themes[theme]->Channels = 0;
+			if (present) {
+				/*
+				**	The real length of a WAV score is known from its header, so it need not
+				**	rely on the (hand written) Length= value in the INI.
+				*/
+				int channels = 0;
+				float minutes = Probe_Audio_Header(fname, channels);
+				Themes[theme]->Channels = channels;
+				Themes[theme]->ExactLength = false;
+				if (minutes > 0.0f) {
+					Themes[theme]->Duration = minutes;
+					Themes[theme]->ExactLength = true;
+				}
+			} else {
+				DebugString("Theme::Scan(%d) - %s has no score file, hidden\n", theme, Themes[theme]->Name);
+			}
+		}
+		if (IsShuffle) {
+			Reshuffle_Deck(Score);
 		}
 	}
 }
@@ -222,8 +371,17 @@ ThemeClass::ThemeClass(void) :
 	Score(THEME_NONE),
 	Pending(THEME_NONE),
 	Volume(255),
-	IsRepeat(false),
-	IsShuffle(false)
+	RepeatMode(THEME_REPEAT_ALL),
+	ListEnded(false),
+	IsShuffle(false),
+	IsFade(true),
+	PlayStartTick(0),
+	Suspended(false),
+	SuspendHold(false),
+	SuspendFraction(0.0f),
+	LoopCurrent(false),
+	LoopNext(false),
+	ShuffleIndex(0)
 {
 }
 
@@ -272,25 +430,142 @@ char const * ThemeClass::Full_Name(ThemeType theme) const
 void ThemeClass::AI(void)
 {
 	if (Audio_Available() && !Debug_Quiet) {
-		if (ScoresPresent && Volume > 0 && !Still_Playing()) {
+		/*
+		**	The AI only runs while the game has the focus, so a score that was suspended by a
+		**	passing loss of focus carries on here from where it was. A held score waits for
+		**	whoever held it.
+		*/
+		if (Suspended && !SuspendHold) {
+			Resume();
+		}
+		if (!Suspended && ScoresPresent && Volume > 0 && (!Still_Playing() || Crossfade_Due())) {
 			if (Pending != THEME_NONE && Pending != THEME_QUIET && !ScenarioInit) {
+				if (Pending > THEME_NONE && !Is_Enabled(Pending)) {
+					Pending = THEME_PICK_ANOTHER;
+				}
 				/*
 				**	If the pending song needs to be picked, then pick it now.
 				*/
 				if (Pending == THEME_PICK_ANOTHER) {
 					Pending = Next_Song(Score);
 					DebugString("Theme::AI(Next song = %d)\n", Pending);
+					if (Pending == THEME_NONE && ListEnded && Still_Playing()) {
+						return;
+					}
 				}
 
 				/*
 				**	Start the song playing and then flag it so that a new song will
 				**	be picked when this one ends.
 				*/
-				Play_Song(Pending);
-				Pending = THEME_PICK_ANOTHER;
+				ThemeType attempt = Pending;
+				Play_Song(attempt);
+
+				/*
+				**	A score that could not be started (missing or unreadable file) is skipped:
+				**	try the following ones, a few at most, rather than going silent.
+				*/
+				for (int tries = 0; tries < 4 && !Still_Playing() && attempt > THEME_NONE; tries++) {
+					attempt = Next_Song(attempt);
+					if (attempt <= THEME_NONE || !Themes[attempt]->Available) break;
+					Play_Song(attempt);
+				}
+				if (!Still_Playing()) {
+					Pending = THEME_NONE;
+				} else if (Pending != Score) {
+					Pending = THEME_PICK_ANOTHER;
+				}
 			}
 		}
 		Audio.Sound_Callback();
+	}
+}
+
+
+void ThemeClass::Reshuffle_Deck(ThemeType last_played)
+{
+	ShuffleDeck.clear();
+	ShuffleIndex = 0;
+
+	for (int t = THEME_FIRST; t < Themes.Count(); t++) {
+		if (Themes[t] && Is_Allowed((ThemeType)t)) {
+			ShuffleDeck.push_back((ThemeType)t);
+		}
+	}
+
+	if (ShuffleDeck.empty()) {
+		for (int t = THEME_FIRST; t < Themes.Count(); t++) {
+			if (Themes[t] && Themes[t]->Available && Themes[t]->Enabled && Themes[t]->Normal) {
+				ShuffleDeck.push_back((ThemeType)t);
+			}
+		}
+	}
+
+	if (ShuffleDeck.empty()) {
+		for (int t = THEME_FIRST; t < Themes.Count(); t++) {
+			if (Themes[t] && Themes[t]->Available && Themes[t]->Enabled) {
+				ShuffleDeck.push_back((ThemeType)t);
+			}
+		}
+	}
+
+	if (ShuffleDeck.empty()) {
+		return;
+	}
+
+	// Fisher-Yates shuffle using private non-simulation random engine
+	for (int i = (int)ShuffleDeck.size() - 1; i > 0; i--) {
+		int j = Theme_Random(0, i);
+		std::swap(ShuffleDeck[i], ShuffleDeck[j]);
+	}
+
+	// Ensure the first song of the new shuffled deck is not the song that was just playing
+	if (ShuffleDeck.size() > 1 && ShuffleDeck[0] == last_played) {
+		std::swap(ShuffleDeck[0], ShuffleDeck.back());
+	}
+}
+
+
+/// <summary>
+/// Is it time to start the next score so that it overlaps the end of the current one?
+/// Only when fading is on, a next score is waiting, and the playing score's length is known
+/// exactly (read from its WAV header); a score whose length is only a hand written guess
+/// simply ends and the next one fades in after it, as before.
+/// </summary>
+bool ThemeClass::Crossfade_Due(void) const
+{
+	if (!IsFade || Current == -1 || ScenarioInit) return(false);
+	if (Pending == THEME_NONE || Pending == THEME_QUIET) return(false);
+	if ((unsigned)Score >= (unsigned)Themes.Count()) return(false);
+	if (!Themes[Score]->ExactLength || !Still_Playing()) return(false);
+	if (Audio.Is_Handle_Fading_Out(Current)) return(false);
+
+	unsigned long length_ms = (unsigned long)(Themes[Score]->Duration * 60000.0f);
+	unsigned long overlap_ms = (unsigned long)(THEME_CROSSFADE * 1000 / TIMER_SECOND);
+	unsigned long elapsed_ms = GetTickCount() - PlayStartTick;
+	return(elapsed_ms + overlap_ms >= length_ms);
+}
+
+
+void ThemeClass::Set_Shuffle(bool on)
+{
+	IsShuffle = on;
+	if (on) {
+		Reshuffle_Deck(Score);
+	} else {
+		ShuffleDeck.clear();
+		ShuffleIndex = 0;
+	}
+}
+
+
+void ThemeClass::Set_Enabled(ThemeType theme, bool on)
+{
+	if ((unsigned)theme < (unsigned)Themes.Count() && Themes[theme]->Enabled != on) {
+		Themes[theme]->Enabled = on;
+		if (IsShuffle) {
+			Reshuffle_Deck(Score);
+		}
 	}
 }
 
@@ -312,29 +587,54 @@ void ThemeClass::AI(void)
  *   01/16/1995 JLB : Created.                                                                 *
  *   01/19/1995 JLB : Will not play the same song twice when in shuffle mode.                  *
  *=============================================================================================*/
-ThemeType ThemeClass::Next_Song(ThemeType theme) const
+ThemeType ThemeClass::Next_Song(ThemeType theme, bool skip)
 {
 	int i;
 
 	// A score the game does not hold would repeat forever, and nothing else would be picked.
-	if ((unsigned)theme >= (unsigned)Themes.Count() || !Themes[theme]->Available ||
-		(!Themes[theme]->Repeat && !IsRepeat)) {
+	// Shuffle overrides a score's own Repeat setting but not repeat one. A skip (the player's
+	// Next) ignores both repeat one and the end of the playlist.
+	bool stop_at_end = !skip && RepeatMode == THEME_REPEAT_OFF;
+	bool again = !skip && (RepeatMode == THEME_REPEAT_ONE || (LoopCurrent && theme == Score) || (!IsShuffle && (unsigned)theme < (unsigned)Themes.Count() && Themes[theme]->Repeat));
+	if ((unsigned)theme >= (unsigned)Themes.Count() || !Themes[theme]->Available || !Themes[theme]->Enabled || !again) {
 		if (IsShuffle == true) {
 
-			/*
-			**	Shuffle the theme, but never pick the same theme that was just
-			**	playing.
-			*/
-			ThemeType newtheme;
-			i = 0;
-			do {
-				newtheme = (ThemeType)NonCriticalRandomNumber(THEME_FIRST, Themes.Count() - 1);
-				i++;
-			} while (i < 1000 && (newtheme == theme || !Is_Allowed(newtheme)));
-			if (i == 1000) {
-				newtheme = THEME_FIRST;
+			if (stop_at_end && !ShuffleDeck.empty() && ShuffleIndex >= (int)ShuffleDeck.size()) {
+				ShuffleDeck.clear();
+				ShuffleIndex = 0;
+				ListEnded = true;
+				return(THEME_NONE);
 			}
-			return(newtheme);
+			if (ShuffleDeck.empty() || ShuffleIndex >= (int)ShuffleDeck.size()) {
+				Reshuffle_Deck(theme);
+			}
+
+			if (ShuffleDeck.empty()) {
+				return(Is_Allowed(theme) ? theme : THEME_NONE);
+			}
+
+			// Skip scores that were disabled or dropped from the play list since the deck was shuffled.
+			while (ShuffleIndex < (int)ShuffleDeck.size() &&
+				(!Is_Available(ShuffleDeck[ShuffleIndex]) || !Is_Enabled(ShuffleDeck[ShuffleIndex]))) {
+				ShuffleIndex++;
+			}
+			if (ShuffleIndex >= (int)ShuffleDeck.size()) {
+				if (stop_at_end) {
+					ShuffleDeck.clear();
+					ShuffleIndex = 0;
+					ListEnded = true;
+					return(THEME_NONE);
+				}
+				Reshuffle_Deck(theme);
+				while (ShuffleIndex < (int)ShuffleDeck.size() &&
+					(!Is_Available(ShuffleDeck[ShuffleIndex]) || !Is_Enabled(ShuffleDeck[ShuffleIndex]))) {
+					ShuffleIndex++;
+				}
+				if (ShuffleIndex >= (int)ShuffleDeck.size()) {
+					return(THEME_NONE);
+				}
+			}
+			return(ShuffleDeck[ShuffleIndex++]);
 
 		} else {
 			i = Themes.Count();
@@ -345,11 +645,15 @@ ThemeType ThemeClass::Next_Song(ThemeType theme) const
 			do {
 				theme = ThemeType(theme + 1);//theme++;
 				if (theme >= Themes.Count()) {
+					if (stop_at_end) {
+						ListEnded = true;
+						return(THEME_NONE);
+					}
 					theme = THEME_FIRST;
 				}
 				i--;
 				if (i == 0) {
-					return(THEME_FIRST);
+					return(THEME_NONE);
 				}
 			} while (!Is_Allowed(theme));
 		}
@@ -393,14 +697,38 @@ void ThemeClass::Queue_Song(ThemeType theme)
 	*/
 	if (Volume == 0) return;
 
+	// A value that is neither a score nor one of the quiet/none/pick codes changes nothing.
+	if (theme < THEME_QUIET || theme >= Themes.Count()) return;
+
 	/*
-	**	If the pending theme is available to be set and the specified theme is valid, then
-	**	set the queued theme accordingly.
+	**	Set the pending theme and fade the current song out so the queued track starts.
 	*/
-	if (Pending == THEME_NONE || Pending == THEME_PICK_ANOTHER || theme == THEME_NONE || theme == THEME_QUIET) {
-		Pending = theme;
-		DebugString("Theme::QueueSong(%d)\n", theme);
-		if (Still_Playing() == true) {
+	/*
+	**	A newly queued score replaces a suspended one (a queue of "quiet" or "none" ends it).
+	*/
+	if (Suspended) {
+		Suspended = false;
+		SuspendHold = false;
+		if (theme == THEME_QUIET || theme == THEME_NONE) Score = THEME_NONE;
+	}
+
+	Pending = theme;
+	if (theme != THEME_QUIET && theme != THEME_NONE) {
+		ListEnded = false;
+	}
+	DebugString("Theme::QueueSong(%d)\n", theme);
+	if (Still_Playing() == true) {
+		if (!IsFade) {
+			/*
+			**	Fading is off, so the current score is cut and the queued one starts right away.
+			*/
+			Audio.Stop_Sample(Current);
+		} else if (theme >= 0 && (unsigned)theme < (unsigned)Themes.Count()) {
+			/*
+			**	A definite score is queued: start it now so that it crossfades with the old one.
+			*/
+			Play_Song(theme);
+		} else {
 			Audio.Fade_Sample(Current, THEME_DELAY);
 		}
 	}
@@ -425,12 +753,27 @@ void ThemeClass::Queue_Song(ThemeType theme)
  *=============================================================================================*/
 int ThemeClass::Play_Song(ThemeType theme)
 {
+	/*
+	**	Asking for a score by name replaces whatever was suspended.
+	*/
+	Suspended = false;
+	SuspendHold = false;
+
 	if (ScoresPresent && Audio_Available() && !Debug_Quiet) {
-		Stop(false);
+		if (Current != -1 && Still_Playing()) {
+			if (IsFade) {
+				Audio.Fade_Sample(Current, THEME_CROSSFADE);
+			} else {
+				Audio.Stop_Sample(Current);
+			}
+			Current = -1;
+		} else {
+			Stop(false);
+		}
 		if (theme != THEME_NONE && theme != THEME_QUIET) {
 			if (theme > THEME_NONE && Volume > 0) {
 				Audio.StreamLowImpact = true;
-				Current = Audio.File_Stream_Sample_Vol(Theme_File_Name(theme), Volume, true);
+				Current = Audio.File_Stream_Sample_Fade_In(Theme_File_Name(theme), Volume, IsFade ? (int)THEME_CROSSFADE : 0, true);
 				Audio.StreamLowImpact = false;
 
 				/*
@@ -439,15 +782,63 @@ int ThemeClass::Play_Song(ThemeType theme)
 				 */
 				if (Current == -1) {
 					DebugString("Theme::PlaySong(%d) - Unavailable\n", theme);
+					/*
+					**	A score whose file has vanished, or that fails twice in a row, is dropped
+					**	from the play list so that it can neither be picked again nor listed.
+					*/
+					if ((unsigned)theme < (unsigned)Themes.Count()) {
+						char const * fname = Theme_File_Name(theme);
+						if (++Themes[theme]->FailCount >= 2 || fname == NULL || !CCFileClass(fname).Is_Available()) {
+							Themes[theme]->Available = false;
+						}
+					}
 					Score = THEME_NONE;
 					Pending = THEME_NONE;
 					return(Current);
 				}
 
 				Score = theme;
-				DebugString("Theme::PlaySong(%d) - %s\n", Score, IsRepeat == true || Themes[theme]->Repeat == true ? "Repeating" : "Playing");
-				if (IsRepeat == true || Themes[theme]->Repeat == true) {
+				PlayStartTick = GetTickCount();
+				if ((unsigned)theme < (unsigned)Themes.Count()) Themes[theme]->FailCount = 0;
+				ListEnded = false;
+				LoopCurrent = LoopNext;
+				LoopNext = false;
+				bool repeat_this = (RepeatMode == THEME_REPEAT_ONE || LoopCurrent || (!IsShuffle && Themes[theme]->Repeat));
+				DebugString("Theme::PlaySong(%d) - %s\n", Score, repeat_this ? "Repeating" : "Playing");
+				if (repeat_this) {
 					Pending = theme;
+				} else {
+					Pending = THEME_PICK_ANOTHER;
+				}
+
+				// The score just dealt from the deck leaves it as it is, so that a deck played out is
+				// seen as such by Next_Song when repeat is off.
+				bool dealt = ShuffleIndex > 0 && ShuffleIndex <= (int)ShuffleDeck.size() && ShuffleDeck[ShuffleIndex - 1] == theme;
+				if (IsShuffle && !dealt) {
+					if (ShuffleDeck.empty() || ShuffleIndex >= (int)ShuffleDeck.size()) {
+						Reshuffle_Deck(theme);
+					}
+					if (!ShuffleDeck.empty() && ShuffleIndex >= 0 && ShuffleIndex < (int)ShuffleDeck.size()) {
+						int found_idx = -1;
+						for (int k = ShuffleIndex; k < (int)ShuffleDeck.size(); k++) {
+							if (ShuffleDeck[k] == theme) {
+								found_idx = k;
+								break;
+							}
+						}
+						if (found_idx == -1) {
+							for (int k = 0; k < ShuffleIndex; k++) {
+								if (ShuffleDeck[k] == theme) {
+									found_idx = k;
+									break;
+								}
+							}
+						}
+						if (found_idx != -1 && ShuffleIndex < (int)ShuffleDeck.size()) {
+							std::swap(ShuffleDeck[ShuffleIndex], ShuffleDeck[found_idx]);
+							ShuffleIndex++;
+						}
+					}
 				}
 			} else {
 				Pending = theme;
@@ -480,6 +871,22 @@ char const * ThemeClass::Theme_File_Name(ThemeType theme)
 	static char name[_MAX_FNAME+_MAX_EXT];
 
 	if ((unsigned)theme < (unsigned)Themes.Count()) {
+		// 1. Check Music\<Name>.WAV
+		snprintf(name, sizeof(name), "Music\\%s.WAV", Themes[theme]->Name);
+		if (CCFileClass(name).Is_Available()) {
+			return((char const *)(&name[0]));
+		}
+		// 2. Check <Name>.WAV
+		snprintf(name, sizeof(name), "%s.WAV", Themes[theme]->Name);
+		if (CCFileClass(name).Is_Available()) {
+			return((char const *)(&name[0]));
+		}
+		// 3. Check Music\<Name>.AUD
+		snprintf(name, sizeof(name), "Music\\%s.AUD", Themes[theme]->Name);
+		if (CCFileClass(name).Is_Available()) {
+			return((char const *)(&name[0]));
+		}
+		// 4. Fallback to <Name>.AUD
 		_makepath(name, NULL, NULL, Themes[theme]->Name, ".AUD");
 		return((char const *)(&name[0]));
 	}
@@ -507,9 +914,57 @@ char const * ThemeClass::Theme_File_Name(ThemeType theme)
 int ThemeClass::Track_Length(ThemeType theme) const
 {
 	if ((unsigned)theme < (unsigned)Themes.Count()) {
-		return(Themes[theme]->Duration * 60);
+		return((int)(Themes[theme]->Duration * 60.0f + 0.5f));
 	}
 	return(0);
+}
+
+
+int ThemeClass::Play_Elapsed_Seconds(void) const
+{
+	if (Current == -1 || !Still_Playing() || (unsigned)Score >= (unsigned)Themes.Count()) return(0);
+	int total = Track_Length(Score);
+	int elapsed = (int)((GetTickCount() - PlayStartTick) / 1000UL);
+	if (total > 0 && elapsed > total) elapsed = total;
+	return(elapsed);
+}
+
+
+float ThemeClass::Play_Progress(void) const
+{
+	if (Current == -1 || !Still_Playing() || (unsigned)Score >= (unsigned)Themes.Count()) return(0.0f);
+	float length_ms = Themes[Score]->Duration * 60000.0f;
+	if (length_ms <= 0.0f) return(0.0f);
+	float p = (float)(GetTickCount() - PlayStartTick) / length_ms;
+	return(p < 0.0f ? 0.0f : (p > 1.0f ? 1.0f : p));
+}
+
+
+bool ThemeClass::Seek_Fraction(float fraction)
+{
+	if (!ScoresPresent || !Audio_Available() || Debug_Quiet) return(false);
+	if (Score == THEME_NONE || Score == THEME_QUIET || !Is_Available(Score) || Volume <= 0) return(false);
+	fraction = fraction < 0.0f ? 0.0f : (fraction > 0.995f ? 0.995f : fraction);
+
+	if (Current != -1) {
+		Audio.Stop_Sample(Current);
+		Current = -1;
+	}
+
+	Audio.StreamLowImpact = true;
+	Current = Audio.File_Stream_Sample_Vol(Theme_File_Name(Score), Volume, true, fraction);
+	Audio.StreamLowImpact = false;
+
+	if (Current == -1) {
+		Score = THEME_NONE;
+		Pending = THEME_NONE;
+		return(false);
+	}
+
+	float length_ms = Themes[Score]->Duration * 60000.0f;
+	DWORD offset_ms = (length_ms > 0.0f) ? (DWORD)(fraction * length_ms) : 0;
+	PlayStartTick = GetTickCount() - offset_ms;
+	return(true);
 }
 
 
@@ -530,9 +985,18 @@ int ThemeClass::Track_Length(ThemeType theme) const
  *=============================================================================================*/
 void ThemeClass::Stop(bool fade)
 {
+	/*
+	**	An explicit stop ends a suspended score for good; it must not come back on resume.
+	*/
+	if (Suspended) {
+		Suspended = false;
+		SuspendHold = false;
+		Score = THEME_NONE;
+		Pending = THEME_NONE;
+	}
 	if (ScoresPresent && Audio_Available() && !Debug_Quiet && Current != -1) {
 
-		if (fade && Still_Playing() == true) {
+		if (fade && IsFade && Still_Playing() == true) {
 			DebugString("Theme::Stop(%d) - Fading\n", Score);
 			Audio.Fade_Sample(Current, THEME_DELAY);
 		} else {
@@ -548,18 +1012,67 @@ void ThemeClass::Stop(bool fade)
 
 /// <summary>
 /// Suspends the score that is currently playing.
-/// Unlike Stop(), this routine remembers the score it silenced by leaving it pending, so
-/// the next AI() pass will start the same track over again.
+/// Unlike Stop(), this routine remembers the score and how far into it the music had got,
+/// and leaves the score and the next-score choice exactly as they were. Resume() then picks
+/// the same score up from the same spot; the music is never restarted or swapped.
+/// Suspending a score that is already suspended changes nothing, so a focus loss that is
+/// reported twice cannot lose the score.
 /// </summary>
-void ThemeClass::Suspend(void)
+/// <param name="hold">If true the AI will not resume the score by itself; only an explicit
+/// Resume(true) does. Dialogs that need the music silent use this.</param>
+void ThemeClass::Suspend(bool hold)
 {
-	if (ScoresPresent && Audio_Available() && !Debug_Quiet && Current != -1) {
-		DebugString("Theme::Suspend(%d)\n", Score);
+	if (Suspended) {
+		if (hold) SuspendHold = true;
+		return;
+	}
+	if (ScoresPresent && Audio_Available() && !Debug_Quiet && Current != -1 && Still_Playing()) {
+		SuspendFraction = Play_Progress();
+		DebugString("Theme::Suspend(%d) at %d%%\n", Score, (int)(SuspendFraction * 100.0f));
 		Audio.Stop_Sample(Current);
 		Current = -1;
-		Pending = Score;
-		Score = THEME_NONE;
+		Suspended = true;
+		SuspendHold = hold;
 	}
+}
+
+
+/// <summary>
+/// Carries on with a suspended score from the point it had reached.
+/// Does nothing if no score is suspended, or if the suspension is a hold and the caller
+/// did not force the resume. Should the score fail to restart, the game falls back to the
+/// usual logic for picking music when none is playing.
+/// </summary>
+/// <param name="force">Resume even a held suspension?</param>
+void ThemeClass::Resume(bool force)
+{
+	if (!Suspended || (SuspendHold && !force)) return;
+	Suspended = false;
+	SuspendHold = false;
+
+	if (!ScoresPresent || !Audio_Available() || Debug_Quiet || Volume <= 0) return;
+	if ((unsigned)Score >= (unsigned)Themes.Count()) return;
+
+	Audio.Start_Primary_Sound_Buffer(false);
+
+	float fraction = SuspendFraction < 0.0f ? 0.0f : (SuspendFraction > 0.995f ? 0.995f : SuspendFraction);
+	Audio.StreamLowImpact = true;
+	Current = Audio.File_Stream_Sample_Vol(Theme_File_Name(Score), Volume, true, fraction);
+	if (Current == -1 && fraction > 0.0f) {
+		fraction = 0.0f;
+		Current = Audio.File_Stream_Sample_Vol(Theme_File_Name(Score), Volume, true);
+	}
+	Audio.StreamLowImpact = false;
+
+	if (Current == -1) {
+		DebugString("Theme::Resume(%d) - Unavailable\n", Score);
+		Score = THEME_NONE;
+		return;
+	}
+
+	DebugString("Theme::Resume(%d) at %d%%\n", Score, (int)(fraction * 100.0f));
+	float length_ms = Themes[Score]->Duration * 60000.0f;
+	PlayStartTick = GetTickCount() - (unsigned long)(length_ms > 0.0f ? fraction * length_ms : 0.0f);
 }
 
 
@@ -613,6 +1126,11 @@ bool ThemeClass::Is_Allowed(ThemeType index) const
 	**	If the theme is not present, then it certainly isn't allowed.
 	*/
 	if (!Themes[index]->Available) return(false);
+
+	/*
+	**	If the player excluded this theme from their playlist, skip it.
+	*/
+	if (!Themes[index]->Enabled) return(false);
 
 	/*
 	**	Only normal themes (playable during battle) are considered allowed.
@@ -678,8 +1196,12 @@ ThemeType ThemeClass::From_Name(char const * name) const
 		**	yield a match, but is not guaranteed to be unique.
 		*/
 		for (theme = THEME_FIRST; theme < Themes.Count(); theme = ThemeType(theme + 1)) {
-			if (strstr(Themes[theme]->Fullname, name) != NULL) {
-				return(theme);
+			char const * fullname = Themes[theme]->Fullname;
+			size_t const length = strlen(name);
+			for (; *fullname != '\0'; fullname++) {
+				if (strnicmp(fullname, name, length) == 0) {
+					return(theme);
+				}
 			}
 		}
 	}
@@ -702,4 +1224,100 @@ void ThemeClass::Set_Volume(int volume)
 	if (Current != -1) {
 		Audio.Set_Handle_Volume(Current, Volume);
 	}
+}
+
+
+static ThemePlan::MissionSongState Mission_Song_State(ThemeClass const & theme_class, ThemeType theme, bool playing)
+{
+	ThemePlan::MissionSongState state;
+	state.SinglePlayer = Session.Type == GAME_NORMAL;
+	state.Audible = ScoresPresent && Audio_Available() && !Debug_Quiet;
+	state.Known = theme >= THEME_FIRST && theme < theme_class.Max_Themes();
+	state.Available = theme_class.Is_Available(theme);
+	state.InPlaylist = theme_class.Is_Enabled(theme);
+	state.Playing = playing;
+	return(state);
+}
+
+
+/// <summary>
+/// Says whether a single-player mission may start the score, as its own song.
+/// A score the player removed from the playlist, music turned off, or a missing score file all
+/// answer false, so nothing is forced on the player.
+/// </summary>
+bool ThemeClass::Can_Force_Mission_Song(ThemeType theme) const
+{
+	ThemePlan::MissionSongState state = Mission_Song_State(*this, theme, false);
+	return(state.Audible && Volume > 0 && ThemePlan::Choose_Mission_Song(state) == ThemePlan::MISSION_SONG_START);
+}
+
+
+/// <summary>
+/// Plays the score a trigger or team script asks for.
+/// Outside single-player games this is Queue_Song. In a single-player mission the score starts
+/// at once unless it is already playing (then it is left alone) or the player's settings rule it
+/// out (then nothing changes); the playlist continues after it either way.
+/// </summary>
+/// <returns>bool; Is the score playing or queued as a result?</returns>
+bool ThemeClass::Request_Mission_Song(ThemeType theme)
+{
+	// The quiet, none and pick codes are not scores; they act as they always did.
+	if (theme < THEME_FIRST) {
+		Queue_Song(theme);
+		return(true);
+	}
+	bool playing = (Score == theme && (Suspended || Still_Playing()));
+	ThemePlan::MissionSongState state = Mission_Song_State(*this, theme, playing);
+	state.Audible = state.Audible && Volume > 0;
+	switch (ThemePlan::Choose_Mission_Song(state)) {
+		case ThemePlan::MISSION_SONG_LEGACY:
+			Queue_Song(theme);
+			return(true);
+
+		case ThemePlan::MISSION_SONG_START:
+			Queue_Song(theme);
+			return(true);
+
+		case ThemePlan::MISSION_SONG_KEEP:
+			return(true);
+
+		default:
+			break;
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Starts a single-player mission's music: its own song first when it names one the player's
+/// settings allow, then the playlist. A song already playing, such as the one the briefing
+/// opened with, is neither restarted nor faded.
+/// </summary>
+void ThemeClass::Begin_Mission_Music(ThemeType start)
+{
+	if (start != THEME_NONE && Request_Mission_Song(start)) {
+		return;
+	}
+	if (!Suspended && (Pending == THEME_NONE || Pending == THEME_QUIET)) {
+		Pending = THEME_PICK_ANOTHER;
+		ListEnded = false;
+	}
+}
+
+
+/// <summary>
+/// Plays a front-end screen's score and plays it again each time it ends. Asking again while it
+/// plays does nothing. A score the game does not have leaves the current music alone.
+/// </summary>
+void ThemeClass::Play_Screen_Song(ThemeType theme)
+{
+	if (theme < THEME_FIRST || theme >= Themes.Count()) {
+		return;
+	}
+	if (Score == theme && LoopCurrent && (Suspended || Still_Playing())) {
+		return;
+	}
+	LoopNext = true;
+	Play_Song(theme);
+	LoopNext = false;
 }

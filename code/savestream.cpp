@@ -82,3 +82,32 @@ void SaveStreamClass::Serialize_Bytes(void * data, int length)
 
 	ErrorCode = result;
 }
+
+
+/// <summary>
+/// Moves a swizzle identity between the object and the stream, at the width the save
+/// format gives it.
+/// </summary>
+/// <param name="id">The identity to write, or the place to read it back into. A failed read
+/// leaves it as it was.</param>
+void SaveStreamClass::Serialize_Identity(uintptr_t & id)
+{
+	// SaveFormat_WideIdentity in saveload.cpp.
+	if (FormatVersion >= 0x000234) {
+		uint64_t wide = id;
+		Serialize_Bytes(&wide, sizeof(wide));
+		if (Is_Loading() && !Was_Error()) {
+			if (wide > UINTPTR_MAX) {
+				Fail();
+				return;
+			}
+			id = (uintptr_t)wide;
+		}
+	} else {
+		uint32_t narrow = (uint32_t)id;
+		Serialize_Bytes(&narrow, sizeof(narrow));
+		if (Is_Loading() && !Was_Error()) {
+			id = narrow;
+		}
+	}
+}

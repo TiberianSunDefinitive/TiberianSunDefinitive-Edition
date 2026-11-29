@@ -51,6 +51,7 @@
 
 #include "blit.h"
 #include "blitblit.h"
+#include "compositedirty.h"
 
 #include <cassert>
 #include <utility>
@@ -128,8 +129,13 @@ bool XSurface::Draw_Line(Rect const & xcliprect, Point2D const & startpoint, Poi
 	}
 
 	int bpp = Bytes_Per_Pixel();
-	void * buffer = Lock(start);
+	void * buffer = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		buffer = Lock(start);
+	}
 	if (buffer != NULL) {
+		CompositeDirty_Mark_Surface(this, Rect(std::min(start.X, end.X), std::min(start.Y, end.Y), abs(end.X - start.X) + 1, abs(end.Y - start.Y) + 1));
 
 		if (start.Y == end.Y) {
 
@@ -266,9 +272,14 @@ int XSurface::Draw_Dashed_Line(Point2D const & startpoint, Point2D const & endpo
 	}
 
 	int bpp = Bytes_Per_Pixel();
-	void *ptr = Lock(start);
+	void *ptr = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		ptr = Lock(start);
+	}
 
 	if (ptr != NULL) {
+		CompositeDirty_Mark_Surface(this, Rect(std::min(start.X, end.X), std::min(start.Y, end.Y), abs(end.X - start.X) + 1, abs(end.Y - start.Y) + 1));
 		if (start.Y == end.Y) {
 			/*
 			 * Simplest of the blits, straight horizontal line.
@@ -671,7 +682,11 @@ bool XSurface::Draw_Rect(Rect const & cliprect, Rect const & crect, int color)
 int XSurface::Get_Pixel(Point2D const & point) const
 {
 	int color = 0;
-	void * pointer = ((Surface*)this)->Lock(point);
+	void * pointer = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		pointer = ((Surface*)this)->Lock(point);
+	}
 	if (pointer != NULL) {
 		if (Bytes_Per_Pixel() == 2) {
 			color = *((unsigned short*)pointer);
@@ -703,8 +718,13 @@ int XSurface::Get_Pixel(Point2D const & point) const
  *=============================================================================================*/
 bool XSurface::Put_Pixel(Point2D const & point, int color)
 {
-	void * pointer = Lock(point);
+	void * pointer = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		pointer = Lock(point);
+	}
 	if (pointer != NULL) {
+		CompositeDirty_Mark_Surface_Point(this, point.X, point.Y);
 		if (Bytes_Per_Pixel() == 2) {
 			*((unsigned short*)pointer) = (unsigned short)color;
 		} else {
@@ -728,7 +748,11 @@ int XSurface::Get_Pixel_Clip(Point2D const & point, Rect const & rect) const
 	unsigned pixel = 0;
 
 	if (rect.Is_Point_Within(point)) {
-		void *buffptr = Lock(point);
+		void *buffptr = NULL;
+		{
+			CompositeDirtyKnownLockScope known_lock;
+			buffptr = Lock(point);
+		}
 
 		if (buffptr != NULL) {
 			if (Bytes_Per_Pixel() == 2) {
@@ -751,9 +775,14 @@ int XSurface::Get_Pixel_Clip(Point2D const & point, Rect const & rect) const
 bool XSurface::Put_Pixel_Clip(Point2D const & point, int color, Rect const & rect)
 {
 	if (rect.Is_Point_Within(point)) {
-		void *buffptr = Lock(point);
+		void *buffptr = NULL;
+		{
+			CompositeDirtyKnownLockScope known_lock;
+			buffptr = Lock(point);
+		}
 
 		if (buffptr != NULL) {
+			CompositeDirty_Mark_Surface_Point(this, point.X, point.Y);
 			if (Bytes_Per_Pixel() == 2) {
 				*static_cast<unsigned short *>(buffptr) = color;
 			} else {
@@ -851,15 +880,20 @@ bool XSurface::Fill_Rect(Rect const & cliprect, Rect const & fillrect, int color
 	int width = crect.Width;
 	int pitch = Stride();
 
-	void * buffer = Lock(crect.Top_Left());
+	void * buffer = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		buffer = Lock(crect.Top_Left());
+	}
 	if (buffer != NULL) {
+		CompositeDirty_Mark_Surface(this, crect);
 		if (Bytes_Per_Pixel() == 1) {
 			for (int y = 0; y < crect.Height; y++) {
 				memset(buffer, color, crect.Width);
 				buffer = ((unsigned char *)buffer) + pitch;
 			}
 		} else {
-			switch ((unsigned int)buffer & 3) {
+			switch ((uintptr_t)buffer & 3) {
 				case 0: {
 					int odd_pixel = width & 1;
 					width >>= 1;
@@ -969,7 +1003,12 @@ bool XSurface::Draw_Ellipse(Point2D point, int radx, int rady, Rect cliprect, in
 	int yterm = 2 * product;
 	int decision = radx_squared / 4 - product;
 
-	short * buffer = (short *)Lock();
+	short * buffer = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		buffer = (short *)Lock();
+	}
+	CompositeDirty_Mark_Surface(this, Intersect(cliprect, Rect(point.X - radx, point.Y - rady, radx * 2 + 1, rady * 2 + 1)));
 
 	int bottom_offset = pitch * bottom;
 	int top_offset = pitch * top;
@@ -1566,9 +1605,12 @@ bool XSurface::Prep_For_Blit(Surface & dest, Rect const & dcliprect, Rect & drec
 	**	left pixel of the source and dest sub-rectangles within each surface
 	**	respectively.
 	*/
-	dbuffer = dest.Lock(dcliprect.Top_Left() + drect.Top_Left());
-	if (dbuffer == NULL) return(false);
-	sbuffer = source.Lock(scliprect.Top_Left() + srect.Top_Left());
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		dbuffer = dest.Lock(dcliprect.Top_Left() + drect.Top_Left());
+		if (dbuffer == NULL) return(false);
+		sbuffer = source.Lock(scliprect.Top_Left() + srect.Top_Left());
+	}
 	if (sbuffer == NULL) {
 		dest.Unlock();
 		return(false);

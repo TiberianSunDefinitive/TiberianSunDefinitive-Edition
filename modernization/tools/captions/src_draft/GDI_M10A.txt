@@ -1,0 +1,25 @@
+# GDI_M10A  (71.8s)  sources: MOVIES01/GDI_M10A.VQA
+# dropped (hallucination): 0.00 0.66 Thanks for watching!
+2.45 3.93 | | Tratos wishes to speak with you.  ## low-confidence 0.03
+#     alt large_clips_f: Taras wishes to speak with you.
+4.45 5.85 | | We must stop Kane.  ## low-confidence 0.28
+#     alt large_clips_f: We must stop Cain.
+6.27 16.41 | | He has gained the ability to control Tiberium's effects, to reform the planet so that it supports another kind of life, Tiberium -based life.
+17.03 20.03 | | The Tacitus explains how it is to be done.
+20.49 22.21 | | How can you be sure of this?
+22.75 26.25 | | Because I translated it for him.
+28.34 31.14 | | I have betrayed the world.
+32.85 35.13 | | Sir, I think I know what Kane is up to. Goddammit, Mac.
+35.53 37.63 | | Find out where those fighters are coming from and shut them down.
+38.01 40.09 | | I don't care what it takes. Ava, fill him in.
+41.33 46.53 | | SatRecon suggests that the fighters are flying out of a secret non -base in East -North -East Sector 7.
+#     alt large_clips_f: Sat recon suggests that the fighters are flying out of a secret non -base in east -northeast sector 7.
+#     alt large_novad_f: SAT recon suggests that the fighters are flying out of a secret Nod base in East Northeast Sector 7.
+48.88 51.54 | | Nod is using a stealth generator to cloak their base.
+51.76 54.22 | | Ghost Talker and I will take a squad of our own people in ahead.
+54.46 55.78 | | We know how to hide from them.
+56.26 58.14 | | They won't cloak the base if they don't know we're there.
+58.38 59.54 | | I think it's too dangerous.
+60.79 63.75 | | Let's get something straight. I don't take orders from you.
+64.23 66.07 | | I'm not fighting this war for you.
+66.87 68.21 | | I fight for the forgotten.

@@ -15,6 +15,9 @@
 
 #include "win.h"
 
+class Surface;
+template<class T> class TRect;
+typedef TRect<int> Rect;
 
 bool Video_Scaling_Active(void);
 
@@ -25,3 +28,13 @@ void Game_Point_To_Screen(POINT & point);
 
 void Clamp_To_Game(POINT & point);
 void Get_Logical_Cursor_Pos(HWND window, POINT & point);
+
+/*
+ * The real cursor position in screen coordinates. A background test run (SPAWN.INI [Benchmark]
+ * Background=yes) never reads the owner's pointer: it is told the middle of its own window.
+ */
+BOOL Win_Get_Cursor_Pos(POINT * point);
+
+Rect Video_Calculate_FMV_Rect(int movie_width, int movie_height, int screen_width, int screen_height);
+bool Video_Scale_Smooth(Surface & dest, Rect const & destrect, Surface const & src, Rect const & srcrect);
+

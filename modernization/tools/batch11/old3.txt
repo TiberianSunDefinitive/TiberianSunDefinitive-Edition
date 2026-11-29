@@ -1,0 +1,4 @@
+[Chemical]
+Spread=3
+Verses=150%,60%,100%,25%,5%
+InfDeath=1

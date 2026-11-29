@@ -1,0 +1,11 @@
+---
+title: Colour and darken the ion storm scene and draw its aurora as light
+category: feature
+release: 26.11.25
+targets:
+- type: system
+  id: ion-storms
+  effect: changed
+---
+
+In the GPU world view an ion storm now grades the whole scene as its weather light and draws its aurora as light instead of coloured bands. The scene is darkened and coloured between green and amber. The amber end is the map's own ion tint (`IonRed`, `IonGreen`, `IonBlue` in `[Lighting]`); a map that authors none, or a blue one, gets a stock amber. By day the scene is shown at the map's `IonAmbient` over its `Ambient`, kept between 50 and 75 percent of the same hour without a storm (62 percent where the map authors no storm ambient); at night the storm takes two fifths of that darkening. The colour drifts toward green and back over the map and in time and is never further from the map's colour than halfway. The hour table's violet ion tint is taken back out of the picture. The aurora is short curved curtains of light, each up to about fifteen cells long and a few cells wide, green at the core and amber where it fades out, with fine rays that shimmer. Every curtain has its own place, heading, length, width and bend, brightens and fades by itself within half a minute and drifts across the map at about a third of a cell a second; unlit ground lies between the curtains and every part of the map has some. Under the middle of a curtain the ground is nearly twice as bright as the storm's ground beside it by day and about twice at night. The light brightens what is there, never darkens, has no repeating pattern in space or time and stops at the map edge. It is held back on snow. After a lightning strike the light swells for a few seconds within about 25 cells of the strike. Lightning flashes are as strong as an ordinary thunderstorm's; Reduce flashes still softens them. Bright, strongly warm pixels take none of the exposure's lift, so the bright part of a fire's or an explosion's light pool is no brighter in a storm than in clear weather. Tiberium crystals keep 85 percent of their brightness by day and 75 percent at night, their haze and light dim with the ground as well, and the interference static is scaled to the picture so it is no bright grain over dark ground. The cloud mottling, the added contrast and the luminous veins are gone. Presentation only.

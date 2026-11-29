@@ -1,0 +1,5 @@
+[Chemical]
+Spread=3
+Verses=150%,60%,100%,25%,5%
+InfDeath=1
+AnimList=CHEMSPLT	; green chemical splash (TWLT026 recoloured green, loose CHEMSPLT.SHP)

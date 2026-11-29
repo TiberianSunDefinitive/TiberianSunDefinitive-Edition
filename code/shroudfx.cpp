@@ -1,0 +1,977 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// Soft shroud & fog mask (see shroudfx.h for the overview).
+//
+// Mask layout: the texture covers cell space [0, N) x [0, N) (N = PlayRect width + height + 2,
+// which bounds every In_Radar / In_Local_Radar cell) at S texels per cell along each axis, so a
+// texel centre sits at ((i + 0.5) / S) cells and the GPU's bilinear filter interpolates between
+// them. Each texel is BGRA8: r the haze noise, g the fog coverage, b the shroud coverage (a is
+// unused). Coverage is the cells' eased levels (0..255) blurred with a smooth compact kernel (see
+// Build_Tables); fs_shroud.sc reconstructs it with a cubic B-spline and turns it into darkness per
+// pixel (docs/shroud_edge_smoothing.md). It used to hold the finished transmission and haze.
+//
+// Per cell the module keeps dual targets and eased levels (0..255) for unexplored shroud and
+// explored fog, driven by state changes rather than visible draw calls so off-screen updates
+// stay current. A screen-space vignette fades terrain and haze into black inside the playable
+// edge box (anchored to Play_Area_World_Rect so all four borders are smooth and sawtooth-free);
+// the shader evaluates it per pixel from the box passed in the shader constants.
+//
+// When active, the CPU skips SHROUD.SHP/FOG.SHP draws so Z=0 alpha cutouts never slice elevated
+// cliffs, and this layer owns the black mask (alpha 0 on unexplored), fog dim, border vignette,
+// and haze, one mask cell per map cell at its ground-level (Z=0) screen position, the same space the cell
+// flags and MapClass::Sight_From use.
+
+#include "always.h"
+#include "shroudfx.h"
+#include "_bench.h"
+#include "_map.h"
+#include "_tactica.h"
+#include "bench.h"
+#include "bench.hh"
+#include "cell.h"
+#include "cheats.h"
+#include "dbgprint.h"
+#include "devoptions.h"
+#include "house.h"
+#include "shroudnoise.h"
+#include "globals.h"
+#include "gputerrain.h"
+#include "mapbounds.h"
+#include "renderinterp.h"
+#include "scenario.h"
+#include "session.h"
+#include "spawner.h"
+#include "special.h"
+#include "sun.h"
+#include "tactical.h"
+#include "video.h"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+
+namespace {
+
+const int MAX_SUB = 4;							// Texels per cell along an axis, at most.
+const int MAX_TEXTURE = 1024;					// The mask never exceeds this many texels per side.
+const int MAX_RADIUS = 4;							// Cells whose shroud/fog can reach a texel.
+const int MAX_SPAN = MAX_RADIUS * 2 + 1;
+const float REVEAL_TICKS = 2.0f;				// Simulation ticks for a cell's shroud or fog to clear (0.13 s at 15 ticks/s), under the 5 ticks a Speed=20 Orca takes per cell.
+const float HIDE_TICKS = 6.0f;					// Simulation ticks for fog to return over ground no longer seen (0.40 s). Was 5.
+const float DRIFT_RADIANS_PER_TICK = 0.04f;		// Phase speed of the edge drift: one cycle in about 10 s at 15 ticks/s.
+const float DRIFT_AMPLITUDE = 0.0f;		// Off: the user found any edge movement extremely distracting (2026-11-15). Was 0.04.			// Coverage added to the edge by the drift, at most (about 0.04 cell of edge movement).
+const float RAMP_HIGH = 0.5f;					// Coverage at which the mask is fully dark: a straight cell edge.
+const float FOG_DIM = 0.50f;					// Brightness reduction applied to explored fogged terrain.
+const float HAZE_R = 0.26f;						// Haze tint at full intensity (the noise spans 20-100% of it).
+const float HAZE_G = 0.28f;
+const float HAZE_B = 0.36f;
+
+float _FeatherCells = 0.5f;						// Configurable edge feather width in cells [0.5 .. _Radius].
+float _BorderCells = 0.5f;						// Configurable screen-space border vignette width (48px units).
+float _HazeScale = 1.0f;						// Configurable haze intensity multiplier [0 .. 2].
+bool _DebugOverlay = false;
+int _Radius = 1;								// Cells whose shroud/fog can reach a texel: ceil(feather), 1 .. MAX_RADIUS.
+int _Span = 3;
+
+int _N = 0;										// Cells per side of the covered square.
+int _S = 0;										// Texels per cell along an axis.
+int _TW = 0;									// Texels per side of the mask.
+
+std::vector<int> _ScreenOwner;					// Projected source cell index (wy * _N + wx) per mask cell, or -1.
+std::vector<int> _OuterSource;					// Per mask cell outside the play area and apron: the nearest cell inside them, or -1.
+std::vector<int> _OuterHead;					// Per cell inside: the first outside cell that copies it, or -1 (chained by _OuterNext).
+std::vector<int> _OuterNext;
+std::vector<unsigned char> _ShroudTarget;		// 0 = mapped (Explored/Visible), 255 = Unexplored.
+std::vector<unsigned char> _ShroudLevel;		// Eased shroud level, 0 .. 255.
+std::vector<unsigned char> _FogTarget;			// 0 = not fogged, 255 = Explored (fogged).
+std::vector<unsigned char> _FogLevel;			// Eased fog level, 0 .. 255.
+std::vector<unsigned char> _InActive;			// Cell is in _Active.
+std::vector<int> _Active;						// Cells whose shroud or fog level is still easing.
+std::vector<unsigned int> _DirtyStamp;			// == _Stamp when the cell is already in _Dirty.
+std::vector<int> _Dirty;						// Cells whose texels need rebuilding.
+std::vector<unsigned int> _Texels;				// The whole mask, BGRA8 packed little endian.
+unsigned int _Stamp = 1;
+const int MASK_TILE = 32;							// Cells per side of an upload tile.
+std::vector<int> _TileBox;						// Per tile: min x, min y, max x, max y of the rebuilt cells.
+std::vector<unsigned char> _TileUsed;
+std::vector<int> _TilesTouched;
+
+float _Kernel[MAX_SUB * MAX_SUB][MAX_SPAN * MAX_SPAN];	// Share of a texel's smoothing kernel that falls on a neighbour cell (sums to 1).
+float _KernelRadius = 1.0f;						// Support radius of the kernel in cells.
+float _RampLow = 0.1f;							// Coverage at which the ramp starts (straight edge, one feather width into the lit side).
+int _TableS = 0;
+float _DriftPhase = 0.0f;
+float _FadeCarryUp = 0.0f;
+
+bool _Snap = false;
+bool _ReplaceEdges = false;
+bool _NeedResync = true;
+bool _UploadAll = false;
+int _LastFrame = -100000;
+Rect _LastLocalRect;
+bool _HaveSimTick = false;
+double _LastSimTick = 0.0;
+float _FadeCarry = 0.0f;
+
+float _EdgeLeft = 0.0f;
+float _EdgeRight = 0.0f;
+float _EdgeTop = 0.0f;
+float _EdgeBottom = 0.0f;
+float _BorderPxX = 1.0f;
+float _BorderPxY = 1.0f;
+bool _HasBorder = false;
+
+
+/// <summary>
+/// Integral of the 1D biweight kernel (1 - x^2)^2 on [-1, 1], normalised, up to x (clamped).
+/// Zero at -1, 0.5 at 0, one at +1; smooth to the second derivative at both ends.
+/// </summary>
+float Kernel_Cdf(float x)
+{
+	x = x < -1.0f ? -1.0f : (x > 1.0f ? 1.0f : x);
+	float const x2 = x * x;
+	return(0.5f + (15.0f / 16.0f) * x * (1.0f - (2.0f / 3.0f) * x2 + 0.2f * x2 * x2));
+}
+
+
+/// <summary>
+/// Smoothing tables. The mask holds, per texel, the unexplored (and fogged) cells' levels blurred
+/// with a separable biweight kernel of radius Rk cells, so the weight of a neighbour cell is the
+/// product of two kernel integrals over its square. The shader turns that blurred "coverage" into
+/// a darkness with a smoothstep from RampLow to RampHigh. A straight cell edge has coverage 0.5
+/// exactly on the edge (fully dark there, as before: no gradient reaches into a hidden cell) and
+/// the ramp ends one feather width into the lit side, where the old gradient ended too.
+///
+/// The radius is 2 x feather, at least one cell, so the default half-cell feather uses the same
+/// 3x3 cell neighbourhood the old tables did and a changed cell dirties, rebuilds and uploads the
+/// same texels as before. Wider feathers (the Options sliders) grow it up to MAX_RADIUS.
+/// </summary>
+void Build_Tables(int sub)
+{
+	if (_TableS == sub) {
+		return;
+	}
+	_TableS = sub;
+	_KernelRadius = std::min(std::max(2.0f * _FeatherCells, 1.0f), (float)MAX_RADIUS);
+	_Radius = std::min(std::max((int)std::ceil(_KernelRadius), 1), MAX_RADIUS);
+	_Span = _Radius * 2 + 1;
+	_RampLow = Kernel_Cdf(-_FeatherCells / _KernelRadius);
+	float const inv = 1.0f / _KernelRadius;
+	for (int sy = 0; sy < sub; sy++) {
+		for (int sx = 0; sx < sub; sx++) {
+			int const s = sy * sub + sx;
+			float const px = ((float)sx + 0.5f) / (float)sub;
+			float const py = ((float)sy + 0.5f) / (float)sub;
+			for (int dy = -_Radius; dy <= _Radius; dy++) {
+				float const wy = Kernel_Cdf(((float)(dy + 1) - py) * inv) - Kernel_Cdf(((float)dy - py) * inv);
+				for (int dx = -_Radius; dx <= _Radius; dx++) {
+					float const wx = Kernel_Cdf(((float)(dx + 1) - px) * inv) - Kernel_Cdf(((float)dx - px) * inv);
+					_Kernel[s][(dy + _Radius) * _Span + (dx + _Radius)] = wx * wy;
+				}
+			}
+		}
+	}
+}
+
+
+void Update_Border_Metrics(void)
+{
+	_HasBorder = false;
+	if (TacticalMap == NULL) {
+		return;
+	}
+	// A cell is 48 px wide and 24 px tall, so the same fraction of a cell is a different number of
+	// pixels on each axis. A width of zero still leaves a hard cut at the play-area edge.
+	_BorderPxX = std::max(1.0f, _BorderCells * (float)ISO_TILE_PIXEL_W);
+	_BorderPxY = std::max(1.0f, _BorderCells * (float)ISO_TILE_PIXEL_H);
+	Rect const play = TacticalMap->Play_Area_World_Rect();
+	// The rect runs through the outer tips of the outermost playable cells. The map ends in a straight cut half
+	// a cell inside it (MapBounds::Edge_Box), on the valleys of the cell sawtooth, where whole playable cells
+	// fill the line. Nothing outside the map is drawn to make it straight.
+	MapBounds::Box const edge = MapBounds::Edge_Box(MapBounds::Box{ play.X, play.Y, play.Width, play.Height });
+	_EdgeLeft = (float)edge.X;
+	_EdgeRight = (float)(edge.X + edge.Width);
+	_EdgeTop = (float)edge.Y;
+	_EdgeBottom = (float)(edge.Y + edge.Height);
+	_HasBorder = (_EdgeRight > _EdgeLeft && _EdgeBottom > _EdgeTop);
+}
+
+
+/// <summary>
+/// Visibility of the Z=0 screen position of a cell. The cell flags are kept in "apparent" space:
+/// MapClass::Sight_From already shifts the centre of a reveal by the viewer's height, and the
+/// classic shroud is drawn at Z=0, so a cell's flags describe the ground-level screen position
+/// of that cell, not where its (possibly raised) terrain is drawn. The mask uses them the same
+/// way. Projecting them again by terrain height would shift every reveal on raised ground by
+/// the lift, and would claim the strip above the top of the map as revealed. The playable area
+/// at Z=0 is the flat In_Local_Radar test, which is what Play_Area_World_Rect describes.
+/// </summary>
+const int MAX_LIFT_STEPS = 16;					// Diagonal steps searched for the terrain lifted over a cell.
+
+CellVisibility Flag_Visibility(CellClass const & cellref);
+
+/// <summary>
+/// Can the reveal code (Sight_From / Map_Cell) ever map this cell? It uses the height-aware
+/// In_Local_Radar, so near the top of the map a cell on raised ground is never mapped even
+/// though its ground-level position is inside the playable area.
+/// </summary>
+inline bool Mappable(Cell const & cell)
+{
+	return(Map.In_Local_Radar(cell, true));
+}
+
+bool Is_Apron(Cell const & cell);
+
+CellVisibility Mask_Visibility(Cell const & cell)
+{
+	if (!Map.In_Local_Radar(cell, false)) {
+		if (!Is_Apron(cell)) {
+			return(CellVisibility::Unexplored);
+		}
+		/*
+		 * Apron: as revealed as the most revealed playable cell it shares an edge with.
+		 */
+		CellVisibility best = CellVisibility::Unexplored;
+		static Cell const _sides[4] = {Cell(1, 0), Cell(-1, 0), Cell(0, 1), Cell(0, -1)};
+		for (Cell const & d : _sides) {
+			Cell const n(cell.X + d.X, cell.Y + d.Y);
+			if (Mappable(n)) {
+				CellVisibility const v = Flag_Visibility(Map[n]);
+				if (v == CellVisibility::Visible) {
+					return(v);
+				}
+				if (v == CellVisibility::Explored) {
+					best = v;
+				}
+			}
+		}
+		return(best);
+	}
+	if (!Mappable(cell)) {
+		/*
+		 * Never mapped, but raised terrain from further down the map is drawn over this spot
+		 * (a cell is lifted half a cell up the diagonal per height level). Show it as that
+		 * terrain's row is revealed: take the first mappable cell down the diagonal.
+		 */
+		for (int k = 1; k <= MAX_LIFT_STEPS; k++) {
+			Cell const below(cell.X + k, cell.Y + k);
+			if (Mappable(below)) {
+				return(Flag_Visibility(Map[below]));
+			}
+		}
+		return(CellVisibility::Unexplored);
+	}
+	return(Flag_Visibility(Map[cell]));
+}
+
+
+CellVisibility Flag_Visibility(CellClass const & cellref)
+{
+	if (!cellref.IsMapped && !cellref.IsVisible) {
+		return(CellVisibility::Unexplored);
+	}
+	if (Scen != NULL && Scen->Special.IsFogOfWar && !Session.ObiWan && !cellref.IsFogMapped && !cellref.IsFogVisible) {
+		return(CellVisibility::Explored);
+	}
+	return(CellVisibility::Visible);
+}
+
+
+/// <summary>
+/// The mask cell's own index when it lies inside the playable area, otherwise -1 (always shrouded).
+/// </summary>
+int Resolve_Screen_Owner(int cx, int cy)
+{
+	if (cx < 0 || cy < 0 || cx >= _N || cy >= _N) {
+		return(-1);
+	}
+	Cell const cell(cx, cy);
+	return((Map.In_Local_Radar(cell, false) || Is_Apron(cell)) ? (cy * _N + cx) : -1);
+}
+
+
+/// <summary>
+/// One ring of backdrop cells around the playable area: outside it (by the height-aware test the
+/// tile pass uses), sharing an edge with a cell inside it. Drawn as terrain only, so the diamond
+/// sawtooth at the edge of the play area is filled and the soft edge can lie outside it.
+/// </summary>
+bool Is_Apron(Cell const & cell)
+{
+	if (cell.X <= 0 || cell.Y <= 0 || cell.X >= MAP_CELL_W - 1 || cell.Y >= MAP_CELL_W - 1) {
+		return(false);
+	}
+	if (Map.In_Local_Radar(cell, true)) {
+		return(false);
+	}
+	return(Map.In_Local_Radar(Cell(cell.X + 1, cell.Y), true) || Map.In_Local_Radar(Cell(cell.X - 1, cell.Y), true) ||
+		Map.In_Local_Radar(Cell(cell.X, cell.Y + 1), true) || Map.In_Local_Radar(Cell(cell.X, cell.Y - 1), true));
+}
+
+
+bool _WorldClip = false;						// The GPU world view clips its ground and shroud to the edge box (fs_gputerrain.sc, fs_shroud.sc).
+
+
+void Mark_Dirty_Around(int cx, int cy)
+{
+	int const x0 = std::max(cx - _Radius, 0);
+	int const x1 = std::min(cx + _Radius, _N - 1);
+	int const y0 = std::max(cy - _Radius, 0);
+	int const y1 = std::min(cy + _Radius, _N - 1);
+	for (int y = y0; y <= y1; y++) {
+		for (int x = x0; x <= x1; x++) {
+			int const i = y * _N + x;
+			if (_DirtyStamp[i] != _Stamp) {
+				_DirtyStamp[i] = _Stamp;
+				_Dirty.push_back(i);
+			}
+		}
+	}
+}
+
+
+/// <summary>
+/// One mask texel: r haze noise (0 .. 1), g fog coverage, b shroud coverage (both 0 .. 1), a unused.
+/// fs_shroud.sc reads them back; the map border fade is computed there per pixel.
+/// </summary>
+inline unsigned int Pack(float noise, float fog, float shroud)
+{
+	auto const q = [](float v) { return((unsigned int)(std::min(std::max(v, 0.0f), 1.0f) * 255.0f + 0.5f)); };
+	return(0xFF000000u | (q(noise) << 16) | (q(fog) << 8) | q(shroud));
+}
+
+
+/// <summary>
+/// Map-anchored haze noise for one texel (Shroud_Haze_Noise, which the presenter also bakes for the
+/// ground past the mask). Static, so the cloud never moves.
+/// </summary>
+inline float Haze_Noise(int gx, int gy)
+{
+	return(Shroud_Haze_Noise(gx, gy, _S));
+}
+
+
+void Rebuild_Cell(int cx, int cy)
+{
+	int s_level[MAX_SPAN * MAX_SPAN];
+	int f_level[MAX_SPAN * MAX_SPAN];
+	bool s_uniform = true;
+	bool f_uniform = true;
+	for (int dy = -_Radius; dy <= _Radius; dy++) {
+		for (int dx = -_Radius; dx <= _Radius; dx++) {
+			int const x = cx + dx;
+			int const y = cy + dy;
+			int const idx = (dy + _Radius) * _Span + (dx + _Radius);
+			int sl = 255;
+			int fl = 0;
+			if (x >= 0 && y >= 0 && x < _N && y < _N) {
+				int const ci = y * _N + x;
+				sl = _ShroudLevel[ci];
+				fl = _FogLevel[ci];
+			}
+			s_level[idx] = sl;
+			f_level[idx] = fl;
+			s_uniform = s_uniform && sl == s_level[0];
+			f_uniform = f_uniform && fl == f_level[0];
+		}
+	}
+
+	unsigned int * row = &_Texels[(cy * _S) * _TW + cx * _S];
+
+	/*
+	 * Away from any change in level the blurred coverage is the level itself (the kernel sums
+	 * to one), so only the haze noise differs between texels.
+	 */
+	if (s_uniform && f_uniform) {
+		float const s_cov = (float)s_level[0] * (1.0f / 255.0f);
+		float const f_cov = (float)f_level[0] * (1.0f / 255.0f);
+		for (int sy = 0; sy < _S; sy++) {
+			for (int sx = 0; sx < _S; sx++) {
+				row[sy * _TW + sx] = Pack(Haze_Noise(cx * _S + sx, cy * _S + sy), f_cov, s_cov);
+			}
+		}
+		return;
+	}
+
+	for (int sy = 0; sy < _S; sy++) {
+		for (int sx = 0; sx < _S; sx++) {
+			int const s = sy * _S + sx;
+			float const * w = _Kernel[s];
+			float s_cov = 0.0f;
+			float f_cov = 0.0f;
+			for (int k = 0; k < _Span * _Span; k++) {
+				s_cov += (float)s_level[k] * w[k];
+				f_cov += (float)f_level[k] * w[k];
+			}
+			row[sy * _TW + sx] = Pack(Haze_Noise(cx * _S + sx, cy * _S + sy), f_cov * (1.0f / 255.0f), s_cov * (1.0f / 255.0f));
+		}
+	}
+}
+
+
+/// <summary>
+/// Cells past the apron ring copy the nearest cell inside it (a breadth-first spread outward), so the
+/// coverage the blur carries past the map edge is the edge's own: a revealed edge is not dimmed by the
+/// always-hidden cells beyond it, and an unexplored one stays dark.
+/// </summary>
+void Build_Outer_Sources(void)
+{
+	size_t const cells = (size_t)_N * (size_t)_N;
+	_OuterSource.assign(cells, -1);
+	_OuterHead.assign(cells, -1);
+	_OuterNext.assign(cells, -1);
+	std::vector<int> queue;
+	queue.reserve(cells);
+	for (int i = 0; i < (int)cells; i++) {
+		if (_ScreenOwner[i] >= 0) {
+			_OuterSource[i] = i;
+			queue.push_back(i);
+		}
+	}
+	for (size_t q = 0; q < queue.size(); q++) {
+		int const i = queue[q];
+		int const x = i % _N;
+		int const y = i / _N;
+		int const next[4] = {x > 0 ? i - 1 : -1, x < _N - 1 ? i + 1 : -1, y > 0 ? i - _N : -1, y < _N - 1 ? i + _N : -1};
+		for (int n : next) {
+			if (n >= 0 && _OuterSource[n] < 0) {
+				_OuterSource[n] = _OuterSource[i];
+				queue.push_back(n);
+			}
+		}
+	}
+	for (int i = 0; i < (int)cells; i++) {
+		int const src = _OuterSource[i];
+		if (_ScreenOwner[i] >= 0) {
+			_OuterSource[i] = -1;
+		} else if (src >= 0) {
+			_OuterNext[i] = _OuterHead[src];
+			_OuterHead[src] = i;
+		}
+	}
+}
+
+
+void Resync(void)
+{
+	Update_Border_Metrics();
+	for (int y = 0; y < _N; y++) {
+		for (int x = 0; x < _N; x++) {
+			int const i = y * _N + x;
+			_ScreenOwner[i] = Resolve_Screen_Owner(x, y);
+		}
+	}
+	Build_Outer_Sources();
+	for (int y = 0; y < _N; y++) {
+		for (int x = 0; x < _N; x++) {
+			int const i = y * _N + x;
+			int const owner = _ScreenOwner[i];
+
+			CellVisibility vis = CellVisibility::Unexplored;
+			if (owner >= 0) {
+				vis = Mask_Visibility(Cell(x, y));
+			} else if (_OuterSource[i] >= 0) {
+				vis = Mask_Visibility(Cell(_OuterSource[i] % _N, _OuterSource[i] / _N));
+			}
+			unsigned char const st = (vis == CellVisibility::Unexplored) ? 255 : 0;
+			unsigned char const ft = (vis == CellVisibility::Explored) ? 255 : 0;
+			_ShroudTarget[i] = st;
+			_ShroudLevel[i] = st;
+			_FogTarget[i] = ft;
+			_FogLevel[i] = ft;
+			_InActive[i] = 0;
+		}
+	}
+	_Active.clear();
+	_Dirty.clear();
+	for (int y = 0; y < _N; y++) {
+		for (int x = 0; x < _N; x++) {
+			Rebuild_Cell(x, y);
+		}
+	}
+	_UploadAll = true;
+	_NeedResync = false;
+}
+
+}	// namespace
+
+
+namespace {
+
+void Set_Target(int mi, unsigned char st, unsigned char ft, bool immediate);
+
+void Note_One(Cell const & cell, bool immediate)
+{
+	if (cell.X < 0 || cell.Y < 0 || cell.X >= _N || cell.Y >= _N) {
+		return;
+	}
+	int const mi = cell.Y * _N + cell.X;
+	if (_ScreenOwner[mi] < 0) {
+		return;	// Outside the playable area: follows its source cell (Build_Outer_Sources).
+	}
+	CellVisibility const vis = Mask_Visibility(cell);
+	unsigned char const st = (vis == CellVisibility::Unexplored) ? 255 : 0;
+	unsigned char const ft = (vis == CellVisibility::Explored) ? 255 : 0;
+
+	Set_Target(mi, st, ft, immediate);
+	if (mi < (int)_OuterHead.size()) {
+		for (int o = _OuterHead[mi]; o >= 0; o = _OuterNext[o]) {
+			Set_Target(o, st, ft, immediate);
+		}
+	}
+}
+
+
+void Set_Target(int mi, unsigned char st, unsigned char ft, bool immediate)
+{
+	if (_ShroudTarget[mi] == st && _FogTarget[mi] == ft) {
+		if (immediate && (_ShroudLevel[mi] != st || _FogLevel[mi] != ft)) {
+			_ShroudLevel[mi] = st;
+			_FogLevel[mi] = ft;
+			Mark_Dirty_Around(mi % _N, mi / _N);
+		}
+		return;
+	}
+
+	_ShroudTarget[mi] = st;
+	_FogTarget[mi] = ft;
+	if (immediate) {
+		_ShroudLevel[mi] = st;
+		_FogLevel[mi] = ft;
+	} else if (!_InActive[mi]) {
+		_InActive[mi] = 1;
+		_Active.push_back(mi);
+	}
+	Mark_Dirty_Around(mi % _N, mi / _N);
+}
+
+}	// namespace
+
+
+void ShroudFX_Note_Cell(Cell const & cell, bool snap)
+{
+	if (_NeedResync || _N <= 0 || cell.X < 0 || cell.Y < 0 || cell.X >= _N || cell.Y >= _N) {
+		return;
+	}
+	bool const immediate = snap || _Snap;
+	Note_One(cell, immediate);
+
+	/*
+	 * Unmappable cells up the diagonal borrow this cell's state (see Mask_Visibility).
+	 */
+	for (int k = 1; k <= MAX_LIFT_STEPS; k++) {
+		Cell const above(cell.X - k, cell.Y - k);
+		if (above.X < 0 || above.Y < 0 || Mappable(above) || !Map.In_Local_Radar(above, false)) {
+			break;
+		}
+		Note_One(above, immediate);
+	}
+
+	/*
+	 * Apron cells beside this one borrow its state too.
+	 */
+	static Cell const _sides[4] = {Cell(1, 0), Cell(-1, 0), Cell(0, 1), Cell(0, -1)};
+	for (Cell const & d : _sides) {
+		Cell const n(cell.X + d.X, cell.Y + d.Y);
+		if (Is_Apron(n)) {
+			Note_One(n, immediate);
+		}
+	}
+}
+
+
+bool ShroudFX_Is_Apron(Cell const & cell)
+{
+	return(Is_Apron(cell));
+}
+
+
+bool ShroudFX_Raised_Top_Cell(Cell const & cell)
+{
+	if (cell.X < 0 || cell.Y < 0 || cell.X >= MAP_CELL_W || cell.Y >= MAP_CELL_H) {
+		return(false);
+	}
+	return(!Map.In_Local_Radar(cell, true) && Map.In_Local_Radar(cell, false));
+}
+
+
+bool ShroudFX_Map_Clip_Params(float * out)
+{
+	if (!GpuTerrain_World_View_Active() || Map.PlayRect.Width <= 0) {
+		return(false);
+	}
+	MapBounds::Box const play = MapBounds::Play_Area(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
+	MapBounds::Box const edge = MapBounds::Edge_Box(play);
+	if (edge.Width <= 0 || edge.Height <= 0) {
+		return(false);
+	}
+	out[0] = (float)edge.X;
+	out[1] = (float)(edge.X + edge.Width);
+	out[2] = (float)edge.Y;
+	out[3] = (float)(edge.Y + edge.Height);
+	out[4] = 1.0f;
+	out[5] = 0.0f;
+	out[6] = 0.0f;
+	out[7] = 0.0f;
+	return(true);
+}
+
+
+void ShroudFX_Border_Pixels(int & x, int & y)
+{
+	// The view may scroll out to the apron's straight edge, whatever the fade width.
+	x = ISO_TILE_PIXEL_W / 2;
+	y = ISO_TILE_PIXEL_H / 2;
+}
+
+
+void ShroudFX_Resync(void)
+{
+	_NeedResync = true;
+}
+
+
+void ShroudFX_Configure(float feather_cells, float border_cells, float haze_scale)
+{
+	// The Developer page's softness scale goes below the option's own 0.5 cell floor, to 0.1.
+	float const soft = Dev_Look(DEVLOOK_SHROUD);
+	float const f = std::min(std::max(std::max(feather_cells, 0.5f) * soft, 0.1f), (float)MAX_RADIUS);
+	float const b = std::min(std::max(border_cells, 0.0f), 8.0f);
+	float const h = std::min(std::max(haze_scale * soft, 0.0f), 2.0f);
+
+	if (f != _FeatherCells) {
+		_FeatherCells = f;
+		_TableS = 0;
+		_NeedResync = true;
+	}
+	if (b != _BorderCells) {
+		_BorderCells = b;
+		_NeedResync = true;
+	}
+	_HazeScale = h;
+}
+
+
+void ShroudFX_Toggle_Debug_Overlay(void)
+{
+	_DebugOverlay = !_DebugOverlay;
+}
+
+
+bool ShroudFX_Debug_Overlay_Enabled(void)
+{
+	return(_DebugOverlay);
+}
+
+
+void ShroudFX_Set_Debug_Overlay(bool enabled)
+{
+	_DebugOverlay = enabled;
+}
+
+
+bool ShroudFX_Replaces_Edges(void)
+{
+	return(_ReplaceEdges);
+}
+
+
+void ShroudFX_Begin_Shroud_Pass(bool fullredraw)
+{
+	/*
+	 * Observers and sessions with no shroud take the overlay too, for the edge fade and the far apron.
+	 */
+	_ReplaceEdges = Video_Shroud_Overlay_Available()
+		&& Scen != NULL
+		&& !Debug_Map;
+	_Snap = fullredraw;
+}
+
+
+void ShroudFX_End_Shroud_Pass(void)
+{
+	_Snap = false;
+}
+
+
+/// <summary>
+/// Can nothing on this map be hidden from the local player? Observers, the "I can see everything"
+/// cheat, and games that start revealed (or were revealed) with no shroud regrowth.
+/// </summary>
+static bool No_Shroud_Session(void)
+{
+	if (Session.ObiWan || Scen == NULL || PlayerPtr == NULL) {
+		return(Session.ObiWan != 0);
+	}
+	if (Cheats::Is_On(PlayerPtr, CHEAT_SEE_EVERYTHING)) {
+		return(true);
+	}
+	return(!Scen->Special.IsShadowGrow && (!Scen->Special.IsShroud || PlayerPtr->IsVisionary));
+}
+
+
+/// <summary>
+/// Debug log only: one line at the start of each session and then every 1800 frames with what decides the map edge
+/// (soft edge on or off, observer, apron, the play box, the clip the lights and glows are cut to, the view).
+/// It is written when the soft edge is off too, which the [SHROUD_EDGE] line is not.
+/// </summary>
+static void Log_Edge_State(Rect const & tacticalrect, int tacpixelx, int tacpixely)
+{
+	static int _state_log_frame = -100000;
+	if (Frame >= _state_log_frame && Frame - _state_log_frame < 1800) {
+		return;
+	}
+	_state_log_frame = Frame;
+	MapBounds::Box const play = MapBounds::Play_Area(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
+	MapBounds::Box const clip = MapBounds::To_View(MapBounds::Edge_Box(play), tacticalrect.X, tacticalrect.Y, tacpixelx, tacpixely);
+	DebugString("[EDGE_STATE] frame=%d replace_edges=%d overlay_available=%d obiwan=%d no_shroud=%d world_view=%d has_border=%d apron=%.2f play=%d,%d,%d,%d edge_clip_in_view=%d,%d,%d,%d view=%d,%d,%d,%d pixel=%d,%d\n",
+		Frame, _ReplaceEdges ? 1 : 0, Video_Shroud_Overlay_Available() ? 1 : 0, Session.ObiWan ? 1 : 0, No_Shroud_Session() ? 1 : 0,
+		GpuTerrain_World_View_Active() ? 1 : 0, _HasBorder ? 1 : 0, _WorldClip ? 1.0f : 0.0f,
+		play.X, play.Y, play.Width, play.Height, clip.X, clip.Y, clip.Width, clip.Height,
+		tacticalrect.X, tacticalrect.Y, tacticalrect.Width, tacticalrect.Height, tacpixelx, tacpixely);
+}
+
+
+void ShroudFX_Update(Rect const & tacticalrect, int tacpixelx, int tacpixely)
+{
+	BStart(BENCH_SHROUDFX);
+	_WorldClip = false;
+	Log_Edge_State(tacticalrect, tacpixelx, tacpixely);
+
+	if (!_ReplaceEdges) {
+		_NeedResync = true;	// Pick the state up afresh once the layer is back.
+		_HaveSimTick = false;
+		float const zero_uv[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+		Video_Set_Shroud_Overlay(0, 0, 0, 0, zero_uv, 0.0f, 0.0f, 0.0f);
+		BEnd(BENCH_SHROUDFX);
+		return;
+	}
+
+	int n = Map.PlayRect.Width + Map.PlayRect.Height + 2;
+	n = std::min(std::max(n, 8), (int)MAP_CELL_W);
+	int sub = std::min(MAX_SUB, std::max(1, MAX_TEXTURE / n));
+
+	if (n != _N || sub != _S) {
+		_N = n;
+		_S = sub;
+		_TW = n * sub;
+		size_t const cells = (size_t)n * (size_t)n;
+		_ScreenOwner.assign(cells, -1);
+		_ShroudTarget.assign(cells, 255);
+		_ShroudLevel.assign(cells, 255);
+		_FogTarget.assign(cells, 0);
+		_FogLevel.assign(cells, 0);
+		_InActive.assign(cells, 0);
+		_DirtyStamp.assign(cells, 0);
+		_Active.clear();
+		_Dirty.clear();
+		_Texels.assign((size_t)_TW * (size_t)_TW, 0xFF000000u);
+		_TableS = 0;
+		_NeedResync = true;
+	}
+	if (_TableS != _S) {
+		Build_Tables(_S);
+	}
+	if (_LastLocalRect != Map.LocalRect) {
+		_LastLocalRect = Map.LocalRect;
+		_NeedResync = true;
+	}
+	// Not only on a resync: the edge box and the far apron must never be a map or a view behind.
+	Update_Border_Metrics();
+
+	if (Frame < _LastFrame || Frame > _LastFrame + 60) {
+		_NeedResync = true;	// New scenario, a load or a long gap: snap to the current state.
+	}
+
+	int const texture = Video_Set_Shroud_Mask_Size(_TW, _TW);
+	if (texture == 0) {
+		BEnd(BENCH_SHROUDFX);
+		return;
+	}
+	if (texture == 2) {
+		_UploadAll = true;
+	}
+
+	double const sim_tick = (double)Frame + (double)std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f);
+	double delta_ticks = 0.0;
+	if (_HaveSimTick) {
+		delta_ticks = std::clamp(sim_tick - _LastSimTick, 0.0, (double)std::max(REVEAL_TICKS, HIDE_TICKS));
+	}
+	_LastSimTick = sim_tick;
+	_HaveSimTick = true;
+
+	if (_NeedResync) {
+		Resync();
+	} else if (!_Active.empty()) {
+		/*
+		 * Ease changed cells in simulation-tick time (Frame + sub-tick alpha) so reveal/fog
+		 * fade speed scales automatically with GameSpeed (including unpaced full speed).
+		 */
+		/*
+		 * Clearing (the level falls: ground revealed, fog lifting) is quicker than covering
+		 * (the level rises: fog returning, ground re-shrouded), so a moving unit's edge goes out
+		 * promptly. The blur that makes the edge smooth is spatial only: it adds no delay.
+		 */
+		_FadeCarry += (float)delta_ticks * 255.0f / REVEAL_TICKS;
+		_FadeCarryUp += (float)delta_ticks * 255.0f / HIDE_TICKS;
+		int const step = (int)_FadeCarry;
+		int const step_up = (int)_FadeCarryUp;
+		_FadeCarry -= (float)step;
+		_FadeCarryUp -= (float)step_up;
+		if (step > 0 || step_up > 0) {
+			for (size_t a = 0; a < _Active.size(); ) {
+				int const i = _Active[a];
+				int const st = _ShroudTarget[i];
+				int sl = _ShroudLevel[i];
+				sl = sl < st ? std::min(sl + step_up, st) : std::max(sl - step, st);
+				_ShroudLevel[i] = (unsigned char)sl;
+
+				int const ft = _FogTarget[i];
+				int fl = _FogLevel[i];
+				fl = fl < ft ? std::min(fl + step_up, ft) : std::max(fl - step, ft);
+				_FogLevel[i] = (unsigned char)fl;
+
+				Mark_Dirty_Around(i % _N, i / _N);
+				if (sl == st && fl == ft) {
+					_InActive[i] = 0;
+					_Active[a] = _Active.back();
+					_Active.pop_back();
+				} else {
+					a++;
+				}
+			}
+		}
+	} else {
+		_FadeCarry = 0.0f;
+		_FadeCarryUp = 0.0f;
+	}
+	// Frozen while the game is paused (no tick passes). The wrap, 5 turns, is a whole turn of every
+	// phase term in fs_shroud.sc, so it does not jump.
+	_DriftPhase = std::fmod(_DriftPhase + (float)delta_ticks * DRIFT_RADIANS_PER_TICK, 31.4159265f);
+
+	if (!_Dirty.empty()) {
+		/*
+		 * Upload per tile rather than one box around every change, so units changing the shroud at
+		 * opposite ends of a big map do not re-send most of the mask every frame.
+		 */
+		int const tiles = (_N + MASK_TILE - 1) / MASK_TILE;
+		if ((int)_TileBox.size() != tiles * tiles * 4) {
+			_TileBox.assign((size_t)tiles * tiles * 4, 0);
+			_TileUsed.assign((size_t)tiles * tiles, 0);
+		}
+		_TilesTouched.clear();
+		for (int i : _Dirty) {
+			int const x = i % _N;
+			int const y = i / _N;
+			Rebuild_Cell(x, y);
+			int const tile = (y / MASK_TILE) * tiles + (x / MASK_TILE);
+			int * box = &_TileBox[(size_t)tile * 4];
+			if (!_TileUsed[tile]) {
+				_TileUsed[tile] = 1;
+				_TilesTouched.push_back(tile);
+				box[0] = x;
+				box[1] = y;
+				box[2] = x;
+				box[3] = y;
+			} else {
+				box[0] = std::min(box[0], x);
+				box[1] = std::min(box[1], y);
+				box[2] = std::max(box[2], x);
+				box[3] = std::max(box[3], y);
+			}
+		}
+		_Dirty.clear();
+		for (int tile : _TilesTouched) {
+			int const * box = &_TileBox[(size_t)tile * 4];
+			if (!_UploadAll) {
+				Video_Update_Shroud_Mask(box[0] * _S, box[1] * _S, (box[2] - box[0] + 1) * _S, (box[3] - box[1] + 1) * _S, _Texels.data(), _TW);
+			}
+			_TileUsed[tile] = 0;
+		}
+	}
+	if (_UploadAll) {
+		Video_Update_Shroud_Mask(0, 0, _TW, _TW, _Texels.data(), _TW);
+		_UploadAll = false;
+	}
+
+	if (++_Stamp == 0) {
+		std::fill(_DirtyStamp.begin(), _DirtyStamp.end(), 0u);
+		_Stamp = 1;
+	}
+
+	/*
+	 * The overlay covers the whole tactical view. Outside the playable area the mask is black
+	 * (unexplored cells plus the border term), so objects, glows and lights drawn out there are
+	 * hidden along with the void. Map screen pixel (px, py) to cell (px / W + py / H, py / H - px / W) / N.
+	 */
+	Rect const clip = tacticalrect;
+	if (clip.Width <= 0 || clip.Height <= 0) {
+		float const zero_uv[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+		Video_Set_Shroud_Overlay(0, 0, 0, 0, zero_uv, 0.0f, 0.0f, 0.0f);
+		_LastFrame = Frame;
+		BEnd(BENCH_SHROUDFX);
+		return;
+	}
+
+	double const n_inv = 1.0 / (double)_N;
+	double const iw = 1.0 / (double)ISO_TILE_PIXEL_W;
+	double const ih = 1.0 / (double)ISO_TILE_PIXEL_H;
+	double const px = (double)tacpixelx + (double)(clip.X - tacticalrect.X);
+	double const py = (double)tacpixely + (double)(clip.Y - tacticalrect.Y);
+	float const uv[6] = {
+		(float)((px * iw + py * ih) * n_inv), (float)(iw * n_inv), (float)(ih * n_inv),
+		(float)((py * ih - px * iw) * n_inv), (float)(-iw * n_inv), (float)(ih * n_inv)
+	};
+	/*
+	 * Constants for fs_shroud.sc. The drift is kept below the ramp start so it cannot light or
+	 * darken ground that is not on an edge; the border box is the one the old bake used.
+	 */
+	_WorldClip = _HasBorder && GpuTerrain_World_View_Active();
+	float const params[20] = {
+		(float)_TW, (float)_N, _DriftPhase, std::min(DRIFT_AMPLITUDE, 0.4f * _RampLow),
+		_EdgeLeft, _EdgeRight, _EdgeTop, _EdgeBottom,
+		_BorderPxX, _BorderPxY, _HasBorder ? 1.0f : 0.0f, FOG_DIM,
+		_RampLow, RAMP_HIGH, 1.0f, 0.0f,
+		_WorldClip ? 1.0f : 0.0f, (float)_TW, (float)_N, 0.0f
+	};
+	Video_Set_Shroud_Params(params);
+
+	// Map edge diagnosis (R5): the mask coverage fs_shroud.sc holds past the box (read on the outermost cells' centre line).
+	static int _edge_log_frame = -100000;
+	if (_HasBorder && (Frame < _edge_log_frame || Frame - _edge_log_frame >= 900)) {
+		_edge_log_frame = Frame;
+		auto const cov = [](float wx, float wy, int & s, int & f) {
+			float const cx = wy / 24.0f + wx / 48.0f;
+			float const cy = wy / 24.0f - wx / 48.0f;
+			int const tx = (int)std::floor(cx * (float)_S);
+			int const ty = (int)std::floor(cy * (float)_S);
+			s = f = -1;
+			if (tx >= 0 && ty >= 0 && tx < _TW && ty < _TW) {
+				unsigned int const t = _Texels[(size_t)ty * _TW + tx];
+				s = (int)(t & 0xFFu);
+				f = (int)((t >> 8) & 0xFFu);
+			}
+		};
+		int ts, tf, ls, lf, cs, cf;
+		cov(0.5f * (_EdgeLeft + _EdgeRight), _EdgeTop, ts, tf);
+		cov(_EdgeLeft, 0.5f * (_EdgeTop + _EdgeBottom), ls, lf);
+		cov(_EdgeLeft, _EdgeTop, cs, cf);
+		DebugString("[SHROUD_EDGE] frame=%d apron=%.2f feather=%.2f ramp_lo=%.3f no_shroud=%d fog_of_war=%d shroud/fog of 255 past the box: top=%d/%d left=%d/%d corner=%d/%d\n",
+			Frame, _WorldClip ? 1.0f : 0.0f, _FeatherCells, _RampLow, No_Shroud_Session() ? 1 : 0,
+			(Scen != NULL && Scen->Special.IsFogOfWar) ? 1 : 0, ts, tf, ls, lf, cs, cf);
+	}
+	// With nothing that can be hidden there is no cloud: the map edge fades into the dark backdrop.
+	float const haze = No_Shroud_Session() ? 0.0f : _HazeScale;
+	Video_Set_Shroud_Overlay(clip.X, clip.Y, clip.Width, clip.Height, uv,
+		HAZE_R * haze, HAZE_G * haze, HAZE_B * haze);
+
+	_LastFrame = Frame;
+	BEnd(BENCH_SHROUDFX);
+}

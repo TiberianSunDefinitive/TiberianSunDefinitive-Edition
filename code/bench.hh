@@ -43,6 +43,16 @@ enum BenchType {
 	BENCH_RULES,    // Processing of the rules.ini file.
 	BENCH_SCENARIO, // Processing of the scenario.ini file.
 
+	BENCH_GLOW,     // Tactical foreground: Tiberium scan + light/glow build + glow pixel pass.
+	BENCH_WEATHER,  // Tactical foreground: IonStormClass::Weather_Render (rain/snow/spores/flash).
+	BENCH_SHROUDFX, // Soft shroud mask: reveal fades, mask texel rebuild and upload (shroudfx.cpp).
+	BENCH_COMBATFX, // Tactical foreground: CombatFX::Render (tracers, impact layers, smoke, damage fx).
+
+	BENCH_GLOW_GATHER,
+	BENCH_GLOW_PIXELS,
+	BENCH_PRESENT_UPLOAD,
+	BENCH_PRESENT_SUBMIT,
+
 	BENCH_COUNT,
 	BENCH_FIRST=0
 };

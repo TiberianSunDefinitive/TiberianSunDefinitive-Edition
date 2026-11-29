@@ -1,7 +1,7 @@
 ---
 key: Armory
 summary: Admits one infantry at a time and promotes it when the servicing delay elapses.
-see_also: ["system:veterancy"]
+see_also: ["system:veterancy", "Capturable"]
 when_omitted:
   kind: value
   value: "no"
@@ -10,6 +10,8 @@ when_omitted:
 A building with this flag offers the enter cursor to a player-controlled infantry of an allied house, provided that infantry is not already elite and the building is switched on, out of construction, not already servicing someone, and still holds ammunition. Admitting the infantry costs one point of the building's [`Ammo`](/keys/ammo/) pool, and an armory — like a hospital — is exempt from the instant ammunition reload other buildings receive, so the pool only ever goes down.
 
 Once the servicing counter set by [`IRepairRate`](/keys/irepairrate/) runs out, the occupant is promoted and released. [Promotion without kills](/systems/veterancy/#promotion-without-kills) covers where that promotion sits among the other non-combat sources.
+
+Omitting [`Capturable`](/keys/capturable/) on this type leaves the structure capturable. An explicit `Capturable=no` still refuses capture.
 
 :::caution[The promotion skips the veteran rank]
 An occupant below rookie is raised to veteran; everything else is raised straight to elite. A rookie therefore leaves the building elite, while a veteran gains a rank it could have reached by fighting.

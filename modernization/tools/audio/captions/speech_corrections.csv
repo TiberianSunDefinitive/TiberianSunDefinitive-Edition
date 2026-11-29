@@ -1,0 +1,162 @@
+stem,voice,text,reason
+00-I012,BOTH,Battle control offline.,Sentence case.
+00-I014,BOTH,Building infiltrated.,Sentence case.
+00-I016,BOTH,Cannot deploy here.,Word timing shows no leading "I"; both voices say the same words.
+00-I024,BOTH,Low power.,Sentence case.
+00-I040,EVA,Repairing.,Heard as "Preparing" at low confidence; VOX_REPAIRING and the CABAL line.
+00-I042,BOTH,Select target.,Sentence case.
+00-I044,EVA,Silos needed.,Second pass; the EVA voice has no "is".
+00-I060,BOTH,Timer stopped.,VOX_TIMER_STOPPED; the EVA pass heard "Time has stopped" without a glossary and "Timer stopped" with one.
+00-I068,BOTH,Unit armor upgraded.,Sentence case.
+00-I070,BOTH,Unit firepower upgraded.,Sentence case.
+00-I074,BOTH,Unit lost.,Sentence case.
+00-I076,BOTH,Unit ready.,Sentence case.
+00-I080,BOTH,Unit speed upgraded.,Sentence case.
+00-I122,BOTH,Twenty minutes remaining.,Numbers as words like the other time lines.
+00-I124,BOTH,Ten minutes remaining.,Numbers as words like the other time lines.
+00-I130,BOTH,Three minutes remaining.,Numbers as words like the other time lines.
+00-I132,BOTH,Two minutes remaining.,Numbers as words like the other time lines.
+00-I154,CABAL,Cluster missile ready.,Heard as "Custom is so ready"; the second pass and the EVA line agree.
+00-I156,BOTH,Ion cannon ready.,Sentence case.
+00-I158,BOTH,EM pulse cannon ready.,Sentence case; no exclamation mark.
+00-I162,BOTH,Firestorm defense ready.,Sentence case; no exclamation mark.
+00-I170,BOTH,Firestorm defense offline.,Sentence case.
+00-I174,BOTH,Subterranean unit detected.,Sentence case.
+00-I176,BOTH,Ion storm approaching.,Sentence case.
+00-I178,BOTH,Meteor storm approaching.,CABAL heard as "Meet your store approaching"; VOX_METEOR_STORM and the EVA line.
+00-I180,CABAL,Base defenses offline.,Heard as "Base Defense is offline"; the second pass and the EVA line agree.
+00-I194,BOTH,Critical unit lost.,Stray comma.
+00-I196,BOTH,Critical structure lost.,Stray comma.
+00-I200,BOTH,Establishing battlefield control. Stand by.,Sentence case; the two voices spelled "stand by" differently.
+00-I210,CABAL,Commandos en route.,Heard as "Cabandos".
+00-I218,CABAL,On hold.,Heard as "Unhold"; second pass, VOX_SUSPENDED and the EVA line agree.
+00-I220,BOTH,Canceled.,VOX_CANCELED; American spelling like the rest of the game's text.
+00-I226,BOTH,Unit sold.,Sentence case.
+00-I228,BOTH,Structure sold.,CABAL heard as "Structures Sold".
+00-I232,BOTH,Building online.,Sentence case.
+00-I252,BOTH,Player has resigned.,CABAL heard "Player One" at low confidence; the EVA line and VOX_PLAYER_HAS_RESIGNED have no number. Check against the audio.
+00-I268,BOTH,Player was defeated.,CABAL heard "Player 1" at low confidence; the EVA line and VOX_PLAYER_WAS_DEFEATED have no number. Check against the audio.
+00-I290,BOTH,Mutant commandos available.,Sentence case.
+00-I306,BOTH,Alliance broken.,Sentence case.
+00-I312,BOTH,Build barracks to train additional troops.,Sentence case.
+00-I316,BOTH,Build a Tiberium refinery to harvest Tiberium.,Sentence case.
+00-I318,BOTH,Build Tiberium silos to store excess Tiberium.,Sentence case.
+00-I344,EVA,Inferior tactics detected.,Sentence case.
+00-I504,BOTH,Unable to comply. Mobile war factory deployed.,VOX_MOBILE_WAR_FACTORY_DEPLOYED; the CABAL pass heard "Fist of Nod" at low confidence.
+00-N020,EVA,Nod SAM sites destroyed.,Heard as "Not Samsites Destroyed".
+00-N074,EVA,Dam destroyed. Mission complete.,Heard as "Damn".
+00-N075,EVA,"Dam sighted, target confirmed.",Heard as "Damn".
+00-N084,EVA,Enemy SAM sites detected.,Heard as "sand sites".
+00-N086,EVA,All SAM sites must be destroyed before dropships can be deployed.,Heard as "dropshifts".
+00-N088,EVA,"SAM sites destroyed, dropships inbound.",Heard as "Samsites".
+00-N130,EVA,Train returning to Nod base.,Sentence case.
+00-N136,EVA,"Train disabled, Carryall inbound.",Heard as "carry all"; the Orca Carryall.
+00-N140,EVA,"Warning, rogue ion storm forming directly over this sector. Pilot, return to base.",Sentence case.
+00-N142,EVA,"Return to base, pilot.",Heard as "Return to Base Pilot".
+00-N156,EVA,Force detected. Enemy units en route.,Second pass with a glossary heard the full stop.
+00-N182,EVA,"Ghost Stalker terminated, mission failed.",Heard as "Ghost Talker".
+00-N210,EVA,Phytoproduction facility destroyed. Mission complete.,Heard as "Fido"; 00-N208 names the phytoproduction facility.
+00-N448,EVA,"Penetrate the base, and disable CABAL's defenses.",Name spelling.
+00-N450,EVA,Use an engineer to capture CABAL's core.,Name spelling.
+00-N454,EVA,Destroy all CABAL forces.,Name spelling.
+00-N462,EVA,"There are several civilian villages in the area, inform them of CABAL's intent.",Name spelling.
+00-N468,EVA,CABAL has begun operations. We have lost contact with the GDI base in this sector.,Name spelling.
+00-N470,EVA,We have lost contact with the GDI base in this region. It is theorized that CABAL is to blame.,Name spelling.
+00-N482,EVA,Destroy CABAL's base and forces.,Name spelling.
+00-N490,EVA,Deliver the infected cyborg into CABAL's base undetected and get it to the communications network.,Name spelling.
+00-N492,EVA,There is another communications array in CABAL's main base.,Name spelling.
+00-N498,EVA,"Destroy all of CABAL's harvesters, refineries, and silos.",Name spelling.
+00-N502,EVA,There are three control stations in this sector regulating CABAL's defenses.,Name spelling.
+01-N000,CABAL,Harvest the Tiberium to the north.,Heard as "Tiberian". The item is Tiberium. Check against the audio.
+01-N036,CABAL,"When Hassan flees like a dog, capture him.",Heard as "his son"; the second pass heard Hassan and 38-N010 and 38-N012 are about Hassan.
+01-N070,CABAL,"Mutants, vermin detected.",Capitals.
+01-N090,CABAL,I will send an APC now to rendezvous with you at the GDI base.,Heard as "Rundable".
+01-N232,CABAL,McNeil captured. Mission complete.,Heard as "Magneo"; the second pass heard McNeil and 01-N229 to 01-N234 are about McNeil.
+01-N270,CABAL,The Ion cannon is ours.,Capitals.
+01-N414,CABAL,GDI patrol nearby.,Heard as "GDI Patrol. Neater."; two syllables after a long pause. Check against the audio.
+01-N444,CABAL,Exterminate the mutant Volmon!,All capitals.
+01-N476,CABAL,"The arrays have been destroyed, sensors are now down.",Heard as "censors".
+01-N478,CABAL,Capturing six power plants will shut down the Firestorm generator.,Capitals.
+01-N900,CABAL,Warning. Regulators offline.,Capitals.
+01-N901,CABAL,Dam integrity failing.,Heard as "Damn"; the dam missions.
+01-I342,CABAL,Inferior tactics detected.,Heard as "Inforia".
+01-N472,CABAL,You have been detected. Tratos is escaping by air transport.,Heard as "Trotos".
+01-N474,CABAL,You have failed. Tratos has escaped.,Heard as "Trotters".
+22-N102,ANY,The will of CABAL must be enforced.,Heard as "will of call"; the second pass heard Cabal.
+33-N022,ANY,Here comes Kane's welcoming committee.,Capitals.
+38-N008,ANY,The traitors are coming! Blow the bridge!,All capitals.
+38-N100,ANY,"Something crashed in your area. Spread out and report.",Heard as "in your hair".
+38-N120,ANY,Message transmitted. Montauk is en route.,Heard as "Montark". The second pass spelled Montauk. Check the spelling.
+38-N122,ANY,This is the Montauk. We are standing by for your evac.,Heard as "montage". Check the spelling.
+38-N130,ANY,"Sir, enemy force is just routed. The core is undefended.",Heard as "The Corps" at low confidence; 38-N132 and the mission are about the core.
+38-N140,ANY,"Once they're safe, we can concentrate on CABAL's harvesters.",Name spelling.
+38-N142,ANY,"Sir, GDI is sending us additional funding for aiding the civilians.",Heard as "GDR".
+38-N150,ANY,GDI is uploading the final pieces of the code now. Stand by.,Spelling.
+40-N000,ANY,"We have been touched by the spirit hand of Kane, and are ready to serve the technology of peace. Peace through power.",Heard as "Cain"; the game spells Kane.
+47-N000,ANY,"Don't shoot, don't shoot! I can download GDI's EVAC locations to you if you let me live. Please let me live! Praise Kane!",Heard as "Cain"; the game spells Kane.
+54-N000,ANY,No Tacitus piece in here.,Stray comma.
+54-N016,ANY,"C'mon, this is Valdez, I got the Tacitus!",Heard as "this is my dance"; the second pass and word timing heard the name Valdez twice.
+55-N012,ANY,What is GDI doing?! Nothing!,All capitals.
+55-N020,ANY,"Riot troops, run!",Capitals.
+55-N038,ANY,"Here, creature, creature!",Heard as "Hear".
+56-N002,ANY,Kill the sinners!,Heard as "SINERS" in capitals.
+56-N004,ANY,Down with GDI!,All capitals.
+56-N012,ANY,Seamus!,Heard as "SEVA'S" and "Seamus" at low confidence. Check against the audio.
+56-N018,ANY,Don't leave us!,All capitals.
+56-N020,ANY,Wait!,All capitals.
+58-N108,ANY,Get your people to the evac point.,Capitals.
+58-N114,ANY,"Protect Dr. Boudreau with your life, Commander.",Spelling matches 00-N456.
+58-N122,ANY,CABAL is one sick bastard.,Name spelling.
+58-N124,ANY,"Uh-oh, CABAL has taken prisoners? This can't be good.",Name spelling.
+58-N126,ANY,Arm yourselves. CABAL is conscripting humans into his cyborg army.,Heard as "Harm yourselves"; the next lines say "Arm yourselves".
+58-N128,ANY,"Be warned, CABAL intends to turn you all into cyborgs.",Name spelling.
+58-N130,ANY,"Attention mutants, CABAL is currently harvesting biological components for his cyborgs. Arm yourselves.",Name spelling.
+58-N132,ANY,You must evacuate the city immediately. CABAL is coming.,Name spelling.
+58-N140,ANY,Those poor bastards. CABAL has started harvesting people for cyborgs. I must get back. I'm warning the citizens of Trondheim.,Name spelling.
+58-N142,ANY,"People of Trondheim, you must evacuate the city immediately. CABAL is actively capturing civilians to turn them into cyborgs.",Name spelling.
+59-N100,ANY,"Commander, we can ill afford to lose more civilians to CABAL.",Name spelling.
+61-N008,ANY,Do not let them escape!,All capitals.
+71-N000,ANY,Open fire! Open fire!,All capitals.
+71-N106,ANY,CABAL has betrayed us. We need reinforcements now!,Name spelling.
+71-N118,ANY,"Shoot it, man!",Heard as "SHOOT IT, MEH!" and "Magne" at low confidence. Check against the audio.
+71-N124,ANY,What the hell are those things?!,All capitals.
+71-N128,ANY,Nod is uploading the final pieces of the code now. Stand by.,Spelling.
+10-N040,ANY,"Tratos, no!",All capitals.
+38-N106,ANY,We've recovered a piece of CABAL's core.,Name spelling.
+00-N000,EVA,"To begin harvesting Tiberium, build a Tiberium refinery.",Sentence case.
+00-N002,EVA,The harvester will automatically begin harvesting any nearby Tiberium.,Sentence case.
+00-N058,EVA,"Tratos evacuated, primary objective complete.",Sentence case.
+00-N070,EVA,Ion storm abating.,Sentence case.
+00-N134,EVA,Capture Nod tech center to recover the crystals.,Sentence case.
+00-N166,EVA,Supply base destroyed. Mission complete.,Sentence case.
+00-N168,EVA,Mutants en route to power grid.,Sentence case.
+00-N402,EVA,Tacitus acquired. Proceed to beacon for extraction.,Stray comma.
+00-N414,EVA,Escort the civilians to the Orca transport for immediate airlift.,Sentence case.
+00-N416,EVA,Human leader neutralized.,Sentence case.
+00-N418,EVA,Mutant leader neutralized.,Sentence case.
+00-N426,EVA,Water purifiers destroyed.,Sentence case.
+00-N436,EVA,Second riot leader neutralized.,Sentence case.
+00-N438,EVA,Third riot leader neutralized.,Sentence case.
+00-N444,EVA,Enemy reinforcements have arrived.,Sentence case.
+00-N458,EVA,GDI base is located due east of your position.,Sentence case.
+01-N002,CABAL,Destroy all of Hassan's elite guard.,Sentence case.
+01-N064,CABAL,GDI base operational.,Sentence case.
+01-N132,CABAL,Research facility located.,Sentence case.
+01-N156,CABAL,GDI bullet train arriving at outpost.,Sentence case.
+01-N158,CABAL,GDI bullet train arriving at GDI main prison facility.,Sentence case.
+01-N192,CABAL,Convoy truck lost.,Sentence case.
+01-N210,CABAL,Spy lost. Mission failed.,Sentence case.
+01-N230,CABAL,McNeil killed. Mission failed.,Sentence case.
+01-N264,CABAL,"ICBM launcher lost, mission failed.",Sentence case.
+01-N266,CABAL,ICBM launcher under attack.,Sentence case.
+01-N330,CABAL,Main power restored.,Sentence case.
+01-N462,CABAL,"Activating defense protocol, Firestorm, now.",Sentence case.
+99-N464,CABAL,"Activating defense protocol, Defender, now.",Sentence case.
+99-N458,CABAL,"By the way, missile launch detected.",Sentence case.
+38-N156,ANY,Code fragment retrieved.,Sentence case.
+71-N134,ANY,Code fragment retrieved.,Sentence case.
+38-N006,ANY,Laser turrets! Run for it!,Sentence case.
+33-N002,ANY,"It's Nod, sir. They came out of nowhere. We have to get back to the base and rebuild the refinery and barracks before they hit us again.",Sentence case.
+35-N014,ANY,I can- Aaah!,A run of repeated letters for the scream.
+55-N040,ANY,"Mayday, mayday, we are currently under siege. Can anyone help us?",Sentence case.
+61-N000,ANY,Mutant abomination. Dare you defile sacred ground?,Sentence case.

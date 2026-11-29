@@ -19,6 +19,7 @@
 #include "_rules.h"
 #include "_tactica.h"
 #include "aircraft.h"
+#include "bgfxbackend.h"
 #include "building.h"
 #include "cell.h"
 #include "foot.h"
@@ -26,6 +27,7 @@
 #include "house.h"
 #include "inline.h"
 #include "overtype.h"
+#include "partsys.h"
 #include "rules.h"
 #include "savestream.h"
 #include "tactical.h"
@@ -121,9 +123,29 @@ Coord STDMETHODCALLTYPE WalkLocomotionClass::Head_To_Coord(void)
 /// <returns>bool; Is the infantry still traveling somewhere?</returns>
 boolean STDMETHODCALLTYPE WalkLocomotionClass::Process(void)
 {
+	LocomotorHold hold(this);
+
 	IsProcessingMovement = true;
 	Movement_AI(true);
 	IsProcessingMovement = false;
+
+	if (!Is_Still_Owned()) return(false);
+
+	/*
+	**	Modern HD footprints for non-infantry walkers (infantry is handled in InfantryClass::AI).
+	*/
+	if (Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD &&
+	    LinkedTo != NULL && LinkedTo->RTTI == RTTI_UNIT &&
+	    LinkedTo->CurrentTube < 0 && LinkedTo->HeightAGL <= 0 && !LinkedTo->IsOnBridge &&
+	    (Is_Moving_Now() || (Is_Moving() && LinkedTo->Speed > 0))) {
+		int step_tick = Frame + LinkedTo->Fetch_ID() * 3;
+		if ((step_tick % 14) == 0 && GroundMarkSystem::Can_Leave_Marks(LinkedTo)) {
+			bool left_foot = ((step_tick / 14) & 1) == 0;
+			GroundMarkSystem::Add_Footprint(LinkedTo->PositionCoord, LinkedTo->PrimaryFacing.Current().As_Dir256(),
+			                                left_foot, 800, GroundMarkSystem::Walker_Footprint_Size(LinkedTo));
+		}
+	}
+
 	return(Is_Moving());
 }
 
@@ -473,6 +495,13 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 
 			LinkedTo->Per_Cell_Process(PCP_END);
 
+			if (!Is_Still_Owned()) {
+				// The unit was lifted for the step and must go back down under its new locomotor.
+				if (LinkedTo && LinkedTo->IsActive && !LinkedTo->IsInLimbo && !LinkedTo->IsFalling) {
+					LinkedTo->Mark(MARK_DOWN);
+				}
+				return;
+			}
 			if (LinkedTo && LinkedTo->IsActive && !LinkedTo->IsInLimbo && !LinkedTo->IsFalling) {
 				if (DestinationCoord == COORD_NONE) {
 					LinkedTo->Assign_Destination(NULL);

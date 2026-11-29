@@ -15,10 +15,13 @@
 #include "_rect.h"
 #include "_surface.h"
 #include "_xmouse.h"
+#include "observerzoom.h"
 #include "dialog.h"
 #include "dsurface.h"
+#include "hud.h"
 #include "goptions.h"
 #include "scheme.h"
+#include "video.h"
 #include "wwfont.h"
 
 #include "color.hh"
@@ -47,8 +50,8 @@ bool CCToolTip::Update(ToolTipText * text)
 
 		Rect * trect;
 		if (Options.IsSidebarOnRight == true) {
-			if (text->Pos.x <= TacticalRect.X + TacticalRect.Width) {
-				trect = &TacticalRect;
+			if (text->Pos.x <= Tactical_Screen_Rect().X + Tactical_Screen_Rect().Width) {
+				trect = &Tactical_Screen_Rect();
 			} else {
 				trect = &SidebarRect;
 				Map.SidebarClass::IsToRedraw = true;
@@ -58,7 +61,7 @@ bool CCToolTip::Update(ToolTipText * text)
 				trect = &SidebarRect;
 				Map.SidebarClass::IsToRedraw = true;
 			} else {
-				trect = &TacticalRect;
+				trect = &Tactical_Screen_Rect();
 			}
 		}
 
@@ -103,7 +106,7 @@ void CCToolTip::Reset(const ToolTipText * text)
 {
 	bool redraw = false;
 	if (Options.IsSidebarOnRight == true) {
-		if (text->Pos.x >= TacticalRect.X + TacticalRect.Width) {
+		if (text->Pos.x >= Tactical_Screen_Rect().X + Tactical_Screen_Rect().Width) {
 			redraw = true;
 		}
 	} else {
@@ -150,7 +153,7 @@ void CCToolTip::Draw(const ToolTipText * text)
 	Surface * surface = NULL;
 
 	if (Options.IsSidebarOnRight == true) {
-		int offset = TacticalRect.X + TacticalRect.Width;
+		int offset = Tactical_Screen_Rect().X + Tactical_Screen_Rect().Width;
 		if (point.X + text->TextWidth <= offset) {
 			surface = CompositeSurface;
 		} else if (UseSidebarSurface == true && point.X >= offset) {
@@ -171,7 +174,22 @@ void CCToolTip::Draw(const ToolTipText * text)
 
 	if (surface != NULL) {
 		drawrect.Set(point.X, point.Y, text->TextWidth, text->TextHeight);
-		surface->Fill_Rect(drawrect, TBLACK);
+
+		/*
+		 * Over the battlefield the v2 HUD draws the label in its own face and size.
+		 */
+		if (surface == CompositeSurface && Hud_Label(text->Text, point.X, point.Y)) {
+			return;
+		}
+		if (surface == CompositeSurface) {
+			Video_Ui_Scope_Rect(drawrect.X - 1, drawrect.Y - 1, drawrect.Width + 2, drawrect.Height + 2);	// Interface: kept out of the weather grade.
+		}
+		/*
+		 * Not pure black: the presenter tells interface pixels from the battlefield by what a
+		 * draw changed, so a black box over black shroud would not count as interface and the
+		 * shroud would be laid over it.
+		 */
+		surface->Fill_Rect(drawrect, DSurface::Build_Hicolor_Pixel(5, 6, 7) != 0 ? DSurface::Build_Hicolor_Pixel(5, 6, 7) : 0x0020);
 		surface->Draw_Rect(drawrect, DSurface::Build_Hicolor_Pixel(0, 255, 0));
 		point.X = 2;
 		point.Y = 1;

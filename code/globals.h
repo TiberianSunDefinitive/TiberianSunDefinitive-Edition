@@ -141,7 +141,6 @@ extern bool							ScoresPresent;
 extern bool							DrawShapeShadows;
 extern int							TournamentTime;
 extern bool							AllowVoice;
-extern VoxType						SpeakQueue;
 extern bool							PlayerWins;
 extern bool							PlayerLoses;
 extern bool							PlayerRestarts;
@@ -208,6 +207,7 @@ extern std::deque<EventClass>							OutList;
 extern std::deque<EventClass>							DoList;
 
 extern DynamicVectorClass<ObjectClass *>				CurrentObject;
+extern unsigned										SelectionSerial;	// Counts the successful selections: a click on a selected object selects it again.
 extern DynamicVectorClass<TagClass *>					LogicTags;
 extern DynamicVectorClass<TagClass *>					MapTags;
 
@@ -230,6 +230,7 @@ extern HouseClass *					PlayerPtr;
 
 extern int							BuildLevel;
 extern unsigned int				ScenarioCRC;
+extern unsigned int				ScenarioMapDigest;
 
 #ifdef _DEBUG
 extern Cell 						CurrentCell;
@@ -254,7 +255,7 @@ extern bool							drag_select_aborted;
 
 extern GroundType  				Ground[LAND_COUNT];
 
-extern int LParam;
+extern intptr_t LParam;
 
 /*
 **	Constant externs (data is not modified during game play).

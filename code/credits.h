@@ -75,3 +75,6 @@ class CreditClass {
 	private:
 		int	Countdown;		// Delay between ticks.
 };
+
+
+void Credit_Tick_Service(void);

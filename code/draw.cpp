@@ -41,6 +41,8 @@
 #include "shapeset.h"
 
 #include "zgrad.hh"
+#include "tc_engine_glue.h"
+#include "gpusprite.h"
 
 
 /***********************************************************************************************
@@ -120,6 +122,8 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 	**	position. Since the actual embedded shape pixels have no
 	**	(transparent) offset, remove the offset coefficient.
 	*/
+	const int tc_base_x = x;
+	const int tc_base_y = y;
 	x += rect.X;
 	y += rect.Y;
 	rect.X = 0;
@@ -136,6 +140,38 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 	*/
 	if (remap != NULL) {
 		flags = ShapeFlags_Type(flags | SHAPE_REMAP);
+	}
+
+	// Shadow-mode GPU sprite pass: off unless a compare is asked for (see gpusprite.h).
+	if (GpuSprite_Active) {
+		/*
+		 * Slice 2 of the GPU world view: when the GPU shows this draw, the CPU leaves its pixels
+		 * out. Whether the TC32 sidecar would have drawn it is still asked (without drawing), so
+		 * the GPU draws the same art the CPU would have.
+		 */
+		if (GpuSprite_Record_Shape(surface, convert, shapefile, shapenum, x, y, window, (unsigned int)flags, remap, height_offset, (int)zgrad, intensity, z_shapefile, z_shapenum, zpoint.X, zpoint.Y)) {
+			if (Tc32_Would_Draw_Shape(surface, convert, shapefile, shapenum, flags, z_shapefile)) {
+				GpuSprite_Record_Tc32(shapefile, shapenum, tc_base_x, tc_base_y, window);
+			}
+			if (z_shape != NULL) {
+				delete z_shape;
+			}
+			return;
+		}
+	}
+
+	/*
+	**	TC32 true-colour sidecar: draws this frame from the 32-bit art when one exists for it;
+	**	otherwise falls through to the legacy 8-bit path (per-frame fallback).
+	*/
+	if (Tc32_Try_Draw_Shape(surface, convert, shapefile, shapenum, tc_base_x, tc_base_y, window, flags, height_offset, zgrad, intensity, z_shapefile)) {
+		if (GpuSprite_Active) {
+			GpuSprite_Record_Tc32(shapefile, shapenum, tc_base_x, tc_base_y, window);
+		}
+		if (z_shape != NULL) {
+			delete z_shape;
+		}
+		return;
 	}
 
 	/*
@@ -199,6 +235,13 @@ void Blit_Block(Surface & surface, ConvertClass & convert, Surface const & sourc
 
 	if (blitter == NULL) {
 		blitter = convert.Blitter_From_Flags((remap != NULL) ? SHAPE_REMAP : SHAPE_NORMAL);
+	}
+
+	// GPU world view, slice 2: a block the GPU shows is not blitted by the CPU.
+	if (GpuSprite_Active) {
+		if (GpuSprite_Record_Bit_Blit(surface, convert, blitter, remap, window, Rect(point.X, point.Y, sourcerect.Width, sourcerect.Height), source, source.Get_Rect(), sourcerect, height_offset, (int)zgrad, intensity)) {
+			return;
+		}
 	}
 
 	/*

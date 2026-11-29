@@ -151,7 +151,7 @@ bool TreeView_End_Drag(LPARAM lParam)
 		s_dragging = false;
 
 		item_data data;
-		data = TreeView_get_item_data(lParam);
+		data = TreeView_get_item_data((DWORD)lParam);
 
 		if (ok) {
 			SendMessage(data.hwnd2, TVDRAG_DROP, (WPARAM)&data, lParam);
@@ -184,9 +184,9 @@ item_data TreeView_get_item_data(DWORD xy)
 	point.x = LOWORD(xy);
 	point.y = HIWORD(xy);
 
-	HWND hwnd1 = ChildWindowFromPoint((HWND)GetWindowLong(TreeView_LastHandle, GWL_HWNDPARENT), point);
-	HWND hwnd2 = (HWND)GetWindowLong(hwnd1, GWL_HWNDPARENT);
-	if ((LONG)hwnd1 == GetWindowLong(TreeView_LastHandle, GWL_HWNDPARENT)) {
+	HWND hwnd1 = ChildWindowFromPoint((HWND)GetWindowLongPtr(TreeView_LastHandle, GWLP_HWNDPARENT), point);
+	HWND hwnd2 = (HWND)GetWindowLongPtr(hwnd1, GWLP_HWNDPARENT);
+	if (hwnd1 == (HWND)GetWindowLongPtr(TreeView_LastHandle, GWLP_HWNDPARENT)) {
 		hwnd2 = hwnd1;
 	}
 
@@ -238,7 +238,7 @@ void TreeView_handle_item_drag(int timer_id)
 		if (i3 > 0) {
 			int time = 500 - 40 * i3;
 			time = std::max(time, 5);
-			SetTimer((HWND)GetWindowLong(TreeView_LastHandle, GWL_HWNDPARENT), 1, time, NULL);
+			SetTimer((HWND)GetWindowLongPtr(TreeView_LastHandle, GWLP_HWNDPARENT), 1, time, NULL);
 			HTREEITEM item;
 			HTREEITEM visible;
 
@@ -274,7 +274,7 @@ bool TreeView_On_Mouse_Move(LPARAM lParam)
 		ImageList_DragShowNolock(FALSE);
 
 		item_data data;
-		data = TreeView_get_item_data(lParam);
+		data = TreeView_get_item_data((DWORD)lParam);
 
 		if (SendMessage(data.hwnd2, TVDRAG_OVER, (WPARAM)&data, lParam) != 0) {
 			SetCursor(LoadCursor(NULL, IDC_ARROW));
@@ -376,7 +376,7 @@ int TreeView_set_item_text(NMTVDISPINFO *info)
 		item.mask = TVIF_TEXT;
 		item.pszText = TreeView_Text;
 		TreeView_SetItem(TreeView_LastHandle, &item);
-		return(strlen(TreeView_Text));
+		return((int)strlen(TreeView_Text));
 	}
 	return(0);
 }
@@ -412,7 +412,7 @@ BOOL On_WM_CONTEXTMENU(WPARAM window)
 
 	identifiers[0] = GetWindowLong((HWND)window, GWL_ID);
 	identifiers[1] = GetWindowContextHelpId((HWND)window);
-	return(WinHelp((HWND)window, "SUN.HLP", HELP_CONTEXTMENU, (ULONG)identifiers));
+	return(WinHelp((HWND)window, "SUN.HLP", HELP_CONTEXTMENU, (ULONG_PTR)identifiers));
 }
 
 
@@ -684,7 +684,7 @@ bool On_WM_MOVING(HWND window, WPARAM wparam, LPARAM lparam)
 /// data.</returns>
 int ComboBox_Find_Item_Data(HWND hwndCtl, WPARAM indexStart, LPARAM data)
 {
-	int count = SendMessage(hwndCtl, CB_GETCOUNT, 0, 0);
+	int count = (int)SendMessage(hwndCtl, CB_GETCOUNT, 0, 0);
 
 	for (int index = indexStart; index < count; index++) {
 		LRESULT res = SendMessage(hwndCtl, CB_GETITEMDATA, index, 0);
@@ -842,7 +842,7 @@ char *WindowsVersionInfo::Version_String(void)
 /// <param name="window">The window to be moved.</param>
 void Center_Window_Within_Window(HWND window)
 {
-	HWND parent = (HWND)GetWindowLong(window, GWL_HWNDPARENT);
+	HWND parent = (HWND)GetWindowLongPtr(window, GWLP_HWNDPARENT);
 	if (parent != NULL) {
 		Center_Window_Within_Window(window, parent);
 	}
@@ -905,7 +905,7 @@ void Center_Window_Within_Window(HWND window, HWND parent)
 void Prefetch_Audio_Buffer(char *src, int size)
 {
 
-	int n1 = (unsigned short)src % AUD_FILL_SIZE;
+	int n1 = (int)((uintptr_t)src % AUD_FILL_SIZE);
 	int n2 = size - n1;
 	char *ptr = src + n1;
 

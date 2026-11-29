@@ -1,0 +1,32 @@
+{
+ "report": {
+  "INFANTRY": {
+   "entries": 4,
+   "frames_with_data": 880,
+   "raw": 881976,
+   "packed": 311737
+  },
+  "OBJECTS": {
+   "entries": 8,
+   "frames_with_data": 51,
+   "raw": 1353184,
+   "packed": 270919
+  },
+  "STRUCT": {
+   "entries": 8,
+   "frames_with_data": 58,
+   "raw": 579036,
+   "packed": 222353
+  }
+ },
+ "seconds": 6.112663984298706,
+ "args": {
+  "out": "C:\\Westwood\\SUN\\modernization\\tools\\matbake\\out_subset",
+  "only": "buildings,infantry,objects,overlays,anims",
+  "limit": 4,
+  "workers": 31,
+  "tiles": true,
+  "tile_limit": 3,
+  "verify": true
+ }
+}

@@ -152,6 +152,20 @@ class VQAClass;
 #define VQAEVENT_LOOPJUMP	5 /* Jumped to another loop; same arguments as VQAEVENT_LOOPED */
 #define VQAEVENT_LOCK		6 /* Lock the render target; the return value is the buffer to draw into */
 #define VQAEVENT_UNLOCK		7 /* Unlock the render target */
+#define VQAEVENT_FRAMEPTRS	8 /* Colour mode 4 command stream checked; buffer = VQAFramePtrs, nbytes = its size */
+
+/* What VQAEVENT_FRAMEPTRS describes. The pointers are valid for the call. */
+typedef struct _VQAFramePtrs {
+	long FrameNum;
+	long BlockWidth;
+	long BlockHeight;
+	long BlocksPerRow;
+	long NumRows;
+	unsigned char const *Pointers;
+	long PointerBytes;
+	unsigned short const *Entries;	/* One per block, 0xFFFF for a block left as it was. */
+	unsigned char const *Masked;	/* One per block, 1 for a masked command. */
+} VQAFramePtrs;
 
 
 /*---------------------------------------------------------------------------
@@ -163,8 +177,8 @@ class VQAClass;
 // UnVQ functions must be this type
 typedef void  (__cdecl *UNVQ_FUNC)(uint8_t *codebook, uint8_t *pointers, uint8_t *buffer, size_t blocksperrow, size_t numrows, size_t bufwidth);
 
-// Handlers must be this type
-typedef long (__cdecl *VQA_H_FUNC)(VQAHandle *vqa, long action, void *buffer, long nbytes);
+// Handlers must be this type. The result is pointer sized because memory and lock handlers return buffers.
+typedef intptr_t (__cdecl *VQA_H_FUNC)(VQAHandle *vqa, long action, void *buffer, long nbytes);
 
 // draw callback must be this type
 typedef long (__cdecl *VQA_DC_FUNC)(VQAHandle *vqa, long framenum);
@@ -349,7 +363,7 @@ typedef struct _VQAConfig {
  * VQAio - Something meaningful to the IO manager. (See DOCS)
  */
 typedef struct _VQAHandle {
-	unsigned long VQAio;
+	uintptr_t VQAio;
 } VQAHandle;
 
 // derives from AMIGA IFF handling https://wiki.amigaos.net/wiki/IFFParse_Library

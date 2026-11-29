@@ -58,6 +58,9 @@ class HoverLocomotionClass : public LocomotionClass
 		virtual boolean STDMETHODCALLTYPE Is_Moving_Now(void) override;
 		virtual void STDMETHODCALLTYPE Mark_All_Occupation_Bits(int mark) override;
 		virtual boolean STDMETHODCALLTYPE Is_Moving_Here(Coord to) override;
+		virtual FireErrorType STDMETHODCALLTYPE Can_Fire(void) override;
+
+		void Fire(void);
 
 	private:
 
@@ -135,10 +138,15 @@ class HoverLocomotionClass : public LocomotionClass
 		 */
 		bool WasPushed;
 
+		// Frame before which a RestsOnGround unit may not settle, pushed on while it is in combat.
+		int CombatHoldUntil;
+
 		/*---------------------------------------------------------------------
 		**	Member function prototypes.
 		*/
 		void Gravity_AI(void);
+	bool Is_Resting_On_Ground(void);
+		void Combat_Hold_AI(void);
 		void Do_Shove(void);
 		MoveType While_Moving(bool);
 		bool Is_Moving1(void);

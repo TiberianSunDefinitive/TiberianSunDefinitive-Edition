@@ -13,7 +13,19 @@ remains under its own license and copyright notices.
 | [astc-encoder](https://github.com/ARM-software/astc-encoder)       | ASTC texture processing used by bimg      | Apache-2.0   |
 | [OpenGL Registry](https://github.com/KhronosGroup/OpenGL-Registry) | OpenGL API headers used by bgfx           | MIT          |
 | [Vulkan Headers](https://github.com/KhronosGroup/Vulkan-Headers)   | Vulkan API headers used by bgfx           | Apache-2.0   |
+| [LZO](https://www.oberhumer.com/opensource/lzo/)                   | LZO1X compression for maps, saves, and network blocks | GPL-2.0-or-later |
 
 The source checkout keeps the license texts under `thirdparty/`. Binary
 packages reproduce the license texts for the components used by OpenTS under
 `OpenTS_THIRD_PARTY_LICENSES/`.
+
+## Projects credited for ported fixes and protocol support
+
+The licence texts are in `thirdparty/licenses/`. This list gives only the
+component, its origin and its licence name.
+
+| Component | Origin | Licence | Text |
+| --------- | ------ | ------- | ---- |
+| ts-patches | https://github.com/CnCNet/ts-patches | GPL-3.0 | `thirdparty/licenses/ts-patches.txt` |
+| Vinifera | https://github.com/Vinifera-Developers/Vinifera | GPL-3.0 (source headers: GPL-3.0-or-later) | `thirdparty/licenses/vinifera.txt` |
+| CnCNet client (protocol reference) | https://github.com/CnCNet/xna-cncnet-client | GPL-3.0 | same GNU GPL version 3 text as above |

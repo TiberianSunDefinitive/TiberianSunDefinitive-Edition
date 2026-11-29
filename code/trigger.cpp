@@ -51,6 +51,7 @@
 #include "crc.h"
 #include "globals.h"
 #include "house.h"
+#include "missiontrace.h"
 #include "houstype.h"
 #include "savestream.h"
 #include "scenario.h"
@@ -336,6 +337,8 @@ bool TriggerClass::Spring(ObjectClass * object, Cell cell)
 	if (Class->House == NULL) {
 		return(false);
 	}
+
+	MissionTrace::Log("trigger %s \"%s\" springs", (char const *)Class->IniName, (char const *)Class->GivenName);
 
 	bool done = false;
 	TActionClass * taction = Class->FirstAction;

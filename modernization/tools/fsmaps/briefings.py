@@ -1,0 +1,27 @@
+"""Firestorm mission-selection briefings: one per mission offered on the map (missions 2 to 9 of each side).
+GDI lines are read by EVA. Nod lines 2 to 4 are read by CABAL; Nod 7 to 9 by EVA (they have SpeechSide=GDI). Nod 6 is voiceless by the owner (2026-11-27: the stock announcer there is not EVA). Nod 5 and 6 are text only (CABAL has just turned on Nod).
+Each is two to four sentences drawn from the mission's own briefing (MISSION1.INI) and the stage text of MAPSEL01.INI."""
+
+# (stage label, speaker or None for text only, text)
+BRIEFINGS = [
+ ("FSGDI02", "EVA", "Commander, we have lost contact with a small civilian settlement nearby. Our remote base reports an attack by unidentified life forms. Investigate, and escort as many civilians as you can to the airlift zone. Defend the base until reinforcements arrive."),
+ ("FSGDI03", "EVA", "The death of Tratos has set the mutants against the civilians, and armed fighting has broken out between them. Your squad carries non-lethal weapons. Neutralize the four riot leaders without killing any civilian or mutant, and keep the supply depot from being destroyed."),
+ ("FSGDI04", "EVA", "CABAL's core is believed to be in this area. Destroy the two bridges to stop Nod reinforcements, then capture the core with an engineer. Use civilian technicians to capture the command stations that power the laser fences, and neutralize the defenses around the core."),
+ ("FSGDI05", "EVA", "The second piece of the Tacitus is rumored to be in an ancient temple outside La Paz, Bolivia, in uncharted country. Ghoststalker and an archaeologist will help you find the temple and recover it. We also have a new unit for you to test: the Juggernaut, our long-range artillery."),
+ ("FSGDI06", "EVA", "CABAL has betrayed us all. GDI and perhaps the Earth itself are doomed unless we can fall back and regroup in time to send for help. Escort Doctor Boudreau to the nearby GDI outpost for evacuation, then fortify it and destroy CABAL's base."),
+ ("FSGDI07", "EVA", "We have lost communication with our base outside Trondheim. Scout the area and find out why; we have no tactical data on CABAL's forces there. Warn the local civilians of the threat, then establish a base and destroy his forces."),
+ ("FSGDI08", "EVA", "GDI scientists have reprogrammed a Nod cyborg and implanted a virus meant for CABAL's communications network. The cyborg must be inserted into the defensive outpost's network center for the virus to take effect. CABAL knows of this operation, so establish your base quickly, before he can fortify his position."),
+ ("FSGDI09", "EVA", "We have tracked CABAL down and will engage his forces on all fronts. Nod has reluctantly agreed to a temporary cease-fire and is launching its own offensive against him. Build a base and repel the first attacks, then capture the three control stations to shut down the laser fences and the Firestorm defense. Destroy the core."),
+ ("FSNOD02", "CABAL", "The first step in our Tiberium evolution is to fertilize the land with new indigenous life forms. Locate and repair the bridge leading to the Genesis Pit. Then use the Toxin Soldiers to persuade the nearby civilians to lure the life forms out of the pit, and stay hidden from GDI."),
+ ("FSNOD03", "CABAL", "GDI forces have been diverted to defend civilians. Lead an elite strike force to assassinate the mutant leader Tratos inside his fortified base. Limpet mines will help you get in and find him. Destroy their power supply to shut down the Firestorm defense, and call an air strike on the sensor arrays."),
+ ("FSNOD04", "CABAL", "The mutants have stolen the Tacitus. If Kane's vision is to be fulfilled, we must find their encampment and recover it. Once it is safely removed, terminate any mutants who remain in the area."),
+ ("FSNOD05", None, "CABAL has betrayed us all. We must escape and regroup to repay his treachery. Evade his forces and reach the abandoned airfield, then repair the array to call for an evacuation. We have no tactical support now that CABAL has gone rogue."),
+ ("FSNOD06", None, "Since CABAL turned on us we are suffering a communications blackout, so we must obtain GDI's EVA technology. Create distractions to draw away the air units of the small GDI airbase in this sector, then get an engineer into their radar facility and steal an EVA unit. The Mobile Stealth Generator is now operational. Use it wisely."),
+ ("FSNOD07", "EVA", "Scorched earth, plain and simple. Destroy all cybernetic forces in the area. A web of laser fences protects CABAL's base and his computer core, so repair the bridges for reinforcements and capture the command station to shut the fences down."),
+ ("FSNOD08", "EVA", "Before the main assault on CABAL we must slow his production. He is harvesting Tiberium heavily in Eastern Africa. Save the civilians' town from his siege and disrupt his harvesting. Our forces are scattered, so you have a small strike force and the new Fist of Nod mobile production facility."),
+ ("FSNOD09", "EVA", "This is it, Commander. Take CABAL out fast and hard: no mercy and no surrender. Build your base and survive his first onslaught, then capture the three control stations to shut down the laser fences and the Firestorm defense, and destroy the core. GDI forces are distracting CABAL, and now is the perfect time."),
+]
+
+def wav_path(label, speaker):
+    # Speech, then the speaker folder, then FSMAP_<side><nn>.wav, with Windows separators
+    return chr(92).join(("Speech", speaker, "FSMAP_" + label[2:] + ".wav"))

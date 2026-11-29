@@ -19,6 +19,8 @@
 #define ABUFFER_MAX    0x8000
 #define ABUFFER_BPP    2		/// Bytes per pixel (16 bit surface).
 
+unsigned short ABuffer::DiscardWord = ABUFFER_COLOR;
+
 
 /// <summary>
 /// Creates an alpha buffer covering the area specified.
@@ -38,7 +40,7 @@ ABuffer::ABuffer(Rect rect) :
 
 	Fill(ABUFFER_COLOR);
 
-	BufferStart = (unsigned int)(SurfacePtr->Lock());
+	BufferStart = (uintptr_t)(SurfacePtr->Lock());
 	SurfaceOffset = 0;
 	BufferEnd = BufferStart + BufferWidth * BufferHeight * ABUFFER_BPP;
 	ScrollOffset = ABUFFER_MAX;
@@ -70,7 +72,7 @@ void ABuffer::Copy_To(Surface *surface, Rect rect)
 				*surfbuffptr = *pixptr;
 				++surfbuffptr;
 				pixptr = (unsigned short *)((unsigned char *)pixptr + ABUFFER_BPP);
-				pixptr = (unsigned short *)Wrap_Overflow((unsigned int)pixptr);
+				pixptr = (unsigned short *)Wrap_Overflow((uintptr_t)pixptr);
 			}
 			surfbuffptr += steps;
 		}
@@ -100,14 +102,27 @@ void ABuffer::Release_Surface(void)
 /// <param name="value">The alpha value to fill with.</param>
 /// <remarks>The run is not wrapped. The caller must split any fill that would otherwise
 /// run off the end of the buffer.</remarks>
-void ABuffer::Set(unsigned int dst, int size, unsigned short value)
+void ABuffer::Set(uintptr_t dst, int size, unsigned short value)
 {
+	if (size <= 0 || BufferStart == 0 || dst < BufferStart || dst >= BufferEnd) {
+		return;
+	}
+
+	unsigned int max_entries = (unsigned int)((BufferEnd - dst) / ABUFFER_BPP);
+	if ((unsigned int)size > max_entries) {
+		size = (int)max_entries;
+	}
+	if (size <= 0) {
+		return;
+	}
+
 	/// Write a single pixel to bring the address up to an int boundary.
-	if ((unsigned int)dst & 2) {
-		if (size != 0) {
-			*(unsigned short *)dst = value;
-			dst = (unsigned int)((unsigned short *)dst + 1);
-			size--;
+	if (dst & 2) {
+		*(unsigned short *)dst = value;
+		dst = (uintptr_t)((unsigned short *)dst + 1);
+		size--;
+		if (size == 0) {
+			return;
 		}
 	}
 
@@ -153,6 +168,18 @@ void ABuffer::Pan(int x, int y, unsigned short value)
 	int x_delta = x;
 	int y_delta = y;
 
+	/*
+	 * Same rule as the depth buffer: fold the pan origin as a byte index, never through
+	 * DiscardWord address wrap.
+	 */
+	if (BufferSize == 0 || BufferWidth <= 0 || BufferHeight <= 0) {
+		return;
+	}
+	if (SurfaceOffset < 0 || SurfaceOffset >= (int)BufferSize) {
+		Fill(value);
+		return;
+	}
+
 	/// The column the buffer origin currently sits on.
 	int current_col = (SurfaceOffset / ABUFFER_BPP) % BufferWidth;
 
@@ -167,10 +194,11 @@ void ABuffer::Pan(int x, int y, unsigned short value)
 
 			/// Slide the origin along the row and fold it back into the buffer.
 			SurfaceOffset += x_delta * ABUFFER_BPP;
-
-			unsigned int new_offset = Wrap_Underflow(SurfaceOffset + BufferStart);
-			new_offset = Wrap_Overflow(new_offset);
-			SurfaceOffset = new_offset - BufferStart;
+			if (SurfaceOffset < 0) {
+				SurfaceOffset += (int)BufferSize;
+			} else if (SurfaceOffset >= (int)BufferSize) {
+				SurfaceOffset -= (int)BufferSize;
+			}
 
 			/// Reset the columns that have just come into view, in two pieces when the
 			/// exposed strip straddles the wrap point.
@@ -208,10 +236,11 @@ void ABuffer::Pan(int x, int y, unsigned short value)
 
 			/// Slide the origin by whole rows and fold it back into the buffer.
 			SurfaceOffset += y_delta * BufferWidth * ABUFFER_BPP;
-
-			unsigned int new_offset = Wrap_Underflow(SurfaceOffset + BufferStart);
-			new_offset = Wrap_Overflow(new_offset);
-			SurfaceOffset = new_offset - BufferStart;
+			if (SurfaceOffset < 0) {
+				SurfaceOffset += (int)BufferSize;
+			} else if (SurfaceOffset >= (int)BufferSize) {
+				SurfaceOffset -= (int)BufferSize;
+			}
 
 			/// Reset the rows that have just come into view, in two pieces when the
 			/// exposed strip straddles the wrap point.
@@ -243,6 +272,12 @@ void ABuffer::Pan(int x, int y, unsigned short value)
 /// <returns>bool; Was the buffer filled?</returns>
 bool ABuffer::Fill(unsigned short value)
 {
+	/*
+	 * Match the depth buffer: a full wipe rewinds the pan origin so alpha and colour
+	 * stay in the same layout after a rebuild of a view the map does not fill.
+	 */
+	SurfaceOffset = 0;
+	ScrollOffset = ABUFFER_MAX;
 	return(SurfacePtr->Fill_Rect(Rect(0, 0, BufferWidth, BufferHeight), value));
 }
 
@@ -268,11 +303,38 @@ bool ABuffer::Fill(unsigned short value, Rect rect)
 /// <param name="rect">The region of the buffer to reset.</param>
 void ABuffer::Update(Rect rect)
 {
-	unsigned int buffptr = Get_Buffer_Offset(Point2D(rect.X, rect.Y));
+	if (rect.X < 0) {
+		rect.Width += rect.X;
+		rect.X = 0;
+	}
+	if (rect.Y < 0) {
+		rect.Height += rect.Y;
+		rect.Y = 0;
+	}
+	if (rect.X >= BufferWidth || rect.Y >= BufferHeight) {
+		return;
+	}
+	if (rect.X + rect.Width > BufferWidth) {
+		rect.Width = BufferWidth - rect.X;
+	}
+	if (rect.Y + rect.Height > BufferHeight) {
+		rect.Height = BufferHeight - rect.Y;
+	}
+	if (rect.Width <= 0 || rect.Height <= 0) {
+		return;
+	}
+
+	uintptr_t buffptr = Get_Buffer_Offset(Point2D(rect.X, rect.Y));
+	if (buffptr < BufferStart || buffptr >= BufferEnd) {
+		buffptr = Wrap_Underflow(Wrap_Overflow(buffptr));
+	}
+	if (buffptr < BufferStart || buffptr >= BufferEnd) {
+		return;
+	}
 
 	for (int i = 0; i < rect.Height; ++i) {
 
-		unsigned int size;
+		size_t size;
 		if ((buffptr + rect.Width * ABUFFER_BPP) >= BufferEnd) {
 			size = (BufferEnd - buffptr) / ABUFFER_BPP;
 			Set(buffptr, size, ABUFFER_COLOR);
@@ -294,12 +356,23 @@ void ABuffer::Update(Rect rect)
 /// </summary>
 /// <param name="pos">The point within the buffer to locate.</param>
 /// <returns>Returns with the address of the pixel within the alpha buffer.</returns>
-unsigned int ABuffer::Get_Buffer_Offset(Point2D pos)
+uintptr_t ABuffer::Get_Buffer_Offset(Point2D pos)
 {
-	unsigned int buffptr = (unsigned int)SurfacePtr->Lock(pos);
+	/*
+	 * Ring wrap is only for the pan origin sliding inside a valid view pixel. An out-of-
+	 * bounds Lock+wrap paints the opposite edge of the view (iso tiling at 4K). Refuse
+	 * that path: keep the address inside the buffer without wrapping across the ring.
+	 */
+	if (BufferWidth <= 0 || BufferHeight <= 0 || BufferSize == 0) {
+		return(BufferStart);
+	}
 
-	SurfacePtr->Unlock();
+	if (pos.X < 0 || pos.Y < 0 || pos.X >= BufferWidth || pos.Y >= BufferHeight) {
+		return((uintptr_t)&DiscardWord);
+	}
 
-	buffptr += SurfaceOffset;
-	return(Wrap_Overflow(buffptr));
+	uintptr_t buffptr = BufferStart + (uintptr_t)((pos.Y * BufferWidth + pos.X) * ABUFFER_BPP);
+	buffptr += (uintptr_t)(intptr_t)SurfaceOffset;
+	buffptr = Wrap_Overflow(buffptr);
+	return(Wrap_Underflow(buffptr));
 }

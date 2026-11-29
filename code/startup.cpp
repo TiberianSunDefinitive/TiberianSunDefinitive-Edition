@@ -35,6 +35,10 @@
 #define INCLUDE_COM
 #include "always.h"
 
+#include "mainthread.h"
+
+#include <math.h>
+
 #include "_alpha.h"
 #include "_command.h"
 #include "_convert.h"
@@ -61,16 +65,19 @@
 #include "bullettype.h"
 #include "campaign.h"
 #include "cell.h"
+#include "chatspeech.h"
 #include "classfactory.h"
 #include "command.h"
 #include "conquer.h"
 #include "cstream.h"
 #include "data.h"
 #include "dbgprint.h"
+#include "discordrpc.h"
 #include "dllver.h"
 #include "drive.h"
 #include "droppod.h"
 #include "dsaudio.h"
+#include "spatialaudio.h"
 #include "dsurface.h"
 #include "empulse.h"
 #include "except.h"
@@ -78,9 +85,11 @@
 #include "fly.h"
 #include "fog.h"
 #include "gamedirs.h"
+#include "profile.h"
 #include "goptions.h"
 #include "house.h"
 #include "houstype.h"
+#include "hud.h"
 #include "hover.h"
 #include "iblowfish.h"
 #include "infantry.h"
@@ -157,10 +166,14 @@
 #include "wwmouse.h"
 #include "zbuffer.h"
 
+#include <lzo/lzoconf.h>
+
 #include <shellapi.h>
 
 #include <conio.h>
 #include <io.h>
+#include <algorithm>
+#include <cctype>
 #include <cfloat>
 #include <string>
 #include <vector>
@@ -429,6 +442,15 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 	_CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF|_CRTDBG_LEAK_CHECK_DF);
 #endif
 
+#if defined(_M_X64)
+	// The runtime's sin, cos and pow differ in the last bit between its FMA3 and plain code, and
+	// the simulation calls them, so every machine must take the plain path. This comes before any
+	// call that could reach them.
+	_set_FMA3_enable(0);
+#endif
+
+	MAIN_THREAD_REGISTER();
+
 	// First, so that everything after it is covered, including the rest of this function.
 	Install_Exception_Handler();
 
@@ -440,6 +462,16 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 	// thread that crashed may be the one holding the logger's lock.
 	Exception_Register_Log_File(Debug_Log_File_Name());
 
+	// LZO asks for this before any codec call. It validates rather than initializes, and a
+	// vendored static build cannot fail it, but thirdparty/lzo is upgraded in place and a
+	// later release may expect the call.
+	int const lzo_status = lzo_init();
+	if (lzo_status != LZO_E_OK) {
+		DebugString("lzo_init failed with %d.\n", lzo_status);
+		MessageBox(NULL, "The compression library failed its startup check. This build is faulty.", "OpenTS", MB_OK | MB_ICONERROR);
+		return(EXIT_FAILURE);
+	}
+
 	/*
 	 * Create a mutex with a unique name to TibSun in order to determine if
 	 * our app is already running.
@@ -448,10 +480,39 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 	 */
 	AppMutex = ::CreateMutex (NULL, FALSE, APP_GUID);
 
+	/*
+	 * A match started from the in-game CnCNet lobby is launched by the copy that ran the
+	 * lobby, which is still closing down; the spawned copy waits for it rather than bailing.
+	 */
+	if (::GetLastError() == ERROR_ALREADY_EXISTS) {
+		std::string command = GetCommandLineA();
+		std::transform(command.begin(), command.end(), command.begin(), [](unsigned char ch) {return((char)toupper(ch));});
+		if (command.find("-SPAWN") != std::string::npos) {
+			for (int tries = 0; tries < 60; tries++) {
+				if (AppMutex != NULL) {
+					CloseHandle(AppMutex);
+				}
+				::Sleep(250);
+				AppMutex = ::CreateMutex(NULL, FALSE, APP_GUID);
+				if (::GetLastError() != ERROR_ALREADY_EXISTS) {
+					break;
+				}
+			}
+		}
+	}
+
+	// A soak test runs two copies on one machine; -MULTIINSTANCE lets the second one start.
+	bool allow_second_instance = false;
+	{
+		std::string command = GetCommandLineA();
+		std::transform(command.begin(), command.end(), command.begin(), [](unsigned char ch) {return((char)toupper(ch));});
+		allow_second_instance = command.find("-MULTIINSTANCE") != std::string::npos;
+	}
+
 	//
 	// Is there already an instance of this app somewhere?
 	//
-	if (::GetLastError () == ERROR_ALREADY_EXISTS) {
+	if (!allow_second_instance && ::GetLastError () == ERROR_ALREADY_EXISTS) {
 		//
 		// Find the previous instance
 		//
@@ -562,6 +623,10 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		 */
 		Init_Search_Folders();
 
+		// The player's own files, saved games and key bindings among them, live in the
+		// active profile, so it is chosen before any of them is read.
+		Profiles.Init(Profile_Request());
+
 		// The recording's name was settled during static initialization, before there was
 		// anywhere for a player's files to go. Naming it again settles it where it belongs.
 		Session.RecordFile.Set_Name("RECORD.BIN");
@@ -569,6 +634,10 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		CDFileClass *cfile = new CDFileClass(CONFIG_FILE_NAME);
 
 		ConfigINI.Load(*cfile, false);
+
+		// The player's own options and multiplayer identity come before anything reads them.
+		Profiles.Overlay_Options(ConfigINI);
+
 		Options.ScreenWidth = ConfigINI.Get_Int("Video", "ScreenWidth", Options.ScreenWidth);
 		Options.ScreenHeight = ConfigINI.Get_Int("Video", "ScreenHeight", Options.ScreenHeight);
 
@@ -617,11 +686,21 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		VideoModeWidth = Options.ScreenWidth;
 		VideoModeHeight = Options.ScreenHeight;
 
+		// A background test run is told so by its launch file before the window and the audio device exist.
+		Spawner_Read_Background();
+
 		Create_Main_Window(instance, command_show, Options.ScreenWidth, Options.ScreenHeight);
 
 		Exception_Run_Post_Window_Test();
 
-		Audio.Init(MainWindow, 16, 0, 22050);
+		// A background test run opens no audio device at all: the game then runs as it does on a
+		// machine with none (no sound, movies on their own timer), and the simulation does not read audio.
+		if (!Spawner_Background()) {
+			Audio.Init(MainWindow, 16, 0, 22050);
+			Spatial.Init();
+		} else {
+			DebugString("Background mode: audio device not opened\n");
+		}
 
 		int drawablewidth = 0;
 		int drawableheight = 0;
@@ -629,7 +708,11 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		NativeWindow nativewindow = Win_Native_Window(MainWindow);
 		if (!Win_Window_Drawable_Size(MainWindow, drawablewidth, drawableheight)
 			|| !Video_Init(nativewindow, drawablewidth, drawableheight, refreshrate)) {
-			MessageBox(MainWindow, Fetch_String(TXT_VIDEO_ERROR), Fetch_String(TXT_SHORT_TITLE), MB_ICONWARNING);
+			MessageBox(MainWindow,
+				Video_Gpu_World_Start_Failed()
+					? "The game needs a graphics card and driver that can run its GPU renderer (Direct3D 11 or newer with instancing), and the GPU world view failed to start. Update the graphics driver and start the game again. Details are in the Debug folder's log."
+					: Fetch_String(TXT_VIDEO_ERROR),
+				Fetch_String(TXT_SHORT_TITLE), MB_ICONWARNING);
 			exit(EXIT_FAILURE);
 		}
 
@@ -646,7 +729,7 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 
 		VisibleSurface->Fill(0);
 
-		Rect sidebar_rect(0,0,SidebarClass::SIDE_WIDTH,VisibleRect.Height);
+		Rect sidebar_rect(0,0,Hud_Side_Width(),VisibleRect.Height);
 		Rect tile_rect(0,0,VisibleRect.Width-sidebar_rect.Width, sidebar_rect.Height);
 		Rect composite_rect(0,0,VisibleRect.Width-sidebar_rect.Width, sidebar_rect.Height);
 
@@ -654,20 +737,19 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		LogicalSurface = HiddenSurface;
 		Update_Visible_Surface(HiddenSurface);
 
-		DepthBuffer = new ZBuffer(Rect(TacticalRect.X, TacticalRect.Y, 480, 480 - TacticalRect.Y));
+		DepthBuffer = new ZBuffer(TacticalRect);
 		DepthBuffer->Set_Scroll(ZBUFFER_MAX);
 
-		AlphaBuffer = new ABuffer(Rect(TacticalRect.X, TacticalRect.Y, 480, 480 - TacticalRect.Y));
+		AlphaBuffer = new ABuffer(TacticalRect);
 
 		MouseCursor = new WWMouseClass(MainWindow);
 		MouseCursor->Capture_Mouse();
 
 		/*
-		**	Check for forced intro movie run disabling. If the conquer
-		**	configuration file says "no", then don't run the intro.
+		**	Check for forced intro movie run disabling. Default to false for instant startup.
 		*/
 		if (!Special.IsFromInstall && !Spawner_Is_Requested()) {
-			Special.IsFromInstall = ConfigINI.Get_Bool("Intro", "PlayIntro", true);
+			Special.IsFromInstall = ConfigINI.Get_Bool("Intro", "PlayIntro", false);
 		}
 
 		/*
@@ -688,6 +770,7 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		DebugString("Main_Game\n");
 
 		Main_Game(argc, argv);
+		Discord_Shutdown();
 
 		HiddenSurface->Fill(0);
 		Update_Visible_Surface(HiddenSurface);
@@ -697,6 +780,8 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		*/
 		ReadyToQuit = 1;
 
+		Chat_Speech_Shutdown();
+		Spatial.Shutdown();
 		Audio.End();
 
 		/*
@@ -1094,6 +1179,8 @@ void __cdecl Prog_End(void)
  *=============================================================================================*/
 void Emergency_Exit(void)
 {
+	Chat_Speech_Shutdown();
+	Spatial.Shutdown();
 	Audio.End();
 
 	ReadyToQuit = 1;

@@ -5,7 +5,6 @@ category: interface-controls
 keys:
   - Cameo
   - CreditTicks
-  - MaximumQueuedObjects
   - ScoldSound
   - SidebarCameoText
 related:
@@ -33,6 +32,12 @@ A type reaching a strip for the first time speaks the new-construction-options l
 
 A strip holds 225 entries, and a type offered to a strip that is already full is silently left off it. The right-hand strip is the one to watch, because it carries every vehicle, infantry, aircraft and superweapon a house may build at the same time.
 
+### Role order
+
+Each tab lists its items by role, then by tech level, cost and rules order, and sorts again when a factory is gained or lost. The roles of units are infantry, support, scouts, main battle, artillery, special, aircraft and naval. Structures are grouped as power, production, economy, tech and support, and defenses as walls, defences, sensors and cloaking, and superweapons.
+
+Two rules sections adjust the order. Under the Definitive rules `[SidebarCounterparts]` pairs a GDI type with the Nod type that fills the same role, as in `GAWEAP=NAWEAP`. A house that holds the other side's yard or factories does not list the other side's member while its own is buildable, except a structure it owns none of that another type names as a prerequisite. `[SidebarGroups]`, as in `JUGG=Artillery`, moves a type to another group. Both sections are read from the Definitive rules overlay and from a game mode's rules overlay; a later overlay adds to what an earlier one set and replaces a repeated name. Both affect display only.
+
 ### What removes a cameo
 
 The pass that revalidates the strips asks a much narrower question than the one that put a cameo there: it skips tech level, prerequisites and ownership outright and drops straight to the build limit. A cameo therefore leaves a strip in only two cases:
@@ -59,17 +64,17 @@ A buildable cameo is drawn at full brightness from the art [`Cameo=`](/keys/came
 
 An order in progress overrides all three. Starting one links the house's [production slot](/systems/production/) to the cameo slot of the exact type it is building, and a linked cameo slot is drawn at full brightness whatever the three conditions say.
 
-Darkening is cosmetic: the cameo still answers a click. A structure cameo darkened because a structure order is outstanding is refused at the panel itself, with the no-factory line and no order sent at all. The other two causes do send the order, which is then dropped in silence when no structure can take it. [`ScoldSound`](/keys/scoldsound/) belongs to neither: it answers the queue gate — a full queue, or a type already at its build limit — which [the queue](/systems/production/#the-queue) covers.
+Darkening is cosmetic: the cameo still answers a click. A structure cameo darkened because a structure order is outstanding is refused at the panel itself, with the no-factory line and no order sent at all. The other two causes do send the order, which is then dropped in silence when no structure can take it. [`ScoldSound`](/keys/scoldsound/) belongs to neither: it answers the queue gate when a type is already at its build limit, which [the queue](/systems/production/#the-queue) covers.
 
 An empty cameo slot draws no art at all, so the backdrop shows through it.
 
-A superweapon's cameo slot is driven by its own charge state rather than by production. It is never darkened, never carries a count, and never answers a click with a production order; [the superweapon cameo](/systems/superweapons/#the-sidebar-cameo) covers what it shows and what clicking it does.
+A superweapon's cameo slot is driven by its own charge state rather than by production. It is darkened only while it is charged and its owner cannot pay its cost, never carries a count, and never answers a click with a production order; [the superweapon cameo](/systems/superweapons/#the-sidebar-cameo) covers what it shows and what clicking it does.
 
 ### While an order runs
 
 A cameo slot with the production slot linked to it carries a clock drawn from `GCLOCK2.SHP` over the cameo, at the frame one past the order's [production step](/systems/production/#production-steps), so the 54 steps use frames 1 through 54 and frame 0 is never drawn. The last step replaces the clock with the ready caption; an order put on hold keeps its clock and adds the hold caption.
 
-A count is printed in the cameo's top right corner when more than one of that type is outstanding, or when exactly one is and it is not the object currently being built. It counts the object under construction plus every queued copy of the same type, so it never exceeds one more than [`MaximumQueuedObjects`](/keys/maximumqueuedobjects/). When a count and a hold caption share the row, the caption moves to the left edge.
+A count is printed in the cameo's top right corner when more than one of that type is outstanding, or when exactly one is and it is not the object currently being built. It counts the object under construction plus every queued copy of the same type. When a count and a hold caption share the row, the caption moves to the left edge.
 
 ### Captions and tooltips
 
@@ -91,7 +96,17 @@ Both mouse buttons act on press rather than on release. The table gives what eac
 
 Queuing is silent, so a second click on a cameo already building reads as nothing having happened until the count appears. Taking a queued copy before the object under construction is what makes the right click the way to undo a single click of over-ordering.
 
+Holding Shift while left-clicking a vehicle, infantry or aircraft cameo raises five of the same order that a plain left click would. A structure cameo still answers once, because structures never queue. Each extra copy is still dropped if the type is already at its [build limit](/systems/production/#the-queue).
+
+Holding Shift while right-clicking dumps every outstanding copy of that type: every queued copy, and the object under construction when the click is on that type's cameo. A structure cameo with Shift held cancels the current order instead of putting it on hold. A plain right click is still one copy, or a hold while that type is building.
+
 Structures skip the queuing rows entirely, because they are never queued. While a house has any structure order outstanding — building, on hold, or finished and waiting to be placed — a left click on any *other* structure cameo is refused on the spot: the engine announces that there is no factory and sends nothing at all. The cameo the order belongs to still answers normally, resuming an order on hold and entering placement mode for a finished one; only while it is actively building is it refused like the rest.
+
+## Clicking your own factory
+
+Clicking one of your own factory buildings, or selecting it any other way, opens the sidebar tab that lists what it builds: a Construction Yard opens Structures (or stays on Defences when that tab is showing), a barracks or Hand of Nod opens Infantry, and a war factory or helipad opens Vehicles and aircraft. This happens with or without the "Multiple build queues" rule, in the new sidebar and in the classic one, and a second click on a building that is already selected opens its tab again. With the rule on, selecting a war factory, barracks or Construction Yard also chooses that building's queue; a helipad chooses no queue, because aircraft have the one queue. Opening a tab is local to your screen and sends nothing to the other players.
+
+It happens only when the building is the one thing selected. A box selection that holds several buildings and nothing else leaves the tab alone, and so does any selection while you are placing a structure or aiming a super weapon. Observers never switch tabs. The exception is a selection of two or more of your own barracks, or of your own war factories, with the "Multiple build queues" rule on: it opens that kind's tab and mirrors production, as [selecting several factories](/systems/production/#selecting-several-factories) describes.
 
 ## Scrolling the strips
 
@@ -123,6 +138,8 @@ The readout carries a running figure that walks toward the house's actual money 
 ### The radar pane
 
 The pane sits below the credit readout. What raises and lowers it, and what it draws while it is showing the map, are covered by [the radar map](/systems/map-visibility/#the-radar-map). Beyond that map the pane has three other displays: the multiplayer name and kill list, an in-game movie, and its blank frame.
+
+With the v2 HUD the pane also shows its own offline face, which names the cause when it knows it (no radar building, low power, jammed), and a short transition each way: a scan line sweeping a dark scope open in about 0.8 seconds going online, and the scope closing to static in about half a second going offline. The transitions are skipped when Reduce flashes is Reduced.
 
 A click inside the radar picture with something selected issues an order when the cell under the cursor resolves to a move, a blocked move, an attack, an enter, a capture, a sabotage or a harvest; every other action is discarded rather than passed on. With nothing to order, a left click recenters the tactical view on that cell, clamped so the view stays over the play area.
 

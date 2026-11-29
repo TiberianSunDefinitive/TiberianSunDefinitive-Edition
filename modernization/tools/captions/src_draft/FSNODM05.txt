@@ -1,0 +1,22 @@
+# FSNODM05  (62.5s)  sources: MOVIES03/FSNODM05.VQA
+0.00 0.82 | | The  ## only heard by large_novad_f
+0.56 3.38 | | The inner circle has reached a decision, Slavik.
+4.26 7.92 | | CABAL is too dangerous and must be deactivated.
+9.24 14.72 | | without Cain to control it. No, Generals. I will not allow that.
+15.60 17.94 | | My survival is paramount.
+18.68 21.36 | | Cabal, do not forget I was the one who had you reactivated.
+22.10 26.34 | | And I can just as easily have you deactivated. Which you will, Slavic.
+27.35 33.85 | | Cabal cannot stand against Nod. It cannot... The Brotherhood is at an evolutionary dead end.
+34.17 38.97 | | I am the only salvation for the continued supremacy of Nod.
+39.13 41.95 | | It is my world now.
+42.33 43.33 | | Cabal, stand down.
+44.47 50.11 | | Deactivate Cabal at once. I repeat, shut him down! Listen to the sounds of your own extinction.
+50.14 51.48 | | Human  ## low-confidence 0.23
+51.12 51.94 | | You'll be fine.  ## low-confidence 0.09
+#     alt large_clips_f: you men.
+53.26 53.94 | | My  ## only heard by large_novad_f
+53.78 57.16 | | My links are dead, but yours may still work. Get your troops away from Cabal.
+57.18 60.38 | | Save as many as you can. If we die, the legacy of Kane dies with us.
+60.40 60.62 | | Go!
+#     alt large_clips_f: us. Go!
+#     alt large_novad_f: us. Go!

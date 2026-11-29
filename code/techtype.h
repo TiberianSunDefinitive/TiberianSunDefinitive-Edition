@@ -17,6 +17,10 @@
 #include "objtype.h"
 #include "typelist.h"
 
+#include "empimmunity.h"
+
+#include <optional>
+
 #include "category.hh"
 #include "mission.hh"
 #include "mph.hh"
@@ -42,7 +46,7 @@ class TechnoTypeClass : public ObjectTypeClass
 	public:
 
 		enum {
-			WEAPON_SLOT_COUNT = 3
+			WEAPON_SLOT_COUNT = 4
 		};
 
 		/*
@@ -50,6 +54,9 @@ class TechnoTypeClass : public ObjectTypeClass
 		 * to its surroundings when destroyed, so a heavier object makes a bigger mess.
 		 */
 		float CollateralDamageCoefficient;
+
+		// Not saved: whether an INI has set the coefficient itself, which later reads must not reset.
+		bool IsCollateralExplicit;
 
 		/// Unused
 		float Unused1;
@@ -409,6 +416,14 @@ class TechnoTypeClass : public ObjectTypeClass
 		WeaponDataStruct Weapons[WEAPON_SLOT_COUNT];
 
 		/*
+		 * If the tertiary weapon works as an automated turret with a target of its own, this flag
+		 * will be true (TertiaryIndependent=). TertiaryArc is the arc in degrees, centred on the body
+		 * facing, that turret covers; 360 covers all round.
+		 */
+		bool IsTertiaryIndependent;
+		int TertiaryArc;
+
+		/*
 		 * If this object cannot be harmed by another object of its own type and house, then
 		 * this flag will be true. It stops a mass of identical units from destroying itself
 		 * with its own splash damage.
@@ -679,6 +694,51 @@ class TechnoTypeClass : public ObjectTypeClass
 		int ZFudgeTunnel;
 		int ZFudgeBridge;
 
+		/*
+		 * Modernization - RA2/YR Garrison, Gunner & OpenTopped fields
+		 */
+		bool IsOccupier;
+		WeaponTypeClass * OccupyWeapon;
+		WeaponTypeClass * EliteOccupyWeapon;
+		bool IsAssaulter;
+		uint8_t IFVMode;
+		bool IsGunner;
+		int TurretCount;
+		bool IsOpenTopped;
+		int OpenToppedRangeBonus;
+
+		// SeesOverWalls= (wallsight.h): a ground unit of this type sees past walls. Not saved; re-read after a load.
+		bool IsSeesOverWalls;
+
+		/*
+		 * Vinifera parity keys. Each default reproduces the original game, so nothing changes
+		 * until the rules set one. AILegalTarget= (the computer may target it), CanPassiveAcquire=
+		 * (it picks targets on its own), CanRetaliate= (it answers fire), DecloakToFire= (it must
+		 * drop its cloak to shoot), ImmuneToEMP=, DontScore= (its death earns no experience or
+		 * score) and Soylent= (the refund when sold; negative uses the normal refund).
+		 */
+		bool IsAILegalTarget;
+		bool IsCanPassiveAcquire;
+		bool IsCanRetaliate;
+		bool IsDecloakToFire;
+		std::optional<bool> IsImmuneToEMP;
+		bool IsDontScore;
+		int Soylent;
+
+		/*
+		 * Per-type sound overrides (CloakSound=, UncloakSound=, EnterTransportSound=,
+		 * LeaveTransportSound=). VOC_NONE falls back to [AudioVisual] CloakSound= or plays nothing.
+		 */
+		VocType CloakSound;
+		VocType UncloakSound;
+		VocType EnterTransportSound;
+		VocType LeaveTransportSound;
+
+		/// <summary>
+		/// Whether any parity key differs from its default, so the type checksum stays unchanged for rules that set none.
+		/// </summary>
+		bool Has_Parity_Keys(void) const;
+
 		//--------------------------------------------------------------------
 		TechnoTypeClass(char const * ininame, SpeedType speed);
 		virtual ~TechnoTypeClass() override;
@@ -688,6 +748,7 @@ class TechnoTypeClass : public ObjectTypeClass
 
 		virtual void Compute_CRC(CRCEngine & crc) const override;
 		bool Is_Two_Shooter(void) const;
+		virtual bool Is_Immune_To_EMP(void) const;
 		virtual bool Legal_Placement(Cell const & pos, HouseClass * house) const;
 		virtual int Raw_Cost(void) const;
 		int Max_Passengers(void) const {return(MaxPassengers);}

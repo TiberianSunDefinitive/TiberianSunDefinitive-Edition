@@ -1,0 +1,12 @@
+# GDI_M09B  (27.9s)  sources: MOVIES01/GDI_M09B.VQA
+1.16 1.62 | | How  ## low-confidence 0.28
+1.56 4.48 | | Put all the civilians on the evac shuttle, sir. Get out of the vehicle.  ## low-confidence 0.04
+#     alt large_clips_f: Put all the civilians on the evac shuttle, sir. Get out of the way. These are some
+#     alt large_novad_f: How about the civilians on the evac shuttle, sir? They're scary
+4.48 9.68 | | They're some scary -looking shiners. Kane's been using Tiberium to manipulate their DNA for cyber production.
+#     alt large_clips_f: of the way. These are some scary -looking shiners. Kane's been using Tiberium to manipulate their DNA for cyber -production.
+10.06 15.12 | | They say they had some information on an underground Nod power station that beat the Tiberium missile plant.  ## low-confidence 0.18
+15.57 16.05 | | These  ## low-confidence 0.15
+16.26 20.46 | | Sir, they're ready to fight. Well, maybe we should give them a chance at a little payback.  ## low-confidence 0.17
+20.88 22.84 | | Suit them up! We'll go out to the supply base.
+23.64 25.88 | | And we'll find out what they really know about this power grid.  ## low-confidence 0.27

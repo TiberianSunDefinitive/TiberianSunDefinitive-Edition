@@ -1,0 +1,23 @@
+# NOD_M08  (105.7s)  sources: MOVIES02/NOD_M08.VQA
+5.86 6.34 | | I  ## only heard by large_novad_f
+6.29 7.63 | | I should have known this would be a trap.
+8.09 8.91 | | I would have.
+9.57 11.33 | | There's no antidote for Tiberium.
+11.28 12.18 | | divination  ## only heard by large_novad_f
+11.89 14.11 | | Divination is death for the weak.
+14.79 17.29 | | We'll see how strong you are back at Interrogation.
+17.34 18.58 | | tell  ## only heard by large_novad_f
+18.19 22.07 | | Tell me, Slavik, did your all -knowing God mention that you would die today?
+22.37 23.29 | | I live for Kane.  ## low-confidence 0.17
+23.39 24.55 | | and  ## only heard by large_clips_f
+24.13 25.23 | | And I die for Kane.
+25.20 26.30 | | the  ## only heard by large_novad_f
+25.91 27.15 | | The difference is trivial.
+29.22 29.70 | | How  ## only heard by large_novad_f
+29.62 31.60 | | How does it feel to be the guinea pig this time?
+39.28 41.42 | | The name is McNeil when they ask who beat you.
+69.28 77.40 | | You have been taken to a high -security prison 70 miles south of Hamifest, Norway. GDI presence is at full saturation.  ## only heard by large_novad_f
+78.10 82.16 | | A small Nod commando team is positioned by the north entrance of the facility.
+82.48 86.84 | | They will help you escape, but you must rescue Oksana and get to them first.
+87.14 91.28 | | The C4 in this device will detonate in five seconds.
+#     alt large_clips_f: detonate in five seconds.

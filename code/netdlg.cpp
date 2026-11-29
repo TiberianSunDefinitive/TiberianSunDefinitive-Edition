@@ -220,6 +220,7 @@ void Shutdown_Network (void)
  *      id         connection ID to destroy; this should be the HousesType of the player       *
  *             on this connection                                                              *
  *      error      0 = user signed off; 1 = connection error; otherwise, no error is shown.    *
+ *      queue_removal  false when the caller adds the REMOVEPLAYER at an agreed frame itself.   *
  *                                                                                             *
  * OUTPUT:                                                                                     *
  *      none.                                                                                  *
@@ -230,7 +231,7 @@ void Shutdown_Network (void)
  * HISTORY:                                                                                    *
  *   04/22/1995 BR : Created.                                                                  *
  *=============================================================================================*/
-void Destroy_Connection(int id, int error)
+void Destroy_Connection(int id, int error, bool queue_removal)
 {
 	int i;
 	HouseClass *housep;
@@ -288,7 +289,7 @@ void Destroy_Connection(int id, int error)
 	Ipx.Delete_Connection(id);
 
 	// Every survivor reports the departure; execution makes later copies no-ops.
-	if (PlayerPtr != NULL) {
+	if (queue_removal && PlayerPtr != NULL) {
 		OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::REMOVEPLAYER, id));
 	}
 

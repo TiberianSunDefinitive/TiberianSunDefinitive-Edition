@@ -644,6 +644,129 @@ enum VoxType {
 /* 62-N010  */	VOX_62_N010,						/// i am a messenger
 /* 62-N012  */	VOX_62_N012,						/// come to me
 
+// Definitive Edition announcer lines have no original recording; each plays from the loose file
+// Speech\EVA\<id>.wav or Speech\CABAL\<id>.wav (modernization/docs/announcer_lines.md).
+/* 00-I600  */	VOX_KOTH_HILL_CAPTURED,				// hill captured
+/* 00-I601  */	VOX_KOTH_HILL_ENEMY,				// enemy controls the hill
+/* 00-I602  */	VOX_KOTH_HILL_CONTESTED,			// hill contested, timer paused
+/* 00-I603  */	VOX_TIME_30_SEC,					// thirty seconds remaining
+/* 00-I604  */	VOX_TIME_10_SEC,					// ten seconds remaining
+/* 00-I605  */	VOX_SURV_RESPAWN,					// unit redeployed
+/* 00-I606  */	VOX_CRATE_VETERAN,					// unit promoted
+/* 00-I607  */	VOX_CRATE_CLOAK,					// cloaking field active
+/* 00-I608  */	VOX_CRATE_INVULN,					// armor shielding active
+/* 00-I609  */	VOX_SURV_FINAL_KILL,				// one elimination remaining
+/* 00-I610  */	VOX_SIEGE_TRUCE_START,				// ceasefire active, hold fire
+/* 00-I611  */	VOX_SIEGE_TRUCE_1MIN,				// ceasefire ends in one minute
+/* 00-I612  */	VOX_SIEGE_TRUCE_OVER,				// ceasefire terminated, weapons free
+/* 00-I613  */	VOX_DERRICK_CAPTURED,				// tiberium spike captured
+/* 00-I614  */	VOX_MODE_UNHOLY,					// gdi and nod technology available
+/* 00-I615  */	VOX_ENEMY_ION_READY,				// enemy ion cannon ready
+/* 00-I616  */	VOX_ENEMY_ION_LAUNCHED,				// ion cannon discharge detected
+/* 00-I617  */	VOX_ENEMY_CLUSTER_READY,			// warning: enemy cluster missile ready
+/* 00-I618  */	VOX_ENEMY_CHEM_READY,				// warning: enemy chemical missile ready
+/* 00-I619  */	VOX_ENEMY_EMP_READY,				// enemy emp ready
+/* 00-I620  */	VOX_ENEMY_FIRESTORM_ACTIVE,			// enemy firestorm defense active
+/* 00-I621  */	VOX_HUNTER_SEEKER_READY,			// hunter-seeker ready
+/* 00-I622  */	VOX_ENEMY_HUNTER_LAUNCHED,			// enemy hunter-seeker deployed
+/* 00-I623  */	VOX_ENEMY_DROPPODS_INCOMING,		// enemy orbital drop detected
+/* 00-I624  */	VOX_BEACON_PLACED,					// allied beacon placed
+/* 00-I625  */	VOX_OBSERVER_JOIN,					// observer link established
+/* 00-I626  */	VOX_WDT_TERRITORY_WON,				// territory secured
+/* 00-I627  */	VOX_WDT_TERRITORY_LOST,				// territory lost to enemy
+/* 00-I628  */	VOX_WDT_CONTINENT_WON,				// continent secured
+/* 00-I629  */	VOX_WDT_STRIKE_FORCE,				// no construction yards, strike force only
+/* 00-I630  */	VOX_WDT_CAPITAL_SIEGE,				// capital siege, destroy all enemy forces
+/* 00-I631  */	VOX_UPGRADE_NO_SLOT,				// unable to comply, no upgrade slot
+/* 00-I632  */	VOX_DROP_WAVE_INBOUND,				// dropship wave inbound
+/* 00-I633  */	VOX_DROP_ZONE_CAPTURED,				// drop zone captured
+/* 00-I634  */	VOX_DROP_ZONE_ENEMY,				// enemy controls drop zone
+/* 00-I635  */	VOX_DROP_ZONE_CONTESTED,			// drop zone contested
+/* 00-I636  */	VOX_DROP_WAVE_DELAYED,				// drop delayed, insufficient funds
+/* 00-I637  */	VOX_DROP_BAY_LOST,					// dropship bay destroyed
+/* 00-I638  */	VOX_SPY_FUNDS_STOLEN,				// warning: funds stolen
+/* 00-I639  */	VOX_SPY_POWER_SABOTAGED,			// power grid sabotaged
+/* 00-I640  */	VOX_SPY_RADAR_OFFLINE,				// radar offline, security breach
+/* 00-I641  */	VOX_CHEAT_UNRATED,					// cheats active, match unrated
+/* 00-I642  */	VOX_STRUCTURE_GARRISONED,			// structure garrisoned
+/* 00-I643  */	VOX_STRUCTURE_ABANDONED,			// structure abandoned
+/* 00-I644  */	VOX_KOTH_KING_OF_THE_HILL,			// king of the hill
+/* 00-I645  */	VOX_GARRISON_LOST,					// garrison lost
+/* 00-I646  */	VOX_GARRISON_UNDER_ATTACK,			// garrison under attack
+/* 00-I647  */	VOX_TECH_CAPTURED,					// tech structure captured
+/* 00-I648  */	VOX_HOSPITAL_CAPTURED,				// hospital captured
+/* 00-I649  */	VOX_ARMORY_CAPTURED,				// armory captured
+/* 00-I650  */	VOX_MECH_BAY_CAPTURED,				// mech bay captured
+/* 00-I651  */	VOX_MUTANT_HOVEL_CAPTURED,			// mutant hovel captured
+/* 00-I652  */	VOX_ARRAY_CAPTURED,					// civilian array captured
+/* 00-I653  */	VOX_TECH_LOST,						// tech structure lost
+/* 00-I654  */	VOX_TECH_DESTROYED,					// tech structure destroyed
+/* 00-I655  */	VOX_TECH_UNDER_ATTACK,				// tech structure under attack
+/* 00-I656  */	VOX_OUR_BUILDING_CAPTURED,			// our building has been captured
+/* 00-I657  */	VOX_BASE_DEFENSES_UNDER_ATTACK,		// base defenses under attack
+/* 00-I658  */	VOX_POWER_RESTORED,					// power restored
+/* 00-I659  */	VOX_CONYARD_LOST,					// construction yard lost
+/* 00-I660  */	VOX_WAR_FACTORY_LOST,				// war factory lost
+/* 00-I661  */	VOX_REFINERY_LOST,					// refinery lost
+/* 00-I662  */	VOX_LAST_STRUCTURE,					// one structure remaining
+/* 00-I663  */	VOX_HARVESTER_LOST,					// harvester lost
+/* 00-I664  */	VOX_MCV_LOST,						// mcv lost
+/* 00-I665  */	VOX_ENGINEER_LOST,					// engineer lost
+/* 00-I666  */	VOX_ENEMY_UNITS_DETECTED,			// enemy units detected
+/* 00-I667  */	VOX_ENEMY_SPOTTED,					// enemy spotted
+/* 00-I668  */	VOX_ENEMY_TECH_CAPTURED,			// enemy has captured a tech structure (unused since 0.2.23)
+/* 00-I669  */	VOX_KOTH_HILL_LOST,					// hill abandoned
+/* 00-I670  */	VOX_KOTH_VICTORY,					// hill secured, you are victorious
+/* 00-I671  */	VOX_KOTH_DEFEAT,					// enemy holds the hill, you have lost
+/* 00-I672  */	VOX_SURV_START,						// combatant deployed, acquire upgrades
+/* 00-I673  */	VOX_SURV_ENEMY_RESPAWN,				// enemy unit redeployed
+/* 00-I674  */	VOX_SURV_CHAMPION,					// sole survivor confirmed
+/* 00-I675  */	VOX_CRATE_DARKNESS,					// map visibility lost
+/* 00-I676  */	VOX_CRATE_TRAP,						// crate trap triggered
+/* 00-I677  */	VOX_MEGA_START,						// capture tiberium spikes for funds
+/* 00-I678  */	VOX_DERRICK_UNDER_ATTACK,			// tiberium spike under attack
+/* 00-I679  */	VOX_DERRICK_LOST,					// tiberium spike lost
+/* 00-I680  */	VOX_MODE_MEATGRINDER,				// high-speed production active
+/* 00-I681  */	VOX_MODE_LANDRUSH,					// land rush, claim territory
+/* 00-I682  */	VOX_MODE_DUEL,						// one-on-one engagement initiated
+/* 00-I683  */	VOX_MODE_TEAM_ALLIANCE,				// alliances locked
+/* 00-I684  */	VOX_MODE_FFA,						// free for all, no alliances
+/* 00-I685  */	VOX_ENEMY_ION_CHARGING,				// enemy ion cannon charging
+/* 00-I686  */	VOX_ENEMY_CLUSTER_CHARGING,			// enemy cluster missile charging
+/* 00-I687  */	VOX_ENEMY_CHEM_CHARGING,			// enemy chemical missile charging
+/* 00-I688  */	VOX_ENEMY_EMP_CHARGING,				// enemy emp charging
+/* 00-I689  */	VOX_ENEMY_EMP_LAUNCHED,				// electromagnetic pulse detected
+/* 00-I690  */	VOX_ENEMY_FIRESTORM_READY,			// enemy firestorm defense ready
+/* 00-I691  */	VOX_BEACON_UPDATED,					// beacon update received
+/* 00-I692  */	VOX_BEACON_REMOVED,					// allied beacon removed
+/* 00-I693  */	VOX_OBSERVER_MATCH_END,				// match complete
+/* 00-I694  */	VOX_WDT_CONTINENT_LOST,				// continent lost
+/* 00-I695  */	VOX_WDT_TOUR_WON,					// global campaign complete
+/* 00-I696  */	VOX_UPGRADE_INSTALLED,				// upgrade installed
+/* 00-I697  */	VOX_TRANSMISSION_ABORTED,			// transmission skipped
+/* 00-I698  */	VOX_TRANSMISSION_ENDED,				// transmission complete
+/* 00-I699  */	VOX_BUILDING_QUEUE_FULL,			// unable to comply, queue full
+/* 00-I700  */	VOX_CANNOT_SELL,					// cannot sell structure
+/* 00-I701  */	VOX_RETIRED_I701,					// retired, never spoken; keeps the later ids in place
+/* 00-I702  */	VOX_ACHIEVEMENT_UNLOCKED,			// achievement unlocked
+/* 00-I703  */	VOX_DROP_NO_BAY_NO_ZONE,			// no dropship bay, capture a drop zone
+/* 00-I704  */	VOX_DROP_LZ_SET,					// landing zone set
+/* 00-I705  */	VOX_SPY_FUNDS_ACQUIRED,				// enemy funds acquired
+/* 00-I706  */	VOX_HORDE_APPROACHING,				// enemy forces approaching
+/* 00-I707  */	VOX_HORDE_LEVEL_CLEARED,			// level cleared
+/* 00-I708  */	VOX_HORDE_TECH_UP,					// technology upgraded
+/* 00-I709  */	VOX_SUDDEN_DEATH,					// sudden death
+/* 00-I710  */	VOX_TIME_EXPIRED,					// time expired
+/* 00-I711  */	VOX_TACITUS_FRAGMENT_LOST,			// tacitus fragment lost
+/* 00-I712  */	VOX_TACITUS_FRAGMENT_RECOVERED,		// tacitus fragment recovered
+/* 00-I713  */	VOX_TACITUS_BASE_RAIDED,			// base is being raided
+/* 00-I714  */	VOX_TACITUS_ENEMY_DECODING,			// enemy is decoding the tacitus
+/* 00-I715  */	VOX_RALLY_POINT_SET,				// rally point set
+/* 00-I716  */	VOX_ION_STORM_ACTIVE,				// ion storm in progress, aircraft grounded
+/* 00-I717  */	VOX_ION_STORM_CLEAR,				// ion storm has passed
+
 	VOX_COUNT,
-	VOX_FIRST=0
+	VOX_FIRST=0,
+	VOX_EXTENDED_FIRST=VOX_KOTH_HILL_CAPTURED,
+	VOX_DEFINITIVE_ONLY_FIRST=VOX_ENEMY_UNITS_DETECTED	// From here on, lines speak only on the Definitive ruleset.
 };

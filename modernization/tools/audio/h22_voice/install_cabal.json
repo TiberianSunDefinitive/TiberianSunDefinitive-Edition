@@ -1,0 +1,296 @@
+[
+ {
+  "id": "VOX_ENEMY_UNITS_DETECTED",
+  "take": "NEW_ENEMY_UNITS_DETECTED",
+  "seconds": 1.867,
+  "bytes": 82378
+ },
+ {
+  "id": "VOX_ENEMY_SPOTTED",
+  "take": "NEW_ENEMY_SPOTTED",
+  "seconds": 1.132,
+  "bytes": 49966
+ },
+ {
+  "id": "VOX_ENEMY_TECH_CAPTURED",
+  "take": "NEW_ENEMY_CAPTURED_TECH",
+  "seconds": 2.617,
+  "bytes": 115454
+ },
+ {
+  "id": "VOX_KOTH_HILL_LOST",
+  "take": "VOX_KOTH_HILL_LOST",
+  "seconds": 1.45,
+  "bytes": 63988
+ },
+ {
+  "id": "VOX_KOTH_VICTORY",
+  "take": "VOX_KOTH_VICTORY",
+  "seconds": 2.7,
+  "bytes": 119114
+ },
+ {
+  "id": "VOX_KOTH_DEFEAT",
+  "take": "VOX_KOTH_DEFEAT",
+  "seconds": 2.822,
+  "bytes": 124494
+ },
+ {
+  "id": "VOX_SURV_START",
+  "take": "VOX_SURV_START",
+  "seconds": 2.602,
+  "bytes": 114790
+ },
+ {
+  "id": "VOX_SURV_ENEMY_RESPAWN",
+  "take": "VOX_SURV_ENEMY_RESPAWN",
+  "seconds": 1.902,
+  "bytes": 83922
+ },
+ {
+  "id": "VOX_SURV_CHAMPION",
+  "take": "VOX_SURV_CHAMPION",
+  "seconds": 1.927,
+  "bytes": 85024
+ },
+ {
+  "id": "VOX_CRATE_DARKNESS",
+  "take": "VOX_CRATE_DARKNESS",
+  "seconds": 1.817,
+  "bytes": 80174
+ },
+ {
+  "id": "VOX_CRATE_TRAP",
+  "take": "VOX_CRATE_TRAP",
+  "seconds": 1.667,
+  "bytes": 73558
+ },
+ {
+  "id": "VOX_MEGA_START",
+  "take": "VOX_MEGA_START",
+  "seconds": 2.782,
+  "bytes": 122730
+ },
+ {
+  "id": "VOX_DERRICK_UNDER_ATTACK",
+  "take": "VOX_DERRICK_UNDER_ATTACK",
+  "seconds": 2.307,
+  "bytes": 101782
+ },
+ {
+  "id": "VOX_DERRICK_LOST",
+  "take": "VOX_DERRICK_LOST",
+  "seconds": 1.807,
+  "bytes": 79732
+ },
+ {
+  "id": "VOX_MODE_MEATGRINDER",
+  "take": "VOX_MODE_MEATGRINDER",
+  "seconds": 2.275,
+  "bytes": 100372
+ },
+ {
+  "id": "VOX_MODE_LANDRUSH",
+  "take": "VOX_MODE_LANDRUSH",
+  "seconds": 2.222,
+  "bytes": 98032
+ },
+ {
+  "id": "VOX_MODE_DUEL",
+  "take": "VOX_MODE_DUEL",
+  "seconds": 2.517,
+  "bytes": 111042
+ },
+ {
+  "id": "VOX_MODE_TEAM_ALLIANCE",
+  "take": "VOX_MODE_TEAM_ALLIANCE",
+  "seconds": 1.737,
+  "bytes": 76644
+ },
+ {
+  "id": "VOX_MODE_FFA",
+  "take": "VOX_MODE_FFA",
+  "seconds": 2.107,
+  "bytes": 92962
+ },
+ {
+  "id": "VOX_ENEMY_ION_CHARGING",
+  "take": "VOX_ENEMY_ION_CHARGING",
+  "seconds": 2.117,
+  "bytes": 93402
+ },
+ {
+  "id": "VOX_ENEMY_CLUSTER_CHARGING",
+  "take": "VOX_ENEMY_CLUSTER_CHARGING",
+  "seconds": 2.392,
+  "bytes": 105532
+ },
+ {
+  "id": "VOX_ENEMY_CHEM_CHARGING",
+  "take": "VOX_ENEMY_CHEM_CHARGING",
+  "seconds": 2.437,
+  "bytes": 107516
+ },
+ {
+  "id": "VOX_ENEMY_EMP_CHARGING",
+  "take": "VOX_ENEMY_EMP_CHARGING",
+  "seconds": 1.787,
+  "bytes": 78850
+ },
+ {
+  "id": "VOX_ENEMY_EMP_LAUNCHED",
+  "take": "VOX_ENEMY_EMP_LAUNCHED",
+  "seconds": 2.617,
+  "bytes": 115452
+ },
+ {
+  "id": "VOX_ENEMY_FIRESTORM_READY",
+  "take": "VOX_ENEMY_FIRESTORM_READY",
+  "seconds": 2.332,
+  "bytes": 102886
+ },
+ {
+  "id": "VOX_BEACON_UPDATED",
+  "take": "VOX_BEACON_UPDATED",
+  "seconds": 1.932,
+  "bytes": 85246
+ },
+ {
+  "id": "VOX_BEACON_REMOVED",
+  "take": "VOX_BEACON_REMOVED",
+  "seconds": 1.912,
+  "bytes": 84364
+ },
+ {
+  "id": "VOX_OBSERVER_MATCH_END",
+  "take": "VOX_OBSERVER_MATCH_END",
+  "seconds": 1.502,
+  "bytes": 66282
+ },
+ {
+  "id": "VOX_WDT_CONTINENT_LOST",
+  "take": "VOX_WDT_CONTINENT_LOST",
+  "seconds": 1.382,
+  "bytes": 60990
+ },
+ {
+  "id": "VOX_WDT_TOUR_WON",
+  "take": "VOX_WDT_TOUR_WON",
+  "seconds": 2.072,
+  "bytes": 91420
+ },
+ {
+  "id": "VOX_UPGRADE_INSTALLED",
+  "take": "VOX_UPGRADE_INSTALLED",
+  "seconds": 1.587,
+  "bytes": 70030
+ },
+ {
+  "id": "VOX_TRANSMISSION_ABORTED",
+  "take": "VOX_TRANSMISSION_ABORTED",
+  "seconds": 1.802,
+  "bytes": 79512
+ },
+ {
+  "id": "VOX_TRANSMISSION_ENDED",
+  "take": "VOX_TRANSMISSION_ENDED",
+  "seconds": 1.902,
+  "bytes": 83922
+ },
+ {
+  "id": "VOX_BUILDING_QUEUE_FULL",
+  "take": "VOX_BUILDING_QUEUE_FULL",
+  "seconds": 2.257,
+  "bytes": 99576
+ },
+ {
+  "id": "VOX_CANNOT_SELL",
+  "take": "VOX_CANNOT_SELL",
+  "seconds": 1.692,
+  "bytes": 74662
+ },
+ {
+  "id": "VOX_EXCAVATOR_DEPLETED",
+  "take": "VOX_EXCAVATOR_DEPLETED",
+  "seconds": 1.487,
+  "bytes": 65620
+ },
+ {
+  "id": "VOX_ACHIEVEMENT_UNLOCKED",
+  "take": "VOX_ACHIEVEMENT_UNLOCKED",
+  "seconds": 1.842,
+  "bytes": 81276
+ },
+ {
+  "id": "VOX_DROP_NO_BAY_NO_ZONE",
+  "take": "VOX_DROP_NO_BAY_NO_ZONE",
+  "seconds": 2.827,
+  "bytes": 124714
+ },
+ {
+  "id": "VOX_DROP_LZ_SET",
+  "take": "VOX_DROP_LZ_SET",
+  "seconds": 1.692,
+  "bytes": 74662
+ },
+ {
+  "id": "VOX_SPY_FUNDS_ACQUIRED",
+  "take": "VOX_SPY_FUNDS_ACQUIRED",
+  "seconds": 1.802,
+  "bytes": 79514
+ },
+ {
+  "id": "VOX_HORDE_APPROACHING",
+  "take": "NEW_HORDE_APPROACHING",
+  "seconds": 1.847,
+  "bytes": 81496
+ },
+ {
+  "id": "VOX_HORDE_LEVEL_CLEARED",
+  "take": "NEW_HORDE_LEVEL_CLEARED",
+  "seconds": 1.107,
+  "bytes": 48864
+ },
+ {
+  "id": "VOX_HORDE_TECH_UP",
+  "take": "NEW_HORDE_TECH_UP",
+  "seconds": 1.687,
+  "bytes": 74440
+ },
+ {
+  "id": "VOX_SUDDEN_DEATH",
+  "take": "NEW_SUDDEN_DEATH",
+  "seconds": 1.417,
+  "bytes": 62534
+ },
+ {
+  "id": "VOX_TIME_EXPIRED",
+  "take": "NEW_TIME_EXPIRED",
+  "seconds": 1.557,
+  "bytes": 68708
+ },
+ {
+  "id": "VOX_TACITUS_FRAGMENT_LOST",
+  "take": "NEW_TACITUS_FRAGMENT_LOST",
+  "seconds": 1.902,
+  "bytes": 83922
+ },
+ {
+  "id": "VOX_TACITUS_FRAGMENT_RECOVERED",
+  "take": "NEW_TACITUS_FRAGMENT_RECOVERED",
+  "seconds": 2.162,
+  "bytes": 95388
+ },
+ {
+  "id": "VOX_TACITUS_BASE_RAIDED",
+  "take": "NEW_BASE_RAIDED",
+  "seconds": 1.862,
+  "bytes": 82160
+ },
+ {
+  "id": "VOX_TACITUS_ENEMY_DECODING",
+  "take": "NEW_ENEMY_DECODING",
+  "seconds": 2.397,
+  "bytes": 105752
+ }
+]

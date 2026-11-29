@@ -47,6 +47,7 @@
 #include "globals.h"
 #include "houstype.h"
 #include "keyboard.h"
+#include "mainopt.h"
 #include "msanim.h"
 #include "mschoice.h"
 #include "msengine.h"
@@ -54,6 +55,7 @@
 #include "msgbox.h"
 #include "pcx.h"
 #include "scenario.h"
+#include "shellmapsel.h"
 #include "stimer.h"
 #include "surface.h"
 #include "theme.h"
@@ -69,6 +71,7 @@ class MapSelect : public MSEngine {
 	public:
 		bool Presentation(ScenarioClass * scenario);
 		bool Advance_Progression(ScenarioClass * scenario, char const * map_name);
+		bool Advance_Linear(ScenarioClass * scenario);
 
 	private:
 		bool Init(ScenarioClass * scenario);
@@ -114,10 +117,31 @@ class MapSelect : public MSEngine {
  * HISTORY:                                                                                    *
  *   07/18/1996 BWG : Created.                                                                 *
  *=============================================================================================*/
-const char * Map_Selection(ScenarioClass * scen)
+const char * Map_Selection(ScenarioClass * scen, int * choice, bool quiet, bool * to_menu)
 {
+	if (to_menu != nullptr) *to_menu = false;
+	// The v2 screen takes over wherever the shell can draw; the old movie-driven screen stays
+	// for when it cannot. Both advance the campaign the same way, through the same stages.
+	if (Shell_Map_Selection(scen, choice, to_menu)) {
+		DebugString("MapSelect: Scenario - %s, Stage - %ld\n", scen->ScenarioName, scen->Stage);
+		return((strlen(scen->ScenarioName) == 0) ? NULL : scen->ScenarioName);
+	}
+
+	// Firestorm has no map movies for the old screen; its campaigns are linear, so go on to the one mission offered.
+	if (Get_Required_Addon() == ADDON_FIRESTORM) {
+		if (MapSelect().Advance_Linear(scen)) {
+			DebugString("MapSelect: Scenario - %s, Stage - %ld\n", scen->ScenarioName, scen->Stage);
+			return(scen->ScenarioName);
+		}
+		return(NULL);
+	}
+
+	// The old screen is authored at 640 by 400, so it runs at the menu render size.
+	Enter_Menu_Display_Mode();
 	if (MapSelect().Presentation(scen) == false) {
-		WWMessageBox().Process("Unable to initiate Map Selection!\n", TXT_OK);
+		if (!quiet) {
+			WWMessageBox().Process("Unable to initiate Map Selection!\n", TXT_OK);
+		}
 		return(NULL);
 	}
 
@@ -205,6 +229,35 @@ bool MapSelect::Advance_Progression(ScenarioClass * scen, char const * map_name)
 
 
 /// <summary>
+/// Advances the campaign to the first mission the scenario's stage offers, without a screen.
+/// </summary>
+/// <returns>bool; Was a mission found?</returns>
+bool MapSelect::Advance_Linear(ScenarioClass * scen)
+{
+	HouseTypeClass * house = (scen != NULL) ? HouseTypes[scen->PlayerHouse] : NULL;
+	if (house == NULL || Choices.Initialize((const char*)house->IniName) == false) {
+		Choices.Deinit();
+		return(false);
+	}
+
+	MapStage * stage = Choices.Find_Stage_By_ID(scen->Stage);
+	scen->Set_Scenario_Name("");
+	for (int index = 0; stage != NULL && index < stage->Get_Selection_Count(); index++) {
+		MapSelection * selection = stage->Get_Selection(index);
+		MapStage * next = (selection != NULL) ? Choices.Find_Stage_By_Name(selection->Get_Stage_Label()) : NULL;
+		if (next != NULL && next->Get_Scenario_Name() != NULL && next->Get_Scenario_Name()[0] != '\0') {
+			scen->Set_Scenario_Name(next->Get_Scenario_Name());
+			scen->Stage = Choices.Get_Stage_ID(next);
+			break;
+		}
+	}
+
+	Choices.Deinit();
+	return(strlen(scen->ScenarioName) > 0);
+}
+
+
+/// <summary>
 /// Runs the map selection screen.
 /// This routine plays the map movie, brings on the overlays and targets, then hands
 /// control to the player to choose where the campaign goes next.
@@ -227,11 +280,7 @@ bool MapSelect::Presentation(ScenarioClass * scenario)
 
 	if (map_stage->Get_Map_VQ_Name() != NULL) {
 
-		if (Get_Required_Addon() == ADDON_FIRESTORM) {
-			Theme.Play_Song(Theme.From_Name("FSMAP"));
-		} else {
-			Theme.Play_Song(Theme.From_Name("MAPS"));
-		}
+		Theme.Play_Screen_Song(Theme.From_Name(Get_Required_Addon() == ADDON_FIRESTORM ? "FSMAP" : "MAPS"));
 
 		Hide_Mouse();
 		AlternateSurface->Fill(0);

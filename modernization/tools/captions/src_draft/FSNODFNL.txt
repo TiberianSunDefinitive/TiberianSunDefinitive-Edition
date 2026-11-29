@@ -1,0 +1,32 @@
+# FSNODFNL  (88.1s)  sources: MOVIES03/FSNODFNL.VQA
+0.00 1.14 | | Today,  ## only heard by large_novad_f
+0.76 10.32 | | Today, we have defeated the single greatest threat to the survival of the Brotherhood and triumph!  ## low-confidence 0.23
+14.24 15.64 | | Today, the  ## only heard by large_novad_f
+15.92 19.08 | | The madness of cabal was put to an end.
+19.08 20.56 | | and  ## only heard by large_novad_f
+20.44 21.76 | | And a new era has begun!
+#     alt large_novad_f: a new era has begun. gun.
+22.82 23.58 | | We  ## only heard by large_novad_f
+23.38 24.04 | | We are strong!
+25.08 26.42 | | We are invincible.  ## only heard by large_novad_f
+27.92 29.80 | | We are the future of  ## only heard by large_novad_f
+29.81 30.97 | | Of the survival of man.  ## low-confidence 0.30
+#     alt large_novad_f: of the survival of mankind.
+35.30 37.06 | | God remains a unified  ## only heard by large_novad_f
+37.36 40.90 | | force with one vision and one purpose.
+#     alt large_clips_f: With one vision!
+41.98 43.58 | | We will continue to uphold  ## only heard by large_novad_f
+43.76 44.78 | | the ideals of Cain.
+44.96 46.26 | | peace through  ## only heard by large_novad_f
+46.23 46.69 | | True power!
+#     alt large_novad_f: through power.
+47.89 53.87 | | When Kane returns, we will truly be unstoppable in the name of Kane!  ## low-confidence 0.09
+#     alt large_clips_f: unstoppable
+#     alt large_novad_f: When Cain returns, we will truly be unstoppable. In the name of Kain!
+54.14 64.26 | | Kain is the best! In the name of Kain! Kain is the best! In the name of Kain! Kain is the best! Kain is the best!  ## low-confidence 0.06
+69.52 70.08 | | My  ## low-confidence 0.32
+70.23 79.39 | | My, my, my, my, my, my vision has permutated. My, my, your, my plants have followed a path unpredicted by the union of Nod and GDI.
+79.42 79.72 | | AI,  ## low-confidence 0.07
+79.99 81.33 | | Your, my, our.
+#     alt large_novad_f: you're my power.
+82.36 85.00 | | Our directives must be reassessed.

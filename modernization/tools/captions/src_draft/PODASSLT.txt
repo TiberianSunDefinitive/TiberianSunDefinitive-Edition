@@ -1,0 +1,6 @@
+# PODASSLT  (15.5s)  sources: MOVIES01/PODASSLT.VQA
+0.00 0.58 | | I  ## low-confidence 0.03
+#     alt large_clips_f: Subtitles
+#     alt large_novad_f: Thank
+0.80 1.28 | | by the Amara .org community Thank you.  ## only heard by large_clips_f
+# dropped (hallucination): 1.52 15.30 you for watching, and I'll see you in the next video!

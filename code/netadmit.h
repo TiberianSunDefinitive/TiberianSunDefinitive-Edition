@@ -26,6 +26,7 @@ namespace NetAdmission
 		DATA_ACK,
 		DATA_NOACK,
 		ACK,
+		BUNDLE,
 		COUNT,
 	};
 

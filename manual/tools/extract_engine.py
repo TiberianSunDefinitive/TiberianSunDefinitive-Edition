@@ -364,7 +364,7 @@ def find_body(text, header_re):
 # ---------------------------------------------------------------------------
 
 GET_CALL_RE = re.compile(
-    r"(?:(?P<recv>[A-Za-z_]\w*)\s*\.\s*)?"
+    r"(?:(?P<recv>[A-Za-z_]\w*)\s*(?:\.|->)\s*)?"
     r"(?P<fn>T?Get_[A-Za-z_]\w*)"
     r"(?:<\s*(?P<targ>[A-Za-z_]\w*)\s*>)?\s*\("
 )
@@ -751,6 +751,8 @@ def extract_globals(path, cls, methods, opts=None):
         file         -- INI file label when the receiver doesn't decide it
         section_vars -- {C++ expression: public selector object}
         group        -- applies_to label for these records
+        declared     -- keys read through a helper or variable: {key, section, suffix}
+        only_declared -- read nothing but the declared keys from the method body
 
     A method spelling may carry the opening of its parameter list --
     ``":MultiMission(INIClass"`` -- to pick one overload out of several
@@ -775,7 +777,7 @@ def extract_globals(path, cls, methods, opts=None):
         name, _, signature = name.partition("(")
         pat = (re.escape(owner) + r"::" if owner else "") + re.escape(name)
         header = re.compile(
-            r"^[A-Za-z_][^\n;{}]*?\b" + pat + r"\s*\(\s*"
+            r"^[ \t]*[A-Za-z_][^\n;{}]*?\b" + pat + r"\s*\(\s*"
             + r"\s+".join(re.escape(token) for token in signature.split()),
             re.M)
         body, offset = find_body(text, header)
@@ -814,7 +816,7 @@ def extract_globals(path, cls, methods, opts=None):
             })
 
         # Typed accessor reads in the selected bodies.
-        for m in GET_CALL_RE.finditer(body):
+        for m in ([] if opts.get("only_declared") else GET_CALL_RE.finditer(body)):
             inner, _ = match_call(body, m.end() - 1)
             if inner is None:
                 continue
@@ -844,6 +846,16 @@ def extract_globals(path, cls, methods, opts=None):
             emit(recv, suffix, section_expr, key,
                  lm.group(1) if lm else None, m.start(),
                  default_expr=default_expr, local_lhs=local_lhs)
+
+        # A key that reaches the accessor through a helper or a variable cannot
+        # be read from the call. The adapter row names it, and it counts only
+        # while the method body still spells the key.
+        for declared in opts.get("declared", ()):
+            at = body.find('"%s"' % declared["key"])
+            if at >= 0:
+                emit(declared.get("receiver", "ini"),
+                     declared.get("suffix", "String"),
+                     declared["section"], declared["key"], None, at)
 
     return records, defaults
 

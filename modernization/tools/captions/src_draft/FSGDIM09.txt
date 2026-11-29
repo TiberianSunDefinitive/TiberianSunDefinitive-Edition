@@ -1,0 +1,10 @@
+# FSGDIM09  (35.4s)  sources: MOVIES03/FSGDIM09.VQA
+0.00 3.30 | | Nod confirms that CABAL's harvesting facilities are destroyed.
+4.06 8.68 | | The implanted virus has had significant impact on all Cyborg production stations.
+9.64 12.72 | | Secondary teams are currently at work dismantling them.
+12.94 13.50 | | Right.
+15.09 19.65 | | It's showtime, Commander. Your main objective is the destruction of Cabal's core.
+20.25 22.23 | | We have to outflank Cabal.
+22.73 26.85 | | Anod Commando Squad will draw fire for GDI on this attack, Commander.
+27.31 28.71 | | Timing is everything.
+29.11 33.65 | | Get in there and smash the core. We don't have any other option.

@@ -34,6 +34,7 @@
 
 #include "ftimer.h"
 #include "iloco.h"
+#include "stance.h"
 #include "team.h"
 #include "techno.h"
 
@@ -185,6 +186,134 @@ class FootClass : public TechnoClass
 		*/
 		CDTimerClass<FrameTimerClass> PathDelay;
 		enum {PATH_RETRY=10};
+
+		/*
+		**	Where the target stood, and when, the last time Approach_Target chose a spot to
+		**	attack it from. A target that has since moved well away from that cell gets a
+		**	fresh approach worked out against where it is now, so the attacker follows the
+		**	target rather than finishing its trip to where the target used to be. Not saved;
+		**	a loaded game simply plans afresh on the next pass.
+		*/
+		Cell ApproachTargetCell = Cell(0, 0);
+		int ApproachFrame = 0;
+		enum {APPROACH_REPLAN_FRAMES=15};
+
+		/*
+		 * Abandon chase: a ground unit drops a target once terrain has kept every firing spot
+		 * out of its movement zone (target on a cliff it cannot climb, on or across water, in
+		 * an enclosed area) for Rule->ApproachGiveUpFrames. ApproachUnreachableFrame is when
+		 * that started, -1 while a spot is reachable; the zone test runs at most once per
+		 * APPROACH_REPLAN_FRAMES (ApproachCheckFrame). A dropped target is remembered for
+		 * UNREACHABLE_FRAMES so target scans and retaliation do not take it straight back.
+		 * Saved from save format 0x000210.
+		 */
+		AbstractClass * ApproachTarget = nullptr;
+		int ApproachUnreachableFrame = -1;
+		int ApproachCheckFrame = 0;
+		AbstractClass * UnreachableTarget = nullptr;
+		int UnreachableFrame = 0;
+		enum {UNREACHABLE_FRAMES=900};
+
+		/*
+		**	Where a guarding unit took up its post, and whether it has left the post to chase
+		**	something. A guard chases no further than its leash (see Do_MISSION_GUARD) and walks
+		**	back to the post once the chase is over. Re-taken whenever a guard order starts; not
+		**	saved, so a loaded game takes the post where the unit stands.
+		*/
+		Cell GuardOrigin = Cell(0, 0);
+		bool GuardChased = false;
+		enum {GUARD_LEASH_CELLS=6};
+
+		/*
+		 * King of the Hill: the unit holds a post on the hill (HillPost). A guard with a hill post
+		 * chases nothing off the hill, walks back to the post after any fight, and a computer's
+		 * unit is not recruited away or sent for repair. Taken when a guard settles on the hill
+		 * or a computer commits the unit; dropped by any order from its owner and when the hill
+		 * is decided. Saved.
+		 */
+		bool IsHoldingHill = false;
+		Cell HillPost = Cell(0, 0);
+
+		/*
+		 * Healer escort. AttackOrderFrame is the frame on which the owner last ordered this unit
+		 * to attack (-1 after any other order). A healer ordered onto an enemy together with
+		 * units that can attack it gets EscortGroupFrame set to that order's frame (-1 when not
+		 * escorting): its group is then every unit of its house with the same AttackOrderFrame.
+		 * EscortPost is the cell it holds behind the group (Cell(0, 0) when none is chosen yet).
+		 * Saved from save format 0x000211.
+		 */
+		int AttackOrderFrame = -1;
+		int EscortGroupFrame = -1;
+		Cell EscortPost = Cell(0, 0);
+		enum {ESCORT_BACK_CELLS=3, ESCORT_REPOST_CELLS=2, ESCORT_REACH_CELLS=8};
+
+		/// Does this unit's weapon heal or repair (negative damage), so it may escort a group?
+		bool Is_Escort_Healer(void) const;
+
+		/// Can this healer's weapon treat the object (infantry for a medic, vehicles for a repair vehicle)?
+		bool Can_Treat(TechnoClass const * object) const;
+
+		/// Runs one pass of the escort; returns the delay to the next pass, or 0 once the escort is over.
+		int Escort_Group_AI(void);
+
+		/// Was this target given up as unreachable a short while ago? Never true while it is in weapon range.
+		bool Recently_Unreachable(AbstractClass const * target) const;
+
+		/*
+		 * Reverse move (ordermode.h; Definitive rules, [General] ReverseMove). ReverseCell is the
+		 * cell its owner told this unit to back up to, NULL without such an order; the order lasts
+		 * while NavCom is that cell. IsReverseDriving says the hull leads with its rear on the
+		 * track or step under way. The locomotor sets it when it starts a track or step and keeps
+		 * it to the end, so an order that ends part way never swings the hull round in one tick.
+		 * Both saved from save format 0x000218.
+		 */
+		CellClass * ReverseCell = nullptr;
+		bool IsReverseDriving = false;
+
+		/*
+		 * Defence response (defenceresponse.h; Definitive rules, [General] DefenceResponse): the cell
+		 * a unit stood on when it was sent against a structure's attacker, Cell(0, 0) when it is not
+		 * answering one. The unit guards the area meanwhile and takes up plain guard there again once
+		 * the attacker is gone. Saved from save format 0x00022D.
+		 */
+		Cell DefencePost = Cell(0, 0);
+
+		/*
+		 * The unit's stance (stance.h; Definitive rules, a human player's armed ground units only). Set by the
+		 * STANCE_SET event, put back on guard by Stop. Saved from save format 0x000239.
+		 */
+		StanceType Stance = STANCE_GUARD;
+
+		/// Could this unit carry out a reverse order now (rules, type, armed, Drive or Mech locomotor in charge)?
+		bool Can_Reverse(void) const;
+
+		/// Is this unit under a reverse order it can carry out?
+		bool Is_Reversing(void) const;
+
+		/// Is the next track or step to be driven rear first? Ends the order if the path enters a tube.
+		bool Decide_Reverse_Step(void);
+
+		/// The direction the unit travels or is about to travel: the hull's facing, flipped while it reverses.
+		DirType Travel_Facing(void) const;
+
+		/// Can a fixed-gun vehicle that must not turn to a target bear on the location: one reversing, or one firing
+		/// from its route in a scan within weapon range (range_scan)? True for every other unit and scan.
+		bool Fixed_Gun_Bears(Coord const & coord, bool range_scan) const;
+
+		/// Is this a player's vehicle that fires at targets in range while it follows a move or attack-move route
+		/// (VehicleFireOnMove)? Holds from the order until the route is done, moving or held up.
+		bool Fires_On_Route(void) const;
+
+		/// Most frames between scans for a target in range while a vehicle fires from its route.
+		static constexpr int ROUTE_FIRE_SCAN_DELAY = 5;
+
+		/// Starts the abandon-chase timer afresh, as an order from the owner does.
+		void Restart_Approach(void);
+
+		/// Can this unit's movement zone reach a cell from which the weapon reaches TarCom?
+		/// Terrain only: units in the way, shroud and the target's motion do not count.
+		bool Can_Reach_Fire_Position(int weapon);
+
 		int TryTryAgain;		// Number of retry attempts remaining.
 
 		/*
@@ -385,11 +514,12 @@ class FootClass : public TechnoClass
 		**	Member function prototypes.
 		*/
 		bool Basic_Path(Cell cell, int path_offset = 0, int avoidance = 0);
+		void Train_Route_Cars(FacingType const * moves, int count, int path_offset);
 		void Advance_Path(int count);
 
 		virtual void Compute_CRC(CRCEngine &) const override;
 		virtual Coord Destination_Coord(void) const override;
-		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, int & param) override;
+		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, intptr_t & param) override;
 		virtual bool Can_Demolish(void) const override;
 		bool Is_Recruitable(HouseClass const * house=NULL) const;
 		bool Is_On_Priority_Mission(void) const;
@@ -530,6 +660,10 @@ class FootClass : public TechnoClass
 		bool Goto_Tiberium(int rad, bool allow_weighted = false);
 		Cell Search_For_Tiberium(int rad, bool allow_weighted = false);
 		Cell Search_For_Tiberium_Weighted(int rad);
+		Cell Search_For_Tiberium_Anywhere(void);
+		Cell Search_For_Tiberium_Progressive(int rad);
+		Cell Search_For_Tiberium_Valued(Cell const & origin, int rad);
+		Cell Search_For_Tiberium_Field(Cell const & field, int rad);
 
 		bool Weed_Check(Cell & center, int x, int y);
 		bool Goto_Weed(int rad);

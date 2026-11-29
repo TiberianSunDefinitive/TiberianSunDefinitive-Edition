@@ -1,0 +1,14 @@
+# GDI_M04  (36.3s)  sources: MOVIES01/GDI_M04.VQA
+0.00 0.80 | | From  ## only heard by large_novad_f
+0.66 3.40 | | From what we can tell, sir, the ship's been booby -trapped.
+4.04 8.22 | | Buried C4 charges blew a sinkhole into the thing. It should have crumbled.
+#     alt large_novad_f: Buried C4 charges blew a sinkhole under the thing. The ship crumbled.
+8.82 9.94 | | It didn't even scratch.
+11.08 17.26 | | And, uh, sir, I know this may sound strange, but some of the men think they hear something inside.
+17.40 17.88 | | We just...
+18.10 19.74 | | we get  ## low-confidence 0.31
+19.73 24.01 | | I've got the feeling we're not alone here. With all due respect, are we talking aliens here, sir?
+24.19 27.47 | | The sooner we get inside that thing, the sooner we'll know what the hell we're talking about.
+27.62 28.74 | | that  ## only heard by large_novad_f
+28.44 30.18 | | That UFO's got secrets, Mac.
+31.06 34.96 | | Secrets Kane does not want to share. Protect that craft at all costs.  ## low-confidence 0.34

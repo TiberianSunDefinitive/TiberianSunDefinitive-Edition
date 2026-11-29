@@ -141,7 +141,8 @@ def method_body(class_body, method):
     return class_body[opening + 1:closing]
 
 
-def _method_text(class_name, body, method, resources, team=None, fallback=None):
+def _method_text(class_name, body, method, resources, team=None, fallback=None,
+                 members=None):
     source = method_body(body, method)
     if source is None:
         if fallback is not None:
@@ -150,7 +151,7 @@ def _method_text(class_name, body, method, resources, team=None, fallback=None):
     formatted = re.search(
         r"sprintf\s*\(\s*_cmd_buffer\s*,\s*(?:"
         r'"(?P<literal>(?:[^"\\]|\\.)*)"|'
-        r"Fetch_String\s*\(\s*(?P<token>TXT_[A-Z0-9_]+)\s*\))\s*,\s*Team\s*\)",
+        r"Fetch_String\s*\(\s*(?P<token>TXT_[A-Z0-9_]+)\s*\))\s*,\s*(?:Team|Number)\s*\)",
         source,
     )
     if formatted:
@@ -180,23 +181,178 @@ def _method_text(class_name, body, method, resources, team=None, fallback=None):
     literal = re.search(r'return\s*\(\s*"((?:[^"\\]|\\.)*)"\s*\)', source)
     if literal:
         return _decode_rc_string(literal.group(1))
+    member = re.search(r"return\s*\(\s*(\w+)\s*\)", source)
+    if member and members and member.group(1) in members:
+        return members[member.group(1)]
     raise ValueError(f"{class_name}.{method}: unsupported metadata expression")
+
+
+def _constant(token):
+    if token.isdigit():
+        return int(token)
+    for path in sorted(CODE.rglob("*.h")):
+        found = re.search(rf"\b{re.escape(token)}\s*=\s*(\d+)\s*;", read(path))
+        if found:
+            return int(found.group(1))
+    raise ValueError(f"unsupported loop limit {token!r}")
+
+
+def _split_arguments(text):
+    parts, depth, current, index = [], 0, "", 0
+    while index < len(text):
+        char = text[index]
+        if char == '"':
+            end = index + 1
+            while end < len(text) and text[end] != '"':
+                end += 2 if text[end] == "\\" else 1
+            current += text[index:end + 1]
+            index = end + 1
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        if char == "," and depth == 0:
+            parts.append(current.strip())
+            current = ""
+        else:
+            current += char
+        index += 1
+    if current.strip():
+        parts.append(current.strip())
+    return parts
+
+
+def _call_arguments(text, start):
+    """Return the text between the parenthesis at ``start`` and its partner."""
+
+    depth, index = 0, start
+    while index < len(text):
+        char = text[index]
+        if char == '"':
+            index += 1
+            while index < len(text) and text[index] != '"':
+                index += 2 if text[index] == "\\" else 1
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1:index]
+        index += 1
+    raise ValueError("unbalanced call arguments")
+
+
+def _factory_command(factory, arguments):
+    """Find the class a command factory creates and the strings its constructor stores.
+
+    Returns the class name, its body, the source path, and a map from each
+    constructor member that holds a literal string, or a number formatted into
+    one, to its value.
+    """
+
+    for path in sorted(CODE.rglob("*.cpp")):
+        text = extract_engine.strip_comments(read(path))
+        match = re.search(
+            rf"CommandClass\s+const\s*\*\s*{re.escape(factory)}\s*\(([^)]*)\)\s*\{{", text)
+        if not match:
+            continue
+        opening = text.find("{", match.start(), match.end())
+        function = text[opening + 1:matching_brace(text, opening)]
+        parameters = [
+            re.findall(r"\w+", parameter)[-1]
+            for parameter in _split_arguments(match.group(1)) if parameter.strip()]
+        values = _split_arguments(arguments)
+        environment = {
+            name: int(value) for name, value in zip(parameters, values) if value.isdigit()}
+        created = re.search(r"\bnew\s+(\w+CommandClass)\s*(?=[(;)])", function)
+        if not created:
+            raise ValueError(f"{factory}: no supported command construction")
+        class_name = created.group(1)
+        tail = function[created.end():]
+        constructor_arguments = (
+            _split_arguments(_call_arguments(tail, 0)) if tail.startswith("(") else [])
+        classes = class_bodies(text)
+        if class_name not in classes:
+            raise ValueError(f"{factory}: command class {class_name} has no definition")
+        body = classes[class_name][0]
+        header = re.search(
+            rf"\b{class_name}\s*\(([^)]*)\)\s*(?::\s*([^{{]*?))?\s*\{{", body)
+        members = {}
+        if header:
+            names = [
+                re.findall(r"\w+", parameter)[-1]
+                for parameter in _split_arguments(header.group(1)) if parameter.strip()]
+            literals = {}
+            local = {}
+            for name, value in zip(names, constructor_arguments):
+                if value.startswith('"'):
+                    literals[name] = _decode_rc_string(value[1:-1])
+                elif value in environment:
+                    local[name] = environment[value]
+            for member, source in re.findall(r"(\w+)\s*\(\s*(\w+)\s*\)", header.group(2) or ""):
+                if source in literals:
+                    members[member] = literals[source]
+            opening = body.find("{", header.end() - 1)
+            constructor = body[opening + 1:matching_brace(body, opening)]
+            for member, template, name, offset in re.findall(
+                    r'snprintf\s*\(\s*(\w+)\s*,[^,]+,\s*"((?:[^"\\]|\\.)*)"\s*,\s*(\w+)'
+                    r"(?:\s*\+\s*(\d+))?\s*\)", constructor):
+                if name in local:
+                    members[member] = _decode_rc_string(template) % (
+                        local[name] + int(offset or 0))
+        return class_name, body, path, members
+    raise ValueError(f"command factory {factory} has no definition")
 
 
 def _registrations(text, function):
     stripped = extract_engine.strip_comments(text)
     opening, closing, _ = function_span(stripped, function)
     body = stripped[opening + 1:closing]
+    # A counted loop that registers one command per number is the same as one
+    # registration for each value, so expand it before reading the registrations.
+    body = re.sub(
+        r"for\s*\(\s*int\s+(\w+)\s*=\s*0\s*;\s*\1\s*<\s*(\d+)\s*;\s*\1\s*\+\+\s*\)\s*\{\s*"
+        r"(\w+)\[\1\]\s*=\s*new\s+(\w+CommandClass)\s*\(\s*\1\s*\+\s*(\d+)\s*\)\s*;\s*"
+        r"AllCommands\.Add\s*\(\s*\3\[\1\]\s*\)\s*;\s*\}",
+        lambda loop: "".join(
+            f"AllCommands.Add(new {loop.group(4)}({number + int(loop.group(5))}));"
+            for number in range(int(loop.group(2)))),
+        body)
+    body = re.sub(
+        r"for\s*\(\s*int\s+(\w+)\s*=\s*0\s*;\s*\1\s*<\s*(\w+)\s*;\s*\1\s*\+\+\s*\)\s*\{\s*"
+        r"(\w+)\[\1\]\s*=\s*(\w+)\s*\(\s*\1\s*\)\s*;\s*"
+        r"AllCommands\.Add\s*\(\s*\3\[\1\]\s*\)\s*;\s*\}",
+        lambda loop: "".join(
+            f"AllCommands.Add({loop.group(4)}({number}));"
+            for number in range(_constant(loop.group(2)))),
+        body)
     aliases = {}
     for match in re.finditer(
             r"(?:CommandClass\s*\*|CommandClass\s+const\s*\*)\s*(\w+)\s*=\s*"
             r"new\s+(\w+CommandClass)\s*(?:\(([^;()]*)\))?\s*;", body):
         aliases[match.group(1)] = (match.group(2), (match.group(3) or "").strip() or None)
 
+    factories = {}
+    for match in re.finditer(
+            r"(?:CommandClass\s*\*|CommandClass\s+const\s*\*)\s*(\w+)\s*=\s*"
+            r"(\w+)\s*\(([^;()]*)\)\s*;", body):
+        factories[match.group(1)] = (match.group(2), match.group(3).strip())
+
     records = []
     for match in re.finditer(r"AllCommands\.Add\s*\(\s*([^;]+?)\s*\)\s*;", body):
         argument = match.group(1).strip()
         direct = re.fullmatch(r"new\s+(\w+CommandClass)\s*(?:\(([^()]*)\))?", argument)
+        called = re.fullmatch(r"(\w+)\s*\(([^()]*)\)", argument)
+        factory = None
+        if argument in factories:
+            factory = factories[argument]
+        elif called and not direct:
+            factory = (called.group(1), called.group(2).strip())
+        if factory:
+            records.append({"class": None, "parameter": None, "alias": argument,
+                            "factory": factory[0], "arguments": factory[1]})
+            continue
         if direct:
             class_name, parameter = direct.group(1), (direct.group(2) or "").strip() or None
         elif argument in aliases:
@@ -218,21 +374,33 @@ def registered_commands(init_text=None, language_text=None):
     classes = class_bodies(stripped)
     records = []
     for registration in _registrations(raw, "Init_Commands"):
-        class_name = registration["class"]
-        if class_name not in classes:
-            raise ValueError(f"registered command class {class_name} has no definition")
-        body, class_position = classes[class_name]
-        parameter = registration["parameter"]
+        members = None
+        source = "code/init.cpp"
+        if registration.get("factory"):
+            class_name, body, path, members = _factory_command(
+                registration["factory"], registration["arguments"])
+            source = "code/" + path.relative_to(CODE).as_posix()
+            parameter = None
+        else:
+            class_name = registration["class"]
+            if class_name not in classes:
+                raise ValueError(f"registered command class {class_name} has no definition")
+            body, class_position = classes[class_name]
+            parameter = registration["parameter"]
         team = None
         if parameter is not None:
             if not parameter.isdigit():
                 raise ValueError(f"{class_name}: unsupported constructor argument {parameter!r}")
             team = int(parameter)
-        identifier = _method_text(class_name, body, "Get_Unique_Name", resources, team)
+        identifier = _method_text(
+            class_name, body, "Get_Unique_Name", resources, team, members=members)
         title = _method_text(
-            class_name, body, "Get_Display_Name", resources, team, fallback=identifier)
-        category = _method_text(class_name, body, "Get_Category", resources, team)
-        description = _method_text(class_name, body, "Get_Description", resources, team)
+            class_name, body, "Get_Display_Name", resources, team, fallback=identifier,
+            members=members)
+        category = _method_text(
+            class_name, body, "Get_Category", resources, team, members=members)
+        description = _method_text(
+            class_name, body, "Get_Description", resources, team, members=members)
         records.append({
             "id": identifier,
             "route_id": route_id(identifier),
@@ -245,7 +413,7 @@ def registered_commands(init_text=None, language_text=None):
                 "builds": list(ALL_BUILDS),
             },
             "_provenance": {
-                "source": "code/init.cpp",
+                "source": source,
                 "class": class_name,
                 "guard": None,
             },

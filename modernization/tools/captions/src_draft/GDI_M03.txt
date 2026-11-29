@@ -1,0 +1,16 @@
+# GDI_M03  (38.7s)  sources: MOVIES01/GDI_M03.VQA
+0.88 3.10 | | Forward Scout reporting in North of Sector 9.
+3.70 7.20 | | No sign of Vega and his men, but they've found something.
+9.33 10.87 | | I've never seen anything like it, sir.
+11.37 13.65 | | It's easily the size of one of our carriers, but...
+13.65 14.57 | | But what?
+#     alt large_clips_f: but... But what?
+#     alt large_novad_f: but... But what?
+14.95 16.75 | | I don't think humans made this, sir.
+17.97 18.87 | | Hold back, soldier.
+#     alt large_novad_f: Pull back, soldier!
+19.41 20.77 | | We're closing in on the site now.
+22.07 26.91 | | What's that recon tell us? Nod forces have been detected six miles west of the site.
+27.25 30.53 | | It may be a possible staging area for Vega's troops.
+30.73 34.87 | | If we take the staging base out first, it'll be a hell of a lot easier to get to the crash site.
+35.47 37.09 | | Ava, do you think they can hold out that long?

@@ -1,0 +1,2 @@
+# CAP_TRAT  (14.0s)  sources: MOVIES02/CAP_TRAT.VQA
+# dropped (hallucination): 3.72 13.98 Thank you for watching and see you in the next video!

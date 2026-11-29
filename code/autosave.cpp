@@ -9,6 +9,7 @@
 
 #include "autosave.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -30,7 +31,25 @@ void AutosaveClass::Seed_Slots(int campaign, int skirmish)
 void AutosaveClass::Schedule(int frame)
 {
 	NextFrame = IntervalFrames > 0 ? frame + IntervalFrames : -1;
+	RealElapsedMs = 0;
+	HasLastReal = false;
 	IsArmed = false;
+}
+
+
+void AutosaveClass::Tick_Real(unsigned long long now_ms)
+{
+	if (HasLastReal && now_ms > LastRealMs) {
+		RealElapsedMs += std::min(now_ms - LastRealMs, MAX_STEP_MS);
+	}
+	LastRealMs = now_ms;
+	HasLastReal = true;
+}
+
+
+bool AutosaveClass::Is_Real_Due(void) const
+{
+	return(!IsArmed && IntervalFrames > 0 && (long long)RealElapsedMs >= Interval_Ms());
 }
 
 

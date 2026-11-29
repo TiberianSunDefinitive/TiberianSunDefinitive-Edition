@@ -53,29 +53,71 @@
 #include "bullet.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "cheats.h"
 #include "crc.h"
 #include "data.h"
+#include "dbgprint.h"
 #include "globals.h"
 #include "house.h"
 #include "incdec.h"
 #include "infantry.h"
 #include "infatype.h"
+#include "aircraft.h"
+#include "anim.h"
+#include "foot.h"
+#include "techtype.h"
 #include "inline.h"
+#include "ion.h"
 #include "ionblast.h"
 #include "language/language.h"
 #include "mouse.h"
+#include "rangering.h"
+#include "rulegate.h"
+#include "supercost.h"
 #include "rules.h"
 #include "savestream.h"
+#include "scenario.h"
 #include "sun.h"
 #include "suprtype.h"
 #include "swizzle.h"
 #include "tracker.h"
 #include "unit.h"
+#include "unitchatter.h"
 #include "vector.h"
+#include "voc.h"
 #include "vox.h"
 #include "weapon.h"
 
 #include <algorithm>
+#include <climits>
+
+
+/// <summary>
+/// The line spoken when a weapon turns ready: its RechargeVoice=, or the Definitive Edition line
+/// for a Hunter-Seeker, which the original rules leave silent.
+/// </summary>
+static VoxType Ready_Voice(SuperWeaponTypeClass const * type)
+{
+	if (type->VoxRecharge == VOX_NONE && type->Type == SUPER_HUNTER_SEEKER) {
+		return(VOX_HUNTER_SEEKER_READY);
+	}
+	return(type->VoxRecharge);
+}
+
+
+/// <summary>
+/// Speaks a warning about a house's super weapon to the local player when that house is a rival
+/// (or to an observer), as the original missile launch warning is spoken. Presentation only.
+/// </summary>
+static void Speak_To_Rivals(SuperWeaponTypeClass const * type, HouseClass const * house, VoxType voice)
+{
+	if (type != NULL && !type->Shows_In_Alert_List()) {
+		return;
+	}
+	if (PlayerPtr != NULL && house != PlayerPtr && (PlayerPtr->IsObserver || !PlayerPtr->Is_Ally(house))) {
+		Speak(voice);
+	}
+}
 
 
 /// <summary>
@@ -225,6 +267,19 @@ bool SuperClass::Enable(bool onetime, bool player, bool quiet)
 		}
 		if (IsOneTime) Forced_Charge(player);
 		if (quiet) Suspend(true);
+		if (!onetime && Frame > 2) {
+			VoxType charging = VOX_NONE;
+			switch (Class->Type) {
+				case SUPER_ION_CANNON: charging = VOX_ENEMY_ION_CHARGING; break;
+				case SUPER_MULTI_MISSILE: charging = VOX_ENEMY_CLUSTER_CHARGING; break;
+				case SUPER_CHEM_MISSILE: charging = VOX_ENEMY_CHEM_CHARGING; break;
+				case SUPER_EM_PULSE: charging = VOX_ENEMY_EMP_CHARGING; break;
+				default: break;
+			}
+			if (charging != VOX_NONE) {
+				Speak_To_Rivals(Class, House, charging);
+			}
+		}
 		return(retval);
 	}
 	return(false);
@@ -347,6 +402,32 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
 	}
 
 	if (Control.Is_Active() && IsPresent && IsReady) {
+		// An order sent just before a storm broke: nothing is spent and the charge stays.
+		if (Is_Storm_Bound()) {
+			if (player) {
+				DebugString("Support power %s of %s at %d,%d refused: ion storm\n", Class->Name(), (char const *)House->IniName, (int)cell.X, (int)cell.Y);
+				Map.IsTargettingMode = SUPER_NONE;
+				if (Class->Type != SUPER_RADAR_SCAN && Is_Original_Voice_Present(VOX_00_N072)) {
+					Speak(VOX_00_N072);
+				}
+			}
+			return(false);
+		}
+		// The refusal for a lack of credits is the simulation's own, so a modified client cannot fire for free.
+		if ((Class->IsSupportPower && !Class->Is_Valid_Target(cell, NULL, House)) || Is_Unaffordable()) {
+			if (player) {
+				DebugString("Support power %s of %s at %d,%d refused: %s\n", Class->Name(), (char const *)House->IniName,
+					(int)cell.X, (int)cell.Y, Is_Unaffordable() ? "not enough money" : "target not valid");
+				Map.IsTargettingMode = SUPER_NONE;
+				if (Is_Unaffordable()) {
+					Speak(VOX_NO_CASH);
+				}
+			}
+			return(false);
+		}
+		if (Class->Cost > 0) {
+			House->Spend_Money(Class->Cost);
+		}
 		Place(cell, player);
 		IsReady = false;
 		if (IsOneTime) {
@@ -361,6 +442,9 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
 				Recharge(player);
 			}
 		}
+	} else if (player && Class->IsSupportPower) {	// A computer house asks again every pass while its power is on hold.
+		DebugString("Support power %s of %s at %d,%d refused: not ready (present %d, ready %d, timer running %d)\n", Class->Name(),
+			(char const *)House->IniName, (int)cell.X, (int)cell.Y, (int)IsPresent, (int)IsReady, (int)Control.Is_Active());
 	}
 	return(false);
 }
@@ -386,6 +470,22 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
  *=============================================================================================*/
 bool SuperClass::AI(bool player)
 {
+	/*
+	 * Manifest Destiny (cheats.h): a running charge finishes at once and a running Firestorm
+	 * never drains. The structure and its power are still needed.
+	 */
+	if (IsPresent && !IsSuspended && Control.Is_Active() && Cheats::Is_On(House, CHEAT_MANIFEST_DESTINY)) {
+		if (!Class->UseChargeDrain) {
+			if (!IsReady) {
+				Control = 0;
+			}
+		} else if (ChargeDrainState == CHARGING) {
+			Control = 0;
+		} else if (ChargeDrainState == FIRESTORM_ON) {
+			Control = Class->RechargeTime * Rule->ChargeToDrainRatio;
+		}
+	}
+
 	if (IsPresent && (!IsReady || Class->UseChargeDrain) && !IsSuspended) {
 		if (!Control.Is_Active()) {
 			if (OldStage != -1) {
@@ -400,14 +500,18 @@ bool SuperClass::AI(bool player)
 						Deactivate_Firestorm(0, player);
 						Control = Class->RechargeTime;
 					} else {
+						bool was_ready = (ChargeDrainState == READY);
 						ChargeDrainState = READY;
 						IsReady = true;
+						if (player && !was_ready) {
+							Speak(Class->VoxRecharge);
+						}
 					}
 					return(true);
 				} else {
 					IsReady = true;
 					if (player) {
-						Speak(Class->VoxRecharge);
+						Speak(Ready_Voice(Class));
 					}
 					return(true);
 				}
@@ -481,6 +585,14 @@ int SuperClass::Anim_Stage(void) const
  *=============================================================================================*/
 void SuperClass::Impatient_Click(void) const
 {
+	if (IsReady && Is_Storm_Bound()) {
+		// EVA: "Air power will be ineffective during ion storms". CABAL has no such line, and a line
+		// missing from the archive would still hold the speech queue for a moment.
+		if (Class->Type != SUPER_RADAR_SCAN && Is_Original_Voice_Present(VOX_00_N072)) {
+			Speak(VOX_00_N072);
+		}
+		return;
+	}
 	if (!Control.Is_Active()) {
 		Speak(Class->VoxSuspend);
 	} else {
@@ -514,7 +626,7 @@ void SuperClass::Forced_Charge(bool player)
 		Control = 0;
 //		IsSuspended = false;
 		if (player) {
-			Speak(Class->VoxRecharge);
+			Speak(Ready_Voice(Class));
 		}
 		if (Class->UseChargeDrain) {
 			ChargeDrainState = READY;
@@ -555,12 +667,18 @@ char const * SuperClass::State_String(void) const
 					return(NULL);
 			}
 		}
+		if (IsReady && !Is_Storm_Bound() && Is_Unaffordable()) {
+			return("Insufficient funds");
+		}
 		if (Class->Type == SUPER_HUNTER_SEEKER) {
 			if (IsReady) {
 				return(Fetch_String(TXT_RELEASE_THE_HOUNDS));
 			} else {
 				return(NULL);
 			}
+		}
+		if (IsReady && Is_Storm_Bound()) {
+			return("Ion storm");
 		}
 		if (IsReady) {
 			return(Fetch_String(TXT_READY));
@@ -585,9 +703,458 @@ bool SuperClass::Can_Place(void) const
 		if (Class->UseChargeDrain) {
 			return(ChargeDrainState != CHARGING ? true : false);
 		}
-		return(IsReady);
+		return(IsReady && !Is_Storm_Bound());
 	}
 	return(false);
+}
+
+
+/// <summary>
+/// Does firing this power cost more credits than its owner has? Reads the owner's money, so an
+/// observer sees the owner's state. Discharged refuses an unaffordable order on every peer.
+/// </summary>
+bool SuperClass::Is_Unaffordable(void) const
+{
+	return(Class != NULL && House != NULL && Super_Unaffordable(Class->Cost, House->Available_Money()));
+}
+
+
+/// <summary>
+/// Is this support power held by an ion storm? Outside the campaign the Definitive rules hold an air
+/// raid or a seeding run (its aircraft would fall) and the radar scan (the radar is down) while a
+/// storm rages. A drop by dropship or by tunnelling transport still comes (fly.cpp). Reads the saved
+/// storm flag and the session only, so every peer agrees.
+/// </summary>
+bool SuperClass::Is_Storm_Bound(void) const
+{
+	if (Class == NULL || !Class->IsSupportPower || !RuleGate::Ion_Storm_Rules() || !IonStormClass::Is_Ion_Storm_Active()) {
+		return(false);
+	}
+	if (Class->Type == SUPER_RADAR_SCAN) {
+		return(true);
+	}
+	if (!Support_Arrives_From_Edge(Class)) {
+		return(false);
+	}
+	TechnoTypeClass const * craft = (Class->Type == SUPER_SUPPORT_DROP) ? Class->Transport : Class->Aircraft;
+	return(craft != NULL && !craft->IsHunterSeeker && !craft->IsDropship);
+}
+
+
+// A cell just past the map's edge on the side nearest the given one, along the line out from the middle.
+static Cell Support_Entry_Cell(Cell const & from)
+{
+	Cell middle(Map.MapRect.X + Map.MapRect.Width / 2, Map.MapRect.Y + Map.MapRect.Height / 2);
+	int dx = from.X - middle.X;
+	int dy = from.Y - middle.Y;
+	if (dx == 0 && dy == 0) {
+		dy = -1;
+	}
+	int const length = std::max(abs(dx), abs(dy));
+	Cell last = from;
+	int beyond = 0;
+	for (int step = 1; step < 1024; step++) {
+		Cell cell(from.X + dx * step / length, from.Y + dy * step / length);
+		if (!Map.In_Radar(cell)) {
+			break;
+		}
+		last = cell;
+		if (!Map.In_Local_Radar(cell) && ++beyond >= 3) {
+			break;
+		}
+	}
+	return(last);
+}
+
+
+// The nearest empty cell to the target that a transport can set down on, or CELL_NONE.
+static Cell Support_Landing_Cell(Cell const & want)
+{
+	for (int radius = 0; radius <= 8; radius++) {
+		for (int dy = -radius; dy <= radius; dy++) {
+			for (int dx = -radius; dx <= radius; dx++) {
+				if (std::max(abs(dx), abs(dy)) != radius) continue;
+				Cell cell(want.X + dx, want.Y + dy);
+				if (Map.In_Local_Radar(cell) && Map[cell].Cell_Occupier() == NULL && Map[cell].Is_Clear_To_Move(SPEED_TRACK, false, false)) {
+					return(cell);
+				}
+			}
+		}
+	}
+	return(CELL_NONE);
+}
+
+
+// Frames a borrowed support unit may spend at rest with no destination before it is removed.
+static int const SUPPORT_IDLE_LIMIT = TICKS_PER_SECOND * 60;
+
+
+/// <summary>
+/// Is this a unit a support power lent its owner (a raid or seeding aircraft, a drop transport)?
+/// </summary>
+bool SuperClass::Is_Support_Loaner(FootClass const * foot)
+{
+	return(foot != NULL && foot->IsALoaner && foot->Team == NULL && SuperWeaponTypeClass::Is_Support_Aircraft(foot->TClass));
+}
+
+
+/// <summary>
+/// Fetches a cell past the map's edge on the side nearest the given cell, where a support
+/// unit enters and leaves. On a map with no margin on that side the cell is inside the map.
+/// </summary>
+Cell SuperClass::Support_Exit_Cell(Cell const & from)
+{
+	return(Support_Entry_Cell(from));
+}
+
+
+/// <summary>
+/// Fetches the cell that stands for a house's side of the map: its start waypoint, else its
+/// first Construction Yard (in the order of the structure list), else the fallback cell.
+/// </summary>
+Cell SuperClass::Start_Side_Cell(HouseClass const * house, Cell const & fallback)
+{
+	if (house == NULL) {
+		return(fallback);
+	}
+	if (house->SpawnWaypoint >= 0) {
+		Cell const start = Scen->Get_Waypoint_Cell((WAYPOINT)house->SpawnWaypoint);
+		if (start != CELL_NONE) {
+			return(start);
+		}
+	}
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass const * building = Buildings[index];
+		if (building != NULL && building->House == house && building->Class->IsConstructionYard && !building->IsInLimbo && building->Strength > 0) {
+			return(building->Center_Coord().As_Cell());
+		}
+	}
+	return(fallback);
+}
+
+
+/// <summary>
+/// Fetches the cell where a support power's craft enter the map when the house aims the power at
+/// the target: past the edge on the house's start side (Start_Side_Arrivals), else past the edge
+/// nearest the target. Reads synced state only, so the display may call it every frame.
+/// </summary>
+Cell SuperClass::Support_Arrival_Cell(HouseClass const * house, Cell const & target)
+{
+	if (!RuleGate::Start_Side_Arrivals()) {
+		return(Support_Entry_Cell(target));
+	}
+	return(Support_Entry_Cell(Start_Side_Cell(house, target)));
+}
+
+
+/// <summary>
+/// Do this power's units fly in from the map edge (an air raid, a seeding run, a drop by aircraft)?
+/// A drop by a tunnelling transport surfaces at the target and has no entry cell.
+/// </summary>
+bool SuperClass::Support_Arrives_From_Edge(SuperWeaponTypeClass const * type)
+{
+	if (type == NULL) {
+		return(false);
+	}
+	switch (type->Type) {
+		case SUPER_AIR_RAID:
+		case SUPER_SEED_TIBERIUM:
+			return(type->Aircraft != NULL && type->Aircraft->RTTI == RTTI_AIRCRAFTTYPE);
+		case SUPER_SUPPORT_DROP:
+			return(type->Transport != NULL && type->Transport->RTTI == RTTI_AIRCRAFTTYPE);
+		default:
+			return(false);
+	}
+}
+
+
+// The power sends its transport not recruitable, which tells it from the Drop-mode and Horde ships.
+static bool Is_Support_Dropship(ObjectClass const * object)
+{
+	if (!RuleGate::Support_Dropship_Targetable() || object == NULL || !object->Is_Foot()) {
+		return(false);
+	}
+	FootClass const * foot = (FootClass const *)object;
+	return(foot->TClass->IsDropship && !foot->IsTeamRecruitable && !foot->IsAutocreateRecruitable && SuperClass::Is_Support_Loaner(foot));
+}
+
+
+/// <summary>
+/// Is this a flying dropship a support power sent (Support_Dropship_Targetable makes it a legal
+/// target)? On the ground it is not: there it is shielded (Is_Shielded_Dropship).
+/// </summary>
+bool SuperClass::Is_Borrowed_Dropship(ObjectClass const * object)
+{
+	return(Is_Support_Dropship(object) && object->In_Air());
+}
+
+
+/// <summary>
+/// Is this a support power's dropship standing on the ground (landed and unloading, or not yet
+/// lifted off)? It then takes no damage and is no legal target.
+/// </summary>
+bool SuperClass::Is_Shielded_Dropship(ObjectClass const * object)
+{
+	return(Is_Support_Dropship(object) && !object->In_Air());
+}
+
+
+/// <summary>
+/// Removes a borrowed support unit that has had nothing to do for SUPPORT_IDLE_LIMIT frames, so
+/// that none can stay on the map for good. A transport that still holds cargo is never removed:
+/// it is put back to unloading. Call once per frame from the unit's AI.
+/// </summary>
+/// <returns>bool; Was the unit removed? If so, the caller must stop processing it.</returns>
+bool SuperClass::Support_Loaner_AI(FootClass * foot)
+{
+	if (!Is_Support_Loaner(foot) || foot->IsInLimbo || !foot->IsActive || foot->Strength <= 0) {
+		return(false);
+	}
+
+	// Is_Moving is an aircraft's intent and stays set while it hovers, so only real motion counts.
+	if (foot->NavCom != NULL || foot->Locomotion->Is_Moving_Now()) {
+		foot->IdleTimer = SUPPORT_IDLE_LIMIT;
+		return(false);
+	}
+	if (foot->IdleTimer != 0) {
+		return(false);
+	}
+
+	// The idle handling of a loaner with cargo and no team is to unload.
+	if (foot->Cargo.Is_Something_Attached()) {
+		foot->IdleTimer = SUPPORT_IDLE_LIMIT;
+		foot->Enter_Idle_Mode();
+		return(false);
+	}
+	foot->Stun();
+	foot->Delete_Me();
+	return(true);
+}
+
+
+// The enemy object a raid strikes inside the area: the structure nearest the centre, else the
+// ground vehicle or infantry nearest it; NULL when the area holds no enemy. Cells are scanned in
+// a fixed order, so every machine picks the same object.
+static TechnoClass * Support_Area_Target(Cell const & centre, int radius, HouseClass const * house)
+{
+	TechnoClass * best = NULL;
+	int bestscore = INT_MAX;
+	for (int dy = -radius; dy <= radius; dy++) {
+		for (int dx = -radius; dx <= radius; dx++) {
+			int const distance = dx * dx + dy * dy;
+			Cell const cell(centre.X + dx, centre.Y + dy);
+			if (distance > radius * radius || !Map.In_Local_Radar(cell)) continue;
+			for (ObjectClass * object = Map[cell].Cell_Occupier(); object != NULL; object = object->Next) {
+				if (!object->Is_Techno()) continue;
+				TechnoClass * techno = (TechnoClass *)object;
+				if (!SuperWeaponTypeClass::Is_Raid_Target(techno, house, distance == 0)) continue;
+				int const score = distance + (techno->RTTI == RTTI_BUILDING ? 0 : 1000);
+				if (score < bestscore) {
+					bestscore = score;
+					best = techno;
+				}
+			}
+		}
+	}
+	return(best);
+}
+
+
+/// <summary>
+/// Fetches what a support power's aircraft strikes next when its target is gone and it still
+/// has ammunition: for a raid the enemy nearest the centre of the area it was sent to, else the
+/// centre cell itself; NULL when the craft is not a support aircraft sent at an area.
+/// </summary>
+AbstractClass * SuperClass::Support_Next_Target(FootClass const * foot)
+{
+	if (!Is_Support_Loaner(foot) || foot->ArchiveTarget == NULL || foot->ArchiveTarget->RTTI != RTTI_CELL) {
+		return(NULL);
+	}
+	SuperWeaponTypeClass const * power = SuperWeaponTypeClass::Support_Power_Of(foot->TClass);
+	if (power == NULL || power->Aircraft != foot->TClass) {
+		return(NULL);
+	}
+	CellClass * centre = (CellClass *)foot->ArchiveTarget;
+	if (power->Type == SUPER_AIR_RAID) {
+		TechnoClass * enemy = Support_Area_Target(centre->Fetch_CellID(), power->Area_Radius(foot->House), foot->House);
+		if (enemy != NULL) {
+			return(enemy);
+		}
+	}
+	return(centre);
+}
+
+
+/// <summary>
+/// Sends this support power's aircraft in from the map edge nearest the target.
+/// They are loaners: once out of ammunition they fly back off the map and are deleted.
+/// </summary>
+/// <param name="target">The structure or cell the aircraft are to attack.</param>
+void SuperClass::Launch_Support_Aircraft(Cell const & cell, AbstractClass * target) const
+{
+	if (Class->Aircraft == NULL || Class->Aircraft->RTTI != RTTI_AIRCRAFTTYPE || target == NULL) {
+		return;
+	}
+	Cell const entry = Support_Arrival_Cell(House, cell);
+	double const strength = Class->Strength_Percent(House) / 100.0;
+	for (int index = 0; index < Class->AircraftCount; index++) {
+		ScenarioInit++;
+		AircraftClass * craft = (AircraftClass *)Class->Aircraft->Create_One_Of(House);
+		ScenarioInit--;
+		if (craft == NULL) {
+			return;
+		}
+		craft->IsALoaner = true;
+		craft->IdleTimer = SUPPORT_IDLE_LIMIT;
+		craft->ArchiveTarget = &Map[cell];
+		craft->FirepowerBias *= strength;
+		ScenarioInit++;
+		bool const placed = craft->Unlimbo(Coord(Adjacent_Cell(entry, FacingType(index % FACING_COUNT))), DIR_N);
+		ScenarioInit--;
+		if (!placed) {
+			delete craft;
+			continue;
+		}
+		craft->Assign_Mission(MISSION_ATTACK);
+		craft->Assign_Target(target);
+		craft->Commence();
+	}
+}
+
+
+/// <summary>
+/// Delivers this support power's transport and its payload to the target.
+/// An aircraft transport flies in from the map edge, lands near the target and unloads,
+/// then flies off. A tunnelling transport rises out of the ground at the target, unloads,
+/// and drives off the map underground. Both are loaners, so they leave once empty.
+/// </summary>
+/// <returns>bool; Was the transport sent?</returns>
+bool SuperClass::Launch_Support_Transport(Cell const & cell) const
+{
+	TechnoTypeClass const * type = Class->Transport;
+	if (type == NULL) {
+		return(false);
+	}
+	Cell const landing = Support_Landing_Cell(cell);
+	if (landing == CELL_NONE) {
+		return(false);
+	}
+
+	ScenarioInit++;
+	FootClass * transport = (FootClass *)type->Create_One_Of(House);
+	ScenarioInit--;
+	if (transport == NULL) {
+		return(false);
+	}
+	transport->IsALoaner = true;
+	transport->IdleTimer = SUPPORT_IDLE_LIMIT;
+
+	// A computer's team that recruited it while it arrives would keep it: in a team it neither leaves nor is removed.
+	transport->IsTeamRecruitable = false;
+	transport->IsAutocreateRecruitable = false;
+
+	// The hold is a stack: loaded last to first so they leave in the listed order.
+	double const strength = Class->Strength_Percent(House) / 100.0;
+	for (int index = Class->Payload.Count() - 1; index >= 0; index--) {
+		ScenarioInit++;
+		FootClass * passenger = (FootClass *)Class->Payload[index]->Create_One_Of(House);
+		ScenarioInit--;
+		if (passenger == NULL) {
+			continue;
+		}
+		passenger->FirepowerBias *= strength;
+		passenger->ArmorBias *= strength;
+		transport->Cargo.Attach(passenger);
+		passenger->IsInTransport = true;
+	}
+
+	bool placed = false;
+	if (type->RTTI == RTTI_AIRCRAFTTYPE) {
+		Cell const entry = Support_Arrival_Cell(House, landing);
+		ScenarioInit++;
+		placed = transport->Unlimbo(Coord(entry), DIR_N);
+		ScenarioInit--;
+		if (placed) {
+			transport->Assign_Mission(MISSION_MOVE);
+			transport->Assign_Destination(&Map[landing]);
+			transport->Commence();
+		}
+	} else {
+		Coord coord = Map[landing].Cell_Coord() - Coord(0, 0, 400);
+		ScenarioInit++;
+		placed = transport->Unlimbo(coord, DIR_S);
+		ScenarioInit--;
+		if (placed) {
+			transport->PositionCoord += Coord(0, 0, -CELL_LEPTON - transport->Height);
+			transport->Assign_Destination(&Map[landing]);
+			transport->Set_Speed(1);
+			transport->Locomotion->Move_To(landing.As_Coord());
+			transport->Assign_Mission(MISSION_MOVE);
+			transport->Commence();
+			new AnimClass(Rule->Dig, Map[landing].Cell_Coord());
+		}
+	}
+	if (!placed) {
+		delete transport;
+	}
+	return(placed);
+}
+
+
+/*
+ * Where the house's Ion Cannon really strikes: the first of its Upgrade Centers whose Ion Cannon a
+ * spy has hijacked (BuildingClass::IsIonHijacked), in building list order, which the strike uses
+ * up; otherwise the aimed cell.
+ */
+static Cell Ion_Hijack_Strike(HouseClass const * house, Cell const & aimed)
+{
+	if (!RuleGate::Spy_Ion_Hijack()) {
+		return(aimed);
+	}
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass * building = Buildings[index];
+		if (building != NULL && building->IsIonHijacked && building->House == house && building->IsActive
+			&& !building->IsInLimbo && building->Strength > 0) {
+			building->IsIonHijacked = false;
+			return(building->Center_Coord().As_Cell());
+		}
+	}
+	return(aimed);
+}
+
+
+// The local player's unmapped cells around a scan target, for the debug log only (the box covers the height shift).
+static int Radar_Scan_Unmapped(Cell const & cell, int radius)
+{
+	int count = 0;
+	int const reach = radius + 3;
+	for (int dy = -reach; dy <= reach; dy++) {
+		for (int dx = -reach; dx <= reach; dx++) {
+			Cell const spot(cell.X + dx, cell.Y + dy);
+			if (Map.In_Local_Radar(spot, true) && !Map[spot].IsMapped) {
+				count++;
+			}
+		}
+	}
+	return(count);
+}
+
+
+// Plays a support power's sounds as it fires; presentation only, so it reads the local player.
+static void Support_Sounds(SuperWeaponTypeClass const * type, HouseClass const * house, Cell const & cell)
+{
+	Coord coord = cell.As_Coord();
+	coord.Z = Map.Get_Height_GL(coord);
+	bool const own = house == PlayerPtr;
+	if (own && type->LaunchSound != VOC_NONE) {
+		Sound_Effect(type->LaunchSound);
+	}
+	if (type->ArriveSound != VOC_NONE) {
+		Sound_Effect(type->ArriveSound, coord);
+	}
+	if (own && type->EffectSound != VOC_NONE && type->Type == SUPER_RADAR_SCAN) {
+		Sound_Effect(type->EffectSound, coord);
+	}
 }
 
 
@@ -605,8 +1172,66 @@ bool SuperClass::Can_Place(void) const
 void SuperClass::Place(Cell const & cell, bool player)
 {
 	switch (Class->Type) {
+		case SUPER_SUPPORT_DROP:
+			if (Launch_Support_Transport(cell)) {
+				Support_Sounds(Class, House, cell);
+				if (player) {
+					Speak(VOX_REINFORCEMENTS);
+				}
+			}
+			if (player) {
+				Map.IsTargettingMode = SUPER_NONE;
+			}
+			House->IsRecalcNeeded = true;
+			break;
+
+		case SUPER_AIR_RAID: {
+			AbstractClass * target = Support_Area_Target(cell, Class->Area_Radius(House), House);
+			Launch_Support_Aircraft(cell, target != NULL ? target : (AbstractClass *)&Map[cell]);
+			Support_Sounds(Class, House, cell);
+			UnitChatter::Bombing_Run(House);
+			if (player) {
+				Map.IsTargettingMode = SUPER_NONE;
+			}
+			House->IsRecalcNeeded = true;
+			break;
+		}
+
+		case SUPER_SEED_TIBERIUM:
+			Launch_Support_Aircraft(cell, &Map[cell]);
+			Support_Sounds(Class, House, cell);
+			if (player) {
+				Map.IsTargettingMode = SUPER_NONE;
+			}
+			House->IsRecalcNeeded = true;
+			break;
+
+		case SUPER_RADAR_SCAN: {
+			Coord coord = cell.As_Coord();
+			coord.Z = Map.Get_Height_GL(coord);
+			int const reveal = Class->Area_Radius(House);
+			bool const maps = RuleGate::Radar_Scan_Maps_Shroud();
+			int const unmapped = Radar_Scan_Unmapped(cell, reveal);
+			if (maps) {
+				Map.Sight_From(coord, reveal, House, false, false, false, false);
+			} else {
+				Map.Sight_From(coord, reveal, House, false, false, true);
+			}
+			DebugString("Radar scan: %s (%s) at %d,%d radius %d, maps shroud %s, local player's cells newly mapped %d\n",
+				(char const *)House->IniName, Class->Name(), (int)cell.X, (int)cell.Y, reveal, maps ? "yes" : "no",
+				unmapped - Radar_Scan_Unmapped(cell, reveal));
+			Support_Sounds(Class, House, cell);
+			RangeRing_Note_Scan(cell, reveal, House);
+			if (player) {
+				Map.IsTargettingMode = SUPER_NONE;
+			}
+			House->IsRecalcNeeded = true;
+			break;
+		}
+
 		case SUPER_DROP_PODS:
 			Drop_Pods(cell);
+			Speak_To_Rivals(Class, House, VOX_ENEMY_DROPPODS_INCOMING);
 			if (player) {
 				Map.IsTargettingMode = SUPER_NONE;
 			}
@@ -615,13 +1240,15 @@ void SuperClass::Place(Cell const & cell, bool player)
 
 		case SUPER_ION_CANNON:
 			if (IsReady) {
-				Coord coord = cell.As_Coord(LEVEL_LEPTON_H * Map[cell].Height);
+				Cell const strike = Ion_Hijack_Strike(House, cell);
+				Coord coord = strike.As_Coord(LEVEL_LEPTON_H * Map[strike].Height);
 				if (coord != COORD_NONE) {
 					if (player) {
 						Map.IsTargettingMode = SUPER_NONE;
 					}
 					House->IsRecalcNeeded = true;
-					new IonBlastClass(coord);
+					new IonBlastClass(coord, House->HeapID);
+					Speak_To_Rivals(Class, House, VOX_ENEMY_ION_LAUNCHED);
 				}
 			}
 			break;
@@ -653,6 +1280,7 @@ void SuperClass::Place(Cell const & cell, bool player)
 					launchsite->Assign_Mission(MISSION_MISSILE);
 					launchsite->Commence();
 					House->EMPDest = cell;
+					Speak_To_Rivals(Class, House, VOX_ENEMY_EMP_LAUNCHED);
 				}
 				if (player) {
 					Map.IsTargettingMode = SUPER_NONE;
@@ -663,6 +1291,7 @@ void SuperClass::Place(Cell const & cell, bool player)
 
 		case SUPER_FIRESTORM:
 			House->Activate_Firestorm();
+			Speak_To_Rivals(Class, House, VOX_ENEMY_FIRESTORM_ACTIVE);
 			if (player) {
 				House->IsRecalcNeeded = true;
 				Map.Column[1].IsToRedraw = true;
@@ -693,6 +1322,7 @@ void SuperClass::Place(Cell const & cell, bool player)
 					BulletClass * bullet = Create_Bullet(btype, &Map[start], NULL, wtype->Attack, wtype->WarheadPtr, wtype->MaxSpeed, 100000, false);
 
 					if (bullet) {
+						bullet->Set_Payback_House(House->HeapID);
 						TVelocity3D<double> velocity = TVelocity3D<double>(DIR_E, DIR_N, 100);
 						bullet->Unlimbo(closest, velocity);
 					}
@@ -718,7 +1348,7 @@ void SuperClass::Place(Cell const & cell, bool player)
 								launchsite->Assign_Mission(MISSION_MISSILE);
 								launchsite->Commence();
 								House->NukeDest = cell;
-								launchsite->LastSuperWeaponIndex = Class->Type;
+								launchsite->LastSuperWeaponIndex = Class->HeapID;
 							}
 
 							break;
@@ -760,6 +1390,7 @@ void SuperClass::Place(Cell const & cell, bool player)
 						hs->Locomotion->Acquire_Hunter_Seeker_Target();
 						hs->Assign_Mission(MISSION_ATTACK);
 						hs->Commence();
+						Speak_To_Rivals(Class, House, VOX_ENEMY_HUNTER_LAUNCHED);
 					}
 				}
 			}

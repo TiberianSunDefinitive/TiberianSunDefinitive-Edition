@@ -1,0 +1,135 @@
+# Proofread cue sources. Format per line:  start end | Speaker | text   ## review note
+# Times are seconds from the start of the movie. Blank speaker = none/unknown. Notes after ## go to REVIEW.md.
+
+@@ FSGDIINT
+# Firestorm GDI intro
+0.00 0.96 | EVA | Priority transmission.
+1.32 5.84 | EVA | Eyes only. Dr. Gabriela Boudreau, Director, Daedalus Team.
+6.14 7.86 | EVA | Awaiting security identification.
+9.65 11.11 | Boudreau | EVA, this is Dr. Boudreau.
+11.61 14.95 | Boudreau | Security code Delta Epsilon 4. Access transmission.
+17.88 21.03 | Boudreau | Tratos? Have you any idea what time it is?
+21.64 26.36 | Tratos | Doctor, I'm sorry to waken you, but the Daedalus team must be recalled to the complex at once.
+27.16 29.38 | Tratos | I have made a grievous error.
+33.16 36.26 | Tratos | Gabriela, that creature was Umagon.  ## name heard as "on the card" in one pass, "Umagon" in the other
+37.16 41.08 | Tratos | My original antigen doesn't work, and time is running out.
+41.40 49.84 | Tratos | The creatures here in my sanctuary are the most advanced Tiberian mutations I have seen.
+51.28 56.96 | Tratos | A team has been assembled to retrieve the Tacitus data matrix and deliver it to us.
+58.02 62.14 | Tratos | I want you to be there in Cairo to oversee the operation.
+62.80 65.90 | Tratos | We must have all of Kane's archives.
+67.30 71.89 | Tratos | We must have the Tacitus and Kane's notes to uncover the secret.  ## "notes" heard as "nodes"
+73.74 78.78 | Tratos | Doctor, my time's very short. I need you to pick up where I've left off.
+79.84 81.98 | Tratos | I need you to continue my work.
+88.22 91.74 | | Say again, Southern Cross. You're breaking up. We're under heavy sniper fire.  ## speaker is an unnamed field officer
+92.00 95.40 | | But the data matrix and Kane's archives are ready.
+96.40 96.92 | EVA | Accessing.
+97.74 99.94 | EVA | Video comsat uplink signal lost.  ## "comsat" heard as "comms app" / "commsat"
+100.82 101.34 | EVA | Searching.
+110.72 114.44 | | The package is being loaded. Repeat, the package is being loaded.
+116.57 117.21 | EVA | Accessing.
+117.75 120.21 | EVA | Video comsat uplink signal lost.
+121.09 121.73 | EVA | Searching.
+122.36 124.90 | Cortez | I need that feed now! What the hell is going on?
+125.47 127.77 | EVA | I am unable to sustain a link with Philadelphia.
+128.61 130.07 | EVA | Attempting to reroute signal.
+131.60 133.10 | | We're clear. Five by five.
+133.62 136.92 | | Thanks, Southern Cross. Stand clear for Kodiak dust-off.
+137.28 138.38 | | Watch yourselves, people.
+141.96 144.71 | | Heading 309, north by northwest.
+146.70 150.90 | | Southern Cross, come in. Experiencing increased ion particle activity.
+153.06 157.84 | | What the hell was that? Philadelphia? Anybody? Mayday! Mayday! Mayday!
+160.92 162.42 | EVA | Unable to reestablish contact.
+162.86 163.70 | EVA | Image lost.
+165.72 166.34 | EVA | Stand by.
+167.22 169.90 | EVA | Accessing GDI Command Base, Southern Cross.
+175.62 180.26 | Cortez | Commander, you've been recalled from Operation Lazarus to head up the Firestorm Task Force.
+181.17 185.07 | Cortez | We've got a crisis here. We're at OPCON 2 tactical alert.
+185.57 187.49 | Cortez | EVA, bring the commander up to speed.
+188.13 190.27 | EVA | Initiating global search for Kodiak location.
+190.75 193.27 | EVA | All global satellites, down.
+193.87 196.49 | EVA | Contact with the Philadelphia, down.
+198.39 203.17 | Cortez | Southern Cross is assuming GDI global command until the situation can be rectified.
+203.33 207.45 | Cortez | Be advised, what you are about to see is classified, eyes only.
+209.94 217.78 | Cortez | This is the Tacitus data matrix. Our scientists claim that Kane's Tiberium experiments were conducted using knowledge gained from the device.
+218.50 223.32 | Cortez | Unfortunately, the Kodiak crashed off the coast of North Africa while transporting the device.
+223.74 225.80 | Cortez | EVA, do you have that report online yet?
+226.20 229.52 | EVA | The Kodiak's beacon has allowed us to pinpoint its location.
+230.12 231.76 | EVA | Uploading tactical data now.
+233.30 236.40 | Cortez | The Tacitus was en route to Tratos when the Kodiak went down.
+236.76 239.92 | Cortez | Tratos is the only person that can translate the damn thing.
+240.22 243.36 | Cortez | This is a straightforward recovery operation, Commander.
+243.66 249.08 | Cortez | Get to the site, locate any survivors, recover the Tacitus, and return to base.
+
+@@ FSGDIFNL
+# Firestorm GDI ending
+0.92 2.90 | Cortez | Operation Lazarus will want you back, Commander.
+3.00 3.90 | Cortez | Good luck.
+3.95 5.30 | EVA | Dr. Boudreau on secure channel.  ## second review: split out of Cortez's lines; it is EVA's usual announcement (FSGDIM05 opens "Dr. Boudreau on secure channel 4"), and large-v3 drops it while distil-large-v3 hears it alone ("secure time of war"); EVA inferred
+5.30 6.32 | Cortez | Stand by, Commander.
+8.22 9.00 | Cortez | Gabriela.
+9.20 14.94 | Boudreau | General Cortez, we've recovered the segments of the Tacitus, or what used to be segments.
+15.18 20.66 | Boudreau | The two segments have somehow merged. Keep in mind we're dealing with complete unknowns regarding the Tacitus.
+20.88 21.84 | Boudreau | I don't know...
+24.37 25.13 | Boudreau | My God!
+28.08 29.40 | Cortez | Doctor, what's happened?
+29.60 31.00 | Boudreau | We found the Rosetta Stone.
+31.94 33.22 | Boudreau | Data, Paul.
+33.62 35.74 | Boudreau | Millions of teraquads of data.
+37.24 38.26 | Boudreau | Readable data.
+40.44 43.08 | Boudreau | I think we've got an answer. It was like an incomplete lens.
+43.24 45.08 | Boudreau | The data wouldn't focus without the second piece.
+46.94 50.40 | Boudreau | We're seeing formulas, engineering data, genetic codes.
+51.12 52.94 | Boudreau | Material I can't even begin to recognize.
+53.76 56.54 | Boudreau | It'll take some time, but at least now we have all the pieces.
+56.66 58.52 | Boudreau | We can reconstruct the puzzle from this.
+59.76 62.86 | Cortez | Dr. Boudreau, we made a very good team on this one.
+63.96 65.88 | Boudreau | Too bad we couldn't say the same for our marriage.
+66.94 68.28 | Boudreau | I've got work to do, Paul.
+69.28 69.94 | Boudreau | Boudreau out.
+70.38 75.28 | EVA | General Cortez, initial contact with Philadelphia EVA unit is re-established.
+75.80 78.72 | EVA | Attempting prompt reinstatement of voice and video contact.
+81.01 84.89 | Cortez | Put them on, EVA. I think we finally got some news they're really going to want to hear.
+
+@@ FSGDIM02
+0.00 5.66 | EVA | Hostile Tiberium lifeforms have been detected at multiple locations surrounding Colony 3.
+6.06 8.40 | EVA | Immediate civilian evacuation advised.
+
+@@ FSGDIM03
+0.00 4.06 | EVA | Priority emergency request for aid has come from Colony 3.
+4.68 7.76 | EVA | Mutant population destroying agricultural facilities.
+8.92 13.02 | EVA | Destruction could cause widespread famine among civilian and mutant populations.
+13.70 15.00 | EVA | Intervention is recommended.
+15.78 22.44 | EVA | Riot control teams are at your disposal. Use non-lethal tactics to stop the riot and keep the station operational.
+
+@@ FSGDIM04
+0.31 5.27 | Cortez | Commander, stand by. I'm having EVA conference Dr. Boudreau into this debriefing.
+5.41 5.97 | Cortez | EVA?
+7.67 10.35 | EVA | Incoming transmission from Daedalus Research Complex.
+10.75 11.81 | EVA | Please stand by.
+12.17 14.71 | Boudreau | What are you doing about the assassination of Tratos, General?
+14.89 16.40 | Boudreau | How could GDI let this happen?
+16.74 17.72 | Boudreau | He was an integral...
+17.72 19.63 | Cortez | Our forces have been spread thin, Doctor.
+20.07 22.61 | Cortez | Not to mention, we're still unable to raise the Philadelphia.
+22.95 29.33 | Boudreau | I was there. I saw the Kodiak go down, and lest you forget, the point of this entire operation was to get the Tacitus to Tratos.  ## speaker: Boudreau or Cortez
+29.69 31.21 | Cortez | Let's save the recriminations.
+33.52 34.44 | Cortez | What do you have for us?
+36.12 40.20 | Boudreau | The Daedalus team and I are still convinced that the Tacitus is our best approach.
+40.94 45.20 | Boudreau | The assassination of Tratos has put us months, if not years, off schedule.
+46.93 55.81 | Boudreau | At the present rate of Tiberium organic synthesis, within a year, maybe less, our atmosphere will be 100% toxic to humans.
+57.13 61.29 | Cortez | EVA, what alternatives to deciphering this Tacitus are at our disposal?
+61.73 63.93 | Boudreau | Actually, Paul, I have an idea.
+65.06 66.06 | Boudreau | You're not going to like it.
+67.18 67.70 | Boudreau | CABAL.
+68.34 69.04 | Boudreau | Kane's AI.
+71.57 72.13 | Cortez | You're serious?
+74.04 75.26 | Cortez | EVA, analysis.
+76.44 83.74 | EVA | Analysis of data from Kane's temple indicates that Kane's master computer, CABAL, assisted Tratos in the translation of the Tacitus.
+85.88 87.84 | Cortez | Current intel on CABAL status and location?
+88.74 92.64 | EVA | Interception of recent coded signals indicates that CABAL is back online.
+93.02 97.82 | Boudreau | If CABAL could be captured intact, it could translate the Tacitus for GDI.
+98.68 101.70 | EVA | I have pinpointed the location of CABAL's data core.
+104.08 107.89 | Cortez | Commander, as distasteful as the idea sounds,
+109.27 112.63 | Cortez | it appears that CABAL is our best shot at stopping Tiberium contamination.
+116.12 120.24 | Cortez | Think of this as a prisoner snatch. I want a hard target recovery of CABAL.
+120.32 124.20 | Cortez | Use whatever means you deem necessary, but get that machine intact.

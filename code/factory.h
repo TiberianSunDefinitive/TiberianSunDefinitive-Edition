@@ -88,6 +88,10 @@ class FactoryClass : public AbstractClass, private StageClass
 		int Total(const TechnoTypeClass *type);
 		bool Is_Queued(const TechnoTypeClass *type);
 
+		// Structures held by one factory: the one in production or awaiting placement plus those queued.
+		int Pending_Count(void) const { return((Object != NULL ? 1 : 0) + QueuedObjects.Count()); }
+		bool Is_Building_Queue_Full(void) const;
+
 		bool Has_Production_Target(void) const
 		{
 			if (Object != NULL) return(true);
@@ -106,6 +110,9 @@ class FactoryClass : public AbstractClass, private StageClass
 		enum StepCountEnum {
 			STEP_COUNT=54			// Number of steps to break production down into.
 		};
+		enum {
+			MAX_BUILDING_QUEUE=5	// Structures one BLD or DEF factory may hold, the active one included.
+		};
 	protected:
 
 		int Cost_Per_Tick(void);
@@ -113,8 +120,8 @@ class FactoryClass : public AbstractClass, private StageClass
 	private:
 		/*
 		 * These are the object types waiting to be built once the current production has
-		 * finished, in the order they were ordered. Buildings are never queued, and the
-		 * queue holds no more than MaximumQueuedObjects entries.
+		 * finished, in the order they were ordered. A queued building starts only after the
+		 * previous one has been placed or cancelled.
 		 */
 		DynamicVectorClass<const TechnoTypeClass *> QueuedObjects;
 
@@ -168,6 +175,9 @@ class FactoryClass : public AbstractClass, private StageClass
 		 * producing the object or being unable to produce it.
 		 */
 		bool IsOnHold;
+
+		// Frame plus one at which the finished unit, infantry or aircraft began waiting for an exit; zero when none waits (HouseClass::Held_Production_AI). Not saved.
+		int HeldSince;
 };
 
 void Recalc_House_Factories(HouseClass *house);

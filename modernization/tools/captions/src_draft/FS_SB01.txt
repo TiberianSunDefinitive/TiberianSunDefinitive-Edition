@@ -1,0 +1,3 @@
+# FS_SB01  (10.0s)  sources: MOVIES03/FS_SB01.VQA
+# dropped (hallucination): 2.04 3.42 Thank you for watching!
+# dropped (hallucination): 7.18 9.98 Thank you for watching!

@@ -18,10 +18,13 @@
 #include "gscreen.h"
 #include "init.h"
 #include "movies.h"
+#include "observerzoom.h"
+#include "shellscreen.h"
 #include "video.h"
 
 
 static bool _HandlingMouseWheel = false;
+static int _WheelDelta = 0;
 
 
 /// <summary>
@@ -33,7 +36,11 @@ void Game_Window_On_Paint(bool update_surface)
 		if (MouseCursor != NULL && VisibleSurface != NULL && HiddenSurface != NULL && CompositeSurface != NULL) {
 			if (ScenarioActive == true) {
 				Map.Blit_Sidebar(true);
-				Update_Visible_Surface(CompositeSurface);
+				if (Video_Get_Playfield_Present() && _dialog_count <= 0) {
+					Video_Mark_Dirty();
+				} else {
+					Update_Visible_Surface(CompositeSurface);
+				}
 			} else if (Movie_Is_Playing() == true) {
 				Movie_Update_Visible_Surface();
 			} else {
@@ -55,7 +62,8 @@ void Game_Window_On_Right_Mouse_Up(void)
 
 
 /// <summary>
-/// Applies a mouse wheel step to the sidebar.
+/// Applies a mouse wheel step to the sidebar, or, over the battlefield where the camera zoom is
+/// allowed (observerzoom.h), to the zoom.
 /// </summary>
 void Game_Window_On_Mouse_Wheel(int delta)
 {
@@ -63,7 +71,33 @@ void Game_Window_On_Mouse_Wheel(int delta)
 		return;
 	}
 
+	_WheelDelta += delta;
+
+	// Not while a menu is up over the battlefield: its lists take the wheel.
+	if (delta != 0 && _dialog_count <= 0 && Shell_Get_Backdrop_Brightness() >= 0.999f && Camera_Zoom_Takes_Input() && MouseCursor != NULL
+		&& Tactical_Screen_Rect().Is_Point_Within(MouseCursor->Get_Mouse_Point())) {
+		Camera_Zoom_Step(delta / 120.0f, true);
+		return;
+	}
+
+	// The sidebar commands need a running tactical scenario; menus keep the wheel for their lists.
+	if (!GameActive || !ScenarioActive || PlayerPtr == NULL) {
+		return;
+	}
+
 	_HandlingMouseWheel = true;
 	Execute_Command(delta < 0 ? "SidebarDown" : "SidebarUp");
 	_HandlingMouseWheel = false;
+}
+
+
+/// <summary>
+/// Collects the mouse wheel movement since the last call, for screens that scroll lists.
+/// </summary>
+/// <returns>Returns with the accumulated wheel delta; positive is away from the player.</returns>
+int Game_Window_Take_Wheel(void)
+{
+	int delta = _WheelDelta;
+	_WheelDelta = 0;
+	return(delta);
 }

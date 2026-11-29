@@ -1,0 +1,2 @@
+# DISKDEST  (15.7s)  sources: MOVIES01/DISKDEST.VQA, MOVIES02/DISKDEST.VQA
+# dropped (hallucination): 13.58 15.58 Thank you for watching!

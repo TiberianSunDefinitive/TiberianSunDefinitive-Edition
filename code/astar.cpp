@@ -17,6 +17,7 @@
 
 #include "_astar.h"
 #include "_map.h"
+#include "_rules.h"
 #include "cell.h"
 #include "dbgprint.h"
 #include "foot.h"
@@ -26,6 +27,10 @@
 #include "infatype.h"
 #include "inline.h"
 #include "mouse.h"
+#include "overlay.h"
+#include "rulegate.h"
+#include "rules.h"
+#include "tibavoid.h"
 #include "tube.h"
 #include "unit.h"
 #include "unittype.h"
@@ -60,7 +65,7 @@
 /* Define a couple of variables which are private to the module they are   */
 /*      declared in.                                                       */
 /*=========================================================================*/
-static unsigned int CellHeights[2000];
+static unsigned int CellHeights[PATH_LENGTH_MAX + 1];
 
 unsigned int MapCellStride;
 
@@ -186,7 +191,7 @@ double AStarClass::Get_Movement_Cost(CellClass **from, CellClass **to, bool brid
 						break;
 					}
 				} else {
-					facing = occupier->PrimaryFacing.Current().As_Dir8();
+					facing = occupier->Travel_Facing().As_Dir8();
 				}
 
 				cellptr = &Map[::Adjacent_Cell(occupier->Get_Cell(), facing)];
@@ -207,6 +212,10 @@ double AStarClass::Get_Movement_Cost(CellClass **from, CellClass **to, bool brid
 
 	if (to_cell->IsPredictedPath) {
 		cost = cost * 4.0f;
+	}
+
+	if (TiberiumCostMultiplier > 1.0f && move != MOVE_NO && Which_Tiberium_Type(to_cell->Overlay) != TIBERIUM_NONE) {
+		cost = cost * TiberiumCostMultiplier;
 	}
 
 	if (bridge && IsAvoidBridges) {
@@ -309,6 +318,10 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 	}
 
 	ObjectSpeed = foot->TClass->Speed;
+	TiberiumCostMultiplier = 1.0f;
+	if (foot->RTTI == RTTI_INFANTRY && RuleGate::Tiberium_Avoidance() && Rule->AvoidTiberium) {
+		TiberiumCostMultiplier = TibAvoid::Cost_Multiplier(true, static_cast<InfantryClass *>(foot)->Is_Hurt_By_Tiberium(), true, Rule->TiberiumPathCost);
+	}
 	HierNodeIndex = 0;
 	HierLastNodeCell = from;
 	int * fine_final_ids = HierOnPath[0];
@@ -412,7 +425,7 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 			int zone_index = Map.Get_Cell_Zone_Index(neighbor_id);
 			CellSubzoneStruct * subzones = Map.CellSubzones;
 
-			short subzone_id = subzones[zone_index].SubzoneID[SUBZONE_FINE];
+			int subzone_id = subzones[zone_index].SubzoneID[SUBZONE_FINE];
 			if (fine_final_ids[subzone_id] != UniqueID && base_level && !neighbor_cell->AdjacentObjectCount && with_hs) {
 				continue;
 			}
@@ -442,6 +455,26 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 
 			if (move < MOVE_NO) {
 				if (Is_Visited(0, base_level, node_index)) {
+					continue;
+				}
+
+				/*
+				 * The pool is handed out and never released within a pass, and nothing else
+				 * bounds how many cells a pass may reach. Passing the cell over costs the
+				 * search a route. Writing past the pool would land on the count of what it
+				 * holds. Each cell takes an entry from both pools, and the open entry pool
+				 * is the smaller of the two.
+				 */
+				if (RegularNodes->ActiveCount >= ARRAY_SIZE(RegularNodes->Nodes)
+					|| RegularOpenNodes->ActiveCount >= ARRAY_SIZE(RegularOpenNodes->Nodes)) {
+					continue;
+				}
+
+				/*
+				 * The destination is tested before a node is expanded, so a node at the
+				 * limit can still finish a path; it just cannot extend one.
+				 */
+				if (working_node->PathLength >= PATH_LENGTH_MAX) {
 					continue;
 				}
 
@@ -640,6 +673,7 @@ AStarClass::AStarClass(void) :
 	field_2(false),
 	IsAvoidPathCollision(true),
 	MovementCostMultiplier(1),
+	TiberiumCostMultiplier(1),
 	UseLocomotorEnterCheck(true),
 	RegularVisited(NULL),
 	RegularBridgeVisited(NULL),
@@ -696,38 +730,38 @@ AStarClass::~AStarClass(void)
 	RegularNodes = NULL;
 
 	if (RegularVisited != NULL) {
-		delete RegularVisited;
+		delete [] RegularVisited;
 		RegularVisited = NULL;
 	}
 
 	if (RegularBridgeVisited != NULL) {
-		delete RegularBridgeVisited;
+		delete [] RegularBridgeVisited;
 		RegularBridgeVisited = NULL;
 	}
 
 	if (RegularMovementCosts != NULL) {
-		delete RegularMovementCosts;
+		delete [] RegularMovementCosts;
 		RegularMovementCosts = NULL;
 	}
 
 	if (RegularBridgeMovementCosts != NULL) {
-		delete RegularBridgeMovementCosts;
+		delete [] RegularBridgeMovementCosts;
 		RegularBridgeMovementCosts = NULL;
 	}
 
 	for (int i = 0; i < 3; i++) {
 		if (HierOnPath[i]) {
-			delete HierOnPath[i];
+			delete [] HierOnPath[i];
 			HierOnPath[i] = NULL;
 		}
 
 		if (HierOpened[i]) {
-			delete HierOpened[i];
+			delete [] HierOpened[i];
 			HierOpened[i] = NULL;
 		}
 
 		if (HierCosts[i]) {
-			delete HierCosts[i];
+			delete [] HierCosts[i];
 			HierCosts[i] = NULL;
 		}
 	}
@@ -812,28 +846,28 @@ PathStruct * AStarClass::Build_Final_Path(RegularOpenNode *final_node, FacingTyp
 void AStarClass::Update_Map_Dimensions(Rect const & dimensions)
 {
 	if (RegularVisited != NULL) {
-		delete RegularVisited;
+		delete [] RegularVisited;
 		RegularVisited = NULL;
 	}
 	if (RegularBridgeVisited != NULL) {
-		delete RegularBridgeVisited;
+		delete [] RegularBridgeVisited;
 		RegularBridgeVisited = NULL;
 	}
 	if (RegularMovementCosts != NULL) {
-		delete RegularMovementCosts;
+		delete [] RegularMovementCosts;
 		RegularMovementCosts = NULL;
 	}
 	if (RegularBridgeMovementCosts != NULL) {
-		delete RegularBridgeMovementCosts;
+		delete [] RegularBridgeMovementCosts;
 		RegularBridgeMovementCosts = NULL;
 	}
 
 	MapCellStride = dimensions.Height + dimensions.Width + 1;
 	int count = MapCellStride * MapCellStride;
-	RegularBridgeVisited = new int[count];
-	RegularVisited = new int[count];
-	RegularMovementCosts = new float[count];
-	RegularBridgeMovementCosts = new float[count];
+	RegularBridgeVisited = new int[count]();
+	RegularVisited = new int[count]();
+	RegularMovementCosts = new float[count]();
+	RegularBridgeMovementCosts = new float[count]();
 
 	AStarFacingToOffset[FACING_N]	= -MapCellStride;
 	AStarFacingToOffset[FACING_NE]	= 1 - MapCellStride;
@@ -861,7 +895,7 @@ void AStarClass::Apply_Path_Collision_Avoidance(FootClass * foot)
 	if (IsAvoidPathCollision) {
 		Cell current_cell = foot->Get_Cell();
 		CellClass * current_cell_ptr = &Map[current_cell];
-		CellClass * next_cell_ptr = &Map[::Adjacent_Cell(current_cell, foot->PrimaryFacing.Current().As_Dir8())];
+		CellClass * next_cell_ptr = &Map[::Adjacent_Cell(current_cell, foot->Travel_Facing().As_Dir8())];
 
 		FootClass * blocker;
 		bool on_bridge;
@@ -1675,6 +1709,11 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 
 					if ((working_ids[to_subzone] != UniqueID || costs[to_subzone] > score) && (is_coarse || coarser_final_ids[to_coarser_subzone] == UniqueID || passability == PASSABLE_CRUSH) && pass_table[passability] == TRAVERSAL_PASSABLE) {
 						if (no_banned_edges || !Subzone_Edge_Banned(from_subzone, to_subzone, subzone_level)) {
+							// Pool (and HierQueue) hold 10000 entries; treat exhaustion as an HS failure
+							// (caller falls back to regular A*) instead of writing past the end.
+							if (node_count >= 10000) {
+								return(false);
+							}
 							AStarHierarchicalNode * new_node = &HierNodePool[node_count];
 							new_node->ParentIndex = best_node - HierNodePool;
 							new_node->SubzoneID = to_subzone;
@@ -1695,6 +1734,17 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 			}
 
 			AStarHierarchicalNode * tail_node = best_node;
+
+			/*
+			 * The chain is written into a list of a fixed length at whatever length the
+			 * block search settled on. Giving up on a corridor too long to record leaves
+			 * the caller to search the map unrestricted. Writing it out would run over the
+			 * lists for the coarser block sizes behind this one.
+			 */
+			if (tail_node->Depth + 1 > ARRAY_SIZE(HierSubzonePath[subzone_level])) {
+				return(false);
+			}
+
 			while (best_node->ParentIndex != -1) {
 				final_ids[best_node->SubzoneID] = UniqueID;
 				best_node = &HierNodePool[best_node->ParentIndex];
@@ -1733,6 +1783,20 @@ bool AStarClass::Find_Path_Hierarchical(Cell const & from, Cell const & to, MZon
 PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass * foot, FacingType * moves, int max_loops, MZoneType mzone, ObstacleAvoidanceType avoidance)
 {
 	int i;
+
+	/*
+	**	Robustness guard: a start or destination outside the zone grid cannot be pathed (it
+	**	would index CellZones and the search arrays out of range). Such requests used to crash,
+	**	so failing them leaves every valid game unchanged.
+	*/
+	{
+		int stride = Map.PlayRect.Width + Map.PlayRect.Height + 1;
+		if (foot == NULL || moves == NULL ||
+			from.X < 0 || from.Y < 0 || from.X >= stride || from.Y >= stride ||
+			to.X < 0 || to.Y < 0 || to.X >= stride || to.Y >= stride) {
+			return(NULL);
+		}
+	}
 
 	IsHSEnabled = true;
 
@@ -1798,9 +1862,11 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 
 	while (true) {
 
+#ifdef _DEBUG
 		if (!with_hs) {
 			DebugString("Warning.  A* without HS: (%d,%d) to (%d, %d)\n", hs_from.X, hs_from.Y, hs_to.X, hs_to.Y);
 		}
+#endif
 
 		path = Find_Path_Regular(from, to, foot, moves, max_loops, with_hs);
 		if (path != NULL) {
@@ -1818,9 +1884,11 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 			dx = dy;
 		}
 
+#ifdef _DEBUG
 		if (dx > 1) {
 			DebugString("Regular findpath failure: (%d,%d) to (%d, %d)\n", hs_from.X, hs_from.Y, hs_to.X, hs_to.Y);
 		}
+#endif
 
 		i++;
 
@@ -1857,13 +1925,13 @@ void AStarClass::Ban_Blocked_Subzone_Edges(FootClass const * foot)
 	CellSubzoneStruct & subzone = Map.CellSubzones[Map.Get_Cell_Zone_Index(HierLastNodeCell)];
 
 	for (int subzone_level = 0; subzone_level < SUBZONE_COUNT; subzone_level++) {
-		unsigned short from_subzone = subzone.SubzoneID[subzone_level];
-		DynamicVectorClass<unsigned short> to_subzones;
+		int from_subzone = subzone.SubzoneID[subzone_level];
+		DynamicVectorClass<int> to_subzones;
 		to_subzones.Clear();
 
 		if (Map.Build_Reachable_Subzones(&Map[HierLastNodeCell], subzone_level, to_subzones, foot)) {
 			CellSubzoneStruct & last_subzone = Map.CellSubzones[Map.Get_Cell_Zone_Index(HierLastNodeCell)];
-			unsigned int subzone_id = (unsigned short)last_subzone.SubzoneID[subzone_level];
+			int subzone_id = last_subzone.SubzoneID[subzone_level];
 			Ban_Neighborhood_Subzone_Edges(subzone_id, subzone_level);
 			continue;
 		}
@@ -1882,20 +1950,9 @@ void AStarClass::Ban_Blocked_Subzone_Edges(FootClass const * foot)
 /// </summary>
 /// <param name="subzone_level">The coarseness level the link belongs to.</param>
 /// <returns>bool; Is the link banned?</returns>
-bool AStarClass::Subzone_Edge_Banned(unsigned short subzone1, unsigned short subzone2, int subzone_level)
+bool AStarClass::Subzone_Edge_Banned(int subzone1, int subzone2, int subzone_level)
 {
-	if (subzone2 < subzone1) {
-		std::swap(subzone1, subzone2);
-	}
-	unsigned int edge = subzone2 | (subzone1 << 16);
-
-	DynamicVectorClass<unsigned int> & edges = HierBannedEdges[subzone_level];
-	for (int i = edges.Count() - 1; i >= 0; i--) {
-		if (edges[i] == edge) {
-			return(true);
-		}
-	}
-	return(false);
+	return(HierBannedEdges[subzone_level].Is_Banned(subzone1, subzone2));
 }
 
 
@@ -1905,15 +1962,9 @@ bool AStarClass::Subzone_Edge_Banned(unsigned short subzone1, unsigned short sub
 /// corridor that the regular search has already proven it cannot walk.
 /// </summary>
 /// <param name="subzone_level">The coarseness level the link belongs to.</param>
-void AStarClass::Ban_Subzone_Edge(unsigned int subzone1, unsigned int subzone2, int subzone_level)
+void AStarClass::Ban_Subzone_Edge(int subzone1, int subzone2, int subzone_level)
 {
-	if (subzone1 != subzone2) {
-		if (subzone2 < subzone1) {
-			std::swap(subzone2, subzone1);
-		}
-		unsigned int edge = subzone2 | (subzone1 << 16);
-		HierBannedEdges[subzone_level].Add(edge);
-	}
+	HierBannedEdges[subzone_level].Ban(subzone1, subzone2);
 }
 
 
@@ -1926,7 +1977,7 @@ void AStarClass::Ban_Subzone_Edge(unsigned int subzone1, unsigned int subzone2, 
 /// </summary>
 /// <param name="subzone">The subzone the search became stuck in.</param>
 /// <param name="subzone_level">The coarseness level to work at.</param>
-void AStarClass::Ban_Neighborhood_Subzone_Edges(unsigned int subzone, int subzone_level)
+void AStarClass::Ban_Neighborhood_Subzone_Edges(int subzone, int subzone_level)
 {
 	int i;
 	int j;
@@ -1948,8 +1999,8 @@ void AStarClass::Ban_Neighborhood_Subzone_Edges(unsigned int subzone, int subzon
 	if (path_index == -1) {
 		IsHSEnabled = false;
 	} else {
-		unsigned short path_node;
-		unsigned short path_neighbor;
+		int path_node;
+		int path_neighbor;
 		if (path_index == path_count - 1) {
 			path_node = HierSubzonePath[subzone_level][path_index];
 			path_neighbor = HierSubzonePath[subzone_level][path_index - 1];
@@ -1964,7 +2015,7 @@ void AStarClass::Ban_Neighborhood_Subzone_Edges(unsigned int subzone, int subzon
 		DynamicVectorClass<SubzoneConnectionStruct> & neighbor_conn = Map.SubzoneTracking[subzone_level][path_neighbor].Connections;
 
 		for (j = node_conn.Count() - 1; j >= 0; j--) {
-			unsigned short common_subzone = node_conn[j].SubzoneID;
+			int common_subzone = node_conn[j].SubzoneID;
 			if (common_subzone != path_neighbor) {
 				for (i = neighbor_conn.Count() - 1; i >= 0; i--) {
 					if (neighbor_conn[i].SubzoneID == common_subzone) {

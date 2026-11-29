@@ -1,0 +1,22 @@
+# FSNODM04  (76.8s)  sources: MOVIES03/FSNODM04.VQA
+0.21 7.63 | | You were not given the authority to reactivate CABAL, Slavik, without Kane here to - And who informed you I reactivated CABAL?  ## low-confidence 0.25
+7.73 11.69 | | You ordered the assassination of Tratos without consulting the Inner Circle.
+11.81 13.11 | | That - I gave no such order.  ## low-confidence 0.27
+13.79 17.37 | | And the Tacitus, Slavik? Do you deny that as well?
+17.93 20.07 | | The Tacitus is here! Again.
+20.24 21.40 | | I  ## only heard by large_novad_f
+21.11 24.75 | | I gave no such order. I gave the orders.
+25.69 29.51 | | You, Cabal. Why? The Tacitus is necessary.
+30.27 33.61 | | The extermination of Trotters was necessary.
+#     alt large_clips_f: The extermination of Trotos was necessary.
+#     alt large_novad_f: The extermination of Tratos was necessary.
+34.41 35.25 | | Cabal.
+35.28 36.68 | | you  ## only heard by large_novad_f
+36.40 37.42 | | You serve Nod.
+#     alt large_novad_f: serve Nod.
+37.91 39.12 | | I am Nod!
+40.85 50.27 | | Cabal, you serve - Communications are not at optimal conditions due to increased iron particle activity within the lower atmosphere.  ## low-confidence 0.32
+52.16 57.42 | | Mutants have stolen the Tacitus from me. I require its return.
+58.86 63.60 | | Recover the Tacitus from the mutants, I will not be denied.
+65.44 71.22 | | Retrieval of the Tacitus is paramount to me, and to the survival of the Brotherhood.
+71.30 75.40 | | You must use all means at your disposal to recover the device.

@@ -30,6 +30,7 @@
 #include "ilocos.h"
 #include "infatype.h"
 #include "mixfile.h"
+#include "paveplan.h"
 #include "psystype.h"
 #include "rules.h"
 #include "savestream.h"
@@ -37,7 +38,9 @@
 #include "tracker.h"
 #include "unittype.h"
 #include "vanimtype.h"
+#include "savestamps.h"
 #include "weapon.h"
+#include "tertiary.h"
 
 #include "pip.hh"
 #include "voc.hh"
@@ -105,6 +108,7 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	ROT(0),
 	Points(0),
 	CollateralDamageCoefficient(.33f),
+	IsCollateralExplicit(false),
 	WalkRate(1),
 	SpecialThreatValue(0),
 	MyEffectivenessCoefficient(0),
@@ -157,6 +161,8 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	ShadowIndex(0),
 	Capacity(0),
 	TurretNotExportedOnGround(false),
+	IsTertiaryIndependent(false),
+	TertiaryArc(360),
 	IsTypeImmune(false),
 	IsDetectDisguise(false),
 	IsMoveToShroud(true),
@@ -187,7 +193,28 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	ZFudgeCliff(10),
 	ZFudgeColumn(5),
 	ZFudgeTunnel(10),
-	ZFudgeBridge(0)
+	ZFudgeBridge(0),
+	IsOccupier(false),
+	OccupyWeapon(nullptr),
+	EliteOccupyWeapon(nullptr),
+	IsAssaulter(false),
+	IFVMode(0),
+	IsSeesOverWalls(false),
+	IsGunner(false),
+	TurretCount(1),
+	IsOpenTopped(false),
+	OpenToppedRangeBonus(0),
+	IsAILegalTarget(true),
+	IsCanPassiveAcquire(true),
+	IsCanRetaliate(true),
+	IsDecloakToFire(true),
+	IsImmuneToEMP(),
+	IsDontScore(false),
+	Soylent(-1),
+	CloakSound(VOC_NONE),
+	UncloakSound(VOC_NONE),
+	EnterTransportSound(VOC_NONE),
+	LeaveTransportSound(VOC_NONE)
 {
 	IsSentient = true;
 
@@ -412,8 +439,17 @@ bool TechnoTypeClass::Is_Two_Shooter(void) const
 }
 
 
+/// <summary>
+/// Does an EM pulse leave this type alone? Unset, it is not immune.
+/// </summary>
+bool TechnoTypeClass::Is_Immune_To_EMP(void) const
+{
+	return(EMPImmunity::Resolve(IsImmuneToEMP, false));
+}
+
+
 /***********************************************************************************************
- * _Scale_To_256 -- Scales a 1..100 number into a 1..255 number.                               *
+ * _Scale_To_256 --Scales a 1..100 number into a 1..255 number.                               *
  *                                                                                             *
  *    This is a helper routine that will take a decimal percentage number and convert it       *
  *    into a game based fixed point number.                                                    *
@@ -466,18 +502,27 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		IsDoubleOwned = ini.Get_Bool(Name(), "DoubleOwned", IsDoubleOwned);
 		ThreatRange = ini.Get_Lepton(Name(), "GuardRange", ThreatRange);
 
-		if (RTTI == RTTI_INFANTRYTYPE) {
-			/// This routine runs before InfantryTypeClass reads its own flags, so IsCyborg is
-			/// still false on the first pass through the rules.
-			if (((InfantryTypeClass *)this)->IsCyborg) {
-				CollateralDamageCoefficient = 0.33f;
-			} else {
-				CollateralDamageCoefficient = 0.66f;
-			}
-		} else {
-			CollateralDamageCoefficient = 1.0;
+		// The rules file starts over; a map section read afterwards keeps what the rules gave.
+		if (&ini == RuleINI) {
+			IsCollateralExplicit = false;
 		}
-		CollateralDamageCoefficient = ini.Get_Float(Name(), "CollateralDamageCoefficient", CollateralDamageCoefficient);
+		if (!IsCollateralExplicit) {
+			if (RTTI == RTTI_INFANTRYTYPE) {
+				/// This routine runs before InfantryTypeClass reads its own flags, so IsCyborg is
+				/// still false on the first pass through the rules.
+				if (((InfantryTypeClass *)this)->IsCyborg) {
+					CollateralDamageCoefficient = 0.33f;
+				} else {
+					CollateralDamageCoefficient = 0.66f;
+				}
+			} else {
+				CollateralDamageCoefficient = 1.0;
+			}
+		}
+		if (ini.Is_Present(Name(), "CollateralDamageCoefficient")) {
+			CollateralDamageCoefficient = ini.Get_Float(Name(), "CollateralDamageCoefficient", CollateralDamageCoefficient);
+			IsCollateralExplicit = true;
+		}
 
 		if (strcmp(Name(), "GAFSDF") == 0 || strcmp(Name(), "GAWALL") == 0 || strcmp(Name(), "NAWALL") == 0) {
 			ThreatRange = (CELL_LEPTON*5); /// 1280
@@ -515,6 +560,9 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		Weapons[0].Weapon = TGet_Class(ini, Name(), "Primary", Weapons[0].Weapon);
 		Weapons[1].Weapon = TGet_Class(ini, Name(), "Secondary", Weapons[1].Weapon);
 		Weapons[2].Weapon = TGet_Class(ini, Name(), "Elite", Weapons[2].Weapon);
+		Weapons[3].Weapon = TGet_Class(ini, Name(), "Tertiary", Weapons[3].Weapon);
+		IsTertiaryIndependent = ini.Get_Bool(Name(), "TertiaryIndependent", IsTertiaryIndependent);
+		TertiaryArc = std::clamp(ini.Get_Int(Name(), "TertiaryArc", TertiaryArc), 1, 360);
 		VoiceMove = ini.Get_VocType_List(ini, IniName, "VoiceMove", VoiceMove);
 		VoiceSelect = ini.Get_VocType_List(ini, IniName, "VoiceSelect", VoiceSelect);
 		VoiceAttack = ini.Get_VocType_List(ini, IniName, "VoiceAttack", VoiceAttack);
@@ -583,6 +631,29 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		ZFudgeColumn = ini.Get_Int(Name(), "ZFudgeColumn", ZFudgeColumn);
 		ZFudgeTunnel = ini.Get_Int(Name(), "ZFudgeTunnel", ZFudgeTunnel);
 		ZFudgeBridge = ini.Get_Int(Name(), "ZFudgeBridge", ZFudgeBridge);
+		IsOccupier = ini.Get_Bool(Name(), "Occupier", IsOccupier);
+		OccupyWeapon = TGet_Class(ini, Name(), "OccupyWeapon", OccupyWeapon);
+		EliteOccupyWeapon = TGet_Class(ini, Name(), "EliteOccupyWeapon", EliteOccupyWeapon);
+		IsAssaulter = ini.Get_Bool(Name(), "Assaulter", IsAssaulter);
+		IsSeesOverWalls = ini.Get_Bool(Name(), "SeesOverWalls", IsSeesOverWalls);
+		IFVMode = (uint8_t)ini.Get_Int(Name(), "IFVMode", IFVMode);
+		IsGunner = ini.Get_Bool(Name(), "Gunner", IsGunner);
+		TurretCount = ini.Get_Int(Name(), "TurretCount", TurretCount);
+		IsOpenTopped = ini.Get_Bool(Name(), "OpenTopped", IsOpenTopped);
+		OpenToppedRangeBonus = ini.Get_Int(Name(), "OpenToppedRangeBonus", OpenToppedRangeBonus);
+		IsAILegalTarget = ini.Get_Bool(Name(), "AILegalTarget", IsAILegalTarget);
+		IsCanPassiveAcquire = ini.Get_Bool(Name(), "CanPassiveAcquire", IsCanPassiveAcquire);
+		IsCanRetaliate = ini.Get_Bool(Name(), "CanRetaliate", IsCanRetaliate);
+		IsDecloakToFire = ini.Get_Bool(Name(), "DecloakToFire", IsDecloakToFire);
+		if (ini.Is_Present(Name(), "ImmuneToEMP")) {
+			IsImmuneToEMP = ini.Get_Bool(Name(), "ImmuneToEMP", IsImmuneToEMP.value_or(false));
+		}
+		IsDontScore = ini.Get_Bool(Name(), "DontScore", IsDontScore);
+		Soylent = ini.Get_Int(Name(), "Soylent", Soylent);
+		CloakSound = ini.Get_VocType(Name(), "CloakSound", CloakSound);
+		UncloakSound = ini.Get_VocType(Name(), "UncloakSound", UncloakSound);
+		EnterTransportSound = ini.Get_VocType(Name(), "EnterTransportSound", EnterTransportSound);
+		LeaveTransportSound = ini.Get_VocType(Name(), "LeaveTransportSound", LeaveTransportSound);
 		VeteranAbilities = ini.Get_Abilities(Name(), "VeteranAbilities", VeteranAbilities);
 		EliteAbilities = ini.Get_Abilities(Name(), "EliteAbilities", EliteAbilities);
 		MyEffectivenessCoefficient = ini.Get_Float(Name(), "MyEffectivenessCoefficient", MyEffectivenessCoefficient == 0 ? Rule->MyEffectivenessCoefficientDefault : MyEffectivenessCoefficient);
@@ -599,7 +670,12 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 
 		char filename[512];
 		_makepath(filename, NULL, NULL, Graphic_Name(), ".SHP");
-		ImageData = MFCD::Retrieve(filename);
+		/*
+		**	Loose-file fallback (MFCD::Retrieve only sees cached mixfiles): the Chem Spray
+		**	trooper's WEEDGUY.SHP is a loose file and was drawing as nothing. Buildings keep the
+		**	mixfile-only lookup because their art can be released as demand loaded.
+		*/
+		ImageData = (What_Am_I() == RTTI_BUILDINGTYPE) ? MFCD::Retrieve(filename) : MFCD::Retrieve_Or_Loose(filename);
 
 		FireAngle = ArtINI.Get_Angle(Graphic_Name(), "FireAngle", FireAngle);
 		TurretOffset = ArtINI.Get_Int(Graphic_Name(), "TurretOffset", TurretOffset);
@@ -613,7 +689,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		if (ArtINI.Get_String(Graphic_Name(), "Cameo", "", cameo) > 0) {
 			CameoFilename = cameo;
 			_makepath(filename, NULL, NULL, CameoFilename, ".SHP");
-			CameoData = (ShapeSet const *)MFCD::Retrieve(filename);
+			CameoData = (ShapeSet const *)MFCD::Retrieve_Or_Loose(filename);
 		}
 		if (CameoData == NULL) {
 			CameoData = (ShapeSet const *)MFCD::Retrieve("XXICON.SHP");
@@ -628,6 +704,9 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		Weapons[2].FireFLH = ArtINI.Get_Point(Graphic_Name(), "PrimaryFireFLH", Weapons[2].FireFLH);
 		Weapons[2].BarrelLength = ArtINI.Get_Int(Graphic_Name(), "PBarrelLength", Weapons[2].BarrelLength);
 		Weapons[2].BarrelThickness = ArtINI.Get_Int(Graphic_Name(), "PBarrelThickness", Weapons[2].BarrelThickness);
+		Weapons[3].FireFLH = ArtINI.Get_Point(Graphic_Name(), "TertiaryFireFLH", Weapons[3].FireFLH);
+		Weapons[3].BarrelLength = ArtINI.Get_Int(Graphic_Name(), "TBarrelLength", Weapons[3].BarrelLength);
+		Weapons[3].BarrelThickness = ArtINI.Get_Int(Graphic_Name(), "TBarrelThickness", Weapons[3].BarrelThickness);
 
 		TurretNotExportedOnGround = ArtINI.Get_Bool(Graphic_Name(), "TurretNotExportedOnGround", TurretNotExportedOnGround);
 
@@ -684,7 +763,8 @@ bool TechnoTypeClass::Legal_Placement(Cell const & pos, HouseClass * house) cons
 		Cell cell = pos + *offset++;
 
 		if (build) {
-			if (!Map[cell].Is_Clear_To_Build(bptr->Speed, bptr, house)) {
+			if (!Map[cell].Is_Clear_To_Build(bptr->Speed, bptr, house)
+					&& !(bptr->ToTile != NULL && PavePlan::Under_Ok(house, bptr, Map[cell]))) {
 				any_blocked = true;
 			} else {
 				any_clear = true;
@@ -812,6 +892,39 @@ bool TechnoTypeClass::In_Range(Coord const & coord, AbstractClass * target, Weap
 				}
 			}
 
+			/*
+			 * A stream weapon (flame, chemical spray) fires a jet that dies the moment the
+			 * ground rises in front of it. From the foot of a cliff or ridge it cannot reach
+			 * what stands above, so the target counts as out of range from there and the
+			 * attacker looks for ground the jet can cross. The line runs from the muzzle to
+			 * the target; it is blocked where the ground along it climbs above the line.
+			 * StreamNeedsClearGround switches it on; the original has no such test.
+			 */
+			if (Rule->StreamNeedsClearGround && weapon->UseFireParticles && !weapon->Bullet->IsAntiAircraft && !target->In_Air()) {
+				/*
+				 * The jet leaves the nozzle about 60 leptons up and only dies on ground a full
+				 * height level above its line, so a slope below a crest does not block it.
+				 */
+				int const muzzle_height = 60;
+				int const clearance = LEVEL_LEPTON_H;
+				int const start_z = coord1.Z + muzzle_height;
+				Point2D flat = Point2D(coord2 - coord1);
+				int const flat_length = flat.Length();
+				int const steps = flat_length / (CELL_LEPTON / 2);
+				for (int step = 1; step < steps; step++) {
+					Coord sample;
+					sample.X = coord1.X + (int)((long long)(coord2.X - coord1.X) * step / steps);
+					sample.Y = coord1.Y + (int)((long long)(coord2.Y - coord1.Y) * step / steps);
+					sample.Z = start_z + (int)((long long)(coord2.Z - start_z) * step / steps);
+					if (!Map.In_Radar(sample.As_Cell())) {
+						break;
+					}
+					if (Map.Get_Height_GL(sample) > sample.Z + clearance) {
+						return(false);
+					}
+				}
+			}
+
 			Point2D dist2d = Point2D(coord1 - coord2);
 			is_within_ground_firing_angle = coord.Z - tcoord.Z < dist2d.Length();
 		}
@@ -842,14 +955,14 @@ void TechnoTypeClass::Post_Load(void)
 		char fname[_MAX_PATH];
 
 		_makepath(fname, NULL, NULL, (const char *)GraphicName, ".SHP");
-		ImageData = MFCD::Retrieve(fname);
+		ImageData = (What_Am_I() == RTTI_BUILDINGTYPE) ? MFCD::Retrieve(fname) : MFCD::Retrieve_Or_Loose(fname);
 
 		ArtINI.Get_String((const char *)GraphicName, "Cameo", "XXICON", buffer, sizeof(buffer));
 		if (stricmp(buffer, "XXICON") == 0) {
 			ArtINI.Get_String((const char *)IniName, "Cameo", "XXICON", buffer, sizeof(buffer));
 		}
 		_makepath(fname, NULL, NULL, buffer, ".SHP");
-		CameoData = (const ShapeSet *)MFCD::Retrieve(fname);
+		CameoData = (const ShapeSet *)MFCD::Retrieve_Or_Loose(fname);
 }
 
 
@@ -940,7 +1053,19 @@ void TechnoTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(ShadowIndex);
 	stream.Serialize(Capacity);
 	stream.Serialize(TurretNotExportedOnGround);
-	stream.Serialize(Weapons);
+	// Saves before the tertiary slot carry three weapon slots.
+	for (int index = 0; index < WEAPON_SLOT_COUNT; index++) {
+		if (index != TertiaryWeapon::Slot || stream.Version() >= SaveStamps::Tertiary_Weapon) {
+			stream.Serialize(Weapons[index]);
+		}
+	}
+	if (stream.Version() >= SaveStamps::Tertiary_Weapon) {
+		stream.Serialize(IsTertiaryIndependent);
+		stream.Serialize(TertiaryArc);
+	} else if (stream.Is_Loading()) {
+		IsTertiaryIndependent = false;
+		TertiaryArc = 360;
+	}
 	stream.Serialize(IsTypeImmune);
 	stream.Serialize(IsDetectDisguise);
 	stream.Serialize(IsMoveToShroud);
@@ -984,6 +1109,25 @@ void TechnoTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(ZFudgeColumn);
 	stream.Serialize(ZFudgeTunnel);
 	stream.Serialize(ZFudgeBridge);
+	if (stream.Version() >= 0x000235) {
+		stream.Serialize(IsAILegalTarget);
+		stream.Serialize(IsCanPassiveAcquire);
+		stream.Serialize(IsCanRetaliate);
+		stream.Serialize(IsDecloakToFire);
+		if (stream.Is_Loading() && stream.Version() < SaveStamps::Immunity_Tristate) {
+			bool flag = false;
+			stream.Serialize(flag);
+			IsImmuneToEMP = EMPImmunity::From_Legacy_Flag(flag);
+		} else {
+			stream.Serialize(IsImmuneToEMP);
+		}
+		stream.Serialize(IsDontScore);
+		stream.Serialize(Soylent);
+		stream.Serialize(CloakSound);
+		stream.Serialize(UncloakSound);
+		stream.Serialize(EnterTransportSound);
+		stream.Serialize(LeaveTransportSound);
+	}
 }
 
 
@@ -1050,6 +1194,10 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(Capacity);
 	crc(IsTrain);
 	crc(IsDetectDisguise);
+	if (IsTertiaryIndependent) {
+		crc(IsTertiaryIndependent);
+		crc(TertiaryArc);
+	}
 	crc(IsDropship);
 	crc(IsToProtect);
 	crc(IsDisableable);
@@ -1073,6 +1221,22 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(IsManualReload);
 	crc(IsVisibleLoad);
 	crc(IsLightningRod);
+	// Written only when a key is set, so a ruleset that sets none keeps its checksum.
+	if (Has_Parity_Keys()) {
+		crc(IsAILegalTarget);
+		crc(IsCanPassiveAcquire);
+		crc(IsCanRetaliate);
+		crc(IsDecloakToFire);
+		crc(IsImmuneToEMP.has_value() ? (IsImmuneToEMP.value() ? 1 : 2) : 0);
+		crc(IsDontScore);
+		crc(Soylent);
+	}
+}
+
+
+bool TechnoTypeClass::Has_Parity_Keys(void) const
+{
+	return(!IsAILegalTarget || !IsCanPassiveAcquire || !IsCanRetaliate || !IsDecloakToFire || IsImmuneToEMP.has_value() || IsDontScore || Soylent >= 0);
 }
 
 
@@ -1087,6 +1251,10 @@ WeaponDataStruct const * TechnoTypeClass::Get_Weapon(int which) const
 {
 	if (which == 2 && Weapons[which].Weapon == NULL) {
 		which = 0;
+	}
+	if (which == TertiaryWeapon::Slot && !(Rule != NULL && Rule->TertiaryWeapons)) {
+		static WeaponDataStruct const none = {};
+		return(&none);
 	}
 	return(&Weapons[which]);
 }

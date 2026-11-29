@@ -64,14 +64,18 @@
 #include "ccrand.h"
 #include "cell.h"
 #include "combat.h"
+#include "combatfx.h"
 #include "convert.h"
+#include "defenceresponse.h"
 #include "draw.h"
 #include "empulse.h"
 #include "fly.h"
+#include "gamemode.h"
 #include "house.h"
 #include "houstype.h"
 #include "infantry.h"
 #include "inline.h"
+#include "ion.h"
 #include "lightcon.h"
 #include "map.h"
 #include "missile.h"
@@ -96,6 +100,103 @@
 
 
 extern ULONG COMRefCount;
+
+
+Coord BulletClass::NightImpactOffset(0, 0, 0);
+
+
+/// <summary>
+/// Works out the extra aim error one shot suffers from darkness (night accuracy penalty).
+/// Simulation code: the darkness is IonStormClass::Sim_Darkness (a pure function of Frame and
+/// the scenario), and every random number comes from the synchronized scenario RNG in a fixed
+/// order (one roll for the distance or miss check, one more for the direction or distance).
+/// No roll is drawn when no penalty applies, which every peer agrees on.
+///
+/// Curves, with N = Rule->NightScatterMax (default 256 leptons = 1 cell),
+/// P = Rule->NightAccuracyPenalty (default 100) and d = darkness 0..1024:
+///   f = d * P / 100
+///   Arcing or Inaccurate projectiles:  reach = N * f / 1024, distance uniform in [reach/4, reach]
+///   Other visible, non-homing ones:    reach = (N/2) * f / 1024, distance in [reach/4, reach]
+///   Instant-hit (invisible) ones:      miss chance = 20% * f / 1024; a miss lands N/2..5N/8 off
+/// Exempt: homing (ROT > 0), dropped bombs, beam/stream weapons (sonic, fire, spark, railgun)
+/// and weapons with Range under two cells.
+/// </summary>
+Coord BulletClass::Night_Aim_Offset(WeaponTypeClass const * weapon, BulletTypeClass const & btype)
+{
+	Coord const none(0, 0, 0);
+	if (Rule == NULL || Scen == NULL || weapon == NULL) return none;
+	if (Rule->NightAccuracyPenalty <= 0 || Rule->NightScatterMax <= 0) return none;
+	if (btype.ROT > 0 || btype.IsDropping) return none;
+	if (weapon->IsSonic || weapon->UseFireParticles || weapon->UseSparkParticles || weapon->IsRailgun) return none;
+	if (weapon->Range < CELL_LEPTON * 2) return none;
+
+	int const dark = IonStormClass::Sim_Darkness();
+	if (dark <= 0) return none;
+	int const f = (dark * Rule->NightAccuracyPenalty) / 100;
+	int const n = Rule->NightScatterMax;
+
+	int dist = 0;
+	if (btype.IsInvisible) {
+		int const chance = (200 * f) / 1024;		// Per mille: 200 = 20% at full night.
+		if (Scen->RandomNumber(0, 999) >= chance) return none;
+		dist = Scen->RandomNumber(n / 2, (n * 5) / 8);
+	} else {
+		int const max_scatter = (btype.IsArcing || btype.IsInaccurate) ? n : n / 2;
+		int const reach = (max_scatter * f) / 1024;
+		if (reach <= 0) return none;
+		dist = Scen->RandomNumber(reach / 4, reach);
+	}
+
+	/*
+	 * Integer direction table (16 headings, unit length 1024) rather than CRT sin/cos, so the
+	 * offset is bit-identical on every CPU.
+	 */
+	static int const _dx[16] = { 1024, 946, 724, 392, 0, -392, -724, -946, -1024, -946, -724, -392, 0, 392, 724, 946 };
+	static int const _dy[16] = { 0, 392, 724, 946, 1024, 946, 724, 392, 0, -392, -724, -946, -1024, -946, -724, -392 };
+	int const h = Scen->RandomNumber(0, 15);
+	return Coord((_dx[h] * dist) / 1024, (_dy[h] * dist) / 1024, 0);
+}
+
+
+/// <summary>
+/// Works out the extra aim error one shot suffers because the firing vehicle is moving
+/// (RA2-style fire on the move). Simulation code: integer math only, and every random number
+/// comes from the synchronized scenario RNG in a fixed order (one roll for the distance or miss
+/// check, one more for the distance, one for the heading). No roll is drawn when exempt.
+///
+/// With S = Rule->MovingFireScatter (default 128 leptons = half a cell):
+///   Arcing or Inaccurate projectiles:  distance uniform in [S/4, S]
+///   Other visible, non-homing ones:    distance uniform in [S/4, 3S/4]
+///   Instant-hit (invisible) ones:      Rule->MovingFireMissChance % chance to land S..5S/4 off
+/// Exempt: homing (ROT > 0), dropped bombs, beam/stream weapons (sonic, fire, spark, railgun,
+/// laser) and weapons with Range under two cells.
+/// </summary>
+Coord BulletClass::Moving_Aim_Offset(WeaponTypeClass const * weapon, BulletTypeClass const & btype)
+{
+	Coord const none(0, 0, 0);
+	if (Rule == NULL || Scen == NULL || weapon == NULL) return none;
+	if (Rule->MovingFireScatter <= 0) return none;
+	if (btype.ROT > 0 || btype.IsDropping) return none;
+	if (weapon->IsSonic || weapon->UseFireParticles || weapon->UseSparkParticles || weapon->IsRailgun || weapon->IsLaser) return none;
+	if (weapon->Range < CELL_LEPTON * 2) return none;
+
+	int const s = Rule->MovingFireScatter;
+	int dist = 0;
+	if (btype.IsInvisible) {
+		if (Rule->MovingFireMissChance <= 0) return none;
+		if (Scen->RandomNumber(0, 99) >= Rule->MovingFireMissChance) return none;
+		dist = Scen->RandomNumber(s, (s * 5) / 4);
+	} else {
+		int const reach = (btype.IsArcing || btype.IsInaccurate) ? s : (s * 3) / 4;
+		if (reach <= 0) return none;
+		dist = Scen->RandomNumber(reach / 4, reach);
+	}
+
+	static int const _dx[16] = { 1024, 946, 724, 392, 0, -392, -724, -946, -1024, -946, -724, -392, 0, 392, 724, 946 };
+	static int const _dy[16] = { 0, 392, 724, 946, 1024, 946, 724, 392, 0, -392, -724, -946, -1024, -946, -724, -392 };
+	int const h = Scen->RandomNumber(0, 15);
+	return Coord((_dx[h] * dist) / 1024, (_dy[h] * dist) / 1024, 0);
+}
 
 
 /***********************************************************************************************
@@ -123,6 +224,7 @@ BulletClass::BulletClass(void) :
 	BASECLASS(),
 	Class(NULL),
 	Payback(NULL),
+	PaybackHouse(-1),
 	IsInaccurate(false),
 	Fuse(),
 	IsBright(false),
@@ -155,6 +257,7 @@ void BulletClass::Set_Bullet_Data(BulletTypeClass const *type, AbstractClass *ta
 {
 	Class = (BulletTypeClass *)type;
 	Payback = payback;
+	PaybackHouse = (payback != NULL && payback->House != NULL) ? payback->House->HeapID : -1;
 	TarCom = target;
 	MaxSpeed = max_speed;
 	Warhead = (WarheadTypeClass *)warhead;
@@ -922,7 +1025,7 @@ int BulletClass::Shape_Number(void) const
  *=============================================================================================*/
 void BulletClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
-	if (Scen->Special.IsFogOfWar && Map.Is_Fogged(PositionCoord)) return;
+	if (Scen->Special.IsFogOfWar && Map.Is_Fogged_Apparent(PositionCoord)) return;
 
 	/*
 	**	Certain projectiles aren't visible. This includes small bullets (which are actually
@@ -1053,6 +1156,12 @@ void BulletClass::Detach(AbstractClass const * target, bool all)
 bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & velocity)
 {
 	/*
+	**	Take (and clear) any night miss offset that TechnoClass::Fire_At parked for this shot.
+	*/
+	Coord const night_offset = NightImpactOffset;
+	NightImpactOffset = Coord(0, 0, 0);
+
+	/*
 	**	Try to unlimbo the bullet as far as the base class is concerned. Use the already
 	**	set direction and strength if the "punt" values were passed in. This allows a bullet
 	**	to be setup prior to being launched.
@@ -1098,6 +1207,23 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 		**	location and dispense with the actual flight.
 		*/
 		if (Class->IsInvisible) {
+
+			/*
+			**	Night miss: an instant-hit shot that missed in the dark lands off target. A miss
+			**	that would leave the map is dropped (the shot hits as normal).
+			*/
+			if (night_offset.X != 0 || night_offset.Y != 0) {
+				Coord missed = tcoord;
+				missed.X += night_offset.X;
+				missed.Y += night_offset.Y;
+				if (Map.In_Radar(missed.As_Cell())) {
+					if (!TarCom->In_Air()) {
+						missed.Z = Map.Get_Height_GL(missed);
+					}
+					tcoord = missed;
+				}
+			}
+
 			Coord firestorm_coord = Map.Firestorm_On_Path(coord, tcoord, Payback != NULL ? Payback->House : NULL);
 			if (firestorm_coord == COORD_NONE) {
 				PositionCoord = tcoord;
@@ -1284,7 +1410,9 @@ void BulletClass::Detonate(Coord const & coord)
 	WarheadTypeClass * warhead = Warhead;
 
 	if (warhead->IsEMEffect) {
+		int const credit = GameModes::Arena_Credit(PaybackHouse);
 		new EMPulseClass(coord.As_Cell(), Warhead->SpreadFactor, Strength, Payback);
+		GameModes::Arena_Credit(credit);
 	}
 
 	else if (warhead->IsWebby) {
@@ -1326,8 +1454,11 @@ void BulletClass::Detonate(Coord const & coord)
 	**	Non-aircraft targets apply damage to the ground.
 	*/
 	else {
+		int const credit = GameModes::Arena_Credit(PaybackHouse);
 		Explosion_Damage(coord, Strength, Payback, warhead, true);
+		GameModes::Arena_Credit(credit);
 		if (!IsActive) return;
+		DefenceResponse::Shell_Landed(coord, Class, Payback);
 	}
 
 	Coord blast_coord = coord;
@@ -1354,6 +1485,9 @@ void BulletClass::Detonate(Coord const & coord)
 	if (IsBright) {
 		Combat_Lighting(blast_coord, Strength, Warhead, true);
 	}
+
+	// Cosmetic layers (sparks, dust, splash, ring, smoke column); render-side pool, no sim state.
+	CombatFX::Impact(blast_coord, Strength, Warhead, land, IsBright);
 
 	if (anim != NULL) {
 		AnimClass * aptr = new AnimClass(anim, blast_coord, 0, 1, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER), Get_Explosion_Z(blast_coord));
@@ -1420,6 +1554,7 @@ void BulletClass::Detonate(Coord const & coord)
 				const BulletTypeClass * btype = weapon->Bullet;
 				BulletClass * bullet = Create_Bullet(btype, target, Payback, weapon->Attack * 10, weapon->WarheadPtr, Class->IsSplits ? 50 : Velocity.Speed(), weapon->Range, false);
 				if (bullet != NULL) {
+					bullet->PaybackHouse = PaybackHouse;
 					/*
 					 * Send the bomblet straight down (pitch DIR_S) with a dash of
 					 * random scatter in the heading.
@@ -1458,6 +1593,11 @@ void BulletClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(AnimFrame);
 	stream.Serialize(AnimRate);
 	stream.Serialize(Range);
+	if (stream.Version() >= 0x00021D) {
+		stream.Serialize(PaybackHouse);
+	} else if (stream.Is_Loading()) {
+		PaybackHouse = -1;
+	}
 }
 
 
@@ -1591,7 +1731,7 @@ HRESULT STDMETHODCALLTYPE BulletClass::GetClassID(CLSID * retval)
 /// </summary>
 void BulletClass::Assign_Target(AbstractClass * target)
 {
-	Sync_Record_Target(*this, target, (unsigned)(uintptr_t)_ReturnAddress());
+	Sync_Record_Target(*this, target, _ReturnAddress());
 	TarCom = target;
 }
 

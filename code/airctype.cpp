@@ -61,6 +61,7 @@
 #include "savestream.h"
 #include "sun.h"
 #include "tracker.h"
+#include "damagekeys.h"
 
 
 void const * AircraftTypeClass::LRotorData = NULL;
@@ -87,6 +88,9 @@ AircraftTypeClass::AircraftTypeClass(char const * ininame) :
 	IsRotorEquipped(false),
 	IsRotorCustom(false),
 	IsCarryall(false),
+	IsFireWhileMoving(true),
+	CurleyShuffleOverride(-1),
+	ReloadRateOverride(-1.0),
 	HeapID(AIRCRAFT_NONE)
 {
 	Create_ID();
@@ -271,6 +275,11 @@ bool AircraftTypeClass::Read_INI(CCINIClass const & ini)
 
 		IsLandable = ini.Get_Bool(Name(), "Landable", IsLandable);
 		IsCarryall = ini.Get_Bool(Name(), "Carryall", IsCarryall);
+		IsFireWhileMoving = ini.Get_Bool(Name(), "FireWhileMoving", IsFireWhileMoving);
+		if (ini.Is_Present(Name(), "CurleyShuffle")) {
+			CurleyShuffleOverride = ini.Get_Bool(Name(), "CurleyShuffle", false) ? 1 : 0;
+		}
+		ReloadRateOverride = ini.Get_Float(Name(), "ReloadRate", ReloadRateOverride);
 		IsRotorEquipped = ArtINI.Get_Bool(Graphic_Name(), "Rotors", IsRotorEquipped);
 		IsRotorCustom = ArtINI.Get_Bool(Graphic_Name(), "CustomRotor", IsRotorCustom);
 		return(true);
@@ -293,7 +302,31 @@ void AircraftTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsRotorEquipped);
 	crc(IsRotorCustom);
 	crc(IsLandable);
+	crc(IsFireWhileMoving);
 	crc(HeapID);
+	// Written only when a key is set, so a ruleset that sets none keeps its checksum.
+	if (CurleyShuffleOverride >= 0 || ReloadRateOverride >= 0.0) {
+		crc(CurleyShuffleOverride);
+		crc(ReloadRateOverride);
+	}
+}
+
+
+/// <summary>
+/// Whether this aircraft shuffles its position between shots, as its own CurleyShuffle= or [General] sets.
+/// </summary>
+bool AircraftTypeClass::Is_Curley_Shuffle(void) const
+{
+	return(DamageKeys::Flag_Or_Default(CurleyShuffleOverride, Rule->IsCurleyShuffle));
+}
+
+
+/// <summary>
+/// The reload rate in minutes per ammunition step for this aircraft: its own ReloadRate= or [General] ReloadRate=.
+/// </summary>
+double AircraftTypeClass::Reload_Rate(void) const
+{
+	return(DamageKeys::Rate_Or_Default(ReloadRateOverride, Rule->ReloadRate));
 }
 
 
@@ -324,6 +357,13 @@ void AircraftTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsRotorEquipped);
 	stream.Serialize(IsRotorCustom);
 	stream.Serialize(IsLandable);
+	if (stream.Version() >= 0x000209) {
+		stream.Serialize(IsFireWhileMoving);
+	}
+	if (stream.Version() >= 0x000235) {
+		stream.Serialize(CurleyShuffleOverride);
+		stream.Serialize(ReloadRateOverride);
+	}
 }
 
 
