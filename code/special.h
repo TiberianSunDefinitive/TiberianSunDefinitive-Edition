@@ -158,6 +158,11 @@ class SpecialClass
 		unsigned IsVisceroid:1;
 
 		/*
+		 * If unexplored ground starts covered in black shroud, then this flag will be true.
+		 */
+		unsigned IsShroud:1;
+
+		/*
 		 * A bit field has no address to hand to the stream, so each option makes the trip
 		 * in an ordinary variable and is assigned back afterwards. The assignment is
 		 * harmless while saving.
@@ -192,5 +197,8 @@ class SpecialClass
 			IsTiberiumMeteorites = Serialize_Flag(stream, IsTiberiumMeteorites);
 			IsIonStorms = Serialize_Flag(stream, IsIonStorms);
 			IsVisceroid = Serialize_Flag(stream, IsVisceroid);
+			if (stream.Version() >= 0x000200) {
+				IsShroud = Serialize_Flag(stream, IsShroud);
+			}
 		}
 };

@@ -127,6 +127,7 @@ class CommBufferClass
 		void Add_Delay(unsigned int delay);	// accumulates response time
 		unsigned int Avg_Response_Time(void);	// gets mean response time
 		unsigned int Max_Response_Time(void);	// gets max response time
+		unsigned int Delay_Samples(void) const {return(NumDelay);}	// acknowledged packets timed so far, up to 256
 		void Reset_Response_Time(bool zero);	// resets computations
 
 		/*

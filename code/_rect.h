@@ -14,4 +14,5 @@ typedef TRect<int> Rect;
 
 extern Rect SidebarRect;
 extern Rect TacticalRect;
+extern Rect TacticalScreenRect;		// The screen area the tactical view fills; TacticalRect is smaller while an observer zooms (observerzoom.h).
 extern Rect VisibleRect;

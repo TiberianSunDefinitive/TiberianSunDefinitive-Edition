@@ -1,0 +1,3447 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+#include "always.h"
+
+#include "shellmenu.h"
+#include "shellcncnet.h"
+#include "shellxwis.h"
+#include "shellduel.h"
+
+#include "accessoptions.h"
+
+#include "_keyboar.h"
+#include "_rules.h"
+#include "_surface.h"
+#include "_xmouse.h"
+#include "addon.h"
+#include "bgfxbackend.h"
+#include "ccfile.h"
+#include "conquer.h"
+#include "data.h"
+#include "dbgprint.h"
+#include "discordrpc.h"
+#include "gamedirs.h"
+#include "gamedlg.h"
+#include "profile.h"
+#include "shellprofile.h"
+#include "shellsetup.h"
+#include "shellvideo.h"
+#include "campaign.h"
+#include "globals.h"
+#include "goptions.h"
+#include "gscreen.h"
+#include "init.h"
+#include "intro.h"
+#include "keyboard.h"
+#include "lastgame.h"
+#include "playstats.h"
+#include "shellstats.h"
+#include "achievements.h"
+#include "shellachieve.h"
+#include "loaddlg.h"
+#include "saveload.h"
+#include "movies.h"
+#include "msgloop.h"
+#include "newmenu.h"
+#include "opents_build.h"
+#include "ownrdraw.h"
+#include "rect.h"
+#include "session.h"
+#include "shelldraw.h"
+#include "shellmissions.h"
+#include "surface.h"
+#include "theme.h"
+#include "vqa.h"
+#include "vqoption.h"
+#include "win.h"
+#include "worldmap.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <map>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "taunt.h"
+
+// From shellscreen.h, whose tile type clashes with this file's own.
+void Shell_Mark_Transition(char const * label);
+void Shell_Transition_Shown(char const * screen);
+
+// From worlddom.h, which brings in the whole tour front end.
+bool WDT_Read_Progress(char const * handle, int & side, int & map_id, int & gdi, int & nod, int & contested);
+
+
+#define DOT "\xC2\xB7"
+#define TIMES "\xC3\x97"
+#define EN_DASH "\xE2\x80\x93"
+
+
+namespace {
+
+float const PI = 3.14159265f;
+
+// Layout, in design units. One unit is one pixel at 3840 x 2160.
+float const MARGIN_X = 160.0f;
+float const NAV_X = 160.0f;
+float const NAV_Y = 340.0f;
+float const NAV_W = 1120.0f;
+float const NAV_ROW_H = 152.0f;
+float const NAV_GAP = 12.0f;
+float const NAV_STRIP_H = 96.0f;
+float const NAV_LOGO = 104.0f;
+float const VIEW_X = 1440.0f;
+float const VIEW_Y = 340.0f;
+float const VIEW_W = 2240.0f;
+float const VIEW_H = 1260.0f;
+float const STRIP_Y = 1660.0f;
+float const STRIP_H = 404.0f;
+
+// The campaign feed cuts between the GDI and Nod openers at this interval, with a fade.
+DWORD const SEGMENT_MS = 8000;
+
+// The feeds cut, as in changing channels, from one stretch to the next after a time in this
+// range, and a burst of noise covers the cut for a time in the range after it.
+DWORD const SHELL_FEED_CUT_MIN_MS = 4000;
+DWORD const SHELL_FEED_CUT_MAX_MS = 9000;
+DWORD const SHELL_FEED_NOISE_MIN_MS = 120;
+DWORD const SHELL_FEED_NOISE_MAX_MS = 200;
+int const SHELL_FEED_NOISE_ROWS = 160;		// rows of the cached noise the burst draws from
+int const SHELL_FEED_NOISE_CELL = 2;		// width of a grain of noise, in pixels
+int const SHELL_FEED_NOISE_TEARS = 3;		// bands torn sideways across the burst
+DWORD const SHELL_FEED_WAIT_STATIC_MS = 1500;	// the most static shown while the next stretch has no picture yet
+DWORD const SHELL_FEED_DIP_MS = 400;			// Menu video static: Reduced dims the cut and fades back over this long
+int const SHELL_FEED_DIP_FLOOR = 90;			// ... from this brightness, out of 256
+int const SHELL_FEED_DULL_FRAMES = 10;		// black frames in a row that cut a stretch short
+int const SHELL_FEED_DULL_MAX_CUTS = 6;		// cuts for black in a row before black is put up with
+
+// The scanlines over the video feeds: one dark line in every SHELL_FEED_SCAN_PITCH rows of the
+// feed's pixels at a 2160 pixel high screen (the pitch scales with the screen, as a whole
+// number of pixels), darkening by SHELL_FEED_SCAN_ALPHA out of 256, with a faint vertical
+// swell of brightness over the height of the feed.
+int const SHELL_FEED_SCAN_PITCH = 3;
+int const SHELL_FEED_SCAN_ALPHA = 56;
+int const SHELL_FEED_SCAN_SWELL = 14;
+
+
+enum ShellPageType {
+	PAGE_MAIN,
+	PAGE_CAMPAIGN,
+	PAGE_MULTIPLAYER
+};
+
+enum ShellActionType {
+	ACT_SKIRMISH,
+	ACT_CAMPAIGN_PAGE,
+	ACT_LAN,
+	ACT_LOAD,
+	ACT_OPTIONS,
+	ACT_QUIT,
+	ACT_CAMPAIGN,
+	ACT_MP_PAGE,
+	ACT_CNCNET,
+	ACT_XWIS,
+	ACT_BACK,
+	ACT_INTRO,
+	ACT_CREDITS,
+	ACT_VERSION,
+	ACT_WDT,
+	ACT_RULES,
+	ACT_PROFILE,
+	ACT_STATS,
+	ACT_MISSIONS,
+	ACT_LOGO,
+	ACT_DIFFICULTY,
+	ACT_ACHIEVEMENTS,
+	ACT_DISCORD_JOIN
+};
+
+enum ShellPreviewType {
+	PREVIEW_SKIRMISH,
+	PREVIEW_CAMPAIGN_TS,
+	PREVIEW_CAMPAIGN_FS,
+	PREVIEW_NETWORK,
+	PREVIEW_ARCHIVE,
+	PREVIEW_STATS,
+	PREVIEW_OPTIONS,
+	PREVIEW_QUIT,
+	PREVIEW_WDT,
+	PREVIEW_ACHIEVEMENTS,
+
+	PREVIEW_COUNT
+};
+
+struct ShellItemType
+{
+	char const * Code;
+	char const * Label;
+	char const * Sub;
+	char Key;
+	ShellActionType Action;
+	ShellPreviewType Preview;
+	bool Enabled;
+
+	// The campaign an ACT_CAMPAIGN entry starts, and its side: 0 for GDI, 1 for Nod.
+	int Campaign = -1;
+	int Faction = -1;
+};
+
+struct ShellHitType
+{
+	float X;
+	float Y;
+	float W;
+	float H;
+	int Item;
+	ShellActionType Action;
+
+	// For an action that belongs to one entry of the page, that entry; -1 otherwise.
+	int Arg = -1;
+};
+
+struct ShellTileType
+{
+	std::string Key;
+	std::string Value;
+	unsigned Background;
+	unsigned Ink;
+};
+
+struct SaveEntryType
+{
+	std::string Name;
+	FILETIME Time;
+	bool Unrated = false;	// Made in a match that used cheats; read only for the entries the Archive preview shows.
+};
+
+
+void Format_Date(FILETIME const & filetime, char * buffer, int size)
+{
+	FILETIME local;
+	SYSTEMTIME system;
+	FileTimeToLocalFileTime(&filetime, &local);
+	FileTimeToSystemTime(&local, &system);
+	snprintf(buffer, size, "%04d-%02d-%02d %02d:%02d", system.wYear, system.wMonth, system.wDay, system.wHour, system.wMinute);
+}
+
+
+void Format_Duration(int seconds, char * buffer, int size)
+{
+	snprintf(buffer, size, "%d:%02d", seconds / 60, seconds % 60);
+}
+
+
+void Upper(std::string & text)
+{
+	for (char & ch : text) {
+		ch = (char)toupper((unsigned char)ch);
+	}
+}
+
+
+std::string Game_Path(char const * name)
+{
+	char path[MAX_PATH];
+	GetModuleFileNameA(NULL, path, MAX_PATH);
+	char * slash = strrchr(path, '\\');
+	if (slash != nullptr) {
+		slash[1] = '\0';
+	} else {
+		path[0] = '\0';
+	}
+	return(std::string(path) + name);
+}
+
+
+// Ground-plane projection for the isometric previews: x runs down-right, y down-left, z up.
+struct IsoType
+{
+	float X;
+	float Y;
+	float Unit;
+
+	void At(float gx, float gy, float gz, float * out) const
+	{
+		out[0] = X + (gx - gy) * 0.8660254f * Unit;
+		out[1] = Y + (gx + gy) * 0.5f * Unit - gz * Unit;
+	}
+};
+
+
+// The game logo at the top left of every shell screen.
+void Draw_Brand(ShellCanvasClass & canvas, char const *)
+{
+	int width = 0;
+	int height = 0;
+	if (Shell_Image_Size("TSDEF.PNG", width, height) && height > 0) {
+		float h = 180.0f;
+		canvas.Draw_Image("TSDEF.PNG", MARGIN_X, 48.0f, h * width / height, h);
+	} else {
+		canvas.Text(MARGIN_X, 96.0f, "TIBERIAN SUN", SHELL_FONT_DISPLAY, 60.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.14f);
+	}
+}
+
+
+class ShellMenuClass
+{
+	public:
+		ShellMenuClass(int & gamemode);
+		~ShellMenuClass(void);
+
+		int Run(void);
+
+	private:
+		void Build_Items(void);
+		std::string DiscordSub;
+		DiscordJoin::JoinStage DiscordStage = DiscordJoin::JoinStage::None;
+		void Refresh_Achievement_Item(void);
+		void Apply_Rules(void);
+		void Refresh_Data(void);
+		bool Is_Firestorm(void) const {return(Firestorm);}
+
+		int Handle_Input(void);
+		int Activate(ShellActionType action);
+		void Set_Focus(int item, bool from_mouse);
+		int Next_Enabled(int from, int step) const;
+		ShellPreviewType Current_Preview(void) const;
+
+		void Render_Static(void);
+		void Render_Header(ShellCanvasClass & canvas);
+		void Render_Nav(ShellCanvasClass & canvas);
+		void Render_Footer(ShellCanvasClass & canvas);
+		void Render_Strip(ShellCanvasClass & canvas);
+		void Render_Tooltip(ShellCanvasClass & canvas);
+		std::vector<ShellTileType> Strip_Tiles(ShellPreviewType preview, std::string & code, std::string & title, unsigned & bar) const;
+
+		void Render_View(void);
+		void View_Chrome(ShellCanvasClass & canvas, char const * title, char const * right1, char const * right2);
+		void Build_Preview_Base(ShellPreviewType preview);
+		void Draw_Skirmish_Base(ShellCanvasClass & canvas);
+		void Draw_Skirmish_Frame(ShellCanvasClass & canvas, float t);
+		void Draw_Network_Frame(ShellCanvasClass & canvas, float t);
+		void Draw_Tour_Frame(ShellCanvasClass & canvas, float t, bool over_video = false);
+		void Draw_Archive_Base(ShellCanvasClass & canvas);
+		void Draw_Archive_Frame(ShellCanvasClass & canvas, float t);
+		void Draw_Options_Base(ShellCanvasClass & canvas);
+		void Draw_Options_Frame(ShellCanvasClass & canvas, float t);
+		void Draw_Campaign_Frame(ShellCanvasClass & canvas, float t);
+		void Draw_Movie_Feed(ShellCanvasClass & canvas, float t, char const * const * names, char const * const * logos, int count, char const * title, bool middle = false);
+		bool Draw_Upscaled_Feed(ShellCanvasClass & canvas, float t, char const * title, bool tour = false);
+		void Feed_Finish(ShellCanvasClass & canvas, float t, char const * title, char const * logo, int seconds, char const * name, bool unavailable);
+		void Video_Stop(void);
+		void Draw_World(ShellCanvasClass & canvas);
+		void Draw_Quit_Frame(ShellCanvasClass & canvas, float t);
+		void Draw_Stats_Base(ShellCanvasClass & canvas);
+		void Draw_Stats_Frame(ShellCanvasClass & canvas, float t);
+		void Draw_Achievements_Base(ShellCanvasClass & canvas);
+		void Draw_Achievements_Frame(ShellCanvasClass & canvas, float t);
+		void Draw_Iso_Box(ShellCanvasClass & canvas, IsoType const & iso, float gx, float gy, float w, float d, float h, unsigned top, unsigned left, unsigned right);
+		void Draw_Iso_Field(ShellCanvasClass & canvas, float t);
+
+		void Movie_Ensure(char const * name, double seek = -1.0);
+		void Movie_Stop(bool keep_frame = false);
+		void Movie_Advance(void);
+
+		float To_Design_X(int x) const {return((x - OffX) / Scale);}
+		float To_Design_Y(int y) const {return((y - OffY) / Scale);}
+
+	private:
+		int & GameMode;
+		ShellPageType Page;
+		std::vector<ShellItemType> Items;
+		std::vector<ShellHitType> Hits;
+		int Focus;
+		int MouseItem;
+		ShellActionType MouseAction;
+		int MouseArg;
+		bool MouseOnAction;
+		DWORD FocusTime;
+		bool TooltipShown;
+		bool StaticDirty;
+		int ClockMinute;
+
+		bool Firestorm;
+		bool FirestormInstalled;
+		bool SavesPresent;
+		// Backs the sub-line of the main page's achievements entry, which carries the earned count.
+		std::string AchievementSub;
+
+		int ScreenWidth;
+		int ScreenHeight;
+		float Scale;
+		float OffX;
+		float OffY;
+		int ViewX;
+		int ViewY;
+
+		ShellCanvasClass StaticCanvas;
+		std::vector<uint16_t> Static16;
+		ShellCanvasClass ViewCanvas;
+		std::vector<uint32_t> BaseCache;
+		int BaseCacheFor;
+		int LogoClicks = 0;
+		DWORD LogoLastClick = 0;
+		DWORD PreviewStart;
+		ShellPreviewType LastPreview;
+
+		LastGameType Game;
+		PlayStatsType Record;
+		std::vector<uint32_t> Snapshot;
+		int SnapshotWidth;
+		int SnapshotHeight;
+		std::vector<SaveEntryType> Saves;
+		std::string Handle;
+		int NetSocket;
+
+		// Where the recorded World Domination Tour stands: the side last fought for (2 GDI,
+		// 3 Nod), the continent, and how the territories are held.
+		bool TourValid = false;
+		int TourSide = 0;
+		int TourMap = 0;
+		int TourGDI = 0;
+		int TourNod = 0;
+		int TourFront = 0;
+
+		VQHandle * Movie;
+		std::string MovieName;
+		int MovieFrames;
+		std::vector<uint32_t> MovieFrame;
+		bool MovieHasFrame;
+		DWORD MovieLastFrame;
+		std::map<std::string, int> MoviePositions;
+		std::map<std::string, DWORD> MovieShownAt;
+		// The campaign feed keeps all four openers until the player moves onto a campaign entry.
+		bool CampaignPicked = false;
+		int SegmentIndex;
+		DWORD SegmentStart;
+		DWORD SegmentLength;
+
+		// The cut from one segment to the next is covered by a burst of noise, from a buffer made once.
+		DWORD NoiseUntil;
+		DWORD NoiseStart;
+		bool FeedWaiting;
+		std::vector<uint32_t> NoiseBuffer;
+		int NoiseWidth;
+		void Feed_Noise(ShellCanvasClass & canvas);
+		void Feed_Dip(ShellCanvasClass & canvas, DWORD elapsed);
+		void Feed_Start_Noise(DWORD now);
+
+		// Black pictures are not put up with: this many frames in a row cut the stretch short.
+		int DullRun;
+		int DullCuts;
+		bool CutNow;
+		void Feed_Watch(std::vector<uint32_t> const & frame, int width, int height);
+
+		// The upscaled cutscenes the skirmish feed plays segments of, and the one playing now.
+		ShellVideoClass * Video;
+		std::vector<std::wstring> UpscaleFiles;
+		bool UpscaleScanned;
+		int UpscaleLast;
+		std::vector<std::wstring> TourFiles;
+		bool TourScanned;
+		int TourLast;
+		bool VideoActive;
+		DWORD VideoStart;
+		DWORD VideoLength;
+
+		// The scanlines, as the scale of each row of the feed out of 256, made again when the size changes.
+		std::vector<uint16_t> ScanRows;
+		int ScanHeight;
+		int ScanPitch;
+		void Feed_Scanlines(ShellCanvasClass & canvas);
+		ShellPageType ReturnFocusPage;
+
+		// Each campaign's missions won and medals held, by campaign, read with the page.
+		std::map<int, ShellCampaignTallyType> Tallies;
+
+		// Where each entry of the page was last drawn, for the hotkey tip that sits on it.
+		std::vector<float> RowTops;
+		float Tooltip_Width(ShellCanvasClass & canvas);
+
+		// Set when the menu comes back from a replayed mission, to reopen the mission record.
+		bool ReopenMissions;
+};
+
+
+ShellMenuClass::ShellMenuClass(int & gamemode) :
+	GameMode(gamemode),
+	Page(PAGE_MAIN),
+	Items(),
+	Hits(),
+	Focus(0),
+	MouseItem(-1),
+	MouseAction(ACT_SKIRMISH),
+	MouseArg(-1),
+	MouseOnAction(false),
+	FocusTime(0),
+	TooltipShown(false),
+	StaticDirty(true),
+	ClockMinute(-1),
+	Firestorm(false),
+	FirestormInstalled(false),
+	SavesPresent(false),
+	ScreenWidth(0),
+	ScreenHeight(0),
+	Scale(1.0f),
+	OffX(0.0f),
+	OffY(0.0f),
+	ViewX(0),
+	ViewY(0),
+	StaticCanvas(),
+	Static16(),
+	ViewCanvas(),
+	BaseCache(),
+	BaseCacheFor(-1),
+	PreviewStart(0),
+	LastPreview(PREVIEW_COUNT),
+	Game(),
+	Snapshot(),
+	SnapshotWidth(0),
+	SnapshotHeight(0),
+	Saves(),
+	Handle("Commander"),
+	NetSocket(0),
+	Movie(nullptr),
+	MovieName(),
+	MovieFrames(0),
+	MovieFrame(),
+	MovieHasFrame(false),
+	MovieLastFrame(0),
+	MoviePositions(),
+	SegmentIndex(0),
+	SegmentStart(0),
+	SegmentLength(0),
+	NoiseUntil(0),
+	NoiseStart(0),
+	FeedWaiting(false),
+	NoiseBuffer(),
+	NoiseWidth(0),
+	DullRun(0),
+	DullCuts(0),
+	CutNow(false),
+	Video(nullptr),
+	UpscaleFiles(),
+	UpscaleScanned(false),
+	UpscaleLast(-1),
+	TourFiles(),
+	TourScanned(false),
+	TourLast(-1),
+	VideoActive(false),
+	VideoStart(0),
+	VideoLength(0),
+	ScanRows(),
+	ScanHeight(0),
+	ScanPitch(0),
+	ReturnFocusPage(PAGE_MAIN),
+	Tallies(),
+	RowTops(),
+	ReopenMissions(false)
+{
+	Shell_Prefetch_Display_Modes();
+	ScreenWidth = HiddenSurface->Get_Width();
+	ScreenHeight = HiddenSurface->Get_Height();
+	Scale = std::min(ScreenWidth / (float)SHELL_DESIGN_WIDTH, ScreenHeight / (float)SHELL_DESIGN_HEIGHT);
+	OffX = (ScreenWidth - SHELL_DESIGN_WIDTH * Scale) / 2.0f;
+	OffY = (ScreenHeight - SHELL_DESIGN_HEIGHT * Scale) / 2.0f;
+
+	ViewX = (int)std::lround(OffX + (VIEW_X + 2.0f) * Scale);
+	ViewY = (int)std::lround(OffY + (VIEW_Y + 2.0f) * Scale);
+	int viewwidth = (int)std::lround((VIEW_W - 4.0f) * Scale);
+	int viewheight = (int)std::lround((VIEW_H - 4.0f) * Scale);
+
+	StaticCanvas.Resize(ScreenWidth, ScreenHeight);
+	StaticCanvas.Set_Transform(Scale, OffX, OffY);
+	Static16.assign((size_t)ScreenWidth * ScreenHeight, 0);
+
+	ViewCanvas.Resize(viewwidth, viewheight);
+	ViewCanvas.Set_Transform(Scale, OffX - ViewX, OffY - ViewY);
+
+	FirestormInstalled = Addon_Installed(ADDON_FIRESTORM);
+	Firestorm = FirestormInstalled && GameMode != 0;
+
+	char buffer[64];
+	ConfigINI.Get_String("MultiPlayer", "Handle", "Commander", buffer, sizeof(buffer));
+	Handle = buffer[0] != '\0' ? buffer : "Commander";
+	NetSocket = ConfigINI.Get_Int("Network", "Socket", 0);
+	TourValid = FirestormInstalled && WDT_Read_Progress(buffer, TourSide, TourMap, TourGDI, TourNod, TourFront);
+
+	Apply_Rules();
+	Refresh_Data();
+	Build_Items();
+
+	// A replayed mission ends back where it was started from: the campaign page, on the
+	// mission record of its campaign.
+	int replayed = -1;
+	if (Mission_Replay_Returned(replayed)) {
+		Page = PAGE_CAMPAIGN;
+		Build_Items();
+		for (int index = 0; index < (int)Items.size(); index++) {
+			if (Items[index].Action == ACT_CAMPAIGN && Items[index].Enabled && Items[index].Campaign == replayed) {
+				Set_Focus(index, false);
+				ReopenMissions = true;
+			}
+		}
+	}
+}
+
+
+ShellMenuClass::~ShellMenuClass(void)
+{
+	Movie_Stop();
+	Video_Stop();
+}
+
+
+void ShellMenuClass::Apply_Rules(void)
+{
+	Disable_Addon(ADDON_ANY);
+	if (Firestorm) {
+		Enable_Addon(ADDON_FIRESTORM);
+		Set_Required_Addon(ADDON_FIRESTORM);
+	} else {
+		Set_Required_Addon(ADDON_BASE_GAME);
+	}
+	GameMode = Firestorm ? 1 : 0;
+	Session.Read_Scenario_Descriptions();
+	SavesPresent = LoadOptionsClass().Files_Present();
+}
+
+
+void ShellMenuClass::Refresh_Data(void)
+{
+	Last_Game_Load(Game);
+	Play_Stats_Load(Record);
+	BaseCacheFor = -1;
+	if (!Last_Game_Load_Snapshot(Snapshot, SnapshotWidth, SnapshotHeight)) {
+		Snapshot.clear();
+		SnapshotWidth = SnapshotHeight = 0;
+	}
+
+	Saves.clear();
+	WIN32_FIND_DATAA find;
+	std::string pattern = Saved_Game_Name("*.SAV");
+	HANDLE handle = FindFirstFileA(pattern.c_str(), &find);
+	if (handle != INVALID_HANDLE_VALUE) {
+		do {
+			Saves.push_back({find.cFileName, find.ftLastWriteTime});
+		} while (FindNextFileA(handle, &find));
+		FindClose(handle);
+	}
+	std::sort(Saves.begin(), Saves.end(), [](SaveEntryType const & a, SaveEntryType const & b) {
+		return(CompareFileTime(&a.Time, &b.Time) > 0);
+	});
+	for (size_t index = 0; index < Saves.size() && index < 6; index++) {
+		Saves[index].Unrated = Savefile_Is_Unrated(Saves[index].Name.c_str());
+	}
+}
+
+
+void ShellMenuClass::Build_Items(void)
+{
+	Items.clear();
+
+	if (Page == PAGE_MAIN) {
+		Items.push_back({"01", "CAMPAIGN", FirestormInstalled ? "Tiberian Sun and Firestorm" : "Tiberian Sun story missions", 'C', ACT_CAMPAIGN_PAGE, PREVIEW_CAMPAIGN_TS, true});
+		Items.push_back({"02", "WORLD DOMINATION TOUR", FirestormInstalled ? "Fight for the world, territory by territory" : "Needs Firestorm", 'W', ACT_WDT, PREVIEW_WDT, FirestormInstalled});
+		Items.push_back({"03", "SKIRMISH", "Versus AI on any map", 'S', ACT_SKIRMISH, PREVIEW_SKIRMISH, true});
+		Items.push_back({"04", "MULTIPLAYER", "Local network and online", 'M', ACT_MP_PAGE, PREVIEW_NETWORK, true});
+		Items.push_back({"05", "ARCHIVE", SavesPresent ? "Saved games and autosaves" : "No saved games yet", 'A', ACT_LOAD, PREVIEW_ARCHIVE, SavesPresent});
+		Items.push_back({"06", "STATISTICS", "Service record across every mode", 'T', ACT_STATS, PREVIEW_STATS, true});
+		Items.push_back({"07", "ACHIEVEMENTS", "Medals earned by this profile", 'V', ACT_ACHIEVEMENTS, PREVIEW_ACHIEVEMENTS, true});
+		Items.push_back({"08", "OPTIONS", "Video, audio, controls, interface", 'O', ACT_OPTIONS, PREVIEW_OPTIONS, true});
+		DiscordJoin::JoinStage const invitation = Discord_Joiner().Stage();
+		if (invitation == DiscordJoin::JoinStage::Offer || invitation == DiscordJoin::JoinStage::Refused) {
+			bool const usable = invitation == DiscordJoin::JoinStage::Offer;
+			DiscordSub = usable ? (Discord_Joiner().Kind() == DiscordJoin::KIND_LAN ? "A friend invited you to a local network game" : "A friend invited you to a CnCNet game")
+				: "Different game version or rules than your friend's. Update, then try again.";
+			Items.push_back({"DC", "JOIN A FRIEND", DiscordSub.c_str(), 'J', ACT_DISCORD_JOIN, PREVIEW_NETWORK, usable});
+		}
+		Items.push_back({"09", "QUIT", "Exit to desktop", 'Q', ACT_QUIT, PREVIEW_QUIT, true});
+		Refresh_Achievement_Item();
+	} else if (Page == PAGE_CAMPAIGN) {
+		if (Campaigns.Count() == 0) {
+			Init_Campaigns();
+		}
+		struct {
+			char const * Code;
+			char const * Label;
+			char const * Sub;
+			char Key;
+			char const * Name;
+			int Faction;
+			bool Expansion;
+		} const entries[] = {
+			{"01", "GDI", "Tiberian Sun " DOT " Evolutionary Response", 'G', "GDI1", 0, false},
+			{"02", "NOD", "Tiberian Sun " DOT " Deus ex Kane", 'N', "NOD1", 1, false},
+			{"03", "GDI " DOT " FIRESTORM", "Act 1 " DOT " Desperate Measures", 'F', "GDIFS", 0, true},
+			{"04", "NOD " DOT " FIRESTORM", "Act 2 " DOT " From the Ashes", 'R', "NODFS", 1, true},
+		};
+		for (auto const & entry : entries) {
+			CampaignType campaign = CampaignClass::From_Name(entry.Name);
+			bool enabled = campaign != CAMPAIGN_NONE && (!entry.Expansion || FirestormInstalled);
+			ShellItemType item = {entry.Code, entry.Label, enabled ? entry.Sub : "Not installed", entry.Key, ACT_CAMPAIGN,
+				entry.Expansion ? PREVIEW_CAMPAIGN_FS : PREVIEW_CAMPAIGN_TS, enabled};
+			item.Campaign = (int)campaign;
+			item.Faction = entry.Faction;
+			Items.push_back(item);
+
+			if (enabled) {
+				Tallies[item.Campaign] = Shell_Campaign_Tally(item.Campaign);
+			}
+		}
+		Items.push_back({"05", "BACK", "Return to the main menu", 'B', ACT_BACK, PREVIEW_CAMPAIGN_TS, true});
+	} else {
+		Items.push_back({"01", "LOCAL NETWORK", "Host or join a LAN game", 'L', ACT_LAN, PREVIEW_NETWORK, true});
+		Items.push_back({"02", "ONLINE " DOT " CNCNET", "Chat, host and join games on CnCNet", 'N', ACT_CNCNET, PREVIEW_NETWORK, true});
+		Items.push_back({"03", "ONLINE " DOT " XWIS", "Sign in and play on the XWIS lobby", 'X', ACT_XWIS, PREVIEW_NETWORK, true});
+		Items.push_back({"04", "BACK", "Return to the main menu", 'B', ACT_BACK, PREVIEW_NETWORK, true});
+	}
+
+	Focus = Next_Enabled(-1, 1);
+	FocusTime = GetTickCount();
+	TooltipShown = false;
+	StaticDirty = true;
+	CampaignPicked = false;
+}
+
+
+void ShellMenuClass::Refresh_Achievement_Item(void)
+{
+	Achievements_Refresh();
+	AchievementSub = "Medals earned by this profile";
+	if (Achievements_Count() > 0) {
+		AchievementSub += "  " DOT "  " + std::to_string(Achievements_Unlocked_Count()) + "/" + std::to_string(Achievements_Count());
+	}
+	for (ShellItemType & item : Items) {
+		if (item.Action == ACT_ACHIEVEMENTS) {
+			item.Sub = AchievementSub.c_str();
+		}
+	}
+}
+
+
+int ShellMenuClass::Next_Enabled(int from, int step) const
+{
+	int count = (int)Items.size();
+	for (int tries = 0; tries < count; tries++) {
+		from = (from + step + count) % count;
+		if (Items[from].Enabled) {
+			return(from);
+		}
+	}
+	return(0);
+}
+
+
+void ShellMenuClass::Set_Focus(int item, bool from_mouse)
+{
+	if (item == Focus || item < 0 || item >= (int)Items.size() || !Items[item].Enabled) {
+		return;
+	}
+	Focus = item;
+	FocusTime = GetTickCount();
+	TooltipShown = false;
+	StaticDirty = true;
+	CampaignPicked = true;
+	(void)from_mouse;
+}
+
+
+ShellPreviewType ShellMenuClass::Current_Preview(void) const
+{
+	if (Focus < 0 || Focus >= (int)Items.size()) {
+		return(PREVIEW_QUIT);
+	}
+	ShellPreviewType preview = Items[Focus].Preview;
+	if (Page == PAGE_CAMPAIGN && Items[Focus].Action == ACT_BACK) {
+		preview = Firestorm ? PREVIEW_CAMPAIGN_FS : PREVIEW_CAMPAIGN_TS;
+	}
+	if (Page == PAGE_MAIN && Items[Focus].Action == ACT_CAMPAIGN_PAGE && Firestorm) {
+		preview = PREVIEW_CAMPAIGN_FS;
+	}
+	return(preview);
+}
+
+
+/// <returns>The NSEL_ code to hand back, or -1 to keep the shell running.</returns>
+int ShellMenuClass::Activate(ShellActionType action)
+{
+	switch (action) {
+		case ACT_SKIRMISH:
+			return(NSEL_SKIRMISH);
+
+		case ACT_DISCORD_JOIN:
+		{
+			// The player's click on the invitation opens the lobby it is for; the lobby asks again before joining.
+			if (Discord_Joiner().Stage() != DiscordJoin::JoinStage::Offer) return(-1);
+			ShellActionType const lobby = Discord_Joiner().Kind() == DiscordJoin::KIND_LAN ? ACT_LAN : ACT_CNCNET;
+			Discord_Joiner().Accept_Offer(GetTickCount64());
+			return(Activate(lobby));
+		}
+
+		case ACT_LAN:
+		case ACT_CNCNET:
+		case ACT_XWIS:
+		{
+			// Both lobbies run over the menu, so the menu's movie is put away first; a match a
+			// lobby starts is handed to a fresh copy of the game through the spawner.
+			Movie_Stop();
+			int lobby = action == ACT_XWIS ? Shell_Xwis_Lobby() : Shell_Network_Lobby(action == ACT_LAN);
+			if (lobby == -1 && action == ACT_LAN) {
+				return(NSEL_LAN);
+			}
+			if (lobby != 2) {
+				StaticDirty = true;
+				return(-1);
+			}
+			char path[MAX_PATH] = "";
+			GetModuleFileNameA(NULL, path, sizeof(path));
+			std::string exe = path;
+			std::string arguments = "\"" + exe + "\" -SPAWN";
+			std::string directory = Game_Path("");
+			STARTUPINFOA startup = {};
+			startup.cb = sizeof(startup);
+			PROCESS_INFORMATION process = {};
+			if (CreateProcessA(exe.c_str(), &arguments[0], NULL, NULL, FALSE, 0, NULL, directory.c_str(), &startup, &process)) {
+				CloseHandle(process.hThread);
+				CloseHandle(process.hProcess);
+				return(NSEL_EXIT);
+			}
+			DebugString("Lobby: could not start the spawned game (%lu)\n", GetLastError());
+			return(-1);
+		}
+
+		case ACT_LOAD:
+			return(SavesPresent ? NSEL_LOAD_MISSION : -1);
+
+		case ACT_OPTIONS:
+			return(NSEL_OPTIONS);
+
+		case ACT_QUIT:
+			return(NSEL_EXIT);
+
+		case ACT_INTRO:
+			return(NSEL_INTRO);
+
+		case ACT_CREDITS:
+			return(NSEL_VIEW_CREDITS);
+
+		case ACT_VERSION:
+			return(NSEL_VERSION);
+
+		case ACT_WDT:
+			if (!FirestormInstalled) return(-1);
+			Firestorm = true;
+			Apply_Rules();
+			return(NSEL_WDT);
+
+		case ACT_CAMPAIGN_PAGE:
+			Page = PAGE_CAMPAIGN;
+			Build_Items();
+			if (Firestorm) Set_Focus(2, false);
+			CampaignPicked = false;
+			return(-1);
+
+		case ACT_MP_PAGE:
+			Page = PAGE_MULTIPLAYER;
+			Build_Items();
+			return(-1);
+
+		case ACT_BACK:
+		{
+			ShellPageType from = Page;
+			Page = PAGE_MAIN;
+			Build_Items();
+			Set_Focus(from == PAGE_MULTIPLAYER ? 3 : 1, false);
+			return(-1);
+		}
+
+		case ACT_CAMPAIGN:
+		{
+			ShellItemType const & item = Items[Focus];
+			if (!item.Enabled || item.Campaign < 0) return(-1);
+			Firestorm = (item.Preview == PREVIEW_CAMPAIGN_FS);
+			Apply_Rules();
+			Preselect_Campaign(item.Campaign);
+			return(NSEL_START_NEW_GAME);
+		}
+
+		case ACT_MISSIONS:
+		{
+			// The mission record of the campaign in focus. A mission picked there starts the way
+			// a campaign does, with the mission already chosen. The campaign's own rules are put
+			// in force first, since its mission names and its campaign map are read under them,
+			// and put back if the player only looked.
+			if (Page != PAGE_CAMPAIGN || Focus < 0 || Focus >= (int)Items.size()) return(-1);
+			ShellItemType const & item = Items[Focus];
+			if (item.Action != ACT_CAMPAIGN || !item.Enabled || item.Campaign < 0) return(-1);
+
+			Movie_Stop();
+			std::string title = std::string(item.Preview == PREVIEW_CAMPAIGN_FS ? "FIRESTORM " : "TIBERIAN SUN ") + (item.Faction == 1 ? "NOD" : "GDI");
+			bool const was = Firestorm;
+			bool const wanted = (item.Preview == PREVIEW_CAMPAIGN_FS);
+			if (wanted != was) {
+				Firestorm = wanted;
+				Apply_Rules();
+			}
+			if (Shell_Missions_Screen(item.Campaign, item.Faction == 1, title.c_str()) == 1) {
+				return(NSEL_START_NEW_GAME);
+			}
+			if (wanted != was) {
+				Firestorm = was;
+				Apply_Rules();
+			}
+			StaticDirty = true;
+			return(-1);
+		}
+
+		// The game a match is played as, Tiberian Sun or Firestorm, is picked in the skirmish
+		// setup and in each lobby's room; the menu no longer switches it.
+		case ACT_RULES:
+			return(-1);
+
+		case ACT_LOGO:
+		{
+			// The logo speaks for the side the page is showing: CABAL on a Nod campaign entry.
+			bool nod = Page == PAGE_CAMPAIGN && Focus >= 0 && Focus < (int)Items.size() && Items[Focus].Faction == 1;
+			// Ten clicks in a row, each within 1.5 seconds of the last, open the menu duel.
+			DWORD now = GetTickCount();
+			LogoClicks = (LogoClicks > 0 && now - LogoLastClick <= 1500) ? LogoClicks + 1 : 1;
+			LogoLastClick = now;
+			if (LogoClicks >= 10) {
+				LogoClicks = 0;
+				Movie_Stop();
+				Shell_Menu_Duel();
+				Keyboard->Clear();
+				StaticDirty = true;
+				return(-1);
+			}
+			Shell_Logo_Click(nod);
+			StaticDirty = true;
+			return(-1);
+		}
+
+		case ACT_STATS:
+			// The record is read again on the way back, so the preview matches what was shown.
+			Movie_Stop();
+			Shell_Stats_Screen();
+			Refresh_Data();
+			StaticDirty = true;
+			return(-1);
+
+		case ACT_ACHIEVEMENTS:
+			Movie_Stop();
+			Shell_Achievements_Screen();
+			Refresh_Achievement_Item();
+			BaseCacheFor = -1;
+			StaticDirty = true;
+			return(-1);
+
+		case ACT_PROFILE:
+			// A new profile has its own saved games, so the archive is looked at again.
+			if (Page == PAGE_MAIN && Shell_Profile_Picker() == 1) {
+				Refresh_Data();
+				Build_Items();
+				StaticDirty = true;
+			}
+			return(-1);
+
+		case ACT_DIFFICULTY:
+			if (Page == PAGE_CAMPAIGN) {
+				int step = (MouseOnAction && MouseAction == ACT_DIFFICULTY && MouseArg == 0) ? -1 : 1;
+				Options.Difficulty = (Options.Difficulty + step + OptionsClass::MAX_DIFFICULTY_SETTING) % OptionsClass::MAX_DIFFICULTY_SETTING;
+				Options.Save_Settings();
+				StaticDirty = true;
+			}
+			return(-1);
+	}
+	return(-1);
+}
+
+
+int ShellMenuClass::Handle_Input(void)
+{
+	int mousex = Get_Mouse_X();
+	int mousey = Get_Mouse_Y();
+	float dx = To_Design_X(mousex);
+	float dy = To_Design_Y(mousey);
+
+	bool wason = MouseOnAction;
+	ShellActionType wasaction = MouseAction;
+	int wasarg = MouseArg;
+
+	MouseItem = -1;
+	MouseArg = -1;
+	MouseOnAction = false;
+	for (ShellHitType const & hit : Hits) {
+		if (dx >= hit.X && dx < hit.X + hit.W && dy >= hit.Y && dy < hit.Y + hit.H) {
+			if (hit.Item >= 0) {
+				MouseItem = hit.Item;
+			} else {
+				MouseOnAction = true;
+				MouseAction = hit.Action;
+				MouseArg = hit.Arg;
+			}
+			break;
+		}
+	}
+
+	if (MouseOnAction != wason || (MouseOnAction && (MouseAction != wasaction || MouseArg != wasarg))) {
+		StaticDirty = true;
+	}
+
+	static int _lastx = -1;
+	static int _lasty = -1;
+	if ((mousex != _lastx || mousey != _lasty) && MouseItem >= 0) {
+		Set_Focus(MouseItem, true);
+	}
+	_lastx = mousex;
+	_lasty = mousey;
+
+	while (Keyboard->Check() != KN_NONE) {
+		int key = Keyboard->Get();
+		if (key & KN_RLSE_BIT) {
+			continue;
+		}
+		int code = key & 0xFF;
+
+		if (code == VK_RBUTTON) {
+			LogoClicks = 0;
+		}
+		if (code == VK_LBUTTON) {
+			if (MouseItem >= 0 || !MouseOnAction || MouseAction != ACT_LOGO) {
+				LogoClicks = 0;
+			}
+			if (MouseItem >= 0 && Items[MouseItem].Enabled) {
+				Set_Focus(MouseItem, true);
+				return(Activate(Items[MouseItem].Action));
+			}
+			if (MouseOnAction) {
+				if (MouseAction != ACT_DIFFICULTY && MouseArg >= 0) {
+					Set_Focus(MouseArg, true);
+				}
+				return(Activate(MouseAction));
+			}
+			continue;
+		}
+
+		switch (code) {
+			case VK_UP:
+				Set_Focus(Next_Enabled(Focus, -1), false);
+				break;
+
+			case VK_DOWN:
+				Set_Focus(Next_Enabled(Focus, 1), false);
+				break;
+
+			case VK_RETURN:
+				if (Items[Focus].Enabled) {
+					return(Activate(Items[Focus].Action));
+				}
+				break;
+
+			case VK_ESCAPE:
+				if (Page != PAGE_MAIN) {
+					return(Activate(ACT_BACK));
+				}
+				// Escape moves to Quit first, so a stray press never closes the game.
+				if (Items[Focus].Action == ACT_QUIT) {
+					return(Activate(ACT_QUIT));
+				}
+				Set_Focus((int)Items.size() - 1, false);
+				break;
+
+			case 'P':
+				if (Page == PAGE_MAIN) {
+					return(Activate(ACT_PROFILE));
+				}
+				break;
+
+			case 'D':
+				if (Page == PAGE_CAMPAIGN) {
+					MouseOnAction = false;
+					return(Activate(ACT_DIFFICULTY));
+				}
+				break;
+
+			case 'M':
+			case VK_RIGHT:
+				// On the campaign page these open the mission record of the campaign in focus;
+				// on the main page M stays the Multiplayer hotkey.
+				if (Page == PAGE_CAMPAIGN) {
+					return(Activate(ACT_MISSIONS));
+				}
+				if (code == VK_RIGHT) {
+					break;
+				}
+				[[fallthrough]];
+
+			default:
+				for (int index = 0; index < (int)Items.size(); index++) {
+					if (Items[index].Key == code && Items[index].Enabled) {
+						Set_Focus(index, false);
+						return(Activate(Items[index].Action));
+					}
+				}
+				break;
+		}
+	}
+
+	return(-1);
+}
+
+
+int ShellMenuClass::Run(void)
+{
+	// Moving between menu pages and screens leaves the music alone; it only starts if silent.
+	ThemeType theme = Fetch_Main_Menu_Theme();
+	if (!Theme.Still_Playing()) {
+		Theme.Play_Song(theme);
+	}
+	OwnerDraw::Capture_Mouse();
+	Keyboard->Clear();
+
+	int result = -1;
+
+	if (ReopenMissions) {
+		ReopenMissions = false;
+		result = Activate(ACT_MISSIONS);
+		Keyboard->Clear();
+	}
+
+	while (result == -1) {
+		Call_Back();
+		Windows_Message_Handler();
+		Discord_Menus();
+		if (Discord_Joiner().Stage() != DiscordStage) {
+			DiscordStage = Discord_Joiner().Stage();
+			if (Page == PAGE_MAIN) {
+				Build_Items();
+				for (int index = 0; index < (int)Items.size(); index++) {
+					if (Items[index].Action == ACT_DISCORD_JOIN && Items[index].Enabled) Set_Focus(index, false);
+				}
+			}
+		}
+
+		if (!GameInFocus) {
+			Sleep(50);
+			continue;
+		}
+
+		LARGE_INTEGER frequency, t0, t1, t2, t3, t4;
+		QueryPerformanceFrequency(&frequency);
+		QueryPerformanceCounter(&t0);
+		result = Handle_Input();
+		if (result != -1) {
+			break;
+		}
+		QueryPerformanceCounter(&t1);
+
+		DWORD now = GetTickCount();
+		if (!TooltipShown && now - FocusTime > 300) {
+			TooltipShown = true;
+			StaticDirty = true;
+		}
+
+		time_t clock = time(nullptr);
+		int minute = localtime(&clock)->tm_min;
+		if (minute != ClockMinute) {
+			ClockMinute = minute;
+			StaticDirty = true;
+		}
+
+		if (StaticDirty) {
+			Render_Static();
+		}
+		QueryPerformanceCounter(&t2);
+
+		Render_View();
+		QueryPerformanceCounter(&t3);
+
+		Shell_Copy_16(*HiddenSurface, Static16.data(), ScreenWidth, ScreenHeight);
+		ViewCanvas.Copy_To_Surface(*HiddenSurface, ViewX, ViewY);
+		Update_Visible_Surface(HiddenSurface);
+		Shell_Transition_Shown("the main menu");
+		QueryPerformanceCounter(&t4);
+
+		// A slow pass of the menu is reported by part, so a stall can be traced to its cause.
+		auto ms = [&](LARGE_INTEGER a, LARGE_INTEGER b) {return((double)(b.QuadPart - a.QuadPart) * 1000.0 / frequency.QuadPart);};
+		if (ms(t0, t4) > 60.0) {
+			DebugString("Shell menu: slow pass %.0f ms (input %.0f, page %.0f, preview %.0f, present %.0f)\n",
+				ms(t0, t4), ms(t0, t1), ms(t1, t2), ms(t2, t3), ms(t3, t4));
+		}
+
+		// Pace fast passes lightly so the menu loop does not starve the video decoder thread.
+		if (ms(t0, t4) < 12.0) {
+			Sleep(1);
+		}
+	}
+
+	Movie_Stop();
+	OwnerDraw::Release_Mouse();
+	Keyboard->Clear();
+	return(result);
+}
+
+
+//---------------------------------------------------------------------------------------
+// Static layer
+//---------------------------------------------------------------------------------------
+
+void ShellMenuClass::Render_Static(void)
+{
+	ShellCanvasClass & canvas = StaticCanvas;
+	Hits.clear();
+
+	canvas.Clear(SHELL_BLACK);
+	for (float x = 0.0f; x <= SHELL_DESIGN_WIDTH; x += 80.0f) {
+		canvas.Line(x, 0.0f, x, (float)SHELL_DESIGN_HEIGHT, 2.0f, SHELL_GRID);
+	}
+	for (float y = 0.0f; y <= SHELL_DESIGN_HEIGHT; y += 80.0f) {
+		canvas.Line(0.0f, y, (float)SHELL_DESIGN_WIDTH, y, 2.0f, SHELL_GRID);
+	}
+
+	Render_Header(canvas);
+	Render_Nav(canvas);
+	Render_Footer(canvas);
+
+	canvas.Fill(VIEW_X, VIEW_Y, VIEW_W, VIEW_H, SHELL_PANEL);
+	canvas.Frame(VIEW_X, VIEW_Y, VIEW_W, VIEW_H, 2.0f, SHELL_RULE);
+
+	Render_Strip(canvas);
+	Render_Tooltip(canvas);
+
+	canvas.Copy_To_16(Static16.data(), ScreenWidth, ScreenWidth, ScreenHeight, 0, 0);
+	StaticDirty = false;
+}
+
+
+void ShellMenuClass::Render_Header(ShellCanvasClass & canvas)
+{
+	char const * section = Page == PAGE_MAIN ? "COMMAND INTERFACE" : (Page == PAGE_CAMPAIGN ? "CAM 02 " DOT " SELECT CAMPAIGN" : "NET 04 " DOT " MULTIPLAYER");
+	Draw_Brand(canvas, section);
+
+	char clock[16];
+	time_t now = time(nullptr);
+	strftime(clock, sizeof(clock), "%H:%M", localtime(&now));
+
+	std::string profile = Profiles.Name();
+	Upper(profile);
+	if (profile.size() > 12) profile.resize(12);
+
+	struct {
+		char const * Code;
+		std::string Value;
+		unsigned Background;
+		unsigned Ink;
+		bool Clickable;
+		ShellActionType Action;
+	} tiles[] = {
+		{"SYS", "NOMINAL", SHELL_GREEN, SHELL_BLACK, false, ACT_RULES},
+		{Page == PAGE_MAIN ? "PROFILE [P]" : "PROFILE", profile, SHELL_WHITE, SHELL_BLACK, Page == PAGE_MAIN, ACT_PROFILE},
+		{"LOCAL", clock, SHELL_PANEL2, SHELL_WHITE, false, ACT_RULES},
+	};
+
+	float width = 300.0f;
+	float x = SHELL_DESIGN_WIDTH - MARGIN_X - (width * 3 + 12.0f * 2);
+	bool nod = Page == PAGE_CAMPAIGN && Focus >= 0 && Focus < (int)Items.size() && Items[Focus].Faction == 1;
+	Shell_Draw_EVA_Tile(canvas, x - 12.0f, nod);
+	Hits.push_back({x - 12.0f - 300.0f, 96.0f, 300.0f, 104.0f, -1, ACT_LOGO});
+	if (Shell_Logo_Speaking()) StaticDirty = true;
+	Shell_Draw_Version(canvas);
+	for (auto const & tile : tiles) {
+		canvas.Fill(x, 96.0f, width, 104.0f, tile.Background);
+		canvas.Text(x + 18.0f, 110.0f, tile.Code, SHELL_FONT_MONO, 20.0f, tile.Ink, SHELL_ALIGN_LEFT, 0.14f);
+		canvas.Text(x + 18.0f, 152.0f, tile.Value.c_str(), SHELL_FONT_DISPLAY, 26.0f, tile.Ink);
+		if (tile.Clickable) {
+			Hits.push_back({x, 96.0f, width, 104.0f, -1, tile.Action});
+		}
+		x += width + 12.0f;
+	}
+}
+
+
+void ShellMenuClass::Render_Nav(ShellCanvasClass & canvas)
+{
+	int count = (int)Items.size();
+	float y = NAV_Y;
+	RowTops.assign(count, NAV_Y);
+
+	for (int index = 0; index < count; index++) {
+		ShellItemType const & item = Items[index];
+		bool last = (index == count - 1);
+		float height = last ? 112.0f : NAV_ROW_H;
+
+		// The last entry (Quit or Back) sits apart, below a rule.
+		if (last) {
+			if (Page == PAGE_CAMPAIGN) {
+				y += 12.0f;
+				float const dh = 88.0f;
+				float const cycw = 480.0f;
+				float const cycx = NAV_X + NAV_W - cycw;
+				bool const hov_prev = MouseOnAction && MouseAction == ACT_DIFFICULTY && MouseArg == 0;
+				bool const hov_next = MouseOnAction && MouseAction == ACT_DIFFICULTY && MouseArg == 1;
+				int const difficulty = std::clamp(Options.Difficulty, 0, OptionsClass::MAX_DIFFICULTY_SETTING - 1);
+				std::string label = Fetch_String(GameControlsClass::GetDifficultyLabel(difficulty));
+				Upper(label);
+
+				canvas.Fill(NAV_X, y, NAV_W, dh, SHELL_PANEL);
+				canvas.Frame(NAV_X, y, NAV_W, dh, 2.0f, SHELL_RULE);
+				canvas.Text(NAV_X + 32.0f, y + dh / 2.0f - 12.0f, "DIFFICULTY [D]", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
+
+				canvas.Fill(cycx, y + 12.0f, cycw - 20.0f, dh - 24.0f, (hov_prev || hov_next) ? SHELL_PANEL2 : SHELL_BLACK);
+				canvas.Frame(cycx, y + 12.0f, cycw - 20.0f, dh - 24.0f, 2.0f, (hov_prev || hov_next) ? SHELL_WHITE : SHELL_RULE2);
+				canvas.Text(cycx + 28.0f, y + dh / 2.0f - 14.0f, "\xE2\x80\xB9", SHELL_FONT_MONO, 26.0f, hov_prev ? SHELL_AMBER : SHELL_SOFT, SHELL_ALIGN_CENTER);
+				canvas.Text(cycx + (cycw - 20.0f) / 2.0f, y + dh / 2.0f - 16.0f, label.c_str(), SHELL_FONT_DISPLAY, 28.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.08f);
+				canvas.Text(cycx + cycw - 48.0f, y + dh / 2.0f - 14.0f, "\xE2\x80\xBA", SHELL_FONT_MONO, 26.0f, hov_next ? SHELL_AMBER : SHELL_SOFT, SHELL_ALIGN_CENTER);
+
+				Hits.push_back({cycx, y + 12.0f, (cycw - 20.0f) / 2.0f, dh - 24.0f, -1, ACT_DIFFICULTY, 0});
+				Hits.push_back({cycx + (cycw - 20.0f) / 2.0f, y + 12.0f, (cycw - 20.0f) / 2.0f, dh - 24.0f, -1, ACT_DIFFICULTY, 1});
+				y += dh + 8.0f;
+			}
+			y += 20.0f;
+			canvas.Fill(NAV_X, y, NAV_W, 2.0f, SHELL_RULE);
+			y += 34.0f;
+		}
+
+		bool focus = (index == Focus);
+		unsigned background = focus ? SHELL_WHITE : SHELL_BLACK;
+		unsigned ink = focus ? SHELL_BLACK : (item.Enabled ? SHELL_WHITE : SHELL_RULE2);
+		unsigned codeink = focus ? SHELL_BLACK : (item.Enabled ? SHELL_MUTED : SHELL_RULE2);
+		unsigned subink = focus ? SHELL_RULE : (item.Enabled ? SHELL_MUTED : SHELL_RULE2);
+
+		canvas.Fill(NAV_X, y, NAV_W, height, background, focus ? 255 : 0);
+		canvas.Frame(NAV_X, y, NAV_W, height, 2.0f, focus ? SHELL_WHITE : SHELL_RULE);
+		canvas.Text(NAV_X + 32.0f, y + height / 2.0f - 16.0f, item.Code, SHELL_FONT_MONO, 30.0f, codeink);
+
+		if (last) {
+			canvas.Text(NAV_X + 136.0f, y + height / 2.0f - 20.0f, item.Label, SHELL_FONT_DISPLAY, 36.0f, ink, SHELL_ALIGN_LEFT, 0.08f);
+		} else {
+			// A side's entry keeps its right end for the logo and, beside it, the hotkey tip;
+			// the title and the line under it shrink to the room that is left rather than
+			// run beneath either.
+			float room = NAV_W - 136.0f - 32.0f;
+			if (item.Faction >= 0) {
+				room = NAV_W - 136.0f - 40.0f - NAV_LOGO - 24.0f - Tooltip_Width(canvas) - 24.0f;
+			}
+			float size = 44.0f;
+			while (size > 20.0f && canvas.Measure(item.Label, SHELL_FONT_DISPLAY, size, 0.08f) > room) {
+				size -= 2.0f;
+			}
+			canvas.Text(NAV_X + 136.0f, y + 34.0f + (44.0f - size) * 0.5f, item.Label, SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_LEFT, 0.08f);
+			size = 26.0f;
+			while (size > 16.0f && canvas.Measure(item.Sub, SHELL_FONT_BODY, size) > room) {
+				size -= 1.0f;
+			}
+			canvas.Text(NAV_X + 136.0f, y + 94.0f + (26.0f - size) * 0.5f, item.Sub, SHELL_FONT_BODY, size, subink);
+		}
+
+		if (item.Faction >= 0) {
+			char const * logo = item.Faction == 0 ? "GDI.PNG" : "NOD.PNG";
+			int width = 0;
+			int height_px = 0;
+			if (Shell_Image_Size(logo, width, height_px) && width > 0 && height_px > 0) {
+				float box = NAV_LOGO;
+				float scale = std::min(box / width, box / height_px);
+				float w = width * scale;
+				float h = height_px * scale;
+				canvas.Draw_Image(logo, NAV_X + NAV_W - 40.0f - box + (box - w) / 2.0f, y + (height - h) / 2.0f, w, h, item.Enabled ? 255 : 70);
+			}
+		}
+
+		Hits.push_back({NAV_X, y, NAV_W, height, index, item.Action});
+		RowTops[index] = y;
+		y += height;
+
+		// A campaign's mission record hangs below its card as a strip of its own: missions
+		// won out of all, then the medals held, each named. The strip opens the record.
+		if (item.Action == ACT_CAMPAIGN && item.Enabled && Tallies.count(item.Campaign) != 0) {
+			ShellCampaignTallyType const & tally = Tallies[item.Campaign];
+			float const sh = NAV_STRIP_H;
+			float const right = NAV_X + NAV_W - 28.0f;
+			bool const hover = MouseOnAction && MouseAction == ACT_MISSIONS && MouseArg == index;
+
+			canvas.Fill(NAV_X, y, NAV_W, sh, hover ? SHELL_PANEL2 : SHELL_PANEL);
+			canvas.Frame(NAV_X, y, NAV_W, sh, hover ? 4.0f : 2.0f, (focus || hover) ? SHELL_WHITE : SHELL_RULE);
+
+			char text[64];
+			float const ty = y + sh / 2.0f;
+			float mx = NAV_X + 32.0f;
+			mx += canvas.Text(mx, ty - 11.0f, "MISSIONS [M]", SHELL_FONT_MONO, 20.0f, hover ? SHELL_WHITE : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f) + 28.0f;
+			snprintf(text, sizeof(text), "%d / %d", tally.Done, tally.Total);
+			mx += canvas.Text(mx, ty - 17.0f, text, SHELL_FONT_DISPLAY, 28.0f, SHELL_WHITE) + 44.0f;
+
+			int const medals = tally.Medals[SHELL_RANK_GOLD] + tally.Medals[SHELL_RANK_SILVER] + tally.Medals[SHELL_RANK_BRONZE];
+			if (medals > 0) {
+				// The names are left off only if the strip is ever too narrow for them; the
+				// medals' own marks still tell them apart.
+				float need = 0.0f;
+				for (int rank = SHELL_RANK_GOLD; rank >= SHELL_RANK_BRONZE; rank--) {
+					snprintf(text, sizeof(text), "%d", tally.Medals[rank]);
+					need += 52.0f + canvas.Measure(text, SHELL_FONT_MONO, 28.0f) + 12.0f + canvas.Measure(Shell_Rank_Name(rank), SHELL_FONT_MONO, 18.0f, 0.08f) + 36.0f;
+				}
+				bool const names = mx + need - 36.0f <= right;
+				for (int rank = SHELL_RANK_GOLD; rank >= SHELL_RANK_BRONZE; rank--) {
+					Shell_Draw_Medal(canvas, mx + 20.0f, ty, 20.0f, rank);
+					snprintf(text, sizeof(text), "%d", tally.Medals[rank]);
+					mx += 52.0f + canvas.Text(mx + 52.0f, ty - 16.0f, text, SHELL_FONT_MONO, 28.0f, SHELL_WHITE) + 12.0f;
+					if (names) {
+						mx += canvas.Text(mx, ty - 9.0f, Shell_Rank_Name(rank), SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.08f);
+					}
+					mx += 36.0f;
+				}
+			} else {
+				canvas.Text(mx, ty - 10.0f, tally.Done > 0 ? "NO MEDALS ON RECORD" : "NO MISSIONS WON YET", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.08f);
+			}
+
+			ShellHitType box = {NAV_X, y, NAV_W, sh, -1, ACT_MISSIONS};
+			box.Arg = index;
+			Hits.push_back(box);
+			y += sh;
+		}
+
+		y += NAV_GAP;
+	}
+
+	float legend = y + 40.0f;
+	canvas.Text(NAV_X, legend, "CONTROLS", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.18f);
+	struct {
+		char const * Key;
+		char const * Label;
+	} keys[] = {
+		{"\xE2\x86\x91 \xE2\x86\x93", "Move"}, {"ENTER", "Select"}, {"ESC", Page == PAGE_MAIN ? "Quit" : "Back"}, {"HOVER", "Hotkey"},
+	};
+	float x = NAV_X;
+	for (auto const & key : keys) {
+		float width = canvas.Measure(key.Key, SHELL_FONT_MONO, 22.0f) + 28.0f;
+		canvas.Frame(x, legend + 44.0f, width, 44.0f, 2.0f, SHELL_RULE2);
+		canvas.Text(x + 14.0f, legend + 54.0f, key.Key, SHELL_FONT_MONO, 22.0f, SHELL_SOFT);
+		x += width + 14.0f;
+		x += canvas.Text(x, legend + 52.0f, key.Label, SHELL_FONT_BODY, 26.0f, SHELL_SOFT) + 40.0f;
+	}
+}
+
+
+void ShellMenuClass::Render_Footer(ShellCanvasClass & canvas)
+{
+	if (Page != PAGE_MAIN) {
+		return;
+	}
+
+	struct {
+		char const * Label;
+		ShellActionType Action;
+		bool Show;
+	} links[] = {
+		{"INTRO", ACT_INTRO, true},
+		{"CREDITS", ACT_CREDITS, true},
+		{"VERSION", ACT_VERSION, true},
+	};
+
+	float x = MARGIN_X;
+	float y = SHELL_DESIGN_HEIGHT - 96.0f - 26.0f;
+	for (auto const & link : links) {
+		if (!link.Show) continue;
+		bool hover = MouseOnAction && MouseAction == link.Action;
+		float width = canvas.Text(x, y, link.Label, SHELL_FONT_MONO, 24.0f, hover ? SHELL_WHITE : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
+		Hits.push_back({x - 12.0f, y - 14.0f, width + 24.0f, 52.0f, -1, link.Action});
+		x += width + 48.0f;
+	}
+}
+
+
+void ShellMenuClass::Render_Tooltip(ShellCanvasClass & canvas)
+{
+	if (!TooltipShown || Focus < 0 || Focus >= (int)Items.size() || !Items[Focus].Enabled) {
+		return;
+	}
+
+	if (Focus >= (int)RowTops.size()) {
+		return;
+	}
+
+	bool const last = Focus == (int)Items.size() - 1;
+	char key[2] = {Items[Focus].Key, '\0'};
+	float label = canvas.Measure("HOTKEY", SHELL_FONT_MONO, 22.0f, 0.12f);
+	float width = Tooltip_Width(canvas);
+	float top = RowTops[Focus] + ((last ? 112.0f : NAV_ROW_H) - 64.0f) / 2.0f;
+
+	// On a side's entry the tip sits in the room kept for it left of the logo, so it covers
+	// neither the logo nor the title; elsewhere it hangs off the entry's right end.
+	float x = NAV_X + NAV_W - 120.0f;
+	if (Items[Focus].Faction >= 0) {
+		x = NAV_X + NAV_W - 40.0f - NAV_LOGO - 24.0f - width;
+	}
+
+	canvas.Fill(x, top, width, 64.0f, SHELL_PANEL2);
+	canvas.Frame(x, top, width, 64.0f, 2.0f, SHELL_WHITE);
+	canvas.Text(x + 18.0f, top + 20.0f, "HOTKEY", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
+	canvas.Frame(x + 18.0f + label + 16.0f, top + 10.0f, 52.0f, 44.0f, 2.0f, SHELL_WHITE);
+	canvas.Text(x + 18.0f + label + 16.0f + 26.0f, top + 18.0f, key, SHELL_FONT_MONO, 24.0f, SHELL_WHITE, SHELL_ALIGN_CENTER);
+}
+
+
+float ShellMenuClass::Tooltip_Width(ShellCanvasClass & canvas)
+{
+	return(18.0f + canvas.Measure("HOTKEY", SHELL_FONT_MONO, 22.0f, 0.12f) + 16.0f + 52.0f + 18.0f);
+}
+
+
+std::vector<ShellTileType> ShellMenuClass::Strip_Tiles(ShellPreviewType preview, std::string & code, std::string & title, unsigned & bar) const
+{
+	std::vector<ShellTileType> tiles;
+	char buffer[64];
+
+	switch (preview) {
+		case PREVIEW_SKIRMISH:
+		{
+			code = "SKR 03";
+			title = "LAST ENGAGEMENT";
+			bar = SHELL_BLUE;
+			if (Game.IsValid) {
+				bool gdi = true;
+				for (int index = 0; index < Game.PlayerCount; index++) {
+					if (Game.Players[index].IsLocal) gdi = Game.Players[index].IsGDI;
+				}
+				tiles.push_back({"RESULT", Game.Won ? "VICTORY" : "DEFEAT", gdi ? SHELL_AMBER : SHELL_RED, SHELL_BLACK});
+				Format_Duration(Game.Seconds, buffer, sizeof(buffer));
+				tiles.push_back({"DURATION", buffer, SHELL_PANEL2, SHELL_WHITE});
+			} else {
+				tiles.push_back({"RESULT", "NO RECORD", SHELL_PANEL2, SHELL_MUTED});
+				tiles.push_back({"DURATION", EN_DASH, SHELL_PANEL2, SHELL_MUTED});
+			}
+			snprintf(buffer, sizeof(buffer), "%d " EN_DASH " %d", Game.Wins, Game.Losses);
+			tiles.push_back({"RECORD W " EN_DASH " L", buffer, SHELL_PANEL2, SHELL_WHITE});
+			if (Game.Streak != 0) {
+				snprintf(buffer, sizeof(buffer), "%c%d", Game.Streak > 0 ? 'W' : 'L', std::abs(Game.Streak));
+			} else {
+				strcpy(buffer, EN_DASH);
+			}
+			tiles.push_back({"STREAK", buffer, Game.Streak > 0 ? SHELL_GREEN : SHELL_PANEL2, Game.Streak > 0 ? SHELL_BLACK : SHELL_WHITE});
+			break;
+		}
+
+		case PREVIEW_CAMPAIGN_TS:
+		case PREVIEW_CAMPAIGN_FS:
+		{
+			code = "CAM 02";
+			title = preview == PREVIEW_CAMPAIGN_FS ? "FIRESTORM CAMPAIGN" : "TIBERIAN SUN CAMPAIGN";
+			bar = SHELL_AMBER;
+
+			// With one campaign in focus the strip is its mission record: missions won out of
+			// all, then the medals held, named as well as coloured.
+			if (Page == PAGE_CAMPAIGN && Focus >= 0 && Focus < (int)Items.size() && Items[Focus].Action == ACT_CAMPAIGN && Tallies.count(Items[Focus].Campaign) != 0) {
+				ShellCampaignTallyType const & tally = Tallies.at(Items[Focus].Campaign);
+				title = std::string(preview == PREVIEW_CAMPAIGN_FS ? "FIRESTORM " : "TIBERIAN SUN ") + (Items[Focus].Faction == 1 ? "NOD" : "GDI") + " " DOT " MISSION RECORD";
+				bar = Items[Focus].Faction == 1 ? SHELL_RED : SHELL_AMBER;
+				snprintf(buffer, sizeof(buffer), "%d / %d", tally.Done, tally.Total);
+				tiles.push_back({"MISSIONS WON", buffer, tally.Done > 0 ? SHELL_WHITE : SHELL_PANEL2, tally.Done > 0 ? SHELL_BLACK : SHELL_MUTED});
+				static char const * const _keys[SHELL_RANK_COUNT] = {"BRONZE " DOT " EASY", "SILVER " DOT " NORMAL", "GOLD " DOT " HARD"};
+				for (int rank = SHELL_RANK_GOLD; rank >= SHELL_RANK_BRONZE; rank--) {
+					snprintf(buffer, sizeof(buffer), "%d", tally.Medals[rank]);
+					bool const held = tally.Medals[rank] > 0;
+					tiles.push_back({_keys[rank], buffer, held ? Shell_Rank_Color(rank) : SHELL_PANEL2, held ? SHELL_BLACK : SHELL_MUTED});
+				}
+				break;
+			}
+
+			tiles.push_back({"SIDES", "GDI " DOT " NOD", SHELL_AMBER, SHELL_BLACK});
+			tiles.push_back({"FEED", "BRIEFINGS", SHELL_PANEL2, SHELL_WHITE});
+			snprintf(buffer, sizeof(buffer), "%d", (int)Saves.size());
+			tiles.push_back({"SAVES", buffer, SHELL_PANEL2, SHELL_WHITE});
+			if (!Saves.empty()) {
+				Format_Date(Saves.front().Time, buffer, sizeof(buffer));
+				buffer[10] = '\0';
+			} else {
+				strcpy(buffer, EN_DASH);
+			}
+			tiles.push_back({"LATEST SAVE", buffer, SHELL_PANEL2, SHELL_WHITE});
+			break;
+		}
+
+		case PREVIEW_NETWORK:
+		{
+			code = "NET 04";
+			title = "LOCAL NETWORK";
+			bar = SHELL_GREEN;
+			std::string handle = Handle;
+			Upper(handle);
+			if (handle.size() > 12) handle.resize(12);
+			tiles.push_back({"HANDLE", handle, SHELL_WHITE, SHELL_BLACK});
+			tiles.push_back({"MODE", "LAN", SHELL_GREEN, SHELL_BLACK});
+			snprintf(buffer, sizeof(buffer), "%d", NetSocket);
+			tiles.push_back({"SOCKET", buffer, SHELL_PANEL2, SHELL_WHITE});
+			break;
+		}
+
+		case PREVIEW_ARCHIVE:
+		{
+			code = "ARC 05";
+			title = "SAVED GAMES";
+			bar = SHELL_WHITE;
+			snprintf(buffer, sizeof(buffer), "%d", (int)Saves.size());
+			tiles.push_back({"FILES", buffer, SHELL_WHITE, SHELL_BLACK});
+			if (!Saves.empty()) {
+				Format_Date(Saves.front().Time, buffer, sizeof(buffer));
+				tiles.push_back({"NEWEST", buffer, SHELL_PANEL2, SHELL_WHITE});
+				std::string name = Saves.front().Name;
+				size_t dot = name.rfind('.');
+				if (dot != std::string::npos) name.resize(dot);
+				Upper(name);
+				if (name.size() > 14) name.resize(14);
+				tiles.push_back({"LATEST FILE", name, SHELL_PANEL2, SHELL_WHITE});
+			} else {
+				tiles.push_back({"NEWEST", EN_DASH, SHELL_PANEL2, SHELL_MUTED});
+				tiles.push_back({"LATEST FILE", EN_DASH, SHELL_PANEL2, SHELL_MUTED});
+			}
+			tiles.push_back({"AUTOSAVE", Options.AutoSaveInterval > 0 ? "ON" : "OFF", Options.AutoSaveInterval > 0 ? SHELL_GREEN : SHELL_PANEL2, Options.AutoSaveInterval > 0 ? SHELL_BLACK : SHELL_WHITE});
+			break;
+		}
+
+		case PREVIEW_STATS:
+		{
+			code = "STA 06";
+			title = "SERVICE RECORD";
+			bar = SHELL_GREEN;
+			PlayStatsTotalsType const & all = Record.Totals[STATS_ALL];
+			snprintf(buffer, sizeof(buffer), "%d", all.Played);
+			tiles.push_back({"GAMES", buffer, all.Played > 0 ? SHELL_WHITE : SHELL_PANEL2, all.Played > 0 ? SHELL_BLACK : SHELL_MUTED});
+			if (all.Win_Rate() >= 0) {
+				snprintf(buffer, sizeof(buffer), "%d%%", all.Win_Rate());
+			} else {
+				strcpy(buffer, EN_DASH);
+			}
+			tiles.push_back({"WIN RATE", buffer, SHELL_PANEL2, SHELL_WHITE});
+			if (all.Played > 0) {
+				snprintf(buffer, sizeof(buffer), "%dH %02dM", all.Seconds / 3600, all.Seconds / 60 % 60);
+			} else {
+				strcpy(buffer, EN_DASH);
+			}
+			tiles.push_back({"TIME PLAYED", buffer, SHELL_PANEL2, SHELL_WHITE});
+			if (all.Streak != 0) {
+				snprintf(buffer, sizeof(buffer), "%c%d", all.Streak > 0 ? 'W' : 'L', std::abs(all.Streak));
+			} else {
+				strcpy(buffer, EN_DASH);
+			}
+			tiles.push_back({"STREAK", buffer, all.Streak > 0 ? SHELL_GREEN : SHELL_PANEL2, all.Streak > 0 ? SHELL_BLACK : SHELL_WHITE});
+			break;
+		}
+
+		case PREVIEW_OPTIONS:
+		{
+			code = "OPT 08";
+			title = "CURRENT CONFIGURATION";
+			bar = SHELL_AMBER;
+			snprintf(buffer, sizeof(buffer), "%d" TIMES "%d", ScreenWidth, ScreenHeight);
+			tiles.push_back({"OUTPUT", buffer, SHELL_WHITE, SHELL_BLACK});
+			std::string renderer = Backend_Renderer_Name() != nullptr ? Backend_Renderer_Name() : "AUTO";
+			Upper(renderer);
+			if (renderer.size() > 12) renderer.resize(12);
+			tiles.push_back({"RENDERER", renderer, SHELL_PANEL2, SHELL_WHITE});
+			tiles.push_back({"VSYNC", Options.VSync ? "ON" : "OFF", SHELL_PANEL2, SHELL_WHITE});
+			if (Options.RenderFPS > 0) {
+				snprintf(buffer, sizeof(buffer), "%d", Options.RenderFPS);
+			} else {
+				strcpy(buffer, "UNLIMITED");
+			}
+			tiles.push_back({"FRAME CAP", buffer, SHELL_PANEL2, SHELL_WHITE});
+			break;
+		}
+
+		case PREVIEW_WDT:
+		{
+			code = "WDT 02";
+			title = "WORLD DOMINATION TOUR";
+			bar = TourValid && TourSide == 3 ? SHELL_RED : SHELL_AMBER;
+			if (TourValid) {
+				bool const nod = (TourSide == 3);
+				tiles.push_back({"SIDE", TourSide >= 2 ? (nod ? "NOD" : "GDI") : "NOT CHOSEN", TourSide >= 2 ? (nod ? SHELL_RED : SHELL_AMBER) : SHELL_PANEL2, TourSide >= 2 ? SHELL_BLACK : SHELL_MUTED});
+				tiles.push_back({"TERRITORIES", "60", SHELL_PANEL2, SHELL_WHITE});
+				snprintf(buffer, sizeof(buffer), "%d " EN_DASH " %d", TourGDI, TourNod);
+				tiles.push_back({"HELD GDI " EN_DASH " NOD", buffer, SHELL_PANEL2, SHELL_WHITE});
+				snprintf(buffer, sizeof(buffer), "%d", TourFront);
+				tiles.push_back({"CONTESTED", buffer, TourFront > 0 ? SHELL_WHITE : SHELL_PANEL2, TourFront > 0 ? SHELL_BLACK : SHELL_MUTED});
+			} else {
+				tiles.push_back({"SIDE", "GDI " DOT " NOD", SHELL_AMBER, SHELL_BLACK});
+				tiles.push_back({"CONTINENTS", "2", SHELL_PANEL2, SHELL_WHITE});
+				tiles.push_back({"TERRITORIES", "60", SHELL_PANEL2, SHELL_WHITE});
+				tiles.push_back({"CYCLE", FirestormInstalled ? "NOT STARTED" : "NO FIRESTORM", SHELL_PANEL2, SHELL_MUTED});
+			}
+			break;
+		}
+
+		case PREVIEW_ACHIEVEMENTS:
+		{
+			code = "ACH 07";
+			title = "ACHIEVEMENTS";
+			bar = SHELL_GREEN;
+			int const total = Achievements_Count();
+			int const unlocked = Achievements_Unlocked_Count();
+			snprintf(buffer, sizeof(buffer), "%d / %d", unlocked, total);
+			tiles.push_back({"UNLOCKED", buffer, unlocked > 0 ? SHELL_WHITE : SHELL_PANEL2, unlocked > 0 ? SHELL_BLACK : SHELL_MUTED});
+			snprintf(buffer, sizeof(buffer), "%d%%", total > 0 ? (unlocked * 100 + total / 2) / total : 0);
+			tiles.push_back({"COMPLETE", buffer, SHELL_PANEL2, SHELL_WHITE});
+			int gold = 0;
+			int golds = Achievements_Tier_Count(ACH_TIER_GOLD, &gold);
+			snprintf(buffer, sizeof(buffer), "%d / %d", gold, golds);
+			tiles.push_back({"GOLD", buffer, gold > 0 ? Shell_Rank_Color(SHELL_RANK_GOLD) : SHELL_PANEL2, gold > 0 ? SHELL_BLACK : SHELL_MUTED});
+			std::string latest;
+			for (int index = 0; index < total; index++) {
+				AchievementProgressType const progress = Achievements_Progress(index);
+				if (progress.Unlocked && progress.Date.size() >= 10 && progress.Date > latest) latest = progress.Date;
+			}
+			tiles.push_back({"LAST EARNED", latest.empty() ? std::string(EN_DASH) : latest.substr(0, 10), SHELL_PANEL2, latest.empty() ? SHELL_MUTED : SHELL_WHITE});
+			break;
+		}
+
+		case PREVIEW_QUIT:
+		default:
+			code = "END 09";
+			title = "END SESSION";
+			bar = SHELL_RED;
+			tiles.push_back({"ACTION", "EXIT", SHELL_RED, SHELL_BLACK});
+			tiles.push_back({"CONFIRM", "ENTER", SHELL_PANEL2, SHELL_WHITE});
+			tiles.push_back({"CANCEL", "\xE2\x86\x91 \xE2\x86\x93", SHELL_PANEL2, SHELL_WHITE});
+			tiles.push_back({"PROFILE", "SAVED", SHELL_PANEL2, SHELL_WHITE});
+			break;
+	}
+
+	return(tiles);
+}
+
+
+void ShellMenuClass::Render_Strip(ShellCanvasClass & canvas)
+{
+	std::string code;
+	std::string title;
+	unsigned bar = SHELL_WHITE;
+	std::vector<ShellTileType> tiles = Strip_Tiles(Current_Preview(), code, title, bar);
+
+	canvas.Fill(VIEW_X, STRIP_Y, VIEW_W, STRIP_H, SHELL_PANEL);
+	canvas.Frame(VIEW_X, STRIP_Y, VIEW_W, STRIP_H, 2.0f, SHELL_RULE);
+
+	float codewidth = canvas.Measure(code.c_str(), SHELL_FONT_MONO, 22.0f, 0.16f) + 48.0f;
+	canvas.Fill(VIEW_X, STRIP_Y, codewidth, 72.0f, bar);
+	canvas.Text(VIEW_X + 24.0f, STRIP_Y + 24.0f, code.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.16f);
+	canvas.Text(VIEW_X + codewidth + 28.0f, STRIP_Y + 22.0f, title.c_str(), SHELL_FONT_DISPLAY, 26.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.08f);
+	canvas.Fill(VIEW_X, STRIP_Y + 72.0f, VIEW_W, 2.0f, SHELL_RULE);
+
+	float gap = 24.0f;
+	float tilewidth = (VIEW_W - 64.0f - gap * 3) / 4.0f;
+	float x = VIEW_X + 32.0f;
+	float y = STRIP_Y + 72.0f + 32.0f;
+	float height = STRIP_H - 72.0f - 64.0f;
+	for (ShellTileType const & tile : tiles) {
+		canvas.Fill(x, y, tilewidth, height, tile.Background);
+		if (tile.Background == SHELL_PANEL2) {
+			canvas.Frame(x, y, tilewidth, height, 2.0f, SHELL_RULE);
+		}
+		canvas.Text(x + 28.0f, y + 26.0f, tile.Key.c_str(), SHELL_FONT_MONO, 22.0f, tile.Ink, SHELL_ALIGN_LEFT, 0.14f);
+		float size = 46.0f;
+		while (size > 22.0f && canvas.Measure(tile.Value.c_str(), SHELL_FONT_DISPLAY, size) > tilewidth - 56.0f) {
+			size -= 2.0f;
+		}
+		canvas.Text(x + 28.0f, y + height - 28.0f - size * 1.15f, tile.Value.c_str(), SHELL_FONT_DISPLAY, size, tile.Ink);
+		x += tilewidth + gap;
+	}
+}
+
+
+//---------------------------------------------------------------------------------------
+// Viewport
+//---------------------------------------------------------------------------------------
+
+void ShellMenuClass::View_Chrome(ShellCanvasClass & canvas, char const * title, char const * right1, char const * right2)
+{
+	float left = VIEW_X;
+	float top = VIEW_Y;
+	float right = VIEW_X + VIEW_W;
+	float bottom = VIEW_Y + VIEW_H;
+
+	float marks[] = {
+		left + 60.0f, top + 40.0f, left + 40.0f, top + 40.0f, left + 40.0f, top + 60.0f,
+		right - 60.0f, top + 40.0f, right - 40.0f, top + 40.0f, right - 40.0f, top + 60.0f,
+		left + 60.0f, bottom - 40.0f, left + 40.0f, bottom - 40.0f, left + 40.0f, bottom - 60.0f,
+		right - 60.0f, bottom - 40.0f, right - 40.0f, bottom - 40.0f, right - 40.0f, bottom - 60.0f,
+	};
+	for (int index = 0; index < 4; index++) {
+		canvas.Polyline(&marks[index * 6], 3, 3.0f, SHELL_WHITE);
+	}
+
+	canvas.Fill(left + 72.0f, top + 68.0f, 18.0f, 18.0f, SHELL_RED);
+	canvas.Text(left + 110.0f, top + 64.0f, title, SHELL_FONT_MONO, 24.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.16f);
+	if (right1 != nullptr) canvas.Text(right - 72.0f, top + 64.0f, right1, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
+	if (right2 != nullptr) canvas.Text(right - 72.0f, top + 100.0f, right2, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
+}
+
+
+void ShellMenuClass::Render_View(void)
+{
+	ShellPreviewType preview = Current_Preview();
+	DWORD now = GetTickCount();
+
+	if (preview != LastPreview) {
+		LastPreview = preview;
+		PreviewStart = now;
+		if (preview != PREVIEW_CAMPAIGN_TS && preview != PREVIEW_CAMPAIGN_FS && preview != PREVIEW_OPTIONS) {
+			Movie_Stop();
+		}
+		Video_Stop();
+	}
+
+	float t = (now - PreviewStart) / 1000.0f;
+
+	if (preview == PREVIEW_CAMPAIGN_TS || preview == PREVIEW_CAMPAIGN_FS) {
+		Draw_Campaign_Frame(ViewCanvas, t);
+		return;
+	}
+
+	// The skirmish feed cuts between stretches of the upscaled cutscenes, where they are installed.
+	if (preview == PREVIEW_SKIRMISH && Draw_Upscaled_Feed(ViewCanvas, t, "VIEW 01 " DOT " SKIRMISH " DOT " COMBAT FEED")) {
+		return;
+	}
+
+	// The tour page cuts between its two starlight movies the same way.
+	if (preview == PREVIEW_WDT && Draw_Upscaled_Feed(ViewCanvas, t, "VIEW 01 " DOT " WORLD DOMINATION TOUR", true)) {
+		Draw_Tour_Frame(ViewCanvas, t, true);
+		return;
+	}
+
+	if (preview == PREVIEW_WDT && (CCFileClass("GDI_FLAG.VQA").Is_Available() || CCFileClass("GENWIN01.VQA").Is_Available())) {
+		static char const * const _tour[] = {"GDI_FLAG.VQA", "GENWIN01.VQA"};
+		static char const * const _nologo[] = {nullptr, nullptr};
+		Draw_Movie_Feed(ViewCanvas, t, _tour, _nologo, 2, "VIEW 01 " DOT " WORLD DOMINATION TOUR", true);
+		Draw_Tour_Frame(ViewCanvas, t, true);
+		return;
+	}
+
+	if (preview == PREVIEW_SKIRMISH && CCFileClass("KILLMECH.VQA").Is_Available()) {
+		static char const * const _killmech[] = {"KILLMECH.VQA"};
+		static char const * const _nologo[] = {nullptr};
+		Draw_Movie_Feed(ViewCanvas, t, _killmech, _nologo, 1, "VIEW 01 " DOT " SKIRMISH " DOT " COMBAT FEED");
+		return;
+	}
+
+	if (preview == PREVIEW_OPTIONS) {
+		static char const * const _eva[] = {"EVA.VQA"};
+		static char const * const _nologo[] = {nullptr};
+		Draw_Movie_Feed(ViewCanvas, t, _eva, _nologo, 1, "VIEW 01 " DOT " EVA " DOT " SYSTEM CONFIGURATION");
+		return;
+	}
+
+	if (BaseCacheFor != (int)preview) {
+		Build_Preview_Base(preview);
+	}
+	memcpy(ViewCanvas.Get_Pixels(), BaseCache.data(), BaseCache.size() * sizeof(uint32_t));
+
+	switch (preview) {
+		case PREVIEW_SKIRMISH: Draw_Skirmish_Frame(ViewCanvas, t); break;
+		case PREVIEW_NETWORK: Draw_Network_Frame(ViewCanvas, t); break;
+		case PREVIEW_WDT: Draw_Tour_Frame(ViewCanvas, t); break;
+		case PREVIEW_ARCHIVE: Draw_Archive_Frame(ViewCanvas, t); break;
+		case PREVIEW_STATS: Draw_Stats_Frame(ViewCanvas, t); break;
+		case PREVIEW_ACHIEVEMENTS: Draw_Achievements_Frame(ViewCanvas, t); break;
+		case PREVIEW_OPTIONS: Draw_Options_Frame(ViewCanvas, t); break;
+		default: Draw_Quit_Frame(ViewCanvas, t); break;
+	}
+}
+
+
+void ShellMenuClass::Build_Preview_Base(ShellPreviewType preview)
+{
+	ShellCanvasClass & canvas = ViewCanvas;
+	canvas.Clear(SHELL_PANEL);
+
+	switch (preview) {
+		case PREVIEW_SKIRMISH:
+			Draw_Skirmish_Base(canvas);
+			break;
+
+		case PREVIEW_NETWORK:
+		{
+			Draw_World(canvas);
+			char socket[32];
+			snprintf(socket, sizeof(socket), "SOCKET %d", NetSocket);
+			View_Chrome(canvas, "VIEW 01 " DOT " GLOBAL NETWORK", "LAN " DOT " CNCNET", socket);
+			break;
+		}
+
+		case PREVIEW_WDT:
+			Draw_World(canvas);
+			View_Chrome(canvas, "VIEW 01 " DOT " WORLD DOMINATION TOUR", "NORTH AMERICA " DOT " EUROPE", "30 TERRITORIES EACH");
+			break;
+
+		case PREVIEW_ARCHIVE:
+			Draw_Archive_Base(canvas);
+			break;
+
+		case PREVIEW_STATS:
+			Draw_Stats_Base(canvas);
+			break;
+
+		case PREVIEW_ACHIEVEMENTS:
+			Draw_Achievements_Base(canvas);
+			break;
+
+		case PREVIEW_OPTIONS:
+			Draw_Options_Base(canvas);
+			break;
+
+		default:
+			View_Chrome(canvas, "VIEW 01 " DOT " SESSION", nullptr, nullptr);
+			break;
+	}
+
+	BaseCache.assign(canvas.Get_Pixels(), canvas.Get_Pixels() + (size_t)canvas.Get_Width() * canvas.Get_Height());
+	BaseCacheFor = (int)preview;
+}
+
+
+void ShellMenuClass::Draw_Iso_Box(ShellCanvasClass & canvas, IsoType const & iso, float gx, float gy, float w, float d, float h, unsigned top, unsigned left, unsigned right)
+{
+	float p[8][2];
+	iso.At(gx, gy, 0.0f, p[0]);
+	iso.At(gx + w, gy, 0.0f, p[1]);
+	iso.At(gx + w, gy + d, 0.0f, p[2]);
+	iso.At(gx, gy + d, 0.0f, p[3]);
+	iso.At(gx, gy, h, p[4]);
+	iso.At(gx + w, gy, h, p[5]);
+	iso.At(gx + w, gy + d, h, p[6]);
+	iso.At(gx, gy + d, h, p[7]);
+
+	float leftface[] = {p[3][0], p[3][1], p[2][0], p[2][1], p[6][0], p[6][1], p[7][0], p[7][1]};
+	float rightface[] = {p[1][0], p[1][1], p[2][0], p[2][1], p[6][0], p[6][1], p[5][0], p[5][1]};
+	float topface[] = {p[4][0], p[4][1], p[5][0], p[5][1], p[6][0], p[6][1], p[7][0], p[7][1]};
+
+	canvas.Polygon(leftface, 4, left);
+	canvas.Polygon(rightface, 4, right);
+	canvas.Polygon(topface, 4, top);
+	canvas.Polyline(topface, 4, 2.0f, SHELL_BLACK, 160, true);
+}
+
+
+void ShellMenuClass::Draw_Iso_Field(ShellCanvasClass & canvas, float)
+{
+	IsoType iso = {VIEW_X + VIEW_W / 2.0f, VIEW_Y + 260.0f, 80.0f};
+	for (int line = -8; line <= 8; line++) {
+		float a[2];
+		float b[2];
+		iso.At((float)line, -8.0f, 0.0f, a);
+		iso.At((float)line, 8.0f, 0.0f, b);
+		canvas.Line(a[0], a[1], b[0], b[1], 2.0f, 0x1A1F24);
+		iso.At(-8.0f, (float)line, 0.0f, a);
+		iso.At(8.0f, (float)line, 0.0f, b);
+		canvas.Line(a[0], a[1], b[0], b[1], 2.0f, 0x1A1F24);
+	}
+}
+
+
+//---------------------------------------------------------------------------------------
+// Skirmish: the still and outcome of the last game
+//---------------------------------------------------------------------------------------
+
+void ShellMenuClass::Draw_Skirmish_Base(ShellCanvasClass & canvas)
+{
+	if (!Snapshot.empty()) {
+		float aspect = (float)SnapshotWidth / SnapshotHeight;
+		float width = VIEW_W;
+		float height = width / aspect;
+		if (height < VIEW_H) {
+			height = VIEW_H;
+			width = height * aspect;
+		}
+		canvas.Draw_Pixels(Snapshot.data(), SnapshotWidth, SnapshotHeight,
+			VIEW_X + (VIEW_W - width) / 2.0f, VIEW_Y + (VIEW_H - height) / 2.0f, width, height);
+		canvas.Fill(VIEW_X, VIEW_Y, VIEW_W, VIEW_H, SHELL_BLACK, 110);
+	} else {
+		Draw_Iso_Field(canvas, 0.0f);
+		IsoType iso = {VIEW_X + VIEW_W / 2.0f, VIEW_Y + 260.0f, 80.0f};
+		Draw_Iso_Box(canvas, iso, -5.0f, -2.0f, 2.0f, 2.0f, 1.0f, 0x2A3036, 0x1C2025, 0x15181C);
+		Draw_Iso_Box(canvas, iso, 3.0f, 1.0f, 1.5f, 1.5f, 0.8f, 0x2A3036, 0x1C2025, 0x15181C);
+		Draw_Iso_Box(canvas, iso, -1.0f, 4.0f, 1.0f, 1.0f, 0.6f, 0x2A3036, 0x1C2025, 0x15181C);
+		for (int index = 0; index < 5; index++) {
+			float c[2];
+			iso.At(0.5f + index * 0.4f, -1.0f + (index % 2) * 0.6f, 0.0f, c);
+			float gem[] = {c[0], c[1] - 18.0f, c[0] + 30.0f, c[1], c[0], c[1] + 18.0f, c[0] - 30.0f, c[1]};
+			canvas.Polygon(gem, 4, SHELL_TIBERIUM, 80);
+			canvas.Polyline(gem, 4, 2.0f, SHELL_TIBERIUM, 160, true);
+		}
+	}
+
+	char rightline[64] = "";
+	if (Game.IsValid && Game.When[0] != '\0') {
+		snprintf(rightline, sizeof(rightline), "LOGGED %s", Game.When);
+	}
+	std::string map = Game.IsValid ? Game.Map : "NO ENGAGEMENT ON RECORD";
+	Upper(map);
+	std::string title = "VIEW 01 " DOT " LAST SKIRMISH " DOT " " + map;
+	View_Chrome(canvas, title.c_str(), rightline[0] != '\0' ? rightline : nullptr, Game.IsValid ? (Game.Firestorm ? "RULES FIRESTORM" : "RULES TIBERIAN SUN") : nullptr);
+
+	if (!Game.IsValid) {
+		canvas.Text(VIEW_X + VIEW_W / 2.0f, VIEW_Y + VIEW_H - 220.0f, "NO ENGAGEMENT ON RECORD", SHELL_FONT_DISPLAY, 40.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.1f);
+		canvas.Text(VIEW_X + VIEW_W / 2.0f, VIEW_Y + VIEW_H - 150.0f, "Finish a skirmish and its outcome and a still of the battlefield appear here.", SHELL_FONT_BODY, 28.0f, SHELL_SOFT, SHELL_ALIGN_CENTER);
+		return;
+	}
+
+	// Result block, in the local player's faction colour.
+	bool gdi = true;
+	for (int index = 0; index < Game.PlayerCount; index++) {
+		if (Game.Players[index].IsLocal) gdi = Game.Players[index].IsGDI;
+	}
+	unsigned faction = gdi ? SHELL_AMBER : SHELL_RED;
+	float bx = VIEW_X + 72.0f;
+	float by = VIEW_Y + VIEW_H - 72.0f - 220.0f;
+	canvas.Fill(bx, by, 760.0f, 220.0f, faction);
+	canvas.Text(bx + 32.0f, by + 26.0f, gdi ? "RES 01 " DOT " GDI" : "RES 01 " DOT " NOD", SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.16f);
+	canvas.Text(bx + 32.0f, by + 90.0f, Game.Won ? "VICTORY" : "DEFEAT", SHELL_FONT_DISPLAY, 80.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.12f);
+
+	// Player table.
+	float tx = VIEW_X + VIEW_W - 72.0f - 1100.0f;
+	float ty = VIEW_Y + VIEW_H - 72.0f - (72.0f + Game.PlayerCount * 76.0f);
+	canvas.Fill(tx, ty, 1100.0f, 72.0f + Game.PlayerCount * 76.0f, SHELL_BLACK, 210);
+	canvas.Frame(tx, ty, 1100.0f, 72.0f + Game.PlayerCount * 76.0f, 2.0f, SHELL_RULE);
+	float columns[] = {tx + 32.0f, tx + 160.0f, tx + 560.0f, tx + 740.0f, tx + 920.0f};
+	char const * headings[] = {"SIDE", "PLAYER", "KILLS", "LOST", "HARVEST"};
+	for (int index = 0; index < 5; index++) {
+		canvas.Text(columns[index], ty + 24.0f, headings[index], SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+	}
+	for (int index = 0; index < Game.PlayerCount; index++) {
+		LastGamePlayerType const & player = Game.Players[index];
+		float rowy = ty + 72.0f + index * 76.0f;
+		canvas.Fill(tx, rowy, 1100.0f, 2.0f, SHELL_RULE);
+		canvas.Fill(columns[0], rowy + 18.0f, 96.0f, 40.0f, player.IsGDI ? SHELL_AMBER : SHELL_RED);
+		canvas.Text(columns[0] + 48.0f, rowy + 26.0f, player.IsGDI ? "GDI" : "NOD", SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_CENTER);
+		canvas.Fill(columns[1], rowy + 26.0f, 24.0f, 24.0f, player.Color);
+		std::string name = player.Name;
+		if (name.size() > 16) name.resize(16);
+		canvas.Text(columns[1] + 40.0f, rowy + 20.0f, name.c_str(), player.IsLocal ? SHELL_FONT_BODY_BOLD : SHELL_FONT_BODY, 30.0f, player.Survived ? SHELL_WHITE : SHELL_MUTED);
+		char value[32];
+		snprintf(value, sizeof(value), "%d", player.Kills);
+		canvas.Text(columns[2], rowy + 22.0f, value, SHELL_FONT_MONO, 28.0f, SHELL_WHITE);
+		snprintf(value, sizeof(value), "%d", player.Lost);
+		canvas.Text(columns[3], rowy + 22.0f, value, SHELL_FONT_MONO, 28.0f, SHELL_WHITE);
+		snprintf(value, sizeof(value), "%d", player.Harvested);
+		canvas.Text(columns[4], rowy + 22.0f, value, SHELL_FONT_MONO, 28.0f, SHELL_WHITE);
+	}
+}
+
+
+void ShellMenuClass::Draw_Skirmish_Frame(ShellCanvasClass & canvas, float t)
+{
+	// A slow scan line and a drifting reticle keep the archived still reading as a live feed.
+	float scan = VIEW_Y + std::fmod(t * 160.0f, VIEW_H);
+	canvas.Fill(VIEW_X, scan, VIEW_W, 3.0f, SHELL_WHITE, 40);
+
+	float cx = VIEW_X + VIEW_W * (0.5f + 0.18f * std::sin(t * 0.35f));
+	float cy = VIEW_Y + VIEW_H * (0.42f + 0.12f * std::sin(t * 0.23f + 1.0f));
+	canvas.Ellipse_Outline(cx, cy, 44.0f, 44.0f, 3.0f, SHELL_WHITE, 200);
+	canvas.Line(cx, cy - 84.0f, cx, cy - 56.0f, 3.0f, SHELL_WHITE, 200);
+	canvas.Line(cx, cy + 56.0f, cx, cy + 84.0f, 3.0f, SHELL_WHITE, 200);
+	canvas.Line(cx - 84.0f, cy, cx - 56.0f, cy, 3.0f, SHELL_WHITE, 200);
+	canvas.Line(cx + 56.0f, cy, cx + 84.0f, cy, 3.0f, SHELL_WHITE, 200);
+
+	if (std::fmod(t, 1.2f) < 0.7f) {
+		canvas.Ellipse(VIEW_X + VIEW_W - 92.0f, VIEW_Y + 160.0f, 10.0f, 10.0f, SHELL_RED);
+	}
+	canvas.Text(VIEW_X + VIEW_W - 118.0f, VIEW_Y + 146.0f, "ARCHIVE", SHELL_FONT_MONO, 22.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT, 0.14f);
+}
+
+
+//---------------------------------------------------------------------------------------
+// Multiplayer: link establishment
+//---------------------------------------------------------------------------------------
+
+namespace {
+
+IsoType const WORLD_ISO = {VIEW_X + VIEW_W / 2.0f, VIEW_Y + VIEW_H / 2.0f + 40.0f, 76.0f};
+
+void World_Point(float longitude, float latitude, float lift, float * out)
+{
+	WORLD_ISO.At(longitude / 18.0f, -latitude / 18.0f, lift, out);
+}
+
+struct WorldNodeType
+{
+	char const * Code;
+	float Longitude;
+	float Latitude;
+};
+
+WorldNodeType const WORLD_NODES[] = {
+	{"VAN", -123.1f, 49.3f}, {"NYC", -74.0f, 40.7f}, {"SAO", -46.6f, -23.5f}, {"LON", -0.1f, 51.5f},
+	{"BER", 13.4f, 52.5f}, {"CAI", 31.2f, 30.0f}, {"MOS", 37.6f, 55.8f}, {"JNB", 28.0f, -26.2f},
+	{"BOM", 72.8f, 19.1f}, {"PEK", 116.4f, 39.9f}, {"TYO", 139.7f, 35.7f}, {"SYD", 151.2f, -33.9f},
+};
+
+int const WORLD_LINKS[][2] = {
+	{0, 1}, {1, 3}, {1, 2}, {3, 4}, {4, 6}, {3, 5}, {5, 7}, {5, 8}, {8, 9}, {9, 10}, {10, 11}, {6, 9}, {0, 10}, {2, 7},
+};
+
+// A link arcs up off the map in proportion to its length, like a flight path.
+void Link_Point(int from, int to, float u, float * out)
+{
+	WorldNodeType const & a = WORLD_NODES[from];
+	WorldNodeType const & b = WORLD_NODES[to];
+	float length = std::hypot(b.Longitude - a.Longitude, b.Latitude - a.Latitude);
+	float lift = std::sin(u * PI) * length / 40.0f;
+	World_Point(a.Longitude + (b.Longitude - a.Longitude) * u, a.Latitude + (b.Latitude - a.Latitude) * u, lift, out);
+}
+
+}
+
+
+void ShellMenuClass::Draw_World(ShellCanvasClass & canvas)
+{
+	for (int longitude = -180; longitude <= 180; longitude += 30) {
+		float a[2];
+		float b[2];
+		World_Point((float)longitude, -60.0f, 0.0f, a);
+		World_Point((float)longitude, 80.0f, 0.0f, b);
+		canvas.Line(a[0], a[1], b[0], b[1], 2.0f, 0x13171B);
+	}
+	for (int latitude = -60; latitude <= 80; latitude += 20) {
+		float a[2];
+		float b[2];
+		World_Point(-180.0f, (float)latitude, 0.0f, a);
+		World_Point(180.0f, (float)latitude, 0.0f, b);
+		canvas.Line(a[0], a[1], b[0], b[1], 2.0f, 0x13171B);
+	}
+
+	// Land is drawn twice: a dark plinth a little lower, then the surface, so it reads as a slab.
+	for (int pass = 0; pass < 2; pass++) {
+		int16_t const * data = WORLD_MAP_DATA;
+		while (*data != 0) {
+			int count = *data++;
+			std::vector<float> xy((size_t)count * 2);
+			for (int index = 0; index < count; index++) {
+				World_Point(data[index * 2] / 10.0f, data[index * 2 + 1] / 10.0f, pass == 0 ? -0.2f : 0.0f, &xy[index * 2]);
+			}
+			data += count * 2;
+			if (pass == 0) {
+				canvas.Polygon_Any(xy.data(), count, 0x0B0D10);
+			} else {
+				canvas.Polygon_Any(xy.data(), count, 0x1A1F25);
+				canvas.Polyline(xy.data(), count, 2.0f, 0x3A424C, 255, true);
+			}
+		}
+	}
+}
+
+
+void ShellMenuClass::Draw_Network_Frame(ShellCanvasClass & canvas, float t)
+{
+	int const links = (int)(sizeof(WORLD_LINKS) / sizeof(WORLD_LINKS[0]));
+	int const nodes = (int)(sizeof(WORLD_NODES) / sizeof(WORLD_NODES[0]));
+	int linked = 0;
+
+	// Each link runs its own cycle: silent, handshaking, then linked with packets flowing.
+	for (int index = 0; index < links; index++) {
+		int from = WORLD_LINKS[index][0];
+		int to = WORLD_LINKS[index][1];
+		float cycle = std::fmod(t + index * 1.13f, 9.0f);
+		int state = cycle < 2.0f ? 0 : (cycle < 4.0f ? 1 : 2);
+		unsigned color = state == 0 ? SHELL_RULE2 : (state == 1 ? SHELL_AMBER : SHELL_GREEN);
+		if (state == 2) linked++;
+
+		float xy[2 * 25];
+		for (int step = 0; step <= 24; step++) {
+			Link_Point(from, to, step / 24.0f, &xy[step * 2]);
+		}
+		canvas.Polyline(xy, 25, state == 2 ? 3.0f : 2.0f, color, state == 0 ? 110 : 220);
+
+		if (state == 2) {
+			for (int packet = 0; packet < 2; packet++) {
+				float u = std::fmod(t * 0.45f + packet * 0.5f + index * 0.07f, 1.0f);
+				if (packet == 1) u = 1.0f - u;
+				float point[2];
+				Link_Point(from, to, u, point);
+				canvas.Fill(point[0] - 7.0f, point[1] - 7.0f, 14.0f, 14.0f, packet == 0 ? SHELL_WHITE : SHELL_GREEN);
+			}
+		}
+	}
+
+	for (int index = 0; index < nodes; index++) {
+		float point[2];
+		World_Point(WORLD_NODES[index].Longitude, WORLD_NODES[index].Latitude, 0.0f, point);
+		float pulse = 4.0f * std::sin(t * 3.0f + index);
+		canvas.Ellipse_Outline(point[0], point[1], 22.0f + pulse, 11.0f + pulse * 0.5f, 2.0f, SHELL_GREEN, 140);
+		canvas.Fill(point[0] - 9.0f, point[1] - 9.0f, 18.0f, 18.0f, SHELL_WHITE);
+		canvas.Text(point[0] + 18.0f, point[1] - 44.0f, WORLD_NODES[index].Code, SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.12f);
+	}
+
+	char line[64];
+	int dots = (int)(t * 3.0f) % 4;
+	snprintf(line, sizeof(line), "ESTABLISHING LINKS%.*s", dots, "...");
+	canvas.Text(VIEW_X + 72.0f, VIEW_Y + VIEW_H - 112.0f, line, SHELL_FONT_MONO, 26.0f, SHELL_GREEN, SHELL_ALIGN_LEFT, 0.16f);
+	snprintf(line, sizeof(line), "LINKS %d/%d", linked, links);
+	canvas.Text(VIEW_X + VIEW_W - 72.0f, VIEW_Y + VIEW_H - 112.0f, line, SHELL_FONT_MONO, 26.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT, 0.16f);
+}
+
+
+//---------------------------------------------------------------------------------------
+// Archive: an isometric disc spinning up to read a save
+//---------------------------------------------------------------------------------------
+
+void ShellMenuClass::Draw_Archive_Base(ShellCanvasClass & canvas)
+{
+	Draw_Iso_Field(canvas, 0.0f);
+
+	char count[32];
+	snprintf(count, sizeof(count), "%d FILES", (int)Saves.size());
+	View_Chrome(canvas, "VIEW 01 " DOT " ARCHIVE " DOT " SAVED GAMES", count, nullptr);
+
+	// The stack of saves, newest on top.
+	IsoType iso = {VIEW_X + 1700.0f, VIEW_Y + 900.0f, 60.0f};
+	int shown = std::min((int)Saves.size(), 6);
+	for (int index = shown - 1; index >= 0; index--) {
+		float z = (shown - 1 - index) * 0.55f;
+		Draw_Iso_Box(canvas, iso, -2.0f, -2.0f, 4.0f, 4.0f, 0.4f, 0x2A3036, 0x1C2025, 0x15181C);
+		iso.Y -= 0.55f * 60.0f;
+		(void)z;
+	}
+
+	float listy = VIEW_Y + 200.0f;
+	for (int index = 0; index < shown; index++) {
+		std::string name = Saves[index].Name;
+		size_t dot = name.rfind('.');
+		if (dot != std::string::npos) name.resize(dot);
+		Upper(name);
+		char date[32];
+		Format_Date(Saves[index].Time, date, sizeof(date));
+		canvas.Text(VIEW_X + VIEW_W - 72.0f, listy + index * 64.0f, name.c_str(), SHELL_FONT_MONO, 24.0f, index == 0 ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.08f);
+		canvas.Text(VIEW_X + VIEW_W - 72.0f, listy + index * 64.0f + 32.0f, date, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT);
+		if (Saves[index].Unrated) {
+			float const datew = canvas.Measure(date, SHELL_FONT_MONO, 20.0f);
+			canvas.Text(VIEW_X + VIEW_W - 72.0f - datew - 24.0f, listy + index * 64.0f + 32.0f, "CHEATS " DOT " UNRATED", SHELL_FONT_MONO, 20.0f, SHELL_RED, SHELL_ALIGN_RIGHT, 0.1f);
+		}
+	}
+	if (Saves.empty()) {
+		canvas.Text(VIEW_X + VIEW_W - 72.0f, listy, "NO SAVED GAMES", SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.08f);
+	}
+}
+
+
+void ShellMenuClass::Draw_Archive_Frame(ShellCanvasClass & canvas, float t)
+{
+	float cx = VIEW_X + 860.0f;
+	float cy = VIEW_Y + 660.0f;
+	float rx = 520.0f;
+	float ry = 260.0f;
+	float thickness = 44.0f;
+
+	// Rim, then platter.
+	canvas.Ellipse(cx, cy + thickness, rx, ry, 0x0E1114);
+	canvas.Fill(cx - rx, cy, rx * 2.0f, thickness, 0x15181C);
+	canvas.Ellipse(cx, cy, rx, ry, 0x1C2025);
+	canvas.Ellipse_Outline(cx, cy, rx, ry, 3.0f, SHELL_RULE2);
+
+	float spin = std::fmod(t * 140.0f, 360.0f);
+	int const sectors = 16;
+	for (int index = 0; index < sectors; index++) {
+		float angle = (spin + index * 360.0f / sectors) * PI / 180.0f;
+		canvas.Line(cx + std::cos(angle) * rx * 0.22f, cy + std::sin(angle) * ry * 0.22f,
+			cx + std::cos(angle) * rx * 0.96f, cy + std::sin(angle) * ry * 0.96f, 2.0f, 0x2A3036);
+	}
+	for (float ring = 0.35f; ring < 0.95f; ring += 0.15f) {
+		canvas.Ellipse_Outline(cx, cy, rx * ring, ry * ring, 2.0f, 0x23282E);
+	}
+
+	int sector = (int)(t * 4.0f) % sectors;
+	canvas.Pie(cx, cy, rx * 0.94f, ry * 0.94f, spin + sector * 360.0f / sectors, 360.0f / sectors, SHELL_BLUE, 120);
+
+	canvas.Ellipse(cx, cy, rx * 0.2f, ry * 0.2f, SHELL_PANEL2);
+	canvas.Ellipse_Outline(cx, cy, rx * 0.2f, ry * 0.2f, 3.0f, SHELL_WHITE);
+	canvas.Ellipse(cx, cy, rx * 0.06f, ry * 0.06f, SHELL_WHITE);
+
+	// The read arm tracks in and out across the platter.
+	float pivotx = cx + rx + 160.0f;
+	float pivoty = cy - ry - 40.0f;
+	float reach = 0.45f + 0.35f * (0.5f + 0.5f * std::sin(t * 1.3f));
+	float tipx = cx + rx * reach * 0.7f;
+	float tipy = cy - ry * reach * 0.3f;
+	canvas.Line(pivotx, pivoty, tipx, tipy, 10.0f, SHELL_SOFT);
+	canvas.Ellipse(pivotx, pivoty, 26.0f, 26.0f, SHELL_PANEL2);
+	canvas.Ellipse_Outline(pivotx, pivoty, 26.0f, 26.0f, 3.0f, SHELL_SOFT);
+	canvas.Fill(tipx - 14.0f, tipy - 14.0f, 28.0f, 28.0f, std::fmod(t, 0.5f) < 0.25f ? SHELL_AMBER : SHELL_WHITE);
+
+	int progress = (int)(std::fmod(t * 22.0f, 100.0f));
+	char line[64];
+	snprintf(line, sizeof(line), "READING SECTOR %02d/%02d", sector + 1, sectors);
+	canvas.Text(VIEW_X + 72.0f, VIEW_Y + VIEW_H - 150.0f, line, SHELL_FONT_MONO, 26.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.16f);
+	canvas.Fill(VIEW_X + 72.0f, VIEW_Y + VIEW_H - 96.0f, 900.0f, 14.0f, SHELL_BLACK);
+	canvas.Fill(VIEW_X + 72.0f, VIEW_Y + VIEW_H - 96.0f, 900.0f * progress / 100.0f, 14.0f, SHELL_BLUE);
+	snprintf(line, sizeof(line), "%d%%", progress);
+	canvas.Text(VIEW_X + 1000.0f, VIEW_Y + VIEW_H - 108.0f, line, SHELL_FONT_MONO, 26.0f, SHELL_BLUE);
+
+	if (!Saves.empty()) {
+		int shown = std::min((int)Saves.size(), 6);
+		int active = (int)(t * 0.8f) % shown;
+		float y = VIEW_Y + 200.0f + active * 64.0f;
+		canvas.Fill(VIEW_X + VIEW_W - 60.0f, y + 6.0f, 8.0f, 48.0f, SHELL_BLUE);
+	}
+}
+
+
+//---------------------------------------------------------------------------------------
+// Options: the current configuration as an isometric board
+//---------------------------------------------------------------------------------------
+
+void ShellMenuClass::Draw_Options_Base(ShellCanvasClass & canvas)
+{
+	Draw_Iso_Field(canvas, 0.0f);
+	View_Chrome(canvas, "VIEW 01 " DOT " CONFIGURATION SUMMARY", "SUN.INI", nullptr);
+}
+
+
+void ShellMenuClass::Draw_Options_Frame(ShellCanvasClass & canvas, float t)
+{
+	IsoType iso = {VIEW_X + VIEW_W / 2.0f, VIEW_Y + 330.0f, 80.0f};
+	unsigned const left = 0x1C2025;
+	unsigned const right = 0x15181C;
+
+	struct BlockType {
+		float GX;
+		float GY;
+		char const * Code;
+		std::string Value;
+	};
+
+	char buffer[64];
+	std::vector<BlockType> blocks;
+
+	// Display: a wide slab carrying the output resolution.
+	snprintf(buffer, sizeof(buffer), "%d " TIMES " %d " DOT " NATIVE", ScreenWidth, ScreenHeight);
+	blocks.push_back({-6.0f, -6.0f, "DSP", buffer});
+	Draw_Iso_Box(canvas, iso, -6.5f, -6.5f, 3.6f, 2.4f, 0.35f, SHELL_WHITE, left, right);
+
+	// Audio: one column per channel, as tall as its volume.
+	float volumes[3] = {Options.SoundVolume, Options.VoiceVolume, Options.ScoreVolume};
+	unsigned tops[3] = {SHELL_BLUE, SHELL_GREEN, SHELL_AMBER};
+	for (int index = 0; index < 3; index++) {
+		float bob = 0.04f * std::sin(t * 3.0f + index);
+		float height = std::max(0.1f, (std::clamp(volumes[index], 0.0f, 1.0f) + bob) * 3.0f);
+		Draw_Iso_Box(canvas, iso, -1.2f + index * 0.9f, -6.5f, 0.6f, 0.6f, height, tops[index], left, right);
+	}
+	snprintf(buffer, sizeof(buffer), "FX %d " DOT " VOX %d " DOT " MUS %d", (int)(volumes[0] * 100), (int)(volumes[1] * 100), (int)(volumes[2] * 100));
+	blocks.push_back({-0.6f, -6.2f, "AUD", buffer});
+
+	// Speed: a stack of plates, one per notch faster than the slowest setting.
+	static char const * const _speeds[] = {"FASTEST", "FASTER", "FAST", "MODERATE", "SLOW", "SLOWER", "SLOWEST"};
+	int speed = std::clamp(Options.GameSpeed, 0, 6);
+	for (int plate = 0; plate < 7 - speed; plate++) {
+		Draw_Iso_Box(canvas, iso, 3.0f, -6.5f, 1.6f, 1.6f, 0.22f + plate * 0.3f, plate == 6 - speed ? SHELL_GREEN : 0x2A3036, left, right);
+	}
+	blocks.push_back({3.8f, -5.7f, "SPD", _speeds[speed]});
+
+	// Scroll rate.
+	int rate = std::clamp(Options.ScrollRate, 0, 9);
+	for (int step = 0; step <= rate; step++) {
+		Draw_Iso_Box(canvas, iso, -6.5f + step * 0.38f, -1.5f, 0.28f, 1.2f, 0.25f + step * 0.12f, step == rate ? SHELL_BLUE : 0x2A3036, left, right);
+	}
+	snprintf(buffer, sizeof(buffer), "RATE %d " DOT " EDGE %s", rate, Options.DisableEdgeScrolling ? "OFF" : "ON");
+	blocks.push_back({-5.0f, -0.9f, "SCR", buffer});
+
+	// Detail: one layer per detail level.
+	static char const * const _details[] = {"LOW", "MEDIUM", "HIGH"};
+	int detail = std::clamp(Options.DetailLevel, 0, 2);
+	for (int layer = 0; layer <= detail; layer++) {
+		Draw_Iso_Box(canvas, iso, -0.8f + layer * 0.2f, -1.5f + layer * 0.2f, 1.8f - layer * 0.4f, 1.8f - layer * 0.4f, 0.3f + layer * 0.4f, layer == detail ? SHELL_AMBER : 0x2A3036, left, right);
+	}
+	blocks.push_back({0.1f, -0.6f, "DTL", _details[detail]});
+
+	// Interface switches: lit cubes for the ones that are on.
+	bool switches[3] = {Options.ToolTips, Options.ActionLines, Options.SidebarCameoText};
+	for (int index = 0; index < 3; index++) {
+		Draw_Iso_Box(canvas, iso, 3.0f + index * 0.9f, -1.5f, 0.6f, 0.6f, 0.6f, switches[index] ? SHELL_GREEN : 0x2A3036, left, right);
+	}
+	snprintf(buffer, sizeof(buffer), "TIPS %s " DOT " LINES %s " DOT " CAMEO %s",
+		switches[0] ? "ON" : "OFF", switches[1] ? "ON" : "OFF", switches[2] ? "ON" : "OFF");
+	blocks.push_back({4.0f, -1.2f, "HUD", buffer});
+
+	// Labels hang off each block on a leader line; the highlight walks through them in turn.
+	int active = (int)(t / 1.6f) % (int)blocks.size();
+	for (int index = 0; index < (int)blocks.size(); index++) {
+		BlockType const & block = blocks[index];
+		float anchor[2];
+		iso.At(block.GX, block.GY, 0.0f, anchor);
+		float lx = anchor[0];
+		float ly = anchor[1] + 150.0f;
+		bool lit = (index == active);
+		canvas.Line(anchor[0], anchor[1], lx, ly, 2.0f, lit ? SHELL_WHITE : SHELL_RULE2);
+		float codewidth = canvas.Measure(block.Code, SHELL_FONT_MONO, 22.0f, 0.14f) + 28.0f;
+		canvas.Fill(lx - 4.0f, ly, codewidth, 40.0f, lit ? SHELL_WHITE : SHELL_PANEL2);
+		canvas.Text(lx + 10.0f, ly + 9.0f, block.Code, SHELL_FONT_MONO, 22.0f, lit ? SHELL_BLACK : SHELL_SOFT, SHELL_ALIGN_LEFT, 0.14f);
+		canvas.Text(lx + codewidth + 8.0f, ly + 8.0f, block.Value.c_str(), SHELL_FONT_MONO, 22.0f, lit ? SHELL_WHITE : SHELL_MUTED);
+	}
+}
+
+
+//---------------------------------------------------------------------------------------
+// Campaign: an excerpt of the intro movie
+//---------------------------------------------------------------------------------------
+
+/*
+**	Puts a movie's picture at its own size in the middle of the shared drawing surface, and clears the
+**	surface first. The movie draws only as much as it is large, so a movie smaller than the area this
+**	took before left the corner it did not cover as the last movie had it: a second picture on show.
+*/
+void Shell_Movie_Place(VQHandle * movie)
+{
+	Surface * surface = AlternateSurface;
+	int width = 640;
+	int height = 400;
+	if (movie->VQA != nullptr) {
+		width = movie->VQA->Get_VQA_Width();
+		height = movie->VQA->Get_VQA_Height();
+	}
+	width = std::clamp(width, 8, surface->Get_Width());
+	height = std::clamp(height, 8, surface->Get_Height());
+	movie->InitialRect = Rect((surface->Get_Width() - width) / 2, (surface->Get_Height() - height) / 2, width, height);
+	movie->StretchRect = movie->InitialRect;
+
+	uint8_t * base = (uint8_t *)surface->Lock();
+	if (base != nullptr) {
+		int stride = surface->Stride();
+		for (int y = 0; y < surface->Get_Height(); y++) {
+			memset(base + (size_t)y * stride, 0, (size_t)surface->Get_Width() * surface->Bytes_Per_Pixel());
+		}
+		surface->Unlock();
+	}
+}
+
+
+void ShellMenuClass::Movie_Ensure(char const * name, double seek)
+{
+	if (Movie != nullptr && MovieName == name) {
+		return;
+	}
+
+	if (Movie != nullptr) {
+		MoviePositions[MovieName] = MovieFrames;
+	}
+	Movie_Stop();
+	MovieName = name;
+	MovieLastFrame = 0;
+
+	if (!CCFileClass(name).Is_Available() || AlternateSurface == nullptr) {
+		return;
+	}
+
+	// A movie with a sound track reformats the primary sound buffer, which cuts the menu music.
+	bool muted = Get_Option(OPTION_NO_AUDIO);
+	Set_Option(OPTION_NO_AUDIO);
+	Movie = Movie_Create(name, AlternateSurface, Rect(0, 0, 0, 0), Rect(0, 0, 0, 0), 0, false);
+	if (!muted) {
+		Clear_Option(OPTION_NO_AUDIO);
+	}
+	if (Movie != nullptr) {
+		Shell_Movie_Place(Movie);
+	}
+	MovieFrames = 0;
+
+	// Each movie resumes where it was cut away from, so the feed plays on rather than restarting.
+	// A segment taken from the middle of a movie starts there; otherwise it resumes where it was.
+	if (Movie != nullptr && Movie->VQA != nullptr && seek >= 0.0 && Movie->VQA->Get_Total_Frames() > 8) {
+		int frame = (int)(Movie->VQA->Get_Total_Frames() * seek);
+		Movie->VQA->Seek_To_Frame(frame);
+		MovieFrames = frame;
+		return;
+	}
+	auto found = MoviePositions.find(MovieName);
+	if (Movie != nullptr && Movie->VQA != nullptr && found != MoviePositions.end() && found->second > 0) {
+		Movie->VQA->Seek_To_Frame(found->second);
+		MovieFrames = found->second;
+	}
+}
+
+
+/*
+**	Puts the movie away. With keep_frame the last picture stays, for a feed that goes straight on
+**	to another segment or starts the same one again, so there is no empty frame in between.
+*/
+void ShellMenuClass::Movie_Stop(bool keep_frame)
+{
+	if (Movie != nullptr) {
+		Movie_Destroy(Movie);
+		delete Movie;
+		Movie = nullptr;
+	}
+	MovieName.clear();
+	if (!keep_frame) {
+		MovieHasFrame = false;
+		FeedWaiting = false;
+	}
+}
+
+
+void ShellMenuClass::Movie_Advance(void)
+{
+	if (Movie == nullptr) {
+		return;
+	}
+
+	bool finished = false;
+	DWORD now = GetTickCount();
+	if (MovieLastFrame == 0) MovieLastFrame = now;
+
+	// A movie that has shown every frame starts again at once, rather than waiting to be noticed
+	// standing still on its last one.
+	if (Movie->VQA != nullptr && Movie->VQA->Get_Total_Frames() > 0 && MovieFrames >= Movie->VQA->Get_Total_Frames()) {
+		std::string name = MovieName;
+		Movie_Stop(true);
+		MoviePositions[name] = 0;
+		Movie_Ensure(name.c_str());
+		return;
+	}
+	if (!Movie_Advance_Frame(Movie, finished)) {
+		// The player can stop at the last frame without saying the movie is over, so a feed
+		// that has sat still for a second and a half is taken to have ended too.
+		if (!finished && GameInFocus && now - MovieLastFrame > 1500) {
+			finished = true;
+		}
+		if (finished) {
+			MovieLastFrame = 0;
+			std::string name = MovieName;
+			Movie_Stop(true);
+			MoviePositions[name] = 0;
+			Movie_Ensure(name.c_str());
+		}
+		return;
+	}
+
+	MovieFrames++;
+	MovieLastFrame = now;
+
+	// Scale the decoded frame to cover the viewport, the overflow cropped evenly, with bilinear filtering.
+	Rect source = Movie->InitialRect;
+	int dstwidth = ViewCanvas.Get_Width();
+	int dstheight = ViewCanvas.Get_Height();
+	MovieFrame.assign((size_t)dstwidth * dstheight, 0xFF000000u | SHELL_BLACK);
+
+	float fit = std::max((float)dstwidth / source.Width, (float)dstheight / source.Height);
+	int outwidth = dstwidth;
+	int outheight = dstheight;
+	int outx = 0;
+	int outy = 0;
+	float cropx = (source.Width * fit - dstwidth) / 2.0f;
+	float cropy = (source.Height * fit - dstheight) / 2.0f;
+
+	uint8_t const * base = (uint8_t const *)AlternateSurface->Lock();
+	if (base != nullptr) {
+		int stride = AlternateSurface->Stride();
+		bool is565 = Shell_Surface_Is_565();
+		auto rgb = [is565](uint16_t pixel, int & r, int & g, int & b) {
+			if (is565) {
+				r = ((pixel >> 11) & 0x1F) << 3; g = ((pixel >> 5) & 0x3F) << 2; b = (pixel & 0x1F) << 3;
+			} else {
+				r = ((pixel >> 10) & 0x1F) << 3; g = ((pixel >> 5) & 0x1F) << 3; b = (pixel & 0x1F) << 3;
+			}
+		};
+
+		for (int y = 0; y < outheight; y++) {
+			float sy = (y + 0.5f + cropy) / fit - 0.5f;
+			int y0 = std::clamp((int)sy, 0, source.Height - 1);
+			int y1 = std::min(y0 + 1, source.Height - 1);
+			int fy = (int)((sy - y0) * 256.0f);
+			fy = std::clamp(fy, 0, 256);
+			uint16_t const * row0 = (uint16_t const *)(base + (size_t)(source.Y + y0) * stride) + source.X;
+			uint16_t const * row1 = (uint16_t const *)(base + (size_t)(source.Y + y1) * stride) + source.X;
+			uint32_t * target = MovieFrame.data() + (size_t)(outy + y) * dstwidth + outx;
+
+			for (int x = 0; x < outwidth; x++) {
+				float sx = (x + 0.5f + cropx) / fit - 0.5f;
+				int x0 = std::clamp((int)sx, 0, source.Width - 1);
+				int x1 = std::min(x0 + 1, source.Width - 1);
+				int fx = std::clamp((int)((sx - x0) * 256.0f), 0, 256);
+
+				int r[4], g[4], b[4];
+				rgb(row0[x0], r[0], g[0], b[0]);
+				rgb(row0[x1], r[1], g[1], b[1]);
+				rgb(row1[x0], r[2], g[2], b[2]);
+				rgb(row1[x1], r[3], g[3], b[3]);
+				auto mix = [fx, fy](int const * c) {
+					int top = c[0] * (256 - fx) + c[1] * fx;
+					int bottom = c[2] * (256 - fx) + c[3] * fx;
+					return((top * (256 - fy) + bottom * fy) >> 16);
+				};
+				target[x] = 0xFF000000u | (mix(r) << 16) | (mix(g) << 8) | mix(b);
+			}
+		}
+		AlternateSurface->Unlock();
+		MovieHasFrame = true;
+	}
+
+}
+
+
+namespace {
+
+unsigned Feed_Random(void)
+{
+	static std::mt19937 _random((unsigned)GetTickCount());
+	return((unsigned)_random());
+}
+
+// Every MP4 under a folder, subfolders included.
+void Scan_Videos(std::wstring const & folder, std::vector<std::wstring> & found)
+{
+	WIN32_FIND_DATAW data;
+	HANDLE handle = FindFirstFileW((folder + L"\\*").c_str(), &data);
+	if (handle == INVALID_HANDLE_VALUE) return;
+	do {
+		std::wstring name = data.cFileName;
+		if (name == L"." || name == L"..") continue;
+		if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+			Scan_Videos(folder + L"\\" + name, found);
+		} else if (name.size() > 4 && _wcsicmp(name.c_str() + name.size() - 4, L".mp4") == 0 && (data.nFileSizeHigh != 0 || data.nFileSizeLow > 0)) {
+			found.push_back(folder + L"\\" + name);
+		}
+	} while (FindNextFileW(handle, &data));
+	FindClose(handle);
+}
+
+}
+
+
+// The campaign tile's and page's feed: stretches from the middle of the four campaign openers
+// (Tiberian Sun GDI, Tiberian Sun Nod, Firestorm GDI, Firestorm Nod), a few seconds each, in
+// turn. Once the player moves onto a campaign entry the feed shows only that campaign's opener;
+// the focus the page opens with does not count. The openers play from the VQA files.
+void ShellMenuClass::Draw_Campaign_Frame(ShellCanvasClass & canvas, float t)
+{
+	ShellItemType const * focused = nullptr;
+	if (Page == PAGE_CAMPAIGN && CampaignPicked && Focus >= 0 && Focus < (int)Items.size() && Items[Focus].Action == ACT_CAMPAIGN) {
+		focused = &Items[Focus];
+	}
+	char const * title = "VIEW 01 " DOT " CAMPAIGN " DOT " INTRO FEED";
+	if (focused != nullptr) {
+		title = focused->Preview == PREVIEW_CAMPAIGN_FS ? "VIEW 01 " DOT " INTRO FEED " DOT " FIRESTORM" : "VIEW 01 " DOT " INTRO FEED " DOT " TIBERIAN SUN";
+	}
+
+	std::vector<std::string> names;
+	std::vector<char const *> logos;
+	auto add = [&](int faction, bool expansion, char const * name, char const * logo) {
+		if (focused != nullptr && (focused->Faction != faction || (focused->Preview == PREVIEW_CAMPAIGN_FS) != expansion)) {
+			return;
+		}
+		if (name != nullptr && name[0] != '\0') {
+			names.push_back(name);
+			logos.push_back(logo);
+		}
+	};
+	// Only the campaigns' main openers are used. The mission briefing movies (the *_SB clips, the
+	// Core Defender one among them) are low in resolution and belong on the briefing screen.
+	add(0, false, Side_Intro(0), "GDI.PNG");
+	add(1, false, Side_Intro(1), "NOD.PNG");
+	add(0, true, "FSGDIINT.VQA", "GDI.PNG");
+	// Firestorm's Nod campaign has no intro of its own: its first movie opens it.
+	add(1, true, "FSNODM01.VQA", "NOD.PNG");
+
+	std::vector<char const *> pointers;
+	for (std::string const & name : names) pointers.push_back(name.c_str());
+	Draw_Movie_Feed(canvas, t, pointers.data(), logos.data(), (int)pointers.size(), title, true);
+}
+
+
+void ShellMenuClass::Draw_Movie_Feed(ShellCanvasClass & canvas, float t, char const * const * names, char const * const * logos, int count, char const * title, bool middle)
+{
+	DWORD now = GetTickCount();
+
+	// Movies missing from this install drop out of the rotation.
+	std::vector<int> available;
+	for (int index = 0; index < count; index++) {
+		if (names[index] != nullptr && CCFileClass(names[index]).Is_Available()) {
+			available.push_back(index);
+		}
+	}
+	bool cycle = available.size() > 1 || (middle && !available.empty());
+
+	int active = -1;
+	for (int index : available) {
+		if (!MovieName.empty() && stricmp(MovieName.c_str(), names[index]) == 0) active = index;
+	}
+
+	if (available.empty()) {
+		active = 0;
+		Movie_Ensure(names[0]);
+	} else if (active < 0 || (cycle && SegmentStart != 0 && (now - SegmentStart >= SegmentLength || CutNow))) {
+		// The next segment is from another movie than the last one where there is another.
+		std::vector<int> choices;
+		for (int index : available) {
+			if (index != active || available.size() == 1) choices.push_back(index);
+		}
+		// The movie shown longest ago comes next so each gets its turn; those not shown yet go in random order.
+		auto age = [&](int index) -> DWORD {
+			auto found = MovieShownAt.find(names[index]);
+			return(found == MovieShownAt.end() ? 0xFFFFFFFFu : now - found->second);
+		};
+		DWORD oldest = 0;
+		for (int index : choices) oldest = std::max(oldest, age(index));
+		std::erase_if(choices, [&](int index) {return(age(index) != oldest);});
+		int pick = choices[Feed_Random() % choices.size()];
+		MovieShownAt[names[pick]] = now;
+		if (MovieHasFrame) {
+			Feed_Start_Noise(now);
+			FeedWaiting = true;
+		}
+		CutNow = false;
+		DullRun = 0;
+		Movie_Stop(true);
+		active = pick;
+		Movie_Ensure(names[pick], middle ? 0.35 + 0.30 * (Feed_Random() % 1000) / 1000.0 : -1.0);
+		SegmentStart = now;
+		SegmentLength = cycle ? SHELL_FEED_CUT_MIN_MS + Feed_Random() % (SHELL_FEED_CUT_MAX_MS - SHELL_FEED_CUT_MIN_MS + 1) : 0;
+	}
+	int framesbefore = MovieFrames;
+	Movie_Advance();
+	if (MovieFrames != framesbefore) {
+		FeedWaiting = false;
+		if (cycle) Feed_Watch(MovieFrame, canvas.Get_Width(), canvas.Get_Height());
+	}
+
+	Feed_Finish(canvas, t, title, logos != nullptr && active >= 0 ? logos[active] : nullptr, MovieFrames / 15, names[active >= 0 ? active : 0], Movie == nullptr);
+}
+
+
+/*
+**	The skirmish feed: stretches of eight to fifteen seconds from random places in the upscaled
+**	cutscenes, one file after another and never the same file twice running. The decoding is on
+**	a thread of its own. Returns false when there is nothing to play, so the caller can use
+**	the movie it had before.
+*/
+bool ShellMenuClass::Draw_Upscaled_Feed(ShellCanvasClass & canvas, float t, char const * title, bool tour)
+{
+	std::vector<std::wstring> & UpscaleFiles = tour ? TourFiles : this->UpscaleFiles;
+	int & UpscaleLast = tour ? TourLast : this->UpscaleLast;
+	if (tour && !TourScanned) {
+		TourScanned = true;
+		static char const * const names[] = {"GDI_FLAG_starlight.mp4", "GENWIN01_starlight.mp4"};
+		for (char const * name : names) {
+			std::string path = Game_Path((std::string("cutscenes\\_Upscale\\") + name).c_str());
+			int length = MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, nullptr, 0);
+			if (length <= 1) continue;
+			std::wstring wide((size_t)length, L'\0');
+			MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, &wide[0], length);
+			wide.resize((size_t)length - 1);
+			DWORD attributes = GetFileAttributesW(wide.c_str());
+			if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) TourFiles.push_back(wide);
+		}
+		DebugString("Shell menu: %d tour feed movies\n", (int)TourFiles.size());
+	}
+	if (!tour && !UpscaleScanned) {
+		UpscaleScanned = true;
+		std::string folder = Game_Path("cutscenes\\_Upscale");
+		int length = MultiByteToWideChar(CP_ACP, 0, folder.c_str(), -1, nullptr, 0);
+		if (length > 1) {
+			std::wstring wide((size_t)length, L'\0');
+			MultiByteToWideChar(CP_ACP, 0, folder.c_str(), -1, &wide[0], length);
+			wide.resize((size_t)length - 1);
+			Scan_Videos(wide, UpscaleFiles);
+
+			// The tour page's two movies sit in the same folder and belong to that page alone, as
+			// would upscaled copies of the campaign page's four openers.
+			static wchar_t const * const tour_only[] = {L"\\GDI_FLAG_starlight.mp4", L"\\GENWIN01_starlight.mp4",
+				L"\\INTRO_starlight.mp4", L"\\INTR0_starlight.mp4", L"\\INTR1_starlight.mp4", L"\\FSGDIINT_starlight.mp4", L"\\FSNODM01_starlight.mp4"};
+			std::erase_if(UpscaleFiles, [](std::wstring const & file) {
+				for (wchar_t const * name : tour_only) {
+					size_t const length = wcslen(name);
+					if (file.size() >= length && _wcsicmp(file.c_str() + file.size() - length, name) == 0) {
+						return(true);
+					}
+				}
+				return(false);
+			});
+		}
+		DebugString("Shell menu: %d upscaled cutscenes for the skirmish feed\n", (int)UpscaleFiles.size());
+	}
+	if (UpscaleFiles.empty() || canvas.Get_Width() <= 0 || canvas.Get_Height() <= 0) {
+		return(false);
+	}
+	if (Video == nullptr) {
+		Video = new ShellVideoClass;
+	}
+
+	DWORD now = GetTickCount();
+	bool broken = VideoActive && (Video->Failed() || (!Video->Started() && now - VideoStart > 6000));
+	if (broken) {
+		// A file that will not open or decode is left out for good.
+		if (UpscaleLast >= 0 && UpscaleLast < (int)UpscaleFiles.size()) {
+			UpscaleFiles.erase(UpscaleFiles.begin() + UpscaleLast);
+		}
+		UpscaleLast = -1;
+		VideoActive = false;
+		if (UpscaleFiles.empty()) {
+			Video_Stop();
+			return(false);
+		}
+	}
+
+	if (!VideoActive || now - VideoStart >= VideoLength || CutNow) {
+		int pick = (int)(Feed_Random() % UpscaleFiles.size());
+		if (UpscaleFiles.size() > 1) {
+			while (pick == UpscaleLast) pick = (int)(Feed_Random() % UpscaleFiles.size());
+		}
+		if (MovieHasFrame) {
+			Feed_Start_Noise(now);
+			FeedWaiting = true;
+		}
+		CutNow = false;
+		DullRun = 0;
+		UpscaleLast = pick;
+		VideoActive = true;
+		VideoStart = now;
+		VideoLength = SHELL_FEED_CUT_MIN_MS + Feed_Random() % (SHELL_FEED_CUT_MAX_MS - SHELL_FEED_CUT_MIN_MS + 1);
+		Video->Play(UpscaleFiles[pick], 0.0, 1.0, VideoLength / 1000.0, canvas.Get_Width(), canvas.Get_Height());
+	}
+
+	if (Video->Fetch(MovieFrame)) {
+		MovieHasFrame = true;
+		FeedWaiting = false;
+		MovieFrames++;
+		Feed_Watch(MovieFrame, canvas.Get_Width(), canvas.Get_Height());
+	}
+	Feed_Finish(canvas, t, title, nullptr, (int)((now - VideoStart) / 1000), "", false);
+	return(true);
+}
+
+
+void ShellMenuClass::Video_Stop(void)
+{
+	if (Video != nullptr) {
+		delete Video;
+		Video = nullptr;
+		MovieHasFrame = false;
+	}
+	FeedWaiting = false;
+	VideoActive = false;
+}
+
+
+void ShellMenuClass::Feed_Start_Noise(DWORD now)
+{
+	NoiseStart = now;
+	NoiseUntil =now + SHELL_FEED_NOISE_MIN_MS + Feed_Random() % (SHELL_FEED_NOISE_MAX_MS - SHELL_FEED_NOISE_MIN_MS + 1);
+}
+
+
+/*
+**	Black pictures are not kept: a stretch that has been black for a number of frames in a row is
+**	cut short, to another place. After a few cuts in a row for black the feed lets it be.
+*/
+void ShellMenuClass::Feed_Watch(std::vector<uint32_t> const & frame, int width, int height)
+{
+	if (frame.size() != (size_t)width * height) return;
+	if (!Shell_Frame_Is_Dull(frame.data(), width, height)) {
+		DullRun = 0;
+		DullCuts = 0;
+		return;
+	}
+	DullRun++;
+	if (DullRun >= SHELL_FEED_DULL_FRAMES && DullCuts < SHELL_FEED_DULL_MAX_CUTS) {
+		DullCuts++;
+		CutNow = true;
+	}
+}
+
+
+/*
+**	A burst of analog static over the whole feed, grains of a few pixels, with bands torn sideways
+**	across it. It is taken from a buffer made once, a different place in it every frame.
+*/
+void ShellMenuClass::Feed_Noise(ShellCanvasClass & canvas)
+{
+	int width = canvas.Get_Width();
+	int height = canvas.Get_Height();
+	if (width <= 0 || height <= 0) return;
+	if (NoiseWidth != width || NoiseBuffer.empty()) {
+		NoiseWidth = width;
+		NoiseBuffer.assign((size_t)width * SHELL_FEED_NOISE_ROWS, 0xFF000000u);
+		uint32_t state = 0x9E3779B9u ^ GetTickCount();
+		for (int y = 0; y < SHELL_FEED_NOISE_ROWS; y++) {
+			uint32_t * row = NoiseBuffer.data() + (size_t)y * width;
+			for (int x = 0; x < width; x += SHELL_FEED_NOISE_CELL) {
+				state ^= state << 13;
+				state ^= state >> 17;
+				state ^= state << 5;
+				uint32_t grey = (state >> 8) & 0xFF;
+				grey = 24 + grey * 200 / 255;
+				uint32_t pixel = 0xFF000000u | (grey << 16) | (grey << 8) | grey;
+				for (int cell = 0; cell < SHELL_FEED_NOISE_CELL && x + cell < width; cell++) row[x + cell] = pixel;
+			}
+		}
+	}
+
+	uint32_t * pixels = canvas.Get_Pixels();
+	unsigned seed = Feed_Random();
+	int rowstart = (int)(seed % SHELL_FEED_NOISE_ROWS);
+	int shift = (int)((seed >> 8) % (unsigned)width);
+	for (int y = 0; y < height; y++) {
+		uint32_t const * source = NoiseBuffer.data() + (size_t)((y + rowstart) % SHELL_FEED_NOISE_ROWS) * width;
+		uint32_t * target = pixels + (size_t)y * width;
+		memcpy(target, source + shift, (size_t)(width - shift) * sizeof(uint32_t));
+		if (shift > 0) memcpy(target + (width - shift), source, (size_t)shift * sizeof(uint32_t));
+	}
+
+	// The tears: a few bands pushed sideways and brightened.
+	for (int tear = 0; tear < SHELL_FEED_NOISE_TEARS; tear++) {
+		int top = (int)(Feed_Random() % (unsigned)height);
+		int band = 3 + (int)(Feed_Random() % 22);
+		int offset = 1 + (int)(Feed_Random() % (unsigned)(width / 3 + 1));
+		for (int y = top; y < top + band && y < height; y++) {
+			uint32_t * row = pixels + (size_t)y * width;
+			std::rotate(row, row + offset % width, row + width);
+			for (int x = 0; x < width; x++) {
+				uint32_t pixel = row[x];
+				uint32_t r = std::min(255u, ((pixel >> 16) & 0xFF) + 70u);
+				uint32_t g = std::min(255u, ((pixel >> 8) & 0xFF) + 70u);
+				uint32_t b = std::min(255u, (pixel & 0xFF) + 70u);
+				row[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+			}
+		}
+	}
+}
+
+
+/*
+**	The cut for a player who has Menu video static on Reduced: the picture is dimmed and brought
+**	back to full over SHELL_FEED_DIP_MS, one steady fade with no flicker.
+*/
+void ShellMenuClass::Feed_Dip(ShellCanvasClass & canvas, DWORD elapsed)
+{
+	int const width = canvas.Get_Width();
+	int const height = canvas.Get_Height();
+	if (width <= 0 || height <= 0) return;
+	uint32_t const scale = (uint32_t)(SHELL_FEED_DIP_FLOOR + (256 - SHELL_FEED_DIP_FLOOR) * (int)std::min(elapsed, SHELL_FEED_DIP_MS) / (int)SHELL_FEED_DIP_MS);
+	uint32_t * pixels = canvas.Get_Pixels();
+	for (size_t index = 0, count = (size_t)width * height; index < count; index++) {
+		uint32_t const pixel = pixels[index];
+		uint32_t const rb = (((pixel & 0x00FF00FFu) * scale) >> 8) & 0x00FF00FFu;
+		uint32_t const g = (((pixel & 0x0000FF00u) * scale) >> 8) & 0x0000FF00u;
+		pixels[index] = 0xFF000000u | rb | g;
+	}
+}
+
+
+} // namespace
+
+/// <summary>
+/// Works out the scanline scale of every row (out of 256) of a picture height rows tall on a
+/// screen screenheight rows tall. Shared by the menu feeds and the in-mission transmission.
+/// </summary>
+void Shell_Scanline_Rows(std::vector<uint16_t> & rows, int height, int screenheight)
+{
+	int pitch = std::max(2, (int)((float)SHELL_FEED_SCAN_PITCH * (screenheight > 0 ? screenheight : 2160) / 2160.0f + 0.5f));
+	rows.assign((size_t)std::max(height, 0), 256);
+	for (int y = 0; y < height; y++) {
+		float edge = (float)y / (height > 1 ? height - 1 : 1);
+		float swell = 0.5f - 0.5f * cosf(edge * 6.2831853f);
+		int scale = 256 - (int)((1.0f - swell) * SHELL_FEED_SCAN_SWELL);
+		if (y % pitch == 0) scale = scale * (256 - SHELL_FEED_SCAN_ALPHA) / 256;
+		rows[(size_t)y] = (uint16_t)scale;
+	}
+}
+
+namespace {
+
+
+/*
+**	Thin dark lines across the picture, one in every few rows, hide what a small movie looks like
+**	made large. The scale of every row is worked out once for the size of the feed.
+*/
+void ShellMenuClass::Feed_Scanlines(ShellCanvasClass & canvas)
+{
+	if (!Options.MenuScanlines) {
+		return;
+	}
+	int width = canvas.Get_Width();
+	int height = canvas.Get_Height();
+	if (width <= 0 || height <= 0) {
+		return;
+	}
+	if (ScanHeight != height || ScanPitch == 0) {
+		ScanHeight = height;
+		ScanPitch = 1;
+		Shell_Scanline_Rows(ScanRows, height, ScreenHeight);
+	}
+	uint32_t * pixels = canvas.Get_Pixels();
+	for (int y = 0; y < height; y++) {
+		uint32_t scale = ScanRows[(size_t)y];
+		if (scale >= 256) continue;
+		uint32_t * row = pixels + (size_t)y * width;
+		for (int x = 0; x < width; x++) {
+			uint32_t pixel = row[x];
+			uint32_t rb = (((pixel & 0x00FF00FFu) * scale) >> 8) & 0x00FF00FFu;
+			uint32_t g = (((pixel & 0x0000FF00u) * scale) >> 8) & 0x0000FF00u;
+			row[x] = 0xFF000000u | rb | g;
+		}
+	}
+}
+
+
+/*
+**	The part of a feed every kind shares: the newest picture, with the noise of a cut over it for
+**	a moment after one, and the logo and the readouts over that.
+*/
+void ShellMenuClass::Feed_Finish(ShellCanvasClass & canvas, float t, char const * title, char const * logo, int seconds, char const * name, bool unavailable)
+{
+	DWORD now = GetTickCount();
+	size_t pixels = (size_t)canvas.Get_Width() * canvas.Get_Height();
+	if (MovieHasFrame && MovieFrame.size() == pixels) {
+		memcpy(canvas.Get_Pixels(), MovieFrame.data(), pixels * sizeof(uint32_t));
+
+		if (Options.MenuNoise) {
+			DWORD const elapsed = now - NoiseStart;
+			if (AccessOptions.MenuStaticReduced) {
+				if (elapsed < SHELL_FEED_DIP_MS) {
+					Feed_Dip(canvas, elapsed);
+				}
+			} else if ((int)(NoiseUntil - now) > 0 || (FeedWaiting && elapsed < SHELL_FEED_WAIT_STATIC_MS)) {
+				Feed_Noise(canvas);
+			}
+		}
+		Feed_Scanlines(canvas);
+	} else {
+		canvas.Clear(SHELL_PANEL);
+		Draw_Iso_Field(canvas, t);
+		if (unavailable) {
+			canvas.Text(VIEW_X + VIEW_W / 2.0f, VIEW_Y + VIEW_H / 2.0f - 40.0f, "FEED UNAVAILABLE", SHELL_FONT_DISPLAY, 40.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.1f);
+			canvas.Text(VIEW_X + VIEW_W / 2.0f, VIEW_Y + VIEW_H / 2.0f + 30.0f, name, SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
+		}
+	}
+
+	if (logo != nullptr) {
+		int width = 0;
+		int height = 0;
+		if (Shell_Image_Size(logo, width, height) && width > 0 && height > 0) {
+			float box = 150.0f;
+			float scale = std::min(box / width, box / height);
+			canvas.Draw_Image(logo, VIEW_X + VIEW_W - 72.0f - width * scale, VIEW_Y + 140.0f, width * scale, height * scale, 220);
+		}
+	}
+
+	char timecode[32];
+	snprintf(timecode, sizeof(timecode), "T+%02d:%02d", seconds / 60, seconds % 60);
+	View_Chrome(canvas, title, timecode, "AUDIO MUTED");
+}
+
+
+//---------------------------------------------------------------------------------------
+// Statistics: the active profile's service record at a glance
+//---------------------------------------------------------------------------------------
+
+namespace {
+
+unsigned Stats_Result_Color(int result)
+{
+	switch (result) {
+		case STATS_WIN: return(SHELL_GREEN);
+		case STATS_LOSS: return(SHELL_RED);
+		case STATS_ABORT: return(SHELL_MUTED);
+	}
+	return(SHELL_BLUE);
+}
+
+}
+
+
+void ShellMenuClass::Draw_Stats_Base(ShellCanvasClass & canvas)
+{
+	std::string profile = Profiles.Name();
+	Upper(profile);
+	if (profile.size() > 24) profile.resize(24);
+	View_Chrome(canvas, "VIEW 01 " DOT " SERVICE RECORD", profile.c_str(), "RECORD.INI");
+
+	PlayStatsTotalsType const & all = Record.Totals[STATS_ALL];
+	bool any = all.Played > 0;
+
+	// The win rate as a ring, the figure at its centre.
+	float cx = VIEW_X + 560.0f;
+	float cy = VIEW_Y + 600.0f;
+	float r = 300.0f;
+	canvas.Ellipse_Outline(cx, cy, r, r, 3.0f, SHELL_RULE2);
+	canvas.Ellipse_Outline(cx, cy, r - 40.0f, r - 40.0f, 2.0f, SHELL_RULE);
+	int rate = all.Win_Rate();
+	if (rate > 0) {
+		canvas.Arc(cx, cy, r - 20.0f, r - 20.0f, -90.0f, 360.0f * rate / 100.0f, 28.0f, SHELL_GREEN);
+	}
+	char text[64];
+	if (rate >= 0) {
+		snprintf(text, sizeof(text), "%d%%", rate);
+	} else {
+		strcpy(text, EN_DASH);
+	}
+	canvas.Text(cx, cy - 70.0f, text, SHELL_FONT_DISPLAY, 96.0f, any ? SHELL_WHITE : SHELL_RULE2, SHELL_ALIGN_CENTER);
+	canvas.Text(cx, cy + 58.0f, "WIN RATE", SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.16f);
+	if (any) {
+		snprintf(text, sizeof(text), "%d GAMES " DOT " %d " EN_DASH " %d", all.Played, all.Wins, all.Losses);
+	} else {
+		strcpy(text, "NO ENGAGEMENTS ON RECORD");
+	}
+	canvas.Text(cx, cy + r + 50.0f, text, SHELL_FONT_MONO, 24.0f, any ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_CENTER, 0.12f);
+
+	// Each kind of play, with its results as one bar.
+	float rx = VIEW_X + 1100.0f;
+	float rw = VIEW_W - 1100.0f - 72.0f;
+	float ry = VIEW_Y + 200.0f;
+	for (int category = STATS_CAMPAIGN; category < STATS_CATEGORY_COUNT; category++) {
+		PlayStatsTotalsType const & totals = Record.Totals[category];
+		canvas.Fill(rx, ry, rw, 2.0f, SHELL_RULE);
+		canvas.Text(rx, ry + 26.0f, Play_Stats_Category_Name(category), SHELL_FONT_DISPLAY, 34.0f, totals.Played > 0 ? SHELL_WHITE : SHELL_RULE2, SHELL_ALIGN_LEFT, 0.08f);
+		snprintf(text, sizeof(text), totals.Played == 1 ? "%d GAME" : "%d GAMES", totals.Played);
+		canvas.Text(rx + rw, ry + 32.0f, text, SHELL_FONT_MONO, 24.0f, totals.Played > 0 ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.1f);
+
+		float by = ry + 92.0f;
+		canvas.Fill(rx, by, rw, 14.0f, SHELL_BLACK);
+		if (totals.Played > 0) {
+			int counts[STATS_RESULT_COUNT] = {totals.Wins, totals.Losses, totals.Aborts, totals.Disconnects};
+			float at = rx;
+			for (int result = 0; result < STATS_RESULT_COUNT; result++) {
+				float part = rw * counts[result] / totals.Played;
+				canvas.Fill(at, by, part, 14.0f, Stats_Result_Color(result));
+				at += part;
+			}
+			int hours = totals.Seconds / 3600;
+			snprintf(text, sizeof(text), "W %d " DOT " L %d " DOT " %dH %02dM", totals.Wins, totals.Losses, hours, totals.Seconds / 60 % 60);
+		} else {
+			strcpy(text, "NO GAMES YET");
+		}
+		canvas.Text(rx, by + 30.0f, text, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.1f);
+		ry += 196.0f;
+	}
+
+	// The last twenty results, oldest first.
+	float sy = VIEW_Y + VIEW_H - 150.0f;
+	canvas.Text(VIEW_X + 72.0f, sy + 6.0f, "LAST 20", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.16f);
+	int shown = std::min((int)Record.History.size(), 20);
+	for (int index = 0; index < 20; index++) {
+		float x = VIEW_X + 260.0f + index * 52.0f;
+		int at = shown - 20 + index;
+		if (at >= 0) {
+			canvas.Fill(x, sy, 36.0f, 36.0f, Stats_Result_Color(Record.History[shown - 1 - at].Result));
+		} else {
+			canvas.Frame(x, sy, 36.0f, 36.0f, 2.0f, SHELL_RULE);
+		}
+	}
+}
+
+
+void ShellMenuClass::Draw_Stats_Frame(ShellCanvasClass & canvas, float t)
+{
+	// A sweep circles the ring, as a readout taking its measure.
+	float cx = VIEW_X + 560.0f;
+	float cy = VIEW_Y + 600.0f;
+	float angle = std::fmod(t * 60.0f, 360.0f);
+	canvas.Arc(cx, cy, 300.0f, 300.0f, angle - 90.0f, 14.0f, 8.0f, SHELL_WHITE);
+
+	// The newest result pulses.
+	if (!Record.History.empty()) {
+		int shown = std::min((int)Record.History.size(), 20);
+		float x = VIEW_X + 260.0f + (20 - 1) * 52.0f;
+		float sy = VIEW_Y + VIEW_H - 150.0f;
+		float pulse = 0.5f + 0.5f * std::sin(t * 4.0f);
+		canvas.Frame(x - 6.0f, sy - 6.0f, 48.0f, 48.0f, 3.0f, SHELL_WHITE, (int)(80 + 175 * pulse));
+		(void)shown;
+	}
+}
+
+
+void ShellMenuClass::Draw_Achievements_Base(ShellCanvasClass & canvas)
+{
+	std::string profile = Profiles.Name();
+	Upper(profile);
+	if (profile.size() > 24) profile.resize(24);
+	View_Chrome(canvas, "VIEW 01 " DOT " ACHIEVEMENTS", profile.c_str(), "ACHIEVE.INI");
+
+	Achievements_Refresh();
+	int const total = Achievements_Count();
+	int const unlocked = Achievements_Unlocked_Count();
+	char text[64];
+
+	// The whole catalog as a ring, the count at its centre.
+	float const cx = VIEW_X + 560.0f;
+	float const cy = VIEW_Y + 500.0f;
+	float const r = 260.0f;
+	canvas.Ellipse_Outline(cx, cy, r, r, 3.0f, SHELL_RULE2);
+	canvas.Ellipse_Outline(cx, cy, r - 40.0f, r - 40.0f, 2.0f, SHELL_RULE);
+	if (unlocked > 0 && total > 0) {
+		canvas.Arc(cx, cy, r - 20.0f, r - 20.0f, -90.0f, 360.0f * unlocked / total, 28.0f, SHELL_GREEN);
+	}
+	snprintf(text, sizeof(text), "%d / %d", unlocked, total);
+	canvas.Text(cx, cy - 60.0f, text, SHELL_FONT_DISPLAY, 80.0f, unlocked > 0 ? SHELL_WHITE : SHELL_RULE2, SHELL_ALIGN_CENTER);
+	canvas.Text(cx, cy + 48.0f, total > 0 ? "UNLOCKED" : "NO CATALOG", SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.16f);
+
+	// The three earned most recently, newest first.
+	std::vector<int> earned;
+	for (int index = 0; index < total; index++) {
+		if (Achievements_Progress(index).Unlocked) earned.push_back(index);
+	}
+	std::stable_sort(earned.begin(), earned.end(), [](int a, int b) {
+		return(Achievements_Progress(a).Date > Achievements_Progress(b).Date);
+	});
+	float const lx = VIEW_X + 72.0f;
+	float const lw = 1040.0f - 72.0f;
+	float ly = VIEW_Y + 830.0f;
+	canvas.Text(lx, ly, "LATEST", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.16f);
+	ly += 50.0f;
+	if (earned.empty()) {
+		canvas.Text(lx, ly + 20.0f, "NOTHING EARNED YET", SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.12f);
+	}
+	for (int row = 0; row < (int)earned.size() && row < 3; row++) {
+		AchievementDefType const * def = Achievements_Def(earned[row]);
+		if (def == nullptr) continue;
+		Shell_Draw_Achievement_Badge(canvas, earned[row], lx + 32.0f, ly + 40.0f, 32.0f);
+		float size = 30.0f;
+		std::string name = Shell_Achievement_Fit(canvas, def->Name.c_str(), SHELL_FONT_DISPLAY, size, 20.0f, lw - 88.0f);
+		canvas.Text(lx + 88.0f, ly + 4.0f, name.c_str(), SHELL_FONT_DISPLAY, size, SHELL_WHITE);
+		std::string date = Achievements_Progress(earned[row]).Date;
+		std::string line = std::string(Achievements_Tier_Name(def->Tier)) + "  " DOT "  " + (date.size() >= 10 ? date.substr(0, 10) : std::string(EN_DASH));
+		canvas.Text(lx + 88.0f, ly + 48.0f, line.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.1f);
+		ly += 100.0f;
+	}
+
+	// Each category, with how much of it is held as one bar.
+	float const rx = VIEW_X + 1100.0f;
+	float const rw = VIEW_W - 1100.0f - 72.0f;
+	float ry = VIEW_Y + 180.0f;
+	for (int category = 0; category < ACH_CAT_COUNT; category++) {
+		int done = 0;
+		int count = Achievements_Category_Count(category, &done);
+		canvas.Fill(rx, ry, rw, 2.0f, SHELL_RULE);
+		canvas.Text(rx, ry + 20.0f, Achievements_Category_Name(category), SHELL_FONT_DISPLAY, 30.0f, done > 0 ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_LEFT, 0.08f);
+		snprintf(text, sizeof(text), "%d / %d", done, count);
+		canvas.Text(rx + rw, ry + 24.0f, text, SHELL_FONT_MONO, 24.0f, done > 0 ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.1f);
+		canvas.Fill(rx, ry + 70.0f, rw, 12.0f, SHELL_BLACK);
+		if (count > 0 && done > 0) {
+			canvas.Fill(rx, ry + 70.0f, rw * done / count, 12.0f, SHELL_GREEN);
+		}
+		ry += 100.0f;
+	}
+}
+
+
+void ShellMenuClass::Draw_Achievements_Frame(ShellCanvasClass & canvas, float t)
+{
+	// A sweep circles the ring, as on the service record.
+	float const angle = std::fmod(t * 60.0f, 360.0f);
+	canvas.Arc(VIEW_X + 560.0f, VIEW_Y + 500.0f, 260.0f, 260.0f, angle - 90.0f, 14.0f, 8.0f, SHELL_WHITE);
+}
+
+
+void ShellMenuClass::Draw_Tour_Frame(ShellCanvasClass & canvas, float t, bool over_video)
+{
+	// The two continents of the one tour, each under a reticle. Both wear the side's colour and
+	// pulse once a tour is on record; the tiles above carry its combined counts.
+	struct {
+		char const * Name;
+		float Longitude;
+		float Latitude;
+	} const fronts[] = {
+		{"NORTH AMERICA", -98.0f, 40.0f},
+		{"EUROPE", 15.0f, 50.0f},
+	};
+
+	// Over a movie the map reticles would point at nothing, so only the status line is drawn.
+	for (int index = 0; index < 2 && !over_video; index++) {
+		float point[2];
+		World_Point(fronts[index].Longitude, fronts[index].Latitude, 0.0f, point);
+		bool const active = TourValid;
+		unsigned const color = active ? (TourSide == 3 ? SHELL_RED : SHELL_AMBER) : SHELL_SOFT;
+		float const pulse = active ? 10.0f * std::sin(t * 3.0f) : 0.0f;
+		float const rx = 150.0f + pulse;
+		float const ry = 75.0f + pulse * 0.5f;
+
+		canvas.Ellipse_Outline(point[0], point[1], rx, ry, active ? 4.0f : 2.0f, color, active ? 230 : 130);
+		canvas.Ellipse_Outline(point[0], point[1], rx * 0.55f, ry * 0.55f, 2.0f, color, active ? 150 : 80);
+		canvas.Line(point[0] - rx - 30.0f, point[1], point[0] - rx * 0.55f, point[1], 2.0f, color);
+		canvas.Line(point[0] + rx * 0.55f, point[1], point[0] + rx + 30.0f, point[1], 2.0f, color);
+		canvas.Line(point[0], point[1] - ry - 20.0f, point[0], point[1] - ry * 0.55f, 2.0f, color);
+		canvas.Line(point[0], point[1] + ry * 0.55f, point[0], point[1] + ry + 20.0f, 2.0f, color);
+		canvas.Text(point[0], point[1] - ry - 64.0f, fronts[index].Name, SHELL_FONT_MONO, 22.0f, active ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_CENTER, 0.14f);
+	}
+
+	char const * status = "NO CYCLE ON RECORD " DOT " CHOOSE A SIDE TO BEGIN";
+	if (!FirestormInstalled) {
+		status = "FIRESTORM NOT INSTALLED";
+	} else if (TourValid) {
+		status = TourFront > 0 ? "TOUR IN PROGRESS " DOT " THE FRONT IS OPEN" : "TOUR DECIDED " DOT " A NEW TOUR AWAITS";
+	}
+	canvas.Text(VIEW_X + 72.0f, VIEW_Y + VIEW_H - 112.0f, status, SHELL_FONT_MONO, 26.0f, FirestormInstalled ? SHELL_GREEN : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.16f);
+}
+
+
+void ShellMenuClass::Draw_Quit_Frame(ShellCanvasClass & canvas, float t)
+{
+	float cx = VIEW_X + VIEW_W / 2.0f;
+	float cy = VIEW_Y + VIEW_H / 2.0f - 40.0f;
+	float fade = 0.5f + 0.5f * std::cos(t * 1.5f);
+	canvas.Ellipse_Outline(cx, cy, 220.0f, 220.0f, 3.0f, SHELL_RULE2);
+	canvas.Arc(cx, cy, 220.0f, 220.0f, -90.0f, 360.0f * std::fmod(t / 4.0f, 1.0f), 6.0f, SHELL_RED);
+	canvas.Text(cx, cy - 30.0f, "STANDBY", SHELL_FONT_DISPLAY, 48.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.14f, (int)(120 + 135 * fade));
+	canvas.Text(cx, cy + 300.0f, "Settings and your skirmish record are already saved.", SHELL_FONT_BODY, 28.0f, SHELL_SOFT, SHELL_ALIGN_CENTER);
+}
+
+}
+
+
+/// <summary>
+/// Should the front end use the vector shell? It does whenever the play resolution is larger
+/// than the 640 x 400 the old menu art was drawn for.
+/// </summary>
+bool Shell_Menu_Wanted(void)
+{
+	return(Options.ScreenWidth > 640 || Options.ScreenHeight > 400);
+}
+
+
+/// <summary>
+/// Can the vector shell run on the current display? It needs hicolor surfaces larger than
+/// 640 x 400, so the caller switches to the play resolution first.
+/// </summary>
+bool Shell_Menu_Available(void)
+{
+	return(HiddenSurface != nullptr && AlternateSurface != nullptr
+		&& HiddenSurface->Bytes_Per_Pixel() == 2
+		&& (HiddenSurface->Get_Width() > 640 || HiddenSurface->Get_Height() > 400)
+		&& Shell_Graphics_Startup());
+}
+
+
+/// <summary>
+/// Runs the v2 main menu until the player picks something.
+/// </summary>
+/// <param name="gamemode">The rules in force: 0 for Tiberian Sun, 1 for Firestorm, -1 for
+/// not chosen yet. Updated to the player's choice, and the addon state set to match.</param>
+/// <returns>The NSEL_ selection the player made.</returns>
+int Shell_Menu_Run(int & gamemode)
+{
+	DebugString("Shell menu: %dx%d\n", HiddenSurface->Get_Width(), HiddenSurface->Get_Height());
+	ShellMenuClass menu(gamemode);
+	int result = menu.Run();
+	DebugString("Shell menu: selection %d\n", result);
+	Shell_Mark_Transition("leaving the main menu");
+	return(result);
+}
+
+
+/// <summary>
+/// Paints the shell's backdrop, for the setup screens that open over it.
+/// </summary>
+/// <returns>bool; Was the backdrop drawn? It needs a hicolor surface.</returns>
+bool Shell_Draw_Backdrop(Surface & surface)
+{
+	if (surface.Bytes_Per_Pixel() != 2) {
+		return(false);
+	}
+
+	static std::vector<uint16_t> _cache;
+	static int _width = 0;
+	static int _height = 0;
+
+	int width = surface.Get_Width();
+	int height = surface.Get_Height();
+
+	if (_cache.empty() || width != _width || height != _height) {
+		ShellCanvasClass canvas;
+		if (!canvas.Resize(width, height)) {
+			return(false);
+		}
+		float scale = std::min(width / (float)SHELL_DESIGN_WIDTH, height / (float)SHELL_DESIGN_HEIGHT);
+		float offx = (width - SHELL_DESIGN_WIDTH * scale) / 2.0f;
+		float offy = (height - SHELL_DESIGN_HEIGHT * scale) / 2.0f;
+		canvas.Set_Transform(scale, offx, offy);
+		canvas.Clear(SHELL_BLACK);
+		for (float x = 0.0f; x <= SHELL_DESIGN_WIDTH; x += 80.0f) {
+			canvas.Line(x, 0.0f, x, (float)SHELL_DESIGN_HEIGHT, 2.0f, SHELL_GRID);
+		}
+		for (float y = 0.0f; y <= SHELL_DESIGN_HEIGHT; y += 80.0f) {
+			canvas.Line(0.0f, y, (float)SHELL_DESIGN_WIDTH, y, 2.0f, SHELL_GRID);
+		}
+		// In the 640 x 400 dialog mode the title would be a few pixels high, so it is left out.
+		if (scale >= 0.5f) {
+			Draw_Brand(canvas, "COMMAND INTERFACE");
+		}
+
+		_cache.assign((size_t)width * height, 0);
+		canvas.Copy_To_16(_cache.data(), width, width, height, 0, 0);
+		_width = width;
+		_height = height;
+	}
+
+	Shell_Copy_16(surface, _cache.data(), _width, _height);
+	return(true);
+}
+
+
+/// <summary>
+/// Draws the game logo at the top left of a shell screen.
+/// </summary>
+void Shell_Draw_Brand(ShellCanvasClass & canvas)
+{
+	Draw_Brand(canvas, nullptr);
+}
+
+
+/// <summary>
+/// Draws EVA's tile in the header row, ending at the given design x.
+/// </summary>
+static DWORD _LogoSpeakUntil = 0;
+
+/// <summary>
+/// The logo was clicked: a random line of its side's voice is played, and the logo shows it
+/// speaking for a few seconds. A click while one is playing starts the next.
+/// </summary>
+void Shell_Logo_Click(bool nod)
+{
+	_LogoSpeakUntil = GetTickCount() + 2800;
+	Taunt_Play_Random_Voice(nod);
+	Achievements_Report("SHELL_LOGO_CLICK");
+}
+
+
+bool Shell_Logo_Speaking(void)
+{
+	return((int)(_LogoSpeakUntil - GetTickCount()) > 0);
+}
+
+
+void Shell_Draw_EVA_Tile(ShellCanvasClass & canvas, float right, bool nod)
+{
+	char const * logo = nod ? "CABAL.PNG" : "EVA.PNG";
+	float width = 300.0f;
+	float x = right - width;
+	bool speaking = Shell_Logo_Speaking();
+	unsigned glow = nod ? SHELL_RED : SHELL_GREEN;
+	canvas.Fill(x, 96.0f, width, 104.0f, speaking ? SHELL_PANEL2 : SHELL_PANEL);
+	canvas.Frame(x, 96.0f, width, 104.0f, speaking ? 4.0f : 2.0f, speaking ? glow : SHELL_RULE);
+
+	int imagewidth = 0;
+	int imageheight = 0;
+	if (Shell_Image_Size(logo, imagewidth, imageheight) && imageheight > 0) {
+		float h = nod ? 80.0f : 60.0f;
+		float w = h * imagewidth / imageheight;
+		canvas.Draw_Image(logo, x + (width - w) / 2.0f, 96.0f + (104.0f - h) / 2.0f, w, h);
+	} else {
+		canvas.Text(x + width / 2.0f, 128.0f, nod ? "CABAL" : "EVA", SHELL_FONT_DISPLAY, 34.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.16f);
+	}
+}
+
+
+/// <summary>
+/// Draws the build version under the header row, at the right margin.
+/// </summary>
+void Shell_Draw_Version(ShellCanvasClass & canvas)
+{
+	canvas.Text(SHELL_DESIGN_WIDTH - MARGIN_X, 222.0f, "BUILD " OPENTS_VERSION_DISPLAY, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
+}

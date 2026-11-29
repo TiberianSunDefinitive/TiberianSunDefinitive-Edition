@@ -1,0 +1,1467 @@
+$input v_color0, v_texcoord0, v_texcoord1
+
+#include <bgfx_shader.sh>
+#include "water_common.sh"
+
+/*
+ * GPU world view light pass (gpulight.cpp, docs/gpu_lighting.md). One quad per 64 x 64 pixel
+ * tile, drawn on the scene target over the world target with the screen blend (ONE,
+ * INV_SRC_COLOR): dst + src (1 - dst). v_texcoord1.x = the tile's first index entry, .y = how
+ * many lights it holds.
+ *
+ * Each pixel's world position comes from the world depth target: the depth key is
+ * 0x8000 - ground row + bias (the terrain and every upright sprite that writes depth hold the
+ * ground row they stand on), so the ground row gives the ground position (iso inverse) and the
+ * rows the pixel sits above it give its height. Units and infantry write no depth, except GPU
+ * voxel vehicles (ground row less a third of the height; docs/gpu_voxels.md section 10): their
+ * pixels are marked in the world target's alpha by the sprite pass, and the mark wins, except
+ * on vehicles lit per pixel (u_wlVox below), whose position is rebuilt from their own lift.
+ *
+ * Lights (four RGBA32F texels each in s_wlData; kind + 8 x flags in t0.w):
+ *   POINT  t0 xyz centre (leptons), t1 rgb peak and reach, t2.x vertical factor,
+ *          t3 xyz the old screen glow (view pixels: centre, half width) for marked pixels;
+ *          flag 64 (a lamp panel's pool): t3.xy the way the panel faces (ground unit vector).
+ *   DISC   t2.x evenly lit share of the reach, then a smooth rim (light tower pool);
+ *          the lamp at t3.xy, height t2.y, the cone's apex t3.z (the disc is the cross-section at
+ *          t0.z of the cone from the apex); shadows (flag 4) on the tower map (s_wlOcc G), clear
+ *          radius t2.z: to the apex for the ground, roofs and bounce, to the lamp for faces.
+ *   POOL   t0 pool centre, t2 lamp xyz and the cut along the beam, t3 beam direction and slope,
+ *          t3.w where the beam's lower edge meets the ground (no light nearer the lamp).
+ *   FLARE  t0 view pixel of the lamp and the ground row of its structure's front corner,
+ *          t1.w radius in pixels; flag 2 adds the horizontal streak.
+ * Lights combine as repeated screen blends do: 1 - product of (1 - a).
+ * u_wlMode.x: 0 the WORLD list (marked pixels are left to the per-object light),
+ *             1 the FLASH list (marked pixels take the old screen ellipse).
+ * u_wlMode.y: 0 screen output (blended on the scene), 1 energy output for the simulated HDR
+ *             (gpulight.cpp): E = sum of -ln(1 - min(a, u_wlMode.z)), written to a float target.
+ *
+ * Shadows (flag 4, POINT and POOL): the ray from the pixel's world position to the light's
+ * source is sampled against the occluder height map s_wlOcc (per map cell: ground height, or a
+ * visible structure's top; bilinear; G: the tower beams' copy). Where the map stands above the
+ * ray the light is shaded, softly (smoothstep over a band that widens with distance from the
+ * pixel). No occluder within the light's clear radius counts (its own structure). Values:
+ * gpulight.h GpuLightLook.
+ */
+SAMPLER2D(s_wlData, 0);
+SAMPLER2D(s_wlDepth, 1);
+SAMPLER2D(s_wlColor, 2);
+SAMPLER2D(s_wlOcc, 3);
+uniform vec4 u_wlView;	// xy: the world target's top left in frame pixels, zw: its size.
+uniform vec4 u_wlProj;	// x TacPixelX, y TacPixelY, z depth bias, w screen pixels per lepton of height.
+uniform vec4 u_wlData;	// x 1 / data width, y 1 / data height, z data width, w first index texel.
+uniform vec4 u_wlMode;
+uniform vec4 u_wlOcc;	// x 1 / (256 x map width), y 1 / (256 x map height), z leptons per unit, w shadows on.
+uniform vec4 u_wlShad;	// x start, y step, z bias, w soft band (leptons).
+uniform vec4 u_wlShad2;	// x soft band growth per lepton, y least traced weight, z shadow depth, w most steps.
+// Water reflections (gputerrain.h GpuWaterLook, docs/gpu_water_stealth.md section 3.5): x
+// unused, y strength per unit of a light's weight, z unused, w on. Water pixels are
+// the ones the terrain pass marked with a tiny world alpha (WATER_MARK) whose height is the
+// ground's there (occluder map), so a bridge, a structure or a unit over water never glints.
+// Each light is reflected on the same moving wave surface the terrain pass draws (water_common.sh):
+// u_wlWave[0] clock, wind x, wind y, falling rain; [1] wave A; [2] wave B; [3] rain roughness,
+// ring slope, ring density, specular power; [4] ring cell, ring radius, ring rate, light lift.
+uniform vec4 u_wlWater;
+uniform vec4 u_wlWave[5];
+// Sea state (fs_gputerrain.sc u_sea): [0] extra wave time, sea state, chop wave number, chop height;
+// [1] chop stretch, chop speed, gust patchiness, body class low; [2] body class high, river share,
+// body texture present (0: every pixel open water), wave A and B height gain; [3] wave A and B height
+// share on the smallest water (the body class 0 .. 1 is the blue channel of s_wlBody, as in the terrain pass).
+uniform vec4 u_wlSea[4];
+SAMPLER2D(s_wlBody, 8);
+// Rain puddles in craters (docs/gpu_weather_surfaces.md section 9): x reflection per unit of a
+// light's weight (times the wetness; 0 off), y puddle threshold, z edge, w unused. The puddle
+// shape is the crater field (s_wlField alpha) as fs_waterfx.sc draws it.
+uniform vec4 u_wlPuddle;
+SAMPLER2D(s_wlField, 5);
+// Wet pavement (gputerrain.h GpuSurfaceLook PAVE_LIGHT*, docs/gpu_weather_surfaces.md section 2):
+// x reflection per unit of a light's weight (already times the wetness; 0 off), y its even
+// share, z puddle patch wave number (as the terrain pass), w patch gain (stronger in falling rain).
+// Wet pavement pixels carry their own small world alpha (PAVE_MARK) and pass the same height test
+// as water.
+uniform vec4 u_wlPave;
+/*
+ * Unit shadows from lights (gpulight.h GpuLightCaster, GpuLightLook CAST_*; WORLD list only).
+ * v_texcoord1.zw: the tile's first caster entry and count. Entries hold light x 1024 + caster,
+ * sorted by light, so they are walked alongside the light loop (lights come in index order).
+ * A caster (four texels from u_wlCast.x + 4 x caster):
+ *   c0 xyz the unit's drawn centre (leptons), w its light;  c1 xyz the light's shadow source,
+ *   w strength;  c2 OUTLINE: the image's place and size in the 8-bit sprite atlas (s_wlAtlas),
+ *   ELLIPSE: half width and height (leptons);  c3 xy the image's top left (view pixels),
+ *   z the longest shadow (leptons), w the shape (0 outline, 1 ellipse).
+ * The outline stands upright through the unit's centre, across the light's ground direction;
+ * the ray from the pixel to the source crosses it at (u across, h up), which picks the image
+ * pixel at the unit's screen point + (u x 24/256 x sqrt 2, -h x pixels per lepton of height).
+ * Only that light's weight at the pixel is reduced: nothing goes below the unlit picture.
+ * u_wlCast: x first caster texel, y first entry texel, z on, w 1 / atlas size.
+ * u_wlCast2: x outline blur (image px), y its growth per lepton from the unit, z ellipse edge
+ * share, w the share of the light a full shadow removes.
+ */
+SAMPLER2D(s_wlAtlas, 4);
+uniform vec4 u_wlCast;
+uniform vec4 u_wlCast2;
+/*
+ * Side and height on buildings (gpulight.h GpuLightLook BLD_*; no face map, no roof or wall
+ * classification). v_color0.xy: the tile's first building entry and count. A building (seven
+ * texels from u_wlBld.x + 7 x building):
+ *   b0 x the footprint's centre across the screen (lat, leptons), y its half width there,
+ *      z the view row of its front corner at its base, w rows from there to its art top;
+ *   b1 lat range and depth range (dep = (X + Y) / sqrt 2) a pixel must lie in to belong to it;
+ *   b2 x base height, yzw its screen box left, right, top;  b3 x depth centre, y art height,
+ *      z screen box bottom, w half the footprint's X extent (its Y extent follows from b0.y);
+ *   b4 x the depth key its body wrote less the z-shape byte (0: not known; -1: never identified), yz the view pixel of the
+ *      z-shape's first byte, w its body box's height;  b5 the body box (x0, y0, x1, y1, leptons): the
+ *      foundation less its flat pad cells;  b6 x the first texel of its roof heights per view column (four a texel,
+ *      above the base; -1 none), y the view ray X - Y of the first column, z their count.
+ * A pixel whose depth key is the one a building's body wrote there (key = b4.x - z-shape byte at
+ * (at.y - b4.z) x width + at.x - b4.y, the sprite pass's own lookup) belongs to that building, unless
+ * its key reads as flat ground on that building's base; of two such buildings, the one whose body box
+ * its view ray meets. A building whose body handed in no key (b4.x 0: drawn without the z-shape) owns, when no key
+ * matches, a structure pixel inside its screen box, not flat, whose view ray meets its body box.
+ * Any other pixel takes the building whose ranges hold it with the nearest front; the shading uses only
+ * its screen column and row against that building's own numbers, so every sprite of the building
+ * (body, overlays, damage frames) sees one continuous field: no seams. It fades out over
+ * u_wlBld.z pixels at the box and on pixels at ground level (elevation over the base,
+ * u_wlBld2.w .. u_wlBld.w), and is never applied to unit pixels (marked).
+ * u_wlBld:  x first record texel, y first entry texel, z edge fade (0: off), w full elevation.
+ * u_wlBld2: x side strength, y side distance (half widths), z height strength, w elevation start.
+ */
+uniform vec4 u_wlBld;
+uniform vec4 u_wlBld2;
+// The shared building z-shape's bytes (gpulight.h GpuLight_Set_Building_Body); u_wlZShape: x width, y height, z on.
+SAMPLER2D(s_wlZShape, 7);
+uniform vec4 u_wlZShape;
+/*
+ * Material (gpumaterial.h GpuMaterialLook, docs/gpu_material_maps.md 3 and 4): s_wlGeom is the
+ * partial G-buffer (R, G normal x, y as 128 + 127 n; B ground: depth key low byte, sprites: AO
+ * high nibble | spec low nibble; A material id x 32 + emissive; id 7, a smudge decal: R, G are a
+ * ground-axes normal, B still the terrain's key, A's low bits the AO, read as ground with its own strengths). Only the added light of each
+ * light is shaped (its weight w); with no light nothing changes, and a flat normal (ground facing
+ * up, a sprite facing the viewer) with full AO and no spec gives a factor of exactly 1.
+ *   u_wlMat[0] x on, wrap, floor, peak            [1] ground strength, ground floor, ground peak, spec power
+ *   u_wlMat[2] x spec most, y extra spec gain (0), z smudge AO strength, w smudge normal strength
+ *   u_wlMat[3 + m - 2] per sprite material m = 2 structure, 3 infantry, 4 object:
+ *               normal strength (x gain), AO strength, spec strength, unused; structures: w the share of a
+ *               lamp flare's weight an emissive pixel loses (building glow, docs/gpu_material_maps.md 13)
+ */
+SAMPLER2D(s_wlGeom, 6);
+uniform vec4 u_wlMat[6];
+/*
+ * Vehicles lit per pixel (gpulight.h GpuLightLook VOX_*, docs/gpu_lighting.md section 18): a pixel
+ * whose world alpha is the VOX_MARK and whose G-buffer holds material 5 (r the voxel's normal code,
+ * g/b its lift, written by the sprites' material pass) is lit by the WORLD list from its own
+ * position and normal instead of per object; the FLASH list treats it as any unit pixel.
+ *   u_wlVox[0] x on, gain (VOX_GAIN), object gain (VOX_OBJ_GAIN), depth units nearer (GPU_VOXEL_DEPTH_NEAR)
+ *   u_wlVox[1] direction wrap, floor, peak, 1 when every non-lamp point light blends like the tower pools (Light blending Overlay or Light map)
+ *   u_wlVox[2] the voxel view's up axis (cos, sin of its elevation), the mark (0 .. 255), unused
+ */
+uniform vec4 u_wlVox[3];
+/*
+ * Tower pools and lamp panel pools multiply the colour under them (gpulight.h GpuLightLook POOL_*): x the share of a
+ * pool's light that is a multiple of the pixel's own colour (the rest is the screen add), y that
+ * multiple per unit of the light, z the ground luminance below which the multiple grows (dark ground
+ * still shows a pool), w its largest growth.
+ */
+uniform vec4 u_wlPool;
+/*
+ * A tower's beam on what stands in it (gpulight.h GpuLightLook TOWER_*): x the share a surface
+ * squarely facing the lamp takes, y the share of a surface whose facing is unknown, z the most a
+ * surface nearer the lamp than the pool gains (inverse square), w the largest gap (X + Y, leptons)
+ * between a footprint box hit and the point the depth key gives that still places a pixel on the
+ * box (0: the beam lights only the ground and the foot of things, as before).
+ * u_wlTower2 (TOWER_SPILL*): x the share of the lit ground in front of a face it takes at its foot (bounce),
+ * y that share's factor at the body box's top, z how far in front the ground is read (leptons), w the tower
+ * beams' occluder map (s_wlOcc G: structures on their body cells only, as high as their art) is there.
+ */
+uniform vec4 u_wlTower;
+uniform vec4 u_wlTower2;
+/*
+ * Lamp light (gpulight.h GpuLightLook LAMP_*): a POINT light with GPU_LIGHT_LAMP stands just in front of a lamp
+ * on structure art and lights the ground, units and trees, not building bodies. A building's body takes its key
+ * light (also GPU_LIGHT_LAMP_KEY; t3.xy hold the footprint centre, lat and dep, as the building records do) in
+ * screen space, the frame the maps are baked in: the falloff over the screen distance to the light and the
+ * baked normal, averaged over a 5 x 5 texel box, against the direction to a light standing off the surface,
+ * plus an even fill over the body.
+ *   u_wlLamp[0] x standoff (share of the reach), y share on a surface turned away, z on one facing it, w extra on emissive pixels
+ *   u_wlLamp[1] x AO share, y wrap of N.L, z screen pixels per lepton of ground radius, w fill share
+ *   u_wlLamp[2] x night headroom of the ground and terrain objects, y of structures and units (drawn with the
+ *               night floor), z the most of the headroom lamp light may fill (LAMP_LIFT_MAX), w texels between
+ *               the normal taps
+ *   u_wlLamp[3] xyz per channel, daylight tint over the tint drawn now (multiplies the headroom), w unused
+ * On the WORLD list lamp lights are summed apart, softly capped (cap x (1 - exp(-S / cap))) and multiply the
+ * pixel's colour toward its daylight colour, never past it, instead of the screen add.
+ */
+uniform vec4 u_wlLamp[4];
+/*
+ * x, y: a structure-material pixel this many leptons or less above its building's base is flat ground (a bib), from
+ * this many on body (gpulight.h BLD_FLAT_LO, BLD_FLAT_HI); z: the share of a lamp panel's pool (POINT with
+ * GPU_LIGHT_PANEL) thrown behind the panel (PANEL_BACK); w: view rows each side of a body box roof's front edge over
+ * which the roof and face rules of a tower beam are blended (ROOF_EDGE_ROWS).
+ */
+uniform vec4 u_wlLook;
+
+/*
+ * What the screen blend must add for a tower pool's light a (colour x weight) on the pixel colour c.
+ * ref is the luminance of the ground around the pixel, not of the pixel itself: a gain from the
+ * pixel's own luminance lifts a dark crevice as much as bright rock and flattens the relief again.
+ */
+vec3 Pool_Add(vec3 a, vec3 c, float ref)
+{
+	float lum = max(ref, 0.05);
+	float g = u_wlPool.y * clamp(u_wlPool.z / lum, 1.0, u_wlPool.w);
+	vec3 t = c * (vec3(1.0, 1.0, 1.0) + g * a);
+	// Soft shoulder from 0.8 so bright rock does not clip to white.
+	vec3 over = max(t - vec3(0.8, 0.8, 0.8), vec3(0.0, 0.0, 0.0));
+	vec3 target = min(t, vec3(0.8, 0.8, 0.8)) + 0.2 * (vec3(1.0, 1.0, 1.0) - exp(-over * 5.0));
+	vec3 m = clamp(max(target - c, vec3(0.0, 0.0, 0.0)) / max(vec3(1.0, 1.0, 1.0) - c, vec3(1.0e-3, 1.0e-3, 1.0e-3)), 0.0, 1.0);
+	return mix(a, m, u_wlPool.x);
+}
+
+/*
+ * The light tower pool's shape for the other glows (headlights, fires, Tiberium): evenly lit to SPOT_INNER of the reach,
+ * then a smooth rim, at SPOT_PEAK of the full weight so the light's total stays about what its old fall-off gave.
+ * d is the distance over the reach.
+ */
+float Spot_Profile(float d)
+{
+	float r = 1.0 - clamp((d - 0.3) / 0.7, 0.0, 1.0);
+	return 0.8 * r * r * (3.0 - 2.0 * r);
+}
+
+/*
+ * The broad glow's shape (GPU_LIGHT_SOFT): a smooth bell with no flat top, so neighbouring patches blend into one pool.
+ * d is the distance over the reach.
+ */
+float Soft_Profile(float d)
+{
+	float r = 1.0 - clamp(d, 0.0, 1.0);
+	return r * r * (3.0 - 2.0 * r);
+}
+
+float Mat_Wrap(float x)
+{
+	return clamp((x + u_wlMat[0].y) / (1.0 + u_wlMat[0].y), 0.0, 1.0);
+}
+
+// Share of one light's added weight at a pixel with material data; l: unit direction to the
+// light in ground axes (x screen right, y toward the viewer, z up).
+float Mat_Factor(vec3 l, float id, vec3 n, float ao, float spec, vec4 s)
+{
+	if (id < 1.5) {
+		return clamp(1.0 + u_wlMat[1].x * (Mat_Wrap(dot(n, l)) - Mat_Wrap(l.z)), u_wlMat[1].y, u_wlMat[1].z);
+	}
+	vec3 v = vec3(0.0, u_wlVox[2].x, u_wlVox[2].y);	// Toward the viewer through the isometric view (30 degrees), as the sun shading turns the maps.
+	float ndl = dot(n, l);
+	float f = clamp(1.0 + s.x * (Mat_Wrap(ndl) - Mat_Wrap(dot(v, l))), u_wlMat[0].z, u_wlMat[0].w);
+	f *= 1.0 - s.y * (1.0 - ao);
+	vec3 h = normalize(l + v);
+	float sp = s.z * spec * (1.0 + u_wlMat[2].y) * pow(clamp(dot(n, h), 0.0, 1.0), u_wlMat[1].w) * step(0.0, ndl);
+	return f + min(sp, u_wlMat[2].x);
+}
+
+/*
+ * Share of a tower beam's light a non-ground surface takes; l: unit direction to the lamp in ground
+ * axes. The facing comes from the footprint box's face (nbox, when the pixel was placed on one),
+ * else from the baked normal, else it is unknown (a flat share). Baked maps turn their screen-space
+ * normal into ground axes through the isometric basis (u_wlVox[2]: the view's up axis) and shape
+ * the light by it, AO and shine.
+ */
+float Tower_Face(vec3 l, vec3 nbox, bool has_box, float id, vec3 tn, float ao, float spec, vec4 s)
+{
+	bool maps = id > 1.5 && id < 4.5;
+	if (!has_box && !maps) {
+		return u_wlTower.y;
+	}
+	vec3 v = vec3(0.0, u_wlVox[2].x, u_wlVox[2].y);
+	vec3 n = vec3(tn.x, tn.z * u_wlVox[2].x - tn.y * u_wlVox[2].y, tn.y * u_wlVox[2].x + tn.z * u_wlVox[2].y);
+	float face = has_box ? dot(nbox, l) : dot(n, l);
+	if (face <= 0.0) {
+		return 0.0;
+	}
+	float f = u_wlTower.x * face;
+	if (!maps) {
+		return f;
+	}
+	if (has_box) {
+		f *= clamp(1.0 + s.x * (Mat_Wrap(dot(n, l)) - Mat_Wrap(dot(v, l))), u_wlMat[0].z, u_wlMat[0].w);
+	}
+	f *= 1.0 - s.y * (1.0 - ao);
+	vec3 h = normalize(l + v);
+	float sp = s.z * spec * (1.0 + u_wlMat[2].y) * pow(clamp(dot(n, h), 0.0, 1.0), u_wlMat[1].w);
+	return f + min(sp, u_wlMat[2].x);
+}
+
+float Occ_At(vec2 p)
+{
+	return texture2DLod(s_wlOcc, p * u_wlOcc.xy, 0.0).r * u_wlOcc.z;
+}
+
+// 1 lit .. 0 shaded: the ray from the pixel (wp) to the source (src) against the occluders (tower: the tower
+// beams' map, s_wlOcc G, when there is one).
+float Shadow_Map(vec3 wp, vec3 src, float clear, bool tower)
+{
+	vec2 d = src.xy - wp.xy;
+	float len = max(length(d), 1.0);
+	float start = u_wlShad.x;
+	float stop = len - clear;
+	if (stop <= start) {
+		return 1.0;
+	}
+	float steps = clamp(ceil((stop - start) / u_wlShad.y), 1.0, u_wlShad2.w);
+	vec2 dir = d / len;
+	float lit = 1.0;
+	for (int k = 0; k < 12; ++k) {
+		if (float(k) >= steps) {
+			break;
+		}
+		float s = mix(start, stop, (float(k) + 0.5) / steps);
+		float zr = mix(wp.z, src.z, s / len);
+		vec2 o = texture2DLod(s_wlOcc, (wp.xy + dir * s) * u_wlOcc.xy, 0.0).rg;
+		float h = ((tower && u_wlTower2.w > 0.5) ? o.y : o.x) * u_wlOcc.z - zr;
+		float soft = u_wlShad.w + u_wlShad2.x * s;
+		lit = min(lit, 1.0 - smoothstep(u_wlShad.z, u_wlShad.z + soft, h));
+	}
+	return 1.0 - u_wlShad2.z * (1.0 - lit);
+}
+
+float Shadow(vec3 wp, vec3 src, float clear)
+{
+	return Shadow_Map(wp, src, clear, false);
+}
+
+// The shared building z-shape's signed byte at a linear index (0 outside it), as fs_gpusprite.sc Sprite_Depth reads it.
+float ZShape_At(float lin)
+{
+	if (lin < 0.0 || lin >= u_wlZShape.x * u_wlZShape.y) {
+		return 0.0;
+	}
+	float zrow = floor((lin + 0.5) / u_wlZShape.x);
+	float zcol = lin - zrow * u_wlZShape.x;
+	float v = floor(texture2DLod(s_wlZShape, vec2((zcol + 0.5) / u_wlZShape.x, (zrow + 0.5) / u_wlZShape.y), 0.0).r * 255.0 + 0.5);
+	return (v > 127.5) ? (v - 256.0) : v;
+}
+
+/*
+ * One building record's side and height values at a pixel: x the effect's weight, y the place across
+ * the footprint (-1 .. 1), z up the building (0 .. 1), w the pixel's body share. owned: the record's
+ * body drew the pixel.
+ */
+vec4 Bld_Values(vec4 r0, vec4 r2, vec4 r3, vec3 wp, vec2 at, float plat, float mark, float mat_id, float flat, bool owned)
+{
+	float elev = smoothstep(u_wlBld2.w, u_wlBld.w, wp.z - r2.x);
+	float edge = min(min(at.x - r2.y, r2.z - at.x), min(at.y - r2.w, r3.z - at.y));
+	float bbox = smoothstep(0.0, u_wlBld.z, edge) * (1.0 - mark);
+	float body = owned ? bbox : bbox * ((mat_id > 1.5 && mat_id < 2.5) ? 1.0 - flat : ((mat_id < 0.5) ? elev : 0.0));
+	return vec4(elev * bbox, clamp((plat - r0.x) / max(r0.y, 1.0), -1.0, 1.0), clamp((r0.z - at.y) / max(r0.w, 1.0), 0.0, 1.0), body);
+}
+
+// Where a pixel's view ray (X - Y = b, X + Y = sz0 + z x sper) enters a box: xyz the point, w the face (0 roof, 1 +X, 2 +Y; -1 missed).
+vec4 Ray_Box(float b, float sz0, float sper, vec4 box, float z0, float z1)
+{
+	float sx_face = 2.0 * box.z - b;
+	float sy_face = 2.0 * box.w + b;
+	float s_roof = sz0 + z1 * sper;
+	float lo = max(max(2.0 * box.x - b, 2.0 * box.y + b), sz0 + z0 * sper);
+	float hi = min(min(sx_face, sy_face), s_roof);
+	if (hi < lo) {
+		return vec4(0.0, 0.0, 0.0, -1.0);
+	}
+	float face = (s_roof <= min(sx_face, sy_face)) ? 0.0 : ((sx_face < sy_face) ? 1.0 : 2.0);
+	return vec4((hi + b) * 0.5, (hi - b) * 0.5, (hi - sz0) / sper, face);
+}
+
+vec4 Data_At(float t)
+{
+	float row = floor((t + 0.5) * u_wlData.x);
+	float col = t - row * u_wlData.z;
+	return texture2DLod(s_wlData, vec2((col + 0.5) * u_wlData.x, (row + 0.5) * u_wlData.y), 0.0);
+}
+
+float Index_At(float k)
+{
+	float texel = floor((k + 0.5) / 4.0);
+	vec4 q = Data_At(u_wlData.w + texel);
+	float c = k - texel * 4.0;
+	float v = q.w;
+	if (c < 0.5) {
+		v = q.x;
+	} else if (c < 1.5) {
+		v = q.y;
+	} else if (c < 2.5) {
+		v = q.z;
+	}
+	return v;
+}
+
+float Key_At(vec2 at)
+{
+	float d = texture2DLod(s_wlDepth, (at + 0.5) / u_wlView.zw, 0.0).r;
+	return floor(d * 65535.0 + 0.125);
+}
+
+// One building tile entry.
+float Bld_Entry(float k)
+{
+	float texel = floor((k + 0.5) / 4.0);
+	vec4 q = Data_At(u_wlBld.y + texel);
+	float c = k - texel * 4.0;
+	float v = q.w;
+	if (c < 0.5) {
+		v = q.x;
+	} else if (c < 1.5) {
+		v = q.y;
+	} else if (c < 2.5) {
+		v = q.z;
+	}
+	return floor(v + 0.5);
+}
+
+// One height of a building's roof profile (record texel 6: four a texel from first).
+float Roof_At(float first, float c)
+{
+	float texel = floor((c + 0.5) / 4.0);
+	vec4 q = Data_At(first + texel);
+	float k = c - texel * 4.0;
+	float v = q.w;
+	if (k < 0.5) {
+		v = q.x;
+	} else if (k < 1.5) {
+		v = q.y;
+	} else if (k < 2.5) {
+		v = q.z;
+	}
+	return v;
+}
+
+// One caster tile entry (light x 1024 + caster).
+float Cast_Entry(float k)
+{
+	float texel = floor((k + 0.5) / 4.0);
+	vec4 q = Data_At(u_wlCast.y + texel);
+	float c = k - texel * 4.0;
+	float v = q.w;
+	if (c < 0.5) {
+		v = q.x;
+	} else if (c < 1.5) {
+		v = q.y;
+	} else if (c < 2.5) {
+		v = q.z;
+	}
+	return floor(v + 0.5);
+}
+
+// The image's coverage at one of its pixels (8-bit atlas: index 0 is transparent).
+float Atlas_Cover(vec2 p, vec4 c2)
+{
+	if (p.x < 0.0 || p.y < 0.0 || p.x >= c2.z || p.y >= c2.w) {
+		return 0.0;
+	}
+	float v = texture2DLod(s_wlAtlas, (c2.xy + floor(p) + 0.5) * u_wlCast.w, 0.0).r;
+	return step(0.5 / 255.0, v);
+}
+
+// 0 .. 1: how much of its light one unit keeps off the pixel at wp.
+float Caster_Occ(vec3 wp, float ci)
+{
+	float base = u_wlCast.x + ci * 4.0;
+	vec4 c0 = Data_At(base);
+	vec4 c1 = Data_At(base + 1.0);
+	vec2 to_light = c1.xy - c0.xy;
+	float nl = length(to_light);
+	if (nl < 1.0) {
+		return 0.0;
+	}
+	vec2 n = to_light / nl;
+	float dp = dot(wp.xy - c0.xy, n);
+	if (dp > -4.0) {
+		return 0.0;		// Not behind the unit as the light sees it.
+	}
+	vec4 c3 = Data_At(base + 3.0);
+	float gd = length(wp.xy - c0.xy);
+	float fade = c1.w * (1.0 - smoothstep(c3.z * 0.6, c3.z, gd));
+	if (fade <= 0.0) {
+		return 0.0;
+	}
+	vec4 c2 = Data_At(base + 2.0);
+	// Where the ray from the pixel to the source crosses the unit's upright plane.
+	float t = -dp / (nl - dp);
+	vec3 q = mix(wp, c1.xyz, t);
+	vec2 e = vec2(n.y, -n.x);
+	if (e.x - e.y < 0.0) {
+		e = -e;		// Across the light, pointing to the screen's right.
+	}
+	float u = dot(q.xy - c0.xy, e);
+	float h = q.z - c0.z;
+	float occ = 0.0;
+	if (c3.w < 0.5) {
+		vec2 gs = vec2((c0.x - c0.y) * (24.0 / 256.0) - u_wlProj.x,
+			(c0.x + c0.y) * (12.0 / 256.0) - u_wlProj.y - c0.z * u_wlProj.w);
+		vec2 p = vec2(gs.x + u * (24.0 / 256.0) * 1.41421356, gs.y - h * u_wlProj.w) - c3.xy;
+		float r = u_wlCast2.x + u_wlCast2.y * gd;
+		occ = Atlas_Cover(p, c2);
+		occ += Atlas_Cover(p + vec2(r, r), c2);
+		occ += Atlas_Cover(p + vec2(-r, r), c2);
+		occ += Atlas_Cover(p + vec2(r, -r), c2);
+		occ += Atlas_Cover(p + vec2(-r, -r), c2);
+		occ *= 0.2;
+	} else {
+		float half_h = max(c2.y * 0.5, 1.0);
+		float a = u / max(c2.x, 1.0);
+		float b = (h - half_h) / half_h;
+		float rr = sqrt(a * a + b * b);
+		// Capped: grown by distance against a few pixels of radius, the edge spread a slim figure into a fan.
+		float soft = min(u_wlCast2.z + u_wlCast2.y * gd / max(c2.x * (24.0 / 256.0) * 1.41421356, 1.0), 0.5);
+		occ = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, rr);
+	}
+	return occ * fade;
+}
+
+// The voxel view's normal for its code (voxtc.h NormalViewCode, as fs_gpusprite.sc Decode_Normal).
+vec3 Vox_Normal(float code)
+{
+	float c = code - 1.0;
+	float iu = floor((c + 0.5) / 15.0);
+	float iv = c - iu * 15.0;
+	vec2 e = vec2(iu, iv) * (2.0 / 14.0) - 1.0;
+	vec3 n = vec3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+	if (n.z < 0.0) {
+		vec2 s = vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+		n.xy = (vec2(1.0, 1.0) - abs(n.yx)) * s;
+	}
+	return normalize(n);
+}
+
+/*
+ * What a vehicle pixel lit per pixel keeps of this tile's lights (product of 1 - a). Each light's
+ * weight is the per-object light's (tactical.cpp Gpu_Light_Weight) taken at the pixel's own
+ * position p; its direction from p is set against the voxel normal (code 1 .. 225; none: no
+ * direction term). Shadowed lights are traced from p. Flares and spill lights
+ * (GPU_LIGHT_NOT_UNITS) are left out, as the per-object light leaves them out.
+ */
+// lamps: 0 every light but lamp lights, 1 lamp lights only.
+vec3 Vox_Keep(vec3 p, float code, float first, float count, float shadows, float a_max, float lamps)
+{
+	vec3 keep = vec3(1.0, 1.0, 1.0);
+	bool has_n = code > 0.5 && code < 225.5;
+	vec3 n = has_n ? Vox_Normal(code) : vec3(0.0, 0.0, 1.0);
+	for (int i = 0; i < 64; ++i) {
+		if (float(i) >= count) {
+			break;
+		}
+		float base = floor(Index_At(first + float(i)) + 0.5) * 4.0;
+		vec4 t0 = Data_At(base);
+		float flags = floor((t0.w + 0.5) / 8.0);
+		float kind = t0.w - flags * 8.0;
+		if (kind > 2.5 || fract(floor(flags * 0.125) * 0.5) > 0.25) {
+			continue;
+		}
+		float is_lamp = (fract(floor(flags / 16.0) * 0.5) > 0.25) ? 1.0 : 0.0;
+		if (abs(is_lamp - lamps) > 0.5) {
+			continue;
+		}
+		vec4 t1 = Data_At(base + 1.0);
+		vec4 t2 = Data_At(base + 2.0);
+		vec4 t3 = Data_At(base + 3.0);
+		float reach = max(t1.w, 1.0);
+		bool traced = shadows > 0.5 && fract(floor(flags * 0.25) * 0.5) > 0.25;
+		float w = 0.0;
+		vec3 ls = t0.xyz;
+		if (kind < 0.5) {
+			vec3 d = p - t0.xyz;
+			d.z *= t2.x;
+			float q = dot(d, d) / (reach * reach);
+			w = (q < 1.0) ? (1.0 - q) * (1.0 - q) : 0.0;
+			if (w > 0.0 && fract(floor(flags / 64.0) * 0.5) > 0.25) {
+				// A lamp panel's pool: the facing lobe, as on the ground.
+				vec2 pg = p.xy - t0.xy;
+				float pl = length(pg);
+				float ps = 0.5 + 0.5 * dot(pg / max(pl, 1.0), t3.xy);
+				w *= mix(1.0, mix(u_wlLook.z, 1.0, ps * ps), smoothstep(0.0, 96.0, pl));
+			}
+			if (traced && w > u_wlShad2.y && t3.w < 0.999) {
+				w *= mix(Shadow(p, vec3(t0.xy, t2.y), t2.z), 1.0, t3.w);
+			}
+		} else if (kind < 1.5) {
+			// DISC: the lamp's cone at the pixel's own point, with the per-object light's foot share (taken 40 leptons up) on every pixel: a cut by the pixel's own height lit only the tracks.
+			vec2 g = p.xy - t0.xy;
+			bool inside = true;
+			ls = vec3(t0.xy, t0.z + 430.0);
+			if (t2.y > t0.z + 32.0) {
+				inside = p.z <= t2.y - 16.0 && p.z >= t0.z - 2.0 * (t2.y - t0.z);
+				float apex = max(t3.z, t2.y);
+				g = t3.xy + (p.xy - t3.xy) * ((apex - t0.z) / max(apex - p.z, 1.0)) - t0.xy;
+				ls = vec3(t3.xy, t2.y);
+			}
+			float dd = length(g) / reach;
+			if (inside && dd < 1.0) {
+				float inner = clamp(t2.x, 0.0, 0.99);
+				float r = (dd <= inner) ? 1.0 : 1.0 - (dd - inner) / (1.0 - inner);
+				w = r * r * (3.0 - 2.0 * r) * (1.0 - smoothstep(16.0, 56.0, 40.0));
+				if (traced && w > u_wlShad2.y) {
+					// As the ground it stands on: traced to the apex the cone is projected from, on the tower map.
+					w *= Shadow_Map(p, vec3(t3.xy, max(t3.z, t2.y)), t2.z, true);
+				}
+			}
+		} else {
+			// POOL: the pool's disc, nothing behind the lamp or past the cut, nothing well above the beam.
+			ls = t2.xyz;
+			vec2 g = p.xy - t0.xy;
+			float q = dot(g, g) / (reach * reach);
+			if (q < 1.0) {
+				w = (1.0 - q) * (1.0 - q);
+				float along = dot(p.xy - t2.xy, t3.xy);
+				w *= smoothstep(t3.w - 48.0, t3.w + 48.0, along);
+				w *= 1.0 - smoothstep(t2.w, t2.w + 64.0, along);
+				float beam = t2.z - t3.z * max(along, 0.0);
+				w *= 1.0 - clamp((p.z - beam - 100.0) / 150.0, 0.0, 1.0);
+				if (traced && w > u_wlShad2.y) {
+					w *= Shadow(p, t2.xyz, 0.0);
+				}
+			}
+		}
+		if (w <= 0.0) {
+			continue;
+		}
+		float k = 1.0;
+		if (has_n) {
+			// The direction to the light in the voxel view's frame (x right, y up the screen, z toward the viewer).
+			vec3 dl = ls - p;
+			vec3 lg = vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z);
+			vec3 lv = vec3(lg.x, lg.z * u_wlVox[2].x - lg.y * u_wlVox[2].y, lg.y * u_wlVox[2].x + lg.z * u_wlVox[2].y);
+			float ll = length(lv);
+			if (ll > 1.0) {
+				float f = clamp((dot(n, lv / ll) + u_wlVox[1].x) / (1.0 + u_wlVox[1].x), 0.0, 1.0);
+				k = mix(u_wlVox[1].y, u_wlVox[1].z, f);
+			}
+		}
+		keep *= vec3(1.0, 1.0, 1.0) - clamp(t1.rgb * (w * k * u_wlVox[0].y), 0.0, a_max);
+	}
+	return keep;
+}
+
+void main()
+{
+	vec2 at = floor(gl_FragCoord.xy) - u_wlView.xy;
+	if (at.x < 0.0 || at.y < 0.0 || at.x >= u_wlView.z || at.y >= u_wlView.w) {
+		discard;
+	}
+	vec2 uv = (at + 0.5) / u_wlView.zw;
+	float depth = texture2DLod(s_wlDepth, uv, 0.0).r;
+	if (depth >= 0.9999995) {
+		discard;	// Nothing drawn here (outside the map).
+	}
+	float raw_mark = clamp(texture2DLod(s_wlColor, uv, 0.0).a, 0.0, 1.0);
+	// A water mark (a few 255ths) is not a unit's coverage.
+	float water_mark = (raw_mark > 0.5 / 255.0 && raw_mark < 4.0 / 255.0) ? 1.0 : 0.0;
+	// Nor is a wet pavement mark (5/255; gputerrain.h GpuSurfaceLook PAVE_MARK).
+	float pave_mark = (raw_mark > 4.5 / 255.0 && raw_mark < 5.5 / 255.0) ? 1.0 : 0.0;
+	float mark = (water_mark > 0.5 || pave_mark > 0.5) ? 0.0 : raw_mark;
+	float flash = step(0.5, u_wlMode.x);
+	bool spot_style = flash < 0.5 && u_wlVox[1].w > 0.5;		// Light blending Spotlight or Light map: head- and fire lights take the tower pool's shape and blend.
+	float open_share = 1.0 - mark;
+	if (flash < 0.5 && open_share <= 0.0) {
+		discard;
+	}
+
+	float key = floor(depth * 65535.0 + 0.125);
+	float ground_row = 32768.0 + u_wlProj.z - key;
+	float a = (ground_row + 0.5 + u_wlProj.y) * (256.0 / 12.0);	// X + Y
+	float b = (at.x + 0.5 + u_wlProj.x) * (256.0 / 24.0);		// X - Y
+	vec3 wp = vec3((a + b) * 0.5, (a - b) * 0.5, (ground_row - at.y) / u_wlProj.w);
+
+	/*
+	 * A vehicle pixel lit per pixel (u_wlVox): its depth key stands lift / 4 + the near units
+	 * nearer than its point's ground row (docs/gpu_voxels.md section 10), and it stands 3/4 of the
+	 * lift in rows above its vehicle's origin. Its unlit colour C becomes min(C (1 + gain x (1 -
+	 * keep)), 1), output as the screen term that turns C into that. WORLD list only (always
+	 * screen output): the term is a share of C's headroom, not a light's own share, so as energy
+	 * a weak flash on a bright pixel would read as beyond white.
+	 */
+	if (u_wlVox[0].x > 0.5 && abs(raw_mark * 255.0 - u_wlVox[2].z) < 0.5) {
+		vec4 vg = floor(texture2DLod(s_wlGeom, uv, 0.0) * 255.0 + 0.5);
+		float vid = floor(vg.a / 32.0);
+		bool vehicle = vid > 4.5 && vid < 5.5;
+		if (vehicle && flash < 0.5) {
+			float lift = (vg.g * 256.0 + vg.b - 32768.0) / 64.0;
+			float vrow = ground_row - lift * 0.25 - u_wlVox[0].w;
+			float va = (vrow + 0.5 + u_wlProj.y) * (256.0 / 12.0);
+			vec3 vp = vec3((va + b) * 0.5, (va - b) * 0.5, (vrow - at.y) / u_wlProj.w);
+			vec3 vkeep = Vox_Keep(vp, vg.r, floor(v_texcoord1.x + 0.5), floor(v_texcoord1.y + 0.5), u_wlOcc.w, 1.0, 0.0);
+			vec3 vlamp = vec3(1.0, 1.0, 1.0) - Vox_Keep(vp, vg.r, floor(v_texcoord1.x + 0.5), floor(v_texcoord1.y + 0.5), u_wlOcc.w, 1.0, 1.0);
+			vec3 unlit = texture2DLod(s_wlColor, uv, 0.0).rgb;
+			vec3 vgain = u_wlVox[0].z * (vec3(1.0, 1.0, 1.0) - vkeep) + max(u_wlLamp[2].y * u_wlLamp[3].xyz - vec3(1.0, 1.0, 1.0), vec3(0.0, 0.0, 0.0)) * min(vlamp, vec3(u_wlLamp[2].z, u_wlLamp[2].z, u_wlLamp[2].z));
+			vec3 target = min(unlit * (vec3(1.0, 1.0, 1.0) + vgain), vec3(1.0, 1.0, 1.0));
+			vec3 vout = clamp((target - unlit) / max(vec3(1.0, 1.0, 1.0) - unlit, vec3(1.0e-4, 1.0e-4, 1.0e-4)), 0.0, 1.0);
+			if (max(vout.r, max(vout.g, vout.b)) <= 0.0) {
+				discard;
+			}
+			gl_FragColor = vec4(vout, 1.0);
+			return;
+		}
+		/*
+		 * FLASH list: a unit pixel like any other (the screen ellipse below). Otherwise the
+		 * vehicle's depth lost to a nearer depth-writing sprite, which marks nothing: lit as the
+		 * world.
+		 */
+		mark = vehicle ? 1.0 : 0.0;
+		open_share = 1.0 - mark;
+	}
+
+	// Material data at this pixel (G-buffer). Unit pixels (marked) keep their per-object light.
+	float mat_id = 0.0;
+	vec3 mat_n = vec3(0.0, 0.0, 1.0);
+	float mat_ao = 1.0;
+	float mat_spec = 0.0;
+	float mat_decal = 0.0;
+	float mat_em = 0.0;
+	vec4 mat_s = vec4(0.0, 0.0, 0.0, 0.0);
+	vec3 mat_tan = vec3(0.0, 0.0, 1.0);	// A sprite's baked normal as baked (x right, y up, z toward the viewer).
+	if (u_wlMat[0].x > 0.5 && mark <= 0.0) {
+		vec4 gb = floor(texture2DLod(s_wlGeom, uv, 0.0) * 255.0 + 0.5);
+		float mid = floor(gb.a / 32.0);
+		vec2 nxy = (gb.rg - 128.0) / 127.0;
+		float nz = sqrt(clamp(1.0 - dot(nxy, nxy), 0.0, 1.0));
+		if (mid > 0.5 && mid < 1.5) {
+			// Ground: only where the world depth still holds the terrain's own key (no sprite
+			// wrote depth over it since).
+			if (abs(mod(key, 256.0) - gb.b) < 0.5) {
+				mat_id = 1.0;
+				mat_n = vec3(nxy, nz);
+			}
+		} else if (mid > 1.5 && mid < 4.5) {
+			// Sprites (baked maps): screen tangent space on an upright sprite facing the viewer.
+			mat_id = mid;
+			mat_ao = floor(gb.b / 16.0) / 15.0;
+			mat_spec = (gb.b - 16.0 * floor(gb.b / 16.0)) / 15.0;
+			mat_n = nxy.x * vec3(1.0, 0.0, 0.0) + nxy.y * vec3(0.0, -u_wlVox[2].y, u_wlVox[2].x) + nz * vec3(0.0, u_wlVox[2].x, u_wlVox[2].y);
+			mat_tan = vec3(nxy, nz);
+			mat_s = (mid < 2.5) ? u_wlMat[3] : ((mid < 3.5) ? u_wlMat[4] : u_wlMat[5]);
+			mat_em = (mid < 2.5) ? (gb.a - 64.0) / 31.0 : 0.0;
+		} else if (mid > 6.5 && abs(mod(key, 256.0) - gb.b) < 0.5) {
+			// A smudge (crater, scorch) on the ground, where nothing has written depth over the terrain since.
+			mat_id = 1.0;
+			mat_n = vec3(nxy, nz);
+			mat_ao = min(gb.a - 224.0, 15.0) / 15.0;
+			mat_decal = 1.0;
+		}
+	}
+
+	float first = floor(v_texcoord1.x + 0.5);
+	float count = floor(v_texcoord1.y + 0.5);
+	float shadows = u_wlOcc.w;
+	float energy = step(0.5, u_wlMode.y);
+	float a_max = (energy > 0.5) ? u_wlMode.z : 1.0;
+	vec3 keep = vec3(1.0, 1.0, 1.0);
+	vec3 lamp_sum = vec3(0.0, 0.0, 0.0);
+
+	// Water: each light is reflected on the moving wave surface (per light below, from its
+	// direction), so reflections break up and shimmer with the waves.
+	float glint = 0.0;
+	bool wave_on = false;
+	vec3 wnrm = vec3(0.0, 0.0, 1.0);
+	if (u_wlWater.w > 0.5 && water_mark > 0.5 && wp.z - Occ_At(wp.xy) < 24.0) {
+		vec2 gp = at + u_wlProj.xy;
+		float wsl = u_wlSea[0].y;
+		float wcl = 1.0;
+		if (u_wlSea[2].z > 0.0) {
+			wcl = texture2DLod(s_wlBody, wp.xy * (1.0 / (256.0 * 512.0)), 0.0).b;
+		}
+		if (wsl > 0.002) {
+			float fu = clamp((wcl - u_wlSea[1].w) / max(u_wlSea[2].x - u_wlSea[1].w, 0.0001), 0.0, 1.0);
+			wsl *= u_wlSea[2].y + (1.0 - u_wlSea[2].y) * fu * fu * (3.0 - 2.0 * fu);
+		}
+		float wcs = smoothstep(0.0, 0.9, wcl);
+		vec4 wave_a = u_wlWave[1];
+		vec4 wave_b = u_wlWave[2];
+		wave_a.w *= (1.0 + u_wlSea[2].w * wsl) * mix(u_wlSea[3].x, 1.0, wcs);
+		wave_b.w *= (1.0 + u_wlSea[2].w * wsl) * mix(u_wlSea[3].y, 1.0, wcs);
+
+		vec2 wgrad = Wc_Surface(vec2(gp.x, gp.y * 2.0), u_wlWave[0].x, u_wlWave[0].yz, wave_a, wave_b,
+			vec4(u_wlWave[0].w, u_wlWave[3].x, u_wlWave[3].y, u_wlWave[3].z), vec4(u_wlWave[4].xyz, 0.0),
+			vec4(u_wlSea[0].x, wsl, u_wlSea[0].z, u_wlSea[0].w), u_wlSea[1]);
+		wnrm = Wc_Normal(wgrad);
+		wave_on = true;
+	}
+	// Rain puddles in craters: lights reflect in them as an even sheen over the puddle's shape.
+	if (u_wlPuddle.x > 0.0 && mark <= 0.0 && wp.z - Occ_At(wp.xy) < 24.0) {
+		vec2 pp = at + u_wlProj.xy;
+		float pa = texture2DLod(s_wlField, wp.xy * (1.0 / (256.0 * 512.0)), 0.0).a;
+		float pud = Wc_Puddle(pa, vec2(pp.x, pp.y * 2.0), u_wlPuddle.y, u_wlPuddle.z);
+		glint = max(glint, u_wlPuddle.x * pud);
+	}
+	/*
+	 * Wet pavement: each light leaves a dull even sheen, brighter in the terrain pass's puddle
+	 * patches (same pattern, fixed to the map). A clocked fine pattern here would show inside every
+	 * light as dots sliding over the ground.
+	 */
+	if (u_wlPave.x > 0.0 && pave_mark > 0.5 && wp.z - Occ_At(wp.xy) < 24.0) {
+		vec2 pq = (at + u_wlProj.xy) * u_wlPave.z;
+		float pud_patch = 0.5 + 0.25 * (sin(pq.x + 1.7 * sin(pq.y * 0.7)) + sin(pq.y * 1.3 - 1.3 * sin(pq.x * 0.9)));
+		float pg = smoothstep(0.45, 0.75, pud_patch) * u_wlPave.w;
+		glint = max(glint, u_wlPave.x * (u_wlPave.y + (1.0 - u_wlPave.y) * pg));
+	}
+
+	// Side and height on buildings: the building this pixel belongs to, if any.
+	float bweight = 0.0;
+	float bpos = 0.0;		// Across the footprint, -1 .. 1 (screen column).
+	float bhn = 0.0;		// Up the building, 0 base .. 1 art top (screen row).
+	vec4 b0 = vec4(0.0, 1.0, 0.0, 1.0);
+	vec4 b2 = vec4(0.0, 0.0, 0.0, 0.0);
+	vec4 b3 = vec4(0.0, 1.0, 0.0, 0.0);
+	float bbody = 0.0;		// The share of the pixel that is that building's body: box fade, and its structure material (else elevation), so every sprite of the building counts whole.
+	// A structure pixel lying on the building's base (a bib, the pad under a door: drawn flat, their depth one row from the ground) is ground, not body.
+	float bflat = 0.0;
+	/*
+	 * The building whose body drew this pixel (its depth key; animations on the body hold the body's key), or -1.
+	 * Lamp panel pools, and the side and height factors of lamp lights, keep the record the plain decode picks (_l
+	 * values), as before v22.
+	 */
+	float bown = -1.0;
+	vec4 bown4 = vec4(0.0, 0.0, 0.0, 0.0);
+	vec4 bown5 = vec4(0.0, 0.0, 0.0, 0.0);
+	vec4 bvals_l = vec4(0.0, 0.0, 0.0, 0.0);
+	vec4 b0_l = b0;
+	vec4 b2_l = b2;
+	vec4 b3_l = b3;
+	float bflat_l = 0.0;
+	float bcount = floor(v_color0.y + 0.5);
+	if (u_wlBld.z > 0.0 && bcount > 0.5) {
+		float plat = (wp.x - wp.y) * 0.70710678;
+		float pdep = (wp.x + wp.y) * 0.70710678;
+		float bsel = -1.0;
+		float best = 1.0e9;
+		bool ident = mark <= 0.0 && (mat_id < 0.5 || (mat_id > 1.5 && mat_id < 2.5));
+		bool zkeys = u_wlZShape.z > 0.5;
+		bool bown_hit = false;		// The owner's body box lies on this pixel's view ray.
+		bool bown_key = false;		// The owner was found by its depth key, not by its body box alone.
+		float osz0 = (at.y + 0.5 + u_wlProj.y) * (256.0 / 12.0);
+		float osper = u_wlProj.w * (256.0 / 12.0);
+		for (int k = 0; k < 16; ++k) {
+			if (float(k) >= bcount) {
+				break;
+			}
+			float bi = Bld_Entry(floor(v_color0.x + 0.5) + float(k));
+			float rb = u_wlBld.x + bi * 7.0;
+			vec4 r1 = Data_At(rb + 1.0);
+			if (plat >= r1.x && plat <= r1.y && pdep >= r1.z && pdep <= r1.w && r1.w - pdep < best) {
+				best = r1.w - pdep;
+				bsel = bi;
+			}
+			if (ident && !(bown_hit && bown_key)) {
+				vec4 r4 = Data_At(rb + 4.0);
+				bool by_key = zkeys && r4.x > 0.5 && abs(key - (r4.x - ZShape_At((at.y - r4.z) * u_wlZShape.x + at.x - r4.y))) < 0.5;
+				bool by_box = !by_key && !bown_key && abs(r4.x) < 0.5;
+				if (by_key || by_box) {
+					vec4 r2 = Data_At(rb + 2.0);
+					vec4 r3 = Data_At(rb + 3.0);
+					/*
+					 * Inside its screen box, and not a key that reads as flat ground on its base: a bib, the yard's
+					 * apron or bare ground meets a body's keys by chance on thin lines and keeps the flat test.
+					 */
+					if (at.x >= r2.y && at.x <= r2.z && at.y >= r2.w && at.y <= r3.z && smoothstep(u_wlLook.x, u_wlLook.y, wp.z - r2.x) > 0.5) {
+						vec4 r5 = Data_At(rb + 5.0);
+						// Two bodies can write the same key at a pixel: the one whose body box its view ray meets wins.
+						bool hit = Ray_Box(b, osz0, osper, r5, r2.x, r2.x + r4.w).w > -0.5;
+						if (by_key ? (hit || !bown_key) : (hit && bown < -0.5)) {
+							bown = bi;
+							bown4 = r4;
+							bown5 = r5;
+							bown_hit = hit;
+							bown_key = by_key;
+						}
+					}
+				}
+			}
+		}
+		if (bsel > -0.5) {
+			float bb = u_wlBld.x + bsel * 7.0;
+			b0_l = Data_At(bb);
+			b2_l = Data_At(bb + 2.0);
+			b3_l = Data_At(bb + 3.0);
+			if (mat_id > 1.5 && mat_id < 2.5) {
+				bflat_l = 1.0 - smoothstep(u_wlLook.x, u_wlLook.y, wp.z - b2_l.x);
+			}
+			bvals_l = Bld_Values(b0_l, b2_l, b3_l, wp, at, plat, mark, mat_id, bflat_l, false);
+		}
+		vec4 bvals = bvals_l;
+		b0 = b0_l;
+		b2 = b2_l;
+		b3 = b3_l;
+		bflat = bflat_l;
+		if (bown > -0.5) {
+			if (abs(bown - bsel) > 0.5) {
+				float bb = u_wlBld.x + bown * 7.0;
+				b0 = Data_At(bb);
+				b2 = Data_At(bb + 2.0);
+				b3 = Data_At(bb + 3.0);
+			}
+			bflat = 0.0;
+			bvals = Bld_Values(b0, b2, b3, wp, at, plat, mark, mat_id, 0.0, true);
+		}
+		bweight = bvals.x;
+		bpos = bvals.y;
+		bhn = bvals.z;
+		bbody = bvals.w;
+	}
+
+	// Unit shadows: this tile's casters, walked in light order alongside the light loop.
+	float cfirst = floor(v_texcoord1.z + 0.5);
+	float ccount = (u_wlCast.z > 0.5 && flash < 0.5) ? floor(v_texcoord1.w + 0.5) : 0.0;
+	float cpos = 0.0;
+	float clight = 1.0e9;
+	float ccast = 0.0;
+	if (ccount > 0.5) {
+		float ce = Cast_Entry(cfirst);
+		clight = floor(ce / 1024.0);
+		ccast = ce - clight * 1024.0;
+	}
+	vec3 pool_c = vec3(0.0, 0.0, 0.0);
+	float pool_ref = -1.0;		// Read at the first tower pool that reaches this pixel.
+	// A non-ground pixel's own point for tower beams, rebuilt at the first beam that needs it.
+	float body_state = 0.0;
+	vec3 body_p = wp;
+	vec3 body_n = vec3(0.0, 0.0, 1.0);
+	bool body_box = false;
+	float body_face = -1.0;		// Owned pixels (bown): the box face it lies on, 0 roof, 1 +X, 2 +Y.
+	float body_top = 0.0;		// Owned pixels: the roof's height above the base in its column.
+	float body_edge = 0.0;		// Owned pixels: view rows above the roof's front edge (> 0 roof, < 0 face).
+	float body_nface = 1.0;		// Owned pixels: the front face nearer the roof's edge, 1 +X, 2 +Y.
+	float body_up = 0.0;		// Its height above the ground under it (step 1), when not on a box.
+	bool lamp_n_done = false;
+	vec3 lamp_n = vec3(0.0, 0.0, 1.0);	// The baked normal averaged over a 5 x 5 texel box, for key lights.
+	for (int i = 0; i < 64; ++i) {
+		if (float(i) >= count) {
+			break;
+		}
+		float li = floor(Index_At(first + float(i)) + 0.5);
+		float base = li * 4.0;
+		vec4 t0 = Data_At(base);
+		vec4 t1 = Data_At(base + 1.0);
+		vec4 t2 = Data_At(base + 2.0);
+		vec4 t3 = Data_At(base + 3.0);
+		float flags = floor((t0.w + 0.5) / 8.0);
+		float kind = t0.w - flags * 8.0;
+		float reach = max(t1.w, 1.0);
+		float w = 0.0;
+		float w_streak = 0.0;
+		bool disc_body = false;		// A tower beam on a non-ground pixel, already shaped by Tower_Face.
+		float own_k = 0.0;			// A key light on its own building's body: share taken from w_own.
+		float w_own = 0.0;
+		bool lamp_light = fract(floor(flags / 16.0) * 0.5) > 0.25;
+		bool lamp_key = lamp_light && fract(floor(flags / 32.0) * 0.5) > 0.25;
+		bool panel = fract(floor(flags / 64.0) * 0.5) > 0.25;
+		bool soft = fract(floor(flags / 128.0) * 0.5) > 0.25;
+		vec2 soft_g = vec2(0.0, 0.0);	// A soft light's smooth ground point, from its centre.
+		bool own_falloff = fract(floor(flags / 256.0) * 0.5) > 0.25;
+
+		if (kind < 0.5) {
+			// POINT: (1 - d^2)^2 over a sphere, height distance scaled.
+			vec3 d = wp - t0.xyz;
+			d.z *= t2.x;
+			float q = dot(d, d) / (reach * reach);
+			w = (q < 1.0) ? (1.0 - q) * (1.0 - q) : 0.0;
+			if (spot_style && !lamp_light && !panel && !own_falloff && q < 1.0) {
+				w = Spot_Profile(sqrt(q));
+			}
+			if (soft) {
+				/*
+				 * A pixel on a Tiberium sprite has the sprite's one depth key, so wp above steps once per cell along X + Y and a
+				 * pool read from it shows the cells. The pixel's own screen row on the light's level gives a smooth ground point.
+				 */
+				float srow = at.y + t0.z * u_wlProj.w;
+				float sa = (srow + 0.5 + u_wlProj.y) * (256.0 / 12.0);
+				soft_g = vec2((sa + b) * 0.5, (sa - b) * 0.5) - t0.xy;
+				w = Soft_Profile(sqrt(dot(soft_g, soft_g)) / reach);
+			}
+			if (fract(flags * 0.5) > 0.25) {
+				w *= smoothstep(30.0, 90.0, wp.z - t0.z);	// Objects only (not the ground).
+			}
+			if (panel && w > 0.0) {
+				// A lamp panel throws most of its light the way it faces (t3.xy, ground axes); right under it, all round.
+				vec2 pg = wp.xy - t0.xy;
+				float pl = length(pg);
+				float ps = 0.5 + 0.5 * dot(pg / max(pl, 1.0), t3.xy);
+				w *= mix(1.0, mix(u_wlLook.z, 1.0, ps * ps), smoothstep(0.0, 96.0, pl));
+			}
+			if (shadows > 0.5 && w > u_wlShad2.y && fract(floor(flags * 0.25) * 0.5) > 0.25 && t3.w < 0.999) {
+				w *= mix(Shadow(wp, vec3(t0.xy, t2.y), t2.z), 1.0, t3.w);	// t3.w: share left out (none by day).
+			}
+			if (t2.w > 0.5) {
+				/*
+				 * A structure's own light (t2.w: its footprint radius, leptons). The CPU draws this
+				 * light as a glow under the sprites, so the structure itself is lit only by its
+				 * cell tint; here its body above the ground keeps a fifth of the light at most, so
+				 * it is lit modestly and never washed out (2026-11-15).
+				 */
+				float inside = 1.0 - smoothstep(t2.w * 0.85, t2.w * 1.15, length(wp.xy - t0.xy));
+				float up = smoothstep(20.0, 60.0, wp.z - t0.z);
+				w *= 1.0 - 0.8 * inside * up;
+			}
+			if (lamp_key && bbody > 0.0 && abs(b0.x - t3.x) < 2.0 && abs(b3.x - t3.y) < 2.0) {
+				// Key light on its own building: screen distance and the averaged baked normal against the light standing off the surface, plus the even fill.
+				if (!lamp_n_done) {
+					lamp_n_done = true;
+					if (mat_id > 1.5 && mat_id < 2.5) {
+						vec3 ns = vec3(0.0, 0.0, 0.0);
+						vec2 tp = u_wlLamp[2].w / u_wlView.zw;
+						for (int k = 0; k < 9; ++k) {
+							vec2 o = vec2(mod(float(k), 3.0) - 1.0, floor(float(k) / 3.0) - 1.0);
+							vec4 g = floor(texture2DLod(s_wlGeom, uv + o * tp, 0.0) * 255.0 + 0.5);
+							float gm = floor(g.a / 32.0);
+							if (gm > 1.5 && gm < 2.5) {
+								vec2 gxy = (g.rg - 128.0) / 127.0;
+								ns += vec3(gxy, sqrt(clamp(1.0 - dot(gxy, gxy), 0.0, 1.0)));
+							}
+						}
+						lamp_n = (dot(ns, ns) > 1.0e-4) ? normalize(ns) : mat_tan;
+					}
+				}
+				vec2 lpx = vec2((t0.x - t0.y) * (24.0 / 256.0) - u_wlProj.x,
+					(t0.x + t0.y) * (12.0 / 256.0) - u_wlProj.y - t0.z * u_wlProj.w);
+				vec2 s = at + 0.5 - lpx;
+				float rpx = max(reach * u_wlLamp[1].z, 4.0);
+				float qo = min(dot(s, s) / (rpx * rpx), 1.0);
+				vec3 lt = normalize(vec3(-s.x, s.y, max(u_wlLamp[0].x * rpx, 1.0)));
+				float fw = clamp((dot(lamp_n, lt) + u_wlLamp[1].y) / (1.0 + u_wlLamp[1].y), 0.0, 1.0);
+				w_own = (1.0 - qo) * (1.0 - qo) * mix(u_wlLamp[0].y, u_wlLamp[0].z, fw);
+				w_own = u_wlLamp[1].w + (1.0 - u_wlLamp[1].w) * w_own;
+				w_own *= 1.0 - u_wlLamp[1].x * (1.0 - mat_ao);
+				w_own += u_wlLamp[0].w * mat_em * (1.0 - qo);
+				own_k = bbody;
+			}
+			if (flash > 0.5 && t3.z > 0.0) {
+				// Marked pixels (units) hold no depth of their own: the old glow's screen ellipse.
+				float rx = t3.z;
+				float ry = max(1.0, floor(rx * 0.5));
+				vec2 s = at - t3.xy;
+				float qs = (s.x * s.x) / (rx * rx) + (s.y * s.y) / (ry * ry);
+				float ws = (qs < 1.0) ? (1.0 - qs) * (1.0 - qs) : 0.0;
+				w = mix(w, ws, mark);
+			}
+		} else if (kind < 1.5) {
+			/*
+			 * DISC: evenly lit, then a smooth rim. With its lamp known (t3.xy, t2.y above the
+			 * pool) the disc is the cross-section of the lamp's cone at the pool's height: a
+			 * pixel at another height is projected along the ray from the lamp onto that plane,
+			 * so raised ground the beam passes over is lit where the cone meets it, and lower
+			 * ground past a drop where the beam carries on (the shadow trace removes what the
+			 * high ground covers).
+			 */
+			bool lamp_above = t2.y > t0.z + 32.0;
+			// Not past the lamp, nor so far below the pool that the cone is over three times as wide.
+			bool past_lamp = lamp_above && (wp.z > t2.y - 16.0 || wp.z < t0.z - 2.0 * (t2.y - t0.z));
+			/*
+			 * Ground takes the cone here; what stands in the beam takes the body path below, and
+			 * the tower's own structure is judged by its own ground distance to the pool centre
+			 * and its height above the pool. The ground id proves the depth is
+			 * still the terrain's. The water and wet pavement marks stay in the world alpha under
+			 * a sprite (the sprite pass writes no alpha), and the occluder map holds a structure's
+			 * top on its own cells, so no height test against it can reject a structure's middle:
+			 * wet pavement carries the ground id, so with a material view its mark is not used,
+			 * and water counts only where no sprite left material data. Without a material view
+			 * nothing can be told apart and every pixel takes the cone as before.
+			 */
+			bool mat_on = u_wlMat[0].x > 0.5;
+			bool terrain = mat_id > 0.5 && mat_id < 1.5;
+			bool marked_ground = (water_mark > 0.5 && mat_id < 0.5) || (pave_mark > 0.5 && !mat_on);
+			if (marked_ground && shadows > 0.5 && wp.z - Occ_At(wp.xy) > 24.0) {
+				marked_ground = false;
+			}
+			bool ground_pix = terrain || marked_ground || bflat > 0.5;
+			/*
+			 * Everything else that stands in the beam (b44): lit in three dimensions from its own
+			 * point. A pixel whose building is known (bown, from its depth key) lies where its view
+			 * ray enters that building's body box (the foundation less its flat pads, as high as its
+			 * art), on the face it enters by. Any other pixel: upright art writes the 90 degree depth
+			 * gradient, its key a third of its height in rows nearer than its base, so the decoded
+			 * point is undone first; then, where the pixel's column and row meet a building's
+			 * footprint box near that point, the point and the face's normal are that hit. Its own
+			 * tower keeps the ground distance and foot cut below.
+			 */
+			if (u_wlTower.w > 0.0 && lamp_above && mat_on && !ground_pix) {
+				if (body_state < 0.5) {
+					body_state = 1.0;
+					// Along this pixel's view ray X - Y = b; s = X + Y grows toward the viewer with the height.
+					float sz0 = (at.y + 0.5 + u_wlProj.y) * (256.0 / 12.0);
+					float sper = u_wlProj.w * (256.0 / 12.0);
+					if (bown > -0.5) {
+						// The roof stands at its column's height (b6, linear between columns), not at the type's tallest art.
+						vec4 b6 = Data_At(u_wlBld.x + bown * 7.0 + 6.0);
+						body_top = bown4.w;
+						if (b6.x > -0.5 && b6.z > 0.5) {
+							float pc = clamp((b - b6.y) * (24.0 / 256.0), 0.0, b6.z - 1.0);
+							float p0 = floor(pc);
+							body_top = mix(Roof_At(b6.x, p0), Roof_At(b6.x, min(p0 + 1.0, b6.z - 1.0)), pc - p0);
+						}
+						vec4 ubox = bown5;
+						vec4 hit = Ray_Box(b, sz0, sper, ubox, b2.x, b2.x + body_top);
+						float s_back = max(2.0 * ubox.x - b, 2.0 * ubox.y + b);
+						bool on_back = false;
+						if (hit.w < -0.5 && s_back <= min(2.0 * ubox.z - b, 2.0 * ubox.w + b) && s_back > sz0 + (b2.x + body_top) * sper) {
+							// Above its column's roof (a chimney, an antenna): on the box's back edge, where the roof puts a column's top pixel.
+							hit = vec4((s_back + b) * 0.5, (s_back - b) * 0.5, (s_back - sz0) / sper, 0.0);
+							on_back = true;
+						}
+						if (hit.w < -0.5) {
+							// Art beyond its body box (over a pad): the whole foundation, else the ray's point on its base.
+							float fhx = b3.w;
+							float fhy = b0.y * 1.41421356 - fhx;
+							float fcx = (b0.x + b3.x) * 0.70710678;
+							float fcy = (b3.x - b0.x) * 0.70710678;
+							ubox = vec4(fcx - fhx, fcy - fhy, fcx + fhx, fcy + fhy);
+							body_top = bown4.w;
+							hit = Ray_Box(b, sz0, sper, ubox, b2.x, b2.x + body_top);
+						}
+						if (hit.w > -0.5) {
+							body_box = true;
+							body_p = hit.xyz;
+							body_face = hit.w;
+							body_n = (hit.w < 0.5) ? vec3(0.0, 0.0, 1.0) : ((hit.w < 1.5) ? vec3(0.70710678, 0.70710678, 0.0) : vec3(-0.70710678, 0.70710678, 0.0));
+							float sx_face = 2.0 * ubox.z - b;
+							float sy_face = 2.0 * ubox.w + b;
+							body_nface = (sx_face < sy_face) ? 1.0 : 2.0;
+							body_edge = on_back ? 1.0e4 : (min(sx_face, sy_face) - sz0 - (b2.x + body_top) * sper) * (12.0 / 256.0);
+						} else {
+							float sb = sz0 + b2.x * sper;
+							body_p = vec3((sb + b) * 0.5, (sb - b) * 0.5, b2.x);
+						}
+					} else {
+						float hg = (shadows > 0.5) ? clamp(Occ_At(wp.xy), 0.0, max(wp.z, 0.0)) : 0.0;
+						float up_rows = max(ground_row - at.y - hg * u_wlProj.w, 0.0);
+						float ia = (ground_row - 0.25 * up_rows + 0.5 + u_wlProj.y) * (256.0 / 12.0);
+						body_up = 0.75 * up_rows / u_wlProj.w;
+						body_p = vec3((ia + b) * 0.5, (ia - b) * 0.5, hg + body_up);
+						if (u_wlBld.z > 0.0 && bcount > 0.5 && (mat_id < 0.5 || (mat_id > 1.5 && mat_id < 2.5))) {
+							float best_s = -1.0e9;
+							float best_err = 1.0e9;
+							for (int k = 0; k < 16; ++k) {
+								if (float(k) >= bcount) {
+									break;
+								}
+								float bb = u_wlBld.x + Bld_Entry(floor(v_color0.x + 0.5) + float(k)) * 7.0;
+								vec4 q0 = Data_At(bb);
+								vec4 q2 = Data_At(bb + 2.0);
+								vec4 q3 = Data_At(bb + 3.0);
+								float hx = q3.w;
+								float hy = q0.y * 1.41421356 - hx;
+								if (hx <= 0.0 || hy <= 0.0) {
+									continue;
+								}
+								float cx = (q0.x + q3.x) * 0.70710678;
+								float cy = (q3.x - q0.x) * 0.70710678;
+								float sx_face = 2.0 * (cx + hx) - b;
+								float sy_face = 2.0 * (cy + hy) + b;
+								float s_roof = sz0 + (q2.x + q3.y) * sper;
+								float lo = max(max(2.0 * (cx - hx) - b, 2.0 * (cy - hy) + b), sz0 + q2.x * sper);
+								float hi = min(min(sx_face, sy_face), s_roof);
+								// The key's point as art standing on this box's base: the occluder map holds the structure's top on its cells.
+								float ia_k = (ground_row - 0.25 * max(ground_row - at.y - q2.x * u_wlProj.w, 0.0) + 0.5 + u_wlProj.y) * (256.0 / 12.0);
+								// Two boxes on one ray (art lower than its box in front): the one the depth key agrees with.
+								if (hi >= lo && abs(hi - ia_k) < min(best_err, u_wlTower.w)) {
+									best_err = abs(hi - ia_k);
+									best_s = hi;
+									body_n = (s_roof <= min(sx_face, sy_face)) ? vec3(0.0, 0.0, 1.0)
+										: ((sx_face < sy_face) ? vec3(0.70710678, 0.70710678, 0.0) : vec3(-0.70710678, 0.70710678, 0.0));
+								}
+							}
+							if (best_s > -1.0e8) {
+								body_box = true;
+								body_p = vec3((best_s + b) * 0.5, (best_s - b) * 0.5, (best_s - sz0) / sper);
+							}
+						}
+					}
+				}
+				if (bown > -0.5) {
+					// Its own tower: the lamp stands over the foundation of the building that drew the pixel.
+					float ohx = b3.w;
+					float ohy = b0.y * 1.41421356 - ohx;
+					disc_body = abs(t3.x - (b0.x + b3.x) * 0.70710678) > ohx || abs(t3.y - (b3.x - b0.x) * 0.70710678) > ohy;
+				} else {
+					disc_body = length(body_p.xy - t3.xy) >= t2.z;
+				}
+			}
+			bool traced = shadows > 0.5 && fract(floor(flags * 0.25) * 0.5) > 0.25;
+			float apex = max(t3.z, t2.y);
+			if (disc_body && body_p.z < t2.y - 16.0 && body_p.z > t0.z - 2.0 * (t2.y - t0.z)) {
+				/*
+				 * Share of the roof rule on an owned pixel: 1 on its box's roof, 0 on a face, blended over u_wlLook.w rows each
+				 * side of the roof's front edge, where both rules are taken at the same point, so the edge is no line.
+				 */
+				float roof_share = 0.0;
+				if (bown > -0.5 && body_box) {
+					roof_share = (u_wlLook.w > 0.0) ? smoothstep(-u_wlLook.w, u_wlLook.w, body_edge) : step(body_face, 0.5);
+				}
+				float w_roof = 0.0;
+				if (roof_share > 0.0) {
+					// A roof takes the pool as the ground does: the cone from the steepened apex, traced to it, and the material factor of a structure pixel on the ground.
+					float kr = (apex - t0.z) / (apex - body_p.z);
+					float dr = length(t3.xy + (body_p.xy - t3.xy) * kr - t0.xy) / reach;
+					if (dr < 1.0) {
+						float inner_r = clamp(t2.x, 0.0, 0.99);
+						float rr = (dr <= inner_r) ? 1.0 : 1.0 - (dr - inner_r) / (1.0 - inner_r);
+						vec3 dl = vec3(t3.xy, apex) - body_p;
+						vec3 lg = normalize(vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z));
+						float roof_f = (mat_id > 0.5) ? Mat_Factor(lg, mat_id, mat_n, mat_ao, mat_spec, mat_s) : 1.0;
+						w_roof = rr * rr * (3.0 - 2.0 * rr) * min(kr * kr, u_wlTower.z) * roof_f;
+						if (traced && w_roof > u_wlShad2.y) {
+							w_roof *= Shadow_Map(body_p, vec3(t3.xy, apex), t2.z, true);
+						}
+					}
+				}
+				float w_face = 0.0;
+				if (roof_share < 1.0) {
+					// A roof pixel near the edge is taken as on the front face nearer it.
+					bool on_roof = bown > -0.5 && body_box && body_face < 0.5;
+					float fface = on_roof ? body_nface : body_face;
+					vec3 fn = on_roof ? ((fface < 1.5) ? vec3(0.70710678, 0.70710678, 0.0) : vec3(-0.70710678, 0.70710678, 0.0)) : body_n;
+					// A pixel placed on a footprint box is an exact point: lit from the real lamp, so the beam slants onto a wall instead of standing on the pool as a straight-sided slab.
+					float apex_b = body_box ? t2.y : apex;
+					float kc = (apex_b - t0.z) / (apex_b - body_p.z);
+					vec2 gb = t3.xy + (body_p.xy - t3.xy) * kc - t0.xy;
+					float db = length(gb) / reach;
+					if (db < 1.0) {
+						float inner_b = clamp(t2.x, 0.0, 0.99);
+						float rb = (db <= inner_b) ? 1.0 : 1.0 - (db - inner_b) / (1.0 - inner_b);
+						vec3 dl = vec3(t3.xy, t2.y) - body_p;
+						vec3 lg = normalize(vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z));
+						float face = Tower_Face(lg, fn, body_box, mat_id, mat_tan, mat_ao, mat_spec, mat_s);
+						if (!body_box) {
+							// Low things off the boxes (Tiberium, rubble, overlays, the foot of trees) keep the ground's share, as the b37 pool lit them.
+							float flat_f = (mat_id > 0.5) ? Mat_Factor(lg, mat_id, mat_n, mat_ao, mat_spec, mat_s) : 1.0;
+							face = mix(face, flat_f, 1.0 - smoothstep(16.0, 56.0, body_up));
+						}
+						w_face = rb * rb * (3.0 - 2.0 * rb) * min(kc * kc, u_wlTower.z) * face;
+						if (traced && w_face > u_wlShad2.y) {
+							w_face *= Shadow_Map(body_p, vec3(t3.xy, t2.y), t2.z, true);
+						}
+					}
+					if (bown > -0.5 && body_box) {
+						// A face standing in the pool also takes the lit ground in front of it (bounce), from any side.
+						vec3 fp = vec3(body_p.xy + ((fface < 1.5) ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) * u_wlTower2.z, b2.x);
+						float kf = (apex - t0.z) / (apex - fp.z);
+						float df = length(t3.xy + (fp.xy - t3.xy) * kf - t0.xy) / reach;
+						if (df < 1.0 && fp.z < t2.y - 16.0 && fp.z > t0.z - 2.0 * (t2.y - t0.z)) {
+							float inner_f = clamp(t2.x, 0.0, 0.99);
+							float rf = (df <= inner_f) ? 1.0 : 1.0 - (df - inner_f) / (1.0 - inner_f);
+							float ws = rf * rf * (3.0 - 2.0 * rf) * u_wlTower2.x * mix(1.0, u_wlTower2.y, clamp((body_p.z - b2.x) / max(body_top, 1.0), 0.0, 1.0));
+							ws *= 1.0 - mat_s.y * (1.0 - mat_ao);
+							if (traced && ws > u_wlShad2.y) {
+								ws *= Shadow_Map(fp, vec3(t3.xy, apex), t2.z, true);
+							}
+							w_face = max(w_face, ws);
+						}
+					}
+				}
+				w = mix(w_face, w_roof, roof_share);
+			}
+			bool cone = lamp_above && !past_lamp && (ground_pix || !mat_on);
+			// The own tower's pixel known by its key is judged at its box point.
+			vec3 gp = (bown > -0.5 && body_state > 0.5) ? body_p : wp;
+			vec2 g = gp.xy - t0.xy;
+			if (cone) {
+				// Projected from the steepened apex t3.z above the lamp (gpulight.h TOWER_CONE_STEEP): one terrain level moves the pool by half a level, not a pool radius.
+				g = t3.xy + (wp.xy - t3.xy) * ((apex - t0.z) / (apex - wp.z)) - t0.xy;
+			}
+			float dd = sqrt(dot(g, g)) / reach;
+			if (dd < 1.0 && !past_lamp && !disc_body) {
+				float inner = clamp(t2.x, 0.0, 0.99);
+				float r = (dd <= inner) ? 1.0 : 1.0 - (dd - inner) / (1.0 - inner);
+				w = r * r * (3.0 - 2.0 * r);
+				if (!(cone && traced)) {
+					w *= 1.0 - clamp((t0.z - gp.z - 60.0) / 120.0, 0.0, 1.0);	// Ground well below the pool.
+				}
+				/*
+				 * What stands in the pool (the tower itself, a structure the beam rests on) is lit
+				 * only near its foot; without this every pixel of a structure whose ground row
+				 * falls in the pool took the whole disc and washed out (2026-11-15). Terrain and
+				 * water inside the cone are lit at any height.
+				 */
+				if (!(cone && ground_pix)) {
+					w *= 1.0 - smoothstep(16.0, 56.0, gp.z - t0.z);
+				}
+				/*
+				 * Shadows: traced on the tower map (structures on their body cells only) to the point
+				 * the pool is projected from, the steepened apex (the lamp for what is not in the
+				 * cone), so only what stands between the pixel and that point shades it.
+				 */
+				if (traced && w > u_wlShad2.y) {
+					w *= Shadow_Map(gp, vec3(t3.xy, cone ? apex : t2.y), t2.z, true);
+				}
+			}
+		} else if (kind < 2.5) {
+			// POOL: the ground disc of one headlight pool, cut to its lamp's beam.
+			vec2 g = wp.xy - t0.xy;
+			float q = dot(g, g) / (reach * reach);
+			if (q < 1.0) {
+				w = spot_style ? Spot_Profile(sqrt(q)) : (1.0 - q) * (1.0 - q);
+				float along = dot(wp.xy - t2.xy, t3.xy);
+				w *= smoothstep(t3.w - 48.0, t3.w + 48.0, along);		// Nothing before the beam meets the ground.
+				w *= 1.0 - smoothstep(t2.w, t2.w + 64.0, along);		// Stopped where the beam struck.
+				float beam = t2.z - t3.z * max(along, 0.0);
+				w *= 1.0 - clamp((wp.z - beam - 100.0) / 150.0, 0.0, 1.0);	// Above the beam.
+				w *= 1.0 - clamp((t0.z - wp.z - 40.0) / max(reach * 0.6, 1.0), 0.0, 1.0);	// Over a drop.
+				if (shadows > 0.5 && w > u_wlShad2.y && fract(floor(flags * 0.25) * 0.5) > 0.25) {
+					w *= Shadow(wp, t2.xyz, 0.0);	// From the lamp.
+				}
+			}
+		} else {
+			// FLARE: a lamp on its structure, hidden where something nearer than the structure's
+			// front stands over it (a structure in front writes a smaller depth key).
+			vec2 c = t0.xy;
+			vec2 s = at - c;
+			float zref = 32768.0 + u_wlProj.z - t0.z;
+			float visible = (Key_At(clamp(c, vec2(0.0, 0.0), u_wlView.zw - 1.0)) < zref - 10.0) ? 0.0 : 1.0;
+			float dd = length(s) / reach;
+			float t = max(1.0 - dd, 0.0);
+			// A window or lamp the sprite pass already holds lit loses part of its flare: lit once, not twice.
+			float lamp_keep = 1.0 - u_wlMat[3].w * mat_em;
+			w = t * t * t * visible * lamp_keep;
+			if (flags > 1.5 && abs(s.y) < 0.5) {
+				float ts = max(1.0 - abs(s.x) / (reach * 3.0), 0.0);
+				w_streak = ts * ts * (110.0 / 256.0) * visible * lamp_keep;
+			}
+		}
+
+		/*
+		 * Side and height on buildings: POINT (head- and taillight dots, structure lights,
+		 * flashes) and POOL lights only; not tower discs (ground and foot only), lamps (flares)
+		 * or objects-only lights. Only this light's added share is scaled.
+		 */
+		// Lamp lights and lamp panel pools: the plain decode's record, as before v22 (light posts unchanged).
+		bool sel_l = (lamp_light && !lamp_key) || panel;
+		vec4 sb = sel_l ? bvals_l : vec4(bweight, bpos, bhn, bbody);
+		if (sb.x > 0.0 && w > 0.0 && (kind < 0.5 || (kind > 1.5 && kind < 2.5)) && fract(flags * 0.5) < 0.25) {
+			vec4 c0 = sel_l ? b0_l : b0;
+			vec4 c2 = sel_l ? b2_l : b2;
+			vec4 c3 = sel_l ? b3_l : b3;
+			vec3 ls = (kind < 0.5) ? t0.xyz : t2.xyz;
+			vec2 tb = vec2(c0.x - (ls.x - ls.y) * 0.70710678, c3.x - (ls.x + ls.y) * 0.70710678);
+			float dh = length(tb);
+			float g = smoothstep(0.5 * c0.y, u_wlBld2.y * c0.y, dh) * dh / max(length(vec3(tb, ls.z - c2.x)), 1.0);
+			float s = sb.y * tb.x / max(dh, 1.0);		// > 0: the side away from the light.
+			float side = 1.0 - u_wlBld2.x * g * s * (1.5 - 0.5 * s * s);
+			float q = 1.0 - smoothstep(0.25, 1.0, (ls.z - c2.x) / max(c3.y, 1.0));
+			float hgt = 1.0 + u_wlBld2.z * q * (0.5 - sb.z);
+			w *= mix(1.0, side * hgt, sb.x);
+		}
+
+		/*
+		 * Material (G-buffer): the pixel's normal, AO and spec shape this light's added share,
+		 * for lights with a source point (POINT, DISC from its lamp, POOL from its lamp; not
+		 * flares, which are screen-space lamp glows). On top of the building side and height.
+		 */
+		if (mat_id > 0.5 && w > 0.0 && kind < 2.5 && !disc_body) {
+			vec3 ls = t0.xyz;
+			if (kind > 1.5) {
+				ls = t2.xyz;
+			} else if (kind > 0.5) {
+				ls = (t2.y > 0.0) ? vec3(t3.xy, t2.y) : vec3(t0.xy, t0.z + 430.0);
+			}
+			// A soft light's direction comes from its smooth ground point, not from wp, which steps once per cell on Tiberium.
+			vec3 dl = soft ? vec3(-soft_g, 0.5 * reach) : ls - wp;
+			vec3 lg = vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z);
+			float ll = length(lg);
+			lg = (ll > 1.0) ? lg / ll : vec3(0.0, 0.0, 1.0);
+			if (mat_decal > 0.5) {
+				float fd = clamp(1.0 + u_wlMat[2].w * (Mat_Wrap(dot(mat_n, lg)) - Mat_Wrap(lg.z)), u_wlMat[1].y, u_wlMat[1].z);
+				w *= fd * (1.0 - u_wlMat[2].z * (1.0 - mat_ao));
+			} else {
+				w *= Mat_Factor(lg, mat_id, mat_n, mat_ao, mat_spec, mat_s);
+			}
+		}
+
+		if (lamp_key) {
+			w = w_own * own_k;
+		} else if (lamp_light || panel) {
+			// A body its key light covers (its owner known by key) takes no lamp light either; panel pools keep the plain decode's share.
+			w *= 1.0 - (panel ? bvals_l.w : max(bvals_l.w, bbody));
+		}
+
+		/*
+		 * Unit shadows from this light (entries before it belong to lights this tile does not
+		 * hold: skipped). Overlapping unit shadows of one light do not stack (max).
+		 */
+		if (ccount > 0.5 && clight < li + 0.5) {
+			float uocc = 0.0;
+			for (int k = 0; k < 32; ++k) {
+				if (cpos >= ccount || clight > li + 0.5) {
+					break;
+				}
+				if (clight > li - 0.5 && w > u_wlShad2.y) {
+					uocc = max(uocc, Caster_Occ(wp, ccast));
+				}
+				cpos += 1.0;
+				clight = 1.0e9;
+				if (cpos < ccount) {
+					float ce = Cast_Entry(cfirst + cpos);
+					clight = floor(ce / 1024.0);
+					ccast = ce - clight * 1024.0;
+				}
+			}
+			w *= 1.0 - u_wlCast2.w * uocc;
+		}
+
+		vec3 add = t1.rgb * w;
+		if (((kind > 0.5 && kind < 1.5) || (kind < 0.5 && (panel || (!lamp_light && spot_style))) || (kind > 1.5 && kind < 2.5 && spot_style)) && w > 0.0 && flash < 0.5 && u_wlPool.x > 0.0) {
+			if (pool_ref < 0.0) {
+				// The ground's level around the pixel: its own colour and four taps about a quarter cell away.
+				vec3 lw = vec3(0.299, 0.587, 0.114);
+				vec2 px = 1.0 / u_wlView.zw;
+				pool_c = texture2DLod(s_wlColor, uv, 0.0).rgb;
+				float around = dot(texture2DLod(s_wlColor, uv + vec2(12.0, 0.0) * px, 0.0).rgb, lw)
+					+ dot(texture2DLod(s_wlColor, uv - vec2(12.0, 0.0) * px, 0.0).rgb, lw)
+					+ dot(texture2DLod(s_wlColor, uv + vec2(0.0, 6.0) * px, 0.0).rgb, lw)
+					+ dot(texture2DLod(s_wlColor, uv - vec2(0.0, 6.0) * px, 0.0).rgb, lw);
+				float own = dot(pool_c, lw);
+				// Half the pixel's own level at least, so a bright pixel beside black (shroud) is not overdriven.
+				pool_ref = max((own + around) * 0.2, 0.5 * own);
+			}
+			add = Pool_Add(add, pool_c, pool_ref);
+		}
+		if (kind < 0.5 && flash < 0.5 && lamp_light) {
+			lamp_sum += max(add, vec3(0.0, 0.0, 0.0));
+		} else {
+			keep *= vec3(1.0, 1.0, 1.0) - clamp(add, 0.0, a_max);
+		}
+		keep *= vec3(1.0, 1.0, 1.0) - clamp(t1.rgb * w_streak, 0.0, a_max);
+		float wglint = glint;
+		if (wave_on && kind < 2.5 && w > 0.0) {
+			// Its reflection on the waves: specular on the wave normal toward this light (raised
+			// LIGHT_LIFT above its pool), seen from the isometric camera.
+			vec3 dl = t0.xyz + vec3(0.0, 0.0, u_wlWave[4].w) - wp;
+			vec3 lg = normalize(vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z));
+			vec3 hv = normalize(lg + Wc_View());
+			wglint += u_wlWater.y * pow(clamp(dot(wnrm, hv), 0.0, 1.0), u_wlWave[3].w);
+		}
+		if (wglint > 0.0 && kind < 2.5) {
+			keep *= vec3(1.0, 1.0, 1.0) - clamp(t1.rgb * (w * wglint), 0.0, a_max);	// Its reflections on water, wet pavement and puddles.
+		}
+	}
+
+	/*
+	 * Lamp light: the colour drawn now C times 1 + (H - 1) x cap x (1 - exp(-S / cap)), H its night headroom (an
+	 * emissive pixel, already held toward its art colour, has less), as the screen term that turns C into that.
+	 */
+	if (lamp_sum.r > 0.0 || lamp_sum.g > 0.0 || lamp_sum.b > 0.0) {
+		bool lamp_world = (mat_id > 0.5 && mat_id < 1.5) || (mat_id > 3.5 && mat_id < 4.5) || bflat_l > 0.5;
+		vec3 hr = (lamp_world ? u_wlLamp[2].x : u_wlLamp[2].y) * u_wlLamp[3].xyz;
+		hr = vec3(1.0, 1.0, 1.0) / max(vec3(1.0, 1.0, 1.0) / max(hr, vec3(1.0, 1.0, 1.0)), vec3(mat_em, mat_em, mat_em));
+		vec3 lc = texture2DLod(s_wlColor, uv, 0.0).rgb;
+		float lcap = max(u_wlLamp[2].z, 1.0e-3);
+		vec3 ls = lcap * (vec3(1.0, 1.0, 1.0) - exp(-lamp_sum / lcap));
+		vec3 lt = min(lc * (vec3(1.0, 1.0, 1.0) + (hr - vec3(1.0, 1.0, 1.0)) * ls), vec3(1.0, 1.0, 1.0));
+		vec3 lm = clamp((lt - lc) / max(vec3(1.0, 1.0, 1.0) - lc, vec3(1.0e-3, 1.0e-3, 1.0e-3)), 0.0, a_max);
+		keep *= vec3(1.0, 1.0, 1.0) - lm;
+	}
+
+	// Screen output: what the blend adds. Energy output (simulated HDR): the energy the screen
+	// product stands for, unbounded, for a float target; the resolve then shows
+	// S + (1 - S)(1 - exp(-E)), which is this same screen blend while E stays in range.
+	vec3 lit = vec3(1.0, 1.0, 1.0) - keep;
+	lit *= mix(open_share, 1.0, flash);
+	vec3 e = -log(max(keep, vec3(1.0e-30, 1.0e-30, 1.0e-30)));
+	vec3 outc = mix(lit, e, energy);
+	if (max(outc.r, max(outc.g, outc.b)) <= 0.0) {
+		discard;
+	}
+	gl_FragColor = vec4(outc, 1.0);
+}

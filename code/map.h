@@ -48,6 +48,7 @@
 class AbstractClass;
 class ObjectClass;
 class HouseClass;
+class TechnoClass;
 class Straw;
 class Pipe;
 class CellClass;
@@ -56,6 +57,13 @@ class FootClass;
 class SaveStreamClass;
 template<typename K, typename V>
 class HashTableClass;
+
+
+enum class CellVisibility : unsigned char {
+	Unexplored = 0,
+	Explored = 1,
+	Visible = 2,
+};
 
 
 class MapClass: public GScreenClass
@@ -104,7 +112,8 @@ class MapClass: public GScreenClass
 		**	as it relates to the map - not what the cell contains.
 		*/
 		void Fresh_Map(void);
-		void Sight_From(Coord const & coord, int sightrange, HouseClass * house, bool incremental=false, bool=false, bool=false, bool=true);
+		// A looker whose sight walls stop (wallsight.h) leaves the cells behind wall sections unrevealed.
+		void Sight_From(Coord const & coord, int sightrange, HouseClass * house, bool incremental=false, bool=false, bool=false, bool=true, TechnoClass const * looker=nullptr);
 		bool In_Radar(Cell const & cell) const;
 		bool In_Radar(Coord const & coord) const;
 		void Place_Down(Cell const & cell, ObjectClass * object);
@@ -147,11 +156,12 @@ class MapClass: public GScreenClass
 		int Subzone_Span(CellSubzoneStruct * seed, int subzone_level, int subzone_id, Rect const & bounds, Cell const & cell);
 		void Register_Subzone_Zone_Connections(int subzone);
 		void Register_Zone_Connection_Entries(ZoneConnectionClass & connection, int index);
+		void Register_Staged_Subzone_Connections(int subzone);
 		Cell Get_Bridge_Zone_Connection_Cell(CellClass * cptr, bool isbridge);
 		Cell Get_Zone_Connection_Destination(Cell const & cell, Cell const & reference);
 		Cell Find_Bridge_Span_End_Cell(Cell const & cell, Cell const & reference);
 		Cell Find_Bridge_End_Cell_For_Subzone(Cell const & cell, int subzone_level, int subzone_id);
-		bool Build_Reachable_Subzones(CellClass * cptr, int subzone_level, DynamicVectorClass<unsigned short> const & connections, FootClass const * foot);
+		bool Build_Reachable_Subzones(CellClass * cptr, int subzone_level, DynamicVectorClass<int> & connections, FootClass const * foot);
 		void Update_Cell_Subzones(Cell const & cell);
 		void Register_Subzone_Connection(ZoneConnectionClass * connection);
 		void Unregister_Subzone_Connection(ZoneConnectionClass * connection);
@@ -164,6 +174,7 @@ class MapClass: public GScreenClass
 		void Repair_Train_Bridge(Cell const & cell);
 		void Repair_Bridge(Cell const & cell);
 		bool Can_Repair_Bridge(Cell const & cell);
+		bool Destroy_Bridge_Near(Cell const & cell);
 
 	private:
 
@@ -295,8 +306,11 @@ class MapClass: public GScreenClass
 		/*
 		 * Fog and shroud
 		 */
+		CellVisibility Cell_Visibility(Cell const & cell) const;
 		bool Is_Shrouded(Coord const & coord);
 		bool Is_Fogged(Coord const & coord);
+		bool Is_Shrouded_Apparent(Coord const & coord);
+		bool Is_Fogged_Apparent(Coord const & coord);
 		void Init_Fog_System(void);
 		void Deinit_Fog_System(void);
 		void Reveal_Nearby_Technos(CellClass * cptr, HouseClass * house, bool onradar);
@@ -347,12 +361,12 @@ class MapClass: public GScreenClass
 		virtual void Set_Local_Dimensions(Rect const & size);
 
 		/*
-		 * This is the set of base terrain zones that touch one another, keyed by a packed
-		 * pair of zone IDs. It is filled while the zones are being flood filled, and gains a
-		 * pair for every bridge and tunnel that is currently intact, so that the zones can
-		 * then be unioned into the movement zones of each MZoneType.
+		 * These are the pairs of base terrain zones that touch one another. They are filled
+		 * while the zones are being flood filled, and gain a pair for every bridge and tunnel
+		 * that is currently intact, so that the zones can then be unioned into the movement
+		 * zones of each MZoneType. A pair is held as the site that found it wrote it.
 		 */
-		ZONE_PAIR_HASH_SET * ZoneAdjacency;
+		ZonePairSet ZoneAdjacency;
 
 		/*
 		 * This records the movement zones for this map. Cells share the same zone
@@ -362,7 +376,7 @@ class MapClass: public GScreenClass
 		 * number, so two cells are mutually reachable by a given movement type only
 		 * when their zones map to the same number.
 		 */
-		unsigned short * Zones[MZONE_COUNT];
+		int * Zones[MZONE_COUNT];
 
 		/*
 		 * This is the number of base terrain zones the last rebuild produced, and thus the
@@ -392,12 +406,12 @@ class MapClass: public GScreenClass
 		/*
 		 * This is the subzone graph itself, one slot per level of coarseness. SubzoneTracking
 		 * holds a level's subzone records and SubzoneTrackingEntryCount how many of them are
-		 * valid, while SubzoneConnectionHashTable is only scratch: a rebuild gathers adjacency
-		 * pairs there so that duplicates fall out, then unpacks them into the records and
-		 * clears it again.
+		 * valid, while SubzoneConnectionStaging is only scratch: a rebuild clears it, gathers
+		 * the level's adjacency pairs there so that duplicates fall out, then unpacks them into
+		 * the records.
 		 */
 		int SubzoneTrackingEntryCount[SUBZONE_COUNT];
-		SUBZONE_CONNECTION_HASH_SET * SubzoneConnectionHashTable[SUBZONE_COUNT];
+		ZoneLinkStaging SubzoneConnectionStaging[SUBZONE_COUNT];
 		DynamicVectorClass<SubzoneTrackingStruct> SubzoneTracking[SUBZONE_COUNT];
 
 		/*
@@ -555,5 +569,4 @@ class MapClass: public GScreenClass
 
 extern CellClass BlubCell;
 
-int SubzoneHash(unsigned int const & key);
 extern int MZonePassability[MZONE_COUNT][PASSABLE_COUNT];

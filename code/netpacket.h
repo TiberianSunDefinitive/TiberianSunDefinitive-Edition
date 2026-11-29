@@ -93,5 +93,8 @@ namespace NetPacket
 	std::optional<std::int64_t> Compute_Reported_Frame(int event_frame, std::uint8_t delay) noexcept;
 	std::optional<std::int64_t> Compute_Reported_Frame(int event_frame, std::uint8_t delay, int receiver_frame, std::uint32_t maximum_lead) noexcept;
 
+	bool Is_Relayable(std::uint8_t type) noexcept;
+	std::size_t Encode_Relay_Body(EventClass const & event, std::span<std::byte> out) noexcept;
+
 	char const * Error_Name(DecodeError error) noexcept;
 }

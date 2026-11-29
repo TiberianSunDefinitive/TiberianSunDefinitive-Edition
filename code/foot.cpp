@@ -77,6 +77,8 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "aivision.h"
+#include <climits>
 
 #include "foot.h"
 
@@ -92,6 +94,7 @@
 #include "_tactica.h"
 #include "_uicontrol.h"
 #include "actionline.h"
+#include "aiopportunity.h"
 #include "aircraft.h"
 #include "anim.h"
 #include "astar.h"
@@ -102,8 +105,11 @@
 #include "cell.h"
 #include "convert.h"
 #include "ddist.h"
+#include "defenceresponse.h"
+#include "gamemode.h"
 #include "goptions.h"
 #include "house.h"
+#include "hud.h"
 #include "incdec.h"
 #include "infantry.h"
 #include "infatype.h"
@@ -112,13 +118,20 @@
 #include "ipiggy.h"
 #include "loco.h"
 #include "mono.h"
+#include "ordermode.h"
+#include "rulegate.h"
+#include "tibavoid.h"
 #include "partsys.h"
 #include "revent.h"
+#include "reversemove.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "session.h"
+#include "super.h"
 #include "swizzle.h"
 #include "syncrechook.h"
+#include "tacitus.h"
 #include "tactical.h"
 #include "team.h"
 #include "tracker.h"
@@ -138,6 +151,7 @@
 #include "tube.hh"
 
 #include <algorithm>
+#include <vector>
 #include <cstring>
 #include <intrin.h>
 #include <iterator>
@@ -399,6 +413,60 @@ bool FootClass::Is_In_Same_Zone(Coord const & coord) const
 }
 
 
+/// <summary>
+/// Sends the cars of a train after its locomotive along the route the locomotive was just given.
+/// Each car is sent to the cell as many places back along that route as it stands behind the
+/// locomotive; a car further back than the route is long takes the cell the vehicle that many
+/// places ahead of it stands on now. The original sent every car back along the last step of the
+/// route only, which leaves the rails wherever the route curves near its end.
+/// </summary>
+/// <param name="moves">The new path's moves after the kept prefix, or NULL when none was found.</param>
+/// <param name="count">How many entries of moves are valid.</param>
+/// <param name="path_offset">How many moves of the current path were kept ahead of the new ones.</param>
+void FootClass::Train_Route_Cars(FacingType const * moves, int count, int path_offset)
+{
+	UnitClass * head = (UnitClass *)this;
+	std::vector<Cell> route;
+
+	// The cells the train stands on now, rearmost car first.
+	std::vector<UnitClass *> cars;
+	for (UnitClass * car = head->FollowingMe; car != NULL && (int)cars.size() < Units.Count(); car = car->FollowingMe) {
+		cars.push_back(car);
+		if (car == car->FollowingMe) break;
+	}
+	for (int i = (int)cars.size() - 1; i >= 0; i--) {
+		route.push_back(cars[i]->PositionCell);
+	}
+	route.push_back(PositionCell);
+
+	Cell step = Destination_Coord().As_Cell();
+	if (step != route.back()) {
+		route.push_back(step);
+	}
+	for (int i = 0; i < path_offset && i < ARRAY_SIZE(Path) && Path[i] >= FACING_FIRST && Path[i] < FACING_COUNT; i++) {
+		step = Adjacent_Cell(step, Path[i]);
+		route.push_back(step);
+	}
+	for (int i = 0; moves != NULL && i < count && moves[i] >= FACING_FIRST && moves[i] < FACING_COUNT; i++) {
+		step = Adjacent_Cell(step, moves[i]);
+		route.push_back(step);
+	}
+
+	int place = (int)route.size() - 1;
+	for (UnitClass * car : cars) {
+		place--;
+		if (place < 0) break;
+		Cell const target = route[place];
+		AbstractClass * nav = car->NavCom;
+		if (nav == NULL || nav->Destination_Coord().As_Cell() != target) {
+			car->Assign_Mission(MISSION_MOVE);
+			car->Assign_Destination(&Map[target]);
+			car->Basic_Path(target);
+		}
+	}
+}
+
+
 /***********************************************************************************************
  * FootClass::Basic_Path -- Finds the basic path for a ground object.                          *
  *                                                                                             *
@@ -439,6 +507,29 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 		return(false);
 	}
 
+	/*
+	**	The kept prefix must be a run of real moves. A unit on a forced track (leaving the
+	**	weapons factory, for example) can be re-pathed with an offset while its path list is
+	**	still empty; following FACING_NONE indexed AdjacentCell[-1] and produced a wild source
+	**	cell far off the map (crash in Get_Cell_Zone). With no usable prefix, path from the
+	**	head-to cell itself.
+	*/
+	for (int i = 0; i < path_offset; i++) {
+		if (Path[i] < FACING_FIRST || Path[i] > FACING_COUNT) {
+			path_offset = 0;
+			break;
+		}
+	}
+
+	/*
+	**	Never path to a cell outside the zone grid (it used to crash in Get_Cell_Zone).
+	*/
+	int stride = Map.PlayRect.Width + Map.PlayRect.Height + 1;
+	if (cell.X < 0 || cell.Y < 0 || cell.X >= stride || cell.Y >= stride) {
+		std::fill(std::begin(Path) + path_offset, std::end(Path), FACING_NONE);
+		return(false);
+	}
+
 	// Keep an existing path prefix, but always terminate the new suffix.
 	std::fill(std::begin(Path) + path_offset, std::end(Path), FACING_NONE);
 
@@ -465,6 +556,9 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 		bool check = TClass->IsSubterranean && Map[cell].Can_Burrow_Here() ? true : false;
 
 		Cell nearby = Map.Nearby_Location(cell, TClass->Speed, Map.Get_Cell_Zone(PositionCell, mzone, IsOnBridge), mzone, IsOnBridge, Point2D(1, 1), false, true, check, true, PositionCell);
+		if (nearby != CELL_NONE && RTTI == RTTI_INFANTRY) {
+			nearby = static_cast<InfantryClass *>(this)->Clear_Of_Tiberium(nearby);
+		}
 		maxdist = std::max(abs(nearby.X - cell.X), abs(nearby.Y - cell.Y));
 
 		if (nearby != CELL_NONE && ::Distance(Coord(cell), Coord(nearby)) < dist) {
@@ -501,7 +595,7 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 		*/
 		bool found = false;		// Found a best path yet?
 		PathStruct path1;
-		FacingType workpath[200*10];	// Staging area for path list.
+		FacingType workpath[PATH_LENGTH_MAX + 1];	// Staging area for path list.
 		MoveType maxtype = MOVE_OK;
 
 		path = Find_Path(cell, &workpath[0], ARRAY_SIZE(workpath), maxtype, path_offset, avoidance);
@@ -525,12 +619,14 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 
 		PathDelay = 0;
 
-		if (RTTI == RTTI_UNIT && Path[0] != FACING_NONE) {
+		if (RTTI == RTTI_UNIT && Path[0] != FACING_NONE && RuleGate::Train_Cars_Follow_Route() && ((UnitClass *)this)->FollowingMe != NULL && !((UnitClass *)this)->IsFollowing) {
+			Train_Route_Cars(found ? workpath : NULL, found ? path->Length : 0, path_offset);
+		} else if (RTTI == RTTI_UNIT && Path[0] != FACING_NONE) {
 			UnitClass * unit = (UnitClass *)this;
 			UnitClass * follower = unit->FollowingMe;
 			int length = 0;
 			if (path != NULL) {
-				length = path->Length - 2;
+				length = std::max(0, path->Length - 2);
 			}
 			Cell ncell = cell;
 			if (follower != NULL && !unit->IsFollowing) {
@@ -572,6 +668,10 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 
 		Assign_Destination(NULL);
 		Assign_Target(NULL);
+
+		if (RTTI == RTTI_UNIT && static_cast<UnitClass *>(this)->Harvester_No_Route(cell)) {
+			return(false);
+		}
 
 		if (!House->Is_Human_Player()) {
 			Assign_Mission(MISSION_GUARD_AREA);
@@ -666,8 +766,14 @@ int FootClass::Do_MISSION_PATROL(void)
 			break;
 
 		case PATROL_FIND_TARGET: {
+			// VehicleFireOnMove: on its route the vehicle only fights what is in range; the area is cleared on arrival.
+			if (Fires_On_Route() && (NavCom != NULL || Locomotion->Is_Moving())) {
+				Target_Something_Nearby(Get_Coord(), THREAT_RANGE);
+				return(ROUTE_FIRE_SCAN_DELAY);
+			}
+
 			AbstractClass * target = Greatest_Threat(THREAT_AREA, Get_Coord(), false);
-			ObjectClass * optr = target->As_ObjectClass();
+			ObjectClass * optr = (target != NULL) ? target->As_ObjectClass() : NULL;
 			int primary = What_Weapon_Should_I_Use(optr);
 
 			if (optr != NULL && (In_Range(optr, primary) || Search.Test_Cell_Walk(Cell(Destination_Coord()), Cell(optr->Destination_Coord()), this, Is_Moving_Onto_Bridge(), optr->Is_Moving_Onto_Bridge(), MZONE_NONE) < dist)) {
@@ -708,6 +814,18 @@ int FootClass::Do_MISSION_PATROL(void)
 			} else if (NavCom == NULL || !Locomotion->Is_Moving()) {
 				Enter_Idle_Mode();
 				Status = PATROL_RESET;
+
+				/*
+				**	PatrolGuardsOnArrival: a player's patrol with nowhere left to go stands guard
+				**	where it arrived, as a finished move does, instead of waiting passive until it is
+				**	shot at. A unit only held up on its way still has its NavCom and keeps patrolling.
+				**	An order still waiting in the mission queue (attack, deploy, hold ground) has
+				**	already cleared the NavCom and must not be replaced.
+				*/
+				if (Rule->PatrolGuardsOnArrival && NavCom == NULL && RouteQueue.Count() == 0 && Team == NULL
+					&& MissionQueue == MISSION_NONE && RTTI != RTTI_AIRCRAFT && House->Is_Human_Player()) {
+					Assign_Mission(MISSION_GUARD);
+				}
 				return(1);
 			}
 			break;
@@ -908,12 +1026,399 @@ int FootClass::Do_MISSION_ATTACK(void)
  * HISTORY:                                                                                    *
  *   07/18/1994 JLB : Created.                                                                 *
  *=============================================================================================*/
+bool FootClass::Recently_Unreachable(AbstractClass const * target) const
+{
+	if (target == NULL || target != UnreachableTarget || Frame - UnreachableFrame >= UNREACHABLE_FRAMES || Rule->ApproachGiveUpFrames <= 0) {
+		return(false);
+	}
+	AbstractClass * object = const_cast<AbstractClass *>(target);
+	return(!In_Range(object, What_Weapon_Should_I_Use(object)));
+}
+
+
+bool FootClass::Can_Reverse(void) const
+{
+	if (!Rule->ReverseMove || RTTI != RTTI_UNIT || !IsActive || IsInLimbo || Strength <= 0 || House == NULL || !House->Is_Human_Player()) {
+		return(false);
+	}
+	UnitClass const * unit = (UnitClass const *)this;
+	UnitTypeClass const * type = unit->Class;
+	if (!type->IsReverse || type->IsToHarvest || type->IsToVeinHarvest || type->IsTrain || unit->IsFollowing
+		|| type->IsSmallVisceroid || type->IsLargeVisceroid || type->IsJellyfish) {
+		return(false);
+	}
+
+	// A healing weapon (Mobile Repair Vehicle) is not armed; a zero-damage one is (the Cyborg Reaper's submunitions deal its damage).
+	if (!Is_Weapon_Equipped() || Combat_Damage() < 0) {
+		return(false);
+	}
+	if (IsTethered || IsSinking || IsFalling || IsDeploying || CurrentTube >= 0 || Locomotion == NULL) {
+		return(false);
+	}
+
+	// Only the unit's own Drive or Mech locomotor reverses, not one riding on it (drop pod, factory exit, tunnel).
+	IPiggybackPtr piggy(Locomotion);
+	if (piggy != NULL && piggy->Is_Piggybacking()) {
+		return(false);
+	}
+	IPersistPtr persist(Locomotion);
+	CLSID locoid;
+	if (persist == NULL || FAILED(persist->GetClassID(&locoid))) {
+		return(false);
+	}
+	return(locoid == CLSID_DriveLocomotion || locoid == CLSID_MechLocomotion);
+}
+
+
+bool FootClass::Is_Reversing(void) const
+{
+	if (ReverseCell == NULL || NavCom != ReverseCell) {
+		return(false);
+	}
+	if (CurrentMission != MISSION_MOVE && MissionQueue != MISSION_MOVE) {
+		return(false);
+	}
+	return(Can_Reverse());
+}
+
+
+bool FootClass::Decide_Reverse_Step(void)
+{
+	if (!Is_Reversing()) {
+		return(false);
+	}
+
+	// A tube sets the hull to its own direction at the far end, so the order ends before one.
+	for (int index = 0; index < ARRAY_SIZE(Path) && Path[index] != FACING_NONE; index++) {
+		if (Path[index] == FACING_COUNT) {
+			ReverseCell = NULL;
+			return(false);
+		}
+	}
+	return(true);
+}
+
+
+DirType FootClass::Travel_Facing(void) const
+{
+	DirType facing = PrimaryFacing.Current();
+
+	// An order that arrives during a forward track or step takes effect at the next one; until then the unit still goes where its hull points.
+	if (IsReverseDriving || (Is_Reversing() && (PrimaryFacing.Is_Rotating() || !Locomotion->Is_Moving_Now()))) {
+		facing = DirType(ReverseMove::Flip(facing.Facing));
+	}
+	return(facing);
+}
+
+
+bool FootClass::Fixed_Gun_Bears(Coord const & coord, bool range_scan) const
+{
+	if (RTTI != RTTI_UNIT) {
+		return(true);
+	}
+	UnitTypeClass const * type = ((UnitClass const *)this)->Class;
+	if (type->IsTurretEquipped && !type->IsLockTurret) {
+		if (type->TurretArc > 0 && range_scan && Fires_On_Route()) {
+			DirType const toward = ::Direction(Center_Coord(), coord);
+			return(ReverseMove::In_Arc(PrimaryFacing.Current().Facing, toward.Facing, ReverseMove::Arc_From_Degrees(type->TurretArc)));
+		}
+		return(true);
+	}
+	if (!Is_Reversing() && !(range_scan && Fires_On_Route())) {
+		return(true);
+	}
+	DirType const toward = ::Direction(Center_Coord(), coord);
+	return(ReverseMove::In_Arc(PrimaryFacing.Current().Facing, toward.Facing, ReverseMove::Arc_From_Degrees(Rule->ReverseFireArc)));
+}
+
+
+bool FootClass::Fires_On_Route(void) const
+{
+	if (!Rule->VehicleFireOnMove || RTTI != RTTI_UNIT || !House->Is_Human_Player() || MissionQueue == MISSION_ATTACK) {
+		return(false);
+	}
+
+	// Patrol status 0 is the attack-move driving its route; the others engage or return.
+	if (Mission != MISSION_MOVE && Mission != MISSION_QMOVE && (Mission != MISSION_PATROL || Status != 0)) {
+		return(false);
+	}
+	return(((UnitClass const *)this)->Can_Acquire_While_Moving());
+}
+
+
+void FootClass::Restart_Approach(void)
+{
+	ApproachTarget = nullptr;
+	ApproachUnreachableFrame = -1;
+}
+
+
+bool FootClass::Is_Escort_Healer(void) const
+{
+	return((RTTI == RTTI_INFANTRY || RTTI == RTTI_UNIT) && Combat_Damage() < 0);
+}
+
+
+bool FootClass::Can_Treat(TechnoClass const * object) const
+{
+	if (object == NULL || object == this || !object->IsActive || object->IsInLimbo || object->Strength <= 0) {
+		return(false);
+	}
+	if (RTTI == RTTI_INFANTRY) {
+		return(object->RTTI == RTTI_INFANTRY);
+	}
+	return(object->RTTI == RTTI_UNIT && object->Considered_Vehicle() && object->Not_Underground());
+}
+
+
+/// <summary>
+/// One pass of a healer escorting the group it was ordered in with (EscortGroupFrame).
+/// Treats the group member it can help that is nearest and most hurt, otherwise holds a post
+/// ESCORT_BACK_CELLS behind the group's centre on the side away from what the group is
+/// fighting. Members are visited in Feet order and every value comes from synced state.
+/// </summary>
+/// <returns>Delay to the next pass, or 0 once no member is left or the group is idle and whole.</returns>
+int FootClass::Escort_Group_AI(void)
+{
+	long long sum_x = 0;
+	long long sum_y = 0;
+	int count = 0;
+	bool engaged = false;
+	bool has_threat = false;
+	Coord threat;
+	FootClass * patient = NULL;
+	int best_cost = 0;
+	bool keep_patient = false;
+	int const reach = ESCORT_REACH_CELLS * CELL_LEPTON;
+
+	for (int index = 0; index < Feet.Count(); index++) {
+		FootClass * foot = Feet[index];
+		if (foot == this || foot->House != House || foot->AttackOrderFrame != EscortGroupFrame || foot->RTTI == RTTI_AIRCRAFT) {
+			continue;
+		}
+		if (!foot->IsActive || foot->IsInLimbo || foot->Strength <= 0) {
+			continue;
+		}
+
+		Coord const center = foot->Center_Coord();
+		sum_x += center.X;
+		sum_y += center.Y;
+		count++;
+
+		if (foot->TarCom != NULL || foot->NavCom != NULL) {
+			engaged = true;
+		}
+		if (!has_threat && foot->TarCom != NULL) {
+			threat = foot->TarCom->Center_Coord();
+			has_threat = true;
+		}
+
+		// A patient given up as out of reach is left alone, or the healer would walk back to the same cliff edge every pass.
+		if (Can_Treat(foot) && foot->HealthRatio < Rule->ConditionGreen && !Recently_Unreachable(foot)) {
+			if (foot == TarCom) {
+				keep_patient = true;
+			}
+			int const distance = Distance(foot);
+			if (distance <= reach) {
+				int const cost = distance + (foot->Strength * 4 * CELL_LEPTON) / std::max(1, (int)foot->TClass->MaxStrength);
+				if (patient == NULL || cost < best_cost) {
+					patient = foot;
+					best_cost = cost;
+				}
+			}
+		}
+	}
+
+	if (count == 0) {
+		return(0);
+	}
+
+	int const delay = std::max(1, Current_Mission_Control().Normal_Delay());
+
+	if (keep_patient) {
+		Approach_Target();
+		return(delay);
+	}
+	if (patient != NULL) {
+		if (EscortPost != Cell(0, 0) && NavCom == &Map[EscortPost]) {
+			Assign_Destination(NULL);
+		}
+		Assign_Target(patient);
+		Approach_Target();
+		return(delay);
+	}
+	if (TarCom != NULL) {
+		Assign_Target(NULL);
+	}
+	if (!engaged) {
+		return(0);
+	}
+
+	Coord center((int)(sum_x / count), (int)(sum_y / count), 0);
+	Coord post = center;
+	if (has_threat) {
+		long long const dx = threat.X - center.X;
+		long long const dy = threat.Y - center.Y;
+		int const length = ::Distance(center, Coord(threat.X, threat.Y, 0));
+		if (length > 0) {
+			long long const back = ESCORT_BACK_CELLS * CELL_LEPTON;
+			post.X = (int)(center.X - dx * back / length);
+			post.Y = (int)(center.Y - dy * back / length);
+		}
+	}
+
+	Cell want = post.As_Cell();
+	if (!Map.In_Radar(want)) {
+		want = center.As_Cell();
+	}
+	Cell const here = PositionCoord.As_Cell();
+	if (EscortPost == Cell(0, 0) || ::Distance(EscortPost, want) > ESCORT_REPOST_CELLS) {
+		int const zone = Map.Get_Cell_Zone(here, TClass->MZone, IsOnBridge);
+		Cell const nearby = Map.Nearby_Location(want, TClass->Speed, zone, TClass->MZone);
+		EscortPost = (nearby != CELL_NONE) ? nearby : here;
+	}
+
+	CellClass * postcell = &Map[EscortPost];
+	ArchiveTarget = postcell;
+	if (NavCom != postcell) {
+		Assign_Destination(::Distance(here, EscortPost) > 1 ? postcell : NULL);
+	}
+	return(delay);
+}
+
+
+bool FootClass::Can_Reach_Fire_Position(int weapon)
+{
+	if (TarCom == NULL || TarCom->In_Air()) {
+		return(true);
+	}
+	WeaponTypeClass * wp = Get_Class_Weapon_Data(weapon)->Weapon;
+	Cell here = Center_Coord().As_Cell();
+	Cell tcell = TarCom->Center_Coord().As_Cell();
+	if (wp == NULL || !Map.In_Local_Radar(here) || !Map.In_Local_Radar(tcell)) {
+		return(true);
+	}
+
+	// Zones from 2 up are passable areas; anything lower means this unit's own cell is not zoned.
+	MZoneType mzone = TClass->MZone;
+	int zone = Map.Get_Cell_Zone(here, mzone, IsOnBridge);
+	if (zone < 2) {
+		return(true);
+	}
+	auto bridge_zone = [&](Cell const & cell) {
+		return(Map[cell].IsUnderBridge && Map.Get_Cell_Zone(cell, mzone, true) == zone);
+	};
+	if (Map.Get_Cell_Zone(tcell, mzone, false) == zone || bridge_zone(tcell)) {
+		return(true);
+	}
+
+	int radius = Weapon_Range(weapon) / CELL_LEPTON + 1;
+	if (TarCom->RTTI == RTTI_BUILDING) {
+		BuildingTypeClass const * btype = ((BuildingClass *)TarCom)->Class;
+		radius += std::max(btype->Width(), btype->Height());
+	}
+	radius = std::clamp(radius, 1, 32);
+
+	for (int y = -radius; y <= radius; y++) {
+		for (int x = -radius; x <= radius; x++) {
+			Cell cell(tcell.X + x, tcell.Y + y);
+			if (!Map.In_Local_Radar(cell)) continue;
+			bool ground = Map.Get_Cell_Zone(cell, mzone, false) == zone;
+			bool bridge = !ground && bridge_zone(cell);
+			if (!ground && !bridge) continue;
+			Coord coord(cell, 0);
+			coord.Z = Map.Get_Height_GL(coord) + (bridge ? BRIDGE_LEPTON_HEIGHT : 0);
+			if (TClass->In_Range(coord, TarCom, wp)) {
+				return(true);
+			}
+		}
+	}
+	return(false);
+}
+
+
 int FootClass::Do_MISSION_GUARD(void)
 {
+	if (RTTI == RTTI_INFANTRY && AIOpportunity::Infantry_Ability((InfantryClass *)this)) {
+		return(1);
+	}
+
+	/*
+	**	A guard holds its post. It takes the post where it stands when the guard order
+	**	starts, may chase a target as far as its leash (its weapon's reach plus a few cells),
+	**	and walks back to the post once the chase is over or the leash runs out.
+	*/
+	// GuardLeash (rules.h); King of the Hill needs the post for its hill holders in every ruleset.
+	// An aggressive unit always keeps a post: it hunts what it sees and walks back to it afterwards.
+	bool const aggressive = RTTI != RTTI_AIRCRAFT && !In_Air() && Stance::Hunts_In_Sight(Stance);
+	if (RTTI != RTTI_AIRCRAFT && !In_Air() && (Rule->GuardLeash || GameModes::Is_Hill_Active() || aggressive)) {
+		Cell here = PositionCoord.As_Cell();
+		if (Status == 0 || GuardOrigin == Cell(0, 0)) {
+			GuardOrigin = here;
+			GuardChased = false;
+			Status = 1;
+
+			// A guard that settles on the King of the Hill hill holds it; a holder that a fight or
+			// a push left off the hill takes its old post again and walks back to it.
+			if (Team == NULL && Is_Weapon_Equipped() && GameModes::Is_On_Open_Hill(here)) {
+				IsHoldingHill = true;
+				HillPost = here;
+			} else if (IsHoldingHill && Team == NULL && GameModes::Is_On_Open_Hill(HillPost)) {
+				GuardOrigin = HillPost;
+				GuardChased = true;
+			} else {
+				IsHoldingHill = false;
+			}
+		}
+
+		// A computer can hand a unit its hill post while it is already guarding from somewhere else.
+		if (IsHoldingHill && GuardOrigin != HillPost && GameModes::Is_On_Open_Hill(HillPost)) {
+			GuardOrigin = HillPost;
+		}
+
+		int away = std::max(abs(here.X - GuardOrigin.X), abs(here.Y - GuardOrigin.Y));
+		int reach = std::max(Weapon_Range(0), Weapon_Range(1)) / CELL_LEPTON;
+		if (aggressive) {
+			reach = std::max(reach, (int)TClass->SightRange);
+		}
+		int leash = std::max((int)GUARD_LEASH_CELLS, reach + 4);
+
+		// A hill holder fights from the hill: a chase that would take it off is dropped.
+		if (IsHoldingHill && TarCom != NULL && GameModes::Is_On_Open_Hill(HillPost)) {
+			bool const on_hill = GameModes::Is_On_Open_Hill(here);
+			bool const leaving = NavCom != NULL && NavCom != &Map[GuardOrigin] && !GameModes::Is_On_Open_Hill(NavCom->Center_Coord().As_Cell());
+			if (!on_hill || leaving) {
+				Assign_Target(NULL);
+				Assign_Destination(&Map[GuardOrigin]);
+				GuardChased = false;
+				return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
+			}
+		}
+
+		if (TarCom != NULL && NavCom != NULL && NavCom != &Map[GuardOrigin]) {
+			GuardChased = true;
+		}
+		if (TarCom != NULL && away > leash) {
+			Assign_Target(NULL);
+			Assign_Destination(&Map[GuardOrigin]);
+			GuardChased = false;
+			return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
+		}
+		if (TarCom == NULL && GuardChased && NavCom == NULL && away > 1) {
+			Assign_Destination(&Map[GuardOrigin]);
+			GuardChased = false;
+		}
+	}
+
 	bool renovator = Is_Renovator();
 	if (!renovator && (TarCom == NULL || RTTI != RTTI_AIRCRAFT || House->Is_Human_Player())) {
-		if (!Target_Something_Nearby(PositionCoord, THREAT_RANGE)) {
+		// Walking back to the post, it only fires at what is in range, so it is not turned round at the leash.
+		bool const returning = aggressive && GuardOrigin != Cell(0, 0) && NavCom != NULL && NavCom == &Map[GuardOrigin];
+		if (!Target_Something_Nearby(PositionCoord, (aggressive && !returning) ? THREAT_AREA : THREAT_RANGE)) {
 			Random_Animate();
+		} else if (aggressive && !returning && TarCom != NULL && !In_Range(TarCom, What_Weapon_Should_I_Use(TarCom))) {
+			Approach_Target();
+			return(Current_Mission_Control().Normal_Delay());
 		}
 	}
 
@@ -956,8 +1461,21 @@ int FootClass::Do_MISSION_GUARD(void)
  *=============================================================================================*/
 int FootClass::Do_MISSION_HUNT(void)
 {
+	if (RTTI == RTTI_INFANTRY && AIOpportunity::Infantry_Ability((InfantryClass *)this)) {
+		return(1);
+	}
+
 	if (!Target_Something_Nearby(PositionCoord, THREAT_NORMAL)) {
-		Random_Animate();
+		/*
+		**	A computer controlled hunter that has nothing it knows about to attack goes
+		**	looking for something, rather than being told where the enemy is.
+		*/
+		Cell scoutcell;
+		if (NavCom == NULL && AIVision::Governs(House) && !Locomotion->Is_Moving() && AIVision::Pick_Scout_Cell(this, scoutcell)) {
+			Assign_Destination(&Map[scoutcell]);
+		} else {
+			Random_Animate();
+		}
 	} else {
 		InfantryClass * infantry = RTTI == RTTI_INFANTRY ? (InfantryClass *)this : NULL;
 		if (infantry != NULL && infantry->Class->IsEngineer && !infantry->Class->IsBomber && !infantry->Has_Ability(ABILITY_C4)) {
@@ -1104,7 +1622,7 @@ void FootClass::Approach_Target(void)
 		 * A unit on a sticky mission that finds its target out of range will
 		 * just forget about the target rather than give chase.
 		 */
-		if (!inrange && CurrentMission == MISSION_STICKY) {
+		if (!inrange && (CurrentMission == MISSION_STICKY || Stance::Drops_Far_Target(Stance, Stance::Is_Ordered_Attack(AttackOrderFrame >= 0, CurrentMission == MISSION_ATTACK)))) {
 			Assign_Target(NULL);
 			Assign_Destination(NULL);
 			return;
@@ -1143,7 +1661,70 @@ void FootClass::Approach_Target(void)
 		 * If the unit is not heading somewhere on the ground, and the weapon
 		 * cannot already bear on the target, then scan for a better location.
 		 */
-		if ((NavCom == NULL || In_Air()) && (!inrange || !IsLocked || checkbuild)) {
+		/*
+		 * A unit already on its way to an attack spot keeps to it while the target
+		 * stays put. If the target is a mobile object that has moved well away from
+		 * where it stood when that spot was chosen, the spot is stale: work out a new
+		 * one against the target's present position. The check is a cell comparison;
+		 * the search itself runs no more than once per APPROACH_REPLAN_FRAMES, and
+		 * the further away the target is the more it has to move before it counts.
+		 */
+		bool chase = false;
+		if (Rule->ApproachReplanChase && NavCom != NULL && NavCom != TarCom && !In_Air() && !inrange && RouteQueue.Count() == 0 && TarCom->RTTI != RTTI_CELL) {
+			ObjectClass * quarry = dynamic_cast<ObjectClass *>(TarCom);
+			if (quarry != NULL && quarry->Is_Foot()) {
+				Cell now = quarry->Center_Coord().As_Cell();
+				if (ApproachTargetCell == Cell(0, 0)) {
+					ApproachTargetCell = now;
+					ApproachFrame = Frame;
+				} else {
+					int moved = std::max(abs(now.X - ApproachTargetCell.X), abs(now.Y - ApproachTargetCell.Y));
+					int away = Distance(TarCom) / CELL_LEPTON;
+					int allowed = std::clamp(away / 4, 2, 6);
+					if (moved >= allowed && Frame - ApproachFrame >= APPROACH_REPLAN_FRAMES) {
+						chase = true;
+					}
+				}
+			}
+		}
+
+		/*
+		 * Abandon chase (foot.h): only terrain that keeps every firing spot out of reach counts,
+		 * so a target that moves, flees, hides or is blocked by other units is never dropped here.
+		 */
+		if (inrange) {
+			ApproachUnreachableFrame = -1;
+		} else if (!flyer && !In_Air() && Rule->ApproachGiveUpFrames > 0) {
+			// A long gap since the last test means the chase was interrupted, so the time starts over.
+			bool fresh = (ApproachTarget != TarCom) || Frame - ApproachCheckFrame > std::max(Rule->ApproachGiveUpFrames, 4 * APPROACH_REPLAN_FRAMES);
+			if (fresh) {
+				ApproachTarget = TarCom;
+				ApproachUnreachableFrame = -1;
+			}
+			if (fresh || Frame - ApproachCheckFrame >= APPROACH_REPLAN_FRAMES || Frame < ApproachCheckFrame) {
+				ApproachCheckFrame = Frame;
+				if (Can_Reach_Fire_Position(primary)) {
+					ApproachUnreachableFrame = -1;
+				} else if (ApproachUnreachableFrame < 0 || ApproachUnreachableFrame > Frame) {
+					ApproachUnreachableFrame = Frame;
+				}
+			}
+			if (ApproachUnreachableFrame >= 0 && Rule->ApproachGiveUpFrames > 0 && Frame - ApproachUnreachableFrame >= Rule->ApproachGiveUpFrames) {
+				ObjectClass * quarry = dynamic_cast<ObjectClass *>(TarCom);
+				DebugString("[APPROACH] %s gives up on unreachable %s after %d frames\n", Class_Of()->Name(), quarry != NULL ? quarry->Class_Of()->Name() : "cell", Frame - ApproachUnreachableFrame);
+				UnreachableTarget = TarCom;
+				UnreachableFrame = Frame;
+				Restart_Approach();
+				Assign_Target(NULL);
+				Assign_Destination(NULL);
+				if (CurrentMission == MISSION_ATTACK || MissionQueue == MISSION_ATTACK) {
+					Assign_Mission(MISSION_GUARD);
+				}
+				return;
+			}
+		}
+
+		if ((NavCom == NULL || In_Air() || chase) && (!inrange || !IsLocked || checkbuild)) {
 
 			/*
 			 * If a queued route exists, then advance to the next location on it.
@@ -1198,6 +1779,9 @@ void FootClass::Approach_Target(void)
 			Coord trycoord;
 			Cell tcell = tcoord.As_Cell();
 			Cell trycell = tcell;
+
+			ApproachTargetCell = tcell;
+			ApproachFrame = Frame;
 
 			Dir256 dir = DirType().Direction(tcoord, Center_Coord()).As_Dir256();
 
@@ -1282,6 +1866,11 @@ void FootClass::Approach_Target(void)
 				Assign_Destination(&Map[trycell]);
 			} else if (TClass->IsHunterSeeker || (RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->IsVehicleThief)) {
 				Assign_Destination(TarCom);
+			} else if (chase) {
+				/*
+				 * No better spot turned up this time. Keep going to the one already
+				 * chosen rather than giving the target up; the next pass tries again.
+				 */
 			} else {
 				trycell = Map.Nearby_Location(trycell,
 					TClass->Speed,
@@ -1293,10 +1882,20 @@ void FootClass::Approach_Target(void)
 					true,
 					false,
 					false);
-				Assign_Target(NULL);
+				/*
+				**	A player's explicit attack order is never abandoned just because no firing
+				**	spot could be found right now (the target moved, or the way is long). The unit
+				**	closes in as best it can and tries again on the next pass.
+				*/
+				bool keep_order = Keeps_Player_Attack();
+				if (!keep_order) {
+					Assign_Target(NULL);
+				}
 
 				if (trycell != CELL_NONE) {
 					Assign_Destination(&Map[trycell]);
+				} else if (keep_order && TarCom != NULL && TarCom->RTTI != RTTI_CELL) {
+					Assign_Destination(TarCom);
 				} else {
 					Assign_Destination(NULL);
 				}
@@ -1326,6 +1925,29 @@ void FootClass::Approach_Target(void)
  *=============================================================================================*/
 int FootClass::Do_MISSION_GUARD_AREA(void)
 {
+	if (RTTI == RTTI_INFANTRY && AIOpportunity::Infantry_Ability((InfantryClass *)this)) {
+		return(1);
+	}
+
+	if (DefencePost != Cell(0, 0)) {
+		int const delay = DefenceResponse::Responder_AI(this);
+		if (delay > 0) {
+			return(delay);
+		}
+	}
+
+	if (EscortGroupFrame >= 0 && Rule->HealerEscort) {
+		int const delay = Escort_Group_AI();
+		if (delay > 0) {
+			return(delay);
+		}
+		EscortGroupFrame = -1;
+		EscortPost = Cell(0, 0);
+		Assign_Target(NULL);
+		Assign_Destination(NULL);
+		ArchiveTarget = &Map[PositionCoord.As_Cell()];
+	}
+
 	if (!House->Is_Human_Player()) {
 		/*
 		**	The navigation queue only needs to be processed if there is
@@ -1394,19 +2016,48 @@ int FootClass::Do_MISSION_GUARD_AREA(void)
 	*/
 	int maxrange = (int)(Threat_Range(1) * 0.75);
 
+	// Guarding an area on the King of the Hill hill holds the hill: the unit fights what is in
+	// weapon range of it, chases nothing off the hill, and returns to its post when off it.
+	bool holding = false;
+	if (ArchiveTarget != NULL && Team == NULL && RTTI != RTTI_AIRCRAFT && Is_Weapon_Equipped()) {
+		Cell here = PositionCoord.As_Cell();
+		Cell post = ArchiveTarget->Center_Coord().As_Cell();
+		if (GameModes::Is_On_Open_Hill(post) && GameModes::Is_On_Open_Hill(here)) {
+			IsHoldingHill = true;
+			HillPost = post;
+		}
+		holding = IsHoldingHill && GameModes::Is_On_Open_Hill(HillPost);
+		if (holding) {
+			bool const on_hill = GameModes::Is_On_Open_Hill(here);
+			bool const leaving = TarCom != NULL && NavCom != NULL && NavCom != &Map[HillPost] && !GameModes::Is_On_Open_Hill(NavCom->Center_Coord().As_Cell());
+			if ((!on_hill && (TarCom != NULL || (NavCom == NULL && !IsFiring))) || leaving) {
+				Assign_Target(NULL);
+				Assign_Destination(&Map[HillPost]);
+				return(Current_Mission_Control().Normal_Delay() + Random_Pick(1, 5));
+			}
+		}
+	}
+
 	if (ArchiveTarget != NULL) {
-		if (!IsFiring && NavCom == NULL && Distance(ArchiveTarget) > maxrange) {
+		if (!holding && !IsFiring && NavCom == NULL && Distance(ArchiveTarget) > maxrange) {
 			Assign_Target(NULL);
 			Assign_Destination(ArchiveTarget);
 		}
 
-		if (TarCom == NULL) {
+		if (TarCom == NULL && holding) {
+			Target_Something_Nearby(PositionCoord, THREAT_RANGE);
+			if (TarCom != NULL) {
+				return(1);
+			}
+			Random_Animate();
+		} else if (TarCom == NULL) {
 			Target_Something_Nearby(ArchiveTarget->Center_Coord(), THREAT_AREA);
 			if (TarCom != NULL) {
 				return(1);
 			}
 			Random_Animate();
 		} else {
+			Assign_Destination(NULL);
 			Approach_Target();
 		}
 	}
@@ -1693,7 +2344,7 @@ bool FootClass::Active_Click_With(ActionType action, ObjectClass * object, bool 
 				Coord coord = cell.As_Coord();
 				coord.Z = Map.Get_Height_GL(coord);
 				bool shrouded = Map.Is_Shrouded(coord);
-				bool forcemove = !is_waypoint && (Keyboard->Down(Options.KeyForceMove1) || Keyboard->Down(Options.KeyForceMove2));
+				bool forcemove = !is_waypoint && (Keyboard->Down(Options.KeyForceMove1) || Keyboard->Down(Options.KeyForceMove2) || Hud_Force_Move());
 
 				if (moveanywhere && action == ACTION_NOMOVE) {
 					Cell nearby = Map.Nearby_Location(cell, TClass->Speed, -1, mzone, Map[cell].IsUnderBridge, Point2D(1, 1), false, true, TClass->IsSubterranean && HeightAGL < 0, true);
@@ -1765,6 +2416,10 @@ bool FootClass::Active_Click_With(ActionType action, Cell const & cell, bool is_
 		case ACTION_PATROL_WAYPOINT:
 			if (Can_Player_Move()) {
 				Cell moveto = Move_Order(cell, false);
+				// An attack-move click (ordermode.h) with no cell to go to gives no order, as a move click does.
+				if (moveto == CELL_NONE && !is_waypoint && Order_Attack_Move()) {
+					return(false);
+				}
 				Player_Assign_Mission(MISSION_PATROL, NULL, &Map[moveto]);
 				break;
 			}
@@ -1805,7 +2460,12 @@ bool FootClass::Active_Click_With(ActionType action, Cell const & cell, bool is_
 		case ACTION_NOMOVE: {
 			Cell moveto = Move_Order(cell, false);
 			if (moveto != CELL_NONE) {
-				Player_Assign_Mission(MISSION_MOVE, NULL, &Map[moveto]);
+				// The reverse latch (ordermode.h) turns the move into a reverse order for the units that can take one.
+				if (!is_waypoint && Order_Reverse_Move() && Order_Can_Reverse(this)) {
+					Order_Send_Reverse(this, &Map[moveto]);
+				} else {
+					Player_Assign_Mission(MISSION_MOVE, NULL, &Map[moveto]);
+				}
 				break;
 			}
 		}
@@ -2142,7 +2802,7 @@ void FootClass::Per_Cell_Process(PCPType why)
  *=========================================================================*/
 void FootClass::Override_Mission(MissionType mission, AbstractClass * tarcom, AbstractClass * navcom)
 {
-	Sync_Record_Mission(*this, CurrentMission, mission, SYNC_MISSION_OVERRIDE, (unsigned)(uintptr_t)_ReturnAddress());
+	Sync_Record_Mission(*this, CurrentMission, mission, SYNC_MISSION_OVERRIDE, _ReturnAddress());
 
 	SuspendedNavCom = NavCom;
 	BASECLASS::Override_Mission(mission, tarcom, navcom);
@@ -2193,7 +2853,7 @@ bool FootClass::Restore_Mission(void)
  * HISTORY:                                                                                    *
  *   05/14/1995 JLB : Created.                                                                 *
  *=============================================================================================*/
-RadioMessageType FootClass::Receive_Message(RadioClass * from, RadioMessageType message, int & param)
+RadioMessageType FootClass::Receive_Message(RadioClass * from, RadioMessageType message, intptr_t & param)
 {
 	BuildingClass const * building = NULL;
 	ObjectClass *object = NULL;
@@ -2247,7 +2907,7 @@ RadioMessageType FootClass::Receive_Message(RadioClass * from, RadioMessageType 
 		**	then it doesn't need further movement instructions.
 		*/
 		case RADIO_NEED_TO_MOVE:
-			param = (int)NavCom;
+			param = (intptr_t)NavCom;
 			if (NavCom == NULL || !Locomotion->Is_Moving()) {
 				return(RADIO_ROGER);
 			}
@@ -2315,6 +2975,61 @@ int FootClass::Do_MISSION_ENTER(void)
 	**	is suitable.
 	*/
 	TechnoClass * contact = Contact_With_Whom();
+
+	/*
+	**	Garrisoning a civilian structure: no radio contact is involved. Keep walking into the
+	**	structure (InfantryClass::Per_Cell_Process performs the entry) for as long as it will
+	**	still take this soldier; otherwise give up and stand guard.
+	*/
+	if (contact == NULL && RTTI == RTTI_INFANTRY && NavCom != NULL && NavCom->RTTI == RTTI_BUILDING) {
+		BuildingClass * garrison = (BuildingClass *)NavCom;
+		if (garrison->Class->CanBeOccupied && (((InfantryClass *)this)->Class->IsOccupier || ((InfantryClass *)this)->Class->IsAssaulter)) {
+			if (garrison->Garrison_Entry_Type(this) == 0) {
+				/*
+				**	A friendly garrison that has simply filled up (the rest of the squad got
+				**	in first) leaves the overflow soldier waiting beside the structure rather
+				**	than wherever it happened to be when the last slot went.
+				*/
+				bool full = garrison->IsActive && garrison->Strength > 0 && House->Is_Ally(garrison) &&
+					garrison->Cargo.How_Many() >= garrison->Max_Occupants();
+				Assign_Destination(NULL);
+				Cell waitcell = CELL_NONE;
+				if (full) {
+					waitcell = Nearby_Location(garrison);
+				}
+				if (full && waitcell != CELL_NONE) {
+					Assign_Destination(&Map[waitcell]);
+					Assign_Mission(MISSION_MOVE);
+				} else {
+					Assign_Mission(MISSION_GUARD);
+				}
+				Commence();
+			} else if (!Locomotion->Is_Moving()) {
+				Assign_Destination(garrison);
+			}
+			return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
+		}
+	}
+
+	// Commandeering holds no radio contact, like a garrison: InfantryClass::Per_Cell_Process climbs in on arrival.
+	// A vehicle that may no longer be taken but has a seat for this soldier is left to the transport logic below.
+	if (contact == NULL && RTTI == RTTI_INFANTRY && NavCom != NULL && NavCom->RTTI == RTTI_UNIT && House->Is_Human_Player()
+		&& ((InfantryClass *)this)->Class->IsCommandeer && ((UnitClass *)NavCom)->Class->IsCommandeerable) {
+		UnitClass * vehicle = (UnitClass *)NavCom;
+		bool const can_take = vehicle->Can_Be_Commandeered_By((InfantryClass *)this);
+		bool const has_seat = vehicle->Class->Max_Passengers() > 0 && vehicle->House->Is_Ally(this);
+		if (can_take || !has_seat) {
+			if (!can_take) {
+				Assign_Destination(NULL);
+				Assign_Mission(MISSION_GUARD);
+				Commence();
+			} else if (!Locomotion->Is_Moving()) {
+				Assign_Destination(vehicle);
+			}
+			return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
+		}
+	}
+
 	if (contact == NULL) {
 		contact = Dynamic_Cast<TechnoClass *>(ArchiveTarget);
 	}
@@ -2379,6 +3094,14 @@ int FootClass::Do_MISSION_ENTER(void)
  *=============================================================================================*/
 void FootClass::Assign_Destination(AbstractClass * target, bool)
 {
+	/*
+	**	A reverse order ends with any other destination. Clearing the destination ends it too,
+	**	except while a blocker is fought (Override_Mission), so that the unit backs on afterwards.
+	*/
+	if (ReverseCell != NULL && target != ReverseCell && !(target == NULL && SuspendedMission != MISSION_NONE && SuspendedNavCom == ReverseCell)) {
+		ReverseCell = NULL;
+	}
+
 	NavCom = target;
 
 	if (NavCom != NULL) {
@@ -2550,7 +3273,18 @@ void FootClass::Death_Announcement(TechnoClass const * ) const
 {
 	if (IsOwnedByPlayer) {
 		LastRadarEventCell = Destination_Coord().As_Cell();
-		Speak(VOX_UNIT_LOST);
+		VoxType line = VOX_NONE;
+		if (RTTI == RTTI_UNIT) {
+			UnitTypeClass const * type = static_cast<UnitClass const *>(this)->Class;
+			if (type->IsToHarvest) {
+				line = VOX_HARVESTER_LOST;
+			} else if (Rule->Is_Base_Unit(type)) {
+				line = VOX_MCV_LOST;
+			}
+		} else if (RTTI == RTTI_INFANTRY && static_cast<InfantryClass const *>(this)->Class->IsEngineer) {
+			line = VOX_ENGINEER_LOST;
+		}
+		Speak(Extended_Voice_Or(line, VOX_UNIT_LOST));
 	}
 }
 
@@ -2583,6 +3317,10 @@ AbstractClass * FootClass::Greatest_Threat(ThreatType method, Coord const & coor
 		method = ThreatType(method | THREAT_RANGE);
 	}
 
+	if (!Stance::Acquires_Targets(Stance)) {
+		return(NULL);
+	}
+
 	/*
 	**	If this object can cloak, then it won't select a target automatically.
 	*/
@@ -2592,6 +3330,14 @@ AbstractClass * FootClass::Greatest_Threat(ThreatType method, Coord const & coor
 
 	if (!(method & (THREAT_INFANTRY|THREAT_VEHICLES|THREAT_BUILDINGS|THREAT_TIBERIUM|THREAT_CIVILIANS|THREAT_POWER|THREAT_FACTORIES|THREAT_BASE_DEFENSE))) {
 		method = ThreatType(method | THREAT_GROUND);
+
+		/*
+		**	Air-to-air combat: an aircraft whose weapon can hit flying targets (Orca Fighter,
+		**	Harpy) also considers enemy aircraft on a general threat scan.
+		*/
+		if (RTTI == RTTI_AIRCRAFT && ((AircraftClass const *)this)->Can_Engage_Air()) {
+			method = ThreatType(method | THREAT_AIR);
+		}
 	}
 
 	/*
@@ -2655,6 +3401,14 @@ void FootClass::Detach(AbstractClass const * target, bool all)
 
 	if (SuspendedNavCom == target) {
 		SuspendedNavCom = NULL;
+	}
+
+	if (all && ApproachTarget == target) {
+		ApproachTarget = nullptr;
+	}
+
+	if (all && UnreachableTarget == target) {
+		UnreachableTarget = nullptr;
 	}
 
 	/*
@@ -2843,7 +3597,8 @@ bool FootClass::Can_Demolish(void) const
 			if (In_Radio_Contact() &&
 				Contact_With_Whom()->RTTI == RTTI_BUILDING &&
 				((BuildingClass *)Contact_With_Whom())->Class->IsCanUnitRepair &&
-				Distance(Contact_With_Whom()->Center_Coord()) < CELL_LEPTON / 2) {
+				Distance(Contact_With_Whom()->Center_Coord()) < CELL_LEPTON / 2 &&
+				(RTTI != RTTI_UNIT || ((UnitClass const *)this)->CommandeeredFrom == HOUSE_NONE)) {
 
 				return(true);
 			}
@@ -2874,6 +3629,11 @@ bool FootClass::Can_Demolish(void) const
  *=============================================================================================*/
 void FootClass::Sell_Back(int control)
 {
+	// A commandeered vehicle is on loan from the house it goes back to, so its holder cannot sell it.
+	if (RTTI == RTTI_UNIT && ((UnitClass *)this)->CommandeeredFrom != HOUSE_NONE) {
+		return;
+	}
+
 	if (control != 0) {
 		if (House->Is_Player_Control()) {
 			Speak(VOX_UNIT_SOLD);
@@ -3193,6 +3953,15 @@ int FootClass::Do_MISSION_RETREAT(void)
 		TRAVELLING
 	};
 
+	// An emptied support power drop vehicle that tunnels burrows where it stands and is removed.
+	if (RTTI == RTTI_UNIT && TClass->MZone == MZONE_SUBTERANNEAN && SuperClass::Is_Support_Loaner(this) && !Cargo.Is_Something_Attached()) {
+		Sound_Effect(Rule->DigSound, Center_Coord());
+		new AnimClass(Rule->Dig, Center_Coord());
+		Stun();
+		Delete_Me();
+		return(1);
+	}
+
 	switch (Status) {
 
 		/*
@@ -3244,8 +4013,8 @@ int FootClass::Do_MISSION_RETREAT(void)
 
 /// <summary>
 /// Determines the visual character of this object.
-/// The locomotor gets first say, so that a submerging or burrowing locomotion can hide the
-/// object. Failing that, the normal cloaking rules decide the matter.
+/// The locomotor can fade or hide a burrowing object. A stealth hide from either
+/// the locomotor or the cloak rules wins, so a ripple cannot betray a hidden object.
 /// </summary>
 /// <param name="raw">Should the check be based on the unmodified cloak condition?</param>
 /// <returns>Returns with the visual character to use when displaying this object.</returns>
@@ -3256,11 +4025,15 @@ VisualType FootClass::Visual_Character(bool raw, HouseClass const * house) const
 	if (Locomotion != NULL) {
 		visual = Locomotion->Visual_Character(raw);
 	}
-	if (visual == VISUAL_NORMAL) {
-		visual = BASECLASS::Visual_Character(raw, house);
+	VisualType cloak = BASECLASS::Visual_Character(raw, house);
+	if (cloak == VISUAL_HIDDEN || visual == VISUAL_HIDDEN) {
+		return(VISUAL_HIDDEN);
+	}
+	if (visual != VISUAL_NORMAL) {
+		return(visual);
 	}
 
-	return(visual);
+	return(cloak);
 }
 
 
@@ -3308,7 +4081,16 @@ void FootClass::AI(void)
 				return;
 			}
 			if (Locomotion->Is_Moving_Now() && (Frame % TClass->WalkRate) == 0) {
-				TotalFramesWalked++;
+				/*
+				**	A reversing walker runs its cycle backwards from the frame it shows, so the legs never jump
+				**	when reversing starts or ends, and at ReverseSpeed of the beats, so the feet keep pace with
+				**	the ground. The counter is read only by drawing and sound and may go below zero.
+				*/
+				if (!IsReverseDriving) {
+					TotalFramesWalked++;
+				} else if (ReverseMove::Walk_Beat_Steps(Frame / TClass->WalkRate, Rule->ReverseSpeed)) {
+					TotalFramesWalked--;
+				}
 			}
 		}
 
@@ -3436,8 +4218,14 @@ int FootClass::Current_Speed(void)
 		speed *= (1 + Rule->VeteranSpeed);
 	}
 	speed *= Speed;
+	if (IsReverseDriving) {
+		speed *= Rule->ReverseSpeed;
+	}
 	if (RTTI == RTTI_UNIT && ((UnitClass *)this)->Flagged != HOUSE_NONE) {
 		speed /= 2;
+	}
+	if (Tacitus::Is_Carrier(this)) {
+		speed = Tacitus::Carrier_Speed(speed);
 	}
 	return(speed);
 }
@@ -3482,6 +4270,11 @@ bool FootClass::Limbo(void)
 		if (Locomotion != NULL) {
 			Locomotion->Mark_All_Occupation_Bits(0);
 		}
+
+		// A unit carried away by a transport would otherwise walk back to its hill post when set down.
+		IsHoldingHill = false;
+		ReverseCell = NULL;
+		IsReverseDriving = false;
 	}
 	return(BASECLASS::Limbo());
 }
@@ -3555,6 +4348,55 @@ void FootClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsOccupyingCell);
 	stream.Serialize(IsToPathAroundBlockage);
 	stream.Serialize(IsDroppedFromTeam);
+	if (stream.Version() >= 0x000207) {
+		stream.Serialize(IsHoldingHill);
+		stream.Serialize(HillPost);
+	} else if (stream.Is_Loading()) {
+		IsHoldingHill = false;
+		HillPost = Cell(0, 0);
+	}
+	if (stream.Version() >= 0x000210) {
+		stream.Serialize(ApproachTarget);
+		stream.Serialize(ApproachUnreachableFrame);
+		stream.Serialize(ApproachCheckFrame);
+		stream.Serialize(UnreachableTarget);
+		stream.Serialize(UnreachableFrame);
+	} else if (stream.Is_Loading()) {
+		ApproachTarget = nullptr;
+		ApproachUnreachableFrame = -1;
+		ApproachCheckFrame = 0;
+		UnreachableTarget = nullptr;
+		UnreachableFrame = 0;
+	}
+	if (stream.Version() >= 0x000211) {
+		stream.Serialize(AttackOrderFrame);
+		stream.Serialize(EscortGroupFrame);
+		stream.Serialize(EscortPost);
+	} else if (stream.Is_Loading()) {
+		AttackOrderFrame = -1;
+		EscortGroupFrame = -1;
+		EscortPost = Cell(0, 0);
+	}
+	if (stream.Version() >= 0x000218) {
+		stream.Serialize(ReverseCell);
+		stream.Serialize(IsReverseDriving);
+	} else if (stream.Is_Loading()) {
+		ReverseCell = nullptr;
+		IsReverseDriving = false;
+	}
+	if (stream.Version() >= 0x00022D) {
+		stream.Serialize(DefencePost);
+	} else if (stream.Is_Loading()) {
+		DefencePost = Cell(0, 0);
+	}
+	if (stream.Version() >= SaveStamps::Unit_Stances) {
+		stream.Serialize(Stance);
+		if (stream.Is_Loading() && !Stance::Is_Valid(Stance)) {
+			Stance = STANCE_GUARD;
+		}
+	} else if (stream.Is_Loading()) {
+		Stance = STANCE_GUARD;
+	}
 }
 
 
@@ -3685,6 +4527,19 @@ void FootClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsScattering);
 	crc(IsIdle);
 	crc(IonBlastYDrawOffset);
+	crc(IsHoldingHill);
+	crc(ApproachUnreachableFrame);
+	crc(AttackOrderFrame);
+	crc(EscortGroupFrame);
+
+	// Added only while set, so a unit that never reverses leaves the check as it was.
+	if (ReverseCell != NULL) crc(ReverseCell->Fetch_ID());
+	if (IsReverseDriving) crc(IsReverseDriving);
+	if (DefencePost != Cell(0, 0)) {
+		crc(DefencePost.X);
+		crc(DefencePost.Y);
+	}
+	if (Stance != STANCE_GUARD) crc((int)Stance);
 }
 
 
@@ -3799,7 +4654,7 @@ void FootClass::Draw_Action_Line(void) const
 		return;
 	}
 
-	bool queueing = Keyboard->Down(Options.KeyQueueMove1) || Keyboard->Down(Options.KeyQueueMove2);
+	bool queueing = Keyboard->Down(Options.KeyQueueMove1) || Keyboard->Down(Options.KeyQueueMove2) || Hud_Queue_Move();
 	if (!UIControls.IsAlwaysShowActionLines && ActionLineTimer.Value() <= 0 && !queueing) {
 		return;
 	}
@@ -4126,11 +4981,108 @@ bool FootClass::Goto_Tiberium(int rad, bool allow_weighted)
 }
 
 
+static Cell Harvest_Home_Cell(FootClass const * foot)
+{
+	if (foot->RTTI != RTTI_UNIT) {
+		return(CELL_NONE);
+	}
+
+	UnitClass const * unit = (UnitClass const *)foot;
+	BuildingClass * best = NULL;
+	int bestdist = -1;
+
+	for (int d = 0; d < unit->Class->Dock.Count(); d++) {
+		BuildingTypeClass const * dtype = unit->Class->Dock[d];
+		if (dtype == NULL || foot->House->BQuantity.Value(dtype->HeapID) == 0) {
+			continue;
+		}
+
+		for (int i = 0; i < Buildings.Count(); i++) {
+			BuildingClass * building = Buildings[i];
+			if (building == NULL || building->IsInLimbo || building->House != foot->House || building->Class != dtype) {
+				continue;
+			}
+
+			int dist = foot->Relative_Distance(building);
+			if (bestdist == -1 || dist < bestdist) {
+				best = building;
+				bestdist = dist;
+			}
+		}
+	}
+
+	if (best == NULL) {
+		return(CELL_NONE);
+	}
+
+	return(best->Center_Coord().As_Cell());
+}
+
+
+static bool Harvest_Cell_Better(Cell const & cell, int score, Cell const & best, int bestscore)
+{
+	if (best == CELL_NONE) {
+		return(true);
+	}
+	if (score < bestscore) {
+		return(true);
+	}
+	if (score == bestscore && Map[cell].Tiberium_Value() > Map[best].Tiberium_Value()) {
+		return(true);
+	}
+	return(false);
+}
+
+
+/*
+**	Tuning of the Red Alert 2 style harvester search.
+**	HARVEST_VALUE_RADIUS  -- "reasonable range" (cells) around the field/harvester and the
+**	                         refinery within which fields are compared by value.
+**	HARVEST_FIELD_RADIUS_MIN -- smallest radius (cells) that counts as "the same field".
+**	HARVEST_WORK_COST     -- time spent harvesting a load, in tenths of a cell of driving.
+*/
+enum {
+	HARVEST_VALUE_RADIUS = 24,
+	HARVEST_FIELD_RADIUS_MIN = 4,
+	HARVEST_WORK_COST = 300
+};
+
+
 /// <summary>
-/// Finds the most valuable Tiberium patch within reach.
-/// This routine is used by the harvest mission to pick somewhere to go. A computer
-/// controlled harvester in a skirmish or multiplayer game defers to the weighted search
-/// instead, so that the house's harvesters do not all pile onto one patch.
+/// Approximates the driving distance between two cells in tenths of a cell.
+/// Straight steps cost ten and diagonal steps fourteen, which is the usual octile estimate of
+/// a grid path. Only integer arithmetic is used, so every peer computes the same value.
+/// </summary>
+static int Harvest_Path_Estimate(Cell const & from, Cell const & to)
+{
+	int dx = std::abs((int)from.X - (int)to.X);
+	int dy = std::abs((int)from.Y - (int)to.Y);
+	int lo = std::min(dx, dy);
+	int hi = std::max(dx, dy);
+	return((hi - lo) * 10 + lo * 14);
+}
+
+
+/// <summary>
+/// Rates a Tiberium cell for the Red Alert 2 style search; lower is better.
+/// The distance from the harvester dominates. The distance from the refinery is a quarter
+/// weight tie breaker, so of two equally near cells the one on the way home is chosen.
+/// </summary>
+static int Harvest_Seek_Score(Cell const & cell, Cell const & center, Cell const & home)
+{
+	int score = Harvest_Path_Estimate(cell, center) * 4;
+	if (home != CELL_NONE) {
+		score += Harvest_Path_Estimate(cell, home);
+	}
+	return(score);
+}
+
+
+/// <summary>
+/// Finds a Tiberium cell for the harvest mission to head to.
+/// With [General] HarvesterAutoSeek=no this is the original search: a computer harvester outside the
+/// campaign takes the weighted pick, and every other searcher the richest cell of the nearest ring
+/// holding Tiberium. With it on, the reachable Tiberium nearest the harvester wins.
 /// </summary>
 /// <param name="rad">The limit of the search, expressed in cells from this object.</param>
 /// <param name="allow_weighted">Is the weighted search allowed to be used?</param>
@@ -4138,72 +5090,112 @@ bool FootClass::Goto_Tiberium(int rad, bool allow_weighted)
 /// returned.</returns>
 Cell FootClass::Search_For_Tiberium(int rad, bool allow_weighted)
 {
-	Cell bestcell = CELL_NONE;
+	if (!Rule->IsHarvesterAutoSeek) {
+		Cell bestcell = CELL_NONE;
 
-	if (!House->Is_Human_Player() && RTTI == RTTI_UNIT && ((UnitClass *)this)->Class->IsToHarvest && allow_weighted && Session.Type != GAME_NORMAL) {
-		return(Search_For_Tiberium_Weighted(rad));
+		if (!House->Is_Human_Player() && RTTI == RTTI_UNIT && ((UnitClass *)this)->Class->IsToHarvest && allow_weighted && Session.Type != GAME_NORMAL) {
+			return(Search_For_Tiberium_Weighted(rad));
+		}
+
+		Cell center = Center_Coord().As_Cell();
+		if (Map[center].Land_Type() == LAND_TIBERIUM) {
+			return(center);
+		} else {
+
+			/*
+			**	Perform a ring search outward from the center.
+			*/
+			Cell cell(0,0);
+			int bestvalue = -1;
+			for (int radius = 1; radius < rad; radius++) {
+				for (int x = -radius; x <= radius; x++) {
+					cell = center + Cell(x, -radius);
+					if (Tiberium_Check(cell)) {
+						int value = Map[cell].Tiberium_Value();
+						if (value > bestvalue) {
+							bestvalue = value;
+							bestcell = cell;
+						}
+					}
+
+					cell = center + Cell(x, +radius);
+					if (Tiberium_Check(cell)) {
+						int value = Map[cell].Tiberium_Value();
+						if (value > bestvalue) {
+							bestvalue = value;
+							bestcell = cell;
+						}
+					}
+
+					cell = center + Cell(-radius, x);
+					if (Tiberium_Check(cell)) {
+						int value = Map[cell].Tiberium_Value();
+						if (value > bestvalue) {
+							bestvalue = value;
+							bestcell = cell;
+						}
+					}
+
+					cell = center + Cell(+radius, x);
+					if (Tiberium_Check(cell)) {
+						int value = Map[cell].Tiberium_Value();
+						if (value > bestvalue) {
+							bestvalue = value;
+							bestcell = cell;
+						}
+					}
+				}
+				if (bestvalue != -1) break;
+			}
+		}
+		return(bestcell);
 	}
 
 	Cell center = Center_Coord().As_Cell();
 	if (Map[center].Land_Type() == LAND_TIBERIUM) {
 		return(center);
-	} else {
+	}
 
-		/*
-		**	Perform a ring search outward from the center.
-		*/
-		Cell cell(0,0);
-		int bestvalue = -1;
-		for (int radius = 1; radius < rad; radius++) {
-			for (int x = -radius; x <= radius; x++) {
-				cell = center + Cell(x, -radius);
-				if (Tiberium_Check(cell)) {
-					int value = Map[cell].Tiberium_Value();
-					if (value > bestvalue) {
-						bestvalue = value;
-						bestcell = cell;
-					}
-				}
+	Cell home = Harvest_Home_Cell(this);
 
-				cell = center + Cell(x, +radius);
-				if (Tiberium_Check(cell)) {
-					int value = Map[cell].Tiberium_Value();
-					if (value > bestvalue) {
-						bestvalue = value;
-						bestcell = cell;
-					}
-				}
-
-				cell = center + Cell(-radius, x);
-				if (Tiberium_Check(cell)) {
-					int value = Map[cell].Tiberium_Value();
-					if (value > bestvalue) {
-						bestvalue = value;
-						bestcell = cell;
-					}
-				}
-
-				cell = center + Cell(+radius, x);
-				if (Tiberium_Check(cell)) {
-					int value = Map[cell].Tiberium_Value();
-					if (value > bestvalue) {
-						bestvalue = value;
-						bestcell = cell;
-					}
-				}
+	/*
+	 * Red Alert 2 style: the reachable Tiberium nearest the harvester itself wins, with only
+	 * a light pull toward the refinery to break near ties. Working outward from where the
+	 * harvester stands keeps it on the field it is already mining.
+	 */
+	Cell best = CELL_NONE;
+	int bestscore = 0;
+	for (int y = 1 - rad; y < rad; y++) {
+		for (int x = 1 - rad; x < rad; x++) {
+			if (x == 0 && y == 0) {
+				continue;
 			}
-			if (bestvalue != -1) break;
+			Cell cell = center + Cell(x, y);
+			if (!Map.In_Local_Radar(cell) || Map[cell].Land_Type() != LAND_TIBERIUM) {
+				continue;
+			}
+			int score = Harvest_Seek_Score(cell, center, home);
+			if (best != CELL_NONE && score > bestscore) {
+				continue;
+			}
+			if (!Tiberium_Check(cell)) {
+				continue;
+			}
+			if (Harvest_Cell_Better(cell, score, best, bestscore)) {
+				best = cell;
+				bestscore = score;
+			}
 		}
 	}
-	return(bestcell);
+	return(best);
 }
 
 
 /// <summary>
 /// Finds a Tiberium patch, weighted by richness and by distance.
 /// This routine picks at random from the reachable patches, favoring the rich ones close to
-/// home. It is used in place of the plain search so that a house's harvesters spread out
-/// across the field instead of all converging on the same patch.
+/// home, so that a house's harvesters spread out across the field. It draws one scenario
+/// random number.
 /// </summary>
 /// <param name="rad">The limit of the search, expressed in cells from this object.</param>
 /// <returns>Returns with the cell of the Tiberium chosen. Otherwise, CELL_NONE is
@@ -4309,6 +5301,326 @@ Cell FootClass::Search_For_Tiberium_Weighted(int rad)
 		return(cellptr->Fetch_CellID());
 	}
 	return(CELL_NONE);
+}
+
+
+/// <summary>
+/// Finds the best reachable Tiberium cell anywhere on the playable map.
+/// This is the last resort of the Red Alert 2 style search, used once the nearby fields have
+/// run dry, so that a harvester never sits idle while Tiberium remains somewhere it can drive
+/// to. The cells are visited in the map's fixed iteration order and scored exactly as in
+/// Search_For_Tiberium.
+/// </summary>
+/// <returns>Returns with the cell of the Tiberium found. Otherwise, CELL_NONE is returned.</returns>
+Cell FootClass::Search_For_Tiberium_Anywhere(void)
+{
+	Cell center = Center_Coord().As_Cell();
+	if (Map[center].Land_Type() == LAND_TIBERIUM) {
+		return(center);
+	}
+
+	Cell home = Harvest_Home_Cell(this);
+	Cell best = CELL_NONE;
+	int bestscore = 0;
+
+	Map.Reset_Local_Iterator();
+	for (CellClass * cellptr = Map.Local_Iterate(); cellptr != NULL; cellptr = Map.Local_Iterate()) {
+		if (cellptr->Land_Type() != LAND_TIBERIUM) {
+			continue;
+		}
+		Cell cell = cellptr->CellID;
+		int score = Harvest_Seek_Score(cell, center, home);
+		if (best != CELL_NONE && score > bestscore) {
+			continue;
+		}
+		if (!Tiberium_Check(cell)) {
+			continue;
+		}
+		if (Harvest_Cell_Better(cell, score, best, bestscore)) {
+			best = cell;
+			bestscore = score;
+		}
+	}
+	return(best);
+}
+
+
+/// <summary>
+/// Searches for Tiberium in progressively wider rings.
+/// The near scan is tried first, then the given radius, and finally (when auto seek is on)
+/// the whole map. Without auto seek this is the same as Search_For_Tiberium.
+/// </summary>
+/// <param name="rad">The radius, in cells, of the second (far) scan.</param>
+/// <returns>Returns with the cell of the Tiberium found. Otherwise, CELL_NONE is returned.</returns>
+Cell FootClass::Search_For_Tiberium_Progressive(int rad)
+{
+	if (!Rule->IsHarvesterAutoSeek) {
+		return(Search_For_Tiberium(rad));
+	}
+
+	int nearrad = Rule->TiberiumShortScan / CELL_LEPTON_W;
+	if (nearrad < HARVEST_FIELD_RADIUS_MIN) {
+		nearrad = HARVEST_FIELD_RADIUS_MIN;
+	}
+
+	/*
+	**	Field memory: keep working the remembered field until it is spent.
+	*/
+	Cell field = CELL_NONE;
+	UnitClass * unit = (RTTI == RTTI_UNIT) ? (UnitClass *)this : NULL;
+	if (unit != NULL && unit->Has_Field_Memory()) {
+		field = unit->Get_Harvest_Field();
+		if (field != CELL_NONE) {
+			Cell cell = Search_For_Tiberium_Field(field, nearrad);
+			if (cell != CELL_NONE) {
+				return(cell);
+			}
+
+			/*
+			**	The remembered field is spent (or unreachable): forget it. A new one is
+			**	chosen below, searching outward from where the old one was.
+			*/
+			unit->Set_Harvest_Field(CELL_NONE);
+		}
+	}
+
+	/*
+	**	No (live) field: if standing on or right beside Tiberium, that is the field.
+	*/
+	Cell center = Center_Coord().As_Cell();
+	Cell cell = CELL_NONE;
+	if (field == CELL_NONE) {
+		cell = Search_For_Tiberium_Field(center, 1);
+	}
+
+	/*
+	**	Choose a new field by value against distance within a reasonable range of the old
+	**	field (or the harvester) and its refinery; only then look further afield.
+	*/
+	if (cell == CELL_NONE) {
+		int valuerad = std::min(rad, (int)HARVEST_VALUE_RADIUS);
+		if (valuerad < nearrad) {
+			valuerad = nearrad;
+		}
+		cell = Search_For_Tiberium_Valued(field != CELL_NONE ? field : center, valuerad);
+	}
+	if (cell == CELL_NONE && field != CELL_NONE) {
+		cell = Search_For_Tiberium_Valued(center, std::min(rad, (int)HARVEST_VALUE_RADIUS));
+	}
+	if (cell == CELL_NONE) {
+		cell = Search_For_Tiberium(rad);
+	}
+	if (cell == CELL_NONE) {
+		cell = Search_For_Tiberium_Anywhere();
+	}
+	return(cell);
+}
+
+
+/// <summary>
+/// Total Tiberium value of the 3x3 block centred on a cell: the credit value of the
+/// Tiberium type (Riparius, Vinifera, ...) times its density, summed. This is how rich the
+/// field is right there. Integer only.
+/// </summary>
+static int Harvest_Field_Value(Cell const & cell)
+{
+	int value = 0;
+	for (int dy = -1; dy <= 1; dy++) {
+		for (int dx = -1; dx <= 1; dx++) {
+			Cell c = cell + Cell(dx, dy);
+			if (Map.In_Local_Radar(c)) {
+				value += Map[c].Tiberium_Value();
+			}
+		}
+	}
+	return(value);
+}
+
+
+/// <summary>
+/// Rates a Tiberium cell by trip cost per credit; lower is better. The trip is the drive
+/// there plus a round trip to the refinery plus a fixed allowance for harvesting, all in
+/// tenths of a cell, and it is divided by the value of the field there. So a field of blue
+/// Vinifera is worth a longer drive than one of green Riparius. Integer only.
+/// </summary>
+static int Harvest_Value_Score(Cell const & cell, Cell const & from, Cell const & home, int walk_from = -1, int walk_home = -1)
+{
+	/*
+	**	The straight line (octile) estimate is used unless the caller measured the real
+	**	driving distance, which can be far longer when cliffs or water lie between.
+	*/
+	int leg_from = Harvest_Path_Estimate(cell, from);
+	if (walk_from > leg_from) {
+		leg_from = walk_from;
+	}
+	int trip = leg_from;
+	if (home != CELL_NONE) {
+		int leg_home = Harvest_Path_Estimate(cell, home);
+		if (walk_home > leg_home) {
+			leg_home = walk_home;
+		}
+		trip += 2 * leg_home;
+	} else {
+		trip += trip;
+	}
+	trip += HARVEST_WORK_COST;
+
+	int value = Harvest_Field_Value(cell);
+	if (value < 1) {
+		value = 1;
+	}
+	long long score = ((long long)trip << 12) / value;
+	if (score > 0x3FFFFFFF) {
+		score = 0x3FFFFFFF;
+	}
+	return((int)score);
+}
+
+
+/// <summary>
+/// Strict ordering for the valued searches: lower score wins, then the lower cell number,
+/// so that the result does not depend on the order in which the cells were visited.
+/// </summary>
+static bool Harvest_Value_Better(Cell const & cell, int score, Cell const & best, int bestscore)
+{
+	if (best == CELL_NONE) {
+		return(true);
+	}
+	if (score != bestscore) {
+		return(score < bestscore);
+	}
+	int a = (int)cell.X + (int)cell.Y * MAP_CELL_H;
+	int b = (int)best.X + (int)best.Y * MAP_CELL_H;
+	return(a < b);
+}
+
+
+/// <summary>
+/// Considers one candidate cell for a valued search.
+/// </summary>
+static void Harvest_Value_Consider(FootClass * foot, Cell cell, Cell const & from, Cell const & home, Cell & best, int & bestscore)
+{
+	if (!Map.In_Local_Radar(cell) || Map[cell].Land_Type() != LAND_TIBERIUM) {
+		return;
+	}
+	int score = Harvest_Value_Score(cell, from, home);
+	if (best != CELL_NONE && !Harvest_Value_Better(cell, score, best, bestscore)) {
+		return;
+	}
+	if (!foot->Tiberium_Check(cell)) {
+		return;
+	}
+
+	/*
+	**	Account for the real distance across the map: the straight line score above is a
+	**	lower bound, so only a candidate that survived it is worth measuring. A field that
+	**	is radially near but a long drive around an obstacle loses to a handier one.
+	*/
+	if (from != cell) {
+		int walk_from = Search.Test_Cell_Walk(from, cell, foot, Map[from].IsUnderBridge, Map[cell].IsUnderBridge, MZONE_NONE);
+		if (walk_from == INT_MAX) {
+			return;
+		}
+		int walk_home = -1;
+		if (home != CELL_NONE) {
+			walk_home = Search.Test_Cell_Walk(cell, home, foot, Map[cell].IsUnderBridge, Map[home].IsUnderBridge, MZONE_NONE);
+			walk_home = (walk_home == INT_MAX) ? -1 : walk_home * 10;
+		}
+		score = Harvest_Value_Score(cell, from, home, walk_from * 10, walk_home);
+		if (best != CELL_NONE && !Harvest_Value_Better(cell, score, best, bestscore)) {
+			return;
+		}
+	}
+	best = cell;
+	bestscore = score;
+}
+
+
+/// <summary>
+/// Finds the best reachable Tiberium by value against distance (Harvest_Value_Score) within
+/// rad cells of the origin given, and also within rad cells of the harvester's refinery.
+/// </summary>
+/// <returns>Returns with the cell of the Tiberium chosen. Otherwise, CELL_NONE.</returns>
+Cell FootClass::Search_For_Tiberium_Valued(Cell const & origin, int rad)
+{
+	if (origin == CELL_NONE || rad <= 0) {
+		return(CELL_NONE);
+	}
+
+	Cell from = Center_Coord().As_Cell();
+	Cell home = Harvest_Home_Cell(this);
+	Cell best = CELL_NONE;
+	int bestscore = 0;
+
+	for (int y = -rad; y <= rad; y++) {
+		for (int x = -rad; x <= rad; x++) {
+			Harvest_Value_Consider(this, origin + Cell(x, y), from, home, best, bestscore);
+		}
+	}
+
+	if (home != CELL_NONE) {
+		for (int y = -rad; y <= rad; y++) {
+			for (int x = -rad; x <= rad; x++) {
+				Cell cell = home + Cell(x, y);
+				if (std::abs((int)cell.X - (int)origin.X) <= rad && std::abs((int)cell.Y - (int)origin.Y) <= rad) {
+					continue;
+				}
+				Harvest_Value_Consider(this, cell, from, home, best, bestscore);
+			}
+		}
+	}
+	return(best);
+}
+
+
+/// <summary>
+/// Finds the next cell to work in the field around the given cell: reachable Tiberium within
+/// rad cells of it, the richest and handiest first (Harvest_Value_Score).
+/// </summary>
+/// <returns>Returns with the cell of the Tiberium chosen. Otherwise, CELL_NONE (the field is
+/// spent).</returns>
+Cell FootClass::Search_For_Tiberium_Field(Cell const & field, int rad)
+{
+	if (field == CELL_NONE || rad < 0) {
+		return(CELL_NONE);
+	}
+
+	Cell from = Center_Coord().As_Cell();
+	if (Map.In_Local_Radar(from) && Map[from].Land_Type() == LAND_TIBERIUM &&
+		std::abs((int)from.X - (int)field.X) <= rad && std::abs((int)from.Y - (int)field.Y) <= rad) {
+		return(from);
+	}
+
+	/*
+	**	Inside a field the next cell is simply the nearest one (refinery side breaking ties).
+	**	Scoring by the richness of the surrounding 3x3 block here made the harvester skip
+	**	every cell next to one it had just mined, since that cell's block had just lost value,
+	**	and so it worked the field in a checkerboard.
+	*/
+	Cell home = Harvest_Home_Cell(this);
+	Cell best = CELL_NONE;
+	int bestscore = 0;
+	for (int y = -rad; y <= rad; y++) {
+		for (int x = -rad; x <= rad; x++) {
+			Cell cell = field + Cell(x, y);
+			if (!Map.In_Local_Radar(cell) || Map[cell].Land_Type() != LAND_TIBERIUM) {
+				continue;
+			}
+			int score = Harvest_Seek_Score(cell, from, home);
+			if (best != CELL_NONE && !Harvest_Value_Better(cell, score, best, bestscore)) {
+				continue;
+			}
+			if (!Tiberium_Check(cell)) {
+				continue;
+			}
+			if (from != cell && Search.Test_Cell_Walk(from, cell, this, Map[from].IsUnderBridge, Map[cell].IsUnderBridge, MZONE_NONE) == INT_MAX) {
+				continue;
+			}
+			best = cell;
+			bestscore = score;
+		}
+	}
+	return(best);
 }
 
 
@@ -4551,7 +5863,9 @@ ActionType FootClass::What_Action(ObjectClass const * target, bool disallow_forc
 		coord.Z += BRIDGE_LEPTON_HEIGHT;
 	}
 
-	if (Map.Is_Shrouded(coord) && action != ACTION_NONE && Session.Type == GAME_NORMAL) {
+	// The apparent lookup: a target drawn as revealed on raised ground at the top edge, whose own
+	// shroud flag the height-aware reveal never sets, can still be attacked (campaign only).
+	if (Map.Is_Shrouded_Apparent(coord) && action != ACTION_NONE && Session.Type == GAME_NORMAL) {
 		if (TClass->IsMoveToShroud) {
 			action = ACTION_MOVE;
 		} else {

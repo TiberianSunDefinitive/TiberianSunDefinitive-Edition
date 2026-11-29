@@ -60,13 +60,18 @@
 #include "_map.h"
 #include "_rules.h"
 #include "anim.h"
+#include "bgfxbackend.h"
 #include "cell.h"
+#include "drivestop.h"
+#include "rulegate.h"
+#include "reversemove.h"
 #include "foot.h"
 #include "globals.h"
 #include "house.h"
 #include "infantry.h"
 #include "inline.h"
 #include "overtype.h"
+#include "partsys.h"
 #include "rules.h"
 #include "savestream.h"
 #include "tube.h"
@@ -457,7 +462,17 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Stop_Moving(void)
 		}
 	}
 
-	TargetSpeed = TargetSpeed < _deaccel ? TargetSpeed : _deaccel;
+	/*
+	**	Phobos InstantStraightTrackStop: on a straight track the vehicle finishes the track at
+	**	the speed it holds and halts dead on the head-to cell (While_Moving zeroes the speed
+	**	there) instead of crawling. The vehicle is never moved here: setting its position to the
+	**	head-to cell made a stop or deploy order given mid-move skip it up to a cell per order.
+	*/
+	int tracknum = 0;
+	if (TrackNumber != -1) {
+		tracknum = IsOnShortTrack ? TrackControl[TrackNumber].StartTrack : TrackControl[TrackNumber].Track;
+	}
+	TargetSpeed = DriveStop::Target_Speed(Rule->InstantStraightTrackStop, tracknum, TargetSpeed, _deaccel);
 	DestinationCoord = COORD_NONE;
 }
 
@@ -586,7 +601,36 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Unlimbo(void)
  *=============================================================================================*/
 boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 {
+	// Ending a piggyback during the move releases the unit's reference to this driver, so hold one until Process returns.
+	LocomotorHold hold(this);
+
 	Set_Slope(LinkedTo->Get_Cell_Ptr()->Ramp);
+
+	/*
+	**	Per-tick destination re-evaluation (ContinuousDestinationCheck):
+	**	If Rule->ContinuousDestinationCheck is active and target coord moves, dynamically adjust the head-to path.
+	*/
+	/*
+	**	Only the movement order (NavCom) is followed. An attacking unit with no NavCom is in
+	**	weapon range and must hold position as in stock; steering it at its TarCom made Drive
+	**	units (the Cyborg Reaper most visibly) ram their targets instead of firing at range.
+	*/
+	if (Rule->ContinuousDestinationCheck && LinkedTo != NULL) {
+		AbstractClass * nav = LinkedTo->NavCom;
+		if (nav != NULL) {
+			Coord target_coord = nav->Destination_Coord();
+			if (target_coord != COORD_NONE) {
+				if (Map[target_coord].IsUnderBridge) {
+					target_coord.Z += BRIDGE_LEPTON_HEIGHT;
+				}
+				if (DestinationCoord != target_coord) {
+					DestinationCoord = target_coord;
+					int path_offset = (TrackNumber != -1 && IsDriving) ? 1 : 0;
+					LinkedTo->Basic_Path(DestinationCoord.As_Cell(), path_offset);
+				}
+			}
+		}
+	}
 
 	/*
 	**	If the unit is following a track, then continue
@@ -629,6 +673,7 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 				if (IsRotating) {
 					IsRotating = false;
 					LinkedTo->Per_Cell_Process(PCP_ROTATION);
+					if (!Is_Still_Owned()) return(false);
 					if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling) return(false);
 				}
 
@@ -676,6 +721,60 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 		if (!LinkedTo->IsOnBridge && LinkedTo->Get_Cell_Ptr()->Land_Type() == LAND_WATER) {
 			if (Rule->Wake != NULL) {
 				new AnimClass(Rule->Wake, LinkedTo->PositionCoord);
+			}
+		}
+	}
+
+	/*
+	**	Modern HD non-sync ground tracks, terrain dust kickup, and heavy diesel exhaust.
+	*/
+	if (Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD &&
+	    LinkedTo != NULL && LinkedTo->IsActive && !LinkedTo->IsInLimbo &&
+	    LinkedTo->CurrentTube < 0 && LinkedTo->HeightAGL <= 0 &&
+	    LinkedTo->Considered_Vehicle() &&
+	    GroundMarkSystem::Can_Leave_Marks(LinkedTo)) {
+
+		CellClass const * cellptr = LinkedTo->Get_Cell_Ptr();
+		LandType land = (cellptr != NULL) ? cellptr->Land_Type() : LAND_CLEAR;
+		bool on_solid_ground = LinkedTo->IsOnBridge || (land != LAND_WATER && land != LAND_TUNNEL);
+
+		if (on_solid_ground) {
+			bool actively_driving = IsDriving && TrackNumber != -1 && LinkedTo->Current_Speed() > 0;
+			bool rotating_in_place = LinkedTo->PrimaryFacing.Is_Rotating() && !actively_driving;
+			Dir256 facing = LinkedTo->PrimaryFacing.Current().As_Dir256();
+			int uid = LinkedTo->Fetch_ID();
+
+			if (actively_driving) {
+				bool is_curved_track = false;
+				if (TrackNumber >= 0 && TrackNumber < BACKUP_INTO_REFINERY) {
+					int tnum = IsOnShortTrack ? TrackControl[TrackNumber].StartTrack : TrackControl[TrackNumber].Track;
+					is_curved_track = (tnum >= 3 && tnum <= 10);
+				}
+				bool accel_or_turn = is_curved_track ||
+				                     LinkedTo->PrimaryFacing.Is_Rotating() ||
+				                     (LinkedTo->Speed + 0.04 < TargetSpeed);
+
+				if (!LinkedTo->TClass->IsTrain && ((Frame + uid) % 5) == 0) {
+					GroundMarkSystem::Add_Track(LinkedTo->PositionCoord, facing, GroundMarkSystem::Track_Gauge(LinkedTo), 900);
+				}
+
+				if (((Frame + uid * 3) % 4) == 0) {
+					// Dust trails the direction of travel, which is the hull's front when it reverses.
+					Dir256 const dust_facing = LinkedTo->IsReverseDriving ? (Dir256)((facing + DIR_S) & 0xFF) : facing;
+					Spawn_Vehicle_Dust(LinkedTo, LinkedTo->PositionCoord, dust_facing, std::max(LinkedTo->Speed, 0.35));
+				}
+
+				int exhaust_period = accel_or_turn ? 4 : 7;
+				if (((Frame + uid * 5) % exhaust_period) == 0) {
+					Spawn_Vehicle_Exhaust(LinkedTo, LinkedTo->PositionCoord, facing, accel_or_turn);
+				}
+			} else if (rotating_in_place) {
+				if (((Frame + uid * 5) % 5) == 0) {
+					Spawn_Vehicle_Exhaust(LinkedTo, LinkedTo->PositionCoord, facing, true);
+					if (LinkedTo->TClass->Speed == SPEED_TRACK) {
+						Spawn_Vehicle_Dust(LinkedTo, LinkedTo->PositionCoord, facing, 0.35);
+					}
+				}
 			}
 		}
 	}
@@ -777,6 +876,7 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Force_Track(int track, Coord coord)
 
 	TrackNumber = track;
 	TrackIndex = 0;
+	LinkedTo->IsReverseDriving = false;
 	if ((Coord)coord != COORD_NONE) {
 		if (Start_Driver(coord)) {
 			DestinationCoord = coord;
@@ -1007,6 +1107,10 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 		LinkedTo->Mark(MARK_UP);
 		Stop_Driver();
 
+		// A reverse order never outlasts a tube, also when the tube is the first step of a fresh path.
+		LinkedTo->ReverseCell = NULL;
+		LinkedTo->IsReverseDriving = false;
+
 		TubeType tubenum = (TubeType)LinkedTo->Get_Cell_Ptr()->Tube;
 		if (tubenum >= TUBE_FIRST && tubenum < Tubes.Count()) {
 			TubeClass * tube = Tubes[tubenum];
@@ -1114,7 +1218,19 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 						}
 						while (occupier != NULL) {
 							ObjectClass * next = occupier->Next;
-							if (!occupier->Class_Of()->IsCrushable) {
+							bool own_car = false;
+							if (RuleGate::Train_Cars_Follow_Route() && occupier->RTTI == RTTI_UNIT) {
+								UnitClass * car = ((UnitClass *)LinkedTo)->FollowingMe;
+								for (int hops = 0; car != NULL && hops < Units.Count(); hops++) {
+									if (car == occupier) {
+										own_car = true;
+										break;
+									}
+									if (car == car->FollowingMe) break;
+									car = car->FollowingMe;
+								}
+							}
+							if (!occupier->Class_Of()->IsCrushable && !own_car) {
 								int strength = 10000;
 								occupier->Take_Damage(strength, 0, Rule->C4Warhead, NULL, true, true);
 								strength = 20;
@@ -1131,7 +1247,7 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 						if (IsRocking && (LinkedTo->TClass->IsCrusher || LinkedTo->Has_Ability(ABILITY_CRUSHER)) && otype->HeapID == OVERLAY_SANDBAG_WALL) {
 							LinkedTo->IsCrushing = true;
 							if (LinkedTo->TClass->IsTiltsWhenCrushes) {
-								LinkedTo->RockingForwardsPerFrame = -0.02f;
+								LinkedTo->RockingForwardsPerFrame = LinkedTo->IsReverseDriving ? 0.02f : -0.02f;
 							}
 						}
 					}
@@ -1151,7 +1267,12 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				LinkedTo->HeightAGL = 0;
 				LinkedTo->IsDown = down;
 
-				LinkedTo->PrimaryFacing.Set(dir);
+				// The track's facing is the direction of travel; a hull driven in reverse points the other way.
+				if (LinkedTo->IsReverseDriving) {
+					LinkedTo->PrimaryFacing.Set(DirType(ReverseMove::Flip(DirType(dir).Facing)));
+				} else {
+					LinkedTo->PrimaryFacing.Set(dir);
+				}
 
 				/*
 				**	See if "per cell" processing is necessary.
@@ -1164,7 +1285,8 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				**	The unit could "jump tracks". Check to see if the unit should
 				**	do so.
 				*/
-				if (nextface != FACING_COUNT && nextface != FACING_NONE && adj && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex) {
+				// No jump onto the next track when the reverse order started or ended on this one: that track starts afresh.
+				if (nextface != FACING_COUNT && nextface != FACING_NONE && adj && RawTracks[tracknum-1].Jump == TrackIndex && TrackIndex && LinkedTo->IsReverseDriving == LinkedTo->Is_Reversing()) {
 					TurnTrackType const * newtrack;		// Proposed jump-to track.
 					int	tnum;
 
@@ -1192,6 +1314,7 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 								IsDriving = true;
 								LinkedTo->Per_Cell_Process(PCP_END);
 								IsDriving = false;
+								if (!Is_Still_Owned()) return(false);
 								if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling) return(false);
 								if (Start_Driver(c)) {
 									LinkedTo->Set_Speed(oldspeed);
@@ -1259,14 +1382,35 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				}
 
 				/*
+				**	Phobos InstantStraightTrackStop:
+				**	When arriving at its immediate destination while on a straight drive track:
+				**	Snap forward momentum velocity to zero with 0 leptons overshoot instead of skidding
+				**	past the destination cell.
+				*/
+				if (Rule->InstantStraightTrackStop && (tracknum == 1 || tracknum == 2)) {
+					if (arrived || DestinationCoord == COORD_NONE || LinkedTo->Path[0] == FACING_NONE) {
+						actual = 0;
+						SpeedAccum = 0;
+						TargetSpeed = 0.0;
+						LinkedTo->Set_Speed(0.0);
+					}
+				}
+
+				/*
 				**	Perform "per cell" activities.
 				*/
 				//LinkedTo->Mark(MARK_DOWN);
 				LinkedTo->Per_Cell_Process(PCP_END);
+				// The track is over whatever became of the unit, so a fall from here does not keep the reverse sense.
+				if (LinkedTo != NULL) {
+					LinkedTo->IsReverseDriving = false;
+				}
+				if (!Is_Still_Owned()) return(true);
 				if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling) return(true);
 				//LinkedTo->Mark(MARK_UP);
 
 				if (arrived) {
+					LinkedTo->ReverseCell = NULL;
 					LinkedTo->NavCom = NULL;
 					LinkedTo->Path[0] = FACING_NONE;
 					if (LinkedTo->Mission == MISSION_MOVE && LinkedTo->Enter_Idle_Mode()) {
@@ -1466,9 +1610,9 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 					**	blocked by a friendly temporary blockage, then cause that blockage
 					**	to scatter.
 					*/
-					Cell cell = Adjacent_Cell(LinkedTo->Center_Coord().As_Cell(), LinkedTo->PrimaryFacing.Current().As_Dir8());
+					Cell cell = Adjacent_Cell(LinkedTo->Center_Coord().As_Cell(), LinkedTo->Travel_Facing().As_Dir8());
 					if (Map.In_Local_Radar(cell)) {
-						MoveType ok = LinkedTo->Can_Enter_Cell(&Map[cell], LinkedTo->PrimaryFacing.Current().As_Dir8(), LinkedTo->Get_Cell_Height());
+						MoveType ok = LinkedTo->Can_Enter_Cell(&Map[cell], LinkedTo->Travel_Facing().As_Dir8(), LinkedTo->Get_Cell_Height());
 						if (ok == MOVE_CLOSED_GATE) {
 							Incoming(cell);
 						} else if (ok == MOVE_TEMP) {
@@ -1518,7 +1662,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 				**	TarCom, then give this unit a range limit so that it might not pick
 				**	a "can't reach" target again.
 				*/
-				if (!Is_Moving() && LinkedTo->TarCom != NULL && !LinkedTo->In_Range(LinkedTo->TarCom)) {
+				if (!Is_Moving() && LinkedTo->TarCom != NULL && !LinkedTo->In_Range(LinkedTo->TarCom) && !LinkedTo->Keeps_Player_Attack()) {
 					LinkedTo->IsScanLimited = true;
 					if (LinkedTo->Team != NULL) LinkedTo->Team->Scan_Limit();
 					LinkedTo->Assign_Target(NULL);
@@ -1618,14 +1762,17 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 
 	/*
 	**	Set the facing correctly if it isn't already correct. This
-	**	means starting a rotation track if necessary.
+	**	means starting a rotation track if necessary. A reversing unit
+	**	faces away from the cell it backs into.
 	*/
-	if (DIR_MIN < LinkedTo->PrimaryFacing.Current() - DirType(facing)) {
+	bool const reverse = LinkedTo->Decide_Reverse_Step();
+	DirType const body = reverse ? DirType(ReverseMove::Flip(DirType(facing).Facing)) : DirType(facing);
+	if (DIR_MIN < LinkedTo->PrimaryFacing.Current() - body) {
 
 		/*
 		**	Request a change of facing.
 		*/
-		Do_Turn(DirType(facing));
+		Do_Turn(body);
 		return(true);
 
 	} else {
@@ -1999,10 +2146,15 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 		LinkedTo->LastPathingCell = dest.As_Cell();
 		LinkedTo->IsNewNavCom = false;
 		TrackIndex = 0;
+
+		// The reverse sense belongs to a track under way: set when one starts, never left behind by a start that failed.
 		if (!Start_Driver(dest)) {
 			TrackNumber = -1;
 			LinkedTo->Path[0] = FACING_NONE;
 			LinkedTo->Set_Speed(0);
+			LinkedTo->IsReverseDriving = false;
+		} else {
+			LinkedTo->IsReverseDriving = reverse;
 		}
 		return(false);
 	}
@@ -2177,6 +2329,7 @@ bool DriveLocomotionClass::Abandon_Navigation(void)
 		return(false);
 	}
 
+	LinkedTo->ReverseCell = NULL;
 	LinkedTo->NavCom = NULL;
 	return(LinkedTo->Enter_Idle_Mode());
 }

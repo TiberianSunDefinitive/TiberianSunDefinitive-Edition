@@ -38,6 +38,8 @@
 #include "side.hh"
 #include "theme.hh"
 
+#include <vector>
+
 class CCINIClass;
 
 struct ThemeControl {
@@ -51,7 +53,11 @@ struct ThemeControl {
 	bool Normal;			// Allowed in normal game play?
 	bool Repeat;			// Always repeat this score?
 	bool Available;			// Is the score available?
+	bool Enabled;			// Included in the player's playlist?
+	int Channels;			// 1 = mono, 2 = stereo, 0 = unknown.
+	int FailCount;			// Consecutive failures to start this score.
 	int Owner;				// What houses are allowed to play this theme (bit field)?
+	bool ExactLength;		// Was Duration read from the audio file itself (so it can be trusted)?
 };
 
 class ThemeClass
@@ -70,11 +76,11 @@ class ThemeClass
 		int Volume;
 
 		/*
-		 * If every score is to be played over again rather than moving on to the next one,
-		 * then this flag will be true. A score can also ask to repeat on its own account
-		 * through its Repeat setting.
+		 * Repeat one plays the current score again; off stops once the playlist has run
+		 * out. A score can also ask to repeat on its own account through its Repeat setting.
 		 */
-		bool IsRepeat;
+		ThemeRepeatType RepeatMode;
+		bool ListEnded;				// Repeat is off and the playlist has run out.
 
 		/*
 		 * If the next score is to be picked at random rather than in order, then this flag
@@ -83,39 +89,85 @@ class ThemeClass
 		bool IsShuffle;
 
 		/*
+		 * If scores are to fade into each other, then this flag will be true. A score that
+		 * ends is then crossfaded with the next one (the next starts while the last few
+		 * seconds of the old one fade out); with it off, scores start and stop with a hard cut.
+		 */
+		bool IsFade;
+		unsigned long PlayStartTick;		// GetTickCount() when the current score started.
+
+		/*
+		 * A suspended score (focus lost, a dialog that needs the sound, ...) is paused rather
+		 * than abandoned: Score and Pending are kept as they were and the point it had reached
+		 * is remembered, so Resume() carries on from that very spot instead of starting over
+		 * or picking something else. A "hold" suspension is not resumed by the AI on its own.
+		 */
+		bool Suspended;
+		bool SuspendHold;
+		float SuspendFraction;			// How far through the score it was (0 - 1).
+		bool Crossfade_Due(void) const;
+
+		// A front-end screen's score plays again whenever it ends, shuffle or not.
+		bool LoopCurrent;
+		bool LoopNext;
+		ThemeType Find_Exact(char const * name) const;
+
+		std::vector<ThemeType> ShuffleDeck;
+		int ShuffleIndex;
+		void Reshuffle_Deck(ThemeType last_played = THEME_NONE);
+
+		/*
 		 * These are the scores the theme handler knows about, in the order they were read
 		 * from the rules. A ThemeType is an index into this list.
 		 */
 		DynamicVectorClass<ThemeControl *> Themes;
 
 		enum {
-			THEME_DELAY=TIMER_SECOND
+			THEME_DELAY=TIMER_SECOND,
+			THEME_CROSSFADE=TIMER_SECOND*4		// Overlap, in ticks, when fading between scores.
 		};
 
 	public:
 		ThemeClass(void);
 
 		ThemeType From_Name(char const * name) const;
-		ThemeType Next_Song(ThemeType index) const;
+		ThemeType Next_Song(ThemeType index, bool skip = false);
 		ThemeType What_Is_Playing(void) const {return(Score);}
 		bool Is_Allowed(ThemeType index) const;
+		bool Is_Available(ThemeType theme) const {return(theme >= 0 && (unsigned)theme < (unsigned)Themes.Count() && Themes[theme]->Available);}
+		bool Is_Enabled(ThemeType theme) const {return(theme >= 0 && (unsigned)theme < (unsigned)Themes.Count() && Themes[theme]->Enabled);}
+		void Set_Enabled(ThemeType theme, bool on);
 		bool Is_Regular(ThemeType theme) const {return(theme != THEME_NONE && Themes[theme]->Normal);}
 		char const * Base_Name(ThemeType index) const;
 		char const * Full_Name(ThemeType index) const;
 		int Max_Themes(void) const {return(Themes.Count());}
 		int Play_Song(ThemeType index);
+		bool Seek_Fraction(float fraction);
 		bool Still_Playing(void) const;
 		int Track_Length(ThemeType index) const;
+		int Track_Channels(ThemeType index) const {return((unsigned)index < (unsigned)Themes.Count() ? Themes[index]->Channels : 0);}
+		int Play_Elapsed_Seconds(void) const;
+		float Play_Progress(void) const;
 		void Scan(void);
 		void AI(void);
 		void Fade_Out(void) {Queue_Song(THEME_QUIET);}
 		void Queue_Song(ThemeType index);
 		void Set_Theme_Data(ThemeType theme, int scenario, int owners);
 		void Stop(bool fade = false);
-		void Suspend(void);
-		void Set_Shuffle(bool on) {IsShuffle = on;}
-		void Set_Repeat(bool on) {IsRepeat = on;}
+		void Suspend(bool hold = false);
+		void Resume(bool force = false);
+		bool Is_Suspended(void) const {return(Suspended);}
+		void Set_Shuffle(bool on);
+		void Set_Repeat_Mode(ThemeRepeatType mode) {RepeatMode = mode; ListEnded = false;}
+		ThemeRepeatType Repeat_Mode(void) const {return(RepeatMode);}
+		bool List_Ended(void) const {return(ListEnded);}
 		bool Is_Shuffle(void) const {return(IsShuffle);}
+		bool Can_Force_Mission_Song(ThemeType theme) const;
+		bool Request_Mission_Song(ThemeType theme);
+		void Begin_Mission_Music(ThemeType start);
+		void Play_Screen_Song(ThemeType theme);
+		void Set_Fade(bool on) {IsFade = on;}
+		bool Is_Fade(void) const {return(IsFade);}
 
 		void Set_Volume(int volume);
 

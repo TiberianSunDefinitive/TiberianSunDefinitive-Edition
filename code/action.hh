@@ -77,6 +77,11 @@ enum ActionType {
 	ACTION_DROP_POD,
 	ACTION_RALLY_TO_POINT,
 	ACTION_ATTACK_SUPPORT,
+	ACTION_SUPPORT_DROP,	// Support power: a transport lands troops here.
+	ACTION_AIR_RAID,		// Support power: aircraft strike the structure here.
+	ACTION_RADAR_SCAN,		// Support power: reveal the area here.
+	ACTION_SEED_TIBERIUM,	// Support power: plant Tiberium here.
+	ACTION_SUPPORT_NO,		// Support power aimed where it cannot be used.
 
 	ACTION_COUNT
 };

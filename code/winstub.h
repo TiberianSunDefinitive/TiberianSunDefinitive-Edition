@@ -27,3 +27,4 @@ int Win_Window_Refresh_Rate(HWND window);
 void Load_Title_Screen(char const * name, Surface * surface, PaletteClass * palette);
 
 unsigned int Build_Number(void);
+unsigned int Network_Build_Id(void);

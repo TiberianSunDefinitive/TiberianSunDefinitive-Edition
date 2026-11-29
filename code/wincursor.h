@@ -23,4 +23,5 @@ void Win_Cursor_Set(ShapeSet const * shape, int frame, int hotx, int hoty, bool 
 void Win_Cursor_Set_Visible(bool visible);
 bool Win_Cursor_Handle_Set_Cursor(void);
 void Win_Cursor_Refresh(void);
+void Win_Cursor_Rebuild(void);
 void Win_Cursor_Shutdown(void);

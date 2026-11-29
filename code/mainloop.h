@@ -34,5 +34,10 @@
 #include "keyboard.h"
 
 bool Main_Loop(void);
+
+// For a stalled network game: is it time to draw another frame at the configured render rate?
+bool Stall_Render_Due(void);
 void Keyboard_Process(KeyNumType & input);
+bool Handle_Keyboard(KeyNumType input);
+void Toggle_Visual_Mode(void);
 void Multiplayer_Debug_Print(bool noframecheck);

@@ -56,6 +56,7 @@
 #include "_warhead.h"
 #include "_weapon.h"
 #include "addon.h"
+#include "gamemode.h"
 #include "airctype.h"
 #include "anim.h"
 #include "animtype.h"
@@ -81,6 +82,7 @@
 #include "scheme.h"
 #include "script.h"
 #include "side.h"
+#include "sidebarorder.h"
 #include "smudtype.h"
 #include "stimer.h"
 #include "sun.h"
@@ -219,6 +221,9 @@ RulesClass::RulesClass(void) :
 	BuildupTime(.05),
 	HarvesterLoadRate(2),
 	HarvesterDumpRate(.016),
+	HarvesterUnloadTime(0),
+	HarvesterQueuePenalty(0),
+	IsHarvesterAutoSeek(false),
 	AtomDamage(1000),
 	Diff(),
 	IsComputerParanoid(true),
@@ -278,7 +283,50 @@ RulesClass::RulesClass(void) :
 	C4Delay(.03),
 	RepairThreshhold(1000),
 	PathDelay(.016),
-	BlockagePathDelay(4 * TICKS_PER_SECOND),
+	BlockagePathDelay(1 * TICKS_PER_SECOND),
+	ContinuousDestinationCheck(false),
+	InstantStraightTrackStop(false),
+	BalloonHoverPathingFix(true),
+	FixPiggybackState(true),
+	PreserveGlideOnFire(false),
+	VehicleFireOnMove(false),
+	MoveDropsTarget(false),
+	PatrolGuardsOnArrival(false),
+	StickyTakesOrders(false),
+	DefenseIdleSweep(false),
+	UpgradeQueueLimit(false),
+	AircraftLookPerCell(false),
+	ReverseMove(false),
+	ReverseSpeed(0.75),
+	ReverseFireArc(22.5),
+	AircraftGiveUpFrames(0),
+	AircraftFireWhileMoving(false),
+	SpyEffects(false),
+	SpyRadarBlackout(45 * TICKS_PER_SECOND),
+	SpyPowerBlackout(30 * TICKS_PER_SECOND),
+	SpyMoneyStealPercent(50),
+	SpyMoneyStealMax(5000),
+	ApproachGiveUpFrames(0),
+	GuardLeash(false),
+	ApproachReplanChase(false),
+	PlayerAttackKeepsTarget(false),
+	HealerEscort(false),
+	HoverMoveWhileTurning(false),
+	JumpjetHoldsNearStructures(false),
+	HealerGuardRange(2),
+	PathBlockageEarlyStart(false),
+	AircraftAirToAir(false),
+	StreamNeedsClearGround(false),
+	SAMTracksWhileTurning(false),
+	AnticipateGates(false),
+	DefenceResponse(0),
+	DefenceResponseHealth(0.5),
+	ArtilleryDucking(0),
+	InfantryFireOnMove(false),
+	WallsBlockSight(false),
+	SensorArrayReveal(false),
+	SensorArrayAccuracy(0),
+	TertiaryWeapons(false),
 	MovieTime(.25),
 	TiberiumShortScan(6 * CELL_LEPTON),
 	TiberiumLongScan(32 * CELL_LEPTON),
@@ -365,8 +413,16 @@ RulesClass::RulesClass(void) :
 	VeinholeShrinkRate(100),
 	VeinAttack(NULL),
 	VeinDamage(2),
-	MaximumQueuedObjects(5),
+	MaximumQueuedObjects(30),
 	AircraftFogReveal(6),
+	HeldUnitTimeout(60),
+	EnableTriggerKeepsTimer(true),
+	AIAntiAirSecondWeapon(true),
+	ChargeThroughLowPower(true),
+	StopGuardsInPlace(true),
+	AvoidTiberium(true),
+	TiberiumPathCost(3.0f),
+	MapCratesKept(true),
 	WoodCrateImg(NULL),
 	CrateImg(NULL),
 	DropPod(),
@@ -440,6 +496,7 @@ RulesClass::RulesClass(void) :
 	VeteranArmor(1),
 	VeteranROF(1),
 	VeteranCap(1),
+	GrantedVeterancyCap(2),
 	CloakSound(VOC_NONE),
 	SellSound(VOC_NONE),
 	GameClosed(VOC_NONE),
@@ -528,6 +585,8 @@ RulesClass::RulesClass(void) :
 	AIDetectDisguise(false),
 	MaximumBaseDefenseValue(60),
 	BaseUnit(NULL),
+	BaseUnitNames{},
+	BaseUnitNameCount(0),
 	HarvesterUnit(),
 	PadAircraft(),
 	OnFire(),
@@ -588,7 +647,19 @@ RulesClass::RulesClass(void) :
 	HunterSeekerDescendProximity(0),
 	HunterSeekerDescentSpeed(0),
 	HunterSeekerAscentSpeed(0),
-	HunterSeekerEmergeSpeed(0)
+	HunterSeekerEmergeSpeed(0),
+	SelfHealInfantryAmount(20),
+	SelfHealInfantryFrames(50),
+	SelfHealUnitAmount(5),
+	SelfHealUnitFrames(75),
+	NightAccuracyPenalty(0),
+	NightScatterMax(CELL_LEPTON),
+	ProneHoldDetection(100),
+	MovingFireScatter(CELL_LEPTON / 2),
+	MovingFireMissChance(25),
+	AirToAirDamage(100),
+	DustStormSightPercent(60),
+	BlizzardSightPercent(45)
 {
 	/// nothing
 }
@@ -692,8 +763,77 @@ void RulesClass::Initialize(CCINIClass const & ini)
 		}
 	}
 
+	// Every ruleset starts from the code default, so a value one ruleset sets does not carry over.
+	EnableTriggerKeepsTimer = true;
+	AIAntiAirSecondWeapon = true;
+	ChargeThroughLowPower = true;
+	StopGuardsInPlace = true;
+	AvoidTiberium = true;
+	TiberiumPathCost = 3.0f;
+	MapCratesKept = true;
+	ApproachGiveUpFrames = 0;
+	GuardLeash = false;
+	ApproachReplanChase = false;
+	PlayerAttackKeepsTarget = false;
+	HealerEscort = false;
+	HoverMoveWhileTurning = false;
+	JumpjetHoldsNearStructures = false;
+	HealerGuardRange = 2;
+	PathBlockageEarlyStart = false;
+	AircraftAirToAir = false;
+	StreamNeedsClearGround = false;
+	SAMTracksWhileTurning = false;
+	AnticipateGates = false;
+	DefenceResponse = 0;
+	DefenceResponseHealth = 0.5;
+	ArtilleryDucking = 0;
+	InfantryFireOnMove = false;
+	WallsBlockSight = false;
+	SensorArrayReveal = false;
+	SensorArrayAccuracy = 0;
+	TertiaryWeapons = false;
+	NightAccuracyPenalty = 0;
+	ProneHoldDetection = 100;
+	AirToAirDamage = 100;
+	HarvesterUnloadTime = 0;
+	HarvesterQueuePenalty = 0;
+	IsHarvesterAutoSeek = false;
+	GrantedVeterancyCap = 2;
+	ContinuousDestinationCheck = false;
+	InstantStraightTrackStop = false;
+	PreserveGlideOnFire = false;
+	VehicleFireOnMove = false;
+	MoveDropsTarget = false;
+	PatrolGuardsOnArrival = false;
+	StickyTakesOrders = false;
+	DefenseIdleSweep = false;
+	UpgradeQueueLimit = false;
+	AircraftLookPerCell = false;
+	ReverseMove = false;
+	ReverseSpeed = 0.75;
+	ReverseFireArc = 22.5;
+
+	// Values only the Definitive overlay sets would otherwise carry over from the last match
+	// into one played on the original rules, which never mention them.
+	if (!Rulesets::Is_Definitive()) {
+		MaximumQueuedObjects = 5;
+		VeteranCap = 1;
+		SelfHealInfantryAmount = 20;
+		SelfHealInfantryFrames = 50;
+		SelfHealUnitAmount = 5;
+		SelfHealUnitFrames = 75;
+		AircraftGiveUpFrames = 0;
+		AircraftFireWhileMoving = false;
+		SpyEffects = false;
+		SpyRadarBlackout = 45 * TICKS_PER_SECOND;
+		SpyPowerBlackout = 30 * TICKS_PER_SECOND;
+		SpyMoneyStealPercent = 50;
+		SpyMoneyStealMax = 5000;
+	}
+
 	Heap_Maximums(ini);
 	Addition(ini);
+	Sidebar_Order_Reset();
 
 	CCFileClass langfile("LANGRULE.INI");
 	if (langfile.Is_Available() == true) {
@@ -706,7 +846,7 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	}
 
 	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
-		Addition(FSRuleINI);
+		Addition(Rulesets::Firestorm_Rules());
 	}
 
 	CCFileClass langfsfile("LANGFS.INI");
@@ -714,6 +854,37 @@ void RulesClass::Initialize(CCINIClass const & ini)
 		CCINIClass langfsini;
 		langfsini.Load(langfsfile, false);
 		Addition(langfsini);
+	}
+
+	CCFileClass yrfile("YRPARITY.INI");
+	if (!yrfile.Is_Available()) {
+		yrfile.Set_Name("YRPARITY_COMPLETE.INI");
+	}
+	if (Rulesets::Is_Definitive() && yrfile.Is_Available()) {
+		ArtINI.Load(yrfile, false);
+		CCINIClass yrini;
+		if (yrini.Load(yrfile, false)) {
+			Addition(yrini);
+			Sidebar_Order_Read(yrini);
+		}
+	}
+
+	// The Tiberium Spike is a Definitive tech structure the map generator places; the modes
+	// that pay from spikes list the same file again.
+	CCFileClass spikefile("TSPIKE.INI");
+	if (Rulesets::Is_Definitive() && spikefile.Is_Available()) {
+		CCINIClass spikeini;
+		if (spikeini.Load(spikefile, false)) {
+			Addition(spikeini);
+		}
+	}
+
+	// The match's mode has the last word on the rules.
+	CCINIClass modeini;
+	if (GameModes::Rules_Overlay(modeini)) {
+		GameModes::Art_Overlay(ArtINI);
+		Addition(modeini);
+		Sidebar_Order_Read(modeini);
 	}
 }
 
@@ -767,6 +938,10 @@ bool RulesClass::Addition(CCINIClass const & ini)
 	Combat_Damage(ini);
 	Audio_Visual_Rules(ini);
 	Special_Weapons(ini);
+
+	if (ini.Is_Present("Hover")) {
+		PreserveGlideOnFire = ini.Get_Bool("Hover", "PreserveGlideOnFire", PreserveGlideOnFire);
+	}
 	bool result = TiberiumClass::Process(ini);
 
 	BEnd(BENCH_RULES);
@@ -997,6 +1172,7 @@ bool RulesClass::Combat_Damage(CCINIClass const & ini)
 		ExplosionSpread = ini.Get_Float(COMBATDAMAGE, "ExpSpread", ExplosionSpread);
 		SupressRadius = ini.Get_Lepton(COMBATDAMAGE, "FireSupress", SupressRadius);
 		HomingScatter = ini.Get_Lepton(COMBATDAMAGE, "HomingScatter", HomingScatter);
+		AirToAirDamage = std::clamp(ini.Get_Int(COMBATDAMAGE, "AirToAirDamage", AirToAirDamage), 0, 200);
 		MaxDamage = ini.Get_Int(COMBATDAMAGE, "MaxDamage", MaxDamage);
 		MinDamage = ini.Get_Int(COMBATDAMAGE, "MinDamage", MinDamage);
 		IsExplosiveHarvester = ini.Get_Bool(COMBATDAMAGE, "TiberiumExplosive", IsExplosiveHarvester);
@@ -1070,6 +1246,14 @@ bool RulesClass::General(CCINIClass const & ini)
 		IsRevealByHeight = ini.Get_Bool(GENERAL, "RevealByHeight", IsRevealByHeight);
 		IsShroudedSubteranneanMovesAllowed = ini.Get_Bool(GENERAL, "AllowShroudedSubteranneanMoves", IsShroudedSubteranneanMovesAllowed);
 		AircraftFogReveal = ini.Get_Int(GENERAL, "AircraftFogReveal", AircraftFogReveal);
+		HeldUnitTimeout = std::max(0, ini.Get_Int(GENERAL, "HeldUnitTimeout", HeldUnitTimeout));
+		EnableTriggerKeepsTimer = ini.Get_Bool(GENERAL, "EnableTriggerKeepsTimer", EnableTriggerKeepsTimer);
+		AIAntiAirSecondWeapon = ini.Get_Bool(GENERAL, "AIAntiAirSecondWeapon", AIAntiAirSecondWeapon);
+		ChargeThroughLowPower = ini.Get_Bool(GENERAL, "ChargeThroughLowPower", ChargeThroughLowPower);
+		StopGuardsInPlace = ini.Get_Bool(GENERAL, "StopGuardsInPlace", StopGuardsInPlace);
+		AvoidTiberium = ini.Get_Bool(GENERAL, "AvoidTiberium", AvoidTiberium);
+		TiberiumPathCost = ini.Get_Float(GENERAL, "TiberiumPathCost", TiberiumPathCost);
+		MapCratesKept = ini.Get_Bool(GENERAL, "MapCratesKept", MapCratesKept);
 		MinLowPowerProductionSpeed = ini.Get_Float(GENERAL, "MinProductionSpeed", MinLowPowerProductionSpeed);
 		MultipleFactory = ini.Get_Float(GENERAL, "MultipleFactory", MultipleFactory);
 		CraterLevel = ini.Get_Int(GENERAL, "CraterLevel", CraterLevel);
@@ -1097,6 +1281,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		VeteranArmor = ini.Get_Float(GENERAL, "VeteranArmor", VeteranArmor);
 		VeteranROF = ini.Get_Float(GENERAL, "VeteranROF", VeteranROF);
 		VeteranCap = ini.Get_Float(GENERAL, "VeteranCap", VeteranCap);
+		GrantedVeterancyCap = std::max(0, ini.Get_Int(GENERAL, "GrantedVeterancyCap", GrantedVeterancyCap));
 		ExplosiveVoxelDebris = TGet_TypeList<VoxelAnimTypeClass>(ini, GENERAL, "ExplosiveVoxelDebris", ExplosiveVoxelDebris);
 		BridgeVoxelMax = ini.Get_Int(GENERAL, "BridgeVoxelMax", BridgeVoxelMax);
 		TireVoxelDebris = TGet_Class(ini, GENERAL, "TireVoxelDebris", TireVoxelDebris);
@@ -1126,7 +1311,28 @@ bool RulesClass::General(CCINIClass const & ini)
 		GDIFirestormGenerator = TGet_Class(ini, GENERAL, "GDIFirestormGenerator", GDIFirestormGenerator);
 		GDIHunterSeeker = TGet_Class(ini, GENERAL, "GDIHunterSeeker", GDIHunterSeeker);
 		NodHunterSeeker = TGet_Class(ini, GENERAL, "NodHunterSeeker", NodHunterSeeker);
-		BaseUnit = TGet_Class(ini, GENERAL, "BaseUnit", BaseUnit);
+		/*
+		**	BaseUnit can list one base unit per side ("MCV,NMCV"); the first entry is BaseUnit.
+		*/
+		{
+			char basebuf[BASE_UNIT_NAMES_MAX * BASE_UNIT_NAME_LEN];
+			if (ini.Get_String(GENERAL, "BaseUnit", "", basebuf, sizeof(basebuf)) != 0) {
+				int count = 0;
+				char * context = NULL;
+				for (char * token = strtok_s(basebuf, ", \t", &context); token != NULL && count < BASE_UNIT_NAMES_MAX; token = strtok_s(NULL, ", \t", &context)) {
+					if (token[0] == '\0') continue;
+					strncpy(BaseUnitNames[count], token, BASE_UNIT_NAME_LEN - 1);
+					BaseUnitNames[count][BASE_UNIT_NAME_LEN - 1] = '\0';
+					// Only the first entry is made here (as before); the others are looked up by
+					// name when needed, so the type list order is left as [VehicleTypes] gives it.
+					if (count == 0) {
+						BaseUnit = UnitTypeClass::Find_Or_Make(BaseUnitNames[0]);
+					}
+					count++;
+				}
+				if (count > 0) BaseUnitNameCount = count;
+			}
+		}
 		HarvesterUnit = TGet_TypeList<UnitTypeClass>(ini, GENERAL, "HarvesterUnit", HarvesterUnit);
 		PadAircraft = TGet_TypeList<AircraftTypeClass>(ini, GENERAL, "PadAircraft", PadAircraft);
 		Paratrooper = TGet_Class(ini, GENERAL, "Paratrooper", Paratrooper);
@@ -1175,6 +1381,9 @@ bool RulesClass::General(CCINIClass const & ini)
 		BuildupTime = ini.Get_Float(GENERAL, "BuildupTime", BuildupTime);
 		HarvesterDumpRate = ini.Get_Float(GENERAL, "HarvesterDumpRate", HarvesterDumpRate);
 		HarvesterLoadRate = ini.Get_Int(GENERAL, "HarvesterLoadRate", HarvesterLoadRate);
+		HarvesterUnloadTime = std::max(0, ini.Get_Int(GENERAL, "HarvesterUnloadTime", HarvesterUnloadTime));
+		HarvesterQueuePenalty = std::max(0, ini.Get_Int(GENERAL, "HarvesterQueuePenalty", HarvesterQueuePenalty));
+		IsHarvesterAutoSeek = ini.Get_Bool(GENERAL, "HarvesterAutoSeek", IsHarvesterAutoSeek);
 		BuildSpeedBias = ini.Get_Float(GENERAL, "BuildSpeed", BuildSpeedBias);
 		DamageDelay = ini.Get_Float(GENERAL, "DamageDelay", DamageDelay);
 		GrowthRate = ini.Get_Float(GENERAL, "GrowthRate", GrowthRate);
@@ -1228,6 +1437,17 @@ bool RulesClass::General(CCINIClass const & ini)
 		HunterSeekerDescendProximity = ini.Get_Int(GENERAL, "HunterSeekerDescendProximity", HunterSeekerDescendProximity);
 		HunterSeekerDescentSpeed = ini.Get_Int(GENERAL, "HunterSeekerDescentSpeed", HunterSeekerDescentSpeed);
 		HunterSeekerAscentSpeed = ini.Get_Int(GENERAL, "HunterSeekerAscentSpeed", HunterSeekerAscentSpeed);
+		SelfHealInfantryAmount = ini.Get_Int(GENERAL, "SelfHealInfantryAmount", SelfHealInfantryAmount);
+		SelfHealInfantryFrames = ini.Get_Int(GENERAL, "SelfHealInfantryFrames", SelfHealInfantryFrames);
+		SelfHealUnitAmount = ini.Get_Int(GENERAL, "SelfHealUnitAmount", SelfHealUnitAmount);
+		SelfHealUnitFrames = ini.Get_Int(GENERAL, "SelfHealUnitFrames", SelfHealUnitFrames);
+		NightAccuracyPenalty = std::clamp(ini.Get_Int(GENERAL, "NightAccuracyPenalty", NightAccuracyPenalty), 0, 400);
+		NightScatterMax = std::clamp(ini.Get_Int(GENERAL, "NightScatterMax", NightScatterMax), 0, CELL_LEPTON * 4);
+		ProneHoldDetection = std::clamp((int)(ini.Get_Float(GENERAL, "ProneHoldDetection", ProneHoldDetection / 100.0) * 100.0 + 0.5), 0, 100);
+		MovingFireScatter = std::clamp(ini.Get_Int(GENERAL, "MovingFireScatter", MovingFireScatter), 0, CELL_LEPTON * 4);
+		MovingFireMissChance = std::clamp(ini.Get_Int(GENERAL, "MovingFireMissChance", MovingFireMissChance), 0, 100);
+		DustStormSightPercent = std::clamp(ini.Get_Int(GENERAL, "DustStormSightPercent", DustStormSightPercent), 0, 100);
+		BlizzardSightPercent = std::clamp(ini.Get_Int(GENERAL, "BlizzardSightPercent", BlizzardSightPercent), 0, 100);
 		HunterSeekerEmergeSpeed = ini.Get_Int(GENERAL, "HunterSeekerEmergeSpeed", HunterSeekerEmergeSpeed);
 		MyEffectivenessCoefficientDefault = ini.Get_Float(GENERAL, "MyEffectivenessCoefficientDefault", MyEffectivenessCoefficientDefault);
 		TargetEffectivenessCoefficientDefault = ini.Get_Float(GENERAL, "TargetEffectivenessCoefficientDefault", TargetEffectivenessCoefficientDefault);
@@ -1246,7 +1466,60 @@ bool RulesClass::General(CCINIClass const & ini)
 		VeinholeShrinkRate = ini.Get_Int(GENERAL, "VeinholeShrinkRate", VeinholeShrinkRate);
 		VeinDamage = ini.Get_Int(GENERAL, "VeinDamage", VeinDamage);
 		VeinholeTypeClass = TGet_Class(ini, GENERAL, "VeinholeTypeClass", VeinholeTypeClass);
-		MaximumQueuedObjects = ini.Get_Int(GENERAL, "MaximumQueuedObjects", MaximumQueuedObjects);
+		bool is_yrparity = false;
+		char mode_buf[64];
+		if (ini.Get_String(GENERAL, "RulesetMode", "", mode_buf, sizeof(mode_buf)) > 0) {
+			if (stricmp(mode_buf, "YRParity") == 0) {
+				is_yrparity = true;
+			}
+		}
+		int def_queued = (is_yrparity || MaximumQueuedObjects >= 30) ? 30 : MaximumQueuedObjects;
+		MaximumQueuedObjects = ini.Get_Int(GENERAL, "MaximumQueuedObjects", def_queued);
+
+		ContinuousDestinationCheck = ini.Get_Bool(GENERAL, "ContinuousDestinationCheck", ContinuousDestinationCheck);
+		InstantStraightTrackStop = ini.Get_Bool(GENERAL, "InstantStraightTrackStop", InstantStraightTrackStop);
+		BlockagePathDelay = ini.Get_Int(GENERAL, "BlockagePathDelay", BlockagePathDelay);
+		BalloonHoverPathingFix = ini.Get_Bool(GENERAL, "BalloonHoverPathingFix", BalloonHoverPathingFix);
+		FixPiggybackState = ini.Get_Bool(GENERAL, "FixPiggybackState", FixPiggybackState);
+		PreserveGlideOnFire = ini.Get_Bool(GENERAL, "PreserveGlideOnFire", PreserveGlideOnFire);
+		VehicleFireOnMove = ini.Get_Bool(GENERAL, "VehicleFireOnMove", VehicleFireOnMove);
+		MoveDropsTarget = ini.Get_Bool(GENERAL, "MoveDropsTarget", MoveDropsTarget);
+		PatrolGuardsOnArrival = ini.Get_Bool(GENERAL, "PatrolGuardsOnArrival", PatrolGuardsOnArrival);
+		StickyTakesOrders = ini.Get_Bool(GENERAL, "StickyTakesOrders", StickyTakesOrders);
+		DefenseIdleSweep = ini.Get_Bool(GENERAL, "DefenseIdleSweep", DefenseIdleSweep);
+		UpgradeQueueLimit = ini.Get_Bool(GENERAL, "UpgradeQueueLimit", UpgradeQueueLimit);
+		AircraftLookPerCell = ini.Get_Bool(GENERAL, "AircraftLookPerCell", AircraftLookPerCell);
+		ReverseMove = ini.Get_Bool(GENERAL, "ReverseMove", ReverseMove);
+		ReverseSpeed = std::clamp(ini.Get_Float(GENERAL, "ReverseSpeed", ReverseSpeed), 0.1, 1.0);
+		ReverseFireArc = std::clamp(ini.Get_Float(GENERAL, "ReverseFireArc", ReverseFireArc), 0.0, 90.0);
+		AircraftGiveUpFrames = std::max(0, ini.Get_Int(GENERAL, "AircraftGiveUpFrames", AircraftGiveUpFrames));
+		AircraftFireWhileMoving = ini.Get_Bool(GENERAL, "AircraftFireWhileMoving", AircraftFireWhileMoving);
+		SpyEffects = ini.Get_Bool(GENERAL, "SpyEffects", SpyEffects);
+		SpyRadarBlackout = std::max(0, ini.Get_Int(GENERAL, "SpyRadarBlackout", SpyRadarBlackout));
+		SpyPowerBlackout = std::max(0, ini.Get_Int(GENERAL, "SpyPowerBlackout", SpyPowerBlackout));
+		SpyMoneyStealPercent = std::clamp((int)(ini.Get_Float(GENERAL, "SpyMoneyStealPercent", SpyMoneyStealPercent / 100.0) * 100.0 + 0.5), 0, 100);
+		SpyMoneyStealMax = std::max(0, ini.Get_Int(GENERAL, "SpyMoneyStealMax", SpyMoneyStealMax));
+		ApproachGiveUpFrames = std::max(0, ini.Get_Int(GENERAL, "ApproachGiveUpFrames", ApproachGiveUpFrames));
+		GuardLeash = ini.Get_Bool(GENERAL, "GuardLeash", GuardLeash);
+		ApproachReplanChase = ini.Get_Bool(GENERAL, "ApproachReplanChase", ApproachReplanChase);
+		PlayerAttackKeepsTarget = ini.Get_Bool(GENERAL, "PlayerAttackKeepsTarget", PlayerAttackKeepsTarget);
+		HealerEscort = ini.Get_Bool(GENERAL, "HealerEscort", HealerEscort);
+		HoverMoveWhileTurning = ini.Get_Bool(GENERAL, "HoverMoveWhileTurning", HoverMoveWhileTurning);
+		JumpjetHoldsNearStructures = ini.Get_Bool(GENERAL, "JumpjetHoldsNearStructures", JumpjetHoldsNearStructures);
+		HealerGuardRange = std::clamp(ini.Get_Int(GENERAL, "HealerGuardRange", HealerGuardRange), 0, 32);
+		PathBlockageEarlyStart = ini.Get_Bool(GENERAL, "PathBlockageEarlyStart", PathBlockageEarlyStart);
+		AircraftAirToAir = ini.Get_Bool(GENERAL, "AircraftAirToAir", AircraftAirToAir);
+		StreamNeedsClearGround = ini.Get_Bool(GENERAL, "StreamNeedsClearGround", StreamNeedsClearGround);
+		SAMTracksWhileTurning = ini.Get_Bool(GENERAL, "SAMTracksWhileTurning", SAMTracksWhileTurning);
+		AnticipateGates = ini.Get_Bool(GENERAL, "AnticipateGates", AnticipateGates);
+		DefenceResponse = std::clamp(ini.Get_Int(GENERAL, "DefenceResponse", DefenceResponse), 0, 32);
+		DefenceResponseHealth = std::clamp(ini.Get_Float(GENERAL, "DefenceResponseHealth", DefenceResponseHealth), 0.0, 1.0);
+		ArtilleryDucking = std::clamp(ini.Get_Int(GENERAL, "ArtilleryDucking", ArtilleryDucking), 0, 8);
+		InfantryFireOnMove = ini.Get_Bool(GENERAL, "InfantryFireOnMove", InfantryFireOnMove);
+		WallsBlockSight = ini.Get_Bool(GENERAL, "WallsBlockSight", WallsBlockSight);
+		SensorArrayReveal = ini.Get_Bool(GENERAL, "SensorArrayReveal", SensorArrayReveal);
+		SensorArrayAccuracy = std::clamp(ini.Get_Int(GENERAL, "SensorArrayAccuracy", SensorArrayAccuracy), 0, 100);
+		TertiaryWeapons = ini.Get_Bool(GENERAL, "TertiaryWeapons", TertiaryWeapons);
 		MaxWaypointPathLength = ini.Get_Int(GENERAL, "MaxWaypointPathLength", MaxWaypointPathLength);
 		TreeStrength = ini.Get_Int(GENERAL, "TreeStrength", TreeStrength);
 		DropPodInfantryMinimum = ini.Get_Int(GENERAL, "DropPodInfantryMinimum", DropPodInfantryMinimum);
@@ -1908,6 +2181,7 @@ bool RulesClass::Jumpjet_Controls(CCINIClass const & ini)
 		JumpjetWobblesPerSecond = ini.Get_Float(SECTION, "WobblesPerSecond", JumpjetWobblesPerSecond);
 		JumpjetWobbleDeviation = ini.Get_Int(SECTION, "WobbleDeviation", JumpjetWobbleDeviation);
 		JumpjetCloakDetectionRadius = ini.Get_Int(SECTION, "CloakDetectionRadius", JumpjetCloakDetectionRadius);
+		PreserveGlideOnFire = ini.Get_Bool(SECTION, "PreserveGlideOnFire", PreserveGlideOnFire);
 		return(true);
 	}
 	return(false);
@@ -2011,15 +2285,79 @@ void RulesClass::Save(IStream * stream)
 
 
 /// <summary>
+/// Fetches the base unit (the unit that deploys into the construction yard) for a house type:
+/// the first BaseUnit= entry whose Owner= takes that house, else the first entry. With the
+/// stock "BaseUnit=MCV,NMCV" GDI gets MCV and Nod gets NMCV.
+/// </summary>
+/// <param name="house">House type index (HouseClass::Class->HeapID or an object's ActLike).</param>
+UnitTypeClass const * RulesClass::Base_Unit_For(int house) const
+{
+	if (house >= 0 && house < 32) {
+		for (int i = 0; i < BaseUnitNameCount; i++) {
+			UnitType id = UnitTypeClass::From_Name(BaseUnitNames[i]);
+			if (id == UNIT_NONE) continue;
+			UnitTypeClass const * type = UnitTypes[id];
+			if (type != NULL && (type->Ownable & (1L << house)) != 0) {
+				return(type);
+			}
+		}
+	}
+	return(BaseUnit);
+}
+
+
+/// <summary>
+/// Is this one of the BaseUnit= types (MCV or a side's equivalent, e.g. NMCV)?
+/// </summary>
+bool RulesClass::Is_Base_Unit(TechnoTypeClass const * type) const
+{
+	if (type == NULL || type->RTTI != RTTI_UNITTYPE) return(false);
+	if (type == BaseUnit) return(true);
+	for (int i = 0; i < BaseUnitNameCount; i++) {
+		if (stricmp(type->Name(), BaseUnitNames[i]) == 0) return(true);
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Maps a base unit type to the given house type's own base unit (so that an AI task force
+/// written with "MCV" makes a Nod house build and recruit NMCV); any other type is returned
+/// unchanged.
+/// </summary>
+TechnoTypeClass const * RulesClass::Base_Unit_Substitute(TechnoTypeClass const * type, int house) const
+{
+	if (Is_Base_Unit(type)) {
+		UnitTypeClass const * own = Base_Unit_For(house);
+		if (own != NULL) return(own);
+	}
+	return(type);
+}
+
+
+/// <summary>
+/// Can an object of type "have" fill a task force slot asking for "wanted"? Exact match, or
+/// both are base units (MCV / NMCV are interchangeable team members).
+/// </summary>
+bool RulesClass::Is_Same_Team_Member(TechnoTypeClass const * wanted, TechnoTypeClass const * have) const
+{
+	if (wanted == have) return(true);
+	return(Is_Base_Unit(wanted) && Is_Base_Unit(have));
+}
+
+
+/// <summary>
 /// Reads the rule data back from a save game stream.
 /// </summary>
 /// <remarks>Be sure the object heaps have been loaded before calling this routine, since
 /// the pointer swizzle needs them.</remarks>
-void RulesClass::Load(IStream * stream)
+/// <returns>bool; Was the rules block restored?</returns>
+bool RulesClass::Load(IStream * stream)
 {
 	SaveStreamClass savestream(stream, SaveStreamClass::MODE_LOAD);
 	savestream.Set_Context("RulesClass");
 	Serialize(savestream);
+	return(!savestream.Was_Error());
 }
 
 
@@ -2477,6 +2815,25 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(PrerequisiteNodFactory);
 	stream.Serialize(EngineerCaptureLevel);
 	stream.Serialize(EngineerDamage);
+
+	// An older save takes these from its ruleset once the load knows it (Get_All in saveload.cpp).
+	if (stream.Version() >= 0x00020A) {
+		stream.Serialize(AircraftGiveUpFrames);
+		stream.Serialize(AircraftFireWhileMoving);
+	}
+	if (stream.Version() >= 0x00020E) {
+		stream.Serialize(SpyEffects);
+		stream.Serialize(SpyRadarBlackout);
+		stream.Serialize(SpyPowerBlackout);
+		stream.Serialize(SpyMoneyStealPercent);
+		stream.Serialize(SpyMoneyStealMax);
+	}
+	if (stream.Version() >= 0x000210) {
+		stream.Serialize(ApproachGiveUpFrames);
+	}
+	if (stream.Version() >= 0x000214) {
+		stream.Serialize(GrantedVeterancyCap);
+	}
 }
 
 
@@ -2882,7 +3239,9 @@ bool RulesClass::Objects(CCINIClass const & ini)
 /// <returns>Returns with the unique ID of the rules currently in force.</returns>
 int RulesClass::Get_Rule_Unique_ID(void)
 {
-	int id = RuleINI->Get_Unique_ID();
+	// Always the rules the game started with, so the answer does not depend on the ruleset of
+	// the last match played.
+	int id = Rulesets::Base_Rules()->Get_Unique_ID();
 	if (Addon_Enabled(ADDON_FIRESTORM)) {
 		id += FSRuleINI.Get_Unique_ID();
 	}

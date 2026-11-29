@@ -24,6 +24,7 @@
 #include "tactical.h"
 
 #include "ramp.hh"
+#include "rampcorners.h"
 
 #include <algorithm>
 
@@ -34,62 +35,29 @@
 #define RAMP_FULL_HEIGHT (ISO_TILE_PIXEL_H)
 #define RAMP_HALF_HEIGHT (RAMP_FULL_HEIGHT / 2)
 
-/// A flat tile
-static int _ramp_corners0[NUM_CORNERS] = {00, 00, 00, 00};
+// The corner heights of each ramp (rampcorners.h) in the smoothing grid's units.
+struct RampCornerTable {
+	int Rows[RAMP_COUNT][NUM_CORNERS];
 
-/// Standard (two corners high).
-static int _ramp_corners1[NUM_CORNERS] = {00, RAMP_HALF_HEIGHT, RAMP_HALF_HEIGHT, 00};
-static int _ramp_corners2[NUM_CORNERS] = {00, 00, RAMP_HALF_HEIGHT, RAMP_HALF_HEIGHT};
-static int _ramp_corners3[NUM_CORNERS] = {RAMP_HALF_HEIGHT, 00, 00, RAMP_HALF_HEIGHT};
-static int _ramp_corners4[NUM_CORNERS] = {RAMP_HALF_HEIGHT, RAMP_HALF_HEIGHT, 00, 00};
+	RampCornerTable(void) : Rows{}
+	{
+		for (int ramp = 0; ramp < RAMP_COUNT; ramp++) {
+			for (int corner = 0; corner < NUM_CORNERS; corner++) {
+				Rows[ramp][corner] = RampCorners::Levels[ramp][corner] * RAMP_HALF_HEIGHT;
+			}
+		}
+	}
 
-/// Tile outside corners (one corner high).
-static int _ramp_corners5[NUM_CORNERS] = {00, 00, RAMP_HALF_HEIGHT, 00};
-static int _ramp_corners6[NUM_CORNERS] = {00, 00, 00, RAMP_HALF_HEIGHT};
-static int _ramp_corners7[NUM_CORNERS] = {RAMP_HALF_HEIGHT, 00, 00, 00};
-static int _ramp_corners8[NUM_CORNERS] = {00, RAMP_HALF_HEIGHT, 00, 00};
-
-/// Tile inside corners (three corners high).
-static int _ramp_corners9[NUM_CORNERS] = {00, RAMP_HALF_HEIGHT, RAMP_HALF_HEIGHT, RAMP_HALF_HEIGHT};
-static int _ramp_corners10[NUM_CORNERS] = {RAMP_HALF_HEIGHT, 00, RAMP_HALF_HEIGHT, RAMP_HALF_HEIGHT};
-static int _ramp_corners11[NUM_CORNERS] = {RAMP_HALF_HEIGHT, RAMP_HALF_HEIGHT, 00, RAMP_HALF_HEIGHT};
-static int _ramp_corners12[NUM_CORNERS] = {RAMP_HALF_HEIGHT, RAMP_HALF_HEIGHT, RAMP_HALF_HEIGHT, 00};
-
-/// Steep (two corners high, one corner double high).
-static int _ramp_corners13[NUM_CORNERS] = {00, RAMP_HALF_HEIGHT, RAMP_FULL_HEIGHT, RAMP_HALF_HEIGHT};
-static int _ramp_corners14[NUM_CORNERS] = {RAMP_HALF_HEIGHT, 00, RAMP_HALF_HEIGHT, RAMP_FULL_HEIGHT};
-static int _ramp_corners15[NUM_CORNERS] = {RAMP_FULL_HEIGHT, RAMP_HALF_HEIGHT, 00, RAMP_HALF_HEIGHT};
-static int _ramp_corners16[NUM_CORNERS] = {RAMP_HALF_HEIGHT, RAMP_FULL_HEIGHT, RAMP_HALF_HEIGHT, 00};
-
-/// Double ramps (two corners high, alternating).
-static int _ramp_corners17[NUM_CORNERS] = {00, RAMP_HALF_HEIGHT, 00, RAMP_HALF_HEIGHT};
-static int _ramp_corners18[NUM_CORNERS] = {RAMP_HALF_HEIGHT, 00, RAMP_HALF_HEIGHT, 00};
-static int _ramp_corners19[NUM_CORNERS] = {00, RAMP_HALF_HEIGHT, 00, RAMP_HALF_HEIGHT};
-static int _ramp_corners20[NUM_CORNERS] = {RAMP_HALF_HEIGHT, 00, RAMP_HALF_HEIGHT, 00};
-
-static int * _ramp_corners[RAMP_COUNT] = {
-	_ramp_corners0,
-	_ramp_corners1,
-	_ramp_corners2,
-	_ramp_corners3,
-	_ramp_corners4,
-	_ramp_corners5,
-	_ramp_corners6,
-	_ramp_corners7,
-	_ramp_corners8,
-	_ramp_corners9,
-	_ramp_corners10,
-	_ramp_corners11,
-	_ramp_corners12,
-	_ramp_corners13,
-	_ramp_corners14,
-	_ramp_corners15,
-	_ramp_corners16,
-	_ramp_corners17,
-	_ramp_corners18,
-	_ramp_corners19,
-	_ramp_corners20
 };
+
+static_assert(RAMP_COUNT == RampCorners::COUNT && NUM_CORNERS == RampCorners::CORNERS);
+
+// Built on first use: ISO_TILE_PIXEL_H is itself computed when the program starts.
+static int const * Ramp_Corners(int ramp)
+{
+	static RampCornerTable const table;
+	return(table.Rows[ramp]);
+}
 
 
 struct DeformPointStruct {
@@ -322,7 +290,7 @@ void Init_Deform_Grid(Cell center, bool forced)
 					ramp = Map[deform_cell].Ramp;
 					height = Map[deform_cell].Height * RAMP_HALF_HEIGHT;
 
-					int * ramptype = _ramp_corners[ramp];
+					int const * ramptype = Ramp_Corners(ramp);
 					height += ramptype[0];
 
 					point_height = height;
@@ -407,7 +375,7 @@ void Init_Deform_Grid_RMG(void)
 				ramp = Map[loop_cell].Ramp;
 				height = Map[loop_cell].Height * RAMP_HALF_HEIGHT;
 
-				int * ramptype = _ramp_corners[ramp];
+				int const * ramptype = Ramp_Corners(ramp);
 				height += ramptype[0];
 
 				point_height = height;
@@ -420,6 +388,130 @@ void Init_Deform_Grid_RMG(void)
 				deform_point.Rigid = true;
 			}
 			deform_point.Height = point_height;
+		}
+	}
+}
+
+
+/*
+ * Settles one cell onto the lowest of its four corner heights (smoothing grid units) with the ramp
+ * the corners give, lifting its objects off and setting them back down. A cell whose corners
+ * span more than one step is left alone.
+ */
+static bool Write_Deformed_Cell(CellClass * cellptr, int (&desired_corners)[NUM_CORNERS], DynamicVectorClass<ObjectClass *> & objects, Rect & bound_rect, Cell & least_cell, Cell & most_cell)
+{
+	int min_height = 1000;
+	int max_height = 0;
+
+	for (int i = 0; i < NUM_CORNERS; i++) {
+		if (desired_corners[i] < min_height) min_height = desired_corners[i];
+		if (desired_corners[i] > max_height) max_height = desired_corners[i];
+	}
+
+	if (max_height - min_height > RAMP_HALF_HEIGHT) return(false);
+
+	objects.Clear();
+	ObjectClass * obj = cellptr->Cell_Occupier();
+	while (obj) {
+		objects.Add(obj);
+		obj = obj->Next;
+	}
+	int objindex;
+	for (objindex = 0; objindex < objects.Count(); objindex++) {
+		objects[objindex]->Mark(MARK_UP);
+	}
+
+	Rect cell_bound(0, 0, 0, 0);
+
+	cell_bound = cellptr->Cell_Render_Rect();
+	int oldheight = cellptr->Height;
+	cellptr->Height = (char)(min_height / RAMP_HALF_HEIGHT);
+
+	if (oldheight != cellptr->Height) {
+		cellptr->Remove_Fogged_Objects();
+	}
+	cellptr->Recalc_Attributes();
+
+	if (cellptr->Smudge != SMUDGE_NONE) {
+		SmudgeTypeClass * smudge_type = SmudgeTypes[cellptr->Smudge];
+		Cell smudge_cell = cellptr->CellID;
+		smudge_cell -= Cell(cellptr->SmudgeData % smudge_type->Width, cellptr->SmudgeData / smudge_type->Width);
+		for (int iindex = 0; iindex < smudge_type->Height; iindex++) {
+			for (int jindex = 0; jindex < smudge_type->Width; jindex++) {
+				Map[smudge_cell + Cell(jindex, iindex)].Smudge = SMUDGE_NONE;
+			}
+		}
+	}
+
+	Cell cur_cell(cellptr->Fetch_CellID());
+	Map.Flag_Background_Update(cur_cell);
+
+	if (cur_cell.X < least_cell.X) least_cell.X = cur_cell.X;
+	if (cur_cell.X > most_cell.X) most_cell.X = cur_cell.X;
+	if (cur_cell.Y < least_cell.Y) least_cell.Y = cur_cell.Y;
+	if (cur_cell.Y > most_cell.Y) most_cell.Y = cur_cell.Y;
+
+	for (int j = 0; j < NUM_CORNERS; j++) {
+		desired_corners[j] -= min_height;
+	}
+
+	/// BUG? there's 21 ramps
+	for (int ramp = 0; ramp < RAMP_COUNT - 2; ramp++) {
+		int const * ramptype = Ramp_Corners(ramp);
+		if (
+			ramptype[0] == desired_corners[0] &&
+			ramptype[1] == desired_corners[1] &&
+			ramptype[2] == desired_corners[2] &&
+			ramptype[3] == desired_corners[3]
+		) {
+			cellptr->Ramp = (char)ramp;
+			if (ramp == RAMP_NONE) {
+				cellptr->ITType = TILE_CLEAR;
+			} else {
+				cellptr->ITType = IsometricTileType(ramp - 1 + IsometricTileTypeClass::RampStart);
+			}
+			cellptr->Recalc_Attributes();
+			Cell id(cellptr->Fetch_CellID());
+			Map.Flag_Background_Update(id);
+
+			cell_bound = Union(cell_bound, cellptr->Cell_Render_Rect());
+			if (id.X < least_cell.X) least_cell.X = id.X;
+			if (id.X > most_cell.X) most_cell.X = id.X;
+			if (id.Y < least_cell.Y) least_cell.Y = id.Y;
+			if (id.Y > most_cell.Y) most_cell.Y = id.Y;
+			break;
+		}
+	}
+	bound_rect = Union(bound_rect, cell_bound);
+
+	for (objindex = 0; objindex < objects.Count(); objindex++) {
+		objects[objindex]->Mark(MARK_DOWN);
+		objects[objindex]->HeightAGL = 0;
+	}
+	return(true);
+}
+
+
+// Registers the redraw of the changed area and fixes the transition tiles in the ring round it.
+static void Finish_Deform(Rect bound_rect, Cell const & least_cell, Cell const & most_cell)
+{
+	bound_rect.Y -= TacticalRect.Y;
+
+	TacticalMap->Register_Dirty_Area(bound_rect);
+
+	for (int i = least_cell.Y - 1; i <= most_cell.Y + 1; i++) {
+		for (int j = least_cell.X - 1; j <= most_cell.X + 1; j++) {
+			Cell cell(j, i);
+			CellClass * cptr = &Map[cell];
+			Rect lat_rect = cptr->Cell_Render_Rect();
+
+			if (cptr->Fixup_LAT()) {
+				lat_rect = Union(lat_rect, cptr->Cell_Render_Rect());
+				lat_rect = lat_rect - TacticalRect.Top_Left();
+				if (lat_rect.Is_Valid()) {
+					TacticalMap->Register_Dirty_Area(lat_rect);
+				}
+			}
 		}
 	}
 }
@@ -474,94 +566,7 @@ bool Commit_Deform_Grid(Cell center, bool forced)
 				desired_corners[2] = deform_point3.Height;
 				desired_corners[3] = deform_point4.Height;
 
-				int min_height = 1000;
-				int max_height = 0;
-
-				for (int i = 0; i < NUM_CORNERS; i++) {
-					if (desired_corners[i] < min_height) min_height = desired_corners[i];
-					if (desired_corners[i] > max_height) max_height = desired_corners[i];
-				}
-
-				if (max_height - min_height > RAMP_HALF_HEIGHT) continue;
-
-				objects.Clear();
-				ObjectClass * obj = cellptr->Cell_Occupier();
-				while (obj) {
-					objects.Add(obj);
-					obj = obj->Next;
-				}
-				int objindex;
-				for (objindex = 0; objindex < objects.Count(); objindex++) {
-					objects[objindex]->Mark(MARK_UP);
-				}
-
-				Rect cell_bound(0, 0, 0, 0);
-
-				cell_bound = cellptr->Cell_Render_Rect();
-				int oldheight = cellptr->Height;
-				cellptr->Height = (char)(min_height / RAMP_HALF_HEIGHT);
-
-				if (oldheight != cellptr->Height) {
-					cellptr->Remove_Fogged_Objects();
-				}
-				cellptr->Recalc_Attributes();
-
-				if (cellptr->Smudge != SMUDGE_NONE) {
-					SmudgeTypeClass * smudge_type = SmudgeTypes[cellptr->Smudge];
-					Cell smudge_cell = cellptr->CellID;
-					smudge_cell -= Cell(cellptr->SmudgeData % smudge_type->Width, cellptr->SmudgeData / smudge_type->Width);
-					for (int iindex = 0; iindex < smudge_type->Height; iindex++) {
-						for (int jindex = 0; jindex < smudge_type->Width; jindex++) {
-							Map[smudge_cell + Cell(jindex, iindex)].Smudge = SMUDGE_NONE;
-						}
-					}
-				}
-
-				Cell cur_cell(cellptr->Fetch_CellID());
-				Map.Flag_Background_Update(cur_cell);
-
-				if (cur_cell.X < least_cell.X) least_cell.X = cur_cell.X;
-				if (cur_cell.X > most_cell.X) most_cell.X = cur_cell.X;
-				if (cur_cell.Y < least_cell.Y) least_cell.Y = cur_cell.Y;
-				if (cur_cell.Y > most_cell.Y) most_cell.Y = cur_cell.Y;
-
-				for (int j = 0; j < NUM_CORNERS; j++) {
-					desired_corners[j] -= min_height;
-				}
-
-				/// BUG? there's 21 ramps
-				for (int ramp = 0; ramp < RAMP_COUNT - 2; ramp++) {
-					int * ramptype = _ramp_corners[ramp];
-					if (
-						ramptype[0] == desired_corners[0] &&
-						ramptype[1] == desired_corners[1] &&
-						ramptype[2] == desired_corners[2] &&
-						ramptype[3] == desired_corners[3]
-					) {
-						cellptr->Ramp = (char)ramp;
-						if (ramp == RAMP_NONE) {
-							cellptr->ITType = TILE_CLEAR;
-						} else {
-							cellptr->ITType = IsometricTileType(ramp - 1 + IsometricTileTypeClass::RampStart);
-						}
-						cellptr->Recalc_Attributes();
-						Cell id(cellptr->Fetch_CellID());
-						Map.Flag_Background_Update(id);
-
-						cell_bound = Union(cell_bound, cellptr->Cell_Render_Rect());
-						if (id.X < least_cell.X) least_cell.X = id.X;
-						if (id.X > most_cell.X) most_cell.X = id.X;
-						if (id.Y < least_cell.Y) least_cell.Y = id.Y;
-						if (id.Y > most_cell.Y) most_cell.Y = id.Y;
-						break;
-					}
-				}
-				bound_rect = Union(bound_rect, cell_bound);
-
-				for (objindex = 0; objindex < objects.Count(); objindex++) {
-					objects[objindex]->Mark(MARK_DOWN);
-					objects[objindex]->HeightAGL = 0;
-				}
+				Write_Deformed_Cell(cellptr, desired_corners, objects, bound_rect, least_cell, most_cell);
 			}
 		}
 	}
@@ -569,25 +574,7 @@ bool Commit_Deform_Grid(Cell center, bool forced)
 	delete[] DeformPoints;
 	DeformPoints = NULL;
 
-	bound_rect.Y -= TacticalRect.Y;
-
-	TacticalMap->Register_Dirty_Area(bound_rect);
-
-	for (int i = least_cell.Y - 1; i <= most_cell.Y + 1; i++) {
-		for (int j = least_cell.X - 1; j <= most_cell.X + 1; j++) {
-			Cell cell(j, i);
-			CellClass * cptr = &Map[cell];
-			Rect lat_rect = cptr->Cell_Render_Rect();
-
-			if (cptr->Fixup_LAT()) {
-				lat_rect = Union(lat_rect, cptr->Cell_Render_Rect());
-				lat_rect = lat_rect - TacticalRect.Top_Left();
-				if (lat_rect.Is_Valid()) {
-					TacticalMap->Register_Dirty_Area(lat_rect);
-				}
-			}
-		}
-	}
+	Finish_Deform(bound_rect, least_cell, most_cell);
 
 	return(true);
 }
@@ -654,7 +641,7 @@ bool Commit_Deform_Grid_RMG(void)
 
 			/// BUG? there's 21 ramps
 			for (int ramp = 0; ramp < RAMP_COUNT - 2; ramp++) {
-				int * ramptype = _ramp_corners[ramp];
+				int const * ramptype = Ramp_Corners(ramp);
 				if (
 					ramptype[0] == desired_corners[0] &&
 					ramptype[1] == desired_corners[1] &&
@@ -972,4 +959,64 @@ int Get_Deformable_Cell_Corners(CellClass * cellptr, int direction)
 	}
 
 	return(mask);
+}
+
+
+bool Can_Level_Cell(Cell cell)
+{
+	CellClass * cellptr = &Map[cell];
+	switch (cellptr->Land_Type()) {
+		case LAND_WATER:
+		case LAND_ROCK:
+		case LAND_BEACH:
+		case LAND_ICE:
+		case LAND_TUNNEL:
+			return(false);
+
+		default:
+			break;
+	}
+
+	// MapClass::Deform_Terrain leaves a cell alone unless all eight neighbours are on the map.
+	for (int face = FACING_FIRST; face < FACING_COUNT; face++) {
+		if (!Map.In_Radar(Adjacent_Cell(cell, (FacingType)face))) {
+			return(false);
+		}
+	}
+	return(Can_Deform_Cell(cellptr, false));
+}
+
+
+bool Apply_Corner_Levels(Cell origin, int width, int height, int const * levels, unsigned char const * write)
+{
+	Rect bound_rect(0, 0, 0, 0);
+	Cell least_cell(32767, 32767);
+	Cell most_cell(0, 0);
+	DynamicVectorClass<ObjectClass *> objects;
+	bool any = false;
+
+	for (int y = 0; y + 1 < height; y++) {
+		for (int x = 0; x + 1 < width; x++) {
+			if (write[y * width + x] == 0) {
+				continue;
+			}
+			Cell const cell = origin + Cell((short)x, (short)y);
+			if (!Map.In_Radar(cell)) {
+				continue;
+			}
+			int desired_corners[NUM_CORNERS];
+			desired_corners[0] = levels[y * width + x] * RAMP_HALF_HEIGHT;
+			desired_corners[1] = levels[y * width + x + 1] * RAMP_HALF_HEIGHT;
+			desired_corners[2] = levels[(y + 1) * width + x + 1] * RAMP_HALF_HEIGHT;
+			desired_corners[3] = levels[(y + 1) * width + x] * RAMP_HALF_HEIGHT;
+			if (Write_Deformed_Cell(&Map[cell], desired_corners, objects, bound_rect, least_cell, most_cell)) {
+				any = true;
+			}
+		}
+	}
+
+	if (any) {
+		Finish_Deform(bound_rect, least_cell, most_cell);
+	}
+	return(any);
 }

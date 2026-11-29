@@ -85,10 +85,6 @@ A name listed with no matching section is still declared. It keeps every default
 
 [`Type=`](/keys/type/#scope-superweapontype) chooses which of seven hard-coded behaviors the section delivers. Several sections may name the same behavior; each still gets its own cameo, its own timer and its own grant condition, and a section left with no recognized behavior charges and shows a cameo like any other but delivers no effect.
 
-:::danger[Reordering `[SuperWeaponTypes]` misdirects a missile silo]
-A missile silo remembers the behavior number of the weapon that ordered the launch, then reaches into the declared list at that number to fetch the projectile, warhead, speed and range it fires. The two agree only while the list is declared in exactly the behavior order `MultiMissile`, `EMPulse`, `Firestorm`, `IonCannon`, `HunterSeeker`, `ChemMissile`, `DropPod` — the order the shipped list above happens to use. Inserting, removing or reordering an entry makes the silo launch the [`WeaponType=`](/keys/weapontype/) of whichever section now stands in that position, and a position past the end of the list is not checked before it is read.
-:::
-
 ## Becoming available
 
 A house re-examines its superweapons on its own turn, whenever something has flagged its build options for a rebuild — a structure placed, sold, destroyed, captured, switched on or off, or fitted with a plug. Two passes then run in sequence: one takes away or suspends what the house can no longer support, the other switches on everything its structures now grant. A house that has been defeated is stripped by the first pass and skipped entirely by the second. A power balance that crosses the full-power line runs the first pass on its own, without the second.
@@ -114,7 +110,7 @@ SuperWeapon=IonCannonSpecial
 The upgrade slots are matched straight against `SuperWeapon=` and `SuperWeapon2=` without the test the host structure's own settings go through. A weapon supplied by a plug is therefore granted whether or not its `AuxBuilding=` stands, and the later pass keeps it present for the same reason. In the stock set the ion cannon and the drop pods arrive only through plugs, so an `AuxBuilding=` on either has no effect; the hunter seeker arrives both from a plug and from the Nod temple's own grant, and on that grant the test does apply.
 :::
 
-A weapon that becomes available while its house is already below full power is granted suspended, whatever [`IsPowered=`](/keys/ispowered/) says. Suspension by power, and what it costs a charge-draining weapon, are covered by [power output and drain](/systems/power/#superweapons).
+A weapon that becomes available while its house is already below full power, or while every structure that grants it is switched off, is granted suspended, whatever [`IsPowered=`](/keys/ispowered/) says. Suspension by power, and what it costs a charge-draining weapon, are covered by [power output and drain](/systems/power/#superweapons).
 
 ### One shot at a time
 
@@ -183,9 +179,12 @@ The table gives the caption each state carries. The rows to read together are th
 | Suspended | "On Hold" |
 | Charging | none, or "Charging..." for a charge-draining weapon |
 | Ready | "Ready", or "Release" for `Type=HunterSeeker` |
+| Ready, owner short of `Cost=` | "Insufficient funds" |
 | Discharged, charge-draining | "Activated" |
 
 The clock is drawn while the weapon is not fully charged, and because a charge-draining weapon is always treated as charging, its cameo always carries one. Two clock shapes are used: the charge-up art while the weapon cannot be fired and the discharge art once it can.
+
+A charged weapon whose owner has fewer credits than its cost is greyed out like an unavailable item, with the cost in red, until the credits reach the cost; it does not start charging again and does not repeat its ready announcement or flash. Clicking it speaks the insufficient funds line and arms nothing. An order for it that arrives anyway is refused without spending anything or discharging the weapon, on every machine, so the greying is a view of that check.
 
 Clicking a cameo that cannot be fired speaks [`SuspendVoice=`](/keys/suspendvoice/) when the timer is stopped and [`ImpatientVoice=`](/keys/impatientvoice/) otherwise. A `ManualControl=yes` weapon sits with its timer stopped between firings, so it answers with the suspend voice rather than the impatient one.
 
@@ -256,7 +255,7 @@ The blast lands at the target cell, at the height of that cell's terrain. Over w
 
 An ordinary weapon of either behavior searches the declared BuildingTypes for the first [`NukeSilo=yes`](/keys/nukesilo/) type that names this weapon in `SuperWeapon=` or `SuperWeapon2=`, then looks for one of the house's structures of that type. That silo takes the missile mission, and the target is stored on the house as a single value, so a second launch overwrites a destination the silo has not yet read. A missile already in flight keeps the cell it was launched against.
 
-The silo opens its door, holds it, and launches a projectile drawn from the recorded weapon's `WeaponType=`: its projectile, warhead, maximum speed and projectile range, carrying a hard-coded strength of 200, released 160 leptons — five eighths of a cell — north of the structure's center and pointed straight up. The launch-detected announcement plays whenever the launching house is not player-controlled. The door then closes and the structure returns to guard.
+The silo opens its door, holds it, and launches a projectile drawn from the fired weapon's `WeaponType=`: its projectile, warhead, maximum speed and projectile range, carrying a hard-coded strength of 200, released 160 leptons — five eighths of a cell — north of the structure's center and pointed straight up. The launch-detected announcement plays whenever the launching house is not player-controlled. The door then closes and the structure returns to guard.
 
 A one-time missile has no silo at all. It is created from the map edge closest to the target, out of the hard-coded weapon `MultiLauncher` or `ChemLauncher` according to the behavior, at a hard-coded range of `100000`, which is longer than any map is wide.
 

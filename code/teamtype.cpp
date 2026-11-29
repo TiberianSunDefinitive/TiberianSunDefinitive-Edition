@@ -56,6 +56,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "aifix.h"
+#include "ailog.h"
+#include "aipersonality.h"
 
 #include "teamtype.h"
 
@@ -353,9 +356,30 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 		}
 
 		skip_base_defense = false;
-		if (team_count < Rule->TotalAITeamCap[house->Difficulty] || defense_team_count < team_count / 2) {
-			if (defense_team_count > Rule->MaximumAIDefensiveTeams[house->Difficulty]) {
+		if (team_count < AIPersonality::Team_Cap(house, Rule->TotalAITeamCap[house->Difficulty]) || defense_team_count < team_count / 2) {
+			if (defense_team_count > AIPersonality::Max_Defense_Teams(house, Rule->MaximumAIDefensiveTeams[house->Difficulty])) {
 				skip_base_defense = true;
+			}
+
+			/*
+			 * At the cap with mostly attack teams, nothing else frees a slot: attack teams that never
+			 * fill would stop team creation for good. Campaign teams are left as their missions made them.
+			 */
+			if (AIFix::Team_Cap_Release() && Session.Type != GAME_NORMAL && team_count >= AIPersonality::Team_Cap(house, Rule->TotalAITeamCap[house->Difficulty])) {
+				TeamClass * stale = NULL;
+				int frame = 0x7FFFFFFF;
+				for (i = 0; i < Teams.Count(); i++) {
+					TeamClass * t = Teams[i];
+					if (t->House == house && !t->IsMoving && !t->IsHasBeen && t->Class->IsAutocreate && !t->Class->IsBaseDefense && Frame - t->CreationFrame > Rule->DissolveUnfilledTeamDelay && t->CreationFrame < frame) {
+						stale = t;
+						frame = t->CreationFrame;
+					}
+				}
+				if (stale != NULL) {
+					AI_Log(house, "team cap: dissolved unlaunched team %s made at frame %d", (char const *)stale->Class->IniName, stale->CreationFrame);
+					team_count--;
+					delete stale;
+				}
 			}
 		} else {
 			TeamClass *team = NULL;
@@ -378,13 +402,13 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 			}
 		}
 
-		if (team_count < Rule->TotalAITeamCap[house->Difficulty]) {
+		if (team_count < AIPersonality::Team_Cap(house, Rule->TotalAITeamCap[house->Difficulty])) {
 			DiscreteDistributionClass<AITriggerTypeClass> trigdist;
 			for (i = 0; i < AITriggerTypes.Count(); i++) {
 				if (AITriggerTypes[i] != NULL) {
 					AITriggerTypeClass *trig = AITriggerTypes[i];
 					if (trig->Process(house, enemy, skip_base_defense) == true) {
-						trigdist.Add(trig, trig->Get_Current_Weight());
+						trigdist.Add(trig, AIPersonality::Trigger_Weight(house, trig, trig->Get_Current_Weight()));
 					}
 				}
 			}
@@ -399,7 +423,19 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 					best.Add(trig->Get_Second_TeamType());
 				}
 			}
+			if (trig != NULL) {
+				AI_Log_Changed(house, 1, 0);
+				AI_Log(house, "TEAM+ trigger %s, weight %.1f, teams %d (pool %d)%s", trig->Name(), trig->Get_Current_Weight(),
+					team_count, defense_team_count, skip_base_defense ? ", pool triggers skipped" : "");
+			} else if (AI_Log_Changed(house, 1, enemy == NULL ? 3 : 4)) {
+				AI_Log(house, "TEAMCHK no eligible trigger%s, teams %d (pool %d)%s", enemy == NULL ? " with no enemy" : "",
+					team_count, defense_team_count, skip_base_defense ? ", pool triggers skipped" : "");
+			}
+		} else if (AI_Log_Changed(house, 1, 2)) {
+			AI_Log(house, "TEAMCHK at the team cap: %d teams (pool %d)", team_count, defense_team_count);
 		}
+	} else if (AI_Log_Changed(house, 1, house->IsAITriggersOn ? 1 : 5)) {
+		AI_Log(house, "TEAMCHK %s", house->IsAITriggersOn ? "lost the team roll" : "AI triggers are off");
 	}
 
 	for (i = 0; i < Teams.Count(); i++) {
@@ -409,6 +445,7 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 				TeamTypeClass *cls = Teams[i]->Class;
 				while (true) {
 					if (cls == best[j]) {
+						AI_Log(house, "TEAMCHK drew %s while a team of that type is still forming: nothing made", cls->Name());
 						best.Clear();
 						return(best);
 					}

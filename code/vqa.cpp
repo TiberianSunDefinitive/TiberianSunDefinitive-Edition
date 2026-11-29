@@ -38,10 +38,10 @@
 
 DynamicVectorClass<VQHandle *> IngameVQ;
 
-long __cdecl VQAMixFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
-long __cdecl VQACCFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
-long __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
-long __cdecl VQAMemoryHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
+intptr_t __cdecl VQAMixFileHandler(VQAHandle *vqa, long action, void *buffer, long nbytes);
+intptr_t __cdecl VQACCFileHandler(VQAHandle *vqa, long action, void *buffer, long nbytes);
+intptr_t __cdecl VQAEventHandler(VQAHandle *vqa, long action, void *buffer, long nbytes);
+intptr_t __cdecl VQAMemoryHandler(VQAHandle *vqa, long action, void *buffer, long nbytes);
 
 bool VQA_Message_Handler(void)
 {
@@ -215,6 +215,8 @@ VQAClass::VQAClass(char const * filename, int flags, VQA_SURF_LOCK_CALLBACK surf
 
 	IsPaused = false;
 	IsAdvanceReady = false;
+	RawSink = NULL;
+	RawGeneration = 0;
 }
 
 
@@ -300,7 +302,7 @@ long VQAClass::CacheHandler(long action, void * buffer, long nbytes)
 			break;
 
 		case VQACMD_SEEK:
-			switch ((int)buffer) {
+			switch ((int)(intptr_t)buffer) {
 				case 1:
 					Cache.file_buffer_pos += nbytes;
 					rc = 0;
@@ -376,6 +378,18 @@ int VQAClass::Get_VQA_Version(void) const
 		return((VQAHandleP *)Handle)->Version;
 	}
 	return(-1);
+}
+
+
+/// <summary>
+/// The playback rate in frames a second that the movie's header asks for, or 0 when it is not open.
+/// </summary>
+int VQAClass::Get_Frame_Rate(void) const
+{
+	if (Handle != NULL) {
+		return(((VQAHandleP *)Handle)->Header.FPS);
+	}
+	return(0);
 }
 
 
@@ -770,8 +784,46 @@ void VQAClass::Set_Primary_Color_Mode(int mode)
 }
 
 
+void VQAClass::Set_Raw_Sink(VqaRawSink * sink)
+{
+	RawSink = sink;
+	RawCodebook.clear();
+	RawGeneration = 0;
+}
+
+
+void VQAClass::Handle_Frame_Pointers(VQAFramePtrs const & ptrs)
+{
+	// A codebook loaded before the sink attached is not in the copy, so those frames are not offered.
+	if (RawSink == NULL || RawGeneration == 0 || RawCodebook.empty()) {
+		return;
+	}
+
+	VqaRawFrame frame;
+	frame.FrameNumber = (int)ptrs.FrameNum;
+	frame.BlockWidth = (int)ptrs.BlockWidth;
+	frame.BlockHeight = (int)ptrs.BlockHeight;
+	frame.BlocksPerRow = (int)ptrs.BlocksPerRow;
+	frame.Rows = (int)ptrs.NumRows;
+	frame.Width = frame.BlocksPerRow * frame.BlockWidth;
+	frame.Height = frame.Rows * frame.BlockHeight;
+	frame.Entries = ptrs.Entries;
+	frame.Masked = ptrs.Masked;
+	frame.Codebook = RawCodebook.data();
+	frame.CodebookWords = (uint32_t)RawCodebook.size();
+	frame.CodebookGeneration = RawGeneration;
+	RawSink->On_Raw_Frame(frame);
+}
+
+
 void VQAClass::Handle_Codebook_Event(void *buf, unsigned int num)
 {
+	if (RawSink != NULL) {
+		uint16_t const * words = (uint16_t const *)buf;
+		RawCodebook.assign(words, words + (num >> 1));
+		RawGeneration++;
+	}
+
 	if (PrimaryColorMode != -1) {
 		Hicolor_Translate(buf, num >> 1);
 	}
@@ -856,17 +908,17 @@ long VQAClass::CCFileHandler(long action, void * buffer, long nbytes)
 		**	VQAERR_SEEK.
 		*/
 		case VQACMD_SEEK:
-			error = (FileHandle.Seek(nbytes, (int)buffer) == 0);
+			error = (FileHandle.Seek(nbytes, (int)(intptr_t)buffer) == 0);
 			break;
 
 		case VQACMD_SEEKPEEK:
 			if (nbytes > 0) {
-				error = FileHandle.Seek(nbytes - sizeof(tmp), (int)buffer) == 0;
+				error = FileHandle.Seek(nbytes - sizeof(tmp), (int)(intptr_t)buffer) == 0;
 				if (error == 0) {
 					error = FileHandle.Read(&tmp, sizeof(tmp)) != sizeof(tmp);
 				}
 			} else {
-				error = FileHandle.Seek(nbytes, (int)buffer) == 0;
+				error = FileHandle.Seek(nbytes, (int)(intptr_t)buffer) == 0;
 				if (error == 0) {
 					error = FileHandle.Read(&tmp, sizeof(tmp)) != sizeof(tmp);
 					if (error == 0) {
@@ -913,7 +965,7 @@ long VQAClass::CCFileHandler(long action, void * buffer, long nbytes)
 }
 
 
-long __cdecl VQACCFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
+intptr_t __cdecl VQACCFileHandler(VQAHandle *vqa, long action, void *buffer, long nbytes)
 {
 	VQAHandleP *vqap = (VQAHandleP *)vqa;
 	VQAConfig *config = &vqap->Config;
@@ -983,17 +1035,17 @@ long VQAClass::MixFileHandler(long action, void * buffer, long nbytes)
 		**	VQAERR_SEEK.
 		*/
 		case VQACMD_SEEK:
-			error = (FileHandle.Seek(nbytes, (int)buffer) == 0);
+			error = (FileHandle.Seek(nbytes, (int)(intptr_t)buffer) == 0);
 			break;
 
 		case VQACMD_SEEKPEEK:
 			if (nbytes > 0) {
-				error = FileHandle.Seek(nbytes - sizeof(tmp), (int)buffer) == 0;
+				error = FileHandle.Seek(nbytes - sizeof(tmp), (int)(intptr_t)buffer) == 0;
 				if (error == 0) {
 					error = FileHandle.Read(&tmp, sizeof(tmp)) != sizeof(tmp);
 				}
 			} else {
-				error = FileHandle.Seek(nbytes, (int)buffer) == 0;
+				error = FileHandle.Seek(nbytes, (int)(intptr_t)buffer) == 0;
 				if (error == 0) {
 					error = FileHandle.Read(&tmp, sizeof(tmp)) != sizeof(tmp);
 					if (error == 0) {
@@ -1040,7 +1092,7 @@ long VQAClass::MixFileHandler(long action, void * buffer, long nbytes)
 }
 
 
-long __cdecl VQAMixFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
+intptr_t __cdecl VQAMixFileHandler(VQAHandle *vqa, long action, void *buffer, long nbytes)
 {
 	VQAHandleP *vqap = (VQAHandleP *)vqa;
 	VQAConfig *config = &vqap->Config;
@@ -1050,7 +1102,7 @@ long __cdecl VQAMixFileHandler(VQAHandle * vqa, long action, void * buffer, long
 }
 
 
-long /*__cdecl*/ VQACacheHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
+intptr_t /*__cdecl*/ VQACacheHandler(VQAHandle *vqa, long action, void *buffer, long nbytes)
 {
 	VQAHandleP *vqap = (VQAHandleP *)vqa;
 	VQAConfig *config = &vqap->Config;
@@ -1060,14 +1112,14 @@ long /*__cdecl*/ VQACacheHandler(VQAHandle * vqa, long action, void * buffer, lo
 }
 
 
-long __cdecl VQAMemoryHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
+intptr_t __cdecl VQAMemoryHandler(VQAHandle *vqa, long action, void *buffer, long nbytes)
 {
-	long error = 0;
+	intptr_t error = 0;
 
 	switch (action) {
 
 		case VQAMEM_ALLOC:
-			error = (int)malloc(nbytes);
+			error = (intptr_t)malloc(nbytes);
 			break;
 
 		case VQAMEM_FREE:
@@ -1077,7 +1129,7 @@ long __cdecl VQAMemoryHandler(VQAHandle * vqa, long action, void * buffer, long 
 
 		case VQAMEM_LOCK:
 		case VQAMEM_UNLOCK:
-			error = (int)buffer;
+			error = (intptr_t)buffer;
 			break;
 
 		default:
@@ -1107,13 +1159,13 @@ static void VQAScalePalette(unsigned char *palette)
 }
 
 
-long __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
+intptr_t __cdecl VQAEventHandler(VQAHandle *vqa, long action, void *buffer, long nbytes)
 {
 	VQAHandleP *vqap = (VQAHandleP *)vqa;
 	VQAConfig *config = &vqap->Config;
 	VQAClass *_this = config->Owner;
 
-	long error = 0;
+	intptr_t error = 0;
 
 	switch (action) {
 		case VQAEVENT_PALETTE:
@@ -1126,8 +1178,13 @@ long __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long n
 			error = 0;
 			break;
 
+		case VQAEVENT_FRAMEPTRS:
+			_this->Handle_Frame_Pointers(*(VQAFramePtrs const *)buffer);
+			error = 0;
+			break;
+
 		case VQAEVENT_LOCK:
-			error = (int)_this->Handle_Lock_Event();
+			error = (intptr_t)_this->Handle_Lock_Event();
 			break;
 
 		case VQAEVENT_UNLOCK:
@@ -1239,7 +1296,7 @@ long MixFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
 				error = FileHandle.Open((char *)buffer, FileClass::READ);
 
 				if (error != -1) {
-					vqa->VQAio = (unsigned long)file;
+					vqa->VQAio = (uintptr_t)file;
 					error = 0;
 				} else {
 					delete file;

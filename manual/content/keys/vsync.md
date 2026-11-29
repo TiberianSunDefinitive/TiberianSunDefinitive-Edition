@@ -10,4 +10,4 @@ The game already presents no more often than the display refreshes, whatever thi
 
 The wait has a cost. A present that blocks holds up the game loop that asked for it, and that shows up as added lag between moving the mouse and seeing the result. The pointer itself is unaffected either way, because the system draws it over the game's picture rather than in it.
 
-The setting is read before the renderer starts and is applied when it does, so a change to it takes effect the next time the game is launched.
+The setting is read before the renderer starts and is applied when it does. The display options screen has a checkbox for it; confirming the dialog turns the wait on or off without a restart.

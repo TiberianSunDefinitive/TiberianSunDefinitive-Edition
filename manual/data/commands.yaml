@@ -1350,6 +1350,102 @@ registered_commands:
     source: code/init.cpp
     class: WaypointCommandClass
     guard: null
+- id: TauntMenu
+  route_id: tauntmenu
+  kind: registered
+  title: Taunt menu
+  description: 'Opens the taunt menu: pick one of eight taunts with the mouse or the keys 1 to 8. Skirmish
+    and network games only.'
+  category: Chat
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: TauntMenuCommandClass
+    guard: null
+- id: ChatLog
+  route_id: chatlog
+  kind: registered
+  title: Chat panel
+  description: 'Opens or closes the chat panel: everything said and announced this game, with a line to
+    type in. Escape also closes it.'
+  category: Chat
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: ChatLogCommandClass
+    guard: null
+- id: Superweapon1
+  route_id: superweapon1
+  kind: registered
+  title: Superweapon 1
+  description: 'Aims superweapon 1, counted as the cards over the command bar are: the same as clicking
+    its card. Pressing it again cancels.'
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: SuperweaponCommandClass
+    guard: null
+- id: Superweapon2
+  route_id: superweapon2
+  kind: registered
+  title: Superweapon 2
+  description: 'Aims superweapon 2, counted as the cards over the command bar are: the same as clicking
+    its card. Pressing it again cancels.'
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: SuperweaponCommandClass
+    guard: null
+- id: Superweapon3
+  route_id: superweapon3
+  kind: registered
+  title: Superweapon 3
+  description: 'Aims superweapon 3, counted as the cards over the command bar are: the same as clicking
+    its card. Pressing it again cancels.'
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: SuperweaponCommandClass
+    guard: null
+- id: Superweapon4
+  route_id: superweapon4
+  kind: registered
+  title: Superweapon 4
+  description: 'Aims superweapon 4, counted as the cards over the command bar are: the same as clicking
+    its card. Pressing it again cancels.'
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: SuperweaponCommandClass
+    guard: null
 - id: ScreenCapture
   route_id: screencapture
   kind: registered
@@ -1639,6 +1735,385 @@ registered_commands:
     class: DeleteWaypointCommandClass
     guard: null
   forced_binding: Delete
+- id: ObserverZoomIn
+  route_id: observerzoomin
+  kind: registered
+  title: Camera zoom in
+  description: Zooms the view in.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: ObserverZoomInCommandClass
+    guard: null
+- id: ObserverZoomOut
+  route_id: observerzoomout
+  kind: registered
+  title: Camera zoom out
+  description: Zooms the view out.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: ObserverZoomOutCommandClass
+    guard: null
+- id: CameraZoomReset
+  route_id: camerazoomreset
+  kind: registered
+  title: Camera zoom reset
+  description: Returns the view to 1x.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: CameraZoomResetCommandClass
+    guard: null
+- id: PlaceBeacon
+  route_id: placebeacon
+  kind: registered
+  title: Place beacon
+  description: Click the map or the radar to leave a beacon only you and your allies can see, then type
+    an optional label. Up to three. To remove one, click it and press Delete, or right-click it in beacon
+    mode.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/beacon.cpp
+    class: PlaceBeaconCommandClass
+    guard: null
+- id: SetDropZone
+  route_id: setdropzone
+  kind: registered
+  title: Set dropship landing zone
+  description: 'Orbital Drop: click open ground you have explored to land your next dropship waves there,
+    at least six cells from any enemy bay. Click your own bay to land them at the bay again.'
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/dropmode.cpp
+    class: SetDropZoneCommandClass
+    guard: null
+- id: DropshipBay
+  route_id: dropshipbay
+  kind: registered
+  title: Dropship bay
+  description: 'Orbital Drop: open or close the dropship bay, where you choose the units your next dropship
+    waves carry.'
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/dropmode.cpp
+    class: DropshipBayCommandClass
+    guard: null
+- id: AttackMove
+  route_id: attackmove
+  kind: registered
+  title: Attack-move
+  description: 'Then click the map: the selected armed units move there and fight the enemy units and
+    structures they meet on the way, then carry on and stand guard when they arrive. Engineers, medics,
+    unarmed vehicles and aircraft in the selection move there normally. Clicking an enemy attacks it as
+    usual. Right-click or Escape cancels.'
+  category: Control
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/ordermode.cpp
+    class: AttackMoveCommandClass
+    guard: null
+- id: HoldGround
+  route_id: holdground
+  kind: registered
+  title: Hold ground
+  description: 'The selected armed units stop and hold where they stand: they fire at anything that comes
+    into weapon range, answer only fire from within that range, and never move to chase. The stance lasts
+    through move and attack orders until Stop, Guard or another stance replaces it. Pressed again while
+    all of them hold, it puts them back on guard.'
+  category: Control
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/ordermode.cpp
+    class: StanceCommandClass
+    guard: null
+- id: AggressiveStance
+  route_id: aggressivestance
+  kind: registered
+  title: Aggressive
+  description: The selected armed units attack any enemy unit or structure they can see, walking out to
+    engage it, and return to where they stood once nothing is left in sight. The stance lasts through
+    move and attack orders until Stop, Guard or another stance replaces it. Pressed again while all of
+    them are aggressive, it puts them back on guard.
+  category: Control
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/ordermode.cpp
+    class: StanceCommandClass
+    guard: null
+- id: HoldFire
+  route_id: holdfire
+  kind: registered
+  title: Hold fire
+  description: The selected armed units never open fire on their own and do not return fire; they move
+    and obey orders as usual, and an ordered attack still works, after which they hold fire again. The
+    stance lasts until Stop, Guard or another stance replaces it. Pressed again while all of them hold
+    fire, it puts them back on guard.
+  category: Control
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/ordermode.cpp
+    class: StanceCommandClass
+    guard: null
+- id: ReverseMove
+  route_id: reversemove
+  kind: registered
+  title: Reverse
+  description: 'Then click the map: the selected armed vehicles and mechs back up to the point at reduced
+    speed, hull toward what they leave behind. A unit facing the point turns round first. Fixed guns keep
+    firing at targets close to the line of the hull, a little wider than usual. Other units in the selection
+    move there normally. Any new order ends it. Right-click or Escape cancels.'
+  category: Control
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/ordermode.cpp
+    class: ReverseMoveCommandClass
+    guard: null
+- id: ScoutOrder
+  route_id: scoutorder
+  kind: registered
+  title: Scout
+  description: 'The selected units go exploring by themselves: each heads for the nearest ground you have
+    not uncovered, the others spreading out elsewhere, and goes on to the next until nothing is left;
+    then they keep watch on what you have not seen for longest, or tour the map. Harvesters, weed eaters
+    and MCVs are left out. Any other order ends it. Pressed again while all of them scout, it stops them.'
+  category: Control
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/scoutorder.cpp
+    class: ScoutCommandClass
+    guard: null
+- id: ProneOrder
+  route_id: proneorder
+  kind: registered
+  title: Prone
+  description: 'The selected infantry lie down and stay down: they crawl when moved, fire prone and take
+    prone damage until released. Pressed again while all of them hold, it lets them stand. Civilians,
+    cyborgs and jumpjet infantry are left out. Entering a transport or building ends it.'
+  category: Control
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/proneorder.cpp
+    class: ProneCommandClass
+    guard: null
+- id: HordeSendNow
+  route_id: hordesendnow
+  kind: registered
+  title: Send next level now
+  description: 'Horde Defence: during a rest, marks you ready for the next level. It starts once every
+    player has pressed it, and each player is paid for the seconds saved.'
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/horde.cpp
+    class: HordeSendNowCommandClass
+    guard: null
+- id: HordeVoteHarder
+  route_id: hordevoteharder
+  kind: registered
+  title: Vote to raise Horde difficulty
+  description: 'Horde Defence: between levels, votes to raise the horde''s difficulty one step. It goes
+    up once every player still in has voted.'
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/horde.cpp
+    class: HordeVoteCommandClass
+    guard: null
+- id: Taunt1
+  route_id: taunt1
+  kind: registered
+  title: Taunt 1
+  description: Sends one of your side's first eight voice taunts (EVA for GDI, CABAL for Nod) to every
+    player in a skirmish or network game. The lines are listed in Taunts\TAUNTS.INI.
+  category: Chat
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/taunt.cpp
+    class: TauntCommandClass
+    guard: null
+- id: Taunt2
+  route_id: taunt2
+  kind: registered
+  title: Taunt 2
+  description: Sends one of your side's first eight voice taunts (EVA for GDI, CABAL for Nod) to every
+    player in a skirmish or network game. The lines are listed in Taunts\TAUNTS.INI.
+  category: Chat
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/taunt.cpp
+    class: TauntCommandClass
+    guard: null
+- id: Taunt3
+  route_id: taunt3
+  kind: registered
+  title: Taunt 3
+  description: Sends one of your side's first eight voice taunts (EVA for GDI, CABAL for Nod) to every
+    player in a skirmish or network game. The lines are listed in Taunts\TAUNTS.INI.
+  category: Chat
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/taunt.cpp
+    class: TauntCommandClass
+    guard: null
+- id: Taunt4
+  route_id: taunt4
+  kind: registered
+  title: Taunt 4
+  description: Sends one of your side's first eight voice taunts (EVA for GDI, CABAL for Nod) to every
+    player in a skirmish or network game. The lines are listed in Taunts\TAUNTS.INI.
+  category: Chat
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/taunt.cpp
+    class: TauntCommandClass
+    guard: null
+- id: Taunt5
+  route_id: taunt5
+  kind: registered
+  title: Taunt 5
+  description: Sends one of your side's first eight voice taunts (EVA for GDI, CABAL for Nod) to every
+    player in a skirmish or network game. The lines are listed in Taunts\TAUNTS.INI.
+  category: Chat
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/taunt.cpp
+    class: TauntCommandClass
+    guard: null
+- id: Taunt6
+  route_id: taunt6
+  kind: registered
+  title: Taunt 6
+  description: Sends one of your side's first eight voice taunts (EVA for GDI, CABAL for Nod) to every
+    player in a skirmish or network game. The lines are listed in Taunts\TAUNTS.INI.
+  category: Chat
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/taunt.cpp
+    class: TauntCommandClass
+    guard: null
+- id: Taunt7
+  route_id: taunt7
+  kind: registered
+  title: Taunt 7
+  description: Sends one of your side's first eight voice taunts (EVA for GDI, CABAL for Nod) to every
+    player in a skirmish or network game. The lines are listed in Taunts\TAUNTS.INI.
+  category: Chat
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/taunt.cpp
+    class: TauntCommandClass
+    guard: null
+- id: Taunt8
+  route_id: taunt8
+  kind: registered
+  title: Taunt 8
+  description: Sends one of your side's first eight voice taunts (EVA for GDI, CABAL for Nod) to every
+    player in a skirmish or network game. The lines are listed in Taunts\TAUNTS.INI.
+  category: Chat
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/taunt.cpp
+    class: TauntCommandClass
+    guard: null
 fixed_controls:
 - id: fixed:options-menu
   route_id: fixed-options-menu
@@ -1939,6 +2414,33 @@ fixed_controls:
   _provenance:
     source: code/display.cpp
     guard: null
+- id: fixed:shift-queue-five
+  route_id: fixed-shift-queue-five
+  kind: fixed
+  title: Queue five production orders
+  description: Multiplies a left-click production order by five while Shift is held on a vehicle, infantry
+    or aircraft cameo.
+  audience: player
+  availability: *id001
+  bindings:
+  - Shift
+  context: Sidebar cameo click
+  _provenance:
+    source: code/sidebar.cpp
+    guard: null
+- id: fixed:shift-cancel-queue
+  route_id: fixed-shift-cancel-queue
+  kind: fixed
+  title: Cancel a production queue
+  description: Dumps every outstanding copy of a sidebar type while Shift is held on a right-click.
+  audience: player
+  availability: *id001
+  bindings:
+  - Shift
+  context: Sidebar cameo click
+  _provenance:
+    source: code/sidebar.cpp
+    guard: null
 - id: fixed:dropship-accept
   route_id: fixed-dropship-accept
   kind: fixed
@@ -2047,6 +2549,61 @@ fixed_controls:
   _provenance:
     source: code/wdtsel.cpp
     guard: null
+- id: fixed:sidebar-tabs
+  route_id: fixed-sidebar-tabs
+  kind: fixed
+  title: Sidebar tabs
+  description: Switches the sidebar to the structures, defenses, infantry or vehicles tab.
+  audience: player
+  availability: *id001
+  bindings:
+  - Q
+  - W
+  - E
+  - R
+  context: In-game
+  _provenance:
+    source: code/mainloop.cpp
+    guard: null
+- id: fixed:waypoint-mode
+  route_id: fixed-waypoint-mode
+  kind: fixed
+  title: Waypoint mode
+  description: Switches waypoint mode on or off.
+  audience: player
+  availability: *id001
+  bindings:
+  - Z
+  context: In-game
+  _provenance:
+    source: code/mainloop.cpp
+    guard: null
+- id: fixed:visual-mode
+  route_id: fixed-visual-mode
+  kind: fixed
+  title: Visual mode
+  description: Switches between the classic and modern visual modes.
+  audience: player
+  availability: *id001
+  bindings:
+  - F11
+  context: In-game
+  _provenance:
+    source: code/mainloop.cpp
+    guard: null
+- id: fixed:shroud-debug-overlay
+  route_id: fixed-shroud-debug-overlay
+  kind: fixed
+  title: Shroud debug overlay
+  description: Switches the shroud diagnostic overlay on or off and redraws the tactical view.
+  audience: developer
+  availability: *id001
+  bindings:
+  - Ctrl+Alt+S
+  context: In-game
+  _provenance:
+    source: code/mainloop.cpp
+    guard: null
 launch_options:
 - id: launch:help
   route_id: help
@@ -2117,6 +2674,18 @@ launch_options:
   audience: player
   availability: *id001
   syntax: -USERDIR=<path>
+  _provenance:
+    source: code/init.cpp
+    guard: null
+- id: launch:profile
+  route_id: profile
+  kind: launch
+  title: Player profile
+  description: Opens the player profile with the name given, creating it when it does not exist. Without
+    it the game opens the profile used last.
+  audience: player
+  availability: *id001
+  syntax: -PROFILE=<name>
   _provenance:
     source: code/init.cpp
     guard: null

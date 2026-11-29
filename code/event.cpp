@@ -49,24 +49,33 @@
 #include "_map.h"
 #include "_rules.h"
 #include "anim.h"
+#include "beacon.h"
 #include "building.h"
 #include "cell.h"
+#include "cheats.h"
 #include "conquer.h"
 #include "coord.h"
 #include "data.h"
 #include "dbgprint.h"
 #include "foot.h"
 #include "goptions.h"
+#include "horde.h"
+#include "buildplan.h"
+#include "paveplan.h"
+#include "cmdstats.h"
 #include "house.h"
+#include "infantry.h"
 #include "language/language.h"
 #include "mouse.h"
 #include "netsemantic.h"
 #include "rules.h"
+#include "rulegate.h"
 #include "savemgr.h"
 #include "scenario.h"
 #include "session.h"
 #include "stats.h"
 #include "surface.h"
+#include "taunt.h"
 #include "techno.h"
 #include "unit.h"
 #include "unittype.h"
@@ -75,6 +84,7 @@
 #include "house.hh"
 #include "ramp.hh"
 #include "special.hh"
+#include "gamemode.h"
 
 
 namespace {
@@ -94,6 +104,7 @@ namespace {
 		UnauthorizedSubject,
 		UnauthorizedTiming,
 		InvalidTimingValues,
+		ObserverGameplay,
 		Count,
 	};
 
@@ -113,6 +124,7 @@ namespace {
 		"unauthorized subject",
 		"unauthorized timing",
 		"invalid timing values",
+		"gameplay order from an observer",
 	};
 
 	static_assert(ARRAY_SIZE(EventRejectReasonNames) == (int)EventRejectReason::Count);
@@ -183,7 +195,12 @@ namespace {
 				return(event.Data.Target.Whom.As_Techno());
 
 			case EventClass::ARCHIVE:
+			case EventClass::REVERSE_MOVE:
 				return(event.Data.NavCom.Whom.As_Techno());
+
+			case EventClass::PRONE_HOLD:
+			case EventClass::STANCE_SET:
+				return(event.Data.Stance.Whom.As_Techno());
 
 			case EventClass::MEGAMISSION:
 			case EventClass::MEGAMISSION_F:
@@ -684,6 +701,31 @@ void EventClass::Execute(void)
 	}
 
 	HouseClass * house = Houses[ID];
+
+	/*
+	**	An observer watches and never plays: only the session events every seat sends (leaving,
+	**	game speed, timing, saving) are carried out for it, whatever its client asks for.
+	*/
+	if (house->IsObserver) {
+		switch (Type) {
+			case EXIT:
+			case OPTIONS:
+			case GAMESPEED:
+			case RESPONSE_TIME:
+			case SAVEGAME:
+			case ADDPLAYER:
+			case REMOVEPLAYER:
+			case LATENCYFUDGE:
+			case TIMING:
+			case PROCESS_TIME:
+				break;
+
+			default:
+				Log_Event_Rejection(EventRejectReason::ObserverGameplay, Type, ID, Type);
+				return;
+		}
+	}
+
 	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
 		bool requires_ownership = false;
 		TechnoClass * subject = Event_Subject(*this, requires_ownership);
@@ -698,6 +740,7 @@ void EventClass::Execute(void)
 			}
 		}
 	}
+	CommandStats::Count(house, *this);
 	HouseClass * hptr = NULL;
 	const char *str = NULL;
 //	Cell cell;
@@ -884,7 +927,7 @@ void EventClass::Execute(void)
 		**	object type, the factory can be inferred.
 		*/
 		case SUSPEND:
-			house->Suspend_Production(Data.Specific.Type);
+			house->Suspend_Production(Data.Specific.Type, Data.Specific.ID);
 			break;
 
 		/*
@@ -972,6 +1015,16 @@ void EventClass::Execute(void)
 					}
 				}
 
+				/*
+				**	A game mode's truce (gamemode.h): no order against another player's units or
+				**	structures (attack, capture, infiltrate, enter) until it ends. Decided here, in
+				**	the lockstep, so every machine drops the same orders.
+				*/
+				if (GameModes::Truce_Between(techno->House, Data.MegaMission.Target.As_Abstract())
+					|| GameModes::Truce_Between(techno->House, Data.MegaMission.Destination.As_Abstract())) {
+					break;
+				}
+
 				if (Data.MegaMission.Mission == MISSION_ENTER && techno->CurrentMission == MISSION_ENTER && techno->Is_Foot()) {
 					AbstractClass * target = Data.MegaMission.Destination.As_Abstract();
 					if (target != NULL && target->RTTI == RTTI_BUILDING && techno->Contact_With_Whom() == target) {
@@ -1023,6 +1076,12 @@ void EventClass::Execute(void)
 				FootClass * foot = dynamic_cast<FootClass *>(techno); /// Note, not As_FootClass(), that uses Abstract to Foot, this is Techno to Foot
 				if (foot != NULL) {
 					foot->SuspendedNavCom = NULL;
+					foot->ReverseCell = NULL;
+					foot->IsHoldingHill = false;
+					foot->Restart_Approach();
+					foot->AttackOrderFrame = (Data.MegaMission.Mission == MISSION_ATTACK) ? ::Frame : -1;
+					foot->EscortGroupFrame = -1;
+					foot->EscortPost = Cell(0, 0);
 				}
 				techno->SuspendedTarCom = NULL;
 
@@ -1035,6 +1094,16 @@ void EventClass::Execute(void)
 					techno->Assign_Target(NULL);
 					techno->Assign_Destination(Data.MegaMission.Target.As_Abstract());
 					techno->ArchiveTarget = Data.MegaMission.Target.As_Abstract();
+
+					/*
+					**	A healer guarding itself with an enemy as destination was in a group ordered
+					**	to attack that enemy (DisplayClass::Active_Click): it escorts the units whose
+					**	attack orders run on this frame (FootClass::Escort_Group_AI).
+					*/
+					if (Rule->HealerEscort && foot != NULL && Data.MegaMission.Destination.Is_Valid() && Data.MegaMission.Target.As_Abstract() == techno && foot->Is_Escort_Healer()) {
+						foot->Assign_Destination(NULL);
+						foot->EscortGroupFrame = ::Frame;
+					}
 				} else {
 					if (foot != NULL) {
 						foot->ArchiveTarget = NULL;
@@ -1082,11 +1151,22 @@ void EventClass::Execute(void)
 					((FootClass *)techno)->NextWaypoint = 0;
 					((FootClass *)techno)->WaypointOffsetCell = Cell(0, 0);
 					((FootClass *)techno)->WaypointTargetCell = Cell(0, 0);
+					((FootClass *)techno)->IsHoldingHill = false;
+					((FootClass *)techno)->ReverseCell = NULL;
+					((FootClass *)techno)->Stance = Stance::After_Stop(((FootClass *)techno)->Stance);
+					if (((FootClass *)techno)->EscortGroupFrame >= 0) {
+						techno->ArchiveTarget = &Map[techno->PositionCoord.As_Cell()];
+					}
+					((FootClass *)techno)->EscortGroupFrame = -1;
+					((FootClass *)techno)->EscortPost = Cell(0, 0);
 				}
 				techno->Transmit_Message(RADIO_OVER_OUT);
 				techno->Assign_Destination(NULL);
 				techno->Assign_Target(NULL);
-				if (techno->RTTI == RTTI_UNIT && ((UnitClass *)techno)->Class->IsToHarvest && techno->CurrentMission == MISSION_HARVEST) {
+				// A harvester keeps the original rule: heading for a refinery it must not be parked on guard in front of a bay.
+				bool const stop_guards = (techno->RTTI == RTTI_UNIT || techno->RTTI == RTTI_INFANTRY) && RuleGate::Stop_Guards_In_Place() && Rule->StopGuardsInPlace &&
+					!(techno->RTTI == RTTI_UNIT && (((UnitClass *)techno)->Class->IsToHarvest || ((UnitClass *)techno)->Class->IsToVeinHarvest));
+				if (stop_guards || (techno->RTTI == RTTI_UNIT && ((UnitClass *)techno)->Class->IsToHarvest && techno->CurrentMission == MISSION_HARVEST)) {
 					techno->Assign_Mission(MISSION_GUARD);
 					techno->Commence();
 				}
@@ -1096,6 +1176,20 @@ void EventClass::Execute(void)
 		case DEPLOY:
 			techno = Data.Target.Whom.As_Techno();
 			if (techno != NULL && techno->IsActive && !techno->IsInLimbo && !techno->IsTethered && techno->StunDuration == 0) {
+
+				/*
+				**	Deploy on a garrisoned civilian structure evacuates every occupant.
+				**	Only the structure's owner may order it (the event carries the sender).
+				*/
+				if (techno->RTTI == RTTI_BUILDING) {
+					BuildingClass * garrison = (BuildingClass *)techno;
+					if (garrison->Class->CanBeOccupied && garrison->Cargo.How_Many() > 0) {
+						if (garrison->House == house) {
+							garrison->Evacuate_Garrison();
+						}
+						break;
+					}
+				}
 
 				if (!techno->IsOnBridge) {
 					if (!Map[(Coord const &)techno->PositionCoord].Ramp != 0 && techno->Is_On_Elevation()) {
@@ -1119,6 +1213,10 @@ void EventClass::Execute(void)
 				}
 
 				if (should_unload) {
+					if (techno->Is_Foot()) {
+						((FootClass *)techno)->IsHoldingHill = false;
+						((FootClass *)techno)->ReverseCell = NULL;
+					}
 					techno->Transmit_Message(RADIO_OVER_OUT);
 					techno->Assign_Destination(NULL);
 					techno->Assign_Target(NULL);
@@ -1134,6 +1232,8 @@ void EventClass::Execute(void)
 			techno = Data.Target.Whom.As_Techno();
 			if (techno != NULL && techno->Is_Foot() && techno->IsActive && !techno->IsInLimbo && !techno->IsTethered) {
 				((FootClass *)techno)->IsScattering = true;
+				((FootClass *)techno)->IsHoldingHill = false;
+				((FootClass *)techno)->ReverseCell = NULL;
 				techno->Scatter(COORD_NONE, true, false);
 			}
 			break;
@@ -1349,6 +1449,130 @@ void EventClass::Execute(void)
 					break;
 				}
 			}
+			break;
+
+		/*
+		**	Team beacons: placing, removing and labelling one (beacon.h). They change nothing
+		**	the game logic reads.
+		*/
+		case BEACON_PLACE:
+		case BEACON_REMOVE:
+		case BEACON_TEXT:
+			Beacon_Execute_Event(*this);
+			break;
+
+		/*
+		**	A player's taunt (taunt.h): a line and a sound for everyone, and no game state.
+		*/
+		case TAUNT:
+			Taunt_Execute_Event(house, Data.General.Value);
+			break;
+
+		// Orbital Drop: the house's landing zone for its next waves. Checked against the
+		// match state on every machine alike (GameModes::Drop_Set_LZ).
+		case DROP_SET_LZ:
+			GameModes::Drop_Set_LZ(house, Cell(Data.SellCell.Where.X, Data.SellCell.Where.Y));
+			break;
+
+		// The house's cheats (cheats.h). Refused outside skirmish and the campaign.
+		case CHEATS:
+			Cheats::Execute(house, Data.General.Value);
+			break;
+
+		// Orbital Drop: buying cargo into the house's dropship bay and the bay's switches. Checked
+		// against the match state on every machine alike (GameModes::Drop_Manifest_Event).
+		case DROP_MANIFEST:
+			GameModes::Drop_Manifest_Event(house, Data.General.Value);
+			break;
+
+		/*
+		**	Reverse move (ordermode.h): the move to the cell a MEGAMISSION gives, after which the
+		**	cell is kept as the one to back up to where the rules and the unit allow it. Under other
+		**	rules, or for a unit that cannot reverse, it stays an ordinary move.
+		*/
+		case REVERSE_MOVE: {
+			FootClass * foot = dynamic_cast<FootClass *>(Data.NavCom.Whom.As_Techno());
+			CellClass * cell = Data.NavCom.Where.As_Cell();
+			if (foot == NULL || cell == NULL || foot->House == NULL) {
+				break;
+			}
+
+			// A campaign mission can hand the player a second house, whose units take orders from the same sender.
+			if (foot->House != house && !(Session.Type == GAME_NORMAL && foot->House->Is_Player_Control())) {
+				break;
+			}
+			EventClass move(ID, TargetClass(foot), MISSION_MOVE, TargetClass(), TargetClass(cell));
+			move.Execute();
+			if (foot->IsActive && foot->NavCom == cell && foot->Can_Reverse()) {
+				foot->ReverseCell = cell;
+			}
+			break;
+		}
+
+		// The Prone order (proneorder.h): holds the sender's soldier down or releases it.
+		case PRONE_HOLD: {
+			if (!RuleGate::Prone_Order()) {
+				break;
+			}
+			InfantryClass * infantry = dynamic_cast<InfantryClass *>(Data.Stance.Whom.As_Techno());
+			if (infantry == NULL || !infantry->IsActive || infantry->IsInLimbo || infantry->Strength <= 0 || infantry->House == NULL) {
+				break;
+			}
+			if (infantry->House != house && !(Session.Type == GAME_NORMAL && infantry->House->Is_Player_Control())) {
+				break;
+			}
+			infantry->Set_Hold_Prone(Data.Stance.IsOn != 0);
+			break;
+		}
+
+		// A stance (stance.h) for the sender's armed ground unit.
+		case STANCE_SET: {
+			if (!Rulesets::Is_Definitive() || !Stance::Is_Valid(Data.Stance.IsOn)) {
+				break;
+			}
+			FootClass * foot = dynamic_cast<FootClass *>(Data.Stance.Whom.As_Techno());
+			if (foot == NULL || !foot->IsActive || foot->IsInLimbo || foot->Strength <= 0 || foot->House == NULL || foot->RTTI == RTTI_AIRCRAFT) {
+				break;
+			}
+			if (foot->House != house && !(Session.Type == GAME_NORMAL && foot->House->Is_Player_Control())) {
+				break;
+			}
+			if (!foot->House->Is_Human_Player()) {
+				break;
+			}
+			foot->Stance = (StanceType)Data.Stance.IsOn;
+			if (foot->Stance == STANCE_HOLD_FIRE && foot->CurrentMission != MISSION_ATTACK && foot->MissionQueue != MISSION_ATTACK) {
+				foot->Assign_Target(NULL);
+			}
+			break;
+		}
+
+		// Horde Defence: the house is ready for the next level. Checked against the match state on
+		// every machine alike (Horde::Send_Now).
+		case HORDE_SEND_NOW:
+			Horde::Send_Now(house);
+			break;
+
+		// Horde Defence: the house votes to raise the difficulty (Horde::Vote_Harder).
+		case HORDE_VOTE_HARDER:
+			Horde::Vote_Harder(house);
+			break;
+
+		// Multiple build queues: the queue the house's next orders of a kind go to (buildqueue.h).
+		case BUILD_QUEUE:
+			house->Build_Queue_Event(Data.General.Value);
+			break;
+
+		// Wall plans (buildplan.h): queue the plan's cells, or hold, resume or cancel queued walls.
+		case WALL_PLAN:
+			BuildPlan::Wall_Plan_Event(house, Data.WallPlan.Type, Data.WallPlan.Mode,
+				Cell(Data.WallPlan.From.X, Data.WallPlan.From.Y), Cell(Data.WallPlan.To.X, Data.WallPlan.To.Y));
+			break;
+
+		// Pavement (paveplan.h): level and pave the dragged rectangle at once.
+		case PAVE_PLAN:
+			PavePlan::Plan_Event(house, Data.PavePlan.Type, Data.PavePlan.Flags,
+				Cell(Data.PavePlan.From.X, Data.PavePlan.From.Y), Cell(Data.PavePlan.To.X, Data.PavePlan.To.Y));
 			break;
 
 		/*

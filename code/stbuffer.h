@@ -11,6 +11,12 @@
 
 #include "rect.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <list>
+#include <unordered_map>
+#include <vector>
+
 class Surface;
 
 struct SurfaceRegion {
@@ -73,7 +79,14 @@ class StaticBufferClass
 			return(NULL);
 		}
 
-		void Reset(void) { Cursor = Buffer; }
+		void Reset(void) { Cursor = Buffer; ++Generation; }
+
+		/// Bytes handed out since the last Reset, and the arena's capacity (for BENCH).
+		int Used(void) const { return(static_cast<int>(Cursor - Buffer)); }
+		int Capacity(void) const { return(static_cast<int>(Size)); }
+
+		/// Counts Resets, so an entry address reused after one is told apart (voxtc.h Key).
+		unsigned int Get_Generation(void) const { return(Generation); }
 
 	private:
 		/*
@@ -95,4 +108,60 @@ class StaticBufferClass
 		 * back, so winding it to the start is what reclaims the buffer for reuse.
 		 */
 		unsigned char * Cursor;
+
+		unsigned int Generation = 0;
 };
+
+
+/*
+ * True-colour voxel image cache for the GPU world view (voxtc.h), separate from the 8-bit
+ * VoxelStaticBuffer. Keyed like the CPU cache (voxtc.h Key: index table, key, CPU entry,
+ * arena generation), so an image is found exactly when its 8-bit twin is. Images are kept
+ * compressed (per row: skip byte, run byte, run x 3 bytes: colour, shade code, view-space normal code) within
+ * a fixed byte budget; the least recently used images are dropped to make room. It only holds
+ * anything while the view draws true-colour frames, and is emptied when the view goes off.
+ * Its images are the source for the GPU page (gpusprite.cpp) and for the turret compositor.
+ */
+class VoxelTcCacheClass
+{
+	public:
+		struct Entry {
+			short X;
+			short Y;
+			unsigned short Width;
+			unsigned short Height;
+			std::vector<unsigned char> Data;
+		};
+
+		explicit VoxelTcCacheClass(size_t budget) : Budget(budget) {}
+
+		Entry const * Find(uint64_t key);
+		// normals (optional): one view-space normal code per pixel (voxtc.h NormalViewCode), kept
+		// as a third byte of every drawn pixel (0 when not given).
+		Entry const * Add(uint64_t key, short x, short y, int width, int height, uint16_t const * pixels, uint8_t const * normals = NULL);
+		static void Decode(Entry const & entry, uint16_t * out, uint8_t * normals = NULL);
+		void Clear(void);
+
+		size_t Used(void) const { return(UsedBytes); }
+		size_t Capacity(void) const { return(Budget); }
+		size_t Count(void) const { return(Map.size()); }
+
+		/// Counters for the [GPUSPRITE_VOXTC] log line, which resets them (render-only).
+		unsigned int Hits = 0;
+		unsigned int Misses = 0;
+		unsigned int Adds = 0;
+		unsigned int Evictions = 0;
+
+	private:
+		struct Node {
+			Entry Image;
+			std::list<uint64_t>::iterator Age;
+		};
+
+		size_t Budget;
+		size_t UsedBytes = 0;
+		std::list<uint64_t> Ages;							/// Most recently used first.
+		std::unordered_map<uint64_t, Node> Map;
+};
+
+extern VoxelTcCacheClass VoxelTcCache;

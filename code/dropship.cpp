@@ -42,6 +42,7 @@
 #include "scheme.h"
 #include "shapebtn.h"
 #include "shapeset.h"
+#include "sidebar.h"
 #include "stimer.h"
 #include "techtype.h"
 #include "unittype.h"
@@ -506,7 +507,7 @@ void Dropship_Screen(void)
 
 	int id = 1;
 	for (i = 0; i < _cameo_count; ++i) {
-		ShapeButtonClass *button = new ShapeButtonClass(id, i < candidates.Count() ? (ShapeSet const *)candidates[i]->Get_Cameo_Data() : no_cameo_shape, x + _cameo_x + (_cameo_width + _cameo_gap_x) * (i % 2), y + _cameo_y + (_cameo_height + _cameo_gap_y) * (i / 2), 0, 0, true);
+		ShapeButtonClass *button = new ShapeButtonClass(id, i < candidates.Count() ? Sidebar_Cameo_For_Player(candidates[i]) : no_cameo_shape, x + _cameo_x + (_cameo_width + _cameo_gap_x) * (i % 2), y + _cameo_y + (_cameo_height + _cameo_gap_y) * (i / 2), 0, 0, true);
 		button->ShapeDrawer = CameoDrawer;
 		buttons[i] = button;
 		if (i == 0) {
@@ -622,9 +623,9 @@ void Dropship_Screen(void)
 
 					int usage_index = !Scen->AllowableUnits.Count() ? -1 : DropshipLoadoutClass::Get_Allowable_Index(techtype);
 					if (money - techtype->Raw_Cost() >= 0 && (usage_index == -1 || Scen->AllowableUnitCounts[usage_index] < Scen->AllowableUnitMaximums[usage_index])) {
-						buttons[_slot_index + selected_count]->Set_Shape((ShapeSet const *)techtype->Get_Cameo_Data(), 0, 0);
+						buttons[_slot_index + selected_count]->Set_Shape(Sidebar_Cameo_For_Player(techtype), 0, 0);
 
-						ShapeSet const *cameo_shape = (ShapeSet const *)techtype->Get_Cameo_Data();
+						ShapeSet const *cameo_shape = Sidebar_Cameo_For_Player(techtype);
 						ShapeButtonClass *slot_button = buttons[_slot_index + selected_count];
 						BSurface *cameo_surface = new BSurface(cameo_shape->Get_Width(), cameo_shape->Get_Height(), 1, cameo_shape->Get_Data(0));
 
@@ -681,7 +682,7 @@ void Dropship_Screen(void)
 
 				for (i = 0; i < _cameo_count; ++i) {
 					int candidate_index = cameo_top + i;
-					buttons[i]->Set_Shape(candidate_index < candidates.Count() ? (ShapeSet const *)candidates[candidate_index]->Get_Cameo_Data() : no_cameo_shape, 0, 0);
+					buttons[i]->Set_Shape(candidate_index < candidates.Count() ? Sidebar_Cameo_For_Player(candidates[candidate_index]) : no_cameo_shape, 0, 0);
 
 					int usage_index = -1;
 					if (candidate_index < candidates.Count()) {

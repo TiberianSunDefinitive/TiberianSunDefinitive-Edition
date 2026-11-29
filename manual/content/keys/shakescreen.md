@@ -16,6 +16,4 @@ A destroyed object divides a figure of its own by this value to get a number of 
 
 Neither count reaches anything. The routine both hand their result to has an empty body, so no value of this setting moves the view. The only screen displacement the game still performs is the fixed ten-pixel jolt an ion cannon blast applies on the frame it lands, and that does not consult this setting.
 
-:::danger[Three values crash the game as an object is destroyed]
-The divisions are integer and unguarded. At `0` a structure being destroyed divides by zero. At `0`, `1` or `-1` the vehicle path halves the value to zero and a destroyed vehicle divides by zero. Either one takes the process down at the moment the object dies, so a value in that range is a crash waiting on the first casualty rather than a setting that does nothing.
-:::
+A structure computes no count when this value is `0` or less. A vehicle computes none when half the value, rounded toward zero, is `0` or less, which includes `1`. Values in that range no longer crash when an object is destroyed.

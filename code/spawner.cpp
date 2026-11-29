@@ -11,6 +11,8 @@
 #include "always.h"
 
 #include "spawner.h"
+#include "viewdiag.h"
+#include "soakinject.h"
 
 #include "spawnerconfig.h"
 
@@ -19,6 +21,7 @@
 #include "campaign.h"
 #include "ccfile.h"
 #include "ccini.h"
+#include "computerlevel.h"
 #include "dbgprint.h"
 #include "enviro.h"
 #include "globals.h"
@@ -26,6 +29,7 @@
 #include "houstype.h"
 #include "init.h"
 #include "ipxmgr.h"
+#include "wspudp.h"
 #include "language/language.h"
 #include "loaddlg.h"
 #include "mplayer.h"
@@ -35,6 +39,7 @@
 #include "savever.h"
 #include "scenario.h"
 #include "session.h"
+#include "gamemode.h"
 #include "stimer.h"
 
 #include <algorithm>
@@ -42,6 +47,7 @@
 #include <cstdio>
 #include <string>
 #include <winsock.h>
+#include <mmsystem.h>
 
 
 static_assert(HOUSE_NAME_MAX == MPLAYER_NAME_MAX,
@@ -54,6 +60,126 @@ static_assert(HOUSE_NAME_MAX == MPLAYER_NAME_MAX,
 static bool SpawnRequested = false;
 static bool SpawnConsumed = false;
 static SpawnerConfigClass SpawnConfig;
+
+/*
+ * Benchmark harness switches from SPAWN.INI [Benchmark]. They are kept out of the launch
+ * contract because they change nothing a match depends on.
+ */
+static int BenchmarkFrames = 0;
+static bool FrameChecksum = false;
+
+/*
+ * [Benchmark] Background=yes makes the process a background citizen for unattended tests: no focus,
+ * capture, cursor or hotkey calls, real input ignored, no audio device opened. Off unless asked for.
+ */
+static bool BackgroundMode = false;
+static volatile bool BackgroundQuit = false;
+static int BackgroundWaitSeconds = 90;
+
+/*
+ * [Benchmark] Phase1Opt=no runs the original render code paths instead of the Phase 1
+ * byte-identical optimisations, so their frame checksums can be compared. Defined in tactical.cpp.
+ */
+extern bool Phase1_Optimisations;
+
+/*
+ * [Benchmark] Phase2Opt=no runs the original simulation code paths. Defined in logic.cpp.
+ */
+extern bool Phase2_Optimisations;
+
+
+/// <summary>Frames to run before a benchmark launch exits, or 0 when it runs normally.</summary>
+int Spawner_Benchmark_Frames(void)
+{
+	return(BenchmarkFrames);
+}
+
+
+/// <summary>Is this launch a background test run (SPAWN.INI [Benchmark] Background=yes)?</summary>
+bool Spawner_Background(void)
+{
+	return(BackgroundMode);
+}
+
+
+/// <summary>
+/// Reads only [Benchmark] Background, early in startup, because the window and the audio device
+/// are made long before the launch file is read in full. Does nothing unless a launch was requested.
+/// </summary>
+void Spawner_Read_Background(void)
+{
+	if (!SpawnRequested) {
+		return;
+	}
+	CCFileClass file("SPAWN.INI");
+	if (!file.Is_Available()) {
+		return;
+	}
+	CCINIClass ini;
+	ini.Load(file, false);
+	BackgroundMode = ini.Get_Bool("Benchmark", "Background", false);
+	BackgroundWaitSeconds = std::max(5, ini.Get_Int("Benchmark", "BackgroundWaitSec", 90));
+	if (BackgroundMode) {
+		DebugString("[Spawner] Background mode: no focus, capture, cursor or audio device; input ignored\n");
+	}
+}
+
+
+/// <summary>Asks a background run to leave: the loops that wait on something end and the game exits.</summary>
+void Spawner_Background_Request_Quit(void)
+{
+	BackgroundQuit = true;
+}
+
+
+/// <summary>Has a background run been asked to leave?</summary>
+bool Spawner_Background_Quit(void)
+{
+	return(BackgroundMode && BackgroundQuit);
+}
+
+
+/// <summary>
+/// Has a wait that began at start_ms (GetTickCount) gone on too long for an unattended run?
+/// Always false outside background mode.
+/// </summary>
+bool Spawner_Background_Wait_Expired(unsigned start_ms)
+{
+	return(BackgroundMode && (unsigned)(GetTickCount() - start_ms) > (unsigned)BackgroundWaitSeconds * 1000u);
+}
+
+
+/// <summary>Should each simulated frame's tactical image be checksummed into the log?</summary>
+bool Spawner_Frame_Checksum(void)
+{
+	return(FrameChecksum);
+}
+
+
+/// <summary>
+/// The clock render-only effects run on: the wall clock in normal play, game time (Frame, in
+/// milliseconds) in frame-checksum mode so a repeated match draws identical pixels.
+/// </summary>
+unsigned Spawner_Render_Clock_Ms(void)
+{
+	if (FrameChecksum) {
+		return(static_cast<unsigned>(Frame) * (1000u / TICKS_PER_SECOND));
+	}
+	return(static_cast<unsigned>(timeGetTime()));
+}
+
+
+/// <summary>
+/// Frame-checksum mode: one game tick of easing the first time a Frame is drawn, none on a repeat draw.
+/// </summary>
+float Spawner_Render_Step_Dt(int * last_frame)
+{
+	if (*last_frame == Frame) {
+		return(0.0f);
+	}
+	*last_frame = Frame;
+	return(1.0f / static_cast<float>(TICKS_PER_SECOND));
+}
 
 
 /// <summary>
@@ -145,7 +271,9 @@ static void Spawner_Seat_Human(int index)
 	node->Player.IsObserver = seat.IsSpectator;
 
 	// Through a tunnel a machine is addressed by its tunnel number, written where the port goes.
-	if (SpawnConfig.TunnelPort != 0) {
+	if (SpawnConfig.TunnelPort != 0 && SpawnConfig.TunnelVersion == 3) {
+		node->Address.Set_Address(seat.TunnelId3, htons(TUNNEL_V3_PEER_PORT));
+	} else if (SpawnConfig.TunnelPort != 0) {
 		node->Address.Set_Address(0, htons((unsigned short)seat.Port));
 	} else if (seat.Port > 0) {
 		node->Address.Set_Address(inet_addr(seat.Address.c_str()), htons((unsigned short)seat.Port));
@@ -191,6 +319,7 @@ static void Spawner_Seat_Computers(void)
 		node->Player.House = seat.Country;
 		node->Player.Color = seat.Color;
 		node->Player.Handicap = Spawner_Seat_Handicap(index, seat.Handicap);
+		node->Player.Personality = seat.Personality;
 		node->Player.SpawnChoice = seat.StartingPosition;
 		node->Player.AlliesMask = Spawner_Allies_Mask(seat);
 
@@ -198,7 +327,7 @@ static void Spawner_Seat_Computers(void)
 		if (SpawnConfig.AINamesByDifficulty) {
 			int played = node->Player.Handicap >= 0
 				? node->Player.Handicap
-				: (DIFF_COUNT - 1 - SpawnConfig.AIDifficulty);
+				: (int)Computer_Handicap(SpawnConfig.AIDifficulty);
 			std::snprintf(node->Name, sizeof(node->Name), "%s",
 				_ai_names[std::clamp(played, 0, DIFF_COUNT - 1)]);
 		}
@@ -223,8 +352,29 @@ static void Spawner_Bind_Options(void)
 	Session.Options.UnitCount = SpawnConfig.UnitCount;
 	Session.Options.AIPlayers = SpawnConfig.AIPlayers;
 	Session.Options.AIDifficulty = (DiffType)SpawnConfig.AIDifficulty;
+	Session.Options.AIStyle = SpawnConfig.AIStyle;
+
+	// Every machine maps the same file alike, so a client asking for Classic or CnCNet still gets one match, on Definitive.
+	int const asked = Rulesets::Find(SpawnConfig.Ruleset.c_str());
+	if (asked >= 0 && !Rulesets::Offered(asked)) {
+		DebugString("[Spawner] SPAWN.INI asks for the %s rules, which are no longer played; the match is played on Definitive.\n", Rulesets::Name(asked));
+	}
+	Session.Options.Ruleset = RULESET_DEFINITIVE;
+
+	// A mode name this build does not know plays as the default, as it would in the official client.
+	Session.Options.GameMode = std::max(0, GameModes::Find(SpawnConfig.GameMode.c_str()));
+	Session.Options.TimeLimit = SpawnConfig.TimeLimit;
+	Session.Options.HordeSetup = SpawnConfig.HordeSetup;
 	Session.Options.AlliesAllowed = SpawnConfig.AlliesAllowed;
 	Session.Options.FogOfWar = SpawnConfig.FogOfWar;
+	Session.Options.Shroud = SpawnConfig.Shroud;
+	Session.Options.Weather = SpawnConfig.Weather;
+	Session.Options.IonStorms = SpawnConfig.IonStorms;
+	Session.Options.SupportPowers = SpawnConfig.SupportPowers;
+	Session.Options.MultipleQueues = SpawnConfig.MultipleQueues;
+	Session.Options.FriendlyFire = SpawnConfig.FriendlyFire;
+	// SPAWN.INI has no key for it, and a value left by a skirmish or an older save would fail the match hash.
+	Session.Options.ShrinkingZone = true;
 	Session.Options.MCVRedeploy = SpawnConfig.MCVRedeploy;
 	Session.Options.CoachMode = SpawnConfig.CoachMode;
 
@@ -338,7 +488,10 @@ static void Spawner_Bind_Scenario(void)
 /// <returns>bool; Is the network ready to carry the match?</returns>
 static bool Spawner_Wire_Network(void)
 {
-	if (SpawnConfig.TunnelPort != 0) {
+	if (SpawnConfig.TunnelPort != 0 && SpawnConfig.TunnelVersion == 3) {
+		Ipx.Configure_Tunnel_V3(SpawnConfig.TunnelId3,
+			inet_addr(SpawnConfig.TunnelAddress.c_str()), htons((unsigned short)SpawnConfig.TunnelPort));
+	} else if (SpawnConfig.TunnelPort != 0) {
 		Ipx.Configure_Tunnel(htons((unsigned short)SpawnConfig.TunnelId),
 			inet_addr(SpawnConfig.TunnelAddress.c_str()), htons((unsigned short)SpawnConfig.TunnelPort));
 	} else {
@@ -460,6 +613,9 @@ static bool Spawner_Setup_Campaign(void)
 	Session.CampaignCDifficulty = (DiffType)SpawnConfig.CampaignCDifficulty;
 	Scen->Campaign = (CampaignType)SpawnConfig.CampaignID;
 
+	// Init_Random starts from this seed when it is not zero, which makes a mission run repeatable.
+	CustomSeed = SpawnConfig.Seed_Or(CustomSeed);
+
 	// A fresh launch carries nothing over, so the file's flags replace an earlier mission's.
 	new (&Environment) EnvironmentClass;
 	for (int index = 0; index < SpawnerConfigClass::GLOBAL_FLAG_COUNT; index++) {
@@ -531,6 +687,16 @@ bool Spawner_Is_Active(void)
 
 
 /// <summary>
+/// Does the match run through a CnCNet relay? A match whose machines reach each other
+/// directly, as the client's LAN mode arranges, does not.
+/// </summary>
+bool Spawner_Is_Tunnelled(void)
+{
+	return(SpawnConsumed && SpawnConfig.TunnelPort != 0);
+}
+
+
+/// <summary>
 /// Returns the launch file's session identity digest, which two peers handed the same match
 /// share, or 0 when the game was not launched from a spawn file.
 /// </summary>
@@ -560,6 +726,17 @@ bool Spawner_Prepare(bool & gameloaded)
 	CCINIClass ini;
 	ini.Load(file, false);
 	SpawnConfig.Read_INI(ini);
+
+	BenchmarkFrames = std::max(0, ini.Get_Int("Benchmark", "BenchmarkFrames", 0));
+	FrameChecksum = ini.Get_Bool("Benchmark", "FrameChecksum", false);
+	BackgroundMode = ini.Get_Bool("Benchmark", "Background", false);
+	Soak_Inject_Configure(ini, 0);
+	Viewdiag_Configure(ini);
+	Phase1_Optimisations = ini.Get_Bool("Benchmark", "Phase1Opt", true);
+	Phase2_Optimisations = ini.Get_Bool("Benchmark", "Phase2Opt", true);
+	if (BenchmarkFrames > 0 || FrameChecksum || !Phase1_Optimisations || !Phase2_Optimisations) {
+		DebugString("[Spawner] Benchmark mode: frames=%d checksum=%d phase1opt=%d phase2opt=%d\n", BenchmarkFrames, FrameChecksum ? 1 : 0, Phase1_Optimisations ? 1 : 0, Phase2_Optimisations ? 1 : 0);
+	}
 
 	SpawnConsumed = true;
 

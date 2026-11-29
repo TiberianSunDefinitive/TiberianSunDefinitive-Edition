@@ -12,6 +12,7 @@
 #include "globals.h"
 #include "object.h"
 #include "vector.h"
+#include "face.h"
 
 #include "layer.hh"
 
@@ -21,6 +22,65 @@ class ObjectTypeClass;
 class AbstractClass;
 class ParticleClass;
 class ParticleTypeClass;
+class TechnoClass;
+
+enum GroundMarkType {
+	GROUND_MARK_TRACK,
+	GROUND_MARK_FOOTPRINT
+};
+
+/*
+ * Where a vehicle's wheels or treads meet the ground, in leptons: the middle of each contact strip measured from the
+ * vehicle's centre line (positive to its left) and the strips' width. Left equals Right for a single strip.
+ */
+struct TrackGauge {
+	short Left;
+	short Right;
+	short Contact;
+};
+
+struct GroundMarkEntry {
+	Coord Location;
+	Dir256 Facing;
+	GroundMarkType Type;
+	int InitialLifetime;
+	int RemainingFrames;
+	int Width;
+	TrackGauge Gauge;		// GROUND_MARK_TRACK only.
+	bool LeftFoot;
+	bool Active;
+};
+
+class GroundMarkSystem {
+	public:
+		static const int MAX_MARKS = 1024;
+		static GroundMarkEntry Marks[MAX_MARKS];
+		static int Head;
+
+		static void Add_Track(Coord const & coord, Dir256 facing, TrackGauge const & gauge, int lifetime = 900);
+		/* Render-only: the vehicle's gauge, measured once per voxel body (fixed widths for one without a voxel). */
+		static TrackGauge Track_Gauge(TechnoClass const * vehicle);
+		/* size: 4 = infantry boot, >= 10 = walker (mech) foot. */
+		static void Add_Footprint(Coord const & coord, Dir256 facing, bool left_foot, int lifetime = 500, int size = 4);
+		/* Render-only gate: may this object leave ground marks (not hidden, cloaked, burrowed or unseen)? */
+		static bool Can_Leave_Marks(TechnoClass const * object);
+
+		// Footprint size for a walker, from its model, so a large walker prints a larger foot.
+		static int Walker_Footprint_Size(TechnoClass const * walker);
+		static void Update(void);
+		static void Render(Rect const & cliprect);
+		static void Render_Ground_Marks(Rect const & cliprect);
+		static void Render_Particles(Rect const & cliprect);
+		static void Clear(void);
+};
+
+void Spawn_Vehicle_Dust(TechnoClass * vehicle, Coord const & coord, Dir256 facing, double speed);
+// Render only: dust and clods of earth thrown up over levelled ground; light gives a single puff.
+void Spawn_Dig_Effects(Coord const & coord, bool light = false);
+void Spawn_Vehicle_Exhaust(TechnoClass * vehicle, Coord const & coord, Dir256 facing, bool accelerating_or_turning);
+void Spawn_Rotor_Wash(Coord const & ground_coord, bool over_water, int strength_pct = 100);
+void Spawn_Muzzle_Particulates(Coord const & coord, Dir256 facing, bool heavy);
+bool Is_Heavy_Vehicle(TechnoClass const * vehicle);
 
 class ParticleSystemClass : public ObjectClass
 {

@@ -24,7 +24,7 @@ typedef unsigned int uint32_t;
 void __cdecl UnVQ2_C1_4x4(uint8_t * codebook, uint8_t * pointers, uint8_t * buffer, size_t blocksperrow, size_t numrows, size_t bufwidth)
 {
 	bufwidth *= 2u;
-	uint32_t block_row_stride = bufwidth * 4u;
+	ptrdiff_t const block_row_stride = (ptrdiff_t)(bufwidth * 4u);
 
 	uint8_t * data_end = (uint8_t *)buffer + ((uint32_t)numrows * bufwidth * 4u);
 	uint8_t * dst = (uint8_t *)buffer;
@@ -290,7 +290,7 @@ void __cdecl UnVQ2_C1_4x4(uint8_t * codebook, uint8_t * pointers, uint8_t * buff
 void __cdecl UnVQ1_C4_4x4(uint8_t * codebook, uint8_t * pointers, uint8_t * buffer, size_t blocksperrow, size_t numrows, size_t bufwidth)
 {
 	bufwidth *= 2u;
-	uint32_t block_row_stride = bufwidth * 4u;
+	ptrdiff_t const block_row_stride = (ptrdiff_t)(bufwidth * 4u);
 
 	uint8_t * end = (uint8_t *)buffer + ((uint32_t)numrows * bufwidth * 4u);
 	uint8_t * dst = (uint8_t *)buffer;
@@ -386,7 +386,7 @@ void __cdecl UnVQ1_C4_4x4(uint8_t * codebook, uint8_t * pointers, uint8_t * buff
 void __cdecl UnVQ2_C4_4x4(uint8_t * codebook, uint8_t * pointers, uint8_t * buffer, size_t blocksperrow, size_t numrows, size_t bufwidth)
 {
 	bufwidth *= 2u;
-	uint32_t block_row_stride = bufwidth * 4u;
+	ptrdiff_t const block_row_stride = (ptrdiff_t)(bufwidth * 4u);
 
 	uint8_t * end = (uint8_t *)buffer + ((uint32_t)numrows * bufwidth * 4u);
 	uint8_t * dst = (uint8_t *)buffer;
@@ -622,7 +622,7 @@ void __cdecl UnVQ2_C4_4x4(uint8_t * codebook, uint8_t * pointers, uint8_t * buff
 void __cdecl UnVQ1_C4_4x2(uint8_t * codebook, uint8_t * pointers, uint8_t * buffer, size_t blocksperrow, size_t numrows, size_t bufwidth)
 {
 	bufwidth *= 2u;
-	uint32_t block_row_stride = bufwidth * 2u;
+	ptrdiff_t const block_row_stride = (ptrdiff_t)(bufwidth * 2u);
 
 	uint8_t * end = (uint8_t *)buffer + ((uint32_t)numrows * bufwidth * 2u);
 	uint8_t * dst = (uint8_t *)buffer;
@@ -718,7 +718,7 @@ void __cdecl UnVQ1_C4_4x2(uint8_t * codebook, uint8_t * pointers, uint8_t * buff
 void __cdecl UnVQ2_C4_4x2(uint8_t * codebook, uint8_t * pointers, uint8_t * buffer, size_t blocksperrow, size_t numrows, size_t bufwidth)
 {
 	bufwidth *= 2u;
-	uint32_t block_row_stride = bufwidth * 2u;
+	ptrdiff_t const block_row_stride = (ptrdiff_t)(bufwidth * 2u);
 
 	uint8_t * end = (uint8_t *)buffer + ((uint32_t)numrows * bufwidth * 2u);
 	uint8_t * dst = (uint8_t *)buffer;

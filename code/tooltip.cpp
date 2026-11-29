@@ -117,7 +117,7 @@ void ToolTipManager::Message_Handler(MSG * msg)
 					if (CurrentToolTip != NULL) {
 						Reset_Current();
 					} else {
-						GetCursorPos((LPPOINT)&LastMousePos);
+						Win_Get_Cursor_Pos((LPPOINT)&LastMousePos);
 						Screen_Point_To_Game((POINT &)LastMousePos);
 						CurrentToolTip = Find_From_Pos((Point2D &)LastMousePos);
 						if (Process() == true) {

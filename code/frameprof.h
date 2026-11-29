@@ -1,0 +1,325 @@
+#pragma once
+
+// Per-iteration frame profiler for the threading survey. Off unless FrameProf::Enable() is called
+// (a benchmark launch does), when every Scope and Add is a single flag test. Main thread only.
+// It only reads clocks and writes Debug\FRAMEPROF.TXT next to the exe; nothing in the game reads it.
+// Stages nest: Map_Render contains the Gs_* and Tac_* stages, Present contains Bgfx_Frame, and the Gpu_*
+// submits run inside one of them depending on the call site.
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+namespace FrameProf {
+
+enum Stage {
+	S_Body,			// Whole Main_Loop iteration.
+	S_Input,		// Map.Input .. Update_Fogged_Objects.
+	S_Map_Render,	// Map.Render (draws, then presents inside it).
+	S_Gs_Pre,		// GScreenClass::Render before the tactical passes.
+	S_Tac_PanBg,	// Tactical pan + background passes.
+	S_Draw_It,		// Sidebar, radar, power, HUD.
+	S_Tac_Fg,		// Tactical foreground pass (light lists, sprite recording, weather).
+	S_Ui_Draw,		// Buttons, messages, tooltip.
+	S_Ui_Close,
+	S_Blit_Pre,		// Blit_Display set-up before the present.
+	S_Light_Begin,	// GpuLight_Begin_Frame.
+	S_Cell_Light_Up,// Terrain cell light upload.
+	S_Sprite_Sub,	// GpuSprite_Submit.
+	S_Voxel_Sub,	// GpuVoxel_Submit.
+	S_Light_Sub,	// GpuLight_Submit.
+	S_Cfx_Sub,		// GpuCfx_Submit.
+	S_Post_Sub,		// GpuPost_Submit.
+	S_Present,		// Backend_Present (upload, quad submits, bgfx::frame, stats).
+	S_Bgfx_Frame,	// bgfx::frame() alone.
+	S_Bgfx_WaitRender,	// bgfx Stats::waitRender.
+	S_Bgfx_WaitSubmit,	// bgfx Stats::waitSubmit.
+	S_Bgfx_CpuFrame,	// bgfx Stats cpuTimeFrame (previous frame).
+	S_Gpu,			// bgfx GPU time of the previous frame.
+	S_Sim_Total,	// Logic.AI through the end-of-tick work.
+	S_Sim_Ai,		// Logic.AI.
+	S_Sim_Queue,	// Cheats .. Queue_AI.
+	S_Sim_Callback,	// Call_Back.
+	S_Sim_Tail,		// Sync_Delay .. RenderInterp::Capture.
+	// Render preparation split (threading plan stage 0). Stages nest as noted.
+	S_Shroud,		// Tactical::Render_Shroud, whole (inside S_Tac_PanBg).
+	S_Shroud_Cells,	// Tactical::Draw_Shroud per-cell ShadowFrame/FogFrame walk (inside S_Shroud).
+	S_Shroud_Alpha,	// AlphaShapeClass::Draw_All and Draw_In_Area into the CPU alpha buffer (inside S_Shroud).
+	S_Buf_Fill,		// Depth and alpha buffer fills before the shroud pass (inside S_Tac_PanBg).
+	S_Bg_Scans,		// Background cell scans: Render_Tiles .. Render_Buildings (inside S_Tac_PanBg).
+	S_Terrain_Prep,	// GpuTerrain_Prepare_Tactical, whole: ground, LAT and light cell walk (inside S_Tac_Fg).
+	S_Field_Update,	// Tiberium, AO and water field updates (inside S_Terrain_Prep).
+	S_Field_Upload,	// Water, Tiberium and LAT field uploads (inside S_Terrain_Prep).
+	S_Light_Occ,	// Gpu_Light_Update_Occluders (inside S_Tac_Fg).
+	S_Sprite_Rec,	// Draw_Objects(true): sprite recording (inside S_Tac_Fg).
+	S_Light_Lists,	// Glow and light list gathering up to GpuLight_End_Frame (inside S_Tac_Fg).
+	S_Glow_Pixels,	// Glow, haze and post set-up after the gather (inside S_Tac_Fg).
+	S_Radar,		// RadarClass::Draw_It (inside S_Draw_It).
+	S_Hud,			// Hud_Draw (inside S_Draw_It).
+	S_Upload,		// Frame texture uploads in the backend (inside S_Present).
+	// Stage 3 preparation: the rest of the foreground pass, the object layers, HUD parts and quad submission.
+	S_Fg_Prelude,	// Foreground set-up through the ground plans and placement draws (inside S_Tac_Fg).
+	S_Ground_Light,	// Ground lighting block: glows and GPU ground lights (inside S_Tac_Fg).
+	S_Layer_Underground,	// Draw_Objects, LAYER_UNDERGROUND (inside S_Sprite_Rec).
+	S_Layer_Surface,		// Draw_Objects, LAYER_SURFACE (inside S_Sprite_Rec).
+	S_Layer_Ground,			// Draw_Objects, LAYER_GROUND, with its sort and attachments (inside S_Sprite_Rec).
+	S_Layer_Air,			// Draw_Objects, LAYER_AIR (inside S_Sprite_Rec).
+	S_Layer_Top,			// Draw_Objects, LAYER_TOP (inside S_Sprite_Rec).
+	S_Obj_Sort,		// Ground layer depth sort (inside S_Layer_Ground).
+	S_Obj_Attach,	// Building attachments drawn after the ground layer (inside S_Layer_Ground).
+	S_Voxel_Add,	// GpuVoxel_Add_Component: voxel model records (inside the layers).
+	S_Voxel_Bake,	// GpuVoxel_Bake at the start of sprite submission (inside S_Sprite_Sub).
+	S_Fg_Ui,		// Lasers, rubber band, waypoints, beacons, placement and order lines (inside S_Tac_Fg).
+	S_Combat_Fx,	// CombatFX::Render (inside S_Tac_Fg).
+	S_Weather,		// IonStormClass::Weather_Render (inside S_Tac_Fg).
+	S_Cloud_Setup,	// Cloud and dust layer parameters (inside S_Tac_Fg).
+	S_Shroudfx_Update,	// ShroudFX_Update mask rebuild (inside S_Tac_Fg).
+	S_Hud_Update,	// Hud_Draw's per-frame Update_* calls (inside S_Hud).
+	S_Quad_Submit,	// Backend_Submit_Present up to bgfx::frame: quads and overlay submits (inside S_Present).
+	// Render thread section; zero when [Debug] RenderThread=no.
+	S_Api_Wait,		// Game thread blocked in bgfx::frame() waiting for the render thread (same time as bgfx_frame).
+	S_Rt_Busy,		// Render thread: bgfx submit time of the previous frame (Stats cpuTimeEnd - cpuTimeBegin).
+	S_Rt_Cycle,		// Render thread: time inside renderFrame for the frames rendered since the last present, including its wait for the hand-off and the present.
+	S_Count
+};
+
+inline char const * const Names[S_Count] = {
+	"body", "input", "map_render", "gs_pre", "tac_pan_bg", "draw_it", "tac_fg", "ui_draw", "ui_close", "blit_pre",
+	"light_begin", "cell_light_up", "sprite_sub", "voxel_sub", "light_sub", "cfx_sub", "post_sub",
+	"present", "bgfx_frame", "bgfx_wait_render", "bgfx_wait_submit", "bgfx_cpu_frame", "gpu",
+	"sim_total", "sim_ai", "sim_queue", "sim_callback", "sim_tail",
+	"shroud", "shroud_cells", "shroud_alpha", "buf_fill", "bg_scans", "terrain_prep", "field_update", "field_upload",
+	"light_occ", "sprite_rec", "light_lists", "glow_pixels", "radar", "hud", "upload",
+	"fg_prelude", "ground_light", "layer_underground", "layer_surface", "layer_ground", "layer_air", "layer_top", "obj_sort", "obj_attach",
+	"voxel_add", "voxel_bake", "fg_ui", "combat_fx", "weather", "cloud_setup", "shroudfx_update", "hud_update", "quad_submit",
+	"api_wait", "rt_busy", "rt_cycle",
+};
+static_assert(sizeof(Names) / sizeof(Names[0]) == S_Count, "every stage needs a name");
+
+using Clock = std::chrono::steady_clock;
+using Row = std::array<float, S_Count>;
+
+struct State {
+	bool On = false;
+	bool Dumped = false;
+	std::array<double, S_Count> Cur = {};
+	std::array<unsigned, S_Count> CurCalls = {};
+	std::vector<Row> Rows;
+	std::vector<unsigned> Calls;		// S_Count entries per row.
+	std::vector<float> Interval;
+	std::vector<int> Frames;
+	Clock::time_point LastBegin;
+	bool HaveLast = false;
+	std::string Path;
+	std::string Note;
+	bool LoadOn = false;
+	Clock::time_point LoadLast;
+	std::vector<std::pair<std::string, double>> LoadPhases;
+};
+
+inline State & Get() { static State s; return s; }
+
+inline double Ms_Since(Clock::time_point const & t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+
+// The clock while the profiler is on, the epoch otherwise, so a stretch timed with Add_Since reads
+// no clock at all when it is off.
+inline Clock::time_point Now() { return Get().On ? Clock::now() : Clock::time_point(); }
+
+inline void Add(Stage s, double ms)
+{
+	State & st = Get();
+	if (st.On) {
+		st.Cur[s] += ms;
+		st.CurCalls[s]++;
+	}
+}
+
+inline void Add_Since(Stage s, Clock::time_point const & t)
+{
+	if (Get().On) {
+		Add(s, Ms_Since(t));
+	}
+}
+
+struct Scope {
+	Stage S;
+	Clock::time_point T;
+	bool Live;
+	explicit Scope(Stage s) : S(s), T(), Live(Get().On) { if (Live) T = Clock::now(); }
+	~Scope() { if (Live) Add(S, Ms_Since(T)); }
+	Scope(Scope const &) = delete;
+	Scope & operator=(Scope const &) = delete;
+};
+
+// Time since the previous mark, filed under the label of the phase that just ended. Off until
+// Load_Begin, which the scenario loader calls only for a benchmark launch.
+inline void Load_Begin()
+{
+	State & st = Get();
+	st.LoadOn = true;
+	st.LoadPhases.clear();
+	st.LoadLast = Clock::now();
+}
+
+inline void Load_Mark(char const * ended_phase)
+{
+	State & st = Get();
+	if (!st.LoadOn) {
+		return;
+	}
+	Clock::time_point const now = Clock::now();
+	st.LoadPhases.emplace_back(ended_phase, std::chrono::duration<double, std::milli>(now - st.LoadLast).count());
+	st.LoadLast = now;
+}
+
+// Times a stretch with Stop(stage), for code where a scope block would not fit.
+struct Mark {
+	Clock::time_point T;
+	bool Live;
+	Mark() : T(), Live(Get().On) { if (Live) T = Clock::now(); }
+	void Stop(Stage s) { if (Live) { Add(s, Ms_Since(T)); Live = false; } }
+};
+
+inline void Dump()
+{
+	State & st = Get();
+	if (!st.On || st.Rows.empty() || st.Path.empty()) {
+		return;
+	}
+	FILE * f = fopen(st.Path.c_str(), "w");
+	if (f == nullptr) {
+		return;
+	}
+	size_t const n = st.Rows.size();
+	size_t const warm = std::min<size_t>(300, n / 4);
+	size_t const m = n - warm;
+	fprintf(f, "FRAMEPROF iterations=%zu warmup_skipped=%zu steady=%zu %s\n", n, warm, m, st.Note.c_str());
+	// Steady-state summary: per-iteration mean, p50, p99 and max; per-call mean; calls per iteration.
+	fprintf(f, "stage,iter_mean_ms,iter_p50_ms,iter_p99_ms,iter_max_ms,call_mean_ms,calls_per_iter,pct_of_interval\n");
+	double interval_sum = 0.0;
+	for (size_t i = warm; i < n; ++i) {
+		interval_sum += st.Interval[i];
+	}
+	std::vector<float> v(m);
+	for (int s = 0; s < S_Count; ++s) {
+		double sum = 0.0;
+		double calls = 0.0;
+		for (size_t i = warm; i < n; ++i) {
+			v[i - warm] = st.Rows[i][s];
+			sum += st.Rows[i][s];
+			calls += st.Calls[i * S_Count + s];
+		}
+		std::sort(v.begin(), v.end());
+		fprintf(f, "%s,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.1f\n", Names[s], sum / m, v[m / 2], v[std::min(m - 1, m * 99 / 100)], v[m - 1],
+			calls > 0 ? sum / calls : 0.0, calls / m, interval_sum > 0 ? 100.0 * sum / interval_sum : 0.0);
+	}
+	{
+		for (size_t i = warm; i < n; ++i) {
+			v[i - warm] = st.Interval[i];
+		}
+		std::sort(v.begin(), v.end());
+		fprintf(f, "interval,%.4f,%.4f,%.4f,%.4f,0,0,100.0\n", interval_sum / m, v[m / 2], v[std::min(m - 1, m * 99 / 100)], v[m - 1]);
+	}
+	// Worst steady iterations by body time, with every stage.
+	std::vector<size_t> idx;
+	for (size_t i = warm; i < n; ++i) {
+		idx.push_back(i);
+	}
+	std::sort(idx.begin(), idx.end(), [&](size_t a, size_t b) { return st.Rows[a][S_Body] > st.Rows[b][S_Body]; });
+	fprintf(f, "worst_iterations (by body ms)\n");
+	for (size_t k = 0; k < std::min<size_t>(5, idx.size()); ++k) {
+		size_t const i = idx[k];
+		fprintf(f, "iter=%zu frame=%d interval=%.3f", i, st.Frames[i], st.Interval[i]);
+		for (int s = 0; s < S_Count; ++s) {
+			fprintf(f, " %s=%.3f", Names[s], st.Rows[i][s]);
+		}
+		fprintf(f, "\n");
+	}
+	if (!st.LoadPhases.empty()) {
+		double total = 0.0;
+		fprintf(f, "load_phases\nphase,ms\n");
+		for (auto const & phase : st.LoadPhases) {
+			fprintf(f, "%s,%.3f\n", phase.first.c_str(), phase.second);
+			total += phase.second;
+		}
+		fprintf(f, "load_total,%.3f\n", total);
+	}
+	fprintf(f, "csv\niter,frame,interval");
+	for (int s = 0; s < S_Count; ++s) {
+		fprintf(f, ",%s", Names[s]);
+	}
+	fprintf(f, "\n");
+	for (size_t i = 0; i < n; ++i) {
+		fprintf(f, "%zu,%d,%.3f", i, st.Frames[i], st.Interval[i]);
+		for (int s = 0; s < S_Count; ++s) {
+			fprintf(f, ",%.3f", st.Rows[i][s]);
+		}
+		fprintf(f, "\n");
+	}
+	fclose(f);
+}
+
+struct AtExit {
+	~AtExit() { Dump(); }
+};
+
+inline void Enable(char const * note)
+{
+	State & st = Get();
+	if (st.On) {
+		return;
+	}
+	char exe[MAX_PATH] = {};
+	GetModuleFileNameA(nullptr, exe, MAX_PATH);
+	std::string dir(exe);
+	size_t const cut = dir.find_last_of("\\/");
+	dir = (cut == std::string::npos) ? std::string() : dir.substr(0, cut + 1);
+	st.Path = dir + "Debug\\FRAMEPROF.TXT";
+	st.Note = note;
+	st.Rows.reserve(8192);
+	st.Calls.reserve(8192 * S_Count);
+	st.On = true;
+	static AtExit at_exit;
+}
+
+inline void Begin_Iteration(int frame)
+{
+	State & st = Get();
+	if (!st.On) {
+		return;
+	}
+	st.Cur.fill(0.0);
+	st.CurCalls.fill(0);
+	auto const now = Clock::now();
+	st.Interval.push_back(st.HaveLast ? static_cast<float>(std::chrono::duration<double, std::milli>(now - st.LastBegin).count()) : 0.0f);
+	st.LastBegin = now;
+	st.HaveLast = true;
+	st.Frames.push_back(frame);
+}
+
+inline void End_Iteration()
+{
+	State & st = Get();
+	if (!st.On || st.Interval.size() != st.Frames.size() || st.Interval.size() == st.Rows.size()) {
+		return;
+	}
+	Row r;
+	for (int s = 0; s < S_Count; ++s) {
+		r[s] = static_cast<float>(st.Cur[s]);
+		st.Calls.push_back(st.CurCalls[s]);
+	}
+	st.Rows.push_back(r);
+	if ((st.Rows.size() & 1023) == 0) {
+		Dump();
+	}
+}
+
+}	// namespace FrameProf

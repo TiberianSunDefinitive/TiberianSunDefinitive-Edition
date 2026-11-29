@@ -40,8 +40,11 @@
 #include "_rand.h"
 #include "_rtti.h"
 #include "_rules.h"
+#include "aidefence.h"
+#include "aifix.h"
 #include "aircraft.h"
 #include "airctype.h"
+#include "aivision.h"
 #include "anim.h"
 #include "animtype.h"
 #include "building.h"
@@ -51,26 +54,33 @@
 #include "coord.h"
 #include "face.h"
 #include "foot.h"
+#include "gamemode.h"
 #include "globals.h"
+#include "gpusprite.h"
+#include "renderinterp.h"
 #include "house.h"
 #include "houstype.h"
 #include "iflyctrl.h"
 #include "incdec.h"
 #include "inline.h"
 #include "map.h"
+#include "rulegate.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
 #include "session.h"
 #include "sun.h"
+#include "super.h"
 #include "team.h"
 #include "unit.h"
 #include "unittype.h"
 #include "weapon.h"
 
 #include "layer.hh"
+#include "voxel.h"
 
 #include <algorithm>
+#include <vector>
 
 static const int const1 = 16;
 static const int const2 = 16;
@@ -1121,7 +1131,14 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, Coord coord)
 	 * Aim the turret. If close to the destination and allowed, aim the turret at the
 	 * current target (or the landing direction); otherwise keep it aimed at the destination.
 	 */
-	if (dist < CELL_LEPTON && stage_approach && !LinkedTo->TClass->IsHunterSeeker) {
+	AircraftClass * aircraft = (LinkedTo->RTTI == RTTI_AIRCRAFT) ? (AircraftClass *)LinkedTo : NULL;
+	if (aircraft != NULL && !LinkedTo->TClass->IsHunterSeeker && aircraft->Can_Shoot_In_Motion()) {
+
+		if (flyctrl == NULL || !flyctrl->Is_Locked()) {
+			LinkedTo->SecondaryFacing.Set_Desired(LinkedTo->Direction(LinkedTo->TarCom));
+		}
+
+	} else if (dist < CELL_LEPTON && stage_approach && !LinkedTo->TClass->IsHunterSeeker) {
 
 		if (LinkedTo->TarCom != NULL && LinkedTo->Ammo &&
 			(flyctrl == NULL || !flyctrl->Is_Strafe())) {
@@ -1168,6 +1185,7 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, Coord coord)
 				WeaponTypeClass * weapon = LinkedTo->Get_Class_Weapon_Data(0)->Weapon;
 				WarheadTypeClass const * warhead = weapon->WarheadPtr;
 				int damage = weapon->Attack;
+				int const credit = GameModes::Arena_Credit(LinkedTo->House != NULL ? LinkedTo->House->HeapID : -1);
 
 				techno->Take_Damage(damage, 0, warhead, LinkedTo, true, true);
 				int damage2 = weapon->Attack;
@@ -1176,6 +1194,7 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, Coord coord)
 				int attack = weapon->Attack;
 				Combat_Lighting(LinkedTo->Get_Coord(), attack, Rule->C4Warhead, false);
 				Explosion_Damage(LinkedTo->Get_Coord(), attack, NULL, warhead, true);
+				GameModes::Arena_Credit(credit);
 				return(0);
 			}
 
@@ -1308,12 +1327,9 @@ Matrix3D STDMETHODCALLTYPE FlyLocomotionClass::Draw_Matrix(int * key)
 	Matrix3D mtx;
 	mtx.Make_Identity();
 
-	if (key && *key != -1) {
-		*key <<= 5;
-		*key |= LinkedTo->SecondaryFacing.Current().As_Dir32();
-	}
-
-	mtx.Rotate_Z(LinkedTo->SecondaryFacing.Current().As_Radian32());
+	/// Classic Dir32 (key folded as key * 32 | dir) unless a render-only smooth-rotation
+	/// scope is open (voxel.h). The aircraft body turns by SecondaryFacing.
+	mtx.Rotate_Z(VoxelFacing::Apply(LinkedTo, true, LinkedTo->SecondaryFacing.Current(), key));
 
 	if (LinkedTo->HeightAGL > 0 || LinkedTo->TClass->IsDropship) {
 
@@ -1409,7 +1425,13 @@ Point2D STDMETHODCALLTYPE FlyLocomotionClass::Draw_Point(void)
 	}
 
 	if (!LinkedTo->TClass->IsDropship && !IsLanding && !IsTakingOff && LinkedTo->HeightAGL > landing_altitude) {
-		y = (std::sin((Frame % 20) * M_PI / 10)) * 1.5 + 0.5;
+		if (GpuSprite_Skip_Cpu) {
+			// Real-time bob, a phase per aircraft; the tick formula stays for the classic view.
+			double const phase = RenderInterp::Wall_Seconds() / 1.33 * 2.0 * M_PI + (LinkedTo->ID & 7);
+			y = static_cast<int>(std::sin(phase) * 1.5 + 0.5);
+		} else {
+			y = (std::sin((Frame % 20) * M_PI / 10)) * 1.5 + 0.5;
+		}
 	}
 
 	return(Point2D(0, y));
@@ -1478,12 +1500,12 @@ Matrix3D STDMETHODCALLTYPE FlyLocomotionClass::Shadow_Matrix(int * key)
 	}
 
 	Matrix3D matrix = Get_Slope_Matrix(ramp);
-	matrix.Rotate_Z(LinkedTo->SecondaryFacing.Current().As_Radian32());
 
 	if (key != NULL && *key != -1) {
-		*key = 32 * (ramp + (*key << 6));
-		*key |= LinkedTo->SecondaryFacing.Current().As_Dir32();
+		*key = ramp + (*key << 6);
 	}
+	/// Classic Dir32 unless a render-only smooth-rotation scope is open (voxel.h).
+	matrix.Rotate_Z(VoxelFacing::Apply(LinkedTo, true, LinkedTo->SecondaryFacing.Current(), key));
 	return(matrix);
 }
 
@@ -1595,12 +1617,16 @@ boolean STDMETHODCALLTYPE FlyLocomotionClass::Is_Powered(void)
 
 /// <summary>
 /// Is this aircraft bothered by an ion storm?
-/// Hunter seeker drones fly through a storm unhindered; every other aircraft is grounded
-/// by one.
+/// Hunter seeker drones, and under the Definitive rules outside the campaign dropships, fly
+/// through a storm unhindered; every other aircraft is grounded by one.
 /// </summary>
 /// <returns>bool; Does an ion storm affect this aircraft?</returns>
 boolean STDMETHODCALLTYPE FlyLocomotionClass::Is_Ion_Sensitive(void)
 {
+	// Orbital Drop, Disc Arena, Horde Defence and the support drop deliver by dropship; one without power would fall with its cargo.
+	if (LinkedTo->TClass->IsDropship && RuleGate::Ion_Storm_Rules()) {
+		return(false);
+	}
 	return(!LinkedTo->TClass->IsHunterSeeker);
 }
 
@@ -1653,6 +1679,26 @@ int STDMETHODCALLTYPE FlyLocomotionClass::Get_Status(void)
 }
 
 
+// The target a computer's drone takes among those its house has seen, the costlier the likelier; -1 if it has seen none.
+static int Known_Value_Pick(DynamicVectorClass<ObjectClass *> const & targets, HouseClass const * house)
+{
+	std::vector<int> index;
+	std::vector<int> weight;
+	int total = 0;
+	for (int at = 0; at < targets.Count(); at++) {
+		TechnoClass const * techno = (TechnoClass const *)targets[at];
+		if (!AIVision::Is_Known(techno, house)) continue;
+		int const cost = std::clamp(techno->TClass->Cost, 1, 20000);
+		index.push_back(at);
+		weight.push_back(cost);
+		total += cost;
+	}
+	if (index.empty()) return(-1);
+	int const roll = Scen->RandomNumber(0, total - 1);
+	return(index[AIDefence::Weighted_Index(weight.data(), (int)weight.size(), roll)]);
+}
+
+
 /// <summary>
 /// Picks a victim for the hunter seeker drone.
 /// This routine is called while the drone is loose and has nothing to chase. It gathers
@@ -1684,7 +1730,7 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Acquire_Hunter_Seeker_Target(void)
 			}
 
 			if (enemy && techno->Strength > 0 && !techno->IsInLimbo && techno->IsActive &&
-				!techno->TClass->IsInvisible && techno->TClass->IsLegalTarget &&
+				!techno->TClass->IsInvisible && (techno->TClass->IsLegalTarget || SuperClass::Is_Borrowed_Dropship(techno)) &&
 				!(Scen->Special.IsHarvesterImmune && techno->RTTI == RTTI_UNIT && ((UnitClass*)techno)->Class->IsToHarvest)) {
 
 				if (Session.Type != GAME_NORMAL && LinkedTo->House->Is_Human_Player() && !techno->House->Class->IsMultiplayPassive &&
@@ -1699,7 +1745,11 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Acquire_Hunter_Seeker_Target(void)
 		if (humantargets.Count() > 0) {
 			LinkedTo->Assign_Target(humantargets[Scen->RandomNumber(0, humantargets.Count() - 1)]);
 		} else if (aitargets.Count() > 0) {
-			LinkedTo->Assign_Target(aitargets[Scen->RandomNumber(0, aitargets.Count() - 1)]);
+			// A computer's drone waits until its house has seen something rather than fly at what it never found.
+			int const pick = (atenemy && AIFix::Hunter_Seeker_Known_Value()) ? Known_Value_Pick(aitargets, LinkedTo->House) : Scen->RandomNumber(0, aitargets.Count() - 1);
+			if (pick >= 0) {
+				LinkedTo->Assign_Target(aitargets[pick]);
+			}
 		}
 	}
 }

@@ -1,0 +1,409 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// GPU world view combat effects: shape lists and submission (gpucfx.h,
+// docs/gpu_combat_effects.md). Render-only: nothing here reads game state or reads back.
+
+#include "gpucfx.h"
+#include "frameprof.h"
+#include "transientbuf.h"
+#include "devoptions.h"
+
+#include <bgfx/bgfx.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+#if defined(OPENTS_GPU_SHADERS_AVAILABLE) && OPENTS_GPU_SHADERS_AVAILABLE
+#include "dxbc/vs_cfx.sc.bin.h"
+#include "dxil/vs_cfx.sc.bin.h"
+#include "spirv/vs_cfx.sc.bin.h"
+#include "dxbc/fs_cfx.sc.bin.h"
+#include "dxil/fs_cfx.sc.bin.h"
+#include "spirv/fs_cfx.sc.bin.h"
+#endif
+
+namespace {
+
+struct CfxVertex {
+	float X, Y;
+	float L0, L1, P0, P1;		// a_texcoord0: local xy, p0, p1
+	float Kind, Seed, Age, Time;	// a_texcoord1
+	float Z, P2, P3, P4;		// a_texcoord2: depth offset, p2..p4
+	float R, G, B, A;			// a_color0
+};
+
+bgfx::VertexLayout _Layout;
+bgfx::ProgramHandle _Program = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _DepthSampler = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _ViewParams = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _DepthParams = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _ModeParams = BGFX_INVALID_HANDLE;
+bgfx::TextureHandle _DepthDummy = BGFX_INVALID_HANDLE;
+bool _Ready = false;
+bool _Tried = false;
+
+std::vector<CfxVertex> _Verts[GPU_CFX_LISTS];
+std::vector<uint8_t> _Blends[GPU_CFX_LISTS];
+int _Quads = 0;
+int _Dropped = 0;
+
+#if defined(OPENTS_GPU_SHADERS_AVAILABLE) && OPENTS_GPU_SHADERS_AVAILABLE
+bgfx::ShaderHandle Load_Shader(uint8_t const * dxbc, uint32_t dxbc_size, uint8_t const * dxil, uint32_t dxil_size, uint8_t const * spv, uint32_t spv_size)
+{
+	uint8_t const * data = nullptr;
+	uint32_t size = 0;
+	switch (bgfx::getRendererType()) {
+		case bgfx::RendererType::Direct3D11: data = dxbc; size = dxbc_size; break;
+		case bgfx::RendererType::Direct3D12: data = dxil; size = dxil_size; break;
+		case bgfx::RendererType::Vulkan: data = spv; size = spv_size; break;
+		default: return BGFX_INVALID_HANDLE;
+	}
+	if (data == nullptr || size == 0) {
+		return BGFX_INVALID_HANDLE;
+	}
+	return bgfx::createShader(bgfx::makeRef(data, size));
+}
+#endif
+
+bool Accept(GpuCfxShape const & s)
+{
+	if (!_Ready || s.List < 0 || s.List >= GPU_CFX_LISTS || s.A <= 0.002f) {
+		return false;
+	}
+	if (_Quads >= GPU_CFX_MAX_QUADS) {
+		++_Dropped;
+		return false;
+	}
+	return true;
+}
+
+// The Developer page's scale for a shape kind: weapon and impact shapes, and Tiberium motes.
+float Dev_Kind_Scale(int kind)
+{
+	switch (kind) {
+		case GPU_CFX_BEAM:
+		case GPU_CFX_RAIL:
+		case GPU_CFX_SONIC:
+		case GPU_CFX_MUZZLE:
+		case GPU_CFX_TRACER:
+		case GPU_CFX_GLOW:
+		case GPU_CFX_PLASMA:
+		case GPU_CFX_SPRAY:
+		case GPU_CFX_RING:
+			return Dev_Look(DEVLOOK_COMBAT);
+		case GPU_CFX_MOTE:
+			return Dev_Look(DEVLOOK_TIBERIUM);
+		case GPU_CFX_FLAME:
+			return Dev_Look(DEVLOOK_FLAMES);
+		default:
+			return 1.0f;
+	}
+}
+
+void Push(GpuCfxShape const & s, float const (&x)[4], float const (&y)[4], float const (&lx)[4], float const (&ly)[4], float const (&z)[4])
+{
+	std::vector<CfxVertex> & out = _Verts[s.List];
+	float const scale = Dev_Kind_Scale(s.Kind);
+	float const a = scale == 1.0f ? s.A : std::min(s.A * scale, std::max(s.A, 1.0f));
+	for (int k = 0; k < 4; ++k) {
+		out.push_back(CfxVertex{ x[k], y[k], lx[k], ly[k], s.P[0], s.P[1],
+			float(s.Kind), s.Seed, s.Age, s.Time,
+			z[k], s.P[2], s.P[3], s.P[4],
+			s.R, s.G, s.B, a });
+	}
+	_Blends[s.List].push_back(uint8_t(s.Blend == GPU_CFX_ALPHA ? GPU_CFX_ALPHA : (s.Blend == GPU_CFX_LIFT ? GPU_CFX_LIFT : GPU_CFX_SCREEN)));
+	++_Quads;
+}
+
+} // namespace
+
+
+bool GpuCfx_Init(void)
+{
+	if (_Ready || _Tried) {
+		return _Ready;
+	}
+	_Tried = true;
+#if defined(OPENTS_GPU_SHADERS_AVAILABLE) && OPENTS_GPU_SHADERS_AVAILABLE
+	_Layout.begin()
+		.add(bgfx::Attrib::Position, 2, bgfx::AttribType::Float)
+		.add(bgfx::Attrib::TexCoord0, 4, bgfx::AttribType::Float)
+		.add(bgfx::Attrib::TexCoord1, 4, bgfx::AttribType::Float)
+		.add(bgfx::Attrib::TexCoord2, 4, bgfx::AttribType::Float)
+		.add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Float)
+		.end();
+	bgfx::ShaderHandle vs = Load_Shader(vs_cfx_dxbc, sizeof(vs_cfx_dxbc), vs_cfx_dxil, sizeof(vs_cfx_dxil), vs_cfx_spv, sizeof(vs_cfx_spv));
+	bgfx::ShaderHandle fs = Load_Shader(fs_cfx_dxbc, sizeof(fs_cfx_dxbc), fs_cfx_dxil, sizeof(fs_cfx_dxil), fs_cfx_spv, sizeof(fs_cfx_spv));
+	if (!bgfx::isValid(vs) || !bgfx::isValid(fs)) {
+		if (bgfx::isValid(vs)) bgfx::destroy(vs);
+		if (bgfx::isValid(fs)) bgfx::destroy(fs);
+		return false;
+	}
+	_Program = bgfx::createProgram(vs, fs, true);
+	if (!bgfx::isValid(_Program)) {
+		return false;
+	}
+	_DepthSampler = bgfx::createUniform("s_cfxDepth", bgfx::UniformType::Sampler);
+	_ViewParams = bgfx::createUniform("u_cfxView", bgfx::UniformType::Vec4);
+	_DepthParams = bgfx::createUniform("u_cfxDepth", bgfx::UniformType::Vec4);
+	_ModeParams = bgfx::createUniform("u_cfxMode", bgfx::UniformType::Vec4);
+	float const one = 1.0f;
+	_DepthDummy = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::R32F,
+		BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP, bgfx::copy(&one, sizeof(one)));
+	_Ready = true;
+	return true;
+#else
+	return false;
+#endif
+}
+
+
+void GpuCfx_Shutdown(void)
+{
+	auto kill = [](auto & h) { if (bgfx::isValid(h)) { bgfx::destroy(h); } h = BGFX_INVALID_HANDLE; };
+	kill(_Program);
+	kill(_DepthSampler);
+	kill(_ViewParams);
+	kill(_DepthParams);
+	kill(_ModeParams);
+	kill(_DepthDummy);
+	for (int l = 0; l < GPU_CFX_LISTS; ++l) {
+		_Verts[l].clear();
+		_Blends[l].clear();
+	}
+	_Quads = 0;
+	_Ready = false;
+	_Tried = false;
+}
+
+
+bool GpuCfx_Lift_Wanted(void)
+{
+	return true;
+}
+
+
+bool GpuCfx_Recording(void)
+{
+	if (!GpuPost_Fx_Recording()) {
+		return false;
+	}
+	// Created on the first GPU world view frame (bgfx is up by then); released by GpuPost_Shutdown.
+	return _Ready || GpuCfx_Init();
+}
+
+
+void GpuCfx_Begin_Frame(void)
+{
+	for (int l = 0; l < GPU_CFX_LISTS; ++l) {
+		_Verts[l].clear();
+		_Blends[l].clear();
+	}
+	_Quads = 0;
+}
+
+
+void GpuCfx_Oriented(GpuCfxShape const & s, float ox, float oy, float ux, float uy, float along0, float along1, float across, float z0, float z1)
+{
+	if (!Accept(s) || along1 <= along0 || across <= 0.0f) {
+		return;
+	}
+	float const len = std::sqrt(ux * ux + uy * uy);
+	if (len < 1.0e-4f) {
+		ux = 1.0f;
+		uy = 0.0f;
+	} else {
+		ux /= len;
+		uy /= len;
+	}
+	// Across = right of the direction on screen (y down): (-uy, ux).
+	float const nx = -uy;
+	float const ny = ux;
+	float const x[4] = {
+		ox + ux * along0 - nx * across, ox + ux * along0 + nx * across,
+		ox + ux * along1 + nx * across, ox + ux * along1 - nx * across };
+	float const y[4] = {
+		oy + uy * along0 - ny * across, oy + uy * along0 + ny * across,
+		oy + uy * along1 + ny * across, oy + uy * along1 - ny * across };
+	float const lx[4] = { -across, across, across, -across };
+	float const ly[4] = { along0, along0, along1, along1 };
+	bool const nod = z0 <= GPU_CFX_NO_DEPTH * 0.5f;
+	float const zz0 = nod ? GPU_CFX_NO_DEPTH : z0;
+	float const zz1 = nod ? GPU_CFX_NO_DEPTH : (z1 <= GPU_CFX_NO_DEPTH * 0.5f ? z0 : z1);
+	float const z[4] = { zz0, zz0, zz1, zz1 };
+	Push(s, x, y, lx, ly, z);
+}
+
+
+void GpuCfx_Line(GpuCfxShape s, float x0, float y0, float x1, float y1, float across, float pad, float z0, float z1)
+{
+	float const dx = x1 - x0;
+	float const dy = y1 - y0;
+	float const len = std::sqrt(dx * dx + dy * dy);
+	s.P[0] = len;
+	float ux = 1.0f;
+	float uy = 0.0f;
+	if (len > 1.0e-3f) {
+		ux = dx / len;
+		uy = dy / len;
+	}
+	// Depth extrapolated to the padded ends.
+	float zs = z0;
+	float ze = z1;
+	if (z0 > GPU_CFX_NO_DEPTH * 0.5f && z1 > GPU_CFX_NO_DEPTH * 0.5f && len > 1.0e-3f) {
+		float const dz = (z1 - z0) / len;
+		zs = z0 - dz * pad;
+		ze = z1 + dz * pad;
+	}
+	GpuCfx_Oriented(s, x0, y0, ux, uy, -pad, len + pad, across, zs, ze);
+}
+
+
+void GpuCfx_Box(GpuCfxShape const & s, float cx, float cy, float rx, float ry, float z)
+{
+	if (!Accept(s) || rx <= 0.0f || ry <= 0.0f) {
+		return;
+	}
+	float const x[4] = { cx - rx, cx + rx, cx + rx, cx - rx };
+	float const y[4] = { cy - ry, cy - ry, cy + ry, cy + ry };
+	float const lx[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+	float const ly[4] = { -1.0f, -1.0f, 1.0f, 1.0f };
+	float const zz[4] = { z, z, z, z };
+	Push(s, x, y, lx, ly, zz);
+}
+
+
+void GpuCfx_Upright(GpuCfxShape const & s, float cx, float base_y, float half_w, float height, float z)
+{
+	if (!Accept(s) || half_w <= 0.0f || height <= 0.0f) {
+		return;
+	}
+	float const x[4] = { cx - half_w, cx + half_w, cx + half_w, cx - half_w };
+	float const y[4] = { base_y - height, base_y - height, base_y, base_y };
+	float const lx[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+	float const ly[4] = { 1.0f, 1.0f, 0.0f, 0.0f };
+	// The whole curtain sorts at its base row: its depth offset grows by the rows above the base.
+	bool const nod = z <= GPU_CFX_NO_DEPTH * 0.5f;
+	float const zt = nod ? GPU_CFX_NO_DEPTH : z - height;
+	float const zz[4] = { zt, zt, z, z };
+	Push(s, x, y, lx, ly, zz);
+}
+
+
+int GpuCfx_Count(int list)
+{
+	return (list >= 0 && list < GPU_CFX_LISTS) ? int(_Blends[list].size()) : 0;
+}
+
+
+int GpuCfx_Take_Dropped(void)
+{
+	int const d = _Dropped;
+	_Dropped = 0;
+	return d;
+}
+
+
+void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h)
+{
+	FrameProf::Scope prof(FrameProf::S_Cfx_Sub);
+	if (!_Ready || list < 0 || list >= GPU_CFX_LISTS) {
+		return;
+	}
+	std::vector<CfxVertex> const & verts = _Verts[list];
+	std::vector<uint8_t> const & blends = _Blends[list];
+	int const quads = int(blends.size());
+	if (quads <= 0 || verts.size() < size_t(quads) * 4u) {
+		return;
+	}
+	bool const light = (list == GPU_CFX_LIGHT);
+	if (light && (pieces == nullptr || piece_count <= 0)) {
+		return;
+	}
+	bool const shader_test = light && depth_tex_idx != bgfx::kInvalidHandle && w > 0 && h > 0;
+	float const view[4] = { dx, dy, 0.0f, bgfx::getCaps()->homogeneousDepth ? 1.0f : 0.0f };
+	float const depth[4] = { dx, dy, w > 0 ? 1.0f / float(w) : 0.0f, h > 0 ? 1.0f / float(h) : 0.0f };
+	float const mode[4] = { shader_test ? 1.0f : 0.0f, 1.0f, 0.0f, 0.0f };
+	bgfx::TextureHandle const dtex = { shader_test ? depth_tex_idx : _DepthDummy.idx };
+
+	int run = 0;
+	while (run < quads) {
+		uint8_t const blend = blends[size_t(run)];
+		int end = run + 1;
+		while (end < quads && end - run < 16000 && blends[size_t(end)] == blend) {
+			++end;
+		}
+		int const count = end - run;
+		if (TransientBuf::Avail_Vertices(uint32_t(count) * 4u, _Layout) < uint32_t(count) * 4u
+			|| TransientBuf::Avail_Indices(uint32_t(count) * 6u) < uint32_t(count) * 6u) {
+			break;
+		}
+		bgfx::TransientVertexBuffer tvb;
+		bgfx::TransientIndexBuffer tib;
+		bgfx::allocTransientVertexBuffer(&tvb, uint32_t(count) * 4u, _Layout);
+		bgfx::allocTransientIndexBuffer(&tib, uint32_t(count) * 6u);
+		CfxVertex * dst = reinterpret_cast<CfxVertex *>(tvb.data);
+		std::memcpy(dst, verts.data() + size_t(run) * 4u, size_t(count) * 4u * sizeof(CfxVertex));
+		if (dx != 0.0f || dy != 0.0f) {
+			for (int i = 0; i < count * 4; ++i) {
+				dst[i].X += dx;
+				dst[i].Y += dy;
+			}
+		}
+		uint16_t * idx = reinterpret_cast<uint16_t *>(tib.data);
+		for (int i = 0; i < count; ++i) {
+			uint16_t const base = uint16_t(i * 4);
+			idx[i * 6 + 0] = uint16_t(base + 0);
+			idx[i * 6 + 1] = uint16_t(base + 1);
+			idx[i * 6 + 2] = uint16_t(base + 2);
+			idx[i * 6 + 3] = uint16_t(base + 0);
+			idx[i * 6 + 4] = uint16_t(base + 2);
+			idx[i * 6 + 5] = uint16_t(base + 3);
+		}
+		uint64_t state = BGFX_STATE_WRITE_RGB;
+		if (blend == GPU_CFX_ALPHA) {
+			state |= BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
+		} else if (blend == GPU_CFX_LIFT) {
+			state |= BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_DST_COLOR, BGFX_STATE_BLEND_ONE);
+		} else {
+			state |= BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_COLOR);
+		}
+		if (!light) {
+			state |= BGFX_STATE_DEPTH_TEST_LESS;
+		}
+		auto const bind = [&]() {
+			bgfx::setTexture(0, _DepthSampler, dtex, BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+			bgfx::setUniform(_ViewParams, view);
+			bgfx::setUniform(_DepthParams, depth);
+			bgfx::setUniform(_ModeParams, mode);
+			bgfx::setVertexBuffer(0, &tvb);
+			bgfx::setIndexBuffer(&tib);
+			bgfx::setState(state);
+		};
+		if (pieces == nullptr || piece_count <= 0) {
+			bind();
+			bgfx::submit(bgfx::ViewId(view_id), _Program);
+		} else {
+			for (int pi = 0; pi < piece_count; ++pi) {
+				GpuPostRect const & p = pieces[pi];
+				if (p.X0 >= p.X1 || p.Y0 >= p.Y1) {
+					continue;
+				}
+				bgfx::setScissor(uint16_t(p.X0), uint16_t(p.Y0), uint16_t(p.X1 - p.X0), uint16_t(p.Y1 - p.Y0));
+				bind();
+				bgfx::submit(bgfx::ViewId(view_id), _Program);
+			}
+		}
+		run = end;
+	}
+}

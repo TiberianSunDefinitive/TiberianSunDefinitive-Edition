@@ -163,7 +163,12 @@ char const * const ActionName[ACTION_COUNT] = {
 	"PatrolWaypoint",
 	"DropPod",
 	"Rally To Point",
-	"Attack Support"
+	"Attack Support",
+	"SupportDrop",
+	"AirRaid",
+	"RadarScan",
+	"SeedTiberium",
+	"SupportNo"
 };
 
 
@@ -1992,6 +1997,17 @@ int CCINIClass::Get_Unique_ID(void) const
 	}
 
 	return(CRCEngine()(&Digest[0], sizeof(Digest)));
+}
+
+
+/// <summary>
+/// Fetches the unique identifier after recalculating the digest, so that a change made through
+/// the Put functions, which do not invalidate it, is counted.
+/// </summary>
+int CCINIClass::Get_Fresh_Unique_ID(void) const
+{
+	((CCINIClass *)this)->Invalidate_Message_Digest();
+	return(Get_Unique_ID());
 }
 
 

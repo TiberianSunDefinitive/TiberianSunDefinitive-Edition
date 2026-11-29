@@ -109,6 +109,27 @@ class EventClass
 
 			LATENCYFUDGE,
 
+			BEACON_PLACE,		// Place a team beacon at a cell (beacon.h).
+			BEACON_REMOVE,		// Remove one of the house's team beacons.
+			BEACON_TEXT,		// Set or continue the label of a team beacon.
+			TAUNT,				// A player's taunt, by number, for every player to see and hear (taunt.h).
+			DROP_SET_LZ,		// Orbital Drop: where the house's dropship waves land (Data.SellCell.Where; gamemode.h).
+			CHEATS,				// The house's cheats in skirmish and the campaign (Data.General.Value; cheats.h).
+			DROP_MANIFEST,		// Orbital Drop: an order to the house's dropship bay (Data.General.Value; gamemode.h).
+			REVERSE_MOVE,		// Back a unit up to a cell (Data.NavCom.Whom, Where; ordermode.h). A move outside the Definitive rules.
+			PRONE_HOLD,			// Hold a soldier prone or release it (Data.Stance; proneorder.h). Refused outside the Definitive rules.
+			HORDE_SEND_NOW,		// Horde Defence: the house is ready for the next level (no data; horde.h).
+			HORDE_VOTE_HARDER,	// Horde Defence: the house votes to raise the difficulty (no data; horde.h).
+			BUILD_QUEUE,		// Select one of the house's build queues (Data.General.Value; buildqueue.h).
+			WALL_PLAN,			// Queue walls along a run, a box or the base edge; hold, resume or cancel them by type (Data.WallPlan; buildplan.h).
+			PAVE_PLAN,			// Level and pave a rectangle at once (Data.PavePlan; paveplan.h). Refused outside the Definitive rules.
+			DROP_CUTOFF,		// Private packet like FRAMESYNC, never queued: the match master's agreed cut-off for a dropped player (Data.DropCutoff; dropcut.h).
+			STANCE_SET,			// Give a unit a stance (Data.Stance.Whom, IsOn = StanceType; stance.h). Refused outside the Definitive rules.
+			DROP_REPORT,		// Private packet, never queued: a machine's last frame and command count for a player it may drop (Data.DropCutoff).
+			DROP_QUERY,			// Private packet, never queued: the master asks every machine for such a report (Data.DropCutoff).
+			DROP_NEED,			// Private packet, never queued: a machine asks for the dropped player's commands it lacks (Data.DropCutoff).
+			DROP_RELAY,			// Private packet followed by one command of the dropped player, sent by a machine that holds it (netpacket.h).
+
 			LAST_EVENT,			// one past the last event
 		};
 
@@ -192,6 +213,39 @@ class EventClass
 			} Special;
 
 			/*
+			**	This structure is shared by the three team beacon events (beacon.h). It must
+			**	not outgrow the union: the size of an event is part of the packet format.
+			*/
+			struct {
+				unsigned char	Slot;			// Which of the house's beacons this is about.
+				unsigned char	Offset;			// BEACON_TEXT: where in the label this piece starts.
+				xCell			Where;			// BEACON_PLACE: the cell the beacon marks.
+				char			Text[16];		// BEACON_TEXT: a piece of the label, zero padded.
+			} Beacon;
+
+			// WALL_PLAN (buildplan.h): the wall type's heap index, the plan mode and the two cells it spans.
+			struct {
+				short			Type;
+				unsigned char	Mode;
+				xCell			From;
+				xCell			To;
+			} WallPlan;
+
+			// PAVE_PLAN (paveplan.h): the pavement type's heap index, flags (0) and the drag's two cells.
+			struct {
+				short			Type;
+				unsigned char	Flags;
+				xCell			From;
+				xCell			To;
+			} PavePlan;
+
+			// PRONE_HOLD, and STANCE_SET with the stance number in IsOn. Whom shares its place with Target.Whom, so the target constructor fills it.
+			struct {
+				xTargetClass	Whom;
+				unsigned char	IsOn;
+			} Stance;
+
+			/*
 			**	This structure is used for FRAMEINFO, FRAMESYNC, and RESPONSE_TIME
 			**	events; exactly one of these will be sent each frame, whether there's
 			**	data that frame or not.
@@ -204,7 +258,17 @@ class EventClass
 				unsigned short CommandCount;    // # commands sent so far
 				unsigned char Delay;            // propagation delay used this frame
 														// (Frame - Delay = sender's current frame #)
+				unsigned char Parts;            // two bits of each part digest of CRC (syncparts.h)
 			} FrameInfo;
+
+			// The drop packets (DROP_CUTOFF, DROP_REPORT, DROP_QUERY, DROP_NEED, DROP_RELAY): laid out like FrameInfo so the
+			// packet envelope checks apply unchanged. dropcut.h says what each one puts in the fields.
+			struct {
+				unsigned int CutFrame;			// A frame number: executed or cut-off, or the first order's frame in a relay.
+				unsigned short Count;			// The dropped player's command count, low 16 bits (CommandCount::Widen restores the rest).
+				unsigned char Delay;			// As FrameInfo.Delay.
+				unsigned char House;			// The dropped player's house number in the low 5 bits, flags above (dropcut.h).
+			} DropCutoff;
 
 			/*
 			**	This structure is used for the special variable-length event.  This event

@@ -39,14 +39,18 @@
 
 #include "tab.h"
 
+#include "compositedirty.h"
+
 #include "_convert.h"
 #include "_map.h"
+#include "observerzoom.h"
 #include "_mixfile.h"
 #include "_rules.h"
 #include "_surface.h"
 #include "dialog.h"
 #include "draw.h"
 #include "goptions.h"
+#include "hud.h"
 #include "language/language.h"
 #include "mixfile.h"
 #include "queue.h"
@@ -121,7 +125,10 @@ void TabClass::Serialize(SaveStreamClass & stream)
 #define	TAB_HEIGHT		8
 void TabClass::Draw_It(bool complete)
 {
-	if (!Debug_Map) {
+	/*
+	**	The v2 HUD has no tab bar across the top of the screen.
+	*/
+	if (!Debug_Map && !Hud_Active()) {
 
 		/*
 		**	Redraw the top bar imagery if flagged to do so or if the entire display needs
@@ -146,6 +153,7 @@ void TabClass::Draw_It(bool complete)
 
 			if (LogicalSurface != TileSurface) {
 				TileSurface->Blit_From(Rect(0, 0, TileSurface->Get_Width(), tab_height), *LogicalSurface, Rect(0, 0, TileSurface->Get_Width(), tab_height));
+				CompositeDirty_Notify_Tile_Updated(Rect(0, 0, TileSurface->Get_Width(), tab_height));
 			}
 		}
 	}
@@ -167,11 +175,14 @@ void TabClass::Draw_It(bool complete)
 /// </summary>
 void TabClass::Draw_Credits_Tab(void)
 {
+	if (Hud_Active()) {
+		return;
+	}
 	Draw_Shape(*SidebarSurface, *SidebarDrawer, TabShape, 2, Point2D(0, 0), SidebarSurface->Get_Rect());
 
 	if (Scen->MissionTimer.Is_Active()) {
 		bool light = ((int)Scen->MissionTimer < TICKS_PER_MINUTE * Rule->TimerWarning) || Map.FlasherTimer > 0;
-		Draw_Shape(*CompositeSurface, *SidebarDrawer, TabShape, /*light ? 4 :*/ 2, Point2D(TacticalRect.Width - TabShape->Get_Width(), 0), VisibleRect);
+		Draw_Shape(*CompositeSurface, *SidebarDrawer, TabShape, /*light ? 4 :*/ 2, Point2D(Tactical_Screen_Rect().Width - TabShape->Get_Width(), 0), VisibleRect);
 
 		int time = Scen->MissionTimer;
 
@@ -184,11 +195,11 @@ void TabClass::Draw_Credits_Tab(void)
 
 		if (hours != 0) {
 			Fancy_Text_Print(TXT_TIME_FORMAT_HOURS, *CompositeSurface, CompositeSurface->Get_Rect(),
-				Point2D(TacticalRect.Width - TabShape->Get_Width() / 2, 0), ColorSchemes[0], TBLACK,
+				Point2D(Tactical_Screen_Rect().Width - TabShape->Get_Width() / 2, 0), ColorSchemes[0], TBLACK,
 				TextPrintType(TPF_METAL12 | TPF_CENTER | TPF_USE_GRAD_PAL), hours, minutes, seconds);
 		} else {
 			Fancy_Text_Print(TXT_TIME_FORMAT_NO_HOURS, *CompositeSurface, CompositeSurface->Get_Rect(),
-				Point2D(TacticalRect.Width - TabShape->Get_Width() / 2, 0), ColorSchemes[0], TBLACK,
+				Point2D(Tactical_Screen_Rect().Width - TabShape->Get_Width() / 2, 0), ColorSchemes[0], TBLACK,
 				TextPrintType(TPF_METAL12 | TPF_CENTER | TPF_USE_GRAD_PAL), minutes, seconds);
 		}
 	}
@@ -205,6 +216,9 @@ void TabClass::Draw_Credits_Tab(void)
 /// sidebar tab.</param>
 void TabClass::Hilite_Tab(int tab)
 {
+	if (Hud_Active()) {
+		return;
+	}
 	int xpos = 0;
 	int text = TXT_TAB_BUTTON_CONTROLS;
 	int textx = (EVA_WIDTH/2) * 2;
@@ -244,7 +258,7 @@ void TabClass::Hilite_Tab(int tab)
  *=============================================================================================*/
 void TabClass::AI(KeyNumType &input, Point2D const & xy)
 {
-	if (!Map.IsRubberBand) {
+	if (!Map.IsRubberBand && !Hud_Active()) {
 
 		if (xy.Y >= 0 && xy.Y < (TAB_HEIGHT * 2/*RESFACTOR*/) && xy.X < (VisibleSurface->Get_Width() - 1) && xy.X > 0) {
 

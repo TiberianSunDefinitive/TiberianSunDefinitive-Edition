@@ -28,6 +28,9 @@ values:
   - { constant: CRATE_GAS, value: 16, input: "Gas", meaning: "Release gas." }
   - { constant: CRATE_TIBERIUM, value: 17, input: "Tiberium", meaning: "Create Tiberium." }
   - { constant: CRATE_POD, value: 18, input: "Pod", meaning: "No result handler; the crate is consumed and its animation plays." }
+  - { constant: CRATE_ION_CANNON, value: 19, input: "IonCannon", meaning: "Grant a one-shot ion cannon in a Sole Survivor match; in any other match the crate gives money, or heals the collector's base when money has no share." }
+  - { constant: CRATE_MULTI_MISSILE, value: 20, input: "MultiMissile", meaning: "Grant a one-shot multi missile in a Sole Survivor match; in any other match the crate gives money, or heals the collector's base when money has no share." }
+  - { constant: CRATE_CHEM_MISSILE, value: 21, input: "ChemMissile", meaning: "Grant a one-shot chemical missile in a Sole Survivor match; in any other match the crate gives money, or heals the collector's base when money has no share." }
 ---
 
-The list is closed. `[Powerups]` is read by looking up each of these tokens in turn, so an entry written under any other name is never fetched and a mod cannot add a twentieth result. [Crates](/systems/crates/) covers how a result is drawn, what each one does, and the numbers `[Powerups]` supplies alongside the share.
+The list is closed. `[Powerups]` is read by looking up each of these tokens in turn, so an entry written under any other name is never fetched and a mod cannot add a twenty-third result. [Crates](/systems/crates/) covers how a result is drawn, what each one does, and the numbers `[Powerups]` supplies alongside the share.

@@ -91,16 +91,22 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "aivision.h"
 
 #include "aircraft.h"
+#include "rulegate.h"
 
+#include "_convert.h"
 #include "_map.h"
 #include "_rtti.h"
 #include "_rules.h"
+#include "_surface.h"
 #include "_tactica.h"
 #include "airctype.h"
 #include "anim.h"
 #include "animtype.h"
+#include "compositedirty.h"
+#include "bgfxbackend.h"
 #include "building.h"
 #include "builtype.h"
 #include "bullet.h"
@@ -108,8 +114,15 @@
 #include "ccrand.h"
 #include "cell.h"
 #include "dbgprint.h"
+#include "draw.h"
+#include "dsurface.h"
 #include "findmake.h"
+#include "gamemode.h"
+#include "gpupost.h"
+#include "gpuvoxel.h"
 #include "house.h"
+#include "horde.h"
+#include "spritefx.h"
 #include "houstype.h"
 #include "incdec.h"
 #include "infantry.h"
@@ -118,13 +131,19 @@
 #include "ion.h"
 #include "map.h"
 #include "mono.h"
+#include "particle.h"
 #include "partsys.h"
+#include "psystype.h"
 #include "queue.h"
+#include "renderinterp.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
 #include "session.h"
+#include "shaderfx.h"
 #include "stimer.h"
+#include "suprtype.h"
+#include "super.h"
 #include "sun.h"
 #include "swizzle.h"
 #include "tactical.h"
@@ -133,10 +152,20 @@
 #include "team.h"
 #include "tracker.h"
 #include "unit.h"
+#include "unitchatter.h"
+#include "voxlib.h"
 #include "waypoint.h"
 #include "weapon.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <climits>
+#include "voxel.h"
+
+#include <unordered_map>
+#include <vector>
 
 
 char const * const AircraftClass::INI_NAME = "Aircraft";
@@ -215,7 +244,10 @@ AircraftClass::AircraftClass(AircraftTypeClass const * type, HouseClass * house)
 	IsLockedStraight(false),
 	SightTimer(0),
 	AttacksRemaining(1),
-	IsReadyToCommence(true)
+	IsReadyToCommence(true),
+	CantFireFrames(0),
+	ActiveWeapon(0),
+	CantFireLogFrame(-1000)
 {
 	Create_ID();
 
@@ -257,6 +289,7 @@ void AircraftClass::Init(void)
 		HeightAGL = Class->Flight_Level();
 		Ammo = Class->MaxAmmo;
 		Strength = Class->MaxStrength;
+		IsCloakable = Class->IsCloakable;
 	}
 
 	if (House != NULL) {
@@ -379,6 +412,445 @@ bool AircraftClass::Unlimbo(Coord const & coord, Dir256 dir)
 }
 
 
+static bool Contains_Ignore_Case(char const * haystack, char const * needle);
+static inline uint16_t Blend_Rotor_Pixel_Hicolor(uint16_t dst_pixel, int src_r, int src_g, int src_b, int alpha_256);
+
+
+/*
+**	GPU world view (gpupost.h GPU effects). The rotor discs, blades and the main rotor's ground
+**	shadow are per-pixel alpha blends into the composite. On the frames the GPU draws the world,
+**	the composite under them holds only the overlay key colour, so blended there every touched
+**	pixel became an opaque mix of rotor and key colour: no translucency, and the faint outer disc
+**	showed as a solid ellipse the full disc size (2026-11-15, "rotor and fan effects have no alpha
+**	and look oversized"). On those frames the same per-pixel opacities go to the GPU's WORLD
+**	effect list instead, as runs of equal colour and opacity per row, alpha-blended over the world
+**	there exactly as Blend_Rotor_Pixel_Hicolor blends (opacity steps of 4 / 256 merge the runs).
+**	View off or compare frames: the CPU blend as before.
+*/
+struct RotorFxRow
+{
+	std::vector<int> Alpha;		// Per pixel of the row from X0, 0 = untouched.
+	int X0 = 0;
+
+	void Begin(int x0, int count)
+	{
+		X0 = x0;
+		Alpha.assign(size_t(std::max(count, 0)), 0);
+	}
+
+	void Put(int x, int alpha_256)
+	{
+		int const i = x - X0;
+		if (i >= 0 && i < int(Alpha.size())) {
+			Alpha[size_t(i)] = alpha_256;
+		}
+	}
+
+	void Emit(int y, int r, int g, int b) const
+	{
+		size_t i = 0;
+		while (i < Alpha.size()) {
+			int const a = Quantized(Alpha[i]);
+			size_t j = i + 1;
+			while (j < Alpha.size() && Quantized(Alpha[j]) == a) {
+				++j;
+			}
+			if (a > 0) {
+				GpuPost_Fx_Span(GPU_FX_WORLD, GPU_FX_ALPHA, X0 + int(i) - TacticalRect.X, X0 + int(j) - TacticalRect.X, y - TacticalRect.Y,
+					float(r) / 255.0f, float(g) / 255.0f, float(b) / 255.0f, float(a) / 256.0f);
+			}
+			i = j;
+		}
+	}
+
+	static int Quantized(int a)
+	{
+		if (a <= 0) return 0;
+		if (a >= 256) return 256;
+		return a & ~3;
+	}
+};
+
+static bool Rotor_Fx_On_Gpu(Surface const * surf)
+{
+	return surf != NULL && surf == CompositeSurface && GpuPost_Fx_Recording();
+}
+
+
+/*
+**	Procedural main rotor support (render only).
+**
+**	Stock Tiberian Sun ships the Harpy (APACHE.VXL) as a single voxel section whose HVA has a
+**	single frame, with a static "+" of rotor blades baked into the top voxel layer. Nothing in
+**	the stock data or engine ever animates it. For single main rotor helicopters the engine
+**	therefore strips those baked, one voxel thick blade columns out of the loaded voxel (once,
+**	at first draw) and draws a spinning procedural rotor in their place, sized and placed from
+**	the stripped geometry. None of this touches simulation state, RNG or the CRC.
+*/
+struct MainRotorRigStruct
+{
+	bool Analyzed = false;
+	bool Stripped = false;
+	int StrippedColumns = 0;
+	float RadiusPx = 17.0f;
+	int HubHeightPx = 8;
+};
+
+struct MainRotorSpinStruct
+{
+	float LastTime = -1.0f;
+	float Angle = 0.0f;			// Degrees.
+	float Speed = 0.0f;			// Degrees per game tick.
+};
+
+static std::unordered_map<AircraftTypeClass const *, MainRotorRigStruct> _MainRotorRigs;
+static std::unordered_map<int, MainRotorSpinStruct> _MainRotorSpins;
+
+static float const MAIN_ROTOR_FLIGHT_SPEED = 32.0f;	// Degrees per tick at full power (4 blades => < 45 deg, no wagon-wheel reversal).
+static float const MAIN_ROTOR_IDLE_SPEED = 0.0f;
+static int const MAIN_ROTOR_BLADES = 4;
+
+
+/*
+**	Is this aircraft type a single main rotor helicopter (as opposed to the twin rotor
+**	transports/carryalls and the Orca's ducted fans, which keep their own rotor effects)?
+*/
+static bool Is_Single_Main_Rotor_Type(AircraftTypeClass const * type)
+{
+	if (type == NULL) return false;
+	char const * gname = type->Graphic_Name();
+	bool is_dual = (type->HeapID == AIRCRAFT_ORCATRAN || type->HeapID == AIRCRAFT_TRNSPORT ||
+	                type->IsCarryall || Contains_Ignore_Case(gname, "CARRY") || Contains_Ignore_Case(gname, "ORCATRAN"));
+	bool is_orca = !is_dual &&
+	               (type->HeapID == AIRCRAFT_ORCA || type->HeapID == AIRCRAFT_ORCAB ||
+	                (Contains_Ignore_Case(gname, "ORCA") && !type->IsRotorEquipped));
+	return !is_dual && !is_orca;
+}
+
+
+/*
+**	Analyzes the type's voxel once. Columns that hold only a thin (<= 2 voxel) run of voxels
+**	in the upper part of the model are the baked rotor blades; they are removed from the
+**	loaded voxel (both span tables marked empty) so the static blades no longer draw or cast
+**	a shadow. The blade extent and height give the procedural rotor's size and hub height.
+*/
+static MainRotorRigStruct const & Main_Rotor_Rig(AircraftTypeClass const * type)
+{
+	MainRotorRigStruct & rig = _MainRotorRigs[type];
+	if (rig.Analyzed) return rig;
+	rig.Analyzed = true;
+
+	if (type == NULL || !type->IsVoxel) return rig;
+	VoxelLibrary * lib = type->Voxel.VoxLib;
+	if (lib == NULL || lib->Load_Failed() || lib->Get_Layer_Count() != 1) return rig;
+
+	VoxelLibrary::LayerInfoStruct const & info = lib->Get_Layer_Info(0, 0);
+	int xs = info.XSize;
+	int ys = info.YSize;
+	int zs = info.ZSize;
+	if (xs <= 0 || ys <= 0 || zs < 4 || info.StartOffset == NULL || info.EndOffset == NULL || info.DataOffset == NULL) return rig;
+
+	float minx = info.BoxCorner[0].X, maxx = info.BoxCorner[0].X;
+	float miny = info.BoxCorner[0].Y, maxy = info.BoxCorner[0].Y;
+	float minz = info.BoxCorner[0].Z, maxz = info.BoxCorner[0].Z;
+	for (int i = 1; i < VOXEL_BOUNDS_COUNT; i++) {
+		minx = std::min(minx, info.BoxCorner[i].X); maxx = std::max(maxx, info.BoxCorner[i].X);
+		miny = std::min(miny, info.BoxCorner[i].Y); maxy = std::max(maxy, info.BoxCorner[i].Y);
+		minz = std::min(minz, info.BoxCorner[i].Z); maxz = std::max(maxz, info.BoxCorner[i].Z);
+	}
+	float dx = (maxx - minx) / xs;
+	float dy = (maxy - miny) / ys;
+	float dz = (maxz - minz) / zs;
+
+	unsigned int * starts = (unsigned int *)info.StartOffset;
+	unsigned int * ends = (unsigned int *)info.EndOffset;
+	int zthreshold = (zs * 55) / 100;
+
+	std::vector<int> strip;
+	std::vector<int> col_hits(xs, 0);
+	std::vector<int> row_hits(ys, 0);
+	std::vector<int> z_hits(zs, 0);
+	int body_minx = INT_MAX, body_maxx = -1, body_miny = INT_MAX, body_maxy = -1;	// Extent of the non-blade voxels.
+
+	for (int y = 0; y < ys; y++) {
+		for (int x = 0; x < xs; x++) {
+			int index = y * xs + x;
+			unsigned int offset = starts[index];
+			if (offset == UINT_MAX) continue;
+
+			unsigned char const * ptr = info.DataOffset + offset;
+			int z = 0;
+			int zmin = INT_MAX;
+			int zmax = -1;
+			int count = 0;
+			int guard = 0;
+			while (z < zs && guard++ < 256) {
+				int skip = ptr[0];
+				int run = ptr[1];
+				ptr += 2;
+				z += skip;
+				if (run > 0) {
+					zmin = std::min(zmin, z);
+					zmax = std::max(zmax, z + run - 1);
+					count += run;
+				}
+				ptr += run * 2 + 1;
+				z += run;
+			}
+			if (count > 0 && count <= 2 && zmin >= zthreshold && (zmax - zmin) <= 1) {
+				strip.push_back(index);
+				col_hits[x]++;
+				row_hits[y]++;
+				z_hits[zmin]++;
+			} else if (count > 0) {
+				body_minx = std::min(body_minx, x); body_maxx = std::max(body_maxx, x);
+				body_miny = std::min(body_miny, y); body_maxy = std::max(body_maxy, y);
+			}
+		}
+	}
+
+	/*
+	**	Too few thin top columns: there is no baked rotor to replace. Keep the model intact
+	**	and use default rotor dimensions.
+	*/
+	if (strip.size() < 16) return rig;
+
+	int hub_x = int(std::max_element(col_hits.begin(), col_hits.end()) - col_hits.begin());
+	float hub_y = float(std::max_element(row_hits.begin(), row_hits.end()) - row_hits.begin());
+	{
+		/*
+		**	The blade running through the hub column is symmetric about the hub, so the mean
+		**	of its stripped rows is a better hub row than the busiest row.
+		*/
+		int sum = 0;
+		int n = 0;
+		for (int index : strip) {
+			if (index % xs == hub_x) {
+				sum += index / xs;
+				n++;
+			}
+		}
+		if (n >= 4) hub_y = float(sum) / float(n);
+	}
+	int hub_z = int(std::max_element(z_hits.begin(), z_hits.end()) - z_hits.begin());
+
+	float radius = 0.0f;
+	for (int index : strip) {
+		float ox = ((index % xs) - hub_x) * dx;
+		float oy = ((index / xs) - hub_y) * dy;
+		radius = std::max(radius, std::sqrt(ox * ox + oy * oy));
+	}
+
+	for (int index : strip) {
+		starts[index] = UINT_MAX;
+		ends[index] = UINT_MAX;
+	}
+
+	rig.Stripped = true;
+	rig.StrippedColumns = int(strip.size());
+	/*
+	**	A single-main-rotor helicopter's tip-to-tail length is about 1.2x its rotor diameter,
+	**	so the radius is the body length / 2.4 (one voxel is about one pixel). The stripped
+	**	baked blades are the fallback when the body extent is unknown.
+	*/
+	float body_len = 0.0f;
+	if (body_maxx >= body_minx && body_maxy >= body_miny) {
+		body_len = std::max((body_maxx - body_minx + 1) * dx, (body_maxy - body_miny + 1) * dy);
+	}
+	float const wanted = (body_len > 0.0f) ? body_len / 2.4f : radius + 1.0f;
+	rig.RadiusPx = std::clamp(wanted, 10.0f, 40.0f);
+	/*
+	**	TS voxel models sit on their origin (HVA translation lifts the bottom to z=0); one
+	**	voxel unit is about one screen pixel, and the 60 degree isometric tilt shortens
+	**	heights by cos(30) (~0.87).
+	*/
+	rig.HubHeightPx = std::clamp(int(((hub_z + 1.0f) * dz) * 0.87f + 0.5f), 4, 24);
+
+	/*
+	**	Any cached renders of this voxel still show the old blades.
+	*/
+	ObjectTypeClass::Clear_Voxel_Indexes();
+
+	DebugString("Rotor: %s baked rotor stripped (%d columns), radius %.1f px, hub %d px\n",
+		(char const *)type->IniName, rig.StrippedColumns, rig.RadiusPx, rig.HubHeightPx);
+	return rig;
+}
+
+
+/*
+**	Advances (render time only) and returns the rotor angle in radians and the spin fraction
+**	(0 = stopped, 1 = full flight speed). Time is the game frame plus the render
+**	interpolation fraction, so the rotor turns smoothly between ticks and stops while paused.
+*/
+static float Main_Rotor_Spin(AircraftClass const * aircraft, bool in_flight, float & angle_rad)
+{
+	if (_MainRotorSpins.size() > 1024) _MainRotorSpins.clear();
+
+	float now = float(Frame - 1) + RenderInterp::Alpha();
+	auto found = _MainRotorSpins.find(aircraft->Fetch_ID());
+	if (found == _MainRotorSpins.end()) {
+		MainRotorSpinStruct init;
+		init.LastTime = now;
+		init.Angle = float((aircraft->Fetch_ID() * 37) % 90);
+		init.Speed = in_flight ? MAIN_ROTOR_FLIGHT_SPEED : MAIN_ROTOR_IDLE_SPEED;
+		found = _MainRotorSpins.emplace(aircraft->Fetch_ID(), init).first;
+	}
+	MainRotorSpinStruct & spin = found->second;
+
+	float dt = now - spin.LastTime;
+	if (dt < 0.0f || dt > 60.0f) dt = 0.0f;
+	spin.LastTime = now;
+
+	float target = in_flight ? MAIN_ROTOR_FLIGHT_SPEED : MAIN_ROTOR_IDLE_SPEED;
+	float ease = std::min(1.0f, dt * (target > spin.Speed ? 0.10f : 0.035f));
+	spin.Speed += (target - spin.Speed) * ease;
+	if (spin.Speed < 0.05f && target == 0.0f) spin.Speed = 0.0f;
+	spin.Angle = std::fmod(spin.Angle + spin.Speed * dt, 360.0f);
+
+	angle_rad = spin.Angle * 3.14159265f / 180.0f;
+	return std::clamp(spin.Speed / MAIN_ROTOR_FLIGHT_SPEED, 0.0f, 1.0f);
+}
+
+
+/*
+**	Draws a main rotor (or its ground shadow) as an isometric disc: thin dark blades with
+**	motion-blur trails that grow with rotor speed, a faint blurred disc and tip-path ring at
+**	speed, and a hub cap. 16 bit surfaces only (as the other alpha effects).
+*/
+static void Draw_Main_Rotor(Surface * surf, Rect const & cliprect, Point2D const & hub_win_rel,
+	float radius, float angle_rad, float spin, int blades, bool shadow)
+{
+	if (surf == NULL || surf->Bytes_Per_Pixel() != 2 || radius < 4.0f) return;
+
+	int rx = int(radius + 1.0f);
+	int ry = int(radius * 0.5f + 1.0f);
+
+	Rect clip = Intersect(cliprect, surf->Get_Rect());
+	if (!clip.Is_Valid()) return;
+
+	int cx = hub_win_rel.X + cliprect.X;
+	int cy = hub_win_rel.Y + cliprect.Y;
+	if (cx + rx < clip.X || cx - rx >= clip.X + clip.Width ||
+	    cy + ry < clip.Y || cy - ry >= clip.Y + clip.Height) {
+		return;
+	}
+
+	int x0 = std::max(clip.X, cx - rx);
+	int x1 = std::min(clip.X + clip.Width - 1, cx + rx);
+	int y0 = std::max(clip.Y, cy - ry);
+	int y1 = std::min(clip.Y + clip.Height - 1, cy + ry);
+	if (x0 > x1 || y0 > y1) return;
+
+	bool const gpu = Rotor_Fx_On_Gpu(surf);
+	static RotorFxRow disc_row;
+	static RotorFxRow blade_row;
+	void * buffer = NULL;
+	int stride = 0;
+	if (!gpu) {
+		{
+			CompositeDirtyKnownLockScope known_lock;
+			buffer = surf->Lock();
+		}
+		if (buffer == NULL) return;
+		CompositeDirty_Mark_Surface(surf, Rect(x0, y0, x1 - x0 + 1, y1 - y0 + 1));
+		stride = surf->Stride();
+	}
+
+	float const two_pi = 6.2831853f;
+	float const blade_step = two_pi / float(blades);
+	float trail = (0.10f + 0.95f * spin) * blade_step * 0.75f;		// Angular length of the blur trail behind each blade.
+	float core_alpha = 230.0f * (1.0f - 0.12f * spin);		// ~200-230 at the blade core.
+	float trail_alpha = 130.0f * spin;						// ~100-140 trails at speed.
+	float disc_alpha = 60.0f * spin;						// ~50-70 blur disc at speed.
+
+	int br = shadow ? 0 : 22, bg = shadow ? 0 : 23, bb = shadow ? 0 : 26;		// Blades.
+	int dr = shadow ? 0 : 80, dg = shadow ? 0 : 84, db = shadow ? 0 : 90;		// Blur disc.
+	float shadow_scale = shadow ? 0.40f : 1.0f;				// Shadow core ~90.
+
+	for (int py = y0; py <= y1; py++) {
+		float fy = float(py - cy) * 2.0f;		// Undo the isometric squash.
+		uint16_t * row = gpu ? NULL : reinterpret_cast<uint16_t *>(static_cast<char *>(buffer) + py * stride);
+		if (gpu) {
+			disc_row.Begin(x0, x1 - x0 + 1);
+			blade_row.Begin(x0, x1 - x0 + 1);
+		}
+		for (int px = x0; px <= x1; px++) {
+			float fx = float(px - cx);
+			float r = std::sqrt(fx * fx + fy * fy);
+			if (r > radius + 0.75f) continue;
+
+			float edge = std::clamp(radius + 0.75f - r, 0.0f, 1.0f);
+			float rn = r / radius;
+
+			if (r < 2.2f) {
+				int a = int(220.0f * shadow_scale);
+				if (gpu) {
+					blade_row.Put(px, a);
+				} else {
+					row[px] = Blend_Rotor_Pixel_Hicolor(row[px], br, bg, bb, a);
+				}
+				continue;
+			}
+
+			float theta = std::atan2(fy, fx);
+			float blade = 0.0f;
+			for (int k = 0; k < blades; k++) {
+				float d = theta - (angle_rad + k * blade_step);
+				d = d - two_pi * std::floor((d + 3.14159265f) / two_pi);	// Wrap to [-pi, pi).
+
+				/*
+				**	Blade core: about 2 px wide, anti-aliased (perpendicular distance in the
+				**	rotor plane; the vertical axis was doubled so this is roughly in pixels).
+				*/
+				if (std::abs(d) < 1.5f) {
+					float perp = r * std::abs(std::sin(d));
+					float core = std::clamp(2.0f - perp, 0.0f, 1.0f) * core_alpha;
+					blade = std::max(blade, core);
+				}
+
+				/*
+				**	Motion blur trailing behind the blade (rotation is towards +angle).
+				*/
+				if (d < 0.0f && -d < trail) {
+					float t = 1.0f + d / trail;
+					blade = std::max(blade, t * t * trail_alpha * (0.55f + 0.45f * rn));
+				}
+			}
+
+			float disc = disc_alpha;
+			if (rn > 0.86f) disc += (rn - 0.86f) / 0.14f * 30.0f * spin;		// Tip path ring.
+
+			if (disc > 1.0f) {
+				int const a = int(disc * edge * shadow_scale);
+				if (gpu) {
+					disc_row.Put(px, a);
+				} else {
+					row[px] = Blend_Rotor_Pixel_Hicolor(row[px], dr, dg, db, a);
+				}
+			}
+			if (blade > 1.0f) {
+				float tip = (rn > 0.9f) ? (1.0f - (rn - 0.9f) * 4.0f) : 1.0f;
+				int const a = int(blade * edge * tip * shadow_scale);
+				if (gpu) {
+					blade_row.Put(px, a);
+				} else {
+					row[px] = Blend_Rotor_Pixel_Hicolor(row[px], br, bg, bb, a);
+				}
+			}
+		}
+		if (gpu) {
+			// The disc under the blades, per pixel, as the CPU blends them.
+			disc_row.Emit(py, dr, dg, db);
+			blade_row.Emit(py, br, bg, bb);
+		}
+	}
+
+	if (!gpu) {
+		surf->Unlock();
+	}
+}
+
+
 /***********************************************************************************************
  * AircraftClass::Draw_It -- Renders an aircraft object at the location specified.             *
  *                                                                                             *
@@ -401,9 +873,13 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 	if (!Debug_Map && MainWindow && Scen->Special.IsFogOfWar) {
 		Coord headto = (Coord)Locomotion->Head_To_Coord();
 		headto.Z = PositionCoord.Z;
-		if (Map.Is_Fogged(headto) && Map.Is_Fogged(PositionCoord) && !House->Is_Player_Control()) {
+		if (Map.Is_Fogged_Apparent(headto) && Map.Is_Fogged_Apparent(PositionCoord) && !House->Is_Player_Control()) {
 			return;
 		}
+	}
+
+	if (Visual_Character() == VISUAL_HIDDEN) {
+		return;
 	}
 
 	Point2D point = xpoint;
@@ -414,6 +890,16 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 	}
 
 	if (Class->IsVoxel && Class->Voxel.VoxLib != NULL) {
+		/*
+		**	Single main rotor helicopters (Harpy): replace the static baked rotor of the voxel
+		**	with a spinning procedural one. The one-time analysis strips the baked blades from
+		**	the voxel before anything below renders or caches it.
+		*/
+		bool main_rotor = Is_Rotorcraft() && Is_Single_Main_Rotor_Type(Class);
+		if (main_rotor) {
+			Main_Rotor_Rig(Class);
+		}
+
 		Coord coord = PositionCoord;
 		coord.Z = Map.Get_Height_GL(coord);
 
@@ -424,8 +910,12 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		int key = 0;
 		int height = HeightAGL;
 
-		bool occupies_cell = Occupies_Cells();
-		((AircraftClass &)*this).IsOccupyingCell = false;
+		// The shadow is drawn with the aircraft at ground or bridge level. The height is written
+		// straight to the coordinate, since the HeightAGL setter takes the aircraft off the map
+		// and puts it back, and a draw must not change the map.
+		AircraftClass & self = const_cast<AircraftClass &>(*this);
+		int const flying_z = Position.Z;
+		int const ground_z = Map.Get_Height_GL(PositionCoord) + (IsOnBridge ? BRIDGE_LEPTON_HEIGHT : 0);
 
 		CellClass * cellptr = &Map[Get_Coord()];
 
@@ -437,7 +927,7 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 				(cellptr->IsBridgeEastWest && cellptr->Adjacent_Cell(FACING_N).IsUnderBridge ||
 				!cellptr->IsBridgeEastWest && cellptr->Adjacent_Cell(FACING_W).IsUnderBridge)) {
 
-				((AircraftClass &)*this).HeightAGL = BRIDGE_LEPTON_HEIGHT;
+				self.Position.Z = ground_z + BRIDGE_LEPTON_HEIGHT;
 				shadow.Y -= TacticalMap->Z_Lepton_To_Pixel(BRIDGE_LEPTON_HEIGHT);
 			} else {
 				draw_on_ground = true;
@@ -445,8 +935,11 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		}
 
 		if (draw_on_ground) {
-			((AircraftClass &)*this).HeightAGL = 0;
+			self.Position.Z = ground_z;
 		}
+
+		/// Render-only smooth rotation of the body and its shadow for this draw (voxel.h).
+		VoxelFacing::Scope smooth_facing(this);
 
 		/*
 		**	Special manual shadow draw code.
@@ -455,8 +948,18 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		matrix = Locomotion->Shadow_Matrix(&key);
 		Draw_Voxel_Shadow(Class->Voxel, 0, key, &Class->ShadowVoxelIndex, cliprect, shadow, Get_Isometric_View_Matrix() * matrix, true);
 
-		((AircraftClass &)*this).HeightAGL = height;
-		((AircraftClass &)*this).IsOccupyingCell = occupies_cell;
+		self.Position.Z = flying_z;
+
+		/*
+		**	Ground shadow of the procedural main rotor (the baked blades' shadow went with them).
+		*/
+		if (main_rotor && Cloak == UNCLOAKED) {
+			MainRotorRigStruct const & rig = Main_Rotor_Rig(Class);
+			bool in_flight = (HeightAGL > 0) || (Locomotion != NULL && Locomotion->Is_Moving());
+			float angle_rad = 0.0f;
+			float spin = Main_Rotor_Spin(this, in_flight, angle_rad);
+			Draw_Main_Rotor(LogicalSurface, cliprect, shadow, rig.RadiusPx, angle_rad, spin, MAIN_ROTOR_BLADES, true);
+		}
 
 		TacticalMap->Add_To_Selectables((AircraftClass *)this, point);
 
@@ -468,14 +971,36 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		}
 
 		brightness *= (HeightAGL / (2 * LEVEL_LEPTON_H));
-		int newbrightness = brightness + Map[coord].Brightness + Rule->ExtraAircraftLight;
+		int newbrightness = brightness + Map[coord].TileBrightness + Rule->ExtraAircraftLight;
 
 		/*
 		**	Actually draw the root body of the unit.
 		*/
 		key = -1;
 		matrix = Locomotion->Draw_Matrix(&key);
-		Draw_Voxel(Class->Voxel, 0, key, &Class->VoxelIndex, cliprect, point, Get_Isometric_View_Matrix() * matrix, newbrightness, SHAPE_NORMAL);
+		/*
+		 * GPU voxels (gpuvoxel.h, docs/gpu_voxels.md): on true-colour frames of the GPU world view
+		 * the body's image is made on the GPU when it can be (same matrix, same blit); otherwise,
+		 * or if the job is refused, it is drawn on the CPU exactly as before. Render-only.
+		 */
+		// GPU world view: a Horde Defence raider's contaminated look (spritefx.cpp).
+		bool const horde_fx = Horde::Is_Horde(House) && SpriteFx_Tag_Horde(*this);
+		bool body_on_gpu = false;
+		if (Gpu_Voxel_Eligible()) {
+			int const gpu_job = GpuVoxel_Open_Job(nullptr);
+			if (gpu_job >= 0) {
+				Draw_Voxel(Class->Voxel, 0, key, &Class->VoxelIndex, cliprect, point, Get_Isometric_View_Matrix() * matrix, newbrightness, SHAPE_NORMAL);
+				body_on_gpu = GpuVoxel_Close_Job(gpu_job);
+			}
+		}
+		if (!body_on_gpu) {
+			Draw_Voxel(Class->Voxel, 0, key, &Class->VoxelIndex, cliprect, point, Get_Isometric_View_Matrix() * matrix, newbrightness, SHAPE_NORMAL);
+		}
+		SpriteFx_Clear(horde_fx);
+
+		if (Is_Rotorcraft()) {
+			Draw_Rotors(point, cliprect);
+		}
 	}
 
 	/*
@@ -485,13 +1010,180 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 }
 
 
+static bool Contains_Ignore_Case(char const * haystack, char const * needle)
+{
+	if (haystack == NULL || needle == NULL || *needle == '\0') return false;
+	for (char const * h = haystack; *h != '\0'; ++h) {
+		char const * p = h;
+		char const * n = needle;
+		while (*p != '\0' && *n != '\0' &&
+		       std::tolower(static_cast<unsigned char>(*p)) == std::tolower(static_cast<unsigned char>(*n))) {
+			++p;
+			++n;
+		}
+		if (*n == '\0') return true;
+	}
+	return false;
+}
+
+
+static inline uint16_t Blend_Rotor_Pixel_Hicolor(uint16_t dst_pixel, int src_r, int src_g, int src_b, int alpha_256)
+{
+	if (alpha_256 <= 0) return dst_pixel;
+	if (alpha_256 >= 256) return static_cast<uint16_t>(DSurface::Build_Hicolor_Pixel(src_r, src_g, src_b));
+	int dr = ((dst_pixel >> DSurface::RedRight) << DSurface::RedLeft) & 0xFF;
+	int dg = ((dst_pixel >> DSurface::GreenRight) << DSurface::GreenLeft) & 0xFF;
+	int db = ((dst_pixel >> DSurface::BlueRight) << DSurface::BlueLeft) & 0xFF;
+	int inv = 256 - alpha_256;
+	int nr = (dr * inv + src_r * alpha_256) >> 8;
+	int ng = (dg * inv + src_g * alpha_256) >> 8;
+	int nb = (db * inv + src_b * alpha_256) >> 8;
+	return static_cast<uint16_t>(DSurface::Build_Hicolor_Pixel(nr, ng, nb));
+}
+
+
+static void Draw_Rotor_Blur_Disc(
+	Surface * surf, Rect const & cliprect, Point2D const & hub_win_rel,
+	int rx, int ry, float base_angle_rad, int blade_count, bool ducted_fan)
+{
+	if (surf == NULL || surf->Bytes_Per_Pixel() != 2 || rx <= 2 || ry <= 1) return;
+
+	Rect clip = Intersect(cliprect, surf->Get_Rect());
+	if (!clip.Is_Valid()) return;
+
+	int cx = hub_win_rel.X + cliprect.X;
+	int cy = hub_win_rel.Y + cliprect.Y;
+	if (cx + rx < clip.X || cx - rx >= clip.X + clip.Width ||
+	    cy + ry < clip.Y || cy - ry >= clip.Y + clip.Height) {
+		return;
+	}
+
+	bool const gpu = Rotor_Fx_On_Gpu(surf);	// GPU world view: the WORLD effect list (RotorFxRow).
+	static RotorFxRow disc_row;
+	void * buffer = NULL;
+	if (!gpu) {
+		CompositeDirtyKnownLockScope known_lock;
+		buffer = surf->Lock();
+		if (buffer == NULL) return;
+	}
+
+	int stride = gpu ? 0 : surf->Stride();
+	int x0 = std::max(clip.X, cx - rx);
+	int x1 = std::min(clip.X + clip.Width - 1, cx + rx);
+	int y0 = std::max(clip.Y, cy - ry);
+	int y1 = std::min(clip.Y + clip.Height - 1, cy + ry);
+	if (!gpu && x0 <= x1 && y0 <= y1) {
+		CompositeDirty_Mark_Surface(surf, Rect(x0, y0, x1 - x0 + 1, y1 - y0 + 1));
+	}
+
+	float inv_rx = 1.0f / static_cast<float>(rx);
+	float inv_ry = 1.0f / static_cast<float>(ry);
+
+	int disc_r = ducted_fan ? 175 : 192;
+	int disc_g = ducted_fan ? 198 : 206;
+	int disc_b = ducted_fan ? 222 : 220;
+
+	for (int py = y0; py <= y1; py++) {
+		float ny = static_cast<float>(py - cy) * inv_ry;
+		float ny2 = ny * ny;
+		if (ny2 > 1.0f) continue;
+
+		uint16_t * row = gpu ? NULL : reinterpret_cast<uint16_t *>(static_cast<char *>(buffer) + py * stride);
+		if (gpu) {
+			disc_row.Begin(x0, x1 - x0 + 1);
+		}
+		for (int px = x0; px <= x1; px++) {
+			float nx = static_cast<float>(px - cx) * inv_rx;
+			float r2 = nx * nx + ny2;
+			if (r2 > 1.0f) continue;
+
+			float r_norm = std::sqrt(r2);
+			int alpha = ducted_fan ? 26 : 32;
+
+			// Subtle outer tip-path highlight ring
+			if (r_norm > 0.84f) {
+				float rim = (r_norm - 0.84f) / 0.16f;
+				alpha += static_cast<int>(rim * (ducted_fan ? 46.0f : 38.0f));
+			}
+
+			// Swept motion-blurred spinning rotor blades
+			if (r_norm > 0.12f) {
+				float theta = std::atan2(ny, nx);
+				float sector = std::sin(static_cast<float>(blade_count) * 0.5f * (theta - base_angle_rad));
+				float closeness = 1.0f - std::abs(sector);
+				if (closeness > 0.62f) {
+					float sweep = (closeness - 0.62f) / 0.38f;
+					alpha += static_cast<int>(sweep * sweep * (ducted_fan ? 54.0f : 68.0f) * (1.0f - 0.25f * r_norm));
+				}
+			} else {
+				// Rotor mast hub cap
+				alpha = 96;
+			}
+
+			if (alpha > 2) {
+				if (gpu) {
+					disc_row.Put(px, std::min(alpha, 140));
+				} else {
+					row[px] = Blend_Rotor_Pixel_Hicolor(row[px], disc_r, disc_g, disc_b, std::min(alpha, 140));
+				}
+			}
+		}
+		if (gpu) {
+			disc_row.Emit(py, disc_r, disc_g, disc_b);
+		}
+	}
+
+	if (!gpu) {
+		surf->Unlock();
+	}
+}
+
+
 /***********************************************************************************************
- * AircraftClass::Draw_Rotors -- Draw rotor blades on the aircraft.                            *
+ * AircraftClass::Is_Rotorcraft -- Tests if the aircraft has rotor blades or VTOL propulsion.  *
  *                                                                                             *
- *    This routine will draw rotor blades on the aircraft. It is presumed that the aircraft    *
- *    has already been drawn at the X and Y pixel coordinates specified.                       *
+ *    Examines type settings, HeapID, and graphic names to identify Harpy, Orca, Carryall,     *
+ *    and other rotor/VTOL-equipped aircraft.                                                  *
  *                                                                                             *
- * INPUT:   x,y   -- The X and Y pixel coordinates to draw the rotor blades.                   *
+ * INPUT:   none                                                                               *
+ *                                                                                             *
+ * OUTPUT:  bool; Is this aircraft a rotorcraft or VTOL vehicle?                               *
+ *                                                                                             *
+ * WARNINGS:   none                                                                            *
+ *=============================================================================================*/
+bool AircraftClass::Is_Rotorcraft(void) const
+{
+	if (Class == NULL) return false;
+	if (Class->IsRotorEquipped || Class->IsCarryall) return true;
+	if (Class->HeapID == AIRCRAFT_APACHE || Class->HeapID == AIRCRAFT_ORCA ||
+		Class->HeapID == AIRCRAFT_ORCAB || Class->HeapID == AIRCRAFT_ORCATRAN ||
+		Class->HeapID == AIRCRAFT_TRNSPORT) {
+		return true;
+	}
+	char const * name = Class->Graphic_Name();
+	if (name != NULL) {
+		if (Contains_Ignore_Case(name, "ORCA") || Contains_Ignore_Case(name, "HARPY") ||
+		    Contains_Ignore_Case(name, "APACHE") || Contains_Ignore_Case(name, "CARRY") ||
+		    Contains_Ignore_Case(name, "TRNS")) {
+			return true;
+		}
+	}
+	if (Contains_Ignore_Case(Class->IniName, "ORCA") || Contains_Ignore_Case(Class->IniName, "APACHE") ||
+	    Contains_Ignore_Case(Class->IniName, "CARRY") || Contains_Ignore_Case(Class->IniName, "TRNS")) {
+		return true;
+	}
+	return false;
+}
+
+
+/***********************************************************************************************
+ * AircraftClass::Draw_Rotors -- Draw rotor blades and blur effects on the aircraft.           *
+ *                                                                                             *
+ *    Renders spinning rotor blur animations / subframe rotor disc effects when flying,        *
+ *    hovering, or taking off/landing, or slow idling blades when on the ground.               *
+ *                                                                                             *
+ * INPUT:   xy        -- Pixel coordinates of the aircraft root.                               *
+ *          cliprect  -- Clipping rectangle.                                                   *
  *                                                                                             *
  * OUTPUT:  none                                                                               *
  *                                                                                             *
@@ -502,45 +1194,172 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
  *=============================================================================================*/
 void AircraftClass::Draw_Rotors(Point2D const & xy, Rect const & cliprect) const
 {
+	if (!Is_Rotorcraft()) return;
+	if (LogicalSurface == NULL) return;
+
+	/*
+	**	Single main rotor helicopters (Harpy) get the procedural spinning rotor in both visual
+	**	modes, since their static baked blades were removed from the voxel. Custom shape rotors
+	**	(art Rotors=yes) keep the classic RROTOR.SHP path in the classic visual mode.
+	*/
+	if (Is_Single_Main_Rotor_Type(Class) &&
+	    !(Class->IsRotorEquipped && AircraftTypeClass::RRotorData != NULL && Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD)) {
+		if (Visual_Character() == VISUAL_HIDDEN) return;
+		MainRotorRigStruct const & rig = Main_Rotor_Rig(Class);
+		bool rotor_in_flight = (HeightAGL > 0) || (Locomotion != NULL && Locomotion->Is_Moving());
+		float angle_rad = 0.0f;
+		float spin = Main_Rotor_Spin(this, rotor_in_flight, angle_rad);
+		Draw_Main_Rotor(LogicalSurface, cliprect, xy + Point2D(0, -rig.HubHeightPx), rig.RadiusPx, angle_rad, spin, MAIN_ROTOR_BLADES, false);
+		return;
+	}
+
 	ShapeFlags_Type flags = ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL);
 	int shapenum;
+
+	bool in_flight = (HeightAGL > 0) || (Locomotion != NULL && Locomotion->Is_Moving());
 
 	/*
 	**	The rotor shape number depends on whether the helicopter is idling
 	**	or not. A landed helicopter uses slow moving "idling" blades.
 	*/
-	if (HeightAGL == 0) {
-		shapenum = (Fetch_Stage()%8)+4;
-		flags = flags;
+	if (!in_flight) {
+		shapenum = (Fetch_Stage() % 8) + 4;
 	} else {
-		shapenum = Fetch_Stage()%4;
-		flags = ShapeFlags_Type(flags|SHAPE_PREDATOR);
+		shapenum = (Frame * 2 + Fetch_Stage()) % 4;
+		flags = ShapeFlags_Type(flags | SHAPE_PREDATOR);
 	}
 
-	#if 0
-	if (*this == AIRCRAFT_TRANSPORT) {
-		int _stretch[FACING_COUNT] = {8, 9, 10, 9, 8, 9, 10, 9};
-
-		/*
-		**	Dual rotors offset along flight axis.
-		*/
-		short xx = x;
-		short yy = y-LEPTON_TO_PIXEL(Height);
-		FacingType face = Dir_Facing(SecondaryFacing);
-		Move_Point(xx, yy, SecondaryFacing.Current(), _stretch[face]);
-		Draw_Shape(AircraftTypeClass::RRotorData, shapenum, xx, yy-2, window, flags, NULL, DisplayClass::UnitShadow);
-
-		Move_Point(xx, yy, SecondaryFacing.Current()+DIR_S, _stretch[face]*2);
-		Draw_Shape(AircraftTypeClass::LRotorData, shapenum, xx, yy-2, window, flags, NULL, DisplayClass::UnitShadow);
-
-	} else {
-
-		/*
-		**	Single rotor centered about shape.
-		*/
-		Draw_Shape(AircraftTypeClass::RRotorData, shapenum, x, ((y-LEPTON_TO_PIXEL(Height))-2), window, flags, NULL, DisplayClass::UnitShadow);
+	/*
+	**	In Classic 1999 mode, preserve original RRotorData shape rendering only.
+	*/
+	if (Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD) {
+		if (Class->IsRotorEquipped && AircraftTypeClass::RRotorData != NULL && AnimDrawer != NULL) {
+			ShapeSet const * rdata = (ShapeSet const *)AircraftTypeClass::RRotorData;
+			Draw_Shape(*LogicalSurface, *AnimDrawer, rdata, shapenum, xy + Point2D(0, -8), cliprect, flags, NULL, Get_Z_Adjust() - 2);
+		}
+		return;
 	}
-	#endif
+
+	char const * gname = Class->Graphic_Name();
+	bool is_dual_rotor = (Class->HeapID == AIRCRAFT_ORCATRAN || Class->HeapID == AIRCRAFT_TRNSPORT ||
+	                      Class->IsCarryall || Contains_Ignore_Case(gname, "CARRY") || Contains_Ignore_Case(gname, "ORCATRAN"));
+
+	// The Orca Transport and the Carryall are four-turbine craft: no rotor shapes or discs (their
+	// duct glows are ShaderFX lift jets on the GPU view).
+	if (is_dual_rotor) return;
+
+	DirType body_dir = SecondaryFacing.Current();
+	Dir256 facing = body_dir.As_Dir256();
+
+	bool is_orca = (Class->HeapID == AIRCRAFT_ORCA || Class->HeapID == AIRCRAFT_ORCAB ||
+	                (Contains_Ignore_Case(gname, "ORCA") && !Class->IsRotorEquipped));
+
+	int rotor_count = 1;
+	Point2D hubs[2];
+	int disc_rad_x = 24;
+	int disc_rad_y = 12;
+
+	Point2D base_px(0, 0);
+	bool have_map = (TacticalMap != NULL);
+	if (have_map) {
+		TacticalMap->Coord_To_Pixel(PositionCoord, base_px);
+	}
+
+	if (is_orca) {
+		rotor_count = 2;
+		disc_rad_x = 11;
+		disc_rad_y = 6;
+		if (have_map) {
+			DirType port_dir(static_cast<Dir256>((static_cast<int>(facing) + 192) & 0xFF));
+			DirType stbd_dir(static_cast<Dir256>((static_cast<int>(facing) + 64) & 0xFF));
+			Coord port_c = Move_Coord(PositionCoord, port_dir, 72);
+			Coord stbd_c = Move_Coord(PositionCoord, stbd_dir, 72);
+			Point2D port_px, stbd_px;
+			TacticalMap->Coord_To_Pixel(port_c, port_px);
+			TacticalMap->Coord_To_Pixel(stbd_c, stbd_px);
+			hubs[0] = xy + (port_px - base_px) + Point2D(0, -5);
+			hubs[1] = xy + (stbd_px - base_px) + Point2D(0, -5);
+		} else {
+			hubs[0] = xy + Point2D(-12, -5);
+			hubs[1] = xy + Point2D(12, -5);
+		}
+	} else {
+		rotor_count = 1;
+		disc_rad_x = 24;
+		disc_rad_y = 12;
+		hubs[0] = xy + Point2D(0, -8);
+	}
+
+	for (int r = 0; r < rotor_count; r++) {
+		Point2D hub = hubs[r];
+
+		if (!is_orca && AircraftTypeClass::RRotorData != NULL && AnimDrawer != NULL) {
+			ShapeSet const * rdata = (ShapeSet const *)AircraftTypeClass::RRotorData;
+			Draw_Shape(*LogicalSurface, *AnimDrawer, rdata, shapenum, hub, cliprect, flags, NULL, Get_Z_Adjust() - 2);
+
+			if (in_flight) {
+				Draw_Shape(*LogicalSurface, *AnimDrawer, rdata, (shapenum + 1) % 4, hub, cliprect,
+					ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_TRANSLUCENT50), NULL, Get_Z_Adjust() - 2);
+				Draw_Shape(*LogicalSurface, *AnimDrawer, rdata, (shapenum + 2) % 4, hub, cliprect,
+					ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_TRANSLUCENT25), NULL, Get_Z_Adjust() - 2);
+			}
+		}
+
+		// GPU world view: the Orca fan discs are replaced by the shader jets (shaderfx.h).
+		if (in_flight && !(is_orca && Rotor_Fx_On_Gpu(LogicalSurface) && ShaderFX::Replaces_Orca_Fans(*this))) {
+			float spin_sign = (r == 1) ? -1.0f : 1.0f;
+			float angle_rad = spin_sign * (static_cast<float>((Frame * 47 + Fetch_ID() * 19 + r * 67) % 360) * 3.14159265f / 180.0f);
+			Draw_Rotor_Blur_Disc(LogicalSurface, cliprect, hub, disc_rad_x, disc_rad_y, angle_rad, is_orca ? 3 : 4, is_orca);
+		}
+	}
+}
+
+
+/***********************************************************************************************
+ * AircraftClass::Process_Rotor_Wash -- Spawns dynamic rotor wash effects on the terrain.      *
+ *                                                                                             *
+ *    Generates water ripple spray over water or concentric circular dust/debris puffs         *
+ *    over dirt/sand terrain directly beneath hovering or low-flying rotorcraft.               *
+ *    Uses 100% deterministic non-sync visual emitters to preserve multiplayer lockstep.       *
+ *                                                                                             *
+ * INPUT:   none                                                                               *
+ *                                                                                             *
+ * OUTPUT:  none                                                                               *
+ *                                                                                             *
+ * WARNINGS:   none                                                                            *
+ *=============================================================================================*/
+void AircraftClass::Process_Rotor_Wash(void)
+{
+	if (Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD) return;
+	if (!Is_Rotorcraft()) return;
+	if (!IsActive || IsInLimbo) return;
+	/*
+	**	Downwash only reaches the ground near take-off and landing. The old 8 level ceiling
+	**	(832 leptons) sat above the 600 lepton cruise height, so every Orca threw dust rings
+	**	under itself for the whole flight, which read as an oversized effect radius.
+	*/
+	if (HeightAGL <= 0 || HeightAGL > 3 * LEVEL_LEPTON_H) return;
+
+	if (((Frame + Fetch_ID()) % 4) != 0) return;
+
+	Coord ground_coord = PositionCoord;
+	int ground_z = Map.Get_Height_GL(PositionCoord);
+	Cell cell = ground_coord.As_Cell();
+	if (!Map.In_Radar(cell)) return;
+
+	CellClass const * cellptr = &Map[cell];
+	bool on_bridge = cellptr->IsUnderBridge && (PositionCoord.Z >= ground_z + BRIDGE_LEPTON_HEIGHT);
+	ground_coord.Z = on_bridge ? (ground_z + BRIDGE_LEPTON_HEIGHT) : ground_z;
+
+	int max_wash_alt = 3 * LEVEL_LEPTON_H;
+	int strength_pct = 100 - ((HeightAGL * 65) / max_wash_alt);
+	if (Class->IsCarryall || Class->HeapID == AIRCRAFT_ORCATRAN || Class->HeapID == AIRCRAFT_TRNSPORT) {
+		strength_pct += 20;
+	}
+	strength_pct = std::clamp(strength_pct, 25, 125);
+
+	bool over_water = !on_bridge && (cellptr->Land_Type() == LAND_WATER);
+	Spawn_Rotor_Wash(ground_coord, over_water, strength_pct);
 }
 
 
@@ -586,6 +1405,10 @@ int AircraftClass::Do_MISSION_HUNT(void)
 }
 
 
+// Under the Definitive rules a target hidden from this house is dropped; the original drops only a cloaked one it does not sense.
+static inline bool Drop_Target_By_Visibility(void) { return(Rulesets::Is_Definitive()); }
+
+
 /***********************************************************************************************
  * AircraftClass::AI -- Processes the normal non-graphic AI for the aircraft.                  *
  *                                                                                             *
@@ -612,11 +1435,43 @@ void AircraftClass::AI(void)
 	}
 
 	if (TarCom != NULL) {
-		if (TarCom->In_Air()) {
+
+		/*
+		**	Airborne targets are dropped unless this aircraft carries an anti-aircraft capable
+		**	weapon (air-to-air combat: Orca Fighter, Harpy).
+		*/
+		if (TarCom->In_Air() && !Can_Engage_Air() && !(Rule->AircraftGiveUpFrames > 0 && Secondary_Engages_Air())) {
 			Assign_Target(NULL);
-		} else if (TarCom->Is_Techno() && !House->Is_Ally(TarCom) && ((TechnoClass*)TarCom)->Cloak == CLOAKED && !((TechnoClass*)TarCom)->Is_Sensed_By_House(House)) {
+		} else if (Rule->AircraftGiveUpFrames > 0) {
+			if (!Is_Target_Unfirable()) {
+				CantFireFrames = 0;
+			} else if (++CantFireFrames >= Rule->AircraftGiveUpFrames) {
+				AbstractClass * lost = TarCom;
+				Assign_Target(NULL);
+				bool const support = SuperClass::Is_Support_Loaner(this);
+				if (support) {
+					ArchiveTarget = NULL;	// It leaves instead of taking up the area again.
+				}
+
+				// Computer aircraft look for something else to hit; a human's aircraft returns to base and a support power's leaves.
+				if (!support && !House->Is_Human_Player() && CurrentMission == MISSION_ATTACK && Ammo != 0) {
+					AbstractClass * threat = Greatest_Threat(THREAT_NORMAL, PositionCoord, false);
+					if (threat != NULL && threat != lost && (Weapon_Can_Hit(threat, 0) || Weapon_Can_Hit(threat, 1))) {
+						Assign_Target(threat);
+					}
+				}
+			}
+		} else if (!Drop_Target_By_Visibility()) {
+			if (TarCom->Is_Techno() && !House->Is_Ally(TarCom) && ((TechnoClass*)TarCom)->Cloak == CLOAKED && !((TechnoClass*)TarCom)->Is_Sensed_By_House(House)) {
+				Assign_Target(NULL);
+			}
+		} else if (TarCom->Is_Techno() && !House->Is_Ally(TarCom) && ((TechnoClass*)TarCom)->Visual_Character(true, House) == VISUAL_HIDDEN) {
 			Assign_Target(NULL);
 		}
+	}
+	if (TarCom == NULL) {
+		CantFireFrames = 0;
+		ActiveWeapon = 0;
 	}
 
 	/*
@@ -630,6 +1485,10 @@ void AircraftClass::AI(void)
 
 	if (!Map.In_Local_Radar(PositionCell) && Should_Delete_Off_Map()) {
 		Delete_Me();
+		return;
+	}
+
+	if (SuperClass::Support_Loaner_AI(this)) {
 		return;
 	}
 
@@ -658,7 +1517,15 @@ void AircraftClass::AI(void)
 
 	if (House->Is_Ally(PlayerPtr) && SightTimer == 0) {
 		Look();
-		SightTimer = TICKS_PER_SECOND;
+		int interval = TICKS_PER_SECOND;
+		if (Rule->AircraftLookPerCell) {
+			// Look again by the time the aircraft has flown a cell, so the sight disc keeps up with it.
+			int const speed = Locomotion->Apparent_Speed();
+			if (speed > 0) {
+				interval = std::clamp(CELL_LEPTON_W / speed, 1, (int)TICKS_PER_SECOND);
+			}
+		}
+		SightTimer = interval;
 	}
 
 	if (HealthRatio < Rule->ConditionRed && HeightAGL > 0) {
@@ -667,9 +1534,11 @@ void AircraftClass::AI(void)
 		}
 	}
 
+	Process_Rotor_Wash();
+
 	if (Cargo.Is_Something_Attached() && Class->IsCarryall) {
-		Cargo.Attached_Object()->PrimaryFacing = SecondaryFacing;
-		Cargo.Attached_Object()->SecondaryFacing = SecondaryFacing;
+		Cargo.Attached_Object()->PrimaryFacing.Set(SecondaryFacing.Current());
+		Cargo.Attached_Object()->SecondaryFacing.Set(SecondaryFacing.Current());
 		Cargo.Attached_Object()->PositionCoord = PositionCoord;
 	}
 }
@@ -757,7 +1626,9 @@ int AircraftClass::Do_MISSION_UNLOAD(void)
 									occupier->Scatter(PositionCoord, true, true);
 									occupier = occupier->Next;
 								} else {
+									// A building cannot be scattered; without this the loop never ends.
 									Assign_Destination(Good_LZ());
+									break;
 								}
 							}
 						}
@@ -856,7 +1727,7 @@ int AircraftClass::Do_MISSION_UNLOAD(void)
 						Map.Place_Down(PositionCell, this);
 
 						if (!unit->IsInTransport) {
-							if (unit->Team != NULL) {
+							if (unit->Team != NULL && Team != NULL) {
 								Team->Add(unit);
 							}
 						}
@@ -906,6 +1777,38 @@ int AircraftClass::Do_MISSION_UNLOAD(void)
  *=============================================================================================*/
 int AircraftClass::Do_MISSION_RETREAT(void)
 {
+	/*
+	 * A support power's aircraft flies off the nearest map edge, where the edge check deletes it.
+	 * Without a margin past that edge it is removed where it is.
+	 */
+	if (SuperClass::Is_Support_Loaner(this)) {
+		enum {
+			SET_COURSE,
+			LEAVING
+		};
+		Assign_Target(NULL);
+
+		/*
+		 * The course is set as the mission starts. An aircraft whose attack has just ended is
+		 * still under way to the spot it was told to stop at, where it would set down first.
+		 */
+		if (Status == SET_COURSE || !Locomotion->Is_Moving()) {
+			Cell const out = SuperClass::Support_Exit_Cell(PositionCoord.As_Cell());
+			if (Map.In_Local_Radar(out)) {
+				Stun();
+				Delete_Me();
+				return(1);
+			}
+			Coord exit(out);
+			exit.Z = Map.Get_Height_GL(exit) + Class->Flight_Level();
+			if (NavCom != NULL) {
+				Assign_Destination(NULL);
+			}
+			Locomotion->Move_To(exit);
+			Status = LEAVING;
+		}
+		return(TICKS_PER_SECOND / 2);
+	}
 	return(0);
 #if NEVER
 	//assert(IsActive);
@@ -1046,6 +1949,10 @@ int AircraftClass::Paradrop_Cargo(void)
 			Cargo.Attach(passenger);
 			passenger->Hidden();
 		} else {
+			// A passenger of a support power's transport (super.cpp) carries the mark only while aboard.
+			if (IsALoaner) {
+				passenger->IsInTransport = false;
+			}
 
 			/*
 			**	Play a sound effect of the parachute opening.
@@ -1143,7 +2050,7 @@ BulletClass * AircraftClass::Fire_At(AbstractClass * target, int which)
 			TVelocity3D<double> dir(diff.X, diff.Y, diff.Z);
 			bullet->Velocity.Set_Yaw(dir.Get_Yaw());
 			bullet->Velocity.Set_Pitch(dir.Get_Pitch());
-			bullet->Velocity.Set_Speed(PrimaryWeapon->MaxSpeed);
+			bullet->Velocity.Set_Speed(Get_Class_Weapon_Data(which)->Weapon->MaxSpeed);
 		}
 
 		if (House->Is_Player_Control()) {
@@ -1188,6 +2095,11 @@ BulletClass * AircraftClass::Fire_At(AbstractClass * target, int which)
 ResultType AircraftClass::Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source, bool forced, bool no_crew)
 {
 	ResultType res = RESULT_NONE;
+
+	if (!forced && SuperClass::Is_Shielded_Dropship(this)) {
+		damage = 0;
+		return(RESULT_NONE);
+	}
 
 	/*
 	**	Apply the damage to the aircraft.
@@ -1359,7 +2271,7 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 		*/
 		case LAND:
 			if (Locomotion->Is_Moving()) {
-				if (NavCom != NULL && !Cell_Seems_Ok(NavCom->Destination_Coord().As_Cell(), true)) {
+				if (NavCom != NULL && !Cell_Seems_Ok(NavCom->Destination_Coord().As_Cell(), false)) {
 					Status = VALIDATE_LZ;
 				}
 			} else {
@@ -1809,7 +2721,14 @@ bool AircraftClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 					**	If it has no ammo, then break off of the team and leave the map.
 					**	If it can fight, then give it fighting orders.
 					*/
-					if (Ammo == 0) {
+					AbstractClass * area = (Ammo != 0) ? SuperClass::Support_Next_Target(this) : NULL;
+					if (area != NULL) {
+						if (area == ArchiveTarget) {
+							ArchiveTarget = NULL;	// The centre is struck once; after that the craft leaves.
+						}
+						Assign_Target(area);
+						mission = MISSION_ATTACK;
+					} else if (Ammo == 0 || (Team == NULL && SuperWeaponTypeClass::Is_Support_Aircraft(Class))) {
 						if (Team != NULL) Team->Remove(this);
 						mission = MISSION_RETREAT;
 					} else {
@@ -1985,6 +2904,7 @@ bool AircraftClass::Active_Click_With(ActionType action, Cell const & cell, bool
  *=============================================================================================*/
 void AircraftClass::Player_Assign_Mission(MissionType mission, AbstractClass * target, AbstractClass * destination)
 {
+	UnitChatter::Note_Order(this, mission, target, destination);
 	if (AllowVoice) {
 		if (mission == MISSION_ATTACK) {
 			Response_Attack();
@@ -2037,7 +2957,8 @@ ActionType AircraftClass::What_Action(ObjectClass const * target, bool disallow_
 
 	if (action == ACTION_SELF) {
 		if (!Cargo.How_Many()) {
-		action = ACTION_NONE;
+			// An empty transport shows the no-deploy cursor rather than none.
+			action = (Class->Max_Passengers() > 0) ? ACTION_NO_DEPLOY : ACTION_NONE;
 		} else if (Map[(Coord const &)PositionCoord].Cell_Building() != NULL) {
 			action = ACTION_NO_DEPLOY;
 		}
@@ -2195,6 +3116,9 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 			if (TarCom == NULL || Ammo == 0) {
 				Status = RETURN_TO_BASE;
 			} else {
+				if (Rule->AircraftGiveUpFrames > 0) {
+					ActiveWeapon = Pick_Attack_Weapon();
+				}
 				Assign_Destination(Good_Fire_Location(TarCom));
 				if (NavCom != NULL) {
 					Status = FLY_TO_POSITION;
@@ -2249,13 +3173,25 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 
 			if (TarCom != NULL && Ammo) {
 
+				bool const shoot_in_motion = !Is_Strafe() && Can_Shoot_In_Motion();
+
 				if (Is_Strafe()) {
-					if (Planar_Distance(TarCom) < PrimaryWeapon->Range) {
+					if (Planar_Distance(TarCom) < Active_Weapon()->Range) {
 						Status = FIRE_AT_TARGET;
 						return(1);
 					}
 					Assign_Destination(TarCom);
 				} else {
+					if (shoot_in_motion) {
+						SecondaryFacing.Set_Desired(Direction(TarCom));
+						if (Can_Fire(TarCom, ActiveWeapon) == FIRE_OK) {
+							IsToSpendAmmo = true;
+							Fire_At(TarCom, ActiveWeapon);
+							Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
+							Status = FIRE_AT_TARGET2;
+							return(1);
+						}
+					}
 					if (!Locomotion->Is_Moving_Now()) {
 						Status = FIRE_AT_TARGET;
 						return(1);
@@ -2282,7 +3218,9 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 						Assign_Destination(NULL);
 					}
 				} else {
-					SecondaryFacing.Set_Desired(DirType().Direction(Fire_Coord(0), NavCom->Center_Coord()));
+					if (!shoot_in_motion) {
+						SecondaryFacing.Set_Desired(DirType().Direction(Fire_Coord(0), NavCom->Center_Coord()));
+					}
 					return(1);
 				}
 			} else {
@@ -2303,7 +3241,7 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 				PrimaryFacing.Set_Desired(Direction(TarCom));
 				SecondaryFacing.Set_Desired(Direction(TarCom));
 			}
-			switch (Can_Fire(TarCom, 0)) {
+			switch (Can_Fire(TarCom, ActiveWeapon)) {
 				case FIRE_CLOAKED:
 					Do_Uncloak();
 					break;
@@ -2315,8 +3253,8 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 					if (!Ammo) {
 						Status = RETURN_TO_BASE;
 					} else {
-						if (In_Range(TarCom) && !Is_Strafe()) {
-							Status = Rule->IsCurleyShuffle ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
+						if (In_Range(TarCom, ActiveWeapon) && !Is_Strafe()) {
+							Status = Class->Is_Curley_Shuffle() ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
 						} else {
 							Status = PICK_ATTACK_LOCATION;
 						}
@@ -2328,8 +3266,8 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 
 				case FIRE_OK:
 					IsToSpendAmmo = true;
-					if (In_Range(TarCom)) {
-						Fire_At(TarCom, 0);
+					if (In_Range(TarCom, ActiveWeapon)) {
+						Fire_At(TarCom, ActiveWeapon);
 					}
 					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 					if (Is_Strafe()) {
@@ -2339,11 +3277,14 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 						Status = FIRE_AT_TARGET2;
 						break;
 					}
-					return(PrimaryWeapon->ROF);
+					return(Active_Weapon()->ROF);
 
 				default:
+					Log_Cant_Fire("FIRE_AT_TARGET");
 					if (!Ammo) {
 						Status = RETURN_TO_BASE;
+					} else if (Rule->AircraftGiveUpFrames > 0 && !Weapon_Can_Hit(TarCom, ActiveWeapon) && Pick_Attack_Weapon() != ActiveWeapon) {
+						Status = PICK_ATTACK_LOCATION;
 					} else {
 						if (!Is_Strafe()) {
 							Status = FIRE_AT_TARGET2;
@@ -2362,9 +3303,20 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 				return(1);
 			}
 
-			PrimaryFacing.Set_Desired(Direction(TarCom));
+			/*
+			 * After a shot on the move the aircraft keeps flying to its attack spot. The second
+			 * shot waits until the target is again safe to shoot on the move or the aircraft
+			 * has stopped, when the original hover attack takes over.
+			 */
+			if (Fires_While_Moving() && Locomotion->Is_Moving_Now()) {
+				if (!Can_Shoot_In_Motion()) {
+					return(1);
+				}
+			} else {
+				PrimaryFacing.Set_Desired(Direction(TarCom));
+			}
 			SecondaryFacing.Set_Desired(Direction(TarCom));
-			switch (Can_Fire(TarCom, 0)) {
+			switch (Can_Fire(TarCom, ActiveWeapon)) {
 				case FIRE_CLOAKED:
 					Do_Uncloak();
 					break;
@@ -2375,9 +3327,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 				case FIRE_FACING:
 					if (!Ammo) {
 						Status = RETURN_TO_BASE;
+					} else if (Fires_While_Moving() && Locomotion->Is_Moving_Now()) {
+						return(1);
 					} else {
-						if (In_Range(TarCom) && !Is_Strafe()) {
-							Status = Rule->IsCurleyShuffle ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
+						if (In_Range(TarCom, ActiveWeapon) && !Is_Strafe()) {
+							Status = Class->Is_Curley_Shuffle() ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
 						} else {
 							Status = PICK_ATTACK_LOCATION;
 						}
@@ -2388,26 +3342,29 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 					break;
 
 				case FIRE_OK:
-					if (In_Range(TarCom)) {
-						Fire_At(TarCom, 0);
+					if (In_Range(TarCom, ActiveWeapon)) {
+						Fire_At(TarCom, ActiveWeapon);
 					}
 					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 
 					if (Ammo) {
-						Status = Rule->IsCurleyShuffle ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
+						Status = Class->Is_Curley_Shuffle() ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
 					} else {
 						Status = RETURN_TO_BASE;
 					}
 					break;
 
 				default:
+					Log_Cant_Fire("FIRE_AT_TARGET2");
 					if (!Ammo) {
 						Status = RETURN_TO_BASE;
+					} else if (Rule->AircraftGiveUpFrames > 0 && !Weapon_Can_Hit(TarCom, ActiveWeapon) && Pick_Attack_Weapon() != ActiveWeapon) {
+						Status = PICK_ATTACK_LOCATION;
 					} else {
-						if (!In_Range(TarCom)) {
+						if (!In_Range(TarCom, ActiveWeapon)) {
 							Status = PICK_ATTACK_LOCATION;
 						} else {
-							Status = Rule->IsCurleyShuffle ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
+							Status = Class->Is_Curley_Shuffle() ? PICK_ATTACK_LOCATION : FIRE_AT_TARGET;
 						}
 					}
 					break;
@@ -2419,7 +3376,7 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 				Status = RETURN_TO_BASE;
 				return(1);
 			}
-			switch (Can_Fire(TarCom, 0)) {
+			switch (Can_Fire(TarCom, ActiveWeapon)) {
 				case FIRE_OK:
 				case FIRE_FACING:
 				case FIRE_CLOAKED:
@@ -2436,20 +3393,20 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 					}
 					return(1);
 			}
-			if (In_Range(TarCom)) {
-				Fire_At(TarCom, 0);
+			if (In_Range(TarCom, ActiveWeapon)) {
+				Fire_At(TarCom, ActiveWeapon);
 			}
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 			Assign_Destination(TarCom);
 			Status = STRAFE_SHOT3;
-			return(PrimaryWeapon->ROF);
+			return(Active_Weapon()->ROF);
 
 		case STRAFE_SHOT3:
 			if (TarCom == NULL) {
 				Status = RETURN_TO_BASE;
 				return(1);
 			}
-			switch (Can_Fire(TarCom, 0)) {
+			switch (Can_Fire(TarCom, ActiveWeapon)) {
 				case FIRE_OK:
 				case FIRE_FACING:
 				case FIRE_CLOAKED:
@@ -2466,20 +3423,20 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 					}
 					return(1);
 			}
-			if (In_Range(TarCom)) {
-				Fire_At(TarCom, 0);
+			if (In_Range(TarCom, ActiveWeapon)) {
+				Fire_At(TarCom, ActiveWeapon);
 			}
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 			Assign_Destination(TarCom);
 			Status = STRAFE_SHOT4;
-			return(PrimaryWeapon->ROF);
+			return(Active_Weapon()->ROF);
 
 		case STRAFE_SHOT4:
 			if (TarCom == NULL) {
 				Status = RETURN_TO_BASE;
 				return(1);
 			}
-			switch (Can_Fire(TarCom, 0)) {
+			switch (Can_Fire(TarCom, ActiveWeapon)) {
 				case FIRE_OK:
 				case FIRE_FACING:
 				case FIRE_CLOAKED:
@@ -2496,30 +3453,30 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 					}
 					return(1);
 			}
-			if (In_Range(TarCom)) {
-				Fire_At(TarCom, 0);
+			if (In_Range(TarCom, ActiveWeapon)) {
+				Fire_At(TarCom, ActiveWeapon);
 			}
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 			Assign_Destination(TarCom);
 			Status = STRAFE_LAST_SHOT;
-			return(PrimaryWeapon->ROF);
+			return(Active_Weapon()->ROF);
 
 		case STRAFE_LAST_SHOT:
 			if (TarCom == NULL) {
 				Status = RETURN_TO_BASE;
 				return(1);
 			}
-			switch (Can_Fire(TarCom, 0)) {
+			switch (Can_Fire(TarCom, ActiveWeapon)) {
 				case FIRE_OK:
 				case FIRE_FACING:
 				case FIRE_RANGE:
 				case FIRE_CLOAKED:
-					if (In_Range(TarCom)) {
-						Fire_At(TarCom, 0);
+					if (In_Range(TarCom, ActiveWeapon)) {
+						Fire_At(TarCom, ActiveWeapon);
 					}
 					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 					Status = FLY_TO_POSITION;
-					return((PrimaryWeapon->Range + 4 * CELL_LEPTON) / Class->MaxSpeed);
+					return((Active_Weapon()->Range + 4 * CELL_LEPTON) / Class->MaxSpeed);
 
 				default:
 					if (!Ammo) {
@@ -2640,7 +3597,7 @@ AbstractClass * AircraftClass::New_LZ(AbstractClass * oldlz) const
  * HISTORY:                                                                                    *
  *   06/19/1995 JLB : Created.                                                                 *
  *=============================================================================================*/
-RadioMessageType AircraftClass::Receive_Message(RadioClass * from, RadioMessageType message, int & param)
+RadioMessageType AircraftClass::Receive_Message(RadioClass * from, RadioMessageType message, intptr_t & param)
 {
 	AbstractClass * target;
 
@@ -2741,7 +3698,7 @@ RadioMessageType AircraftClass::Receive_Message(RadioClass * from, RadioMessageT
 						**	already at the staging location, then tell it to move onto the transport
 						**	directly.
 						*/
-						param = (int)this;
+						param = (intptr_t)this;
 						if (Transmit_Message(RADIO_MOVE_HERE, param, from) != RADIO_ROGER) {
 							Transmit_Message(RADIO_OVER_OUT, from);
 						} else {
@@ -2758,6 +3715,8 @@ RadioMessageType AircraftClass::Receive_Message(RadioClass * from, RadioMessageT
 		*/
 		case RADIO_CAN_LOAD:
 			if (Class->Max_Passengers() == 0 || from == NULL || !House->Is_Ally(from)) return(RADIO_STATIC);
+			// A transport tethered to a pad or to what it carries takes no passengers.
+			if (IsTethered || (Contact_With_Whom() != NULL && Contact_With_Whom()->RTTI == RTTI_BUILDING)) return(RADIO_NEGATIVE);
 			if (Cargo.How_Many() < Class->Max_Passengers()) {
 				return(RADIO_ROGER);
 			}
@@ -2879,7 +3838,7 @@ AbstractClass * AircraftClass::Good_Fire_Location(AbstractClass * target) const
 			return(target);
 		}
 
-		int range = Weapon_Range(0);
+		int range = Weapon_Range(ActiveWeapon);
 		Coord tcoord = target->Center_Coord();
 		Cell bestcell = CELL_NONE;
 		Cell best2cell = CELL_NONE;
@@ -2903,7 +3862,7 @@ AbstractClass * AircraftClass::Good_Fire_Location(AbstractClass * target) const
 				Coord newcoord = Move_Coord(tcoord, (Dir256)face, r);
 				Cell newcell = newcoord.As_Cell();
 
-				if (Map.In_Local_Radar(newcell) && (Session.Type != GAME_NORMAL || Map[newcell].IsVisible) && Cell_Seems_Ok(newcell, true)) {
+				if (Map.In_Local_Radar(newcell) && Cell_Seems_Ok(newcell, true)) {
 					int dist;
 					if (altcoord != COORD_NONE) {
 						dist = Point2D(newcoord).Distance_To(Point2D(altcoord));
@@ -3316,6 +4275,23 @@ void AircraftClass::Scatter(Coord const & , bool, bool )
 }
 
 
+/// <summary>
+/// Is a structure of this aircraft's house or an ally within AIRCRAFT_BASE_RANGE cells?
+/// </summary>
+bool AircraftClass::Near_Friendly_Structure(void) const
+{
+	int const AIRCRAFT_BASE_RANGE = 10;
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass const * building = Buildings[index];
+		if (building != NULL && building->IsActive && !building->IsInLimbo && building->House->Is_Ally(House) && House->Is_Ally(building->House)
+			&& Distance(building->Center_Coord()) <= AIRCRAFT_BASE_RANGE * CELL_LEPTON) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
 /***********************************************************************************************
  * AircraftClass::Mission_Guard -- Handles aircraft in guard mode.                             *
  *                                                                                             *
@@ -3352,6 +4328,14 @@ int AircraftClass::Do_MISSION_GUARD(void)
 			Assign_Destination(&Map[(Coord const &)PositionCoord]);
 			Assign_Mission(MISSION_MOVE);
 		} else {
+
+			/*
+			**	An armed gunship idling in the air first engages any enemy aircraft that is
+			**	already within weapon range (air-to-air combat) before heading home.
+			*/
+			if (Engage_Air_Threat()) {
+				return(1);
+			}
 			if (Team == NULL) Enter_Idle_Mode();
 		}
 		return(1);
@@ -3407,9 +4391,27 @@ int AircraftClass::Do_MISSION_GUARD(void)
 		}
 	}
 
+	// A player's own aircraft idle on the ground short of ammunition near its side's base goes to rearm once a pad of its own is free.
+	if (RuleGate::Idle_Aircraft_Seeks_Pad() && House->Is_Human_Player() && !IsALoaner && Team == NULL && HeightAGL == 0 && NavCom == NULL && TarCom == NULL
+		&& !In_Radio_Contact() && Is_Weapon_Equipped() && Class->MaxAmmo > 0 && Ammo >= 0 && Ammo < Class->MaxAmmo && Near_Friendly_Structure()) {
+		BuildingClass * building = NULL;
+		for (int index = 0; index < Class->Dock.Count() && building == NULL; index++) {
+			building = Find_Docking_Bay(Class->Dock[index], false);
+		}
+		if (building != NULL) {
+			Assign_Mission(MISSION_ENTER);
+			Assign_Destination(building);
+			Assign_Target(NULL);
+			return(1);
+		}
+	}
+
 	/*
 	**	If the aircraft already has a target, then attack it if possible.
 	*/
+	if (TarCom != NULL && Rule->AircraftGiveUpFrames > 0 && Target_Hidden_Unfirable()) {
+		Assign_Target(NULL);
+	}
 	if (TarCom != NULL) {
 		Assign_Mission(MISSION_ATTACK);
 		return(1);
@@ -3472,14 +4474,184 @@ int AircraftClass::Do_MISSION_GUARD(void)
 int AircraftClass::Do_MISSION_GUARD_AREA(void)
 {
 	if (HeightAGL == Class->Flight_Level()) {
+		if (Team == NULL && Engage_Air_Threat()) {
+			return(1);
+		}
 		if (Team == NULL) Enter_Idle_Mode();
 		return(1);
+	}
+	if (TarCom != NULL && Rule->AircraftGiveUpFrames > 0 && Target_Hidden_Unfirable()) {
+		Assign_Target(NULL);
 	}
 	if (TarCom != NULL) {
 		Assign_Mission(MISSION_ATTACK);
 		return(1);
 	}
 	return(BASECLASS::Do_MISSION_GUARD_AREA());
+}
+
+
+/// <summary>
+/// Can this aircraft engage targets that are in the air?
+/// True for an armed aircraft (such as the Orca Fighter or Harpy) whose primary weapon fires
+/// an anti-aircraft capable projectile (AA=yes) and does real damage.
+/// </summary>
+/// <returns>bool; Can this aircraft fight other aircraft?</returns>
+bool AircraftClass::Can_Engage_Air(void) const
+{
+	// Without AircraftAirToAir every airborne target is dropped and none is sought, as in the original.
+	if (!Rule->AircraftAirToAir) return(false);
+	if (PrimaryWeapon == NULL || PrimaryWeapon->Bullet == NULL) return(false);
+	if (!PrimaryWeapon->Bullet->IsAntiAircraft) return(false);
+	if (Class->IsCarryall || Combat_Damage() <= 0) return(false);
+	return(true);
+}
+
+
+/// <summary>
+/// Air-to-air auto acquisition for an armed aircraft idling in the air. Looks only for enemy
+/// aircraft already within weapon range and, when one is found, switches to the attack mission.
+/// Simulation code; it uses the standard (deterministic) threat scan.
+/// </summary>
+/// <returns>bool; Was an air target acquired and the attack mission assigned?</returns>
+bool AircraftClass::Engage_Air_Threat(void)
+{
+	if (!Can_Engage_Air() || Ammo == 0 || !In_Air()) return(false);
+
+	/*
+	**	Call the techno level scan directly so that ground threat types are not added in;
+	**	only flying targets in range qualify.
+	*/
+	AbstractClass * target = TechnoClass::Greatest_Threat(ThreatType(THREAT_AIR|THREAT_RANGE), PositionCoord, false);
+	if (target == NULL || !target->Is_Techno() || !target->In_Air() || House->Is_Ally(target)) {
+		return(false);
+	}
+
+	Assign_Target(target);
+	Assign_Mission(MISSION_ATTACK);
+	return(true);
+}
+
+
+/// <summary>
+/// Reports whether the current target is a stealthed object this aircraft can neither see
+/// nor fire on. It matches the hidden-target test in TechnoClass::Can_Fire, so a repair
+/// weapon still treats a hidden ally as a valid target. Uses house-based visibility only,
+/// never the local player's view, so every machine agrees.
+/// </summary>
+bool AircraftClass::Target_Hidden_Unfirable(void) const
+{
+	TechnoClass const * techno = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)TarCom);
+	if (techno == NULL || techno->House == House) return(false);
+	if (techno->Visual_Character(true, House) != VISUAL_HIDDEN) return(false);
+	if (Map[techno->Center_Coord()].Is_Sensed(House->HeapID)) return(false);
+	return(Combat_Damage() > 0 || !techno->House->Is_Ally(House));
+}
+
+
+/// <summary>
+/// Reports whether the current target is one this aircraft cannot fire on for a lasting
+/// reason: it is hidden by stealth, or, during an attack, both weapons refuse it outright.
+/// Facing, range, reloading, ion storms and this aircraft being stunned do not count.
+/// </summary>
+bool AircraftClass::Is_Target_Unfirable(void) const
+{
+	if (Target_Hidden_Unfirable()) return(true);
+	if (CurrentMission != MISSION_ATTACK || !Is_Weapon_Equipped() || Ammo == 0) return(false);
+	if (IonStormClass::Is_Ion_Storm_Active() || Is_Immobilized()) return(false);
+
+	return(!Weapon_Can_Hit(TarCom, 0) && !Weapon_Can_Hit(TarCom, 1));
+}
+
+
+/// <summary>
+/// Reports whether the given weapon could ever fire on the target: facing, range and
+/// reloading are ignored, so only a lasting refusal (wrong layer for the projectile,
+/// hidden target, no such weapon) counts as false.
+/// </summary>
+bool AircraftClass::Weapon_Can_Hit(AbstractClass * target, int which) const
+{
+	if (target == NULL) return(false);
+	FireErrorType const error = BASECLASS::Can_Fire(target, which);
+	return(error != FIRE_CANT && error != FIRE_ILLEGAL);
+}
+
+
+bool AircraftClass::Secondary_Engages_Air(void) const
+{
+	WeaponTypeClass const * weapon = Get_Class_Weapon_Data(1)->Weapon;
+	if (weapon == NULL || weapon->Bullet == NULL || !weapon->Bullet->IsAntiAircraft) return(false);
+	return(!Class->IsCarryall && Combat_Damage() > 0);
+}
+
+
+/// <summary>
+/// Chooses the weapon for the next attack pass on the current target: the primary when it
+/// can hit the target, otherwise the secondary when that can, otherwise the primary.
+/// </summary>
+int AircraftClass::Pick_Attack_Weapon(void) const
+{
+	if (Weapon_Can_Hit(TarCom, 0)) return(0);
+	if (Weapon_Can_Hit(TarCom, 1)) return(1);
+	return(0);
+}
+
+
+WeaponTypeClass const * AircraftClass::Active_Weapon(void) const
+{
+	WeaponTypeClass const * weapon = Get_Class_Weapon_Data(ActiveWeapon)->Weapon;
+	return(weapon != NULL ? weapon : PrimaryWeapon);
+}
+
+
+/// <summary>
+/// Reports whether the rules and this aircraft's type let it fire during the flight leg of
+/// a hover attack. Strafing types, carriers, transports and unarmed aircraft never qualify.
+/// </summary>
+bool AircraftClass::Fires_While_Moving(void)
+{
+	if (!Rule->AircraftFireWhileMoving || !Class->IsFireWhileMoving) return(false);
+	if (Class->IsCarryall || Class->IsHunterSeeker || Class->IsDropship) return(false);
+	if (Passenger || Cargo.Is_Something_Attached()) return(false);
+	if (!Is_Weapon_Equipped() || Combat_Damage(ActiveWeapon) <= 0) return(false);
+	return(!Is_Strafe());
+}
+
+
+/// <summary>
+/// Reports whether a fire-while-moving aircraft, airborne and under way on an attack
+/// mission, holds its target where a shot on the move is safe: within weapon range, at least
+/// two cells away, and no more than 90 degrees off its flight heading. Otherwise the
+/// original stop-and-fire sequence handles the shot.
+/// </summary>
+bool AircraftClass::Can_Shoot_In_Motion(void)
+{
+	if (CurrentMission != MISSION_ATTACK || TarCom == NULL || Ammo == 0) return(false);
+	if (!Fires_While_Moving() || !In_Air() || !Locomotion->Is_Moving_Now()) return(false);
+	if (Planar_Distance(TarCom) < 2 * CELL_LEPTON) return(false);
+	if (!In_Range(TarCom, ActiveWeapon)) return(false);
+
+	DirType off = PrimaryFacing.Current();
+	off -= Direction(TarCom);
+	return(!(DirType(DIR_STEP_4) < off));
+}
+
+
+/// <summary>
+/// Writes one debug log line, at most once a second per aircraft, describing why the attack
+/// mission could not fire. It reads simulation state but never changes it.
+/// </summary>
+void AircraftClass::Log_Cant_Fire(char const * state)
+{
+	if (TarCom == NULL || (unsigned)(Frame - CantFireLogFrame) < 15) return;
+	CantFireLogFrame = Frame;
+
+	ObjectClass const * object = TarCom->As_ObjectClass();
+	DebugString("AircraftAttack: %s #%d %s weapon %d, Can_Fire w0=%d w1=%d, target %s air=%d ground=%d, unfirable %d frames\n",
+		Class->Name(), Fetch_ID(), state, ActiveWeapon,
+		(int)Can_Fire(TarCom, 0), (int)Can_Fire(TarCom, 1),
+		object != NULL ? object->Class_Of()->Name() : "(cell)",
+		(int)TarCom->In_Air(), (int)TarCom->On_Ground(), CantFireFrames);
 }
 
 
@@ -3723,6 +4895,16 @@ LayerType AircraftClass::In_Which_Layer(void) const
 }
 
 
+int AircraftClass::Look_Range(void) const
+{
+	int sight_range = Class->SightRange;
+	if (HeightAGL == 0) {
+		sight_range = 1;
+	}
+	return(IonStormClass::Sim_Sight_Range(std::min(sight_range, 10)));
+}
+
+
 /***********************************************************************************************
  * AircraftClass::Look -- Aircraft will look if they are on the ground always.                 *
  *                                                                                             *
@@ -3749,7 +4931,9 @@ void AircraftClass::Look(bool incremental, bool dont_map)
 	}
 
 	if (sight_range) {
+		sight_range = IonStormClass::Sim_Sight_Range(std::min(sight_range, 10));	// Dust storms cut sight.
 		Map.Sight_From(PositionCoord, sight_range, House, incremental, dont_map);
+		Discover_Seen_Objects(sight_range);
 	} else {
 		if (Scen->Special.IsFogOfWar) {
 			sight_range = Rule->AircraftFogReveal;
@@ -3954,6 +5138,19 @@ void AircraftClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(SightTimer);
 	stream.Serialize(AttacksRemaining);
 	stream.Serialize(IsReadyToCommence);
+	if (stream.Version() >= 0x000205) {
+		stream.Serialize(CantFireFrames);
+	} else if (stream.Is_Loading()) {
+		CantFireFrames = 0;
+	}
+	if (stream.Version() >= 0x000208) {
+		stream.Serialize(ActiveWeapon);
+	} else if (stream.Is_Loading()) {
+		ActiveWeapon = 0;
+	}
+	if (stream.Is_Loading()) {
+		CantFireLogFrame = -1000;
+	}
 }
 
 
@@ -4000,6 +5197,8 @@ void AircraftClass::Compute_CRC(CRCEngine & crc) const
 	crc(field_35B);
 	crc((int)SightTimer);
 	crc(AttacksRemaining);
+	crc(CantFireFrames);
+	crc(ActiveWeapon);
 }
 
 
@@ -4087,7 +5286,7 @@ BOOL STDMETHODCALLTYPE AircraftClass::Is_Loaded(void)
 /// <returns>Returns with true if the aircraft should make strafing attack runs.</returns>
 LONG STDMETHODCALLTYPE AircraftClass::Is_Strafe(void)
 {
-	const WeaponDataStruct * data = Get_Class_Weapon_Data(0);
+	const WeaponDataStruct * data = Get_Class_Weapon_Data(ActiveWeapon);
 	if (data == NULL) {
 		return(false);
 	}

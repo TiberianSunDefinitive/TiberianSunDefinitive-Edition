@@ -87,6 +87,7 @@ void SpecialClass::Init(void)
 	IsTiberiumMeteorites = false;
 	IsIonStorms = false;
 	IsVisceroid = false;
+	IsShroud = true;
 }
 
 
@@ -117,7 +118,8 @@ bool SpecialClass::operator==(const SpecialClass &that) const
 		IsDestroyBridges == that.IsDestroyBridges &&
 		IsTiberiumMeteorites == that.IsTiberiumMeteorites &&
 		IsIonStorms == that.IsIonStorms &&
-		IsVisceroid == that.IsVisceroid
+		IsVisceroid == that.IsVisceroid &&
+		IsShroud == that.IsShroud
 		) ? true : false);
 }
 
@@ -163,6 +165,7 @@ void SpecialClass::Write_INI(CCINIClass &ini) const
 	ini.Put_Bool(SPECIAL, "FixedAlliance", IsAllianceFixed);
 	ini.Put_Bool(SPECIAL, "HarvesterImmune", IsHarvesterImmune);
 	ini.Put_Bool(SPECIAL, "FogOfWar", IsFogOfWar);
+	ini.Put_Bool(SPECIAL, "Shroud", IsShroud);
 	ini.Put_Bool(SPECIAL, "Inert", IsInert);
 	ini.Put_Bool(SPECIAL, "IonStorms", IsIonStorms);
 	ini.Put_Bool(SPECIAL, "Meteorites", IsTiberiumMeteorites);
@@ -194,6 +197,7 @@ void SpecialClass::Read_INI(CCINIClass const & ini)
 		IsDestroyBridges = ini.Get_Bool(SPECIAL, "DestroyableBridges", IsDestroyBridges);
 		IsAllianceFixed = ini.Get_Bool(SPECIAL, "FixedAlliance", IsAllianceFixed);
 		IsFogOfWar = ini.Get_Bool(SPECIAL, "FogOfWar", IsFogOfWar);
+		IsShroud = ini.Get_Bool(SPECIAL, "Shroud", IsShroud);
 		IsInert = ini.Get_Bool(SPECIAL, "Inert", IsInert);
 		IsHarvesterImmune = ini.Get_Bool(SPECIAL, "HarvesterImmune", IsHarvesterImmune);
 	}

@@ -1,0 +1,5732 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// CnCNet inside the game. CnCNet's lobby is an IRC network: the Tiberian Sun chat channel,
+// a channel where every hosted game is advertised as a CTCP "GAME" notice, and a channel per
+// game room where the host and the guests trade player and game options. Matches are carried
+// by CnCNet's version 2 tunnel servers and started through the spawner, as the CnCNet client
+// starts them. Every message is framed as the CnCNet client frames it, so chat and the game
+// list are shared with everybody on CnCNet; rooms carry this build's version, and only
+// players on the same build can join them.
+
+#include "always.h"
+
+#include "shellcncnet.h"
+
+#include "_keyboar.h"
+#include "_rules.h"
+#include "addon.h"
+#include "ccfile.h"
+#include "ccini.h"
+#include "cncnetlobby.h"
+#include "computerlevel.h"
+#include "data.h"
+#include "discordrpc.h"
+#include "dbgprint.h"
+#include "globals.h"
+#include "houstype.h"
+#include "keyboard.h"
+#include "language/language.h"
+#include "modemaps.h"
+#include "netshare.h"
+#include "opents_build.h"
+#include "preview.h"
+#include "profile.h"
+#include "session.h"
+#include "gamemode.h"
+#include "horde.h"
+#include "shellscreen.h"
+#include "timelimit.h"
+#include "shellsetup.h"
+#include "spawner.h"
+#include "voc.h"
+#include "xsurface.h"
+
+#include <winsock.h>
+#include <winhttp.h>
+#include <bcrypt.h>
+#include <iphlpapi.h>
+#include <icmpapi.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#pragma comment(lib, "wsock32.lib")
+#pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "iphlpapi.lib")
+
+
+namespace {
+
+char const * const IRC_HOST = "irc.gamesurge.net";
+unsigned short const IRC_PORTS[] = {6667, 6660, 6666, 6668, 6669};
+char const * const CHAT_CHANNEL = "#cncnet-ts";
+char const * const GAMES_CHANNEL = "#cncnet-ts-games";
+char const * const PROTOCOL_REVISION = "B";
+char const * const GAME_MODE = "Battle";
+wchar_t const * const TUNNEL_LIST_HOST = L"cncnet.org";
+wchar_t const * const TUNNEL_LIST_PATH = L"/master-list";
+DWORD const GAME_TIMEOUT = 75000;
+DWORD const BROADCAST_INTERVAL = 30000;
+DWORD const SEND_SPACING = 300;
+
+// The local network lobby: every machine shouts on one UDP port, and matches are played
+// straight between the machines on the spawner's own port.
+char const * const LAN_MAGIC = "TSDEFLAN1";
+DWORD const LAN_HEARTBEAT = 3000;
+DWORD const LAN_PEER_TIMEOUT = 12000;
+DWORD const LAN_GAME_TIMEOUT = 10000;
+DWORD const LAN_BROADCAST_INTERVAL = 3000;
+size_t const LOG_LIMIT = 300;
+int const ROOM_MAX = 8;
+
+using CnCNetLobbyLogic::CHAT_KEY;
+using CnCNetLobbyLogic::CHAT_LOBBIES;
+using CnCNetLobbyLogic::CHAT_LOBBY_COUNT;
+using CnCNetLobbyLogic::Chat_Lobby_Index;
+using CnCNetLobbyLogic::GENERAL_LOBBY;
+using CnCNetLobbyLogic::Same_Nick;
+
+char const * const GENERAL_CHANNEL = "#cncnet";
+
+
+struct NickLess
+{
+	bool operator()(std::string const & a, std::string const & b) const
+	{
+		return(_stricmp(a.c_str(), b.c_str()) < 0);
+	}
+};
+
+
+//---------------------------------------------------------------------------------------
+// Little helpers
+//---------------------------------------------------------------------------------------
+
+std::string Game_Version(void)
+{
+	return(std::string("TSDEF ") + OPENTS_VERSION_DISPLAY);
+}
+
+
+std::string Game_Directory(void)
+{
+	char path[MAX_PATH] = "";
+	GetModuleFileNameA(NULL, path, sizeof(path));
+	char * slash = strrchr(path, '\\');
+	if (slash != nullptr) slash[1] = '\0';
+	return(path);
+}
+
+
+CnCNetSettingsType & Settings = CnCNet_Settings();
+char const * const SETTINGS_SECTION = "CnCNet";
+
+
+
+
+std::vector<std::string> Split(std::string const & text, char separator);
+
+
+void Load_Settings(void)
+{
+	char text[256] = "";
+	Settings.RelayMode = ConfigINI.Get_Int(SETTINGS_SECTION, "RelayMode", 0) != 0 ? 1 : 0;
+	ConfigINI.Get_String(SETTINGS_SECTION, "Relay", "", text, sizeof(text));
+	Settings.Relay = text;
+	Settings.PingUnofficial = ConfigINI.Get_Int(SETTINGS_SECTION, "PingUnofficialRelays", 1) != 0;
+	Settings.JoinQuitMessages = ConfigINI.Get_Int(SETTINGS_SECTION, "JoinQuitMessages", 1) != 0;
+	Settings.HostedSound = ConfigINI.Get_Int(SETTINGS_SECTION, "HostedGameSound", 1) != 0;
+	Settings.AutoConnect = ConfigINI.Get_Int(SETTINGS_SECTION, "ConnectAutomatically", 1) != 0;
+	Settings.OnlyThisVersion = ConfigINI.Get_Int(SETTINGS_SECTION, "OnlyThisVersion", 0) != 0;
+	Settings.RelayVersion = ConfigINI.Get_Int(SETTINGS_SECTION, "RelayVersion", 3) == 2 ? 2 : 3;
+	Settings.SkipLogin = ConfigINI.Get_Int(SETTINGS_SECTION, "SkipLoginDialog", 0) != 0;
+	Settings.NameConfirmed = ConfigINI.Get_Int(SETTINGS_SECTION, "NameConfirmed", 0) != 0;
+	Settings.StayConnected = ConfigINI.Get_Int(SETTINGS_SECTION, "StayConnected", 0) != 0;
+	Settings.WriteInstallPath = ConfigINI.Get_Int(SETTINGS_SECTION, "WritePathToRegistry", 1) != 0;
+	Settings.DiscordStatus = ConfigINI.Get_Int(SETTINGS_SECTION, "DiscordStatus", 1) != 0;
+	Settings.DiscordInvites = ConfigINI.Get_Int(SETTINGS_SECTION, "DiscordInvites", 1) != 0;
+	Settings.FriendsOnlyInvites = ConfigINI.Get_Int(SETTINGS_SECTION, "FriendsOnlyInvites", 0) != 0;
+	Settings.NoMessagePopups = ConfigINI.Get_Int(SETTINGS_SECTION, "DisablePrivateMessagePopups", 0) != 0;
+	Settings.AllowMessages = std::clamp((int)ConfigINI.Get_Int(SETTINGS_SECTION, "AllowPrivateMessagesFrom", 0), 0, CNCNET_MESSAGE_RULES - 1);
+	Settings.LanLobbyPort = std::clamp((int)ConfigINI.Get_Int(SETTINGS_SECTION, "LanLobbyPort", 31790), 1024, 65535);
+	Settings.LanGamePort = std::clamp((int)ConfigINI.Get_Int(SETTINGS_SECTION, "LanGamePort", 1234), 1024, 65535);
+	char list[1024] = "";
+	ConfigINI.Get_String(SETTINGS_SECTION, "ShownGames", "", list, sizeof(list));
+	Settings.ShownGames.clear();
+	for (std::string const & code : Split(list, ',')) if (!code.empty()) Settings.ShownGames.push_back(code);
+	ConfigINI.Get_String(SETTINGS_SECTION, "Friends", "", list, sizeof(list));
+	Settings.Friends.clear();
+	for (std::string const & name : Split(list, ',')) if (!name.empty()) Settings.Friends.push_back(name);
+	ConfigINI.Get_String(SETTINGS_SECTION, "DiscordAppId", DISCORD_DEFAULT_APP_ID, text, sizeof(text));
+	Settings.DiscordAppId = text;
+	ConfigINI.Get_String(SETTINGS_SECTION, "ChatLobby", GENERAL_CHANNEL, text, sizeof(text));
+	Settings.ChatLobby = text;
+	Settings.GameSort = std::clamp((int)ConfigINI.Get_Int(SETTINGS_SECTION, "GameSort", -1), -1, 4);
+	Settings.GameSortDown = ConfigINI.Get_Int(SETTINGS_SECTION, "GameSortDescending", 0) != 0;
+	Settings.HidePassworded = ConfigINI.Get_Int(SETTINGS_SECTION, "HidePasswordedGames", 0) != 0;
+	Settings.HideFull = ConfigINI.Get_Int(SETTINGS_SECTION, "HideFullGames", 0) != 0;
+	Settings.HideLocked = ConfigINI.Get_Int(SETTINGS_SECTION, "HideLockedGames", 0) != 0;
+	Settings.FriendsGamesOnly = ConfigINI.Get_Int(SETTINGS_SECTION, "FriendsGamesOnly", 0) != 0;
+	Settings.RoomFirestorm = ConfigINI.Get_Int(SETTINGS_SECTION, "RoomFirestorm", 1) != 0;
+	Settings.LanRoomFirestorm = ConfigINI.Get_Int(SETTINGS_SECTION, "LanRoomFirestorm", 1) != 0;
+	ConfigINI.Get_String(SETTINGS_SECTION, "GameSource", "", text, sizeof(text));
+	Settings.GameSource = text;
+}
+
+
+void Save_Settings(void)
+{
+	auto put = [&](char const * key, std::string const & value) {ConfigINI.Put_String(SETTINGS_SECTION, key, value.c_str());};
+	put("RelayMode", std::to_string(Settings.RelayMode));
+	put("Relay", Settings.Relay);
+	put("PingUnofficialRelays", Settings.PingUnofficial ? "1" : "0");
+	put("JoinQuitMessages", Settings.JoinQuitMessages ? "1" : "0");
+	put("HostedGameSound", Settings.HostedSound ? "1" : "0");
+	put("ConnectAutomatically", Settings.AutoConnect ? "1" : "0");
+	put("OnlyThisVersion", Settings.OnlyThisVersion ? "1" : "0");
+	put("RelayVersion", std::to_string(Settings.RelayVersion));
+	put("SkipLoginDialog", Settings.SkipLogin ? "1" : "0");
+	put("NameConfirmed", Settings.NameConfirmed ? "1" : "0");
+	put("StayConnected", Settings.StayConnected ? "1" : "0");
+	put("WritePathToRegistry", Settings.WriteInstallPath ? "1" : "0");
+	put("DiscordStatus", Settings.DiscordStatus ? "1" : "0");
+	put("DiscordInvites", Settings.DiscordInvites ? "1" : "0");
+	put("FriendsOnlyInvites", Settings.FriendsOnlyInvites ? "1" : "0");
+	put("DisablePrivateMessagePopups", Settings.NoMessagePopups ? "1" : "0");
+	put("AllowPrivateMessagesFrom", std::to_string(Settings.AllowMessages));
+	put("LanLobbyPort", std::to_string(Settings.LanLobbyPort));
+	put("LanGamePort", std::to_string(Settings.LanGamePort));
+	auto join = [](std::vector<std::string> const & items) {
+		std::string out;
+		for (std::string const & item : items) out += (out.empty() ? "" : ",") + item;
+		return(out);
+	};
+	put("ShownGames", join(Settings.ShownGames));
+	put("Friends", join(Settings.Friends));
+	put("DiscordAppId", Settings.DiscordAppId);
+	put("ChatLobby", Settings.ChatLobby);
+	put("GameSort", std::to_string(Settings.GameSort));
+	put("GameSortDescending", Settings.GameSortDown ? "1" : "0");
+	put("HidePasswordedGames", Settings.HidePassworded ? "1" : "0");
+	put("HideFullGames", Settings.HideFull ? "1" : "0");
+	put("HideLockedGames", Settings.HideLocked ? "1" : "0");
+	put("FriendsGamesOnly", Settings.FriendsGamesOnly ? "1" : "0");
+	put("RoomFirestorm", Settings.RoomFirestorm ? "1" : "0");
+	put("LanRoomFirestorm", Settings.LanRoomFirestorm ? "1" : "0");
+	put("GameSource", Settings.GameSource);
+	if (Settings.WriteInstallPath) CnCNet_Write_Install_Path();
+
+	// These live in the same settings the options screens keep, and go out with them. Writing the
+	// file behind that copy's back would be undone by the next options save.
+	Profiles.Store_Options(ConfigINI);
+	CCFileClass file(CONFIG_FILE_NAME);
+	ConfigINI.Save(file, false);
+}
+
+
+std::vector<std::string> Split(std::string const & text, char separator)
+{
+	std::vector<std::string> parts;
+	size_t start = 0;
+	while (true) {
+		size_t end = text.find(separator, start);
+		parts.push_back(text.substr(start, end == std::string::npos ? std::string::npos : end - start));
+		if (end == std::string::npos) break;
+		start = end + 1;
+	}
+	return(parts);
+}
+
+
+bool All_Digits(std::string const & text)
+{
+	return(!text.empty() && std::all_of(text.begin(), text.end(), [](char ch) {return(isdigit((unsigned char)ch) != 0);}));
+}
+
+
+/// <summary>
+/// Strips the mIRC formatting codes the CnCNet client puts on chat, keeping the text.
+/// </summary>
+std::string Strip_Formatting(std::string const & text)
+{
+	std::string out;
+	for (size_t at = 0; at < text.size(); at++) {
+		unsigned char ch = (unsigned char)text[at];
+		if (ch == 0x03) {
+			int digits = 0;
+			while (digits < 2 && at + 1 < text.size() && isdigit((unsigned char)text[at + 1])) { at++; digits++; }
+			if (digits > 0 && at + 2 < text.size() && text[at + 1] == ',' && isdigit((unsigned char)text[at + 2])) {
+				at++;
+				digits = 0;
+				while (digits < 2 && at + 1 < text.size() && isdigit((unsigned char)text[at + 1])) { at++; digits++; }
+			}
+			continue;
+		}
+		if (ch == 0x02 || ch == 0x0F || ch == 0x16 || ch == 0x1D || ch == 0x1F || ch == 0x01) {
+			continue;
+		}
+		out.push_back((char)ch);
+	}
+	return(out);
+}
+
+
+/// <summary>
+/// Makes a CnCNet-legal nickname of the player's name.
+/// </summary>
+std::string Make_Nick(char const * handle)
+{
+	std::string nick;
+	for (char const * at = handle; at != nullptr && *at != '\0' && nick.size() < 16; at++) {
+		char ch = *at;
+		if (isalnum((unsigned char)ch) || strchr("[]\\`_^{|}-", ch) != nullptr) {
+			nick.push_back(ch);
+		}
+	}
+	while (!nick.empty() && (isdigit((unsigned char)nick[0]) || nick[0] == '-')) {
+		nick.erase(0, 1);
+	}
+	return(nick.empty() ? std::string("Commander") : nick);
+}
+
+
+std::string Sha1_Hex(void const * data, size_t length)
+{
+	BCRYPT_ALG_HANDLE algorithm = nullptr;
+	if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA1_ALGORITHM, nullptr, 0) != 0) {
+		return(std::string());
+	}
+	unsigned char digest[20] = {};
+	BCryptHash(algorithm, nullptr, 0, (PUCHAR)data, (ULONG)length, digest, sizeof(digest));
+	BCryptCloseAlgorithmProvider(algorithm, 0);
+	char hex[41];
+	for (int index = 0; index < 20; index++) {
+		snprintf(hex + index * 2, 3, "%02x", digest[index]);
+	}
+	return(std::string(hex, 40));
+}
+
+
+/// <summary>
+/// Fetches a web page and hands back its body, or nothing on any failure. It blocks, so it
+/// is only called from a worker thread.
+/// </summary>
+std::string Http_Get(wchar_t const * host, INTERNET_PORT port, wchar_t const * path, bool secure)
+{
+	std::string body;
+	HINTERNET session = WinHttpOpen(L"OpenTS", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+	if (session == nullptr) {
+		return(body);
+	}
+	WinHttpSetTimeouts(session, 5000, 5000, 8000, 8000);
+	HINTERNET connect = WinHttpConnect(session, host, port, 0);
+	if (connect != nullptr) {
+		HINTERNET request = WinHttpOpenRequest(connect, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0);
+		if (request != nullptr) {
+			if (WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(request, nullptr)) {
+				DWORD available = 0;
+				while (WinHttpQueryDataAvailable(request, &available) && available > 0) {
+					std::string chunk(available, '\0');
+					DWORD read = 0;
+					if (!WinHttpReadData(request, &chunk[0], available, &read) || read == 0) break;
+					body.append(chunk.data(), read);
+				}
+			}
+			WinHttpCloseHandle(request);
+		}
+		WinHttpCloseHandle(connect);
+	}
+	WinHttpCloseHandle(session);
+	return(body);
+}
+
+
+int Ping_Address(char const * address)
+{
+	unsigned long target = inet_addr(address);
+	if (target == INADDR_NONE) return(-1);
+	HANDLE icmp = IcmpCreateFile();
+	if (icmp == INVALID_HANDLE_VALUE) return(-1);
+	char payload[16] = "OpenTS";
+	char reply[sizeof(ICMP_ECHO_REPLY) + 64];
+	int result = -1;
+	if (IcmpSendEcho(icmp, target, payload, sizeof(payload), nullptr, reply, sizeof(reply), 800) > 0) {
+		ICMP_ECHO_REPLY const * echo = (ICMP_ECHO_REPLY const *)reply;
+		if (echo->Status == IP_SUCCESS) result = (int)echo->RoundTripTime;
+	}
+	IcmpCloseHandle(icmp);
+	return(result);
+}
+
+
+// Player options travel as four bytes in one little-endian number, as the CnCNet client packs them.
+int Pack_Bytes(int b0, int b1, int b2, int b3)
+{
+	return((int)((unsigned)(b0 & 0xFF) | ((unsigned)(b1 & 0xFF) << 8) | ((unsigned)(b2 & 0xFF) << 16) | ((unsigned)(b3 & 0xFF) << 24)));
+}
+
+
+void Unpack_Bytes(int value, int & b0, int & b1, int & b2, int & b3)
+{
+	unsigned v = (unsigned)value;
+	b0 = v & 0xFF;
+	b1 = (v >> 8) & 0xFF;
+	b2 = (v >> 16) & 0xFF;
+	b3 = (v >> 24) & 0xFF;
+}
+
+
+//---------------------------------------------------------------------------------------
+// The houses and maps a room can use
+//---------------------------------------------------------------------------------------
+
+std::vector<int> Room_Houses(void)
+{
+	std::vector<int> houses;
+	for (int index = 0; index < HouseTypes.Count(); index++) {
+		if (HouseTypes[index]->IsMultiplay) houses.push_back(index);
+	}
+	return(houses);
+}
+
+
+std::string House_Name_Of(int side)
+{
+	std::vector<int> houses = Room_Houses();
+	if (side <= 0 || side > (int)houses.size()) return("Random");
+	return(Shell_From_Ansi(HouseTypes[houses[side - 1]]->GivenName));
+}
+
+
+int House_Of(int side)
+{
+	std::vector<int> houses = Room_Houses();
+	if (houses.empty()) return(0);
+	if (side <= 0 || side > (int)houses.size()) return(HouseTypes[houses[0]]->House);
+	return(HouseTypes[houses[side - 1]]->House);
+}
+
+
+// The house a mode seats every player and computer on (Orbital Drop: GDI), or -1. The room's
+// mode comes from the host, so every machine shows the same.
+int Forced_House_Of(int mode)
+{
+	int const type = GameModes::Forced_House_Type(mode);
+	return(type >= 0 && type < HouseTypes.Count() ? (int)HouseTypes[type]->House : -1);
+}
+
+
+int const ColorText[8] = {
+	TXT_GOLD, TXT_RED, TXT_BLUE, TXT_GREEN,
+	TXT_ORANGE, TXT_SKY_BLUE, TXT_PURPLE, TXT_PINK
+};
+
+std::vector<std::string> MapSha1;
+
+// Counts every time the list of maps is read again, so the screen can drop what it drew from
+// the old one.
+int MapListRevision = 0;
+
+
+/*
+**	Puts the game a room is played as in force. Each game lists its own maps, so what was
+**	worked out from the old list is dropped. Returns true if the game in force changed.
+*/
+bool Apply_Room_Game(bool firestorm)
+{
+	if (!Shell_Set_Expansion(firestorm)) return(false);
+	MapSha1.clear();
+	MapListRevision++;
+	return(true);
+}
+
+
+// The scenario indices of the maps the mode at a MODES.INI index offers, in list order.
+std::vector<int> Offered_Maps(int mode)
+{
+	std::vector<int> offered;
+	for (int index = 0; index < Session.Scenarios.Count(); index++) {
+		if (Horde::Offers_Map(mode, Session.Scenarios[index]->Get_Filename())) offered.push_back(index);
+	}
+	return(offered);
+}
+
+
+bool Read_Map(int index, std::string & data)
+{
+	if (index < 0 || index >= Session.Scenarios.Count()) return(false);
+	CCFileClass file(Session.Scenarios[index]->Get_Filename());
+	if (!file.Is_Available() || !file.Open()) return(false);
+	int size = file.Size();
+	data.assign(std::max(size, 0), '\0');
+	int got = size > 0 ? file.Read(&data[0], size) : 0;
+	file.Close();
+	data.resize(std::max(got, 0));
+	return(!data.empty());
+}
+
+
+std::string Map_Sha1(int index)
+{
+	if (index < 0 || index >= Session.Scenarios.Count()) return(std::string());
+	if ((int)MapSha1.size() != Session.Scenarios.Count()) {
+		MapSha1.assign(Session.Scenarios.Count(), std::string());
+	}
+	if (MapSha1[index].empty()) {
+		std::string data;
+		if (Read_Map(index, data)) {
+			MapSha1[index] = Sha1_Hex(data.data(), data.size());
+		}
+	}
+	return(MapSha1[index]);
+}
+
+
+int Find_Map(std::string const & sha1)
+{
+	if (sha1.empty()) return(-1);
+	for (int index = 0; index < Session.Scenarios.Count(); index++) {
+		if (Map_Sha1(index) == sha1) return(index);
+	}
+	return(-1);
+}
+
+
+//---------------------------------------------------------------------------------------
+// The IRC link
+//---------------------------------------------------------------------------------------
+
+/*
+**	What the IRC worker thread shares with the game thread. The worker holds its own
+**	reference, so a lobby closed while it is still connecting leaves it nothing to trip on.
+*/
+struct LinkType
+{
+	std::atomic<bool> Stopping{false};
+	std::atomic<SOCKET> Socket{INVALID_SOCKET};
+	std::atomic<int> Failure{0};
+	std::atomic<bool> KeepAlive{false};	// Away from the lobby: the link answers the server's pings itself.
+	std::mutex InboxLock;
+	std::deque<std::string> Inbox;
+	std::mutex SendLock;
+	std::string User;
+	std::string Realname;
+	std::string Nick;
+
+	// What the connection is doing, for the status window, as the CnCNet client reports it.
+	std::mutex StepLock;
+	std::vector<std::string> Steps;
+
+	// The local network only.
+	bool Lan = false;
+	unsigned Session = 0;
+	unsigned Sequence = 0;
+	std::vector<sockaddr_in> Broadcasts;
+	std::mutex PeerLock;
+	std::map<std::string, std::string> Peers;
+	std::map<unsigned, unsigned> LastSequence;
+};
+
+
+/// <summary>
+/// Sends one line to every machine on the local network. Each datagram carries this lobby's
+/// session and a running number, since a machine on two networks hears a line twice.
+/// </summary>
+void Lan_Broadcast(LinkType & link, std::string const & line)
+{
+	std::lock_guard<std::mutex> lock(link.SendLock);
+	SOCKET socket = link.Socket;
+	if (socket == INVALID_SOCKET) return;
+	char head[64];
+	snprintf(head, sizeof(head), "%s %08x %u\n", LAN_MAGIC, link.Session, ++link.Sequence);
+	std::string datagram = head + line;
+	for (sockaddr_in const & target : link.Broadcasts) {
+		sendto(socket, datagram.c_str(), (int)datagram.size(), 0, (sockaddr const *)&target, sizeof(target));
+	}
+}
+
+
+std::string Lan_Peer(LinkType & link, std::string const & nick)
+{
+	std::lock_guard<std::mutex> lock(link.PeerLock);
+	auto found = link.Peers.find(nick);
+	return(found != link.Peers.end() ? found->second : std::string());
+}
+
+
+void Lan_Run(std::shared_ptr<LinkType> link)
+{
+	WSADATA data;
+	if (WSAStartup(MAKEWORD(1, 1), &data) != 0) {
+		link->Failure = 1;
+		return;
+	}
+
+	SOCKET socket = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	BOOL on = TRUE;
+	sockaddr_in local = {};
+	local.sin_family = AF_INET;
+	local.sin_port = htons((unsigned short)Settings.LanLobbyPort);
+	local.sin_addr.s_addr = INADDR_ANY;
+	if (socket == INVALID_SOCKET
+		|| setsockopt(socket, SOL_SOCKET, SO_BROADCAST, (char const *)&on, sizeof(on)) != 0
+		|| setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, (char const *)&on, sizeof(on)) != 0
+		|| bind(socket, (sockaddr *)&local, sizeof(local)) != 0) {
+		if (socket != INVALID_SOCKET) closesocket(socket);
+		link->Failure = 1;
+		WSACleanup();
+		return;
+	}
+
+	// The general broadcast, and each network card's own, so every network is reached.
+	sockaddr_in everyone = {};
+	everyone.sin_family = AF_INET;
+	everyone.sin_port = htons((unsigned short)Settings.LanLobbyPort);
+	everyone.sin_addr.s_addr = INADDR_BROADCAST;
+	link->Broadcasts.push_back(everyone);
+	ULONG size = 0;
+	if (GetAdaptersInfo(nullptr, &size) == ERROR_BUFFER_OVERFLOW && size > 0) {
+		std::vector<char> buffer(size);
+		IP_ADAPTER_INFO * adapters = (IP_ADAPTER_INFO *)buffer.data();
+		if (GetAdaptersInfo(adapters, &size) == NO_ERROR) {
+			for (IP_ADAPTER_INFO * adapter = adapters; adapter != nullptr; adapter = adapter->Next) {
+				for (IP_ADDR_STRING * entry = &adapter->IpAddressList; entry != nullptr; entry = entry->Next) {
+					unsigned long address = inet_addr(entry->IpAddress.String);
+					unsigned long mask = inet_addr(entry->IpMask.String);
+					if (address == 0 || address == INADDR_NONE || mask == 0) continue;
+					sockaddr_in target = everyone;
+					target.sin_addr.s_addr = address | ~mask;
+					link->Broadcasts.push_back(target);
+				}
+			}
+		}
+	}
+	link->Socket = socket;
+
+	{
+		std::lock_guard<std::mutex> lock(link->InboxLock);
+		link->Inbox.push_back(":lan 001 " + link->Nick + " :Local network");
+	}
+
+	char buffer[2048];
+	while (!link->Stopping) {
+		sockaddr_in from = {};
+		int fromsize = sizeof(from);
+		int got = recvfrom(socket, buffer, sizeof(buffer) - 1, 0, (sockaddr *)&from, &fromsize);
+		if (got <= 0) {
+			if (link->Stopping) break;
+			continue;
+		}
+		buffer[got] = '\0';
+		char magic[16] = "";
+		unsigned session = 0;
+		unsigned sequence = 0;
+		char const * newline = strchr(buffer, '\n');
+		if (newline == nullptr || sscanf(buffer, "%15s %x %u", magic, &session, &sequence) != 3 || strcmp(magic, LAN_MAGIC) != 0) continue;
+		if (session == link->Session) continue;
+		{
+			std::lock_guard<std::mutex> lock(link->PeerLock);
+			unsigned & last = link->LastSequence[session];
+			if (sequence <= last) continue;
+			last = sequence;
+		}
+		std::string line = newline + 1;
+		if (line.empty()) continue;
+
+		// The sender's name is where the line begins; the address is where it came from.
+		if (line[0] == ':') {
+			size_t end = line.find_first_of("! ");
+			std::string nick = line.substr(1, end == std::string::npos ? std::string::npos : end - 1);
+			std::lock_guard<std::mutex> lock(link->PeerLock);
+			link->Peers[nick] = inet_ntoa(from.sin_addr);
+		}
+		std::lock_guard<std::mutex> lock(link->InboxLock);
+		link->Inbox.push_back(line);
+	}
+
+	SOCKET left = link->Socket.exchange(INVALID_SOCKET);
+	if (left != INVALID_SOCKET) closesocket(left);
+	WSACleanup();
+}
+
+
+void Link_Send(LinkType & link, std::string const & line)
+{
+	std::lock_guard<std::mutex> lock(link.SendLock);
+	SOCKET socket = link.Socket;
+	if (socket == INVALID_SOCKET) return;
+	std::string out = line + "\r\n";
+	send(socket, out.c_str(), (int)out.size(), 0);
+}
+
+
+void Link_Step(LinkType & link, std::string const & text)
+{
+	std::lock_guard<std::mutex> lock(link.StepLock);
+	link.Steps.push_back(text);
+}
+
+
+void Link_Run(std::shared_ptr<LinkType> link)
+{
+	WSADATA data;
+	if (WSAStartup(MAKEWORD(1, 1), &data) != 0) {
+		Link_Step(*link, "The network is not available.");
+		link->Failure = 1;
+		return;
+	}
+
+	Link_Step(*link, std::string("Looking up ") + IRC_HOST + SHELL_ELLIPSIS);
+	hostent * host = gethostbyname(IRC_HOST);
+	if (host == nullptr || host->h_addr_list[0] == nullptr) {
+		Link_Step(*link, std::string("Could not find ") + IRC_HOST + ". Check the internet connection.");
+		link->Failure = 2;
+		WSACleanup();
+		return;
+	}
+	in_addr address = *(in_addr *)host->h_addr_list[0];
+
+	// Each port is given a few seconds, as the CnCNet client gives them, before the next.
+	SOCKET socket = INVALID_SOCKET;
+	unsigned short connected = 0;
+	for (unsigned short port : IRC_PORTS) {
+		if (link->Stopping) break;
+		Link_Step(*link, std::string("Attempting connection to ") + IRC_HOST + ":" + std::to_string(port));
+		SOCKET attempt = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		if (attempt == INVALID_SOCKET) continue;
+		sockaddr_in target = {};
+		target.sin_family = AF_INET;
+		target.sin_port = htons(port);
+		target.sin_addr = address;
+		u_long nonblocking = 1;
+		ioctlsocket(attempt, FIONBIO, &nonblocking);
+		connect(attempt, (sockaddr *)&target, sizeof(target));
+		fd_set writable;
+		fd_set failed;
+		FD_ZERO(&writable);
+		FD_ZERO(&failed);
+		FD_SET(attempt, &writable);
+		FD_SET(attempt, &failed);
+		timeval wait = {4, 0};
+		int ready = select(0, nullptr, &writable, &failed, &wait);
+		if (ready > 0 && FD_ISSET(attempt, &writable)) {
+			nonblocking = 0;
+			ioctlsocket(attempt, FIONBIO, &nonblocking);
+			socket = attempt;
+			connected = port;
+			break;
+		}
+		Link_Step(*link, std::string("Connecting to port ") + std::to_string(port) + (ready == 0 ? " timed out." : " was refused."));
+		closesocket(attempt);
+	}
+	if (socket == INVALID_SOCKET || link->Stopping) {
+		if (socket != INVALID_SOCKET) closesocket(socket);
+		Link_Step(*link, "Connecting to CnCNet failed!");
+		link->Failure = 3;
+		WSACleanup();
+		return;
+	}
+	link->Socket = socket;
+	Link_Step(*link, std::string("Connected to ") + inet_ntoa(address) + ":" + std::to_string(connected) + ". Signing in as " + link->Nick + SHELL_ELLIPSIS);
+
+	Link_Send(*link, "USER " + link->User + " 0 * :" + link->Realname);
+	Link_Send(*link, "NICK " + link->Nick);
+
+	std::string pending;
+	char buffer[4096];
+	while (!link->Stopping) {
+		int got = recv(socket, buffer, sizeof(buffer), 0);
+		if (got <= 0) break;
+		pending.append(buffer, got);
+		size_t end;
+		while ((end = pending.find('\n')) != std::string::npos) {
+			std::string line = pending.substr(0, end);
+			pending.erase(0, end + 1);
+			if (!line.empty() && line.back() == '\r') line.pop_back();
+			if (line.empty()) continue;
+			if (link->KeepAlive && line.compare(0, 5, "PING ") == 0) {
+				Link_Send(*link, "PONG" + line.substr(4));
+				continue;
+			}
+			std::lock_guard<std::mutex> lock(link->InboxLock);
+			link->Inbox.push_back(line);
+			while (link->KeepAlive && link->Inbox.size() > 4000) link->Inbox.pop_front();
+		}
+	}
+
+	if (!link->Stopping) {
+		link->Failure = 4;
+	}
+	SOCKET left = link->Socket.exchange(INVALID_SOCKET);
+	if (left != INVALID_SOCKET) closesocket(left);
+	WSACleanup();
+}
+
+
+//---------------------------------------------------------------------------------------
+// Tunnels
+//---------------------------------------------------------------------------------------
+
+struct TunnelType
+{
+	std::string Address;
+	int Port = 0;
+	std::string Name;
+	std::string Country;
+	bool Official = false;
+	int Clients = 0;
+	int MaxClients = 0;
+	int Ping = -1;
+	int Version = 2;		// The CnCNet tunnel protocol the server speaks: 2 or 3.
+
+	std::string Key(void) const {return(Address + ":" + std::to_string(Port));}
+};
+
+
+struct TunnelJobType
+{
+	std::mutex Lock;
+	std::atomic<bool> Done{false};
+	std::vector<TunnelType> Tunnels;
+	std::vector<int> Ports;
+	std::atomic<bool> PortsDone{false};
+};
+
+
+/// <summary>
+/// Reads CnCNet's tunnel list and pings the likely ones, so a room uses a close version 2
+/// tunnel. Each line reads address:port;country;code;name;password;clients;max clients;
+/// status;latitude;longitude;version;distance.
+/// </summary>
+void Tunnel_Survey(std::shared_ptr<TunnelJobType> job)
+{
+	std::string body = Http_Get(TUNNEL_LIST_HOST, INTERNET_DEFAULT_HTTPS_PORT, TUNNEL_LIST_PATH, true);
+	std::vector<TunnelType> tunnels;
+	for (std::string line : Split(body, '\n')) {
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		std::vector<std::string> parts = Split(line, ';');
+		if (parts.size() < 11) continue;
+		std::vector<std::string> address = Split(parts[0], ':');
+		if (address.size() < 2) continue;
+		int version = atoi(parts[10].c_str());
+		if ((version != 2 && version != 3) || parts[4] != "0") continue;
+		int clients = atoi(parts[5].c_str());
+		int most = atoi(parts[6].c_str());
+		if (most > 0 && clients >= most) continue;
+		TunnelType tunnel;
+		tunnel.Address = address[0];
+		tunnel.Port = atoi(address[1].c_str());
+		tunnel.Name = parts[3];
+		tunnel.Country = parts[1];
+		tunnel.Clients = clients;
+		tunnel.MaxClients = most;
+		tunnel.Official = atoi(parts[7].c_str()) == 2;
+		tunnel.Version = version;
+		tunnels.push_back(tunnel);
+	}
+
+	// CnCNet's own relays are always pinged, the community's when the player allows it; the
+	// pings run side by side so the list is ready in about a second.
+	std::vector<std::thread> pingers;
+	for (TunnelType & tunnel : tunnels) {
+		if (tunnel.Official || Settings.PingUnofficial) {
+			pingers.emplace_back([&tunnel]() {tunnel.Ping = Ping_Address(tunnel.Address.c_str());});
+		}
+	}
+	for (std::thread & pinger : pingers) {
+		pinger.join();
+	}
+	std::stable_sort(tunnels.begin(), tunnels.end(), [](TunnelType const & a, TunnelType const & b) {
+		int pa = a.Ping < 0 ? 100000 : a.Ping;
+		int pb = b.Ping < 0 ? 100000 : b.Ping;
+		return(pa < pb);
+	});
+
+	std::lock_guard<std::mutex> lock(job->Lock);
+	job->Tunnels = tunnels;
+	job->Done = true;
+}
+
+
+/// <summary>
+/// Asks a version 2 tunnel for one port per player. Each player's game talks to the tunnel
+/// under its own port, which is how the tunnel tells the players apart.
+/// </summary>
+void Tunnel_Request_Ports(std::shared_ptr<TunnelJobType> job, std::string address, int port, int count)
+{
+	std::wstring host(address.begin(), address.end());
+	std::wstring path = L"/request?clients=" + std::to_wstring(count);
+	std::string body = Http_Get(host.c_str(), (INTERNET_PORT)port, path.c_str(), false);
+	std::vector<int> ports;
+	for (std::string part : Split(body, ',')) {
+		part.erase(std::remove_if(part.begin(), part.end(), [](char ch) {return(!isdigit((unsigned char)ch));}), part.end());
+		if (!part.empty()) ports.push_back(atoi(part.c_str()));
+	}
+	std::lock_guard<std::mutex> lock(job->Lock);
+	job->Ports = ports;
+	job->PortsDone = true;
+}
+
+
+//---------------------------------------------------------------------------------------
+// The client: lobby, game list and rooms
+//---------------------------------------------------------------------------------------
+
+enum CnCNetStateType {
+	CNC_CONNECTING,
+	CNC_REGISTERING,
+	CNC_ONLINE,
+	CNC_FAILED,
+	CNC_IDLE,		// Not connected, and not trying: the player turned connecting off or left.
+};
+
+enum RoomStateType {
+	ROOM_NONE,
+	ROOM_JOINING,
+	ROOM_IN,
+	ROOM_STARTING,
+	ROOM_LAUNCH,
+};
+
+// The rule checkboxes, in the order the game options message packs them.
+enum RoomCheckType {
+	RC_BASES,
+	RC_CRATES,
+	RC_SHORT,
+	RC_FOG,
+	RC_BRIDGES,
+	RC_REDEPLOY,
+	RC_ENGINEER,
+	RC_ALLIES,
+	RC_TRUCE,
+	RC_BUILDOFFALLY,
+	RC_FIRESTORM,
+	RC_BUILDQUEUES,
+	RC_FRIENDLYFIRE,
+
+	RC_COUNT
+};
+
+char const * const RoomCheckName[RC_COUNT] = {
+	"Bases", "Crates", "Short game", "Fog of war", "Destroyable bridges", "MCV redeploy",
+	"Multi-engineer", "Alliances", "Harvester truce", "Build off ally", "Firestorm", "Multiple build queues", "Friendly fire"
+};
+
+enum RoomDropType {
+	RD_CREDITS,
+	RD_UNITS,
+	RD_TECH,
+	RD_SPEED,
+
+	RD_COUNT
+};
+
+int const CreditSteps[] = {2500, 5000, 7500, 10000, 15000, 20000, 30000, 50000};
+int const CreditStepCount = sizeof(CreditSteps) / sizeof(CreditSteps[0]);
+
+// Someone in the lobby chat, with what the server says about them.
+struct ChatUserType
+{
+	bool Admin = false;		// A channel operator: CnCNet staff.
+	bool Voice = false;
+	bool Away = false;
+	bool OurBuild = false;	// Signed in from this build of the game.
+	std::string Ident;
+};
+
+struct CnCNetLineType
+{
+	unsigned Color;
+	std::string Text;
+};
+
+struct CnCNetGameType
+{
+	std::string Host;
+	std::string Room;
+	std::string Channel;
+	std::string Version;
+	std::string Map;
+	std::string Mode;
+	std::string Tunnel;
+	std::vector<std::string> Players;
+	int MaxPlayers;
+	bool Locked;
+	bool Password;
+	bool Closed;
+	bool Loaded;
+	bool Ladder;
+	DWORD LastSeen;
+	std::string Other;		// The code of another game this room belongs to; empty for this one.
+};
+
+struct RoomPlayerType
+{
+	std::string Name;
+	bool AI = false;
+	int AILevel = 1;	// 0 easy, 1 medium, 2 hard, as the CnCNet client numbers them.
+	int Side = 0;		// 0 random, otherwise a room house plus one.
+	int Color = 0;		// 0 random, otherwise a color plus one.
+	int Start = 0;		// 0 any, otherwise a start position plus one.
+	int Team = 0;		// 0 none, otherwise 1 - 4.
+	bool Ready = false;
+	int Port = 0;
+	unsigned TunnelId3 = 0;		// The ID a version 3 tunnel knows this player's machine by.
+};
+
+
+class CnCNetClientClass
+{
+	public:
+		CnCNetClientClass(bool lan);
+		~CnCNetClientClass(void);
+
+		bool const Lan;
+
+		void Start(char const * handle);
+		void Process(void);
+		void Say(std::string const & text);
+		void Change_Nick(std::string const & nick);
+		void Add_Note(std::string const & text) {Add_Log(SHELL_MUTED, text);}
+
+		void Host_Room(std::string const & name, int maxplayers, std::string const & password);
+		void Join_Room(CnCNetGameType const & game, std::string const & password);
+		void Leave_Room(void);
+		void Request_Options(int index, RoomPlayerType const & wanted);
+		void Toggle_Ready(void);
+		void Add_AI(void);
+		void Remove_Player(int index);
+		void Set_Map(int index);
+		void Set_Check(int check, bool on);
+		void Set_Drop(int drop, int value);
+		void Set_Mode(int mode);
+		void Set_Ruleset(int ruleset);
+		void Set_Time_Limit(int minutes);
+		void Set_Horde_Setup(int setup);
+		bool Check_Forced(int check, bool & value) const;
+		std::string Mode_Field(void) const;
+		bool Can_Start(std::string & why) const;
+		void Begin_Start(void);
+		bool Game_Joinable(CnCNetGameType const & game, std::string & why) const;
+		int My_Index(void) const;
+		int Human_Count(void) const;
+
+		CnCNetStateType State;
+		std::string Status;
+		std::string Nick;
+		// The chat on show and who is in it. The other lobbies keep theirs in Lobbies, and
+		// trade places with these when the player switches to them.
+		std::deque<CnCNetLineType> Log;
+		std::map<std::string, ChatUserType, NickLess> Users;
+		struct LobbyChatType
+		{
+			std::deque<CnCNetLineType> Log;
+			std::map<std::string, ChatUserType, NickLess> Users;
+		};
+		std::vector<LobbyChatType> Lobbies;
+		CnCNetLobbyLogic::LobbyStateMachine LobbyRouter;
+		int Lobby;				// The lobby on show.
+		unsigned ChatRevision;	// Counts every change to any lobby's chat, so the screen redraws.
+		void Switch_Lobby(int index);
+		void Flush_Settings(void);
+		int Unread_Count(void) const;
+		bool Lobby_Has_Unread(int index) const {return(LobbyRouter.Slot(index).Unread);}
+		std::string Lobby_Cycler_Suffix(DWORD now) const {return(LobbyRouter.Cycler_Suffix(State == CNC_ONLINE, now));}
+		void Adopt_Chat(CnCNetClientClass const & old);
+		std::vector<std::string> Steps;
+		bool WasOnline;
+		DWORD OnlineSince;
+		std::string Toast;		// A private message or invitation to show for a moment.
+		DWORD ToastAt = 0;
+		void Keep_Alive(bool on) {Link->KeepAlive = on;}
+		void Sync_Other_Games(void);
+		void Set_Tunnel(TunnelType const & tunnel);
+		bool Pick_Tunnel(void);
+		std::vector<TunnelType> Tunnel_List(void);
+		bool Tunnels_Ready(void) const {return(TunnelJob->Done);}
+		void Refresh_Tunnels(void);
+		std::map<std::string, CnCNetGameType> Games;
+
+		// The room's Discord token: the host's own, or the one a guest came in by.
+		DiscordJoin::TokenTable DiscordRooms;
+		DiscordJoin::TokenType DiscordToken;
+		bool HasDiscordToken = false;
+		bool Channel_In_Use(std::string const & digits) const;
+
+		RoomStateType Room;
+		bool Host;
+		std::string RoomName;
+		std::string RoomChannel;
+		std::string RoomKey;
+		std::string RoomHost;
+		bool RoomPassworded;
+		int RoomMax;
+		std::vector<RoomPlayerType> Players;
+		std::deque<CnCNetLineType> RoomLog;
+		bool Checks[RC_COUNT];
+		int Drops[RD_COUNT];
+		int Mode;			// Index into the game mode list.
+		int Ruleset;		// RulesetType
+		int TimeLimit;		// Minutes, 0 for none, -1 for the mode's own (GameModes::Time_Limit).
+		int HordeSetup;		// Horde Defence's rows (HordeWave::Setup_Pack), -1 for the mode's own.
+		int MapIndex;
+		std::string MapHash;
+		std::string MapName;
+		int Seed;
+		int GameID;
+		TunnelType Tunnel;
+		bool TunnelKnown;
+
+	private:
+		void Send(std::string const & line, bool urgent = false);
+		void Pump_Sends(void);
+		void Flush_Sends(void);
+		void Handle(std::string const & line);
+		void Handle_Game(std::string const & host, std::string const & text, std::string const & other = std::string());
+		bool Command(std::string const & text);
+		std::set<std::string> OtherChannels;
+		std::deque<std::string> Pending;	// Lines from the server not handled yet.
+		void Handle_Room_Command(std::string const & from, std::string const & body);
+		void Add_Log(unsigned color, std::string const & text);
+		void Lobby_Log(int lobby, unsigned color, std::string const & text);
+		std::deque<CnCNetLineType> & Lobby_Lines(int lobby) {return(lobby == Lobby ? Log : Lobbies[lobby].Log);}
+		std::map<std::string, ChatUserType, NickLess> & Lobby_Users(int lobby) {return(lobby == Lobby ? Users : Lobbies[lobby].Users);}
+		void Send_Lobby_Join(int lobby);
+		void Room_Log(unsigned color, std::string const & text);
+		void Room_CTCP(std::string const & body);
+		void Broadcast_Players(void);
+		void Broadcast_Options(void);
+		void Broadcast_Tunnel(void);
+		void Broadcast_Game(void);
+		void Apply_Players(std::string const & body);
+		void Apply_Options(std::string const & body);
+		void Apply_Seat(int index, RoomPlayerType const & wanted);
+		void Clear_Ready(void);
+		void Reset_Room(void);
+		void Launch(void);
+		bool Write_Spawn(std::string & fault);
+		int Free_Color(int except) const;
+
+		std::shared_ptr<LinkType> Link;
+		std::shared_ptr<TunnelJobType> TunnelJob;
+		std::deque<std::string> Outbox;
+		DWORD LastSend;
+		DWORD LastBroadcast;
+		bool BroadcastSoon;
+		bool Joined;
+		bool SettingsDirty;
+		DWORD SettingsSaveAt;
+
+		// The local network has no server to say who has gone, so silence says it.
+		void Lan_Send(std::string const & line);
+		void Lan_Deliver(std::string const & line);
+		std::map<std::string, DWORD> Seen;
+		DWORD LastHeartbeat;
+};
+
+
+CnCNetClientClass::CnCNetClientClass(bool lan) :
+	Lan(lan),
+	State(CNC_CONNECTING),
+	Status("CONNECTING"),
+	Nick(),
+	Log(),
+	Users(),
+	Lobbies(CHAT_LOBBY_COUNT),
+	LobbyRouter(0),
+	Lobby(0),
+	ChatRevision(0),
+	Steps(),
+	WasOnline(false),
+	OnlineSince(0),
+	Games(),
+	Room(ROOM_NONE),
+	Host(false),
+	RoomPassworded(false),
+	RoomMax(8),
+	MapIndex(-1),
+	Seed(0),
+	GameID(0),
+	Tunnel(),
+	TunnelKnown(false),
+	Link(std::make_shared<LinkType>()),
+	TunnelJob(std::make_shared<TunnelJobType>()),
+	Outbox(),
+	LastSend(0),
+	LastBroadcast(0),
+	BroadcastSoon(false),
+	Joined(false),
+	SettingsDirty(false),
+	SettingsSaveAt(0),
+	Seen(),
+	LastHeartbeat(0)
+{
+	Reset_Room();
+
+	// The local network has one chat; online, the lobby picked last time is shown again.
+	if (!Lan) {
+		Lobby = Chat_Lobby_Index(Settings.ChatLobby);
+		if (Lobby < 0) Lobby = GENERAL_LOBBY;
+	}
+	LobbyRouter.Set_Active(Lobby);
+}
+
+
+CnCNetClientClass::~CnCNetClientClass(void)
+{
+	// The worker is left to finish on its own: closing the socket ends its read, and one still
+	// connecting gives up when it sees the stop.
+	if (Lan) {
+		Lan_Broadcast(*Link, ":" + Nick + "!lan QUIT :Leaving");
+	}
+	Link->Stopping = true;
+	SOCKET socket = Link->Socket.exchange(INVALID_SOCKET);
+	if (socket != INVALID_SOCKET && Lan) {
+		closesocket(socket);
+	} else if (socket != INVALID_SOCKET) {
+		// Saying goodbye can stall for seconds on a busy link, so it is left to a thread of its
+		// own and the menu comes back at once.
+		std::thread([socket]() {
+			u_long nonblocking = 1;
+			ioctlsocket(socket, FIONBIO, &nonblocking);
+			std::string quit = "QUIT :Leaving\r\n";
+			send(socket, quit.c_str(), (int)quit.size(), 0);
+			shutdown(socket, 2);
+			closesocket(socket);
+		}).detach();
+	}
+}
+
+
+void CnCNetClientClass::Reset_Room(void)
+{
+	Room = ROOM_NONE;
+	Host = false;
+	RoomName.clear();
+	RoomChannel.clear();
+	RoomKey.clear();
+	RoomHost.clear();
+	RoomPassworded = false;
+	RoomMax = 8;
+	Players.clear();
+	RoomLog.clear();
+	for (bool & check : Checks) check = false;
+	Checks[RC_BASES] = true;
+	Checks[RC_CRATES] = true;
+	Checks[RC_BRIDGES] = true;
+	Checks[RC_REDEPLOY] = true;
+	Checks[RC_BUILDQUEUES] = true;
+	Checks[RC_FRIENDLYFIRE] = true;
+
+	// A room starts as the game this player hosted last, on this kind of lobby.
+	Checks[RC_FIRESTORM] = (Lan ? Settings.LanRoomFirestorm : Settings.RoomFirestorm) && Addon_Installed(ADDON_FIRESTORM);
+	Apply_Room_Game(Checks[RC_FIRESTORM]);
+	Drops[RD_CREDITS] = 3;
+	Drops[RD_UNITS] = 0;
+	Drops[RD_TECH] = 10;
+	Drops[RD_SPEED] = 0;
+	Mode = 0;
+	Ruleset = RULESET_DEFINITIVE;
+	TimeLimit = -1;
+	HordeSetup = -1;
+	MapIndex = -1;
+	MapHash.clear();
+	MapName.clear();
+	Seed = 0;
+	GameID = 0;
+	BroadcastSoon = false;
+	if (HasDiscordToken) DiscordRooms.Close(DiscordToken);
+	HasDiscordToken = false;
+}
+
+
+void CnCNetClientClass::Start(char const * handle)
+{
+	Nick = Make_Nick(handle);
+
+	// The CnCNet client names a machine by a short hash after the game's code.
+	char computer[MAX_COMPUTERNAME_LENGTH + 1] = "";
+	DWORD size = sizeof(computer);
+	GetComputerNameA(computer, &size);
+	std::string hash = Sha1_Hex(computer, strlen(computer));
+	Link->User = std::string("ts.") + hash.substr(0, 6);
+	Link->Realname = Game_Version() + " ts CnCNet";
+	Link->Nick = Nick;
+
+	if (Lan) {
+		Status = "STARTING";
+		Link->Lan = true;
+		Link->Session = (unsigned)(GetTickCount() ^ (GetCurrentProcessId() << 16) ^ (unsigned)(uintptr_t)this);
+		DebugString("LAN: listening as %s\n", Nick.c_str());
+		std::thread(Lan_Run, Link).detach();
+		return;
+	}
+
+	DebugString("CnCNet: connecting as %s\n", Nick.c_str());
+	std::thread(Link_Run, Link).detach();
+
+	// The tunnel list is read now, so a room has a tunnel waiting when one is made.
+	std::thread(Tunnel_Survey, TunnelJob).detach();
+}
+
+
+/// <summary>
+/// Puts a line in this machine's own inbox, as the server echoes joins, parts, kicks and
+/// name changes back to the one who made them.
+/// </summary>
+void CnCNetClientClass::Lan_Deliver(std::string const & line)
+{
+	std::lock_guard<std::mutex> lock(Link->InboxLock);
+	Link->Inbox.push_back(line);
+}
+
+
+/// <summary>
+/// Turns a line meant for an IRC server into what the local network carries. There is no
+/// server to keep a room's door, so a guest asks the host to be let in, and the host
+/// announces the join for it.
+/// </summary>
+void CnCNetClientClass::Lan_Send(std::string const & line)
+{
+	std::vector<std::string> words = Split(line, ' ');
+	std::string const & command = words[0];
+	if (command == "MODE" || command == "TOPIC" || command == "PONG" || command == "USER" || command == "QUIT") {
+		return;
+	}
+	std::string prefix = ":" + Nick + "!lan ";
+	if (command == "JOIN" && words.size() >= 2 && stricmp(words[1].c_str(), CHAT_CHANNEL) != 0 && stricmp(words[1].c_str(), GAMES_CHANNEL) != 0 && !Host) {
+		Lan_Broadcast(*Link, prefix + "LJOIN " + words[1] + " " + (words.size() >= 3 ? words[2] : std::string()));
+		return;
+	}
+	Lan_Broadcast(*Link, prefix + line);
+	if (command == "JOIN" || command == "PART" || command == "KICK" || command == "NICK") {
+		Lan_Deliver(prefix + line);
+	}
+}
+
+
+/// <summary>
+/// Queues a line for the server. GameSurge drops a client that talks too fast, so lines go
+/// out spaced; replies the server is waiting on go at once.
+/// </summary>
+void CnCNetClientClass::Send(std::string const & line, bool urgent)
+{
+	if (Lan) {
+		Lan_Send(line);
+		return;
+	}
+	if (urgent) {
+		Link_Send(*Link, line);
+		return;
+	}
+	Outbox.push_back(line);
+}
+
+
+void CnCNetClientClass::Pump_Sends(void)
+{
+	DWORD now = GetTickCount();
+	if (!Outbox.empty() && now - LastSend >= SEND_SPACING) {
+		Link_Send(*Link, Outbox.front());
+		Outbox.pop_front();
+		LastSend = now;
+	}
+}
+
+
+void CnCNetClientClass::Flush_Sends(void)
+{
+	while (!Outbox.empty()) {
+		DWORD wait = GetTickCount() - LastSend;
+		if (wait < SEND_SPACING) Sleep(SEND_SPACING - wait);
+		Link_Send(*Link, Outbox.front());
+		Outbox.pop_front();
+		LastSend = GetTickCount();
+	}
+}
+
+
+void CnCNetClientClass::Add_Log(unsigned color, std::string const & text)
+{
+	Log.push_back({color, text});
+	while (Log.size() > LOG_LIMIT) Log.pop_front();
+	ChatRevision++;
+}
+
+
+/// <summary>
+/// Puts a line in one lobby's chat, whether that lobby is on show or not.
+/// </summary>
+void CnCNetClientClass::Lobby_Log(int lobby, unsigned color, std::string const & text)
+{
+	std::deque<CnCNetLineType> & lines = Lobby_Lines(lobby);
+	lines.push_back({color, text});
+	while (lines.size() > LOG_LIMIT) lines.pop_front();
+	ChatRevision++;
+}
+
+
+void CnCNetClientClass::Send_Lobby_Join(int lobby)
+{
+	if (Lan || lobby < 0 || lobby >= CHAT_LOBBY_COUNT) return;
+	LobbyRouter.Mark_Sending(lobby);
+	DebugString("CnCNet: sending JOIN %s (%s)\n", CHAT_LOBBIES[lobby].Name, CHAT_LOBBIES[lobby].Channel);
+	Send(std::string("JOIN ") + CHAT_LOBBIES[lobby].Channel + " " + CHAT_KEY);
+	if (lobby > 0) {
+		Lobby_Log(lobby, SHELL_SOFT, std::string("Joining ") + CHAT_LOBBIES[lobby].Name + SHELL_ELLIPSIS);
+	}
+}
+
+
+void CnCNetClientClass::Flush_Settings(void)
+{
+	if (SettingsDirty) {
+		SettingsDirty = false;
+		Save_Settings();
+	}
+}
+
+
+/// <summary>
+/// Shows another chat lobby. The lobby is joined the first time after a short settle delay
+/// and stays joined, so coming back to it is instant and its chat is kept.
+/// </summary>
+void CnCNetClientClass::Switch_Lobby(int index)
+{
+	if (Lan || index < 0 || index >= CHAT_LOBBY_COUNT || index == Lobby) return;
+	DWORD const now = GetTickCount();
+	std::swap(Log, Lobbies[Lobby].Log);
+	std::swap(Users, Lobbies[Lobby].Users);
+	LobbyRouter.Switch(index, now);
+	Lobby = LobbyRouter.Active();
+	std::swap(Log, Lobbies[Lobby].Log);
+	std::swap(Users, Lobbies[Lobby].Users);
+	ChatRevision++;
+
+	Settings.ChatLobby = CHAT_LOBBIES[Lobby].Channel;
+	SettingsDirty = true;
+	SettingsSaveAt = now + CnCNetLobbyLogic::JOIN_DEBOUNCE_MS;
+
+	DebugString("CnCNet: switched chat lobby to %s (%s), state=%d\n",
+		CHAT_LOBBIES[Lobby].Name, CHAT_LOBBIES[Lobby].Channel, (int)LobbyRouter.Slot(Lobby).State);
+}
+
+
+int CnCNetClientClass::Unread_Count(void) const
+{
+	return(LobbyRouter.Unread_Count());
+}
+
+
+/// <summary>
+/// Takes over the chat of the connection this one replaces: every lobby's lines, and the
+/// active lobby selection.
+/// </summary>
+void CnCNetClientClass::Adopt_Chat(CnCNetClientClass const & old)
+{
+	for (int index = 0; index < CHAT_LOBBY_COUNT && index < (int)old.Lobbies.size(); index++) {
+		Lobby_Lines(index) = index == old.Lobby ? old.Log : old.Lobbies[index].Log;
+	}
+	if (!Lan && old.Lobby != Lobby && old.Lobby >= 0 && old.Lobby < CHAT_LOBBY_COUNT) {
+		std::swap(Log, Lobbies[Lobby].Log);
+		std::swap(Users, Lobbies[Lobby].Users);
+		LobbyRouter.Set_Active(old.Lobby);
+		Lobby = LobbyRouter.Active();
+		std::swap(Log, Lobbies[Lobby].Log);
+		std::swap(Users, Lobbies[Lobby].Users);
+	}
+	ChatRevision++;
+}
+
+
+void CnCNetClientClass::Room_Log(unsigned color, std::string const & text)
+{
+	RoomLog.push_back({color, text});
+	while (RoomLog.size() > LOG_LIMIT) RoomLog.pop_front();
+}
+
+
+void CnCNetClientClass::Room_CTCP(std::string const & body)
+{
+	if (RoomChannel.empty()) return;
+	Send("NOTICE " + RoomChannel + " :\x01" + body + "\x01");
+}
+
+
+/// <summary>
+/// Takes a new name. Online, the server confirms it with a NICK of its own, and only then is
+/// it the name in use; offline it is used for the next connection.
+/// </summary>
+void CnCNetClientClass::Change_Nick(std::string const & nick)
+{
+	if (nick.empty() || nick == Nick || Room != ROOM_NONE) return;
+	if (Lan) {
+		Send("NICK " + nick);
+		return;
+	}
+	Link->Nick = nick;
+	if (State == CNC_ONLINE || State == CNC_REGISTERING) {
+		Send("NICK " + nick, true);
+	} else {
+		Nick = nick;
+	}
+}
+
+
+void CnCNetClientClass::Say(std::string const & text)
+{
+	if (!text.empty() && text[0] == '/' && Command(text)) return;
+	if (State != CNC_ONLINE || text.empty()) return;
+	if (Room == ROOM_IN || Room == ROOM_STARTING) {
+		Send("PRIVMSG " + RoomChannel + " :" + text);
+		Room_Log(SHELL_GREEN, "[" + Nick + "] " + text);
+		return;
+	}
+
+	CnCNetLobbyLogic::LobbySlotType const & slot = LobbyRouter.Slot(Lobby);
+	if (slot.State == CnCNetLobbyLogic::LOBBY_FAILED) {
+		Add_Log(SHELL_RED, std::string("Could not join this chat: ") + slot.FailureReason);
+	} else if (slot.State == CnCNetLobbyLogic::LOBBY_THROTTLED) {
+		int const wait = LobbyRouter.Remaining_Wait_Seconds(Lobby, GetTickCount());
+		Add_Log(SHELL_AMBER, "Waiting to join this chat" + (wait > 0 ? " (" + std::to_string(wait) + "s)" : std::string()) + ".");
+	} else if (slot.State != CnCNetLobbyLogic::LOBBY_JOINED) {
+		Add_Log(SHELL_AMBER, "Still joining this chat. Try again in a moment.");
+	} else {
+		Send(std::string("PRIVMSG ") + CHAT_LOBBIES[Lobby].Channel + " :" + text);
+		Add_Log(SHELL_GREEN, "[" + Nick + "] " + text);
+	}
+}
+
+
+/// <summary>
+/// Carries out a chat command: /msg, /friend, /unfriend, /invite and /help.
+/// </summary>
+/// <returns>bool; Was the text a command this lobby knows?</returns>
+bool CnCNetClientClass::Command(std::string const & text)
+{
+	size_t space = text.find(' ');
+	std::string verb = text.substr(1, space == std::string::npos ? std::string::npos : space - 1);
+	std::string rest = space == std::string::npos ? std::string() : text.substr(space + 1);
+	size_t gap = rest.find(' ');
+	std::string who = rest.substr(0, gap);
+	std::string after = gap == std::string::npos ? std::string() : rest.substr(gap + 1);
+	for (char & ch : verb) ch = (char)tolower((unsigned char)ch);
+
+	if (verb == "help") {
+		Add_Log(SHELL_BLUE, "/msg NAME TEXT sends a private message. /friend NAME and /unfriend NAME keep your friends list. /invite NAME asks someone into your game.");
+		return(true);
+	}
+	if (verb == "msg" || verb == "m") {
+		if (who.empty() || after.empty()) { Add_Log(SHELL_AMBER, "Use /msg NAME TEXT."); return(true); }
+		if (State != CNC_ONLINE) return(true);
+		Send("PRIVMSG " + who + " :" + after);
+		Add_Log(SHELL_GREEN, "[to " + who + "] " + after);
+		return(true);
+	}
+	if (verb == "friend" || verb == "unfriend") {
+		if (who.empty()) { Add_Log(SHELL_AMBER, "Use /" + verb + " NAME."); return(true); }
+		auto found = std::find_if(Settings.Friends.begin(), Settings.Friends.end(), [&](std::string const & name) {return(_stricmp(name.c_str(), who.c_str()) == 0);});
+		if (verb == "friend" && found == Settings.Friends.end()) {
+			Settings.Friends.push_back(who);
+			Add_Log(SHELL_BLUE, who + " is now on your friends list.");
+		} else if (verb == "unfriend" && found != Settings.Friends.end()) {
+			Settings.Friends.erase(found);
+			Add_Log(SHELL_BLUE, who + " is off your friends list.");
+		}
+		Save_Settings();
+		return(true);
+	}
+	if (verb == "invite") {
+		if (who.empty()) { Add_Log(SHELL_AMBER, "Use /invite NAME."); return(true); }
+		if (Room != ROOM_IN || RoomChannel.empty()) { Add_Log(SHELL_AMBER, "Host or join a game first."); return(true); }
+		Send("PRIVMSG " + who + " :\x01INVITE " + RoomChannel + ";" + RoomName + ";" + (RoomPassworded ? RoomKey : std::string()) + "\x01");
+		Room_Log(SHELL_BLUE, "Invited " + who + ".");
+		return(true);
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Joins the game lists of the other games the player wants to see, and leaves the rest.
+/// </summary>
+void CnCNetClientClass::Sync_Other_Games(void)
+{
+	if (Lan || State != CNC_ONLINE) return;
+	for (CnCNetOtherGameType const & other : CnCNet_Other_Games()) {
+		std::string channel = other.Channel;
+		for (char & ch : channel) ch = (char)tolower((unsigned char)ch);
+		bool wanted = Settings.Shows_Game(other.Code);
+		bool joined = OtherChannels.count(channel) > 0;
+		if (wanted && !joined) {
+			Send("JOIN " + channel);
+			OtherChannels.insert(channel);
+		} else if (!wanted && joined) {
+			Send("PART " + channel);
+			OtherChannels.erase(channel);
+			for (auto it = Games.begin(); it != Games.end();) {
+				if (it->second.Other == other.Code) it = Games.erase(it);
+				else ++it;
+			}
+		}
+	}
+}
+
+
+int CnCNetClientClass::Human_Count(void) const
+{
+	int humans = 0;
+	for (RoomPlayerType const & player : Players) if (!player.AI) humans++;
+	return(humans);
+}
+
+
+void CnCNetClientClass::Process(void)
+{
+	{
+		std::lock_guard<std::mutex> lock(Link->InboxLock);
+		for (std::string & line : Link->Inbox) Pending.push_back(std::move(line));
+		Link->Inbox.clear();
+	}
+	{
+		std::lock_guard<std::mutex> lock(Link->StepLock);
+		for (std::string const & step : Link->Steps) Steps.push_back(step);
+		Link->Steps.clear();
+	}
+	// Joining the lobby brings hundreds of lines at once; they are worked through a slice per
+	// frame so the screen keeps answering.
+	DWORD started = GetTickCount();
+	while (!Pending.empty() && GetTickCount() - started < 12) {
+		std::string line = std::move(Pending.front());
+		Pending.pop_front();
+		Handle(line);
+	}
+	Pump_Sends();
+
+	int failure = Link->Failure;
+	if (failure != 0 && State != CNC_FAILED) {
+		State = CNC_FAILED;
+		char const * const reasons[] = {"", "NETWORK UNAVAILABLE", "SERVER NOT FOUND", "COULD NOT CONNECT", "CONNECTION LOST"};
+		Status = reasons[std::clamp(failure, 0, 4)];
+		if (failure == 4) {
+			Steps.push_back("You have disconnected from CnCNet.");
+		}
+		if (Lan) {
+			Status = "NETWORK UNAVAILABLE";
+			Add_Log(SHELL_RED, "The local network could not be opened. Another program may be using port " + std::to_string(Settings.LanLobbyPort) + ".");
+		} else {
+			Add_Log(SHELL_RED, "Disconnected from CnCNet: " + Status);
+		}
+		DebugString("CnCNet: link failed (%d)\n", failure);
+		if (Room != ROOM_LAUNCH) Reset_Room();
+	}
+
+	DWORD now = GetTickCount();
+	if (!Lan) {
+		for (int lobby : LobbyRouter.Poll_Due_Joins(State == CNC_ONLINE, now)) {
+			Send_Lobby_Join(lobby);
+		}
+		if (SettingsDirty && static_cast<int32_t>(now - SettingsSaveAt) >= 0) {
+			Flush_Settings();
+		}
+	}
+	DWORD timeout = Lan ? LAN_GAME_TIMEOUT : GAME_TIMEOUT;
+	for (auto it = Games.begin(); it != Games.end();) {
+		if (now - it->second.LastSeen > timeout) it = Games.erase(it);
+		else ++it;
+	}
+
+	// On the local network each machine says it is still there, and one that stops is gone.
+	if (Lan && State == CNC_ONLINE) {
+		if (now - LastHeartbeat >= LAN_HEARTBEAT) {
+			LastHeartbeat = now;
+			Lan_Broadcast(*Link, ":" + Nick + "!lan JOIN " + CHAT_CHANNEL);
+		}
+		std::vector<std::string> gone;
+		for (auto const & entry : Seen) {
+			if (now - entry.second > LAN_PEER_TIMEOUT) gone.push_back(entry.first);
+		}
+		for (std::string const & nick : gone) {
+			Seen.erase(nick);
+			Handle(":" + nick + "!lan QUIT :Timed out");
+		}
+	}
+
+	// The host's room takes the closest tunnel once the survey is in.
+	if (!Lan && TunnelJob->Done && !TunnelKnown && (Room == ROOM_NONE || Host)) {
+		Pick_Tunnel();
+		if (TunnelKnown && Host && Room == ROOM_IN) {
+			Broadcast_Tunnel();
+			BroadcastSoon = true;
+		}
+	}
+
+	// The host keeps its room on the game list.
+	if (Host && Room == ROOM_IN) {
+		DWORD interval = Lan ? LAN_BROADCAST_INTERVAL : BROADCAST_INTERVAL;
+		DWORD soon = Lan ? 300 : 4000;
+		if (now - LastBroadcast >= interval || (BroadcastSoon && now - LastBroadcast >= soon)) {
+			Broadcast_Game();
+		}
+	}
+
+	// The host is waiting on the tunnel for the players' ports.
+	if (Room == ROOM_STARTING && Host && TunnelJob->PortsDone) {
+		std::vector<int> ports;
+		{
+			std::lock_guard<std::mutex> lock(TunnelJob->Lock);
+			ports = TunnelJob->Ports;
+		}
+		TunnelJob->PortsDone = false;
+		if ((int)ports.size() < Human_Count()) {
+			Room = ROOM_IN;
+			Room_Log(SHELL_RED, "The tunnel server did not answer. Try starting again.");
+			return;
+		}
+		std::string message = "STARTV2 " + std::to_string(GameID);
+		int at = 0;
+		for (RoomPlayerType & player : Players) {
+			if (player.AI) continue;
+			player.Port = ports[at++];
+			message += ";" + player.Name + ";" + Tunnel.Address + ":" + std::to_string(player.Port);
+		}
+		Room_CTCP(message);
+		Launch();
+	}
+}
+
+
+void CnCNetClientClass::Handle(std::string const & raw)
+{
+	std::string line = raw;
+	std::string prefix;
+	if (!line.empty() && line[0] == ':') {
+		size_t space = line.find(' ');
+		prefix = line.substr(1, space == std::string::npos ? std::string::npos : space - 1);
+		line = space == std::string::npos ? std::string() : line.substr(space + 1);
+	}
+	std::string trailing;
+	bool hastrailing = false;
+	size_t colon = line.find(" :");
+	if (colon != std::string::npos) {
+		trailing = line.substr(colon + 2);
+		line = line.substr(0, colon);
+		hastrailing = true;
+	} else if (!line.empty() && line[0] == ':') {
+		trailing = line.substr(1);
+		line.clear();
+		hastrailing = true;
+	}
+	std::vector<std::string> params;
+	for (std::string const & part : Split(line, ' ')) {
+		if (!part.empty()) params.push_back(part);
+	}
+	if (params.empty()) return;
+	std::string command = params[0];
+	params.erase(params.begin());
+	std::string from = prefix.substr(0, prefix.find('!'));
+	std::string first = !params.empty() ? params[0] : (hastrailing ? trailing : std::string());
+
+	if (Lan && !from.empty() && !Same_Nick(from, Nick) && from != "lan" && command != "QUIT") {
+		Seen[from] = GetTickCount();
+	}
+
+	// A guest on the local network asks to be let into a room; the host checks the key and
+	// the seats, as an IRC server would, and announces the join or refuses it.
+	if (command == "LJOIN") {
+		if (!Lan || !Host || Room != ROOM_IN || params.empty() || _stricmp(params[0].c_str(), RoomChannel.c_str()) != 0) return;
+		std::string key = params.size() >= 2 ? params[1] : std::string();
+		if (RoomPassworded && key != RoomKey) {
+			Lan_Broadcast(*Link, ":lan 475 " + from + " " + RoomChannel + " :Wrong password");
+		} else if ((int)Players.size() >= RoomMax) {
+			Lan_Broadcast(*Link, ":lan 471 " + from + " " + RoomChannel + " :Full");
+		} else {
+			std::string join = ":" + from + "!lan JOIN " + RoomChannel;
+			Lan_Broadcast(*Link, join);
+			Handle(join);
+		}
+		return;
+	}
+
+	if (command == "PING") {
+		Send("PONG :" + (hastrailing ? trailing : first), true);
+		return;
+	}
+
+	if (command == "001") {
+		if (!Lan && !first.empty() && first != "*") {
+			Nick = first;
+			Link->Nick = first;
+		}
+		State = CNC_REGISTERING;
+		Status = "JOINING";
+		Steps.push_back(Lan ? std::string("Listening on the local network.") : "Signed in as " + Nick + ". Joining the Tiberian Sun lobby" + SHELL_ELLIPSIS);
+		if (Lan) {
+			LobbyRouter.Mark_Sending(0);
+			Send(std::string("JOIN ") + CHAT_CHANNEL + " " + CHAT_KEY);
+			Send(std::string("JOIN ") + GAMES_CHANNEL);
+		} else {
+			bool sent_games = false;
+			for (int lobby : LobbyRouter.Begin_Online_Join()) {
+				DebugString("CnCNet: sending initial JOIN %s (%s)\n", CHAT_LOBBIES[lobby].Name, CHAT_LOBBIES[lobby].Channel);
+				Send(std::string("JOIN ") + CHAT_LOBBIES[lobby].Channel + " " + CHAT_KEY);
+				if (lobby == 0 && !sent_games) {
+					Send(std::string("JOIN ") + GAMES_CHANNEL);
+					sent_games = true;
+				}
+			}
+		}
+		return;
+	}
+
+	if (command == "433") {
+		// Taken while signing in: a number is added so the connection goes ahead. Taken on a
+		// change: the old name stays and the player is told.
+		if (State == CNC_ONLINE) {
+			Add_Log(SHELL_AMBER, "That name is taken on CnCNet. Pick another.");
+			Link->Nick = Nick;
+			return;
+		}
+		std::string taken = Nick;
+		Nick = Nick.substr(0, 14) + std::to_string(10 + (GetTickCount() % 90));
+		Link->Nick = Nick;
+		Steps.push_back("The name " + taken + " is in use. Trying " + Nick + SHELL_ELLIPSIS);
+		Send("NICK " + Nick, true);
+		return;
+	}
+	if (command == "432") {
+		Add_Log(SHELL_AMBER, "CnCNet would not accept that name. Use letters and numbers.");
+		Link->Nick = Nick;
+		return;
+	}
+
+	// Joining a lobby or room was refused or rate-limited by the IRC server.
+	if (command == "403" || command == "405" || command == "437" || command == "439"
+		|| command == "471" || command == "473" || command == "474" || command == "475"
+		|| command == "476" || command == "477" || command == "479" || command == "480") {
+		std::string channel = params.size() >= 2 ? params[1] : std::string();
+		std::string reason = hastrailing ? trailing : command;
+		int lobby = -1;
+		int wait_seconds = 0;
+		CnCNetLobbyLogic::ErrorResultType const result = LobbyRouter.On_Error_Numeric(
+			command, channel, reason, GetTickCount(), lobby, wait_seconds);
+		if (result == CnCNetLobbyLogic::ERR_THROTTLED) {
+			DebugString("CnCNet: IRC %s throttle on %s (%s): wait %ds (%s)\n",
+				command.c_str(), CHAT_LOBBIES[lobby].Name, channel.c_str(), wait_seconds, reason.c_str());
+			Lobby_Log(lobby, SHELL_AMBER, std::string("Joining ") + CHAT_LOBBIES[lobby].Name
+				+ " delayed by server (" + std::to_string(wait_seconds) + "s): " + reason);
+			return;
+		}
+		if (result == CnCNetLobbyLogic::ERR_FAILED) {
+			DebugString("CnCNet: IRC %s failed to join %s (%s): %s\n",
+				command.c_str(), CHAT_LOBBIES[lobby].Name, channel.c_str(), reason.c_str());
+			Lobby_Log(lobby, SHELL_RED, std::string("Could not join ") + CHAT_LOBBIES[lobby].Name + ": " + reason);
+			return;
+		}
+		if (!channel.empty()) {
+			DebugString("CnCNet: IRC %s on %s: %s\n", command.c_str(), channel.c_str(), reason.c_str());
+		}
+		if (Room == ROOM_JOINING && (params.empty() || Same_Nick(params[0], Nick))
+			&& (channel.empty() || _stricmp(channel.c_str(), RoomChannel.c_str()) == 0)) {
+			char const * why = command == "475" ? "Wrong password."
+				: (command == "471" ? "The game is full."
+				: (command == "439" ? "Server asked to wait before joining another room."
+				: (hastrailing ? trailing.c_str() : "The game is locked.")));
+			Add_Log(SHELL_RED, std::string("Could not join: ") + why);
+			Reset_Room();
+		}
+		return;
+	}
+
+	if (command == "353" && !params.empty()) {
+		int lobby = Chat_Lobby_Index(params.back());
+		if (lobby < 0) return;
+		std::map<std::string, ChatUserType, NickLess> & users = Lobby_Users(lobby);
+		for (std::string name : Split(trailing, ' ')) {
+			bool admin = false;
+			bool voice = false;
+			while (!name.empty() && strchr("@+%~&", name[0]) != nullptr) {
+				if (name[0] == '@' || name[0] == '~' || name[0] == '&' || name[0] == '%') admin = true;
+				if (name[0] == '+') voice = true;
+				name.erase(0, 1);
+			}
+			if (name.empty()) continue;
+			ChatUserType & user = users[name];
+			user.Admin = admin;
+			user.Voice = voice;
+		}
+		ChatRevision++;
+		return;
+	}
+
+	// The reply to WHO: who is away, and which client and version each person signed in with.
+	if (command == "352" && params.size() >= 7) {
+		int lobby = Chat_Lobby_Index(params[1]);
+		if (lobby < 0) return;
+		std::map<std::string, ChatUserType, NickLess> & users = Lobby_Users(lobby);
+		auto found = users.find(params[5]);
+		if (found != users.end()) {
+			std::string const & flags = params[6];
+			found->second.Away = flags.find('G') != std::string::npos;
+			if (flags.find('@') != std::string::npos) found->second.Admin = true;
+			if (flags.find('+') != std::string::npos) found->second.Voice = true;
+			found->second.Ident = params[2];
+			size_t space = trailing.find(' ');
+			std::string realname = space == std::string::npos ? std::string() : trailing.substr(space + 1);
+			found->second.OurBuild = realname.compare(0, Game_Version().size(), Game_Version()) == 0;
+			ChatRevision++;
+		}
+		return;
+	}
+
+	// Staff are given and lose their operator mark with MODE.
+	if (command == "MODE" && params.size() >= 3 && Chat_Lobby_Index(params[0]) >= 0) {
+		std::map<std::string, ChatUserType, NickLess> & users = Lobby_Users(Chat_Lobby_Index(params[0]));
+		std::string const & modes = params[1];
+		bool adding = true;
+		size_t target = 2;
+		for (char mode : modes) {
+			if (mode == '+') { adding = true; continue; }
+			if (mode == '-') { adding = false; continue; }
+			if ((mode == 'o' || mode == 'v') && target < params.size()) {
+				auto found = users.find(params[target++]);
+				if (found != users.end()) {
+					if (mode == 'o') found->second.Admin = adding;
+					else found->second.Voice = adding;
+					ChatRevision++;
+				}
+			}
+		}
+		return;
+	}
+
+	if (command == "JOIN") {
+		std::string channel = first;
+		int lobby = Lan ? (_stricmp(channel.c_str(), CHAT_CHANNEL) == 0 ? 0 : -1) : Chat_Lobby_Index(channel);
+		if (lobby > 0) {
+			std::map<std::string, ChatUserType, NickLess> & users = Lobby_Users(lobby);
+			bool known = users.count(from) > 0;
+			users[from];
+			bool const was_joined = LobbyRouter.Slot(lobby).State == CnCNetLobbyLogic::LOBBY_JOINED;
+			if (!known && !Same_Nick(from, Nick) && was_joined && Settings.JoinQuitMessages) {
+				Lobby_Log(lobby, SHELL_MUTED, from + " joined.");
+			}
+			if (Same_Nick(from, Nick)) {
+				LobbyRouter.On_Self_Join(channel);
+				if (!was_joined) {
+					Send("WHO " + channel);
+					Lobby_Log(lobby, SHELL_BLUE, std::string("Joined ") + CHAT_LOBBIES[lobby].Name + " (" + CHAT_LOBBIES[lobby].Channel + ").");
+					DebugString("CnCNet: joined chat lobby %s (%s)\n", CHAT_LOBBIES[lobby].Name, CHAT_LOBBIES[lobby].Channel);
+				} else {
+					ChatRevision++;
+				}
+			} else {
+				ChatRevision++;
+			}
+			return;
+		}
+		if (lobby == 0) {
+			std::map<std::string, ChatUserType, NickLess> & users = Lobby_Users(0);
+			bool known = users.count(from) > 0;
+			users[from];
+			if (!known && !Same_Nick(from, Nick) && Joined && Settings.JoinQuitMessages) {
+				Lobby_Log(0, SHELL_MUTED, from + " joined.");
+			}
+			if (Same_Nick(from, Nick) && !Joined) {
+				LobbyRouter.On_Self_Join(channel);
+				Joined = true;
+				WasOnline = true;
+				OnlineSince = GetTickCount();
+				Steps.push_back(Lan ? std::string("Ready.") : std::string("Joined the Tiberian Sun lobby. Connected."));
+				State = CNC_ONLINE;
+				if (!Lan) {
+					Send(std::string("WHO ") + CHAT_CHANNEL);
+					Sync_Other_Games();
+				}
+				Status = Lan ? "READY" : "ONLINE";
+				if (Lan) {
+					Add_Log(SHELL_BLUE, "Looking for games on your network as " + Nick + ". Other players on this network show up here.");
+				} else {
+					Add_Log(SHELL_BLUE, "Connected to the CnCNet Tiberian Sun lobby as " + Nick + ".");
+				}
+				DebugString("CnCNet: in the lobby\n");
+			} else {
+				ChatRevision++;
+			}
+			return;
+		}
+		if (RoomChannel.empty() || _stricmp(channel.c_str(), RoomChannel.c_str()) != 0) return;
+
+		if (Same_Nick(from, Nick)) {
+			Room = ROOM_IN;
+			if (Host) {
+				// The room is keyed and limited, as the CnCNet client sets its rooms.
+				Send("MODE " + RoomChannel + " +klnNs " + RoomKey + " " + std::to_string(RoomMax));
+				Send("TOPIC " + RoomChannel + " :" + PROTOCOL_REVISION + ";ts");
+				RoomPlayerType me;
+				me.Name = Nick;
+				me.Color = Free_Color(-1) + 1;
+				me.Ready = true;
+				Players.clear();
+				Players.push_back(me);
+				Broadcast_Options();
+				Broadcast_Players();
+				LastBroadcast = GetTickCount() - BROADCAST_INTERVAL + 3000;
+				Room_Log(SHELL_BLUE, "Game created. Waiting for players.");
+			} else {
+				Room_Log(SHELL_BLUE, "Joined " + RoomName + ".");
+			}
+			return;
+		}
+
+		Room_Log(SHELL_SOFT, from + " joined.");
+		if (Host) {
+			if ((int)Players.size() >= RoomMax) {
+				Send("KICK " + RoomChannel + " " + from + " :The game is full");
+				return;
+			}
+			RoomPlayerType guest;
+			guest.Name = from;
+			guest.Color = Free_Color(-1) + 1;
+			Players.insert(Players.begin() + Human_Count(), guest);
+			Clear_Ready();
+			Broadcast_Options();
+			Broadcast_Players();
+			Broadcast_Tunnel();
+			BroadcastSoon = true;
+		}
+		return;
+	}
+
+	if (command == "PART" || command == "KICK" || command == "QUIT") {
+		std::string channel = command == "QUIT" ? std::string() : first;
+		std::string who = command == "KICK" && params.size() >= 2 ? params[1] : from;
+		int lobby = command == "QUIT" ? -1 : Chat_Lobby_Index(channel);
+		for (int index = 0; index < CHAT_LOBBY_COUNT; index++) {
+			if (command != "QUIT" && index != lobby) continue;
+			if (Lobby_Users(index).erase(who) > 0) {
+				ChatRevision++;
+				if (!Same_Nick(who, Nick) && Settings.JoinQuitMessages) {
+					Lobby_Log(index, SHELL_MUTED, who + (command == "QUIT" ? " quit." : " left."));
+				}
+			}
+			if (Same_Nick(who, Nick) && command != "QUIT" && index > 0) {
+				LobbyRouter.On_Self_Leave(channel);
+				Lobby_Users(index).clear();
+				Lobby_Log(index, SHELL_AMBER, std::string("You are no longer in ") + CHAT_LOBBIES[index].Name + ".");
+				DebugString("CnCNet: left chat lobby %s (%s) via %s\n",
+					CHAT_LOBBIES[index].Name, CHAT_LOBBIES[index].Channel, command.c_str());
+			}
+		}
+		if (command == "QUIT" || _stricmp(channel.c_str(), GAMES_CHANNEL) == 0) Games.erase(who);
+		bool roomhit = command == "QUIT" || (!RoomChannel.empty() && _stricmp(channel.c_str(), RoomChannel.c_str()) == 0);
+		if (!roomhit || Room == ROOM_NONE || Room == ROOM_LAUNCH) return;
+
+		if (Same_Nick(who, Nick) && command == "KICK") {
+			Add_Log(SHELL_RED, "You were removed from the game.");
+			Reset_Room();
+		} else if (!Host && Same_Nick(who, RoomHost)) {
+			Add_Log(SHELL_AMBER, "The host left, so the game was closed.");
+			Send("PART " + RoomChannel);
+			Reset_Room();
+		} else {
+			auto it = std::find_if(Players.begin(), Players.end(), [&](RoomPlayerType const & p) {return(!p.AI && Same_Nick(p.Name, who));});
+			if (it != Players.end()) {
+				Players.erase(it);
+				Room_Log(SHELL_SOFT, who + " left.");
+				if (Host) {
+					if (Room == ROOM_STARTING) Room = ROOM_IN;
+					Clear_Ready();
+					Broadcast_Players();
+					BroadcastSoon = true;
+				}
+			}
+		}
+		return;
+	}
+
+	if (command == "NICK") {
+		std::string to = hastrailing ? trailing : first;
+		for (int index = 0; index < CHAT_LOBBY_COUNT; index++) {
+			std::map<std::string, ChatUserType, NickLess> & users = Lobby_Users(index);
+			auto renamed = users.find(from);
+			if (renamed != users.end()) {
+				ChatUserType user = renamed->second;
+				users.erase(renamed);
+				users[to] = user;
+			}
+		}
+		if (Same_Nick(from, Nick)) {
+			Nick = to;
+			Link->Nick = to;
+			Add_Log(SHELL_BLUE, "You are now known as " + to + ".");
+		}
+		for (RoomPlayerType & player : Players) if (!player.AI && Same_Nick(player.Name, from)) player.Name = to;
+		if (Same_Nick(RoomHost, from)) RoomHost = to;
+		ChatRevision++;
+		return;
+	}
+
+	if ((command == "PRIVMSG" || command == "NOTICE") && !params.empty()) {
+		std::string target = params[0];
+		bool ctcp = trailing.size() >= 2 && trailing[0] == 0x01;
+		bool inroom = !RoomChannel.empty() && _stricmp(target.c_str(), RoomChannel.c_str()) == 0;
+		if (ctcp) {
+			std::string body = trailing.substr(1);
+			if (!body.empty() && body.back() == 0x01) body.pop_back();
+			std::string lower = target;
+			for (char & ch : lower) ch = (char)tolower((unsigned char)ch);
+			if (_stricmp(target.c_str(), GAMES_CHANNEL) == 0 && body.compare(0, 5, "GAME ") == 0) {
+				Handle_Game(from, body.substr(5));
+			} else if (OtherChannels.count(lower) > 0 && body.compare(0, 5, "GAME ") == 0) {
+				for (CnCNetOtherGameType const & other : CnCNet_Other_Games()) {
+					if (_stricmp(other.Channel, target.c_str()) == 0) Handle_Game(from, body.substr(5), other.Code);
+				}
+			} else if (Same_Nick(target, Nick) && body.compare(0, 7, "INVITE ") == 0) {
+				// An invitation: the room's channel, its name and, for a locked room, its password.
+				if (Settings.FriendsOnlyInvites && !Settings.Is_Friend(from)) return;
+				std::vector<std::string> parts = Split(body.substr(7), ';');
+				std::string name = parts.size() >= 2 && !parts[1].empty() ? parts[1] : std::string("a game");
+				Add_Log(SHELL_AMBER, from + " invited you to " + name + ". It is in the game list.");
+				if (!Settings.NoMessagePopups) {
+					Toast = from + " invited you to " + name;
+					ToastAt = GetTickCount();
+				}
+			} else if (inroom) {
+				Handle_Room_Command(from, body);
+			} else if (body.compare(0, 7, "ACTION ") == 0 && Chat_Lobby_Index(target) >= 0) {
+				int lobby = Chat_Lobby_Index(target);
+				Lobby_Log(lobby, SHELL_SOFT, "* " + from + " " + Strip_Formatting(body.substr(7)));
+				if (lobby != Lobby) {
+					LobbyRouter.Slot(lobby).Unread = true;
+					ChatRevision++;
+				}
+			}
+			return;
+		}
+		if (command == "PRIVMSG" && Same_Nick(target, Nick)) {
+			// A private message, taken by the rule the player set.
+			bool known = Users.count(from) > 0;
+			for (RoomPlayerType const & player : Players) if (Same_Nick(player.Name, from)) known = true;
+			int rule = Settings.AllowMessages;
+			if (rule == 3 || (rule == 2 && !Settings.Is_Friend(from)) || (rule == 1 && !known)) return;
+			std::string text = Strip_Formatting(trailing);
+			Add_Log(SHELL_AMBER, "[from " + from + "] " + text);
+			if (Room == ROOM_IN || Room == ROOM_STARTING) Room_Log(SHELL_AMBER, "[from " + from + "] " + text);
+			if (!Settings.NoMessagePopups) {
+				Toast = from + ": " + text;
+				ToastAt = GetTickCount();
+				Sound_Effect(VocClass::From_Name("Notify"), 0.5f);
+			}
+		} else if (command == "PRIVMSG" && Chat_Lobby_Index(target) >= 0) {
+			int lobby = Chat_Lobby_Index(target);
+			Lobby_Log(lobby, SHELL_WHITE, "[" + from + "] " + Strip_Formatting(trailing));
+			if (lobby != Lobby) {
+				LobbyRouter.Slot(lobby).Unread = true;
+				ChatRevision++;
+			}
+		} else if (command == "PRIVMSG" && inroom) {
+			Room_Log(SHELL_WHITE, "[" + from + "] " + Strip_Formatting(trailing));
+		}
+		return;
+	}
+
+	if (command == "ERROR") {
+		Link->Failure = 4;
+	}
+}
+
+
+void CnCNetClientClass::Handle_Game(std::string const & host, std::string const & text, std::string const & other)
+{
+	std::vector<std::string> fields = Split(text, ';');
+	if (fields.size() < 9) return;
+
+	CnCNetGameType game;
+	game.Host = host;
+	game.Version = fields[1];
+	game.MaxPlayers = atoi(fields[2].c_str());
+	game.Channel = fields[3];
+	game.Room = fields[4];
+	std::string const & flags = fields[5];
+	game.Locked = flags.size() > 0 && flags[0] == '1';
+	game.Password = flags.size() > 1 && flags[1] == '1';
+	game.Closed = flags.size() > 2 && flags[2] == '1';
+	game.Loaded = flags.size() > 3 && flags[3] == '1';
+	game.Ladder = flags.size() > 4 && flags[4] == '1';
+	for (std::string const & player : Split(fields[6], ',')) {
+		if (!player.empty()) game.Players.push_back(player);
+	}
+	game.Map = fields[7];
+	game.Mode = fields[8];
+	game.Tunnel = fields.size() > 9 ? fields[9] : std::string();
+	game.LastSeen = GetTickCount();
+	game.Other = other;
+
+	if (game.Closed || Same_Nick(host, Nick)) {
+		Games.erase(host);
+		return;
+	}
+	bool fresh = Games.count(host) == 0;
+	Games[host] = game;
+
+	// A chime for a game newly hosted, but not for the list that arrives on connecting.
+	bool listed = (!Settings.OnlyThisVersion || game.Version == Game_Version()) && other.empty();
+	if (fresh && listed && Settings.HostedSound && State == CNC_ONLINE && GetTickCount() - OnlineSince > 8000) {
+		Sound_Effect(VocClass::From_Name("Notify"), 0.5f);
+	}
+}
+
+
+std::vector<TunnelType> CnCNetClientClass::Tunnel_List(void)
+{
+	std::lock_guard<std::mutex> lock(TunnelJob->Lock);
+	return(TunnelJob->Tunnels);
+}
+
+
+/// <summary>
+/// Takes the relay the player chose, if it is on the list, or else the closest one.
+/// </summary>
+bool CnCNetClientClass::Pick_Tunnel(void)
+{
+	// Only relays that speak the protocol the player chose; the list is closest first.
+	std::vector<TunnelType> tunnels;
+	for (TunnelType const & tunnel : Tunnel_List()) {
+		if (tunnel.Version == Settings.RelayVersion) tunnels.push_back(tunnel);
+	}
+	if (tunnels.empty()) return(false);
+	TunnelType const * pick = &tunnels.front();
+	if (Settings.RelayMode == 1) {
+		for (TunnelType const & tunnel : tunnels) {
+			if (tunnel.Key() == Settings.Relay) {
+				pick = &tunnel;
+				break;
+			}
+		}
+	}
+	Tunnel = *pick;
+	TunnelKnown = true;
+	return(true);
+}
+
+
+/// <summary>
+/// Moves the game to another relay. The host tells the guests, and the game list hears it.
+/// </summary>
+void CnCNetClientClass::Set_Tunnel(TunnelType const & tunnel)
+{
+	if (Lan || (Room != ROOM_NONE && !Host) || Room == ROOM_STARTING || Room == ROOM_LAUNCH) return;
+	Tunnel = tunnel;
+	TunnelKnown = true;
+	if (Host && Room == ROOM_IN) {
+		Broadcast_Tunnel();
+		Room_Log(SHELL_BLUE, "The game now uses the relay " + tunnel.Name + ".");
+		Clear_Ready();
+		Broadcast_Players();
+		BroadcastSoon = true;
+	}
+}
+
+
+/// <summary>
+/// Reads the relay list again, for new pings or after the player's settings changed.
+/// </summary>
+void CnCNetClientClass::Refresh_Tunnels(void)
+{
+	if (Lan || !TunnelJob->Done) return;
+	TunnelJob = std::make_shared<TunnelJobType>();
+	std::thread(Tunnel_Survey, TunnelJob).detach();
+}
+
+
+bool CnCNetClientClass::Channel_In_Use(std::string const & digits) const
+{
+	std::string const channel = std::string(CHAT_CHANNEL) + "-game" + digits;
+	for (auto const & entry : Games) {
+		if (_stricmp(entry.second.Channel.c_str(), channel.c_str()) == 0) return(true);
+	}
+	return(false);
+}
+
+
+bool CnCNetClientClass::Game_Joinable(CnCNetGameType const & game, std::string & why) const
+{
+	if (State != CNC_ONLINE) { why = "NOT CONNECTED"; return(false); }
+	if (Room != ROOM_NONE) { why = "ALREADY IN A GAME"; return(false); }
+	if (!game.Other.empty()) {
+		for (CnCNetOtherGameType const & entry : CnCNet_Other_Games()) {
+			if (game.Other == entry.Code) why = Shell_Upper(entry.Name) + " ROOM";
+		}
+		return(false);
+	}
+	if (game.Version != Game_Version()) { why = "NEEDS " + Shell_Upper(game.Version.c_str()); return(false); }
+	if (game.Locked) { why = "LOCKED"; return(false); }
+	if (game.Loaded) { why = "SAVED GAMES ARE NOT SUPPORTED"; return(false); }
+	if ((int)game.Players.size() >= game.MaxPlayers) { why = "FULL"; return(false); }
+	return(true);
+}
+
+
+//---------------------------------------------------------------------------------------
+// Rooms
+//---------------------------------------------------------------------------------------
+
+int CnCNetClientClass::My_Index(void) const
+{
+	for (int index = 0; index < (int)Players.size(); index++) {
+		if (!Players[index].AI && Players[index].Name == Nick) return(index);
+	}
+	return(-1);
+}
+
+
+int CnCNetClientClass::Free_Color(int except) const
+{
+	for (int color = 0; color < 8; color++) {
+		bool taken = false;
+		for (int index = 0; index < (int)Players.size(); index++) {
+			if (index != except && Players[index].Color == color + 1) taken = true;
+		}
+		if (!taken) return(color);
+	}
+	return(0);
+}
+
+
+void CnCNetClientClass::Host_Room(std::string const & name, int maxplayers, std::string const & password)
+{
+	if (State != CNC_ONLINE || Room != ROOM_NONE) return;
+	Reset_Room();
+	std::mt19937 random(GetTickCount() ^ (unsigned)GetCurrentProcessId());
+	std::string digits = std::to_string(1000000 + random() % 9000000);
+	if (Settings.DiscordStatus && Settings.DiscordInvites && Discord_Available) {
+		// The channel's number comes from the token, so a friend's invitation finds the room in this lobby.
+		std::random_device device;
+		DiscordJoin::TokenTable::EntryType entry;
+		if (DiscordRooms.Open(Lan ? DiscordJoin::KIND_LAN : DiscordJoin::KIND_CNCNET, [&device]() {return((uint32_t)device());},
+				[this](std::string const & found) {return(Channel_In_Use(found));}, entry)) {
+			digits = entry.Digits;
+			DiscordToken = entry.Token;
+			HasDiscordToken = true;
+		}
+	}
+	RoomChannel = std::string(CHAT_CHANNEL) + "-game" + digits;
+	if (HasDiscordToken) DiscordRooms.Bind_Channel(DiscordToken, RoomChannel);
+	RoomPassworded = !password.empty();
+	RoomKey = RoomPassworded ? password : Sha1_Hex(RoomChannel.data(), RoomChannel.size()).substr(0, 10);
+	RoomName = name.empty() ? Nick + "'s game" : name;
+	RoomMax = std::clamp(maxplayers, 2, ROOM_MAX);
+	RoomHost = Nick;
+	Host = true;
+	Room = ROOM_JOINING;
+	Seed = (int)(random() & 0x7FFFFFFF);
+	if (Session.Scenarios.Count() > 0) {
+		MapIndex = 0;
+		MapHash = Map_Sha1(0);
+		MapName = Session.Scenarios[0]->Description();
+	}
+	DebugString("CnCNet: hosting %s\n", RoomChannel.c_str());
+	Send("JOIN " + RoomChannel + " " + RoomKey);
+	Add_Log(SHELL_SOFT, "Creating " + RoomName + SHELL_ELLIPSIS);
+}
+
+
+void CnCNetClientClass::Join_Room(CnCNetGameType const & game, std::string const & password)
+{
+	std::string why;
+	if (!Game_Joinable(game, why)) return;
+	Reset_Room();
+	RoomChannel = game.Channel;
+	RoomName = game.Room;
+	RoomHost = game.Host;
+	RoomMax = game.MaxPlayers;
+	RoomPassworded = game.Password;
+	RoomKey = game.Password ? password : Sha1_Hex(RoomChannel.data(), RoomChannel.size()).substr(0, 10);
+	Host = false;
+	Room = ROOM_JOINING;
+	TunnelKnown = false;
+	std::vector<std::string> tunnel = Split(game.Tunnel, ':');
+	if (!Lan && tunnel.size() == 2 && tunnel[0] != "0.0.0.0" && atoi(tunnel[1].c_str()) > 0) {
+		Tunnel = TunnelType();
+		Tunnel.Address = tunnel[0];
+		Tunnel.Port = atoi(tunnel[1].c_str());
+		Tunnel.Name = game.Tunnel;
+		TunnelKnown = true;
+	}
+	DebugString("CnCNet: joining %s\n", RoomChannel.c_str());
+	Send("JOIN " + RoomChannel + " " + RoomKey);
+	Add_Log(SHELL_SOFT, "Joining " + RoomName + SHELL_ELLIPSIS);
+}
+
+
+void CnCNetClientClass::Leave_Room(void)
+{
+	if (Room == ROOM_NONE || Room == ROOM_LAUNCH) return;
+	if (Host && Room != ROOM_JOINING) {
+		// The game list hears that the room has closed, so it drops it at once.
+		Room = ROOM_LAUNCH;
+		Broadcast_Game();
+	}
+	Send("PART " + RoomChannel);
+	bool host = Host;
+	Reset_Room();
+
+	// A guest took the host's tunnel; back in the lobby the survey's pick applies again.
+	if (!host) {
+		TunnelKnown = false;
+	}
+}
+
+
+void CnCNetClientClass::Clear_Ready(void)
+{
+	for (RoomPlayerType & player : Players) {
+		if (!player.AI && player.Name != RoomHost) player.Ready = false;
+	}
+}
+
+
+/// <summary>
+/// The host sends every seat: a name (or an AI's level), the team, start, color and side in
+/// one packed number, and a ready flag for people.
+/// </summary>
+void CnCNetClientClass::Broadcast_Players(void)
+{
+	if (!Host) return;
+	std::string message = "PO ";
+	for (RoomPlayerType const & player : Players) {
+		message += player.AI ? std::to_string(player.AILevel) : player.Name;
+		message += ";" + std::to_string(Pack_Bytes(player.Team, player.Start, player.Color, player.Side)) + ";";
+		if (!player.AI) message += std::string(player.Ready ? "1" : "0") + ";";
+	}
+	Room_CTCP(message);
+}
+
+
+/// <summary>
+/// The host sends the rules: the checkboxes packed into a number, the drop-downs, then the
+/// map and match fields in the order the CnCNet client sends them.
+/// </summary>
+void CnCNetClientClass::Broadcast_Options(void)
+{
+	if (!Host) return;
+	int packed = 0;
+	for (int check = 0; check < RC_COUNT; check++) {
+		if (Checks[check]) packed |= 1 << check;
+	}
+	std::string message = "GO " + std::to_string(packed);
+	for (int drop = 0; drop < RD_COUNT; drop++) {
+		message += ";" + std::to_string(Drops[drop]);
+	}
+	// The time limit goes out as the minutes the host resolved, so a guest whose MODES.INI differs plays the same limit.
+	message += ";0;" + MapHash + ";" + Mode_Field() + ";7;0;2;" + std::to_string(Seed) + ";0;" + MapName + ";0;-1;" + std::to_string(GameModes::Time_Limit(Mode, TimeLimit));
+	message += ";" + std::to_string(HordeSetup);
+	Room_CTCP(message);
+}
+
+
+void CnCNetClientClass::Broadcast_Tunnel(void)
+{
+	if (!Host || !TunnelKnown) return;
+	Room_CTCP("CHTNL " + Tunnel.Address + ":" + std::to_string(Tunnel.Port) + ":" + std::to_string(Tunnel.Version));
+}
+
+
+void CnCNetClientClass::Broadcast_Game(void)
+{
+	LastBroadcast = GetTickCount();
+	BroadcastSoon = false;
+	bool full = (int)Players.size() >= RoomMax;
+	bool closed = Room != ROOM_IN;
+	std::string players;
+	for (RoomPlayerType const & player : Players) {
+		if (player.AI) continue;
+		if (!players.empty()) players += ",";
+		players += player.Name;
+	}
+	std::string tunnel = Lan ? std::string("LAN") : (TunnelKnown ? Tunnel.Address + ":" + std::to_string(Tunnel.Port) : std::string("0.0.0.0:0"));
+	char flags[8];
+	snprintf(flags, sizeof(flags), "%d%d%d00", full || closed ? 1 : 0, RoomPassworded ? 1 : 0, closed ? 1 : 0);
+	std::string message = std::string("GAME ") + PROTOCOL_REVISION + ";" + Game_Version() + ";" + std::to_string(RoomMax) + ";" +
+		RoomChannel + ";" + RoomName + ";" + flags + ";" + players + ";" + MapName + ";" + Mode_Field() + ";" + tunnel + ";0;0;" + MapHash + ";;-1";
+	Send(std::string("NOTICE ") + GAMES_CHANNEL + " :\x01" + message + "\x01");
+}
+
+
+void CnCNetClientClass::Handle_Room_Command(std::string const & from, std::string const & body)
+{
+	size_t space = body.find(' ');
+	std::string command = body.substr(0, space);
+	std::string args = space == std::string::npos ? std::string() : body.substr(space + 1);
+
+	if (Host) {
+		auto it = std::find_if(Players.begin(), Players.end(), [&](RoomPlayerType const & p) {return(!p.AI && p.Name == from);});
+		if (it == Players.end() || Room != ROOM_IN) return;
+
+		if (command == "OR") {
+			RoomPlayerType wanted = *it;
+			Unpack_Bytes(atoi(args.c_str()), wanted.Side, wanted.Color, wanted.Start, wanted.Team);
+			Apply_Seat((int)(it - Players.begin()), wanted);
+		} else if (command == "R") {
+			it->Ready = atoi(args.c_str()) > 0;
+			Broadcast_Players();
+		}
+		return;
+	}
+
+	if (from != RoomHost) return;
+
+	if (command == "PO") {
+		Apply_Players(args);
+	} else if (command == "GO") {
+		Apply_Options(args);
+	} else if (command == "CHTNL") {
+		std::vector<std::string> address = Split(args, ':');
+		if (address.size() >= 2) {
+			Tunnel = TunnelType();
+			Tunnel.Address = address[0];
+			Tunnel.Port = atoi(address[1].c_str());
+			Tunnel.Version = address.size() >= 3 ? atoi(address[2].c_str()) : 2;
+			Tunnel.Name = Tunnel.Address + ":" + address[1];
+			for (TunnelType const & known : Tunnel_List()) {
+				if (known.Key() == Tunnel.Key()) Tunnel = known;
+			}
+			TunnelKnown = Tunnel.Port > 0;
+		}
+	} else if (command == "STARTV2") {
+		std::vector<std::string> parts = Split(args, ';');
+		if (parts.empty() || Room != ROOM_IN) return;
+		GameID = atoi(parts[0].c_str());
+		for (size_t at = 1; at + 1 < parts.size(); at += 2) {
+			std::vector<std::string> address = Split(parts[at + 1], ':');
+			if (address.size() < 2) continue;
+			for (RoomPlayerType & player : Players) {
+				if (!player.AI && player.Name == parts[at]) player.Port = atoi(address[1].c_str());
+			}
+			if (parts[at] == Nick && Tunnel.Address != address[0]) {
+				Tunnel.Address = address[0];
+			}
+		}
+		Launch();
+	} else if (command == "STARTV3") {
+		// The game ID, the version 3 relay, then each player's name and tunnel ID.
+		std::vector<std::string> parts = Split(args, ';');
+		if (parts.size() < 2 || Room != ROOM_IN) return;
+		GameID = atoi(parts[0].c_str());
+		std::vector<std::string> address = Split(parts[1], ':');
+		if (address.size() < 2) return;
+		Tunnel.Address = address[0];
+		Tunnel.Port = atoi(address[1].c_str());
+		Tunnel.Version = 3;
+		TunnelKnown = true;
+		for (size_t at = 2; at + 1 < parts.size(); at += 2) {
+			for (RoomPlayerType & player : Players) {
+				if (!player.AI && player.Name == parts[at]) player.TunnelId3 = (unsigned)std::strtoul(parts[at + 1].c_str(), nullptr, 10);
+			}
+		}
+		Launch();
+	}
+}
+
+
+void CnCNetClientClass::Apply_Players(std::string const & body)
+{
+	std::vector<std::string> parts;
+	for (std::string const & part : Split(body, ';')) {
+		if (!part.empty()) parts.push_back(part);
+	}
+	std::vector<RoomPlayerType> players;
+	size_t at = 0;
+	while (at + 1 < parts.size()) {
+		RoomPlayerType player;
+		std::string const & name = parts[at];
+		player.AI = All_Digits(name);
+		player.AILevel = player.AI ? atoi(name.c_str()) : 0;
+		player.Name = player.AI ? std::string() : name;
+		Unpack_Bytes(atoi(parts[at + 1].c_str()), player.Team, player.Start, player.Color, player.Side);
+		if (player.AI) {
+			player.Ready = true;
+			at += 2;
+		} else {
+			if (at + 2 >= parts.size()) break;
+			player.Ready = atoi(parts[at + 2].c_str()) > 0;
+			at += 3;
+		}
+		players.push_back(player);
+	}
+	Players = players;
+}
+
+
+void CnCNetClientClass::Apply_Options(std::string const & body)
+{
+	std::vector<std::string> parts = Split(body, ';');
+	if ((int)parts.size() < 1 + RD_COUNT + 9) {
+		Room_Log(SHELL_RED, "The host sent rules this build cannot read.");
+		return;
+	}
+	int packed = atoi(parts[0].c_str());
+	for (int check = 0; check < RC_COUNT; check++) {
+		Checks[check] = (packed & (1 << check)) != 0;
+	}
+	for (int drop = 0; drop < RD_COUNT; drop++) {
+		Drops[drop] = atoi(parts[1 + drop].c_str());
+	}
+
+	// The host's game is put in force here too; its maps are then looked through afresh.
+	bool relisted = Apply_Room_Game(Checks[RC_FIRESTORM]);
+	int at = 1 + RD_COUNT;
+	std::string hash = parts[at + 1];
+
+	// The mode field is "Name" on the Definitive rules and "Name [Ruleset]" otherwise. A name this
+	// build does not know, such as one from the official client, plays as the standard game.
+	std::string modename = parts[at + 2];
+	Ruleset = RULESET_DEFINITIVE;
+	size_t open = modename.rfind(" [");
+	if (open != std::string::npos && !modename.empty() && modename.back() == ']') {
+		Ruleset = std::max(0, Rulesets::Find(modename.substr(open + 2, modename.size() - open - 3).c_str()));
+		modename.erase(open);
+	}
+	Mode = std::max(0, GameModes::Find(modename.c_str()));
+	Seed = atoi(parts[at + 6].c_str());
+	MapName = parts[at + 8];
+	// The time limit follows the official client's fields; a host without it plays the mode's own.
+	TimeLimit = (int)parts.size() > at + 11 ? atoi(parts[at + 11].c_str()) : -1;
+	HordeSetup = (int)parts.size() > at + 12 ? atoi(parts[at + 12].c_str()) : -1;
+	if (relisted || hash != MapHash) {
+		MapHash = hash;
+		MapIndex = Find_Map(MapHash);
+	}
+}
+
+
+/// <summary>
+/// The host puts a seat's new options in place, turning back a color or start position
+/// someone else already holds.
+/// </summary>
+void CnCNetClientClass::Apply_Seat(int index, RoomPlayerType const & wanted)
+{
+	if (!Host || index < 0 || index >= (int)Players.size()) return;
+	int houses = (int)Room_Houses().size();
+	if (wanted.Side < 0 || wanted.Side > houses || wanted.Color < 0 || wanted.Color > 8 || wanted.Start < 0 || wanted.Start > 8 || wanted.Team < 0 || wanted.Team > 4) {
+		Broadcast_Players();
+		return;
+	}
+	RoomPlayerType & player = Players[index];
+	for (int other = 0; other < (int)Players.size(); other++) {
+		if (other == index) continue;
+		if ((wanted.Color != 0 && Players[other].Color == wanted.Color) || (wanted.Start != 0 && Players[other].Start == wanted.Start)) {
+			Broadcast_Players();
+			return;
+		}
+	}
+	if (wanted.Side != player.Side || wanted.Start != player.Start || wanted.Team != player.Team) Clear_Ready();
+	player.Side = wanted.Side;
+	player.Color = wanted.Color;
+	player.Start = wanted.Start;
+	player.Team = wanted.Team;
+	player.AILevel = std::clamp(wanted.AILevel, 0, 2);
+	Broadcast_Players();
+}
+
+
+/// <summary>
+/// Asks for a seat's options to change: the host changes them, a guest asks the host.
+/// </summary>
+void CnCNetClientClass::Request_Options(int index, RoomPlayerType const & wanted)
+{
+	if (Room != ROOM_IN || index < 0 || index >= (int)Players.size()) return;
+	if (Host) {
+		Apply_Seat(index, wanted);
+	} else if (index == My_Index()) {
+		Room_CTCP("OR " + std::to_string(Pack_Bytes(wanted.Side, wanted.Color, wanted.Start, wanted.Team)));
+	}
+}
+
+
+void CnCNetClientClass::Toggle_Ready(void)
+{
+	int index = My_Index();
+	if (index < 0 || Host || Room != ROOM_IN) return;
+
+	// A host on an older version can still set a room to the original rules, which this machine would not play.
+	if (!Players[index].Ready && !Rulesets::Offered(Ruleset)) {
+		Room_Log(SHELL_RED, std::string("This room is set to the ") + Rulesets::Name(Ruleset) + " rules, which this version no longer plays, so this match cannot be joined.");
+		return;
+	}
+	if (!Players[index].Ready && Checks[RC_FIRESTORM] && !Addon_Installed(ADDON_FIRESTORM)) {
+		Room_Log(SHELL_RED, "Firestorm is not installed here, so this match cannot be joined.");
+		return;
+	}
+	Room_CTCP(std::string("R ") + (Players[index].Ready ? "0" : "1"));
+}
+
+
+void CnCNetClientClass::Add_AI(void)
+{
+	if (!Host || Room != ROOM_IN || (int)Players.size() >= RoomMax) return;
+	RoomPlayerType ai;
+	ai.AI = true;
+	ai.AILevel = 2;
+	ai.Color = Free_Color(-1) + 1;
+	ai.Ready = true;
+	Players.push_back(ai);
+	Broadcast_Players();
+}
+
+
+void CnCNetClientClass::Remove_Player(int index)
+{
+	if (!Host || Room != ROOM_IN || index < 0 || index >= (int)Players.size()) return;
+	if (Players[index].AI) {
+		Players.erase(Players.begin() + index);
+		Broadcast_Players();
+	} else if (Players[index].Name != Nick) {
+		Send("KICK " + RoomChannel + " " + Players[index].Name + " :Removed by the host");
+	}
+}
+
+
+void CnCNetClientClass::Set_Map(int index)
+{
+	if (!Host || Room != ROOM_IN || index < 0 || index >= Session.Scenarios.Count()) return;
+	MapIndex = index;
+	MapHash = Map_Sha1(index);
+	MapName = Session.Scenarios[index]->Description();
+	for (RoomPlayerType & player : Players) player.Start = 0;
+	Clear_Ready();
+	Broadcast_Options();
+	Broadcast_Players();
+	BroadcastSoon = true;
+}
+
+
+void CnCNetClientClass::Set_Check(int check, bool on)
+{
+	if (!Host || Room != ROOM_IN || check < 0 || check >= RC_COUNT) return;
+	bool fixed = false;
+	if (Check_Forced(check, fixed)) return;
+	if (check == RC_FIRESTORM && on && !Addon_Installed(ADDON_FIRESTORM)) return;
+	Checks[check] = on;
+
+	// The game the room is played as: remembered for the next room, and put in force, which
+	// changes the maps on offer. The map picked stays if the other game lists it too.
+	if (check == RC_FIRESTORM) {
+		(Lan ? Settings.LanRoomFirestorm : Settings.RoomFirestorm) = on;
+		Save_Settings();
+		if (Apply_Room_Game(on)) {
+			MapIndex = Find_Map(MapHash);
+			if (MapIndex < 0 && Session.Scenarios.Count() > 0) {
+				MapIndex = 0;
+				MapHash = Map_Sha1(0);
+				MapName = Session.Scenarios[0]->Description();
+			}
+			BroadcastSoon = true;
+		}
+	}
+	if (check == RC_SHORT && on) Checks[RC_BASES] = true;
+	if (check == RC_BASES && !on) Checks[RC_SHORT] = false;
+	Clear_Ready();
+	Broadcast_Options();
+	Broadcast_Players();
+}
+
+
+/// <summary>
+/// Does the room's mode fix this rule? If so, value receives what it is fixed to.
+/// </summary>
+bool CnCNetClientClass::Check_Forced(int check, bool & value) const
+{
+	int rule = -1;
+	switch (check) {
+		case RC_BASES: rule = MODERULE_BASES; break;
+		case RC_CRATES: rule = MODERULE_CRATES; break;
+		case RC_SHORT: rule = MODERULE_SHORT; break;
+		case RC_FOG: rule = MODERULE_FOG; break;
+		case RC_BRIDGES: rule = MODERULE_BRIDGES; break;
+		case RC_REDEPLOY: rule = MODERULE_REDEPLOY; break;
+		case RC_ENGINEER: rule = MODERULE_ENGINEER; break;
+		case RC_ALLIES: rule = MODERULE_ALLIES; break;
+		case RC_TRUCE: rule = MODERULE_TRUCE; break;
+		case RC_BUILDQUEUES: rule = MODERULE_BUILDQUEUES; break;
+		case RC_FRIENDLYFIRE: rule = MODERULE_FRIENDLYFIRE; break;
+	}
+	return(rule >= 0 && GameModes::Is_Forced(Mode, rule, value));
+}
+
+
+/// <summary>
+/// The mode as the game list and the rules message carry it.
+/// </summary>
+std::string CnCNetClientClass::Mode_Field(void) const
+{
+	// The standard game on the Definitive rules keeps the name the official client knows.
+	std::string field = Mode == 0 ? std::string(GAME_MODE) : std::string(GameModes::At(Mode).Name);
+	if (Ruleset != RULESET_DEFINITIVE) {
+		field += std::string(" [") + Rulesets::ID(Ruleset) + "]";
+	}
+	return(field);
+}
+
+
+void CnCNetClientClass::Set_Mode(int mode)
+{
+	if (!Host || Room != ROOM_IN || mode < 0 || mode >= GameModes::Count()) return;
+	Mode = mode;
+	TimeLimit = -1;
+	HordeSetup = -1;
+
+	// A mode with a short list of maps (Horde Defence) moves off a map it does not offer.
+	if (MapIndex < 0 || MapIndex >= Session.Scenarios.Count() || !Horde::Offers_Map(Mode, Session.Scenarios[MapIndex]->Get_Filename())) {
+		for (int index = 0; index < Session.Scenarios.Count(); index++) {
+			if (Horde::Offers_Map(Mode, Session.Scenarios[index]->Get_Filename())) {
+				MapIndex = index;
+				MapHash = Map_Sha1(index);
+				MapName = Session.Scenarios[index]->Description();
+				for (RoomPlayerType & player : Players) player.Start = 0;
+				break;
+			}
+		}
+	}
+	for (int check = 0; check < RC_COUNT; check++) {
+		bool value = false;
+		if (Check_Forced(check, value)) Checks[check] = value;
+	}
+	if (GameModes::At(Mode).Teams == MODETEAMS_NONE) {
+		for (RoomPlayerType & player : Players) player.Team = 0;
+	}
+	Clear_Ready();
+	Broadcast_Options();
+	Broadcast_Players();
+	BroadcastSoon = true;
+}
+
+
+void CnCNetClientClass::Set_Ruleset(int ruleset)
+{
+	if (!Host || Room != ROOM_IN || !Rulesets::Offered(ruleset)) return;
+	Ruleset = ruleset;
+	Clear_Ready();
+	Broadcast_Options();
+	Broadcast_Players();
+	BroadcastSoon = true;
+}
+
+
+void CnCNetClientClass::Set_Horde_Setup(int setup)
+{
+	if (!Host || Room != ROOM_IN || !GameModes::At(Mode).Horde) return;
+	HordeSetup = setup;
+	if (!Horde::Setup_Versus(Mode, HordeSetup)) {
+		for (RoomPlayerType & player : Players) player.Team = 0;
+	}
+	Clear_Ready();
+	Broadcast_Options();
+	Broadcast_Players();
+}
+
+
+void CnCNetClientClass::Set_Time_Limit(int minutes)
+{
+	if (!Host || Room != ROOM_IN || !GameModes::Takes_Time_Limit(Mode)) return;
+	TimeLimit = minutes;
+	Clear_Ready();
+	Broadcast_Options();
+	Broadcast_Players();
+}
+
+
+void CnCNetClientClass::Set_Drop(int drop, int value)
+{
+	if (!Host || Room != ROOM_IN || drop < 0 || drop >= RD_COUNT) return;
+	Drops[drop] = value;
+	Clear_Ready();
+	Broadcast_Options();
+	Broadcast_Players();
+}
+
+
+bool CnCNetClientClass::Can_Start(std::string & why) const
+{
+	if (Room != ROOM_IN) { why = "STARTING" SHELL_ELLIPSIS; return(false); }
+	for (RoomPlayerType const & player : Players) {
+		if (!player.AI && !player.Ready && player.Name != Nick) {
+			why = "WAITING FOR " + Shell_Upper(player.Name.c_str());
+			return(false);
+		}
+	}
+	if (Human_Count() < 2) { why = "WAITING FOR ANOTHER PLAYER"; return(false); }
+	if (MapIndex < 0) { why = "PICK A MAP"; return(false); }
+
+	// What the mode asks of the seats.
+	GameModeType const & mode = GameModes::At(Mode);
+	if ((int)Players.size() > mode.MaxPlayers) {
+		why = Shell_Upper(mode.Name) + " SEATS " + std::to_string(mode.MaxPlayers);
+		return(false);
+	}
+	if (mode.Teams == MODETEAMS_FIXED) {
+		unsigned teams = 0;
+		for (RoomPlayerType const & player : Players) {
+			if (player.Team <= 0) { why = "PUT EVERY PLAYER ON A TEAM"; return(false); }
+			teams |= 1u << player.Team;
+		}
+		if ((teams & (teams - 1)) == 0) { why = Shell_Upper(mode.Name) + " NEEDS TWO TEAMS"; return(false); }
+	}
+	if (!Rulesets::Offered(Ruleset)) { why = Shell_Upper(Rulesets::Name(Ruleset)) + " RULES NO LONGER PLAYED"; return(false); }
+	if (!Lan && !TunnelKnown) { why = "FINDING A RELAY SERVER" SHELL_ELLIPSIS; return(false); }
+	return(true);
+}
+
+
+/// <summary>
+/// The host settles every random choice so all machines agree on it, sends the final
+/// seats, and asks the tunnel for the players' ports. The start goes out once they arrive.
+/// </summary>
+void CnCNetClientClass::Begin_Start(void)
+{
+	std::string why;
+	if (!Host || !Can_Start(why)) return;
+
+	std::mt19937 random(Seed ^ GetTickCount());
+	int houses = (int)Room_Houses().size();
+	for (RoomPlayerType & player : Players) {
+		if (player.Side == 0 && houses > 0) player.Side = 1 + (int)(random() % houses);
+	}
+	for (int index = 0; index < (int)Players.size(); index++) {
+		if (Players[index].Color == 0) Players[index].Color = Free_Color(index) + 1;
+	}
+	GameID = (int)(random() & 0x3FFFFFFF);
+	Broadcast_Players();
+
+	// Machines on one network play straight to each other, each on the spawner's port.
+	if (Lan) {
+		std::string message = "STARTV2 " + std::to_string(GameID);
+		for (RoomPlayerType & player : Players) {
+			if (player.AI) continue;
+			player.Port = Settings.LanGamePort;
+			message += ";" + player.Name + ";0.0.0.0:" + std::to_string(player.Port);
+		}
+		Room_CTCP(message);
+		Launch();
+		return;
+	}
+
+	// A version 3 relay needs nothing handed out: each machine registers itself under an ID
+	// the host deals, and the relay forwards by those IDs.
+	if (Tunnel.Version == 3) {
+		std::string message = "STARTV3 " + std::to_string(GameID) + ";" + Tunnel.Address + ":" + std::to_string(Tunnel.Port);
+		std::set<unsigned> used;
+		for (RoomPlayerType & player : Players) {
+			if (player.AI) continue;
+			unsigned id = 0;
+			while (id == 0 || used.count(id) > 0) id = (unsigned)random();
+			used.insert(id);
+			player.TunnelId3 = id;
+			message += ";" + player.Name + ";" + std::to_string(id);
+		}
+		Room_CTCP(message);
+		Launch();
+		return;
+	}
+
+	Room = ROOM_STARTING;
+	Room_Log(SHELL_BLUE, "Contacting the relay server" SHELL_ELLIPSIS);
+	TunnelJob->PortsDone = false;
+	std::thread(Tunnel_Request_Ports, TunnelJob, Tunnel.Address, Tunnel.Port, Human_Count()).detach();
+}
+
+
+/// <summary>
+/// Writes the spawner's launch file and the map, as the CnCNet client writes them.
+/// </summary>
+bool CnCNetClientClass::Write_Spawn(std::string & fault)
+{
+	if (MapIndex < 0) { fault = "the map is missing on this machine."; return(false); }
+	if (!Lan && (!TunnelKnown || Tunnel.Port <= 0)) { fault = "no relay server was agreed."; return(false); }
+	int me = My_Index();
+	if (me < 0) { fault = "this player is not in the game."; return(false); }
+	std::string map;
+	if (!Read_Map(MapIndex, map)) { fault = "the map could not be read."; return(false); }
+
+	std::string directory = Game_Directory();
+	FILE * file = fopen((directory + "spawnmap.ini").c_str(), "wb");
+	if (file == nullptr) { fault = "spawnmap.ini could not be written."; return(false); }
+	fwrite(map.data(), 1, map.size(), file);
+	fclose(file);
+
+	// The spawner orders people by color, then name; computers follow in the room's order.
+	std::vector<int> order;
+	for (int index = 0; index < (int)Players.size(); index++) if (!Players[index].AI) order.push_back(index);
+	std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+		if (Players[a].Color != Players[b].Color) return(Players[a].Color < Players[b].Color);
+		return(_stricmp(Players[a].Name.c_str(), Players[b].Name.c_str()) < 0);
+	});
+	for (int index = 0; index < (int)Players.size(); index++) if (Players[index].AI) order.push_back(index);
+
+	int humans = Human_Count();
+	int ais = (int)Players.size() - humans;
+
+	file = fopen((directory + "SPAWN.INI").c_str(), "w");
+	if (file == nullptr) { fault = "SPAWN.INI could not be written."; return(false); }
+
+	auto yes = [](bool on) {return(on ? "Yes" : "No");};
+	RoomPlayerType const & self = Players[me];
+	fprintf(file, "[Settings]\n");
+	fprintf(file, "Name=%s\n", self.Name.c_str());
+	fprintf(file, "Scenario=spawnmap.ini\n");
+	fprintf(file, "UIGameMode=%s\n", Mode == 0 ? GAME_MODE : GameModes::At(Mode).ID);
+	fprintf(file, "Ruleset=%s\n", Rulesets::ID(Ruleset));
+	fprintf(file, "TimeLimit=%d\n", GameModes::Time_Limit(Mode, TimeLimit));
+	fprintf(file, "HordeSetup=%d\n", HordeSetup);
+	fprintf(file, "UIMapName=%s\n", MapName.c_str());
+	fprintf(file, "PlayerCount=%d\n", humans);
+	fprintf(file, "Side=%d\n", House_Of(self.Side));
+	fprintf(file, "Color=%d\n", self.Color - 1);
+	fprintf(file, "AIPlayers=%d\n", ais);
+	fprintf(file, "Seed=%d\n", Seed);
+	fprintf(file, "GameID=%d\n", GameID);
+	fprintf(file, "Host=%s\n", yes(Host));
+	fprintf(file, "Port=%d\n", self.Port);
+	if (!Lan && Tunnel.Version == 3) {
+		fprintf(file, "TunnelId=%u\n", self.TunnelId3);
+	}
+	fprintf(file, "Bases=%s\n", yes(Checks[RC_BASES]));
+	fprintf(file, "Crates=%s\n", yes(Checks[RC_CRATES]));
+	fprintf(file, "ShortGame=%s\n", yes(Checks[RC_SHORT]));
+	fprintf(file, "FogOfWar=%s\n", yes(Checks[RC_FOG]));
+	fprintf(file, "BridgeDestroy=%s\n", yes(Checks[RC_BRIDGES]));
+	fprintf(file, "MCVRedeploy=%s\n", yes(Checks[RC_REDEPLOY]));
+	fprintf(file, "MultiEngineer=%s\n", yes(Checks[RC_ENGINEER]));
+	fprintf(file, "AlliesAllowed=%s\n", yes(Checks[RC_ALLIES]));
+	fprintf(file, "HarvesterTruce=%s\n", yes(Checks[RC_TRUCE]));
+	fprintf(file, "BuildOffAlly=%s\n", yes(Checks[RC_BUILDOFFALLY]));
+	fprintf(file, "Firestorm=%s\n", yes(Checks[RC_FIRESTORM]));
+	fprintf(file, "MultipleQueues=%s\n", yes(Checks[RC_BUILDQUEUES]));
+	fprintf(file, "FriendlyFire=%s\n", yes(Checks[RC_FRIENDLYFIRE]));
+	fprintf(file, "Credits=%d\n", CreditSteps[std::clamp(Drops[RD_CREDITS], 0, CreditStepCount - 1)]);
+	fprintf(file, "UnitCount=%d\n", Drops[RD_UNITS]);
+	fprintf(file, "TechLevel=%d\n", Drops[RD_TECH]);
+	fprintf(file, "GameSpeed=%d\n", Drops[RD_SPEED]);
+	if (!Lan) {
+		fprintf(file, "\n[Tunnel]\nIp=%s\nPort=%d\nVersion=%d\n", Tunnel.Address.c_str(), Tunnel.Port, Tunnel.Version);
+	}
+
+	int other = 1;
+	for (int index = 0; index < (int)Players.size(); index++) {
+		RoomPlayerType const & player = Players[index];
+		if (player.AI || index == me) continue;
+
+		// On the local network each machine is reached at the address its lines came from.
+		std::string address = "0.0.0.0";
+		if (Lan) {
+			address = Lan_Peer(*Link, player.Name);
+			if (address.empty()) {
+				fclose(file);
+				fault = "the address of " + player.Name + " is not known.";
+				return(false);
+			}
+		}
+		fprintf(file, "\n[Other%d]\nName=%s\nSide=%d\nColor=%d\nIp=%s\nPort=%d\n", other, player.Name.c_str(), House_Of(player.Side), player.Color - 1, address.c_str(), player.Port);
+		if (!Lan && Tunnel.Version == 3) {
+			fprintf(file, "TunnelId=%u\n", player.TunnelId3);
+		}
+		other++;
+	}
+
+	// Computer seats are named by where they fall after the people.
+	if (ais > 0) {
+		std::string handicaps = "\n[HouseHandicaps]\n";
+		std::string countries = "\n[HouseCountries]\n";
+		std::string colors = "\n[HouseColors]\n";
+		for (int at = humans; at < (int)order.size(); at++) {
+			RoomPlayerType const & player = Players[order[at]];
+			std::string key = "Multi" + std::to_string(at + 1) + "=";
+			handicaps += key + std::to_string((int)Computer_Handicap(player.AILevel)) + "\n";
+			countries += key + std::to_string(House_Of(player.Side)) + "\n";
+			colors += key + std::to_string(player.Color - 1) + "\n";
+		}
+		fputs((handicaps + countries + colors).c_str(), file);
+	}
+
+	std::string starts;
+	for (int at = 0; at < (int)order.size(); at++) {
+		int start = Players[order[at]].Start;
+		if (start > 0) starts += "Multi" + std::to_string(at + 1) + "=" + std::to_string(start - 1) + "\n";
+	}
+	if (!starts.empty()) fprintf(file, "\n[SpawnLocations]\n%s", starts.c_str());
+
+	static char const * const _ordinals[8] = {
+		"HouseAllyOne", "HouseAllyTwo", "HouseAllyThree", "HouseAllyFour",
+		"HouseAllyFive", "HouseAllySix", "HouseAllySeven", "HouseAllyEight"
+	};
+	for (int at = 0; at < (int)order.size(); at++) {
+		int team = Players[order[at]].Team;
+		if (team == 0) continue;
+		int allies = 0;
+		std::string section;
+		for (int with = 0; with < (int)order.size(); with++) {
+			if (with == at || Players[order[with]].Team != team) continue;
+			section += std::string(_ordinals[allies++]) + "=" + std::to_string(with) + "\n";
+		}
+		if (!section.empty()) fprintf(file, "\n[Multi%d_Alliances]\n%s", at + 1, section.c_str());
+	}
+
+	fclose(file);
+	return(true);
+}
+
+
+void CnCNetClientClass::Launch(void)
+{
+	std::string fault;
+	if (!Write_Spawn(fault)) {
+		Room = ROOM_IN;
+		Room_Log(SHELL_RED, "The game could not be started: " + fault);
+		DebugString("CnCNet: launch failed: %s\n", fault.c_str());
+		return;
+	}
+	if (Host) {
+		// The list hears the room has closed; the guests have their start already.
+		Room = ROOM_LAUNCH;
+		Room_CTCP("STRTD");
+		Broadcast_Game();
+	}
+	Room = ROOM_LAUNCH;
+	DebugString("CnCNet: match %d written for the spawner\n", GameID);
+	Flush_Sends();
+}
+
+
+//---------------------------------------------------------------------------------------
+// The screen
+//---------------------------------------------------------------------------------------
+
+enum CnCNetHitType {
+	CH_BACK,
+	CH_GAME,
+	CH_CHAT,
+	CH_RETRY,
+	CH_HOST,
+	CH_JOIN,
+	CH_CREATE_NAME,
+	CH_CREATE_MAX,
+	CH_CREATE_PASSWORD,
+	CH_CREATE_GO,
+	CH_CREATE_CANCEL,
+	CH_PASSWORD_FIELD,
+	CH_PASSWORD_GO,
+	CH_PASSWORD_CANCEL,
+	CH_LEAVE,
+	CH_READY,
+	CH_START,
+	CH_ADD_AI,
+	CH_SEAT_SIDE,
+	CH_SEAT_COLOR,
+	CH_SEAT_START,
+	CH_SEAT_TEAM,
+	CH_SEAT_AI,
+	CH_START_PICK,
+	CH_SEAT_REMOVE,
+	CH_MAP,
+	CH_MAPSCROLL,
+	CH_CHECK,
+	CH_DROP,
+	CH_MODE,
+	CH_RULESET,
+	CH_BLOCK,
+	CH_NAME,
+	CH_NAME_FIELD,
+	CH_NAME_GO,
+	CH_NAME_CANCEL,
+	CH_STATUS,
+	CH_CONN_RETRY,
+	CH_CONN_CLOSE,
+	CH_CONN_DISCONNECT,
+	CH_CONN_MENU,
+	CH_SETTINGS,
+	CH_SET_TOGGLE,
+	CH_SET_RELAYMODE,
+	CH_SET_CHOOSE,
+	CH_SET_CLOSE,
+	CH_RELAY_PICK,
+	CH_RELAY_CLOSE,
+	CH_RELAY_REFRESH,
+	CH_RELAY_SCROLL,
+	CH_ROOM_RELAY,
+	CH_SET_PROTOCOL,
+	CH_SET_MESSAGES,
+	CH_SET_GAME,
+	CH_USER,
+	CH_LOBBY,
+	CH_LOBBY_UNREAD,
+	CH_GAME_LIST,
+	CH_GAME_SORT,
+	CH_GAME_FILTER,
+	CH_GAME_SOURCE,
+	CH_GAME_SEARCH,
+	CH_GAME_SEARCH_CLEAR,
+	CH_GAME_CLEAR,
+	CH_EXPANSION,
+	CH_TIME_LIMIT,
+	CH_HORDE_SETUP,		// Horde Defence's rows; arg is Horde::SetupFieldType.
+	CH_DISCORD_GO,
+	CH_DISCORD_CANCEL,
+	CH_DISCORD_ALLOW,
+	CH_DISCORD_REFUSE,
+};
+
+// The columns of the game list, each of which the list can be sorted by.
+enum GameSortType {
+	GSORT_NAME,
+	GSORT_HOST,
+	GSORT_MAP,
+	GSORT_PLAYERS,
+	GSORT_PING,
+
+	GSORT_COUNT
+};
+
+char const * const GameSortName[GSORT_COUNT] = {"NAME", "HOST", "MAP", "PLAYERS", "PING"};
+
+// The on and off filters over the game list, in the order they are shown.
+enum GameFilterType {
+	GFILTER_PASSWORD,
+	GFILTER_FULL,
+	GFILTER_LOCKED,
+	GFILTER_VERSION,
+	GFILTER_FRIENDS,
+
+	GFILTER_COUNT
+};
+
+char const * const GameFilterName[GFILTER_COUNT] = {"NO PASSWORD", "NOT FULL", "NOT LOCKED", "MY VERSION", "FRIENDS"};
+
+bool CnCNetSettingsType::* const GameFilterValue[GFILTER_COUNT] = {
+	&CnCNetSettingsType::HidePassworded, &CnCNetSettingsType::HideFull, &CnCNetSettingsType::HideLocked,
+	&CnCNetSettingsType::OnlyThisVersion, &CnCNetSettingsType::FriendsGamesOnly
+};
+
+enum OverlayType {
+	OVERLAY_NONE,
+	OVERLAY_CREATE,
+	OVERLAY_PASSWORD,
+	OVERLAY_NAME,
+	OVERLAY_CONNECTION,
+	OVERLAY_SETTINGS,
+	OVERLAY_RELAY,
+	OVERLAY_DISCORD,
+};
+
+// The CnCNet settings the player can change, in the order they are shown.
+
+enum FieldType {
+	FIELD_CHAT,
+	FIELD_ROOM_NAME,
+	FIELD_ROOM_PASSWORD,
+	FIELD_JOIN_PASSWORD,
+	FIELD_NAME,
+	FIELD_SEARCH,
+};
+
+
+class CnCNetClientClass;
+CnCNetClientClass * _KeptClient = nullptr;
+
+
+class CnCNetScreenClass : public ShellScreenClass
+{
+	public:
+		CnCNetScreenClass(bool lan);
+		~CnCNetScreenClass(void);
+
+		bool const Lan;
+
+	protected:
+		virtual void Render(ShellCanvasClass & canvas) override;
+		virtual int Click(int id, int arg, int direction) override;
+		virtual int Key(int code, int key) override;
+		virtual void Drag(int id, int arg, float fraction) override;
+		virtual void Wheel(int id, int arg, int steps) override;
+		virtual bool Tick(DWORD now) override;
+		virtual int Poll(void) override;
+		virtual bool Text_Active(void) const override {return(true);}
+
+	private:
+		void Connect(bool start);
+		void Disconnect(void);
+		void Render_Lobby(ShellCanvasClass & canvas);
+		void Render_Connection(ShellCanvasClass & canvas);
+		void Render_Settings(ShellCanvasClass & canvas);
+		void Render_Relays(ShellCanvasClass & canvas);
+		void Render_Room(ShellCanvasClass & canvas);
+		void Render_Overlay(ShellCanvasClass & canvas);
+		void Render_Chat(ShellCanvasClass & canvas, float x, float y, float w, float h, std::deque<CnCNetLineType> const & log, char const * title);
+		void Render_Preview(ShellCanvasClass & canvas, float x, float y, float w, float h);
+		void Refresh_Preview(void);
+		void Cycle_Seat(int id, int index, int direction);
+		std::string & Field_Text(void);
+
+		// The list of open games: what is in it, in what order, and the controls over it.
+		void Build_Games(std::vector<CnCNetGameType const *> & games, int & total);
+		float Render_Game_Filters(ShellCanvasClass & canvas, float x, float y, float w, int shown, int total);
+		void Game_Columns(float x, float w, float * colx, float * colw) const;
+		bool Filter_Chip(ShellCanvasClass & canvas, float & x, float y, float h, char const * label, bool on, int id, int arg);
+		std::vector<std::string> Game_Sources(void) const;
+		std::string Game_Source(void) const;
+		bool Filters_Active(void) const;
+		void Clear_Filters(void);
+		void Filters_Changed(void);
+		int Game_Ping(CnCNetGameType const & game) const;
+		std::string Search;					// What the player typed to find a game by name, host or map.
+		int GameScroll;
+		int GameRows;
+		int SelectedRow;					// Where the selected game sat in the list when it was last drawn.
+		std::map<std::string, int> GamePings;	// The measured ping of each relay, by address:port.
+
+		// The game in force when the lobby opened, put back when it closes, and the map list
+		// the screen last drew from.
+		bool EntryFirestorm;
+		int SeenMapList;
+
+		CnCNetClientClass * Client;
+		std::string Chat;
+		std::string Selected;
+		DWORD LastTick;
+		OverlayType Overlay;
+		FieldType Field;
+		std::string CreateName;
+		std::string CreatePassword;
+		int CreateMax;
+		std::string JoinPassword;
+		std::string NameEdit;
+		int MapScroll;
+		int MapRows;
+		int PreviewMap;
+		int PreviewMode = -1;		// The mode the preview was read for; a mode that changes the map has its own.
+		std::vector<uint32_t> PreviewPixels;
+		int PreviewWidth;
+		int PreviewHeight;
+		MapPreviewClass::WaypointMarker Starts[MapPreviewClass::MAX_PREVIEW_WAYPOINTS];
+
+		void Pick_Start(int start);
+
+		// The connection window opens on its own while connecting and closes once online;
+		// a dropped connection is retried a few times, as the CnCNet client retries it.
+		bool DiscordGuest = false;
+		DiscordJoin::TokenType DiscordGuestToken;
+		bool AutoOpened;
+		int Reconnects;
+		DWORD ReconnectAt;
+		int RelayScroll;
+		bool RelayForSettings;
+		bool LoginPending;		// The name prompt is up before the first connection.
+		std::string DiscordShown;
+		std::string DiscordPartyShown;
+		std::string DiscordRoomName;		// The room the invitation found, for the question.
+		std::string DiscordRoomKey;
+		void Discord_Join_Step(DWORD now, bool & changed);
+		void Render_Discord_Requests(ShellCanvasClass & canvas);
+};
+
+
+CnCNetScreenClass::CnCNetScreenClass(bool lan) :
+	Lan(lan),
+	Client(nullptr),
+	Chat(),
+	Selected(),
+	LastTick(0),
+	Overlay(OVERLAY_NONE),
+	Field(FIELD_CHAT),
+	CreateName(),
+	CreatePassword(),
+	CreateMax(4),
+	JoinPassword(),
+	NameEdit(),
+	MapScroll(0),
+	MapRows(8),
+	PreviewMap(-2),
+	PreviewPixels(),
+	PreviewWidth(0),
+	PreviewHeight(0),
+	AutoOpened(false),
+	Reconnects(0),
+	ReconnectAt(0),
+	RelayScroll(0),
+	RelayForSettings(false),
+	LoginPending(false),
+	DiscordShown(),
+	Search(),
+	GameScroll(0),
+	GameRows(8),
+	SelectedRow(-1),
+	GamePings(),
+	EntryFirestorm(Addon_Enabled(ADDON_FIRESTORM)),
+	SeenMapList(MapListRevision)
+{
+	Load_Settings();
+	if (!lan && Settings.WriteInstallPath) {
+		CnCNet_Write_Install_Path();
+	}
+
+	// A connection kept from the last visit is picked up where it was left.
+	if (!lan && _KeptClient != nullptr) {
+		Client = _KeptClient;
+		_KeptClient = nullptr;
+		Client->Keep_Alive(false);
+		Client->Add_Note("Welcome back.");
+		return;
+	}
+
+	// Asked for a name the first time, as the CnCNet client's login window does; after that
+	// the saved name is used, and the name button in the lobby changes it.
+	if (!lan && !Settings.SkipLogin && !Settings.NameConfirmed) {
+		Connect(false);
+		LoginPending = true;
+		Overlay = OVERLAY_NAME;
+		Field = FIELD_NAME;
+		NameEdit = Make_Nick(Session.Handle);
+		return;
+	}
+
+	Connect(lan || Settings.AutoConnect);
+	if (!lan) {
+		Overlay = OVERLAY_CONNECTION;
+		AutoOpened = Settings.AutoConnect;
+	}
+}
+
+
+CnCNetScreenClass::~CnCNetScreenClass(void)
+{
+	if (Client != nullptr) {
+		Client->Flush_Settings();
+	}
+
+	// The rooms put their own game in force; the menu gets back the one it handed over. A
+	// match being launched has its game written out for the spawner already.
+	Apply_Room_Game(EntryFirestorm);
+	if (Discord_Joiner().Stage() != DiscordJoin::JoinStage::Offer) Discord_Joiner().Cancel();
+	Discord_Clear_Party();
+
+	// Staying connected keeps a client that is in the lobby and out of any room.
+	if (!Lan && Settings.StayConnected && Client != nullptr && Client->State == CNC_ONLINE && Client->Room == ROOM_NONE) {
+		Client->Keep_Alive(true);
+		delete _KeptClient;
+		_KeptClient = Client;
+		Discord_Presence("In the menus", "Connected to CnCNet");
+		return;
+	}
+	delete Client;
+	Discord_Clear();
+}
+
+
+/// <summary>
+/// Makes a fresh connection, keeping the chat and the connection history of the last one.
+/// </summary>
+void CnCNetScreenClass::Connect(bool start)
+{
+	CnCNetClientClass * old = Client;
+	if (old != nullptr) {
+		old->Flush_Settings();
+	}
+	Client = new CnCNetClientClass(Lan);
+	if (old != nullptr) {
+		Client->Adopt_Chat(*old);
+		Client->Steps = old->Steps;
+		delete old;
+	}
+	if (start) {
+		Client->Steps.push_back(Lan ? std::string("Opening the local network") + SHELL_ELLIPSIS : std::string("Connecting to CnCNet") + SHELL_ELLIPSIS);
+		Client->Start(Session.Handle);
+	} else {
+		Client->State = CNC_IDLE;
+		Client->Status = "NOT CONNECTED";
+		Client->Nick = Make_Nick(Session.Handle);
+	}
+	PreviewMap = -2;
+}
+
+
+void CnCNetScreenClass::Disconnect(void)
+{
+	Reconnects = 0;
+	ReconnectAt = 0;
+	Connect(false);
+	Client->Steps.push_back("You have disconnected from CnCNet.");
+	Client->Add_Note("You have disconnected from CnCNet.");
+}
+
+
+bool CnCNetScreenClass::Tick(DWORD now)
+{
+	size_t before = Client->Log.size() + Client->RoomLog.size() + Client->ChatRevision;
+	int state = Client->State * 16 + Client->Room;
+	size_t games = Client->Games.size();
+	size_t steps = Client->Steps.size();
+	std::string before_suffix = Client->Lobby_Cycler_Suffix(now);
+	Client->Process();
+	bool changed = Client->Log.size() + Client->RoomLog.size() + Client->ChatRevision != before || Client->State * 16 + Client->Room != state || Client->Games.size() != games || Client->Steps.size() != steps || Client->Lobby_Cycler_Suffix(now) != before_suffix;
+
+	// The room changed game, and with it the maps: the list starts from its top again.
+	if (SeenMapList != MapListRevision) {
+		SeenMapList = MapListRevision;
+		PreviewMap = -2;
+		MapScroll = 0;
+		changed = true;
+	}
+
+	// Online: the window that opened itself to show the connecting closes again.
+	if (Client->State == CNC_ONLINE) {
+		Reconnects = 0;
+		ReconnectAt = 0;
+		if (Overlay == OVERLAY_CONNECTION && AutoOpened) {
+			Overlay = OVERLAY_NONE;
+			AutoOpened = false;
+			changed = true;
+		}
+	}
+
+	// A connection that was working and dropped is tried again, three times.
+	if (!Lan && Client->State == CNC_FAILED) {
+		if (Overlay == OVERLAY_NONE) {
+			Overlay = OVERLAY_CONNECTION;
+			AutoOpened = true;
+			changed = true;
+		}
+		if (Client->WasOnline && ReconnectAt == 0 && Reconnects < 3) {
+			ReconnectAt = now + 5000;
+			Reconnects++;
+			Client->Steps.push_back("Attempting to reconnect to CnCNet in 5 seconds (" + std::to_string(Reconnects) + " of 3)" + SHELL_ELLIPSIS);
+			changed = true;
+		} else if (ReconnectAt != 0 && (int)(now - ReconnectAt) >= 0) {
+			ReconnectAt = 0;
+			bool was = Client->WasOnline;
+			Connect(true);
+			Client->WasOnline = was;
+			changed = true;
+		}
+	}
+	if (Lan && Client->State == CNC_FAILED && Overlay == OVERLAY_NONE && !AutoOpened) {
+		Overlay = OVERLAY_CONNECTION;
+		AutoOpened = true;
+		changed = true;
+	}
+
+	if (Client->ToastAt != 0 && now - Client->ToastAt >= 6000) {
+		Client->ToastAt = 0;
+		changed = true;
+	}
+
+	// What the player is doing, for their Discord profile.
+	std::string details;
+	std::string where;
+	if (Client->Room == ROOM_IN || Client->Room == ROOM_STARTING) {
+		// The room name is the host's own text and may carry a name, so it is not shown.
+		details = std::string(Client->Host ? "Hosting a " : "In a ") + (Lan ? "local network game" : "CnCNet game");
+		where = std::to_string(Client->Human_Count()) + " of " + std::to_string(Client->RoomMax) + " players";
+	} else if (Client->State == CNC_ONLINE) {
+		details = Lan ? "In the local network lobby" : "In the CnCNet lobby";
+		where = std::to_string(Client->Games.size()) + " open games";
+	} else {
+		details = Lan ? "Opening the local network" : "Connecting to CnCNet";
+	}
+	std::string presence = details + "|" + where;
+	if (presence != DiscordShown) {
+		DiscordShown = presence;
+		Discord_Presence(details.c_str(), where.c_str());
+	}
+	Discord_Join_Step(now, changed);
+
+	// The caret blinks, and the connection window's spinner turns.
+	if (now - LastTick >= 500) {
+		LastTick = now;
+		changed = true;
+	}
+	return(changed);
+}
+
+
+void CnCNetScreenClass::Discord_Join_Step(DWORD now, bool & changed)
+{
+	Discord_Pump();
+	CnCNetClientClass & client = *Client;
+	char const kind = Lan ? DiscordJoin::KIND_LAN : DiscordJoin::KIND_CNCNET;
+	bool const invites = Settings.DiscordStatus && Settings.DiscordInvites && Discord_Available;
+
+	// A room others can join shows as a Discord party.
+	bool const inroom = client.Room == ROOM_IN || client.Room == ROOM_STARTING;
+	if (client.Room == ROOM_NONE) DiscordGuest = false;
+	std::string party;
+	if (invites && inroom) {
+		int const size = std::max(1, client.Human_Count());
+		if (client.Host && client.HasDiscordToken) {
+			bool const joinable = client.Room == ROOM_IN;
+			party = "H" + std::to_string(size) + "/" + std::to_string(client.RoomMax) + (joinable ? "j" : "c");
+			if (party != DiscordPartyShown) {
+				Discord_Set_Party(kind, client.DiscordToken, size, client.RoomMax, joinable);
+			}
+		} else if (!client.Host && DiscordGuest) {
+			party = "G" + std::to_string(size) + "/" + std::to_string(client.RoomMax);
+			if (party != DiscordPartyShown) {
+				Discord_Set_Party(kind, DiscordGuestToken, size, client.RoomMax, false);
+			}
+		}
+	}
+	if (party.empty() && !DiscordPartyShown.empty()) {
+		Discord_Clear_Party();
+	}
+	DiscordPartyShown = party;
+
+	// An invitation from Discord: nothing moves until the player has clicked.
+	DiscordJoin::JoinMachine & joiner = Discord_Joiner();
+	DiscordJoin::JoinStage const stage = joiner.Stage();
+	if (stage == DiscordJoin::JoinStage::Opening) {
+		joiner.Lobby_Ready(kind, client.State == CNC_ONLINE, client.Room != ROOM_NONE, GetTickCount64());
+	} else if (stage == DiscordJoin::JoinStage::Searching) {
+		std::string const channel = std::string(CHAT_CHANNEL) + "-game" + DiscordJoin::Channel_Digits(joiner.Token());
+		for (auto const & entry : client.Games) {
+			if (!entry.second.Other.empty() || _stricmp(entry.second.Channel.c_str(), channel.c_str()) != 0) continue;
+			std::string why;
+			bool const joinable = client.Game_Joinable(entry.second, why);
+			DiscordRoomName = entry.second.Room;
+			DiscordRoomKey = entry.first;
+			joiner.Room_Found(joinable, why, GetTickCount64());
+			changed = true;
+			break;
+		}
+	}
+	DiscordJoin::JoinStage const now_stage = joiner.Stage();
+	bool const shows = now_stage == DiscordJoin::JoinStage::Offer || now_stage == DiscordJoin::JoinStage::Refused ||
+		now_stage == DiscordJoin::JoinStage::Failed || now_stage == DiscordJoin::JoinStage::Ask;
+	if (shows && Overlay == OVERLAY_NONE) {
+		Overlay = OVERLAY_DISCORD;
+		changed = true;
+	} else if (!shows && Overlay == OVERLAY_DISCORD) {
+		Overlay = OVERLAY_NONE;
+		changed = true;
+	}
+	(void)now;
+}
+
+
+void CnCNetScreenClass::Render_Discord_Requests(ShellCanvasClass & canvas)
+{
+	if (!DiscordPartyShown.empty()) {
+		canvas.Text(SHELL_MARGIN + 940.0f, SHELL_FOOT_Y + 44.0f, "FRIENDS CAN JOIN FROM DISCORD", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
+	}
+	DiscordJoin::RequestBook::RequestType request;
+	if (!Discord_Requests().Front(request)) return;
+	std::string name;
+	for (char c : request.Name) name.push_back((unsigned char)c >= 0x80 ? '?' : c);
+	float tw = 1800.0f;
+	float tx = (SHELL_DESIGN_WIDTH - tw) / 2.0f;
+	float ty = 230.0f;
+	canvas.Fill(tx, ty, tw, 130.0f, SHELL_PANEL2);
+	canvas.Frame(tx, ty, tw, 130.0f, 2.0f, SHELL_AMBER);
+	canvas.Fill(tx, ty, 12.0f, 130.0f, SHELL_AMBER);
+	std::string line = Fit(canvas, (name + " WANTS TO JOIN FROM DISCORD").c_str(), SHELL_FONT_BODY_BOLD, 30.0f, tw - 760.0f);
+	canvas.Text(tx + 50.0f, ty + 46.0f, line.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE);
+	Button(canvas, tx + tw - 700.0f, ty + 15.0f, 320.0f, 100.0f, "REFUSE", CH_DISCORD_REFUSE, 0, false);
+	Button(canvas, tx + tw - 360.0f, ty + 15.0f, 320.0f, 100.0f, "ACCEPT", CH_DISCORD_ALLOW, 0, true);
+}
+
+
+int CnCNetScreenClass::Poll(void)
+{
+	return(Client->Room == ROOM_LAUNCH ? 2 : -1);
+}
+
+
+std::string & CnCNetScreenClass::Field_Text(void)
+{
+	switch (Field) {
+		case FIELD_ROOM_NAME: return(CreateName);
+		case FIELD_ROOM_PASSWORD: return(CreatePassword);
+		case FIELD_JOIN_PASSWORD: return(JoinPassword);
+		case FIELD_NAME: return(NameEdit);
+		case FIELD_SEARCH: return(Search);
+		default: return(Chat);
+	}
+}
+
+
+void CnCNetScreenClass::Render(ShellCanvasClass & canvas)
+{
+	if (Client->Room == ROOM_NONE || Client->Room == ROOM_JOINING) {
+		Render_Lobby(canvas);
+	} else {
+		Render_Room(canvas);
+	}
+	if (Overlay != OVERLAY_NONE) {
+		Render_Overlay(canvas);
+	} else if (Client->Room == ROOM_IN && Client->Host) {
+		Render_Discord_Requests(canvas);
+	}
+
+	// A private message or invitation, shown for a few seconds over the top of the screen.
+	if (Client->ToastAt != 0 && GetTickCount() - Client->ToastAt < 6000) {
+		float tw = 1800.0f;
+		float tx = (SHELL_DESIGN_WIDTH - tw) / 2.0f;
+		float ty = 110.0f;
+		canvas.Fill(tx, ty, tw, 100.0f, SHELL_PANEL2);
+		canvas.Frame(tx, ty, tw, 100.0f, 2.0f, SHELL_AMBER);
+		canvas.Fill(tx, ty, 12.0f, 100.0f, SHELL_AMBER);
+		Icon(canvas, SHELL_ICON_PERSON, tx + 60.0f, ty + 50.0f, 18.0f, SHELL_AMBER);
+		Marquee(canvas, tx + 100.0f, ty + 32.0f, tw - 140.0f, Client->Toast.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE);
+	}
+}
+
+
+void CnCNetScreenClass::Render_Chat(ShellCanvasClass & canvas, float x, float y, float w, float h, std::deque<CnCNetLineType> const & log, char const * title)
+{
+	Panel(canvas, x, y, w, h);
+	float top = Panel_Head(canvas, x, y, w, "MSG", title, SHELL_GREEN);
+	float inputh = 84.0f;
+	float inputy = y + h - 24.0f - inputh;
+	float lineh = 44.0f;
+	int fit = std::max(1, (int)((inputy - 24.0f - (top + 20.0f)) / lineh));
+	std::vector<std::pair<unsigned, std::string>> lines;
+	for (auto it = log.rbegin(); it != log.rend() && (int)lines.size() < fit; ++it) {
+		std::vector<std::string> wrapped = Shell_Wrap(canvas, it->Text.c_str(), SHELL_FONT_BODY, 28.0f, w - 80.0f);
+		for (auto line = wrapped.rbegin(); line != wrapped.rend() && (int)lines.size() < fit; ++line) {
+			lines.push_back({it->Color, *line});
+		}
+	}
+	float ly = inputy - 24.0f - lineh;
+	for (auto const & line : lines) {
+		canvas.Text(x + 40.0f, ly, line.second.c_str(), SHELL_FONT_BODY, 28.0f, line.first);
+		ly -= lineh;
+	}
+	bool online = Client->State == CNC_ONLINE;
+	bool active = online && Field == FIELD_CHAT && Overlay == OVERLAY_NONE;
+	canvas.Fill(x + 24.0f, inputy, w - 48.0f, inputh, SHELL_PANEL2);
+	canvas.Frame(x + 24.0f, inputy, w - 48.0f, inputh, 2.0f, active ? SHELL_GREEN : SHELL_RULE);
+	if (Chat.empty()) {
+		canvas.Text(x + 52.0f, inputy + 24.0f, online ? "TYPE TO CHAT " SHELL_DOT " ENTER SENDS" : "CHAT OPENS ONCE CONNECTED", SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.14f);
+	}
+	std::string shown = Fit(canvas, Chat.c_str(), SHELL_FONT_BODY, 28.0f, w - 140.0f);
+	float tw = canvas.Text(x + 52.0f, inputy + 22.0f, shown.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_WHITE);
+	if (active && (GetTickCount() / 500) % 2 == 0) {
+		canvas.Fill(x + 56.0f + tw, inputy + 18.0f, 3.0f, inputh - 36.0f, SHELL_GREEN);
+	}
+	Hit(x + 24.0f, inputy, w - 48.0f, inputh, CH_CHAT, 0);
+}
+
+
+void CnCNetScreenClass::Render_Lobby(ShellCanvasClass & canvas)
+{
+	CnCNetClientClass const & client = *Client;
+	unsigned statecolor = client.State == CNC_ONLINE ? SHELL_GREEN : (client.State == CNC_FAILED ? SHELL_RED : SHELL_AMBER);
+	int stateicon = client.State == CNC_ONLINE ? SHELL_ICON_ONLINE : (client.State == CNC_FAILED || client.State == CNC_IDLE ? SHELL_ICON_OFFLINE : SHELL_ICON_BUSY);
+	if (client.State == CNC_IDLE) statecolor = SHELL_MUTED;
+	std::string linkvalue = client.Status;
+	if (client.Room == ROOM_JOINING) {
+		linkvalue = "JOINING";
+		stateicon = SHELL_ICON_BUSY;
+		statecolor = SHELL_AMBER;
+	}
+	std::vector<ShellTileType> tiles = {
+		{Lan ? "ON NETWORK" : "IN LOBBY", std::to_string(client.Users.size()), SHELL_WHITE, SHELL_BLACK},
+		{"OPEN GAMES", std::to_string(client.Games.size()), SHELL_WHITE, SHELL_BLACK},
+		{Lan ? "LAN" : "CNCNET", linkvalue, statecolor, SHELL_BLACK, stateicon, CH_STATUS},
+	};
+	if (Lan) {
+		Header(canvas, "LAN", "LAN 01 " SHELL_DOT " GAMES ON YOUR NETWORK", tiles);
+	} else {
+		Header(canvas, "CNCNET", "CNC 01 " SHELL_DOT " TIBERIAN SUN ONLINE", tiles);
+	}
+
+	float top = SHELL_BODY_Y;
+	float height = SHELL_FOOT_Y - 40.0f - top;
+
+	// Games, thinned out and put in order as the player asked.
+	std::vector<CnCNetGameType const *> games;
+	int total = 0;
+	Build_Games(games, total);
+
+	float gx = SHELL_MARGIN;
+	float gw = 1440.0f;
+	Panel(canvas, gx, top, gw, height);
+	float y = Panel_Head(canvas, gx, top, gw, "GMS", "OPEN GAMES", SHELL_AMBER) + 12.0f;
+	y = Render_Game_Filters(canvas, gx, y, gw, (int)games.size(), total);
+
+	float rowh = 104.0f;
+	float listh = top + height - 12.0f - y;
+	GameRows = std::max(1, (int)(listh / rowh));
+
+	// The selected game stays where it is on the screen when the list around it changes order.
+	int at = -1;
+	for (int index = 0; index < (int)games.size(); index++) {
+		if (games[index]->Host == Selected) at = index;
+	}
+	if (at >= 0 && SelectedRow >= 0 && at != SelectedRow && SelectedRow >= GameScroll && SelectedRow < GameScroll + GameRows) {
+		GameScroll += at - SelectedRow;
+	}
+	SelectedRow = at;
+
+	// A game the list no longer holds, gone or filtered out as it filled up, is not kept selected.
+	if (at < 0 && !Selected.empty()) Selected.clear();
+	GameScroll = std::clamp(GameScroll, 0, std::max(0, (int)games.size() - GameRows));
+	Hit(gx, y, gw, listh, CH_GAME_LIST, 0);
+
+	if (games.empty()) {
+		if (total > 0) {
+			// Games are open, but the filters hide every one of them.
+			std::string note = std::to_string(total) + (total == 1 ? " GAME IS OPEN, BUT THE FILTERS HIDE IT" : " GAMES ARE OPEN, BUT THE FILTERS HIDE THEM ALL");
+			canvas.Text(gx + gw / 2.0f, y + 60.0f, note.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
+			float cw = canvas.Measure("CLEAR FILTERS", SHELL_FONT_MONO, 20.0f, 0.12f) + 48.0f;
+			float chipx = gx + (gw - cw) / 2.0f;
+			Filter_Chip(canvas, chipx, y + 116.0f, 56.0f, "CLEAR FILTERS", false, CH_GAME_CLEAR, 1);
+		} else {
+			char const * note = client.State == CNC_ONLINE ? (Lan ? "NO GAMES ON YOUR NETWORK YET" : "NO GAMES OPEN RIGHT NOW") : "WAITING FOR THE LOBBY";
+			canvas.Text(gx + gw / 2.0f, y + 60.0f, note, SHELL_FONT_MONO, 22.0f, SHELL_RULE2, SHELL_ALIGN_CENTER, 0.14f);
+		}
+	}
+
+	float colx[GSORT_COUNT];
+	float colw[GSORT_COUNT];
+	Game_Columns(gx, gw, colx, colw);
+	for (int row = 0; row < GameRows && GameScroll + row < (int)games.size(); row++) {
+		CnCNetGameType const * game = games[GameScroll + row];
+		bool ours = game->Version == Game_Version() && game->Other.empty();
+		bool selected = game->Host == Selected;
+		int key = (int)std::hash<std::string>()(game->Host) & 0x7FFFFFFF;
+		bool hover = Is_Hover(CH_GAME, key);
+		if (selected || hover) {
+			canvas.Fill(gx + 12.0f, y, gw - 24.0f, rowh - 8.0f, selected ? SHELL_WHITE : SHELL_PANEL2);
+		}
+		unsigned ink = selected ? SHELL_BLACK : (ours ? SHELL_WHITE : SHELL_MUTED);
+		unsigned sub = selected ? SHELL_RULE : SHELL_MUTED;
+
+		// The name, with a padlock before it if the game wants a password.
+		float namex = colx[GSORT_NAME];
+		float namew = colw[GSORT_NAME];
+		if (game->Password) {
+			Icon(canvas, SHELL_ICON_LOCK, namex + 12.0f, y + 32.0f, 13.0f, selected ? SHELL_BLACK : SHELL_AMBER);
+			namex += 36.0f;
+			namew -= 36.0f;
+		}
+		if (selected) {
+			Marquee(canvas, namex, y + 14.0f, namew, game->Room.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, ink);
+		} else {
+			std::string room = Fit(canvas, game->Room.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, namew);
+			canvas.Text(namex, y + 14.0f, room.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, ink);
+		}
+
+		// The host, picked out if a friend.
+		bool mate = Settings.Is_Friend(game->Host);
+		std::string host = Fit(canvas, game->Host.c_str(), SHELL_FONT_BODY, 26.0f, colw[GSORT_HOST]);
+		canvas.Text(colx[GSORT_HOST], y + 17.0f, host.c_str(), SHELL_FONT_BODY, 26.0f, selected ? SHELL_BLACK : (mate ? SHELL_AMBER : (ours ? SHELL_SOFT : SHELL_MUTED)));
+
+		std::string map = Fit(canvas, game->Map.empty() ? "No map" : game->Map.c_str(), SHELL_FONT_BODY, 26.0f, colw[GSORT_MAP]);
+		canvas.Text(colx[GSORT_MAP], y + 17.0f, map.c_str(), SHELL_FONT_BODY, 26.0f, selected ? SHELL_BLACK : (ours ? SHELL_SOFT : SHELL_MUTED));
+
+		char count[32];
+		snprintf(count, sizeof(count), "%d/%d", (int)game->Players.size(), game->MaxPlayers);
+		canvas.Text(colx[GSORT_PLAYERS] + colw[GSORT_PLAYERS], y + 16.0f, count, SHELL_FONT_MONO, 26.0f, ink, SHELL_ALIGN_RIGHT);
+
+		if (!Lan) {
+			int ping = Game_Ping(*game);
+			std::string text = ping >= 0 ? std::to_string(ping) + " MS" : std::string(SHELL_EN_DASH);
+			unsigned pingink = selected ? SHELL_BLACK : (ping < 0 ? SHELL_MUTED : (ping < 80 ? SHELL_GREEN : (ping < 160 ? SHELL_AMBER : SHELL_RED)));
+			canvas.Text(colx[GSORT_PING] + colw[GSORT_PING], y + 19.0f, text.c_str(), SHELL_FONT_MONO, 22.0f, pingink, SHELL_ALIGN_RIGHT);
+		}
+
+		// Underneath: the mode on the left, and what kind of game it is on the right.
+		std::string flags = ours ? "TSDEF " : "OTHER VERSION ";
+		if (!game->Other.empty()) {
+			flags = Shell_Upper(game->Other.c_str()) + " ";
+		}
+		if ((int)game->Players.size() >= game->MaxPlayers) flags += "FULL ";
+		else if (game->Locked) flags += "LOCKED ";
+		if (game->Loaded) flags += "SAVED ";
+		if (game->Ladder) flags += "LADDER ";
+		float flagw = canvas.Text(gx + gw - 40.0f, y + 62.0f, flags.c_str(), SHELL_FONT_MONO, 18.0f, selected ? SHELL_BLACK : (ours ? SHELL_GREEN : SHELL_AMBER), SHELL_ALIGN_RIGHT, 0.12f);
+		if (!game->Mode.empty()) {
+			std::string mode = Fit(canvas, Shell_Upper(game->Mode.c_str()).c_str(), SHELL_FONT_MONO, 20.0f, gw - 120.0f - flagw, 0.1f);
+			canvas.Text(colx[GSORT_NAME], y + 60.0f, mode.c_str(), SHELL_FONT_MONO, 20.0f, sub, SHELL_ALIGN_LEFT, 0.1f);
+		}
+		Hit(gx + 12.0f, y, gw - 24.0f, rowh - 8.0f, CH_GAME, key);
+		y += rowh;
+	}
+
+	// A marker down the side shows where in a long list the rows on show are.
+	if ((int)games.size() > GameRows) {
+		float tracky = top + height - 12.0f - listh;
+		float barh = std::max(40.0f, listh * GameRows / (float)games.size());
+		float bary = tracky + (listh - barh) * GameScroll / (float)std::max(1, (int)games.size() - GameRows);
+		canvas.Fill(gx + gw - 10.0f, bary, 4.0f, barh, SHELL_RULE2);
+	}
+
+	float cx = gx + gw + 24.0f;
+	float cw = 1440.0f;
+	Render_Chat(canvas, cx, top, cw, height, client.Log, Lan ? "NETWORK CHAT" : "");
+	if (!Lan) {
+		// The chat lobby on show, switched with the arrows as the CnCNet client's channel box
+		// switches it. Other lobbies with something new are counted beside it; clicking the
+		// count goes to the next of them.
+		float codewidth = canvas.Measure("MSG", SHELL_FONT_MONO, 22.0f, 0.16f) + 48.0f;
+		int unread = client.Unread_Count();
+		float badgew = unread > 0 ? 200.0f : 0.0f;
+		float sx = cx + codewidth + 12.0f;
+		float sw = cw - codewidth - 24.0f - (badgew > 0.0f ? badgew + 12.0f : 0.0f);
+		CnCNetLobbyLogic::ChatLobbyInfoType const & lobby = CHAT_LOBBIES[client.Lobby];
+		std::string label = std::string(lobby.Name) + "  " SHELL_DOT "  " + lobby.Channel;
+		std::string const suffix = client.Lobby_Cycler_Suffix(GetTickCount());
+		if (!suffix.empty()) label += "  " SHELL_DOT "  " + suffix;
+		Cycler(canvas, sx, top + 6.0f, sw, 56.0f, label.c_str(), CH_LOBBY, 0);
+		if (unread > 0) {
+			float bx = cx + cw - 12.0f - badgew;
+			bool hover = Is_Hover(CH_LOBBY_UNREAD, 0);
+			canvas.Fill(bx, top + 6.0f, badgew, 56.0f, hover ? SHELL_WHITE : SHELL_AMBER);
+			std::string note = std::to_string(unread) + " NEW";
+			canvas.Text(bx + badgew / 2.0f, top + 22.0f, note.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.14f);
+			Hit(bx, top + 6.0f, badgew, 56.0f, CH_LOBBY_UNREAD, 0);
+		}
+	}
+
+	float px = cx + cw + 24.0f;
+	float pw = SHELL_MARGIN + SHELL_CONTENT_W - px;
+	Panel(canvas, px, top, pw, height);
+	auto found = client.Games.find(Selected);
+	bool can_join = false;
+	if (found != client.Games.end()) {
+		CnCNetGameType const & game = found->second;
+		std::string why;
+		can_join = client.Game_Joinable(game, why);
+		float py = Panel_Head(canvas, px, top, pw, "GME", "GAME", SHELL_BLUE) + 24.0f;
+		for (std::string const & line : Shell_Wrap(canvas, game.Room.c_str(), SHELL_FONT_DISPLAY, 30.0f, pw - 64.0f)) {
+			canvas.Text(px + 32.0f, py, line.c_str(), SHELL_FONT_DISPLAY, 30.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
+			py += 46.0f;
+		}
+		py += 16.0f;
+		struct {char const * Label; std::string Value;} const facts[] = {
+			{"HOST", game.Host},
+			{"MAP", game.Map},
+			{"MODE", game.Mode},
+			{"VERSION", game.Version},
+		};
+		for (auto const & fact : facts) {
+			canvas.Text(px + 32.0f, py, fact.Label, SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+			Marquee(canvas, px + 32.0f, py + 26.0f, pw - 64.0f, fact.Value.c_str(), SHELL_FONT_BODY, 26.0f, SHELL_SOFT);
+			py += 78.0f;
+		}
+		canvas.Text(px + 32.0f, py, "PLAYERS", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		py += 34.0f;
+		for (std::string const & player : game.Players) {
+			if (py + 40.0f > top + height - 80.0f) break;
+			canvas.Text(px + 32.0f, py, player.c_str(), SHELL_FONT_BODY, 26.0f, SHELL_WHITE);
+			py += 40.0f;
+		}
+		if (!can_join) {
+			Icon(canvas, SHELL_ICON_WARNING, px + 46.0f, top + height - 48.0f, 14.0f, SHELL_AMBER);
+			Marquee(canvas, px + 76.0f, top + height - 60.0f, pw - 108.0f, why.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_AMBER, 0.12f);
+		}
+	} else {
+		std::string heading = std::string(Lan ? "ON THIS NETWORK" : (client.Lobby == 0 ? "IN THE LOBBY" : "IN THIS CHAT")) + "  " SHELL_DOT "  " + std::to_string(client.Users.size());
+		float py = Panel_Head(canvas, px, top, pw, "USR", heading.c_str(), SHELL_BLUE) + 20.0f;
+
+		// Staff first, then players on this build, then everyone else, as the CnCNet client
+		// sorts its list.
+		std::vector<std::pair<std::string, ChatUserType>> users(client.Users.begin(), client.Users.end());
+		std::stable_sort(users.begin(), users.end(), [](auto const & a, auto const & b) {
+			if (a.second.Admin != b.second.Admin) return(a.second.Admin);
+			bool fa = Settings.Is_Friend(a.first);
+			bool fb = Settings.Is_Friend(b.first);
+			if (fa != fb) return(fa);
+			if (a.second.OurBuild != b.second.OurBuild) return(a.second.OurBuild);
+			return(_stricmp(a.first.c_str(), b.first.c_str()) < 0);
+		});
+		for (auto const & entry : users) {
+			if (py + 46.0f > top + height - 12.0f) break;
+			ChatUserType const & user = entry.second;
+			bool me = Same_Nick(entry.first, client.Nick);
+			int icon = user.Admin ? SHELL_ICON_SHIELD : (Settings.Is_Friend(entry.first) ? SHELL_ICON_HOST : SHELL_ICON_PERSON);
+			unsigned ink = user.Admin ? SHELL_AMBER : (me ? SHELL_GREEN : (user.OurBuild ? SHELL_WHITE : SHELL_SOFT));
+			if (user.Away) ink = SHELL_MUTED;
+			if (!me && Is_Hover(CH_USER, (int)(std::hash<std::string>()(entry.first) & 0x7FFFFFFF))) {
+				canvas.Fill(px + 12.0f, py - 4.0f, pw - 24.0f, 44.0f, SHELL_PANEL2);
+			}
+			Icon(canvas, icon, px + 46.0f, py + 17.0f, 13.0f, ink);
+			char const * role = user.Admin ? "ADMIN" : (user.Away ? "AWAY" : (user.OurBuild ? "TSDEF" : (user.Voice ? "VOICE" : "")));
+			float rolew = *role != '\0' ? canvas.Measure(role, SHELL_FONT_MONO, 16.0f, 0.12f) + 16.0f : 0.0f;
+			std::string name = Fit(canvas, entry.first.c_str(), SHELL_FONT_BODY, 26.0f, pw - 112.0f - rolew);
+			canvas.Text(px + 72.0f, py, name.c_str(), SHELL_FONT_BODY, 26.0f, ink);
+			if (*role != '\0') {
+				canvas.Text(px + pw - 32.0f, py + 6.0f, role, SHELL_FONT_MONO, 16.0f, user.Admin ? SHELL_AMBER : (user.OurBuild ? SHELL_GREEN : SHELL_MUTED), SHELL_ALIGN_RIGHT, 0.12f);
+			}
+			if (!me) {
+				Hit(px + 12.0f, py - 4.0f, pw - 24.0f, 44.0f, CH_USER, (int)(std::hash<std::string>()(entry.first) & 0x7FFFFFFF));
+			}
+			py += 46.0f;
+		}
+	}
+
+	Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, "MAIN MENU", CH_BACK, 0, false);
+	float bx = SHELL_MARGIN + 464.0f;
+
+	// The player's name, shown as everybody else sees it, and changed by clicking it.
+	{
+		float nw = 620.0f;
+		bool hover = Is_Hover(CH_NAME, 0);
+		canvas.Fill(bx, SHELL_FOOT_Y, nw, SHELL_FOOT_H, hover ? SHELL_PANEL2 : SHELL_PANEL);
+		canvas.Frame(bx, SHELL_FOOT_Y, nw, SHELL_FOOT_H, 2.0f, hover ? SHELL_SOFT : SHELL_RULE);
+		canvas.Text(bx + 28.0f, SHELL_FOOT_Y + 18.0f, "YOUR NAME", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		Marquee(canvas, bx + 28.0f, SHELL_FOOT_Y + 50.0f, nw - 110.0f, client.Nick.c_str(), SHELL_FONT_BODY_BOLD, 32.0f, SHELL_WHITE);
+		Icon(canvas, SHELL_ICON_EDIT, bx + nw - 46.0f, SHELL_FOOT_Y + SHELL_FOOT_H / 2.0f, 16.0f, hover ? SHELL_WHITE : SHELL_MUTED);
+		Hit(bx, SHELL_FOOT_Y, nw, SHELL_FOOT_H, CH_NAME, 0);
+		bx += nw + 24.0f;
+	}
+
+	Button(canvas, bx, SHELL_FOOT_Y, 400.0f, SHELL_FOOT_H, "SETTINGS", CH_SETTINGS, 0, false);
+	bx += 424.0f;
+	if (client.State == CNC_FAILED || client.State == CNC_IDLE) {
+		Button(canvas, bx, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, Lan ? "RETRY" : "CONNECT", CH_RETRY, 0, false);
+		bx += 464.0f;
+	}
+	float right = SHELL_MARGIN + SHELL_CONTENT_W;
+	Button(canvas, right - 480.0f, SHELL_FOOT_Y, 480.0f, SHELL_FOOT_H, client.Room == ROOM_JOINING ? "JOINING" SHELL_ELLIPSIS : "JOIN", CH_JOIN, 0, true, can_join);
+	Button(canvas, right - 984.0f, SHELL_FOOT_Y, 480.0f, SHELL_FOOT_H, "HOST GAME", CH_HOST, 0, false, client.State == CNC_ONLINE && client.Room == ROOM_NONE);
+}
+
+
+/*
+**	Is one piece of text inside another, whatever the case of either?
+*/
+static bool Text_Holds(std::string const & text, std::string const & part)
+{
+	if (part.empty()) return(true);
+	auto found = std::search(text.begin(), text.end(), part.begin(), part.end(), [](char a, char b) {
+		return(toupper((unsigned char)a) == toupper((unsigned char)b));
+	});
+	return(found != text.end());
+}
+
+
+/*
+**	The sources the game list can be narrowed to: everything, this game's own rooms, and each
+**	of the other games whose rooms the player has asked to see.
+*/
+std::vector<std::string> CnCNetScreenClass::Game_Sources(void) const
+{
+	std::vector<std::string> sources;
+	sources.push_back(std::string());
+	if (Lan) return(sources);
+	for (CnCNetOtherGameType const & other : CnCNet_Other_Games()) {
+		if (!Settings.Shows_Game(other.Code)) continue;
+		if (sources.size() == 1) sources.push_back("ts");
+		sources.push_back(other.Code);
+	}
+	return(sources);
+}
+
+
+/*
+**	The source the list is narrowed to right now. A remembered source that is no longer on
+**	offer, its game being switched off since, counts as none.
+*/
+std::string CnCNetScreenClass::Game_Source(void) const
+{
+	std::vector<std::string> sources = Game_Sources();
+	if (std::find(sources.begin(), sources.end(), Settings.GameSource) == sources.end()) {
+		return(std::string());
+	}
+	return(Settings.GameSource);
+}
+
+
+bool CnCNetScreenClass::Filters_Active(void) const
+{
+	if (!Search.empty() || !Game_Source().empty()) return(true);
+	for (int filter = 0; filter < GFILTER_COUNT; filter++) {
+		if (Settings.*(GameFilterValue[filter])) return(true);
+	}
+	return(false);
+}
+
+
+void CnCNetScreenClass::Clear_Filters(void)
+{
+	Search.clear();
+	Settings.GameSource.clear();
+	for (int filter = 0; filter < GFILTER_COUNT; filter++) {
+		Settings.*(GameFilterValue[filter]) = false;
+	}
+	if (Field == FIELD_SEARCH) Field = FIELD_CHAT;
+}
+
+
+/*
+**	After the player changes a filter the list starts from its top, and a selected game the
+**	filters now hide is let go, so that JOIN never acts on a game that is not on show.
+*/
+void CnCNetScreenClass::Filters_Changed(void)
+{
+	GameScroll = 0;
+	SelectedRow = -1;
+	if (Selected.empty()) return;
+
+	std::vector<CnCNetGameType const *> games;
+	int total = 0;
+	Build_Games(games, total);
+	for (CnCNetGameType const * game : games) {
+		if (game->Host == Selected) return;
+	}
+	Selected.clear();
+}
+
+
+/*
+**	The ping to the relay a game is played through, or -1 if it has not been measured.
+*/
+int CnCNetScreenClass::Game_Ping(CnCNetGameType const & game) const
+{
+	auto found = GamePings.find(game.Tunnel);
+	return(found != GamePings.end() ? found->second : -1);
+}
+
+
+/*
+**	Gathers the games the filters let through, in the order the player sorted them by. With no
+**	column picked, games that can be joined come first, the fullest of them at the top.
+*/
+void CnCNetScreenClass::Build_Games(std::vector<CnCNetGameType const *> & games, int & total)
+{
+	games.clear();
+	total = 0;
+
+	GamePings.clear();
+	if (!Lan) {
+		for (TunnelType const & tunnel : Client->Tunnel_List()) {
+			GamePings[tunnel.Key()] = tunnel.Ping;
+		}
+	}
+
+	std::string source = Game_Source();
+	for (auto const & entry : Client->Games) {
+		CnCNetGameType const & game = entry.second;
+		total++;
+		bool full = (int)game.Players.size() >= game.MaxPlayers;
+		if (Settings.OnlyThisVersion && (game.Version != Game_Version() || !game.Other.empty())) continue;
+		if (Settings.HidePassworded && game.Password) continue;
+		if (Settings.HideFull && full) continue;
+
+		// A full game is announced as locked too; only a game locked with seats left, or one
+		// loaded from a save, counts as locked here.
+		if (Settings.HideLocked && (game.Loaded || (game.Locked && !full))) continue;
+		if (Settings.FriendsGamesOnly) {
+			bool mate = Settings.Is_Friend(game.Host);
+			for (std::string const & player : game.Players) {
+				if (Settings.Is_Friend(player)) mate = true;
+			}
+			if (!mate) continue;
+		}
+		if (!source.empty() && (source == "ts" ? !game.Other.empty() : game.Other != source)) continue;
+		if (!Search.empty() && !Text_Holds(game.Room, Search) && !Text_Holds(game.Host, Search) && !Text_Holds(game.Map, Search)) continue;
+		games.push_back(&game);
+	}
+
+	// The local network has no ping column, so a ping sort kept from CnCNet means nothing there.
+	int column = (Lan && Settings.GameSort == GSORT_PING) ? -1 : Settings.GameSort;
+	bool down = Settings.GameSortDown;
+	auto open = [](CnCNetGameType const * game) {
+		return(game->Version == Game_Version() && game->Other.empty() && !game->Locked && !game->Loaded && (int)game->Players.size() < game->MaxPlayers);
+	};
+	std::sort(games.begin(), games.end(), [&](CnCNetGameType const * a, CnCNetGameType const * b) {
+		int order = 0;
+		switch (column) {
+			case GSORT_NAME:
+				order = _stricmp(a->Room.c_str(), b->Room.c_str());
+				break;
+			case GSORT_HOST:
+				order = _stricmp(a->Host.c_str(), b->Host.c_str());
+				break;
+			case GSORT_MAP:
+				order = _stricmp(a->Map.c_str(), b->Map.c_str());
+				break;
+			case GSORT_PLAYERS:
+				order = (int)a->Players.size() - (int)b->Players.size();
+				if (order == 0) order = a->MaxPlayers - b->MaxPlayers;
+				break;
+			case GSORT_PING: {
+				// A relay with no ping measured goes last whichever way the column runs.
+				int pa = Game_Ping(*a);
+				int pb = Game_Ping(*b);
+				if ((pa < 0) != (pb < 0)) return(pb < 0);
+				order = pa - pb;
+				break;
+			}
+			default: {
+				bool oa = open(a);
+				bool ob = open(b);
+				if (oa != ob) return(oa);
+				if (a->Players.size() != b->Players.size()) return(a->Players.size() > b->Players.size());
+				order = _stricmp(a->Room.c_str(), b->Room.c_str());
+				if (order != 0) return(order < 0);
+				return(a->Host < b->Host);
+			}
+		}
+		if (order != 0) return(down ? order > 0 : order < 0);
+
+		// Equal games keep one fixed order, so the list does not shuffle as it updates.
+		return(a->Host < b->Host);
+	});
+}
+
+
+/*
+**	Where the columns of the game list sit. The local network has no relays, so no ping column.
+*/
+void CnCNetScreenClass::Game_Columns(float x, float w, float * colx, float * colw) const
+{
+	float gap = 28.0f;
+	float left = x + 40.0f;
+	float right = x + w - 40.0f;
+	colw[GSORT_PING] = Lan ? 0.0f : 130.0f;
+	colx[GSORT_PING] = right - colw[GSORT_PING];
+	colw[GSORT_PLAYERS] = 150.0f;
+	colx[GSORT_PLAYERS] = colx[GSORT_PING] - (Lan ? 0.0f : gap) - colw[GSORT_PLAYERS];
+	float rest = colx[GSORT_PLAYERS] - gap - left - gap * 2.0f;
+	colw[GSORT_NAME] = rest * 0.42f;
+	colw[GSORT_HOST] = rest * 0.24f;
+	colw[GSORT_MAP] = rest * 0.34f;
+	colx[GSORT_NAME] = left;
+	colx[GSORT_HOST] = colx[GSORT_NAME] + colw[GSORT_NAME] + gap;
+	colx[GSORT_MAP] = colx[GSORT_HOST] + colw[GSORT_HOST] + gap;
+}
+
+
+/*
+**	A small labelled box that is either on or off. It moves x on past itself, ready for the
+**	next one.
+*/
+bool CnCNetScreenClass::Filter_Chip(ShellCanvasClass & canvas, float & x, float y, float h, char const * label, bool on, int id, int arg)
+{
+	float cw = canvas.Measure(label, SHELL_FONT_MONO, 20.0f, 0.12f) + 48.0f;
+	bool hover = Is_Hover(id, arg);
+	canvas.Fill(x, y, cw, h, on ? SHELL_WHITE : (hover ? SHELL_PANEL2 : SHELL_BLACK));
+	canvas.Frame(x, y, cw, h, 2.0f, on || hover ? SHELL_WHITE : SHELL_RULE);
+	canvas.Text(x + cw / 2.0f, y + h / 2.0f - 12.0f, label, SHELL_FONT_MONO, 20.0f, on ? SHELL_BLACK : (hover ? SHELL_WHITE : SHELL_SOFT), SHELL_ALIGN_CENTER, 0.12f);
+	Hit(x, y, cw, h, id, arg);
+	x += cw + 10.0f;
+	return(hover);
+}
+
+
+/*
+**	The controls over the game list: the search box and the count, the filters, and the column
+**	headings that sort it. Returns where the list itself starts.
+*/
+float CnCNetScreenClass::Render_Game_Filters(ShellCanvasClass & canvas, float x, float y, float w, int shown, int total)
+{
+	bool filtered = Filters_Active();
+
+	// The search box. A click puts the keyboard in it; Escape, Enter or a click on the chat
+	// line takes the keyboard back to the chat.
+	float sx = x + 24.0f;
+	float sw = 640.0f;
+	float sh = 60.0f;
+	bool active = Field == FIELD_SEARCH && Overlay == OVERLAY_NONE;
+	bool over = Is_Hover(CH_GAME_SEARCH, 0);
+	canvas.Fill(sx, y, sw, sh, SHELL_PANEL2);
+	canvas.Frame(sx, y, sw, sh, 2.0f, active ? SHELL_GREEN : (over ? SHELL_SOFT : SHELL_RULE));
+	if (Search.empty()) {
+		canvas.Text(sx + 24.0f, y + 20.0f, active ? "NAME, HOST OR MAP" : "SEARCH GAMES", SHELL_FONT_MONO, 20.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.14f);
+	}
+	std::string typed = Fit(canvas, Search.c_str(), SHELL_FONT_BODY, 26.0f, sw - 120.0f);
+	float tw = canvas.Text(sx + 24.0f, y + 13.0f, typed.c_str(), SHELL_FONT_BODY, 26.0f, SHELL_WHITE);
+	if (active && (GetTickCount() / 500) % 2 == 0) {
+		canvas.Fill(sx + 28.0f + tw, y + 12.0f, 3.0f, sh - 24.0f, SHELL_GREEN);
+	}
+	Hit(sx, y, sw, sh, CH_GAME_SEARCH, 0);
+	if (!Search.empty()) {
+		// A cross at the end of the box empties it.
+		bool crossover = Is_Hover(CH_GAME_SEARCH_CLEAR, 0);
+		float cx = sx + sw - 32.0f;
+		float cy = y + sh / 2.0f;
+		unsigned crossink = crossover ? SHELL_WHITE : SHELL_MUTED;
+		float line1[] = {cx - 9.0f, cy - 9.0f, cx + 9.0f, cy + 9.0f};
+		float line2[] = {cx - 9.0f, cy + 9.0f, cx + 9.0f, cy - 9.0f};
+		canvas.Polyline(line1, 2, 3.0f, crossink);
+		canvas.Polyline(line2, 2, 3.0f, crossink);
+		Hit(sx + sw - 64.0f, y, 64.0f, sh, CH_GAME_SEARCH_CLEAR, 0);
+	}
+
+	// How many of the open games are on show.
+	char count[48];
+	if (filtered || shown != total) {
+		snprintf(count, sizeof(count), "%d OF %d GAME%s", shown, total, total == 1 ? "" : "S");
+	} else {
+		snprintf(count, sizeof(count), "%d GAME%s", total, total == 1 ? "" : "S");
+	}
+	canvas.Text(sx + sw + 28.0f, y + 20.0f, count, SHELL_FONT_MONO, 20.0f, shown != total ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+	if (filtered) {
+		float cw = canvas.Measure("CLEAR FILTERS", SHELL_FONT_MONO, 20.0f, 0.12f) + 48.0f;
+		float chipx = x + w - 24.0f - cw;
+		Filter_Chip(canvas, chipx, y, sh, "CLEAR FILTERS", false, CH_GAME_CLEAR, 0);
+	}
+	y += sh + 10.0f;
+
+	// The filters, and beside them which game's rooms to list where others are listed too.
+	float chiph = 52.0f;
+	float chipx = x + 24.0f;
+	for (int filter = 0; filter < GFILTER_COUNT; filter++) {
+		Filter_Chip(canvas, chipx, y, chiph, GameFilterName[filter], Settings.*(GameFilterValue[filter]), CH_GAME_FILTER, filter);
+	}
+	std::vector<std::string> sources = Game_Sources();
+	float sourcew = x + w - 24.0f - chipx - 6.0f;
+	if (sources.size() > 1 && sourcew >= 320.0f) {
+		std::string source = Game_Source();
+		std::string label = "ALL GAMES";
+		if (source == "ts") {
+			label = "TIBERIAN SUN";
+		} else if (!source.empty()) {
+			label = Shell_Upper(source.c_str());
+			for (CnCNetOtherGameType const & other : CnCNet_Other_Games()) {
+				if (source == other.Code) label = Shell_Upper(other.Name);
+			}
+		}
+		Cycler(canvas, chipx + 6.0f, y, sourcew, chiph, label.c_str(), CH_GAME_SOURCE, 0);
+	}
+	y += chiph + 12.0f;
+
+	// The column headings: a click sorts by the column, another turns the order round, and a
+	// third goes back to joinable games first.
+	canvas.Fill(x + 12.0f, y, w - 24.0f, 2.0f, SHELL_RULE);
+	float headh = 48.0f;
+	float colx[GSORT_COUNT];
+	float colw[GSORT_COUNT];
+	Game_Columns(x, w, colx, colw);
+	for (int column = 0; column < GSORT_COUNT; column++) {
+		if (colw[column] <= 0.0f) continue;
+		bool chosen = Settings.GameSort == column;
+		bool hover = Is_Hover(CH_GAME_SORT, column);
+		bool rightward = column == GSORT_PLAYERS || column == GSORT_PING;
+		unsigned ink = chosen ? SHELL_WHITE : (hover ? SHELL_SOFT : SHELL_MUTED);
+		float labelw = canvas.Measure(GameSortName[column], SHELL_FONT_MONO, 18.0f, 0.14f);
+		float labelx = rightward ? colx[column] + colw[column] - labelw : colx[column];
+		canvas.Text(labelx, y + 16.0f, GameSortName[column], SHELL_FONT_MONO, 18.0f, ink, SHELL_ALIGN_LEFT, 0.14f);
+		if (chosen) {
+			// An arrowhead beside the heading points the way the column runs.
+			float ax = rightward ? labelx - 22.0f : labelx + labelw + 20.0f;
+			float ay = y + 25.0f;
+			float tip = Settings.GameSortDown ? 6.0f : -6.0f;
+			float arrow[] = {ax - 8.0f, ay - tip, ax, ay + tip, ax + 8.0f, ay - tip};
+			canvas.Polyline(arrow, 3, 3.0f, SHELL_GREEN);
+		}
+		Hit(colx[column] - 12.0f, y + 2.0f, colw[column] + 24.0f, headh, CH_GAME_SORT, column);
+	}
+	y += headh + 2.0f;
+	canvas.Fill(x + 12.0f, y, w - 24.0f, 2.0f, SHELL_RULE);
+	return(y + 10.0f);
+}
+
+
+void CnCNetScreenClass::Refresh_Preview(void)
+{
+	if (PreviewMap == Client->MapIndex && PreviewMode == Client->Mode) return;
+	PreviewMap = Client->MapIndex;
+	PreviewMode = Client->Mode;
+	PreviewPixels.clear();
+	PreviewWidth = PreviewHeight = 0;
+	for (MapPreviewClass::WaypointMarker & start : Starts) start.Valid = false;
+	if (PreviewMap < 0 || PreviewMap >= Session.Scenarios.Count()) return;
+
+	MapPreviewClass preview;
+	char const * filename = Session.Scenarios[PreviewMap]->Get_Filename();
+	if (!ModeMaps::Read_Preview(preview, filename, Client->Mode)) {
+		preview.Read_INI_Preview(filename);
+	}
+	memcpy(Starts, preview.Waypoints, sizeof(Starts));
+	XSurface * surface = preview.Get_Preview_Surface();
+	if (surface == nullptr || surface->Bytes_Per_Pixel() != 2 || surface->Get_Width() <= 0 || surface->Get_Height() <= 0) return;
+	uint8_t const * base = (uint8_t const *)surface->Lock();
+	if (base == nullptr) return;
+	PreviewWidth = surface->Get_Width();
+	PreviewHeight = surface->Get_Height();
+	PreviewPixels.assign((size_t)PreviewWidth * PreviewHeight, 0xFF000000u);
+	bool is565 = Shell_Surface_Is_565();
+	int stride = surface->Stride();
+	for (int y = 0; y < PreviewHeight; y++) {
+		uint16_t const * row = (uint16_t const *)(base + y * stride);
+		uint32_t * out = &PreviewPixels[(size_t)y * PreviewWidth];
+		for (int x = 0; x < PreviewWidth; x++) {
+			unsigned p = row[x];
+			unsigned r, g, b;
+			if (is565) {
+				r = (p >> 11) & 0x1F; g = (p >> 5) & 0x3F; b = p & 0x1F;
+				r = (r << 3) | (r >> 2); g = (g << 2) | (g >> 4); b = (b << 3) | (b >> 2);
+			} else {
+				r = (p >> 10) & 0x1F; g = (p >> 5) & 0x1F; b = p & 0x1F;
+				r = (r << 3) | (r >> 2); g = (g << 3) | (g >> 2); b = (b << 3) | (b >> 2);
+			}
+			out[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+		}
+	}
+	surface->Unlock();
+}
+
+
+void CnCNetScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, float y, float w, float h)
+{
+	Panel(canvas, x, y, w, h);
+	Refresh_Preview();
+	float infoh = 100.0f;
+	float ax = x + 24.0f;
+	float ay = y + 24.0f;
+	float aw = w - 48.0f;
+	float ah = h - infoh - 48.0f;
+	bool missing = Client->MapIndex < 0 && !Client->MapHash.empty();
+	if (!PreviewPixels.empty()) {
+		float scale = std::min(aw / PreviewWidth, ah / PreviewHeight);
+		float dw = PreviewWidth * scale;
+		float dh = PreviewHeight * scale;
+		float dx = ax + (aw - dw) / 2.0f;
+		float dy = ay + (ah - dh) / 2.0f;
+		canvas.Draw_Pixels(PreviewPixels.data(), PreviewWidth, PreviewHeight, dx, dy, dw, dh);
+		canvas.Frame(dx, dy, dw, dh, 2.0f, SHELL_RULE2);
+
+		// The start positions, each in the colour of the player who has claimed it. A click
+		// claims a free one for this player, or gives back the one they hold.
+		CnCNetClientClass const & client = *Client;
+		bool open = client.Room == ROOM_IN;
+		int me = client.My_Index();
+		for (int index = 0; index < MapPreviewClass::MAX_PREVIEW_WAYPOINTS; index++) {
+			if (!Starts[index].Valid) continue;
+			float wx = dx + Starts[index].NormX * dw;
+			float wy = dy + Starts[index].NormY * dh;
+			int holder = -1;
+			for (int seat = 0; seat < (int)client.Players.size(); seat++) {
+				if (client.Players[seat].Start == index + 1) holder = seat;
+			}
+			bool mine = holder >= 0 && holder == me;
+			bool pickable = open && me >= 0 && (holder < 0 || mine);
+			bool hover = pickable && Is_Hover(CH_START_PICK, index);
+			float r = 22.0f;
+			char label[8];
+			snprintf(label, sizeof(label), "%d", index + 1);
+			if (holder >= 0) {
+				RoomPlayerType const & player = client.Players[holder];
+				unsigned color = player.Color > 0 ? Shell_Colorref_To_RGB(PlayerColorTable[std::clamp(player.Color - 1, 0, 7)]) : SHELL_WHITE;
+				canvas.Fill(wx - r, wy - r, r * 2.0f, r * 2.0f, color);
+				canvas.Frame(wx - r - 3.0f, wy - r - 3.0f, r * 2.0f + 6.0f, r * 2.0f + 6.0f, 3.0f, mine ? SHELL_WHITE : SHELL_BLACK);
+				canvas.Text(wx, wy - 15.0f, label, SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_CENTER);
+				std::string name = player.AI ? std::string("AI") : player.Name;
+				name = Fit(canvas, name.c_str(), SHELL_FONT_MONO, 18.0f, 220.0f, 0.08f);
+				float tw = canvas.Measure(name.c_str(), SHELL_FONT_MONO, 18.0f, 0.08f) + 20.0f;
+				float tx = std::clamp(wx - tw / 2.0f, dx, dx + dw - tw);
+				float ty = wy + r + 8.0f > dy + dh - 34.0f ? wy - r - 42.0f : wy + r + 8.0f;
+				canvas.Fill(tx, ty, tw, 32.0f, SHELL_BLACK, 210);
+				canvas.Text(tx + 10.0f, ty + 6.0f, name.c_str(), SHELL_FONT_MONO, 18.0f, color, SHELL_ALIGN_LEFT, 0.08f);
+			} else {
+				canvas.Fill(wx - r, wy - r, r * 2.0f, r * 2.0f, hover ? SHELL_WHITE : SHELL_BLACK, hover ? 255 : 200);
+				canvas.Frame(wx - r, wy - r, r * 2.0f, r * 2.0f, 3.0f, SHELL_WHITE);
+				canvas.Text(wx, wy - 15.0f, label, SHELL_FONT_MONO, 22.0f, hover ? SHELL_BLACK : SHELL_WHITE, SHELL_ALIGN_CENTER);
+			}
+			if (pickable) {
+				Hit(wx - r - 8.0f, wy - r - 8.0f, r * 2.0f + 16.0f, r * 2.0f + 16.0f, CH_START_PICK, index);
+			}
+		}
+	} else {
+		canvas.Text(ax + aw / 2.0f, ay + ah / 2.0f - 20.0f, missing ? "YOU DO NOT HAVE THIS MAP" : "NO PREVIEW", SHELL_FONT_DISPLAY, 28.0f, missing ? SHELL_RED : SHELL_MUTED, SHELL_ALIGN_CENTER, 0.1f);
+	}
+	canvas.Fill(x, y + h - infoh, w, 2.0f, SHELL_RULE);
+	std::string name = Client->MapName.empty() ? std::string("NO MAP YET") : Fit(canvas, Shell_From_Ansi(Client->MapName.c_str()).c_str(), SHELL_FONT_DISPLAY, 28.0f, w - 64.0f, 0.06f);
+	canvas.Text(x + 32.0f, y + h - infoh + 34.0f, name.c_str(), SHELL_FONT_DISPLAY, 28.0f, Client->MapName.empty() ? SHELL_MUTED : SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
+}
+
+
+void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
+{
+	CnCNetClientClass const & client = *Client;
+	bool host = client.Host;
+	bool open = client.Room == ROOM_IN;
+	int ready = 0;
+	int humans = 0;
+	for (RoomPlayerType const & player : client.Players) {
+		if (player.AI) continue;
+		humans++;
+		if (player.Ready || player.Name == client.RoomHost) ready++;
+	}
+	char counts[16];
+	snprintf(counts, sizeof(counts), "%d / %d", ready, humans);
+	std::string tunnel = !client.TunnelKnown ? std::string("FINDING") : (client.Tunnel.Name.empty() ? client.Tunnel.Address : client.Tunnel.Name);
+	std::string tunnelvalue = Shell_Upper(tunnel.c_str());
+	if (client.TunnelKnown) {
+		tunnelvalue += client.Tunnel.Version == 3 ? " " SHELL_DOT " V3" : " " SHELL_DOT " V2";
+	}
+	if (client.TunnelKnown && client.Tunnel.Ping >= 0) {
+		tunnelvalue += " " SHELL_DOT " " + std::to_string(client.Tunnel.Ping) + " MS";
+	}
+	std::vector<ShellTileType> tiles = {
+		{"READY", counts, SHELL_WHITE, SHELL_BLACK, ready == humans && humans > 1 ? SHELL_ICON_READY : SHELL_ICON_WAITING},
+		Lan ? ShellTileType{"NETWORK", "LOCAL", SHELL_GREEN, SHELL_BLACK, SHELL_ICON_ONLINE}
+			: ShellTileType{"RELAY", tunnelvalue, client.TunnelKnown ? SHELL_GREEN : SHELL_AMBER, SHELL_BLACK, client.TunnelKnown ? SHELL_ICON_ONLINE : SHELL_ICON_BUSY},
+		{"ROLE", host ? "HOST" : "GUEST", host ? SHELL_BLUE : SHELL_GREEN, SHELL_BLACK, host ? SHELL_ICON_HOST : SHELL_ICON_NONE},
+	};
+	std::string code = "CNC 02 " SHELL_DOT " " + Shell_Upper(client.RoomName.c_str());
+	Header(canvas, host ? "HOSTING" : "GAME ROOM", code.c_str(), tiles);
+
+	float top = SHELL_BODY_Y;
+	float height = SHELL_FOOT_Y - 40.0f - top;
+	float lx = SHELL_MARGIN;
+	float lw = 980.0f;
+	float mx = lx + lw + 24.0f;
+	float mw = 1700.0f;
+	float rx = mx + mw + 24.0f;
+	float rw = SHELL_MARGIN + SHELL_CONTENT_W - rx;
+
+	// The map, and for the host the list to pick from.
+	float previewh = host ? 700.0f : height;
+	Render_Preview(canvas, lx, top, lw, previewh);
+	if (host) {
+		float my = top + previewh + 24.0f;
+		float mh = height - previewh - 24.0f;
+		Panel(canvas, lx, my, lw, mh);
+		float list = Panel_Head(canvas, lx, my, lw, "MAP", "MAPS", SHELL_AMBER) + 8.0f;
+		float rowh = 60.0f;
+		float listh = my + mh - 12.0f - list;
+		MapRows = std::max(1, (int)(listh / rowh));
+		std::vector<int> const offered = Offered_Maps(client.Mode);
+		int count = (int)offered.size();
+		MapScroll = std::clamp(MapScroll, 0, std::max(0, count - MapRows));
+		Hit(lx, list, lw, listh, CH_MAPSCROLL, -1);
+		for (int row = 0; row < MapRows && MapScroll + row < count; row++) {
+			int index = offered[MapScroll + row];
+			float ry = list + row * rowh;
+			bool selected = index == client.MapIndex;
+			if (selected || Is_Hover(CH_MAP, index)) {
+				canvas.Fill(lx + 12.0f, ry, lw - 48.0f, rowh - 4.0f, selected ? SHELL_WHITE : SHELL_PANEL2);
+			}
+			std::string name = Fit(canvas, Shell_From_Ansi(Session.Scenarios[index]->Description()).c_str(), SHELL_FONT_BODY, 26.0f, lw - 100.0f);
+			canvas.Text(lx + 32.0f, ry + 12.0f, name.c_str(), SHELL_FONT_BODY, 26.0f, selected ? SHELL_BLACK : SHELL_WHITE);
+			Hit(lx + 12.0f, ry, lw - 48.0f, rowh - 4.0f, CH_MAP, index);
+		}
+		if (count > MapRows) {
+			float trackh = MapRows * rowh;
+			float thumb = std::max(48.0f, trackh * MapRows / count);
+			float ty = list + (trackh - thumb) * (MapScroll / (float)(count - MapRows));
+			canvas.Fill(lx + lw - 24.0f, list, 8.0f, trackh, SHELL_RULE);
+			canvas.Fill(lx + lw - 24.0f, ty, 8.0f, thumb, SHELL_SOFT);
+			Hit(lx + lw - 36.0f, list, 32.0f, trackh, CH_MAPSCROLL, 0, SHELL_HIT_DRAG);
+		}
+	}
+
+	// Seats.
+	float seath = 70.0f + 56.0f + ROOM_MAX * 72.0f + 16.0f;
+	Panel(canvas, mx, top, mw, seath);
+	float sy = Panel_Head(canvas, mx, top, mw, "PLY", "PLAYERS", SHELL_WHITE);
+	struct {char const * Title; float X; float W;} const columns[] = {
+		{"PLAYER", 0.0f, 500.0f}, {"SIDE", 500.0f, 320.0f}, {"COLOR", 820.0f, 300.0f}, {"START", 1120.0f, 200.0f}, {"TEAM", 1320.0f, 200.0f},
+	};
+	int const forced = Forced_House_Of(client.Mode);
+	std::string forcedname;
+	for (int type = 0; forced >= 0 && type < HouseTypes.Count(); type++) {
+		if (HouseTypes[type]->House == forced) forcedname = Shell_From_Ansi(HouseTypes[type]->GivenName);
+	}
+	std::string const forcedtitle = "SIDE " SHELL_DOT " " + Shell_Upper(forcedname.c_str()) + " ONLY";
+	for (auto const & column : columns) {
+		bool const lock = forced >= 0 && &column == &columns[1];
+		canvas.Text(mx + column.X + 32.0f, sy + 16.0f, lock ? forcedtitle.c_str() : column.Title, SHELL_FONT_MONO, 20.0f, lock ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+	}
+	sy += 56.0f;
+	int me = client.My_Index();
+	for (int index = 0; index < (int)client.Players.size(); index++) {
+		RoomPlayerType const & player = client.Players[index];
+		float ry = sy + index * 72.0f;
+		float ch = 56.0f;
+		bool mine = index == me;
+		bool editable = open && (mine || (host && player.AI));
+		if (player.AI) {
+			char const * const levels[3] = {"Easy AI", "Medium AI", "Hard AI"};
+			Icon(canvas, SHELL_ICON_COMPUTER, mx + 46.0f, ry + ch / 2.0f, 14.0f, SHELL_MUTED);
+			Cycler(canvas, mx + 76.0f, ry, columns[0].W - 92.0f, ch, levels[std::clamp(player.AILevel, 0, 2)], CH_SEAT_AI, index, host && open);
+		} else {
+			bool is_host = player.Name == client.RoomHost;
+			int icon = is_host ? SHELL_ICON_HOST : (player.Ready ? SHELL_ICON_READY : SHELL_ICON_WAITING);
+			unsigned iconink = is_host ? SHELL_BLUE : (player.Ready ? SHELL_GREEN : SHELL_MUTED);
+			Icon(canvas, icon, mx + 46.0f, ry + ch / 2.0f, 14.0f, iconink);
+			Marquee(canvas, mx + 76.0f, ry + 12.0f, columns[0].W - 230.0f, player.Name.c_str(), SHELL_FONT_BODY_BOLD, 28.0f, mine ? SHELL_GREEN : SHELL_WHITE);
+			char const * state = is_host ? "HOST" : (player.Ready ? "READY" : "NOT READY");
+			canvas.Text(mx + columns[0].W - 24.0f, ry + 18.0f, state, SHELL_FONT_MONO, 18.0f, iconink, SHELL_ALIGN_RIGHT, 0.12f);
+		}
+		std::string side = forced >= 0 ? forcedname : House_Name_Of(player.Side);
+		Cycler(canvas, mx + columns[1].X + 16.0f, ry, columns[1].W - 32.0f, ch, side.c_str(), CH_SEAT_SIDE, index, editable && forced < 0);
+		char const * colorname = player.Color > 0 ? Fetch_String(ColorText[std::clamp(player.Color - 1, 0, 7)]) : "Random";
+		Cycler(canvas, mx + columns[2].X + 16.0f, ry, columns[2].W - 32.0f, ch, colorname, CH_SEAT_COLOR, index, editable,
+			player.Color > 0 ? Shell_Colorref_To_RGB(PlayerColorTable[std::clamp(player.Color - 1, 0, 7)]) : 0xFFFFFFFF);
+		std::string start = player.Start > 0 ? std::to_string(player.Start) : std::string("Any");
+		Cycler(canvas, mx + columns[3].X + 16.0f, ry, columns[3].W - 32.0f, ch, start.c_str(), CH_SEAT_START, index, editable);
+		char const * const teams[5] = {SHELL_EN_DASH, "A", "B", "C", "D"};
+		// Horde Defence in co-op has every seat on one side: the column says so.
+		bool const coop = GameModes::At(client.Mode).Horde && !Horde::Setup_Versus(client.Mode, client.HordeSetup);
+		Cycler(canvas, mx + columns[4].X + 16.0f, ry, columns[4].W - 32.0f, ch, coop ? "CO-OP" : teams[std::clamp(player.Team, 0, 4)], CH_SEAT_TEAM, index, editable && !coop);
+		if (host && !mine && open) {
+			Button(canvas, mx + mw - 150.0f, ry, 120.0f, ch, SHELL_TIMES, CH_SEAT_REMOVE, index, false);
+		}
+	}
+	Render_Chat(canvas, mx, top + seath + 24.0f, mw, height - seath - 24.0f, client.RoomLog, "ROOM");
+
+	// Rules.
+	Panel(canvas, rx, top, rw, height);
+	float ry = Panel_Head(canvas, rx, top, rw, "RUL", host ? "RULES" : "HOST'S RULES", SHELL_AMBER) + 20.0f;
+	std::string drops[RD_COUNT] = {
+		std::to_string(CreditSteps[std::clamp(client.Drops[RD_CREDITS], 0, CreditStepCount - 1)]),
+		std::to_string(client.Drops[RD_UNITS]),
+		std::to_string(client.Drops[RD_TECH]),
+		std::to_string(6 - std::clamp(client.Drops[RD_SPEED], 0, 6)) + " / 6",
+	};
+	int const creditcap = GameModes::Start_Credits_Cap(client.Mode);
+	if (creditcap > 0 && CreditSteps[std::clamp(client.Drops[RD_CREDITS], 0, CreditStepCount - 1)] > creditcap) {
+		drops[RD_CREDITS] = std::to_string(creditcap) + " CAP";
+	}
+	char const * const droplabels[RD_COUNT] = {"Credits", "Starting units", "Tech level", "Game speed"};
+
+	// The mode and the game lead the rules they shape.
+	{
+		bool firestorm = client.Checks[RC_FIRESTORM];
+		bool expansion = Addon_Installed(ADDON_FIRESTORM);
+		bool const timed = GameModes::Takes_Time_Limit(client.Mode);
+		char const * const picklabels[3] = {"Mode", "Game", "Time limit"};
+		int const pickids[3] = {CH_MODE, CH_EXPANSION, CH_TIME_LIMIT};
+		std::string pickvalues[3] = {GameModes::At(client.Mode).Name, firestorm ? "Firestorm" : "Tiberian Sun",
+			timed ? TimeLimit::Label(GameModes::Time_Limit(client.Mode, client.TimeLimit)) : std::string("Mode's own")};
+		bool const missing[3] = {false, firestorm && !expansion, false};
+		for (int pick = 0; pick < 3; pick++) {
+			if (missing[pick]) pickvalues[pick] += " " SHELL_EN_DASH " not installed";
+			canvas.Text(rx + 32.0f, ry + 14.0f, picklabels[pick], SHELL_FONT_BODY, 26.0f, SHELL_WHITE);
+			if (host) {
+				Cycler(canvas, rx + rw * 0.5f, ry, rw * 0.5f - 32.0f, 56.0f, pickvalues[pick].c_str(), pickids[pick], 0, open && (pick != 1 || expansion) && (pick != 2 || timed));
+			} else {
+				canvas.Text(rx + rw - 32.0f, ry + 16.0f, Shell_Upper(pickvalues[pick].c_str()).c_str(), SHELL_FONT_MONO, 22.0f,
+					missing[pick] ? SHELL_RED : SHELL_WHITE, SHELL_ALIGN_RIGHT);
+			}
+			ry += 70.0f;
+		}
+		if (GameModes::At(client.Mode).Horde) {
+			char const * const hordelabels[3] = {"Horde difficulty", "Levels", "Teams"};
+			for (int field = Horde::SETUP_DIFFICULTY; field <= Horde::SETUP_TEAMS; field++) {
+				char const * value = Horde::Setup_Text(client.Mode, client.HordeSetup, field);
+				canvas.Text(rx + 32.0f, ry + 14.0f, hordelabels[field], SHELL_FONT_BODY, 26.0f, SHELL_WHITE);
+				if (host) {
+					Cycler(canvas, rx + rw * 0.5f, ry, rw * 0.5f - 32.0f, 56.0f, value, CH_HORDE_SETUP, field, open);
+				} else {
+					canvas.Text(rx + rw - 32.0f, ry + 16.0f, Shell_Upper(value).c_str(), SHELL_FONT_MONO, 22.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+				}
+				ry += 70.0f;
+			}
+		}
+	}
+	for (int drop = 0; drop < RD_COUNT; drop++) {
+		canvas.Text(rx + 32.0f, ry + 14.0f, droplabels[drop], SHELL_FONT_BODY, 26.0f, SHELL_WHITE);
+		if (host) {
+			Cycler(canvas, rx + rw * 0.5f, ry, rw * 0.5f - 32.0f, 56.0f, drops[drop].c_str(), CH_DROP, drop, open);
+		} else {
+			canvas.Text(rx + rw - 32.0f, ry + 16.0f, drops[drop].c_str(), SHELL_FONT_MONO, 22.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+		}
+		ry += 70.0f;
+	}
+	ry += 10.0f;
+	for (int check = 0; check < RC_COUNT; check++) {
+		// The game is picked above, with the mode.
+		if (check == RC_FIRESTORM) continue;
+		if (ry + 56.0f > top + height) break;
+		if (host) {
+			bool fixed_value = false;
+			bool fixed = client.Check_Forced(check, fixed_value);
+			Checkbox(canvas, rx + 32.0f, ry, rw - 64.0f, RoomCheckName[check], client.Checks[check], CH_CHECK, check, !fixed);
+		} else {
+			canvas.Text(rx + 32.0f, ry + 4.0f, RoomCheckName[check], SHELL_FONT_BODY, 26.0f, SHELL_SOFT);
+			canvas.Text(rx + rw - 32.0f, ry + 6.0f, client.Checks[check] ? "ON" : "OFF", SHELL_FONT_MONO, 22.0f, client.Checks[check] ? SHELL_GREEN : SHELL_MUTED, SHELL_ALIGN_RIGHT);
+		}
+		ry += 58.0f;
+	}
+
+	Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, "LEAVE", CH_LEAVE, 0, false, open);
+	float right = SHELL_MARGIN + SHELL_CONTENT_W;
+	if (host) {
+		std::string why;
+		bool can = client.Can_Start(why);
+		Button(canvas, right - 560.0f, SHELL_FOOT_Y, 560.0f, SHELL_FOOT_H, open ? "START GAME" : "STARTING" SHELL_ELLIPSIS, CH_START, 0, true, can);
+		Button(canvas, right - 984.0f, SHELL_FOOT_Y, 400.0f, SHELL_FOOT_H, "ADD AI", CH_ADD_AI, 0, false, open && (int)client.Players.size() < client.RoomMax);
+		if (!Lan) {
+			Button(canvas, SHELL_MARGIN + 464.0f, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, "RELAY SERVER", CH_ROOM_RELAY, 0, false, open && Client->Tunnels_Ready());
+		}
+		if (!can && open) {
+			float tw = canvas.Text(right - 1008.0f, SHELL_FOOT_Y + 44.0f, why.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_AMBER, SHELL_ALIGN_RIGHT, 0.12f);
+			Icon(canvas, SHELL_ICON_BUSY, right - 1008.0f - tw - 30.0f, SHELL_FOOT_Y + 56.0f, 13.0f, SHELL_AMBER);
+		}
+	} else {
+		bool mine_ready = me >= 0 && client.Players[me].Ready;
+		bool have_map = client.MapIndex >= 0;
+		Button(canvas, right - 560.0f, SHELL_FOOT_Y, 560.0f, SHELL_FOOT_H, !open ? "STARTING" SHELL_ELLIPSIS : (mine_ready ? "NOT READY" : "READY"), CH_READY, 0, !mine_ready, open && have_map);
+		if (!have_map && !client.MapHash.empty()) {
+			canvas.Text(right - 600.0f, SHELL_FOOT_Y + 44.0f, "YOU DO NOT HAVE THE HOST'S MAP", SHELL_FONT_MONO, 20.0f, SHELL_RED, SHELL_ALIGN_RIGHT, 0.12f);
+		}
+	}
+}
+
+
+/// <summary>
+/// The connection window: what the connection is doing, step by step, as the CnCNet client
+/// reports it in its lobby, with what can be done about it.
+/// </summary>
+void CnCNetScreenClass::Render_Connection(ShellCanvasClass & canvas)
+{
+	CnCNetClientClass const & client = *Client;
+	float bw = 1640.0f;
+	float bh = 1000.0f;
+	float bx = (SHELL_DESIGN_WIDTH - bw) / 2.0f;
+	float by = (SHELL_DESIGN_HEIGHT - bh) / 2.0f;
+	Panel(canvas, bx, by, bw, bh);
+	Panel_Head(canvas, bx, by, bw, "NET", Lan ? "LOCAL NETWORK" : "CNCNET CONNECTION", SHELL_GREEN);
+
+	int icon = SHELL_ICON_BUSY;
+	unsigned ink = SHELL_AMBER;
+	std::string headline = Lan ? "OPENING THE LOCAL NETWORK" : "CONNECTING TO CNCNET";
+	std::string detail = "This takes a few seconds.";
+	if (client.State == CNC_ONLINE) {
+		icon = SHELL_ICON_ONLINE;
+		ink = SHELL_GREEN;
+		headline = Lan ? "READY" : "CONNECTED";
+		detail = (Lan ? "Listening on the local network as " : "Signed in to CnCNet as ") + client.Nick + ", with " + std::to_string(client.Users.size()) + (Lan ? " on the network." : " in the lobby.");
+	} else if (client.State == CNC_IDLE) {
+		icon = SHELL_ICON_OFFLINE;
+		ink = SHELL_MUTED;
+		headline = "NOT CONNECTED";
+		detail = "Connect to chat and to host or join games.";
+	} else if (client.State == CNC_FAILED) {
+		icon = ReconnectAt != 0 ? SHELL_ICON_BUSY : SHELL_ICON_OFFLINE;
+		ink = ReconnectAt != 0 ? SHELL_AMBER : SHELL_RED;
+		headline = ReconnectAt != 0 ? "RECONNECTING" : "CONNECTION FAILED";
+		detail = ReconnectAt != 0
+			? "Trying again in " + std::to_string(std::max<int>(0, (int)(ReconnectAt - GetTickCount()) / 1000 + 1)) + " seconds."
+			: (client.Steps.empty() ? client.Status : client.Steps.back());
+	} else if (client.State == CNC_REGISTERING) {
+		headline = "SIGNING IN";
+	}
+
+	Icon(canvas, icon, bx + 100.0f, by + 160.0f, 34.0f, ink);
+	canvas.Text(bx + 160.0f, by + 118.0f, headline.c_str(), SHELL_FONT_DISPLAY, 40.0f, ink, SHELL_ALIGN_LEFT, 0.08f);
+	Marquee(canvas, bx + 160.0f, by + 178.0f, bw - 220.0f, detail.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_SOFT);
+
+	// The history, newest at the bottom.
+	float lx = bx + 60.0f;
+	float ly = by + 260.0f;
+	float lw = bw - 120.0f;
+	float lh = bh - 260.0f - 190.0f;
+	canvas.Fill(lx, ly, lw, lh, SHELL_PANEL2);
+	canvas.Frame(lx, ly, lw, lh, 2.0f, SHELL_RULE);
+	float rowh = 44.0f;
+	int fit = (int)((lh - 32.0f) / rowh);
+	int first = std::max(0, (int)client.Steps.size() - fit);
+	float ry = ly + 20.0f;
+	for (int index = first; index < (int)client.Steps.size(); index++) {
+		bool last = index == (int)client.Steps.size() - 1;
+		std::string line = Fit(canvas, client.Steps[index].c_str(), SHELL_FONT_MONO, 22.0f, lw - 80.0f, 0.04f);
+		canvas.Text(lx + 28.0f, ry, line.c_str(), SHELL_FONT_MONO, 22.0f, last ? SHELL_WHITE : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.04f);
+		ry += rowh;
+	}
+
+	float footy = by + bh - 150.0f;
+	if (client.State == CNC_ONLINE) {
+		if (!Lan) {
+			Button(canvas, bx + 60.0f, footy, 480.0f, 104.0f, "DISCONNECT", CH_CONN_DISCONNECT, 0, false);
+		}
+		Button(canvas, bx + bw - 500.0f, footy, 440.0f, 104.0f, "CLOSE", CH_CONN_CLOSE, 0, true);
+	} else if (client.State == CNC_FAILED || client.State == CNC_IDLE) {
+		Button(canvas, bx + 60.0f, footy, 480.0f, 104.0f, "MAIN MENU", CH_CONN_MENU, 0, false);
+		Button(canvas, bx + bw - 1004.0f, footy, 440.0f, 104.0f, "CLOSE", CH_CONN_CLOSE, 0, false);
+		Button(canvas, bx + bw - 540.0f, footy, 480.0f, 104.0f, client.State == CNC_IDLE ? "CONNECT" : "TRY AGAIN", CH_CONN_RETRY, 0, true);
+	} else {
+		Button(canvas, bx + 60.0f, footy, 480.0f, 104.0f, "CANCEL", CH_CONN_DISCONNECT, 0, false);
+		Button(canvas, bx + bw - 500.0f, footy, 440.0f, 104.0f, "HIDE", CH_CONN_CLOSE, 0, false);
+	}
+}
+
+
+/// <summary>
+/// The player's CnCNet settings, laid out after the CnCNet client's own CnCNet options.
+/// </summary>
+void CnCNetScreenClass::Render_Settings(ShellCanvasClass & canvas)
+{
+	float bw = 2400.0f;
+	float bh = Lan ? 900.0f : 1700.0f;
+	float bx = (SHELL_DESIGN_WIDTH - bw) / 2.0f;
+	float by = (SHELL_DESIGN_HEIGHT - bh) / 2.0f;
+	Panel(canvas, bx, by, bw, bh);
+	Panel_Head(canvas, bx, by, bw, "SET", Lan ? "LOCAL NETWORK SETTINGS" : "CNCNET SETTINGS", SHELL_AMBER);
+
+	std::vector<CnCNetToggleType> const & toggles = CnCNet_Toggles();
+	float y = by + 110.0f;
+	for (int index = 0; index < (int)toggles.size(); index++) {
+		CnCNetToggleType const & row = toggles[index];
+		if (Lan && row.Online) continue;
+		Checkbox(canvas, bx + 70.0f, y, 1080.0f, row.Label, Settings.*(row.Value), CH_SET_TOGGLE, index, row.Available);
+		canvas.Text(bx + 132.0f, y + 48.0f, row.Note, SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
+		y += 108.0f;
+	}
+
+	if (!Lan) {
+		// The relay that carries the games this player hosts.
+		float cx = bx + 1180.0f;
+		float cy = by + 120.0f;
+		canvas.Text(cx, cy, "RELAY MODE FOR GAMES YOU HOST", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		char const * const modes[2] = {"Closest relay (automatic)", "A relay I choose"};
+		Cycler(canvas, cx, cy + 36.0f, 940.0f, 72.0f, modes[Settings.RelayMode], CH_SET_RELAYMODE, 0);
+
+		std::string chosen = "None chosen yet";
+		for (TunnelType const & tunnel : Client->Tunnel_List()) {
+			if (tunnel.Key() == Settings.Relay) {
+				chosen = tunnel.Name + (tunnel.Ping >= 0 ? "  " SHELL_DOT "  " + std::to_string(tunnel.Ping) + " ms" : std::string());
+			}
+		}
+		if (Settings.RelayMode == 1) {
+			canvas.Text(cx, cy + 140.0f, "CHOSEN RELAY", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+			Marquee(canvas, cx, cy + 176.0f, 560.0f, chosen.c_str(), SHELL_FONT_BODY_BOLD, 28.0f, SHELL_WHITE);
+			Button(canvas, cx + 600.0f, cy + 150.0f, 340.0f, 80.0f, "CHOOSE", CH_SET_CHOOSE, 0, false, Client->Tunnels_Ready());
+		}
+
+		canvas.Text(cx, cy + 290.0f, "RELAY PROTOCOL", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		char const * const protocols[2] = {"V3 static (recommended)", "V2 legacy"};
+		Cycler(canvas, cx, cy + 326.0f, 940.0f, 72.0f, protocols[Settings.RelayVersion == 2 ? 1 : 0], CH_SET_PROTOCOL, 0);
+		std::vector<std::string> notes = Shell_Wrap(canvas,
+			"Everyone in a game uses the host's relay. The CnCNet client's dynamic V3 mode, which picks a relay for each pair of players, and direct P2P connections are not in this build yet.",
+			SHELL_FONT_BODY, 22.0f, 940.0f);
+		float ny = cy + 420.0f;
+		for (std::string const & line : notes) {
+			canvas.Text(cx, ny, line.c_str(), SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
+			ny += 34.0f;
+		}
+
+		ny += 40.0f;
+		canvas.Text(cx, ny, "ALLOW PRIVATE MESSAGES FROM", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		Cycler(canvas, cx, ny + 36.0f, 940.0f, 72.0f, CnCNet_Message_Rule(Settings.AllowMessages), CH_SET_MESSAGES, 0);
+
+		ny += 160.0f;
+		canvas.Text(cx, ny, "SHOW GAME ROOMS FROM", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		ny += 40.0f;
+		Checkbox(canvas, cx, ny, 460.0f, "Tiberian Sun", true, CH_BLOCK, 0);
+		std::vector<CnCNetOtherGameType> const & games = CnCNet_Other_Games();
+		for (int index = 0; index < (int)games.size(); index++) {
+			int slot = index + 1;
+			Checkbox(canvas, cx + (slot % 2) * 480.0f, ny + (slot / 2) * 76.0f, 460.0f, games[index].Name, Settings.Shows_Game(games[index].Code), CH_SET_GAME, index);
+		}
+	} else {
+		// The ports, which only change from the options screen while the lobby is closed.
+		float cx = bx + 1260.0f;
+		float cy = by + 120.0f;
+		char text[64];
+		snprintf(text, sizeof(text), "LOBBY UDP %d  " SHELL_DOT "  MATCHES UDP %d", Settings.LanLobbyPort, Settings.LanGamePort);
+		canvas.Text(cx, cy, "PORTS", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		canvas.Text(cx, cy + 40.0f, text, SHELL_FONT_MONO, 24.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.1f);
+		canvas.Text(cx, cy + 90.0f, "Change them in Options, Online.", SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
+	}
+
+	Button(canvas, bx + bw - 500.0f, by + bh - 150.0f, 440.0f, 104.0f, "DONE", CH_SET_CLOSE, 0, true);
+}
+
+
+/// <summary>
+/// The relay list, closest first, to choose the server that carries a game.
+/// </summary>
+void CnCNetScreenClass::Render_Relays(ShellCanvasClass & canvas)
+{
+	float bw = 2400.0f;
+	float bh = 1500.0f;
+	float bx = (SHELL_DESIGN_WIDTH - bw) / 2.0f;
+	float by = (SHELL_DESIGN_HEIGHT - bh) / 2.0f;
+	Panel(canvas, bx, by, bw, bh);
+	Panel_Head(canvas, bx, by, bw, "RLY", "RELAY SERVERS", SHELL_GREEN);
+
+	struct {char const * Title; float X;} const columns[] = {
+		{"SERVER", 0.0f}, {"COUNTRY", 1000.0f}, {"PING", 1400.0f}, {"PLAYERS", 1660.0f}, {"PROTOCOL", 1980.0f},
+	};
+	float top = by + 100.0f;
+	for (auto const & column : columns) {
+		canvas.Text(bx + 80.0f + column.X, top, column.Title, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+	}
+	float listy = top + 50.0f;
+	float rowh = 68.0f;
+	float listh = bh - 150.0f - 170.0f;
+	int rows = (int)(listh / rowh);
+	std::vector<TunnelType> tunnels = Client->Tunnel_List();
+	RelayScroll = std::clamp(RelayScroll, 0, std::max(0, (int)tunnels.size() - rows));
+	Hit(bx, listy, bw, listh, CH_RELAY_SCROLL, -1);
+	std::string current = RelayForSettings ? Settings.Relay : Client->Tunnel.Key();
+	for (int row = 0; row < rows && RelayScroll + row < (int)tunnels.size(); row++) {
+		int index = RelayScroll + row;
+		TunnelType const & tunnel = tunnels[index];
+		float ry = listy + row * rowh;
+		bool selected = tunnel.Key() == current;
+		if (selected || Is_Hover(CH_RELAY_PICK, index)) {
+			canvas.Fill(bx + 24.0f, ry, bw - 48.0f, rowh - 6.0f, selected ? SHELL_WHITE : SHELL_PANEL2);
+		}
+		unsigned ink = selected ? SHELL_BLACK : SHELL_WHITE;
+		Icon(canvas, tunnel.Official ? SHELL_ICON_SHIELD : SHELL_ICON_NONE, bx + 56.0f, ry + rowh / 2.0f - 3.0f, 12.0f, selected ? SHELL_BLACK : SHELL_GREEN);
+		std::string name = Fit(canvas, tunnel.Name.c_str(), SHELL_FONT_BODY, 26.0f, 940.0f);
+		canvas.Text(bx + 80.0f, ry + 14.0f, name.c_str(), SHELL_FONT_BODY, 26.0f, ink);
+		std::string country = Fit(canvas, tunnel.Country.c_str(), SHELL_FONT_BODY, 26.0f, 380.0f);
+		canvas.Text(bx + 1080.0f, ry + 14.0f, country.c_str(), SHELL_FONT_BODY, 26.0f, selected ? SHELL_BLACK : SHELL_SOFT);
+		std::string ping = tunnel.Ping >= 0 ? std::to_string(tunnel.Ping) + " ms" : std::string(SHELL_EN_DASH);
+		unsigned pingink = selected ? SHELL_BLACK : (tunnel.Ping < 0 ? SHELL_MUTED : (tunnel.Ping < 80 ? SHELL_GREEN : (tunnel.Ping < 160 ? SHELL_AMBER : SHELL_RED)));
+		canvas.Text(bx + 1480.0f, ry + 16.0f, ping.c_str(), SHELL_FONT_MONO, 24.0f, pingink);
+		std::string load = std::to_string(tunnel.Clients) + " / " + std::to_string(tunnel.MaxClients);
+		canvas.Text(bx + 1740.0f, ry + 16.0f, load.c_str(), SHELL_FONT_MONO, 24.0f, selected ? SHELL_BLACK : SHELL_SOFT);
+		canvas.Text(bx + 2060.0f, ry + 16.0f, tunnel.Version == 3 ? "V3" : "V2", SHELL_FONT_MONO, 24.0f, selected ? SHELL_BLACK : (tunnel.Version == 3 ? SHELL_GREEN : SHELL_MUTED));
+		Hit(bx + 24.0f, ry, bw - 48.0f, rowh - 6.0f, CH_RELAY_PICK, index);
+	}
+	if (tunnels.empty()) {
+		canvas.Text(bx + bw / 2.0f, listy + 120.0f, Client->Tunnels_Ready() ? "NO RELAY SERVERS ANSWERED" : "READING THE RELAY LIST" SHELL_ELLIPSIS, SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
+	}
+
+	Icon(canvas, SHELL_ICON_SHIELD, bx + 76.0f, by + bh - 98.0f, 12.0f, SHELL_GREEN);
+	canvas.Text(bx + 100.0f, by + bh - 112.0f, "RUN BY CNCNET", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+	Button(canvas, bx + bw - 1004.0f, by + bh - 150.0f, 440.0f, 104.0f, "PING AGAIN", CH_RELAY_REFRESH, 0, false, Client->Tunnels_Ready());
+	Button(canvas, bx + bw - 540.0f, by + bh - 150.0f, 480.0f, 104.0f, "CLOSE", CH_RELAY_CLOSE, 0, true);
+}
+
+
+void CnCNetScreenClass::Render_Overlay(ShellCanvasClass & canvas)
+{
+	canvas.Darken(170);
+	Hit(0.0f, 0.0f, (float)SHELL_DESIGN_WIDTH, (float)SHELL_DESIGN_HEIGHT, CH_BLOCK, 0);
+	switch (Overlay) {
+		case OVERLAY_CONNECTION: Render_Connection(canvas); return;
+		case OVERLAY_SETTINGS: Render_Settings(canvas); return;
+		case OVERLAY_RELAY: Render_Relays(canvas); return;
+		case OVERLAY_DISCORD: {
+			DiscordJoin::JoinMachine const & joiner = Discord_Joiner();
+			DiscordJoin::JoinStage const stage = joiner.Stage();
+			float dw = 1400.0f;
+			float dh = 520.0f;
+			float dx = (SHELL_DESIGN_WIDTH - dw) / 2.0f;
+			float dy = (SHELL_DESIGN_HEIGHT - dh) / 2.0f;
+			Panel(canvas, dx, dy, dw, dh);
+			Panel_Head(canvas, dx, dy, dw, "DSC", "JOIN A FRIEND", SHELL_AMBER);
+			std::string line = joiner.Message();
+			if (stage == DiscordJoin::JoinStage::Ask) {
+				line = "Join " + DiscordRoomName + "?";
+			} else if (stage == DiscordJoin::JoinStage::Searching || stage == DiscordJoin::JoinStage::Opening) {
+				line = "Looking for the room" SHELL_ELLIPSIS;
+			}
+			line = Fit(canvas, line.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, dw - 120.0f);
+			canvas.Text(dx + 60.0f, dy + 150.0f, line.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE);
+			bool ask = stage == DiscordJoin::JoinStage::Ask || stage == DiscordJoin::JoinStage::Offer;
+			Button(canvas, dx + 60.0f, dy + dh - 150.0f, 440.0f, 104.0f, ask ? "NOT NOW" : "CLOSE", CH_DISCORD_CANCEL, 0, false);
+			if (ask) {
+				Button(canvas, dx + dw - 500.0f, dy + dh - 150.0f, 440.0f, 104.0f, "JOIN", CH_DISCORD_GO, 0, true);
+			}
+			return;
+		}
+		default: break;
+	}
+	float bw = 1400.0f;
+	float bh = Overlay == OVERLAY_CREATE ? 760.0f : 520.0f;
+	char const * const titles[] = {"", "HOST A GAME", "PASSWORD", "YOUR NAME"};
+	float bx = (SHELL_DESIGN_WIDTH - bw) / 2.0f;
+	float by = (SHELL_DESIGN_HEIGHT - bh) / 2.0f;
+	Panel(canvas, bx, by, bw, bh);
+	Panel_Head(canvas, bx, by, bw, Overlay == OVERLAY_NAME ? "ID" : "NEW", titles[Overlay], SHELL_AMBER);
+
+	auto field = [&](float y, char const * label, std::string const & text, FieldType which, int id, bool secret) {
+		canvas.Text(bx + 60.0f, y, label, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		bool active = Field == which;
+		canvas.Fill(bx + 60.0f, y + 32.0f, bw - 120.0f, 80.0f, SHELL_PANEL2);
+		canvas.Frame(bx + 60.0f, y + 32.0f, bw - 120.0f, 80.0f, 2.0f, active ? SHELL_GREEN : SHELL_RULE);
+		std::string shown = secret ? std::string(text.size(), '*') : text;
+		float tw = canvas.Text(bx + 88.0f, y + 52.0f, shown.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE);
+		if (active && (GetTickCount() / 500) % 2 == 0) {
+			canvas.Fill(bx + 92.0f + tw, y + 48.0f, 3.0f, 48.0f, SHELL_GREEN);
+		}
+		Hit(bx + 60.0f, y + 32.0f, bw - 120.0f, 80.0f, id, 0);
+	};
+
+	if (Overlay == OVERLAY_CREATE) {
+		field(by + 110.0f, "GAME NAME", CreateName, FIELD_ROOM_NAME, CH_CREATE_NAME, false);
+		field(by + 260.0f, "PASSWORD (OPTIONAL)", CreatePassword, FIELD_ROOM_PASSWORD, CH_CREATE_PASSWORD, true);
+		canvas.Text(bx + 60.0f, by + 410.0f, "PLAYERS", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		std::string most = std::to_string(CreateMax);
+		Cycler(canvas, bx + 60.0f, by + 442.0f, 420.0f, 72.0f, most.c_str(), CH_CREATE_MAX, 0);
+		std::string tunnel = Lan ? "PLAYED STRAIGHT BETWEEN THE MACHINES ON YOUR NETWORK" : "FINDING A RELAY SERVER" SHELL_ELLIPSIS;
+		if (!Lan && Client->TunnelKnown) {
+			tunnel = "TUNNEL " + Shell_Upper(Client->Tunnel.Name.c_str());
+			if (Client->Tunnel.Ping >= 0) tunnel += "  " SHELL_DOT "  " + std::to_string(Client->Tunnel.Ping) + " MS";
+		}
+		tunnel = Fit(canvas, tunnel.c_str(), SHELL_FONT_MONO, 20.0f, bw - 620.0f, 0.12f);
+		canvas.Text(bx + 540.0f, by + 466.0f, tunnel.c_str(), SHELL_FONT_MONO, 20.0f, Lan || Client->TunnelKnown ? SHELL_GREEN : SHELL_AMBER, SHELL_ALIGN_LEFT, 0.12f);
+		Button(canvas, bx + 60.0f, by + bh - 150.0f, 440.0f, 104.0f, "CANCEL", CH_CREATE_CANCEL, 0, false);
+		Button(canvas, bx + bw - 500.0f, by + bh - 150.0f, 440.0f, 104.0f, "CREATE", CH_CREATE_GO, 0, true, Client->State == CNC_ONLINE);
+	} else if (Overlay == OVERLAY_NAME) {
+		field(by + 120.0f, "HOW OTHER PLAYERS SEE YOU", NameEdit, FIELD_NAME, CH_NAME_FIELD, false);
+		std::string legal = Make_Nick(NameEdit.c_str());
+		char const * note = legal != NameEdit ? "LETTERS, NUMBERS AND [ ] _ - ONLY; IT CANNOT START WITH A NUMBER" : "UP TO 16 CHARACTERS";
+		canvas.Text(bx + 60.0f, by + 260.0f, note, SHELL_FONT_MONO, 18.0f, legal != NameEdit ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
+		Button(canvas, bx + 60.0f, by + bh - 150.0f, 440.0f, 104.0f, "CANCEL", CH_NAME_CANCEL, 0, false);
+		Button(canvas, bx + bw - 500.0f, by + bh - 150.0f, 440.0f, 104.0f, "SAVE", CH_NAME_GO, 0, true, !NameEdit.empty() && legal == NameEdit);
+	} else {
+		field(by + 120.0f, "THIS GAME NEEDS A PASSWORD", JoinPassword, FIELD_JOIN_PASSWORD, CH_PASSWORD_FIELD, true);
+		Button(canvas, bx + 60.0f, by + bh - 150.0f, 440.0f, 104.0f, "CANCEL", CH_PASSWORD_CANCEL, 0, false);
+		Button(canvas, bx + bw - 500.0f, by + bh - 150.0f, 440.0f, 104.0f, "JOIN", CH_PASSWORD_GO, 0, true, !JoinPassword.empty());
+	}
+}
+
+
+void CnCNetScreenClass::Cycle_Seat(int id, int index, int direction)
+{
+	CnCNetClientClass & client = *Client;
+	if (index < 0 || index >= (int)client.Players.size()) return;
+	RoomPlayerType player = client.Players[index];
+	bool mine = index == client.My_Index();
+	if (!mine && !(client.Host && player.AI)) return;
+
+	auto taken = [&](int value, bool color) {
+		if (value == 0) return(false);
+		for (int other = 0; other < (int)client.Players.size(); other++) {
+			if (other != index && (color ? client.Players[other].Color : client.Players[other].Start) == value) return(true);
+		}
+		return(false);
+	};
+
+	int houses = (int)Room_Houses().size();
+	switch (id) {
+		case CH_SEAT_SIDE:
+			if (Forced_House_Of(client.Mode) >= 0) return;
+			player.Side = (player.Side + direction + houses + 1) % (houses + 1);
+			break;
+		case CH_SEAT_COLOR:
+			do player.Color = (player.Color + direction + 9) % 9; while (taken(player.Color, true));
+			break;
+		case CH_SEAT_START:
+		{
+			// Only the starts the map has, when its preview says which those are.
+			bool known = false;
+			for (MapPreviewClass::WaypointMarker const & start : Starts) known = known || start.Valid;
+			auto missing = [&](int value) {return(known && value > 0 && !Starts[value - 1].Valid);};
+			int tries = 0;
+			do player.Start = (player.Start + direction + 9) % 9; while ((taken(player.Start, false) || missing(player.Start)) && ++tries < 9);
+		}
+			break;
+		case CH_SEAT_TEAM:
+			if (GameModes::At(client.Mode).Horde && !Horde::Setup_Versus(client.Mode, client.HordeSetup)) return;
+			player.Team = (player.Team + direction + 5) % 5;
+			break;
+		case CH_SEAT_AI:
+			player.AILevel = (player.AILevel + direction + 3) % 3;
+			break;
+	}
+	client.Request_Options(index, player);
+}
+
+
+/// <summary>
+/// Claims a start position on the map for this player, or gives it back when they already
+/// hold it.
+/// </summary>
+void CnCNetScreenClass::Pick_Start(int start)
+{
+	CnCNetClientClass & client = *Client;
+	int me = client.My_Index();
+	if (me < 0 || client.Room != ROOM_IN) return;
+	RoomPlayerType player = client.Players[me];
+	if (player.Start == start) {
+		player.Start = 0;
+	} else {
+		for (int other = 0; other < (int)client.Players.size(); other++) {
+			if (other != me && client.Players[other].Start == start) return;
+		}
+		player.Start = start;
+	}
+	client.Request_Options(me, player);
+}
+
+
+void CnCNetScreenClass::Drag(int id, int arg, float fraction)
+{
+	if (id == CH_MAPSCROLL && arg == 0) {
+		MapScroll = (int)(fraction * std::max(0, (int)Offered_Maps(Client->Mode).size() - MapRows) + 0.5f);
+	}
+}
+
+
+void CnCNetScreenClass::Wheel(int id, int arg, int steps)
+{
+	if (id == CH_RELAY_SCROLL || id == CH_RELAY_PICK) {
+		RelayScroll = std::max(0, RelayScroll - steps * 3);
+		return;
+	}
+	if (id == CH_MAP || id == CH_MAPSCROLL) {
+		MapScroll = std::clamp(MapScroll - steps * 3, 0, std::max(0, (int)Offered_Maps(Client->Mode).size() - MapRows));
+	}
+	if (id == CH_GAME || id == CH_GAME_LIST) {
+		// The render keeps this inside the list; the selected row no longer holds its place.
+		GameScroll = std::max(0, GameScroll - steps * 2);
+		SelectedRow = -1;
+	}
+}
+
+
+int CnCNetScreenClass::Click(int id, int arg, int direction)
+{
+	CnCNetClientClass & client = *Client;
+
+	if (Overlay != OVERLAY_NONE) {
+		switch (id) {
+			case CH_CONN_CLOSE:
+				Overlay = OVERLAY_NONE;
+				AutoOpened = false;
+				break;
+			case CH_CONN_RETRY:
+				Reconnects = 0;
+				ReconnectAt = 0;
+				Connect(true);
+				AutoOpened = true;
+				break;
+			case CH_CONN_DISCONNECT:
+				Disconnect();
+				AutoOpened = false;
+				break;
+			case CH_CONN_MENU:
+				return(0);
+			case CH_SET_TOGGLE: {
+				std::vector<CnCNetToggleType> const & toggles = CnCNet_Toggles();
+				if (arg >= 0 && arg < (int)toggles.size() && toggles[arg].Available) {
+					bool & value = Settings.*(toggles[arg].Value);
+					value = !value;
+					Save_Settings();
+					if (toggles[arg].Value == &CnCNetSettingsType::PingUnofficial) client.Refresh_Tunnels();
+					if (toggles[arg].Value == &CnCNetSettingsType::DiscordStatus || toggles[arg].Value == &CnCNetSettingsType::DiscordInvites) {
+						DiscordShown.clear();
+						Discord_Refresh();
+					}
+				}
+				break;
+			}
+			case CH_SET_MESSAGES:
+				Settings.AllowMessages = (Settings.AllowMessages + direction + CNCNET_MESSAGE_RULES) % CNCNET_MESSAGE_RULES;
+				Save_Settings();
+				break;
+			case CH_SET_GAME: {
+				std::vector<CnCNetOtherGameType> const & games = CnCNet_Other_Games();
+				if (arg < 0 || arg >= (int)games.size()) break;
+				auto found = std::find(Settings.ShownGames.begin(), Settings.ShownGames.end(), std::string(games[arg].Code));
+				if (found != Settings.ShownGames.end()) Settings.ShownGames.erase(found);
+				else Settings.ShownGames.push_back(games[arg].Code);
+				Save_Settings();
+				client.Sync_Other_Games();
+				break;
+			}
+			case CH_SET_RELAYMODE:
+				Settings.RelayMode = 1 - Settings.RelayMode;
+				Save_Settings();
+				if (client.Room == ROOM_NONE) {
+					client.Pick_Tunnel();
+				}
+				break;
+			case CH_SET_PROTOCOL:
+				Settings.RelayVersion = Settings.RelayVersion == 2 ? 3 : 2;
+				Save_Settings();
+				if (client.Room == ROOM_NONE) {
+					client.Pick_Tunnel();
+				}
+				break;
+			case CH_SET_CHOOSE:
+				Overlay = OVERLAY_RELAY;
+				RelayForSettings = true;
+				RelayScroll = 0;
+				break;
+			case CH_SET_CLOSE:
+				Overlay = OVERLAY_NONE;
+				Save_Settings();
+				break;
+			case CH_RELAY_PICK: {
+				std::vector<TunnelType> tunnels = client.Tunnel_List();
+				if (arg < 0 || arg >= (int)tunnels.size()) break;
+				if (RelayForSettings) {
+					Settings.Relay = tunnels[arg].Key();
+					Settings.RelayMode = 1;
+					Save_Settings();
+					if (client.Room == ROOM_NONE) client.Set_Tunnel(tunnels[arg]);
+					Overlay = OVERLAY_SETTINGS;
+				} else {
+					client.Set_Tunnel(tunnels[arg]);
+					Overlay = OVERLAY_NONE;
+				}
+				break;
+			}
+			case CH_RELAY_REFRESH:
+				client.Refresh_Tunnels();
+				break;
+			case CH_RELAY_CLOSE:
+				Overlay = RelayForSettings ? OVERLAY_SETTINGS : OVERLAY_NONE;
+				break;
+			case CH_CREATE_NAME: Field = FIELD_ROOM_NAME; break;
+			case CH_CREATE_PASSWORD: Field = FIELD_ROOM_PASSWORD; break;
+			case CH_PASSWORD_FIELD: Field = FIELD_JOIN_PASSWORD; break;
+			case CH_NAME_FIELD: Field = FIELD_NAME; break;
+			case CH_NAME_CANCEL:
+				Overlay = OVERLAY_NONE;
+				Field = FIELD_CHAT;
+				LoginPending = false;
+				break;
+			case CH_NAME_GO:
+				if (NameEdit.empty() || Make_Nick(NameEdit.c_str()) != NameEdit) break;
+				strncpy(Session.Handle, NameEdit.c_str(), sizeof(Session.Handle) - 1);
+				Session.Handle[sizeof(Session.Handle) - 1] = '\0';
+				Session.Write_MultiPlayer_Settings();
+				Settings.NameConfirmed = true;
+				Save_Settings();
+				client.Change_Nick(NameEdit);
+				Overlay = OVERLAY_NONE;
+				Field = FIELD_CHAT;
+				if (LoginPending) {
+					LoginPending = false;
+					Connect(true);
+					Overlay = OVERLAY_CONNECTION;
+					AutoOpened = true;
+				}
+				break;
+			case CH_DISCORD_CANCEL:
+				Discord_Joiner().Cancel();
+				Overlay = OVERLAY_NONE;
+				break;
+			case CH_DISCORD_GO: {
+				DiscordJoin::JoinMachine & joiner = Discord_Joiner();
+				if (joiner.Stage() == DiscordJoin::JoinStage::Offer) {
+					joiner.Accept_Offer(GetTickCount64());
+					Overlay = OVERLAY_NONE;
+				} else if (joiner.Stage() == DiscordJoin::JoinStage::Ask) {
+					auto found = client.Games.find(DiscordRoomKey);
+					std::string why;
+					joiner.Confirm();
+					Overlay = OVERLAY_NONE;
+					if (found != client.Games.end() && client.Game_Joinable(found->second, why)) {
+						Selected = DiscordRoomKey;
+						if (found->second.Password) {
+							Overlay = OVERLAY_PASSWORD;
+							Field = FIELD_JOIN_PASSWORD;
+							JoinPassword.clear();
+						} else {
+							client.Join_Room(found->second, std::string());
+							PreviewMap = -2;
+						}
+						DiscordGuestToken = joiner.Token();
+						DiscordGuest = true;
+					}
+					joiner.Joined();
+				}
+				break;
+			}
+			case CH_CREATE_MAX: CreateMax = 2 + ((CreateMax - 2 + direction + ROOM_MAX - 1) % (ROOM_MAX - 1)); break;
+			case CH_CREATE_CANCEL:
+			case CH_PASSWORD_CANCEL:
+				Overlay = OVERLAY_NONE;
+				Field = FIELD_CHAT;
+				break;
+			case CH_CREATE_GO:
+				if (client.State != CNC_ONLINE) break;
+				client.Host_Room(CreateName, CreateMax, CreatePassword);
+				Overlay = OVERLAY_NONE;
+				Field = FIELD_CHAT;
+				PreviewMap = -2;
+				break;
+			case CH_PASSWORD_GO: {
+				auto found = client.Games.find(Selected);
+				if (found != client.Games.end() && !JoinPassword.empty()) {
+					client.Join_Room(found->second, JoinPassword);
+					PreviewMap = -2;
+				}
+				Overlay = OVERLAY_NONE;
+				Field = FIELD_CHAT;
+				break;
+			}
+		}
+		return(-1);
+	}
+
+	switch (id) {
+		case CH_BACK:
+			return(0);
+
+		case CH_RETRY:
+			Reconnects = 0;
+			ReconnectAt = 0;
+			Connect(true);
+			Overlay = Lan ? OVERLAY_NONE : OVERLAY_CONNECTION;
+			AutoOpened = true;
+			break;
+
+		case CH_STATUS:
+			Overlay = OVERLAY_CONNECTION;
+			AutoOpened = false;
+			break;
+
+		case CH_SETTINGS:
+			Overlay = OVERLAY_SETTINGS;
+			break;
+
+		case CH_ROOM_RELAY:
+			if (!client.Host || client.Room != ROOM_IN) break;
+			Overlay = OVERLAY_RELAY;
+			RelayForSettings = false;
+			RelayScroll = 0;
+			break;
+
+		case CH_CHAT:
+			Field = FIELD_CHAT;
+			break;
+
+		case CH_GAME_SEARCH:
+			if (client.Room == ROOM_NONE) Field = FIELD_SEARCH;
+			break;
+
+		case CH_GAME_SEARCH_CLEAR:
+			Search.clear();
+			Filters_Changed();
+			break;
+
+		case CH_GAME_FILTER:
+			if (arg < 0 || arg >= GFILTER_COUNT) break;
+			Settings.*(GameFilterValue[arg]) = !(Settings.*(GameFilterValue[arg]));
+			Save_Settings();
+			Filters_Changed();
+			break;
+
+		case CH_GAME_SOURCE: {
+			std::vector<std::string> sources = Game_Sources();
+			int count = (int)sources.size();
+			int at = (int)(std::find(sources.begin(), sources.end(), Game_Source()) - sources.begin());
+			if (at >= count) at = 0;
+			Settings.GameSource = sources[(at + (direction < 0 ? -1 : 1) + count) % count];
+			Save_Settings();
+			Filters_Changed();
+			break;
+		}
+
+		case CH_GAME_CLEAR:
+			Clear_Filters();
+			Save_Settings();
+			Filters_Changed();
+			break;
+
+		case CH_GAME_SORT: {
+			if (arg < 0 || arg >= GSORT_COUNT) break;
+
+			// Players start from the fullest game, the other columns from A or the lowest.
+			bool first = arg == GSORT_PLAYERS;
+			if (Settings.GameSort != arg) {
+				Settings.GameSort = arg;
+				Settings.GameSortDown = first;
+			} else if (Settings.GameSortDown == first) {
+				Settings.GameSortDown = !first;
+			} else {
+				Settings.GameSort = -1;
+				Settings.GameSortDown = false;
+			}
+			Save_Settings();
+			break;
+		}
+
+		case CH_LOBBY:
+			client.Switch_Lobby((client.Lobby + (direction < 0 ? -1 : 1) + CHAT_LOBBY_COUNT) % CHAT_LOBBY_COUNT);
+			break;
+
+		case CH_LOBBY_UNREAD:
+			for (int step = 1; step < CHAT_LOBBY_COUNT; step++) {
+				int index = (client.Lobby + step) % CHAT_LOBBY_COUNT;
+				if (client.Lobby_Has_Unread(index)) {
+					client.Switch_Lobby(index);
+					break;
+				}
+			}
+			break;
+
+		case CH_USER:
+			// Clicking a name starts a private message to them.
+			for (auto const & entry : client.Users) {
+				if (((int)std::hash<std::string>()(entry.first) & 0x7FFFFFFF) == arg) {
+					Chat = "/msg " + entry.first + " ";
+					Field = FIELD_CHAT;
+					break;
+				}
+			}
+			break;
+
+		case CH_GAME:
+			for (auto const & entry : client.Games) {
+				if (((int)std::hash<std::string>()(entry.first) & 0x7FFFFFFF) == arg) {
+					Selected = Selected == entry.first ? std::string() : entry.first;
+					break;
+				}
+			}
+			break;
+
+		case CH_NAME:
+			if (client.Room != ROOM_NONE) break;
+			Overlay = OVERLAY_NAME;
+			Field = FIELD_NAME;
+			NameEdit = client.Nick;
+			break;
+
+		case CH_HOST:
+			if (client.State != CNC_ONLINE || client.Room != ROOM_NONE) break;
+			Overlay = OVERLAY_CREATE;
+			Field = FIELD_ROOM_NAME;
+			if (CreateName.empty()) CreateName = client.Nick + "'s game";
+			break;
+
+		case CH_JOIN: {
+			auto found = client.Games.find(Selected);
+			std::string why;
+			if (found == client.Games.end() || !client.Game_Joinable(found->second, why)) break;
+			if (found->second.Password) {
+				Overlay = OVERLAY_PASSWORD;
+				Field = FIELD_JOIN_PASSWORD;
+				JoinPassword.clear();
+			} else {
+				client.Join_Room(found->second, std::string());
+				PreviewMap = -2;
+			}
+			break;
+		}
+
+		case CH_DISCORD_ALLOW:
+			Discord_Answer_Request(true);
+			client.Add_Note("A friend's request to join through Discord was accepted.");
+			break;
+
+		case CH_DISCORD_REFUSE:
+			Discord_Answer_Request(false);
+			break;
+
+		case CH_LEAVE:
+			client.Leave_Room();
+			PreviewMap = -2;
+			break;
+
+		case CH_READY:
+			client.Toggle_Ready();
+			break;
+
+		case CH_START:
+			client.Begin_Start();
+			break;
+
+		case CH_ADD_AI:
+			client.Add_AI();
+			break;
+
+		case CH_SEAT_SIDE:
+		case CH_SEAT_COLOR:
+		case CH_SEAT_START:
+		case CH_SEAT_TEAM:
+		case CH_SEAT_AI:
+			Cycle_Seat(id, arg, direction);
+			break;
+
+		case CH_START_PICK:
+			Pick_Start(arg + 1);
+			break;
+
+		case CH_SEAT_REMOVE:
+			client.Remove_Player(arg);
+			break;
+
+		case CH_MAP:
+			client.Set_Map(arg);
+			break;
+
+		case CH_CHECK:
+			if (arg >= 0 && arg < RC_COUNT) client.Set_Check(arg, !client.Checks[arg]);
+			break;
+
+		case CH_EXPANSION:
+			client.Set_Check(RC_FIRESTORM, !client.Checks[RC_FIRESTORM]);
+			break;
+
+		case CH_MODE: {
+			int count = GameModes::Count();
+			client.Set_Mode((std::clamp(client.Mode, 0, count - 1) + (direction < 0 ? -1 : 1) + count) % count);
+			break;
+		}
+
+		case CH_RULESET: {
+			// Rulesets whose files are not installed are passed over.
+			int ruleset = std::clamp(client.Ruleset, 0, RULESET_COUNT - 1);
+			for (int tries = 0; tries < RULESET_COUNT; tries++) {
+				ruleset = (ruleset + (direction < 0 ? -1 : 1) + RULESET_COUNT) % RULESET_COUNT;
+				if (Rulesets::Available(ruleset)) break;
+			}
+			client.Set_Ruleset(ruleset);
+			break;
+		}
+
+		case CH_TIME_LIMIT:
+			client.Set_Time_Limit(TimeLimit::Next(GameModes::Time_Limit(client.Mode, client.TimeLimit), direction < 0 ? -1 : 1));
+			break;
+
+		case CH_HORDE_SETUP:
+			client.Set_Horde_Setup(Horde::Next_Setup(client.Mode, client.HordeSetup, arg, direction));
+			break;
+
+		case CH_DROP: {
+			if (arg < 0 || arg >= RD_COUNT) break;
+			int value = client.Drops[arg];
+			switch (arg) {
+				case RD_CREDITS: value = (value + direction + CreditStepCount) % CreditStepCount; break;
+				case RD_UNITS: value = (value + direction + 11) % 11; break;
+				case RD_TECH: value = 1 + ((value - 1 + direction + 10) % 10); break;
+				case RD_SPEED: value = (value - direction + 7) % 7; break;
+			}
+			client.Set_Drop(arg, value);
+			break;
+		}
+	}
+	return(-1);
+}
+
+
+int CnCNetScreenClass::Key(int code, int key)
+{
+	// The windows without a text field take only Escape and Enter.
+	if (Overlay == OVERLAY_CONNECTION || Overlay == OVERLAY_SETTINGS || Overlay == OVERLAY_RELAY) {
+		if (code == VK_ESCAPE || code == VK_RETURN) {
+			if (Overlay == OVERLAY_RELAY && RelayForSettings) {
+				Overlay = OVERLAY_SETTINGS;
+			} else {
+				Overlay = OVERLAY_NONE;
+				AutoOpened = false;
+				Save_Settings();
+			}
+		}
+		return(-1);
+	}
+
+	// The search box belongs to the lobby's game list; inside a room the keyboard is the chat's.
+	if (Field == FIELD_SEARCH && (Overlay != OVERLAY_NONE || Client->Room != ROOM_NONE)) {
+		Field = FIELD_CHAT;
+	}
+
+	std::string & text = Field_Text();
+	switch (code) {
+		case VK_ESCAPE:
+			if (Overlay != OVERLAY_NONE) {
+				if (Overlay == OVERLAY_DISCORD) Discord_Joiner().Cancel();
+				Overlay = OVERLAY_NONE;
+				Field = FIELD_CHAT;
+				LoginPending = false;
+				return(-1);
+			}
+
+			// Escape leaves the search box, keeping what was typed; the next one acts as usual.
+			if (Field == FIELD_SEARCH) {
+				Field = FIELD_CHAT;
+				return(-1);
+			}
+			if (!Chat.empty()) {
+				Chat.clear();
+				return(-1);
+			}
+			if (Client->Room != ROOM_NONE) {
+				Client->Leave_Room();
+				PreviewMap = -2;
+				return(-1);
+			}
+			return(0);
+
+		case VK_TAB:
+			if (Overlay == OVERLAY_CREATE) Field = Field == FIELD_ROOM_NAME ? FIELD_ROOM_PASSWORD : FIELD_ROOM_NAME;
+
+			// In the lobby, Tab moves the keyboard between the chat line and the search box.
+			if (Overlay == OVERLAY_NONE && Client->Room == ROOM_NONE) Field = Field == FIELD_SEARCH ? FIELD_CHAT : FIELD_SEARCH;
+			return(-1);
+
+		case VK_RETURN:
+			if (Overlay == OVERLAY_CREATE) return(Click(CH_CREATE_GO, 0, 1));
+			if (Overlay == OVERLAY_PASSWORD) return(Click(CH_PASSWORD_GO, 0, 1));
+			if (Overlay == OVERLAY_NAME) return(Click(CH_NAME_GO, 0, 1));
+			if (Field == FIELD_SEARCH) {
+				Field = FIELD_CHAT;
+				return(-1);
+			}
+			if (!Chat.empty()) {
+				Client->Say(Chat);
+				Chat.clear();
+			}
+			return(-1);
+
+		case VK_BACK:
+			if (!text.empty()) {
+				text.pop_back();
+				if (Field == FIELD_SEARCH) Filters_Changed();
+			}
+			return(-1);
+	}
+	char ch = Keyboard->To_ASCII((KeyNumType)key);
+	size_t limit = Field == FIELD_CHAT ? 300 : (Field == FIELD_NAME ? 16 : 40);
+
+	// Names and passwords travel in fields marked off by semicolons and spaces, so those are kept out.
+	bool allowed = (unsigned char)ch >= 32 && ch != 127;
+	if (Field != FIELD_CHAT && ch == ';') allowed = false;
+	if ((Field == FIELD_ROOM_PASSWORD || Field == FIELD_JOIN_PASSWORD || Field == FIELD_NAME) && ch == ' ') allowed = false;
+	if (allowed && text.size() < limit) {
+		text.push_back(ch);
+		if (Field == FIELD_SEARCH) Filters_Changed();
+	}
+	return(-1);
+}
+
+}
+
+
+/// <summary>
+/// Runs the CnCNet lobby in the game.
+/// </summary>
+/// <returns>Returns with 2 when a match is written out for the spawner, 0 if the player went
+/// back, or -1 if the shell cannot draw.</returns>
+int Shell_Network_Lobby(bool lan)
+{
+	if (!Shell_Dialogs_Available()) {
+		return(-1);
+	}
+
+	// The player's name lives with the multiplayer settings, which the menu has not read yet.
+	Session.Read_MultiPlayer_Settings();
+
+	// Before any connection is made, so the batch keeps no one waiting.
+	ModeMaps::Build_Missing();
+
+	CnCNetScreenClass screen(lan);
+	return(screen.Run());
+}
+
+
+int Shell_CnCNet_Lobby(void)
+{
+	return(Shell_Network_Lobby(false));
+}
+
+
+CnCNetSettingsType & CnCNet_Settings(void)
+{
+	static CnCNetSettingsType _settings;
+	return(_settings);
+}
+
+
+void CnCNet_Load_Settings(void)
+{
+	Load_Settings();
+}
+
+
+void CnCNet_Save_Settings(void)
+{
+	Save_Settings();
+}
+
+
+bool CnCNetSettingsType::Is_Friend(std::string const & name) const
+{
+	for (std::string const & entry : Friends) {
+		if (_stricmp(entry.c_str(), name.c_str()) == 0) return(true);
+	}
+	return(false);
+}
+
+
+bool CnCNetSettingsType::Shows_Game(std::string const & code) const
+{
+	return(std::find(ShownGames.begin(), ShownGames.end(), code) != ShownGames.end());
+}
+
+
+std::vector<CnCNetToggleType> const & CnCNet_Toggles(void)
+{
+	static std::vector<CnCNetToggleType> const _toggles = {
+		{"Connect automatically", "Connect as soon as the CnCNet lobby opens.", &CnCNetSettingsType::AutoConnect, true, false},
+		{"Skip the name prompt", "Never ask for a name, not even the first time.", &CnCNetSettingsType::SkipLogin, true, false},
+		{"Stay connected outside the lobby", "Keep your place on CnCNet while you are in the menus.", &CnCNetSettingsType::StayConnected, true, false},
+		{"Ping unofficial relay servers", "Measure the community's relays as well as CnCNet's own.", &CnCNetSettingsType::PingUnofficial, true, false},
+		{"Write the game's folder to the registry", "Lets other games' CnCNet clients join this game's rooms.", &CnCNetSettingsType::WriteInstallPath, true, false},
+		{"Show detailed status in Discord", "Shows on your Discord profile what you are playing: mode, map or mission, and time.", &CnCNetSettingsType::DiscordStatus, true, false},
+		{"Discord invites", "Lets Discord friends join your room from your profile. Needs the status above.", &CnCNetSettingsType::DiscordInvites, true, false},
+		{"Show join and quit messages", "Say in the lobby chat when players come and go.", &CnCNetSettingsType::JoinQuitMessages, false, true},
+		{"Sound when a game is hosted", "A chime when a new game appears in the list.", &CnCNetSettingsType::HostedSound, false, true},
+		{"Only show games I can join", "Hide rooms from other versions and other games.", &CnCNetSettingsType::OnlyThisVersion, false, true},
+		{"No pop-ups for private messages", "Private messages still go to the chat.", &CnCNetSettingsType::NoMessagePopups, false, true},
+		{"Game invitations from friends only", "Ignore invitations from anyone not on your friends list.", &CnCNetSettingsType::FriendsOnlyInvites, false, true},
+	};
+	return(_toggles);
+}
+
+
+std::vector<CnCNetOtherGameType> const & CnCNet_Other_Games(void)
+{
+	static std::vector<CnCNetOtherGameType> const _games = {
+		{"dta", "Dawn of the Tiberium Age", "#cncnet-dta-games"},
+		{"ti", "Twisted Insurrection", "#cncnet-ti-games"},
+		{"mo", "Mental Omega", "#cncnet-mo-games"},
+		{"rr", "YR Red-Resurrection", "#redres-games"},
+		{"re", "Rise of the East", "#rote-games"},
+		{"cncr", "C&C: Reloaded", "#cncreloaded-games"},
+		{"yr", "Yuri's Revenge", "#cncnet-yr-games"},
+	};
+	return(_games);
+}
+
+
+char const * CnCNet_Message_Rule(int rule)
+{
+	char const * const rules[CNCNET_MESSAGE_RULES] = {"Everyone", "Current channel", "Friends", "Nobody"};
+	return(rules[std::clamp(rule, 0, CNCNET_MESSAGE_RULES - 1)]);
+}
+
+
+void CnCNet_Write_Install_Path(void)
+{
+	// The key is the owner's, not the test folder's.
+	if (Spawner_Background()) return;
+	std::string folder = Game_Directory();
+	if (!folder.empty() && folder.back() == '\\') folder.pop_back();
+	HKEY key = nullptr;
+	if (RegCreateKeyExA(HKEY_CURRENT_USER, "SOFTWARE\\TiberianSun", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) == ERROR_SUCCESS) {
+		RegSetValueExA(key, "InstallPath", 0, REG_SZ, (BYTE const *)folder.c_str(), (DWORD)folder.size() + 1);
+		RegCloseKey(key);
+	}
+}
+
+
+int Shell_LAN_Lobby_Port(void)
+{
+	return(Settings.LanLobbyPort);
+}
+
+
+int Shell_LAN_Game_Port(void)
+{
+	return(Settings.LanGamePort);
+}

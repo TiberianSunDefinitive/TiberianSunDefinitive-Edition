@@ -1,6 +1,6 @@
 ---
 title: Build and run
-summary: Builds the 32-bit Debug or Release executable and copies it into the local Run directory.
+summary: Builds the 64-bit Debug or Release executable and copies it into the local Run directory.
 category: getting-started
 source_files:
   - docs/BUILDING.md
@@ -19,7 +19,7 @@ The renderer is a vendored dependency, so a clone that did not fetch submodules 
 
 ```powershell title="PowerShell"
 git submodule update --init --recursive
-cmake -S . -B build -G "Visual Studio 17 2022" -A Win32
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Debug
 ```
 

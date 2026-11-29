@@ -40,6 +40,10 @@
 
 #include "foot.h"
 #include "mono.h"
+#include "techno.h"
+#include "building.h"
+#include "builtype.h"
+#include "techtype.h"
 
 
 #ifdef _DEBUG
@@ -216,4 +220,87 @@ void CargoClass::Detach(FootClass * object)
 			}
 		}
 	}
+}
+
+
+/***********************************************************************************************
+ * CargoClass::Can_Load -- Checks if cargo hold can accommodate more passengers.               *
+ *                                                                                             *
+ * INPUT:   max_capacity -- The maximum passenger capacity to check against.                   *
+ *                                                                                             *
+ * OUTPUT:  bool; Can another passenger fit?                                                   *
+ *=============================================================================================*/
+bool CargoClass::Can_Load(int max_capacity) const
+{
+	return ((int)Quantity < max_capacity);
+}
+
+
+/***********************************************************************************************
+ * CargoClass::Can_Load -- Checks if transporter can accommodate another passenger.            *
+ *                                                                                             *
+ * INPUT:   transporter -- The transporter object carrying this cargo hold.                     *
+ *                                                                                             *
+ * OUTPUT:  bool; Can another passenger fit?                                                   *
+ *=============================================================================================*/
+bool CargoClass::Can_Load(TechnoClass const * transporter) const
+{
+	if (transporter == NULL) return false;
+
+	if (transporter->RTTI == RTTI_BUILDING) {
+		BuildingClass const * bldg = (BuildingClass const *)transporter;
+		if (bldg->Class->CanBeOccupied) {
+			int cap = bldg->Class->MaxNumberOccupants > 0 ? bldg->Class->MaxNumberOccupants : 5;
+			return ((int)Quantity < cap);
+		}
+		return (Quantity == 0);
+	}
+
+	int max_pass = transporter->TClass->Max_Passengers();
+	return ((int)Quantity < max_pass);
+}
+
+
+/***********************************************************************************************
+ * CargoClass::Get_Firing_Range_Bonus -- Determines range bonus for open-topped transports.    *
+ *                                                                                             *
+ * INPUT:   transporter -- The transporter object.                                             *
+ *                                                                                             *
+ * OUTPUT:  int; Additional range bonus in cells.                                              *
+ *=============================================================================================*/
+int CargoClass::Get_Firing_Range_Bonus(TechnoClass const * transporter) const
+{
+	if (transporter != NULL && transporter->TClass->IsOpenTopped) {
+		return (transporter->TClass->OpenToppedRangeBonus > 0 ? transporter->TClass->OpenToppedRangeBonus : 1);
+	}
+	return 0;
+}
+
+
+/***********************************************************************************************
+ * CargoClass::Fire_Open_Topped -- Allows passengers to fire outward from open-topped units.   *
+ *                                                                                             *
+ * INPUT:   transporter -- The open-topped vehicle or structure.                               *
+ *          target      -- Target to engage.                                                   *
+ *                                                                                             *
+ * OUTPUT:  int; Number of passengers that successfully fired.                                 *
+ *=============================================================================================*/
+int CargoClass::Fire_Open_Topped(TechnoClass * transporter, AbstractClass * target)
+{
+	if (transporter == NULL || target == NULL || !transporter->TClass->IsOpenTopped) {
+		return 0;
+	}
+
+	int fired = 0;
+	FootClass * passenger = CargoHold;
+	while (passenger != NULL) {
+		if (passenger->IsActive && passenger->Strength > 0) {
+			if (passenger->Can_Fire(target, 0) == FIRE_OK) {
+				passenger->Fire_At(target, 0);
+				fired++;
+			}
+		}
+		passenger = (FootClass *)passenger->Next;
+	}
+	return fired;
 }

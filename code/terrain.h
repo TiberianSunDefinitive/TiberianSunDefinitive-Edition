@@ -72,6 +72,15 @@ class TerrainClass : public ObjectClass, public StageClass
 		bool Is_Animating(void) const;
 
 		/*
+		**	Tiberium flora (tibflora.cpp): exposure of vegetation to nearby Tiberium and
+		**	the in-place swap to the mutated type once the exposure reaches the threshold.
+		*/
+		void Tiberium_Flora_Logic(void);
+		bool Mutate_To(TerrainTypeClass * type);
+		int Tiberium_Exposure(void) const {return(TiberiumExposure);}
+		int Tiberium_Threshold(void) const {return(TiberiumThreshold);}
+
+		/*
 		**	Query functions.
 		*/
 		virtual ObjectTypeClass const * Class_Of(void) const override;
@@ -136,9 +145,16 @@ class TerrainClass : public ObjectClass, public StageClass
 		*/
 		bool IsCrumbling;
 
-		/// Unused
-		int Unused1;
-		int Unused2;
+		/*
+		 * Tiberium flora state (batch 14). These two ints occupy the slots that were the
+		 * always-zero Unused1/Unused2, so the save layout and the CRC order are unchanged.
+		 * TiberiumExposure accumulates the weighted Tiberium found around the object;
+		 * TiberiumThreshold is the randomized amount (sim RNG, drawn the first time the
+		 * object is exposed) at which it mutates into its TiberiumMutatesTo type. Zero means
+		 * "not yet drawn". Both reset to zero after each mutation.
+		 */
+		int TiberiumExposure;
+		int TiberiumThreshold;
 
 		/*
 		 * This is the position of this terrain object in absolute tactical pixel space,

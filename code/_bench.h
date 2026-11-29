@@ -17,10 +17,5 @@ class Benchmark;
 
 extern Benchmark * Benches;
 
-#ifdef _DEBUG
 #define	BStart(a)	if (Benches != NULL) Benches[a].Begin()
 #define	BEnd(a)		if (Benches != NULL) Benches[a].End()
-#else
-#define	BStart(a)
-#define	BEnd(a)
-#endif

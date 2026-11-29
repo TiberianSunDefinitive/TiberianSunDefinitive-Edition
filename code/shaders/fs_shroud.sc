@@ -1,0 +1,149 @@
+$input v_color0, v_texcoord0
+
+#include <bgfx_shader.sh>
+
+/*
+ * Soft shroud and fog (shroudfx.cpp, bgfxbackend.cpp Submit_Shroud_Overlay). See
+ * docs/shroud_edge_smoothing.md for the model and every value.
+ *
+ * The mask no longer holds a finished darkness. Per texel (BGRA8, 4 texels per map cell) it holds
+ *   r  haze noise, 0.20 .. 1 (map anchored, never changes)
+ *   g  fog coverage:    the fogged cells' eased levels, blurred by a smooth compact kernel
+ *   b  shroud coverage: the unexplored cells' eased levels, blurred the same way
+ * "Coverage" is 0 away from hidden cells, 0.5 on a straight cell edge, 1 deep inside. Here it is
+ * reconstructed with a cubic B-spline (four bilinear taps; C2, so no texel grid or cell facets),
+ * turned into a darkness per pixel with a smoothstep from c_lo to c_hi (an ease with no visible
+ * start or end), and combined with the map border fade, which is computed per pixel from the
+ * same ground-level position instead of being baked into the texels.
+ *
+ * Blend is dst = src.rgb + dst * src.a (ONE, SRC_ALPHA): a = transmission, rgb = haze.
+ *
+ * u_shMask   x mask texels per side, y map cells per side, z drift phase, w drift amplitude
+ * u_shEdge   map border box in ground-level world pixels: left, right, top, bottom
+ * u_shBorder x,y border fade width in pixels, z 1 when the border fade is on, w fog dimming
+ * u_shRamp   x coverage where the ramp starts (c_lo), y where it is fully dark (c_hi), z dither
+ * u_shApron  x 1 when the GPU world view clips the map to the edge box (0: the old border fade), y and z the real
+ *            mask's texels and cells per side (s_mask; s_tex may be the noise tile past the mask)
+ *
+ * Straight edge (GPU world view, shroudfx.cpp ShroudFX_Map_Clip_Params): the edge box lies half a cell inside the
+ * outer tips, on the line through the centres of the outermost playable cells. fs_gputerrain.sc draws no ground
+ * past it and this shader draws nothing past it. Within the outer border width of the box the coverage is the
+ * mask read on that line, so the blur of the always-hidden cells outside the map does not dim the edge.
+ */
+SAMPLER2D(s_tex, 0);
+SAMPLER2D(s_mask, 1);
+uniform vec4 u_shMask;
+uniform vec4 u_shEdge;
+uniform vec4 u_shBorder;
+uniform vec4 u_shRamp;
+uniform vec4 u_shApron;
+
+vec4 Sample_Bspline(vec2 uv, float size)
+{
+	vec2 coord = uv * size - 0.5;
+	vec2 base = floor(coord);
+	vec2 f = coord - base;
+	vec2 f2 = f * f;
+	vec2 f3 = f2 * f;
+	vec2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+	vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+	vec2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+	vec2 w3 = f3 / 6.0;
+	vec2 g0 = w0 + w1;
+	vec2 g1 = w2 + w3;
+	vec2 p0 = (base - 1.0 + w1 / g0 + 0.5) / size;
+	vec2 p1 = (base + 1.0 + w3 / g1 + 0.5) / size;
+	vec4 a = g0.x * texture2D(s_tex, vec2(p0.x, p0.y)) + g1.x * texture2D(s_tex, vec2(p1.x, p0.y));
+	vec4 b = g0.x * texture2D(s_tex, vec2(p0.x, p1.y)) + g1.x * texture2D(s_tex, vec2(p1.x, p1.y));
+	return g0.y * a + g1.y * b;
+}
+
+// The same reconstruction from the real mask (stage 1), with no derivatives so it may sit in a branch.
+vec4 Sample_Mask_Bspline(vec2 uv, float size)
+{
+	vec2 coord = uv * size - 0.5;
+	vec2 base = floor(coord);
+	vec2 f = coord - base;
+	vec2 f2 = f * f;
+	vec2 f3 = f2 * f;
+	vec2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+	vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+	vec2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+	vec2 w3 = f3 / 6.0;
+	vec2 g0 = w0 + w1;
+	vec2 g1 = w2 + w3;
+	vec2 p0 = (base - 1.0 + w1 / g0 + 0.5) / size;
+	vec2 p1 = (base + 1.0 + w3 / g1 + 0.5) / size;
+	vec4 a = g0.x * texture2DLod(s_mask, vec2(p0.x, p0.y), 0.0) + g1.x * texture2DLod(s_mask, vec2(p1.x, p0.y), 0.0);
+	vec4 b = g0.x * texture2DLod(s_mask, vec2(p0.x, p1.y), 0.0) + g1.x * texture2DLod(s_mask, vec2(p1.x, p1.y), 0.0);
+	return g0.y * a + g1.y * b;
+}
+
+void main()
+{
+	vec4 m = Sample_Bspline(v_texcoord0, u_shMask.x);
+	vec2 cell = v_texcoord0 * u_shMask.y;
+
+	// Ground-level world position, and the distance in pixels to each side of the border box
+	// (negative outside it). A cell is 48 x 24 pixels.
+	vec2 w = vec2(24.0 * (cell.x - cell.y), 12.0 * (cell.x + cell.y));
+	float dx = min(w.x - u_shEdge.x, u_shEdge.y - w.x);
+	float dy = min(w.y - u_shEdge.z, u_shEdge.w - w.y);
+
+	float apron = u_shApron.x;
+	float shroud_cov = m.b;
+	float fog_cov = m.g;
+	if (apron > 0.0) {
+		// Nearer the box than the border width: the coverage on the line through the centres of the
+		// outermost playable cells, which is the box. The always-shrouded cells beyond the map leak
+		// into the blur (about 0.25 coverage at the tips at the default feather, more at wider ones),
+		// which would dim the edge of a revealed map.
+		if (dx < u_shBorder.x || dy < 0.5 * u_shBorder.x) {
+			vec2 wc = clamp(w, u_shEdge.xz, u_shEdge.yw);
+			vec2 cc = vec2(wc.y / 24.0 + wc.x / 48.0, wc.y / 24.0 - wc.x / 48.0);
+			vec4 mc = Sample_Mask_Bspline(cc / u_shApron.z, u_shApron.y);
+			shroud_cov = mc.b;
+			fog_cov = mc.g;
+		}
+	}
+
+	// A very slow, small drift of the coverage: moves a soft edge by at most about 0.05 cell, and
+	// is smaller than c_lo so it cannot light or darken ground away from an edge.
+	float drift = sin(cell.x * 2.3 + u_shMask.z) * sin(cell.y * 1.9 - u_shMask.z * 0.8 + 1.5 * sin(cell.x * 0.7));
+	float shift = u_shMask.w * drift;
+
+	float s = smoothstep(u_shRamp.x, u_shRamp.y, shroud_cov + shift);
+	float f = smoothstep(u_shRamp.x, u_shRamp.y, fog_cov + shift);
+
+	// The straight cut at the edge box, fading in over the border width. Only without the clipped world view,
+	// which ends the ground on the box itself and leaves objects standing on the map undarkened.
+	float border = 0.0;
+	if (u_shBorder.z > 0.5 && apron <= 0.0) {
+		vec2 out_cells = vec2(max(-dx, 0.0) / 48.0, max(-dy, 0.0) / 24.0);
+		float sd = (dx < 0.0 || dy < 0.0) ? -length(out_cells) : min(dx / 48.0, dy / 24.0);
+		border = 1.0 - smoothstep(0.0, u_shBorder.x / 48.0, sd);
+	} else if (apron > 0.0 && (dx < 0.0 || dy < 0.0)) {
+		// Nothing past the straight edge: the ground is not drawn there and no haze, cloud or fog takes its place.
+		discard;
+	}
+
+	float trans_border = 1.0 - border;
+	float dark = 1.0 - (1.0 - s) * trans_border;
+	float alpha = (1.0 - s) * (1.0 - u_shBorder.w * f) * trans_border;
+
+	// Dither where the transmission changes: the target is 8 bits, so a slow ramp over dark ground
+	// would otherwise show contour lines. The noise is added to the result before it is rounded,
+	// 0 .. 1 level, with half a level taken back out of the haze to keep the mean. (The
+	// derivative is taken before the discard below so every pixel of a quad has one.)
+	float g = saturate(fwidth(alpha) * 80.0) * u_shRamp.z;
+	if (alpha >= 0.99999 && dark <= 0.0) {
+		discard;
+	}
+	// The cloud is a slow gradient of dark values, which bands in 8 bits without dither.
+	g = dark > 0.0 ? u_shRamp.z : g;
+	vec3 haze = v_color0.rgb * (dark * m.r);
+	float n = frac(52.9829189 * frac(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+	haze = max(haze - vec3_splat(0.5 / 255.0 * g), vec3_splat(0.0)) + vec3_splat(n * g / 255.0);
+
+	gl_FragColor = vec4(haze, alpha);
+}

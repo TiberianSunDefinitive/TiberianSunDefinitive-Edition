@@ -260,6 +260,26 @@ void IPXManagerClass::Configure_Tunnel(unsigned short local_id, unsigned long tu
 
 
 /// <summary>
+/// Sets the manager up to play through a CnCNet version 3 tunnel server, where every player
+/// is known by a 32 bit ID.
+/// </summary>
+/// <param name="local_id">The ID this machine registers with the tunnel under.</param>
+/// <param name="tunnel_ip">Address of the tunnel server, in network order.</param>
+/// <param name="tunnel_port">Port of the tunnel server, in network order.</param>
+void IPXManagerClass::Configure_Tunnel_V3(unsigned long local_id, unsigned long tunnel_ip, unsigned short tunnel_port)
+{
+	Shutdown();
+
+	UDPInterfaceClass *udp = new UDPInterfaceClass;
+	udp->Set_Local_Port(0);
+	udp->Configure_Tunnel_V3(local_id, tunnel_ip, tunnel_port);
+
+	PacketTransport = udp;
+	TransportMode = TRANSPORT_TUNNEL;
+}
+
+
+/// <summary>
 /// Sets the manager up to play straight to a known set of players, each at an address it
 /// was given rather than one discovered by asking the network who is out there.
 /// </summary>
@@ -1317,6 +1337,25 @@ unsigned int IPXManagerClass::Response_Time(void)
 unsigned int IPXManagerClass::Avg_Response_Time(int index)
 {
 	return(Connection[index]->Queue->Avg_Response_Time());
+}
+
+
+/// <summary>
+/// Reads one connection's timing and loss counters without changing them.
+/// </summary>
+/// <param name="index">Index of the connection to read.</param>
+/// <param name="out">Receives the counters.</param>
+/// <returns>False when there is no such connection.</returns>
+bool IPXManagerClass::Link_Counters(int index, LinkCountersType & out)
+{
+	if (index < 0 || index >= NumConnections || Connection[index] == NULL) {
+		return(false);
+	}
+	out.AvgTicks = Connection[index]->Queue->Avg_Response_Time();
+	out.Samples = Connection[index]->Queue->Delay_Samples();
+	out.Resends = Connection[index]->Num_Resends();
+	out.PercentLost = Connection[index]->Percent_Lost();
+	return(true);
 }
 
 

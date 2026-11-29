@@ -24,8 +24,8 @@ target_compile_definitions(LcwBlock PRIVATE WIN32 _WINDOWS _MBCS NOMINMAX)
 # The engine builds these sources with SSE2 and precise floating point. The harness matches
 # that so a result here carries over to the engine.
 target_compile_options(LcwBlock PRIVATE
-    $<$<CONFIG:Debug>:/MTd /EHsc /Zc:__cplusplus /arch:SSE2 /fp:precise>
-    $<$<CONFIG:Release>:/MT /EHsc /Zc:__cplusplus /arch:SSE2 /fp:precise>
+    $<$<CONFIG:Debug>:/MTd /EHsc /Zc:__cplusplus ${OPENTS_ARCH_SSE2} /fp:precise>
+    $<$<CONFIG:Release>:/MT /EHsc /Zc:__cplusplus ${OPENTS_ARCH_SSE2} /fp:precise>
 )
 
 target_link_libraries(LcwBlock PRIVATE kernel32 user32 shell32)

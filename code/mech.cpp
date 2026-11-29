@@ -13,15 +13,19 @@
 
 #include "_map.h"
 #include "_rules.h"
+#include "bgfxbackend.h"
 #include "cell.h"
 #include "foot.h"
 #include "globals.h"
 #include "house.h"
 #include "inline.h"
 #include "overtype.h"
+#include "partsys.h"
+#include "reversemove.h"
 #include "rules.h"
 #include "savestream.h"
 #include "tactical.h"
+#include "unit.h"
 #include "tube.h"
 
 #include "layer.hh"
@@ -98,6 +102,22 @@ Coord STDMETHODCALLTYPE MechLocomotionClass::Head_To_Coord(void)
 boolean STDMETHODCALLTYPE MechLocomotionClass::Process(void)
 {
 	Movement_AI(true);
+
+	/*
+	**	Modern HD walker footprints: large, alternating left/right per step. Render-only.
+	*/
+	if (Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD &&
+	    LinkedTo != NULL && LinkedTo->RTTI == RTTI_UNIT &&
+	    LinkedTo->CurrentTube < 0 && LinkedTo->HeightAGL <= 0 && !LinkedTo->IsOnBridge &&
+	    (Is_Moving_Now() || (Is_Moving() && LinkedTo->Speed > 0))) {
+		int step_tick = Frame + LinkedTo->Fetch_ID() * 3;
+		if ((step_tick % 14) == 0 && GroundMarkSystem::Can_Leave_Marks(LinkedTo)) {
+			bool left_foot = ((step_tick / 14) & 1) == 0;
+			GroundMarkSystem::Add_Footprint(LinkedTo->PositionCoord, LinkedTo->PrimaryFacing.Current().As_Dir256(),
+			                                left_foot, 800, GroundMarkSystem::Walker_Footprint_Size(LinkedTo));
+		}
+	}
+
 	return(Is_Moving());
 }
 
@@ -158,6 +178,7 @@ void MechLocomotionClass::Do_Turn(DirType coord)
 void STDMETHODCALLTYPE MechLocomotionClass::Force_Immediate_Destination(Coord coord)
 {
 	HeadToCoord = coord;
+	LinkedTo->IsReverseDriving = false;
 }
 
 
@@ -261,6 +282,10 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 					HeadToCoord = Coord(cell, 0);
 
 					LinkedTo->Advance_Path(1);
+
+					// A reverse order never outlasts a tube, also when the tube is the first step of a fresh path.
+					LinkedTo->ReverseCell = NULL;
+					LinkedTo->IsReverseDriving = false;
 
 					LinkedTo->CurrentTube = tube;
 					LinkedTo->CurrentTubeDir = FACING_FIRST;
@@ -377,6 +402,9 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 					}
 
 					DirType face = ::Direction(LinkedTo->Center_Coord(), head_coord);
+					if (LinkedTo->Decide_Reverse_Step()) {
+						face = DirType(ReverseMove::Flip(face.Facing));
+					}
 					Do_Turn(face);
 					return;
 				}
@@ -434,6 +462,10 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 
 			if (Mark_Head_To(head_coord)) {
 
+				// The step's sense is decided here and kept until the next one starts.
+				bool const reverse = LinkedTo->Decide_Reverse_Step();
+				LinkedTo->IsReverseDriving = reverse;
+
 				FacingType next_dir = LinkedTo->Path[0];
 				if (next_dir != FACING_NONE && next_dir != FACING_COUNT) {
 					Cell cell = Adjacent_Cell(LinkedTo->Get_Cell(), next_dir);
@@ -443,7 +475,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 						if ((LinkedTo->TClass->IsCrusher || LinkedTo->Has_Ability(ABILITY_CRUSHER)) && otype->HeapID == OVERLAY_SANDBAG_WALL) {
 							LinkedTo->IsCrushing = true;
 							if (LinkedTo->TClass->IsTiltsWhenCrushes) {
-								LinkedTo->RockingForwardsPerFrame = -0.01f;
+								LinkedTo->RockingForwardsPerFrame = reverse ? 0.01f : -0.01f;
 							}
 						}
 					}
@@ -452,6 +484,9 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 				if (LinkedTo->IsActive) {
 
 					DirType face = ::Direction(LinkedTo->Center_Coord(), HeadToCoord);
+					if (reverse) {
+						face = DirType(ReverseMove::Flip(face.Facing));
+					}
 					Do_Turn(face);
 
 					if (!LinkedTo->PrimaryFacing.Is_Rotating()) {
@@ -471,6 +506,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 			 * With no immediate destination and no overall destination, just stop
 			 * moving (if the unit is still rolling) and bail out.
 			 */
+			LinkedTo->IsReverseDriving = false;
 			if (LinkedTo->Speed > 0.0) {
 				LinkedTo->Set_Speed(0.0);
 				LinkedTo->IsNewNavCom = false;
@@ -509,17 +545,25 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 			 * The walk is over when there is no destination left to reach, or when
 			 * this cell is the destination cell and the two are close in height.
 			 */
+			bool arrived = false;
 			if (DestinationCoord == COORD_NONE
 				|| (LinkedTo->Get_Cell() == DestinationCoord.As_Cell()
 					&& abs(LinkedTo->Destination_Coord().Z - DestinationCoord.Z) < 2 * LEVEL_LEPTON_H)) {
 
 				LinkedTo->Assign_Destination(NULL);
+				LinkedTo->ReverseCell = NULL;
 				LinkedTo->Set_Speed(0.0);
 				Stop_Moving();
 				IsMoving = false;
+				arrived = true;
 			}
 
 			LinkedTo->Per_Cell_Process(PCP_END);
+
+			// Cleared after the cell is processed: breaking ice still needs the direction the last step was walked in.
+			if (LinkedTo && (arrived || LinkedTo->IsFalling)) {
+				LinkedTo->IsReverseDriving = false;
+			}
 
 			if (LinkedTo && LinkedTo->IsActive) {
 				if (!LinkedTo->IsInLimbo && !LinkedTo->IsFalling) {
@@ -534,7 +578,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 								LinkedTo->IsCrushing = true;
 
 								if (LinkedTo->TClass->IsTiltsWhenCrushes) {
-									LinkedTo->RockingForwardsPerFrame = -0.01f;
+									LinkedTo->RockingForwardsPerFrame = LinkedTo->Is_Reversing() ? 0.01f : -0.01f;
 								}
 							}
 						}
@@ -553,8 +597,9 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 
 		int speed = LinkedTo->Current_Speed();
 
+		// The hull turns rear first while reversing; the step itself still goes toward the cell.
 		DirType desired_facing = ::Direction(LinkedTo->Center_Coord(), HeadToCoord);
-		Do_Turn(desired_facing);
+		Do_Turn(LinkedTo->IsReverseDriving ? DirType(ReverseMove::Flip(desired_facing.Facing)) : desired_facing);
 
 		if (LinkedTo->PrimaryFacing.Is_Rotating()) {
 			return;

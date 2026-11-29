@@ -1,0 +1,165 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ ******************************************************************************/
+
+#pragma once
+
+#include <cstddef>
+#include <cstring>
+#include <string>
+#include <vector>
+
+/// <summary>
+/// The choices behind the music: which scores keep their original numbers, whether a mission's
+/// own song may start, and which score a front-end screen plays. Nothing here touches the audio
+/// or the game state, so the rules are checked by a test of their own.
+/// </summary>
+namespace ThemePlan {
+
+	/// A score the original game defined. Maps name scores by their number in the theme list (the
+	/// Play Music trigger action holds one), so these keep their original places in the list
+	/// whatever a THEME.INI or THEME01.INI on disk numbers its own entries.
+	struct OriginalScore {
+		char const * Name;
+		char const * Fullname;
+		float Length;			// Minutes, as the original THEME.INI states.
+		bool Normal;			// Played in the playlist during a battle?
+		bool Repeat;			// Always plays again when it ends?
+	};
+
+	/// The original scores in their original order: Tiberian Sun's own, then Firestorm's.
+	inline OriginalScore const * Original_Scores(std::size_t & count)
+	{
+		static OriginalScore const scores[] = {
+			{"INTRO",		"Intro",						3.27f,	false,	true},
+			{"VALVES1B",	"Valves",						3.27f,	true,	false},
+			{"DUSKHOUR",	"Dusk Hour",					4.11f,	true,	false},
+			{"FLURRY",		"Flurry",						4.11f,	true,	false},
+			{"MUTANTS",		"Mutants",						4.11f,	true,	false},
+			{"APPROACH",	"Approach",						4.42f,	true,	false},
+			{"GLOOM",		"Gloom",						3.37f,	true,	false},
+			{"INFRARED",	"Infrared",						4.26f,	true,	false},
+			{"MADRAP",		"Mad Rap",						4.29f,	true,	false},
+			{"REDSKY",		"Red Sky",						2.22f,	true,	false},
+			{"STORM",		"Ion Storm",					4.14f,	true,	false},
+			{"TIMEBOMB",	"Time Bomb",					2.04f,	true,	false},
+			{"WHATLURK",	"What Lurks",					5.13f,	true,	false},
+			{"DEFENSE",		"Defense",						4.03f,	true,	false},
+			{"HEROISM",		"Heroism",						4.06f,	true,	false},
+			{"LONETROP",	"Lone Troop",					4.39f,	true,	false},
+			{"NODCRUSH",	"Nod Crush",					3.45f,	true,	false},
+			{"PHAROTEK",	"Pharotek",						4.38f,	true,	false},
+			{"SCOUT",		"Scout",						4.14f,	true,	false},
+			{"SCORE",		"Score Screen",					0.0f,	false,	true},
+			{"MAPS",		"Map Selection",				0.0f,	false,	true},
+			{"IONSTORM",	"Ion Storm Ambient",			0.0f,	false,	true},
+			{"FSMAP",		"FS Map Selection",				0.0f,	false,	true},
+			{"ELUSIVE",		"Elusive",						4.27f,	true,	false},
+			{"HACKER",		"Hacker",						4.02f,	true,	false},
+			{"INFILTRA",	"Infiltration",					4.20f,	true,	false},
+			{"LINKUP",		"Link Up",						3.17f,	true,	false},
+			{"KMACHINE",	"Killing Machine",				3.27f,	true,	false},
+			{"RAINNITE",	"Rain in the night (Part 2)",	3.59f,	true,	false},
+			{"SLAVESYS",	"Slave to the system",			2.36f,	true,	false},
+			{"FSMENU",		"FS Menu",						0.0f,	false,	true},
+			{"DMACHINE",	"Deploy Machines",				3.42f,	true,	false},
+		};
+		count = sizeof(scores) / sizeof(scores[0]);
+		return(scores);
+	}
+
+	inline bool Same_Name(char const * a, char const * b)
+	{
+		if (a == NULL || b == NULL) return(false);
+		for (; *a != '\0' && *b != '\0'; a++, b++) {
+			char x = *a;
+			char y = *b;
+			if (x >= 'a' && x <= 'z') x = (char)(x - 'a' + 'A');
+			if (y >= 'a' && y <= 'z') y = (char)(y - 'a' + 'A');
+			if (x != y) return(false);
+		}
+		return(*a == *b);
+	}
+
+	/// The theme list a game should build: the original scores first, in their places, then every
+	/// other name the files list, in the order the files give them. A name a file lists twice, in
+	/// any letter case, is kept once. Matching is on the whole name, never on part of a full name:
+	/// the test of a name against another score's title is what once dropped a score whose name was
+	/// part of "Timebomb (Intro)".
+	inline std::vector<std::string> Build_Theme_Order(std::vector<std::string> const & listed)
+	{
+		std::vector<std::string> order;
+		std::size_t count = 0;
+		OriginalScore const * scores = Original_Scores(count);
+		for (std::size_t index = 0; index < count; index++) {
+			order.push_back(scores[index].Name);
+		}
+		for (std::string const & name : listed) {
+			if (name.empty()) continue;
+			bool known = false;
+			for (std::string const & have : order) {
+				if (Same_Name(have.c_str(), name.c_str())) {
+					known = true;
+					break;
+				}
+			}
+			if (!known) order.push_back(name);
+		}
+		return(order);
+	}
+
+	/// What a request to play a mission's own song comes to.
+	enum MissionSongChoice {
+		MISSION_SONG_LEGACY,	// Not a single-player mission: leave the old behaviour alone.
+		MISSION_SONG_SKIP,		// Nothing is forced; the playlist carries on as it would.
+		MISSION_SONG_KEEP,		// It is already playing: let it play and do not start it again.
+		MISSION_SONG_START		// Play it now.
+	};
+
+	struct MissionSongState {
+		bool SinglePlayer = false;		// A campaign or other single-player game, not skirmish or multiplayer.
+		bool Audible = false;			// A sound device is present, scores are installed and the music volume is above zero.
+		bool Known = false;				// The mission named a score the game has.
+		bool Available = false;			// The score's file exists.
+		bool InPlaylist = false;		// The player has not taken the score out of the playlist.
+		bool Playing = false;			// It is the score playing now (or the one paused for a focus loss).
+	};
+
+	inline MissionSongChoice Choose_Mission_Song(MissionSongState const & state)
+	{
+		if (!state.SinglePlayer) return(MISSION_SONG_LEGACY);
+		if (!state.Known || !state.Audible || !state.Available || !state.InPlaylist) return(MISSION_SONG_SKIP);
+		if (state.Playing) return(MISSION_SONG_KEEP);
+		return(MISSION_SONG_START);
+	}
+
+	/// The screens that play a score of their own.
+	enum Screen {
+		SCREEN_MAIN_MENU,
+		SCREEN_CAMPAIGN_MAP,		// The campaign mission selection.
+		SCREEN_TOUR_SIDE,			// The World Domination Tour while the side is still to be chosen.
+		SCREEN_TOUR_MAP				// The World Domination Tour territory map.
+	};
+
+	/// The name of the score a screen plays, as the original game plays it: the mission selection
+	/// plays FSMAP for a Firestorm campaign and MAPS for Tiberian Sun's own (mapsel.cpp); the tour's
+	/// side menu names FSMAP in WDT.MIX's WDTCHOICE.INI and its territory map names MAPS in code
+	/// (wdtsel.cpp). The main menu is chosen elsewhere.
+	inline char const * Screen_Score(Screen screen, bool firestorm_campaign)
+	{
+		switch (screen) {
+			case SCREEN_CAMPAIGN_MAP:
+				return(firestorm_campaign ? "FSMAP" : "MAPS");
+			case SCREEN_TOUR_SIDE:
+				return("FSMAP");
+			case SCREEN_TOUR_MAP:
+				return("MAPS");
+			default:
+				break;
+		}
+		return(NULL);
+	}
+}

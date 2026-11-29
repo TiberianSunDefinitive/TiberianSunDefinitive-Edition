@@ -21,9 +21,12 @@
 #include "building.h"
 #include "cell.h"
 #include "combat.h"
+#include "compositedirty.h"
 #include "foot.h"
+#include "gamemode.h"
 #include "globals.h"
 #include "goptions.h"
+#include "gpupost.h"
 #include "infantry.h"
 #include "rules.h"
 #include "tactical.h"
@@ -33,6 +36,8 @@
 #include "zbuffer.h"
 
 #include <algorithm>
+#include <cstring>
+#include <vector>
 
 int SpiralIndexToSurfaceLUT[289];
 Point2D SpiralIndexToScreenLUT[289];
@@ -71,11 +76,23 @@ Point2D Spiral_Index_To_Point(int index);
 /// there until its shockwave has expired. The ion cannon superweapon and the trigger
 /// action of the same name are the two things that set one off.
 /// </summary>
-IonBlastClass::IonBlastClass(Coord coord) :
+IonBlastClass::IonBlastClass(Coord coord, int house) :
+	Position(coord),
 	Lifetime(0),
-	Position(coord)
+	House(house)
 {
 	IonBlasts.Add(this);
+}
+
+
+bool IonBlastClass::Fetch_Render_State(int index, Coord & position, int & lifetime)
+{
+	if (index < 0 || index >= IonBlasts.Count() || IonBlasts[index] == NULL) {
+		return false;
+	}
+	position = IonBlasts[index]->Position;
+	lifetime = IonBlasts[index]->Lifetime;
+	return true;
 }
 
 
@@ -119,6 +136,7 @@ void IonBlastClass::AI(void)
 		}
 		new AnimClass(Rule->IonBeam, Position + Coord(0,0,5), 0, 1, (ShapeFlags_Type)(SHAPE_CENTER|SHAPE_WIN_REL), 0);
 
+		int const credit = GameModes::Arena_Credit(House);
 		if (Map[Position].IsUnderBridge) {
 			coord.X = Position.X;
 			coord.Z = BRIDGE_LEPTON_HEIGHT + Position.Z;
@@ -127,6 +145,7 @@ void IonBlastClass::AI(void)
 		}
 
 		Explosion_Damage(Position, Rule->IonCannonDamage, NULL, Rule->IonCannonWarhead, true);
+		GameModes::Arena_Credit(credit);
 		Combat_Lighting(Position, Rule->IonCannonDamage, Rule->IonCannonWarhead, false);
 	}
 
@@ -391,6 +410,29 @@ static bool Fetch_In_View(int x, int y, int index)
 void IonBlastClass::Draw_It(void)
 {
 	Point2D point;
+
+	/*
+	 * GPU world view: the composite holds no world to warp, so the same frame of the same
+	 * displacement map goes to the GPU's ground list (gpupost.h GpuPost_Fx_Map_Displace): every
+	 * pixel with a positive spiral index is replaced by the terrain at that offset, where the
+	 * world target's depth lies behind the wave (draw_z, one less per row as here) and the fetch
+	 * stays in the view. Its source is a copy of the terrain, not the pixels being changed.
+	 */
+	if (GpuPost_Fx_Recording()) {
+		if (Options.DetailLevel == 2 && Lifetime >= 0 && Lifetime < ARRAY_SIZE(BlastSurfaces) && TacticalMap->Coord_To_Pixel(Position, point)) {
+			int const depth_z = TacticalMap->Z_Lepton_To_Pixel(Position.Z);
+			float const x = static_cast<float>(point.X - 128);
+			float const y = static_cast<float>(point.Y - 64);
+			// draw_z of view row r is ScrollOffset - r - depth_z - 3; in the terrain pass's domain
+			// 0x8000 - r - depth_z - 3, taken at the row's centre (+0.5 at its top edge).
+			float const z_top = 32768.5f - y - static_cast<float>(depth_z) - 3.0f;
+			GpuPost_Fx_Map_Displace(GPU_FX_MAP_BLAST, x, y, 256.0f, 128.0f,
+				static_cast<float>((Lifetime % 8) * 256), static_cast<float>((Lifetime / 8) * 128),
+				z_top, z_top - 128.0f);
+		}
+		return;
+	}
+
 	if (Options.DetailLevel == 2 && TacticalMap->Coord_To_Pixel(Position, point)) {
 		Surface * dest_surface = LogicalSurface;
 		Rect dcliprect = TacticalRect;
@@ -404,6 +446,7 @@ void IonBlastClass::Draw_It(void)
 		char * sbuffer;
 
 		if (XSurface::Prep_For_Blit(*dest_surface, dcliprect, drect, *source_surface, scliprect, srect, overlapped, (void*&)dbuffer, (void*&)sbuffer)) {
+			CompositeDirty_Mark_Surface(dest_surface, Rect(dcliprect.X + drect.X, dcliprect.Y + drect.Y, std::min(drect.Width, srect.Width), std::min(drect.Height, srect.Height)));
 			char * sptr = sbuffer;
 			short * dest_row = dbuffer;
 			char * source_row = sbuffer;
@@ -468,6 +511,44 @@ void IonBlastClass::Draw_It(void)
 /// </summary>
 void IonBlastClass::Draw_All(void)
 {
+	/*
+	 * GPU world view: recorded once per rendered frame (tactical.cpp leaves this call out then;
+	 * combatfx.cpp calls it). The 80 displacement frames go to the GPU once, as one 2048 x 1280
+	 * R8 atlas, eight frames to a row.
+	 */
+	if (GpuPost_Fx_Recording()) {
+		static unsigned _gpu_serial = 0;
+		if (_gpu_serial == GpuPost_Fx_Serial()) {
+			return;
+		}
+		_gpu_serial = GpuPost_Fx_Serial();
+		if (IonBlasts.Count() == 0) {
+			return;
+		}
+		if (!GpuPost_Fx_Has_Map(GPU_FX_MAP_BLAST)) {
+			std::vector<unsigned char> atlas(size_t(2048) * 1280u, 0xFF);
+			for (int f = 0; f < ARRAY_SIZE(BlastSurfaces); f++) {
+				if (BlastSurfaces[f] == NULL) {
+					return;		// One_Time has not run yet.
+				}
+				unsigned char const * src = static_cast<unsigned char const *>(BlastSurfaces[f]->Lock());
+				if (src == NULL) {
+					return;
+				}
+				int const pitch = BlastSurfaces[f]->Stride();
+				for (int row = 0; row < 128; row++) {
+					std::memcpy(&atlas[size_t((f / 8) * 128 + row) * 2048u + size_t(f % 8) * 256u], src + row * pitch, 256);
+				}
+				BlastSurfaces[f]->Unlock();
+			}
+			GpuPost_Fx_Set_Map(GPU_FX_MAP_BLAST, 2048, 1280, atlas.data());
+		}
+		for (int i = IonBlasts.Count() - 1; i >= 0; i--) {
+			IonBlasts[i]->Draw_It();
+		}
+		return;
+	}
+
 	if (LogicalSurface->Stride() != BlastSurfaceStride) {
 		Calculate_Index_To_Surface_LUT(LogicalSurface->Stride());
 	}

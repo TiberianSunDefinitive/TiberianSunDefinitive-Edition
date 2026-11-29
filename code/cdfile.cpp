@@ -192,6 +192,43 @@ char const * CDFileClass::User_Path(void)
 }
 
 
+static std::string ProfilePath;
+
+
+/// <summary>
+/// Records where the active player profile's own files are kept. Passing nothing leaves them
+/// with the rest of the player's files.
+/// </summary>
+void CDFileClass::Set_Profile_Path(char const * path)
+{
+	ProfilePath.clear();
+
+	if (path == NULL || *path == '\0') return;
+
+	ProfilePath = path;
+
+	switch (ProfilePath[ProfilePath.length()-1]) {
+		case ':':
+		case '/':
+		case '\\':
+			break;
+
+		default:
+			ProfilePath += '\\';
+			break;
+	}
+}
+
+
+/// <summary>
+/// Reports whether a file belongs to the player profile rather than to the player's directory.
+/// </summary>
+bool CDFileClass::Is_Profile_File(char const * filename)
+{
+	return(filename != NULL && _stricmp(filename, "KEYBOARD.INI") == 0);
+}
+
+
 /// <summary>
 /// Reports whether a name already carries a directory of its own.
 /// Such a name has said where it goes, so neither the search nor the player's own directory
@@ -215,11 +252,15 @@ bool CDFileClass::Has_Directory(char const * filename)
 /// own, when the caller has already named one, or when the two will not make one pathname.</returns>
 bool CDFileClass::User_Path_For(char const * filename, char * buffer, int size)
 {
-	if (UserPath.empty() || filename == NULL) return(false);
-	if (Has_Directory(filename)) return(false);
-	if ((int)(UserPath.length() + strlen(filename)) >= size) return(false);
+	if (filename == NULL || Has_Directory(filename)) return(false);
 
-	strcpy(buffer, UserPath.c_str());
+	// A profile's own files go to the profile, wherever the rest of the player's files are.
+	std::string const & base = (!ProfilePath.empty() && Is_Profile_File(filename)) ? ProfilePath : UserPath;
+
+	if (base.empty()) return(false);
+	if ((int)(base.length() + strlen(filename)) >= size) return(false);
+
+	strcpy(buffer, base.c_str());
 	strcat(buffer, filename);
 	return(true);
 }

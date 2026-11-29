@@ -30,15 +30,45 @@ public:
 	bool Read_PCX_Preview(char const * filename);
 	bool Read_INI_Preview(char const * filename);
 
-	void Create_Preview(void);
+	/*
+	 * Rendered previews of scenario files are kept in Cache\Previews so that the map pickers can
+	 * show the full-fidelity picture instead of the low quality one stored inside the map file.
+	 * Cache_Loaded_Map renders the map that is currently loaded and files the picture away.
+	 */
+	bool Read_Cache(char const * filename);
+	bool Write_Cache(char const * filename) const;
+	bool Read_Raw(char const * path);
+	bool Write_Raw(char const * path) const;
+	static void Cache_Loaded_Map(char const * filename);
+	static void Render_Missing_Previews(void);
+	static int Cache_Version(void);		// Changes whenever the preview renderer does.
+
+	/*
+	 * Rendered previews are PREVIEW_SCALE times larger than the original two-by-one pixels per
+	 * cell. The copies stored in map files and sent over the network stay at the original size.
+	 */
+	static int const PREVIEW_SCALE = 4;
+	// A rendered preview is the map drawn as the classic view shows it (terrain, overlays, terrain objects and
+	// structures; no shroud) and averaged down in linear light. The quick form paints radar colours and is used
+	// where the picture is made often or mid-game.
+	void Create_Preview(int scale = PREVIEW_SCALE, bool rendered = true);
 	void Blit_Preview(HWND window);
 
 	unsigned * Create_Paletted_Preview(int, int & size);
 	void Create_Preview_Surface(char * buffer);
 	XSurface * Get_Preview_Surface(void) { return(SurfacePtr); }
 
+	static int const MAX_PREVIEW_WAYPOINTS = 8;
+	struct WaypointMarker {
+		bool Valid;
+		float NormX;
+		float NormY;
+	};
+	WaypointMarker Waypoints[MAX_PREVIEW_WAYPOINTS];
+
 private:
 	Point2D Cell_To_Preview_Pixel(Cell cell) const;
+	bool Create_Rendered_Preview(int scale);
 
 public:
 	struct Header {
@@ -59,4 +89,9 @@ private:
 	 * this object. If NULL, then there is no preview available to display.
 	 */
 	XSurface * SurfacePtr;
+
+	/*
+	 * How many times larger than the original size the picture on the surface is.
+	 */
+	int Scale;
 };

@@ -15,6 +15,67 @@ reader_exclusions:
     reason: The overlay pack fields are compressed scenario payloads, not authored scalar settings.
 
 site_exclusions:
+  - path: code/movie.cpp
+    function: Movie_Parity_Wanted
+    keys: [MovieParity]
+    classification: excluded
+    reason: A hidden diagnostic that checks the GPU movie path against the CPU decoder; it is not a supported setting.
+
+  - path: code/movie.cpp
+    function: Movie_Parity_Exit_Wanted
+    keys: [MovieParityExit]
+    classification: excluded
+    reason: A hidden diagnostic that ends the game after a movie parity run; it is not a supported setting.
+
+  - path: code/init.cpp
+    function: Init_Game
+    keys: [MovieParityPlay]
+    classification: excluded
+    reason: A hidden diagnostic that plays named movies for a parity run in place of the startup movies; it is not a supported setting.
+
+  - path: code/tactical.cpp
+    function: Shroud_Walk_Legacy
+    keys: [ShroudWalkLegacy]
+    classification: excluded
+    reason: A hidden diagnostic switch that restores the full shroud walk for comparison; it is not a supported setting.
+
+  - path: code/gputerrain.cpp
+    function: Water_Analysis_View
+    keys: [WaterAnalysisView]
+    classification: excluded
+    reason: A hidden tuning view that tints water by body class and draws the current's arrows; it is not a supported setting.
+
+  - path: code/spawner.cpp
+    function: Spawner_Read_Background
+    keys: [Background, BackgroundWaitSec]
+    classification: excluded
+    reason: Test harness switches for unattended background runs; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [LatDebug, LatTune]
+    classification: excluded
+    reason: Benchmark harness switches (a ground blend debug view, a constants override); they are not authored settings.
+
+  - path: code/spawner.cpp
+    function: Spawner_Prepare
+    keys: [Background]
+    classification: excluded
+    reason: Test harness switch for unattended background runs; it is not an authored setting.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+
+    keys: [ScrollPath, ScrollSpeed]
+    classification: excluded
+    reason: Benchmark harness switches that move the camera along a fixed path; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [EffectsOff, IonStrength]
+    classification: excluded
+    reason: Benchmark harness switches that draw the picture without named effects or scale the ion storm's strength for a capture; they are not authored settings.
+
   - path: code/preview.cpp
     function: MapPreviewClass::Read_INI
     keys: [Size]
@@ -86,12 +147,12 @@ site_exclusions:
     reason: These fields configure the legacy campaign-selection UI resource, not scenario gameplay data.
   - path: code/wdtcampaign.cpp
     function: Campaign::Campaign
-    keys: [CampaignID, PlayerFaction, Previous]
+    keys: [CycleID, Previous, Side]
     classification: excluded
     reason: These fields configure the legacy campaign-selection UI resource, not scenario gameplay data.
   - path: code/wdtcampaign.cpp
     function: WDT_Get_Campaign_ID
-    keys: [CampaignID]
+    keys: [CycleID]
     classification: excluded
     reason: This lookup belongs to the legacy campaign-selection UI resource parser.
   - path: code/wdtsel.cpp
@@ -119,6 +180,11 @@ site_exclusions:
     keys: [Name, Origin, Target]
     classification: excluded
     reason: These fields configure the legacy campaign-selection UI territory map, not game or mod data.
+  - path: code/worlddom.cpp
+    function: WDT_List_Maps
+    keys: [RegionName]
+    classification: excluded
+    reason: These fields configure the legacy campaign-selection UI regions, not game or mod data.
 
   - path: code/winfix.cpp
     function: read_views_from_ini
@@ -144,6 +210,789 @@ site_exclusions:
     reason: Each names one seat of a match inside a section the CnCNet client numbers per seat, not an authored game-data setting.
   - path: code/spawnerconfig.cpp
     function: SpawnerConfigClass::Read_INI
-    keys: [AIDifficulty, AIPlayers, AlliesAllowed, AttackNeutralUnits, AutoSaveGame, AutoSurrender, Bases, BridgeDestroy, BuildOffAlly, CampaignID, CoachMode, ConnTimeout, Crates, Credits, DifficultyBasedAINames, DifficultyModeComputer, DifficultyModeHuman, Firestorm, FogOfWar, GameID, GameSpeed, HarvesterTruce, Host, IsSinglePlayer, LoadSaveGame, MCVRedeploy, MultiEngineer, NextSPAutoSaveId, NextSkirmishAutoSaveId, PlayMoviesInMultiplayer, Port, QuickMatch, ReconnectTimeout, ScrapMetal, Seed, ShortGame, SkipScoreScreen, TechLevel, Tournament, UnitCount, WriteStatistics]
+    keys: [AIDifficulty, AIPlayers, AlliesAllowed, AttackNeutralUnits, AIPersonality, AutoSaveGame, AutoSurrender, Bases, BridgeDestroy, BuildOffAlly, CampaignID, CoachMode, ConnTimeout, Crates, Credits, DifficultyBasedAINames, DifficultyModeComputer, DifficultyModeHuman, Firestorm, FogOfWar, FriendlyFire, GameID, GameSpeed, HarvesterTruce, HordeSetup, Host, IonStorms, IsSinglePlayer, LoadSaveGame, MCVRedeploy, MultipleQueues, MultiEngineer, NextSPAutoSaveId, NextSkirmishAutoSaveId, PlayMoviesInMultiplayer, Port, QuickMatch, ReconnectTimeout, ScrapMetal, Seed, ShortGame, Shroud, SkipScoreScreen, SupportPowers, TechLevel, TimeLimit, Tournament, UnitCount, Version, Weather, WriteStatistics]
     classification: excluded
     reason: The CnCNet client writes these per launch to describe one match, so they are not part of the authored game-data key catalog.
+
+  - path: code/video.cpp
+    function: Video_Init
+    keys: [RenderThread]
+    classification: excluded
+    reason: A hidden diagnostic switch in the Debug section that returns the renderer to the game thread, not an authored setting.
+
+  - path: code/achievements.cpp
+    function: Load_Catalog
+    keys: [Category, Description, Event, Glyph, Goal, Group, Hidden, Name, Order, Retroactive, Tier, Type, Version]
+    classification: excluded
+    reason: The section is named by the file's own list or id, which the catalog's closed section-selector vocabulary cannot express, so these entries are not catalogued.
+
+  - path: code/achievements.cpp
+    function: Read_Campaign_Facts
+    keys: [TimesCompleted]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/achievements.cpp
+    function: Read_Wdt_Facts
+    keys: [CycleID, Owners, Side]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/achievements.cpp
+    function: Wdt_Opening
+    keys: [Start]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/achievements.cpp
+    function: Achievements_Refresh
+    keys: [CatalogVersion, RetroScanned]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/gamemode.cpp
+    function: Read_Mode
+    keys: [AlliesAssist, DerricksPerPlayer, DiscArena, DropZones, DropshipMode, DualFaction, Economy, ForceSide, Forgotten, HillRadius, HoldMinutes, Horde, KillLimit, MapMaxPlayers, MaxPlayers, MinPlayers, Name, RespawnSeconds, Rules, SoleSurvivor, SpikeIncome, SpikesPerPlayer, Start, Summary, TacitusFragments, Teams, TimeLimit, TruceMinutes, VeteranStart, WaveSeconds]
+    classification: excluded
+    reason: The section is named by the file's own list or id, which the catalog's closed section-selector vocabulary cannot express, so these entries are not catalogued.
+
+  - path: code/gamemode.cpp
+    function: GameModes::Load
+    keys: [Name, Summary, TacitusFragments]
+    classification: excluded
+    reason: The section is named by the file's own list or id, which the catalog's closed section-selector vocabulary cannot express, so these entries are not catalogued.
+
+  - path: code/spatialaudio.cpp
+    function: SpatialAudio::Load_Profiles
+    keys: [Bass, Below, Budget, Cutoff, DistanceCut, Divert, Doppler, EchoLevel, EchoMs, Effect, FadeIn, FadeOut, Falloff, FarCut, FarDist, Flat, Height, HighPass, Level, Loop, NearCut, NoMuffle, PanWidth, PitchJitter, PitchMax, PitchMin, Priority, Range, Reverb, RollOff, SameSound, Sample, Slice, Spread, TestProfile, Volume, VolumeMin]
+    classification: excluded
+    reason: The section is named by the file's own list or id, which the catalog's closed section-selector vocabulary cannot express, so these entries are not catalogued.
+
+  - path: code/unitchatter.cpp
+    function: Load
+    keys: [AlertRange, AnnouncerGuardMs, CalmRadius, Context, ConversationShare, Enemies, EnemyLevel, Events, GroupSize, Idle, Level, Margin, MaxPerMinute, MaxVoices, NightLight, NoRepeat, OriginalShare, PairRadius, PanicRadius, Reactions, ResponseHoldMs, ResponseLevel, SampleFolder, Side, TurnGapMax, TurnGapMin, Units, VoiceSets, Weight]
+    classification: excluded
+    reason: The section is named by the file's own list or id, which the catalog's closed section-selector vocabulary cannot express, so these entries are not catalogued.
+
+  - path: code/lastgame.cpp
+    function: Last_Game_Record
+    keys: [Handle, Losses, Played, Streak, Wins]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/lastgame.cpp
+    function: Last_Game_Load
+    keys: [Losses, Played, Players, Seconds, Streak, Wins]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/playstats.cpp
+    function: Load_Record
+    keys: [Version]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/playstats.cpp
+    function: Read_Totals
+    keys: [LastPlayed, Streak]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/playstats.cpp
+    function: Play_Stats_Load
+    keys: [BestMission, LastDifficulty]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/profile.cpp
+    function: Add_Stats
+    keys: [PlayTimeSeconds]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/shellmapsel.cpp
+    function: MapSelectScreenClass::Build_Trail
+    keys: [State]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/shellsetup.cpp
+    function: SkirmishScreenClass::Load_Setup
+    keys: [Color, Credits, Firestorm, HordeSetup, Map, Mode, Observe, ShrinkingZone, Side, Speed, Start, Status, Style, Team, Tech, TimeLimit, Units]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/shellsetup.cpp
+    function: SkirmishScreenClass::Refresh_Saved
+    keys: [Description, NumPlayers]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/session.cpp
+    function: Load_Host_Rules
+    keys: [Mode, Tech]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/soakinject.cpp
+    function: Soak_Inject_Configure
+    keys: [InjectEvery, InjectFriendlyFire, InjectSeed]
+    classification: excluded
+    reason: A hidden benchmark or test-harness switch for unattended runs; it is not a supported setting.
+
+  - path: code/spawner.cpp
+    function: Spawner_Prepare
+    keys: [BenchmarkFrames, FrameChecksum, Phase1Opt, Phase2Opt]
+    classification: excluded
+    reason: A hidden benchmark or test-harness switch for unattended runs; it is not a supported setting.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [CursorDump, DriveCount, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, ForceDamage, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, LampDebug, LampMarks, LampsOff, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, StatusSheet, Zoom]
+    classification: excluded
+    reason: A hidden benchmark or test-harness switch for unattended runs; it is not a supported setting.
+
+  - path: code/video.cpp
+    function: Video_Init
+    keys: [CompareInterval, GpuProfiler]
+    classification: excluded
+    reason: A hidden diagnostic switch; it is not a supported setting.
+
+  - path: code/shellmapsel.cpp
+    function: WdtScreenClass::Queue_Launch_Voices
+    keys: [LosingThreshold, MegaLosingThreshold, MegaWinningThreshold, WinningThreshold]
+    classification: excluded
+    reason: These fields configure the legacy campaign-selection UI voice thresholds, not game or mod data.
+
+  - path: code/worlddom.cpp
+    function: WDT_Load_Rule_File
+    keys: [Adjacent, Capital, FrontSize, LockMap, Name, Profile, Start, Summary]
+    classification: excluded
+    reason: The section is named by the file's own list or id, which the catalog's closed section-selector vocabulary cannot express, so these entries are not catalogued.
+
+  - path: code/profile.cpp
+    function: ProfileClass::Init
+    keys: [LastUsed]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/profile.cpp
+    function: ProfileClass::Select
+    keys: [LastUsed, Migrated]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/profile.cpp
+    function: ProfileClass::Record_Mission_Won
+    keys: [Attempts, BestTimeSeconds, Wins]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/profile.cpp
+    function: ProfileClass::Record_Mission_Completed_Unrated
+    keys: [State]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/profile.cpp
+    function: ProfileClass::Record_Mission_Lost
+    keys: [Attempts, Losses]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/profile.cpp
+    function: ProfileClass::Record_Campaign_Complete
+    keys: [TimesCompleted]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/profile.cpp
+    function: ProfileClass::Get_Resume
+    keys: [Campaign, Scenario, ScenarioName]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/profile.cpp
+    function: ProfileClass::Mission_Record
+    keys: [BestDifficulty, BestTimeSeconds, LastCompleted, LastDifficulty, State, Unrated, Wins]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/worlddom.cpp
+    function: WDT_Read_Tour_Owners
+    keys: [Owners]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/worlddom.cpp
+    function: WDT_Import_Legacy_Tour
+    keys: [CampaignID, MapID, Owners, PlayerFaction, Previous]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/worlddom.cpp
+    function: WDT_Save_Local_Progress
+    keys: [CycleID]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/worlddom.cpp
+    function: WDT_Ready_Battle_Front
+    keys: [CycleID, Side]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/worlddom.cpp
+    function: WDT_Tour_Read_For
+    keys: [CycleID, Difficulty, Side, SideConfirmed]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/worlddom.cpp
+    function: WDT_Tour_Set_Side
+    keys: [CycleID]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/worlddom.cpp
+    function: WDT_Tour_Set_Difficulty
+    keys: [CycleID]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/worlddom.cpp
+    function: WDT_Tour_Restart
+    keys: [CycleID, Difficulty]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/worlddom.cpp
+    function: WDT_Tour_Deploy
+    keys: [CycleID, Difficulty, Side]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/worlddom.cpp
+    function: WDT_Try_Resume_Cycle
+    keys: [Continent, CycleID]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/worlddom.cpp
+    function: WDT_Setup_Game
+    keys: [CycleID]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/worlddom.cpp
+    function: WDT_Read_Progress
+    keys: [Continent]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/init.cpp
+    function: Init_Game
+    keys: [PlayIntro]
+    classification: duplicate
+    canonical_key: PlayIntro
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/init.cpp
+    function: Play_Intro
+    keys: [PlayIntro]
+    classification: duplicate
+    canonical_key: PlayIntro
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/movie.cpp
+    function: Play_Movie
+    keys: [PlayIntro]
+    classification: duplicate
+    canonical_key: PlayIntro
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/movie.cpp
+    function: _Play_Movie
+    keys: [PlayIntro]
+    classification: duplicate
+    canonical_key: PlayIntro
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/ion.cpp
+    function: IonStormClass::Weather_Lobby_Ion_Storms
+    keys: [IonStorms]
+    classification: duplicate
+    canonical_key: IonStorms
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/netshare.cpp
+    function: Map_Has_Ion_Storms
+    keys: [IonStorms]
+    classification: duplicate
+    canonical_key: IonStorms
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/preview.cpp
+    function: MapPreviewClass::Read_INI
+    keys: [LocalSize]
+    classification: duplicate
+    canonical_key: LocalSize
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/taunt.cpp
+    function: Taunt_Execute_Event
+    keys: [Taunts]
+    classification: duplicate
+    canonical_key: Taunts
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/modemaps.cpp
+    function: Write_Converted_Map
+    keys: [Name]
+    classification: duplicate
+    canonical_key: Name
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/scenario.cpp
+    function: Start_Scenario
+    keys: [Brief]
+    classification: duplicate
+    canonical_key: Brief
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/scenario.cpp
+    function: Start_Scenario
+    keys: [Intro]
+    classification: duplicate
+    canonical_key: Intro
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/scenario.cpp
+    function: Start_Scenario
+    keys: [Player]
+    classification: duplicate
+    canonical_key: Player
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/shellmenu.cpp
+    function: ShellMenuClass::ShellMenuClass
+    keys: [Handle]
+    classification: duplicate
+    canonical_key: Handle
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/shellmenu.cpp
+    function: ShellMenuClass::ShellMenuClass
+    keys: [Socket]
+    classification: duplicate
+    canonical_key: Socket
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [AIAntiAirSecondWeapon]
+    classification: duplicate
+    canonical_key: AIAntiAirSecondWeapon
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [AirToAirDamage]
+    classification: duplicate
+    canonical_key: AirToAirDamage
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [AircraftAirToAir]
+    classification: duplicate
+    canonical_key: AircraftAirToAir
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [AircraftFireWhileMoving]
+    classification: duplicate
+    canonical_key: AircraftFireWhileMoving
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [AircraftGiveUpFrames]
+    classification: duplicate
+    canonical_key: AircraftGiveUpFrames
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [AircraftLookPerCell]
+    classification: duplicate
+    canonical_key: AircraftLookPerCell
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [AnticipateGates]
+    classification: duplicate
+    canonical_key: AnticipateGates
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [ApproachGiveUpFrames]
+    classification: duplicate
+    canonical_key: ApproachGiveUpFrames
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [ApproachReplanChase]
+    classification: duplicate
+    canonical_key: ApproachReplanChase
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [ArtilleryDucking]
+    classification: duplicate
+    canonical_key: ArtilleryDucking
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [ChargeThroughLowPower]
+    classification: duplicate
+    canonical_key: ChargeThroughLowPower
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [ContinuousDestinationCheck]
+    classification: duplicate
+    canonical_key: ContinuousDestinationCheck
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [DefenceResponse]
+    classification: duplicate
+    canonical_key: DefenceResponse
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [DefenceResponseHealth]
+    classification: duplicate
+    canonical_key: DefenceResponseHealth
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [DefenseIdleSweep]
+    classification: duplicate
+    canonical_key: DefenseIdleSweep
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [EnableTriggerKeepsTimer]
+    classification: duplicate
+    canonical_key: EnableTriggerKeepsTimer
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [GuardLeash]
+    classification: duplicate
+    canonical_key: GuardLeash
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [HarvesterAutoSeek]
+    classification: duplicate
+    canonical_key: HarvesterAutoSeek
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [HarvesterQueuePenalty]
+    classification: duplicate
+    canonical_key: HarvesterQueuePenalty
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [HarvesterUnloadTime]
+    classification: duplicate
+    canonical_key: HarvesterUnloadTime
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [HealerEscort]
+    classification: duplicate
+    canonical_key: HealerEscort
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [HealerGuardRange]
+    classification: duplicate
+    canonical_key: HealerGuardRange
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [HeldUnitTimeout]
+    classification: duplicate
+    canonical_key: HeldUnitTimeout
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [HoverMoveWhileTurning]
+    classification: duplicate
+    canonical_key: HoverMoveWhileTurning
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [InfantryFireOnMove]
+    classification: duplicate
+    canonical_key: InfantryFireOnMove
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [InstantStraightTrackStop]
+    classification: duplicate
+    canonical_key: InstantStraightTrackStop
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [JumpjetHoldsNearStructures]
+    classification: duplicate
+    canonical_key: JumpjetHoldsNearStructures
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [MapCratesKept]
+    classification: duplicate
+    canonical_key: MapCratesKept
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [MoveDropsTarget]
+    classification: duplicate
+    canonical_key: MoveDropsTarget
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [NightAccuracyPenalty]
+    classification: duplicate
+    canonical_key: NightAccuracyPenalty
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [PathBlockageEarlyStart]
+    classification: duplicate
+    canonical_key: PathBlockageEarlyStart
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [PatrolGuardsOnArrival]
+    classification: duplicate
+    canonical_key: PatrolGuardsOnArrival
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [PlayerAttackKeepsTarget]
+    classification: duplicate
+    canonical_key: PlayerAttackKeepsTarget
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [PreserveGlideOnFire]
+    classification: duplicate
+    canonical_key: PreserveGlideOnFire
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [ProneHoldDetection]
+    classification: duplicate
+    canonical_key: ProneHoldDetection
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [ReverseFireArc]
+    classification: duplicate
+    canonical_key: ReverseFireArc
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [ReverseMove]
+    classification: duplicate
+    canonical_key: ReverseMove
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [ReverseSpeed]
+    classification: duplicate
+    canonical_key: ReverseSpeed
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [SAMTracksWhileTurning]
+    classification: duplicate
+    canonical_key: SAMTracksWhileTurning
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [SensorArrayAccuracy]
+    classification: duplicate
+    canonical_key: SensorArrayAccuracy
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [SensorArrayReveal]
+    classification: duplicate
+    canonical_key: SensorArrayReveal
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [SpyEffects]
+    classification: duplicate
+    canonical_key: SpyEffects
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [SpyMoneyStealMax]
+    classification: duplicate
+    canonical_key: SpyMoneyStealMax
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [SpyMoneyStealPercent]
+    classification: duplicate
+    canonical_key: SpyMoneyStealPercent
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [SpyPowerBlackout]
+    classification: duplicate
+    canonical_key: SpyPowerBlackout
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [SpyRadarBlackout]
+    classification: duplicate
+    canonical_key: SpyRadarBlackout
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [StickyTakesOrders]
+    classification: duplicate
+    canonical_key: StickyTakesOrders
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [StopGuardsInPlace]
+    classification: duplicate
+    canonical_key: StopGuardsInPlace
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [StreamNeedsClearGround]
+    classification: duplicate
+    canonical_key: StreamNeedsClearGround
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [TertiaryWeapons]
+    classification: duplicate
+    canonical_key: TertiaryWeapons
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [UpgradeQueueLimit]
+    classification: duplicate
+    canonical_key: UpgradeQueueLimit
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [VehicleFireOnMove]
+    classification: duplicate
+    canonical_key: VehicleFireOnMove
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [WallsBlockSight]
+    classification: duplicate
+    canonical_key: WallsBlockSight
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/tiberium.cpp
+    function: TiberiumClass::Is_Organic_Growth_Active
+    keys: [RulesetMode]
+    classification: duplicate
+    canonical_key: RulesetMode
+    reason: The same setting is read again here; the catalog already holds its main read.
+
+  - path: code/shellmapsel.cpp
+    function: Describe
+    keys: [Briefing, Name]
+    classification: excluded
+    reason: The section is named by the scenario inside the mission book file, which the catalog's closed section-selector vocabulary cannot express, so these entries are not catalogued.
+
+  - path: code/shellsetup.cpp
+    function: Note_Firestorm_Maps
+    keys: [CD]
+    classification: excluded
+    reason: Reads the disc number the stock map packets carry to tell Firestorm maps from the original ones; a map no longer names a disc, so it is not an authored setting.
+
+  - path: code/ion.cpp
+    function: IonStormClass::Weather_Read_Scenario_INI
+    keys: [Biome]
+    classification: excluded
+    reason: A generated map keeps a copy of the seed's biome in its own [RandomMap] section and this read takes that copy; the setting is catalogued with the map seed file.
+
+  - path: code/zonemode.cpp
+    function: ZoneMode::Offered
+    keys: [ShrinkingZone]
+    classification: duplicate
+    canonical_key: ShrinkingZone
+    reason: The same setting is read again here to decide whether a mode offers the zone; the catalog already holds its main read.
+
+  - path: code/ion.cpp
+    function: IonStormClass::Weather_Read_Scenario_INI
+    keys: [Blue, Green, Red]
+    classification: excluded
+    reason: The weather code re-reads the scenario's own [Lighting] tint to know the authored colour; the setting is catalogued with the scenario.

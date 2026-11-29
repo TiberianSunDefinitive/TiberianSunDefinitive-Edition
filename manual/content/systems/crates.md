@@ -52,7 +52,7 @@ Each of those crates goes through the placement search below, and each one that 
 
 ### Crates drawn into a map
 
-A map's overlay layer can carry crates, and they survive only in a campaign. Outside one, every crate found in the overlay layer is discarded as the map is read. Cells outside the playfield are dropped for all overlays alike.
+A map's overlay layer can carry crates. Under the Definitive rules they are kept whatever the match, and the match's Crates option governs random crates only, so a map author's crates stand even where it is switched off ([`MapCratesKept`](/keys/mapcrateskept/)). Under the original rules, and with `MapCratesKept=no`, they survive only in a campaign, and outside one every crate found in the overlay layer is discarded as the map is read. Cells outside the playfield are dropped for all overlays alike.
 
 A crate kept this way is placed while the scenario is still loading, which suppresses the legality test described below: it lands exactly where the map author drew it, on any ground that is flat or carries one of the four standard ramps — the slopes that fall away toward one of the map's four directions with two of the cell's corners raised. The corner, steep and double ramp shapes lie outside that set, and no crate is placed on one however it arrives. A kept crate is also never registered in a tracking slot, so no timer is ever attached to it and nothing expires it. It stays where it was drawn until something collects it.
 

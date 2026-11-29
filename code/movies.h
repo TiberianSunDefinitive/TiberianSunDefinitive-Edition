@@ -21,6 +21,7 @@ template<class T> class DynamicVectorClass;
 void * Movie_Lock_Surface(void);
 bool Movie_Unlock_Surface(void);
 void Movie_Blit_To_Screen(void);
+void Movie_Parity_Frame_Done(Surface & surface, Rect const & rect);
 VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect rect2, int volume, bool fullscreen);
 void Movie_Destroy(VQHandle * handle);
 void Movie_Play(VQHandle *movie, bool hide_mouse, ThemeType theme, bool user_break_not_allowed);

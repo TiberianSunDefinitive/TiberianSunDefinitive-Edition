@@ -67,6 +67,7 @@ class StageClass {
 		StageClass(void) : Stage(0), Timer(0), Rate(0), Step(1) {};
 
 		int Fetch_Stage(void) const {return(Stage);};
+		int Fetch_Timer(void) const {return((int)Timer);};
 		int Fetch_Rate(void) const {return(Rate);};
 		int Fetch_Step(void) const {return(Step);};
 		void Set_Stage(int stage) {Stage = stage;};

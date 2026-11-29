@@ -19,6 +19,7 @@
 #include "_surface.h"
 #include "_tactica.h"
 #include "_theater.h"
+#include "achievements.h"
 #include "astar.h"
 #include "ccrand.h"
 #include "cell.h"
@@ -39,17 +40,21 @@
 #include "savestream.h"
 #include "scenario.h"
 #include "scheme.h"
+#include "spatialaudio.h"
+#include "spritefx.h"
 #include "stimer.h"
 #include "sun.h"
 #include "swizzle.h"
 #include "tactical.h"
 #include "terrtype.h"
+#include "tiberium.h"
 #include "tracker.h"
 #include "vector.h"
 
 #include "ramp.hh"
 
 #include <cstdio>
+#include <cstring>
 
 DynamicVectorClass<VeinholeMonsterClass *> VeinholeMonsterClass::VeinholeMonsters;
 
@@ -351,6 +356,7 @@ void VeinholeMonsterClass::AI(void)
 	if (GrowthTimer == 0) {
 		if (!IsDead) {
 			Grow();
+			// Stock timing regardless of organic Tiberium growth.
 			GrowthTimer = Random_Pick(0, Rule->VeinholeGrowthRate / 2) + Rule->VeinholeGrowthRate;
 		} else {
 			Shrink();
@@ -383,6 +389,35 @@ void VeinholeMonsterClass::Draw_All(void)
 {
 	for (int i = VeinholeMonsters.Count() - 1; i >= 0; i--) {
 		VeinholeMonsters[i]->Draw_It();
+	}
+
+	/*
+	**	GPU world view: vein cells the simulation has just removed are drawn once more, shrivelling and
+	**	fading out over a moment (spritefx.cpp). A ghost is a copy of the last picture, never a game object.
+	*/
+	SpriteFxVeinGhost ghosts[256];
+	int const ghost_count = SpriteFx_Vein_Ghosts(ghosts, 256);
+	if (ghost_count > 0) {
+		ShapeSet const * shape = (ShapeSet const *)OverlayTypes[OVERLAY_VEINS]->Get_Image_Data();
+		for (int i = 0; i < ghost_count && shape != NULL; i++) {
+			SpriteFxVeinGhost const & g = ghosts[i];
+			Cell const gcell(g.CellX, g.CellY);
+			if (!Map.Is_Valid(gcell)) continue;
+			CellClass const & gc = Map[gcell];
+			if (gc.IsFogged) continue;
+			ColorScheme * scheme = ColorSchemes[PlayerPtr->Scheme];
+			ConvertClass * drawer = (scheme != NULL) ? scheme->Converter_For_Tint(gc.RedTint, gc.GreenTint, gc.BlueTint) : NULL;
+			if (drawer == NULL && scheme != NULL) drawer = scheme->Converter;
+			if (drawer == NULL) continue;
+			Point2D point(g.PointX, g.PointY);
+			if (!SpriteFx_Tag_Vein_Ghost(g)) continue;
+			if (g.Ramp != RAMP_NONE) {
+				Draw_Shape(*LogicalSurface, *drawer, shape, g.Data, point, TacticalRect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA), 0, g.ZAdjust, ZGRAD_GROUND, g.Brightness, SlopeZShapes[g.Ramp - 1]);
+			} else {
+				Draw_Shape(*LogicalSurface, *drawer, shape, g.Data, point, TacticalRect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA), 0, g.ZAdjust, ZGRAD_GROUND, g.Brightness);
+			}
+			SpriteFx_Clear(true);
+		}
 	}
 }
 
@@ -423,8 +458,16 @@ void VeinholeMonsterClass::Draw_It(void)
 		int height = LEVEL_PIXEL_H_1 * Map[CellID].Height;
 		drawpoint.Y += -49 - height;
 		TacticalMap->Add_To_Selectables(this, Point2D(drawpoint.X, TacticalRect.Y + drawpoint.Y + 49));
-		ConvertClass * drawer = ColorSchemes[PlayerPtr->Scheme]->Converter;
+		CellClass const & cell = Map[CellID];
+		ColorScheme * scheme = ColorSchemes[PlayerPtr->Scheme];
+		ConvertClass * drawer = scheme->Converter_For_Tint(cell.RedTint, cell.GreenTint, cell.BlueTint);
+		if (drawer == NULL) {
+			drawer = scheme->Converter;
+		}
+		// GPU world view: slow breathing, quicker when hit or puffing (spritefx.cpp). Not under fog.
+		bool const fx = SpriteFx_Tag_Veinhole(*this);
 		Draw_Shape(*LogicalSurface, *drawer, shape, frame, drawpoint, TacticalRect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), 0, -2 - LEVEL_PIXEL_H_1 - height, ZGRAD_GROUND, Map[coord].TileBrightness);
+		SpriteFx_Clear(fx);
 	}
 }
 
@@ -447,8 +490,11 @@ ResultType VeinholeMonsterClass::Take_Damage(int & damage, int distance, Warhead
 			break;
 
 		case RESULT_DESTROYED:
+			Achievements_Note_Veinhole(source);
 			DesiredState = DYING;
 			Detach_This_From_All(this, false);
+			Play_Monster_Sound("Veinhole_Die");
+			Play_Monster_Sound("Veinhole_Cry");
 			break;
 
 		case RESULT_ALREADY_DESTROYED:
@@ -457,9 +503,27 @@ ResultType VeinholeMonsterClass::Take_Damage(int & damage, int distance, Warhead
 		default:
 			DesiredState = ATTACKING;
 			LogicTimer = 8 * TICKS_PER_SECOND;
+			Play_Monster_Sound("Veinhole_Hurt");
 			break;
 	}
 	return(result);
+}
+
+
+/// <summary>
+/// Plays one of the monster's SPATIAL.INI sounds at it, unless the player cannot see its cell.
+/// Hurt sounds are spaced by the wall clock; nothing here is read by the simulation.
+/// </summary>
+void VeinholeMonsterClass::Play_Monster_Sound(char const * profile) const
+{
+	if (!Spatial.Available() || Map.Is_Shrouded_Apparent(CellID.As_Coord())) return;
+	static unsigned long _last_hurt = 0;
+	unsigned long const now = GetTickCount();
+	if (strcmp(profile, "Veinhole_Hurt") == 0) {
+		if (now - _last_hurt < 900) return;
+		_last_hurt = now;
+	}
+	Spatial.Play_Once(profile, CellID.As_Coord());
 }
 
 
@@ -528,6 +592,8 @@ void VeinholeMonsterClass::Grow(void)
 
 	if (GrowthQueue && GrowthCount <= Rule->MaxVeinholeGrowth - 40 && VeinCount <= Rule->MaxVeinholeGrowth - 100 && Scen->IsVeinGrowth) {
 
+		// Veinhole growth is stock-rate; organic Tiberium growth no longer affects it.
+		bool const organic = false;
 		double amount = GrowthQueue->Count();
 
 		int index = 0;
@@ -540,7 +606,9 @@ void VeinholeMonsterClass::Grow(void)
 
 			if (cell.OverlayData < OVERLAYDATA_FIRST_SOLID_VEIN) {
 				cell.Place_Veins();
-				VeinCount++;
+				if (cell.OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN) {
+					VeinCount++;
+				}
 			}
 
 			if (cell.Overlay == OVERLAY_VEINS) {
@@ -553,15 +621,22 @@ void VeinholeMonsterClass::Grow(void)
 			if (cell.OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN) {
 				/// Not Facing_Add -- its mask would wrap the last facing and never end.
 				for (FacingType facing = FACING_FIRST; facing < FACING_COUNT; facing = (FacingType)(facing + FACING_90)) {
-					Cell adjacent = Adjacent_Cell(node->Element, facing);
+					Cell adjacent = Map[node->Element].Adjacent_Cell(facing).CellID;
 					if (Map.In_Local_Radar(adjacent)) {
 						CellClass & adj_cell = Map[adjacent];
 						if (abs(adj_cell.Height - cell.Height) < 2) {
 							int cindex = Map_Cell_Index(adjacent);
 							if (cindex >= 0 && cindex < Map_Cell_Count()) {
 								if (adj_cell.Can_Place_Veins() && !GlobalGrowthState[cindex] && GrowthCount < Rule->MaxVeinholeGrowth) {
+									float score;
+									if (organic) {
+										int dist = Point2D(adjacent.X, adjacent.Y).Distance_To(Point2D(CellID.X, CellID.Y));
+										score = float(Frame + (dist * 2) + abs(Scen->RandomNumber() % 20) + 1);
+									} else {
+										score = float(Frame / 50 + abs(Scen->RandomNumber() % 50) + 1);
+									}
 									GrowthNodes[GrowthCount].Element = adjacent;
-									GrowthNodes[GrowthCount].Score = float(Frame / 50 + abs(Scen->RandomNumber() % 50) + 1);
+									GrowthNodes[GrowthCount].Score = score;
 									GlobalGrowthState[cindex] = true;
 									GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
 								}
@@ -703,9 +778,10 @@ void VeinholeMonsterClass::Build_Growth_Queue(void)
 					GlobalGrowthState[index] = true;
 					GrowthState[index] = true;
 					cellptr->IsToGrowVeins = true;
-					if (cellptr->OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN && cellptr->OverlayData <= OVERLAYDATA_FIRST_SOLID_VEIN + 3) {
+					if (cellptr->OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN) {
 						VeinCount++;
-					} else {
+					}
+					if (cellptr->OverlayData < OVERLAYDATA_FIRST_SOLID_VEIN || cellptr->OverlayData > OVERLAYDATA_FIRST_SOLID_VEIN + 3) {
 						if (GrowthCount < Rule->MaxVeinholeGrowth) {
 							GrowthNodes[GrowthCount].Element = cellptr->CellID;
 							GrowthNodes[GrowthCount].Score = 0;
@@ -728,7 +804,6 @@ void VeinholeMonsterClass::Build_Growth_Queue(void)
 			if (adjacent->Overlay == OVERLAY_VEINS && !adjacent->IsToGrowVeins) {
 				if ((adjacent->OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN && adjacent->OverlayData < (OVERLAYDATA_FIRST_SOLID_VEIN + 5)) || !adjacent->Can_Place_Veins()) {
 					cells.Add(adjacent->CellID);
-					VeinCount++;
 				} else {
 					if (GrowthCount < Rule->MaxVeinholeGrowth) {
 						GrowthNodes[GrowthCount].Element = adjacent->CellID;
@@ -744,7 +819,9 @@ void VeinholeMonsterClass::Build_Growth_Queue(void)
 					GlobalGrowthState[index] = true;
 					GrowthState[index] = true;
 				}
-				VeinCount++;
+				if (adjacent->OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN) {
+					VeinCount++;
+				}
 			}
 		}
 	}
@@ -905,14 +982,16 @@ bool VeinholeMonsterClass::Load_All(IStream * stream)
 		 */
 		VeinholeMonsterClass * monster = new VeinholeMonsterClass();
 
-		uintptr_t id;
-		if (FAILED(stream->Read(&id, sizeof(id), NULL))) {
+		SaveStreamClass savestream(stream, SaveStreamClass::MODE_LOAD);
+
+		uintptr_t id = 0;
+		savestream.Serialize_Identity(id);
+		if (savestream.Was_Error()) {
 			return(false);
 		}
 
 		Swizzler.Here_I_Am(id, monster);
 
-		SaveStreamClass savestream(stream, SaveStreamClass::MODE_LOAD);
 		savestream.Set_Context(typeid(*monster).name(), id);
 		monster->Serialize(savestream);
 		if (FAILED(savestream.Result())) {
@@ -985,12 +1064,13 @@ bool VeinholeMonsterClass::Save_All(IStream * stream)
 	}
 
 	for (int i = 0; i < monster_count; i++) {
-		LONG id = (LONG)VeinholeMonsters[i];
-		if (FAILED(stream->Write(&id, sizeof(id), NULL))) {
+		SaveStreamClass savestream(stream, SaveStreamClass::MODE_SAVE);
+
+		uintptr_t id = (uintptr_t)VeinholeMonsters[i];
+		savestream.Serialize_Identity(id);
+		if (savestream.Was_Error()) {
 			return(false);
 		}
-
-		SaveStreamClass savestream(stream, SaveStreamClass::MODE_SAVE);
 		VeinholeMonsters[i]->Serialize(savestream);
 		if (FAILED(savestream.Result())) {
 			return(false);
@@ -1070,7 +1150,8 @@ void VeinholeMonsterClass::Reduce_Veins_At(CellClass * cellptr)
 			} else if (!IsDead) {
 				if (GrowthCount < Rule->MaxVeinholeGrowth) {
 					GrowthNodes[GrowthCount].Element = cell;
-					GrowthNodes[GrowthCount].Score = float(Frame / 50 + abs(Scen->RandomNumber() % 50) + 1);
+					float score = float(Frame / 50 + abs(Scen->RandomNumber() % 50) + 1);
+					GrowthNodes[GrowthCount].Score = score;
 					GrowthQueue->Insert(GrowthNodes[GrowthCount++]);
 					GrowthState[cindex] = true;
 					GlobalGrowthState[cindex] = true;

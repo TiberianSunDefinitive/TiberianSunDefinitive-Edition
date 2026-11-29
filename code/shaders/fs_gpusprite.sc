@@ -1,0 +1,1786 @@
+$input v_texcoord0, v_texcoord1
+
+#include <bgfx_shader.sh>
+
+// One paletted image (SHP frame, voxel block, cached voxel), drawn the way the CPU blitter
+// chosen for it draws (gpusprite.cpp, Decode_Blitter), or one TC32 true-colour frame drawn
+// the way TcBlitter draws it (tc32/tc_blit.hpp, tc_light.hpp).
+//   v_texcoord0: xy = position within the image (pixel centres), z = sprite index
+//   v_texcoord1: xy = light target uv of this pixel
+// Per sprite parameters live in s_spriteData, u_spriteData.x texels per sprite:
+//   0: atlas x, atlas y, first colour table row (TC32: first TC32 light row), index 0 drawn (GPU voxel: below 0, the smooth vehicles place)
+//   1: lit, blend (0 opaque, 1 25, 2 50, 3 75, 4 darken), alpha test (1 zero, 2 nonzero), fixed light column or -1
+//   2: shade row, band table, has z-shape (1), GPU voxel per-pixel depth (2) or drawn over a building's body (-1), TC32 frame (1) or true-colour voxel image (2)
+//   3: depth of the first stepped row, fraction, step denominator, step numerator
+//   4: wrap increment, first stepped row (image relative), TC32 unlit level, -
+//   5: z-shape atlas x, atlas y, width, height; per-pixel depth: depth page x, y, the key of the
+//      top row's ground row, 1 / depth page size
+//   6: z-shape origin x, y (Draw_Shape's zpoint), -, -
+//   drawn over a building's body (p2.z = -1): 5 and 6.xy are the body's z-shape and origin, 6.w the body's key less 1,
+//   11 = the body frame's atlas x, y, its image origin in this image's pixels (x + 1024 + 2048 (y + 1024)), w + 4096 h
+// Colour mode (u_spriteParams.w): 0 parity, the CPU's 565 colours, integer bands and floored
+// blends, which the compare measures; 1 true colour, 8 bits per channel tables, the band as a
+// float interpolated between level rows, exact blends, TC32 frames from their RGBA art.
+SAMPLER2D(s_spriteAtlas, 0);
+SAMPLER2D(s_lightRt,     1);
+SAMPLER2D(s_bandRemap,   2);
+SAMPLER2D(s_spriteLut,   3);
+SAMPLER2D(s_spriteData,  4);
+SAMPLER2D(s_tcAtlas,     5);
+SAMPLER2D(s_tcAux,       6);
+SAMPLER2D(s_tcLight,     7);
+// True-colour voxel images (true colour only): r = the voxel's own colour index, g/b = its
+// shade as 3.13 fixed point (high, low byte), a = the voxel's view-space normal code (0 none;
+// coverage is r); p0.xy is the image's place.
+SAMPLER2D(s_voxTc,       8);
+// Show hidden objects (gpusprite.h GpuHiddenLook, docs/gpu_hidden_objects.md): the world depth,
+// bound only for the overlay batch in the interface layer (any texture otherwise, never read).
+SAMPLER2D(s_worldDepth,  9);
+
+// x, y = 1 / tactical size, z = 1 when the target origin is bottom left, w = colour mode.
+uniform vec4 u_spriteParams;
+// x = 1 / colour table height, y = unlit row within a slot, z = 1 / band texture height, w = 1 / atlas size.
+uniform vec4 u_spriteLut;
+// x = texels per sprite, y = data width, z = 1 / data width, w = 1 / data height.
+uniform vec4 u_spriteData;
+// x = 1 / TC32 page size, y = 1 / TC32 light table height, z = 1 / true-colour voxel page size.
+uniform vec4 u_spriteTc;
+// Direction-aware light on voxel images (gpulight.h GpuLightLook DIR_*): x wrap, y gain kept on
+// faces turned away, z gain on faces square to the light, w strength. The voxel page's alpha
+// holds each pixel's view-space normal (voxtc.h NormalViewCode: octahedral 15 x 15, 1 .. 225;
+// 0 none); the object light's direction is in p6.zw (x, y) and p4.w (share, signed by z).
+uniform vec4 u_spriteDir;
+
+/*
+ * Colour table position of palette index `pal`, level row `row` in the slot coded by `z` (lutslots.h
+ * Lut_Slot_Code): the slot's first row plus 16384 for each slot column, the table being 4 columns
+ * of 256 texels wide (LUT_COLUMNS). Column 0 reads the same texels the single-column table did.
+ */
+vec2 Lut_Uv(float z, float row, float pal)
+{
+	float col = floor((z + 0.5) / 16384.0);
+	return vec2((col * 256.0 + pal + 0.5) * (1.0 / 1024.0), (z - col * 16384.0 + row + 0.5) * u_spriteLut.x);
+}
+/*
+ * Weather on surfaces: temporary weathering of vehicles and structures (gputerrain.h
+ * GpuSurfaceLook, docs/gpu_weather_surfaces.md section 3). True colour only. A weathered sprite
+ * has parameter texel 8 = on, its first row relative to the object's top, 1 / the object's height.
+ *   [0] wetness, snow dusting, dust film, falling rain (0..1)
+ *   [1] clock (game frames), world up in the voxel view's screen frame (y, z), light level (0 off)
+ *   [2] wet darken, wet saturate, wet sheen, rain shimmer
+ *   [3] snow cover, normal-up start, normal-up full, snow grain
+ *   [4] dust cover, dust on sides, house colour keep, screen-row share
+ *   [5] screen-row start, screen-row full, painted shadow darkness (true colour), its added length per image width
+ *   [6] snow colour, painted shadow direction x   [7] dust colour, its direction y
+ *   [8] ion storm charge on (0 off), arc brightness, clock (game seconds), metal share without a texel
+ *   [9] ion storm charge colour, unused
+ *   [10] unused
+ *   [11] ion edge flicker brightness, unused; the ninth texel's x holds the object's crackle (ioncharge.h Code) and its w
+ *        the image size (w + 4096 h)
+ * The painted shadow terms apply to every darkening record, weathered or not (gpusprite.h
+ * GpuSprite_Set_Painted_Shadow); a lengthened one has its image size in the ninth texel's w.
+ */
+uniform vec4 u_spriteWx[12];
+/*
+ * Show hidden objects (gpusprite.h GpuHiddenLook). v_texcoord0.w = 0 for every ordinary sprite;
+ * otherwise 1 + house colour (5:6:5) + fade (6 bits) << 16 + kind << 22, drawn premultiplied in
+ * the interface layer:
+ *   kind 0, a covered unit: the record's own quad and parameters; only its pixels the world depth
+ *     puts in front of it (more than the margin) are drawn, as a faint fill with the shape's edge
+ *     as a thin outline. Image size in the ninth parameter texel's w (w + 4096 h).
+ *   kind 1, an underground unit's ground mark: v_texcoord0.xy = offset from its centre in pixels,
+ *     z = rx x 64 + clock (game frames mod 64); a dashed, pulsing ellipse (half height rx / 2),
+ *     soft ripple rings moving outward inside it and a faint fill.
+ *   [0] fill, outline, outer outline share, house colour scale
+ *   [1] depth margin, depth ramp (z units), ground ring, ripple
+ *   [2] ground fill, dashes, ring half thickness px, -
+ */
+uniform vec4 u_spriteHidden[3];
+/*
+ * Sprite effects (spritefx.h, docs/gpu_foliage_veins.md). A tagged sprite has p2.w = image kind
+ * + 4 x effect kind and, in its ninth parameter texel, three parameters and the image size (w +
+ * 4096 h). Effect kinds and their parameters:
+ *   1 foliage    (position along the wind in cells, phase rad, strength)
+ *   2 waterfall  (seed, -, -)
+ *   3 vein       (writhe phase rad, scale x 256 + opacity (each 0..255), wither x 8 + agitation step); the throb phase is read per pixel from map noise
+ *   4 veinhole   (breath phase rad, excitement 0..1, -)
+ *   5 floater    (phase rad, discharge 1..0, -)
+ *   6 fiend      (phase rad, attack flare 1..0, -); colour only, the image never moves
+ *   7 dome       (ellipse centre x + 4096 y, ellipse radii x + 4096 y (both x16, 0 = the whole image), interior light 0..1); GDI Tech Center glass
+ *   8 explosion  (progress 0..1, strength 0..1, seed 0..1); fireball colour only, applied to translucent frames too (shaderfx.cpp)
+ *   9 goo        (phase rad, size 0 small / 1 large visceroid, 1 = Reduce flashes); colour and rim alpha only (Fx_Goo_Colour)
+ *  10 tiberium   (phase rad, tint 0..1, glow 0..1); a Horde Defence unit, colour only (Fx_Tiberium_Colour)
+ *  11 frame blend (-, opacity 0..1, -); a radar dish's next frame over the current one, alpha only
+ *  12 frame fade  (next frame's atlas place x + 4096 y, share x 255 + 256 its w + 65536 its h, its offset (dx + 2048) + 4096 (dy + 2048));
+ *     the dish's current frame under the blend, alpha only
+ *  13 flora       (position along the wind in cells, phase rad + 8 x crystal mask 1..3, sway x 200 + 256 x glow x 255); Tiberium
+ *     plants: the foliage shear at their own strength, crystal pixels at full light with a slow pulse (Fx_Flora_Colour)
+ * u_spriteFx[12]:
+ *   [0] clock (game frames), wind x, wind y (screen axes, unit), storm 0..1
+ *   [1] wetness, rain, night, floater: tendril sway px
+ *   [2] foliage: shift px at the reference height, reference height, bend exponent, max shift
+ *   [3] foliage: gust wavelength (cells), gust speed (cells/s), storm gain, flutter share
+ *   [4] waterfall: fall speed (px/s), streak period (px), streak gain, base strength
+ *   [5] waterfall: rain gain, top foam, top foam rows, foot foam
+ *   [6] waterfall: foot foam rows; tactical scroll x, y (map pixels); waterfall: speck
+ *   [7] waterfall: night dim; foliage: foot px, steady lean share, flutter phase (rad, integrated on the CPU so a storm change never jumps it)
+ *   [8] vein: pulse speed (rad/s), pulse depth, sheen, sheen speed
+ *   [9] vein: night gain, wither darken, floater: bob px, agitation speed multiplier
+ *  [10] vein: agitation depth multiplier, agitation steps, floater: glow depth, floater: bladder opacity lost
+ *  [11] veinhole: breath amount, floater: discharge flash, excitement speed, excitement amount (the breath phase arrives integrated)
+ */
+uniform vec4 u_spriteFx[12];
+
+float Fx_Hash(vec2 p)
+{
+	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+// How far the pixel at local moves, as a multiple of the shear's top strength, for a plant whose structure (foot, trunk, crown,
+// from its own art: florastruct.h Flora_Pack, st = parameter texel 6 zw, z = base + 256 crown + 65536 top, w = axis + 256
+// crown reach + 65536 trunk half; z 0 = unknown) is known. Mirrors Flora_Sway_Profile (the numbers are FloraSwayLook):
+// the foot and the lower 40 percent of the trunk stay rigid, the trunk head takes 10 percent, the crown grows from there to
+// the full strength at its top, and across the crown the outer branches move 1.3 x and the middle 0.7 x.
+float Fx_Flora_Bend(vec2 st, vec2 local, vec2 isz)
+{
+	float top = floor(st.x / 65536.0);
+	float rest = st.x - top * 65536.0;
+	float crown = floor(rest / 256.0);
+	float base = rest - crown * 256.0;
+	float wh = floor(st.y / 65536.0);
+	float wr = st.y - wh * 65536.0;
+	float reach = floor(wr / 256.0);
+	float axis = wr - reach * 256.0;
+	float rel = isz.y - (local.y + 0.5) - 0.5 - base;
+	float trunk = max(crown - base, 0.0);
+	float total = max(top - base, 1.0);
+	float amp = pow(abs(max(top - u_spriteFx[7].y, 0.0) / u_spriteFx[2].y), u_spriteFx[2].z);
+	if (rel <= 0.0) {
+		return 0.0;
+	}
+	float prof;
+	float ct = 0.0;
+	if (rel < trunk) {
+		float t = clamp((rel / trunk - 0.40) / 0.60, 0.0, 1.0);
+		prof = 0.10 * t * t;
+	} else {
+		ct = clamp((rel - trunk) / max(total - trunk, 1.0), 0.0, 1.0);
+		float grow = (ct * ct * (3.0 - 2.0 * ct)) * 0.5 + ct * 0.5;
+		prof = 0.10 + 0.90 * pow(max(grow, 0.0001), 1.35);
+	}
+	float outer = clamp(abs(local.x - axis) / max(reach, 1.0), 0.0, 1.0);
+	float across = mix(1.0, mix(0.70, 1.30, outer), smoothstep(0.0, 0.3, ct));
+	return amp * prof * across;
+}
+
+// Tiberium flora: the foliage shear about the foot at the plant's own strength (p8.z's low byte / 200; none while the
+// art animates). The phase carries the crystal mask in steps of 8, which only offsets the flutter.
+vec2 Fx_Flora_Source(vec2 local_in, vec2 isz, vec4 p8, vec2 st, float t)
+{
+	vec2 local = local_in;
+	// Breath (pod plants and spore-pod stalks, p8.z / 65536 = amplitude x 4000): the picture swells and settles about its planted
+	// foot, taller by the amplitude at the top and a little narrower, so the foot never moves. The phase is the plant's own.
+	float breath = floor(p8.z / 65536.0) / 4000.0;
+	if (breath > 0.0) {
+		float fbase = 0.0;
+		float axis = isz.x * 0.5;
+		if (st.x > 0.5) {
+			float ftop = floor(st.x / 65536.0);
+			float frest = st.x - ftop * 65536.0;
+			fbase = frest - 256.0 * floor(frest / 256.0);
+			float wh = floor(st.y / 65536.0);
+			float wr = st.y - wh * 65536.0;
+			axis = wr - 256.0 * floor(wr / 256.0) + 0.5;
+		}
+		float u = floor(p8.y / 8.0);
+		float ph = p8.y - 8.0 * u;
+		float sy = 1.0 + breath * sin(t * 1.3 + ph);
+		float sx = 1.0 - 0.5 * (sy - 1.0);
+		float foot = isz.y - fbase;
+		vec2 p = local + 0.5;
+		local = floor(vec2(axis + (p.x - axis) / sx, foot - (foot - p.y) / sy));
+	}
+	float strength = (p8.z - 256.0 * floor(p8.z / 256.0)) / 200.0;
+	if (strength <= 0.0) {
+		return local;
+	}
+	float wl = u_spriteFx[3].x;
+	float g1 = 0.5 + 0.5 * sin(6.2831853 * (p8.x - t * u_spriteFx[3].y) / wl);
+	float g2 = 0.5 + 0.5 * sin(6.2831853 * (p8.x - t * u_spriteFx[3].y * 1.35) / (wl * 0.38) + 1.7);
+	float g = mix(g1, g2, 0.3);
+	g = g * g * (3.0 - 2.0 * g);
+	float gain = 1.0 + u_spriteFx[3].z * u_spriteFx[0].w;
+	float lean = u_spriteFx[0].y * (u_spriteFx[7].z + (1.0 - u_spriteFx[7].z) * g);
+	float flutter = sin(p8.y + u_spriteFx[7].w) * u_spriteFx[3].w * (0.4 + 0.6 * g);
+	float h = isz.y - (local.y + 0.5);
+	float bend = pow(abs(max(h - u_spriteFx[7].y, 0.0) / u_spriteFx[2].y), u_spriteFx[2].z);
+	if (st.x > 0.5) {
+		bend = Fx_Flora_Bend(st, local, isz);
+	}
+	float shift = clamp((lean + flutter) * gain * u_spriteFx[2].x * strength * bend, -u_spriteFx[2].w, u_spriteFx[2].w);
+	return vec2(floor(local.x + 0.5 - shift), local.y);
+}
+
+// Where the image is read for the pixel at local (a shear, a swell or a creep move the image, never the quad's depth).
+vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, out float alpha_mul)
+{
+	alpha_mul = 1.0;
+	vec2 src = local;
+	float t = u_spriteFx[0].x / 15.0;
+	if (kind > 12.5) {
+		src = Fx_Flora_Source(local, isz, p8, st, t);
+	} else if (kind > 11.5) {
+		// Frame fade: the current frame of a turning radar dish, whole where the next frame covers the pixel (the
+		// lay-over pass blends there), 1 - share where it does not; together an exact cross-fade of hard-edged art.
+		float py = floor(p8.x / 4096.0);
+		vec2 place = vec2(p8.x - py * 4096.0, py);
+		float nh = floor(p8.y / 65536.0);
+		float nrest = p8.y - nh * 65536.0;
+		float nw = floor(nrest / 256.0);
+		float share = (nrest - nw * 256.0) / 255.0;
+		float oy = floor(p8.z / 4096.0);
+		vec2 nl = local + vec2(p8.z - oy * 4096.0, oy) - 2048.0;
+		float cover = 0.0;
+		if (nl.x >= 0.0 && nl.y >= 0.0 && nl.x < nw && nl.y < nh) {
+			cover = step(0.5 / 255.0, texture2DLod(s_spriteAtlas, (place + nl + 0.5) * u_spriteLut.w, 0.0).r);
+		}
+		alpha_mul = (cover > 0.5) ? 1.0 : 1.0 - share;
+	} else if (kind > 10.5) {
+		// Frame blend: the next frame of a turning radar dish laid over the current one at its share.
+		alpha_mul = p8.y;
+	} else if (kind > 5.5) {
+	} else if (kind < 1.5) {
+		// Foliage: shear about the foot. Gusts travel along the wind (the sum of two crest trains), each tree
+		// sways round the lean with its own phase; the lowest rows (the foot) never move.
+		float x = p8.x;
+		float wl = u_spriteFx[3].x;
+		float g1 = 0.5 + 0.5 * sin(6.2831853 * (x - t * u_spriteFx[3].y) / wl);
+		float g2 = 0.5 + 0.5 * sin(6.2831853 * (x - t * u_spriteFx[3].y * 1.35) / (wl * 0.38) + 1.7);
+		float g = mix(g1, g2, 0.3);
+		g = g * g * (3.0 - 2.0 * g);
+		float storm = u_spriteFx[0].w;
+		float gain = 1.0 + u_spriteFx[3].z * storm;
+		float lean = u_spriteFx[0].y * (u_spriteFx[7].z + (1.0 - u_spriteFx[7].z) * g);
+		float flutter = sin(p8.y + u_spriteFx[7].w) * u_spriteFx[3].w * (0.4 + 0.6 * g);
+		float h = isz.y - (local.y + 0.5);
+		float bend = pow(abs(max(h - u_spriteFx[7].y, 0.0) / u_spriteFx[2].y), u_spriteFx[2].z);
+		if (st.x > 0.5) {
+			bend = Fx_Flora_Bend(st, local, isz);
+		}
+		float shift = clamp((lean + flutter) * gain * u_spriteFx[2].x * p8.z * bend, -u_spriteFx[2].w, u_spriteFx[2].w);
+		src.x = floor(local.x + 0.5 - shift);
+	} else if (kind > 4.5) {
+		// Floater: the tendrils (below 40 percent of the height) sway, growing toward their tips; the whole body bobs.
+		float yf = (local.y + 0.5) / max(isz.y, 1.0);
+		float tend = smoothstep(0.40, 1.0, yf);
+		float sway = sin(t * 1.9 + p8.x + yf * 3.0) * u_spriteFx[1].w * tend * tend;
+		float bob = sin(t * 1.3 + p8.x * 0.7) * u_spriteFx[9].z;
+		src = local - floor(vec2(sway, bob) + 0.5);
+	} else if (kind > 3.5) {
+		// Veinhole: a slow swell about the image centre; the phase is integrated on the CPU.
+		float amount = u_spriteFx[11].x * (1.0 + u_spriteFx[11].w * p8.y);
+		vec2 c = isz * 0.5;
+		vec2 rel = local + 0.5 - c;
+		// Only the monster's own pixels swell; the ground footprint round it stays put.
+		float w = 1.0 - smoothstep(0.35, 0.75, length(rel / max(c, vec2(1.0, 1.0))));
+		float s = 1.0 + amount * sin(p8.x) * w;
+		src = floor(c + rel / s + 0.001);
+	} else if (kind > 2.5) {
+		// Vein: creeps in (scale from below), fades, shrinks when withering; both come ready from the CPU.
+		float sq = floor(p8.y / 256.0);
+		float s = max(sq / 255.0, 0.05);
+		alpha_mul = (p8.y - sq * 256.0) / 255.0;
+		vec2 c = isz * 0.5;
+		// Slow writhing: tendrils drift about a pixel, each cell on its own phase; livelier while agitated.
+		float ph = p8.x - floor(p8.x / 8.0) * 8.0;
+		float wr = (1.0 - floor(p8.z / 8.0) / 255.0) * (1.0 + step(0.5, p8.z - floor(p8.z / 8.0) * 8.0));
+		// The writhe fades to nothing at the cell diamond, so neighbouring cells never open a seam along their shared edge.
+		vec2 rd = abs(local + 0.5 - c) / max(c, vec2(1.0, 1.0));
+		float inner = smoothstep(0.0, 0.3, 1.0 - (rd.x + rd.y));
+		vec2 off = vec2(sin(local.y * 0.45 + t * 1.9 + ph), cos(local.x * 0.40 + t * 1.6 + ph * 0.7)) * 0.9 * wr * inner;
+		src = floor(c + (local + 0.5 - c) / s + off + 0.001);
+	} else {
+		// Waterfall: the spray is two frames cross-faded; each carries its share in p8.y.
+		alpha_mul = p8.y;
+	}
+	return src;
+}
+
+// A painted shadow drawn longer along its own direction: the first shadow texel found walking back
+// from this pixel toward the foot, up to the added length (none: outside the image).
+vec2 Shadow_Source(vec2 local, vec2 isz, vec2 place)
+{
+	vec2 dir = vec2(u_spriteWx[6].w, u_spriteWx[7].w);
+	float reach = min(isz.x * u_spriteWx[5].w, 24.0);
+	vec2 found = vec2(-1.0, -1.0);
+	for (int i = 0; i < 9; ++i) {
+		vec2 s = floor(local - dir * (reach * float(i) / 8.0) + 0.5);
+		vec2 sc = clamp(s, vec2(0.0, 0.0), isz - 1.0);
+		float idx = texture2DLod(s_spriteAtlas, (place + sc + 0.5) * u_spriteLut.w, 0.0).r;
+		bool inside = s.x == sc.x && s.y == sc.y;
+		if (found.x < 0.0 && inside && idx > 0.5 / 255.0) {
+			found = s;
+		}
+	}
+	return found;
+}
+
+float Fall_Streak(vec2 p, float t, float seed)
+{
+	float col = floor(p.x * 0.5);
+	float h = Fx_Hash(vec2(col, seed));
+	float h2 = Fx_Hash(vec2(col + 17.0, seed + 3.0));
+	float v = (p.y - t * u_spriteFx[4].x * mix(0.75, 1.3, h)) / u_spriteFx[4].y + h2 * 7.0;
+	float f = fract(v);
+	float s = smoothstep(0.0, 0.25, f) * (1.0 - smoothstep(0.25, 0.9, f));
+	return s * (0.5 + 0.5 * Fx_Hash(vec2(floor(v), col)));
+}
+
+// The effect's colour change on the pixel's own colour (the lights and weather already applied).
+// Fiend: the green crystal pixels (green clearly above red and blue) catch an occasional glint that
+// sweeps across the body, glow faintly at night and flare while it attacks. Colour only: no pixel moves.
+vec3 Fx_Fiend_Colour(vec3 color, vec2 local, vec2 isz, vec4 p8)
+{
+	float t = u_spriteFx[0].x / 15.0;
+	float night = u_spriteFx[1].z;
+	float lum = dot(color, vec3(0.299, 0.587, 0.114));
+	float gm = smoothstep(0.04, 0.16, color.g - max(color.r, color.b));
+	float diag = 0.5 * (local.x / max(isz.x, 1.0) + local.y / max(isz.y, 1.0));
+	float cyc = fract(t / 5.0 + p8.x * 0.15915494);
+	float pos = clamp(cyc / 0.16, 0.0, 1.0);
+	float gx = (diag - (pos * 1.5 - 0.25)) / 0.13;
+	float band = exp(-gx * gx) * sin(pos * 3.1415927) * step(cyc, 0.16);
+	float spark = smoothstep(0.30, 0.65, lum);
+	float flare = p8.y * (0.5 + 0.5 * sin(t * 40.0 + local.x * 0.9 + local.y * 0.7));
+	vec3 c = color + vec3(0.75, 1.0, 0.82) * (gm * (0.55 * band * (0.4 + spark) + 0.35 * flare * (0.3 + spark)));
+	c += vec3(0.25, 0.95, 0.40) * (gm * night * (0.10 + 0.04 * sin(t * 0.8 + p8.x)) * (0.3 + lum));
+	return clamp(c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+}
+
+// Tiberium flora's crystal pixels by palette index (spritefx.cpp Flora_Index_Weight is the same rule): 1 a crystal, 0.7 a
+// pale crystal (a trunk spot, a crystal tip), 0 none. sel: 1 remap ramp (drawn through a Tiberium colour scheme, as the
+// Tiberium overlays), 2 theatre palette (Fona), 3 unit palette (the spawners).
+float Fx_Flora_Mask(float sel, float idx)
+{
+	if (sel < 1.5) {
+		if (idx > 15.5 && idx < 31.5) {
+			return 1.0;
+		}
+		return (idx > 31.5 && idx < 36.5) ? 0.7 : 0.0;
+	}
+	if (sel < 2.5) {
+		if (idx > 207.5 && idx < 219.5) {
+			return 1.0;
+		}
+		return ((idx > 95.5 && idx < 103.5) || (idx > 143.5 && idx < 151.5) || (idx > 159.5 && idx < 167.5)) ? 0.7 : 0.0;
+	}
+	return ((idx > 167.5 && idx < 175.5) || (idx > 191.5 && idx < 199.5)) ? 1.0 : 0.0;
+}
+
+// Tiberium flora: a crystal pixel is drawn at full light (neutral), as the Tiberium overlay is (Draw_Overlay draws it at
+// NORMAL_LIGHT, so the cell's night never dims it), with a slow pulse rising up the plant (+/- 9 percent, 1.8 x at night) and
+// at night a faint glow in the crystal's own colour. Scaled by the glow level (p8.z's high part). Colour only.
+vec3 Fx_Flora_Colour(vec3 color, vec3 neutral, float idx, vec2 local, vec2 isz, vec4 p8, vec2 fst)
+{
+	float u = floor(p8.y / 8.0);
+	float pod = floor(u / 4.0);
+	float sel = u - 4.0 * pod;
+	float glowlv = floor(p8.z / 256.0) - 256.0 * floor(p8.z / 65536.0);
+	float t = u_spriteFx[0].x / 15.0;
+	float night = u_spriteFx[1].z;
+	if (pod > 0.5) {
+		// Pods swell with the breath (Fx_Flora_Source): the whole body of a pod plant, the pod pixels (the flesh ramp) of a stalk.
+		float pm = (pod < 1.5) ? 1.0 : ((idx > 95.5 && idx < 111.5) ? 1.0 : 0.0);
+		float depth = (pod < 1.5) ? 0.05 : 0.12;
+		float swell = sin(t * 1.3 + (p8.y - 8.0 * u));
+		color = clamp(color * (1.0 + depth * pm * swell * (glowlv / 255.0)), vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+	}
+	float m = Fx_Flora_Mask(sel, idx) * glowlv / 255.0;
+	if (m <= 0.0) {
+		return color;
+	}
+	float up = 1.0 - (local.y + 0.5) / max(isz.y, 1.0);
+	if (fst.x > 0.5) {
+		// Rises from the planted foot to the top of the plant, not from the image bottom.
+		float ftop = floor(fst.x / 65536.0);
+		float fbase = fst.x - ftop * 65536.0 - 256.0 * floor((fst.x - ftop * 65536.0) / 256.0);
+		up = clamp((isz.y - (local.y + 0.5) - fbase) / max(ftop - fbase, 1.0), 0.0, 1.0);
+	}
+	float wave = 0.5 + 0.5 * sin(t * 1.2 + (p8.y - 8.0 * u) - up * 2.4);
+	vec3 lit = max(color, neutral) * (1.0 + 0.18 * (1.0 + 0.8 * night) * (wave - 0.5));
+	float peak = max(max(neutral.r, neutral.g), max(neutral.b, 0.05));
+	lit += (neutral / peak) * ((0.05 + 0.12 * night) * (0.4 + 0.6 * wave) * (0.3 + 0.7 * peak));
+	return mix(color, clamp(lit, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), m);
+}
+
+// Horde Defence: the unit's colours pulled toward Tiberium green, its light and dark kept; 3-pixel
+// facets catch a glint and a faint glow pulses on the unit's phase (stronger at night). Colour only.
+vec3 Fx_Tiberium_Colour(vec3 color, vec2 local, vec4 p8)
+{
+	float t = u_spriteFx[0].x / 15.0;
+	float night = u_spriteFx[1].z;
+	float lum = dot(color, vec3(0.299, 0.587, 0.114));
+	vec3 tib = vec3(0.30, 1.0, 0.42) * (0.20 + 1.05 * lum);
+	vec3 c = mix(color, tib, p8.y);
+	float facet = Fx_Hash(floor(local / 3.0) + vec2(p8.x * 3.1, 0.0));
+	float pulse = 0.5 + 0.5 * sin(t * 2.2 + p8.x);
+	float glint = smoothstep(0.80, 0.97, facet) * (0.5 + 0.5 * sin(t * 1.3 + facet * 6.2831853));
+	c += vec3(0.25, 0.95, 0.40) * (p8.z * (1.0 + 0.8 * night) * (0.35 + 0.65 * pulse) * (0.3 + lum) + 0.18 * glint * lum);
+	return clamp(c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+}
+
+// Smooth value noise, 0..1, one lattice step per unit of p.
+float Fx_Value_Noise(vec2 p)
+{
+	vec2 i = floor(p);
+	vec2 f = p - i;
+	f = f * f * (3.0 - 2.0 * f);
+	float a = Fx_Hash(i);
+	float b = Fx_Hash(i + vec2(1.0, 0.0));
+	float c = Fx_Hash(i + vec2(0.0, 1.0));
+	float d = Fx_Hash(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// mp: the pixel's map position in tactical pixels (screen position plus the scroll).
+vec3 Fx_Colour(float kind, vec3 color, vec2 local, vec2 isz, vec4 p8, vec2 mp)
+{
+	float t = u_spriteFx[0].x / 15.0;
+	float night = u_spriteFx[1].z;
+	if (kind > 4.5) {
+		// Floater: a slow glow pulse inside the bladder (deeper at night), and a white-green flash while it discharges.
+		float yf = (local.y + 0.5) / max(isz.y, 1.0);
+		float bl = 1.0 - smoothstep(0.30, 0.62, yf);
+		float lum = dot(color, vec3(0.299, 0.587, 0.114));
+		float pulse = 0.5 + 0.5 * sin(t * 1.1 + p8.x);
+		float glow = u_spriteFx[10].z * (1.0 + 0.9 * night) * (0.35 + 0.65 * pulse * pulse) * bl;
+		color += vec3(0.30, 1.0, 0.45) * (glow * (0.25 + lum));
+		color += vec3(0.75, 1.0, 0.90) * (u_spriteFx[11].y * p8.y * bl * (0.4 + 0.6 * lum));
+		return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+	}
+	if (kind > 3.5) {
+		// Veinhole: the monster's own pixels (not the ground footprint round it) glow with its breath, deeper while excited.
+		vec2 c = isz * 0.5;
+		float w = 1.0 - smoothstep(0.35, 0.75, length((local + 0.5 - c) / max(c, vec2(1.0, 1.0))));
+		float breath = 0.5 + 0.5 * sin(p8.x);
+		float k = w * (0.7 + 0.8 * p8.y);
+		color *= 1.0 + 0.06 * k * (breath - 0.5);
+		return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+	}
+	if (kind < 1.5) {
+		return color;
+	}
+	if (kind > 2.5) {
+		float wq = floor(p8.z / 8.0);
+		float wither = wq / 255.0;
+		float agit = (p8.z - wq * 8.0) / u_spriteFx[10].y;
+		float spd = u_spriteFx[8].x * (1.0 + agit * (u_spriteFx[9].w - 1.0));
+		float night_k = 1.0 + night * u_spriteFx[9].x;
+		float dirk = floor(p8.x / 8.0);
+		// Throb phase from noise over the map at this pixel (THROB_CELLS 4 cells per lattice step, spritefx.h), so it runs
+		// on across cell borders; a phase per sprite made each cell's diamond throb as a block.
+		vec2 mcell = vec2(mp.x / 48.0 + mp.y / 24.0, mp.y / 24.0 - mp.x / 48.0);
+		float base = Fx_Value_Noise(mcell * 0.25) * 6.2831853;
+		float ph = base;
+		if (dirk < 15.5) {
+			// The crest also travels across the sprite: about 30 screen px per cell, 7 cells per wavelength.
+			float a = dirk * 0.3926991;
+			ph += dot(local - isz * 0.5, vec2(cos(a), sin(a))) * 0.0299;
+		}
+		// A slow throb of the strand's own brightness (phase from map noise), a faint warm glow in its darkest pixels,
+		// and a short flare where a unit is being hurt; the art's colours stay in charge.
+		float wave = 0.5 + 0.5 * sin(ph - t * spd);
+		float depth = u_spriteFx[8].y * (1.0 + agit * (u_spriteFx[10].x - 1.0)) * night_k * (1.0 - wither);
+		float lum = dot(color, vec3(0.299, 0.587, 0.114));
+		float dark = 1.0 - smoothstep(0.06, 0.34, lum);
+		color *= 1.0 + depth * (wave - 0.5);
+		color += vec3(0.30, 0.12, 0.04) * (dark * (0.012 + 0.016 * wave) * night_k * (1.0 - wither));
+		color += vec3(1.0, 0.62, 0.22) * (agit * 0.05 * (0.3 + lum) * (0.6 + 0.4 * sin(t * 7.0 + ph)));
+		float sh = 0.5 + 0.5 * sin(dot(mp, vec2(0.21, 0.37)) + t * u_spriteFx[8].w + base * 0.5);
+		float sh2 = 0.5 + 0.5 * sin(dot(mp, vec2(0.13, -0.11)) - t * 0.35 + base);
+		sh = pow(sh, 6.0) * 0.6 + pow(sh2, 6.0) * 0.4;
+		color += vec3(0.75, 0.88, 1.0) * (sh * u_spriteFx[8].z * night_k * lum * (1.0 - wither));
+		float k = wither * u_spriteFx[9].y;
+		color *= max(vec3(1.0, 1.0, 1.0) - k * vec3(0.8, 1.0, 1.15), vec3(0.0, 0.0, 0.0));
+		return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+	}
+	// Waterfall: faster, brighter streaks on the animation's own pixels, foam at the top lip and the foot.
+	float inten = u_spriteFx[4].w + u_spriteFx[5].x * max(u_spriteFx[1].x, u_spriteFx[1].y);
+	float st = Fall_Streak(local, t, p8.x);
+	float yf = (local.y + 0.5) / max(isz.y, 1.0);
+	float top = 1.0 - smoothstep(0.0, u_spriteFx[5].z, yf);
+	float foot = smoothstep(1.0 - u_spriteFx[6].x, 1.0, yf);
+	// Sparkle: per-pixel noise cross-faded between two steps, so it shimmers and never flips.
+	float sf = t * 1.2;
+	float sph = fract(sf);
+	// Steps taken mod 400 (a 333 s loop that divides the clock's 60000 s wrap) so the hash keeps its precision on a long session.
+	float sn = floor(sf) - floor(sf / 400.0) * 400.0;
+	float sn1 = (sn > 398.5) ? 0.0 : sn + 1.0;
+	float spk = mix(Fx_Hash(local + sn), Fx_Hash(local + sn1), sph * sph * (3.0 - 2.0 * sph));
+	float sp = 1.0 - u_spriteFx[6].w + u_spriteFx[6].w * spk;
+	float dim = 1.0 - u_spriteFx[7].x * night;
+	color *= max(1.0 + u_spriteFx[4].z * inten * (st * 1.4 - 0.35), 0.0);
+	color += vec3(0.80, 0.90, 1.0) * ((top * u_spriteFx[5].y + foot * u_spriteFx[5].w) * sp * inten * dim);
+	return min(color, vec3(1.0, 1.0, 1.0));
+}
+
+// GDI Tech Center dome: how much of this pixel is glass. The glass is painted in the house colour ramp
+// (palette 16 to 31); on the building body only the ellipse fitted to the dome (spritefx.cpp) counts, on the
+// dome animation the whole image does. The look constants: 30 percent of the glass clear, warm interior light.
+float Fx_Dome_Glass(float pal_idx, vec2 local, vec4 p8)
+{
+	if (pal_idx < 15.5 || pal_idx > 31.5) {
+		return 0.0;
+	}
+	float ryq = floor(p8.y / 4096.0);
+	float rxq = p8.y - ryq * 4096.0;
+	if (rxq < 0.5) {
+		return 1.0;
+	}
+	float cyq = floor(p8.x / 4096.0);
+	float cxq = p8.x - cyq * 4096.0;
+	vec2 d = (local + 0.5 - vec2(cxq, cyq) / 16.0) / (vec2(rxq, ryq) / 16.0);
+	return 1.0 - smoothstep(0.78, 0.92, dot(d, d));
+}
+
+vec3 Fx_Dome_Colour(vec3 color, float glass, vec2 local, vec4 p8)
+{
+	float t = u_spriteFx[0].x / 15.0;
+	float glow = glass * u_spriteFx[1].z * p8.z * (0.85 + 0.15 * sin(t * 0.7 + local.x * 0.06 + local.y * 0.04));
+	float lum = dot(color, vec3(0.299, 0.587, 0.114));
+	// The interior lamp: brightest at the middle of the glass, fading toward the rim (the whole image on the animation).
+	float core = 1.0;
+	float ryq = floor(p8.y / 4096.0);
+	float rxq = p8.y - ryq * 4096.0;
+	if (rxq >= 0.5) {
+		float cyq = floor(p8.x / 4096.0);
+		float cxq = p8.x - cyq * 4096.0;
+		vec2 d = (local + 0.5 - vec2(cxq, cyq) / 16.0) / (vec2(rxq, ryq) / 16.0);
+		core = 1.0 - 0.65 * clamp(dot(d, d), 0.0, 1.0);
+	}
+	color += vec3(1.0, 0.78, 0.46) * (glow * core * (0.45 + 0.55 * min(lum * 2.5, 1.0)));
+	return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+}
+
+// Explosion fireball (kind 8; progress p8.x through the animation, strength p8.y, seed p8.z). Colour only, from the
+// art's own pixels: orange and yellow pixels are flame (red well above blue), grey and brown ones are smoke. While the
+// ball burns the flame is lifted by its own brightness and the brightest pixels go toward white-yellow; later the dim
+// flame edges cool toward smoke. The constants are the look: lift 0.55, core 0.5, cooling 0.55.
+vec3 Fx_Fire_Colour(vec3 color, vec2 local, vec4 p8)
+{
+	{
+		// Ground fire (progress above 1: 2 + loop phase; seed above 0.5 = Reduce flashes). The flicker is hashed on the loop
+		// phase, so it changes with each frame of the animation; flame pixels are lifted, bright ones go to a pale core,
+		// dim ones to a deeper orange-red.
+		float phase = p8.x - 2.0;
+		float red = step(0.5, p8.z);
+		float seed = p8.z - 0.5 * red;
+		float lumf = dot(color, vec3(0.299, 0.587, 0.114));
+		float flamef = smoothstep(0.03, 0.22, color.r - color.b);
+		float nf = Fx_Hash(local * 0.43 + vec2(phase * 29.0 + seed * 17.0, phase * 11.0 + seed * 5.0));
+		float flickf = 1.0 + (1.0 - 0.5 * red) * 0.45 * (nf - 0.5);
+		vec3 litf = color * (1.0 + 0.9 * p8.y * flamef * (0.5 + 0.5 * lumf) * flickf);
+		float coref = smoothstep(0.40, 0.85, lumf);
+		litf = mix(litf, vec3(1.0, 0.95, 0.72) * flickf, coref * flamef * 0.6 * p8.y);
+		float edgef = 1.0 - smoothstep(0.25, 0.60, lumf);
+		litf = mix(litf, litf * vec3(1.25, 0.78, 0.40), edgef * flamef * 0.55 * p8.y);
+		return clamp(litf, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+	}
+}
+
+vec3 Fx_Fireball_Colour(vec3 color, vec2 local, vec4 p8)
+{
+	float prog = clamp(p8.x, 0.0, 1.0);
+	float lum = dot(color, vec3(0.299, 0.587, 0.114));
+	float flame = smoothstep(0.03, 0.22, color.r - color.b);
+	float hot = 1.0 - smoothstep(0.30, 0.95, prog);
+	float core = smoothstep(0.45, 0.90, lum) * hot;
+	float flick = 0.92 + 0.16 * Fx_Hash(local * 0.37 + vec2(p8.z * 17.0, p8.z * 5.0));
+	vec3 lit = color * (1.0 + 0.55 * p8.y * flame * hot * (0.4 + 0.6 * lum) * flick);
+	lit = mix(lit, vec3(1.0, 0.94, 0.74), core * 0.5 * p8.y);
+	float cool = smoothstep(0.30, 1.0, prog);
+	float edge = 1.0 - smoothstep(0.35, 0.75, lum);
+	vec3 smoke = vec3(lum, lum, lum) * vec3(0.92, 0.80, 0.70);
+	lit = mix(lit, smoke, cool * edge * flame * 0.55 * p8.y);
+	return clamp(lit, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+}
+
+// The floater's bladder is a little see-through where it is brightest.
+float Fx_Floater_Alpha(vec2 local, vec2 isz, vec3 color)
+{
+	float yf = (local.y + 0.5) / max(isz.y, 1.0);
+	float bl = 1.0 - smoothstep(0.30, 0.62, yf);
+	return 1.0 - u_spriteFx[10].w * bl * smoothstep(0.35, 0.9, dot(color, vec3(0.299, 0.587, 0.114)));
+}
+
+float Hidden_Cover(vec2 l, vec2 isz, vec2 place, float is_tc, float is_vtc)
+{
+	if (l.x < 0.0 || l.y < 0.0 || l.x >= isz.x || l.y >= isz.y) {
+		return 0.0;
+	}
+	if (is_tc > 0.5) {
+		return step(0.5 / 255.0, texture2DLod(s_tcAtlas, (place + l + 0.5) * u_spriteTc.x, 0.0).a);
+	}
+	if (is_vtc > 0.5) {
+		return step(0.5 / 255.0, texture2DLod(s_voxTc, (place + l + 0.5) * u_spriteTc.z, 0.0).r);
+	}
+	return step(0.5 / 255.0, texture2DLod(s_spriteAtlas, (place + l + 0.5) * u_spriteLut.w, 0.0).r);
+}
+
+vec4 Hidden_Colour(float code, out float kind, out float fade)
+{
+	float packed = code - 1.0;
+	kind = floor(packed / 4194304.0);
+	float rest = packed - kind * 4194304.0;
+	float f6 = floor(rest / 65536.0);
+	float c = rest - f6 * 65536.0;
+	float r5 = floor(c / 2048.0);
+	c = c - r5 * 2048.0;
+	float g6 = floor(c / 32.0);
+	float b5 = c - g6 * 32.0;
+	fade = f6 / 63.0;
+	return vec4(r5 / 31.0, g6 / 63.0, b5 / 31.0, 1.0);
+}
+
+vec3 Decode_Normal(float code)
+{
+	float c = code - 1.0;
+	float iu = floor((c + 0.5) / 15.0);
+	float iv = c - iu * 15.0;
+	vec2 e = vec2(iu, iv) * (2.0 / 14.0) - 1.0;
+	vec3 n = vec3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+	if (n.z < 0.0) {
+		vec2 s = vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+		n.xy = (vec2(1.0, 1.0) - abs(n.yx)) * s;
+	}
+	return normalize(n);
+}
+
+vec4 Sprite_Data(float first, float k)
+{
+	float t = first + k;
+	float row = floor((t + 0.5) * u_spriteData.z);
+	float col = t - row * u_spriteData.y;
+	return texture2DLod(s_spriteData, vec2((col + 0.5) * u_spriteData.z, (row + 0.5) * u_spriteData.w), 0.0);
+}
+
+float Alpha_At(vec2 uv)
+{
+	float light_val = texture2DLod(s_lightRt, uv, 0.0).r;
+	return clamp(floor(light_val * 127.0 + 0.5), 0.0, 255.0);
+}
+
+/*
+ * Material pass (docs/gpu_material_maps.md section 4): u_spriteMat.x = 1 draws the records'
+ * baked material texel (s_spriteMat, an RGBA8 page at the same places as the 8-bit atlas) into
+ * the G-buffer instead of their colour; 0 everywhere else (the object view and the interface).
+ * u_spriteMat.z = 1: a batch of GPU voxel vehicles lit per pixel by the light pass (gpusprite.cpp
+ * Emit_Record, docs/gpu_lighting.md section 18). In the material pass they write material 5, tested
+ * LEQUAL as their colour draw was: r = the voxel's normal code, g/b = its lift as the depth page
+ * holds it. In the colour pass they leave the per-object gain off and write alpha u_spriteMat.w
+ * (GpuLightLook::VOX_MARK).
+ */
+SAMPLER2D(s_spriteMat, 10);
+uniform vec4 u_spriteMat;
+/*
+ * Infantry and SHP units with baked maps (docs/gpu_material_maps.md section 12): the per-object light's gain
+ * is shaped by each pixel's baked normal and AO against the light's main direction, as the light pass does
+ * for structures. u_spriteUnit[0] infantry, [1] SHP units: normal strength, AO strength, least and most
+ * share of the gain; [2] x the wrap of N.L, y 1 when the page is bound (light frames in true colour).
+ * u_spriteMat.y = 1 in the material pass: the decal sub-pass, which writes only smudge texels.
+ * Building glow (docs/gpu_material_maps.md section 13): a structure record with parameter texel 6 z > 0 (its
+ * building's level) holds its baked emissive pixels at the unlit art colour. u_spriteUnit[2].z the glow
+ * strength (0 off), [2].w the scene darkness 0 .. 1 (night, storm); [3] x, y the cell darkness (share of
+ * the unlit brightness lost) where the hold starts and is full, z the lift of a glowing pixel.
+ */
+uniform vec4 u_spriteUnit[4];
+
+/*
+ * Sun shading (gpumaterial.h SUN_*, docs/gpu_material_maps.md section 14): in light frames in true colour, an
+ * opaque pixel with a baked texel (structure, object, infantry, SHP unit, smudge) is relit by the sun as a
+ * ratio around 1: the soft-wrapped N.L of its baked normal against that of a texel facing the viewer, so the
+ * sprite's average stays the art's and only its relief turns toward or away from the sun; plus soft contact
+ * shading from the AO away from the silhouette rim. Voxel images keep their own key light (the same direction)
+ * at u_spriteSun[1].w of its contrast. Zero strength (option off, interface, parity) changes nothing.
+ *   [0] xyz the sun in the view frame (x right, y up the screen, z toward the viewer), w strength (0 off)
+ *   [1] xyz the sun in ground axes (x right, y toward the viewer, z up), w the voxel key light's contrast kept
+ *   [2] rgb the sun's colour (luma 1) on the ratio's change, w the wrap of N.L
+ *   [3] x share of the baked tilt used, y bias, z the AO the ratio is 1 at, w the darkening kept on the rim
+ *   [4] x, y least and most ratio, z, w the tilt (n.z) over which the AO term fades in
+ *   [5] normal strength: structure, object, infantry, SHP unit   [6] AO strength, same order
+ *   [7] x, y smudge normal and AO strength, z, w the tilt (n.z) over which the rim darkening returns
+ *   [8] x a voxel's shade facing the viewer, y 1 when voxel images take the sun's contrast and colour, z night rim
+ *       strength on structure outlines (0 by day), w its power on 1 - n.z
+ */
+uniform vec4 u_spriteSun[9];
+
+float Sun_Wrap(float x)
+{
+	return clamp((x + u_spriteSun[2].w) / (1.0 + u_spriteSun[2].w), 0.0, 1.0);
+}
+
+// The sun's ratio on a pixel's colour from its baked texel (1 for no texel or a material without maps).
+float Sun_Ratio(vec4 mt)
+{
+	vec4 b = floor(mt * 255.0 + 0.5);
+	float id = floor(b.a / 32.0);
+	float k = 0.0;
+	float ka = 0.0;
+	if (id > 1.5 && id < 2.5) {
+		k = u_spriteSun[5].x;
+		ka = u_spriteSun[6].x;
+	} else if (id > 2.5 && id < 3.5) {
+		k = u_spriteSun[5].z;
+		ka = u_spriteSun[6].z;
+	} else if (id > 3.5 && id < 4.5) {
+		k = u_spriteSun[5].y;
+		ka = u_spriteSun[6].y;
+	} else if (id > 5.5 && id < 6.5) {
+		k = u_spriteSun[5].w;
+		ka = u_spriteSun[6].w;
+	} else if (id > 6.5) {
+		k = u_spriteSun[7].x;
+		ka = u_spriteSun[7].y;
+	} else {
+		return 1.0;
+	}
+	vec2 nxy = (b.rg - 128.0) / 127.0;
+	float nz = sqrt(clamp(1.0 - dot(nxy, nxy), 0.0, 1.0));
+	float d = 0.0;
+	if (id > 6.5) {
+		// A smudge lies on the ground: its normal is in ground axes and flat faces straight up.
+		d = Sun_Wrap(dot(vec3(nxy, nz), u_spriteSun[1].xyz)) - Sun_Wrap(u_spriteSun[1].z);
+	} else {
+		// Baked in screen space (x right, y up, z toward the viewer), the voxel view's own frame.
+		vec2 t = nxy * u_spriteSun[3].x;
+		vec3 n = vec3(t, sqrt(clamp(1.0 - dot(t, t), 0.0, 1.0)));
+		d = Sun_Wrap(dot(n, u_spriteSun[0].xyz)) - Sun_Wrap(u_spriteSun[0].z) - u_spriteSun[3].y;
+		if (d < 0.0) {
+			// The baked dome tilts every outline texel: the rim turned away is darkened less, so no dark halo.
+			d *= mix(u_spriteSun[3].w, 1.0, clamp((nz - u_spriteSun[7].z) / (u_spriteSun[7].w - u_spriteSun[7].z), 0.0, 1.0));
+		}
+	}
+	float s = u_spriteSun[0].w;
+	float r = clamp(1.0 + s * k * d, u_spriteSun[4].x, u_spriteSun[4].y);
+	float ao = floor(b.b / 16.0) / 15.0;
+	float ao_in = clamp((nz - u_spriteSun[4].z) / (u_spriteSun[4].w - u_spriteSun[4].z), 0.0, 1.0);
+	return r * (1.0 + s * ka * (ao - u_spriteSun[3].z) * ao_in);
+}
+
+/*
+ * GPU voxels, per-pixel depth (gpuvoxel.h GpuVoxel_Depth_Page, docs/gpu_voxels.md section 10): per
+ * image pixel the lift of the voxel drawn there (how much nearer than its screen row's ground row
+ * it stands), 16-bit fixed point (x 64 + 32768) in r (high) and g (low).
+ */
+SAMPLER2D(s_voxDepth, 11);
+
+/*
+ * Smooth vehicles (gpuvoxel.h GpuVoxel_Job_Hi, docs/gpu_voxels.md section 11): a GPU voxel record with
+ * p0.w < 0 also has its image drawn u_spriteVoxHi.x times larger on s_voxHi (the voxel page's encoding),
+ * at -(p0.w + 1) = x + 4096 y. Its colour is the mean of the drawn texels in the pixel's block, each
+ * shaded as the 1x texel is; coverage, depth, normal and everything after the voxel shade stay the 1x
+ * image's. u_spriteVoxHi: x scale (only 2 is read: the block is 2 x 2), y = 1 / page width, z = 1 / page height,
+ * w = 1 in the depth draw of a per-pixel depth batch (gpusprite.cpp GpuSprite_Submit; docs/gpu_voxels.md section 10).
+ */
+SAMPLER2D(s_voxHi, 12);
+uniform vec4 u_spriteVoxHi;
+
+// The signed z-shape byte under image pixel local of a record whose z-shape lies at p5 (atlas place, size), origin p6.xy.
+float ZShape_Byte(vec4 p5, vec4 p6, vec2 local)
+{
+	float lin = (p6.y + local.y) * p5.z + p6.x + local.x;
+	float zs = 0.0;
+	if (lin >= 0.0 && lin < p5.z * p5.w) {
+		float zrow = floor((lin + 0.5) / p5.z);
+		float zcol = lin - zrow * p5.z;
+		float zbyte = floor(texture2DLod(s_spriteAtlas, (p5.xy + vec2(zcol, zrow) + 0.5) * u_spriteLut.w, 0.0).r * 255.0 + 0.5);
+		zs = (zbyte > 127.5) ? (zbyte - 256.0) : zbyte;
+	}
+	return zs;
+}
+
+// A record's depth at one image pixel (z-buffer units): the CPU's per-row stepping, a constant
+// less the signed z-shape byte, or a GPU voxel's own (its row's ground row less its lift). One
+// function for the colour and the material pass and the hidden-object overlay, so all compute
+// the very same value (the material pass tests against it). flat_key.x on: a ground apron
+// pixel, at a bib's key (flat_key.y at image row 0, one less per row).
+float Sprite_Depth(float first, vec2 local, vec4 p2, vec4 p3, vec4 p4, vec2 flat_key)
+{
+	if (flat_key.x > 0.5) {
+		return flat_key.y - local.y;
+	}
+	float r = local.y - p4.y;
+	float z = p3.x + p4.x * floor((p3.y + r * p3.z + 0.5) / p3.w);
+	if (p2.z > 1.5) {
+		vec4 p5v = Sprite_Data(first, 5.0);
+		vec4 d = texture2DLod(s_voxDepth, (p5v.xy + local + 0.5) * p5v.w, 0.0);
+		float lift = (floor(d.r * 255.0 + 0.5) * 256.0 + floor(d.g * 255.0 + 0.5) - 32768.0) / 64.0;
+		float zv = floor(p5v.z - local.y - lift + 0.5);
+		/*
+		 * The depth draw of a per-pixel batch (u_spriteVoxHi.w) writes the voxel's own key. Its colour, material and
+		 * overlay draws take the stepped key where that is nearer: every other record stands nearer than its true
+		 * surface, so the true key would lose to a structure, wall or sandbag the vehicle stands in front of.
+		 */
+		z = (u_spriteVoxHi.w > 0.5) ? zv : min(z, zv);
+	} else if (p2.z > 0.5) {
+		z = p3.x - ZShape_Byte(Sprite_Data(first, 5.0), Sprite_Data(first, 6.0), local);
+	} else if (p2.z < -0.5) {
+		// A run drawn over a building's body (gpusprite.h GpuSprite_Set_Body_Front): never behind it where its image covers.
+		vec4 p6f = Sprite_Data(first, 6.0);
+		vec4 p11f = Sprite_Data(first, 11.0);
+		float oy = floor((p11f.z + 0.5) / 2048.0);
+		vec2 bl = local - vec2(p11f.z - oy * 2048.0 - 1024.0, oy - 1024.0);
+		float bh = floor((p11f.w + 0.5) / 4096.0);
+		if (bl.x >= 0.0 && bl.y >= 0.0 && bl.x < p11f.w - bh * 4096.0 && bl.y < bh
+			&& texture2DLod(s_spriteAtlas, (p11f.xy + bl + 0.5) * u_spriteLut.w, 0.0).r > 0.5 / 255.0) {
+			z = min(z, p6f.w - ZShape_Byte(Sprite_Data(first, 5.0), p6f, bl));
+		}
+	}
+	return z;
+}
+
+/*
+ * Visceroid (effect kind 9; phase p8.x rad, size p8.y 0 small / 1 large): the body is liquid Tiberium goo. Colour and
+ * alpha only, the image never moves. A wet sheen: the sun's specular on the pixel's normal (the SHP unit's baked normal
+ * when its page is bound, else a dome fitted to the image), a glisten band that slides slowly over the body, a faint
+ * Fresnel sky sheen and a slow thick ripple in the brightness; a faint Tiberium-green glow that pulses and grows at
+ * night; bubbles that swell and pop now and then; and the rim a little translucent. The sun is u_spriteSun[0].xyz
+ * (the engine's voxel light in the view frame) while sun shading is on, else a fixed up-left light.
+ */
+vec3 Fx_Goo_Colour(vec3 color, vec2 local, vec2 isz, vec4 p8, vec2 tex_uv, float shp, inout float alpha)
+{
+	float t = u_spriteFx[0].x / 15.0;
+	float night = u_spriteFx[1].z;
+	float lum = dot(color, vec3(0.299, 0.587, 0.114));
+	float big = p8.y;
+	vec2 c = isz * 0.5;
+	vec2 dd = (local + 0.5 - c) / max(c, vec2(1.0, 1.0));
+	vec2 nxy = vec2(dd.x, -dd.y) * 0.75;
+	if (shp > 0.5 && u_spriteUnit[2].y > 0.5) {
+		vec4 mu = texture2DLod(s_spriteMat, tex_uv, 0.0);
+		float uid = floor(floor(mu.a * 255.0 + 0.5) / 32.0);
+		if (uid > 5.5 && uid < 6.5) {
+			nxy = (floor(mu.rg * 255.0 + 0.5) - 128.0) / 127.0 * 0.6;
+		}
+	}
+	vec3 n = vec3(nxy, sqrt(max(1.0 - dot(nxy, nxy), 0.0)));
+	vec3 ldir = (u_spriteSun[0].w > 0.0) ? normalize(u_spriteSun[0].xyz) : normalize(vec3(-0.45, 0.55, 0.70));
+	float nh = max(dot(n, normalize(ldir + vec3(0.0, 0.0, 1.0))), 0.0);
+
+	float slow = 1.0 / (1.0 + 0.5 * big);
+	float band = pow(0.5 + 0.5 * sin(dot(local, vec2(0.17, 0.29)) * slow - t * 0.55 + p8.x), 5.0);
+	float spec = pow(nh, 40.0) * (0.55 + 0.9 * band) * (0.25 + 0.75 * smoothstep(0.1, 0.6, lum));
+	float fres = pow(1.0 - n.z, 2.0);
+	float rip = 0.5 + 0.5 * sin(dot(local, vec2(0.23, 0.14)) * slow - t * 0.9 + p8.x * 2.0)
+		+ 0.5 * (0.5 + 0.5 * sin(dot(local, vec2(-0.09, 0.21)) * slow + t * 0.6 + p8.x));
+	vec3 c3 = color * (1.0 + 0.10 * (rip * 0.5 - 0.5));
+	c3 += vec3(1.0, 0.98, 0.88) * (spec * 0.42) + vec3(0.55, 0.78, 0.90) * (fres * 0.06 * (0.4 + lum));
+
+	float pulse = 0.5 + 0.5 * sin(t * 0.8 + p8.x);
+	float gm = 0.35 + 0.65 * smoothstep(0.02, 0.18, color.g - max(color.r, color.b));
+	c3 += vec3(0.22, 0.95, 0.35) * (gm * (0.05 + 0.04 * pulse) * (1.0 + 1.6 * night) * (0.3 + lum));
+
+	// Bubbles: 9 px cells; a cell shows a bubble in some of its cycles (4 to 9 s), which swells, pops as a bright ring that spreads and fades.
+	vec2 bc = (local + vec2(p8.x * 9.0, p8.x * 5.0)) / 9.0;
+	vec2 cid = floor(bc);
+	vec2 fc = fract(bc);
+	float period = 4.0 + 5.0 * Fx_Hash(cid + vec2(9.1, 2.3));
+	float cyc = t / period + Fx_Hash(cid + vec2(3.7, 8.2)) * 7.0;
+	float cn = floor(cyc);
+	float f = cyc - cn;
+	float show = step(0.72, Fx_Hash(cid + vec2(cn * 1.7, 5.0)));
+	vec2 off = vec2(Fx_Hash(cid + vec2(cn, 11.0)), Fx_Hash(cid + vec2(cn, 17.0))) * 0.2 + 0.4;
+	float rmax = (0.9 + 1.2 * Fx_Hash(cid + vec2(cn, 23.0))) / 9.0;
+	float popping = smoothstep(0.80, 0.84, f);
+	float rb = rmax * mix(0.15 + 0.85 * smoothstep(0.0, 0.8, f), 1.25, popping);
+	vec2 dv = fc - off;
+	float db = length(dv);
+	float alive = smoothstep(0.0, 0.08, f) * (1.0 - smoothstep(0.86, 1.0, f));
+	float flash = popping * (1.0 - smoothstep(0.84, 0.95, f));
+	float ring = exp(-pow((db - rb) / 0.06, 2.0));
+	float fillb = 1.0 - smoothstep(rb - 0.04, rb, db);
+	vec2 sd = rb * 0.5 * normalize(vec2(ldir.x, -ldir.y) + vec2(0.001, 0.001));
+	float spot = exp(-dot(dv - sd, dv - sd) / (rb * rb * 0.08 + 0.0004));
+	float bub = show * alive * (ring * (0.45 + 1.1 * flash * (1.0 - 0.6 * p8.z)) + fillb * 0.14 + spot * 0.9 * (1.0 - popping));
+	c3 += vec3(0.85, 1.0, 0.78) * (bub * 0.35 * (0.4 + lum));
+
+	alpha *= 1.0 - 0.20 * (1.0 - smoothstep(0.35, 0.75, n.z));
+	return clamp(c3, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+}
+
+float Dmg_Hash(vec2 p)
+{
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+
+float Dmg_Noise(vec2 p)
+{
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	return mix(mix(Dmg_Hash(i), Dmg_Hash(i + vec2(1.0, 0.0)), u.x), mix(Dmg_Hash(i + vec2(0.0, 1.0)), Dmg_Hash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+
+/*
+ * Structure damage look (modes 2 to 6 of Damage_Colour: concrete, wood, rock, bridge deck, steel; damagelook.h).
+ * cv 0 .. 1.4 is the stage's damage; metal 0 .. 1 is the pixel's baked spec (shiny metal against matte stone and
+ * wood); cue 1 is the stage before collapse (a light dip and slow flicker), 2 a broken end (embers); t is the render
+ * clock in seconds. The pattern lives in g, the object's own pixel frame, so it stays put as the view scrolls. Every
+ * term darkens, greys or tints the art's own colour, so the object stays recognisable.
+ */
+vec3 Damage_Structure(vec3 color, float keep, vec2 g, float cv, float mode, float metal, float cue, float t)
+{
+	float lum = dot(color, vec3(0.299, 0.587, 0.114));
+	float wood = step(2.5, mode) * (1.0 - step(3.5, mode));
+	float rock = step(3.5, mode) * (1.0 - step(4.5, mode));
+	float deck = step(4.5, mode) * (1.0 - step(5.5, mode));
+	float steel = step(5.5, mode);
+	float n1 = 0.65 * Dmg_Noise(g / 14.0) + 0.35 * Dmg_Noise(g / 6.0 + vec2(4.1, 7.7));
+	float grime = smoothstep(1.0 - 0.55 * cv, 1.15 - 0.55 * cv, n1);
+	float dark = 0.30 + 0.06 * deck + 0.08 * wood;
+	color *= 1.0 - dark * (0.30 * min(cv, 1.0) + 0.70 * grime) * keep;
+	if (wood > 0.5) {
+		float char_n = smoothstep(1.0 - 0.35 * cv, 1.05 - 0.35 * cv, Dmg_Noise(g * vec2(0.25, 1.0) / 4.0 + vec2(9.0, 3.0)));
+		color = mix(color, vec3(0.13, 0.10, 0.08) * (0.5 + lum), char_n * 0.75 * keep);
+	}
+	vec2 gc = (wood > 0.5) ? g * vec2(0.3, 1.0) : g;
+	float region = smoothstep(1.0 - 0.60 * cv, 1.1 - 0.60 * cv, Dmg_Noise(g / 18.0 + vec2(13.0, 5.0)));
+	float ridge = 1.0 - abs(2.0 * Dmg_Noise(gc / 7.0 + vec2(51.0, 17.0)) - 1.0);
+	float ridge2 = 1.0 - abs(2.0 * Dmg_Noise(gc / 3.2 + vec2(5.0, 29.0)) - 1.0);
+	float crack = smoothstep(0.92, 0.98, ridge) * region + smoothstep(0.95, 0.99, ridge2) * region * step(0.55, cv);
+	color *= 1.0 - (0.70 - 0.15 * rock) * min(crack, 1.0) * keep;
+	float chip_n = Dmg_Noise(g / 3.0 + vec2(31.0, 2.0)) * (0.6 + 0.4 * Dmg_Noise(g / 9.0 + vec2(2.0, 71.0)));
+	float chip = smoothstep(1.0 - 0.20 * (cv - 0.25), 1.05 - 0.20 * (cv - 0.25), chip_n) * step(0.25, cv);
+	vec3 bare = vec3(lum, lum, lum) * mix(vec3(0.80, 0.76, 0.70), vec3(0.66, 0.70, 0.76), metal) + 0.04;
+	color = mix(color, bare, chip * (0.55 + 0.30 * metal) * keep * (1.0 - wood));
+	if (wood > 0.5) {
+		color = mix(color, vec3(lum, lum, lum) * vec3(1.15, 0.95, 0.70), chip * 0.6 * keep);
+	}
+	if (deck > 0.5 || steel > 0.5) {
+		float d = abs(fract((g.y - 0.5 * g.x) / 4.5) - 0.5);
+		float bar = 1.0 - smoothstep(0.06, 0.16, d);
+		float rust_n = Dmg_Noise(g / 2.5 + vec2(17.0, 43.0));
+		vec3 steel_c = mix(vec3(0.50, 0.27, 0.15), vec3(0.34, 0.36, 0.40), step(0.55, rust_n)) * (0.55 + 0.9 * lum);
+		float exposed = max(chip * deck, steel * smoothstep(0.2, 0.9, cv) * smoothstep(0.55, 0.8, Dmg_Noise(g / 5.0 + vec2(3.0, 8.0))));
+		color = mix(color, steel_c, exposed * max(bar, steel * 0.7) * smoothstep(0.30, 0.70, cv) * keep);
+	}
+	if (cue > 0.5 && cue < 1.5) {
+		float dip = 0.5 + 0.5 * sin(t * 2.4 + g.x * 0.02 + g.y * 0.01);
+		float sag = 0.5 + 0.5 * sin(g.x * 0.015 - g.y * 0.03);
+		color *= 1.0 - 0.07 - 0.05 * dip * sag;
+	}
+	if (cue > 1.5 && cue < 2.5) {
+		vec2 ec = floor(g / 2.0);
+		float ember = step(0.93, Dmg_Hash(ec)) * (0.5 + 0.5 * sin(t * 3.0 + Dmg_Hash(ec + vec2(3.0, 9.0)) * 6.2832));
+		color += vec3(1.0, 0.42, 0.10) * (ember * 0.45 * (0.4 + crack + chip));
+	}
+	return color;
+}
+
+/*
+ * Bridge build-in (damagefx.cpp, docs/gpu_damage_look.md): a repaired bridge segment comes in as a scatter of
+ * small blocks that settle over the progress 0 .. 1, in the same world-fixed pixel frame as the damage look, so
+ * the deck and its shadow reveal together. glow is the strength of the warm edge on the blocks arriving now (0
+ * under Reduce flashes). Returns the colour; keep is 0 where the pixel is not yet built.
+ */
+vec3 Bridge_Build(vec3 color, vec2 g, float progress, float glow, out float keep)
+{
+	float n = 0.55 * Dmg_Hash(floor(g / 4.0)) + 0.45 * Dmg_Noise(g / 9.0 + vec2(21.0, 5.0));
+	float front = mix(-0.05, 1.12, progress);
+	keep = step(n, front);
+	float band = keep * (1.0 - smoothstep(0.0, 0.10, front - n));
+	return color + vec3(1.0, 0.60, 0.22) * (band * glow);
+}
+
+/*
+ * Damage look (gpusprite.h GpuSprite_Set_Damage, damagefx.cpp). p9: damage 0 .. 2, mode + seed, anchor
+ * (view pixels); p10: facing + 10 (0 none), last hit offset from the anchor, hit radius + fade. The
+ * pattern lives in the object's own frame (a vehicle's turns with its hull through the 2:1 ground
+ * projection), so it stays put while the object lives and grows as health falls. Every term only
+ * darkens or greys the art's own colour, and house colour keeps half of it, so the object stays
+ * recognisable at any health.
+ */
+vec3 Damage_Colour(vec3 color, float house, vec2 view_px, vec4 p9, vec4 p10, float metal, float t)
+{
+	float mode = floor(p9.y);
+	float seed = p9.y - mode;
+	vec2 q = view_px - p9.zw;
+	vec2 so = vec2(seed * 173.0, seed * 91.0);
+	float keep = 1.0 - 0.5 * house;
+	float cv = clamp(p9.x, 0.0, 1.4);
+	float lum = dot(color, vec3(0.299, 0.587, 0.114));
+	if (mode > 0.5) {
+		// Infantry: a few dark red flecks once badly hurt.
+		float w = clamp((cv - 0.45) / 0.55, 0.0, 1.5);
+		float fleck = step(1.0 - 0.09 * w, Dmg_Hash(floor(q / 2.0) + so));
+		return mix(color, color * vec3(0.50, 0.10, 0.08) + vec3(0.12, 0.0, 0.0) * lum, fleck * 0.8);
+	}
+	vec2 g = q;
+	if (p10.x > 5.0) {
+		vec2 gr = vec2(0.5 * q.x + q.y, q.y - 0.5 * q.x);
+		float c = cos(10.0 - p10.x);
+		float s = sin(10.0 - p10.x);
+		g = vec2(c * gr.x - s * gr.y, s * gr.x + c * gr.y);
+	}
+	g += so;
+	if (mode > 1.5) {
+		if (cv > 0.0) {
+			color = Damage_Structure(color, keep, g, cv, mode, metal, (p10.x < 5.0) ? p10.x : 0.0, t);
+		}
+	} else if (cv > 0.0) {
+		// Soot: broad, soft darkening.
+		float n1 = 0.65 * Dmg_Noise(g / 14.0) + 0.35 * Dmg_Noise(g / 6.0 + vec2(4.1, 7.7));
+		float soot = smoothstep(1.0 - 0.52 * cv, 1.15 - 0.52 * cv, n1);
+		color *= 1.0 - 0.40 * soot * keep;
+		// Scorch: darker blotches with a warm-black tone.
+		float n2 = 0.7 * Dmg_Noise(g / 6.0 + vec2(7.3, 1.9)) + 0.3 * Dmg_Noise(g / 2.5 + vec2(3.3, 9.1));
+		float scorch = smoothstep(1.0 - 0.30 * cv, 1.05 - 0.30 * cv, n2);
+		color *= mix(vec3(1.0, 1.0, 1.0), vec3(0.22, 0.18, 0.15), scorch * 0.9 * keep);
+		// Cracks: thin dark seams in a few regions.
+		float region = smoothstep(1.0 - 0.45 * cv, 1.1 - 0.45 * cv, Dmg_Noise(g / 20.0 + vec2(13.0, 5.0)));
+		float ridge = 1.0 - abs(2.0 * Dmg_Noise(g / 8.0 + vec2(51.0, 17.0)) - 1.0);
+		color *= 1.0 - 0.65 * smoothstep(0.90, 0.97, ridge) * region * keep;
+		// Exposed metal: small grey, cool patches where the paint is gone.
+		float mt = smoothstep(1.0 - 0.14 * (cv - 0.35), 1.03 - 0.14 * (cv - 0.35), Dmg_Noise(g / 3.5 + vec2(31.0, 2.0))) * step(0.35, cv);
+		color = mix(color, vec3(lum, lum, lum) * vec3(0.66, 0.70, 0.76), mt * 0.85 * keep);
+	}
+	// The last hit: a scorch at the spot struck, glowing briefly, fading.
+	float hr = floor(p10.w);
+	float fade = p10.w - hr;
+	if (fade > 0.0 && hr > 0.5) {
+		vec2 hp = (q - p10.yz) * vec2(1.0, 1.4);
+		float dist = length(hp) / hr + (Dmg_Noise(g / 2.0) - 0.5) * 0.5;
+		float blot = 1.0 - smoothstep(0.45, 1.0, dist);
+		color *= 1.0 - 0.55 * blot * fade;
+		float hot = smoothstep(0.75, 0.99, fade) * (1.0 - smoothstep(0.0, 0.55, dist));
+		color += vec3(0.9, 0.32, 0.06) * (hot * 0.5);
+	}
+	return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+}
+
+void main()
+{
+	// Show hidden objects: an underground unit's ground mark reads no sprite parameters.
+	float hidden_code = floor(v_texcoord0.w + 0.5);
+	if (u_spriteMat.x > 0.5 && hidden_code > 0.5) {
+		discard;	// Material pass: overlays carry no material.
+	}
+	float hidden_kind = 0.0;
+	float hidden_fade = 0.0;
+	vec3 hidden_rgb = vec3(0.0, 0.0, 0.0);
+	if (hidden_code > 0.5) {
+		hidden_rgb = Hidden_Colour(hidden_code, hidden_kind, hidden_fade).rgb * u_spriteHidden[0].w;
+		if (hidden_kind > 0.5) {
+			float zc = v_texcoord0.z;
+			float rxi = floor(zc / 64.0);
+			float t = zc - rxi * 64.0;
+			float rx = max(rxi, 2.0);
+			vec2 n = vec2(v_texcoord0.x / rx, v_texcoord0.y / (rx * 0.5));
+			float e = length(n);
+			float th = u_spriteHidden[2].z / rx;
+			float ring = 1.0 - smoothstep(th * 0.5, th * 1.5, abs(e - 1.0));
+			// Every period divides 64 game frames, so the clock's wrap is never seen.
+			float dash = step(0.42, fract(atan2(n.y, n.x) * (u_spriteHidden[2].y / 6.2831853) + t / 16.0));
+			float pulse = 0.75 + 0.25 * sin(t * (6.2831853 / 16.0));
+			float wave = 0.5 + 0.5 * cos(6.2831853 * (e * 2.0 - t / 8.0));
+			wave = wave * wave * wave * wave;
+			float inside = (1.0 - smoothstep(0.55, 1.0, e)) * smoothstep(0.05, 0.3, e);
+			float fill = 1.0 - smoothstep(0.7, 1.0, e);
+			float ga = hidden_fade * (ring * dash * pulse * u_spriteHidden[1].z + wave * inside * u_spriteHidden[1].w + fill * u_spriteHidden[2].x);
+			if (ga < 0.5 / 255.0) {
+				discard;
+			}
+			ga = min(ga, 1.0);
+			gl_FragDepth = 1.0;
+			gl_FragColor = vec4(hidden_rgb * ga, ga);
+			return;
+		}
+	}
+
+	float first = floor(v_texcoord0.z + 0.5) * u_spriteData.x;
+	vec4 p0 = Sprite_Data(first, 0.0);
+	vec4 p1 = Sprite_Data(first, 1.0);
+	vec4 p2 = Sprite_Data(first, 2.0);
+	vec4 p3 = Sprite_Data(first, 3.0);
+	vec4 p4 = Sprite_Data(first, 4.0);
+
+	float true_colour = u_spriteParams.w;
+	float fxk = floor(p2.w * 0.25 + 0.001);	// Sprite effect kind (0 none, see "Sprite effects").
+	float p2img = p2.w - 4.0 * fxk;
+	float is_vtc = step(1.5, p2img);		// 2: true-colour voxel image.
+	float is_tc = p2img - 2.0 * is_vtc;	// 1: TC32 frame.
+
+	/*
+	 * Show hidden objects, a covered unit: drawn only where the world depth is in front of this
+	 * pixel of the unit by more than the margin, i.e. where the world pass's test (z < buffer)
+	 * failed. The depth is this record's own, as the world pass computed it below.
+	 */
+	if (hidden_code > 0.5) {
+		vec4 p8h = Sprite_Data(first, 8.0);
+		float hsz = floor(p8h.w + 0.5);
+		float hih = floor(hsz / 4096.0);
+		vec2 isz = vec2(hsz - hih * 4096.0, hih);
+		vec2 hl = floor(v_texcoord0.xy);
+		if (p3.w < 0.5 || Hidden_Cover(hl, isz, p0.xy, is_tc, is_vtc) < 0.5) {
+			discard;
+		}
+		float hz = p3.x + p4.x * floor((p3.y + (hl.y - p4.y) * p3.z + 0.5) / p3.w);
+		if (p2.z > 1.5) {
+			hz = Sprite_Depth(first, hl, p2, p3, p4, vec2(0.0, 0.0));	// A GPU voxel's per-pixel depth, as the world pass wrote it.
+		} else if (p2.z > 0.5) {
+			vec4 hp5 = Sprite_Data(first, 5.0);
+			vec4 hp6 = Sprite_Data(first, 6.0);
+			float hlin = (hp6.y + hl.y) * hp5.z + hp6.x + hl.x;
+			float hzs = 0.0;
+			if (hlin >= 0.0 && hlin < hp5.z * hp5.w) {
+				float hzrow = floor((hlin + 0.5) / hp5.z);
+				float hzcol = hlin - hzrow * hp5.z;
+				float hzbyte = floor(texture2DLod(s_spriteAtlas, (hp5.xy + vec2(hzcol, hzrow) + 0.5) * u_spriteLut.w, 0.0).r * 255.0 + 0.5);
+				hzs = (hzbyte > 127.5) ? (hzbyte - 256.0) : hzbyte;
+			}
+			hz = p3.x - hzs;
+		}
+		float buffer_z = texture2DLod(s_worldDepth, v_texcoord1.xy, 0.0).r * 65535.0;
+		float covered = smoothstep(u_spriteHidden[1].x, u_spriteHidden[1].x + u_spriteHidden[1].y, hz + 0.25 - buffer_z);
+		if (covered <= 0.0) {
+			discard;
+		}
+		// The shape's own edge: a neighbour 1 (or 2) pixels away outside the image.
+		float ring1 = 4.0 - (Hidden_Cover(hl + vec2(1.0, 0.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(hl - vec2(1.0, 0.0), isz, p0.xy, is_tc, is_vtc)
+			+ Hidden_Cover(hl + vec2(0.0, 1.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(hl - vec2(0.0, 1.0), isz, p0.xy, is_tc, is_vtc));
+		float ring2 = 4.0 - (Hidden_Cover(hl + vec2(2.0, 0.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(hl - vec2(2.0, 0.0), isz, p0.xy, is_tc, is_vtc)
+			+ Hidden_Cover(hl + vec2(0.0, 2.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(hl - vec2(0.0, 2.0), isz, p0.xy, is_tc, is_vtc));
+		float edge = max(step(0.5, ring1), step(0.5, ring2) * u_spriteHidden[0].z);
+		float ha = min(hidden_fade * covered * mix(u_spriteHidden[0].x, u_spriteHidden[0].y, edge), 1.0);
+		if (ha < 0.5 / 255.0) {
+			discard;
+		}
+		gl_FragDepth = 1.0;
+		gl_FragColor = vec4(hidden_rgb * ha, ha);
+		return;
+	}
+
+	vec2 local = floor(v_texcoord0.xy);
+	/*
+	 * Sprite effects: a tagged sprite reads its image at sloc (sheared, swollen or creeping), while the
+	 * depth below stays the quad's own (local). A pixel the image does not cover at sloc is
+	 * transparent; a shifted one whose own pixel held the image still writes its depth, with no colour
+	 * (the depth footprint of a swaying tree keeps standing for the hidden-object overlay).
+	 */
+	vec2 sloc = local;
+	vec4 fx8 = vec4(0.0, 0.0, 0.0, 0.0);
+	vec2 fx_isz = vec2(0.0, 0.0);
+	float fx_alpha = 1.0;
+	// A painted shadow drawn longer (gpusprite.h GpuSprite_Set_Painted_Shadow) reads its image size the same way.
+	float sh_long = (fxk < 0.5 && p1.y > 3.5 && true_colour > 0.5 && p2img < 0.5 && u_spriteWx[5].w > 0.0) ? 1.0 : 0.0;
+	if (fxk > 0.5 || sh_long > 0.5) {
+		fx8 = Sprite_Data(first, 8.0);
+		float fsz = floor(fx8.w + 0.5);
+		float fih = floor(fsz / 4096.0);
+		fx_isz = vec2(fsz - fih * 4096.0, fih);
+		if (fxk > 0.5) {
+			sloc = Fx_Source(fxk, local, fx_isz, fx8, (fxk < 1.5 || fxk > 12.5) ? Sprite_Data(first, 6.0).zw : vec2(0.0, 0.0), fx_alpha);
+			// A faded-out pixel of the dish's old frame leaves no depth behind it.
+			if (fxk > 11.5 && fx_alpha <= 0.0) {
+				discard;
+			}
+		} else if (fsz > 0.5) {
+			sloc = Shadow_Source(local, fx_isz, p0.xy);
+		} else {
+			sh_long = 0.0;
+		}
+	}
+	bool fx_clear = false;
+	if ((fxk > 0.5 || sh_long > 0.5) && (sloc.x < 0.0 || sloc.y < 0.0 || sloc.x >= fx_isz.x || sloc.y >= fx_isz.y)) {
+		fx_clear = true;
+	}
+	float pal_idx = 0.0;
+	float vshade = 1.0;
+	float vnormal = 0.0;
+	vec4 tc_rgba = vec4(0.0, 0.0, 0.0, 0.0);
+	vec2 tc_aux = vec2(0.0, 0.0);
+	if (fx_clear) {
+		// Nothing of the image here (only the depth case below may still draw).
+	} else if (is_tc > 0.5) {
+		// TC32: a == 0 is transparent (and writes no depth), as in TcBlitter.
+		vec2 tc_uv = (p0.xy + sloc + 0.5) * u_spriteTc.x;
+		tc_rgba = texture2DLod(s_tcAtlas, tc_uv, 0.0);
+		if (tc_rgba.a < 0.5 / 255.0) {
+			fx_clear = true;
+		}
+		tc_aux = texture2DLod(s_tcAux, tc_uv, 0.0).rg;
+	} else if (is_vtc > 0.5) {
+		// The voxel's own colour index and its continuous shade (voxtc.h); 0 is transparent
+		// exactly where the 8-bit image is.
+		vec4 vt = texture2DLod(s_voxTc, (p0.xy + sloc + 0.5) * u_spriteTc.z, 0.0);
+		pal_idx = floor(vt.r * 255.0 + 0.5);
+		if (pal_idx < 0.5) {
+			fx_clear = true;
+		}
+		vshade = (floor(vt.g * 255.0 + 0.5) * 256.0 + floor(vt.b * 255.0 + 0.5)) / 8192.0;
+		vnormal = floor(vt.a * 255.0 + 0.5);
+	} else {
+		pal_idx = floor(texture2DLod(s_spriteAtlas, (p0.xy + sloc + 0.5) * u_spriteLut.w, 0.0).r * 255.0 + 0.5);
+		if (pal_idx < 0.5 && p0.w < 0.5) {
+			fx_clear = true;
+		}
+	}
+	if (fx_clear) {
+		if (fxk < 0.5) {
+			discard;
+		}
+		bool shifted = fxk < 1.5 || (fxk > 3.5 && fxk < 5.5) || fxk > 12.5;
+		if (shifted && p1.y < 0.5 && p2.z < 0.5 && Hidden_Cover(local, fx_isz, p0.xy, is_tc, is_vtc) > 0.5) {
+			// A swaying tree's footprint: the pixel held the tree before it swayed, so it still stands in the depth (no colour).
+			float rz = local.y - p4.y;
+			float zz = p3.x + p4.x * floor((p3.y + rz * p3.z + 0.5) / p3.w);
+			gl_FragDepth = clamp((zz + 0.25) / 65535.0, 0.0, 1.0);
+			gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+			return;
+		}
+		discard;
+	}
+
+	// Ground apron (gpusprite.h GpuSprite_Set_Apron): painted ground in a structure's body frame, at a bib's depth.
+	vec2 apron_key = vec2(0.0, 0.0);
+	if (p2.z > 0.5 && p2.z < 1.5 && is_tc < 0.5 && is_vtc < 0.5 && fxk < 0.5 && p1.y < 0.5 && (pal_idx < 15.5 || pal_idx > 31.5)) {
+		vec4 p11 = Sprite_Data(first, 11.0);
+		if (p11.y > 0.5) {
+			float arows = p11.y - 1.0;
+			float arow1 = floor((arows + 0.5) / 4096.0);
+			float arow0 = arows - arow1 * 4096.0;
+			if (local.y >= arow0 && local.y <= arow1 && local.x < p11.x + p11.w * (local.y - arow0)) {
+				apron_key = vec2(1.0, p11.z);
+			}
+		}
+	}
+
+	// The alpha buffer under this pixel, or under the row's first pixel for the one blitter
+	// that never advances its alpha pointer.
+	vec2 light_uv = v_texcoord1.xy;
+	if (p1.w > -0.5) {
+		light_uv.x = (p1.w + 0.5) * u_spriteParams.x;
+	}
+
+	if (p1.z > 0.5) {
+		float alpha_test = Alpha_At(light_uv);
+		if (p1.z < 1.5) {
+			if (alpha_test > 0.5) {
+				discard;
+			}
+		} else if (alpha_test < 0.5) {
+			discard;
+		}
+	}
+
+	// The depth draw of a per-pixel depth batch (u_spriteVoxHi.w): its coverage and depth only, no colour is written.
+	if (u_spriteVoxHi.w > 0.5) {
+		gl_FragDepth = clamp((Sprite_Depth(first, local, p2, p3, p4, apron_key) + 0.25) / 65535.0, 0.0, 1.0);
+		gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+		return;
+	}
+
+	/*
+	 * Material pass (gpusprite.cpp, docs/gpu_material_maps.md section 4): the same records again,
+	 * into the G-buffer, depth test EQUAL against the finished world depth, so only the surface
+	 * that is visible takes its material. Only opaque, untagged 8-bit images of structures and
+	 * objects with a baked texel write it (the material page holds it at the atlas place);
+	 * everything else is discarded and leaves the G-buffer as the terrain left it. Infantry and
+	 * SHP units write nothing here: their maps shape the per-object light in the colour pass.
+	 * Swaying trees write the texel read at the displaced position (sloc), where their colour came
+	 * from. Decal sub-pass (u_spriteMat.y): only smudge texels, untested, normal and id with the AO in A.
+	 */
+	if (u_spriteMat.x > 0.5) {
+		if (u_spriteMat.z > 0.5) {
+			if (is_vtc < 0.5 || p2.z < 1.5) {
+				discard;
+			}
+			vec4 p5m = Sprite_Data(first, 5.0);
+			vec4 dm = texture2DLod(s_voxDepth, (p5m.xy + local + 0.5) * p5m.w, 0.0);
+			gl_FragDepth = clamp((Sprite_Depth(first, local, p2, p3, p4, vec2(0.0, 0.0)) + 0.25) / 65535.0, 0.0, 1.0);
+			gl_FragColor = vec4(vnormal / 255.0, dm.r, dm.g, 160.0 / 255.0);
+			return;
+		}
+		if (is_tc > 0.5 || is_vtc > 0.5 || p1.y > 0.5 || (fxk > 1.5 && fxk < 6.5) || (fxk > 7.5 && fxk < 12.5)) {
+			discard;
+		}
+		vec4 mt = texture2DLod(s_spriteMat, (p0.xy + sloc + 0.5) * u_spriteLut.w, 0.0);
+		float mid = floor(floor(mt.a * 255.0 + 0.5) / 32.0);
+		if (u_spriteMat.y > 0.5) {
+			if (mid < 6.5) {
+				discard;
+			}
+			// A smudge has no depth of its own; B (masked off) keeps the terrain's key, so the AO goes in A's low bits.
+			gl_FragDepth = 1.0;
+			gl_FragColor = vec4(mt.rg, 0.0, (224.0 + floor(floor(mt.b * 255.0 + 0.5) / 16.0)) / 255.0);
+			return;
+		} else if (!((mid > 1.5 && mid < 2.5) || (mid > 3.5 && mid < 4.5))) {
+			discard;
+		}
+		gl_FragDepth = clamp((Sprite_Depth(first, local, p2, p3, p4, apron_key) + 0.25) / 65535.0, 0.0, 1.0);
+		gl_FragColor = mt;
+		return;
+	}
+
+	// The level row. Parity: the CPU's integer band. True colour: the band before rounding,
+	// with the alpha buffer value itself taken between its two neighbouring columns.
+	float lit_row = u_spriteLut.y;
+	float band_f = p4.z;
+	if (p1.x > 0.5) {
+		float vrow = (p2.y * 256.0 + p2.x + 0.5) * u_spriteLut.z;
+		if (true_colour > 0.5) {
+			float lv = texture2DLod(s_lightRt, light_uv, 0.0).r;
+			float a = clamp(lv * 127.0, 0.0, 255.0);
+			float a0 = floor(a);
+			float a1 = min(a0 + 1.0, 255.0);
+			float b0 = texture2DLod(s_bandRemap, vec2((a0 + 0.5) / 256.0, vrow), 0.0).r;
+			float b1 = texture2DLod(s_bandRemap, vec2((a1 + 0.5) / 256.0, vrow), 0.0).r;
+			band_f = mix(b0, b1, a - a0);
+		} else {
+			float alpha_byte = Alpha_At(light_uv);
+			band_f = floor(texture2DLod(s_bandRemap, vec2((alpha_byte + 0.5) / 256.0, vrow), 0.0).r * 255.0 + 0.5);
+		}
+		lit_row = band_f;
+	}
+
+	vec3 color;
+	if (is_tc > 0.5) {
+		// TcShade: accent mixes the house ramp (looked up by integer luma) into the art colour,
+		// emissive moves each channel's scale toward the intensity scale, then colour x scale,
+		// capped at full. The level scales are interpolated like the paletted rows.
+		float r0 = floor(band_f);
+		float r1 = min(r0 + 1.0, 255.0);
+		float scale_v = (p0.z + 1.5) * u_spriteTc.y;
+		vec4 s0 = texture2DLod(s_tcLight, vec2((r0 + 0.5) / 256.0, scale_v), 0.0);
+		vec4 s1 = texture2DLod(s_tcLight, vec2((r1 + 0.5) / 256.0, scale_v), 0.0);
+		vec4 s = mix(s0, s1, band_f - r0);
+		vec3 base = tc_rgba.rgb;
+		if (tc_aux.r > 0.0) {
+			vec3 c8 = floor(tc_rgba.rgb * 255.0 + 0.5);
+			float luma = floor((299.0 * c8.r + 587.0 * c8.g + 114.0 * c8.b) / 1000.0);
+			vec3 ramp = texture2DLod(s_tcLight, vec2((luma + 0.5) / 256.0, (p0.z + 0.5) * u_spriteTc.y), 0.0).rgb;
+			base = mix(base, ramp, tc_aux.r);
+		}
+		vec3 sc = mix(s.rgb, vec3(s.a, s.a, s.a), tc_aux.g);
+		if (u_spriteTc.w > 0.5) {
+			// Light pass frames: the emissive mask holds the art's own brightness, however dark the cell.
+			sc = max(sc, vec3(tc_aux.g, tc_aux.g, tc_aux.g));
+		}
+		color = min(base * sc, vec3(1.0, 1.0, 1.0));
+	} else {
+		float row0 = floor(lit_row);
+		vec2 lut_uv = Lut_Uv(p0.z, row0, pal_idx);
+		color = texture2DLod(s_spriteLut, lut_uv, 0.0).rgb;
+		float frac_row = lit_row - row0;
+		if (true_colour > 0.5 && frac_row > 0.0) {
+			vec2 lut_uv1 = vec2(lut_uv.x, lut_uv.y + u_spriteLut.x);
+			color = mix(color, texture2DLod(s_spriteLut, lut_uv1, 0.0).rgb, frac_row);
+		}
+		// The voxel's light, which the VPL row would have folded into the index: the drawer's
+		// colour (house remap, tint, level) scaled smoothly, capped at full as the VPL caps it.
+		if (is_vtc > 0.5) {
+			vec3 vsh = vec3(vshade, vshade, vshade);
+			if (true_colour > 0.5 && u_spriteSun[8].y > 0.5 && vnormal > 0.5 && vnormal < 225.5) {
+				// Sun shading: the voxel's key light (the sun's direction) at the sun's contrast and colour.
+				vsh = u_spriteSun[8].x + (vshade - u_spriteSun[8].x) * u_spriteSun[1].w * u_spriteSun[2].rgb;
+			}
+			color = min(color * vsh, vec3(1.0, 1.0, 1.0));
+			if (true_colour > 0.5 && p0.w < -0.5 && u_spriteVoxHi.x > 1.5 && u_spriteVoxHi.x < 2.5) {
+				float hm = -p0.w - 1.0;
+				float hrow = floor((hm + 0.5) / 4096.0);
+				// The texel the 1x read took (a sprite effect may leave sloc between pixels), then its 2 x 2 block.
+				vec2 hbase = vec2(hm - hrow * 4096.0, hrow) + floor(sloc + 0.5) * u_spriteVoxHi.x;
+				vec3 hsum = vec3(0.0, 0.0, 0.0);
+				float hcount = 0.0;
+				for (int hy = 0; hy < 2; hy++) {
+					for (int hx = 0; hx < 2; hx++) {
+						{
+							vec4 ht = texture2DLod(s_voxHi, (hbase + vec2(float(hx), float(hy)) + 0.5) * u_spriteVoxHi.yz, 0.0);
+							float hidx = floor(ht.r * 255.0 + 0.5);
+							if (hidx > 0.5) {
+								float hshade = (floor(ht.g * 255.0 + 0.5) * 256.0 + floor(ht.b * 255.0 + 0.5)) / 8192.0;
+								float hnormal = floor(ht.a * 255.0 + 0.5);
+								vec2 huv = vec2(Lut_Uv(p0.z, row0, hidx).x, lut_uv.y);
+								vec3 hc = texture2DLod(s_spriteLut, huv, 0.0).rgb;
+								if (frac_row > 0.0) {
+									hc = mix(hc, texture2DLod(s_spriteLut, vec2(huv.x, huv.y + u_spriteLut.x), 0.0).rgb, frac_row);
+								}
+								vec3 hsh = vec3(hshade, hshade, hshade);
+								if (u_spriteSun[8].y > 0.5 && hnormal > 0.5 && hnormal < 225.5) {
+									hsh = u_spriteSun[8].x + (hshade - u_spriteSun[8].x) * u_spriteSun[1].w * u_spriteSun[2].rgb;
+								}
+								hsum += min(hc * hsh, vec3(1.0, 1.0, 1.0));
+								hcount += 1.0;
+							}
+						}
+					}
+				}
+				// A block with nothing drawn (the 1x image's pinhole fill took a texel the larger image has not) keeps the 1x colour.
+				if (hcount > 0.5) {
+					color = hsum / hcount;
+				}
+			}
+		}
+	}
+
+	/*
+	 * Weather on surfaces: opaque images of uncloaked vehicles and structures only (tagged per
+	 * record). How far a pixel faces up: from the voxel's normal where the image has one,
+	 * otherwise guessed from its screen row up the object (a weaker cover). House colour
+	 * (palette 16 .. 31; TC32 accent and emissive) keeps most of itself. The films follow the
+	 * scene's light level and the pixel's own shading, so they never glow in the dark; the
+	 * per-object light below then lights them like the rest of the object.
+	 */
+	if (true_colour > 0.5 && u_spriteWx[1].w > 0.0 && p1.y < 0.5 && fxk < 0.5) {
+		vec4 p8 = Sprite_Data(first, 8.0);
+		if (p8.x > 0.5) {
+			float house = (pal_idx > 15.5 && pal_idx < 31.5) ? 1.0 : 0.0;
+			if (is_tc > 0.5) {
+				house = max(tc_aux.r, tc_aux.g);
+			}
+			// A tag past ioncharge.h CHARGE_ONLY (a structure's body in the tile layer) takes the crackle and no film.
+			float ion_tag = floor(p8.x + 0.5);
+			float films = (ion_tag < 262144.0) ? 1.0 : 0.0;
+			float film = 1.0 - house * u_spriteWx[4].z;
+			float row = clamp(1.0 - (local.y + p8.y) * p8.z, 0.0, 1.0);
+			float up = smoothstep(u_spriteWx[5].x, u_spriteWx[5].y, row) * u_spriteWx[4].w;
+			if (is_vtc > 0.5 && vnormal > 0.5 && vnormal < 225.5) {
+				vec3 wn = Decode_Normal(vnormal);
+				up = smoothstep(u_spriteWx[3].y, u_spriteWx[3].z, wn.y * u_spriteWx[1].y + wn.z * u_spriteWx[1].z);
+			}
+			float amb = u_spriteWx[1].w;
+			float lum = dot(color, vec3(0.299, 0.587, 0.114));
+			float lit_level = amb * (0.55 + 0.45 * clamp(2.0 * lum / amb, 0.0, 1.0));
+
+			// Wet: a little darker and richer, a cool sheen on what faces up, flickering in rain.
+			float wet = u_spriteWx[0].x * film * films;
+			color = max(mix(vec3(lum, lum, lum), color, 1.0 + u_spriteWx[2].y * wet), vec3(0.0, 0.0, 0.0)) * (1.0 - u_spriteWx[2].x * wet);
+			float flick = 1.0 + u_spriteWx[2].w * u_spriteWx[0].w * sin(local.x * 1.7 + local.y * 2.3 + u_spriteWx[1].x * 0.9);
+			color += vec3(0.80, 0.88, 1.0) * (u_spriteWx[2].z * wet * up * lit_level * flick);
+
+			// Dust: a tan film, thicker on what faces up.
+			float dust = u_spriteWx[0].z * u_spriteWx[4].x * film * films * mix(u_spriteWx[4].y, 1.0, up);
+			color = mix(color, u_spriteWx[7].rgb * lit_level, dust);
+
+			// Snow: a dusting on what faces up, a little uneven.
+			float grain = fract(sin(dot(local, vec2(12.9898, 78.233))) * 43758.5453);
+			float snow = u_spriteWx[0].y * u_spriteWx[3].x * film * films * up * (1.0 - u_spriteWx[3].w * grain);
+			color = mix(color, u_spriteWx[6].rgb * lit_level, snow);
+
+			/*
+			 * Ion storm charge: nothing at all most of the time. While the object's crackle runs (ioncharge.h: its strength
+			 * and seed ride in this texel's x as 1 + 2 level + 512 seed) a short hair-thin jagged spark, white with a faint
+			 * pale blue glow, shows at a point the seed picks (two on a large image), never longer than 24 pixels or than
+			 * half the image's smaller side (ioncharge.h Arc_Half_Length), and a few scattered pieces of the image's edge
+			 * light up. Arcs and pieces are re-drawn 24 times a second; all of it is
+			 * strongest on metal. Metal from the baked spec of structures and objects, the whole hull
+			 * of a voxel vehicle, a fixed share elsewhere. House colour keeps most of itself through film.
+			 */
+			float ion_code = ion_tag - (1.0 - films) * 262144.0;
+			if (u_spriteWx[8].x > 0.0 && ion_code > 1.5) {
+				float ion_v = floor((ion_code - 1.0) / 2.0);
+				float ion_seed = floor(ion_v / 256.0);
+				float ion_level = (ion_v - ion_seed * 256.0) / 255.0;
+				ion_seed = ion_seed / 255.0;
+				float metal = u_spriteWx[8].w;
+				if (is_vtc > 0.5) {
+					metal = 0.55 + 0.35 * up;
+				} else if (is_tc < 0.5 && u_spriteUnit[2].y > 0.5) {
+					vec4 mr = floor(texture2DLod(s_spriteMat, (p0.xy + sloc + 0.5) * u_spriteLut.w, 0.0) * 255.0 + 0.5);
+					float mid = floor(mr.a / 32.0);
+					if (mid > 1.5 && mid < 4.5) {
+						metal = 0.15 + 0.85 * (mr.b - 16.0 * floor(mr.b / 16.0)) / 15.0;
+					}
+				}
+				metal = (0.35 + 0.65 * metal) * film;
+				float jit = mod(floor(u_spriteWx[8].z * 24.0), 512.0) + ion_seed * 97.0;
+				vec2 isz = vec2(48.0, 48.0);
+				float isz_code = floor(p8.w + 0.5);
+				if (isz_code > 0.5) {
+					float isz_h = floor(isz_code / 4096.0);
+					isz = vec2(isz_code - isz_h * 4096.0, isz_h);
+				}
+				// The arcs: jagged lines through points of the image, their bends re-drawn each step, each with a narrow glow.
+				float reach = clamp(0.25 * min(isz.x, isz.y), 3.0, 12.0);
+				float bend = clamp(0.30 * reach, 1.0, 3.0);
+				float arcs = (max(isz.x, isz.y) > 72.0) ? 2.0 : 1.0;
+				float arc = 0.0;
+				float arc_glow = 0.0;
+				for (int ai = 0; ai < 2; ai++) {
+					float fa = float(ai);
+					float arc_on = step(fa + 0.5, arcs);
+					vec2 arc_c = isz * (vec2(0.25, 0.25) + 0.5 * vec2(fract(ion_seed * 7.31 + 0.13 + fa * 0.37), fract(ion_seed * 3.17 + 0.71 + fa * 0.59)));
+					float arc_a = 6.2832 * fract(ion_seed * 5.77 + fa * 0.31) + (fract(sin((jit + fa * 17.0) * 12.9898) * 43758.5453) - 0.5) * 0.8;
+					vec2 arc_d = vec2(cos(arc_a), sin(arc_a));
+					vec2 arc_r = local - arc_c;
+					float along = dot(arc_r, arc_d);
+					float knot = floor(along / 3.0);
+					float z0 = fract(sin((knot + jit * 7.0 + fa * 53.0) * 91.3458) * 47453.5453) - 0.5;
+					float z1 = fract(sin((knot + 1.0 + jit * 7.0 + fa * 53.0) * 91.3458) * 47453.5453) - 0.5;
+					float zig = mix(z0, z1, along / 3.0 - knot) * bend * (1.0 - smoothstep(0.5 * reach, reach, abs(along)));
+					float across = abs(dot(arc_r, vec2(-arc_d.y, arc_d.x)) - zig);
+					float ends = 1.0 - smoothstep(0.7 * reach, reach, abs(along));
+					arc = max(arc, (1.0 - smoothstep(0.30, 0.85, across)) * ends * arc_on);
+					arc_glow = max(arc_glow, (1.0 - smoothstep(0.5, 2.0, across)) * ends * arc_on);
+				}
+				// The edge: the pixel where the image ends, lit in a few scattered three pixel pieces.
+				float edge = 0.0;
+				if (isz_code > 0.5) {
+					float cov1 = Hidden_Cover(local + vec2(1.0, 0.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(local - vec2(1.0, 0.0), isz, p0.xy, is_tc, is_vtc)
+						+ Hidden_Cover(local + vec2(0.0, 1.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(local - vec2(0.0, 1.0), isz, p0.xy, is_tc, is_vtc);
+					float cov2 = Hidden_Cover(local + vec2(2.0, 0.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(local - vec2(2.0, 0.0), isz, p0.xy, is_tc, is_vtc)
+						+ Hidden_Cover(local + vec2(0.0, 2.0), isz, p0.xy, is_tc, is_vtc) + Hidden_Cover(local - vec2(0.0, 2.0), isz, p0.xy, is_tc, is_vtc);
+					float rim = max(step(0.5, 4.0 - cov1), 0.3 * step(0.5, 4.0 - cov2));
+					float piece = fract(sin(dot(floor(local / 3.0) + vec2(jit, jit * 0.37), vec2(12.9898, 78.233))) * 43758.5453);
+					edge = rim * step(0.93, piece);
+				}
+				// White with a faint pale blue glow: the storm's green-to-amber cast is drawn over it later, and it must still read as a spark.
+				vec3 ion_rgb = mix(vec3(0.80, 0.90, 1.0), u_spriteWx[9].rgb, 0.08);
+				vec3 ion_core = mix(ion_rgb, vec3(1.0, 1.0, 1.0), 0.90);
+				color += (ion_level * metal) * (u_spriteWx[8].y * (ion_core * arc + ion_rgb * (0.12 * arc_glow)) + u_spriteWx[11].x * ion_rgb * edge);
+			}
+
+			color = clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+		}
+	}
+
+	// Bridge build-in: the thirteenth texel's y (1 + progress) and w (glow); any record the deck's tag reaches, its shadow too.
+	if (true_colour > 0.5) {
+		vec4 p12b = Sprite_Data(first, 12.0);
+		if (p12b.y > 0.5) {
+			vec4 p9b = Sprite_Data(first, 9.0);
+			vec2 bpx = vec2(v_texcoord1.x, (u_spriteParams.z > 0.5) ? 1.0 - v_texcoord1.y : v_texcoord1.y) / max(u_spriteParams.xy, vec2(1.0e-6, 1.0e-6));
+			float built = 1.0;
+			color = Bridge_Build(color, bpx - p9b.zw, p12b.y - 1.0, p12b.w, built);
+			if (built < 0.5) {
+				discard;
+			}
+		}
+	}
+
+	// Damage look: opaque images of objects tagged by damagefx.cpp (all zero on any other record).
+	if (true_colour > 0.5 && p1.y < 0.5) {
+		vec4 p9 = Sprite_Data(first, 9.0);
+		vec4 p10 = Sprite_Data(first, 10.0);
+		if (p9.x > 0.0 || p10.w > 0.0) {
+			float dh = (pal_idx > 15.5 && pal_idx < 31.5) ? 1.0 : 0.0;
+			if (is_tc > 0.5) {
+				dh = tc_aux.r;
+			}
+			vec2 dpx = vec2(v_texcoord1.x, (u_spriteParams.z > 0.5) ? 1.0 - v_texcoord1.y : v_texcoord1.y) / max(u_spriteParams.xy, vec2(1.0e-6, 1.0e-6));
+			float dmetal = 0.4;
+			if (floor(p9.y) > 1.5 && u_spriteUnit[2].y > 0.5 && is_vtc < 0.5) {
+				vec2 duv = (p0.xy + sloc + 0.5) * u_spriteLut.w;
+				bool dok = true;
+				if (is_tc > 0.5) {
+					vec4 p5d = Sprite_Data(first, 5.0);
+					vec2 dq = sloc + Sprite_Data(first, 6.0).xy;
+					dok = p5d.z > 0.5 && dq.x >= 0.0 && dq.y >= 0.0 && dq.x < p5d.z && dq.y < p5d.w;
+					duv = (p5d.xy + dq + 0.5) * u_spriteLut.w;
+				}
+				if (dok) {
+					dmetal = floor(texture2DLod(s_spriteMat, duv, 0.0).b * 255.0 + 0.5);
+					dmetal = (dmetal - 16.0 * floor(dmetal / 16.0)) / 15.0;
+				}
+			}
+			color = Damage_Colour(color, dh, dpx, p9, p10, dmetal, u_spriteFx[0].x / 15.0);
+		}
+	}
+
+	/*
+	 * Building glow: an opaque structure pixel with a baked emissive value keeps the art colour the cell's
+	 * darkness would take from it, by emissive x strength x the building's level x the darkness (the scene's,
+	 * or this cell's own where it is darker than the unlit art), and shines a little brighter than the art.
+	 * Daylight, an unlit building and a pixel without emissive change nothing.
+	 */
+	float sun_share = 1.0;		// Share of the sun's ratio a pixel takes: a glowing window or lamp is its own light.
+	if (true_colour > 0.5 && u_spriteUnit[2].z > 0.0 && u_spriteUnit[2].y > 0.5 && is_tc < 0.5 && is_vtc < 0.5 && p1.y < 0.5 && fxk < 0.5) {
+		float em_level = Sprite_Data(first, 6.0).z;
+		float em_lamp = step(1.5, em_level);		// A building animation's lamp frame (gpusprite.cpp adds 2).
+		em_level -= 2.0 * em_lamp;
+		if (em_level > 0.0) {
+			vec4 me = texture2DLod(s_spriteMat, (p0.xy + sloc + 0.5) * u_spriteLut.w, 0.0);
+			float me_a = floor(me.a * 255.0 + 0.5);
+			float me_id = floor(me_a / 32.0);
+			float em = (me_a - me_id * 32.0) / 31.0;
+			if (em > 0.0 && me_id > 1.5 && me_id < 2.5) {
+				vec3 neutral = texture2DLod(s_spriteLut, Lut_Uv(p0.z, u_spriteLut.y, pal_idx), 0.0).rgb;
+				float lost = 1.0 - clamp((color.r + color.g + color.b) / max(neutral.r + neutral.g + neutral.b, 0.01), 0.0, 1.0);
+				float dark = max(max(u_spriteUnit[2].w, em_lamp * u_spriteUnit[3].w), smoothstep(u_spriteUnit[3].x, u_spriteUnit[3].y, lost));
+				float glow = clamp(em * u_spriteUnit[2].z * em_level * dark, 0.0, 1.0);
+				color = mix(color, max(color, neutral), glow);
+				color = min(color * (1.0 + u_spriteUnit[3].z * (1.0 + 2.0 * em_lamp) * glow), vec3(1.0, 1.0, 1.0));
+				sun_share = 1.0 - glow;
+			}
+		}
+	}
+
+	// Sun shading (u_spriteSun), after the glow (which measures the cell's darkness on the unshaded colour) and before
+	// the per-object light: opaque 8-bit and TC32 images with a baked texel; a TC32 frame reads its 8-bit frame's. The fiend's
+	// effect (kind 6) only recolours, so the texel at sloc is still its own.
+	if (true_colour > 0.5 && u_spriteSun[0].w > 0.0 && u_spriteUnit[2].y > 0.5 && is_vtc < 0.5 && p1.y < 0.5 && (fxk < 1.5 || (fxk > 5.5 && fxk < 7.5) || fxk > 8.5)) {
+		vec2 suv = (p0.xy + sloc + 0.5) * u_spriteLut.w;
+		bool sok = true;
+		if (is_tc > 0.5) {
+			vec4 p5s = Sprite_Data(first, 5.0);
+			vec2 sq = sloc + Sprite_Data(first, 6.0).xy;
+			sok = p5s.z > 0.5 && sq.x >= 0.0 && sq.y >= 0.0 && sq.x < p5s.z && sq.y < p5s.w;
+			suv = (p5s.xy + sq + 0.5) * u_spriteLut.w;
+		}
+		if (sok) {
+			vec4 smt = texture2DLod(s_spriteMat, suv, 0.0);
+			float sr = Sun_Ratio(smt);
+			color = min(color * (vec3(1.0, 1.0, 1.0) + (sr - 1.0) * sun_share * u_spriteSun[2].rgb), vec3(1.0, 1.0, 1.0));
+			// Night rim: moonlight on a structure's outline (the baked dome tilts it away from the viewer), more along its top.
+			float sid = floor(floor(smt.a * 255.0 + 0.5) / 32.0);
+			if (u_spriteSun[8].z > 0.0 && sid > 1.5 && sid < 2.5) {
+				vec2 rxy = smt.rg * (255.0 / 127.0) - 128.0 / 127.0;
+				float rnz = sqrt(clamp(1.0 - dot(rxy, rxy), 0.0, 1.0));
+				float rim = pow(clamp(1.0 - rnz, 0.0, 1.0), u_spriteSun[8].w) * (0.6 + 0.4 * clamp(rxy.y, 0.0, 1.0));
+				color = min(color + u_spriteSun[2].rgb * (u_spriteSun[8].z * rim * sun_share), vec3(1.0, 1.0, 1.0));
+			}
+		}
+	}
+
+	// The per-object light of the light pass (gpusprite.h GpuSprite_Set_Object_Light): the lights at
+	// this unit, as a gain on its colour (true colour only; zero gain everywhere else). Off for
+	// vehicles lit per pixel: the light pass lights them.
+	if (true_colour > 0.5 && u_spriteMat.z < 0.5) {
+		vec4 p7 = Sprite_Data(first, 7.0);
+		vec3 gain = p7.rgb;
+		/*
+		 * Direction-aware (voxel images with a normal, lit per object with a main direction):
+		 * faces toward the light take more of the added light, faces away less (soft wrap, never
+		 * none). Only the added light is shaped; with zero gain the colour is untouched.
+		 */
+		float dshare = abs(p4.w);
+		if (is_vtc > 0.5 && p7.a > 0.5 && vnormal > 0.5 && vnormal < 225.5 && dshare > 0.0) {
+			vec4 p6d = Sprite_Data(first, 6.0);
+			vec2 lxy = p6d.zw;
+			float lz = sqrt(max(1.0 - dot(lxy, lxy), 0.0)) * (p4.w < 0.0 ? -1.0 : 1.0);
+			vec3 n = Decode_Normal(vnormal);
+			float f = clamp((dot(n, vec3(lxy, lz)) + u_spriteDir.x) / (1.0 + u_spriteDir.x), 0.0, 1.0);
+			float k = mix(u_spriteDir.y, u_spriteDir.z, f);
+			gain *= mix(1.0, k, clamp(dshare * u_spriteDir.w, 0.0, 1.0));
+		}
+		/*
+		 * Infantry and SHP units with baked maps (u_spriteUnit): the same direction, with the pixel's baked
+		 * normal as the light pass uses it on structures (normal in this view's screen frame): a soft-wrapped
+		 * N.L against the flat response, then the AO. A flat texel with full AO changes nothing, and so does
+		 * a gain of zero or light from no main direction.
+		 */
+		else if (u_spriteUnit[2].y > 0.5 && is_vtc < 0.5 && p7.a > 0.5 && dshare > 0.0) {
+			// A TC32 frame (E1) reads the maps of its 8-bit frame: p5 its place and size, p6.xy the crop's offset in it.
+			vec2 muv = (p0.xy + sloc + 0.5) * u_spriteLut.w;
+			bool mok = true;
+			if (is_tc > 0.5) {
+				vec4 p5u = Sprite_Data(first, 5.0);
+				vec2 uq = sloc + Sprite_Data(first, 6.0).xy;
+				mok = p5u.z > 0.5 && uq.x >= 0.0 && uq.y >= 0.0 && uq.x < p5u.z && uq.y < p5u.w;
+				muv = (p5u.xy + uq + 0.5) * u_spriteLut.w;
+			}
+			vec4 mu = mok ? texture2DLod(s_spriteMat, muv, 0.0) : vec4(0.0, 0.0, 0.0, 0.0);
+			float uid = floor(floor(mu.a * 255.0 + 0.5) / 32.0);
+			if ((uid > 2.5 && uid < 3.5) || (uid > 5.5 && uid < 6.5)) {
+				vec4 us = (uid < 4.5) ? u_spriteUnit[0] : u_spriteUnit[1];
+				vec2 unxy = (floor(mu.rg * 255.0 + 0.5) - 128.0) / 127.0;
+				vec3 un = vec3(unxy, sqrt(max(1.0 - dot(unxy, unxy), 0.0)));
+				vec4 p6u = Sprite_Data(first, 6.0);
+				float ulz = sqrt(max(1.0 - dot(p6u.zw, p6u.zw), 0.0)) * (p4.w < 0.0 ? -1.0 : 1.0);
+				vec3 ul = vec3(p6u.zw, ulz);
+				float uw = u_spriteUnit[2].x;
+				float uf = clamp(1.0 + us.x * dshare * (clamp((dot(un, ul) + uw) / (1.0 + uw), 0.0, 1.0) - clamp((ul.z + uw) / (1.0 + uw), 0.0, 1.0)), us.z, us.w);
+				float uao = floor(floor(mu.b * 255.0 + 0.5) / 16.0) / 15.0;
+				gain *= uf * (1.0 - us.y * dshare * (1.0 - uao));
+			}
+		}
+		color = min(color * (vec3(1.0, 1.0, 1.0) + gain), vec3(1.0, 1.0, 1.0));
+	}
+
+	// Cliff shadow on the object (gpusprite.h GpuSprite_Set_Sun_Shade): the thirteenth texel's x, opaque draws only.
+	if (true_colour > 0.5 && p1.y < 0.5) {
+		color *= 1.0 - Sprite_Data(first, 12.0).x;
+	}
+
+	// Sprite effects: the pixel's own colour changed (waterfall streaks and foam, vein pulse, sheen and wither).
+	if (fxk > 1.5 && (p1.y < 0.5 || fxk > 7.5)) {
+		if (fxk > 12.5) {
+			// Tiberium flora: not on a translucent or darkened draw.
+			if (p1.y < 0.5 && is_tc < 0.5 && is_vtc < 0.5) {
+				vec3 neutral = texture2DLod(s_spriteLut, Lut_Uv(p0.z, u_spriteLut.y, pal_idx), 0.0).rgb;
+				color = Fx_Flora_Colour(color, neutral, pal_idx, local, fx_isz, fx8, Sprite_Data(first, 6.0).zw);
+			}
+		} else if (fxk > 10.5) {
+			// Frame blend: alpha only.
+		} else if (fxk > 9.5) {
+			// Not on a translucent, darkened or shadow draw of the unit.
+			if (p1.y < 0.5) {
+				color = Fx_Tiberium_Colour(color, local, fx8);
+			}
+		} else if (fxk > 8.5) {
+			// Not on the visceroid's shadow (p1.y 4), which would otherwise thin at its rim.
+			if (p1.y < 3.5) {
+				color = Fx_Goo_Colour(color, local, fx_isz, fx8, (p0.xy + sloc + 0.5) * u_spriteLut.w, (is_tc < 0.5 && is_vtc < 0.5) ? 1.0 : 0.0, fx_alpha);
+			}
+		} else if (fxk > 7.5) {
+			color = (fx8.x > 1.5) ? Fx_Fire_Colour(color, local, fx8) : Fx_Fireball_Colour(color, local, fx8);
+		} else if (fxk > 6.5) {
+			float glass = Fx_Dome_Glass(pal_idx, local, fx8);
+			color = Fx_Dome_Colour(color, glass, local, fx8);
+			fx_alpha *= 1.0 - 0.30 * glass * (1.0 - 0.5 * u_spriteFx[1].z * fx8.z);
+		} else if (fxk > 5.5) {
+			color = Fx_Fiend_Colour(color, local, fx_isz, fx8);
+		} else {
+			vec2 fx_tp = vec2(v_texcoord1.x, (u_spriteParams.z > 0.5) ? 1.0 - v_texcoord1.y : v_texcoord1.y) / max(u_spriteParams.xy, vec2(1.0e-6, 1.0e-6));
+			color = Fx_Colour(fxk, color, local, fx_isz, fx8, fx_tp + u_spriteFx[6].yz);
+		}
+		if (fxk > 4.5 && fxk < 5.5) {
+			fx_alpha *= Fx_Floater_Alpha(local, fx_isz, color);
+		}
+	}
+
+	// Depth: the CPU's per-row stepping, or a constant less the signed z-shape byte.
+	float z = Sprite_Depth(first, local, p2, p3, p4, apron_key);
+	// A quarter step above the integer, so a tie with the terrain's own float sum still fails z < buffer.
+	gl_FragDepth = clamp((z + 0.25) / 65535.0, 0.0, 1.0);
+
+	vec4 result = vec4(color, 1.0);
+	if (true_colour > 0.5) {
+		// Exact blends: the blend adds dst * (1 - alpha). TC32 coverage only weights the opaque
+		// draw; translucent and darkened TC32 pixels are whole wherever alpha is not zero.
+		if (p1.y > 3.5) {
+			result = vec4(0.0, 0.0, 0.0, (u_spriteWx[5].z > 0.0) ? u_spriteWx[5].z : 0.5);
+		} else if (p1.y > 2.5) {
+			result = vec4(color * 0.25, 0.25);
+		} else if (p1.y > 1.5) {
+			result = vec4(color * 0.5, 0.5);
+		} else if (p1.y > 0.5) {
+			result = vec4(color * 0.75, 0.75);
+		} else if (is_tc > 0.5) {
+			result = vec4(color * tc_rgba.a, tc_rgba.a);
+		}
+	} else {
+		// The 565 channels of the source, then the source term of each blitter, floored per
+		// channel as the masked arithmetic floors it. The blend adds dst * (1 - alpha).
+		vec3 q = floor(color * vec3(255.0 / 8.0, 255.0 / 4.0, 255.0 / 8.0) + 0.001);
+		vec3 unit = vec3(8.0, 4.0, 8.0) / 255.0;
+		if (p1.y > 3.5) {
+			result = vec4(0.0, 0.0, 0.0, 128.0 / 255.0);
+		} else if (p1.y > 2.5) {
+			result = vec4(floor(q / 4.0) * unit, 64.0 / 255.0);
+		} else if (p1.y > 1.5) {
+			result = vec4(floor(q / 2.0) * unit, 128.0 / 255.0);
+		} else if (p1.y > 0.5) {
+			result = vec4(3.0 * floor(q / 4.0) * unit, 192.0 / 255.0);
+		}
+	}
+	if (fxk > 0.5) {
+		result *= fx_alpha;		// Sprite effects: a vein that is still fading in or out (1 for every other kind).
+	}
+	if (u_spriteMat.z > 0.5) {
+		result.a = u_spriteMat.w;	// Drawn unblended: the light pass's mark of a vehicle pixel lit per pixel.
+	}
+	gl_FragColor = result;
+}

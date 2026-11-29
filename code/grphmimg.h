@@ -24,6 +24,7 @@ class GraphicMenuImageItem : public GraphicMenuItem
 		virtual void Action(MSEngine * engine) override;
 		virtual void On_Selected_Change(bool) override;
 		virtual void On_Enabled_Change(bool) override;
+		virtual Rect Get_Active_Rect(void) const override { return(ActiveRect); }
 
 	public:
 		/*

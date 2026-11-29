@@ -160,6 +160,9 @@ class AnimTypeClass : public ObjectTypeClass
 		 */
 		VocType ExpireSound;
 
+		// StopSound=: played when the animation has played out. VOC_NONE plays nothing.
+		VocType StopSound;
+
 		/*
 		 * This points to the animation created at the point of contact each time a bouncing
 		 * animation strikes the ground -- a puff of dust or a spark, typically.

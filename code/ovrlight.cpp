@@ -17,14 +17,18 @@
 #include "_surface.h"
 #include "_tactica.h"
 #include "bsurface.h"
+#include "compositedirty.h"
 #include "dsurface.h"
 #include "globals.h"
+#include "gpupost.h"
 #include "rules.h"
 #include "scenario.h"
 #include "surface.h"
 #include "tactical.h"
 
 #include <algorithm>
+#include <cstring>
+#include <vector>
 
 DynamicVectorClass<SpotLightClass *> SpotLights;
 
@@ -206,8 +210,49 @@ void SpotLightClass::Draw_It(void)
 	};
 
 	Point2D drawpoint;
+
+	/*
+	 * GPU world view: the composite holds no world to brighten (and its key colour must not be
+	 * brightened), so the same ramp goes to the GPU's world list: dst * (1 + s / 256) through the
+	 * same 255 x 127 window of the same ramp surface, at 8 bits per channel. The ramps go to the
+	 * GPU once, as a 2048 x 1280 R8 atlas, eight to a row.
+	 */
+	if (GpuPost_Fx_Recording() && LogicalSurface == CompositeSurface) {
+		if (!GpuPost_Fx_Has_Map(GPU_FX_MAP_SPOT)) {
+			int const count = SPOTLIGHT_SURFACE_COUNT + SPOTLIGHT_EXTRA_SURFACE_COUNT;
+			std::vector<unsigned char> atlas(size_t(2048) * 1280u, 0);
+			for (int i = 0; i < count; i++) {
+				if (SpotLightSurfaces[i] == NULL) {
+					return;		// One_Time has not run yet.
+				}
+				unsigned char const * src = static_cast<unsigned char const *>(SpotLightSurfaces[i]->Lock());
+				if (src == NULL) {
+					return;
+				}
+				int const pitch = SpotLightSurfaces[i]->Stride();
+				for (int row = 0; row < 128; row++) {
+					std::memcpy(&atlas[size_t((i / 8) * 128 + row) * 2048u + size_t(i % 8) * 256u], src + row * pitch, 256);
+				}
+				SpotLightSurfaces[i]->Unlock();
+			}
+			GpuPost_Fx_Set_Map(GPU_FX_MAP_SPOT, 2048, 1280, atlas.data());
+		}
+		if (TacticalMap->Coord_To_Pixel(Position, drawpoint) && (!Scen->Special.IsFogOfWar || !Map.Is_Fogged_Apparent(Position))) {
+			int index = _index_table[Radius];
+			if (index < SpotLightClass::SPOTLIGHT_SURFACE_COUNT) {
+				index = index * Size / SpotLightClass::SPOTLIGHT_SURFACE_COUNT;
+			}
+			if (index >= 0 && index < SPOTLIGHT_SURFACE_COUNT + SPOTLIGHT_EXTRA_SURFACE_COUNT) {
+				GpuPost_Fx_Map_Gain(GPU_FX_WORLD, GPU_FX_MAP_SPOT,
+					static_cast<float>(drawpoint.X - 128), static_cast<float>(drawpoint.Y - 64), 255.0f, 127.0f,
+					static_cast<float>((index % 8) * 256), static_cast<float>((index / 8) * 128));
+			}
+		}
+		return;
+	}
+
 	if (TacticalMap->Coord_To_Pixel(Position, drawpoint)) {
-		if (!Scen->Special.IsFogOfWar || !Map.Is_Fogged(Position)) {
+		if (!Scen->Special.IsFogOfWar || !Map.Is_Fogged_Apparent(Position)) {
 			Surface *dsurf = LogicalSurface;
 			Point2D pt = drawpoint - Point2D(128, 64);
 			Rect dcliprect = TacticalRect;
@@ -224,6 +269,7 @@ void SpotLightClass::Draw_It(void)
 			void * dbuffer;
 			void * sbuffer;
 			if (XSurface::Prep_For_Blit(*dsurf, dcliprect, drect, *ssurf, scliprect, srect, overlapped, dbuffer, sbuffer)) {
+				CompositeDirty_Mark_Surface(dsurf, Rect(dcliprect.X + drect.X, dcliprect.Y + drect.Y, std::min(drect.Width, srect.Width), std::min(drect.Height, srect.Height)));
 
 				unsigned short *dptr = (unsigned short *)dbuffer;
 				unsigned char *sptr = (unsigned char *)sbuffer;
@@ -288,6 +334,14 @@ void SpotLightClass::Draw_It(void)
 /// </summary>
 void SpotLightClass::Draw_All(void)
 {
+	// GPU world view: recorded once per rendered frame (combatfx.cpp calls this then).
+	if (GpuPost_Fx_Recording()) {
+		static unsigned _gpu_serial = 0;
+		if (_gpu_serial == GpuPost_Fx_Serial()) {
+			return;
+		}
+		_gpu_serial = GpuPost_Fx_Serial();
+	}
 	for (int i = SpotLights.Count() - 1; i >= 0; i--) {
 		SpotLights[i]->Draw_It();
 	}

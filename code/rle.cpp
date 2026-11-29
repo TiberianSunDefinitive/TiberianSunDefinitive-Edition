@@ -221,7 +221,7 @@ int RLEEngine::Decompress(void const * source, void * dest, int length) const
 	/*
 	**	Return with the number of bytes stored into the output buffer.
 	*/
-	return(dptr - (unsigned char const *)dest);
+	return((int)(dptr - (unsigned char const *)dest));
 }
 
 

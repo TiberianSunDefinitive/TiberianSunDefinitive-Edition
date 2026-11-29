@@ -86,15 +86,18 @@
 
 #include "_bench.h"
 #include "_convert.h"
+#include "_keyboar.h"
 #include "_mixfile.h"
 #include "_rtti.h"
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "achievements.h"
 #include "aircraft.h"
 #include "anim.h"
 #include "astar.h"
 #include "bench.h"
+#include "bgfxbackend.h"
 #include "building.h"
 #include "builtype.h"
 #include "ccrand.h"
@@ -104,9 +107,16 @@
 #include "draw.h"
 #include "fly.h"
 #include "fog.h"
+#include "framesmooth.h"
 #include "goptions.h"
+#include "gpusprite.h"
+#include "horde.h"
 #include "house.h"
 #include "houstype.h"
+#include "idleanim.h"
+#include "infantryanim.h"
+#include "devoptions.h"
+#include "dbgprint.h"
 #include "ilocos.h"
 #include "incdec.h"
 #include "infatype.h"
@@ -119,10 +129,17 @@
 #include "mono.h"
 #include "overlay.h"
 #include "overtype.h"
+#include "partsys.h"
+#include "renderinterp.h"
+#include "rulegate.h"
 #include "rules.h"
+#include "tibavoid.h"
 #include "savestream.h"
 #include "scheme.h"
 #include "session.h"
+#include "shapeset.h"
+#include "spritefx.h"
+#include "spawner.h"
 #include "sun.h"
 #include "swizzle.h"
 #include "syncrechook.h"
@@ -135,6 +152,7 @@
 #include "tube.h"
 #include "tube.hh"
 #include "unit.h"
+#include "visceroidchance.h"
 #include "vox.h"
 #include "warhead.h"
 #include "weapon.h"
@@ -142,6 +160,8 @@
 #include "bench.hh"
 
 #include <algorithm>
+#include <cmath>
+#include <unordered_map>
 #include <intrin.h>
 
 
@@ -234,6 +254,9 @@ InfantryClass::InfantryClass(InfantryTypeClass const * type, HouseClass * house)
 	Doing(DO_NOTHING),
 	Comment(0),
 	ProneStruggleTimer(0),
+	AnimWatchDoing(DO_NOTHING),
+	AnimWatchSince(0),
+	AnimWatchReported(false),
 	LookTimer(0),
 	IsTechnician(false),
 	IsStoked(false),
@@ -365,6 +388,16 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 {
 	ResultType res = RESULT_NONE;
 
+	if (Friendly_Fire_Spares(damage, warhead, source, forced)) {
+		damage = 0;
+		return(res);
+	}
+
+	if (!forced && Horde::Shields(this)) {
+		damage = 0;
+		return(res);
+	}
+
 	/*
 	**	Prone infantry take only half damage, but never below one damage point.
 	*/
@@ -404,6 +437,14 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 	if (res == RESULT_NONE) return(res);
 
 	if (res == RESULT_DESTROYED) {
+		// One synced roll per eligible kill, drawn before anything else in the kill path.
+		bool leaves_visceroid = false;
+		if (warhead != NULL && Rulesets::Is_Definitive()
+			&& VisceroidChance::Eligible(warhead->VisceroidChance, Scen->IsTiberiumDeathToVisceroid, Class->IsTiberiumProof || Has_Ability(ABILITY_TIBERIUM_PROOF), IsInLimbo)) {
+			leaves_visceroid = VisceroidChance::Succeeds(warhead->VisceroidChance, Random_Pick(0, 99));
+		}
+		Coord const death_coord = Get_Coord();
+
 		Death_Announcement(source);
 		Stop_Driver();
 		Stun();
@@ -483,6 +524,19 @@ ResultType InfantryClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 
 		if (delthis) {
 			Delete_Me();
+		}
+
+		// Same visceroid and owner as the death in Tiberium; a cell holding a vehicle gets none.
+		if (leaves_visceroid && (Map[death_coord].Flag.Composite & 0x020) == 0) {
+			UnitClass * visceroid = new UnitClass(Rule->SmallVisceroid, House_From_HousesType(HouseTypeClass::From_Name("Neutral")));
+			if (visceroid) {
+				ScenarioInit++;
+				bool const placed = visceroid->Unlimbo(Map[death_coord].Cell_Coord());
+				ScenarioInit--;
+				if (!placed) {
+					delete visceroid;
+				}
+			}
 		}
 		return(res);
 	}
@@ -604,6 +658,101 @@ int InfantryClass::Shape_Number(void) const
 
 
 /***********************************************************************************************
+ * InfantryClass::Render_Shape_Number -- Smooth sub-tick shape selection for rendering.        *
+ *                                                                                             *
+ *    For INFANTRY_E1 running on the extended 968-frame E1GDI/E1NOD sheet, selects from the    *
+ *    24-frame sprint sequence (slots 292..483) using Stage + Timer + RenderInterp::Alpha() so *
+ *    movement animates at smooth monitor refresh cadence without touching sim state or CRCs.  *
+ *=============================================================================================*/
+namespace {
+	struct WalkState
+	{
+		FrameSmooth::WalkTrack Track;
+		InfantryClass const * Owner = nullptr;
+		Coord Last;
+		bool HasLast = false;
+		unsigned Clock = 0;
+		int Doing = -1;
+	};
+
+	std::unordered_map<int, WalkState> _Walks;
+
+	/*
+	 * Where in its walk cycle the soldier is drawn, 0..1, from the distance it has moved; render-only memory,
+	 * never saved, checksummed or read by the simulation.
+	 */
+	float Walk_Draw_Fraction(InfantryClass const & soldier, int stage, float time_fraction)
+	{
+		if (_Walks.size() > 2048) {
+			_Walks.clear();
+		}
+		WalkState & state = _Walks[soldier.ID];
+		if (state.Owner != &soldier || state.Doing != int(soldier.Doing)) {
+			state = WalkState();
+			state.Owner = &soldier;
+			state.Doing = int(soldier.Doing);
+		}
+		unsigned const clock = Spawner_Render_Clock_Ms();
+		if (!state.HasLast || clock != state.Clock) {
+			Coord at = soldier.Center_Coord();
+			RenderInterp::Lerp(&soldier, at);
+			double step = 0.0;
+			if (state.HasLast) {
+				step = std::hypot(double(at.X - state.Last.X), double(at.Y - state.Last.Y));
+				if (step > double(CELL_LEPTON_W)) {
+					state.Track = FrameSmooth::WalkTrack();
+					step = 0.0;
+				}
+			}
+			FrameSmooth::Walk_Advance(state.Track, step, stage);
+			state.Last = at;
+			state.HasLast = true;
+			state.Clock = clock;
+		}
+		return(FrameSmooth::Walk_Fraction(state.Track, time_fraction));
+	}
+}
+
+
+int InfantryClass::Render_Shape_Number(void const * shapefile) const
+{
+	ShapeSet const * ss = (ShapeSet const *)shapefile;
+	bool const walking = ss != NULL && Class != NULL && (Doing == DO_WALK || Doing == DO_CRAWL);
+	bool const smooth = Options.SmoothStructureAnims && Backend_Get_Visual_Mode() != VISUAL_MODE_CLASSIC_1999;
+	if (walking && (smooth || (Class->HeapID == INFANTRY_E1 && ss->Get_Count() >= 1544))) {
+		int count = std::max((int)Class->DoControls[Doing].Count, 1);
+		int stage = Fetch_Stage() % count;
+		int rate = Fetch_Rate();
+		float sub_frac = 0.0f;
+		if (rate > 0) {
+			int rem = std::clamp(Fetch_Timer(), 0, rate);
+			float alpha = std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f);
+			sub_frac = ((float)(rate - rem) + alpha) / (float)rate;
+			sub_frac = std::clamp(sub_frac, 0.0f, 0.9999f);
+		}
+		float cycle = ((float)stage + sub_frac) / (float)count;
+		if (smooth) {
+			cycle = Walk_Draw_Fraction(*this, stage, cycle);
+		}
+		if (!(Class->HeapID == INFANTRY_E1 && ss->Get_Count() >= 1544)) {
+			// The stock sheet: the drawn stage replaces the simulation's in the shape number.
+			return(Shape_Number() - stage + FrameSmooth::Walk_Frame(cycle, count));
+		}
+		int sub30 = smooth ? ((int)(cycle * 30.0f)) % 30 : ((int)(((float)stage + sub_frac) * (30.0f / (float)count))) % 30;
+		int facing = 0;
+		if (Is_JumpJet() && TarCom != NULL) {
+			facing = HumanShape[Direction(TarCom).As_Dir32()];
+		} else {
+			facing = HumanShape[DirType(PrimaryFacing.Current()).As_Dir32()];
+		}
+		int base = (Doing == DO_CRAWL) ? 532 : 292;
+		return(base + facing * 30 + sub30);
+	}
+	return(Shape_Number());
+}
+
+
+/***********************************************************************************************
  * InfantryClass::Draw_It -- Draws a unit object.                                              *
  *                                                                                             *
  *    This routine is the one that actually draws a unit object. It displays the unit          *
@@ -630,12 +779,17 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 	Point2D point = xpoint;
 	Cell cell = Get_Target_Cell();
 
-	if (CurrentTube == -1) {
+	// In a map tunnel the body is drawn only for the covered-unit outline (gpu_hidden_objects.md 3.1); the hill hides it.
+	if (CurrentTube == -1 || GpuSprite_Hidden_Outline_Open()) {
 		IPersistPtr persist = Locomotion;
 		CLSID clsid;
 		persist->GetClassID(&clsid);
 
 		if (HeightAGL > 0 && clsid == CLSID_BallisticLocomotion) {
+			if (Visual_Character() == VISUAL_HIDDEN) {
+				return;
+			}
+
 			ShapeSet const * shapefile = (ShapeSet const *)MFCD::Retrieve("POD.SHP");
 			Point2D spoint = xpoint + Point2D(Locomotion->Shadow_Point());
 			Draw_Shape(
@@ -664,6 +818,10 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 
 			if (shapefile == NULL) return;
 
+			if (Visual_Character() == VISUAL_HIDDEN) {
+				return;
+			}
+
 			Cell tcell = Get_Target_Cell();
 
 			TacticalMap->Add_To_Selectables((ObjectClass *)this, point);
@@ -671,9 +829,9 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			int brightness;
 			if (IsOnBridge || (Map[(Coord const &)PositionCoord].IsOvershadowed && PositionCoord.Z > Map.Get_Height_GL(PositionCoord) + (BRIDGE_LEPTON_HEIGHT / 2))) {
 				int light = (IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLevelLight : Scen->LevelLight) * (HeightAGL / (2 * LEVEL_LEPTON_H));
-				brightness = Map[tcell].Brightness + light;
+				brightness = Map[tcell].TileBrightness + light;
 			} else {
-				brightness = Map[tcell].Brightness + (Map[(Coord const &)PositionCoord].IsOvershadowed ? -500 : 0);
+				brightness = Map[tcell].TileBrightness + (Map[(Coord const &)PositionCoord].IsOvershadowed ? -500 : 0);
 			}
 			brightness += Rule->ExtraInfantryLight;
 
@@ -687,21 +845,36 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 				}
 			}
 
+			int render_shape = Render_Shape_Number(shapefile);
+			int const glance = IdleAnim::Infantry_Draw_Glance(*this);
+			if (glance != 0 && Class->DoControls[Doing].Jump > 0) {
+				int const facing = HumanShape[DirType(PrimaryFacing.Current()).As_Dir32()];
+				render_shape += (((facing + glance) & 7) - facing) * Class->DoControls[Doing].Jump;
+			}
 			if (height > 0) {
+				ShapeFlags_Type shadow_flags = ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_DARKEN);
+				if (Class->HeapID == INFANTRY_E1 && shapefile == (ShapeSet const *)Class->Get_Image_Data() &&
+				    House != NULL && House->Class != NULL &&
+				    (House->Class->Side == SIDE_NOD || House->Class->House == HOUSE_BAD || House->ActLike == HOUSE_BAD)) {
+					shadow_flags = ShapeFlags_Type(shadow_flags | SHAPE_NO_TC32);
+				}
 				Draw_Shape(
 					*LogicalSurface,
 					*NormalDrawer,
 					shapefile,
-					Shape_Number(),
+					render_shape,
 					point + Point2D(0, -IonBlastYDrawOffset) + Point2D(0, TacticalMap->Z_Lepton_To_Pixel(height)),
 					cliprect,
-					ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_DARKEN),
+					shadow_flags,
 					NULL,
 					-5 - TacticalMap->Z_Lepton_To_Pixel(PositionCoord.Z - height)
 				);
 			}
 
-			Draw_Object(shapefile, Shape_Number(), point + Point2D(0, -IonBlastYDrawOffset), cliprect, DIR_N, 256, _zadj, ZGRAD_90DEG, false, brightness);
+			// GPU world view: the Fiend's crystal glint, night glow and attack flare (spritefx.cpp).
+			bool const fx = (Class->IsDoggie && SpriteFx_Tag_Fiend(*this)) || (Horde::Is_Horde(House) && SpriteFx_Tag_Horde(*this));
+			Draw_Object(shapefile, render_shape, point + Point2D(0, -IonBlastYDrawOffset), cliprect, DIR_N, 256, _zadj, ZGRAD_90DEG, false, brightness);
+			SpriteFx_Clear(fx);
 		}
 	} else {
 		TacticalMap->Add_To_Selectables((ObjectClass *)this, point);
@@ -749,6 +922,7 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 							tech->Tag->Spring(TEVENT_PLAYER_ENTERED, this);
 						}
 						tech->Detach_All(false);
+						Achievements_Note_Capture(tech, tech->House, House, this);
 						tech->Captured(House);
 						tech->EnteredByInfType = Class->HeapID;
 						tech->Scatter_Incoming_Infantry();
@@ -815,11 +989,14 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 						tech->Renovate();
 					} else {
 						bool iscapturable = false;
+						bool indestructible = false;
 						if (tech->RTTI == RTTI_BUILDING) {
-							iscapturable = ((BuildingClass *)tech)->Class->IsCaptureable;
+							iscapturable = ((BuildingClass *)tech)->Class->Is_Captureable_Here();
+							indestructible = ((BuildingClass *)tech)->Class->IsIndestructible;
 						}
 
-						if (Session.Type != GAME_NORMAL && Session.Options.CrapEngineers && tech->HealthRatio > Rule->ConditionRed) {
+						// Multi-engineer wears a structure down before the capture; one that nothing can damage could never be taken that way.
+						if (Session.Type != GAME_NORMAL && Session.Options.CrapEngineers && !indestructible && tech->HealthRatio > Rule->ConditionRed) {
 							int maxdamage = tech->Strength - int(tech->TClass->MaxStrength * Rule->ConditionRed / 2);
 							int damage = std::min<double>((tech->TClass->MaxStrength) * ((1 - Rule->ConditionRed / 2) / 2), maxdamage);
 							tech->Take_Damage(damage, 0, Rule->C4Warhead, this, true);
@@ -838,8 +1015,26 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 					}
 				} else {
 					if (Class->IsAgent) {
-						if (House->Is_Player_Control()) Speak(VOX_BUILDING_INFILTRATED);
-						((BuildingClass *)tech)->Spied_By(House);
+						BuildingClass * spied = (BuildingClass *)tech;
+						int const stolen = spied->Spied_By(House);
+						if (House->Is_Player_Control()) {
+							Speak((Rule->SpyEffects && stolen > 0) ? Extended_Voice_Or(VOX_SPY_FUNDS_ACQUIRED, VOX_BUILDING_INFILTRATED) : VOX_BUILDING_INFILTRATED);
+						}
+						// A hijacked Ion Cannon is kept from its owner, so the owner hears nothing.
+						bool const secret = spied->IsIonHijacked && !tech->House->Is_Ally(House);
+						if (Rule->SpyEffects && tech->House == PlayerPtr && House != PlayerPtr && !secret) {
+							VoxType voice = VOX_BUILDING_INFILTRATED;
+							if (!tech->House->Is_Ally(House)) {
+								if (spied->Class->IsRadar) {
+									voice = Extended_Voice_Or(VOX_SPY_RADAR_OFFLINE, voice);
+								} else if (spied->Class->Power > 0) {
+									voice = Extended_Voice_Or(VOX_SPY_POWER_SABOTAGED, voice);
+								} else if (stolen > 0) {
+									voice = Extended_Voice_Or(VOX_SPY_FUNDS_STOLEN, voice);
+								}
+							}
+							Speak(voice);
+						}
 					}
 				}
 				if (Tag) {
@@ -894,7 +1089,28 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 			if (techno->Tag) {
 				techno->Tag->Spring(TEVENT_PLAYER_ENTERED, this);
 			}
-			if (techno->RTTI == RTTI_BUILDING) {
+			if (techno->RTTI == RTTI_BUILDING && ((BuildingClass *)techno)->Class->CanBeOccupied && (Class->IsOccupier || Class->IsAssaulter)) {
+
+				/*
+				**	Garrison entry. The structure is addressed directly (no radio contact is
+				**	held with it); it accepts or refuses, switches owner when needed, and the
+				**	soldier is taken off the map into its cargo hold.
+				*/
+				if (techno == Get_Cell_Ptr()->Cell_Building() && Transmit_Message(RADIO_IM_IN, techno) == RADIO_ROGER) {
+					Transmit_Message(RADIO_OVER_OUT);
+					Assign_Target(NULL);
+					NavCom = NULL;
+					Limbo();
+					techno->Cargo.Attach(this);
+					BEnd(BENCH_PCP);
+					return;
+				}
+				Assign_Destination(NULL);
+				Assign_Mission(MISSION_GUARD);
+				Scatter(COORD_NONE, true, true);
+				BEnd(BENCH_PCP);
+				return;
+			} else if (techno->RTTI == RTTI_BUILDING) {
 				if (techno == Get_Cell_Ptr()->Cell_Building() && Transmit_Message(RADIO_IM_IN) == RADIO_ROGER) {
 					Limbo();
 					Transmit_Message(RADIO_HELLO, techno);
@@ -905,10 +1121,20 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 				}
 			} else {
 				if (Get_Cell() == techno->Get_Cell() && techno == NavCom) {
-					if (Transmit_Message(RADIO_CAN_LOAD, techno) == RADIO_ROGER) {
+					if (techno->RTTI == RTTI_UNIT && ((UnitClass *)techno)->Can_Be_Commandeered_By(this)) {
+						Assign_Target(NULL);
+						ArchiveTarget = NULL;
+						NavCom = NULL;
+						Limbo();
+						((UnitClass *)techno)->Commandeer(this);
+						Hidden();
+					} else if (Transmit_Message(RADIO_CAN_LOAD, techno) == RADIO_ROGER) {
 						ArchiveTarget = NULL;
 						Limbo();
 						techno->Cargo.Attach(this);
+						if (techno->TClass->EnterTransportSound != VOC_NONE) {
+							Sound_Effect(techno->TClass->EnterTransportSound, techno->PositionCoord);
+						}
 						Hidden();
 					} else {
 						Assign_Destination(NULL);
@@ -1054,6 +1280,10 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 				}
 			}
 		}
+
+		if (IsActive) {
+			Tiberium_Step_Off();
+		}
 	}
 
 	if (IsActive) {
@@ -1137,7 +1367,19 @@ void InfantryClass::Assign_Destination(AbstractClass * target, bool immediate)
 		**	either try to establish contact if allowed, or just move close and
 		**	wait until radio contact can be established.
 		*/
-		if (!In_Radio_Contact()) {
+		/*
+		**	Garrisoning a civilian structure does not use radio contact: a structure has one
+		**	radio but holds many occupants, and a neutral house would refuse RADIO_HELLO.
+		**	The soldier simply walks into the structure; Per_Cell_Process does the entry.
+		*/
+		BuildingClass * garrison = (target != NULL && target->RTTI == RTTI_BUILDING) ? (BuildingClass *)target : NULL;
+		UnitClass * commandeer = (target != NULL && target->RTTI == RTTI_UNIT) ? (UnitClass *)target : NULL;
+		if (garrison != NULL && garrison->Class->CanBeOccupied && (Class->IsOccupier || Class->IsAssaulter)) {
+			Path[0] = FACING_NONE;
+		} else if (commandeer != NULL && commandeer->Can_Be_Commandeered_By(this)) {
+			// A civilian vehicle is commandeered without radio contact, like a garrison.
+			Path[0] = FACING_NONE;
+		} else if (!In_Radio_Contact()) {
 			TechnoClass * techno = Dynamic_Cast<TechnoClass *>(target);
 			if (techno != NULL) {
 
@@ -1238,7 +1480,7 @@ void InfantryClass::Assign_Destination(AbstractClass * target, bool immediate)
  *=============================================================================================*/
 void InfantryClass::Assign_Target(AbstractClass * target)
 {
-	Sync_Record_Target(*this, target, (unsigned)(uintptr_t)_ReturnAddress());
+	Sync_Record_Target(*this, target, _ReturnAddress());
 
 	if (target != TarCom && Strength > 0) {
 		IsFiring = false;
@@ -1257,7 +1499,7 @@ void InfantryClass::Assign_Target(AbstractClass * target)
 	**	target specified.
 	*/
 	if (NavCom == NULL && Class->IsCapture && !Is_Weapon_Equipped()) {
-		if (target != NULL && target->RTTI == RTTI_BUILDING && ((BuildingClass *)target)->Class->IsCaptureable) {
+		if (target != NULL && target->RTTI == RTTI_BUILDING && ((BuildingClass *)target)->Class->Is_Captureable_Here()) {
 			Assign_Destination(target);
 		}
 	}
@@ -1485,9 +1727,32 @@ void InfantryClass::AI(void)
 	}
 
 	/*
+	**	A soldier left standing on Tiberium (it grew under it, or the soldier came out onto it)
+	**	steps off it.
+	*/
+	if (TibAvoid::Is_Due(Frame, Fetch_ID()) && NavCom == NULL && !Locomotion->Is_Moving()) {
+		Tiberium_Step_Off();
+	}
+
+	/*
 	**	Handle any infantry fear logic or related actions.
 	*/
 	Fear_AI();
+
+	/*
+	 * The Prone order: a held soldier still up lies down as soon as its current animation allows, and
+	 * a house no player commands gives the hold up. A soldier left lying with no hold and no fear
+	 * (released mid-animation, or out of a transport) stands, since Fear_AI only stands the frightened.
+	 */
+	if (IsHoldingProne) {
+		if (!Can_Hold_Prone() || !House->Is_Human_Player()) {
+			Set_Hold_Prone(false);
+		} else if (!IsProne && !IsFalling) {
+			Do_Action(DO_LIE_DOWN);
+		}
+	} else if (IsProne && Fear == FEAR_NONE && RuleGate::Prone_Order() && Can_Hold_Prone()) {
+		Do_Action(DO_GET_UP);
+	}
 
 	/*
 	**	Special victory dance action.
@@ -1520,6 +1785,19 @@ void InfantryClass::AI(void)
 	**	Perform movement operations at this time.
 	*/
 	Movement_AI();
+
+	if (Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD &&
+	    IsActive && !IsInLimbo && CurrentTube < 0 &&
+	    HeightAGL <= 0 && !IsOnBridge && !Is_JumpJet() &&
+	    Doing == DO_WALK && Locomotion != NULL &&
+	    (Locomotion->Is_Moving_Now() || (Locomotion->Is_Moving() && Speed > 0)) &&
+	    GroundMarkSystem::Can_Leave_Marks(this)) {
+		int step_tick = Frame + Fetch_ID() * 3;
+		if ((step_tick % 9) == 0) {
+			bool left_foot = ((step_tick / 9) & 1) == 0;
+			GroundMarkSystem::Add_Footprint(PositionCoord, PrimaryFacing.Current().As_Dir256(), left_foot, 500);
+		}
+	}
 }
 
 
@@ -1619,6 +1897,9 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 				**	If the wall can be destroyed, then return this fact instead of
 				**	a complete failure to enter.
 				*/
+				if (RuleGate::Allied_Walls_Inviolate() && House->Is_Ally(cellptr->Owner)) {
+					return(MOVE_NO);
+				}
 				if (Is_Weapon_Equipped() && PrimaryWeapon->Is_Wall_Destroyer()) {
 					if (House->Is_Ally(cellptr->Owner)) {
 						retval = MOVE_FRIENDLY_DESTROYABLE;
@@ -1953,6 +2234,14 @@ FireErrorType InfantryClass::Can_Fire(AbstractClass * target, int which) const
 		}
 	}
 
+	// The chem spray stops on a friend it has healed fully; an enemy it would heal is still fair game when ordered.
+	if (Is_Tiberium_Healer()) {
+		TechnoClass const * techno = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)target);
+		if (techno != NULL && techno->Is_Tiberium_Friendly() && House->Is_Ally(techno) && techno->HealthRatio >= Rule->ConditionGreen) {
+			return(FIRE_ILLEGAL);
+		}
+	}
+
 	/*
 	**	If this unit cannot fire while moving, then bail.
 	*/
@@ -2042,7 +2331,7 @@ bool InfantryClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 				}
 
 			} else {
-				if (House->IQ < Rule->IQGuardArea && CurrentMission != MISSION_GUARD_AREA) {
+				if (IsHoldingHill || House->IQ < Rule->IQGuardArea && CurrentMission != MISSION_GUARD_AREA) {
 					order = MISSION_GUARD;
 				} else {
 					if (Is_Weapon_Equipped()) {
@@ -2291,6 +2580,11 @@ bool InfantryClass::Do_Action(DoType todo, bool force, bool randomize)
 		return(false);
 	}
 
+	// A soldier the Prone order holds down gets up only once it is released (Set_Hold_Prone).
+	if (todo == DO_GET_UP && IsHoldingProne) {
+		return(false);
+	}
+
 	if (todo != Doing && (Doing == DO_NOTHING || force || MasterDoControls[Doing].Interrupt)) {
 		Doing = todo;
 		if (todo == DO_IDLE1 || todo == DO_IDLE2) {
@@ -2440,6 +2734,8 @@ bool InfantryClass::Start_Driver(Coord & headto)
  *=============================================================================================*/
 bool InfantryClass::Limbo(void)
 {
+	// Entering a transport or a building ends the Prone order's hold.
+	IsHoldingProne = false;
 	Locomotion->Stop_Movement_Animation();
 	return(BASECLASS::Limbo());
 }
@@ -2611,7 +2907,7 @@ AbstractClass * InfantryClass::Greatest_Threat(ThreatType threat, Coord const & 
 	/*
 	**	Human controlled infantry don't automatically fire upon buildings.
 	*/
-	if (Is_Weapon_Equipped() && House->Is_Human_Player()) {
+	if (Is_Weapon_Equipped() && House->Is_Human_Player() && !Stance::Hunts_In_Sight(Stance)) {
 		threat = ThreatType(threat & ~THREAT_BUILDINGS);
 	}
 
@@ -2676,7 +2972,7 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 					return(ACTION_GREPAIR);
 				} else {
 
-					if (bldg->Class->IsCaptureable) {
+					if (bldg->Class->Is_Captureable_Here()) {
 						if (bldg->HealthRatio > Rule->EngineerCaptureLevel) {
 							return(ACTION_DAMAGE);
 						}
@@ -2686,6 +2982,14 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 			}
 		}
 
+	}
+
+	// The chem sprayer heals a hurt friend that Tiberium is kind to, the way a medic heals.
+	if (Is_Tiberium_Healer() && House->Is_Player_Control() && object != this && House->Is_Ally(object)) {
+		TechnoClass const * techno = Dynamic_Cast<TechnoClass const *>(object);
+		if (techno != NULL && techno->Is_Tiberium_Friendly() && techno->HealthRatio < Rule->ConditionGreen) {
+			return(ACTION_HEAL);
+		}
 	}
 
 	/*
@@ -2724,8 +3028,8 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 		if (object->TClass->IsTrain) {
 			return(ACTION_SELECT);
 		}
-		if (((UnitClass *)object)->House != House) {
-			if (Scen->Special.IsHarvesterImmune && Rule->HarvesterUnit.Is_In_List((UnitTypeClass const *)object)) {
+		if (!House->Is_Ally(object)) {
+			if (Scen->Special.IsHarvesterImmune && object->RTTI == RTTI_UNIT && Rule->HarvesterUnit.Is_In_List(((UnitClass *)object)->Class)) {
 				return(ACTION_SELECT);
 			}
 			return(ACTION_CAPTURE);
@@ -2771,6 +3075,30 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 	}
 
 	/*
+	**	RA2-style garrison: an Occupier hovering a civilian structure that accepts it gets
+	**	the enter cursor. A neutral structure under force-fire keeps the attack cursor; an
+	**	enemy garrison keeps the attack cursor unless this soldier is an assaulter.
+	**	(Pure query -- no radio traffic from UI code.)
+	*/
+	if (object->RTTI == RTTI_BUILDING && House->Is_Player_Control() && (Class->IsOccupier || Class->IsAssaulter)) {
+		BuildingClass const * bldg = (BuildingClass const *)object;
+		if (bldg->Class->CanBeOccupied) {
+			int entry = bldg->Garrison_Entry_Type(this);
+			bool forcefire = !disallow_force && (Keyboard->Down(Options.KeyForceAttack1) || Keyboard->Down(Options.KeyForceAttack2));
+			if (entry == 2 || (entry == 1 && (action != ACTION_ATTACK || !forcefire))) {
+				action = ACTION_ENTER;
+			} else if (entry == 0 && action != ACTION_ATTACK && Class->IsOccupier) {
+				action = ACTION_NO_ENTER;
+			}
+		}
+	}
+
+	// A repair hut is not a legal target, so charge-carriers are offered the sabotage cursor on it directly.
+	if (House->Is_Player_Control() && (Class->IsBomber || Has_Ability(ABILITY_C4)) && !Class->IsEngineer && object->RTTI == RTTI_BUILDING && ((BuildingClass const *)object)->Class->IsBridgeRepairHut && action != ACTION_TOGGLE_SELECT) {
+		return(ACTION_SABOTAGE);
+	}
+
+	/*
 	**	See if it's a commando, and if he's attacking a building,
 	**	have him return ACTION_SABOTAGE instead
 	*/
@@ -2791,6 +3119,15 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 	*/
 	if (action == ACTION_SELF) {
 		action = ACTION_NONE;
+	}
+
+	// A Commandeer= soldier gets the enter cursor over a civilian vehicle it may take; force-fire still attacks.
+	if (House->Is_Player_Control() && Class->IsCommandeer && object->RTTI == RTTI_UNIT
+		&& (action == ACTION_ATTACK || action == ACTION_SELECT || action == ACTION_NONE)) {
+		bool const forcefire = !disallow_force && (Keyboard->Down(Options.KeyForceAttack1) || Keyboard->Down(Options.KeyForceAttack2));
+		if (!forcefire && ((UnitClass const *)object)->Can_Be_Commandeered_By(this)) {
+			return(ACTION_ENTER);
+		}
 	}
 
 	/*
@@ -2832,7 +3169,7 @@ ActionType InfantryClass::What_Action(ObjectClass const * object, bool disallow_
 	if (House->Is_Player_Control() && Class->IsCapture) {
 		if (action == ACTION_ATTACK) {
 			if (!House->Is_Ally(object) && (
-				(object->RTTI == RTTI_BUILDING && ((BuildingClass *)object)->Class->IsCaptureable) )
+				(object->RTTI == RTTI_BUILDING && ((BuildingClass *)object)->Class->Is_Captureable_Here()) )
 				) {
 
 					if (Class->IsBomber && object->Considered_Vehicle() == true) {
@@ -2937,6 +3274,19 @@ bool InfantryClass::Active_Click_With(ActionType action, ObjectClass * object, b
 }
 
 
+/// <summary>
+/// Is this soldier's disguise what the local player sees?
+/// The owner and the owner's allies see through it.
+/// </summary>
+bool InfantryClass::Is_Disguise_Shown(void) const
+{
+	if (!Class->IsDisguised || IsOwnedByPlayer) {
+		return(false);
+	}
+	return(PlayerPtr == NULL || House == NULL || !PlayerPtr->Is_Ally(House));
+}
+
+
 /***********************************************************************************************
  * InfantryClass::Full_Name -- Fetches the full name of the infantry unit.                     *
  *                                                                                             *
@@ -2961,7 +3311,7 @@ const char * InfantryClass::Full_Name(void) const
 		return(Fetch_String(TXT_TECHNICIAN));
 	}
 
-	if (Class->IsDisguised && !House->Is_Player_Control() && Rule->Disguise != NULL) {
+	if (Is_Disguise_Shown() && Rule->Disguise != NULL) {
 		return(Rule->Disguise->GivenName);
 	}
 
@@ -3414,6 +3764,128 @@ void InfantryClass::Fear_AI(void)
 }
 
 
+bool InfantryClass::Is_Hurt_By_Tiberium(void) const
+{
+	return(Strength > 0 && !Class->IsTiberiumProof && !Has_Ability(ABILITY_TIBERIUM_PROOF) && !Is_Tiberium_Friendly());
+}
+
+
+Cell InfantryClass::Clear_Of_Tiberium(Cell const & cell) const
+{
+	if (!RuleGate::Tiberium_Avoidance() || !Rule->AvoidTiberium || !Is_Hurt_By_Tiberium() || Map[cell].Tiberium_Type_Here() == TIBERIUM_NONE) {
+		return(cell);
+	}
+	int const height = Get_Cell_Height();
+	TibAvoid::Spot const spot = TibAvoid::Find_Step_Off(cell.X, cell.Y,
+		[&](int x, int y) {
+			if (x < 0 || y < 0 || x >= MAP_CELL_W || y >= MAP_CELL_H) return(false);
+			Cell const other(x, y);
+			CellClass * cellptr = &Map[other];
+			return(Map.In_Local_Radar(other) && !cellptr->IsUnderBridge && Can_Enter_Cell(cellptr, FACING_NONE, height) == MOVE_OK &&
+				Map.Is_Same_Cell_Zone(cell, other, Class->MZone, false, false));
+		},
+		[&](int x, int y) {
+			return(Map[Cell(x, y)].Tiberium_Type_Here() != TIBERIUM_NONE);
+		}, 1);
+	return(spot.Found ? Cell(spot.X, spot.Y) : cell);
+}
+
+
+bool InfantryClass::Tiberium_Step_Off(void)
+{
+	if (!RuleGate::Tiberium_Avoidance() || !Rule->AvoidTiberium || !IsActive || IsInLimbo || !Is_Hurt_By_Tiberium()) {
+		return(false);
+	}
+	if (Map[Get_Coord()].Tiberium_Type_Here() == TIBERIUM_NONE) {
+		return(false);
+	}
+
+	bool const guarding = Mission == MISSION_GUARD || Mission == MISSION_GUARD_AREA || Mission == MISSION_NONE || Mission == MISSION_MOVE;
+	TibAvoid::Soldier soldier;
+	soldier.Has_Destination = NavCom != NULL || Locomotion->Is_Moving() || MissionQueue != MISSION_NONE;
+	soldier.Has_Target = TarCom != NULL;
+	soldier.In_Radio_Contact = In_Radio_Contact();
+	soldier.Tethered = IsTethered;
+	soldier.Uninterruptible = Doing != DO_NOTHING && !MasterDoControls[Doing].Interrupt;
+	soldier.In_Team = Team != NULL;
+	soldier.Holds_Ground = Stance::Stays_Put(Stance);
+	soldier.Held_Prone = IsHoldingProne;
+	Cell const here = Get_Coord().As_Cell();
+
+	// An idle area guard walks back to its guard point (Enter_Idle_Mode), so it steps off only when that point is its own cell, and takes the point along.
+	bool const area_guard = Mission == MISSION_GUARD_AREA;
+	bool const post_elsewhere = area_guard && (DefencePost != Cell(0, 0) || NavQueue.Count() > 0 || (ArchiveTarget != NULL && ArchiveTarget != &Map[here]));
+
+	soldier.Order_Needs_Cell = IsFalling || IsOnBridge || CurrentTube >= 0 || IsHoldingHill || post_elsewhere;
+	soldier.Idle_Mission = guarding;
+	if (!TibAvoid::Should_Step_Off(soldier)) {
+		return(false);
+	}
+
+	int const height = Get_Cell_Height();
+	TibAvoid::Spot const spot = TibAvoid::Find_Step_Off(here.X, here.Y,
+		[&](int x, int y) {
+			if (x < 0 || y < 0 || x >= MAP_CELL_W || y >= MAP_CELL_H) return(false);
+			Cell const cell(x, y);
+			CellClass * cellptr = &Map[cell];
+			return(Map.In_Local_Radar(cell) && !cellptr->IsUnderBridge && Can_Enter_Cell(cellptr, FACING_NONE, height) == MOVE_OK &&
+				Map.Is_Same_Cell_Zone(here, cell, Class->MZone, false, false));
+		},
+		[&](int x, int y) {
+			return(Map[Cell(x, y)].Tiberium_Type_Here() != TIBERIUM_NONE);
+		});
+	if (!spot.Found) {
+		return(false);
+	}
+
+	CellClass * const target = &Map[Cell(spot.X, spot.Y)];
+	if (area_guard) {
+		ArchiveTarget = target;
+	} else {
+		Assign_Mission(MISSION_MOVE);
+	}
+	Assign_Destination(target);
+	return(true);
+}
+
+
+bool InfantryClass::Can_Hold_Prone(void) const
+{
+	if (Class->IsFraidyCat || Class->IsCyborg || Class->IsDoggie || Class->IsJumpJet) {
+		return(false);
+	}
+
+	// A type with Crawls=no runs half again faster while down (Current_Speed), which a hold would make permanent.
+	if (!Class->IsCrawling) {
+		return(false);
+	}
+	if (Is_Weapon_Equipped() && Class->DoControls[DO_FIRE_PRONE].Count <= 0) {
+		return(false);
+	}
+	return(Class->DoControls[DO_LIE_DOWN].Count > 0 && Class->DoControls[DO_PRONE].Count > 0 && Class->DoControls[DO_CRAWL].Count > 0
+		&& Class->DoControls[DO_GET_UP].Count > 0);
+}
+
+
+void InfantryClass::Set_Hold_Prone(bool hold)
+{
+	if (hold && Can_Hold_Prone()) {
+		IsHoldingProne = true;
+		if (!IsProne && !IsFalling) {
+			Do_Action(DO_LIE_DOWN);
+		}
+		return;
+	}
+	bool const was = IsHoldingProne;
+	IsHoldingProne = false;
+
+	// Released, the soldier stands as Fear_AI would stand it once its fear has passed.
+	if (was && IsProne && Fear < FEAR_ANXIOUS) {
+		Do_Action(DO_GET_UP);
+	}
+}
+
+
 /***********************************************************************************************
  * InfantryClass::Edge_Of_World_AI -- Detects when infantry has left the map.                  *
  *                                                                                             *
@@ -3482,6 +3954,7 @@ bool InfantryClass::Theft_AI(void)
 			if (Tag != NULL && Tag->Is_To_Inherit()) {
 				unit->Attach_Tag(Tag);
 			}
+			Achievements_Note_Capture(unit, unit->House, House, this);
 			unit->Captured(House);
 			unit->EnteredByInfType = Class->HeapID;
 			Delete_Me();
@@ -3542,6 +4015,12 @@ void InfantryClass::Firing_AI(void)
 								Assign_Target(NULL);
 							}
 						} else {
+							Assign_Target(NULL);
+						}
+					} else if (Is_Tiberium_Healer()) {
+						// Without this the trooper holds a friend it has healed fully as its target and picks no other.
+						TechnoClass const * techno = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)TarCom);
+						if (techno != NULL && techno->Is_Tiberium_Friendly() && House->Is_Ally(techno) && techno->HealthRatio >= Rule->ConditionGreen) {
 							Assign_Target(NULL);
 						}
 					}
@@ -3634,28 +4113,31 @@ void InfantryClass::Firing_AI(void)
  *=============================================================================================*/
 void InfantryClass::Doing_AI(void)
 {
+	if (DevOptions.Enabled && DevOptions.InfantryAnimLog) {
+		InfantryAnim::Watch watch;
+		watch.Doing = AnimWatchDoing;
+		watch.Since = AnimWatchSince;
+		watch.Reported = AnimWatchReported;
+		bool const travelling = Locomotion->Is_Moving() || Locomotion->Is_Really_Moving_Now();
+		if (InfantryAnim::Step(watch, Doing, travelling, ProneStruggleTimer > 0, Frame, DevOptions.InfantryAnimLogFrames)) {
+			Coord const where = Center_Coord();
+			DebugString("Infantry animation stuck: %s mission=%s doing=%d stage=%d firing=%d prone=%d for %d frames at cell %d,%d\n",
+				Class->IniName, Mission_Name(Mission), (int)Doing, (int)Fetch_Stage(), IsFiring ? 1 : 0, IsProne ? 1 : 0,
+				Frame - watch.Since, (int)where.As_Cell().X, (int)where.As_Cell().Y);
+		}
+		AnimWatchDoing = watch.Doing;
+		AnimWatchSince = watch.Since;
+		AnimWatchReported = watch.Reported;
+	}
+
 	if (Doing == DO_NOTHING || Fetch_Stage() >= Class->DoControls[Doing].Count) {
 		switch (Doing) {
 			default:
-				if (ProneStruggleTimer == 0) {
-					if (Doing != DO_NOTHING && Class->DoControls[Doing].Facing != FACING_NONE) {
-						PrimaryFacing.Set(Class->DoControls[Doing].Facing);
-					}
-
-					if (Locomotion->Is_Moving() && Speed > 0.1) {
-						if (IsProne) {
-							Do_Action(DO_CRAWL, true);
-						} else {
-							Do_Action(DO_WALK, true);
-						}
-					} else {
-						if (IsProne) {
-							Do_Action(DO_PRONE, true);
-						} else {
-							Do_Action(DO_STAND_READY, true);
-						}
-					}
+				if (Doing != DO_NOTHING && Class->DoControls[Doing].Facing != FACING_NONE) {
+					PrimaryFacing.Set(Class->DoControls[Doing].Facing);
 				}
+				Do_Action(InfantryAnim::Sequence_End_Pose(Is_JumpJet() && HeightAGL > 0, ProneStruggleTimer > 0,
+					Locomotion->Is_Moving(), Speed, IsProne), true);
 				break;
 
 			case DO_STRUGGLE:
@@ -3703,7 +4185,11 @@ void InfantryClass::Movement_AI(void)
 	**	Special hack check to ensure that infantry will never get stuck in a movement order if
 	**	there is no place to go.
 	*/
-	if (Mission == MISSION_MOVE && NavCom == NULL && !Locomotion->Is_Moving()) {
+	if (MoveFireCell != NULL && Mission != MISSION_MOVE) {
+		MoveFireCell = NULL;
+		IsMoveFireShot = false;
+	}
+	if (Mission == MISSION_MOVE && NavCom == NULL && MoveFireCell == NULL && !Locomotion->Is_Moving()) {
 		Enter_Idle_Mode();
 	}
 
@@ -3744,6 +4230,11 @@ void InfantryClass::Movement_AI(void)
 				Do_Action(DO_WALK);
 			}
 		}
+	} else if (Is_JumpJet() && HeightAGL > 0) {
+		DoType const air = InfantryAnim::Airborne_Pose(Doing, true, IsFiring, Speed);
+		if (air != DO_NOTHING) {
+			Do_Action(air);
+		}
 	} else {
 		if (Doing == DO_WALK || Doing == DO_FLY || Doing == DO_HOVER) {
 			Do_Action(DO_STAND_READY);
@@ -3775,10 +4266,80 @@ void const * InfantryClass::Get_Image_Data(void) const
 	if (Doing == DO_STRUGGLE && Rule->WebbedInfantry != NULL) {
 		return(Rule->WebbedInfantry->Get_Image_Data());
 	}
-	if (!IsOwnedByPlayer && Class->IsDisguised && Rule->Disguise != NULL) {
+	if (Is_Disguise_Shown() && Rule->Disguise != NULL) {
 		return(Rule->Disguise->ImageData);
 	}
+	if (Class->HeapID == INFANTRY_E1) {
+		bool is_nod = (House != NULL && House->Class != NULL &&
+		    (House->Class->Side == SIDE_NOD || House->Class->House == HOUSE_BAD || House->ActLike == HOUSE_BAD));
+		if (is_nod) {
+			static void const * _nod_e1_shp = NULL;
+			static bool _nod_e1_tried = false;
+			if (!_nod_e1_tried) {
+				_nod_e1_tried = true;
+				_nod_e1_shp = MFCD::Retrieve_Or_Loose("E1NOD.SHP");
+			}
+			if (_nod_e1_shp != NULL) {
+				return(_nod_e1_shp);
+			}
+		} else {
+			static void const * _gdi_e1_shp = NULL;
+			static bool _gdi_e1_tried = false;
+			if (!_gdi_e1_tried) {
+				_gdi_e1_tried = true;
+				_gdi_e1_shp = MFCD::Retrieve_Or_Loose("E1GDI.SHP");
+			}
+			if (_gdi_e1_shp != NULL) {
+				return(_gdi_e1_shp);
+			}
+		}
+	}
 	return(BASECLASS::Get_Image_Data());
+}
+
+
+/// <summary>
+/// Turns a newly created Mutant (MUTANT) into the Mutant, Mutant Soldier (MWMN) or Mutant Sergeant
+/// (MUTANT3), picked from the synchronised random stream, under RuleGate::Mutant_Soldier_Variants.
+/// Any other soldier is left as it is. The house's type counts follow the change.
+/// </summary>
+void InfantryClass::Take_Soldier_Variant(void)
+{
+	if (!RuleGate::Mutant_Soldier_Variants() || Class == NULL) return;
+	InfantryType const entry = InfantryTypeClass::From_Name("MUTANT");
+	if (entry == INFANTRY_NONE || Class != InfantryTypes[entry]) return;
+
+	static char const * const _variants[] = {"MUTANT", "MWMN", "MUTANT3"};
+	InfantryTypeClass * choices[ARRAY_SIZE(_variants)];
+	int count = 0;
+	for (char const * name : _variants) {
+		InfantryType const id = InfantryTypeClass::From_Name(name);
+		if (id != INFANTRY_NONE) {
+			choices[count++] = InfantryTypes[id];
+		}
+	}
+	if (count < 2) return;
+
+	InfantryTypeClass * variant = choices[Random_Pick(0, count - 1)];
+	if (variant == Class) return;
+
+	InfantryTypeClass const * const was = Class;
+	bool const active = !IsInLimbo && House != NULL;
+	if (House != NULL) {
+		if (active) House->Tracking_Active_Remove(this, false);
+		House->Tracking_Remove(this);
+	}
+	Class = variant;
+	Strength = std::min((int)Strength, (int)Class->MaxStrength);
+	if (House != NULL) {
+		House->Tracking_Add(this);
+		if (active) House->Tracking_Active_Add(this, false);
+
+		// Tracking_Add counts a soldier bought in an online match's statistics, and this one was counted when it was made.
+		if (Session.Type == GAME_INTERNET && House->InfantryTotals != NULL && !was->IsInsignificant) {
+			House->InfantryTotals->Decrement_Unit_Total(was->Fetch_Heap_ID());
+		}
+	}
 }
 
 
@@ -4003,6 +4564,20 @@ void InfantryClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(WasSelected);
 	stream.Serialize(ProneStruggleTimer);
 	stream.Serialize(LookTimer);
+	if (stream.Version() >= 0x00021C) {
+		stream.Serialize(IsHoldingProne);
+	} else if (stream.Is_Loading()) {
+		IsHoldingProne = false;
+	}
+	if (stream.Version() >= 0x00022D) {
+		stream.Serialize(MoveFireCell);
+		stream.Serialize(MoveFireFrame);
+		stream.Serialize(IsMoveFireShot);
+	} else if (stream.Is_Loading()) {
+		MoveFireCell = nullptr;
+		MoveFireFrame = 0;
+		IsMoveFireShot = false;
+	}
 }
 
 
@@ -4039,7 +4614,9 @@ void InfantryClass::Stop_Movement_Animation(void)
 /// <returns>bool; Can the infantry be handed a new order right now?</returns>
 bool InfantryClass::Ready_To_Commence(void)
 {
-	if (CurrentMission != MISSION_STICKY && CurrentMission != MISSION_RESCUE) {
+	// StickyTakesOrders (Definitive rules): a player's soldier holding ground takes its next order as one on guard does.
+	bool const sticky = CurrentMission == MISSION_STICKY && !(Rule->StickyTakesOrders && House->Is_Human_Player());
+	if (!sticky && CurrentMission != MISSION_RESCUE) {
 		if (!IsFiring && !IsFalling) {
 			if (Locomotion->Is_Moving_Now() && Mission != MISSION_GUARD && Mission != MISSION_HUNT && (Mission != MISSION_ATTACK || TarCom)) {
 				return(false);
@@ -4114,6 +4691,14 @@ void InfantryClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsTechnician);
 	crc(IsStoked);
 	crc(IsProne);
+
+	// Only a held soldier adds to the checksum, so a match that never uses the order keeps its CRC as before.
+	if (IsHoldingProne) crc(IsHoldingProne);
+	if (MoveFireCell != NULL) {
+		crc(MoveFireCell->Fetch_ID());
+		crc(MoveFireFrame);
+		crc(IsMoveFireShot);
+	}
 	crc(IsZoneCheat);
 	crc(WasSelected);
 }
@@ -4332,6 +4917,89 @@ int InfantryClass::Do_MISSION_GUARD(void)
 	}
 
 	return(BASECLASS::Do_MISSION_GUARD());
+}
+
+
+bool InfantryClass::Fires_On_Move(void) const
+{
+	if (!Rule->InfantryFireOnMove || Mission != MISSION_MOVE || MissionQueue != MISSION_NONE || !House->Is_Human_Player()) {
+		return(false);
+	}
+	if (Team != NULL || Is_JumpJet() || IsHoldingProne || !Is_Weapon_Equipped() || Combat_Damage() <= 0) {
+		return(false);
+	}
+	return(!Class->IsEngineer && !Class->IsAgent && !Class->IsThief && !Class->IsCapture);
+}
+
+
+/// <summary>
+/// Runs the move order. Under InfantryFireOnMove a player's soldier with an enemy in range
+/// stops at its next spot, fires one shot with its normal firing frames and walks on to the
+/// kept destination; otherwise the move runs as in the original.
+/// </summary>
+int InfantryClass::Do_MISSION_MOVE(void)
+{
+	enum {
+		MOVE_FIRE_SCAN_DELAY = 5,	// frames between scans while walking
+		MOVE_FIRE_STOP_FRAMES = 45,	// longest stop that never starts its shot
+		MOVE_FIRE_WALK_FRAMES = 30,	// frames walked after a shot before the next stop
+		MOVE_FIRE_MISS_FRAMES = 150	// frames walked after a stop that got no shot off
+	};
+
+	if (MoveFireCell != NULL) {
+		// A new destination from the owner, or the rule no longer applying, ends the stop.
+		if (NavCom != NULL || !Fires_On_Move()) {
+			MoveFireCell = NULL;
+			IsMoveFireShot = false;
+			return(BASECLASS::Do_MISSION_MOVE());
+		}
+
+		bool const shooting = IsFiring || Doing == DO_FIRE_WEAPON || Doing == DO_FIRE_PRONE;
+		if (shooting) {
+			IsMoveFireShot = true;
+			return(1);
+		}
+		if (!IsMoveFireShot && TarCom != NULL && Frame - MoveFireFrame < MOVE_FIRE_STOP_FRAMES && In_Range(TarCom, What_Weapon_Should_I_Use(TarCom))) {
+			return(1);
+		}
+
+		CellClass * destination = MoveFireCell;
+		MoveFireFrame = Frame + (IsMoveFireShot ? MOVE_FIRE_WALK_FRAMES : MOVE_FIRE_MISS_FRAMES);
+		MoveFireCell = NULL;
+		IsMoveFireShot = false;
+		Assign_Target(NULL);
+		Assign_Destination(destination);
+		return(1);
+	}
+
+	if (!Fires_On_Move() || !Is_Target_Cell(NavCom)) {
+		return(BASECLASS::Do_MISSION_MOVE());
+	}
+
+	if (Frame >= MoveFireFrame) {
+		if (TarCom == NULL) {
+			Target_Something_Nearby(Get_Coord(), THREAT_RANGE);
+		}
+		if (TarCom != NULL) {
+			int const which = What_Weapon_Should_I_Use(TarCom);
+			WeaponTypeClass const * weapon = Get_Class_Weapon_Data(which)->Weapon;
+
+			// A shot the target's armour takes at 0% (FSNOD02's toxin soldiers against GDI) only starts a fight.
+			bool const harmless = weapon != NULL && weapon->WarheadPtr != NULL && TarCom->Is_Techno()
+				&& weapon->WarheadPtr->Modifier[((TechnoClass *)TarCom)->TClass->Armor] == 0;
+			if (harmless || !In_Range(TarCom, which)) {
+				Assign_Target(NULL);
+			} else if (Arm == 0) {
+				MoveFireCell = static_cast<CellClass *>(NavCom);
+				MoveFireFrame = Frame;
+				IsMoveFireShot = false;
+				Assign_Destination(NULL);
+				return(1);
+			}
+		}
+	}
+
+	return(std::min<int>(BASECLASS::Do_MISSION_MOVE(), MOVE_FIRE_SCAN_DELAY));
 }
 
 

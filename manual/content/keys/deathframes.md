@@ -10,6 +10,8 @@ Above `0`, the hit that destroys the vehicle no longer finishes it. The vehicle 
 
 Nothing the ordinary destruction does happens on the wreck path: no death announcement, no passengers thrown clear, no wooden crate from a crate-carrying truck, and no crew survivor. [`CrewEscape`](/keys/crewescape/) covers the survivor roll that is passed over.
 
+Further hits during the death animation grant no experience or additional kills and do not repeat destruction effects such as Tiberium drops.
+
 The count is a total rather than a per-facing figure. The frame drawn is [`StartDeathFrame`](/keys/startdeathframe/) plus the death counter divided by [`DeathFrameRate`](/keys/deathframerate/), held at the last frame of the run once that division reaches `DeathFrames − 1`. No facing term enters it, so the wreck shows the same run whichever way the vehicle was pointing.
 
 ```ini title="art.ini"

@@ -28,6 +28,7 @@ class GraphicMenuItem
 		void Set_Enabled(bool enabled);
 
 		int Get_ID(void) const { return(ID); }
+		virtual Rect Get_Active_Rect(void) const { return(Rect(0, 0, 0, 0)); }
 		void Set_Select_Sound(MSSfxEntry * sound) { SelectSound = sound; }
 
 	protected:

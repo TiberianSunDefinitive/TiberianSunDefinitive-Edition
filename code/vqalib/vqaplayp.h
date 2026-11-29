@@ -152,6 +152,7 @@ typedef struct _VQACBNode {
 	unsigned long     Flags;
 	unsigned long     CBOffset;
 	int               CodebookSize;
+	unsigned long     CompSize;
 } VQACBNode;
 
 /* VQACBNode flags */
@@ -194,6 +195,9 @@ typedef struct _VQAFrameNode {
 	long                 PtrOffset;
 	long                 PalOffset;
 	long                 PaletteSize;
+	long                 PtrCompSize;
+	long                 PtrSize;
+	long                 PalCompSize;
 } VQAFrameNode;
 
 /* FrameNode flags */
@@ -613,7 +617,7 @@ struct VQAMSCInfo {
 struct VQALoopCache {
 	char			*Ptr;
 	int				Size;
-	char			*Buffer;
+	int				Buffer;		// File offset of the first cached byte, not a pointer
 	int				Bytes;
 	int				Offset;
 	int				Min;
@@ -732,12 +736,40 @@ typedef struct _VQAHandleP {
 	VQAP_FUNC		Page_Flip;
 	UNVQ_FUNC		UnVQ1;
 	UNVQ_FUNC		UnVQ2;
+	unsigned short	*RawEntries;
+	unsigned char	*RawMasked;
+	long			RawBlocks;
+	long			BadPtrFrames;
 	#if(VQAAUDIO_ON)
 	VQAAudio		Audio;
 	#endif
 } VQAHandleP;
 #pragma pack(pop)
 
+
+/* True when a chunk of padsize bytes fits a buffer of capacity bytes. */
+static inline int VQA_Chunk_Fits(unsigned long long padsize, long capacity)
+{
+	return(capacity >= 0 && padsize <= (unsigned long long)capacity);
+}
+
+/* The compressed size a chunk is checked against, or 0 for the unchecked decoder. Files older
+ * than version 3 rely on a terminator the loader writes past the chunk, so they keep it. */
+static inline unsigned long VQA_Checked_Size(VQAHandleP const *vqap, unsigned long size)
+{
+	return((vqap->Header.Version < VQAHD_VER3) ? 0 : size);
+}
+
+/* Bytes of a 256 colour palette, the size of VQADrawer.Palette_24. */
+#define VQA_PALETTE_BYTES 768
+
+/* A palette size cut to what Palette_24 and the palette event can hold. */
+static inline long VQA_Palette_Bytes(unsigned long size)
+{
+	return((long)(size > VQA_PALETTE_BYTES ? VQA_PALETTE_BYTES : size));
+}
+
+long VQA_Expand_Palette(VQAHandleP *vqap, VQAFrameNode *frame);
 
 /* Load function flags. */
 #define VQALOADB_NOPAL	0 /* Don't load palette */
@@ -778,7 +810,7 @@ void VQA_PauseAudio(VQAHandleP *vqap);
 void VQA_StopAudio(VQAHandleP *vqap);
 long CopyAudio(VQAHandleP *vqap);
 long __cdecl VQA_AudioFillCallback(VQAHandleP *vqap);
-long __cdecl VQA_AudioDoneCallback(VQAHandleP *vqap, unsigned long);
+long __cdecl VQA_AudioDoneCallback(VQAHandleP *vqap, void *buffer);
 #endif
 
 /* Debugging system. */

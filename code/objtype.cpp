@@ -24,6 +24,7 @@
 #include "building.h"
 #include "builtype.h"
 #include "ccfile.h"
+#include "cheats.h"
 #include "coord.h"
 #include "globals.h"
 #include "house.h"
@@ -35,6 +36,7 @@
 #include "unittype.h"
 #include "vector.h"
 #include "voc.h"
+#include "voxdrsys.h"
 
 #include <algorithm>
 
@@ -325,6 +327,9 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 	BuildingClass * anybuilding = NULL;
 	int ownable = Get_Ownable();
 
+	// Social Engineering (cheats.h): any construction yard builds either side's structures.
+	bool const any_yard = Cheats::Is_On(house, CHEAT_SOCIAL_ENGINEERING) && (ownable & ((1 << HOUSE_GOOD) | (1 << HOUSE_BAD))) != 0;
+
 	for (int index = 0; index < Buildings.Count(); index++) {
 		BuildingClass * building = Buildings[index];
 		assert(building != NULL);
@@ -336,7 +341,7 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 			building->Mission != MISSION_DECONSTRUCTION && building->MissionQueue != MISSION_DECONSTRUCTION &&
 			(!legal || building->House->Can_Build(this, true, true) > 0) &&
 			(building->Class->Get_Ownable() & ownable) &&
-			(building->Class != Rule->BuildConst[0] || (1L << building->ActLike) & ownable)) {
+			(building->Class != Rule->BuildConst[0] || any_yard || (1L << building->ActLike) & ownable)) {
 
 			/*
 			**	HACK ALERT: Helipads can build aircraft and airstrips can build
@@ -616,7 +621,15 @@ void ObjectTypeClass::Fetch_Normal_Image(void)
 		}
 	}
 
-	ShapeSet const * image = (ShapeSet const *)MFCD::Retrieve(fullname);
+	/*
+	**	Particles, infantry, vehicles and aircraft may ship their art as a loose file in the game
+	**	folder (Chem Spray's CHEMFLAM.SHP stream, WEEDGUY.SHP). Types whose art can be released as
+	**	demand loaded (buildings, overlays, animations, theater art) keep the mixfile-only lookup.
+	*/
+	int const kind = What_Am_I();
+	bool const loose_ok = !IsTheater && !IsNewTheater &&
+		(kind == RTTI_PARTICLETYPE || kind == RTTI_INFANTRYTYPE || kind == RTTI_UNITTYPE || kind == RTTI_AIRCRAFTTYPE);
+	ShapeSet const * image = (ShapeSet const *)(loose_ok ? MFCD::Retrieve_Or_Loose(fullname) : MFCD::Retrieve(fullname));
 	if (image) {
 		ImageData = image;
 		int maxsize = std::max(image->Get_Width(), image->Get_Height());
@@ -835,4 +848,5 @@ void ObjectTypeClass::Clear_Voxel_Indexes(void)
 	}
 
 	VoxelStaticBuffer.Reset();
+	VoxelStats::CacheFlushes++;	/// Render-only BENCH counter (voxdrsys.h).
 }

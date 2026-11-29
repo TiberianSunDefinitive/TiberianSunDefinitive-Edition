@@ -117,4 +117,18 @@ class JumpjetLocomotionClass : public LocomotionClass
 		 * descends, and it is given up if the unit is ordered away again.
 		 */
 		bool IsLanding;
+
+		/*
+		 * Hostile structures change how the jumpjet keeps to the air. One already up stays up
+		 * while a hostile structure is within HOLD_CELLS, rather than settling down beside it.
+		 * One on the ground takes off where it stands once a hostile structure comes within
+		 * TAKEOFF_CELLS, and otherwise stays down. The distance is looked up every few frames
+		 * and kept here between looks. Not saved.
+		 */
+		enum {HOLD_CELLS=8, TAKEOFF_CELLS=5, HOSTILE_CHECK_FRAMES=15};
+		int HostileCheckFrame = -1000;
+		int HostileDistance = 1000;
+
+		int Hostile_Structure_Distance(void);
+		bool Hold_Altitude(void);
 };

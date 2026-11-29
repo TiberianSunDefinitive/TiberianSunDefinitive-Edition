@@ -65,6 +65,7 @@
 #include "always.h"
 
 #include "conquer.h"
+#include "announceduckgame.h"
 
 #include "_keyboar.h"
 #include "_map.h"
@@ -79,14 +80,22 @@
 #include "autosave.h"
 #include "cctooltip.h"
 #include "chat.h"
+#include "chatspeech.h"
+#include "credits.h"
 #include "data.h"
 #include "dbgprint.h"
 #include "desyncdlg.h"
+#include "discordrpc.h"
 #include "dsaudio.h"
+#include "gamemode.h"
+#include "spatialaudio.h"
+#include "ambience.h"
+#include "unitchatter.h"
 #include "gamedirs.h"
 #include "gamedlg.h"
 #include "globals.h"
 #include "houstype.h"
+#include "hud.h"
 #include "incdec.h"
 #include "init.h"
 #include "ipxmgr.h"
@@ -95,6 +104,7 @@
 #include "loaddlg.h"
 #include "logic.h"
 #include "mainloop.h"
+#include "mainopt.h"
 #include "msgbox.h"
 #include "movie.h"
 #include "movieskip.h"
@@ -110,12 +120,14 @@
 #include "savemgr.h"
 #include "scenario.h"
 #include "session.h"
+#include "shellload.h"
 #include "sidebar.h"
 #include "sounddlg.h"
 #include "stats.h"
 #include "surface.h"
 #include "tactical.h"
 #include "theme.h"
+#include "video.h"
 #include "voc.h"
 #include "vox.h"
 #include "wsproto.h"
@@ -204,6 +216,11 @@ void Ingame_Menu_Dialog(void)
 			}
 		}
 
+		/*
+		 * The battlefield stays visible (paused) behind the menus, so it keeps its GPU cloud
+		 * shadows while they are up, frozen where the last tactical frame left them.
+		 */
+		Video_Hold_Cloud_Overlay(true);
 		Pause_Scenario();
 
 
@@ -314,12 +331,37 @@ void Ingame_Menu_Dialog(void)
 		}
 
 		Resume_Scenario();
+		Video_Hold_Cloud_Overlay(false);
 	}
 }
 
 
+/// <summary>
+/// Puts the match that is starting on the player's Discord profile: the kind of game and its
+/// mode, the map or mission name, and the clock from now.
+/// </summary>
+static void Discord_Show_Match(void)
+{
+	std::string details;
+	if (Session.Play) {
+		details = "Watching a recording";
+	} else if (Session.IsWDT || Session.Type == GAME_WDT) {
+		details = "World Domination Tour";
+	} else if (Session.Type == GAME_NORMAL) {
+		details = "Campaign";
+	} else {
+		details = Session.Type == GAME_SKIRMISH ? "Skirmish" : (Session.Type == GAME_INTERNET ? "Online match" : "Network match");
+		char const * mode = GameModes::Active().Name;
+		if (mode != nullptr && mode[0] != '\0') {
+			details += std::string(": ") + mode;
+		}
+	}
+	Discord_Presence(details.c_str(), Scen != nullptr ? Scen->Description : nullptr, time(nullptr));
+}
+
+
 /***********************************************************************************************
- * Main_Game -- Main game startup routine.                                                     *
+ * Main_Game -- Main game startup routine.                                                    *
  *                                                                                             *
  *    This is the first official routine of the game. It handles game initialization and       *
  *    the main game loop control.                                                              *
@@ -414,6 +456,8 @@ void Main_Game(int argc, char * argv[])
 		SpecialDialog = SDLG_NONE;
 		_special_dialog_flag = true;
 
+		Discord_Show_Match();
+
 #ifdef _DEBUG
 		/*
 		**	Scenario-editor version of main-loop processing
@@ -428,6 +472,7 @@ void Main_Game(int argc, char * argv[])
 				}
 
 				Ingame_Menu_Dialog();
+				Hud_Transmission_Run();
 			} else {
 
 				/*
@@ -456,6 +501,12 @@ void Main_Game(int argc, char * argv[])
 			**	Main_Loop(), allowing the game to run in the background.
 			*/
 			Ingame_Menu_Dialog();
+
+			/*
+			**	An in-game movie queued during the frame plays here as a transmission,
+			**	with the scenario paused in solo play, for the same reason.
+			*/
+			Hud_Transmission_Run();
 		}
 #endif
 		Stop_Ingame_Movie();
@@ -466,13 +517,22 @@ void Main_Game(int argc, char * argv[])
 		Hide_Mouse();
 		ScenarioActive = false;
 		TacticalActive = false;
+		Ambience::End_Match();
 
 		DebugString("Game loop finished. Average FPS = %d\n", SecondsPassed ? TotalFrames / SecondsPassed : 0);
 
 		Print_MP_Stats();
 
-		//VisiblePage.Clear();
-		Title_Screen_Restore(true);
+		/*
+		 * Back on the title screen before Select_Game runs again. Drop to the menu render
+		 * size first so the art is scaled into the window rather than a small centered patch.
+		 */
+		// With the v2 menus the display stays at the play resolution and the v2 standby screen
+		// covers the moment; the old title art is only for the old menus.
+		if (!Shell_Transition_Screen("RETURNING TO COMMAND")) {
+			Enter_Menu_Display_Mode();
+			Title_Screen_Restore(true);
+		}
 
 		// Un-initialize whatever needs it, for each game played. The network is shut
 		// down rather than left running, so that the next game starts from a fresh
@@ -531,10 +591,19 @@ void Call_Back(void)
 	**	Music and speech maintenance
 	*/
 	if (Audio_Available() && GameInFocus == true) {
-		Audio.Sound_Callback();
+		Audio_Service_Streams();
+		Shell_Load_Screen_Animate();
 		Theme.AI();
 		Speak_AI();
+		Ambience::Update();
+		UnitChatter::Update();
+		Announce_Duck_Update();
+		Spatial.Update();
+		Credit_Tick_Service();
+	} else {
+		Spatial.Suspend();
 	}
+	Chat_Speech_Service();
 
 	/*
 	 * Network game maintenance.
@@ -674,7 +743,10 @@ void IPX_Call_Back(void)
 						case NET_SIGN_OFF: {
 							int const house = sender->Player.ID;
 							std::string const name = sender->Name;
-							if (Ipx.Connection_Index(house) >= 0) {
+							if (Drop_Handle_Sign_Off(house)) {
+								// A running match removes the player at one frame everywhere, through the drop agreement.
+								DesyncDialog.Notify_Player_Left(house, name.c_str());
+							} else if (Ipx.Connection_Index(house) >= 0) {
 								Forget_Kick_Player(house);
 								Destroy_Connection(house, 0);
 								DesyncDialog.Notify_Player_Left(house, name.c_str());
@@ -1001,8 +1073,8 @@ bool Map_Edit_Loop(void)
 /// <param name="flag">Should the tactical view expand to fill the entire screen?</param>
 static void Resize_Tactical_View(bool flag)
 {
-	static int _tab_height = 16;
-	static int _sidebar_width = SidebarClass::SIDE_WIDTH;
+	int _tab_height = Hud_Top_Height();
+	int _sidebar_width = Hud_Side_Width();
 
 	if (flag) {
 
@@ -1025,7 +1097,7 @@ static void Resize_Tactical_View(bool flag)
 		Rect sidebar(0, 0, _sidebar_width, Options.ScreenHeight);
 		Allocate_Surfaces(hidden, comp, tile, sidebar);
 
-		Rect view(0, _tab_height, Options.ScreenWidth-_sidebar_width, Options.ScreenHeight-_tab_height);
+		Rect view(0, _tab_height, Options.ScreenWidth-_sidebar_width, Options.ScreenHeight-_tab_height-Hud_Bottom_Height());
 		Map.Set_View_Dimensions(view);
 
 		Sleep(2);

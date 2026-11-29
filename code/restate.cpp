@@ -253,10 +253,13 @@ void Restate_Mission(ScenarioClass * scen)
 	bool save_started = ScenarioActive;
 	ScenarioActive = false;
 	if (RestateMission().Presentation(scen) == true) {
-		ThemeType theme = Theme.What_Is_Playing();
-		Theme.Stop();
+		/*
+		**	The briefing movie has its own sound, so the music is held silent for it and then
+		**	carries on from the very spot it was left, not from the top of the track.
+		*/
+		Theme.Suspend(true);
 		Play_Movie(scen->BriefMovie, THEME_NONE, 1, 1);
-		Theme.Play_Song(theme);
+		Theme.Resume(true);
 	}
 	ScenarioActive = save_started;
 	Keyboard->Clear();

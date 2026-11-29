@@ -13,17 +13,27 @@
 
 #include "always.h"
 
+#include <atomic>
+#include <mutex>
+#include <thread>
+
 #include "dsaudio.h"
 
+#include "audiotick.h"
 #include "ccfile.h"
 #include "data.h"
 #include "dbgprint.h"
 #include "globals.h" // for GameInFocus
+#include "ion.h"
+#include "ionradio.h"
+#include "goptions.h"
 #include "language/language.h"
 #include "soscomp.h"
 #include "winfix.h"
 
 #include <algorithm>
+#include <new>
+#include <string.h>
 #include <math.h> // for log10f
 
 
@@ -36,8 +46,9 @@
 
 /*
 **	This is the number of times per sec that the maintenance callback gets called.
+**	100 Hz (10 ms) matches TIMER_TARGET_RESOLUTION for silk-smooth volume fades and buffer servicing.
 */
-#define MAINTENANCE_RATE                        40	//30 times per sec plus a safety margin
+#define MAINTENANCE_RATE                        100	//100 times per sec (10 ms tick)
 
 /*
 **	Size of the temporary buffer in XMS/EMS that direct file
@@ -122,16 +133,124 @@ DSAudio Audio;
  *=============================================================================================*/
 int Convert_HMI_To_Direct_Sound_Volume(int volume)
 {
-	if (volume == 0) return(DSBVOLUME_MIN);
-	if (volume == 255) return(DSBVOLUME_MAX);
+	if (volume <= 0) return(DSBVOLUME_MIN);
+	if (volume >= 255) return(DSBVOLUME_MAX);
 
 	float vol = (float)volume;
-	float retval = float(log10f(vol / 255) * ((-DSBVOLUME_MIN) / 300.0)) * 100;
+	float retval = float(log10f(vol / 255.0f) * ((-DSBVOLUME_MIN) / 300.0f)) * 100.0f;
 
-	if ( retval < DSBVOLUME_MIN) {
+	if (retval < DSBVOLUME_MIN) {
 		retval = DSBVOLUME_MIN;
 	}
+	if (retval > DSBVOLUME_MAX) {
+		retval = DSBVOLUME_MAX;
+	}
 	return((int)retval);
+}
+
+
+/// <summary>
+/// Converts a 15-bit internal sample volume (0..32640) and 8-bit master volume (0..255)
+/// directly to DirectSound attenuation (-10000..0 hundredths of a dB) without 8-bit quantization.
+/// </summary>
+static int Convert_Internal_To_Direct_Sound_Volume(int internal_vol, float master_vol)
+{
+	if (internal_vol <= 0 || master_vol <= 0) return(DSBVOLUME_MIN);
+
+	float norm = ((float)internal_vol / 32640.0f) * (master_vol / 255.0f);
+	if (norm <= 0.00003f) return(DSBVOLUME_MIN);
+	if (norm >= 1.0f) return(DSBVOLUME_MAX);
+
+	float retval = log10f(norm) * (((float)(-DSBVOLUME_MIN)) / 3.0f);
+	if (retval < (float)DSBVOLUME_MIN) {
+		retval = (float)DSBVOLUME_MIN;
+	}
+	if (retval > (float)DSBVOLUME_MAX) {
+		retval = (float)DSBVOLUME_MAX;
+	}
+	return((int)retval);
+}
+
+
+/// <summary>
+/// Brings the last couple of milliseconds of a decoded sample down to silence.
+/// Many of the short effects end on a non-zero value (the credit down tick ends at 7% of full
+/// scale), and the step to the zeros that follow is heard as a click.
+/// </summary>
+/// <param name="pcm">The start of the decoded sample data.</param>
+/// <param name="bytes">How many bytes of sample data were decoded.</param>
+/// <param name="is_16bit">True for signed 16 bit data, false for unsigned 8 bit data.</param>
+/// <param name="channels">The number of interleaved channels.</param>
+/// <param name="rate">The sample rate in frames per second.</param>
+static void Fade_Sample_Tail(void * pcm, int bytes, bool is_16bit, int channels, int rate)
+{
+	int const frame_bytes = (is_16bit ? 2 : 1) * channels;
+	int const frames = bytes / frame_bytes;
+	int ramp = std::min(rate * 5 / 2000, frames / 4);
+	if (ramp < 2) return;
+
+	char * tail = (char *)pcm + (frames - ramp) * frame_bytes;
+	for (int i = 0; i < ramp; i++) {
+		int const gain = ramp - i;
+		for (int c = 0; c < channels; c++) {
+			if (is_16bit) {
+				short * s = (short *)tail + i * channels + c;
+				*s = (short)((*s * gain) / (ramp + 1));
+			} else {
+				unsigned char * s = (unsigned char *)tail + i * channels + c;
+				*s = (unsigned char)(128 + ((*s - 128) * gain) / (ramp + 1));
+			}
+		}
+	}
+}
+
+
+// Ion storm radio interference (ionradio.h): unit voice responses, EVA and the music. Every other sound stays clean.
+static IonRadioState _RadioState[MAX_SFX];
+static bool _RadioVoice[MAX_SFX];
+static bool _Announcement[MAX_SFX];
+static thread_local bool _RadioNext = false;
+
+
+static void Radio_Process_Block(int track, bool speech, bool music, void * pcm, int bytes, bool is_16bit, int channels, int rate)
+{
+	if (!is_16bit || pcm == NULL || bytes <= 0 || rate <= 0 || track < 0 || track >= MAX_SFX) {
+		return;
+	}
+	IonRadioBusType bus = ION_RADIO_VOICE;
+	if (music) {
+		bus = ION_RADIO_MUSIC;
+	} else if (speech) {
+		bus = ION_RADIO_EVA;
+	} else if (!_RadioVoice[track]) {
+		return;
+	}
+	float intensity = 0.0f;
+	float crackle = 0.0f;
+	Ion_Radio_Game_Level(intensity, crackle);
+	channels = std::clamp(channels, 1, 2);
+	short * samples = static_cast<short *>(pcm);
+	int const frames = bytes / (2 * channels);
+	if (!(crackle > 0.0f)) {
+		Ion_Radio_Process(_RadioState[track], bus, samples, frames, channels, rate, intensity, crackle);
+		return;
+	}
+	// A block can hold a whole line, so the crackle dies away along it instead of holding its first level.
+	int const slice = std::max(rate / 50, 1);
+	for (int at = 0; at < frames; at += slice) {
+		float const now = Ion_Radio_Crackle_After(crackle, intensity, static_cast<int>(static_cast<long long>(at) * 1000 / rate));
+		Ion_Radio_Process(_RadioState[track], bus, samples + at * channels, std::min(slice, frames - at), channels, rate, intensity, now);
+	}
+}
+
+
+/// <summary>
+/// Marks the next sample this thread starts as a radio voice (a unit's spoken response), which an
+/// ion storm breaks up. The mark is used or cleared by the next start.
+/// </summary>
+void DSAudio::Mark_Next_Radio(bool radio)
+{
+	_RadioNext = radio;
 }
 
 
@@ -212,7 +331,7 @@ DSAudio::~DSAudio(void)
 	LOCK_ALL_MUTEX();
 
 	if (FileStreamBuffer != NULL) {
-		delete FileStreamBuffer;
+		delete [] (char *)FileStreamBuffer;
 		FileStreamBuffer = NULL;
 	}
 
@@ -316,13 +435,21 @@ bool DSAudio::Init( HWND window , int bits_per_sample, bool stereo , int rate )
 		BufferDesc.dwFlags=DSBCAPS_PRIMARYBUFFER | DSBCAPS_CTRLVOLUME;
 
 		/*
-		**	Set up the primary buffer format
+		**	Set up the primary buffer format.
+		**	Promote the DirectSound hardware/software mixer primary buffer to at least
+		**	44,100 Hz, 16-bit Stereo even if legacy startup code requested 22,050 Hz Mono,
+		**	so stereo spatial panning, pitch-varied SFX, and 44.1/48 kHz WAV tracks mix at
+		**	full fidelity without 22 kHz Nyquist muffling or mono downmixing.
 		*/
+		int primary_rate = std::max(rate, 44100);
+		int primary_bits = std::max(bits_per_sample, 16);
+		unsigned short primary_channels = 2;
+
 		memset (&DsBuffFormat , 0 , sizeof(WAVEFORMATEX));
 		DsBuffFormat.wFormatTag		= WAVE_FORMAT_PCM;
-		DsBuffFormat.nChannels		= (unsigned short) (1 + stereo);
-		DsBuffFormat.nSamplesPerSec	= rate;
-		DsBuffFormat.wBitsPerSample	= (short) bits_per_sample;
+		DsBuffFormat.nChannels		= primary_channels;
+		DsBuffFormat.nSamplesPerSec	= primary_rate;
+		DsBuffFormat.wBitsPerSample	= (short) primary_bits;
 		DsBuffFormat.nBlockAlign	= (unsigned short)( (DsBuffFormat.wBitsPerSample/8) * DsBuffFormat.nChannels);
 		DsBuffFormat.nAvgBytesPerSec= DsBuffFormat.nSamplesPerSec * DsBuffFormat.nBlockAlign;
 		DsBuffFormat.cbSize = 0;
@@ -349,10 +476,10 @@ bool DSAudio::Init( HWND window , int bits_per_sample, bool stereo , int rate )
 			return(FALSE);
 		}
 
-		old_channels = DsBuffFormat.nChannels;
-		old_bits_per_sample = DsBuffFormat.wBitsPerSample;
-		old_block_align = DsBuffFormat.nBlockAlign;
-		old_bytes_per_sec = DsBuffFormat.nAvgBytesPerSec;
+		old_channels = (unsigned short)(1 + stereo);
+		old_bits_per_sample = (short)bits_per_sample;
+		old_block_align = (short)((old_bits_per_sample / 8) * old_channels);
+		old_bytes_per_sec = rate * old_block_align;
 
 		/*
 		**	Set the format of the primary sound buffer
@@ -360,65 +487,70 @@ bool DSAudio::Init( HWND window , int bits_per_sample, bool stereo , int rate )
 		*/
 		if (!Set_Primary_Buffer_Format()){
 
-			DebugString("Failed to set primary buffer format\n");
+			DebugString("Failed to set 44.1kHz stereo primary buffer format, trying caller rate\n");
 
-			/*
-			**	If we failed to create a 16 bit primary buffer - try for an 8bit one
-			*/
-			if (DsBuffFormat.wBitsPerSample == 16 || stereo == true) {
-				/*
-				**	Save the old values
-				*/
-				//old_bits_per_sample	= DsBuffFormat.wBitsPerSample;
-				//old_block_align		= DsBuffFormat.nBlockAlign;
-				//old_bytes_per_sec		= DsBuffFormat.nAvgBytesPerSec;
+			DsBuffFormat.nSamplesPerSec = rate;
+			DsBuffFormat.nBlockAlign = (unsigned short)((DsBuffFormat.wBitsPerSample / 8) * DsBuffFormat.nChannels);
+			DsBuffFormat.nAvgBytesPerSec = DsBuffFormat.nSamplesPerSec * DsBuffFormat.nBlockAlign;
+			memcpy(PrimaryBufferDesc, &BufferDesc, sizeof(DSBUFFERDESC));
+			memcpy(PrimaryBuffFormat, &DsBuffFormat, sizeof(WAVEFORMATEX));
 
-				DebugString("Trying an 8 bit primary buffer format\n");
+			if (!Set_Primary_Buffer_Format()) {
+
+				DebugString("Failed to set primary buffer format\n");
 
 				/*
-				**	Set up the 8-bit ones
+				**	If we failed to create a 16 bit primary buffer - try for an 8bit one
 				*/
-				DsBuffFormat.wBitsPerSample	= 8;
-				DsBuffFormat.nBlockAlign	= (unsigned short)( (DsBuffFormat.wBitsPerSample/8) * DsBuffFormat.nChannels);
-				DsBuffFormat.nAvgBytesPerSec= DsBuffFormat.nSamplesPerSec * DsBuffFormat.nBlockAlign;
+				if (DsBuffFormat.wBitsPerSample == 16 || DsBuffFormat.nChannels == 2) {
+					DebugString("Trying an 8 bit primary buffer format\n");
 
-				/*
-				**	Make a copy of the primary buffer description so we can reset its format later
-				*/
-				memcpy (PrimaryBufferDesc , &BufferDesc , sizeof(DSBUFFERDESC));
-				memcpy (PrimaryBuffFormat , &DsBuffFormat , sizeof(WAVEFORMATEX));
+					/*
+					**	Set up the 8-bit ones
+					*/
+					DsBuffFormat.wBitsPerSample	= 8;
+					DsBuffFormat.nBlockAlign	= (unsigned short)( (DsBuffFormat.wBitsPerSample/8) * DsBuffFormat.nChannels);
+					DsBuffFormat.nAvgBytesPerSec= DsBuffFormat.nSamplesPerSec * DsBuffFormat.nBlockAlign;
 
-				if (!Set_Primary_Buffer_Format()){
+					/*
+					**	Make a copy of the primary buffer description so we can reset its format later
+					*/
+					memcpy (PrimaryBufferDesc , &BufferDesc , sizeof(DSBUFFERDESC));
+					memcpy (PrimaryBuffFormat , &DsBuffFormat , sizeof(WAVEFORMATEX));
 
-					DebugString("Failed to set primary buffer format\n");
+					if (!Set_Primary_Buffer_Format()){
 
-					if (stereo == true) {
+						DebugString("Failed to set primary buffer format\n");
 
-						DebugString("Trying a mono primary buffer format\n");
+						if (DsBuffFormat.nChannels == 2) {
 
-						DsBuffFormat.nBlockAlign = (DsBuffFormat.wBitsPerSample / 8);
-						DsBuffFormat.nAvgBytesPerSec = DsBuffFormat.nSamplesPerSec * DsBuffFormat.nBlockAlign;
-						DsBuffFormat.nChannels = 1;
+							DebugString("Trying a mono primary buffer format\n");
 
-						*PrimaryBufferDesc = BufferDesc;
-						*PrimaryBuffFormat = DsBuffFormat;
-					}
+							DsBuffFormat.nBlockAlign = (DsBuffFormat.wBitsPerSample / 8);
+							DsBuffFormat.nAvgBytesPerSec = DsBuffFormat.nSamplesPerSec * DsBuffFormat.nBlockAlign;
+							DsBuffFormat.nChannels = 1;
 
-					if (!Set_Primary_Buffer_Format()) {
-						DebugString("Failed to set any primary buffer format. Disabling audio.\n");
-						PrimaryBufferPtr->Release();
-						PrimaryBufferPtr = NULL;
-						SoundObject->Release();
-						SoundObject = NULL;
-						Print_Sound_Error(Fetch_String(TXT_DSOUND_INCOMPAT), window);
-						UNLOCK_GLOBAL_MUTEX();
-						return(false);
+							*PrimaryBufferDesc = BufferDesc;
+							*PrimaryBuffFormat = DsBuffFormat;
+						}
+
+						if (!Set_Primary_Buffer_Format()) {
+							DebugString("Failed to set any primary buffer format. Disabling audio.\n");
+							PrimaryBufferPtr->Release();
+							PrimaryBufferPtr = NULL;
+							SoundObject->Release();
+							SoundObject = NULL;
+							Print_Sound_Error(Fetch_String(TXT_DSOUND_INCOMPAT), window);
+							UNLOCK_GLOBAL_MUTEX();
+							return(false);
+						}
 					}
 				}
 			}
 		}
 
-		DsBuffFormat.nChannels = old_channels;
+		DsBuffFormat.nSamplesPerSec = rate;
+		DsBuffFormat.nChannels = (WORD)old_channels;
 		DsBuffFormat.wBitsPerSample = old_bits_per_sample;
 		DsBuffFormat.nBlockAlign = old_block_align;
 		DsBuffFormat.nAvgBytesPerSec = old_bytes_per_sec;
@@ -467,7 +599,7 @@ bool DSAudio::Init( HWND window , int bits_per_sample, bool stereo , int rate )
 		/*
 		**	Define the format for the secondary sound buffers
 		*/
-		BufferDesc.dwFlags=DSBCAPS_CTRLVOLUME;
+		BufferDesc.dwFlags = DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLPAN | DSBCAPS_CTRLFREQUENCY;
 		BufferDesc.dwBufferBytes=SECONDARY_BUFFER_SIZE;
 		BufferDesc.lpwfxFormat = (LPWAVEFORMATEX) &DsBuffFormat;
 
@@ -483,13 +615,18 @@ bool DSAudio::Init( HWND window , int bits_per_sample, bool stereo , int rate )
 		*/
 		for (index = 0; index < MAX_SFX; index++) {
 			SampleTrackerType *st = &SampleTracker[index];
-			SoundObject->CreateSoundBuffer (&BufferDesc , &st->PlayBuffer , NULL);
+			if (SoundObject->CreateSoundBuffer (&BufferDesc , &st->PlayBuffer , NULL) != DS_OK) {
+				BufferDesc.dwFlags = DSBCAPS_CTRLVOLUME;
+				SoundObject->CreateSoundBuffer (&BufferDesc , &st->PlayBuffer , NULL);
+				BufferDesc.dwFlags = DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLPAN | DSBCAPS_CTRLFREQUENCY;
+			}
 			st->PlaybackRate	= rate;
 			st->Stereo			= (stereo) ? AUD_FLAG_STEREO : 0;
 			st->BitSize 		= (bits_per_sample == 16) ? AUD_FLAG_16BIT : 0;
 			st->FileHandle 	= NULL;
 			st->QueueBuffer 	= NULL;
 			st->FileBuffer	 = NULL;
+			st->WavBytesRemaining = -1;
 		}
 
 		UNLOCK_GLOBAL_MUTEX();
@@ -550,7 +687,7 @@ void DSAudio::End(void)
 				SampleTracker[index].PlayBuffer = NULL;
 			}
 			if (SampleTracker[index].FileBuffer != NULL && SampleTracker[index].FileBuffer != FileStreamBuffer) {
-				delete SampleTracker[index].FileBuffer;
+				delete [] (char *)SampleTracker[index].FileBuffer;
 			}
 			SampleTracker[index].FileBuffer = NULL;
 
@@ -583,7 +720,7 @@ void DSAudio::End(void)
 	}
 
 	if (FileStreamBuffer != NULL) {
-		delete FileStreamBuffer;
+		delete [] (char *)FileStreamBuffer;
 		FileStreamBuffer = NULL;
 	}
 
@@ -648,13 +785,17 @@ void DSAudio::Stop_Sample(int handle)
 
 			if (st->FileBuffer != NULL) {
 				if (st->FileBuffer != FileStreamBuffer) {
-					delete st->FileBuffer;
+					delete [] (char *)st->FileBuffer;
 				} else {
 					IsStreamBufferClaimed = false;
 				}
 				st->FileBuffer = NULL;
 			}
 			st->Loading = false;
+			st->Reducer = 0;
+			st->Increaser = 0;
+			st->TargetVolume = 0;
+			st->WavBytesRemaining = -1;
 			st->Priority = 0;
 			st->FilePending = 0;
 			st->FilePendingSize = 0;
@@ -663,6 +804,27 @@ void DSAudio::Stop_Sample(int handle)
 		}
 		//LeaveCriticalSection (&GlobalAudioCriticalSection);
 		UNLOCK_SECONDARY_MUTEX(handle);
+	}
+}
+
+
+void DSAudio::Stop_Effects(void)
+{
+	if (SoundObject == NULL || AudioDone) return;
+
+	for (int id = 0; id < MAX_SFX; id++) {
+		SampleTrackerType * st = &SampleTracker[id];
+		bool stop = false;
+
+		LOCK_SECONDARY_MUTEX(id);
+		if ((st->Active || st->Loading) && st->IsScore != TRUE) {
+			stop = true;
+		}
+		UNLOCK_SECONDARY_MUTEX(id);
+
+		if (stop) {
+			Stop_Sample(id);
+		}
 	}
 }
 
@@ -859,6 +1021,7 @@ int DSAudio::Get_Free_Sample_Handle(int priority)
 	}
 
 	st->IsScore = FALSE;
+	_Announcement[id] = false;
 
 	UNLOCK_SECONDARY_MUTEX(id);
 
@@ -877,9 +1040,9 @@ int DSAudio::Get_Free_Sample_Handle(int priority)
 /// <param name="volume">The volume to play at, in the range 0 to 255.</param>
 /// <returns>Returns with the handle the sample is playing on, or -1 if it could not be
 /// played.</returns>
-int DSAudio::Play_Sample(void const *sample, int priority, int volume)
+int DSAudio::Play_Sample(void const *sample, int priority, int volume, int pan, int freq_scale_permille)
 {
-	return(Play_Sample_Handle(sample, priority, volume, Get_Free_Sample_Handle(priority)));
+	return(Play_Sample_Handle(sample, priority, volume, Get_Free_Sample_Handle(priority), pan, freq_scale_permille));
 }
 
 
@@ -902,7 +1065,7 @@ int DSAudio::Play_Sample(void const *sample, int priority, int volume)
  *   04/22/1994 JLB : Multiple sample playback rates.                                          *
  *   11/02/1995 ST  : Windows Direct Sound support                                             *
  *=============================================================================================*/
-int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, int id)
+int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, int id, int pan, int freq_scale_permille)
 {
 	AUDHeaderType                   RawHeader;
 	SampleTrackerType               *st=NULL;       // Working pointer to sample tracker structure.
@@ -934,10 +1097,9 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 
 	bool reuse_buffer = false;
 	st = &SampleTracker[id];
+	bool preserve_stream_fade = (st->IsScore == TRUE) && (st->Increaser > 0 || st->Reducer > 0);
 
-	if (st->Original == sample && st->OneShot && st->PlayBuffer != NULL) {
-		reuse_buffer = true;
-	}
+	// Never replay the cached PCM: callers such as the EVA staging buffer reuse one pointer for different samples.
 
 	/*
 	**	Fetch the control bytes from the start of the sample data.
@@ -956,11 +1118,18 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 	*/
 	st->Compression 			= (SCompressType) ((unsigned char)RawHeader.Compression);
 	st->Original            = sample;
+	_RadioVoice[id] = _RadioNext;
+	_RadioNext = false;
+	_RadioState[id].Reset(Ion_Radio_Seed(static_cast<uint32_t>(id)));
 //	st->OriginalSize        = RawHeader.Size + sizeof(RawHeader);
 	st->Priority            = (short)priority;
 //	st->DontTouch           = TRUE;
 	st->Odd						= 0;
-	st->Reducer             = 0;
+	if (!preserve_stream_fade) {
+		st->Reducer          = 0;
+		st->Increaser        = 0;
+		st->TargetVolume     = 0;
+	}
 //	st->Restart             = FALSE;
 	st->QueueBuffer 			= NULL;
 	st->QueueSize           = NULL;
@@ -1038,7 +1207,7 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 
 		memset(&BufferDesc, 0, sizeof(BufferDesc));
 		BufferDesc.dwSize = sizeof(BufferDesc);
-		BufferDesc.dwFlags = DSBCAPS_CTRLVOLUME;
+		BufferDesc.dwFlags = DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLPAN | DSBCAPS_CTRLFREQUENCY;
 		BufferDesc.dwBufferBytes = SECONDARY_BUFFER_SIZE;
 		BufferDesc.lpwfxFormat = &format;
 
@@ -1047,6 +1216,10 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 		*/
 		do {
 			return_code= SoundObject->CreateSoundBuffer (&BufferDesc , &st->PlayBuffer , NULL);
+			if (return_code != DS_OK && return_code != DSERR_BUFFERLOST && BufferDesc.dwFlags != DSBCAPS_CTRLVOLUME) {
+				BufferDesc.dwFlags = DSBCAPS_CTRLVOLUME;
+				return_code = SoundObject->CreateSoundBuffer(&BufferDesc, &st->PlayBuffer, NULL);
+			}
 			if (return_code==DSERR_BUFFERLOST){
 				if (!Attempt_Audio_Restore(st->PlayBuffer)) {
 					UNLOCK_SECONDARY_MUTEX(id);
@@ -1073,7 +1246,7 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 			}
 			if (st->FileBuffer != NULL) {
 				if (st->FileBuffer != FileStreamBuffer) {
-					delete st->FileBuffer;
+					delete [] (char *)st->FileBuffer;
 				} else {
 					IsStreamBufferClaimed = false;
 				}
@@ -1081,6 +1254,10 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 			}
 
 			st->Loading = false;
+			st->Reducer = 0;
+			st->Increaser = 0;
+			st->TargetVolume = 0;
+			st->WavBytesRemaining = -1;
 			st->Priority = 0;
 			st->FilePending = 0;
 			st->FilePendingSize = 0;
@@ -1157,24 +1334,48 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 		return(-1);
 	}
 
+	bool const is_16bit = (RawHeader.Flags & AUD_FLAG_16BIT) != 0;
+	int const channels = (RawHeader.Flags & AUD_FLAG_STEREO) ? 2 : 1;
+	bool const whole_sample = RawHeader.UncompSize < SECONDARY_BUFFER_SIZE * 3 / 4;
 	int size = SECONDARY_BUFFER_SIZE * 1 / 4;
-	if (RawHeader.UncompSize < SECONDARY_BUFFER_SIZE * 3 / 4) {
+	if (whole_sample) {
 		size = RawHeader.UncompSize;
 	}
+
+	// Streams keep their quarter-buffer write positions, so only a sample held whole in memory gets the lead-in.
+	int lead = 0;
+	if (whole_sample && st->FileHandle == NULL && st->Callback == NULL && !preserve_stream_fade) {
+		lead = AudioTick::Lead_In_Bytes(RawHeader.Rate, (is_16bit ? 2 : 1) * channels);
+		memset(play_buffer_ptr, AudioTick::Silence_Byte(is_16bit), lead);
+	}
+	char * const sample_start = (char *)play_buffer_ptr + lead;
 
 	//
 	// Decompress the sample into the direct sound buffer
 	//
-	st->DestPtr=(void*)Sample_Copy ( 	st,
+	int const decoded = Sample_Copy ( 	st,
 								&st->Source,
 								&st->Remainder,
 								&st->QueueBuffer,
 								&st->QueueSize,
-								play_buffer_ptr,
+								sample_start,
 								size,
 								st->Compression);
+	st->DestPtr = (void *)(intptr_t)(lead + decoded);
+	Radio_Process_Block(int(st - SampleTracker), st->Original != NULL && st->Original == SpeechBuffer[0], st->IsScore != 0, sample_start,
+		decoded, is_16bit, channels, RawHeader.Rate);
 
-	if ( (int)st->Remainder > 0 ){
+	bool is_streaming = (st->FileHandle != NULL || st->Callback != NULL);
+	bool file_eof = false;
+	if (st->FileHandle != NULL) {
+		if (st->WavBytesRemaining >= 0) {
+			file_eof = (st->WavBytesRemaining == 0 && st->FilePending == 0);
+		} else {
+			file_eof = (!st->FileHandle->Is_Open() || (st->FileHandle->Seek(0, SEEK_CUR) >= st->FileHandle->Size() && st->FilePending == 0));
+		}
+	}
+
+	if ( (int)st->Remainder > 0 || (is_streaming && !file_eof) ){
 
 		// Must be more data to copy so we dont need to zero the buffer
 		st->MoreSource=TRUE;
@@ -1189,11 +1390,8 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 		st->OneShot=TRUE;
 		st->Service=TRUE;				//We still need to service it so that we can stop it when
 											// it plays past the end of the sample data
-		int left = SECONDARY_BUFFER_SIZE - size;
-		if (SECONDARY_BUFFER_SIZE - size > SECONDARY_BUFFER_SIZE/4) {
-			left = SECONDARY_BUFFER_SIZE/4;
-		}
-		memset ( (char*)( (unsigned)play_buffer_ptr + (unsigned)st->DestPtr ), 0 , left);
+		Fade_Sample_Tail(sample_start, decoded, is_16bit, channels, RawHeader.Rate);
+		memset(sample_start + decoded, AudioTick::Silence_Byte(is_16bit), AudioTick::Tail_Fill_Bytes(SECONDARY_BUFFER_SIZE, lead, decoded));
 	}
 
 	st->PlayBuffer->Unlock(	play_buffer_ptr,
@@ -1204,12 +1402,27 @@ int DSAudio::Play_Sample_Handle(void const *sample, int priority, int volume, in
 
 	/*
 	**
-	**	Set the volume of the sample.
+	**	Set the volume, stereo pan, and playback pitch of the sample.
 	**
 	*/
-	st->PlayBuffer->SetVolume ( Convert_HMI_To_Direct_Sound_Volume( ( SoundVolume*volume)/255) );
-	st->StartVolume = volume;
-	st->Volume = volume << 7;
+	volume = std::clamp(volume, 0, 255);
+	if (!preserve_stream_fade) {
+		st->StartVolume = volume;
+		st->Volume = volume << 7;
+	}
+	st->PlayBuffer->SetVolume(Convert_Internal_To_Direct_Sound_Volume(st->Volume, Master_Of(*st)));
+
+	int ds_pan = std::clamp(pan, (int)DSBPAN_LEFT, (int)DSBPAN_RIGHT);
+	st->PlayBuffer->SetPan(ds_pan);
+
+	if (st->PlaybackRate > 0) {
+		DWORD target_freq = (DWORD)st->PlaybackRate;
+		if (!st->IsScore && freq_scale_permille != 1000 && freq_scale_permille > 0) {
+			__int64 scaled = ((__int64)st->PlaybackRate * freq_scale_permille) / 1000;
+			target_freq = (DWORD)std::clamp((int)scaled, (int)DSBFREQUENCY_MIN, (int)DSBFREQUENCY_MAX);
+		}
+		st->PlayBuffer->SetFrequency(target_freq);
+	}
 
 	/*
 	**	Make sure the primary sound buffer is playing
@@ -1426,13 +1639,46 @@ void DSAudio::Unlock_Mutex(void)
  *    11/2/95 4:01PM ST : Created                                                              *
  *=============================================================================================*/
 
-void CALLBACK DSAudio::Sound_Timer_Callback ( UINT, UINT, DWORD, DWORD, DWORD )
+void CALLBACK DSAudio::Sound_Timer_Callback ( UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR )
 {
 	HANDLE mutex = Audio.TimerMutex;
 	if (WaitForSingleObject(mutex, 0) == 0) {
 		Audio.maintenance_callback();
 		mutex = Audio.TimerMutex;
 		ReleaseMutex(mutex);
+	}
+}
+
+
+/// <summary>
+/// Writes into a locked direct sound area, which comes in two pieces when it wraps past the
+/// end of the buffer. Nothing is written beyond either piece.
+/// </summary>
+/// <param name="data">The bytes to write, or NULL to write silence.</param>
+static void Locked_Write(void * first, DWORD firstlength, void * second, DWORD secondlength, DWORD offset, void const * data, DWORD length)
+{
+	char const * from = (char const *)data;
+	if (offset < firstlength && length > 0) {
+		DWORD count = (std::min)(length, firstlength - offset);
+		if (from != NULL) {
+			memcpy((char *)first + offset, from, count);
+			from += count;
+		} else {
+			memset((char *)first + offset, 0, count);
+		}
+		length -= count;
+		offset += count;
+	}
+	if (length > 0 && second != NULL && offset >= firstlength) {
+		DWORD start = offset - firstlength;
+		if (start < secondlength) {
+			DWORD count = (std::min)(length, secondlength - start);
+			if (from != NULL) {
+				memcpy((char *)second + start, from, count);
+			} else {
+				memset((char *)second + start, 0, count);
+			}
+		}
 	}
 }
 
@@ -1514,8 +1760,8 @@ void DSAudio::maintenance_callback(void)
 				 	*/
 					write_more = FALSE;
 
-					if ( play_cursor < (unsigned)st->DestPtr ){
-						if ( (unsigned)st->DestPtr - (unsigned)play_cursor <= SECONDARY_BUFFER_SIZE/4 ){
+					if ( play_cursor < (unsigned)(uintptr_t)st->DestPtr ){
+						if ( (unsigned)(uintptr_t)st->DestPtr - (unsigned)play_cursor <= SECONDARY_BUFFER_SIZE/4 ){
 							write_more=TRUE;
 						}
 					} else {
@@ -1535,7 +1781,7 @@ void DSAudio::maintenance_callback(void)
 						/*
 						**	Lock a 1/2 of the direct sound buffer so we can write to it
 						*/
-						if ( DS_OK== st->PlayBuffer->Lock (	(DWORD)st->DestPtr ,
+						if ( DS_OK== st->PlayBuffer->Lock (	(DWORD)(uintptr_t)st->DestPtr ,
 															(DWORD)SECONDARY_BUFFER_SIZE/2,
 															&play_buffer_ptr,
 															&lock_length1,
@@ -1543,44 +1789,57 @@ void DSAudio::maintenance_callback(void)
 															&lock_length2,
 															0 )){
 
+							/*
+							**	The quarter is built in a staging block and then copied into the locked area,
+							**	which wraps into a second piece at the end of the buffer. Writing the quarter
+							**	straight into the first piece ran off the end of the buffer whenever the write
+							**	position was not on a quarter, corrupting the heap behind it.
+							*/
+							static char _stage[SECONDARY_BUFFER_SIZE / 4];
+							int const quarter = SECONDARY_BUFFER_SIZE / 4;
+
 							bytes_copied = Sample_Copy(	st,
 														&st->Source,
 														&st->Remainder,
 														&st->QueueBuffer,
 														&st->QueueSize,
-														play_buffer_ptr,
-														SECONDARY_BUFFER_SIZE/4,
+														_stage,
+														quarter,
 														st->Compression);
 
-							if ( bytes_copied != (SECONDARY_BUFFER_SIZE/4) ){
+							bool ended = false;
+							if ( bytes_copied != quarter ){
 								/*
-								**	We must have reached the end of the sample
+								**	We must have reached the end of the sample (unless file stream is still open)
 								*/
-								st->MoreSource=FALSE;
-								memset (((char*)play_buffer_ptr)+bytes_copied ,
-										0 ,
-										(SECONDARY_BUFFER_SIZE/4)-bytes_copied);
-
-								/*
-								**	Clear out an extra area in the buffer ahead of the play cursor
-								**	to give us a quiet period of grace in which to stop the buffer playing
-								*/
-								if ( (unsigned)st->DestPtr == SECONDARY_BUFFER_SIZE*3/4 ){
-									if ( dummy_buffer_ptr && lock_length2 ){
-										memset (dummy_buffer_ptr , 0 , lock_length2);
-									}
-								} else {
-									memset ((char*)play_buffer_ptr+SECONDARY_BUFFER_SIZE/4 , 0 , SECONDARY_BUFFER_SIZE/4);
+								if (st->FileHandle == NULL) {
+									st->MoreSource=FALSE;
+									ended = true;
+									Fade_Sample_Tail(_stage, bytes_copied, (st->BitSize & AUD_FLAG_16BIT) != 0, (st->Stereo & AUD_FLAG_STEREO) ? 2 : 1, st->PlaybackRate);
 								}
+								memset (_stage + bytes_copied, 0, quarter - bytes_copied);
+							}
+							Radio_Process_Block(int(st - SampleTracker), st->Original != NULL && st->Original == SpeechBuffer[0], st->IsScore != 0, _stage,
+								bytes_copied, (st->BitSize & AUD_FLAG_16BIT) != 0, (st->Stereo & AUD_FLAG_STEREO) ? 2 : 1, st->PlaybackRate);
+
+							Locked_Write(play_buffer_ptr, lock_length1, dummy_buffer_ptr, lock_length2, 0, _stage, quarter);
+
+							/*
+							**	Clear out an extra area in the buffer ahead of the play cursor
+							**	to give us a quiet period of grace in which to stop the buffer playing
+							*/
+							if (ended) {
+								Locked_Write(play_buffer_ptr, lock_length1, dummy_buffer_ptr, lock_length2, quarter, NULL, quarter);
 							}
 
 							/*
-							**	Update our pointer into the direct sound buffer
-							**
+							**	Update our pointer into the direct sound buffer. A stream that is still being
+							**	read but fell behind plays the gap as silence, so the write position stays on
+							**	a quarter; only a sample that has truly ended stops at its last byte.
 							*/
-							st->DestPtr = Audio_Add_Long_To_Pointer (st->DestPtr,bytes_copied);
+							st->DestPtr = Audio_Add_Long_To_Pointer (st->DestPtr, ended ? bytes_copied : quarter);
 
-							if ( (unsigned)st->DestPtr >= (unsigned)SECONDARY_BUFFER_SIZE ){
+							if ( (unsigned)(uintptr_t)st->DestPtr >= (unsigned)SECONDARY_BUFFER_SIZE ){
 								st->DestPtr = Audio_Add_Long_To_Pointer (st->DestPtr,(int)-SECONDARY_BUFFER_SIZE);
 							}
 
@@ -1602,11 +1861,17 @@ void DSAudio::maintenance_callback(void)
 					**	no more source to write - check if the buffer play
 					**	has overrun the end of the sample and stop it if it has
 					*/
-					if ( ( (play_cursor >= (unsigned)st->DestPtr) && ( ((unsigned)play_cursor - (unsigned)st->DestPtr) <SECONDARY_BUFFER_SIZE/4) ) ||
-						(!st->OneShot &&( (play_cursor < (unsigned)st->DestPtr) && ( ((unsigned)st->DestPtr - (unsigned)play_cursor) >(SECONDARY_BUFFER_SIZE*3/4) ) ))	 ){
-							//st->PlayBuffer->Stop();
-							st->Service = FALSE;
-							Stop_Sample( index );
+					if ( ( (play_cursor >= (unsigned)(uintptr_t)st->DestPtr) && ( ((unsigned)play_cursor - (unsigned)(uintptr_t)st->DestPtr) <SECONDARY_BUFFER_SIZE/4) ) ||
+						(!st->OneShot &&( (play_cursor < (unsigned)(uintptr_t)st->DestPtr) && ( ((unsigned)(uintptr_t)st->DestPtr - (unsigned)play_cursor) >(SECONDARY_BUFFER_SIZE*3/4) ) ))	 ){
+							// In maintenance_callback, do not stop or destroy active streaming channels whose file is still open and playing
+							if (st->FileHandle != NULL) {
+								st->MoreSource = TRUE;
+								st->OneShot = FALSE;
+								st->Service = TRUE;
+							} else {
+								st->Service = FALSE;
+								Stop_Sample( index );
+							}
 					}
 				}					//more_source
 
@@ -1629,8 +1894,8 @@ void DSAudio::maintenance_callback(void)
 
 
 			/*
-			**	If there are any samples that require fading, then do so at this
-			**	time.
+			**	If there are any samples that require fading out or fading in,
+			**	update their volume smoothly at full 15-bit precision on the 10ms timer.
 			*/
 			if (st->Active && st->Reducer > 0 && st->Volume > 0) {
 				if (st->Reducer >= st->Volume) {
@@ -1638,7 +1903,15 @@ void DSAudio::maintenance_callback(void)
 				} else {
 					st->Volume -= st->Reducer;
 				}
-				st->PlayBuffer->SetVolume ( Convert_HMI_To_Direct_Sound_Volume( ( SoundVolume*(st->Volume >>7))/255) );
+				st->PlayBuffer->SetVolume(Convert_Internal_To_Direct_Sound_Volume(st->Volume, Master_Of(*st)));
+			} else if (st->Active && st->Increaser > 0) {
+				if (st->Volume + st->Increaser >= st->TargetVolume) {
+					st->Volume = st->TargetVolume;
+					st->Increaser = 0;
+				} else {
+					st->Volume += st->Increaser;
+				}
+				st->PlayBuffer->SetVolume(Convert_Internal_To_Direct_Sound_Volume(st->Volume, Master_Of(*st)));
 			}
 		}
 		UNLOCK_SECONDARY_MUTEX(index);
@@ -1676,9 +1949,14 @@ int DSAudio::Stream_Sample_Vol(void *buffer, int size, bool (*callback)(short id
 	 	*/
 	 	header = (AUDHeaderType *)buffer;
 	 	oldsize = header->Size;
+		int olduncomp = header->UncompSize;
 	 	header->Size = size-sizeof(*header);
+		if (oldsize > header->Size && header->UncompSize < SECONDARY_BUFFER_SIZE) {
+			header->UncompSize = SECONDARY_BUFFER_SIZE;
+		}
 	 	playid = Play_Sample_Handle(buffer, 0xFF, volume, handle);
 	 	header->Size = oldsize;
+		header->UncompSize = olduncomp;
 
 	 	/*
 	 	**	If the sample actually started playing, then flag this
@@ -1690,6 +1968,11 @@ int DSAudio::Stream_Sample_Vol(void *buffer, int size, bool (*callback)(short id
 
 	 		SampleTracker[playid].Callback = callback;
 	 		SampleTracker[playid].Odd = 0;
+			if (SampleTracker[playid].FileHandle != NULL || SampleTracker[playid].Callback != NULL) {
+				SampleTracker[playid].MoreSource = TRUE;
+				SampleTracker[playid].OneShot = FALSE;
+				SampleTracker[playid].Service = TRUE;
+			}
 
 			UNLOCK_STREAMING_SECONDARY_MUTEX(playid);
 		}
@@ -1748,12 +2031,19 @@ void DSAudio::File_Stream_Preload(int handle)
 	int index = st->FilePending;
 	if (st->FileHandle != NULL) {
 		for (index = st->FilePending; index < num; index++) {
-			int s = st->FileHandle->Read(Audio_Add_Long_To_Pointer(buffer, (int)index * (int)StreamBufferSize), StreamBufferSize);
+			if (st->WavBytesRemaining == 0) {
+				break;
+			}
+			int req = (st->WavBytesRemaining > 0) ? std::min<int>(StreamBufferSize, st->WavBytesRemaining) : StreamBufferSize;
+			int s = st->FileHandle->Read(Audio_Add_Long_To_Pointer(buffer, (int)index * (int)StreamBufferSize), req);
 			if (s > 0) {
+				if (st->WavBytesRemaining > 0) {
+					st->WavBytesRemaining -= s;
+				}
 		 		st->FilePendingSize = s;
 	  			st->FilePending++;
 			}
-			if (s < StreamBufferSize) break;
+			if (s < StreamBufferSize || st->WavBytesRemaining == 0) break;
 		}
 	}
 
@@ -1766,7 +2056,7 @@ void DSAudio::File_Stream_Preload(int handle)
 	**	we have now filled up as much of the Streaming Buffer as we need to, then now is
 	**	the time to kick off the sample.
 	*/
-	if (st->FilePendingSize < StreamBufferSize || index == maxnum) {
+	if (st->FilePendingSize < StreamBufferSize || st->WavBytesRemaining == 0 || index == maxnum) {
 
 		/*
 		**	Actually start the sample playing, and don't worry about the file callback
@@ -1790,25 +2080,36 @@ void DSAudio::File_Stream_Preload(int handle)
 		/*
 		**	If File pending is now a zero, then we only preloaded one block and there
 		**	is nothing more to play.  So clear the sample tracing structure of the
-		**	information it no longer needs.
+		**	information it no longer needs, provided EOF has actually been reached.
 		*/
-		if (!st->FilePending) {
+		bool reached_eof = false;
+		if (st->FileHandle != NULL) {
+			if (st->WavBytesRemaining >= 0) {
+				reached_eof = (st->WavBytesRemaining == 0);
+			} else {
+				reached_eof = (!st->FileHandle->Is_Open() || st->FileHandle->Seek(0, SEEK_CUR) >= st->FileHandle->Size());
+			}
+		}
+
+		if (!st->FilePending && reached_eof) {
 			st->Odd					= 0;
 			st->QueueBuffer		= 0;
 			st->QueueSize			= 0;
 			st->FilePendingSize	= 0;
 			st->Callback			= NULL;
-			/*
-			 */
-			st->FileHandle->Close();
-			delete st->FileHandle;
-			st->FileHandle = NULL;
+			if (st->FileHandle != NULL) {
+				st->FileHandle->Close();
+				delete st->FileHandle;
+				st->FileHandle = NULL;
+			}
 		} else {
 			/*
 			**	The QueueBuffer counts as an already played block so remove it from the total.
 			**	Note: We didn't remove it before because there might not have been one.
 			*/
-			st->FilePending--;
+			if (st->FilePending > 0) {
+				st->FilePending--;
+			}
 
 			/*
 			**	When we start loading we need to start past the first two blocks.  Why this
@@ -1820,7 +2121,7 @@ void DSAudio::File_Stream_Preload(int handle)
 			**	If the file pending size is less than the stream buffer, then the last block
 			**	we loaded was the last block period.  So close the file and reset the handle.
 			*/
-			if (st->FilePendingSize != StreamBufferSize && st->FileHandle) {
+			if (((st->FilePendingSize != StreamBufferSize && st->WavBytesRemaining < 0) || st->WavBytesRemaining == 0) && st->FileHandle) {
 				st->FileHandle->Close();
 				delete st->FileHandle;
 				st->FileHandle = NULL;
@@ -1836,6 +2137,12 @@ void DSAudio::File_Stream_Preload(int handle)
 			} else {
 				st->QueueSize = StreamBufferSize;
 			}
+		}
+
+		if (st->FileHandle != NULL || st->Callback != NULL) {
+			st->MoreSource = TRUE;
+			st->OneShot = FALSE;
+			st->Service = TRUE;
 		}
 	}
 	//LeaveCriticalSection(&GlobalAudioCriticalSection);
@@ -1862,7 +2169,100 @@ void DSAudio::File_Stream_Preload(int handle)
  * HISTORY:                                                                                    *
  *=============================================================================================*/
 
-int DSAudio::File_Stream_Sample_Vol(char const *filename, int volume, bool real_time_start)
+/// <summary>
+/// Parses a standard RIFF WAVE PCM file header if present, positioning the file stream
+/// at the beginning of the raw PCM payload and populating an equivalent AUDHeaderType.
+/// If the file is not a RIFF WAVE stream, rewinds to offset 0 and returns false.
+/// </summary>
+static bool Parse_WAV_Stream_Header(CCFileClass *fh, AUDHeaderType &out_header, int &out_data_bytes)
+{
+	unsigned char riff_hdr[12];
+	if (fh->Read(riff_hdr, 12) != 12) {
+		fh->Seek(0, SEEK_SET);
+		return(false);
+	}
+	if (memcmp(riff_hdr, "RIFF", 4) != 0 || memcmp(riff_hdr + 8, "WAVE", 4) != 0) {
+		fh->Seek(0, SEEK_SET);
+		return(false);
+	}
+
+	bool got_fmt = false;
+	unsigned short fmt_tag = 0;
+	unsigned short fmt_channels = 1;
+	unsigned int fmt_rate = 22050;
+	unsigned short fmt_bits = 16;
+
+	unsigned char chunk_hdr[8];
+	while (fh->Read(chunk_hdr, 8) == 8) {
+		unsigned int chunk_size = *(unsigned int *)(chunk_hdr + 4);
+		if (memcmp(chunk_hdr, "fmt ", 4) == 0) {
+			if (chunk_size < 16) {
+				fh->Seek(0, SEEK_SET);
+				return(false);
+			}
+			unsigned char fmt_buf[16];
+			if (fh->Read(fmt_buf, 16) != 16) {
+				fh->Seek(0, SEEK_SET);
+				return(false);
+			}
+			fmt_tag = *(unsigned short *)(fmt_buf + 0);
+			fmt_channels = *(unsigned short *)(fmt_buf + 2);
+			fmt_rate = *(unsigned int *)(fmt_buf + 4);
+			fmt_bits = *(unsigned short *)(fmt_buf + 14);
+			unsigned int extra = chunk_size - 16;
+			// WAVE_FORMAT_EXTENSIBLE: the real format tag is the first word of the sub-format GUID
+			// (cbSize 2, valid bits 2, channel mask 4, then the GUID).
+			if (fmt_tag == 0xFFFE && chunk_size >= 40) {
+				unsigned char ext_buf[24];
+				if (fh->Read(ext_buf, 24) == 24) {
+					fmt_tag = *(unsigned short *)(ext_buf + 8);
+					extra -= 24;
+				}
+			}
+			if (chunk_size & 1u) extra++;
+			if (extra > 0) {
+				fh->Seek((int)extra, SEEK_CUR);
+			}
+			got_fmt = true;
+		} else if (memcmp(chunk_hdr, "data", 4) == 0) {
+			if (!got_fmt || fmt_tag != WAVE_FORMAT_PCM || (fmt_channels != 1 && fmt_channels != 2) || (fmt_bits != 8 && fmt_bits != 16)) {
+				DebugString("DSAudio: unsupported WAV (tag %u, %u ch, %u bit, %u Hz)\n", (unsigned)fmt_tag, (unsigned)fmt_channels, (unsigned)fmt_bits, fmt_rate);
+				fh->Seek(0, SEEK_SET);
+				return(false);
+			}
+			// A streamed or truncated file may declare a bogus data size; never trust it past EOF.
+			int pos = fh->Seek(0, SEEK_CUR);
+			int remaining = fh->Size() - pos;
+			if (remaining < 0) remaining = 0;
+			if (chunk_size == 0 || chunk_size > (unsigned int)remaining) {
+				chunk_size = (unsigned int)remaining;
+			}
+			unsigned int block_align = (unsigned int)fmt_channels * (fmt_bits / 8u);
+			chunk_size -= chunk_size % block_align;
+			if (chunk_size == 0) {
+				fh->Seek(0, SEEK_SET);
+				return(false);
+			}
+			memset(&out_header, 0, sizeof(out_header));
+			out_header.Rate = (unsigned short)std::clamp((int)fmt_rate, 8000, 65535);
+			out_header.Size = (int)chunk_size;
+			out_header.UncompSize = (int)chunk_size;
+			out_header.Flags = ((fmt_channels == 2) ? AUD_FLAG_STEREO : 0) | ((fmt_bits == 16) ? AUD_FLAG_16BIT : 0);
+			out_header.Compression = SCOMP_NONE;
+			out_data_bytes = (int)chunk_size;
+			return(true);
+		} else {
+			unsigned int skip = (chunk_size + 1u) & ~1u;
+			fh->Seek((int)skip, SEEK_CUR);
+		}
+	}
+
+	fh->Seek(0, SEEK_SET);
+	return(false);
+}
+
+
+int DSAudio::File_Stream_Sample_Vol(char const *filename, int volume, bool real_time_start, float seek_fraction)
 {
 	SampleTrackerType       *st;
 	CCFileClass *fh;
@@ -1894,14 +2294,32 @@ int DSAudio::File_Stream_Sample_Vol(char const *filename, int volume, bool real_
 
 		void *buffer;
 
+		/*
+		**	Check the header first: a .WAV that we cannot play must be rejected here, never
+		**	streamed as if it were a raw AUD file (that would play noise).
+		*/
+		AUDHeaderType wav_header;
+		int wav_data_bytes = -1;
+		bool is_wav = Parse_WAV_Stream_Header(fh, wav_header, wav_data_bytes);
+		{
+			char const * ext = strrchr(filename, '.');
+			if (!is_wav && ext != NULL && stricmp(ext, ".WAV") == 0) {
+				DebugString("DSAudio[%d]: ***ERROR*** %s is not a playable PCM WAV\n", handle, filename);
+				fh->Close();
+				delete fh;
+				return(-1);
+			}
+		}
+
 		if (IsStreamBufferClaimed) {
-			buffer = new char[StreamBufferSize * STREAM_BUFFER_COUNT];
+			buffer = new (std::nothrow) char[StreamBufferSize * STREAM_BUFFER_COUNT];
 		} else {
 			buffer = FileStreamBuffer;
 			IsStreamBufferClaimed = 1;
 		}
 
 		if (buffer == NULL) {
+			fh->Close();
 			delete fh;
 			DebugString("DSAudio[%d]: ***ERROR*** Unable to obtain streaming buffer\n", handle);
 			return(-1);
@@ -1913,6 +2331,7 @@ int DSAudio::File_Stream_Sample_Vol(char const *filename, int volume, bool real_
 		**	Now lets get a pointer to the proper sample handler and start
 		**	our manipulations.
 		*/
+		volume = std::clamp(volume, 0, 255);
 		st							= &SampleTracker[handle];
 		st->IsScore				= TRUE;
 		st->FilePending		= 0;
@@ -1920,8 +2339,83 @@ int DSAudio::File_Stream_Sample_Vol(char const *filename, int volume, bool real_
 		st->Loading				= real_time_start;
 		st->StartVolume			= volume;
 		st->Volume				= volume << 7;
+		st->Reducer				= 0;
+		st->Increaser			= 0;
+		st->TargetVolume		= 0;
+		st->WavBytesRemaining	= -1;
 		st->FileHandle			= fh;
 		st->FileBuffer			= buffer;
+
+		if (is_wav) {
+			if (seek_fraction > 0.0f && wav_data_bytes > 0) {
+				float clamped = std::clamp(seek_fraction, 0.0f, 0.995f);
+				int block_align = ((wav_header.Flags & AUD_FLAG_STEREO) ? 2 : 1) * ((wav_header.Flags & AUD_FLAG_16BIT) ? 2 : 1);
+				int skip = (int)(((double)wav_data_bytes * (double)clamped) / block_align) * block_align;
+				if (skip > 0 && skip < wav_data_bytes) {
+					fh->Seek(skip, SEEK_CUR);
+					wav_data_bytes -= skip;
+					wav_header.Size = wav_data_bytes;
+					wav_header.UncompSize = wav_data_bytes;
+				}
+			}
+			memcpy(buffer, &wav_header, sizeof(AUDHeaderType));
+			int first_payload_max = StreamBufferSize - (int)sizeof(AUDHeaderType);
+			int to_read = std::min(first_payload_max, wav_data_bytes);
+			int got = (to_read > 0) ? fh->Read((char *)buffer + sizeof(AUDHeaderType), to_read) : 0;
+			if (got < 0) got = 0;
+			st->FilePending = 1;
+			st->FilePendingSize = (int)sizeof(AUDHeaderType) + got;
+			st->WavBytesRemaining = wav_data_bytes - got;
+		} else if (seek_fraction > 0.0f) {
+			AUDHeaderType aud_header;
+			if (fh->Read(&aud_header, sizeof(AUDHeaderType)) == sizeof(AUDHeaderType)) {
+				float clamped = std::clamp(seek_fraction, 0.0f, 0.995f);
+				if (aud_header.Compression == SCOMP_NONE && aud_header.Size > 0) {
+					int block_align = ((aud_header.Flags & AUD_FLAG_STEREO) ? 2 : 1) * ((aud_header.Flags & AUD_FLAG_16BIT) ? 2 : 1);
+					int skip = (int)(((double)aud_header.Size * (double)clamped) / block_align) * block_align;
+					if (skip > 0 && skip < aud_header.Size) {
+						fh->Seek(skip, SEEK_CUR);
+						aud_header.Size -= skip;
+						aud_header.UncompSize -= skip;
+					}
+				} else if (aud_header.Compression == SCOMP_SOS && aud_header.UncompSize > 0) {
+					int target_uncomp = (int)((double)aud_header.UncompSize * (double)clamped);
+					int skipped_uncomp = 0;
+					int skipped_comp = 0;
+					struct {
+						unsigned short fsize;
+						unsigned short dsize;
+						int magic;
+					} frame_hdr;
+					while (skipped_uncomp < target_uncomp && fh->Read(&frame_hdr, sizeof(frame_hdr)) == sizeof(frame_hdr)) {
+						if (frame_hdr.magic != MagicNumber || frame_hdr.fsize == 0) {
+							fh->Seek(-(int)sizeof(frame_hdr), SEEK_CUR);
+							break;
+						}
+						if (skipped_uncomp + frame_hdr.dsize > target_uncomp) {
+							fh->Seek(-(int)sizeof(frame_hdr), SEEK_CUR);
+							break;
+						}
+						fh->Seek(frame_hdr.fsize, SEEK_CUR);
+						skipped_uncomp += frame_hdr.dsize;
+						skipped_comp += (int)sizeof(frame_hdr) + (int)frame_hdr.fsize;
+					}
+					if (skipped_comp > 0 && skipped_comp < aud_header.Size) {
+						aud_header.Size -= skipped_comp;
+						aud_header.UncompSize -= skipped_uncomp;
+					}
+				}
+				memcpy(buffer, &aud_header, sizeof(AUDHeaderType));
+				int first_payload_max = StreamBufferSize - (int)sizeof(AUDHeaderType);
+				int got = (first_payload_max > 0) ? fh->Read((char *)buffer + sizeof(AUDHeaderType), first_payload_max) : 0;
+				if (got < 0) got = 0;
+				st->FilePending = 1;
+				st->FilePendingSize = (int)sizeof(AUDHeaderType) + got;
+			} else {
+				fh->Seek(0, SEEK_SET);
+			}
+		}
+
 		UNLOCK_STREAMING_SECONDARY_MUTEX(handle);
 
 		/*
@@ -1929,8 +2423,35 @@ int DSAudio::File_Stream_Sample_Vol(char const *filename, int volume, bool real_
 		**	the beginning of the sample we intend to stream.
 		*/
 		File_Stream_Preload(handle);
+
+		LOCK_STREAMING_SECONDARY_MUTEX(handle);
+		if (st->FileHandle != NULL || st->Callback != NULL) {
+			st->MoreSource = TRUE;
+			st->OneShot = FALSE;
+			st->Service = TRUE;
+		}
+		UNLOCK_STREAMING_SECONDARY_MUTEX(handle);
 	}
 
+	return(handle);
+}
+
+
+/// <summary>
+/// Starts streaming an audio file (.WAV or .AUD) from silence and smoothly fades its
+/// volume up to target_volume over fade_ticks (measured in 60 Hz TIMER_SECOND ticks).
+/// </summary>
+int DSAudio::File_Stream_Sample_Fade_In(char const *filename, int target_volume, int fade_ticks, bool real_time_start, float seek_fraction)
+{
+	target_volume = std::clamp(target_volume, 0, 255);
+	if (fade_ticks <= 0 || target_volume == 0) {
+		return(File_Stream_Sample_Vol(filename, target_volume, real_time_start, seek_fraction));
+	}
+
+	int handle = File_Stream_Sample_Vol(filename, 0, real_time_start, seek_fraction);
+	if (handle != -1) {
+		Fade_In_Sample(handle, target_volume, fade_ticks);
+	}
 	return(handle);
 }
 
@@ -2098,14 +2619,19 @@ bool DSAudio::File_Callback(short id, short *odd, void **buffer, int *size)
 					tofill = (*odd + st->FilePending) % STREAM_BUFFER_COUNT;
 
 					ptr = Audio_Add_Long_To_Pointer(st->FileBuffer, (int)tofill * (int)Audio.StreamBufferSize);
-					psize = st->FileHandle->Read(ptr, Audio.StreamBufferSize);
+					int req = (st->WavBytesRemaining >= 0) ? std::min<int>(Audio.StreamBufferSize, st->WavBytesRemaining) : Audio.StreamBufferSize;
+					psize = (req > 0) ? st->FileHandle->Read(ptr, req) : 0;
+					if (psize < 0) psize = 0;
+					if (st->WavBytesRemaining >= 0 && psize > 0) {
+						st->WavBytesRemaining -= psize;
+					}
 
 				 	/*
 				 	**	If less than the requested amount of data was read, this
 				 	**	indicates that the source file is exhausted.  Flag the source
 				 	**	file as closed so that no further reading is attempted.
 				 	*/
-				 	if (psize != Audio.StreamBufferSize) {
+				 	if (psize != Audio.StreamBufferSize || st->WavBytesRemaining == 0) {
 				 		st->FileHandle->Close();
 				 		delete st->FileHandle;
 						st->FileHandle = NULL;
@@ -2258,13 +2784,16 @@ void DSAudio::Restore_Sound_Buffers ( void )
 /// <param name="volume">The master volume to use, in the range 0 to 255.</param>
 void DSAudio::Set_Volume_All(int volume)
 {
-	SoundVolume = std::min(volume, 255);
+	SoundVolume = std::clamp(volume, 0, 255);
+	Duck.Set(static_cast<int>(SoundVolume));
 
 	for (int index = 0; index < MAX_SFX; index++) {
 		if (Sample_Status(index)) {
 			LOCK_SECONDARY_MUTEX(index);
 			SampleTrackerType &st = SampleTracker[index];
-			st.PlayBuffer->SetVolume(Convert_HMI_To_Direct_Sound_Volume(SoundVolume * (st.Volume >> 7) / 255));
+			if (!st.Loading && st.PlayBuffer != NULL) {
+				st.PlayBuffer->SetVolume(Convert_Internal_To_Direct_Sound_Volume(st.Volume, Master_Of(st)));
+			}
 			UNLOCK_SECONDARY_MUTEX(index);
 		}
 	}
@@ -2282,13 +2811,15 @@ void DSAudio::Set_Volume_All(int volume)
 int DSAudio::Adjust_Volume_All(int percent)
 {
 	int volume = SoundVolume;
-	SoundVolume = std::min((percent * volume) / 100, 255);
+	SoundVolume = Duck.Duck(volume, percent);
 
 	for (int index = 0; index < MAX_SFX; index++) {
 		if (Sample_Status(index)) {
 			LOCK_SECONDARY_MUTEX(index);
 			SampleTrackerType &st = SampleTracker[index];
-			st.PlayBuffer->SetVolume(Convert_HMI_To_Direct_Sound_Volume(SoundVolume * (st.Volume >> 7) / 255));
+			if (!st.Loading && st.PlayBuffer != NULL) {
+				st.PlayBuffer->SetVolume(Convert_Internal_To_Direct_Sound_Volume(st.Volume, Master_Of(st)));
+			}
 			UNLOCK_SECONDARY_MUTEX(index);
 		}
 	}
@@ -2308,11 +2839,23 @@ void DSAudio::Set_Handle_Volume(int handle, int volume)
 
 		LOCK_SECONDARY_MUTEX(handle);
 
-		volume = std::min(volume, 255);
+		volume = std::clamp(volume, 0, 255);
 		SampleTrackerType &st = SampleTracker[handle];
+		st.StartVolume = volume;
 
-		st.PlayBuffer->SetVolume(Convert_HMI_To_Direct_Sound_Volume((SoundVolume * volume) / 255));
-		st.Volume = volume << 7;
+		if (st.Increaser > 0) {
+			st.TargetVolume = volume << 7;
+			if (st.Volume > st.TargetVolume) {
+				st.Volume = st.TargetVolume;
+				st.Increaser = 0;
+			}
+		} else {
+			st.Volume = volume << 7;
+		}
+
+		if (!st.Loading && st.PlayBuffer != NULL) {
+			st.PlayBuffer->SetVolume(Convert_Internal_To_Direct_Sound_Volume(st.Volume, Master_Of(st)));
+		}
 
 		UNLOCK_SECONDARY_MUTEX(handle);
 	}
@@ -2345,9 +2888,10 @@ void DSAudio::Adjust_Sample_Handle_Volume(int handle, int percent)
 	if (Sample_Status(handle)) {
 		LOCK_SECONDARY_MUTEX(handle);
 		SampleTrackerType &st = SampleTracker[handle];
-		int vol = percent * (st.Volume >> 7) / 100;
-		st.PlayBuffer->SetVolume(Convert_HMI_To_Direct_Sound_Volume(vol));
-		st.Volume = vol << 7;
+		st.Volume = std::clamp((percent * st.Volume) / 100, 0, 255 << 7);
+		if (!st.Loading && st.PlayBuffer != NULL) {
+			st.PlayBuffer->SetVolume(Convert_Internal_To_Direct_Sound_Volume(st.Volume, Master_Of(st)));
+		}
 		UNLOCK_SECONDARY_MUTEX(handle);
 	}
 }
@@ -2363,9 +2907,11 @@ void DSAudio::Restore_Sample_Handle_Volume(int handle)
 	if (Sample_Status(handle)) {
 		LOCK_SECONDARY_MUTEX(handle);
 		SampleTrackerType &st = SampleTracker[handle];
-		int vol = st.StartVolume;
+		int vol = std::clamp(st.StartVolume, 0, 255);
 		st.Volume = vol << 7;
-		st.PlayBuffer->SetVolume(Convert_HMI_To_Direct_Sound_Volume((SoundVolume * vol) / 255));
+		if (!st.Loading && st.PlayBuffer != NULL) {
+			st.PlayBuffer->SetVolume(Convert_Internal_To_Direct_Sound_Volume(st.Volume, Master_Of(st)));
+		}
 		UNLOCK_SECONDARY_MUTEX(handle);
 	}
 }
@@ -2389,18 +2935,66 @@ void DSAudio::Restore_Sample_Handle_Volume(int handle)
 
 void DSAudio::Fade_Sample(int handle, int ticks)
 {
+	if ((unsigned)handle >= MAX_SFX) return;
+
 	_LOCK_SECONDARY_MUTEX(handle);
 
-	if (Sample_Status(handle)==true) {
-		if (!ticks || SampleTracker[handle].Loading) {
+	if (Sample_Status(handle) == true || SampleTracker[handle].IsScore || SampleTracker[handle].FileHandle != NULL) {
+		SampleTrackerType *st = &SampleTracker[handle];
+		st->Increaser = 0;
+		st->TargetVolume = 0;
+		if (ticks <= 0 || (st->Loading && st->Volume <= 0)) {
 			Stop_Sample(handle);
 		} else {
-			SampleTrackerType * st;
-			st = &SampleTracker[handle];
-			st->Reducer = (int) ((st->Volume / ticks)+1);
+			int maint_ticks = std::max(1, (ticks * MAINTENANCE_RATE) / 60);
+			st->Reducer = (int)((st->Volume / maint_ticks) + 1);
 		}
 	}
 	UNLOCK_SECONDARY_MUTEX(handle);
+}
+
+
+/// <summary>
+/// Smoothly ramps a playing or loading sample up to target_volume over ticks (60 Hz units).
+/// </summary>
+void DSAudio::Fade_In_Sample(int handle, int target_volume, int ticks)
+{
+	if ((unsigned)handle >= MAX_SFX) return;
+
+	_LOCK_SECONDARY_MUTEX(handle);
+
+	if (Sample_Status(handle) == true || SampleTracker[handle].IsScore || SampleTracker[handle].FileHandle != NULL) {
+		SampleTrackerType *st = &SampleTracker[handle];
+		target_volume = std::clamp(target_volume, 0, 255);
+		st->StartVolume = target_volume;
+		st->Reducer = 0;
+		int target_internal = target_volume << 7;
+
+		if (ticks <= 0 || st->Volume >= target_internal) {
+			st->Volume = target_internal;
+			st->TargetVolume = target_internal;
+			st->Increaser = 0;
+			if (!st->Loading && st->PlayBuffer != NULL) {
+				st->PlayBuffer->SetVolume(Convert_Internal_To_Direct_Sound_Volume(st->Volume, Master_Of(*st)));
+			}
+		} else {
+			int maint_ticks = std::max(1, (ticks * MAINTENANCE_RATE) / 60);
+			st->TargetVolume = target_internal;
+			st->Increaser = std::max(1, (target_internal - st->Volume) / maint_ticks);
+		}
+	}
+
+	UNLOCK_SECONDARY_MUTEX(handle);
+}
+
+
+/// <summary>
+/// Queries whether a sample handle is currently executing a fade-out ramp.
+/// </summary>
+bool DSAudio::Is_Handle_Fading_Out(int handle)
+{
+	if ((unsigned)handle >= MAX_SFX) return(false);
+	return(Sample_Status(handle) && SampleTracker[handle].Reducer > 0);
 }
 
 
@@ -2668,6 +3262,8 @@ int DSAudio::Sample_Copy(SampleTrackerType *st, void ** source, int * ssize, voi
 						if (s < fsize) {
 							return(datasize);
 						}
+						// A frame whose size is not a multiple of four decodes one sample past its data.
+						memset(staging + fsize, 0, std::min<size_t>(8, sizeof(staging) - fsize));
 						st->sosinfo.Source = staging;
 						st->sosinfo.Dest   = (char *)dest;
 						if (st->sosinfo.BitSize==16 && st->sosinfo.ChannelCount==1){
@@ -2685,4 +3281,104 @@ int DSAudio::Sample_Copy(SampleTrackerType *st, void ** source, int * ssize, voi
 			break;
 	}
 	return(datasize);
+}
+
+
+/*
+**	The streams are fed by whichever of the two gets there first, never both at once.
+*/
+static std::mutex _ServiceLock;
+static std::atomic<DWORD> _LastService{0};
+static std::atomic<bool> _KeeperStarted{false};
+
+
+static void Audio_Keeper(void)
+{
+	for (;;) {
+		Sleep(25);
+		if (!Audio_Available() || !GameInFocus) continue;
+		if (GetTickCount() - _LastService < 60) continue;
+		std::lock_guard<std::mutex> lock(_ServiceLock);
+		Audio.Sound_Callback();
+		_LastService = GetTickCount();
+	}
+}
+
+
+void Audio_Service_Streams(void)
+{
+	if (!_KeeperStarted.exchange(true)) {
+		std::thread(Audio_Keeper).detach();
+	}
+	if (!Audio_Available()) return;
+	std::lock_guard<std::mutex> lock(_ServiceLock);
+	Audio.Sound_Callback();
+	_LastService = GetTickCount();
+}
+
+
+/// <summary>
+/// Puts the master sound volume back to what it was before the outermost duck. A movie or
+/// briefing that is cut short when a match ends never restores its own duck, so the match
+/// teardown calls this.
+/// </summary>
+void DSAudio::Release_Volume_Duck(void)
+{
+	Set_Volume_All(Duck.Release(static_cast<int>(SoundVolume)));
+	Set_Announcer_Duck(1.0f, 1.0f, 1.0f);
+}
+
+
+/// <summary>
+/// The master volume a sample is mixed against: the master sound volume less the announcer duck
+/// for the kind of sound it is. Announcements themselves are not ducked.
+/// </summary>
+float DSAudio::Master_Of(SampleTrackerType const & st) const
+{
+	int const id = int(&st - SampleTracker);
+	float duck = DuckEffects.load();
+	if ((st.Original != NULL && st.Original == SpeechBuffer[0]) || (id >= 0 && id < MAX_SFX && _Announcement[id])) {
+		duck = 1.0f;
+	} else if (st.IsScore != 0) {
+		duck = DuckMusic.load();
+	} else if (id >= 0 && id < MAX_SFX && _RadioVoice[id]) {
+		duck = DuckVoice.load();
+	}
+	return((float)SoundVolume * duck);
+}
+
+
+void DSAudio::Set_Announcer_Duck(float music, float effects, float voice)
+{
+	music = std::clamp(music, 0.0f, 1.0f);
+	effects = std::clamp(effects, 0.0f, 1.0f);
+	voice = std::clamp(voice, 0.0f, 1.0f);
+	if (std::fabs(music - DuckMusic.load()) < 0.004f && std::fabs(effects - DuckEffects.load()) < 0.004f && std::fabs(voice - DuckVoice.load()) < 0.004f
+			&& !(music == 1.0f && DuckMusic.load() != 1.0f) && !(effects == 1.0f && DuckEffects.load() != 1.0f) && !(voice == 1.0f && DuckVoice.load() != 1.0f)) {
+		return;
+	}
+	DuckMusic = music;
+	DuckEffects = effects;
+	DuckVoice = voice;
+
+	for (int index = 0; index < MAX_SFX; index++) {
+		if (Sample_Status(index)) {
+			LOCK_SECONDARY_MUTEX(index);
+			SampleTrackerType &st = SampleTracker[index];
+			if (!st.Loading && st.PlayBuffer != NULL) {
+				st.PlayBuffer->SetVolume(Convert_Internal_To_Direct_Sound_Volume(st.Volume, Master_Of(st)));
+			}
+			UNLOCK_SECONDARY_MUTEX(index);
+		}
+	}
+}
+
+
+/// <summary>
+/// Marks the sample playing on a handle as an announcement, which the announcer duck leaves alone.
+/// The mark ends with the sample.
+/// </summary>
+void DSAudio::Mark_Announcement(int handle)
+{
+	if ((unsigned)handle < (unsigned)MAX_SFX) _Announcement[handle] = true;
 }

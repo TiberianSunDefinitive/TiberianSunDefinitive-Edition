@@ -204,6 +204,13 @@ struct SampleTrackerType {
 	*/
 	int Volume;
 	int Reducer;		// Amount to reduce volume per tick.
+	int Increaser;		// Amount to increase volume per tick (fade-in).
+	int TargetVolume;	// Target internal volume (0..32640) when fading in.
+
+	/*
+	**	Remaining PCM data chunk bytes when streaming RIFF WAVE (-1 for .AUD).
+	*/
+	int WavBytesRemaining;
 
 	/*
 	**	This is the compression that the sound data is using.

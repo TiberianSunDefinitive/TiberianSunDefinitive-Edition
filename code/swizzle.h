@@ -70,7 +70,7 @@ class SwizzleManagerClass
 		void Swizzle(void ** pointer, char const * ownertype = NULL, uintptr_t ownerid = 0, char const * slottype = NULL, char const * file = NULL, unsigned int line = 0);
 		void Here_I_Am(uintptr_t id, void * pointer);
 
-		void Resolve(void);
+		bool Resolve(void);
 		void Discard(void);
 
 	private:

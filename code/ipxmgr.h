@@ -165,6 +165,7 @@ class IPXManagerClass : public ConnManClass
 		void Configure_LAN(unsigned short port = 0);
 		void Configure_Direct();
 		void Configure_Tunnel(unsigned short local_id, unsigned long tunnel_ip, unsigned short tunnel_port);
+		void Configure_Tunnel_V3(unsigned long local_id, unsigned long tunnel_ip, unsigned short tunnel_port);
 		void Configure_Direct_Peers(unsigned short listen_port);
 		void Add_Peer(const IPXAddressClass &address);
 		void Shutdown();
@@ -234,6 +235,14 @@ class IPXManagerClass : public ConnManClass
 		virtual void Reset_Response_Time(bool zero) override;
 
 		virtual unsigned int Avg_Response_Time(int index);
+
+		struct LinkCountersType {
+			unsigned int AvgTicks;		// Mean round trip, in 60ths of a second.
+			unsigned int Samples;		// Acknowledged packets timed so far, at most 256.
+			int Resends;
+			int PercentLost;
+		};
+		bool Link_Counters(int index, LinkCountersType & out);
 
 		/*.....................................................................
 		This routine returns a pointer to the oldest non-ACK'd buffer I've sent.

@@ -72,6 +72,11 @@ class CDFileClass : public BufferIOFileClass
 		static void Set_User_Path(char const * path);
 		static char const * User_Path(void);
 
+		// The folder holding the files that belong to the active player profile rather than
+		// to the player's directory as a whole, such as the key bindings.
+		static void Set_Profile_Path(char const * path);
+		static bool Is_Profile_File(char const * filename);
+
 		static bool Find_First_File(char *buffer);
 		static bool Find_Next_File(char *buffer);
 		static void Find_Close(void);

@@ -109,6 +109,13 @@ class UnitTypeClass : public TechnoTypeClass
 		bool IsTilter;
 
 		/*
+		 * If this hover vehicle settles onto the ground while it is idle on land, then this
+		 * flag will be true. It keeps hovering whenever it is moving or sitting over water.
+		 * This is read from the rules only and is not saved with the game.
+		 */
+		bool IsRestsOnGround;
+
+		/*
 		 * If the turret of this vehicle casts a shadow of its own rather than relying on the
 		 * shadow of the body, then this flag will be true.
 		 */
@@ -221,6 +228,33 @@ class UnitTypeClass : public TechnoTypeClass
 		int StartCharge;
 
 		/*
+		 * Reverse= (default yes): may a player order this vehicle to back up when the rules
+		 * allow reverse moves at all ([General] ReverseMove; FootClass::Can_Reverse).
+		 */
+		bool IsReverse;
+
+		/*
+		 * Commandeerable= (default no): a soldier with Commandeer= may climb into this vehicle
+		 * while it is unarmed, empty and owned by a passive house, and drive it for its own.
+		 */
+		bool IsCommandeerable;
+
+		/*
+		 * TurretArc= (degrees, default 0 = a full circle): how far either side of the hull the turret
+		 * may turn. A target outside it is fired on once the hull has turned, so only a stopped
+		 * vehicle engages it.
+		 */
+		int TurretArc;
+
+		/*
+		 * BarrelOffset= (art, leptons forward, side, up; default 0,0,0 = none): a barrel modelled at
+		 * the ground origin, as a deployed form's is, has its root moved here in the turret's frame
+		 * and pitches about that root. Set, it also mounts the weapon with TurretOffset along the hull
+		 * as drawn (TechnoClass::Fire_Coord, Turret_Coord), which moves where shots start.
+		 */
+		TPoint3D<int> BarrelOffset;
+
+		/*
 		 * These are the frames of the firing animation on which the first and second
 		 * rounds of a burst are actually released, so that the shots stay in step with
 		 * the recoil artwork. If -1, then that round is not tied to the animation.
@@ -315,6 +349,7 @@ class UnitTypeClass : public TechnoTypeClass
 		virtual bool Create_And_Place(Cell const & cell, HouseClass * house = NULL) const override;
 		virtual ObjectClass * Create_One_Of(HouseClass * house) const override;
 		virtual int Repair_Step(void) const override;
+		virtual bool Is_Immune_To_EMP(void) const override;
 
 		TPoint2D<int> Turret_Adjust(Dir256 dir, TPoint2D<int> const & xy) const;
 

@@ -116,4 +116,16 @@ class BuildingLightClass : public ObjectClass
 		 * triggers sprung by an intruder -- so a light outliving its owner deletes itself.
 		 */
 		TechnoClass * Owner;
+
+		/*
+		 * This is the behavior the light falls back to when it has nothing to chase. A light
+		 * idling in LIGHT_BEHAVIOR_CIRCLE (every player or AI built light tower) also hunts for
+		 * the nearest enemy within the spotlight movement radius on its own; one left sweeping
+		 * by a scenario only follows what its owner targets, as in the original game.
+		 */
+		int IdleBehavior;
+
+		TechnoClass * Find_Nearest_Enemy(void) const;
+		bool Is_Valid_Target(TechnoClass const * target) const;
+		void Return_To_Idle(void);
 };

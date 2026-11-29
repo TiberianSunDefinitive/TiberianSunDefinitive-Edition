@@ -14,6 +14,7 @@
 #include "cdfile.h"
 #include "dbgprint.h"
 #include "ini.h"
+#include "profile.h"
 #include "rawfile.h"
 
 #include <algorithm>
@@ -306,6 +307,27 @@ std::string User_File_Write_Name(char const * filename)
 }
 
 
+std::string User_Directory_Name(void)
+{
+	return(UserDirectory);
+}
+
+
+static std::string ProfileRequest;
+
+
+void Set_Profile_Request(char const * name)
+{
+	ProfileRequest = name != NULL ? name : "";
+}
+
+
+char const * Profile_Request(void)
+{
+	return(ProfileRequest.c_str());
+}
+
+
 /// <summary>
 /// Names a saved game inside the folder they are kept in. The folder is not one of the
 /// searched ones and is created here, so a launcher can browse it before the first save is
@@ -314,7 +336,12 @@ std::string User_File_Write_Name(char const * filename)
 /// <returns>The name to open, delete or scan for.</returns>
 std::string Saved_Game_Name(char const * filename)
 {
-	std::string const folder = UserDirectory + SavedGamesFolder;
+	// Saved games belong to the active profile. Until one is chosen they are kept where
+	// they always were.
+	std::string folder = Profile_Saves_Folder();
+	if (Profiles.Name().empty()) {
+		folder = UserDirectory + SavedGamesFolder;
+	}
 
 	CreateDirectory(folder.c_str(), NULL);
 

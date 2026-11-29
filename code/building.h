@@ -272,6 +272,13 @@ class BuildingClass : public TechnoClass
 		bool UnusedBuildingBool1;
 
 		/*
+		 * A rival's spy has hijacked the Ion Cannon of this Upgrade Center (RuleGate::Spy_Ion_Hijack):
+		 * the owner's next Ion Cannon strikes this building, wherever it was aimed. The owner is not
+		 * told. Cleared by that strike and by any change of owner.
+		 */
+		bool IsIonHijacked;
+
+		/*
 		 * If the animations this building is running are the damaged versions, then this flag
 		 * will be true. Taking damage then restarts them only if the form must actually change.
 		 */
@@ -341,6 +348,13 @@ class BuildingClass : public TechnoClass
 		 */
 		char GateFrame;
 
+		/*
+		 * The build queue number this factory building owns while the house builds in a queue per
+		 * factory (RuleGate::Build_Queues): queue n of its kind is the building that carries n.
+		 * It is given once, saved, and never renumbered; zero means none.
+		 */
+		int QueueNumber;
+
 		/*---------------------------------------------------------------------
 		**	Constructors, Destructors, and overloaded operators.
 		*/
@@ -398,6 +412,8 @@ class BuildingClass : public TechnoClass
 		int Power_Drain(void) const;
 		Cell Check_Point(CheckPointType cp) const;
 		bool Is_Powered_On(void) const;
+		bool Powered_Anims_Held(void) const;
+		bool Lights_Dark(void) const;
 		SuperWeaponType Fetch_Super_Weapon(void) const;
 		SuperWeaponType Fetch_Super_Weapon2(void) const;
 		bool Should_Fog(void) const;
@@ -446,6 +462,7 @@ class BuildingClass : public TechnoClass
 		virtual bool Mark(MarkType mark=MARK_CHANGE) override;
 		virtual Rect Get_Render_Rect(void) override;
 		virtual void Draw_Radial_Indicator(void) const override;
+		virtual void Draw_Pips(Point2D const & bottomleft, Point2D const & center, Rect const & rect) const override;
 		void Draw_Overlays(Point2D const & point, Rect const & cliprect) const;
 		void Begin_Mode(BStateType bstate);
 		virtual void Draw_Extras(Point2D &point, Rect &rect);
@@ -470,9 +487,26 @@ class BuildingClass : public TechnoClass
 		virtual ResultType Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source=0, bool forced=false, bool=false) override;
 		virtual bool Captured(HouseClass * newowner) override;
 		virtual WeaponDataStruct const * Get_Class_Weapon_Data(int which=0) const override;
+		virtual BulletClass * Fire_At(AbstractClass * target, int which=0) override;
+		int Max_Occupants(void) const;
+		void Evacuate_Garrison(void);
+		void Eject_Garrison(bool revert_owner);
+		static bool Is_Garrison_Transfer(void);
+		void Hurt_Garrison(int damage, WarheadTypeClass const * warhead, TechnoClass * source);
+		int Garrison_Entry_Type(TechnoClass const * occupant) const;	// 0 = refused, 1 = enter, 2 = assault (clear enemy occupants)
+		bool Is_Garrison_Firing(void) const;
+		int Garrison_Fire_AI(void);
+		void Garrison_Credit_Kill(int points, HouseClass const * victim_house);
+		void Draw_Garrison_Look(Point2D const & point, Rect const & cliprect) const;
+		using TechnoClass::In_Range;
+		virtual bool In_Range(AbstractClass * target, int which=0) const override;
+		virtual int Weapon_Range(int which) const override;
+		virtual int Rearm_Delay(int which=0) const override;
 		virtual bool Is_Turret_Equipped() const override;
 		void Update_Radar_Spied(void);
-		void Spied_By(HouseClass * house);
+		int Spied_By(HouseClass * house);
+		bool Is_Ion_Host(void) const;
+		bool Is_Spied_By_Player(void) const;
 
 		void Update_FS_Wall_State(void);
 		bool Crossing_Firestorm(ObjectClass * object, bool do_damage);
@@ -492,7 +526,7 @@ class BuildingClass : public TechnoClass
 		virtual bool Revealed(HouseClass * house) override;
 		virtual void Repair(int control) override;
 		virtual void Sell_Back(int control) override;
-		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, int & param) override;
+		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, intptr_t & param) override;
 		virtual void AI(void) override;
 		virtual void Cloaking_AI(bool fast) override;
 		virtual void Assign_Target(AbstractClass * target) override;
@@ -504,6 +538,8 @@ class BuildingClass : public TechnoClass
 		void Power_On(void);
 		void Power_Off(void);
 		bool Open_Gate(void);
+		void Hold_Gate_Open(void);
+		static void Anticipate_Gates(void);
 		bool Is_Gate_Open(void) const;
 		bool Is_Blocked_By_Occupier(void);
 		int Flush_For_Placement(TechnoClass * techno, Cell const & cell);
@@ -526,7 +562,7 @@ class BuildingClass : public TechnoClass
 		bool Can_Be_Undeployed(void);
 		virtual int Apparent_Brightness(int brightness = 1000) const override;
 		virtual void Assign_Destination(AbstractClass * target, bool = true) override;
-		void Assign_Rally_Point(Cell const & cell);
+		bool Assign_Rally_Point(Cell const & cell);
 		virtual bool Enter_Idle_Mode(bool initial=false,  bool = true) override;
 		virtual void Radar_Track(void) override;
 		virtual void Radar_Untrack(void) override;
@@ -555,6 +591,8 @@ class BuildingClass : public TechnoClass
 		void Set_Anim_Drawer(ConvertClass * drawer, int brightness);
 		void Update_Anim_Appearance(void);
 		void Set_Anim_Translucency(int translucency);
+		void Restore_Light_Source(void);
+		void Refresh_Hidden_Footprint(void);
 		bool Anim_Active(BAnimType anim) { return(Anims[anim] != NULL); }
 
 		/*
@@ -582,6 +620,23 @@ class BuildingClass : public TechnoClass
 
 void Adjust_House_Power(HouseClass * house);
 BuildingClass * Find_Unit_Repair_Facility(HouseClass * house, TechnoClass * obj);
+void Proximity_Mines_AI(void);
+bool Pave_Cell(BuildingTypeClass const * type, HouseClass * house, Cell const & cell);
+
+/*
+**	RA2/YR tech structures (see building.cpp): a house holding a Hospital=yes building heals all
+**	its infantry map-wide, one holding a Tech Mech Bay repairs all its vehicles map-wide, and a
+**	Mutant Hovel is the prerequisite of the trainable mutant infantry.
+*/
+int Tech_Structure_Count(HouseClass const * house, int kind);
+bool Tech_Prerequisite_Met(HouseClass const * house, BuildingTypeClass const * btype);
+void Tech_Structure_Heal_AI(HouseClass * house);
+int Tech_Heal_Indicator(TechnoClass const * techno);
+enum {
+	TECHKIND_HOSPITAL,
+	TECHKIND_MECH_BAY,
+	TECHKIND_MUTANT_HOVEL
+};
 
 
 inline BuildingClass * AbstractClass::As_BuildingClass(void)
@@ -593,4 +648,11 @@ inline BuildingClass * AbstractClass::As_BuildingClass(void)
 inline BuildingClass const * AbstractClass::As_BuildingClass(void) const
 {
 	return(dynamic_cast<BuildingClass const *>(this));
+}
+
+
+// A Firestorm wall section draws no selection box, health bar or pips, as an ordinary wall.
+inline bool Is_Firestorm_Wall_Section(TechnoClass const * techno)
+{
+	return(techno != NULL && techno->RTTI == RTTI_BUILDING && static_cast<BuildingClass const *>(techno)->Class->IsFirestormWall);
 }

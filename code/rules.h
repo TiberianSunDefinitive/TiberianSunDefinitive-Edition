@@ -46,6 +46,7 @@ class OverlayTypeClass;
 class ParticleSystemTypeClass;
 class SaveStreamClass;
 class SmudgeTypeClass;
+class TechnoTypeClass;
 class UnitTypeClass;
 class VoxelAnimTypeClass;
 class WarheadTypeClass;
@@ -137,11 +138,20 @@ class RulesClass
 		bool Objects(CCINIClass const & ini);
 
 		void Save(IStream * stream);
-		void Load(IStream * stream);
+		bool Load(IStream * stream);
 
 		void Serialize(SaveStreamClass & stream);
 
 		void Detach(AbstractClass const * target, bool all = true);
+
+		/*
+		 * Per-side base unit (MCV for GDI, NMCV for Nod). The house is the house type index
+		 * whose Owner= bit is tested (a house's Class->HeapID or a structure's ActLike).
+		 */
+		UnitTypeClass const * Base_Unit_For(int house) const;
+		bool Is_Base_Unit(TechnoTypeClass const * type) const;
+		TechnoTypeClass const * Base_Unit_Substitute(TechnoTypeClass const * type, int house) const;
+		bool Is_Same_Team_Member(TechnoTypeClass const * wanted, TechnoTypeClass const * have) const;
 
 		static int Get_Rule_Unique_ID(void);
 		static int Get_Art_Unique_ID(void);
@@ -268,6 +278,53 @@ class RulesClass
 		int MaxWaypointPathLength;
 
 		/*
+		 * Modernization - Passive self-healing rules for Tech Hospital & Machine Shop
+		 */
+		int SelfHealInfantryAmount;
+		int SelfHealInfantryFrames;
+		int SelfHealUnitAmount;
+		int SelfHealUnitFrames;
+
+		/*
+		 * Modernization - night accuracy penalty. NightAccuracyPenalty is the percentage of the
+		 * full penalty applied at full night (0 disables it); NightScatterMax is the extra
+		 * scatter, in leptons, that arcing/inaccurate projectiles get at full night (direct fire
+		 * gets half of it, instant-hit weapons a miss chance instead). [General] section.
+		 */
+		int NightAccuracyPenalty;
+		int NightScatterMax;
+
+		// Percent of a scan's acquisition range at which it notices a soldier held prone by the Prone order (100 = original).
+		int ProneHoldDetection;
+
+		/*
+		 * Modernization (RA2-style fire on the move). MovingFireScatter is the extra aim error,
+		 * in leptons, given to a shot fired by a ground vehicle that is moving (arcing/inaccurate
+		 * projectiles get all of it, other visible direct fire 3/4 of it; homing and beam weapons
+		 * are exempt). MovingFireMissChance is the percent chance that an instant-hit shot fired
+		 * on the move lands MovingFireScatter off target. 0 disables either. [General] section.
+		 * AirToAirDamage is the percentage of normal firepower an aircraft's weapon delivers when
+		 * it fires at another airborne target, so that gunships stay weaker AA than dedicated AA.
+		 * [CombatDamage] section.
+		 */
+		int MovingFireScatter;
+		int MovingFireMissChance;
+		int AirToAirDamage;
+
+		/*
+		 * Modernization - dust storms cut sight. DustStormSightPercent is the percentage of
+		 * normal sight every unit and building keeps at full dust storm strength (scaled with
+		 * the storm's strength, never below 2 cells; 100 disables it). [General] section.
+		 */
+		int DustStormSightPercent;
+
+		/*
+		 * Modernization - blizzards (the snow theater's storm) cut sight the same way, harder.
+		 * [General] BlizzardSightPercent, 100 disables it.
+		 */
+		int BlizzardSightPercent;
+
+		/*
 		 * This is the animation of a wake spreading across water, played wherever a unit
 		 * travels over water or something falls into it.
 		 */
@@ -318,8 +375,7 @@ class RulesClass
 		int VeinDamage;
 
 		/*
-		 * This is the greatest number of objects that may be queued up behind the one a
-		 * factory is currently building.
+		 * Stored from MaximumQueuedObjects. Caps multi-unit production queue capacity (defaults to 30 for YR parity).
 		 */
 		int MaximumQueuedObjects;
 
@@ -328,6 +384,47 @@ class RulesClass
 		 * itself while a fog of war game is being played.
 		 */
 		int AircraftFogReveal;
+
+		// Seconds a finished unit may wait with no free exit before it is cancelled and refunded; 0 waits for ever. Not saved.
+		int HeldUnitTimeout;
+
+		/*
+		 * Switches of Definitive rules behaviour changes (rulegate.h); each defaults to yes and
+		 * has no effect on the original rules. EnableTriggerKeepsTimer: Enable Trigger leaves a
+		 * trigger that is already enabled, and its running countdown, alone.
+		 */
+		bool EnableTriggerKeepsTimer;
+
+		/*
+		 * AIAntiAirSecondWeapon (Definitive rules, with the AI fixes): the computer rates an object
+		 * whose first weapon cannot hit aircraft as an anti-aircraft threat by its second weapon.
+		 */
+		bool AIAntiAirSecondWeapon;
+
+		/*
+		 * ChargeThroughLowPower (Definitive rules): a structure whose primary weapon charges
+		 * (Charges=yes) keeps charging and firing while its house is short of power.
+		 */
+		bool ChargeThroughLowPower;
+
+		/*
+		 * StopGuardsInPlace (Definitive rules): the Stop command puts a stopped vehicle or soldier
+		 * that is not a harvester on guard where it stands.
+		 */
+		bool StopGuardsInPlace;
+
+		/*
+		 * AvoidTiberium (Definitive rules): a soldier that Tiberium hurts steps off a Tiberium cell it
+		 * idles on, and TiberiumPathCost is what each such cell costs it in the path finder, in cells.
+		 */
+		bool AvoidTiberium;
+		float TiberiumPathCost;
+
+		/*
+		 * MapCratesKept (Definitive rules): crates a map places in its overlay layer stay in
+		 * skirmish and network games.
+		 */
+		bool MapCratesKept;
 
 		/*
 		 * These are the overlays that the wood crate and the silver crate are drawn with.
@@ -716,6 +813,12 @@ class RulesClass
 		double VeteranCap;
 
 		/*
+		 * Most veterancy levels a house's GrantsVeterancy= buildings may give a newly produced
+		 * unit (GrantedVeterancyCap=). The unit's rank still stops at elite and at VeteranCap.
+		 */
+		int GrantedVeterancyCap;
+
+		/*
 		 * This is the sound effect played as an object cloaks or reappears.
 		 */
 		VocType CloakSound;
@@ -1098,6 +1201,16 @@ class RulesClass
 		 * with neither a base nor one of these has lost.
 		 */
 		UnitTypeClass const * BaseUnit;
+
+		/*
+		 * BaseUnit may list one base unit per side (e.g. "MCV,NMCV"); BaseUnit above is the
+		 * first entry. The names are kept rather than type pointers so that nothing dangles
+		 * across a saved game load (they are not part of the save; the rules are re-read at
+		 * start-up). Base_Unit_For picks the first entry the given house type may own.
+		 */
+		enum { BASE_UNIT_NAMES_MAX = 4, BASE_UNIT_NAME_LEN = 32 };
+		char BaseUnitNames[BASE_UNIT_NAMES_MAX][BASE_UNIT_NAME_LEN];
+		int BaseUnitNameCount;
 
 		/*
 		 * These are the unit types that count as harvesters, listed so that the game can
@@ -1762,6 +1875,22 @@ class RulesClass
 		double HarvesterDumpRate;
 
 		/*
+		 * Red Alert 2 style harvester behaviour ([General] keys). The unload time is the
+		 * number of game frames a completely full harvester takes to empty at the dock (the
+		 * credits arrive in chunks throughout); zero keeps the HarvesterDumpRate pacing. The
+		 * queue penalty is the distance, in cells, that each harvester already waiting at or
+		 * docked with a refinery adds when choosing where to unload; zero keeps the original
+		 * nearest-free-refinery choice. Auto seek makes harvesters work the field nearest to
+		 * them, widen the search across the whole map when a field runs dry, and carry on
+		 * working when their refinery is lost. None of these are saved; they come from the
+		 * rules on every peer. The code defaults (0, 0, off) keep the original game; only the
+		 * Definitive overlay sets them.
+		 */
+		int HarvesterUnloadTime;
+		int HarvesterQueuePenalty;
+		bool IsHarvesterAutoSeek;
+
+		/*
 		**	This is the amount of damage done by the atom bomb in solo missions. The
 		**	damage done during multiplay will be 1/5th this value.
 		*/
@@ -1989,6 +2118,155 @@ class RulesClass
 		 * on a blocked path and tries to route around the obstruction.
 		 */
 		int BlockagePathDelay;
+
+		/*
+		 * Phobos / Modernization locomotion & vehicle control flags. ContinuousDestinationCheck,
+		 * InstantStraightTrackStop and PreserveGlideOnFire change movement, so they default off and
+		 * only the Definitive overlay turns them on.
+		 */
+		bool ContinuousDestinationCheck;
+		bool InstantStraightTrackStop;
+		bool BalloonHoverPathingFix;
+		bool FixPiggybackState;
+		bool PreserveGlideOnFire;
+
+		/*
+		 * Movement orders of the Definitive rules; off keeps the original game. VehicleFireOnMove: a
+		 * player's armed vehicle on a move order engages enemies that come into weapon range.
+		 * MoveDropsTarget: such a vehicle drops a target that leaves range instead of chasing it.
+		 * PatrolGuardsOnArrival: a player's patrol with nowhere left to go guards where it stops
+		 * instead of standing passive. StickyTakesOrders: a player's vehicle or soldier on the
+		 * Sticky mission (hold ground) starts its next queued mission as one on Guard does; the
+		 * original never lets it start one.
+		 */
+		bool VehicleFireOnMove;
+		bool MoveDropsTarget;
+		bool PatrolGuardsOnArrival;
+		bool StickyTakesOrders;
+
+		/*
+		 * DefenseIdleSweep (Definitive rules): a turreted defence with no target turns its turret
+		 * 45 to 135 degrees every 5 to 8 seconds (BuildingClass::Do_MISSION_GUARD). Off keeps the
+		 * original game: the turret holds its facing and no random number is drawn for it.
+		 */
+		bool DefenseIdleSweep;
+
+		/*
+		 * UpgradeQueueLimit (Definitive rules): a plug-in upgrade (PowersUpBuilding=) may not be
+		 * ordered beyond the free slots on its owner's hosts, counting those in production, queued
+		 * or awaiting placement. Off keeps the original game.
+		 */
+		bool UpgradeQueueLimit;
+
+		/*
+		 * AircraftLookPerCell (Definitive rules): a flying aircraft reveals about once per cell it
+		 * crosses instead of once a second, and fog regrowth keeps what flying aircraft see. Off
+		 * keeps the original game.
+		 */
+		bool AircraftLookPerCell;
+
+		/*
+		 * Reverse move (ordermode.h). ReverseMove lets a player back an armed Drive or Mech
+		 * vehicle to a cell; off, the order is an ordinary move. ReverseSpeed scales its speed
+		 * while it drives rear first. ReverseFireArc is how many degrees either side of the hull
+		 * a fixed gun may fire while reversing (never narrower than its normal arc).
+		 */
+		bool ReverseMove;
+		double ReverseSpeed;
+		double ReverseFireArc;
+
+		/*
+		 * Game frames an aircraft keeps a target it cannot fire on (hidden by stealth, or
+		 * refused by its weapon) before dropping it and returning to base. Zero keeps the
+		 * original rule: only hidden enemy targets are dropped, at once.
+		 */
+		int AircraftGiveUpFrames;
+
+		/*
+		 * Lets armed hover-attack aircraft (homing or invisible projectiles) fire on the move
+		 * during an attack run instead of only after stopping. A type can opt out with
+		 * FireWhileMoving=no.
+		 */
+		bool AircraftFireWhileMoving;
+
+		/*
+		 * RA2-style spy infiltration (SpyEffects=). When on, an Agent= soldier entering an
+		 * enemy structure also blacks out a radar for SpyRadarBlackout frames, a power plant's
+		 * owner for SpyPowerBlackout frames, steals SpyMoneyStealPercent of the owner's money
+		 * (at most SpyMoneyStealMax) at a refinery or silo, and shares the intelligence with
+		 * the spy's allies. Off keeps the original spy.
+		 */
+		bool SpyEffects;
+		int SpyRadarBlackout;
+		int SpyPowerBlackout;
+		int SpyMoneyStealPercent;
+		int SpyMoneyStealMax;
+
+		/*
+		 * Frames a ground unit keeps closing on a target that terrain has put out of its reach
+		 * (no firing spot in its movement zone) before it gives up and guards. 0 never gives up,
+		 * as in the original game; only the Definitive overlay sets it.
+		 */
+		int ApproachGiveUpFrames;
+
+		/*
+		 * Unit behaviour of the Definitive rules ([General]); the code defaults keep the original
+		 * game and only the Definitive overlay changes them. None is saved: each is reset at every
+		 * rules load and re-read after a save loads (saveload.cpp Get_All).
+		 * GuardLeash: a guard holds the cell it started guarding from, drops a chase past its leash
+		 * and walks back (King of the Hill turns it on in every ruleset).
+		 * ApproachReplanChase: a unit driving to an attack spot picks a new one when its moving
+		 * target has gone well away from it.
+		 * PlayerAttackKeepsTarget: a human's attack order keeps its target out of range or out of reach.
+		 * HealerEscort: a healer in a group ordered to attack follows the group and treats it.
+		 * HoverMoveWhileTurning: a hover unit moves while it turns instead of turning in place.
+		 * JumpjetHoldsNearStructures: an idle jumpjet takes off, and stays up, near a hostile structure.
+		 * HealerGuardRange: cells a guarding healer scans for patients (original 2).
+		 * PathBlockageEarlyStart: a path that starts blocked by traffic starts the blockage
+		 * countdown at once.
+		 * AircraftAirToAir: an aircraft with an anti-aircraft primary weapon keeps, picks and
+		 * fights airborne targets; the original drops every airborne target.
+		 * StreamNeedsClearGround: a stream weapon (flame) is out of range across rising ground.
+		 * SAMTracksWhileTurning: a SAM site re-aims every pass and may fire while still turning.
+		 * AnticipateGates: friendly gates open ahead of the units whose paths cross them.
+		 */
+		bool GuardLeash;
+		bool ApproachReplanChase;
+		bool PlayerAttackKeepsTarget;
+		bool HealerEscort;
+		bool HoverMoveWhileTurning;
+		bool JumpjetHoldsNearStructures;
+		int HealerGuardRange;
+		bool PathBlockageEarlyStart;
+		bool AircraftAirToAir;
+		bool StreamNeedsClearGround;
+		bool SAMTracksWhileTurning;
+		bool AnticipateGates;
+
+		/*
+		 * Combat behaviour of the Definitive rules ([General]); reset and re-read like the keys above.
+		 * DefenceResponse: cells (0 = off) within which a player's idle armed units answer an attack
+		 * on their own or an ally's structure (defenceresponse.h). DefenceResponseHealth: the health
+		 * ratio a unit needs to answer. ArtilleryDucking: cells around an artillery shell's impact
+		 * within which infantry take cover (0 = off). InfantryFireOnMove: a player's soldier on a move
+		 * order stops for one shot at an enemy in range and walks on. WallsBlockSight: walls hide the
+		 * cells behind them from ground units (wallsight.h). SensorArrayReveal: a powered sensor array
+		 * reveals the ground in its range to its owner. SensorArrayAccuracy: percent cut in the aim
+		 * error of shots fired from inside a friendly sensor array's range.
+		 */
+		int DefenceResponse;
+		double DefenceResponseHealth;
+		int ArtilleryDucking;
+		bool InfantryFireOnMove;
+		bool WallsBlockSight;
+		bool SensorArrayReveal;
+		int SensorArrayAccuracy;
+
+		/*
+		 * TertiaryWeapons: a vehicle may carry a third weapon (Tertiary=) with its own rearm timer
+		 * (tertiary.h). Without the key a Tertiary= entry is ignored.
+		 */
+		bool TertiaryWeapons;
 
 		/*
 		**	This is the special (debug version only) movie recorder timeout value. Each second

@@ -26,6 +26,7 @@
 #include "ownrdraw.h"
 #include "scheme.h"
 #include "session.h"
+#include "shellload.h"
 #include "shapeset.h"
 #include "surface.h"
 #include "voc.h"
@@ -121,6 +122,16 @@ void ProgressScreenClass::Set_Graphic_Data(const char * progbar, const char * ba
 	Rect rect;
 
 	String = string;
+
+	// The v2 loading screen draws everything itself.
+	if (Shell_Load_Screen_Active() && Dialog == 0) {
+		if (background != NULL) {
+			Background = background;
+		}
+		Display_Progress();
+		return;
+	}
+
 	if (background != NULL) {
 		Background = background;
 		Load_Title_Page(Background, false);
@@ -220,6 +231,32 @@ void ProgressScreenClass::Display_Progress(Point2D xpt)
 		{ 80,	TXT_LOADING_GAME1G },
 		{ 100,	TXT_LOADING_GAME1H }
 	};
+
+	if (IsActive && Dialog == 0 && Shell_Load_Screen_Active()) {
+		double progress[MAX_PLAYERS];
+		for (int i = 0; i < PlayerCount; i++) {
+			if (PlayerProgress[i] > MainProgress) {
+				PlayerProgress[i] = MainProgress;
+			}
+			progress[i] = Get_Current_Progress(i);
+		}
+
+		// The loader's milestones still name the stage, with the same chime.
+		char const * stage = NULL;
+		int done = (int)(progress[0] * 100.0);
+		for (int j = ARRAY_SIZE(_progress_messages) - 1; j >= 0; j--) {
+			if (_progress_messages[j].Progress <= done) {
+				stage = Fetch_String(_progress_messages[j].Text);
+				if (_progress_messages[j].Progress > Percentage) {
+					Percentage = _progress_messages[j].Progress;
+					Sound_Effect(VocClass::From_Name("Notify"), 0.4f);
+				}
+				break;
+			}
+		}
+		Shell_Load_Screen_Draw(progress, PlayerCount, stage);
+		return;
+	}
 
 	if (IsActive) {
 		Point2D pt = xpt;
@@ -360,7 +397,7 @@ void ProgressScreenClass::Begin_Dialog(void)
 {
 	Dialog = OwnerDraw::Begin_Dialog(IDD_PROGRESS_WAIT, ProgressScreenClass::Dialog_Proc);
 	if (Dialog != NULL) {
-		SetWindowLong(Dialog, DWL_USER, (LONG)this);
+		SetWindowLongPtr(Dialog, DWLP_USER, (LONG_PTR)this);
 		OwnerDraw::Display_Dialog(Dialog);
 		SendMessage(Dialog, WM_PAINT, 0, 0);
 	}
@@ -388,12 +425,12 @@ void ProgressScreenClass::End_Dialog(void)
 /// unhandled.
 /// </summary>
 /// <returns>Returns with the dialog result, zero if the message was left unhandled.</returns>
-BOOL CALLBACK ProgressScreenClass::Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK ProgressScreenClass::Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
-	HRESULT res = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
+	INT_PTR res = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 	if (res == 0) {
 		if (message == WM_PAINT) {
-			ProgressScreenClass *screen = (ProgressScreenClass *)GetWindowLong(window, DWL_USER);
+			ProgressScreenClass *screen = (ProgressScreenClass *)GetWindowLongPtr(window, DWLP_USER);
 			screen->Display_Progress();
 		}
 		res = 0;

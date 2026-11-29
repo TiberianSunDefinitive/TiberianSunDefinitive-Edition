@@ -59,6 +59,17 @@
 
 #include "always.h"
 
+#include "frameprof.h"
+#include "spawner.h"
+#include "ailog.h"
+#include "aipersonality.h"
+#include "aivision.h"
+#include "viewdiag.h"
+#include "gamemode.h"
+#include "horde.h"
+#include "musicalchairs.h"
+#include "tacitus.h"
+
 #include "scenario.h"
 
 #include "_bench.h"
@@ -75,24 +86,42 @@
 #include "_tooltip.h"
 #include "_wsproto.h"
 #include "addon.h"
+#include "fsmapsel.h"
 #include "aircraft.h"
+#include "ambience.h"
 #include "aitrig.h"
 #include "anim.h"
 #include "astar.h"
 #include "savemgr.h"
+#include "profile.h"
+#include "playstats.h"
+#include "achievements.h"
+#include "beacon.h"
+#include "dropmode.h"
+#include "buildplan.h"
+#include "paveplan.h"
+#include "wallrise.h"
+#include "ordermode.h"
+#include "scoutorder.h"
 #include "bench.h"
 #include "building.h"
 #include "builtype.h"
 #include "campaign.h"
+#include "campaignback.h"
 #include "ccfile.h"
 #include "ccrand.h"
 #include "cctooltip.h"
+#include "cmdstats.h"
 #include "cell.h"
+#include "cheats.h"
+#include "cloak.h"
+#include "computerlevel.h"
 #include "conquer.h"
 #include "convert.h"
 #include "crc.h"
 #include "data.h"
 #include "dbgprint.h"
+#include "dsaudio.h"
 #include "egos.h"
 #include "empulse.h"
 #include "enviro.h"
@@ -106,6 +135,7 @@
 #include "init.h"
 #include "inline.h"
 #include "intro.h"
+#include "lastgame.h"
 #include "ion.h"
 #include "ipxmgr.h"
 #include "isotype.h"
@@ -116,6 +146,7 @@
 #include "mapgen.h"
 #include "mapsel.h"
 #include "misc.h"
+#include "modemaps.h"
 #include "mouse.h"
 #include "movie.h"
 #include "movieskip.h"
@@ -123,6 +154,8 @@
 #include "msgbox.h"
 #include "netdlg.h"
 #include "newmenu.h"
+#include "observerview.h"
+#include "observerzoom.h"
 #include "overlay.h"
 #include "overtype.h"
 #include "ownrdraw.h"
@@ -130,18 +163,26 @@
 #include "pcx.h"
 #include "preview.h"
 #include "progress.h"
+#include "loaddlg.h"
+#include "shellload.h"
+#include "shellscore.h"
+#include "shellscreen.h"
 #include "psystype.h"
 #include "queue.h"
+#include "renderinterp.h"
 #include "restate.h"
 #include "revent.h"
+#include "rulegate.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scheme.h"
 #include "score.h"
 #include "script.h"
 #include "session.h"
+#include "worlddom.h"
 #include "smudge.h"
 #include "spawnhouse.h"
+#include "spatialaudio.h"
 #include "stats.h"
 #include "surface.h"
 #include "swizzle.h"
@@ -161,6 +202,7 @@
 #include "trim.h"
 #include "tube.h"
 #include "unit.h"
+#include "unitchatter.h"
 #include "unittype.h"
 #include "vein.h"
 #include "vox.h"
@@ -172,13 +214,29 @@
 #include "bench.hh"
 
 #include <algorithm>
+#include <string>
+#include <vector>
 
 CDTimerClass<SystemTimerClass> ScenUnusedTimer;
+
+static bool _StartWentBack = false;
+
+
+/// <summary>
+/// Did the last Start_Scenario return because the player left the mission briefing? The
+/// scenario has been cleared then, and the caller takes the player back to where the mission
+/// was chosen.
+/// </summary>
+bool Start_Scenario_Went_Back(void)
+{
+	return(_StartWentBack);
+}
 
 
 static void Assign_Start_Positions(bool official);
 static void Read_Spawn_Houses(CCINIClass const & ini);
 static void Create_Units(bool official);
+static void Offer_Sight_Discoveries(void);
 static Cell const Clip_Scatter(Cell const & cell, int maxdist);
 static Cell const Clip_Move(Cell const & cell, FacingType facing, int dist);
 static void Multiplayer_Last_Minute_Fixups(bool official = true);
@@ -337,6 +395,8 @@ void ScenarioClass::Reset(void)
  *=============================================================================================*/
 bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 {
+	_StartWentBack = false;
+
 	if ((name == NULL || strlen(name) == 0) && campaign != CAMPAIGN_NONE) {
 		if (Debug_ForceScenario == true) {
 			name = Debug_ScenarioName;
@@ -353,6 +413,12 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	strcpy(Scen->ScenarioName, name);
 	strupr(Scen->ScenarioName);
 
+	// A campaign mission takes the options row; the setting is saved with the game.
+	if (Session.Type == GAME_NORMAL) {
+		Session.Options.MultipleQueues = Options.CampaignBuildQueues;
+		Session.Options.FriendlyFire = true;
+	}
+
 	Theme.Stop();
 
 	if ((briefing == true) && (campaign != CAMPAIGN_NONE) && (Scen->Scenario == 1) && (Campaigns[Scen->Campaign]->CDNumber < 2)) {
@@ -361,16 +427,106 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 
 	DebugString("Reading scenario: %s\n", name);
 
-	if (!Read_Scenario(name)) {
-		return(false);
+	/*
+	**	A campaign mission opens on its movies and then on the v2 briefing, which loads the
+	**	mission behind the objectives and waits for the player. The movies are named in the
+	**	map, so it is looked at for them first.
+	*/
+	bool shell_briefing = Session.Type == GAME_NORMAL && !Debug_Map && !Viewdiag_Active() && Shell_Dialogs_Available();
+	bool movies_played = false;
+	if (shell_briefing) {
+		CCFileClass file(name);
+		CCINIClass ini;
+		VQType intro = VQ_NONE;
+		VQType brief = VQ_NONE;
+		bool gdi = true;
+		if (file.Is_Available() && ini.Load(file, false)) {
+			intro = ini.Get_VQType("Basic", "Intro", VQ_NONE);
+			brief = ini.Get_VQType("Basic", "Brief", VQ_NONE);
+			char side[16] = "";
+			ini.Get_String("Basic", "Player", "GDI", side, sizeof(side));
+			gdi = strcmpi(side, "Nod") != 0;
+		}
+		if (briefing) {
+			Play_Movie(intro);
+			Play_Movie(brief);
+			movies_played = true;
+		}
+		std::string intro_name = intro != VQ_NONE ? std::string(Movies[intro]) + ".VQA" : std::string();
+
+		// Tiberian Sun's first missions name no movies of their own; each campaign opens on its
+		// side's intro instead, so that is what the briefing shows and replays.
+		if (intro == VQ_NONE && brief == VQ_NONE && campaign != CAMPAIGN_NONE && Scen->Scenario == 1 && Campaigns[Scen->Campaign]->CDNumber < 2) {
+			intro_name = Side_Intro(Campaigns[Scen->Campaign]->CDNumber);
+		}
+		std::string brief_name = brief != VQ_NONE ? std::string(Movies[brief]) + ".VQA" : std::string();
+		Shell_Load_Screen_Briefing(intro_name.c_str(), brief_name.c_str(), gdi);
+
+		// What the player actually watched on the way here (the last mission's closing movies,
+		// anything the map selection played, then this mission's own), which the map alone does
+		// not tell. A mission started again from its debrief watched nothing, so the map's
+		// movies stand.
+		if (!briefing) Movie_Log_Clear();
+		Shell_Load_Screen_Movies(Movie_Log());
 	}
 
-	Theme.Stop();
+	if (!Read_Scenario(name)) {
+		Shell_Load_Screen_End();
+		return(false);
+	}
+	AI_Log_Match_Start();
 
-	if (briefing) {
+	// A mission replayed from the campaign page is a one-off: winning it ends back at the
+	// menus instead of leading on, so the campaign's own progress is left alone. The flag is
+	// saved with the game, which keeps a replay a replay across a save and a load.
+	if (Session.Type == GAME_NORMAL && campaign != CAMPAIGN_NONE && Mission_Replay_Active()) {
+		Scen->IsOneTimeOnly = true;
+	}
+
+	// In a single-player mission the song the map names plays only where the player's music
+	// settings allow it; skirmish and multiplayer keep what the map says.
+	ThemeType mission_song = Scen->TransitTheme;
+	if (Session.Type == GAME_NORMAL && mission_song != THEME_NONE && !Theme.Can_Force_Mission_Song(mission_song)) {
+		mission_song = THEME_NONE;
+	}
+
+	bool briefed = false;
+	bool transit_playing = false;
+	if (Shell_Load_Screen_Holds()) {
+		if (mission_song != THEME_NONE) {
+			Theme.Play_Song(mission_song);
+			transit_playing = true;
+		}
+		bool const begin = Shell_Load_Screen_Ready();
+		Shell_Load_Screen_End();
+		if (!begin) {
+			// The player left the briefing: nothing of the mission stays loaded, and the music
+			// the briefing opened with fades out.
+			Theme.Stop(true);
+			Clear_Scenario();
+			_StartWentBack = true;
+			return(false);
+		}
+		briefed = true;
+	}
+
+	/*
+	**	Skirmish and multiplayer maps get a full-fidelity picture filed away the first time they
+	**	are played, so the map pickers can show it from then on.
+	*/
+	if (Session.Type != GAME_NORMAL && !Scen->IsRandom) {
+		MapPreviewClass::Cache_Loaded_Map(name);
+	}
+
+	if (!transit_playing) {
+		Theme.Stop();
+	}
+
+	if (briefing && !movies_played) {
 		Play_Movie(Scen->IntroMovie);
 		Play_Movie(Scen->BriefMovie);
 	}
+	Movie_Log_Clear();
 
 	/*
 	**	If there's no briefing movie, restate the mission at the beginning.
@@ -383,16 +539,14 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 		has_briefing_movie = CCFileClass(buffer).Is_Available();
 	}
 
-	bool transit_playing = false;
-
-	if (briefing && Session.Type == GAME_NORMAL && !has_briefing_movie) {
+	if (briefing && Session.Type == GAME_NORMAL && !has_briefing_movie && !briefed) {
 
 		// No dialog has been put up in a game a client launched, so the artwork it draws with
 		// is not built yet.
 		OwnerDraw::Prepare_Resources(MainWindow);
 
-		if (Scen->TransitTheme != THEME_NONE) {
-			Theme.Play_Song(Scen->TransitTheme);
+		if (mission_song != THEME_NONE) {
+			Theme.Play_Song(mission_song);
 			transit_playing = true;
 		}
 
@@ -412,10 +566,12 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	}
 
 	if (briefing) {
-		Play_Movie(Scen->ActionMovie, Scen->TransitTheme);
+		Play_Movie(Scen->ActionMovie, Session.Type == GAME_NORMAL ? mission_song : Scen->TransitTheme);
 	}
 
-	if (Scen->ActionMovie == VQ_NONE && Scen->TransitTheme != THEME_NONE) {
+	if (Session.Type == GAME_NORMAL) {
+		Theme.Begin_Mission_Music(mission_song);
+	} else if (Scen->ActionMovie == VQ_NONE && Scen->TransitTheme != THEME_NONE) {
 		// The song the mission opened with is already the transit theme, and queuing it again
 		// would start it over; the scheduler still needs something pending either way.
 		Theme.Queue_Song(transit_playing ? THEME_PICK_ANOTHER : Scen->TransitTheme);
@@ -565,10 +721,16 @@ bool Wait_For_Players_To_Load(void)
 
 	wait_timeout = Session.ConnTimeout;
 	double last_progress = Progress.Get_Current_Progress();
+	unsigned const wait_began = GetTickCount();
 
 	for (;;) {
 		Keyboard->Check();
 		Call_Back();
+
+		if (Spawner_Background_Quit() || Spawner_Background_Wait_Expired(wait_began)) {
+			DebugString("Background mode: giving up the wait for the other players to load\n");
+			return(false);
+		}
 
 		if (wait_timeout <= 0) {
 			for (int i = 1; i < Session.Players.Count(); i++) {
@@ -651,7 +813,6 @@ static void Apply_Custom_Load_Screen(char const * & background, Point2D & bar)
  *=============================================================================================*/
 bool Read_Scenario(char const * fname)
 {
-	bool read_ok = true;
 	char name[_MAX_PATH];
 
 	strcpy(name, fname);
@@ -663,6 +824,9 @@ bool Read_Scenario(char const * fname)
 	}
 
 	BStart(BENCH_SCENARIO);
+	if (Spawner_Benchmark_Frames() > 0) {
+		FrameProf::Load_Begin();
+	}
 
 	Scen->IsReadingScenario = true;
 	ScenarioInit++;
@@ -684,6 +848,8 @@ bool Read_Scenario(char const * fname)
 		if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 			players = Session.Players.Count();
 		}
+
+		Shell_Load_Screen_Begin(name);
 
 		Point2D prog_bar_pos;
 		char const * background = Pick_Load_Background_Name(prog_bar_pos);
@@ -712,25 +878,48 @@ bool Read_Scenario(char const * fname)
 		}
 	}
 
-	if (Scen->IsRandom) {
-		read_ok = RandomMapGen.SeedData.Load(name);
+	FrameProf::Load_Mark("load_screen_setup");
 
-		if (read_ok) {
+	ScenarioState state = ScenarioState::Ok;
+
+	if (Scen->IsRandom) {
+		if (RandomMapGen.SeedData.Load(name)) {
 			RandomMapGen.Generate_Random_Map(false, NULL);
 			Multiplayer_Last_Minute_Fixups();
+		} else {
+			state = ScenarioState::NotRead;
 		}
 		strcpy(Scen->ScenarioName, name);
 	} else {
-		read_ok = Read_Scenario_INI(name);
+		state = Read_Scenario_INI(name);
 	}
+	FrameProf::Load_Mark("objects_and_scenario_tail");
 
-	if (!read_ok) {
-		DebugString("Error - Unable to read scenario: %s\n", name);
-		WWMessageBox().Process(TXT_UNABLE_READ_SCENARIO, TXT_OK);
+	if (state != ScenarioState::Ok) {
+		char message[_MAX_PATH + 256];
+		char const * text = NULL;
+
+		if (state == ScenarioState::TerrainDamaged) {
+			// An older language library answers with an empty string, which would show a
+			// message box with nothing in it.
+			char const * damaged = Fetch_String(TXT_SCENARIO_DATA_DAMAGED);
+			if (damaged[0] != '\0') {
+				snprintf(message, sizeof(message), damaged, name);
+				text = message;
+			}
+		}
+
+		if (text == NULL) {
+			text = Fetch_String(TXT_UNABLE_READ_SCENARIO);
+		}
+
+		DebugString("Error - %s\n", text);
+		WWMessageBox().Process(text, TXT_OK);
 
 		BEnd(BENCH_SCENARIO);
 		ScenarioInit--;
 		Scen->IsReadingScenario = false;
+		Shell_Load_Screen_End();
 		return(false);
 	}
 
@@ -751,7 +940,9 @@ bool Read_Scenario(char const * fname)
 		MAX_MESSAGE_LENGTH - 14,			// max for trimming overflow
 		TacticalRect.Width);					// Width in pixels of buffer
 
+	FrameProf::Load_Mark("message_init");
 	Fill_In_Data();
+	FrameProf::Load_Mark("fill_in_data");
 
 	Session.Update_Progress(100 + (Scen->IsRandom ? 100 : 0));
 
@@ -761,12 +952,14 @@ bool Read_Scenario(char const * fname)
 	Sync_Recorder_Arm();
 
 	bool all_loaded = Wait_For_Players_To_Load();
+	FrameProf::Load_Mark("wait_for_players");
 
 	if (Session.Type == GAME_INTERNET) {
 		Session.Init_Fixed_Alliances();
 	}
 
 	ScenarioInit--;
+	Offer_Sight_Discoveries();
 
 	if (!Debug_Map) {
 		if (all_loaded) {
@@ -787,9 +980,37 @@ bool Read_Scenario(char const * fname)
 
 	Progress.End();
 
+	// A campaign briefing stays up for the player to say when they are ready.
+	if (!Shell_Load_Screen_Holds()) {
+		Shell_Load_Screen_End();
+	}
+
+	FrameProf::Load_Mark("load_screen_end");
 	BEnd(BENCH_SCENARIO);
 
 	return(true);
+}
+
+
+// Play leaves the map unshrouded, so discovery waits for a player look after setup.
+static void Offer_Sight_Discoveries(void)
+{
+	if (Session.Type != GAME_NORMAL) {
+		return;
+	}
+
+	int save_init = ScenarioInit;
+	ScenarioInit = 0;
+
+	for (int index = 0; index < Technos.Count(); index++) {
+		TechnoClass * techno = Technos[index];
+		if (techno == NULL || !techno->IsActive || techno->IsInLimbo) {
+			continue;
+		}
+		techno->Discover_Seen_Objects(techno->Look_Range());
+	}
+
+	ScenarioInit = save_init;
 }
 
 
@@ -936,6 +1157,8 @@ void Fill_In_Data(void)
 	if (GasSystem == NULL) {
 		GasSystem = new ParticleSystemClass(ParticleSystemTypes[ParticleSystemTypeClass::From_Name("GasCloudSys")], Cell(10, 10));
 	}
+
+	LightSourceClass::Relight_Map();
 }
 
 
@@ -969,9 +1192,25 @@ void Post_Load_Game(void)
 
 	Search.Update_Map_Dimensions(Map.PlayRect);
 
+	/*
+	 * The weather director saves only its [Weather] options: restore them (from the scenario
+	 * file for a save without them) and recover the authored tint from the day-night delta in
+	 * force at this frame.
+	 */
+	IonStormClass::Weather_Post_Load();
 	IonStormClass::Apply_Secondary_Effect(false);
 
 	AnimClass::Post_Load_Game();
+
+	// A save made during a replayed mission carries on as one; any other does not.
+	Mission_Replay_Restore(Session.Type == GAME_NORMAL && Scen->Campaign != CAMPAIGN_NONE && Scen->IsOneTimeOnly);
+
+	for (int i = 0; i < Buildings.Count(); i++) {
+		if (Buildings[i] != NULL) {
+			Buildings[i]->Restore_Light_Source();
+		}
+	}
+	LightSourceClass::Relight_Map();
 
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 	InvalidateRect(MainWindow, NULL, FALSE);
@@ -999,6 +1238,19 @@ void Post_Load_Game(void)
 void Clear_Scenario(void)
 {
 	Sync_Recorder_Disarm();
+	RenderInterp::Clear();
+	Beacon_Clear();		// Team beacons belong to the match being cleared (beacon.h).
+	Drop_LZ_Clear();	// So does Orbital Drop landing zone mode (dropmode.h).
+	BuildPlan::Clear();	// And the queued wall plans and waiting placements (buildplan.h).
+	PavePlan::Clear();	// And a pavement drag in progress (paveplan.h).
+	WallRise::Clear();	// And the walls drawn rising (wallrise.h).
+	CommandStats::Clear();	// And every house's command counts (cmdstats.h).
+	Order_Mode_Clear();	// And a latched command bar order mode (ordermode.h).
+	Scout_Order_Clear();	// And which units scout, which is not saved: a loaded unit finishes its leg and stops (scoutorder.h).
+	Cheats::Reset();	// And the cheats, with whether the match was unrated (cheats.h).
+	UnitChatter::Reset();	// And unit voice lines and what they remember, keyed by object ID (unitchatter.h).
+	AIVision::Reset();	// And the ground the computers have scouted, which is not saved: a load must not inherit another match's (aivision.h).
+	Observer_Zoom_Reset();	// And the camera zoom, which starts each match and each load afresh (observerzoom.h).
 
 	int index;
 
@@ -1057,6 +1309,8 @@ void Clear_Scenario(void)
 
 	LightSourceClass::Reset();
 	IonStormClass::Init();
+	Ambience::End_Match(false);
+	StealthEngineClass::Init();
 	EMPulseClass::Reset();
 	VeinholeMonsterClass::Reset();
 
@@ -1115,6 +1369,19 @@ void Clear_Scenario(void)
  *=============================================================================================*/
 void Do_Win(void)
 {
+	// The result goes to the player's service record first, so nothing below can end the
+	// game another way and count it twice.
+	Play_Stats_Record(STATS_WIN);
+
+	// A spectator is neither the winner nor the loser: its game leaves no record or verdict.
+	bool const watching = Session.Type != GAME_NORMAL && PlayerPtr->IsObserver;
+
+	// The still is taken before the battlefield stops rendering, for the front end to show.
+	if (Session.Type == GAME_SKIRMISH && !Session.Play && !watching) {
+		Last_Game_Request_Snapshot();
+		Map.Render();
+	}
+
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 		if (!Session.Play) {
 			Wait_For_End_Of_Queue();
@@ -1123,6 +1390,7 @@ void Do_Win(void)
 
 	ScenarioActive = false;
 	TacticalActive = false;
+	Ambience::End_Match();
 
 	Scen->ElapsedTimer.Stop();
 	Stop_Ingame_Movie();
@@ -1130,6 +1398,22 @@ void Do_Win(void)
 	Map.Set_Default_Mouse(MOUSE_NORMAL);
 	Hide_Mouse();
 	Theme.Queue_Song(THEME_QUIET);
+
+	// The result goes to the player's profile now, before any score screen or movie that
+	// the player might leave early. A match that used cheats is unrated: a campaign win is
+	// only marked completed, and nothing else is recorded (cheats.h).
+	if (!Session.Play && !Cheats::Match_Unrated()) {
+		int const seconds = (int)(Scen->ElapsedTimer.Value() / TIMER_SECOND);
+
+		if (Session.Type == GAME_NORMAL) {
+			Profiles.Record_Mission_Won((int)Scen->Campaign, Scen->ScenarioName, seconds, (int)Scen->Difficulty, (int)Scen->CDifficulty);
+		} else if (Session.Type == GAME_SKIRMISH && !PlayerPtr->IsObserver) {
+			Profiles.Record_Skirmish(true, seconds);
+		}
+	} else if (!Session.Play && Session.Type == GAME_NORMAL) {
+		Profiles.Record_Mission_Completed_Unrated((int)Scen->Campaign, Scen->ScenarioName);
+	}
+	Achievements_Match_End(STATS_WIN);
 
 	/*
 	**	If this is a multiplayer game, clear the game's name so we won't respond
@@ -1146,10 +1430,16 @@ void Do_Win(void)
 		if (!Session.Play) {
 			Session.GamesPlayed++;
 
-			if (Session.SkipScoreScreen) {
+			if (Session.Type == GAME_SKIRMISH && !watching) {
+				Last_Game_Record(true);
+			}
+
+			if (Session.SkipScoreScreen || Scen->IsSkipScore) {
 				DebugString("Passing over the score screen.\n");
 			} else {
-				Multi_Score_Presentation();
+				if (!Shell_Score_Screen(true)) {
+					Multi_Score_Presentation();
+				}
 			}
 
 			Session.CurGame++;
@@ -1159,7 +1449,15 @@ void Do_Win(void)
 
 			// Nothing keeps the machines in step past the score screen, so ESC ends this movie alone.
 			MovieSkip::LocalScope local;
-			Play_Movie(Scen->WinMovie);
+			if (!watching) {
+				Play_Movie(Scen->WinMovie);
+			}
+		}
+
+		// An unrated battle leaves its territory contested.
+		if (Session.IsWDT && !Session.Play && !watching && !Cheats::Match_Unrated()) {
+			WDT_Note_Outcome(WDT_OUTCOME_WIN);
+			Achievements_Tour_Recorded();
 		}
 
 		GameActive = false;
@@ -1168,6 +1466,12 @@ void Do_Win(void)
 	}
 
 	Play_Movie(Scen->WinMovie);
+
+	// What the map selection reads of the mission just won and of the movies watched on the way,
+	// kept for a player who backs out of the next mission's briefing to choose again. The choice
+	// stays -1 when no v2 selection screen was shown, and the briefing then offers the main menu.
+	CampaignHopType hop;
+	int choice = -1;
 
 	/*
 	**	Do the ending screens only if not playing back a recorded game.
@@ -1179,10 +1483,15 @@ void Do_Win(void)
 		*/
 		Keyboard->Clear();
 
-		if (!Scen->IsSkipScore) {
+		// The v2 debrief where the shell can draw it, the old score screen where it cannot.
+		if (!Scen->IsSkipScore && Shell_Debrief_Screen(true) == SHELL_DEBRIEF_NONE) {
+			Enter_Menu_Display_Mode();
 			ScoreClass().Presentation();
+			Enter_Play_Display_Mode();
 		}
 
+		// The movies from here to the next mission lead into it, so its briefing is to show them.
+		Movie_Log_Clear();
 		if (Scen->PostScoreMovie != VQ_NONE) {
 			Play_Movie(Scen->PostScoreMovie);
 		}
@@ -1201,6 +1510,9 @@ void Do_Win(void)
 		*/
 		if (Scen->IsEndOfGame) {
 			if (Scen->Campaign != CAMPAIGN_NONE) {
+				if (!Cheats::Match_Unrated()) {
+					Profiles.Record_Campaign_Complete((int)Scen->Campaign);
+				}
 				Play_Movie(Campaigns[Scen->Campaign]->FinalMovie);
 			}
 			Show_Who_Was_Responsible();
@@ -1219,7 +1531,7 @@ void Do_Win(void)
 		** score and map selection, don't increment scenario, and set it to
 		** variation B.
 		*/
-		if (Scen->IsNoMapSel) {
+		if (!Firestorm_Map_Shown(Options.FirestormMissionMap, Get_Required_Addon() == ADDON_FIRESTORM, Scen->IsNoMapSel)) {
 #ifdef _DEMO
 			if (Scen->GlobalFlags[1].Value) {
 				strcpy(Scen->ScenarioName, Scen->AltNextScenarioName);
@@ -1235,7 +1547,32 @@ void Do_Win(void)
 #endif
 		} else {
 			Show_Mouse();
-			Map_Selection(Scen);
+			hop.Name = Scen->ScenarioName;
+			hop.Stage = Scen->Stage;
+			HouseTypeClass * won_house = HouseTypes[Scen->PlayerHouse];
+			if (won_house != NULL) {
+				hop.House = (char const *)won_house->IniName;
+			}
+			hop.Scenario = Scen->Scenario;
+			hop.Addon = (int)Get_Required_Addon();
+			hop.Movies = Movie_Log();
+			/*
+			 * The v2 map selection draws at the play resolution. The old screen is authored at
+			 * 640 by 400, so Map_Selection drops to the menu render size itself when it falls
+			 * back to it.
+			 */
+			bool to_menu = false;
+			Map_Selection(Scen, &choice, false, &to_menu);
+			Enter_Play_Display_Mode();
+			if (to_menu) {
+				// The mission just won is on record; the one on show is where the campaign resumes.
+				if (Session.Type == GAME_NORMAL && !Session.Play && Scen->ScenarioName[0] != '\0') {
+					Profiles.Record_Resume((int)Scen->Campaign, Scen->Scenario + 1, Scen->ScenarioName);
+				}
+				GameActive = false;
+				Show_Mouse();
+				return;
+			}
 			Hide_Mouse();
 		}
 
@@ -1246,12 +1583,91 @@ void Do_Win(void)
 
 	Environment.Store();
 
-	Scen->Scenario++;
+	for (;;) {
+		// Map selection has settled which mission comes next, so the campaign can be resumed there.
+		if (Session.Type == GAME_NORMAL && !Session.Play) {
+			Profiles.Record_Resume((int)Scen->Campaign, Scen->Scenario + 1, Scen->ScenarioName);
+		}
 
-	/*
-	**	Generate a new scenario filename
-	*/
-	Start_Scenario(Scen->ScenarioName, true, Scen->Campaign);
+		Scen->Scenario++;
+
+		/*
+		**	Generate a new scenario filename
+		*/
+		if (!Session.Play) {
+			if (Campaign_Hop_Button(choice) == HOP_BUTTON_BACK) {
+				Shell_Load_Screen_Back("BACK", "TO CHOOSE ANOTHER MISSION");
+			} else {
+				Shell_Load_Screen_Back("MAIN MENU", "FOR THE MAIN MENU");
+			}
+		}
+		bool const started = Start_Scenario(Scen->ScenarioName, true, Scen->Campaign);
+		Shell_Load_Screen_Back(nullptr, nullptr);
+		CampaignHopStepType const step = Campaign_Hop_Step(started, Start_Scenario_Went_Back(), choice);
+		if (step == HOP_STEP_CONTINUE) {
+			break;
+		}
+		if (step == HOP_STEP_MAIN_MENU) {
+			// No directive map was shown on the way here, so the way back is the main menu. The
+			// mission to come is already on record for the campaign to resume at.
+			GameActive = false;
+			Show_Mouse();
+			return;
+		}
+
+		// The briefing was left: the campaign stands as it did at the map selection, which opens
+		// again on the mission just chosen. The carried-over state in Environment was taken
+		// from the mission won and keeps, with the stage following the new choice. The name is
+		// emptied first so that a selection that cannot open is told from one that was made, and
+		// it never leaves the mission just won to be played again.
+		int house = Campaign_Hop_Find_House(hop.House, HouseTypes.Count(), [](int at) {return((char const *)HouseTypes[at]->IniName);});
+		if (house < 0 && !hop.House.empty()) {
+			// Leaving the briefing deleted every house type with the mission (Delete_All_Objects),
+			// so the side is made again by name; the next mission's load deletes it with the rest.
+			HouseTypeClass * remade = HouseTypeClass::Find_Or_Make(hop.House.c_str());
+			if (remade != NULL) {
+				house = HouseTypes.ID(remade);
+			}
+		}
+		DebugString("Back to map selection: stage %d, house %s (index %d now), choice %d\n", (int)hop.Stage, hop.House.c_str(), house, choice);
+		Scen->Set_Scenario_Name("");
+		bool shown = false;
+		if (house >= 0) {
+			if ((int)Get_Required_Addon() != hop.Addon) {
+				Disable_Addon(ADDON_ANY);
+				Set_Required_Addon((AddonType)hop.Addon);
+				if (Addon_Installed((AddonType)hop.Addon)) {
+					Enable_Addon((AddonType)hop.Addon);
+				}
+			}
+			Scen->Stage = hop.Stage;
+			Scen->PlayerHouse = (HousesType)house;
+			Scen->Scenario = hop.Scenario;
+			Movie_Log_Set(hop.Movies);
+			bool to_menu = false;
+			shown = Map_Selection(Scen, &choice, true, &to_menu) != NULL;
+			if (shown && to_menu) {
+				if (Session.Type == GAME_NORMAL && !Session.Play && Scen->ScenarioName[0] != '\0') {
+					Profiles.Record_Resume((int)Scen->Campaign, Scen->Scenario + 1, Scen->ScenarioName);
+				}
+				Enter_Play_Display_Mode();
+				GameActive = false;
+				Show_Mouse();
+				return;
+			}
+		}
+		if (!shown) {
+			DebugString("Back to map selection failed; leaving for the main menu\n");
+			GameActive = false;
+			Show_Mouse();
+			return;
+		}
+		Enter_Play_Display_Mode();
+		Hide_Mouse();
+		Keyboard->Clear();
+		Environment.Stage = Scen->Stage;
+		Show_Mouse();
+	}
 	Environment.Restore();
 
 	Map.Render();
@@ -1276,6 +1692,18 @@ void Do_Win(void)
  *=============================================================================================*/
 void Do_Lose(void)
 {
+	// The result goes to the player's service record first, so nothing below can end the
+	// game another way and count it twice.
+	Play_Stats_Record(STATS_LOSS);
+
+	bool const watching = Session.Type != GAME_NORMAL && PlayerPtr->IsObserver;
+
+	// The still is taken before the battlefield stops rendering, for the front end to show.
+	if (Session.Type == GAME_SKIRMISH && !Session.Play && !watching) {
+		Last_Game_Request_Snapshot();
+		Map.Render();
+	}
+
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 		if (!Session.Play) {
 			Wait_For_End_Of_Queue();
@@ -1284,6 +1712,7 @@ void Do_Lose(void)
 
 	ScenarioActive = false;
 	TacticalActive = false;
+	Ambience::End_Match(false);
 
 	Scen->ElapsedTimer.Stop();
 	Stop_Ingame_Movie();
@@ -1292,6 +1721,18 @@ void Do_Lose(void)
 	Hide_Mouse();
 
 	Theme.Queue_Song(THEME_QUIET);
+
+	if (!Session.Play && !Cheats::Match_Unrated()) {
+		int const seconds = (int)(Scen->ElapsedTimer.Value() / TIMER_SECOND);
+
+		if (Session.Type == GAME_NORMAL) {
+			Profiles.Record_Mission_Lost((int)Scen->Campaign, Scen->ScenarioName, seconds);
+		} else if (Session.Type == GAME_SKIRMISH && !PlayerPtr->IsObserver) {
+			// A watched match is neither won nor lost by the one watching.
+			Profiles.Record_Skirmish(false, seconds);
+		}
+	}
+	Achievements_Match_End(STATS_LOSS);
 
 	/*
 	**	If this is a multiplayer game, clear the game's name so we won't respond
@@ -1304,13 +1745,15 @@ void Do_Lose(void)
 	/*
 	**	Announce win to player.
 	*/
-	int timeout = TickCount + (TIMER_SECOND * 5);
+	int const wait_seconds = Session.Type == GAME_NORMAL ? 15 : 5;
+	int timeout = TickCount + (TIMER_SECOND * wait_seconds);
 
 	while (Is_Speaking() && (timeout > TickCount)) {
 		Call_Back();
 	}
 
 	Stop_Speaking();
+	Audio.Stop_Effects();
 
 	/*
 	**	Stop here if this is a multiplayer game.
@@ -1319,10 +1762,16 @@ void Do_Lose(void)
 		if (!Session.Play) {
 			Session.GamesPlayed++;
 
-			if (Session.SkipScoreScreen) {
+			if (Session.Type == GAME_SKIRMISH && !watching) {
+				Last_Game_Record(false);
+			}
+
+			if (Session.SkipScoreScreen || Scen->IsSkipScore) {
 				DebugString("Passing over the score screen.\n");
 			} else {
-				Multi_Score_Presentation();
+				if (!Shell_Score_Screen(false)) {
+					Multi_Score_Presentation();
+				}
 			}
 
 			Session.CurGame++;
@@ -1332,8 +1781,15 @@ void Do_Lose(void)
 			}
 
 			MovieSkip::LocalScope local;
-			Play_Movie(Scen->LoseMovie);
+			if (!watching) {
+				Play_Movie(Scen->LoseMovie);
+			}
 		}
+
+		if (Session.IsWDT && !Session.Play && !watching && !Cheats::Match_Unrated()) {
+			WDT_Note_Outcome(WDT_OUTCOME_LOSE);
+		}
+
 		GameActive = false;
 		Show_Mouse();
 		return;
@@ -1342,12 +1798,37 @@ void Do_Lose(void)
 	Play_Movie(Scen->LoseMovie);
 
 	/*
-	**	Start same scenario again
+	**	Start same scenario again, if the player wants to. The v2 debrief asks; where it
+	**	cannot draw, the old question does.
 	*/
-	Draw_Menu_Background();
-	Show_Mouse();
+	bool replay = false;
+	int debrief = Session.Play ? SHELL_DEBRIEF_NONE : Shell_Debrief_Screen(false);
+	while (debrief == SHELL_DEBRIEF_LOAD) {
+		// A saved game picked here takes the place of the lost mission; backing out of the
+		// list returns to the same choice.
+		Show_Mouse();
+		if (LoadOptionsClass().Load()) {
+			Keyboard->Clear();
+			IgnoreInput = Scen->IsInputLocked;
+			if (Scen->IsInputLocked) {
+				Hide_Mouse();
+			}
+			Map.Flag_To_Redraw(GS_REDRAW_ALL);
+			return;
+		}
+		Hide_Mouse();
+		debrief = Shell_Debrief_Screen(false);
+	}
+	if (debrief != SHELL_DEBRIEF_NONE) {
+		Show_Mouse();
+		replay = debrief == SHELL_DEBRIEF_RETRY;
+	} else {
+		Draw_Menu_Background();
+		Show_Mouse();
+		replay = !Session.Play && !WWMessageBox().Process(TXT_TO_REPLAY, TXT_YES, TXT_NO);
+	}
 
-	if (!Session.Play && !WWMessageBox().Process(TXT_TO_REPLAY, TXT_YES, TXT_NO)) {
+	if (replay) {
 		Keyboard->Clear();
 		Start_Scenario(Scen->ScenarioName, false, Scen->Campaign);
 		Environment.Restore();
@@ -1410,13 +1891,17 @@ void Do_Restart(void)
 
 /// <summary>
 /// Handles the player abandoning the mission in progress.
-/// The scenario is shut down and the exit acknowledgement is spoken. This routine waits
-/// for that speech to finish before letting the game fall back out to the menus.
+/// The scenario is shut down and the exit acknowledgement is started; the game falls back
+/// out to the menus at once while it plays.
 /// </summary>
 void Do_Abort(void)
 {
+	Play_Stats_Record(STATS_ABORT);
+	Achievements_Match_End(STATS_ABORT);
+
 	ScenarioActive = false;
 	TacticalActive = false;
+	Ambience::End_Match(false);
 
 	Scen->ElapsedTimer.Stop();
 	Scen->Scenario = 1;
@@ -1427,16 +1912,17 @@ void Do_Abort(void)
 	Map.Set_Default_Mouse(MOUSE_NORMAL);
 	Theme.Queue_Song(THEME_QUIET);
 
+	/*
+	**	The acknowledgement plays on over the menus in the player's own side's voice; nothing
+	**	waits for it, so quitting takes the player straight out.
+	*/
 	Stop_Speaking();
-	Speak(VOX_CONTROL_EXIT);
+	Speak(VOX_CONTROL_EXIT, true);
 
-	int timeout = TickCount + (TICKS_PER_SECOND * 20);
-
-	while (Is_Speaking() && timeout > TickCount) {
-		Call_Back();
+	if (Session.IsWDT && !Session.Play) {
+		WDT_Note_Outcome(WDT_OUTCOME_ABORT);
 	}
 
-	Stop_Speaking();
 	GameActive = false;
 }
 
@@ -1475,7 +1961,7 @@ void ScenarioClass::Set_Scenario_Name(char const * name)
  * HISTORY:                                                                                    *
  *   10/07/1992 JLB : Created.                                                                 *
  *=============================================================================================*/
-bool Read_Scenario_INI(char const * fname, bool)
+ScenarioState Read_Scenario_INI(char const * fname, bool)
 {
 	Frame = 0;
 
@@ -1492,16 +1978,16 @@ bool Read_Scenario_INI(char const * fname, bool)
 	DebugString("Read_Scenario_INI - Filename is %s\n", fname);
 
 	int result = ini.Load(file, true);
+	FrameProf::Load_Mark("scenario_file_parse");
 
 	if (result == 0) {
 		DebugString("Scenario ini load failed!\n");
-		return(false);
+		return(ScenarioState::NotRead);
 	}
 
 	strcpy(Scen->ScenarioName, fname);
 
-	bool ok = Read_Scenario_INI(ini);
-	return(ok);
+	return(Read_Scenario_INI(ini));
 }
 
 
@@ -1660,7 +2146,7 @@ void Multiplayer_Last_Minute_Fixups(bool official)
 
 		if (!Houses[i]->IsHuman && !Houses[i]->Class->IsMultiplayPassive) {
 
-			Houses[i]->PickEnemyTimer = Rule->AIHateDelays[Houses[i]->Difficulty];
+			Houses[i]->PickEnemyTimer = AIPersonality::Hate_Delay(Houses[i], Rule->AIHateDelays[Houses[i]->Difficulty]);
 
 			int available_money = Houses[i]->Available_Money();
 			Houses[i]->Refund_Money((int)((Rule->MultiplayerAICreditMultipliers[Houses[i]->Difficulty] / 100.0) * available_money));
@@ -1672,7 +2158,7 @@ void Multiplayer_Last_Minute_Fixups(bool official)
 			Houses[i]->Class->IsWallOwner = true;
 		}
 
-		if (Houses[i] != special_hptr) {
+		if (special_hptr != NULL && Houses[i] != special_hptr) {
 			Houses[i]->Make_Ally(special_hptr);
 			special_hptr->Make_Ally(Houses[i]);
 		}
@@ -1689,11 +2175,13 @@ void Multiplayer_Last_Minute_Fixups(bool official)
 /// </summary>
 /// <param name="is_mapgen">Is the scenario built by the random map generator?</param>
 /// <returns>bool; Was the scenario read successfully?</returns>
-bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
+ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 {
 	char buffer[32];
 
 	ScenarioInit++;
+
+	ScenarioMapDigest = static_cast<unsigned int>(ini.Get_Fresh_Unique_ID());
 
 	DebugString("Clearing old scenario\n");
 	Clear_Scenario();
@@ -1703,23 +2191,38 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 		Scen->CDifficulty = Session.CampaignCDifficulty;
 		Scen->Special.IsFogOfWar = false;
 		Special.IsFogOfWar = false;
+		Scen->Special.IsShroud = true;
+		Special.IsShroud = true;
 	} else {
+		GameModes::Apply_Forced(Session.Options);
+		GameModes::Apply_World(Scen->Special);
+
+		// A squad match fixes its alliances itself, before the scenario is read.
+		if (Session.Type != GAME_INTERNET) {
+			bool fixed = GameModes::Active().Teams == MODETEAMS_FIXED;
+			Scen->Special.IsAllianceFixed = fixed;
+			Special.IsAllianceFixed = fixed;
+		}
 		Scen->Difficulty = (DiffType)Session.Options.AIDifficulty;
-		Scen->CDifficulty = (DiffType)(DIFF_COUNT - 1 - Scen->Difficulty);
+		Scen->CDifficulty = Computer_Handicap(Scen->Difficulty);
 		Scen->Special.IsFogOfWar = Session.Options.FogOfWar;
 		Special.IsFogOfWar = Session.Options.FogOfWar;
+		Scen->Special.IsShroud = Session.Options.Shroud;
+		Special.IsShroud = Session.Options.Shroud;
 	}
 
 	char const * const BASIC = "Basic";
 	Scen->InitTime = ini.Get_Int(BASIC, "InitTime", 10000);
 	bool official = ini.Get_Bool(BASIC, "Official", false);
+	IonStormClass::Weather_Read_Scenario_INI(ini);
 
 	if (Session.Type == GAME_NORMAL) {
 		Disable_Addon(ADDON_ANY);
 		Scen->RequiredAddOn = (AddonType)ini.Get_Int(BASIC, "RequiredAddOn", ADDON_BASE_GAME);
 		Set_Required_Addon(Scen->RequiredAddOn);
 		if (!Addon_Installed(Scen->RequiredAddOn)) {
-			return(false);
+		ScenarioInit--;
+			return(ScenarioState::NotRead);
 		}
 		Enable_Addon(Scen->RequiredAddOn);
 	} else {
@@ -1741,7 +2244,7 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	}
 
 	TacticalMap = new Tactical;
-	TacticalMap->Set_View_Dimensions(TacticalRect);
+	Map.Set_View_Dimensions(TacticalRect);
 
 	/*
 	**
@@ -1749,6 +2252,8 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	DebugString("Initializing Theater\n");
 	Scen->Theater = ini.Get_TheaterType("Map", "Theater", THEATER_TEMPERATE);
 	Init_Theater(Scen->Theater);
+	FrameProf::Load_Mark("init_theater");
+	IonStormClass::Weather_Read_Scenario_INI(ini);
 
 	Session.Update_Progress(30);
 
@@ -1766,13 +2271,15 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 
 	DebugString("Calling Prep_For_Side()\n");
 	if (!Prep_For_Side(Scen->IsGDI == true ? SIDE_GDI : SIDE_NOD)) {
-		return(false);
+		ScenarioInit--;
+		return(ScenarioState::NotRead);
 	}
 
 	/*
 	**
 	*/
 	DebugString("Initializeing Rules\n");
+	Rulesets::Activate();
 	Rule->Initialize(*RuleINI);
 	Session.Update_Progress(35);
 	Call_Back();
@@ -1789,7 +2296,8 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	*/
 	DebugString("Calling Prep_Speech_For_Side()\n");
 	if (!Prep_Speech_For_Side(Scen->SpeechSide)) {
-		return(false);
+		ScenarioInit--;
+		return(ScenarioState::NotRead);
 	}
 
 	/*
@@ -1802,8 +2310,13 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	/*
 	**
 	*/
+	if (Session.Type == GAME_NORMAL) {
+		BuildingTypeClass::Reset_Mission_Capture();
+	}
+
 	DebugString("Calling Rule->Addition() with scenario overrides\n");
 	Rule->Addition(ini);
+	FrameProf::Load_Mark("rules_and_overrides");
 	DebugString("Finished Rule->Addition() with scenario overrides\n");
 	Session.Update_Progress(45);
 
@@ -1833,7 +2346,8 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	**
 	*/
 	if (Scen->Read_INI(ini) == false) {
-		return(false);
+		ScenarioInit--;
+		return(ScenarioState::NotRead);
 	}
 
 	Session.Update_Progress(58);
@@ -1843,6 +2357,13 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	*/
 	if (Session.Type != GAME_NORMAL && !Session.Options.BridgeDestruction) {
 		Special.IsDestroyBridges = Session.Options.BridgeDestruction;
+	}
+
+	// A skirmish never goes through the network setup that copies the truce across, so the
+	// choice made on the skirmish screen is applied here.
+	if (Session.Type == GAME_SKIRMISH) {
+		Special.IsHarvesterImmune = Session.Options.HarvTruce;
+		Scen->Special.IsHarvesterImmune = Session.Options.HarvTruce;
 	}
 	Special.Apply_To_Game();
 
@@ -1863,27 +2384,27 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	**	Read in the team-type data. The team types must be created before any
 	**	triggers can be created.
 	*/
-	TeamTypeClass::Read_All(AIINI, SCOPE_GLOBAL);
+	TeamTypeClass::Read_All(Rulesets::AI_Rules(), SCOPE_GLOBAL);
 	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
-		TeamTypeClass::Read_All(FSAIINI, SCOPE_GLOBAL);
+		TeamTypeClass::Read_All(Rulesets::Firestorm_AI_Rules(), SCOPE_GLOBAL);
 	}
 	TeamTypeClass::Read_All(ini, SCOPE_LOCAL);
 
 	/*
 	**
 	*/
-	ScriptTypeClass::Read_All(AIINI, SCOPE_GLOBAL);
+	ScriptTypeClass::Read_All(Rulesets::AI_Rules(), SCOPE_GLOBAL);
 	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
-		ScriptTypeClass::Read_All(FSAIINI, SCOPE_GLOBAL);
+		ScriptTypeClass::Read_All(Rulesets::Firestorm_AI_Rules(), SCOPE_GLOBAL);
 	}
 	ScriptTypeClass::Read_All(ini, SCOPE_LOCAL);
 
 	/*
 	**
 	*/
-	TaskForceClass::Read_All(AIINI, SCOPE_GLOBAL);
+	TaskForceClass::Read_All(Rulesets::AI_Rules(), SCOPE_GLOBAL);
 	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
-		TaskForceClass::Read_All(FSAIINI, SCOPE_GLOBAL);
+		TaskForceClass::Read_All(Rulesets::Firestorm_AI_Rules(), SCOPE_GLOBAL);
 	}
 	TaskForceClass::Read_All(ini, SCOPE_LOCAL);
 
@@ -1894,11 +2415,12 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	TriggerTypeClass::Read_All(ini);
 	TagTypeClass::Read_All(ini);
 
-	AITriggerTypeClass::Read_All(AIINI, SCOPE_GLOBAL);
+	AITriggerTypeClass::Read_All(Rulesets::AI_Rules(), SCOPE_GLOBAL);
 	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
-		AITriggerTypeClass::Read_All(FSAIINI, SCOPE_GLOBAL);
+		AITriggerTypeClass::Read_All(Rulesets::Firestorm_AI_Rules(), SCOPE_GLOBAL);
 	}
 	AITriggerTypeClass::Read_All(ini, SCOPE_LOCAL);
+	FrameProf::Load_Mark("houses_teams_scripts_triggers");
 
 	Session.Update_Progress(60);
 
@@ -1906,7 +2428,11 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 	**	Read in the map control values. This includes dimensions
 	**	as well as theater information.
 	*/
-	Map.Read_INI(ini);
+	if (!Map.Read_INI(ini)) {
+		ScenarioInit--;
+		return(ScenarioState::TerrainDamaged);
+	}
+	FrameProf::Load_Mark("map_read");
 	Call_Back();
 
 	/*
@@ -2079,7 +2605,10 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 
 	Call_Back();
 
-	Swizzler.Resolve();
+	if (!Swizzler.Resolve()) {
+		ScenarioInit--;
+		return(ScenarioState::NotRead);
+	}
 
 	Session.Update_Progress(96);
 	Call_Back();
@@ -2088,6 +2617,8 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 
 	if (Session.Type != GAME_NORMAL) {
 		Scen->Special = Special;
+		IonStormClass::Weather_Lobby_Ion_Storms(Scen->Special, ini);
+		GameModes::Apply_World(Scen->Special);
 	}
 
 	/*
@@ -2105,8 +2636,15 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 
 	Map.Clear_Background_Stack();
 
+	/*
+	**	The shroud starts closed. Only fog of war needs its own set-up here; the fog follows the
+	**	skirmish/multiplayer option (and is always off for the campaign) as set above.
+	*/
 	if (Scen->Special.IsFogOfWar) {
 		Map.Init_Fog_System();
+	}
+	if (!Scen->Special.IsShroud) {
+		Map.Reveal_The_Map(false);
 	}
 
 	if (Session.Type != GAME_NORMAL && PlayerPtr->IsObserver) {
@@ -2117,7 +2655,7 @@ bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 
 	Map.Complete_Radar_Refresh();
 
-	return(true);
+	return(ScenarioState::Ok);
 }
 
 
@@ -2161,7 +2699,7 @@ void Write_Scenario_INI(char const * fname, bool mplayer)
 			RandomMapGen.MapPreview->Write_INI(ini);
 		} else {
 			MapPreviewClass map_preview;
-			map_preview.Create_Preview();
+			map_preview.Create_Preview(1, false);
 			map_preview.Write_INI(ini);
 		}
 	} else {
@@ -2256,6 +2794,33 @@ void Assign_Houses(void)
 		assigned[i] = false;
 	}
 
+	// Every match starts at its starting zoom, with no house watched (observerzoom.h, observerview.h).
+	Observer_Zoom_Reset();
+	Observer_View_Reset();
+
+	/*
+	**	A network lobby seat that chose to watch names the observer side. It becomes an
+	**	observer seat here, on a playable side's house type, which it never plays.
+	*/
+	// A mode that fixes the side (Orbital Drop: GDI) seats every player and computer on it.
+	int const forced_house = GameModes::Forced_House_Type();
+
+	for (i = 0; i < Session.Players.Count(); i++) {
+		NodeNameType * seat = Session.Players[i];
+		if (seat->Player.House == LOBBY_OBSERVER_HOUSE || seat->Player.House < 0 || seat->Player.House >= HouseTypes.Count()) {
+			if (seat->Player.House == LOBBY_OBSERVER_HOUSE) {
+				seat->Player.IsObserver = true;
+			}
+			seat->Player.House = 0;
+			for (int h = 0; h < HouseTypes.Count(); h++) {
+				if (HouseTypes[h]->IsMultiplay) {
+					seat->Player.House = h;
+					break;
+				}
+			}
+		}
+	}
+
 //	DebugString( "Assign_Houses()\n" );
 	//------------------------------------------------------------------------
 	// Assign each player in 'Players' to a multiplayer house.  Players will
@@ -2285,17 +2850,21 @@ void Assign_Houses(void)
 		//.....................................................................
 		// Mark this player as having been assigned.
 		//.....................................................................
-		color_used[player->Player.Color] = true;
+		// An observer shows its colour on nothing, so it leaves the colour free for a player.
+		if (!player->Player.IsObserver && player->Player.House != LOBBY_OBSERVER_HOUSE) {
+			color_used[player->Player.Color] = true;
+		}
 
 		/*
 		**	Assign the lowest-color'd player to the next available slot in the
 		**	HouseClass array.
 		*/
-		HouseClass * housep = new HouseClass(HouseTypes[player->Player.House]);
+		int const seat_house = (forced_house >= 0 && !player->Player.IsObserver) ? forced_house : player->Player.House;
+		HouseClass * housep = new HouseClass(HouseTypes[seat_house]);
 
 		housep->IniName = player->Name;
 		housep->IsHuman = true;
-		housep->Init_Data(player->Player.Color, (HousesType)player->Player.House, Session.Options.Credits);
+		housep->Init_Data(player->Player.Color, (HousesType)seat_house, Session.Options.Credits);
 
 		housep->Scheme = Session.Color_Index_To_Scheme(player->Player.Color);
 		housep->Initialize_Radar_Color();
@@ -2348,14 +2917,32 @@ void Assign_Houses(void)
 		int seatnum = i - Session.Players.Count();
 		NodeNameType * seat = seatnum < Session.Computers.Count() ? Session.Computers[seatnum] : NULL;
 
-		pref_house = (HousesType)Random_Pick(0, 1);
+		DynamicVectorClass<HousesType> multiplay_houses;
+		for (int h = 0; h < HouseTypes.Count(); h++) {
+			if (HouseTypes[h]->IsMultiplay) {
+				multiplay_houses.Add(HouseTypes[h]->House);
+			}
+		}
+		if (multiplay_houses.Count() > 0) {
+			pref_house = multiplay_houses[Random_Pick(0, multiplay_houses.Count() - 1)];
+		} else {
+			pref_house = (HousesType)Random_Pick(0, 1);
+		}
 		if (seat != NULL && seat->Player.House != -1) {
 			pref_house = (HousesType)seat->Player.House;
 		}
+		if (forced_house >= 0) {
+			pref_house = (HousesType)forced_house;
+		}
 
-		// Pick a color for this house; keep looping until we find one.
-		int color = -1;
-		for (;;) {
+		// Pick a color for this house; keep looping until we find one. When all eight are taken
+		// (eight players beside an observer, each seated with its own), the seat's colour decides.
+		int color = 0;
+		bool any_free = false;
+		for (int c = 0; c < 8; c++) {
+			any_free = any_free || !color_used[c];
+		}
+		while (any_free) {
 			color = Random_Pick(0, 7);
 			if (color_used[color] == false) {
 				break;
@@ -2387,14 +2974,21 @@ void Assign_Houses(void)
 			housep->IQ = Rule->MaxIQ;
 		}
 
+		housep->Personality = AIPersonality::Resolve(seat != NULL ? seat->Player.Personality : (int)AIP_DEFAULT, Session.Options.AIStyle);
+
 		DiffType difficulty = Scen->CDifficulty;
 		if (Session.Players.Count() > 1 && Rule->IsCompEasyBonus && difficulty > DIFF_EASY) {
 			difficulty = (DiffType)(difficulty - 1);
 		}
-		if (seat != NULL && seat->Player.Handicap >= 0) {
+		bool const seated_level = seat != NULL && seat->Player.Handicap >= 0;
+		if (seated_level) {
 			difficulty = (DiffType)seat->Player.Handicap;
 		}
 		housep->Assign_Handicap(difficulty);
+		DiffType const level = seated_level ? Computer_Level(seat->Player.Handicap) : Scen->Difficulty;
+		DebugString("[AI] Computer house %d \"%s\": level %s (%s), handicap %d, rules table [%s]\n",
+			(int)housep->HeapID, (char const *)housep->IniName, Computer_Level_Name(level),
+			seated_level ? "seat" : "session", (int)difficulty, Handicap_Table_Name(difficulty));
 
 		if (seat != NULL) {
 			housep->SpawnWaypoint = seat->Player.SpawnChoice;
@@ -2402,9 +2996,13 @@ void Assign_Houses(void)
 		}
 	}
 
+	// Horde Defence adds the horde's house; in co-op it allies every seat, whatever the lobby's teams.
+	bool const horde = Horde::Setup_Houses();
+
 	// A seat's mask names other seats, not the houses they became. An observer takes no side.
 	int seated = Session.Players.Count() + Session.Computers.Count();
-	for (int seatnum = 0; seatnum < seated; seatnum++) {
+	int const mode_teams = Session.Type != GAME_NORMAL && Horde::Setup_Versus(Session.Options.GameMode, Session.Options.HordeSetup) ? MODETEAMS_FREE : GameModes::Active().Teams;
+	for (int seatnum = 0; seatnum < seated && mode_teams != MODETEAMS_NONE && !horde; seatnum++) {
 		NodeNameType * node = Seated_Node(seatnum);
 		if (node == NULL || node->Player.AlliesMask == 0 || node->Player.IsObserver) {
 			continue;
@@ -2422,13 +3020,42 @@ void Assign_Houses(void)
 		}
 	}
 
-	HouseClass * neutral_house = new HouseClass(HouseTypes[HouseTypeClass::From_Name("Neutral")]);
-	neutral_house->Scheme = Fetch_Scheme_Index_By_Name("LightGrey", NUM_INTENSITY_LEVELS);
-	neutral_house->Initialize_Radar_Color();
+	// A tour battle uses the campaign colours: GDI gold and Nod red. A second house on a side
+	// takes the lighter shade of its side's colour so allied units can be told apart.
+	if (Session.IsWDT) {
+		int on_side[2] = {0, 0};
+		for (int n = 0; n < Session.Players.Count() + Session.Computers.Count(); n++) {
+			NodeNameType * node = (n < Session.Players.Count()) ? Session.Players[n] : Session.Computers[n - Session.Players.Count()];
+			if (node->Player.IsObserver || node->Player.ID < 0 || node->Player.ID >= Houses.Count()) {
+				continue;
+			}
 
-	HouseClass * special_house = new HouseClass(HouseTypes[HouseTypeClass::From_Name("Special")]);
-	special_house->Scheme = Fetch_Scheme_Index_By_Name("LightGrey", NUM_INTENSITY_LEVELS);
-	special_house->Initialize_Radar_Color();
+			int const side = (node->Player.House == HOUSE_BAD || (int)node->Player.House == 5) ? 1 : 0;
+			char const * name = (side == 1) ? (on_side[side] == 0 ? "DarkRed" : "Red") : (on_side[side] == 0 ? "Gold" : "LightGold");
+			on_side[side]++;
+
+			int const scheme = Fetch_Scheme_Index_By_Name(name, NUM_INTENSITY_LEVELS);
+			if (scheme >= 0) {
+				Houses[node->Player.ID]->Scheme = scheme;
+				Houses[node->Player.ID]->Initialize_Radar_Color();
+			}
+		}
+	}
+
+	// A ruleset may declare no Neutral or Special country; the house is then left out.
+	HousesType const neutral_type = HouseTypeClass::From_Name("Neutral");
+	if (neutral_type != HOUSE_NONE) {
+		HouseClass * neutral_house = new HouseClass(HouseTypes[neutral_type]);
+		neutral_house->Scheme = Fetch_Scheme_Index_By_Name("LightGrey", NUM_INTENSITY_LEVELS);
+		neutral_house->Initialize_Radar_Color();
+	}
+
+	HousesType const special_type = HouseTypeClass::From_Name("Special");
+	if (special_type != HOUSE_NONE) {
+		HouseClass * special_house = new HouseClass(HouseTypes[special_type]);
+		special_house->Scheme = Fetch_Scheme_Index_By_Name("LightGrey", NUM_INTENSITY_LEVELS);
+		special_house->Initialize_Radar_Color();
+	}
 }
 
 
@@ -2440,7 +3067,8 @@ void Assign_Houses(void)
 /// <param name="usable">How many of the locations may actually be started from; raised as
 /// spots are appended.</param>
 /// <param name="wanted">How many are needed.</param>
-static void Append_Open_Start_Positions(DynamicVectorClass<Cell> & waypts, int & usable, int wanted)
+/// <param name="taken">Starting locations already held, which new ones keep away from.</param>
+static void Append_Open_Start_Positions(DynamicVectorClass<Cell> & waypts, int & usable, int wanted, DynamicVectorClass<Cell> const & taken)
 {
 	if (usable >= wanted) {
 		return;
@@ -2448,15 +3076,43 @@ static void Append_Open_Start_Positions(DynamicVectorClass<Cell> & waypts, int &
 
 	DebugString("Multiplayer start waypoint deficiency - looking for more start positions\n");
 
-	while (usable < wanted) {
-		Cell trycell = Cell(Map.MapRect.X + Random_Pick(10, Map.MapRect.Width - 10), Map.MapRect.Y + 10 + Random_Pick(0, Map.MapRect.Height - 10));
+	// Each missing start takes the best of a few random candidates, the one farthest from every
+	// start already chosen, and the search gives up on a map that has no open ground.
+	constexpr int CANDIDATES = 8;
+	constexpr int MAX_ATTEMPTS = 400;
+	int attempts = 0;
+	while (usable < wanted && attempts < MAX_ATTEMPTS) {
+		Cell best = CELL_NONE;
+		int best_gap = -1;
+		for (int pick = 0; pick < CANDIDATES && attempts < MAX_ATTEMPTS; pick++, attempts++) {
+			Cell trycell = Cell(Map.MapRect.X + Random_Pick(10, Map.MapRect.Width - 10), Map.MapRect.Y + 10 + Random_Pick(0, Map.MapRect.Height - 10));
 
-		trycell = Map.Nearby_Location(trycell, SPEED_TRACK, -1, MZONE_NORMAL, false, Point2D(8, 8));
-		if (trycell != CELL_NONE) {
-			waypts.Add(trycell);
-			usable++;
-			DebugString("Random multiplayer start waypoint added at cell %d,%d\n", trycell.X, trycell.Y);
+			trycell = Map.Nearby_Location(trycell, SPEED_TRACK, -1, MZONE_NORMAL, false, Point2D(8, 8));
+			if (trycell == CELL_NONE) {
+				continue;
+			}
+
+			int gap = 0x7FFFFFFF;
+			for (int index = 0; index < taken.Count(); index++) {
+				gap = std::min(gap, Distance(trycell, taken[index]));
+			}
+			for (int index = 0; index < waypts.Count(); index++) {
+				gap = std::min(gap, Distance(trycell, waypts[index]));
+			}
+			if (gap > best_gap) {
+				best = trycell;
+				best_gap = gap;
+			}
 		}
+
+		if (best != CELL_NONE) {
+			waypts.Add(best);
+			usable++;
+			DebugString("Random multiplayer start waypoint added at cell %d,%d\n", best.X, best.Y);
+		}
+	}
+	if (usable < wanted) {
+		DebugString("Multiplayer start waypoint search gave up with %d of %d positions\n", usable, wanted);
 	}
 }
 
@@ -2541,7 +3197,7 @@ static void Assign_Start_Positions(bool official)
 	int playing = 0;
 	for (int index = 0; index < Houses.Count(); index++) {
 		HouseClass * housep = Houses[index];
-		if (housep->IsObserver || housep->Class->IsMultiplayPassive) {
+		if (housep->IsObserver || housep->Class->IsMultiplayPassive || Horde::Is_Horde(housep)) {
 			housep->SpawnWaypoint = -1;
 		} else {
 			playing++;
@@ -2576,9 +3232,11 @@ static void Assign_Start_Positions(bool official)
 
 	bool open[MAX_PLAYERS];
 	bool held[MAX_PLAYERS];
+	HouseClass * holder[MAX_PLAYERS];
 	for (int spot = 0; spot < MAX_PLAYERS; spot++) {
 		open[spot] = spot < look_for && Scen->Is_Valid_Waypoint(spot);
 		held[spot] = false;
+		holder[spot] = NULL;
 	}
 
 	/*
@@ -2594,14 +3252,19 @@ static void Assign_Start_Positions(bool official)
 		if (spot < MAX_PLAYERS && open[spot]) {
 			open[spot] = false;
 			held[spot] = true;
+			holder[spot] = housep;
 		} else {
 			housep->SpawnWaypoint = -1;
 		}
 	}
 
+	// With fixed teams a house draws the open position closest to its allies and furthest
+	// from its enemies, so that teammates start side by side.
+	bool const by_team = Session.Type != GAME_NORMAL && GameModes::Active().Teams == MODETEAMS_FIXED;
+
 	for (int index = 0; index < Houses.Count(); index++) {
 		HouseClass * housep = Houses[index];
-		if (housep->IsObserver || housep->Class->IsMultiplayPassive || housep->SpawnWaypoint >= 0) {
+		if (housep->IsObserver || housep->Class->IsMultiplayPassive || housep->SpawnWaypoint >= 0 || Horde::Is_Horde(housep)) {
 			continue;
 		}
 
@@ -2631,7 +3294,12 @@ static void Assign_Start_Positions(bool official)
 				int score = 0;
 				for (int other = 0; other < MAX_PLAYERS; other++) {
 					if (held[other]) {
-						score += Distance(Scen->Get_Waypoint_Cell(spot), Scen->Get_Waypoint_Cell(other));
+						int distance = Distance(Scen->Get_Waypoint_Cell(spot), Scen->Get_Waypoint_Cell(other));
+						if (by_team && holder[other] != NULL && housep->Is_Ally(holder[other])) {
+							score -= distance * 2;
+						} else {
+							score += distance;
+						}
 					}
 				}
 				if (best == -1 || score > bestvalue) {
@@ -2648,6 +3316,7 @@ static void Assign_Start_Positions(bool official)
 		housep->SpawnWaypoint = best;
 		open[best] = false;
 		held[best] = true;
+		holder[best] = housep;
 		DebugString("House %s starts at waypoint %d\n", (char const *)housep->IniName, best);
 	}
 }
@@ -2674,6 +3343,333 @@ static void Assign_Start_Positions(bool official)
  * HISTORY:                                                                                    *
  *   06/09/1995 BRR : Created.                                                                 *
  *=============================================================================================*/
+// Orders a unit to drive to the site it is to claim.
+static void Send_To_Site(TechnoClass * unit, Cell const & site)
+{
+	unit->Assign_Destination(&Map[site]);
+	unit->Assign_Mission(MISSION_MOVE);
+}
+
+
+// Puts a neutral structure on legal ground near a cell, at least keep_clear cells from every start position.
+static bool Place_Neutral_Structure(BuildingTypeClass * type, Cell const & around, DynamicVectorClass<Cell> const & homes, int keep_clear)
+{
+	HouseClass * neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+	if (type == NULL || neutral == NULL) {
+		return(false);
+	}
+
+	for (int radius = 0; radius <= 12; radius++) {
+		for (int dy = -radius; dy <= radius; dy++) {
+			for (int dx = -radius; dx <= radius; dx++) {
+				if (std::max(abs(dx), abs(dy)) != radius) continue;
+				Cell cell(around.X + dx, around.Y + dy);
+				if (!Map.In_Local_Radar(cell)) continue;
+
+				bool crowded = false;
+				for (int home = 0; home < homes.Count() && !crowded; home++) {
+					crowded = Distance(cell, homes[home]) < keep_clear;
+				}
+				if (crowded || !type->Legal_Placement(cell, NULL)) continue;
+
+				BuildingClass * building = new BuildingClass(type, neutral);
+				if (building->Unlimbo(Coord(cell, Map.Get_Height_GL(Coord(cell))))) {
+					return(true);
+				}
+				delete building;
+			}
+		}
+	}
+	return(false);
+}
+
+
+/*
+ * Megawealth: Tiberium Spikes (TSPIKE, defined by MEGAWLTH.INI) around each start position, on
+ * the side facing the middle so they are within reach but have to be gone out for, and a
+ * contested few in the middle.
+ */
+static void Place_Derricks(DynamicVectorClass<Cell> const & homes, int per_player)
+{
+	StructType id = BuildingTypeClass::From_Name("TSPIKE");
+	if (id == STRUCT_NONE || homes.Count() == 0) {
+		DebugString("Megawealth: no Tiberium Spike type (TSPIKE) in the rules\n");
+		return;
+	}
+	BuildingTypeClass * type = BuildingTypes[id];
+
+	int sum_x = 0;
+	int sum_y = 0;
+	for (int home = 0; home < homes.Count(); home++) {
+		sum_x += homes[home].X;
+		sum_y += homes[home].Y;
+	}
+	Cell middle(sum_x / homes.Count(), sum_y / homes.Count());
+	if (homes.Count() < 2) {
+		middle = Cell(Map.MapRect.X + Map.MapRect.Width / 2, Map.MapRect.Y + Map.MapRect.Height / 2);
+	}
+
+	int const sideways[] = {-5, 5, 0, -10, 10, 0};
+	int const outward[] = {10, 10, 14, 14, 14, 18};
+	for (int home = 0; home < homes.Count(); home++) {
+		int dx = middle.X - homes[home].X;
+		int dy = middle.Y - homes[home].Y;
+		int length = std::max(1, Distance(middle, homes[home]));
+		if (dx == 0 && dy == 0) {
+			dx = 1;
+			length = 1;
+		}
+		for (int k = 0; k < per_player && k < ARRAY_SIZE(sideways); k++) {
+			int x = homes[home].X + (dx * outward[k] - dy * sideways[k]) / length;
+			int y = homes[home].Y + (dy * outward[k] + dx * sideways[k]) / length;
+			Place_Neutral_Structure(type, Cell(x, y), homes, 7);
+		}
+	}
+
+	int contested = std::max(1, homes.Count() / 2);
+	for (int k = 0; k < contested; k++) {
+		Cell spot(middle.X + (k % 2 == 0 ? k * 3 : -k * 3), middle.Y + (k % 2 == 0 ? -k * 3 : k * 3));
+		Place_Neutral_Structure(type, spot, homes, 12);
+	}
+}
+
+
+/*
+ * Megawealth: keeps at most cap of the neutral Tiberium Spikes. The players take turns, in start
+ * order, keeping the spike nearest their start that nobody has kept yet, so each player's share
+ * is as close as the map allows; the rest are removed. Reads only the map's buildings in list
+ * order and the start cells, so every machine keeps the same spikes.
+ */
+static void Limit_Spikes(DynamicVectorClass<Cell> const & homes, int cap)
+{
+	StructType const id = BuildingTypeClass::From_Name("TSPIKE");
+	HouseClass * neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+	if (id == STRUCT_NONE || neutral == NULL || homes.Count() == 0) {
+		return;
+	}
+
+	std::vector<BuildingClass *> spikes;
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass * building = Buildings[index];
+		if (building != NULL && building->Class == BuildingTypes[id] && building->House == neutral && !building->IsInLimbo) {
+			spikes.push_back(building);
+		}
+	}
+	int const found = (int)spikes.size();
+	if (found <= cap) {
+		return;
+	}
+
+	std::vector<char> keep(spikes.size(), 0);
+	int kept = 0;
+	while (kept < cap) {
+		for (int home = 0; home < homes.Count() && kept < cap; home++) {
+			int best = -1;
+			long long best_distance = 0;
+			for (int index = 0; index < found; index++) {
+				if (keep[index]) continue;
+				Cell const at = spikes[index]->Get_Cell();
+				long long const dx = at.X - homes[home].X;
+				long long const dy = at.Y - homes[home].Y;
+				long long const distance = dx * dx + dy * dy;
+				if (best < 0 || distance < best_distance) {
+					best = index;
+					best_distance = distance;
+				}
+			}
+			keep[best] = 1;
+			kept++;
+		}
+	}
+	for (int index = 0; index < found; index++) {
+		if (!keep[index]) {
+			delete spikes[index];
+		}
+	}
+	DebugString("Megawealth: %d of %d Tiberium Spikes kept for %d players\n", cap, found, homes.Count());
+}
+
+
+/*
+ * Megawealth plays without Tiberium. Every Tiberium tree becomes one Tiberium Spike at or beside
+ * its cell, and so does every Tiberium field of at least MIN_FIELD_CELLS cells that no tree
+ * feeds; then all Tiberium overlay and the trees are cleared. Only the loaded map is read, in
+ * cell and terrain list order, so every machine converts it the same way. Returns the spikes
+ * placed.
+ */
+int Convert_Tiberium_To_Spikes(void)
+{
+	constexpr int MIN_FIELD_CELLS = 8;
+	constexpr int FIELD_LINK = 2;		// Cells of one type this close belong to the same field.
+	constexpr int TREE_REACH = 3;		// A tree this close to a field's bounds feeds it.
+	constexpr int START_CLEAR = 6;		// Cells a spike keeps from every start position.
+
+	std::vector<TerrainClass *> trees;
+	std::vector<Cell> sites;
+	for (int index = 0; index < Terrains.Count(); index++) {
+		TerrainClass * terrain = Terrains[index];
+		if (terrain != NULL && terrain->Class != NULL && !terrain->IsInLimbo && terrain->Class->IsTiberiumSpawn) {
+			trees.push_back(terrain);
+			sites.push_back(terrain->Get_Cell());
+		}
+	}
+	size_t const tree_sites = sites.size();
+
+	std::vector<CellClass *> tiberium;
+	Map.Reset_Iterator();
+	for (CellClass * cellptr = Map.Iterate(); cellptr != NULL; cellptr = Map.Iterate()) {
+		if (Which_Tiberium_Type(cellptr->Overlay) != TIBERIUM_NONE) {
+			tiberium.push_back(cellptr);
+		}
+	}
+
+	std::vector<char> seen(Map_Cell_Count(), 0);
+	std::vector<Cell> field;
+	for (CellClass * first : tiberium) {
+		if (seen[Map_Cell_Index(first->CellID)]) continue;
+		seen[Map_Cell_Index(first->CellID)] = 1;
+
+		TiberiumType const kind = Which_Tiberium_Type(first->Overlay);
+		field.clear();
+		field.push_back(first->CellID);
+		for (size_t next = 0; next < field.size(); next++) {
+			Cell const at = field[next];
+			for (int dy = -FIELD_LINK; dy <= FIELD_LINK; dy++) {
+				for (int dx = -FIELD_LINK; dx <= FIELD_LINK; dx++) {
+					Cell const near_cell(at.X + dx, at.Y + dy);
+					if (!Map.In_Radar(near_cell) || seen[Map_Cell_Index(near_cell)]) continue;
+					if (Which_Tiberium_Type(Map[near_cell].Overlay) != kind) continue;
+					seen[Map_Cell_Index(near_cell)] = 1;
+					field.push_back(near_cell);
+				}
+			}
+		}
+		if ((int)field.size() < MIN_FIELD_CELLS) continue;
+
+		long long sum_x = 0;
+		long long sum_y = 0;
+		int min_x = field[0].X, max_x = field[0].X, min_y = field[0].Y, max_y = field[0].Y;
+		for (Cell const & cell : field) {
+			sum_x += cell.X;
+			sum_y += cell.Y;
+			min_x = std::min<int>(min_x, cell.X);
+			max_x = std::max<int>(max_x, cell.X);
+			min_y = std::min<int>(min_y, cell.Y);
+			max_y = std::max<int>(max_y, cell.Y);
+		}
+
+		bool fed = false;
+		for (size_t tree = 0; tree < tree_sites && !fed; tree++) {
+			fed = sites[tree].X >= min_x - TREE_REACH && sites[tree].X <= max_x + TREE_REACH
+				&& sites[tree].Y >= min_y - TREE_REACH && sites[tree].Y <= max_y + TREE_REACH;
+		}
+		if (fed) continue;
+
+		// The field cell nearest its middle, compared in units of 1/size to stay in integers.
+		long long const size = (long long)field.size();
+		Cell best = field[0];
+		long long best_score = -1;
+		for (Cell const & cell : field) {
+			long long const dx = cell.X * size - sum_x;
+			long long const dy = cell.Y * size - sum_y;
+			long long const score = dx * dx + dy * dy;
+			if (best_score < 0 || score < best_score) {
+				best_score = score;
+				best = cell;
+			}
+		}
+		sites.push_back(best);
+	}
+
+	for (CellClass * cellptr : tiberium) {
+		cellptr->Reduce_Tiberium(cellptr->OverlayData + 1);
+	}
+	for (TerrainClass * tree : trees) {
+		delete tree;
+	}
+
+	StructType const id = BuildingTypeClass::From_Name("TSPIKE");
+	if (id == STRUCT_NONE) {
+		DebugString("Megawealth: no Tiberium Spike type (TSPIKE) in the rules\n");
+		return(0);
+	}
+
+	DynamicVectorClass<Cell> starts;
+	for (int spot = 0; spot < MAX_PLAYERS; spot++) {
+		if (Scen->Is_Valid_Waypoint(spot)) {
+			starts.Add(Scen->Get_Waypoint_Cell(spot));
+		}
+	}
+
+	int placed = 0;
+	for (Cell const & site : sites) {
+		if (Place_Neutral_Structure(BuildingTypes[id], site, starts, START_CLEAR)) {
+			placed++;
+		}
+	}
+	DebugString("Megawealth: %d Tiberium cells and %d trees cleared, %d of %d spikes placed\n",
+		(int)tiberium.size(), (int)trees.size(), placed, (int)sites.size());
+	return(placed);
+}
+
+
+// Under the Definitive rules every player of a side starts with the same army; the original draws one for each player.
+static inline bool Shared_Side_Roster(void) { return(Rulesets::Is_Definitive()); }
+
+
+/// <summary>
+/// Places a starting army drawn for this house alone, as the original game does: random unit
+/// types (with replacement) up to two thirds of the value, then random infantry, counting only
+/// what could be placed.
+/// </summary>
+static void Place_Drawn_Army(HouseClass * hptr, DynamicVectorClass<UnitTypeClass *> const & units, DynamicVectorClass<InfantryTypeClass *> const & infantry, int max_value, Cell const & spawn, int min_dist, int max_dist)
+{
+	int deployed_value = 0;
+
+	while (deployed_value < max_value) {
+
+		TechnoTypeClass const * tech = NULL;
+
+		if (deployed_value < (max_value * 2) / 3 && units.Count() > 0) {
+			tech = units[Random_Pick(0, units.Count() - 1)];
+		} else if (infantry.Count() > 0) {
+			tech = infantry[Random_Pick(0, infantry.Count() - 1)];
+		}
+
+		if (tech == NULL) {
+			DebugString("House %s has nothing left to draw\n", (char const *)hptr->Class->IniName);
+			break;
+		}
+
+		/*
+		 * Create units (Note: Unlimbo calls Enter_Idle_Mode(), which
+		 * assigns the unit to HUNT; we must use Set_Mission() to override
+		 * this state.)
+		 */
+		ObjectClass * obj = tech->Create_One_Of(hptr);
+		TechnoClass * tobj = Dynamic_Cast<TechnoClass *>(obj);
+
+		if (!Scan_Place_Object(obj, spawn, min_dist, max_dist)) {
+			delete obj;
+		} else {
+			DebugString("House %s deployed object %s\n", (char const *)hptr->Class->IniName, (char const *)tech->IniName);
+
+			deployed_value += tech->Raw_Cost();
+
+			if (Scen->Special.IsInitialVeteran) {
+				tobj->Veterancy.Set_Elite(true);
+			}
+
+			if (!hptr->Is_Human_Player()) {
+				tobj->Set_Mission(MISSION_GUARD_AREA);
+			} else {
+				tobj->Set_Mission(MISSION_GUARD);
+			}
+		}
+	}
+}
+
+
 static void Create_Units(bool official)
 {
 	// Keep the cells within two of the start clear so the base unit can deploy in place.
@@ -2695,7 +3691,7 @@ static void Create_Units(bool official)
 	for (int u = 0; u < UnitTypes.Count(); u++) {
 		UnitTypeClass * utype = UnitTypes[u];
 		if (utype->IsAllowedToStartInMultiplayer) {
-			if (utype->Fetch_ID() != Rule->BaseUnit->Fetch_ID()) {
+			if (!Rule->Is_Base_Unit(utype)) {
 				total_cost += utype->Raw_Cost();
 				total_objs++;
 			}
@@ -2716,6 +3712,35 @@ static void Create_Units(bool official)
 	Assign_Start_Positions(official);
 
 	/*
+	 * Land Rush: everybody starts together in the middle of the start positions, and each start
+	 * position becomes the site its house heads for.
+	 */
+	GameModeType const & mode = GameModes::Active();
+	bool const cluster = Session.Type != GAME_NORMAL && mode.Start == MODESTART_CLUSTER;
+	Cell rally(Map.MapRect.X + Map.MapRect.Width / 2, Map.MapRect.Y + Map.MapRect.Height / 2);
+	if (cluster) {
+		int sum_x = 0;
+		int sum_y = 0;
+		int sites = 0;
+		for (int index = 0; index < Houses.Count(); index++) {
+			HouseClass * housep = Houses[index];
+			if (housep->SpawnWaypoint >= 0 && !housep->IsObserver) {
+				Cell site = Scen->Get_Waypoint_Cell(housep->SpawnWaypoint);
+				sum_x += site.X;
+				sum_y += site.Y;
+				sites++;
+			}
+		}
+		if (sites > 0) {
+			rally = Cell(sum_x / sites, sum_y / sites);
+		}
+	}
+
+	// A mode that changes the map does so before anyone is placed on it (Megawealth: its
+	// Tiberium becomes Tiberium Spikes).
+	int const map_spikes = ModeMaps::Convert_Loaded_Map();
+
+	/*
 	 * A house the numbered positions could not hold starts on open ground, which needs the loaded
 	 * map and so could not be found any earlier. Such a house holds no numbered position.
 	 */
@@ -2724,14 +3749,25 @@ static void Create_Units(bool official)
 	int wanted = 0;
 	for (int index = 0; index < Houses.Count(); index++) {
 		HouseClass * housep = Houses[index];
-		if (!housep->IsObserver && !housep->Class->IsMultiplayPassive && housep->SpawnWaypoint < 0) {
+		if (!housep->IsObserver && !housep->Class->IsMultiplayPassive && housep->SpawnWaypoint < 0 && !Horde::Is_Horde(housep)) {
 			wanted++;
 		}
 	}
-	Append_Open_Start_Positions(open_ground, usable, wanted);
+	DynamicVectorClass<Cell> numbered_starts;
+	for (int index = 0; index < Houses.Count(); index++) {
+		HouseClass * housep = Houses[index];
+		if (!housep->IsObserver && !housep->Class->IsMultiplayPassive && housep->SpawnWaypoint >= 0 && !Horde::Is_Horde(housep)) {
+			numbered_starts.Add(Scen->Get_Waypoint_Cell(housep->SpawnWaypoint));
+		}
+	}
+	Append_Open_Start_Positions(open_ground, usable, wanted, numbered_starts);
 	int next_open = 0;
 
 	DynamicVectorClass<Cell> homes;
+
+	constexpr int MAX_ROSTERS = 32;
+	DynamicVectorClass<TechnoTypeClass const *> rosters[MAX_ROSTERS];
+	bool roster_built[MAX_ROSTERS] = {};
 
 	/*
 	**	Loop through all houses.  Computer-controlled houses, with Session.Options.Bases
@@ -2745,7 +3781,8 @@ static void Create_Units(bool official)
 		*/
 		HouseClass * hptr = Houses[house];
 
-		if (hptr->Class->IsMultiplayPassive || hptr->IsObserver) continue;
+		// The horde has no start position, base or army; it walks in later (horde.h).
+		if (hptr->Class->IsMultiplayPassive || hptr->IsObserver || Horde::Is_Horde(hptr)) continue;
 
 		DebugString("Generating units for house %d (%s)\n", (int)house, (char const *)hptr->Class->IniName);
 
@@ -2755,9 +3792,9 @@ static void Create_Units(bool official)
 
 		for (int unit = 0; unit < UnitTypes.Count(); unit++) {
 			UnitTypeClass * utype = UnitTypes[unit];
-			if (utype->IsAllowedToStartInMultiplayer) {
+			if (utype->IsAllowedToStartInMultiplayer && !Horde::Is_Barred(utype)) {
 				if (utype->Level <= hptr->Control.TechLevel && (utype->Ownable & mask)) {
-					if (utype->Fetch_ID() != Rule->BaseUnit->Fetch_ID()) {
+					if (!Rule->Is_Base_Unit(utype)) {
 						units.Add(utype);
 					}
 				}
@@ -2776,8 +3813,10 @@ static void Create_Units(bool official)
 
 		if (hptr->SpawnWaypoint >= 0) {
 			centroid = Scen->Get_Waypoint_Cell(hptr->SpawnWaypoint);
-		} else {
+		} else if (next_open < open_ground.Count()) {
 			centroid = open_ground[next_open++];
+		} else {
+			centroid = Cell(Map.MapRect.X + Map.MapRect.Width / 2, Map.MapRect.Y + Map.MapRect.Height / 2);
 		}
 		homes.Add(centroid);
 
@@ -2785,6 +3824,9 @@ static void Create_Units(bool official)
 		**	Assign the center of this house to the waypoint location.
 		*/
 		hptr->Center = Coord(Cell(centroid));
+
+		// Where this house's starting forces appear: its start position, or the rally in Land Rush.
+		Cell const spawn = cluster ? rally : centroid;
 
 		/*
 		**	If Bases are ON, human & computer houses are treated differently
@@ -2798,9 +3840,10 @@ static void Create_Units(bool official)
 			**	- Attach a flag to it for capture-the-flag mode
 			*/
 //			scaleval = 1;
-			TechnoClass * obj = new UnitClass(Rule->BaseUnit, hptr);
-			if (!obj->Unlimbo(Coord(centroid))) {
-				if (!Scan_Place_Object(obj, centroid)) {
+			// Each side starts with its own base unit (GDI: MCV, Nod: NMCV; see BaseUnit=).
+			TechnoClass * obj = new UnitClass(Rule->Base_Unit_For(hptr->Class->HeapID), hptr);
+			if (!obj->Unlimbo(Coord(spawn))) {
+				if (!Scan_Place_Object(obj, spawn)) {
 					delete obj;
 					obj = NULL;
 				}
@@ -2810,6 +3853,29 @@ static void Create_Units(bool official)
 				hptr->FlagLocation = NULL;
 				if (Scen->Special.IsCaptureTheFlag) {
 					hptr->Flag_Attach((UnitClass *)obj, true);
+				}
+				if (cluster && !hptr->Is_Human_Player()) {
+					Send_To_Site(obj, centroid);
+				}
+			}
+
+			/*
+			 * Unholy Alliance: the other side's base unit as well. It deploys into a construction
+			 * yard that builds from the other side's tech tree.
+			 */
+			if (mode.DualFaction) {
+				HousesType other = hptr->ActLike == HOUSE_BAD ? HOUSE_GOOD : HOUSE_BAD;
+				UnitTypeClass const * second_type = Rule->Base_Unit_For(other);
+				if (second_type != NULL) {
+					UnitClass * second = new UnitClass(second_type, hptr);
+					second->ActLike = other;
+					if (Scan_Place_Object(second, spawn, 2, MAX_PLACEMENT_DISTANCE)) {
+						if (cluster && !hptr->Is_Human_Player()) {
+							Send_To_Site(second, centroid);
+						}
+					} else {
+						delete second;
+					}
 				}
 			}
 		} else {
@@ -2829,53 +3895,142 @@ static void Create_Units(bool official)
 #endif
 		}
 
-		int deployed_value = 0;
+		// Sole Survivor: one unit from the mode's roster instead of a starting army.
+		if (Session.Type != GAME_NORMAL && mode.SoleSurvivor) {
+			GameModes::Spawn_Survivor(hptr, spawn);
+			continue;
+		}
 
-		/*
-		**	Place objects; loop through all unit in this category
-		*/
-		while (deployed_value < max_value) {
+		// Disc Arena: no starting army; the first dropship brings the house's disc throwers.
+		if (Session.Type != GAME_NORMAL && mode.DiscArena) {
+			continue;
+		}
 
-			TechnoTypeClass const * tech = NULL;
-
-			if (deployed_value < (max_value * 2) / 3 && units.Count() > 0) {
-				tech = units[Random_Pick(0, units.Count() - 1)];
-			} else if (infantry.Count() > 0) {
-				tech = infantry[Random_Pick(0, infantry.Count() - 1)];
+		// Orbital Drop: a dropship bay instead of a starting army; the first wave brings the army.
+		// A house that gets no bay takes the starting army, or it would be defeated on the first frame.
+		if (Session.Type != GAME_NORMAL && mode.DropshipMode) {
+			if (GameModes::Place_Drop_Bay(hptr, spawn)) {
+				continue;
 			}
+			DebugString("Orbital Drop: %s starts with the standard army instead of a bay\n", (char const *)hptr->IniName);
+		}
 
-			if (tech == NULL) {
-				DebugString("House %s has nothing left to draw\n", (char const *)hptr->Class->IniName);
-				break;
+		if (!Shared_Side_Roster() && !(Session.Type != GAME_NORMAL && mode.DropshipMode)) {
+			Place_Drawn_Army(hptr, units, infantry, max_value, spawn, MIN_PLACEMENT_DISTANCE, MAX_PLACEMENT_DISTANCE);
+		} else {
+			/*
+			**	Starting armies are not a lottery: the roster is drawn once per side, from a shuffled bag
+			**	so no type repeats until every type has appeared, and each player of that side then
+			**	starts with exactly that roster.
+			*/
+			int side = hptr->Class->HeapID;
+			DynamicVectorClass<TechnoTypeClass const *> local_roster;
+			DynamicVectorClass<TechnoTypeClass const *> & roster = (side >= 0 && side < MAX_ROSTERS) ? rosters[side] : local_roster;
+			if (side < 0 || side >= MAX_ROSTERS || !roster_built[side]) {
+				DynamicVectorClass<TechnoTypeClass const *> unit_bag;
+				DynamicVectorClass<TechnoTypeClass const *> inf_bag;
+				int drawn_value = 0;
+
+				// Only a bayless house reaches here in Orbital Drop, and it needs an army even when the lobby asked for no starting units.
+				constexpr int BAYLESS_UNITS = 5;
+				bool const bayless = Session.Type != GAME_NORMAL && mode.DropshipMode;
+				int const roster_value = bayless ? std::max(max_value, BAYLESS_UNITS * average_cost) : max_value;
+				while (drawn_value < roster_value) {
+					TechnoTypeClass const * pick = NULL;
+					if (drawn_value < (roster_value * 2) / 3 && units.Count() > 0) {
+						if (unit_bag.Count() == 0) {
+							for (int k = 0; k < units.Count(); k++) unit_bag.Add(units[k]);
+						}
+						int at = Random_Pick(0, unit_bag.Count() - 1);
+						pick = unit_bag[at];
+						unit_bag.Delete_Index(at);
+					} else if (infantry.Count() > 0) {
+						if (inf_bag.Count() == 0) {
+							for (int k = 0; k < infantry.Count(); k++) inf_bag.Add(infantry[k]);
+						}
+						int at = Random_Pick(0, inf_bag.Count() - 1);
+						pick = inf_bag[at];
+						inf_bag.Delete_Index(at);
+					}
+					if (pick == NULL) {
+						DebugString("House %s has nothing left to draw\n", (char const *)hptr->Class->IniName);
+						break;
+					}
+					roster.Add(pick);
+					drawn_value += pick->Raw_Cost();
+				}
+				if (side >= 0 && side < MAX_ROSTERS) roster_built[side] = true;
 			}
 
 			/*
-			 * Create units (Note: Unlimbo calls Enter_Idle_Mode(), which
-			 * assigns the unit to HUNT; we must use Set_Mission() to override
-			 * this state.)
-			 */
-			ObjectClass * obj = tech->Create_One_Of(hptr);
-			TechnoClass * tobj = Dynamic_Cast<TechnoClass *>(obj);
+			**	Place the roster; Unlimbo calls Enter_Idle_Mode(), which assigns HUNT, so the mission is
+			**	overridden with Set_Mission().
+			*/
+			for (int r = 0; r < roster.Count(); r++) {
+				TechnoTypeClass const * tech = roster[r];
+				{
+					ObjectClass * obj = tech->Create_One_Of(hptr);
+					TechnoClass * tobj = Dynamic_Cast<TechnoClass *>(obj);
 
-			if (!Scan_Place_Object(obj, centroid, MIN_PLACEMENT_DISTANCE, MAX_PLACEMENT_DISTANCE)) {
-				delete obj;
-			} else {
-				DebugString("House %s deployed object %s\n", (char const *)hptr->Class->IniName, (char const *)tech->IniName);
+					if (!Scan_Place_Object(obj, spawn, MIN_PLACEMENT_DISTANCE, MAX_PLACEMENT_DISTANCE)) {
+						delete obj;
+					} else {
+						DebugString("House %s deployed object %s\n", (char const *)hptr->Class->IniName, (char const *)tech->IniName);
 
-				deployed_value += tech->Raw_Cost();
+						if (Scen->Special.IsInitialVeteran) {
+							tobj->Veterancy.Set_Elite(true);
+						}
 
-				if (Scen->Special.IsInitialVeteran) {
-					tobj->Veterancy.Set_Elite(true);
-				}
-
-				if (!hptr->Is_Human_Player()) {
-					tobj->Set_Mission(MISSION_GUARD_AREA);
-				} else {
-					tobj->Set_Mission(MISSION_GUARD);
+						if (!hptr->Is_Human_Player()) {
+							tobj->Set_Mission(MISSION_GUARD_AREA);
+						} else {
+							tobj->Set_Mission(MISSION_GUARD);
+						}
+					}
 				}
 			}
 		}
+
+		// Unholy Alliance: a squad of the Forgotten joins every player.
+		if (mode.Forgotten) {
+			static char const * const _forgotten[] = {"MUTANT", "MUTANT", "MWMN", "MUTANT3"};
+			for (char const * name : _forgotten) {
+				InfantryType id = InfantryTypeClass::From_Name(RuleGate::Mutant_Soldier_Variants() ? "MUTANT" : name);
+				if (id == INFANTRY_NONE) continue;
+				ObjectClass * obj = InfantryTypes[id]->Create_One_Of(hptr);
+				if (obj == NULL) continue;
+				((InfantryClass *)obj)->Take_Soldier_Variant();
+				if (!Scan_Place_Object(obj, spawn, MIN_PLACEMENT_DISTANCE, MAX_PLACEMENT_DISTANCE)) {
+					delete obj;
+					continue;
+				}
+				((TechnoClass *)obj)->Set_Mission(hptr->Is_Human_Player() ? MISSION_GUARD : MISSION_GUARD_AREA);
+			}
+		}
 	}
+
+	// Megawealth adds its own spikes only when the map's Tiberium gave too few to go round.
+	// Orbital Drop puts them where each bay's soldiers can walk to them.
+	if (Session.Type != GAME_NORMAL && mode.DropshipMode) {
+		GameModes::Place_Drop_Spikes(mode.DerricksPerPlayer);
+	} else if (Session.Type != GAME_NORMAL && mode.DerrickEconomy) {
+		if (map_spikes < homes.Count()) {
+			Place_Derricks(homes, mode.DerricksPerPlayer);
+		}
+		if (mode.SpikesPerPlayer > 0) {
+			Limit_Spikes(homes, mode.SpikesPerPlayer * homes.Count());
+		}
+	}
+
+	// The modes' clock and match state start afresh. The King of the Hill hill and the Orbital
+	// Drop zones are drawn on the map (GameModes::Draw_Hill), so nothing is placed for them.
+	GameModes::Reset();
+	GameModes::Start_Drop_Match();
+	GameModes::Start_Arena_Match();
+	GameModes::Start_Timed_Match();
+	Horde::Start_Match();
+	MusicalChairs::Start_Match();
+	Tacitus::Start_Match();
 
 	/*
 	 * An observer starts looking at somebody's start position, or at the middle of the map when
@@ -3316,7 +4471,9 @@ void ScenarioClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(SpeechSide);
 	stream.Serialize(Stage);
 	stream.Serialize(IsInputLocked);
-	stream.Serialize(IsMPAIBaseNodes);
+	if (stream.Version() >= 0x000200) {
+		stream.Serialize(IsMPAIBaseNodes);
+	}
 }
 
 

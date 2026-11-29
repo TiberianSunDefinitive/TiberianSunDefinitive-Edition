@@ -14,6 +14,7 @@
 #include "_keyboar.h"
 #include "_surface.h"
 #include "ccfile.h"
+#include "dsurface.h"
 #include "globals.h"
 #include "grphmitm.h"
 #include "ini.h"
@@ -24,6 +25,76 @@
 
 GraphicMenu * _Graphic_Menu(INIClass const & ini, const char * name);
 GraphicMenuItem * GM_Create_Item_From_INI(const char * name, INIClass const & ini, MSEngine & engine, Point2D & image_size);
+
+/// <summary>
+/// Draws a high-tech crisp decorative frame around the centered 4:3 menu box
+/// on high-resolution widescreen / 4K displays.
+/// </summary>
+void Modern_Draw_Menu_Frame(Surface * surface, Rect const & menu_rect)
+{
+	if (surface == NULL || !menu_rect.Is_Valid()) return;
+	if (surface->Get_Width() <= 640 && surface->Get_Height() <= 400) return;
+
+	int outer_color = DSurface::Build_Hicolor_Pixel(25, 65, 40);
+	int inner_color = DSurface::Build_Hicolor_Pixel(50, 150, 80);
+	int accent_color = DSurface::Build_Hicolor_Pixel(90, 240, 130);
+
+	Rect r = menu_rect;
+
+	// Sleek double-line framing just outside the 640x400 menu
+	Rect frame_inner = Rect(r.X - 2, r.Y - 2, r.Width + 4, r.Height + 4);
+	Rect frame_outer = Rect(r.X - 5, r.Y - 5, r.Width + 10, r.Height + 10);
+
+	if (frame_inner.Is_Valid()) surface->Draw_Rect(frame_inner, inner_color);
+	if (frame_outer.Is_Valid()) surface->Draw_Rect(frame_outer, outer_color);
+
+	// Corner brackets (tactical Westwood HUD accents)
+	const int bracket_len = 16;
+	Point2D tl(frame_outer.X, frame_outer.Y);
+	Point2D tr(frame_outer.X + frame_outer.Width - 1, frame_outer.Y);
+	Point2D bl(frame_outer.X, frame_outer.Y + frame_outer.Height - 1);
+	Point2D br(frame_outer.X + frame_outer.Width - 1, frame_outer.Y + frame_outer.Height - 1);
+
+	// Top-Left bracket
+	surface->Draw_Line(tl, Point2D(tl.X + bracket_len, tl.Y), accent_color);
+	surface->Draw_Line(tl, Point2D(tl.X, tl.Y + bracket_len), accent_color);
+	// Top-Right bracket
+	surface->Draw_Line(tr, Point2D(tr.X - bracket_len, tr.Y), accent_color);
+	surface->Draw_Line(tr, Point2D(tr.X, tr.Y + bracket_len), accent_color);
+	// Bottom-Left bracket
+	surface->Draw_Line(bl, Point2D(bl.X + bracket_len, bl.Y), accent_color);
+	surface->Draw_Line(bl, Point2D(bl.X, bl.Y - bracket_len), accent_color);
+	// Bottom-Right bracket
+	surface->Draw_Line(br, Point2D(br.X - bracket_len, br.Y), accent_color);
+	surface->Draw_Line(br, Point2D(br.X, br.Y - bracket_len), accent_color);
+}
+
+/// <summary>
+/// Draws a crisp high-resolution bevelled border around an active / hovered menu button.
+/// </summary>
+[[maybe_unused]] static void Draw_Crisp_Button_Border(Surface * surf, Rect const & rect)
+{
+	if (surf == NULL || !rect.Is_Valid()) return;
+
+	int hilite = DSurface::Build_Hicolor_Pixel(80, 255, 140);
+	int mid    = DSurface::Build_Hicolor_Pixel(40, 190, 90);
+	int shadow = DSurface::Build_Hicolor_Pixel(15, 80, 35);
+
+	Rect r = rect;
+	// Highlight edges (top & left)
+	surf->Draw_Line(Point2D(r.X, r.Y), Point2D(r.X + r.Width - 1, r.Y), hilite);
+	surf->Draw_Line(Point2D(r.X, r.Y), Point2D(r.X, r.Y + r.Height - 1), hilite);
+	// Shadow edges (bottom & right)
+	surf->Draw_Line(Point2D(r.X, r.Y + r.Height - 1), Point2D(r.X + r.Width - 1, r.Y + r.Height - 1), shadow);
+	surf->Draw_Line(Point2D(r.X + r.Width - 1, r.Y), Point2D(r.X + r.Width - 1, r.Y + r.Height - 1), shadow);
+
+	// Outer 1-px accent
+	Rect outer(r.X - 1, r.Y - 1, r.Width + 2, r.Height + 2);
+	if (outer.Is_Valid()) {
+		surf->Draw_Rect(outer, mid);
+	}
+}
+
 
 
 /// <summary>
@@ -70,7 +141,11 @@ GraphicMenu * _Graphic_Menu(INIClass const & ini, const char * name)
 	bool has_background = ini.Get_String(name, "Background", "", buffer, sizeof(buffer)) > 0;
 	menu->BackgroundName.Replace_With_Extension(buffer, ".PCX", sizeof(".PCX") - 1);
 
-	Point2D pt(0,0);
+	int screen_w = AlternateSurface ? AlternateSurface->Get_Width() : (HiddenSurface ? HiddenSurface->Get_Width() : 640);
+	int screen_h = AlternateSurface ? AlternateSurface->Get_Height() : (HiddenSurface ? HiddenSurface->Get_Height() : 400);
+	Point2D pt((screen_w - 640) / 2, (screen_h - 400) / 2);
+	if (pt.X < 0) pt.X = 0;
+	if (pt.Y < 0) pt.Y = 0;
 
 	if (has_background) {
 		strncat(buffer, ".VQA", sizeof(buffer));
@@ -83,7 +158,9 @@ GraphicMenu * _Graphic_Menu(INIClass const & ini, const char * name)
 		}
 
 		menu->Set_Animation(anim);
-		pt = anim->Get_Rect().TopLeft;
+		if (anim != NULL && anim->Get_Rect().Is_Valid()) {
+			pt = anim->Get_Rect().TopLeft;
+		}
 	}
 
 	if (ini.Get_String(name, "Theme", "", buffer, sizeof(buffer)) > 0) {
@@ -174,6 +251,10 @@ int GraphicMenu::Presentation(void)
 
 	Keyboard->Clear();
 
+	int screen_w = AlternateSurface ? AlternateSurface->Get_Width() : 640;
+	int screen_h = AlternateSurface ? AlternateSurface->Get_Height() : 400;
+	Rect menu_box((screen_w - 640) / 2, (screen_h - 400) / 2, 640, 400);
+
 	if (CurrentAnim != NULL) {
 		Engine.Wait_For_Anim(CurrentAnim);
 	}
@@ -181,10 +262,14 @@ int GraphicMenu::Presentation(void)
 	Engine.Restore_Anims(AlternateSurface->Get_Rect());
 	Engine.Restore_And_Advance();
 
+	if (screen_w > 640 || screen_h > 400) {
+		Modern_Draw_Menu_Frame(AlternateSurface, menu_box);
+		Modern_Draw_Menu_Frame(HiddenSurface, menu_box);
+		Modern_Draw_Menu_Frame(VisibleSurface, menu_box);
+	}
+
 	while (!done) {
-		Hide_Mouse();
 		Engine.Wait_For_Focus();
-		Show_Mouse();
 
 		Point2D mouse(Get_Mouse_X(), Get_Mouse_Y());
 
@@ -217,6 +302,12 @@ int GraphicMenu::Presentation(void)
 			}
 		}
 
+		/*
+		 * The highlighted item is drawn by the menu art itself (its highlight image swaps in
+		 * through On_Selected_Change). Nothing may be drawn straight onto the visible surface
+		 * here: the engine only blits its own dirty regions, so anything painted behind its
+		 * back lingers over the art or flickers as the animations overwrite it.
+		 */
 		Engine.Wait_Delay(1);
 	}
 

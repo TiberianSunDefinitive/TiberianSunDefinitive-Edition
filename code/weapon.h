@@ -277,6 +277,23 @@ class WeaponTypeClass : public AbstractTypeClass
 		 * If this weapon cannot be fired during an ion storm, then this flag will be true.
 		 */
 		bool IsIonSensitive;
+
+		/*
+		 * If the vehicle firing this weapon need not turn to face its target first, then this
+		 * flag will be true (OmniFire=). It takes effect on vehicles only.
+		 */
+		bool IsOmniFire;
+
+		/*
+		 * If the firer is destroyed by the shot, then this flag will be true (Suicide=).
+		 */
+		bool IsSuicide;
+
+		/*
+		 * If a suicide shot removes the firer from the game outright instead of killing it, then
+		 * this flag will be true (DeleteOnSuicide=). It has no effect unless Suicide= is set.
+		 */
+		bool IsDeleteOnSuicide;
 };
 
 ArmorType Armor_From_Name(char const * name);

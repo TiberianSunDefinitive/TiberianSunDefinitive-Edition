@@ -35,6 +35,8 @@
 
 class FootClass;
 class MonoClass;
+class TechnoClass;
+class AbstractClass;
 
 /****************************************************************************
 **	This class handles the basic cargo logic.
@@ -65,6 +67,12 @@ class CargoClass {
 		FootClass * Detach_Object(void);
 		void Detach(FootClass * object);
 		void Attach(FootClass * object);
+
+		// Modernization - Garrison capacity and Open-Topped firing
+		bool Can_Load(int max_capacity) const;
+		bool Can_Load(TechnoClass const * transporter) const;
+		int Get_Firing_Range_Bonus(TechnoClass const * transporter) const;
+		int Fire_Open_Topped(TechnoClass * transporter, AbstractClass * target);
 
 		// Carries the cargo hold to or from a save game.
 		template<typename S>

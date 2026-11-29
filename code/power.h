@@ -64,7 +64,7 @@ class PowerClass : public RadarClass
 		enum PowerEnums {
 			GADGET_POWER=999,
 			POWER_X=8,
-			POWER_Y=25,
+			POWER_Y=25+26,		/// Stock 25, shifted down by the sidebar's tab row (sidebar.h TAB_HEIGHT; static_assert in sidebar.cpp).
 			POWER_WIDTH=12,
 			POWER_PIP_HEIGHT=4,
 			POWER_PIP_EMPTY=0,
@@ -79,6 +79,7 @@ class PowerClass : public RadarClass
 	private:
 
 		int Max_Power_Height(void);
+		int Reference_Power_Height(void);
 		int Desired_Power_Height(void);
 		int Desired_Levels(int & green, int & yellow, int & red);
 		int Update_Delay(void);

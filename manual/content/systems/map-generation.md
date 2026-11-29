@@ -112,6 +112,7 @@ The table lists every pass in the order it runs, with the settings each one cons
 | Veinholes | `VeinholeMonsters`, `Biome` |
 | Tiberium | `Tiberium`, `NumPlayers`, `UseBlueTiberium`, `TiberiumWildlife` |
 | Settlements | `UrbanPresence`, `Biome` |
+| Tech structures | `UseTechStructures`, `TechStructures`, `NumPlayers` |
 | Hills | `Ruggedness` |
 | Ground cover | `Vegetation`, `Biome`, `Width`, `Height` |
 
@@ -188,6 +189,38 @@ Both draw their road pieces from the theater. The rural branch works from a libr
 :::caution[The urban branch can never fall back to a rural settlement]
 The urban pass carries a branch that would place a rural settlement instead, taken against a chance of one minus the setting. The setting is a whole number from `0` to `100` rather than a fraction, so that chance is zero at `UrbanPresence=1` and negative above it, and the branch is never taken; at `UrbanPresence=0` the pass asks for nothing and stops before it could be. A temperate, desert or mutated map therefore only ever receives urban areas.
 :::
+
+## Tech structures
+
+A pass after the settlements places neutral tech structures for engineers to capture, when `UseTechStructures=yes`. Settlements never place them: the Definitive building pools for towns and rural settlements skip every tech type, so a settlement's buildings are all ordinary civilian ones.
+
+The pool is built from the rules' flags, not from names. A building type qualifies when it is `Capturable=yes` and is a `TechBuilding=yes`, `Hospital=yes`, `Armory=yes`, `GrantsVeterancy=` or income (`ProduceCashAmount=` above 0) type, so a new tech type needs only those keys. The Definitive rules load `TSPIKE.INI` after `YRPARITY.INI`, so the Tiberium Spike is in the pool on every Definitive map, not only in the modes that pay from it. A type whose art the map's theater lacks is also left out, so it never stands invisible: in the stock data the Civilian Armory, the Civilian Array and the `CITY19` mech bay are temperate only, and the `ABAN16` mech bay is snow only. The qualifying types are grouped into roles, and each role has a setting:
+
+| Role | Types | Setting |
+| --- | --- | --- |
+| Hospital | `Hospital=yes` | Civic: at least 2 civilian buildings within 8 cells |
+| Armory | `Armory=yes` or `GrantsVeterancy=` | Standalone: no civilian building within 6 cells |
+| Mech bay | The Tech Mech Bay types | Industrial: a road or pavement cell within 3 cells beyond half the footprint |
+| Oil derrick | An oil derrick type | Industrial |
+| Income | `ProduceCashAmount=` above 0 (the Tiberium Spike) | Tiberium: a Tiberium cell within 4 cells beyond half the footprint and no civilian building within 6 cells; Standalone instead on a map with no Tiberium, or when no fair site beside a field passes |
+| Civilian Array | The array type | Standalone |
+| Unit factory | `Factory=UnitType` (the Abandoned War Factory) | Industrial |
+| Any other | One role per type | Civic |
+
+`TechStructures` (1 to 8) is a maximum. Up to 4, a role gets at most one structure; above 4, at most two. The roles are shuffled once from the map's random sequence and each is offered a site before any role gets a second. On a two-start map, a role's first offer is placed as a mirrored pair, one on each side, when enough of the budget remains for every role still waiting; otherwise a structure is contested. A pair is placed whole or not at all. With three or more starts, a role that finds no site even to every start is placed between two neighboring starts instead, and those sites go to the starts that have had the fewest so far.
+
+Sites are judged by land path distance from each start, counted in cell steps over ground a vehicle can cross. A cell blocked by rock, water, wall, tunnel, a building or a tree, or a height change of more than 2 levels without a bridge, blocks the path. Every site must be:
+
+- at least 24 steps by path and 20 cells in a straight line from every start, so no tech structure stands in or beside a base, and reachable from every start;
+- for a contested structure, within a spread of 3 steps or an eighth of the farthest distance, whichever is larger, between its nearest and farthest start; the most even site wins, then the one nearest the middle;
+- for a structure shared by two neighboring starts, within that same tolerance between its two nearest starts; among sites whose two starts have had equally few, the most even wins, then the nearest;
+- for a pair, nearer its own start, mirrored within that same tolerance, and close to 40% of the way from its owner to the other start;
+- at least 12 cells from any other tech structure and at least `[General] TechStructureSpacing=` cells (default 32, held between 16 and 1024) from another of its role;
+- on clear, flat, unprotected ground with no overlay (so a spike never stands on Tiberium or veins), with at least 3 open cells around the footprint, which also gives a unit factory a cell to put its units on.
+
+A settlement (a site with at least 2 civilian buildings within 8 cells) takes one tech structure within 16 cells, or two when at least 16 civilian buildings stand within those 16 cells. A role with no passing site is skipped and the next role is offered instead, so a map may get fewer than `TechStructures`.
+
+Generated map previews are cached under a name that carries a generator revision, so a cached preview from before a change to this pass is rebuilt rather than shown.
 
 ## Hills and ground cover
 

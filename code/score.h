@@ -33,6 +33,7 @@
 #pragma once
 
 #include "rect.h"
+#include "rgb.h"
 #include "stimer.h"
 #include "timer.h"
 #include "vector.h"
@@ -103,7 +104,7 @@ class ScoreClass {
 		void Print_Minutes(int time);
 		Rect Count_Up_Print(Surface * surf, char *str, int percent, int max, int xpos, int ypos);
 		void Show_Credits(void);
-		void Do_Graph(int gdikilled, int nodkilled, int ypos);
+		void Do_Graph(int gdikilled, int nodkilled, int ypos, RGBClass const & left_color, RGBClass const & right_color);
 		void Do_Nod_Casualties_Graph(void);
 		void Do_Nod_Buildings_Graph(void);
 		void Input_Name(char str[], int xpos, int ypos);

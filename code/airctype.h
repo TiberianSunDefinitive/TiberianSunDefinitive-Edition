@@ -54,6 +54,22 @@ class AircraftTypeClass : public TechnoTypeClass
 		*/
 		bool IsLandable;
 
+		/*
+		 * May this aircraft fire on the move during an attack run? Only takes effect when
+		 * [General] AircraftFireWhileMoving is on; strafing types fire on the move regardless.
+		 */
+		bool IsFireWhileMoving;
+
+		/*
+		 * CurleyShuffle= and ReloadRate= override the [General] values for this type. Negative
+		 * means the type sets none and the [General] value applies.
+		 */
+		int CurleyShuffleOverride;
+		double ReloadRateOverride;
+
+		bool Is_Curley_Shuffle(void) const;
+		double Reload_Rate(void) const;
+
 		AircraftTypeClass(char const * ininame = NULL);
 		virtual ~AircraftTypeClass(void) override;
 

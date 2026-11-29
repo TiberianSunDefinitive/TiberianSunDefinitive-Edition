@@ -20,5 +20,5 @@ A mission that names no action movie queues the score there, and does so whether
 Nothing returns to the setting afterwards. Once the queued score has played, normal track rotation chooses the next allowed score.
 
 :::caution[A partial title can select a different score]
-The name is matched against each score's own identifier first, ignoring case. If that fails, it is matched again as a substring of each score's displayed title, this time with case respected, and the first score whose title contains the text wins. A name that matches neither stores no score at all, which is the same as leaving the key out.
+The name is matched against each score's own identifier first, ignoring case. If that fails, it is matched again as a substring of each score's displayed title, again ignoring case, and the first score whose title contains the text wins. A name that matches neither stores no score at all, which is the same as leaving the key out.
 :::

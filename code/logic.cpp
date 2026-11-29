@@ -36,6 +36,12 @@
 #include "always.h"
 
 #include "logic.h"
+#include "mainthread.h"
+
+#include <vector>
+
+/* Benchmark-only switch: false restores the pre-Phase-2 code paths. */
+bool Phase2_Optimisations = true;
 
 #include "_bench.h"
 #include "_map.h"
@@ -44,11 +50,14 @@
 #include "_vanim.h"
 #include "aircraft.h"
 #include "alphashp.h"
+#include "announcewatch.h"
 #include "anim.h"
 #include "bench.h"
 #include "blight.h"
+#include "buildplan.h"
 #include "building.h"
 #include "bullet.h"
+#include "cloak.h"
 #include "empulse.h"
 #include "factory.h"
 #include "globals.h"
@@ -65,9 +74,11 @@
 #include "rules.h"
 #include "scenario.h"
 #include "session.h"
+#include "gamemode.h"
 #include "tactical.h"
 #include "tag.h"
 #include "terrain.h"
+#include "tibflora.h"
 #include "tiberium.h"
 #include "unit.h"
 #include "vanim.h"
@@ -236,9 +247,15 @@ void LogicClass::Debug_Dump(MonoClass * mono) const
  *=============================================================================================*/
 void LogicClass::AI(void)
 {
+	MAIN_THREAD_ASSERT("LogicClass::AI");
 	int index;
 
 	FramesThisSecond++;
+
+	GameModes::AI();
+	BuildingClass::Anticipate_Gates();
+	AnnounceWatch::Sensor_AI();
+	BuildPlan::AI();	// Queued wall plans and placements waiting for units (buildplan.h).
 
 	/*
 	**	Handle any general timer trigger events.
@@ -340,24 +357,51 @@ void LogicClass::AI(void)
 	TiberiumClass::Tiberium_Spread();
 	Map.Ice_Solidification_AI();
 
-	DynamicVectorClass<TeamClass *> teams;
-	for (index = 0; index < Teams.Count(); index++) {
-		teams.Add(Teams[index]);
-	}
+	if (Phase2_Optimisations) {
+		/*
+		**	Snapshot of the team list (so teams created or destroyed during the pass do not
+		**	disturb iteration), kept in a reused buffer instead of reallocated every frame.
+		*/
+		static std::vector<TeamClass *> team_snapshot;
+		team_snapshot.clear();
+		team_snapshot.reserve((size_t)Teams.Count());
+		for (index = 0; index < Teams.Count(); index++) {
+			team_snapshot.push_back(Teams[index]);
+		}
 
-	/*
-	**	Team AI is processed.
-	*/
-	for (index = 0; index < teams.Count(); index++) {
-		teams[index]->AI();
+		/*
+		**	Team AI is processed.
+		*/
+		for (size_t team_index = 0; team_index < team_snapshot.size(); team_index++) {
+			team_snapshot[team_index]->AI();
+		}
+	} else {
+		DynamicVectorClass<TeamClass *> teams;
+		for (index = 0; index < Teams.Count(); index++) {
+			teams.Add(Teams[index]);
+		}
+
+		/*
+		**	Team AI is processed.
+		*/
+		for (index = 0; index < teams.Count(); index++) {
+			teams[index]->AI();
+		}
 	}
 
 	SpotLightClass::Update_All();
 	LaserDrawClass::Update_All();
 	IonStormClass::AI();
-	LightSourceClass::Process_Lighting(6);
+	StealthEngineClass::AI();
+	if (Frame <= 1) {
+		GroundMarkSystem::Clear();
+	}
+	GroundMarkSystem::Update();
+	LightSourceClass::Update_Lighting_System();
+	LightSourceClass::Process_Lighting(128);
 	EMPulseClass::Update_All();
 	Map.Terrain_Deformation_AI();
+	Proximity_Mines_AI();
 
 	/*
 	**	AI for all sentient objects is processed.
@@ -540,6 +584,12 @@ void LogicClass_AI_Logic_507470(void)
 		TerrainClass * terrain = Terrains[index];
 		if (terrain->IsSubmittedToLayer) terrain->AI();
 	}
+
+	/*
+	**	Tiberium flora: a fixed slice of the terrain list is checked for Tiberium exposure
+	**	each frame (tibflora.cpp).
+	*/
+	TiberiumFlora::AI();
 
 	for (index = VoxelAnims.Count() - 1; index >= 0; index--) {
 		VoxelAnimClass * voxelanim = VoxelAnims[index];

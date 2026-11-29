@@ -103,10 +103,15 @@ label must match CMake's `OPENTS_VERSION_PRERELEASE`, which is empty when there
 is no label. The private npm package version is tooling metadata, not the OpenTS
 release.
 
-The engine stamps saves and network sessions with this version. Opening a cycle
-retires the previous cycle's saves. Snapshots from one active cycle share a
-stamp but have no interoperability promise, and several compatibility breaks
-may accumulate before release. See
+Releases are numbered by date, `YY.MM.patch`. The registry keeps the older
+`0.2.x` entries as issued; `26.11.0` follows `0.2.41`. A later release in the
+same month raises the patch, and the first release of a month is `YY.MM.0`.
+
+The engine stamps network sessions with this version. Saves carry a separate
+save format stamp (`code/savestamps.h`) that does not follow the release number,
+and every stamp ever issued still loads. Snapshots from one active cycle share
+the version but have no interoperability promise, and several compatibility
+breaks may accumulate before release. See
 [Compatibility boundaries](../CONTRIBUTING.md).
 
 To publish a release:

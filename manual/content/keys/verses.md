@@ -10,9 +10,7 @@ when_omitted:
 
 Entries are read in the [armor class](/reference/enums/armor/) order `none`, `wood`, `light`, `heavy`, `concrete`, and a plain fraction is accepted in place of a percentage. The `heavy` percentage is also what [a base defense's anti-air and anti-armor values](/systems/ai-base-building/#base-defenses) are computed from, and the `none` percentage its anti-infantry value, so lowering a defense weapon's effect against one armor class lowers the rating the computer weighs it by.
 
-:::danger[A list of fewer than five entries stops the game as the rules are read]
-The five entries are taken in turn whatever the line holds, and the reading does not stop when the line runs out: a list of one to four percentages is read past its end and the game halts there, before a match begins. Leaving the key out altogether is safe, because the whole default list is used in place of the line. It is a short line, not a missing one, that cannot be survived.
-:::
+A list of one to four entries sets only the classes it reaches; each later class keeps the value it had before, `100%` or an earlier file's entry. The game no longer stops while reading such a list.
 
 :::caution[The ARTYHE warhead ignores this outside campaigns]
 Outside campaign games the warhead named `ARTYHE` has its whole table replaced by hard-coded values, discarding the authored entries.

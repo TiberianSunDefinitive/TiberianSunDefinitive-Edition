@@ -114,6 +114,7 @@ AnimTypeClass::AnimTypeClass(char const *ininame) :
 	StartSound(VOC_NONE),
 	BounceSound(VOC_NONE),
 	ExpireSound(VOC_NONE),
+	StopSound(VOC_NONE),
 	BounceAnim(NULL),
 	ExpireAnim(NULL),
 	TrailerAnim(NULL),
@@ -282,7 +283,11 @@ void AnimTypeClass::Load_Image(TheaterType theater)
 			char fullname[_MAX_FNAME+_MAX_EXT];
 			_makepath(fullname, NULL, NULL, !GraphicName.empty() ? Graphic_Name() : Name(), ".SHP");
 			Theater_Naming_Convention(fullname, theater);
-			ImageData = MFCD::Retrieve(fullname);
+			/*
+			**	Not demand loaded (so never freed): a loose file in the game folder is acceptable,
+			**	e.g. the Chem Spray impact splash CHEMSPLT.SHP.
+			*/
+			ImageData = IsNewTheater ? MFCD::Retrieve(fullname) : MFCD::Retrieve_Or_Loose(fullname);
 		}
 	}
 
@@ -411,6 +416,7 @@ bool AnimTypeClass::Read_INI(CCINIClass const & ini)
 		ChainTo = TGet_Class(ini, Name(), "Next", ChainTo);
 
 		DetailLevel = ini.Get_Int(Name(), "DetailLevel", DetailLevel);
+		DetailLevel = std::clamp(DetailLevel, 0, 2);
 		TranslucencyDetailLevel = ini.Get_Int(Name(), "TranslucencyDetailLevel", TranslucencyDetailLevel);
 
 		Point2D loop_random_delay = ini.Get_Point(Name(), "RandomLoopDelay", Point2D(RandomLoopDelayMin, RandomLoopDelayMax));
@@ -447,6 +453,7 @@ bool AnimTypeClass::Read_INI(CCINIClass const & ini)
 		StartSound = ini.Get_VocType(Name(), "StartSound", StartSound);
 		BounceSound = ini.Get_VocType(Name(), "BounceSound", BounceSound);
 		ExpireSound = ini.Get_VocType(Name(), "ExpireSound", ExpireSound);
+		StopSound = ArtINI.Get_VocType(Name(), "StopSound", ini.Get_VocType(Name(), "StopSound", StopSound));
 
 		BounceAnim = TGet_Class(ini, Name(), "BounceAnim", BounceAnim);
 		ExpireAnim = TGet_Class(ini, Name(), "ExpireAnim", ExpireAnim);
@@ -472,7 +479,7 @@ bool AnimTypeClass::Read_INI(CCINIClass const & ini)
 			RandomRateMax = 0;
 		}
 		if (RandomRateMin > RandomRateMax) {
-			RandomRateMin = RandomRateMax;
+			std::swap(RandomRateMin, RandomRateMax);
 		}
 
 		return(true);
@@ -574,6 +581,9 @@ void AnimTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsPingPong);
 	stream.Serialize(IsReverse);
 	stream.Serialize(IsShouldFogRemove);
+	if (stream.Version() >= 0x000235) {
+		stream.Serialize(StopSound);
+	}
 }
 
 

@@ -26,4 +26,9 @@ bool Get_Speech_State(void);
 
 char const * Speech_Name(VoxType speech);
 
+void Set_Speech_Voice(bool cabal);
+bool Is_Extended_Voice_Ready(VoxType voice);
+VoxType Extended_Voice_Or(VoxType voice, VoxType fallback);
+bool Is_Original_Voice_Present(VoxType voice);
+
 extern char const * Speech[VOX_COUNT];

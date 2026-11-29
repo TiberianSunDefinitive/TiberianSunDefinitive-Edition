@@ -419,6 +419,9 @@ class BuildingTypeClass : public TechnoTypeClass
 		*/
 		bool IsUnsellable;
 
+		// TechBuilding=: a neutral tech structure. Its owner may repair it, but no route sells it.
+		bool IsTechBuilding;
+
 		/*
 		 * If this building provides its owner with a radar map, then this flag will be true.
 		 * Spying on one hands the spy that radar, so the RadarSpied tally tracks it.
@@ -544,6 +547,74 @@ class BuildingTypeClass : public TechnoTypeClass
 		 * It treats its visitors exactly as a hospital does.
 		 */
 		bool IsArmory;
+
+		/*
+		 * Veterancy levels each finished copy of this building gives its owner's newly produced
+		 * units (GrantsVeterancy=, 0 for none). The owner's total is capped by
+		 * RulesClass::GrantedVeterancyCap.
+		 */
+		int GrantsVeterancy;
+
+		/*
+		 * Nothing can damage or destroy this building, forced damage included (Indestructible=).
+		 * It can still change hands by capture, and when its owner is defeated it passes to the
+		 * neutral house rather than blowing up.
+		 */
+		bool IsIndestructible;
+
+		/*
+		 * A limpet mine (IsLimpetMine=) with ProximityMine=yes never fires its latch weapon. It
+		 * detonates when a hostile ground vehicle or soldier comes within ProximityMineRange
+		 * (leptons), dealing its Primary weapon's blast and then an EM pulse of
+		 * ProximityMineEMPRadius cells lasting ProximityMineEMPDuration frames (0 for either = no
+		 * pulse). The code default "no" keeps the original latch-on drone, and the campaign
+		 * never turns it on.
+		 */
+		bool IsProximityMine;
+		int ProximityMineRange;
+		int ProximityMineEMPRadius;
+		int ProximityMineEMPDuration;
+
+		/*
+		 * Threat sensor (ThreatSensor=): its owner and the owner's allies see a dotted line from
+		 * each enemy attacker within ThreatSensorRadius cells (0 = the whole map) to the structure
+		 * it is attacking. ThreatSensorNeedsPower= and ThreatSensorSeesCloaked= qualify it.
+		 * ThreatSensorApproachRange= (cells, 0 = off) also shows each enemy mover ordered to a
+		 * destination that close to one of their structures.
+		 * Display only, so these are re-read from the rules on load rather than saved.
+		 */
+		bool IsThreatSensor;
+		bool IsThreatSensorNeedsPower;
+		bool IsThreatSensorSeesCloaked;
+		int ThreatSensorRadius;
+		int ThreatSensorApproachRange;
+
+		/*
+		 * Threat Rating Node (ThreatNode=, an upgrade plug; read only on the Definitive rules): each
+		 * house may place it once per match. While its host works it is the owner's threat sensor;
+		 * an enemy spy entering the host, or the host's loss, sale or capture, ends it for good
+		 * (HouseClass::IsThreatNodeBuilt, IsThreatNodeLost).
+		 */
+		bool IsThreatNode;
+
+		/*
+		 * Pavement that levels its ground and can be painted over an area (PaveLevels=, read only
+		 * on the Definitive rules; paveplan.h): the levels a corner may move (PaveLevelReach), the
+		 * credits a levelled cell costs (PaveLevelCost), the longest side of a painted rectangle
+		 * (PaveMaxSpan) and how far free ground outside the plan may slope (PaveSlopeSpan).
+		 */
+		bool IsPaveLevels;
+		int PaveLevelReach;
+		int PaveLevelCost;
+		int PaveMaxSpan;
+		int PaveSlopeSpan;
+
+		/*
+		 * Sounds played as this building's gate rises and lowers (GateUpSound=, GateDownSound=).
+		 * VOC_NONE uses [AudioVisual] GateUp= and GateDown=.
+		 */
+		VocType GateUpSound;
+		VocType GateDownSound;
 
 		/*
 		 * If this building is an EM pulse cannon, then this flag will be true. It aims at a
@@ -715,6 +786,83 @@ class BuildingTypeClass : public TechnoTypeClass
 		bool IsCoreDefender;
 
 		/*
+		 * Modernization - RA2/YR Urban Combat Garrison & Tech Structures
+		 */
+		bool CanBeOccupied;
+		bool CanOccupyFire;
+		int MaxNumberOccupants;
+		int UCPassThroughChance;
+		int ProduceCashStartup;
+		int ProduceCashAmount;
+		int ProduceCashDelay;
+
+		/*
+		 * Cached results of the IniName comparisons used by the per-frame tech building
+		 * behaviours (see Tech_Name_Flags). Computed lazily on first use; not saved.
+		 */
+		enum {
+			TECHNAME_OIL_DERRICK = 0x01,	// "CAOIILD"
+			TECHNAME_HOSPITAL = 0x02,		// "CAHOSP"
+			TECHNAME_HOSP = 0x04,			// "HOSP"
+			TECHNAME_MACHINE_SHOP = 0x08,	// "CAMACH" (RA2 name; no TS data entry)
+			TECHNAME_MECH_BAY = 0x10,		// Tech Mech Bay: "ABAN16", "CITY19" gas stations, and "CAMACH"
+			TECHNAME_MUTANT_HOVEL = 0x20,	// Mutant Hovel: "CA0008", "CA0009" subterranean dwellings
+			TECHNAME_CIVILIAN_ARRAY = 0x40,	// "CASENSOR", the threat-sensor Civilian Array; the original "CAARAY" is a plain civilian building
+			TECHNAME_VALID = 0x80
+		};
+		mutable unsigned char TechNameCache = 0;
+		unsigned char Tech_Name_Flags(void) const;
+
+		/*
+		 * Can an engineer capture this type in the current game? Capturable= (IsCaptureable). In a
+		 * campaign mission the original Civilian Array's value comes from the mission's own rules only
+		 * (see Reset_Mission_Capture).
+		 */
+		bool Is_Captureable_Here(void) const;
+
+		// Is this the original Civilian Array, CAARAY (not its threat-sensor clone CASENSOR)?
+		bool Is_Original_Civilian_Array(void) const;
+
+		// Is this a tech structure: capturable, with a tech role, and not a bridge repair hut?
+		bool Is_Tech_Structure(void) const;
+
+		// Cells one stock purchase of this type lays under the Definitive rules: a wall's GuardRange, a paving pad's footprint, else one.
+		int Cells_Per_Purchase(void) const;
+
+		// Cells the house is charged for in one purchase: Cells_Per_Purchase for a human player (or no house), one for the computer.
+		int Cells_Priced(HouseClass const * house) const;
+
+		/*
+		 * The type a scenario's [Structures] entry places. Outside the campaign the original Civilian
+		 * Array is placed as the threat-sensor array CASENSOR when the rules define it; any other type,
+		 * and every type in a campaign mission, is placed as named.
+		 */
+		static StructType Scenario_Placed_Type(StructType type);
+
+		/*
+		 * Campaign only, before a mission's own rules are read: sets the original Civilian Array to
+		 * Capturable=no, so only a mission that sets [CAARAY] Capturable= (Nod 2's TV station, the
+		 * Firestorm control stations) allows the capture.
+		 */
+		static void Reset_Mission_Capture(void);
+
+		/*
+		 * Campaign only: sets the original Civilian Array's Capturable= as a fresh start of the named
+		 * mission would (the reset, the map, then <mission>.INI). No change when the map cannot be read.
+		 */
+		static void Reread_Mission_Capture(char const * scenario_name);
+
+		// Reads the ThreatSensor keys, keeping the current values for keys the section omits.
+		void Read_Threat_Sensor(CCINIClass const & ini);
+
+		// Reads the ProximityMine keys, keeping the current values for keys the section omits.
+		void Read_Proximity_Mine(CCINIClass const & ini);
+
+		bool IsSecretLab;
+		bool IsCloningFacility;
+		bool IsGrinder;
+
+		/*
 		 * If this building's gun barrel is a voxel model rather than a shape animation,
 		 * then this flag will be true. The barrel is loaded as a voxel of its own, separate
 		 * from the turret, and drawn pitched and rotated over it.
@@ -850,6 +998,9 @@ class BuildingTypeClass : public TechnoTypeClass
 		virtual bool Read_INI(CCINIClass const & ini) override;
 		int Flush_For_Placement(Cell const & cell, HouseClass * house) const;
 		virtual int Cost_Of(HouseClass * house = NULL) const override;
+
+		// The price of one stock purchase: Cost_Of before a wall or pavement is priced by the cell.
+		int Purchase_Cost_Of(HouseClass * house = NULL) const;
 		virtual Coord const Coord_Fixup(Coord const & coord) const override;
 		virtual int Max_Pips(void) const override;
 		virtual Point3D Pixel_Dimensions(void) const override;
@@ -874,6 +1025,7 @@ class BuildingTypeClass : public TechnoTypeClass
 		static void Post_Read_Tile_Fixup(void);
 		bool Can_Always_Undeploy(void) const;
 		bool Is_Mobile_Deployer(void) const;
+		virtual bool Is_Immune_To_EMP(void) const override;
 		Dir256 Deploy_Facing(void) const;
 		void Calculate_Base_Defense_Values(void);
 

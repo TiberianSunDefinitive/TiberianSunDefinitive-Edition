@@ -73,13 +73,19 @@ void SaveManagerClass::Post_Save_Notice(int text)
 /// <summary>
 /// Accepts a save request at the boundary shared by every engine caller.
 /// Solo and skirmish games save immediately. A synchronized multiplayer request is held
-/// until the frame has finished retiring dead objects. A quiet request is written without
-/// the saving box; the first request of a frame decides.
+/// until the frame has finished retiring dead objects. A quiet multiplayer request posts no
+/// success notice; the first request of a frame decides.
 /// </summary>
 /// <returns>Returns true when the save completed or the multiplayer request was accepted.</returns>
 bool SaveManagerClass::Request_Save_Game(char const * file_name, char const * descr, bool quiet)
 {
 	if (file_name == NULL || descr == NULL) return(false);
+
+	// No scenario is active after a refused load, and the game may be partly built.
+	if (!ScenarioActive) {
+		DebugString("Ignoring save request because no scenario is active\n");
+		return(false);
+	}
 
 	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
 		return(Save_Game(file_name, descr));
@@ -125,20 +131,13 @@ void SaveManagerClass::Process_Pending_Save_Game(void)
 	MultiplayerSaveQuiet = false;
 
 	if (MultiplayerSavingAllowed) {
-		HWND dialog = 0;
-		if (!quiet) {
-			dialog = OwnerDraw::Custom_Message_Box(Fetch_String(TXT_SAVING_GAME), NULL, NULL);
-		}
-		if (dialog != 0) {
-			OwnerDraw::Display_Dialog(dialog);
-		}
 		bool saved = Save_Game(file_name.c_str(), description.c_str());
-		if (dialog != 0) {
-			OwnerDraw::End_Dialog(dialog);
-		}
 		if (!saved) {
 			Post_Save_Notice(TXT_SAVE_FAILED);
-		} else if (SpawnCopyPending) {
+		} else if (!quiet) {
+			Post_Save_Notice(TXT_GAME_WAS_SAVED);
+		}
+		if (saved && SpawnCopyPending) {
 			Write_Spawn_Copy();
 		}
 	}
@@ -214,8 +213,13 @@ void SaveManagerClass::Autosave_Service(void)
 		return;
 	}
 
-	// Timed multiplayer saves require a shared launch-file interval.
-	if ((single || Spawner_Is_Active()) && Autosave.Is_Due(Frame)) {
+	// Single-player saves run on real time; a multiplayer save stays on the frame count every peer shares,
+	// and needs a shared launch-file interval.
+	if (single) {
+		Autosave.Tick_Real(GetTickCount64());
+	}
+	bool due = single ? Autosave.Is_Real_Due() : (Spawner_Is_Active() && Autosave.Is_Due(Frame));
+	if (due) {
 		Autosave.Arm();
 		Post_Save_Notice(TXT_AUTOSAVING);
 	}
@@ -232,8 +236,8 @@ void SaveManagerClass::Request_Quick_Save(void)
 
 
 /// <summary>
-/// Writes a requested quick save once the frame has retired its dead objects, behind the box
-/// a menu save shows, and reports the outcome in the message list.
+/// Writes a requested quick save once the frame has retired its dead objects and reports the
+/// outcome in the message list.
 /// </summary>
 void SaveManagerClass::Quick_Save_Service(void)
 {
@@ -246,14 +250,7 @@ void SaveManagerClass::Quick_Save_Service(void)
 	char description[512];
 	std::snprintf(description, sizeof(description), Fetch_String(TXT_QUICKSAVE_DESCRIPTION), Scen->Description);
 
-	HWND dialog = OwnerDraw::Custom_Message_Box(Fetch_String(TXT_SAVING_GAME), NULL, NULL);
-	if (dialog != 0) {
-		OwnerDraw::Display_Dialog(dialog);
-	}
 	bool saved = Request_Save_Game(Quick_Save_File_Name(Single_Player_Kind()).c_str(), description);
-	if (dialog != 0) {
-		OwnerDraw::End_Dialog(dialog);
-	}
 	Post_Save_Notice(saved ? TXT_GAME_WAS_SAVED : TXT_SAVE_FAILED);
 }
 

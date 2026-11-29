@@ -129,7 +129,8 @@ def scaffold_change(arguments):
         frontmatter["migration"] = migration or [
             "TODO: replace with a concrete migration step"
         ]
-    frontmatter["credit"] = arguments.credit or ["TODO: name the author"]
+    if arguments.credit:
+        frontmatter["credit"] = list(arguments.credit)
     _engine._write(
         path,
         frontmatter,

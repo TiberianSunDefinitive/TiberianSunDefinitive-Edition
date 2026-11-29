@@ -21,9 +21,11 @@
 #include "timer.h"
 #include "typelist.h"
 
+#include "facing.hh"
 #include "tiberium.hh"
 
 class CCINIClass;
+class CellClass;
 class OverlayTypeClass;
 class AnimTypeClass;
 
@@ -71,6 +73,12 @@ class TiberiumClass : public AbstractTypeClass
 		void Recalc_Growth(void);
 		void Clear_Growth(void);
 		void Queue_Growth(Cell const & cell);
+
+		double Calculate_Diffusion_Weight(Cell const & cell) const;
+		int Calculate_Tendril_Spread_Score(Cell const & parent, FacingType facing, Cell const & target) const;
+		bool Spread_Organic_Tendril(CellClass * parent_cell, Cell & out_sprouted) const;
+		void Spawn_Sprout_Visuals(Cell const & cell, bool is_new_sprout = false) const;
+		static bool Is_Organic_Growth_Active(void);
 
 		static void Post_Load_Game(void);
 

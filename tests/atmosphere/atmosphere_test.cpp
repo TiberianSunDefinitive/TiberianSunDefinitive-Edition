@@ -1,0 +1,502 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// Atmosphere (atmosphere.h): the per-environment tables and the schedule.
+
+#include "atmosphere.h"
+#include "transientmath.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace {
+
+using namespace Atmosphere;
+
+int Failures = 0;
+
+void Check(bool condition, char const * what)
+{
+	std::printf("%-78s %s\n", what, condition ? "ok" : "FAILED");
+	if (!condition) {
+		Failures++;
+	}
+}
+
+Clock Day_Clock(void)
+{
+	Clock c;
+	c.DayFrames = 45.0f * 60.0f * FRAMES_PER_SECOND;
+	c.StartHour = 8.0f;
+	return c;
+}
+
+struct Census {
+	float EventShare = 0.0f;
+	float Seen[KIND_COUNT] = {};
+	float NightSeen[KIND_COUNT] = {};
+	float DaySeen[KIND_COUNT] = {};
+	float DawnSeen[KIND_COUNT] = {};
+	float MaxLevel = 0.0f;
+	float NightHeat = 0.0f;
+};
+
+// Samples 30 game days of 45 minutes every 5 s.
+Census Survey(Env env, Mode mode, std::uint32_t seed)
+{
+	Census c;
+	Clock const clock = Day_Clock();
+	int const step = 5 * FRAMES_PER_SECOND;
+	int const total = 30 * 45 * 60 * FRAMES_PER_SECOND;
+	int n = 0;
+	int events = 0;
+	for (int f = 0; f < total; f += step, n++) {
+		State const s = Evaluate(env, mode, f, seed, clock, Override());
+		if (s.Event != KIND_NONE) {
+			events++;
+			c.Seen[s.Event] += 1.0f;
+			if (s.Night > 0.6f) c.NightSeen[s.Event] += 1.0f;
+			if (s.Night < 0.2f) c.DaySeen[s.Event] += 1.0f;
+			{
+				float const hour = clock.Hour_At(f);
+				if (hour >= 4.0f && hour < 8.0f) c.DawnSeen[s.Event] += 1.0f;
+			}
+			c.MaxLevel = std::max(c.MaxLevel, s.EventLevel);
+			if (s.Night > 0.6f) c.NightHeat = std::max(c.NightHeat, s.Heat);
+		}
+	}
+	c.EventShare = static_cast<float>(events) / static_cast<float>(n);
+	return c;
+}
+
+void Test_Tables(void)
+{
+	for (int e = 0; e < ENV_COUNT; e++) {
+		Profile const & p = Get_Profile(static_cast<Env>(e));
+		int events = 0;
+		bool sane = p.SlotSeconds > 3.0f * RAMP_SECONDS && p.EventChance > 0.0f && p.EventChance <= 0.9f;
+		for (int i = 0; i < ATMO_MAX_EVENTS; i++) {
+			EventEntry const & en = p.Events[i];
+			if (en.What == KIND_NONE) continue;
+			events++;
+			sane = sane && en.LevelLo >= 0.0f && en.LevelHi <= 1.0f && en.LevelLo <= en.LevelHi
+				&& en.LengthLo > 0.0f && en.LengthLo <= en.LengthHi && en.LengthHi <= p.SlotSeconds - 2.0f * RAMP_SECONDS;
+			float w = 0.0f;
+			for (int k = 0; k < 4; k++) w += en.Weight[k];
+			sane = sane && w > 0.0f;
+		}
+		std::printf("  %s: %d events, slot %.0f s\n", p.Name, events, p.SlotSeconds);
+		Check(sane && events >= 4, "every profile has four or more events with sane ranges");
+		Check(p.Dust[0].What != KIND_NONE && p.Dust[0].Level > 0.0f && p.Dust[0].Level <= 0.5f, "the default dusting is present and light");
+	}
+}
+
+void Test_Distinct(void)
+{
+	bool distinct = true;
+	for (int a = 0; a < ENV_COUNT; a++) {
+		for (int b = a + 1; b < ENV_COUNT; b++) {
+			Profile const & pa = Get_Profile(static_cast<Env>(a));
+			Profile const & pb = Get_Profile(static_cast<Env>(b));
+			bool same_dust = pa.Dust[0].What == pb.Dust[0].What && pa.Dust[1].What == pb.Dust[1].What;
+			int shared = 0;
+			int count_a = 0;
+			for (int i = 0; i < ATMO_MAX_EVENTS; i++) {
+				if (pa.Events[i].What == KIND_NONE) continue;
+				count_a++;
+				for (int j = 0; j < ATMO_MAX_EVENTS; j++) {
+					if (pa.Events[i].What == pb.Events[j].What) shared++;
+				}
+			}
+			if (same_dust || shared * 2 > count_a) {
+				distinct = false;
+			}
+		}
+	}
+	Check(distinct, "no two environments share a dusting or more than half of their events");
+	bool colourful = true;
+	for (int k = 1; k < KIND_COUNT; k++) {
+		KindInfo const & ki = Kinds()[k];
+		float const hi = std::max({ki.Rgb[0], ki.Rgb[1], ki.Rgb[2]});
+		float const lo = std::min({ki.Rgb[0], ki.Rgb[1], ki.Rgb[2]});
+		if (ki.Draw != STYLE_NONE && (hi - lo) < 0.10f) colourful = false;
+		if (ki.Fog > 0.0f) {
+			float const fh = std::max({ki.FogRgb[0], ki.FogRgb[1], ki.FogRgb[2]});
+			float const fl = std::min({ki.FogRgb[0], ki.FogRgb[1], ki.FogRgb[2]});
+			if ((fh - fl) < 0.10f) colourful = false;
+		}
+		if (ki.Fog > FOG_MAX) colourful = false;
+	}
+	Check(colourful, "every kind has a colour identity and fog stays within its cap");
+}
+
+void Test_Determinism(void)
+{
+	Clock const clock = Day_Clock();
+	bool same = true;
+	for (int f = 0; f < 200000; f += 777) {
+		State const a = Evaluate(ENV_DESERT, MODE_VARIED, f, 1234u, clock, Override());
+		State const b = Evaluate(ENV_DESERT, MODE_VARIED, f, 1234u, clock, Override());
+		same = same && a.Event == b.Event && a.EventLevel == b.EventLevel && a.Gust == b.Gust;
+	}
+	Check(same, "the same inputs give the same state");
+	bool differs = false;
+	for (int f = 0; f < 200000 && !differs; f += 777) {
+		State const a = Evaluate(ENV_DESERT, MODE_VARIED, f, 1234u, clock, Override());
+		State const b = Evaluate(ENV_DESERT, MODE_VARIED, f, 99u, clock, Override());
+		differs = a.Event != b.Event || a.Gust != b.Gust;
+	}
+	Check(differs, "another seed gives another sky");
+}
+
+void Test_Modes(void)
+{
+	Clock const clock = Day_Clock();
+	State const off = Evaluate(ENV_TEMPERATE, MODE_OFF, 5000, 7u, clock, Override());
+	Check(off.Event == KIND_NONE && off.DustLevel[0] == 0.0f && off.DustLevel[1] == 0.0f && off.Fog == 0.0f, "Off draws nothing");
+	for (int e = 0; e < ENV_COUNT; e++) {
+		Census l = Survey(static_cast<Env>(e), MODE_LIGHT, 11u);
+		Census v = Survey(static_cast<Env>(e), MODE_VARIED, 11u);
+		Census h = Survey(static_cast<Env>(e), MODE_HEAVY, 11u);
+		std::printf("  %s: events %.0f%% / %.0f%% / %.0f%% of the time, strongest %.2f / %.2f / %.2f\n", Get_Profile(static_cast<Env>(e)).Name,
+			l.EventShare * 100.0f, v.EventShare * 100.0f, h.EventShare * 100.0f, l.MaxLevel, v.MaxLevel, h.MaxLevel);
+		Check(l.EventShare < v.EventShare && v.EventShare < h.EventShare, "Light has fewer events than Varied, Varied fewer than Heavy");
+		Check(l.MaxLevel <= 0.55f + 1.0e-4f, "Light events stay mild");
+		Check(l.EventShare < 0.35f, "Light is mostly the plain dusting");
+	}
+	State const light = Evaluate(ENV_TEMPERATE, MODE_LIGHT, 100, 7u, clock, Override());
+	Check(light.DustLevel[0] > 0.1f && light.DustLevel[0] <= 0.4f, "the default dusting is thin");
+	State const heavy = Evaluate(ENV_TEMPERATE, MODE_HEAVY, 100, 7u, clock, Override());
+	Check(heavy.DustLevel[0] > light.DustLevel[0], "Heavy thickens the dusting");
+}
+
+void Test_Character(void)
+{
+	Census desert = Survey(ENV_DESERT, MODE_VARIED, 5u);
+	Check(desert.NightHeat < 0.2f && desert.Seen[KIND_HEAT_SHIMMER] > 0.0f, "heat shimmer shows by day and is gone at night");
+	Check(desert.NightSeen[KIND_DRY_LIGHTNING] >= desert.DaySeen[KIND_DRY_LIGHTNING], "dry lightning favours the night over the day");
+	Check(desert.Seen[KIND_ACID_DRIZZLE] == 0.0f && desert.Seen[KIND_FLURRY] == 0.0f, "no drizzle or flurries in the desert");
+	Census tundra = Survey(ENV_TUNDRA, MODE_VARIED, 5u);
+	Check(tundra.Seen[KIND_ACID_DRIZZLE] == 0.0f && tundra.Seen[KIND_DUST_DEVIL] == 0.0f && tundra.Seen[KIND_SPINDRIFT] > 0.0f, "the tundra has spindrift and no rain or dust devils");
+	Check(tundra.NightSeen[KIND_DIAMOND_DUST] >= tundra.DaySeen[KIND_DIAMOND_DUST], "diamond dust favours the night");
+	Census temperate = Survey(ENV_TEMPERATE, MODE_VARIED, 5u);
+	Check(temperate.Seen[KIND_GROUND_MIST] > 0.0f && temperate.Seen[KIND_ACID_SHOWER] > 0.0f, "the temperate theatre has mist and acid showers");
+	Check(temperate.Seen[KIND_ACID_SHOWER] < temperate.Seen[KIND_ACID_DRIZZLE], "showers with thunder are rarer than drizzle");
+	Check(Info(KIND_ACID_SHOWER).Strikes > 0.0f && Info(KIND_ACID_DRIZZLE).Strikes == 0.0f, "only the shower carries thunder");
+	Census mutated = Survey(ENV_MUTATED, MODE_VARIED, 5u);
+	Profile const & mut = Get_Profile(ENV_MUTATED);
+	Check(mut.Dust[0].What == KIND_TIB_SPORES && mut.Dust[1].What == KIND_VINIFERA_SPORES && mut.Dust[1].Level < mut.Dust[0].Level, "mutated land dusts green Tiberium spores with rarer blue ones");
+	bool lore_only = true;
+	for (int i = 0; i < ATMO_MAX_EVENTS; i++) {
+		Kind const k = mut.Events[i].What;
+		lore_only = lore_only && (k == KIND_NONE || k == KIND_TIB_GAS || k == KIND_SPORE_BLOOM || k == KIND_CRYSTAL_DUST || k == KIND_ION_CHARGE || k == KIND_TIB_HAZE || k == KIND_RAIN);
+	}
+	Check(lore_only, "mutated events are Tiberium gas, thick haze, spore blooms, crystal dust, ion charge and ordinary rain: no ash, embers, smog or sulphur");
+	Check(mutated.Seen[KIND_ACID_DRIZZLE] == 0.0f && mutated.Seen[KIND_RAIN] > 0.0f && mutated.Seen[KIND_TIB_HAZE] > 0.0f && mutated.Seen[KIND_TIB_GAS] > 0.0f && mutated.Seen[KIND_ION_CHARGE] > 0.0f && mutated.Seen[KIND_CRYSTAL_DUST] > 0.0f, "mutated land has ordinary rain, not the temperate drizzle; haze, gas, crystal dust and ion charge all occur");
+	KindInfo const & trn = Info(KIND_RAIN);
+	KindInfo const & drz = Info(KIND_ACID_DRIZZLE);
+	Check(trn.Draw == STYLE_RAIN && trn.Count > drz.Count && trn.SeaRain > drz.SeaRain && trn.Fog > 0.0f, "the rain is heavier than the drizzle and feeds the sea");
+	Check(std::strcmp(trn.Name, "Rain") == 0 && !trn.Additive && trn.Rgb[2] >= trn.Rgb[0] && trn.Rgb[2] >= trn.Rgb[1] && trn.FogRgb[2] >= trn.FogRgb[1], "the rain is named Rain and is neutral water: not additive, never green, bluish grey");
+	float rain_weight = 0.0f;
+	for (int i = 0; i < ATMO_MAX_EVENTS; i++) {
+		EventEntry const & en = mut.Events[i];
+		if (en.What == KIND_RAIN) rain_weight = en.Weight[0] + en.Weight[1] + en.Weight[2] + en.Weight[3];
+	}
+	Check(rain_weight >= 4.0f && mutated.Seen[KIND_RAIN] > mutated.Seen[KIND_ION_CHARGE] * 0.3f, "rain is a regular event of mutated land, not a rarity");
+	Check(mutated.DawnSeen[KIND_TIB_GAS] > 0.0f, "Tiberium gas shows at dawn");
+	Check(mutated.NightSeen[KIND_ION_CHARGE] >= mutated.DaySeen[KIND_ION_CHARGE], "ion charge favours the night");
+	KindInfo const & gas = Info(KIND_TIB_GAS);
+	Check(gas.FogRgb[1] > gas.FogRgb[0] && gas.FogRgb[0] > gas.FogRgb[2] && gas.Fog > 0.0f && gas.Look.Edge > 0.0f, "Tiberium gas is a toxic yellow-green with a darker olive core, not the orange of dust");
+	KindInfo const & ion = Info(KIND_ION_CHARGE);
+	Check(ion.Strikes > 3.0f && ion.Strikes <= 6.0f && ion.Fog <= 0.05f && ion.SeaRain == 0.0f, "ion charge is frequent silent flickers, short of a storm");
+	float ion_weight = 0.0f;
+	float other_weight = 0.0f;
+	for (int i = 0; i < ATMO_MAX_EVENTS; i++) {
+		EventEntry const & en = mut.Events[i];
+		float const w = en.Weight[0] + en.Weight[1] + en.Weight[2] + en.Weight[3];
+		(en.What == KIND_ION_CHARGE ? ion_weight : other_weight) += w;
+	}
+	Check(ion_weight > 0.15f * (ion_weight + other_weight) && mut.Events[4].LevelHi <= 0.9f, "mutated ion charge is common but never a full storm");
+	Check(Get_Profile(ENV_TEMPERATE).Haze == 0.0f && mut.Haze > 0.0f && mut.Haze <= 0.25f, "only mutated land has a standing haze, and it is thin enough to read units");
+	Check(mut.HazeRgb[1] > mut.HazeRgb[0] && mut.HazeRgb[1] > mut.HazeRgb[2] && mut.HazeRgb[1] - mut.HazeRgb[0] > 0.15f, "the standing haze is Tiberium green, not grey");
+	Clock const noon{0.0f, 8.0f};
+	Override const free_run;
+	State const calm = Evaluate(ENV_MUTATED, MODE_LIGHT, 3, 5u, noon, free_run);
+	Check(calm.Fog >= mut.Haze * 0.99f && calm.FogRgb[1] > calm.FogRgb[0], "the mutated baseline carries the haze before any event");
+	State const temperate_calm = Evaluate(ENV_TEMPERATE, MODE_LIGHT, 3, 5u, noon, free_run);
+	Check(temperate_calm.Fog == 0.0f, "other environments have no standing haze");
+	KindInfo const & haze = Info(KIND_TIB_HAZE);
+	Check(haze.Fog > 0.2f && haze.Fog <= 0.3f && haze.FogRgb[1] > haze.FogRgb[0] && haze.SeaRain == 0.0f, "thick Tiberium haze is a dense green fog");
+	Check(Kind_From_Name("Ash fall") == KIND_NONE && Kind_From_Name("Ember drift") == KIND_NONE && Kind_From_Name("Sulphur haze") == KIND_NONE && Kind_From_Name("Tiberium gas") == KIND_TIB_GAS && Kind_From_Name("Tiberium haze") == KIND_TIB_HAZE, "the generic ash, ember and sulphur kinds are gone");
+	bool five = true;
+	for (int e = 0; e < ENV_COUNT; e++) {
+		Profile const & pe = Get_Profile(static_cast<Env>(e));
+		five = five && pe.Name != nullptr && pe.Dust[0].What != KIND_NONE && pe.SlotSeconds > 0.0f && Survey(static_cast<Env>(e), MODE_VARIED, 5u).EventShare > 0.0f;
+	}
+	Check(ENV_COUNT == 5 && five, "five environments each have a name, a default dusting, a schedule and events");
+	Census taiga = Survey(ENV_TAIGA, MODE_VARIED, 5u);
+	Check(taiga.Seen[KIND_VALLEY_MIST] > 0.0f && taiga.Seen[KIND_SLEET] > 0.0f && taiga.Seen[KIND_WHITEOUT] == 0.0f, "the taiga has valley mist and sleet but no whiteout");
+	Check(Get_Profile(ENV_DESERT).SlotSeconds < Get_Profile(ENV_TUNDRA).SlotSeconds, "the desert changes more often than the tundra");
+}
+
+void Test_Ramps(void)
+{
+	Clock const clock = Day_Clock();
+	for (int e = 0; e < ENV_COUNT; e++) {
+		Profile const & p = Get_Profile(static_cast<Env>(e));
+		int const slot_frames = static_cast<int>(p.SlotSeconds * FRAMES_PER_SECOND);
+		float prev = 0.0f;
+		float worst = 0.0f;
+		bool edges_zero = true;
+		for (int f = 0; f < slot_frames * 60; f++) {
+			State const s = Evaluate(static_cast<Env>(e), MODE_HEAVY, f, 3u, clock, Override());
+			worst = std::max(worst, std::fabs(s.EventLevel - prev));
+			prev = s.EventLevel;
+			if (f % slot_frames == 0 && s.EventLevel > 0.0f) edges_zero = false;
+		}
+		Check(edges_zero, "no event is running at a slot edge");
+		Check(worst < 4.0f / (RAMP_SECONDS * FRAMES_PER_SECOND), "event levels change smoothly");
+	}
+}
+
+void Test_Override(void)
+{
+	Clock const clock = Day_Clock();
+	Override pin;
+	pin.What = KIND_OCHRE_STORM;
+	pin.Level = 0.7f;
+	State const s = Evaluate(ENV_TUNDRA, MODE_LIGHT, 3000, 1u, clock, pin);
+	Check(s.Event == KIND_OCHRE_STORM && std::fabs(s.EventLevel - 0.7f) < 1.0e-6f, "a map can pin an event and its level");
+	Check(s.Fog > 0.0f && s.SeaDust > 0.0f, "a pinned event feeds fog and the sea");
+	State const off = Evaluate(ENV_TUNDRA, MODE_OFF, 3000, 1u, clock, pin);
+	Check(off.Event == KIND_NONE, "Off wins over a map's pin");
+	Override quiet;
+	quiet.Quiet = true;
+	bool none = true;
+	for (int f = 0; f < 300000; f += 300) {
+		none = none && Evaluate(ENV_DESERT, MODE_HEAVY, f, 2u, clock, quiet).Event == KIND_NONE;
+	}
+	Check(none, "a quiet scenario keeps only the dusting");
+	Check(Kind_From_Name("Dust Devil") == KIND_DUST_DEVIL && Kind_From_Name("dust_devil") == KIND_DUST_DEVIL && Kind_From_Name("nonsense") == KIND_NONE, "kind names parse");
+	Check(Env_From_Name("Desert", ENV_TEMPERATE) == ENV_DESERT && Env_From_Name("x", ENV_TAIGA) == ENV_TAIGA, "environment names parse");
+}
+
+void Test_Resolve_And_Hooks(void)
+{
+	Check(Resolve_Env(-1, -1, false) == ENV_TEMPERATE && Resolve_Env(-1, -1, true) == ENV_TUNDRA, "a plain theatre maps to Temperate or Tundra");
+	Check(Resolve_Env(-1, 3, false) == ENV_DESERT && Resolve_Env(ENV_TAIGA, 3, false) == ENV_TAIGA, "a biome in the file, then an explicit request, win");
+	Check(Resolve_Env(9, 9, false) == ENV_TEMPERATE, "out of range values fall back to the theatre");
+	Check(Storm_Suppression(0.0f) == 1.0f && Storm_Suppression(1.0f) == 0.0f && Storm_Suppression(0.5f) < 1.0f, "a storm hides the atmosphere");
+	Clock const clock = Day_Clock();
+	bool bounded = true;
+	for (int e = 0; e < ENV_COUNT; e++) {
+		for (int f = 0; f < 400000; f += 411) {
+			State const s = Evaluate(static_cast<Env>(e), MODE_HEAVY, f, 8u, clock, Override());
+			bounded = bounded && s.SeaWind >= 0.0f && s.SeaWind <= 1.0f && s.SeaRain <= 1.0f && s.SeaDust <= 1.0f && s.Fog <= FOG_MAX && s.Heat <= 3.0f && s.Gust >= 0.0f && s.Gust <= 1.0f;
+		}
+	}
+	Check(bounded, "fog, heat, gust and the sea inputs stay in range");
+	Override shower;
+	shower.What = KIND_ACID_SHOWER;
+	shower.Level = 1.0f;
+	State const rain = Evaluate(ENV_TEMPERATE, MODE_VARIED, 0, 1u, clock, shower);
+	Check(rain.SeaRain > 0.4f && rain.Strikes > 0.0f, "acid showers roughen the sea and carry thunder");
+	State const noclock = Evaluate(ENV_DESERT, MODE_VARIED, 0, 1u, Clock(), Override());
+	Check(noclock.Night < 0.1f, "a map without a clock is at noon");
+}
+
+void Test_Round2(void)
+{
+	// Round 2 (critic of the first runtime shots): visible events, a bank style for mists, per-environment light.
+	KindInfo const & whiteout = Info(KIND_WHITEOUT);
+	Check(whiteout.Fog >= 0.45f && whiteout.FogRgb[0] > whiteout.FogRgb[2] && whiteout.Look.Len > 0.0f, "a whiteout is a warm white veil of wind-driven streaks");
+	bool banks = true;
+	Kind const mists[] = {KIND_ICE_FOG, KIND_VALLEY_MIST, KIND_GROUND_MIST, KIND_TIB_GAS};
+	for (Kind k : mists) {
+		banks = banks && Info(k).Draw == STYLE_BANK && Info(k).Fog >= 0.08f && Info(k).Count > 0.0f;
+	}
+	Check(banks, "mists and gas are low soft banks with a real veil");
+	Check(Info(KIND_ACID_SHOWER).Alpha >= 0.5f && Info(KIND_ACID_SHOWER).Look.Len >= 2.0f && Info(KIND_ACID_SHOWER).Look.Flash >= 0.12f && Info(KIND_ACID_SHOWER).Look.Flash <= 0.2f, "an acid shower has long, strong streaks and a flash you can see");
+	Check(Info(KIND_DRY_LIGHTNING).Look.Flash >= 0.15f && Info(KIND_ION_CHARGE).Look.Flash >= 0.15f, "dry lightning and ion charge flash visibly");
+	Check(Info(KIND_HEAT_SHIMMER).Heat > 1.0f && Info(KIND_HEAT_SHIMMER).Fog > 0.0f, "heat shimmer warps more than the hour's own heat and carries a warm haze");
+	Check(Info(KIND_DUST_DEVIL).Count >= 800.0f && Info(KIND_DUST_DEVIL).Speed > 0.0f, "a dust devil is a tall column of many particles");
+	Clock const day = Day_Clock();
+	State const mut_noon = Evaluate(ENV_MUTATED, MODE_LIGHT, 100, 7u, day, Override());
+	State const tun_noon = Evaluate(ENV_TUNDRA, MODE_LIGHT, 100, 7u, day, Override());
+	Check(mut_noon.GradeMix > 0.9f && mut_noon.GradeSun[1] > mut_noon.GradeSun[0] && mut_noon.Desat > 0.0f && mut_noon.HazeFog > 0.1f, "mutated land is always graded sickly green, desaturated and hazy");
+	Check(tun_noon.GradeSun[0] > tun_noon.GradeSun[2] && tun_noon.Desat == 0.0f, "the tundra's light leans warm, not grey");
+	bool desert_night_warm = true;
+	for (int f = 0; f < 40500; f += 337) {
+		State const s = Evaluate(ENV_DESERT, MODE_LIGHT, f, 7u, day, Override());
+		if (s.Night > 0.9f) desert_night_warm = desert_night_warm && s.GradeMix > 0.8f && s.GradeSky[0] > s.GradeSky[1];
+	}
+	Check(desert_night_warm, "the desert night is graded amber and violet");
+	Check(Evaluate(ENV_MUTATED, MODE_OFF, 100, 7u, day, Override()).GradeMix == 0.0f, "Off applies no grade");
+	State const storm = Apply_Storm(mut_noon, 1.0f, 1.0f);
+	Check(storm.GradeMix == 0.0f && storm.HazeFog == 0.0f, "a storm takes the grade and haze with it");
+}
+
+void Test_Round3(void)
+{
+	// Round 3 (second critic): night grades per environment, a teal taiga, visible glints, rain splashes, crystal shards.
+	Clock const day = Day_Clock();
+	State tundra_night;
+	State taiga_night;
+	for (int f = 0; f < 40500; f += 337) {
+		State const a = Evaluate(ENV_TUNDRA, MODE_LIGHT, f, 7u, day, Override());
+		State const b = Evaluate(ENV_TAIGA, MODE_LIGHT, f, 7u, day, Override());
+		if (a.Night > 0.9f) { tundra_night = a; taiga_night = b; }
+	}
+	Check(tundra_night.Night > 0.9f && taiga_night.GradeSky[1] > taiga_night.GradeSky[0] && tundra_night.GradeSky[0] > taiga_night.GradeSky[0] + 0.2f, "the tundra night is a silver violet and the taiga night a teal, so they differ");
+	Check(Get_Profile(ENV_TAIGA).Haze > 0.0f && Get_Profile(ENV_TAIGA).HazeRgb[1] > Get_Profile(ENV_TAIGA).HazeRgb[0], "the taiga carries a teal air in every hour");
+	Check(Info(KIND_DIAMOND_DUST).Draw == STYLE_GLINT && Info(KIND_DIAMOND_DUST).Count >= 1000.0f, "diamond dust is many small glints, enough to read on night snow");
+	Check(Info(KIND_RAIN).Look.Splash > 0.0f && Info(KIND_RAIN).Size < 1.0f, "rain falls as plain thin streaks and splashes where it lands");
+	Check(Info(KIND_CRYSTAL_DUST).Draw == STYLE_SHARD && Info(KIND_SPORE_BLOOM).Look.Cluster > 0.0f, "crystal dust is angular shards and spore blooms gather in clouds");
+	Check(Get_Profile(ENV_MUTATED).Dim > 0.0f && Get_Profile(ENV_MUTATED).Desat >= 0.2f, "the mutated lands are darker and drained of colour at all hours");
+}
+
+void Test_Execution(void)
+{
+	// Particle execution: small, soft, sized for the world, layered in depth, and the pool large enough for the denser fields.
+	bool small = true;
+	bool shaped = true;
+	for (int k = 1; k < KIND_COUNT; k++) {
+		KindInfo const & ki = Info(static_cast<Kind>(k));
+		if (ki.Draw == STYLE_NONE) continue;
+		if (ki.Draw == STYLE_BANK || ki.Draw == STYLE_DEVIL) continue;
+		small = small && ki.Size * DEPTH_SIZE_HI <= MAX_POINT_RADIUS;
+		shaped = shaped && ki.Size > 0.0f;
+	}
+	Check(small && shaped, "no flake, mote, streak or glint is larger than a few pixels at its nearest");
+	Check(Info(KIND_DUST_DEVIL).Size <= MAX_POINT_RADIUS, "a dust devil is made of small elements");
+	Check(Info(KIND_WHITEOUT).Size <= 1.2f && Info(KIND_WET_SNOW).Size <= 1.8f && Info(KIND_SPINDRIFT).Size <= 1.0f, "blizzard and snow are small flakes");
+	bool pool_ok = true;
+	for (int k = 1; k < KIND_COUNT; k++) {
+		pool_ok = pool_ok && Info(static_cast<Kind>(k)).Count <= static_cast<float>(ATMO_LAYER_POOL) * 1.3f;
+	}
+	Check(pool_ok && ATMO_LAYER_POOL + 4000 <= ATMO_POOL, "the pool holds the densest field of one layer at the largest view");
+	Check(Info(KIND_WHITEOUT).Count >= 16000.0f && Info(KIND_WHITEOUT).Count > Info(KIND_WET_SNOW).Count, "the whiteout is the densest field of small flakes");
+
+	Check(Depth_Size(0.0f) < Depth_Size(1.0f) && Depth_Speed(0.0f) < Depth_Speed(1.0f) && Depth_Alpha(0.0f) < Depth_Alpha(1.0f), "near particles are larger, faster and stronger than far ones");
+	Check(Depth_Size(0.0f) == DEPTH_SIZE_LO && Depth_Size(1.0f) == DEPTH_SIZE_HI && Depth_Size(5.0f) == DEPTH_SIZE_HI, "depth is clamped");
+	Check(Depth_Alpha(1.0f) <= 1.5f && Depth_Alpha(0.0f) >= 0.5f, "far particles stay faintly visible");
+
+	// Motion blur follows the velocity: faster is longer, and never shorter than the floor.
+	float const slow = Blur_Length(10.0f, 20.0f, 1.0f, 2.0f);
+	float const fast = Blur_Length(200.0f, 300.0f, 1.0f, 2.0f);
+	Check(fast > slow && slow >= 2.0f && Blur_Length(0.0f, 0.0f, 1.0f, 2.0f) == 2.0f, "a streak is as long as the particle travels in the exposure");
+	Check(std::fabs(Blur_Length(0.0f, 100.0f, 1.0f, 0.0f) - 100.0f * EXPOSURE_S) < 1e-4f && Blur_Length(0.0f, 100.0f, 2.0f, 0.0f) > Blur_Length(0.0f, 100.0f, 1.0f, 0.0f), "the blur length is speed times the exposure");
+	Check(Blur_Length(0.0f, Info(KIND_RAIN).Speed, 1.0f, 3.0f) < 40.0f, "rain is a streak, not a line across the view");
+
+	// The dust devil: a funnel, dense and dark at the foot, thinning and paler towards the top.
+	Check(Devil_Radius(0.0f) < Devil_Radius(DEVIL_HEIGHT_PX) && Devil_Radius(DEVIL_HEIGHT_PX) < 40.0f, "the column widens upwards without turning into a cloud");
+	Check(Devil_Density(0.0f) > 0.99f && Devil_Density(DEVIL_HEIGHT_PX) < 0.01f && Devil_Density(DEVIL_HEIGHT_PX * 0.6f) < Devil_Density(DEVIL_HEIGHT_PX * 0.3f), "the dust thins towards the top");
+	Check(Devil_Shade(0.0f) < Devil_Shade(DEVIL_HEIGHT_PX) && Devil_Shade(0.0f) <= 0.5f, "the base is dark and the top pale");
+
+	// The default dusting costs about what it did: particles at a reference view (1700 x 1000 tactical of 3672 x 2128).
+	float const area = 1700.0f * 1000.0f / (3672.0f * 2128.0f);
+	for (int e = 0; e < ENV_COUNT; e++) {
+		Profile const & pr = Get_Profile(static_cast<Env>(e));
+		float count = 0.0f;
+		for (int d = 0; d < 2; d++) count += Info(pr.Dust[d].What).Count * pr.Dust[d].Level * area;
+		Check(count > 40.0f && count < 400.0f, "the default dusting is a few hundred particles at most at 1080p");
+	}
+}
+
+// The quad budget: a view of any size, with every event of every environment at level 100 and both dustings, stays in it.
+void Test_Budget(void)
+{
+	Check(Quads_Per_Particle(KIND_WHITEOUT) == 2 && Quads_Per_Particle(KIND_WET_SNOW) == 1 && Quads_Per_Particle(KIND_DIAMOND_DUST) == 4
+		&& Quads_Per_Particle(KIND_CRYSTAL_DUST) == 3 && Quads_Per_Particle(KIND_RAIN) == 1 && Quads_Per_Particle(KIND_DRY_LIGHTNING) == 0, "quads per particle follow the style and the outline");
+
+	struct View { char const * name; int w; int h; };
+	View const views[4] = {{"1080p", 1920, 1080}, {"1440p", 2560, 1440}, {"4K", 3840, 2160}, {"largest", 16384, 16384}};
+	Check(View_Area(7680, 4320) == 1.1f && View_Area(16384, 16384) == 1.1f && View_Area(100, 100) == 0.15f, "a view larger than the reference holds at most 1.1 of its particles");
+
+	int worst_quads[4] = {0, 0, 0, 0};
+	float lowest_keep[4] = {1, 1, 1, 1};
+	bool within = true;
+	bool whole_at_1440 = true;
+	for (int v = 0; v < 4; v++) {
+		float const area = View_Area(views[v].w, views[v].h);
+		for (int e = 0; e < ENV_COUNT; e++) {
+			Profile const & pr = Get_Profile(static_cast<Env>(e));
+			for (int ev = 0; ev < ATMO_MAX_EVENTS; ev++) {
+				Kind const event = pr.Events[ev].What;
+				if (event == KIND_NONE) {
+					continue;
+				}
+				Kind const kinds[3] = {pr.Dust[0].What, pr.Dust[1].What, event};
+				float const levels[3] = {pr.Dust[0].Level, pr.Dust[1].Level, 1.0f};
+				int wanted[3];
+				for (int i = 0; i < 3; i++) {
+					wanted[i] = Layer_Wanted(kinds[i], levels[i], area);
+				}
+				float const keep = Budget_Keep(kinds, wanted);
+				int quads = 0;
+				for (int i = 0; i < 3; i++) {
+					quads += static_cast<int>(static_cast<float>(wanted[i]) * keep) * Quads_Per_Particle(kinds[i]);
+				}
+				within = within && quads <= ATMO_QUAD_BUDGET && ATMO_QUAD_LIMIT * 4 * static_cast<int>(sizeof(float) * 12) < (16 << 20);
+				worst_quads[v] = std::max(worst_quads[v], quads);
+				lowest_keep[v] = std::min(lowest_keep[v], keep);
+				if (v < 2 && keep < 1.0f) {
+					whole_at_1440 = false;
+				}
+			}
+		}
+		std::printf("  %-8s area %.2f: most quads %5d, thinnest keep %.2f\n", views[v].name, area, worst_quads[v], lowest_keep[v]);
+	}
+	Check(within, "every event at level 100 with both dustings fits the budget at 1080p, 1440p, 4K and the largest frame");
+	Check(whole_at_1440, "1080p and 1440p draw every particle (the budget never thins a view that already worked)");
+	Check(lowest_keep[2] >= 0.80f && lowest_keep[3] >= 0.80f, "at 4K and above the densest event is thinned by a fifth at most and still draws");
+	Check(worst_quads[3] >= worst_quads[2] && worst_quads[2] > worst_quads[1], "a larger view never draws fewer");
+
+	// Thinning is even and never changes a field that fits.
+	Kind const fit[3] = {KIND_FLURRY, KIND_NONE, KIND_RAIN};
+	int const small[3] = {500, 0, 4000};
+	Check(Budget_Keep(fit, small) == 1.0f, "a field within the budget is kept whole");
+	Kind const dense[3] = {KIND_FLURRY, KIND_DIAMOND_DUST, KIND_WHITEOUT};
+	int const big[3] = {1000, 1500, 16000};
+	float const keep = Budget_Keep(dense, big);
+	Check(keep < 1.0f && keep > 0.0f && static_cast<int>(1000 * keep) * 2 + static_cast<int>(1500 * keep) * 4 + static_cast<int>(16000 * keep) * 2 <= ATMO_QUAD_BUDGET, "a field beyond the budget is thinned to fit it, every layer by the same share");
+
+	// The pool holds the thinned field, and one batch of quads stays inside the 16-bit indices.
+	Check(4 * TransientBuf::MAX_QUADS_PER_BATCH <= 65535 && ATMO_QUAD_LIMIT >= ATMO_QUAD_BUDGET, "a batch of quads indexes within 16 bits");
+
+	// The wrapped answer: bgfx rounds the used bytes up to the stride before clamping to the end of the buffer.
+	uint32_t const buffer = 6u << 20;
+	uint32_t const used = buffer - 16u;		// A frame that took all but the last 16 bytes.
+	uint32_t const wrapped = TransientBuf::Bgfx_Avail(used, 4u, 72u, buffer);
+	Check(wrapped > 4u, "bgfx answers a request past the used buffer end with a wrapped, far larger count");
+	Check(TransientBuf::Sane_Avail(wrapped, 4u) == 0u && TransientBuf::Sane_Avail(3u, 4u) == 3u && TransientBuf::Sane_Avail(4u, 4u) == 4u, "a wrapped answer is refused and a real one is kept");
+	Check(TransientBuf::Bgfx_Avail(0u, 6u, 20u, buffer) == 6u && TransientBuf::Bgfx_Avail(buffer - 48u, 4u, 48u, buffer) == 1u, "an answer within the buffer is exact");
+}
+
+}	// namespace
+
+int main()
+{
+	Test_Tables();
+	Test_Distinct();
+	Test_Determinism();
+	Test_Modes();
+	Test_Character();
+	Test_Ramps();
+	Test_Override();
+	Test_Resolve_And_Hooks();
+	Test_Round2();
+	Test_Round3();
+	Test_Execution();
+	Test_Budget();
+	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
+	return Failures == 0 ? 0 : 1;
+}

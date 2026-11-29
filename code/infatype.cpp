@@ -91,6 +91,7 @@ InfantryTypeClass::InfantryTypeClass(char const * ininame) :
 	IsCyborg(false),
 	IsTiberiumProof(false),
 	IsEngineer(false),
+	IsCrateGoodie(false),
 	IsDisguised(false),
 	IsAgent(false),
 	IsThief(false),
@@ -98,6 +99,7 @@ InfantryTypeClass::InfantryTypeClass(char const * ininame) :
 	IsDoggie(false),
 	IsJumpJet(false),
 	IsWebImmune(false),
+	IsCommandeer(false),
 	HeapID(INFANTRY_NONE),
 	Pip(PIP_GREEN),
 	DoControls(NULL),
@@ -108,6 +110,16 @@ InfantryTypeClass::InfantryTypeClass(char const * ininame) :
 	Create_ID();
 	InfantryTypes.Add(this);
 	HeapID = (InfantryType)InfantryTypes.ID(this);
+
+	// A type whose art names no sequence still draws, saves and checksums these blank controls.
+	DoInfoStruct * control = new DoInfoStruct[DO_COUNT];
+	for (int i = 0; i < DO_COUNT; i++) {
+		control[i].Frame = 0;
+		control[i].Count = 0;
+		control[i].Jump = 0;
+		control[i].Facing = FACING_NONE;
+	}
+	DoControls = control;
 
 	/*
 	**	Forced infantry overrides from the default.
@@ -130,7 +142,7 @@ InfantryTypeClass::~InfantryTypeClass(void)
 {
 	Detach_This_From_All(this);
 	InfantryTypes.Delete(this);
-	delete (DoInfoStruct *)DoControls;
+	delete [] (DoInfoStruct *)DoControls;
 	DoControls = NULL;
 }
 
@@ -288,16 +300,6 @@ void InfantryTypeClass::Read_Sequence_INI(void)
 
 		DoInfoStruct * control = (DoInfoStruct *)DoControls;
 
-		if (control == NULL) {
-			control = new DoInfoStruct[DO_COUNT];
-			for (int i = 0; i < DO_COUNT; i++) {
-				control[i].Frame = 0;
-				control[i].Count = 0;
-				control[i].Jump = 0;
-				control[i].Facing = FACING_NONE;
-			}
-		}
-
 		for (int i = 0; i < DO_COUNT; i++) {
 			char dostring[32];
 			char facing[10] = {""};
@@ -325,7 +327,6 @@ void InfantryTypeClass::Read_Sequence_INI(void)
 				}
 			}
 		}
-		DoControls = (DoInfoStruct const *)control;
 	}
 }
 
@@ -360,6 +361,7 @@ bool InfantryTypeClass::Read_INI(CCINIClass const & ini)
 		IsBomber = ini.Get_Bool(Name(), "C4", IsBomber);
 		IsCivilian = ini.Get_Bool(Name(), "Civilian", IsCivilian);
 		IsEngineer = ini.Get_Bool(Name(), "Engineer", IsEngineer);
+		IsCrateGoodie = ini.Get_Bool(Name(), "CrateGoodie", IsCrateGoodie);
 		IsTiberiumProof = ini.Get_Bool(Name(), "TiberiumProof", IsTiberiumProof);
 		IsDisguised = ini.Get_Bool(Name(), "Disguised", IsDisguised);
 		IsAgent = ini.Get_Bool(Name(), "Agent", IsAgent);
@@ -370,6 +372,7 @@ bool InfantryTypeClass::Read_INI(CCINIClass const & ini)
 		if (IsBomber) IsCapture = true;
 		if (IsEngineer) IsCapture = true;
 		IsWebImmune = ini.Get_Bool(Name(), "IsWebImmune", IsWebImmune);
+		IsCommandeer = ini.Get_Bool(Name(), "Commandeer", IsCommandeer);
 		IsCrawling = ArtINI.Get_Bool(Graphic_Name(), "Crawls", IsCrawling);
 		FireLaunch = ArtINI.Get_Int(Graphic_Name(), "FireUp", FireLaunch);
 		ProneLaunch = ArtINI.Get_Int(Graphic_Name(), "FireProne", ProneLaunch);
@@ -450,10 +453,14 @@ void InfantryTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsCivilian);
 	crc(IsBomber);
 	crc(IsEngineer);
+	crc(IsCrateGoodie);
 	crc(IsDisguised);
 	crc(IsAgent);
 	crc(IsThief);
 	crc(IsVehicleThief);
+	if (IsCommandeer) {
+		crc(IsCommandeer);
+	}
 }
 
 
@@ -486,9 +493,6 @@ void InfantryTypeClass::Serialize(SaveStreamClass & stream)
 	 * The animation sequence data hangs off the type rather than living inside it, so the
 	 * pointer means nothing to a save game and the block it names travels instead.
 	 */
-	if (stream.Is_Loading()) {
-		DoControls = new DoInfoStruct[DO_COUNT];
-	}
 	stream.Serialize_Bytes((void *)DoControls, sizeof(*DoControls) * DO_COUNT);
 
 	stream.Serialize(FireLaunch);
@@ -503,6 +507,7 @@ void InfantryTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsCivilian);
 	stream.Serialize(IsBomber);
 	stream.Serialize(IsEngineer);
+	stream.Serialize(IsCrateGoodie);
 	stream.Serialize(IsDisguised);
 	stream.Serialize(IsAgent);
 	stream.Serialize(IsThief);
@@ -510,6 +515,11 @@ void InfantryTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsDoggie);
 	stream.Serialize(IsJumpJet);
 	stream.Serialize(IsWebImmune);
+	if (stream.Version() >= 0x000224) {
+		stream.Serialize(IsCommandeer);
+	} else if (stream.Is_Loading()) {
+		IsCommandeer = false;
+	}
 }
 
 

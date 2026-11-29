@@ -11,6 +11,8 @@
 #include "always.h"
 
 #include "chat.h"
+#include "chattime.h"
+#include "chatspeech.h"
 
 #include "_map.h"
 #include "_rules.h"
@@ -157,6 +159,7 @@ void Chat_Send(char const * text)
 	}
 	Chat_Show(PlayerPtr, scope, target, Session.GPacket.Message.Buf);
 	std::strcpy(Session.LastMessage, Session.GPacket.Message.Buf);
+	Chat_Speech_Own(Session.GPacket.Message.Buf);
 }
 
 
@@ -186,6 +189,7 @@ void Chat_Receive(GlobalPacketType const & packet, IPXAddressClass & from)
 
 	Chat_Show(sender, packet.Message.Scope, Session.Players[0]->Name, packet.Message.Buf);
 	std::strcpy(Session.LastMessage, packet.Message.Buf);
+	Chat_Speech_Incoming(sender, packet.Message.Scope, packet.Message.Buf);
 }
 
 
@@ -221,7 +225,7 @@ void Chat_Show(HouseClass const * sender, ChatScopeType scope, char const * targ
 		std::snprintf(name, sizeof(name), "%s", (char const *)sender->IniName);
 	}
 
-	int timeout = int(Rule->MessageDelay * TICKS_PER_MINUTE);
+	int timeout = ChatTime::Timeout(int(Rule->MessageDelay * TICKS_PER_MINUTE), (int)strlen(text), TIMER_SECOND);
 	if (!Session.Messages.Concat_Message(name, sender->HeapID, text, timeout)) {
 		Session.Messages.Add_Message(name, sender->HeapID, text, sender->Scheme,
 			TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), timeout);

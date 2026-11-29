@@ -40,6 +40,8 @@
 #include "sun.h"
 #include "tactical.h"
 #include "terrain.h"
+#include "terrtype.h"
+#include "tibflora.h"
 #include "vector.h"
 
 
@@ -360,7 +362,17 @@ void Draw_Fogged_Objects(Rect const & rect)
 					cellptr->Init_Drawer(NULL, 0x10000, 0, NORMAL_LIGHT, NORMAL_LIGHT, NORMAL_LIGHT);
 				}
 
-				Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum, xy, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 4, ZGRAD_90DEG, cellptr->TileBrightness);
+				/*
+				 * Tiberium-mutated vegetation is unit-palette art drawn through the Riparius
+				 * scheme (see TerrainClass::Draw_It); the fogged snapshot must match.
+				 */
+				ConvertClass * drawer = cellptr->Drawer;
+				if (type != NULL && type->Fetch_RTTI() == RTTI_TERRAINTYPE && TiberiumFlora::Stage((TerrainTypeClass const *)type) > 0) {
+					ConvertClass * flora = TiberiumFlora::Drawer(*cellptr);
+					if (flora != NULL) drawer = flora;
+				}
+
+				Draw_Shape(*LogicalSurface, *drawer, shape, shapenum, xy, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 4, ZGRAD_90DEG, cellptr->TileBrightness);
 
 				if (DrawShapeShadows) {
 					Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum + shape->Get_Count() / 2, xy, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZWRITE), NULL, zadjust - 2, ZGRAD_GROUND, NORMAL_LIGHT);
@@ -413,7 +425,7 @@ void Draw_Fogged_Objects(Rect const & rect)
 						ShapeSet const * zshapefile = (ShapeSet const *)BuildingTypeClass::BuildingZShape;
 
 						int zlepton = -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z);
-						int brightness = Map[(Coord)*position].Brightness + type->ExtraLight;
+						int brightness = Map[(Coord)*position].TileBrightness + type->ExtraLight;
 
 						if (cellptr->Drawer == NULL) {
 							cellptr->Init_Drawer(NULL, 0x10000, 0, NORMAL_LIGHT, NORMAL_LIGHT, NORMAL_LIGHT);
@@ -455,7 +467,7 @@ void Draw_Fogged_Objects(Rect const & rect)
 
 						int brightness = NORMAL_LIGHT;
 						if (!anim->IsUseNormalLight) {
-							brightness = Map[(Coord)*position].Brightness;
+							brightness = Map[(Coord)*position].TileBrightness;
 						}
 
 						ConvertClass * animconvert;

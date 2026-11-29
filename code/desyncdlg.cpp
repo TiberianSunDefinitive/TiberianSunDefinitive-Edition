@@ -32,8 +32,11 @@
 #include "ownrdraw.h"
 #include "savemgr.h"
 #include "session.h"
+#include "spawner.h"
 #include "srfcache.h"
 #include "syncreport.h"
+#include "shelldesync.h"
+#include "shellscreen.h"
 #include "win.h"
 #include "windlg.h"
 #include "winfix.h"
@@ -86,16 +89,40 @@ DesyncDialogClass::OutcomeType DesyncDialogClass::Run(void)
 	ChatBacklog.clear();
 	OpenedAt = Monotonic_Milliseconds();
 	State.Begin(OpenedAt);
+	LoadCheckedAt = INT64_MIN;
 
-	Create_Dialog();
+	ShellShown = Shell_Desync_Begin();
+	if (ShellShown) {
+		IsHostDialog = Session.Am_I_Master();
+	} else {
+		Create_Dialog();
+	}
 
 	OutcomeType outcome = OutcomeType::Continue;
 
-	if (Window == NULL) {
+	if (Window == NULL && !ShellShown) {
 		DebugString("The out-of-sync dialog could not be created; continuing\n");
 	} else {
 		while (true) {
 			Call_Back();
+
+			if (ShellShown) {
+				ShellDesyncViewType view;
+				Build_View(view);
+				std::vector<std::string> chat;
+				switch (Shell_Desync_Step(view, chat)) {
+					case SHELL_DESYNC_LOAD: Decision = IDC_DESYNC_LOAD; break;
+					case SHELL_DESYNC_CONTINUE: Decision = IDC_DESYNC_CONTINUE; break;
+					case SHELL_DESYNC_QUIT: Decision = IDC_DESYNC_QUIT; break;
+				}
+				for (std::string const & line : chat) {
+					Session.MessageScope = ChatScopeType::Everyone;
+					Session.MessageAddress = IPXAddressClass();
+					char buffer[MAX_MESSAGE_LENGTH];
+					std::snprintf(buffer, sizeof(buffer), "%s", line.c_str());
+					Chat_Send(buffer);
+				}
+			}
 
 			if (Decision == IDC_DESYNC_QUIT) {
 				outcome = OutcomeType::Quit;
@@ -113,8 +140,10 @@ DesyncDialogClass::OutcomeType DesyncDialogClass::Run(void)
 			}
 
 			if (CountdownActive) {
-				Update_Countdown_Text();
-				InvalidateRect(Window, NULL, FALSE);
+				if (!ShellShown) {
+					Update_Countdown_Text();
+					InvalidateRect(Window, NULL, FALSE);
+				}
 				if (SaveManager.MultiplayerLoad.Is_Due(now)) {
 					outcome = OutcomeType::Load;
 					break;
@@ -126,10 +155,12 @@ DesyncDialogClass::OutcomeType DesyncDialogClass::Run(void)
 				outcome = OutcomeType::Continue;
 				break;
 			} else if (Decision == IDC_DESYNC_LOAD) {
-				EnableWindow(Window, FALSE);
+				if (!ShellShown) EnableWindow(Window, FALSE);
 				SaveManager.Multiplayer_Load_Prompt();
-				EnableWindow(Window, TRUE);
-				SetFocus(GetDlgItem(Window, IDC_DESYNC_PLAYER_LIST));
+				if (!ShellShown) {
+					EnableWindow(Window, TRUE);
+					SetFocus(GetDlgItem(Window, IDC_DESYNC_PLAYER_LIST));
+				}
 			}
 
 			Decision = 0;
@@ -137,7 +168,12 @@ DesyncDialogClass::OutcomeType DesyncDialogClass::Run(void)
 		}
 	}
 
-	Destroy_Dialog();
+	if (ShellShown) {
+		Shell_Desync_End();
+		ShellShown = false;
+	} else {
+		Destroy_Dialog();
+	}
 
 	Session.Suspended--;
 	TacticalActive = true;
@@ -285,7 +321,9 @@ void DesyncDialogClass::Create_Dialog(void)
 	MouseCursor->Show_Mouse();
 
 	// The player list takes the focus, or the dialog would hand it to the chat box and clear the hint.
-	SetForegroundWindow(Window);
+	if (!Spawner_Background()) {
+		SetForegroundWindow(Window);
+	}
 	SetFocus(GetDlgItem(Window, IDC_DESYNC_PLAYER_LIST));
 }
 
@@ -352,8 +390,74 @@ void DesyncDialogClass::Become_Host_If_Promoted(void)
 	}
 
 	DebugString("This machine is the new master; switching to the decision dialog\n");
+	if (ShellShown) {
+		IsHostDialog = true;
+		return;
+	}
 	Destroy_Dialog();
 	Create_Dialog();
+}
+
+
+char const * DesyncDialogClass::Player_Name(int house) const
+{
+	if (State.Has_Left(house) && State.Left_Name(house)[0] != '\0') {
+		return(State.Left_Name(house));
+	}
+	for (int index = 0; index < Session.Players.Count(); index++) {
+		if (Session.Players[index]->Player.ID == house && Session.Players[index]->Name[0] != '\0') {
+			return(Session.Players[index]->Name);
+		}
+	}
+	HouseClass const * housep = house >= 0 && house < Houses.Count() ? Houses[house] : NULL;
+	return(housep != NULL ? housep->IniName.c_str() : "");
+}
+
+
+/// <summary>
+/// Gathers what the shell screen shows: the players with their state, the chat, the report and
+/// the load countdown.
+/// </summary>
+void DesyncDialogClass::Build_View(ShellDesyncViewType & view) const
+{
+	std::int64_t const now = Monotonic_Milliseconds();
+	view.Host = IsHostDialog;
+	// The saves are looked for now and then, not on every pass of the loop.
+	if (now - LoadCheckedAt >= 2000) {
+		LoadCheckedAt = now;
+		LoadFilesPresent = MultiplayerLoadOptionsClass().Files_Present();
+	}
+	view.CanLoad = SaveManager.Multiplayer_Load_Is_Allowed() && LoadFilesPresent;
+	view.Counting = CountdownActive && SaveManager.MultiplayerLoad.Is_Pending();
+	view.QuitReady = IsHostDialog || QuitEnabled;
+	view.QuitSeconds = (int)((DesyncClass::QUIT_DELAY_MS - (now - OpenedAt) + 999) / 1000);
+	view.Frame = Frame;
+	view.Chat = ChatBacklog;
+	view.ReportPath = Sync_Last_Report_Path();
+	view.Diverged = Sync_Diverged_Parts_Text();
+
+	if (view.Counting) {
+		int const seconds = SaveManager.MultiplayerLoad.Seconds_Left(now);
+		char buffer[128];
+		std::snprintf(buffer, sizeof(buffer), Fetch_String(seconds == 1 ? TXT_LOADING_IN_SECOND : TXT_LOADING_IN_SECONDS), seconds);
+		view.Countdown = buffer;
+		int const total = (int)MultiplayerLoadClass::COUNTDOWN_MS;
+		view.CountdownLeft = (float)std::clamp((int)SaveManager.MultiplayerLoad.Milliseconds_Left(now), 0, total) / (float)total;
+	}
+
+	int const master = Session.Master_Player_ID();
+	for (int house = 0; house < MAX_PLAYERS && house < Houses.Count(); house++) {
+		HouseClass const * housep = Houses[house];
+		bool const left = State.Has_Left(house);
+		if (housep == NULL || (!housep->IsHuman && !left)) {
+			continue;
+		}
+		ShellDesyncPlayerType player;
+		player.Name = Shell_From_Ansi(Player_Name(house));
+		player.Host = house == master;
+		player.State = left ? SHELL_DESYNC_LEFT : (Sync_Is_Out_Of_Sync(house) ? SHELL_DESYNC_OUT_OF_STEP : SHELL_DESYNC_IN_STEP);
+		view.Players.push_back(player);
+	}
 }
 
 
@@ -587,7 +691,7 @@ void DesyncDialogClass::Start_Countdown(void)
 		EnableWindow(GetDlgItem(Window, IDC_DESYNC_CONTINUE), FALSE);
 	}
 
-	InvalidateRect(Window, NULL, FALSE);
+	if (Window != NULL) InvalidateRect(Window, NULL, FALSE);
 }
 
 
@@ -652,7 +756,7 @@ void DesyncDialogClass::Draw_Countdown_Bar(HWND window)
 }
 
 
-BOOL CALLBACK DesyncDialogClass::Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK DesyncDialogClass::Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	switch (message) {
 		case WM_INITDIALOG:
@@ -679,7 +783,7 @@ BOOL CALLBACK DesyncDialogClass::Dialog_Proc(HWND window, UINT message, WPARAM w
 		case WM_CTLCOLORDLG:
 		case WM_CTLCOLORSCROLLBAR:
 		case WM_CTLCOLORSTATIC:
-			return((BOOL)GetStockObject(BLACK_BRUSH));
+			return((INT_PTR)GetStockObject(BLACK_BRUSH));
 
 		case WM_ERASEBKGND:
 			return(TRUE);

@@ -35,6 +35,7 @@
 #include "intro.h"
 
 #include "ccfile.h"
+#include "mixfile.h"
 #include "movie.h"
 
 #include <cstdio>
@@ -54,15 +55,24 @@
  *=============================================================================================*/
 void Choose_Side(int side)
 {
-	char name[16];
-	std::snprintf(name, sizeof(name), "INTR%d.VQA", side);
+	Play_Movie(Side_Intro(side));
+}
 
-	// Each side's intro was INTRO.VQA on its own disc, so an installation
-	// holding both has to keep them apart by name.
-	if (CCFileClass(name).Is_Available()) {
-		Play_Movie(name);
-		return;
+
+/// <summary>
+/// Names a side's campaign intro. Each side's intro was INTRO.VQA on its own disc, so an
+/// installation holding both discs' movies finds only GDI's under that name. The intro inside
+/// each disc's movie mix is given a name of its own, INTR0.VQA for GDI and INTR1.VQA for Nod,
+/// unless a loose or mixed file already goes by it.
+/// </summary>
+char const * Side_Intro(int side)
+{
+	static char _names[2][16];
+	if (side < 0 || side > 1) return("INTRO.VQA");
+	char * name = _names[side];
+	std::snprintf(name, 16, "INTR%d.VQA", side);
+	if (!CCFileClass(name).Is_Available()) {
+		MixFileClass::Alias(name, side == 0 ? "MOVIES01.MIX" : "MOVIES02.MIX", "INTRO.VQA");
 	}
-
-	Play_Movie("INTRO.VQA");
+	return(CCFileClass(name).Is_Available() ? name : "INTRO.VQA");
 }

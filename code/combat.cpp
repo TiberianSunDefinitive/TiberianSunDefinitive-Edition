@@ -42,26 +42,37 @@
 #include "_rtti.h"
 #include "_rules.h"
 #include "_tactica.h"
+#include "achievements.h"
 #include "aircraft.h"
 #include "anim.h"
 #include "building.h"
 #include "builtype.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "combatfx.h"
+#include "dbgprint.h"
+#include "damagefx.h"
+#include "shaderfx.h"
 #include "globals.h"
 #include "incdec.h"
 #include "infantry.h"
 #include "infatype.h"
 #include "inline.h"
+#include "ilocos.h"
 #include "isotype.h"
 #include "mouse.h"
 #include "overtype.h"
+#include "light.h"
 #include "ovrlight.h"
+#include "gamemode.h"
+#include "house.h"
+#include "particle.h"
 #include "partsys.h"
 #include "psystype.h"
 #include "rules.h"
 #include "scenario.h"
 #include "stimer.h"
+#include "suprtype.h"
 #include "tactical.h"
 #include "team.h"
 #include "teamtype.h"
@@ -73,6 +84,8 @@
 #include "warhead.h"
 
 #include "mph.hh"
+
+#include "damagekeys.h"
 
 #include <algorithm>
 #include <windef.h>
@@ -123,7 +136,7 @@ int Modify_Damage(int damage, WarheadTypeClass const * warhead, ArmorType armor,
 	}
 
 	int modified = damage * warhead->Modifier[armor];
-	damage = 1;
+	damage = (Rule->MinDamage > 0) ? 1 : 0;
 	if (modified) {
 		damage = modified;
 	}
@@ -148,7 +161,7 @@ int Modify_Damage(int damage, WarheadTypeClass const * warhead, ArmorType armor,
 		**	that at least one damage point is done.
 		*/
 		if (distance < 4) {
-			damage = std::max(damage, Rule->MinDamage);
+			damage = std::max(damage, DamageKeys::Minimum_Damage(warhead->MinDamage, Rule->MinDamage));
 		}
 	}
 
@@ -279,6 +292,21 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 
 	if (Scen->Special.IsInert || warhead == NULL) return;
 
+	if (warhead->SeedTiberium >= 0 && warhead->SeedTiberium < Tiberiums.Count()) {
+		Cell const center = coord.As_Cell();
+		int const seedradius = SuperWeaponTypeClass::Seed_Radius(source, warhead->SeedRadius);
+		int planted = 0;
+		for (int y = -seedradius; y <= seedradius; y++) {
+			for (int x = -seedradius; x <= seedradius; x++) {
+				Cell const seedcell(center.X + x, center.Y + y);
+				if (abs(x) + abs(y) <= seedradius && Map.In_Radar(seedcell) && Map[seedcell].Cell_Building() == NULL) {
+					planted += Map[seedcell].Place_Tiberium((TiberiumType)warhead->SeedTiberium, warhead->SeedStage) ? 1 : 0;
+				}
+			}
+		}
+		DebugString("SeedTiberium: %s at %d,%d planted %d cells\n", warhead->Name(), center.X, center.Y, planted);
+	}
+
 	if (!strength && !warhead->IsWebby) return;
 
 	range = CELL_LEPTON_W + (CELL_LEPTON_W >> 1);
@@ -320,7 +348,8 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 		for (index = 0; index < Units.Count(); index++) {
 			UnitClass * unit = Units[index];
 
-			if (unit->IsActive && unit->Class->IsJellyfish) {
+			bool const flies = unit->Class->IsJellyfish || (Rulesets::Is_Definitive() && unit->Class->Locomotor == CLSID_JumpjetLocomotion);
+			if (unit->IsActive && flies) {
 				if (unit->IsDown && unit->Strength > 0) {
 					distance = coord.Distance_To(unit->PositionCoord);
 					if (distance < CELL_LEPTON_W) {
@@ -339,6 +368,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 	if (cptr->IsUnderBridge && coord.Z > Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT / 2) {
 		impacto = cptr->Cell_Bridge_Occupier();
 		isbridge = true;
+		DamageFX::Bridge_Hit(coord, strength, warhead);	// Render-only scorch on the deck.
 	} else {
 		impacto = cptr->Cell_Occupier(false);
 	}
@@ -404,10 +434,19 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 					distance /= 2;
 				}
 			}
-			if (object->Strength > 0 && object->IsDown && !object->IsInLimbo && distance < range) {
-				int damage = strength;
+			if (object->Strength > 0 && object->IsDown && !object->IsInLimbo && distance < range
+				&& !DamageKeys::Spares_Ally(warhead->AffectsAllies, source != NULL && source->House != NULL, !warhead->AffectsAllies && source != NULL && source->House != NULL && source->House->Is_Ally(object))) {
+				int const scaled = strength * warhead->DamageScale;
+				int damage = scaled;
 				if (warhead != Rule->IonStormWarhead || !object->Is_Foot() || ((FootClass *)object)->Team == NULL || !((FootClass *)object)->Team->Class->IsIonImmune) {
-					object->Take_Damage(damage, distance, warhead, source);
+					// Render-only (shaderfx.h group C): what the player sees of the object is captured
+					// before the damage, the reaction recorded with the damage actually dealt.
+					ShaderFX::HitInfo const fx_hit = ShaderFX::Hit_Prepare(*object, coord);
+					ResultType const fx_result = object->Take_Damage(damage, distance, warhead, source);
+					// A split warhead's damage comes back unsplit when the object turned the hit away.
+					int const shown = (warhead->DamageSplit > 1 && damage == scaled) ? damage / warhead->DamageSplit : damage;
+					ShaderFX::Object_Hit(fx_hit, shown, warhead, fx_result == RESULT_DESTROYED);
+					DamageFX::Object_Hit(fx_hit, (fx_result == RESULT_DESTROYED) ? nullptr : object, shown, warhead, fx_result == RESULT_DESTROYED);
 				}
 			}
 		}
@@ -450,12 +489,17 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 		OverlayTypeClass const * optr = OverlayTypes[cellptr->Overlay];
 
 		if (optr->IsChainReaction && (!optr->IsTiberium || warhead->IsTiberiumDestroyer) && dochainreaction) {
+			Achievements_Note_Hazard(coord, source, ACH_HAZARD_CHAIN);
 			Chain_Reaction_Damage(cell);
 			cellptr->Reduce_Tiberium(strength / 10);
 		}
 
+		if (optr->IsWall || (cellptr->Overlay >= OVERLAY_LOWBRIDGE_FIRST && cellptr->Overlay <= OVERLAY_LOWBRIDGE_LAST)) {
+			DamageFX::Cell_Hit(coord, strength, warhead);	// Render-only scorch on the piece.
+		}
+
 		if (optr->IsWall && (warhead->IsWallDestroyer || (warhead->IsWoodDestroyer && optr->Armor == ARMOR_WOOD))) {
-			cellptr->Reduce_Wall(strength);
+			cellptr->Reduce_Wall(warhead->IsWallAbsoluteDestroyer ? -1 : strength);
 		}
 
 		if (cellptr->Overlay == OVERLAY_NONE) {
@@ -492,6 +536,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 
 					if (bridge_damaged) {
 						TechnoClass::Remove_Target(cellptr);
+						Achievements_Note_Hazard(coord, source, ACH_HAZARD_BRIDGE);
 					}
 					Point2D point;
 					TacticalMap->Coord_To_Pixel(coord, point);
@@ -521,6 +566,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 
 					if (bridge_damaged) {
 						TechnoClass::Remove_Target(cellptr);
+						Achievements_Note_Hazard(coord, source, ACH_HAZARD_BRIDGE);
 					}
 					Point2D point;
 					TacticalMap->Coord_To_Pixel(coord, point);
@@ -590,13 +636,17 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 		} else {
 			psys = new ParticleSystemClass(warhead->Particle, coord);
 		}
-		psys->Spawn_Held_Particle(coord, coord);
+		ParticleClass * particle = psys->Spawn_Held_Particle(coord, coord);
+		if (particle != NULL) {
+			particle->CreditHouse = (source != NULL && source->House != NULL) ? source->House->HeapID : GameModes::Kill_Credit();
+		}
 	}
 
 	if ((warhead->IsWallDestroyer || warhead->IsFire) && !(Map[coord].IsUnderBridge && coord.Z >= BRIDGE_LEPTON_HEIGHT + Map.Get_Height_GL(coord))) {
 		Map.DirtyIceCells.Clear();
 		if (Map.Crack_Ice(cellptr, NULL)) {
 			Map.Recalc_Ice_Cells();
+			Achievements_Note_Hazard(coord, source, ACH_HAZARD_ICE);
 		}
 	}
 }
@@ -668,6 +718,16 @@ AnimTypeClass const * Combat_Anim(int damage, WarheadTypeClass const * warhead, 
 /// <param name="forced">Should the flash occur even if the warhead is not a bright one?</param>
 void Combat_Lighting(Coord coord, int damage, WarheadTypeClass const * warhead, bool forced)
 {
+	/*
+	 * Forced flashes come from projectile detonations, which already laid their cosmetic
+	 * layers (BulletClass::Detonate). Every other caller is a blast of its own: a destroyed
+	 * unit or building, a crash, a scripted or storm explosion. Render-side only.
+	 */
+	if (!forced) {
+		CombatFX::Blast(coord, damage, warhead);
+		ShaderFX::Blast_Note(coord, damage, warhead);
+	}
+
 	if (forced || warhead != NULL && warhead->IsBright) {
 		damage *= 64;
 		int size = damage >> 8;
@@ -678,6 +738,9 @@ void Combat_Lighting(Coord coord, int damage, WarheadTypeClass const * warhead, 
 		}
 
 		new SpotLightClass(coord, size);
+
+		// Glow scales with the clamped flash size; the raw damage was scaled by 64 above.
+		LightSourceClass::Register_Explosion_Light(coord, size * 3);
 	}
 }
 

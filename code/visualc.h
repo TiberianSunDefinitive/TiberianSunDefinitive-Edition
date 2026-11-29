@@ -47,7 +47,10 @@
 #pragma warning(disable : 4514)
 
 // "conversion from 'double' to 'float', possible loss of data" Yea, so what?
+// OPENTS_TRUNCATION_AUDIT keeps it on, to find 64-bit values narrowed to 32 bits.
+#ifndef OPENTS_TRUNCATION_AUDIT
 #pragma warning(disable : 4244)
+#endif
 
 // "overflow in floating-point constant arithmetic" This warning occurs even if the
 // loss of precision is insignificant.
@@ -96,6 +99,9 @@
 
 /// deletion of pointer to incomplete type 'X'; no destructor called
 #pragma warning(error : 4150)
+
+/// pointer truncated to, or widened from, a smaller integer; such a cast loses the address on x64
+#pragma warning(error : 4311 4312 4302)
 
 
 #define M_E         2.71828182845904523536

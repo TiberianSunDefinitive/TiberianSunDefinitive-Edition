@@ -488,7 +488,7 @@ char Wstring::insert(char const* instring, unsigned int pos)
 {
 	if (str == NULL)
 		return(set(instring));
-	if (pos > strlen(str))
+	if (pos > (int)strlen(str))
 		pos = strlen(str);
 	char* newstr = new char[strlen(str) + strlen(instring) + 1];
 	memset(newstr, 0, strlen(str) + strlen(instring) + 1);
@@ -558,7 +558,7 @@ char Wstring::replace(char const* replaceThis, char const* withThis)
 		foundStr = strstr(src, replaceThis);
 		if (foundStr)
 		{
-			len = (unsigned int)foundStr - (unsigned int)src;
+			len = (unsigned int)(foundStr - src);
 			if (len)
 			{
 				if (!dest.cat(len, src))

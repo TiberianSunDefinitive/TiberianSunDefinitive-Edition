@@ -33,8 +33,10 @@
 #include "savestream.h"
 #include "tube.h"
 #include "unit.h"
+#include "unittype.h"
 
 #include "tube.hh"
+#include "voxel.h"
 
 #include <algorithm>
 
@@ -54,7 +56,8 @@ HoverLocomotionClass::HoverLocomotionClass(void) :
 	Bounciness(0),
 	WasShoved(false),
 	ShoveAccum(0),
-	WasPushed(false)
+	WasPushed(false),
+	CombatHoldUntil(0)
 {
 }
 
@@ -85,6 +88,42 @@ HoverLocomotionClass::~HoverLocomotionClass(void)
 
 
 /// <summary>
+/// Should this object be sitting on the ground rather than floating?
+/// Only types flagged RestsOnGround do this, and only while they have no move order and are
+/// over land. Over water they keep their cushion, and any move order lifts them again.
+/// </summary>
+/// <returns>bool; Is the object settling onto the ground?</returns>
+bool HoverLocomotionClass::Is_Resting_On_Ground(void)
+{
+	if (LinkedTo == NULL || LinkedTo->RTTI != RTTI_UNIT || !((UnitClass *)LinkedTo)->Class->IsRestsOnGround) {
+		return(false);
+	}
+	if (Is_Moving() || Frame < CombatHoldUntil) {
+		return(false);
+	}
+	return(Map[LinkedTo->Get_Coord()].Land_Type() != LAND_WATER);
+}
+
+
+/// <summary>
+/// Keeps a RestsOnGround unit hovering while it has a target, an attack order, a weapon still
+/// reloading or fresh damage, and for COMBAT_HOLD_FRAMES after the last of these. Simulation
+/// state only, so it is read the same on every machine.
+/// </summary>
+void HoverLocomotionClass::Combat_Hold_AI(void)
+{
+	static int const COMBAT_HOLD_FRAMES = TICKS_PER_SECOND * 5;
+
+	if (LinkedTo == NULL || LinkedTo->RTTI != RTTI_UNIT || !((UnitClass *)LinkedTo)->Class->IsRestsOnGround) {
+		return;
+	}
+	if (LinkedTo->TarCom != NULL || LinkedTo->Get_Mission() == MISSION_ATTACK || LinkedTo->Arm > 0 || LinkedTo->RadarFlashTimer > 0) {
+		CombatHoldUntil = Frame + COMBAT_HOLD_FRAMES;
+	}
+}
+
+
+/// <summary>
 /// Handles the rise and fall of the hover cushion.
 /// This routine is called every frame to keep the object floating at its rest height. It
 /// adds the gentle bobbing that gives hover units their character, pushes back when the
@@ -92,8 +131,11 @@ HoverLocomotionClass::~HoverLocomotionClass(void)
 /// </summary>
 void HoverLocomotionClass::Gravity_AI(void)
 {
+	Combat_Hold_AI();
+
 	int height = LinkedTo->HeightAGL;
 	int clearance = height;
+	bool resting = Is_Resting_On_Ground();
 
 	if (LinkedTo->Path[0] != FACING_NONE) {
 		int mheight = Map.Get_Height_GL(LinkedTo->PositionCoord);
@@ -109,7 +151,9 @@ void HoverLocomotionClass::Gravity_AI(void)
 
 	double bob_angle = std::sin((double)((Frame + 2 * id) % (int)bob_time_span) * DEG_TO_RAD(360) / bob_time_span);
 
-	height = int(2 * bob_angle + height);
+	if (!resting) {
+		height = int(2 * bob_angle + height);
+	}
 	if (height < 0) {
 		Bounciness = 0;
 		height = 0;
@@ -120,7 +164,7 @@ void HoverLocomotionClass::Gravity_AI(void)
 	LinkedTo->HeightAGL = height;
 	LinkedTo->IsDown = wasdown;
 
-	if (clearance < Rule->HoverHeight) {
+	if (clearance < Rule->HoverHeight && !resting) {
 		if (BASECLASS::Is_Powered()) {
 			Bounciness += ((double)Rule->HoverHeight + (double)Rule->HoverHeight - (double)clearance) / (double)Rule->HoverHeight * (double)Rule->Gravity;
 		}
@@ -143,14 +187,14 @@ void HoverLocomotionClass::Gravity_AI(void)
 /// <returns>Returns with the matrix to render the object with.</returns>
 Matrix3D STDMETHODCALLTYPE HoverLocomotionClass::Draw_Matrix(int *key)
 {
-	if (!Is_Powered()) {
+	if (!Is_Powered() || (Is_Resting_On_Ground() && LinkedTo->HeightAGL <= 0)) {
 		int ramp = Map[(Coord const &)(LinkedTo->PositionCoord)].Ramp;
 		Matrix3D mtx = Get_Slope_Matrix(ramp);
-		mtx.Rotate_Z(LinkedTo->PrimaryFacing.Current().As_Radian32());
 		if (key != NULL && *key != -1) {
-			*key = 32 * (ramp + (*key << 6));
-			*key |= LinkedTo->PrimaryFacing.Current().As_Dir32();
+			*key = ramp + (*key << 6);
 		}
+		/// Classic Dir32 unless a render-only smooth-rotation scope is open (voxel.h).
+		mtx.Rotate_Z(VoxelFacing::Apply(LinkedTo, false, LinkedTo->PrimaryFacing.Current(), key));
 		return(mtx);
 	}
 	return(BASECLASS::Draw_Matrix(key));
@@ -173,7 +217,7 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 		int speed = LinkedTo->Current_Speed() * Acceleration;
 		DirType direction = Direction(LinkedTo->Center_Coord(), HeadToCoord);
 
-		if (speed == 0 && Facing.Current().Is_Complete_Turn(direction, 0)) {
+		if (speed == 0 && (Rule->HoverMoveWhileTurning ? abs((int)(short)(direction.As_Int() - Facing.Current().As_Int())) <= 0x6000 : Facing.Current().Is_Complete_Turn(direction, 0))) {
 			Start();
 			speed = LinkedTo->Current_Speed() * Acceleration;
 		}
@@ -218,7 +262,15 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 				LinkedTo->IsToPathAroundBlockage = false;
 			}
 
-			coord = Move_Coord(coord, Facing.Current(), speed);
+			/*
+			**	Travel straight at the next cell even while the body is still swinging round, so
+			**	the object slides through the turn and cannot drift off its path.
+			*/
+			DirType travel = Facing.Current();
+			if (Rule->HoverMoveWhileTurning && HeadToCoord != COORD_NONE) {
+				travel = Direction(LinkedTo->Center_Coord(), HeadToCoord);
+			}
+			coord = Move_Coord(coord, travel, speed);
 			if (coord.As_Cell() != LinkedTo->Get_Coord().As_Cell()) {
 				LinkedTo->Mark(MARK_UP);
 				LinkedTo->PositionCoord = coord;
@@ -238,6 +290,10 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 				LinkedTo->Height = height;
 				LinkedTo->IsDown = wasdown;
 			}
+		}
+
+		if (Rule->PreserveGlideOnFire && LinkedTo != NULL && LinkedTo->IsFiring) {
+			Fire();
 		}
 	}
 
@@ -562,6 +618,58 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 }
 
 
+/***********************************************************************************************
+ * HoverLocomotionClass::Fire -- Handles momentum and glide preservation when firing.         *
+ *                                                                                             *
+ *    Hover MLRS glide preservation (PreserveGlideOnFire):                                     *
+ *    Check Rule->PreserveGlideOnFire. If true, do NOT immediately cancel the vehicle's        *
+ *    momentum velocity to 0 when firing. Instead, apply aerodynamic damping (0.92f per tick), *
+ *    allowing the Hover MLRS to smoothly glide while launching missiles.                      *
+ *                                                                                             *
+ * INPUT:   none                                                                               *
+ *                                                                                             *
+ * OUTPUT:  none                                                                               *
+ *=============================================================================================*/
+void HoverLocomotionClass::Fire(void)
+{
+	/*
+	**	Glide damping only ever touches the throttle (Acceleration). The unit's cruise speed
+	**	fraction (Speed) must never be scaled here: it is only restored when a new move starts,
+	**	so damping it left the vehicle crawling after every volley. The damping is also floored
+	**	so the glide ends in a real stop instead of decaying forever.
+	*/
+	if (Rule->PreserveGlideOnFire) {
+		Acceleration *= 0.92;
+		if (Acceleration < 0.05) {
+			Acceleration = 0;
+		}
+	} else {
+		Acceleration = 0;
+		Height = 0;
+		if (LinkedTo != NULL) {
+			LinkedTo->Set_Speed(0);
+		}
+	}
+}
+
+
+/***********************************************************************************************
+ * HoverLocomotionClass::Can_Fire -- Checks if the hover locomotor permits firing.             *
+ *                                                                                             *
+ * INPUT:   none                                                                               *
+ *                                                                                             *
+ * OUTPUT:  FIRE_OK if allowed.                                                                *
+ *=============================================================================================*/
+FireErrorType STDMETHODCALLTYPE HoverLocomotionClass::Can_Fire(void)
+{
+	/*
+	**	This is a pure query and is polled constantly while targeting; it must not change
+	**	the vehicle's motion.
+	*/
+	return(FIRE_OK);
+}
+
+
 /// <summary>
 /// Brings the hovering object to a complete stop.
 /// The destination is thrown away and the drive is cut, so the object settles where it
@@ -620,7 +728,24 @@ void HoverLocomotionClass::Motion_AI(void)
 			Facing.Set(newdir);
 		}
 
-		if (Is_Powered() && Facing.Current().Is_Complete_Turn(newdir, DIR_STEP_8 << 8) || WasPushed) {
+		/*
+		**	Move-while-turning: the throttle is scaled by how far the body still has to swing
+		**	toward the next cell rather than being cut to nothing until it lines up. Within 45
+		**	degrees it runs at full throttle, easing to 30% by 135 degrees, and only a near
+		**	reversal makes it pivot on the spot. The travel vector (see Process) always points at
+		**	the next cell, so the unit still lands in cells exactly as before. Without
+		**	HoverMoveWhileTurning the original rule holds: no throttle until within 45 degrees.
+		*/
+		int turn_error = abs((int)(short)(newdir.As_Int() - Facing.Current().As_Int()));
+		double turn_scale = 1.0;
+		if (turn_error > 0x6000) {
+			turn_scale = 0.0;
+		} else if (turn_error > 0x2000) {
+			turn_scale = 1.0 - 0.7 * (double)(turn_error - 0x2000) / (double)(0x6000 - 0x2000);
+		}
+
+		bool const lined_up = Rule->HoverMoveWhileTurning ? turn_scale > 0.0 : Facing.Current().Is_Complete_Turn(newdir, DIR_STEP_8 << 8);
+		if (Is_Powered() && lined_up || WasPushed) {
 			if ((DestinationCoord == COORD_NONE && LinkedTo->Center_Coord().Distance_To(HeadToCoord) < CELL_LEPTON) ||
 				 DestinationCoord != COORD_NONE && LinkedTo->Center_Coord().Distance_To(DestinationCoord) < CELL_LEPTON) {
 
@@ -630,6 +755,9 @@ void HoverLocomotionClass::Motion_AI(void)
 				if (WasPushed) {
 					Acceleration = 1;
 				}
+			}
+			if (!WasPushed && Rule->HoverMoveWhileTurning) {
+				Height *= turn_scale;
 			}
 		} else {
 			Height = 0;
@@ -742,7 +870,8 @@ bool HoverLocomotionClass::Reduce_Path_Length(void)
 				}
 			}
 
-			if (LinkedTo->TarCom != NULL && LinkedTo->In_Range(LinkedTo->TarCom)) {
+			// A vehicle firing from its route keeps the route; the cut serves an attack approach.
+			if (LinkedTo->TarCom != NULL && LinkedTo->In_Range(LinkedTo->TarCom) && !LinkedTo->Fires_On_Route()) {
 				LinkedTo->Path[0] = FACING_NONE;
 				return(true);
 			}
@@ -1100,6 +1229,11 @@ void HoverLocomotionClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(WasShoved);
 	stream.Serialize(ShoveAccum);
 	stream.Serialize(WasPushed);
+	if (stream.Version() >= 0x000231) {
+		stream.Serialize(CombatHoldUntil);
+	} else if (stream.Is_Loading()) {
+		CombatHoldUntil = 0;
+	}
 }
 
 

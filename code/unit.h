@@ -35,6 +35,7 @@
 #include "foot.h"
 
 class Surface;
+class InfantryClass;
 
 /****************************************************************************
 **	For each instance of a unit (vehicle) in the game, there is one of
@@ -125,8 +126,21 @@ class UnitClass : public FootClass
 		 */
 		int DeathCounter;
 
-		/// Unused
-		int Unused1;
+		/*
+		 * This is the identity (Fetch_ID) of the refinery a harvester has chosen to unload at
+		 * while it queues for it. A negative value means the player ordered the harvester to
+		 * that refinery, so it will not switch to another. Zero means no choice. It occupies
+		 * the save slot of the former unused field, so the save layout is unchanged.
+		 */
+		int HarvesterDockID;
+
+		/*
+		 * The house a soldier commandeered this civilian vehicle from, which takes it back when
+		 * the last occupant gets out; HOUSE_NONE when nobody commandeered it. Its driver rides
+		 * in the cargo hold. A house that captures or steals the vehicle meanwhile takes this
+		 * place, so the vehicle then stays with its captor.
+		 */
+		HousesType CommandeeredFrom;
 
 		/*---------------------------------------------------------------------
 		**	Constructors, Destructors, and overloaded operators.
@@ -155,6 +169,24 @@ class UnitClass : public FootClass
 		bool Flag_Attach(HousesType house);
 		bool Flag_Remove(void);
 		bool Harvesting(void);
+
+		/*
+		**	Harvester field memory (Red Alert 2 style). The remembered field cell is kept in
+		**	the Charge slot, which only mobile EM pulse vehicles (MaxCharge > 0) use, so the
+		**	save layout is unchanged. CELL_NONE means no field is remembered.
+		*/
+		bool Has_Field_Memory(void) const;
+		Cell Get_Harvest_Field(void) const;
+		void Set_Harvest_Field(Cell const & cell);
+
+		// Definitive queue: keeps a harvester whose route home or to its dock failed in the harvest mission; false leaves the original handling.
+		bool Harvester_No_Route(Cell const & cell);
+
+		// Definitive waiting line at a service depot (depotwait.h): the cell this vehicle waits at, or CELL_NONE to
+		// use the nearby cell; and whether it is first in the line now.
+		Cell Depot_Wait_Cell(BuildingClass const * depot);
+		bool Depot_Has_Turn(BuildingClass const * depot) const;
+
 		void APC_Close_Door(void);
 		void APC_Open_Door(void);
 
@@ -174,6 +206,10 @@ class UnitClass : public FootClass
 		virtual double Weed_Load(void) const override;
 		virtual bool Is_Immobilized(void) const override;
 		virtual int Get_Max_Speed(void) const override;
+		bool Can_Be_Commandeered_By(InfantryClass const * infantry) const;
+		void Commandeer(InfantryClass * driver);
+		void Release_Commandeer(void);
+		void Lend_To(HouseClass * newowner);
 		bool Is_Route_Broken(Cell const & from, Cell const & to) const;
 		AbstractClass * Plan_Route(AbstractClass const & object) const;
 
@@ -211,15 +247,28 @@ class UnitClass : public FootClass
 		virtual BulletClass * Fire_At(AbstractClass * target, int which=0) override;
 		virtual bool Captured(HouseClass * newowner) override;
 		virtual bool Deploy_To_Fire(void) const override;
+		bool Can_Acquire_While_Moving(void) const;
 		void EMPulse_Blast(void);
 		void Explode(void);
+
+		/*
+		 * Modernization - Modular IFV Gunner & OpenTopped fields and methods
+		 */
+		int IFVMode;
+		int TurretIndex;
+
+		void Update_Gunner_Weapon(void);
+		int Get_IFV_Mode(void) const { return IFVMode; }
+		int Get_Turret_Index(void) const { return TurretIndex; }
+
+		virtual WeaponDataStruct const * Get_Class_Weapon_Data(int which=0) const override;
 
 		/*
 		**	AI.
 		*/
 		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) const override;
 		virtual FacingType Desired_Load_Dir(ObjectClass * passenger, Cell & moveto) const override;
-		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, int & param) override;
+		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, intptr_t & param) override;
 		virtual void AI(void) override;
 		virtual bool Ready_To_Commence(void) override;
 		virtual int Do_MISSION_ATTACK(void) override;

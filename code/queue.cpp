@@ -76,6 +76,8 @@
 #include "always.h"
 
 #include "queue.h"
+#include "mainthread.h"
+#include "vox.h"
 
 #include "_keyboar.h"
 #include "_logic.h"
@@ -100,6 +102,8 @@
 #include "bullet.h"
 #include "bullettype.h"
 #include "cell.h"
+#include "cheats.h"
+#include "cmdstats.h"
 #include "connmgr.h"
 #include "conquer.h"
 #include "crc.h"
@@ -109,6 +113,19 @@
 #include "dsurface.h"
 #include "empulse.h"
 #include "factory.h"
+#include "adaptdelay.h"
+#include "cmdcount.h"
+#include "dropcut.h"
+#include "soakinject.h"
+#include "spawner.h"
+#include "connect.h"
+#include "gamemode.h"
+#include "nettiming.h"
+#include "horde.h"
+#include "musicalchairs.h"
+#include "tacitus.h"
+#include "zonemode.h"
+#include "buildplan.h"
 #include "getcpu.h"
 #include "globals.h"
 #include "goptions.h"
@@ -139,17 +156,20 @@
 #include "psystype.h"
 #include "ptype.h"
 #include "rules.h"
+#include "reconnectview.h"
 #include "savemgr.h"
 #include "scenario.h"
 #include "scheme.h"
 #include "script.h"
 #include "session.h"
+#include "shellreconnect.h"
 #include "side.h"
 #include "smudge.h"
 #include "smudtype.h"
 #include "stats.h"
 #include "stimer.h"
 #include "syncrechook.h"
+#include "syncparts.h"
 #include "syncreport.h"
 #include "tactical.h"
 #include "taction.h"
@@ -173,11 +193,14 @@
 #include "windlg.h"
 #include "winstub.h"
 #include "wsproto.h"
+#include "playstats.h"
+#include "achievements.h"
 
 #include "special.hh"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <ctime>
 #include <optional>
@@ -193,6 +216,10 @@
 // CRC[] is a record of our last 32 game CRC's.
 //---------------------------------------------------------------------------
 static unsigned int GameCRC;
+// The parts GameCRC is folded from, this frame and for the last frames (indexed like CRC[]), and the map's Tiberium digest.
+static SyncParts::Digests GameParts;
+static SyncParts::Digests PartsRing[256];
+static SyncParts::OreDigest OreMap;
 static unsigned int CRC[256] =
 	{0,0,0,0,0,0,0,0,0,0,
 	 0,0,0,0,0,0,0,0,0,0,
@@ -310,11 +337,32 @@ static RetcodeType Wait_For_Players(int first_time, ConnManClass *net,
 	int multi_packet_max, int my_sent, FrameSyncStruct *their);
 static void Generate_Timing_Event(ConnManClass *net, int my_sent);
 static void Generate_Real_Timing_Event(ConnManClass *net, int my_sent);
+static int Stall_Floor_Now(void);
+static void Note_Stall(int wait_ms);
+static void Reset_Stall_Delay(void);
 static void Generate_Process_Time_Event(ConnManClass *net);
 static int Process_Send_Period(ConnManClass *net);	//, int init);
 static int Send_Packets(ConnManClass *net, char *multi_packet_buf,
 	int multi_packet_max, int max_ahead, int my_sent);
 static void Send_FrameSync(ConnManClass *net, int cmd_count);
+struct DropAnnouncement {
+	int House;
+	bool Reprieve;
+	unsigned int CutFrame;
+	unsigned int Count;
+	long long At;
+};
+static DropCut::Member DropMember;
+static DropCut::Arbiter DropArbiter;
+static DropCut::OrderLog<EventClass> DropLog;
+static std::vector<DropAnnouncement> DropAnnouncements;
+static std::vector<int> DropSignOffs;
+static bool DropSelfExit = false;
+static void Drop_Resend(ConnManClass *net, FrameSyncStruct *their);
+static void Drop_Service(ConnManClass *net, FrameSyncStruct *their);
+static void Drop_Request(ConnManClass *net, FrameSyncStruct *their, int index, bool quit);
+static void Remove_Player_Now(ConnManClass *net, int kickee, FrameSyncStruct * their, bool error);
+static void Drop_Align_Removals(void);
 static RetcodeType Process_Receive_Packet(ConnManClass *net,
 	char *multi_packet_buf, int id, int packetlen, FrameSyncStruct *their, BasicTimerClass<SystemTimerClass> *timer);
 static int Can_Advance(ConnManClass *net, int max_ahead, FrameSyncStruct *their, int *frame_stall, int *count_stall);
@@ -323,9 +371,9 @@ static int Process_Reconnect_Dialog(CDTimerClass<SystemTimerClass> *timeout_time
 	BasicTimerClass<SystemTimerClass> *timer);
 static int Handle_Timeout(ConnManClass *net, FrameSyncStruct *their);
 static void Stop_Game(bool=false);
-BOOL CALLBACK Reconnect_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+INT_PTR CALLBACK Reconnect_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 static void Close_Reconnect_Dialog(void);
-void Kick_Player_Now(ConnManClass *net, int kickee, FrameSyncStruct * their, bool error);
+void Propose_Kick_Player(HWND window, int id);
 bool Cast_Kick_Vote(int kicker, int kickee);
 void Multiplayer_Debug_Print(bool noframecheck);
 
@@ -354,6 +402,8 @@ static void Queue_Playback(void);
 // Debugging:
 //...........................................................................
 static void Compute_Game_CRC(void);
+static void Step_Ore_Digest(void);
+static void Log_Sim_Frame_Checksum(void);
 void Add_CRC(unsigned int *crc, unsigned int val);
 static void Init_Queue_Mono(ConnManClass *net);
 static void Update_Queue_Mono(ConnManClass *net, int flow_index);
@@ -491,6 +541,7 @@ bool Queue_Exit(void)
  *=========================================================================*/
 void Queue_AI(void)
 {
+	MAIN_THREAD_ASSERT("Queue_AI");
 	if (Session.Play) {
 		Queue_Playback();
 	}
@@ -537,6 +588,9 @@ void Queue_AI(void)
  *=========================================================================*/
 static void Queue_AI_Normal(void)
 {
+	// Does nothing unless a friendly fire run configured the injector (soakinject.h).
+	Soak_Inject_Events();
+
 	//------------------------------------------------------------------------
 	// Move events from the OutList (events generated by this player) into the
 	// DoList (the list of events to execute).
@@ -726,6 +780,7 @@ static void Queue_AI_Multiplayer(void)
 	//------------------------------------------------------------------------
 	// Compute the Game's CRC
 	//------------------------------------------------------------------------
+	Step_Ore_Digest();
 	Compute_Game_CRC();
 
 	/*
@@ -742,6 +797,13 @@ static void Queue_AI_Multiplayer(void)
 	}
 
 	CRC[Frame & (ARRAY_SIZE(CRC) - 1)] = GameCRC;
+	PartsRing[Frame & (ARRAY_SIZE(CRC) - 1)] = GameParts;
+
+	// Soak harness log: the value this frame's sync check compares, taken at the same point on every machine.
+	Log_Sim_Frame_Checksum();
+
+	// Diagnostics only: reads the simulation and is never compared between machines.
+	Sync_Fingerprint_Record();
 
 	//------------------------------------------------------------------------
 	// If we've just started a game, or loaded a multiplayer game, we must
@@ -756,8 +818,15 @@ static void Queue_AI_Multiplayer(void)
 			TheirFrameSync[i].sent = 0;
 			TheirFrameSync[i].recv = 0;
 		}
+		DropMember.Clear();
+		DropArbiter.Clear();
+		DropLog.Clear();
+		DropAnnouncements.clear();
+		DropSignOffs.clear();
+		DropSelfExit = false;
 		skip_crc = Frame + ARRAY_SIZE(CRC);
 		SentCommandCount = 0;
+		Reset_Stall_Delay();
 		for (i = 0; i < ARRAY_SIZE(CRC); i++)
 			CRC[i] = 0;
 
@@ -773,7 +842,18 @@ static void Queue_AI_Multiplayer(void)
 				ScenarioCRC = 0;
 			else
 				ScenarioCRC = GameCRC;
+		} else {
+			ScenarioCRC = 0;
 		}
+
+		// A machine on another version, architecture, ruleset or set of rules is refused at the
+		// first sync as a mismatch.
+		unsigned int const map_digest = Session.LoadGame ? 0u : ScenarioMapDigest;
+		unsigned int const match_hash = Rulesets::Match_Hash(map_digest);
+		// The revision of the per-frame check is part of the identity: a machine that computes it differently is refused here.
+		ScenarioCRC ^= Network_Build_Id() ^ match_hash ^ SyncParts::Mix(SyncParts::SEED, SyncParts::CHECK_REVISION)
+			^ SyncParts::Mix(SyncParts::SEED, DropCut::PROTOCOL_REVISION);
+		DebugString("Match identity: build %08X rules %08X map %08X tree %s\n", Network_Build_Id(), match_hash, map_digest, OPENTS_TREE_DIGEST);
 
 		//.....................................................................
 		// Send our initial FRAMESYNC packet
@@ -891,6 +971,8 @@ static void Queue_AI_Multiplayer(void)
 		}
 	}
 
+	Soak_Inject_Events();
+
 	//------------------------------------------------------------------------
 	// Send our data packet(s); update my command-sent counter
 	//------------------------------------------------------------------------
@@ -910,8 +992,9 @@ static void Queue_AI_Multiplayer(void)
 	//------------------------------------------------------------------------
 	// Frame-sync'ing: wait until it's OK to advance to the next frame.
 	//------------------------------------------------------------------------
+	auto const wait_started = std::chrono::steady_clock::now();
 	rc = Wait_For_Players (0, net,
-	TIMER_SECOND, /// (Session.MaxAhead << 3),
+	NetTiming::Stall_Resend_Delta(net->Response_Time()),
 	std::max((int) net->Response_Time() * 3, _timings[Session.Type].FRAMESYNC_TIMEOUT ),
 	Session.ReconnectTimeout,
 	multi_packet_buf, multi_packet_max, SentCommandCount, TheirFrameSync);
@@ -940,6 +1023,11 @@ static void Queue_AI_Multiplayer(void)
 		Stop_Game(!is_error);
 		return;
 	}
+
+	Note_Stall(static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now() - wait_started).count()));
+
+	Drop_Align_Removals();
 
 	//------------------------------------------------------------------------
 	// Save the DoList to disk, if we're in "Record" mode
@@ -1179,10 +1267,13 @@ void Wait_For_End_Of_Queue(void)
  *   11/21/1995 BRR : Created.                                             *
  *=========================================================================*/
 static int SyncWaitElapsed;		/// how long Wait_For_Players has been waiting
+static int SyncWaitTimeout;		/// the whole wait before the automatic drop, in ticks
 static RetcodeType Wait_For_Players(int first_time, ConnManClass *net,
 	int resend_delta, int dialog_time, int timeout, char *multi_packet_buf,
 	int multi_packet_max, int my_sent, FrameSyncStruct *their)
 {
+	SyncWaitTimeout = timeout;
+
 	//........................................................................
 	// Variables for sending, receiving & parsing packets:
 	//........................................................................
@@ -1234,9 +1325,20 @@ static RetcodeType Wait_For_Players(int first_time, ConnManClass *net,
 	timeout_timer = timeout;    // time to bail out
 	timer = 0;
 	loop_count = 0;
+	unsigned const wait_began = GetTickCount();
 
 	while (1) {
 		Keyboard->Check();
+
+		// A background test run has nobody to answer the reconnect dialog: it leaves when closed,
+		// and when the other machines have not answered for the longest wait it will sit through.
+		if (Spawner_Background_Quit() || Spawner_Background_Wait_Expired(wait_began)) {
+			if (reconnect_dlg) {
+				Close_Reconnect_Dialog();
+			}
+			DebugString("Background mode: giving up the wait for the other players\n");
+			return(first_time ? RC_NOT_RESPONDING : RC_CANCEL);
+		}
 
 		// A load every machine agreed on ends the wait; the main loop performs it.
 		if (SaveManager.Multiplayer_Load_Is_Pending()) {
@@ -1259,6 +1361,7 @@ static RetcodeType Wait_For_Players(int first_time, ConnManClass *net,
 			retry_timer = resend_delta;		// time to retry
 			Update_Queue_Mono (net, 3);
 			Send_FrameSync(net, my_sent);
+			Drop_Resend(net, their);
 		}
 
 		//---------------------------------------------------------------------
@@ -1313,11 +1416,22 @@ static RetcodeType Wait_For_Players(int first_time, ConnManClass *net,
 						}
 						return(RC_CANCEL);
 					}
-					Kick_Player_Now(net, net->Connection_Index(player_id), their, true);
+					Drop_Request(net, their, net->Connection_Index(player_id), true);
 				}
 			}
 
 			reconnect_dlg = 1;
+		}
+		//---------------------------------------------------------------------
+		// After a drop the dialog timer starts over while the shell screen is
+		// still up; it keeps drawing and taking input meanwhile.
+		//---------------------------------------------------------------------
+		else if (reconnect_dlg && SpecialDialog==SDLG_NONE && Shell_Reconnect_Is_Open()) {
+			if (Process_Reconnect_Dialog(&timeout_timer, their,
+				net->Num_Connections(), (first_time==0), 0, &timer)) {
+				Close_Reconnect_Dialog();
+				return(RC_CANCEL);
+			}
 		}
 
 		//---------------------------------------------------------------------
@@ -1405,6 +1519,14 @@ static RetcodeType Wait_For_Players(int first_time, ConnManClass *net,
 			net->Service();
 		}
 
+		Drop_Service(net, their);
+		if (DropSelfExit) {
+			if (reconnect_dlg) {
+				Close_Reconnect_Dialog();
+			}
+			return(RC_CANCEL);
+		}
+
 		//---------------------------------------------------------------------
 		// Debug output
 		//---------------------------------------------------------------------
@@ -1474,12 +1596,19 @@ static RetcodeType Wait_For_Players(int first_time, ConnManClass *net,
 		// anything.
 		//---------------------------------------------------------------------
 		Call_Back();
-		if (!first_time && SpecialDialog == SDLG_NONE && reconnect_dlg==0) {
+		bool drew = false;
+		if (!first_time && SpecialDialog == SDLG_NONE && reconnect_dlg==0 && Stall_Render_Due()) {
 			Map.Input(input, x, y);
 			if (input)
 				Keyboard_Process(input);
 			TacticalMap->AI();
 			Map.Render();
+			drew = true;
+		}
+
+		// A stalled game waits for packets; it need not use a whole core to do it.
+		if (!drew) {
+			Sleep(1);
 		}
 
 		loop_count++;
@@ -1573,6 +1702,44 @@ static void Generate_Timing_Event(ConnManClass *net, int my_sent)
 }	// end of Generate_Timing_Event
 
 
+// The host's stall reaction. Wall-clock time only decides when the host sends a TIMING event; the
+// delay itself changes on every machine when that event executes.
+static AdaptiveDelay StallDelay;
+
+static long long Stall_Clock_Ms(void)
+{
+	return(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+static int Stall_Floor_Now(void)
+{
+	return(StallDelay.Floor(Stall_Clock_Ms()));
+}
+
+static void Reset_Stall_Delay(void)
+{
+	StallDelay.Reset();
+}
+
+static void Note_Stall(int wait_ms)
+{
+	if (!Session.Am_I_Master() || Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
+		return;
+	}
+	int const request = StallDelay.On_Wait(wait_ms, Stall_Clock_Ms(), Session.MaxAhead, Session.DesiredFrameRate, Session.FrameSendRate);
+	if (request == 0) {
+		return;
+	}
+	DebugString("Stall of %d ms: asking for an input delay of %d frames on frame %d\n", wait_ms, request, Frame);
+	EventClass ev;
+	ev.Type = EventClass::TIMING;
+	ev.Data.Timing.DesiredFrameRate = Session.DesiredFrameRate;
+	ev.Data.Timing.MaxAhead = request + (Scen->Special.IsFogOfWar ? 10 : 0);
+	ev.Data.Timing.FrameSendRate = Session.FrameSendRate;
+	OutList.push_back(ev);
+}
+
+
 /***************************************************************************
  * Generate_Real_Timing_Event -- Generates a TIMING event                  *
  *                                                                         *
@@ -1596,8 +1763,6 @@ static void Generate_Real_Timing_Event(ConnManClass *net, int my_sent)
 	int highest_ticks;
 	int i;
 	int specified_frame_rate;
-	int maxahead;
-	unsigned char frame_send_rate;
 
 	if (Session.PrecalcMaxAhead != 0 || Session.PrecalcDesiredFrameRate != 0) {
 		DebugString("Sending precalculated network timings on frame %d\n", Frame);
@@ -1642,16 +1807,10 @@ static void Generate_Real_Timing_Event(ConnManClass *net, int my_sent)
 	}
 
 	//
-	// Compute our "desired" frame rate as the lower of:
-	// - What the user has dialed into the options screen
-	// - What we're really able to run at
+	// The desired frame rate is the lower of what the user has dialed into the options screen
+	// and what the slowest machine can run at. The new values reach the session only when the
+	// event executes, on every machine at the same frame, the sender included.
 	//
-	if (highest_ticks == 0) {
-		Session.DesiredFrameRate = 60;
-	} else {
-		Session.DesiredFrameRate = std::max(1, 1000 / highest_ticks);
-	}
-
 	switch (Options.GameSpeed) {
 		case 0:
 			specified_frame_rate = 60;
@@ -1664,69 +1823,30 @@ static void Generate_Real_Timing_Event(ConnManClass *net, int my_sent)
 			break;
 	}
 
-	Session.DesiredFrameRate = std::min(Session.DesiredFrameRate, specified_frame_rate);
-
 	//
 	// Measure the current connection response time.  This time will be in
 	// 60ths of a second, and represents full round-trip time of a packet.
-	// To convert to one-way packet time, divide by 2; to convert to game
-	// frames, ....uh....
 	//
-	resp_time = net->Response_Time();
-	frame_send_rate = Session.FrameSendRate;
-	if (Session.Type == GAME_INTERNET) {
-		frame_send_rate = Session.DesiredFrameRate > 30 ? 10 : 5;
+	NetTiming::Input input;
+	input.HighestTicks = highest_ticks;
+	input.SpecifiedFrameRate = specified_frame_rate;
+	input.ResponseTime = net->Response_Time();
+	input.LatencyFudge = Session.LatencyFudge;
+	input.IsInternet = (Session.Type == GAME_INTERNET);
+	input.CurrentSendRate = Session.FrameSendRate;
+	input.IsFogOfWar = Scen->Special.IsFogOfWar;
+	NetTiming::Result timing = NetTiming::Compute(input);
+	int const fog_padding = Scen->Special.IsFogOfWar ? 10 : 0;
+	timing.MaxAhead = NetTiming::Apply_Floor(timing.MaxAhead - fog_padding, Stall_Floor_Now(), timing.FrameSendRate) + fog_padding;
+	resp_time = timing.ResponseTime;
+	if (input.ResponseTime != 0 && Session.LatencyFudge >= 0 && Session.LatencyFudge <= 3) {
+		DebugString("Response time = %d\n", resp_time);
 	}
-
-	int fudge = 0;
-	if (resp_time != 0) {
-		switch (Session.LatencyFudge) {
-			case 0:
-				DebugString("Response time = %d\n", resp_time);
-				break;
-			case 1:
-				resp_time += resp_time >> 1;
-				fudge = 10;
-				DebugString("Response time = %d\n", resp_time);
-				break;
-			case 2:
-				resp_time *= 2;
-				fudge = 20;
-				DebugString("Response time = %d\n", resp_time);
-				break;
-			case 3:
-				resp_time *= 3;
-				fudge = 30;
-				DebugString("Response time = %d\n", resp_time);
-				break;
-		}
-	}
-
-	//
-	// Compute our new 'MaxAhead' value, based upon the response time of our
-	// connection and our desired frame rate.
-	// 'MaxAhead' in frames is:
-	//
-	// (resp_time / 2 ticks) * (1 sec/60 ticks) * (n Frames / sec)
-	//
-	// resp_time is divided by 2 because, as reported, it represents a round-
-	// trip, and we only want to use a one-way trip.
-	//
-	maxahead = frame_send_rate + (resp_time * Session.DesiredFrameRate) / (2 * TIMER_SECOND);
-
-	//
-	// Now, we have to round 'maxahead' so it's an even multiple of our
-	// send rate.  It also must be at least thrice the FrameSendRate.
-	// (Isn't "thrice" a cool word?)
-	//
-	maxahead = ((maxahead + fudge - 1) / frame_send_rate) * frame_send_rate;
-	maxahead = std::max(maxahead, (int)frame_send_rate * 3);
-	maxahead = std::min(maxahead, frame_send_rate * ((frame_send_rate + 249) / frame_send_rate));
 
 	ev.Type = EventClass::TIMING;
-	ev.Data.Timing.DesiredFrameRate = Session.DesiredFrameRate;
-	ev.Data.Timing.MaxAhead = maxahead + (Scen->Special.IsFogOfWar ? 10 : 0);
-	ev.Data.Timing.FrameSendRate = frame_send_rate;
+	ev.Data.Timing.DesiredFrameRate = timing.DesiredFrameRate;
+	ev.Data.Timing.MaxAhead = timing.MaxAhead;
+	ev.Data.Timing.FrameSendRate = timing.FrameSendRate;
 
 	OutList.push_back(ev);
 
@@ -1738,7 +1858,7 @@ static void Generate_Real_Timing_Event(ConnManClass *net, int my_sent)
 	if (Session.Players.Count() == 1 && resp_time == 0) {
 		resp_time = TIMER_SECOND / 2;
 	}
-	net->Set_Timing (resp_time + TIMER_SECOND / 6, -1, std::max<unsigned>(2 * TIMER_SECOND, (resp_time*8) + TIMER_SECOND / 4), false);
+	net->Set_Timing (NetTiming::Retry_Delta(resp_time), -1, std::max<unsigned>(2 * TIMER_SECOND, (resp_time*8) + TIMER_SECOND / 4), false);
 }
 
 
@@ -1793,7 +1913,7 @@ static void Generate_Process_Time_Event(ConnManClass *net)
 			DebugString("Response time = %d\n", resp_time);
 			break;
 	}
-	net->Set_Timing (resp_time + TIMER_SECOND / 6, -1, std::max<unsigned>(2 * TIMER_SECOND, (resp_time * 8) + TIMER_SECOND / 4), false);
+	net->Set_Timing (NetTiming::Retry_Delta(resp_time), -1, std::max<unsigned>(2 * TIMER_SECOND, (resp_time * 8) + TIMER_SECOND / 4), false);
 
 	if (IsMono) {
 		MonoClass::Enable();
@@ -2011,6 +2131,661 @@ static void Send_FrameSync(ConnManClass *net, int cmd_count)
 }	// end of Send_FrameSync
 
 
+static long long Drop_Clock_Ms(void)
+{
+	return(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+// A player heard from within half the reconnect timeout is reachable from this machine.
+static long long Drop_Alive_Window_Ms(void)
+{
+	return(std::max<long long>(1000, (long long)Session.ReconnectTimeout * 1000 / TIMER_SECOND / 2));
+}
+
+static bool Drop_Is_Live(void)
+{
+	return((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && PlayerPtr != NULL && Frame > 0 && !Session.LoadGame);
+}
+
+// The houses of every machine in the match: this one and each connection.
+static std::uint32_t Drop_Roster(ConnManClass *net)
+{
+	std::uint32_t mask = DropCut::Bit(PlayerPtr->HeapID);
+	for (int i = 0; i < net->Num_Connections(); i++) {
+		mask |= DropCut::Bit(net->Connection_ID(i));
+	}
+	return(mask);
+}
+
+static std::uint32_t Drop_Observers(std::uint32_t roster)
+{
+	std::uint32_t mask = 0;
+	for (int house = 0; house <= DropCut::MAX_HOUSE && house < Houses.Count(); house++) {
+		if ((roster & DropCut::Bit(house)) != 0 && Houses[house] != NULL && Houses[house]->IsObserver) {
+			mask |= DropCut::Bit(house);
+		}
+	}
+	return(mask);
+}
+
+// How many of a player's commands this machine holds.
+static unsigned int Drop_Held(ConnManClass *net, FrameSyncStruct *their, int house)
+{
+	int const index = net->Connection_Index(house);
+	if (index >= 0 && index < net->Num_Connections()) {
+		return(their[index].recv);
+	}
+	DropCut::Cut const * cut = DropMember.Find_Cut(house);
+	return(cut != NULL ? cut->Held : 0);
+}
+
+// The later of the frame this machine is at and the frame of the player's last held command.
+static unsigned int Drop_Frame_Held(int house)
+{
+	unsigned int frame = static_cast<unsigned int>(Frame);
+	for (EventClass const & event : DoList) {
+		if (event.ID == house && event.Type != EventClass::FRAMEINFO && !event.IsExecuted && event.Frame > 0) {
+			frame = std::max(frame, static_cast<unsigned int>(event.Frame));
+		}
+	}
+	return(frame);
+}
+
+static void Drop_Fill(EventClass & packet, unsigned char type, int house, unsigned char flags, unsigned int frame, unsigned int count)
+{
+	memset(&packet, 0, sizeof(EventClass));
+	packet.Type = type;
+	if (Session.CommProtocol == COMM_PROTOCOL_MULTI_E_COMP) {
+		packet.Frame = ((Frame + Session.MaxAhead + (Session.FrameSendRate - 1)) /
+			 Session.FrameSendRate) * Session.FrameSendRate;
+	} else {
+		packet.Frame = Frame + Session.MaxAhead;
+	}
+	packet.ID = PlayerPtr->HeapID;
+	packet.Data.DropCutoff.CutFrame = frame;
+	packet.Data.DropCutoff.Count = static_cast<unsigned short>(count);
+	packet.Data.DropCutoff.Delay = static_cast<unsigned char>(Session.MaxAhead);
+	packet.Data.DropCutoff.House = DropCut::Pack_House(house, flags);
+}
+
+// Sends one drop packet to one machine, or to all.
+static void Drop_Send(ConnManClass *net, unsigned char type, int house, unsigned char flags, unsigned int frame, unsigned int count, int conn_id)
+{
+	EventClass packet;
+	Drop_Fill(packet, type, house, flags, frame, count);
+	net->Send_Private_Message(&packet, (offsetof(EventClass, Data) + size_of(EventClass, Data.DropCutoff)), 1, conn_id);
+}
+
+// Sends one of a player's commands to a machine that lacks it.
+static void Drop_Send_Relay(ConnManClass *net, int house, unsigned int ordinal, EventClass const & logged, int conn_id)
+{
+	if (Session.CommProtocol == COMM_PROTOCOL_SINGLE_NO_COMP) {
+		return;
+	}
+	char buffer[sizeof(EventClass) + 16];
+	EventClass head;
+	Drop_Fill(head, EventClass::DROP_RELAY, house, 0, static_cast<unsigned int>(logged.Frame), ordinal);
+	size_t const head_length = offsetof(EventClass, Data) + size_of(EventClass, Data.DropCutoff);
+	memcpy(buffer, &head, head_length);
+	size_t const body = NetPacket::Encode_Relay_Body(logged,
+		std::span<std::byte>(reinterpret_cast<std::byte *>(buffer) + head_length, sizeof(buffer) - head_length));
+	if (body != 0) {
+		net->Send_Private_Message(buffer, static_cast<int>(head_length + body), 1, conn_id);
+	}
+}
+
+static void Drop_Send_Report(ConnManClass *net, FrameSyncStruct *their, DropCut::Member::Hold const & hold, int conn_id)
+{
+	unsigned char flags = 0;
+	if (DropMember.Is_Alive(hold.Suspect, Drop_Clock_Ms(), Drop_Alive_Window_Ms())) {
+		flags |= DropCut::FLAG_HEARD;
+	}
+	if (hold.Quit) {
+		flags |= DropCut::FLAG_QUIT;
+	}
+	Drop_Send(net, EventClass::DROP_REPORT, hold.Suspect, flags, Drop_Frame_Held(hold.Suspect), Drop_Held(net, their, hold.Suspect), conn_id);
+}
+
+static void Drop_Query_All(ConnManClass *net, int suspect)
+{
+	for (int i = 0; i < net->Num_Connections(); i++) {
+		int const id = net->Connection_ID(i);
+		if (id != suspect) {
+			Drop_Send(net, EventClass::DROP_QUERY, suspect, 0, 0, 0, id);
+		}
+	}
+}
+
+// Adopts a house as the match master on this machine.
+static void Drop_Adopt_Master(int house)
+{
+	for (int i = 0; i < Session.Players.Count(); i++) {
+		if (Session.Players[i] != NULL && Session.Players[i]->Player.ID == house) {
+			Session.Adopt_Master(house, Session.Players[i]->Name);
+			DesyncDialog.Notify_Master_Changed();
+			return;
+		}
+	}
+	Session.MasterPlayerID = house;
+}
+
+// Starts the master's collection for a suspect: this machine holds, asks everybody, and adds its own report.
+static void Drop_Open_Slot(ConnManClass *net, FrameSyncStruct *their, int suspect, bool quit)
+{
+	long long const now = Drop_Clock_Ms();
+	if (!DropArbiter.Open(suspect, now)) {
+		return;
+	}
+	DropMember.Open_Hold(suspect, now, static_cast<unsigned int>(Frame), quit);
+	Drop_Query_All(net, suspect);
+	DropArbiter.Note(suspect, PlayerPtr->HeapID, DropMember.Is_Alive(suspect, now, Drop_Alive_Window_Ms()), quit,
+		Drop_Frame_Held(suspect), Drop_Held(net, their, suspect));
+	DebugString("Drop agreement: collecting reports on house %d, frame %d\n", suspect, Frame);
+}
+
+// A machine's own reason to drop a player: a stalled connection, a vote or a sign-off. Nothing is removed
+// here; the machine holds its frames and the master decides.
+static void Drop_Request(ConnManClass *net, FrameSyncStruct *their, int index, bool quit)
+{
+	if (!Drop_Is_Live() || index < 0 || index >= net->Num_Connections()) {
+		return;
+	}
+	int const suspect = net->Connection_ID(index);
+	if (suspect < 0 || suspect > DropCut::MAX_HOUSE || DropMember.Find_Hold(suspect) != NULL || DropMember.Find_Cut(suspect) != NULL) {
+		return;
+	}
+
+	std::uint32_t const roster = Drop_Roster(net);
+	int master = Session.Master_Player_ID();
+	bool const alone_with_suspect = (roster & ~DropCut::Bit(PlayerPtr->HeapID) & ~DropCut::Bit(suspect)) == 0;
+	if (master != PlayerPtr->HeapID && alone_with_suspect) {
+		// Nobody else can be asked, so this machine settles it itself.
+		if (master == suspect) {
+			DropMember.Exclude_Master(suspect);
+		}
+		Drop_Adopt_Master(PlayerPtr->HeapID);
+		master = PlayerPtr->HeapID;
+	}
+
+	DebugString("Drop agreement: house %d is not answering%s, frame %d, master is house %d\n", suspect, quit ? " (left)" : "", Frame, master);
+	if (master == PlayerPtr->HeapID) {
+		Drop_Open_Slot(net, their, suspect, quit);
+		return;
+	}
+	DropMember.Open_Hold(suspect, Drop_Clock_Ms(), static_cast<unsigned int>(Frame), quit);
+	if (master != suspect && net->Connection_Index(master) >= 0) {
+		Drop_Send_Report(net, their, *DropMember.Find_Hold(suspect), master);
+	}
+}
+
+// True when the player's own EXIT is waiting in the DoList. It removes the player at one frame on every
+// machine, so a sign-off that follows it needs no agreement, and holding frames would keep it from running.
+static bool Drop_Exit_Pending(int house)
+{
+	for (EventClass const & event : DoList) {
+		if (event.Type == EventClass::EXIT && event.ID == house && !event.IsExecuted) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+// Whether a sign-off from the menu goes through the agreement. False means the match is not running yet,
+// and the caller removes the player as it always did.
+bool Drop_Handle_Sign_Off(int house)
+{
+	if (!Drop_Is_Live()) {
+		return(false);
+	}
+	DropSignOffs.push_back(house);
+	return(true);
+}
+
+// Discards the dropped player's commands beyond the agreed count that have not run yet. Returns how many of
+// them had already run here.
+static unsigned int Drop_Discard(int house, unsigned int excess, unsigned int agreed)
+{
+	std::vector<unsigned char> candidate(DoList.size(), 0);
+	for (size_t j = 0; j < DoList.size(); j++) {
+		candidate[j] = DoList[j].ID == house && DoList[j].Type != EventClass::FRAMEINFO && !DoList[j].IsExecuted;
+	}
+	DropCut::Tail const tail = DropCut::Select_Tail(candidate, excess);
+	for (size_t index : tail.Indices) {
+		if (DoList[index].Type == EventClass::ADDPLAYER && DoList[index].Data.Variable.Pointer != NULL) {
+			delete [] static_cast<char *>(DoList[index].Data.Variable.Pointer);
+			DoList[index].Data.Variable.Pointer = NULL;
+		}
+		DoList[index].IsExecuted = true;
+	}
+	DebugString("Drop agreement: house %d keeps %u commands, %u discarded, %u already run\n",
+		house, agreed, (unsigned int)tail.Indices.size(), tail.Shortfall);
+	return(tail.Shortfall);
+}
+
+// Queues the player's removal once this machine holds every command the cut-off keeps, so the removal
+// follows those commands in the DoList on every machine.
+static void Drop_Queue_Removal(int victim, unsigned int cut_frame)
+{
+	EventClass removal;
+	memset(&removal, 0, sizeof(removal));
+	removal.Type = EventClass::REMOVEPLAYER;
+	removal.ID = victim;
+	removal.Frame = static_cast<int>(DropCut::Removal_Frame(cut_frame));
+	removal.Data.General.Value = victim;
+	DoList.push_back(removal);
+}
+
+// Moves an agreed removal whose frame was skipped onto this frame. The DoList runs only every FrameSendRate
+// frames, and those frames are the same on every machine, so the removal still runs at one frame everywhere,
+// is not refused as too late, and is recorded.
+static void Drop_Align_Removals(void)
+{
+	for (EventClass & event : DoList) {
+		if (event.Type == EventClass::REMOVEPLAYER && !event.IsExecuted && event.Frame <= Frame
+			&& event.ID == event.Data.General.Value && DropMember.Find_Cut(event.ID) != NULL) {
+			DebugString("Drop agreement: house %d is removed at frame %d\n", event.ID, Frame);
+			event.Frame = Frame;
+		}
+	}
+}
+
+// Removes the player from this machine at the agreed cut-off. The connection goes now so nobody waits on it;
+// the player's house leaves the simulation at the agreed frame, through a REMOVEPLAYER every machine adds.
+static void Drop_Apply_Decision(ConnManClass *net, FrameSyncStruct *their, int victim, unsigned int cut_frame, unsigned int count, bool pass_on)
+{
+	if (victim == PlayerPtr->HeapID) {
+		DebugString("Drop agreement: this machine is removed from the match, frame %d\n", Frame);
+		DropSelfExit = true;
+		return;
+	}
+	int const index = net->Connection_Index(victim);
+	if (DropMember.Find_Cut(victim) != NULL || index < 0) {
+		DropMember.Close_Hold(victim);
+		return;
+	}
+	if (static_cast<unsigned int>(Frame) > DropCut::Removal_Frame(cut_frame)) {
+		DebugString("Drop agreement: cut-off frame %u is behind frame %d, leaving the match\n", cut_frame, Frame);
+		DropSelfExit = true;
+		return;
+	}
+
+	unsigned int held = their[index].recv;
+	if (pass_on) {
+		// The master may not reach the player at all: pass the decision on while this machine still can.
+		Drop_Send(net, EventClass::DROP_CUTOFF, victim, DropCut::FLAG_FORWARDED, cut_frame, count, victim);
+		net->Service();
+	}
+	DropCut::Member::Hold const * hold = DropMember.Find_Hold(victim);
+	bool const quit = hold != NULL && hold->Quit;
+	if (held > count) {
+		if (Drop_Discard(victim, held - count, count) > 0) {
+			DebugString("Drop agreement: commands of house %d beyond the cut-off already ran here, leaving the match\n", victim);
+			DropSelfExit = true;
+			return;
+		}
+		held = count;
+	}
+	DropMember.Begin_Cut(victim, cut_frame, count, held, Drop_Clock_Ms());
+	DropMember.Close_Hold(victim);
+	DebugString("Drop agreement: removing house %d, cut-off frame %u count %u (held %u), removal at the first frame run after %u\n",
+		victim, cut_frame, count, held, cut_frame);
+
+	Remove_Player_Now(net, index, their, !quit);
+
+	DropCut::Cut const * cut = DropMember.Find_Cut(victim);
+	if (cut != NULL && DropMember.Cut_Complete(*cut)) {
+		Drop_Queue_Removal(victim, cut_frame);
+	}
+}
+
+static void Drop_Reprieve(int house)
+{
+	if (DropMember.Find_Hold(house) != NULL) {
+		DebugString("Drop agreement: house %d stays in the match\n", house);
+	}
+	DropMember.Close_Hold(house);
+}
+
+// Sends the master's decisions to every machine, then applies them here.
+static void Drop_Announce(ConnManClass *net, FrameSyncStruct *their, DropCut::Verdict const & verdict)
+{
+	long long const now = Drop_Clock_Ms();
+	if (verdict.Victim >= 0) {
+		DropAnnouncements.push_back({verdict.Victim, false, verdict.CutFrame, verdict.Count, now});
+	}
+	if (verdict.Spared >= 0) {
+		DropAnnouncements.push_back({verdict.Spared, true, 0, 0, now});
+	}
+	for (size_t i = DropAnnouncements.size(); i-- > 0 && DropAnnouncements[i].At == now; ) {
+		DropAnnouncement const & note = DropAnnouncements[i];
+		Drop_Send(net, EventClass::DROP_CUTOFF, note.House, note.Reprieve ? DropCut::FLAG_REPRIEVE : static_cast<unsigned char>(0), note.CutFrame, note.Count, ConnManClass::CONNECTION_NONE);
+	}
+	net->Service();
+	if (verdict.Spared >= 0) {
+		Drop_Reprieve(verdict.Spared);
+	}
+	if (verdict.Victim >= 0) {
+		Drop_Apply_Decision(net, their, verdict.Victim, verdict.CutFrame, verdict.Count, false);
+	}
+}
+
+// Every machine takes the master's decision as its own.
+static void Drop_On_Decision(ConnManClass *net, FrameSyncStruct *their, int sender, int house, unsigned char flags, unsigned int frame, unsigned short count16)
+{
+	int const master = Session.Master_Player_ID();
+	bool const reprieve = (flags & DropCut::FLAG_REPRIEVE) != 0;
+	bool const forwarded = !reprieve && (flags & DropCut::FLAG_FORWARDED) != 0;
+	if (house < 0 || house > DropCut::MAX_HOUSE || house == sender) {
+		return;
+	}
+	if (sender == master) {
+		DropMember.Master_Answered(master);
+	}
+	if (reprieve) {
+		if (sender == master && house != PlayerPtr->HeapID) {
+			Drop_Reprieve(house);
+		}
+		return;
+	}
+	if (sender != master && !(forwarded && house == PlayerPtr->HeapID)) {
+		return;
+	}
+	// A machine that still hears the master gets its decision first hand, so a forwarded copy cannot remove it.
+	if (sender != master && DropMember.Is_Alive(master, Drop_Clock_Ms(), Drop_Alive_Window_Ms())) {
+		return;
+	}
+	unsigned int const count = DropCut::Widen_Near(Drop_Held(net, their, house), count16);
+	Drop_Apply_Decision(net, their, house, frame, count, sender == master);
+}
+
+// The master takes a machine's report on a suspect.
+static void Drop_On_Report(ConnManClass *net, FrameSyncStruct *their, int reporter, int suspect, unsigned char flags, unsigned int frame, unsigned short count16)
+{
+	if (Session.Master_Player_ID() != PlayerPtr->HeapID || suspect < 0 || suspect > DropCut::MAX_HOUSE || suspect == PlayerPtr->HeapID) {
+		return;
+	}
+	if (DropCut::Cut const * cut = DropMember.Find_Cut(suspect)) {
+		// The reporter missed the decision: tell it again, or its wait never ends.
+		Drop_Send(net, EventClass::DROP_CUTOFF, suspect, 0, cut->CutFrame, cut->Count, reporter);
+		return;
+	}
+	if (net->Connection_Index(suspect) < 0) {
+		return;
+	}
+	bool const heard = (flags & DropCut::FLAG_HEARD) != 0;
+	if ((flags & DropCut::FLAG_QUIT) != 0 && Drop_Exit_Pending(suspect)) {
+		return;
+	}
+	if (heard && (DropMember.Excluded_Masters() & DropCut::Bit(suspect)) != 0) {
+		// A machine still hears the master this one gave up on, so this machine is the one that is cut off.
+		DebugString("Drop agreement: house %d still hears the old master, leaving the match\n", reporter);
+		DropSelfExit = true;
+		return;
+	}
+	if (!DropArbiter.Is_Open(suspect)) {
+		Drop_Open_Slot(net, their, suspect, (flags & DropCut::FLAG_QUIT) != 0);
+	}
+	DropArbiter.Note(suspect, reporter, heard, (flags & DropCut::FLAG_QUIT) != 0, frame,
+		DropCut::Widen_Near(Drop_Held(net, their, suspect), count16));
+}
+
+// A machine asked to report on a suspect. It always answers; it holds its frames only for the master.
+static void Drop_On_Query(ConnManClass *net, FrameSyncStruct *their, int sender, int suspect)
+{
+	if (suspect < 0 || suspect > DropCut::MAX_HOUSE || suspect == PlayerPtr->HeapID || net->Connection_Index(suspect) < 0
+		|| DropMember.Find_Cut(suspect) != NULL) {
+		return;
+	}
+	long long const now = Drop_Clock_Ms();
+	int const master = Session.Master_Player_ID();
+	bool from_master = sender == master;
+	if (!from_master && suspect == master && !DropMember.Is_Alive(master, now, Drop_Alive_Window_Ms())
+		&& sender == DropCut::Elect_Master(Drop_Roster(net), DropMember.Excluded_Masters() | DropCut::Bit(master))) {
+		// The next master in line asks about a master that is silent here too: follow it.
+		DropMember.Exclude_Master(master);
+		Drop_Adopt_Master(sender);
+		from_master = true;
+		DebugString("Drop agreement: house %d takes over as master\n", sender);
+	}
+	if (from_master) {
+		DropMember.Open_Hold(suspect, now, static_cast<unsigned int>(Frame), false);
+	}
+	DropCut::Member::Hold hold;
+	hold.Suspect = suspect;
+	if (DropCut::Member::Hold const * held = DropMember.Find_Hold(suspect)) {
+		hold = *held;
+	}
+	Drop_Send_Report(net, their, hold, sender);
+}
+
+// A machine that lacks some of a dropped player's commands asks for them; send what is held.
+static void Drop_On_Need(ConnManClass *net, FrameSyncStruct *their, int requester, int victim, unsigned short count16)
+{
+	if (victim < 0 || victim > DropCut::MAX_HOUSE || victim == PlayerPtr->HeapID || victim == requester) {
+		return;
+	}
+	unsigned int limit = Drop_Held(net, their, victim);
+	DropCut::Cut const * cut = DropMember.Find_Cut(victim);
+	if (cut != NULL) {
+		limit = std::min(limit, cut->Count);
+	}
+	unsigned int sent = 0;
+	for (unsigned int ordinal = DropCut::Widen_Near(limit, count16) + 1; ordinal <= limit && sent < DropCut::RELAY_BATCH; ordinal++, sent++) {
+		EventClass const * logged = DropLog.Get(victim, ordinal);
+		if (logged == NULL) {
+			break;
+		}
+		Drop_Send_Relay(net, victim, ordinal, *logged, requester);
+	}
+}
+
+// A survivor relays one command of a dropped player. It is taken only as the next command inside the cut-off.
+static void Drop_On_Relay(ConnManClass *net, int relayer, int house, unsigned short count16, EventClass const & command)
+{
+	DropCut::Cut const * cut = DropMember.Find_Cut(house);
+	unsigned int const ordinal = DropCut::Widen_Near(cut != NULL ? cut->Held + 1 : 0, count16);
+	DropCut::RelayResult const result = DropCut::Check_Relay(cut, relayer, ordinal, static_cast<unsigned int>(command.Frame),
+		NetPacket::Is_Relayable(command.Type));
+	if (result != DropCut::RelayResult::ACCEPT || house == PlayerPtr->HeapID || net->Connection_Index(relayer) < 0) {
+		return;
+	}
+	if (Frame > command.Frame) {
+		DebugString("Drop agreement: a relayed command of house %d is for frame %d, already past at frame %d, leaving the match\n",
+			house, command.Frame, Frame);
+		DropSelfExit = true;
+		return;
+	}
+	EventClass queued = command;
+	queued.ID = house;
+	queued.IsExecuted = false;
+	DoList.push_back(queued);
+	DropLog.Add(house, ordinal, queued);
+	DropMember.Note_Relayed(house);
+	if (DropMember.Cut_Complete(*cut)) {
+		Drop_Queue_Removal(house, cut->CutFrame);
+	}
+}
+
+// The lowest seat nobody has given up on takes over from a master that stopped answering.
+static void Drop_Elect(ConnManClass *net, FrameSyncStruct *their)
+{
+	long long const now = Drop_Clock_Ms();
+	int const old_master = Session.Master_Player_ID();
+	DropMember.Exclude_Master(old_master);
+	int const next = DropCut::Elect_Master(Drop_Roster(net), DropMember.Excluded_Masters());
+	DebugString("Drop agreement: master house %d did not answer, house %d takes over\n", old_master, next);
+	if (next < 0) {
+		DropSelfExit = true;
+		return;
+	}
+	Drop_Adopt_Master(next);
+	DropMember.Restart_Holds(now);
+	if (next != PlayerPtr->HeapID) {
+		for (DropCut::Member::Hold const & hold : DropMember.All_Holds()) {
+			if (hold.Suspect != next) {
+				Drop_Send_Report(net, their, hold, next);
+			}
+		}
+		return;
+	}
+	std::vector<int> suspects;
+	for (DropCut::Member::Hold const & hold : DropMember.All_Holds()) {
+		suspects.push_back(hold.Suspect);
+	}
+	if (net->Connection_Index(old_master) >= 0) {
+		suspects.push_back(old_master);
+	}
+	for (int suspect : suspects) {
+		Drop_Open_Slot(net, their, suspect, false);
+	}
+}
+
+// Resends what has not been answered; called with every frame-sync retry.
+static void Drop_Resend(ConnManClass *net, FrameSyncStruct *their)
+{
+	long long const now = Drop_Clock_Ms();
+	int const master = Session.Master_Player_ID();
+	if (master != PlayerPtr->HeapID && net->Connection_Index(master) >= 0) {
+		for (DropCut::Member::Hold const & hold : DropMember.All_Holds()) {
+			if (hold.Suspect != master) {
+				Drop_Send_Report(net, their, hold, master);
+			}
+		}
+	}
+	for (int suspect : DropArbiter.Open_Suspects()) {
+		Drop_Query_All(net, suspect);
+	}
+	for (DropAnnouncement const & note : DropAnnouncements) {
+		if (now - note.At < DropCut::SETTLE_LIMIT_MS) {
+			Drop_Send(net, EventClass::DROP_CUTOFF, note.House, note.Reprieve ? DropCut::FLAG_REPRIEVE : static_cast<unsigned char>(0), note.CutFrame, note.Count, ConnManClass::CONNECTION_NONE);
+		}
+	}
+	for (DropCut::Cut const & cut : DropMember.All_Cuts()) {
+		if (DropMember.Cut_Complete(cut)) {
+			continue;
+		}
+		for (int i = 0; i < net->Num_Connections(); i++) {
+			int const id = net->Connection_ID(i);
+			if (id != cut.Victim) {
+				Drop_Send(net, EventClass::DROP_NEED, cut.Victim, 0, 0, cut.Held, id);
+			}
+		}
+	}
+}
+
+// How far the agreement has got, for the connection screen. False when no drop is being agreed.
+bool Drop_Agreement_Progress(DropCut::Progress & progress)
+{
+	progress = DropCut::Progress();
+	if (PlayerPtr == NULL || !DropMember.Any_Pending()) {
+		return(false);
+	}
+	long long const now = Drop_Clock_Ms();
+	progress.Active = true;
+	for (DropCut::Member::Hold const & hold : DropMember.All_Holds()) {
+		DropCut::Slot const * slot = DropArbiter.Peek(hold.Suspect);
+		if (slot != NULL && !slot->Decided) {
+			std::uint32_t const expected = Drop_Roster(&Ipx) & ~DropCut::Bit(hold.Suspect);
+			progress.Needed = std::popcount(expected);
+			progress.Answered = std::popcount(slot->Reported & expected);
+			progress.TotalTicks = DropCut::Limit_Ticks(DropCut::COLLECT_LIMIT_MS, 0);
+			progress.RemainingTicks = DropCut::Limit_Ticks(DropCut::COLLECT_LIMIT_MS, now - slot->Opened);
+		} else {
+			progress.Needed = 1;
+			progress.TotalTicks = DropCut::Limit_Ticks(DropCut::HOLD_LIMIT_MS, 0);
+			progress.RemainingTicks = DropCut::Limit_Ticks(DropCut::HOLD_LIMIT_MS, now - hold.Opened);
+		}
+		return(true);
+	}
+	for (DropCut::Cut const & cut : DropMember.All_Cuts()) {
+		if (!DropMember.Cut_Complete(cut)) {
+			progress.Needed = static_cast<int>(cut.Count);
+			progress.Answered = static_cast<int>(cut.Held);
+			progress.TotalTicks = DropCut::Limit_Ticks(DropCut::SETTLE_LIMIT_MS, 0);
+			progress.RemainingTicks = DropCut::Limit_Ticks(DropCut::SETTLE_LIMIT_MS, now - cut.Decided);
+			return(true);
+		}
+	}
+	return(true);
+}
+
+
+// Runs the agreement's decisions and time limits; called every pass of the wait loop.
+static void Drop_Service(ConnManClass *net, FrameSyncStruct *their)
+{
+	if (PlayerPtr == NULL) {
+		return;
+	}
+	long long const now = Drop_Clock_Ms();
+
+	for (DropCut::Member::Hold const & hold : std::vector<DropCut::Member::Hold>(DropMember.All_Holds().begin(), DropMember.All_Holds().end())) {
+		if (net->Connection_Index(hold.Suspect) < 0) {
+			DropMember.Close_Hold(hold.Suspect);
+		}
+	}
+
+	if (!DropSignOffs.empty()) {
+		std::vector<int> houses;
+		houses.swap(DropSignOffs);
+		for (int house : houses) {
+			if (Drop_Exit_Pending(house)) {
+				DebugString("Drop agreement: house %d signed off after its exit order, which removes it\n", house);
+				continue;
+			}
+			Drop_Request(net, their, net->Connection_Index(house), true);
+		}
+	}
+
+	if (Session.Master_Player_ID() != PlayerPtr->HeapID) {
+		for (DropCut::Member::Hold const & hold : std::vector<DropCut::Member::Hold>(DropMember.All_Holds().begin(), DropMember.All_Holds().end())) {
+			if (hold.Quit && Drop_Exit_Pending(hold.Suspect)) {
+				DropMember.Close_Hold(hold.Suspect);
+			}
+		}
+	}
+
+	if (Session.Master_Player_ID() == PlayerPtr->HeapID) {
+		// A wait this machine began before it became the master has nobody else to decide it.
+		for (DropCut::Member::Hold const & hold : std::vector<DropCut::Member::Hold>(DropMember.All_Holds().begin(), DropMember.All_Holds().end())) {
+			if (!DropArbiter.Is_Open(hold.Suspect) && DropMember.Hold_Expired(hold, now)) {
+				Drop_Open_Slot(net, their, hold.Suspect, hold.Quit);
+			}
+		}
+		std::uint32_t const roster = Drop_Roster(net);
+		for (int suspect : DropArbiter.Open_Suspects()) {
+			if (DropArbiter.Is_Decided(suspect)) {
+				continue;
+			}
+			std::optional<DropCut::Verdict> const verdict = DropArbiter.Decide(suspect, roster, Drop_Observers(roster), PlayerPtr->HeapID, now);
+			if (verdict) {
+				Drop_Announce(net, their, *verdict);
+			}
+		}
+	} else {
+		for (DropCut::Member::Hold const & hold : DropMember.All_Holds()) {
+			if (DropMember.Hold_Expired(hold, now)) {
+				int const master = Session.Master_Player_ID();
+				if (net->Connection_Index(master) >= 0 && DropMember.Is_Alive(master, now, Drop_Alive_Window_Ms())) {
+					// The master never reports on itself, so a hold on a master that still answers would never close.
+					DropMember.Close_Hold(master);
+					DropMember.Restart_Holds(now);
+				} else {
+					Drop_Elect(net, their);
+				}
+				break;
+			}
+		}
+	}
+
+	for (DropCut::Cut const & cut : DropMember.All_Cuts()) {
+		if (!DropMember.Cut_Complete(cut) && DropMember.Cut_Expired(cut, now)) {
+			DebugString("Drop agreement: still missing commands of house %d (%u of %u), leaving the match\n", cut.Victim, cut.Held, cut.Count);
+			DropSelfExit = true;
+		}
+	}
+}
+
+
 /***************************************************************************
  * Process_Receive_Packet -- processes an incoming packet                  *
  *                                                                         *
@@ -2077,6 +2852,8 @@ static RetcodeType Process_Receive_Packet(ConnManClass *net,
 		return(RC_NORMAL);
 	}
 
+	DropMember.Note_Heard(id, Drop_Clock_Ms());
+
 	//------------------------------------------------------------------------
 	//	Compute the other player's frame # (at the time this packet was sent)
 	//------------------------------------------------------------------------
@@ -2103,12 +2880,45 @@ static RetcodeType Process_Receive_Packet(ConnManClass *net,
 	}
 
 	//------------------------------------------------------------------------
+	// The drop agreement's packets carry no frame or command count of their own.
+	//------------------------------------------------------------------------
+	if (event.Type == EventClass::DROP_CUTOFF || event.Type == EventClass::DROP_REPORT || event.Type == EventClass::DROP_QUERY
+		|| event.Type == EventClass::DROP_NEED || event.Type == EventClass::DROP_RELAY) {
+		if (!Drop_Is_Live()) {
+			return(RC_NORMAL);
+		}
+		unsigned char const flags = static_cast<unsigned char>(event.Data.DropCutoff.House & ~DropCut::HOUSE_MASK);
+		int const house = DropCut::House_Of(event.Data.DropCutoff.House);
+		switch (event.Type) {
+			case EventClass::DROP_CUTOFF:
+				Drop_On_Decision(net, their, id, house, flags, event.Data.DropCutoff.CutFrame, event.Data.DropCutoff.Count);
+				break;
+			case EventClass::DROP_REPORT:
+				Drop_On_Report(net, their, id, house, flags, event.Data.DropCutoff.CutFrame, event.Data.DropCutoff.Count);
+				break;
+			case EventClass::DROP_QUERY:
+				Drop_On_Query(net, their, id, house);
+				break;
+			case EventClass::DROP_NEED:
+				Drop_On_Need(net, their, id, house, event.Data.DropCutoff.Count);
+				break;
+			default:
+				if (decoded.Events.size() == 2) {
+					Drop_On_Relay(net, id, house, event.Data.DropCutoff.Count, decoded.Events[1].Event);
+				}
+				break;
+		}
+		return(RC_NORMAL);
+	}
+
+	//------------------------------------------------------------------------
 	// Extract the other player's CommandCount.  This count will include
 	// the commands in this packet, if there are any.
 	//------------------------------------------------------------------------
-	if (event.Data.FrameInfo.CommandCount > their[index].sent) {
+	unsigned int const widened_count = CommandCount::Widen(their[index].sent, event.Data.FrameInfo.CommandCount);
+	if (widened_count > their[index].sent) {
 
-		unsigned int const command_count_delta = static_cast<unsigned int>(event.Data.FrameInfo.CommandCount) - their[index].sent;
+		unsigned int const command_count_delta = widened_count - their[index].sent;
 		if (command_count_delta > 500) {
 			FILE *fp;
 			fp = fopen("badcount.txt","wt");
@@ -2130,7 +2940,7 @@ static RetcodeType Process_Receive_Packet(ConnManClass *net,
 			}
 		}
 
-		their[index].sent = event.Data.FrameInfo.CommandCount;
+		their[index].sent = widened_count;
 	}
 
 	//------------------------------------------------------------------------
@@ -2140,8 +2950,12 @@ static RetcodeType Process_Receive_Packet(ConnManClass *net,
 	//   FRAMEINFO packets received
 	//------------------------------------------------------------------------
 	if (event.Type != EventClass::FRAMESYNC) {
+		unsigned int ordinal = their[index].recv;
 		for (NetPacket::DecodedEvent const & source : decoded.Events) {
 			EventClass queued = source.Event;
+			if (queued.Type != EventClass::FRAMEINFO) {
+				ordinal++;
+			}
 			if (queued.Type == EventClass::ADDPLAYER) {
 				queued.Data.Variable.Pointer = NULL;
 				if (!source.AddPlayerData.empty()) {
@@ -2151,6 +2965,9 @@ static RetcodeType Process_Receive_Packet(ConnManClass *net,
 				}
 			}
 			DoList.push_back(queued);
+			if (queued.Type != EventClass::FRAMEINFO && queued.Type != EventClass::ADDPLAYER) {
+				DropLog.Add(id, ordinal, queued);
+			}
 		}
 
 		std::size_t const commands = decoded.Events.empty() ? 0 : decoded.Events.size() - 1;
@@ -2224,6 +3041,12 @@ static int Can_Advance(ConnManClass *net, int max_ahead, FrameSyncStruct *their,
 		return(1);
 	}
 
+	// Nobody moves on while the survivors agree on a dropped player, or still lack some of the player's commands.
+	if (DropMember.Any_Pending()) {
+		*count_stall = -1;
+		return(0);
+	}
+
 	//------------------------------------------------------------------------
 	//	Find the oldest frame # in 'their_frame'
 	//------------------------------------------------------------------------
@@ -2291,6 +3114,54 @@ static int Can_Advance(ConnManClass *net, int max_ahead, FrameSyncStruct *their,
  * HISTORY:                                                                *
  *   11/21/1995 BRR : Created.                                             *
  *=========================================================================*/
+/// <summary>
+/// Collects what the waiting screen shows from the session and the frame-sync records. It
+/// reads the network state and changes none of it.
+/// </summary>
+static void Build_Wait_Input(ReconnectView::Input & input, CDTimerClass<SystemTimerClass> * timeout_timer,
+	FrameSyncStruct * their, int num_conn, int reconn)
+{
+	input.Where = reconn ? ReconnectView::Situation::InGame : ReconnectView::Situation::Start;
+	input.RemainingTicks = (int)*timeout_timer;
+	input.TotalTicks = SyncWaitTimeout;
+	input.Drops = (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET);
+	input.Tournament = (Session.Type == GAME_INTERNET && WestwoodOnline_Tournament);
+	input.ComputerTakesOver = Session.Options.AITakeover;
+
+	int const master = Session.Master_Player_ID();
+	for (int i = 0; i < Session.Players.Count(); i++) {
+		NodeNameType const * node = Session.Players[i];
+		if (node == NULL) {
+			continue;
+		}
+		ReconnectView::PlayerInput player;
+		player.Name = node->Name;
+		player.Id = node->Player.ID;
+		player.Color = node->Player.Color;
+		player.Local = (i == 0);
+		player.Observer = node->Player.IsObserver;
+		player.Host = (player.Id == master);
+
+		int const index = player.Local ? -1 : Ipx.Connection_Index(player.Id);
+		if (index >= 0 && index < num_conn && index < MAX_PLAYERS - 1) {
+			player.ConnIndex = index;
+			player.Frame = their[index].frame;
+			player.Heard = (their[index].frame != -1);
+			int ticks = SyncWaitElapsed - (int)their[index].timing;
+			player.HeardTicks = ticks >= 0 ? ticks : SyncWaitElapsed;
+		}
+
+		if (player.Id >= 0 && player.Id < MAX_PLAYERS) {
+			int const votes = std::clamp(Session.KickVoteCount[player.Id], 0, (int)MAX_PLAYERS);
+			for (int vote = 0; vote < votes; vote++) {
+				player.VoterIds.push_back(Session.KickVoteWho[player.Id][vote]);
+			}
+		}
+		input.Players.push_back(player);
+	}
+}
+
+
 static int Process_Reconnect_Dialog(CDTimerClass<SystemTimerClass> *timeout_timer,
 	FrameSyncStruct *their, int num_conn, int reconn, int fresh,
 	BasicTimerClass<SystemTimerClass> *timer)
@@ -2319,15 +3190,56 @@ static int Process_Reconnect_Dialog(CDTimerClass<SystemTimerClass> *timeout_time
 	if (fresh) {
 		TacticalActive = false;
 		disconnect_return = -1;
-		disconnect_dialog = WS_Create_Dialog(ProgramInstance, IDD_MPLAYER_DISCONNECT, MainWindow, Reconnect_Dialog_Proc, true);
-		Center_Window_Within_Window(disconnect_dialog);
-		if (disconnect_dialog) {
-			SetWindowLong(disconnect_dialog, DWL_USER, (LONG)&disconnect_return);
-			MouseCursor->Hide_Mouse();
-			ShowWindow(disconnect_dialog, SW_SHOWNORMAL);
-			UpdateWindow(disconnect_dialog);
-			MouseCursor->Show_Mouse();
+		disconnect_dialog = NULL;
+		if (Shell_Reconnect_Begin()) {
+			//------------------------------------------------------------------
+			// The shell screen takes the place of the dialog; the vote tallies
+			// start clean just as they do when the dialog's list is filled.
+			//------------------------------------------------------------------
+			while (Session.KickProposals.Count()) {
+				delete Session.KickProposals[0];
+				Session.KickProposals.Delete_Index(0);
+			}
+			memset(Session.KickVoteCount, 0, sizeof(Session.KickVoteCount));
+			memset(Session.KickVoteWho, 0xFF, sizeof(Session.KickVoteWho));
+		} else {
+			disconnect_dialog = WS_Create_Dialog(ProgramInstance, IDD_MPLAYER_DISCONNECT, MainWindow, Reconnect_Dialog_Proc, true);
+			Center_Window_Within_Window(disconnect_dialog);
+			if (disconnect_dialog) {
+				SetWindowLongPtr(disconnect_dialog, DWLP_USER, (LONG_PTR)&disconnect_return);
+				MouseCursor->Hide_Mouse();
+				ShowWindow(disconnect_dialog, SW_SHOWNORMAL);
+				UpdateWindow(disconnect_dialog);
+				MouseCursor->Show_Mouse();
+			}
 		}
+	}
+
+	//------------------------------------------------------------------------
+	// The shell screen is drawn and polled on every pass of the wait loop.
+	//------------------------------------------------------------------------
+	if (Shell_Reconnect_Is_Open()) {
+		ReconnectView::Input input;
+		Build_Wait_Input(input, timeout_timer, their, num_conn, reconn);
+		ReconnectView::View const view = ReconnectView::Build_View(input);
+		int const choice = Shell_Reconnect_Step(view);
+
+		if (choice == SHELL_RECONNECT_LEAVE) {
+			Shell_Reconnect_End();
+			TacticalActive = true;
+			Map.Flag_To_Redraw(GS_REDRAW_ALL);
+			return(1);
+		}
+		int const row = choice - SHELL_RECONNECT_VOTE;
+		if (choice >= SHELL_RECONNECT_VOTE && row < (int)view.Rows.size()) {
+			for (int i = 1; i < Session.Players.Count(); i++) {
+				if (Session.Players[i] != NULL && Session.Players[i]->Player.ID == view.Rows[(size_t)row].Id) {
+					Propose_Kick_Player(NULL, i);
+					break;
+				}
+			}
+		}
+		return(0);
 	}
 
 	//------------------------------------------------------------------------
@@ -2760,9 +3672,9 @@ bool Cast_Kick_Vote(int kicker, int kickee)
 /// This is the dialog that appears when the game stalls waiting on somebody. It paints the
 /// per-player sync bars and offers a kick button for each player in the game.
 /// </summary>
-BOOL CALLBACK Reconnect_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK Reconnect_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
-	int * rc = (int *)GetWindowLong(window, DWL_USER);
+	int * rc = (int *)GetWindowLongPtr(window, DWLP_USER);
 
 	switch (message) {
 		case IDCANCEL:
@@ -2817,7 +3729,7 @@ BOOL CALLBACK Reconnect_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LP
 		case WM_CTLCOLORDLG:
 		case WM_CTLCOLORSCROLLBAR:
 		case WM_CTLCOLORSTATIC:
-			return((BOOL)GetStockObject(BLACK_BRUSH));
+			return((INT_PTR)GetStockObject(BLACK_BRUSH));
 
 		case WM_ERASEBKGND:
 			return(TRUE);
@@ -2879,6 +3791,14 @@ static void Close_Reconnect_Dialog(void)
 	//------------------------------------------------------------------------
 	// If the reconnect dialog was shown, force the map to redraw.
 	//------------------------------------------------------------------------
+	if (Shell_Reconnect_Is_Open()) {
+		Shell_Reconnect_End();
+		TacticalActive = true;
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+		Map.Render();
+		return;
+	}
+
 	HWND dialog = WS_Find_Dialog(IDD_MPLAYER_DISCONNECT);
 	if (dialog) {
 		WS_Destroy_Dialog(dialog, false);
@@ -2890,16 +3810,15 @@ static void Close_Reconnect_Dialog(void)
 
 
 /// <summary>
-/// Removes a player from the running multiplayer game.
-/// This routine is called once the other players have voted someone out, or a player has
-/// stopped answering altogether. The offending house is flagged as having lost its
-/// connection, the game statistics are shipped off if the game is effectively decided, and
-/// the connection itself is destroyed.
+/// Removes a player's connection from this machine once every machine has agreed to drop the player.
+/// The house is flagged as having lost its connection, the game statistics are shipped off if the
+/// game is effectively decided, and the connection itself is destroyed. The house leaves the
+/// simulation later, at the agreed frame.
 /// </summary>
 /// <param name="kickee">Connection index of the player to be removed.</param>
 /// <param name="their">The frame sync records, compacted as the connection goes away.</param>
 /// <param name="error">Should the disconnection be reported as an error?</param>
-void Kick_Player_Now(ConnManClass *net, int kickee, FrameSyncStruct * their, bool error)
+static void Remove_Player_Now(ConnManClass *net, int kickee, FrameSyncStruct * their, bool error)
 {
 	/*
 	 * Kicking several players inside a minute is treated as spam rather than as a series of
@@ -2915,10 +3834,10 @@ void Kick_Player_Now(ConnManClass *net, int kickee, FrameSyncStruct * their, boo
 	}
 
 	int id = net->Connection_ID(kickee);
-	DebugString("Kicking player %d from the game - Frame is %d\n", id, Frame);
+	DebugString("Removing player %d from the game - Frame is %d\n", id, Frame);
 
 	if (id == -1) {
-		DebugString("Kick_Player_Now bailing - bad house ID\n");
+		DebugString("Remove_Player_Now bailing - bad house ID\n");
 		return;
 	}
 
@@ -2948,7 +3867,7 @@ void Kick_Player_Now(ConnManClass *net, int kickee, FrameSyncStruct * their, boo
 	}
 
 	Forget_Kick_Player(id);
-	Destroy_Connection(id, error);
+	Destroy_Connection(id, error, false);
 }
 
 
@@ -2986,15 +3905,21 @@ static int Handle_Timeout(ConnManClass *net, FrameSyncStruct *their)
 	// For network, destroy the oldest connection
 	//------------------------------------------------------------------------
 	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
+		// A connection this machine no longer hears comes first: reporting a player that still answers only
+		// earns that player a strike at the master.
+		long long const now = Drop_Clock_Ms();
+		bool silent_found = false;
 		j = 0x7fffffff;
 		oldest_index = 0;
 		for (i = 0; i < net->Num_Connections(); i++) {
-			if (their[i].frame < j) {
+			bool const silent = !DropMember.Is_Alive(net->Connection_ID(i), now, Drop_Alive_Window_Ms());
+			if ((silent && !silent_found) || (silent == silent_found && their[i].frame < j)) {
 				j = their[i].frame;
 				oldest_index = i;
+				silent_found = silent_found || silent;
 			}
 		}
-		Kick_Player_Now(net, oldest_index, their, true);
+		Drop_Request(net, their, oldest_index, false);
 
 #if 0
 		id = net->Connection_ID(oldest_index);
@@ -3047,6 +3972,11 @@ static int Handle_Timeout(ConnManClass *net, FrameSyncStruct *their)
  *=========================================================================*/
 static void Stop_Game(bool is_cancelled)
 {
+	// A game cut off by the network goes on the player's record as dropped; one the player
+	// called off, as left.
+	Play_Stats_Record(is_cancelled ? STATS_ABORT : STATS_DISCONNECT);
+	Achievements_Match_End(is_cancelled ? STATS_ABORT : STATS_DISCONNECT);
+
 	Session.LoadGame = false;
 	Session.EmergencySave = false;
 	GameActive = 0;
@@ -3122,6 +4052,7 @@ static int Build_Send_Packet(void *buf, int bufsize, int frame_delay,
 	//........................................................................
 	finfo->ID = PlayerPtr->HeapID;
 	finfo->Data.FrameInfo.CRC = GameCRC;
+	finfo->Data.FrameInfo.Parts = GameParts.Hint();
 	finfo->Data.FrameInfo.CommandCount = num_cmds;
 	finfo->Data.FrameInfo.Delay = frame_delay;
 
@@ -3681,6 +4612,13 @@ static int Execute_DoList(int max_houses, HousesType base_house,
 
 			DebugString("Player %s (house %d) has gone out of sync on frame %d\n",
 				hptr->IniName.c_str(), DoList[j].ID, Frame);
+			{
+				unsigned int const parts = SyncParts::Differing(PartsRing[index].Hint(), DoList[j].Data.FrameInfo.Parts);
+				char text[64];
+				SyncParts::Describe(parts, text, sizeof(text));
+				DebugString("Checksum parts that differ from house %d on frame %d: %s\n", DoList[j].ID, DoList[j].Frame - DoList[j].Data.FrameInfo.Delay, parts != 0 ? text : "not told");
+				Sync_Set_Diverged_Parts(DoList[j].ID, parts);
+			}
 			Sync_Mark_Out_Of_Sync(DoList[j].ID);
 
 			if (mismatch_count < ARRAY_SIZE(mismatches)) {
@@ -3697,7 +4635,21 @@ static int Execute_DoList(int max_houses, HousesType base_house,
 
 				// A recording has nobody to decide with, so it keeps the plain box.
 				Session.Suspended++;
-				int choice = WWMessageBox().Process(TXT_OUT_OF_SYNC, TXT_CONTINUE, TXT_STOP);
+				std::string notice = Fetch_String(TXT_OUT_OF_SYNC);
+				for (int index = 0; index < mismatch_count; index++) {
+					HouseClass const * out = Houses[(HousesType)mismatches[index].ID];
+					if (out != NULL) {
+						notice += (index == 0 ? "\n\nNo longer matching: " : ", ") + std::string(out->IniName.c_str());
+					}
+				}
+				if (Sync_Diverged_Parts_Text()[0] != '\0') {
+					notice += std::string("\n\nIt first differed in: ") + Sync_Diverged_Parts_Text() + ".";
+				}
+				notice += "\n\nEvery machine has to play the same game step for step. ";
+				if (Sync_Last_Report_Path()[0] != '\0') {
+					notice += std::string("A sync report was saved to ") + Sync_Last_Report_Path() + ".";
+				}
+				int choice = WWMessageBox().Process(notice.c_str(), TXT_CONTINUE, TXT_STOP);
 				Session.Suspended--;
 				if (choice != 0) {
 					return(0);
@@ -4053,8 +5005,10 @@ static void Queue_Playback(void)
 	//------------------------------------------------------------------------
 	// Compute the Game's CRC
 	//------------------------------------------------------------------------
+	Step_Ore_Digest();
 	Compute_Game_CRC();
 	CRC[Frame & (ARRAY_SIZE(CRC) - 1)] = GameCRC;
+	PartsRing[Frame & (ARRAY_SIZE(CRC) - 1)] = GameParts;
 
 	//------------------------------------------------------------------------
 	// If we've reached the CRC print frame, do so & exit
@@ -4216,7 +5170,206 @@ static void Compute_Game_CRC(void)
 	//------------------------------------------------------------------------
 	Add_CRC(&GameCRC, Scen->RandomNumber);
 
+	// Orbital Drop keeps wave clocks, landing zones and zone holders outside the objects.
+	if (GameModes::Is_Drop_Active()) {
+		Add_CRC(&GameCRC, (int)GameModes::Drop_CRC());
+	}
+	if (GameModes::Is_Arena_Active()) {
+		Add_CRC(&GameCRC, (int)GameModes::Arena_CRC());
+	}
+	if (GameModes::Is_Timed_Active()) {
+		Add_CRC(&GameCRC, (int)GameModes::Timed_CRC());
+	}
+	if (Horde::Is_Active()) {
+		Add_CRC(&GameCRC, (int)Horde::CRC());
+	}
+	if (MusicalChairs::Is_Active()) {
+		Add_CRC(&GameCRC, (int)MusicalChairs::CRC());
+	}
+	if (Tacitus::Is_Active()) {
+		Add_CRC(&GameCRC, (int)Tacitus::CRC());
+	}
+	// Sole Survivor's shrinking zone: the boundary, the clocks and every object's time outside. Nothing in any other match.
+	if (ZoneMode::Is_Active()) {
+		Add_CRC(&GameCRC, (int)ZoneMode::CRC());
+	}
+
+	// Queued wall plans and placements waiting for units (buildplan.h); none queued leaves the CRC as before.
+	if (BuildPlan::Is_Active()) {
+		Add_CRC(&GameCRC, BuildPlan::CRC());
+	}
+
+	// Command counts (cmdstats.h); none counted leaves the CRC as before.
+	if (unsigned const commands = CommandStats::CRC()) {
+		Add_CRC(&GameCRC, commands);
+	}
+
+	// Cheats (cheats.h); a match that never used one keeps its CRC as before.
+	if (Cheats::Match_Unrated()) {
+		Add_CRC(&GameCRC, Cheats::CRC());
+	}
+
+	//------------------------------------------------------------------------
+	// Credits, stored Tiberium, power and the map's Tiberium. Only fields the simulation
+	// owns: nothing displayed (VisibleCredits) and nothing read through the local player.
+	//------------------------------------------------------------------------
+	GameParts.Value[SyncParts::UNITS] = GameCRC;
+	unsigned int credits = SyncParts::SEED;
+	unsigned int power = SyncParts::SEED;
+	for (i = 0; i < Houses.Count(); i++) {
+		HouseClass const * housep = Houses[i];
+		if (housep == NULL) {
+			continue;
+		}
+		credits = SyncParts::Mix(credits, (unsigned int)i);
+		credits = SyncParts::Mix(credits, (unsigned int)housep->Credits);
+		for (int slot = 0; slot < 4; slot++) {
+			credits = SyncParts::Mix(credits, (unsigned int)housep->Tiberium.Get_Amount(slot));
+		}
+		power = SyncParts::Mix(power, (unsigned int)i);
+		power = SyncParts::Mix(power, (unsigned int)housep->Power);
+		power = SyncParts::Mix(power, (unsigned int)housep->Drain);
+	}
+	GameParts.Value[SyncParts::CREDITS] = credits;
+	GameParts.Value[SyncParts::POWER] = power;
+	GameParts.Value[SyncParts::ORE] = OreMap.Value();
+	GameCRC = GameParts.Combined();
+
 }	/* end of Compute_Game_CRC */
+
+
+/// <summary>
+/// Brings the map's Tiberium digest up to this frame: one slice of the map per frame (1/64 of its cells),
+/// all of it after a reset. Every machine steps it at the same point of the same frame.
+/// </summary>
+static void Step_Ore_Digest(void)
+{
+	OreMap.Step(Frame, MAP_CELL_TOTAL, [](int index) -> unsigned int {
+		Cell const cell(index % MAP_CELL_W, index / MAP_CELL_W);
+		if (!Map.Is_Valid(cell)) {
+			return(0);
+		}
+		CellClass const & cellptr = Map[cell];
+		// The overlay's variety is only a choice of picture; the type of Tiberium and its stage are what the game plays by.
+		if (cellptr.Overlay == OVERLAY_NONE || !OverlayTypes[cellptr.Overlay]->IsTiberium) {
+			return(0);
+		}
+		return(SyncParts::OreDigest::Pack((int)Which_Tiberium_Type(cellptr.Overlay), cellptr.OverlayData));
+	});
+}
+
+
+/// <summary>
+/// Forgets the map's Tiberium digest so the next frame computes all of it; called when a match or a load starts.
+/// </summary>
+void Queue_Reset_Sync_Parts(void)
+{
+	OreMap.Reset();
+	GameParts = SyncParts::Digests();
+	for (SyncParts::Digests & parts : PartsRing) {
+		parts = SyncParts::Digests();
+	}
+}
+
+
+/// <summary>
+/// Fetches the part digests this machine computed for a frame still held in the ring (the last 256 frames).
+/// </summary>
+bool Queue_Frame_Parts(int frame, SyncParts::Digests & out)
+{
+	if (frame < 0 || frame > Frame || Frame - frame >= (int)ARRAY_SIZE(CRC)) {
+		return(false);
+	}
+	out = PartsRing[frame & (ARRAY_SIZE(CRC) - 1)];
+	return(true);
+}
+
+
+/// <summary>
+/// Soak harness logging ([Benchmark] FrameChecksum): one SIMCRC line per simulated frame, written from the
+/// lockstep queue right after the frame's checksum is stored, so it is the very value that is exchanged and
+/// compared, taken at the same point of the frame on every machine and whether or not the window is drawn.
+/// It holds the simulation only: no image, no local state. Every line goes straight to the file.
+/// </summary>
+static void Log_Sim_Frame_Checksum(void)
+{
+	static int last_frame = -1;
+	if (!Spawner_Frame_Checksum() || Frame == last_frame) {
+		return;
+	}
+	last_frame = Frame;
+
+	unsigned sim = 0;
+	for (int index = 0; index < Logic.Count(); index++) {
+		ObjectClass const * object = Logic[index];
+		sim = sim * 31u + static_cast<unsigned>(object->PositionCoord.As_Int()) + static_cast<unsigned>(object->RTTI);
+	}
+	Random2Class generator = Scen->RandomNumber;
+	DebugString("SIMCRC frame=%u game=%08x sim=%08x objs=%d rng=%08x units=%08x credits=%08x power=%08x ore=%08x\n", static_cast<unsigned>(Frame), GameCRC, sim,
+		Logic.Count(), static_cast<unsigned>(generator()), GameParts.Value[SyncParts::UNITS], GameParts.Value[SyncParts::CREDITS],
+		GameParts.Value[SyncParts::POWER], GameParts.Value[SyncParts::ORE]);
+
+	if (Frame % 100 == 0) {
+		Net_Bundle_Log("frame");
+	}
+}
+
+
+/// <summary>
+/// Computes the checksum the lockstep queue compares between players, for diagnostics.
+/// </summary>
+/// <returns>Returns the checksum of the game as it stands; the value the queue holds for the
+/// current frame and the scenario's random number generator are left as they were.</returns>
+unsigned int Queue_Game_CRC_Snapshot(void)
+{
+	unsigned int const held = GameCRC;
+	// The parts travel with GameCRC in the next frame-sync event, so they are put back with it.
+	SyncParts::Digests const held_parts = GameParts;
+	// The checksum draws a number from the scenario generator, so a diagnostic call must put it back.
+	Random2Class const generator = Scen->RandomNumber;
+	Compute_Game_CRC();
+	Scen->RandomNumber = generator;
+	unsigned int const crc = GameCRC;
+	GameCRC = held;
+	GameParts = held_parts;
+	return(crc);
+}
+
+
+/// <summary>
+/// Describes what the game checksum is made of, for the frame-checksum log: one hash of the infantry, units and
+/// buildings (places and facings), one of the map layers, and how many objects each layer holds. Read only.
+/// </summary>
+void Queue_Game_CRC_Parts(char * out, unsigned size)
+{
+	unsigned int movers = 0;
+	for (int i = 0; i < Infantry.Count(); i++) {
+		InfantryClass const * infp = (InfantryClass const *)Infantry[i];
+		Add_CRC(&movers, (int)infp->PositionCoord.As_Int() + (int)infp->PrimaryFacing.Current().As_Dir256());
+	}
+	for (int i = 0; i < Units.Count(); i++) {
+		UnitClass const * unitp = (UnitClass const *)Units[i];
+		Add_CRC(&movers, (int)unitp->PositionCoord.As_Int() + (int)unitp->PrimaryFacing.Current().As_Dir256() + (int)unitp->SecondaryFacing.Current().As_Dir256());
+	}
+	for (int i = 0; i < Buildings.Count(); i++) {
+		BuildingClass const * bldgp = (BuildingClass const *)Buildings[i];
+		Add_CRC(&movers, (int)bldgp->PositionCoord.As_Int() + (int)bldgp->PrimaryFacing.Current().As_Dir256());
+	}
+	unsigned int layers = 0;
+	char counts[64] = "";
+	for (int i = 0; i < LAYER_COUNT; i++) {
+		for (int j = 0; j < Map.Layer[i].Count(); j++) {
+			ObjectClass const * objp = Map.Layer[i][j];
+			if (objp->RTTI == RTTI_ANIM && objp->Fetch_ID() == -2) {
+				continue;
+			}
+			Add_CRC(&layers, (int)objp->PositionCoord.As_Int() + (int)objp->RTTI);
+		}
+		size_t const used = strlen(counts);
+		snprintf(counts + used, sizeof(counts) - used, "%s%d", i == 0 ? "" : "/", Map.Layer[i].Count());
+	}
+	snprintf(out, size, "movers=%08x layers=%08x lc=%s", movers, layers, counts);
+}
 
 
 /***************************************************************************

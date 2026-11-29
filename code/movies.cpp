@@ -13,15 +13,19 @@
 
 #include "_map.h"
 #include "_surface.h"
+#include "captions.h"
 #include "dsaudio.h"
 #include "dsurface.h"
+#include "hud.h"
 #include "movieskip.h"
+#include "moviestill.h"
 #include "surface.h"
 #include "theme.h"
 #include "vqa.h"
 #include "vqoption.h"
 #include "win.h"
 #include "video.h"
+#include "vidscale.h"
 
 
 DynamicVectorClass<char const *> Movies;
@@ -74,18 +78,26 @@ bool Movie_Unlock_Surface(void)
 /// </summary>
 void Movie_Blit_To_Screen(void)
 {
+	Movie_Parity_Frame_Done(*CurrentVQ->DrawSurface, CurrentVQ->InitialRect);
+
+	Movie_Still_Frame(*CurrentVQ->DrawSurface, CurrentVQ->InitialRect);
+
 	if (!Get_Option(OPTION_NO_BUFFER)) {
 		Rect area;
 		area.Set(CurrentVQ->StretchRect.X, CurrentVQ->StretchRect.Y,
 			CurrentVQ->StretchRect.Width, CurrentVQ->StretchRect.Height);
 
-		VisibleSurface->Blit_From(
+		Video_Scale_Smooth(
+			*VisibleSurface,
 			area,
 			*CurrentVQ->DrawSurface,
 			CurrentVQ->InitialRect
 		);
 
 		MovieSkip::Draw_Overlay(*VisibleSurface, area);
+		if (CurrentVQ->VQA != NULL) {
+			Caption_Movie_Draw(*VisibleSurface, area, *CurrentVQ->VQA);
+		}
 		Video_Present_If_Dirty();
 	}
 }
@@ -340,6 +352,21 @@ void Movie_Resume(VQHandle * handle)
 void Movie_Queue_Ingame(VQHandle * handle)
 {
 	if (handle != NULL && handle->VQA != NULL) {
+
+		/*
+		**	With the v2 HUD the movie is not shown in the radar at all: it is decoded
+		**	off screen and shown in the HUD's transmission window.
+		*/
+		if (Hud_Active()) {
+			if (Hud_Transmission_Attach(handle)) {
+				IngameVQ.Add(handle);
+			} else {
+				Movie_Destroy(handle);
+				delete handle;
+			}
+			return;
+		}
+
 		handle->InitialRect.X = Map.RadX + Map.RadOffX;
 		handle->InitialRect.Y = Map.RadY + Map.RadOffY;
 		handle->StretchRect = handle->InitialRect;

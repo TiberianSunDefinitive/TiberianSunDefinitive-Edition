@@ -136,6 +136,10 @@ class ParticleClass : public ObjectClass
 		 */
 		bool IsToDie;
 
+		// HeapID of the house credited with a gas particle's kills (the one whose weapon released
+		// it); -1 for none.
+		int CreditHouse;
+
 	private:
 		/*
 		 * These are the X and Y offsets, expressed in leptons, that the prevailing wind

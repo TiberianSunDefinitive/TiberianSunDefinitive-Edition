@@ -36,6 +36,17 @@ class AutosaveClass
 		int Campaign_Slot(void) const {return(CampaignSlot);}
 		int Skirmish_Slot(void) const {return(SkirmishSlot);}
 
+		// Single-player saves count real time. The interval is the one in frames read at the nominal
+		// game speed of FRAMES_PER_MINUTE, converted to milliseconds, so it does not follow the game speed.
+		static constexpr int FRAMES_PER_MINUTE = 900;
+		static constexpr unsigned long long MAX_STEP_MS = 2000;
+		long long Interval_Ms(void) const {return((long long)IntervalFrames * 60000 / FRAMES_PER_MINUTE);}
+
+		// Called once per simulated frame with a monotonic millisecond clock. A step longer than
+		// MAX_STEP_MS, such as a pause or a menu, counts as that long and no more.
+		void Tick_Real(unsigned long long now_ms);
+		bool Is_Real_Due(void) const;
+
 		// Any completed save schedules from the frame it was written on, and drops an armed request.
 		void Schedule(int frame);
 		bool Is_Due(int frame) const;
@@ -53,6 +64,9 @@ class AutosaveClass
 
 		int IntervalFrames = 0;
 		int NextFrame = -1;
+		unsigned long long RealElapsedMs = 0;
+		unsigned long long LastRealMs = 0;
+		bool HasLastReal = false;
 		bool IsArmed = false;
 		int CampaignSlot = 0;
 		int SkirmishSlot = 0;

@@ -214,6 +214,7 @@ class CCINIClass : public INIClass
 		bool Put_VocType_List(char const * section, char const * entry, TypeList<int> value);
 
 		int Get_Unique_ID(void) const;
+		int Get_Fresh_Unique_ID(void) const;
 
 	private:
 		int Load_Verified(Straw & file, bool withdigest, bool loadcomments, char const * source);

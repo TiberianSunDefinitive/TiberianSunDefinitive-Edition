@@ -62,6 +62,11 @@ values:
   - { constant: ACTION_DROP_POD, value: 50, input: "DropPod", meaning: "Target a drop-pod delivery." }
   - { constant: ACTION_RALLY_TO_POINT, value: 51, input: "Rally To Point", meaning: "Set a rally point." }
   - { constant: ACTION_ATTACK_SUPPORT, value: 52, input: "Attack Support", meaning: "Put a healer on Guard Area and any other unarmed object on Guard." }
+  - { constant: ACTION_SUPPORT_DROP, value: 53, input: "SupportDrop", meaning: "Target a support power that lands a transport's troops at the cell." }
+  - { constant: ACTION_AIR_RAID, value: 54, input: "AirRaid", meaning: "Target a support power whose aircraft strike the structure at the cell." }
+  - { constant: ACTION_RADAR_SCAN, value: 55, input: "RadarScan", meaning: "Target a support power that reveals the area around the cell." }
+  - { constant: ACTION_SEED_TIBERIUM, value: 56, input: "SeedTiberium", meaning: "Target a support power that plants Tiberium at the cell." }
+  - { constant: ACTION_SUPPORT_NO, value: 57, input: "SupportNo", meaning: "Indicate that a support power is aimed where it cannot be used." }
 ---
 
 These are the actions the engine picks between as the cursor crosses the map — what the mouse shape offers and what a left click will then do. They are not the trigger actions a map fires from its tags, which are a separate list.

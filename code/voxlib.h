@@ -131,6 +131,7 @@ class VoxelLibrary
 };
 
 void Precalculate_Normal_Lookup(Vector3 const & light, int normal_type);
+void Precalculate_Normal_Lookup(Vector3 const & light, Vector3 const & up, int normal_type);
 void Precalculate_Normal_Lookup(Vector3 const & light, Vector3 const & viewer, float specular_strength, int normal_type);
 int Find_Closest_Normal(Vector3 const & surface_normal, int normal_type);
 void Init_Normal_Lookup(void);

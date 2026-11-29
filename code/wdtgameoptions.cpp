@@ -35,6 +35,9 @@ GameOption::~GameOption(void)
 /// <returns>bool; Is this option left to the player's discretion?</returns>
 bool GameOption::Is_User_Modifiable(const WDTTerritory * territory)
 {
+	if (territory == NULL) {
+		return(false);
+	}
 	return((territory->UserModBooleans & Bitmask) != 0);
 }
 
@@ -63,6 +66,9 @@ void WDT_Game_Option_Append_Comma(char *str, int len)
 /// <param name="len">The maximum number of characters that may be appended.</param>
 void RangedGameOption::Get_String(const WDTTerritory * territory, char * str, int len)
 {
+	if (territory == NULL || str == NULL || len <= 0) {
+		return;
+	}
 	int stringid = Get_In_Range_Of(territory);
 	WDT_Game_Option_Append_Comma(str, len);
 	strncat(str, Fetch_String(StringID + stringid), len);
@@ -102,6 +108,9 @@ int RangedGameOption::In_Range_Of(unsigned int value)
 /// <returns>Returns with the display priority this option has earned.</returns>
 int RangedGameOption::Get_Display_Priority(const WDTTerritory * territory)
 {
+	if (territory == NULL) {
+		return(WDT_GAME_OPT_USER_MOD);
+	}
 	if (Is_User_Modifiable(territory) || Get_In_Range_Of(territory) == WDT_GAME_OPT_RANGE_MIDDLE) {
 		return(WDT_GAME_OPT_USER_MOD);
 	}
@@ -117,6 +126,9 @@ int RangedGameOption::Get_Display_Priority(const WDTTerritory * territory)
 /// <returns>Returns with the display priority this option has earned.</returns>
 int FlagGameOption::Get_Display_Priority(const WDTTerritory * territory)
 {
+	if (territory == NULL) {
+		return(WDT_GAME_OPT_USER_MOD);
+	}
 	if (Is_User_Modifiable(territory)) {
 		return(WDT_GAME_OPT_USER_MOD);
 	}
@@ -135,6 +147,9 @@ int FlagGameOption::Get_Display_Priority(const WDTTerritory * territory)
 /// <param name="len">The maximum number of characters that may be appended.</param>
 void FlagGameOption::Get_String(const WDTTerritory * territory, char * str, int len)
 {
+	if (territory == NULL || str == NULL || len <= 0) {
+		return;
+	}
 	int stringid = (territory->Booleans & Bitmask) ? OnString : OffString;
 	if (stringid != TXT_NONE) {
 		WDT_Game_Option_Append_Comma(str, len);
@@ -190,10 +205,15 @@ int MapSizeGameOption::Get_Display_Priority(const WDTTerritory * territory)
 		{ WDT_GAME_OPT_PRIORITY, WDT_GAME_OPT_PRIORITY,	 WDT_GAME_OPT_PRIORITY,	 WDT_GAME_OPT_PRIORITY }
 	};
 
-	if (Is_User_Modifiable(territory)) {
+	if (territory == NULL || Is_User_Modifiable(territory)) {
 		return(WDT_GAME_OPT_USER_MOD);
 	}
-	return(_table[territory->Width][territory->Height]);
+	int width = territory->Width;
+	int height = territory->Height;
+	if (width > 3 || height > 3) {
+		return(WDT_GAME_OPT_USER_MOD);
+	}
+	return(_table[width][height]);
 }
 
 
@@ -206,6 +226,10 @@ int MapSizeGameOption::Get_Display_Priority(const WDTTerritory * territory)
 /// <param name="len">The maximum number of characters that may be appended.</param>
 void MapSizeGameOption::Get_String(const WDTTerritory * territory, char * str, int len)
 {
+	if (territory == NULL || str == NULL || len <= 0) {
+		return;
+	}
+
 	static int _table[4][4] = {
 		/// "Tiny Map" "Small Map" "Narrow Map" "Tall & Narrow Map"
 		{ TXT_WDT_MAP_TINY,	TXT_WDT_MAP_SMALL,	TXT_WDT_MAP_NARROW,	TXT_WDT_MAP_TALL_NARROW },
@@ -217,7 +241,12 @@ void MapSizeGameOption::Get_String(const WDTTerritory * territory, char * str, i
 		{ TXT_WDT_MAP_SHORT_WIDE,	TXT_WDT_MAP_SHORT,	TXT_WDT_MAP_LARGE,	TXT_WDT_MAP_HUGE }
 	};
 
-	int stringid = _table[territory->Width][territory->Height];
+	int width = territory->Width;
+	int height = territory->Height;
+	if (width > 3 || height > 3) {
+		return;
+	}
+	int stringid = _table[width][height];
 	if (stringid != TXT_NONE) {
 		WDT_Game_Option_Append_Comma(str, len);
 		strncat(str, Fetch_String(stringid), len);

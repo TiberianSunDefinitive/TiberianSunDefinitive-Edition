@@ -46,6 +46,7 @@
 #include "always.h"
 
 #include "saveload.h"
+#include "savestamps.h"
 
 #include "_logic.h"
 #include "_map.h"
@@ -56,7 +57,13 @@
 #include "_vanim.h"
 #include "_warhead.h"
 #include "_weapon.h"
+#include "achievements.h"
 #include "aircraft.h"
+#include "beacon.h"
+#include "buildplan.h"
+#include "paveplan.h"
+#include "wallrise.h"
+#include "cmdstats.h"
 #include "airctype.h"
 #include "aitrig.h"
 #include "alphashp.h"
@@ -67,6 +74,7 @@
 #include "builtype.h"
 #include "bullet.h"
 #include "bullettype.h"
+#include "cheats.h"
 #include "data.h"
 #include "dbgprint.h"
 #include "empulse.h"
@@ -77,6 +85,7 @@
 #include "globals.h"
 #include "goptions.h"
 #include "houstype.h"
+#include "hud.h"
 #include "ilinkstm.h"
 #include "infantry.h"
 #include "infatype.h"
@@ -93,11 +102,13 @@
 #include "partsys.h"
 #include "psystype.h"
 #include "ptype.h"
+#include "renderinterp.h"
 #include "revent.h"
 #include "rules.h"
 #include "savemgr.h"
 #include "savestream.h"
 #include "savever.h"
+#include "savethumb.h"
 #include "scenario.h"
 #include "script.h"
 #include "session.h"
@@ -135,9 +146,14 @@
 #include "wave.h"
 #include "waypoint.h"
 #include "weapon.h"
+#include "worlddom.h"
 
 #include "objheaps.hh"
+#include "syncprint.h"
 
+#include "gamemode.h"
+
+#include <algorithm>
 #include <string>
 
 //#define	SAVE_BLOCK_SIZE	512
@@ -147,7 +163,408 @@
 /*
 ********************************** Defines **********************************
 */
-unsigned int ExpectedGameVersion = LoadOptionsClass::GAMEVER_OPENTS;
+/*
+ * Saves record the match's ruleset and game mode from this stamp on. It runs ahead of the
+ * project version until a release reaches it, so it is the lowest stamp a save is written with.
+ */
+static unsigned int const SaveFormat_Rulesets = 0x000201;
+
+/*
+ * Saves also carry what a game mode keeps during a match (King of the Hill hold times).
+ */
+static unsigned int const SaveFormat_ModeState = 0x000202;
+
+/*
+ * Saves also carry when each Sole Survivor player respawns.
+ */
+static unsigned int const SaveFormat_Respawn = 0x000203;
+
+/*
+ * Saves also carry the game modes' real-time clock (truce and King of the Hill timing), and
+ * hold times in milliseconds rather than game frames.
+ */
+static unsigned int const SaveFormat_ModeClock = 0x000204;
+
+/*
+ * Saves also carry how long each aircraft has been unable to fire on its target.
+ */
+static unsigned int const SaveFormat_AircraftGiveUp = 0x000205;
+
+/*
+ * Saves also carry the match's AllowMCV and AllowSuperweapons rules.
+ */
+static unsigned int const SaveFormat_MatchBuildRules = 0x000206;
+
+/*
+ * Saves also carry each unit's King of the Hill post.
+ */
+static unsigned int const SaveFormat_HillHold = 0x000207;
+
+/*
+ * Saves also carry the weapon each aircraft attacks with on its current pass.
+ */
+static unsigned int const SaveFormat_AircraftWeapon = 0x000208;
+
+/*
+ * Saves also carry each aircraft type's FireWhileMoving flag.
+ */
+static unsigned int const SaveFormat_AircraftFireMove = 0x000209;
+
+/*
+ * Saves also carry the rules' AircraftGiveUpFrames and AircraftFireWhileMoving. Only the
+ * Definitive rules set them, so a load must not keep what the last match left behind.
+ */
+static unsigned int const SaveFormat_AircraftRules = 0x00020A;
+
+/*
+ * Saves also carry the match's Weather option and, after the session options, which World
+ * Domination territory a tour battle is fought over.
+ */
+static unsigned int const SaveFormat_TourBattle = 0x00020B;
+
+/*
+ * Saves also carry the Orbital Drop match state: drop zones, each house's wave clock and
+ * landing zone (GameModes::Serialize).
+ */
+static unsigned int const SaveFormat_DropshipMode = 0x00020C;
+
+/*
+ * Warhead types also carry TiberiumFriendlyHeal. Only the Definitive rules set it, so an older
+ * save takes it from the ruleset the save was played on.
+ */
+static unsigned int const SaveFormat_TiberiumHeal = 0x00020D;
+
+/*
+ * Saves also carry the spy infiltration rules (SpyEffects and its values) and each house's
+ * radar and power blackout end frames.
+ */
+static unsigned int const SaveFormat_SpyEffects = 0x00020E;
+
+/*
+ * Vehicle types also carry the terrain levelling keys (LevelsTerrain, LevelRate, LevelAnim).
+ */
+static unsigned int const SaveFormat_TerrainLeveler = 0x00020F;
+
+/*
+ * Saves also carry the rules' ApproachGiveUpFrames and each unit's abandon-chase state (the
+ * target it is closing on, since when no firing spot is reachable, and the target it gave up).
+ */
+static unsigned int const SaveFormat_ApproachGiveUp = 0x000210;
+
+/*
+ * Saves also carry each unit's last attack order frame and a healer's escort state (the group's
+ * order frame and the post it holds behind the group).
+ */
+static unsigned int const SaveFormat_HealerEscort = 0x000211;
+
+/*
+ * Vehicle types also carry LevelCharges and LevelCooldown, and each vehicle its levelling jobs
+ * spent, its cooldown and its spent-fade frame.
+ */
+static unsigned int const SaveFormat_LevelerLimits = 0x000212;
+
+/*
+ * Building types also carry TechBuilding. An older save takes it from the rules it was played on.
+ */
+static unsigned int const SaveFormat_TechBuilding = 0x000213;
+
+/*
+ * Building types also carry GrantsVeterancy and the rules GrantedVeterancyCap. An older save takes
+ * them from the rules it was played on.
+ */
+static unsigned int const SaveFormat_GrantedVeterancy = 0x000214;
+
+/*
+ * Orbital Drop keeps each house's bought dropship cargo, its last manifests, its hold, standard
+ * wave and launch flags, and the pre-match bay's state. An older save loads with empty bays.
+ */
+static unsigned int const SaveFormat_DropBay = 0x000215;
+
+/*
+ * Building types also carry Indestructible. An older save takes it from the rules it was played on.
+ */
+static unsigned int const SaveFormat_Indestructible = 0x000216;
+
+/*
+ * Building types also carry the ProximityMine keys. An older save takes them from the rules it was
+ * played on.
+ */
+static unsigned int const SaveFormat_ProximityMine = 0x000217;
+
+/*
+ * Moving units also carry their reverse order (FootClass::ReverseCell, IsReverseDriving) and unit
+ * types Reverse=. An older save loads with no unit reversing and every type allowed to.
+ */
+static unsigned int const SaveFormat_ReverseMove = 0x000218;
+
+/*
+ * Houses also carry their Threat Rating Node state (built, lost, host) and building types
+ * ThreatNode=. An older save loads with no node built and no type a node.
+ */
+static unsigned int const SaveFormat_ThreatNode = 0x000219;
+
+/*
+ * Warhead types also carry DamageScale and DamageSplit. An older save loads with both at one.
+ */
+static unsigned int const SaveFormat_DamageSplit = 0x00021A;
+
+/*
+ * Super weapon types also carry the support power keys (Cost=, SupportPower=, payload and reveal
+ * keys) and the session the Support Powers rule. An older save takes the keys from the rules it was
+ * played on and loads with the rule on.
+ */
+static unsigned int const SaveFormat_SupportPowers = 0x00021B;
+
+/*
+ * Infantry also carry the Prone order's hold (InfantryClass::IsHoldingProne). An older save loads
+ * with no infantry holding.
+ */
+static unsigned int const SaveFormat_ProneStance = 0x00021C;
+
+/*
+ * The modes' state also carries the Disc Arena match: each house's score, drops sent, next drop
+ * and whether it is out, the end frame, sudden death and the winner. An older save loads with it
+ * cleared. Projectiles also carry the house that fired them (BulletClass::PaybackHouse); an older
+ * save loads with none.
+ */
+static unsigned int const SaveFormat_DiscArena = 0x00021D;
+
+/*
+ * The modes' state also carries the match time limit: the limit, the end time, sudden death and
+ * the winner. An older save loads with no limit.
+ */
+static unsigned int const SaveFormat_TimeLimit = 0x00021E;
+
+/*
+ * The crate tables also carry the Sole Survivor super weapon crates (IonCannon, MultiMissile,
+ * ChemMissile). An older save loads its tables without them, with those three crates off.
+ */
+static unsigned int const SaveFormat_SurvivorSupers = 0x00021F;
+
+/*
+ * Gas particles carry the house credited with their kills (ParticleClass::CreditHouse); an older
+ * save loads with none.
+ */
+static unsigned int const SaveFormat_KillCredit = 0x000220;
+
+/*
+ * The modes' state also carries the Horde Defence match (horde.cpp): the horde's house, the phase
+ * and level, the level's queue, entry cells and counts. An older save loads with none.
+ */
+static unsigned int const SaveFormat_HordeDefence = 0x000221;
+
+/*
+ * The Horde Defence state also carries the level each player reached when it went out
+ * (horde.cpp); an older save loads with every player still in.
+ */
+static unsigned int const SaveFormat_HordeRecord = 0x000222;
+
+/*
+ * The Horde Defence state also carries the horde director: each player's access class, its air
+ * share still to come by ship and by flyer, its next drop time and landing cell, and the soldiers
+ * airlifted this level (horde.cpp); an older save loads with every base reached on foot.
+ */
+static unsigned int const SaveFormat_HordeDirector = 0x000223;
+
+/*
+ * Infantry types also carry Commandeer=, vehicle types Commandeerable=, and vehicles the house
+ * a soldier took them from (UnitClass::CommandeeredFrom). An older save loads with none of them.
+ */
+static unsigned int const SaveFormat_Commandeer = 0x000224;
+
+/*
+ * Support power types also carry LaunchSound=, ArriveSound=, EffectSound= and AreaRadius=. An
+ * older save loads with no sounds and each kind's default area.
+ */
+static unsigned int const SaveFormat_SupportSounds = 0x000225;
+
+/*
+ * Unit types also carry TurretArc=. An older save loads with a full circle for every turret.
+ */
+static unsigned int const SaveFormat_TurretArc = 0x000226;
+
+/*
+ * Horde Defence also keeps the lobby's setup (level cap or Endless, co-op or Versus), the vote to
+ * raise the difficulty, its vehicles and its air raids (horde.cpp). An older save plays the cap
+ * HORDE.INI gives, co-op, with none of them.
+ */
+static unsigned int const SaveFormat_HordeSetup = 0x000227;
+
+/*
+ * The weather options also carry the light model and the clock start the map's lighting chose
+ * (ion.cpp, the hour table under the Definitive rules). An older save keeps the older day curve on
+ * top of the map's own lighting.
+ */
+static unsigned int const SaveFormat_Daylight = 0x000228;
+
+/*
+ * Houses also carry their build queues (the selected queue of each kind and the factories of the
+ * others) and the session the Multiple build queues rule. An older save loads with one queue per
+ * kind and the rule off.
+ */
+static unsigned int const SaveFormat_BuildQueues = 0x000229;
+
+/*
+ * The miscellaneous values also carry the queued wall plans, each house's next wall frame and the
+ * placements waiting for units to move off (buildplan.cpp). An older save loads with none.
+ */
+static unsigned int const SaveFormat_BuildPlans = 0x00022A;
+
+/*
+ * Buildings also carry whether a spy has hijacked their Ion Cannon (BuildingClass::IsIonHijacked), and
+ * the miscellaneous values each house's command counts (cmdstats.h). An older save loads with no
+ * hijack and no commands counted.
+ */
+static unsigned int const SaveFormat_CommandCounts = 0x00022B;
+
+/*
+ * Support power types also carry their levels (UpgradeScore=, UpgradeStrength=, UpgradeArea=). An
+ * older save loads with one level for every power.
+ */
+static unsigned int const SaveFormat_PowerUpgrades = 0x00022C;
+
+/*
+ * Moving units also carry the post a defence response returns to (FootClass::DefencePost), and
+ * infantry the destination kept while they stop on a move order for one shot (InfantryClass::
+ * MoveFireCell, MoveFireFrame, IsMoveFireShot). An older save loads with neither.
+ */
+static unsigned int const SaveFormat_DefenceResponse = 0x00022D;
+
+/*
+ * The modes' state also carries Musical Chairs (musicalchairs.cpp: the swap schedule, its random
+ * stream and who took whose holdings). An older save loads with the mode not started.
+ */
+static unsigned int const SaveFormat_MusicalChairs = 0x00022E;
+
+/*
+ * Warhead types also carry GarrisonDamage. Only the Definitive rules set it, so an older save
+ * takes it from the ruleset the save was played on.
+ */
+static unsigned int const SaveFormat_GarrisonDamage = 0x00022F;
+
+/*
+ * The modes' state also carries Tacitus Fragments (tacitus.cpp: the fragments, their carriers and
+ * stores, raids and the decoding countdown). An older save loads with the mode not started.
+ */
+static unsigned int const SaveFormat_TacitusFragments = 0x000230;
+
+/*
+ * Hover locomotors also carry CombatHoldUntil (hover.h: a RestsOnGround unit stays up through
+ * combat). An older save loads with no hold running.
+ */
+static unsigned int const SaveFormat_HoverCombatHold = 0x000231;
+
+/*
+ * Building types also carry the pavement levelling keys (PaveLevels, PaveLevelReach,
+ * PaveLevelCost, PaveMaxSpan, PaveSlopeSpan; paveplan.h), and the excavator's vehicle and
+ * vehicle type fields are no longer written. An older save loads with PaveLevels off and its
+ * excavator fields read and dropped.
+ */
+static unsigned int const SaveFormat_PaveLevel = 0x000232;
+
+/*
+ * Unit types also carry BarrelOffset= (unittype.h). An older save loads with none, so a barrel
+ * that needs one is drawn at its file position for the rest of that match.
+ */
+static unsigned int const SaveFormat_BarrelOffset = 0x000233;
+
+/*
+ * Swizzle identities, each record's own and every saved pointer, are eight bytes on both builds
+ * (SaveStreamClass::Serialize_Identity). An older save carries the four bytes the 32-bit game
+ * wrote and loads them zero-extended; a 32-bit build refuses a save whose identities need more.
+ */
+static unsigned int const SaveFormat_WideIdentity = 0x000234;
+
+/*
+ * Warhead, weapon, techno type, aircraft type and animation type objects also carry the Vinifera
+ * parity keys (damage modifiers and MinDamage=, OmniFire=, CanRetaliate=, CurleyShuffle=, StopSound=
+ * and their siblings). An older save loads every key at its original-game default.
+ */
+static unsigned int const SaveFormat_ViniferaParity1 = 0x000235;
+
+/*
+ * Zone and subzone ids are 32 bits wide. The cell zone records and the movement zone layers a
+ * save carries are written with 32-bit ids, and an older save holds 16-bit ones that are widened
+ * as they are read (MouseClass::Load).
+ */
+static unsigned int const SaveFormat_WideZones = 0x000236;
+
+/*
+ * Techno types carry ImmuneToEMP= as unset, yes or no (empimmunity.h). An older save holds a plain
+ * flag: yes loads as yes and no as unset, which follows IsCoreDefender as that save always did.
+ */
+static unsigned int const SaveFormat_ImmunityTristate = 0x000237;
+
+/*
+ * A factory building keeps a build queue number for its whole life and a house holds up to 24
+ * queues per kind (buildqueue.h). An older save has four queues per kind and no numbers; the
+ * numbers are bound again by the old positional rule when it loads.
+ */
+static unsigned int const SaveFormat_BuildQueueNumbers = 0x000238;
+
+/*
+ * A unit carries its stance (stance.h). An older save loads with every unit on guard.
+ */
+static unsigned int const SaveFormat_UnitStances = 0x000239;
+
+/*
+ * A vehicle carries the rearm timer of its tertiary weapon (techno.h). An older save loads with the timer
+ * at zero.
+ */
+static unsigned int const SaveFormat_TertiaryWeapon = 0x00023A;
+
+/*
+ * Sole Survivor's shrinking zone keeps its state (zonemode.h) and the lobby option is saved with the session. An older save
+ * loads with the zone off.
+ */
+static unsigned int const SaveFormat_ShrinkingZone = 0x00023B;
+
+/*
+ * The match option "Friendly fire" is saved with the session. An older save loads with it on.
+ */
+static unsigned int const SaveFormat_FriendlyFire = 0x00023C;
+
+static_assert(SaveFormat_FriendlyFire == SaveStamps::Newest && SaveFormat_FriendlyFire == SaveStamps::Friendly_Fire, "the newest stamp constant and savestamps.h must agree");
+static_assert(SaveFormat_ShrinkingZone == SaveStamps::Shrinking_Zone, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_ShrinkingZone + 1 == SaveFormat_FriendlyFire, "stamps are consecutive");
+static_assert(SaveFormat_TertiaryWeapon == SaveStamps::Tertiary_Weapon, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_TertiaryWeapon + 1 == SaveFormat_ShrinkingZone, "stamps are consecutive");
+static_assert(SaveFormat_UnitStances == SaveStamps::Unit_Stances, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_UnitStances + 1 == SaveFormat_TertiaryWeapon, "stamps are consecutive");
+static_assert(SaveFormat_BuildQueueNumbers == SaveStamps::Build_Queue_Numbers, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_BuildQueueNumbers + 1 == SaveFormat_UnitStances, "stamps are consecutive");
+static_assert(SaveFormat_WideZones == SaveStamps::Wide_Zones, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_ImmunityTristate == SaveStamps::Immunity_Tristate, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_WideZones + 1 == SaveFormat_ImmunityTristate, "stamps are consecutive");
+static_assert(SaveFormat_ImmunityTristate + 1 == SaveFormat_BuildQueueNumbers, "stamps are consecutive");
+static_assert(SaveFormat_ViniferaParity1 + 1 == SaveFormat_WideZones, "stamps are consecutive");
+static_assert(SaveFormat_Rulesets == SaveStamps::Run_First, "savestamps.h starts the consecutive run at the ruleset stamp");
+
+/*
+ * The stamp new saves are written with. It is the newest save format stamp and nothing else: the
+ * release number is date based and has no say in it.
+ */
+unsigned int ExpectedGameVersion = SaveStamps::Newest;
+
+/*
+ * OpenTS 0.1.0 packed stamp. 0.2.0 reads those saves by skipping members added after 0.1.0.
+ */
+static unsigned int const CompatibleSaveVersion_0_1_0 = SaveStamps::First_Release;
+
+/*
+ * OpenTS 0.2.0 saves, written before the ruleset and mode were recorded. They load as the
+ * standard game on the Definitive rules.
+ */
+static unsigned int const CompatibleSaveVersion_0_2_0 = SaveStamps::Second_Release;
+
+
+/// <summary>
+/// Reports whether a save stamp is one this build will list and try to load.
+/// </summary>
+bool Is_Compatible_Save_Version(unsigned int version)
+{
+	return(version == ExpectedGameVersion || SaveStamps::Is_Known(version));
+}
 
 _COM_SMARTPTR_TYPEDEF(ILinkStream, __uuidof(ILinkStream));
 
@@ -279,6 +696,21 @@ void Print_Heap_CRCs(FILE * fp)
 	OBJECT_HEAP_LIST_INSTANCES(HEAP_ROWS)
 
 #undef HEAP_ROWS
+}
+
+/// <summary>
+/// Adds one checksum per object heap to a fingerprint. Reads the objects and nothing else, so it
+/// leaves the simulation, and the scenario generator in particular, as it found them.
+/// </summary>
+void Add_Heap_Fingerprints(SyncFingerprint & print)
+{
+	int i;
+
+#define HEAP_FINGERPRINT(VECTOR) 	{ 		CRCEngine heap_crc; 		for (i = 0; i < VECTOR.Count(); i++) { 			VECTOR[i]->Compute_CRC(heap_crc); 		} 		print.Add_Heap(#VECTOR, VECTOR.Count(), heap_crc()); 	}
+
+	OBJECT_HEAP_LIST(HEAP_FINGERPRINT)
+
+#undef HEAP_FINGERPRINT
 }
 
 /***********************************************************************************************
@@ -621,6 +1053,12 @@ static bool Put_All(IStream *stream, int save_net)
 			DebugString("\t***** FAILED!\n");
 			return(false);
 		}
+		SaveStreamClass tour(stream, SaveStreamClass::MODE_SAVE);
+		WDT_Serialize_Battle(tour);
+		if (tour.Was_Error()) {
+			DebugString("\t***** FAILED!\n");
+			return(false);
+		}
 	}
 
 	return(true);
@@ -651,12 +1089,12 @@ static bool Get_All(IStream *stream, bool save_net)
 	}
 
 	Rect temp = VisibleRect;
-	temp.X = ((Options.IsSidebarOnRight || Debug_Map) ? 0 : SidebarClass::SIDE_WIDTH);
-	temp.Y = 16;
-	temp.Width -= SidebarClass::SIDE_WIDTH;
-	temp.Height -= 16;
+	temp.X = ((Options.IsSidebarOnRight || Debug_Map) ? 0 : Hud_Side_Width());
+	temp.Y = Hud_Top_Height();
+	temp.Width -= Hud_Side_Width();
+	temp.Height -= Hud_Top_Height() + Hud_Bottom_Height();
 
-	Allocate_Surfaces(VisibleRect, Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, SidebarClass::SIDE_WIDTH, VisibleRect.Height));
+	Allocate_Surfaces(VisibleRect, Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, temp.Width, VisibleRect.Height), Rect(0, 0, Hud_Side_Width(), VisibleRect.Height));
 
 	Map.Set_View_Dimensions(temp);
 
@@ -673,29 +1111,36 @@ static bool Get_All(IStream *stream, bool save_net)
 		}
 	}
 
-	Rule->Load(stream);
-
+	if (!Rule->Load(stream)) {
+		DebugString("Get_All: Rules load failed\n");
+		return(false);
+	}
 	if (Scen->SpeechSide != SIDE_NONE) {
 		if (!Prep_Speech_For_Side(Scen->SpeechSide)) {
+			DebugString("Get_All: Prep_Speech failed\n");
 			return(false);
 		}
 	} else {
 		if (!Prep_Speech_For_Side(Scen->IsGDI ? SIDE_GDI : SIDE_NOD)) {
+			DebugString("Get_All: Prep_Speech failed\n");
 			return(false);
 		}
 	}
 
 	if (FAILED(Load_Vector(stream))) {	/// AnimTypes
+		DebugString("Get_All: AnimTypes load failed\n");
 		return(false);
 	}
 
 	Map.Load(stream);
 
 	if (FAILED(Load_Vector(stream))) {	/// Tubes
+		DebugString("Get_All: Tubes load failed\n");
 		return(false);
 	}
 
 	if (FAILED(Load_Misc_Values(stream))) {
+		DebugString("Get_All: Misc values load failed\n");
 		return(false);
 	}
 
@@ -865,7 +1310,17 @@ static bool Get_All(IStream *stream, bool save_net)
 		return(false);
 	}
 
-	if (Session.Type != GAME_NORMAL) {
+	/*
+	 * 0.1.0 wrote session options only for skirmish. 0.2.0 writes them for every non-campaign
+	 * game, so the load mirrors the stamp.
+	 */
+	bool load_session_options = false;
+	if (LoadedSaveVersion >= 0x000200) {
+		load_session_options = (Session.Type != GAME_NORMAL);
+	} else {
+		load_session_options = (Session.Type == GAME_SKIRMISH);
+	}
+	if (load_session_options) {
 		DebugString("Reading Session.Options\n");
 		if (!Session.Options.Load(stream)) {
 			DebugString("\t***** FAILED!\n");
@@ -873,7 +1328,260 @@ static bool Get_All(IStream *stream, bool save_net)
 		}
 	}
 
+	// Whatever tour battle was running is replaced by the save's own, or by none.
+	if (load_session_options && LoadedSaveVersion >= SaveFormat_TourBattle) {
+		SaveStreamClass tour(stream, SaveStreamClass::MODE_LOAD);
+		tour.Set_Context("WDTBattle");
+		WDT_Serialize_Battle(tour);
+		if (tour.Was_Error()) {
+			return(false);
+		}
+	} else {
+		WDT_Forget_Battle();
+	}
+
+	// The rest of the match reads the rules the save was played on.
+	Rulesets::Activate();
+
+	// The alert list flag is display only and not saved, so it comes from the rules every time.
+	Super_Read_Alert_List_Flags(*RuleINI);
+
+	// An older save does not carry the aircraft attack rules, so it takes them from that ruleset.
+	if (LoadedSaveVersion < SaveFormat_AircraftRules) {
+		Rule->AircraftGiveUpFrames = std::max(0, RuleINI->Get_Int("General", "AircraftGiveUpFrames", 0));
+		Rule->AircraftFireWhileMoving = RuleINI->Get_Bool("General", "AircraftFireWhileMoving", false);
+	}
+	if (LoadedSaveVersion < SaveFormat_TiberiumHeal) {
+		for (int index = 0; index < Warheads.Count(); index++) {
+			Warheads[index]->Read_Tiberium_Friendly_Heal(*RuleINI);
+		}
+	}
+	if (LoadedSaveVersion < SaveFormat_GarrisonDamage) {
+		for (int index = 0; index < Warheads.Count(); index++) {
+			Warheads[index]->Read_Garrison_Damage(*RuleINI);
+		}
+	}
+	// VisceroidChance= is not saved: every load takes it from the ruleset the save was played on.
+	for (int index = 0; index < Warheads.Count(); index++) {
+		Warheads[index]->Read_Visceroid_Chance(*RuleINI);
+	}
+
+	// An older save's seeding warhead never found its Tiberium type and plants nothing, so the name is looked up again.
+	if (LoadedSaveVersion < SaveFormat_SupportSounds) {
+		for (int index = 0; index < Warheads.Count(); index++) {
+			Warheads[index]->Read_Seed_Tiberium(*RuleINI);
+		}
+	}
+	if (LoadedSaveVersion < SaveFormat_SpyEffects) {
+		Rule->SpyEffects = RuleINI->Get_Bool("General", "SpyEffects", false);
+		Rule->SpyRadarBlackout = std::max(0, RuleINI->Get_Int("General", "SpyRadarBlackout", 45 * TICKS_PER_SECOND));
+		Rule->SpyPowerBlackout = std::max(0, RuleINI->Get_Int("General", "SpyPowerBlackout", 30 * TICKS_PER_SECOND));
+		Rule->SpyMoneyStealPercent = std::clamp((int)(RuleINI->Get_Float("General", "SpyMoneyStealPercent", 0.5) * 100.0 + 0.5), 0, 100);
+		Rule->SpyMoneyStealMax = std::max(0, RuleINI->Get_Int("General", "SpyMoneyStealMax", 5000));
+	}
+	if (LoadedSaveVersion < SaveFormat_TechBuilding) {
+		CCINIClass modeini;
+		bool const overlay = GameModes::Rules_Overlay(modeini);
+		for (int index = 0; index < BuildingTypes.Count(); index++) {
+			BuildingTypeClass * btype = BuildingTypes[index];
+			btype->IsTechBuilding = RuleINI->Get_Bool(btype->Name(), "TechBuilding", false);
+			if (overlay) {
+				btype->IsTechBuilding = modeini.Get_Bool(btype->Name(), "TechBuilding", btype->IsTechBuilding);
+			}
+		}
+	}
+	if (LoadedSaveVersion < SaveFormat_Indestructible) {
+		CCINIClass modeini;
+		bool const overlay = GameModes::Rules_Overlay(modeini);
+		for (int index = 0; index < BuildingTypes.Count(); index++) {
+			BuildingTypeClass * btype = BuildingTypes[index];
+			btype->IsIndestructible = RuleINI->Get_Bool(btype->Name(), "Indestructible", false);
+			if (overlay) {
+				btype->IsIndestructible = modeini.Get_Bool(btype->Name(), "Indestructible", btype->IsIndestructible);
+				// The save's type predates the keys that keep units from firing at what they cannot hurt.
+				if (btype->IsIndestructible) {
+					btype->IsLegalTarget = modeini.Get_Bool(btype->Name(), "LegalTarget", btype->IsLegalTarget);
+					btype->IsNominal = modeini.Get_Bool(btype->Name(), "Nominal", btype->IsNominal);
+				}
+			}
+		}
+	}
+	if (LoadedSaveVersion < SaveFormat_ProximityMine) {
+		CCINIClass modeini;
+		bool const overlay = GameModes::Rules_Overlay(modeini);
+		for (int index = 0; index < BuildingTypes.Count(); index++) {
+			BuildingTypeClass * btype = BuildingTypes[index];
+			btype->IsProximityMine = false;
+			btype->ProximityMineRange = CELL_LEPTON_W + CELL_LEPTON_W / 2;
+			btype->ProximityMineEMPRadius = 2;
+			btype->ProximityMineEMPDuration = 90;
+			btype->Read_Proximity_Mine(*RuleINI);
+			if (overlay) {
+				btype->Read_Proximity_Mine(modeini);
+			}
+		}
+	}
+	// An older save's types still hold the Threat Rating Node unbuildable, so none is a node.
+	if (LoadedSaveVersion < SaveFormat_ThreatNode) {
+		for (int index = 0; index < BuildingTypes.Count(); index++) {
+			BuildingTypes[index]->IsThreatNode = false;
+		}
+	}
+	// An older save keeps the Armory it was played with (enter to promote), so nothing grants veterancy.
+	if (LoadedSaveVersion < SaveFormat_GrantedVeterancy) {
+		Rule->GrantedVeterancyCap = 2;
+		for (int index = 0; index < BuildingTypes.Count(); index++) {
+			BuildingTypes[index]->GrantsVeterancy = 0;
+		}
+	}
+	{
+		// The threat sensor keys are display settings and are not saved: take them from the rules.
+		CCINIClass modeini;
+		bool const overlay = GameModes::Rules_Overlay(modeini);
+		for (int index = 0; index < BuildingTypes.Count(); index++) {
+			BuildingTypeClass * btype = BuildingTypes[index];
+			btype->IsThreatSensor = false;
+			btype->IsThreatSensorNeedsPower = false;
+			btype->IsThreatSensorSeesCloaked = false;
+			btype->ThreatSensorRadius = 24;
+			btype->ThreatSensorApproachRange = 0;
+			btype->Read_Threat_Sensor(*RuleINI);
+			if (overlay) {
+				btype->Read_Threat_Sensor(modeini);
+			}
+		}
+	}
+	{
+		// The movement keys only the Definitive overlay sets are not saved; the ruleset the save was played on decides them.
+		CCINIClass modeini;
+		bool const overlay = GameModes::Rules_Overlay(modeini);
+		Rule->ContinuousDestinationCheck = false;
+		Rule->InstantStraightTrackStop = false;
+		Rule->PreserveGlideOnFire = false;
+		Rule->VehicleFireOnMove = false;
+		Rule->MoveDropsTarget = false;
+		Rule->PatrolGuardsOnArrival = false;
+		Rule->StickyTakesOrders = false;
+		Rule->DefenseIdleSweep = false;
+		Rule->UpgradeQueueLimit = false;
+		Rule->AircraftLookPerCell = false;
+		Rule->ReverseMove = false;
+		Rule->ReverseSpeed = 0.75;
+		Rule->ReverseFireArc = 22.5;
+		for (int pass = 0; pass < (overlay ? 2 : 1); pass++) {
+			CCINIClass const & ini = (pass == 0) ? *RuleINI : modeini;
+			Rule->ContinuousDestinationCheck = ini.Get_Bool("General", "ContinuousDestinationCheck", Rule->ContinuousDestinationCheck);
+			Rule->InstantStraightTrackStop = ini.Get_Bool("General", "InstantStraightTrackStop", Rule->InstantStraightTrackStop);
+			Rule->PreserveGlideOnFire = ini.Get_Bool("JumpjetControls", "PreserveGlideOnFire", Rule->PreserveGlideOnFire);
+			Rule->PreserveGlideOnFire = ini.Get_Bool("General", "PreserveGlideOnFire", Rule->PreserveGlideOnFire);
+			Rule->PreserveGlideOnFire = ini.Get_Bool("Hover", "PreserveGlideOnFire", Rule->PreserveGlideOnFire);
+			Rule->VehicleFireOnMove = ini.Get_Bool("General", "VehicleFireOnMove", Rule->VehicleFireOnMove);
+			Rule->MoveDropsTarget = ini.Get_Bool("General", "MoveDropsTarget", Rule->MoveDropsTarget);
+			Rule->PatrolGuardsOnArrival = ini.Get_Bool("General", "PatrolGuardsOnArrival", Rule->PatrolGuardsOnArrival);
+			Rule->StickyTakesOrders = ini.Get_Bool("General", "StickyTakesOrders", Rule->StickyTakesOrders);
+			Rule->DefenseIdleSweep = ini.Get_Bool("General", "DefenseIdleSweep", Rule->DefenseIdleSweep);
+			Rule->UpgradeQueueLimit = ini.Get_Bool("General", "UpgradeQueueLimit", Rule->UpgradeQueueLimit);
+			Rule->AircraftLookPerCell = ini.Get_Bool("General", "AircraftLookPerCell", Rule->AircraftLookPerCell);
+			Rule->ReverseMove = ini.Get_Bool("General", "ReverseMove", Rule->ReverseMove);
+			Rule->ReverseSpeed = std::clamp(ini.Get_Float("General", "ReverseSpeed", Rule->ReverseSpeed), 0.1, 1.0);
+			Rule->ReverseFireArc = std::clamp(ini.Get_Float("General", "ReverseFireArc", Rule->ReverseFireArc), 0.0, 90.0);
+		}
+	}
+	{
+		// The unit behaviour keys follow the save's ruleset too. ApproachGiveUpFrames is saved, but a
+		// save made before the original became its default carries the old value, so it is re-read.
+		CCINIClass modeini;
+		bool const overlay = GameModes::Rules_Overlay(modeini);
+		Rule->ApproachGiveUpFrames = 0;
+		Rule->EnableTriggerKeepsTimer = true;
+		Rule->AIAntiAirSecondWeapon = true;
+		Rule->ChargeThroughLowPower = true;
+		Rule->StopGuardsInPlace = true;
+		Rule->MapCratesKept = true;
+		Rule->HeldUnitTimeout = 60;
+		Rule->GuardLeash = false;
+		Rule->ApproachReplanChase = false;
+		Rule->PlayerAttackKeepsTarget = false;
+		Rule->HealerEscort = false;
+		Rule->HoverMoveWhileTurning = false;
+		Rule->JumpjetHoldsNearStructures = false;
+		Rule->HealerGuardRange = 2;
+		Rule->PathBlockageEarlyStart = false;
+		Rule->AircraftAirToAir = false;
+		Rule->StreamNeedsClearGround = false;
+		Rule->SAMTracksWhileTurning = false;
+		Rule->AnticipateGates = false;
+		Rule->NightAccuracyPenalty = 0;
+		Rule->ProneHoldDetection = 100;
+		Rule->AirToAirDamage = 100;
+		Rule->HarvesterUnloadTime = 0;
+		Rule->HarvesterQueuePenalty = 0;
+		Rule->IsHarvesterAutoSeek = false;
+		Rule->DefenceResponse = 0;
+		Rule->DefenceResponseHealth = 0.5;
+		Rule->ArtilleryDucking = 0;
+		Rule->InfantryFireOnMove = false;
+		Rule->WallsBlockSight = false;
+		Rule->SensorArrayReveal = false;
+		Rule->SensorArrayAccuracy = 0;
+		Rule->TertiaryWeapons = false;
+		for (int pass = 0; pass < (overlay ? 2 : 1); pass++) {
+			CCINIClass const & ini = (pass == 0) ? *RuleINI : modeini;
+			Rule->ApproachGiveUpFrames = std::max(0, ini.Get_Int("General", "ApproachGiveUpFrames", Rule->ApproachGiveUpFrames));
+			Rule->EnableTriggerKeepsTimer = ini.Get_Bool("General", "EnableTriggerKeepsTimer", Rule->EnableTriggerKeepsTimer);
+			Rule->AIAntiAirSecondWeapon = ini.Get_Bool("General", "AIAntiAirSecondWeapon", Rule->AIAntiAirSecondWeapon);
+			Rule->ChargeThroughLowPower = ini.Get_Bool("General", "ChargeThroughLowPower", Rule->ChargeThroughLowPower);
+			Rule->StopGuardsInPlace = ini.Get_Bool("General", "StopGuardsInPlace", Rule->StopGuardsInPlace);
+			Rule->MapCratesKept = ini.Get_Bool("General", "MapCratesKept", Rule->MapCratesKept);
+			Rule->HeldUnitTimeout = std::max(0, ini.Get_Int("General", "HeldUnitTimeout", Rule->HeldUnitTimeout));
+			Rule->GuardLeash = ini.Get_Bool("General", "GuardLeash", Rule->GuardLeash);
+			Rule->ApproachReplanChase = ini.Get_Bool("General", "ApproachReplanChase", Rule->ApproachReplanChase);
+			Rule->PlayerAttackKeepsTarget = ini.Get_Bool("General", "PlayerAttackKeepsTarget", Rule->PlayerAttackKeepsTarget);
+			Rule->HealerEscort = ini.Get_Bool("General", "HealerEscort", Rule->HealerEscort);
+			Rule->HoverMoveWhileTurning = ini.Get_Bool("General", "HoverMoveWhileTurning", Rule->HoverMoveWhileTurning);
+			Rule->JumpjetHoldsNearStructures = ini.Get_Bool("General", "JumpjetHoldsNearStructures", Rule->JumpjetHoldsNearStructures);
+			Rule->HealerGuardRange = std::clamp(ini.Get_Int("General", "HealerGuardRange", Rule->HealerGuardRange), 0, 32);
+			Rule->PathBlockageEarlyStart = ini.Get_Bool("General", "PathBlockageEarlyStart", Rule->PathBlockageEarlyStart);
+			Rule->AircraftAirToAir = ini.Get_Bool("General", "AircraftAirToAir", Rule->AircraftAirToAir);
+			Rule->StreamNeedsClearGround = ini.Get_Bool("General", "StreamNeedsClearGround", Rule->StreamNeedsClearGround);
+			Rule->SAMTracksWhileTurning = ini.Get_Bool("General", "SAMTracksWhileTurning", Rule->SAMTracksWhileTurning);
+			Rule->AnticipateGates = ini.Get_Bool("General", "AnticipateGates", Rule->AnticipateGates);
+			Rule->NightAccuracyPenalty = std::clamp(ini.Get_Int("General", "NightAccuracyPenalty", Rule->NightAccuracyPenalty), 0, 400);
+			Rule->ProneHoldDetection = std::clamp((int)(ini.Get_Float("General", "ProneHoldDetection", Rule->ProneHoldDetection / 100.0) * 100.0 + 0.5), 0, 100);
+			Rule->AirToAirDamage = std::clamp(ini.Get_Int("CombatDamage", "AirToAirDamage", Rule->AirToAirDamage), 0, 200);
+			Rule->HarvesterUnloadTime = std::max(0, ini.Get_Int("General", "HarvesterUnloadTime", Rule->HarvesterUnloadTime));
+			Rule->HarvesterQueuePenalty = std::max(0, ini.Get_Int("General", "HarvesterQueuePenalty", Rule->HarvesterQueuePenalty));
+			Rule->IsHarvesterAutoSeek = ini.Get_Bool("General", "HarvesterAutoSeek", Rule->IsHarvesterAutoSeek);
+			Rule->DefenceResponse = std::clamp(ini.Get_Int("General", "DefenceResponse", Rule->DefenceResponse), 0, 32);
+			Rule->DefenceResponseHealth = std::clamp(ini.Get_Float("General", "DefenceResponseHealth", Rule->DefenceResponseHealth), 0.0, 1.0);
+			Rule->ArtilleryDucking = std::clamp(ini.Get_Int("General", "ArtilleryDucking", Rule->ArtilleryDucking), 0, 8);
+			Rule->InfantryFireOnMove = ini.Get_Bool("General", "InfantryFireOnMove", Rule->InfantryFireOnMove);
+			Rule->WallsBlockSight = ini.Get_Bool("General", "WallsBlockSight", Rule->WallsBlockSight);
+			Rule->SensorArrayReveal = ini.Get_Bool("General", "SensorArrayReveal", Rule->SensorArrayReveal);
+			Rule->SensorArrayAccuracy = std::clamp(ini.Get_Int("General", "SensorArrayAccuracy", Rule->SensorArrayAccuracy), 0, 100);
+			Rule->TertiaryWeapons = ini.Get_Bool("General", "TertiaryWeapons", Rule->TertiaryWeapons);
+		}
+		for (int index = 0; index < UnitTypes.Count(); index++) {
+			UnitTypes[index]->IsSeesOverWalls = RuleINI->Get_Bool(UnitTypes[index]->Name(), "SeesOverWalls", false);
+			if (overlay) {
+				UnitTypes[index]->IsSeesOverWalls = modeini.Get_Bool(UnitTypes[index]->Name(), "SeesOverWalls", UnitTypes[index]->IsSeesOverWalls);
+			}
+		}
+		for (int index = 0; index < InfantryTypes.Count(); index++) {
+			InfantryTypes[index]->IsSeesOverWalls = RuleINI->Get_Bool(InfantryTypes[index]->Name(), "SeesOverWalls", false);
+			if (overlay) {
+				InfantryTypes[index]->IsSeesOverWalls = modeini.Get_Bool(InfantryTypes[index]->Name(), "SeesOverWalls", InfantryTypes[index]->IsSeesOverWalls);
+			}
+		}
+	}
+
+	// An older save holds the Civilian Array capturable in every mission (the engine refused it at the capture instead).
+	if (Session.Type == GAME_NORMAL) {
+		BuildingTypeClass::Reread_Mission_Capture(Scen->ScenarioName);
+	}
+
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
+	RenderInterp::Clear();
 
 	return(true);
 }
@@ -1002,6 +1710,49 @@ bool Save_Game(const char *file_name, char const * descr)
 	DebugString("Releasing content stream\n");
 	content.Release();
 
+	/*
+	**	The session seed the weather director hashes its schedule from, then the scenario's
+	**	[Weather] options. Dust storms cut sight, so the schedule is simulation input and must
+	**	continue unchanged after a load. It has a stream of its own: older builds read only the
+	**	seed, and saves without it load as before.
+	*/
+	{
+		IStreamPtr weather;
+		if (SUCCEEDED(storage->CreateStream(L"WEATHERSEED", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &weather))) {
+			int seed = Seed;
+			weather->Write(&seed, sizeof(seed), NULL);
+			IonStormClass::Weather_Config_Write(weather);
+		}
+	}
+
+	/*
+	**	The team beacons standing in the match (beacon.h). They are shared state every machine
+	**	holds alike, and like the weather seed they have a stream of their own: older builds
+	**	ignore it, and saves without it load with no beacons.
+	*/
+	{
+		IStreamPtr beacons;
+		if (SUCCEEDED(storage->CreateStream(L"BEACONS", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &beacons))) {
+			Beacon_Save(beacons);
+		}
+	}
+
+	// The match's cheats and whether it is unrated (cheats.h), in a stream of their own like the beacons.
+	{
+		IStreamPtr cheats;
+		bool const written = SUCCEEDED(storage->CreateStream(L"CHEATS", STGM_CREATE|STGM_SHARE_EXCLUSIVE|STGM_READWRITE, 0, 0, &cheats))
+			&& Cheats::Save(cheats);
+
+		// Without the stream the file would load as a rated match, so an unrated match keeps no such save.
+		if (!written && Cheats::Match_Unrated()) {
+			DebugString("\t***** FAILED to write the cheats stream!\n");
+			cheats.Release();
+			storage.Release();
+			DeleteFileW(name);
+			return(false);
+		}
+	}
+
 	DebugString("Closing DocFile\n");
 	if (FAILED(storage->Commit(0))) {
 		DebugString("\t***** FAILED!\n");
@@ -1011,10 +1762,44 @@ bool Save_Game(const char *file_name, char const * descr)
 	DebugString("SAVING GAME [%s - %s] - Complete\n\n", file_name, descr);
 
 	if (res) {
+		// A picture of the battlefield for the save list. It is not part of the save, so
+		// failing to write one never fails the save.
+		Save_Thumbnail_Write(file_name);
 		SaveManager.Autosave.Schedule(Frame);
 	}
 
 	return(res);
+}
+
+
+/// <summary>
+/// Takes the retired GDI and Nod excavators out of a save made before 0x000232: their types can no
+/// longer be built, and each one on the map leaves without a kill or a loss being recorded.
+/// </summary>
+/// <remarks>Their models are no longer shipped. Every client loads the same save, so the result is
+/// the same for all of them.</remarks>
+static void Retire_Excavators(void)
+{
+	bool retired = false;
+	for (int index = 0; index < UnitTypes.Count(); index++) {
+		UnitTypeClass * type = UnitTypes[index];
+		if (stricmp(type->Name(), "GEXC") != 0 && stricmp(type->Name(), "NEXC") != 0) {
+			continue;
+		}
+		type->Level = -1;
+		retired = true;
+		for (int unit_index = 0; unit_index < Units.Count(); unit_index++) {
+			UnitClass * unit = Units[unit_index];
+			if (unit->Class == type && unit->IsActive && !unit->IsInLimbo) {
+				unit->Stun();
+				unit->Delete_Me();
+			}
+		}
+	}
+	// The sidebar a save carries may still offer one.
+	for (int house = 0; retired && house < Houses.Count(); house++) {
+		Houses[house]->IsRecalcNeeded = true;
+	}
 }
 
 
@@ -1076,7 +1861,7 @@ bool Load_Game(const char *file_name)
 	 * The load dialog screens the saves it lists, but a network save reaches this routine
 	 * without passing through it, so the stamp is checked here as well.
 	 */
-	if (info.Get_Internal_Version() != ExpectedGameVersion) {
+	if (!Is_Compatible_Save_Version(info.Get_Internal_Version())) {
 		return(false);
 	}
 	LoadedSaveVersion = info.Get_Internal_Version();
@@ -1117,13 +1902,56 @@ bool Load_Game(const char *file_name)
 		return(false);
 	}
 
-	Swizzler.Resolve();
+	/*
+	**	Put back the session seed the weather schedule was drawn from and the [Weather] options
+	**	(see Save_Game), before Post_Load_Game restores the weather director. A save without the
+	**	seed keeps this session's; one without the options reads them from the scenario file.
+	*/
+	{
+		IStreamPtr weather;
+		IonStormClass::Weather_Config_Read(NULL);
+		if (SUCCEEDED(storage->OpenStream(L"WEATHERSEED", 0, STGM_SHARE_EXCLUSIVE, 0, &weather))) {
+			int seed = 0;
+			ULONG got = 0;
+			if (SUCCEEDED(weather->Read(&seed, sizeof(seed), &got)) && got == sizeof(seed)) {
+				Seed = seed;
+				IonStormClass::Weather_Config_Read(weather);
+			}
+		}
+	}
+
+	/*
+	**	Put back the team beacons (see Save_Game). The scenario clear at the start of the load
+	**	removed any that were standing, so a save without the stream has none.
+	*/
+	{
+		IStreamPtr beacons;
+		if (SUCCEEDED(storage->OpenStream(L"BEACONS", 0, STGM_SHARE_EXCLUSIVE, 0, &beacons))) {
+			Beacon_Load(beacons);
+		}
+	}
+
+	if (!Swizzler.Resolve()) {
+		DebugString("\t***** FAILED! (pointers left unresolved)\n");
+		return(false);
+	}
+
+	// The save's cheats, once PlayerPtr is resolved; a save without the stream has none and is rated.
+	{
+		IStreamPtr cheats;
+		storage->OpenStream(L"CHEATS", 0, STGM_SHARE_EXCLUSIVE, 0, &cheats);
+		Cheats::Load(cheats);
+	}
 
 	/*
 	**	Fixup any expediency data that can be inferred from the physical
 	**	data loaded.
 	*/
 	Post_Load_Game();
+	if (LoadedSaveVersion < SaveFormat_PaveLevel) {
+		Retire_Excavators();
+	}
+	Achievements_Match_Loaded();
 
 	// The next mission of a resumed campaign is played at the pair the save carries.
 	Session.CampaignDifficulty = Scen->Difficulty;
@@ -1173,12 +2001,27 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 
 	stream.Serialize(LogicTags);
 	stream.Serialize(MapTags);
-	stream.Serialize(CrateShares);
-	stream.Serialize(CrateAnims);
-	stream.Serialize(CrateData);
+	if (stream.Version() >= SaveFormat_SurvivorSupers) {
+		stream.Serialize(CrateShares);
+		stream.Serialize(CrateAnims);
+		stream.Serialize(CrateData);
+	} else {
+		int const old_count = CRATE_ION_CANNON;
+		stream.Serialize_Bytes(CrateShares, int(sizeof(CrateShares[0]) * old_count));
+		stream.Serialize_Bytes(CrateAnims, int(sizeof(CrateAnims[0]) * old_count));
+		stream.Serialize_Bytes(CrateData, int(sizeof(CrateData[0]) * old_count));
+		// Whatever the last match left in memory differs between machines.
+		for (int crate = old_count; crate < CRATE_COUNT; crate++) {
+			CrateShares[crate] = 0;
+			CrateAnims[crate] = ANIM_NONE;
+			CrateData[crate] = 0;
+		}
+	}
 	stream.Serialize(MissionControl);
-	stream.Serialize(Session.ObiWan);
-	stream.Serialize(Session.AIOnly);
+	if (stream.Version() >= 0x000200) {
+		stream.Serialize(Session.ObiWan);
+		stream.Serialize(Session.AIOnly);
+	}
 
 	/*
 	 * Speech is reached through a pair of accessors rather than a variable of its own,
@@ -1191,12 +2034,32 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 	}
 
 	// The ring positions travel with every save, so a load continues where the save left off.
-	int campaign_slot = SaveManager.Autosave.Campaign_Slot();
-	int skirmish_slot = SaveManager.Autosave.Skirmish_Slot();
-	stream.Serialize(campaign_slot);
-	stream.Serialize(skirmish_slot);
+	if (stream.Version() >= 0x000200) {
+		int campaign_slot = SaveManager.Autosave.Campaign_Slot();
+		int skirmish_slot = SaveManager.Autosave.Skirmish_Slot();
+		stream.Serialize(campaign_slot);
+		stream.Serialize(skirmish_slot);
+		if (stream.Is_Loading()) {
+			SaveManager.Autosave.Seed_Slots(campaign_slot, skirmish_slot);
+		}
+	}
+
+	GameModes::Serialize(stream);
+
+	if (stream.Version() >= SaveFormat_BuildPlans) {
+		BuildPlan::Serialize(stream);
+	} else if (stream.Is_Loading()) {
+		BuildPlan::Clear();
+	}
 	if (stream.Is_Loading()) {
-		SaveManager.Autosave.Seed_Slots(campaign_slot, skirmish_slot);
+		PavePlan::Clear();	// A pavement drag is interface state and is not saved (paveplan.h).
+		WallRise::Clear();	// Sections rising when the game was saved load standing (wallrise.h).
+	}
+
+	if (stream.Version() >= SaveFormat_CommandCounts) {
+		CommandStats::Serialize(stream);
+	} else if (stream.Is_Loading()) {
+		CommandStats::Clear();
 	}
 }
 
@@ -1268,6 +2131,24 @@ bool Get_Savefile_Info(char const * name, SaveVersionInfo * info)
 	}
 
 	return(true);
+}
+
+
+bool Savefile_Is_Unrated(char const * name)
+{
+	IStoragePtr storage;
+	WCHAR wname[MAX_PATH];
+
+	MultiByteToWideChar(0, 0, Saved_Game_Name(name).c_str(), -1, wname, sizeof(wname) / sizeof(WCHAR));
+	if (FAILED(StgOpenStorage(wname, NULL, STGM_SHARE_EXCLUSIVE|STGM_READWRITE, NULL, 0, &storage))) {
+		return(false);
+	}
+
+	IStreamPtr cheats;
+	if (FAILED(storage->OpenStream(L"CHEATS", 0, STGM_SHARE_EXCLUSIVE, 0, &cheats))) {
+		return(false);
+	}
+	return(Cheats::Save_Is_Unrated(cheats));
 }
 
 

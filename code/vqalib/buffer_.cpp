@@ -146,6 +146,7 @@ STATIC long AllocBuffers(VQAHandleP *vqap)
 	}
 
 	config->MemoryHandler((VQAHandle *)vqap, VQAMEM_LOCK, vqap->AltCBBuffer, vqap->CBBufferSize);
+	memset(vqap->AltCBBuffer, 0, (size_t)vqap->CBBufferSize);
 	vqap->MemUsed += vqap->CBBufferSize;
 
 
@@ -173,7 +174,7 @@ STATIC long AllocBuffers(VQAHandleP *vqap)
 		vqap->MemUsed += (long)(sizeof(VQACBNode) + vqap->Max_CB_Size);
 
 		/* Initialize the node */
-		memset(cbnode, 0, sizeof(VQACBNode));
+		memset(cbnode, 0, sizeof(VQACBNode) + vqap->Max_CB_Size);
 		cbnode->Buffer = (unsigned char *)cbnode + sizeof(VQACBNode);
 
 		/* Install the node */
@@ -234,7 +235,25 @@ STATIC long AllocBuffers(VQAHandleP *vqap)
 	}
 
 	config->MemoryHandler((VQAHandle *)vqap, VQAMEM_LOCK, vqap->AltPtrBuffer, vqap->PtrBufferSize);
+	memset(vqap->AltPtrBuffer, 0, (size_t)vqap->PtrBufferSize);
 	vqap->MemUsed += vqap->PtrBufferSize;
+
+	/* One entry per block for the colour mode 4 command stream check. */
+	if (header->ColorMode == 4 && header->BlockWidth != 0 && header->BlockHeight != 0) {
+		long const blocks = (long)(header->ImageWidth / header->BlockWidth) * (long)(header->ImageHeight / header->BlockHeight);
+
+		vqap->RawEntries = (unsigned short *)config->MemoryHandler((VQAHandle *)vqap, VQAMEM_ALLOC, NULL, blocks * (long)sizeof(unsigned short));
+		vqap->RawMasked = (unsigned char *)config->MemoryHandler((VQAHandle *)vqap, VQAMEM_ALLOC, NULL, blocks);
+
+		if (vqap->RawEntries == NULL || vqap->RawMasked == NULL) {
+			FreeBuffers(vqap);
+			return(VQAERR_NOMEM);
+		}
+
+		memset(vqap->RawEntries, 0xFF, (size_t)blocks * sizeof(unsigned short));
+		memset(vqap->RawMasked, 0, (size_t)blocks);
+		vqap->RawBlocks = blocks;
+	}
 
 	/*-------------------------------------------------------------------------
 	 * ALLOCATE THE FRAME BUFFERS.
@@ -263,7 +282,7 @@ STATIC long AllocBuffers(VQAHandleP *vqap)
 				+ vqap->Max_Pal_Size);
 
 		/* Initialize the node */
-		memset(framenode, 0, sizeof(VQAFrameNode));
+		memset(framenode, 0, sizeof(VQAFrameNode) + vqap->Max_Ptr_Size + vqap->Max_Pal_Size);
 		framenode->Pointers = (unsigned char *)framenode + sizeof(VQAFrameNode);
 		framenode->Palette = (unsigned char *)framenode + sizeof(VQAFrameNode)
 				+ vqap->Max_Ptr_Size;
@@ -568,6 +587,18 @@ STATIC void FreeBuffers(VQAHandleP *vqap)
 		}
 	}
 
+	if (vqap->RawEntries != NULL) {
+		config->MemoryHandler((VQAHandle *)vqap, VQAMEM_FREE, vqap->RawEntries, NULL);
+		vqap->RawEntries = NULL;
+	}
+
+	if (vqap->RawMasked != NULL) {
+		config->MemoryHandler((VQAHandle *)vqap, VQAMEM_FREE, vqap->RawMasked, NULL);
+		vqap->RawMasked = NULL;
+	}
+
+	vqap->RawBlocks = 0;
+
 	if (vqap->AltBufferFlags & VQAABUFF_ALTPTR) {
 		if (vqap->AltPtrBuffer != NULL) {
 			config->MemoryHandler((VQAHandle *)vqap, VQAMEM_UNLOCK, vqap->AltPtrBuffer, vqap->PtrBufferSize);
@@ -775,9 +806,9 @@ long VQA_Configure_Buffer(VQAHandleP *vqap)
 }
 
 
-long __cdecl VQA_Memory_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes)
+intptr_t __cdecl VQA_Memory_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes)
 {
-	long error = 0;
+	intptr_t error = 0;
 
 	switch (action) {
 		default:
@@ -787,7 +818,7 @@ long __cdecl VQA_Memory_Handler(VQAHandle *vqa, long action, void *buffer, long 
 			break;
 
 		case VQAMEM_ALLOC:
-			error = (long)malloc(nbytes);
+			error = (intptr_t)malloc(nbytes);
 			break;
 
 		case VQAMEM_FREE:
@@ -795,11 +826,11 @@ long __cdecl VQA_Memory_Handler(VQAHandle *vqa, long action, void *buffer, long 
 			break;
 
 		case VQAMEM_LOCK:
-			error = (long)buffer;
+			error = (intptr_t)buffer;
 			break;
 
 		case VQAMEM_UNLOCK:
-			error = (long)buffer;
+			error = (intptr_t)buffer;
 			break;
 
 		case VQAMEM_QUERYSIZE:

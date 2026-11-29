@@ -36,6 +36,9 @@
 
 #include "diff.hh"
 
+#include <set>
+#include <string>
+
 class OptionsClass {
 	public:
 		enum {
@@ -52,6 +55,10 @@ class OptionsClass {
 		void Fixup_Palette(void) const;
 		void Set_Shuffle(bool on);
 		void Set_Repeat(bool on);
+		void Set_Repeat_Mode(int mode);
+		void Set_Score_Fade(bool on);
+		bool Is_Theme_Enabled(char const * name) const;
+		void Set_Theme_Enabled(char const * name, bool on);
 		void Set_Score_Volume(float volume, bool feedback);
 		void Set_Sound_Volume(float volume, bool feedback);
 		void Set_Voice_Volume(float volume, bool feedback);
@@ -90,6 +97,76 @@ class OptionsClass {
 		int ScrollMethod;
 		int ScrollRate;					// Distance to scroll.
 		bool AutoScroll;				// Does map autoscroll?
+		bool DisableEdgeScrolling;		// [Options] DisableEdgeScrolling; mouse at the screen edge does not scroll.
+
+		/*
+		 * Camera zoom for players under the Definitive rules (observerzoom.h), [Options] CameraZoom.
+		 * CameraZoomStart, [Options] CameraZoomStart, picks the zoom each match starts at: 0 automatic
+		 * (1.5x on a frame at least 2160 pixels high, else 1x), then 1x, 1.25x, 1.5x, 2x. Local input
+		 * and display settings; never in saves or multiplayer sync.
+		 */
+		bool CameraZoom;
+		int CameraZoomStart;
+
+		/*
+		 * This is which mouse button gives orders on the battlefield ([Options] ClickScheme).
+		 * 0 is the classic scheme: the left button selects and orders, the right button cancels
+		 * and deselects. 1 is the modern scheme: the left button only selects (a click on open
+		 * ground deselects), the right button gives the selection its order and still cancels a
+		 * placement or targeting mode. Read at every click, so a change takes effect at once.
+		 */
+		enum {
+			CLICK_SCHEME_CLASSIC = 0,
+			CLICK_SCHEME_MODERN = 1
+		};
+		int ClickScheme;
+
+		/*
+		 * If damaged vehicles and aircraft are to show a small health bar without being
+		 * selected, then this flag will be true ([Options] DamagedHealthBars). Render-only.
+		 */
+		bool DamagedHealthBars;
+
+		/*
+		 * If the health bars, pips, marks and labels over units and structures are drawn as HD
+		 * indicators in the look of the HD pointers, then this flag will be true ([Options]
+		 * HdUnitIndicators). Off draws the stock art. Render-only.
+		 */
+		bool HdUnitIndicators;
+
+		/*
+		 * If a campaign mission gives each factory building its own build queue, then this flag will
+		 * be true ([Options] CampaignBuildQueues). Skirmish and network games take the lobby rule.
+		 */
+		bool CampaignBuildQueues;
+
+		/*
+		 * If a won Firestorm mission leads to the mission selection map, then this flag will be true
+		 * ([Options] FirestormMissionMap, default yes). Off goes straight to the next mission.
+		 */
+		bool FirestormMissionMap;
+
+		/*
+		 * Draw the key chips on the v2 HUD (build tabs, grid cards, command bar, selection
+		 * commands, superweapon cards) ([Options] ShowKeyHints, default no). Render-only;
+		 * tooltips carry the keys either way.
+		 */
+		bool ShowKeyHints;
+
+		/*
+		 * A finished any-slot upgrade (Power Turbine, Upgrade Center plug) is placed on its
+		 * building without a placement click, and its cameo greys when no building has room
+		 * ([Options] AutoAssignUpgrades, default yes). Local: it only decides whether this client
+		 * sends the PLACE event itself.
+		 */
+		bool AutoAssignUpgrades;
+
+		/*
+		 * The cheats a skirmish or campaign match starts with, as CheatType bits ([Cheats] in
+		 * SUN.INI, all off by default). The simulation never reads this: a new match takes it up
+		 * once, at its start, through the CHEATS event (cheats.h); a loaded save keeps its own.
+		 */
+		int CheatFlags;
 
 		/*
 		 * This is how much detail the renderer is allowed to draw (0 - 2). Animations, particle
@@ -116,6 +193,11 @@ class OptionsClass {
 		bool ActionLines;
 
 		/*
+		 * A drag box or select-all-in-view leaves harvesters out when it also holds another unit.
+		 */
+		bool BoxSelectSkipsHarvesters;
+
+		/*
 		 * If tooltips are to pop up over the user interface, then this flag will be true.
 		 */
 		bool ToolTips;
@@ -131,6 +213,28 @@ class OptionsClass {
 		 * A launch file's own interval takes its place.
 		 */
 		int AutoSaveInterval;
+
+		/*
+		 * Is the game saved by itself now and then ([Options] AutoSave, on unless said
+		 * otherwise), and how often, in minutes ([Options] AutoSaveMinutes). AutoSaveInterval
+		 * is worked out from these, so the rest of the game reads that one as before.
+		 */
+		bool AutoSave;
+
+		/*
+		 * Do the video feeds of the menu pages have scanlines over them ([Options] MenuScanlines, on
+		 * unless said otherwise).
+		 */
+		bool MenuScanlines;
+
+		/*
+		 * Does a burst of noise cover the video feeds of the menu pages where they cut from one stretch
+		 * to the next ([Options] MenuNoise, on unless said otherwise). Off is a plain cut.
+		 */
+		bool MenuNoise;
+		int AutoSaveMinutes;
+		static int const AUTOSAVE_FRAMES_PER_MINUTE = 900;
+		void Apply_AutoSave(void);
 
 		/*
 		 * These are the dimensions of the game screen, expressed in pixels. The tactical
@@ -178,6 +282,89 @@ class OptionsClass {
 		bool VSync;
 
 		/*
+		 * GPU world view only: ground-layer objects are drawn in screen-depth order (X + Y)
+		 * instead of the simulation list order. Render-only, kept in [Video] IsoSort.
+		 */
+		bool IsoSort;
+
+		/*
+		 * GPU world view only: units hidden behind buildings, trees, cliffs or bridges are shown
+		 * as a quiet outline, and underground units the player may know about as a ground mark
+		 * (docs/gpu_hidden_objects.md). Render-only local display setting, kept in [Video]
+		 * ShowHiddenObjects; never in saves or multiplayer sync.
+		 */
+		bool ShowHiddenObjects;
+
+		/*
+		 * GPU world view only: windows, lamps and signs of buildings glow at night, in storms and in
+		 * dark places (docs/gpu_material_maps.md section 13). Render-only local display setting, kept
+		 * in [Video] BuildingNightLights; never in saves or multiplayer sync.
+		 */
+		bool BuildingNightLights;
+
+		/*
+		 * Smooth animation. GPU world view, Modern HD look only: radar dishes and soft effects (smoke, steam, flames,
+		 * glows) cross-fade between their art frames at render rate, effects attached to a moving object follow its
+		 * smoothed position, and a walking soldier's frame follows the distance it moves
+		 * (docs/gpu_combat_effects.md section 24.5, framesmooth.h). Render-only local display setting, kept in [Video]
+		 * SmoothStructureAnims; never in saves or multiplayer sync.
+		 */
+		bool SmoothStructureAnims;
+
+		/*
+		 * GPU world view only: the sun (or moon) shades buildings, terrain objects, infantry and units by
+		 * their baked material maps, and voxels and the ground relief follow the same direction
+		 * (docs/gpu_material_maps.md section 14). SunShadingStrength scales it (1 the designed look, 0 to
+		 * 2). Render-only local display settings, kept in [Video] SunShading and SunShadingStrength; never in
+		 * saves or multiplayer sync.
+		 */
+		bool SunShading;
+		float SunShadingStrength;
+
+		// GPU world view, Modern HD look only: ground tiles that fade into another ground (sand, rough, green) blend
+		// in the shader instead of ending in a diamond outline. A local display setting in [Video] BlendGround.
+		bool BlendGround;
+
+		// GPU world view, true-colour look: map-fixed ground variation (macro colour drift, stochastic detail, varied plain
+		// tiles, micro scatter, context tint). A local display setting in [Video] GroundVariation.
+		bool GroundVariation;
+
+		// GPU world view, true-colour look: damage look of bridges, walls, fences, structures and terrain objects by their
+		// own damage stage (damagefx.h, docs/gpu_damage_look.md). A local display setting in [Video] DamageDetail.
+		bool DamageDetail;
+
+		/*
+		 * GPU world view, Modern HD look only: voxel vehicles and aircraft are also drawn at twice the size and
+		 * each pixel takes the mean colour of its block (gpuvoxel.h GpuVoxel_Job_Hi, docs/gpu_voxels.md
+		 * section 11). Render-only local display setting, kept in [Video] VoxelSupersample; never in saves or
+		 * multiplayer sync.
+		 */
+		bool VoxelSupersample;
+
+		/*
+		 * Smooth turning. Modern visual mode: vehicles, hovercraft and aircraft are drawn at their exact turn angle
+		 * (no 128-pose snap) and moving vehicles follow a spline through their tick positions, heading along its
+		 * tangent within a few degrees of the simulation's facing (docs/smooth_turning.md). Render-only local display
+		 * setting, kept in [Video] SmoothTurning; never in saves or multiplayer sync.
+		 */
+		bool SmoothTurning;
+
+		/*
+		 * Vehicle idle animations (docs/idle_animations.md): 0 off, 1 subtle only, 2 subtle and character.
+		 * Render-only local display setting, kept in [Video] VehicleIdleAnimations (Off, Subtle, All);
+		 * never in saves or multiplayer sync.
+		 */
+		int VehicleIdleAnimations;
+
+		/*
+		 * The Weather row on the Video page (code/atmosphere.h): 0 Off, 1 Light, 2 Varied, 3 Heavy. How much of
+		 * the environment's own atmosphere (dust, spores, mist, flurries, ash, drizzle and the rest) is drawn
+		 * on top of the weather cycle. Render-only local display setting, kept in [Video] Weather (Off, Light,
+		 * Varied, Heavy); never in saves or multiplayer sync.
+		 */
+		int AtmosphereMode;
+
+		/*
 		 * This is the graphics interface the renderer is asked for, as one of the
 		 * BackendRenderer values. It exists to work around a driver, and is best left
 		 * choosing for itself.
@@ -186,16 +373,57 @@ class OptionsClass {
 
 		/*
 		 * This is how many times larger than its artwork the mouse pointer is drawn.
-		 * Zero follows the size of the frame on screen, and a negative value leaves the
-		 * pointer at the size the artwork was drawn at.
+		 * Zero follows the size of the picture on screen; 1 to 8 set it by hand.
 		 */
 		int CursorScale;
+
+		/*
+		 * Are the mouse pointers the vector set (vcursor.cpp)? Off draws the MOUSE.SHP frames.
+		 */
+		bool VectorCursor;
+
+		/*
+		 * This is how many frames a second are drawn between game ticks, from [Video]
+		 * RenderFPS. Zero or less follows the display's refresh rate. It never changes the
+		 * game speed.
+		 */
+		int RenderFPS;
+
+		/*
+		 * Soft shroud presentation tunables read from [Video].
+		 */
+		float ShroudFeatherWidth;
+		float ShroudBorderWidth;
+		float ShroudHaze;
+		bool ShroudDebugOverlay;
 
 		float SoundVolume;				// Volume for sound effects.
 		float VoiceVolume;				/// Volume for voices.
 		float ScoreVolume;				// Volume for scores.
 		bool IsScoreRepeat;				// Score should repeat?
+		int ScoreRepeatMode;			// ThemeRepeatType: off, all (default) or one.
 		bool IsScoreShuffle;			// Score list should shuffle?
+		bool IsScoreFade;				// Scores should fade/crossfade into each other (on by default)?
+		bool IsAmbient;					// Experimental ambient sound layer (engines, movement); off by default.
+		bool IsExtendedAnnouncer;		// Speak the Definitive Edition announcer lines (Speech\EVA, Speech\CABAL).
+		bool IsAnnouncerDuck;			// Music, effects and ambience dip while an EVA or CABAL line plays (announceduck.h).
+		bool IsExtendedUnitVoices;		// Units answer and react with the extra lines of CHATTER.INI (unitchatter.h).
+		bool IsIdleChatter;				// Idle infantry and civilians talk, alone and in exchanges (unitchatter.h).
+		float ChatterVolume;			// Level of unit reactions and idle chatter, 0..1, under the effects volume.
+		bool IsBuildingSelectSounds;	// A short sound by kind when you select one of your own structures (BUILDSEL.INI).
+		bool IsIonStormRadio;			// An ion storm breaks up unit voices, EVA and the music (ionradio.h).
+		float AmbientVolume;			// Level of the ambient layer, as a fraction of the effects volume.
+		float AmbientVehicles;		// Ambient layer trims by kind, each 0..1 on top of AmbientVolume.
+		float AmbientInfantry;
+		float AmbientAircraft;
+		float AmbientWeather;
+		float AmbientBase;
+		float AmbientEnvironment;	// Water, Tiberium and contaminated ground (half by default: a bed under the rest).
+	float EffectsWeapons;			// Levels of the game's own world sounds by kind, each 0..1 on top of SoundVolume.
+	float EffectsExplosions;
+	float EffectsOther;
+	float EffectsIncome;			// Level of the money counter tick, 0..1; 1 is the original level.
+		std::set<std::string> DisabledThemes;	// Uppercase theme base names excluded from playlist.
 
 		/*
 		 * This is how far ahead of the movie the sound card is assumed to be running, expressed

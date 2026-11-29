@@ -16,6 +16,7 @@
 #include "voc.h"
 
 #include "_mixfile.h"
+#include "_rand.h"
 #include "_rect.h"
 #include "_tactica.h"
 #include "ccini.h"
@@ -23,10 +24,14 @@
 #include "globals.h"
 #include "goptions.h"
 #include "mixfile.h"
+#include "observerzoom.h"
+#include "ambience.h"
+#include "spatialaudio.h"
 #include "tactical.h"
 #include "vector.h"
 
 #include <algorithm>
+#include <cmath>
 
 
 DynamicVectorClass<VocClass *> Vocs;
@@ -101,12 +106,16 @@ bool VocClass::Fill_In(CCINIClass const &ini)
 /// <param name="vol">The volume to play at, where 1.0 is this sound's own full volume.</param>
 /// <param name="var">The variation number for sound effects that have variations.</param>
 /// <returns>Returns with the sound handle, or -1 if no sound was played.</returns>
-int VocClass::Play(float vol, int var)
+int VocClass::Play(float vol, int var, int pan, int freq_scale_permille)
 {
-	if (Options.SoundVolume > 0.0) {
+	(void)var;
+	if (Options.SoundVolume > 0.0f && vol > 0.005f) {
 		if (Can_Play() && Audio_Available()) {
 			vol = std::min(Options.SoundVolume * Volume * vol, 1.0f);
-			return(Audio.Play_Sample(FilePtr, Priority * vol, std::min(int(255.0 * vol), 255)));
+			int ds_vol = std::clamp(int(255.0f * vol + 0.5f), 0, 255);
+			if (ds_vol > 0) {
+				return(Audio.Play_Sample(FilePtr, int(Priority * vol), ds_vol, pan, freq_scale_permille));
+			}
 		}
 	}
 	return(-1);
@@ -159,12 +168,49 @@ int VocClass::Play(float vol)
  *   05/04/1995 JLB : Variation adjustments.                                                   *
  *   11/01/1996 JLB : House override control.                                                  *
  *=============================================================================================*/
+/// <summary>
+/// Plays this sound effect from a place in the game world through the spatial audio system,
+/// which works out its level, tone and left/right placement from where it is in the game
+/// window. The sound's own volume rating applies; the effects volume is applied there.
+/// </summary>
+/// <returns>bool; Was it dealt with? If not, the caller plays it the old way.</returns>
+bool VocClass::Play_World(Coord const & coord, float trim, char const * context, bool ambient)
+{
+	if (Options.SoundVolume <= 0.0f || !Can_Play() || !Audio_Available()) return(false);
+	return(Spatial.Play_World(Name, FilePtr, coord, Volume * trim, Priority, context, ambient));
+}
+
+
 int Sound_Effect(VocType voc, float volume, int var)
 {
-	if (voc != VOC_NONE) {
+	if (voc != VOC_NONE && (unsigned)voc < (unsigned)Vocs.Count()) {
 		return(Vocs[voc]->Play(volume, var));
 	}
 	return(-1);
+}
+
+
+/// <summary>
+/// Plays a general sound effect unless a voice of the same sample is still playing.
+/// The DirectSound mixer starts voices on its own ~10 ms passes, so two copies of a short click
+/// started a frame apart can land a few milliseconds apart and add their peaks; this keeps one.
+/// </summary>
+/// <returns>Returns with the sound handle, or -1 if no sound was played.</returns>
+int Sound_Effect_Single(VocType voc, float volume)
+{
+	if (voc == VOC_NONE || (unsigned)voc >= (unsigned)Vocs.Count()) return(-1);
+	VocClass * sound = Vocs[voc];
+	if (sound->Is_Playing()) return(-1);
+	return(sound->Play(volume, 0));
+}
+
+
+/// <summary>
+/// Is a voice of this sound's sample playing on the DirectSound path?
+/// </summary>
+bool VocClass::Is_Playing(void)
+{
+	return(FilePtr != NULL && Audio_Available() && Audio.Is_Sample_Playing(FilePtr));
 }
 
 
@@ -182,6 +228,15 @@ int Voice_Sound_Effect(VocType voc, float volume)
 		return(Vocs[voc]->Play(volume));
 	}
 	return(-1);
+}
+
+
+int Radio_Sound_Effect(VocType voc)
+{
+	DSAudio::Mark_Next_Radio(true);
+	int const handle = Sound_Effect(voc);
+	DSAudio::Mark_Next_Radio(false);
+	return(handle);
 }
 
 /***********************************************************************************************
@@ -212,31 +267,108 @@ int Voice_Sound_Effect(VocType voc, float volume)
  *   09/15/1996 JLB : Revamped volume logic.                                                   *
  *   11/01/1996 JLB : House override control.                                                  *
  *=============================================================================================*/
-int Sound_Effect(VocType voc, Coord const & coord)
+/// <summary>
+/// Plays a sound effect from a place in the game world.
+/// </summary>
+/// <param name="kind">What kind of sound it is (WorldSoundKind); each has its own level.</param>
+/// <param name="context">What made the sound (a weapon's name), so that one sound shared by
+/// several weapons can be told apart; may be NULL.</param>
+int Sound_Effect(VocType voc, Coord const & coord, int kind, char const * context)
 {
-	if (voc != VOC_NONE) {
-		float vol = 1.0;
-		Point2D point;
-		if (!TacticalMap->Coord_To_Pixel(coord, point)) {
-
-			int px = point.X;
-			int x = px < 0 ? abs(px) : 0;
-			int w = px > TacticalRect.Width ? px - TacticalRect.Width : 0;
-
-			int py = point.Y;
-			int y = py < 0 ? abs(py) : 0;
-			int h = py > TacticalRect.Height ? py - TacticalRect.Height : 0;
-
-			x = std::max(abs(x), abs(w));
-			y = std::max(abs(y), abs(h));
-
-			const float v = (1/1360.0f);
-
-			vol = 1.0 - (std::max(x, y) * v);
-			vol = vol >= 0.0 ? vol : 0;
+	if (kind == WORLD_LIFEFORM) {
+		if (voc != VOC_NONE && (unsigned)voc < (unsigned)Vocs.Count()) Ambience::Lifeform_Sound(*Vocs[voc], coord);
+		return(-1);
+	}
+	float const trim = (kind == WORLD_WEAPON) ? Options.EffectsWeapons : ((kind == WORLD_EXPLOSION) ? Options.EffectsExplosions : Options.EffectsOther);
+	if (voc != VOC_NONE && (unsigned)voc < (unsigned)Vocs.Count() && trim > 0.0f) {
+		if (TacticalMap == NULL) {
+			return(Vocs[voc]->Play(1.0f, 0, 0, 1000));
 		}
-		float volume = vol;
-		return(Sound_Effect(voc, volume, 0));
+
+		/*
+		**	World sounds go through the spatial audio system, so that they are heard from
+		**	where they are in the game window instead of at full level anywhere on screen.
+		**	The few it cannot play itself are still placed by it, and played the old way.
+		*/
+		if (Vocs[voc]->Play_World(coord, trim, context)) {
+			return(-1);
+		}
+		if (Spatial.Available()) {
+			float place_gain = 1.0f;
+			float place_pan = 0.0f;
+			if (!Spatial.Place(coord, place_gain, place_pan) || place_gain <= 0.015f) {
+				return(-1);
+			}
+			return(Vocs[voc]->Play(place_gain * trim, 0, (int)(place_pan * 2100.0f), NonCriticalRandomNumber(975, 1025)));
+		}
+
+		Point2D point;
+		TacticalMap->Coord_To_Pixel(coord, point);
+
+		// Placed against the part of the view on screen under the camera zoom (observerzoom.h).
+		Rect const shown = Camera_Zoom_Shown_Rect();
+		point -= Point2D(shown.X - TacticalRect.X, shown.Y - TacticalRect.Y);
+		float view_w = (shown.Width > 0) ? (float)shown.Width : 640.0f;
+		float view_h = (shown.Height > 0) ? (float)shown.Height : 400.0f;
+
+		/*
+		**	Compute Euclidean radial distance outside the tactical viewport and apply
+		**	a smooth perceptual inverse-distance acoustic rolloff out to 1850 pixels.
+		*/
+		float dx = 0.0f;
+		if ((float)point.X < 0.0f) {
+			dx = -(float)point.X;
+		} else if ((float)point.X > view_w) {
+			dx = (float)point.X - view_w;
+		}
+
+		float dy = 0.0f;
+		if ((float)point.Y < 0.0f) {
+			dy = -(float)point.Y;
+		} else if ((float)point.Y > view_h) {
+			dy = (float)point.Y - view_h;
+		}
+
+		const float MAX_AUDIO_RANGE = 1850.0f;
+		float dist_outside = std::sqrt(dx * dx + dy * dy);
+		if (dist_outside >= MAX_AUDIO_RANGE) {
+			return(-1);
+		}
+
+		float half_w = view_w * 0.5f;
+		float half_h = view_h * 0.5f;
+		float norm_x = (half_w > 1.0f) ? (((float)point.X - half_w) / half_w) : 0.0f;
+		float norm_y = (half_h > 1.0f) ? (((float)point.Y - half_h) / half_h) : 0.0f;
+
+		float vol = 1.0f;
+		if (dist_outside <= 0.0f) {
+			float edge_r2 = std::min(1.0f, 0.5f * (norm_x * norm_x + norm_y * norm_y));
+			vol = 1.0f - 0.03f * edge_r2;
+		} else {
+			float t = dist_outside / MAX_AUDIO_RANGE;
+			float inv_atten = 1.0f / (1.0f + dist_outside / 520.0f);
+			float window = 1.0f - (t * t);
+			vol = 0.97f * inv_atten * window;
+		}
+
+		if (vol <= 0.015f) {
+			return(-1);
+		}
+
+		/*
+		**	Smooth 2.5D stereo panning across the tactical viewport:
+		**	~+-990 hundredths of a dB (~10 dB) at viewport edges, smoothly saturating
+		**	up to ~+-2100 hundredths of a dB off-screen without harsh single-ear muting.
+		*/
+		int pan = (int)(std::tanh(norm_x * 0.55f) * 2100.0f);
+
+		/*
+		**	Subtle +-2.5% organic pitch variation using the non-synchronized RNG so
+		**	multiplayer determinism is completely unaffected.
+		*/
+		int freq_permille = NonCriticalRandomNumber(975, 1025);
+
+		return(Vocs[voc]->Play(vol, 0, pan, freq_permille));
 	}
 	return(-1);
 }

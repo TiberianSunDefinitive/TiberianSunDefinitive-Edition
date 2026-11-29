@@ -28,6 +28,7 @@
 #include "incdec.h"
 #include "keyboard.h"
 #include "language/language.h"
+#include "mainopt.h"
 #include "msanim.h"
 #include "msengine.h"
 #include "msfont.h"
@@ -39,9 +40,9 @@
 #include "winstub.h"
 
 #include "color.hh"
+#include "horde.h"
 
 #include <algorithm>
-#include <cstdio>
 
 
 class MultiScore : public MSEngine
@@ -108,6 +109,7 @@ bool Single_Score_Presentation(HouseClass *house)
 /// </summary>
 void Multi_Score_Presentation(void)
 {
+	Enter_Menu_Display_Mode();
 	MultiScore().Multi_Presentation();
 	Keyboard->Clear();
 }
@@ -154,7 +156,7 @@ bool MultiScore::Single_Presentation(HouseClass * house)
 	int bestIndex = -1;
 
 	for (int i = 0; i < Houses.Count(); i++) {
-		if (Houses[i] != NULL && !Houses[i]->Class->IsMultiplayPassive && !Houses[i]->IsObserver) {
+		if (Houses[i] != NULL && !Houses[i]->Class->IsMultiplayPassive && !Houses[i]->IsObserver && !Horde::Is_Horde(Houses[i])) {
 			if (bestIndex == -1 || bestScore < Session.Score[i].Score[0]) {
 				bestScore = Session.Score[i].Score[0];
 				bestIndex = i;
@@ -380,13 +382,19 @@ void MultiScore::Tally_Score(void)
 		/*
 		**	Skip this house if it's not human.
 		*/
-		if (!hptr || hptr->Class->IsMultiplayPassive == true || hptr->IsObserver) {
+		if (!hptr || hptr->Class->IsMultiplayPassive == true || hptr->IsObserver || Horde::Is_Horde(hptr)) {
 			continue;
 		}
 
 		/*
 		**	Just add this player to the end of the array, if there's room
 		*/
+		// A full game on a map that makes an extra house a player has more scoring houses than rows; the later houses are left off.
+		if (Session.NumScores >= MAX_MULTI_NAMES) {
+			DebugString("MultiScore: No score row left for house %d.\n", (int)house);
+			continue;
+		}
+
 		score_index = Session.NumScores++;
 
 		/*
@@ -423,7 +431,7 @@ void MultiScore::Tally_Score(void)
 
 			for (int i = 0; i < Houses.Count(); i++) {
 				hptr2 = Houses[i];
-				if (hptr2 != NULL && !hptr2->Class->IsMultiplayPassive && !hptr2->IsObserver && hptr2 != hptr) {
+				if (hptr2 != NULL && !hptr2->Class->IsMultiplayPassive && !hptr2->IsObserver && !Horde::Is_Horde(hptr2) && hptr2 != hptr) {
 					score += hptr2->PointTotal;
 					count++;
 				}
@@ -514,7 +522,7 @@ void MultiScore::Process_Scores(void)
 
 	for (i = 0; i < Houses.Count(); i++) {
 		HouseClass *house = Houses[i];
-		if (house != NULL && !house->Class->IsMultiplayPassive && !house->IsObserver) {
+		if (house != NULL && !house->Class->IsMultiplayPassive && !house->IsObserver && !Horde::Is_Horde(house)) {
 			totalPoints += house->PointTotal;
 			playerCount++;
 		}

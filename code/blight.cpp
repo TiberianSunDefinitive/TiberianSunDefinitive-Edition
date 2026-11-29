@@ -13,6 +13,7 @@
 #include "blight.h"
 
 #include "_logic.h"
+#include "announcewatch.h"
 #include "_map.h"
 #include "_rect.h"
 #include "_rules.h"
@@ -20,12 +21,21 @@
 #include "_tactica.h"
 #include "building.h"
 #include "cell.h"
+#include "gamemode.h"
 #include "globals.h"
+#include "gpupost.h"
+#include "gpusprite.h"
+#include "bgfxbackend.h"
 #include "house.h"
+#include "ion.h"
+#include "infantry.h"
+#include "infatype.h"
 #include "inline.h"
+#include "light.h"
 #include "logic.h"
 #include "mouse.h"
 #include "ovrlight.h"
+#include "renderinterp.h"
 #include "rules.h"
 #include "savestream.h"
 #include "sun.h"
@@ -33,6 +43,17 @@
 #include "techno.h"
 #include "wave.h"
 #include "xsurface.h"
+
+#include <algorithm>
+#include <cmath>
+
+// The pool of a tower in the GPU light pass is 40 px of glow half width (tactical.cpp); the beam spans 80% of it.
+static constexpr float POOL_BEAM_HALF_WIDTH = 0.8f * 40.0f * 256.0f / 33.94f;
+static constexpr float BEAM_PEAK = 0.26f;
+
+// Under the Definitive rules a light tower circles, hunts the nearest enemy and follows it; the original sweeps its arc.
+static inline bool Spotlights_Hunt(void) { return(Rulesets::Is_Definitive()); }
+
 
 const char * LightBehaviorNames[LIGHT_BEHAVIOR_COUNT] =
 {
@@ -59,14 +80,15 @@ BuildingLightClass::BuildingLightClass(TechnoClass * owner) :
 	IsOppositeDirection(false),
 	Behavior(0),
 	Target(NULL),
-	Owner(owner)
+	Owner(owner),
+	IdleBehavior(LIGHT_BEHAVIOR_CIRCLE)
 {
 	BuildingLights.Add(this);
 	if (owner != NULL) {
 		Init_Rotation_Arc(owner);
 
 		Unlimbo(PositionCoord);
-		Set_Behavior_Type(LIGHT_BEHAVIOR_SWEEP);
+		Set_Behavior_Type(Spotlights_Hunt() ? LIGHT_BEHAVIOR_CIRCLE : LIGHT_BEHAVIOR_SWEEP);
 		IsOppositeDirection = BuildingLights.ID(this) % 2 != 0;
 	}
 }
@@ -95,8 +117,10 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 
 	BuildingClass * building = (BuildingClass *)Owner;
 	if (building == NULL || !building->IsActive || !building->Is_Powered_On() || building->IsFogged) return;
+	// A tower the player is not shown (cloaked enemy) throws no pool and no beam (2026-11-15, both paths).
+	if (MainWindow && !Debug_Map && building->Visual_Character() == VISUAL_HIDDEN) return;
 
-	if (Scen->Special.IsFogOfWar && Map.Is_Fogged(Get_Coord())) return;
+	if (Scen->Special.IsFogOfWar && Map.Is_Fogged_Apparent(Get_Coord())) return;
 
 	SpotLightClass * spotlight = new SpotLightClass(Get_Coord(), 16);
 
@@ -114,17 +138,34 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 		spotlight->Set_Radius(80);
 	}
 
-	spotlight->Draw_It();
+	/*
+	 * In Modern HD the pool is a soft glow drawn with the other ground lights (tactical.cpp); the
+	 * 1999 box ring stays for the classic mode, and in the GPU world view only while its light
+	 * pass is off: with it on, the pass's disc is the one pool (a ring as well drew a second,
+	 * offset pool on raised ground).
+	 */
+	bool const light_pass = GpuSprite_Skip_Cpu && GpuSprite_Light_Frame();
+	if ((Backend_Get_Visual_Mode() != VISUAL_MODE_MODERN_HD || GpuSprite_Skip_Cpu) && !light_pass) {
+		spotlight->Draw_It();
+	}
 	delete spotlight;
 
 	Coord here = PositionCoord;
 	Coord there = Owner->Center_Coord();
+	if (light_pass) {
+		// The beam lines end on the light pass's disc: the ground (or bridge deck) under the spot.
+		here.Z = Map.Get_Height_GL(here);
+		if (Map[here].IsUnderBridge && !Map[here].IsBridgeDamaged) {
+			here.Z += BRIDGE_LEPTON_HEIGHT;
+		}
+	}
 
 	int distance = Distance(there);
 	int detection = Detection_Radius();
 
-	if (distance >= detection) {
-		double angle = std::asin((double)detection / (double)distance);
+	bool const cone_view = light_pass && GpuPost_Fx_Recording() && LogicalSurface == CompositeSurface;
+	if (distance >= detection || cone_view) {
+		double angle = (distance >= detection) ? std::asin((double)detection / (double)distance) : 0.0;
 
 		Matrix3D mat;
 		mat.Make_Identity();
@@ -151,7 +192,51 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 		Point2D caster_px2 = caster_px;
 
 		int zstart = -Tactical::Z_Lepton_To_Pixel(there.Z + 400);
-		int zend = -Tactical::Z_Lepton_To_Pixel(PositionCoord.Z + 250);
+		int zend = -Tactical::Z_Lepton_To_Pixel(here.Z + 250);
+
+		/*
+		 * GPU world view: the beam is a shader cone from the lamp to the pool (fs_worldfx.sc kind 6),
+		 * on the light list so it is ungraded, and depth tested against the world target as the
+		 * lines were (the depth is zstart..zend plus the row term, GpuPost_Fx_Depth_From_Cpu's form).
+		 * Its base is the pool's width, so beam and lit ground agree. Faint by day, full at night and
+		 * in storms.
+		 */
+		if (GpuPost_Fx_Recording() && LogicalSurface == CompositeSurface) {
+			Point2D lamp_px = caster_px;
+			Point2D left_px = arc1_px;
+			Point2D right_px = arc2_px;
+			if (light_pass) {
+				// The pool is a disc of POOL_RADIUS; the cone's base chord is its width across the beam.
+				float const dx = static_cast<float>(here.X - there.X);
+				float const dy = static_cast<float>(here.Y - there.Y);
+				float const run = std::sqrt(dx * dx + dy * dy);
+				float const ux = (run > 1.0f) ? dx / run : 1.0f;
+				float const uy = (run > 1.0f) ? dy / run : 0.0f;
+				float const half = POOL_BEAM_HALF_WIDTH;
+				Coord const c1 = Coord(here.X - static_cast<int>(uy * half), here.Y + static_cast<int>(ux * half), here.Z);
+				Coord const c2 = Coord(here.X + static_cast<int>(uy * half), here.Y - static_cast<int>(ux * half), here.Z);
+				TacticalMap->Coord_To_Pixel(c1, left_px);
+				TacticalMap->Coord_To_Pixel(c2, right_px);
+				left_px += TacticalRect.TopLeft;
+				right_px += TacticalRect.TopLeft;
+			}
+			int const tx = TacticalRect.X;
+			int const ty = TacticalRect.Y;
+			auto const depth = [&](int base, Point2D const & at) {
+				return static_cast<float>(base) + 32768.0f - static_cast<float>(at.Y - ty);
+			};
+			float const dark = std::max(std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f), IonStormClass::Render_Storm_Darkness() * 0.9f);
+			float const level = 0.08f + 0.92f * std::clamp((dark - 0.05f) / 0.5f, 0.0f, 1.0f);
+			float const phase = static_cast<float>((Owner->Center_Coord().X / 64 + 7 * (Owner->Center_Coord().Y / 64)) % 97);
+			float const clock = static_cast<float>(std::fmod(RenderInterp::Wall_Seconds(), 1000.0)) + phase;
+			GpuPost_Fx_Cone(GPU_FX_LIGHT, GPU_FX_ADD,
+				static_cast<float>(lamp_px.X - tx) + 0.5f, static_cast<float>(lamp_px.Y - ty) + 0.5f,
+				static_cast<float>(left_px.X - tx) + 0.5f, static_cast<float>(left_px.Y - ty) + 0.5f,
+				static_cast<float>(right_px.X - tx) + 0.5f, static_cast<float>(right_px.Y - ty) + 0.5f,
+				1.0f, 0.97f, 0.88f, BEAM_PEAK * level, clock,
+				depth(zstart, lamp_px), depth(zend, left_px), depth(zend, right_px));
+			return;
+		}
 
 		if (Clip_Line_To_Rect(caster_px, arc1_px, TacticalRect)) {
 			LogicalSurface->Draw_Depth_Glow_Line(LogicalSurface->Get_Rect(), caster_px, arc1_px, 75 - 6 * stage, zstart, zend);
@@ -177,6 +262,45 @@ void BuildingLightClass::AI(void)
 		return;
 	}
 
+	BuildingClass * owner_building = (Owner->RTTI == RTTI_BUILDING) ? (BuildingClass *)Owner : NULL;
+	bool const operational = owner_building == NULL || (owner_building->IsActive && owner_building->Is_Powered_On());
+
+	/*
+	**	Target selection. This is simulation state (Target is saved and CRC'd), so it only
+	**	reads simulation data and scans in a fixed order: the owner's own TarCom first (a
+	**	light tower has no weapon, but a scripted owner may have one), then -- for a light
+	**	idling in a circle -- the nearest enemy ground unit within the spotlight movement
+	**	radius, re-scanned every 8 frames with a per-light phase so towers do not all scan
+	**	on the same frame.
+	*/
+	if (Spotlights_Hunt() && Owner->TarCom != NULL && Owner->TarCom->Is_Techno()) {
+		TechnoClass * tarcom_techno = Owner->TarCom->As_TechnoClass();
+		if (Is_Valid_Target(tarcom_techno)) {
+			Target = tarcom_techno;
+		}
+	}
+
+	if (Spotlights_Hunt()) {
+		if (Target != NULL && (!operational || !Is_Valid_Target(Target))) {
+			Target = NULL;
+		}
+
+		if (Target == NULL && operational && IdleBehavior == LIGHT_BEHAVIOR_CIRCLE && ((Frame + Owner->Fetch_ID()) & 7) == 0) {
+			Target = Find_Nearest_Enemy();
+		}
+
+		if (Target != NULL) {
+			if (Behavior != LIGHT_BEHAVIOR_FOLLOW) {
+				Set_Behavior_Type(LIGHT_BEHAVIOR_FOLLOW);
+				AnnounceWatch::Light_Caught(Owner, Target);
+			}
+		} else {
+			if (Behavior == LIGHT_BEHAVIOR_FOLLOW) {
+				Return_To_Idle();
+			}
+		}
+	}
+
 	Coord coord = PositionCoord;
 	switch (Behavior) {
 		default:
@@ -184,16 +308,30 @@ void BuildingLightClass::AI(void)
 			break;
 
 		case LIGHT_BEHAVIOR_FOLLOW:
-			if (Target != NULL && Target->IsActive && Target->Distance_To(Owner) < Rule->SpotlightMovementRadius) {
-				coord = Lerp(PositionCoord, Target->PositionCoord, 0.25);
+			if (!Spotlights_Hunt()) {
+				if (Target != NULL && Target->IsActive && Target->Distance_To(Owner) < Rule->SpotlightMovementRadius) {
+					coord = Lerp(PositionCoord, Target->PositionCoord, 0.25f);
+				} else {
+					Set_Behavior_Type(LIGHT_BEHAVIOR_SWEEP);
+				}
+			} else if (Target != NULL) {
+				/*
+				**	Ease towards the target so the beam glides onto it and trails it smoothly.
+				*/
+				coord = Lerp(PositionCoord, Target->PositionCoord, 0.2f);
 			} else {
-				Set_Behavior_Type(LIGHT_BEHAVIOR_SWEEP);
+				Return_To_Idle();
 			}
 			break;
 
 		case LIGHT_BEHAVIOR_CIRCLE: {
+			/*
+			**	Slow continuous rotation about the tower (SpotlightSpeed*2 radians a frame:
+			**	about 14 seconds a turn with the stock .015). The beam eases onto the circle,
+			**	so it glides back after tracking instead of snapping.
+			*/
 			Coord owner_coord = Owner->PositionCoord;
-			Speed += Rule->SpotlightSpeed * 4;
+			Speed += Rule->SpotlightSpeed * (Spotlights_Hunt() ? 2 : 4);
 
 			if (Speed > DEG_TO_RAD(360)) {
 				Speed -= DEG_TO_RAD(360);
@@ -205,7 +343,8 @@ void BuildingLightClass::AI(void)
 
 			Vector3 v(RotationTarget.X - owner_coord.X, RotationTarget.Y - owner_coord.Y, RotationTarget.Z - owner_coord.Z);
 			Vector3 vec = mtx * v;
-			coord = Coord(owner_coord.X + vec.X, owner_coord.Y + vec.Y, owner_coord.Z + vec.Z);
+			Coord desired = Coord(owner_coord.X + vec.X, owner_coord.Y + vec.Y, owner_coord.Z + vec.Z);
+			coord = Spotlights_Hunt() ? Lerp(PositionCoord, desired, 0.2f) : desired;
 		}
 		break;
 
@@ -246,9 +385,19 @@ void BuildingLightClass::AI(void)
 
 	PositionCoord = coord;
 
-	BuildingClass * owner_building = (Owner->RTTI == RTTI_BUILDING) ? (BuildingClass *)Owner : NULL;
+	/*
+	**	Let the beam light up the ground and units around its pool. This goes through the
+	**	render-only transient light list (drawn as a clustered GPU point light by the tactical
+	**	glow pass): it never touches cell lighting and never flags a tactical redraw. Each
+	**	entry lives three frames and is renewed every frame, so the overlap keeps the light
+	**	steady; the screen glow radius is kept at 1 px because the beam draws its own pool.
+	*/
+	if (Behavior != LIGHT_BEHAVIOR_NONE && operational && owner_building != NULL && !owner_building->IsFogged) {
+		LightSourceClass::Register_Dynamic_Light(Get_Coord(), CELL_LEPTON * 2, 900, 1000, 1000, 880, 3, FALLOFF_INVERSE_SQUARE, 1, DLIGHT_GENERIC);
+	}
 
-	if (Behavior == LIGHT_BEHAVIOR_SWEEP) {
+
+	if (Behavior == LIGHT_BEHAVIOR_SWEEP || (Spotlights_Hunt() && Behavior == LIGHT_BEHAVIOR_CIRCLE)) {
 		if (owner_building != NULL && owner_building->IsActive && owner_building->Is_Powered_On() && owner_building->Tag != NULL) {
 			bool found = false;
 			Cell cell = PositionCell;
@@ -310,6 +459,7 @@ void BuildingLightClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(Behavior);
 	stream.Serialize(Target);
 	stream.Serialize(Owner);
+	stream.Serialize(IdleBehavior);
 }
 
 
@@ -379,35 +529,128 @@ void BuildingLightClass::Set_Behavior_Type(LightBehaviorType type)
 	Behavior = type;
 	Speed = 0;
 
+	/*
+	**	Remember what to fall back to once a chase is over. A scenario or trigger that sets a
+	**	light to sweep (or switches it off) therefore also stops it hunting on its own.
+	*/
+	if (type != LIGHT_BEHAVIOR_FOLLOW) {
+		IdleBehavior = type;
+	}
+
+	/*
+	**	A circling light resumes its turn from wherever the beam is now pointing, so coming
+	**	back from a chase does not swing it round to the start of its circle.
+	*/
+	if (Spotlights_Hunt() && Behavior == LIGHT_BEHAVIOR_CIRCLE && Owner != NULL && RotationTarget != COORD_NONE) {
+		Coord const o = Owner->PositionCoord;
+		double const here = std::atan2((double)PositionCoord.Y - (double)o.Y, (double)PositionCoord.X - (double)o.X);
+		double const rest = std::atan2((double)RotationTarget.Y - (double)o.Y, (double)RotationTarget.X - (double)o.X);
+		double angle = here - rest;
+		while (angle < 0.0) angle += DEG_TO_RAD(360);
+		while (angle > DEG_TO_RAD(360)) angle -= DEG_TO_RAD(360);
+		Speed = angle;
+	}
+
 	if (Behavior == LIGHT_BEHAVIOR_FOLLOW) {
-		Cell cell = PositionCell;
+		if (!Spotlights_Hunt() || (Target == NULL && Owner != NULL)) {
+			Cell cell = PositionCell;
 
-		int mindist = 9999999;
-		ObjectClass * closest = NULL;
+			int mindist = 9999999;
+			ObjectClass * closest = NULL;
 
-		HouseClass * house = Owner->House;
+			HouseClass * house = Owner->House;
 
-		for (int x = -1; x < 2; x++) {
-			for (int y = -1; y < 2; y++) {
-				ObjectClass * occupier = Map[cell + Cell(x, y)].Cell_Occupier();
-				while (occupier != NULL) {
-					if ((occupier->RTTI == RTTI_INFANTRY || occupier->RTTI == RTTI_UNIT) && !house->Is_Ally(occupier)) {
-						int dist = occupier->Center_Coord().Distance_To(Get_Coord());
-						if (dist < mindist) {
-							closest = occupier;
-							mindist = dist;
+			for (int x = -1; x < 2; x++) {
+				for (int y = -1; y < 2; y++) {
+					ObjectClass * occupier = Map[cell + Cell(x, y)].Cell_Occupier();
+					while (occupier != NULL) {
+						if ((occupier->RTTI == RTTI_INFANTRY || occupier->RTTI == RTTI_UNIT) && !house->Is_Ally(occupier)) {
+							int dist = occupier->Center_Coord().Distance_To(Get_Coord());
+							if (dist < mindist) {
+								closest = occupier;
+								mindist = dist;
+							}
 						}
+						occupier = occupier->Next;
 					}
-					occupier = occupier->Next;
-				}
 
+				}
+			}
+
+			if (closest != NULL) {
+				Target = (TechnoClass *)closest;
 			}
 		}
+	}
+}
 
-		if (closest != NULL) {
-			Target = (TechnoClass *)closest;
+
+/// <summary>
+/// Drops any target and puts the beam back to the behavior it idles in.
+/// </summary>
+void BuildingLightClass::Return_To_Idle(void)
+{
+	Target = NULL;
+	LightBehaviorType idle = (LightBehaviorType)IdleBehavior;
+	if (idle == LIGHT_BEHAVIOR_FOLLOW || idle < LIGHT_BEHAVIOR_FIRST || idle >= LIGHT_BEHAVIOR_COUNT) {
+		idle = LIGHT_BEHAVIOR_CIRCLE;
+	}
+	Set_Behavior_Type(idle);
+}
+
+
+/// <summary>
+/// Is the specified object something this light should keep its beam on? It must be a live,
+/// uncloaked enemy ground unit or soldier (civilians are ignored) inside the spotlight
+/// movement radius. Only simulation state is consulted, so every player agrees.
+/// </summary>
+bool BuildingLightClass::Is_Valid_Target(TechnoClass const * target) const
+{
+	if (target == NULL || Owner == NULL || Owner->House == NULL) return(false);
+	if (target->RTTI != RTTI_INFANTRY && target->RTTI != RTTI_UNIT) return(false);
+	if (!target->IsActive || target->IsInLimbo || target->Is_Inactive() || target->Strength <= 0) return(false);
+	if (target->In_Air()) return(false);
+	if (target->Cloak == CLOAKED) return(false);
+	if (Owner->House->Is_Ally(target)) return(false);
+	if (target->RTTI == RTTI_INFANTRY && ((InfantryClass const *)target)->Class->IsCivilian) return(false);
+	return(target->Distance_To(Owner) < Rule->SpotlightMovementRadius);
+}
+
+
+/// <summary>
+/// Finds the nearest enemy for an idle light to track. The cells around the owner are
+/// walked in a fixed row-major order and ties keep the first found, so the choice is the
+/// same on every machine (this feeds Target, which is part of the sync CRC).
+/// </summary>
+TechnoClass * BuildingLightClass::Find_Nearest_Enemy(void) const
+{
+	if (Owner == NULL) return(NULL);
+
+	int const range = Rule->SpotlightMovementRadius;
+	int const span = range / CELL_LEPTON + 1;
+	Cell const center = Owner->PositionCell;
+	Coord const origin = Owner->Center_Coord();
+
+	TechnoClass * best = NULL;
+	int bestdist = range;
+
+	for (int y = -span; y <= span; y++) {
+		for (int x = -span; x <= span; x++) {
+			Cell const cell = center + Cell(x, y);
+			if (!Map.In_Radar(cell)) continue;
+			for (ObjectClass * occupier = Map[cell].Cell_Occupier(); occupier != NULL; occupier = occupier->Next) {
+				if (occupier->RTTI != RTTI_INFANTRY && occupier->RTTI != RTTI_UNIT) continue;
+				TechnoClass * techno = (TechnoClass *)occupier;
+				if (!Is_Valid_Target(techno)) continue;
+				int const dist = origin.Distance_To(techno->Center_Coord());
+				if (dist < bestdist) {
+					best = techno;
+					bestdist = dist;
+				}
+			}
 		}
 	}
+	return(best);
 }
 
 
@@ -465,6 +708,7 @@ void BuildingLightClass::Compute_CRC(CRCEngine & crc) const
 	crc(Acceleration);
 	crc(IsOppositeDirection);
 	crc(Behavior);
+	crc(IdleBehavior);
 	if (Target != NULL) {
 		crc(Target->Fetch_ID());
 	}

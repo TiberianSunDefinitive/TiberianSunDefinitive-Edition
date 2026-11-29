@@ -43,7 +43,9 @@
 #include "_warhead.h"
 #include "animtype.h"
 #include "ccini.h"
+#include "ccrand.h"
 #include "findmake.h"
+#include "gamemode.h"
 #include "globals.h"
 #include "partsys.h"
 #include "psystype.h"
@@ -52,8 +54,12 @@
 #include "stimer.h"
 #include "sun.h"
 #include "swizzle.h"
+#include "tiberium.h"
 #include "tracker.h"
 #include "vector.h"
+
+#include <algorithm>
+#include <cstdlib>
 
 
 /// <summary>
@@ -63,13 +69,11 @@
 /// </summary>
 /// <param name="string">The text to convert.</param>
 /// <returns>Returns with the value as a fraction, such that "100%" becomes one.</returns>
-float _Parse_Percentage(const char * string)
+double _Parse_Percentage(const char * string)
 {
-	if (strchr(string, '%')) {
-		return((double)atoi(string) / 100);
-	}
-
-	return(atof(string));
+	// The older rules went through a float, which loses a damage point at 35%.
+	double const value = strchr(string, '%') ? (double)atoi(string) / 100 : atof(string);
+	return(Rulesets::Is_Definitive() ? value : (double)(float)value);
 }
 
 
@@ -113,7 +117,23 @@ WarheadTypeClass::WarheadTypeClass(char const * ininame) :
 	IsRocker(false),
 	IsBright(false),
 	IsEMEffect(false),
-	IsVeinhole(false)
+	IsVeinhole(false),
+	TiberiumFriendlyHeal(0),
+	DamageScale(1),
+	DamageSplit(1),
+	SeedTiberium(-1),
+	SeedRadius(0),
+	SeedStage(0),
+	GarrisonDamage(0),
+	VisceroidChance(0),
+	MinDamage(-1),
+	InfantryModifier(1.0),
+	VehicleModifier(1.0),
+	AircraftModifier(1.0),
+	BuildingModifier(1.0),
+	TerrainModifier(1.0),
+	AffectsAllies(true),
+	IsWallAbsoluteDestroyer(false)
 {
 	Create_ID();
 
@@ -189,11 +209,37 @@ bool WarheadTypeClass::Read_INI(CCINIClass const & ini)
 
 		ProneDamage = ini.Get_Float(Name(), "ProneDamage", ProneDamage);
 		IsVeinhole = ini.Get_Bool(Name(), "Veinhole", IsVeinhole);
+		Read_Tiberium_Friendly_Heal(ini);
+		DamageScale = std::clamp(ini.Get_Int(Name(), "DamageScale", DamageScale), 1, 1000);
+		DamageSplit = std::clamp(ini.Get_Int(Name(), "DamageSplit", DamageSplit), 1, 1000);
+
+		Read_Seed_Tiberium(ini);
+		SeedRadius = std::clamp(ini.Get_Int(Name(), "SeedRadius", SeedRadius), 0, 5);
+		SeedStage = std::clamp(ini.Get_Int(Name(), "SeedStage", SeedStage), 0, 11);
+		Read_Garrison_Damage(ini);
+		Read_Visceroid_Chance(ini);
+
+		MinDamage = std::max(-1, ini.Get_Int(Name(), "MinDamage", MinDamage));
+		AffectsAllies = ini.Get_Bool(Name(), "AffectsAllies", AffectsAllies);
+		IsWallAbsoluteDestroyer = ini.Get_Bool(Name(), "WallAbsoluteDestroyer", IsWallAbsoluteDestroyer);
+		{
+			// The modifiers read like Verses= entries, so a percentage or a plain fraction works.
+			struct { char const * key; double * value; } const modifiers[] = {
+				{"InfantryModifier", &InfantryModifier}, {"VehicleModifier", &VehicleModifier}, {"AircraftModifier", &AircraftModifier},
+				{"BuildingModifier", &BuildingModifier}, {"TerrainModifier", &TerrainModifier}
+			};
+			char text[32];
+			for (auto const & modifier : modifiers) {
+				if (ini.Get_String(Name(), modifier.key, "", text, sizeof(text)) > 0) {
+					*modifier.value = std::clamp((double)_Parse_Percentage(text), 0.0, 100.0);
+				}
+			}
+		}
 
 		char buffer[128];
 		if (ini.Get_String(Name(), "Verses", "100%%,100%%,100%%,100%%,100%%", buffer, sizeof(buffer))) {
 			char * aval = strtok(buffer, ",");
-			for (int armor = ARMOR_FIRST; armor < ARMOR_COUNT; armor++) {
+			for (int armor = ARMOR_FIRST; armor < ARMOR_COUNT && aval != NULL; armor++) {
 				double percent = _Parse_Percentage(aval);
 				Modifier[armor] = percent;
 				aval = strtok(NULL, ",");
@@ -214,6 +260,54 @@ bool WarheadTypeClass::Read_INI(CCINIClass const & ini)
 		return(true);
 	}
 	return(false);
+}
+
+
+void WarheadTypeClass::Read_Tiberium_Friendly_Heal(CCINIClass const & ini)
+{
+	char heal[32];
+	if (ini.Get_String(Name(), "TiberiumFriendlyHeal", "", heal, sizeof(heal)) > 0) {
+		TiberiumFriendlyHeal = std::max(0.0, (double)_Parse_Percentage(heal));
+	}
+}
+
+
+void WarheadTypeClass::Read_Garrison_Damage(CCINIClass const & ini)
+{
+	char share[32];
+	if (ini.Get_String(Name(), "GarrisonDamage", "", share, sizeof(share)) > 0) {
+		GarrisonDamage = std::clamp((double)_Parse_Percentage(share), 0.0, 10.0);
+	}
+}
+
+
+void WarheadTypeClass::Read_Visceroid_Chance(CCINIClass const & ini)
+{
+	VisceroidChance = std::clamp(ini.Get_Int(Name(), "VisceroidChance", VisceroidChance), 0, 100);
+}
+
+
+void WarheadTypeClass::Read_Seed_Tiberium(CCINIClass const & ini)
+{
+	char seed[32];
+	if (ini.Get_String(Name(), "SeedTiberium", "", seed, sizeof(seed)) > 0) {
+		SeedTiberium = -1;
+		for (int index = 0; index < Tiberiums.Count(); index++) {
+			if (!strcmpi(seed, Tiberiums[index]->Name())) {
+				SeedTiberium = index;
+				break;
+			}
+		}
+
+		// Warheads are read before the Tiberium types exist, so on the first read the name is found in the list itself.
+		char name[32];
+		for (int entry = 0; SeedTiberium < 0 && entry < ini.Entry_Count("Tiberiums"); entry++) {
+			char const * key = ini.Get_Entry("Tiberiums", entry);
+			if (ini.Get_String("Tiberiums", key, "", name, sizeof(name)) > 0 && !strcmpi(seed, name)) {
+				SeedTiberium = atoi(key);
+			}
+		}
+	}
 }
 
 
@@ -239,6 +333,28 @@ void WarheadTypeClass::Compute_CRC(CRCEngine &crc) const
 	crc(DeformThreshhold);
 	crc(ProneDamage);
 	crc(IsVeinhole);
+	crc(TiberiumFriendlyHeal);
+	crc(DamageScale);
+	crc(DamageSplit);
+	crc(SeedTiberium);
+	crc(SeedRadius);
+	crc(SeedStage);
+	crc(GarrisonDamage);
+	if (VisceroidChance > 0) {
+		crc(VisceroidChance);
+	}
+	// Written only when a key is set, so a ruleset that sets none keeps its checksum.
+	if (MinDamage >= 0 || InfantryModifier != 1.0 || VehicleModifier != 1.0 || AircraftModifier != 1.0 || BuildingModifier != 1.0
+		|| TerrainModifier != 1.0 || !AffectsAllies || IsWallAbsoluteDestroyer) {
+		crc(MinDamage);
+		crc(InfantryModifier);
+		crc(VehicleModifier);
+		crc(AircraftModifier);
+		crc(BuildingModifier);
+		crc(TerrainModifier);
+		crc(AffectsAllies);
+		crc(IsWallAbsoluteDestroyer);
+	}
 	for (int armor = ARMOR_FIRST; armor < ARMOR_COUNT; armor++) {
 		crc(Modifier[armor]);
 	}
@@ -295,6 +411,68 @@ void WarheadTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsBright);
 	stream.Serialize(IsEMEffect);
 	stream.Serialize(IsVeinhole);
+
+	// An older save takes this from its ruleset once the load knows it (Get_All in saveload.cpp).
+	if (stream.Version() >= 0x00020D) {
+		stream.Serialize(TiberiumFriendlyHeal);
+	}
+	if (stream.Version() >= 0x00021A) {
+		stream.Serialize(DamageScale);
+		stream.Serialize(DamageSplit);
+	}
+	if (stream.Version() >= 0x00021B) {
+		stream.Serialize(SeedTiberium);
+		stream.Serialize(SeedRadius);
+		stream.Serialize(SeedStage);
+	}
+	if (stream.Version() >= 0x00022F) {
+		stream.Serialize(GarrisonDamage);
+	}
+	if (stream.Version() >= 0x000235) {
+		stream.Serialize(MinDamage);
+		stream.Serialize(InfantryModifier);
+		stream.Serialize(VehicleModifier);
+		stream.Serialize(AircraftModifier);
+		stream.Serialize(BuildingModifier);
+		stream.Serialize(TerrainModifier);
+		stream.Serialize(AffectsAllies);
+		stream.Serialize(IsWallAbsoluteDestroyer);
+	}
+}
+
+
+double WarheadTypeClass::Kind_Modifier(RTTIType rtti) const
+{
+	switch (rtti) {
+		case RTTI_INFANTRY:
+			return(InfantryModifier);
+		case RTTI_UNIT:
+			return(VehicleModifier);
+		case RTTI_AIRCRAFT:
+			return(AircraftModifier);
+		case RTTI_BUILDING:
+			return(BuildingModifier);
+		case RTTI_TERRAIN:
+			return(TerrainModifier);
+		default:
+			break;
+	}
+	return(1.0);
+}
+
+
+int WarheadTypeClass::Split_Damage(int damage) const
+{
+	if (DamageSplit <= 1 || damage == 0) {
+		return(damage);
+	}
+	int const size = std::abs(damage);
+	int points = size / DamageSplit;
+	int const remainder = size % DamageSplit;
+	if (remainder > 0 && Random_Pick(0, DamageSplit - 1) < remainder) {
+		points++;
+	}
+	return(damage < 0 ? -points : points);
 }
 
 

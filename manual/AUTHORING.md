@@ -190,9 +190,10 @@ A breaking record requires `breaking: true` and a non-empty, ordered
 removed entity needs a matching tombstone. Removing one scope of an active key
 needs a scoped removal target, but no tombstone for the parent.
 
-Every record's `credit` list names its author first, followed by anyone else
-credited for the change; it cannot be empty. The published change page renders
-the list.
+A record may carry a `credit` list naming people credited for the change, such
+as a third party whose implementation the change follows. The field is optional
+and is omitted by default; when present it cannot be empty. The published change
+page renders the list when there is one.
 
 New records target the current development release. Released lifecycle data is
 immutable, as is any change ID present in the base revision used by the check.

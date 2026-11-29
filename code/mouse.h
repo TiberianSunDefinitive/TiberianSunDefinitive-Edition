@@ -70,6 +70,9 @@ class MouseClass: public ScrollClass
 		int Get_Mouse_Start_Frame(MouseType mouse) const;
 		int Get_Mouse_Frame_Count(MouseType mouse) const;
 
+		// Names the pointer and animation step that a MOUSE.SHP frame belongs to.
+		static bool Describe_Frame(int frame, MouseType & type, int & phase, int & count);
+
 		/*
 		**	This allows the tactical map input gadget access to change the
 		**	mouse shapes.

@@ -14,12 +14,14 @@
 
 #include "_map.h"
 #include "_rules.h"
+#include "achievements.h"
 #include "aircraft.h"
 #include "anim.h"
 #include "building.h"
 #include "ccrand.h"
 #include "cell.h"
 #include "crc.h"
+#include "gamemode.h"
 #include "globals.h"
 #include "house.h"
 #include "infantry.h"
@@ -32,6 +34,8 @@
 #include "tracker.h"
 #include "unit.h"
 #include "unittype.h"
+
+#include <algorithm>
 
 DynamicVectorClass<EMPulseClass *> EMPulseClass::EMPulses;
 
@@ -134,7 +138,7 @@ void EMPulseClass::Create(TechnoClass * source)
 
 		for (int i = 0; i < Aircraft.Count(); i++) {
 			AircraftClass * aircraft = Aircraft[i];
-			if (aircraft->IsDown && !aircraft->IsInLimbo && !aircraft->In_Air() && aircraft->Strength > 0) {
+			if (aircraft->IsDown && !aircraft->IsInLimbo && !aircraft->In_Air() && aircraft->Strength > 0 && !aircraft->TClass->Is_Immune_To_EMP()) {
 				if (aircraft->Center_Coord().Distance_To(CellID.As_Coord()) < Spread * CELL_LEPTON) {
 					aircraft->Spring_Tag(TEVENT_PARALYZED, aircraft, CELL_NONE, false, source);
 					aircraft->Crash(source);
@@ -147,12 +151,12 @@ void EMPulseClass::Create(TechnoClass * source)
 			Cell center = foot->PositionCoord;
 			int x = center.X - CellID.X;
 			int y = center.Y - CellID.Y;
-			if (x * x + y * y < spread_sq) {
+			if (x * x + y * y < spread_sq && !foot->TClass->Is_Immune_To_EMP()) {
 				foot->Locomotion->Power_Off();
 				if (foot->Locomotion->Is_Moving()) {
 					foot->Locomotion->Stop_Moving();
 				}
-				foot->StunDuration = Duration;
+				foot->StunDuration = Rulesets::Is_Definitive() ? std::max(foot->StunDuration, Duration) : Duration;
 				AnimClass * sparks = new AnimClass(Rule->EMPulseSparkles, foot->Center_Coord(), Random_Pick(0, 25));
 				if (sparks != NULL) {
 					sparks->Attach_To(foot);
@@ -177,9 +181,9 @@ void EMPulseClass::Create(TechnoClass * source)
 									if (!building->Class->IsInvisibleInGame) {
 										if (building->Class->IsLimpetMine == true) {
 											building->Do_Destruction(NULL, source, true, building->Occupy_List());
-										} else if (!building->Class->IsCoreDefender) {
+										} else if (!building->Class->Is_Immune_To_EMP()) {
 											building->Power_Off();
-											building->StunDuration = Duration;
+											building->StunDuration = Rulesets::Is_Definitive() ? std::max(building->StunDuration, Duration) : Duration;
 											if (building->Class->IsRadar) {
 												building->House->RecalcRadar = true;
 											}
@@ -204,22 +208,22 @@ void EMPulseClass::Create(TechnoClass * source)
 									if ((techno->RTTI == RTTI_UNIT || techno->RTTI == RTTI_AIRCRAFT) && techno->Is_Foot()) {
 										if (((FootClass *)techno)->Locomotion != NULL) {
 											UnitClass * unit = dynamic_cast<UnitClass *>(techno);
-											if (unit != NULL && unit->Class->IsCoreDefender) {
+											if (unit != NULL && unit->Class->IsCoreDefender && unit->Class->Is_Immune_To_EMP()) {
 												paralyze = false;
 												techno->Spring_Tag(TEVENT_PARALYZED, unit, CELL_NONE, false, source);
 											} else {
-												paralyze = techno != source;
+												paralyze = techno != source && !techno->TClass->Is_Immune_To_EMP();
 											}
 										}
 									}
-									if (techno->RTTI == RTTI_INFANTRY && ((InfantryClass *)techno)->Class->IsCyborg || paralyze) {
+									if ((techno->RTTI == RTTI_INFANTRY && ((InfantryClass *)techno)->Class->IsCyborg && !techno->TClass->Is_Immune_To_EMP()) || paralyze) {
 										if (techno->RTTI != RTTI_UNIT || (!((UnitClass *)techno)->Class->IsLargeVisceroid && !((UnitClass *)techno)->Class->IsSmallVisceroid)) {
 											FootClass * foot = ((FootClass *) techno);
 											foot->Locomotion->Power_Off();
 											if (foot->Locomotion->Is_Moving()) {
 												foot->Locomotion->Stop_Moving();
 											}
-											foot->StunDuration = Duration;
+											foot->StunDuration = Rulesets::Is_Definitive() ? std::max(foot->StunDuration, Duration) : Duration;
 											AnimClass * sparks = new AnimClass(Rule->EMPulseSparkles, foot->Center_Coord(), Random_Pick(0, 25));
 											if (sparks != NULL) {
 												sparks->Attach_To(foot);
@@ -236,6 +240,7 @@ void EMPulseClass::Create(TechnoClass * source)
 				}
 			}
 		}
+		Achievements_Note_Emp(CellID, Spread, source);
 	}
 }
 

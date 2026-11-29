@@ -12,13 +12,20 @@
 #include "newmenu.h"
 
 #include "_pk.h"
+#include "_surface.h"
+#include "surface.h"
 #include "addon.h"
 #include "ccfile.h"
+#include "dsurface.h"
+#include "globals.h"
 #include "grphmenu.h"
+#include "gscreen.h"
 #include "init.h"
 #include "loaddlg.h"
+#include "mainopt.h"
 #include "mixfile.h"
 #include "movie.h"
+#include "shellmenu.h"
 #include "vector.h"
 
 
@@ -43,7 +50,18 @@ NewMenuClass * Get_New_Menu(void)
 /// </summary>
 void Draw_Menu_Background(void)
 {
+	if (Shell_Menu_Wanted() && HiddenSurface != NULL && Shell_Draw_Backdrop(*HiddenSurface)) {
+		Update_Visible_Surface(HiddenSurface);
+		return;
+	}
+
 	Load_Title_Page(Get_New_Menu()->Background, true);
+
+	if (HiddenSurface != NULL && (HiddenSurface->Get_Width() > 640 || HiddenSurface->Get_Height() > 400)) {
+		Rect menu_box((HiddenSurface->Get_Width() - 640) / 2, (HiddenSurface->Get_Height() - 400) / 2, 640, 400);
+		Modern_Draw_Menu_Frame(HiddenSurface, menu_box);
+		Update_Visible_Surface(HiddenSurface);
+	}
 }
 
 
@@ -157,15 +175,27 @@ __forceinline int NewMenuClass::Game_Select_Loop(NewMenuClass * menu)
 
 
 /// <summary>
-/// Runs the graphical main menu.
-/// This routine is the entry point the startup code uses to display the new menu. If the
-/// graphical menu data was never installed, it bows out immediately so that the caller
-/// can fall back to the old menu system.
+/// Runs the main menu.
+/// When the play resolution is larger than 640 x 400 this is the v2 vector shell. Otherwise the
+/// GMENU.MIX graphical menu runs, and if that was never installed, this bows out so that
+/// the caller can fall back to the old menu system.
 /// </summary>
 /// <returns>Returns with the menu selection the player made, or NSEL_OLD_MENU if the
 /// graphical menu is unavailable.</returns>
 int NewMenuClass::Process_Game_Select(void)
 {
+	// The shell draws at the play resolution, while the dialogs it leads to are still
+	// authored for the 640 x 400 menu mode, so the display is switched for its duration.
+	if (Shell_Menu_Wanted()) {
+		Enter_Play_Display_Mode();
+		if (Shell_Menu_Available()) {
+			int result = Shell_Menu_Run(GameMode);
+			Enter_Menu_Display_Mode();
+			return(result);
+		}
+		Enter_Menu_Display_Mode();
+	}
+
 	if (MixFile == NULL) {
 		return(NSEL_OLD_MENU);
 	}
@@ -310,10 +340,9 @@ int NewMenuClass::Display_Firestorm_Menu(void)
 		options.Add(NSEL_LOAD_MISSION);
 	}
 
-	// Both buttons are drawn by the menu artwork, so they are disabled rather than taken
-	// away. Neither the online service they led to nor the tour it hosted can be reached.
+	// The Internet button is drawn by the menu artwork, so it is disabled rather than
+	// taken away. The tour is started locally and no longer needs that service.
 	options.Add(NSEL_INTERNET);
-	options.Add(NSEL_WDT);
 
 	return(Display_Menu("FirestormMenu", options));
 }

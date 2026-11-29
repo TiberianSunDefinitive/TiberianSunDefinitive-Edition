@@ -141,6 +141,8 @@ The building answers a [docking request](/internals/radio/) only for an allied o
 
 The building then pins its customer: once the client is within 150 leptons its locomotor is powered off and its destination is cleared, which is what keeps a vehicle still on the pad. The power-on half of that handling is suppressed while an ion storm is running, so a depot does not restore a client's power for as long as the storm lasts.
 
+A vehicle that is stopped or given another order while it drives onto the pad is released by the depot. When it reaches the pad cell it was heading for, it moves to the nearest free cell. It stays on the pad if no cell is free or if it is still turning.
+
 ### One step at a time
 
 Every exchange is a request the building makes and the client answers, and the client answers only while it is standing still. The first request comes as soon as the customer is parked: a client that needs nothing is released again straight away, and the repair cycle opens only once a step has actually been paid for. A client whose house cannot afford that first step stays on the pad and is asked again on every mission update — 14 frames at the default of the mission's own [`Rate`](/keys/rate/#scope-mission-behavior) — without any announcement.
@@ -246,3 +248,5 @@ The mark in the first term is not a rules setting. Every structure starts marked
 The build-up animation is tested again by the sale itself, in every mode, so the fallback is a no-op for a type that has none however the mark stands.
 
 Neither branch consults the house's base layout: a computer house repairs and sells through this routine alone, and [rebuilding a destroyed structure](/systems/ai-base-building/) is a separate decision.
+
+Under the Definitive rules, vehicles ordered to a service depot that is busy wait in a line. Each waits in its own cell near the depot, clear of the pad and the cells touching the depot, and the waiting vehicle nearest the depot goes onto the pad when it is free. A vehicle given another order leaves the line, and one that cannot drive to the depot's movement zone waits at the nearest free cell as in the original.

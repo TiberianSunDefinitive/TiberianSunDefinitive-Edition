@@ -39,6 +39,7 @@
 #pragma once
 
 #include "mission.h"
+#include "syncparts.h"
 #include "target.h"
 
 bool Queue_Mission(TargetClass whom, MissionType mission, TargetClass & target, TargetClass & destination);
@@ -47,6 +48,10 @@ bool Queue_Options(void);
 bool Queue_Exit(void);
 void Queue_AI(void);
 void Add_CRC(unsigned int *crc, unsigned int val);
+unsigned int Queue_Game_CRC_Snapshot(void);
+void Queue_Game_CRC_Parts(char * out, unsigned size);
+void Queue_Reset_Sync_Parts(void);
+bool Queue_Frame_Parts(int frame, SyncParts::Digests & out);
 
 void Wait_For_End_Of_Queue(void);
 
@@ -55,6 +60,11 @@ namespace NetGlobal { enum class DecodeError; }
 NetGlobal::DecodeError Kick_Packet_Received(int kicker, int kickee);
 
 void Forget_Kick_Player(int player);
+
+bool Drop_Handle_Sign_Off(int house);
+
+namespace DropCut { struct Progress; }
+bool Drop_Agreement_Progress(DropCut::Progress & progress);
 
 extern BasicTimerClass<SystemTimerClass> SentFrameSyncTimer;
 extern int SentFrameSyncCount;

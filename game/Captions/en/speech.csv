@@ -1,0 +1,887 @@
+stem,voice,speaker,text
+00-I008,EVA,EVA,GDI structure destroyed.
+00-I008,CABAL,CABAL,GDI structure destroyed.
+00-I012,EVA,EVA,Battle control offline.
+00-I012,CABAL,CABAL,Battle control offline.
+00-I014,EVA,EVA,Building infiltrated.
+00-I014,CABAL,CABAL,Building infiltrated.
+00-I016,EVA,EVA,Cannot deploy here.
+00-I016,CABAL,CABAL,Cannot deploy here.
+00-I018,EVA,EVA,Construction complete.
+00-I018,CABAL,CABAL,Construction complete.
+00-I020,EVA,EVA,Incoming transmission.
+00-I020,CABAL,CABAL,Incoming transmission.
+00-I022,EVA,EVA,Insufficient funds.
+00-I022,CABAL,CABAL,Insufficient funds.
+00-I024,EVA,EVA,Low power.
+00-I024,CABAL,CABAL,Low power.
+00-I026,EVA,EVA,Mission accomplished.
+00-I026,CABAL,CABAL,Mission accomplished.
+00-I028,EVA,EVA,Mission failed.
+00-I028,CABAL,CABAL,Mission failed.
+00-I032,EVA,EVA,New construction options.
+00-I032,CABAL,CABAL,New construction options.
+00-I034,EVA,EVA,Primary building set.
+00-I034,CABAL,CABAL,Primary building set.
+00-I038,EVA,EVA,Reinforcements have arrived.
+00-I038,CABAL,CABAL,Reinforcements have arrived.
+00-I040,EVA,EVA,Repairing.
+00-I040,CABAL,CABAL,Repairing.
+00-I042,EVA,EVA,Select target.
+00-I042,CABAL,CABAL,Select target.
+00-I044,EVA,EVA,Silos needed.
+00-I044,CABAL,CABAL,Silo is needed.
+00-I056,EVA,EVA,Building captured.
+00-I056,CABAL,CABAL,Building captured.
+00-I058,EVA,EVA,Timer started.
+00-I058,CABAL,CABAL,Timer started.
+00-I060,EVA,EVA,Timer stopped.
+00-I060,CABAL,CABAL,Timer stopped.
+00-I062,EVA,EVA,Training.
+00-I062,CABAL,CABAL,Training.
+00-I064,EVA,EVA,"Unable to comply, building in progress."
+00-I064,CABAL,CABAL,"Unable to comply, building in progress."
+00-I068,EVA,EVA,Unit armor upgraded.
+00-I068,CABAL,CABAL,Unit armor upgraded.
+00-I070,EVA,EVA,Unit firepower upgraded.
+00-I070,CABAL,CABAL,Unit firepower upgraded.
+00-I074,EVA,EVA,Unit lost.
+00-I074,CABAL,CABAL,Unit lost.
+00-I076,EVA,EVA,Unit ready.
+00-I076,CABAL,CABAL,Unit ready.
+00-I078,EVA,EVA,Unit repaired.
+00-I078,CABAL,CABAL,Unit repaired.
+00-I080,EVA,EVA,Unit speed upgraded.
+00-I080,CABAL,CABAL,Unit speed upgraded.
+00-I082,EVA,EVA,Base under attack.
+00-I082,CABAL,CABAL,Base under attack.
+00-I090,EVA,EVA,Harvester under attack.
+00-I090,CABAL,CABAL,Harvester under attack.
+00-I100,EVA,EVA,Primary objective achieved.
+00-I100,CABAL,CABAL,Primary objective achieved.
+00-I102,EVA,EVA,Secondary objective achieved.
+00-I102,CABAL,CABAL,Secondary objective achieved.
+00-I104,EVA,EVA,Tertiary objective achieved.
+00-I104,CABAL,CABAL,Tertiary objective achieved.
+00-I106,EVA,EVA,Quaternary objective achieved.
+00-I106,CABAL,CABAL,Quaternary objective achieved.
+00-I118,EVA,EVA,Bridge repaired.
+00-I118,CABAL,CABAL,Bridge repaired.
+00-I122,EVA,EVA,Twenty minutes remaining.
+00-I122,CABAL,CABAL,Twenty minutes remaining.
+00-I124,EVA,EVA,Ten minutes remaining.
+00-I124,CABAL,CABAL,Ten minutes remaining.
+00-I126,EVA,EVA,Five minutes remaining.
+00-I126,CABAL,CABAL,Five minutes remaining.
+00-I128,EVA,EVA,Four minutes remaining.
+00-I128,CABAL,CABAL,Four minutes remaining.
+00-I130,EVA,EVA,Three minutes remaining.
+00-I130,CABAL,CABAL,Three minutes remaining.
+00-I132,EVA,EVA,Two minutes remaining.
+00-I132,CABAL,CABAL,Two minutes remaining.
+00-I134,EVA,EVA,One minute remaining.
+00-I134,CABAL,CABAL,One minute remaining.
+00-I150,EVA,EVA,Missile launch detected.
+00-I150,CABAL,CABAL,Missile launch detected.
+00-I152,EVA,EVA,Chemical missile ready.
+00-I152,CABAL,CABAL,Chemical missile ready.
+00-I154,EVA,EVA,Cluster missile ready.
+00-I154,CABAL,CABAL,Cluster missile ready.
+00-I156,EVA,EVA,Ion cannon ready.
+00-I156,CABAL,CABAL,Ion cannon ready.
+00-I158,EVA,EVA,EM pulse cannon ready.
+00-I158,CABAL,CABAL,EM pulse cannon ready.
+00-I162,EVA,EVA,Firestorm defense ready.
+00-I162,CABAL,CABAL,Firestorm defense ready.
+00-I170,EVA,EVA,Firestorm defense offline.
+00-I170,CABAL,CABAL,Firestorm defense offline.
+00-I172,EVA,EVA,Cloaked unit detected.
+00-I172,CABAL,CABAL,Cloaked unit detected.
+00-I174,EVA,EVA,Subterranean unit detected.
+00-I174,CABAL,CABAL,Subterranean unit detected.
+00-I176,EVA,EVA,Ion storm approaching.
+00-I176,CABAL,CABAL,Ion storm approaching.
+00-I178,EVA,EVA,Meteor storm approaching.
+00-I178,CABAL,CABAL,Meteor storm approaching.
+00-I180,EVA,EVA,Base defenses offline.
+00-I180,CABAL,CABAL,Base defenses offline.
+00-I194,EVA,EVA,Critical unit lost.
+00-I194,CABAL,CABAL,Critical unit lost.
+00-I196,EVA,EVA,Critical structure lost.
+00-I196,CABAL,CABAL,Critical structure lost.
+00-I198,EVA,EVA,New terrain discovered.
+00-I198,CABAL,CABAL,New terrain discovered.
+00-I200,EVA,EVA,Establishing battlefield control. Stand by.
+00-I200,CABAL,CABAL,Establishing battlefield control. Stand by.
+00-I208,EVA,EVA,Mutant supplies found.
+00-I208,CABAL,CABAL,Mutant supplies found.
+00-I210,EVA,EVA,Commandos en route.
+00-I210,CABAL,CABAL,Commandos en route.
+00-I216,EVA,EVA,Building.
+00-I216,CABAL,CABAL,Building.
+00-I218,EVA,EVA,On hold.
+00-I218,CABAL,CABAL,On hold.
+00-I220,EVA,EVA,Canceled.
+00-I220,CABAL,CABAL,Canceled.
+00-I226,EVA,EVA,Unit sold.
+00-I226,CABAL,CABAL,Unit sold.
+00-I228,EVA,EVA,Structure sold.
+00-I228,CABAL,CABAL,Structure sold.
+00-I230,EVA,EVA,Building offline.
+00-I230,CABAL,CABAL,Building offline.
+00-I232,EVA,EVA,Building online.
+00-I232,CABAL,CABAL,Building online.
+00-I252,EVA,EVA,Player has resigned.
+00-I252,CABAL,CABAL,Player has resigned.
+00-I268,EVA,EVA,Player was defeated.
+00-I268,CABAL,CABAL,Player was defeated.
+00-I284,EVA,EVA,You are victorious.
+00-I284,CABAL,CABAL,You are victorious.
+00-I286,EVA,EVA,You have lost.
+00-I286,CABAL,CABAL,You have lost.
+00-I288,EVA,EVA,You have resigned.
+00-I288,CABAL,CABAL,You have resigned.
+00-I290,EVA,EVA,Mutant commandos available.
+00-I290,CABAL,CABAL,Mutant commandos available.
+00-I304,EVA,EVA,Alliance formed.
+00-I304,CABAL,CABAL,Alliance formed.
+00-I306,EVA,EVA,Alliance broken.
+00-I306,CABAL,CABAL,Alliance broken.
+00-I308,EVA,EVA,Our ally is under attack.
+00-I308,CABAL,CABAL,Our ally is under attack.
+00-I310,EVA,EVA,Build more power plants to restore full power.
+00-I310,CABAL,CABAL,Build more power plants to restore full power.
+00-I312,EVA,EVA,Build barracks to train additional troops.
+00-I312,CABAL,CABAL,Build barracks to train additional troops.
+00-I314,EVA,EVA,Build Hand of Nod to train additional troops.
+00-I314,CABAL,CABAL,Build Hand of Nod to train additional troops.
+00-I316,EVA,EVA,Build a Tiberium refinery to harvest Tiberium.
+00-I316,CABAL,CABAL,Build a Tiberium refinery to harvest Tiberium.
+00-I318,EVA,EVA,Build Tiberium silos to store excess Tiberium.
+00-I318,CABAL,CABAL,Build Tiberium silos to store excess Tiberium.
+00-I344,EVA,EVA,Inferior tactics detected.
+00-I346,EVA,EVA,Retreat is your only logical option.
+00-I348,EVA,EVA,Surrender is your only logical option.
+00-I352,EVA,EVA,Your defeat is at hand.
+00-I356,EVA,EVA,You have been marked for termination.
+00-I360,EVA,EVA,Time to erase the human factor from this equation.
+00-I370,EVA,EVA,Your probability of success is insignificant and dropping.
+00-I372,EVA,EVA,Surrender is acceptable and preferable against the odds that you are facing.
+00-I374,EVA,EVA,Data received indicates that you are a threat. Prepare for sterilization.
+00-I376,EVA,EVA,"Defeat of enemy predicted in T-minus 3, 2, 1."
+00-I500,EVA,EVA,Objective complete.
+00-I500,CABAL,CABAL,Objective complete.
+00-I502,EVA,EVA,Final objective complete.
+00-I502,CABAL,CABAL,File objective complete.
+00-I504,EVA,EVA,Unable to comply. Mobile war factory deployed.
+00-I504,CABAL,CABAL,Unable to comply. Mobile war factory deployed.
+00-I506,EVA,EVA,Drop pods available.
+00-I506,CABAL,CABAL,Drop pods available.
+00-I600,EVA,EVA,Hill captured.
+00-I600,CABAL,CABAL,Hill captured.
+00-I601,EVA,EVA,Enemy controls the hill.
+00-I601,CABAL,CABAL,Enemy controls the hill.
+00-I602,EVA,EVA,Hill contested. Timer paused.
+00-I602,CABAL,CABAL,Hill contested. Timer paused.
+00-I603,EVA,EVA,Thirty seconds remaining.
+00-I603,CABAL,CABAL,Thirty seconds remaining.
+00-I604,EVA,EVA,Ten seconds remaining.
+00-I604,CABAL,CABAL,Ten seconds remaining.
+00-I605,EVA,EVA,Unit redeployed.
+00-I605,CABAL,CABAL,Unit redeployed.
+00-I606,EVA,EVA,Unit promoted.
+00-I606,CABAL,CABAL,Unit promoted.
+00-I607,EVA,EVA,Cloaking field active.
+00-I607,CABAL,CABAL,Cloaking field active.
+00-I608,EVA,EVA,Armor shielding active.
+00-I608,CABAL,CABAL,Armor shielding active.
+00-I609,EVA,EVA,One elimination remaining.
+00-I609,CABAL,CABAL,One elimination remaining.
+00-I610,EVA,EVA,Ceasefire active. Hold fire.
+00-I610,CABAL,CABAL,Ceasefire active. Hold fire.
+00-I611,EVA,EVA,Ceasefire ends in one minute.
+00-I611,CABAL,CABAL,Ceasefire ends in one minute.
+00-I612,EVA,EVA,Ceasefire terminated. Weapons free.
+00-I612,CABAL,CABAL,Ceasefire terminated. Weapons free.
+00-I613,EVA,EVA,Tiberium spike captured.
+00-I613,CABAL,CABAL,Tiberium spike captured.
+00-I614,EVA,EVA,GDI and Nod technology available.
+00-I614,CABAL,CABAL,GDI and Nod technology available.
+00-I615,EVA,EVA,Warning: enemy ion cannon ready.
+00-I615,CABAL,CABAL,Warning: enemy ion cannon ready.
+00-I616,EVA,EVA,Ion cannon discharge detected.
+00-I616,CABAL,CABAL,Ion cannon discharge detected.
+00-I617,EVA,EVA,Warning: enemy cluster missile ready.
+00-I617,CABAL,CABAL,Warning: enemy cluster missile ready.
+00-I618,EVA,EVA,Warning: enemy chemical missile ready.
+00-I618,CABAL,CABAL,Warning: enemy chemical missile ready.
+00-I619,EVA,EVA,Warning: enemy EMP ready.
+00-I619,CABAL,CABAL,Warning: enemy EMP ready.
+00-I620,EVA,EVA,Enemy Firestorm defense active.
+00-I620,CABAL,CABAL,Enemy Firestorm defense active.
+00-I621,EVA,EVA,Hunter-seeker ready.
+00-I621,CABAL,CABAL,Hunter-seeker ready.
+00-I622,EVA,EVA,Enemy hunter-seeker deployed.
+00-I622,CABAL,CABAL,Enemy hunter-seeker deployed.
+00-I623,EVA,EVA,Enemy orbital drop detected.
+00-I623,CABAL,CABAL,Enemy orbital drop detected.
+00-I624,EVA,EVA,Allied beacon placed.
+00-I624,CABAL,CABAL,Allied beacon placed.
+00-I625,EVA,EVA,Observer link established.
+00-I625,CABAL,CABAL,Observer link established.
+00-I626,EVA,EVA,Territory secured.
+00-I626,CABAL,CABAL,Territory secured.
+00-I627,EVA,EVA,Territory lost to enemy.
+00-I627,CABAL,CABAL,Territory lost to enemy.
+00-I628,EVA,EVA,Continent secured.
+00-I628,CABAL,CABAL,Continent secured.
+00-I629,EVA,EVA,No construction yards. Strike force only.
+00-I629,CABAL,CABAL,No construction yards. Strike force only.
+00-I630,EVA,EVA,Capital siege. Destroy all enemy forces.
+00-I630,CABAL,CABAL,Capital siege. Destroy all enemy forces.
+00-I631,EVA,EVA,Unable to comply. No upgrade slot.
+00-I631,CABAL,CABAL,Unable to comply. No upgrade slot.
+00-I632,EVA,EVA,Dropship wave inbound.
+00-I632,CABAL,CABAL,Dropship wave inbound.
+00-I633,EVA,EVA,Drop zone captured.
+00-I633,CABAL,CABAL,Drop zone captured.
+00-I634,EVA,EVA,Enemy controls drop zone.
+00-I634,CABAL,CABAL,Enemy controls drop zone.
+00-I635,EVA,EVA,Drop zone contested.
+00-I635,CABAL,CABAL,Drop zone contested.
+00-I636,EVA,EVA,Drop delayed. Insufficient funds.
+00-I636,CABAL,CABAL,Drop delayed. Insufficient funds.
+00-I637,EVA,EVA,Dropship bay destroyed.
+00-I637,CABAL,CABAL,Dropship bay destroyed.
+00-I638,EVA,EVA,Warning: funds stolen.
+00-I638,CABAL,CABAL,Warning: funds stolen.
+00-I639,EVA,EVA,Power grid sabotaged.
+00-I639,CABAL,CABAL,Power grid sabotaged.
+00-I640,EVA,EVA,Radar offline. Security breach.
+00-I640,CABAL,CABAL,Radar offline. Security breach.
+00-I641,EVA,EVA,Cheats active. Match unrated.
+00-I641,CABAL,CABAL,Cheats active. Match unrated.
+00-I642,EVA,EVA,Structure garrisoned.
+00-I642,CABAL,CABAL,Structure garrisoned.
+00-I643,EVA,EVA,Structure abandoned.
+00-I643,CABAL,CABAL,Structure abandoned.
+00-I644,EVA,EVA,King of the hill.
+00-I644,CABAL,CABAL,King of the hill.
+00-I645,EVA,EVA,Garrison lost.
+00-I645,CABAL,CABAL,Garrison lost.
+00-I646,EVA,EVA,Garrison under attack.
+00-I646,CABAL,CABAL,Garrison under attack.
+00-I647,EVA,EVA,Tech structure captured.
+00-I647,CABAL,CABAL,Tech structure captured.
+00-I648,EVA,EVA,Hospital captured.
+00-I648,CABAL,CABAL,Hospital captured.
+00-I649,EVA,EVA,Armory captured.
+00-I649,CABAL,CABAL,Armory captured.
+00-I650,EVA,EVA,Mech bay captured.
+00-I650,CABAL,CABAL,Mech bay captured.
+00-I651,EVA,EVA,Mutant hovel captured.
+00-I651,CABAL,CABAL,Mutant hovel captured.
+00-I652,EVA,EVA,Civilian array captured.
+00-I652,CABAL,CABAL,Civilian array captured.
+00-I653,EVA,EVA,Tech structure lost.
+00-I653,CABAL,CABAL,Tech structure lost.
+00-I654,EVA,EVA,Tech structure destroyed.
+00-I654,CABAL,CABAL,Tech structure destroyed.
+00-I655,EVA,EVA,Tech structure under attack.
+00-I655,CABAL,CABAL,Tech structure under attack.
+00-I656,EVA,EVA,Our building has been captured.
+00-I656,CABAL,CABAL,Our building has been captured.
+00-I657,EVA,EVA,Base defenses under attack.
+00-I657,CABAL,CABAL,Base defenses under attack.
+00-I658,EVA,EVA,Power restored.
+00-I658,CABAL,CABAL,Power restored.
+00-I659,EVA,EVA,Construction yard lost.
+00-I659,CABAL,CABAL,Construction yard lost.
+00-I660,EVA,EVA,War factory lost.
+00-I660,CABAL,CABAL,War factory lost.
+00-I661,EVA,EVA,Refinery lost.
+00-I661,CABAL,CABAL,Refinery lost.
+00-I662,EVA,EVA,One structure remaining.
+00-I662,CABAL,CABAL,One structure remaining.
+00-I663,EVA,EVA,Harvester lost.
+00-I663,CABAL,CABAL,Harvester lost.
+00-I664,EVA,EVA,MCV lost.
+00-I664,CABAL,CABAL,MCV lost.
+00-I665,EVA,EVA,Engineer lost.
+00-I665,CABAL,CABAL,Engineer lost.
+00-I666,EVA,EVA,Enemy units detected.
+00-I666,CABAL,CABAL,Enemy units detected.
+00-I667,EVA,EVA,Enemy spotted.
+00-I667,CABAL,CABAL,Enemy spotted.
+00-I668,EVA,EVA,Enemy has captured a tech structure.
+00-I668,CABAL,CABAL,Enemy has captured a tech structure.
+00-I669,EVA,EVA,Hill abandoned.
+00-I669,CABAL,CABAL,Hill abandoned.
+00-I670,EVA,EVA,Hill secured. You are victorious.
+00-I670,CABAL,CABAL,Hill secured. You are victorious.
+00-I671,EVA,EVA,Enemy holds the hill. You have lost.
+00-I671,CABAL,CABAL,Enemy holds the hill. You have lost.
+00-I672,EVA,EVA,Combatant deployed. Acquire upgrades.
+00-I672,CABAL,CABAL,Combatant deployed. Acquire upgrades.
+00-I673,EVA,EVA,Enemy unit redeployed.
+00-I673,CABAL,CABAL,Enemy unit redeployed.
+00-I674,EVA,EVA,Sole survivor confirmed.
+00-I674,CABAL,CABAL,Sole survivor confirmed.
+00-I675,EVA,EVA,Map visibility lost.
+00-I675,CABAL,CABAL,Map visibility lost.
+00-I676,EVA,EVA,Crate trap triggered.
+00-I676,CABAL,CABAL,Crate trap triggered.
+00-I677,EVA,EVA,Capture Tiberium spikes for funds.
+00-I677,CABAL,CABAL,Capture Tiberium spikes for funds.
+00-I678,EVA,EVA,Tiberium spike under attack.
+00-I678,CABAL,CABAL,Tiberium spike under attack.
+00-I679,EVA,EVA,Tiberium spike lost.
+00-I679,CABAL,CABAL,Tiberium spike lost.
+00-I680,EVA,EVA,High-speed production active.
+00-I680,CABAL,CABAL,High-speed production active.
+00-I681,EVA,EVA,Land rush. Claim territory.
+00-I681,CABAL,CABAL,Land rush. Claim territory.
+00-I682,EVA,EVA,One-on-one engagement initiated.
+00-I682,CABAL,CABAL,One-on-one engagement initiated.
+00-I683,EVA,EVA,Alliances locked.
+00-I683,CABAL,CABAL,Alliances locked.
+00-I684,EVA,EVA,Free for all. No alliances.
+00-I684,CABAL,CABAL,Free for all. No alliances.
+00-I685,EVA,EVA,Enemy ion cannon charging.
+00-I685,CABAL,CABAL,Enemy ion cannon charging.
+00-I686,EVA,EVA,Enemy cluster missile charging.
+00-I686,CABAL,CABAL,Enemy cluster missile charging.
+00-I687,EVA,EVA,Enemy chemical missile charging.
+00-I687,CABAL,CABAL,Enemy chemical missile charging.
+00-I688,EVA,EVA,Enemy EMP charging.
+00-I688,CABAL,CABAL,Enemy EMP charging.
+00-I689,EVA,EVA,Electromagnetic pulse detected.
+00-I689,CABAL,CABAL,Electromagnetic pulse detected.
+00-I690,EVA,EVA,Enemy Firestorm defense ready.
+00-I690,CABAL,CABAL,Enemy Firestorm defense ready.
+00-I691,EVA,EVA,Beacon update received.
+00-I691,CABAL,CABAL,Beacon update received.
+00-I692,EVA,EVA,Allied beacon removed.
+00-I692,CABAL,CABAL,Allied beacon removed.
+00-I693,EVA,EVA,Match complete.
+00-I693,CABAL,CABAL,Match complete.
+00-I694,EVA,EVA,Continent lost.
+00-I694,CABAL,CABAL,Continent lost.
+00-I695,EVA,EVA,Global campaign complete.
+00-I695,CABAL,CABAL,Global campaign complete.
+00-I696,EVA,EVA,Upgrade installed.
+00-I696,CABAL,CABAL,Upgrade installed.
+00-I697,EVA,EVA,Transmission skipped.
+00-I697,CABAL,CABAL,Transmission skipped.
+00-I698,EVA,EVA,Transmission complete.
+00-I698,CABAL,CABAL,Transmission complete.
+00-I699,EVA,EVA,Unable to comply. Queue full.
+00-I699,CABAL,CABAL,Unable to comply. Queue full.
+00-I700,EVA,EVA,Cannot sell structure.
+00-I700,CABAL,CABAL,Cannot sell structure.
+00-I702,EVA,EVA,Achievement unlocked.
+00-I702,CABAL,CABAL,Achievement unlocked.
+00-I703,EVA,EVA,No dropship bay. Capture a drop zone.
+00-I703,CABAL,CABAL,No dropship bay. Capture a drop zone.
+00-I704,EVA,EVA,Landing zone set.
+00-I704,CABAL,CABAL,Landing zone set.
+00-I705,EVA,EVA,Enemy funds acquired.
+00-I705,CABAL,CABAL,Enemy funds acquired.
+00-I706,EVA,EVA,Enemy forces approaching.
+00-I706,CABAL,CABAL,Enemy forces approaching.
+00-I707,EVA,EVA,Level cleared.
+00-I707,CABAL,CABAL,Level cleared.
+00-I708,EVA,EVA,Technology upgraded.
+00-I708,CABAL,CABAL,Technology upgraded.
+00-I709,EVA,EVA,Sudden death.
+00-I709,CABAL,CABAL,Sudden death.
+00-I710,EVA,EVA,Time expired.
+00-I710,CABAL,CABAL,Time expired.
+00-I711,EVA,EVA,Tacitus fragment lost.
+00-I711,CABAL,CABAL,Tacitus fragment lost.
+00-I712,EVA,EVA,Tacitus fragment recovered.
+00-I712,CABAL,CABAL,Tacitus fragment recovered.
+00-I713,EVA,EVA,Base is being raided.
+00-I713,CABAL,CABAL,Base is being raided.
+00-I714,EVA,EVA,Enemy is decoding the Tacitus.
+00-I714,CABAL,CABAL,Enemy is decoding the Tacitus.
+00-I715,EVA,EVA,Rally point set.
+00-I715,CABAL,CABAL,Rally point set.
+00-I716,EVA,EVA,Ion storm in progress. Aircraft grounded.
+00-I716,CABAL,CABAL,Ion storm in progress. Aircraft grounded.
+00-I717,EVA,EVA,Ion storm has passed.
+00-I717,CABAL,CABAL,Ion storm has passed.
+00-N000,EVA,EVA,"To begin harvesting Tiberium, build a Tiberium refinery."
+00-N002,EVA,EVA,The harvester will automatically begin harvesting any nearby Tiberium.
+00-N004,EVA,EVA,"In order to train more troops, build a barracks."
+00-N006,EVA,EVA,Destroy all Nod forces in the area.
+00-N018,EVA,EVA,Civilian killed.
+00-N020,EVA,EVA,Nod SAM sites destroyed.
+00-N022,EVA,EVA,GDI transports en route.
+00-N024,EVA,EVA,Civilians evacuated. Objective complete.
+00-N032,EVA,EVA,"Site secure, objective complete."
+00-N034,EVA,EVA,"Technology center captured, objective complete."
+00-N040,EVA,EVA,"Face destroyed, objective complete."
+00-N042,EVA,EVA,It would be advantageous to destroy any bridges leading from this region.
+00-N044,EVA,EVA,Bridges destroyed. Objective complete.
+00-N052,EVA,EVA,UFO under attack.
+00-N054,EVA,EVA,UFO destroyed. Mission failed.
+00-N055,EVA,EVA,"Array destroyed, objective complete."
+00-N056,EVA,EVA,Incoming transmission.
+00-N058,EVA,EVA,"Tratos evacuated, primary objective complete."
+00-N059,EVA,EVA,Transport destroyed. Mission failed.
+00-N068,EVA,EVA,"Ion storm approaching, ETA 5 minutes."
+00-N070,EVA,EVA,Ion storm abating.
+00-N072,EVA,EVA,Air power will be ineffective during ion storms.
+00-N074,EVA,EVA,Dam destroyed. Mission complete.
+00-N075,EVA,EVA,"Dam sighted, target confirmed."
+00-N084,EVA,EVA,Enemy SAM sites detected.
+00-N086,EVA,EVA,All SAM sites must be destroyed before dropships can be deployed.
+00-N088,EVA,EVA,"SAM sites destroyed, dropships inbound."
+00-N096,EVA,EVA,Command Center destroyed. Mission complete.
+00-N098,EVA,EVA,Warning. Inbound tactical nuclear missile detected.
+00-N112,EVA,EVA,Perimeter deactivated.
+00-N114,EVA,EVA,Reinforcements inbound.
+00-N128,EVA,EVA,Bridge repaired.
+00-N130,EVA,EVA,Train returning to Nod base.
+00-N132,EVA,EVA,Reinforcements en route.
+00-N134,EVA,EVA,Capture Nod tech center to recover the crystals.
+00-N136,EVA,EVA,"Train disabled, Carryall inbound."
+00-N138,EVA,EVA,Crystals destroyed. Mission failed.
+00-N140,EVA,EVA,"Warning, rogue ion storm forming directly over this sector. Pilot, return to base."
+00-N142,EVA,EVA,"Return to base, pilot."
+00-N156,EVA,EVA,Force detected. Enemy units en route.
+00-N158,EVA,EVA,"Mutant lost, mission failed."
+00-N160,EVA,EVA,Airstrike ready.
+00-N162,EVA,EVA,Transports inbound.
+00-N166,EVA,EVA,Supply base destroyed. Mission complete.
+00-N168,EVA,EVA,Mutants en route to power grid.
+00-N180,EVA,EVA,"C4 planted, mission complete."
+00-N182,EVA,EVA,"Ghost Stalker terminated, mission failed."
+00-N188,EVA,EVA,"Missile complex destroyed, mission complete."
+00-N190,EVA,EVA,Tiberium missile inbound.
+00-N192,EVA,EVA,Ion Storm will disable fighters.
+00-N206,EVA,EVA,Mutants detected. Enemy forces en route.
+00-N208,EVA,EVA,"Phytoproduction facility located and position recorded, dropships en route."
+00-N210,EVA,EVA,Phytoproduction facility destroyed. Mission complete.
+00-N236,EVA,EVA,Kodiak under attack.
+00-N238,EVA,EVA,Storm abating. Commence attack on Nod forces.
+00-N239,EVA,EVA,Kodiak in critical condition.
+00-N240,EVA,EVA,"Kodiak destroyed, mission failed."
+00-N241,EVA,EVA,Eye of the Storm has been entered. Equipment usage now at maximum efficiency.
+00-N243,EVA,EVA,Tiberium lifeform detected.
+00-N245,EVA,EVA,"Pre-entering Ion Storm, caution is advised."
+00-N247,EVA,EVA,Clear the zone for MCV dropship deployment.
+00-N248,EVA,EVA,Philadelphia in range. ICBM launch detected. Mission failed.
+00-N249,EVA,EVA,Tiberium lifeform detected.
+00-N250,EVA,EVA,"Tiberium missile launched, mission failed."
+00-N251,EVA,EVA,ICBMs destroyed. Philadelphia is out of danger. Proceed with Tiberium missile destruction.
+00-N252,EVA,EVA,Nod has deployed several ICBMs which they will use to destroy the Philadelphia once it is in orbit over this sector.
+00-N254,EVA,EVA,"To stop them, you must destroy the other three launchers before the Philadelphia is in range."
+00-N255,EVA,EVA,Civilian City is under attack.
+00-N400,EVA,EVA,Kodiak located.
+00-N402,EVA,EVA,Tacitus acquired. Proceed to beacon for extraction.
+00-N404,EVA,EVA,Tacitus lost.
+00-N406,EVA,EVA,Tacitus found.
+00-N408,EVA,EVA,Nod has captured the Tacitus. Recover it at all costs.
+00-N410,EVA,EVA,Find and evacuate any civilians in the area.
+00-N412,EVA,EVA,Maintain all factories until reinforcements arrive.
+00-N414,EVA,EVA,Escort the civilians to the Orca transport for immediate airlift.
+00-N416,EVA,EVA,Human leader neutralized.
+00-N418,EVA,EVA,Mutant leader neutralized.
+00-N420,EVA,EVA,Food center under attack.
+00-N422,EVA,EVA,Food center destroyed.
+00-N424,EVA,EVA,Water purifiers under attack.
+00-N426,EVA,EVA,Water purifiers destroyed.
+00-N428,EVA,EVA,The riots were incited by two members of each side's opposing factions.
+00-N430,EVA,EVA,Neutralize these leaders to end hostilities.
+00-N432,EVA,EVA,Riot leader neutralized.
+00-N434,EVA,EVA,First riot leader neutralized.
+00-N436,EVA,EVA,Second riot leader neutralized.
+00-N438,EVA,EVA,Third riot leader neutralized.
+00-N440,EVA,EVA,Fourth riot leader neutralized.
+00-N442,EVA,EVA,All riot leaders have been neutralized.
+00-N444,EVA,EVA,Enemy reinforcements have arrived.
+00-N446,EVA,EVA,Destroy the two bridges in the area.
+00-N448,EVA,EVA,"Penetrate the base, and disable CABAL's defenses."
+00-N450,EVA,EVA,Use an engineer to capture CABAL's core.
+00-N452,EVA,EVA,All posts located.
+00-N454,EVA,EVA,Destroy all CABAL forces.
+00-N456,EVA,EVA,Return to the outpost and evacuate Dr. Boudreau.
+00-N458,EVA,EVA,GDI base is located due east of your position.
+00-N460,EVA,EVA,Proceed with caution.
+00-N462,EVA,EVA,"There are several civilian villages in the area, inform them of CABAL's intent."
+00-N464,EVA,EVA,Village successfully warned.
+00-N466,EVA,EVA,All villages successfully warned.
+00-N468,EVA,EVA,CABAL has begun operations. We have lost contact with the GDI base in this sector.
+00-N470,EVA,EVA,We have lost contact with the GDI base in this region. It is theorized that CABAL is to blame.
+00-N472,EVA,EVA,GDI base in this sector is currently under siege.
+00-N474,EVA,EVA,Three small civilian enclaves in this area must be warned.
+00-N478,EVA,EVA,Two more small civilian outposts must be warned.
+00-N479,EVA,EVA,One final village must be warned.
+00-N480,EVA,EVA,The city of Trondheim must be warned.
+00-N482,EVA,EVA,Destroy CABAL's base and forces.
+00-N484,EVA,EVA,Infected Cyborg introduced into factory.
+00-N486,EVA,EVA,Deliver the infected Cyborg into the communication network.
+00-N488,EVA,EVA,Destroy the Cyborg production plant.
+00-N490,EVA,EVA,Deliver the infected cyborg into CABAL's base undetected and get it to the communications network.
+00-N492,EVA,EVA,There is another communications array in CABAL's main base.
+00-N494,EVA,EVA,Deliver a second modified cyborg to the new array.
+00-N496,EVA,EVA,Multiple missile launches detected.
+00-N498,EVA,EVA,"Destroy all of CABAL's harvesters, refineries, and silos."
+00-N500,EVA,EVA,Control station captured.
+00-N502,EVA,EVA,There are three control stations in this sector regulating CABAL's defenses.
+00-N504,EVA,EVA,Capture these stations and retrieve the codes to disable his defenses.
+00-N506,EVA,EVA,"Enemy bridges may allow for unit reinforcement, their destruction would be beneficial in completing this mission."
+00-N508,EVA,EVA,Locating the technicians may help in disabling the laser fencing.
+00-N510,EVA,EVA,Probable location within civilian outpost to the north.
+01-I342,CABAL,CABAL,Inferior tactics detected.
+01-I350,CABAL,CABAL,Observe superior tactics while you still have human eyes.
+01-I352,CABAL,CABAL,Your defeat is at hand.
+01-I356,CABAL,CABAL,You have been marked for termination.
+01-I360,CABAL,CABAL,Time to erase the human factor from this equation.
+01-I362,CABAL,CABAL,"Prepare for decimation, for you are not worthy of assimilation."
+01-I364,CABAL,CABAL,"You make this easy, fleshbag."
+01-I366,CABAL,CABAL,We tire of your insignificant defiance.
+01-I368,CABAL,CABAL,The sacrifice of the many is but pleasure for the few.
+01-I378,CABAL,CABAL,"Terminator protocols initiated, proceeding with final sweep."
+01-N000,CABAL,CABAL,Harvest the Tiberium to the north.
+01-N002,CABAL,CABAL,Destroy all of Hassan's elite guard.
+01-N004,CABAL,CABAL,"To get production online, build a Tiberium refinery."
+01-N005,CABAL,CABAL,Base perimeter has been breached.
+01-N006,CABAL,CABAL,Establishing battle controls. Please stand by.
+01-N007,CABAL,CABAL,"To build or train, left-click on the icons located in the sidebar."
+01-N008,CABAL,CABAL,Battle controls established.
+01-N009,CABAL,CABAL,Tiberium is hazardous to unprotected infantry. Caution is advised.
+01-N010,CABAL,CABAL,Power levels are low. Construct more power plants.
+01-N011,CABAL,CABAL,"To repair a structure, left-click on the wrench icon in the sidebar and then left-click on the structure."
+01-N020,CABAL,CABAL,Capture the TV station to the east.
+01-N022,CABAL,CABAL,"To repair a bridge, send an engineer into the bridge repair hut located at the base of the bridge."
+01-N024,CABAL,CABAL,Destroy the remainder of Hassan's guard.
+01-N026,CABAL,CABAL,"To capture a building, select an engineer, place the cursor over the intended target, and left-click."
+01-N027,CABAL,CABAL,"To deploy a vehicle, select it, place the cursor over the vehicle, and left-click on it."
+01-N032,CABAL,CABAL,Move to an open area and build your base.
+01-N034,CABAL,CABAL,"After you locate Hassan's Pyramid, use your Tick Tanks to destroy it."
+01-N036,CABAL,CABAL,"When Hassan flees like a dog, capture him."
+01-N038,CABAL,CABAL,Capturing the local radar towers will allow me to extend our propaganda and expand our divination efforts.
+01-N040,CABAL,CABAL,MCV has arrived to the southeast.
+01-N054,CABAL,CABAL,"It seems that certain structures in this region attract lightning, creating a kind of safety zone."
+01-N055,CABAL,CABAL,Use them to your advantage.
+01-N064,CABAL,CABAL,GDI base operational.
+01-N066,CABAL,CABAL,Tacitus has been acquired.
+01-N068,CABAL,CABAL,Tiberium lifeform detected.
+01-N070,CABAL,CABAL,"Mutants, vermin detected."
+01-N072,CABAL,CABAL,GDI dropship detected.
+01-N074,CABAL,CABAL,Bullet train departing.
+01-N076,CABAL,CABAL,Prevent that train from leaving and retrieve the Tacitus.
+01-N086,CABAL,CABAL,Protect your engineers. They are your only hope of capturing the GDI base.
+01-N088,CABAL,CABAL,Congratulations on your success.
+01-N090,CABAL,CABAL,I will send an APC now to rendezvous with you at the GDI base.
+01-N100,CABAL,CABAL,Your forces have been detected.
+01-N102,CABAL,CABAL,Prevent GDI's evacuation at all costs.
+01-N114,CABAL,CABAL,Incoming transport detected.
+01-N116,CABAL,CABAL,Mutant lifeform detected on board.
+01-N128,CABAL,CABAL,Mutants located.
+01-N130,CABAL,CABAL,"Tunnel secure, MCV en route."
+01-N132,CABAL,CABAL,Research facility located.
+01-N134,CABAL,CABAL,Research Facility destroyed. Objective complete.
+01-N136,CABAL,CABAL,Biotoxin Convoy approaching.
+01-N144,CABAL,CABAL,Biotoxin tankers located.
+01-N156,CABAL,CABAL,GDI bullet train arriving at outpost.
+01-N158,CABAL,CABAL,GDI bullet train arriving at GDI main prison facility.
+01-N160,CABAL,CABAL,Transport has arrived.
+01-N162,CABAL,CABAL,Transport lost.
+01-N164,CABAL,CABAL,Transport has been detected.
+01-N174,CABAL,CABAL,"The creature is the Tiberium substance we seek, use it."
+01-N176,CABAL,CABAL,Tiberium missile ready.
+01-N178,CABAL,CABAL,Do not allow the construction yard to be destroyed.
+01-N180,CABAL,CABAL,You must build a Tiberium waste facility to store the substance.
+01-N192,CABAL,CABAL,Convoy truck lost.
+01-N194,CABAL,CABAL,Tiberium missile ready.
+01-N196,CABAL,CABAL,Convoy inbound.
+01-N208,CABAL,CABAL,Stealth is key.
+01-N210,CABAL,CABAL,Spy lost. Mission failed.
+01-N212,CABAL,CABAL,Comcenter infiltrated. Location detected.
+01-N227,CABAL,CABAL,"If he detects the trap, capture him before he can flee the sector."
+01-N228,CABAL,CABAL,Convoys sighted.
+01-N229,CABAL,CABAL,Transport ETA 30 minutes. Do not let McNeil escape.
+01-N230,CABAL,CABAL,McNeil killed. Mission failed.
+01-N231,CABAL,CABAL,All toxin soldiers killed. Mission failed.
+01-N232,CABAL,CABAL,McNeil captured. Mission complete.
+01-N233,CABAL,CABAL,Production Facility destroyed.
+01-N234,CABAL,CABAL,McNeil escaped. Mission failed.
+01-N256,CABAL,CABAL,Orbit 1 complete.
+01-N258,CABAL,CABAL,Orbit 2 complete.
+01-N260,CABAL,CABAL,Orbit 3 complete. Mission failed.
+01-N262,CABAL,CABAL,Perimeter deactivated. Commence attack.
+01-N264,CABAL,CABAL,"ICBM launcher lost, mission failed."
+01-N266,CABAL,CABAL,ICBM launcher under attack.
+01-N268,CABAL,CABAL,Ion Cannon firing. Resending control codes.
+01-N270,CABAL,CABAL,The Ion cannon is ours.
+01-N284,CABAL,CABAL,"Spy killed, mission failed."
+01-N286,CABAL,CABAL,Proceed to EVAC location. Transport en route.
+01-N320,CABAL,CABAL,Intruders detected.
+01-N322,CABAL,CABAL,Probable objective is rescue of mutant prisoners.
+01-N324,CABAL,CABAL,Kill all prisoners.
+01-N326,CABAL,CABAL,All forces converge.
+01-N328,CABAL,CABAL,Main power offline. Activating emergency generators.
+01-N330,CABAL,CABAL,Main power restored.
+01-N400,CABAL,CABAL,CABAL online.
+01-N402,CABAL,CABAL,Perhaps you should attempt to kill their leader.
+01-N404,CABAL,CABAL,Ghost Stalker killed. Probability of success now at 10%.
+01-N406,CABAL,CABAL,Juggernaut destroyed. Probability of success drastically reduced.
+01-N408,CABAL,CABAL,Find the temple and recover the Tacitus.
+01-N410,CABAL,CABAL,"Cyborg replication error, reset system."
+01-N412,CABAL,CABAL,System reset. Normal parameters restored.
+01-N414,CABAL,CABAL,GDI patrol nearby.
+01-N416,CABAL,CABAL,Tiberium lifeform detected.
+01-N418,CABAL,CABAL,GDI has detected you.
+01-N420,CABAL,CABAL,Remain hidden from the GDI forces.
+01-N422,CABAL,CABAL,Destroy all civilian structures without being detected.
+01-N424,CABAL,CABAL,Eliminate all GDI and civilian life without being detected.
+01-N426,CABAL,CABAL,Use the toxin soldiers to capture civilians.
+01-N428,CABAL,CABAL,Bait the Tiberium lifeforms by luring them with the drug civilians.
+01-N430,CABAL,CABAL,Lead the Tiberium lifeforms to the GDI and civilian-occupied area.
+01-N432,CABAL,CABAL,"Once the lifeform has devoured the civilians, it will proceed to the settlements."
+01-N434,CABAL,CABAL,Use this location as a staging point for your operation.
+01-N436,CABAL,CABAL,GDI cannot reach you here.
+01-N438,CABAL,CABAL,Antpost located.
+01-N440,CABAL,CABAL,Tacitus found.
+01-N442,CABAL,CABAL,The Tacitus is safely in our hands.
+01-N444,CABAL,CABAL,Exterminate the mutant Volmon!
+01-N446,CABAL,CABAL,Locate the Mutant Outpost.
+01-N448,CABAL,CABAL,Find the truck containing the Tacitus and return it to the beacon.
+01-N450,CABAL,CABAL,Eliminate all mutant forces.
+01-N452,CABAL,CABAL,"Run, humans!"
+01-N462,CABAL,CABAL,"Activating defense protocol, Firestorm, now."
+01-N468,CABAL,CABAL,You amuse me.
+01-N470,CABAL,CABAL,Sam sites destroyed. Air power incoming.
+01-N472,CABAL,CABAL,You have been detected. Tratos is escaping by air transport.
+01-N474,CABAL,CABAL,You have failed. Tratos has escaped.
+01-N476,CABAL,CABAL,"The arrays have been destroyed, sensors are now down."
+01-N478,CABAL,CABAL,Capturing six power plants will shut down the Firestorm generator.
+01-N900,CABAL,CABAL,Warning. Regulators offline.
+01-N901,CABAL,CABAL,Dam integrity failing.
+10-N032,ANY,,The medical facility is located to the east.
+10-N034,ANY,,The medical facility is located to the west.
+10-N036,ANY,,"We must get Tratos out of that facility, but try to be subtle. If we're detected, he's as good as dead."
+10-N038,ANY,,So much for subtlety.
+10-N040,ANY,,"Tratos, no!"
+10-N042,ANY,,We must get Tratos to the transport.
+10-N044,ANY,,Our work here is done. We're outta here.
+10-N046,ANY,,They've seen us. Fall back.
+19-N100,ANY,,"Sir, I've done the best I can, but the damage is too extensive. Looks like the Kodiak is a loss."
+19-N102,ANY,,"I've got the EVA unit, let's get out of here."
+22-N100,ANY,,Terminate all biological life forms.
+22-N102,ANY,,The will of CABAL must be enforced.
+22-N104,ANY,,Sixty-one.
+22-N106,ANY,,System failure.
+22-N108,ANY,,How are you?
+22-N110,ANY,,Get in.
+22-N112,ANY,,Intruder alert.
+22-N114,ANY,,You were not one of us.
+22-N116,ANY,,Fire in the hole.
+22-N118,ANY,,Proceeding to target.
+22-N120,ANY,,Sequence engaged.
+33-N000,ANY,,Where the hell are those reinforcements?!
+33-N002,ANY,,"It's Nod, sir. They came out of nowhere. We have to get back to the base and rebuild the refinery and barracks before they hit us again."
+33-N004,ANY,,"Sir, looks like they tore this place apart already. Nod must be getting ready to ship the artifacts out. We don't have much time."
+33-N008,ANY,,Here they come!
+33-N010,ANY,,Is there any tech left at the Nod base?
+33-N012,ANY,,These critters don't look too friendly.
+33-N014,ANY,,The cavalry has arrived!
+33-N020,ANY,,I believe there's an old GDI base near. Could be worth looking into.
+33-N022,ANY,,Here comes Kane's welcoming committee.
+33-N024,ANY,,What's the ETA on that MCV? This UFO gives me the heebie-jeebies.
+35-N000,ANY,,This is Lieutenant Stark. We've touched down on our waiting Tratos for immediate evac. Get him over here. ASAP.
+35-N002,ANY,,"Nod forces are converging on our position, sir. With all due respect, move your ass!"
+35-N004,ANY,,Coordinates transmitted and confirmed. ETA for airstrike is 5 minutes.
+35-N008,ANY,,Pickup service.
+35-N010,ANY,,"Negative, I can make it."
+35-N012,ANY,,"I said, I can make it."
+35-N014,ANY,,I can- Aaah!
+36-N000,ANY,,That train goes to the power grid we told you of. Get us on board!
+36-N002,ANY,,"What an opportunity! Thanks, we'll enjoy this."
+36-N004,ANY,,Something's wrong. We should've been there by now.
+36-N008,ANY,,We have been betrayed! The GDI blunts have kidnapped Tratos!
+37-N000,ANY,,Thanks for your help.
+37-N002,ANY,,They may be onto us.
+38-N000,ANY,,Move it! Move it! Get back to the base!
+38-N002,ANY,,"Uh, sir? Tiberium is lethal to unprotected infantry?"
+38-N004,ANY,,We need more men! Train them from the hand of Nod!
+38-N006,ANY,,Laser turrets! Run for it!
+38-N008,ANY,,The traitors are coming! Blow the bridge!
+38-N010,ANY,,"Sir, Hassan is escaping! We are moving to intercept him now!"
+38-N012,ANY,,"Hassan has been captured. We are heading in now, sir."
+38-N014,ANY,,"We got an old stockpile here, sir. All very salvageable."
+38-N016,ANY,,They're pulling back! Reinforcements! The mutants have turned on us!
+38-N018,ANY,,They're everywhere!
+38-N020,ANY,,Let's get him to the convoy point!
+38-N022,ANY,,"Take point, soldier!"
+38-N024,ANY,,"Glad to see you free, sir."
+38-N026,ANY,,The lieutenant is being held at an outpost to the east.
+38-N028,ANY,,"Whoa, sir! Careful! The ice won't support the weight of multiple vehicles crossing at once!"
+38-N100,ANY,,Something crashed in your area. Spread out and report.
+38-N102,ANY,,"Sir, we found something. I think it's the Tacitus."
+38-N104,ANY,,We'll fall back to the old airfield and wait out the storm.
+38-N106,ANY,,We've recovered a piece of CABAL's core.
+38-N108,ANY,,I think we've been spotted.
+38-N110,ANY,,GDI forces are nearby.
+38-N112,ANY,,We've recovered another piece of the core.
+38-N114,ANY,,Third piece recovered. Let's get out of here.
+38-N116,ANY,,"Sir, recon reports a heavy concentration of Tiberium poisoning in the area."
+38-N118,ANY,,"We have to find that airfield, or we're finished!"
+38-N120,ANY,,Message transmitted. Montauk is en route.
+38-N122,ANY,,This is the Montauk. We are standing by for your evac.
+38-N124,ANY,,We need to create a distraction to clear the GDI base of air support.
+38-N126,ANY,,"I bet if we attack these civilians, GDI will come to the rescue."
+38-N128,ANY,,"GDI planes are away from the base. Now's our chance to get our engineer into their radar, but we better hurry."
+38-N130,ANY,,"Sir, enemy force is just routed. The core is undefended."
+38-N132,ANY,,"Sir, the core isn't here! We've been tricked!"
+38-N134,ANY,,Looks like this was just a remotely operated substation.
+38-N136,ANY,,"Sir, reinforcements can be brought in if we repair the bridge in this area."
+38-N138,ANY,,"Sir, GDI has requested that we help the civilians first."
+38-N140,ANY,,"Once they're safe, we can concentrate on CABAL's harvesters."
+38-N142,ANY,,"Sir, GDI is sending us additional funding for aiding the civilians."
+38-N144,ANY,,Forget the civilians. They're dead. Concentrate on those harvesters.
+38-N146,ANY,,This should be easy enough.
+38-N148,ANY,,Let's get those harvesters!
+38-N150,ANY,,GDI is uploading the final pieces of the code now. Stand by.
+38-N152,ANY,,"Code received. Firestorm wall coming down in 3, 2, 1."
+38-N154,ANY,,Firestorm is offline.
+38-N156,ANY,,Code fragment retrieved.
+39-N000,ANY,,I'm free! Now it's time for a little payback for that GDI-loving traitor Hassan. I have a hidden MCV and some more forces that I will pledge to your fight.
+40-N000,ANY,,"We have been touched by the spirit hand of Kane, and are ready to serve the technology of peace. Peace through power."
+41-N000,ANY,,Stand and identify yourself in the name of Kane.
+41-N002,ANY,,Sound the alarm! Slavik's forces are here!
+41-N004,ANY,,"Space Command, this is post TK-421. We've got-"
+41-N006,ANY,,We just got word from General Hassan. He's moving up north at the Cairo base. He wants a- What? Hey! What are you doing?!
+43-N000,ANY,,I have the codes.
+44-N000,ANY,,"Sir, we are here and waiting for your arrival."
+47-N000,ANY,,"Don't shoot, don't shoot! I can download GDI's EVAC locations to you if you let me live. Please let me live! Praise Kane!"
+52-N000,ANY,,"Welcome, stranger. Surely a higher power has guided your footsteps to this land."
+52-N002,ANY,,Can I offer you a cool beverage?
+52-N004,ANY,,What do you think you are doing?!
+54-N000,ANY,,No Tacitus piece in here.
+54-N002,ANY,,Nothing in this one either. You sure we're in the right place?
+54-N004,ANY,,"Got it, let's get out of here."
+54-N006,ANY,,Nothing in there.
+54-N008,ANY,,The hieroglyphics on this temple read.
+54-N010,ANY,,Temple of Time!
+54-N012,ANY,,Temple of Thunder.
+54-N014,ANY,,Temple of the Tacitus.
+54-N016,ANY,,"C'mon, this is Valdez, I got the Tacitus!"
+54-N018,ANY,,"The Blue Tiberium is highly explosive, maybe."
+54-N020,ANY,,Maybe we can blast a path through there.
+55-N000,ANY,,Help!
+55-N002,ANY,,Save us!
+55-N004,ANY,,It's coming right at us!
+55-N006,ANY,,"Get us out, please!"
+55-N008,ANY,,It's after us!
+55-N010,ANY,,Look out!
+55-N012,ANY,,What is GDI doing?! Nothing!
+55-N014,ANY,,Why are we in this godforsaken place?!
+55-N016,ANY,,Are we gonna let those shiners take our food and water?
+55-N018,ANY,,Can't we all just get along?!
+55-N020,ANY,,"Riot troops, run!"
+55-N022,ANY,,Thanks for the warning! Here's a reward for your help!
+55-N024,ANY,,"Here, Commander. Please take these two disruptors to help in your battle."
+55-N026,ANY,,"Yes, yes. I will see to it that everyone is evacuated. Please take this MCV, and may luck be with you."
+55-N028,ANY,,I'll never turn!
+55-N030,ANY,,Peace. Through. Power.
+55-N032,ANY,,For the technology of peace!
+55-N034,ANY,,We got one!
+55-N036,ANY,,Fish is on the hook!
+55-N038,ANY,,"Here, creature, creature!"
+55-N040,ANY,,"Mayday, mayday, we are currently under siege. Can anyone help us?"
+55-N042,ANY,,Thanks for the help!
+55-N044,ANY,,We can shut that fencing down for you. Just get us into one of the fences' power arrays.
+56-N000,ANY,,Let's show GDI we're not gonna take this!
+56-N002,ANY,,Kill the sinners!
+56-N004,ANY,,Down with GDI!
+56-N006,ANY,,"Women and children to the shelter! Thanks for the warning. Here, take these units."
+56-N008,ANY,,Understood. We'll evacuate the town. Take this for your troubles.
+56-N010,ANY,,Help us!
+56-N012,ANY,,Seamus!
+56-N014,ANY,,They're coming!
+56-N016,ANY,,Get us out!
+56-N018,ANY,,Don't leave us!
+56-N020,ANY,,Wait!
+57-N100,ANY,,"You picked the wrong place to surface, Nod scum!"
+57-N102,ANY,,"GDI promised us peace, and now Tratos is dead!"
+57-N104,ANY,,GDI lied to us!
+57-N106,ANY,,Destroy the blunts!
+57-N108,ANY,,Show them this is our land!
+57-N110,ANY,,Make them remember us!
+57-N112,ANY,,They poisoned our food and water!
+57-N114,ANY,,They're trying to kill us!
+57-N116,ANY,,"Understood, Blunt. Take this harvester for your troubles."
+57-N118,ANY,,Release the hounds!
+57-N120,ANY,,Halt and prepare for vehicle inspection!
+57-N122,ANY,,"Okay, looks good. Head on in."
+57-N124,ANY,,It's bugged! Destroy it now!
+58-N100,ANY,,"Your orders were clear, Commander. No civilian or mutant casualties."
+58-N102,ANY,,"The riot should end quickly, but stay vigilant."
+58-N104,ANY,,Copy that Valdez. Transport is dusting off now. Extraction in T-minus two minutes at your initial drop-off point.
+58-N106,ANY,,We are providing you with the latest development from R&D. It's called the Juggernaut. It should greatly help your cause.
+58-N108,ANY,,Get your people to the evac point.
+58-N110,ANY,,Get your people to the transport.
+58-N112,ANY,,"Valdez, we recommend that you try and take out their leader."
+58-N114,ANY,,"Protect Dr. Boudreau with your life, Commander."
+58-N116,ANY,,Our base is under attack. CABAL is moving faster than expected.
+58-N118,ANY,,What in the world?
+58-N120,ANY,,I should go warn the civilians in this area.
+58-N122,ANY,,CABAL is one sick bastard.
+58-N124,ANY,,"Uh-oh, CABAL has taken prisoners? This can't be good."
+58-N126,ANY,,Arm yourselves. CABAL is conscripting humans into his cyborg army.
+58-N128,ANY,,"Be warned, CABAL intends to turn you all into cyborgs."
+58-N130,ANY,,"Attention mutants, CABAL is currently harvesting biological components for his cyborgs. Arm yourselves."
+58-N132,ANY,,You must evacuate the city immediately. CABAL is coming.
+58-N134,ANY,,"Civilians, to arms, defend your town."
+58-N136,ANY,,This must be the base.
+58-N138,ANY,,What the?!
+58-N140,ANY,,Those poor bastards. CABAL has started harvesting people for cyborgs. I must get back. I'm warning the citizens of Trondheim.
+58-N142,ANY,,"People of Trondheim, you must evacuate the city immediately. CABAL is actively capturing civilians to turn them into cyborgs."
+59-N100,ANY,,"Commander, we can ill afford to lose more civilians to CABAL."
+59-N102,ANY,,Get in there and protect those civilians!
+59-N104,ANY,,"Well done, Commander. Reinforcements en route."
+61-N000,ANY,,Mutant abomination. Dare you defile sacred ground?
+61-N002,ANY,,Kill the mutant!
+61-N004,ANY,,Stop! Thief!
+61-N006,ANY,,Kill the heretics!
+61-N008,ANY,,Do not let them escape!
+61-N010,ANY,,What? They killed a leader.
+61-N012,ANY,,We each win you in their hereafter.
+62-N000,ANY,,"Welcome, traveler. Have you come to rejoice in the glory of our leader?"
+62-N002,ANY,,Join us.
+62-N004,ANY,,Join me.
+62-N006,ANY,,Existence is futile.
+62-N008,ANY,,I'm coming to join you.
+62-N010,ANY,,I am a messenger.
+62-N012,ANY,,Come to me.
+71-N000,ANY,,Open fire! Open fire!
+71-N100,ANY,,What? The civilians are shooting at us!
+71-N102,ANY,,So are the Shiners! Retreat to the factory!
+71-N104,ANY,,Command Station has been captured. Defense is offline.
+71-N106,ANY,,CABAL has betrayed us. We need reinforcements now!
+71-N108,ANY,,What was that?
+71-N110,ANY,,Let's check that out.
+71-N112,ANY,,Did you hear something?
+71-N114,ANY,,"Yep, she ain't going anywhere."
+71-N116,ANY,,I'll head back to base and get help.
+71-N118,ANY,,"Shoot it, man!"
+71-N120,ANY,,Let's get these civilians out of here now!
+71-N122,ANY,,We're under attack!
+71-N124,ANY,,What the hell are those things?!
+71-N126,ANY,,Where are these things coming from?!
+71-N128,ANY,,Nod is uploading the final pieces of the code now. Stand by.
+71-N130,ANY,,"Code received. Firestorm wall coming down in 3, 2, 1."
+71-N132,ANY,,Firestorm is offline.
+71-N134,ANY,,Code fragment retrieved.
+71-N136,ANY,,"Sir, these laser posts are stronger than normal."
+99-N454,CABAL,CABAL,You dare to attack me! How pathetic!
+99-N456,CABAL,CABAL,Cybernetic intelligence will always be superior.
+99-N458,CABAL,CABAL,"By the way, missile launch detected."
+99-N460,CABAL,CABAL,"Ha, ha, ha, ha, ha, ha."
+99-N464,CABAL,CABAL,"Activating defense protocol, Defender, now."
+99-N466,CABAL,CABAL,"Miscalculation in enemy capability, compensation initiated."

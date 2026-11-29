@@ -4,7 +4,7 @@
   "title": "Authored lifecycle change frontmatter",
   "type": "object",
   "additionalProperties": false,
-  "required": ["title", "category", "release", "targets", "credit"],
+  "required": ["title", "category", "release", "targets"],
   "properties": {
     "title": { "type": "string", "minLength": 1 },
     "category": { "enum": ["feature", "fix", "balance", "performance", "internal"] },

@@ -50,11 +50,13 @@ A player given the whole map owns nothing, so every click is a look rather than 
 
 ## What an observer hears
 
-EVA speaks most lines to the house they belong to: money, silos, power, a lost unit or structure, a harvester or base under attack, a superweapon, the sidebar, and the house's own defeat or victory. An observer owns nothing and is never given a verdict, so it hears none of them. A line spoken to everyone still reaches it: another player's defeat, a missile launch, an approaching ion storm, and anything a scenario scripts. Radar events follow the same rule, so only scripted ones appear. The text messages announcing a defeat or a departure appear as they do for every player.
+EVA speaks most lines to the house they belong to: money, silos, power, a lost unit or structure, a harvester or base under attack, a superweapon, the sidebar, and the house's own defeat or victory. An observer owns nothing and is never given a verdict, so it hears none of them, and its end-of-match banner and score screen name the winners ("Player wins", "Player and Bob win" or "Draw") instead of a victory or defeat. A line spoken to everyone still reaches it: another player's defeat, a missile launch, an approaching ion storm, and anything a scenario scripts. Radar events follow the same rule, so only scripted ones appear. The text messages announcing a defeat or a departure appear as they do for every player.
 
 ## The sidebar and the credit readout
 
 The [sidebar](/systems/sidebar/) stays up with nothing on either strip. Its credit readout shows how long the match has run instead of money, in real seconds while the game is not paused, as `Time:MM:SS` and from the first hour `Time:HH:MM:SS`. It plays no [`CreditTicks`](/keys/creditticks/) sound.
+
+The v2 sidebar, shown on displays at least 700 lines tall, works differently for an observer and for a defeated player who has the whole map. Its head shows an eye and OBS in grey. Until a house is picked, the credit and power boxes are blank, the mode buttons, build tabs and build grid are hidden, and a list of the playing houses takes their place. Clicking a house there, or any structure or unit of a house on the map, picks that house: the head adds its name in its colour, the boxes show its credits, income and power, and the tabs and grid show what its factories are building and have queued, none of which can be clicked to act on. Escape, a click on open ground, or the eye at the start of the house switcher goes back to no house. The pick stays on this computer and leaves the view of the map unchanged. A defeated player in coach mode keeps an ordinary sidebar.
 
 ## Coach mode
 

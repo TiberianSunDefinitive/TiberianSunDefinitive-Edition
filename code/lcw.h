@@ -35,6 +35,12 @@
 
 uint32_t LCW_Uncomp(void const * source, void * dest, unsigned long length=0);
 
+/// <summary>
+/// Decompresses like LCW_Uncomp but fails, rather than reading or writing out of bounds, on a
+/// truncated stream or a copy that reaches outside the destination. written is set either way.
+/// </summary>
+bool LCW_Uncomp_Checked(void const * source, unsigned long sourcelen, void * dest, unsigned long destlen, unsigned long * written);
+
 int LCW_Comp(void const * source, void * dest, int length);
 
 /// <summary>

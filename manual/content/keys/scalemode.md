@@ -20,4 +20,8 @@ The size only matters to `PixelArt`. A window smaller than the rendering resolut
 
 A name the game does not recognize leaves the setting at the value it already had, which is `PixelArt` unless a previous save wrote something else.
 
+[`ScreenWidth`](/keys/screenwidth/) and [`ScreenHeight`](/keys/screenheight/) choose how much map the tactical view shows, not how sharp the tiles are. Iso cells stay 48 by 24 pixels. A 3840-wide picture is a wide field of view with small units. A 1920 by 1080 picture in a 4K window with `PixelArt` and [`IntegerScaling=yes`](/keys/integerscaling/) is the readable preset: fewer cells on screen, units twice as large, and a quarter of the raster work.
+
+The display options screen lists the three names and writes the choice back to `sun.ini`.
+
 Set [`IntegerScaling`](/keys/integerscaling/) to confine the picture to whole multiples instead of filling the window.

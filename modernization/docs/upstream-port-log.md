@@ -1,0 +1,133 @@
+# Upstream port log
+
+Upstream is the remote `origin` (OpenTS). Each stage ports single commits onto `modernization`.
+Plan: docs\_triage\plan-upstream-port.md.
+
+## Stage 2: crash and bounds fixes (branch upstream-s2, from modernization db191380)
+
+| Upstream | Ours | How | Sim change | Save layout | Note |
+| --- | --- | --- | --- | --- | --- |
+| 9a147f53 Use bounds-checked LZO decompressor (#142) | 69d3a682 | adapted | no | no | Vendored LZO 2.10 in thirdparty/lzo replaces our code/lzo*.cpp; ScenarioState result for scenario reads, TXT_SCENARIO_DATA_DAMAGED is string id 1118 (ours had none past 1117); upstream-only hunks (miniaudio notices, contract tests, scenario file holder) left out. Release record set to 0.2.41. |
+| 3f67994a Bound the route search's cell record and corridor list | 2a4a3c17 | adapted | yes (a search that hit the bound now gives up instead of corrupting memory) | no | Guards added to our pointer-based node code. Each cell also takes an entry from our 65536-entry open-node pool (upstream has none), so review commit 245f35cd bounds on that pool too; the effective limit is 65,536 cells, not upstream's 131,072. |
+| 213cf971 Drop a tiberium cell that can no longer spread | - | skipped | no | no | Our Spread_AI already drops a cell that cannot spread (and one of another type). |
+| 6c6b8621 Queue a tiberium cell to grow only once | - | skipped | no | no | Our Queue_Growth already tests GrowthState and Growth_AI clears it on every exit; only the classic-passes branch lacks the test, and that branch is meant to reproduce the original. |
+| fce04341 Track radar blips per pixel | 1ea6c253 | adapted | no | no | Radar tracking moved to a per-pixel map. code/hashtable.h kept because our zone tables still use it. |
+| 1a147670 Carry zone and subzone ids on large maps | 2a815b47 (partial), then ident-zones branch | re-implemented | yes (route length cap) | yes (stamp 0x000236) | Zone, subzone and parent ids, the Zones layers and the banned-edge set are 32-bit. The packed 16-bit hash tables are replaced by code/zonelinks.h, which keeps the old bucket order so route tie-breaks are unchanged on maps that fit 16 bits. CellZoneStruct is 8 bytes and saved raw with the layers under 0x000236; older saves are read as 16-bit and widened (code/zoneids.h). Both loops of Update_Cell_Subzones are clamped and have no (short) casts. |
+| 4deded83 Fix docking bay distance overflow on large maps | d751055b | clean | yes (only past ~181 cells; picks the correct bay) | no | |
+| eff36723 Fix veinholes counting mature vein cells twice | daf5947e | clean | yes (vein count, spread limit) | no | Vein state is saved but no layout change. |
+| 5ca5e2ba Prevent repeated kills during vehicle death animations | 7af11348 | adapted | yes (hits on a wreck are ignored) | no | Guard placed ahead of our Tiberium-friendly heal block. |
+| 021aca6a Bounds-check map cell validity against the cell grid | - | skipped | no | no | Our Is_Valid already rejects cells outside the array. |
+| afdcc88f Delete an undeploy unit when its placement fails | e8120c8a | clean | yes (frees the object) | no | |
+| 9cee376e Save infantry types that have no animation sequence | d300e892 | clean | no | no | Same bytes are saved, no layout change; the controls block is now always allocated, so a type without a sequence no longer saves a null block. |
+| 77107b2c Stop the score screen overrunning its table with nine houses | fed20cf2 | adapted | no | no | |
+| c0ec7918 Fix a crash when Tiberium debris lands on a slope (#508) | 9918aa41 | clean | no (same random draws) | no | |
+| 27819b07 Fix out-of-bounds dash pattern reads for rally and waypoint lines | b5efce61 | clean | no | no | |
+| 07b930b2 Stop deployed buildings promoting through the deleted unit | - | skipped | no | no | Our VeterancyClass has no promotion callback and a copy only carries the experience, so the bug is not present. |
+| c9f09c19 Fail a load with an unmatched pointer instead of exiting | 4e40a759 | re-implemented | no | no | Our save docs and test harness differ (no docs/SAVE-FORMAT.md, no doctest), so done by hand with a plain-executable test in tests/swizzle. A scenario read with unresolved references now returns NotRead instead of exiting. |
+| 6e721557 Refuse a save request while no scenario is active | f35ca8e3 | re-implemented | no | no | |
+| 4e54f3dc Remove a burning victim with no shape when its run ends | b7befe4e | adapted | no | no | |
+| a5ddcd96 Draw an aircraft's shadow without taking it off the map | c9715bec | clean | no | no | Presentation fix; no longer toggles the occupying-cell state during a draw. |
+
+Release records for the picked commits were set to 0.2.41 in 689f1d6a.
+
+## Known bugs from upstream's tracker (branch upstream-bugs, from modernization 985d02de)
+
+Change records use `release: unreleased`. Rows marked "Definitive" are gated on Rulesets::Is_Definitive().
+
+| Issue | Upstream | Ours | How | Sim change | Note |
+| --- | --- | --- | --- | --- | --- |
+| #204 Shift-click toggle also issues orders | 6a97ed66 | 7c93b747 | clean | no | |
+| #266 Alliance message uses country scheme | 9eb90b9b | 31b2a032 | adapted | no | Our line uses wsprintf and IniName; only the scheme changed. |
+| #275 Theme display-name match is case sensitive | 43b70c74 | 35347d75 | adapted | no | Manual pages resolved to our wording. |
+| #237 Zero armour-modified damage forced to 1 | e0a8c998 | 555021bc | adapted | yes | Manual pages resolved to our wording. |
+| #247 ScenarioInit not balanced on read failure | fcc42f2b | ce63869c | adapted | no | Six early returns in our Read_Scenario_INI, including the unresolved-pointer return. |
+| #283 Keyboard bindings saved under a different class | 7908c2aa | a9ad973b | adapted | no | Both save sites now use CCFileClass KEYBOARD.INI. By reading, CDFileClass already resolved the same profile path, so no behaviour difference was found; this is consistency only. |
+| #177 Missing Neutral/Special house type | - | 70c4e008 | written | no | Houses skipped when the type is absent; Special ally loop guarded. |
+| #186 Random-map init assumes four house types | - | 83ed80f6 | written | no | |
+| #200 AI raise-money treats -1 as found | - | 51420729 | written | yes | Also guards Delete_Index(-1) in building.cpp. |
+| #244 Scripted camera speed unchecked | - | c6a964f2 | written | no | |
+| #269 Random start-position search unbounded | - | 9531c0b6 | written | yes | Best of 8 random candidates, farthest from taken starts; 400 attempts; fallback to map centre. |
+| #276 Queued theme not validated | - | 7b39a84a | written | no | |
+| #284 Side archives released before new set mounted | - | 2227296a | written (reduced) | no | The required archives are checked first; the old set is released only if they exist. Not a full mount-then-swap. |
+| #530 Theater load failed file opens | - | 15e62518 | written | no | Cache of loose-file probes per theater; mixfile lookups stay live. |
+| #192 Property-based building pick | - | 411c2859 | written | yes (Definitive) | |
+| #195 Finished vehicle that cannot exit refunded | - | 53d2bebf | written | yes (Definitive) | Vehicle stays held until a factory can release it. Follow-up 8bbd2388 (small-1127): a human house's held unit is cancelled and refunded after Rules [General] HeldUnitTimeout seconds (default 60, 0 = wait for ever); unsaved countdown restarts on load; AI unchanged. |
+| #199 Verses percentages lose a point | - | dc0615da | written | yes (Definitive) | |
+| #205 Campaign aircraft firing in shroud | - | f3e81d03 | written | yes | |
+| #206 Transport accepts passengers while docked | - | 7d20c450 | written | yes | Docked = radio contact with a building or tethered. |
+| #216 CloakStop no effect | - | 91abff83 | written | yes (Definitive) | |
+| #217 Map override resets CollateralDamageCoefficient | - | 2c99497c | written | yes | New unsaved flag on the type; the rules file starts over. |
+| #220 Recloaking beside enemy sensors | - | 6cb168c4, 7db4d8d7 | written | yes (Definitive) | `Is_Ready_To_Cloak` refuses to recloak while an enemy senses the object's cell; a cloaked unit that enters coverage is not forced to decloak. Ability cloakers and cloak-generator cells are excluded. Only sensor-array buildings set the cell's `SensedBy`, so a `Sensors=` unit next to the object does not block recloaking (upstream's spec tests adjacent sensor technos). |
+| #221 Airborne jumpjet vehicles take no explosion damage | - | ad087646 | written | yes (Definitive) | |
+| #223 Hijacked vehicle can deploy | - | cad64cd1, f2299d14 | written | yes | Refuses deploy only for a hijacked vehicle with `DeploysInto=` when the vehicle or the hijacker has a nonzero `BuildLimit=`. Other hijacked vehicles still unload, fire and deploy. |
+| #232 Gas kills create visceroids from any object | - | f7d49454 | written | yes | |
+| #236 Unusable primary beats a rearming secondary | - | d3bef525 | written | yes (Definitive) | |
+| #239 Animation-planted Tiberium never grows | - | 16336be4 | written | yes | |
+| #252 RandomRate collapses | - | 3066826b | written | yes | |
+| #253 Animation damage ignores its Warhead | - | c85a4c9e | written | yes (Definitive) | |
+| #261 NoAutoFire not applied to AI scans | - | b0247c77 | written | yes (Definitive) | |
+| #267 Destroyed harvester scatters Riparius | - | 61dddf11 | written | yes | The Tiberium-heal spill keeps Riparius. |
+| #268 SkipScore ignored in multiplayer | - | e9a63e21 | written | no | |
+| #274 Harvester-under-attack EVA with no attacker | - | 74cadd5d | written | no | |
+| #227 Incremental sight skips inner offsets | - | fcf49202 | written | no | Incremental sight now scans the full radius; more work per step. The owner accepted this CPU cost (2026-11-27): no change. |
+| #230 Smudge bounds test uses origin cell | - | 55c0753b | written | no | |
+| #225 Hotkeys during scripted input lock | - | c8a9dcdd | written | no | Beacon, Orbital Drop, order-mode and taunt keys, which are read earlier in Keyboard_Process, are not covered. |
+| #210 Placement accepted when released outside view | - | a21f81ba | written | no | |
+| #207 Allied spies shown disguised to allies | - | bd86682f | written | no | New InfantryClass::Is_Disguise_Shown. Radar blips not changed. |
+| #214 Cloaked allied objects cannot be clicked | - | 04fc7962 | written (partial) | no | The steady cloaked state was already visible to allies; fixed the fade phase only. |
+| #222 Harvest cursor over bridges | - | 1cb88371 | written | no | |
+| #279 No no-deploy cursor for empty transport | - | 0eea867e | written | no | |
+| #280 Sidebar wheel with no scenario | - | e13fbcd0 | written | no | |
+| #259 Animation DetailLevel above 2 never draws | - | f9606b26 | written | no | |
+| #273 Campaign casualties left only for GDI | - | b05665bf | written | no | Bar colours follow position now (yellow left, red right). Follow-up ab6fa488 (small-1127): colours follow the side (GDI yellow, Nod red), the player's bars always left. |
+| #161 Multiple EMPs overwrite stun | - | 1be366f9 | written | yes (Definitive) | |
+
+## Stage 3: pure gameplay bug fixes (branch upstream-s3, from modernization c0940c1b)
+
+Group A of docs\_triage\upstream-stage3-list.md. None of these bugs was fixed on upstream-bugs, and none needs a save layout change. Change records use `release: 26.11.1` (401d197f). Ported in upstream's own order.
+
+| Upstream | Ours | How | Sim change | Save layout | Note |
+| --- | --- | --- | --- | --- | --- |
+| c3f0e56f Move a vehicle off a structure's cell instead of destroying it | 070d81de | adapted | yes | no | Our Scatter already takes three arguments; manual page for C4Warhead kept ours plus one sentence. |
+| 486f38e1 Fail an AI defense node when no defense is picked | 37df6c49 | clean | yes (AI) | no | |
+| e91691b2 Guard a teamless aircraft when a team passenger unloads | a66a6845 | clean | no | no | |
+| 634b5678 Skip destruction shake counts for a zero ShakeScreen divisor | 9d98b3ec | adapted | no | no | Manual page ShakeScreen reworded: the crash warning is replaced by the guard. |
+| b6a86ccb Stop parsing Verses when the list runs out | cc3bc3f4 | adapted | no | no | Code applies on top of our double-precision parse. Manual page Verses reworded. |
+| d32c74cc Skip sight reveal for objects in limbo | b53bad6b | clean | yes | no | |
+| d8ae229b Reveal nothing for a negative sight range | 35cd3e0f | clean | yes | no | |
+| 072787b9 Raise no AI-trigger teams for human houses | da39041b | adapted | yes (AI) | no | Check wraps our loop; opening-truce filter and horde guard kept. |
+| 3144a745 Keep AI deployed structures that have no UndeploysInto | be7fde59 | clean | yes (AI) | no | Manual pages for Artillary, IsJuggernaut and TickTank keep our wording plus one sentence. |
+| d6dd9803 Let computer healers keep allied targets | 06c99a85 | adapted | yes (AI) | no | Combined with our Tiberium-healer rule: the target is dropped only when Combat_Damage() >= 0 and it is not a Tiberium heal target. |
+| 2762242b Store the fired superweapon's index on the launching silo | 89e03fc0 | adapted | yes | no | Manual: the reordering warning removed. |
+| b58bede0 Suspend a superweapon granted only by switched-off structures | 2610c3f9 | adapted | yes | no | Our Enable_Available_Super_Weapons (plugs, match rules) rewritten as a forward scan that tracks whether any granting structure (or host of a granting plug) is on. |
+| 283dabae Apply firepower biases to railgun ambient damage | b5083d7c | clean | yes | no | |
+| 6a85006c Use the configured low-power build rate coefficients | 027b16f4 | adapted | yes (only for a changed rules value; shipped values give identical results) | no | Manual: power page, three key pages. |
+| c8a5d447 Attach spawned particles to their particle system | 84771430 | clean | yes (presentation object ownership) | no | |
+| 0a2f2af2 Clear a guard destination before approaching a new target | 4091e93c | clean | yes | no | |
+| 9f49d034 Keep a carried vehicle's turn rate while on a carryall | c9818dff | clean | yes | no | |
+| 7fb87b27 Copy Cloakable from the aircraft type | ac9feb09 | adapted | yes | no | Manual: cloakable page keeps our text, caution removed. |
+| 9674e6ad Do not offer vehicle theft against allied vehicles | 9bb2e9c7 | adapted | no (cursor) | no | Condition now uses Is_Ally; our Harvester immune test kept. |
+| 232eb98e Use damaged art for a damaged depot's second repair animation | 8cab6028 | adapted | no | no | |
+| 532c8755 Include underground units in next and previous object | 9023705a | clean | no | no | |
+
+Built and the full ctest suite passed (69 of 69). Not run in the game: no skirmish smoke or determinism baseline was done on this branch.
+
+## Follow-ups (branch small-1127, from modernization 26.11.1)
+
+| Upstream | Ours | How | Sim change | Save layout | Note |
+| --- | --- | --- | --- | --- | --- |
+| 2e60cb07 Hold the harvester truce to one list | 8ed80e08 | adapted | no | no | Only the infantry.cpp cursor hunk: the thief test now passes the unit's Class. The house.cpp defeat hunk needs upstream's Count_Owned helper, which we lack, and was outside the brief; our defeat test still discounts HarvesterUnit[0] only. The manual caution about the thief cursor is removed. |
+
+## Stage 3 group B (branch stage3-b, from modernization 26.11.2)
+
+Owner-approved behaviour changes of docs\_triage\upstream-stage3-list.md. Each switchable item is active under the Definitive rules only (RuleGate or AIFix) and has its own `[General]` rules key that defaults to yes; with the key off, or on the original rules, behaviour is as before. Not ported by decision: B5 (cumulative factory discount), B7 (upstream harvester docking). Change records use `release: 26.11.3`. Built and ctest 69 of 69 after every commit; not run in the game.
+
+| Upstream | Ours | How | Sim change | Save layout | Note |
+| --- | --- | --- | --- | --- | --- |
+| B1 2b8095f2 Leave running trigger timers alone when enabling again | af6f0b6c | adapted | yes (Definitive) | no | Key EnableTriggerKeepsTimer. |
+| B2 7a47c01e Count an anti-aircraft secondary weapon in the AI air rating | 4ea91131 | adapted | yes (AI, Definitive) | no | Key AIAntiAirSecondWeapon; AIFix::Anti_Air_Secondary. |
+| B3 e1ac64c8 Keep charging defenses working through low power | 8eaf6b27 | adapted | yes (Definitive) | no | Key ChargeThroughLowPower. A Powered=yes defender that draws power still cannot fire in a shortage (operational test). |
+| B4 2f119203 Make Stop put units on guard where they stand | cbe688c7 | adapted | yes (Definitive) | no | Key StopGuardsInPlace. Vehicles and infantry only (structures and aircraft untouched); harvesters and vein harvesters are left out and keep the old rule (guard only while harvesting), so a harvester heading for or waiting at a refinery is never parked on guard in front of a bay. |
+| B6 569fbd77 Keep map-placed crates in skirmish and network games | 8b46d94a | adapted | yes (Definitive) | no | Key MapCratesKept; crates part only. |
+| B8 13d8c69a Add ImmuneToEMP to exempt types from EM pulses | 812fa88e | adapted | yes | yes: stamp 0x000237 | Not switchable. Key becomes unset/yes/no (std::optional<bool>); explicit no makes a core defender vulnerable. Older saves: yes loads as yes, no as unset. Our key already existed as a plain flag, so only the three-valued part was ported; the paralyzed event is still sprung for a core-defender vehicle only. |
+| (ours) HeldUnitTimeout manual page | 10c25557 | new | no | no | Page for the 26.11.2 key. |

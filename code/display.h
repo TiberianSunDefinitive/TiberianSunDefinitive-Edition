@@ -116,7 +116,8 @@ class DisplayClass: public MapClass
 		//-------------------------------------------------------------------------
 		DisplayClass(void);
 
-		virtual void Read_INI(CCINIClass const & ini);
+		// False when the terrain packs were damaged and only part of the map was read.
+		virtual bool Read_INI(CCINIClass const & ini);
 		void Write_INI(CCINIClass & ini);
 
 		/*
@@ -188,6 +189,13 @@ class DisplayClass: public MapClass
 
 		LRESULT Windows_Message_Proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 		void Active_Click(ObjectClass * object, Cell cell, ActionType action);
+
+		/*
+		**	Modern click scheme ([Options] ClickScheme): is a placement or targeting mode up that
+		**	a right click cancels, and the right click that gives the selection its order.
+		*/
+		bool Click_Mode_Active(void) const;
+		void Mouse_Right_Order(Coord const & coord, Cell const & cell, ObjectClass * object, ActionType action, bool wsmall = false);
 		ActionType Action_To_Waypoint_Action(ActionType action, Cell const & cell);
 		void Update_Waypoint_Color(int index);
 

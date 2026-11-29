@@ -15,13 +15,25 @@
 
 #include "vox.h"
 
+#include "accessoptions.h"
+#include "audio.h"
+#include "missiontrace.h"
 #include "ccfile.h"
+#include "dbgprint.h"
 #include "dsaudio.h"
+#include "gamemode.h"
 #include "globals.h"
+#include "goptions.h"
+#include "soundint.h"
+#include "speechcaptions.h"
+#include "speechqueue.h"
 #include "stimer.h"
 #include "timer.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <vector>
 
 CDTimerClass<SystemTimerClass> SpeakTimer;
 
@@ -604,18 +616,275 @@ char const * Speech[VOX_COUNT] =  {
 	"62-N008",		/// VOX_62_N008
 	"62-N010",		/// VOX_62_N010
 	"62-N012",		/// VOX_62_N012
+	"00-I600",		// VOX_KOTH_HILL_CAPTURED
+	"00-I601",		// VOX_KOTH_HILL_ENEMY
+	"00-I602",		// VOX_KOTH_HILL_CONTESTED
+	"00-I603",		// VOX_TIME_30_SEC
+	"00-I604",		// VOX_TIME_10_SEC
+	"00-I605",		// VOX_SURV_RESPAWN
+	"00-I606",		// VOX_CRATE_VETERAN
+	"00-I607",		// VOX_CRATE_CLOAK
+	"00-I608",		// VOX_CRATE_INVULN
+	"00-I609",		// VOX_SURV_FINAL_KILL
+	"00-I610",		// VOX_SIEGE_TRUCE_START
+	"00-I611",		// VOX_SIEGE_TRUCE_1MIN
+	"00-I612",		// VOX_SIEGE_TRUCE_OVER
+	"00-I613",		// VOX_DERRICK_CAPTURED
+	"00-I614",		// VOX_MODE_UNHOLY
+	"00-I615",		// VOX_ENEMY_ION_READY
+	"00-I616",		// VOX_ENEMY_ION_LAUNCHED
+	"00-I617",		// VOX_ENEMY_CLUSTER_READY
+	"00-I618",		// VOX_ENEMY_CHEM_READY
+	"00-I619",		// VOX_ENEMY_EMP_READY
+	"00-I620",		// VOX_ENEMY_FIRESTORM_ACTIVE
+	"00-I621",		// VOX_HUNTER_SEEKER_READY
+	"00-I622",		// VOX_ENEMY_HUNTER_LAUNCHED
+	"00-I623",		// VOX_ENEMY_DROPPODS_INCOMING
+	"00-I624",		// VOX_BEACON_PLACED
+	"00-I625",		// VOX_OBSERVER_JOIN
+	"00-I626",		// VOX_WDT_TERRITORY_WON
+	"00-I627",		// VOX_WDT_TERRITORY_LOST
+	"00-I628",		// VOX_WDT_CONTINENT_WON
+	"00-I629",		// VOX_WDT_STRIKE_FORCE
+	"00-I630",		// VOX_WDT_CAPITAL_SIEGE
+	"00-I631",		// VOX_UPGRADE_NO_SLOT
+	"00-I632",		// VOX_DROP_WAVE_INBOUND
+	"00-I633",		// VOX_DROP_ZONE_CAPTURED
+	"00-I634",		// VOX_DROP_ZONE_ENEMY
+	"00-I635",		// VOX_DROP_ZONE_CONTESTED
+	"00-I636",		// VOX_DROP_WAVE_DELAYED
+	"00-I637",		// VOX_DROP_BAY_LOST
+	"00-I638",		// VOX_SPY_FUNDS_STOLEN
+	"00-I639",		// VOX_SPY_POWER_SABOTAGED
+	"00-I640",		// VOX_SPY_RADAR_OFFLINE
+	"00-I641",		// VOX_CHEAT_UNRATED
+	"00-I642",		// VOX_STRUCTURE_GARRISONED
+	"00-I643",		// VOX_STRUCTURE_ABANDONED
+	"00-I644",		// VOX_KOTH_KING_OF_THE_HILL
+	"00-I645",		// VOX_GARRISON_LOST
+	"00-I646",		// VOX_GARRISON_UNDER_ATTACK
+	"00-I647",		// VOX_TECH_CAPTURED
+	"00-I648",		// VOX_HOSPITAL_CAPTURED
+	"00-I649",		// VOX_ARMORY_CAPTURED
+	"00-I650",		// VOX_MECH_BAY_CAPTURED
+	"00-I651",		// VOX_MUTANT_HOVEL_CAPTURED
+	"00-I652",		// VOX_ARRAY_CAPTURED
+	"00-I653",		// VOX_TECH_LOST
+	"00-I654",		// VOX_TECH_DESTROYED
+	"00-I655",		// VOX_TECH_UNDER_ATTACK
+	"00-I656",		// VOX_OUR_BUILDING_CAPTURED
+	"00-I657",		// VOX_BASE_DEFENSES_UNDER_ATTACK
+	"00-I658",		// VOX_POWER_RESTORED
+	"00-I659",		// VOX_CONYARD_LOST
+	"00-I660",		// VOX_WAR_FACTORY_LOST
+	"00-I661",		// VOX_REFINERY_LOST
+	"00-I662",		// VOX_LAST_STRUCTURE
+	"00-I663",		// VOX_HARVESTER_LOST
+	"00-I664",		// VOX_MCV_LOST
+	"00-I665",		// VOX_ENGINEER_LOST
+	"00-I666",		// VOX_ENEMY_UNITS_DETECTED
+	"00-I667",		// VOX_ENEMY_SPOTTED
+	"00-I668",		// VOX_ENEMY_TECH_CAPTURED
+	"00-I669",		// VOX_KOTH_HILL_LOST
+	"00-I670",		// VOX_KOTH_VICTORY
+	"00-I671",		// VOX_KOTH_DEFEAT
+	"00-I672",		// VOX_SURV_START
+	"00-I673",		// VOX_SURV_ENEMY_RESPAWN
+	"00-I674",		// VOX_SURV_CHAMPION
+	"00-I675",		// VOX_CRATE_DARKNESS
+	"00-I676",		// VOX_CRATE_TRAP
+	"00-I677",		// VOX_MEGA_START
+	"00-I678",		// VOX_DERRICK_UNDER_ATTACK
+	"00-I679",		// VOX_DERRICK_LOST
+	"00-I680",		// VOX_MODE_MEATGRINDER
+	"00-I681",		// VOX_MODE_LANDRUSH
+	"00-I682",		// VOX_MODE_DUEL
+	"00-I683",		// VOX_MODE_TEAM_ALLIANCE
+	"00-I684",		// VOX_MODE_FFA
+	"00-I685",		// VOX_ENEMY_ION_CHARGING
+	"00-I686",		// VOX_ENEMY_CLUSTER_CHARGING
+	"00-I687",		// VOX_ENEMY_CHEM_CHARGING
+	"00-I688",		// VOX_ENEMY_EMP_CHARGING
+	"00-I689",		// VOX_ENEMY_EMP_LAUNCHED
+	"00-I690",		// VOX_ENEMY_FIRESTORM_READY
+	"00-I691",		// VOX_BEACON_UPDATED
+	"00-I692",		// VOX_BEACON_REMOVED
+	"00-I693",		// VOX_OBSERVER_MATCH_END
+	"00-I694",		// VOX_WDT_CONTINENT_LOST
+	"00-I695",		// VOX_WDT_TOUR_WON
+	"00-I696",		// VOX_UPGRADE_INSTALLED
+	"00-I697",		// VOX_TRANSMISSION_ABORTED
+	"00-I698",		// VOX_TRANSMISSION_ENDED
+	"00-I699",		// VOX_BUILDING_QUEUE_FULL
+	"00-I700",		// VOX_CANNOT_SELL
+	"00-I701",		// VOX_RETIRED_I701
+	"00-I702",		// VOX_ACHIEVEMENT_UNLOCKED
+	"00-I703",		// VOX_DROP_NO_BAY_NO_ZONE
+	"00-I704",		// VOX_DROP_LZ_SET
+	"00-I705",		// VOX_SPY_FUNDS_ACQUIRED
+	"00-I706",		// VOX_HORDE_APPROACHING
+	"00-I707",		// VOX_HORDE_LEVEL_CLEARED
+	"00-I708",		// VOX_HORDE_TECH_UP
+	"00-I709",		// VOX_SUDDEN_DEATH
+	"00-I710",		// VOX_TIME_EXPIRED
+	"00-I711",		// VOX_TACITUS_FRAGMENT_LOST
+	"00-I712",		// VOX_TACITUS_FRAGMENT_RECOVERED
+	"00-I713",		// VOX_TACITUS_BASE_RAIDED
+	"00-I714",		// VOX_TACITUS_ENEMY_DECODING
+	"00-I715",		// VOX_RALLY_POINT_SET
+	"00-I716",		// VOX_ION_STORM_ACTIVE
+	"00-I717",		// VOX_ION_STORM_CLEAR
 };
 
-/***************************************************************************
-**	This is the pending speech sample to play. This sample will be played
-**	at the first opportunity.
-*/
-VoxType SpeakQueue = VOX_NONE;
+/*
+ * The loose file names of the Definitive Edition lines, in enum order from VOX_EXTENDED_FIRST:
+ * Speech\EVA\<name>.wav and Speech\CABAL\<name>.wav.
+ */
+static char const * const ExtendedNames[] = {
+	"VOX_KOTH_HILL_CAPTURED",
+	"VOX_KOTH_HILL_ENEMY",
+	"VOX_KOTH_HILL_CONTESTED",
+	"VOX_TIME_30_SEC",
+	"VOX_TIME_10_SEC",
+	"VOX_SURV_RESPAWN",
+	"VOX_CRATE_VETERAN",
+	"VOX_CRATE_CLOAK",
+	"VOX_CRATE_INVULN",
+	"VOX_SURV_FINAL_KILL",
+	"VOX_SIEGE_TRUCE_START",
+	"VOX_SIEGE_TRUCE_1MIN",
+	"VOX_SIEGE_TRUCE_OVER",
+	"VOX_DERRICK_CAPTURED",
+	"VOX_MODE_UNHOLY",
+	"VOX_ENEMY_ION_READY",
+	"VOX_ENEMY_ION_LAUNCHED",
+	"VOX_ENEMY_CLUSTER_READY",
+	"VOX_ENEMY_CHEM_READY",
+	"VOX_ENEMY_EMP_READY",
+	"VOX_ENEMY_FIRESTORM_ACTIVE",
+	"VOX_HUNTER_SEEKER_READY",
+	"VOX_ENEMY_HUNTER_LAUNCHED",
+	"VOX_ENEMY_DROPPODS_INCOMING",
+	"VOX_BEACON_PLACED",
+	"VOX_OBSERVER_JOIN",
+	"VOX_WDT_TERRITORY_WON",
+	"VOX_WDT_TERRITORY_LOST",
+	"VOX_WDT_CONTINENT_WON",
+	"VOX_WDT_STRIKE_FORCE",
+	"VOX_WDT_CAPITAL_SIEGE",
+	"VOX_UPGRADE_NO_SLOT",
+	"VOX_DROP_WAVE_INBOUND",
+	"VOX_DROP_ZONE_CAPTURED",
+	"VOX_DROP_ZONE_ENEMY",
+	"VOX_DROP_ZONE_CONTESTED",
+	"VOX_DROP_WAVE_DELAYED",
+	"VOX_DROP_BAY_LOST",
+	"VOX_SPY_FUNDS_STOLEN",
+	"VOX_SPY_POWER_SABOTAGED",
+	"VOX_SPY_RADAR_OFFLINE",
+	"VOX_CHEAT_UNRATED",
+	"VOX_STRUCTURE_GARRISONED",
+	"VOX_STRUCTURE_ABANDONED",
+	"VOX_KOTH_KING_OF_THE_HILL",
+	"VOX_GARRISON_LOST",
+	"VOX_GARRISON_UNDER_ATTACK",
+	"VOX_TECH_CAPTURED",
+	"VOX_HOSPITAL_CAPTURED",
+	"VOX_ARMORY_CAPTURED",
+	"VOX_MECH_BAY_CAPTURED",
+	"VOX_MUTANT_HOVEL_CAPTURED",
+	"VOX_ARRAY_CAPTURED",
+	"VOX_TECH_LOST",
+	"VOX_TECH_DESTROYED",
+	"VOX_TECH_UNDER_ATTACK",
+	"VOX_OUR_BUILDING_CAPTURED",
+	"VOX_BASE_DEFENSES_UNDER_ATTACK",
+	"VOX_POWER_RESTORED",
+	"VOX_CONYARD_LOST",
+	"VOX_WAR_FACTORY_LOST",
+	"VOX_REFINERY_LOST",
+	"VOX_LAST_STRUCTURE",
+	"VOX_HARVESTER_LOST",
+	"VOX_MCV_LOST",
+	"VOX_ENGINEER_LOST",
+	"VOX_ENEMY_UNITS_DETECTED",
+	"VOX_ENEMY_SPOTTED",
+	"VOX_ENEMY_TECH_CAPTURED",
+	"VOX_KOTH_HILL_LOST",
+	"VOX_KOTH_VICTORY",
+	"VOX_KOTH_DEFEAT",
+	"VOX_SURV_START",
+	"VOX_SURV_ENEMY_RESPAWN",
+	"VOX_SURV_CHAMPION",
+	"VOX_CRATE_DARKNESS",
+	"VOX_CRATE_TRAP",
+	"VOX_MEGA_START",
+	"VOX_DERRICK_UNDER_ATTACK",
+	"VOX_DERRICK_LOST",
+	"VOX_MODE_MEATGRINDER",
+	"VOX_MODE_LANDRUSH",
+	"VOX_MODE_DUEL",
+	"VOX_MODE_TEAM_ALLIANCE",
+	"VOX_MODE_FFA",
+	"VOX_ENEMY_ION_CHARGING",
+	"VOX_ENEMY_CLUSTER_CHARGING",
+	"VOX_ENEMY_CHEM_CHARGING",
+	"VOX_ENEMY_EMP_CHARGING",
+	"VOX_ENEMY_EMP_LAUNCHED",
+	"VOX_ENEMY_FIRESTORM_READY",
+	"VOX_BEACON_UPDATED",
+	"VOX_BEACON_REMOVED",
+	"VOX_OBSERVER_MATCH_END",
+	"VOX_WDT_CONTINENT_LOST",
+	"VOX_WDT_TOUR_WON",
+	"VOX_UPGRADE_INSTALLED",
+	"VOX_TRANSMISSION_ABORTED",
+	"VOX_TRANSMISSION_ENDED",
+	"VOX_BUILDING_QUEUE_FULL",
+	"VOX_CANNOT_SELL",
+	"VOX_RETIRED_I701",
+	"VOX_ACHIEVEMENT_UNLOCKED",
+	"VOX_DROP_NO_BAY_NO_ZONE",
+	"VOX_DROP_LZ_SET",
+	"VOX_SPY_FUNDS_ACQUIRED",
+	"VOX_HORDE_APPROACHING",
+	"VOX_HORDE_LEVEL_CLEARED",
+	"VOX_HORDE_TECH_UP",
+	"VOX_SUDDEN_DEATH",
+	"VOX_TIME_EXPIRED",
+	"VOX_TACITUS_FRAGMENT_LOST",
+	"VOX_TACITUS_FRAGMENT_RECOVERED",
+	"VOX_TACITUS_BASE_RAIDED",
+	"VOX_TACITUS_ENEMY_DECODING",
+	"VOX_RALLY_POINT_SET",
+	"VOX_ION_STORM_ACTIVE",
+	"VOX_ION_STORM_CLEAR",
+};
+static_assert(sizeof(ExtendedNames) / sizeof(ExtendedNames[0]) == VOX_COUNT - VOX_EXTENDED_FIRST, "ExtendedNames must match the extended VoxType ids");
+
+/*
+ * Original lines the audit found missing for one voice. Each may play from the same loose file
+ * convention, for that voice only and only while the original archive does not carry it.
+ */
+struct MissingVoxType {
+	VoxType Voice;
+	bool Cabal;
+	char const * Name;
+};
+static MissingVoxType const MissingLines[] = {
+	{VOX_DROP_PODS_READY, true, "VOX_DROP_PODS_READY"},
+};
+
+
+static SpeechQueueLogic::QueueState SpeakQueueState;
+using SpeechQueueLogic::Is_Extended;
 
 static VoxType CurrentVoice = VOX_NONE;
 
 static int SpeechVolume = 255;
 static bool SpeechEnabled = true;
+static CDTimerClass<SystemTimerClass> NewConstructCooldown;
+static bool PendingNewConstruct = false;
 
 /***************************************************************************
 **	This is the pointer for the speech staging buffer. This buffer is used
@@ -627,6 +896,163 @@ void * SpeechBuffer[1];
 VoxType SpeechRecord[1];
 
 static int SpeechBufferIndex = 0;
+
+static int const EXTENDED_COUNT = VOX_COUNT - VOX_EXTENDED_FIRST;
+static int const EXTENDED_REPEAT_TICKS = TIMER_SECOND * 10;
+static int const LOOSE_SPEECH_MAX_FILE = 1024 * 1024;
+
+static bool LooseVoiceCabal = false;
+static signed char LooseFound[2][EXTENDED_COUNT];	// 0 not looked for yet, 1 present, -1 absent.
+static CDTimerClass<SystemTimerClass> ExtendedRepeat[EXTENDED_COUNT];
+
+
+/// <summary>
+/// Fetches the loose file a line may play from for the mounted voice.
+/// </summary>
+/// <returns>Returns with the path, or NULL when the line never plays from a loose file.</returns>
+static char const * Loose_Speech_Path(VoxType voice, char * path, size_t size)
+{
+	char const * name = NULL;
+	if (Is_Extended(voice)) {
+		name = ExtendedNames[voice - VOX_EXTENDED_FIRST];
+	} else {
+		for (MissingVoxType const & line : MissingLines) {
+			if (line.Voice == voice && line.Cabal == LooseVoiceCabal) {
+				name = line.Name;
+			}
+		}
+	}
+	if (name == NULL || !Options.IsExtendedAnnouncer) {
+		return(NULL);
+	}
+	std::snprintf(path, size, "Speech\\%s\\%s.wav", LooseVoiceCabal ? "CABAL" : "EVA", name);
+	return(path);
+}
+
+
+static bool Is_Extended_Voice_Present(VoxType voice)
+{
+	if (!Is_Extended(voice) || !Options.IsExtendedAnnouncer) {
+		return(false);
+	}
+	if (voice >= VOX_DEFINITIVE_ONLY_FIRST && !Rulesets::Is_Definitive()) {
+		return(false);
+	}
+	signed char & found = LooseFound[LooseVoiceCabal ? 1 : 0][voice - VOX_EXTENDED_FIRST];
+	if (found == 0) {
+		char path[MAX_PATH];
+		found = (Loose_Speech_Path(voice, path, sizeof(path)) != NULL && CCFileClass(path).Is_Available()) ? 1 : -1;
+	}
+	return(found > 0);
+}
+
+
+/// <summary>
+/// Reads a mono or stereo 8 or 16 bit PCM .WAV into the buffer as an uncompressed AUD sample.
+/// </summary>
+/// <returns>bool; Was a playable sample written? On failure the buffer content is undefined.</returns>
+static bool Read_Loose_Speech(char const * path, void * buffer, int buffer_size)
+{
+	CCFileClass file(path);
+	if (!file.Is_Available()) {
+		return(false);
+	}
+	int const size = file.Size();
+	if (size <= 12 || size > LOOSE_SPEECH_MAX_FILE || !file.Open()) {
+		return(false);
+	}
+	std::vector<unsigned char> data((size_t)size);
+	int const got = file.Read(data.data(), size);
+	file.Close();
+	if (got != size || std::memcmp(data.data(), "RIFF", 4) != 0 || std::memcmp(data.data() + 8, "WAVE", 4) != 0) {
+		DebugString("Speech: %s is not a RIFF WAVE file\n", path);
+		return(false);
+	}
+
+	unsigned format = 0;
+	unsigned channels = 0;
+	unsigned rate = 0;
+	unsigned bits = 0;
+	bool have_format = false;
+	size_t at = 12;
+	while (at + 8 <= (size_t)size) {
+		unsigned chunk = 0;
+		std::memcpy(&chunk, data.data() + at + 4, 4);
+		unsigned char const * const body = data.data() + at + 8;
+		size_t const room = (size_t)size - (at + 8);
+		if (std::memcmp(data.data() + at, "fmt ", 4) == 0 && chunk >= 16 && room >= 16) {
+			format = body[0] | (body[1] << 8);
+			channels = body[2] | (body[3] << 8);
+			std::memcpy(&rate, body + 4, 4);
+			bits = body[14] | (body[15] << 8);
+			have_format = true;
+		} else if (std::memcmp(data.data() + at, "data", 4) == 0) {
+			if (!have_format || format != 1 || (channels != 1 && channels != 2) || (bits != 8 && bits != 16) || rate < 4000 || rate > 65535) {
+				DebugString("Speech: %s is not a PCM WAV the game can play\n", path);
+				return(false);
+			}
+			size_t length = std::min((size_t)chunk, room);
+			length -= length % (channels * (bits / 8));
+			if (length == 0 || sizeof(AUDHeaderType) + length > (size_t)buffer_size) {
+				DebugString("Speech: %s is empty or longer than the speech buffer\n", path);
+				return(false);
+			}
+			AUDHeaderType header;
+			std::memset(&header, 0, sizeof(header));
+			header.Rate = (unsigned short)rate;
+			header.Size = (int)length;
+			header.UncompSize = (int)length;
+			header.Flags = (unsigned char)(((channels == 2) ? AUD_FLAG_STEREO : 0) | ((bits == 16) ? AUD_FLAG_16BIT : 0));
+			header.Compression = SCOMP_NONE;
+			std::memcpy(buffer, &header, sizeof(header));
+			std::memcpy((unsigned char *)buffer + sizeof(header), body, length);
+			return(true);
+		}
+		if (chunk > room) {
+			break;
+		}
+		at += 8 + (((size_t)chunk + 1) & ~(size_t)1);
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Picks the loose speech voice: CABAL for Nod, EVA for every other side. Prep_Speech_For_Side
+/// calls it whenever it mounts a side's speech archive.
+/// </summary>
+void Set_Speech_Voice(bool cabal)
+{
+	if (cabal != LooseVoiceCabal) {
+		LooseVoiceCabal = cabal;
+		for (int index = 0; index < ARRAY_SIZE(SpeechRecord); index++) {
+			SpeechRecord[index] = VOX_NONE;
+		}
+	}
+	std::memset(LooseFound, 0, sizeof(LooseFound));
+}
+
+
+/// <summary>
+/// Can this Definitive Edition line be spoken now? It needs the option on, a file for the
+/// mounted voice, and its repeat delay to have run out.
+/// </summary>
+bool Is_Extended_Voice_Ready(VoxType voice)
+{
+	return(Is_Extended_Voice_Present(voice) && ExtendedRepeat[voice - VOX_EXTENDED_FIRST] == 0);
+}
+
+
+/// <summary>
+/// Chooses between a Definitive Edition line and the original line spoken at the same event.
+/// </summary>
+/// <returns>Returns with the new line when it has a file for the mounted voice, the option is on
+/// and its repeat delay has run out, otherwise with the fallback (which may be VOX_NONE), so the
+/// original line is never lost to the new line's repeat delay.</returns>
+VoxType Extended_Voice_Or(VoxType voice, VoxType fallback)
+{
+	return(Is_Extended_Voice_Ready(voice) ? voice : fallback);
+}
 
 #ifdef _DEBUG
 /***********************************************************************************************
@@ -653,6 +1079,57 @@ char const * Speech_Name(VoxType speech)
 #endif
 
 
+/// <summary>
+/// May the line be spoken while a script has the EVA voice set silenced? Only lines outside the
+/// "00-" and "01-" announcer sets may.
+/// </summary>
+static bool Is_Speech_Allowed(VoxType voice)
+{
+	return(SpeechEnabled || strncmp(Speech[voice], "00-", 3) && strncmp(Speech[voice], "01-", 3));
+}
+
+
+/// <summary>
+/// Shows the caption of a line that is being spoken, or would be with speech muted. These five
+/// events print their own message in the same tick, so they get no second text.
+/// </summary>
+static void Caption_Voice(VoxType voice)
+{
+	if (voice == VOX_LOW_POWER || voice == VOX_ION_STORM_APPROACHING || voice == VOX_ION_STORM_CLEAR || voice == VOX_ALLIANCE_FORMED || voice == VOX_ALLIANCE_BROKEN) {
+		return;
+	}
+	Speech_Caption_Post(Speech[voice], LooseVoiceCabal);
+}
+
+
+/// <summary>
+/// Is there a recording of the line for the mounted voice, in the speech archive or as a loose file?
+/// </summary>
+static bool Is_Speech_File_Present(VoxType voice)
+{
+	char name[MAX_PATH];
+	_makepath(name, NULL, NULL, Speech[voice], ".AUD");
+	if (CCFileClass(name).Is_Available()) {
+		return(true);
+	}
+	return(Loose_Speech_Path(voice, name, sizeof(name)) != NULL && CCFileClass(name).Is_Available());
+}
+
+
+/// <summary>
+/// Does the mounted speech archive carry the original recording of this line?
+/// </summary>
+bool Is_Original_Voice_Present(VoxType voice)
+{
+	if (voice < VOX_FIRST || voice >= VOX_COUNT) {
+		return(false);
+	}
+	char name[MAX_PATH];
+	_makepath(name, NULL, NULL, Speech[voice], ".AUD");
+	return(CCFileClass(name).Is_Available());
+}
+
+
 /***********************************************************************************************
  * Speak -- Computer speaks to the player.                                                     *
  *                                                                                             *
@@ -669,19 +1146,52 @@ char const * Speech_Name(VoxType speech)
  *=============================================================================================*/
 void Speak(VoxType voice, bool now)
 {
-	if (!Debug_Quiet && SpeechVolume > 0 && Audio_Available() && voice != VOX_NONE && voice != SpeakQueue && voice != CurrentVoice && SpeakQueue == VOX_NONE) {
-		if (SpeechEnabled || strncmp(Speech[voice], "00-", 3) && strncmp(Speech[voice], "01-", 3)) {
-			SpeakQueue = voice;
+	MissionTrace::Log("speak %s (volume %d, audio %d, EVA lines %s)", voice >= VOX_FIRST && voice < VOX_COUNT ? Speech[voice] : "none", SpeechVolume, (int)Audio_Available(), SpeechEnabled ? "on" : "muted by DISABLE_SPEECH");
+	if (voice == VOX_NEW_CONSTRUCT && NewConstructCooldown > 0) {
+		return;
+	}
+	if (voice == VOX_NEW_CONSTRUCT && (!SpeakQueueState.Empty() || (CurrentVoice != VOX_NONE && CurrentVoice != voice))) {
+		PendingNewConstruct = true;
+		return;
+	}
+	if (Is_Extended(voice) && !Is_Extended_Voice_Ready(voice)) {
+		return;
+	}
+
+	// With the volume at zero or no audio device the line cannot play, but its caption still shows.
+	if (!Debug_Quiet && (SpeechVolume <= 0 || !Audio_Available())) {
+		if (AccessOptions.AnnouncerCaptions && voice != VOX_NONE && Is_Speech_Allowed(voice) && Is_Speech_File_Present(voice)) {
+			if (Is_Extended(voice)) {
+				ExtendedRepeat[voice - VOX_EXTENDED_FIRST] = EXTENDED_REPEAT_TICKS;
+			}
+			if (voice == VOX_NEW_CONSTRUCT) {
+				NewConstructCooldown = TIMER_SECOND * 5;
+			}
+			Caption_Voice(voice);
+		}
+		return;
+	}
+
+	if (!Debug_Quiet && SpeechVolume > 0 && Audio_Available() && voice != VOX_NONE && Is_Speech_Allowed(voice)) {
+		bool const was_idle = SpeakQueueState.Empty() && CurrentVoice == VOX_NONE && !Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]);
+		if (SpeakQueueState.Push(voice, CurrentVoice)) {
+			if (Is_Extended(voice)) {
+				ExtendedRepeat[voice - VOX_EXTENDED_FIRST] = EXTENDED_REPEAT_TICKS;
+			}
+			if (voice == VOX_NEW_CONSTRUCT) {
+				NewConstructCooldown = TIMER_SECOND * 5;
+			}
 			if (now) {
 				SpeakTimer = 0;
-				Speak_AI();
-			} else {
-				if (SpeakTimer == 0) {
-					SpeakTimer = TIMER_SECOND;
-				}
-				Speak_AI();
+			} else if (was_idle && SpeakTimer == 0) {
+				SpeakTimer = TIMER_SECOND;
 			}
+			Speak_AI();
+		} else {
+			MissionTrace::Log("speak %s dropped: already playing, queued, or the queue is full", Speech[voice]);
 		}
+	} else if (voice != VOX_NONE && !Debug_Quiet) {
+		MissionTrace::Log("speak %s not played: %s", Speech[voice], SpeechVolume <= 0 ? "voice volume is zero" : (!Audio_Available() ? "no audio device" : "EVA and CABAL lines are muted"));
 	}
 }
 
@@ -707,9 +1217,10 @@ void Speak_AI(void)
 {
 	if (Debug_Quiet || !Audio_Available()) return;
 
-	if ((CurrentVoice != VOX_NONE || SpeakQueue != VOX_NONE) && !Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]) && SpeakTimer == 0) {
+	if ((CurrentVoice != VOX_NONE || !SpeakQueueState.Empty()) && !Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]) && SpeakTimer == 0) {
 		CurrentVoice = VOX_NONE;
-		if (SpeakQueue != VOX_NONE) {
+		if (!SpeakQueueState.Empty()) {
+			VoxType const next = SpeakQueueState.Pop();
 
 			/*
 			**	Try to find a previously loaded copy of the EVA speech in one of the
@@ -717,7 +1228,7 @@ void Speak_AI(void)
 			*/
 			void const * speech = NULL;
 			for (int index = 0; index < ARRAY_SIZE(SpeechRecord); index++) {
-				if (SpeechRecord[index] == SpeakQueue) {
+				if (SpeechRecord[index] == next) {
 					speech = SpeechBuffer[index];
 					break;
 				}
@@ -729,27 +1240,39 @@ void Speak_AI(void)
 			*/
 			if (speech == NULL) {
 				SpeechBufferIndex = (SpeechBufferIndex + 1) % ARRAY_SIZE(SpeechRecord);
+				SpeechRecord[SpeechBufferIndex] = VOX_NONE;
 
 				char name[MAX_PATH];
 
-				_makepath(name, NULL, NULL, Speech[SpeakQueue], ".AUD");
+				_makepath(name, NULL, NULL, Speech[next], ".AUD");
 				CCFileClass file(name);
 				if (file.Is_Available() && file.Read(SpeechBuffer[SpeechBufferIndex], SPEECH_BUFFER_SIZE)) {
 					speech = SpeechBuffer[SpeechBufferIndex];
-					SpeechRecord[SpeechBufferIndex] = SpeakQueue;
+					SpeechRecord[SpeechBufferIndex] = next;
+				} else if (Loose_Speech_Path(next, name, sizeof(name)) != NULL && Read_Loose_Speech(name, SpeechBuffer[SpeechBufferIndex], SPEECH_BUFFER_SIZE)) {
+					speech = SpeechBuffer[SpeechBufferIndex];
+					SpeechRecord[SpeechBufferIndex] = next;
 				}
 			}
 
 			/*
 			**	Since the speech file was loaded, play it.
 			*/
-			if (speech != NULL) {
-				Audio.Play_Sample(speech, 255, SpeechVolume);
-				CurrentVoice = SpeakQueue;
+			if (speech == NULL) {
+				MissionTrace::Log("speech %s has no recording to play", Speech[next]);
 			}
-
-			SpeakQueue = VOX_NONE;
+			if (speech != NULL) {
+				MissionTrace::Log("speech %s starts", Speech[next]);
+				Audio.Play_Sample(speech, 255, SpeechVolume);
+				CurrentVoice = next;
+				Caption_Voice(next);
+			}
 		}
+	}
+
+	if (PendingNewConstruct && SpeakQueueState.Empty() && CurrentVoice == VOX_NONE && !Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex])) {
+		PendingNewConstruct = false;
+		Speak(VOX_NEW_CONSTRUCT);
 	}
 }
 
@@ -771,7 +1294,10 @@ void Speak_AI(void)
  *=============================================================================================*/
 void Stop_Speaking(void)
 {
-	SpeakQueue = VOX_NONE;
+	SpeakQueueState.Clear();
+	CurrentVoice = VOX_NONE;
+	PendingNewConstruct = false;
+	NewConstructCooldown = 0;
 	Audio.Stop_Sample_Playing(SpeechBuffer[SpeechBufferIndex]);
 }
 
@@ -795,7 +1321,7 @@ void Stop_Speaking(void)
 bool Is_Speaking(void)
 {
 	Speak_AI();
-	if (!Debug_Quiet && Audio_Available() && (SpeakQueue != VOX_NONE || Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]))) {
+	if (!Debug_Quiet && Audio_Available() && (!SpeakQueueState.Empty() || Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]))) {
 		return(true);
 	}
 	return(false);

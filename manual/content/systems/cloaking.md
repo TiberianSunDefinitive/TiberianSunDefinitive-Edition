@@ -143,15 +143,15 @@ Coverage is given up only when the structure is taken off the map, and the sweep
 
 ### What sensing changes
 
-A house that senses the cell an object stands on treats that object as though it were not hidden:
+A house that senses the cell an object stands on treats that object as though it were not hidden for combat and the radar:
 
 - its threat scans and its weapons accept the object as a target;
-- the object is drawn shadowy rather than not at all;
 - an attacker keeps it as a target when it disappears, and a vehicle, infantryman or aircraft keeps it as a destination;
-- the local player can click on it, read its tooltip, and get an action cursor over it;
 - it is plotted on the radar.
 
-An object traveling below ground in a sensed cell also draws its selection box and condition indicator while it is not selected, so a tunneling vehicle is marked on the map by an outline even though the vehicle itself shows at most a ripple.
+Sensing does not draw the object on the tactical map or let the local player click it. Only its owner, a house under the local player's control, or a faction the player treats as allied sees a hidden object as shadowy.
+
+An object traveling below ground in a sensed cell also draws its selection box and condition indicator while it is not selected, so a tunneling vehicle is marked on the map by an outline even though the vehicle itself shows at most a ripple. A tunneling object that is also stealthed from the local player stays off the map entirely.
 
 None of that reaches the object's own state. It is still hidden, still hidden from every other house, and nothing about being sensed makes it reappear.
 
@@ -161,12 +161,17 @@ A flying jumpjet changes the cloak state just as a ground detector does, but it 
 
 ## Targeting a hidden object
 
-Against a house that neither owns the object nor senses its cell:
+Against a house that neither owns a fully hidden object nor senses its cell:
 
 - threat scans reject it outright, so nothing acquires it on its own;
 - a weapon is refused unless the shot does no damage and the target is an ally;
 - an aircraft drops it as a target the moment its house stops sensing it;
 - the cursor offers no action against it, and clicking selects nothing.
+
+Threat and weapon tests reject a fully hidden object. An object that is
+fading out or fading back in is a legal target and is drawn through the fade.
+Sensor coverage is the exception that lets the house acquire and shoot a
+still-hidden object without drawing it.
 
 That weapon test turns on two questions, and only one of the four answers lets a shot through. The table crosses them.
 
@@ -185,7 +190,7 @@ A human house's own cloaking objects do not acquire targets by themselves either
 
 An object part way through a fade is drawn through the five bands set out under [the four states](#the-four-states). Its owner never sees it drawn fainter than shadowy: for the player who owns it, both the ripple and the disappearance are drawn shadowy instead. A structure runs its own fifteen-level version: indistinct for the first five levels, darkened to the tenth, and out of sight from the eleventh — four levels before its cloak is complete.
 
-A hidden object is still drawn shadowy, rather than not at all, for the player that owns it, for a house that senses its cell, for a player who has been given the whole map, and — outside a campaign game — between players who are each other's allies. Selection follows the same rule: an object of another house is dropped from the player's selection as it starts to hide unless the player senses its cell.
+A hidden object is still drawn shadowy, rather than not at all, for the player that owns it, for a house under that player's control, for a faction that player treats as allied, and for a player given the whole map. Anyone else sees the fade as a unit enters or leaves cloaking cover, or as it uncloaks to fire, and sees nothing once the cloak is complete. A structure uses the same rule: the fade is drawn, and its body is left out of the cached tile surface only after the cloak finishes. Sensing a cell does not draw a fully hidden object. An object of another house is dropped from the player's selection once it is fully hidden. The cell under the cursor does not hand back a hidden occupier.
 
 [`Invisible=yes`](/keys/invisible/) sits outside all of this. It hides the object from every machine but its owner's whatever its cloak state, and [`InvisibleInGame=yes`](/keys/invisibleingame/) hides a structure from its owner as well.
 
@@ -196,7 +201,7 @@ The local player's radar asks these questions in order and takes the first answe
 1. `Invisible=yes` — never plotted, for any house.
 2. [`RadarVisible=yes`](/keys/radarvisible/) — always plotted.
 3. An object of a house under the local player's control — plotted once the player has discovered it.
-4. Anything else — plotted while it is not fogged, not hidden, not more than 20 leptons below ground level, not carrying the `RADAR_INVISIBLE` [veteran ability](/systems/veterancy/#abilities), and not under shroud.
+4. Anything else — plotted while it is not fogged, not stealthed from the local player, not more than 20 leptons below ground level, not carrying the `RADAR_INVISIBLE` [veteran ability](/systems/veterancy/#abilities), and not under shroud.
 5. Otherwise — plotted only while the player senses its cell.
 
 An object of a house the player is not allied to that reaches the last step counts as a detection rather than a sighting. A player who has been given the whole map senses every cell and never counts a sighting as a detection; [observers and coach mode](/systems/observers/) owns who that is. A radar event is raised at its cell, and EVA speaks the hard-coded `00-I172` line for a hidden object or `00-I174` for one more than 20 leptons below ground. An object traveling through a tunnel raises no announcement, and a detection close to an enemy-sensed event already on the radar is dropped rather than repeated.

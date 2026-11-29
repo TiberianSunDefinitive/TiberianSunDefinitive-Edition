@@ -77,6 +77,8 @@ class AnimClass : public ObjectClass, public StageClass
 		void Attach_To(ObjectClass *obj);
 		void Make_Invisible(void) {IsInvisible = true;};
 		void Make_Visible(void) {IsInvisible = false;};
+		bool Is_Invisible(void) const {return(IsInvisible);};
+		bool Is_Disabled(void) const {return(IsDisabled);};
 		static void Do_Atom_Damage(HousesType ownerhouse, Cell const & cell);
 
 		virtual RTTIType Fetch_RTTI(void) const override;

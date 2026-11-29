@@ -47,7 +47,8 @@
 #include "builtype.h"
 #include "cell.h"
 #include "data.h"
-#include "hashtable.h"
+#include "savestamps.h"
+#include "zoneids.h"
 #include "isotype.h"
 #include "mixfile.h"
 #include "overtype.h"
@@ -412,25 +413,20 @@ HRESULT MouseClass::Load(IStream * stream)
 		*/
 		Free_Cells();
 
-		delete CellSubzones;
+		delete [] CellSubzones;
 		CellSubzones = NULL;
-		delete CellZones;
+		delete [] CellZones;
 		CellZones = NULL;
-		delete ZoneAdjacency;
-		ZoneAdjacency = NULL;
+		ZoneAdjacency.clear();
 
 		for (i = 0; i < SUBZONE_COUNT; i++) {
 			SubzoneTracking[i].Clear();
+			SubzoneConnectionStaging[i].Clear();
 		}
 
 		for (i = 0; i < MZONE_COUNT; i++) {
-			delete Zones[i];
+			delete [] Zones[i];
 			Zones[i] = NULL;
-		}
-
-		for (i = 0; i < SUBZONE_COUNT; i++) {
-			delete SubzoneConnectionHashTable[i];
-			SubzoneConnectionHashTable[i] = NULL;
 		}
 
 		Array.Clear();
@@ -459,35 +455,70 @@ HRESULT MouseClass::Load(IStream * stream)
 		Set_Map_Dimensions(PlayRect, 1, 0, false);
 
 		if (CellSubzones) {
-			delete CellSubzones;
+			delete [] CellSubzones;
 			CellSubzones = NULL;
 		}
 		if (CellZones) {
-			delete CellZones;
+			delete [] CellZones;
 			CellZones = NULL;
 		}
 
 		CellSubzones = new CellSubzoneStruct[CellZoneCount];
 		CellZones = new CellZoneStruct[CellZoneCount];
-		ZoneAdjacency = new ZONE_PAIR_HASH_SET(20, 256, SubzoneHash);
 
 		for (i = 0; i < SUBZONE_COUNT; i++) {
 			int v = (1 << (i + 1));
 			SubzoneTracking[i].Clear();
 			SubzoneTracking[i].Set_Growth_Step((4 * PlayRect.Width * PlayRect.Height) / (v * v));
-			SubzoneConnectionHashTable[i] = new SUBZONE_CONNECTION_HASH_SET(20, 256, SubzoneHash);
 		}
 
-		result = stream->Read(CellZones, sizeof(*CellZones) * CellZoneCount, NULL);
-		if (FAILED(result)) {
-			return(result);
+		/*
+		 * These blocks are read raw, so a file whose records are a different size would drag
+		 * the rest of the stream out of step. A short read reports S_FALSE, not a failure.
+		 * A save older than SaveStamps::Wide_Zones holds 16-bit zone ids, which are widened
+		 * as they are read.
+		 */
+		bool const wide = savestream.Version() >= SaveStamps::Wide_Zones;
+		ULONG readcount = 0;
+
+		if (wide) {
+			result = stream->Read(CellZones, sizeof(*CellZones) * CellZoneCount, &readcount);
+			if (FAILED(result)) {
+				return(result);
+			}
+			if (readcount != sizeof(*CellZones) * CellZoneCount) {
+				return(E_FAIL);
+			}
+		} else {
+			ZoneIds::NarrowCellRecord * narrow = new ZoneIds::NarrowCellRecord[CellZoneCount];
+			result = stream->Read(narrow, sizeof(*narrow) * CellZoneCount, &readcount);
+			if (FAILED(result) || readcount != sizeof(*narrow) * CellZoneCount) {
+				delete [] narrow;
+				return(FAILED(result) ? result : E_FAIL);
+			}
+			ZoneIds::Widen_Cell_Records(narrow, CellZones, CellZoneCount);
+			delete [] narrow;
 		}
 
 		for (i = 0; i < MZONE_COUNT; i++) {
-			Zones[i] = new unsigned short[ZoneCount];
-			result = stream->Read(Zones[i], sizeof(unsigned short) * ZoneCount, NULL);
-			if (FAILED(result)) {
-				return(result);
+			Zones[i] = new int[ZoneCount];
+			if (wide) {
+				result = stream->Read(Zones[i], sizeof(*Zones[i]) * ZoneCount, &readcount);
+				if (FAILED(result)) {
+					return(result);
+				}
+				if (readcount != sizeof(*Zones[i]) * ZoneCount) {
+					return(E_FAIL);
+				}
+			} else {
+				unsigned short * narrow = new unsigned short[ZoneCount];
+				result = stream->Read(narrow, sizeof(*narrow) * ZoneCount, &readcount);
+				if (FAILED(result) || readcount != sizeof(*narrow) * ZoneCount) {
+					delete [] narrow;
+					return(FAILED(result) ? result : E_FAIL);
+				}
+				ZoneIds::Widen_Layer(narrow, Zones[i], ZoneCount);
+				delete [] narrow;
 			}
 		}
 
@@ -564,7 +595,7 @@ HRESULT MouseClass::Save(IStream * stream)
 		}
 
 		for (i = 0; i < MZONE_COUNT; i++) {
-			result = stream->Write(Zones[i], sizeof(unsigned short) * ZoneCount, NULL);
+			result = stream->Write(Zones[i], sizeof(*Zones[i]) * ZoneCount, NULL);
 			if (FAILED(result)) {
 				return(result);
 			}
@@ -737,3 +768,38 @@ MouseClass::MouseStruct MouseClass::MouseControl[MOUSE_COUNT] = {
 
 	{387,	10,		4,		-1,		HSCNR,	HSCNR},	/// MOUSE_PATROL_WAYPOINT
 };
+
+
+/// <summary>
+/// Identifies the pointer that a frame of MOUSE.SHP draws.
+/// A frame used by both a full-size and a small pointer is reported as the full-size one.
+/// </summary>
+/// <param name="frame">The shape frame to look up.</param>
+/// <param name="type">Set to the pointer the frame belongs to.</param>
+/// <param name="phase">Set to the frame's step within that pointer's animation.</param>
+/// <param name="count">Set to the number of steps in that animation.</param>
+/// <returns>bool; Does the frame belong to any pointer?</returns>
+bool MouseClass::Describe_Frame(int frame, MouseType & type, int & phase, int & count)
+{
+	for (int index = 0; index < MOUSE_COUNT; index++) {
+		MouseStruct const & control = MouseControl[index];
+		if (frame >= control.StartFrame && frame < control.StartFrame + control.FrameCount) {
+			type = (MouseType)index;
+			phase = frame - control.StartFrame;
+			count = control.FrameCount;
+			return(true);
+		}
+	}
+
+	for (int index = 0; index < MOUSE_COUNT; index++) {
+		MouseStruct const & control = MouseControl[index];
+		if (control.SmallFrame >= 0 && frame >= control.SmallFrame && frame < control.SmallFrame + control.FrameCount) {
+			type = (MouseType)index;
+			phase = frame - control.SmallFrame;
+			count = control.FrameCount;
+			return(true);
+		}
+	}
+
+	return(false);
+}

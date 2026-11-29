@@ -26,6 +26,7 @@
 #include "map.h"
 #include "rules.h"
 #include "savestream.h"
+#include "shaderfx.h"
 #include "scenario.h"
 #include "sun.h"
 #include "tactical.h"
@@ -283,6 +284,7 @@ void TunnelLocomotionClass::Process_Turning(void)
 			State = STATE_DIGGING_IN;
 			Sound_Effect(Rule->DigSound, LinkedTo->PositionCoord);
 			new AnimClass(Rule->Dig, LinkedTo->PositionCoord);
+			ShaderFX::Dig_Event(LinkedTo->PositionCoord, 0, LinkedTo);
 			IsUnderground = false;
 		}
 	}
@@ -300,6 +302,7 @@ void TunnelLocomotionClass::Process_Digging_In(void)
 		State = STATE_DESCENDING;
 		Sound_Effect(Rule->DigSound, LinkedTo->PositionCoord);
 		new AnimClass(Rule->Dig, LinkedTo->PositionCoord);
+		ShaderFX::Dig_Event(LinkedTo->PositionCoord, 0, LinkedTo);
 		LinkedTo->Detach_All(false);
 	}
 }
@@ -422,6 +425,7 @@ void TunnelLocomotionClass::Process_Ascending(void)
 		if (height <= -50 && LinkedTo->HeightAGL > -50) {
 			Sound_Effect(Rule->DigSound, LinkedTo->PositionCoord);
 			new AnimClass(Rule->Dig, LinkedTo->PositionCoord);
+			ShaderFX::Dig_Event(LinkedTo->PositionCoord, 1, LinkedTo);
 		}
 	} else {
 		LinkedTo->Look();

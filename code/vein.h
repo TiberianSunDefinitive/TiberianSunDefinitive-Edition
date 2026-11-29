@@ -64,6 +64,7 @@ class VeinholeMonsterClass : public ObjectClass
 		static bool Load_All(IStream * stream);
 		static bool Save_All(IStream * stream);
 		void Reduce_Veins_At(CellClass * cellptr);
+		void Play_Monster_Sound(char const * profile) const;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 
@@ -159,8 +160,8 @@ class VeinholeMonsterClass : public ObjectClass
 		bool IsToPuffGas;
 
 		/*
-		 * This is the number of cells this monster has covered with veins, weighed against
-		 * the vein limit in the rules before it is allowed to spread any further.
+		 * This is the number of mature vein cells this monster owns, weighed against the
+		 * vein limit in the rules before it is allowed to spread any further.
 		 */
 		int VeinCount;
 

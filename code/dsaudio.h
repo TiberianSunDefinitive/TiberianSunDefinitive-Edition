@@ -15,7 +15,9 @@
 
 #include "audio.h"
 #include "soundint.h"
+#include "volumeduck.h"
 
+#include <atomic>
 #include <dsound.h>
 
 #define INVALID_SAMPLE_HANDLE -1
@@ -27,7 +29,8 @@ class DSAudio
 		~DSAudio(void);
 
 		int File_Stream_Sample(char const *filename, bool real_time_start = false);
-		int File_Stream_Sample_Vol(char const *filename, int volume, bool real_time_start = false);
+		int File_Stream_Sample_Vol(char const *filename, int volume, bool real_time_start = false, float seek_fraction = 0.0f);
+		int File_Stream_Sample_Fade_In(char const *filename, int target_volume, int fade_ticks, bool real_time_start = false, float seek_fraction = 0.0f);
 		void Sound_Callback(void);
 		void maintenance_callback(void);
 		//void *Load_Sample(char const *filename);
@@ -37,14 +40,18 @@ class DSAudio
 		bool Init( HWND window , int bits_per_sample, bool stereo , int rate /*, int reverse_channels*/);
 		void End(void);
 		void Stop_Sample(int handle);
+		void Stop_Effects(void);
 		bool Sample_Status(int handle);
 		bool Is_Sample_Playing(void const * sample);
 		void Stop_Sample_Playing(void const * sample);
-		int Play_Sample(void const *sample, int priority=0xFF, int volume=0xFF/*, signed short panloc = 0x0*/);
-		int Play_Sample_Handle(void const *sample, int priority, int volume/*, signed short panloc*/, int id);
+		int Play_Sample(void const *sample, int priority=0xFF, int volume=0xFF, int pan=0, int freq_scale_permille=1000);
+		int Play_Sample_Handle(void const *sample, int priority, int volume, int id, int pan=0, int freq_scale_permille=1000);
+		static void Mark_Next_Radio(bool radio);
 		//int Set_Sound_Vol(int volume);
 		//int Set_Score_Vol(int volume);
 		void Fade_Sample(int handle, int ticks);
+		void Fade_In_Sample(int handle, int target_volume, int ticks);
+		bool Is_Handle_Fading_Out(int handle);
 		int Get_Free_Sample_Handle(int priority);
 		//int Get_Digi_Handle(void);
 		//long Sample_Length(void const *sample);
@@ -56,6 +63,12 @@ class DSAudio
 		int Get_Playing_Sample_Handle(void const *sample);
 		void Set_Volume_All(int volume);
 		int Adjust_Volume_All(int percent);
+		void Release_Volume_Duck(void);
+
+		/// Sets the level multipliers of the announcer duck (announceduck.h): the music, the effects
+		/// and the unit voices. EVA and CABAL lines and sounds marked as announcements are never ducked.
+		void Set_Announcer_Duck(float music, float effects, float voice);
+		void Mark_Announcement(int handle);
 		void Set_Handle_Volume(int handle, int volume);
 		void Set_Sample_Volume(void const *sample, int volume);
 		void Adjust_Sample_Handle_Volume(int handle, int percent);
@@ -71,7 +84,9 @@ class DSAudio
 
 			MUTEX_TIMEOUT = 10000, /// 10 seconds
 
-			STREAM_BUFFER_COUNT = 16,
+			// 48 blocks of ~32 KB. The read-ahead is half of this, which is about 4.5 seconds of
+			// 44.1 kHz 16-bit stereo PCM (WAV scores are ~8x larger per second than the old AUD ones).
+			STREAM_BUFFER_COUNT = 48,
 
 			TIMER_WORST_RESOLUTION = 25, /// 25-millisecond target resolution
 			TIMER_TARGET_RESOLUTION = 10, /// 10-millisecond target resolution
@@ -88,7 +103,7 @@ class DSAudio
 		bool Lock_Global_Mutex(void);
 		void Unlock_Global_Mutex(void);
 
-		static void CALLBACK Sound_Timer_Callback(UINT, UINT, DWORD, DWORD, DWORD);
+		static void CALLBACK Sound_Timer_Callback(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR);
 		int Stream_Sample_Vol(void *buffer, int size, bool (*callback)(short, short int *, void **, int *), int volume, int handle);
 		void File_Stream_Preload(int handle);
 		static bool File_Callback(short int id, short int *odd, void **buffer, int *size);
@@ -132,6 +147,13 @@ class DSAudio
 		 * This is the master sound volume (0 - 255) that every sample's volume is scaled by.
 		 */
 		unsigned int SoundVolume;
+
+		VolumeDuck Duck;
+
+		std::atomic<float> DuckMusic{1.0f};
+		std::atomic<float> DuckEffects{1.0f};
+		std::atomic<float> DuckVoice{1.0f};
+		float Master_Of(SampleTrackerType const & st) const;
 
 		/*
 		 * These are the sample playback slots, one for each simultaneously playable sound.
@@ -254,3 +276,8 @@ inline bool Audio_Available(void)
 }
 
 int Convert_HMI_To_Direct_Sound_Volume(int volume);
+
+// Keeps streamed sound (the music above all) fed from the files. The main loop calls it every
+// frame; a helper thread calls it whenever the main thread has been busy a while, so a long
+// step in a menu or a load does not starve the stream.
+void Audio_Service_Streams(void);

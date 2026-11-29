@@ -58,15 +58,18 @@ class SpawnerConfigClass
 			int Color = -1;
 			int Country = -1;
 			int Handicap = -1;
+			int Personality = -1;		// AIPersonalityIndex, or -1 for the session setting.
 			bool IsSpectator = false;
 			int StartingPosition = -1;
 			std::array<int, SLOT_COUNT> Alliances = {-1, -1, -1, -1, -1, -1, -1, -1};
 			std::string Address = "0.0.0.0";
 			int Port = 0;
+			unsigned TunnelId3 = 0;		// The seat's ID through a version 3 tunnel.
 		};
 
 		void Read_INI(INIClass const & ini);
 		LaunchType Launch_Type(void) const;
+		int Seed_Or(int fallback) const;
 		int Session_Identity_CRC(void) const;
 
 		// The rules' tables are handed in, so a reading can be judged without the game running.
@@ -102,9 +105,20 @@ class SpawnerConfigClass
 		int UnitCount = 0;
 		int AIPlayers = 0;
 		int AIDifficulty = 1;
+		int AIStyle = 0;			// AIPersonalityIndex for computers that name none of their own.
+		std::string Ruleset = "Definitive";		// Rulesets::ID of the balance to play on.
+		std::string GameMode = "Battle";	// MODES.INI section or display name of the mode.
+		int TimeLimit = -1;			// Match time limit in minutes, 0 for none, -1 for the mode's own.
+		int HordeSetup = -1;		// Horde Defence: difficulty, levels and co-op or Versus (HordeWave::Setup_Pack), -1 for the mode's own.
 		bool AlliesAllowed = false;
 		bool HarvesterTruce = false;
 		bool FogOfWar = false;
+		bool Shroud = true;
+		bool Weather = true;
+		int IonStorms = -1;			// IonStorms= Yes or No; without the key the map's [SpecialFlags] IonStorms.
+		bool SupportPowers = true;
+		bool MultipleQueues = true;
+		bool FriendlyFire = true;	// FriendlyFire=no turns away damage between a house and its allies and itself.
 		bool MCVRedeploy = true;
 		int Seed = 0;
 		int TechLevel = 10;
@@ -118,6 +132,8 @@ class SpawnerConfigClass
 		int ListenPort = 1234;
 		std::string TunnelAddress = "0.0.0.0";
 		int TunnelPort = 0;
+		int TunnelVersion = 2;		// 2 or 3: which CnCNet tunnel protocol carries the match.
+		unsigned TunnelId3 = 0;		// This machine's ID through a version 3 tunnel.
 
 		// How long this machine waits on another, in game ticks. A value outside the bounds is
 		// brought within them.

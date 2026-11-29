@@ -12,6 +12,9 @@
 #include <cstddef>
 #include <cstdint>
 
+// Entries in HicolorTable: one per 16 bit word a codebook can hold.
+constexpr int HICOLOR_TABLE_ENTRIES = 65536;
+
 bool Hicolor_Init_Table(int cmode);
 void Hicolor_Clear_Table(void);
 void Hicolor_Translate(void *buffer, int size);

@@ -205,6 +205,25 @@ fixed_controls:
     availability: *all
     sites:
       - { file: code/display.cpp, function: DisplayClass::Mouse_Left_Release, expression: KN_LSHIFT }
+  - id: fixed:shift-queue-five
+    title: Queue five production orders
+    description: Multiplies a left-click production order by five while Shift is held on a vehicle, infantry or aircraft cameo.
+    audience: player
+    bindings: [Shift]
+    context: Sidebar cameo click
+    availability: *all
+    sites:
+      - { file: code/sidebar.cpp, function: Issue_Produce_Orders, expression: KN_LSHIFT }
+  - id: fixed:shift-cancel-queue
+    title: Cancel a production queue
+    description: Dumps every outstanding copy of a sidebar type while Shift is held on a right-click.
+    audience: player
+    bindings: [Shift]
+    context: Sidebar cameo click
+    availability: *all
+    sites:
+      - { file: code/sidebar.cpp, function: Abandon_Copies, expression: KN_LSHIFT }
+      - { file: code/sidebar.cpp, function: SidebarClass::StripClass::SelectClass::Item_Action, expression: KN_LSHIFT }
   - id: fixed:dropship-accept
     title: Accept dropship loadout
     description: Accepts the current dropship loadout and closes the pre-mission screen.
@@ -280,6 +299,46 @@ fixed_controls:
     availability: *all
     sites:
       - { file: code/wdtsel.cpp, function: Selection::Check_For_Breakout, expression: VK_ESCAPE }
+
+  - id: fixed:sidebar-tabs
+    title: Sidebar tabs
+    description: Switches the sidebar to the structures, defenses, infantry or vehicles tab.
+    audience: player
+    bindings: [Q, W, E, R]
+    context: In-game
+    availability: *all
+    sites:
+      - { file: code/mainloop.cpp, function: Handle_Keyboard, expression: KN_Q }
+      - { file: code/mainloop.cpp, function: Handle_Keyboard, expression: KN_W }
+      - { file: code/mainloop.cpp, function: Handle_Keyboard, expression: KN_E }
+      - { file: code/mainloop.cpp, function: Handle_Keyboard, expression: KN_R }
+  - id: fixed:waypoint-mode
+    title: Waypoint mode
+    description: Switches waypoint mode on or off.
+    audience: player
+    bindings: [Z]
+    context: In-game
+    availability: *all
+    sites:
+      - { file: code/mainloop.cpp, function: Handle_Keyboard, expression: KN_Z }
+  - id: fixed:visual-mode
+    title: Visual mode
+    description: Switches between the classic and modern visual modes.
+    audience: player
+    bindings: [F11]
+    context: In-game
+    availability: *all
+    sites:
+      - { file: code/mainloop.cpp, function: Handle_Keyboard, expression: KN_F11 }
+  - id: fixed:shroud-debug-overlay
+    title: Shroud debug overlay
+    description: Switches the shroud diagnostic overlay on or off and redraws the tactical view.
+    audience: developer
+    bindings: [Ctrl+Alt+S]
+    context: In-game
+    availability: *all
+    sites:
+      - { file: code/mainloop.cpp, function: Handle_Keyboard, expression: KN_S }
 
 fixed_exclusions:
   - site: { file: code/debug.cpp, function: Debug_Key, expression: KN_BUTTON, guard: _DEBUG }
@@ -417,8 +476,6 @@ fixed_exclusions:
     reason: Continuous tactical-map pointer state, not discrete command dispatch.
   - sites:
       - { file: code/sidebar.cpp, function: SidebarClass::AI, expression: KN_BUTTON }
-      - { file: code/sidebar.cpp, function: SidebarClass::StripClass::AI, expression: KN_BUTTON }
-      - { file: code/sidebar.cpp, function: SidebarClass::StripClass::AI, expression: KN_UNK }
     reason: Encoded sidebar gadget IDs and input flags, not physical bindings.
   - site: { file: code/tab.cpp, function: TabClass::AI, expression: KN_LMOUSE }
     reason: Tactical-tab hit-testing handled as pointer input.
@@ -428,6 +485,356 @@ fixed_exclusions:
     reason: World Domination Tour territory-screen polling and hit-testing.
   - site: { file: code/winstub.cpp, function: Create_Main_Window, expression: VK_M }
     reason: Registers a Windows hotkey that has no WM_HOTKEY handler in the current source tree.
+
+  - site: { file: code/beacon.cpp, function: Beacon_Keyboard, expression: KN_NONE }
+    reason: Input sentinel meaning no key was pressed, not a control.
+  - sites:
+      - { file: code/beacon.cpp, function: Beacon_Keyboard, expression: KN_RLSE_BIT+KN_LMOUSE }
+      - { file: code/beacon.cpp, function: Beacon_Keyboard, expression: KN_RLSE_BIT+KN_RMOUSE }
+      - { file: code/beacon.cpp, function: Beacon_Keyboard, expression: KN_DELETE }
+      - { file: code/beacon.cpp, function: Beacon_Keyboard, expression: KN_ESC }
+      - { file: code/beacon.cpp, function: Beacon_Keyboard, expression: KN_RETURN }
+    reason: Keys and mouse buttons read while beacon placement is active; they belong to that mode, not to a standalone binding.
+  - site: { file: code/beacon.cpp, function: Beacon_Keyboard, expression: KN_RLSE_BIT }
+    reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
+  - site: { file: code/buildplan.cpp, function: Ctrl_Down, expression: KN_LCTRL+KN_RCTRL }
+    reason: Modifier or pointer-button state read during a drag or release; not a separate binding.
+  - site: { file: code/buildplan.cpp, function: Shape_Now, expression: KN_LMOUSE }
+    reason: Modifier or pointer-button state read during a drag or release; not a separate binding.
+  - site: { file: code/buildplan.cpp, function: BuildPlan::Cancel_Drag, expression: KN_LMOUSE }
+    reason: Modifier or pointer-button state read during a drag or release; not a separate binding.
+  - site: { file: code/display.cpp, function: DisplayClass::Mouse_Left_Release, expression: KN_LSHIFT+KN_RSHIFT }
+    reason: Modifier or pointer-button state read during a drag or release; not a separate binding.
+  - site: { file: code/dropmode.cpp, function: Drop_LZ_Keyboard, expression: KN_NONE }
+    reason: Input sentinel meaning no key was pressed, not a control.
+  - site: { file: code/dropmode.cpp, function: Drop_LZ_Keyboard, expression: KN_RLSE_BIT }
+    reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
+  - site: { file: code/dropmode.cpp, function: Drop_LZ_Keyboard, expression: KN_ESC }
+    reason: Escape cancelling drop-zone placement while that mode is active; it belongs to the mode.
+  - site: { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_NONE }
+    reason: Input sentinel meaning no key was pressed, not a control.
+  - sites:
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_RLSE_BIT }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_CTRL_BIT+KN_ALT_BIT }
+    reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
+  - sites:
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_LMOUSE }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_RMOUSE }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_ESC }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_LEFT }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_RIGHT }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_UP }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_DOWN }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_RETURN }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_SPACE }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_TAB }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_DELETE }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_BACKSPACE }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_H }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_A }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_R }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_C }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_G }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_1 }
+      - { file: code/hud.cpp, function: Bay_Keyboard, expression: KN_9 }
+    reason: Keys read while the dropship bay panel has focus; they belong to that panel.
+  - sites:
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_ESC }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_LMOUSE }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_RMOUSE }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_0 }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_1 }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_9 }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_0+KN_1 }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_RLSE_BIT+KN_LMOUSE }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_RLSE_BIT+KN_RMOUSE }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_PGDN }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_PGUP }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_RETURN }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_BACKSPACE }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_TAB }
+    reason: Keys and mouse buttons read by the heads-up display while one of its panels or the chat entry is active; they belong to that panel.
+  - sites:
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_RLSE_BIT }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_SHIFT_BIT+KN_CTRL_BIT+KN_ALT_BIT }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_CTRL_BIT+KN_ALT_BIT }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_BUTTON }
+      - { file: code/hud.cpp, function: Hud_Input, expression: KN_RLSE_BIT+KN_SHIFT_BIT+KN_CTRL_BIT+KN_ALT_BIT }
+    reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
+  - site: { file: code/hud.cpp, function: Hud_Input, expression: KN_NONE }
+    reason: Input sentinel meaning no key was pressed, not a control.
+  - site: { file: code/hud.cpp, function: Hud_Transmission_Run, expression: KN_NONE }
+    reason: Input sentinel meaning no key was pressed, not a control.
+  - site: { file: code/hud.cpp, function: Hud_Transmission_Run, expression: KN_RLSE_BIT }
+    reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
+  - sites:
+      - { file: code/hud.cpp, function: Hud_Transmission_Run, expression: KN_ESC }
+      - { file: code/hud.cpp, function: Hud_Transmission_Run, expression: KN_RETURN }
+      - { file: code/hud.cpp, function: Hud_Transmission_Run, expression: KN_R }
+      - { file: code/hud.cpp, function: Hud_Transmission_Run, expression: KN_LMOUSE }
+    reason: Keys read while a transmission window is open; they belong to that window.
+  - site: { file: code/init.cpp, function: Init_Commands, expression: KN_NONE }
+    reason: Input sentinel meaning no key was pressed, not a control.
+  - site: { file: code/mainloop.cpp, function: Main_Loop, expression: KN_ESC }
+    reason: Escape ends an unattended benchmark run; it is not a player control.
+  - sites:
+      - { file: code/modemaps.cpp, function: Cancel_Requested, expression: KN_ESC }
+      - { file: code/modemaps.cpp, function: Cancel_Requested, expression: VK_ESCAPE }
+    reason: Escape cancels the map conversion run while it is in progress; it is not a gameplay control.
+  - site: { file: code/modemaps.cpp, function: ModeMaps::Build_Missing, expression: VK_ESCAPE }
+    reason: Escape cancels the map conversion run while it is in progress; it is not a gameplay control.
+  - site: { file: code/ordermode.cpp, function: Order_Mode_Keyboard, expression: KN_NONE }
+    reason: Input sentinel meaning no key was pressed, not a control.
+  - site: { file: code/ordermode.cpp, function: Order_Mode_Keyboard, expression: KN_RLSE_BIT }
+    reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
+  - site: { file: code/ordermode.cpp, function: Order_Mode_Keyboard, expression: KN_ESC }
+    reason: Escape leaving an order mode while that mode is active; it belongs to the mode.
+  - site: { file: code/paveplan.cpp, function: PavePlan::Is_Dragging, expression: KN_LMOUSE }
+    reason: Modifier or pointer-button state read during a drag or release; not a separate binding.
+  - sites:
+      - { file: code/shellachieve.cpp, function: AchievementsScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellachieve.cpp, function: AchievementsScreenClass::Key, expression: VK_BACK }
+      - { file: code/shellachieve.cpp, function: AchievementsScreenClass::Key, expression: VK_LEFT }
+      - { file: code/shellachieve.cpp, function: AchievementsScreenClass::Key, expression: VK_RIGHT }
+      - { file: code/shellachieve.cpp, function: AchievementsScreenClass::Key, expression: VK_TAB }
+      - { file: code/shellachieve.cpp, function: AchievementsScreenClass::Key, expression: VK_UP }
+      - { file: code/shellachieve.cpp, function: AchievementsScreenClass::Key, expression: VK_DOWN }
+      - { file: code/shellachieve.cpp, function: AchievementsScreenClass::Key, expression: VK_PRIOR }
+      - { file: code/shellachieve.cpp, function: AchievementsScreenClass::Key, expression: VK_NEXT }
+      - { file: code/shellachieve.cpp, function: AchievementsScreenClass::Key, expression: VK_HOME }
+      - { file: code/shellachieve.cpp, function: AchievementsScreenClass::Key, expression: VK_END }
+      - { file: code/shellachieve.cpp, function: AchievementsScreenClass::Key, expression: VK_OEM_MINUS }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shellcncnet.cpp, function: CnCNetScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellcncnet.cpp, function: CnCNetScreenClass::Key, expression: VK_TAB }
+      - { file: code/shellcncnet.cpp, function: CnCNetScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shellcncnet.cpp, function: CnCNetScreenClass::Key, expression: VK_BACK }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_BACK }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_SPACE }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_LEFT }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_RIGHT }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_TAB }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_UP }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_DOWN }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_PRIOR }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_NEXT }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_HOME }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_END }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_ADD }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_OEM_PLUS }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_SUBTRACT }
+      - { file: code/shellcredits.cpp, function: CreditsScreenClass::Key, expression: VK_OEM_MINUS }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shelldebrief.cpp, function: DebriefScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shelldebrief.cpp, function: DebriefScreenClass::Key, expression: VK_SPACE }
+      - { file: code/shelldebrief.cpp, function: DebriefScreenClass::Key, expression: VK_ESCAPE }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shelldesync.cpp, function: DesyncScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shelldesync.cpp, function: DesyncScreenClass::Key, expression: VK_BACK }
+      - { file: code/shelldesync.cpp, function: DesyncScreenClass::Key, expression: VK_ESCAPE }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shelldialogs.cpp, function: PromptClass::Key, expression: VK_RETURN }
+      - { file: code/shelldialogs.cpp, function: PromptClass::Key, expression: VK_ESCAPE }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shelldialogs.cpp, function: GameMenuClass::Key, expression: VK_ESCAPE }
+      - { file: code/shelldialogs.cpp, function: GameMenuClass::Key, expression: VK_RETURN }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shelldialogs.cpp, function: LoadOptionsClass::Native_Dialog, expression: VK_ESCAPE }
+      - { file: code/shelldialogs.cpp, function: LoadOptionsClass::Native_Dialog, expression: VK_RETURN }
+      - { file: code/shelldialogs.cpp, function: LoadOptionsClass::Native_Dialog, expression: VK_UP }
+      - { file: code/shelldialogs.cpp, function: LoadOptionsClass::Native_Dialog, expression: VK_DOWN }
+      - { file: code/shelldialogs.cpp, function: LoadOptionsClass::Native_Dialog, expression: VK_DELETE }
+      - { file: code/shelldialogs.cpp, function: LoadOptionsClass::Native_Dialog, expression: VK_BACK }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shelldialogs.cpp, function: VersionDialogClass::Key, expression: VK_ESCAPE }
+      - { file: code/shelldialogs.cpp, function: VersionDialogClass::Key, expression: VK_RETURN }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shellduel.cpp, function: DuelScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellduel.cpp, function: DuelScreenClass::Key, expression: VK_DOWN }
+      - { file: code/shellduel.cpp, function: DuelScreenClass::Key, expression: VK_UP }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shellduel.cpp, function: DuelScreenClass::Tick, expression: VK_UP }
+      - { file: code/shellduel.cpp, function: DuelScreenClass::Tick, expression: VK_DOWN }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_CONTROL }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_LSHIFT }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_MENU }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_RSHIFT }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_SHIFT }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_LCONTROL }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_LMENU }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_LWIN }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_RCONTROL }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_RMENU }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_RWIN }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_DELETE }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_BACK }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_UP }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_DOWN }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_LEFT }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_RIGHT }
+    reason: Key capture and navigation inside the hotkey editing screen; the captured keys are the user's choice, not fixed controls.
+  - sites:
+      - { file: code/shellload.cpp, function: LoadScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shellload.cpp, function: LoadScreenClass::Key, expression: VK_SPACE }
+      - { file: code/shellload.cpp, function: LoadScreenClass::Key, expression: VK_ESCAPE }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - site: { file: code/shellload.cpp, function: LoadScreenClass::Click, expression: VK_RBUTTON }
+    reason: Pointer-button state read by a shell screen; not a keyboard binding.
+  - sites:
+      - { file: code/shelllobby.cpp, function: LobbyScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shelllobby.cpp, function: LobbyScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shelllobby.cpp, function: LobbyScreenClass::Key, expression: VK_BACK }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shellmapsel.cpp, function: MapSelectScreenClass::Key, expression: VK_LEFT }
+      - { file: code/shellmapsel.cpp, function: MapSelectScreenClass::Key, expression: VK_UP }
+      - { file: code/shellmapsel.cpp, function: MapSelectScreenClass::Key, expression: VK_RIGHT }
+      - { file: code/shellmapsel.cpp, function: MapSelectScreenClass::Key, expression: VK_DOWN }
+      - { file: code/shellmapsel.cpp, function: MapSelectScreenClass::Key, expression: VK_TAB }
+      - { file: code/shellmapsel.cpp, function: MapSelectScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellmapsel.cpp, function: MapSelectScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shellmapsel.cpp, function: MapSelectScreenClass::Key, expression: VK_SPACE }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_LEFT }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_UP }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_RIGHT }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_DOWN }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_TAB }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_SPACE }
+      - { file: code/shellmapsel.cpp, function: WdtScreenClass::Key, expression: VK_HOME }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - site: { file: code/shellmenu.cpp, function: ShellMenuClass::Handle_Input, expression: KN_NONE }
+    reason: Input sentinel meaning no key was pressed, not a control.
+  - site: { file: code/shellmenu.cpp, function: ShellMenuClass::Handle_Input, expression: KN_RLSE_BIT }
+    reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
+  - sites:
+      - { file: code/shellmenu.cpp, function: ShellMenuClass::Handle_Input, expression: VK_RBUTTON }
+      - { file: code/shellmenu.cpp, function: ShellMenuClass::Handle_Input, expression: VK_LBUTTON }
+    reason: Pointer-button state read by a shell screen; not a keyboard binding.
+  - sites:
+      - { file: code/shellmenu.cpp, function: ShellMenuClass::Handle_Input, expression: VK_UP }
+      - { file: code/shellmenu.cpp, function: ShellMenuClass::Handle_Input, expression: VK_DOWN }
+      - { file: code/shellmenu.cpp, function: ShellMenuClass::Handle_Input, expression: VK_RETURN }
+      - { file: code/shellmenu.cpp, function: ShellMenuClass::Handle_Input, expression: VK_ESCAPE }
+      - { file: code/shellmenu.cpp, function: ShellMenuClass::Handle_Input, expression: VK_RIGHT }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shellmissions.cpp, function: MissionsScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellmissions.cpp, function: MissionsScreenClass::Key, expression: VK_BACK }
+      - { file: code/shellmissions.cpp, function: MissionsScreenClass::Key, expression: VK_UP }
+      - { file: code/shellmissions.cpp, function: MissionsScreenClass::Key, expression: VK_DOWN }
+      - { file: code/shellmissions.cpp, function: MissionsScreenClass::Key, expression: VK_HOME }
+      - { file: code/shellmissions.cpp, function: MissionsScreenClass::Key, expression: VK_END }
+      - { file: code/shellmissions.cpp, function: MissionsScreenClass::Key, expression: VK_LEFT }
+      - { file: code/shellmissions.cpp, function: MissionsScreenClass::Key, expression: VK_RIGHT }
+      - { file: code/shellmissions.cpp, function: MissionsScreenClass::Key, expression: VK_RETURN }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shellprofile.cpp, function: <file-scope>, expression: VK_ESCAPE }
+      - { file: code/shellprofile.cpp, function: <file-scope>, expression: VK_RETURN }
+      - { file: code/shellprofile.cpp, function: <file-scope>, expression: VK_UP }
+      - { file: code/shellprofile.cpp, function: <file-scope>, expression: VK_DOWN }
+      - { file: code/shellprofile.cpp, function: <file-scope>, expression: VK_BACK }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - site: { file: code/shellreconnect.cpp, function: ReconnectScreenClass::Click, expression: VK_LBUTTON }
+    reason: Pointer-button state read by a shell screen; not a keyboard binding.
+  - sites:
+      - { file: code/shellreconnect.cpp, function: ReconnectScreenClass::Key, expression: VK_DOWN }
+      - { file: code/shellreconnect.cpp, function: ReconnectScreenClass::Key, expression: VK_TAB }
+      - { file: code/shellreconnect.cpp, function: ReconnectScreenClass::Key, expression: VK_UP }
+      - { file: code/shellreconnect.cpp, function: ReconnectScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellreconnect.cpp, function: ReconnectScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shellreconnect.cpp, function: ReconnectScreenClass::Key, expression: VK_SPACE }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shellscore.cpp, function: ScoreScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shellscore.cpp, function: ScoreScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellscore.cpp, function: ScoreScreenClass::Key, expression: VK_SPACE }
+      - { file: code/shellscore.cpp, function: ScoreScreenClass::Key, expression: VK_TAB }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shellscreen.cpp, function: ShellScreenClass::Step, expression: VK_LBUTTON }
+      - { file: code/shellscreen.cpp, function: ShellScreenClass::Step, expression: VK_RBUTTON }
+    reason: Pointer-button state read by a shell screen; not a keyboard binding.
+  - site: { file: code/shellscreen.cpp, function: ShellScreenClass::Step, expression: KN_NONE }
+    reason: Input sentinel meaning no key was pressed, not a control.
+  - site: { file: code/shellscreen.cpp, function: ShellScreenClass::Step, expression: KN_RLSE_BIT }
+    reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
+  - sites:
+      - { file: code/shellscreen.cpp, function: ShellScreenClass::Repeats, expression: VK_DOWN }
+      - { file: code/shellscreen.cpp, function: ShellScreenClass::Repeats, expression: VK_LEFT }
+      - { file: code/shellscreen.cpp, function: ShellScreenClass::Repeats, expression: VK_RIGHT }
+      - { file: code/shellscreen.cpp, function: ShellScreenClass::Repeats, expression: VK_UP }
+      - { file: code/shellscreen.cpp, function: ShellScreenClass::Repeats, expression: VK_BACK }
+      - { file: code/shellscreen.cpp, function: ShellScreenClass::Repeats, expression: VK_DELETE }
+      - { file: code/shellscreen.cpp, function: ShellScreenClass::Repeats, expression: VK_OEM_1 }
+      - { file: code/shellscreen.cpp, function: ShellScreenClass::Repeats, expression: VK_OEM_8 }
+      - { file: code/shellscreen.cpp, function: ShellScreenClass::Repeats, expression: VK_SPACE }
+    reason: Selects which keys auto-repeat in shell text and list controls; not a binding.
+  - sites:
+      - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Key, expression: VK_BACK }
+      - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Key, expression: VK_UP }
+      - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Key, expression: VK_DOWN }
+      - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Key, expression: VK_PRIOR }
+      - { file: code/shellsetup.cpp, function: SkirmishScreenClass::Key, expression: VK_NEXT }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_NEXT }
+      - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_PRIOR }
+      - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_BACK }
+      - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_UP }
+      - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_DOWN }
+      - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_TAB }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shellstats.cpp, function: StatsScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellstats.cpp, function: StatsScreenClass::Key, expression: VK_BACK }
+      - { file: code/shellstats.cpp, function: StatsScreenClass::Key, expression: VK_LEFT }
+      - { file: code/shellstats.cpp, function: StatsScreenClass::Key, expression: VK_RIGHT }
+      - { file: code/shellstats.cpp, function: StatsScreenClass::Key, expression: VK_TAB }
+      - { file: code/shellstats.cpp, function: StatsScreenClass::Key, expression: VK_UP }
+      - { file: code/shellstats.cpp, function: StatsScreenClass::Key, expression: VK_DOWN }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/shellxwis.cpp, function: XwisScreenClass::Key, expression: VK_ESCAPE }
+      - { file: code/shellxwis.cpp, function: XwisScreenClass::Key, expression: VK_TAB }
+      - { file: code/shellxwis.cpp, function: XwisScreenClass::Key, expression: VK_RETURN }
+      - { file: code/shellxwis.cpp, function: XwisScreenClass::Key, expression: VK_BACK }
+    reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
+  - sites:
+      - { file: code/sidebar.cpp, function: SidebarClass::AI, expression: KN_UNK }
+      - { file: code/sidebar.cpp, function: SidebarClass::AI, expression: KN_RLSE_BIT }
+    reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
+  - site: { file: code/sidebar.cpp, function: SidebarClass::AI, expression: KN_RLSE_BIT+KN_LMOUSE }
+    reason: Pointer-button state and encoded gadget IDs read by the sidebar; not physical bindings.
+  - site: { file: code/taunt.cpp, function: Taunt_Keyboard, expression: KN_NONE }
+    reason: Input sentinel meaning no key was pressed, not a control.
+  - site: { file: code/taunt.cpp, function: Taunt_Keyboard, expression: KN_RLSE_BIT }
+    reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
 
 launch_options:
   - id: launch:help
@@ -482,6 +889,14 @@ launch_options:
     availability: *all
     sites:
       - { file: code/init.cpp, function: Parse_Command_Line, expression: 'literal:-USERDIR=' }
+  - id: launch:profile
+    title: Player profile
+    syntax: -PROFILE=<name>
+    description: Opens the player profile with the name given, creating it when it does not exist. Without it the game opens the profile used last.
+    audience: player
+    availability: *all
+    sites:
+      - { file: code/init.cpp, function: Parse_Command_Line, expression: 'literal:-PROFILE=' }
   - id: launch:spawn
     title: Client launch
     syntax: -SPAWN

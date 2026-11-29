@@ -206,14 +206,14 @@ HRESULT AbstractClass::Save_Members(IStream * stream, BOOL cleardirty)
 		return(E_POINTER);
 	}
 
-	uintptr_t id = (uintptr_t)this;
+	SaveStreamClass savestream(stream, SaveStreamClass::MODE_SAVE);
 
-	HRESULT result = stream->Write(&id, sizeof(id), NULL);
-	if (FAILED(result)) {
-		return(result);
+	uintptr_t id = (uintptr_t)this;
+	savestream.Serialize_Identity(id);
+	if (savestream.Was_Error()) {
+		return(savestream.Result());
 	}
 
-	SaveStreamClass savestream(stream, SaveStreamClass::MODE_SAVE);
 	Serialize(savestream);
 
 	if (SUCCEEDED(savestream.Result()) && cleardirty) {
@@ -237,16 +237,16 @@ HRESULT AbstractClass::Load_Members(IStream * stream)
 		return(E_POINTER);
 	}
 
-	uintptr_t id;
+	SaveStreamClass savestream(stream, SaveStreamClass::MODE_LOAD);
 
-	HRESULT result = stream->Read(&id, sizeof(id), NULL);
-	if (FAILED(result)) {
-	return(result);
+	uintptr_t id = 0;
+	savestream.Serialize_Identity(id);
+	if (savestream.Was_Error()) {
+		return(savestream.Result());
 	}
 
 	Swizzle_Here_I_Am(id, this);
 
-	SaveStreamClass savestream(stream, SaveStreamClass::MODE_LOAD);
 	savestream.Set_Context(typeid(*this).name(), id);
 	Serialize(savestream);
 

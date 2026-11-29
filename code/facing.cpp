@@ -124,7 +124,7 @@ bool FacingClass::Set_Desired(DirType const & facing)
 /// <returns>bool; Did the facing actually change?</returns>
 bool FacingClass::Set(DirType const & facing)
 {
-	Sync_Record_Facing(facing, (unsigned)(uintptr_t)_ReturnAddress());
+	Sync_Record_Facing(facing, _ReturnAddress());
 
 	if (Current() != facing) {
 		DesiredFacing = facing;

@@ -43,6 +43,7 @@
 #include "_alpha.h"
 #include "_zbuffer.h"
 #include "bsurface.h"
+#include "compositedirty.h"
 #include "rect.h"
 
 #include <algorithm>
@@ -205,8 +206,8 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	bool overlapped = false;
 	void * dbuffer = NULL;
 	void * sbuffer = NULL;
-	int zbuffer_offset = 0;
-	int abuffer_offset = 0;
+	uintptr_t zbuffer_offset = 0;
+	uintptr_t abuffer_offset = 0;
 	int current_z = 0;
 	int zbuffer_pitch = 0;
 	int abuffer_pitch = 0;
@@ -221,15 +222,20 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	**	Prepare for the blit by performing any clipping as well as fetching pointers into the
 	**	pixel buffers. If there were any errors, then this blit cannot be performed.
 	*/
-	if (!XSurface::Prep_For_Blit(dest, dcliprect, drect, source, scliprect, srect, overlapped, dbuffer, sbuffer)) {
-		return(false);
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		if (!XSurface::Prep_For_Blit(dest, dcliprect, drect, source, scliprect, srect, overlapped, dbuffer, sbuffer)) {
+			return(false);
+		}
 	}
+	CompositeDirty_Mark_Surface(&dest, Rect(dcliprect.X + drect.X, dcliprect.Y + drect.Y, std::min(drect.Width, srect.Width), std::min(drect.Height, srect.Height)));
 
 	/*
 	 * Compute the alpha buffer offset if an alpha buffer is active.
 	 */
 	if (AlphaBuffer != NULL) {
 		Point2D pt = dcliprect.Top_Left() + drect.Top_Left();
+		pt.X -= AlphaBuffer->Bounds.X;
 		pt.Y -= AlphaBuffer->Bounds.Y;
 		abuffer_offset = AlphaBuffer->Get_Buffer_Offset(pt);
 	}
@@ -240,6 +246,7 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	if (DepthBuffer != NULL) {
 
 		Point2D pt = dcliprect.Top_Left() + drect.Top_Left();
+		pt.X -= DepthBuffer->Bounds.X;
 		pt.Y -= DepthBuffer->Bounds.Y;
 		zbuffer_offset = DepthBuffer->Get_Buffer_Offset(pt);
 
@@ -463,8 +470,8 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 {
 	static char _temp_buf[256];
 
-	int zbuffer_offset = 0;
-	int abuffer_offset = 0;
+	uintptr_t zbuffer_offset = 0;
+	uintptr_t abuffer_offset = 0;
 	char * zshapelock = NULL;
 	int zbuffer_pitch = 0;
 	int abuffer_pitch = 0;
@@ -501,11 +508,16 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	int leftmargin = srect.X - scliprect.X;
 	int topmargin = srect.Y - scliprect.Y;
 
-	void * dbuffer = dest.Lock(dcliprect.Top_Left() + drect.Top_Left());
+	void * dbuffer = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		dbuffer = dest.Lock(dcliprect.Top_Left() + drect.Top_Left());
+	}
 	if (dbuffer == NULL) return(false);
 
 	if (DepthBuffer != NULL) {
 		Point2D pt = dcliprect.Top_Left() + drect.Top_Left();
+		pt.X -= DepthBuffer->Bounds.X;
 		pt.Y -= DepthBuffer->Bounds.Y;
 		zbuffer_offset = DepthBuffer->Get_Buffer_Offset(pt);
 		zbuffer_pitch = DepthBuffer->Get_Buffer_Width();
@@ -535,15 +547,23 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		if (zshape != NULL) {
 			zrect = zshape->Get_Rect();
 			zshapew = zrect.Width;
-			zshapelock = (char *)zshape->Lock(Point2D(zrect.X, zrect.Y) + zpoint + Point2D(leftmargin, topmargin));
+			{
+				CompositeDirtyKnownLockScope known_lock;
+				zshapelock = (char *)zshape->Lock(Point2D(zrect.X, zrect.Y) + zpoint + Point2D(leftmargin, topmargin));
+			}
 			zshapelocky = zrect.Y + zpoint.Y + topmargin;
-		} else {
+			if (zshapelock == NULL) {
+				zshape = NULL;
+			}
+		}
+		if (zshapelock == NULL) {
 			zshapelock = _temp_buf;
 		}
 	}
 
 	if (AlphaBuffer != NULL) {
 		Point2D pt = dcliprect.Top_Left() + drect.Top_Left();
+		pt.X -= AlphaBuffer->Bounds.X;
 		pt.Y -= AlphaBuffer->Bounds.Y;
 		abuffer_offset = AlphaBuffer->Get_Buffer_Offset(pt);
 		abuffer_pitch = AlphaBuffer->Get_Buffer_Width();
@@ -554,11 +574,16 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	**	normal pixel offset logic does not work for RLE compressed buffers. If there
 	**	is a pixel offset required, it is handled below.
 	*/
-	void * sbuffer = source.Lock();
+	void * sbuffer = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		sbuffer = source.Lock();
+	}
 	if (sbuffer == NULL) {
 		dest.Unlock();
 		return(false);
 	}
+	CompositeDirty_Mark_Surface(&dest, Rect(dcliprect.X + drect.X, dcliprect.Y + drect.Y, std::min(srect.Width, drect.Width), std::min(srect.Height, drect.Height)));
 
 	/*
 	**	Skip any top margin lines. This must be manually performed on a line

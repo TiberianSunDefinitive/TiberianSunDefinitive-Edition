@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.23)
 
-project(OpenTS VERSION 0.2.0 LANGUAGES C CXX)
+# Releases are numbered by date, YY.MM.patch: 26.11.0 is the first release of November 2026, a later
+# release in that month raises the patch, and the first release of a new month is YY.MM.0. Releases up
+# to 0.2.41 used the older 0.2.x numbers. The version is not the save format stamp (code/savestamps.h).
+project(OpenTS VERSION 26.11.25 LANGUAGES C CXX)
 
 # A SemVer prerelease label, which project() cannot carry because it takes numbers only. Set it
 # to "beta1" and the version reads 0.1.0-beta1; leave it empty outside a prerelease series. The
@@ -32,6 +35,13 @@ else()
 endif()
 
 enable_language(RC)
+
+# /arch:SSE2 keeps 32-bit floating point off the x87 stack; x64 always uses SSE2 and rejects the flag.
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(OPENTS_ARCH_SSE2 /arch:SSE2)
+else()
+    set(OPENTS_ARCH_SSE2 "")
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

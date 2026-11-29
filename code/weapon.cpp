@@ -87,6 +87,9 @@ WeaponTypeClass::WeaponTypeClass(char const * ininame) :
 	IsElectric(false),
 	IsLaser(false),
 	IsIonSensitive(false),
+	IsOmniFire(false),
+	IsSuicide(false),
+	IsDeleteOnSuicide(false),
 	Burst(1),
 	Bullet(NULL),
 	Attack(0),
@@ -208,6 +211,9 @@ bool WeaponTypeClass::Read_INI(CCINIClass const & ini)
 
 		IsBright = ini.Get_Bool(IniName, "Bright", IsBright);
 		IsIonSensitive = ini.Get_Bool(IniName, "IonSensitive", IsIonSensitive);
+		IsOmniFire = ini.Get_Bool(IniName, "OmniFire", IsOmniFire);
+		IsSuicide = ini.Get_Bool(IniName, "Suicide", IsSuicide);
+		IsDeleteOnSuicide = ini.Get_Bool(IniName, "DeleteOnSuicide", IsDeleteOnSuicide);
 
 		char buffer[20];
 		buffer[0] = '\0';
@@ -360,6 +366,12 @@ void WeaponTypeClass::Compute_CRC(CRCEngine &crc) const
 	crc(IsElectric);
 	crc(IsBright);
 	crc(UseSparkParticles);
+	// Written only when a key is set, so a ruleset that sets none keeps its checksum.
+	if (IsOmniFire || IsSuicide || IsDeleteOnSuicide) {
+		crc(IsOmniFire);
+		crc(IsSuicide);
+		crc(IsDeleteOnSuicide);
+	}
 }
 
 
@@ -417,6 +429,11 @@ void WeaponTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsElectric);
 	stream.Serialize(IsLaser);
 	stream.Serialize(IsIonSensitive);
+	if (stream.Version() >= 0x000235) {
+		stream.Serialize(IsOmniFire);
+		stream.Serialize(IsSuicide);
+		stream.Serialize(IsDeleteOnSuicide);
+	}
 }
 
 

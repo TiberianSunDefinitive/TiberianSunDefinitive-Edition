@@ -53,10 +53,12 @@
 #include "_rules.h"
 #include "addon.h"
 #include "ccini.h"
+#include "profile.h"
 #include "conquer.h"
 #include "data.h"
 #include "dbgprint.h"
 #include "gamedirs.h"		// for Search_Files.
+#include "gamemode.h"
 #include "globals.h"
 #include "ipxmgr.h"
 #include "language/language.h"
@@ -65,6 +67,7 @@
 #include "progress.h"
 #include "queue.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scenario.h"
 #include "spawner.h"
@@ -148,6 +151,8 @@ char const * SessionClass::GlobalPacketNames[] = {
 SessionClass::SessionClass(void)
 {
 	Type = GAME_NORMAL;
+	IsWDT = false;
+	WDTTerritory = 0;
 	CommProtocol = DEFAULT_COMM_PROTOCOL;
 
 	Options.ScenarioIndex = 0;
@@ -166,10 +171,24 @@ SessionClass::SessionClass(void)
 	Options.HarvTruce=0;
 	Options.CTF=0;
 	Options.FogOfWar=false;
+	Options.Shroud=true;
+	Options.Weather=true;
+	Options.IonStorms = -1;
+	Options.SupportPowers=true;
+	Options.MultipleQueues=true;
+	Options.ShrinkingZone=true;
+	Options.FriendlyFire=true;
 	Options.MCVRedeploy=false;
 	Options.CoachMode = false;
 	Options.AITakeover = true;
+	Options.AllowMCV = true;
+	Options.AllowSuperweapons = true;
 	Options.AIDifficulty = DIFF_NORMAL;
+	Options.AIStyle = 0;
+	Options.Ruleset = 0;
+	Options.GameMode = 0;
+	Options.TimeLimit = -1;
+	Options.HordeSetup = -1;
 
 	UniqueID = 0;
 
@@ -177,6 +196,7 @@ SessionClass::SessionClass(void)
 	PrefColor = 0;
 	ColorIdx = 0;
 	House = HOUSE_FIRST;
+	Observe = false;
 
 	ObiWan = 0;
 	AIOnly = false;
@@ -477,6 +497,104 @@ void SessionClass::Adopt_Master(int house, char const * name)
 }
 
 
+/*
+**	The rules a player last set up for a game they host (and for skirmish), kept with the player
+**	so the next game starts the way the last one was left. They sit in the shared settings, in
+**	their own section, and follow the profile from there. A game that was set up by somebody
+**	else (a spawned match, a world domination territory, a recording) never reads or writes them.
+*/
+static bool Host_Rules_Apply(SessionClass const & session)
+{
+	return(!session.IsWDT && !session.Play && !Spawner_Is_Active());
+}
+
+
+static void Load_Host_Rules(SessionClass & session)
+{
+	// Set before anything can return, so a ruleset left over from a loaded save never reaches a new match.
+	session.Options.Ruleset = RULESET_DEFINITIVE;
+
+	if (!Host_Rules_Apply(session) || !ConfigINI.Is_Present("HostGame")) {
+		return;
+	}
+
+	auto flag = [](char const * key, bool & value) {value = ConfigINI.Get_Bool("HostGame", key, value);};
+	auto number = [](char const * key, int & value, int low, int high) {value = std::clamp(ConfigINI.Get_Int("HostGame", key, value), low, high);};
+
+	number("Credits", session.Options.Credits, 0, 100000);
+	number("Units", session.Options.UnitCount, 0, 100);
+	number("AIPlayers", session.Options.AIPlayers, 0, 7);
+	number("Speed", session.Options.GameSpeed, 0, 6);
+	number("AIStyle", session.Options.AIStyle, 0, 16);
+
+	// The mode is kept by name, so a reordered mode list falls back to the default. A stored Ruleset is not read.
+	char named[32];
+	ConfigINI.Get_String("HostGame", "Mode", GameModes::At(session.Options.GameMode).ID, named, sizeof(named));
+	session.Options.GameMode = std::max(0, GameModes::Find(named));
+
+	int level = (int)session.Options.AIDifficulty;
+	number("AILevel", level, 0, 2);
+	session.Options.AIDifficulty = (DiffType)level;
+	BuildLevel = std::clamp(ConfigINI.Get_Int("HostGame", "Tech", BuildLevel), 1, MPLAYER_BUILD_LEVEL_MAX);
+
+	flag("Bases", session.Options.Bases);
+	flag("Crates", session.Options.Goodies);
+	flag("ShortGame", session.Options.ShortGame);
+	flag("MultiEngineer", session.Options.CrapEngineers);
+	flag("Ghosts", session.Options.Ghosts);
+	flag("Allies", session.Options.AlliesAllowed);
+	flag("HarvesterTruce", session.Options.HarvTruce);
+	flag("CaptureTheFlag", session.Options.CTF);
+	flag("Fog", session.Options.FogOfWar);
+	flag("Shroud", session.Options.Shroud);
+	flag("Weather", session.Options.Weather);
+	flag("SupportPowers", session.Options.SupportPowers);
+	flag("MultipleQueues", session.Options.MultipleQueues);
+	flag("FriendlyFire", session.Options.FriendlyFire);
+	flag("MCVRedeploy", session.Options.MCVRedeploy);
+	flag("Bridges", session.Options.BridgeDestruction);
+	flag("CoachMode", session.Options.CoachMode);
+	flag("AITakeover", session.Options.AITakeover);
+}
+
+
+static void Store_Host_Rules(SessionClass const & session)
+{
+	if (!Host_Rules_Apply(session)) {
+		return;
+	}
+
+	ConfigINI.Put_Int("HostGame", "Credits", session.Options.Credits);
+	ConfigINI.Put_Int("HostGame", "Units", session.Options.UnitCount);
+	ConfigINI.Put_Int("HostGame", "AIPlayers", session.Options.AIPlayers);
+	ConfigINI.Put_Int("HostGame", "Speed", session.Options.GameSpeed);
+	ConfigINI.Put_Int("HostGame", "AIStyle", session.Options.AIStyle);
+	ConfigINI.Put_String("HostGame", "Ruleset", Rulesets::ID(RULESET_DEFINITIVE));
+	ConfigINI.Put_String("HostGame", "Mode", GameModes::At(session.Options.GameMode).ID);
+	ConfigINI.Put_Int("HostGame", "AILevel", (int)session.Options.AIDifficulty);
+	ConfigINI.Put_Int("HostGame", "Tech", BuildLevel);
+
+	ConfigINI.Put_Bool("HostGame", "Bases", session.Options.Bases);
+	ConfigINI.Put_Bool("HostGame", "Crates", session.Options.Goodies);
+	ConfigINI.Put_Bool("HostGame", "ShortGame", session.Options.ShortGame);
+	ConfigINI.Put_Bool("HostGame", "MultiEngineer", session.Options.CrapEngineers);
+	ConfigINI.Put_Bool("HostGame", "Ghosts", session.Options.Ghosts);
+	ConfigINI.Put_Bool("HostGame", "Allies", session.Options.AlliesAllowed);
+	ConfigINI.Put_Bool("HostGame", "HarvesterTruce", session.Options.HarvTruce);
+	ConfigINI.Put_Bool("HostGame", "CaptureTheFlag", session.Options.CTF);
+	ConfigINI.Put_Bool("HostGame", "Fog", session.Options.FogOfWar);
+	ConfigINI.Put_Bool("HostGame", "Shroud", session.Options.Shroud);
+	ConfigINI.Put_Bool("HostGame", "Weather", session.Options.Weather);
+	ConfigINI.Put_Bool("HostGame", "SupportPowers", session.Options.SupportPowers);
+	ConfigINI.Put_Bool("HostGame", "MultipleQueues", session.Options.MultipleQueues);
+	ConfigINI.Put_Bool("HostGame", "FriendlyFire", session.Options.FriendlyFire);
+	ConfigINI.Put_Bool("HostGame", "MCVRedeploy", session.Options.MCVRedeploy);
+	ConfigINI.Put_Bool("HostGame", "Bridges", session.Options.BridgeDestruction);
+	ConfigINI.Put_Bool("HostGame", "CoachMode", session.Options.CoachMode);
+	ConfigINI.Put_Bool("HostGame", "AITakeover", session.Options.AITakeover);
+}
+
+
 /***************************************************************************
  * SessionClass::Read_MultiPlayer_Settings -- reads settings INI           *
  *                                                                         *
@@ -513,6 +631,8 @@ void SessionClass::Read_MultiPlayer_Settings(void)
 	}
 
 	TrapCheckHeap = ConfigINI.Get_Int("MultiPlayer", "CheckHeap", 0);
+
+	Load_Host_Rules(*this);
 
 	// Read special recording playback values, to help find sync bugs
 	if (Session.Play) {
@@ -599,6 +719,10 @@ bool SessionClass::Log_To_File(FILE *out)
 	fprintf(out,"Options.AIDifficulty = %d\n", Options.AIDifficulty);
 	fprintf(out,"Options.CoachMode = %d\n", Options.CoachMode);
 	fprintf(out,"Options.AITakeover = %d\n", Options.AITakeover);
+	fprintf(out,"Options.SupportPowers = %d\n", Options.SupportPowers);
+	fprintf(out,"Options.MultipleQueues = %d\n", Options.MultipleQueues);
+	fprintf(out,"Options.ShrinkingZone = %d\n", Options.ShrinkingZone);
+	fprintf(out,"Options.FriendlyFire = %d\n", Options.FriendlyFire);
 	fprintf(out,"ObiWan = %d\n", ObiWan);
 	fprintf(out,"AIOnly = %d\n", AIOnly);
 
@@ -637,6 +761,10 @@ void SessionClass::Write_MultiPlayer_Settings(void)
 		ConfigINI.Put_Int("MultiPlayer", "Color", (int)PrefColor);
 		ConfigINI.Put_HousesType("MultiPlayer", "Side", (HousesType)House);
 		ConfigINI.Put_String("MultiPlayer", "Handle", Handle);
+		Store_Host_Rules(*this);
+
+		// These belong to the player's profile as well as to the shared file.
+		Profiles.Store_Options(ConfigINI);
 
 		// Write the INI data out to a file.
 		ConfigINI.Save(file, false);
@@ -1378,9 +1506,61 @@ void GameOptionsType::Serialize(SaveStreamClass & stream)
 	stream.Serialize(CTF);
 	stream.Serialize(FogOfWar);
 	stream.Serialize(MCVRedeploy);
-	stream.Serialize(CoachMode);
-	stream.Serialize(AITakeover);
+	if (stream.Version() >= 0x000200) {
+		stream.Serialize(CoachMode);
+		stream.Serialize(AITakeover);
+		stream.Serialize(Shroud);
+	}
+
+	// The mode travels by name, so a reordered MODES.INI still finds it; one that has gone
+	// resumes as the standard game.
+	if (stream.Version() >= 0x000201) {
+		int ruleset = Ruleset;
+		char mode[32];
+		std::snprintf(mode, sizeof(mode), "%s", GameModes::At(GameMode).ID);
+		stream.Serialize(ruleset);
+		stream.Serialize(mode);
+		if (stream.Is_Loading()) {
+			mode[sizeof(mode) - 1] = '\0';
+			Ruleset = ruleset >= 0 && ruleset < RULESET_COUNT ? ruleset : (int)RULESET_DEFINITIVE;
+			GameMode = std::max(0, GameModes::Find(mode));
+		}
+	} else if (stream.Is_Loading()) {
+		Ruleset = RULESET_DEFINITIVE;
+		GameMode = 0;
+	}
+	if (stream.Version() >= 0x000206) {
+		stream.Serialize(AllowMCV);
+		stream.Serialize(AllowSuperweapons);
+	} else if (stream.Is_Loading()) {
+		AllowMCV = true;
+		AllowSuperweapons = true;
+	}
 	stream.Serialize(ScenarioDescription);
+	// An older save keeps whatever Weather this session already had.
+	if (stream.Version() >= 0x00020B) {
+		stream.Serialize(Weather);
+	}
+	if (stream.Version() >= 0x00021B) {
+		stream.Serialize(SupportPowers);
+	}
+	if (stream.Version() >= 0x000229) {
+		stream.Serialize(MultipleQueues);
+	} else if (stream.Is_Loading()) {
+		MultipleQueues = false;
+	}
+	// A save from before the shrinking zone loads with it off.
+	if (stream.Version() >= SaveStamps::Shrinking_Zone) {
+		stream.Serialize(ShrinkingZone);
+	} else if (stream.Is_Loading()) {
+		ShrinkingZone = false;
+	}
+	// A save from before the option loads with friendly fire on, as it was played.
+	if (stream.Version() >= SaveStamps::Friendly_Fire) {
+		stream.Serialize(FriendlyFire);
+	} else if (stream.Is_Loading()) {
+		FriendlyFire = true;
+	}
 }
 
 /************************** end of session.cpp *****************************/

@@ -1,0 +1,134 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// The v2 in-game HUD: the sidebar (faction header, clocks, credits, power, radar frame,
+// mode buttons, build tabs, cameo cards, production queue and pager), the objective time
+// limit readout, the HUD's own tooltips and the transmission window for in-game movies.
+//
+// Nothing here is drawn per game frame. Each piece is rasterised into a cached picture only
+// when what it shows changes, and the changed rectangle alone is copied to the sidebar
+// surface, whose dirty rectangles the presenter already tracks. The readouts that sit over
+// the battlefield are cached pictures too, copied onto the composite once a frame while
+// they are showing. The HUD only reads the game; it never alters the simulation.
+
+#pragma once
+
+#include "keyboard.h"
+#include "point.h"
+#include "rect.h"
+
+struct VQHandle;
+
+/// Is the v2 HUD in use? False when the v2 canvas cannot draw, which leaves the old sidebar.
+bool Hud_Active(void);
+
+/// The width of the sidebar surface, in pixels, for the current display.
+int Hud_Side_Width(void);
+
+/// The height of the strip kept clear above the tactical view (the old tab bar; none with the HUD).
+int Hud_Top_Height(void);
+
+/// The cameo rows shown on one page of the build grid; it follows the strip height.
+int Hud_Rows(void);
+
+/// The most rows Hud_Rows can ever report, for sizing arrays of grid buttons.
+int Hud_Max_Rows(void);
+
+/// Re-lays the build grid out after the sidebar's cameo captions were switched on or off.
+void Hud_Cameo_Text_Changed(void);
+
+/// Lays the HUD out for the current display and moves the sidebar's gadgets and the radar to suit.
+void Hud_Layout(void);
+
+/// Adds or removes the gadgets that carry the readouts drawn over the battlefield.
+void Hud_Activate(bool on);
+
+/// Opens the sidebar tab of the one own factory building the player has selected, in either sidebar.
+void Hud_Follow_Factory_Selection(void);
+
+/// Sends a production command (BuildQueue::CommandType) to every queue of the selected factory group (buildqueue.h). False when no group applies.
+bool Hud_Mirror_Send(int command, int otype, int oid, int copies, bool all);
+
+/// The factory of a selected group queue that holds the item, or NULL; a hold or cancel looks here when the shown queue has none.
+class FactoryClass * Hud_Mirror_Holder(int otype, int oid);
+
+/// Forgets every cached piece, so that the next draw paints the whole HUD again.
+void Hud_Invalidate(void);
+
+/// Records which file a cameo shape was read from, so the HUD can look for an HD picture of it in the Cameos folder.
+void Hud_Note_Shape_Name(char const * filename, void const * shape);
+
+/// Handles the mouse over the HUD: hovering, and the clicks the sidebar's gadgets do not take.
+void Hud_Input(KeyNumType & input, Point2D const & xy);
+
+/// Brings the HUD up to date and copies what changed to the sidebar surface.
+void Hud_Draw(bool complete, bool listchanged);
+
+/// Flashes the objective time limit readout once, for a spoken reminder.
+void Hud_Timer_Flash(void);
+
+/// Clears the radar pane, in place of the old radar frame artwork.
+void Hud_Radar_Backdrop(void);
+
+/// Takes an in-game movie for the transmission window: it will decode off screen, not into the radar.
+bool Hud_Transmission_Attach(VQHandle * handle);
+
+/// Plays any queued in-game movies as a transmission, with the scenario paused, in solo play.
+void Hud_Transmission_Run(void);
+
+/// Puts a transmission away at once, giving back the volume it ducked.
+void Hud_Transmission_Reset(void);
+
+/// The height of the command bar along the bottom of the battlefield (none without the HUD).
+int Hud_Bottom_Height(void);
+
+/// Shows the end-of-game message as a v2 banner. Returns false without the HUD, so that the old caption is used.
+bool Hud_Banner(bool won, int text_id);
+
+/// Shows the end of a match to a spectator as a v2 banner naming the winners, in the colour and
+/// emblem of house `winner` (a heap ID, or -1 for none). Returns false without the HUD.
+bool Hud_Banner_Result(char const * text, int winner);
+
+/// Is a force-move latched on screen? Read where the engine reads the force-move key. Nothing latches it yet.
+bool Hud_Force_Move(void);
+
+/// Is a queued move latched on screen? Read where the engine reads the queue-move key. Nothing latches it yet.
+bool Hud_Queue_Move(void);
+
+/// One line of the game's message list, as the HUD draws it.
+struct HudMessageStruct
+{
+	char const * Text;
+	int Color;			// The colour scheme the engine gave the line.
+	int Remaining;		// Ticks until the line times out, or -1 if it does not.
+};
+
+/// Draws the message list (objectives, messages, chat, the chat entry line) in the v2 style.
+void Hud_Messages(int x, int y, HudMessageStruct const * lines, int count, char const * edit);
+
+/// Draws the label under the pointer in the v2 style. Returns false when the caller should draw its own.
+bool Hud_Label(char const * text, int x, int y);
+
+/// Notes a message in the game's log (the recap panel, Backspace) as the message list takes it.
+void Hud_Log_Message(char const * text, int color);
+
+/// Does for the Nth superweapon card (from one) what a click on it does; the Superweapon1 to 4 commands call this.
+void Hud_Super_Activate(int number);
+
+/// Opens or closes the message log panel; the ChatLog command calls this.
+void Hud_Log_Toggle(void);
+
+/// Opens the chat panel (the message log with its entry line) if it is shut.
+void Hud_Chat_Open(void);
+
+/// Opens or closes the taunt menu; the TauntMenu command calls this.
+void Hud_Taunt_Toggle(void);
+
+/// Orbital Drop: opens or closes the dropship bay drawer; the DropshipBay command calls this.
+void Hud_Drop_Bay_Toggle(void);

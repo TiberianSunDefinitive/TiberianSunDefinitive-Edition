@@ -469,7 +469,7 @@ bool SmudgeTypeClass::Crater_The_Ground(Coord const & coord, int width, int heig
 /// <summary>
 /// Can this smudge type be laid down at the specified location?
 /// Every cell the smudge would cover must be flat unmarked ground of a kind that will take
-/// a smudge, though the radar bounds are tested against the origin cell alone. This routine
+/// a smudge, and inside the radar bounds. This routine
 /// is used to filter the candidate smudges before one is picked.
 /// </summary>
 /// <param name="origin">The upper left cell of the area the smudge would cover.</param>
@@ -480,10 +480,11 @@ bool SmudgeTypeClass::Can_Place_Here(Cell const & origin, bool underbuildings) c
 {
 	for (int h = 0; h < Height; h++) {
 		for (int w = 0; w < Width; w++) {
-			CellClass * cell = &Map[origin + Cell(w, h)];
-			if (!Map.In_Radar(origin)) {
+			Cell const here = origin + Cell(w, h);
+			if (!Map.In_Radar(here)) {
 				return(false);
 			}
+			CellClass * cell = &Map[here];
 			if (cell->Ramp != 0) {
 				return(false);
 			}

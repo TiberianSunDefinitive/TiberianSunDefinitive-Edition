@@ -49,6 +49,8 @@
 
 void Install_Exception_Handler(void);
 void Exception_Register_Log_File(char const * path);
+// Names the renderer's thread in crash reports (0 clears it).
+void Exception_Register_Render_Thread(unsigned long thread_id);
 bool Describe_Code_Address(void const * address, char * buffer, unsigned size);
 
 void Exception_Set_Test_Mode(char const * mode);

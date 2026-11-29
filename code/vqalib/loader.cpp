@@ -131,7 +131,7 @@ VQABool VQA_IsFrameStartOfLoop(VQAHandleP *vqap, long framenum);
 long VQA_ReloadPalette(VQAHandleP *vqap, long framenum, int force);
 _STATIC long VQA_LoadLoop(VQAHandleP *vqap, long framenum);
 
-long __cdecl Memory_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes);
+intptr_t __cdecl Memory_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes);
 _STATIC long VQA_LoadFrame_Internal(VQAHandleP *vqap, long flags);
 
 long VQA_SeekGroup(VQAHandleP *vqap, long framenum, long groupsize, VQABool preloadaudio, VQABool reset_state, VQABool &skipcodebook);
@@ -211,7 +211,7 @@ long VQA_LoadFrame(VQAHandleP *vqap, long flags)
 		cache = &vqap->LoopCache;
 		if (frame == vqap->LoopStartFrame0 && vqap->LoopID != cache->ID) {
 			if (frame != cache->Min) {
-				cache->Buffer = (char *)foffset;
+				cache->Buffer = foffset;
 				cache->Bytes = 0;
 				cache->Offset = 0;
 			}
@@ -246,7 +246,7 @@ long VQA_LoadFrame(VQAHandleP *vqap, long flags)
 		}
 		if ( frame >= cache->Min && frame <= cache->Max )
 		{
-			if (foffset == (long)cache->Buffer + cache->Bytes) {
+			if (foffset == cache->Buffer + cache->Bytes) {
 				if (frame < vqap->NumFrames - 1) {
 					tocache = VQAFRAME_OFFSET(foff[frame + 1]) - foffset;
 				} else {
@@ -268,10 +268,10 @@ long VQA_LoadFrame(VQAHandleP *vqap, long flags)
 				}
 			}
 
-			if ( foffset < (long)cache->Buffer + cache->Bytes )
+			if ( foffset < cache->Buffer + cache->Bytes )
 			{
 				restore_handler = true;
-				cache->Offset = foffset - (long)cache->Buffer;
+				cache->Offset = foffset - cache->Buffer;
 				oldhandler = config->StreamHandler;
 				config->StreamHandler = Memory_VQA_Stream_Handler;
 			}
@@ -1069,7 +1069,7 @@ long VQA_SeekLoop(VQAHandleP *vqap, long framenum, long flags)
 	foff = vqap->Foff;
 
 	if ((vqap->AltBufferFlags & VQAABUFF_ALTLOOP) && framenum == cache->Min && cache->Bytes != 0) {
-		if ((long)(unsigned char *)cache->Buffer + cache->Bytes <= (long)(unsigned char *)VQAFRAME_OFFSET(foff[vqap->LoopEndFrameMode2])) {
+		if (cache->Buffer + cache->Bytes <= (long)VQAFRAME_OFFSET(foff[vqap->LoopEndFrameMode2])) {
 			needs_seek = true;
 		}
 		cache->Offset = 0;
@@ -1082,7 +1082,7 @@ long VQA_SeekLoop(VQAHandleP *vqap, long framenum, long flags)
 	}
 
 	if (rc == VQAERR_NONE) {
-		if (needs_seek && vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_SEEKPEEK, 0, long((int)cache->Buffer + cache->Bytes)) != 0) {
+		if (needs_seek && vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_SEEKPEEK, 0, long(cache->Buffer + cache->Bytes)) != 0) {
 			return(VQAERR_SEEK);
 		}
 	}
@@ -2666,6 +2666,10 @@ long Load_CBF0(VQAHandleP *vqap, unsigned long iffsize)
 	loader = &vqap->Loader;
 	curcb = loader->CurCB;
 
+	if (!VQA_Chunk_Fits(PADSIZE(iffsize), vqap->Max_CB_Size)) {
+		return(VQAERR_READ);
+	}
+
 	/* Read into the start of the buffer */
 	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, curcb->Buffer,
 			PADSIZE(iffsize))) {
@@ -2681,6 +2685,7 @@ long Load_CBF0(VQAHandleP *vqap, unsigned long iffsize)
 	curcb->Flags = 0;
 	curcb->CBOffset = 0;
 	curcb->CodebookSize = iffsize;
+	curcb->CompSize = 0;
 	curcb->Flags |= VQACBF_CBFULL;
 
 	/* Clock pointers to next CB Buffer. */
@@ -2726,6 +2731,10 @@ long Load_CBFZ(VQAHandleP *vqap, unsigned long iffsize)
 	curcb = loader->CurCB;
 	padsize = PADSIZE(iffsize);
 
+	if (!VQA_Chunk_Fits(padsize, vqap->Max_CB_Size)) {
+		return(VQAERR_READ);
+	}
+
 	/* Load the codebook into the end of the buffer. */
 	lcwoffset = vqap->Max_CB_Size - padsize;
 	buffer = curcb->Buffer + lcwoffset;
@@ -2742,6 +2751,7 @@ long Load_CBFZ(VQAHandleP *vqap, unsigned long iffsize)
 	/* Flag this codebook as compressed */
 	curcb->Flags |= VQACBF_CBFULL|VQACBF_CBCOMP;
 	curcb->CBOffset = lcwoffset;
+	curcb->CompSize = VQA_Checked_Size(vqap, iffsize);
 
 	/* Clock pointers to next CB Buffer */
 	loader->FullCB = curcb;
@@ -2795,6 +2805,10 @@ long Load_CBP0(VQAHandleP *vqap, unsigned long iffsize)
 
 	if (header->Groupsize == 0 && loader->PartialCBSize == 0) {
 		loader->CBSize = VQA_GetCodebookSize(vqap, loader->CurFrameNum);
+	}
+
+	if (!VQA_Chunk_Fits((unsigned long long)loader->PartialCBSize + PADSIZE(iffsize), vqap->Max_CB_Size)) {
+		return(VQAERR_READ);
 	}
 
 	/* Read the partial codebook into the next position in the buffer. */
@@ -2910,6 +2924,10 @@ long Load_CBPZ(VQAHandleP *vqap, unsigned long iffsize)
 	 * ASSEMBLE PARTIAL CODEBOOKS.
 	 *-----------------------------------------------------------------------*/
 
+	if (!VQA_Chunk_Fits((unsigned long long)curcb->CBOffset + loader->PartialCBSize + padsize, vqap->Max_CB_Size)) {
+		return(VQAERR_READ);
+	}
+
 	/* Read the partial codebook into the next position in the buffer. */
 	buffer = ((curcb->Buffer + curcb->CBOffset) + loader->PartialCBSize);
 
@@ -2940,6 +2958,7 @@ long Load_CBPZ(VQAHandleP *vqap, unsigned long iffsize)
 	}
 
 	if (cbfull) {
+		curcb->CompSize = VQA_Checked_Size(vqap, loader->PartialCBSize);
 
 		/* Reset the codebook accumulator values. */
 		loader->NumPartialCB = 0;
@@ -2993,6 +3012,10 @@ long Load_CPL0(VQAHandleP *vqap, unsigned long iffsize)
 	drawer = &vqap->Drawer;
 	curframe = vqap->Loader.CurFrame;
 
+	if (!VQA_Chunk_Fits(PADSIZE(iffsize), vqap->Max_Pal_Size)) {
+		return(VQAERR_READ);
+	}
+
 	/* Read the palette into the palette buffer */
 	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, curframe->Palette,
 			PADSIZE(iffsize))) {
@@ -3003,7 +3026,7 @@ long Load_CPL0(VQAHandleP *vqap, unsigned long iffsize)
 	/* Flag the palette as uncompressed. */
 	curframe->Flags &= ~VQAFRMF_PALCOMP;
 	curframe->PalOffset = 0;
-	curframe->PaletteSize = iffsize;
+	curframe->PaletteSize = VQA_Palette_Bytes(iffsize);
 
 	if (vqap->PaletteInfo.Header.Count == 1) {
 		memcpy(drawer->Palette_24, curframe->Palette, curframe->PaletteSize);
@@ -3049,6 +3072,10 @@ long Load_CPLZ(VQAHandleP *vqap, unsigned long iffsize)
 	padsize = PADSIZE(iffsize);
 	drawer = &vqap->Drawer;
 
+ 	if (!VQA_Chunk_Fits(padsize, vqap->Max_Pal_Size)) {
+		return(VQAERR_READ);
+	}
+
  	/* Read the palette into the end of the palette buffer. */
 	lcwoffset = vqap->Max_Pal_Size - padsize;
 	buffer = curframe->Palette + lcwoffset;
@@ -3060,6 +3087,7 @@ long Load_CPLZ(VQAHandleP *vqap, unsigned long iffsize)
 	/* Flag this palette as compressed. */
 	curframe->Flags |= VQAFRMF_PALCOMP;
 	curframe->PalOffset = lcwoffset;
+	curframe->PalCompSize = (long)VQA_Checked_Size(vqap, iffsize);
 	curframe->PaletteSize = iffsize;
 
 	if (vqap->Header.Version < VQAHD_VER3) {
@@ -3067,7 +3095,7 @@ long Load_CPLZ(VQAHandleP *vqap, unsigned long iffsize)
 	}
 
 	if (vqap->PaletteInfo.Header.Count == 1) {
-		curframe->PaletteSize = LCW_Uncomp((char *)(curframe->Palette + curframe->PalOffset), (char *)curframe->Palette, vqap->Max_Pal_Size);
+		curframe->PaletteSize = VQA_Expand_Palette(vqap, curframe);
 		curframe->Flags &= ~VQAFRMF_PALCOMP;
 		memcpy(drawer->Palette_24, curframe->Palette, curframe->PaletteSize);
 		drawer->CurPalSize = curframe->PaletteSize;
@@ -3106,6 +3134,10 @@ long Load_VPT0(VQAHandleP *vqap, unsigned long iffsize)
 	/* Dereference commonly used data members for quicker access. */
 	curframe = vqap->Loader.CurFrame;
 
+	if (!VQA_Chunk_Fits(PADSIZE(iffsize), vqap->Max_Ptr_Size)) {
+		return(VQAERR_READ);
+	}
+
 	/* Read the pointers into start of the pointer buffer. */
 	if (vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_READ, curframe->Pointers,
 			PADSIZE(iffsize))) {
@@ -3116,6 +3148,8 @@ long Load_VPT0(VQAHandleP *vqap, unsigned long iffsize)
 	/* Flag this frame as uncompressed */
 	curframe->Flags &= ~VQAFRMF_PTRCOMP;
 	curframe->PtrOffset = 0;
+	curframe->PtrCompSize = 0;
+	curframe->PtrSize = iffsize;
 
 	return(VQAERR_NONE);
 }
@@ -3152,6 +3186,9 @@ long Load_VPTZ(VQAHandleP *vqap, unsigned long iffsize)
 	/* Dereference commonly used data members for quicker access. */
 	curframe = vqap->Loader.CurFrame;
 	padsize = PADSIZE(iffsize);
+	if (!VQA_Chunk_Fits(padsize, vqap->Max_Ptr_Size)) {
+		return(VQAERR_READ);
+	}
 	lcwoffset = vqap->Max_Ptr_Size - padsize;
 
 	/* Read the pointers into end of the pointer buffer. */
@@ -3164,6 +3201,8 @@ long Load_VPTZ(VQAHandleP *vqap, unsigned long iffsize)
 	/* Flag this frame as compressed. */
 	curframe->Flags |= VQAFRMF_PTRCOMP;
 	curframe->PtrOffset = lcwoffset;
+	curframe->PtrCompSize = (long)VQA_Checked_Size(vqap, iffsize);
+	curframe->PtrSize = 0;
 
 	if (vqap->Header.Version < VQAHD_VER3) {
 		((unsigned char *)buffer)[iffsize + 1] = 0x80;

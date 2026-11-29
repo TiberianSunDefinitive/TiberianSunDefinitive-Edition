@@ -115,7 +115,10 @@ int CrateShares[CRATE_COUNT] = {
 	1,      /// CRATE_ION_STORM
 	1,      /// CRATE_GAS
 	1,      /// CRATE_TIBERIUM
-	1       /// CRATE_POD
+	1,      /// CRATE_POD
+	0,      // CRATE_ION_CANNON (a Sole Survivor overlay gives these three a share)
+	0,      // CRATE_MULTI_MISSILE
+	0       // CRATE_CHEM_MISSILE
 };
 
 AnimType CrateAnims[CRATE_COUNT] = {
@@ -137,7 +140,10 @@ AnimType CrateAnims[CRATE_COUNT] = {
 	ANIM_NONE,  /// CRATE_ION_STORM
 	ANIM_NONE,  /// CRATE_GAS
 	ANIM_NONE,  /// CRATE_TIBERIUM
-	ANIM_NONE   /// CRATE_POD
+	ANIM_NONE,  /// CRATE_POD
+	ANIM_NONE,  // CRATE_ION_CANNON
+	ANIM_NONE,  // CRATE_MULTI_MISSILE
+	ANIM_NONE   // CRATE_CHEM_MISSILE
 };
 
 double CrateData[CRATE_COUNT] = {
@@ -159,7 +165,10 @@ double CrateData[CRATE_COUNT] = {
 	0,      /// CRATE_ION_STORM
 	0,      /// CRATE_GAS
 	0,      /// CRATE_TIBERIUM
-	0       /// CRATE_POD
+	0,      /// CRATE_POD
+	0,      // CRATE_ION_CANNON
+	0,      // CRATE_MULTI_MISSILE
+	0       // CRATE_CHEM_MISSILE
 };
 
 char const * const CrateNames[CRATE_COUNT] = {
@@ -181,7 +190,10 @@ char const * const CrateNames[CRATE_COUNT] = {
 	"IonStorm",
 	"Gas",
 	"Tiberium",
-	"Pod"
+	"Pod",
+	"IonCannon",
+	"MultiMissile",
+	"ChemMissile"
 };
 
 GroundType Ground[LAND_COUNT];

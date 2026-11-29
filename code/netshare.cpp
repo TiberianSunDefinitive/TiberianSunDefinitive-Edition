@@ -10,11 +10,14 @@
 #include "always.h"
 
 #include "netshare.h"
+#include "shelldialogs.h"
+#include "shelllobby.h"
 
 #include "_rules.h"
 #include "conquer.h"
 #include "data.h"
 #include "dbgprint.h"
+#include "gamemode.h"
 #include "globals.h"
 #include "goptions.h"
 #include "ipxmgr.h"
@@ -22,6 +25,7 @@
 #include "lzopipe.h"
 #include "lzostraw.h"
 #include "mapgen.h"
+#include "modeavailability.h"
 #include "msgbox.h"
 #include "netdlg.h"
 #include "netdlg2.h"
@@ -141,6 +145,8 @@ void __cdecl PMessagePrintf(int color, const char * fmt, ...)
 	vsprintf(buffer, fmt, va);
 	va_end(va);
 
+	Shell_Lobby_Log(color, buffer);
+
 	if (WS_Top_Window() != 0) {
 		HWND top = WS_Top_Window();
 		HWND msg = GetDlgItem(top, IDC_PMESSAGES);
@@ -177,6 +183,8 @@ void __cdecl SMessagePrintf(int color, const char * fmt, ...)
 	va_start(va, fmt);
 	vsprintf(buffer, fmt, va);
 	va_end(va);
+
+	Shell_Lobby_Log(color, buffer);
 
 	if (WS_Top_Window() != 0) {
 		HWND top = WS_Top_Window();
@@ -368,6 +376,18 @@ int CountAliveTeams(HouseClass * house)
 int ODMessageBox(const char * text, int type, bool (*callback)(void), bool large)
 {
 	if (text != NULL && strlen(text) > 0) {
+		// The v2 box takes over whenever the shell can draw; its answers map onto the buttons.
+		if (type == MB_OKCANCEL) {
+			int shell = Shell_Message_Box(text, Fetch_String(TXT_OK), Fetch_String(TXT_CANCEL), NULL, 0);
+			if (shell >= 0) return(shell == 0 ? IDOK : IDCANCEL);
+		} else if (type == MB_YESNO) {
+			int shell = Shell_Message_Box(text, Fetch_String(TXT_YES), Fetch_String(TXT_NO), NULL, 0);
+			if (shell >= 0) return(shell == 0 ? IDYES : IDNO);
+		} else {
+			int shell = Shell_Message_Box(text, Fetch_String(TXT_OK), NULL, NULL, 0);
+			if (shell >= 0) return(IDOK);
+		}
+
 		HWND dialog;
 		if (type == MB_OKCANCEL) {
 			dialog = WS_Create_Dialog(ProgramInstance, IDD_MSGBOX_2, MainWindow, ODMessageBox_Proc, false);
@@ -404,7 +424,7 @@ int ODMessageBox(const char * text, int type, bool (*callback)(void), bool large
 /// whichever of the buttons the player pressed.
 /// </summary>
 /// <returns>Returns with TRUE if the message was dealt with here, FALSE otherwise.</returns>
-int CALLBACK ODMessageBox_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK ODMessageBox_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	switch (message) {
 		case WM_DRAWITEM:
@@ -447,7 +467,7 @@ void DisplayGameopts(HWND window, BOOL initialize)
 	#define MP_MIN_MONEY 2500
 
 	if (initialize) {
-		if (Session.Type == GAME_INTERNET && Session.IsWDT) {
+		if (Session.IsWDT) {
 			WDTTerritory * territory = WDT_Get_Territory(Session.WDTTerritory);
 			if (territory != NULL) {
 				EnableWindow(GetDlgItem(window, IDC_YOURSIDE), FALSE);
@@ -501,6 +521,22 @@ void DisplayGameopts(HWND window, BOOL initialize)
 		SendDlgItemMessage(window, IDC_GAME_SPEED_SLIDER, TBM_SETRANGE, TRUE, MAKELONG(0, 6)); /// Game Speed
 	}
 
+	/*
+	**	Computer players fill the seats the playing humans leave; an observer takes none. At least
+	**	two humans used to be assumed (six computers at most); with one player and observers the
+	**	seventh seat is free too.
+	*/
+	{
+		int playing = 0;
+		for (int i = 0; i < Session.Players.Count(); i++) {
+			if (Session.Players[i]->Player.House != LOBBY_OBSERVER_HOUSE) playing++;
+		}
+		int const most = std::clamp(MAX_PLAYERS - std::max(playing, 1), 0, MAX_PLAYERS - 1);
+		if ((int)SendDlgItemMessage(window, IDC_AIPLAYERS, TBM_GETRANGEMAX, 0, 0) != most) {
+			SendDlgItemMessage(window, IDC_AIPLAYERS, TBM_SETRANGE, TRUE, MAKELONG(0, most));
+		}
+	}
+
 	SendDlgItemMessage(window, IDC_UNITCOUNT, TBM_SETPOS, TRUE, Session.Options.UnitCount);
 	SendDlgItemMessage(window, IDC_TECHLEVEL, TBM_SETPOS, TRUE, BuildLevel);
 	SendDlgItemMessage(window, IDC_CREDITS, TBM_SETPOS, TRUE, Session.Options.Credits);
@@ -511,6 +547,11 @@ void DisplayGameopts(HWND window, BOOL initialize)
 	int button_state[] = { BST_UNCHECKED, BST_CHECKED };
 	SendDlgItemMessage(window, IDC_BRIDGE_DESTROY, BM_SETCHECK, button_state[Session.Options.BridgeDestruction], 0);
 	SendDlgItemMessage(window, IDC_FOG_OF_WAR, BM_SETCHECK, button_state[Session.Options.FogOfWar], 0);
+	SendDlgItemMessage(window, IDC_SHROUD, BM_SETCHECK, button_state[Session.Options.Shroud], 0);
+	SendDlgItemMessage(window, IDC_WEATHER, BM_SETCHECK, button_state[Session.Options.Weather], 0);
+	SendDlgItemMessage(window, IDC_SUPPORT_POWERS, BM_SETCHECK, button_state[Session.Options.SupportPowers], 0);
+	SendDlgItemMessage(window, IDC_MULTIPLE_QUEUES, BM_SETCHECK, button_state[Session.Options.MultipleQueues], 0);
+	SendDlgItemMessage(window, IDC_FRIENDLY_FIRE, BM_SETCHECK, button_state[Session.Options.FriendlyFire], 0);
 	SendDlgItemMessage(window, IDC_CRATES, BM_SETCHECK, button_state[Session.Options.Goodies], 0);
 	SendDlgItemMessage(window, IDC_ALLIES, BM_SETCHECK, button_state[Session.Options.AlliesAllowed], 0);
 	SendDlgItemMessage(window, IDC_HARVTRUCE, BM_SETCHECK, button_state[Session.Options.HarvTruce], 0);
@@ -537,18 +578,30 @@ void PumpGameopts(bool force, bool now)
 {
 	static int _last_pump_time = 0;
 	static bool _need_to_pump = false;
+	static int _last_ion_storms = -1;
 
 	static int _last_unit_count = -1;
 	static int _last_tech_level = -1;
 	static int _last_credits = -1;
 	static int _last_ai_players = -1;
 	static int _last_ai_difficulty = 1;
+	static int _last_ai_style = 0;
+	static int _last_ruleset = 0;
+	static int _last_game_mode = 0;
+	static int _last_time_limit = -1;
+	static int _last_horde_setup = -1;
 	static int _last_game_speed = -1;
 	static bool _last_mcv_redeploy = false;
 	static bool _last_allies_allowed = false;
 	static bool _last_harvester_truce = false;
 	static bool _last_capture_the_flag = false;
 	static bool _last_fog_of_war = false;
+	static bool _last_shroud = true;
+	static bool _last_weather = true;
+	static bool _last_support_powers = true;
+	static bool _last_multiple_queues = false;
+	static bool _last_shrinking_zone = true;
+	static bool _last_friendly_fire = true;
 	static bool _last_bases = false;
 	static bool _last_bridge_destruction = false;
 	static bool _last_goodies = false;
@@ -607,7 +660,19 @@ void PumpGameopts(bool force, bool now)
 		if (_last_harvester_truce != Session.Options.HarvTruce) do_pump = true;
 		if (_last_capture_the_flag != Session.Options.CTF) do_pump = true;
 		if (_last_fog_of_war != Session.Options.FogOfWar) do_pump = true;
+		if (_last_shroud != Session.Options.Shroud) do_pump = true;
+		if (_last_weather != Session.Options.Weather) do_pump = true;
+		if (_last_ion_storms != Session.Options.IonStorms) do_pump = true;
+		if (_last_support_powers != Session.Options.SupportPowers) do_pump = true;
+		if (_last_multiple_queues != Session.Options.MultipleQueues) do_pump = true;
+		if (_last_shrinking_zone != Session.Options.ShrinkingZone) do_pump = true;
+		if (_last_friendly_fire != Session.Options.FriendlyFire) do_pump = true;
 		if (_last_ai_difficulty != Session.Options.AIDifficulty) do_pump = true;
+		if (_last_ai_style != Session.Options.AIStyle) do_pump = true;
+		if (_last_ruleset != Session.Options.Ruleset) do_pump = true;
+		if (_last_game_mode != Session.Options.GameMode) do_pump = true;
+		if (_last_time_limit != Session.Options.TimeLimit) do_pump = true;
+		if (_last_horde_setup != Session.Options.HordeSetup) do_pump = true;
 
 		_last_scenario_description[43] = 0;
 		if (stricmp(_last_scenario_description, Session.Options.ScenarioDescription)) do_pump = true;
@@ -628,6 +693,11 @@ void PumpGameopts(bool force, bool now)
 			_last_credits = Session.Options.Credits;
 			_last_ai_players = Session.Options.AIPlayers;
 			_last_ai_difficulty = Session.Options.AIDifficulty;
+			_last_ai_style = Session.Options.AIStyle;
+			_last_ruleset = Session.Options.Ruleset;
+			_last_game_mode = Session.Options.GameMode;
+			_last_time_limit = Session.Options.TimeLimit;
+			_last_horde_setup = Session.Options.HordeSetup;
 			_last_bases = Session.Options.Bases;
 			_last_bridge_destruction = Session.Options.BridgeDestruction;
 			_last_goodies = Session.Options.Goodies;
@@ -639,6 +709,13 @@ void PumpGameopts(bool force, bool now)
 			_last_harvester_truce = Session.Options.HarvTruce;
 			_last_capture_the_flag = Session.Options.CTF;
 			_last_fog_of_war = Session.Options.FogOfWar;
+	_last_shroud = Session.Options.Shroud;
+	_last_weather = Session.Options.Weather;
+	_last_ion_storms = Session.Options.IonStorms;
+	_last_support_powers = Session.Options.SupportPowers;
+	_last_multiple_queues = Session.Options.MultipleQueues;
+	_last_shrinking_zone = Session.Options.ShrinkingZone;
+	_last_friendly_fire = Session.Options.FriendlyFire;
 			strcpy(_last_scenario_description, Session.Options.ScenarioDescription);
 			strcpy(_last_scenario_digest, Session.ScenarioDigest);
 			strcpy(_last_scenario_file_name, Session.ScenarioFileName);
@@ -712,17 +789,29 @@ void SendPrivateGameopts(char const * player, char const * options)
 /// <returns>bool; Did the scenario change?</returns>
 bool DecodePubGameopt(char * options, char * name)
 {
+	static int _last_ion_storms = -1;
 	static int _last_unit_count = -1;
 	static int _last_tech_level = -1;
 	static int _last_credits = -1;
 	static int _last_ai_players = -1;
 	static int _last_ai_difficulty = 1;
+	static int _last_ai_style = 0;
+	static int _last_ruleset = 0;
+	static int _last_game_mode = 0;
+	static int _last_time_limit = -1;
+	static int _last_horde_setup = -1;
 	static int _last_game_speed = -1;
 	static bool _last_mcv_redeploy = false;
 	static bool _last_allies_allowed = false;
 	static bool _last_harvester_truce = false;
 	static bool _last_capture_the_flag = false;
 	static bool _last_fog_of_war = false;
+	static bool _last_shroud = true;
+	static bool _last_weather = true;
+	static bool _last_support_powers = true;
+	static bool _last_multiple_queues = false;
+	static bool _last_shrinking_zone = true;
+	static bool _last_friendly_fire = true;
 	static bool _last_bases = false;
 	static bool _last_bridge_destruction = false;
 	static bool _last_goodies = false;
@@ -760,6 +849,16 @@ bool DecodePubGameopt(char * options, char * name)
 	token = strtok(NULL, ",");
 	if (token != NULL) {
 		Session.Options.FogOfWar = atol(token) != false;
+	}
+
+	token = strtok(NULL, ",");
+	if (token != NULL) {
+		Session.Options.Shroud = atol(token) != false;
+	}
+
+	token = strtok(NULL, ",");
+	if (token != NULL) {
+		Session.Options.Weather = atol(token) != false;
 	}
 
 	token = strtok(NULL, ",");
@@ -830,6 +929,55 @@ bool DecodePubGameopt(char * options, char * name)
 	token = strtok(NULL, ",");
 	if (token != NULL) {
 		Session.Options.GameSpeed = atol(token);
+		}
+
+		token = strtok(NULL, ",");
+		if (token != NULL) {
+			Session.Options.AIStyle = atol(token);
+	}
+
+	// The host's ruleset field is passed over: a new match is only played on the Definitive rules.
+	token = strtok(NULL, ",");
+	Session.Options.Ruleset = RULESET_DEFINITIVE;
+
+	token = strtok(NULL, ",");
+	if (token != NULL) {
+		Session.Options.GameMode = ModeAvailability::Valid_Index(atol(token), GameModes::Count());
+	}
+
+	token = strtok(NULL, ",");
+	if (token != NULL) {
+		Session.Options.SupportPowers = atoi(token) != false;
+	}
+
+	token = strtok(NULL, ",");
+	if (token != NULL) {
+		Session.Options.TimeLimit = atoi(token);
+	}
+
+	token = strtok(NULL, ",");
+	if (token != NULL) {
+		Session.Options.HordeSetup = atoi(token);
+	}
+
+	token = strtok(NULL, ",");
+	if (token != NULL) {
+		Session.Options.MultipleQueues = atoi(token) != false;
+	}
+
+	token = strtok(NULL, ",");
+	if (token != NULL) {
+		Session.Options.IonStorms = std::clamp(atoi(token), -1, 1);
+	}
+
+	token = strtok(NULL, ",");
+	if (token != NULL) {
+		Session.Options.ShrinkingZone = atoi(token) != 0;
+	}
+
+	token = strtok(NULL, ",");
+	if (token != NULL) {
+		Session.Options.FriendlyFire = atoi(token) != 0;
 	}
 
 	bool same_scenario = true;
@@ -938,6 +1086,11 @@ bool DecodePubGameopt(char * options, char * name)
 	if (_last_credits != Session.Options.Credits) do_decode = true;
 	if (_last_ai_players != Session.Options.AIPlayers) do_decode = true;
 	if (_last_ai_difficulty != Session.Options.AIDifficulty) do_decode = true;
+	if (_last_ai_style != Session.Options.AIStyle) do_decode = true;
+	if (_last_ruleset != Session.Options.Ruleset) do_decode = true;
+	if (_last_game_mode != Session.Options.GameMode) do_decode = true;
+	if (_last_time_limit != Session.Options.TimeLimit) do_decode = true;
+	if (_last_horde_setup != Session.Options.HordeSetup) do_decode = true;
 	if (_last_bases != Session.Options.Bases) do_decode = true;
 	if (_last_bridge_destruction != Session.Options.BridgeDestruction) do_decode = true;
 	if (_last_goodies != Session.Options.Goodies) do_decode = true;
@@ -946,6 +1099,13 @@ bool DecodePubGameopt(char * options, char * name)
 	if (_last_harvester_truce != Session.Options.HarvTruce) do_decode = true;
 	if (_last_capture_the_flag != Session.Options.CTF) do_decode = true;
 	if (_last_fog_of_war != Session.Options.FogOfWar) do_decode = true;
+	if (_last_shroud != Session.Options.Shroud) do_decode = true;
+	if (_last_weather != Session.Options.Weather) do_decode = true;
+	if (_last_ion_storms != Session.Options.IonStorms) do_decode = true;
+	if (_last_support_powers != Session.Options.SupportPowers) do_decode = true;
+	if (_last_multiple_queues != Session.Options.MultipleQueues) do_decode = true;
+	if (_last_shrinking_zone != Session.Options.ShrinkingZone) do_decode = true;
+	if (_last_friendly_fire != Session.Options.FriendlyFire) do_decode = true;
 	if (_last_short_game != Session.Options.ShortGame) do_decode = true;
 	if (_last_game_speed != Session.Options.GameSpeed) do_decode = true;
 	if (_last_crap_engineers != Session.Options.CrapEngineers) do_decode = true;
@@ -981,9 +1141,21 @@ bool DecodePubGameopt(char * options, char * name)
 	_last_credits = Session.Options.Credits;
 	_last_ai_players = Session.Options.AIPlayers;
 	_last_ai_difficulty = Session.Options.AIDifficulty;
+	_last_ai_style = Session.Options.AIStyle;
+	_last_ruleset = Session.Options.Ruleset;
+	_last_game_mode = Session.Options.GameMode;
+	_last_time_limit = Session.Options.TimeLimit;
+	_last_horde_setup = Session.Options.HordeSetup;
 	_last_allies_allowed = Session.Options.AlliesAllowed;
 	_last_bridge_destruction = Session.Options.BridgeDestruction;
 	_last_fog_of_war = Session.Options.FogOfWar;
+	_last_shroud = Session.Options.Shroud;
+	_last_weather = Session.Options.Weather;
+	_last_ion_storms = Session.Options.IonStorms;
+	_last_support_powers = Session.Options.SupportPowers;
+	_last_multiple_queues = Session.Options.MultipleQueues;
+	_last_shrinking_zone = Session.Options.ShrinkingZone;
+	_last_friendly_fire = Session.Options.FriendlyFire;
 	_last_goodies = Session.Options.Goodies;
 	_last_bases = Session.Options.Bases;
 	_last_crap_engineers = Session.Options.CrapEngineers;
@@ -1115,6 +1287,40 @@ int RandomMapWaypointCount(int index)
 }
 
 
+/// <summary>
+/// Reports whether a map sets [SpecialFlags] IonStorms=yes, which is what the lobby's "Ion storms"
+/// rule shows until the host picks On or Off. The answer for the last file and digest asked about is
+/// remembered, so a lobby may ask on every frame and a generated map is read again once it is made
+/// anew; a file that cannot be read counts as no.
+/// </summary>
+bool Map_Has_Ion_Storms(char const * filename, char const * digest)
+{
+	static char _file[_MAX_PATH] = "";
+	static char _digest[64] = "";
+	static bool _flag = false;
+	if (filename == NULL || filename[0] == '\0') {
+		return(false);
+	}
+	if (digest == NULL) {
+		digest = "";
+	}
+	if (stricmp(_file, filename) != 0 || strcmp(_digest, digest) != 0) {
+		// A map still on its way from the host is asked about again until it is here.
+		CCFileClass file(filename);
+		if (!file.Is_Available()) {
+			return(false);
+		}
+		strncpy(_file, filename, sizeof(_file) - 1);
+		_file[sizeof(_file) - 1] = '\0';
+		strncpy(_digest, digest, sizeof(_digest) - 1);
+		_digest[sizeof(_digest) - 1] = '\0';
+		INIClass ini;
+		_flag = ini.Load(file) && ini.Get_Bool("SpecialFlags", "IonStorms", false);
+	}
+	return(_flag);
+}
+
+
 static int LastPreviewedScenario;
 static int OriginalScenario;
 static HWND ScenarioPick;
@@ -1154,7 +1360,7 @@ bool Scenario_Select_Callback(void)
 	return(false);
 }
 
-int CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+INT_PTR CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 
 
 /// <summary>
@@ -1185,7 +1391,7 @@ int Scenario_Dialog(HWND top)
 /// </summary>
 /// <returns>Returns with TRUE if the message was dealt with here, FALSE to leave it to the
 /// dialog manager.</returns>
-int CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+INT_PTR CALLBACK Scenario_DlgProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	switch (message) {
 		case WM_NCDESTROY:

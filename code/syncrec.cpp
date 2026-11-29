@@ -46,8 +46,8 @@ void Sync_Format_Caller(char * buffer, size_t size, uint32_t rva)
 	// Without the base the map file was written against, the offset is printed on its own rather
 	// than turned into an address that would not be in any map file.
 	if (CallerContext.MapImageBase != 0) {
-		std::snprintf(buffer, size, "+%08x (map %08x)%s%s",
-			rva, rva + CallerContext.MapImageBase, gap, named);
+		std::snprintf(buffer, size, "+%08x (map %08llx)%s%s",
+			rva, (unsigned long long)(rva + CallerContext.MapImageBase), gap, named);
 	} else {
 		std::snprintf(buffer, size, "+%08x%s%s", rva, gap, named);
 	}

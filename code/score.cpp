@@ -51,6 +51,7 @@
 #include "_palette.h"
 #include "_surface.h"
 #include "_timer.h"
+#include "cheats.h"
 #include "conquer.h"
 #include "convert.h"
 #include "data.h"
@@ -395,9 +396,11 @@ void ScoreClass::Presentation(void)
 	**	remove their data, move everyone down a notch, and set index = where
 	**	their info goes
 	*/
-	if (hallfame[NUMFAMENAMES-1].score >= total)
+	// A match that used cheats is unrated and takes no place (cheats.h).
+	bool const unrated = Cheats::Match_Unrated();
+	if (!unrated && hallfame[NUMFAMENAMES-1].score >= total)
 								hallfame[NUMFAMENAMES-1].score = 0;
-	for (index = 0; index < NUMFAMENAMES; index++) {
+	for (index = unrated ? NUMFAMENAMES : 0; index < NUMFAMENAMES; index++) {
 		if (total > hallfame[index].score) {
 			if (index < (NUMFAMENAMES-1)) for (i = (NUMFAMENAMES-1); i > index; i--) hallfame[i] = hallfame[i-1];
 			hallfame[index].name[0] = 0;	// blank out the name
@@ -623,9 +626,9 @@ unsigned int ScoreClass::Do_Calc(HouseClass * house)
 /// <summary>
 /// Draws the casualty bar graphs onto the score screen.
 /// Losses are tallied for the player and its allies on one hand and for everybody else on
-/// the other, then handed to Do_Graph as a buildings pair and a units pair. Which tally
-/// is drawn on which bar depends on the player's side, so that each house's own color
-/// always lands in the same place.
+/// the other, then handed to Do_Graph as a buildings pair and a units pair. The player's
+/// own tally is always the left bar, drawn in the player's side color; the right bar takes
+/// the color of the first opposing house's side.
 /// </summary>
 void ScoreClass::Do_Graphs(void)
 {
@@ -650,13 +653,21 @@ void ScoreClass::Do_Graphs(void)
 		DebugString("AllyUnits %ld, AllyBuildings %ld, EnemyUnits %ld, EnemyBldgs %ld\n", allyu, allyb, enemyu, enemyb);
 	}
 
-	if (PlayerPtr->Class->Side == SIDE_GDI) {
-		Do_Graph(allyb, enemyb, 227);
-		Do_Graph(allyu, enemyu, 283);
-	} else {
-		Do_Graph(enemyb, allyb, 227);
-		Do_Graph(enemyu, allyu, 283);
+	RGBClass const gdi_color(253, 181, 28);
+	RGBClass const nod_color(250, 28, 28);
+	SideType enemy_side = (PlayerPtr->Class->Side == SIDE_GDI) ? SIDE_NOD : SIDE_GDI;
+	for (int hous = 0; hous < Houses.Count(); hous++) {
+		HouseClass * hows = Houses[hous];
+		if (hows != PlayerPtr && !(PlayerPtr->Is_Ally(hows) && hows->Is_Ally(PlayerPtr)) && (hows->Class->Side == SIDE_GDI || hows->Class->Side == SIDE_NOD)) {
+			enemy_side = hows->Class->Side;
+			break;
+		}
 	}
+	RGBClass const & left_color = (PlayerPtr->Class->Side == SIDE_NOD) ? nod_color : gdi_color;
+	RGBClass const & right_color = (enemy_side == SIDE_NOD) ? nod_color : gdi_color;
+
+	Do_Graph(allyb, enemyb, 227, left_color, right_color);
+	Do_Graph(allyu, enemyu, 283, left_color, right_color);
 }
 
 
@@ -675,7 +686,7 @@ void ScoreClass::Do_Graphs(void)
 *   05/03/1995 BWG : Created.                                             *
 *=========================================================================*/
 
-void ScoreClass::Do_Graph(int gkilled, int nkilled, int xpos)
+void ScoreClass::Do_Graph(int gkilled, int nkilled, int xpos, RGBClass const & left_color, RGBClass const & right_color)
 {
 	Rect rect1(0,0,0,0);
 	Rect rect2(0,0,0,0);
@@ -703,18 +714,18 @@ void ScoreClass::Do_Graph(int gkilled, int nkilled, int xpos)
 	Rect trect;
 
 	trect.Set(xpos, ypos - gdikilled, 4, gdikilled);
-	SurfacePtr->Fill_Rect_Trans(trect, RGBClass(253, 181, 28), 25);
+	SurfacePtr->Fill_Rect_Trans(trect, left_color, 25);
 	trect.Set(xpos + 4, ypos - gdikilled, 7, gdikilled);
-	SurfacePtr->Fill_Rect_Trans(trect, RGBClass(253, 181, 28), 50);
+	SurfacePtr->Fill_Rect_Trans(trect, left_color, 50);
 	trect.Set(xpos + 11, ypos - gdikilled, 4, gdikilled);
-	SurfacePtr->Fill_Rect_Trans(trect, RGBClass(253, 181, 28), 25);
+	SurfacePtr->Fill_Rect_Trans(trect, left_color, 25);
 
 	trect.Set(xpos + 132, ypos - nodkilled, 4, nodkilled);
-	SurfacePtr->Fill_Rect_Trans(trect, RGBClass(250, 28, 28), 25);
+	SurfacePtr->Fill_Rect_Trans(trect, right_color, 25);
 	trect.Set(xpos + 132 + 4, ypos - nodkilled, 7, nodkilled);
-	SurfacePtr->Fill_Rect_Trans(trect, RGBClass(250, 28, 28), 50);
+	SurfacePtr->Fill_Rect_Trans(trect, right_color, 50);
 	trect.Set(xpos + 132 + 11, ypos - nodkilled, 4, nodkilled);
-	SurfacePtr->Fill_Rect_Trans(trect, RGBClass(250, 28, 28), 25);
+	SurfacePtr->Fill_Rect_Trans(trect, right_color, 25);
 
 
 	int gdicount = 1;

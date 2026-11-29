@@ -51,6 +51,7 @@ class FileEntryClass {
 		FILETIME DateTime;  // date/time stamp of file
 		bool Valid;         // Is the scenario valid?
 		GameType Type;
+		bool Unrated = false;	// Made in a match that used cheats (cheats.h).
 
 		FileEntryClass(void) :
 			Scenario(0),
@@ -80,18 +81,6 @@ class LoadOptionsClass
 			WWDELETE
 		};
 
-		/*
-		 * Save games carry this in their version header. Only a save stamped with the
-		 * current value loads; the per-member save format has no reader for anything
-		 * else, so every earlier stamp is refused outright.
-		 *
-		 * It is the packed project version. Development snapshots within one version
-		 * share this value without promising that their saves interoperate.
-		 */
-		enum {
-			GAMEVER_OPENTS = OPENTS_VERSION_PACKED
-		};
-
 		LoadOptionsClass (void);
 		virtual ~LoadOptionsClass (void);
 
@@ -117,6 +106,7 @@ class LoadOptionsClass
 		static int __cdecl Compare(const void *p1, const void *p2); // for qsort()
 
 		bool Dialog(void);
+		bool Native_Dialog(bool & result);
 
 		// How many of the newest files the list reads headers for; reading one costs a disk open.
 		virtual std::size_t Scan_Limit(void) const {return(SIZE_MAX);}
@@ -128,9 +118,9 @@ class LoadOptionsClass
 		static void Save_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPARAM lparam, int id);
 		static void Delete_Dialog_On_WM_COMMAND(HWND window, WPARAM wparam, LPARAM lparam, int id);
 
-		static LRESULT CALLBACK Load_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-		static LRESULT CALLBACK Save_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-		static LRESULT CALLBACK Delete_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+		static INT_PTR CALLBACK Load_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+		static INT_PTR CALLBACK Save_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+		static INT_PTR CALLBACK Delete_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 
 		/*
 		**	This is the requested style of the dialog

@@ -13,3 +13,4 @@
 void Game_Window_On_Paint(bool update_surface);
 void Game_Window_On_Right_Mouse_Up(void);
 void Game_Window_On_Mouse_Wheel(int delta);
+int Game_Window_Take_Wheel(void);

@@ -111,15 +111,17 @@ MSShapeAnim::MSShapeAnim(char const * name, int x, int y, ConvertClass * drawer,
 	AllocLoaded(false)
 {
 	Shape = (ShapeSet *)MFCD::Retrieve(name);
-	if (Shape == NULL) {
+	if (Shape == NULL && name != NULL) {
 		CCFileClass file(name);
 		Shape = (ShapeSet *)Load_Alloc_Data(file);
-		AllocLoaded = true;
-		DebugString("MSShapeAnim: AllocLoaded %s\n", name);
+		AllocLoaded = (Shape != NULL);
+		if (AllocLoaded) {
+			DebugString("MSShapeAnim: AllocLoaded %s\n", name);
+		}
 	}
 
 	StartFrame = 0;
-	StopFrame = Shape->Get_Count() - 1;
+	StopFrame = (Shape != NULL) ? (Shape->Get_Count() - 1) : 0;
 }
 
 
@@ -146,9 +148,11 @@ MSShapeAnim::~MSShapeAnim(void)
 void MSShapeAnim::Set_Frame(unsigned frame)
 {
 	Rect rect = Get_Rect();
-	HiddenSurface->Blit_From(rect, *AlternateSurface, rect);
+	if (HiddenSurface != NULL && AlternateSurface != NULL) {
+		HiddenSurface->Blit_From(rect, *AlternateSurface, rect);
+	}
 	CurFrame = frame;
-	if (CurFrame >= (unsigned)Shape->Get_Count()) {
+	if (Shape != NULL && CurFrame >= (unsigned)Shape->Get_Count()) {
 		CurFrame = Shape->Get_Count() - 1;
 	}
 }
@@ -163,7 +167,7 @@ void MSShapeAnim::Set_Frame(unsigned frame)
 void MSShapeAnim::Set_Start_Frame(unsigned frame)
 {
 	StartFrame = frame;
-	if (StartFrame >= (unsigned)Shape->Get_Count()) {
+	if (Shape != NULL && StartFrame >= (unsigned)Shape->Get_Count()) {
 		StartFrame = Shape->Get_Count() - 1;
 	}
 }
@@ -178,7 +182,7 @@ void MSShapeAnim::Set_Start_Frame(unsigned frame)
 void MSShapeAnim::Set_Stop_Frame(unsigned frame)
 {
 	StopFrame = frame;
-	if (StopFrame >= (unsigned)Shape->Get_Count()) {
+	if (Shape != NULL && StopFrame >= (unsigned)Shape->Get_Count()) {
 		StopFrame = Shape->Get_Count() - 1;
 	}
 }
@@ -194,6 +198,11 @@ void MSShapeAnim::Set_Stop_Frame(unsigned frame)
 /// <returns>bool; Has the anim finished and become ready for deletion?</returns>
 bool MSShapeAnim::Advance(Surface * surface, Rect & rect)
 {
+	if (Shape == NULL || Drawer == NULL) {
+		rect.Set(0, 0, 0, 0);
+		return(true);
+	}
+
 	if (Active == true && Timer == 0) {
 
 		Timer = Rate;
@@ -242,6 +251,10 @@ bool MSShapeAnim::Advance(Surface * surface, Rect & rect)
 /// <param name="rect">The damaged region to draw within, or NULL to draw unconditionally.</param>
 void MSShapeAnim::Redraw(Surface * surface, Rect const * rect)
 {
+	if (Shape == NULL || Drawer == NULL) {
+		return;
+	}
+
 	Rect shape_rect(0, 0, 0, 0);
 
 	if (rect != NULL) {
@@ -273,6 +286,10 @@ void MSShapeAnim::Redraw(Surface * surface, Rect const * rect)
 /// <returns>Returns with the bounding rectangle of the frame on display.</returns>
 Rect MSShapeAnim::Get_Rect(void) const
 {
+	if (Shape == NULL) {
+		return(Rect(XPos, YPos, 0, 0));
+	}
+
 	Rect rect = Shape->Get_Rect(CurFrame);
 	rect.X += XPos;
 	rect.Y += YPos;
@@ -935,7 +952,7 @@ int MSPrintAnim::Word_Wrap(char * string, int length, MSFont * font, int line_wi
 	}
 
 	line_width -= font->Get_Font_Width();
-	unsigned int blen = length - strlen(string) - 1;
+	unsigned int blen = length - (unsigned int)strlen(string) - 1;
 
 	while (*char_ptr) {
 		int current_width = 0;
@@ -1130,7 +1147,7 @@ void MSPrintAnim::Redraw(Surface * surface, Rect const * rect)
 		int y = YPos;
 
 		unsigned printed = Get_Printed_Char_Count();
-		unsigned end = std::min(printed, strlen(String));
+		unsigned end = std::min<size_t>(printed, strlen(String));
 
 		for (unsigned char_index = LineStart; char_index < end; char_index++) {
 			if (String[char_index] == '\n') {
@@ -1635,8 +1652,16 @@ void MSPCXAnim::Redraw(Surface * surface, const Rect * rect)
 /// </summary>
 void MSPCXAnim::Restore(const Rect & rect)
 {
-	if (Image != NULL && Active) {
-		TargetSurface->Blit_From(Area, *Image, Image->Get_Rect());
+	/*
+	 * Restore unconditionally, as upstream does. A finished backdrop movie (MSVQAnim::Restore)
+	 * repaints its whole still image over the alternate surface whatever region is passed, so
+	 * every image above it must be put back too -- skipping those outside 'rect' (a menu
+	 * item's ActiveRect on hover) erased all the other items' artwork from the menu.
+	 */
+	(void)rect;
+	Surface * target = AlternateSurface != NULL ? AlternateSurface : TargetSurface;
+	if (Image != NULL && Active && target != NULL && Area.Is_Valid()) {
+		target->Blit_From(Area, *Image, Image->Get_Rect());
 	}
 }
 

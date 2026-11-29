@@ -1,9 +1,9 @@
 # Limit the generated solution to supported configurations.
 set(CMAKE_CONFIGURATION_TYPES Debug Release CACHE STRING "" FORCE)
 
-# OpenTS currently supports 32-bit (x86) builds only.
-if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
-    message(FATAL_ERROR "OpenTS must be built as 32-bit x86. Reconfigure with -A Win32.")
+# x64 is the supported build; Win32 still builds.
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "OpenTS builds as 32-bit x86 (-A Win32) or 64-bit x64 (-A x64).")
 endif()
 
 #
@@ -97,15 +97,15 @@ set(OPENTS_COMPILE_OPTIONS
     $<$<CONFIG:Debug>:
 
         # ---------- C++ ----------
-        # /arch:SSE2 -- IEEE-754 single precision, no x87 excess precision.
+        # /arch:SSE2 (Win32; implied on x64) -- IEEE-754 single precision, no x87 excess precision.
         # /fp:precise -- no reassociation of the engine's accumulations.
         $<$<COMPILE_LANGUAGE:CXX>:
-            /Zi /Od /RTC1 /GR $<$<CXX_COMPILER_ID:MSVC>:/MP> /EHsc /Oy- /MTd /Zc:__cplusplus /arch:SSE2 /fp:precise
+            /Z7 /FS /Od /RTC1 /GR $<$<CXX_COMPILER_ID:MSVC>:/MP> /EHsc /Oy- /MTd /Zc:__cplusplus ${OPENTS_ARCH_SSE2} /fp:precise
         >
 
         # ---------- C ----------
         $<$<COMPILE_LANGUAGE:C>:
-            /Zi /Od /RTC1 $<$<C_COMPILER_ID:MSVC>:/MP> /Oy- /arch:SSE2 /fp:precise
+            /Z7 /FS /Od /RTC1 $<$<C_COMPILER_ID:MSVC>:/MP> /Oy- ${OPENTS_ARCH_SSE2} /fp:precise
         >
     >
 
@@ -113,15 +113,15 @@ set(OPENTS_COMPILE_OPTIONS
     $<$<CONFIG:Release>:
 
         # ---------- C++ ----------
-        # /arch:SSE2 -- IEEE-754 single precision, no x87 excess precision.
+        # /arch:SSE2 (Win32; implied on x64) -- IEEE-754 single precision, no x87 excess precision.
         # /fp:precise -- no reassociation of the engine's accumulations.
         $<$<COMPILE_LANGUAGE:CXX>:
-            /Zi /O2 /GF /GR $<$<CXX_COMPILER_ID:MSVC>:/MP> /EHsc /MT /Zc:__cplusplus /arch:SSE2 /fp:precise
+            /Z7 /FS /O2 /GF /GR $<$<CXX_COMPILER_ID:MSVC>:/MP> /EHsc /MT /Zc:__cplusplus ${OPENTS_ARCH_SSE2} /fp:precise
         >
 
         # ---------- C ----------
         $<$<COMPILE_LANGUAGE:C>:
-            /Zi /O2 /GF $<$<C_COMPILER_ID:MSVC>:/MP> /arch:SSE2 /fp:precise
+            /Z7 /FS /O2 /GF $<$<C_COMPILER_ID:MSVC>:/MP> ${OPENTS_ARCH_SSE2} /fp:precise
         >
     >
 )
@@ -137,11 +137,57 @@ target_compile_options(OpenTS PRIVATE ${OPENTS_COMPILE_OPTIONS})
 # library, so the movie code is reached the same way from anywhere in the solution.
 add_subdirectory(vqalib)
 
+#
+# ---------------------------------------------------------
+# Modernization library
+# ---------------------------------------------------------
+#
+# The library is compiled from its sources. The prebuilt lib/OpenTSModernization.lib is Win32-only
+# and stays reachable for a Win32 build with OPENTS_MODERNIZATION_FROM_SOURCE=OFF.
+# Where the modernization folder is: $SUN_DEV_DIR/modernization when SUN_DEV_DIR is set, else the folder beside the
+# checkout (the main checkout and a worktree both sit one or two levels below the folder that holds it), else the old place.
+set(_OPENTS_MOD_DEFAULT "c:/Westwood/SUN/modernization")
+if(DEFINED ENV{SUN_DEV_DIR} AND EXISTS "$ENV{SUN_DEV_DIR}/modernization/src")
+    set(_OPENTS_MOD_DEFAULT "$ENV{SUN_DEV_DIR}/modernization")
+else()
+    foreach(_ots_cand "${CMAKE_CURRENT_LIST_DIR}/../../modernization" "${CMAKE_CURRENT_LIST_DIR}/../../../modernization")
+        if(EXISTS "${_ots_cand}/src")
+            get_filename_component(_OPENTS_MOD_DEFAULT "${_ots_cand}" ABSOLUTE)
+            break()
+        endif()
+    endforeach()
+endif()
+set(OPENTS_MODERNIZATION_DIR "${_OPENTS_MOD_DEFAULT}" CACHE PATH "Modernization library root (include, lib, src)")
+option(OPENTS_MODERNIZATION_FROM_SOURCE "Compile the modernization library from its sources" ON)
+
+if(OPENTS_MODERNIZATION_FROM_SOURCE)
+    file(GLOB_RECURSE OPENTS_MODERNIZATION_SRC CONFIGURE_DEPENDS "${OPENTS_MODERNIZATION_DIR}/src/*.cpp")
+    if(NOT OPENTS_MODERNIZATION_SRC)
+        message(FATAL_ERROR "No modernization sources under ${OPENTS_MODERNIZATION_DIR}/src.")
+    endif()
+    add_library(OpenTSModernization STATIC ${OPENTS_MODERNIZATION_SRC})
+    target_compile_features(OpenTSModernization PRIVATE cxx_std_20)
+    target_compile_options(OpenTSModernization PRIVATE ${OPENTS_COMPILE_OPTIONS})
+    target_include_directories(OpenTSModernization PUBLIC "${OPENTS_MODERNIZATION_DIR}/include")
+    set_target_properties(OpenTSModernization PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+    set(OPENTS_MODERNIZATION_LIB OpenTSModernization)
+else()
+    set(OPENTS_MODERNIZATION_LIB "${OPENTS_MODERNIZATION_DIR}/lib/OpenTSModernization.lib")
+endif()
+
 message(STATUS "${PROJECT_NAME}: Adding include paths...")
 target_include_directories(OpenTS PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${OPENTS_GENERATED_DIR}"
+    "${OPENTS_MODERNIZATION_DIR}/include"
 )
+
+# miniaudio carries the world (spatial) audio. The same definitions apply to the one C file
+# that compiles it and to every file that includes its header, so the structs match.
+target_include_directories(OpenTS PRIVATE "${CMAKE_SOURCE_DIR}/thirdparty/miniaudio")
+target_compile_definitions(OpenTS PRIVATE
+    MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_WASAPI MA_ENABLE_NULL
+    MA_NO_ENCODING MA_NO_GENERATION MA_NO_MP3 MA_NO_FLAC)
 
 # The generated build stamp has to exist before anything compiles.
 add_dependencies(OpenTS OpenTSBuildStamp)
@@ -164,6 +210,211 @@ if(OPENTS_EXPERIMENTAL_CLANG_CL AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bgfxbackend.cpp" APPEND PROPERTY
         COMPILE_OPTIONS "/FI${CMAKE_SOURCE_DIR}/thirdparty/bx-clang-compat.h"
     )
+endif()
+
+#
+# ---------------------------------------------------------
+# GPU terrain pass (Phase 3 prototype)
+# ---------------------------------------------------------
+#
+# gputerrain.cpp is a second bgfx translation unit. While OPENTS_GPU_TERRAIN is 0 in
+# gputerrain.h it compiles to stubs and needs no shaders, so it shares the backend's
+# settings and nothing else changes.
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/gputerrain.cpp" PROPERTIES
+    INCLUDE_DIRECTORIES
+        "${BGFX_ROOT}/include;${CMAKE_SOURCE_DIR}/thirdparty/bgfx.cmake/bx/include"
+    COMPILE_DEFINITIONS
+        "BX_CONFIG_DEBUG=$<IF:$<CONFIG:Debug>,1,$<BOOL:${BX_CONFIG_DEBUG}>>"
+    COMPILE_OPTIONS "/Zc:preprocessor"
+)
+if(OPENTS_EXPERIMENTAL_CLANG_CL AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gputerrain.cpp" APPEND PROPERTY
+        COMPILE_OPTIONS "/FI${CMAKE_SOURCE_DIR}/thirdparty/bx-clang-compat.h"
+    )
+endif()
+
+foreach(_opents_bgfx_tu
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpupost.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpucompare.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpusprite.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpulight.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpucfx.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp"
+)
+    set_source_files_properties("${_opents_bgfx_tu}" PROPERTIES
+        INCLUDE_DIRECTORIES
+            "${BGFX_ROOT}/include;${CMAKE_SOURCE_DIR}/thirdparty/bgfx.cmake/bx/include"
+        COMPILE_DEFINITIONS
+            "BX_CONFIG_DEBUG=$<IF:$<CONFIG:Debug>,1,$<BOOL:${BX_CONFIG_DEBUG}>>"
+        COMPILE_OPTIONS "/Zc:preprocessor"
+    )
+    if(OPENTS_EXPERIMENTAL_CLANG_CL AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+        set_property(SOURCE "${_opents_bgfx_tu}" APPEND PROPERTY
+            COMPILE_OPTIONS "/FI${CMAKE_SOURCE_DIR}/thirdparty/bx-clang-compat.h"
+        )
+    endif()
+endforeach()
+
+# The shaders are compiled to C headers by bgfx's shaderc: the in-tree target when
+# thirdparty builds the bgfx tools, otherwise a shaderc found on the PATH or named by
+# OPENTS_SHADERC. Off by default, since the shipped build does not use the pass.
+option(OPENTS_GPU_SHADERS "Compile the GPU terrain shaders with bgfx shaderc" OFF)
+
+if(OPENTS_GPU_SHADERS)
+    if(TARGET shaderc)
+        set(OPENTS_SHADERC_COMMAND shaderc)
+    else()
+        find_program(OPENTS_SHADERC NAMES shaderc shadercRelease shadercDebug)
+        set(OPENTS_SHADERC_COMMAND "${OPENTS_SHADERC}")
+    endif()
+
+    if(NOT OPENTS_SHADERC_COMMAND)
+        message(FATAL_ERROR
+            "OPENTS_GPU_SHADERS needs bgfx shaderc. Either build the bgfx tools "
+            "(BGFX_BUILD_TOOLS and BGFX_BUILD_TOOLS_SHADER in thirdparty/CMakeLists.txt) or "
+            "pass -DOPENTS_SHADERC=<path to shaderc.exe>.")
+    endif()
+
+    set(OPENTS_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
+    set(OPENTS_SHADER_OUT "${CMAKE_BINARY_DIR}/generated/shaders")
+    set(OPENTS_SHADER_VARYING "${OPENTS_SHADER_DIR}/varying_gputerrain.def.sc")
+
+    # profile;platform;output folder;array suffix. The suffixes and folders follow
+    # bgfx's own embedded shader naming (bgfxToolUtils.cmake).
+    set(OPENTS_SHADER_PROFILES
+        "s_5_0|windows|dxbc|dxbc"
+        "s_6_0|windows|dxil|dxil"
+        "spirv|linux|spirv|spv"
+    )
+
+    set(OPENTS_SHADER_JOBS
+        "vertex|vs_gputerrain|varying_gputerrain.def.sc"
+        "fragment|fs_gputerrain|varying_gputerrain.def.sc"
+        "vertex|vs_gpulight|varying_gpulight.def.sc"
+        "fragment|fs_gpulight|varying_gpulight.def.sc"
+        "vertex|vs_glow|varying_gpupost.def.sc"
+        "fragment|fs_glow|varying_gpupost.def.sc"
+        "vertex|vs_haze|varying_gpupost.def.sc"
+        "fragment|fs_haze_splat|varying_gpupost.def.sc"
+        "fragment|fs_haze_resolve|varying_gpupost.def.sc"
+        "fragment|fs_weather|varying_gpupost.def.sc"
+        "fragment|fs_overlaykey|varying_gpupost.def.sc"
+        "fragment|fs_uirestore|varying_gpupost.def.sc"
+        "fragment|fs_mapmask|varying_gpupost.def.sc"
+        "vertex|vs_worldfx|varying_gpupost.def.sc"
+        "fragment|fs_worldfx|varying_gpupost.def.sc"
+        "fragment|fs_worldfx_map|varying_gpupost.def.sc"
+        "fragment|fs_worldfx_scene|varying_gpupost.def.sc"
+        "fragment|fs_worldlight|varying_gpupost.def.sc"
+        "fragment|fs_waterfx|varying_gpupost.def.sc"
+        "fragment|fs_hdrbloom|varying_gpupost.def.sc"
+        "fragment|fs_hdrresolve|varying_gpupost.def.sc"
+        "vertex|vs_gpusprite|varying_gpusprite.def.sc"
+        "fragment|fs_gpusprite|varying_gpusprite.def.sc"
+        "vertex|vs_shroud|varying_shroud.def.sc"
+        "fragment|fs_shroud|varying_shroud.def.sc"
+        "fragment|fs_present_sharp|varying_shroud.def.sc"
+        "vertex|vs_cfx|varying_cfx.def.sc"
+        "fragment|fs_cfx|varying_cfx.def.sc"
+        "fragment|fs_vqa_decode|varying_gpupost.def.sc"
+        "compute|cs_voxkey|varying_gpupost.def.sc"
+        "compute|cs_voxtexel|varying_gpupost.def.sc"
+        "compute|cs_voxfill|varying_gpupost.def.sc"
+        "compute|cs_voxclear|varying_gpupost.def.sc"
+        "compute|cs_voxhikey|varying_gpupost.def.sc"
+        "compute|cs_voxhitexel|varying_gpupost.def.sc"
+        "compute|cs_voxhifill|varying_gpupost.def.sc"
+        "compute|cs_voxhiclear|varying_gpupost.def.sc"
+    )
+
+    set(OPENTS_SHADER_HEADERS "")
+    set(OPENTS_SHADER_SOURCES "${OPENTS_SHADER_VARYING}" "${OPENTS_SHADER_DIR}/varying_gpulight.def.sc" "${OPENTS_SHADER_DIR}/varying_gpupost.def.sc" "${OPENTS_SHADER_DIR}/varying_gpusprite.def.sc" "${OPENTS_SHADER_DIR}/varying_shroud.def.sc")
+    foreach(job ${OPENTS_SHADER_JOBS})
+        string(REPLACE "|" ";" job_fields "${job}")
+        list(GET job_fields 0 stage)
+        list(GET job_fields 1 source_name)
+        list(GET job_fields 2 varying_name)
+        set(source "${OPENTS_SHADER_DIR}/${source_name}.sc")
+        set(varying_path "${OPENTS_SHADER_DIR}/${varying_name}")
+        list(APPEND OPENTS_SHADER_SOURCES "${source}")
+
+        foreach(entry ${OPENTS_SHADER_PROFILES})
+            string(REPLACE "|" ";" fields "${entry}")
+            list(GET fields 0 profile)
+            list(GET fields 1 platform)
+            list(GET fields 2 folder)
+            list(GET fields 3 suffix)
+
+            set(output "${OPENTS_SHADER_OUT}/${folder}/${source_name}.sc.bin.h")
+            add_custom_command(
+                OUTPUT "${output}"
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${OPENTS_SHADER_OUT}/${folder}"
+                COMMAND ${OPENTS_SHADERC_COMMAND}
+                    -f "${source}" -o "${output}" --bin2c "${source_name}_${suffix}"
+                    --type ${stage} --platform ${platform} --profile ${profile}
+                    --varyingdef "${varying_path}" -i "${BGFX_ROOT}/src"
+                    -O "$<IF:$<CONFIG:Debug>,0,3>" --Werror
+                MAIN_DEPENDENCY "${source}"
+                DEPENDS "${varying_path}"
+                COMMENT "shaderc ${source_name} (${profile})"
+                VERBATIM
+            )
+            list(APPEND OPENTS_SHADER_HEADERS "${output}")
+        endforeach()
+    endforeach()
+
+    add_custom_target(OpenTSShaders DEPENDS ${OPENTS_SHADER_HEADERS}
+        SOURCES ${OPENTS_SHADER_SOURCES}
+    )
+    add_dependencies(OpenTS OpenTSShaders)
+
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gputerrain.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gputerrain.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpupost.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpupost.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpusprite.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpusprite.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpulight.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpulight.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpucfx.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpucfx.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+endif()
+
+set(OPENTS_PRECOMPILED_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/shaders/generated")
+if(NOT OPENTS_GPU_SHADERS AND EXISTS "${OPENTS_PRECOMPILED_SHADER_DIR}/dxil/vs_glow.sc.bin.h")
+    foreach(_opents_shader_tu
+        "${CMAKE_CURRENT_SOURCE_DIR}/gputerrain.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpupost.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpusprite.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpulight.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpucfx.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp"
+    )
+        set_property(SOURCE "${_opents_shader_tu}" APPEND PROPERTY
+            INCLUDE_DIRECTORIES "${OPENTS_PRECOMPILED_SHADER_DIR}")
+        set_property(SOURCE "${_opents_shader_tu}" APPEND PROPERTY
+            COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    endforeach()
 endif()
 
 message(STATUS "${PROJECT_NAME}: Adding compilier definitions...")
@@ -192,7 +443,7 @@ message(STATUS "${PROJECT_NAME}: Applying linker options...")
 #  DSound.lib
 #  Version.lib
 #  Winmm.lib
-#  wsock32.lib
+#  ws2_32.lib (not wsock32: a wsock32.dll left in the game folder by old network patches would be loaded in its place)
 #  + all Win32 libs
 #
 
@@ -202,6 +453,8 @@ target_link_libraries(OpenTS PRIVATE
     bgfx
     bx
     bimg
+    ${OPENTS_MODERNIZATION_LIB}
+    lzo
     comctl32
     dbghelp
     dsound
@@ -209,7 +462,7 @@ target_link_libraries(OpenTS PRIVATE
     psapi
     version
     winmm
-    wsock32
+    ws2_32
     kernel32 user32 gdi32 winspool comdlg32 advapi32 shell32
     ole32 oleaut32 uuid odbc32 odbccp32
 )

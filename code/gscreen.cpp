@@ -45,31 +45,387 @@
 #include "always.h"
 
 #include "gscreen.h"
+#include "frameprof.h"
 
+#include "accessoptions.h"
 #include "_bench.h"
+#include "battleoverlay.h"
 #include "_keyboar.h"
 #include "_map.h"
 #include "_rect.h"
 #include "_surface.h"
 #include "_tactica.h"
 #include "_tooltip.h"
+#include "compositedirty.h"
 #include "_xmouse.h"
 #include "bench.h"
+#include "captions.h"
 #include "cctooltip.h"
+#include "combatfx.h"
 #include "gadget.h"
+#include "globals.h"
 #include "goptions.h"
+#include "bgfxbackend.h"
+#include "gpupost.h"
+#include "gpusprite.h"
+#include "gputerrain.h"
 #include "keyboard.h"
+#include "misc.h"
 #include "savestream.h"
 #include "session.h"
 #include "surface.h"
 #include "tactical.h"
 #include "video.h"
+#include "dbgprint.h"
+#include "ftimer.h"
+#include "win.h"
 
 #include "bench.hh"
 
+#include "_logic.h"
+#include "logic.h"
+#include "object.h"
+#include "queue.h"
+#include "random.h"
+#include "scenario.h"
+#include "spawner.h"
+#include "observerzoom.h"
+#include "_voxel.h"
+#include "voxdrsys.h"
+
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include "cliffcollapse.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+
+/*
+ * Frame time split (logging only, gpu_frametime_investigation.md question 1). Milliseconds summed
+ * over the BENCH window, printed with it as one "BENCH frame_split" line: the tactical passes per
+ * frame (all three calls), the gscreen work before them, Draw_It, the interface draw and close,
+ * and the present's set-up in Blit_Display. No behaviour depends on any of it.
+ */
+namespace {
+struct FrameSplit {
+	double Tactical = 0.0;
+	double Pre = 0.0;
+	double DrawIt = 0.0;
+	double UiDraw = 0.0;
+	double UiClose = 0.0;
+	double BlitPre = 0.0;
+	unsigned int Frames = 0;
+};
+FrameSplit _Split;
+using SplitClock = std::chrono::steady_clock;
+inline double Split_Ms(SplitClock::time_point const & since)
+{
+	return std::chrono::duration<double, std::milli>(SplitClock::now() - since).count();
+}
+}
+
+/*
+ * Bench-only hash diagnostics (environment variable HASHDIAG, and only in frame-checksum mode;
+ * normal play never reaches this). Per frame it logs one "BENCH band" line: the row-band hashes of
+ * the tactical rectangle after the final draw, the hashes after each draw layer, and the number of
+ * render passes since the last logged frame. HASHDIAG_DUMP=a-b writes the hashed rectangle of those
+ * frames to HashDump_<frame>.bin (raw rows, 16 byte header: w, h, bytes per pixel, stride).
+ * HASHDIAG_LAYERS adds the per-layer hashes. With HASHDIAG_STRIP also set, the first frames where the
+ * button layer changed the picture are written as HashStrip_<frame>_fg.bin (before) and _btn.bin (after).
+ */
+namespace {
+bool Diag_On(void)
+{
+	static int state = -1;
+	if (state < 0) {
+		state = (getenv("HASHDIAG") != NULL) ? 1 : 0;
+	}
+	return(state == 1 && Spawner_Frame_Checksum());
+}
+
+unsigned Diag_Rows_Hash(Surface & surface, int y_from, int y_to)
+{
+	int x0 = std::max(TacticalRect.X, 0);
+	int y0 = std::max(TacticalRect.Y, 0);
+	int x1 = std::min(TacticalRect.X + TacticalRect.Width, surface.Get_Width());
+	int y1 = std::min(TacticalRect.Y + TacticalRect.Height, surface.Get_Height());
+	y_from = std::max(y_from, y0);
+	y_to = std::min(y_to, y1);
+	if (x1 <= x0 || y_to <= y_from) {
+		return(0);
+	}
+	unsigned char const * base = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		base = static_cast<unsigned char const *>(surface.Lock(Point2D(x0, y0)));
+	}
+	if (base == NULL) {
+		return(0);
+	}
+	int stride = surface.Stride();
+	size_t rowbytes = static_cast<size_t>(x1 - x0) * surface.Bytes_Per_Pixel();
+	std::uint64_t hash = 14695981039346656037ULL;
+	for (int y = y_from; y < y_to; y++) {
+		unsigned char const * row = base + static_cast<std::ptrdiff_t>(y - y0) * stride;
+		size_t index = 0;
+		for (; index + 8 <= rowbytes; index += 8) {
+			std::uint64_t word;
+			std::memcpy(&word, row + index, sizeof(word));
+			hash = (hash ^ word) * 1099511628211ULL;
+		}
+		for (; index < rowbytes; index++) {
+			hash = (hash ^ row[index]) * 1099511628211ULL;
+		}
+	}
+	surface.Unlock();
+	return(static_cast<unsigned>(hash ^ (hash >> 32)));
+}
+
+enum { DIAG_LAYERS = 8 };
+char const * DiagTag[DIAG_LAYERS];
+unsigned DiagVal[DIAG_LAYERS];
+int DiagCount = 0;
+unsigned DiagPasses = 0;
+
+std::vector<unsigned char> DiagStripFg;
+std::vector<unsigned char> DiagStripBtn;
+int DiagStripHdr[4];
+int DiagStripsWritten = 0;
+
+void Diag_Strip_Copy(Surface & surface, std::vector<unsigned char> & into)
+{
+	int x0 = std::max(TacticalRect.X, 0);
+	int y0 = std::max(TacticalRect.Y, 0);
+	int x1 = std::min(TacticalRect.X + TacticalRect.Width, surface.Get_Width());
+	int y1 = std::min(TacticalRect.Y + TacticalRect.Height, surface.Get_Height());
+	unsigned char const * base = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		base = static_cast<unsigned char const *>(surface.Lock(Point2D(x0, y0)));
+	}
+	if (base == NULL) {
+		return;
+	}
+	size_t rowbytes = static_cast<size_t>(x1 - x0) * surface.Bytes_Per_Pixel();
+	into.resize(rowbytes * static_cast<size_t>(y1 - y0));
+	for (int y = y0; y < y1; y++) {
+		std::memcpy(&into[static_cast<size_t>(y - y0) * rowbytes], base + static_cast<std::ptrdiff_t>(y - y0) * surface.Stride(), rowbytes);
+	}
+	DiagStripHdr[0] = x1 - x0;
+	DiagStripHdr[1] = y1 - y0;
+	DiagStripHdr[2] = surface.Bytes_Per_Pixel();
+	DiagStripHdr[3] = static_cast<int>(rowbytes);
+	surface.Unlock();
+}
+
+void Diag_Layer(Surface & surface, char const * tag)
+{
+	if (!Diag_On() || DiagCount >= DIAG_LAYERS || getenv("HASHDIAG_LAYERS") == NULL) {
+		return;
+	}
+	if (getenv("HASHDIAG_STRIP") != NULL) {
+		if (std::strcmp(tag, "fg") == 0) {
+			Diag_Strip_Copy(surface, DiagStripFg);
+		} else if (std::strcmp(tag, "buttons") == 0) {
+			Diag_Strip_Copy(surface, DiagStripBtn);
+		}
+	}
+	DiagTag[DiagCount] = tag;
+	DiagVal[DiagCount] = Diag_Rows_Hash(surface, TacticalRect.Y, TacticalRect.Y + TacticalRect.Height);
+	DiagCount++;
+}
+
+void Diag_Log(Surface & surface)
+{
+	static int _last = -1;
+	if (!Diag_On()) {
+		return;
+	}
+	char line[2048];
+	int n = std::snprintf(line, sizeof(line), "BENCH band frame=%u passes=%u layers", static_cast<unsigned>(Frame), DiagPasses);
+	for (int i = 0; i < DiagCount; i++) {
+		n += std::snprintf(line + n, sizeof(line) - n, " %s=%08x", DiagTag[i], DiagVal[i]);
+	}
+	if (TacticalMap != NULL) {
+		n += std::snprintf(line + n, sizeof(line) - n, " view=%d,%d", static_cast<int>(TacticalMap->TacPixelX), static_cast<int>(TacticalMap->TacPixelY));
+	}
+	n += std::snprintf(line + n, sizeof(line) - n, " rows");
+	int y0 = std::max(TacticalRect.Y, 0);
+	int y1 = std::min(TacticalRect.Y + TacticalRect.Height, surface.Get_Height());
+	int const band = 32;
+	for (int y = y0; y < y1 && n < 1900; y += band) {
+		n += std::snprintf(line + n, sizeof(line) - n, " %04x", Diag_Rows_Hash(surface, y, y + band) & 0xffff);
+	}
+	DebugString("%s\n", line);
+	DiagPasses = 0;
+	if (getenv("HASHDIAG_STRIP") != NULL && DiagCount >= 4 && DiagVal[3] != DiagVal[2] && DiagStripsWritten < 6 && !DiagStripFg.empty() && DiagStripFg.size() == DiagStripBtn.size()) {
+		DiagStripsWritten++;
+		for (int which = 0; which < 2; which++) {
+			char name[64];
+			std::snprintf(name, sizeof(name), "HashStrip_%d_%s.bin", static_cast<int>(Frame), which == 0 ? "fg" : "btn");
+			FILE * f = std::fopen(name, "wb");
+			if (f != NULL) {
+				std::fwrite(DiagStripHdr, sizeof(DiagStripHdr), 1, f);
+				std::vector<unsigned char> const & src = (which == 0) ? DiagStripFg : DiagStripBtn;
+				std::fwrite(src.data(), 1, src.size(), f);
+				std::fclose(f);
+			}
+		}
+	}
+
+	char const * dump = getenv("HASHDIAG_DUMP");
+	int a = 0, b = -1;
+	if (dump != NULL && std::sscanf(dump, "%d-%d", &a, &b) == 2 && Frame >= a && Frame <= b && _last != Frame) {
+		int x0 = std::max(TacticalRect.X, 0);
+		int x1 = std::min(TacticalRect.X + TacticalRect.Width, surface.Get_Width());
+		unsigned char const * base = NULL;
+		{
+			CompositeDirtyKnownLockScope known_lock;
+			base = static_cast<unsigned char const *>(surface.Lock(Point2D(x0, y0)));
+		}
+		if (base != NULL) {
+			char name[64];
+			std::snprintf(name, sizeof(name), "HashDump_%d.bin", static_cast<int>(Frame));
+			FILE * f = std::fopen(name, "wb");
+			if (f != NULL) {
+				int hdr[4] = { x1 - x0, y1 - y0, surface.Bytes_Per_Pixel(), surface.Stride() };
+				std::fwrite(hdr, sizeof(hdr), 1, f);
+				for (int y = y0; y < y1; y++) {
+					std::fwrite(base + static_cast<std::ptrdiff_t>(y - y0) * surface.Stride(), 1, static_cast<size_t>(x1 - x0) * surface.Bytes_Per_Pixel(), f);
+				}
+				std::fclose(f);
+			}
+			surface.Unlock();
+		}
+	}
+	_last = Frame;
+}
+}
 
 GadgetClass * GScreenClass::Buttons = NULL;
+
+
+/// <summary>
+/// Logs a checksum of the tactical part of the composite for the benchmark harness, once per
+/// simulated frame. The GPU world view draws the world, so this covers only the composited interface
+/// layer; GPU frame images (viewdiag.h) cover the world. It only reads the surface, so the game cannot tell it ran.
+/// </summary>
+static void Log_Frame_Checksum(Surface & surface)
+{
+	static int _last_frame = -1;
+	if (Frame == _last_frame) {
+		return;
+	}
+	_last_frame = Frame;
+
+	int x0 = std::max(TacticalRect.X, 0);
+	int y0 = std::max(TacticalRect.Y, 0);
+	int x1 = std::min(TacticalRect.X + TacticalRect.Width, surface.Get_Width());
+	int y1 = std::min(TacticalRect.Y + TacticalRect.Height, surface.Get_Height());
+	if (x1 <= x0 || y1 <= y0) {
+		return;
+	}
+
+	unsigned char const * base = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		base = static_cast<unsigned char const *>(surface.Lock(Point2D(x0, y0)));
+	}
+	if (base == NULL) {
+		return;
+	}
+
+	int stride = surface.Stride();
+	size_t rowbytes = static_cast<size_t>(x1 - x0) * surface.Bytes_Per_Pixel();
+
+	/*
+	 * FNV-1a over 64 bit words, with the row tail folded in a byte at a time. Fast enough to
+	 * run every frame at 4K, and any one changed pixel changes the result.
+	 */
+	std::uint64_t hash = 14695981039346656037ULL;
+	std::uint64_t const prime = 1099511628211ULL;
+	for (int y = y0; y < y1; y++) {
+		unsigned char const * row = base + static_cast<std::ptrdiff_t>(y - y0) * stride;
+		size_t index = 0;
+		for (; index + 8 <= rowbytes; index += 8) {
+			std::uint64_t word;
+			std::memcpy(&word, row + index, sizeof(word));
+			hash = (hash ^ word) * prime;
+		}
+		for (; index < rowbytes; index++) {
+			hash = (hash ^ row[index]) * prime;
+		}
+	}
+
+	surface.Unlock();
+
+	/*
+	 * A sim fingerprint beside the image one, so a differing image can be told apart from a
+	 * diverged game: the logic objects' places and kinds, and the next draw of a copy of the
+	 * scenario's generator (the copy is drawn from, never the game's own).
+	 */
+	unsigned sim = 0;
+	for (int index = 0; index < Logic.Count(); index++) {
+		ObjectClass const * object = Logic[index];
+		sim = sim * 31u + static_cast<unsigned>(object->PositionCoord.As_Int()) + static_cast<unsigned>(object->RTTI);
+	}
+	Random2Class generator = Scen->RandomNumber;
+	sim = sim * 31u + static_cast<unsigned>(generator());
+
+	// The parts of the game value are for telling where two copies' render-time values differ; they are not compared.
+	char parts[160];
+	Queue_Game_CRC_Parts(parts, sizeof(parts));
+	DebugString("FCRC frame=%u crc=%08x sim=%08x objs=%d game=%08x %s\n", static_cast<unsigned>(Frame),
+		static_cast<unsigned>(hash ^ (hash >> 32)), sim, Logic.Count(), Queue_Game_CRC_Snapshot(), parts);
+}
+
+
+// The jolt as drawn. With Screen shake off it reads as zero, and the saved offset is left alone.
+static int Drawn_Shake_X(void)
+{
+	int cliff_x = 0;
+	int cliff_y = 0;
+	CliffFX::Shake(cliff_x, cliff_y);
+	return(AccessOptions.ScreenShake ? Map.ScreenX + cliff_x : 0);
+}
+
+
+static int Drawn_Shake_Y(void)
+{
+	int cliff_x = 0;
+	int cliff_y = 0;
+	CliffFX::Shake(cliff_x, cliff_y);
+	return(AccessOptions.ScreenShake ? Map.ScreenY + cliff_y : 0);
+}
+
+
+static bool Present_Is_Identity(void)
+{
+	return(Drawn_Shake_X() == 0 && Drawn_Shake_Y() == 0 && TacticalMap != NULL && TacticalMap->ZoomFactor == 1.0);
+}
+
+
+static bool Can_Present_Playfield(void)
+{
+	if (_dialog_count > 0 || !Present_Is_Identity() || CompositeSurface == NULL) {
+		return(false);
+	}
+
+	if (CompositeSurface->Get_Height() != VideoModeHeight) {
+		return(false);
+	}
+
+	int mapwidth = CompositeSurface->Get_Width();
+	if (mapwidth == VideoModeWidth) {
+		return(true);
+	}
+
+	return(SidebarSurface != NULL && mapwidth + SidebarSurface->Get_Width() == VideoModeWidth && SidebarSurface->Get_Height() == VideoModeHeight);
+}
 
 
 /***********************************************************************************************
@@ -384,19 +740,103 @@ void GScreenClass::Remove_A_Button(GadgetClass & gadget)
 void GScreenClass::Render(void)
 {
 	BStart(BENCH_GSCREEN_RENDER);
+	SplitClock::time_point split_at = SplitClock::now();	// Logging only (FrameSplit).
+
+	// The camera zoom eases, and resizes the view at most once per gesture (observerzoom.h).
+	Observer_Zoom_Apply();
 
 	Surface * oldpage = LogicalSurface;
 	LogicalSurface = CompositeSurface;
 
+	/*
+	**	Shadow-mode GPU sprite pass (debug compare, or the GPU world view). On a compare frame, and
+	**	on every frame while the world view is on, everything is redrawn, so the recorder sees the
+	**	objects that normally stay cached in the tile layer (buildings, overlays, terrain objects).
+	**	That full CPU redraw every frame is a known cost of the world view; the view only needs the
+	**	tactical map redrawn, so it leaves the sidebar to its own dirty flags.
+	*/
+	DiagCount = 0;
+	DiagPasses++;
+	GpuSprite_Begin_Frame();
+	if (GpuSprite_Active) {
+		if (GpuTerrain_Want_Compare(Frame)) {
+			DrawFlags = GS_REDRAW_ALL;
+		} else if (DrawFlags == GS_REDRAW_DIRTY && GpuTerrain_World_View_Active()) {
+			DrawFlags = GS_REDRAW_TACTICAL;
+		}
+	}
+
+	/*
+	**	GPU world view, slice 2: on the frames where the GPU draws the world (GpuSprite_Skip_Cpu),
+	**	the CPU only records it, and the composite inside the tactical view holds the overlay set
+	**	over a key colour. The first frame after such frames (view switched off, a compare frame,
+	**	a backdrop dimming the battlefield) has no valid tile layer or picture to restore from,
+	**	so it is redrawn completely. View off: two bool tests, nothing else changes.
+	*/
+	static bool _CpuSkippedLastFrame = false;
+	if (GpuSprite_Skip_Cpu || _CpuSkippedLastFrame) {
+		if (!GpuSprite_Skip_Cpu) {
+			DrawFlags = GS_REDRAW_ALL;
+		}
+		_CpuSkippedLastFrame = GpuSprite_Skip_Cpu;
+		CompositeDirty_Set_Overlay_Key(GpuSprite_Skip_Cpu, GPU_WORLD_OVERLAY_KEY);
+		Backend_Set_World_Overlay(GpuSprite_Skip_Cpu, GPU_WORLD_OVERLAY_KEY);
+		GpuPost_Begin_Overlay_Frame();
+	}
+
 	bool redraw = DrawFlags != GS_REDRAW_DIRTY;
 	bool complete = DrawFlags == GS_REDRAW_ALL;
+	if (complete) {
+		CompositeDirty_Reset();
+	}
 
+	_Split.Pre += Split_Ms(split_at);
+	FrameProf::Add_Since(FrameProf::S_Gs_Pre, split_at);
+	split_at = SplitClock::now();
 	TacticalMap->Render(*CompositeSurface, redraw, DRAW_PASS_PAN);
 	TacticalMap->Render(*CompositeSurface, redraw, DRAW_PASS_BACKGROUND);
+	Diag_Layer(*CompositeSurface, "bg");
+	_Split.Tactical += Split_Ms(split_at);
+	FrameProf::Add_Since(FrameProf::S_Tac_PanBg, split_at);
+	split_at = SplitClock::now();
 	Draw_It(complete);
+	Diag_Layer(*CompositeSurface, "drawit");
+	_Split.DrawIt += Split_Ms(split_at);
+	FrameProf::Add_Since(FrameProf::S_Draw_It, split_at);
+	split_at = SplitClock::now();
 	TacticalMap->Render(*CompositeSurface, redraw, DRAW_PASS_FOREGROUND);
+	Diag_Layer(*CompositeSurface, "fg");
+	_Split.Tactical += Split_Ms(split_at);
+	FrameProf::Add_Since(FrameProf::S_Tac_Fg, split_at);
+	split_at = SplitClock::now();
+
+	/*
+	 * Interface drawn over the battlefield after the map: buttons, messages and the tooltip are
+	 * kept out of the weather grade (video.h interface scopes; the messages and the tooltip
+	 * name their own rectangles).
+	 */
+	// The threat glow is laid out on the drawn view's edges, so it magnifies with the view: a scope of its own, not lifted.
+	Video_Ui_Scope_Open();
+	BattleOverlay_Draw_Threats(*CompositeSurface);	// Directional threat glow (battleoverlay.h): interface, under the buttons and readouts.
+	Video_Ui_Scope_Close();
+	Video_Ui_Screen_Layer(true);	// Kept at native size over a zoomed view (observerzoom.cpp).
+	Video_Ui_Scope_Open();
+	for (GadgetClass * gadget = Buttons; gadget != NULL; gadget = (GadgetClass *)gadget->Get_Next()) {
+		/*
+		 * The tactical input gadget (DisplayClass::TacButton) spans the whole view and draws
+		 * nothing. Naming it filled every interface slot each frame (2048 tiles of copies and
+		 * compares in video.cpp, plus the mask scan at present) for no pixel: skip any gadget
+		 * that covers the whole screen area (not the drawn view, which a zoom shrinks).
+		 */
+		Rect const & area = Tactical_Screen_Rect();
+		if (area.Width > 0 && gadget->Width >= area.Width && gadget->Height >= area.Height) {
+			continue;
+		}
+		Video_Ui_Scope_Rect(gadget->X - 2, gadget->Y - 2, gadget->Width + 4, gadget->Height + 4);
+	}
 
 	if (Buttons) Buttons->Draw_All(false);
+	Diag_Layer(*CompositeSurface, "buttons");
 
 #ifdef _DEBUG
 	/*
@@ -413,16 +853,221 @@ void GScreenClass::Render(void)
 	**	This way, they'll Blit along with the rest of the map.
 	*/
 	Session.Messages.Draw();
+	Caption_Classic_Draw();
+	Diag_Layer(*CompositeSurface, "msgs");
 
-	if (ToolTips != NULL) {
+	// A tooltip follows the real mouse, so a checksummed run leaves it out.
+	if (ToolTips != NULL && !Spawner_Frame_Checksum()) {
 		ToolTips->Draw_Current();
 	}
+	_Split.UiDraw += Split_Ms(split_at);
+	FrameProf::Add_Since(FrameProf::S_Ui_Draw, split_at);
+	split_at = SplitClock::now();
+	Video_Ui_Scope_Close();	// Before the present, which reads the interface mask.
+	_Split.UiClose += Split_Ms(split_at);
+	FrameProf::Add_Since(FrameProf::S_Ui_Close, split_at);
+	_Split.Frames++;
+	Video_Ui_Screen_Layer(false);
+
+	/*
+	 * GPU world view (gpusprite.h, record lifetime): the frame is recorded; its sprites are
+	 * emitted now, so a present that is held back and comes after the game logic has run never
+	 * reads a drawer or shape freed since. View off: two bool tests, nothing else happens.
+	 */
+	GpuTerrain_End_Recording();
 
 	Blit_Display();
+	GpuSprite_Render_Ended();
 	DrawFlags = GS_REDRAW_DIRTY;
 
 	BEnd(BENCH_GSCREEN_RENDER);
 	LogicalSurface = oldpage;
+
+	if (Spawner_Frame_Checksum() && CompositeSurface != NULL) {
+		static int _diag_last = -1;
+		if (_diag_last != Frame) {
+			_diag_last = Frame;
+			Diag_Log(*CompositeSurface);
+		}
+		Log_Frame_Checksum(*CompositeSurface);
+	}
+
+	static int s_last_sample_frame = -1;
+	static bool s_has_prev_qpc = false;
+	static LARGE_INTEGER s_prev_qpc = {};
+	static LARGE_INTEGER s_qpc_freq = {};
+	static double s_frame_ms_samples[128] = {};
+	static int s_frame_ms_count = 0;
+
+	if (Frame != s_last_sample_frame) {
+		s_last_sample_frame = Frame;
+		if (s_qpc_freq.QuadPart == 0) {
+			QueryPerformanceFrequency(&s_qpc_freq);
+		}
+		LARGE_INTEGER now_qpc = {};
+		QueryPerformanceCounter(&now_qpc);
+		if (s_has_prev_qpc && s_qpc_freq.QuadPart > 0) {
+			double dt_ms = static_cast<double>(now_qpc.QuadPart - s_prev_qpc.QuadPart) * 1000.0 / static_cast<double>(s_qpc_freq.QuadPart);
+			if (s_frame_ms_count < 128) {
+				s_frame_ms_samples[s_frame_ms_count++] = dt_ms;
+			}
+		}
+		s_prev_qpc = now_qpc;
+		s_has_prev_qpc = true;
+	}
+
+	if (Benches != NULL && (Frame & 127) == 0) {
+		static int last_logged_frame = -1;
+		if (Frame != last_logged_frame) {
+			last_logged_frame = Frame;
+			double avg_framems = 0.0;
+			double p99_framems = 0.0;
+			if (s_frame_ms_count > 0) {
+				double sum_ms = 0.0;
+				for (int i = 0; i < s_frame_ms_count; ++i) {
+					sum_ms += s_frame_ms_samples[i];
+				}
+				avg_framems = sum_ms / static_cast<double>(s_frame_ms_count);
+				std::sort(s_frame_ms_samples, s_frame_ms_samples + s_frame_ms_count);
+				int const p99_idx = std::min(s_frame_ms_count - 1, (s_frame_ms_count * 99) / 100);
+				p99_framems = s_frame_ms_samples[p99_idx];
+				s_frame_ms_count = 0;
+			}
+			MEMORYSTATUSEX mem_status = {};
+			mem_status.dwLength = sizeof(mem_status);
+			unsigned int vmem_mb = 0;
+			if (GlobalMemoryStatusEx(&mem_status) && mem_status.ullTotalVirtual >= mem_status.ullAvailVirtual) {
+				vmem_mb = static_cast<unsigned int>((mem_status.ullTotalVirtual - mem_status.ullAvailVirtual) / (1024ULL * 1024ULL));
+			}
+			/*
+			 * glow/weather are per-call means (one call per frame, foreground pass). fullredraw,
+			 * dirtyrebuild and relight are counts over the last 128 frames: whole tile-cache
+			 * rebuilds, dirty-area-only background rebuilds, and weather-director relights
+			 * (Relight_Map or Update_Cell_Colors, each of which forces a full rebuild).
+			 */
+			extern int Tactical_Perf_FullRedraws;
+			extern int Tactical_Perf_DirtyRebuilds;
+			extern int Weather_Perf_Relights;
+			extern int Weather_Perf_RelightMaxUs;	// Slowest director relight pass (map-wide, before the redraw).
+			CompositeDirtyPerfStats const dirty_stats = CompositeDirty_Take_Perf_Stats();
+			DebugString("BENCH gscreen=%u tactical=%u objects=%u blit=%u cell=%u shroud=%u findpath=%u ai=%u threat=%u glow=%u weather=%u shroudfx=%u fullredraw=%d dirtyrebuild=%d relight=%d relightms=%.2f present=%s %dx%d framems=%.2f p99ms=%.2f glow_gather=%u glow_pixels=%u upload=%u submit=%u gpu=%.2f vmem=%uMB crestore_rects=%u crestore_kb=%u cupload_rects=%u cupload_kb=%u cfull=%d\n",
+				Benches[BENCH_GSCREEN_RENDER].Value(),
+				Benches[BENCH_TACTICAL].Value(),
+				Benches[BENCH_OBJECTS].Value(),
+				Benches[BENCH_BLIT_DISPLAY].Value(),
+				Benches[BENCH_CELL].Value(),
+				Benches[BENCH_SHROUD].Value(),
+				Benches[BENCH_FINDPATH].Value(),
+				Benches[BENCH_AI].Value(),
+				Benches[BENCH_GREATEST_THREAT].Value(),
+				Benches[BENCH_GLOW].Value(),
+				Benches[BENCH_WEATHER].Value(),
+				Benches[BENCH_SHROUDFX].Value(),
+				Tactical_Perf_FullRedraws,
+				Tactical_Perf_DirtyRebuilds,
+				Weather_Perf_Relights,
+				static_cast<double>(Weather_Perf_RelightMaxUs) / 1000.0,
+				Video_Frame_Is_565() ? "B5G6R5" : "BGRA8",
+				VideoModeWidth,
+				VideoModeHeight,
+				avg_framems,
+				p99_framems,
+				Benches[BENCH_GLOW_GATHER].Value(),
+				Benches[BENCH_GLOW_PIXELS].Value(),
+				Benches[BENCH_PRESENT_UPLOAD].Value(),
+				Benches[BENCH_PRESENT_SUBMIT].Value(),
+				Video_Gpu_Time_Ms(),
+				vmem_mb,
+				dirty_stats.RestoreRectsAvg,
+				dirty_stats.RestoreKbAvg,
+				dirty_stats.UploadRectsAvg,
+				dirty_stats.UploadKbAvg,
+				dirty_stats.FullFallbacks);
+
+			/*
+			 * Frame time split (logging only, FrameSplit above): per-frame means in ms over this
+			 * window, the presents in it (the submit bench's events since its last reset), the time
+			 * in bgfx::frame() per present, and the sidebar, power, tabs and radar benches (per-call means,
+			 * TSC/16 ticks as the line above).
+			 */
+			{
+				double frame_call_ms = 0.0;
+				unsigned int frame_calls = 0;
+				Backend_Take_Frame_Call_Stats(&frame_call_ms, &frame_calls);
+				double const n = static_cast<double>(std::max(_Split.Frames, 1u));
+				DebugString("BENCH frame_split frames=%u tac_frame=%.3f gs_pre=%.3f gs_drawit=%.3f ui_draw=%.3f ui_close=%.3f blit_pre=%.3f presents=%u frame_call=%.3f frame_calls=%u sidebar=%u power=%u tabs=%u radar=%u\n",
+					_Split.Frames,
+					_Split.Tactical / n,
+					_Split.Pre / n,
+					_Split.DrawIt / n,
+					_Split.UiDraw / n,
+					_Split.UiClose / n,
+					_Split.BlitPre / n,
+					Benches[BENCH_PRESENT_SUBMIT].Count(),
+					(frame_calls > 0) ? frame_call_ms / static_cast<double>(frame_calls) : 0.0,
+					frame_calls,
+					Benches[BENCH_SIDEBAR].Value(),
+					Benches[BENCH_POWER].Value(),
+					Benches[BENCH_TABS].Value(),
+					Benches[BENCH_RADAR].Value());
+				_Split = FrameSplit();
+
+				// Zoomed presents only (none at 1x): screen interface tiles and texture updates per present.
+				unsigned int ui_tiles = 0;
+				unsigned int ui_updates = 0;
+				unsigned int ui_skipped = 0;
+				unsigned int ui_calls = 0;
+				Backend_Take_Screen_Ui_Stats(&ui_tiles, &ui_updates, &ui_skipped, &ui_calls);
+				if (ui_calls > 0) {
+					double const c = static_cast<double>(ui_calls);
+					DebugString("BENCH zoom_ui presents=%u tiles=%.1f updates=%.2f unchanged=%.2f zoom=%.2f view=%dx%d\n",
+						ui_calls,
+						ui_tiles / c,
+						ui_updates / c,
+						ui_skipped / c,
+						Camera_Zoom(),
+						TacticalRect.Width,
+						TacticalRect.Height);
+				}
+			}
+			Tactical_Perf_FullRedraws = 0;
+			Tactical_Perf_DirtyRebuilds = 0;
+			Weather_Perf_Relights = 0;
+			Weather_Perf_RelightMaxUs = 0;
+			Benches[BENCH_GLOW_GATHER].Reset();
+			Benches[BENCH_GLOW_PIXELS].Reset();
+			Benches[BENCH_PRESENT_UPLOAD].Reset();
+			Benches[BENCH_PRESENT_SUBMIT].Reset();
+
+			/*
+			 * Cosmetic combat effects: per-call mean of CombatFX::Render, live pool particles
+			 * now, and particles dropped to the pool cap over the last 128 frames.
+			 */
+			DebugString("BENCH combatfx=%u fxlive=%d fxdropped=%d\n",
+				Benches[BENCH_COMBATFX].Value(),
+				CombatFX::Live_Count(),
+				CombatFX::Take_Dropped_Count());
+
+			/*
+			 * Voxel pipeline, counts over the last 128 frames: full object renders (cache misses
+			 * plus uncached draws such as turrets and aircraft bodies), shadow renders, images
+			 * added to the cache, whole-cache flushes, and the arena's fill level now.
+			 */
+			DebugString("BENCH voxcache renders=%d shadows=%d fills=%d flushes=%d relights=%d used=%dKB/%dKB\n",
+				VoxelStats::ObjectRenders,
+				VoxelStats::ShadowRenders,
+				VoxelStats::CacheFills,
+				VoxelStats::CacheFlushes,
+				VoxelStats::SectionRelights,
+				VoxelStaticBuffer.Used() / 1024,
+				VoxelStaticBuffer.Capacity() / 1024);
+			VoxelStats::ObjectRenders = 0;
+			VoxelStats::ShadowRenders = 0;
+			VoxelStats::CacheFills = 0;
+			VoxelStats::CacheFlushes = 0;
+			VoxelStats::SectionRelights = 0;
+		}
+	}
 }
 
 
@@ -445,7 +1090,19 @@ void GScreenClass::Render(void)
 void GScreenClass::Blit_Display(void)
 {
 	BStart(BENCH_BLIT_DISPLAY);
-	Update_Visible_Surface(CompositeSurface, NULL);
+	SplitClock::time_point const split_at = SplitClock::now();	// Logging only (FrameSplit).
+	bool playfield = Can_Present_Playfield();
+	if (playfield) {
+		Video_Set_Playfield_Present(true);
+		Video_Mark_Dirty();
+		Heal_Dialog_Controls();
+		_Split.BlitPre += Split_Ms(split_at);
+		FrameProf::Add_Since(FrameProf::S_Blit_Pre, split_at);
+		Video_Present_Playfield_If_Dirty();
+	} else {
+		Video_Set_Playfield_Present(false);
+		Update_Visible_Surface(CompositeSurface, NULL);
+	}
 	BEnd(BENCH_BLIT_DISPLAY);
 }
 
@@ -482,6 +1139,7 @@ void Heal_Dialog_Controls(void)
 /// <param name="rect">The portion of the surface to present, or NULL for all of it.</param>
 void Update_Visible_Surface(Surface *surface, Rect *rect)
 {
+	Video_Set_Playfield_Present(false);
 	Rect fill_rect;
 
 	if (rect == NULL) {
@@ -492,20 +1150,22 @@ void Update_Visible_Surface(Surface *surface, Rect *rect)
 	Rect dest_rect(0, 0, surface->Get_Width(), surface->Get_Height());
 
 	/// Screen shake handling
-	if (Map.ScreenX == 0 && Map.ScreenY == 0) {
+	int const shake_x = Drawn_Shake_X();
+	int const shake_y = Drawn_Shake_Y();
+	if (shake_x == 0 && shake_y == 0) {
 		// Do nothing
 	} else {
-		if (Map.ScreenX > 0) {
-			dest_rect.X += Map.ScreenX;
-			dest_rect.Width -= Map.ScreenX;
-		} else if (Map.ScreenX < 0) {
-			dest_rect.Width += Map.ScreenX;
+		if (shake_x > 0) {
+			dest_rect.X += shake_x;
+			dest_rect.Width -= shake_x;
+		} else if (shake_x < 0) {
+			dest_rect.Width += shake_x;
 		}
-		if (Map.ScreenY > 0) {
-			dest_rect.Y += Map.ScreenY;
-			dest_rect.Height -= Map.ScreenY;
-		} else if (Map.ScreenY < 0) {
-			dest_rect.Height += Map.ScreenY;
+		if (shake_y > 0) {
+			dest_rect.Y += shake_y;
+			dest_rect.Height -= shake_y;
+		} else if (shake_y < 0) {
+			dest_rect.Height += shake_y;
 		}
 	}
 
@@ -549,26 +1209,26 @@ void Update_Visible_Surface(Surface *surface, Rect *rect)
 
 	}
 
-	if (Map.ScreenY < 0) {
-		src_rect.Y -= Map.ScreenY;
+	if (shake_y < 0) {
+		src_rect.Y -= shake_y;
 	}
 
-	if (Map.ScreenX < 0) {
-		src_rect.X -= Map.ScreenX;
+	if (shake_x < 0) {
+		src_rect.X -= shake_x;
 	}
 
 	/// Draw filler for X offset
-	if (Map.ScreenX != 0) {
-		fill_rect.Set(fill_rect.X, 0, abs(Map.ScreenX), surface->Get_Height());
-		fill_rect.X = Map.ScreenX < 0 ? dest_rect.X + dest_rect.Width : dest_rect.X - Map.ScreenX;
+	if (shake_x != 0) {
+		fill_rect.Set(fill_rect.X, 0, abs(shake_x), surface->Get_Height());
+		fill_rect.X = shake_x < 0 ? dest_rect.X + dest_rect.Width : dest_rect.X - shake_x;
 
 		VisibleSurface->Fill_Rect(VisibleSurface->Get_Rect(), fill_rect, 0);
 	}
 
 	/// Draw filler for Y offset
-	if (Map.ScreenY != 0) {
-		fill_rect.Set(0, fill_rect.Y, surface->Get_Width(), abs(Map.ScreenY));
-		fill_rect.Y = Map.ScreenY < 0 ? dest_rect.Y + dest_rect.Height : dest_rect.Y - Map.ScreenY;
+	if (shake_y != 0) {
+		fill_rect.Set(0, fill_rect.Y, surface->Get_Width(), abs(shake_y));
+		fill_rect.Y = shake_y < 0 ? dest_rect.Y + dest_rect.Height : dest_rect.Y - shake_y;
 
 		VisibleSurface->Fill_Rect(VisibleSurface->Get_Rect(), fill_rect, 0);
 	}

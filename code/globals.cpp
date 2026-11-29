@@ -222,6 +222,7 @@ RandomStraw CryptRandom;
 **	are used to control access to this list. Do not modify it directly.
 */
 DynamicVectorClass<ObjectClass *> CurrentObject;
+unsigned SelectionSerial = 0;
 
 
 /***************************************************************************
@@ -357,7 +358,7 @@ bool GameActive;
 **	a long, but the value wasn't supplied to a function. This is used
 **	specifically for the default reference value. As such, it is not stable.
 */
-int LParam;
+intptr_t LParam;
 
 
 #ifdef _DEBUG
@@ -405,6 +406,9 @@ int LogicTriggerID;
 **	CRC of the INI and binary map files.
 */
 unsigned int ScenarioCRC;
+
+// The digest of the scenario INI as loaded, folded into the match identity. Zero until one loads.
+unsigned int ScenarioMapDigest = 0;
 
 char Debug_ScenarioName[128];
 

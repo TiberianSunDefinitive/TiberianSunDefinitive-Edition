@@ -51,10 +51,12 @@
 #include "_astar.h"
 #include "_bench.h"
 #include "_map.h"
+#include "_rules.h"
 #include "astar.h"
 #include "bench.h"
 #include "foot.h"
 #include "inline.h"
+#include "rules.h"
 
 #include "bench.hh"
 
@@ -125,10 +127,42 @@ PathStruct * FootClass::Find_Path(Cell const & dest, FacingType * final_moves, i
 
 	BStart(BENCH_FINDPATH);
 
-	source = Follow_Path(source, path_offset, Path);
+	/*
+	**	Only follow a prefix made of real moves (FACING_NONE would index AdjacentCell[-1]).
+	*/
+	int follow = 0;
+	while (follow < path_offset && follow < ARRAY_SIZE(Path) && Path[follow] >= FACING_FIRST && Path[follow] <= FACING_COUNT) {
+		follow++;
+	}
+	source = Follow_Path(source, follow, Path);
 	path = Search.Find_Path(source, dest, this, final_moves, -1, MZONE_NONE, (AStarClass::ObstacleAvoidanceType)avoidance);
 
 	BEnd(BENCH_FINDPATH);
+
+	/*
+	 * PathBlockageEarlyStart: a path that fails, or whose first step is blocked by traffic,
+	 * starts the BlockagePathDelay countdown now instead of once the locomotor is stopped by
+	 * the blockage. Off, only the locomotor starts it, as in the original.
+	 */
+	if (Rule->PathBlockageEarlyStart) {
+		if (!path || path->Cost == 0) {
+			if (!IsToPathAroundBlockage) {
+				IsToPathAroundBlockage = true;
+				BlockagePathDelay = Rule->BlockagePathDelay;
+			}
+		} else if (final_moves[0] != FACING_NONE) {
+			Cell next_cell = Adjacent_Cell(source, final_moves[0]);
+			if (Map.In_Local_Radar(next_cell)) {
+				MoveType move = Can_Enter_Cell(&Map[next_cell], final_moves[0], Get_Cell_Height());
+				if (move == MOVE_MOVING_BLOCK || move == MOVE_TEMP) {
+					if (!IsToPathAroundBlockage) {
+						IsToPathAroundBlockage = true;
+						BlockagePathDelay = Rule->BlockagePathDelay;
+					}
+				}
+			}
+		}
+	}
 
 	return(path);
 }

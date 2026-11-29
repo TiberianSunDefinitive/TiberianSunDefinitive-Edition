@@ -20,7 +20,7 @@ class LaserDrawClass : public StageClass
 	public:
 		LaserDrawClass(Coord start, Coord end, int zadjust, bool,
 			RGBClass inner_color, RGBClass outer_color, RGBClass outer_spread,
-			int duration, bool blinks, bool fades, float start_intensity, float end_intensity);
+			int duration, bool blinks, bool fades, float start_intensity, float end_intensity, bool register_light = true);
 		~LaserDrawClass(void);
 
 		void Draw_It(void);
@@ -97,6 +97,23 @@ class LaserDrawClass : public StageClass
 		 */
 		float StartIntensity;
 		float EndIntensity;
+
+		/*
+		 * Render-only: which GPU world view beam look this draw takes (shaderfx.h). Legacy
+		 * draws (ion storm bolts and any other caller) keep their old lines. Never saved,
+		 * never read by the simulation.
+		 */
+		enum {
+			FX_LEGACY = 0,
+			FX_LASER = 1,		// Weapon laser (TechnoClass::Laser_Zap).
+			FX_BIG_LASER = 2,	// Weapon laser of an IsBigLaser weapon (Obelisk class).
+			FX_RAIL = 3,		// Railgun core (railgun particle system).
+			FX_LIGHTNING = 4	// Ion storm bolt segment (IonStormClass::Lightning_Bolt).
+		};
+		unsigned char FxStyle = FX_LEGACY;
+
+		// Render-only: the strike point of an FX_LIGHTNING bolt, which decides the bolt's visibility.
+		Coord FxAnchor;
 
 		/*
 		 * This is the master list of every beam that is currently active. A beam adds

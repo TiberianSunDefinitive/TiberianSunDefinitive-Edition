@@ -33,9 +33,11 @@
  *   ScrollClass::Set_Autoscroll -- Turns autoscrolling on or off.                             *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+#include "shroudfx.h"
 #include "always.h"
 
 #include "scroll.h"
+#include "overlayhost.h"
 
 #include "_keyboar.h"
 #include "_map.h"
@@ -45,6 +47,7 @@
 #include "_surface.h"
 #include "_tactica.h"
 #include "building.h"
+#include "buildplan.h"
 #include "cell.h"
 #include "dbgprint.h"
 #include "gametime.h"
@@ -54,9 +57,11 @@
 #include "init.h"
 #include "inline.h"
 #include "misc.h"
+#include "observerzoom.h"
 #include "overtype.h"
 #include "rules.h"
 #include "savestream.h"
+#include "spawner.h"
 #include "suprtype.h"
 #include "surface.h"
 #include "tactical.h"
@@ -64,6 +69,7 @@
 #include "waypoint.h"
 
 #include "special.hh"
+#include "gamemode.h"
 
 #include <algorithm>
 
@@ -157,8 +163,43 @@ void ScrollClass::Serialize(SaveStreamClass & stream)
 #define	EVA_WIDTH		80
 void ScrollClass::AI(KeyNumType &input, Point2D const & xy)
 {
-	Scroll_AI();
+	/*
+	 * Edge scrolling is paced by the wall clock and hover follows the real mouse, so a
+	 * checksummed benchmark run keeps the camera where the scenario put it.
+	 */
+	if (!Spawner_Frame_Checksum() && !Spawner_Background()) {
+		Scroll_AI();
+	}
 	BASECLASS::AI(input, xy);
+}
+
+
+// An object picked over the apron must stand inside the play area and be drawn there.
+static bool Object_Shown_Past_Edge(ObjectClass * object)
+{
+	TechnoClass * techno = Dynamic_Cast<TechnoClass *>(object);
+	if (techno != NULL && techno->Visual_Character() == VISUAL_HIDDEN) {
+		return(false);
+	}
+
+	// Raised ground below the bottom edge is playable although the flat test drops it.
+	Coord const center = object->Center_Coord();
+	if (!Map.In_Local_Radar(center) && !Map.In_Local_Radar(center.As_Cell(), true)) {
+		return(false);
+	}
+	if (MainWindow != NULL && Map.Is_Shrouded_Apparent(center)) {
+		return(false);
+	}
+
+	if (object->RTTI == RTTI_BUILDING) {
+		BuildingClass * building = (BuildingClass *)object;
+		if (building->Class->IsInvisibleInGame || (Scen->Special.IsFogOfWar && building->IsFogged)) {
+			return(false);
+		}
+	} else if (Scen->Special.IsFogOfWar && MainWindow != NULL && Map.Is_Fogged_Apparent(center)) {
+		return(false);
+	}
+	return(true);
 }
 
 
@@ -190,10 +231,26 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 	cell = (TacticalMap != NULL) ? TacticalMap->Pixel_To_Cell(point + TacticalRect.TopLeft) : CELL_NONE;
 	coord = (TacticalMap != NULL) ? TacticalMap->Pixel_To_Coord(point + TacticalRect.TopLeft) : COORD_NONE;
 
+	/*
+	 * The apron (backdrop terrain just outside the play area, shroudfx.cpp) is drawn but is not
+	 * part of the map: its ground cannot be selected, targeted or ordered to. An object on the map
+	 * whose art reaches over it can still be picked there.
+	 */
+	bool apron = cell != CELL_NONE && !Map.In_Local_Radar(cell, true) && ShroudFX_Is_Apron(cell);
+
+	if (apron) {
+		object = (TacticalMap != NULL && Map.In_Radar(coord)) ? TacticalMap->Get_Selectable_Object(point) : NULL;
+		if (object == NULL || !Object_Shown_Past_Edge(object)) {
+			object = NULL;
+			return(false);
+		}
+		return(true);
+	}
+
 	if (TacticalMap != NULL && Map.In_Radar(coord)) {
 		Coord coord_height_adjusted = Coord(cell, Map.Get_Height_GL(Coord(cell)));
 
-		shadow = Map.Is_Shrouded(coord_height_adjusted) && MainWindow != NULL;
+		shadow = Map.Is_Shrouded_Apparent(coord_height_adjusted) && MainWindow != NULL;
 		fog = false;
 
 		if (Scen->Special.IsFogOfWar) {
@@ -201,23 +258,19 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 			if (building != NULL) {
 				fog = building->IsFogged;
 			} else {
-				fog = Map.Is_Fogged(coord_height_adjusted) && MainWindow != NULL;
+				fog = Map.Is_Fogged_Apparent(coord_height_adjusted) && MainWindow != NULL;
 			}
 		}
 
 		/*
 		**	Determine the object that the mouse is currently over.
 		*/
-		if (!shadow && !fog) {
+		if (!fog) {
 			object = TacticalMap->Get_Selectable_Object(point);
 
 			TechnoClass * techno = Dynamic_Cast<TechnoClass *>(object);
 			if (techno != NULL) {
-
-				/*
-				**	Special case check to ignore cloaked object if not owned by the player.
-				*/
-				if (!techno->IsOwnedByPlayer && ((techno->Cloak == CLOAKED && !techno->Is_Sensed_By_Player()) || techno->TClass->IsInvisible)) {
+				if (techno->Visual_Character() == VISUAL_HIDDEN) {
 					object = NULL;
 				}
 			}
@@ -225,10 +278,7 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 			if (object != NULL && object->RTTI == RTTI_BUILDING) {
 				BuildingClass * building = (BuildingClass *)object;
 
-				/*
-				**	Special case check to ignore cloaked object if not owned by the player.
-				*/
-				if (!building->IsOwnedByPlayer && ((building->TranslucencyLevel == 15 && !techno->Is_Sensed_By_Player()) || building->Class->IsInvisibleInGame)) {
+				if (building->Visual_Character() == VISUAL_HIDDEN || building->Class->IsInvisibleInGame) {
 					object = NULL;
 				}
 			}
@@ -261,6 +311,10 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 	if (CurrentObject.Count()) {
 		if (object != NULL) {
 			action = Best_Selected_Object()->What_Action(object);
+			// No attacking, capturing or entering another player's things during a truce (gamemode.h).
+			if (GameModes::Truce_Between(Best_Selected_Object()->Owner_HouseClass(), object)) {
+				action = ACTION_NONE;
+			}
 		} else {
 			action = Best_Selected_Object()->What_Action(cell, check_fog);
 		}
@@ -270,20 +324,14 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 		bool visible = true;
 		TechnoClass const * techno = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)object);
 
-		/*
-		**	Special case check to ignore cloaked object if not owned by the player.
-		*/
-		if (techno != NULL && !techno->IsOwnedByPlayer && ((techno->Cloak == CLOAKED && !techno->Is_Sensed_By_Player()) || techno->TClass->IsInvisible)) {
+		if (techno != NULL && techno->Visual_Character() == VISUAL_HIDDEN) {
 			visible = false;
 		}
 
 		if (object != NULL && object->RTTI == RTTI_BUILDING) {
 			BuildingClass * building = (BuildingClass *)object;
 
-			/*
-			**	Special case check to ignore cloaked object if not owned by the player.
-			*/
-			if (!building->IsOwnedByPlayer && (building->TranslucencyLevel == 15 && !techno->Is_Sensed_By_Player())) {
+			if (building->Visual_Character() == VISUAL_HIDDEN) {
 				visible = false;
 			}
 		}
@@ -362,7 +410,7 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 				*/
 				Coord coord = cell;
 				coord.Z = Map.Get_Height_GL(coord);
-				if (!Map.Is_Shrouded(coord) && !Map.Is_Fogged(coord) &&
+				if (!Map.Is_Shrouded_Apparent(coord) && !Map.Is_Fogged_Apparent(coord) &&
 					Map[cell].Overlay != OVERLAY_NONE &&
 					OverlayTypes[Map[cell].Overlay]->IsWall &&
 					Map[cell].Owner != HOUSE_NONE && Houses[Map[cell].Owner]->Is_Player_Control()) {
@@ -406,7 +454,8 @@ void ScrollClass::Scroll_Edge(Point2D const & point)
 	/*
 	 * If mouse is down, then don't allow edge scrolling of the tactical map.
 	 */
-	if (IsMouseDown != true) {
+	// A wall drag keeps the button down and still scrolls (buildplan.h).
+	if (IsMouseDown != true || BuildPlan::Is_Dragging()) {
 		/*
 		**	Special check to not scroll within the special no-scroll regions.
 		*/
@@ -513,7 +562,8 @@ void ScrollClass::Scroll_Edge(Point2D const & point)
 					Override_Mouse_Shape((MouseType)(MOUSE_N+control), false);
 
 					int step = int(_rate[rate] * Rule->ScrollMultiplier);
-					double scaled = step * _ScrollFraction + _EdgeScrollRemainder;
+					// A zoomed view keeps the speed the picture moves on screen.
+					double scaled = step * _ScrollFraction / Camera_Zoom() + _EdgeScrollRemainder;
 					distance = int(scaled);
 					_EdgeScrollRemainder = scaled - distance;
 					Scroll_Map(facing, distance, true);
@@ -549,16 +599,29 @@ void ScrollClass::Scroll_AI(void)
 	}
 	_LastScrollPollTime = now;
 
+	// An overlay that has the mouse also has the screen edge, so neither scrolling nor hover orders run.
+	if (Overlay_Is_Active()) {
+		return;
+	}
+
 	if (!IgnoreInput) {
 		Point2D tacti = TacticalRect.Top_Left();
 		Point2D mouse = MouseCursor->Get_Mouse_Point();
 		Point2D point = mouse - tacti;
+		Point2D view_point = Observer_Zoom_Screen_To_View(mouse) - tacti;	// Hover over a zoomed observer view.
 
 		if (IsMouseDown == true) {
+			// The press was taken in view pixels, so the drag is too, or zoom would make it jump.
+			Point2D const drag_point = Observer_Zoom_Screen_To_View_Any(mouse) - tacti;
 			if (Keyboard->Down(KN_LMOUSE)) {
-				Map.Mouse_Left_Held(point);
+				Map.Mouse_Left_Held(drag_point);
+
+				// A wall drag scrolls the map at the screen edge, as the pointer does with no button down (buildplan.h).
+				if (BuildPlan::Is_Dragging() && IsEdgeScrollAllowed && !Options.DisableEdgeScrolling && !Debug_Map) {
+					Scroll_Edge(point);
+				}
 			} else if (Keyboard->Down(KN_RMOUSE)) {
-				Map.Scroll_Coast(point);
+				Map.Scroll_Coast(drag_point);
 			}
 			return;
 		} else {
@@ -567,13 +630,17 @@ void ScrollClass::Scroll_AI(void)
 			ObjectClass *	object /*= 0*/;				// what object is in the cell
 			bool			fog;						/// is the cell in fog or not
 			bool			shadow;						// is the cell in shadow or not
-			if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
+			if (Resolve_Point(view_point, cell, coord, object, fog, shadow)) {
 				HoverObject = object;
 				Map.Mouse_Left_Up(cell, shadow, object, What_Action(cell, object, true));
 			} else {
 				HoverObject = NULL;
+				// A click does nothing where no map lies under the pointer, so the last order cursor must not stay up.
+				if (Tactical_Screen_Rect().Is_Point_Within(mouse)) {
+					Set_Default_Mouse(MOUSE_NORMAL, false);
+				}
 			}
-			if (IsEdgeScrollAllowed && !Debug_Map) {
+			if (IsEdgeScrollAllowed && !Options.DisableEdgeScrolling && !Debug_Map) {
 				Scroll_Edge(point);
 			}
 		}
@@ -606,7 +673,7 @@ bool ScrollClass::Is_Scrolling(void) const
 /// drag survives the cursor leaving the window. Messages arriving while the game is not
 /// running, or while input is being ignored, are quietly dropped.
 /// </summary>
-void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG & lParam)
+void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LPARAM & lParam)
 {
 	if (!TacticalActive) {
 		return;
@@ -636,6 +703,10 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 		return;
 	}
 
+	if (Overlay_Is_Active() && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN)) {
+		return;
+	}
+
 	Cell			cell;						/// cell click happened over
 	Coord			coord;						/// coord click happened over
 	ObjectClass *	object;						// what object is in the cell
@@ -649,8 +720,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 			if (IsMouseDown == false) {
 
 				POINTS pts = MAKEPOINTS(lParam);
-				point.X = pts.x - TacticalRect.X;
-				point.Y = pts.y - TacticalRect.Y;
+				point = Observer_Zoom_Screen_To_View(Point2D(pts.x, pts.y)) - TacticalRect.Top_Left();
 
 				if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
 					Map.Mouse_Left_Up(cell, shadow, object, What_Action(cell, object, true));
@@ -665,8 +735,14 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 			if (IsMouseDown == true) {
 
 				POINTS pts = MAKEPOINTS(lParam);
-				point.X = pts.x - TacticalRect.X;
-				point.Y = pts.y - TacticalRect.Y;
+				point = Observer_Zoom_Screen_To_View(Point2D(pts.x, pts.y)) - TacticalRect.Top_Left();
+
+				// A placement released outside the tactical view is not taken; the cell under the pointer is not on the map.
+				if (Map.PendingObjectPtr != NULL && !Tactical_Screen_Rect().Is_Point_Within(Point2D(pts.x, pts.y))) {
+					IsMouseDown = false;
+					ReleaseCapture();
+					break;
+				}
 
 				Resolve_Point(point, cell, coord, object, fog, shadow);
 				Map.Mouse_Left_Release(coord, cell, object, What_Action(cell, object, false));
@@ -679,8 +755,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 			if (IsMouseDown == false) {
 
 				POINTS pts = MAKEPOINTS(lParam);
-				point.X = pts.x - TacticalRect.X;
-				point.Y = pts.y - TacticalRect.Y;
+				point = Observer_Zoom_Screen_To_View(Point2D(pts.x, pts.y)) - TacticalRect.Top_Left();
 
 				if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
 					Map.Mouse_Right_Press(point);
@@ -692,15 +767,30 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 
 		case WM_RBUTTONUP:
 			if (IsMouseDown == true) {
+				/*
+				**	Modern click scheme: a right click that was not a scroll drag, with no placement
+				**	or targeting mode for it to cancel, gives the selection its order where the
+				**	mouse is. Worked out before the release clears the drag.
+				*/
+				bool const order = Options.ClickScheme == OptionsClass::CLICK_SCHEME_MODERN && !Debug_Map && !IsDragOperation && !Map.Click_Mode_Active();
+
 				Map.Mouse_Right_Release(point);
 				BASECLASS::Abort_Drag_Select();
 				IsMouseDown = false;
 				ReleaseCapture();
+
+				if (order) {
+					POINTS pts = MAKEPOINTS(lParam);
+					point = Observer_Zoom_Screen_To_View(Point2D(pts.x, pts.y)) - TacticalRect.Top_Left();
+					if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
+						Map.Mouse_Right_Order(coord, cell, object, What_Action(cell, object, false));
+					}
+				}
 			}
 			break;
 
 		case WM_CAPTURECHANGED:
-			if (((HWND &)lParam) != MainWindow && IsMouseDown == true) {
+			if (((HWND)lParam) != MainWindow && IsMouseDown == true) {
 				Abort_Drag_Select();
 			}
 			break;
@@ -793,9 +883,10 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 					distx = abs(int((double)posx * (12.0 / (double)(Options.ScrollRate + 1))));
 					disty = abs(int((double)posy * (12.0 / (double)(Options.ScrollRate + 1))));
 					if (distx + disty > 0) {
+						Point2D const press = Observer_Zoom_View_To_Screen(RightPressPoint + TacticalRect.Top_Left());
 						POINT pt;
-						pt.x = RightPressPoint.X + TacticalRect.X;
-						pt.y = RightPressPoint.Y + TacticalRect.Y;
+						pt.x = press.X;
+						pt.y = press.Y;
 						Game_Point_To_Screen(pt);
 						SetCursorPos(pt.x, pt.y);
 					}
@@ -807,9 +898,10 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 					distx = abs(int((double)posx * (12.0 / (double)(Options.ScrollRate + 1))));
 					disty = abs(int((double)posy * (12.0 / (double)(Options.ScrollRate + 1))));
 					if (distx + disty > 0) {
+						Point2D const press = Observer_Zoom_View_To_Screen(RightPressPoint + TacticalRect.Top_Left());
 						POINT pt;
-						pt.x = RightPressPoint.X + TacticalRect.X;
-						pt.y = RightPressPoint.Y + TacticalRect.Y;
+						pt.x = press.X;
+						pt.y = press.Y;
 						Game_Point_To_Screen(pt);
 						SetCursorPos(pt.x, pt.y);
 					}

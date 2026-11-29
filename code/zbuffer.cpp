@@ -18,6 +18,8 @@
 #define ZBUFFER_COLOR  0xFFFF
 #define ZBUFFER_BPP    2		/// Bytes per depth entry (16 bit surface).
 
+unsigned short ZBuffer::DiscardWord = ZBUFFER_COLOR;
+
 
 /// <summary>
 /// Creates a depth buffer covering the area specified.
@@ -37,7 +39,7 @@ ZBuffer::ZBuffer(Rect rect) :
 
 	Fill(ZBUFFER_COLOR);
 
-	BufferStart = (unsigned int)(SurfacePtr->Lock());
+	BufferStart = (uintptr_t)(SurfacePtr->Lock());
 	SurfaceOffset = 0;
 	BufferEnd = BufferStart + BufferWidth * BufferHeight * ZBUFFER_BPP;
 	ScrollOffset = ZBUFFER_MAX;
@@ -69,7 +71,7 @@ void ZBuffer::Copy_To(Surface *surface, Rect rect)
 				*surfbuffptr = *pixptr;
 				++surfbuffptr;
 				pixptr = (unsigned short *)((unsigned char *)pixptr + ZBUFFER_BPP);
-				pixptr = (unsigned short *)Wrap_Overflow((unsigned int)pixptr);
+				pixptr = (unsigned short *)Wrap_Overflow((uintptr_t)pixptr);
 			}
 			surfbuffptr += steps;
 		}
@@ -99,14 +101,27 @@ void ZBuffer::Release_Surface(void)
 /// <param name="value">The depth value to fill with.</param>
 /// <remarks>The run is not wrapped. The caller must split any fill that would otherwise
 /// run off the end of the buffer.</remarks>
-void ZBuffer::Set(unsigned int dst, int size, unsigned short value)
+void ZBuffer::Set(uintptr_t dst, int size, unsigned short value)
 {
+	if (size <= 0 || BufferStart == 0 || dst < BufferStart || dst >= BufferEnd) {
+		return;
+	}
+
+	unsigned int max_entries = (unsigned int)((BufferEnd - dst) / ZBUFFER_BPP);
+	if ((unsigned int)size > max_entries) {
+		size = (int)max_entries;
+	}
+	if (size <= 0) {
+		return;
+	}
+
 	/// Write a single entry to bring the address up to an int boundary.
-	if ((unsigned int)dst & 2) {
-		if (size != 0) {
-			*(unsigned short *)dst = value;
-			dst = (unsigned int)((unsigned short *)dst + 1);
-			size--;
+	if (dst & 2) {
+		*(unsigned short *)dst = value;
+		dst = (uintptr_t)((unsigned short *)dst + 1);
+		size--;
+		if (size == 0) {
+			return;
 		}
 	}
 
@@ -152,6 +167,19 @@ void ZBuffer::Pan(int x, int y, unsigned short value)
 	int x_delta = x;
 	int y_delta = y;
 
+	/*
+	 * Pan origin stays a byte index in [0, BufferSize). Address wrap that returns
+	 * DiscardWord must not be written back into SurfaceOffset — that poisons the next
+	 * fill size and overruns the surface at large resolutions.
+	 */
+	if (BufferSize == 0 || BufferWidth <= 0 || BufferHeight <= 0) {
+		return;
+	}
+	if (SurfaceOffset < 0 || SurfaceOffset >= (int)BufferSize) {
+		Fill(value);
+		return;
+	}
+
 	/// The column the buffer origin currently sits on.
 	int current_col = (SurfaceOffset / ZBUFFER_BPP) % BufferWidth;
 
@@ -166,10 +194,11 @@ void ZBuffer::Pan(int x, int y, unsigned short value)
 
 			/// Slide the origin along the row and fold it back into the buffer.
 			SurfaceOffset += x_delta * ZBUFFER_BPP;
-
-			unsigned int new_offset = Wrap_Underflow(SurfaceOffset + BufferStart);
-			new_offset = Wrap_Overflow(new_offset);
-			SurfaceOffset = new_offset - BufferStart;
+			if (SurfaceOffset < 0) {
+				SurfaceOffset += (int)BufferSize;
+			} else if (SurfaceOffset >= (int)BufferSize) {
+				SurfaceOffset -= (int)BufferSize;
+			}
 
 			/// Reset the columns that have just come into view, in two pieces when the
 			/// exposed strip straddles the wrap point.
@@ -207,10 +236,11 @@ void ZBuffer::Pan(int x, int y, unsigned short value)
 
 			/// Slide the origin by whole rows and fold it back into the buffer.
 			SurfaceOffset += y_delta * BufferWidth * ZBUFFER_BPP;
-
-			unsigned int new_offset = Wrap_Underflow(SurfaceOffset + BufferStart);
-			new_offset = Wrap_Overflow(new_offset);
-			SurfaceOffset = new_offset - BufferStart;
+			if (SurfaceOffset < 0) {
+				SurfaceOffset += (int)BufferSize;
+			} else if (SurfaceOffset >= (int)BufferSize) {
+				SurfaceOffset -= (int)BufferSize;
+			}
 
 			/// Reset the rows that have just come into view, in two pieces when the
 			/// exposed strip straddles the wrap point.
@@ -242,6 +272,13 @@ void ZBuffer::Pan(int x, int y, unsigned short value)
 /// <returns>bool; Was the buffer filled?</returns>
 bool ZBuffer::Fill(unsigned short value)
 {
+	/*
+	 * A full wipe also rewinds the pan origin. Leaving SurfaceOffset non-zero after a
+	 * clear keeps the ring rotated while the colour cache is linear, which stamps the
+	 * opposite rim at 4K when the map cannot fill the view.
+	 */
+	SurfaceOffset = 0;
+	ScrollOffset = ZBUFFER_MAX;
 	return(SurfacePtr->Fill_Rect(Rect(0, 0, BufferWidth, BufferHeight), value));
 }
 
@@ -267,11 +304,38 @@ bool ZBuffer::Fill(unsigned short value, Rect rect)
 /// <param name="rect">The region of the buffer to reset.</param>
 void ZBuffer::Update(Rect rect)
 {
-	unsigned int buffptr = Get_Buffer_Offset(Point2D(rect.X, rect.Y));
+	if (rect.X < 0) {
+		rect.Width += rect.X;
+		rect.X = 0;
+	}
+	if (rect.Y < 0) {
+		rect.Height += rect.Y;
+		rect.Y = 0;
+	}
+	if (rect.X >= BufferWidth || rect.Y >= BufferHeight) {
+		return;
+	}
+	if (rect.X + rect.Width > BufferWidth) {
+		rect.Width = BufferWidth - rect.X;
+	}
+	if (rect.Y + rect.Height > BufferHeight) {
+		rect.Height = BufferHeight - rect.Y;
+	}
+	if (rect.Width <= 0 || rect.Height <= 0) {
+		return;
+	}
+
+	uintptr_t buffptr = Get_Buffer_Offset(Point2D(rect.X, rect.Y));
+	if (buffptr < BufferStart || buffptr >= BufferEnd) {
+		buffptr = Wrap_Underflow(Wrap_Overflow(buffptr));
+	}
+	if (buffptr < BufferStart || buffptr >= BufferEnd) {
+		return;
+	}
 
 	for (int i = 0; i < rect.Height; ++i) {
 
-		unsigned int size;
+		size_t size;
 		if ((buffptr + rect.Width * ZBUFFER_BPP) >= BufferEnd) {
 			size = (BufferEnd - buffptr) / ZBUFFER_BPP;
 			Set(buffptr, size, ZBUFFER_COLOR);
@@ -293,12 +357,23 @@ void ZBuffer::Update(Rect rect)
 /// </summary>
 /// <param name="pos">The point within the buffer to locate.</param>
 /// <returns>Returns with the address of the entry within the depth buffer.</returns>
-unsigned int ZBuffer::Get_Buffer_Offset(Point2D pos)
+uintptr_t ZBuffer::Get_Buffer_Offset(Point2D pos)
 {
-	unsigned int buffptr = (unsigned int)SurfacePtr->Lock(pos);
+	/*
+	 * Ring wrap is only for the pan origin sliding inside a valid view pixel. An out-of-
+	 * bounds Lock+wrap paints the opposite edge of the view (iso tiling at 4K). Refuse
+	 * that path: keep the address inside the buffer without wrapping across the ring.
+	 */
+	if (BufferWidth <= 0 || BufferHeight <= 0 || BufferSize == 0) {
+		return(BufferStart);
+	}
 
-	SurfacePtr->Unlock();
+	if (pos.X < 0 || pos.Y < 0 || pos.X >= BufferWidth || pos.Y >= BufferHeight) {
+		return((uintptr_t)&DiscardWord);
+	}
 
-	buffptr += SurfaceOffset;
-	return(Wrap_Overflow(buffptr));
+	uintptr_t buffptr = BufferStart + (uintptr_t)((pos.Y * BufferWidth + pos.X) * ZBUFFER_BPP);
+	buffptr += (uintptr_t)(intptr_t)SurfaceOffset;
+	buffptr = Wrap_Overflow(buffptr);
+	return(Wrap_Underflow(buffptr));
 }

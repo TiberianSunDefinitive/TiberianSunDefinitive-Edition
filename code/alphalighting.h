@@ -18,14 +18,14 @@ class AlphaLightingRemapInitClass
 public:
 	AlphaLightingRemapInitClass(void);
 	~AlphaLightingRemapInitClass(void);
-	AlphaLightingRemapClass *Init(int count);
+	AlphaLightingRemapClass *Init(int count, int red_tint = 1000, int green_tint = 1000, int blue_tint = 1000);
 	void Deinit(AlphaLightingRemapClass *ptr);
 };
 
 class AlphaLightingRemapClass
 {
 public:
-	AlphaLightingRemapClass(int count);
+	AlphaLightingRemapClass(int count, int red_tint = 1000, int green_tint = 1000, int blue_tint = 1000);
 	~AlphaLightingRemapClass(void);
 
 	unsigned short *Get_Table(int level)
@@ -57,6 +57,13 @@ public:
 	int Count;
 
 	/*
+	 * Color tint components this remap was generated with.
+	 */
+	int RedTint;
+	int GreenTint;
+	int BlueTint;
+
+	/*
 	 * This is the number of blitters currently drawing through this table. The table is large,
 	 * so it is only thrown away once the last of them has let go.
 	 */
@@ -68,3 +75,9 @@ public:
 	 */
 	static DynamicVectorClass<AlphaLightingRemapClass *> AlphaLightingRemaps;
 };
+
+/*
+ * Functions for blending colored lighting tints into the alpha lighting buffer.
+ */
+void Blend_Tint_Into_Alpha_Buffer(unsigned short * alpha_buffer, int pitch, int width, int height, int red_tint, int green_tint, int blue_tint, float intensity = 1.0f);
+void Blend_Amber_Lighting_Buffer(unsigned short * alpha_buffer, int pitch, int width, int height, float pulse_intensity = 1.0f);

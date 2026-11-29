@@ -259,20 +259,20 @@ test('A chosen start position keeps its number and is claimed before the game pi
 		'open[spot] = spot < look_for && Scen->Is_Valid_Waypoint(spot);',
 		'if (spot < MAX_PLAYERS && open[spot]) {',
 		'held[spot] = true;',
-		'housep->SpawnWaypoint >= 0) {',
+		'housep->SpawnWaypoint >= 0 ||',
 		'best = candidates[Random_Pick(0, count - 1)];',
 		'housep->SpawnWaypoint = best;',
 	], 'every named position is held before the game picks for anybody who named none');
 
 	const read = functionBody(
-		scenario.slice(scenario.search(/bool Read_Scenario_INI\(CCINIClass const & ini, bool is_mapgen\)\s*\{/)),
-		'bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)',
+		scenario.slice(scenario.search(/ScenarioState Read_Scenario_INI\(CCINIClass const & ini, bool is_mapgen\)\s*\{/)),
+		'ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)',
 	);
 	assertOrdered(read, [
 		'Scen->Read_Waypoints(ini);',
 		'Assign_Start_Positions(official);',
 		'Read_Spawn_Houses(ini);',
-		'TeamTypeClass::Read_All(AIINI, SCOPE_GLOBAL);',
+		'TeamTypeClass::Read_All(Rulesets::AI_Rules(), SCOPE_GLOBAL);',
 	], 'positions are settled and the spawn house sections read before any team, trigger or object');
 });
 
@@ -334,19 +334,23 @@ test('Starting units are placed from three to thirty-two cells out and are no lo
 	assert.match(create, /int average_cost = total_objs > 0 \? total_cost \/ total_objs : 0;/, 'an empty pool gives a zero budget instead of dividing by zero');
 	assert.match(create, /constexpr int MIN_PLACEMENT_DISTANCE = 3;/);
 	assert.match(create, /constexpr int MAX_PLACEMENT_DISTANCE = 32;/);
-	assertOrdered(create, [
+	const army = functionBody(
+		scenario,
+		'static void Place_Drawn_Army(HouseClass * hptr, DynamicVectorClass<UnitTypeClass *> const & units, DynamicVectorClass<InfantryTypeClass *> const & infantry, int max_value, Cell const & spawn, int min_dist, int max_dist)',
+	);
+	assertOrdered(army, [
 		'tech = infantry[Random_Pick(0, infantry.Count() - 1)];',
 		'if (tech == NULL) {',
 		'break;',
 		'tech->Create_One_Of(hptr)',
 	], 'a house with nothing left to draw stops before calling through a type it never picked');
 	assertOrdered(create, [
-		'if (!Scan_Place_Object(obj, centroid)) {',
-		'Scan_Place_Object(obj, centroid, MIN_PLACEMENT_DISTANCE, MAX_PLACEMENT_DISTANCE)',
+		'if (!Scan_Place_Object(obj, spawn)) {',
+		'Scan_Place_Object(obj, spawn, MIN_PLACEMENT_DISTANCE, MAX_PLACEMENT_DISTANCE)',
 		'DebugString("Finished unit generation. Random number is %d\\n", Random_Pick(0, 65535));',
 	], 'the base unit keeps the default search, the random objects use the ring, and the sync checkpoint stays last');
 	assert.equal(
-		(create.match(/Scan_Place_Object\(obj, centroid\)/g) ?? []).length,
+		(create.match(/Scan_Place_Object\(obj, spawn\)/g) ?? []).length,
 		1,
 		'only the base unit is placed with the default search',
 	);
@@ -358,7 +362,7 @@ test('The campaign handicap pair lives on the session, and the mission reader ne
 	const scenario = source('code/scenario.cpp');
 
 	assertOrdered(
-		functionBody(scenario, 'bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)'),
+		functionBody(scenario, 'ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)'),
 		[
 			'Scen->Difficulty = Session.CampaignDifficulty;',
 			'Scen->CDifficulty = Session.CampaignCDifficulty;',
@@ -366,8 +370,8 @@ test('The campaign handicap pair lives on the session, and the mission reader ne
 		'the mission takes the pair the session carries',
 	);
 	assert.doesNotMatch(
-		scenario,
-		/#include "spawner\.h"/,
+		functionBody(scenario, 'ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)'),
+		/Spawner_/,
 		'the mission reader has no line to the spawner',
 	);
 
@@ -375,7 +379,7 @@ test('The campaign handicap pair lives on the session, and the mission reader ne
 		functionBody(source('code/init.cpp'), 'bool Select_Game(bool )'),
 		[
 			'Session.CampaignDifficulty = (DiffType)Options.Difficulty;',
-			'Session.CampaignCDifficulty = (DiffType)(DIFF_COUNT - 1 - Options.Difficulty);',
+			'Session.CampaignCDifficulty = Computer_Handicap(Options.Difficulty);',
 		],
 		'the menu derives the pair the mission reader used to compute, ahead of the start',
 	);
@@ -534,7 +538,7 @@ test('A multiplayer load replaces the match around the seats it keeps', () => {
 		'the internet options offer the load the master starts for every machine',
 	);
 
-	assertOrdered(definitionFrom(source('code/goptions.cpp'), 'BOOL CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)'), [
+	assertOrdered(definitionFrom(source('code/goptions.cpp'), 'INT_PTR CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)'), [
 		'case IDC_LOAD_GAME:',
 		'LoadOptionsClass().Load()',
 		'Multiplayer_Load_Is_Allowed()',

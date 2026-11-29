@@ -60,6 +60,9 @@ extern int WestwoodOnline_PortNumber;
 // all the tunnel server reads in order to forward it.
 #define TUNNEL_HEADER_SIZE 4
 
+// A version 3 tunnel names both ends with 32 bits each.
+#define TUNNEL_V3_HEADER_SIZE 8
+
 /***********************************************************************************************
  * UDPInterfaceClass::UDPInterfaceClass -- Class constructor.                                  *
  *                                                                                             *
@@ -83,7 +86,10 @@ UDPInterfaceClass::UDPInterfaceClass (void) :
 	UseBroadcast(false),
 	TunnelID(0),
 	TunnelIP(0),
-	TunnelPort(0)
+	TunnelPort(0),
+	TunnelV3(false),
+	TunnelID3(0),
+	LastRegister(0)
 {}
 
 
@@ -131,6 +137,45 @@ void UDPInterfaceClass::Configure_Tunnel(unsigned short local_id, unsigned long 
 	TunnelID = local_id;
 	TunnelIP = tunnel_ip;
 	TunnelPort = tunnel_port;
+	TunnelV3 = false;
+}
+
+
+/// <summary>
+/// Sends everything by way of a CnCNet version 3 tunnel. Each player is known by a 32 bit
+/// ID from here on, and this machine registers with the tunnel so it is forwarded to.
+/// </summary>
+/// <param name="local_id">The ID this machine registers under.</param>
+/// <param name="tunnel_ip">Address of the tunnel server, in network order.</param>
+/// <param name="tunnel_port">Port of the tunnel server, in network order.</param>
+void UDPInterfaceClass::Configure_Tunnel_V3(unsigned long local_id, unsigned long tunnel_ip, unsigned short tunnel_port)
+{
+	TunnelID = 0;
+	TunnelID3 = local_id;
+	TunnelIP = tunnel_ip;
+	TunnelPort = tunnel_port;
+	TunnelV3 = true;
+	LastRegister = 0;
+}
+
+
+/// <summary>
+/// Tells a version 3 tunnel where this machine is: the header alone, naming nobody as the
+/// recipient. The tunnel forgets a quiet machine, so this is repeated every few seconds.
+/// </summary>
+void UDPInterfaceClass::Register_V3(bool force)
+{
+	if (!TunnelV3 || Socket == INVALID_SOCKET) return;
+	unsigned long now = GetTickCount();
+	if (!force && LastRegister != 0 && now - LastRegister < 5000) return;
+	LastRegister = now;
+
+	unsigned long header[2] = { TunnelID3, 0 };
+	sockaddr_in server = {};
+	server.sin_family = AF_INET;
+	server.sin_addr.s_addr = TunnelIP;
+	server.sin_port = TunnelPort;
+	sendto(Socket, reinterpret_cast<const char *>(header), sizeof(header), 0, reinterpret_cast<const sockaddr *>(&server), sizeof(server));
 }
 
 
@@ -144,6 +189,25 @@ int UDPInterfaceClass::Send_To(const char *buffer, int buffer_len, sockaddr_in *
 {
 	if (TunnelPort == 0) {
 		return(sendto(Socket, buffer, buffer_len, 0, reinterpret_cast<const sockaddr *>(destination), sizeof(*destination)));
+	}
+
+	// A version 3 tunnel: a sender and a recipient of 32 bits each, both little-endian.
+	if (TunnelV3) {
+		Register_V3(false);
+		char tunnelled[TUNNEL_V3_HEADER_SIZE + WS_RECEIVE_BUFFER_LEN];
+		if (buffer_len > (int)sizeof(tunnelled) - TUNNEL_V3_HEADER_SIZE) {
+			return(SOCKET_ERROR);
+		}
+		unsigned long header[2] = { TunnelID3, (unsigned long)destination->sin_addr.s_addr };
+		std::memcpy(tunnelled, header, sizeof(header));
+		std::memcpy(tunnelled + TUNNEL_V3_HEADER_SIZE, buffer, buffer_len);
+
+		sockaddr_in server = {};
+		server.sin_family = AF_INET;
+		server.sin_addr.s_addr = TunnelIP;
+		server.sin_port = TunnelPort;
+		int rc = sendto(Socket, tunnelled, buffer_len + TUNNEL_V3_HEADER_SIZE, 0, reinterpret_cast<const sockaddr *>(&server), sizeof(server));
+		return(rc > 0 ? rc - TUNNEL_V3_HEADER_SIZE : rc);
 	}
 
 	// The tunnel server routes on the header alone, so it has to lead the datagram,
@@ -180,6 +244,27 @@ int UDPInterfaceClass::Receive_From(char *buffer, int buffer_len, sockaddr_in *s
 
 	if (TunnelPort == 0) {
 		return(recvfrom(Socket, buffer, buffer_len, 0, reinterpret_cast<sockaddr *>(source), &address_len));
+	}
+
+	if (TunnelV3) {
+		Register_V3(false);
+		char tunnelled[TUNNEL_V3_HEADER_SIZE + WS_RECEIVE_BUFFER_LEN];
+		int rc = recvfrom(Socket, tunnelled, sizeof(tunnelled), 0, reinterpret_cast<sockaddr *>(source), &address_len);
+		if (rc == SOCKET_ERROR) return(SOCKET_ERROR);
+
+		// Only game data addressed to us: the tunnel's own messages and others' are dropped.
+		unsigned long header[2];
+		if (rc <= TUNNEL_V3_HEADER_SIZE) return(SOCKET_ERROR);
+		std::memcpy(header, tunnelled, sizeof(header));
+		if (header[1] != TunnelID3 || header[0] == 0) return(SOCKET_ERROR);
+
+		rc -= TUNNEL_V3_HEADER_SIZE;
+		if (rc > buffer_len) return(SOCKET_ERROR);
+		std::memcpy(buffer, tunnelled + TUNNEL_V3_HEADER_SIZE, rc);
+
+		source->sin_addr.s_addr = header[0];
+		source->sin_port = htons(TUNNEL_V3_PEER_PORT);
+		return(rc);
 	}
 
 	char tunnelled[TUNNEL_HEADER_SIZE + WS_RECEIVE_BUFFER_LEN];
@@ -503,7 +588,7 @@ void UDPInterfaceClass::Broadcast (void *buffer, int buffer_len)
 		/*
 		**	Send a message to ourselves so that we can initiate a write if Winsock is idle.
 		*/
-		SendMessage ( MainWindow, Protocol_Event_Message(), 0, (LONG)FD_WRITE );
+		SendMessage ( MainWindow, Protocol_Event_Message(), 0, (LPARAM)FD_WRITE );
 
 		/*
 		**	Make sure the message loop gets called.

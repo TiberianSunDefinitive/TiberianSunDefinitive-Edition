@@ -163,7 +163,7 @@ int main(void)
 		char const empty[] = "[Settings]\n";
 		SpawnerConfigClass config = Read(empty, sizeof(empty) - 1);
 
-		Check(config.Bases && config.Credits == 10000 && config.MCVRedeploy,
+		Check(config.Bases && config.Credits == 10000 && config.MCVRedeploy && config.Shroud,
 			"the unwritten keys keep the meaning clients expect");
 		Check(config.TunnelId == 0 && config.ListenPort == 1234,
 			"one absent port names no tunnel and still listens");
@@ -309,6 +309,18 @@ int main(void)
 		Check(config.CampaignDifficulty == 0 && config.CampaignCDifficulty == 2,
 			"the two difficulties are read apart");
 		Check(config.CampaignID == -1, "a mission outside any campaign says so");
+		Check(config.Seed_Or(77) == 77, "a campaign file without a seed keeps the seed in force");
+
+		char const seeded[] =
+			"[Settings]\n"
+			"IsSinglePlayer=Yes\n"
+			"Seed=12345\n";
+		char const zero[] =
+			"[Settings]\n"
+			"IsSinglePlayer=Yes\n"
+			"Seed=0\n";
+		Check(Read(seeded, sizeof(seeded) - 1).Seed_Or(77) == 12345, "a campaign file's seed is used");
+		Check(Read(zero, sizeof(zero) - 1).Seed_Or(77) == 77, "a zero seed asks for none");
 	}
 
 	/*
@@ -457,6 +469,11 @@ int main(void)
 		eleven.PlayMoviesInMultiplayer = !eleven.PlayMoviesInMultiplayer;
 		Check(one.Session_Identity_CRC() != eleven.Session_Identity_CRC(),
 			"whether movies play moves the identity");
+
+		SpawnerConfigClass twelve = Read(_Skirmish, sizeof(_Skirmish) - 1);
+		twelve.Shroud = !twelve.Shroud;
+		Check(one.Session_Identity_CRC() != twelve.Session_Identity_CRC(),
+			"shroud setting moves the identity");
 
 		/*
 		 * A resume is a match of its own: the saved game decides everything the fields above

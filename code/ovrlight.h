@@ -24,6 +24,8 @@ class SpotLightClass
 		~SpotLightClass(void);
 
 		void Set_Radius(int radius) {Radius=radius;}
+		Coord Get_Position(void) const {return Position;}
+		int Get_Radius(void) const {return Radius;}
 		void AI(void);
 		void Draw_It(void);
 

@@ -11,13 +11,39 @@
 
 #include "scheme.h"
 
+#include "_palette.h"
 #include "_surface.h"
+#include "gpusprite.h"
 #include "lightcon.h"
+#include "objecttint.h"
 #include "sun.h"
 #include "vector.h"
 
+#include <chrono>
+#include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+
+
+/*
+ * Converters are freed while the GPU world view may still hold sprite records drawn through them
+ * (the tint cache below evicts one mid-frame when a frame needs more than OBJECT_TINT_CACHE
+ * tints). Such a delete waits until those records are emitted (gpusprite.h GpuSprite_Defer_Delete);
+ * with no record pending (view off) it happens at once, as before. Render-only: no drawn pixel
+ * depends on when the old converter's memory is handed back.
+ */
+static void Delete_Light_Converter(void * converter)
+{
+	delete static_cast<LightConvertClass *>(converter);
+}
+
+static void Release_Light_Converter(LightConvertClass * converter)
+{
+	if (converter != NULL && !GpuSprite_Defer_Delete(Delete_Light_Converter, converter)) {
+		delete converter;
+	}
+}
 
 bool _indexes[256] =
 {
@@ -50,6 +76,45 @@ bool _indexes[256] =
 };
 
 DynamicVectorClass<ColorScheme *> ColorSchemes;
+
+// Per scheme; about 37 KB a converter on a 16-bit surface, and the oldest is replaced when full.
+enum { OBJECT_TINT_CACHE = 64 };
+
+// A converter asked for within this long is kept, so a view with more tints than the cache holds does not rebuild converters every frame.
+enum { OBJECT_TINT_HOLD_MS = 1000 };
+
+struct ObjectTintSlot
+{
+	int Red;
+	int Green;
+	int Blue;
+	unsigned Age;
+	unsigned UsedMs;
+	LightConvertClass * Converter;
+};
+
+struct ObjectTintCache
+{
+	ColorScheme * Scheme;
+	ObjectTintSlot Slots[OBJECT_TINT_CACHE];
+};
+
+static DynamicVectorClass<ObjectTintCache *> ObjectTintCaches;
+static unsigned ObjectTintAge;
+
+
+static void Drop_Object_Tint_Cache(ColorScheme * scheme)
+{
+	for (int i = ObjectTintCaches.Count() - 1; i >= 0; i--) {
+		if (ObjectTintCaches[i]->Scheme == scheme) {
+			for (int s = 0; s < OBJECT_TINT_CACHE; s++) {
+				Release_Light_Converter(ObjectTintCaches[i]->Slots[s].Converter);
+			}
+			delete ObjectTintCaches[i];
+			ObjectTintCaches.Delete_Index(i);
+		}
+	}
+}
 
 
 /// <summary>
@@ -207,12 +272,124 @@ ColorScheme::ColorScheme(const char *name, HSVClass &hsv, const PaletteClass & b
 /// <param name="b">The blue tint level to shade the converter with.</param>
 void ColorScheme::Build_Light_Converters(const PaletteClass & base, const PaletteClass & screenpalette, int r, int g, int b)
 {
+	Drop_Object_Tint_Cache(this);
+
 	if (Converter != NULL) {
-		delete Converter;
+		Release_Light_Converter(Converter);
 		Converter = NULL;
 	}
 
 	Converter = (LightConvertClass *)Build_Light_Converter(HSV, base, screenpalette, &Palette, *VisibleSurface, IntensityLevels, r, g, b, _indexes);
+}
+
+
+/// <summary>
+/// Fetches a house-color converter tinted to a cell's lighting.
+/// Vehicles, infantry, aircraft, and structures draw through this so a lamp
+/// that colors the ground colors them as well. Each channel is rounded to OBJECT_TINT_STEP
+/// (objecttint.h), and shades that round alike share one converter.
+/// </summary>
+LightConvertClass * ColorScheme::Converter_For_Tint(int red, int green, int blue)
+{
+	if (Converter == NULL || VisibleSurface == NULL || IntensityLevels <= 1) {
+		return(Converter);
+	}
+
+	red = Object_Tint_Quantize(red);
+	green = Object_Tint_Quantize(green);
+	blue = Object_Tint_Quantize(blue);
+
+	if (Converter->NormalRedTint == red && Converter->NormalGreenTint == green && Converter->NormalBlueTint == blue) {
+		return(Converter);
+	}
+
+	ObjectTintCache * cache = NULL;
+	for (int i = 0; i < ObjectTintCaches.Count(); i++) {
+		if (ObjectTintCaches[i]->Scheme == this) {
+			cache = ObjectTintCaches[i];
+			break;
+		}
+	}
+
+	if (cache == NULL) {
+		cache = new ObjectTintCache;
+		cache->Scheme = this;
+		for (int s = 0; s < OBJECT_TINT_CACHE; s++) {
+			cache->Slots[s].Red = 0;
+			cache->Slots[s].Green = 0;
+			cache->Slots[s].Blue = 0;
+			cache->Slots[s].Age = 0;
+			cache->Slots[s].UsedMs = 0;
+			cache->Slots[s].Converter = NULL;
+		}
+		ObjectTintCaches.Add(cache);
+	}
+
+	ObjectTintAge++;
+	unsigned const now_ms = unsigned(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+	int empty = -1;
+	int oldest = 0;
+	int nearest = 0;
+	int nearest_distance = INT_MAX;
+	for (int s = 0; s < OBJECT_TINT_CACHE; s++) {
+		if (cache->Slots[s].Converter != NULL &&
+			cache->Slots[s].Red == red &&
+			cache->Slots[s].Green == green &&
+			cache->Slots[s].Blue == blue) {
+			cache->Slots[s].Age = ObjectTintAge;
+			cache->Slots[s].UsedMs = now_ms;
+			return(cache->Slots[s].Converter);
+		}
+		if (cache->Slots[s].Converter == NULL && empty < 0) {
+			empty = s;
+		}
+		if (cache->Slots[s].Age < cache->Slots[oldest].Age) {
+			oldest = s;
+		}
+		if (cache->Slots[s].Converter != NULL) {
+			int const distance = std::abs(cache->Slots[s].Red - red) + std::abs(cache->Slots[s].Green - green) + std::abs(cache->Slots[s].Blue - blue);
+			if (distance < nearest_distance) {
+				nearest_distance = distance;
+				nearest = s;
+			}
+		}
+	}
+
+	// Every slot is in use by the picture now: draw with the closest tint held, and build nothing.
+	if (empty < 0 && now_ms - cache->Slots[oldest].UsedMs < OBJECT_TINT_HOLD_MS) {
+		return(cache->Slots[nearest].Converter);
+	}
+
+	int slot = empty >= 0 ? empty : oldest;
+	Release_Light_Converter(cache->Slots[slot].Converter);
+	cache->Slots[slot].Converter = new LightConvertClass(Palette, GamePalette, *VisibleSurface, red, green, blue, false, _indexes, IntensityLevels);
+	cache->Slots[slot].Red = red;
+	cache->Slots[slot].Green = green;
+	cache->Slots[slot].Blue = blue;
+	cache->Slots[slot].Age = ObjectTintAge;
+	cache->Slots[slot].UsedMs = now_ms;
+	return(cache->Slots[slot].Converter);
+}
+
+
+/// <summary>
+/// Re-applies a tint mode to every cached per-cell object converter of every scheme.
+/// The ion storm start/end handlers only ever re-tinted TileDrawers and each scheme's base
+/// Converter. Converters minted into the object tint cache while a storm raged were born with
+/// the ion tint (LightConvertClass picks it in its constructor) and kept it after the storm
+/// ended, so buildings - which never move off their cell tint key - stayed ion-lit for good.
+/// Pass -1,-1,-1,false to return every converter to its own normal tint. Render-only state.
+/// </summary>
+void ColorScheme::Retint_Object_Converters(int red, int green, int blue, bool ion_light)
+{
+	for (int i = 0; i < ObjectTintCaches.Count(); i++) {
+		ObjectTintCache * cache = ObjectTintCaches[i];
+		for (int s = 0; s < OBJECT_TINT_CACHE; s++) {
+			if (cache->Slots[s].Converter != NULL) {
+				cache->Slots[s].Converter->Apply_Tint(red, green, blue, ion_light);
+			}
+		}
+	}
 }
 
 
@@ -228,8 +405,10 @@ ColorScheme::~ColorScheme(void)
 	}
 	Name = NULL;
 
+	Drop_Object_Tint_Cache(this);
+
 	if (Converter != NULL) {
-		delete Converter;
+		Release_Light_Converter(Converter);
 	}
 	Converter = NULL;
 
