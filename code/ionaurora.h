@@ -44,26 +44,26 @@ namespace IonAurora
 // Look values. The shader holds the same literals.
 inline constexpr float SCALE_PX = 960.0f;		// Ground pixels per noise unit (20 cells).
 inline constexpr float WARP = 0.45f;			// Broad domain warp, noise units: what bends the curtains ...
-inline constexpr float WARP_FINE = 0.12f;		// ... and a finer one ...
+inline constexpr float WARP_FINE = 0.0f;		// ... and a finer one ...
 inline constexpr float WARP_FINE_FREQ = 1.9f;	// ... with a knot every 10 cells.
-inline constexpr float CELL_ALONG = 1.00f;		// The lattice cell along the curtain heading, noise units (20 cells) ...
-inline constexpr float CELL_ACROSS = 0.56f;		// ... and across it (11 cells).
+inline constexpr float CELL_ALONG = 1.10f;		// The lattice cell along the curtain heading, noise units (22 cells) ...
+inline constexpr float CELL_ACROSS = 0.62f;		// ... and across it (12 cells).
 inline constexpr float JITTER = 0.30f;			// A curtain's centre lies this share of a lattice cell from the cell's centre at most.
-inline constexpr float HALF_LO = 0.23f;			// Half length of the shortest curtain, noise units (4.6 cells) ...
-inline constexpr float HALF_HI = 0.37f;			// ... and of the longest (7.4 cells).
-inline constexpr float WIDTH_LO = 0.13f;		// Half width of a curtain's near side where it is narrowest, noise units (2.6 cells) ...
-inline constexpr float WIDTH_HI = 0.18f;		// ... and where it is widest (3.5 cells).
-inline constexpr float TAIL = 1.6f;				// The far side of a curtain fades over this many half widths.
+inline constexpr float HALF_LO = 0.30f;			// Half length of the shortest curtain, noise units (6 cells) ...
+inline constexpr float HALF_HI = 0.46f;			// ... and of the longest (9 cells).
+inline constexpr float WIDTH_LO = 0.21f;		// Half width of a curtain's near side where it is narrowest, noise units (4.2 cells) ...
+inline constexpr float WIDTH_HI = 0.29f;		// ... and where it is widest (5.8 cells).
+inline constexpr float TAIL = 1.3f;				// The far side of a curtain fades over this many half widths.
 inline constexpr float TURN = 0.55f;			// A curtain's own heading differs from the sky's by this many radians at most.
 inline constexpr float BEND = 0.6f;				// How far a curtain's ends curve away from its middle, as a share of its half length.
-inline constexpr float END_FADE = 0.30f;		// A curtain fades out along its length from this share of its half length, so its ends are as soft as its sides.
+inline constexpr float END_FADE = 0.0f;		// A curtain fades out along its length from this share of its half length, so its ends are as soft as its sides.
 inline constexpr float LIFE_S = 19.0f;			// Seconds per step of the noise a curtain brightens and fades by.
 inline constexpr float LIFE_LO = 0.10f;			// A curtain is dark below this level of that noise ...
 inline constexpr float LIFE_HI = 0.42f;			// ... and at its full light from this one.
 inline constexpr float DRIFT_ALONG = 0.006f;	// Noise units a second the lattice moves along the heading ...
 inline constexpr float DRIFT = 0.016f;			// ... and across it (15 px/s).
-inline constexpr float WASH_SHARE = 0.50f;		// Light at the middle of a curtain ...
-inline constexpr float FILAMENT_SHARE = 0.16f;	// ... and what its fine rays add at their brightest (times 1.15).
+inline constexpr float WASH_SHARE = 0.45f;		// Light at the middle of a curtain ...
+inline constexpr float FILAMENT_SHARE = 0.0f;	// ... and what its fine rays add at their brightest (times 1.15).
 inline constexpr float GREEN[3] = { 0.52f, 0.96f, 0.30f };	// A band's core where the storm is greenest.
 inline constexpr float AMBER[3] = { 1.00f, 0.74f, 0.30f };	// A band's fading edge, and its core's lean where the storm is warmest.
 inline constexpr float GATE_LO = 0.14f;			// The slow gate on how active the sky is opens from this noise level ...
@@ -91,8 +91,8 @@ inline constexpr float NIGHT_HI = 0.40f;		// ... and in full from this one: snow
 inline constexpr float NEUTRAL_NIGHT = 0.35f;	// Share of its own colour bright ground gives up to its grey at full night (a green light on the moon's blue snow is teal); none by day.
 
 // What the shader does with the light: picture += (picture * LIGHT_MUL + LIGHT_ADD) * light.
-inline constexpr float LIGHT_MUL = 1.70f;		// Multiple of what is there the light adds, so texture and relief stay.
-inline constexpr float LIGHT_ADD = 0.09f;		// Share that glows in the air: the band's own colour over any ground, about 5 percent of full light at most.
+inline constexpr float LIGHT_MUL = 2.00f;		// Multiple of what is there the light adds, so texture and relief stay.
+inline constexpr float LIGHT_ADD = 0.0f;		// Share that glows in the air: the band's own colour over any ground, about 5 percent of full light at most.
 inline constexpr float NIGHT_GAIN = 0.0f;		// Change of the light at full night: none, the glow in the air already counts for more on dark ground.
 
 // The surge after a lightning strike: more light around where the bolt landed, nowhere else.

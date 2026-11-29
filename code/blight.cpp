@@ -50,6 +50,11 @@
 // The pool of a tower in the GPU light pass is 40 px of glow half width (tactical.cpp); the beam spans 80% of it.
 static constexpr float POOL_BEAM_HALF_WIDTH = 0.8f * 40.0f * 256.0f / 33.94f;
 static constexpr float BEAM_PEAK = 0.26f;
+// The tower's body as the beam sees it (shares of the footprint cell's half width, screen pixels): narrow at the lamp, wide at the foot.
+static constexpr float BODY_TOP_SHARE = 0.55f;
+static constexpr float BODY_FOOT_SHARE = 0.85f;
+static constexpr float BODY_MARGIN_PX = 2.0f;
+static constexpr int BEAM_TRIM_STEPS = 64;
 
 // Under the Definitive rules a light tower circles, hunts the nearest enemy and follows it; the original sweeps its arc.
 static inline bool Spotlights_Hunt(void) { return(Rulesets::Is_Definitive()); }
@@ -225,6 +230,51 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 			auto const depth = [&](int base, Point2D const & at) {
 				return static_cast<float>(base) + 32768.0f - static_cast<float>(at.Y - ty);
 			};
+			/*
+			 * The beam starts where it leaves the tower's own body, not at the lamp: a trapezoid from the lamp
+			 * (half BODY_TOP_SHARE of a cell's half width) to the foot (BODY_FOOT_SHARE of it) is the body, and
+			 * the part of the beam inside it is left out, so the beam never draws over the tower. A beam that
+			 * stays inside the body down to its foot starts below the foot.
+			 */
+			float lamp_depth = depth(zstart, lamp_px);
+			float const base_depth = 0.5f * (depth(zend, left_px) + depth(zend, right_px));
+			{
+				Coord foot = there;
+				foot.Z = Map.Get_Height_GL(there);
+				Point2D foot_px;
+				Point2D step_px;
+				TacticalMap->Coord_To_Pixel(foot, foot_px);
+				TacticalMap->Coord_To_Pixel(Coord(foot.X + CELL_LEPTON, foot.Y, foot.Z), step_px);
+				foot_px += TacticalRect.TopLeft;
+				step_px += TacticalRect.TopLeft;
+				float const cell_half = static_cast<float>(std::abs(step_px.X - foot_px.X));
+				float const top_half = BODY_TOP_SHARE * cell_half;
+				float const foot_half = BODY_FOOT_SHARE * cell_half;
+				float const mid_x = 0.5f * static_cast<float>(left_px.X + right_px.X);
+				float const mid_y = 0.5f * static_cast<float>(left_px.Y + right_px.Y);
+				float const body_h = std::max(static_cast<float>(foot_px.Y - lamp_px.Y), 1.0f);
+				float start = 1.0f;
+				for (int i = 0; i <= BEAM_TRIM_STEPS; i++) {
+					float const f = static_cast<float>(i) / static_cast<float>(BEAM_TRIM_STEPS);
+					float const x = static_cast<float>(lamp_px.X) + f * (mid_x - static_cast<float>(lamp_px.X));
+					float const y = static_cast<float>(lamp_px.Y) + f * (mid_y - static_cast<float>(lamp_px.Y));
+					float const down = std::clamp((y - static_cast<float>(lamp_px.Y)) / body_h, 0.0f, 1.0f);
+					float const half = top_half + (foot_half - top_half) * down + BODY_MARGIN_PX;
+					bool const inside = std::fabs(x - static_cast<float>(foot_px.X)) <= half && y <= static_cast<float>(foot_px.Y) + BODY_MARGIN_PX;
+					if (!inside) {
+						start = f;
+						break;
+					}
+				}
+				if (start >= 1.0f) {
+					return;
+				}
+				if (start > 0.0f) {
+					lamp_px.X = static_cast<int>(std::lround(static_cast<float>(lamp_px.X) + start * (mid_x - static_cast<float>(lamp_px.X))));
+					lamp_px.Y = static_cast<int>(std::lround(static_cast<float>(lamp_px.Y) + start * (mid_y - static_cast<float>(lamp_px.Y))));
+					lamp_depth += start * (base_depth - lamp_depth);
+				}
+			}
 			float const dark = std::max(std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f), IonStormClass::Render_Storm_Darkness() * 0.9f);
 			float const level = 0.08f + 0.92f * std::clamp((dark - 0.05f) / 0.5f, 0.0f, 1.0f);
 			float const phase = static_cast<float>((Owner->Center_Coord().X / 64 + 7 * (Owner->Center_Coord().Y / 64)) % 97);
@@ -234,7 +284,7 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 				static_cast<float>(left_px.X - tx) + 0.5f, static_cast<float>(left_px.Y - ty) + 0.5f,
 				static_cast<float>(right_px.X - tx) + 0.5f, static_cast<float>(right_px.Y - ty) + 0.5f,
 				1.0f, 0.97f, 0.88f, BEAM_PEAK * level, clock,
-				depth(zstart, lamp_px), depth(zend, left_px), depth(zend, right_px));
+				lamp_depth, depth(zend, left_px), depth(zend, right_px));
 			return;
 		}
 

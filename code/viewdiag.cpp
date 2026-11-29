@@ -30,6 +30,10 @@
 #include "terrain.h"
 #include "unit.h"
 #include "house.h"
+#include "buildqueue.h"
+#include "factory.h"
+#include "rules.h"
+#include "_rules.h"
 #include "vcursor.h"
 #include "unittype.h"
 #include "unitind.h"
@@ -107,6 +111,10 @@ bool _ForceDamage = false;
 bool _ForceRepair = false;
 bool _ForcePowerOff = false;
 bool _QueueBuilds = false;
+bool _YardTest = false;
+bool _YardExtra = false;
+int _YardDoneBld = -1;
+int _YardDoneDef = -1;
 bool _CursorDump = false;
 bool _ForceLoad = false;
 bool _StatusSheet = false;
@@ -236,6 +244,8 @@ void Viewdiag_Configure(INIClass const & ini)
 	_ForceRepair = ini.Get_Bool("Benchmark", "ForceRepair", false);
 	_ForcePowerOff = ini.Get_Bool("Benchmark", "ForcePowerOff", false);
 	_QueueBuilds = ini.Get_Bool("Benchmark", "QueueBuilds", false);
+	_YardTest = ini.Get_Bool("Benchmark", "YardTest", false);
+	_YardExtra = ini.Get_Bool("Benchmark", "YardExtra", false);
 	_CursorDump = ini.Get_Bool("Benchmark", "CursorDump", false);
 	_ForceLoad = ini.Get_Bool("Benchmark", "ForceLoad", false);
 	_StatusSheet = ini.Get_Bool("Benchmark", "StatusSheet", false);
@@ -356,6 +366,43 @@ void Viewdiag_Tick(void)
 		for (char const * name : structures) {
 			StructType const id = BuildingTypeClass::From_Name(name);
 			if (id != STRUCT_NONE) DebugString("[VIEWDIAG] queue %s -> %d\n", name, (int)PlayerPtr->Begin_Production(RTTI_BUILDINGTYPE, id));
+		}
+	}
+	if (_YardTest && _YardExtra && PlayerPtr != NULL && Frame == 20 && PlayerPtr->ConYards.Count() > 0) {
+		// Bench only: a second Construction Yard of the local house, placed beside the first.
+		Cell const base = PlayerPtr->ConYards[0]->Center_Coord().As_Cell();
+		bool placed = false;
+		for (int ring = 4; ring < 20 && !placed; ring += 2) {
+			for (int step = 0; step < 16 && !placed; step++) {
+				Cell const cell((int)base.X + (step % 4 - 2) * ring / 2, (int)base.Y + (step / 4 - 2) * ring / 2);
+				BuildingClass * yard = (BuildingClass *)Rule->BuildConst[0]->Create_One_Of(PlayerPtr);
+				if (yard != NULL && yard->Unlimbo(Coord(cell), DIR_N)) {
+					placed = true;
+					DebugString("[YARDTEST] second yard at %d,%d\n", (int)cell.X, (int)cell.Y);
+				} else if (yard != NULL) {
+					delete yard;
+				}
+			}
+		}
+	}
+	if (_YardTest && PlayerPtr != NULL && Frame >= 40) {
+		// Bench only: the local house starts a power plant and a defence on the same frame and the frame each finishes is logged, so the speed with one and with several yards can be compared.
+		if (Frame == 40) {
+			StructType const power = BuildingTypeClass::From_Name("GAPOWR");
+			StructType const defence = BuildingTypeClass::From_Name("GASPOT");
+			DebugString("[YARDTEST] yards=%d structure queues=%d MultipleFactory=%.2f\n", PlayerPtr->Factory_Count(RTTI_BUILDINGTYPE), PlayerPtr->Build_Queue_Count(BuildQueue::KIND_STRUCTURE), Rule->MultipleFactory);
+			DebugString("[YARDTEST] begin GAPOWR -> %d, GASPOT -> %d\n", (int)PlayerPtr->Begin_Production(RTTI_BUILDINGTYPE, power), (int)PlayerPtr->Begin_Production(RTTI_BUILDINGTYPE, defence));
+		}
+		if (_YardDoneBld < 0 && PlayerPtr->BuildingFactory != NULL && PlayerPtr->BuildingFactory->Has_Completed()) {
+			_YardDoneBld = (int)Frame;
+			DebugString("[YARDTEST] structure done at frame %d (%d frames)\n", _YardDoneBld, _YardDoneBld - 40);
+		}
+		if (_YardDoneDef < 0 && PlayerPtr->DefenseFactory != NULL && PlayerPtr->DefenseFactory->Has_Completed()) {
+			_YardDoneDef = (int)Frame;
+			DebugString("[YARDTEST] defence done at frame %d (%d frames)\n", _YardDoneDef, _YardDoneDef - 40);
+		}
+		if (Frame % 100 == 0) {
+			DebugString("[YARDTEST] frame %d structure %d%% defence %d%% queues=%d\n", (int)Frame, PlayerPtr->BuildingFactory != NULL ? PlayerPtr->BuildingFactory->Completion() * 100 / FactoryClass::STEP_COUNT : -1, PlayerPtr->DefenseFactory != NULL ? PlayerPtr->DefenseFactory->Completion() * 100 / FactoryClass::STEP_COUNT : -1, PlayerPtr->Build_Queue_Count(BuildQueue::KIND_STRUCTURE));
 		}
 	}
 	for (BridgeTest const & t : _BridgeTests) {

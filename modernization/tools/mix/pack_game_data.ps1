@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-  Rebuilds the project's game-data archives (PCACHE, EXPAND99, EXPAND98, EXPAND97) from SUN-dev/game-src.
+  Rebuilds the project's game-data archives (SUNFIRST, PCACHE, EXPAND99, EXPAND98, EXPAND97) from SUN-dev/game-src.
 
 .DESCRIPTION
   game-src (<DEV>/game-src) is the editable source of the project's art, INI files and sounds that the game reads from
-  archives: one folder per archive (PCACHE, EXPAND99, EXPAND98, EXPAND97), files below it under the paths the engine
+  archives: one folder per archive (SUNFIRST, PCACHE, EXPAND99, EXPAND98, EXPAND97), files below it under the paths the engine
   uses. This script packs every folder (or the ones named) into <Out>/<NAME>.MIX plus <NAME>.MIX.names.json, reads each
   archive back, compares every member with its source and checks the names against the stock archives. It writes
   nothing into the game folder unless -Out names it. To deploy: run it with -Out <game folder> (the loose files of the

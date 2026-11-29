@@ -110,9 +110,17 @@ void Test_Follow(void)
 
 void Test_Aircraft(void)
 {
-	Check(Per_Factory(KIND_STRUCTURE) && Per_Factory(KIND_INFANTRY) && Per_Factory(KIND_UNIT) && !Per_Factory(KIND_AIRCRAFT),
-		"every kind but aircraft has a queue per factory building");
-	Check(Limit_Of(KIND_UNIT) == MAX && Limit_Of(KIND_AIRCRAFT) == 1, "a house has one aircraft queue");
+	int k0 = 0;
+	int q0 = 0;
+	Check(!Per_Factory(KIND_STRUCTURE) && Per_Factory(KIND_INFANTRY) && Per_Factory(KIND_UNIT) && !Per_Factory(KIND_AIRCRAFT),
+		"only barracks and war factories have a queue per factory building");
+	Check(Limit_Of(KIND_UNIT) == MAX && Limit_Of(KIND_AIRCRAFT) == 1 && Limit_Of(KIND_STRUCTURE) == 1, "a house has one aircraft queue and one structure queue");
+	Check(!Decode(Encode(KIND_STRUCTURE, 0), k0, q0) && !Decode(Encode(KIND_STRUCTURE, 3), k0, q0), "an event naming a structure queue is refused");
+
+	Check(Time_Scale(1, 1.0) == 1.0 && Time_Scale(0, 1.0) == 1.0, "one yard has no bonus");
+	Check(Time_Scale(2, 0.0) == 1.0 && Time_Scale(5, 0.0) == 1.0, "a bonus of 0 gives none");
+	Check(Time_Scale(2, 1.0) == 1.0 && Time_Scale(3, 1.0) == 0.5 && Time_Scale(4, 1.0) == 1.0 / 3.0, "the stock rule: at 1 a second yard buys nothing, a third halves the time");
+	Check(Time_Scale(2, 2.0) == 0.5 && Time_Scale(2, 0.5) == 2.0, "the stock rule: at 2 a pair halves the time, below 1 a pair is slower");
 
 	bool occupied[MAX] = {};
 	Check(Collapse_Keep(occupied) == -1 && !Needs_Collapse(0, occupied), "no aircraft factory: nothing to collapse");

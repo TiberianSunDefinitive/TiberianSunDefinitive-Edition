@@ -3,7 +3,9 @@
     py -I pack_game_data.py [--src <game-src dir>] [--out <dir>] [--archive NAME ...] [--folders A,B]
                             [--stock-dir <game dir>] [--no-stock-check]
 
-game-src holds one folder per archive: <src>/PCACHE, <src>/EXPAND99, <src>/EXPAND98, <src>/EXPAND97. Every file below
+game-src holds one folder per archive: <src>/SUNFIRST, <src>/PCACHE, <src>/EXPAND99, <src>/EXPAND98, <src>/EXPAND97.
+SUNFIRST.MIX holds the project files that share a name with a stock file (stock-named INI, SHP and MAP files): the engine
+mounts it ahead of PATCH.MIX, so its members win over every stock archive; its stock id collisions are listed as overrides. Every file below
 such a folder becomes one archive member, stored under its path relative to that folder with backslashes (the way
 the engine spells it: `Speech/EVA/X.wav` and `Taunts/TAUNTS.INI` as `Speech[backslash]EVA[backslash]X.wav`, `AIRPICON.SHP`). Files named README*, *.md, *.txt,
 *.csv are notes and are not packed. The archives are plain TS MIX (write_mix.py), read back and compared byte for
@@ -32,7 +34,10 @@ try:
 except Exception:  # run from a copy without the setting
     sunpaths = None
 
-ARCHIVES = ('PCACHE.MIX', 'EXPAND99.MIX', 'EXPAND98.MIX', 'EXPAND97.MIX')
+ARCHIVES = ('SUNFIRST.MIX', 'PCACHE.MIX', 'EXPAND99.MIX', 'EXPAND98.MIX', 'EXPAND97.MIX')
+# Archives whose members are MEANT to take the place of a stock file of the same name (the engine mounts SUNFIRST.MIX
+# ahead of PATCH.MIX): a stock id collision there is listed, not an error.
+OVERRIDING = ('SUNFIRST.MIX',)
 NOTE_EXT = ('.md', '.txt', '.csv')
 
 
@@ -102,9 +107,10 @@ def main(argv):
             n, len(ents), os.path.getsize(outp), len(probs), len(coll)))
         for p in probs:
             print('  PROBLEM', p)
+        meant = n in OVERRIDING
         for k, w in coll.items():
-            print('  COLLISION', k, '->', ', '.join(w))
-        bad += len(probs) + len(coll)
+            print('  OVERRIDES' if meant else '  COLLISION', k, '->', ', '.join(w))
+        bad += len(probs) + (0 if meant else len(coll))
     print('written to', out)
     return 1 if bad else 0
 

@@ -20,6 +20,28 @@
 
 
 /// <summary>
+/// A 16.16 fixed point scale held in an int. Where many lights pile up the scale passes the int range (above 32767 times
+/// full light); converting it unchecked wrapped to a negative number and the cell drew black. It stops at the largest
+/// value instead, which is far over the full brightness every user of it clamps to.
+/// </summary>
+static int Fixed_16_16(double scale)
+{
+	return scale >= 2147483647.0 ? 2147483647 : static_cast<int>(scale);
+}
+
+
+/// <summary>
+/// A light level times a 16.16 intensity, held inside the int range. Past it the product wrapped to a negative number and
+/// the cell drew black; it stops at the range's end instead, far over the full brightness the callers clamp to.
+/// </summary>
+static int Scale_By_Intensity(int light, int intensity)
+{
+	long long const scaled = (static_cast<long long>(light) * static_cast<long long>(intensity)) >> 16;
+	return static_cast<int>(std::clamp<long long>(scaled, -2147483647LL, 2147483647LL));
+}
+
+
+/// <summary>
 /// Normalizes a tile lighting tint to its strongest channel.
 /// This routine is used by the cell lighting recalculation so that the tint handed to a
 /// tile drawer always peaks at full strength, with the brightness taken out of the tint
@@ -46,7 +68,7 @@ void Adjust_Tile_RGB(int & intensity, int & light, int & red, int & green, int &
 	if (red != NORMAL_LIGHT || green != red || blue != red) {
 		if (green <= red && red >= blue) {
 			temp = ((double)red * 65536) / NORMAL_LIGHT;
-			intensity = temp;
+			intensity = Fixed_16_16(temp);
 
 			if (intensity < 66) {
 				intensity = 65536;
@@ -60,11 +82,11 @@ void Adjust_Tile_RGB(int & intensity, int & light, int & red, int & green, int &
 				green = static_cast<int>(((double)green * 65536.0) / temp);
 				blue = static_cast<int>(((double)blue * 65536.0) / temp);
 
-				light = static_cast<int>((static_cast<long long>(light) * static_cast<long long>(intensity)) >> 16);
+				light = Scale_By_Intensity(light, intensity);
 			}
 		} else if (green >= red && green >= blue) {
 			temp = ((double)green * 65536) / NORMAL_LIGHT;
-			intensity = temp;
+			intensity = Fixed_16_16(temp);
 
 			if (intensity < 66) {
 				intensity = 65536;
@@ -78,11 +100,11 @@ void Adjust_Tile_RGB(int & intensity, int & light, int & red, int & green, int &
 				red = static_cast<int>(((double)red * 65536.0) / (double)intensity);
 				blue = static_cast<int>(((double)blue * 65536.0) / (double)intensity);
 
-				light = static_cast<int>((static_cast<long long>(light) * static_cast<long long>(intensity)) >> 16);
+				light = Scale_By_Intensity(light, intensity);
 			}
 		} else {
 			temp = ((double)blue * 65536) / NORMAL_LIGHT;
-			intensity = temp;
+			intensity = Fixed_16_16(temp);
 
 			if (intensity < 66) {
 				intensity = 65536;
@@ -96,7 +118,7 @@ void Adjust_Tile_RGB(int & intensity, int & light, int & red, int & green, int &
 				red = static_cast<int>(((double)red * 65536.0) / (double)intensity);
 				green = static_cast<int>(((double)green * 65536.0) / (double)intensity);
 
-				light = static_cast<int>((static_cast<long long>(light) * static_cast<long long>(intensity)) >> 16);
+				light = Scale_By_Intensity(light, intensity);
 			}
 		}
 	}

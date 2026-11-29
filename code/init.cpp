@@ -2589,6 +2589,17 @@ static void Init_Patch_Mixfiles(void)
 {
 	MFCD * expand;
 
+	// The project's own archive of files that share a name with a file in PATCH.MIX or
+	// EXPAND01.MIX is mounted first, so a plain lookup finds the project copy. It is cached
+	// like PCACHE.MIX. Without the file nothing changes, and a loose file still wins over it.
+	if (CDFileClass("SUNFIRST.MIX").Is_Available()) {
+		expand = new MFCD("SUNFIRST.MIX", &FastKey);
+
+		ExpandMix.Add(expand);
+		DebugStringNoPrefix(" %s(ahead of PATCH.MIX)", "SUNFIRST.MIX");
+		expand->Cache();
+	}
+
 	// As with the expansion archives, found loose in any of the game's folders but never
 	// inside another archive.
 	if (CDFileClass("PATCH.MIX").Is_Available()) {

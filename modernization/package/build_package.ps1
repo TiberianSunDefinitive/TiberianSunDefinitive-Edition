@@ -146,7 +146,7 @@ if ($missing.Count -gt 0) {
 # ---- deny list: files that must never be in a package -----------------------------------------------------
 $deny = @($man.never_in_a_package)
 if ($Kind -eq 'public') { $deny += @($man.never_in_public) }
-$projectArchives = @($man.project_archives)   # the four project archives are not stock *.mix files
+$projectArchives = @($man.project_archives)   # the five project archives are not stock *.mix files
 $violations = New-Object System.Collections.Generic.List[string]
 foreach ($rel in $files.Keys) {
   if ($projectArchives -contains $rel) { continue }

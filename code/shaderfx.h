@@ -761,14 +761,14 @@ namespace ShaderFxLook {
 		static constexpr int MAX_BURNING = 48;				// Burning vehicles and structures remembered (their own light is not doubled).
 		static constexpr float SPRITE_MIN = 0.45f;			// Sprite lift strength = this + (1 - this) x size.
 		static constexpr float HALO_PX = 14.0f, HALO_PX_PER_SIZE = 34.0f;
-		static constexpr float HALO_A = 0.26f, CORE_A = 0.42f;	// x (0.5 + 0.5 size) x flicker.
+		static constexpr float HALO_A = 0.18f, CORE_A = 0.26f;	// x (0.5 + 0.5 size) x flicker.
 		static constexpr float CORE_SHARE = 0.42f;			// Core radius in halo radii.
 		static constexpr float GLOW_LIFT = 20.0f;			// Leptons.
 		static constexpr float FLICKER = 0.40f;				// Peak to peak, follows the animation's stage.
 		static constexpr float CELL_MERGE = 2.0f;			// Fires within one grid square of this many cells share a light.
 		static constexpr float STACK_GAIN = 1.3f;			// Summed fire sizes over a glow above which the fires share it out.
 		static constexpr float LEPTONS_PER_HALO_PX = 7.5f;	// Halo radius in pixels to the ground distance its glow covers.
-		static constexpr float LIGHT_BASE = 0.14f, LIGHT_PER_HEAT = 0.10f, HEAT_CAP = 2.0f;
+		static constexpr float LIGHT_BASE = 0.10f, LIGHT_PER_HEAT = 0.07f, HEAT_CAP = 2.0f;
 		static constexpr float LIGHT_REACH_BASE = 1.6f, LIGHT_REACH_PER_HEAT = 0.5f;	// Cells.
 		static constexpr float LIGHT_LIFT = 60.0f;
 		static constexpr float OWN_LIGHT_CELLS_BUILDING = 3.0f, OWN_LIGHT_CELLS_UNIT = 1.5f;	// A burning object's spill light is already there.
@@ -777,7 +777,7 @@ namespace ShaderFxLook {
 		static constexpr float WISP_HEAT = 0.7f;
 		static constexpr float WISP_CYCLE_S = 2.6f, WISP_RISE = 170.0f, WISP_A = 0.20f;
 		// Ground light under each flame: a flattened warm patch, shared out like the glow.
-		static constexpr float POOL_RX_PER_HALO = 1.15f, POOL_A = 0.20f;
+		static constexpr float POOL_RX_PER_HALO = 1.15f, POOL_A = 0.14f;
 	}
 	/*
 	 * Shader flames (FX2): every fire animation (Fire above) and every burning-fuel particle of a fire warhead is drawn as
@@ -796,6 +796,11 @@ namespace ShaderFxLook {
 		static constexpr int MAX_FLAMES = 160;				// Fire animations drawn as flames a frame; past it the sprite is drawn.
 		static constexpr int MAX_BALLS = 400;				// Burning-fuel particles a frame.
 		static constexpr float BALL_SHARE = 0.55f;			// Ball radius over the particle frame's larger half size.
+		// The Devil's Tongue (SUBTANK) draws its one stream as two flames, one from each side nozzle of the model (leptons, unit frame).
+		static constexpr char const * NOZZLE_TYPE = "SUBTANK";
+		static constexpr float NOZZLE_FORWARD = 114.0f, NOZZLE_SIDE = 28.0f, NOZZLE_UP = 84.0f;
+		static constexpr float NOZZLE_EASE = 0.45f;			// Share of a particle's life over which it leaves its nozzle for the stream.
+		static constexpr float NOZZLE_SHARE = 0.70f;		// Each of the two flames' strength over one flame's, so the stream is not twice as bright.
 		static constexpr int MAX_SMOKE = 48;				// Flames that send up a wisp of smoke a frame.
 		static constexpr float SMOKE_CYCLE_S = 2.2f, SMOKE_A = 0.16f, SMOKE_RISE_PX = 26.0f;
 	}

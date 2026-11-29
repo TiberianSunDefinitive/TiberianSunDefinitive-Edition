@@ -104,16 +104,16 @@ float Aurora_Curtain(vec2 c, vec2 j, float t)
 	float h3 = Aurora_Hash(j + vec2(71.0, 53.0));
 	float h4 = Aurora_Hash(j + vec2(113.0, 29.0));
 	float h5 = Aurora_Hash(j + vec2(5.0, 89.0));
-	vec2 o = (c - (j + 0.5 + (vec2(h1, h2) - 0.5) * 0.60)) * vec2(1.00, 0.56);
+	vec2 o = (c - (j + 0.5 + (vec2(h1, h2) - 0.5) * 0.60)) * vec2(1.10, 0.62);
 	float ang = (h3 - 0.5) * 1.10;
 	float ca = cos(ang);
 	float sa = sin(ang);
 	float u = ca * o.x + sa * o.y;
-	float half_len = mix(0.23, 0.37, h4);
+	float half_len = mix(0.30, 0.46, h4);
 	float v = (-sa * o.x + ca * o.y) - (h5 - 0.5) * 1.2 * u * u / half_len;
-	float d = v / mix(0.13, 0.18, fract(h4 * 7.0 + h1 * 3.0));
-	d = (d > 0.0) ? d * (1.0 / 1.6) : d;
-	float ends = 1.0 - smoothstep(0.30, 1.0, abs(u) / half_len);
+	float d = v / mix(0.21, 0.29, fract(h4 * 7.0 + h1 * 3.0));
+	d = (d > 0.0) ? d * (1.0 / 1.3) : d;
+	float ends = 1.0 - smoothstep(0.0, 1.0, abs(u) / half_len);
 	float life = smoothstep(0.10, 0.42, Aurora_Noise(vec2(t * (1.0 / 19.0) + h2 * 91.0, h3 * 57.0 + j.x * 0.37)));
 	return exp(-d * d) * ends * life;
 }
@@ -133,15 +133,14 @@ vec3 Aurora_Light(vec2 g, float t, float surge, float warm, out float wash)
 	vec2 w1 = vec2(Aurora_Noise(q * 0.47 + vec2(t * 0.006, 7.3)), Aurora_Noise(q * 0.47 + vec2(31.7, -t * 0.005))) - 0.5;
 	float ca = cos(u_fxAtmos[9].x);
 	float sa = sin(u_fxAtmos[9].x);
-	vec2 w2 = vec2(Aurora_Noise(q * 1.9 + vec2(53.1, t * 0.004)), Aurora_Noise(q * 1.9 + vec2(-t * 0.003, 87.7))) - 0.5;
-	vec2 p = vec2(ca * q.x + sa * q.y, -sa * q.x + ca * q.y) + w1 * 0.45 + w2 * 0.12 + vec2(t * 0.006, t * 0.016);
+	vec2 p = vec2(ca * q.x + sa * q.y, -sa * q.x + ca * q.y) + w1 * 0.45 + vec2(t * 0.006, t * 0.016);
 	// The curtains of the nine lattice cells around the point; every other row is shifted half a cell.
-	float cv = p.y * (1.0 / 0.56);
+	float cv = p.y * (1.0 / 0.62);
 	float iv = floor(cv);
 	float dark = 1.0;
 	for (int dj = -1; dj <= 1; dj++) {
 		float jv = iv + float(dj);
-		float cu = p.x + 0.5 * (jv - 2.0 * floor(jv * 0.5));
+		float cu = p.x * (1.0 / 1.10) + 0.5 * (jv - 2.0 * floor(jv * 0.5));
 		float iu = floor(cu);
 		for (int di = -1; di <= 1; di++) {
 			dark *= 1.0 - Aurora_Curtain(vec2(cu, cv), vec2(iu + float(di), jv), t);
@@ -151,9 +150,8 @@ vec3 Aurora_Light(vec2 g, float t, float surge, float warm, out float wash)
 	// How active the sky is: a slow, large gate on rotated, warped coordinates, never shut.
 	vec2 ap = vec2(0.4267 * q.x + 0.9044 * q.y, -0.9044 * q.x + 0.4267 * q.y) * 0.17 + w1 * 0.3;
 	float act = clamp(mix(0.85, 1.0, smoothstep(0.14, 0.40, Aurora_Noise(ap + vec2(91.0 - t * 0.004, t * 0.003)))) * u_fxAtmos[9].z, 0.0, 1.0);
-	float rays = mix(0.5, 1.15 * Aurora_Noise(vec2(p.x * 9.0 + t * 0.6, p.y * 1.5 - t * 0.15)), u_fxAtmos[8].z);
 
-	float calm = act * wash * (0.50 + 0.16 * rays);
+	float calm = act * wash * 0.45;
 	// A green core that leans amber with the storm's warmth; amber where a curtain fades out (ionaurora.h Band_Rgb).
 	float edge = 1.0 - smoothstep(0.08, 0.40, wash);
 	vec3 band = mix(vec3(0.52, 0.96, 0.30), vec3(1.00, 0.74, 0.30), clamp(max(0.40 * warm, edge * (0.45 + 0.55 * warm)), 0.0, 1.0));

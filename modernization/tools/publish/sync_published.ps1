@@ -118,7 +118,10 @@ try {
     $all = @($files | ForEach-Object { $_.FullName.Substring($Scratch.Length + 1).Replace('\', '/') } | Sort-Object)
     $rels = @($all | Where-Object { -not $entries.ContainsKey($_) -or $_ -eq 'THIRD_PARTY_NOTICES.md' })
     $abs = @($rels | ForEach-Object { "$Scratch/$_" })
-    $shas = @($abs | & git -C $Staging hash-object -w --no-filters --stdin-paths)
+    # the path list goes through a BOM-free file (a pipe from Windows PowerShell 5.1 puts a BOM before the first path)
+    $listFile = Join-Path $Staging '.git/_sync_paths.txt'
+    [IO.File]::WriteAllText($listFile, (($abs -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    $shas = @(& cmd.exe /c "git -C `"$Staging`" hash-object -w --no-filters --stdin-paths < `"$listFile`"")
     if ($LASTEXITCODE -ne 0 -or $shas.Count -ne $rels.Count) { throw 'hash-object failed' }
     $info = New-Object Collections.Generic.List[string]
     for ($i = 0; $i -lt $rels.Count; $i++) {

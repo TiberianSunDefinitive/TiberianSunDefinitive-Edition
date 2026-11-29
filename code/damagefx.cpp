@@ -853,6 +853,8 @@ struct CellState
 	int HitFrame = -100000;
 	int HitDX = 0, HitDY = 0;	// Leptons from the cell's centre.
 	int HitTier = 0;
+	int BrokenFrame = -100000;	// Game frame a rise broke this piece; far in the past when it was already broken when first seen.
+	bool Broken = false;
 };
 
 std::unordered_map<int, CellState> _Cells;
@@ -869,11 +871,18 @@ struct StageChange
 StageChange _Changes[DL::Look::MAX_CHANGES] = {};
 int _ChangeHead = 0;
 
-std::vector<Coord> _Smoulders;		// Broken ends drawn by the last overlay pass.
+struct Smoulder
+{
+	Coord At;
+	float Level;			// 0 .. 1, fading out after the end broke (damagelook.h Ember_Level).
+};
+
+std::vector<Smoulder> _Smoulders;		// Broken ends drawn by the last overlay pass.
 unsigned _SmoulderSerial = 0;
 std::vector<int> _HeadCells;		// Bridge head tiles of the map (found once per map).
 bool _HeadsBuilt = false;
 std::unordered_map<int, int> _HeadStage;
+std::unordered_map<int, int> _HeadBroken;		// Game frame each head tile turned damaged.
 
 
 int Cell_Key(Cell const & c)
@@ -894,14 +903,17 @@ void Add_Change(Coord const & at, int material)
 }
 
 
-void Add_Smoulder(Coord const & at)
+void Add_Smoulder(Coord const & at, float level)
 {
+	if (level <= 0.0f) {
+		return;
+	}
 	if (_SmoulderSerial != _RenderSerial) {
 		_SmoulderSerial = _RenderSerial;
 		_Smoulders.clear();
 	}
 	if (static_cast<int>(_Smoulders.size()) < DL::Look::MAX_SMOULDERS) {
-		_Smoulders.push_back(at);
+		_Smoulders.push_back({ at, level });
 	}
 }
 
@@ -1010,7 +1022,8 @@ void Draw_Smoulders(float now, float dev)
 	if (_SmoulderSerial + 2 < _RenderSerial) {
 		_Smoulders.clear();
 	}
-	for (Coord const & at : _Smoulders) {
+	for (Smoulder const & smoulder : _Smoulders) {
+		Coord const & at = smoulder.At;
 		if (!Visible(at)) {
 			continue;
 		}
@@ -1018,7 +1031,7 @@ void Draw_Smoulders(float now, float dev)
 		int const slot = static_cast<int>(now * 0.7f + Hash(id, 4u) * 9.0f);
 		float const flick = 0.55f + 0.45f * Hash(id, static_cast<unsigned>(now * 9.0f));
 		Coord const spot = Surface_Point(at, Mix(id, static_cast<unsigned>(slot)), 70.0f, 4, 14);
-		Glow(spot, 3.0f + 1.5f * flick, 1.0f, 0.45f, 0.12f, DL::Look::SMOULDER_GLOW_A * flick * dev, 14.0f, now);
+		Glow(spot, 3.0f + 1.5f * flick, 1.0f, 0.45f, 0.12f, DL::Look::SMOULDER_GLOW_A * flick * dev * smoulder.Level, 14.0f, now);
 		float const u = std::fmod(now * 0.35f + Hash(id, 6u), 1.0f);
 		Coord s0 = spot;
 		s0.Z += static_cast<int>(10.0f + 60.0f * u);
@@ -1035,7 +1048,7 @@ void Draw_Smoulders(float now, float dev)
 		s.R = 0.30f;
 		s.G = 0.29f;
 		s.B = 0.28f;
-		s.A = std::min(1.0f, DL::Look::SMOULDER_SMOKE_A * (1.0f - u) * std::min(1.0f, u / 0.1f) * dev);
+		s.A = std::min(1.0f, DL::Look::SMOULDER_SMOKE_A * (1.0f - u) * std::min(1.0f, u / 0.1f) * dev * smoulder.Level);
 		s.P[0] = rad;
 		s.P[2] = 0.8f;
 		GpuCfx_Box(s, cx + 0.5f, cy + 0.5f, rad, rad * 0.8f, Depth(s0, 18.0f));
@@ -1077,13 +1090,20 @@ void Draw_Heads(float now, float dev)
 		Coord at = c.Cell_Coord();
 		at.Z = Map.Get_Height_GL(at);
 		int & last = _HeadStage.emplace(key, -1).first->second;
-		if (DL::Stage_Rose(last, stage) && Visible(at)) {
+		bool const rose = DL::Stage_Rose(last, stage);
+		if (rose && Visible(at)) {
 			Add_Change(at, DL::MATERIAL_DECK);
 		}
+		// Embers and smoke last a short while after the head broke, then fade; a head already broken at load stays quiet.
+		int & broken = _HeadBroken.emplace(key, -100000).first->second;
+		if (rose) {
+			broken = Frame;
+		}
+		float const ember = (stage == 0) ? 0.0f : DL::Ember_Level((static_cast<float>(Frame - broken) + Alpha()) / static_cast<float>(TICKS_PER_SECOND));
 		if (stage == 0 || !Visible(at)) {
 			continue;
 		}
-		Add_Smoulder(at);
+		Add_Smoulder(at, ember);
 		float x, y;
 		Project(at, x, y);
 		GpuCfxShape s;
@@ -1095,7 +1115,7 @@ void Draw_Heads(float now, float dev)
 		s.A = std::min(1.0f, dev);
 		s.P[0] = DL::Stage_Strength(stage, 2) * DL::Look::SCALE_BRIDGE;
 		s.P[1] = 0.55f;
-		s.P[2] = 0.7f;
+		s.P[2] = 0.7f * ember;
 		GpuCfx_Box(s, x + 0.5f, y + 0.5f, 24.0f, 12.0f, Ground_Depth(at, 2.0f));
 	}
 }
@@ -1178,6 +1198,7 @@ void Clear_All(void)
 	_Smoulders.clear();
 	_HeadCells.clear();
 	_HeadStage.clear();
+	_HeadBroken.clear();
 	_HeadsBuilt = false;
 }
 
@@ -1229,12 +1250,20 @@ bool DamageFX::Begin_Cell(CellClass const & cell)
 	}
 	int const key = Cell_Key(cell.CellID);
 	CellState & st = _Cells[key];
-	if (DL::Stage_Rose(st.Stage, look.Stage)) {
+	bool const rose = DL::Stage_Rose(st.Stage, look.Stage);
+	if (rose) {
 		Add_Change(centre, DL::Material_Of(armor, kind, false));
 	}
+	// Embers, glow and smoke last a short while after the piece broke, then fade; one already broken when first seen stays quiet.
+	float ember = 0.0f;
 	if (look.Broken) {
-		Add_Smoulder(centre);
+		if (!st.Broken && rose) {
+			st.BrokenFrame = Frame;
+		}
+		ember = DL::Ember_Level((static_cast<float>(Frame - st.BrokenFrame) + Alpha()) / static_cast<float>(TICKS_PER_SECOND));
+		Add_Smoulder(centre, ember);
 	}
+	st.Broken = look.Broken;
 	float hit_fade = 0.0f;
 	{
 		float const age = static_cast<float>(Frame - st.HitFrame) + Alpha();
@@ -1258,7 +1287,8 @@ bool DamageFX::Begin_Cell(CellClass const & cell)
 	params[1] = DL::Mode_Word(material, DL::Hash01(static_cast<uint32_t>(kind), 77u));
 	params[2] = ax;
 	params[3] = ay;
-	params[4] = look.Sag ? DL::Look::CUE_SAG : (look.Broken ? DL::Look::CUE_BROKEN : DL::Look::CUE_NONE);
+	// A broken end's cue carries its fading as the fraction over 2: 2.00 full embers, 2.49 none (fs_gpusprite.sc Damage_Structure).
+	params[4] = look.Sag ? DL::Look::CUE_SAG : ((look.Broken && ember > 0.0f) ? DL::Look::CUE_BROKEN + 0.49f * (1.0f - ember) : DL::Look::CUE_NONE);
 	if (hit_fade > 0.0f) {
 		Coord hp = centre;
 		hp.X += st.HitDX;

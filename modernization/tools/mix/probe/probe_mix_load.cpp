@@ -3,6 +3,7 @@
 //   probe.exe <data dir> <source root> <name-list file>      (a name per line, e.g. Speech\EVA\X.wav; the source is <source root>\<name>)
 #include <windows.h>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 #include <fstream>
@@ -14,6 +15,10 @@
 #include "_pk.h"
 #include "cdfile.h"
 #include "gamedirs.h"
+#include "pk.h"
+#include "ramfile.h"
+#include "ini.h"
+extern char const Keys[];
 
 static std::vector<unsigned char> slurp(const std::string &p) {
 	std::ifstream f(p, std::ios::binary); std::stringstream s; s << f.rdbuf(); std::string d = s.str();
@@ -22,10 +27,16 @@ static std::vector<unsigned char> slurp(const std::string &p) {
 int main(int argc, char **argv) {
 	if (argc < 4) return 2;
 	SetCurrentDirectoryA(argv[1]);
-	// The archives are mounted the way init.cpp mounts the expansion archives: EXPANDnn from the data folder, PCACHE cached.
-	const char *names[] = {"PCACHE.MIX", "EXPAND99.MIX", "EXPAND98.MIX", "EXPAND97.MIX"};
+	{ RAMFileClass kf((void *)Keys, (int)strlen((char *)Keys)); INIClass kini; kini.Load(kf); FastKey = kini.Get_PKey(true); }   // Init_Keys, for the encrypted stock archives
+	// The archives are mounted the way init.cpp mounts them: SUNFIRST.MIX (cached) ahead of PATCH.MIX, then PCACHE (cached),
+	// EXPAND99..97 from the data folder, then the stock archives that hold names the project files override.
+	const char *names[] = {"SUNFIRST.MIX", "PATCH.MIX", "PCACHE.MIX", "EXPAND99.MIX", "EXPAND98.MIX", "EXPAND97.MIX", "EXPAND01.MIX", "MAPS02.MIX", "WDT.MIX"};
 	for (const char *n : names) {
-		if (CDFileClass(n).Is_Available()) { MFCD *m = new MFCD(n, &FastKey); (void)m; std::printf("mounted %s\n", n); }
+		if (CDFileClass(n).Is_Available()) {
+			MFCD *m = new MFCD(n, &FastKey);
+			if (!strcmp(n, "SUNFIRST.MIX") || !strcmp(n, "PCACHE.MIX")) m->Cache();
+			std::printf("mounted %s\n", n);
+		}
 		else std::printf("NOT AVAILABLE %s\n", n);
 	}
 	std::ifstream list(argv[3]); std::string name, srcpath; int ok = 0, bad = 0, missing = 0;

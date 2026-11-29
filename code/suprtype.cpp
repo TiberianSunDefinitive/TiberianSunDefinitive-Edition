@@ -210,7 +210,7 @@ void SuperWeaponTypeClass::Post_Load(void)
 
 	char fullname[_MAX_FNAME+_MAX_EXT];
 	_makepath(fullname, NULL, NULL, SidebarImage, ".SHP");
-	CameoData = (ShapeSet *)MFCD::Retrieve(fullname);
+	CameoData = (ShapeSet *)MFCD::Retrieve_Or_Loose(fullname);
 	if (CameoData == NULL) {
 		CameoData = (ShapeSet *)MFCD::Retrieve("XXICON.SHP");
 	}
@@ -379,7 +379,7 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass const & ini)
 
 		char fullname[_MAX_FNAME+_MAX_EXT];
 		_makepath(fullname, NULL, NULL, SidebarImage, ".SHP");
-		CameoData = (ShapeSet *)MFCD::Retrieve(fullname);
+		CameoData = (ShapeSet *)MFCD::Retrieve_Or_Loose(fullname);
 		if (CameoData == NULL) {
 			CameoData = (ShapeSet *)MFCD::Retrieve("XXICON.SHP");
 		}

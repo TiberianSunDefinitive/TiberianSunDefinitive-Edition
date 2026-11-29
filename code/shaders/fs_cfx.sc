@@ -541,10 +541,10 @@ void main()
 		}
 		vec3 fc = mix(vec3(0.50, 0.05, 0.01), vec3(1.0, 0.34, 0.05), smoothstep(0.0, 0.38, temp));
 		fc = mix(fc, vec3(1.0, 0.76, 0.28), smoothstep(0.38, 0.72, temp));
-		fc = mix(fc, vec3(1.0, 0.96, 0.80), smoothstep(0.76, 1.0, temp));
+		fc = mix(fc, vec3(1.0, 0.80, 0.40), smoothstep(0.76, 1.0, temp));
 		fc *= col;
 		float s = v_color0.a;
-		vec3 rgb = (fc * f * (0.8 + 0.5 * temp) + vec3(1.0, 0.62, 0.22) * ember) * s;
+		vec3 rgb = (fc * f * (0.7 + 0.3 * temp) + vec3(1.0, 0.62, 0.22) * ember) * s;
 		float alpha = clamp((f * 0.78 + ember * 0.25) * s, 0.0, 1.0);
 		if (alpha <= 0.003 && dot(rgb, vec3(0.33, 0.33, 0.33)) <= 0.003) {
 			discard;

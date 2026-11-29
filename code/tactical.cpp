@@ -4916,7 +4916,9 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 								 * choice after its lamps are all gathered.
 								 */
 								float const zpx = Gpu_Light_ZPix();
-								if (base_strength >= LAMP_MIN_STRENGTH && zpx > 0.0f) {
+								if (kind != LAMP_BODY && kind != LAMP_PULSE && Structure_Anim_Has_No_Ground_Light(lamp_src)) {
+									dbg_light = -5;	// The refinery's top lights throw no ground light (structlight_overrides.h).
+								} else if (base_strength >= LAMP_MIN_STRENGTH && zpx > 0.0f) {
 									float const fx0 = static_cast<float>(corner.X);
 									float const fy0 = static_cast<float>(corner.Y);
 									float const fx1 = static_cast<float>(own_x1);

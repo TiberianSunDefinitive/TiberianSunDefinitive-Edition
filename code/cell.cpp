@@ -5084,6 +5084,17 @@ void CellClass::Pick_Drawer(LightConvertClass * & drawer, int & intensity, int &
 
 
 /// <summary>
+/// A light level times a 16.16 intensity. The product is taken in 64 bits and held to a range far over the full
+/// brightness the callers clamp to: in 32 bits it wrapped negative where many light posts overlap, and the cell drew black.
+/// </summary>
+static int Scale_Light(int light, int intensity)
+{
+	long long const scaled = (static_cast<long long>(light) * static_cast<long long>(intensity)) >> 16;
+	return static_cast<int>(std::clamp<long long>(scaled, -1000000, 1000000));
+}
+
+
+/// <summary>
 /// Computes the lighting values that apply to this cell.
 /// This routine gathers the scenario's ambient light, every light source within reach of
 /// the cell, and the height based level lighting, then folds them all into one set of
@@ -5120,14 +5131,19 @@ void CellClass::Init_Light(int & intensity, int & ambient, int & brightness, int
 
 		Adjust_Tile_RGB(intensity, tile_brightness, red_tint, green_tint, blue_tint);
 
-		alt_brightness = (alt_brightness * intensity) >> 16;
+		alt_brightness = Scale_Light(alt_brightness, intensity);
 
 		brightness = std::min(brightness, 2000);
 		alt_brightness = std::min(alt_brightness, 2000);
+		// Held to full light as Recalc_Light does: the cell stores it in a short, and where many lights overlap (light posts) the sum wrapped and the cell drew black.
+		tile_brightness = std::min(tile_brightness, 2000);
 
 		brightness = std::max(brightness, 0);
 		tile_brightness = std::max(tile_brightness, 0);
 		alt_brightness = std::max(alt_brightness, 0);
+
+		// The cell stores the ambient light in a short too: a sum past it stays at its end instead of wrapping.
+		ambient = std::clamp(ambient, -32768, 32767);
 
 	} else {
 		intensity = 0x10000;
@@ -5150,27 +5166,27 @@ void CellClass::Init_Light(int & intensity, int & ambient, int & brightness, int
 /// </summary>
 void CellClass::Recalc_Light(void)
 {
-	Brightness = Ambient + (NORMAL_LIGHT * Scen->CurrentAmbientLight) / 100;
-	AltBrightness = Brightness;
+	/*
+	 * The sums are held in ints and only the clamped results are stored in the cell's shorts: where many light posts
+	 * overlap, Ambient is large and adding the level light to it in a short wrapped negative, and the cell drew black.
+	 */
+	int brightness = Ambient + (NORMAL_LIGHT * Scen->CurrentAmbientLight) / 100;
+	int alt_brightness = brightness;
 
 	if (IonStormClass::Is_Ion_Storm_Active()) {
-		Brightness += Height * Scen->IonLevelLight - Scen->IonGroundLight;
-		AltBrightness += (Height + BRIDGE_CELL_HEIGHT) * Scen->IonLevelLight - Scen->IonGroundLight;
+		brightness += Height * Scen->IonLevelLight - Scen->IonGroundLight;
+		alt_brightness += (Height + BRIDGE_CELL_HEIGHT) * Scen->IonLevelLight - Scen->IonGroundLight;
 	} else {
-		Brightness += Height * Scen->LevelLight - Scen->GroundLight;
-		AltBrightness += (Height + BRIDGE_CELL_HEIGHT) * Scen->LevelLight - Scen->GroundLight;
+		brightness += Height * Scen->LevelLight - Scen->GroundLight;
+		alt_brightness += (Height + BRIDGE_CELL_HEIGHT) * Scen->LevelLight - Scen->GroundLight;
 	}
 
-	TileBrightness = (Brightness * Intensity) >> 16;
-	AltBrightness = (AltBrightness * Intensity) >> 16;
+	int tile_brightness = Scale_Light(brightness, Intensity);
+	alt_brightness = Scale_Light(alt_brightness, Intensity);
 
-	Brightness = std::min<int>(Brightness, 2000);
-	TileBrightness = std::min<int>(TileBrightness, 2000);
-	AltBrightness = std::min<int>(AltBrightness, 2000);
-
-	Brightness = std::max<int>(Brightness, 0);
-	TileBrightness = std::max<int>(TileBrightness, 0);
-	AltBrightness = std::max<int>(AltBrightness, 0);
+	Brightness = static_cast<short>(std::clamp(brightness, 0, 2000));
+	TileBrightness = static_cast<short>(std::clamp(tile_brightness, 0, 2000));
+	AltBrightness = static_cast<short>(std::clamp(alt_brightness, 0, 2000));
 }
 
 

@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "comment": "Package manifest for Tiberian Sun Definitive Edition. Paths are relative to the game folder (C:/Westwood/SUN). Read by modernization/package/build_package.ps1. JSON has no comments, so notes live in 'comment' and 'note' fields. Layout after the cleanup (2026-11-28): the project art, INI files and sounds that can be read from an archive are in PCACHE, EXPAND99, EXPAND98 and EXPAND97 (sources in SUN-dev/game-src); the kinds the engine reads only loose stay as files and folders.",
+ "comment": "Package manifest for Tiberian Sun Definitive Edition. Paths are relative to the game folder (C:/Westwood/SUN). Read by modernization/package/build_package.ps1. JSON has no comments, so notes live in 'comment' and 'note' fields. Layout after the cleanup (2026-11-29): the stock-named project files (art.ini, MAPSEL01.INI, THEME01.INI, WDTChoice.ini, the 7 SHP files, NOD1A.MAP, NOD5A.MAP, CNCNET.INI, TACITUS.INI) are in SUNFIRST.MIX (mounted ahead of PATCH.MIX); the project art, INI files and sounds that can be read from an archive are in PCACHE, EXPAND99, EXPAND98 and EXPAND97 (sources in SUN-dev/game-src); the kinds the engine reads only loose stay as files and folders.",
  "public_package_notice": "A public package contains NO original Westwood/EA archives (*.MIX), movies or music, and no loose copies of the original maps. A player therefore needs their own Tiberian Sun and Firestorm game data copied beside it. The public package is not playable on its own. Only the full package, for private use, contains the original data and must never be published.",
  "packages": {
   "full": "Private use. Includes the original game data so it runs as it is.",
@@ -346,17 +346,6 @@
    "note": "Edited rules derived from the original game rules."
   },
   {
-   "path": "art.ini",
-   "type": "file",
-   "class": "required",
-   "licence": "project files",
-   "packages": [
-    "full",
-    "public"
-   ],
-   "note": "Edited art rules derived from the original."
-  },
-  {
    "path": "AI.INI",
    "type": "file",
    "class": "required",
@@ -390,7 +379,7 @@
    "note": "Firestorm rules."
   },
   {
-   "path": "MAPSEL01.INI",
+   "path": "SUNFIRST.MIX",
    "type": "file",
    "class": "required",
    "licence": "project files",
@@ -398,95 +387,7 @@
     "full",
     "public"
    ],
-   "note": "Game rules file."
-  },
-  {
-   "path": "THEME01.INI",
-   "type": "file",
-   "class": "required",
-   "licence": "project files",
-   "packages": [
-    "full",
-    "public"
-   ],
-   "note": "Music themes."
-  },
-  {
-   "path": "WDTChoice.ini",
-   "type": "file",
-   "class": "required",
-   "licence": "project files",
-   "packages": [
-    "full",
-    "public"
-   ],
-   "note": "Game rules file."
-  },
-  {
-   "path": "MUSCHAIR.INI",
-   "type": "file",
-   "class": "required",
-   "licence": "project files",
-   "packages": [
-    "full",
-    "public"
-   ],
-   "note": "Rule overlay named by Rules= in MODES.INI; the mode breaks without it. Kept loose (nothing reads it today); not in EXPAND99.MIX."
-  },
-  {
-   "path": "SNIPER.INI",
-   "type": "file",
-   "class": "required",
-   "licence": "project files",
-   "packages": [
-    "full",
-    "public"
-   ],
-   "note": "Rule overlay named by Rules= in MODES.INI; the mode breaks without it. Kept loose (nothing reads it today); not in EXPAND99.MIX."
-  },
-  {
-   "path": "TACITUS.INI",
-   "type": "file",
-   "class": "required",
-   "licence": "project files",
-   "packages": [
-    "full",
-    "public"
-   ],
-   "note": "Rule overlay named by Rules= in MODES.INI; the mode breaks without it. Kept loose (nothing reads it today); not in EXPAND99.MIX."
-  },
-  {
-   "path": "*.SHP",
-   "type": "glob",
-   "class": "required",
-   "licence": "project files",
-   "packages": [
-    "full",
-    "public"
-   ],
-   "note": "Loose art in the game folder root (not recursive): the 7 project SHP files that share a stock file name (CA0008 CT0008 CHAMSPY SBAGICON UMAGICON WEATICON WEEDICON). The other project SHP, VXL and HVA files are in PCACHE.MIX."
-  },
-  {
-   "path": "*.TEM",
-   "type": "glob",
-   "class": "required",
-   "licence": "project files",
-   "packages": [
-    "full",
-    "public"
-   ],
-   "note": "Loose tree art in the game folder root (not recursive): 100 infected and crystallised tree files, kept loose because no archive load was proven for them."
-  },
-  {
-   "path": "*.SNO",
-   "type": "glob",
-   "class": "required",
-   "licence": "project files",
-   "packages": [
-    "full",
-    "public"
-   ],
-   "note": "Loose tree art in the game folder root (not recursive): 100 infected and crystallised tree files, kept loose because no archive load was proven for them."
+   "note": "Project archive built from game-src/SUNFIRST, mounted ahead of PATCH.MIX so its members win over every stock archive: art.ini, MAPSEL01.INI, THEME01.INI, WDTChoice.ini, CNCNET.INI, TACITUS.INI, the 7 project SHP files that share a stock name (CA0008 CT0008 CHAMSPY SBAGICON UMAGICON WEATICON WEEDICON) and the campaign maps NOD1A.MAP and NOD5A.MAP. rules.ini, AI.INI, AIFS.INI and firestrm.ini stay loose because the Classic and CnCNet rulesets read the stock copy from the archives (gamemode.cpp Load_Archived) and would otherwise get the project rules."
   },
   {
    "path": "PCACHE.MIX",
@@ -497,7 +398,7 @@
     "full",
     "public"
    ],
-   "note": "Project art archive built from game-src/PCACHE: 55 SHP, 20 VXL, 20 HVA. Mounted by name at start."
+   "note": "Project art archive built from game-src/PCACHE: SHP, 20 VXL, 20 HVA and the 100 infected and crystallised tree files (TEM, SNO). Mounted by name at start, cached in memory."
   },
   {
    "path": "EXPAND99.MIX",
@@ -539,39 +440,6 @@
    ],
    "note": "Unit chatter sets built from game-src/EXPAND97 (3,745 WAV). Built from C&C Renegade and Tiberium Wars voice files (Electronic Arts). Full package only until a licence review says otherwise.",
    "review_licence": true
-  },
-  {
-   "path": "NOD1A.MAP",
-   "type": "file",
-   "class": "optional feature",
-   "licence": "project files",
-   "packages": [
-    "full",
-    "public"
-   ],
-   "note": "Patched mission map."
-  },
-  {
-   "path": "NOD5A.MAP",
-   "type": "file",
-   "class": "optional feature",
-   "licence": "project files",
-   "packages": [
-    "full",
-    "public"
-   ],
-   "note": "Patched mission map."
-  },
-  {
-   "path": "CNCNET.INI",
-   "type": "file",
-   "class": "optional feature",
-   "licence": "project files",
-   "packages": [
-    "full",
-    "public"
-   ],
-   "note": "CnCNet lobby and Discord presence settings (holds no player data). Kept loose (only the deprecated CnCNet ruleset path reads it)."
   },
   {
    "path": "Cameos",
@@ -665,10 +533,11 @@
   }
  ],
  "project_archives": [
+  "SUNFIRST.MIX",
   "PCACHE.MIX",
   "EXPAND99.MIX",
   "EXPAND98.MIX",
   "EXPAND97.MIX"
  ],
- "project_archives_note": "The four project archives are the only *.MIX files a public package may hold (never_in_public bans the stock ones). They are built by modernization/tools/mix/pack_game_data.ps1 from SUN-dev/game-src."
+ "project_archives_note": "The five project archives are the only *.MIX files a public package may hold (never_in_public bans the stock ones). They are built by modernization/tools/mix/pack_game_data.ps1 from SUN-dev/game-src."
 }

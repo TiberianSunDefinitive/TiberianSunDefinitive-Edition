@@ -47,12 +47,28 @@ namespace BuildQueue
 	int const LIST_MAX = 64;
 
 	/*
-	 * Whether a kind has one queue per factory building. Aircraft do not: a house has a single aircraft
-	 * queue however many helipads it owns, and a helipad carries no queue number.
+	 * Whether a kind has one queue per factory building. Only barracks and war factories do. Structures
+	 * and defences have the one queue each however many Construction Yards the house owns, and aircraft
+	 * the one queue however many helipads: those buildings carry no queue number, and extra ones only
+	 * speed the one queue up (Time_Scale).
 	 */
 	constexpr bool Per_Factory(int kind)
 	{
-		return(kind == KIND_STRUCTURE || kind == KIND_INFANTRY || kind == KIND_UNIT);
+		return(kind == KIND_INFANTRY || kind == KIND_UNIT);
+	}
+
+	/*
+	 * The multiple factory speed bonus: the factor the build time of a kind that has one queue takes
+	 * with the given number of factory buildings. `bonus` is the rules' MultipleFactory. This is the
+	 * original game's rule, 1 / ((factories - 1) * bonus), unchanged: at 1 a second factory buys
+	 * nothing, below 1 a pair is slower than one, and 0 is no bonus at all.
+	 */
+	inline double Time_Scale(int factories, double bonus)
+	{
+		if (factories <= 1 || bonus <= 0.0) {
+			return(1.0);
+		}
+		return(1.0 / ((factories - 1) * bonus));
 	}
 
 	// How many queues a house can have of a kind.

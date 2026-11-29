@@ -6102,8 +6102,8 @@ void HouseClass::Bind_Build_Queues(void)
 			building->IsLeader = false;
 		}
 
-		// A helipad number from an older save is dropped.
-		if (building != NULL && building->House == this && building->QueueNumber != 0 && building->Class->ToBuild == RTTI_AIRCRAFTTYPE) {
+		// A helipad or Construction Yard number from an older save is dropped.
+		if (building != NULL && building->House == this && building->QueueNumber != 0 && (building->Class->ToBuild == RTTI_AIRCRAFTTYPE || building->Class->ToBuild == RTTI_BUILDINGTYPE)) {
 			building->QueueNumber = 0;
 			building->Mark(MARK_CHANGE);
 		}

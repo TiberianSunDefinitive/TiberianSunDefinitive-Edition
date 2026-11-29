@@ -79,9 +79,9 @@ game reads is in `modernization/docs/_triage/cleanup-inventory-runtime.md`.
 
 ## Project archives (after the cleanup of 2026-11-28)
 
-The project's art, INI files and sounds that the engine can read from an archive are in `PCACHE.MIX`, `EXPAND99.MIX`, `EXPAND98.MIX` and `EXPAND97.MIX`
-in the game folder (sources: `<DEV>/game-src`, built by `modernization/tools/mix/pack_game_data.ps1`). The manifest lists the four archives
-(`project_archives`) instead of the loose files inside them. Both packages take `PCACHE.MIX` and `EXPAND99.MIX`. `EXPAND97.MIX` (chatter) is full only.
+The project's art, INI files and sounds that the engine can read from an archive are in `SUNFIRST.MIX`, `PCACHE.MIX`, `EXPAND99.MIX`, `EXPAND98.MIX` and `EXPAND97.MIX`
+in the game folder (sources: `<DEV>/game-src`, built by `modernization/tools/mix/pack_game_data.ps1`). The manifest lists the five archives
+(`project_archives`) instead of the loose files inside them. Both packages take `SUNFIRST.MIX`, `PCACHE.MIX` and `EXPAND99.MIX`. `EXPAND97.MIX` (chatter) is full only.
 `EXPAND98.MIX` holds Speech, Taunts, BuildingSounds and Ambient; the full package takes the archive as it is, the public package gets a build of only
 `Speech` and `Taunts` (`public_variant` in the manifest: a real build runs `pack_game_data.ps1 -Archive EXPAND98 -Folders Speech,Taunts` into
 `<DIST>/_build`, `-WhatIf` only sizes it). If you add a file to a packed kind, add it in `game-src` and rebuild the archives; the package script
