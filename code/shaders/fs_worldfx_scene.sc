@@ -166,6 +166,65 @@ float Aurora_Warmth(vec2 g, float t)
 	return clamp((Aurora_Noise(h) - 0.5) * 1.6 + u_fxAtmos[9].y, 0.0, 1.0);
 }
 
+#ifdef FX_MUTANT
+/*
+ * The Mutated environment's moving light (mutatedlook.h Look; zero strength draws nothing). Fields lie on the ground
+ * plane (map pixels, rows doubled), so they stay on the ground as the view scrolls:
+ *   [0] strength, cloud cover 0..1, edge half width, split (share of light and shade taken from the picture's tones)
+ *   [1] cloud layer A offset, layer B offset (noise units)
+ *   [2] gap colour, gain   [3] shade colour, depth   [4] edge colour, gain   [5] toxic colour, gain
+ *   [6] toxic field offset (noise units), toxic cut, ion flicker 0..1
+ *   [7] flicker colour, shaft gain   [8] shaft colour (light in the air), mid-tone gain   [9] mid-tone colour, unused
+ *   [10] shaft heading on the ground plane, unused, unused   [11] 1 / size of layer A, B, toxic field, shaft tap step (px)
+ */
+uniform vec4 u_fxMutant[12];
+
+vec2 Mutant_Turn(vec2 p, float c, float s)
+{
+	return vec2(p.x * c - p.y * s, p.x * s + p.y * c);
+}
+
+#ifdef FX_MUTANT_FIELD
+// Cloud density 0..1 at ground point g: two layers at two scales, turned against each other so neither shows its lattice.
+float Mutant_Cloud(vec2 g)
+{
+	float a = Aurora_Noise(Mutant_Turn(g * u_fxMutant[11].x + u_fxMutant[1].xy, 0.825, 0.565));
+	float b = Aurora_Noise(Mutant_Turn(g * u_fxMutant[11].y + u_fxMutant[1].zw, 0.622, -0.783));
+	float d = 0.64 * a + 0.36 * b;
+	float th = 0.5 + (0.5 - u_fxMutant[0].y) * 0.5;
+	return smoothstep(th - u_fxMutant[0].z, th + u_fxMutant[0].z, d);
+}
+#endif
+
+#if defined(FX_MUTANT) && !defined(FX_MUTANT_FIELD)
+vec3 Mutant_Light(vec3 c, vec2 at, float lo, float hi, out float bank_n)
+{
+	vec2 muv = (at + 0.5) * u_fxCopy.xy;
+	vec4 mf = texture2DLod(s_fxAtlas, vec2(muv.x, mix(muv.y, 1.0 - muv.y, u_fxTable.w)), 0.0);
+	float cloud = mf.r;
+	float rim = 1.0 - abs(2.0 * cloud - 1.0);
+	rim *= rim;
+	float shade_w = mix(cloud, lo, u_fxMutant[0].w);
+	float gap_w = mix(1.0 - cloud, hi, u_fxMutant[0].w);
+	vec3 one = vec3(1.0, 1.0, 1.0);
+	vec3 m = mix(one, u_fxMutant[2].rgb, clamp(gap_w * u_fxMutant[2].w, 0.0, 1.5));
+	m *= mix(one, u_fxMutant[3].rgb, clamp(shade_w * u_fxMutant[3].w, 0.0, 1.5));
+	m *= mix(one, u_fxMutant[4].rgb, clamp(rim * u_fxMutant[4].w, 0.0, 1.5));
+	float tox = mf.g * u_fxMutant[5].w * (1.0 - 0.5 * hi);
+	m *= mix(one, u_fxMutant[5].rgb, clamp(tox, 0.0, 1.5));
+	m *= mix(one, u_fxMutant[9].rgb, clamp((1.0 - lo - hi) * u_fxMutant[8].w, 0.0, 1.0));
+	m *= mix(one, u_fxMutant[7].rgb, u_fxMutant[6].w * (0.4 + 0.6 * shade_w));
+	c *= mix(one, m, u_fxMutant[0].x);
+	if (u_fxMutant[7].w > 0.0) {
+		float lum = dot(c, vec3(0.299, 0.587, 0.114));
+		c += u_fxMutant[8].rgb * (mf.b * u_fxMutant[7].w * u_fxMutant[0].x * smoothstep(0.02, 0.14, lum));
+	}
+	bank_n = mf.a;
+	return c;
+}
+#endif
+#endif
+
 // 1 inside the playable map's box, 0 past it, fading over the last 64 pixels so ground drawn past the box shows no seam.
 float Atmos_In_Map(vec2 at)
 {
@@ -173,6 +232,7 @@ float Atmos_In_Map(vec2 at)
 	return clamp(min(near.x, near.y) / 64.0, 0.0, 1.0);
 }
 
+#ifndef FX_MUTANT_FIELD
 vec3 Atmos(vec3 c, vec2 at)
 {
 	if (u_fxAtmos[4].w < 0.5) {
@@ -184,11 +244,20 @@ vec3 Atmos(vec3 c, vec2 at)
 	float hi = smoothstep(0.55, 1.0, lum);
 	c *= mix(vec3(1.0, 1.0, 1.0), u_fxAtmos[0].rgb, lo * u_fxAtmos[0].w);
 	c *= mix(vec3(1.0, 1.0, 1.0), u_fxAtmos[1].rgb, hi * u_fxAtmos[1].w);
+	float bank_n = -1.0;
+#ifdef FX_MUTANT
+	if (u_fxMutant[0].x > 0.0) {
+		c = Mutant_Light(c, at, lo, hi, bank_n);
+	}
+#endif
 	if (u_fxAtmos[2].y > 0.0) {
 		// Banks drifting slowly over the map: fixed to the ground, without a period.
-		float t = u_fxAtmos[2].w;
-		vec2 fg = (at + u_fxAtmos[6].zw) * vec2(1.0, 2.0);
-		float n = 0.6 * Aurora_Noise(fg * (1.0 / 1400.0) + vec2(t * 0.012, t * 0.004)) + 0.4 * Aurora_Noise(fg * (1.0 / 610.0) + vec2(23.0 - t * 0.007, t * 0.009));
+		float n = bank_n;
+		if (n < 0.0) {
+			float t = u_fxAtmos[2].w;
+			vec2 fg = (at + u_fxAtmos[6].zw) * vec2(1.0, 2.0);
+			n = 0.6 * Aurora_Noise(fg * (1.0 / 1400.0) + vec2(t * 0.012, t * 0.004)) + 0.4 * Aurora_Noise(fg * (1.0 / 610.0) + vec2(23.0 - t * 0.007, t * 0.009));
+		}
 		c = mix(c, u_fxAtmos[3].rgb, clamp(u_fxAtmos[2].y * mix(0.7, 1.2, n), 0.0, 0.62));
 	}
 	if (u_fxAtmos[5].x > 0.0) {
@@ -314,7 +383,34 @@ vec4 Refract(vec2 at, float c0, float cl, float cr, float cu, float cd, float ph
 	vec3 outc = mix(base, bent, blend) + glow;
 	return vec4(min(outc, vec3(1.0, 1.0, 1.0)), 1.0);
 }
+#endif
 
+#ifdef FX_MUTANT_FIELD
+void main()
+{
+	vec2 at = v_texcoord0 - 0.5;
+	vec2 g = (at + u_fxAtmos[6].zw) * vec2(1.0, 2.0);
+	float cloud = Mutant_Cloud(g);
+	float tox_m = 0.0;
+	if (u_fxMutant[5].w > 0.0) {
+		float tox = Aurora_Noise(Mutant_Turn(g * u_fxMutant[11].z + u_fxMutant[6].xy, 0.951, 0.309));
+		tox_m = smoothstep(u_fxMutant[6].z, u_fxMutant[6].z + 0.18, tox);
+	}
+	float shaft_sq = 0.0;
+	if (u_fxMutant[7].w > 0.0) {
+		vec2 stepv = u_fxMutant[10].xy * u_fxMutant[11].w;
+		float shaft = (3.0 - Mutant_Cloud(g + stepv) - Mutant_Cloud(g + 2.0 * stepv) - Mutant_Cloud(g + 3.0 * stepv)) * (1.0 / 3.0);
+		shaft_sq = shaft * shaft;
+	}
+	float bank_n = 0.0;
+	if (u_fxAtmos[2].y > 0.0) {
+		float t = u_fxAtmos[2].w;
+		bank_n = 0.6 * Aurora_Noise(g * (1.0 / 1400.0) + vec2(t * 0.012, t * 0.004))
+			+ 0.4 * Aurora_Noise(g * (1.0 / 610.0) + vec2(23.0 - t * 0.007, t * 0.009));
+	}
+	gl_FragColor = vec4(cloud, tox_m, shaft_sq, bank_n);
+}
+#else
 float Table_At(vec2 at)
 {
 	return floor(texture2DLod(s_fxTable, (at + 0.5) * u_fxTable.xy, 0.0).r * 65535.0 + 0.5);
@@ -589,3 +685,4 @@ void main()
 	float blend = clamp((ds * 9.5 + local_sweep * 0.75) * mask, 0.0, 0.88);
 	gl_FragColor = vec4(mix(base, c, blend), 1.0);
 }
+#endif

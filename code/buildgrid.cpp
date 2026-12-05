@@ -38,7 +38,9 @@
 #include "mouse.h"
 #include "object.h"
 #include "observerzoom.h"
+#include "overtype.h"
 #include "paveplan.h"
+#include "paveremove.h"
 #include "ramp.hh"
 #include "rect.h"
 #include "rulegate.h"
@@ -118,7 +120,8 @@ int const BUILDGRID_GPU_FILL_BAND = 4;						// GPU world view: fill rows per qua
 enum GridState : unsigned char {
 	GRID_BUILD,
 	GRID_BLOCKED,
-	GRID_EDGE
+	GRID_EDGE,
+	GRID_OPEN		// In the area; a pavement brush passes over it and changes nothing: outline only.
 };
 
 enum {
@@ -140,6 +143,7 @@ struct GridField {
 	bool Valid = false;
 	BuildingTypeClass const * Type = nullptr;
 	unsigned Signature = 0;
+	bool Removing = false;		// The pavement brush clears pavement (Alt held; paveplan.h).
 	int Reach = 0;
 	int X0 = 0;					// The cells the distance field covers.
 	int Y0 = 0;
@@ -453,7 +457,16 @@ void Rebuild_Cells(BuildingTypeClass * type)
 				}
 				float const along = (_Field.Reach > 0) ? (float)distance / (float)_Field.Reach : 0.0f;
 				item.Strength = 1.0f - (1.0f - BUILDGRID_FAR_STRENGTH) * Smoothstep01(along);
-				item.State = Is_Cell_Clear(cellptr, type, fogged) ? GRID_BUILD : GRID_BLOCKED;
+				bool const clear = Is_Cell_Clear(cellptr, type, fogged);
+				item.State = clear ? GRID_BUILD : GRID_BLOCKED;
+				if (PavePlan::Brush_Type() == type) {
+					// Pavement already there is not in the brush's way; removing (Alt) marks the pavement it clears.
+					bool const removing = _Field.Removing;
+					bool const paved = removing ? PavePlan::Is_Pavement(*cellptr, type) : (cellptr->Land_Type() == LAND_ROAD || PavePlan::Is_Pavement(*cellptr, type));
+					bool const covered = cellptr->Overlay != OVERLAY_NONE && OverlayTypes[cellptr->Overlay]->IsWall;
+					PaveRemove::GridMark const mark = PaveRemove::Brush_Mark(removing, paved, covered, clear);
+					item.State = (mark == PaveRemove::MARK_BUILD) ? GRID_BUILD : (mark == PaveRemove::MARK_BLOCKED) ? GRID_BLOCKED : GRID_OPEN;
+				}
 			} else {
 				int const ring = distance - _Field.Reach;		// 1 .. BUILDGRID_FADE_CELLS.
 				item.Strength = BUILDGRID_FAR_STRENGTH * (float)(BUILDGRID_FADE_CELLS + 1 - ring) / (float)(BUILDGRID_FADE_CELLS + 1);
@@ -935,7 +948,9 @@ void BuildGrid_Draw(Surface & composite)
 		return;
 	}
 	unsigned const signature = Base_Signature();
-	bool const refresh = (Frame - _Field.CellsFrame >= BUILDGRID_REFRESH_FRAMES || Frame < _Field.CellsFrame);
+	bool const removing = PavePlan::Brush_Type() == type && PavePlan::Brush_Removing();
+	bool const refresh = (Frame - _Field.CellsFrame >= BUILDGRID_REFRESH_FRAMES || Frame < _Field.CellsFrame || _Field.Removing != removing);
+	_Field.Removing = removing;
 	bool rebuild = !_Field.Valid || _Field.Type != type || _Field.Signature != signature
 		|| std::max(vx0, 0) < _Field.KeepX0 || std::max(vy0, 0) < _Field.KeepY0
 		|| std::min(vx1, MAP_CELL_W - 1) > _Field.KeepX1 || std::min(vy1, MAP_CELL_H - 1) > _Field.KeepY1;
@@ -968,9 +983,9 @@ void BuildGrid_Draw(Surface & composite)
 	static GridPen const blocked_mark(BUILDGRID_BLOCKED_MARK);
 	static GridPen const boundary(BUILDGRID_BOUNDARY);
 
-	// The footprint's own cells are the placement cursor's (BuildGrid_Footprint_Cell).
+	// The footprint's own cells are the placement cursor's (BuildGrid_Footprint_Cell); a pavement brush's are the brush's.
 	int fx0 = 0, fy0 = 0, fx1 = -1, fy1 = -1;
-	bool const has_footprint = Cursor_Footprint(type, fx0, fy0, fx1, fy1);
+	bool const has_footprint = (PavePlan::Brush_Type() == type) ? PavePlan::Brush_Cells(fx0, fy0, fx1, fy1) : Cursor_Footprint(type, fx0, fy0, fx1, fy1);
 
 	/*
 	 * The cells on screen, their corners moved from map pixels to the view (pixel centres at +0.5).
@@ -1023,9 +1038,10 @@ void BuildGrid_Draw(Surface & composite)
 		}
 		for (ScreenCell const & cell : shown) {
 			GridCell const & item = *cell.Item;
-			GridPen const & pen = (item.State == GRID_BLOCKED) ? blocked_line : build_line;
+			bool const quiet = (item.State == GRID_BLOCKED || item.State == GRID_OPEN);
+			GridPen const & pen = quiet ? blocked_line : build_line;
 			float const alpha = item.Strength * ((item.State == GRID_BUILD) ? BUILDGRID_BUILD_LINE_ALPHA
-				: (item.State == GRID_BLOCKED) ? BUILDGRID_BLOCKED_LINE_ALPHA : BUILDGRID_EDGE_LINE_ALPHA / BUILDGRID_FAR_STRENGTH);
+				: quiet ? BUILDGRID_BLOCKED_LINE_ALPHA : BUILDGRID_EDGE_LINE_ALPHA / BUILDGRID_FAR_STRENGTH);
 
 			// One thin line per edge; an edge on the boundary is left to the boundary line below.
 			if (!(item.Boundary & 1)) {

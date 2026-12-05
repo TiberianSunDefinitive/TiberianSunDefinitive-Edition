@@ -120,6 +120,9 @@ ADAPTER_UNITS = [
      {"file": "sun.ini", "group": "client settings"}),
     ("taunt.cpp", "Taunt", [":Taunt_Is_Muted"],
      {"file": "sun.ini", "group": "client settings"}),
+    # The whole game's Discord switches: [Discord], merged with their [CnCNet] mirror.
+    ("discordrpc.cpp", "DiscordSettings", [":Discord_Load_Settings"],
+     {"file": "sun.ini", "group": "client settings"}),
     ("shellcncnet.cpp", "CnCNetSettings", [":Load_Settings"],
      {"file": "sun.ini", "group": "client settings",
       "section_vars": {"SETTINGS_SECTION": section_selectors.literal("CnCNet")}}),

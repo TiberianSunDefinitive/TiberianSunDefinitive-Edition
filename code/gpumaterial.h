@@ -69,6 +69,13 @@ float const GROUND_RELIEF = 0.35f;			// Relief gradient (relative luminance slop
 float const GROUND_FLOOR = 0.55f;
 float const GROUND_PEAK = 1.60f;
 float const LEVEL_PER_CELL = 104.0f / 256.0f;	// Height of one level over one cell's width (leptons / leptons).
+// Pavement and paved roads: relief strength of their art (a ground class's is 0.35 to 1) in the G-buffer only, so lamps
+// and headlights rake over slabs and cracks while the painted colour, and so the sun, is left alone. Concrete has little
+// contrast: at 0.6 a light post's pool changed the road by 1 or 2 levels; at 3 by -4 to +17 percent (relief-1302).
+float const PAVE_RELIEF = 3.0f;
+// Cliff faces (the upright images of cliff tiles): the face's height over its run for the normal written for a pixel
+// the sun shadow's fine height map places on a face, facing down the slope. 2 is about 63 degrees from the ground.
+float const FACE_TILT = 2.0f;
 
 // Emissive glow of building windows, lamps and signs (b26-matmaps-glow; docs/gpu_material_maps.md section 13).
 // Scene darkness is the larger of the night level and 0.9 x the storm darkness, eased in between these
@@ -147,8 +154,8 @@ float const AO_MAX = 0.10f;
 
 // Coloured spill (item 5b): wide, weak ground lights; units are not lit by them (added after the
 // objects are drawn, as the Tiberium lights are).
-float const SPILL_TIB_REACH = 4.5f;		// Cells.
-float const SPILL_TIB_SHARE = 0.45f;		// Of the patch's own Tiberium light.
+float const SPILL_TIB_REACH = 6.0f;		// Cells.
+float const SPILL_TIB_SHARE = 0.60f;		// Of the patch's own Tiberium light.
 float const SPILL_TIB_FILL = 0.35f;		// A patch at least this full spills.
 float const SPILL_BURN_REACH = 2.5f;		// Cells (structures 1.4 x).
 float const SPILL_BURN = 0.11f;			// Peak, x (0.35 + 0.65 night).
@@ -156,14 +163,17 @@ float const SPILL_BURN_RGB[3] = { 1.0f, 0.55f, 0.20f };
 float const SPILL_FIRESTORM_REACH = 3.0f;	// Cells.
 float const SPILL_FIRESTORM = 0.16f;
 float const SPILL_FIRESTORM_RGB[3] = { 0.30f, 0.55f, 1.0f };
-float const SPILL_FENCE_REACH = 1.6f;		// Cells; laser fence sections and powered posts.
+float const SPILL_FENCE_REACH = 1.6f;		// Cells; powered laser fence posts (their blue orb).
 float const SPILL_FENCE = 0.07f;
 float const SPILL_FENCE_RGB[3] = { 0.55f, 0.8f, 1.0f };
+float const SPILL_BEAM_REACH = 2.0f;		// Cells; live laser fence sections (every second one), the red of their beams ...
+float const SPILL_BEAM = 0.13f;			// ... peak, x (0.35 + 0.65 night): a red light on the ground and structures beside the fence at night.
+float const SPILL_BEAM_RGB[3] = { 1.0f, 0.16f, 0.08f };
 float const SPILL_SILO_REACH = 1.2f;		// Cells when nearly empty.
 float const SPILL_SILO_REACH_FILL = 1.3f;	// Cells added at full.
 float const SPILL_SILO = 0.22f;			// Peak at full, x (0.5 + 0.5 x (0.35 + 0.65 night)).
 float const SPILL_SILO_MIN_FILL = 0.02f;
-int const SPILL_MAX = 96;					// Spill lights a frame, all kinds.
+int const SPILL_MAX = 65536;				// Spill lights a frame (fires, Firestorm and fence sections, Tiberium patches): a bound on a runaway frame, the light list grows with them.
 
 // Corner heights (levels) of the 21 ramp types, corners in map order (0,0) (1,0) (1,1) (0,1):
 // top, right, bottom and left of the cell's diamond. From smartdeform.cpp _ramp_corners (the
@@ -178,7 +188,7 @@ float const RAMP_CORNERS[21][4] = {
 };
 
 // Loader budget: decoded material data kept in memory (least recently used SHPs dropped).
-size_t const RESIDENT_BUDGET = size_t(48) * 1024 * 1024;
+size_t const RESIDENT_BUDGET = size_t(192) * 1024 * 1024;
 
 }	// namespace GpuMaterialLook
 

@@ -14,7 +14,7 @@ pointerkey 6 building.cpp
 pointerkey 1 gpulight.cpp
 pointerkey 1 gpumaterial.cpp
 pointerkey 2 gpusprite.cpp
-pointerkey 5 gputerrain.cpp
+pointerkey 6 gputerrain.cpp
 pointerkey 2 hud.cpp
 pointerkey 1 init.cpp
 pointerkey 1 ion.cpp
@@ -29,10 +29,11 @@ threads 7 chatspeech.cpp
 threads 1 compositedirty.cpp
 threads 1 dbgprint.cpp
 threads 1 discordrpc.cpp
-threads 4 dsaudio.cpp
+threads 5 dsaudio.cpp
 threads 3 dsaudio.h
 threads 8 except.cpp
 threads 2 ionradiogame.cpp
+threads 6 renderjobs.cpp
 threads 9 renderthread.cpp
 threads 14 shellcncnet.cpp
 threads 3 shellmapsel.cpp
@@ -101,7 +102,7 @@ wallclock 21 shellmenu.cpp
 wallclock 1 shellprofile.cpp
 wallclock 4 shellscore.cpp
 wallclock 12 shellscreen.cpp
-wallclock 19 shellsetup.cpp
+wallclock 20 shellsetup.cpp
 wallclock 4 shellvideo.cpp
 wallclock 1 shellxwis.cpp
 wallclock 5 spatialaudio.cpp

@@ -30,11 +30,13 @@
 #include "ilocos.h"
 #include "infatype.h"
 #include "mixfile.h"
+#include "_pk.h"
 #include "paveplan.h"
 #include "psystype.h"
 #include "rules.h"
 #include "savestream.h"
 #include "session.h"
+#include "shapeset.h"
 #include "tracker.h"
 #include "unittype.h"
 #include "vanimtype.h"
@@ -53,6 +55,33 @@
 **	These are the pointers to the special shape data that the units may need.
 */
 void const * TechnoTypeClass::WakeShapes = NULL;
+
+
+namespace {
+
+/// <summary>
+/// Fetches a cameo shape. The mounted side archive can hold an unrelated file of the same name:
+/// the Nod sidebar archive's FIXICON.SHP is a 217 x 181 picture, so a Nod player building the
+/// Service Depot got that in place of its 64 x 48 cameo. A shape that is not cameo sized is
+/// then read from whichever side archive holds a cameo-sized copy.
+/// </summary>
+ShapeSet const * Retrieve_Cameo(char const * filename)
+{
+	ShapeSet const * shape = (ShapeSet const *)MFCD::Retrieve_Or_Loose(filename);
+	if (shape == NULL || (shape->Get_Width() == 64 && shape->Get_Height() == 48)) {
+		return(shape);
+	}
+	static char const * const _sides[] = {"SIDEC01.MIX", "SIDEC02.MIX"};
+	for (char const * mix : _sides) {
+		ShapeSet const * other = (ShapeSet const *)MFCD::Retrieve_From(mix, filename, &FastKey);
+		if (other != NULL && other->Get_Width() == 64 && other->Get_Height() == 48) {
+			return(other);
+		}
+	}
+	return(shape);
+}
+
+}
 
 
 //**********************************************************************************************
@@ -689,7 +718,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		if (ArtINI.Get_String(Graphic_Name(), "Cameo", "", cameo) > 0) {
 			CameoFilename = cameo;
 			_makepath(filename, NULL, NULL, CameoFilename, ".SHP");
-			CameoData = (ShapeSet const *)MFCD::Retrieve_Or_Loose(filename);
+			CameoData = Retrieve_Cameo(filename);
 		}
 		if (CameoData == NULL) {
 			CameoData = (ShapeSet const *)MFCD::Retrieve("XXICON.SHP");
@@ -962,7 +991,7 @@ void TechnoTypeClass::Post_Load(void)
 			ArtINI.Get_String((const char *)IniName, "Cameo", "XXICON", buffer, sizeof(buffer));
 		}
 		_makepath(fname, NULL, NULL, buffer, ".SHP");
-		CameoData = (const ShapeSet *)MFCD::Retrieve_Or_Loose(fname);
+		CameoData = Retrieve_Cameo(fname);
 }
 
 

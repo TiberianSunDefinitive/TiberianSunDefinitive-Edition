@@ -50,10 +50,75 @@ inline ModuleKind Classify_Module(char const * name)
 	return(MODULE_NONE);
 }
 
+// Discord out-of-process overlay (v3) renders from a separate Discord host process rather than
+// injecting DiscordHook64.dll into the game.
+inline bool Is_Discord_Process_Name(char const * name)
+{
+	return(Name_Equals(name, "Discord.exe")
+		|| Name_Equals(name, "DiscordPTB.exe")
+		|| Name_Equals(name, "DiscordCanary.exe")
+		|| Name_Equals(name, "DiscordDevelopment.exe"));
+}
+
+inline bool Classify_Oop_Window(char const * process_name, bool topmost, bool overlaps_game)
+{
+	return(topmost && overlaps_game && Is_Discord_Process_Name(process_name));
+}
+
+// The game kept its sound running for Discord's out-of-process overlay (the focus went to it) and the overlay is gone
+// while the game is still not active: the sound is suspended late, as a plain focus loss would have done.
+inline bool Suspend_Kept_Audio(bool app_active, bool audio_kept, bool oop_overlay_active)
+{
+	return(!app_active && audio_kept && !oop_overlay_active);
+}
+
+// The first Windows compatibility layer in a Layers value (AppCompatFlags, words separated by spaces) that works
+// against Discord's overlay: a run-as-administrator flag (an elevated game and a normal Discord cannot reach each
+// other), a reduced colour or 640x480 mode, the 8/16-bit sync shim, or an old Windows version mode. The word is
+// copied to out; false when there is none.
+inline bool Hostile_Layer(char const * layers, char * out, int size)
+{
+	static char const * const hostile[] = {
+		"RUNASADMIN", "16BITCOLOR", "256COLOR", "640X480", "8And16BitTimedPriSync",
+		"WIN95", "WIN98", "NT4SP5", "WIN2000", "WINXP", "WINXPSP2", "WINXPSP3",
+	};
+	if (layers == nullptr || out == nullptr || size <= 0) {
+		return(false);
+	}
+	char word[64];
+	char const * p = layers;
+	while (*p != '\0') {
+		while (*p == ' ') {
+			p++;
+		}
+		int length = 0;
+		while (*p != '\0' && *p != ' ') {
+			if (length + 1 < (int)sizeof(word)) {
+				word[length++] = *p;
+			}
+			p++;
+		}
+		word[length] = '\0';
+		char const * bare = (word[0] == '~' || word[0] == '$') ? word + 1 : word;
+		for (char const * wanted : hostile) {
+			if (Name_Equals(bare, wanted)) {
+				int at = 0;
+				for (; bare[at] != '\0' && at + 1 < size; at++) {
+					out[at] = bare[at];
+				}
+				out[at] = '\0';
+				return(true);
+			}
+		}
+	}
+	return(false);
+}
+
 // What one poll can see. Every field is something the game can read without either overlay's SDK.
 struct Signals
 {
 	bool ModulePresent = false;		// An overlay module is loaded in this process.
+	bool OopOverlayActive = false;	// A visible topmost Discord process window overlapping the game has focus.
 	bool AppActive = false;			// The game's window has the application focus (GameInFocus).
 	bool ConfineWanted = false;		// The game wants the mouse held inside its window.
 	bool ClipLost = false;			// The game holds the confinement and somebody else cleared it.
@@ -82,9 +147,11 @@ class Tracker
 
 		Event Update(Signals const & signals)
 		{
-			bool const evidence = signals.ModulePresent && signals.AppActive && (signals.ClipLost || signals.ForegroundOther);
+			bool const oop = signals.OopOverlayActive;
+			bool const legacy = signals.ModulePresent && signals.AppActive && (signals.ClipLost || signals.ForegroundOther);
+			bool const evidence = oop || legacy;
 
-			if (!signals.ModulePresent || !signals.AppActive) {
+			if (!oop && (!signals.ModulePresent || !signals.AppActive)) {
 				// Losing the application focus is the game's own focus handling; the hand-off stands down.
 				bool const was = Active;
 				Reset();
@@ -110,8 +177,10 @@ class Tracker
 				return(EVENT_NONE);
 			}
 
-			bool const returned = (signals.ConfineWanted && !signals.ClipLost && !signals.ForegroundOther)
-				|| signals.InputMessages >= INPUT_THRESHOLD || !evidence;
+			bool const returned = oop
+				? (signals.InputMessages >= INPUT_THRESHOLD)
+				: ((signals.ConfineWanted && !signals.ClipLost && !signals.ForegroundOther)
+					|| signals.InputMessages >= INPUT_THRESHOLD || !evidence);
 			if (returned) {
 				CloseCount++;
 				if (CloseCount >= CLOSE_POLLS) {

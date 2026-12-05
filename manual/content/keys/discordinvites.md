@@ -6,4 +6,4 @@ when_omitted:
   value: "1"
 ---
 
-Read from `[CnCNet]`; 0 turns it off. With it on, the game reads the stored Discord launch command and writes the registry keys only when the stored command differs from the running `Game.exe`.
+Read from `[CnCNet]`, the copy of `[Discord] Invites` that the CnCNet client and earlier builds use; 0 turns it off whatever `[Discord] Invites` says. With it on, the game reads the stored Discord launch command and writes the registry keys only when the stored command differs from the running `Game.exe`.

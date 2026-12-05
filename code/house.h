@@ -863,6 +863,13 @@ class HouseClass : public AbstractClass
 		void Trim_Upgrade_Queues(void);
 		int Plugs_Placed(BuildingTypeClass const * plug) const;
 		bool Is_Plug_Limited(TechnoTypeClass const * type) const;
+		static bool Is_Pad_Aircraft(TechnoTypeClass const * type);
+		bool Pad_Limit_Applies(void) const;
+		int Pads_Owned(void) const;
+		int Pad_Aircraft_Owned(void) const;
+		int Pad_Aircraft_Queued(void) const;
+		bool Is_Pad_Aircraft_Full(TechnoTypeClass const * type) const;
+		void Trim_Pad_Aircraft_Queue(void);
 		static RTTIType Building_Place_RTTI(BuildingTypeClass const * type);
 		Cell Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*func)(HouseClass const &, Cell const &, int, int), int context);
 		void Calculate_Defense_Values(BuildingClass const * building, int value, int * values, Rect const & area) const;

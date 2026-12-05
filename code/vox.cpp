@@ -25,6 +25,7 @@
 #include "gamemode.h"
 #include "globals.h"
 #include "goptions.h"
+#include "house.h"
 #include "soundint.h"
 #include "speechcaptions.h"
 #include "speechqueue.h"
@@ -1024,6 +1025,8 @@ static bool Read_Loose_Speech(char const * path, void * buffer, int buffer_size)
 /// </summary>
 void Set_Speech_Voice(bool cabal)
 {
+	// Every scenario start and load mounts a voice, so the per-match notes start over here.
+	Speech_Clear_Match();
 	if (cabal != LooseVoiceCabal) {
 		LooseVoiceCabal = cabal;
 		for (int index = 0; index < ARRAY_SIZE(SpeechRecord); index++) {
@@ -1053,6 +1056,60 @@ bool Is_Extended_Voice_Ready(VoxType voice)
 VoxType Extended_Voice_Or(VoxType voice, VoxType fallback)
 {
 	return(Is_Extended_Voice_Ready(voice) ? voice : fallback);
+}
+
+
+/// <summary>
+/// Can an original line that the original game never spoke at this event be spoken? Such restored
+/// lines follow the Definitive announcer option and need a recording in the mounted voice.
+/// </summary>
+bool Is_Restored_Voice_Ready(VoxType voice)
+{
+	return(Options.IsExtendedAnnouncer && Rulesets::Is_Definitive() && Is_Original_Voice_Present(voice));
+}
+
+
+VoxType Restored_Voice_Or(VoxType voice, VoxType fallback)
+{
+	return(Is_Restored_Voice_Ready(voice) ? voice : fallback);
+}
+
+
+/*
+ * Houses that resigned in this match, by heap id. Presentation only: it picks the resignation lines
+ * over the defeat lines and is never saved, so a reloaded match speaks the defeat lines.
+ */
+static std::vector<bool> ResignedHouses;
+
+
+void Speech_Note_Resign(HouseClass const * house)
+{
+	if (house == NULL) {
+		return;
+	}
+	int const id = house->Fetch_Heap_ID();
+	if (id >= 0) {
+		if ((int)ResignedHouses.size() <= id) {
+			ResignedHouses.resize(id + 1, false);
+		}
+		ResignedHouses[id] = true;
+	}
+}
+
+
+bool Speech_Has_Resigned(HouseClass const * house)
+{
+	if (house == NULL) {
+		return(false);
+	}
+	int const id = house->Fetch_Heap_ID();
+	return(id >= 0 && id < (int)ResignedHouses.size() && ResignedHouses[id]);
+}
+
+
+void Speech_Clear_Match(void)
+{
+	ResignedHouses.clear();
 }
 
 #ifdef _DEBUG

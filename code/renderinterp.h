@@ -38,9 +38,22 @@ namespace RenderInterp
 	void Capture(int frame, double tick_ms);
 
 	/*
-	 * Fetches how far the frame being drawn lies between the last two ticks, from 0 to 1.
-	 * It is 1 in the classic visual mode, while a frame checksum is being taken, while a
-	 * dialog holds the game and whenever the simulation is not advancing.
+	 * Picks, once per drawn frame, the moment of the simulation the frame shows (FrameSmooth::PresentClock).
+	 * Called at the start of GScreenClass::Render; everything drawn in that frame then agrees on it.
+	 */
+	void Begin_Frame(void);
+
+	/*
+	 * How many ticks before the latest one the frame being drawn shows, 0 and up. It is below 1 while frames
+	 * come faster than ticks; at fast game speeds with frames slower than a tick it is held back up to a few
+	 * ticks so each frame moves the picture on by the same amount. It is 0 in the classic visual mode, while a
+	 * frame checksum is being taken, while a dialog holds the game and when ticks are not paced.
+	 */
+	double Behind(void);
+
+	/*
+	 * Fetches how far the frame being drawn lies between the last two ticks, from 0 to 1: 1 - Behind(),
+	 * held at 0 while the picture is more than a tick behind. Lerp and the soft fades use Behind() itself.
 	 */
 	float Alpha(void);
 
@@ -50,6 +63,13 @@ namespace RenderInterp
 	 * a quarter second. Render use only.
 	 */
 	double Wall_Seconds(void);
+
+	/*
+	 * Game seconds for world effects (GameClock): ticks at the normal 15 a second, carried smoothly between ticks
+	 * by the presentation clock, so effects follow GameSpeed and stop while the game is paused or held by a
+	 * dialog. Never runs backwards; set once per drawn frame by Begin_Frame. Render use only.
+	 */
+	double Game_Seconds(void);
 
 	/*
 	 * Fetches the interpolated center coordinate of an object, and optionally its 16 bit

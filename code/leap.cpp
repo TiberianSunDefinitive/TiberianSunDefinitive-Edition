@@ -1,0 +1,450 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+#include "always.h"
+
+#include "leap.h"
+
+#include "_map.h"
+#include "_rules.h"
+#include "anim.h"
+#include "animtype.h"
+#include "cell.h"
+#include "cliffleap.h"
+#include "foot.h"
+#include "dbgprint.h"
+#include "globals.h"
+#include "ilocos.h"
+#include "inline.h"
+#include "matrix3d.h"
+#include "rulegate.h"
+#include "rules.h"
+#include "savestream.h"
+#include "unittype.h"
+
+#include "layer.hh"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
+
+LeapLocomotionClass::LeapLocomotionClass(void) :
+	BASECLASS(),
+	From(COORD_NONE),
+	To(COORD_NONE),
+	Tick(0),
+	Ticks(0),
+	Apex(0),
+	Piggybacker(NULL)
+{
+}
+
+
+LeapLocomotionClass::~LeapLocomotionClass(void)
+{
+}
+
+
+/// <summary>
+/// Aims the leap from where the object stands to the landing coordinate and turns it to face the landing.
+/// </summary>
+void LeapLocomotionClass::Launch(Coord const & to)
+{
+	From = LinkedTo->PositionCoord;
+	From.Z = Map.Get_Height_GL(From);
+	To = to;
+	To.Z = Map.Get_Height_GL(To);
+
+	int const dx = std::abs(To.X - From.X);
+	int const dy = std::abs(To.Y - From.Y);
+	int const ground = std::max(dx, dy) + std::min(dx, dy) / 2;
+	Ticks = CliffLeap::Duration(ground, To.Z - From.Z);
+	Apex = CliffLeap::Apex(To.Z - From.Z, LEVEL_LEPTON_H);
+	Tick = 0;
+
+	LinkedTo->PrimaryFacing.Set_Desired(Direction(From, To));
+}
+
+
+/// <summary>
+/// Is the leap still under way? It counts as moving until it has landed.
+/// </summary>
+boolean STDMETHODCALLTYPE LeapLocomotionClass::Is_Moving(void)
+{
+	return(Ticks > 0 && Tick < Ticks);
+}
+
+
+Coord STDMETHODCALLTYPE LeapLocomotionClass::Destination(void)
+{
+	return(To);
+}
+
+
+Coord STDMETHODCALLTYPE LeapLocomotionClass::Head_To_Coord(void)
+{
+	return(To);
+}
+
+
+/// <summary>
+/// A new order cannot turn a leap in mid air: the vehicle's own locomotor takes it and follows it after landing.
+/// </summary>
+void STDMETHODCALLTYPE LeapLocomotionClass::Move_To(Coord to)
+{
+	if (Piggybacker != NULL) {
+		Piggybacker->Move_To(to);
+	}
+}
+
+
+void STDMETHODCALLTYPE LeapLocomotionClass::Stop_Moving(void)
+{
+	if (Piggybacker != NULL) {
+		Piggybacker->Stop_Moving();
+	}
+}
+
+
+/// <summary>
+/// Restores power to the leap and to the vehicle's own locomotor it carries.
+/// </summary>
+/// <returns>bool; Is the leap powered after the change?</returns>
+boolean STDMETHODCALLTYPE LeapLocomotionClass::Power_On(void)
+{
+	if (Piggybacker != NULL) {
+		Piggybacker->Power_On();
+	}
+	return(BASECLASS::Power_On());
+}
+
+
+/// <summary>
+/// Removes power from the leap and from the vehicle's own locomotor it carries, so a vehicle caught by an EMP in
+/// mid air lands with its own locomotor still unpowered. The leap itself flies on: a vehicle in the air comes down
+/// whatever its engine does.
+/// </summary>
+/// <returns>bool; Is the leap powered after the change?</returns>
+boolean STDMETHODCALLTYPE LeapLocomotionClass::Power_Off(void)
+{
+	if (Piggybacker != NULL) {
+		Piggybacker->Power_Off();
+	}
+	return(BASECLASS::Power_Off());
+}
+
+
+/// <summary>
+/// Moves the object one tick along the arc: whole leptons along the ground and in height, the same on every machine.
+/// </summary>
+boolean STDMETHODCALLTYPE LeapLocomotionClass::Process(void)
+{
+	if (LinkedTo == NULL || Ticks <= 0 || Tick >= Ticks) {
+		return(false);
+	}
+
+	/*
+	**	Turn to face the landing before leaving the ground.
+	*/
+	if (Tick == 0 && LinkedTo->PrimaryFacing.Is_Rotating()) {
+		return(true);
+	}
+
+	Tick++;
+
+	Coord coord;
+	coord.X = CliffLeap::Lerp(From.X, To.X, Tick, Ticks);
+	coord.Y = CliffLeap::Lerp(From.Y, To.Y, Tick, Ticks);
+	coord.Z = CliffLeap::Arc_Z(From.Z, To.Z, Apex, Tick, Ticks);
+
+	if (coord.As_Cell() != LinkedTo->PositionCoord.As_Cell()) {
+		LinkedTo->Mark(MARK_UP);
+		LinkedTo->PositionCoord = coord;
+		LinkedTo->Mark(MARK_DOWN);
+	} else {
+		bool down = LinkedTo->IsDown;
+		LinkedTo->IsDown = false;
+		LinkedTo->PositionCoord = coord;
+		LinkedTo->IsDown = down;
+	}
+
+	if (Tick >= Ticks) {
+
+		if (!CliffLeap::Is_Side_Step(To.Z - From.Z, LEVEL_LEPTON_H)) {
+			Hurt_On_Landing();
+			// A trigger sprung by the damage may have removed the vehicle.
+			if (!LinkedTo->IsActive) {
+				return(false);
+			}
+		}
+
+		/*
+		**	Something took the landing cell during the flight: side-step to the first free cell beside it on the same
+		**	level (directions 0..7 in order) with a short hop. A side step that finds its cell taken too lands there and
+		**	pushes the others off (Land), so a leap side-steps at most once.
+		*/
+		Cell const cell = To.As_Cell();
+		if (Is_Landing_Blocked(cell) && !CliffLeap::Is_Side_Step(To.Z - From.Z, LEVEL_LEPTON_H)) {
+			Cell const beside = Free_Landing_Beside(cell);
+			if (beside != CELL_NONE) {
+				DebugString("[CLIFFLEAP] frame=%d %s #%d landing %d,%d taken, steps to %d,%d\n", (int)Frame, LinkedTo->TClass->Name(),
+					LinkedTo->Fetch_ID(), (int)cell.X, (int)cell.Y, (int)beside.X, (int)beside.Y);
+				From = To;
+				To = Map[beside].Cell_Coord();
+				To.Z = Map.Get_Height_GL(To);
+				int const dx = std::abs(To.X - From.X);
+				int const dy = std::abs(To.Y - From.Y);
+				Ticks = CliffLeap::Duration(std::max(dx, dy) + std::min(dx, dy) / 2, To.Z - From.Z);
+				Apex = LEVEL_LEPTON_H / 2;
+				Tick = 0;
+				return(true);
+			}
+		}
+		Land();
+	}
+	return(true);
+}
+
+
+/// <summary>
+/// Takes CliffLeapDamage= percent of the vehicle's full strength when a leap (not a side step) comes down, under the
+/// Definitive rules. The landing never destroys it: the last point of strength is kept. The damage goes through
+/// Take_Damage (forced, no attacker, as the crush damage in drive.cpp does), so a landing that drops the vehicle into
+/// yellow or red health has the usual damage-state effects and trigger events.
+/// </summary>
+void LeapLocomotionClass::Hurt_On_Landing(void)
+{
+	if (!RuleGate::Cliff_Leap_Rules() || LinkedTo->RTTI != RTTI_UNIT) {
+		return;
+	}
+	UnitTypeClass const * type = static_cast<UnitTypeClass const *>(LinkedTo->TClass);
+	int damage = CliffLeap::Landing_Damage(type->MaxStrength, type->CliffLeapDamage, LinkedTo->Strength);
+	if (damage > 0) {
+		LinkedTo->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, true);
+		DebugString("[CLIFFLEAP] frame=%d %s #%d landing costs %d, strength %d of %d\n", (int)Frame, type->Name(), LinkedTo->Fetch_ID(),
+			damage, LinkedTo->Strength, type->MaxStrength);
+	}
+}
+
+
+/// <summary>
+/// Is the landing cell taken by another object or a building? The leaper itself stands in it from the moment its
+/// arc crosses into the cell, so it does not count.
+/// </summary>
+bool LeapLocomotionClass::Is_Landing_Blocked(Cell const & cell) const
+{
+	CellClass const & cptr = Map[cell];
+	return(cptr.Cell_Building() != NULL || cptr.Cell_Techno(Point2D(0, 0), false, LinkedTo) != NULL);
+}
+
+
+/// <summary>
+/// The first cell beside the landing, in direction order 0..7, that the vehicle could stand on: inside the map, the
+/// same height and movement zone as the landing, open to the vehicle's speed type and empty. Whole cells, no random.
+/// </summary>
+/// <returns>Cell; The free cell, or CELL_NONE when every neighbour is blocked.</returns>
+Cell LeapLocomotionClass::Free_Landing_Beside(Cell const & cell) const
+{
+	TechnoTypeClass const * type = LinkedTo->TClass;
+	int const zone = Map.Get_Cell_Zone(cell, type->MZone, false);
+	int const height = Map[cell].Height;
+
+	int const dir = CliffLeap::First_Free_Direction([&](int facing) {
+		Cell const next = Adjacent_Cell(cell, (FacingType)facing);
+		if (!Map.In_Radar(next)) {
+			return(false);
+		}
+		CellClass const & cptr = Map[next];
+		return(cptr.Is_Clear_To_Move(type->Speed, false, false, zone, type->MZone, height, false) && !Is_Landing_Blocked(next));
+	});
+	return(dir < 0 ? CELL_NONE : Adjacent_Cell(cell, (FacingType)dir));
+}
+
+
+/// <summary>
+/// Sets the object down on the landing cell, raises a dust ring and lets the vehicle's own locomotor find its way
+/// on at once. Its damage is taken when the arc ends (Hurt_On_Landing).
+/// </summary>
+void LeapLocomotionClass::Land(void)
+{
+	LinkedTo->PathDelay = 0;
+
+	Coord const where = LinkedTo->PositionCoord;
+	AnimType const dust = AnimTypeClass::From_Name("CLDRNGSM");
+	if (dust != ANIM_NONE) {
+		new AnimClass(AnimTypes[dust], where);
+	}
+	DebugString("[CLIFFLEAP] frame=%d %s #%d lands %d,%d dust=%d\n", (int)Frame, LinkedTo->TClass->Name(), LinkedTo->Fetch_ID(),
+		(int)where.As_Cell().X, (int)where.As_Cell().Y, (int)(dust != ANIM_NONE));
+
+	/*
+	**	Landed on a cell that is still taken (every cell beside it was too): the others there are pushed off so two
+	**	objects do not share it. A building cannot move and is left as it is.
+	*/
+	CellClass & cptr = Map[where.As_Cell()];
+	ObjectClass * others[16];
+	int count = 0;
+	for (ObjectClass * object = cptr.Cell_Occupier(); object != NULL && count < ARRAY_SIZE(others); object = object->Next) {
+		if (object != LinkedTo && object->Is_Foot()) {
+			others[count++] = object;
+		}
+	}
+	if (count > 0) {
+		DebugString("[CLIFFLEAP] frame=%d %s #%d landing %d,%d still taken, %d pushed off\n", (int)Frame, LinkedTo->TClass->Name(),
+			LinkedTo->Fetch_ID(), (int)where.As_Cell().X, (int)where.As_Cell().Y, count);
+	}
+	for (int i = 0; i < count; i++) {
+		others[i]->Scatter(COORD_NONE, true, true);
+	}
+}
+
+
+LayerType STDMETHODCALLTYPE LeapLocomotionClass::In_Which_Layer(void)
+{
+	return(LAYER_GROUND);
+}
+
+
+/// <summary>
+/// Pitches the body along the arc: nose up while rising, nose down while falling. Drawing uses it, and so
+/// does TechnoClass::Turret_Coord for where a shot fired in mid air starts.
+/// </summary>
+Matrix3D STDMETHODCALLTYPE LeapLocomotionClass::Draw_Matrix(int * key)
+{
+	Matrix3D base(BASECLASS::Draw_Matrix(key));
+	if (Ticks <= 0 || Tick <= 0 || Tick >= Ticks) {
+		return(base);
+	}
+	if (key != NULL) {
+		*key = -1;
+	}
+
+	int const before = CliffLeap::Arc_Z(From.Z, To.Z, Apex, Tick - 1, Ticks);
+	int const after = CliffLeap::Arc_Z(From.Z, To.Z, Apex, Tick + 1, Ticks);
+	int const dx = std::abs(To.X - From.X);
+	int const dy = std::abs(To.Y - From.Y);
+	float const run = (float)(2 * (std::max(dx, dy) + std::min(dx, dy) / 2)) / (float)Ticks;
+	float angle = std::atan2((float)(after - before), std::max(run, 1.0f));
+	angle = std::clamp(angle, -0.6f, 0.6f);
+
+	Matrix3D pitch(true);
+	pitch.Rotate_Y(-angle);
+	return(base * pitch);
+}
+
+
+int STDMETHODCALLTYPE LeapLocomotionClass::Apparent_Speed(void)
+{
+	return(LinkedTo != NULL ? (int)LinkedTo->TClass->MaxSpeed : 0);
+}
+
+
+HRESULT STDMETHODCALLTYPE LeapLocomotionClass::GetClassID(CLSID * retval)
+{
+	if (retval == NULL) return(E_POINTER);
+	*retval = CLSID_LeapLocomotion;
+	return(S_OK);
+}
+
+
+/// <summary>
+/// Lists the members of a leap in progress. The carried locomotor travels framed by OLE and is recreated as the
+/// class it was saved as, as the drop pod's is.
+/// </summary>
+void LeapLocomotionClass::Serialize(SaveStreamClass & stream)
+{
+	BASECLASS::Serialize(stream);
+
+	stream.Serialize(From);
+	stream.Serialize(To);
+	stream.Serialize(Tick);
+	stream.Serialize(Ticks);
+	stream.Serialize(Apex);
+
+	bool haspiggy = (Piggybacker != NULL);
+	stream.Serialize(haspiggy);
+
+	if (haspiggy) {
+		if (stream.Is_Saving()) {
+			IPersistStreamPtr persist(Piggybacker);
+			OleSaveToStream(persist, stream.Get_Stream());
+		} else {
+			OleLoadFromStream(stream.Get_Stream(), IID_ILocomotion, (LPVOID *)&Piggybacker);
+		}
+	}
+}
+
+
+HRESULT STDMETHODCALLTYPE LeapLocomotionClass::Begin_Piggyback(ILocomotion * pointer)
+{
+	if (pointer == NULL) {
+		return(E_POINTER);
+	}
+	if (Piggybacker == NULL) {
+		Piggybacker = pointer;
+		return(S_OK);
+	}
+	return(E_FAIL);
+}
+
+
+HRESULT STDMETHODCALLTYPE LeapLocomotionClass::End_Piggyback(ILocomotion ** pointer)
+{
+	if (pointer == NULL) {
+		return(E_POINTER);
+	}
+	if (Piggybacker != NULL) {
+		*pointer = Piggybacker;
+		Piggybacker.Detach();
+		return(S_OK);
+	}
+	return(S_FALSE);
+}
+
+
+/// <summary>
+/// The vehicle's own locomotor takes over once the leap has landed.
+/// </summary>
+boolean STDMETHODCALLTYPE LeapLocomotionClass::Is_Ok_To_End(void)
+{
+	return(!Is_Moving() && Piggybacker != NULL);
+}
+
+
+HRESULT STDMETHODCALLTYPE LeapLocomotionClass::Piggyback_CLSID(GUID * classid)
+{
+	if (classid == NULL) {
+		return(E_POINTER);
+	}
+	IPersistPtr ptr = Piggybacker != NULL ? IPersistPtr(Piggybacker) : IPersistPtr(this);
+	if (ptr == NULL) {
+		return(E_FAIL);
+	}
+	return(ptr->GetClassID(classid));
+}
+
+
+HRESULT STDMETHODCALLTYPE LeapLocomotionClass::QueryInterface(REFIID riid, LPVOID * ppvObject)
+{
+	HRESULT result = BASECLASS::QueryInterface(riid, ppvObject);
+
+	if (result == E_NOINTERFACE) {
+		if (riid == IID_IPiggyback) {
+			*ppvObject = (IPiggyback *)this;
+		}
+		if (*ppvObject == NULL) {
+			result = E_NOINTERFACE;
+		} else {
+			AddRef();
+			result = S_OK;
+		}
+	}
+	return(result);
+}

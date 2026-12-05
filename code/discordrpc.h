@@ -10,19 +10,41 @@
 // The player's status on Discord (Rich Presence), sent to a Discord app running on the same
 // machine over its local pipe. Only the application ID and the activity text and start time
 // given here are sent: no player name, file path or network address. Nothing happens without
-// Discord running, with [CnCNet] DiscordStatus=0 (the Online page's Discord switch) or in a background test run.
+// Discord running, with the Discord switch off ([Discord] Status=0 or [CnCNet] DiscordStatus=0) or in a
+// background test run. The integration belongs to the whole game, not to the CnCNet lobby.
 
 #pragma once
 
 #include "discordjoin.h"
 
 #include <ctime>
+#include <string>
 
 // False parks the integration: the Discord switch is greyed out and nothing is sent.
 constexpr bool Discord_Available = true;
 
-// The application the status is shown under; [CnCNet] DiscordAppId overrides it.
+// The application the status is shown under; [Discord] AppId or [CnCNet] DiscordAppId overrides it.
 constexpr char const DISCORD_DEFAULT_APP_ID[] = "1571700625933213778";
+
+// The player's Discord switches. Kept under [Discord] (Status, Invites, AppId) and mirrored, with the same
+// values, to [CnCNet] DiscordStatus, DiscordInvites and DiscordAppId for CnCNet's client and earlier builds; a
+// switch is on unless either section turns it off (DiscordPolicy::Merge_Switch).
+struct DiscordSettingsType
+{
+	bool Status = true;			// Show what the player is doing on their Discord profile.
+	bool Invites = true;		// Let Discord friends join the player's room. Needs Status.
+	std::string AppId;			// Empty for the default.
+};
+
+// Reads both sections from the settings file loaded in memory, and copies the result to the CnCNet settings.
+void Discord_Load_Settings(void);
+DiscordSettingsType const & Discord_Settings(void);
+
+// Puts the switches into both sections in memory and into the CnCNet settings; the caller writes the file.
+void Discord_Store_Settings(DiscordSettingsType const & settings);
+
+// The options screen's switches: stores them and sends the status again; the caller writes the file.
+void Discord_Change_Settings(bool status, bool invites);
 
 // Shows what the player is doing. Started is the time the elapsed clock counts from, 0 for none.
 // Repeating the current status costs nothing; the pipe work is done on a thread of its own.

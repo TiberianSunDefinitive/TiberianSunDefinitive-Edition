@@ -71,7 +71,7 @@ What each drawing can show (`Caps_Of`):
 
 | Drawing | Body yaw, pitch, roll | Turret yaw | Lift | Walk frames |
 |---|---|---|---|---|
-| Voxel vehicle | yes | if it has a voxel turret | yes | Mech or Walk locomotor with more than one HVA frame (Mammoth Mk II) |
+| Voxel vehicle | yes | if it has a voxel turret (also the gun lift) | yes | Mech or Walk locomotor with more than one HVA frame (Mammoth Mk II) |
 | Sprite vehicle with a turret (Titan) | no | yes, in the turret art's 32 steps | yes | if it has walk frames |
 | Sprite vehicle without a turret (Wolverine) | no | no | no (its shadow is drawn with the body) | if it has walk frames |
 | Limpet Drone | no | no | no | no |
@@ -107,6 +107,8 @@ Subtle (durations in game seconds):
 | step | walk | one step of the walk cycle forward and back on the spot (1.8) |
 | twitch | voxel body | two quick 3 degree yaw twitches (1.2) |
 | rev | none | 12 lepton side jitter, about a pixel (1.4) |
+| sweep | turret | turret turns slowly 32 to 42 degrees to one side, across to the other and back (7.0) |
+| lift | gun | gun raised 6 to 10 degrees, held, lowered: the barrel where the type has a barrel voxel, else the whole turret (3.2) |
 
 Character:
 
@@ -140,7 +142,7 @@ shudder (voxel), rev (anything else). A type has no character piece unless one i
 
 | Types | Subtle | Character |
 |---|---|---|
-| MMCH Titan | scan, step | jog |
+| MMCH Titan | scan, sweep, step | jog |
 | SMECH Wolverine | sway, step | moonwalk |
 | HMEC Mammoth Mk II | sway, step | stomp |
 | JUGG Juggernaut | sway, step | squat, stomp (none if its art is a sprite without a turret: neither can be drawn) |
@@ -148,19 +150,23 @@ shudder (voxel), rev (anything else). A type has no character piece unless one i
 | REAPER Cyborg Reaper | sway, step | tapstep |
 | BGGY Attack Buggy | settle, shudder | doughnut |
 | BIKE Attack Cycle | settle, shudder | wheelie |
-| TTNK Tick Tank | scan, settle | turretspin |
+| TTNK Tick Tank | scan, sweep, lift, settle | turretspin |
 | ART2 Artillery, STNK Stealth Tank, ICBM | settle, shudder (ICBM settle) | nod |
 | HARV, HORV Harvester, WEED Weed Eater | twitch, settle | shake |
 | MCV, NMCV, LPST, NLPST, SGEN, MOBWARG, MOBWARN | settle | sigh |
-| 4TNK Mammoth Tank | scan | sigh |
+| 4TNK Mammoth Tank | scan, sweep, lift | sigh |
 | APC Amphibious APC, MOBILEMP, CMOBILEMP | settle, shudder | bounce |
-| HVR Hover MLRS | drift, scan | pirouette |
-| SONIC Disruptor | scan | tremble |
+| HVR Hover MLRS | drift, sweep, lift | pirouette |
+| SONIC Disruptor | scan, sweep | tremble |
 | REPAIR Mobile Repair Vehicle | settle, shudder | wave or waggle (wave only if drawn with a turret) |
 | LIMPET Limpet Drone | rev | scuttle |
 | SAPC Subterranean APC, SUBTANK Devil's Tongue | settle, shudder | wiggle |
 | FLMTNK | settle, shudder | shake |
 | CAR, BUS, PICK, WINI, TRUCKA, TRUCKB | settle | bounce |
+| TD1TNK, TD2TNK, TD4TNK (Abandoned War Factory tanks) | scan, sweep, lift, settle | none |
+| TDJEEP, TDM113 | sweep, settle, shudder | none |
+| TDMLRS | sweep, lift, settle | none |
+| TDARTY | lift, settle | none |
 | JFISH Floater, VISC_SML, VISC_LRG, GHUNTER, NHUNTER | none | none |
 
 Trains (`IsTrain`: LOCOMOTIVE, TRAINCAR, CARGOCAR) and aircraft are never animated. A type the table does not name
@@ -195,6 +201,14 @@ Per drawn vehicle per frame: one hash-map lookup, the idle test (about 25 field 
 first drawn). At the default rates about 14 of 200 idle vehicles are in a subtle motion at once; those with body
 rotation draw their hull uncached: on the GPU world view that costs nothing extra (GPU voxel jobs are not cached), on
 the CPU view about one hull raster each (estimate 50 to 150 us each, so up to 2 ms in that case).
+
+## Turret sweep and gun lift (2026-12-04, item 32)
+
+`sweep` and `lift` were added for turreted vehicles (table above). A pose's `GunPitch` is applied in
+`Unit_Draw_Voxel` after the turret's own turn: added to the barrel's pitch when the type has a barrel voxel
+(`AuxVoxel2`), otherwise as a pitch of the turret matrix. The simulation's `BarrelPitch` and turret facing are not
+written. Gun structures keep the simulation sweep below; no picture-only motion was added for them (open question
+in `_triage/progress-units-1287.md`).
 
 ## Lively values and infantry weight shift (2026-11-20, item AN1)
 

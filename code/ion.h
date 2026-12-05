@@ -21,6 +21,7 @@ class SpecialClass;
 class Surface;
 #include "_rect.h"
 class CCINIClass;
+namespace WeatherWord { struct Readout; }
 
 /*
  * Dynamic Atmospheric Weather Types
@@ -44,6 +45,7 @@ struct DaylightLookType
 	bool Hourly = false;			// The hour table lights the map (Definitive day-night clock); otherwise noon values.
 	float Hour = 12.0f;				// 0 .. 24.
 	float Moon = 0.0f;				// 0 day .. 1 night.
+	float MoonLight = 1.0f;			// Lit share of the moon tonight, 0 new .. 1 full (lunar cycle); 1 when no cycle runs.
 	float Sun[3] = {1.03f, 1.00f, 0.96f};	// Sun or moon colour, luma 1.
 	float SunStrength = 1.0f;		// Hour times weather, 0 .. 1.
 	float ShadowDark = 0.5f;		// Share of the light a painted shadow removes (stock 0.5).
@@ -129,8 +131,10 @@ class IonStormClass
 		static int Weather_Daylight(void);
 		static void Weather_Script_Lighting(int ambient);		// Sim: a mission trigger set the ambient light.
 		static int Sim_Darkness(void);							// Sim: 0 day .. 1024 night, pure function of Frame.
+		static int Sim_Night_Penalty(void);						// Sim: Sim_Darkness scaled by tonight's moon (0 .. 1280, light model 3), for the night accuracy penalty.
 		static int Sim_Dust_Level(void);						// Sim: dust storm 0..1024, pure function of Frame, weather seed and [Weather].
 		static int Sim_Sight_Range(int sight);					// Sim: sight range in cells after the dust storm reduction.
+		static int Sim_Rain_Level(void);						// Sim: falling rain 0..1024 (0 on snow maps), pure function of Frame, weather seed and [Weather].
 		static int Render_Night_Level(void);					// Render-only: 0 day .. 1024 night.
 		static float Render_Storm_Darkness(void);				// Render-only: 0 clear .. 1 ion storm, heavy rain/snow or dust storm (drives headlights).
 		static float Render_Cloud_Shadow(void);				// Render-only: GPU cloud shadow strength 0 .. 0.22.
@@ -143,6 +147,7 @@ class IonStormClass
 		static void Render_Wind(float & east, float & north);	// Render-only: unit wind (map axes) all cosmetic drift follows; west -> east by default.
 		static float Render_Wind_Storm(void);					// Render-only: light wind storm 0..1 with its gusts (a pure function of Frame, weather seed and [Weather] WindStorms); 0 most of the time.
 		static void Bench_Set_Atmosphere(char const * env, char const * kind, int level, int hour, int mode);	// Bench only (viewdiag.cpp): force environment, pinned event, level 0..100, hour and Weather option.
+		static void Bench_Set_Moon(int phase);							// Bench only (viewdiag.cpp): force tonight's moon phase (lunar.h).
 		static void Bench_Force_Flash(int frame);						// Bench only (viewdiag.cpp): start the pinned event's sky flash at this game frame.
 		static void Render_Atmosphere_Sea(float & wind, float & rain, float & dust);	// Render-only: the environment atmosphere's wind, drizzle and dust as sea state inputs 0..1 (atmosphere.h).
 		static float Render_Wind_Storm_Peak(void);				// Render-only: the same without the gusts (the spell's swell); particle counts follow it.
@@ -152,6 +157,8 @@ class IonStormClass
 		static bool Ion_Tint_In_Drawers(void);					// Render-only: storm tint is baked into the drawers (CPU path), not a GPU grade.
 		static void Render_Daylight_Look(DaylightLookType & look);	// Render-only: this frame's hour and weather look.
 		static bool Clock_Phase(int & phase, bool & running);	// Read-only (HUD clock): the day phase 0..65535; false when the map has no time of day.
+		static bool Moon_Phase(int & phase);					// Read-only (HUD clock): tonight's moon phase (lunar.h); false without a running day and night cycle.
+		static bool Weather_Readout(WeatherWord::Readout & out, bool forecast = true);	// Read-only (HUD clock): the weather word now and, with forecast, the next known change; false without a scenario.
 		static float Render_Interference(void);					// Render-only: interference burst 0..1 (the picture), lighter in a regular storm.
 		static float Render_Ion_Storm(void);					// Render-only: ion storm look 0..1 times the Developer page's ion storm slider (0..2).
 		static bool Render_Ion_Calm(void);						// Render-only: Reduce flashes asks for no flicker, arcs or flash-lit cloud.

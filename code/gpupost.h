@@ -36,6 +36,7 @@ struct GpuHazeParams {
 	int OriginX;
 	int OriginY;
 	int Peak;
+	float Seconds;		// Game seconds (RenderInterp::Game_Seconds), for the glow's slow breathing.
 };
 
 struct GpuPostRect {
@@ -207,6 +208,9 @@ void GpuPost_Fx_Line(int list, int blend, float x0, float y0, float x1, float y1
 // brightest at the apex and gone toward the base, with haze drifting on clock (seconds). za, zl, zr are
 // the depths of the corners, interpolated across it. a is the opacity at the apex.
 void GpuPost_Fx_Cone(int list, int blend, float ax, float ay, float lx, float ly, float rx, float ry, float r, float g, float b, float a, float clock, float za, float zl, float zr);
+// A soft cone (kind 7): a vehicle's headlight glow on the ground. As GpuPost_Fx_Cone, but lamp is where the lamp sits
+// along it (0 apex .. 1 end): the light rises there, fades out to the sides with no edge and is gone by the end.
+void GpuPost_Fx_Soft_Cone(int list, int blend, float ax, float ay, float lx, float ly, float rx, float ry, float r, float g, float b, float a, float lamp, float za, float zl, float zr);
 // One whole pixel (x, y) in view pixels, flat colour. In the LIGHT list a depth is tested in the
 // shader against the world depth target (the other lists use the hardware test).
 void GpuPost_Fx_Pixel(int list, int blend, int x, int y, float r, float g, float b, float a, float z = GPU_FX_NO_DEPTH);
@@ -363,12 +367,17 @@ struct GpuAtmosphere
 	float IonDrift[3] = {0.35f, 0.5f, 1.0f};	// Curtain heading (rad), the sky's warmth, activity (ionaurora.h Drift).
 };
 void GpuPost_Fx_Scene_Atmosphere(GpuAtmosphere const & atmosphere);
+// The Mutated environment's moving light for this frame, in the layout of fs_worldfx_scene.sc u_fxMutant (mutatedlook.h).
+// Call after GpuPost_Fx_Scene_Atmosphere; a first value of 0 draws nothing.
+constexpr int GPU_MUTANT_VEC4 = 12;
+void GpuPost_Fx_Scene_Mutated(float const (&params)[GPU_MUTANT_VEC4 * 4]);
 // The playable map's box in frame pixels: the ion storm's aurora light ends there. Off: everywhere.
 void GpuPost_Fx_Scene_Map_Clip(bool on, int x0, int y0, int x1, int y1);
 
-// Only called by bgfx renderer translation units: the scene target view, the world target's top
-// left in frame pixels, the world depth texture, the world pieces.
-void GpuPost_Submit_Scene_Fx(uint16_t view_id, int origin_x, int origin_y, uint16_t depth_tex_idx, GpuPostRect const * pieces, int piece_count);
+// Only called by bgfx renderer translation units: the quarter-res mutant field prepass view,
+// the scene target view, the world target's top left in frame pixels, the world depth texture,
+// the world pieces.
+void GpuPost_Submit_Scene_Fx(uint16_t mutant_view_id, uint16_t view_id, int origin_x, int origin_y, uint16_t depth_tex_idx, GpuPostRect const * pieces, int piece_count);
 
 /*
  * Interface protection on the normal display path (weather_audit.md section 9; the mask is built
@@ -379,17 +388,6 @@ void GpuPost_Submit_Scene_Fx(uint16_t view_id, int origin_x, int origin_y, uint1
  */
 bool GpuPost_Ui_Restore_Available(void);
 void GpuPost_Submit_Ui_Restore(uint16_t view_id, uint16_t frame_tex_idx, uint16_t mask_tex_idx, int frame_w, int frame_h, GpuPostRect const * rects, int rect_count, GpuPostRect const * pieces, int piece_count);
-
-/*
- * The map edge mask (fs_mapmask.sc): the rectangles (frame pixels, cut by the pieces) painted black, except where the
- * world target's alpha marks an object lit per object. The world target is shown 1:1 at (world_x, world_y).
- * With `inside` (the part of the edge box in view) and `edge` (the whole edge box, frame pixels) the world also fades
- * to black over the last MAP_EDGE_FADE_X by MAP_EDGE_FADE_Y pixels inside each side of the edge box.
- */
-int const MAP_EDGE_FADE_X = 48;
-int const MAP_EDGE_FADE_Y = 24;
-bool GpuPost_Map_Mask_Available(void);
-void GpuPost_Submit_Map_Mask(uint16_t view_id, uint16_t world_tex_idx, int world_x, int world_y, int world_w, int world_h, bool flip_v, GpuPostRect const * rects, int rect_count, GpuPostRect const * pieces, int piece_count, GpuPostRect const * inside = nullptr, GpuPostRect const * edge = nullptr);
 
 // Only called by bgfx renderer translation units.
 void GpuPost_Submit(

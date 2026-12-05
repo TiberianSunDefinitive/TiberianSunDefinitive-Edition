@@ -29,6 +29,7 @@
 #include "vector.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -151,12 +152,23 @@ std::vector<ShellMissionInfoType> Missions_Of(int campaign)
 }
 
 
+// A map's name as the campaign map knows it: no extension, in capitals ("NOD6A").
+std::string Bare_Map(std::string const & name)
+{
+	std::string bare = name.substr(0, name.find('.'));
+	for (char & ch : bare) ch = (char)toupper((unsigned char)ch);
+	return(bare);
+}
+
+
 /// <summary>
-/// Reads where every mission of a campaign stands for the active profile. A mission is
-/// reached, and so can be played, when it is no further on than the furthest point the
-/// campaign has got to: the mission after the last one won, a mission tried and lost, or the
-/// mission the campaign is to be resumed at. A campaign never played has reached its first
-/// mission. Everything beyond that point stays locked.
+/// Reads where every mission of a campaign stands for the active profile, by the campaign
+/// map's graph of which mission leads on to which. A mission can be played once a mission
+/// that leads to it is won (so the alternatives a mission offers open together), and so can
+/// the opening mission and the mission the campaign is to be resumed at. A mission tried and
+/// lost opens nothing by itself. The next missions are those the campaign stands at: the ones that the latest wins lead
+/// to (a win none of whose own follow-ups is won yet), or the mission to be resumed at. A mission
+/// that can be played but is behind that point has been passed by, and the rest stay locked.
 /// </summary>
 std::vector<MissionRowType> Rows_Of(int campaign)
 {
@@ -164,6 +176,13 @@ std::vector<MissionRowType> Rows_Of(int campaign)
 	INIClass record;
 	Profiles.Load_Campaign_Record(record);
 
+	int resume_campaign = -1;
+	int resume_number = 0;
+	std::string resume_name;
+	bool const resumed = Profiles.Get_Resume(resume_campaign, resume_number, resume_name) && resume_campaign == campaign;
+	std::string const resume_map = resumed ? Bare_Map(resume_name) : std::string();
+
+	bool graph = false;
 	int reached = 1;
 	for (ShellMissionInfoType const & info : Missions_Of(campaign)) {
 		MissionRowType row;
@@ -174,13 +193,59 @@ std::vector<MissionRowType> Rows_Of(int campaign)
 		} else if (row.Record.Attempted) {
 			reached = std::max(reached, info.Number);
 		}
+		if (!info.Before.empty()) graph = true;
 		rows.push_back(row);
 	}
 
-	int resume_campaign = -1;
-	int resume_number = 0;
-	std::string resume_name;
-	if (Profiles.Get_Resume(resume_campaign, resume_number, resume_name) && resume_campaign == campaign) {
+	if (graph) {
+		auto won = [&](std::string const & map) {
+			for (MissionRowType const & row : rows) {
+				if (row.Info.Map == map) return(row.Record.Completed);
+			}
+			return(false);
+		};
+
+		// A win at the campaign's front: nothing it leads to has been won since.
+		auto at_front = [&](std::string const & map) {
+			if (!won(map)) return(false);
+			for (MissionRowType const & row : rows) {
+				if (row.Record.Completed && std::find(row.Info.Before.begin(), row.Info.Before.end(), map) != row.Info.Before.end()) {
+					return(false);
+				}
+			}
+			return(true);
+		};
+
+		bool any_won = false;
+		for (MissionRowType const & row : rows) {
+			if (row.Record.Completed) any_won = true;
+		}
+
+		for (MissionRowType & row : rows) {
+			bool const opening = row.Info.Before.empty();
+			bool const resume = row.Info.Map == resume_map;
+			bool open = opening || resume;
+			bool next = resume || (opening && !any_won);
+			for (std::string const & before : row.Info.Before) {
+				if (won(before)) open = true;
+				if (at_front(before)) next = true;
+			}
+
+			if (row.Record.Completed) {
+				row.State = MISSION_COMPLETED;
+			} else if (open && next) {
+				row.State = MISSION_NEXT;
+			} else if (open) {
+				row.State = MISSION_PASSED;
+			} else {
+				row.State = MISSION_LOCKED;
+			}
+		}
+		return(rows);
+	}
+
+	// Without the campaign map's graph, the numbers the maps' names carry are the order.
+	if (resumed) {
 		reached = std::max(reached, resume_number);
 	}
 

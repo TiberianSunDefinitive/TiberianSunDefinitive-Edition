@@ -270,6 +270,30 @@ namespace UnitIndLogic
 
 
 	/// <summary>
+	/// The outer edge of a unit's or infantryman's health bar (outline included; right and bottom exclusive).
+	/// </summary>
+	struct BarRect
+	{
+		int Left, Top, Right, Bottom;
+	};
+
+
+	/// <summary>
+	/// A unit's bar from its draw point (the centre the select frame is drawn on) and its outer height in
+	/// pixels: the bar box along the top of the stock select frame, SELECT.SHP frame 3 for a vehicle (36 by 4
+	/// at -19,-28) and frame 2 for an infantryman (18 by 4 at -8,-27), so its ends and top are the brackets'.
+	/// A bar taller than the 4-pixel box keeps its top there and grows down over the bracket arms.
+	/// </summary>
+	inline BarRect Unit_Bar_Rect(int x, int y, bool infantry, int height)
+	{
+		int const left = infantry ? -8 : -19;
+		int const width = infantry ? 18 : 36;
+		int const top = infantry ? -27 : -28;
+		return BarRect{ x + left, y + top, x + left + width, y + top + std::max(4, height) };
+	}
+
+
+	/// <summary>
 	/// Whether a factory's queue number is drawn over it: only while the local player has the building
 	/// selected, and never on a structure factory (a construction yard has the house's one structure queue) or
 	/// a helipad (one aircraft queue). Presentation only; the numbering itself is unchanged.

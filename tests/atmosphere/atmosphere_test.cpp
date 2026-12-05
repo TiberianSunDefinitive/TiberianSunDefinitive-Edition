@@ -94,8 +94,8 @@ void Test_Tables(void)
 			sane = sane && w > 0.0f;
 		}
 		std::printf("  %s: %d events, slot %.0f s\n", p.Name, events, p.SlotSeconds);
-		Check(sane && events >= 4, "every profile has four or more events with sane ranges");
-		Check(p.Dust[0].What != KIND_NONE && p.Dust[0].Level > 0.0f && p.Dust[0].Level <= 0.5f, "the default dusting is present and light");
+		Check(sane && events >= 3, "every profile has three or more events with sane ranges");
+		Check(p.Dust[0].What == KIND_NONE || (p.Dust[0].Level > 0.0f && p.Dust[0].Level <= 0.5f), "a default dusting is light");
 	}
 }
 
@@ -106,7 +106,7 @@ void Test_Distinct(void)
 		for (int b = a + 1; b < ENV_COUNT; b++) {
 			Profile const & pa = Get_Profile(static_cast<Env>(a));
 			Profile const & pb = Get_Profile(static_cast<Env>(b));
-			bool same_dust = pa.Dust[0].What == pb.Dust[0].What && pa.Dust[1].What == pb.Dust[1].What;
+			bool same_dust = pa.Dust[0].What != KIND_NONE && pa.Dust[0].What == pb.Dust[0].What && pa.Dust[1].What == pb.Dust[1].What;
 			int shared = 0;
 			int count_a = 0;
 			for (int i = 0; i < ATMO_MAX_EVENTS; i++) {
@@ -172,9 +172,9 @@ void Test_Modes(void)
 		Check(l.MaxLevel <= 0.55f + 1.0e-4f, "Light events stay mild");
 		Check(l.EventShare < 0.35f, "Light is mostly the plain dusting");
 	}
-	State const light = Evaluate(ENV_TEMPERATE, MODE_LIGHT, 100, 7u, clock, Override());
+	State const light = Evaluate(ENV_TUNDRA, MODE_LIGHT, 100, 7u, clock, Override());
 	Check(light.DustLevel[0] > 0.1f && light.DustLevel[0] <= 0.4f, "the default dusting is thin");
-	State const heavy = Evaluate(ENV_TEMPERATE, MODE_HEAVY, 100, 7u, clock, Override());
+	State const heavy = Evaluate(ENV_TUNDRA, MODE_HEAVY, 100, 7u, clock, Override());
 	Check(heavy.DustLevel[0] > light.DustLevel[0], "Heavy thickens the dusting");
 }
 
@@ -239,9 +239,21 @@ void Test_Character(void)
 	bool five = true;
 	for (int e = 0; e < ENV_COUNT; e++) {
 		Profile const & pe = Get_Profile(static_cast<Env>(e));
-		five = five && pe.Name != nullptr && pe.Dust[0].What != KIND_NONE && pe.SlotSeconds > 0.0f && Survey(static_cast<Env>(e), MODE_VARIED, 5u).EventShare > 0.0f;
+		five = five && pe.Name != nullptr && pe.SlotSeconds > 0.0f && Survey(static_cast<Env>(e), MODE_VARIED, 5u).EventShare > 0.0f;
 	}
-	Check(ENV_COUNT == 5 && five, "five environments each have a name, a default dusting, a schedule and events");
+	Check(ENV_COUNT == 5 && five, "five environments each have a name, a schedule and events");
+	Profile const & temp = Get_Profile(ENV_TEMPERATE);
+	bool pollen = temp.Dust[0].What != KIND_NONE || temp.Dust[1].What != KIND_NONE;
+	for (int i = 0; i < ATMO_MAX_EVENTS; i++) pollen = pollen || temp.Events[i].What == KIND_POLLEN;
+	Check(!pollen, "the temperate air has no drifting pollen or other standing motes");
+	bool motes = false;
+	for (Env const env : {ENV_TAIGA, ENV_DESERT}) {
+		Profile const & pr = Get_Profile(env);
+		for (int d = 0; d < 2; d++) motes = motes || Info(pr.Dust[d].What).Draw == STYLE_MOTE;
+		for (int i = 0; i < ATMO_MAX_EVENTS; i++) motes = motes || Info(pr.Events[i].What).Draw == STYLE_MOTE;
+	}
+	Check(!motes, "the taiga and the desert have no drifting round motes");
+	Check(Info(mut.Dust[0].What).Draw == STYLE_MOTE, "mutated land keeps its spores");
 	Census taiga = Survey(ENV_TAIGA, MODE_VARIED, 5u);
 	Check(taiga.Seen[KIND_VALLEY_MIST] > 0.0f && taiga.Seen[KIND_SLEET] > 0.0f && taiga.Seen[KIND_WHITEOUT] == 0.0f, "the taiga has valley mist and sleet but no whiteout");
 	Check(Get_Profile(ENV_DESERT).SlotSeconds < Get_Profile(ENV_TUNDRA).SlotSeconds, "the desert changes more often than the tundra");
@@ -331,7 +343,7 @@ void Test_Round2(void)
 	Clock const day = Day_Clock();
 	State const mut_noon = Evaluate(ENV_MUTATED, MODE_LIGHT, 100, 7u, day, Override());
 	State const tun_noon = Evaluate(ENV_TUNDRA, MODE_LIGHT, 100, 7u, day, Override());
-	Check(mut_noon.GradeMix > 0.9f && mut_noon.GradeSun[1] > mut_noon.GradeSun[0] && mut_noon.Desat > 0.0f && mut_noon.HazeFog > 0.1f, "mutated land is always graded sickly green, desaturated and hazy");
+	Check(mut_noon.GradeMix > 0.9f && mut_noon.GradeSun[0] > mut_noon.GradeSun[2] + 0.3f && mut_noon.GradeSky[2] > mut_noon.GradeSky[1] + 0.3f && mut_noon.Desat > 0.0f && mut_noon.HazeFog > 0.1f, "mutated land is graded amber in the light and violet in the shade, a little desaturated and hazy");
 	Check(tun_noon.GradeSun[0] > tun_noon.GradeSun[2] && tun_noon.Desat == 0.0f, "the tundra's light leans warm, not grey");
 	bool desert_night_warm = true;
 	for (int f = 0; f < 40500; f += 337) {
@@ -360,7 +372,7 @@ void Test_Round3(void)
 	Check(Info(KIND_DIAMOND_DUST).Draw == STYLE_GLINT && Info(KIND_DIAMOND_DUST).Count >= 1000.0f, "diamond dust is many small glints, enough to read on night snow");
 	Check(Info(KIND_RAIN).Look.Splash > 0.0f && Info(KIND_RAIN).Size < 1.0f, "rain falls as plain thin streaks and splashes where it lands");
 	Check(Info(KIND_CRYSTAL_DUST).Draw == STYLE_SHARD && Info(KIND_SPORE_BLOOM).Look.Cluster > 0.0f, "crystal dust is angular shards and spore blooms gather in clouds");
-	Check(Get_Profile(ENV_MUTATED).Dim > 0.0f && Get_Profile(ENV_MUTATED).Desat >= 0.2f, "the mutated lands are darker and drained of colour at all hours");
+	Check(Get_Profile(ENV_MUTATED).Dim > 0.0f && Get_Profile(ENV_MUTATED).Desat >= 0.1f, "the mutated lands are darker and less saturated at all hours");
 }
 
 void Test_Execution(void)
@@ -407,7 +419,8 @@ void Test_Execution(void)
 		Profile const & pr = Get_Profile(static_cast<Env>(e));
 		float count = 0.0f;
 		for (int d = 0; d < 2; d++) count += Info(pr.Dust[d].What).Count * pr.Dust[d].Level * area;
-		Check(count > 40.0f && count < 400.0f, "the default dusting is a few hundred particles at most at 1080p");
+		if (count == 0.0f) continue;
+		Check(count > 20.0f && count < 400.0f, "the default dusting is a few hundred particles at most at 1080p");
 	}
 }
 
@@ -445,7 +458,7 @@ void Test_Budget(void)
 				for (int i = 0; i < 3; i++) {
 					quads += static_cast<int>(static_cast<float>(wanted[i]) * keep) * Quads_Per_Particle(kinds[i]);
 				}
-				within = within && quads <= ATMO_QUAD_BUDGET && ATMO_QUAD_LIMIT * 4 * static_cast<int>(sizeof(float) * 12) < (16 << 20);
+				within = within && quads <= ATMO_QUAD_BUDGET && ATMO_QUAD_LIMIT * 4 * static_cast<int>(sizeof(float) * 12) < (64 << 20);
 				worst_quads[v] = std::max(worst_quads[v], quads);
 				lowest_keep[v] = std::min(lowest_keep[v], keep);
 				if (v < 2 && keep < 1.0f) {
@@ -465,9 +478,9 @@ void Test_Budget(void)
 	int const small[3] = {500, 0, 4000};
 	Check(Budget_Keep(fit, small) == 1.0f, "a field within the budget is kept whole");
 	Kind const dense[3] = {KIND_FLURRY, KIND_DIAMOND_DUST, KIND_WHITEOUT};
-	int const big[3] = {1000, 1500, 16000};
+	int const big[3] = {4000, 6000, 64000};
 	float const keep = Budget_Keep(dense, big);
-	Check(keep < 1.0f && keep > 0.0f && static_cast<int>(1000 * keep) * 2 + static_cast<int>(1500 * keep) * 4 + static_cast<int>(16000 * keep) * 2 <= ATMO_QUAD_BUDGET, "a field beyond the budget is thinned to fit it, every layer by the same share");
+	Check(keep < 1.0f && keep > 0.0f && static_cast<int>(4000 * keep) * 2 + static_cast<int>(6000 * keep) * 4 + static_cast<int>(64000 * keep) * 2 <= ATMO_QUAD_BUDGET, "a field beyond the budget is thinned to fit it, every layer by the same share");
 
 	// The pool holds the thinned field, and one batch of quads stays inside the 16-bit indices.
 	Check(4 * TransientBuf::MAX_QUADS_PER_BATCH <= 65535 && ATMO_QUAD_LIMIT >= ATMO_QUAD_BUDGET, "a batch of quads indexes within 16 bits");
@@ -479,6 +492,33 @@ void Test_Budget(void)
 	Check(wrapped > 4u, "bgfx answers a request past the used buffer end with a wrapped, far larger count");
 	Check(TransientBuf::Sane_Avail(wrapped, 4u) == 0u && TransientBuf::Sane_Avail(3u, 4u) == 3u && TransientBuf::Sane_Avail(4u, 4u) == 4u, "a wrapped answer is refused and a real one is kept");
 	Check(TransientBuf::Bgfx_Avail(0u, 6u, 20u, buffer) == 6u && TransientBuf::Bgfx_Avail(buffer - 48u, 4u, 48u, buffer) == 1u, "an answer within the buffer is exact");
+}
+
+// Mist and gas banks: world-sized under the camera zoom, never cut off at the view's edge, eased at the shroud.
+void Test_Banks(void)
+{
+	auto near = [](float a, float b) { return std::fabs(a - b) < 0.0001f; };
+	Check(near(Zoomed_View_Area(3400, 2064, 3400, 2064), View_Area(3400, 2064)), "an unzoomed view counts as before");
+	Check(near(Zoomed_View_Area(1700, 1032, 3400, 2064), View_Area(3400, 2064) * 0.25f), "at zoom 2 the view holds a quarter of the particles, as it shows a quarter of the world");
+	Check(near(Zoomed_View_Area(850, 516, 3400, 2064), View_Area(3400, 2064) / 16.0f) && Zoomed_View_Area(850, 516, 3400, 2064) < 0.15f, "at zoom 4 the density per world pixel holds below the 0.15 floor");
+	Check(near(Zoomed_View_Area(1280, 720, 1280, 720), 0.15f), "a small unzoomed window keeps its floor");
+	Check(near(Zoomed_View_Area(1700, 1032, 0, 0), View_Area(1700, 1032)), "an unknown screen counts the drawn view");
+
+	Check(near(Wisp_Reach(0.0f), 1.0f) && near(Wisp_Reach(BANK_IRREGULARITY), 1.0f / 0.65f) && near(Wisp_Reach(5.0f), Wisp_Reach(0.6f)), "a wisp reaches 1 / (1 - 0.7 irregularity) radii");
+	float const widest = Info(KIND_VALLEY_MIST).Size * 1.5f * Wisp_Reach(BANK_IRREGULARITY) + 1.5f;
+	Check(Cull_Pad(widest) > widest && Cull_Pad(10.0f) == 240.0f, "a bank is dropped only past its widest reach; a small particle keeps the old 240 pixel pad");
+
+	float shown = 0.0f;
+	shown = Ease_Shown(shown, true, 0.0f);
+	Check(shown == 0.0f, "paused (dt 0) a bank does not fade in");
+	shown = Ease_Shown(shown, true, BANK_SHOW_SECONDS * 0.5f);
+	Check(near(shown, 0.5f), "a bank fades in at a constant rate");
+	shown = Ease_Shown(shown, true, BANK_SHOW_SECONDS);
+	Check(shown == 1.0f, "and holds at full");
+	shown = Ease_Shown(shown, false, BANK_SHOW_SECONDS * 0.25f);
+	Check(near(shown, 0.75f), "over shroud it fades out the same way");
+	shown = Ease_Shown(shown, false, 10.0f);
+	Check(shown == 0.0f, "and is gone, never below zero");
 }
 
 }	// namespace
@@ -497,6 +537,7 @@ int main()
 	Test_Round3();
 	Test_Execution();
 	Test_Budget();
+	Test_Banks();
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
 	return Failures == 0 ? 0 : 1;
 }

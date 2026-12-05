@@ -121,6 +121,10 @@ void Hud_Log_Message(char const * text, int color);
 /// Does for the Nth superweapon card (from one) what a click on it does; the Superweapon1 to 4 commands call this.
 void Hud_Super_Activate(int number);
 
+/// Copies the badge a build card of this type would show (linked: the factory the card follows, or NULL) and returns
+/// true when the card is locked. The bench hooks read it; it draws nothing.
+bool Hud_Card_Badge(int rtti, int id, class FactoryClass * linked, char * badge, int size);
+
 /// Opens or closes the message log panel; the ChatLog command calls this.
 void Hud_Log_Toggle(void);
 

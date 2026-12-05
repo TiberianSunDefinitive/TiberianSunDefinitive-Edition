@@ -12,7 +12,10 @@
 #include "renderinterp.h"
 
 #include "bgfxbackend.h"
+#include "turretsink.h"
 #include "display.h"
+#include "framesmooth.h"
+#include "gameclock.h"
 #include "globals.h"
 #include "idleanim.h"
 #include "layer.h"
@@ -39,19 +42,30 @@ namespace RenderInterp
 
 namespace
 {
+	struct InterpState
+	{
+		Coord At;
+		unsigned short Body = 0;
+		unsigned short Turret = 0;
+	};
+
+	int const HISTORY = FrameSmooth::PRESENT_HISTORY;
+
+	/*
+	 * The object's state after each of the last HISTORY ticks, slot = capture number mod HISTORY. A snap fills
+	 * every slot with the new state, so a picture drawn earlier than the snap shows the object where it is now.
+	 */
 	struct InterpEntry
 	{
 		// Compared against to catch a recycled ID; never dereferenced.
 		ObjectClass const * Object = nullptr;
-		Coord Older;
-		Coord Prev;
-		Coord Curr;
-		bool HasOlder = false;
-		unsigned short PrevBody = 0;
-		unsigned short CurrBody = 0;
-		unsigned short PrevTurret = 0;
-		unsigned short CurrTurret = 0;
+		InterpState Ring[FrameSmooth::PRESENT_HISTORY];
+		unsigned int SnapCapture = 0;	// Capture number of the last snap: slots before it hold no real motion.
 		unsigned int SeenCapture = 0;
+
+		static size_t Slot(long long capture) { return(static_cast<size_t>(((capture % HISTORY) + HISTORY) % HISTORY)); }
+		InterpState const & At(long long capture) const { return(Ring[Slot(capture)]); }
+		InterpState & At(long long capture) { return(Ring[Slot(capture)]); }
 	};
 
 	std::unordered_map<int, InterpEntry> _Entries;
@@ -65,6 +79,11 @@ namespace
 	LONGLONG _LastCaptureAt = 0;
 	LONGLONG _WallLast = 0;
 	double _WallSeconds = 0.0;
+	double _GameTicks = 0.0;	// GameClock: the tick the last frame showed, never running backwards.
+
+	// Presentation clock: once per drawn frame, how many ticks behind the latest one the picture is drawn.
+	FrameSmooth::PresentClock _Clock;
+	double _Behind = 0.0;
 
 
 	LONGLONG Now(void)
@@ -131,6 +150,7 @@ void RenderInterp::Capture(int frame, double tick_ms)
 	bool snap_all = !_HasCapture || frame != _LastFrame + 1;
 	_LastFrame = frame;
 	_CaptureCount++;
+	FrameSmooth::Present_Capture(_Clock, static_cast<long long>(_CaptureCount), static_cast<double>(_CaptureTime) / Counts_Per_Ms(), tick_ms, snap_all);
 
 	for (int layer = LAYER_FIRST; layer < LAYER_COUNT; layer++) {
 		for (int i = 0; i < DisplayClass::Layer[layer].Count(); i++) {
@@ -152,20 +172,27 @@ void RenderInterp::Capture(int frame, double tick_ms)
 			bool fresh = (found == _Entries.end());
 			InterpEntry & entry = fresh ? _Entries[object->ID] : found->second;
 
-			bool snap = snap_all || fresh || entry.Object != object || entry.SeenCapture != _CaptureCount - 1
-				|| std::abs(coord.X - entry.Curr.X) > CELL_LEPTON_W
-				|| std::abs(coord.Y - entry.Curr.Y) > CELL_LEPTON_H
-				|| std::abs(coord.Z - entry.Curr.Z) > CELL_LEPTON_W;
+			bool snap = snap_all || fresh || entry.Object != object || entry.SeenCapture != _CaptureCount - 1;
+			if (!snap) {
+				Coord const & last = entry.At(_CaptureCount - 1).At;
+				snap = std::abs(coord.X - last.X) > CELL_LEPTON_W
+					|| std::abs(coord.Y - last.Y) > CELL_LEPTON_H
+					|| std::abs(coord.Z - last.Z) > CELL_LEPTON_W;
+			}
 
+			InterpState state;
+			state.At = coord;
+			state.Body = body;
+			state.Turret = turret;
 			entry.Object = object;
-			entry.HasOlder = !snap;
-			entry.Older = entry.Prev;
-			entry.Prev = snap ? coord : entry.Curr;
-			entry.PrevBody = snap ? body : entry.CurrBody;
-			entry.PrevTurret = snap ? turret : entry.CurrTurret;
-			entry.Curr = coord;
-			entry.CurrBody = body;
-			entry.CurrTurret = turret;
+			if (snap) {
+				for (InterpState & slot : entry.Ring) {
+					slot = state;
+				}
+				entry.SnapCapture = _CaptureCount;
+			} else {
+				entry.At(_CaptureCount) = state;
+			}
 			entry.SeenCapture = _CaptureCount;
 		}
 	}
@@ -182,20 +209,31 @@ void RenderInterp::Capture(int frame, double tick_ms)
 }
 
 
-float RenderInterp::Alpha(void)
+void RenderInterp::Begin_Frame(void)
+{
+	_Behind = FrameSmooth::Present_Frame(_Clock, static_cast<double>(Now()) / Counts_Per_Ms());
+	GameClock::Advance(_GameTicks, _Clock.Valid, _Clock.Pos, static_cast<long long>(_CaptureCount));
+}
+
+
+double RenderInterp::Behind(void)
 {
 	if (!_HasCapture || _TickMs <= 0.0) {
-		return(1.0f);
+		return(0.0);
 	}
 	if (Backend_Get_Visual_Mode() == VISUAL_MODE_CLASSIC_1999 || Spawner_Frame_Checksum()) {
-		return(1.0f);
+		return(0.0);
 	}
 	if (SpecialDialog != SDLG_NONE) {
-		return(1.0f);
+		return(0.0);
 	}
+	return(std::clamp(_Behind, 0.0, FrameSmooth::PRESENT_MAX_BEHIND));
+}
 
-	double elapsed = static_cast<double>(Now() - _CaptureTime) / Counts_Per_Ms();
-	return(static_cast<float>(std::clamp(elapsed / _TickMs, 0.0, 1.0)));
+
+float RenderInterp::Alpha(void)
+{
+	return(static_cast<float>(std::clamp(1.0 - Behind(), 0.0, 1.0)));
 }
 
 
@@ -219,6 +257,15 @@ double RenderInterp::Wall_Seconds(void)
 }
 
 
+double RenderInterp::Game_Seconds(void)
+{
+	if (Spawner_Frame_Checksum()) {
+		return(static_cast<double>(Spawner_Render_Clock_Ms()) * 0.001);
+	}
+	return(GameClock::Seconds(_GameTicks));
+}
+
+
 bool RenderInterp::Lerp(ObjectClass const * object, Coord & coord, unsigned short * body, unsigned short * turret)
 {
 	if (object == nullptr) {
@@ -230,33 +277,49 @@ bool RenderInterp::Lerp(ObjectClass const * object, Coord & coord, unsigned shor
 		return(false);
 	}
 
+	/*
+	 * The picture lies Behind() ticks before the latest capture: between capture hi - 1 and hi, alpha of the
+	 * way. While frames come faster than ticks this is the last two captures, as it always was.
+	 */
 	InterpEntry const & entry = found->second;
-	float alpha = Alpha();
+	double const behind = Behind();
+	long long const back = static_cast<long long>(std::floor(behind));
+	long long const hi = static_cast<long long>(_CaptureCount) - back;
+	long long const lo = hi - 1;
+	float const alpha = static_cast<float>(1.0 - (behind - static_cast<double>(back)));
+	bool const has_lo = lo >= static_cast<long long>(entry.SnapCapture);
+	InterpState const & curr_state = entry.At(hi);
+	InterpState const & prev_state = has_lo ? entry.At(lo) : curr_state;
+	bool const has_older = lo - 1 >= static_cast<long long>(entry.SnapCapture);
+	InterpState const & older_state = has_older ? entry.At(lo - 1) : prev_state;
+	Coord const & prev = prev_state.At;
+	Coord const & curr = curr_state.At;
 
 	coord = Coord(
-		Lerp_Int(entry.Prev.X, entry.Curr.X, alpha),
-		Lerp_Int(entry.Prev.Y, entry.Curr.Y, alpha),
-		Lerp_Int(entry.Prev.Z, entry.Curr.Z, alpha));
+		Lerp_Int(prev.X, curr.X, alpha),
+		Lerp_Int(prev.Y, curr.Y, alpha),
+		Lerp_Int(prev.Z, curr.Z, alpha));
 
-	unsigned short body_angle = Lerp_Angle(entry.PrevBody, entry.CurrBody, alpha);
+	unsigned short body_angle = Lerp_Angle(prev_state.Body, curr_state.Body, alpha);
 
 	/*
 	 * Smooth turning: a moving vehicle follows a spline through its tick positions and heads along its
 	 * tangent. The drawn point stays in a cell the vehicle occupies at one of the two ticks.
 	 */
 	if (Options.SmoothTurning && object->RTTI == RTTI_UNIT && Backend_Get_Visual_Mode() != VISUAL_MODE_CLASSIC_1999
-		&& !Spawner_Frame_Checksum() && (entry.Prev.X != entry.Curr.X || entry.Prev.Y != entry.Curr.Y)) {
+		&& !Spawner_Frame_Checksum() && (prev.X != curr.X || prev.Y != curr.Y)) {
+		Coord const & older = older_state.At;
 		TurnSmooth::PathSample const sample = TurnSmooth::Sample_Path(
-			TurnSmooth::Vec{double(entry.Older.X), double(entry.Older.Y)}, entry.HasOlder,
-			TurnSmooth::Vec{double(entry.Prev.X), double(entry.Prev.Y)}, TurnSmooth::Vec{double(entry.Curr.X), double(entry.Curr.Y)}, alpha);
+			TurnSmooth::Vec{double(older.X), double(older.Y)}, has_older,
+			TurnSmooth::Vec{double(prev.X), double(prev.Y)}, TurnSmooth::Vec{double(curr.X), double(curr.Y)}, alpha);
 		Coord drawn = coord;
 		drawn.X = static_cast<int>(std::lround(sample.Point.X));
 		drawn.Y = static_cast<int>(std::lround(sample.Point.Y));
 		Cell const cell = drawn.As_Cell();
-		if (cell == entry.Prev.As_Cell() || cell == entry.Curr.As_Cell()) {
+		if (cell == prev.As_Cell() || cell == curr.As_Cell()) {
 			coord = drawn;
 		}
-		double const step = std::hypot(double(entry.Curr.X - entry.Prev.X), double(entry.Curr.Y - entry.Prev.Y));
+		double const step = std::hypot(double(curr.X - prev.X), double(curr.Y - prev.Y));
 		body_angle = TurnSmooth::Tangent_Heading(body_angle, sample.Tangent, step);
 	}
 
@@ -264,7 +327,7 @@ bool RenderInterp::Lerp(ObjectClass const * object, Coord & coord, unsigned shor
 		*body = body_angle;
 	}
 	if (turret != nullptr) {
-		*turret = Lerp_Angle(entry.PrevTurret, entry.CurrTurret, alpha);
+		*turret = Lerp_Angle(prev_state.Turret, curr_state.Turret, alpha);
 	}
 	return(true);
 }
@@ -291,6 +354,9 @@ void RenderInterp::Clear(void)
 	_HasCapture = false;
 	_LastFrame = -1;
 	_TickStart = 0;
+	_Clock = FrameSmooth::PresentClock();
+	_Behind = 0.0;
 	DrawOffset = Point2D(0, 0);
 	IdleAnim::Clear();	// Vehicle idle state is the same kind of per-object presentation memory.
+	TurretSink::Clear();
 }

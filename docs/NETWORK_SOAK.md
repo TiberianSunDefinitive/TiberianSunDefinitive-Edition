@@ -34,7 +34,8 @@ Options that shape a run:
 
 | Option | Effect |
 |---|---|
-| `-Instances 2\|3\|4` | Human seats; `-AIPlayers` computer seats are added. |
+| `-Instances N` | Human seats, 2 to 16; `-AIPlayers` computer seats are added, up to sixteen seats in all. |
+| `-WindowWidth`, `-WindowHeight`, `-SettingsExtra` | Each copy's window size (default 960 by 540; smaller lets more copies run), and extra `SPAWN.INI` `[Settings]` lines, comma separated. |
 | `-Frames N` | Each copy exits by itself after N frames. |
 | `-InjectEvery N` | Each copy gives one order (move, scatter or stop of one of its own units) about every N frames, through the ordinary event queue, so real command traffic is carried. Written as `[Soak] InjectEvery=` in `SPAWN.INI`; the generator is private to the injector and never draws from the scenario generator. |
 | `-UnitCount N`, `-FriendlyFire no`, `-Allies 'A-B;C-D'`, `-InjectFriendlyFire` | Friendly fire runs. `-UnitCount` gives every house starting units (default 0). `-FriendlyFire no` writes `FriendlyFire=no` into every `SPAWN.INI`. `-Allies` allies the seat pairs (seat numbers from 0: the humans, then the computers) through `[MultiN_Alliances]`. `-InjectFriendlyFire` makes about half the injected orders an attack on a unit of the player's own house or an ally, so with the option off the copies meet damage from allies. Every copy logs `FriendlyFire: hit N turned away` lines; the lines must be the same on every copy and the copies must stay in step. |

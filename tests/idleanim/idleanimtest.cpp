@@ -51,7 +51,7 @@ bool Near_Rest(IdleAnim::Pose const & p)
 	float const walk = p.Walk ? std::fabs(p.WalkPhase - std::round(p.WalkPhase)) : 0.0f;
 	return(std::fabs(Wrap_Angle(p.BodyYaw)) < 0.02f && std::fabs(Wrap_Angle(p.TurretYaw)) < 0.02f
 		&& std::fabs(p.Pitch) < 0.02f && std::fabs(p.Roll) < 0.02f
-		&& std::fabs(p.Forward) < 1.0f && std::fabs(p.Side) < 1.0f && std::fabs(p.Lift) < 0.2f && walk < 0.02f);
+		&& std::fabs(p.Forward) < 1.0f && std::fabs(p.Side) < 1.0f && std::fabs(p.Lift) < 0.2f && std::fabs(p.GunPitch) < 0.02f && walk < 0.02f);
 }
 
 }	// namespace
@@ -133,7 +133,7 @@ int main(void)
 			for (float t = 0.0f; t <= info.Duration; t += 0.01f) {
 				Pose const p = Evaluate(anim, t, seed);
 				bool ok = std::fabs(p.Forward) <= MAX_SLIDE && std::fabs(p.Side) <= MAX_SLIDE && std::fabs(p.Lift) <= MAX_LIFT
-					&& std::fabs(p.Pitch) <= MAX_TILT && std::fabs(p.Roll) <= MAX_TILT;
+					&& std::fabs(p.Pitch) <= MAX_TILT && std::fabs(p.Roll) <= MAX_TILT && std::fabs(p.GunPitch) <= MAX_GUN;
 				if (!info.Character) {
 					ok = ok && std::fabs(p.BodyYaw) <= Deg(45.5f) && std::fabs(p.TurretYaw) <= Deg(45.5f) && std::fabs(p.Lift) <= 1.0f;
 				}
@@ -174,6 +174,20 @@ int main(void)
 	turret.Walk = true;
 	Pose const masked = Mask(turret, CAN_TURRET);
 	Check(masked.TurretYaw == 1.0f && masked.Pitch == 0.0f && masked.Lift == 0.0f && !masked.Walk, "a drawing that cannot show a part drops it");
+	Pose gun;
+	gun.GunPitch = 0.1f;
+	Check(Mask(gun, CAN_TURRET).GunPitch == 0.0f && Mask(gun, CAN_TURRET | CAN_GUN).GunPitch == 0.1f, "a gun lift needs a voxel turret");
+	Check(Can_Play(IDLE_SWEEP, CAN_TURRET) && !Can_Play(IDLE_LIFT, CAN_TURRET) && Can_Play(IDLE_LIFT, CAN_GUN), "sweep needs a turret, lift a gun");
+	bool sweep_left = false;
+	bool sweep_right = false;
+	for (float t = 0.0f; t <= Info(IDLE_SWEEP).Duration; t += 0.05f) {
+		float const yaw = Evaluate(IDLE_SWEEP, t, 7).TurretYaw;
+		sweep_left = sweep_left || yaw > Deg(20.0f);
+		sweep_right = sweep_right || yaw < -Deg(20.0f);
+	}
+	Check(sweep_left && sweep_right, "a sweep looks out to both sides");
+	Check(Evaluate(IDLE_LIFT, 1.6f, 3).GunPitch > Deg(5.0f) && Evaluate(IDLE_LIFT, 1.6f, 3).TurretYaw == 0.0f, "a lift raises the gun and turns nothing");
+	Check(Cancelled(Evaluate(IDLE_LIFT, 1.6f, 3), 0.0).GunPitch > 0.0f && Is_Rest(Cancelled(Evaluate(IDLE_LIFT, 1.6f, 3), CANCEL_SECONDS)), "a cancelled lift eases back");
 	Check(Can_Play(IDLE_JOG, CAN_WALK) && !Can_Play(IDLE_JOG, CAN_ROTATE) && Can_Play(IDLE_SWAY, 0), "an animation plays only where its parts can be drawn");
 
 	DrawPose walk;

@@ -9,6 +9,10 @@
 
 #pragma once
 
+#include <algorithm>
+#include <utility>
+#include <vector>
+
 /*
  * The arithmetic of the Horde Defence mode (horde.cpp), free of engine types so that
  * tests/hordewave runs it alone: how many soldiers a level brings, how they split between
@@ -17,14 +21,51 @@
  */
 namespace HordeWave
 {
-	// The count formula: round(D x (Base + PerLevel x L + SquarePerMille x L^2 / 1000) x (1 + PlayerScale% x (P - 1))).
+	/*
+	 * The count formula: round(D x Base x (1 + GrowthPerMille / 1000)^(L - 1) x (1 + PlayerScale% x (P - 1))),
+	 * compounded one level at a time. GrowthPerMille 0 keeps the older polynomial
+	 * round(D x (Base + PerLevel x L + SquarePerMille x L^2 / 1000) x (1 + PlayerScale% x (P - 1))).
+	 */
 	struct CountRulesType
 	{
-		int Base = 8;
-		int PerLevel = 3;
-		int SquarePerMille = 20;	// L^2 / 50
+		int Base = 16;
+		int GrowthPerMille = 120;	// +12% a level.
+		int PerLevel = 5;			// Polynomial only.
+		int SquarePerMille = 100;	// Polynomial only: L^2 / 10.
 		int PlayerScalePct = 65;	// Each player past the first adds this much.
 	};
+
+	// The most soldiers or vehicles a level brings; compound growth stops here in Endless.
+	constexpr int COUNT_LIMIT = 1000000;
+	constexpr int GROWTH_LIMIT = 1000;	// Per mille: +100% a level.
+
+	/// value x (1 + growth_per_mille / 1000)^steps, one rounding (half up) per step, in 64-bit
+	/// integers; the result never exceeds limit, which must be below 4 x 10^15.
+	inline long long Compound(long long value, long long steps, int growth_per_mille, long long limit)
+	{
+		if (value <= 0) return(0);
+		growth_per_mille = std::clamp(growth_per_mille, 0, GROWTH_LIMIT);
+		for (long long s = 0; s < steps && value < limit; s++) {
+			long long const next = (value * (1000 + growth_per_mille) + 500) / 1000;
+			if (next == value) break;
+			value = next;
+		}
+		return(value > limit ? limit : value);
+	}
+
+	/// round(D% x base x (1 + growth_per_mille / 1000)^steps x (1 + player_scale% x (P - 1))), P in
+	/// tenths, at most COUNT_LIMIT; 0 while steps is below 0.
+	inline int Compound_Count(long long steps, int base, int growth_per_mille, int difficulty_pct, int players_tenths, int player_scale_pct)
+	{
+		if (steps < 0 || base <= 0 || difficulty_pct <= 0) return(0);
+		long long players = 1000 + (long long)std::clamp(player_scale_pct, 0, 400) * (std::clamp(players_tenths, 1, 1000) - 10);
+		if (players < 1) players = 1;
+		long long const den = 100LL * 1000 * 1000;	// Percent, per mille players, and 1000 for precision.
+		long long const limit = (long long)COUNT_LIMIT * den;
+		long long const start = (long long)std::min(base, 1000) * std::min(difficulty_pct, 1000) * players * 1000;
+		long long const value = Compound(start > limit ? limit : start, steps, growth_per_mille, limit);
+		return((int)((value + den / 2) / den));
+	}
 
 	// Players in tenths: a human counts 10, a computer ally ComputerSharePct / 10.
 	inline int Players_Tenths(int humans, int computers, int computer_share_pct)
@@ -33,10 +74,13 @@ namespace HordeWave
 		return(tenths < 1 ? 1 : tenths);
 	}
 
-	/// Soldiers at a level. difficulty_pct is 75, 100 or 130 by default (Easy, Normal, Hard).
+	/// Soldiers at a level. difficulty_pct is 75, 100, 130 or 170 by default (Easy, Normal, Hard, Brutal).
 	inline int Count(int level, int difficulty_pct, int players_tenths, CountRulesType const & rules)
 	{
 		if (level < 1 || difficulty_pct <= 0) return(0);
+		if (rules.GrowthPerMille > 0) {
+			return(Compound_Count(level - 1, rules.Base, rules.GrowthPerMille, difficulty_pct, players_tenths, rules.PlayerScalePct));
+		}
 		long long const l = level;
 		long long const per_level = (long long)rules.Base * 1000 + (long long)rules.PerLevel * 1000 * l + (long long)rules.SquarePerMille * l * l;
 		long long players = 1000 + (long long)rules.PlayerScalePct * (players_tenths - 10);
@@ -343,6 +387,16 @@ namespace HordeWave
 		return((int)((num + den / 2) / den));
 	}
 
+	/// The first level, 1 to last, whose band level (Band_Level, then early bands ahead) reaches
+	/// start; -1 when none does.
+	inline int First_Band_Level(int start, int cap, int design_cap, int early, int last)
+	{
+		for (int level = 1; level <= last; level++) {
+			if (Early_Band_Level(Band_Level(level, cap, design_cap), early) >= start) return(level);
+		}
+		return(-1);
+	}
+
 	/*
 	 * The lobby's Horde settings in one number (GameOptionsType::HordeSetup): bits 0-1 the
 	 * difficulty (0 Easy to 3 Brutal), bit 2 Versus, bits 3-10 the levels (0 Endless, else the
@@ -397,6 +451,51 @@ namespace HordeWave
 	inline int Raised(int difficulty)
 	{
 		return(difficulty + 1 >= DIFFICULTY_COUNT ? DIFFICULTY_COUNT - 1 : (difficulty < 0 ? 0 : difficulty + 1));
+	}
+
+	// What the stuck check does with a horde unit that made no progress for the stuck time.
+	enum StuckStepType {
+		STUCK_REROUTE,	// Sent at the nearest player structure it can reach from where it stands.
+		STUCK_RESEND,	// Back to the queue, to come again by another way in.
+		STUCK_REMOVE	// Taken off the map; it no longer holds the level.
+	};
+
+	/// The first time (strikes 0) a unit is re-routed in place when it still reaches a player
+	/// structure, else sent again when resend allows it; a unit stuck again is removed.
+	inline StuckStepType Stuck_Step(int strikes, bool reaches, bool resend)
+	{
+		if (strikes > 0) return(STUCK_REMOVE);
+		if (reaches) return(STUCK_REROUTE);
+		return(resend ? STUCK_RESEND : STUCK_REMOVE);
+	}
+
+	/// A horde vehicle that found every free route cell taken goes back to the queue while the
+	/// level's busy count (re-queues so far) is under its vehicle count (at least 1); past that it
+	/// is dropped, so units kept on the map edge cannot hold a level.
+	inline bool Busy_Requeue(int busy, int vehicles)
+	{
+		return(busy < std::max(1, vehicles));
+	}
+
+	/// Up to count of the cells (indices of a grid width wide) nearest the point x, y, nearest
+	/// first; a tie goes to the cell listed first.
+	inline std::vector<int> Nearest_First(int const * cells, int n, int width, int x, int y, int count)
+	{
+		std::vector<std::pair<long long, int>> order;
+		if (cells == nullptr || n <= 0 || width <= 0 || count <= 0) return(std::vector<int>());
+		order.reserve(n);
+		for (int i = 0; i < n; i++) {
+			long long const dx = cells[i] % width - x;
+			long long const dy = cells[i] / width - y;
+			order.emplace_back(dx * dx + dy * dy, i);
+		}
+		int const take = std::min(count, n);
+		std::partial_sort(order.begin(), order.begin() + take, order.end());
+		std::vector<int> out;
+		for (int i = 0; i < take; i++) {
+			out.push_back(cells[order[i].second]);
+		}
+		return(out);
 	}
 
 	/// The level is the last: never in Endless (cap 0).

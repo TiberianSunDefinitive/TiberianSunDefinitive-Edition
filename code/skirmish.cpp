@@ -74,7 +74,7 @@ static void Populate_Start_Locations(HWND window, int waypoint_count)
 		ComboBox_SetItemData(handle, item, -1);
 
 		int new_sel = 0;
-		for (int w = 0; w < waypoint_count && w < MAX_PLAYERS; w++) {
+		for (int w = 0; w < waypoint_count && w < MAX_START_POSITIONS; w++) {
 			char label[16];
 			sprintf(label, "%d", w + 1);
 			item = ComboBox_AddString(handle, label);

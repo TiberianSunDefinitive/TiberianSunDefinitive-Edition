@@ -95,6 +95,7 @@
 
 #include "aircraft.h"
 #include "rulegate.h"
+#include "savestamps.h"
 
 #include "_convert.h"
 #include "_map.h"
@@ -122,6 +123,7 @@
 #include "gpuvoxel.h"
 #include "house.h"
 #include "horde.h"
+#include "hoverhold.h"
 #include "spritefx.h"
 #include "houstype.h"
 #include "incdec.h"
@@ -247,6 +249,7 @@ AircraftClass::AircraftClass(AircraftTypeClass const * type, HouseClass * house)
 	IsReadyToCommence(true),
 	CantFireFrames(0),
 	ActiveWeapon(0),
+	WaterHoverTicks(0),
 	CantFireLogFrame(-1000)
 {
 	Create_ID();
@@ -1474,6 +1477,13 @@ void AircraftClass::AI(void)
 		ActiveWeapon = 0;
 	}
 
+	if (WaterHoverTicks > 0) {
+		WaterHoverTicks = HoverHold::Water_Tick(WaterHoverTicks, CurrentMission == MISSION_MOVE, HeightAGL >= LEVEL_LEPTON_H);
+		if (WaterHoverTicks == 0) {
+			DebugString("[HOVER] frame=%d %s #%d water hover ends agl=%d ammo=%d\n", (int)Frame, Class->Name(), Fetch_ID(), HeightAGL, Ammo);
+		}
+	}
+
 	/*
 	**	Perform any base class AI processing. If during this process, the aircraft was
 	**	destroyed, then detect this and bail from this AI routine early.
@@ -1484,6 +1494,7 @@ void AircraftClass::AI(void)
 	}
 
 	if (!Map.In_Local_Radar(PositionCell) && Should_Delete_Off_Map()) {
+		SuperClass::Support_Leaves(this);
 		Delete_Me();
 		return;
 	}
@@ -1795,6 +1806,7 @@ int AircraftClass::Do_MISSION_RETREAT(void)
 		if (Status == SET_COURSE || !Locomotion->Is_Moving()) {
 			Cell const out = SuperClass::Support_Exit_Cell(PositionCoord.As_Cell());
 			if (Map.In_Local_Radar(out)) {
+				SuperClass::Support_Leaves(this);
 				Stun();
 				Delete_Me();
 				return(1);
@@ -2209,6 +2221,17 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 			if (NavCom == NULL) {
 				Enter_Idle_Mode();
 			} else {
+				// Definitive rules: sent onto open water, it flies there and hovers on guard instead of landing ashore.
+				CellClass const * water = NavCom->RTTI == RTTI_CELL ? (CellClass const *)NavCom : NULL;
+				if (RuleGate::Aircraft_Water_Hover() && water != NULL && water->Land_Type() == LAND_WATER && !water->IsUnderBridge) {
+					Start_Water_Hover();
+					if (Team != NULL) {
+						Team->Assign_Mission_Target(NavCom);
+					}
+					Status = TAKE_OFF;
+					break;
+				}
+				WaterHoverTicks = 0;
 				Assign_Destination(New_LZ(NavCom));
 				if (Team != NULL) {
 					Team->Assign_Mission_Target(NavCom);
@@ -2682,6 +2705,14 @@ bool AircraftClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 				mission = MISSION_GUARD;
 			}
 		}
+	} else if (Holds_Hover() && !((Ammo && TarCom != NULL && Mission == MISSION_ATTACK) || MissionQueue == MISSION_ATTACK)) {
+
+		/*
+		**	HoverInPlace=: hold the height where the move or attack ended and guard from there.
+		*/
+		Assign_Destination(NULL);
+		mission = MISSION_GUARD;
+		DebugString("[HOVER] frame=%d %s #%d guards in the air agl=%d ammo=%d\n", (int)Frame, Class->Name(), Fetch_ID(), HeightAGL, Ammo);
 	} else {
 		bool assign_move = false;
 		MissionType move_mission;
@@ -4310,7 +4341,11 @@ bool AircraftClass::Near_Friendly_Structure(void) const
  *=============================================================================================*/
 int AircraftClass::Do_MISSION_GUARD(void)
 {
-	if (HeightAGL == Class->Flight_Level()) {
+	/*
+	**	A HoverInPlace= aircraft with ammunition left stays up on guard: it skips the airborne branch that sends
+	**	an idle aircraft home and takes the ordinary guard scan below.
+	*/
+	if (HeightAGL == Class->Flight_Level() && !Holds_Hover()) {
 
 		/*
 		**	If part of a team, then do nothing, since the team
@@ -4473,7 +4508,7 @@ int AircraftClass::Do_MISSION_GUARD(void)
  *=============================================================================================*/
 int AircraftClass::Do_MISSION_GUARD_AREA(void)
 {
-	if (HeightAGL == Class->Flight_Level()) {
+	if (HeightAGL == Class->Flight_Level() && !Holds_Hover()) {
 		if (Team == NULL && Engage_Air_Threat()) {
 			return(1);
 		}
@@ -4488,6 +4523,67 @@ int AircraftClass::Do_MISSION_GUARD_AREA(void)
 		return(1);
 	}
 	return(BASECLASS::Do_MISSION_GUARD_AREA());
+}
+
+
+/// <summary>
+/// Does this aircraft hold its height where it stands instead of landing or heading home? Only a type with
+/// HoverInPlace=yes that is armed, has ammunition left, is airborne, belongs to no AI team, is not a loaner and is
+/// not on its way to a building (hoverhold.h).
+/// </summary>
+bool AircraftClass::Holds_Hover(void) const
+{
+	int const water = RuleGate::Aircraft_Water_Hover() ? WaterHoverTicks : 0;
+	if (!Class->IsHoverInPlace && water <= 0) {
+		return(false);
+	}
+	HoverHold::State state;
+	state.Key = Class->IsHoverInPlace;
+	state.WaterTicks = water;
+	state.Armed = Is_Weapon_Equipped();
+	state.Ammo = Ammo;
+	state.Loaner = IsALoaner;
+	state.InTeam = Team != NULL;
+	state.Docking = Mission == MISSION_ENTER || MissionQueue == MISSION_ENTER || In_Radio_Contact() != NULL
+		|| (NavCom != NULL && NavCom->What_Am_I() == RTTI_BUILDING);
+	state.InAir = HeightAGL >= LEVEL_LEPTON_H;	// not In_Air(): that also asks IsDown, which a flying aircraft is not
+	return(HoverHold::Holds(state));
+}
+
+
+/// <summary>
+/// Is the aircraft over water with no bridge deck below it?
+/// </summary>
+bool AircraftClass::Is_Over_Open_Water(void) const
+{
+	CellClass const & cell = Map[(Coord const &)PositionCoord];
+	if (cell.Land_Type() != LAND_WATER) {
+		return(false);
+	}
+	return(!cell.IsUnderBridge || PositionCoord.Z < Map.Get_Height_GL(PositionCoord) + BRIDGE_LEPTON_HEIGHT);
+}
+
+
+/// <summary>
+/// Must the aircraft stay up instead of setting down where it is? Under the Definitive rules nothing lands on open
+/// water, except a carryall setting its load down.
+/// </summary>
+bool AircraftClass::Refuses_Landing_Here(void) const
+{
+	if (!RuleGate::Aircraft_Water_Hover() || (Class->IsCarryall && Cargo.Is_Something_Attached())) {
+		return(false);
+	}
+	return(Is_Over_Open_Water());
+}
+
+
+/// <summary>
+/// Starts the time an aircraft sent onto water hovers there on guard before it flies home (hoverhold.h).
+/// </summary>
+void AircraftClass::Start_Water_Hover(void)
+{
+	WaterHoverTicks = HoverHold::WATER_TICKS;
+	DebugString("[HOVER] frame=%d %s #%d hovers over water for %d ticks\n", (int)Frame, Class->Name(), Fetch_ID(), WaterHoverTicks);
 }
 
 
@@ -4731,6 +4827,7 @@ FireErrorType AircraftClass::Can_Fire(AbstractClass * target, int which) const
  *=============================================================================================*/
 void AircraftClass::Assign_Destination(AbstractClass * dest, bool immediate)
 {
+	AbstractClass const * const was = NavCom;
 	if (dest != NULL) {
 
 		/*
@@ -4870,6 +4967,16 @@ void AircraftClass::Assign_Destination(AbstractClass * dest, bool immediate)
 	}
 
 	BASECLASS::Assign_Destination(dest, immediate);
+
+	/*
+	**	A new cell given while the move mission already runs (a repeated move order) is checked like the first:
+	**	the mission goes back to choosing its landing zone (status 0). Without this the new cell went straight to
+	**	the locomotor, so an order onto water landed the aircraft on the water.
+	*/
+	if (RuleGate::Aircraft_Water_Hover() && dest != NULL && dest != was && dest->RTTI == RTTI_CELL && !Class->IsCarryall
+		&& CurrentMission == MISSION_MOVE && MissionQueue == MISSION_NONE && Status != 0) {
+		Status = 0;
+	}
 }
 
 
@@ -5148,6 +5255,11 @@ void AircraftClass::Serialize(SaveStreamClass & stream)
 	} else if (stream.Is_Loading()) {
 		ActiveWeapon = 0;
 	}
+	if (stream.Version() >= SaveStamps::Leap_Damage_Water_Hover) {
+		stream.Serialize(WaterHoverTicks);
+	} else if (stream.Is_Loading()) {
+		WaterHoverTicks = 0;
+	}
 	if (stream.Is_Loading()) {
 		CantFireLogFrame = -1000;
 	}
@@ -5199,6 +5311,7 @@ void AircraftClass::Compute_CRC(CRCEngine & crc) const
 	crc(AttacksRemaining);
 	crc(CantFireFrames);
 	crc(ActiveWeapon);
+	crc(WaterHoverTicks);
 }
 
 

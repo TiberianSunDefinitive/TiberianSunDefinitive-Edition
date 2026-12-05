@@ -98,6 +98,7 @@
 #include "infatype.h"
 #include "inline.h"
 #include "ion.h"
+#include "isotype.h"
 #include "map.h"
 #include "mission.h"
 #include "mono.h"
@@ -114,6 +115,7 @@
 #include "target.h"
 #include "taskforc.h"
 #include "teamtype.h"
+#include "teamwaypt.h"
 #include "theme.h"
 #include "tmission.h"
 #include "tracker.h"
@@ -2515,6 +2517,12 @@ void TeamClass::TMission_MOVE(TeamMissionClass * mission, bool first_time)
 }
 
 
+static bool Is_Tile_Of_Set(IsometricTileType tile, IsometricTileType first, int count)
+{
+	return(first >= 0 && tile >= first && tile < first + count);
+}
+
+
 /// <summary>
 /// Handles the attack waypoint team mission.
 /// This routine points the team at whatever sits on the scripted waypoint and then
@@ -2530,6 +2538,27 @@ void TeamClass::TMission_ATT_WAYPT(TeamMissionClass * mission, bool first_time)
 			ObjectClass * otrgt = trgt->Cell_Object(Point2D(0,0),trgt->IsUnderBridge);
 			if (otrgt) {
 				trgt = (CellClass *)otrgt;
+			} else {
+
+				/*
+				**	The object this step was written for is already gone (killed out of the
+				**	script's order). A ground team would shell the bare cell for ever, so the
+				**	step ends here instead.
+				*/
+				FootClass const * leader = Fetch_A_Leader();
+				IsometricTileType const tile = trgt->ITType;
+				TeamWaypoint::CellContentType content;
+				content.Object = trgt->Cell_Object() != NULL;
+				content.Overlay = trgt->Overlay != OVERLAY_NONE;
+				content.Bridge = trgt->IsUnderBridge
+					|| Is_Tile_Of_Set(tile, IsometricTileTypeClass::BridgeSet, BRIDGE_COUNT)
+					|| Is_Tile_Of_Set(tile, IsometricTileTypeClass::TrainBridgeSet, TRAIN_BRIDGE_COUNT);
+				content.Cliff = Is_Tile_Of_Set(tile, IsometricTileTypeClass::DestroyableCliffs, DESTROYABLE_CLIFFS_COUNT);
+				if (leader != NULL && TeamWaypoint::Target_Gone(leader->RTTI == RTTI_AIRCRAFT, content)) {
+					Assign_Mission_Target(NULL);
+					IsNextMission = true;
+					return;
+				}
 			}
 		}
 		Assign_Mission_Target(trgt);

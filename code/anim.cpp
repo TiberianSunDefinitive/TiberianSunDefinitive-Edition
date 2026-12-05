@@ -80,9 +80,11 @@
 #include "house.h"
 #include "incdec.h"
 #include "inline.h"
+#include "ion.h"
 #include "lightcon.h"
 #include "overlay.h"
 #include "overtype.h"
+#include "raindouse.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
@@ -102,6 +104,7 @@
 #include "gamemode.h"
 #include "tiberium.h"
 #include "tracker.h"
+#include "warhead.h"
 
 #include "bench.hh"
 #include "cloak.h"
@@ -111,6 +114,14 @@
 #include <algorithm>
 #include <intrin.h>
 #include <unordered_map>
+
+
+// A fire rain can weaken (raindouse.h): an animation that burns what it stands on, with a fire warhead or the stock flame damage.
+static bool Is_Rain_Dousable(AnimTypeClass const * type)
+{
+	return type->Damage > 0 && !type->IsMeteor && !type->IsFlamingGuy && (type->Warhead == NULL || type->Warhead->IsFire)
+		&& strcmp(type->IniName, "INVISO") != 0;
+}
 
 
 struct SiloLookState
@@ -126,10 +137,10 @@ struct SiloLookState
 /// The palette remap that colours a silo's fill crystals by the Tiberium that silo holds
 /// (tibmix.h), or null when the animation is not a silo's fill or none of it is blue. The
 /// colour holds against small changes of the mix and fades on the render clock; stage is set
-/// to the fill stage to draw, held against rounding jitter, or left alone when no silo is found.
-/// Render only: reads the silo's storage.
+/// to the fill stage to draw, held against rounding jitter, or left alone when no silo is found;
+/// holds is set when the silo found has Tiberium in it. Render only: reads the silo's storage.
 /// </summary>
-static unsigned char const * Silo_Fill_Remap(AnimClass const & anim, int & stage)
+static unsigned char const * Silo_Fill_Remap(AnimClass const & anim, int & stage, bool & holds)
 {
 	static unsigned char tables[TibMix::FILL_COUNT + 1][256];
 	static bool built = false;
@@ -153,6 +164,7 @@ static unsigned char const * Silo_Fill_Remap(AnimClass const & anim, int & stage
 			int const total = b->Storage.Get_Total_Amount();
 			float const share = (total > 0) ? (float)(total - green) / (float)total : 0.0f;
 			unsigned const now = Spawner_Render_Clock_Ms();
+			holds = total > 0;
 
 			if (states.size() > 512) states.clear();
 			auto found = states.find(b);
@@ -601,6 +613,11 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		return;
 	}
 
+	// A flat firing flash is the shader's directional muzzle flash and barrel smoke on GPU frames; the animation still runs.
+	if (ShaderFX::Replaces_Muzzle_Anim(*this)) {
+		return;
+	}
+
 	if (IsBuildingAnim && xObject != NULL && xObject->RTTI == RTTI_BUILDING && MainWindow && !Debug_Map && ((TechnoClass *)xObject)->Visual_Character() == VISUAL_HIDDEN) {
 		return;
 	}
@@ -741,10 +758,11 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 
 			// A remap draws opaque, so a shadow or translucent draw keeps the art's own colours.
 			unsigned char const * fill_remap = NULL;
+			bool silo_fill = false;
 			if (IsBuildingAnim && !IsAttachedToCell && !Class->IsVeins && AlternativeDrawer != NULL
 				&& (flags & (SHAPE_DARKEN|SHAPE_TRANSLUCENT75)) == 0) {
 				int silo_stage = -1;
-				fill_remap = Silo_Fill_Remap(*this, silo_stage);
+				fill_remap = Silo_Fill_Remap(*this, silo_stage, silo_fill);
 				if (silo_stage > 0 && silo_stage < Class->Stages) shapenum = Class->Start + silo_stage;
 			}
 
@@ -765,17 +783,36 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			*/
 			int dish_frame_b = -1;
 			float dish_share = 0.0f;
-			bool const soft_anim = !IsBuildingAnim && Delay == 0 && SpriteFx_Active() && FrameSmooth::Is_Soft_Anim(Class->IniName);
-			if (Options.SmoothStructureAnims && TranslucencyLevel == 0 && !Class->IsTiled && !Class->IsFlat && Fetch_Rate() > 0 && Fetch_Step() != 0
+			int const soft_from = (!IsBuildingAnim && Delay == 0 && SpriteFx_Active()) ? FrameSmooth::Soft_Anim_From(Class->IniName) : -1;
+			bool const soft_anim = soft_from >= 0;
+			if (Options.SmoothStructureAnims && TranslucencyLevel == 0 && !Class->IsTiled && (!Class->IsFlat || soft_anim) && Fetch_Rate() > 0 && Fetch_Step() != 0
 				&& ((IsBuildingAnim && SpriteFx_Anim_Blends_Frames(*Class)) || soft_anim)) {
-				int const stage = Fetch_Stage();
-				int const next = FrameSmooth::Next_Stage(stage, Fetch_Step(), Class->Stages, Class->LoopStart - Class->Start, Class->LoopEnd - Class->Start,
+				int const loop_start = Class->LoopStart - Class->Start;
+				int const loop_end = Class->LoopEnd - Class->Start;
+				/*
+				 * The drawn timer runs from Rate - 1 down to 0; a disabled one stops at 0 and takes no render phase. The
+				 * frame shows the simulation RenderInterp::Behind() ticks before the latest one, like every smoothed
+				 * position in it; at fast game speeds that can lie in an earlier stage, so step back to it.
+				 */
+				FrameSmooth::FadePhase phase = FrameSmooth::Fade_Phase(Fetch_Rate(), Fetch_Timer(), RenderInterp::Behind(), IsDisabled, Dev_Look(DEVLOOK_STRUCTURE_FX));
+				int stage = Fetch_Stage();
+				bool const plain_frame = shapenum == Class->Start + stage;
+				for (int k = 0; k < phase.Back; ++k) {
+					int const prev = plain_frame ? FrameSmooth::Prev_Stage(stage, Fetch_Step(), Class->Stages, loop_start, loop_end, Class->IsPingPong) : -1;
+					if (prev < 0) {
+						phase.Share = 0.0f;
+						break;
+					}
+					stage = prev;
+				}
+				shapenum = plain_frame ? Class->Start + stage : shapenum;
+				// An explosion fades only in its tail (FrameSmooth::Soft_Anim_From): the flash keeps its hard frames.
+				float const share = (soft_anim && stage < soft_from) ? 0.0f : phase.Share;
+				int const next = FrameSmooth::Next_Stage(stage, Fetch_Step(), Class->Stages, loop_start, loop_end,
 					Class->IsPingPong, IsBuildingAnim || Loops > 1);
 				int const frame_b = Class->Start + next;
 				// The damaged GDI dish has no Start, so its sweep runs through the healthy frames: never blend across that cut.
 				bool const cut = (Class->Start + stage >= Class->LoopStart) != (frame_b >= Class->LoopStart);
-				// The drawn timer runs from Rate - 1 down to 0; a disabled one stops at 0 and takes no render phase.
-				float const share = FrameSmooth::Blend_Share(Fetch_Rate(), Fetch_Timer(), RenderInterp::Alpha(), IsDisabled, Dev_Look(DEVLOOK_STRUCTURE_FX));
 				int const extra = FrameSmooth::Extra_Frame(Class->IniName, stage, share);
 				if (extra >= 0 && extra < shapefile->Get_Count()) {
 					shapenum = extra;
@@ -829,18 +866,24 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 						drawpoint.Y -= frameheight;
 					}
 				} else if (Class->IsFlat) {
+					// Flat dust rings fade like the upright soft effects (FrameSmooth::Soft_Anim_From).
+					bool const flat_fade = dish_frame_b >= 0 && SpriteFx_Tag_Frame_Fade(dish_share, *shapefile, dish_frame_b);
 					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), fill_remap, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2, ZGRAD_GROUND, brightness);
+					SpriteFx_Clear(flat_fade);
 				} else {
 					bool const dish_fade = dish_frame_b >= 0 && SpriteFx_Tag_Frame_Fade(dish_share, *shapefile, dish_frame_b);
+					// GPU world view: the Tiberium a silo holds glows as Tiberium on the ground does (spritefx.cpp).
+					Cell const fill_cell = Center_Coord().As_Cell();
+					bool const fill_fx = silo_fill && !dish_fade && SpriteFx_Tag_Silo_Fill(int(fill_cell.X), int(fill_cell.Y));
 					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), fill_remap, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 2, ZGRAD_90DEG, brightness);
-					SpriteFx_Clear(dish_fade);
+					SpriteFx_Clear(dish_fade || fill_fx);
 				}
 				SpriteFx_Clear(fall_fx);
 			}
 
 			// The dish's next frame over the faded current one, one depth step nearer so it is not lost in a tie.
 			if (dish_frame_b >= 0 && SpriteFx_Tag_Frame_Blend(dish_share)) {
-				Draw_Shape(*LogicalSurface, *convert, shapefile, dish_frame_b, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), NULL, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 3, ZGRAD_90DEG, brightness);
+				Draw_Shape(*LogicalSurface, *convert, shapefile, dish_frame_b, Point2D(point.X, point.Y + Class->YDrawOffset), cliprect, ShapeFlags_Type(flags|SHAPE_ZGRAD), NULL, ZAdjust + Class->YDrawOffset - TacticalMap->Z_Lepton_To_Pixel(Height) - 3, Class->IsFlat ? ZGRAD_GROUND : ZGRAD_90DEG, brightness);
 				SpriteFx_Clear(true);
 			}
 
@@ -1121,10 +1164,14 @@ void AnimClass::AI(void)
 			**	object.
 			*/
 			if (Class->Damage > 0 && !IsBouncing) {
+				double damage_step = Class->Damage;
+				if (Is_Rain_Dousable(Class)) {
+					damage_step *= RainDouse::Damage_Scale(IonStormClass::Sim_Rain_Level()) / 1024.0;
+				}
 				if (Is_Target_Terrain(xObject)) {
-					Accum += Class->Damage * 5;
+					Accum += damage_step * 5;
 				} else {
-					Accum += Class->Damage;
+					Accum += damage_step;
 				}
 
 				if (Accum >= 1 && !IsInert) {
@@ -1173,6 +1220,12 @@ void AnimClass::AI(void)
 				**	but if not, then proceed into the animation termination handler.
 				*/
 				if (Loops && Loops != UCHAR_MAX) Loops--;
+				if (Loops && Loops != UCHAR_MAX && Is_Rain_Dousable(Class)) {
+					int const rain = IonStormClass::Sim_Rain_Level();
+					if (rain > 0) {
+						Loops = static_cast<unsigned char>(std::max(0, int(Loops) - RainDouse::Extra_Loops(rain, unsigned(ID), unsigned(Frame))));
+					}
+				}
 				if (Loops) {
 					if (Class->IsReverse) {
 						Set_Stage(Class->LoopEnd);

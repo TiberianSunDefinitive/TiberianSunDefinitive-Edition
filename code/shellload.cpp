@@ -31,6 +31,7 @@
 #include "language/language.h"
 #include "modemaps.h"
 #include "netshare.h"
+#include "playercolors.h"
 #include "preview.h"
 #include "session.h"
 #include "theme.h"
@@ -419,23 +420,26 @@ void LoadScreenClass::Render(ShellCanvasClass & canvas)
 	Panel(canvas, px, top, pw, maph);
 	float y = Panel_Head(canvas, px, top, pw, "PLY", "COMMANDERS", SHELL_WHITE) + 24.0f;
 	bool network = Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH;
-	for (int index = 0; !batch && index < Session.Players.Count() && y + 110.0f < top + maph; index++) {
+	// More than eight commanders (Sole Survivor) take shorter rows so all of them fit.
+	bool const crowded = Session.Players.Count() > 8;
+	float const k = crowded ? 0.6f : 1.0f;
+	for (int index = 0; !batch && index < Session.Players.Count() && y + 110.0f * k < top + maph; index++) {
 		NodeNameType const * node = Session.Players[index];
 		int color = node->Player.Color;
-		unsigned swatch = color >= 0 && color < 8 ? Shell_Colorref_To_RGB(PlayerColorTable[color]) : SHELL_MUTED;
-		canvas.Fill(px + 32.0f, y + 6.0f, 36.0f, 36.0f, swatch);
-		Marquee(canvas, px + 92.0f, y, pw - 300.0f, Shell_From_Ansi(node->Name).c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE);
+		unsigned swatch = PlayerColors::Is_Valid(color) ? Shell_Colorref_To_RGB(PlayerColorTable[color]) : SHELL_MUTED;
+		canvas.Fill(px + 32.0f, y + 6.0f * k, 36.0f * k, 36.0f * k, swatch);
+		Marquee(canvas, px + 92.0f, y, pw - 300.0f, Shell_From_Ansi(node->Name).c_str(), SHELL_FONT_BODY_BOLD, crowded ? 24.0f : 30.0f, SHELL_WHITE);
 		int house = node->Player.House;
 		if (house >= 0 && house < HouseTypes.Count()) {
-			canvas.Text(px + pw - 32.0f, y + 6.0f, Shell_Upper(HouseTypes[house]->GivenName).c_str(), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
+			canvas.Text(px + pw - 32.0f, y + 6.0f * k, Shell_Upper(HouseTypes[house]->GivenName).c_str(), SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
 		}
 		if (network) {
 			double value = index < (int)Progress.size() ? std::clamp(Progress[index], 0.0, 1.0) : 0.0;
-			canvas.Fill(px + 92.0f, y + 56.0f, pw - 124.0f, 8.0f, SHELL_RULE);
-			canvas.Fill(px + 92.0f, y + 56.0f, (pw - 124.0f) * (float)value, 8.0f, value >= 0.999 ? SHELL_GREEN : swatch);
-			y += 100.0f;
+			canvas.Fill(px + 92.0f, y + 56.0f * k, pw - 124.0f, 8.0f, SHELL_RULE);
+			canvas.Fill(px + 92.0f, y + 56.0f * k, (pw - 124.0f) * (float)value, 8.0f, value >= 0.999 ? SHELL_GREEN : swatch);
+			y += 100.0f * k;
 		} else {
-			y += 76.0f;
+			y += 76.0f * k;
 		}
 	}
 	if (!batch && Session.Type == GAME_SKIRMISH && Session.Players.Count() <= 1 && Session.Options.AIPlayers > 0) {

@@ -146,6 +146,8 @@
 #include "shroudfx.h"
 #include "smudtype.h"
 #include "sidebar.h"
+#include "super.h"
+#include "supportcheck.h"
 #include "suprtype.h"
 #include "surface.h"
 #include "tactical.h"
@@ -153,6 +155,7 @@
 #include "tagtype.h"
 #include "terrtype.h"
 #include "threatsensor.h"
+#include "blight.h"
 #include "unit.h"
 #include "unittype.h"
 #include "vein.h"
@@ -164,6 +167,7 @@
 #include "zbuffer.h"
 #include "observerview.h"
 #include "observerzoom.h"
+#include "moveprev.h"
 
 #include "color.hh"
 #include "super.hh"
@@ -2691,6 +2695,11 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 
 			if (IsTargettingMode != SUPER_NONE && SuperWeaponTypeClass::From_Action(action) == NULL) {
 				DebugString("Targeting click at %d,%d sent no super weapon event (action %d, selected %d)\n", (int)cell.X, (int)cell.Y, (int)action, CurrentObject.Count());
+				// The support power stays armed; the player is told why the spot was refused.
+				if (action == ACTION_SUPPORT_NO && (unsigned)IsTargettingMode < (unsigned)SuperWeaponTypes.Count()) {
+					SuperWeaponTypeClass const * armed = SuperWeaponTypes[IsTargettingMode];
+					SuperClass::Support_Notice(armed, SupportCheck::Reason(armed->Cursor_Refusal(cell)));
+				}
 			}
 
 			// A latched order mode is used up by this click, whatever it did (ordermode.h).
@@ -4090,6 +4099,14 @@ char const * DisplayClass::Help_Text(int id)
 
 	Map.Resolve_Point(Observer_Zoom_Screen_To_View(Get_Mouse_Point()) - TacticalRect.TopLeft, cell, coord, object, fog, shadow);
 
+	// While a support power is aimed at a spot it refuses, the help names the reason.
+	if ((unsigned)IsTargettingMode < (unsigned)SuperWeaponTypes.Count() && SuperWeaponTypes[IsTargettingMode]->IsSupportPower) {
+		int const refusal = SuperWeaponTypes[IsTargettingMode]->Cursor_Refusal(cell);
+		if (refusal != SupportCheck::REFUSE_NONE) {
+			return(SupportCheck::Reason(refusal));
+		}
+	}
+
 	/*
 	**	Give a generic help message when over shadow terrain.
 	*/
@@ -4142,6 +4159,9 @@ char const * DisplayClass::Help_Text(int id)
 				BuildingClass const * building = (BuildingClass const *)object;
 				// The label is a short identifier: the name and at most one state word, never a description.
 				char const * sensor_text = ThreatSensor_Help_Text(building, text);
+				if (sensor_text == NULL) {
+					sensor_text = BuildingLight_Help_Text(building, text);	// A Light Tower's mode (spotlight.h).
+				}
 				if (sensor_text != NULL) {
 					text = sensor_text;
 				}
@@ -4355,144 +4375,37 @@ void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType acti
 		}
 
 		if (movers.Count() > 0) {
-			Coord center = Vector_Center(movers);
-			ObjectClass * anchor = Vector_Closest_Object(movers, center);
-
-			IndexClass<int, ObjectClass *> distance_sorted;
-
-			for (index = 0; index < movers.Count(); index++) {
-				distance_sorted.Add_Index(index + 1000 * Distance(movers[index]->Center_Coord(), anchor->PositionCoord), movers[index]);
-				if (action == ACTION_PATROL_WAYPOINT && !attack_move) {
+			/*
+			 * The cells come from groupmove.h (moveprev.h Build_Plan), worked out here on the
+			 * clicking machine only and sent as one order per unit. After a move preview, the
+			 * orders it showed are sent unless one of its cells has become blocked.
+			 */
+			if (action == ACTION_PATROL_WAYPOINT && !attack_move) {
+				for (index = 0; index < movers.Count(); index++) {
 					((TechnoClass *)movers[index])->IsOnWaypointPatrol = true;
 				}
 			}
 
-			movers.Clear();
-
-			DynamicVectorClass<Cell> command_cells;
-			DynamicVectorClass<bool> command_issued;
-
-			for (index = 0; index < distance_sorted.Count(); index++) {
-				movers.Add(distance_sorted.Fetch_By_Position(index));
-				command_cells.Add(cell);
-				command_issued.Add(false);
+			MovePreview::Plan plan;
+			if (!MovePreview::Take_Shown_Plan(movers, cell, plan)) {
+				MovePreview::Build_Plan(movers, cell, plan);
 			}
 
-			Cell closest_cell = anchor->PositionCell;
-			int zone;
-			int diff1, diff2;
-
-			for (index = 0; index < movers.Count(); index++) {
-				FootClass * mover = (FootClass *)movers[index];
-				Cell assigned_cell = cell;
-
-				if (index == 0) {
-					movers[index]->Active_Click_With(movers[index]->What_Action(cell), cell, false);
-					Map[cell].IsToGrowVeins = true;
-					command_issued[index] = true;
+			for (MovePreview::Order const & order : plan.Orders) {
+				ObjectClass * mover = order.Object;
+				if (order.Anchor) {
+					mover->Active_Click_With(mover->What_Action(cell), cell, false);
 					AllowVoice = false;
-
-				} else if (!command_issued[index]) {
-
-					Coord const & dest = mover->Destination_Coord();
-					Cell destcell(Lepton_To_Cell(dest.X), Lepton_To_Cell(dest.Y));
-
-					int height = Map[cell].Height + BRIDGE_CELL_HEIGHT * Map[cell].IsUnderBridge;
-
-					Vector3 pos(cell.X + 0.5, cell.Y + 0.5, 0);
-					Vector3 dir(destcell.X - closest_cell.X, destcell.Y - closest_cell.Y, 0);
-					float len = dir.Length();
-					dir = (len != 0.0) ? dir / len : dir;
-
-					int tries = 0;
-					bool blocked = false;
-
-					const TechnoTypeClass *ttype = mover->TClass;
-					zone = Map.Get_Cell_Zone(cell, ttype->MZone, true);
-
-					Cell trycell;
-					Cell fallback_cell = cell;
-					Cell * chosen;
-
-					for (; tries < 6; tries++) {
-						pos = pos + dir;
-						trycell = Cell((int)pos.X, (int)pos.Y);
-						CellClass * cptr = &Map[trycell];
-
-						if (!In_Local_Radar(trycell, true)) {
-							chosen = &fallback_cell;
-							break;
-						}
-
-						int tryzone = Map.Get_Cell_Zone(trycell, ttype->MZone, cptr->IsUnderBridge);
-						MoveType move = mover->Can_Enter_Cell(cptr, FACING_NONE, height);
-
-						if (tryzone != zone) {
-							blocked = true;
-						} else if (cptr->IsToGrowVeins) {
-							fallback_cell = trycell;
-						} else {
-							if (cptr->IsUnderBridge) {
-								if (abs(height - cptr->Height - BRIDGE_CELL_HEIGHT) > 2) {
-									chosen = &fallback_cell;
-									break;
-								}
-							}
-							if (!cptr->IsUnderBridge) {
-								if (abs(height - cptr->Height) > 2) {
-									chosen = &fallback_cell;
-									break;
-								}
-							}
-							if (move < MOVE_FRIENDLY_DESTROYABLE || move == MOVE_TEMP) {
-								if (blocked) {
-									diff1 = abs(trycell.X - cell.X);
-									diff2 = abs(trycell.Y - cell.Y);
-									if (diff1 > diff2) diff2 = diff1;
-									zone = diff2 + 3;
-									Search.Test_Cell_Walk(trycell, cell, mover, Map[trycell].IsUnderBridge, Map[cell].IsUnderBridge, MZONE_NONE);
-									chosen = &fallback_cell;
-								} else {
-									trycell = Cell((int)pos.X, (int)pos.Y);
-									chosen = &trycell;
-								}
-								break;
-							}
-							blocked = true;
-						}
+				} else {
+					if (!order.Follower) {
+						order.Unit->WaypointOffsetCell = order.Target - cell;
 					}
-
-					if (tries >= 6) {
-						chosen = &fallback_cell;
-					}
-
-					assigned_cell = *chosen;
-					command_cells[index] = assigned_cell;
-					FootClass * foot = dynamic_cast<FootClass *>(mover);
-					if (foot != NULL) {
-						foot->WaypointOffsetCell = assigned_cell - cell;
-					}
-					mover->Active_Click_With(mover->What_Action(assigned_cell), assigned_cell, false);
-					Map[assigned_cell].IsToGrowVeins = true;
-					command_issued[index] = true;
-				}
-
-				for (int scan = index + 1; scan < movers.Count(); scan++) {
-					if (!command_issued[scan]) {
-						if (mover->PositionCell == movers[scan]->PositionCell) {
-							movers[scan]->Active_Click_With(movers[scan]->What_Action(assigned_cell), assigned_cell, false);
-							command_issued[scan] = true;
-						}
-					}
+					mover->Active_Click_With(mover->What_Action(order.Target), order.Target, false);
 				}
 			}
 
 			for (index = 0; index < movers.Count(); index++) {
 				((TechnoClass *)movers[index])->IsOnWaypointPatrol = false;
-			}
-
-			for (index = 0; index < command_cells.Count(); index++) {
-				Map[command_cells[index]].IsToGrowVeins = false;
 			}
 		}
 	} else {

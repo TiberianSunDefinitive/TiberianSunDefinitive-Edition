@@ -88,18 +88,15 @@ struct GpuVeinLook
 	static constexpr float SHEEN = 0.06f;				// Wet sheen highlight strength.
 	static constexpr float SHEEN_SPEED = 0.8f;			// Rad / second it drifts.
 	static constexpr float SHEEN_NIGHT = 0.80f;			// Extra pulse and sheen at night (x (1 + night x this)).
-	// Growth: a cell that appears (or advances a stage) fades and creeps in.
+	// Growth: a cell that appears fades in; a cell whose picture changes cross-fades from the old picture (a fade ghost).
+	// Nothing is scaled: a cell drawn smaller than its diamond opens seams to its neighbours, a grid over the patch.
 	static constexpr float GROW_SECONDS = 1.2f;			// Game seconds.
-	static constexpr float APPEAR_SCALE = 0.55f;		// Scale a new cell starts at.
 	static constexpr float APPEAR_FADE = 0.0f;			// Opacity a new cell starts at.
-	static constexpr float ADVANCE_SCALE = 0.85f;		// Scale a cell that changed stage starts at.
-	static constexpr float ADVANCE_FADE = 0.55f;		// Opacity it starts at.
 	// Wither: the patch of a destroyed veinhole.
 	static constexpr float WITHER_RAMP = 30.0f;			// Game seconds from the monster's death to the full dead look.
 	static constexpr float WITHER_LEVEL = 0.55f;		// Wither level every cell of a dead patch reaches (0 .. 1).
 	static constexpr float WITHER_DARKEN = 0.55f;		// Darkening and browning at wither 1.
-	static constexpr float WITHER_SHRINK = 0.18f;		// Scale lost at wither 1.
-	static constexpr float GHOST_SECONDS = 1.6f;		// A removed cell shrivels and fades over this long.
+	static constexpr float GHOST_SECONDS = 1.6f;		// A removed cell darkens and fades over this long.
 	// Agitation: a cell whose vein-attack animation is alive (a unit is being hurt there).
 	static constexpr float AGIT_SPEED = 2.5f;			// Pulse speed multiplier.
 	static constexpr float AGIT_GAIN = 1.8f;			// Pulse depth multiplier.
@@ -173,7 +170,10 @@ struct SpriteFxVeinGhost
 	int PointX, PointY;	// Tactical window pixels now (scroll compensated).
 	int ZAdjust, Brightness, Ramp;
 	float Progress;		// 0 .. 1 through its end.
+	float Wither;		// The old picture of a changed cell: the patch's wither then; a removed cell: -1 (it withers out).
 };
+// Most fading vein pictures alive and drawn at once: a far zoom over a big patch changing many cells keeps them all.
+constexpr int SPRITEFX_VEIN_GHOSTS_MAX = 2048;
 // Fills out with this frame's ghosts (call once a frame after the cells are drawn); returns how many.
 int SpriteFx_Vein_Ghosts(SpriteFxVeinGhost * out, int max_count);
 bool SpriteFx_Tag_Vein_Ghost(SpriteFxVeinGhost const & ghost);
@@ -265,6 +265,14 @@ SpriteFxFlora const * SpriteFx_Flora(TerrainTypeClass const & type);
 // Tags the records made next (the plant's sprite, not its shadow). idle: the simulation is not playing the art's
 // own animation. Returns false if nothing was tagged.
 bool SpriteFx_Tag_Flora(TerrainTypeClass const & type, int cx, int cy, bool idle);
+// A silo's stored Tiberium (the crystal pixels of its fill animation, unit palette 168 to 175 and the blue ramp): drawn at
+// full light with the field's slow pulse and night glow, as Tiberium on the ground is. Tags the records made next;
+// returns false if nothing was tagged.
+bool SpriteFx_Tag_Silo_Fill(int cx, int cy);
+// A Tiberium overlay (a field cell's crystals, growth 0 .. 1): its remap-ramp crystals paler, toward mint (green) or ice
+// (blue), with the lightest facets brighter at night (fs_gpusprite.sc Fx_Field_Crystal); colour only. Tags the records
+// made next; returns false if nothing was tagged.
+bool SpriteFx_Tag_Tiberium_Field(int cx, int cy, float growth);
 
 // The structure (foot, trunk, crown) of one frame of a plant's shape, read from its opaque pixels and cached
 // (florastruct.h). False when the frame is too small or sparse to read.

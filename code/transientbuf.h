@@ -52,6 +52,16 @@ inline uint32_t Avail_Indices(uint32_t wanted)
 	return Sane_Avail(answer, wanted);
 }
 
+/// 32-bit indices that can still be allocated this frame, at most wanted.
+inline uint32_t Avail_Indices32(uint32_t wanted)
+{
+	uint32_t const answer = bgfx::getAvailTransientIndexBuffer(wanted, true);
+	if (answer > wanted) {
+		Note_Wrapped("index32", answer, wanted);
+	}
+	return Sane_Avail(answer, wanted);
+}
+
 /// Did the allocation give what was asked? Bytes granted, never the count asked for, decide what may be written and drawn.
 inline bool Granted(bgfx::TransientVertexBuffer const & vb, bgfx::TransientIndexBuffer const & ib, int count, uint32_t vertices_each, uint32_t indices_each, uint32_t stride)
 {

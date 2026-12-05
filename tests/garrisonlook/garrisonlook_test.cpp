@@ -1,0 +1,142 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// Held structure look (garrisonlook.h): the flag pole's footing, and where the sandbags stand.
+
+#include "garrisonlook.h"
+
+#include <cstdio>
+#include <vector>
+
+namespace {
+
+int Failures = 0;
+
+void Check(bool condition, char const * what)
+{
+	std::printf("%-78s %s\n", what, condition ? "ok" : "FAILED");
+	if (!condition) {
+		Failures++;
+	}
+}
+
+enum { W = 40, H = 40 };
+
+struct Frame
+{
+	std::vector<unsigned char> Pix = std::vector<unsigned char>(W * H, 0);
+
+	void Fill(int x0, int y0, int x1, int y1)
+	{
+		for (int y = y0; y <= y1; y++) {
+			for (int x = x0; x <= x1; x++) {
+				Pix[y * W + x] = 1;
+			}
+		}
+	}
+};
+
+}
+
+int main()
+{
+	using namespace GarrisonLook;
+
+	// A roof slab from row 20 down, with a one pixel spar standing on it up to row 5 in column 20.
+	Frame roof;
+	roof.Fill(5, 20, 34, 39);
+	roof.Fill(20, 5, 20, 19);
+	int offset = 99;
+	int row = 99;
+	Check(Flag_Column_Foot(roof.Pix.data(), W, H, 20) == 20, "a spar is passed over: the foot stands on the slab under it");
+	Check(Flag_Column_Foot(roof.Pix.data(), W, H, 17) == 20 + FLAG_INSET, "on plain roof the foot is set into the slab");
+	Check(Flag_Foot(roof.Pix.data(), W, H, 20, offset, row) && offset == 0 && row == 20, "the pole stands at the wanted column on the slab");
+	Check(!Flag_Solid(roof.Pix.data(), W, H, 20, 5 + FLAG_INSET), "the spar's tip is no footing");
+
+	// A higher block beside the wanted column takes the pole where it is wide enough; one outside the band does not.
+	Frame step = roof;
+	step.Fill(21, 12, 27, 19);
+	Check(Flag_Foot(step.Pix.data(), W, H, 20, offset, row) && offset == 2 && row == 12 + FLAG_INSET, "the highest footing within the band wins");
+	Frame far_block = roof;
+	far_block.Fill(26, 12, 32, 19);
+	Check(Flag_Foot(far_block.Pix.data(), W, H, 12, offset, row) && offset == 0 && row == 20 + FLAG_INSET, "a block outside the band is left alone");
+
+	// Of two equal footings the nearer column wins; a hole or two in the block is allowed.
+	Frame flat;
+	flat.Fill(0, 10, 39, 39);
+	Check(Flag_Foot(flat.Pix.data(), W, H, 20, offset, row) && offset == 0, "level roof: the wanted column itself");
+	flat.Pix[(10 + FLAG_INSET + 1) * W + 21] = 0;
+	flat.Pix[(10 + FLAG_INSET + 3) * W + 19] = 0;
+	Check(Flag_Solid(flat.Pix.data(), W, H, 20, 10 + FLAG_INSET), "two holes in the footing are allowed");
+	flat.Pix[(10 + FLAG_INSET + 4) * W + 20] = 0;
+	Check(!Flag_Solid(flat.Pix.data(), W, H, 20, 10 + FLAG_INSET), "three are not");
+
+	// Art only at the far left: the pole walks out to it. No art at all: no flag.
+	Frame left;
+	left.Fill(0, 30, 6, 39);
+	Check(Flag_Foot(left.Pix.data(), W, H, 30, offset, row) && offset < -FLAG_BAND && row == 30 + FLAG_INSET, "no footing near the middle: the nearest one is used");
+	Frame empty;
+	Check(!Flag_Foot(empty.Pix.data(), W, H, 20, offset, row), "an empty frame flies no flag");
+	Check(Flag_Column_Foot(roof.Pix.data(), W, H, -1) == -1 && Flag_Column_Foot(roof.Pix.data(), W, H, W) == -1, "columns outside the frame have no footing");
+
+	// Sandbag feet: free ground, a wall over the foot, half a foot behind a wall edge.
+	Frame wall;
+	wall.Fill(10, 0, 39, 39);
+	Check(!Bag_Foot_Hidden(empty.Pix.data(), W, H, 20, 20), "a foot on free ground shows");
+	Check(Bag_Foot_Hidden(wall.Pix.data(), W, H, 25, 20), "a foot under the body is hidden");
+	Check(!Bag_Foot_Hidden(wall.Pix.data(), W, H, 10, 20), "a foot half behind a wall edge shows");
+	Check(Bag_Foot_Hidden(wall.Pix.data(), W, H, 11, 20), "one column more of wall hides it");
+	Check(!Bag_Foot_Hidden(wall.Pix.data(), W, H, -30, 20) && !Bag_Foot_Hidden(wall.Pix.data(), W, H, 20, 60), "a foot outside the frame is free");
+
+	// The runs behind the body: followed from both corners until the body hides a segment.
+	std::vector<bool> const all_free = Back_Run_Shown({ false, false, false });
+	Check(all_free[0] && all_free[1] && all_free[2], "a ruin that hides nothing shows the whole ring");
+	std::vector<bool> const box = Back_Run_Shown({ false, true, true, true, false, false });
+	Check(box[0] && !box[1] && !box[2] && !box[3] && box[4] && box[5], "the ends beside the body show, the middle is hidden");
+	std::vector<bool> const gap = Back_Run_Shown({ false, true, false, true, false });
+	Check(gap[0] && !gap[1] && !gap[2] && !gap[3] && gap[4], "a free segment between hidden ones stays hidden");
+	std::vector<bool> const none = Back_Run_Shown({ true, true });
+	Check(!none[0] && !none[1] && Back_Run_Shown({}).empty(), "all hidden, and no back segments at all");
+
+	// Runs along the walls: free ground in front, a yard reaching out in front, a fence post beside the foot.
+	Frame body;
+	body.Fill(0, 0, 39, 15);
+	Check(!Bag_Front_Blocked(body.Pix.data(), W, H, 20, 20), "a segment in front of a plain wall stands");
+	Check(!Bag_Front_Blocked(body.Pix.data(), W, H, 20, 14), "the wall base two rows into the foot leaves the segment standing");
+	Frame yard = body;
+	yard.Fill(17, 16, 23, 30);
+	Check(Bag_Front_Blocked(yard.Pix.data(), W, H, 20, 20), "a yard reaching out in front of the wall leaves a gap");
+	Check(!Bag_Front_Blocked(yard.Pix.data(), W, H, 32, 20), "past the yard the run stands again");
+	Frame post = body;
+	post.Fill(25, 18, 27, 27);
+	Check(!Bag_Front_Blocked(post.Pix.data(), W, H, 20, 18), "a thin post beside the foot leaves room");
+	Frame fence = body;
+	fence.Fill(23, 18, 28, 25);
+	Check(Bag_Front_Blocked(fence.Pix.data(), W, H, 20, 18), "a fence under a quarter of the foot leaves a gap");
+
+	// A ring of three segments along the walls and two behind the body: the gaps and the run ends.
+	std::vector<RingBagStruct> const ring = { { false, 2, 8 }, { false, 2, 8 }, { false, 1, 8 }, { true, 8, 4 }, { true, 4, 2 } };
+	std::vector<bool> shown;
+	std::vector<int> frame;
+	Ring_Look(ring, { false, false, false, false, false }, { false, false, false, false, false }, shown, frame);
+	Check(shown[0] && shown[1] && shown[2] && shown[3] && shown[4], "no gap: the whole ring stands");
+	Check(frame[0] == 10 && frame[1] == 10 && frame[2] == 9 && frame[3] == 12 && frame[4] == 6, "no gap: every segment joins both neighbours");
+	Ring_Look(ring, { false, true, false, true, true }, { false, false, false, false, false }, shown, frame);
+	Check(shown[0] && !shown[1] && shown[2], "a blocked segment along the walls is a gap");
+	Check(frame[0] == 8 && frame[2] == 1, "the runs either side end at the gap");
+	Check(shown[3] && shown[4] && frame[3] == 12, "blocked counts only along the walls, not behind the body");
+	Ring_Look(ring, { false, false, false, false, false }, { false, false, false, true, false }, shown, frame);
+	Check(shown[0] && shown[1] && shown[2] && !shown[3] && shown[4], "behind the body a hidden foot hides the segment");
+	Check(frame[2] == 9 && frame[4] == 6, "a segment hidden behind the body keeps the joints toward it");
+	Ring_Look({}, {}, {}, shown, frame);
+	Check(shown.empty() && frame.empty(), "an empty ring draws nothing");
+
+	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
+	return Failures == 0 ? 0 : 1;
+}

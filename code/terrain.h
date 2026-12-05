@@ -70,6 +70,8 @@ class TerrainClass : public ObjectClass, public StageClass
 		*/
 		void Start_To_Crumble(void);
 		bool Is_Animating(void) const;
+		bool Is_On_Fire(void) const {return(IsOnFire);}
+		bool Is_Crumbling(void) const {return(IsCrumbling);}
 
 		/*
 		**	Tiberium flora (tibflora.cpp): exposure of vegetation to nearby Tiberium and

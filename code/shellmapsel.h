@@ -21,15 +21,17 @@ class ScenarioClass;
 struct ShellMissionInfoType
 {
 	std::string Map;		// Its map name without the extension, "GDI5A".
-	std::string Code;		// Its number and letter, "5A".
+	std::string Code;		// Its number and letter, "7A" for Nod's Sheep's Clothing (NOD6A).
 	std::string Name;		// Its name from the mission database, or the map name.
 	std::string Place;		// Where it takes place, or empty when the map does not say.
 	bool Approx = false;	// Is the place a best guess?
-	int Number = 0;			// Its number within the campaign, from 1.
+	int Number = 0;			// Its step within the campaign, from 1 (campaignsteps.h).
+	std::vector<std::string> Before;	// The missions that lead on to it ("NOD5A"); empty for the first.
 };
 
-// Lists the missions of the campaign that opens with the scenario named ("GDI1A.MAP"), in
-// order, branches included. Empty when the campaign map has no missions for it.
+// Lists the missions of the campaign that opens with the scenario named ("GDI1A.MAP"), in the
+// order of its map selection graph, branches included. Empty when the campaign map has no
+// missions for it.
 std::vector<ShellMissionInfoType> Shell_Campaign_Missions(char const * opening_scenario);
 
 // Finds the map selection stage that leads into the scenario named ("GDI3A.MAP"), for the side

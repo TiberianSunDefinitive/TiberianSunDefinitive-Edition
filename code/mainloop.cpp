@@ -62,6 +62,7 @@
 #include "netdlg.h"
 #include "pcx.h"
 #include "queue.h"
+#include "renderjobs.h"
 #include "rules.h"
 #include "savemgr.h"
 #include "scenario.h"
@@ -73,6 +74,7 @@
 #include "shroudfx.h"
 #include "spawner.h"
 #include "viewdiag.h"
+#include "benchplay.h"
 #include "connect.h"
 #include "stats.h"
 #include "stimer.h"
@@ -82,6 +84,7 @@
 #include "theme.h"
 #include "timer.h"
 #include "tracker.h"
+#include "moveprev.h"
 
 #include "bench.hh"
 #include "special.hh"
@@ -223,6 +226,10 @@ static double Paced_Tick_Ms(void)
 // Should the tick about to run be drawn first? False while the paced schedule is a tick behind.
 static bool Paced_Draw_Due(void)
 {
+	int const every = Viewdiag_Draw_Every();
+	if (every > 1) {
+		return((Frame % every) == 0 || (Frame & 127) == 0);
+	}
 	// Every 128th tick is drawn: the BENCH window lines are written by that draw.
 	if (!_ZoomPaced || _PacedDue == 0 || (Frame & 127) == 0) {
 		_PacedUndrawn = 0;
@@ -375,7 +382,7 @@ bool Main_Loop(void)
 	#else
 	while (!GameInFocus || (Overlay_Wants_Pause() && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH))) {
 		if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
-			Sleep(500);
+			Sleep(Overlay_Needs_Present() ? 16 : 500);
 			Windows_Message_Handler();
 		} else {
 			Sleep(10);
@@ -521,6 +528,7 @@ bool Main_Loop(void)
 			FrameProf::Add_Since(FrameProf::S_Input, prof_at);
 			if (Paced_Draw_Due()) {
 				FrameProf::Scope prof_render(FrameProf::S_Map_Render);
+				RenderJobs::Scope jobs;
 				Map.Render();
 				Render_Pace_Mark();
 			}
@@ -687,6 +695,7 @@ bool Main_Loop(void)
 		 * so the loop returns without a score screen or dialog waiting on a click.
 		 */
 		Viewdiag_Tick();
+		Benchplay_Tick();
 		int bench_frames = Spawner_Benchmark_Frames();
 		if (bench_frames > 0) {
 			static unsigned int bench_start_time = 0;
@@ -840,6 +849,16 @@ void Keyboard_Process(KeyNumType & input)
 
 	// Escape leaves Orbital Drop landing zone mode (dropmode.h).
 	if (Drop_LZ_Keyboard(input)) {
+		input = KN_NONE;
+		return;
+	}
+
+	/*
+	**	Escape drops a held group move order (moveprev.h). It goes ahead of the order modes: a
+	**	latched attack-move or reverse arms the preview too, and taking Escape for the mode first
+	**	would leave the shown order to be given at the release.
+	*/
+	if (MovePreview::Keyboard(input)) {
 		input = KN_NONE;
 		return;
 	}
@@ -999,6 +1018,7 @@ void Sync_Delay(void)
 					Map.Input(input, x, y);
 					Keyboard_Process(input);
 					TacticalMap->AI();
+					RenderJobs::Scope jobs;
 					Map.Render();
 				}
 				if (!NetFrameTimer()) {
@@ -1023,6 +1043,7 @@ void Sync_Delay(void)
 				Map.Input(input, x, y);
 				Keyboard_Process(input);
 				TacticalMap->AI();
+				RenderJobs::Scope jobs;
 				Map.Render();
 			}
 			now = Pace_Now();
@@ -1041,6 +1062,7 @@ void Sync_Delay(void)
 					Map.Input(input, x, y);
 					Keyboard_Process(input);
 					TacticalMap->AI();
+					RenderJobs::Scope jobs;
 					Map.Render();
 				}
 				if (!FrameTimer) {

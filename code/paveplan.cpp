@@ -27,16 +27,19 @@
 #include "factory.h"
 #include "globals.h"
 #include "house.h"
+#include "hud.h"
 #include "isotype.h"
 #include "mouse.h"
 #include "observerzoom.h"
 #include "overtype.h"
 #include "partsys.h"
+#include "paveremove.h"
 #include "ramp.hh"
 #include "rulegate.h"
 #include "rules.h"
 #include "scheme.h"
 #include "session.h"
+#include "shroudsync.h"
 #include "smartdeform.h"
 #include "surface.h"
 #include "tactical.h"
@@ -48,6 +51,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 
@@ -61,8 +65,10 @@ namespace
 	unsigned char const INVALID_R = 236, INVALID_G = 44, INVALID_B = 36;
 	unsigned char const CUT_R = 255, CUT_G = 176, CUT_B = 40;
 	unsigned char const FILL_R = 72, FILL_G = 160, FILL_B = 255;
+	unsigned char const REMOVE_R = 255, REMOVE_G = 112, REMOVE_B = 32;
 	float const VALID_ALPHA = 0.22f;
 	float const INVALID_ALPHA = 0.30f;
+	float const REMOVE_ALPHA = 0.34f;
 
 
 	bool Is_Pave_Type(BuildingTypeClass const * type)
@@ -122,7 +128,27 @@ namespace
 
 	bool Is_Paved(CellClass const & cellref, BuildingTypeClass const * type)
 	{
-		return(cellref.Land_Type() == LAND_ROAD || cellref.ITType == type->ToTile->HeapID);
+		return(cellref.Land_Type() == LAND_ROAD || PavePlan::Is_Pavement(cellref, type));
+	}
+
+
+	// Bare ground again: the cell takes the clear tile, then it and its neighbours take their edge pieces.
+	void Unpave_Cell(Cell const & cell)
+	{
+		CellClass & cellref = Map[cell];
+		{
+			ShroudSync::TerrainWatch terrain_watch(cellref.ITType, cellref.SubTile, cellref.Height);
+			cellref.ITType = TILE_NONE;
+			cellref.SubTile = 0;
+		}
+		cellref.Fixup_LAT();
+		static FacingType const _sides[4] = { FACING_N, FACING_E, FACING_S, FACING_W };
+		for (FacingType side : _sides) {
+			CellClass & next = cellref.Adjacent_Cell(side);
+			next.Fixup_LAT();
+			next.Recalc_Attributes();
+		}
+		cellref.Recalc_Attributes();
 	}
 
 
@@ -170,6 +196,7 @@ namespace
 	PavePlan::Result _Preview;
 	bool _PreviewValid = false;
 	bool _PreviewDrag = false;
+	bool _PreviewRemove = false;
 	BuildingTypeClass const * _PreviewType = NULL;
 	Cell _PreviewFrom;
 	Cell _PreviewTo;
@@ -196,6 +223,24 @@ namespace
 	Cell Current_Footprint(void)
 	{
 		return(Map.ZoneCell + Map.ZoneOffset);
+	}
+
+
+	// The carried brush clears pavement: Alt is held, or the type only removes (PaveRemove=).
+	bool Removing(BuildingTypeClass const * type)
+	{
+		return(type != NULL && PaveRemove::Brush_Removes(type->IsPaveRemove, ::Keyboard->Down(KN_LALT)));
+	}
+
+
+	// A stroke's plan: laying (PavePlan::Build, levelled to from) or clearing (PavePlan::Build_Remove).
+	void Build_Stroke(HouseClass * house, BuildingTypeClass const * type, bool remove, Cell const & from, Cell const & to, PavePlan::Result & out)
+	{
+		if (remove) {
+			PavePlan::Build_Remove(house, type, from, to, out);
+		} else {
+			PavePlan::Build(house, type, from, to, Map[from].Height, false, out);
+		}
 	}
 
 
@@ -266,6 +311,36 @@ namespace
 		}
 		return(count);
 	}
+}
+
+
+/// <summary>
+/// Reports whether the type clears pavement instead of laying it (PaveRemove=).
+/// </summary>
+bool PavePlan::Is_Remove_Type(BuildingTypeClass const * type)
+{
+	return(Is_Pave_Type(type) && type->IsPaveRemove);
+}
+
+
+/// <summary>
+/// Reports whether the cell holds the type's pavement: its tile or one of the edge pieces the
+/// pavement tile turns into where a neighbour is not paved (CellClass::Fixup_LAT).
+/// </summary>
+bool PavePlan::Is_Pavement(CellClass const & cell, BuildingTypeClass const * type)
+{
+	IsometricTileType const tile = cell.ITType;
+	if (tile == TILE_NONE) {
+		return(false);
+	}
+	if (type != NULL && type->ToTile != NULL && tile == type->ToTile->HeapID) {
+		return(true);
+	}
+	if (IsometricTileTypeClass::PaveTile != ISOTILE_INVALID && tile == IsometricTileTypeClass::PaveTile) {
+		return(true);
+	}
+	IsometricTileType const lat = IsometricTileTypeClass::ClearToPaveLat;
+	return(lat != ISOTILE_INVALID && tile >= lat && tile <= IsometricTileType(lat + 15));
 }
 
 
@@ -343,6 +418,10 @@ bool PavePlan::Under_Ok(HouseClass const * house, BuildingTypeClass const * type
 /// </summary>
 void PavePlan::Build(HouseClass * house, BuildingTypeClass const * type, Cell const & from, Cell const & to, int target, bool click, Result & out)
 {
+	if (Is_Remove_Type(type)) {
+		Build_Remove(house, type, from, to, out);
+		return;
+	}
 	if (click) {
 		out.X0 = from.X;
 		out.Y0 = from.Y;
@@ -425,6 +504,48 @@ void PavePlan::Build(HouseClass * house, BuildingTypeClass const * type, Cell co
 
 
 /// <summary>
+/// Works out a stroke of a remove type (PaveRemove=): the cells between from and to, cut to
+/// PaveMaxSpan, whose pavement goes back to bare ground, and its price at the cell price. No
+/// ground moves. Reads the house and the map only; changes nothing.
+/// </summary>
+void PavePlan::Build_Remove(HouseClass * house, BuildingTypeClass const * type, Cell const & from, Cell const & to, Result & out)
+{
+	PaveLevel::Rectangle(from.X, from.Y, to.X, to.Y, type->PaveMaxSpan, out.X0, out.Y0, out.X1, out.Y1);
+	out.Target = 0;
+	out.Grid.Reset(out.X0, out.Y0, out.X1, out.Y1);
+	size_t const points = (size_t)out.Grid.Width * out.Grid.Height;
+	out.Plan = PaveLevel::Plan();
+	out.Plan.NewLevel.assign(points, 0);
+	out.Plan.Changed.assign(points, 0);
+	out.Plan.Write.assign(points, 0);
+
+	std::vector<Cell> feet;
+	Base_Feet(house, feet);
+	std::vector<PaveRemove::CellIn> cells;
+	cells.reserve((size_t)(out.X1 - out.X0 + 1) * (out.Y1 - out.Y0 + 1));
+	for (int y = out.Y0; y <= out.Y1; y++) {
+		for (int x = out.X0; x <= out.X1; x++) {
+			Cell const cell((short)x, (short)y);
+			PaveRemove::CellIn in;
+			in.OnMap = Map.In_Radar(cell);
+			if (in.OnMap) {
+				CellClass const & cellref = Map[cell];
+				in.Pavement = Is_Pavement(cellref, type) && cellref.Ramp == RAMP_NONE;	// The clear tile is flat.
+				in.Covered = cellref.Cell_Building() != NULL || (cellref.Overlay != OVERLAY_NONE && OverlayTypes[cellref.Overlay]->IsWall);
+				in.InReach = Near_Feet(feet, type, cell);
+			}
+			cells.push_back(in);
+		}
+	}
+	out.Plan.Paved = PaveRemove::Solve(cells, out.Plan.Verdicts);
+	out.Plan.Levelled = 0;
+	out.UnderCell.assign(cells.size(), 0);
+	out.Under = 0;
+	out.Price = out.Plan.Paved * type->Cost_Of(house);
+}
+
+
+/// <summary>
 /// Levels the ground under a pad the house places with a click, before the stock placement lays
 /// it, and charges the level fee. Returns false, changing nothing, when the house cannot pay the
 /// fee; true otherwise, including whenever the rule does not apply.
@@ -433,6 +554,9 @@ bool PavePlan::Level_Pad(HouseClass * house, BuildingTypeClass const * type, Cel
 {
 	if (house == NULL || !RuleGate::Pavement_Levels() || !house->Is_Human_Player() || !Is_Pave_Type(type)) {
 		return(true);
+	}
+	if (Is_Remove_Type(type)) {
+		return(false);	// Laid whole it would pave; it clears only through PAVE_PLAN.
 	}
 	Cell const pointer = Pointer_Cell(footprint, type);
 	if (!Map.In_Radar(pointer)) {
@@ -476,9 +600,10 @@ void PavePlan::Plan_Event(HouseClass * house, int type, int flags, Cell const & 
 		return;
 	}
 
-	bool const click = (flags & PLAN_CLICK) != 0;
+	bool const remove = PaveRemove::Flags_Remove(flags, Is_Remove_Type(btype));
+	bool const click = PaveRemove::Flags_Click(flags, Is_Remove_Type(btype));
 	Result result;
-	Build(house, btype, from, click ? from : to, Map[from].Height, false, result);
+	Build_Stroke(house, btype, remove, from, click ? from : to, result);
 	if (result.Plan.Paved == 0) {
 		if (house == PlayerPtr) {
 			Speak(VOX_DEPLOY);
@@ -498,13 +623,19 @@ void PavePlan::Plan_Event(HouseClass * house, int type, int flags, Cell const & 
 		house->Abandon_Production(RTTI_BUILDING, btype->HeapID, true);
 	}
 
-	Write_Ground(result);
+	if (!remove) {
+		Write_Ground(result);
+	}
 	int laid = 0;
 	for (int y = result.Y0; y <= result.Y1 && laid < reached; y++) {
 		for (int x = result.X0; x <= result.X1 && laid < reached; x++) {
 			int const verdict = Verdict_At(result, x, y);
 			if (verdict == PaveLevel::LEVEL || verdict == PaveLevel::FLAT) {
-				Pave_Cell(btype, house, Cell((short)x, (short)y));
+				if (remove) {
+					Unpave_Cell(Cell((short)x, (short)y));
+				} else {
+					Pave_Cell(btype, house, Cell((short)x, (short)y));
+				}
 				laid++;
 			}
 		}
@@ -570,7 +701,8 @@ bool PavePlan::Mouse_Release(Cell const & footprint)
 	}
 	Cell const here = Pointer_Cell(footprint, type);
 	Cell const anchor = pressed ? _Anchor : here;
-	bool const click = (anchor == here);
+	bool const remove = Removing(type);
+	bool const click = !remove && (anchor == here);
 	if (!Map.In_Radar(anchor)) {
 		Speak(VOX_DEPLOY);
 		return(true);
@@ -579,7 +711,7 @@ bool PavePlan::Mouse_Release(Cell const & footprint)
 		return(true);
 	}
 	Result estimate;
-	Build(PlayerPtr, type, anchor, here, Map[anchor].Height, false, estimate);
+	Build_Stroke(PlayerPtr, type, remove, anchor, here, estimate);
 	if (estimate.Plan.Paved == 0) {
 		Speak(VOX_DEPLOY);
 		return(true);
@@ -588,7 +720,7 @@ bool PavePlan::Mouse_Release(Cell const & footprint)
 		Speak(VOX_NO_CASH);
 		return(true);
 	}
-	Send_Pave_Plan(type->HeapID, click ? PLAN_CLICK : 0, anchor, here);
+	Send_Pave_Plan(type->HeapID, PaveRemove::Stroke_Flags(remove, click), anchor, here);
 	return(true);
 }
 
@@ -667,16 +799,18 @@ void PavePlan::Draw_Ground(Surface & composite)
 	bool const drag = Is_Dragging();
 	Cell const from = drag ? _Anchor : Pointer_Cell(footprint, type);
 	Cell const to = Pointer_Cell(footprint, type);
-	if (!_PreviewValid || _PreviewType != type || _PreviewDrag != drag || _PreviewFrom != from || _PreviewTo != to
+	bool const remove = Removing(type);
+	if (!_PreviewValid || _PreviewType != type || _PreviewDrag != drag || _PreviewRemove != remove || _PreviewFrom != from || _PreviewTo != to
 		|| Frame - _PreviewFrame >= PREVIEW_REFRESH_FRAMES || Frame < _PreviewFrame) {
 		_PreviewValid = false;
 		if (!Map.In_Radar(from)) {
 			return;
 		}
-		Build(PlayerPtr, type, from, to, Map[from].Height, false, _Preview);
+		Build_Stroke(PlayerPtr, type, remove, from, to, _Preview);
 		_PreviewValid = true;
 		_PreviewType = type;
 		_PreviewDrag = drag;
+		_PreviewRemove = remove;
 		_PreviewFrom = from;
 		_PreviewTo = to;
 		_PreviewFrame = Frame;
@@ -700,7 +834,7 @@ void PavePlan::Draw_Ground(Surface & composite)
 	}
 
 	// The cells the credits do not reach, in row order, show red like a refused cell; a click gets its pad's price back.
-	int const unpaid = _Preview.Plan.Paved - Cells_Reached(PlayerPtr, type, _Preview, drag ? 0 : type->Cost_Of(PlayerPtr));
+	int const unpaid = _Preview.Plan.Paved - Cells_Reached(PlayerPtr, type, _Preview, (drag || remove) ? 0 : type->Cost_Of(PlayerPtr));
 	int paved_seen = 0;
 	for (int y = _Preview.Y0; y <= _Preview.Y1; y++) {
 		for (int x = _Preview.X0; x <= _Preview.X1; x++) {
@@ -716,6 +850,8 @@ void PavePlan::Draw_Ground(Surface & composite)
 				bool const cut = grid.CellHeight[grid.Index(x, y)] >= target;
 				Push_Mark(marks, x, y, cut ? CUT_R : FILL_R, cut ? CUT_G : FILL_G, cut ? CUT_B : FILL_B, 0.28f, 0.0f, false, -1);
 				Push_Mark(marks, x, y, 236, 244, 255, 0.0f, 0.55f, false, target);
+			} else if (verdict == PaveLevel::FLAT && remove) {
+				Push_Mark(marks, x, y, REMOVE_R, REMOVE_G, REMOVE_B, REMOVE_ALPHA, 0.95f, false, -1);
 			} else if (verdict == PaveLevel::FLAT) {
 				Push_Mark(marks, x, y, VALID_R, VALID_G, VALID_B, VALID_ALPHA, 0.90f, false, -1);
 			} else if (verdict != PaveLevel::SKIP) {
@@ -730,68 +866,166 @@ void PavePlan::Draw_Ground(Surface & composite)
 }
 
 
-/// <summary>
-/// Draws the short hint beside the cursor while a pad is carried: what a click or the drag
-/// paves, the level work and the price, and what is missing when credits are short. Render only.
-/// </summary>
-void PavePlan::Draw_Hint(Surface & composite)
+namespace
 {
-	if (!_Shown || !_PreviewValid || PlayerPtr == NULL || MouseCursor == NULL || Pave_Cursor_Type() == NULL) {
-		return;
-	}
-	Point2D mouse;
-	if (!Camera_Zoom_Mouse(mouse)) {
-		return;
-	}
-
-	PaveLevel::Plan const & plan = _Preview.Plan;
-	BuildingTypeClass const * type = _PreviewType;
-	int const level_fee = plan.Levelled * type->PaveLevelCost;
-	bool const short_cash = plan.Paved > 0 && Cells_Reached(PlayerPtr, (BuildingTypeClass *)type, _Preview, _PreviewDrag ? 0 : type->Cost_Of(PlayerPtr)) < plan.Paved;
-	char line1[96] = "";
-	char line2[96] = "";
-	if (plan.Paved == 0) {
-		std::snprintf(line1, sizeof(line1), "PAVE  nothing to pave");
-	} else {
+	/*
+	 * The stroke's size and price, then the level work, the cells in the way and the shortfall:
+	 * line1 and line2 of the hint, or the explainer's figures. verb leads line1 when given.
+	 */
+	void Compose_Lines(char const * verb, char * line1, char * line2, size_t size)
+	{
+		PaveLevel::Plan const & plan = _Preview.Plan;
+		BuildingTypeClass const * type = _PreviewType;
+		char const * lead = (verb != NULL) ? verb : "";
+		char const * gap = (verb != NULL) ? " " : "";
+		int const level_fee = plan.Levelled * type->PaveLevelCost;
+		int const refund = (_PreviewDrag || _PreviewRemove) ? 0 : type->Cost_Of(PlayerPtr);
+		bool const short_cash = plan.Paved > 0 && Cells_Reached(PlayerPtr, (BuildingTypeClass *)type, _Preview, refund) < plan.Paved;
+		line1[0] = '\0';
+		line2[0] = '\0';
+		if (plan.Paved == 0) {
+			std::snprintf(line1, size, "%s%s%s", lead, gap, _PreviewRemove ? "no pavement to clear" : "nothing to pave");
+			return;
+		}
 		int const cells_price = plan.Paved * type->Cost_Of(PlayerPtr);
 		if (!_PreviewDrag && plan.Paved == 1 && plan.Levelled == 0) {
-			std::snprintf(line1, sizeof(line1), "PAVE 1 cell  $%d  drag to widen", cells_price);
+			std::snprintf(line1, size, "%s%s1 cell  $%d  drag to widen", lead, gap, cells_price);
 		} else {
-			std::snprintf(line1, sizeof(line1), "PAVE %dx%d  %d %s  $%d", _Preview.X1 - _Preview.X0 + 1, _Preview.Y1 - _Preview.Y0 + 1, plan.Paved, plan.Paved == 1 ? "cell" : "cells", cells_price);
+			std::snprintf(line1, size, "%s%s%dx%d  %d %s  $%d", lead, gap, _Preview.X1 - _Preview.X0 + 1, _Preview.Y1 - _Preview.Y0 + 1, plan.Paved, plan.Paved == 1 ? "cell" : "cells", cells_price);
 		}
 		int const blocked = Refused_Count(_Preview);
 		char level_part[48] = "";
 		char blocked_part[32] = "";
+		char under_part[32] = "";
 		if (plan.Levelled > 0) {
 			std::snprintf(level_part, sizeof(level_part), "LEVEL %d  +$%d", plan.Levelled, level_fee);
 		}
 		if (blocked > 0) {
 			std::snprintf(blocked_part, sizeof(blocked_part), "%s%d blocked", level_part[0] != '\0' ? "  " : "", blocked);
 		}
-		char under_part[32] = "";
 		if (_Preview.Under > 0) {
 			std::snprintf(under_part, sizeof(under_part), "%sUNDER %d", (level_part[0] != '\0' || blocked_part[0] != '\0') ? "  " : "", _Preview.Under);
 		}
 		if (level_part[0] != '\0' || blocked_part[0] != '\0' || under_part[0] != '\0') {
-			std::snprintf(line2, sizeof(line2), "%s%s%s", level_part, blocked_part, under_part);
+			std::snprintf(line2, size, "%s%s%s", level_part, blocked_part, under_part);
+		}
+		if (short_cash) {
+			char * last = (line2[0] != '\0') ? line2 : line1;
+			size_t const used = std::strlen(last);
+			std::snprintf(last + used, size - used, "  needs $%d more", std::max(1, _Preview.Price - PlayerPtr->Available_Money() - refund));
 		}
 	}
-	if (short_cash) {
-		char * last = (line2[0] != '\0') ? line2 : line1;
-		size_t const used = std::strlen(last);
-		int const refund = _PreviewDrag ? 0 : type->Cost_Of(PlayerPtr);
-		std::snprintf(last + used, sizeof(line1) - used, "  needs $%d more", std::max(1, _Preview.Price - PlayerPtr->Available_Money() - refund));
+
+
+	bool Hint_Ready(void)
+	{
+		return(_Shown && _PreviewValid && _PreviewType != NULL && PlayerPtr != NULL && Pave_Cursor_Type() != NULL);
 	}
+}
+
+
+/// <summary>
+/// Draws the short hint beside the cursor while a pad is carried, when the HUD is off: what a
+/// click or the drag paves or clears, the level work and the price, and what is missing when
+/// credits are short. With the HUD on, Explainer gives the HUD's panel instead. Render only.
+/// </summary>
+void PavePlan::Draw_Hint(Surface & composite)
+{
+	if (Hud_Active() || !Hint_Ready() || MouseCursor == NULL) {
+		return;
+	}
+	Point2D mouse;
+	if (!Camera_Zoom_Mouse(mouse)) {
+		return;
+	}
+	char line1[96];
+	char line2[96];
+	Compose_Lines(_PreviewRemove ? "REMOVE PAVEMENT" : "PAVE", line1, line2, sizeof(line1));
+	char const * const line3 = _PreviewRemove ? "release Alt to pave" : "hold Alt to remove pavement";
 
 	int const x = mouse.X - TacticalRect.X + 28;
 	int const y = mouse.Y - TacticalRect.Y + 24;
 	TextPrintType const style = TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW);
 	VideoUiScope scope;
-	Video_Ui_Scope_Rect(TacticalRect.X + x - 4, TacticalRect.Y + y - 4, 520, 40);
-	Fancy_Text_Print("%s", composite, TacticalRect, Point2D(x, y), Fetch_Scheme_By_Name("LightGrey"), TBLACK, style, line1);
+	Video_Ui_Scope_Rect(TacticalRect.X + x - 4, TacticalRect.Y + y - 4, 520, 54);
+	int line_y = y;
+	Fancy_Text_Print("%s", composite, TacticalRect, Point2D(x, line_y), Fetch_Scheme_By_Name(_PreviewRemove ? "Red" : "LightGrey"), TBLACK, style, line1);
 	if (line2[0] != '\0') {
-		Fancy_Text_Print("%s", composite, TacticalRect, Point2D(x, y + 14), Fetch_Scheme_By_Name("LightGrey"), TBLACK, style, line2);
+		line_y += 14;
+		Fancy_Text_Print("%s", composite, TacticalRect, Point2D(x, line_y), Fetch_Scheme_By_Name("LightGrey"), TBLACK, style, line2);
 	}
+	if (!_PreviewType->IsPaveRemove) {
+		Fancy_Text_Print("%s", composite, TacticalRect, Point2D(x, line_y + 14), Fetch_Scheme_By_Name("LightGrey"), TBLACK, style, line3);
+	}
+}
+
+
+/// <summary>
+/// Reports whether the carried pavement brush clears pavement this frame (Alt held, or a
+/// PaveRemove= type). Render only; a stroke carries the mode in its PAVE_PLAN flags.
+/// </summary>
+bool PavePlan::Brush_Removing(void)
+{
+	return(Removing(Pave_Cursor_Type()));
+}
+
+
+/// <summary>
+/// The pavement type the local player carries as a brush, or NULL. Render only.
+/// </summary>
+BuildingTypeClass const * PavePlan::Brush_Type(void)
+{
+	return(Pave_Cursor_Type());
+}
+
+
+/// <summary>
+/// The cells the carried brush covers this frame (one cell, or the drag's rectangle), for the build
+/// area grid to leave to the brush. False when no brush is shown. Render only.
+/// </summary>
+bool PavePlan::Brush_Cells(int & x0, int & y0, int & x1, int & y1)
+{
+	if (!Hint_Ready()) {
+		return(false);
+	}
+	x0 = _Preview.X0;
+	y0 = _Preview.Y0;
+	x1 = _Preview.X1;
+	y1 = _Preview.Y1;
+	return(true);
+}
+
+
+/// <summary>
+/// The HUD's explainer panel while a pavement brush is carried: the type's name, the stroke's
+/// figures and what the brush does and costs. Render only.
+/// </summary>
+bool PavePlan::Explainer(std::string & title, std::string & stats, std::string & body)
+{
+	if (!Hint_Ready()) {
+		return(false);
+	}
+	BuildingTypeClass const * type = _PreviewType;
+	char line1[128];
+	char line2[128];
+	Compose_Lines(NULL, line1, line2, sizeof(line1));
+	title = _PreviewRemove ? "REMOVE PAVEMENT" : type->Full_Name();
+	stats = line1;
+	if (line2[0] != '\0') {
+		stats += "  ";
+		stats += line2;
+	}
+	int const cell_price = type->Cost_Of(PlayerPtr);
+	char text[512];
+	if (_PreviewRemove) {
+		std::snprintf(text, sizeof(text), "Drag to clear pavement. $%d/cell. A click clears the cell under the pointer, a drag a rectangle up to %d cells a side, back to bare ground; the pad stays on the cursor. Pavement under walls and structures stays.%s Right click ends a drag.",
+			cell_price, type->PaveMaxSpan, type->IsPaveRemove ? "" : " Release Alt to pave.");
+	} else {
+		std::snprintf(text, sizeof(text), "Drag to pave. Hold Alt to remove pavement. $%d/cell. A click paves the cell under the pointer, a drag a rectangle up to %d cells a side, levelled to the first cell at $%d more for each cell levelled. Fast ground that stops Tiberium and burrowing units. Right click ends a drag.",
+			cell_price, type->PaveMaxSpan, type->PaveLevelCost);
+	}
+	body = text;
+	return(true);
 }
 
 
@@ -801,5 +1035,6 @@ void PavePlan::Clear(void)
 	_Cancelled = false;
 	_PreviewValid = false;
 	_PreviewType = NULL;
+	_PreviewRemove = false;
 	_Shown = false;
 }

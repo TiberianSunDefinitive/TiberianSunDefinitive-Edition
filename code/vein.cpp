@@ -395,8 +395,8 @@ void VeinholeMonsterClass::Draw_All(void)
 	**	GPU world view: vein cells the simulation has just removed are drawn once more, shrivelling and
 	**	fading out over a moment (spritefx.cpp). A ghost is a copy of the last picture, never a game object.
 	*/
-	SpriteFxVeinGhost ghosts[256];
-	int const ghost_count = SpriteFx_Vein_Ghosts(ghosts, 256);
+	static SpriteFxVeinGhost ghosts[SPRITEFX_VEIN_GHOSTS_MAX];
+	int const ghost_count = SpriteFx_Vein_Ghosts(ghosts, SPRITEFX_VEIN_GHOSTS_MAX);
 	if (ghost_count > 0) {
 		ShapeSet const * shape = (ShapeSet const *)OverlayTypes[OVERLAY_VEINS]->Get_Image_Data();
 		for (int i = 0; i < ghost_count && shape != NULL; i++) {

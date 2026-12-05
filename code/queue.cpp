@@ -3332,7 +3332,9 @@ static int Process_Reconnect_Dialog(CDTimerClass<SystemTimerClass> *timeout_time
 
 }	// end of Process_Reconnect_Dialog
 
-static int SyncNameButtonControlsIDs[MAX_PLAYERS] = {
+// The old Win32 reconnect dialog has rows for eight players only. It opens only when the shell
+// screens cannot (Shell_Reconnect_Begin fails); the shell reconnect screen lists every player.
+static int SyncNameButtonControlsIDs[8] = {
 	IDC_DISCONNECT_PLAYER1,
 	IDC_DISCONNECT_PLAYER2,
 	IDC_DISCONNECT_PLAYER3,
@@ -3342,7 +3344,7 @@ static int SyncNameButtonControlsIDs[MAX_PLAYERS] = {
 	IDC_DISCONNECT_PLAYER7,
 	IDC_DISCONNECT_PLAYER8
 };
-static int SyncBarControlIDs[MAX_PLAYERS] = {
+static int SyncBarControlIDs[ARRAY_SIZE(SyncNameButtonControlsIDs)] = {
 	IDC_DISCONNECT_PLAYER1_BOX,
 	IDC_DISCONNECT_PLAYER2_BOX,
 	IDC_DISCONNECT_PLAYER3_BOX,
@@ -3373,7 +3375,7 @@ static int Connection_Index(int player)
 /// <param name="window">The reconnect dialog that owns the bar controls.</param>
 void Draw_Sync_Bars(HWND window)
 {
-	for (int i = 0; i < Session.Players.Count(); i++) {
+	for (int i = 0; i < Session.Players.Count() && i < ARRAY_SIZE(SyncBarControlIDs); i++) {
 		RECT bar_winrect;
 		Get_Display_Rect(GetDlgItem(window, SyncBarControlIDs[i]), &bar_winrect);
 
@@ -3697,14 +3699,14 @@ INT_PTR CALLBACK Reconnect_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 			Add_Modeless_Dialog(window);
 
 			int i;
-			for (i = 0; i < MAX_PLAYERS; i++) {
+			for (i = 0; i < ARRAY_SIZE(SyncNameButtonControlsIDs); i++) {
 				HWND button = GetDlgItem(window, SyncNameButtonControlsIDs[i]);
 				EnableWindow(button, FALSE);
 				HWND bar = GetDlgItem(window, SyncBarControlIDs[i]);
 				EnableWindow(bar, FALSE);
 			}
 
-			for (i = 0; i < MAX_PLAYERS; i++) {
+			for (i = 0; i < ARRAY_SIZE(SyncNameButtonControlsIDs); i++) {
 				HWND button = GetDlgItem(window, SyncNameButtonControlsIDs[i]);
 				HWND bar = GetDlgItem(window, SyncBarControlIDs[i]);
 				if (i < Session.Players.Count()) {

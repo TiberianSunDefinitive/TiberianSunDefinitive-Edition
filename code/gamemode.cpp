@@ -85,7 +85,7 @@ namespace
 		std::snprintf(mode.Name, sizeof(mode.Name), "%s", "Battle");
 		std::snprintf(mode.Summary, sizeof(mode.Summary), "%s", "The standard game. Destroy every enemy.");
 		mode.MinPlayers = 2;
-		mode.MaxPlayers = MAX_PLAYERS;
+		mode.MaxPlayers = DEFAULT_MAX_PLAYERS;
 		mode.MapMaxPlayers = 0;
 		mode.Teams = MODETEAMS_FREE;
 		std::fill(std::begin(mode.Forced), std::end(mode.Forced), (signed char)-1);
@@ -107,9 +107,13 @@ namespace
 	{
 		ini.Get_String(section, "Name", mode.Name, mode.Name, sizeof(mode.Name));
 		ini.Get_String(section, "Summary", mode.Summary, mode.Summary, sizeof(mode.Summary));
+		mode.SoleSurvivor = ini.Get_Bool(section, "SoleSurvivor", mode.SoleSurvivor);
+
+		// Sole Survivor seats up to sixteen, the extra players starting on open ground (scenario.cpp).
+		int const seats = mode.SoleSurvivor ? MAX_PLAYERS : mode.MaxPlayers;
 		mode.MinPlayers = std::clamp(ini.Get_Int(section, "MinPlayers", mode.MinPlayers), 1, (int)MAX_PLAYERS);
-		mode.MaxPlayers = std::clamp(ini.Get_Int(section, "MaxPlayers", mode.MaxPlayers), mode.MinPlayers, (int)MAX_PLAYERS);
-		mode.MapMaxPlayers = std::clamp(ini.Get_Int(section, "MapMaxPlayers", mode.MapMaxPlayers), 0, (int)MAX_PLAYERS);
+		mode.MaxPlayers = std::clamp(ini.Get_Int(section, "MaxPlayers", seats), mode.MinPlayers, (int)MAX_PLAYERS);
+		mode.MapMaxPlayers = std::clamp(ini.Get_Int(section, "MapMaxPlayers", mode.MapMaxPlayers), 0, (int)MAX_START_POSITIONS);
 		mode.AlliesAssist = ini.Get_Bool(section, "AlliesAssist", mode.AlliesAssist);
 
 		char teams[16];
@@ -141,7 +145,6 @@ namespace
 		mode.HoldMinutes = std::clamp(ini.Get_Int(section, "HoldMinutes", mode.HoldMinutes), 0, 60);
 		mode.HillRadius = std::clamp(ini.Get_Int(section, "HillRadius", mode.HillRadius), 2, 10);
 
-		mode.SoleSurvivor = ini.Get_Bool(section, "SoleSurvivor", mode.SoleSurvivor);
 		mode.RespawnSeconds = std::clamp(ini.Get_Int(section, "RespawnSeconds", mode.RespawnSeconds), 0, 120);
 		mode.KillLimit = std::clamp(ini.Get_Int(section, "KillLimit", mode.KillLimit), 0, 100);
 
@@ -640,6 +643,12 @@ unsigned int Rulesets::Match_Hash(unsigned int map_digest)
 		hash = RulesMatch::Fold(hash, (unsigned int)modes_ini.Get_Unique_ID());
 	}
 	hash = RulesMatch::Fold_Text(hash, GameModes::Active().ID);
+	// LATGEN.INI appends tile sets and decides which tile a cell of them holds.
+	CCFileClass latgen("LATGEN.INI");
+	CCINIClass latgen_ini;
+	if (latgen.Is_Available() && latgen_ini.Load(latgen, false)) {
+		hash = RulesMatch::Fold(hash, (unsigned int)latgen_ini.Get_Unique_ID());
+	}
 	// The shrinking zone's settings live in the mode's overlay and its lobby row is not a rule: both must agree.
 	if (unsigned const zone = ZoneMode::Config_Digest()) {
 		hash = RulesMatch::Fold(hash, zone);
@@ -670,6 +679,11 @@ unsigned int Rulesets::Lobby_Hash(void)
 	CCINIClass modes_ini;
 	if (modes.Is_Available() && modes_ini.Load(modes, false)) {
 		hash = RulesMatch::Fold(hash, (unsigned int)modes_ini.Get_Unique_ID());
+	}
+	CCFileClass latgen("LATGEN.INI");
+	CCINIClass latgen_ini;
+	if (latgen.Is_Available() && latgen_ini.Load(latgen, false)) {
+		hash = RulesMatch::Fold(hash, (unsigned int)latgen_ini.Get_Unique_ID());
 	}
 	hash = RulesMatch::Fold_Text(hash, OPENTS_VERSION_DISPLAY);
 	hash = RulesMatch::Fold_Text(hash, OPENTS_TREE_DIGEST);

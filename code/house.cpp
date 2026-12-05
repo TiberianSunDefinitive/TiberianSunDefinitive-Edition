@@ -181,6 +181,7 @@
 #include "mono.h"
 #include "mouse.h"
 #include "overtype.h"
+#include "padlimit.h"
 #include "quarry.h"
 #include "revent.h"
 #include "rules.h"
@@ -1290,6 +1291,12 @@ int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool includ
 
 		case RTTI_AIRCRAFTTYPE: {
 			AircraftTypeClass const * atype = (AircraftTypeClass const *)type;
+			// One helipad, one aircraft binds new orders only. A forced check (Who_Can_Build_Me's legal test, which
+			// Update_Factories and Begin_Production use) must not see it, or full pads would cancel the aircraft in
+			// production and lock a held order.
+			if (!forced && Is_Pad_Aircraft_Full(atype)) {
+				return(-1);
+			}
 			if (atype->BuildLimit <= 0) {
 				return(PAQuantity.Value(type->Fetch_Heap_ID()) < abs(atype->BuildLimit));
 			}
@@ -1337,6 +1344,23 @@ FactoryClass *HouseClass::Factory_Producing_This(ObjectTypeClass const * object)
 		}
 	}
 	return(fptr);
+}
+
+
+/// <summary>
+/// Has low power just switched off a weapon-carrying structure of the house? Reads synced state only.
+/// </summary>
+static bool Has_Unpowered_Defense(HouseClass const * house)
+{
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass const * building = Buildings[index];
+		if (building == NULL || building->House != house || !building->IsActive || building->IsInLimbo) continue;
+		if (!building->IsOn || building->Strength <= 0 || building->StunDuration > 0) continue;
+		if (building->Is_Weapon_Equipped() && !building->Is_Powered_On()) {
+			return(true);
+		}
+	}
+	return(false);
 }
 
 
@@ -1392,6 +1416,7 @@ void HouseClass::AI(void)
 	AIOpportunity::Update(this);
 
 	Trim_Upgrade_Queues();
+	Trim_Pad_Aircraft_Queue();
 	Build_Queue_AI();
 
 	if ((Frame % 100) == 0) {
@@ -1648,7 +1673,11 @@ void HouseClass::AI(void)
 
 		if (SpeakPowerDelay == 0 && Power_Fraction() < 1) {
 			if (ABQuantity.Value(Rule->BuildConst[0]->HeapID) > 0) {
+				bool const new_spell = _low_power_frame < 0;
 				Speak(VOX_LOW_POWER);
+				if (new_spell && Has_Unpowered_Defense(this) && Is_Restored_Voice_Ready(VOX_BASE_DEFENSES_OFFLINE)) {
+					Speak(VOX_BASE_DEFENSES_OFFLINE);
+				}
 				_low_power_house = this;
 				_low_power_frame = Frame;
 				SpeakPowerDelay = Options.Normalize_Delay(int(TICKS_PER_MINUTE * Rule->SpeakDelay));
@@ -2646,6 +2675,17 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool resume)
 		}
 	}
 
+	// One helipad, one aircraft: a new order needs a helipad no aircraft, built or ordered, has taken; resuming a held one does not.
+	if (!resume && Is_Pad_Aircraft_Full(tech)) {
+		FactoryClass * held = Fetch_Factory(type, id);
+		if (held == NULL || !held->IsSuspended || held->Get_Object() == NULL || held->Get_Object()->TClass != tech) {
+			if (Is_Player_Control()) {
+				Sound_Effect(Rule->ScoldSound);
+			}
+			return(PROD_CANT);
+		}
+	}
+
 	fptr = Fetch_Factory(type, id);
 
 	// One queue must not start a type the house's other queues already hold up to its BuildLimit.
@@ -3377,7 +3417,7 @@ TechnoTypeClass const * HouseClass::Suggest_New_Object(RTTIType objecttype, bool
 	switch (objecttype) {
 		case RTTI_AIRCRAFT:
 		case RTTI_AIRCRAFTTYPE:
-			if (BuildAircraft != AIRCRAFT_NONE) {
+			if (BuildAircraft != AIRCRAFT_NONE && !Is_Pad_Aircraft_Full(AircraftTypes[BuildAircraft])) {
 				return(AircraftTypes[BuildAircraft]);
 			}
 			return(NULL);
@@ -3607,8 +3647,9 @@ void HouseClass::MPlayer_Defeated(void)
 	**	Set the defeat flag for this house
 	*/
 	IsDefeated = true;
+	VoxType const fell = Speech_Has_Resigned(this) ? Restored_Voice_Or(VOX_PLAYER_HAS_RESIGNED, VOX_PLAYER_WAS_DEFEATED) : VOX_PLAYER_WAS_DEFEATED;
 	if (this != PlayerPtr && !IsObserver && (Class == NULL || !Class->IsMultiplayPassive)) {
-		Speak(VOX_PLAYER_WAS_DEFEATED);
+		Speak(fell);
 	}
 
 	// The next house update takes a one-shot crate weapon away from a defeated house.
@@ -3667,7 +3708,7 @@ void HouseClass::MPlayer_Defeated(void)
 		**	Pop up a message showing that I was defeated
 		*/
 		wsprintf(txt, Fetch_String(TXT_PLAYER_DEFEATED), (char const *)IniName);
-		Session.Messages.Add_Message(NULL, 0, txt, Session.ColorIdx,
+		Session.Messages.Add_Message(NULL, 0, txt, Scheme,
 		TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
 
 		Speak(Match_End_Voice(false));
@@ -3684,7 +3725,7 @@ void HouseClass::MPlayer_Defeated(void)
 
 			Session.Messages.Add_Message(NULL, 0, txt, Scheme,
 				TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
-			Speak(VOX_PLAYER_WAS_DEFEATED);
+			Speak(fell);
 			Map.Flag_To_Redraw();
 		}
 		DebugString("MPlayer_Defeated() - Opponent %s has been defeated\n", (char const *)IniName);
@@ -5290,7 +5331,7 @@ int HouseClass::AI_Aircraft(void)
 	std::vector<AircraftType> bestlist;
 	bestlist.reserve(AircraftTypes.Count());
 	for (AircraftType type = AircraftType(0); type < AircraftTypes.Count(); type++) {
-		if (counter[type] > 0 && Can_Build(AircraftTypes[type], false, false) && AircraftTypes[type]->Cost_Of(this) <= Available_Money()) {
+		if (counter[type] > 0 && Can_Build(AircraftTypes[type], false, false) && !Is_Pad_Aircraft_Full(AircraftTypes[type]) && AircraftTypes[type]->Cost_Of(this) <= Available_Money()) {
 			if (bestval == -1 || bestval < counter[type]) {
 				bestval = counter[type];
 				bestlist.clear();
@@ -8583,6 +8624,131 @@ bool HouseClass::Is_Plug_Limited(TechnoTypeClass const * type) const
 
 
 /// <summary>
+/// Is the type an aircraft that docks at a helipad (one helipad, one aircraft: padlimit.h)?
+/// </summary>
+bool HouseClass::Is_Pad_Aircraft(TechnoTypeClass const * type)
+{
+	if (type == NULL || type->RTTI != RTTI_AIRCRAFTTYPE) {
+		return(false);
+	}
+	for (int i = 0; i < type->Dock.Count(); i++) {
+		if (type->Dock[i] != NULL && type->Dock[i]->IsHelipad) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Does one helipad, one aircraft bind this house? Every house in skirmish and network games; in
+/// the campaign only the player, so the missions' computer air forces stay as they were made.
+/// </summary>
+bool HouseClass::Pad_Limit_Applies(void) const
+{
+	return(RuleGate::Pad_Aircraft_Limit() && (Session.Type != GAME_NORMAL || Is_Human_Player()));
+}
+
+
+int HouseClass::Pads_Owned(void) const
+{
+	int pads = 0;
+	for (int i = 0; i < BuildingTypes.Count(); i++) {
+		if (BuildingTypes[i]->IsHelipad) {
+			pads += ABQuantity.Value(i);
+		}
+	}
+	return(pads);
+}
+
+
+/// <summary>
+/// Counts this house's pad aircraft, the one being built in a factory included (it exists from
+/// the start of production).
+/// </summary>
+int HouseClass::Pad_Aircraft_Owned(void) const
+{
+	int owned = 0;
+	for (int i = 0; i < AircraftTypes.Count(); i++) {
+		if (Is_Pad_Aircraft(AircraftTypes[i])) {
+			owned += AQuantity.Value(i);
+		}
+	}
+	return(owned);
+}
+
+
+/// <summary>
+/// Counts the pad aircraft waiting in this house's factory queues, not yet started.
+/// </summary>
+int HouseClass::Pad_Aircraft_Queued(void) const
+{
+	int queued = 0;
+	for (int i = 0; i < Factories.Count(); i++) {
+		FactoryClass const * f = Factories[i];
+		if (f == NULL || f->House != this) {
+			continue;
+		}
+		for (int q = 0; q < f->QueuedObjects.Count(); q++) {
+			if (Is_Pad_Aircraft(f->QueuedObjects[q])) {
+				queued++;
+			}
+		}
+	}
+	return(queued);
+}
+
+
+/// <summary>
+/// True when the type docks at a helipad and every helipad of this house already has an
+/// aircraft, built, in production or queued. Simulation state only, so every machine refuses the
+/// same order.
+/// </summary>
+bool HouseClass::Is_Pad_Aircraft_Full(TechnoTypeClass const * type) const
+{
+	if (!Is_Pad_Aircraft(type) || !Pad_Limit_Applies()) {
+		return(false);
+	}
+	return(PadLimit::Is_Full(Pads_Owned(), Pad_Aircraft_Owned(), Pad_Aircraft_Queued()));
+}
+
+
+/// <summary>
+/// Drops queued pad aircraft, newest first, that no longer have a helipad, as after a pad is lost
+/// or sold. Nothing queued has been paid for; aircraft built or in production are left alone.
+/// </summary>
+void HouseClass::Trim_Pad_Aircraft_Queue(void)
+{
+	if (!Pad_Limit_Applies()) {
+		return;
+	}
+	int const queued = Pad_Aircraft_Queued();
+	if (queued == 0) {
+		return;
+	}
+	int excess = PadLimit::Excess_Queued(Pads_Owned(), Pad_Aircraft_Owned(), queued);
+	for (int i = Factories.Count() - 1; i >= 0 && excess > 0; i--) {
+		FactoryClass * f = Factories[i];
+		if (f == NULL || f->House != this) {
+			continue;
+		}
+		bool trimmed = false;
+		for (int q = f->QueuedObjects.Count() - 1; q >= 0 && excess > 0; q--) {
+			if (Is_Pad_Aircraft(f->QueuedObjects[q])) {
+				f->QueuedObjects.Delete_Index(q);
+				excess--;
+				trimmed = true;
+			}
+		}
+		if (trimmed && PlayerPtr == this) {
+			Map.Column[0].Flag_To_Redraw();
+			Map.Column[1].Flag_To_Redraw();
+		}
+	}
+}
+
+
+/// <summary>
 /// The RTTI a PLACE event carries for a completed building of this type: RTTI_BUILDINGTYPE
 /// selects the DEF factory and RTTI_BUILDING the BLD factory (HouseClass::Place_Object).
 /// </summary>
@@ -10452,6 +10618,9 @@ bool HouseClass::Is_Build_Limited(TechnoTypeClass const * type) const
 		}
 
 		case RTTI_AIRCRAFTTYPE:
+			if (Is_Pad_Aircraft_Full(type)) {
+				return(true);
+			}
 			if (type->BuildLimit <= 0) {
 				if (queued + PAQuantity.Value(type->Fetch_Heap_ID()) >= abs(type->BuildLimit)) {
 					return(true);

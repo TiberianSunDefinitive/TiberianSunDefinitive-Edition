@@ -359,7 +359,7 @@ bool MapPreviewClass::Create_Rendered_Preview(int scale)
 	for (int i = 0; i < MAX_PREVIEW_WAYPOINTS; i++) {
 		Waypoints[i].Valid = false;
 	}
-	for (int i = 0; i < MAX_PLAYERS && i < MAX_PREVIEW_WAYPOINTS; i++) {
+	for (int i = 0; i < MAX_START_POSITIONS && i < MAX_PREVIEW_WAYPOINTS; i++) {
 		if (Scen->Is_Valid_Waypoint(i)) {
 			Cell const cell = Scen->Get_Waypoint_Cell(i);
 			Point2D pos = TacticalMap->Coord_To_Pixel_Absolute(Coord_Whole(Coord(cell)));
@@ -591,7 +591,7 @@ void MapPreviewClass::Create_Preview(int scale, bool rendered)
 	for (int i = 0; i < MAX_PREVIEW_WAYPOINTS; i++) {
 		Waypoints[i].Valid = false;
 	}
-	for (int i = 0; i < MAX_PLAYERS && i < MAX_PREVIEW_WAYPOINTS; i++) {
+	for (int i = 0; i < MAX_START_POSITIONS && i < MAX_PREVIEW_WAYPOINTS; i++) {
 		if (Scen->Is_Valid_Waypoint(i)) {
 			Cell cell = Scen->Get_Waypoint_Cell(i);
 			Point2D pos = Cell_To_Map_Pixel(cell);

@@ -25,6 +25,7 @@
 #include "dbgprint.h"
 #include "discordrpc.h"
 #include "announceduckgame.h"
+#include "campaignsteps.h"
 #include "dsaudio.h"
 #include "fsmapsel.h"
 #include "globals.h"
@@ -57,6 +58,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <string>
 #include <thread>
@@ -132,8 +134,8 @@ MissionPlaceType const _Places[] = {
 	{"NOD4B",   40.27,   22.50, "Katerini, Greece", false},
 	{"NOD5A",   33.35, -102.50, "Lubbock, Texas", false},		// The Tacitus crash site.
 	{"NOD6A",   36.17, -115.14, "Las Vegas, Nevada", false},
-	{"NOD6B",   37.14, -108.67, "Cortez, Colorado", true},		// The original reticle.
-	{"NOD6C",   32.48, -108.69, "Lordsburg, New Mexico", true},	// The original reticle.
+	{"NOD6B",   40.23, -111.66, "Provo, Utah", false},			// NOD_M06: "the GDI medical colony near Provo".
+	{"NOD6C",   32.48, -108.69, "New Detroit", false},			// NOD_M06 and the briefing; placed on the original reticle.
 	{"NOD7A",   28.05,  -97.15, "Corpus Christi, Texas", false},
 	{"NOD7B",   32.75,  -97.80, "Fort Worth, Texas", false},
 	{"NOD8A",   66.36,   23.66, "Overtornea, Sweden", false},
@@ -803,6 +805,11 @@ class MissionBookClass
 				}
 				place.Name = Shell_From_Ansi(text);
 
+				// The stock book misspells one name ("Detroy Hassan's Temple").
+				if (_stricmp(scenario, "NOD3A.MAP") == 0 && _stricmp(text, "Detroy Hassan's Temple") == 0) {
+					place.Name = "Destroy Hassan's Temple";
+				}
+
 				char key[64] = "";
 				ini->Get_String(scenario, "Briefing", "", key, sizeof(key));
 				if (key[0] != '\0') {
@@ -877,9 +884,130 @@ void Locate(PlaceType & place)
 }
 
 
+// The letters a campaign's maps begin with: "NOD" for "NOD6A", "FSGDI" for "FSGDI03".
+std::string Campaign_Prefix(std::string const & map)
+{
+	std::string prefix;
+	for (char ch : map) {
+		if (!isalpha((unsigned char)ch)) break;
+		prefix += (char)toupper((unsigned char)ch);
+	}
+	return(prefix);
+}
+
+
+// A campaign's missions in the order of its map selection graph.
+struct CampaignOrderType
+{
+	std::vector<std::string> Maps;					// Its maps, as the table of places lists them.
+	std::vector<CampaignSteps::StepType> Steps;		// Their steps, one for each map.
+	std::vector<CampaignSteps::LinkType> Links;		// Which mission leads on to which.
+	std::string First;								// The mission the campaign opens with.
+};
+
+
+/// <summary>
+/// Reads the map selection graph of the campaign whose maps begin with the prefix given: the
+/// side's list of stages in MAPSEL.INI (MAPSEL01.INI for Firestorm), each naming the mission it
+/// plays and the stages it offers next. The list's first stage is the opening mission; Firestorm's
+/// names no map, so its label stands for it.
+/// </summary>
+std::vector<CampaignSteps::LinkType> Read_Campaign_Links(std::string const & prefix, std::string & first)
+{
+	std::vector<CampaignSteps::LinkType> links;
+	bool const firestorm = prefix.compare(0, 2, "FS") == 0;
+	CCFileClass file(firestorm ? "MAPSEL01.INI" : "MAPSEL.INI");
+	CCINIClass ini;
+	if (!file.Is_Available() || !ini.Load(file, false)) {
+		return(links);
+	}
+
+	char const * const side = prefix.find("NOD") != std::string::npos ? "Nod" : "GDI";
+	std::vector<std::pair<std::string, std::string>> stages;
+	for (int number = 1; number <= 100; number++) {
+		char key[16];
+		snprintf(key, sizeof(key), "%d", number);
+		char label[64] = "";
+		if (ini.Get_String(side, key, "", label, sizeof(label)) <= 0) break;
+		char scenario[64] = "";
+		ini.Get_String(label, "Scenario", "", scenario, sizeof(scenario));
+		std::string map = Strip_Extension(scenario);
+		if (map.empty() && stages.empty()) map = Strip_Extension(label);
+		if (stages.empty()) first = map;
+		stages.push_back({Strip_Extension(label), map});
+	}
+
+	auto mission_of = [&](char const * label) {
+		std::string const wanted = Strip_Extension(label);
+		for (auto const & stage : stages) {
+			if (stage.first == wanted) return(stage.second);
+		}
+		return(std::string());
+	};
+
+	for (auto const & stage : stages) {
+		if (stage.second.empty()) continue;
+		int const entries = ini.Entry_Count(stage.first.c_str());
+		for (int index = 0; index < entries; index++) {
+			char const * key = ini.Get_Entry(stage.first.c_str(), index);
+			if (key == nullptr || !isdigit((unsigned char)key[0])) continue;
+			char next[64] = "";
+			ini.Get_String(stage.first.c_str(), key, "", next, sizeof(next));
+			std::string const to = mission_of(next);
+			if (!to.empty()) {
+				links.push_back({stage.second, to});
+			}
+		}
+	}
+	return(links);
+}
+
+
+// The order of the campaign whose maps begin with the prefix given, read once.
+CampaignOrderType const & Campaign_Order(std::string const & prefix)
+{
+	static std::deque<std::pair<std::string, CampaignOrderType>> _known;
+	for (auto const & known : _known) {
+		if (known.first == prefix) return(known.second);
+	}
+
+	CampaignOrderType order;
+	for (MissionPlaceType const & entry : _Places) {
+		if (_strnicmp(entry.Map, prefix.c_str(), prefix.size()) == 0 && isdigit((unsigned char)entry.Map[prefix.size()])) {
+			order.Maps.push_back(Strip_Extension(entry.Map));
+		}
+	}
+	order.Links = Read_Campaign_Links(prefix, order.First);
+	if (order.Links.empty()) {
+		// The graph could not be read (its archive is not mounted yet): asked again next time.
+		static CampaignOrderType _none;
+		_none = order;
+		return(_none);
+	}
+	order.Steps = CampaignSteps::Steps_Of(order.First, order.Maps, order.Links);
+	_known.push_back({prefix, order});
+	return(_known.back().second);
+}
+
+
 std::string Mission_Code(std::string const & map)
 {
-	// "GDI5A" -> "5A", "FSNOD07" -> "07".
+	// Tiberian Sun: the mission's step and its letter among the missions of that step, "7A" for
+	// Nod's Sheep's Clothing (NOD6A). Firestorm runs straight through: "FSNOD07" is "07".
+	std::string const prefix = Campaign_Prefix(map);
+	CampaignOrderType const & order = Campaign_Order(prefix);
+	for (CampaignSteps::StepType const & step : order.Steps) {
+		if (step.Map == Strip_Extension(map.c_str()) && step.Step > 0) {
+			if (prefix.compare(0, 2, "FS") == 0) {
+				char text[16];
+				snprintf(text, sizeof(text), "%02d", step.Step);
+				return(text);
+			}
+			return(CampaignSteps::Code_Of(step));
+		}
+	}
+
+	// A map the campaign graph does not know keeps the number its name carries.
 	size_t at = 0;
 	while (at < map.size() && isalpha((unsigned char)map[at])) at++;
 	return(at < map.size() ? map.substr(at) : map);
@@ -1060,9 +1188,10 @@ MapSelectScreenClass::MapSelectScreenClass(ScenarioClass * scenario, MapChoice &
 		MapStage * next = Data.Find_Stage_By_Name(selection->Get_Stage_Label());
 		if (next == nullptr || next->Get_Scenario_Name() == nullptr || next->Get_Scenario_Name()[0] == '\0') continue;
 
+		bool brief = Firestorm_Map_Brief_Shown(next->Get_Scenario_Name());
 		ChoiceType choice;
 		choice.StageLabel = selection->Get_Stage_Label();
-		choice.Voice = next->Get_Voiceover();
+		choice.Voice = brief ? next->Get_Voiceover() : nullptr;
 		choice.Key = (unsigned char)selection->Get_Index();
 		choice.Where.Map = Strip_Extension(next->Get_Scenario_Name());
 		choice.Code = Mission_Code(choice.Where.Map);
@@ -1071,15 +1200,17 @@ MapSelectScreenClass::MapSelectScreenClass(ScenarioClass * scenario, MapChoice &
 		if (choice.Where.Name.empty()) choice.Where.Name = choice.Where.Map;
 		// What the original screen typed out while the region was under the cursor: the
 		// stage's own description, from the string table or the control file.
-		if (next->Get_Description() != nullptr && next->Get_Description()[0] != '\0') {
-			std::string text = next->Get_Description();
-			for (char & ch : text) {
-				if (ch == '\r' || ch == '\n' || ch == '@') ch = ' ';
+		if (brief) {
+			if (next->Get_Description() != nullptr && next->Get_Description()[0] != '\0') {
+				std::string text = next->Get_Description();
+				for (char & ch : text) {
+					if (ch == '\r' || ch == '\n' || ch == '@') ch = ' ';
+				}
+				choice.Brief = Shell_From_Ansi(text.c_str());
+				choice.Where.Line = choice.Brief;
+			} else {
+				choice.Brief = choice.Where.Line;
 			}
-			choice.Brief = Shell_From_Ansi(text.c_str());
-			choice.Where.Line = choice.Brief;
-		} else {
-			choice.Brief = choice.Where.Line;
 		}
 		Choices.push_back(choice);
 	}
@@ -2606,8 +2737,10 @@ bool Shell_Map_Selection(ScenarioClass * scenario, int * choice, bool * to_menu)
 
 /// <summary>
 /// Lists a campaign's missions from the table of mission places, which holds every mission
-/// of the four campaigns in order. A campaign is told by the letters its maps begin with:
-/// the opening scenario "FSGDI01.MAP" claims every "FSGDI" map that is followed by a number.
+/// of the four campaigns. A campaign is told by the letters its maps begin with: the opening
+/// scenario "FSGDI01.MAP" claims every "FSGDI" map that is followed by a number. The missions
+/// are numbered and ordered by the campaign's map selection graph; should it be unreadable,
+/// by the numbers their names carry.
 /// </summary>
 std::vector<ShellMissionInfoType> Shell_Campaign_Missions(char const * opening_scenario)
 {
@@ -2616,13 +2749,11 @@ std::vector<ShellMissionInfoType> Shell_Campaign_Missions(char const * opening_s
 		return(missions);
 	}
 
-	std::string prefix;
-	for (char const * at = opening_scenario; isalpha((unsigned char)*at); at++) {
-		prefix += (char)toupper((unsigned char)*at);
-	}
+	std::string const prefix = Campaign_Prefix(opening_scenario);
 	if (prefix.empty()) {
 		return(missions);
 	}
+	CampaignOrderType const & order = Campaign_Order(prefix);
 
 	MissionBookClass book;
 	for (MissionPlaceType const & entry : _Places) {
@@ -2642,9 +2773,22 @@ std::vector<ShellMissionInfoType> Shell_Campaign_Missions(char const * opening_s
 		mission.Place = place.Place;
 		mission.Approx = place.Approx;
 		mission.Number = atoi(entry.Map + prefix.size());
+		for (CampaignSteps::StepType const & step : order.Steps) {
+			if (step.Map == mission.Map && step.Step > 0) {
+				mission.Number = step.Step;
+			}
+		}
+		for (CampaignSteps::LinkType const & link : order.Links) {
+			if (link.To == mission.Map && std::find(mission.Before.begin(), mission.Before.end(), link.From) == mission.Before.end()) {
+				mission.Before.push_back(link.From);
+			}
+		}
 		missions.push_back(mission);
 	}
 
+	std::stable_sort(missions.begin(), missions.end(), [](ShellMissionInfoType const & a, ShellMissionInfoType const & b) {
+		return(a.Number < b.Number);
+	});
 	return(missions);
 }
 

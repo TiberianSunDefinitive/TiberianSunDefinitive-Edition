@@ -55,6 +55,7 @@
 #include "ccini.h"
 #include "profile.h"
 #include "conquer.h"
+#include "convert.h"
 #include "data.h"
 #include "dbgprint.h"
 #include "gamedirs.h"		// for Search_Files.
@@ -63,6 +64,7 @@
 #include "ipxmgr.h"
 #include "language/language.h"
 #include "msgloop.h"
+#include "playercolors.h"
 #include "netglobal.h"
 #include "progress.h"
 #include "queue.h"
@@ -70,6 +72,7 @@
 #include "savestamps.h"
 #include "savestream.h"
 #include "scenario.h"
+#include "scheme.h"
 #include "spawner.h"
 #include "spawnhouse.h"
 #include "special.h"
@@ -621,6 +624,9 @@ void SessionClass::Read_MultiPlayer_Settings(void)
 
 	// Get the player's last-used Color
 	PrefColor = ConfigINI.Get_Int("MultiPlayer", "Color", 0);
+	if (!PlayerColors::Is_Valid(PrefColor)) {
+		PrefColor = 0;
+	}
 
 	if (!Session.IsWDT) {
 		int previous = House;
@@ -1086,8 +1092,17 @@ int SessionClass::Color_Index_To_Scheme(int id)
 		(2 * 16) + 1,
 	};
 
-	if (id < sizeof(_table)) {
+	if (id >= 0 && id < (int)sizeof(_table)) {
 		return(_table[id]);
+	}
+
+	// The colours past the game's eight name their scheme, wherever the rules list it.
+	if (PlayerColors::Is_Valid(id)) {
+		int const scheme = Fetch_Scheme_Index_By_Name(PlayerColors::Table[id].Scheme, NUM_INTENSITY_LEVELS);
+		if (scheme >= 0) {
+			return(scheme);
+		}
+		return(_table[0]);
 	}
 	return(id);
 }

@@ -35,6 +35,12 @@ inline int Firestorm_Mission_Number(char const * map)
 	return((map[5] - '0') * 10 + (map[6] - '0'));
 }
 
+// Firestorm stages show the Earth selection map without the bottom briefing panel or voice-over.
+inline bool Firestorm_Map_Brief_Shown(char const * map)
+{
+	return(Firestorm_Mission_Number(map) == 0);
+}
+
 // CABAL goes rogue in Nod mission 5, so from the briefing of that mission on, the Brotherhood's
 // own relay speaks on the Nod map instead of CABAL.
 inline bool Firestorm_Cabal_Hostile(char const * map)
@@ -43,10 +49,14 @@ inline bool Firestorm_Cabal_Hostile(char const * map)
 }
 
 // A voice over kept as a loose file under Speech\ is one of the new announcer lines and follows that
-// option; the original voice overs inside the MIX files always play.
+// option; the original voice overs inside the MIX files always play. Firestorm map briefings stay off.
 inline bool Briefing_Voice_Allowed(char const * name, bool extended_announcer)
 {
 	if (name == nullptr || name[0] == '\0') {
+		return(false);
+	}
+	if (_strnicmp(name, "Speech\\EVA\\FSMAP_", 17) == 0 || _strnicmp(name, "Speech/EVA/FSMAP_", 17) == 0 ||
+		_strnicmp(name, "Speech\\CABAL\\FSMAP_", 19) == 0 || _strnicmp(name, "Speech/CABAL/FSMAP_", 19) == 0) {
 		return(false);
 	}
 	bool loose = _strnicmp(name, "Speech\\", 7) == 0 || _strnicmp(name, "Speech/", 7) == 0;

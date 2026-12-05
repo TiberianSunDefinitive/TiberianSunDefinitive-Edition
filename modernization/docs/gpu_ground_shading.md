@@ -268,3 +268,57 @@ Before this work the ground varied by the tint of section 5 (plain classes, abou
 5. Context tint: plain ground beside any non-plain, non-water cell (roads, pavement) is greyer and 7 percent darker (the half cell where the plain share falls from 1 to 0.5, broken up by noise; near water the existing dampness handles it). At a cliff's foot (a cell two or more levels higher among the four cells nearest the pixel, from `s_cellHeight`) the ground is up to 7 percent darker and 8 percent more saturated. Dampness near water was already present (section 5).
 
 Limits: nothing was run or seen; all strengths are first guesses. The macro terms step by class strength at a class border where classes differ (Firestorm ground uses about half). Decals are procedural and simple. Variant mixing relies on sets having more than one variant; a set with two variants becomes a checkerboard. Cost, not measured: a few more noise reads and 3 detail fetches per ground pixel, plus 5 height fetches on plain ground when the cell light field is on.
+
+## 14. Ground shading carried across cliffs, rock slopes and extra images (tiles-1281, 2026-12-04; run in game)
+
+Found by dividing a picture by the same view with ground shading off (`LatDebug=4`): every tile of no ground class (cliff pieces, rock slopes and rubble, shore pieces) and every extra image was a flat island of unshaded art with a hard cell-edge border, against ground shaded by -6.5 to +16 percent. Four terms stopped at those borders: the macro variation (per class, no fade), the plain tint and soil bleeding (faded to nothing over the half cell before the border), the wear tint (meant for roads, full at the border of any cell that is not plain, so a dark band ran along every cliff) and the cliff foot darkening (plain cells only).
+
+What changed (`gputerrain.cpp`, `fs_gputerrain.sc`; no new sampler, the terrain shader uses all sixteen):
+* Natural ground of no class: a tile of no class whose land type is rock or beach (snow theatre: also snow on ice land), and that the walk does not draw as water, shore or crystal cliff, is drawn as kind 2 (`KIND_FIRST`, class 0, until now unused). The shader's class row 0 has a plain share of 1 and nothing else, so such a tile takes the plain tint, the soil bleeding near water and Tiberium, the cliff foot darkening and the macro drift, and no relief, detail, scatter or grass. `Ground_Natural`, `Ground_Cell_Tone`.
+* The ground field's plain share (G) is 1 on those cells too, so the plain effects of the ground beside them no longer fade toward a cliff, and the wear tint is left to roads, pavement and water edges.
+* The macro variation is a field, not shader noise: `s_tibField` is now two squares side by side (1024 x 512). The second holds per cell the drift itself: the map's slow noise at the cell (`GroundVar::Macro_Drift`, two octaves of integer-hash value noise at 1/36 and 1/210 a cell, seeded by the map seed, each channel -1.6 to 1.6) times the brightness, saturation and hue swing of the cell's class (`GpuGroundLook::VAR`; natural ground of no class, shores and crystal cliffs take the clear class's), as a byte: 128 none, 1 and 255 -/+ `VAR_FIELD_RANGE` 0.2. Every tile that is not water reads it between cell centres and applies it, whatever its kind: classed ground, cliffs, shores (not their water pixels), roads, pavement, extra images. Toward a road or pavement cell (none) it fades across the cells on both sides. The shader no longer evaluates the six noise reads a ground pixel that the drift cost. The drift's pattern on a map is therefore not the earlier releases' (another noise); its strength per class is the same. Rows are written and uploaded only when a cell's class in them changes or on a new map (`Var_Update_Field`, a second row hash over the class bits); the first square's upload is unchanged.
+* Extra images: an image over a diamond of plain or natural ground is drawn as kind 2 and takes the tint and drift. Its map position is not the instance's (which means nothing for an extra image): the pixel is placed on the plane of its tile's diamond, from the pixel, the map corner's absolute pixel and the tile's lift (`u_gvar[5].yzw`; `GroundVar::Plane_Place`), and then moved straight toward the viewer onto its own cell (`GroundVar::Light_Place`): the point of its diamond below the pixel on the screen. The ground field, the drift and the cell light are read there, so they run on from the diamond onto the image and from one cell's image to the next along a cliff.
+* Cell light on extra images (section 9): an extra image took its own cell's light. It now takes the blended light at that point of its diamond, with the same height rule as a diamond. A cliff face is therefore lit at the level of the ground at its foot, as before, and its light has no step from cell to cell along the cliff under a lamp or with height shading.
+
+Still per class, by design: relief strength, the detail layer and scatter decals (texture, zero mean). Sprites (units, buildings, overlays) still take their own cell's light. Limit: where a cliff bends, two faces side by side read the ground field a cell or two apart, so the Tiberium bleed can differ by a step of about 2 percent on the rock there.
+
+Measured on `mutants.map` and `access.map` at 3840 x 2160: see `_triage/progress-tiles-1281.md` (pictures in `_triage/shots-fixes-1280/tiles-1281`).
+
+## 15. Ground blended over stock slopes (latedge-1503, 2026-12-05; run in game)
+
+Owner, 2026-12-05 (`_triage/shots-owner-1205/24_lat_grass_hard_edges.png`): "these hard edges are not acceptable".
+Until now a stock slope was not open ground: the shader left it as its picture, and lat-1306 laid a ground on that
+picture on the CPU per cell and neighbour case. Every such border followed the cell (mask triangles, straight
+diagonals), and the field of the flat ground never reached into the slope.
+
+What it does now (`gputerrain.cpp` `Lat_Blend_Slope`, `Lat_Slope_Light`, `Lat_Set_Slope_Cell`, `Lat_Slope_Row`;
+`latblend.h` `Pack_Slope`, `SLOPE_NEAR_*`, `BROAD_KERNEL`; `latgensets.cpp` `LatGen_Slope_Light`; `fs_gputerrain.sc`
+`Lat_Ramp_Place`, `Lat_Slope_Texel`, `Lat_Slope_Lift`):
+* A stock slope of open land (ramp set and ramp edge fix-ups, both theatres) carries field code 32 (`CODE_SLOPE`, with
+  open and group clear) and the atlas place of its light box. Its diamond and its raised art (the extra image, whose
+  flags now carry the ramp type) are both blended. The pixel's map place is found on the ramp from its corner heights
+  (12 rows a level, bisection along the column), so the field, the bend and the noise read on the slope join those of
+  the flat cells round it without a step. The slope's own art is clear ground; a family's plain tile drawn there is
+  read at flat ground's density (latedge-1503 follow-up): where the pixel would be on flat ground at the level of the
+  slope there (0 to 2 levels above the cell's own, the ramp's height moved by noise of about 6 px, `LatGen::Slope_Lift`),
+  so one texel is one pixel as on flat ground and the flat cells at that level show the same texel at the same pixel
+  (`LatGen::Slope_Texel`); the lower ground's tiling gives way to the upper one's along a ragged line across the
+  slope's middle. (Read at the flat texel of the ramp place, as at first, one texel covered several pixels of a steep
+  face: stretched, vertically streaked grass.) The tile is multiplied by the light box: per pixel of the slope's art box the art's mean
+  brightness within 3 px over flat clear ground's (0.45 to 1.6), made once per slope record and uploaded into the tile
+  atlas (red channel). On a slope the detail mix and the small-patch keep are off (it has no painted picture), and
+  where every cell round it is one ground the slope is that ground.
+* Field: a slope that `Slope_Ground` lays (≤ 2 other edges) stands in for that ground; every other stock slope cannot be
+  read. Texels of cells that cannot be read take, besides the narrow bell, a broad one (`BROAD_KERNEL`, 2 cells each way)
+  of readable ground, more of it the less of the narrow bell they find (none from half its weight up, which every open
+  cell's texel has), and fade toward none below `BLUR_TOTAL_MIN`, so ground carries on over a slope band a few cells wide
+  and never ends in a step along the texels. The rows rebuilt round a change grow to `FIELD_REACH` 7.
+* Beside a slope: per cell the scan records which of its 8 neighbours are stock slopes (low byte of the field texel's
+  third channel). Toward them the flat cell's detail mix and small-patch keep fade to none over half a cell, so a piece
+  painted up to a slope's edge meets the slope's field-drawn ground without a straight cut.
+* `Slope_Ground` answers are asked again by the rolling ground scan on one pass in 8 (they change only with the tiles).
+* Debug view 10 (`[Benchmark] LatDebug=10`): a slow wave of the map place the blend reads (blue on a slope).
+
+Limits: the slope's light is its art's, so a ramp's fold between two faces (a corner ramp's centre column) stays a
+crease in the ground drawn on it, as in the stock art. The snow theatre's painted families (rock and grey ground) keep
+their art, so their staircase outlines along the cell layout are unchanged. Frame time: `_triage/progress-latedge-1503.md`.

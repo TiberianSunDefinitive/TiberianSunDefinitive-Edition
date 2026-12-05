@@ -63,6 +63,11 @@ namespace RuleGate
 	// the owner's start side; the original took the edge nearest the target, or a fixed edge.
 	inline bool Start_Side_Arrivals(void) { return(Rulesets::Is_Definitive()); }
 
+	// One helipad, one aircraft (padlimit.h): a house owns at most as many aircraft that dock at a
+	// helipad as it has helipads, those in production and queued included; the original builds any
+	// number and lands the extra ones on the ground.
+	inline bool Pad_Aircraft_Limit(void) { return(Rulesets::Is_Definitive()); }
+
 	// A player's armed vehicle that deploys (Artillery, Tick Tank) keeps a deploy order given on the
 	// move when it halts at the cell centre; the original's idle call at the end of the track replaced
 	// the deploy with Guard, which only an unarmed deployer such as the MCV was spared.
@@ -136,6 +141,12 @@ namespace RuleGate
 	// order. Rule->StopGuardsInPlace switches it off.
 	inline bool Stop_Guards_In_Place(void) { return(Rulesets::Is_Definitive()); }
 
+	// A human player's armed ground unit answers fire whenever it is free to (Stance::Free_To_Answer): also on
+	// a finished move, holding a spot, or busy with a target it cannot reach, and on guard or aggressive it
+	// goes after a shooter at any distance. The original answers only on guard, area guard or patrol with no
+	// target, and only a shooter within sight.
+	inline bool Player_Answers_Fire(void) { return(Rulesets::Is_Definitive()); }
+
 	// A crate drawn into a map's overlay layer stays in skirmish and network games; the original removes
 	// it outside campaigns. Rule->MapCratesKept switches it off. The lobby Crates option governs random crates only.
 	inline bool Map_Crates_Kept(void) { return(Rulesets::Is_Definitive()); }
@@ -176,6 +187,25 @@ namespace RuleGate
 	// (BuildingClass::Powered_Anims_Held). The original stops them at the pulse or switch-off, but the
 	// house's next power recalculation at full power, or a damage-state swap, starts them again.
 	inline bool Disabled_Structure_Anims_Hold(void) { return(Rulesets::Is_Definitive()); }
+
+	// A CliffLeap= vehicle also leaps between cells the ground joins when the leap saves a long drive round
+	// to a ramp (MapClass::Cliff_Leap_Shortcut), and loses CliffLeapDamage= percent of its strength on
+	// landing (never the last point). The original has no leaps.
+	inline bool Cliff_Leap_Rules(void) { return(Rulesets::Is_Definitive()); }
+
+	// An aircraft ordered onto water hovers over it for a while and then flies home instead of landing on
+	// it (AircraftClass, hoverhold.h). The original lands it on the water when the order is repeated.
+	inline bool Aircraft_Water_Hover(void) { return(Rulesets::Is_Definitive()); }
+
+	// A vehicle chasing a moving target out of range keeps its speed: it does not brake for its approach spot,
+	// picks a fresh spot before it reaches the stale one, and a new destination lifts the crawl a stop order set
+	// mid track (chasemomentum.h). The original slows, stops and starts again each time.
+	inline bool Chase_Momentum(void) { return(Rulesets::Is_Definitive()); }
+
+	// A laser fence post lays its runs once it has finished building, only toward posts that have
+	// finished too, and the new sections rise before the run goes live (laserfence.h). The original
+	// lays every run the moment a post is placed, toward posts still building too.
+	inline bool Laser_Fence_Rise(void) { return(Rulesets::Is_Definitive()); }
 
 	// Outside the campaign the Definitive rules change ion storms (ion.cpp): a dropship flies through
 	// one (fly.cpp), an air raid, a seeding run and the radar scan wait until it passes (super.cpp),

@@ -24,6 +24,7 @@
 #include "data.h"
 #include "dbgprint.h"
 #include "gamemode.h"
+#include "seatlimit.h"
 #include "globals.h"
 #include "goptions.h"
 #include "houstype.h"
@@ -91,25 +92,16 @@ int Net2_g_Col_House;
 /// <returns>Returns with the color the player should use.</returns>
 int Net2FirstFreeColor(int reqcolor, int index)
 {
-	int color;
-	while (1) {
-		int taken = 0;
-		color = reqcolor;
-		for (int i = 0; i < Session.Players.Count(); i++) {
-			if (i==index) {
-				continue;
-			}
-			if (Session.Players[i]->Player.Color == reqcolor) {
-				reqcolor++;
-				taken=1;
-			}
+	// A request outside the sixteen colours (a cleared picker sends -1) is given a free one too.
+	bool taken[PlayerColors::COUNT] = {};
+	for (int i = 0; i < Session.Players.Count(); i++) {
+		int const held = Session.Players[i]->Player.Color;
+		if (i != index && PlayerColors::Is_Valid(held)) {
+			taken[held] = true;
 		}
-		if (taken==0) {
-			break;
-		}
-		reqcolor %= MAX_PLAYERS;
 	}
-	return(color);
+	int const color = PlayerColors::Free_From(reqcolor, taken);
+	return(color >= 0 ? color : 0);
 }
 
 
@@ -374,7 +366,7 @@ void Net2DisplayGameList(void)
 /// every player in the game.</remarks>
 void Net2EncodeGameopt(char *out)
 {
-	static char useroptions[512];
+	static char useroptions[MAX_PLAYERS * (MPLAYER_NAME_MAX + 24)];
 
 	sprintf(out,"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
 		"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%d,%d,%s,%s:",
@@ -423,6 +415,20 @@ void Net2EncodeGameopt(char *out)
 	}
 
 	strcat(out, useroptions);
+}
+
+
+/*
+ * Does the encoded options string fit one packet whole? The seats come last, so a string cut to
+ * the packet would drop players from the end of the list on every guest. Sixteen seats with
+ * long names fit with a map file name of about a hundred characters; a longer one does not.
+ */
+bool Net2_Gameopt_Fits(void)
+{
+	static char buffer[4096];
+	memset(buffer, '\0', sizeof(buffer));
+	Net2EncodeGameopt(buffer);
+	return(strlen(buffer) < GAMEOPT_BUF_LEN);
 }
 
 
@@ -501,6 +507,24 @@ static void Lobby_Take_Local_House(int house)
 /// <summary>
 /// Adds Observer below the sides in a side picker and selects it when this seat is watching.
 /// </summary>
+/*
+ * Fills the hidden host or guest dialog's colour picker with all sixteen colours and selects the
+ * player's own. The shell lobby cycles this picker through every colour; a list shorter than
+ * that would clear its selection and send colour -1.
+ */
+static void Lobby_Fill_Color_Combo(HWND window)
+{
+	SendDlgItemMessage(window, IDC_YOURCOLOR, CB_RESETCONTENT, 0, 0);
+	for (int color = 0; color < PlayerColors::COUNT; color++) {
+		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, (WPARAM)-1, (LPARAM)Player_Color_Name(color));
+	}
+	if (!PlayerColors::Is_Valid(Session.ColorIdx)) {
+		Session.ColorIdx = 0;
+	}
+	SendDlgItemMessage(window, IDC_YOURCOLOR, CB_SETCURSEL, Session.ColorIdx, 0);
+}
+
+
 static void Lobby_Add_Observer_Side(HWND window)
 {
 	int item = SendDlgItemMessage(window, IDC_YOURSIDE, CB_INSERTSTRING, (WPARAM)-1, (LPARAM)"Observer");
@@ -998,12 +1022,21 @@ bool Net2Remote_Connect(void)
 		for (int i = 0; i < Session.Players.Count(); i++) {
 			if (Session.Players[i]->Player.House != LOBBY_OBSERVER_HOUSE) playing++;
 		}
+		// Sole Survivor starts the players past the map's start positions on open ground.
+		if (GameModes::At(Session.Options.GameMode).SoleSurvivor) {
+			waypoints = GameModes::At(Session.Options.GameMode).MaxPlayers;
+		}
 		if (waypoints < playing) {
 			PMessagePrintf(-1, Fetch_String(TXT_SCENARIO_TOO_SMALL));
 			EnableWindow(GetDlgItem(WS_Top_Window(), IDC_GO), TRUE);
 			_netresponse = 0;
 		} else if (_netresponse == IDC_GO && (playing < 2 || playing > MAX_PLAYERS)) {
 			PMessagePrintf(-1, playing < 2 ? "An observed match needs two players or computer players." : "Too many players: close a computer seat.");
+			EnableWindow(GetDlgItem(WS_Top_Window(), IDC_GO), TRUE);
+			_netresponse = 0;
+		} else if (_netresponse == IDC_GO && !Net2_Gameopt_Fits()) {
+			// The seat list would not reach every guest whole (Net2_Gameopt_Fits).
+			PMessagePrintf(-1, "The map's file name is too long for this many seats: rename the map or close a seat.");
 			EnableWindow(GetDlgItem(WS_Top_Window(), IDC_GO), TRUE);
 			_netresponse = 0;
 		} else if (_netresponse == IDC_GO && playing > GameModes::At(Session.Options.GameMode).MaxPlayers) {
@@ -1595,18 +1628,7 @@ INT_PTR CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 		SendDlgItemMessage(window, IDC_YOURSIDE, CB_SETCURSEL, sel_index, 0);
 		Lobby_Add_Observer_Side(window);
 
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_RESETCONTENT, 0, 0);
-
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, -1, (LPARAM)Fetch_String(TXT_GOLD));
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, -1, (LPARAM)Fetch_String(TXT_RED));
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, -1, (LPARAM)Fetch_String(TXT_BLUE));
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, -1, (LPARAM)Fetch_String(TXT_GREEN));
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, -1, (LPARAM)Fetch_String(TXT_ORANGE));
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, -1, (LPARAM)Fetch_String(TXT_SKY_BLUE));
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, -1, (LPARAM)Fetch_String(TXT_PURPLE));
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, -1, (LPARAM)Fetch_String(TXT_PINK));
-
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_SETCURSEL, Session.ColorIdx, 0);
+		Lobby_Fill_Color_Combo(window);
 
 		SendDlgItemMessage(window, IDC_AILEVEL_SLIDER, LB_RESETCONTENT, 0, 0);
 
@@ -1720,54 +1742,19 @@ INT_PTR CALLBACK MPlayer_Host_Dialog_Proc(HWND window, UINT message, WPARAM wpar
 
 				int old_color = Session.ColorIdx;
 
-				Session.ColorIdx = SendDlgItemMessage(window, IDC_YOURCOLOR, CB_GETCURSEL, 0, 0);
-				Session.PrefColor = Session.ColorIdx;
-
-				int newcolor;
-				int found;
-				int color = Session.ColorIdx;
-				for (;;) {
-					int count = 0;
-					newcolor = color;
-					found = FALSE;
-
-					while (count < Session.Players.Count()) {
-						if (count != 0 && Session.Players[count]->Player.Color == color) {
-							color++;
-							found = TRUE;
-						}
-						count++;
-					}
-
-					if (!found) break;
-
-					color %= MAX_MPLAYER_COLORS;
+				// A cleared picker answers CB_ERR (-1): keep the colour held, never pass -1 on.
+				int picked = (int)SendDlgItemMessage(window, IDC_YOURCOLOR, CB_GETCURSEL, 0, 0);
+				if (!PlayerColors::Is_Valid(picked)) {
+					picked = PlayerColors::Is_Valid(old_color) ? old_color : 0;
 				}
+				Session.ColorIdx = picked;
+				Session.PrefColor = picked;
 
-				int resolved = newcolor;
-				if (newcolor != Session.ColorIdx) {
+				// The host is seat 0; a colour another seat holds falls back to the next free one.
+				int resolved = Net2FirstFreeColor(picked, 0);
+				if (resolved != picked) {
 					PMessagePrintf(ColorSystem, Fetch_String(TXT_COLOR_IN_USE));
-
-					color = old_color;
-					for (;;) {
-						int count = 0;
-						old_color = color;
-						found = FALSE;
-
-						while (count < Session.Players.Count()) {
-							if (count != 0 && Session.Players[count]->Player.Color == color) {
-								color++;
-								found = TRUE;
-							}
-							count++;
-						}
-
-						if (!found) break;
-
-						color %= MAX_MPLAYER_COLORS;
-					}
-
-					resolved = old_color;
+					resolved = Net2FirstFreeColor(old_color, 0);
 				}
 
 				Session.ColorIdx = resolved;
@@ -2639,7 +2626,7 @@ static void Get_Join_Responses(void)
 				JoinState = JOIN_CONFIRMED;
 				strcpy (Session.GameName, Session.GPacket.Name);
 				Lobby_Take_Local_House(Session.GPacket.PlayerInfo.House);
-				Session.ColorIdx = Session.GPacket.PlayerInfo.Color;
+				Session.ColorIdx = PlayerColors::Is_Valid(Session.GPacket.PlayerInfo.Color) ? Session.GPacket.PlayerInfo.Color : 0;
 
 				//...............................................................
 				// Clear the player list, then add myself to the list.
@@ -3136,7 +3123,7 @@ static void Get_Join_Responses(void)
 						if (Session.Players[p]->Player.House != LOBBY_OBSERVER_HOUSE) playing++;
 					}
 					bool const machines_full = Session.Players.Count() >= CONNECT_MAX + 1;
-					return(machines_full || (!observer && playing >= Session.MaxPlayers));
+					return(machines_full || (!observer && playing >= SeatLimit::Join_Limit(Session.MaxPlayers, GameModes::At(Session.Options.GameMode).MaxPlayers)));
 				}()) {
 				memset (&packet, 0, sizeof(GlobalPacketType));
 				packet.Command = NET_REJECT_JOIN;
@@ -3422,18 +3409,7 @@ INT_PTR CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wpa
 		SendDlgItemMessage(window, IDC_YOURSIDE, CB_SETCURSEL, sel_index2, 0);
 		Lobby_Add_Observer_Side(window);
 
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_RESETCONTENT, 0, 0);
-
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, (WPARAM)-1, (LPARAM)Fetch_String(TXT_GOLD));
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, (WPARAM)-1, (LPARAM)Fetch_String(TXT_RED));
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, (WPARAM)-1, (LPARAM)Fetch_String(TXT_BLUE));
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, (WPARAM)-1, (LPARAM)Fetch_String(TXT_GREEN));
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, (WPARAM)-1, (LPARAM)Fetch_String(TXT_ORANGE));
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, (WPARAM)-1, (LPARAM)Fetch_String(TXT_SKY_BLUE));
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, (WPARAM)-1, (LPARAM)Fetch_String(TXT_PURPLE));
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_INSERTSTRING, (WPARAM)-1, (LPARAM)Fetch_String(TXT_PINK));
-
-		SendDlgItemMessage(window, IDC_YOURCOLOR, CB_SETCURSEL, Session.ColorIdx, 0);
+		Lobby_Fill_Color_Combo(window);
 
 		EnableWindow(GetDlgItem(window, IDC_ACCEPT), FALSE);
 
@@ -3475,6 +3451,10 @@ INT_PTR CALLBACK MPlayer_Guest_Dialog_Proc(HWND window, UINT message, WPARAM wpa
 		case IDC_YOURCOLOR: {
 			if (HIWORD(wparam) == CBN_SELCHANGE) {
 				LRESULT color = SendDlgItemMessage(window, IDC_YOURCOLOR, CB_GETCURSEL, 0, 0);
+				if (!PlayerColors::Is_Valid((int)color)) {
+					// A cleared picker answers CB_ERR (-1): ask for the colour held instead.
+					color = PlayerColors::Is_Valid(Session.ColorIdx) ? Session.ColorIdx : 0;
+				}
 
 				int sel = SendDlgItemMessage(window, IDC_YOURSIDE, CB_GETCURSEL, 0, 0);
 				LRESULT house = sel != CB_ERR ? SendDlgItemMessage(window, IDC_YOURSIDE, CB_GETITEMDATA, sel, 0) : 0;
@@ -3824,7 +3804,8 @@ bool Net2_Shell_Get_Slider(int id, int & low, int & high, int & pos)
 		for (int i = 0; i < Session.Players.Count(); i++) {
 			if (Session.Players[i]->Player.House != LOBBY_OBSERVER_HOUSE) playing++;
 		}
-		int const most = std::clamp(MAX_PLAYERS - std::max(playing, 1), 0, MAX_PLAYERS - 1);
+		int const seats = SeatLimit::Join_Limit(Session.MaxPlayers, GameModes::At(Session.Options.GameMode).MaxPlayers);
+		int const most = std::clamp(seats - std::max(playing, 1), 0, MAX_PLAYERS - 1);
 		if ((int)SendMessage(control, TBM_GETRANGEMAX, 0, 0) != most) {
 			SendMessage(control, TBM_SETRANGE, TRUE, MAKELONG(0, most));
 		}

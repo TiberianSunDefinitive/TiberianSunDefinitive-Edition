@@ -1,0 +1,40 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+#pragma once
+
+#include <algorithm>
+
+
+/*
+ * The world effects' clock: game seconds, counted in simulation ticks at the normal rate of 15 a second, so
+ * fire, smoke, dust and weather run with GameSpeed (about 9x at Fastest, 0.7x at the slowest speed) and stand
+ * still while the game is paused. Pure render logic; the simulation never reads it.
+ */
+namespace GameClock
+{
+	static constexpr double NORMAL_TICK_RATE = 15.0;
+
+	/*
+	 * Moves held on to the tick the frame being drawn shows: pos from the presentation clock when it is valid
+	 * (paced ticks), otherwise the latest tick. held never runs backwards, so a clock reset (a load, a change of
+	 * pacing) cannot rewind the effects. Returns held.
+	 */
+	inline double Advance(double & held, bool valid, double pos, long long latest)
+	{
+		double const shown = valid ? std::min(pos, double(latest)) : double(latest);
+		held = std::max(held, shown);
+		return(held);
+	}
+
+	inline double Seconds(double ticks)
+	{
+		return(ticks / NORMAL_TICK_RATE);
+	}
+}

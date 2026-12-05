@@ -133,3 +133,23 @@ A kill made with no living killer counts for the house that fired the weapon. Th
 - Determinism: the credited house comes from synced object state; the mode test reads the session type and active mode, both shared. No CRC term: no projectile, particle or blast member is in the game CRC.
 
 Built, not run.
+
+## Sole Survivor for sixteen players (wave 1600, branch survivor16-1600)
+
+- Seats. `MAX_PLAYERS` is 16 (array length); `MAX_START_POSITIONS` 8 (waypoints 0-7, every start scan); `DEFAULT_MAX_PLAYERS` 8.
+  A MODES.INI section with `SoleSurvivor=yes` defaults `MaxPlayers=` to 16; every other mode keeps 8 unless its section
+  says more (`MapMaxPlayers=` is clamped to 8). Pure rules in `code/seatlimit.h` (`tests/survivorseats`): a map seats its
+  start positions, except in Sole Survivor; a hosted game takes the larger of rules.ini `[Maximums] Players=` and the
+  mode's seats.
+- Extra starts. `Append_Spread_Start_Positions` (scenario.cpp), Sole Survivor only: walkable cells joined by height steps
+  of at most one, the piece most numbered starts stand on, farthest-point picks over sites 3x3 clear and 4 cells inside
+  the playfield, no random numbers (`code/extrastarts.h`). Other modes keep Append_Open_Start_Positions.
+- Colours. `code/playercolors.h`: 16 colours; 8-15 are code-made schemes PlayerTeal, PlayerAqua, PlayerLime,
+  PlayerCrimson, PlayerBrown, PlayerOlive, PlayerSalmon, PlayerCharcoal (`RulesClass::Color_Schemes`, after [Colors]).
+  A computer without a seat colour still draws 0-7 with the same random draws as before.
+- Screens: skirmish table in two columns for more than 9 rows; LAN lobby 16 swatches and two-column player list; CnCNet
+  rooms up to 16 (compact rows); load screen and last-game table fit 16. Network: CONNECT_MAX 15, options string
+  buffer 600 bytes, spawner 16 slots.
+- Verified: base 26.12.2 against the lane on terrace, mutants and Sole Survivor access.map (seed 12345, 2000 frames)
+  agree on every frame; 16-house Sole Survivor bench at 3840x2160 for 6000 frames; soaks of 9 and 16 copies, clean and
+  with 10 percent loss, in step. Details: `docs/_triage/progress-survivor16-1600.md`.

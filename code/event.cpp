@@ -51,6 +51,7 @@
 #include "anim.h"
 #include "beacon.h"
 #include "building.h"
+#include "blight.h"
 #include "cell.h"
 #include "cheats.h"
 #include "conquer.h"
@@ -79,6 +80,7 @@
 #include "techno.h"
 #include "unit.h"
 #include "unittype.h"
+#include "vox.h"
 
 #include "color.hh"
 #include "house.hh"
@@ -200,6 +202,7 @@ namespace {
 
 			case EventClass::PRONE_HOLD:
 			case EventClass::STANCE_SET:
+			case EventClass::LIGHT_MODE:
 				return(event.Data.Stance.Whom.As_Techno());
 
 			case EventClass::MEGAMISSION:
@@ -805,6 +808,7 @@ void EventClass::Execute(void)
 		**	Special self destruct action requested. This is active in the multiplayer mode.
 		*/
 		case DESTRUCT:
+			Speech_Note_Resign(house);
 			house->Flag_To_Die();
 			break;
 
@@ -1574,6 +1578,17 @@ void EventClass::Execute(void)
 			PavePlan::Plan_Event(house, Data.PavePlan.Type, Data.PavePlan.Flags,
 				Cell(Data.PavePlan.From.X, Data.PavePlan.From.Y), Cell(Data.PavePlan.To.X, Data.PavePlan.To.Y));
 			break;
+
+		// A Light Tower's mode (spotlight.h), for the sender's own tower.
+		case LIGHT_MODE: {
+			BuildingClass * building = dynamic_cast<BuildingClass *>(Data.Stance.Whom.As_Techno());
+			if (building == NULL || !building->IsActive || building->IsInLimbo || building->Strength <= 0 || building->House != house
+				|| !building->House->Is_Human_Player() || building->BuildingLight == NULL) {
+				break;
+			}
+			building->BuildingLight->Player_Set_Mode(Data.Stance.IsOn);
+			break;
+		}
 
 		/*
 		**	Default: do nothing.

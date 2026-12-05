@@ -19,3 +19,6 @@ void Shell_Lobby_Begin(void);
 void Shell_Lobby_Frame(void);
 void Shell_Lobby_End(bool starting);
 bool Shell_Lobby_Active(void);
+
+// Test only (-SHELLSHOT=): pictures of the lobby with eight and sixteen players, no network.
+void Shell_Lobby_Shoot(char const * folder);

@@ -70,7 +70,9 @@ class SaveStreamClass;
 // Various limiting values
 //...........................................................................
 #define	MPLAYER_BUILD_LEVEL_MAX		10		// max build level in multiplay
-#define	MAX_MPLAYER_COLORS			8		// max # of colors
+#define	MAX_MPLAYER_COLORS			16		// max # of colors (playercolors.h)
+#define	GAMEOPT_BUF_LEN				600		// room for the host's options string in one packet (sixteen
+											// seats; the packet stays inside WS_INTERNET_BUFFER_LEN)
 
 //...........................................................................
 // Max sizes of packets we want to send
@@ -377,7 +379,7 @@ struct GlobalPacketType {
 		 * NET_PRIV_GAMEOPT commands.
 		 */
 		struct {
-			char Buf[400];
+			char Buf[GAMEOPT_BUF_LEN];	// Room for sixteen seats; the packet must stay inside WS_INTERNET_BUFFER_LEN.
 			int Color;
 			unsigned int NameCRC;
 		} Options;

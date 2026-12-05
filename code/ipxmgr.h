@@ -125,7 +125,7 @@
 This is the maximum number of connections supported.  Just change this
 value to support more.
 ---------------------------------------------------------------------------*/
-#define	CONNECT_MAX			7
+#define	CONNECT_MAX			15		// MAX_PLAYERS - 1: one per other machine
 
 /*
 ***************************** Class Declaration *****************************

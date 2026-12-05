@@ -35,3 +35,12 @@ bool Overlay_Wants_Pause(void);
 // The application focus was lost. Returns true if the overlay hand-off was holding the mouse
 // release, so the focus handler recaptures the mouse when the focus returns.
 bool Overlay_Focus_Lost(void);
+
+// The application focus returned to the game window.
+void Overlay_Focus_Restored(void);
+
+// True when the legacy overlay hook module is loaded and expects regular presents even when idle.
+bool Overlay_Needs_Present(void);
+
+// True when a visible topmost Discord process window overlapping the game has foreground focus.
+bool Overlay_Foreground_Is_Discord(void);

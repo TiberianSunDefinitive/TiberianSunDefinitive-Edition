@@ -107,13 +107,14 @@ Coord BulletClass::NightImpactOffset(0, 0, 0);
 
 /// <summary>
 /// Works out the extra aim error one shot suffers from darkness (night accuracy penalty).
-/// Simulation code: the darkness is IonStormClass::Sim_Darkness (a pure function of Frame and
-/// the scenario), and every random number comes from the synchronized scenario RNG in a fixed
+/// Simulation code: the darkness is IonStormClass::Sim_Night_Penalty (Sim_Darkness scaled by tonight's
+/// moon, lunar.h; a pure, integer function of Frame, the weather seed and the scenario), and every random number comes from the synchronized scenario RNG in a fixed
 /// order (one roll for the distance or miss check, one more for the direction or distance).
 /// No roll is drawn when no penalty applies, which every peer agrees on.
 ///
 /// Curves, with N = Rule->NightScatterMax (default 256 leptons = 1 cell),
-/// P = Rule->NightAccuracyPenalty (default 100) and d = darkness 0..1024:
+/// P = Rule->NightAccuracyPenalty (default 100) and d = darkness 0..1024 under a quarter moon (and
+/// in games on light model 1 or 2), 0..1280 under a new moon, 0..768 under a full one:
 ///   f = d * P / 100
 ///   Arcing or Inaccurate projectiles:  reach = N * f / 1024, distance uniform in [reach/4, reach]
 ///   Other visible, non-homing ones:    reach = (N/2) * f / 1024, distance in [reach/4, reach]
@@ -130,7 +131,7 @@ Coord BulletClass::Night_Aim_Offset(WeaponTypeClass const * weapon, BulletTypeCl
 	if (weapon->IsSonic || weapon->UseFireParticles || weapon->UseSparkParticles || weapon->IsRailgun) return none;
 	if (weapon->Range < CELL_LEPTON * 2) return none;
 
-	int const dark = IonStormClass::Sim_Darkness();
+	int const dark = IonStormClass::Sim_Night_Penalty();
 	if (dark <= 0) return none;
 	int const f = (dark * Rule->NightAccuracyPenalty) / 100;
 	int const n = Rule->NightScatterMax;

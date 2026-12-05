@@ -77,24 +77,28 @@ static const bgfx::ViewId VIEW_OBJECTS       = 3;	// Shadow-mode sprites over th
 // GPU world view: sprites' baked material maps into the partial G-buffer, after the object view
 // (gpusprite.cpp; docs/gpu_material_maps.md section 4). Views 4 and up moved by one (2026-11-15).
 static const bgfx::ViewId VIEW_MATERIAL      = 4;
-static const bgfx::ViewId VIEW_UI_SPRITES    = 5;	// GPU world view: the interface sprite layer (gpusprite.cpp).
-static const bgfx::ViewId VIEW_WORLD_SHOW    = 6;	// GPU world view: the world target drawn into RT_SCENE; then the weather.
-static const bgfx::ViewId VIEW_POST_HAZE     = 7;
-static const bgfx::ViewId VIEW_POST          = 8;
+// GPU world view: units, infantry and aircraft upside down for the reflection pass (gpusprite.h GpuSprite_Set_Mirror;
+// drawn before the world view shows, which reads them). Views 5 and up moved by one (2026-12-04).
+static const bgfx::ViewId VIEW_MIRROR        = 5;
+static const bgfx::ViewId VIEW_UI_SPRITES    = 6;	// GPU world view: the interface sprite layer (gpusprite.cpp).
+static const bgfx::ViewId VIEW_MUTANT_FX     = 7;	// Quarter-res Mutated light field prepass, before VIEW_WORLD_SHOW.
+static const bgfx::ViewId VIEW_WORLD_SHOW    = 8;	// GPU world view: the world target drawn into RT_SCENE; then the weather.
+static const bgfx::ViewId VIEW_POST_HAZE     = 9;
+static const bgfx::ViewId VIEW_POST          = 10;
 // GPU world view, simulated HDR (gpulight.h GpuLight_Submit_Hdr): the FLASH lights' energy into
 // a float target, then the bloom chain (four levels down, three up). Read by the resolve in
 // VIEW_POST_OVERLAYS. Nothing is submitted to them without a flash in view.
-static const bgfx::ViewId VIEW_HDR_ENERGY    = 9;
-static const bgfx::ViewId VIEW_HDR_BLOOM0    = 10;	// ... to 16 (GPU_LIGHT_BLOOM_VIEWS).
-static const bgfx::ViewId VIEW_POST_OVERLAYS = 17;
-static const bgfx::ViewId VIEW_ZOOM          = 18;	// Observer camera zoom: the finished scene magnified (Submit_Tactical_Zoom).
-static const bgfx::ViewId VIEW_PRESCALE      = 19;
-static const bgfx::ViewId VIEW_PRESENT       = 20;
+static const bgfx::ViewId VIEW_HDR_ENERGY    = 11;
+static const bgfx::ViewId VIEW_HDR_BLOOM0    = 12;	// ... to 18 (GPU_LIGHT_BLOOM_VIEWS).
+static const bgfx::ViewId VIEW_POST_OVERLAYS = 19;
+static const bgfx::ViewId VIEW_ZOOM          = 20;	// Observer camera zoom: the finished scene magnified (Submit_Tactical_Zoom).
+static const bgfx::ViewId VIEW_PRESCALE      = 21;
+static const bgfx::ViewId VIEW_PRESENT       = 22;
 // Movie frame reconstruction (gpumovie.cpp) and its read-back copy. The views keep their natural
 // order: bgfx::setViewOrder shifts every blit relative to the draws, so a blit would run after
 // its own view's draws (or, in a movie frame, before every draw). The read-back takes the last
 // view id so it runs after the movie draw.
-static const bgfx::ViewId VIEW_MOVIE         = 21;
+static const bgfx::ViewId VIEW_MOVIE         = 23;
 static const bgfx::ViewId VIEW_MOVIE_READ    = 255;
 
 
@@ -132,8 +136,10 @@ static int _DrawableWidth = 0;
 static int _DrawableHeight = 0;
 static unsigned int _ResetFlags = BGFX_RESET_FLIP_AFTER_RENDER;
 
-// Transient vertex space for one frame. The weather may take 5.5 MiB of it (atmosphere.h ATMO_QUAD_BUDGET); the 6 MiB default left the rest of the frame too little.
-static constexpr uint32_t TRANSIENT_VERTEX_BUFFER_BYTES = 16u << 20;
+// Transient vertex space for one frame. The 4x weather budget alone can exceed 25 MiB (atmosphere.h ATMO_QUAD_BUDGET), plus quad-scaled sprites and CFX.
+static constexpr uint32_t TRANSIENT_VERTEX_BUFFER_BYTES = 64u << 20;
+// Transient index space for one frame (bgfx defaults to 2 MiB; 4x 32-bit sprite indices + other batches need headroom).
+static constexpr uint32_t TRANSIENT_INDEX_BUFFER_BYTES = 16u << 20;
 
 // True while the frame texture holds the game's own 565 layout. When the hardware cannot
 // sample that format the frame is widened to 32 bits on the way in instead.
@@ -187,10 +193,11 @@ static int _ShroudW = 0;
 static int _ShroudH = 0;
 static float _ShroudUV[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 static unsigned int _ShroudHaze = 0xFFFFFFFF;
-static float _ShroudParams[20] = {};				// fs_shroud.sc: u_shMask, u_shEdge, u_shBorder, u_shRamp, u_shApron (Backend_Set_Shroud_Params).
+static float _ShroudParams[7 * 4] = {};				// fs_shroud.sc: u_shMask, u_shEdge, u_shBorder, u_shRamp, u_shApron, u_shInner, u_shOuter (Backend_Set_Shroud_Params).
 static bgfx::UniformHandle _SharpUniform = BGFX_INVALID_HANDLE;	// fs_present_sharp.sc: u_sharp.
 static bgfx::UniformHandle _SharpClampUniform = BGFX_INVALID_HANDLE;	// fs_present_sharp.sc: u_sharpClamp.
-static bgfx::UniformHandle _ShroudUniforms[6] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };	// Five vec4 and the mask sampler (s_mask, stage 1).
+static int const SHROUD_VEC4 = 7;
+static bgfx::UniformHandle _ShroudUniforms[SHROUD_VEC4 + 1] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };	// Seven vec4 and the mask sampler (s_mask, stage 1).
 static int _ShroudFreshPresents = 0;
 static bool _ShroudHeld = false;
 
@@ -283,8 +290,8 @@ struct OverlayPiece
 };
 static const int MAX_OVERLAY_PIECES = 64;
 
-// The playable area's edge box in frame pixels (Backend_Set_Map_Clip). The light, glow and particle passes
-// of the GPU world view are drawn inside it only.
+// The map clip in frame pixels (Backend_Set_Map_Clip): the line the soft edge's shroud is complete on. The light,
+// glow and particle passes of the GPU world view are drawn inside it only.
 static bool _MapClipOn = false;
 static int _MapClip[4] = { 0, 0, 0, 0 };
 
@@ -296,21 +303,6 @@ void Backend_Set_Map_Clip(bool on, int x, int y, int width, int height)
 	_MapClip[1] = y;
 	_MapClip[2] = x + std::max(width, 0);
 	_MapClip[3] = y + std::max(height, 0);
-}
-
-
-// The whole edge box in frame pixels, not cut to the view (Backend_Set_Map_Edge): the map mask fades the world to black towards its sides.
-static bool _MapEdgeOn = false;
-static int _MapEdge[4] = { 0, 0, 0, 0 };
-
-
-void Backend_Set_Map_Edge(bool on, int x, int y, int width, int height)
-{
-	_MapEdgeOn = on;
-	_MapEdge[0] = x;
-	_MapEdge[1] = y;
-	_MapEdge[2] = x + std::max(width, 0);
-	_MapEdge[3] = y + std::max(height, 0);
 }
 
 
@@ -1282,7 +1274,7 @@ void Backend_Update_Shroud_Mask(int x, int y, int width, int height, unsigned in
 
 void Backend_Set_Shroud_Params(float const * params)
 {
-	for (int i = 0; i < 20; i++) {
+	for (int i = 0; i < SHROUD_VEC4 * 4; i++) {
 		_ShroudParams[i] = params != NULL ? params[i] : 0.0f;
 	}
 }
@@ -1392,21 +1384,21 @@ static void Submit_Shroud_Overlay(bgfx::ViewId view, int destx, int desty, int d
 		return;
 	}
 	bgfx::ProgramHandle const mask_program = { program_idx };
-	static char const * const names[5] = { "u_shMask", "u_shEdge", "u_shBorder", "u_shRamp", "u_shApron" };
-	for (int i = 0; i < 5; i++) {
+	static char const * const names[SHROUD_VEC4] = { "u_shMask", "u_shEdge", "u_shBorder", "u_shRamp", "u_shApron", "u_shInner", "u_shOuter" };
+	for (int i = 0; i < SHROUD_VEC4; i++) {
 		if (!bgfx::isValid(_ShroudUniforms[i])) {
 			_ShroudUniforms[i] = bgfx::createUniform(names[i], bgfx::UniformType::Vec4);
 		}
 	}
-	if (!bgfx::isValid(_ShroudUniforms[5])) {
-		_ShroudUniforms[5] = bgfx::createUniform("s_mask", bgfx::UniformType::Sampler);
+	if (!bgfx::isValid(_ShroudUniforms[SHROUD_VEC4])) {
+		_ShroudUniforms[SHROUD_VEC4] = bgfx::createUniform("s_mask", bgfx::UniformType::Sampler);
 	}
 	auto Set_Shroud_Uniforms = [&]() {
-		for (int i = 0; i < 5; i++) {
+		for (int i = 0; i < SHROUD_VEC4; i++) {
 			bgfx::setUniform(_ShroudUniforms[i], &_ShroudParams[i * 4]);
 		}
-		// The real mask again on stage 1: the far apron reads the coverage at the nearest edge cell from it.
-		bgfx::setTexture(1, _ShroudUniforms[5], _ShroudTexture, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+		// The real mask again on stage 1: past the playable area the coverage is read on the line through the outermost cells' centres.
+		bgfx::setTexture(1, _ShroudUniforms[SHROUD_VEC4], _ShroudTexture, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 	};
 
 	const float sx = (float)destwidth / (float)_FrameWidth;
@@ -1520,7 +1512,7 @@ static void Submit_Shroud_Overlay(bgfx::ViewId view, int destx, int desty, int d
 		Ensure_Shroud_Noise_Texture(sub);
 		if (bgfx::isValid(_ShroudNoiseTexture)) {
 			float const tile_scale = map_cells / (float)CLOUD_NOISE_SIZE;
-			float outer_params[20];
+			float outer_params[SHROUD_VEC4 * 4];
 			memcpy(outer_params, _ShroudParams, sizeof(outer_params));
 			outer_params[0] = (float)(CLOUD_NOISE_SIZE * sub);
 			outer_params[1] = (float)CLOUD_NOISE_SIZE;
@@ -1564,10 +1556,10 @@ static void Submit_Shroud_Overlay(bgfx::ViewId view, int destx, int desty, int d
 					bgfx::setVertexBuffer(0, &buffer);
 					bgfx::setTexture(0, _TextureSampler, _ShroudNoiseTexture, BGFX_SAMPLER_NONE);	// Wraps.
 					bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_SRC_ALPHA));
-					for (int i = 0; i < 5; i++) {
+					for (int i = 0; i < SHROUD_VEC4; i++) {
 						bgfx::setUniform(_ShroudUniforms[i], &outer_params[i * 4]);
 					}
-					bgfx::setTexture(1, _ShroudUniforms[5], _ShroudTexture, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+					bgfx::setTexture(1, _ShroudUniforms[SHROUD_VEC4], _ShroudTexture, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 					bgfx::submit(view, mask_program);
 				}
 			}
@@ -1707,56 +1699,6 @@ static void Submit_World_View(bgfx::ViewId view, OverlayPiece const * pieces, in
 /// translucent fills) and the composite without its key pixels (text, markers, rubber band,
 /// pip fills). Same pieces as the world.
 /// </summary>
-/// <summary>
-/// The map ends on the straight edge box (Backend_Set_Map_Clip): whatever any world pass drew past it is painted black,
-/// objects lit per object excepted (fs_mapmask.sc). Pieces are the world view's pieces.
-/// </summary>
-static void Submit_Map_Mask(bgfx::ViewId view, OverlayPiece const * pieces, int piece_count)
-{
-#if OPENTS_GPU_TERRAIN
-	if (!_MapClipOn || piece_count <= 0 || _WorldW <= 0 || _WorldH <= 0 || !GpuPost_Map_Mask_Available()) {
-		return;
-	}
-	uint16_t world_idx = bgfx::kInvalidHandle;
-	int tex_w = 0;
-	int tex_h = 0;
-	if (!GpuTerrain_Get_World_Texture(&world_idx, &tex_w, &tex_h) || tex_w != _WorldW || tex_h != _WorldH) {
-		return;
-	}
-	int const wx0 = _WorldX;
-	int const wy0 = _WorldY;
-	int const wx1 = _WorldX + _WorldW;
-	int const wy1 = _WorldY + _WorldH;
-	int const bx0 = std::clamp(_MapClip[0], wx0, wx1);
-	int const bx1 = std::clamp(std::max(_MapClip[2], bx0), wx0, wx1);
-	int const by0 = std::clamp(_MapClip[1], wy0, wy1);
-	int const by1 = std::clamp(std::max(_MapClip[3], by0), wy0, wy1);
-	GpuPostRect slabs[4];
-	int count = 0;
-	if (bx1 <= bx0 || by1 <= by0) {
-		slabs[count++] = { wx0, wy0, wx1, wy1 };
-	} else {
-		slabs[count++] = { wx0, wy0, bx0, wy1 };
-		slabs[count++] = { bx1, wy0, wx1, wy1 };
-		slabs[count++] = { bx0, wy0, bx1, by0 };
-		slabs[count++] = { bx0, by1, bx1, wy1 };
-	}
-	GpuPostRect mask_pieces[MAX_OVERLAY_PIECES];
-	for (int pi = 0; pi < piece_count; pi++) {
-		mask_pieces[pi] = { pieces[pi].X0, pieces[pi].Y0, pieces[pi].X1, pieces[pi].Y1 };
-	}
-	GpuPostRect const inside = { bx0, by0, bx1, by1 };
-	GpuPostRect const edge = { _MapEdge[0], _MapEdge[1], _MapEdge[2], _MapEdge[3] };
-	bool const fade = _MapEdgeOn && bx1 > bx0 && by1 > by0 && edge.X1 > edge.X0 && edge.Y1 > edge.Y0;
-	GpuPost_Submit_Map_Mask(view, world_idx, _WorldX, _WorldY, _WorldW, _WorldH, bgfx::getCaps()->originBottomLeft, slabs, count, mask_pieces, piece_count, fade ? &inside : nullptr, fade ? &edge : nullptr);
-#else
-	(void)view;
-	(void)pieces;
-	(void)piece_count;
-#endif
-}
-
-
 static void Submit_World_Interface(bgfx::ViewId view, OverlayPiece const * pieces, int piece_count)
 {
 #if OPENTS_GPU_TERRAIN
@@ -1798,7 +1740,6 @@ static void Submit_World_Interface(bgfx::ViewId view, OverlayPiece const * piece
 	 * not draw it again on this path.
 	 */
 	Submit_Shroud_Overlay(view, 0, 0, _FrameWidth, _FrameHeight);
-	Submit_Map_Mask(view, pieces, piece_count);
 
 	uint16_t ui_idx = bgfx::kInvalidHandle;
 	int ui_w = 0;
@@ -2621,6 +2562,7 @@ bool Backend_Init(NativeWindow const & window, int drawablewidth, int drawablehe
 	init.callback = &_Callback;
 	init.allocator = &_Allocator;
 	init.limits.maxTransientVbSize = TRANSIENT_VERTEX_BUFFER_BYTES;
+	init.limits.maxTransientIbSize = TRANSIENT_INDEX_BUFFER_BYTES;
 
 	switch (renderer) {
 		case BACKEND_RENDERER_D3D11:
@@ -3324,6 +3266,7 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 	if (GpuTerrain_Is_Available()) {
 		GpuSprite_Set_Ui_View(VIEW_UI_SPRITES);
 		GpuSprite_Set_Material_View(VIEW_MATERIAL);
+		GpuSprite_Set_Mirror_View(VIEW_MIRROR);
 		GpuTerrain_Submit_Shadow(VIEW_LIGHT, VIEW_WORLD, VIEW_OBJECTS, VIEW_PRESENT);
 		// GPU world view effects drawn over the sprites into the world target (smoke, dust,
 		// sparks, flashes, rings, glow lines): nothing unless the sprite pass drew this present.
@@ -3370,7 +3313,7 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 				scene_piece_count = world_piece_count;
 			}
 			GpuPost_Fx_Scene_Map_Clip(_MapClipOn, _MapClip[0], _MapClip[1], _MapClip[2], _MapClip[3]);
-			GpuPost_Submit_Scene_Fx(VIEW_WORLD_SHOW, _WorldX, _WorldY, depth_idx, scene_pieces, scene_piece_count);
+			GpuPost_Submit_Scene_Fx(VIEW_MUTANT_FX, VIEW_WORLD_SHOW, _WorldX, _WorldY, depth_idx, scene_pieces, scene_piece_count);
 
 			// The light pass's WORLD list (gpulight.h: structure lights and lamps, light tower pools,
 			// head- and taillights, Tiberium) over the world, before the grade, so the grade, clouds
@@ -3702,6 +3645,35 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 		}
 	}
 	FrameProf::Add(FrameProf::S_Gpu, _LastGpuTimeMs);
+	if (stats != nullptr && stats->gpuTimerFreq > 0 && stats->viewStats != nullptr) {
+		double const to_ms = 1000.0 / static_cast<double>(stats->gpuTimerFreq);
+		for (uint16_t i = 0; i < stats->numViews; ++i) {
+			bgfx::ViewStats const & vs = stats->viewStats[i];
+			if (vs.gpuTimeEnd < vs.gpuTimeBegin) {
+				continue;
+			}
+			FrameProf::Stage s = FrameProf::S_Gv_Other;
+			switch (vs.view) {
+				case VIEW_LIGHT: s = FrameProf::S_Gv_Light; break;
+				case VIEW_WORLD: s = FrameProf::S_Gv_World; break;
+				case VIEW_OBJECTS: s = FrameProf::S_Gv_Objects; break;
+				case VIEW_MATERIAL: s = FrameProf::S_Gv_Material; break;
+				case VIEW_MIRROR: s = FrameProf::S_Gv_Mirror; break;
+				case VIEW_UI_SPRITES: s = FrameProf::S_Gv_Ui; break;
+				case VIEW_MUTANT_FX: s = FrameProf::S_Gv_Show; break;
+				case VIEW_WORLD_SHOW: s = FrameProf::S_Gv_Show; break;
+				case VIEW_POST_HAZE: s = FrameProf::S_Gv_Haze; break;
+				case VIEW_POST: s = FrameProf::S_Gv_Post; break;
+				case VIEW_POST_OVERLAYS: s = FrameProf::S_Gv_Overlays; break;
+				default:
+					if (vs.view >= VIEW_HDR_ENERGY && vs.view < VIEW_POST_OVERLAYS) {
+						s = FrameProf::S_Gv_Hdr;
+					}
+					break;
+			}
+			FrameProf::Add(s, static_cast<double>(vs.gpuTimeEnd - vs.gpuTimeBegin) * to_ms);
+		}
+	}
 }
 
 

@@ -28,7 +28,9 @@
  * A pixel that is wholly its own classic ground keeps the classic art. A cell that is not open ground (slope,
  * cliff, shore, road) whose art is not a family's ground counts as clear ground, so a patch beside it draws back
  * from it; one whose art looks like a family does so for sand and rough ground when it is not theirs, and
- * under one that cannot be read the field carries on. A painted family (the snow theatre's rock and grey ground)
+ * under one that cannot be read the field carries on. A stock slope is drawn from the field too (CODE_SLOPE): one
+ * that takes a family's ground on all edges but two at most stands in for that family and counts as all of it, any
+ * other cannot be read, so the ground round it carries on over it. A painted family (the snow theatre's rock and grey ground)
  * keeps its cells' art, and another family beside it runs up to its painted ground. This header holds the
  * render-only bookkeeping that needs no engine types, so a test can run it. The map is never written.
  */
@@ -52,20 +54,44 @@ namespace LatBlend
 	// The field texel's fourth channel: the ground class of the tile the cell drew, the flags, then the group from bit 8.
 	int const CODE_CLASS = 15;
 	int const CODE_OPEN = 16;			// The cell drew an open ground diamond this frame (its art may be read).
+	int const CODE_SLOPE = 32;			// The cell is a stock slope drawn as clear ground under the blend; the texel holds its light box instead.
 	int const CODE_PIECE = 64;			// The cell's tile is a transition piece.
+	int const CODE_PURE = 128;			// The cell and a 5x5 neighbourhood are pure single non-rough ground (no pieces or slopes).
 	int const CODE_GROUP_SHIFT = 8;
 
 	/*
-	 * The field texel, 16 bits a channel: the atlas x and y of the cell's drawn diamond, the cell's share mask slot
-	 * in the high byte of the third, and the code above. A cell that is not open holds only the group it stands in
-	 * for (Pack_Closed; NONE: it cannot be read).
+	 * The neighbours of an open cell that are stock slopes drawn under the blend (a bit each): across its edges, map
+	 * offsets (0, -1), (1, 0), (0, 1), (-1, 0), then at its corners (-1, -1), (1, -1), (1, 1), (-1, 1). Toward them
+	 * the cell's own painted picture gives way to the field, as the slope's ground has no painted picture.
 	 */
-	inline void Pack(int atlas_x, int atlas_y, int ground_class, int group, bool piece, int slot, uint16_t out[4])
+	int const SLOPE_NEAR_DX[8] = { 0, 1, 0, -1, -1, 1, 1, -1 };
+	int const SLOPE_NEAR_DY[8] = { -1, 0, 1, 0, -1, -1, 1, 1 };
+
+	/*
+	 * The field texel, 16 bits a channel: the atlas x and y of the cell's drawn diamond, the cell's share mask slot
+	 * in the high byte of the third and its neighbours that are slopes drawn under the blend in the low byte
+	 * (SLOPE_NEAR_*), and the code above. A cell that is not open holds only the group it stands in for
+	 * (Pack_Closed; NONE: it cannot be read).
+	 */
+	inline void Pack(int atlas_x, int atlas_y, int ground_class, int group, bool piece, int slot, uint16_t out[4], int slopes_near = 0, bool pure = false)
 	{
 		out[0] = uint16_t(atlas_x);
 		out[1] = uint16_t(atlas_y);
-		out[2] = uint16_t((slot & 255) << 8);
-		out[3] = uint16_t((ground_class & CODE_CLASS) | CODE_OPEN | (piece ? CODE_PIECE : 0) | (group << CODE_GROUP_SHIFT));
+		out[2] = uint16_t(((slot & 255) << 8) | (slopes_near & 255));
+		out[3] = uint16_t((ground_class & CODE_CLASS) | CODE_OPEN | (piece ? CODE_PIECE : 0) | ((pure && !piece) ? CODE_PURE : 0) | (group << CODE_GROUP_SHIFT));
+	}
+
+	/*
+	 * A stock slope drawn under the blend: its own art is clear ground, and a family's plain tile drawn on it takes
+	 * the light of its art, read from its light box (the atlas place of the box's top left and the rows of raised art
+	 * above the diamond, LatGen_Slope_Light).
+	 */
+	inline void Pack_Slope(int box_x, int box_y, int box_top, int ground_class, uint16_t out[4])
+	{
+		out[0] = uint16_t(box_x);
+		out[1] = uint16_t(box_y);
+		out[2] = uint16_t(std::clamp(-box_top, 0, 255));
+		out[3] = uint16_t((ground_class & CODE_CLASS) | CODE_OPEN | CODE_SLOPE | (CLEAR << CODE_GROUP_SHIFT));
 	}
 
 	inline void Pack_Closed(int stand_in, uint16_t out[4])
@@ -555,10 +581,22 @@ namespace LatBlend
 
 	int const SMOOTH_KERNEL[5] = { 4, 31, 64, 31, 4 };	// The fine field's smoothing along each axis: a bell 0.42 cell wide (one standard deviation).
 	int const STAND_IN_WEIGHT = 2;		// A stand-in cell counts double, so the border beside it lies inside the open cell, where it can be drawn.
+	/*
+	 * Ground that cannot be read (a stock slope, which the blend draws from the field; water; past the map). Its texels
+	 * also take a broad bell (BROAD_KERNEL, two cells each way) of the readable cells round them, more of it the less of
+	 * the narrow one they have (none from half of its weight up, which every open cell's texel has), so the ground beside a band of slopes a few cells wide carries on across it with no step
+	 * along the texels. Below BLUR_TOTAL_MIN of weight in all (deep inside a wide slope) the coverage fades toward
+	 * none. An open cell's own texels always weigh more (64 + 31 squared), so open ground is smoothed as before.
+	 */
+	int const BROAD_KERNEL[9] = { 1, 4, 10, 18, 22, 18, 10, 4, 1 };
+	int const BROAD_REACH = 4;			// Texels each way.
+	int const NEAR_FULL = 134 * 134;	// SMOOTH_KERNEL's whole weight.
+	int const BLUR_TOTAL_MIN = 1500;
+	int const BLUR_ROWS = 3;			// Cells each way a changed cell changes the smoothed coverage.
 	int const LEVEL_LOW = 31;			// The local level (of 255) is held between these: a speck of coverage is not blown up, a pinhole not kept.
 	int const LEVEL_HIGH = 224;
 	int const LEVEL_SAMPLES = 4;		// Samples a cell along each axis when the local level is measured.
-	int const FIELD_REACH = 5;			// A changed cell changes the fine field this many cells away at most.
+	int const FIELD_REACH = BLUR_ROWS + 4;	// A changed cell changes the fine field this many cells away at most.
 
 	/*
 	 * Painted families (CoverMap::Set_Painted). Beside another family the painted ground counts as that family's
@@ -604,6 +642,7 @@ namespace LatBlend
 			Levels.assign(cells * size_t(FAMILY_COUNT), uint8_t(0));
 			Smooth.assign(cells * size_t(FAMILY_COUNT), uint8_t(128));
 			Image.assign(cells * 2u * 3u * 4u, 0);
+			Pures.assign(cells, 0);
 			SlotSubs.assign(size_t(MASK_SLOTS) * size_t(FINE_SUBS), uint8_t(255));
 			for (size_t i = 3; i < Means.size(); i += 4) {
 				Means[i] = uint8_t(COVER_MID);
@@ -642,6 +681,7 @@ namespace LatBlend
 		void Set_Painted(unsigned groups) { PaintedGroups = groups; }
 		unsigned Painted(void) const { return PaintedGroups; }
 		bool Is_Painted(int group) const { return (PaintedGroups >> group & 1u) != 0; }
+		bool Pure(int x, int y) const { return Inside(x, y) && Pures[Index(x, y)] != 0; }
 
 		/// Records the mean share of each quarter of the piece in a mask slot (Piece_Subs). Set a slot before the cells that use it are finished.
 		void Set_Slot_Subs(int slot, uint8_t const subs[FINE_SUBS])
@@ -691,17 +731,17 @@ namespace LatBlend
 		{
 			first = std::max(y0 - FIELD_REACH, 0);
 			last = std::min(y1 + FIELD_REACH, Size - 1);
-			for (int y = std::max(y0 - 1, 0); y <= std::min(y1 + 1, Size - 1); ++y) {
+			for (int y = std::max(y0 - BLUR_ROWS, 0); y <= std::min(y1 + BLUR_ROWS, Size - 1); ++y) {
 				for (int x = 0; x < Size; ++x) {
 					Blur_Cell(x, y);
 				}
 			}
-			for (int y = std::max(y0 - 3, 0); y <= std::min(y1 + 3, Size - 1); ++y) {
+			for (int y = std::max(y0 - BLUR_ROWS - 2, 0); y <= std::min(y1 + BLUR_ROWS + 2, Size - 1); ++y) {
 				for (int x = 0; x < Size; ++x) {
 					Level_Cell(x, y);
 				}
 			}
-			for (int y = std::max(y0 - 4, 0); y <= std::min(y1 + 4, Size - 1); ++y) {
+			for (int y = std::max(y0 - BLUR_ROWS - 3, 0); y <= std::min(y1 + BLUR_ROWS + 3, Size - 1); ++y) {
 				for (int x = 0; x < Size; ++x) {
 					Smooth_Level(x, y);
 				}
@@ -711,6 +751,7 @@ namespace LatBlend
 					Fine_Cell(x, y);
 					Smooth_Cell(x, y);
 					Wide_At(x + Size, y)[2] = uint8_t(Patch_Scale(x, y) * 255.0f + 0.5f);
+					Pures[Index(x, y)] = Compute_Pure(x, y) ? 1 : 0;
 				}
 			}
 		}
@@ -783,7 +824,7 @@ namespace LatBlend
 				return 0;
 			}
 			size_t const at = Index(x, y);
-			return Groups[at] != NONE ? 1 : (StandIns[at] == CLEAR ? STAND_IN_WEIGHT : 0);
+			return Groups[at] != NONE ? 1 : (StandIns[at] != NONE ? STAND_IN_WEIGHT : 0);
 		}
 
 		// The painted coverage, 0 to 255, of a family in the fine texel (fx, fy).
@@ -813,7 +854,10 @@ namespace LatBlend
 		// Each family's painted coverage smoothed over the cells that can be read, for the texels of one cell.
 		void Blur_Cell(int x, int y)
 		{
-			bool const any = Family_Near(x, y, 1);
+			// A cell that is not counted at all cannot be read for some family at least (for every one, or the ones it looks like).
+			bool const unread = Weight(x, y) == 0;
+			unsigned const own_looks = Inside(x, y) ? Looks[Index(x, y)] : 0u;
+			bool const any = Family_Near(x, y, unread ? BLUR_ROWS : 1);
 			for (int sy = 0; sy < FINE; ++sy) {
 				for (int sx = 0; sx < FINE; ++sx) {
 					int const fx = x * FINE + sx;
@@ -849,17 +893,55 @@ namespace LatBlend
 								continue;
 							}
 							total += w;
-							int const g = Group(tx / FINE, ty / FINE);
+							// A cell that is not open but stands in for a family (a slope laid with that ground) counts as all of it.
+							int g = Group(tx / FINE, ty / FINE);
+							int const raw = (g != NONE) ? (g > CLEAR ? Raw(tx, ty, g) : 0) : 255;
+							if (g == NONE) {
+								g = Stand_In(tx / FINE, ty / FINE);
+							}
 							if (g > CLEAR) {
-								sum[g - SAND] += w * Raw(tx, ty, g);
+								sum[g - SAND] += w * raw;
+							}
+						}
+					}
+					// The broad bell, where the texel cannot be read and the narrow one finds little.
+					float broad = 0.0f;
+					float broad_total = 0.0f;
+					float broad_sum[FAMILY_COUNT] = {};
+					if (unread && total < NEAR_FULL / 2) {
+						float const lack = 1.0f - float(total) / float(NEAR_FULL / 2);
+						broad = lack * lack * float(NEAR_FULL) / 7744.0f;		// 7744: BROAD_KERNEL's whole weight.
+						for (int dy = -BROAD_REACH; dy <= BROAD_REACH; ++dy) {
+							for (int dx = -BROAD_REACH; dx <= BROAD_REACH; ++dx) {
+								int const tx = fx + dx;
+								int const ty = fy + dy;
+								if (tx < 0 || ty < 0 || !Inside(tx / FINE, ty / FINE) || Looks[Index(tx / FINE, ty / FINE)] != 0u) {
+									continue;
+								}
+								float const w = float(Weight(tx / FINE, ty / FINE) * BROAD_KERNEL[dx + BROAD_REACH] * BROAD_KERNEL[dy + BROAD_REACH]);
+								if (w == 0.0f) {
+									continue;
+								}
+								broad_total += w;
+								int g = Group(tx / FINE, ty / FINE);
+								int const raw = (g != NONE) ? (g > CLEAR ? Raw(tx, ty, g) : 0) : 255;
+								if (g == NONE) {
+									g = Stand_In(tx / FINE, ty / FINE);
+								}
+								if (g > CLEAR) {
+									broad_sum[g - SAND] += w * float(raw);
+								}
 							}
 						}
 					}
 					for (int f = 0; f < FAMILY_COUNT; ++f) {
 						// A family that keeps a share of its painted outline (DETAIL) is not drawn back from such a cell.
-						int const all = total + (DETAIL[f + SAND] > 0.0f ? 0 : looked - looked_as[f]);
-						if (all > 0) {
-							out[f] = uint8_t((sum[f] + all / 2) / all);
+						bool const blind = own_looks == 0u || (own_looks >> (f + SAND) & 1u) != 0 || DETAIL[f + SAND] > 0.0f;
+						float const fb = blind ? broad : 0.0f;
+						float const weight = float(total) + fb * broad_total;
+						float const all = (weight > 0.0f ? std::max(weight, float(BLUR_TOTAL_MIN)) : 0.0f) + float(DETAIL[f + SAND] > 0.0f ? 0 : looked - looked_as[f]);
+						if (all > 0.0f) {
+							out[f] = uint8_t(std::clamp(int((float(sum[f]) + fb * broad_sum[f]) / all + 0.5f), 0, 255));
 						}
 					}
 				}
@@ -1053,8 +1135,32 @@ namespace LatBlend
 		std::vector<uint8_t> Blur;		// Per fine texel and family: the smoothed painted coverage.
 		std::vector<uint8_t> Levels;	// Per cell and family: the level that keeps the painted area (0: none).
 		std::vector<uint8_t> Smooth;	// The levels averaged over the cells round each cell.
+		bool Compute_Pure(int x, int y) const
+		{
+			uint8_t const g = Groups[Index(x, y)];
+			if (g == NONE || g == ROUGH || Pieces[Index(x, y)] != 0) {
+				return false;
+			}
+			int const x0 = x - 2;
+			int const y0 = y - 2;
+			if (x0 < 0 || y0 < 0 || x + 2 >= Size || y + 2 >= Size) {
+				return false;
+			}
+			for (int dy = 0; dy < 5; ++dy) {
+				size_t const row = size_t(y0 + dy) * size_t(Size) + size_t(x0);
+				for (int dx = 0; dx < 5; ++dx) {
+					size_t const idx = row + size_t(dx);
+					if (Groups[idx] != g || Pieces[idx] != 0) {
+						return false;
+					}
+				}
+			}
+			return true;
+		}
+
 		std::vector<uint8_t> SlotSubs;
 		std::vector<uint8_t> Image;
+		std::vector<uint8_t> Pures;
 	};
 
 	/*

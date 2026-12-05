@@ -378,7 +378,7 @@ char WWKeyboardClass::To_ASCII(unsigned short key)
  *=============================================================================================*/
 bool WWKeyboardClass::Down(unsigned short key)
 {
-	if (Spawner_Frame_Checksum()) {
+	if (Spawner_Frame_Checksum() || Overlay_Is_Active()) {
 		return(false);
 	}
 	key &= 0xFF;
@@ -623,7 +623,8 @@ int WWKeyboardClass::Message_Handler(HWND window, UINT message, UINT wParam, LON
 
 	// Presses meant for an open overlay are not the game's; releases still pass so no key sticks.
 	if (Overlay_Is_Active() && (message == WM_SYSKEYDOWN || message == WM_KEYDOWN || message == WM_LBUTTONDOWN
-		|| message == WM_MBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_MBUTTONDBLCLK)) {
+		|| message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN || message == WM_LBUTTONDBLCLK
+		|| message == WM_RBUTTONDBLCLK || message == WM_MBUTTONDBLCLK)) {
 		DefWindowProc(window, message, wParam, lParam);
 		return(true);
 	}

@@ -16,7 +16,7 @@ $input v_color0, v_texcoord0, v_texcoord1, v_texcoord2
  * (ONE, INV_SRC_COLOR) per effect.
  *
  * Kinds (gpucfx.h GPU_CFX_*):
- *  0 laser beam   xy = (across px, along px), p0 length, p1 core half width, p2 glow width, p3 flicker
+ *  0 laser beam   xy = (across px, along px), p0 length, p1 core half width (0 or less: no core), p2 glow width, p3 flicker
  *  1 rail core    as 0; sharper core, hotter, colour fringe
  *  2 sonic band   as 0; p2 = wavelength px, p3 = speed px/s
  *  3 curtain      x = -1..1 across, y = 0 (base) .. 1 (top); p0 width px, p1 height px
@@ -30,7 +30,7 @@ $input v_color0, v_texcoord0, v_texcoord1, v_texcoord2
  * 10 plasma bolt  xy = (across px, along px from the head backwards), p0 tail length, p1 head radius
  * 11 heat trail   as 5; soft and wide, rippling
  * 12 spray        xy in radii, p2 droplet count factor
- * 13 mote         xy in radii, twinkling glow
+ * 13 mote         xy in radii, twinkling glow; p0 flicker depth, p1 its rate share, p2 = 1 warm core (an ember)
  * 14 ring         xy in radii, p2 band centre (radii), p3 band half width
  * 15 jet          xy = (across px, along px from the nozzle), p0 length, p1 nozzle half width
  * 16 air cushion  xy in radii (see the branch for p0 .. p4)
@@ -158,7 +158,7 @@ void main()
 		float d = abs(p.x);
 		float ends = Ends(p.y, p0, 1.5);
 		float rail = step(0.5, kind);
-		float core = exp(-(d * d) / max(p1 * p1, 0.04));
+		float core = (p1 > 0.0) ? exp(-(d * d) / max(p1 * p1, 0.04)) : 0.0;	// p1 <= 0: a halo only, no core (laser fence halo).
 		float glow = exp(-d / max(p2, 0.5));
 		float n = Noise(vec2(p.y * 0.08 - t * 9.0, seed * 37.0));
 		float flick = 1.0 + p3 * (n - 0.5) * 2.0 + p3 * 0.5 * sin(p.y * 0.45 - t * 55.0 + seed * 6.283);
@@ -319,7 +319,9 @@ void main()
 		float rate = p1 > 0.0 ? p1 : 1.0;
 		float tw = 1.0 - depth + depth * sin(t * rate * (1.3 + seed * 1.7) + seed * 40.0);
 		a = (g * g * 0.6 + pow(g, 6.0) * 0.6) * tw;
-		col = mix(col, vec3(0.9, 1.0, 0.9), pow(g, 6.0) * 0.5);
+		// p2 = 1: an ember, whose core stays its own warm colour instead of going white.
+		vec3 core = (p2 > 0.5) ? min(col * 1.3 + vec3(0.06, 0.02, 0.0), vec3(1.0, 1.0, 1.0)) : vec3(0.9, 1.0, 0.9);
+		col = mix(col, core, pow(g, 6.0) * 0.5);
 	} else if (kind < 14.5) {
 		// Ring band (shock ring).
 		float d = length(p);
@@ -419,6 +421,59 @@ void main()
 		}
 		gl_FragColor = vec4(rgb, alpha);
 		return;
+	} else if (kind > 22.5) {
+		// Pressurized chemical liquid stream (shaderfx.cpp Chem_Stream_Particle, GPU_CFX_CHEM_SPRAY):
+		// a focused bright toxic-lime liquid jet breaking into droplets and acidic spray mist.
+		// p0 = segment length px, p1 = half width at start, p3 = half width at end, age = u0, p4 = u1.
+		float len = max(p0, 1.0);
+		float u_seg = clamp(p.y / len, 0.0, 1.0);
+		float u = clamp(mix(age, v_texcoord2.w, u_seg), 0.0, 1.0);
+		float hw = max(mix(max(p1, 1.0), max(p3, 1.0), u_seg), 1.5);
+		float fade = max(3.0, min(8.0, hw * 0.45));
+		float ends = smoothstep(-fade, fade * 0.65, p.y) * (1.0 - smoothstep(p0 - fade * 0.65, p0 + fade, p.y));
+		float sd = seed * 31.0;
+
+		float adv_t = t * 9.5;
+		float bend = (Noise(vec2(u * 6.5 - adv_t * 0.45, sd * 0.7)) - 0.5) * hw * (0.12 + 0.45 * u);
+		float lat = (p.x - bend) / hw;
+		float r = abs(lat);
+
+		vec2 wq = vec2(u * 11.0 - adv_t + sd, lat * 2.4 + sd * 0.37);
+		vec2 warp = vec2(Fbm(wq * 1.3 + vec2(2.1, -t * 2.2)), Noise(wq * 1.9 + vec2(-t * 1.4, 5.3))) - 0.5;
+		float stream_n = Fbm(wq + warp * 0.65);
+		float fine_n = Noise(wq * 3.1 + warp * 1.1);
+
+		// Tight core near nozzle; turbulent breaking liquid stream further out.
+		float rim = mix(0.88, 0.62, u) + (stream_n - 0.5) * (0.28 + 0.44 * u) + (fine_n - 0.5) * 0.18;
+		float body = (1.0 - smoothstep(rim * 0.48, rim, r)) * (1.0 - smoothstep(0.88, 1.0, r));
+		float core = exp(-(lat * lat) / mix(0.14, 0.36, u)) * (0.85 + 0.30 * stream_n) * (1.0 - 0.45 * u * u);
+
+		// Flying pressurized droplets & spray flecks breaking away from the liquid jet.
+		vec2 dcell = floor(vec2(u * 26.0 - adv_t * 1.35 + sd, lat * 5.0));
+		vec2 df = fract(vec2(u * 26.0 - adv_t * 1.35 + sd, lat * 5.0)) - 0.5;
+		vec2 doff = (vec2(Hash12(dcell + 1.3), Hash12(dcell + 7.9)) - 0.5) * 0.45;
+		float dkeep = step(mix(0.76, 0.48, u), Hash12(dcell + 13.7));
+		float drop = (1.0 - smoothstep(0.14, 0.32, length(df - doff))) * dkeep * (1.0 - smoothstep(0.75, 1.02, r));
+
+		float sheath = clamp(body * (0.72 + 0.35 * stream_n) + core * 0.55 + drop * 0.70, 0.0, 1.0);
+		float tip_fade = 1.0 - 0.55 * pow(u, 2.2);
+		float dens = clamp(sheath * tip_fade * ends, 0.0, 1.0);
+
+		// Liquid chemical palette: deep toxic viridian -> vivid Tiberium emerald -> caustic lime highlight -> bright pressurized sheen.
+		float conc = clamp(core * 0.92 + body * 0.42 * stream_n + drop * 0.65, 0.0, 1.0);
+		vec3 c = mix(vec3(0.03, 0.24, 0.06), vec3(0.12, 0.78, 0.18), smoothstep(0.05, 0.42, conc));
+		c = mix(c, vec3(0.54, 1.0, 0.28), smoothstep(0.42, 0.76, conc));
+		c = mix(c, vec3(0.84, 1.0, 0.58), smoothstep(0.76, 1.0, conc));
+		c *= col;
+
+		float s = v_color0.a;
+		float alpha = clamp(dens * 0.88 * s, 0.0, 1.0);
+		vec3 rgb = c * dens * (0.78 + 0.42 * conc) * s;
+		if (alpha <= 0.003 && dot(rgb, vec3(0.33, 0.33, 0.33)) <= 0.003) {
+			discard;
+		}
+		gl_FragColor = vec4(rgb, alpha);
+		return;
 	} else if (kind > 21.5) {
 		// Damage decal on a bridge head tile (damagefx.cpp Draw_Heads): dark cracks, lighter chips, scorch and embers inside the
 		// tile's diamond. Map-fixed: the pattern is hashed from the seed and the quad's own coordinates.
@@ -491,11 +546,11 @@ void main()
 		float sa = max(v_color0.a, 0.001);
 		a = (1.0 - exp(-1.45 * dens * sa)) / sa * frame;
 	} else if (kind > 19.5) {
-		// Flame (shaderfx.cpp Flame_*), in place of a fire sprite: turbulent tongues rising and breaking up, a hot core low in
-		// the middle cooling through orange to deep red at the edges and tips, embers drifting up out of it. Premultiplied
-		// output with less alpha than light, so a flame brightens what is behind it without washing it out.
+		// Flame (shaderfx.cpp Flame_*), in place of a fire sprite or stream: domain-warped turbulent blackbody fire,
+		// dark soot-crimson fringes, orange body, golden crown, and white-hot core.
+		// p2 < 0.5: upright ground/burning fire; 0.5..1.5: fireball; p2 >= 1.5: continuous velocity-aligned stream.
 		float sd = seed * 37.0;
-		float fl = clamp(v_texcoord2.w, 0.0, 1.0);
+		float fl = (p2 > 1.5) ? clamp((p2 - 2.0) * 2.0, 0.0, 1.0) : clamp(v_texcoord2.w, 0.0, 1.0);
 		float heat = clamp(p3, 0.0, 1.0);
 		float f = 0.0;
 		float temp = 0.0;
@@ -504,48 +559,88 @@ void main()
 			float hw = max(p0, 1.0);
 			float hh = max(p1, 1.0);
 			vec2 px = vec2(p.x * hw, p.y * hh);
-			vec2 q = vec2(px.x * 0.12, px.y * 0.085 - t * (1.9 + 0.8 * fl)) + vec2(sd, sd * 0.37);
-			float n1 = Fbm(q);
-			float n2 = Noise(q * 2.3 + vec2(t * 0.6, -t * 1.7));
+			vec2 flow = vec2(0.0, -t * (2.2 + 0.9 * fl));
+			vec2 q = vec2(px.x * 0.11, px.y * 0.08) + flow + vec2(sd, sd * 0.37);
+			vec2 warp = vec2(Fbm(q * 1.35 + vec2(4.2, -t * 1.1)), Fbm(q * 1.45 + vec2(-2.7, -t * 1.7))) - 0.5;
+			vec2 wq = q + warp * (0.75 + 0.35 * fl);
+			float n1 = Fbm(wq);
+			float ridge = 1.0 - abs(Noise(wq * 2.4 + vec2(t * 0.5, -t * 2.1)) * 2.0 - 1.0);
+			float n2 = mix(Noise(wq * 2.2), ridge, 0.45);
 			float y = p.y;
-			float sway = (Noise(vec2(t * 1.2 + sd, y * 1.4)) - 0.5) * 0.36 * y * (0.4 + 0.6 * fl);
+			float sway = (Noise(vec2(t * 1.35 + sd, y * 1.5)) - 0.5) * 0.42 * pow(max(y, 0.0), 1.2) * (0.4 + 0.6 * fl);
 			float x = p.x - sway;
-			float width = 0.74 * pow(max(1.0 - y, 0.0), 0.6) + 0.05;
-			float lat = 1.0 - smoothstep(width * 0.40, width, abs(x) + (n2 - 0.5) * 0.28);
-			float reach = 0.52 + 0.42 * n1;
-			float vert = 1.0 - smoothstep(reach * 0.5, reach, y + (0.5 - n2) * 0.2 * (0.5 + 0.5 * fl));
-			float base = smoothstep(0.0, 0.08, y + 0.02);
-			f = clamp(lat * vert * base * (0.7 + 0.55 * n1), 0.0, 1.0);
-			float core = (1.0 - smoothstep(0.0, 0.55, y)) * (1.0 - smoothstep(0.0, width * 0.75, abs(x)));
-			temp = clamp(f * (0.55 + 0.25 * heat) + core * f * 0.75, 0.0, 1.0);
-			// Embers: one column of sparks every 4 px, some of them alight in each cycle, rising past the tips.
+			float width = 0.76 * pow(max(1.0 - y, 0.0), 0.55) + 0.04;
+			float lat = 1.0 - smoothstep(width * 0.34, width, abs(x) + (n2 - 0.5) * 0.34);
+			float reach = 0.48 + 0.48 * n1;
+			float vert = 1.0 - smoothstep(reach * 0.42, reach, y + (0.5 - n2) * 0.25 * (0.5 + 0.5 * fl));
+			float base = smoothstep(0.0, 0.07, y + 0.02);
+			f = clamp(lat * vert * base * (0.75 + 0.60 * n1), 0.0, 1.0);
+			float core = (1.0 - smoothstep(0.0, 0.52, y)) * (1.0 - smoothstep(0.0, width * 0.72, abs(x)));
+			temp = clamp(f * (0.52 + 0.30 * heat) + core * f * 0.85 + 0.14 * n2 * f, 0.0, 1.0);
+			// Embers rising past the curling tips.
 			float colx = floor(px.x * 0.25);
 			float eh = Hash12(vec2(colx, sd));
 			float erate = 0.30 + 0.45 * Hash12(vec2(colx, sd + 3.1));
 			float cyc = t * erate + eh * 7.0;
 			float life = fract(cyc);
-			vec2 epos = vec2((colx + 0.5) * 4.0 + sin(t * 2.1 + eh * 20.0) * 1.4, (0.30 + life * 0.85) * hh);
+			vec2 epos = vec2((colx + 0.5) * 4.0 + sin(t * 2.1 + eh * 20.0) * 1.5, (0.30 + life * 0.85) * hh);
 			vec2 ed = px - epos;
-			ember = exp(-dot(ed, ed) / 0.8) * step(0.70, Hash12(vec2(colx, floor(cyc) + sd))) * (1.0 - life) * smoothstep(0.0, 0.1, life);
+			ember = exp(-dot(ed, ed) / 0.8) * step(0.68, Hash12(vec2(colx, floor(cyc) + sd))) * (1.0 - life) * smoothstep(0.0, 0.1, life);
 			ember *= (1.0 - smoothstep(0.75, 1.0, abs(p.x))) * (1.0 - smoothstep(0.9, 1.0, y)) * (0.35 + 0.65 * heat);
-		} else {
-			// A ball of burning fuel (a flame weapon's stream): roiling, licking upward (y is down), cooling as it ages.
-			vec2 q = p * 1.7 + vec2(sd, sd * 0.5) + vec2(0.0, t * 1.6);
-			float n1 = Fbm(q);
-			float n2 = Noise(q * 2.2 + vec2(-t * 0.5, t * 2.0));
+		} else if (p2 < 1.5) {
+			// Isolated fireball fallback: domain-warped roiling fire.
+			vec2 q = p * 1.85 + vec2(sd, sd * 0.5) + vec2(0.0, t * 2.0);
+			vec2 warp = vec2(Fbm(q * 1.4), Fbm(q * 1.4 + vec2(3.1, t * 1.4))) - 0.5;
+			vec2 wq = q + warp * 0.65;
+			float n1 = Fbm(wq);
+			float n2 = Noise(wq * 2.4 + vec2(-t * 0.5, t * 2.2));
 			float r = length(p * vec2(1.0, 0.9) + vec2(0.0, 0.12));
-			float rim = 0.62 + 0.34 * (n1 - 0.5) + max(-p.y, 0.0) * 0.32 * n2;
-			f = (1.0 - smoothstep(rim * 0.55, rim, r)) * (1.0 - smoothstep(0.85, 1.0, length(p)));
-			temp = clamp(f * (1.0 - r) * 1.7 * (1.0 - 0.65 * age) + 0.15 * n2 * f, 0.0, 1.0);
+			float rim = 0.62 + 0.38 * (n1 - 0.5) + max(-p.y, 0.0) * 0.35 * n2;
+			f = (1.0 - smoothstep(rim * 0.48, rim, r)) * (1.0 - smoothstep(0.85, 1.0, length(p)));
+			temp = clamp(f * (1.0 - r) * 1.85 * (1.0 - 0.62 * age) + 0.18 * n2 * f, 0.0, 1.0);
 			f *= 1.0 - 0.45 * age * age;
+		} else {
+			// Continuous flamethrower jet stream: p0 = seg length px, p1 = hw0, p3 = hw1, age = u0, p4 = u1.
+			float len = max(p0, 1.0);
+			float u_seg = clamp(p.y / len, 0.0, 1.0);
+			float u = clamp(mix(age, v_texcoord2.w, u_seg), 0.0, 1.0);
+			float hw = max(mix(max(p1, 1.0), max(p3, 1.0), u_seg), 1.5);
+			float fade = max(3.5, min(10.0, hw * 0.45));
+			float ends = smoothstep(-fade, fade * 0.65, p.y) * (1.0 - smoothstep(p0 - fade * 0.65, p0 + fade, p.y));
+
+			float jet_t = t * (5.2 + 2.2 * fl);
+			float wander = (Noise(vec2(u * 8.0 - jet_t * 0.5, sd * 0.6)) - 0.5) * hw * (0.12 + 0.48 * u);
+			float lat = (p.x - wander) / hw;
+			float r = abs(lat);
+
+			vec2 q = vec2(u * 12.0 - jet_t + sd, lat * 2.2 + sd * 0.41);
+			vec2 warp = vec2(Fbm(q * 1.3 + vec2(1.7, -t * 2.0)), Fbm(q * 1.5 + vec2(-3.3, t * 1.7))) - 0.5;
+			vec2 wq = q + warp * (0.55 + 0.45 * u);
+			float n1 = Fbm(wq);
+			float ridge = 1.0 - abs(Noise(wq * 2.5 + vec2(-t * 1.1, t * 2.3)) * 2.0 - 1.0);
+			float n2 = mix(Noise(wq * 2.2), ridge, 0.5);
+
+			float rim = mix(0.86, 0.68, u) + (n1 - 0.5) * (0.28 + 0.46 * u) + (n2 - 0.5) * 0.20;
+			float body = (1.0 - smoothstep(rim * 0.42, rim, r)) * (1.0 - smoothstep(0.86, 1.0, r));
+			float nozzle_hot = 1.0 - smoothstep(0.0, 0.30, u);
+			float core = exp(-(lat * lat) / mix(0.18, 0.34, u)) * (1.0 - 0.55 * pow(u, 1.4));
+			f = clamp(body * (0.76 + 0.48 * n1) * (1.0 - 0.38 * pow(u, 2.2)) * ends, 0.0, 1.0);
+			temp = clamp((core * (0.78 + 0.38 * nozzle_hot) + body * 0.46 * n1 + 0.16 * n2) * (1.0 - 0.46 * pow(u, 1.3)), 0.0, 1.0);
+
+			// Trailing embers breaking off the turbulent outer boundary of the fire jet.
+			vec2 ec = floor(vec2(u * 22.0 - jet_t * 1.1 + sd, lat * 4.5));
+			vec2 ef = fract(vec2(u * 22.0 - jet_t * 1.1 + sd, lat * 4.5)) - 0.5;
+			vec2 eo = (vec2(Hash12(ec + 2.3), Hash12(ec + 8.1)) - 0.5) * 0.42;
+			ember = exp(-dot(ef - eo, ef - eo) / 0.10) * step(0.82, Hash12(ec + 14.3)) * (1.0 - smoothstep(0.80, 1.0, r)) * smoothstep(0.20, 0.50, u) * (1.0 - u) * ends;
 		}
-		vec3 fc = mix(vec3(0.50, 0.05, 0.01), vec3(1.0, 0.34, 0.05), smoothstep(0.0, 0.38, temp));
-		fc = mix(fc, vec3(1.0, 0.76, 0.28), smoothstep(0.38, 0.72, temp));
-		fc = mix(fc, vec3(1.0, 0.80, 0.40), smoothstep(0.76, 1.0, temp));
+		vec3 fc = mix(vec3(0.32, 0.02, 0.005), vec3(0.95, 0.20, 0.02), smoothstep(0.05, 0.34, temp));
+		fc = mix(fc, vec3(1.0, 0.60, 0.10), smoothstep(0.34, 0.62, temp));
+		fc = mix(fc, vec3(1.0, 0.90, 0.46), smoothstep(0.62, 0.84, temp));
+		fc = mix(fc, vec3(1.0, 0.98, 0.88), smoothstep(0.84, 1.0, temp));
 		fc *= col;
 		float s = v_color0.a;
-		vec3 rgb = (fc * f * (0.7 + 0.3 * temp) + vec3(1.0, 0.62, 0.22) * ember) * s;
-		float alpha = clamp((f * 0.78 + ember * 0.25) * s, 0.0, 1.0);
+		vec3 rgb = (fc * f * (0.76 + 0.42 * temp) + vec3(1.0, 0.68, 0.24) * ember) * s;
+		float alpha = clamp((f * 0.82 + ember * 0.28) * s, 0.0, 1.0);
 		if (alpha <= 0.003 && dot(rgb, vec3(0.33, 0.33, 0.33)) <= 0.003) {
 			discard;
 		}

@@ -209,6 +209,16 @@ reason as group C).
   x richness, a second above 0.85), cycle 4-6 s, rising 150 leptons, a new spot each cycle, green /
   blue / red by species, twinkling, nothing under fog. The existing spores, haze and Tiberium lights
   are unchanged. Budget 800 motes (about 3 pixels each: under 0.02 ms).
+- Sparks (tibfx-1602): one slot per Tiberium cell and two per glowing plant (`ShaderFX::Tiberium_Plant`), each on its
+  own 7 to 11 s cycle (`tibglow.h Spark_Slot`). A cycle sparks with chance 0.75 x growth^2 x (0.2 by day .. 1 at night)
+  (a plant 2.5 x its weight / 256); the spark lives 1.05 to 1.95 s, leaves the crystals 28 leptons up (a plant's crown 70),
+  rises 70 leptons, lights in the first 12 percent and fades after, and is drawn as a pale upright streak (mote kind, 1.2
+  x 3.6 px at 1080p, 55 percent toward white). Bound 2400 a frame (`ShaderFxLook::Tib SPARK_*`). Game time, no
+  simulation random numbers, nothing under fog or shroud.
+- Field crystals (tibfx-1602): Tiberium overlays carry the flora sprite effect in its field form (pod 3,
+  `SpriteFx_Tag_Tiberium_Field`); `fs_gpusprite.sc Fx_Field_Crystal` pales the remap-ramp crystal pixels toward their own
+  peak (more on lit facets), leans green to mint and blue to ice, deepens dark facets a little and takes the lightest
+  facets toward white at night. Tiberium plants' crystal and pod pixels shimmer in 2 x 2 blocks (`Fx_Flora_Colour`).
 - Gas clouds: BEHAVIOR_GAS / WEAKGAS particles drawn as a soft cloud with two noise layers
   drifting apart, covering the particle's cell diamond (54 x 30 px), its type's first colour (or
   toxic green), for the particle's whole life, never under 0.30 while it can damage (sprite
@@ -474,7 +484,9 @@ Cost (frame is CPU-bound): about 95 quads for a site at its busiest (up to 64 cl
 
 ## 16. Visceroid slime trails (2026-11-15) and liquid Tiberium goo (2026-11-16, b36-tiberium-goo)
 
-`Track_Units` leaves a ground mark behind every moving small or large visceroid (`UnitTypeClass::IsSmallVisceroid` / `IsLargeVisceroid`) each time it has travelled 36 leptons (distance accumulated in the render-side `UnitTrack`). A mark is made only for a unit on the ground layer, at most 16 leptons AGL, not `VISUAL_HIDDEN`, on a visible cell that is not water; `Draw_Slime` checks visibility again at draw time. Ring pool of 640 marks, 480 drawn per frame. Constants: `ShaderFxLook::Slime`. Cleared by `ShaderFX::Clear`.
+`Track_Units` leaves a ground mark behind every moving small or large visceroid (`UnitTypeClass::IsSmallVisceroid` / `IsLargeVisceroid`) each time it has travelled 36 leptons (distance accumulated in the render-side `UnitTrack`). A mark is made only for a unit on the ground layer, at most 16 leptons AGL, not `VISUAL_HIDDEN`, on a visible cell that is not water; `Draw_Slime` checks visibility again at draw time. Ring pool of 2048 marks, every mark on screen drawn (640 and 480 until 2026-12-03). Constants: `ShaderFxLook::Slime`. Cleared by `ShaderFX::Clear`.
+
+Paced draws (2026-12-03, glow-1272): with the camera zoom on, `Paced_Draw_Due` (mainloop.cpp) lets up to four ticks run undrawn when a frame is slow. `Track_Units` used to drop a unit's track unless it was seen on the tick just before, so zoomed in the trail stopped. A track now bridges up to `Slime::TRACK_GAP_MAX` (8) ticks (`trackgap.h`): speed is per tick, `UnitTrack::Gap` is kept for the wake and aircraft readers, the snow prints count the whole distance, and slime marks are laid every 36 leptons along the whole path since the last drawn frame, each dated to its own tick. Bench key `[Benchmark] DrawEvery=n` (1 to 4) draws one tick in n to reproduce it.
 
 What "Tiberium goop" is taken to mean (the user's words: "For tiberium goop, add liquid goo effects/sheen shaders"): every liquid or slime in the game's art that is Tiberium matter. Four things were found and treated as liquid; crystals (Tiberium overlays, the Crystal ground, the Fiend, the Floater's bladder) were not.
 
@@ -890,3 +902,50 @@ are a Modern HD presentation feature in every ruleset, as before.
 Limits: not built, not run. Turrets and the animation's later frames are not measured. Where two of the CPU path's
 lines meet, a pixel can be blended twice. A vehicle covering more than its snow dab spacing in one frame leaves gaps
 between snow dabs. Marks still lie flat in the projection on slopes, as before. Walkers' footfalls are unchanged.
+
+## 28. Burning trees spread, rain on fire, jumpjet trails (2026-12-03, fire-1277)
+
+### 28.1 Burning trees (render only, `treeburn.h`, `shaderfx.cpp` Burning trees)
+
+A tree's fire is still one animation (`TerrainClass::Catch_Fire`: `TreeFire=FIRE2,FIRE1` with 252 or 250 loops, then
+FIRE3). In the GPU world view it is no longer one flame at the tree's centre: `TreeBurn::Pick_Spots` lays up to 10
+flames (`MAX_SPOTS`) on the foliage of the tree's sprite frame (cells of 16 px, widened until they fit, a cell needs
+45 percent cover) and orders them by distance from the ignition point, upward distance counting 0.55. The point is the
+burning neighbour that lit it (`TerrainClass::AI` spread), else the blast that hit it (`Hit_Prepare`), else the tree's
+foot; `ShaderFX::Tree_Lit` records it with the game frame. `Spot_Level`: the first flame starts at 30 percent size,
+flame i is lit at 420 x i / (n - 1) game frames (`ENGULF_FRAMES`, 28 s) and grows over 75 frames; during the last link
+of the animation chain they go out in reverse order. Each flame is the shader flame (kind 20), half width 0.85 and
+height 2.4 x the spacing, each sorting 3 depth units (`TREE_DEPTH_MARGIN`) in front of its own tree's sprite at
+the flame's top row, so nothing nearer than the tree is drawn over by it. The fire's glow, ground pool and light (`Gather_Fires`)
+take the burning share. Budget: 2400 tree flames a frame (`Flame::MAX_TREE_FLAMES`), apart from `MAX_FLAMES`. A tree
+seen burning without a record (a loaded game) is drawn engulfed. Falling rain (render state) shrinks every shader flame
+by up to 30 percent (`RAIN_SHRINK`), except a flaming soldier's.
+
+### 28.2 Rain weakens fires (simulation, `raindouse.h`)
+
+`IonStormClass::Sim_Rain_Level` is the director's precipitation 0..1024 (with a gameplay ion storm's rain), a pure
+function of Frame, the weather seed and [Weather]; 0 on snow maps. The Video page's atmosphere events are not read. A
+fire animation (Damage above 0, no warhead or a fire warhead; not INVISO, meteors or flaming infantry: FIRE1-4,
+BURN-S/M/L) loses rain x 6 extra loops at each loop end (fraction by a hash of its ID and Frame), its damage per step is
+cut by up to 50 percent, and a burning tree's chance to light a neighbour by up to 75 percent. Dry, every value is
+bit-identical to before. A stock tree fire lasts about 10 minutes and kills its tree (strength 25) in about 110 s; in a
+downpour the fire is out after about 1.5 minutes having done about 10 points, so the tree survives; light rain (about
+a third) only shortens it.
+
+### 28.3 Jumpjet infantry trails (render only, `Draw_Jumpjets`)
+
+A flying jumpjet soldier (`IsJumpJet`, height above ground) gets the GDI aircraft look at its scale: the Orca jet at
+0.6 size under the pack (28 leptons behind the body, 7 px up, from the JUMPJET.SHP fly frames), leaning aft with speed,
+the pale contrail of `Draw_Aircraft` (6 to 40 px with speed, strength 0.45 against the jets' 0.2, none at yellow
+health or worse) and a 2.6 px hot spot. Speed comes from the aircraft tracker (`Track_Air`, which now also follows
+flying jumpjet infantry; `Air_Track_Step` spreads a move over the game frames a skipped view frame missed, so the speed
+is per game frame). Constants:
+`ShaderFxLook::JumpjetTrail`. Budget 160 a frame.
+
+Bench keys (viewdiag.cpp): `BurnTrees<n>=x:y:radius:frame`, `Jumpjet<n>=x:y:toX:toY:frame`, `TreeBurnOff=yes` and
+`JumpjetTrailOff=yes` (the look before, for pictures).
+
+Measured on terrace.map (five trees lit at once, about 200 strength each): dry, the fires burn on past frame 2600 and take
+about 6 points per tree per 400 frames; at `Intensity=50` they are out between frames 2140 and 2540; at
+`Intensity=100` between 1340 and 1740, with half the damage. Dry and with no fire burning, a 900-frame run gives the
+same frame checksums as 26.11.27.

@@ -259,3 +259,55 @@
     - GpuWorld
     - GPU world view
   summary: Switched the GPU world view on or off. Removed because the GPU world view is the only way the game draws the world; the key is ignored.
+- type: system
+  id: xwis-lobby
+  route: /systems/xwis-lobby/
+  search_aliases:
+    - XWIS lobby
+    - XWIS
+  summary: The online XWIS lobby beside CnCNet. Retired; online play is on CnCNet and the local network.
+  replacement:
+    type: system
+    id: cncnet-lobby
+- type: key
+  id: AllowUnfinishedSteps
+  route: /keys/allowunfinishedsteps/
+  search_aliases:
+    - AllowUnfinishedSteps
+  summary: A setting of the XWIS lobby, which was retired.
+- type: key
+  id: ChatHost
+  route: /keys/chathost/
+  search_aliases:
+    - ChatHost
+  summary: A setting of the XWIS lobby, which was retired.
+- type: key
+  id: ChatPort
+  route: /keys/chatport/
+  search_aliases:
+    - ChatPort
+  summary: A setting of the XWIS lobby, which was retired.
+- type: key
+  id: RegisterUrl
+  route: /keys/registerurl/
+  search_aliases:
+    - RegisterUrl
+  summary: A setting of the XWIS lobby, which was retired.
+- type: key
+  id: RememberSignIn
+  route: /keys/remembersignin/
+  search_aliases:
+    - RememberSignIn
+  summary: A setting of the XWIS lobby, which was retired.
+- type: key
+  id: ServerListHost
+  route: /keys/serverlisthost/
+  search_aliases:
+    - ServerListHost
+  summary: A setting of the XWIS lobby, which was retired.
+- type: key
+  id: ServerListPort
+  route: /keys/serverlistport/
+  search_aliases:
+    - ServerListPort
+  summary: A setting of the XWIS lobby, which was retired.

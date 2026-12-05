@@ -77,6 +77,7 @@
 #include "movie.h"
 #include "overtype.h"
 #include "psystype.h"
+#include "playercolors.h"
 #include "ptype.h"
 #include "savestream.h"
 #include "scheme.h"
@@ -319,6 +320,7 @@ RulesClass::RulesClass(void) :
 	StreamNeedsClearGround(false),
 	SAMTracksWhileTurning(false),
 	AnticipateGates(false),
+	GroupMoveFormation(false),
 	DefenceResponse(0),
 	DefenceResponseHealth(0.5),
 	ArtilleryDucking(0),
@@ -784,6 +786,7 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	StreamNeedsClearGround = false;
 	SAMTracksWhileTurning = false;
 	AnticipateGates = false;
+	GroupMoveFormation = false;
 	DefenceResponse = 0;
 	DefenceResponseHealth = 0.5;
 	ArtilleryDucking = 0;
@@ -1205,9 +1208,19 @@ bool RulesClass::Color_Schemes(CCINIClass const & ini)
 			ColorScheme::Find_Or_Make(ini.Get_Entry(COLORS, i), hsv, SchemePalette, GamePalette, 1);
 			ColorScheme::Find_Or_Make(ini.Get_Entry(COLORS, i), hsv, SchemePalette, GamePalette, NUM_INTENSITY_LEVELS);
 		}
-		return(true);
 	}
-	return(false);
+
+	// The player colours past the game's eight bring their own schemes unless the rules name them.
+	for (int color = PlayerColors::DRAWN; color < PlayerColors::COUNT; color++) {
+		PlayerColors::ColorType const & entry = PlayerColors::Table[color];
+		if (ini.Is_Present(COLORS, entry.Scheme)) {
+			continue;
+		}
+		HSVClass hsv(entry.Hue, entry.Saturation, entry.Value);
+		ColorScheme::Find_Or_Make(entry.Scheme, hsv, SchemePalette, GamePalette, 1);
+		ColorScheme::Find_Or_Make(entry.Scheme, hsv, SchemePalette, GamePalette, NUM_INTENSITY_LEVELS);
+	}
+	return(ini.Is_Present(COLORS));
 }
 
 
@@ -1512,6 +1525,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		StreamNeedsClearGround = ini.Get_Bool(GENERAL, "StreamNeedsClearGround", StreamNeedsClearGround);
 		SAMTracksWhileTurning = ini.Get_Bool(GENERAL, "SAMTracksWhileTurning", SAMTracksWhileTurning);
 		AnticipateGates = ini.Get_Bool(GENERAL, "AnticipateGates", AnticipateGates);
+		GroupMoveFormation = ini.Get_Bool(GENERAL, "GroupMoveFormation", GroupMoveFormation);
 		DefenceResponse = std::clamp(ini.Get_Int(GENERAL, "DefenceResponse", DefenceResponse), 0, 32);
 		DefenceResponseHealth = std::clamp(ini.Get_Float(GENERAL, "DefenceResponseHealth", DefenceResponseHealth), 0.0, 1.0);
 		ArtilleryDucking = std::clamp(ini.Get_Int(GENERAL, "ArtilleryDucking", ArtilleryDucking), 0, 8);

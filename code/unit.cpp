@@ -126,6 +126,7 @@
 #include "ccfile.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "cheats.h"
 #include "combat.h"
 #include "commandeerpick.h"
 #include "conquer.h"
@@ -191,9 +192,26 @@
 #include "unitchatter.h"
 #include "voxel.h"
 #include "voxtc.h"
+#include "bgfxbackend.h"
+#include "framesmooth.h"
+#include "goptions.h"
+#include "renderinterp.h"
+#include "spawner.h"
+#include "wheelspin.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <unordered_map>
 #include <vector>
+
+// Can a crusher not drive over this object: a horde soldier the mode keeps, or anything God mode covers?
+static bool Is_Uncrushable_Here(ObjectClass const * object)
+{
+	return(Horde::Is_Uncrushable(object) || Cheats::Spares(object));
+}
+
 
 char const * const UnitClass::INI_NAME = "Units";
 
@@ -2749,6 +2767,96 @@ void UnitClass::Unit_Blit_Voxel(Surface & surface, Point2D drawpoint, Rect clipr
 }
 
 
+namespace {
+	struct WheelSet
+	{
+		VoxelLibrary const * Base = nullptr;	// The type's own model the variants were loaded beside.
+		double Radius = 0.0;
+		std::vector<std::unique_ptr<VoxelDataStruct>> Variants;	// Variant k at index k - 1; variant 0 is the type's own.
+	};
+
+	struct WheelRoll
+	{
+		UnitClass const * Owner = nullptr;
+		Coord Last;
+		unsigned Clock = 0;
+		bool HasLast = false;
+		double Rolled = 0.0;
+	};
+
+	std::unordered_map<int, WheelSet> _WheelSets;	// By type heap id.
+	std::unordered_map<int, WheelRoll> _WheelRolls;
+
+	// The turned-wheel variants of a type (wheelspin.h), loaded on first use; empty for a type without them.
+	WheelSet const & Wheel_Set(UnitTypeClass const & type)
+	{
+		WheelSet & set = _WheelSets[type.HeapID];
+		if (set.Base == type.Voxel.VoxLib) {
+			return(set);
+		}
+		set = WheelSet();
+		set.Base = type.Voxel.VoxLib;
+		set.Radius = WheelSpin::Radius_Leptons(type.Graphic_Name());
+		if (set.Radius <= 0.0 || set.Base == nullptr || type.Voxel.MotLib == nullptr || type.Voxel.MotLib->Get_Frame_Count() != 1) {
+			return(set);
+		}
+		for (int k = 1; k < WheelSpin::MAX_VARIANTS; k++) {
+			char name[64];
+			std::snprintf(name, sizeof(name), "%sWH%02d.VXL", type.Graphic_Name(), k);
+			CCFileClass vxl(name);
+			if (!vxl.Is_Available()) {
+				break;
+			}
+			std::snprintf(name, sizeof(name), "%s.HVA", type.Graphic_Name());
+			CCFileClass hva(name);
+			auto data = std::make_unique<VoxelDataStruct>();
+			data->VoxLib = new VoxelLibrary(vxl);
+			data->MotLib = new MotionLibrary(hva);
+			if (data->VoxLib->Load_Failed() || data->MotLib->Load_Failed()
+				|| data->VoxLib->Get_Layer_Count() != set.Base->Get_Layer_Count() || data->MotLib->Get_Frame_Count() != 1) {
+				set.Variants.clear();
+				break;
+			}
+			data->MotLib->Scale(data->VoxLib->Get_Layer_Info(0, 0).Scale);
+			set.Variants.push_back(std::move(data));
+		}
+		DebugString("Wheels: %s turns its wheels with %d variants\n", type.Graphic_Name(), (int)set.Variants.size() + 1);
+		return(set);
+	}
+
+	/*
+	 * The variant a wheeled vehicle is drawn with, from the distance its drawn position has rolled (backwards
+	 * while reversing). Render-only memory, never saved, checksummed or read by the simulation.
+	 */
+	int Wheel_Variant(UnitClass const & unit, WheelSet const & set)
+	{
+		if (_WheelRolls.size() > 2048) {
+			_WheelRolls.clear();
+		}
+		WheelRoll & roll = _WheelRolls[unit.ID];
+		if (roll.Owner != &unit) {
+			roll = WheelRoll();
+			roll.Owner = &unit;
+		}
+		unsigned const clock = Spawner_Render_Clock_Ms();
+		if (!roll.HasLast || clock != roll.Clock) {
+			Coord at = unit.Center_Coord();
+			RenderInterp::Lerp(&unit, at);
+			if (roll.HasLast) {
+				double const step = std::hypot(double(at.X - roll.Last.X), double(at.Y - roll.Last.Y));
+				if (step <= double(CELL_LEPTON_W)) {
+					roll.Rolled += unit.IsReverseDriving ? -step : step;
+				}
+			}
+			roll.Last = at;
+			roll.Clock = clock;
+			roll.HasLast = true;
+		}
+		return(WheelSpin::Variant(roll.Rolled, set.Radius, int(set.Variants.size()) + 1));
+	}
+}
+
+
 /// <summary>
 /// Draws this unit from its voxel model.
 /// This routine lays down the vehicle's shadow, its hull, and whatever turret and barrel
@@ -2864,6 +2972,20 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	 * The shadow above is drawn once, by the CPU path, either way. Render-only.
 	 */
 	xdrawpoint.Y -= idle.Lift;
+
+	// Turning wheels (wheelspin.h): the hull is drawn from the variant its rolled distance reaches.
+	VoxelDataStruct const * hull = &Class->Voxel;
+	int wheel_variant = -1;
+	if (Options.SmoothStructureAnims && Backend_Get_Visual_Mode() != VISUAL_MODE_CLASSIC_1999) {
+		WheelSet const & wheels = Wheel_Set(*Class);
+		if (!wheels.Variants.empty()) {
+			wheel_variant = Wheel_Variant(*this, wheels);
+			if (wheel_variant > 0) {
+				hull = wheels.Variants[wheel_variant - 1].get();
+			}
+		}
+	}
+
 	bool const gpu_first = Gpu_Voxel_Eligible() && (!has_turret || Gpu_Compose_Keeps_Coverage());
 	for (int attempt = gpu_first ? 0 : 1; attempt < 2; attempt++) {
 		int gpu_job = -1;
@@ -2898,7 +3020,8 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		main_matrix = Locomotion->Draw_Matrix(&key);
 
 		if (key != -1) {
-			key = frame | (key << 5);
+			// A wheeled hull has one HVA frame, so its key's frame bits name the wheel variant instead.
+			key = (wheel_variant >= 0 ? wheel_variant : frame) | (key << 5);
 		}
 
 		if (idle.Rotates) {
@@ -2917,7 +3040,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		if (strcmp(Class->IniName, "APC") == 0 && Map[Get_Coord()].Land_Type() == LAND_WATER && !IsOnBridge && HeightAGL < LEVEL_LEPTON_H) {
 			Draw_Voxel(Class->AuxVoxel, frame, -1, NULL, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, flags);
 		} else {
-			Draw_Voxel(Class->Voxel, frame, key, &Class->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, flags);
+			Draw_Voxel(*hull, frame, key, &Class->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, flags);
 		}
 
 		/*
@@ -2931,6 +3054,13 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 				main_matrix.Rotate_Z(idle.TurretYaw);
 			}
 
+			// An idle gun lift raises the barrel, or the whole turret of a type drawn without one.
+			bool const has_barrel = Class->AuxVoxel2.VoxLib != NULL && Class->AuxVoxel2.MotLib != NULL;
+			if (idle.GunPitch != 0.0f && !has_barrel) {
+				main_matrix.Rotate_Y(-idle.GunPitch);
+			}
+			float const barrel_pitch = BarrelPitch.Current().As_Radian32() + (has_barrel ? idle.GunPitch : 0.0f);
+
 			/*
 			**	A recoiling turret moves "backward" one pixel.
 			*/
@@ -2942,14 +3072,14 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			TPoint3D<int> const & barrel_root = Class->BarrelOffset;
 			if (barrel_root.X != 0 || barrel_root.Y != 0 || barrel_root.Z != 0) {
 				barrel_matrix.Translate(Vector3(barrel_root.X / 8.0f, barrel_root.Y / 8.0f, barrel_root.Z / 8.0f));
-				barrel_matrix.Rotate_Y(-BarrelPitch.Current().As_Radian32());
+				barrel_matrix.Rotate_Y(-barrel_pitch);
 			} else {
 				Vector3 vec2 = main_matrix.Get_Translation();
 				barrel_matrix.Translate(-vec2);
 
 				Vector3 flh = Vector3(-Get_Class_Weapon_Data(0)->FireFLH.X / 8, 0, -Get_Class_Weapon_Data(0)->FireFLH.Z / 8);
 				barrel_matrix.Translate(-flh);
-				barrel_matrix.Rotate_Y(-BarrelPitch.Current().As_Radian32());
+				barrel_matrix.Rotate_Y(-barrel_pitch);
 				barrel_matrix.Translate(flh);
 				barrel_matrix.Translate(vec2);
 			}
@@ -3034,6 +3164,115 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 }
 
 
+namespace {
+	struct WalkerState
+	{
+		FrameSmooth::StrideTrack Track;
+		UnitClass const * Owner = nullptr;
+		Coord LastSim;
+		Coord LastDrawn;
+		unsigned Clock = 0;
+		bool HasLast = false;
+		int StandFrame = 0;
+		double LastBoost = 1.0;
+	};
+
+	std::unordered_map<int, WalkerState> _Walkers;
+	std::unordered_map<int, double> _WalkerSteps;	// Nominal step per unit type (boosts divided out), so a new walker strides right at once.
+
+	// The walker's speed boost over its type's nominal pace (FrameSmooth::Stride_Boost), from the terms of FootClass::Current_Speed.
+	double Walker_Boost(UnitClass const & unit)
+	{
+		double const house_bias = (unit.House != nullptr) ? unit.House->GroundspeedBias : 1.0;
+		double const veteran = unit.Has_Ability(ABILITY_FASTER) ? 1.0 + Rule->VeteranSpeed : 1.0;
+		return(FrameSmooth::Stride_Boost(house_bias, unit.SpeedBias, veteran, unit.Speed));
+	}
+
+	/*
+	 * The walk frame a sprite walker is drawn with while it moves, from the distance it has moved; while it
+	 * stands, frame is the pose it shows and is remembered so the first step starts from it. Render-only memory,
+	 * never saved, checksummed or read by the simulation.
+	 */
+	int Walker_Draw_Frame(UnitClass const & unit, bool moving, int frame)
+	{
+		if (_Walkers.size() > 2048) {
+			_Walkers.clear();
+		}
+		WalkerState & state = _Walkers[unit.ID];
+		if (state.Owner != &unit) {
+			state = WalkerState();
+			state.Owner = &unit;
+		}
+		int const cycle = unit.Class->WalkFrames;
+		unsigned const clock = Spawner_Render_Clock_Ms();
+		if (state.HasLast && clock == state.Clock) {
+			return((moving && state.Track.Moving) ? FrameSmooth::Stride_Frame(state.Track, cycle) : frame);
+		}
+
+		Coord const sim = unit.Center_Coord();
+		Coord drawn = sim;
+		RenderInterp::Lerp(&unit, drawn);
+		bool jumped = !state.HasLast;
+		double sim_step = 0.0;
+		double drawn_step = 0.0;
+		if (state.HasLast) {
+			sim_step = std::hypot(double(sim.X - state.LastSim.X), double(sim.Y - state.LastSim.Y));
+			drawn_step = std::hypot(double(drawn.X - state.LastDrawn.X), double(drawn.Y - state.LastDrawn.Y));
+			jumped = sim_step > double(CELL_LEPTON_W) || drawn_step > double(CELL_LEPTON_W);
+		}
+		state.LastSim = sim;
+		state.LastDrawn = drawn;
+		state.Clock = clock;
+		state.HasLast = true;
+		double const boost = Walker_Boost(unit);
+		double const step_boost = std::max(boost, state.LastBoost);
+		state.LastBoost = boost;
+
+		if (!moving) {
+			state.Track.Moving = false;
+			state.StandFrame = frame;
+			return(frame);
+		}
+
+		int const type = unit.Class->HeapID;
+		if (!state.Track.Moving || jumped) {
+			FrameSmooth::Stride_Start(state.Track, unit.TotalFramesWalked, (state.Track.Moving || jumped) ? frame : state.StandFrame);
+			auto const known = _WalkerSteps.find(type);
+			if (known != _WalkerSteps.end()) {
+				state.Track.StepLength = std::max(state.Track.StepLength, known->second);
+			}
+		} else {
+			FrameSmooth::Stride_Advance(state.Track, unit.TotalFramesWalked, sim_step, drawn_step, unit.IsReverseDriving, unit.PrimaryFacing.Is_Rotating(), cycle, step_boost);
+			if (state.Track.StepLength > 0.0) {
+				double & shared = _WalkerSteps[type];
+				shared = std::max(shared, state.Track.StepLength);
+			}
+		}
+		return(FrameSmooth::Stride_Frame(state.Track, cycle));
+	}
+}
+
+
+/// <summary>
+/// The elevation a sprite-bodied unit's voxel barrel is drawn at (Unit_Draw_Shape); Fire_Coord
+/// follows the same barrel. A gun whose shot is invisible raises its barrel only a third as far.
+/// </summary>
+DirType UnitClass::Sprite_Barrel_Pitch(void) const
+{
+	FacingClass face = BarrelPitch;
+	if (PrimaryWeapon != NULL && PrimaryWeapon->Bullet != NULL && PrimaryWeapon->Bullet->IsInvisible) {
+		Dir256 dir256 = face.Current().As_Dir256();
+		if (dir256 > DIR_E && dir256 <= DIR_S) {
+			dir256 = (Dir256)((dir256 - DIR_E) / 3 + DIR_E);
+		} else {
+			dir256 = (Dir256)((DIR_E - dir256) / 3 + DIR_E);
+		}
+		face.Set(dir256);
+	}
+	return(face.Current());
+}
+
+
 /// <summary>
 /// Draws this unit from its shape artwork.
 /// This routine handles the unit types that are drawn from shapes rather than voxels --
@@ -3114,9 +3353,17 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		shapenum = 0;
 	}
 
+	bool const smooth_walk = Options.SmoothStructureAnims && Backend_Get_Visual_Mode() != VISUAL_MODE_CLASSIC_1999 && Class->WalkFrames > 1;
 	if (Locomotion->Is_Moving()) {
-		shapenum = Class->StartWalkFrame + shapenum * Class->WalkFrames + ReverseMove::Walk_Frame(TotalFramesWalked, Class->WalkFrames);
+		int walk = ReverseMove::Walk_Frame(TotalFramesWalked, Class->WalkFrames);
+		if (smooth_walk) {
+			walk = Walker_Draw_Frame(*this, true, walk);
+		}
+		shapenum = Class->StartWalkFrame + shapenum * Class->WalkFrames + walk;
 	} else {
+		if (smooth_walk) {
+			Walker_Draw_Frame(*this, false, std::max(idle.Walk_Frame(Class->WalkFrames), 0));
+		}
 		if (FiringSyncDelay >= 0) {
 			shapenum = Class->StartFiringFrame + FiringSyncDelay / 2 + shapenum * Class->FiringFrames;
 		} else {
@@ -3191,18 +3438,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			Vector3 flh = Vector3(Get_Class_Weapon_Data()->FireFLH.X / -8, 0, Get_Class_Weapon_Data()->FireFLH.Z / -8);
 			nmtx.Translate(-flh);
 
-			FacingClass face = BarrelPitch;
-			if (PrimaryWeapon->Bullet->IsInvisible) {
-				Dir256 dir256 = face.Current().As_Dir256();
-				if (dir256 > DIR_E && dir256 <= DIR_S) {
-					dir256 = (Dir256)((dir256 - DIR_E) / 3 + DIR_E);
-				} else {
-					dir256 = (Dir256)((DIR_E - dir256) / 3 + DIR_E);
-				}
-				face.Set(dir256);
-			}
-
-			DirType facing = face.Current();
+			DirType facing = Sprite_Barrel_Pitch();
 			nmtx.Rotate_Y(-facing.As_Radian32());
 			nmtx.Translate(flh);
 			nmtx.Translate(trans);
@@ -5649,7 +5885,7 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 					**	doesn't contain a legitimate weapon.
 					*/
 					bool crusher = Class->IsCrusher || Has_Ability(ABILITY_CRUSHER);
-					if (!crusher || !obj->Class_Of()->IsCrushable || Horde::Is_Uncrushable(obj)) {
+					if (!crusher || !obj->Class_Of()->IsCrushable || Is_Uncrushable_Here(obj)) {
 
 						/*
 						 * Any non-allied blockage is considered impassable if the unit
@@ -5804,7 +6040,7 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 	**	the object as a movable location.
 	*/
 	if (action == ACTION_ATTACK && !Can_Player_Fire()) {
-		if ((Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && object->Class_Of()->IsCrushable && !Horde::Is_Uncrushable(object)) {
+		if ((Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && object->Class_Of()->IsCrushable && !Is_Uncrushable_Here(object)) {
 			action = ACTION_MOVE;
 		} else {
 			action = ACTION_SELECT;
@@ -6711,6 +6947,18 @@ double UnitClass::Tiberium_Load(void) const
  *=============================================================================================*/
 void UnitClass::Approach_Target(void)
 {
+	// PlayerAutoCrush: a player's crusher attacking or attack-moving drives over a close enemy soldier.
+	if (House->Is_Human_Player() && TarCom != NULL && NavCom == NULL && TarCom->RTTI == RTTI_INFANTRY &&
+			(Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && Distance(TarCom) < Rule->CrushDistance) {
+		InfantryClass const * soldier = (InfantryClass const *)TarCom;
+		bool const enemy = !House->Is_Ally(soldier) && !soldier->Class->IsCivilian && soldier->House != NULL && !soldier->House->Class->IsMultiplayPassive;
+		bool const attacking = Mission == MISSION_ATTACK || Mission == MISSION_PATROL;
+		if (soldier->Class->IsCrushable && !Is_Uncrushable_Here(soldier) && Stance::Drives_Over(Rule->IsAutoCrush || Class->IsAutoCrush, Stance, attacking, enemy)) {
+			Assign_Destination(TarCom);
+			return;
+		}
+	}
+
 	/*
 	**	Only if there is a legal target should the approach check occur.
 	*/
@@ -6723,7 +6971,7 @@ void UnitClass::Approach_Target(void)
 		**	to drive over the infantry instead of firing on it.
 		*/
 		TechnoClass * target = Dynamic_Cast<TechnoClass *>(TarCom);
-		if ((Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && Distance(TarCom) < Rule->CrushDistance && target && ((TechnoTypeClass const *)(target->Class_Of()))->IsCrushable && !Horde::Is_Uncrushable(target) && (Class->IsAutoCrush || !House->Is_Human_Player())) {
+		if ((Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) && Distance(TarCom) < Rule->CrushDistance && target && ((TechnoTypeClass const *)(target->Class_Of()))->IsCrushable && !Is_Uncrushable_Here(target) && (Class->IsAutoCrush || !House->Is_Human_Player())) {
 			Assign_Destination(TarCom);
 			return;
 		}
@@ -6795,7 +7043,7 @@ void UnitClass::Overrun_Square(Cell const & cell, bool threaten)
 			ObjectClass * object = cellptr->Cell_Occupier(isbridge);
 			int crushed = false;
 			while (object != NULL) {
-				if (object->Class_Of()->IsCrushable && !Horde::Is_Uncrushable(object) && (!House->Is_Ally(object) || Class->IsTrain) && Relative_Distance(object->Center_Coord()) < CELL_LEPTON*64) {
+				if (object->Class_Of()->IsCrushable && !Is_Uncrushable_Here(object) && (!House->Is_Ally(object) || Class->IsTrain) && Relative_Distance(object->Center_Coord()) < CELL_LEPTON*64) {
 
 					/*
 					**	If we're running over infantry, let's see if the infantry we're
@@ -7501,7 +7749,7 @@ bool UnitClass::Should_Crush_It(TechnoClass const * it) const
 	**	If this unit cannot crush anything or the candidate object cannot be crushed,
 	**	then it obviously should not try to crush it -- return negative answer.
 	*/
-	if (!(Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) || it == NULL || !it->TClass->IsCrushable || Horde::Is_Uncrushable(it)) return(false);
+	if (!(Class->IsCrusher || Has_Ability(ABILITY_CRUSHER)) || it == NULL || !it->TClass->IsCrushable || Is_Uncrushable_Here(it)) return(false);
 
 	/*
 	**	Objects that are far away should really be fired upon rather than crushed.

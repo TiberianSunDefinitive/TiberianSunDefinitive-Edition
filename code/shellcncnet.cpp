@@ -35,6 +35,7 @@
 #include "language/language.h"
 #include "modemaps.h"
 #include "netshare.h"
+#include "playercolors.h"
 #include "opents_build.h"
 #include "preview.h"
 #include "profile.h"
@@ -98,7 +99,7 @@ DWORD const LAN_PEER_TIMEOUT = 12000;
 DWORD const LAN_GAME_TIMEOUT = 10000;
 DWORD const LAN_BROADCAST_INTERVAL = 3000;
 size_t const LOG_LIMIT = 300;
-int const ROOM_MAX = 8;
+int const ROOM_MAX = 16;			// Sole Survivor seats sixteen; every other mode refuses more than its own limit at the start.
 
 using CnCNetLobbyLogic::CHAT_KEY;
 using CnCNetLobbyLogic::CHAT_LOBBIES;
@@ -164,8 +165,6 @@ void Load_Settings(void)
 	Settings.NameConfirmed = ConfigINI.Get_Int(SETTINGS_SECTION, "NameConfirmed", 0) != 0;
 	Settings.StayConnected = ConfigINI.Get_Int(SETTINGS_SECTION, "StayConnected", 0) != 0;
 	Settings.WriteInstallPath = ConfigINI.Get_Int(SETTINGS_SECTION, "WritePathToRegistry", 1) != 0;
-	Settings.DiscordStatus = ConfigINI.Get_Int(SETTINGS_SECTION, "DiscordStatus", 1) != 0;
-	Settings.DiscordInvites = ConfigINI.Get_Int(SETTINGS_SECTION, "DiscordInvites", 1) != 0;
 	Settings.FriendsOnlyInvites = ConfigINI.Get_Int(SETTINGS_SECTION, "FriendsOnlyInvites", 0) != 0;
 	Settings.NoMessagePopups = ConfigINI.Get_Int(SETTINGS_SECTION, "DisablePrivateMessagePopups", 0) != 0;
 	Settings.AllowMessages = std::clamp((int)ConfigINI.Get_Int(SETTINGS_SECTION, "AllowPrivateMessagesFrom", 0), 0, CNCNET_MESSAGE_RULES - 1);
@@ -178,8 +177,8 @@ void Load_Settings(void)
 	ConfigINI.Get_String(SETTINGS_SECTION, "Friends", "", list, sizeof(list));
 	Settings.Friends.clear();
 	for (std::string const & name : Split(list, ',')) if (!name.empty()) Settings.Friends.push_back(name);
-	ConfigINI.Get_String(SETTINGS_SECTION, "DiscordAppId", DISCORD_DEFAULT_APP_ID, text, sizeof(text));
-	Settings.DiscordAppId = text;
+	// Discord's switches belong to the whole game ([Discord]); this copy mirrors them for the lobby's settings.
+	Discord_Load_Settings();
 	ConfigINI.Get_String(SETTINGS_SECTION, "ChatLobby", GENERAL_CHANNEL, text, sizeof(text));
 	Settings.ChatLobby = text;
 	Settings.GameSort = std::clamp((int)ConfigINI.Get_Int(SETTINGS_SECTION, "GameSort", -1), -1, 4);
@@ -210,8 +209,6 @@ void Save_Settings(void)
 	put("NameConfirmed", Settings.NameConfirmed ? "1" : "0");
 	put("StayConnected", Settings.StayConnected ? "1" : "0");
 	put("WritePathToRegistry", Settings.WriteInstallPath ? "1" : "0");
-	put("DiscordStatus", Settings.DiscordStatus ? "1" : "0");
-	put("DiscordInvites", Settings.DiscordInvites ? "1" : "0");
 	put("FriendsOnlyInvites", Settings.FriendsOnlyInvites ? "1" : "0");
 	put("DisablePrivateMessagePopups", Settings.NoMessagePopups ? "1" : "0");
 	put("AllowPrivateMessagesFrom", std::to_string(Settings.AllowMessages));
@@ -224,7 +221,12 @@ void Save_Settings(void)
 	};
 	put("ShownGames", join(Settings.ShownGames));
 	put("Friends", join(Settings.Friends));
-	put("DiscordAppId", Settings.DiscordAppId);
+	// The lobby's Discord switches are the whole game's: both sections get them.
+	DiscordSettingsType discord = Discord_Settings();
+	discord.Status = Settings.DiscordStatus;
+	discord.Invites = Settings.DiscordInvites;
+	discord.AppId = Settings.DiscordAppId;
+	Discord_Store_Settings(discord);
 	put("ChatLobby", Settings.ChatLobby);
 	put("GameSort", std::to_string(Settings.GameSort));
 	put("GameSortDescending", Settings.GameSortDown ? "1" : "0");
@@ -436,11 +438,6 @@ int Forced_House_Of(int mode)
 	return(type >= 0 && type < HouseTypes.Count() ? (int)HouseTypes[type]->House : -1);
 }
 
-
-int const ColorText[8] = {
-	TXT_GOLD, TXT_RED, TXT_BLUE, TXT_GREEN,
-	TXT_ORANGE, TXT_SKY_BLUE, TXT_PURPLE, TXT_PINK
-};
 
 std::vector<std::string> MapSha1;
 
@@ -2304,7 +2301,7 @@ int CnCNetClientClass::My_Index(void) const
 
 int CnCNetClientClass::Free_Color(int except) const
 {
-	for (int color = 0; color < 8; color++) {
+	for (int color = 0; color < PlayerColors::COUNT; color++) {
 		bool taken = false;
 		for (int index = 0; index < (int)Players.size(); index++) {
 			if (index != except && Players[index].Color == color + 1) taken = true;
@@ -2630,7 +2627,7 @@ void CnCNetClientClass::Apply_Seat(int index, RoomPlayerType const & wanted)
 {
 	if (!Host || index < 0 || index >= (int)Players.size()) return;
 	int houses = (int)Room_Houses().size();
-	if (wanted.Side < 0 || wanted.Side > houses || wanted.Color < 0 || wanted.Color > 8 || wanted.Start < 0 || wanted.Start > 8 || wanted.Team < 0 || wanted.Team > 4) {
+	if (wanted.Side < 0 || wanted.Side > houses || wanted.Color < 0 || wanted.Color > PlayerColors::COUNT || wanted.Start < 0 || wanted.Start > MAX_START_POSITIONS || wanted.Team < 0 || wanted.Team > 4) {
 		Broadcast_Players();
 		return;
 	}
@@ -3077,9 +3074,11 @@ bool CnCNetClientClass::Write_Spawn(std::string & fault)
 	}
 	if (!starts.empty()) fprintf(file, "\n[SpawnLocations]\n%s", starts.c_str());
 
-	static char const * const _ordinals[8] = {
+	static char const * const _ordinals[16] = {
 		"HouseAllyOne", "HouseAllyTwo", "HouseAllyThree", "HouseAllyFour",
-		"HouseAllyFive", "HouseAllySix", "HouseAllySeven", "HouseAllyEight"
+		"HouseAllyFive", "HouseAllySix", "HouseAllySeven", "HouseAllyEight",
+		"HouseAllyNine", "HouseAllyTen", "HouseAllyEleven", "HouseAllyTwelve",
+		"HouseAllyThirteen", "HouseAllyFourteen", "HouseAllyFifteen", "HouseAllySixteen"
 	};
 	for (int at = 0; at < (int)order.size(); at++) {
 		int team = Players[order[at]].Team;
@@ -3263,6 +3262,9 @@ class CnCNetScreenClass : public ShellScreenClass
 
 		bool const Lan;
 
+		// Test only (-SHELLSHOT=): pictures of a hosted room of eight and of sixteen seats.
+		void Shoot_Room(char const * folder);
+
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
 		virtual int Click(int id, int arg, int direction) override;
@@ -3385,6 +3387,12 @@ CnCNetScreenClass::CnCNetScreenClass(bool lan) :
 	EntryFirestorm(Addon_Enabled(ADDON_FIRESTORM)),
 	SeenMapList(MapListRevision)
 {
+	// Test only (-SHELLSHOT=): a client that never connects, for Shoot_Room; nothing is loaded or written.
+	if (Shell_Shot_Folder() != nullptr) {
+		Client = new CnCNetClientClass(false);
+		return;
+	}
+
 	Load_Settings();
 	if (!lan && Settings.WriteInstallPath) {
 		CnCNet_Write_Install_Path();
@@ -3673,8 +3681,60 @@ std::string & CnCNetScreenClass::Field_Text(void)
 }
 
 
+void CnCNetScreenClass::Shoot_Room(char const * folder)
+{
+	CnCNetClientClass & client = *Client;
+	client.Nick = "Commander1";
+	client.RoomHost = "Commander1";
+	client.RoomName = "Sixteen";
+	client.Room = ROOM_IN;
+	client.Host = true;
+	client.Mode = std::max(0, GameModes::Find("SoleSurvivor"));
+	client.MapIndex = -1;
+	for (int index = 0; index < Session.Scenarios.Count(); index++) {
+		char const * name = Session.Scenarios[index]->Get_Filename();
+		if (name != nullptr && stricmp(name, "icecliff.map") == 0) client.MapIndex = index;
+	}
+	for (int const seats : {8, 16}) {
+		client.RoomMax = seats;
+		client.Players.clear();
+		for (int seat = 0; seat < seats; seat++) {
+			RoomPlayerType player;
+			char name[16];
+			snprintf(name, sizeof(name), "Commander%d", seat + 1);
+			player.Name = name;
+			player.AI = seat >= seats / 2 + 2;
+			player.AILevel = seat % 3;
+			player.Side = seat % 3;
+			player.Color = seat + 1;
+			player.Start = seat < 8 ? seat + 1 : 0;
+			player.Ready = seat % 4 != 3;
+			client.Players.push_back(player);
+		}
+		int const sizes[2][2] = {{3840, 2160}, {1920, 1080}};
+		for (auto const & size : sizes) {
+			char path[MAX_PATH];
+			snprintf(path, sizeof(path), "%s/cncnet_room_%d_%dx%d.bmp", folder, seats, size[0], size[1]);
+			Snapshot(path, size[0], size[1]);
+		}
+	}
+}
+
+
+void Shoot_CnCNet_Rooms(char const * folder)
+{
+	// Never deleted: the screen's destructor writes settings and clears Discord, which a picture must not.
+	CnCNetScreenClass * screen = new CnCNetScreenClass(false);
+	screen->Shoot_Room(folder);
+}
+
+
 void CnCNetScreenClass::Render(ShellCanvasClass & canvas)
 {
+	if (Shell_Shot_Folder() != nullptr) {
+		Render_Room(canvas);
+		return;
+	}
 	if (Client->Room == ROOM_NONE || Client->Room == ROOM_JOINING) {
 		Render_Lobby(canvas);
 	} else {
@@ -4430,7 +4490,7 @@ void CnCNetScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, float
 			snprintf(label, sizeof(label), "%d", index + 1);
 			if (holder >= 0) {
 				RoomPlayerType const & player = client.Players[holder];
-				unsigned color = player.Color > 0 ? Shell_Colorref_To_RGB(PlayerColorTable[std::clamp(player.Color - 1, 0, 7)]) : SHELL_WHITE;
+				unsigned color = player.Color > 0 ? Shell_Colorref_To_RGB(PlayerColorTable[std::clamp(player.Color - 1, 0, PlayerColors::COUNT - 1)]) : SHELL_WHITE;
 				canvas.Fill(wx - r, wy - r, r * 2.0f, r * 2.0f, color);
 				canvas.Frame(wx - r - 3.0f, wy - r - 3.0f, r * 2.0f + 6.0f, r * 2.0f + 6.0f, 3.0f, mine ? SHELL_WHITE : SHELL_BLACK);
 				canvas.Text(wx, wy - 15.0f, label, SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_CENTER);
@@ -4535,8 +4595,10 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 		}
 	}
 
-	// Seats.
-	float seath = 70.0f + 56.0f + ROOM_MAX * 72.0f + 16.0f;
+	// Seats. A room of more than eight takes shorter rows with smaller cyclers; the chat below gives up the room.
+	bool const tight = client.RoomMax > 8;
+	float const rowh = tight ? 48.0f : 72.0f;
+	float seath = 70.0f + 56.0f + std::max(client.RoomMax, 8) * rowh + 16.0f;
 	Panel(canvas, mx, top, mw, seath);
 	float sy = Panel_Head(canvas, mx, top, mw, "PLY", "PLAYERS", SHELL_WHITE);
 	struct {char const * Title; float X; float W;} const columns[] = {
@@ -4556,34 +4618,42 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 	int me = client.My_Index();
 	for (int index = 0; index < (int)client.Players.size(); index++) {
 		RoomPlayerType const & player = client.Players[index];
-		float ry = sy + index * 72.0f;
-		float ch = 56.0f;
+		float ry = sy + index * rowh;
+		float ch = rowh - 16.0f;
+		auto cycle = [&](float cx, float cy, float cw, float chh, char const * value, int id, int arg, bool enabled, unsigned swatch = 0xFFFFFFFF) {
+			if (tight) {
+				Compact_Cycler(canvas, cx, cy, cw, chh, value, id, arg, enabled, swatch);
+			} else {
+				Cycler(canvas, cx, cy, cw, chh, value, id, arg, enabled, swatch);
+			}
+		};
 		bool mine = index == me;
 		bool editable = open && (mine || (host && player.AI));
 		if (player.AI) {
 			char const * const levels[3] = {"Easy AI", "Medium AI", "Hard AI"};
 			Icon(canvas, SHELL_ICON_COMPUTER, mx + 46.0f, ry + ch / 2.0f, 14.0f, SHELL_MUTED);
-			Cycler(canvas, mx + 76.0f, ry, columns[0].W - 92.0f, ch, levels[std::clamp(player.AILevel, 0, 2)], CH_SEAT_AI, index, host && open);
+			cycle(mx + 76.0f, ry, columns[0].W - 92.0f, ch, levels[std::clamp(player.AILevel, 0, 2)], CH_SEAT_AI, index, host && open);
 		} else {
 			bool is_host = player.Name == client.RoomHost;
 			int icon = is_host ? SHELL_ICON_HOST : (player.Ready ? SHELL_ICON_READY : SHELL_ICON_WAITING);
 			unsigned iconink = is_host ? SHELL_BLUE : (player.Ready ? SHELL_GREEN : SHELL_MUTED);
 			Icon(canvas, icon, mx + 46.0f, ry + ch / 2.0f, 14.0f, iconink);
-			Marquee(canvas, mx + 76.0f, ry + 12.0f, columns[0].W - 230.0f, player.Name.c_str(), SHELL_FONT_BODY_BOLD, 28.0f, mine ? SHELL_GREEN : SHELL_WHITE);
+			float const namesize = tight ? 24.0f : 28.0f;
+			Marquee(canvas, mx + 76.0f, ry + ch / 2.0f - namesize * 0.6f, columns[0].W - 230.0f, player.Name.c_str(), SHELL_FONT_BODY_BOLD, namesize, mine ? SHELL_GREEN : SHELL_WHITE);
 			char const * state = is_host ? "HOST" : (player.Ready ? "READY" : "NOT READY");
-			canvas.Text(mx + columns[0].W - 24.0f, ry + 18.0f, state, SHELL_FONT_MONO, 18.0f, iconink, SHELL_ALIGN_RIGHT, 0.12f);
+			canvas.Text(mx + columns[0].W - 24.0f, ry + ch / 2.0f - 10.0f, state, SHELL_FONT_MONO, 18.0f, iconink, SHELL_ALIGN_RIGHT, 0.12f);
 		}
 		std::string side = forced >= 0 ? forcedname : House_Name_Of(player.Side);
-		Cycler(canvas, mx + columns[1].X + 16.0f, ry, columns[1].W - 32.0f, ch, side.c_str(), CH_SEAT_SIDE, index, editable && forced < 0);
-		char const * colorname = player.Color > 0 ? Fetch_String(ColorText[std::clamp(player.Color - 1, 0, 7)]) : "Random";
-		Cycler(canvas, mx + columns[2].X + 16.0f, ry, columns[2].W - 32.0f, ch, colorname, CH_SEAT_COLOR, index, editable,
-			player.Color > 0 ? Shell_Colorref_To_RGB(PlayerColorTable[std::clamp(player.Color - 1, 0, 7)]) : 0xFFFFFFFF);
+		cycle(mx + columns[1].X + 16.0f, ry, columns[1].W - 32.0f, ch, side.c_str(), CH_SEAT_SIDE, index, editable && forced < 0);
+		char const * colorname = player.Color > 0 ? Player_Color_Name(std::clamp(player.Color - 1, 0, PlayerColors::COUNT - 1)) : "Random";
+		cycle(mx + columns[2].X + 16.0f, ry, columns[2].W - 32.0f, ch, colorname, CH_SEAT_COLOR, index, editable,
+			player.Color > 0 ? Shell_Colorref_To_RGB(PlayerColorTable[std::clamp(player.Color - 1, 0, PlayerColors::COUNT - 1)]) : 0xFFFFFFFF);
 		std::string start = player.Start > 0 ? std::to_string(player.Start) : std::string("Any");
-		Cycler(canvas, mx + columns[3].X + 16.0f, ry, columns[3].W - 32.0f, ch, start.c_str(), CH_SEAT_START, index, editable);
+		cycle(mx + columns[3].X + 16.0f, ry, columns[3].W - 32.0f, ch, start.c_str(), CH_SEAT_START, index, editable);
 		char const * const teams[5] = {SHELL_EN_DASH, "A", "B", "C", "D"};
 		// Horde Defence in co-op has every seat on one side: the column says so.
 		bool const coop = GameModes::At(client.Mode).Horde && !Horde::Setup_Versus(client.Mode, client.HordeSetup);
-		Cycler(canvas, mx + columns[4].X + 16.0f, ry, columns[4].W - 32.0f, ch, coop ? "CO-OP" : teams[std::clamp(player.Team, 0, 4)], CH_SEAT_TEAM, index, editable && !coop);
+		cycle(mx + columns[4].X + 16.0f, ry, columns[4].W - 32.0f, ch, coop ? "CO-OP" : teams[std::clamp(player.Team, 0, 4)], CH_SEAT_TEAM, index, editable && !coop);
 		if (host && !mine && open) {
 			Button(canvas, mx + mw - 150.0f, ry, 120.0f, ch, SHELL_TIMES, CH_SEAT_REMOVE, index, false);
 		}
@@ -4602,6 +4672,10 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 	int const creditcap = GameModes::Start_Credits_Cap(client.Mode);
 	if (creditcap > 0 && CreditSteps[std::clamp(client.Drops[RD_CREDITS], 0, CreditStepCount - 1)] > creditcap) {
 		drops[RD_CREDITS] = std::to_string(creditcap) + " CAP";
+	}
+	int const starttech = Horde::Start_Tech(client.Mode, client.Drops[RD_TECH]);
+	if (starttech < client.Drops[RD_TECH]) {
+		drops[RD_TECH] = std::to_string(starttech) + " TO " + std::to_string(client.Drops[RD_TECH]);
 	}
 	char const * const droplabels[RD_COUNT] = {"Credits", "Starting units", "Tech level", "Game speed"};
 
@@ -5018,7 +5092,7 @@ void CnCNetScreenClass::Cycle_Seat(int id, int index, int direction)
 			player.Side = (player.Side + direction + houses + 1) % (houses + 1);
 			break;
 		case CH_SEAT_COLOR:
-			do player.Color = (player.Color + direction + 9) % 9; while (taken(player.Color, true));
+			do player.Color = (player.Color + direction + PlayerColors::COUNT + 1) % (PlayerColors::COUNT + 1); while (taken(player.Color, true));
 			break;
 		case CH_SEAT_START:
 		{
@@ -5621,6 +5695,12 @@ int Shell_Network_Lobby(bool lan)
 
 	CnCNetScreenClass screen(lan);
 	return(screen.Run());
+}
+
+
+void Shell_CnCNet_Shoot(char const * folder)
+{
+	Shoot_CnCNet_Rooms(folder);
 }
 
 

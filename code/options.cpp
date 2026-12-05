@@ -183,6 +183,7 @@ OptionsClass::OptionsClass(void) :
 	SidebarCameoText(true),
 	ActionLines(true),
 	BoxSelectSkipsHarvesters(true),
+	MovePreview(true),
 	ToolTips(true),
 	TextBackgroundColor(0),
 	AutoSaveInterval(5 * 900),
@@ -204,12 +205,16 @@ OptionsClass::OptionsClass(void) :
 	IsoSort(true),
 	ShowHiddenObjects(true),
 	BuildingNightLights(true),
+	HeadlightBeams(true),
+	SinkingLaserTurrets(true),
 	SmoothStructureAnims(true),
 	SunShading(true),
 	SunShadingStrength(1.0f),
 	BlendGround(true),
+	Reflections(true),
 	GroundVariation(true),
 	DamageDetail(true),
+	BuildingCollapse(true),
 	VoxelSupersample(true),
 	SmoothTurning(true),
 	VehicleIdleAnimations(2),
@@ -554,6 +559,7 @@ void OptionsClass::Load_Settings(void)
 	DebugString("ActionLines are %s\n", ActionLines == true ? "ON" : "OFF");
 
 	BoxSelectSkipsHarvesters = ConfigINI.Get_Bool("Options", "BoxSelectSkipsHarvesters", BoxSelectSkipsHarvesters);
+	MovePreview = ConfigINI.Get_Bool("Options", "MovePreview", MovePreview);
 
 	ToolTips = ConfigINI.Get_Bool("Options", "ToolTips", ToolTips);
 	DebugString("ToolTips are %s\n", ToolTips == true ? "ON" : "OFF");
@@ -596,12 +602,16 @@ void OptionsClass::Load_Settings(void)
 	IsoSort = ConfigINI.Get_Bool("Video", "IsoSort", IsoSort);
 	ShowHiddenObjects = ConfigINI.Get_Bool("Video", "ShowHiddenObjects", ShowHiddenObjects);
 	BuildingNightLights = ConfigINI.Get_Bool("Video", "BuildingNightLights", BuildingNightLights);
+	HeadlightBeams = ConfigINI.Get_Bool("Video", "HeadlightBeams", HeadlightBeams);
+	SinkingLaserTurrets = ConfigINI.Get_Bool("Video", "SinkingLaserTurrets", SinkingLaserTurrets);
 	SmoothStructureAnims = ConfigINI.Get_Bool("Video", "SmoothStructureAnims", SmoothStructureAnims);
 	SunShading = ConfigINI.Get_Bool("Video", "SunShading", SunShading);
 	SunShadingStrength = std::clamp(static_cast<float>(ConfigINI.Get_Float("Video", "SunShadingStrength", SunShadingStrength)), 0.0f, 2.0f);
 	BlendGround = ConfigINI.Get_Bool("Video", "BlendGround", BlendGround);
 	GroundVariation = ConfigINI.Get_Bool("Video", "GroundVariation", GroundVariation);
+	Reflections = ConfigINI.Get_Bool("Video", "Reflections", Reflections);
 	DamageDetail = ConfigINI.Get_Bool("Video", "DamageDetail", DamageDetail);
+	BuildingCollapse = ConfigINI.Get_Bool("Video", "BuildingCollapse", BuildingCollapse);
 	VoxelSupersample = ConfigINI.Get_Bool("Video", "VoxelSupersample", VoxelSupersample);
 	SmoothTurning = ConfigINI.Get_Bool("Video", "SmoothTurning", SmoothTurning);
 	{
@@ -726,6 +736,7 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Options", "SidebarCameoText", SidebarCameoText);
 	ConfigINI.Put_Bool("Options", "UnitActionLines", ActionLines);
 	ConfigINI.Put_Bool("Options", "BoxSelectSkipsHarvesters", BoxSelectSkipsHarvesters);
+	ConfigINI.Put_Bool("Options", "MovePreview", MovePreview);
 	ConfigINI.Put_Bool("Options", "ToolTips", ToolTips);
 	ConfigINI.Put_Int("Options", "TextBackgroundColor", TextBackgroundColor);
 	ConfigINI.Put_Bool("Options", "AutoSave", AutoSave);
@@ -744,12 +755,16 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Video", "IsoSort", IsoSort);
 	ConfigINI.Put_Bool("Video", "ShowHiddenObjects", ShowHiddenObjects);
 	ConfigINI.Put_Bool("Video", "BuildingNightLights", BuildingNightLights);
+	ConfigINI.Put_Bool("Video", "HeadlightBeams", HeadlightBeams);
+	ConfigINI.Put_Bool("Video", "SinkingLaserTurrets", SinkingLaserTurrets);
 	ConfigINI.Put_Bool("Video", "SmoothStructureAnims", SmoothStructureAnims);
 	ConfigINI.Put_Bool("Video", "SunShading", SunShading);
 	ConfigINI.Put_Float("Video", "SunShadingStrength", SunShadingStrength);
 	ConfigINI.Put_Bool("Video", "BlendGround", BlendGround);
 	ConfigINI.Put_Bool("Video", "GroundVariation", GroundVariation);
+	ConfigINI.Put_Bool("Video", "Reflections", Reflections);
 	ConfigINI.Put_Bool("Video", "DamageDetail", DamageDetail);
+	ConfigINI.Put_Bool("Video", "BuildingCollapse", BuildingCollapse);
 	ConfigINI.Put_Bool("Video", "VoxelSupersample", VoxelSupersample);
 	ConfigINI.Put_Bool("Video", "SmoothTurning", SmoothTurning);
 	ConfigINI.Put_String("Video", "VehicleIdleAnimations", VehicleIdleAnimations <= 0 ? "Off" : (VehicleIdleAnimations == 1 ? "Subtle" : "All"));

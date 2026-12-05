@@ -49,11 +49,17 @@ The search that lays a run stops at the first building of any kind, and accepts 
 
 ### Laying the run
 
+When a run is laid depends on the ruleset. Under the Definitive rules a post placed during play lays nothing while it builds up. It runs the four searches once it has finished building, and accepts a partner only when that post has finished building too, so the run between two posts appears when the second of them is done, whichever order they were placed and finished in. The original rules, Classic and CnCNet run the searches the moment a post is placed, and accept any partner that is not being sold, so the whole run appears at once beside a post that has only just started building, and beside a partner still building. A post placed already finished, as in the map editor, lays its runs on placement under every ruleset, and posts placed with the map are linked complete when the scenario finishes loading.
+
 The segment type is not named anywhere. The engine walks the declared BuildingTypes in order and uses the first one carrying `LaserFence=yes`, whichever post is asking, so a second `LaserFence=yes` type is never selected by this path.
 
 Segments are created for the post's own house and placed one cell at a time toward the partner, all facing the axis of the run. A segment that cannot be placed is destroyed and the whole run in that direction is torn down before the placement returns, so a run is either complete or absent.
 
 The engine then walks the same line a second time, starting on the post's own cell, and burns the ground under it: every cell carrying Tiberium loses twelve stages of it, and veins owned by a veinhole are cut back, while veins with no owner are only redrawn. Because the burn starts on the post's cell it always clears at least one cell, even when the two posts are adjacent. [Tiberium](/systems/tiberium/#damage) covers what losing those stages costs a field.
+
+### Rising
+
+Under the Definitive rules each segment of a run laid during play rises for 45 game frames, as long as a post takes to build up, before the run may go live. While any segment of a run is rising the run stays slack: movers, shots and debris cross it as open ground. The segments are drawn growing out from both posts toward the middle over the first half of that time, and then the beam charges up, still translucent, until the run goes live. In the GPU world view the beam's red glow grows with its charge; a live run's beams glow red, more strongly at night, and light the ground and what stands beside them. Saved games keep the time each segment has left. Runs laid when a scenario finishes loading do not rise, and neither do runs under the other rulesets.
 
 ### Energizing the run
 
@@ -63,6 +69,8 @@ A run goes live only while both of the posts holding its ends clear **all of**:
 - it has not been powered down — a second flag, cleared by switching the structure off and by an [EM pulse](/systems/emp-pulse/), and restored only by switching it back on or by recovering from the stun;
 - it is not on the construction mission;
 - it is not on the deconstruction mission.
+
+No segment of the run may still be [rising](#rising) either.
 
 The two power terms are not one test. A pulse clears the second flag and re-evaluates the fence before it records the stun, so a stunned post's run drops on that flag rather than on the first term. Whatever takes one post out of service leaves the whole run slack; nothing in between is removed.
 
@@ -93,7 +101,7 @@ Removing the post itself removes the segments:
 
 - **Destroyed.** Each segment along every side that carried fence takes its whole current strength through `C4Warhead` with no source, which destroys it, and is preceded by a lighting flash sized from that same current figure when the warhead is [`Bright=yes`](/keys/bright/). Since a segment refuses every damage that is not forced, that figure is in practice the type's maximum.
 - **Sold, undeployed or otherwise taken off the map.** The same segments are deleted silently.
-- **Captured.** The segments are deleted silently for the old owner, and the new owner's post immediately re-runs all four searches and lays fresh runs of its own.
+- **Captured.** The segments are deleted silently for the old owner, and the new owner's post immediately re-runs all four searches and lays fresh runs of its own. Under the Definitive rules those runs reach only finished posts and [rise](#rising) before they go live.
 
 Two placements also cut a run. A gate put down on fence cells follows the fence back to its post, which then clears that whole run; a post put down on a fence cell deletes only the segment underneath it. A laser fence post and a gate are the only structures allowed onto a cell that already holds a laser fence segment of the same house. The segment itself may be placed onto Tiberium or veins, provided the cell clears **all of**:
 

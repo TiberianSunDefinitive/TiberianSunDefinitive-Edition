@@ -130,12 +130,36 @@ extern	void VQA_ResumeAudio(void);
  *    2/1/96 2:10PM ST : Created                                                               *
  *=============================================================================================*/
 
-void Focus_Loss(void)
+static bool _AudioSuspendedOnFocusLoss = false;
+
+static void Suspend_Focus_Audio(void)
 {
-	DebugString("Focus_Loss()\n");
+	Audio_Keep_Unfocused(false);
 	Pause_Ingame_Movie(true);
 	Theme.Suspend();
 	if (Audio_Available()) Audio.Stop_Primary_Sound_Buffer();
+	_AudioSuspendedOnFocusLoss = true;
+}
+
+
+void Focus_Overlay_Left(void)
+{
+	if (!GameInFocus && Audio_Kept_Unfocused()) {
+		DebugString("Overlay: Discord overlay gone with the game in the background, suspending the sound\n");
+		Suspend_Focus_Audio();
+	}
+}
+
+
+void Focus_Loss(void)
+{
+	DebugString("Focus_Loss()\n");
+	if (!Overlay_Foreground_Is_Discord()) {
+		Suspend_Focus_Audio();
+	} else {
+		_AudioSuspendedOnFocusLoss = false;
+		Audio_Keep_Unfocused(true);
+	}
 	if (MouseCursor) {
 		bool const held_for_overlay = Overlay_Focus_Lost();
 		_MouseCaptured = MouseCursor->Is_Captured() || held_for_overlay;
@@ -154,7 +178,14 @@ void Focus_Loss(void)
 void Focus_Restore(void)
 {
 	DebugString("Focus_Restore()\n");
-	if (Audio_Available()) Audio.Start_Primary_Sound_Buffer(TRUE);
+	Overlay_Focus_Restored();
+	Audio_Keep_Unfocused(false);
+	if (_AudioSuspendedOnFocusLoss) {
+		_AudioSuspendedOnFocusLoss = false;
+		if (Audio_Available()) Audio.Start_Primary_Sound_Buffer(TRUE);
+		Theme.Resume();
+		Pause_Ingame_Movie(false);
+	}
 	DebugString("Focus_Restore(): _MouseCaptured = %s\n", _MouseCaptured ? "true" : "false");
 	if (MouseCursor && _MouseCaptured == true && !Debug_Map) {
 		MouseCursor->Capture_Mouse();
@@ -162,8 +193,6 @@ void Focus_Restore(void)
 	Heal_Dialog_Controls();
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 	InvalidateRect(MainWindow, 0, 0);
-	Theme.Resume();
-	Pause_Ingame_Movie(false);
 	if (WS_Top_Window()) {
 		SetActiveWindow(WS_Top_Window());
 		SetFocus(WS_Top_Window());
@@ -390,7 +419,7 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 			return(0);
 
 		case WM_RBUTTONUP:
-			if (!Spawner_Frame_Checksum()) {
+			if (!Spawner_Frame_Checksum() && !Overlay_Is_Active()) {
 				Game_Window_On_Right_Mouse_Up();
 			}
 			break;
@@ -399,7 +428,7 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 			return(On_WM_MOVING(hwnd, wParam, lParam));
 
 		case WM_MOUSEWHEEL:
-			if (!Spawner_Frame_Checksum()) {
+			if (!Spawner_Frame_Checksum() && !Overlay_Is_Active()) {
 				Game_Window_On_Mouse_Wheel(GET_WHEEL_DELTA_WPARAM(wParam));
 			}
 			break;

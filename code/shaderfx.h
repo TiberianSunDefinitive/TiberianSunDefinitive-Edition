@@ -20,6 +20,7 @@ class WarheadTypeClass;
 class ObjectClass;
 class BulletClass;
 class AircraftClass;
+class TerrainClass;
 
 /*
  * GPU world view combat effects: what is drawn and what it hangs on
@@ -65,14 +66,26 @@ namespace ShaderFxLook {
 		static constexpr float CURTAIN_R = 0.28f;		// Firestorm is blue.
 		static constexpr float CURTAIN_G = 0.58f;
 		static constexpr float CURTAIN_B = 1.0f;
-		static constexpr float FENCE_HEIGHT_LEPTONS = 72.0f;	// Laser fence glow line above the section's ground.
-		static constexpr float FENCE_STRENGTH = 0.30f;
+		// Laser fence sections: the art (NAFNCE) has three red beams over the hazard track, about 5.5, 10.5 and 15.5 pixels
+		// above the section's ground. Each takes a bright core; one soft red halo wraps all three, stronger at night.
+		static constexpr float FENCE_BEAM_LEPTONS[3] = { 48.0f, 92.0f, 135.0f };	// The three beams' heights.
+		static constexpr float FENCE_CORE_PX = 0.7f;			// Core half width (Gaussian sigma) on each beam ...
+		static constexpr float FENCE_CORE_GLOW_PX = 1.4f;		// ... its tight glow ...
+		static constexpr float FENCE_CORE_STRENGTH = 0.55f;		// ... and strength by day (screen blend over the art's own red line) ...
+		static constexpr float FENCE_CORE_NIGHT = 0.75f;		// ... and at full night.
 		static constexpr float FENCE_FLICKER = 0.30f;			// Fence beam flicker (stronger than a weapon beam: the run crackles).
-		static constexpr float FENCE_HALO_MULT = 2.2f;			// Halo beam glow length as a multiple of LASER_GLOW_PX ...
-		static constexpr float FENCE_HALO_STRENGTH = 0.18f;		// ... and its strength.
+		static constexpr float FENCE_HALO_PX = 6.0f;			// Halo fall-off length round the middle beam (exp), by day ...
+		static constexpr float FENCE_HALO_NIGHT_PX = 8.5f;		// ... and at full night.
+		static constexpr float FENCE_HALO_STRENGTH = 0.50f;		// Halo strength by day ...
+		static constexpr float FENCE_HALO_NIGHT = 0.90f;		// ... and at full night.
+		static constexpr float FENCE_HUM = 0.10f;				// A slow hum: the run's glow swells by this share ...
+		static constexpr float FENCE_HUM_HZ = 1.6f;				// ... this many times a second (all sections of a run in phase).
+		static constexpr float FENCE_CORE_R = 1.0f, FENCE_CORE_G = 0.30f, FENCE_CORE_B = 0.20f;	// Red-hot cores (the shader whitens their centre).
+		static constexpr float FENCE_HALO_R = 1.0f, FENCE_HALO_G = 0.10f, FENCE_HALO_B = 0.05f;	// Deep red halo.
 		static constexpr float FENCE_GROUND_W_PX = 40.0f;		// Floor glow under a section: half width ...
 		static constexpr float FENCE_GROUND_H_PX = 14.0f;		// ... half height ...
-		static constexpr float FENCE_GROUND_STRENGTH = 0.22f;	// ... and strength.
+		static constexpr float FENCE_GROUND_STRENGTH = 0.16f;	// ... and strength by day ...
+		static constexpr float FENCE_GROUND_NIGHT = 0.34f;		// ... and at full night (the red spill light on the ground is tactical.cpp's).
 		static constexpr float FENCE_SPARK_RATE = 0.04f;		// Chance a section sparks, per 4 game frames.
 		static constexpr float FENCE_POST_HEIGHT_LEPTONS = 44.0f;	// Post orb height.
 		static constexpr float FENCE_POST_RADIUS_PX = 9.0f;
@@ -82,10 +95,10 @@ namespace ShaderFxLook {
 		static constexpr int LIGHT_MAX_PER_BEAM = 6;			// ... at most.
 		static constexpr float LIGHT_REACH_LEPTONS = 200.0f;
 		static constexpr float LIGHT_STRENGTH = 0.30f;
-		static constexpr int MAX_BEAMS = 160;				// Beams a frame (lasers, rails, waves, bolts); more are dropped.
-		static constexpr int MAX_CURTAINS = 256;			// Firestorm / fence cells a frame.
+		static constexpr int MAX_BEAMS = 640;				// Beams a frame (lasers, rails, waves, bolts); more are dropped.
+		static constexpr int MAX_CURTAINS = 1024;			// Firestorm / fence cells a frame.
 		// Ion storm bolts: about 133 segments each, counted apart from MAX_BEAMS.
-		static constexpr int MAX_BOLT_SEGMENTS = 600;
+		static constexpr int MAX_BOLT_SEGMENTS = 2400;
 		static constexpr float BOLT_CORE_PX = 1.6f;
 		static constexpr float BOLT_GLOW_PX = 7.0f;
 		static constexpr float BOLT_FLICKER = 0.6f;
@@ -130,10 +143,10 @@ namespace ShaderFxLook {
 
 	// Group B: gunfire (muzzle flashes, tracers, barrel smoke). Ages in game frames.
 	namespace Gun {
-		static constexpr int EVENTS = 512;					// Shots remembered (ring); the oldest are overwritten.
-		static constexpr int MAX_FLASHES = 160;				// Drawn a frame, each kind; more are dropped.
-		static constexpr int MAX_TRACERS = 240;
-		static constexpr int MAX_PUFFS = 420;
+		static constexpr int EVENTS = 2048;					// Shots remembered (ring); the oldest are overwritten.
+		static constexpr int MAX_FLASHES = 640;				// Drawn a frame, each kind; more are dropped.
+		static constexpr int MAX_TRACERS = 960;
+		static constexpr int MAX_PUFFS = 1680;
 		// Muzzle flash per weapon class: length and half width (px), life (game frames), strength.
 		static constexpr float RIFLE_LEN = 7.0f, RIFLE_W = 2.0f, RIFLE_LIFE = 1.6f, RIFLE_A = 0.70f;
 		static constexpr float MG_LEN = 10.0f, MG_W = 2.8f, MG_LIFE = 1.8f, MG_A = 0.80f;
@@ -141,6 +154,18 @@ namespace ShaderFxLook {
 		static constexpr float MISSILE_LEN = 8.0f, MISSILE_W = 4.0f, MISSILE_LIFE = 2.4f, MISSILE_A = 0.65f;
 		static constexpr float LOB_LEN = 17.0f, LOB_W = 6.0f, LOB_LIFE = 3.0f, LOB_A = 0.90f;
 		static constexpr float CANNON_SIZE_DAMAGE = 70.0f;	// Damage at which a cannon flash and its smoke reach full size (120mm).
+		// Heavy guns (a cannon of HEAVY_DAMAGE or more on a heavy vehicle or a structure: Titan, Juggernaut, artillery, RPG tower;
+		// not the Mammoth Tank, whose 120mmx does 50):
+		static constexpr float HEAVY_DAMAGE = 60.0f;
+		static constexpr float HEAVY_LEN_K = 1.45f;			// a longer ...
+		static constexpr float HEAVY_W_K = 1.35f;			// ... wider ...
+		static constexpr float HEAVY_LIFE_ADD = 1.2f;		// ... longer-lived flash (game frames added),
+		static constexpr float HEAVY_GLOW_PX = 15.0f;		// a round bloom at the muzzle of this radius ...
+		static constexpr float HEAVY_GLOW_A = 0.55f;		// ... and strength.
+		// Every other cannon or lobbed shot (its flat GUNFIRE sprite is left out on GPU frames) gets a smaller bloom,
+		// sized and strengthened with its calibre: GUN_GLOW_PX x (0.55 + 0.45 Size), GUN_GLOW_A x (0.6 + 0.4 Size).
+		static constexpr float GUN_GLOW_PX = 10.0f;
+		static constexpr float GUN_GLOW_A = 0.45f;
 		// Tracers (small arms and instant-hit cannons; never graded, like the old tracer glows).
 		static constexpr float TRACER_SPEED = 300.0f;		// Leptons per game frame along the firing line (a 4-cell shot: 3.4 frames).
 		static constexpr float TRACER_FADE = 1.5f;			// Game frames the streak takes to fade at the target.
@@ -157,16 +182,23 @@ namespace ShaderFxLook {
 		static constexpr float TRACER_A_MIN = 0.45f;		// Strength from damage: min ...
 		static constexpr float TRACER_A_DAMAGE = 0.35f;		// ... plus this x clamp(damage / 40).
 		static constexpr float TRACER_SPREAD_LEPTONS = 28.0f;	// Second tracer's offset at the target.
-		// Barrel smoke (cannon, artillery, missile launch).
-		static constexpr int SMOKE_PUFFS = 3;				// Puffs for a light cannon; +2 at full size.
-		static constexpr float SMOKE_LIFE_S = 1.1f;			// Seconds, +0.5 at full size.
-		static constexpr float SMOKE_R0_PX = 2.5f;			// Radius at birth ...
-		static constexpr float SMOKE_R1_PX = 6.0f;			// ... and at death (+5 at full size).
-		static constexpr float SMOKE_A = 0.34f;
-		static constexpr float SMOKE_GREY = 0.58f;
-		static constexpr float SMOKE_RISE = 26.0f;			// Leptons per second upward.
+		// Barrel smoke (cannon, artillery, missile launch): a light plume blown out of the muzzle along the shot,
+		// slowing, spreading and thinning as it goes; its size, reach and life follow the gun's calibre (Size).
+		static constexpr int SMOKE_PUFFS = 4;				// Puffs for a light cannon; +3 at full size.
+		static constexpr float SMOKE_LIFE_S = 0.6f;			// Seconds, +0.6 at full size (0.6 .. 1.2 s).
+		static constexpr float SMOKE_LIFE_SIZE_S = 0.6f;
+		static constexpr float SMOKE_STAGGER_S = 0.035f;	// Puffs leave the barrel one after another this far apart.
+		static constexpr float SMOKE_REACH = 70.0f;			// Leptons the lead puff is blown along the shot, +110 at full size;
+		static constexpr float SMOKE_REACH_SIZE = 110.0f;
+		static constexpr float SMOKE_TRAIN = 0.75f;			// each later puff a share less, so the plume trails back to the muzzle.
+		static constexpr float SMOKE_DRAG = 5.0f;			// Per second: how fast the blast's push dies away.
+		static constexpr float SMOKE_SPREAD = 0.22f;		// Sideways scatter per lepton travelled (+6 leptons at the muzzle).
+		static constexpr float SMOKE_R0_PX = 1.8f;			// Radius at birth ...
+		static constexpr float SMOKE_R1_PX = 5.0f;			// ... and at death (+5 at full size).
+		static constexpr float SMOKE_A = 0.34f;				// x0.75 for a light cannon up to x1 at full size.
+		static constexpr float SMOKE_GREY = 0.66f;
+		static constexpr float SMOKE_RISE = 30.0f;			// Leptons per second upward.
 		static constexpr float SMOKE_WIND = 40.0f;			// Leptons per second at full wind (the director's wind, ion.h Render_Wind).
-		static constexpr float SMOKE_PUSH = 70.0f;			// Leptons per second along the barrel at birth, slowing.
 	}
 
 	// Group C: impacts and kills.
@@ -178,8 +210,8 @@ namespace ShaderFxLook {
 		static constexpr float SPARK_GAIN = 1.15f;			// Spark streak strength over the old line's.
 		static constexpr float SPARK_HALF_PX = 0.6f;
 		// Hit feedback on vehicles, aircraft and structures (the object itself never moves).
-		static constexpr int EVENTS = 384;
-		static constexpr int MAX_DRAWN = 200;				// Hit and kill events drawn a frame.
+		static constexpr int EVENTS = 1536;
+		static constexpr int MAX_DRAWN = 800;				// Hit and kill events drawn a frame.
 		static constexpr float FLASH_LIFE = 2.0f;			// Game frames.
 		static constexpr float FLASH_PX = 4.0f;				// Radius, + FLASH_PX_PER_TIER per damage tier (0..3).
 		static constexpr float FLASH_PX_PER_TIER = 2.5f;
@@ -202,7 +234,7 @@ namespace ShaderFxLook {
 
 	// Group D: aircraft heat trails (GDI Orca family, transport, carryall; Nod Banshee).
 	namespace Air {
-		static constexpr int MAX_TRAILS = 96;				// Engine trails a frame.
+		static constexpr int MAX_TRAILS = 384;				// Engine trails a frame.
 		static constexpr float FULL_SPEED = 40.0f;			// Leptons per game frame at which a trail reaches full length and strength.
 		// A healthy aircraft leaves a thin pale contrail; warm trails read as a craft on fire (fire is kept for damage).
 		static constexpr float TRAIL_PX = 52.0f;			// Trail length at full speed ...
@@ -218,9 +250,25 @@ namespace ShaderFxLook {
 		static constexpr float DEPTH_MARGIN = 1.0f;			// Heat trails and hot spots sit at the ground depth below the engine, this far toward the viewer.
 	}
 
+	// Group D: jumpjet infantry in flight, the GDI aircraft look at a soldier's scale: a pale thrust jet under the pack, a
+	// hot spot at the nozzle and a thin pale contrail behind it that lengthens with speed.
+	namespace JumpjetTrail {
+		static constexpr int MAX_TRAILS = 160;				// Soldiers a frame.
+		static constexpr float FULL_SPEED = 14.0f;			// Leptons per game frame (stock JumpjetSpeed) for full length and strength.
+		// JUMPJET.SHP fly frames (292-339): the exhaust sits behind the body, 5 to 8 pixels above the feet.
+		static constexpr float PACK_BACK_LEPTONS = 28.0f;
+		static constexpr float PACK_LIFT_PX = 7.0f;
+		static constexpr float TRAIL_PX = 40.0f;			// Contrail length at full speed ...
+		static constexpr float TRAIL_MIN_PX = 6.0f;			// ... and hovering.
+		static constexpr float TRAIL_W_PX = 1.4f;
+		static constexpr float A = 0.45f;					// The GDI jets' contrail colour; stronger than theirs (Air::GDI_A 0.2), which a one-pixel trail would lose.
+		static constexpr float GLOW_PX = 2.6f;
+		static constexpr float JET_SCALE = 0.6f;			// The Orca jet (Jet::) at this size.
+	}
+
 	// Group E: Tiberium motes, gas clouds; and the smoke particle systems (group C).
 	namespace Tib {
-		static constexpr int MAX_MOTES = 2400;				// Motes a frame (was 800 with a third of the motes per cell).
+		static constexpr int MAX_MOTES = 9600;				// Motes a frame (4x cap; was 800 with a third of the motes per cell).
 		static constexpr float MOTE_PER_CELL = 2.6f;		// Motes per cell at full growth, x richness (was 0.55 + 0.5 above richness 0.85: about 1.05). Fine drifting shimmer, not a few blobs.
 		static constexpr int MOTE_MAX_PER_CELL = 4;
 		static constexpr float MOTE_PERIOD_S = 8.0f;		// Seconds from rising to fading (+0 .. 4 by hash); was 4 (+0 .. 2).
@@ -234,9 +282,31 @@ namespace ShaderFxLook {
 		static constexpr float MOTE_TWINKLE_RATE = 0.5f;	// Rate share of the flicker (the embers' rate is 1).
 		// Species colours (0 green Riparius, 1 blue Vinifera / Cruentus, 2 red).
 		static constexpr float SPECIES_RGB[3][3] = { { 0.45f, 1.0f, 0.35f }, { 0.40f, 0.78f, 1.0f }, { 1.0f, 0.40f, 0.35f } };
+		/*
+		 * Sparks: a few bright specks that leave the crystals of grown cells and glowing plants, rise slowly and go out
+		 * within a second or two. Each cell has one slot on its own cycle; a cycle sparks with a chance that grows with the
+		 * cell's growth and the night, so the count follows the Tiberium in view. Pale, near white, drawn as a short
+		 * upright streak.
+		 */
+		static constexpr int MAX_SPARKS = 2400;				// Sparks a frame (a bound; a 4K view of large fields at night uses a few hundred).
+		static constexpr float SPARK_PERIOD_S = 7.0f;		// Seconds per slot cycle ...
+		static constexpr float SPARK_PERIOD_SPAN = 4.0f;	// ... plus 0 .. this by hash.
+		static constexpr float SPARK_LIFE_S = 1.5f;			// Seconds a spark lives (x 0.7 .. 1.3 by hash).
+		static constexpr float SPARK_CHANCE = 0.75f;		// Chance a fully grown cell's cycle sparks at full night ...
+		static constexpr float SPARK_DAY = 0.20f;			// ... and the share of it by day.
+		static constexpr float SPARK_GROWTH_EXP = 2.0f;		// Young cells spark far less (chance x growth ^ this).
+		static constexpr float SPARK_LIFT = 28.0f;			// Leptons above the ground where a spark leaves the crystals ...
+		static constexpr float SPARK_RISE = 70.0f;			// ... and how far it rises over its life.
+		static constexpr float SPARK_SPREAD = 90.0f;		// Leptons from the cell centre.
+		static constexpr float SPARK_PX = 1.2f; 			// Half width at 1080p (x the motes' resolution scale) ...
+		static constexpr float SPARK_STREAK = 3.0f;			// ... and its height as a multiple of it.
+		static constexpr float SPARK_A = 1.0f;				// Peak strength.
+		static constexpr float SPARK_WHITE = 0.55f;			// Share of the way from the species colour to white.
+		static constexpr float SPARK_PLANT_CHANCE = 2.5f;	// A glowing plant's slot sparks this much more often than a cell (x its weight / 256).
+		static constexpr float SPARK_PLANT_LIFT = 70.0f;	// A plant's sparks leave its crown, this high.
 		// Gas clouds (BEHAVIOR_GAS particles: veinhole gas, chemical and Tiberium gas weapons).
 		// One particle damages its own cell: the cloud covers that cell diamond.
-		static constexpr int MAX_CLOUDS = 300;
+		static constexpr int MAX_CLOUDS = 1200;
 		static constexpr float GAS_HALF_W_PX = 38.0f;		// Billows standing on the cell diamond (fs_cfx.sc kind 8).
 		static constexpr float GAS_A = 0.55f;				// Translucent: units show through.
 		static constexpr float GAS_A_MIN_ACTIVE = 0.30f;	// Never fainter than this while it still does damage.
@@ -329,12 +399,23 @@ namespace ShaderFxLook {
 		static constexpr float SNOW_R = 0.95f, SNOW_G = 0.97f, SNOW_B = 1.0f;
 	}
 	namespace Dust {
-		// Light ground vehicles only: SpeedType Wheel (1.0); Track with MaxSpeed >= 6 (0.55);
-		// harvesters (IsToHarvest) 0.25; slower tracked vehicles, walkers (Foot), hover, air: none.
+		// Light ground vehicles: SpeedType Wheel (1.0); Track with MaxSpeed >= 6 (0.55);
+		// harvesters (IsToHarvest) 0.25; slower tracked vehicles, hover, air: none;
+		// walkers (SpeedType Foot): scaled radial burst on footfalls (Walker_Dust).
 		static constexpr int TRACK_MIN_SPEED = 6;
 		static constexpr float WHEEL_K = 1.0f, TRACK_K = 0.55f, HARVEST_K = 0.25f;
-		static constexpr int POOL = 768;					// Puffs alive at once (ring; oldest overwritten).
-		static constexpr int MAX_DRAWN = 640;
+		// A footfall raises a low, faint kick of dust round the foot, not a cloud: Titans, Wolverines and Mammoth Mk IIs walk
+		// all the time, so the bursts add up across a group.
+		static constexpr float WALKER_MIN_SPEED = 2.0f;
+		static constexpr float WALKER_K = 0.6f;
+		static constexpr int WALKER_BURST_PUFFS = 4;
+		static constexpr float WALKER_RING_LEPTONS = 28.0f;
+		static constexpr float WALKER_BURST_LEPTONS = 42.0f;
+		static constexpr float WALKER_LIFE_S = 0.8f;
+		static constexpr float WALKER_LOFT = 4.0f;			// Leptons the puffs rise over their life (a vehicle's trail: 10).
+		static constexpr float WALKER_SCALE_BASE = 0.55f, WALKER_SCALE_FOOT = 0.3f;	// Puff size: base + this x the foot's size over a 7 px foot.
+		static constexpr int POOL = 3072;					// Puffs alive at once (ring; oldest overwritten).
+		static constexpr int MAX_DRAWN = 2560;
 		static constexpr int EMIT_EVERY = 2;				// Game frames between puffs per vehicle (alternate sides).
 		static constexpr float MIN_SPEED = 3.0f;			// Leptons per game frame below which nothing is raised.
 		static constexpr float FULL_SPEED = 24.0f;			// ... and at which it is full.
@@ -353,7 +434,7 @@ namespace ShaderFxLook {
 	// that grows as the ship comes down, dust bursts at touchdown and lift-off, a light on the ground
 	// at night. Sizes are estimates against the model (about three Orca transports long): tune in game.
 	namespace Dropship {
-		static constexpr int MAX_SHIPS = 6;					// Ships given the full treatment a frame; further ones get plumes and the ground blast only.
+		static constexpr int MAX_SHIPS = 24;					// Ships given the full treatment a frame; further ones get plumes and the ground blast only.
 		static constexpr float VIEW_MARGIN_PX = 420.0f;		// A ship farther than this outside the view makes no trail and no burst.
 		static constexpr float NOZZLE_SIDE = 150.0f;		// Lift nozzles each side of the centre (leptons) ...
 		static constexpr float NOZZLE_AFT = 60.0f;			// ... and behind it.
@@ -375,9 +456,9 @@ namespace ShaderFxLook {
 		static constexpr float SHIMMER_AFT_LEPTONS = 160.0f;	// A second shimmer behind each engine once the ship moves.
 		static constexpr float SHIMMER_GROUND_H = 1100.0f;	// Hot air over the ground below this height.
 		// Vapour trail: a puff per nozzle every EMIT_EVERY game frames, hot at birth, cooling and widening.
-		static constexpr int POOL = 640;					// Puffs alive at once (ring, oldest overwritten).
-		static constexpr int MAX_DRAWN = 480;
-		static constexpr int MAX_GLOWS = 96;				// Hot cores along the first part of the trail.
+		static constexpr int POOL = 2560;					// Puffs alive at once (ring, oldest overwritten).
+		static constexpr int MAX_DRAWN = 1920;
+		static constexpr int MAX_GLOWS = 384;				// Hot cores along the first part of the trail.
 		static constexpr int EMIT_EVERY = 3;
 		static constexpr float THRUST_MIN = 0.25f;			// No vapour below this thrust.
 		static constexpr float LIFE_S = 1.8f;
@@ -429,8 +510,8 @@ namespace ShaderFxLook {
 	// pixels of the unit's footprint (its model's largest size x W_PER_SIZE, clamped), so a large vehicle throws more
 	// and heavier earth than a small one. Sizes are estimates against the models: tune in game.
 	namespace Dig {
-		static constexpr int EVENTS = 24;					// Dig sites remembered (ring): a dive and a surfacing each.
-		static constexpr int MAX_SITES = 8;					// Sites drawn a frame (nearest the newest).
+		static constexpr int EVENTS = 96;					// Dig sites remembered (ring): a dive and a surfacing each.
+		static constexpr int MAX_SITES = 32;					// Sites drawn a frame (nearest the newest).
 		static constexpr float W_PER_SIZE = 0.5f;			// Footprint half width (px) per pixel of the model's largest size.
 		static constexpr float W_MIN_PX = 16.0f, W_MAX_PX = 40.0f, W_DEFAULT_PX = 24.0f;
 		static constexpr float LINGER_DIVE_S = 3.0f;		// After the unit is down: the heaps slump back for this long.
@@ -502,7 +583,7 @@ namespace ShaderFxLook {
 		static constexpr int BURST_DUST = 9;				// A ring of dust puffs blown out at the break-out.
 		static constexpr float BURST_DUST_S = 1.3f, BURST_DUST_A = 0.36f, BURST_DUST_REACH_K = 2.1f;
 		// Heave behind a unit travelling underground (faint: a low swell and a crack, the odd puff and pebbles).
-		static constexpr int HEAVE_POOL = 192;
+		static constexpr int HEAVE_POOL = 768;
 		static constexpr int HEAVE_EVERY = 3;				// Game frames between marks per unit.
 		static constexpr float HEAVE_MIN_SPEED = 1.0f;		// Leptons per game frame.
 		static constexpr float HEAVE_S = 2.2f;
@@ -515,9 +596,12 @@ namespace ShaderFxLook {
 	}
 	// Visceroid slime trail: ground marks left by moving small and large visceroids.
 	namespace Slime {
-		static constexpr int POOL = 640;					// Marks alive at once (ring; oldest overwritten).
-		static constexpr int MAX_DRAWN = 480;
+		static constexpr int POOL = 2560;					// Marks alive at once (ring; oldest overwritten): about 60 moving visceroids.
+		static constexpr int MAX_DRAWN = POOL;				// Every mark on screen is drawn: a far zoom shows more of them.
 		static constexpr float SPACING_LEPTONS = 36.0f;		// Distance travelled between marks.
+		// Game frames between two rendered frames that a unit track still bridges. A paced draw (zoomed, or a slow frame)
+		// runs up to four ticks undrawn (mainloop.cpp PACED_TICKS_PER_DRAW); the marks of the skipped ticks are laid then.
+		static constexpr int TRACK_GAP_MAX = 8;
 		static constexpr float LIFE_S = 16.0f;				// Seconds until fully dry and gone.
 		static constexpr float FRESH = 0.12f;				// Share of the life it takes to reach full strength.
 		static constexpr float RADIUS_PX = 7.5f;			// Smear half width (flattened 2:1 on the ground); the large visceroid x LARGE_K.
@@ -549,7 +633,7 @@ namespace ShaderFxLook {
 		static constexpr float PUDDLE_DRY = 0.6f;			// Share of the life it stays wet.
 		static constexpr float PUDDLE_R = 0.20f, PUDDLE_G = 0.42f, PUDDLE_B = 0.09f;
 		// Visceroid light: a faint Tiberium-green pool under each visceroid at night.
-		static constexpr int MAX_LIGHTS = 8;
+		static constexpr int MAX_LIGHTS = 32;
 		static constexpr float LIGHT_REACH_CELLS = 1.6f;
 		static constexpr float LIGHT_NIGHT = 0.12f;
 		static constexpr float LIGHT_R = 0.30f, LIGHT_G = 1.0f, LIGHT_B = 0.42f;
@@ -560,8 +644,8 @@ namespace ShaderFxLook {
 	// Footprints and track marks pressed into snow-theatre snow (clear and rough ground only).
 	// Timed on the wall clock; the snow clock runs faster while it snows.
 	namespace Prints {
-		static constexpr int POOL = 2400;					// Marks alive at once (ring; oldest overwritten).
-		static constexpr int MAX_DRAWN = 1800;
+		static constexpr int POOL = 9600;					// Marks alive at once (ring; oldest overwritten).
+		static constexpr int MAX_DRAWN = 7200;
 		static constexpr float LIFE_S = 60.0f;				// Seconds at no snowfall until a mark is gone.
 		static constexpr float SNOWFALL_RATE = 2.0f;		// Extra fade speed at full snowfall (x3 at 1.0).
 		static constexpr float MIN_SPEED = 1.0f;			// Leptons per game frame below which nothing is left.
@@ -571,8 +655,7 @@ namespace ShaderFxLook {
 		static constexpr float FOOT_A = 0.55f;
 		static constexpr float WALKER_SPACING = 150.0f;		// Legged vehicles: one big footfall at a time.
 		static constexpr float WALKER_SIDE = 60.0f;
-		static constexpr float WALKER_RX_PX = 7.0f, WALKER_RY_PX = 4.0f;
-		static constexpr float WALKER_A = 0.6f;
+		static constexpr float WALKER_RX_PX = 7.0f;
 		static constexpr float WALKER_PX_PER_SIZE = 0.11f;	// Footfall half width (px) per voxel of the model's largest size, clamped to the next two.
 		static constexpr float WALKER_MIN_PX = 3.5f, WALKER_MAX_PX = 10.0f;
 		static constexpr float TRACK_SPACING = 36.0f;		// Most leptons between dabs of a band; gauge and width come from the model.
@@ -583,8 +666,8 @@ namespace ShaderFxLook {
 	}
 	// Tiberium Floater: a soft light on the ground under it at night, and the discharge when it attacks.
 	namespace Floater {
-		static constexpr int EVENTS = 16;					// Discharges alive at once (ring).
-		static constexpr int MAX_LIGHTS = 8;
+		static constexpr int EVENTS = 64;					// Discharges alive at once (ring).
+		static constexpr int MAX_LIGHTS = 32;
 		static constexpr float LIGHT_REACH_CELLS = 2.2f;
 		static constexpr float LIGHT_NIGHT = 0.22f;			// Peak light strength at full night.
 		static constexpr float LIGHT_R = 0.35f, LIGHT_G = 1.0f, LIGHT_B = 0.5f;
@@ -634,7 +717,7 @@ namespace ShaderFxLook {
 		static constexpr float FLASH_FRAMES = 10.0f;		// Burst light and centre glow.
 		static constexpr float FLASH_REACH = 7.0f;			// Cells.
 		static constexpr float FLASH_STRENGTH = 0.9f;
-		static constexpr int MAX_STUNNED = 48;				// Stunned objects given arcs a frame.
+		static constexpr int MAX_STUNNED = 192;				// Stunned objects given arcs a frame.
 		static constexpr int STUN_ARCS = 2;					// Arc bursts per stunned object.
 		static constexpr float STUN_ARC_PX = 15.0f;			// Arc reach for a unit; buildings scale with their size.
 		static constexpr float STUN_KEEP = 0.65f;			// Share of arc steps that show an arc (they flicker in and out).
@@ -642,9 +725,9 @@ namespace ShaderFxLook {
 	}
 	// Meteor storms (anims with IsMeteor: METLARGE / METSMALL from the shower action, METEOR01 / METEOR02 voxels from the impact action). Times in game frames, sizes in view pixels at native 4K.
 	namespace Meteor {
-		static constexpr int MAX_FULL = 24;					// Meteors drawn in full a frame (nearest to landing first).
-		static constexpr int MAX_LITE = 24;					// Further meteors drawn with a glow, a short trail and the ground spot only.
-		static constexpr int MAX_LIT = 20;					// Meteors that carry FLASH lights (two each).
+		static constexpr int MAX_FULL = 96;					// Meteors drawn in full a frame (nearest to landing first).
+		static constexpr int MAX_LITE = 96;					// Further meteors drawn with a glow, a short trail and the ground spot only.
+		static constexpr int MAX_LIT = 80;					// Meteors that carry FLASH lights (two each).
 		static constexpr float SMALL_SCALE = 0.7f;			// Small meteors: every size and reach below times this.
 		static constexpr float HEAD_PX = 15.0f;				// Hot core radius.
 		static constexpr float HALO_PX = 36.0f;				// Wide red halo round the core.
@@ -666,8 +749,8 @@ namespace ShaderFxLook {
 		static constexpr float SPOT_GLOW_PX = 60.0f, SPOT_GLOW_A = 0.40f;	// Hot spot of light on the ground.
 		static constexpr float BODY_LIGHT = 0.62f, BODY_LIGHT_REACH = 3.2f;	// Light riding with the meteor (strength, cells).
 		static constexpr float GROUND_LIGHT = 0.70f, GROUND_LIGHT_REACH = 5.0f;	// Light at the landing point at full approach.
-		static constexpr int IMPACTS = 32;					// Landings remembered (ring).
-		static constexpr int MAX_IMPACTS_DRAWN = 24;		// Newest landings drawn a frame.
+		static constexpr int IMPACTS = 128;					// Landings remembered (ring).
+		static constexpr int MAX_IMPACTS_DRAWN = 96;		// Newest landings drawn a frame.
 		static constexpr float FLASH_FRAMES = 9.0f, FLASH_CELLS = 3.2f, FLASH_A = 0.95f;
 		static constexpr float FLASH_LIGHT_REACH = 8.0f, FLASH_LIGHT = 1.0f;
 		static constexpr float RING_FRAMES = 30.0f, RING_CELLS = 5.5f, RING_A = 0.6f, RING2_DELAY = 4.0f;
@@ -675,21 +758,21 @@ namespace ShaderFxLook {
 		static constexpr float DUST_FRAMES = 56.0f, DUST_LEPTONS = 900.0f, DUST_RISE = 260.0f, DUST_A = 0.5f;
 		static constexpr float AFTERGLOW_FRAMES = 110.0f, AFTERGLOW_CELLS = 1.7f, AFTERGLOW_A = 0.55f;
 		static constexpr float AFTERGLOW_LIGHT = 0.32f, AFTERGLOW_LIGHT_REACH = 3.0f, AFTERGLOW_LIGHT_FRAMES = 90.0f;
-		static constexpr int MAX_AFTERGLOW_LIGHTS = 10;
+		static constexpr int MAX_AFTERGLOW_LIGHTS = 40;
 		static constexpr float SCORCH_FRAMES = 400.0f, SCORCH_FADE_FROM = 150.0f, SCORCH_CELLS = 1.8f, SCORCH_A = 0.6f;
 		static constexpr float CRATER_WINDOW = 12.0f;		// A meteor that vanishes with this many frames of fall left still counts as landed (it struck a structure).
 	}
 	// Explosions (animation-driven; docs/gpu_combat_effects.md section 20). Scale K = the animation's pixel size
 	// x the event's multiplier / 100: an EXPLOLRG fireball (77 px) is 0.77, a kill doubles up on that.
 	namespace Blast {
-		static constexpr int EVENTS = 64;					// Fireballs remembered (ring).
-		static constexpr int MARKS = 32;					// Kills and own blasts remembered for matching to a fireball.
-		static constexpr int DEBRIS_EVENTS = 24;			// Debris throws remembered.
-		static constexpr int MAX_DRAWN = 48;				// Fireballs drawn a frame.
-		static constexpr int MAX_RINGS = 10;				// Shock rings a frame (a bending ring and a dust ring each).
-		static constexpr int MAX_LIGHTS = 12;				// Extra flash lights a frame.
-		static constexpr int MAX_DEBRIS = 6;				// Debris throws drawn a frame.
-		static constexpr int MAX_WARM = 24;					// Fireballs that warm nearby smoke.
+		static constexpr int EVENTS = 256;					// Fireballs remembered (ring).
+		static constexpr int MARKS = 128;					// Kills and own blasts remembered for matching to a fireball.
+		static constexpr int DEBRIS_EVENTS = 96;			// Debris throws remembered.
+		static constexpr int MAX_DRAWN = 192;				// Fireballs drawn a frame.
+		static constexpr int MAX_RINGS = 40;				// Shock rings a frame (a bending ring and a dust ring each).
+		static constexpr int MAX_LIGHTS = 48;				// Extra flash lights a frame.
+		static constexpr int MAX_DEBRIS = 24;				// Debris throws drawn a frame.
+		static constexpr int MAX_WARM = 96;					// Fireballs that warm nearby smoke.
 		static constexpr float MIN_PX = 36.0f;				// Animations narrower than this (bullet hits, small arms) get nothing.
 		static constexpr float PX_PER_K = 100.0f;
 		static constexpr float K_GLOW = 0.36f;				// Glow round the fireball and the sprite lift.
@@ -754,11 +837,11 @@ namespace ShaderFxLook {
 	}
 	// Ground fires (FIRE1-4, BURN-S/M/L, the flaming infantry): sprite lift, glow, one merged light per cluster, shimmer, smoke wisp.
 	namespace Fire {
-		static constexpr int MAX_FIRES = 96;				// Fires drawn (glow) a frame.
-		static constexpr int MAX_LIGHTS = 8;				// Merged lights a frame.
-		static constexpr int MAX_SHIMMERS = 4;
-		static constexpr int MAX_WISPS = 6;					// Fire clusters that send up smoke.
-		static constexpr int MAX_BURNING = 48;				// Burning vehicles and structures remembered (their own light is not doubled).
+		static constexpr int MAX_FIRES = 384;				// Fires drawn (glow) a frame.
+		static constexpr int MAX_LIGHTS = 32;				// Merged lights a frame.
+		static constexpr int MAX_SHIMMERS = 16;
+		static constexpr int MAX_WISPS = 24;					// Fire clusters that send up smoke.
+		static constexpr int MAX_BURNING = 192;				// Burning vehicles and structures remembered (their own light is not doubled).
 		static constexpr float SPRITE_MIN = 0.45f;			// Sprite lift strength = this + (1 - this) x size.
 		static constexpr float HALO_PX = 14.0f, HALO_PX_PER_SIZE = 34.0f;
 		static constexpr float HALO_A = 0.18f, CORE_A = 0.26f;	// x (0.5 + 0.5 size) x flicker.
@@ -793,8 +876,8 @@ namespace ShaderFxLook {
 		static constexpr float FORGET_S = 2.0f;				// A track not drawn for this long is dropped.
 		static constexpr float A = 0.95f;
 		static constexpr float DEPTH_BIAS = 6.0f;
-		static constexpr int MAX_FLAMES = 160;				// Fire animations drawn as flames a frame; past it the sprite is drawn.
-		static constexpr int MAX_BALLS = 400;				// Burning-fuel particles a frame.
+		static constexpr int MAX_FLAMES = 640;				// Fire animations drawn as flames a frame; past it the sprite is drawn.
+		static constexpr int MAX_BALLS = 1600;				// Burning-fuel particles a frame.
 		static constexpr float BALL_SHARE = 0.55f;			// Ball radius over the particle frame's larger half size.
 		// The Devil's Tongue (SUBTANK) draws its one stream as two flames, one from each side nozzle of the model (leptons, unit frame).
 		// SUBTANK.VXL: a tube runs along the top of each side (columns 0..1 and 26..27 of 28) and ends beside the digging drum at the front
@@ -803,8 +886,19 @@ namespace ShaderFxLook {
 		static constexpr float NOZZLE_FORWARD = 161.0f, NOZZLE_SIDE = 97.0f, NOZZLE_UP = 70.0f;
 		static constexpr float NOZZLE_EASE = 0.45f;			// Share of a particle's life over which it leaves its nozzle for the stream.
 		static constexpr float NOZZLE_SHARE = 0.70f;		// Each of the two flames' strength over one flame's, so the stream is not twice as bright.
-		static constexpr int MAX_SMOKE = 48;				// Flames that send up a wisp of smoke a frame.
+		static constexpr int MAX_SMOKE = 192;				// Flames that send up a wisp of smoke a frame.
 		static constexpr float SMOKE_CYCLE_S = 2.2f, SMOKE_A = 0.16f, SMOKE_RISE_PX = 26.0f;
+		// A burning tree (treeburn.h): the burn is drawn on its sprite as char, no flames; above the crown, drifting embers and smoke.
+		static constexpr int TREE_EMBERS = 8;				// Embers drifting off one tree at full fire (motion: treeburn.h Ember_At).
+		static constexpr float TREE_EMBER_LIFE_S = 3.4f;		// An ember's life, seconds ...
+		static constexpr float TREE_EMBER_PX = 3.2f;			// ... its glow's radius, view pixels ...
+		static constexpr float TREE_EMBER_A = 0.80f;			// ... and strength ...
+		static constexpr float TREE_EMBER_HALO = 2.6f, TREE_EMBER_HALO_A = 0.30f;	// ... and its glow's halo: radius over its own, strength.
+		static constexpr float TREE_EMBER_BREATH = 0.45f, TREE_EMBER_BREATH_RATE = 0.45f;	// Slow, deep breathing of its glow (fs_cfx.sc mote p0 / p1).
+		static constexpr float TREE_SMOKE_SHARE = 0.30f;		// Smoke puff half size over the crown's width.
+		static constexpr float TREE_DEPTH_MARGIN = 3.0f;		// A tree's ember or smoke sorts this far in front of its own tree at its own row (the tree's depth is rounded to 3).
+		static constexpr int MAX_TREE_FLAMES = 16384;			// Tree ember quads a frame (counted apart from MAX_FLAMES; a forest fire of 1000 trees).
+		static constexpr float RAIN_SHRINK = 0.30f;			// Share of a flame's size and strength falling rain takes away (the look; raindouse.h is the rule).
 	}
 	// The Firestorm generator (R10): energy crawling up its two coils and glowing at their tips, and a soft glow over it
 	// that grows while its house's Firestorm wall is up. Offsets are from the centre of its active animation's canvas
@@ -823,7 +917,7 @@ namespace ShaderFxLook {
 		static constexpr float RAMP_S = 1.2f;				// The glow follows the wall going up or down over about this long.
 	}
 	namespace Heat {
-		static constexpr int MAX_SHIMMERS = 64;				// Heat distortions a frame.
+		static constexpr int MAX_SHIMMERS = 256;				// Heat distortions a frame.
 		static constexpr float FIRE_PX = 2.0f;				// Displacement at the centre (pixels, capped at 3 in gpupost).
 		static constexpr float FIRE_RX = 14.0f, FIRE_RY = 20.0f;	// Over a fire particle, centred this high:
 		static constexpr float FIRE_LIFT_PX = 18.0f;
@@ -840,7 +934,7 @@ namespace ShaderFxLook {
 		 * the combat shimmers' share. Tiberium fields: one wavering patch per 2 x 2 cells of crystal.
 		 * Midday heat over sand: a grid of patches across the view, stronger toward its bottom.
 		 */
-		static constexpr int MAX_HAZES = 160;				// Ambient haze patches a frame.
+		static constexpr int MAX_HAZES = 640;				// Ambient haze patches a frame.
 		static constexpr float HAZE_RISE = 1.5f;			// Radians per second: a slow, lazy waver.
 		static constexpr float TIB_HAZE_PX = 0.8f;			// Over a young field ...
 		static constexpr float TIB_HAZE_RICH_PX = 1.2f;		// ... and a fully grown one.
@@ -879,7 +973,11 @@ namespace ShaderFX {
 	// TechnoClass::Fire_At, after the shot: remembers it for the muzzle flash, tracers and barrel
 	// smoke (render-only; nothing when the GPU world view is off or the firer is not seen).
 	// True when the weapon's class is drawn here (the caller then skips the old muzzle puffs).
-	bool Weapon_Fired(TechnoClass const & firer, WeaponTypeClass const & weapon, Coord const & muzzle, Coord const & target);
+	// flash_drawn: set true when the shot's muzzle flash is a shader flash (or not to be seen at all),
+	// so the weapon's flat firing anim can be left out on GPU frames (Replaces_Muzzle_Anim).
+	bool Weapon_Fired(TechnoClass const & firer, WeaponTypeClass const & weapon, Coord const & muzzle, Coord const & target, bool * flash_drawn = nullptr);
+	// AnimClass::Draw_It: a firing flash marked by Fire_At (AnimClass::Is_Gpu_Muzzle) is left out (true) on GPU frames.
+	bool Replaces_Muzzle_Anim(AnimClass const & anim);
 	// Forgets every remembered event (new scenario, load).
 	void Clear(void);
 	// The bullet's glow is drawn here (plasma bolts): combatfx.cpp leaves its own tracer glow out.
@@ -919,12 +1017,24 @@ namespace ShaderFX {
 	// AnimClass::Draw_It: draws a fire animation as a shader flame (Flame above); true when the sprite is then left out (every
 	// fire but the flaming infantry). zadjust is the animation's own ZAdjust.
 	bool Flame_Anim(AnimClass const & anim, int zadjust);
+	// TerrainClass, after a tree catches fire: when, and from where (a burning neighbour; COORD_NONE: the blast that hit it, or
+	// its foot), so its flames start there and spread over it (treeburn.h). Write-only render state, not saved.
+	void Tree_Lit(ObjectClass const & tree, Coord const & from);
+	// DamageFX::Begin_Terrain: the sprite look (fs_gpusprite.sc Burn_Tree, damage mode 7) of a tree that burns or has burnt:
+	// the burn front, the fire's level and the char. False for any other tree.
+	bool Tree_Burn_Look(TerrainClass const & tree, float (&params)[8]);
+	// Bench only ([Benchmark] TreeBurnOff): a burning tree is drawn as the one flame it was before (for before/after pictures).
+	void Bench_Tree_Burn(bool on);
+	// Bench only ([Benchmark] JumpjetTrailOff): no jet or contrail on jumpjet infantry (for before/after pictures).
+	void Bench_Jumpjet_Trails(bool on);
 	// combatfx.cpp: 0..1, how much a live fireball near this point lights the underside of smoke there.
 	float Blast_Warmth(Coord const & at);
 
 	// Group E. tactical.cpp's Tiberium scan, per mapped Tiberium cell in view: rising motes and the field's haze.
 	// richness 0..1 (growth stage), species 0..2, hash the scan's own cell hash.
 	void Tiberium_Cell(Coord const & cell_center, int species, float richness, unsigned hash);
+	// The same scan, per glowing Tiberium plant in view (spritefx.h SpriteFxFlora, weight 0..256): its sparks.
+	void Tiberium_Plant(Coord const & at, int species, int weight, unsigned hash);
 	// ParticleClass::Draw_It (shape-drawn kinds): a gas or smoke particle drawn as a shader cloud
 	// at its own position for its own life (true: the sprite is not drawn).
 	bool Particle_Cloud(ParticleClass const & particle);

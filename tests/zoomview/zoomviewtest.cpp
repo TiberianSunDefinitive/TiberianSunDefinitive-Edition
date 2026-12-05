@@ -1,0 +1,148 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// The camera zoom's view placement and the scroll drag under a zoom: no jump, no held-back scroll.
+
+#include "zoomview.h"
+
+#include <cmath>
+#include <cstdio>
+
+
+namespace {
+
+int Failures = 0;
+
+
+void Check(bool condition, char const * what)
+{
+	std::printf("%-78s %s\n", what, condition ? "ok" : "FAILED");
+	if (!condition) {
+		Failures++;
+	}
+}
+
+
+// A screen pixel of the tactical area as a view pixel, as observerzoom.cpp maps it: the press point of a drag
+// was kept in these units.
+int View_Pixel(int screen, float offset, float zoom)
+{
+	return(int(std::floor(offset + float(screen) / zoom)));
+}
+
+}
+
+
+int main()
+{
+	// A right-button drag pressed while a zoom-in from 1x to 1.5x was still easing: the shown part sat 833 view
+	// pixels into the old, larger view. When the zoom settled the view shrank to the shown part and the offset
+	// went to 0. The hand never moved.
+	{
+		int const press_screen = 1000;
+		int const mouse_screen = 1000;
+		int const press_view = View_Pixel(press_screen, 833.0f, 1.5f);
+		int const old_pull_easing = View_Pixel(mouse_screen, 833.0f, 1.5f) - press_view;
+		int const old_pull_settled = View_Pixel(mouse_screen, 0.0f, 1.5f) - press_view;
+		Check(old_pull_easing == 0 && old_pull_settled == -833, "a press point in view pixels jumps 833 pixels when the zoom settles");
+		Check(ZoomView::Drag_Pull(press_screen, mouse_screen, 1.5f) == 0, "the pull measured on the screen stays 0 with the hand still");
+		Check(ZoomView::Drag_Pull(press_screen, mouse_screen, 1.3f) == 0 && ZoomView::Drag_Pull(press_screen, mouse_screen, 4.0f) == 0, "at any zoom");
+	}
+
+	// The pull follows the hand and keeps the speed the picture moves on screen.
+	{
+		Check(ZoomView::Drag_Pull(1000, 1300, 1.0f) == 300, "300 pixels of travel pull 300 view pixels at 1x");
+		Check(ZoomView::Drag_Pull(1000, 1300, 2.0f) == 150, "and 150 view pixels at 2x");
+		Check(ZoomView::Drag_Pull(1000, 700, 2.0f) == -150, "the other way too");
+		int last = 0;
+		bool steady = true;
+		for (float zoom = 1.0f; zoom <= 2.0f; zoom += 0.01f) {
+			int const pull = ZoomView::Drag_Pull(1000, 1300, zoom);
+			if (zoom > 1.0f && std::abs(pull - last) > 4) {
+				steady = false;
+			}
+			last = pull;
+		}
+		Check(steady, "the pull changes by a few pixels a step while the zoom eases, never by a jump");
+	}
+
+	// A scroll during a zoom gesture. Before, the anchor put the view back every frame; now it moves with the scroll.
+	{
+		ZoomView::Anchor fixed;
+		fixed.Map = 5000.0;
+		fixed.Screen = 500.0;
+		ZoomView::Anchor moving = fixed;
+		double zoom = 1.0;
+		bool kept = true;
+		for (int frame = 1; frame <= 30; frame++) {
+			zoom = 1.0 + frame / 30.0;
+			double const low = ZoomView::Place(moving, zoom, 10.0, 2000.0 / zoom, false, 0.0, 0.0);
+			double const pinned = ZoomView::Shown_Low(fixed, zoom);
+			kept = kept && std::abs((low - pinned) - 10.0 * frame) < 1.0e-6;
+		}
+		Check(kept, "every pixel scrolled during the zoom shows in the view");
+		Check(std::abs(ZoomView::Shown_Low(fixed, 2.0) - 4750.0) < 1.0e-9, "with no scroll the anchor stays under its screen point");
+	}
+
+	// Zooming out beside the edge of the camera box: the shown part stays in the box every frame, so the frame the
+	// gesture settles on (the view becomes the shown part and is kept in the box) moves nothing.
+	{
+		double const box_low = 0.0;
+		double const box_extent = 3000.0;
+		double const full = 2000.0;
+		ZoomView::Anchor anchor;
+		anchor.Screen = 1800.0;		// The mouse near the far side of the screen.
+		anchor.Map = 100.0 + anchor.Screen / 2.0;	// The view starts 100 pixels from the box's low edge at 2x.
+		ZoomView::Anchor loose = anchor;
+		bool inside = true;
+		double low = 0.0;
+		double zoom = 2.0;
+		for (int frame = 1; frame <= 20; frame++) {
+			zoom = 2.0 - frame * 0.05;
+			low = ZoomView::Place(anchor, zoom, 0.0, full / zoom, true, box_low, box_extent);
+			inside = inside && low >= box_low && low + full / zoom <= box_low + box_extent + 1.0e-9;
+		}
+		double const settled = MapBounds::Clamp_View_Edge(box_low, box_extent, full / zoom, low);
+		Check(inside, "the shown part stays inside the camera box while the zoom eases");
+		Check(std::abs(settled - low) < 1.0e-9, "and the settle frame moves nothing");
+
+		double const loose_low = ZoomView::Place(loose, 1.0, 0.0, full, false, 0.0, 0.0);
+		double const loose_settled = MapBounds::Clamp_View_Edge(box_low, box_extent, full, loose_low);
+		Check(loose_low < box_low - 500.0 && std::abs(loose_settled - loose_low) > 500.0, "without the box the view ran past the edge and jumped back when it settled");
+	}
+
+	// A view longer than the box on an axis sits on the box's centre throughout.
+	{
+		ZoomView::Anchor anchor;
+		anchor.Screen = 300.0;
+		anchor.Map = 900.0;
+		bool centred = true;
+		for (double zoom = 1.6; zoom >= 1.0; zoom -= 0.05) {
+			double const shown = 2000.0 / zoom;
+			double const low = ZoomView::Place(anchor, zoom, 0.0, shown, true, 0.0, 1200.0);
+			centred = centred && std::abs(low - (0.0 - (shown - 1200.0) * 0.5)) < 1.0e-9;
+		}
+		Check(centred, "a map the shown part cannot fill stays centred while the zoom eases");
+	}
+
+	// A scroll pushed against the box is not stored up: the anchor ends where the view is.
+	{
+		ZoomView::Anchor anchor;
+		anchor.Screen = 0.0;
+		anchor.Map = 10.0;
+		for (int frame = 0; frame < 10; frame++) {
+			ZoomView::Place(anchor, 1.0, -50.0, 1000.0, true, 0.0, 3000.0);
+		}
+		double const back = ZoomView::Place(anchor, 1.0, 50.0, 1000.0, true, 0.0, 3000.0);
+		Check(back == 50.0, "scrolling back from the edge moves the view at once");
+	}
+
+	std::printf("%d failure(s)\n", Failures);
+	return(Failures == 0 ? 0 : 1);
+}

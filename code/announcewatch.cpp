@@ -2,6 +2,7 @@
 
 #include "announcewatch.h"
 
+#include "_map.h"
 #include "_rules.h"
 #include "aircraft.h"
 #include "building.h"
@@ -18,6 +19,7 @@
 #include "stimer.h"
 #include "techno.h"
 #include "unit.h"
+#include "unittype.h"
 #include "vox.h"
 
 #include "cloak.hh"
@@ -29,11 +31,14 @@ namespace
 	int const SENSOR_SCAN_FRAMES = 15;
 	int const SENSOR_DELAY = TIMER_SECOND * 45;
 	int const LIGHT_DELAY = TIMER_SECOND * 30;
+	int const LIFEFORM_DELAY = TIMER_SECOND * 180;
 
 	CDTimerClass<SystemTimerClass> SensorDelay;
 	CDTimerClass<SystemTimerClass> LightDelay;
+	CDTimerClass<SystemTimerClass> LifeformDelay;
 
 	std::unordered_set<int> InRange;
+	std::unordered_set<int> LifeformsInView;
 	int LastScanFrame = -1;
 
 	bool Watching(void)
@@ -73,6 +78,44 @@ namespace
 		}
 		return(false);
 	}
+
+	bool Is_Tiberium_Lifeform(UnitClass const * unit)
+	{
+		return(unit != NULL && unit->Class != NULL && (unit->Class->IsSmallVisceroid || unit->Class->IsLargeVisceroid));
+	}
+
+	/*
+	**	Speaks "Tiberium lifeform detected" when a visceroid the player does not own comes into clear view.
+	**	Campaign maps speak their own lifeform lines from triggers, so only the other game types hear it here.
+	*/
+	void Lifeform_Scan(void)
+	{
+		if (Session.Type == GAME_NORMAL) {
+			LifeformsInView.clear();
+			return;
+		}
+		std::unordered_set<int> now;
+		bool appeared = false;
+		for (int index = 0; index < Units.Count(); index++) {
+			UnitClass * unit = Units[index];
+			if (!Is_Tiberium_Lifeform(unit) || !unit->IsActive || unit->IsInLimbo || unit->Strength <= 0) continue;
+			if (unit->House != NULL && PlayerPtr->Is_Ally(unit->House)) continue;
+			Coord const where = unit->Center_Coord();
+			if (Map.Is_Shrouded(where) || Map.Is_Fogged(where)) continue;
+			int const id = unit->Fetch_ID();
+			now.insert(id);
+			appeared = appeared || LifeformsInView.find(id) == LifeformsInView.end();
+		}
+		LifeformsInView.swap(now);
+		if (!appeared || LifeformDelay > 0) {
+			return;
+		}
+		VoxType const voice = Restored_Voice_Or(VOX_00_N243, Restored_Voice_Or(VOX_01_N068, VOX_NONE));
+		if (voice != VOX_NONE) {
+			LifeformDelay = LIFEFORM_DELAY;
+			Speak(voice);
+		}
+	}
 }
 
 
@@ -80,16 +123,19 @@ void AnnounceWatch::Sensor_AI(void)
 {
 	if (!Watching()) {
 		InRange.clear();
+		LifeformsInView.clear();
 		return;
 	}
 	if (Frame < LastScanFrame) {
 		InRange.clear();
+		LifeformsInView.clear();
 		LastScanFrame = -1;
 	}
 	if (LastScanFrame >= 0 && Frame - LastScanFrame < SENSOR_SCAN_FRAMES) {
 		return;
 	}
 	LastScanFrame = Frame;
+	Lifeform_Scan();
 
 	DynamicVectorClass<BuildingClass const *> sensors;
 	for (int index = 0; index < Buildings.Count(); index++) {

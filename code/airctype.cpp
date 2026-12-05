@@ -58,6 +58,7 @@
 #include "incdec.h"
 #include "mixfile.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "sun.h"
 #include "tracker.h"
@@ -89,6 +90,7 @@ AircraftTypeClass::AircraftTypeClass(char const * ininame) :
 	IsRotorCustom(false),
 	IsCarryall(false),
 	IsFireWhileMoving(true),
+	IsHoverInPlace(false),
 	CurleyShuffleOverride(-1),
 	ReloadRateOverride(-1.0),
 	HeapID(AIRCRAFT_NONE)
@@ -276,6 +278,7 @@ bool AircraftTypeClass::Read_INI(CCINIClass const & ini)
 		IsLandable = ini.Get_Bool(Name(), "Landable", IsLandable);
 		IsCarryall = ini.Get_Bool(Name(), "Carryall", IsCarryall);
 		IsFireWhileMoving = ini.Get_Bool(Name(), "FireWhileMoving", IsFireWhileMoving);
+		IsHoverInPlace = ini.Get_Bool(Name(), "HoverInPlace", IsHoverInPlace);
 		if (ini.Is_Present(Name(), "CurleyShuffle")) {
 			CurleyShuffleOverride = ini.Get_Bool(Name(), "CurleyShuffle", false) ? 1 : 0;
 		}
@@ -308,6 +311,9 @@ void AircraftTypeClass::Compute_CRC(CRCEngine & crc) const
 	if (CurleyShuffleOverride >= 0 || ReloadRateOverride >= 0.0) {
 		crc(CurleyShuffleOverride);
 		crc(ReloadRateOverride);
+	}
+	if (IsHoverInPlace) {
+		crc(IsHoverInPlace);
 	}
 }
 
@@ -363,6 +369,11 @@ void AircraftTypeClass::Serialize(SaveStreamClass & stream)
 	if (stream.Version() >= 0x000235) {
 		stream.Serialize(CurleyShuffleOverride);
 		stream.Serialize(ReloadRateOverride);
+	}
+	if (stream.Version() >= SaveStamps::Cliff_Leap) {
+		stream.Serialize(IsHoverInPlace);
+	} else if (stream.Is_Loading()) {
+		IsHoverInPlace = false;
 	}
 }
 

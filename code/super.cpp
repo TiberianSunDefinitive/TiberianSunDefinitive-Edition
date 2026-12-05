@@ -74,9 +74,11 @@
 #include "rangering.h"
 #include "rulegate.h"
 #include "supercost.h"
+#include "supportcheck.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
+#include "session.h"
 #include "sun.h"
 #include "suprtype.h"
 #include "swizzle.h"
@@ -90,6 +92,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cstdio>
 
 
 /// <summary>
@@ -116,6 +119,75 @@ static void Speak_To_Rivals(SuperWeaponTypeClass const * type, HouseClass const 
 	}
 	if (PlayerPtr != NULL && house != PlayerPtr && (PlayerPtr->IsObserver || !PlayerPtr->Is_Ally(house))) {
 		Speak(voice);
+	}
+}
+
+
+/// <summary>
+/// Posts "<power>: <text>" to the local player's message list. Presentation only.
+/// </summary>
+void SuperClass::Support_Notice(SuperWeaponTypeClass const * type, char const * text)
+{
+	if (PlayerPtr == NULL || type == NULL || text == NULL || text[0] == '\0') {
+		return;
+	}
+	char line[128];
+	std::snprintf(line, sizeof(line), "%s: %s", type->Full_Name(), text);
+	Session.Messages.Add_Message(NULL, 0, line, PlayerPtr->Scheme, TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW),
+		int(Rule->MessageDelay * TICKS_PER_MINUTE));
+}
+
+
+// The call Discharged is placing: a share of it that fails at once is gathered here and given back after the
+// charge was spent, since Place runs before the power starts recharging. Only ever set inside Discharged.
+static SuperClass * _Placing = NULL;
+static int _PlacingParts = 0;
+static int _PlacingOf = 0;
+
+
+// The house's own copy of a power, or NULL.
+static SuperClass * Support_Power_Of_House(SuperWeaponTypeClass const * type, HouseClass * house)
+{
+	if (type == NULL || house == NULL || (int)type->HeapID < 0 || (int)type->HeapID >= house->SuperWeapon.Count()) {
+		return(NULL);
+	}
+	SuperClass * super = house->SuperWeapon[type->HeapID];
+	return(super != NULL && super->Class == type ? super : NULL);
+}
+
+
+// Gives a house back the money and the charge of the share `parts` of `of` of a support power call that did not
+// deliver, and tells its player. Everything follows synced state only, so every machine refunds alike.
+static void Support_Refund(SuperWeaponTypeClass const * type, HouseClass * house, int amount, int parts, int of, char const * why)
+{
+	if (type == NULL || house == NULL || (amount <= 0 && parts <= 0)) {
+		return;
+	}
+	if (amount > 0) {
+		house->Refund_Money(amount);
+	}
+	bool charge = false;
+	if (parts > 0 && of > 0) {
+		SuperClass * super = Support_Power_Of_House(type, house);
+		if (super != NULL && super == _Placing) {
+			_PlacingParts += parts;
+			_PlacingOf = of;
+			charge = true;
+		} else if (super != NULL) {
+			super->Restore_Charge(parts, of);
+			charge = true;
+		}
+	}
+	DebugString("Support power %s of %s refunded %d credits and %d/%d of its charge: %s\n", type->Name(), (char const *)house->IniName,
+		std::max(amount, 0), charge ? parts : 0, of, why);
+	if (house == PlayerPtr) {
+		char text[64];
+		if (amount > 0) {
+			std::snprintf(text, sizeof(text), charge ? "%d credits and charge refunded" : "%d credits refunded", amount);
+		} else {
+			std::snprintf(text, sizeof(text), "charge refunded");
+		}
+		SuperClass::Support_Notice(type, text);
 	}
 }
 
@@ -414,13 +486,17 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
 			return(false);
 		}
 		// The refusal for a lack of credits is the simulation's own, so a modified client cannot fire for free.
-		if ((Class->IsSupportPower && !Class->Is_Valid_Target(cell, NULL, House)) || Is_Unaffordable()) {
+		// Every check that could stop the call once paid is made here, before the money is taken.
+		int const refusal = Class->IsSupportPower ? Class->Support_Refusal(cell, House) : SupportCheck::REFUSE_NONE;
+		if (refusal != SupportCheck::REFUSE_NONE || Is_Unaffordable()) {
 			if (player) {
 				DebugString("Support power %s of %s at %d,%d refused: %s\n", Class->Name(), (char const *)House->IniName,
-					(int)cell.X, (int)cell.Y, Is_Unaffordable() ? "not enough money" : "target not valid");
+					(int)cell.X, (int)cell.Y, Is_Unaffordable() ? "not enough money" : SupportCheck::Reason(refusal));
 				Map.IsTargettingMode = SUPER_NONE;
 				if (Is_Unaffordable()) {
 					Speak(VOX_NO_CASH);
+				} else {
+					Support_Notice(Class, SupportCheck::Reason(refusal));
 				}
 			}
 			return(false);
@@ -428,7 +504,19 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
 		if (Class->Cost > 0) {
 			House->Spend_Money(Class->Cost);
 		}
+		_Placing = this;
+		_PlacingParts = 0;
+		_PlacingOf = 0;
 		Place(cell, player);
+		_Placing = NULL;
+		int const failed_parts = _PlacingParts;
+		int const failed_of = _PlacingOf;
+		if (failed_of > 0 && failed_parts >= failed_of) {
+			// Nothing of the call left: the money is back and the charge was never spent, a one-time power is kept.
+			DebugString("Support power %s of %s at %d,%d: nothing was sent, the power stays ready\n", Class->Name(),
+				(char const *)House->IniName, (int)cell.X, (int)cell.Y);
+			return(false);
+		}
 		IsReady = false;
 		if (IsOneTime) {
 			IsOneTime = false;
@@ -441,6 +529,9 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
 			} else {
 				Recharge(player);
 			}
+		}
+		if (failed_parts > 0) {
+			Restore_Charge(failed_parts, failed_of);
 		}
 	} else if (player && Class->IsSupportPower) {	// A computer house asks again every pass while its power is on hold.
 		DebugString("Support power %s of %s at %d,%d refused: not ready (present %d, ready %d, timer running %d)\n", Class->Name(),
@@ -618,6 +709,30 @@ void SuperClass::Impatient_Click(void) const
  * HISTORY:                                                                                    *
  *   07/29/1995 JLB : Created.                                                                 *
  *=============================================================================================*/
+/// <summary>
+/// Gives back the share `parts` of `of` of the charge a support power call spent, after part or all of the call
+/// failed: that share of the recharge time comes off the wait, and a whole share makes the power ready on its
+/// next AI pass (which announces it as usual). A power already ready keeps its charge; a manual-control power gets
+/// a whole share back only. A paused timer (no power) stays paused. Synced state only.
+/// </summary>
+void SuperClass::Restore_Charge(int parts, int of)
+{
+	if (Class == NULL || !IsPresent || IsReady || Class->UseChargeDrain || parts <= 0 || of <= 0) {
+		return;
+	}
+	int const left = SupportCheck::Charge_Left(Control.Value(), Class->RechargeTime, parts, of);
+	if (Class->IsManualControl && left > 0) {
+		return;
+	}
+	bool const running = Control.Is_Active();
+	OldStage = -1;
+	Control = left;		// Assigning starts the timer.
+	if (!running && IsSuspended) {
+		Control.Stop();
+	}
+}
+
+
 void SuperClass::Forced_Charge(bool player)
 {
 	if (IsPresent) {
@@ -767,21 +882,97 @@ static Cell Support_Entry_Cell(Cell const & from)
 }
 
 
-// The nearest empty cell to the target that a transport can set down on, or CELL_NONE.
-static Cell Support_Landing_Cell(Cell const & want)
+// Can every passenger kind of the power step from the cell onto a neighbour that it can drive or walk on and
+// that connects to the cell on the ground? Units standing there do not count: they move aside.
+static bool Support_Passengers_Can_Leave(SuperWeaponTypeClass const * type, Cell const & cell)
 {
-	for (int radius = 0; radius <= 8; radius++) {
-		for (int dy = -radius; dy <= radius; dy++) {
-			for (int dx = -radius; dx <= radius; dx++) {
-				if (std::max(abs(dx), abs(dy)) != radius) continue;
-				Cell cell(want.X + dx, want.Y + dy);
-				if (Map.In_Local_Radar(cell) && Map[cell].Cell_Occupier() == NULL && Map[cell].Is_Clear_To_Move(SPEED_TRACK, false, false)) {
-					return(cell);
-				}
-			}
+	for (int index = 0; index < type->Payload.Count(); index++) {
+		TechnoTypeClass const * rider = type->Payload[index];
+		if (rider == NULL) {
+			continue;
+		}
+		bool out = false;
+		for (int face = FACING_N; face < FACING_COUNT && !out; face++) {
+			Cell const next = Adjacent_Cell(cell, FacingType(face));
+			out = Map.In_Local_Radar(next) && Map[next].Cell_Building() == NULL
+				&& Map[next].Is_Clear_To_Move(rider->Speed, true, true)
+				&& Map.Is_Same_Cell_Zone(cell, next, rider->MZone);
+		}
+		if (!out) {
+			return(false);
 		}
 	}
-	return(CELL_NONE);
+	return(true);
+}
+
+
+// Is there room around the cell for the whole payload to get out: a cell for each vehicle and one for every five
+// infantry, joined to the landing cell on the ground (a narrow canyon is fine, a cliff pocket too small is not)?
+// Each kind is counted with the first passenger of that kind, its movement type and ground zone.
+static bool Support_Room_To_Unload(SuperWeaponTypeClass const * type, Cell const & cell)
+{
+	TechnoTypeClass const * vehicle = NULL;
+	TechnoTypeClass const * infantry = NULL;
+	int vehicles = 0;
+	int soldiers = 0;
+	for (int index = 0; index < type->Payload.Count(); index++) {
+		TechnoTypeClass const * rider = type->Payload[index];
+		if (rider == NULL) {
+			continue;
+		}
+		if (rider->RTTI == RTTI_INFANTRYTYPE) {
+			soldiers++;
+			if (infantry == NULL) infantry = rider;
+		} else {
+			vehicles++;
+			if (vehicle == NULL) vehicle = rider;
+		}
+	}
+	auto room = [&](TechnoTypeClass const * rider, int need) {
+		auto open = [&](int x, int y) {
+			Cell const next(x, y);
+			return(Map.In_Local_Radar(next) && Map[next].Cell_Building() == NULL && Map[next].Is_Clear_To_Move(rider->Speed, true, true)
+				&& Map.Is_Same_Cell_Zone(cell, next, rider->MZone));
+		};
+		return(SupportCheck::Room_Around(cell.X, cell.Y, need, open) >= need);
+	};
+	return((vehicle == NULL || room(vehicle, SupportCheck::Room_Needed(vehicles, 0)))
+		&& (infantry == NULL || room(infantry, SupportCheck::Room_Needed(0, soldiers))));
+}
+
+
+/// <summary>
+/// Fetches the empty cell nearest the aim (out to 8 cells) where this power's transport can set down and every
+/// kind of passenger it carries can get out, or CELL_NONE. No water, cliff, bridge or hidden border; a tunnelling
+/// transport also needs flat ground it can surface through (CellClass::Can_Burrow_Here), and the payload needs room
+/// to unload. Reads synced state only, and the order of the search is fixed (SupportCheck::Find_Landing).
+/// </summary>
+Cell SuperClass::Support_Landing_Cell(SuperWeaponTypeClass const * type, Cell const & want)
+{
+	if (type == NULL || type->Transport == NULL) {
+		return(CELL_NONE);
+	}
+	bool const tunnelling = type->Transport->RTTI != RTTI_AIRCRAFTTYPE;
+	auto accept = [&](int x, int y) {
+		Cell const cell(x, y);
+		SupportCheck::LandingFacts facts;
+		facts.Inside = Map.In_Local_Radar(cell);
+		if (!facts.Inside) {
+			return(false);
+		}
+		CellClass const & here = Map[cell];
+		facts.Occupied = here.Cell_Occupier() != NULL;
+		facts.Clear = here.Is_Clear_To_Move(SPEED_TRACK, false, false);
+		facts.Bridge = here.IsUnderBridge || here.WasUnderBridge;
+		facts.Burrow = !tunnelling || here.Can_Burrow_Here();
+		return(SupportCheck::Landing_Ok(facts, tunnelling) && Support_Passengers_Can_Leave(type, cell) && Support_Room_To_Unload(type, cell));
+	};
+	int x = 0;
+	int y = 0;
+	if (!SupportCheck::Find_Landing(want.X, want.Y, 8, accept, x, y)) {
+		return(CELL_NONE);
+	}
+	return(Cell(x, y));
 }
 
 
@@ -901,8 +1092,9 @@ bool SuperClass::Is_Shielded_Dropship(ObjectClass const * object)
 
 /// <summary>
 /// Removes a borrowed support unit that has had nothing to do for SUPPORT_IDLE_LIMIT frames, so
-/// that none can stay on the map for good. A transport that still holds cargo is never removed:
-/// it is put back to unloading. Call once per frame from the unit's AI.
+/// that none can stay on the map for good. A transport that still holds cargo is put back to
+/// unloading, unless no passenger can get out where it stands: then it is removed and refunded
+/// (Support_Leaves). Call once per frame from the unit's AI.
 /// </summary>
 /// <returns>bool; Was the unit removed? If so, the caller must stop processing it.</returns>
 bool SuperClass::Support_Loaner_AI(FootClass * foot)
@@ -920,15 +1112,56 @@ bool SuperClass::Support_Loaner_AI(FootClass * foot)
 		return(false);
 	}
 
-	// The idle handling of a loaner with cargo and no team is to unload.
+	// The idle handling of a loaner with cargo and no team is to unload, unless nobody aboard can get out here.
 	if (foot->Cargo.Is_Something_Attached()) {
-		foot->IdleTimer = SUPPORT_IDLE_LIMIT;
-		foot->Enter_Idle_Mode();
-		return(false);
+		SuperWeaponTypeClass const * power = SuperWeaponTypeClass::Support_Power_Of(foot->TClass);
+		if (power == NULL || power->Transport != foot->TClass || Support_Passengers_Can_Leave(power, foot->Get_Coord().As_Cell())) {
+			foot->IdleTimer = SUPPORT_IDLE_LIMIT;
+			foot->Enter_Idle_Mode();
+			return(false);
+		}
+		DebugString("Support power %s: transport #%d of %s cannot unload at %d,%d and is withdrawn\n", power->Name(), foot->Fetch_ID(),
+			(char const *)foot->House->IniName, (int)foot->Get_Coord().As_Cell().X, (int)foot->Get_Coord().As_Cell().Y);
 	}
+	Support_Leaves(foot);
 	foot->Stun();
 	foot->Delete_Me();
 	return(true);
+}
+
+
+/// <summary>
+/// Gives back what a support unit did not deliver, as it leaves the map or is removed: the whole price for a
+/// transport of a support power that still carries its passengers, an equal share of the price for a strike or
+/// seeding craft that never fired. A unit that is shot down gives nothing back. Call just before the unit is
+/// deleted. Reads synced state only.
+/// </summary>
+void SuperClass::Support_Leaves(FootClass const * foot)
+{
+	if (!Is_Support_Loaner(foot) || foot->House == NULL) {
+		return;
+	}
+	SuperWeaponTypeClass const * power = SuperWeaponTypeClass::Support_Power_Of(foot->TClass);
+	if (power == NULL) {
+		return;
+	}
+	if (power->Transport == foot->TClass) {
+		// The Drop-mode and Horde ships are of the same type but recruitable; only a power's own transport was paid for.
+		int const carried = power->Payload.Count();
+		if (foot->Cargo.Is_Something_Attached() && !foot->IsTeamRecruitable && !foot->IsAutocreateRecruitable && carried > 0) {
+			int const aboard = std::min(foot->Cargo.How_Many(), carried);
+			Support_Refund(power, foot->House, SupportCheck::Cargo_Refund(power->Cost, aboard, carried), aboard, carried,
+				"the transport left with passengers aboard");
+		}
+		return;
+	}
+	if (power->Aircraft == foot->TClass && foot->RTTI == RTTI_AIRCRAFT) {
+		AircraftClass const * craft = (AircraftClass const *)foot;
+		if (!SupportCheck::Craft_Delivered(craft->Ammo, foot->TClass->MaxAmmo, craft->IsToSpendAmmo)) {
+			Support_Refund(power, foot->House, SupportCheck::Craft_Refund(power->Cost, power->AircraftCount), 1, std::max(power->AircraftCount, 1),
+				"a craft left without firing");
+		}
+	}
 }
 
 
@@ -990,10 +1223,12 @@ AbstractClass * SuperClass::Support_Next_Target(FootClass const * foot)
 /// They are loaners: once out of ammunition they fly back off the map and are deleted.
 /// </summary>
 /// <param name="target">The structure or cell the aircraft are to attack.</param>
-void SuperClass::Launch_Support_Aircraft(Cell const & cell, AbstractClass * target) const
+/// <returns>int; How many craft were sent?</returns>
+int SuperClass::Launch_Support_Aircraft(Cell const & cell, AbstractClass * target) const
 {
+	int sent = 0;
 	if (Class->Aircraft == NULL || Class->Aircraft->RTTI != RTTI_AIRCRAFTTYPE || target == NULL) {
-		return;
+		return(sent);
 	}
 	Cell const entry = Support_Arrival_Cell(House, cell);
 	double const strength = Class->Strength_Percent(House) / 100.0;
@@ -1002,14 +1237,20 @@ void SuperClass::Launch_Support_Aircraft(Cell const & cell, AbstractClass * targ
 		AircraftClass * craft = (AircraftClass *)Class->Aircraft->Create_One_Of(House);
 		ScenarioInit--;
 		if (craft == NULL) {
-			return;
+			return(sent);
 		}
 		craft->IsALoaner = true;
 		craft->IdleTimer = SUPPORT_IDLE_LIMIT;
 		craft->ArchiveTarget = &Map[cell];
 		craft->FirepowerBias *= strength;
+
+		// Off the radar map an aircraft never moves (FlyLocomotionClass::Movement_AI), so it would hang there with its load.
+		Cell spawn = Adjacent_Cell(entry, FacingType(index % FACING_COUNT));
+		if (!Map.In_Radar(spawn)) {
+			spawn = entry;
+		}
 		ScenarioInit++;
-		bool const placed = craft->Unlimbo(Coord(Adjacent_Cell(entry, FacingType(index % FACING_COUNT))), DIR_N);
+		bool const placed = craft->Unlimbo(Coord(spawn), DIR_N);
 		ScenarioInit--;
 		if (!placed) {
 			delete craft;
@@ -1018,7 +1259,9 @@ void SuperClass::Launch_Support_Aircraft(Cell const & cell, AbstractClass * targ
 		craft->Assign_Mission(MISSION_ATTACK);
 		craft->Assign_Target(target);
 		craft->Commence();
+		sent++;
 	}
+	return(sent);
 }
 
 
@@ -1035,7 +1278,7 @@ bool SuperClass::Launch_Support_Transport(Cell const & cell) const
 	if (type == NULL) {
 		return(false);
 	}
-	Cell const landing = Support_Landing_Cell(cell);
+	Cell const landing = Support_Landing_Cell(Class, cell);
 	if (landing == CELL_NONE) {
 		return(false);
 	}
@@ -1178,6 +1421,8 @@ void SuperClass::Place(Cell const & cell, bool player)
 				if (player) {
 					Speak(VOX_REINFORCEMENTS);
 				}
+			} else {
+				Support_Refund(Class, House, Class->Cost, 1, 1, "the transport could not be sent");
 			}
 			if (player) {
 				Map.IsTargettingMode = SUPER_NONE;
@@ -1187,7 +1432,10 @@ void SuperClass::Place(Cell const & cell, bool player)
 
 		case SUPER_AIR_RAID: {
 			AbstractClass * target = Support_Area_Target(cell, Class->Area_Radius(House), House);
-			Launch_Support_Aircraft(cell, target != NULL ? target : (AbstractClass *)&Map[cell]);
+			int const sent = Launch_Support_Aircraft(cell, target != NULL ? target : (AbstractClass *)&Map[cell]);
+			int const missing = std::max(Class->AircraftCount, 1) - sent;
+			Support_Refund(Class, House, missing * SupportCheck::Craft_Refund(Class->Cost, Class->AircraftCount), missing, std::max(Class->AircraftCount, 1),
+				"craft could not be sent");
 			Support_Sounds(Class, House, cell);
 			UnitChatter::Bombing_Run(House);
 			if (player) {
@@ -1197,14 +1445,18 @@ void SuperClass::Place(Cell const & cell, bool player)
 			break;
 		}
 
-		case SUPER_SEED_TIBERIUM:
-			Launch_Support_Aircraft(cell, &Map[cell]);
+		case SUPER_SEED_TIBERIUM: {
+			int const sent = Launch_Support_Aircraft(cell, &Map[cell]);
+			int const missing = std::max(Class->AircraftCount, 1) - sent;
+			Support_Refund(Class, House, missing * SupportCheck::Craft_Refund(Class->Cost, Class->AircraftCount), missing, std::max(Class->AircraftCount, 1),
+				"craft could not be sent");
 			Support_Sounds(Class, House, cell);
 			if (player) {
 				Map.IsTargettingMode = SUPER_NONE;
 			}
 			House->IsRecalcNeeded = true;
 			break;
+		}
 
 		case SUPER_RADAR_SCAN: {
 			Coord coord = cell.As_Coord();

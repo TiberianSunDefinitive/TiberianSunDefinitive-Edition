@@ -247,6 +247,17 @@ class UnitTypeClass : public TechnoTypeClass
 		int TurretArc;
 
 		/*
+		 * CliffLeap= (no, down, both, or yes with CliffLeapUp=yes|no; default no) and CliffLeapLevels= (2 to 8,
+		 * default 4 when the type leaps): a Drive vehicle that may drop down (and with IsCliffLeapUp also leap up)
+		 * a cliff of up to that many levels (cliffleap.h, LeapLocomotionClass). CliffLeapDamage= (0 to 100, default
+		 * 2) is the percent of full strength a landing costs under the Definitive rules, never the last point.
+		 */
+		bool IsCliffLeap;
+		bool IsCliffLeapUp;
+		int CliffLeapLevels;
+		int CliffLeapDamage;
+
+		/*
 		 * BarrelOffset= (art, leptons forward, side, up; default 0,0,0 = none): a barrel modelled at
 		 * the ground origin, as a deployed form's is, has its root moved here in the turret's frame
 		 * and pitches about that root. Set, it also mounts the weapon with TurretOffset along the hull

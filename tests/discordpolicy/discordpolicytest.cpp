@@ -42,6 +42,35 @@ int main(void)
 	Check(Decide(true, false, false).Status && !Decide(true, false, false).Invites, "status without invites");
 	Check(!Decide(false, true, false).Invites, "invites need the status key");
 
+	// The two sections of SUN.INI: -1 absent, 0 off, 1 on.
+	Check(Merge_Switch(-1, -1), "no keys in either section: on by default");
+	Check(Merge_Switch(1, -1) && Merge_Switch(-1, 1) && Merge_Switch(1, 1), "on in one section, absent or on in the other: on");
+	Check(!Merge_Switch(0, -1) && !Merge_Switch(0, 1), "[Discord] off turns it off");
+	Check(!Merge_Switch(-1, 0), "an old SUN.INI with only [CnCNet] off stays off");
+	Check(!Merge_Switch(1, 0), "[CnCNet] DiscordStatus=0 wins over [Discord] Status=1");
+
+	// The test harness (bench/isolation.ps1 Set-DiscordOffInIni) writes [CnCNet] DiscordStatus=0 and
+	// DiscordInvites=0 and runs in background mode: nothing may reach Discord whatever [Discord] holds.
+	for (int discord_status = -1; discord_status <= 1; discord_status++) {
+		for (int discord_invites = -1; discord_invites <= 1; discord_invites++) {
+			for (int background = 0; background <= 1; background++) {
+				PlanType const harness = Decide(Merge_Switch(discord_status, 0), Merge_Switch(discord_invites, 0), background != 0);
+				char what[96];
+				std::snprintf(what, sizeof(what), "harness INI, [Discord] status %d invites %d, background %d: off", discord_status, discord_invites, background);
+				Check(!harness.Status && !harness.Invites && !Launch_Key_Needs_Write(harness, "", "\"a.exe\""), what);
+			}
+			PlanType const background_only = Decide(Merge_Switch(discord_status, 1), Merge_Switch(discord_invites, 1), true);
+			Check(!background_only.Status && !background_only.Invites, "background mode alone keeps every switch combination off");
+		}
+	}
+
+	char const * const fallback = "1571700625933213778";
+	Check(Merge_App_Id("", "", fallback) == fallback, "no app ID anywhere: the default");
+	Check(Merge_App_Id(fallback, "42", fallback) == "42", "[CnCNet] DiscordAppId set by a CnCNet client is kept");
+	Check(Merge_App_Id("77", "42", fallback) == "77", "[Discord] AppId set by the player wins");
+	Check(Merge_App_Id("77", "", fallback) == "77", "[Discord] AppId alone");
+	Check(Merge_App_Id(fallback, fallback, fallback) == fallback, "both default: the default");
+
 	PlanType const on = Decide(true, true, false);
 	Check(Launch_Key_Needs_Write(on, "", "\"a.exe\""), "launch key missing is written");
 	Check(Launch_Key_Needs_Write(on, "\"b.exe\"", "\"a.exe\""), "launch key with another path is written");

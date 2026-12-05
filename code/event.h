@@ -130,6 +130,8 @@ class EventClass
 			DROP_NEED,			// Private packet, never queued: a machine asks for the dropped player's commands it lacks (Data.DropCutoff).
 			DROP_RELAY,			// Private packet followed by one command of the dropped player, sent by a machine that holds it (netpacket.h).
 
+			LIGHT_MODE,			// Set a Light Tower's mode (Data.Stance.Whom, IsOn = the mode; spotlight.h). Refused outside the Definitive rules.
+
 			LAST_EVENT,			// one past the last event
 		};
 
@@ -231,7 +233,7 @@ class EventClass
 				xCell			To;
 			} WallPlan;
 
-			// PAVE_PLAN (paveplan.h): the pavement type's heap index, flags (0) and the drag's two cells.
+			// PAVE_PLAN (paveplan.h): the pavement type's heap index, flags (PavePlan::PLAN_CLICK, PLAN_REMOVE) and the drag's two cells.
 			struct {
 				short			Type;
 				unsigned char	Flags;

@@ -11,6 +11,7 @@
 
 #include "dict.h"
 #include "globals.h"
+#include "playercolors.h"
 #include "preview.h"
 #include "wstring.h"
 
@@ -54,7 +55,10 @@ void LBRestoreSelections(HWND win, Dictionary<Wstring,bool> & lbdict);
 char * CalcRandomMapDigest(void);
 int CreateRandomMap(void);
 
-extern COLORREF PlayerColorTable[MAX_PLAYERS];
+extern COLORREF PlayerColorTable[PlayerColors::COUNT];
+
+// A player colour's name for the screens: the game's own text for the first eight.
+char const * Player_Color_Name(int color);
 
 /*
  * These are the predefined colors that PMessagePrintf and SMessagePrintf display their

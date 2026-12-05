@@ -75,9 +75,12 @@ int main()
 	Check(Next(MODE_TIME_OF_DAY) == MODE_MATCH, "a click on the game clock shows the match timer");
 	Check(Next(99) == MODE_TIME_OF_DAY, "a bad stored mode steps from the match timer");
 
-	Check(std::strcmp(Label(MODE_MATCH, 0), "MATCH") == 0, "the match face is labelled MATCH");
-	Check(std::strcmp(Label(MODE_TIME_OF_DAY, 12 * 60), "DAY") == 0, "the clock face is labelled DAY by day");
-	Check(std::strcmp(Label(MODE_TIME_OF_DAY, 23 * 60), "NIGHT") == 0, "the clock face is labelled NIGHT by night");
-	Check(std::strcmp(Label(MODE_TIME_OF_DAY, NO_TIME), "CLOCK") == 0, "the clock face with no time is labelled CLOCK");
+	Check(std::strcmp(Label(MODE_MATCH, nullptr), "MATCH") == 0, "the match face is labelled MATCH");
+	Check(std::strcmp(Label(MODE_MATCH, "BLIZZARD"), "MATCH") == 0, "the match face never takes the weather word");
+	Check(std::strcmp(Label(MODE_TIME_OF_DAY, "BLIZZARD"), "BLIZZARD") == 0, "the clock face is labelled with the weather");
+	Check(std::strcmp(Label(MODE_TIME_OF_DAY, "CLEAR"), "CLEAR") == 0, "clear weather is named too");
+	Check(std::strcmp(Label(MODE_TIME_OF_DAY, ""), "CLOCK") == 0, "the clock face without weather is labelled CLOCK");
+	Check(std::strcmp(Label(MODE_TIME_OF_DAY, nullptr), "CLOCK") == 0, "the clock face with no weather word is labelled CLOCK");
+	Check(std::strcmp(Label(99, "FOG"), "MATCH") == 0, "a bad stored mode labels the match timer");
 	return(Failures == 0 ? 0 : 1);
 }

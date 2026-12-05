@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -68,6 +69,78 @@ namespace GroundVar
 			return p - period * std::floor(p / period);
 		}
 	};
+
+	constexpr float CLOCK_SLACK = 2.0f;		// Game frames the render clock may step back without it meaning a new game.
+	constexpr float CLOCK_JUMP = 120.0f;	// A step ahead of this many frames or more is a new game or a load.
+
+	/// Does a step of the render clock mean a new game or a load? The clock carries the render interpolation's share of
+	/// a frame, which is dropped while a screen is up over a running game, so it may step back by part of a frame.
+	inline bool Clock_Restarts(float previous, float clock)
+	{
+		return previous < 0.0f || clock < previous - CLOCK_SLACK || clock - previous >= CLOCK_JUMP;
+	}
+
+	/// Smooth value noise, 0 .. 1, one lattice point a unit, from integer hashes: the same on every machine.
+	inline float Value_Noise(float x, float y, uint32_t salt)
+	{
+		float const fx = std::floor(x);
+		float const fy = std::floor(y);
+		int const ix = int(fx);
+		int const iy = int(fy);
+		float const tx = x - fx;
+		float const ty = y - fy;
+		float const sx = tx * tx * (3.0f - 2.0f * tx);
+		float const sy = ty * ty * (3.0f - 2.0f * ty);
+		auto at = [salt](int a, int b) { return float(Hash(uint32_t(a), uint32_t(b), salt) >> 8) * (1.0f / 16777215.0f); };
+		float const top = at(ix, iy) + (at(ix + 1, iy) - at(ix, iy)) * sx;
+		float const bottom = at(ix, iy + 1) + (at(ix + 1, iy + 1) - at(ix, iy + 1)) * sx;
+		return top + (bottom - top) * sy;
+	}
+
+	constexpr float MACRO_PEAK = 1.6f;		// The macro drift's largest value either way.
+
+	/// The macro drift at a map position (cells): brightness, saturation and hue, each -MACRO_PEAK .. MACRO_PEAK, two
+	/// octaves of noise with near_wave and far_wave lattice points a cell, fixed to the map by its seed.
+	inline void Macro_Drift(uint32_t seed, float x, float y, float near_wave, float far_wave, float far_share, float out[3])
+	{
+		for (uint32_t k = 0; k < 3u; ++k) {
+			float const n = Value_Noise(x * near_wave, y * near_wave, seed + 2u * k + 1u) - 0.5f;
+			float const f = Value_Noise(x * far_wave, y * far_wave, seed + 2u * k + 2u) - 0.5f;
+			out[k] = (n * (1.0f - far_share) + f * far_share) * (2.0f * MACRO_PEAK);
+		}
+	}
+
+	struct Place
+	{
+		double X;
+		double Y;
+	};
+
+	/// The map position (cells) of a point of a cell's diamond, local pixels from the diamond's top left (48 x 24), as
+	/// the terrain vertex shader gives it: the top corner is the cell's corner.
+	inline Place Diamond_Place(int cell_x, int cell_y, double local_x, double local_y)
+	{
+		double const du = (local_x - 24.0) / 24.0;
+		double const dv = local_y / 12.0;
+		return Place{ cell_x + 0.5 * (dv + du), cell_y + 0.5 * (dv - du) };
+	}
+
+	/// The map position of an absolute pixel on the plane of a tile lifted by lift_pixels, as the terrain fragment
+	/// shader finds it for an extra image; corner is the absolute pixel of cell (0, 0)'s corner at level 0.
+	inline Place Plane_Place(double pixel_x, double pixel_y, double corner_x, double corner_y, double lift_pixels)
+	{
+		double const dx = pixel_x - corner_x;
+		double const dy = pixel_y + lift_pixels - corner_y;
+		return Place{ dy / 24.0 + dx / 48.0, dy / 24.0 - dx / 48.0 };
+	}
+
+	/// Where an extra image's pixel takes its cell light: its plane position moved straight toward the viewer onto its
+	/// own cell's diamond (the point of the diamond below the pixel on the screen).
+	inline Place Light_Place(Place plane, int cell_x, int cell_y)
+	{
+		double const back = (std::max)((std::max)(cell_x - plane.X, cell_y - plane.Y), 0.0);
+		return Place{ (std::min)((std::max)(plane.X + back, double(cell_x)), cell_x + 1.0), (std::min)((std::max)(plane.Y + back, double(cell_y)), cell_y + 1.0) };
+	}
 
 	/// A seed from a scenario name and the map's size: the same map always gives the same seed.
 	inline uint32_t Map_Seed(char const * name, int width, int height)

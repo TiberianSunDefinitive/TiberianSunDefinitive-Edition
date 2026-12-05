@@ -281,3 +281,8 @@ int Convert_HMI_To_Direct_Sound_Volume(int volume);
 // frame; a helper thread calls it whenever the main thread has been busy a while, so a long
 // step in a menu or a load does not starve the stream.
 void Audio_Service_Streams(void);
+
+// While Discord's out-of-process overlay has the focus the game keeps its sound running (winstub.cpp Focus_Loss); the
+// streams are then fed although the game window is not active.
+void Audio_Keep_Unfocused(bool keep);
+bool Audio_Kept_Unfocused(void);

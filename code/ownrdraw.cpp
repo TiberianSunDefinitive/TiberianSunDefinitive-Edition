@@ -3271,7 +3271,7 @@ LRESULT CALLBACK ComboBoxCtrlProc(HWND window, UINT message, WPARAM wparam, LPAR
 		}
 
 		case OD_SETCOLOR:
-			if ((unsigned int)wparam <= 50) {
+			if ((unsigned int)wparam < (unsigned int)ARRAY_SIZE(data->ComboBox.itemColors)) {
 				data->ComboBox.itemColors[wparam] = lparam;
 			}
 			break;

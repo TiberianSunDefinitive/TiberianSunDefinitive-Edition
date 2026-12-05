@@ -53,7 +53,7 @@ struct GroundMarkEntry {
 
 class GroundMarkSystem {
 	public:
-		static const int MAX_MARKS = 1024;
+		static const int MAX_MARKS = 4096;
 		static GroundMarkEntry Marks[MAX_MARKS];
 		static int Head;
 
@@ -109,6 +109,7 @@ class ParticleSystemClass : public ObjectClass
 
 		AbstractClass *Source_Object(void) const { return(Source); }
 		AbstractClass *Target_Object(void) const { return(Target); }
+		DynamicVectorClass<ParticleClass *> const & Particles(void) const { return(SystemParticles); }
 
 		virtual void Draw_It(Point2D const & point, Rect const & cliprect) const override;
 		virtual ObjectTypeClass const * Class_Of(void) const override;

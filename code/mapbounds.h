@@ -13,6 +13,9 @@
 // LocalSize. Pure: no engine types. Presentation only.
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <vector>
 
 
 namespace MapBounds
@@ -55,10 +58,8 @@ namespace MapBounds
 	};
 
 
-	// The straight line the visible map ends on: the playable area drawn in from its outer tips by half a cell on
-	// every side, where the valleys of the cell sawtooth lie. Whole playable cells fill the box, so nothing of a
-	// cell outside the map is needed to make the edge straight. Ground, lights, glows and particles are cut off
-	// there.
+	// The line through the centres of the outermost cells of an area given by its outer tips: half a cell inside
+	// the tips on every side, where the valleys of the cell sawtooth lie. Whole cells of the area fill this box.
 	inline Box Edge_Box(Box const & play)
 	{
 		Box box;
@@ -67,6 +68,214 @@ namespace MapBounds
 		box.Width = std::max(play.Width - TILE_W, 0);
 		box.Height = std::max(play.Height - TILE_H, 0);
 		return(box);
+	}
+
+
+	// The whole map (Size in the map file): the outer tips of its outermost cells.
+	inline Box Map_Area(int play_width, int play_height)
+	{
+		Box box;
+		box.X = -(TILE_W / 2) * play_width;
+		box.Y = (TILE_H / 2) * (play_width + 1);
+		box.Width = TILE_W * play_width;
+		box.Height = TILE_H * (2 * play_height + 1) / 2;
+		return(box);
+	}
+
+
+	// The soft edge: the map outside the playable area lies under complete shroud, and the shroud closes over the
+	// playable area's own border on the way there. It starts on Inner and is complete on Outer; the view, lights,
+	// glows and particles stop on Outer.
+	struct SoftEdge
+	{
+		Box Inner;
+		Box Outer;
+		int FeatherX = 0;
+		int FeatherY = 0;
+	};
+
+
+	// How wide the soft edge's feather is, in cells, for the Options shroud border width (0 .. 5): a cell more than
+	// the option, so its default of half a cell keeps the cell and a half the feather had before the option drove it.
+	float const BORDER_FEATHER_MIN = 1.0f;
+	float const BORDER_FEATHER_MAX = 6.0f;
+
+	inline float Border_Feather_Cells(float border_width)
+	{
+		return(std::min(std::max(1.0f + border_width, BORDER_FEATHER_MIN), BORDER_FEATHER_MAX));
+	}
+
+
+	// Where the map's own ground ends at the bottom of a cell column whose bottom-most cell stands `levels` high.
+	// A level lifts ground half a row up the screen, so high ground at the foot of the map leaves the screen
+	// below it empty. The line is the lifted top tips of the map's last half row: half a row above the line whole
+	// cells fill, the room the shroud mask's own softness needs.
+	inline int Bottom_Ground_End(int play_width, int play_height, int levels)
+	{
+		return((TILE_H / 2) * (play_width + 2 * play_height - levels));
+	}
+
+
+	// How many cell columns to each side a column's ground end is taken from (Even_Ground_End).
+	int const GROUND_END_REACH = 4;
+
+	// Evens out a line given per cell column (columns half a cell apart), so the soft edge follows it without
+	// steps. The valley between two columns is as high as the higher of them reaches: the result is never below
+	// the line of a column or of its `reach` neighbours to each side, and a step becomes a slope 2 * reach - 1
+	// columns long.
+	inline void Even_Line(std::vector<int> const & raw, std::vector<int> & evened, int reach)
+	{
+		int const count = int(raw.size());
+		reach = std::max(reach, 1);
+		std::vector<int> lowest(raw.size());
+		for (int i = 0; i < count; i++) {
+			int end = raw[size_t(i)];
+			for (int k = std::max(i - reach, 0); k <= std::min(i + reach, count - 1); k++) {
+				end = std::min(end, raw[size_t(k)]);
+			}
+			lowest[size_t(i)] = end;
+		}
+		evened.resize(raw.size());
+		int const even = reach - 1;
+		for (int i = 0; i < count; i++) {
+			long long sum = 0;
+			long long weights = 0;
+			for (int k = -even; k <= even; k++) {
+				int const weight = even + 1 - std::abs(k);
+				sum += (long long)weight * (long long)lowest[size_t(std::clamp(i + k, 0, count - 1))];
+				weights += weight;
+			}
+			evened[size_t(i)] = int(sum / weights);
+		}
+	}
+
+
+	// Evens out where the ground ends per cell column (Bottom_Ground_End): a step in the ground becomes a slope
+	// seven columns long, never below the ground end of a column or of its neighbours.
+	inline void Even_Ground_End(std::vector<int> const & raw, std::vector<int> & evened)
+	{
+		Even_Line(raw, evened, GROUND_END_REACH);
+	}
+
+
+	// How many rows (half cells) below the first playable row the top line looks for raised ground and art, and
+	// how many cell columns to each side a column's top line is taken from (Even_Line). A row lies 12 pixels
+	// below the one above it, so 32 rows reach art that rises 384 pixels.
+	int const TOP_SCAN_ROWS = 32;
+	int const TOP_LINE_REACH = 2;
+
+	// Where the soft edge's shroud is complete at the top, per cell column x - y (index column + play_width - 1,
+	// columns from 1 - play_width to play_width - 1, before Even_Line). The playable area's first row is
+	// x + y = first_row. Flat, the line runs through the centres of its cells, as the Outer box does (Edge_Box).
+	// Ground standing high and art reaching above its cell (cliff faces) are drawn lifted up the screen, and the
+	// line rises with them per column: it lies on the lifted centre line of every playable cell of the first
+	// TOP_SCAN_ROWS rows, through the cell's own column and half a row lower in its two neighbours (the
+	// diamond's sides), so the lifted cell shows to the same depth a flat first-row cell does and the map's
+	// margin above it stays under the shroud. `rise(x, y, pixels)` gives the pixels a cell's ground and art
+	// reach above its flat ground (CellClass::Render_Rise) and returns false for a cell outside the playable area.
+	template<class CellRise>
+	inline void Top_Art_Line(int play_width, int first_row, CellRise rise, std::vector<int> & raw)
+	{
+		int const half = TILE_H / 2;
+		int const count = std::max(2 * play_width - 1, 0);
+		raw.assign(size_t(count), half * (first_row + 1));
+		for (int r = first_row; r < first_row + TOP_SCAN_ROWS; r++) {
+			for (int c = 1 - play_width; c <= play_width - 1; c++) {
+				if (((r + c) & 1) != 0 || r + c < 0 || r - c < 0) {
+					continue;
+				}
+				int pixels = 0;
+				if (!rise((r + c) / 2, (r - c) / 2, pixels)) {
+					continue;
+				}
+				int const top = half * (r + 1) - std::max(pixels, 0);
+				for (int dc = -1; dc <= 1; dc++) {
+					int const i = c + dc + play_width - 1;
+					if (i >= 0 && i < count) {
+						raw[size_t(i)] = std::min(raw[size_t(i)], top + half * std::abs(dc));
+					}
+				}
+			}
+		}
+	}
+
+
+	int const NO_BOTTOM_REACH = 0x7FFFFFFF;
+	int const NO_TOP_REACH = 0x7FFFFFFF;
+
+	// The soft edge of a playable area inside its map. The shroud is complete on the line through the centres of
+	// the outermost playable cells (Edge_Box), so no ground outside the playable area shows in the valleys of the
+	// cell sawtooth, and it starts `feather_x` / `feather_y` pixels further in. Where the map has no whole cells
+	// that far out the line moves in with them. `bottom_reach` is the furthest down any column's ground goes
+	// (Bottom_Ground_End); the bottom never lies below it. `top_reach` is the highest any column's top line goes
+	// (Top_Art_Line); the top rises to it, never past the map's own whole cells, so raised playable ground and
+	// art on the first rows stay in view (Top_Ramp closes the other columns on their own line). The feather never
+	// takes more than half the box.
+	inline SoftEdge Soft_Edge(Box const & play, Box const & map, int feather_x, int feather_y, int bottom_reach = NO_BOTTOM_REACH, int top_reach = NO_TOP_REACH)
+	{
+		Box const whole = Edge_Box(play);
+		Box const filled = Edge_Box(map);
+		int const outer_left = std::max(whole.X, filled.X);
+		int const outer_right = std::min(whole.X + whole.Width, filled.X + filled.Width);
+		int const outer_top = std::max(std::min(std::max(whole.Y, filled.Y), top_reach), filled.Y);
+		int const outer_bottom = std::min(std::min(whole.Y + whole.Height, filled.Y + filled.Height), bottom_reach);
+		int const fx = std::min(std::max(feather_x, 0), std::max((outer_right - outer_left - 2) / 2, 0));
+		int const fy = std::min(std::max(feather_y, 0), std::max((outer_bottom - outer_top - 2) / 2, 0));
+		SoftEdge edge;
+		edge.Outer = Box{ outer_left, outer_top, std::max(outer_right - outer_left, 0), std::max(outer_bottom - outer_top, 0) };
+		edge.Inner = Box{ outer_left + fx, outer_top + fy, std::max(outer_right - outer_left - 2 * fx, 0), std::max(outer_bottom - outer_top - 2 * fy, 0) };
+		edge.FeatherX = fx;
+		edge.FeatherY = fy;
+		return(edge);
+	}
+
+
+	// How far the soft edge has closed at height y of a column whose ground ends at `ground_end`, before easing:
+	// 0 where the shroud starts, 1 where it is complete. Where the ground ends above the Outer line the shroud is
+	// complete there instead and keeps its whole feather. The shroud mask carries it per texel.
+	inline float Bottom_Ramp(SoftEdge const & edge, float y, float ground_end)
+	{
+		float const outer = std::min(float(edge.Outer.Y + edge.Outer.Height), ground_end);
+		float const inner = std::min(float(edge.Inner.Y + edge.Inner.Height), outer - float(std::max(edge.FeatherY, 1)));
+		return(std::min(std::max((y - inner) / (outer - inner), 0.0f), 1.0f));
+	}
+
+
+	// The mirror of Bottom_Ramp at the top: how far the soft edge has closed at height y of a column whose top
+	// line (Top_Art_Line, evened) is `top_line`. The shroud is complete on the line and above it and starts the
+	// whole feather below it; a column whose line is the Outer box's top keeps the box's own fade.
+	inline float Top_Ramp(SoftEdge const & edge, float y, float top_line)
+	{
+		float const outer = std::max(float(edge.Outer.Y), top_line);
+		float const inner = std::max(float(edge.Inner.Y), outer + float(std::max(edge.FeatherY, 1)));
+		return(std::min(std::max((inner - y) / (inner - outer), 0.0f), 1.0f));
+	}
+
+
+	// How far the shroud of the soft edge has closed at a world pixel: 0 on and inside Inner, 1 on and past
+	// Outer, eased between them, with round corners. `bottom_ramp` is the column's ramp at y: the larger of its
+	// Bottom_Ramp and Top_Ramp (the shroud mask's alpha). fs_shroud.sc computes the same.
+	inline float Soft_Edge_Cover(SoftEdge const & edge, float x, float y, float bottom_ramp = 0.0f)
+	{
+		auto const side = [](float inner, float outer, float at) {
+			float const span = outer - inner;
+			return(span == 0.0f ? (at == inner ? 0.0f : 1.0f) : (at - inner) / span);
+		};
+		Box const & in = edge.Inner;
+		Box const & out = edge.Outer;
+		float const tx = std::max(std::max(side(float(in.X), float(out.X), x), side(float(in.X + in.Width), float(out.X + out.Width), x)), 0.0f);
+		float const ty = std::max(std::max(std::max(side(float(in.Y), float(out.Y), y), side(float(in.Y + in.Height), float(out.Y + out.Height), y)), bottom_ramp), 0.0f);
+		float const t = std::min(std::sqrt(tx * tx + ty * ty), 1.0f);
+		return(t * t * (3.0f - 2.0f * t));
+	}
+
+
+	// The cell a position along one map axis lies in, for cells `cell_size` long. Unlike plain division it is
+	// also right left of and above cell 0, where the view of a map smaller than the screen starts.
+	inline int Cell_Of(int position, int cell_size)
+	{
+		int const cell = position / cell_size;
+		return((position % cell_size != 0 && position < 0) ? cell - 1 : cell);
 	}
 
 
@@ -118,5 +327,30 @@ namespace MapBounds
 		limits.MinY = view_height / 2 + area.Y;
 		limits.MaxY = limits.MinY + area.Height - view_height;
 		return(limits);
+	}
+
+
+	// The view centre limits that keep a view inside `camera` (the soft edge's Outer box). An axis whose Max is
+	// below its Min is one the box does not fill; the view then sits on the box's centre, which is also where
+	// the limits meet as the view grows to the box's size, so zooming across that size moves nothing.
+	inline Limits Camera_Limits(Box const & camera, int view_width, int view_height)
+	{
+		Limits limits;
+		limits.MinX = view_width / 2 + camera.X;
+		limits.MaxX = limits.MinX + camera.Width - view_width;
+		limits.MinY = view_height / 2 + camera.Y;
+		limits.MaxY = limits.MinY + camera.Height - view_height;
+		return(limits);
+	}
+
+
+	// Where the low edge of a view `view` long may lie on one axis of a box that starts at `low` and is `extent`
+	// long: `want` kept inside the box, or the centred position when the view is longer than the box.
+	inline double Clamp_View_Edge(double low, double extent, double view, double want)
+	{
+		if (view >= extent) {
+			return(low - (view - extent) * 0.5);
+		}
+		return(std::min(std::max(want, low), low + extent - view));
 	}
 }

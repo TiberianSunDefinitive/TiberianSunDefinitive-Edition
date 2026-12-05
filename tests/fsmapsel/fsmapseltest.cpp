@@ -51,9 +51,16 @@ int main()
 	Check(!Firestorm_Cabal_Hostile("FSGDI08"), "GDI missions never change speaker");
 	Check(!Firestorm_Cabal_Hostile(nullptr), "no map, no change");
 
+	Check(!Firestorm_Map_Brief_Shown("FSGDI02.MAP"), "FSGDI02 suppresses the map briefing panel");
+	Check(!Firestorm_Map_Brief_Shown("fsnod05"), "fsnod05 suppresses the map briefing panel");
+	Check(Firestorm_Map_Brief_Shown("GDI2A.MAP"), "base game mission keeps its map briefing panel");
+	Check(Firestorm_Map_Brief_Shown(nullptr), "non-Firestorm fallback keeps the briefing panel");
+
 	Check(Briefing_Voice_Allowed("GDI-01.AUD", false), "an original voice over always plays");
-	Check(!Briefing_Voice_Allowed("Speech\\EVA\\FSMAP_GDI02.wav", false), "a loose EVA line follows the announcer option");
-	Check(Briefing_Voice_Allowed("Speech\\EVA\\FSMAP_GDI02.wav", true), "a loose EVA line plays with the option on");
+	Check(!Briefing_Voice_Allowed("Speech\\EVA\\FSMAP_GDI02.wav", true), "Firestorm map EVA line stays disabled");
+	Check(!Briefing_Voice_Allowed("Speech\\CABAL\\FSMAP_NOD02.wav", true), "Firestorm map CABAL line stays disabled");
+	Check(!Briefing_Voice_Allowed("Speech\\EVA\\MISSION_WIN.wav", false), "a loose EVA line follows the announcer option");
+	Check(Briefing_Voice_Allowed("Speech\\EVA\\MISSION_WIN.wav", true), "a loose EVA line plays with the option on");
 	Check(!Briefing_Voice_Allowed("", true), "an empty name never plays");
 	Check(!Briefing_Voice_Allowed(nullptr, true), "no name never plays");
 

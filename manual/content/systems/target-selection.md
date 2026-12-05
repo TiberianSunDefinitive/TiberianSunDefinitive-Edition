@@ -320,7 +320,8 @@ Damage is answered without any scan. The table runs top to bottom and the first 
 
 | Condition | Retaliates |
 | --- | --- |
-| Human-owned and already has a target | No — player orders are not overridden |
+| Human-owned ground unit, not free to answer (below) | No |
+| Human-owned and already has a target, other than a ground unit | No — player orders are not overridden |
 | The warhead is [`Veinhole=yes`](/keys/veinhole/) | Yes, unless the object is human-owned and moving under orders |
 | No source object | No |
 | The current mission sets [`Retaliate=no`](/keys/retaliate/) | No |
@@ -330,14 +331,16 @@ Damage is answered without any scan. The table runs top to bottom and the first 
 | The source is an aircraft and the chosen weapon's projectile is `AA=no` | No |
 | Human-owned `C4=yes` infantry, or any human-owned object carrying the `C4` ability, damaged by a building | No |
 | Human-owned vehicle whose [`DeploysInto`](/keys/deploysinto/) type is [`Artillary=yes`](/keys/artillary/) | No |
-| Human-owned non-building, with [`PlayerReturnFire=no`](/keys/playerreturnfire/) in `[CombatDamage]`, outside Guard, Area Guard and Patrol | No |
+| Human-owned aircraft, with [`PlayerReturnFire=no`](/keys/playerreturnfire/) in `[CombatDamage]`, outside Guard, Area Guard and Patrol | No |
 | Member of a `Suicide=yes` team | No |
 | Computer-owned, already shooting at something that scores higher than the source | No |
 | Otherwise | Yes |
 
 That last row is the only place a threat score is compared at full precision rather than being truncated to a whole number.
 
-An object that does retaliate attacks the source directly, overriding its current mission. It does so at once when the source is in range; out of range, a computer house retaliates from any distance and a human house only when the source is within [`Sight`](/keys/sight/) plus half a cell.
+A human-owned vehicle or soldier is free to answer while it is on Guard, Area Guard, Patrol (attack-move), Sticky or Ambush, on an attack it took up by itself, or on a Move mission whose move has ended; with a target it answers only when that target was not ordered and is out of range. Its stance then decides: hold fire never answers, hold ground answers only a source in weapon range, guard and aggressive answer at any distance. A unit on the map's Sticky mission holds its place like hold ground: it answers only a source in weapon range, drops that source once it leaves range and goes back to Sticky.
+
+An object that does retaliate attacks the source directly, overriding its current mission. It does so at once when the source is in range; out of range, a computer house and a human house's guard or aggressive vehicle or soldier retaliate from any distance, and any other human-owned object only when the source is within [`Sight`](/keys/sight/) plus half a cell.
 
 A damaged building has a second, scan-free path besides this one: left idle with no target, it acquires its attacker directly — for a human house only with [`PlayerReturnFire=yes`](/keys/playerreturnfire/) or against an aircraft.
 
@@ -348,7 +351,7 @@ An object the table allowed to retaliate, but that came out of it holding neithe
 - [`PlayerScatter=yes`](/keys/playerscatter/) in `[CombatDamage]`;
 - the `SCATTER` ability.
 
-Turning on the attacker sets the target in the same step, so this branch is reached only where the permitted retaliation produced no attack at all: a `Veinhole=yes` warhead with no monster behind it to turn on, or a human-owned object whose attacker lies beyond both weapon range and `Sight` plus half a cell.
+Turning on the attacker sets the target in the same step, so this branch is reached only where the permitted retaliation produced no attack at all: a `Veinhole=yes` warhead with no monster behind it to turn on, a human-owned unit on hold ground whose attacker lies beyond weapon range, or another human-owned object whose attacker lies beyond both weapon range and `Sight` plus half a cell.
 
 An object refused retaliation scatters under **all of**:
 

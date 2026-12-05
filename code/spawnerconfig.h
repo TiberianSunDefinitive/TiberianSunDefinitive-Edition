@@ -29,8 +29,10 @@ class SpawnerConfigClass
 		// Counts changes to what the game makes of a launch file, never the file's own vocabulary.
 		static constexpr int SCHEMA_VERSION = 2;
 
-		// One seat per house a match may hold, and the fifty scenario flags the engine keeps.
-		static constexpr int SLOT_COUNT = 8;
+		// One seat per house a match may hold (Sole Survivor seats sixteen), the numbered start
+		// positions a seat may name, and the fifty scenario flags the engine keeps.
+		static constexpr int SLOT_COUNT = 16;
+		static constexpr int START_POSITIONS = 8;
 		static constexpr int GLOBAL_FLAG_COUNT = 50;
 
 		// Resume overrides the rest: a saved game carries its own type, options and houses.
@@ -61,7 +63,7 @@ class SpawnerConfigClass
 			int Personality = -1;		// AIPersonalityIndex, or -1 for the session setting.
 			bool IsSpectator = false;
 			int StartingPosition = -1;
-			std::array<int, SLOT_COUNT> Alliances = {-1, -1, -1, -1, -1, -1, -1, -1};
+			std::array<int, SLOT_COUNT> Alliances = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 			std::string Address = "0.0.0.0";
 			int Port = 0;
 			unsigned TunnelId3 = 0;		// The seat's ID through a version 3 tunnel.

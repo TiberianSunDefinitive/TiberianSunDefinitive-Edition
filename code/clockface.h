@@ -69,11 +69,12 @@ namespace ClockFace
 		std::snprintf(text, 6, "%02d:%02d", minutes / 60, minutes % 60);
 	}
 
-	// Short caption telling the player which face is showing.
-	constexpr char const * Label(int mode, int minutes)
+	// Short caption over the face: MATCH, or on the game clock the weather word (nullptr or "" gives CLOCK). The
+	// weather belongs to the game clock and never sits over the computer's time beside it.
+	constexpr char const * Label(int mode, char const * weather)
 	{
 		if (Clamp(mode) == MODE_TIME_OF_DAY) {
-			return(minutes < 0 ? "CLOCK" : (Is_Daytime(minutes) ? "DAY" : "NIGHT"));
+			return((weather != nullptr && weather[0] != '\0') ? weather : "CLOCK");
 		}
 		return("MATCH");
 	}

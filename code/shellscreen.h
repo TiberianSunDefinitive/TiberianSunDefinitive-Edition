@@ -14,6 +14,7 @@
 #pragma once
 
 #include "shelldraw.h"
+#include "shelltip.h"
 
 #include <windows.h>
 
@@ -76,6 +77,19 @@ enum ShellIconType {
 	SHELL_ICON_SETTINGS,	// A cog: settings.
 };
 
+// A hover tip: text that appears beside the mouse once it has rested on the area for a moment.
+// Descriptions live here rather than as lines of text on the screen.
+struct ShellTipType
+{
+	float X;
+	float Y;
+	float W;
+	float H;
+	std::string Text;
+};
+
+unsigned const SHELL_TIP_DELAY = 400;		// Milliseconds the mouse rests on an area before its tip shows.
+
 struct ShellTileType
 {
 	char const * Code;
@@ -110,6 +124,9 @@ class ShellScreenClass
 		// Bounding box of a backdrop modal dialog in frame pixels; false for full-screen screens.
 		bool Modal_Backdrop_Rect(int & x, int & y, int & w, int & h) const;
 
+		// Test only (-SHELLSHOT=): draws the screen as it stands into a 32-bit BMP of the given size.
+		bool Snapshot(char const * path, int width, int height);
+
 		// For a screen driven from a loop that is not its own.
 		void Begin(void);
 		int Step(void);
@@ -137,6 +154,9 @@ class ShellScreenClass
 		void Use_Backdrop(int darkness) {Backdrop = true; BackdropDarkness = darkness;}
 
 		void Hit(float x, float y, float w, float h, int id, int arg = 0, int flags = SHELL_HIT_PLAIN);
+
+		// Registers a hover tip over an area, during Render; an empty text registers nothing.
+		void Tip(float x, float y, float w, float h, char const * text);
 		bool Is_Hover(int id, int arg) const {return(HoverId == id && HoverArg == arg);}
 		bool Is_Hover_Id(int id) const {return(HoverId == id);}
 
@@ -147,6 +167,8 @@ class ShellScreenClass
 		void Slider(ShellCanvasClass & canvas, float x, float y, float w, float fraction, int id, int arg, bool enabled = true);
 		void Toggle(ShellCanvasClass & canvas, float x, float y, bool on, int id, int arg, bool enabled = true);
 		void Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled = true, unsigned swatch = 0xFFFFFFFF);
+		// The same for tight seat tables: narrower arrows and smaller type, the same clicks and wheel.
+		void Compact_Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled = true, unsigned swatch = 0xFFFFFFFF);
 		void Checkbox(ShellCanvasClass & canvas, float x, float y, float w, char const * label, bool on, int id, int arg, bool enabled = true);
 		std::string Fit(ShellCanvasClass & canvas, char const * text, ShellFontType font, float size, float width, float tracking = 0.0f);
 
@@ -177,6 +199,8 @@ class ShellScreenClass
 		bool Pump(void);
 		bool Repeats(int code) const;
 		ShellHitType const * Find_Hit(float x, float y) const;
+		ShellTipType const * Find_Tip(float x, float y) const;
+		void Draw_Tip(ShellCanvasClass & canvas);
 
 		int ScreenWidth;
 		int ScreenHeight;
@@ -186,6 +210,8 @@ class ShellScreenClass
 		ShellCanvasClass Canvas;
 		std::vector<uint16_t> Frame16;
 		std::vector<ShellHitType> Hits;
+		std::vector<ShellTipType> Tips;
+		ShellTip::HoverState TipHover;	// The tip the mouse rests on, and whether it shows.
 		int HoverId;
 		int HoverArg;
 		bool Dragging;
@@ -215,6 +241,10 @@ class ShellScreenClass
 // Marks the start of a change between screens, and reports how long the next screen took to
 // show its first frame, so a slow change shows up in the debug log with its cause.
 void Shell_Mark_Transition(char const * label);
+
+// Test only: -SHELLSHOT=<folder> opens the skirmish setup, saves pictures of it and quits.
+void Shell_Shot_Request(char const * folder);
+char const * Shell_Shot_Folder(void);
 void Shell_Transition_Shown(char const * screen);
 
 // While a v2 screen is up over a running game, the GPU's weather and shroud overlays must not

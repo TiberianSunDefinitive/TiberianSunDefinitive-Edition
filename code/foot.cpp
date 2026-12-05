@@ -103,10 +103,12 @@
 #include "builtype.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "chasemomentum.h"
 #include "convert.h"
 #include "ddist.h"
 #include "defenceresponse.h"
 #include "gamemode.h"
+#include "harvkind.h"
 #include "goptions.h"
 #include "house.h"
 #include "hud.h"
@@ -116,9 +118,11 @@
 #include "inline.h"
 #include "ion.h"
 #include "ipiggy.h"
+#include "leap.h"
 #include "loco.h"
 #include "mono.h"
 #include "ordermode.h"
+#include "overlay.h"
 #include "rulegate.h"
 #include "tibavoid.h"
 #include "partsys.h"
@@ -132,6 +136,7 @@
 #include "swizzle.h"
 #include "syncrechook.h"
 #include "tacitus.h"
+#include "tiberium.h"
 #include "tactical.h"
 #include "team.h"
 #include "tracker.h"
@@ -408,8 +413,11 @@ bool FootClass::Is_In_Same_Zone(Coord const & coord) const
 
 	Cell cell2 = Destination_Coord().As_Cell();
 
-	return(Map.Is_Same_Cell_Zone(cell2, cell1, zone, ((ObjectClass *)this)->Is_Moving_Onto_Bridge(), Map[cell1].IsUnderBridge, Is_Allowed_To_Leave_Map()));
-	return(0);
+	bool const onto_bridge = ((ObjectClass *)this)->Is_Moving_Onto_Bridge();
+	if (Map.Is_Same_Cell_Zone(cell2, cell1, zone, onto_bridge, Map[cell1].IsUnderBridge, Is_Allowed_To_Leave_Map())) {
+		return(true);
+	}
+	return(Cliff_Leap_Reaches(cell2, cell1, onto_bridge, Map[cell1].IsUnderBridge));
 }
 
 
@@ -418,7 +426,8 @@ bool FootClass::Is_In_Same_Zone(Coord const & coord) const
 /// Each car is sent to the cell as many places back along that route as it stands behind the
 /// locomotive; a car further back than the route is long takes the cell the vehicle that many
 /// places ahead of it stands on now. The original sent every car back along the last step of the
-/// route only, which leaves the rails wherever the route curves near its end.
+/// route only, which leaves the rails wherever the route curves near its end. A tunnel on the
+/// route counts as one step from its mouth to its far end.
 /// </summary>
 /// <param name="moves">The new path's moves after the kept prefix, or NULL when none was found.</param>
 /// <param name="count">How many entries of moves are valid.</param>
@@ -443,13 +452,26 @@ void FootClass::Train_Route_Cars(FacingType const * moves, int count, int path_o
 	if (step != route.back()) {
 		route.push_back(step);
 	}
-	for (int i = 0; i < path_offset && i < ARRAY_SIZE(Path) && Path[i] >= FACING_FIRST && Path[i] < FACING_COUNT; i++) {
-		step = Adjacent_Cell(step, Path[i]);
-		route.push_back(step);
+
+	auto advance = [&](FacingType move) {
+		if (move >= FACING_FIRST && move < FACING_COUNT) {
+			step = Adjacent_Cell(step, move);
+			route.push_back(step);
+			return(true);
+		}
+		TubeType const tube = (TubeType)Map[step].Tube;
+		if (move == FACING_COUNT && tube >= TUBE_FIRST && tube < Tubes.Count()) {
+			step = Tubes[tube]->Exit;
+			route.push_back(step);
+			return(true);
+		}
+		return(false);
+	};
+	for (int i = 0; i < path_offset && i < ARRAY_SIZE(Path); i++) {
+		if (!advance(Path[i])) break;
 	}
-	for (int i = 0; moves != NULL && i < count && moves[i] >= FACING_FIRST && moves[i] < FACING_COUNT; i++) {
-		step = Adjacent_Cell(step, moves[i]);
-		route.push_back(step);
+	for (int i = 0; moves != NULL && i < count; i++) {
+		if (!advance(moves[i])) break;
 	}
 
 	int place = (int)route.size() - 1;
@@ -538,6 +560,32 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 	}
 
 	/*
+	**	A leaper whose destination lies over a cliff drives to the take-off of the next leap; Drive leaps from there
+	**	(Cliff_Leap_From_Here) and paths on after landing. One whose destination the ground reaches only by a long
+	**	way round does the same when a leap saves enough driving; standing on that take-off it paths on the ground,
+	**	so a leap Drive could not start falls back to driving.
+	*/
+	bool leap_leg = false;
+	if (Can_Cliff_Leap()) {
+		Cell const here = Destination_Coord().As_Cell();
+		Cell takeoff;
+		Cell landing;
+		UnitTypeClass const * utype = static_cast<UnitTypeClass const *>(TClass);
+		if (!Map.Is_Same_Cell_Zone(here, cell, TClass->MZone, Is_Moving_Onto_Bridge(), Map[cell].IsUnderBridge, Is_Allowed_To_Leave_Map())) {
+			if (!Map.Cliff_Leap_Next(here, cell, TClass->MZone, utype->CliffLeapLevels, utype->IsCliffLeapUp, Is_Moving_Onto_Bridge(), takeoff, landing, this) || takeoff == here) {
+				return(false);
+			}
+			cell = takeoff;
+			leap_leg = true;
+		} else if (RuleGate::Cliff_Leap_Rules()
+			&& Map.Cliff_Leap_Shortcut(here, cell, TClass->MZone, utype->CliffLeapLevels, utype->IsCliffLeapUp, Is_Moving_Onto_Bridge(), Map[cell].IsUnderBridge, this, takeoff, landing)
+			&& takeoff != here) {
+			cell = takeoff;
+			leap_leg = true;
+		}
+	}
+
+	/*
 	**	When the navigation computer is set to a location that is impassible, then
 	**	find a nearby cell that can be entered and try to head toward that instead.
 	**	EXCEPT when that cell is very close -- then just bail.
@@ -550,7 +598,7 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 
 	MoveType move = Can_Enter_Cell(&Map[cell]);
 
-	if (move == MOVE_TEMP && dist > checkdist && !istrain) {
+	if (move == MOVE_TEMP && dist > checkdist && !istrain && !leap_leg) {
 
 		MZoneType mzone = _simple_mzone[TClass->MZone];
 		bool check = TClass->IsSubterranean && Map[cell].Can_Burrow_Here() ? true : false;
@@ -571,7 +619,7 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 		}
 	}
 
-	if (move == MOVE_NO && !istrain) {
+	if (move == MOVE_NO && !istrain && !leap_leg) {
 
 		if (Map[cell].Cell_Building() != NULL) {
 
@@ -1033,6 +1081,17 @@ bool FootClass::Recently_Unreachable(AbstractClass const * target) const
 	}
 	AbstractClass * object = const_cast<AbstractClass *>(target);
 	return(!In_Range(object, What_Weapon_Should_I_Use(object)));
+}
+
+
+// Answering fire overrides the sticky mission with an attack and keeps sticky as the suspended mission
+// (TechnoClass::Take_Damage); the unit holds its place in both (Definitive rules, like hold ground).
+bool FootClass::On_Sticky_Post(void) const
+{
+	if (House == NULL || !House->Is_Human_Player() || RTTI == RTTI_AIRCRAFT || !RuleGate::Player_Answers_Fire()) {
+		return(false);
+	}
+	return(CurrentMission == MISSION_STICKY || (CurrentMission == MISSION_ATTACK && SuspendedMission == MISSION_STICKY));
 }
 
 
@@ -1622,9 +1681,14 @@ void FootClass::Approach_Target(void)
 		 * A unit on a sticky mission that finds its target out of range will
 		 * just forget about the target rather than give chase.
 		 */
-		if (!inrange && (CurrentMission == MISSION_STICKY || Stance::Drops_Far_Target(Stance, Stance::Is_Ordered_Attack(AttackOrderFrame >= 0, CurrentMission == MISSION_ATTACK)))) {
+		bool const answers_from_post = CurrentMission == MISSION_ATTACK && On_Sticky_Post();
+		if (!inrange && (CurrentMission == MISSION_STICKY || Stance::Drops_Far_Target(Stance, Stance::Is_Ordered_Attack(AttackOrderFrame >= 0, CurrentMission == MISSION_ATTACK), answers_from_post))) {
 			Assign_Target(NULL);
 			Assign_Destination(NULL);
+			// Back to the sticky mission, not to the guard that an attack without a target falls into.
+			if (answers_from_post) {
+				Restore_Mission();
+			}
 			return;
 		}
 
@@ -1668,6 +1732,9 @@ void FootClass::Approach_Target(void)
 		 * one against the target's present position. The check is a cell comparison;
 		 * the search itself runs no more than once per APPROACH_REPLAN_FRAMES, and
 		 * the further away the target is the more it has to move before it counts.
+		 * Definitive rules: a ground vehicle (not infantry, which has no braking to
+		 * save) also replans at once when it nears its spot and the target has left
+		 * its cell, before it slows down for the spot.
 		 */
 		bool chase = false;
 		if (Rule->ApproachReplanChase && NavCom != NULL && NavCom != TarCom && !In_Air() && !inrange && RouteQueue.Count() == 0 && TarCom->RTTI != RTTI_CELL) {
@@ -1682,6 +1749,9 @@ void FootClass::Approach_Target(void)
 					int away = Distance(TarCom) / CELL_LEPTON;
 					int allowed = std::clamp(away / 4, 2, 6);
 					if (moved >= allowed && Frame - ApproachFrame >= APPROACH_REPLAN_FRAMES) {
+						chase = true;
+					} else if (RuleGate::Chase_Momentum() && ChaseMomentum::Replan_Near_Spot(RTTI == RTTI_UNIT && !flyer, moved, Distance(NavCom), TClass->SlowdownDistance,
+						static_cast<FootClass *>(quarry)->Locomotion->Is_Moving_Now() != 0)) {
 						chase = true;
 					}
 				}
@@ -1802,13 +1872,26 @@ void FootClass::Approach_Target(void)
 			bool found = false;
 
 			/*
+			**	Definitive rules: a ground vehicle after a target on the move heads for the target's own cell, so its
+			**	destination never lies short of the target. It stops when the target comes in range (Per_Cell_Process).
+			*/
+			FootClass * const runner = dynamic_cast<FootClass *>(TarCom);
+			bool const lead = RuleGate::Chase_Momentum() && RTTI == RTTI_UNIT && !flyer && !checkbuild && !inrange && runner != NULL
+				&& runner->Locomotion->Is_Moving_Now() != 0;
+			if (lead && Map.In_Local_Radar(tcell)
+				&& Map.Get_Cell_Zone(tcell, mzone, tarbridge) == Map.Get_Cell_Zone(Destination_Coord().As_Cell(), mzone, IsOnBridge)) {
+				trycell = tcell;
+				found = true;
+			}
+
+			/*
 			**	Sweep through the cells between the target and the unit, looking for
 			**	a cell that the unit can enter but which is also within weapon range
 			**	of the target. If after a reasonable search, no appropriate cell could
 			**	be found, then the target will be assigned as the movement destination
 			**	and let "the chips fall where they may."
 			*/
-			for (int range = maxrange; (double)range > CELL_LEPTON / 1.25; range -= CELL_LEPTON) {
+			for (int range = maxrange; !found && (double)range > CELL_LEPTON / 1.25; range -= CELL_LEPTON) {
 				static int _angles[] = {
 					DIR_MIN,
 					DIR_STEP_32, -DIR_STEP_32,
@@ -1864,6 +1947,12 @@ void FootClass::Approach_Target(void)
 			*/
 			if (found) {
 				Assign_Destination(&Map[trycell]);
+
+				// Path from the cell it is driving into now, so the track under way turns onto the new route
+				// instead of ending on a cell centre and starting again from rest.
+				if (lead && Locomotion->Is_Moving_Now() && Path[0] == FACING_NONE) {
+					Basic_Path(trycell);
+				}
 			} else if (TClass->IsHunterSeeker || (RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->IsVehicleThief)) {
 				Assign_Destination(TarCom);
 			} else if (chase) {
@@ -2355,7 +2444,7 @@ bool FootClass::Active_Click_With(ActionType action, ObjectClass * object, bool 
 					/*
 					**	If the destination object is not the same zone, then pick a nearby location.
 					*/
-					if (!in_radar || !moveanywhere && (shrouded || action == ACTION_NOMOVE || forcemove && RTTI == RTTI_INFANTRY || !Map.Is_Same_Cell_Zone(cptr->CellID, cell, mzone, ontobridge, Map[cell].IsUnderBridge, false))) {
+					if (!in_radar || !moveanywhere && (shrouded || action == ACTION_NOMOVE || forcemove && RTTI == RTTI_INFANTRY || (!Map.Is_Same_Cell_Zone(cptr->CellID, cell, mzone, ontobridge, Map[cell].IsUnderBridge, false) && !Cliff_Leap_Reaches(cptr->CellID, cell, ontobridge, Map[cell].IsUnderBridge)))) {
 						Cell nearby = Map.Nearby_Location(cell, TClass->Speed, Map.Get_Cell_Zone(cptr->CellID, mzone, ontobridge), mzone, Map[cell].IsUnderBridge, Point2D(1, 1), false, true, false, true);
 						if (nearby != CELL_NONE) {
 							targ = &Map[nearby];
@@ -4448,6 +4537,113 @@ void FootClass::Link_DropPod(void)
 
 
 /// <summary>
+/// Is this object driving after a target that is on the move and still out of range (chasemomentum.h)?
+/// </summary>
+bool FootClass::Is_Chasing_Mover(void) const
+{
+	if (TarCom == NULL || NavCom == NULL || NavCom == TarCom) {
+		return(false);
+	}
+	FootClass * quarry = dynamic_cast<FootClass *>(TarCom);
+	if (quarry == NULL || !quarry->IsActive || quarry->IsInLimbo) {
+		return(false);
+	}
+	bool const moving = quarry->Locomotion->Is_Moving_Now() != 0;
+	return(ChaseMomentum::Keeps_Speed(moving, moving && In_Range(TarCom, What_Weapon_Should_I_Use(TarCom))));
+}
+
+
+/// <summary>
+/// Can this object leap cliffs? Only a vehicle type with CliffLeap=down, both or yes on the Drive locomotor does.
+/// </summary>
+bool FootClass::Can_Cliff_Leap(void) const
+{
+	if (RTTI != RTTI_UNIT || TClass->MZone == MZONE_NONE) {
+		return(false);
+	}
+	UnitTypeClass const * type = static_cast<UnitTypeClass const *>(TClass);
+	return(type->IsCliffLeap && type->CliffLeapLevels > 0 && type->Locomotor == CLSID_DriveLocomotion && !type->IsTrain);
+}
+
+
+/// <summary>
+/// Can this object get from one cell to the other with cliff leaps? Always false for an object that cannot leap.
+/// A type that only drops (CliffLeap=down) reaches lower ground only, never the top of a cliff from its foot.
+/// </summary>
+bool FootClass::Cliff_Leap_Reaches(Cell const & from, Cell const & to, bool from_bridge, bool to_bridge) const
+{
+	if (!Can_Cliff_Leap()) {
+		return(false);
+	}
+	UnitTypeClass const * type = static_cast<UnitTypeClass const *>(TClass);
+	return(Map.Is_Same_Leap_Zone(from, to, TClass->MZone, type->CliffLeapLevels, type->IsCliffLeapUp, from_bridge, to_bridge));
+}
+
+
+/// <summary>
+/// Starts the next leap when this object stands on its take-off cell with no path left. A friendly unit on the
+/// landing cell is asked to move and the leap waits for it.
+/// </summary>
+/// <param name="destination">Where the object is ultimately going.</param>
+/// <returns>bool; Did a leap start or is one waiting for the landing to clear?</returns>
+bool FootClass::Cliff_Leap_From_Here(Coord const & destination)
+{
+	if (!Can_Cliff_Leap() || destination == COORD_NONE || IsInLimbo || IsOnBridge || !IsDown) {
+		return(false);
+	}
+	Cell const here = Get_Cell();
+	Cell const goal = destination.As_Cell();
+	Cell takeoff;
+	Cell landing;
+	UnitTypeClass const * type = static_cast<UnitTypeClass const *>(TClass);
+	if (Map.Is_Same_Cell_Zone(here, goal, TClass->MZone, false, Map[goal].IsUnderBridge, Is_Allowed_To_Leave_Map())) {
+		if (!RuleGate::Cliff_Leap_Rules()
+			|| !Map.Cliff_Leap_Shortcut(here, goal, TClass->MZone, type->CliffLeapLevels, type->IsCliffLeapUp, false, Map[goal].IsUnderBridge, this, takeoff, landing, true)
+			|| takeoff != here) {
+			return(false);
+		}
+	} else if (!Map.Cliff_Leap_Next(here, goal, TClass->MZone, type->CliffLeapLevels, type->IsCliffLeapUp, false, takeoff, landing, this) || takeoff != here) {
+		return(false);
+	}
+	CellClass * cptr = &Map[landing];
+	if (cptr->Cell_Building() != NULL) {
+		return(false);
+	}
+	TechnoClass * blocker = cptr->Cell_Techno(Point2D(0, 0), false, this);
+	if (blocker != NULL) {
+		if (blocker->Is_Foot() && House->Is_Ally(blocker)) {
+			cptr->Incoming(COORD_NONE, true, true);
+			return(true);
+		}
+		return(false);
+	}
+	Link_Cliff_Leap(cptr->Cell_Coord());
+	return(true);
+}
+
+
+/// <summary>
+/// Lends this object the leap locomotor for one leap to the coordinate. Its own locomotor takes over on landing.
+/// </summary>
+void FootClass::Link_Cliff_Leap(Coord const & to)
+{
+	ILocomotionPtr locomotion = Locomotion;
+	ILocomotionPtr leap(CLSID_LeapLocomotion);
+	leap->Link_To_Object(this);
+	IPiggybackPtr piggy(leap);
+	piggy->Begin_Piggyback(locomotion);
+	Locomotion = leap;
+
+	LeapLocomotionClass * leaper = dynamic_cast<LeapLocomotionClass *>(leap.GetInterfacePtr());
+	if (leaper != NULL) {
+		leaper->Launch(to);
+	}
+	DebugString("[CLIFFLEAP] frame=%d %s #%d leaps %d,%d -> %d,%d\n", (int)Frame, TClass->Name(), Fetch_ID(),
+		(int)Get_Cell().X, (int)Get_Cell().Y, (int)to.As_Cell().X, (int)to.As_Cell().Y);
+}
+
+
+/// <summary>
 /// Handles an idle object that may be sitting on a repair dock.
 /// This routine is called when the object has run out of orders. It drops the object into
 /// its idle mode, but withholds the automatic advance to the next waypoint when the object
@@ -5418,30 +5614,10 @@ Cell FootClass::Search_For_Tiberium_Progressive(int rad)
 
 
 /// <summary>
-/// Total Tiberium value of the 3x3 block centred on a cell: the credit value of the
-/// Tiberium type (Riparius, Vinifera, ...) times its density, summed. This is how rich the
-/// field is right there. Integer only.
-/// </summary>
-static int Harvest_Field_Value(Cell const & cell)
-{
-	int value = 0;
-	for (int dy = -1; dy <= 1; dy++) {
-		for (int dx = -1; dx <= 1; dx++) {
-			Cell c = cell + Cell(dx, dy);
-			if (Map.In_Local_Radar(c)) {
-				value += Map[c].Tiberium_Value();
-			}
-		}
-	}
-	return(value);
-}
-
-
-/// <summary>
-/// Rates a Tiberium cell by trip cost per credit; lower is better. The trip is the drive
-/// there plus a round trip to the refinery plus a fixed allowance for harvesting, all in
-/// tenths of a cell, and it is divided by the value of the field there. So a field of blue
-/// Vinifera is worth a longer drive than one of green Riparius. Integer only.
+/// Rates a Tiberium cell by its kind and then by trip; lower is better (harvkind.h). The trip
+/// is the drive there plus a round trip to the refinery plus a fixed allowance for harvesting,
+/// all in tenths of a cell. So any cell of blue Vinifera within reach beats green Riparius,
+/// and of two green fields the nearer one wins however thin it is. Integer only.
 /// </summary>
 static int Harvest_Value_Score(Cell const & cell, Cell const & from, Cell const & home, int walk_from = -1, int walk_home = -1)
 {
@@ -5465,15 +5641,8 @@ static int Harvest_Value_Score(Cell const & cell, Cell const & from, Cell const 
 	}
 	trip += HARVEST_WORK_COST;
 
-	int value = Harvest_Field_Value(cell);
-	if (value < 1) {
-		value = 1;
-	}
-	long long score = ((long long)trip << 12) / value;
-	if (score > 0x3FFFFFFF) {
-		score = 0x3FFFFFFF;
-	}
-	return((int)score);
+	TiberiumType const kind = Which_Tiberium_Type(Map[cell].Overlay);
+	return(HarvestKind::Score(kind == TIBERIUM_NONE ? 0 : Tiberiums[kind]->CreditValue, trip));
 }
 
 
@@ -5993,7 +6162,7 @@ Cell FootClass::Move_Order(Cell const & where, bool consider_fog)
 
 		if (moveanywhere && action == ACTION_NOMOVE) {
 			cell = Map.Nearby_Location(where, TClass->Speed, -1, mzone, Map[where].IsUnderBridge, Point2D(1, 1), false, true, TClass->IsSubterranean && HeightAGL < 0);
-		} else if (!inradar || shroud || (!moveanywhere && !Map.Is_Same_Cell_Zone(cptr->CellID, cell, mzone, ontobridge, Map[where].IsUnderBridge, false))) {
+		} else if (!inradar || shroud || (!moveanywhere && !Map.Is_Same_Cell_Zone(cptr->CellID, cell, mzone, ontobridge, Map[where].IsUnderBridge, false) && !Cliff_Leap_Reaches(cptr->CellID, cell, ontobridge, Map[where].IsUnderBridge))) {
 			cell = Map.Nearby_Location(where, TClass->Speed, Map.Get_Cell_Zone(cptr->CellID, mzone, ontobridge), mzone, Map[where].IsUnderBridge, Point2D(1, 1), false, true, false, true);
 		}
 

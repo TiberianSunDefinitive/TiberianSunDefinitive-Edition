@@ -16,7 +16,7 @@
 #include <cstdint>
 #include <vector>
 
-int const LAST_GAME_MAX_PLAYERS = 8;
+int const LAST_GAME_MAX_PLAYERS = 16;
 
 struct LastGamePlayerType
 {

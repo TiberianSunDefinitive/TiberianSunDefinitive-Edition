@@ -57,7 +57,9 @@
 #include "init.h"
 #include "inline.h"
 #include "misc.h"
+#include "moveprev.h"
 #include "observerzoom.h"
+#include "zoomview.h"
 #include "overtype.h"
 #include "rules.h"
 #include "savestream.h"
@@ -92,6 +94,9 @@ static double _ScrollFraction = 0.0;
 
 // Sub-pixel parts of a scaled step, which truncation would otherwise drop at every poll.
 static double _EdgeScrollRemainder = 0.0;
+// Where the right button went down, composite pixels. The scroll drag is measured from it on the screen: the
+// press point in view pixels (RightPressPoint) moves under the hand whenever the camera zoom changes.
+static Point2D _RightPressScreen(0, 0);
 static double _CoastRemainderX = 0.0;
 static double _CoastRemainderY = 0.0;
 
@@ -232,11 +237,11 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 	coord = (TacticalMap != NULL) ? TacticalMap->Pixel_To_Coord(point + TacticalRect.TopLeft) : COORD_NONE;
 
 	/*
-	 * The apron (backdrop terrain just outside the play area, shroudfx.cpp) is drawn but is not
-	 * part of the map: its ground cannot be selected, targeted or ordered to. An object on the map
-	 * whose art reaches over it can still be picked there.
+	 * The map outside the playable area is drawn under the soft edge's shroud but is not part of the
+	 * play: its ground cannot be selected, targeted or ordered to. An object on the map whose art
+	 * reaches over it can still be picked there.
 	 */
-	bool apron = cell != CELL_NONE && !Map.In_Local_Radar(cell, true) && ShroudFX_Is_Apron(cell);
+	bool apron = cell != CELL_NONE && !Map.In_Local_Radar(cell, true) && (ShroudFX_Is_Apron(cell) || !Map.In_Local_Radar(cell, false));
 
 	if (apron) {
 		object = (TacticalMap != NULL && Map.In_Radar(coord)) ? TacticalMap->Get_Selectable_Object(point) : NULL;
@@ -613,15 +618,30 @@ void ScrollClass::Scroll_AI(void)
 		if (IsMouseDown == true) {
 			// The press was taken in view pixels, so the drag is too, or zoom would make it jump.
 			Point2D const drag_point = Observer_Zoom_Screen_To_View_Any(mouse) - tacti;
-			if (Keyboard->Down(KN_LMOUSE)) {
-				Map.Mouse_Left_Held(drag_point);
+			// Once a move preview shows (moveprev.h), the pointer moves the preview: no band box, no scroll.
+			if (!MovePreview::Showing()) {
+				if (Keyboard->Down(KN_LMOUSE)) {
+					Map.Mouse_Left_Held(drag_point);
 
-				// A wall drag scrolls the map at the screen edge, as the pointer does with no button down (buildplan.h).
-				if (BuildPlan::Is_Dragging() && IsEdgeScrollAllowed && !Options.DisableEdgeScrolling && !Debug_Map) {
-					Scroll_Edge(point);
+					// A wall drag scrolls the map at the screen edge, as the pointer does with no button down (buildplan.h).
+					if (BuildPlan::Is_Dragging() && IsEdgeScrollAllowed && !Options.DisableEdgeScrolling && !Debug_Map) {
+						Scroll_Edge(point);
+					}
+				} else if (Keyboard->Down(KN_RMOUSE)) {
+					Map.Scroll_Coast(drag_point);
 				}
-			} else if (Keyboard->Down(KN_RMOUSE)) {
-				Map.Scroll_Coast(drag_point);
+			}
+			if (MovePreview::Pending()) {
+				Cell cell;
+				Coord coord;
+				ObjectClass * object = NULL;
+				bool fog = false;
+				bool shadow = false;
+				if (!Resolve_Point(view_point, cell, coord, object, fog, shadow)) {
+					cell = CELL_NONE;
+					object = NULL;
+				}
+				MovePreview::Held(cell, object, IsRubberBand || IsDragOperation);
 			}
 			return;
 		} else {
@@ -727,7 +747,10 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 					Map.Mouse_Left_Press(point);
 					SetCapture(MainWindow);
 					IsMouseDown = true;
+					MovePreview::Press(point, cell, object, true);
 				}
+			} else if (MovePreview::Other_Button()) {
+				Abort_Drag_Select();	// The other button drops a held group move: neither release gives an order.
 			}
 			break;
 
@@ -741,6 +764,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 				if (Map.PendingObjectPtr != NULL && !Tactical_Screen_Rect().Is_Point_Within(Point2D(pts.x, pts.y))) {
 					IsMouseDown = false;
 					ReleaseCapture();
+					MovePreview::Release();
 					break;
 				}
 
@@ -748,6 +772,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 				Map.Mouse_Left_Release(coord, cell, object, What_Action(cell, object, false));
 				IsMouseDown = false;
 				ReleaseCapture();
+				MovePreview::Release();
 			}
 			break;
 
@@ -759,9 +784,13 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 
 				if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
 					Map.Mouse_Right_Press(point);
+					_RightPressScreen = Point2D(pts.x, pts.y);
 					SetCapture(MainWindow);
 					IsMouseDown = true;
+					MovePreview::Press(point, cell, object, false);
 				}
+			} else if (MovePreview::Other_Button()) {
+				Abort_Drag_Select();	// The other button drops a held group move: neither release gives an order.
 			}
 			break;
 
@@ -786,6 +815,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 						Map.Mouse_Right_Order(coord, cell, object, What_Action(cell, object, false));
 					}
 				}
+				MovePreview::Release();
 			}
 			break;
 
@@ -817,9 +847,13 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 		return;
 	}
 
+	// The pull is the hand's travel on the screen at the zoom shown now, whatever the zoom did since the press.
+	Point2D const mouse = (MouseCursor != NULL) ? MouseCursor->Get_Mouse_Point() : _RightPressScreen;
+	Point2D const pull(ZoomView::Drag_Pull(_RightPressScreen.X, mouse.X, Camera_Zoom()), ZoomView::Drag_Pull(_RightPressScreen.Y, mouse.Y, Camera_Zoom()));
+
 	if (!IsDragOperation) {
-		if (abs(point.X - RightPressPoint.X) > GetSystemMetrics(SM_CXDRAG) * 2
-		||	abs(point.Y - RightPressPoint.Y) > GetSystemMetrics(SM_CYDRAG) * 2) {
+		if (abs(pull.X) > GetSystemMetrics(SM_CXDRAG) * 2
+		||	abs(pull.Y) > GetSystemMetrics(SM_CYDRAG) * 2) {
 			IsDragOperation = true;
 		}
 	}
@@ -839,8 +873,8 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 
 		if (IsCoastScrollAllowed) {
 
-			int posx = point.X - RightPressPoint.X;
-			int posy = point.Y - RightPressPoint.Y;
+			int posx = pull.X;
+			int posy = pull.Y;
 
 			static FacingType _facing[FACING_COUNT+1] = {
 				FACING_NONE,
@@ -854,7 +888,7 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 				FACING_COUNT
 			};
 
-			FacingType face = Facing_Between_Points(RightPressPoint, point);
+			FacingType face = Facing_Between_Points(Point2D(0, 0), pull);
 			if (face != _facing[0]) {
 				_facing[0] = face;
 			}
@@ -883,10 +917,9 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 					distx = abs(int((double)posx * (12.0 / (double)(Options.ScrollRate + 1))));
 					disty = abs(int((double)posy * (12.0 / (double)(Options.ScrollRate + 1))));
 					if (distx + disty > 0) {
-						Point2D const press = Observer_Zoom_View_To_Screen(RightPressPoint + TacticalRect.Top_Left());
 						POINT pt;
-						pt.x = press.X;
-						pt.y = press.Y;
+						pt.x = _RightPressScreen.X;
+						pt.y = _RightPressScreen.Y;
 						Game_Point_To_Screen(pt);
 						SetCursorPos(pt.x, pt.y);
 					}
@@ -898,10 +931,9 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 					distx = abs(int((double)posx * (12.0 / (double)(Options.ScrollRate + 1))));
 					disty = abs(int((double)posy * (12.0 / (double)(Options.ScrollRate + 1))));
 					if (distx + disty > 0) {
-						Point2D const press = Observer_Zoom_View_To_Screen(RightPressPoint + TacticalRect.Top_Left());
 						POINT pt;
-						pt.x = press.X;
-						pt.y = press.Y;
+						pt.x = _RightPressScreen.X;
+						pt.y = _RightPressScreen.Y;
 						Game_Point_To_Screen(pt);
 						SetCursorPos(pt.x, pt.y);
 					}
@@ -980,6 +1012,7 @@ void ScrollClass::Mouse_Right_Press(Point2D const & point)
 	if (!IgnoreInput) {
 		BASECLASS::Mouse_Right_Press(point);
 		RightPressPoint = point;
+		_RightPressScreen = Observer_Zoom_View_To_Screen(point + TacticalRect.Top_Left());
 		IsDragOperation = false;
 		Show_Mouse();
 	}
@@ -995,6 +1028,7 @@ void ScrollClass::Mouse_Right_Press(Point2D const & point)
 void ScrollClass::Abort_Drag_Select(void)
 {
 	BASECLASS::Abort_Drag_Select();
+	MovePreview::Release();
 	IsMouseDown = false;
 	HWND hwnd = GetCapture();
 	if (hwnd == MainWindow) {

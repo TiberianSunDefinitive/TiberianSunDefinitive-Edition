@@ -100,6 +100,7 @@
 #include "isotype.h"
 #include "jumpjet.h"
 #include "language/language.h"
+#include "leap.h"
 #include "levitate.h"
 #include "light.h"
 #include "lightcon.h"
@@ -349,6 +350,7 @@ static bool RegisterClasses(void)
 	REGISTER_CLASS(TeleportLocomotionClass, CLSID_TeleportLocomotion);
 	REGISTER_CLASS(MechLocomotionClass, CLSID_MechLocomotion);
 	REGISTER_CLASS(LevitateLocomotionClass, CLSID_LevitateLocomotion);
+	REGISTER_CLASS(LeapLocomotionClass, CLSID_LeapLocomotion);
 	REGISTER_CLASS(BulletClass, CLSID_BulletClass);
 	REGISTER_CLASS(FactoryClass, CLSID_FactoryClass);
 	REGISTER_CLASS(WarheadTypeClass, CLSID_WarheadTypeClass);

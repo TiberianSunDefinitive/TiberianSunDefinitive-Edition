@@ -38,10 +38,12 @@ The join secret is `TSJ1`, the kind of lobby, a random 128-bit room token, the b
 
 ## Settings
 
-Two switches on the Online page of the options, and in the lobby settings:
+Two switches in the DISCORD group of the Interface page of the options (also over a running match), and the same two in the CnCNet and local network lobbies' settings:
 
-- Show detailed status in Discord. Off sends nothing: no status, no party, no ticket.
+- Discord status (Show detailed status in Discord in the lobbies). Off sends nothing: no status, no party, no ticket.
 - Discord invites, on by default and below the first. Off keeps the status but sends no party or ticket, and the game neither listens for join events nor registers its launch command.
+
+Both belong to the whole game and are saved under `[Discord]` (`Status`, `Invites`, `AppId`) in `SUN.INI`, and also under `[CnCNet]` (`DiscordStatus`, `DiscordInvites`, `DiscordAppId`) for the CnCNet client and earlier builds. A switch is on unless either section turns it off. A background test run takes no part in Discord whatever either section says.
 
 With Discord invites on, the game registers a launch command for its Discord application under `HKEY_CURRENT_USER\Software\Classes\discord-<application id>`, so that Discord can start the game from a Join click.
 

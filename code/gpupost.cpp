@@ -8,6 +8,7 @@
  ******************************************************************************/
 
 #include "gpupost.h"
+#include "tibglow.h"
 #include "frameprof.h"
 
 #include "gpucfx.h"
@@ -58,15 +59,20 @@
 #include "dxbc/fs_weather.sc.bin.h"
 #include "dxil/fs_weather.sc.bin.h"
 #include "spirv/fs_weather.sc.bin.h"
+#if __has_include(<dxbc/fs_weather_bank.sc.bin.h>)
+#include "dxbc/fs_weather_bank.sc.bin.h"
+#include "dxil/fs_weather_bank.sc.bin.h"
+#include "spirv/fs_weather_bank.sc.bin.h"
+#define OPENTS_GPU_WEATHER_BANK_SHADER 1
+#else
+#define OPENTS_GPU_WEATHER_BANK_SHADER 0
+#endif
 #include "dxbc/fs_overlaykey.sc.bin.h"
 #include "dxil/fs_overlaykey.sc.bin.h"
 #include "spirv/fs_overlaykey.sc.bin.h"
 #include "dxbc/fs_uirestore.sc.bin.h"
 #include "dxil/fs_uirestore.sc.bin.h"
 #include "spirv/fs_uirestore.sc.bin.h"
-#include "dxbc/fs_mapmask.sc.bin.h"
-#include "dxil/fs_mapmask.sc.bin.h"
-#include "spirv/fs_mapmask.sc.bin.h"
 #include "dxbc/vs_worldfx.sc.bin.h"
 #include "dxil/vs_worldfx.sc.bin.h"
 #include "spirv/vs_worldfx.sc.bin.h"
@@ -79,6 +85,20 @@
 #include "dxbc/fs_worldfx_scene.sc.bin.h"
 #include "dxil/fs_worldfx_scene.sc.bin.h"
 #include "spirv/fs_worldfx_scene.sc.bin.h"
+#if __has_include(<dxbc/fs_worldfx_mutant.sc.bin.h>) && __has_include(<dxbc/fs_worldfx_mutant_field.sc.bin.h>)
+#include "dxbc/fs_worldfx_mutant.sc.bin.h"
+#include "dxil/fs_worldfx_mutant.sc.bin.h"
+#include "spirv/fs_worldfx_mutant.sc.bin.h"
+#include "dxbc/fs_worldfx_mutant_field.sc.bin.h"
+#include "dxil/fs_worldfx_mutant_field.sc.bin.h"
+#include "spirv/fs_worldfx_mutant_field.sc.bin.h"
+#define OPENTS_GPU_WORLDFX_MUTANT_SHADER 1
+#else
+#define OPENTS_GPU_WORLDFX_MUTANT_SHADER 0
+#endif
+#else
+#define OPENTS_GPU_WEATHER_BANK_SHADER 0
+#define OPENTS_GPU_WORLDFX_MUTANT_SHADER 0
 #endif
 
 namespace {
@@ -97,6 +117,9 @@ static bgfx::ProgramHandle _HazeResolveProg = BGFX_INVALID_HANDLE;
 static bgfx::UniformHandle _HazeSampler = BGFX_INVALID_HANDLE;
 static bgfx::UniformHandle _HazeParams0 = BGFX_INVALID_HANDLE;
 static bgfx::UniformHandle _HazeParams1 = BGFX_INVALID_HANDLE;
+static bgfx::UniformHandle _HazeParams2 = BGFX_INVALID_HANDLE;
+static bgfx::UniformHandle _HazeParams3 = BGFX_INVALID_HANDLE;
+static bgfx::UniformHandle _HazeParams4 = BGFX_INVALID_HANDLE;
 static bgfx::FrameBufferHandle _HazeTarget = BGFX_INVALID_HANDLE;
 
 static int _HazeTexW = 0;
@@ -122,6 +145,7 @@ static std::vector<GpuHazeSource> _HazeSources;
  * held with the other overlays while the in-game menus are up.
  */
 static bgfx::ProgramHandle _WeatherProg = BGFX_INVALID_HANDLE;
+static bgfx::ProgramHandle _WeatherBankProg = BGFX_INVALID_HANDLE;
 static bgfx::ProgramHandle _PresentSharpProg = BGFX_INVALID_HANDLE;	// Sharp bilinear present (bgfxbackend.cpp draws with it).
 static bgfx::ProgramHandle _ShroudProg = BGFX_INVALID_HANDLE;	// Soft shroud overlay (bgfxbackend.cpp draws with it).
 static bool _WeatherReady = false;
@@ -157,8 +181,6 @@ static std::vector<GpuGlow> _GroundGlows;
 static bgfx::ProgramHandle _RestoreProg = BGFX_INVALID_HANDLE;
 static bgfx::UniformHandle _RestoreFrameSampler = BGFX_INVALID_HANDLE;
 static bgfx::UniformHandle _RestoreMaskSampler = BGFX_INVALID_HANDLE;
-static bgfx::ProgramHandle _MapMaskProg = BGFX_INVALID_HANDLE;
-static bgfx::UniformHandle _MapMaskSampler = BGFX_INVALID_HANDLE;
 
 /*
  * GPU world view effects (GpuPost_Fx_*): one ordered quad list per destination, with a state
@@ -210,6 +232,12 @@ static int _FxCopyIdle = 0;
  * tables are uploaded once as an R16 texture.
  */
 static bgfx::ProgramHandle _FxSceneProg = BGFX_INVALID_HANDLE;
+static bgfx::ProgramHandle _FxSceneMutantProg = BGFX_INVALID_HANDLE;
+static bgfx::ProgramHandle _FxSceneMutantFieldProg = BGFX_INVALID_HANDLE;
+static bgfx::FrameBufferHandle _FxMutantFb = BGFX_INVALID_HANDLE;
+static bgfx::TextureHandle _FxMutantTex = BGFX_INVALID_HANDLE;
+static int _FxMutantW = 0;
+static int _FxMutantH = 0;
 static bgfx::UniformHandle _FxDepthSampler = BGFX_INVALID_HANDLE;
 static bgfx::UniformHandle _FxTableSampler = BGFX_INVALID_HANDLE;
 static bgfx::UniformHandle _FxViewParams = BGFX_INVALID_HANDLE;
@@ -230,6 +258,9 @@ static std::vector<FxCloakGroup> _FxCloakGroups;
 static bgfx::UniformHandle _FxAtmosParams = BGFX_INVALID_HANDLE;	// GpuAtmosphere: u_fxAtmos, fourteen vec4.
 static GpuAtmosphere _FxAtmos;
 static bool _FxAtmosOn = false;
+static bgfx::UniformHandle _FxMutantParams = BGFX_INVALID_HANDLE;	// The Mutated light (mutatedlook.h): u_fxMutant, twelve vec4.
+static float _FxMutant[GPU_MUTANT_VEC4 * 4] = {};
+static bool _FxMutantOn = false;
 static bool _FxMapClipOn = false;
 static int _FxMapClip[4] = { 0, 0, 0, 0 };
 static std::vector<PostVertex> _FxSceneVerts;
@@ -456,6 +487,24 @@ bool GpuPost_Init(void)
 		if (bgfx::isValid(vweather)) bgfx::destroy(vweather);
 		if (bgfx::isValid(fweather)) bgfx::destroy(fweather);
 	}
+#if OPENTS_GPU_WEATHER_BANK_SHADER
+	{
+		bgfx::ShaderHandle vbank = Load_Embedded_Shader(
+			vs_glow_dxbc, sizeof(vs_glow_dxbc),
+			vs_glow_dxil, sizeof(vs_glow_dxil),
+			vs_glow_spv, sizeof(vs_glow_spv));
+		bgfx::ShaderHandle fbank = Load_Embedded_Shader(
+			fs_weather_bank_dxbc, sizeof(fs_weather_bank_dxbc),
+			fs_weather_bank_dxil, sizeof(fs_weather_bank_dxil),
+			fs_weather_bank_spv, sizeof(fs_weather_bank_spv));
+		if (bgfx::isValid(vbank) && bgfx::isValid(fbank)) {
+			_WeatherBankProg = bgfx::createProgram(vbank, fbank, true);
+		} else {
+			if (bgfx::isValid(vbank)) bgfx::destroy(vbank);
+			if (bgfx::isValid(fbank)) bgfx::destroy(fbank);
+		}
+	}
+#endif
 
 	bgfx::ShaderHandle vshroud = Load_Embedded_Shader(
 		vs_shroud_dxbc, sizeof(vs_shroud_dxbc),
@@ -537,24 +586,6 @@ bool GpuPost_Init(void)
 		_RestoreMaskSampler = bgfx::createUniform("s_uiMask", bgfx::UniformType::Sampler);
 	}
 
-	bgfx::ShaderHandle vmask = Load_Embedded_Shader(
-		vs_glow_dxbc, sizeof(vs_glow_dxbc),
-		vs_glow_dxil, sizeof(vs_glow_dxil),
-		vs_glow_spv, sizeof(vs_glow_spv));
-	bgfx::ShaderHandle fmask = Load_Embedded_Shader(
-		fs_mapmask_dxbc, sizeof(fs_mapmask_dxbc),
-		fs_mapmask_dxil, sizeof(fs_mapmask_dxil),
-		fs_mapmask_spv, sizeof(fs_mapmask_spv));
-	if (bgfx::isValid(vmask) && bgfx::isValid(fmask)) {
-		_MapMaskProg = bgfx::createProgram(vmask, fmask, true);
-	} else {
-		if (bgfx::isValid(vmask)) bgfx::destroy(vmask);
-		if (bgfx::isValid(fmask)) bgfx::destroy(fmask);
-	}
-	if (bgfx::isValid(_MapMaskProg)) {
-		_MapMaskSampler = bgfx::createUniform("s_maskWorld", bgfx::UniformType::Sampler);
-	}
-
 	bgfx::ShaderHandle vfx = Load_Embedded_Shader(
 		vs_worldfx_dxbc, sizeof(vs_worldfx_dxbc),
 		vs_worldfx_dxil, sizeof(vs_worldfx_dxil),
@@ -608,7 +639,37 @@ bool GpuPost_Init(void)
 		if (bgfx::isValid(vfxscene)) bgfx::destroy(vfxscene);
 		if (bgfx::isValid(ffxscene)) bgfx::destroy(ffxscene);
 	}
-	if (bgfx::isValid(_FxSceneProg)) {
+#if OPENTS_GPU_WORLDFX_MUTANT_SHADER
+	bgfx::ShaderHandle vfxmutant = Load_Embedded_Shader(
+		vs_glow_dxbc, sizeof(vs_glow_dxbc),
+		vs_glow_dxil, sizeof(vs_glow_dxil),
+		vs_glow_spv, sizeof(vs_glow_spv));
+	bgfx::ShaderHandle ffxmutant = Load_Embedded_Shader(
+		fs_worldfx_mutant_dxbc, sizeof(fs_worldfx_mutant_dxbc),
+		fs_worldfx_mutant_dxil, sizeof(fs_worldfx_mutant_dxil),
+		fs_worldfx_mutant_spv, sizeof(fs_worldfx_mutant_spv));
+	if (bgfx::isValid(vfxmutant) && bgfx::isValid(ffxmutant)) {
+		_FxSceneMutantProg = bgfx::createProgram(vfxmutant, ffxmutant, true);
+	} else {
+		if (bgfx::isValid(vfxmutant)) bgfx::destroy(vfxmutant);
+		if (bgfx::isValid(ffxmutant)) bgfx::destroy(ffxmutant);
+	}
+	bgfx::ShaderHandle vfxmfield = Load_Embedded_Shader(
+		vs_glow_dxbc, sizeof(vs_glow_dxbc),
+		vs_glow_dxil, sizeof(vs_glow_dxil),
+		vs_glow_spv, sizeof(vs_glow_spv));
+	bgfx::ShaderHandle ffxmfield = Load_Embedded_Shader(
+		fs_worldfx_mutant_field_dxbc, sizeof(fs_worldfx_mutant_field_dxbc),
+		fs_worldfx_mutant_field_dxil, sizeof(fs_worldfx_mutant_field_dxil),
+		fs_worldfx_mutant_field_spv, sizeof(fs_worldfx_mutant_field_spv));
+	if (bgfx::isValid(vfxmfield) && bgfx::isValid(ffxmfield)) {
+		_FxSceneMutantFieldProg = bgfx::createProgram(vfxmfield, ffxmfield, true);
+	} else {
+		if (bgfx::isValid(vfxmfield)) bgfx::destroy(vfxmfield);
+		if (bgfx::isValid(ffxmfield)) bgfx::destroy(ffxmfield);
+	}
+#endif
+	if (bgfx::isValid(_FxSceneProg) || bgfx::isValid(_FxSceneMutantProg)) {
 		if (!bgfx::isValid(_FxSceneSampler)) {
 			_FxSceneSampler = bgfx::createUniform("s_fxScene", bgfx::UniformType::Sampler);
 		}
@@ -621,6 +682,7 @@ bool GpuPost_Init(void)
 		_FxCloakParams = bgfx::createUniform("u_fxCloak", bgfx::UniformType::Vec4, 3);
 		_FxGroupParams = bgfx::createUniform("u_fxGroup", bgfx::UniformType::Vec4, GPU_FX_GROUP_VEC4);
 		_FxAtmosParams = bgfx::createUniform("u_fxAtmos", bgfx::UniformType::Vec4, 14);
+		_FxMutantParams = bgfx::createUniform("u_fxMutant", bgfx::UniformType::Vec4, GPU_MUTANT_VEC4);
 	}
 #endif
 	_WeatherReady = bgfx::isValid(_WeatherProg);
@@ -628,6 +690,9 @@ bool GpuPost_Init(void)
 	_HazeSampler = bgfx::createUniform("s_haze", bgfx::UniformType::Sampler);
 	_HazeParams0 = bgfx::createUniform("u_hazeParams0", bgfx::UniformType::Vec4);
 	_HazeParams1 = bgfx::createUniform("u_hazeParams1", bgfx::UniformType::Vec4);
+	_HazeParams2 = bgfx::createUniform("u_hazeParams2", bgfx::UniformType::Vec4);
+	_HazeParams3 = bgfx::createUniform("u_hazeParams3", bgfx::UniformType::Vec4);
+	_HazeParams4 = bgfx::createUniform("u_hazeParams4", bgfx::UniformType::Vec4);
 
 	_ProgramsReady =
 		bgfx::isValid(_GlowProg) &&
@@ -694,6 +759,10 @@ void GpuPost_Shutdown(void)
 		bgfx::destroy(_WeatherProg);
 		_WeatherProg = BGFX_INVALID_HANDLE;
 	}
+	if (bgfx::isValid(_WeatherBankProg)) {
+		bgfx::destroy(_WeatherBankProg);
+		_WeatherBankProg = BGFX_INVALID_HANDLE;
+	}
 	if (bgfx::isValid(_WxDepthSampler)) {
 		bgfx::destroy(_WxDepthSampler);
 		_WxDepthSampler = BGFX_INVALID_HANDLE;
@@ -732,14 +801,6 @@ void GpuPost_Shutdown(void)
 		bgfx::destroy(_RestoreMaskSampler);
 		_RestoreMaskSampler = BGFX_INVALID_HANDLE;
 	}
-	if (bgfx::isValid(_MapMaskProg)) {
-		bgfx::destroy(_MapMaskProg);
-		_MapMaskProg = BGFX_INVALID_HANDLE;
-	}
-	if (bgfx::isValid(_MapMaskSampler)) {
-		bgfx::destroy(_MapMaskSampler);
-		_MapMaskSampler = BGFX_INVALID_HANDLE;
-	}
 	if (bgfx::isValid(_FxProg)) {
 		bgfx::destroy(_FxProg);
 		_FxProg = BGFX_INVALID_HANDLE;
@@ -752,6 +813,21 @@ void GpuPost_Shutdown(void)
 		bgfx::destroy(_FxSceneProg);
 		_FxSceneProg = BGFX_INVALID_HANDLE;
 	}
+	if (bgfx::isValid(_FxSceneMutantProg)) {
+		bgfx::destroy(_FxSceneMutantProg);
+		_FxSceneMutantProg = BGFX_INVALID_HANDLE;
+	}
+	if (bgfx::isValid(_FxSceneMutantFieldProg)) {
+		bgfx::destroy(_FxSceneMutantFieldProg);
+		_FxSceneMutantFieldProg = BGFX_INVALID_HANDLE;
+	}
+	if (bgfx::isValid(_FxMutantFb)) {
+		bgfx::destroy(_FxMutantFb);
+		_FxMutantFb = BGFX_INVALID_HANDLE;
+	}
+	_FxMutantTex = BGFX_INVALID_HANDLE;
+	_FxMutantW = 0;
+	_FxMutantH = 0;
 	bgfx::TextureHandle * scene_textures[2] = { &_FxPostCopy, &_FxWaveTable };
 	for (bgfx::TextureHandle * t : scene_textures) {
 		if (bgfx::isValid(*t)) {
@@ -767,7 +843,7 @@ void GpuPost_Shutdown(void)
 	std::vector<uint8_t>().swap(_FxSceneCodes);
 	_FxLightDepthIdx = bgfx::kInvalidHandle;
 	std::vector<FxCloakGroup>().swap(_FxCloakGroups);
-	bgfx::UniformHandle * scene_uniforms[11] = { &_FxDepthSampler, &_FxTableSampler, &_FxViewParams, &_FxCopyParams, &_FxTableParams, &_FxLightDepthSampler, &_FxLightParams, &_FxAtlasSampler, &_FxCloakParams, &_FxGroupParams, &_FxAtmosParams };
+	bgfx::UniformHandle * scene_uniforms[12] = { &_FxDepthSampler, &_FxTableSampler, &_FxViewParams, &_FxCopyParams, &_FxTableParams, &_FxLightDepthSampler, &_FxLightParams, &_FxAtlasSampler, &_FxCloakParams, &_FxGroupParams, &_FxAtmosParams, &_FxMutantParams };
 	for (bgfx::UniformHandle * u : scene_uniforms) {
 		if (bgfx::isValid(*u)) {
 			bgfx::destroy(*u);
@@ -820,6 +896,18 @@ void GpuPost_Shutdown(void)
 	if (bgfx::isValid(_HazeParams1)) {
 		bgfx::destroy(_HazeParams1);
 		_HazeParams1 = BGFX_INVALID_HANDLE;
+	}
+	if (bgfx::isValid(_HazeParams2)) {
+		bgfx::destroy(_HazeParams2);
+		_HazeParams2 = BGFX_INVALID_HANDLE;
+	}
+	if (bgfx::isValid(_HazeParams3)) {
+		bgfx::destroy(_HazeParams3);
+		_HazeParams3 = BGFX_INVALID_HANDLE;
+	}
+	if (bgfx::isValid(_HazeParams4)) {
+		bgfx::destroy(_HazeParams4);
+		_HazeParams4 = BGFX_INVALID_HANDLE;
 	}
 
 	_Glows.clear();
@@ -964,13 +1052,20 @@ void GpuPost_Submit(
 		s_verts.reserve(_HazeSources.size() * 4);
 		int const gw = _HazeParams.GridW;
 		int const gh = _HazeParams.GridH;
+		namespace HL = TibGlowLook;
+		float const inv = 1.0f / float(HL::SCALE);
 		for (GpuHazeSource const & src : _HazeSources) {
 			if (src.Weight <= 0 || src.Species < 0 || src.Species > 2) {
 				continue;
 			}
-			int const ci = Haze_Floor_Div(src.AbsX + 2, 4) - _HazeParams.BaseX;
-			int const cj = Haze_Floor_Div(src.AbsY + 2, 4) - _HazeParams.BaseY;
-			if (ci + 12 < 0 || ci - 12 >= gw || cj + 6 < 0 || cj - 6 >= gh) {
+			// The source's place in samples, unrounded, so the bell sits where the cell is and moves smoothly with the view.
+			float const ci = float(src.AbsX) * inv - float(_HazeParams.BaseX);
+			float const cj = float(src.AbsY) * inv - float(_HazeParams.BaseY);
+			float const x0 = std::floor(ci) - float(HL::RX);
+			float const y0 = std::floor(cj) - float(HL::RY);
+			float const x1 = std::floor(ci) + float(HL::RX + 2);
+			float const y1 = std::floor(cj) + float(HL::RY + 2);
+			if (x1 < 0.0f || x0 >= float(gw) || y1 < 0.0f || y0 >= float(gh)) {
 				continue;
 			}
 			float const c0 = (src.Species == 0) ? 1.0f : 0.0f;
@@ -978,9 +1073,9 @@ void GpuPost_Submit(
 			float const c2 = (src.Species == 2) ? 1.0f : 0.0f;
 			Append_Quad(
 				s_verts,
-				float(ci - 12), float(cj - 6), float(ci + 13), float(cj + 7),
-				-12.0f, -6.0f, 13.0f, 7.0f,
-				float(src.Weight) * _Brightness, 0.0f, 0.0f, 0.0f,
+				x0, y0, x1, y1,
+				x0 - 0.5f - ci, y0 - 0.5f - cj, x1 - 0.5f - ci, y1 - 0.5f - cj,
+				float(src.Weight) * _Brightness, float(HL::RX), float(HL::RY), 0.0f,
 				c0, c1, c2, 0.0f);
 		}
 
@@ -1020,8 +1115,27 @@ void GpuPost_Submit(
 			float(_HazeParams.Peak) * Dev_Look(DEVLOOK_TIBERIUM),
 			bgfx::getCaps()->originBottomLeft ? 1.0f : 0.0f
 		};
+		namespace HL = TibGlowLook;
+		float const params2[4] = {
+			float(HL::SCALE),
+			HL::FULL,
+			float(_HazeParams.BaseX),
+			float(_HazeParams.BaseY)
+		};
+		// The breathing's noise: one lattice step per BREATH_CELLS cells across (48 px a cell) and half that down.
+		float const breath_step = float(HL::SCALE) / (HL::BREATH_CELLS * 48.0f);
+		float const params3[4] = {
+			float(std::fmod(double(_HazeParams.Seconds) * double(HL::BREATH_RATE), 1000.0)),
+			HL::BREATH,
+			HL::WHITEN,
+			HL::CURVE
+		};
+		float const params4[4] = { breath_step, breath_step * 2.0f, 0.0f, 0.0f };
 		bgfx::setUniform(_HazeParams0, params0);
 		bgfx::setUniform(_HazeParams1, params1);
+		bgfx::setUniform(_HazeParams2, params2);
+		bgfx::setUniform(_HazeParams3, params3);
+		bgfx::setUniform(_HazeParams4, params4);
 
 		s_verts.clear();
 		s_verts.reserve(size_t(piece_count) * 4u);
@@ -1128,6 +1242,19 @@ static void Submit_Weather_Quads(bgfx::ViewId view_id, uint64_t state, PostVerte
 			idx[i * 6 + 5] = uint16_t(base + 3);
 		}
 
+		bool need_bank = false;
+		if (bgfx::isValid(_WeatherBankProg)) {
+			for (int qi = 0; qi < batch; ++qi) {
+				float const t0 = verts[size_t(offset + qi) * 4u].T0;
+				float const code = std::floor((t0 + 0.5f) / 16.0f);
+				if (t0 - code * 16.0f > 8.5f) {
+					need_bank = true;
+					break;
+				}
+			}
+		}
+		bgfx::ProgramHandle const wprog = need_bank ? _WeatherBankProg : _WeatherProg;
+
 		for (int pi = 0; pi < piece_count; ++pi) {
 			GpuPostRect const & p = pieces[pi];
 			if (p.X0 >= p.X1 || p.Y0 >= p.Y1) {
@@ -1140,7 +1267,7 @@ static void Submit_Weather_Quads(bgfx::ViewId view_id, uint64_t state, PostVerte
 			bgfx::setTexture(0, _WxDepthSampler, bgfx::isValid(depth) ? depth : _WxDepthDummy, BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 			bgfx::setUniform(_WxDepthParams, _WxDepthUniform);
 			bgfx::setState(state);
-			bgfx::submit(view_id, _WeatherProg);
+			bgfx::submit(view_id, wprog);
 		}
 		offset += batch;
 	}
@@ -1366,6 +1493,7 @@ void GpuPost_Begin_Overlay_Frame(void)
 	_FxSceneCodes.clear();
 	_FxCloakGroups.clear();
 	_FxAtmosOn = false;
+	_FxMutantOn = false;
 	GpuCfx_Begin_Frame();	// Combat effects layer (gpucfx.h): same lifetime as these lists.
 	++_FxSerial;
 	if (_FxSerial == 0) {
@@ -1746,7 +1874,19 @@ void GpuPost_Fx_Line(int list, int blend, float x0, float y0, float x1, float y1
 	_FxCodes[list].push_back(code);
 }
 
+static void Fx_Cone(float kind, int list, int blend, float ax, float ay, float lx, float ly, float rx, float ry, float r, float g, float b, float a, float clock, float za, float zl, float zr);
+
 void GpuPost_Fx_Cone(int list, int blend, float ax, float ay, float lx, float ly, float rx, float ry, float r, float g, float b, float a, float clock, float za, float zl, float zr)
+{
+	Fx_Cone(6.0f, list, blend, ax, ay, lx, ly, rx, ry, r, g, b, a, clock, za, zl, zr);
+}
+
+void GpuPost_Fx_Soft_Cone(int list, int blend, float ax, float ay, float lx, float ly, float rx, float ry, float r, float g, float b, float a, float lamp, float za, float zl, float zr)
+{
+	Fx_Cone(7.0f, list, blend, ax, ay, lx, ly, rx, ry, r, g, b, a, std::clamp(lamp, 0.0f, 0.9f), za, zl, zr);
+}
+
+static void Fx_Cone(float kind, int list, int blend, float ax, float ay, float lx, float ly, float rx, float ry, float r, float g, float b, float a, float clock, float za, float zl, float zr)
 {
 	if (!Fx_Accept(list, blend, a)) {
 		return;
@@ -1761,7 +1901,6 @@ void GpuPost_Fx_Cone(int list, int blend, float ax, float ay, float lx, float ly
 	float const d0 = depth ? Fx_Clip_Depth(za) : 0.0f;
 	float const d1 = depth ? Fx_Clip_Depth(zl) : 0.0f;
 	float const d2 = depth ? Fx_Clip_Depth(zr) : 0.0f;
-	float const kind = 6.0f;
 	std::vector<PostVertex> & out = _FxVerts[list];
 	// The apex twice: the quad's first triangle is empty, the second is apex, right, left.
 	out.push_back(PostVertex{ ax, ay, 0.0f, 0.0f, kind, clock, len, d0, r, g, b, a });
@@ -2229,6 +2368,17 @@ void GpuPost_Fx_Scene_Atmosphere(GpuAtmosphere const & atmosphere)
 	_FxAtmos = atmosphere;
 }
 
+void GpuPost_Fx_Scene_Mutated(float const (&params)[GPU_MUTANT_VEC4 * 4])
+{
+	if (!bgfx::isValid(_FxSceneProg) || !bgfx::isValid(_FxMutantParams) || !bgfx::isValid(_FxAtmosParams) || !(params[0] > 0.0f)) {
+		_FxMutantOn = false;
+		return;
+	}
+	std::memcpy(_FxMutant, params, sizeof(_FxMutant));
+	_FxMutantOn = true;
+	_FxAtmosOn = true;
+}
+
 void GpuPost_Fx_Scene_Map_Clip(bool on, int x0, int y0, int x1, int y1)
 {
 	_FxMapClipOn = on;
@@ -2253,7 +2403,40 @@ void GpuPost_Fx_Scene_Camouflage(float x, float y, float w, float h, float bx, f
 /// depth tested in the shader. Nothing at all without such an effect; the copy is released after
 /// about four seconds of presents without one.
 /// </summary>
-void GpuPost_Submit_Scene_Fx(uint16_t view_id, int origin_x, int origin_y, uint16_t depth_tex_idx, GpuPostRect const * pieces, int piece_count)
+static bool Ensure_Mutant_Target(int w, int h)
+{
+	int const mw = std::max(1, (w + 3) / 4);
+	int const mh = std::max(1, (h + 3) / 4);
+	if (bgfx::isValid(_FxMutantFb) && _FxMutantW == mw && _FxMutantH == mh) {
+		return bgfx::isValid(_FxMutantTex);
+	}
+	if (bgfx::isValid(_FxMutantFb)) {
+		bgfx::destroy(_FxMutantFb);
+		_FxMutantFb = BGFX_INVALID_HANDLE;
+	}
+	_FxMutantTex = BGFX_INVALID_HANDLE;
+	_FxMutantW = 0;
+	_FxMutantH = 0;
+	if (!bgfx::isTextureValid(0, false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_RT)) {
+		return false;
+	}
+	uint64_t const flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+	_FxMutantFb = bgfx::createFrameBuffer(uint16_t(mw), uint16_t(mh), bgfx::TextureFormat::RGBA8, flags);
+	if (!bgfx::isValid(_FxMutantFb)) {
+		return false;
+	}
+	_FxMutantTex = bgfx::getTexture(_FxMutantFb);
+	if (!bgfx::isValid(_FxMutantTex)) {
+		bgfx::destroy(_FxMutantFb);
+		_FxMutantFb = BGFX_INVALID_HANDLE;
+		return false;
+	}
+	_FxMutantW = mw;
+	_FxMutantH = mh;
+	return true;
+}
+
+void GpuPost_Submit_Scene_Fx(uint16_t mutant_view_id, uint16_t view_id, int origin_x, int origin_y, uint16_t depth_tex_idx, GpuPostRect const * pieces, int piece_count)
 {
 	int const quads = int(_FxSceneCodes.size());
 	if ((quads <= 0 && _FxCloakGroups.empty() && !_FxAtmosOn) || !_Initialized || !bgfx::isValid(_FxSceneProg) || pieces == nullptr || piece_count <= 0) {
@@ -2262,6 +2445,13 @@ void GpuPost_Submit_Scene_Fx(uint16_t view_id, int origin_x, int origin_y, uint1
 			_FxPostCopy = BGFX_INVALID_HANDLE;
 			_FxPostCopyW = 0;
 			_FxPostCopyH = 0;
+		}
+		if (bgfx::isValid(_FxMutantFb) && _FxPostCopyIdle > 240) {
+			bgfx::destroy(_FxMutantFb);
+			_FxMutantFb = BGFX_INVALID_HANDLE;
+			_FxMutantTex = BGFX_INVALID_HANDLE;
+			_FxMutantW = 0;
+			_FxMutantH = 0;
 		}
 		return;
 	}
@@ -2323,7 +2513,7 @@ void GpuPost_Submit_Scene_Fx(uint16_t view_id, int origin_x, int origin_y, uint1
 	uint16_t atlas_idx = bgfx::kInvalidHandle;
 	int atlas_size = 0;
 	bool const have_atlas = GpuSprite_Get_Atlas(&atlas_idx, &atlas_size) && atlas_size > 0;
-	float const table_params[4] = { 1.0f / float(std::max(_FxWaveTableW, 1)), 1.0f / float(std::max(_FxWaveTableH, 1)), have_atlas ? 1.0f / float(atlas_size) : 0.0f, 0.0f };
+	float const table_params[4] = { 1.0f / float(std::max(_FxWaveTableW, 1)), 1.0f / float(std::max(_FxWaveTableH, 1)), have_atlas ? 1.0f / float(atlas_size) : 0.0f, bgfx::getCaps()->originBottomLeft ? 1.0f : 0.0f };
 	float const cloak_params[12] = {
 		GpuCloakLook::RIPPLE_PX, GpuCloakLook::BEND_PX, GpuCloakLook::RIPPLE_FREQ, GpuCloakLook::RIPPLE_SPEED,
 		GpuCloakLook::HIGHLIGHT, GpuCloakLook::HIGHLIGHT_PER_STRENGTH, GpuCloakLook::BLEND_PER_STRENGTH, GpuCloakLook::BLEND_MAX,
@@ -2359,8 +2549,44 @@ void GpuPost_Submit_Scene_Fx(uint16_t view_id, int origin_x, int origin_y, uint1
 		};
 		std::memcpy(atmos_params, p, sizeof(p));
 	}
+	// All zero unless the Mutated light is on this frame: Mutant_Light is then skipped.
+	float mutant_params[GPU_MUTANT_VEC4 * 4] = {};
+	if (_FxAtmosOn && _FxMutantOn) {
+		std::memcpy(mutant_params, _FxMutant, sizeof(mutant_params));
+	}
 
 	// The atmosphere first, over the whole view; every effect below reads it through Scene_At.
+	bool use_mutant = false;
+	if (_FxAtmosOn && _FxMutantOn && bgfx::isValid(_FxSceneMutantProg) && bgfx::isValid(_FxSceneMutantFieldProg)
+		&& Ensure_Mutant_Target(w, h)
+		&& TransientBuf::Avail_Vertices(4u, _Layout) >= 4u && TransientBuf::Avail_Indices(6u) >= 6u) {
+		bgfx::TransientVertexBuffer mtvb;
+		bgfx::TransientIndexBuffer mtib;
+		bgfx::allocTransientVertexBuffer(&mtvb, 4u, _Layout);
+		bgfx::allocTransientIndexBuffer(&mtib, 6u);
+		PostVertex * mdst = reinterpret_cast<PostVertex *>(mtvb.data);
+		float const mw = float(_FxMutantW);
+		float const mh = float(_FxMutantH);
+		float const fw = float(w);
+		float const fh = float(h);
+		mdst[0] = PostVertex{ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+		mdst[1] = PostVertex{ mw,   0.0f, fw,   0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+		mdst[2] = PostVertex{ mw,   mh,   fw,   fh,   0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+		mdst[3] = PostVertex{ 0.0f, mh,   0.0f, fh,   0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+		uint16_t * midx = reinterpret_cast<uint16_t *>(mtib.data);
+		midx[0] = 0; midx[1] = 1; midx[2] = 2; midx[3] = 0; midx[4] = 2; midx[5] = 3;
+		bgfx::setViewFrameBuffer(mutant_view_id, _FxMutantFb);
+		bgfx::setViewRect(mutant_view_id, 0, 0, uint16_t(_FxMutantW), uint16_t(_FxMutantH));
+		bgfx::setViewClear(mutant_view_id, BGFX_CLEAR_NONE);
+		Set_View_Ortho(mutant_view_id, _FxMutantW, _FxMutantH);
+		bgfx::setUniform(_FxAtmosParams, atmos_params, 14);
+		bgfx::setUniform(_FxMutantParams, mutant_params, GPU_MUTANT_VEC4);
+		bgfx::setVertexBuffer(0, &mtvb);
+		bgfx::setIndexBuffer(&mtib);
+		bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+		bgfx::submit(mutant_view_id, _FxSceneMutantFieldProg);
+		use_mutant = true;
+	}
 	if (_FxAtmosOn && TransientBuf::Avail_Vertices(4u, _Layout) >= 4u && TransientBuf::Avail_Indices(6u) >= 6u) {
 		bgfx::TransientVertexBuffer tvb;
 		bgfx::TransientIndexBuffer tib;
@@ -2385,16 +2611,20 @@ void GpuPost_Submit_Scene_Fx(uint16_t view_id, int origin_x, int origin_y, uint1
 			bgfx::setTexture(1, _FxDepthSampler, depth, point);
 			bgfx::setTexture(2, _FxTableSampler, bgfx::isValid(_FxWaveTable) ? _FxWaveTable : _FxPostCopy, point);
 			if (bgfx::isValid(_FxAtlasSampler)) {
-				bgfx::setTexture(3, _FxAtlasSampler, _FxPostCopy, point);
+				bgfx::setTexture(3, _FxAtlasSampler, use_mutant ? _FxMutantTex : _FxPostCopy,
+					use_mutant ? (BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP) : point);
 			}
 			bgfx::setUniform(_FxViewParams, view_params);
 			bgfx::setUniform(_FxCopyParams, copy_params);
 			bgfx::setUniform(_FxTableParams, table_params);
 			bgfx::setUniform(_FxAtmosParams, atmos_params, 14);
+			if (use_mutant) {
+				bgfx::setUniform(_FxMutantParams, mutant_params, GPU_MUTANT_VEC4);
+			}
 			bgfx::setVertexBuffer(0, &tvb);
 			bgfx::setIndexBuffer(&tib);
 			bgfx::setState(BGFX_STATE_WRITE_RGB);
-			bgfx::submit(view_id, _FxSceneProg);
+			bgfx::submit(view_id, use_mutant ? _FxSceneMutantProg : _FxSceneProg);
 		}
 	}
 
@@ -2596,105 +2826,6 @@ void GpuPost_Submit_Ui_Restore(uint16_t view_id, uint16_t frame_tex_idx, uint16_
 			bgfx::setTexture(1, _RestoreMaskSampler, mask, point);
 			bgfx::setState(BGFX_STATE_WRITE_RGB);
 			bgfx::submit(view_id, _RestoreProg);
-		}
-		offset += batch;
-	}
-}
-
-
-bool GpuPost_Map_Mask_Available(void)
-{
-	return _Initialized && _Enabled && bgfx::isValid(_MapMaskProg);
-}
-
-/// <summary>
-/// Paints the given rectangles (frame pixels, cut by the pieces) black, except where the world target's alpha is set
-/// (the objects lit per object). The world target is shown 1:1 at (world_x, world_y), world_w by world_h.
-/// </summary>
-void GpuPost_Submit_Map_Mask(uint16_t view_id, uint16_t world_tex_idx, int world_x, int world_y, int world_w, int world_h, bool flip_v, GpuPostRect const * rects, int rect_count, GpuPostRect const * pieces, int piece_count, GpuPostRect const * inside, GpuPostRect const * edge)
-{
-	if (!GpuPost_Map_Mask_Available() || rects == nullptr || rect_count <= 0 || pieces == nullptr || piece_count <= 0 || world_w <= 0 || world_h <= 0) {
-		return;
-	}
-	if (world_tex_idx == bgfx::kInvalidHandle) {
-		return;
-	}
-
-	static std::vector<PostVertex> s_verts;
-	s_verts.clear();
-	s_verts.reserve(size_t(rect_count) * 4u);
-	float const iw = 1.0f / float(world_w);
-	float const ih = 1.0f / float(world_h);
-	for (int i = 0; i < rect_count; ++i) {
-		GpuPostRect const & r = rects[i];
-		if (r.X0 >= r.X1 || r.Y0 >= r.Y1) {
-			continue;
-		}
-		float const v0 = float(r.Y0 - world_y) * ih;
-		float const v1 = float(r.Y1 - world_y) * ih;
-		Append_Quad(
-			s_verts,
-			float(r.X0), float(r.Y0), float(r.X1), float(r.Y1),
-			float(r.X0 - world_x) * iw, flip_v ? 1.0f - v0 : v0, float(r.X1 - world_x) * iw, flip_v ? 1.0f - v1 : v1,
-			0.0f, 0.0f, 0.0f, 0.0f,
-			1.0f, 1.0f, 0.0f, 1.0f);
-	}
-	if (inside != nullptr && edge != nullptr && inside->X0 < inside->X1 && inside->Y0 < inside->Y1) {
-		// The soft edge: one quad over the edge box in view. It carries the whole box in the world target's texture coordinates and the fade widths, and the shader darkens by the distance to the nearest side.
-		GpuPostRect const & r = *inside;
-		float const v0 = float(r.Y0 - world_y) * ih;
-		float const v1 = float(r.Y1 - world_y) * ih;
-		float const e0 = float(edge->Y0 - world_y) * ih;
-		float const e1 = float(edge->Y1 - world_y) * ih;
-		Append_Quad(
-			s_verts,
-			float(r.X0), float(r.Y0), float(r.X1), float(r.Y1),
-			float(r.X0 - world_x) * iw, flip_v ? 1.0f - v0 : v0, float(r.X1 - world_x) * iw, flip_v ? 1.0f - v1 : v1,
-			float(edge->X0 - world_x) * iw, flip_v ? 1.0f - e0 : e0, float(edge->X1 - world_x) * iw, flip_v ? 1.0f - e1 : e1,
-			float(MAP_EDGE_FADE_X) * iw, float(MAP_EDGE_FADE_Y) * ih, 1.0f, 1.0f);
-	}
-	int const quads = int(s_verts.size() / 4u);
-	if (quads <= 0) {
-		return;
-	}
-
-	bgfx::TextureHandle const world = { world_tex_idx };
-	uint32_t const point = BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
-	int offset = 0;
-	while (offset < quads) {
-		int const want = std::min(quads - offset, TransientBuf::MAX_QUADS_PER_BATCH);
-		uint32_t const max_v = TransientBuf::Avail_Vertices(uint32_t(want) * 4u, _Layout);
-		uint32_t const max_i = TransientBuf::Avail_Indices(uint32_t(want) * 6u);
-		int const batch = int(std::min<uint32_t>(max_v / 4u, max_i / 6u));
-		if (batch <= 0) {
-			break;
-		}
-		bgfx::TransientVertexBuffer tvb;
-		bgfx::TransientIndexBuffer tib;
-		bgfx::allocTransientVertexBuffer(&tvb, uint32_t(batch) * 4u, _Layout);
-		bgfx::allocTransientIndexBuffer(&tib, uint32_t(batch) * 6u);
-		std::memcpy(tvb.data, s_verts.data() + size_t(offset) * 4u, size_t(batch) * 4u * sizeof(PostVertex));
-		uint16_t * idx = reinterpret_cast<uint16_t *>(tib.data);
-		for (int i = 0; i < batch; ++i) {
-			uint16_t const base = uint16_t(i * 4);
-			idx[i * 6 + 0] = uint16_t(base + 0);
-			idx[i * 6 + 1] = uint16_t(base + 1);
-			idx[i * 6 + 2] = uint16_t(base + 2);
-			idx[i * 6 + 3] = uint16_t(base + 0);
-			idx[i * 6 + 4] = uint16_t(base + 2);
-			idx[i * 6 + 5] = uint16_t(base + 3);
-		}
-		for (int pi = 0; pi < piece_count; ++pi) {
-			GpuPostRect const & p = pieces[pi];
-			if (p.X0 >= p.X1 || p.Y0 >= p.Y1) {
-				continue;
-			}
-			bgfx::setScissor(uint16_t(p.X0), uint16_t(p.Y0), uint16_t(p.X1 - p.X0), uint16_t(p.Y1 - p.Y0));
-			bgfx::setVertexBuffer(0, &tvb);
-			bgfx::setIndexBuffer(&tib);
-			bgfx::setTexture(0, _MapMaskSampler, world, point);
-			bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_ALPHA);
-			bgfx::submit(view_id, _MapMaskProg);
 		}
 		offset += batch;
 	}

@@ -259,6 +259,9 @@ class FootClass : public TechnoClass
 		/// Was this target given up as unreachable a short while ago? Never true while it is in weapon range.
 		bool Recently_Unreachable(AbstractClass const * target) const;
 
+		/// Is this a human player's unit on the map's sticky (stay still) mission, or answering fire from it?
+		bool On_Sticky_Post(void) const;
+
 		/*
 		 * Reverse move (ordermode.h; Definitive rules, [General] ReverseMove). ReverseCell is the
 		 * cell its owner told this unit to back up to, NULL without such an order; the order lasts
@@ -555,6 +558,15 @@ class FootClass : public TechnoClass
 		virtual bool Is_Docked_For_Repair(void);
 		void Link_DropPod(void);
 		Cell Move_Order(Cell const & where, bool consider_fog);
+
+		/*
+		**	Cliff leaps (CliffLeap=, cliffleap.h, leap.cpp).
+		*/
+		bool Can_Cliff_Leap(void) const;
+		bool Is_Chasing_Mover(void) const;
+		bool Cliff_Leap_Reaches(Cell const & from, Cell const & to, bool from_bridge, bool to_bridge) const;
+		bool Cliff_Leap_From_Here(Coord const & destination);
+		void Link_Cliff_Leap(Coord const & to);
 
 		/*
 		**	Display and rendering support functionality. Supports imagery and how

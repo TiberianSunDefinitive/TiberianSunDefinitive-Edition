@@ -122,6 +122,15 @@ int main()
 	int lx = fx - BLOCK_STEP_X * 5, ly = fy + BLOCK_STEP_Y * 5;
 	Check(lx == 10 + 7 && ly == 10 + 4 - 12 + 10, "the last block of the row lies on the edge's lower end");
 
+	// SELECT.SHP: 75 by 64 canvas drawn centred (37,32); frame 3 is 36 by 40 at 18,4 and frame 2 is 18 by 35 at 29,5, each topped by a 4-row bar box.
+	BarRect const tank = Unit_Bar_Rect(100, 200, false, 4);
+	Check(tank.Left == 100 + 18 - 37 && tank.Right == tank.Left + 36 && tank.Top == 200 + 4 - 32 && tank.Bottom == tank.Top + 4, "a vehicle's bar is the bar box of select frame 3");
+	BarRect const man = Unit_Bar_Rect(100, 200, true, 4);
+	Check(man.Left == 100 + 29 - 37 && man.Right == man.Left + 18 && man.Top == 200 + 5 - 32 && man.Bottom == man.Top + 4, "an infantryman's bar is the bar box of select frame 2");
+	BarRect const thick = Unit_Bar_Rect(100, 200, false, 7);
+	Check(thick.Top == tank.Top && thick.Left == tank.Left && thick.Right == tank.Right && thick.Bottom == tank.Top + 7, "a thicker bar keeps the box's top and ends and grows down");
+	Check(Unit_Bar_Rect(0, 0, false, 1).Bottom - Unit_Bar_Rect(0, 0, false, 1).Top == 4, "a bar is never thinner than the box");
+
 	Check(Status_Frame(0) == 0 && Status_Frame(STATUS_FRAME_MS) == 1 && Status_Frame(STATUS_FRAME_MS * 6) == 6, "the status art steps one frame at a time");
 	Check(Status_Frame(STATUS_FRAME_MS * STATUS_FRAMES) == 0 && Status_Frame(STATUS_FRAME_MS * STATUS_FRAMES * 40 + 5) == 0, "the status art loops after seven frames");
 	Check(Wrench_Hi(0) != Wrench_Hi(4) && Wrench_Hi(2) == Wrench_Hi(6) && Wrench_Lo(3) == Wrench_Lo(5), "the wrench colour pulses and returns");

@@ -52,6 +52,7 @@ void Video_Present(void);
 void Video_Present_If_Dirty(void);
 void Video_Present_Playfield(void);
 void Video_Present_Playfield_If_Dirty(void);
+void Video_Present_Keepalive(void);
 void Video_Apply_Display_Options(void);
 bool Video_Frame_Is_565(void);
 double Video_Gpu_Time_Ms(void);
@@ -99,6 +100,8 @@ void Video_Set_Weather(GpuWeatherFrame const & frame);
  */
 class Surface;
 void Video_Ui_Begin_Frame(Surface * composite);
+// Call before a frame is rendered: the battlefield brightness of any screen open over it, as the next present will have it.
+void Video_Sync_Overlay_Brightness(void);
 void Video_Ui_Scope_Open(void);
 void Video_Ui_Scope_Rect(int x, int y, int width, int height);
 void Video_Ui_Scope_Line(int x0, int y0, int x1, int y1, int pad);
@@ -130,7 +133,7 @@ void Video_Set_Light_Overlay(struct BackendLight const * lights, int count, int 
 bool Video_Shroud_Overlay_Available(void);
 int Video_Set_Shroud_Mask_Size(int width, int height);
 void Video_Update_Shroud_Mask(int x, int y, int width, int height, unsigned int const * texels, int pitch);
-void Video_Set_Shroud_Params(float const * params);	// 20 floats for fs_shroud.sc (bgfxbackend.h).
+void Video_Set_Shroud_Params(float const * params);	// 28 floats for fs_shroud.sc (bgfxbackend.h).
 void Video_Set_Shroud_Overlay(int x, int y, int width, int height, float const * uv, float hazer, float hazeg, float hazeb);
 
 // GPU world view (gputerrain.h): the only world renderer. Video_Init fails when it cannot start and
@@ -139,7 +142,6 @@ bool Video_Gpu_World_Start_Failed(void);
 bool Video_Gpu_World_Active(void);
 void Video_Set_Gpu_World_Rect(int x, int y, int width, int height);
 void Video_Set_Map_Clip(bool on, int x, int y, int width, int height);
-void Video_Set_Map_Edge(bool on, int x, int y, int width, int height);
 
 VideoScaleInfo const & Video_Get_Scale_Info(void);
 

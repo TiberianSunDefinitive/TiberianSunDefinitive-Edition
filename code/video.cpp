@@ -34,6 +34,7 @@
 #include "gputerrain.h"
 #include "misc.h"
 #include "movies.h"
+#include "renderprep.h"
 #include "shellscreen.h"
 #include "spawner.h"
 #include "surface.h"
@@ -205,6 +206,7 @@ bool Video_Init(NativeWindow const & window, int drawablewidth, int drawableheig
 
 	BackendRenderer renderer = (BackendRenderer)Options.Renderer;
 	Backend_Set_Render_Thread(ConfigINI.Get_Bool("Debug", "RenderThread", true));
+	RenderPrep::Configure();
 	if (!Backend_Init(window, drawablewidth, drawableheight, renderer, Options.VSync)) {
 		_GpuWorldStartFailed = true;
 		return(false);
@@ -247,6 +249,7 @@ void Video_Shutdown(void)
 
 	Win_Cursor_Shutdown();
 	Backend_Shutdown();
+	RenderPrep::Shutdown();
 	_Initialized = false;
 	_FrameIsDirty = false;
 	_PlayfieldPresent = false;
@@ -1031,23 +1034,6 @@ void Video_Set_Map_Clip(bool on, int x, int y, int width, int height)
 
 
 /// <summary>
-/// Names the whole edge box of the map in tactical view pixels, not cut to the view: the soft fade to black of the map edge lies along its sides.
-/// </summary>
-void Video_Set_Map_Edge(bool on, int x, int y, int width, int height)
-{
-	if (!_Initialized) {
-		return;
-	}
-
-	int mapx = 0;
-	if (!Options.IsSidebarOnRight && !Debug_Map && SidebarSurface != NULL) {
-		mapx = SidebarSurface->Get_Width();
-	}
-	Backend_Set_Map_Edge(on, mapx + x, y, width, height);
-}
-
-
-/// <summary>
 /// Records that the visible surface has been drawn to since the last present.
 /// </summary>
 void Video_Mark_Dirty(void)
@@ -1145,6 +1131,17 @@ static void Update_Overlay_Exclusions(void)
 	}
 	Backend_Set_Overlay_Brightness(Shell_Get_Backdrop_Brightness());
 	Backend_Set_Overlay_Exclusions(list.Rects, list.Count);
+}
+
+
+/// <summary>
+/// Sets the battlefield brightness the frame about to be rendered will be presented with. The presenter sets it at
+/// each present; a frame rendered between a screen closing and the next present would otherwise be decided on the
+/// brightness of the screen that has gone, and be drawn without the GPU world's ground and water treatment.
+/// </summary>
+void Video_Sync_Overlay_Brightness(void)
+{
+	Backend_Set_Overlay_Brightness(ScenarioActive ? Shell_Get_Backdrop_Brightness() : 0.0f);
 }
 
 
@@ -1286,20 +1283,28 @@ void Video_Present_Playfield(void)
 }
 
 
+// A checksum benchmark shows every frame it draws: its frame images are taken by frame number, and a present
+// skipped by the wall clock would leave the image of another frame on screen.
+static bool Every_Frame_Presented(void)
+{
+	return(Spawner_Benchmark_Frames() > 0 && Spawner_Frame_Checksum());
+}
+
+
 /// <summary>
 /// Puts the visible surface on the screen if it has changed and the display is ready for
 /// another frame.
 /// A skipped present leaves the frame marked, so the next one shows the newest content.
 /// This never waits: the game loop is not paced by presentation.
 /// </summary>
-void Video_Present_If_Dirty(void)
+static void Present_Current_If_Due(bool require_dirty, unsigned int interval_ms)
 {
-	if (!_FrameIsDirty) {
+	if (require_dirty && !_FrameIsDirty) {
 		return;
 	}
 
-	unsigned int now = timeGetTime();
-	if ((now - _LastPresentTime) < _PresentInterval) {
+	unsigned int const now = timeGetTime();
+	if ((now - _LastPresentTime) < interval_ms && !Every_Frame_Presented()) {
 		return;
 	}
 
@@ -1308,6 +1313,12 @@ void Video_Present_If_Dirty(void)
 	} else {
 		Video_Present();
 	}
+}
+
+
+void Video_Present_If_Dirty(void)
+{
+	Present_Current_If_Due(true, _PresentInterval);
 }
 
 
@@ -1322,11 +1333,25 @@ void Video_Present_Playfield_If_Dirty(void)
 	}
 
 	unsigned int now = timeGetTime();
-	if ((now - _LastPresentTime) < _PresentInterval) {
+	if ((now - _LastPresentTime) < _PresentInterval && !Every_Frame_Presented()) {
 		return;
 	}
 
 	Video_Present_Playfield();
+}
+
+
+/// <summary>
+/// Presents on a keepalive (~30 Hz) cadence when nothing else dirtied the frame so
+/// hooked overlays (e.g. DiscordHook64.dll) keep receiving present calls while paused or idle.
+/// </summary>
+void Video_Present_Keepalive(void)
+{
+	if (!_Initialized || _Presenting || GpuSprite_Is_Recording()) {
+		return;
+	}
+
+	Present_Current_If_Due(false, 33u);
 }
 
 

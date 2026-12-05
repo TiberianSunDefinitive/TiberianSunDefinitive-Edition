@@ -79,6 +79,7 @@
 #include "ambience.h"
 
 #include "cell.h"
+#include "cheats.h"
 
 #include "_alpha.h"
 #include "_bench.h"
@@ -110,6 +111,7 @@
 #include "gamemode.h"
 #include "globals.h"
 #include "gpusprite.h"
+#include "gputerrain.h"
 #include "horde.h"
 #include "houstype.h"
 #include "incdec.h"
@@ -117,6 +119,7 @@
 #include "inline.h"
 #include "ion.h"
 #include "isotype.h"
+#include "latgensets.h"
 #include "light.h"
 #include "lightcalc.h"
 #include "lightcon.h"
@@ -143,6 +146,7 @@
 #include "tiberium.h"
 #include "tracker.h"
 #include "tube.h"
+#include "wallslope.h"
 #include "unit.h"
 #include "unittype.h"
 #include "vein.h"
@@ -155,6 +159,7 @@
 #include "tube.hh"
 
 #include <algorithm>
+#include <cmath>
 
 
 /// <summary>
@@ -1006,7 +1011,8 @@ bool CellClass::Fixup_LAT(void)
 		for (int i = 0; i < FACING_COUNT / 2; i++) {
 			CellClass const & cptr = Adjacent_Cell((FacingType)facing);
 			IsometricTileType ittype = cptr.ITType;
-			if (ittype != IsometricTileTypeClass::RoughTile && (ittype < cleartorough1 || ittype > cleartorough2)) {
+			if (ittype != IsometricTileTypeClass::RoughTile && (ittype < cleartorough1 || ittype > cleartorough2)
+			&& !LatGen_Joins(ittype, IsometricTileTypeClass::RoughTile)) {
 				offset |= 1 << i;
 			}
 			facing = Facing_Add(facing, FACING_90);
@@ -1030,7 +1036,8 @@ bool CellClass::Fixup_LAT(void)
 			for (int i = 0; i < FACING_COUNT / 2; i++) {
 				CellClass const & cptr = Adjacent_Cell((FacingType)facing);
 				IsometricTileType ittype = cptr.ITType;
-				if (ittype != IsometricTileTypeClass::SandTile && (ittype < cleartosand1 || ittype > cleartosand2)) {
+				if (ittype != IsometricTileTypeClass::SandTile && (ittype < cleartosand1 || ittype > cleartosand2)
+				&& !LatGen_Joins(ittype, IsometricTileTypeClass::SandTile)) {
 					offset |= 1 << i;
 				}
 				facing = Facing_Add(facing, FACING_90);
@@ -1054,7 +1061,8 @@ bool CellClass::Fixup_LAT(void)
 			for (int i = 0; i < FACING_COUNT / 2; i++) {
 				CellClass const & cptr = Adjacent_Cell((FacingType)facing);
 				IsometricTileType ittype = cptr.ITType;
-				if (ittype != IsometricTileTypeClass::GreenTile && (ittype < cleartogreen1 || ittype > cleartogreen2)) {
+				if (ittype != IsometricTileTypeClass::GreenTile && (ittype < cleartogreen1 || ittype > cleartogreen2)
+				&& !LatGen_Joins(ittype, IsometricTileTypeClass::GreenTile)) {
 					offset |= 1 << i;
 				}
 				facing = Facing_Add(facing, FACING_90);
@@ -1114,7 +1122,8 @@ bool CellClass::Fixup_LAT(void)
 			&& (ittype != crystalcliff1 || subtile >= 2)
 			&& (ittype != crystalcliff1 + 1 || subtile < 2)
 			&& (ittype != crystalcliff1 + 4 || (subtile & 1) != 0)
-			&& (ittype != crystalcliff1 + 5 || (subtile & 1) == 0)) {
+			&& (ittype != crystalcliff1 + 5 || (subtile & 1) == 0)
+			&& !LatGen_Joins(ittype, IsometricTileTypeClass::CrystalTile)) {
 				offset |= 1 << i;
 			}
 			facing = Facing_Add(facing, FACING_90);
@@ -1158,7 +1167,8 @@ bool CellClass::Fixup_LAT(void)
 		for (int i = 0; i < FACING_COUNT / 2; i++) {
 			CellClass const & cptr = Adjacent_Cell((FacingType)facing);
 			IsometricTileType ittype = cptr.ITType;
-			if (ittype != IsometricTileTypeClass::BlueMoldTile && (ittype < mold1 || ittype > mold2)) {
+			if (ittype != IsometricTileTypeClass::BlueMoldTile && (ittype < mold1 || ittype > mold2)
+			&& !LatGen_Joins(ittype, IsometricTileTypeClass::BlueMoldTile)) {
 				offset |= 1 << i;
 			}
 			facing = Facing_Add(facing, FACING_90);
@@ -1167,6 +1177,28 @@ bool CellClass::Fixup_LAT(void)
 			ITType = IsometricTileType(mold1 + offset);
 		} else {
 			ITType = IsometricTileTypeClass::BlueMoldTile;
+		}
+	}
+
+	/*
+	 * Fix up the generated families (latgensets.h). Tile 0 of a family's set is its plain
+	 * ground and tiles 1 to 15 its pieces, so the set is the family and a cell of it stays in it.
+	 */
+	for (int f = 0; f < LatGen_Family_Count(); f++) {
+		LatGenFamily const & family = LatGen_Family(f);
+		type = ITType;
+		// A slope family's tiles are slopes, each placed as it is.
+		if (family.First >= 0 && !family.Slopes && type >= family.First && type < family.First + LatGen::CASES) {
+			int offset = 0;
+			unsigned int facing = 0;
+			for (int i = 0; i < FACING_COUNT / 2; i++) {
+				CellClass const & cptr = Adjacent_Cell((FacingType)facing);
+				if (!LatGen_Same_Ground(family, cptr.ITType)) {
+					offset |= 1 << i;
+				}
+				facing = Facing_Add(facing, FACING_90);
+			}
+			ITType = IsometricTileType(family.First + offset);
 		}
 	}
 
@@ -2419,6 +2451,58 @@ static int Draw_Tile_Brightness(CellClass const & cell)
 }
 
 
+bool Wall_Follows_Slope(CellClass const & cell)
+{
+	return(cell.Ramp != RAMP_NONE && RuleGate::Walls_On_Slopes());
+}
+
+
+/// <summary>
+/// The height in pixels of the ground under a wall's run, above the cell's base height, at the
+/// column dx pixels right of the cell's centre. frame is the wall's frame, whose low four bits are
+/// its connections.
+/// </summary>
+int Wall_Column_Lift(CellClass const & cell, int frame, int dx)
+{
+	float const levels = WallSlope::Lift(frame & 0x0F, dx, ISO_TILE_PIXEL_W, [&cell](float u, float v) {
+		// Get_Height reads the position within the cell, so a point on the far edge is kept just inside it.
+		Point2D const at(std::clamp((int)(u * CELL_LEPTON_W), 0, CELL_LEPTON_W - 1), std::clamp((int)(v * CELL_LEPTON_H), 0, CELL_LEPTON_H - 1));
+		return((float)(cell.Get_Height(at) - LEVEL_LEPTON_H * cell.Height) / (float)LEVEL_LEPTON_H);
+	});
+	return((int)std::lround(levels * LEVEL_PIXEL_H_1));
+}
+
+
+/*
+ * Draws a wall frame on sloped ground in columns two pixels wide, each lifted by the ground under
+ * the wall's run there, so the wall's foot and top follow the slope (wallslope.h).
+ */
+static void Draw_Wall_Along_Slope(CellClass const & cell, ConvertClass & convert, ShapeSet const * shape, int frame, int arms_frame, Point2D const & point, Rect const & cliprect, ShapeFlags_Type flags, int height_offset, ZGradientType zgrad, int brightness)
+{
+	if (shape == NULL || LogicalSurface == NULL) {
+		return;
+	}
+	Rect const rect = shape->Get_Rect(frame);
+	if (rect.Width <= 0 || rect.Height <= 0) {
+		return;
+	}
+	int const centre = cliprect.X + point.X;
+	int const left = centre - shape->Get_Width() / 2 + rect.X;
+	int const top = cliprect.Y + point.Y - shape->Get_Height() / 2 + rect.Y;
+	int const lift_max = 2 * LEVEL_PIXEL_H_1;
+	for (int column = 0; column < rect.Width; column += 2) {
+		int const width = std::min(2, rect.Width - column);
+		int const lift = Wall_Column_Lift(cell, arms_frame, left + column + width / 2 - centre);
+		Rect const window = Intersect(cliprect, Rect(left + column, top - lift_max, width, rect.Height + lift_max));
+		if (!window.Is_Valid()) {
+			continue;
+		}
+		Point2D const at(centre - window.X, cliprect.Y + point.Y - lift - window.Y);
+		Draw_Shape(*LogicalSurface, convert, shape, frame, at, window, flags, 0, height_offset - lift, zgrad, brightness);
+	}
+}
+
+
 /// <summary>
 /// Draws the shadow cast by the overlay on this cell.
 /// This routine is the darkened companion pass to Draw_Overlay, drawing the shadow artwork
@@ -2438,6 +2522,12 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 		if (tiberium_image == NULL || OverlayData >= tiberium_image->Get_Count() / 2) return;
 	}
 
+	// GPU world view: while the sun shadow casts the span's own shadow from its deck (docs/gpu_lighting.md section 27), the deck's painted shadow is not drawn as well.
+	if (IsBridgeDeck && GpuTerrain_Sun_Shadow_Casts()
+		&& (Overlay == OVERLAY_BRIDGE1 || Overlay == OVERLAY_BRIDGE2 || Overlay == OVERLAY_RAIL_BRIDGE1 || Overlay == OVERLAY_RAIL_BRIDGE2)) {
+		return;
+	}
+
 	ShapeSet *shape = (ShapeSet *)overlay->Get_Image_Data();
 
 	Point2D point = Overlay_Draw_Offset();
@@ -2453,14 +2543,15 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 	if (overlay->IsWall && WallRise::Hides_Shadow(CellID)) {
 		return;
 	}
-	if (overlay->IsWall && Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH && RuleGate::Walls_On_Slopes()) {
-		point.Y -= LEVEL_PIXEL_H_1 / 2;
-		yoffset += LEVEL_PIXEL_H_1 / 2;
-	}
 	if (Drawer == NULL) {
 		Init_Drawer();
 	}
 	DamageShadowScope const build_in(*this);	// GPU world view: a bridge segment still coming in shows its shadow with it.
+	if (overlay->IsWall && Wall_Follows_Slope(*this)) {
+		Draw_Wall_Along_Slope(*this, *Drawer, shape, OverlayData + shape->Get_Count() / 2, OverlayData, point, cliprect,
+			ShapeFlags_Type(SHAPE_ZWRITE|SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_DARKEN), -2 - yoffset, ZGRAD_GROUND, 1000);
+		return;
+	}
 	Draw_Shape(
 		*LogicalSurface,
 		*Drawer,
@@ -2539,26 +2630,33 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		ColorScheme * scheme = ColorSchemes[tiberium->Color];
 
 		ShapeSet const * tibshape = Tiberium_Overlay_Image(*this, *tiberium);
-		if (tibshape == NULL || OverlayData >= tibshape->Get_Count() / 2) {
+		int const tib_count = (tibshape != NULL) ? tibshape->Get_Count() : 0;
+		if (tibshape == NULL || OverlayData >= tib_count / 2) {
 			return;
 		}
 
 		// Render-only: full light, less in an ion storm so the crystals do not blaze over the darkened ground.
 		int const tiberium_light = static_cast<int>(static_cast<float>(NORMAL_LIGHT) * IonStormClass::Render_Tiberium_Share(false) + 0.5f);
+		// GPU world view: pale mint crystals, brighter tips at night (spritefx.h).
+		int const stages = std::max(tib_count / 2 - 1, 1);
+		bool const crystal_fx = SpriteFx_Tag_Tiberium_Field(CellID.X, CellID.Y, static_cast<float>(OverlayData) / static_cast<float>(stages));
 		if (Ramp != RAMP_NONE) {
 			Draw_Shape(*LogicalSurface, *scheme->Converter, tibshape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, tiberium_light, SlopeZShapes[Ramp - 1]);
 		} else {
 			Draw_Shape(*LogicalSurface, *scheme->Converter, tibshape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, tiberium_light);
 		}
+		SpriteFx_Clear(crystal_fx);
 	} else if (otype->IsWall) {
-		// A wall on a straight ramp (RuleGate::Walls_On_Slopes) stands on the slope's middle, half a level up.
-		int const slope_lift = (Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH && RuleGate::Walls_On_Slopes()) ? LEVEL_PIXEL_H_1 / 2 : 0;
+		// A wall on sloped ground (RuleGate::Walls_On_Slopes) is drawn along the slope, column by column (wallslope.h).
 		int sink = 0;
 		int dx = 0;
 		if (WallRise::State(CellID, sink, dx)) {
-			WallRise::Draw(*this, shape, OverlayData, *ColorSchemes[PlayerPtr->Scheme]->Converter, point - Point2D(0, slope_lift), cliprect, SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE, -2 - yoffset - slope_lift, Brightness, sink, dx);
+			WallRise::Draw(*this, shape, OverlayData, *ColorSchemes[PlayerPtr->Scheme]->Converter, point, cliprect, SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE, -2 - yoffset, Brightness, sink, dx);
+		} else if (Wall_Follows_Slope(*this)) {
+			Draw_Wall_Along_Slope(*this, *ColorSchemes[PlayerPtr->Scheme]->Converter, shape, OverlayData, OverlayData, point, cliprect,
+				ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), -2 - yoffset, ZGRAD_90DEG, Brightness);
 		} else {
-			Draw_Shape(*LogicalSurface, *ColorSchemes[PlayerPtr->Scheme]->Converter, shape, OverlayData, point - Point2D(0, slope_lift), cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset - slope_lift, ZGRAD_90DEG, Brightness);
+			Draw_Shape(*LogicalSurface, *ColorSchemes[PlayerPtr->Scheme]->Converter, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_90DEG, Brightness);
 		}
 	} else if (otype->HeapID == OVERLAY_VEINS) {
 		int tile_brightness = Draw_Tile_Brightness(*this);
@@ -2652,6 +2750,11 @@ Rect CellClass::Overlay_Render_Rect(void) const
 		rect.Y -= LEVEL_PIXEL_H_1 * BRIDGE_CELL_HEIGHT;
 		rect.Height += LEVEL_PIXEL_H_1 * BRIDGE_CELL_HEIGHT;
 	}
+	if (overlay->IsWall && Wall_Follows_Slope(*this)) {
+		// Drawn along the slope: a column stands up to two levels higher (steep ground).
+		rect.Y -= 2 * LEVEL_PIXEL_H_1;
+		rect.Height += 2 * LEVEL_PIXEL_H_1;
+	}
 	return(rect);
 }
 
@@ -2696,7 +2799,13 @@ Rect CellClass::Overlay_Shadow_Render_Rect(void) const
 		}
 	}
 
-	return(image->Get_Rect(frame) + (point - Point2D(image->Get_Width() / 2, image->Get_Height() / 2)));
+	Rect rect = image->Get_Rect(frame) + (point - Point2D(image->Get_Width() / 2, image->Get_Height() / 2));
+	if (OverlayTypes[Overlay]->IsWall && Wall_Follows_Slope(*this)) {
+		// Drawn along the slope: a column stands up to two levels higher (steep ground).
+		rect.Y -= 2 * LEVEL_PIXEL_H_1;
+		rect.Height += 2 * LEVEL_PIXEL_H_1;
+	}
+	return(rect);
 }
 
 
@@ -2863,6 +2972,16 @@ void CellClass::Draw_Shadow_Cast(Point2D const & point, Rect const & cliprect)
 		drawpoint.Y -= LEVEL_PIXEL_H_1 * Height;
 		isotype->Draw_Shadow_Caster(subtile, LogicalSurface, drawpoint, cliprect, -2 - LEVEL_PIXEL_H_1 * (Height - 4));
 	}
+}
+
+
+/// <summary>
+/// Does this cell's terrain tile cast a shadow, so that Draw_Shadow_Cast has something to draw?
+/// </summary>
+bool CellClass::Casts_Tile_Shadow(void) const
+{
+	// The tile type Fetch_Icon names, read without its image: worker threads ask this (tactical.cpp Find_Band_Cells).
+	return(IsometricTileTypes[(ITType != ISOTILE_NONE) ? ITType : TILE_CLEAR]->IsShadowCaster);
 }
 
 
@@ -4152,7 +4271,7 @@ crate_money:
 				DebugString("Crate at %d,%d contains explosives\n", CellID.X, CellID.Y);
 				if (object != NULL && object->IsOwnedByPlayer) Speak(VOX_CRATE_TRAP);
 				damage = data;
-				if (object != NULL) {
+				if (object != NULL && !Cheats::Spares(object)) {
 					int d = damage;
 					object->Take_Damage(d, 0, Rule->C4Warhead, 0, true);
 				}
@@ -4174,7 +4293,7 @@ crate_money:
 				coord = (Cell_Coord() + object->Center_Coord()) / 2;
 				new AnimClass(AnimTypes[ANIM_NAPALM3], coord);
 				damage = data;
-				if (object != NULL) {
+				if (object != NULL && !Cheats::Spares(object)) {
 					int d = damage;
 					object->Take_Damage(d, 0, Rule->FlameDamage, NULL, true);
 				}

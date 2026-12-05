@@ -10,6 +10,7 @@
 #include "always.h"
 
 #include "actionline.h"
+#include "actiondash.h"
 
 #include <algorithm>
 #include <cmath>
@@ -126,18 +127,9 @@ void Draw_Smooth_Run(Surface & surface, Point2D start, Point2D end, float y_cent
 			GpuPost_Add_Overlay_Line(x0 - ox, y0 - oy, x1 - ox, y1 - oy, half, r, g, b, a, GPU_WEATHER_ALPHA);
 			return;
 		}
-		int run_start = -1;
-		for (int step = 0; step <= steps + 1; step++) {
-			bool const on = step <= steps && pattern[(offset + step) & (PATTERN_LENGTH - 1)];
-			if (on && run_start < 0) {
-				run_start = step;
-			} else if (!on && run_start >= 0) {
-				float const t0 = (float)run_start / (float)steps;
-				float const t1 = (float)(step - 1) / (float)steps;
-				GpuPost_Add_Overlay_Line(x0 + dx * t0 - ox, y0 + dy * t0 - oy, x0 + dx * t1 - ox, y0 + dy * t1 - oy, half, r, g, b, a, GPU_WEATHER_ALPHA);
-				run_start = -1;
-			}
-		}
+		ActionDash::Runs(steps, pattern, offset, [&](float t0, float t1) {
+			GpuPost_Add_Overlay_Line(x0 + dx * t0 - ox, y0 + dy * t0 - oy, x0 + dx * t1 - ox, y0 + dy * t1 - oy, half, r, g, b, a, GPU_WEATHER_ALPHA);
+		});
 		return;
 	}
 

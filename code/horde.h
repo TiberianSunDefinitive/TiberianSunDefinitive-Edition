@@ -112,7 +112,9 @@ namespace Horde
 	unsigned CRC(void);
 
 	/// Saves and loads the match state (save format 0x000221, players' levels out from 0x000222,
-	/// the lobby's setup, vehicles and air raids from 0x000227; an older save loads without them).
+	/// the lobby's setup, vehicles and air raids from 0x000227, the 512-entry soldier table and the
+	/// stuck counts from 0x00023E, the tables saved by use (2048 soldiers, 256 vehicles) from
+	/// 0x000240; an older save loads without them).
 	void Serialize(SaveStreamClass & stream);
 
 	/// What the tracker shows; false outside a started match of the mode.
@@ -173,6 +175,11 @@ namespace Horde
 	char const * Setup_Text(int mode, int setup, int field);		// "Normal", "100", "Endless", "Co-op", "Versus".
 	bool Setup_Versus(int mode, int setup);						// The mode is Horde Defence and plays Versus.
 	char const * Difficulty_Name(int difficulty);
+
+	/// The players' tech level at the start of a match of the mode at a MODES.INI index when the lobby
+	/// asks for lobby_tech: Horde Defence starts at TechStart= and climbs to the lobby's level. Any
+	/// other mode returns lobby_tech.
+	int Start_Tech(int mode, int lobby_tech);
 
 	/// Is the map (file name, with or without a folder) offered for the mode at a MODES.INI index?
 	/// Always outside Horde Defence and when its Maps= list is empty.

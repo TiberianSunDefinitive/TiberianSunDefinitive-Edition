@@ -316,6 +316,7 @@ void Ingame_Menu_Dialog(void)
 				case SDLG_SURRENDER:
 					if (!PlayerPtr->IsDefeated && !PlayerPtr->IsToWin && !PlayerPtr->IsToLose && !PlayerPtr->IsToDie && Surrender_Dialog(TXT_SURRENDER)) {
 						if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
+							Speech_Note_Resign(PlayerPtr);
 							PlayerPtr->Flag_To_Lose();
 						} else {
 							OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::DESTRUCT));
@@ -590,7 +591,7 @@ void Call_Back(void)
 	/*
 	**	Music and speech maintenance
 	*/
-	if (Audio_Available() && GameInFocus == true) {
+	if (Audio_Available() && (GameInFocus == true || Audio_Kept_Unfocused())) {
 		Audio_Service_Streams();
 		Shell_Load_Screen_Animate();
 		Theme.AI();

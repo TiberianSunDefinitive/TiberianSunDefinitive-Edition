@@ -198,11 +198,24 @@ bool GpuSprite_Get_Sun(GpuSunState & sun);
  */
 void GpuSprite_Set_Painted_Shadow(float darkness, float stretch);
 /*
+ * Painted shadows drawn as cast shadows (docs/gpu_lighting.md section 27.5), true colour only: the edge is sharp at
+ * the caster's foot and widens with the distance from it and with the caster's height above the ground, as the
+ * cliffs' cast shadow and the unit shadows from lights do. GpuSprite_Set_Cast_Shadows arms it for the frame
+ * (tactical.cpp, with the sun shadow state): every darkening record of the world made while it is armed takes it
+ * (structures, vehicles and their voxel shadows, infantry, aircraft, trees, overlays), never an interface record.
+ * GpuSprite_Cast_Shadow_Begin and _End stand round the draw of a structure (seen or remembered under fog).
+ */
+void GpuSprite_Set_Cast_Shadows(bool on);
+void GpuSprite_Cast_Shadow_Begin(void);
+void GpuSprite_Cast_Shadow_End(void);
+/*
  * Cliff shadows on objects (docs/gpu_lighting.md section 27): while above 0, every opaque world record made (not the
  * interface) loses this share of its colour. tactical.cpp sets it round each ground unit, infantryman and structure
  * standing in a shadow of the ground (0 clears). True colour only.
  */
 void GpuSprite_Set_Sun_Shade(float deficit);
+// The painted shadows of the records made until it is set to 0 belong to a caster this many leptons above the ground: their soft edge widens with it (sunshadow.h Penumbra_Px).
+void GpuSprite_Set_Shadow_Lift(float leptons);
 
 /*
  * Sprite effects (spritefx.h, docs/gpu_foliage_veins.md): foliage in the wind, waterfall streaks,
@@ -273,6 +286,19 @@ struct GpuHiddenLook
 	static constexpr float FADE_FRAMES = 6.0f;
 };
 void GpuSprite_Set_Hidden_Outline(float fade, float r, float g, float b);
+/*
+ * Move preview ghosts (moveprev.h, docs/move_preview.md). While fade > 0, every world record made
+ * is not drawn in the world: it is drawn once in the interface layer, under every interface
+ * record, as a flat fill of rgb (0..1) over its pixels with a firmer edge, whatever stands in
+ * front of it; a darkened shadow gives nothing, and the CPU draws none of it. fade 0 ends it.
+ * Render-only, GPU world view frames only (no call has an effect on any other frame). Cleared by
+ * GpuSprite_Begin_Frame.
+ */
+struct GpuGhostLook
+{
+	static constexpr float FILL = 0.42f;		// Fill opacity at fade 1 (the edge takes twice it, at most 1).
+};
+void GpuSprite_Set_Ghost(float fade, float r, float g, float b);
 // Is an outline set (fade > 0) for the records being made now? A unit riding a map tunnel draws its body only then.
 bool GpuSprite_Hidden_Outline_Open(void);
 void GpuSprite_Add_Ground_Mark(float x, float y, float rx, float r, float g, float b, float fade, float clock);
@@ -284,6 +310,18 @@ void GpuSprite_Set_Ui_View(uint16_t view_ui);
 // sets it): baked material maps into the partial G-buffer (docs/gpu_material_maps.md section 4).
 void GpuSprite_Set_Material_View(uint16_t view_material);
 bool GpuSprite_Get_Ui_Texture(uint16_t * tex_idx, int * width, int * height);
+
+/*
+ * Mirror copies for reflections (fs_waterfx.sc kind 3, docs/gpu_water_stealth.md section 3.16). Units,
+ * infantry and aircraft write no depth, so the reflection pass cannot find them in the picture: while a
+ * mirror row is set, each opaque record made without a depth of its own is drawn a second time upside
+ * down about that row (tactical pixels: the ground row under the object) into a target of the world's
+ * size, in the view the backend names. The texture is valid while the last submitted frame drew copies.
+ * Render-only.
+ */
+void GpuSprite_Set_Mirror(bool on, int row);
+void GpuSprite_Set_Mirror_View(uint16_t view_mirror);
+bool GpuSprite_Get_Mirror_Texture(uint16_t * tex_idx);
 
 bool GpuSprite_Init(void);
 void GpuSprite_Shutdown(void);
