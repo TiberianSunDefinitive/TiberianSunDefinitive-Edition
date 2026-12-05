@@ -28,6 +28,7 @@
 #include "draw.h"
 #include "globals.h"
 #include "goptions.h"
+#include "gpusprite.h"
 #include "house.h"
 #include "inline.h"
 #include "lightcon.h"
@@ -433,6 +434,7 @@ void Draw_Fogged_Objects(Rect const & rect)
 						ConvertClass * drawconvert = type->IsTerrainPalette ? cellptr->Drawer : converter;
 
 						if (shapeclip.Height > 0) {
+							GpuSprite_Cast_Shadow_Begin();		// The remembered structure's shadow is cast like a seen one's.
 							if (heightadjust) {
 								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum, shapepoint, shapeclip, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, brightness);
 								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum + shape->Get_Count() / 2, shapepoint, shapeclip, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, NORMAL_LIGHT);
@@ -440,6 +442,7 @@ void Draw_Fogged_Objects(Rect const & rect)
 								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum, shapepoint, shapeclip, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton + zadjust - 2, ZGRAD_90DEG, brightness, zshapefile, 0, zdrawpoint);
 								Draw_Shape(*LogicalSurface, *drawconvert, shape, shapenum + shape->Get_Count() / 2, shapepoint, shapeclip, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zlepton - 2, ZGRAD_GROUND, NORMAL_LIGHT);
 							}
+							GpuSprite_Cast_Shadow_End();
 						}
 
 						/*

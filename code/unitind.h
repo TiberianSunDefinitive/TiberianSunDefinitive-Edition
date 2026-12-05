@@ -44,8 +44,8 @@ float UnitInd_Scale(void);
 void UnitInd_Begin_Object(void const * owner, bool selected, bool hovered);
 void UnitInd_End_Object(void);
 
-/// A horizontal bar from a to b (its two outer ends) filled to the object's health. The owner keys the smoothing and damage flash.
-void UnitInd_Health_Bar(void const * owner, Point2D const & a, Point2D const & b, float ratio, float yellow, float red, float thickness);
+/// A unit's or infantryman's bar filled to its health, on the bar box of the stock select frame drawn at center (UnitIndLogic::Unit_Bar_Rect). Thickness is the fill height in design units. The owner keys the smoothing and damage flash.
+void UnitInd_Health_Bar(void const * owner, Point2D const & center, bool infantry, float ratio, float yellow, float red, float thickness);
 
 /// The structure bar: a row of count isometric blocks (lit top, shaded sides), the first centred on first and each next one block step down and to the left (-4, +2), filled to the object's health. Used for structures, deployed vehicles and core defenders.
 void UnitInd_Block_Bar(void const * owner, Point2D const & first, int count, float ratio, float yellow, float red);

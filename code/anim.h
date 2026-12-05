@@ -79,6 +79,8 @@ class AnimClass : public ObjectClass, public StageClass
 		void Make_Visible(void) {IsInvisible = false;};
 		bool Is_Invisible(void) const {return(IsInvisible);};
 		bool Is_Disabled(void) const {return(IsDisabled);};
+		void Mark_Gpu_Muzzle(void) {IsGpuMuzzle = true;};
+		bool Is_Gpu_Muzzle(void) const {return(IsGpuMuzzle);};
 		static void Do_Atom_Damage(HousesType ownerhouse, Cell const & cell);
 
 		virtual RTTIType Fetch_RTTI(void) const override;
@@ -286,6 +288,13 @@ class AnimClass : public ObjectClass, public StageClass
 		 * this is how a building holds its powered animations still while it has no power.
 		 */
 		bool IsDisabled;
+
+		/*
+		 * Render only, never saved or checked: a weapon's flat firing flash (GUNFIRE) whose shot the GPU world view
+		 * draws as a directional muzzle flash and barrel smoke (ShaderFX::Weapon_Fired). Draw_It leaves it out on GPU
+		 * frames; the animation itself still runs, so its timing and identity are untouched.
+		 */
+		bool IsGpuMuzzle = false;
 };
 
 void Shorten_Attached_Anims(ObjectClass * obj);

@@ -151,6 +151,7 @@ class Tactical : public AbstractClass
 		Point2D Get_Relative_Tactical_Position(void);
 
 		void Tactical_Position_Limits(Point2D & minimum, Point2D & maximum);
+		bool Camera_World_Rect(Rect & box) const;
 		Rect Play_Area_World_Rect(void) const;
 		Rect Play_Area_Screen_Rect(void) const;
 		Rect Edge_Box_Screen_Rect(void) const;

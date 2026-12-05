@@ -224,6 +224,15 @@ fixed_controls:
     sites:
       - { file: code/sidebar.cpp, function: Abandon_Copies, expression: KN_LSHIFT }
       - { file: code/sidebar.cpp, function: SidebarClass::StripClass::SelectClass::Item_Action, expression: KN_LSHIFT }
+  - id: fixed:alt-remove-pavement
+    title: Remove pavement
+    description: Turns the carried Pavement brush into Remove Pavement while Alt is held; a click or drag then clears pavement back to bare ground and the pad stays on the cursor.
+    audience: player
+    bindings: [Alt]
+    context: Placing Pavement under the Definitive rules
+    availability: *all
+    sites:
+      - { file: code/paveplan.cpp, function: Removing, expression: KN_LALT }
   - id: fixed:dropship-accept
     title: Accept dropship loadout
     description: Accepts the current dropship loadout and closes the pre-mission screen.
@@ -583,6 +592,10 @@ fixed_exclusions:
     reason: Escape cancels the map conversion run while it is in progress; it is not a gameplay control.
   - site: { file: code/modemaps.cpp, function: ModeMaps::Build_Missing, expression: VK_ESCAPE }
     reason: Escape cancels the map conversion run while it is in progress; it is not a gameplay control.
+  - site: { file: code/moveprev.cpp, function: MovePreview::Keyboard, expression: KN_RLSE_BIT }
+    reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
+  - site: { file: code/moveprev.cpp, function: MovePreview::Keyboard, expression: KN_ESC }
+    reason: Escape dropping a held group move order while its preview is shown; it belongs to that gesture.
   - site: { file: code/ordermode.cpp, function: Order_Mode_Keyboard, expression: KN_NONE }
     reason: Input sentinel meaning no key was pressed, not a control.
   - site: { file: code/ordermode.cpp, function: Order_Mode_Keyboard, expression: KN_RLSE_BIT }
@@ -1062,3 +1075,5 @@ launch_exclusions:
     reason: Supplies the comparison length for the -X branch and is not itself accepted.
   - site: { file: code/init.cpp, function: Parse_Command_Line, expression: 'literal:-X' }
     reason: Container for the individually documented compact -X controls; it has no behavior without a following code.
+  - site: { file: code/init.cpp, function: Parse_Command_Line, expression: 'literal:-SHELLSHOT=' }
+    reason: A test-only hook that draws named shell screens with made-up players into image files for pictures and exits; it opens no network and is not a supported option.

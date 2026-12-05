@@ -67,6 +67,72 @@ void Test_Pack(void)
 	Check(!ro && rg == SAND && !rpiece && rs == 0, "a closed cell's texel carries only the ground it stands in for");
 }
 
+// Stock slopes drawn under the blend (CODE_SLOPE) and ground that cannot be read between two patches.
+void Test_Slopes(void)
+{
+	uint16_t t[4];
+	Pack_Slope(1234, 567, -12, 7, t);
+	int rx, ry, rc, rg, rs;
+	bool ro, rpiece;
+	Unpack(t, rx, ry, rc, rg, ro, rpiece, rs);
+	Check(ro && !rpiece && rg == CLEAR && rc == 7 && (t[3] & CODE_SLOPE) != 0 && rx == 1234 && ry == 567 && t[2] == 12,
+		"a slope's texel is open clear ground with its light box and the rows above its diamond");
+	Pack(10, 20, 3, GREEN, true, 9, t, 0xA5);
+	Unpack(t, rx, ry, rc, rg, ro, rpiece, rs);
+	Check(rs == 9 && (t[2] & 255) == 0xA5 && (t[3] & CODE_SLOPE) == 0, "an open cell keeps its slot beside the slope bits of its neighbours");
+	// Grass on x < 6 and x >= 6 + w, a band of w cells that cannot be read between them: carried across in full up to two
+	// cells wide, mostly at three, fading at four; a step no steeper than an ordinary border (0.1 over 0.075 cell).
+	int const n = 24;
+	for (int w = 1; w <= 4; ++w) {
+		CoverMap map;
+		map.Reset(n);
+		for (int y = 0; y < n; ++y) {
+			for (int x = 0; x < n; ++x) {
+				bool const band = x >= 6 && x < 6 + w;
+				map.Set_Cell(x, y, band ? NONE : GREEN, false, 0, 255, NONE, 0u);
+			}
+		}
+		int first = 0;
+		int last = 0;
+		map.Finish_Rows(0, n - 1, first, last);
+		float lowest = 1.0f;
+		float step = 0.0f;
+		float prev = -1.0f;
+		for (int i = 0; i <= 80; ++i) {
+			float at[GROUP_COUNT];
+			map.Fine_At_Place(5.0f + float(w + 2) * float(i) / 80.0f, 12.5f, at);
+			lowest = std::min(lowest, at[GREEN]);
+			step = prev < 0.0f ? 0.0f : std::max(step, std::fabs(at[GREEN] - prev));
+			prev = at[GREEN];
+		}
+		char what[160];
+		std::snprintf(what, sizeof(what), "grass carries on over a band of %d cell(s) that cannot be read, with no step (lowest %.2f, largest step %.3f)", w, lowest, step);
+		Check(lowest > (w <= 2 ? 0.95f : (w == 3 ? 0.75f : 0.1f)) && step < 0.1f, what);
+	}
+	// Deep inside a wide band the carried ground fades toward none, smoothly.
+	CoverMap wide;
+	wide.Reset(n);
+	for (int y = 0; y < n; ++y) {
+		for (int x = 0; x < n; ++x) {
+			wide.Set_Cell(x, y, x < 6 ? GREEN : NONE, false, 0, 255, NONE, 0u);
+		}
+	}
+	int first = 0;
+	int last = 0;
+	wide.Finish_Rows(0, n - 1, first, last);
+	float far_cover[GROUP_COUNT];
+	wide.Fine_At_Place(14.5f, 12.5f, far_cover);
+	float step = 0.0f;
+	float prev = -1.0f;
+	for (int i = 0; i <= 120; ++i) {
+		float at[GROUP_COUNT];
+		wide.Fine_At_Place(5.0f + 6.0f * float(i) / 120.0f, 12.5f, at);
+		step = prev < 0.0f ? 0.0f : std::max(step, std::fabs(at[GREEN] - prev));
+		prev = at[GREEN];
+	}
+	Check(far_cover[GREEN] < 0.01f && step < 0.08f, "ground fades out smoothly deep inside ground that cannot be read");
+}
+
 void Test_Diamond(void)
 {
 	int pixels = 0;
@@ -305,7 +371,7 @@ void Test_Cover_Map(void)
 	Check(!map.Set_Cell(8, 2, CLEAR, false, 0, 255), "setting a cell to what it is reports no change");
 	Check(map.Set_Cell(5, 5, GREEN, true, 4, 128) && map.Set_Cell(5, 5, GREEN, true, 3, 128), "a new mask slot is a change");
 	map.Finish_Rows(5, 5, first, last);
-	Check(first == 5 - FIELD_REACH && last == 5 + FIELD_REACH, "a change reaches the rows round it");
+	Check(first == std::max(5 - FIELD_REACH, 0) && last == std::min(5 + FIELD_REACH, n - 1), "a change reaches the rows round it");
 	Check(map.Image_Width() == 2 * n && map.Image_Height() == 3 * n && map.Image_Row(2 * n) == map.Wide_At(0, 0) && map.Image_Row(0) == map.Fine_At(0, 0),
 		"the fields share one image: the fine field above the two wide squares");
 
@@ -586,6 +652,48 @@ void Test_Fine(void)
 	Check(beside_stand_in < 0.5f && cover[SAND] == 1.0f, "sand draws back from a stand-in for clear ground and runs up to a cell that cannot be read");
 	edge.Fine_At_Place(11.0f, 5.5f, cover);
 	Check(cover[SAND] > 0.8f, "a cell away from the stand-in the sand is whole again");
+
+	// A cell that is not open but stands in for a family (a slope laid with that ground) counts as all of that family.
+	CoverMap laid;
+	laid.Reset(n);
+	for (int y = 0; y < n; ++y) {
+		for (int x = 0; x < n; ++x) {
+			bool const slope = x >= 12 && x < 14 && y < 12;
+			laid.Set_Cell(x, y, slope ? int(NONE) : (x < 12 ? int(SAND) : int(CLEAR)), false, 0, 255, slope ? int(SAND) : int(NONE));
+		}
+	}
+	laid.Finish_Rows(0, n - 1, first, last);
+	laid.Fine_At_Place(11.9f, 5.5f, cover);
+	float const beside_laid = cover[SAND];
+	float const green_beside = cover[GREEN];
+	laid.Fine_At_Place(12.5f, 5.5f, cover);
+	float const in_laid = cover[SAND];
+	Check(beside_laid > 0.95f && beside_laid > beside_stand_in + 0.4f && green_beside == 0.0f,
+		"sand runs up to a cell that stands in for sand, where it draws back from one that stands in for clear ground");
+	Check(in_laid > 0.95f, "and reads as sand inside it");
+	// Below the stand-ins' last row the open clear cell takes sand from them: more than when they cannot be read, as a stand-in for no family.
+	CoverMap unread;
+	unread.Reset(n);
+	for (int y = 0; y < n; ++y) {
+		for (int x = 0; x < n; ++x) {
+			bool const slope = x >= 12 && x < 14 && y < 12;
+			unread.Set_Cell(x, y, slope ? int(NONE) : (x < 12 ? int(SAND) : int(CLEAR)), false, 0, 255);
+		}
+	}
+	unread.Finish_Rows(0, n - 1, first, last);
+	laid.Fine_At_Place(12.5f, 12.1f, cover);
+	float const below_laid = cover[SAND];
+	unread.Fine_At_Place(12.5f, 12.1f, cover);
+	float const below_unread = cover[SAND];
+	std::printf("  sand below the stand-ins: %.3f laid with sand, %.3f unread\n", below_laid, below_unread);
+	Check(below_laid > below_unread + 0.1f, "a stand-in for sand counts as sand for the open ground beside it");
+	// Only open cells start a family: past two stand-in cells, out of the open sand's reach, the clear ground holds none.
+	bool none_past = true;
+	for (float px = 14.1f; px < float(n); px += 0.2f) {
+		laid.Fine_At_Place(px, 5.5f, cover);
+		none_past = none_past && cover[SAND] == 0.0f;
+	}
+	Check(none_past, "a stand-in does not carry its family into the clear ground past it");
 }
 
 // The look the engine ships (GpuGroundLook BLEND_*), and the same without the bend and the blotch noise: the field's own line.
@@ -1094,6 +1202,7 @@ void Test_Painted(void)
 int main()
 {
 	Test_Pack();
+	Test_Slopes();
 	Test_Diamond();
 	Test_Piece_Shares();
 	Test_Cover_Texel();

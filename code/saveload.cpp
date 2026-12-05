@@ -63,6 +63,7 @@
 #include "buildplan.h"
 #include "paveplan.h"
 #include "wallrise.h"
+#include "collapsefx.h"
 #include "cmdstats.h"
 #include "airctype.h"
 #include "aitrig.h"
@@ -102,6 +103,7 @@
 #include "partsys.h"
 #include "psystype.h"
 #include "ptype.h"
+#include "objective.h"
 #include "renderinterp.h"
 #include "revent.h"
 #include "rules.h"
@@ -524,7 +526,54 @@ static unsigned int const SaveFormat_ShrinkingZone = 0x00023B;
  */
 static unsigned int const SaveFormat_FriendlyFire = 0x00023C;
 
-static_assert(SaveFormat_FriendlyFire == SaveStamps::Newest && SaveFormat_FriendlyFire == SaveStamps::Friendly_Fire, "the newest stamp constant and savestamps.h must agree");
+/*
+ * A building type carries PaveRemove= (paveplan.h). An older save loads with it off.
+ */
+static unsigned int const SaveFormat_PaveRemove = 0x00023D;
+
+/*
+ * Horde Defence keeps a 512-entry soldier table and a stuck count per tracked soldier and vehicle (horde.cpp). An
+ * older save loads its 256-entry table into the first half, with no stuck counts.
+ */
+static unsigned int const SaveFormat_HordeRoutes = 0x00023E;
+
+/*
+ * A unit type carries CliffLeap= and CliffLeapLevels=, and a unit in mid leap carries the leap locomotor
+ * (cliffleap.h, leap.cpp). An older save loads with no type leaping.
+ */
+static unsigned int const SaveFormat_CliffLeap = 0x00023F;
+
+/*
+ * Horde Defence saves only the soldier and vehicle table entries in use, from tables of 2048 and 256 (horde.cpp). An
+ * older save loads its fixed-size tables.
+ */
+static unsigned int const SaveFormat_HordeScale = 0x000240;
+
+/*
+ * A unit type carries CliffLeapDamage= (cliffleap.h) and an aircraft the time it has left hovering over water
+ * (hoverhold.h). An older save loads with the 2 percent default and no aircraft hovering over water.
+ */
+static unsigned int const SaveFormat_LeapDamageWaterHover = 0x000241;
+
+/*
+ * A building carries the frames a laser fence section laid during play has left to rise (laserfence.h). An older save
+ * loads with every section risen. Taken as 0x000241 on its branch, renumbered at the 26.12.3 merge (units-1287 came first).
+ */
+static unsigned int const SaveFormat_LaserFenceRise = 0x000242;
+
+static_assert(SaveFormat_LaserFenceRise == SaveStamps::Newest && SaveFormat_LaserFenceRise == SaveStamps::Laser_Fence_Rise, "the newest stamp constant and savestamps.h must agree");
+static_assert(SaveFormat_LeapDamageWaterHover == SaveStamps::Leap_Damage_Water_Hover, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_LeapDamageWaterHover + 1 == SaveFormat_LaserFenceRise, "stamps are consecutive");
+static_assert(SaveFormat_HordeScale + 1 == SaveFormat_LeapDamageWaterHover, "stamps are consecutive");
+static_assert(SaveFormat_HordeScale == SaveStamps::Horde_Scale, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_CliffLeap + 1 == SaveFormat_HordeScale, "stamps are consecutive");
+static_assert(SaveFormat_CliffLeap == SaveStamps::Cliff_Leap, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_HordeRoutes + 1 == SaveFormat_CliffLeap, "stamps are consecutive");
+static_assert(SaveFormat_HordeRoutes == SaveStamps::Horde_Routes, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_PaveRemove + 1 == SaveFormat_HordeRoutes, "stamps are consecutive");
+static_assert(SaveFormat_PaveRemove == SaveStamps::Pave_Remove, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_FriendlyFire + 1 == SaveFormat_PaveRemove, "stamps are consecutive");
+static_assert(SaveFormat_FriendlyFire == SaveStamps::Friendly_Fire, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_ShrinkingZone == SaveStamps::Shrinking_Zone, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_ShrinkingZone + 1 == SaveFormat_FriendlyFire, "stamps are consecutive");
 static_assert(SaveFormat_TertiaryWeapon == SaveStamps::Tertiary_Weapon, "the stamp constants and savestamps.h must agree");
@@ -1511,6 +1560,7 @@ static bool Get_All(IStream *stream, bool save_net)
 		Rule->StreamNeedsClearGround = false;
 		Rule->SAMTracksWhileTurning = false;
 		Rule->AnticipateGates = false;
+		Rule->GroupMoveFormation = false;
 		Rule->NightAccuracyPenalty = 0;
 		Rule->ProneHoldDetection = 100;
 		Rule->AirToAirDamage = 100;
@@ -1546,6 +1596,7 @@ static bool Get_All(IStream *stream, bool save_net)
 			Rule->StreamNeedsClearGround = ini.Get_Bool("General", "StreamNeedsClearGround", Rule->StreamNeedsClearGround);
 			Rule->SAMTracksWhileTurning = ini.Get_Bool("General", "SAMTracksWhileTurning", Rule->SAMTracksWhileTurning);
 			Rule->AnticipateGates = ini.Get_Bool("General", "AnticipateGates", Rule->AnticipateGates);
+			Rule->GroupMoveFormation = ini.Get_Bool("General", "GroupMoveFormation", Rule->GroupMoveFormation);
 			Rule->NightAccuracyPenalty = std::clamp(ini.Get_Int("General", "NightAccuracyPenalty", Rule->NightAccuracyPenalty), 0, 400);
 			Rule->ProneHoldDetection = std::clamp((int)(ini.Get_Float("General", "ProneHoldDetection", Rule->ProneHoldDetection / 100.0) * 100.0 + 0.5), 0, 100);
 			Rule->AirToAirDamage = std::clamp(ini.Get_Int("CombatDamage", "AirToAirDamage", Rule->AirToAirDamage), 0, 200);
@@ -1582,6 +1633,7 @@ static bool Get_All(IStream *stream, bool save_net)
 
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 	RenderInterp::Clear();
+	Objective::Clear();
 
 	return(true);
 }
@@ -2054,6 +2106,7 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 	if (stream.Is_Loading()) {
 		PavePlan::Clear();	// A pavement drag is interface state and is not saved (paveplan.h).
 		WallRise::Clear();	// Sections rising when the game was saved load standing (wallrise.h).
+		CollapseFX::Clear();	// Structures collapsing when the game was saved are not saved (collapsefx.h).
 	}
 
 	if (stream.Version() >= SaveFormat_CommandCounts) {

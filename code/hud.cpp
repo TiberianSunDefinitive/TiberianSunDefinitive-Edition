@@ -19,6 +19,9 @@
 #include "_convert.h"
 #include "accessoptions.h"
 #include "clockface.h"
+#include "lunar.h"
+#include "weatherword.h"
+#include "atmosphere.h"
 #include "aipersonality.h"
 #include "computerlevel.h"
 #include "_map.h"
@@ -76,6 +79,7 @@
 #include "observerview.h"
 #include "observerzoom.h"
 #include "ownrdraw.h"
+#include "paveplan.h"
 #include "queue.h"
 #include "radarfx.h"
 #include "zonemode.h"
@@ -171,7 +175,9 @@ unsigned const HUD_AMBER_TEXT = 0xF0B55A;
 unsigned const HUD_RED_TEXT = 0xFF6A64;
 unsigned const HUD_OBSERVER_GREY = 0xA7ACB3;		// A spectator's own accent: no house colour.
 unsigned const HUD_OBSERVER_GREY_TEXT = 0xCACDD2;
-int const HUD_WATCH_HOUSES = 8;			// Houses a spectator's list and switcher show.
+int const HUD_WATCH_HOUSES = MAX_PLAYERS;	// Houses a spectator's list and switcher show: every player.
+int const HUD_WATCH_ONE_ROW = 8;		// The switcher holds this many houses in one row, more in two.
+int const HUD_SCORE_TEAMS = MAX_PLAYERS;	// Teams a mode's score table and strip rank: every one.
 
 enum HudPieceType {
 	PIECE_BRAND,
@@ -1934,6 +1940,9 @@ void Gather_Item(HudCardStruct & card, RTTIType type, int id, FactoryClass * lin
 		} else if (PlayerPtr->Is_Plug_Limited(obj)) {
 			card.State = CARD_LOCK;
 			strcpy(card.Badge, "LIMIT");
+		} else if (PlayerPtr->Is_Pad_Aircraft_Full(obj) && obj->Who_Can_Build_Me(true, true, true, PlayerPtr) != NULL) {
+			card.State = CARD_LOCK;
+			strcpy(card.Badge, "NO PAD");
 		} else if (obj->Who_Can_Build_Me(true, true, true, PlayerPtr) == NULL || PlayerPtr->Can_Build(obj, false, false) == -1) {
 			card.State = CARD_LOCK;
 			strcpy(card.Badge, "LOCK");
@@ -2306,10 +2315,45 @@ void Paint_Brand(HudPieceStruct & piece)
 
 
 /// <summary>
-/// Draws the match timer's small picture: a stopwatch, or the sun by day and the moon by night.
+/// Draws the moon in a phase (lunar.h): the dark disc faint, the lit part as seen from the north.
 /// </summary>
-void Draw_Clock_Glyph(float cx, float cy, int kind, unsigned ground, unsigned rgb)
+void Draw_Moon_Phase(float cx, float cy, float r, int phase, unsigned rgb)
 {
+	_Canvas->Ellipse(cx, cy, r, r, rgb, 56);
+	if (Lunar::Lit(phase) < 0.02f) {
+		_Canvas->Ellipse_Outline(cx, cy, r, r, 1.0f, rgb, 140);
+		return;
+	}
+	// The lit limb is a half circle; the terminator is a half ellipse whose width follows the phase.
+	int const steps = 12;
+	float const e = cosf(6.2831853f * static_cast<float>(Lunar::Clamp(phase)) / static_cast<float>(Lunar::CYCLE_NIGHTS));
+	float const side = Lunar::Waxing(phase) ? 1.0f : -1.0f;
+	float points[(steps + 1) * 4];
+	int n = 0;
+	for (int i = 0; i <= steps; i++) {
+		float const t = -1.5707963f + 3.1415927f * static_cast<float>(i) / static_cast<float>(steps);
+		points[n++] = cx + side * r * cosf(t);
+		points[n++] = cy + r * sinf(t);
+	}
+	for (int i = steps; i >= 0; i--) {
+		float const t = -1.5707963f + 3.1415927f * static_cast<float>(i) / static_cast<float>(steps);
+		points[n++] = cx + side * r * e * cosf(t);
+		points[n++] = cy + r * sinf(t);
+	}
+	_Canvas->Polygon_Any(points, n / 2, rgb);
+}
+
+
+/// <summary>
+/// Draws the match timer's small picture: a stopwatch, or the sun by day and the moon by night; with a moon
+/// phase (lunar.h, -1 for none) the moon is drawn in it.
+/// </summary>
+void Draw_Clock_Glyph(float cx, float cy, int kind, unsigned ground, unsigned rgb, int moon = -1)
+{
+	if (kind == 2 && moon >= 0) {
+		Draw_Moon_Phase(cx, cy, 7.0f, moon, rgb);
+		return;
+	}
 	if (kind == 0) {
 		_Canvas->Ellipse_Outline(cx, cy + 1.0f, 7.0f, 7.0f, 2.0f, rgb);
 		_Canvas->Line(cx, cy + 1.0f, cx + 3.0f, cy - 3.0f, 2.0f, rgb);
@@ -2330,10 +2374,24 @@ void Draw_Clock_Glyph(float cx, float cy, int kind, unsigned ground, unsigned rg
 
 
 /// <summary>
-/// Draws the clock piece: the match timer or the game clock on the left, with its label and picture, and the
-/// local time on the right. The left part is the click target (ClockFace).
+/// The weather word for the clock piece in upper case; an environment event by its own name.
 /// </summary>
-void Paint_Clock(HudPieceStruct & piece, char const * game, char const * label, int glyph, char const * local, bool hover, bool flash)
+void Weather_Label(char * text, int size, int word, int event)
+{
+	if (word == WeatherWord::WORD_EVENT) {
+		WeatherWord::Upper(text, size, Atmosphere::Info(static_cast<Atmosphere::Kind>(event)).Name);
+	} else {
+		WeatherWord::Upper(text, size, WeatherWord::Label(word));
+	}
+}
+
+
+/// <summary>
+/// Draws the clock piece: the match timer or the game clock on the left, with its label and picture, and the
+/// local time on the right. On the game clock the label is the weather word (ClockFace::Label). The left part is
+/// the click target (ClockFace).
+/// </summary>
+void Paint_Clock(HudPieceStruct & piece, char const * game, char const * label, int glyph, char const * local, bool hover, bool flash, int moon)
 {
 	Begin_Piece(piece, SHELL_PANEL);
 	float right = piece.X + piece.W;
@@ -2344,8 +2402,10 @@ void Paint_Clock(HudPieceStruct & piece, char const * game, char const * label, 
 	if (flash || hover) {
 		_Canvas->Frame(piece.X + 2.0f, piece.Y + 2.0f, split - piece.X - 6.0f, piece.H - 4.0f, 2.0f, flash ? Accent() : SHELL_RULE2);
 	}
-	Draw_Clock_Glyph(piece.X + 14.0f, piece.Y + 12.0f, glyph, SHELL_PANEL, SHELL_SOFT);
-	_Canvas->Text(piece.X + 28.0f, piece.Y + 5.0f, label, SHELL_FONT_MONO, 14.0f, hover || flash ? SHELL_WHITE : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.08f);
+	Draw_Clock_Glyph(piece.X + 14.0f, piece.Y + 12.0f, glyph, SHELL_PANEL, SHELL_SOFT, moon);
+	float const label_room = std::max(split - piece.X - 28.0f - 8.0f, 24.0f);
+	float const label_size = Fit_Size(*_Canvas, label, SHELL_FONT_MONO, 14.0f, 10.0f, label_room, 0.08f);
+	_Canvas->Text(piece.X + 28.0f, piece.Y + 5.0f + (14.0f - label_size) * 0.5f, label, SHELL_FONT_MONO, label_size, hover || flash ? SHELL_WHITE : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.08f);
 	float room = split - piece.X - 14.0f;
 	float size = Fit_Number(*_Canvas, game, SHELL_FONT_MONO, 24.0f, 16.0f, room);
 	Number(*_Canvas, split - 14.0f, piece.Y + 22.0f + (24.0f - size) * 0.6f, game, SHELL_FONT_MONO, size, SHELL_WHITE, SHELL_ALIGN_RIGHT);
@@ -3224,13 +3284,48 @@ float const HUD_WATCH_PITCH = 72.0f;
 float const HUD_WATCH_GAP = 6.0f;			// Between the switcher's cells.
 
 
-/// <summary>
-/// The width of one cell of the house switcher: the way back to no house, then one per house.
-/// </summary>
-float House_Bar_Cell(HudPieceStruct const & piece, int count)
+/*
+**	The house switcher's cells: the eye (the way back to no house) at the left, as tall as the
+**	piece, then one cell per house. Up to eight houses sit in one row; more fill two rows of
+**	half height beside the eye, so sixteen keep cells wide enough for their names.
+*/
+struct HouseBarLayoutStruct
 {
-	int cells = count + 1;
-	return(std::min(84.0f, (piece.W - HUD_WATCH_GAP * (cells - 1)) / cells));
+	float CellW;
+	float CellH;
+	int PerRow;
+};
+
+HouseBarLayoutStruct House_Bar_Layout(HudPieceStruct const & piece, int count)
+{
+	HouseBarLayoutStruct layout;
+	int const rows = (count > HUD_WATCH_ONE_ROW) ? 2 : 1;
+	layout.PerRow = (count + rows - 1) / rows;
+	int const cells = layout.PerRow + 1;
+	layout.CellW = std::min(84.0f, (piece.W - HUD_WATCH_GAP * (cells - 1)) / cells);
+	layout.CellH = (rows == 1) ? piece.H : (piece.H - HUD_WATCH_GAP) / 2.0f;
+	return(layout);
+}
+
+// Where the switcher's cell of house `index` starts.
+float House_Bar_X(HudPieceStruct const & piece, HouseBarLayoutStruct const & layout, int index)
+{
+	return(piece.X + (index % layout.PerRow + 1) * (layout.CellW + HUD_WATCH_GAP));
+}
+
+float House_Bar_Y(HudPieceStruct const & piece, HouseBarLayoutStruct const & layout, int index)
+{
+	return(piece.Y + (index / layout.PerRow) * (layout.CellH + HUD_WATCH_GAP));
+}
+
+/*
+**	The house list's row pitch: 72 as always, closer only if the rows would not fit the piece
+**	(sixteen rows of 72 do fit the 1624 the list has below the radar).
+*/
+float House_List_Pitch(HudPieceStruct const & piece, int count)
+{
+	float const room = piece.H - HUD_WATCH_TOP - 40.0f;
+	return(count > 0 ? std::min(HUD_WATCH_PITCH, room / count) : HUD_WATCH_PITCH);
 }
 
 
@@ -3243,22 +3338,24 @@ void Paint_House_List(HudPieceStruct & piece, HudWatchRowStruct const * rows, in
 	Begin_Piece(piece, SHELL_PANEL);
 	_Canvas->Text(piece.X + 4.0f, piece.Y + 8.0f, "WATCH A HOUSE", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	_Canvas->Fill(piece.X, piece.Y + 40.0f, piece.W, 2.0f, SHELL_RULE);
+	float const pitch = House_List_Pitch(piece, count);
+	float const rowh = HUD_WATCH_ROW - (HUD_WATCH_PITCH - pitch);
 	for (int index = 0; index < count; index++) {
 		HudWatchRowStruct const & row = rows[index];
 		float const x = piece.X;
-		float const y = piece.Y + HUD_WATCH_TOP + index * HUD_WATCH_PITCH;
-		_Canvas->Fill(x, y, piece.W, HUD_WATCH_ROW, SHELL_PANEL2);
-		_Canvas->Fill(x, y, 10.0f, HUD_WATCH_ROW, row.Colour, row.IsDefeated ? 110 : 255);
+		float const y = piece.Y + HUD_WATCH_TOP + index * pitch;
+		_Canvas->Fill(x, y, piece.W, rowh, SHELL_PANEL2);
+		_Canvas->Fill(x, y, 10.0f, rowh, row.Colour, row.IsDefeated ? 110 : 255);
 		char const * side = row.IsDefeated ? "OUT" : (row.IsNod ? "NOD" : "GDI");
 		float const sidew = _Canvas->Measure(side, SHELL_FONT_MONO, 18.0f, 0.14f);
 		float const room = piece.W - 28.0f - sidew - 24.0f;
-		float size = Fit_Size(*_Canvas, row.Name, SHELL_FONT_DISPLAY, 28.0f, 16.0f, room);
+		float size = Fit_Size(*_Canvas, row.Name, SHELL_FONT_DISPLAY, std::min(28.0f, rowh * 0.44f), 16.0f, room);
 		std::string shown = Ellipsis(*_Canvas, row.Name, SHELL_FONT_DISPLAY, size, room);
-		_Canvas->Text(x + 28.0f, y + (HUD_WATCH_ROW - size * 1.2f) * 0.5f, shown.c_str(), SHELL_FONT_DISPLAY, size, row.IsDefeated ? SHELL_MUTED : SHELL_WHITE);
-		_Canvas->Text(x + piece.W - 16.0f, y + (HUD_WATCH_ROW - 22.0f) * 0.5f, side, SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
-		_Canvas->Frame(x, y, piece.W, HUD_WATCH_ROW, 2.0f, (hover == index) ? SHELL_WHITE : SHELL_RULE);
+		_Canvas->Text(x + 28.0f, y + (rowh - size * 1.2f) * 0.5f, shown.c_str(), SHELL_FONT_DISPLAY, size, row.IsDefeated ? SHELL_MUTED : SHELL_WHITE);
+		_Canvas->Text(x + piece.W - 16.0f, y + (rowh - 22.0f) * 0.5f, side, SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+		_Canvas->Frame(x, y, piece.W, rowh, 2.0f, (hover == index) ? SHELL_WHITE : SHELL_RULE);
 	}
-	float const below = piece.Y + HUD_WATCH_TOP + std::max(count, 1) * HUD_WATCH_PITCH + 8.0f;
+	float const below = piece.Y + HUD_WATCH_TOP + std::max(count, 1) * pitch + 8.0f;
 	if (count == 0) {
 		_Canvas->Text(piece.X + 4.0f, piece.Y + HUD_WATCH_TOP + 8.0f, "NO HOUSES", SHELL_FONT_MONO, 20.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.14f);
 	} else {
@@ -3276,25 +3373,29 @@ void Paint_House_List(HudPieceStruct & piece, HudWatchRowStruct const * rows, in
 void Paint_House_Bar(HudPieceStruct & piece, HudWatchRowStruct const * rows, int count, int hover)
 {
 	Begin_Piece(piece, SHELL_PANEL);
-	float const cellw = House_Bar_Cell(piece, count);
+	HouseBarLayoutStruct const layout = House_Bar_Layout(piece, count);
+	float const cellw = layout.CellW;
+	float const cellh = layout.CellH;
+	float const strip = (cellh < piece.H) ? 5.0f : 8.0f;
 	float const eye = std::min(cellw, piece.H) * 0.6f;
 	_Canvas->Frame(piece.X, piece.Y, cellw, piece.H, 2.0f, (hover == 0) ? SHELL_WHITE : HUD_SHEET_FRAME);
 	Draw_Glyph(*_Canvas, GLYPH_EYE, piece.X + (cellw - eye) / 2.0f, piece.Y + (piece.H - eye) / 2.0f, eye, std::max(1.5f, eye * 0.065f), HUD_OBSERVER_GREY);
 	for (int index = 0; index < count; index++) {
 		HudWatchRowStruct const & row = rows[index];
-		float const x = piece.X + (index + 1) * (cellw + HUD_WATCH_GAP);
+		float const x = House_Bar_X(piece, layout, index);
+		float const y = House_Bar_Y(piece, layout, index);
 		char abbrev[4] = {};
 		strncpy(abbrev, row.Name, 3);
 		if (row.IsCurrent) {
-			_Canvas->Fill(x, piece.Y, cellw, piece.H, row.Colour);
+			_Canvas->Fill(x, y, cellw, cellh, row.Colour);
 		} else {
-			_Canvas->Fill(x, piece.Y, cellw, piece.H, SHELL_PANEL2);
-			_Canvas->Fill(x, piece.Y + piece.H - 8.0f, cellw, 8.0f, row.Colour, row.IsDefeated ? 110 : 255);
+			_Canvas->Fill(x, y, cellw, cellh, SHELL_PANEL2);
+			_Canvas->Fill(x, y + cellh - strip, cellw, strip, row.Colour, row.IsDefeated ? 110 : 255);
 		}
-		float size = Fit_Size(*_Canvas, abbrev, SHELL_FONT_MONO, 20.0f, 11.0f, cellw - 8.0f);
+		float size = Fit_Size(*_Canvas, abbrev, SHELL_FONT_MONO, std::min(20.0f, (cellh - strip) * 0.6f), 11.0f, cellw - 8.0f);
 		unsigned ink = row.IsCurrent ? SHELL_BLACK : (row.IsDefeated ? SHELL_MUTED : SHELL_WHITE);
-		_Canvas->Text(x + cellw / 2.0f, piece.Y + (piece.H - 8.0f - size * 1.2f) * 0.5f, abbrev, SHELL_FONT_MONO, size, ink, SHELL_ALIGN_CENTER);
-		_Canvas->Frame(x, piece.Y, cellw, piece.H, 2.0f, (row.IsCurrent || hover == index + 1) ? SHELL_WHITE : HUD_SHEET_FRAME);
+		_Canvas->Text(x + cellw / 2.0f, y + (cellh - strip - size * 1.2f) * 0.5f, abbrev, SHELL_FONT_MONO, size, ink, SHELL_ALIGN_CENTER);
+		_Canvas->Frame(x, y, cellw, cellh, 2.0f, (row.IsCurrent || hover == index + 1) ? SHELL_WHITE : HUD_SHEET_FRAME);
 	}
 	End_Piece(piece);
 }
@@ -3444,17 +3545,27 @@ int Hit_Test(Point2D const & xy, int & part)
 			if (index == PIECE_HOUSELIST) {
 				HouseClass * houses[HUD_WATCH_HOUSES];
 				int const count = Observer_View_Houses(houses, HUD_WATCH_HOUSES);
-				int const row = (int)floorf((y - piece.Y - HUD_WATCH_TOP) / HUD_WATCH_PITCH);
-				if (y >= piece.Y + HUD_WATCH_TOP && row < count && y < piece.Y + HUD_WATCH_TOP + row * HUD_WATCH_PITCH + HUD_WATCH_ROW) {
+				float const pitch = House_List_Pitch(piece, count);
+				float const rowh = HUD_WATCH_ROW - (HUD_WATCH_PITCH - pitch);
+				int const row = (int)floorf((y - piece.Y - HUD_WATCH_TOP) / pitch);
+				if (y >= piece.Y + HUD_WATCH_TOP && row < count && y < piece.Y + HUD_WATCH_TOP + row * pitch + rowh) {
 					part = row + 1;
 				}
 			} else if (index == PIECE_HOUSEBAR) {
 				HouseClass * houses[HUD_WATCH_HOUSES];
 				int const count = Observer_View_Houses(houses, HUD_WATCH_HOUSES);
-				float const cellw = House_Bar_Cell(piece, count);
-				int const cell = (int)floorf((x - piece.X) / (cellw + HUD_WATCH_GAP));
-				if (cell <= count && x < piece.X + cell * (cellw + HUD_WATCH_GAP) + cellw) {
-					part = cell + 1;
+				HouseBarLayoutStruct const layout = House_Bar_Layout(piece, count);
+				int const cell = (int)floorf((x - piece.X) / (layout.CellW + HUD_WATCH_GAP));
+				int const line = (int)floorf((y - piece.Y) / (layout.CellH + HUD_WATCH_GAP));
+				bool const inside = x < piece.X + cell * (layout.CellW + HUD_WATCH_GAP) + layout.CellW
+					&& y < piece.Y + line * (layout.CellH + HUD_WATCH_GAP) + layout.CellH;
+				if (cell == 0 && x < piece.X + layout.CellW) {
+					part = 1;
+				} else if (cell > 0 && cell <= layout.PerRow && inside) {
+					int const house = line * layout.PerRow + cell - 1;
+					if (house < count) {
+						part = house + 2;
+					}
 				}
 			} else if (index == PIECE_CLOCK) {
 				if (x < _ClockSplitX) {
@@ -4524,14 +4635,14 @@ void Mode_Score_Notes(std::vector<std::string> & notes)
 
 	ArenaStatusType arena{};
 	if (GameModes::Arena_Status(PlayerPtr, arena)) {
-		ArenaRowType rows[8];
-		table(Arena_Label().c_str(), rows, GameModes::Arena_Table(rows, 8));
+		ArenaRowType rows[HUD_SCORE_TEAMS];
+		table(Arena_Label().c_str(), rows, GameModes::Arena_Table(rows, HUD_SCORE_TEAMS));
 	}
 	TimedStatusType timed{};
 	if (GameModes::Timed_Status(timed)) {
-		ArenaRowType rows[8];
+		ArenaRowType rows[HUD_SCORE_TEAMS];
 		sprintf(text, "TIME LIMIT %d MIN", timed.LimitMinutes);
-		table(text, rows, GameModes::Timed_Table(rows, 8));
+		table(text, rows, GameModes::Timed_Table(rows, HUD_SCORE_TEAMS));
 	}
 }
 
@@ -5223,8 +5334,8 @@ bool Update_Arena(void)
 	}
 	_HillKey = 0;
 
-	ArenaRowType rows[8];
-	int const shown = GameModes::Arena_Table(rows, 8);
+	ArenaRowType rows[HUD_SCORE_TEAMS];
+	int const shown = GameModes::Arena_Table(rows, HUD_SCORE_TEAMS);
 	bool const playing = status.NextDropSeconds >= 0;
 
 	// Spoken marks for the time left; the first pass after a load only records.
@@ -5760,8 +5871,8 @@ void Update_Timed(void)
 		return;
 	}
 
-	ArenaRowType rows[8];
-	int const shown = GameModes::Timed_Table(rows, 8);
+	ArenaRowType rows[HUD_SCORE_TEAMS];
+	int const shown = GameModes::Timed_Table(rows, HUD_SCORE_TEAMS);
 	unsigned now = timeGetTime();
 	bool const blink = !status.Decided && (status.SuddenDeath || status.SecondsLeft <= 60) && ((now / 400) & 1) == 0;
 	char text[96];
@@ -7439,7 +7550,15 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 		if (piece < PIECE_QUEUE && card.State == CARD_BUSY) {
 			body += " The structure queue for this tab is full.";
 		} else if (piece < PIECE_QUEUE && card.State == CARD_LOCK) {
-			body += (strcmp(card.Badge, "NO SLOT") == 0) ? " No building of yours has a free slot for it." : " No working factory, or the limit is reached.";
+			if (strcmp(card.Badge, "NO SLOT") == 0) {
+				body += " No building of yours has a free slot for it.";
+			} else if (strcmp(card.Badge, "NO PAD") == 0) {
+				body += " One aircraft per helipad: every helipad of yours has an aircraft, built or ordered. Build another helipad.";
+			} else {
+				body += " No working factory, or the limit is reached.";
+			}
+		} else if (piece < PIECE_QUEUE && PlayerPtr != NULL && obj != NULL && PlayerPtr->Is_Pad_Aircraft_Full(obj)) {
+			body += " One aircraft per helipad: no more can be ordered until you build another helipad.";
 		}
 		return(true);
 	}
@@ -7509,8 +7628,35 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 			if (part == 1) {
 				int const mode = ClockFace::Clamp(AccessOptions.HudClock);
 				title = (mode == ClockFace::MODE_TIME_OF_DAY) ? "Game clock" : "Match time";
+				// The weather is the game clock's: its forecast (and, on the match face, the weather itself) is told here.
+				WeatherWord::Readout sky;
+				if (IonStormClass::Weather_Readout(sky) && sky.Now != WeatherWord::WORD_NONE) {
+					if (mode != ClockFace::MODE_TIME_OF_DAY) {
+						char now_word[40];
+						Weather_Label(now_word, sizeof(now_word), sky.Now, sky.Event);
+						stats = now_word;
+					}
+					if (sky.Next != WeatherWord::WORD_NONE) {
+						char eta[32];
+						WeatherWord::Format_Eta(eta, sizeof(eta), sky.NextSeconds);
+						char next[40];
+						WeatherWord::Upper(next, sizeof(next), WeatherWord::Name(sky.Next));
+						WeatherWord::Upper(eta, sizeof(eta), eta);
+						sprintf(text, "NEXT: %s %s", next, eta);
+						stats += (stats.empty() ? "" : "  -  ");
+						stats += text;
+					}
+				}
+				int moon = 0;
+				if (IonStormClass::Moon_Phase(moon)) {
+					char phase[32];
+					WeatherWord::Upper(phase, sizeof(phase), Lunar::Name(moon));
+					sprintf(text, "MOON: %s", phase);
+					stats += (stats.empty() ? "" : "  -  ");
+					stats += text;
+				}
 				body = (mode == ClockFace::MODE_TIME_OF_DAY)
-					? "The time of day in the game world, which follows day and night and stops while the game is paused. Click to show the match time."
+					? "The time of day and the weather in the game world. The clock stops while the game is paused. Click to show the match time."
 					: "Time since the match began, which stops while a single player or skirmish game is paused. Click to show the game clock.";
 				return(true);
 			}
@@ -8884,16 +9030,20 @@ void Update_Tip(void)
 {
 	_TipGadget.Width = 0;
 	_TipGadget.Height = 0;
-	if (_Hover < 0 || (timeGetTime() - _HoverSince) < HUD_TIP_DELAY || !GameActive || Debug_Map) {
-		_TipKey = 0;
-		return;
-	}
-
 	std::string title;
 	std::string key;
 	std::string stats;
 	std::string body;
-	if (!Tip_Content(_Hover, _HoverPart, title, key, stats, body)) {
+
+	// With nothing under the mouse, a carried pavement brush explains itself here (paveplan.h).
+	bool const explainer = _Hover < 0 && GameActive && !Debug_Map && PavePlan::Explainer(title, stats, body);
+	if (explainer) {
+		_TipPlus = 0;
+		_TipMinus = 0;
+	} else if (_Hover < 0 || (timeGetTime() - _HoverSince) < HUD_TIP_DELAY || !GameActive || Debug_Map) {
+		_TipKey = 0;
+		return;
+	} else if (!Tip_Content(_Hover, _HoverPart, title, key, stats, body)) {
 		_TipKey = 0;
 		return;
 	}
@@ -9002,7 +9152,11 @@ void Update_Tip(void)
 
 	int x;
 	int y;
-	if (_Hover >= PIECE_COUNT + HUD_SUPER_HIT) {
+	if (explainer) {
+		// Beside the sidebar at the top of the battlefield, clear of the cursor.
+		x = SidebarRect.X - width - (int)(24.0f * _Scale);
+		y = Tactical_Screen_Rect().Y + (int)(96.0f * _Scale);
+	} else if (_Hover >= PIECE_COUNT + HUD_SUPER_HIT) {
 		// A superweapon card's tooltip sits above the card.
 		int over = _Hover - PIECE_COUNT - HUD_SUPER_HIT;
 		if (over < 0 || over >= _SuperCount) {
@@ -9488,6 +9642,19 @@ void Tx_Dim(void)
 }
 
 }	// namespace
+
+
+bool Hud_Card_Badge(int rtti, int id, FactoryClass * linked, char * badge, int size)
+{
+	if (badge == NULL || size <= 0) {
+		return(false);
+	}
+	HudCardStruct card;
+	Gather_Item(card, (RTTIType)rtti, id, linked);
+	strncpy(badge, card.Badge, size - 1);
+	badge[size - 1] = '\0';
+	return(card.State == CARD_LOCK);
+}
 
 
 /// <summary>
@@ -10548,8 +10715,15 @@ void Hud_Draw(bool complete, bool listchanged)
 	GetLocalTime(&local);
 	bool const clockhover = (_Hover == PIECE_CLOCK && _HoverPart == 1);
 	bool const clockflash = (int)(_ClockFlashUntil - now) > 0;
+	WeatherWord::Readout sky;
+	IonStormClass::Weather_Readout(sky, false);
+	int moon = -1;
+	if (clockmode == ClockFace::MODE_TIME_OF_DAY && daymins >= 0 && !ClockFace::Is_Daytime(daymins)) {
+		IonStormClass::Moon_Phase(moon);
+	}
 	key = Hash_Add(Hash_Add(Hash_Add(seed, (unsigned)gameseconds), local.wHour), local.wMinute);
 	key = Hash_Add(Hash_Add(key, (unsigned)(clockmode + 1) * 4096u + (unsigned)(daymins + 1)), (clockhover ? 1u : 0u) + (clockflash ? 2u : 0u));
+	key = Hash_Add(Hash_Add(key, (unsigned)sky.Now * 256u + (unsigned)sky.Event), (unsigned)(moon + 1));
 	if (!_Pieces[PIECE_CLOCK].IsValid || key != _Pieces[PIECE_CLOCK].Key) {
 		_Pieces[PIECE_CLOCK].Key = key;
 		char game[32];
@@ -10562,7 +10736,9 @@ void Hud_Draw(bool complete, bool listchanged)
 			Format_Clock(game, gameseconds, "T+");
 		}
 		sprintf(clock, "%02d:%02d", local.wHour, local.wMinute);
-		Paint_Clock(_Pieces[PIECE_CLOCK], game, ClockFace::Label(clockmode, daymins), glyph, clock, clockhover, clockflash);
+		char weather[40];
+		Weather_Label(weather, sizeof(weather), sky.Now, sky.Event);
+		Paint_Clock(_Pieces[PIECE_CLOCK], game, ClockFace::Label(clockmode, weather), glyph, clock, clockhover, clockflash, moon);
 	}
 
 	if (spectate == 0) {

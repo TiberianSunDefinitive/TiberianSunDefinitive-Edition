@@ -602,7 +602,7 @@ void LightSourceClass::Register_Laser_Light(Coord const & start, Coord const & e
 void LightSourceClass::Register_Muzzle_Flash(Coord const & coord, int visibility, int r, int g, int b, int duration_frames)
 {
 	int const glow = std::clamp((visibility * 3) / 64, 8, 24);
-	Register_Dynamic_Light(coord, visibility, 1700, r, g, b, std::clamp(duration_frames, 1, 2), FALLOFF_INVERSE_SQUARE, glow, DLIGHT_MUZZLE);
+	Register_Dynamic_Light(coord, visibility, 1700, r, g, b, std::clamp(duration_frames, 1, 3), FALLOFF_INVERSE_SQUARE, glow, DLIGHT_MUZZLE);
 }
 
 

@@ -54,10 +54,12 @@
 #include "msgloop.h"
 #include "netshare.h"
 #include "ownrdraw.h"
+#include "playercolors.h"
 #include "preview.h"
 #include "queue.h"
 #include "rules.h"
 #include "scenario.h"
+#include "seatlimit.h"
 #include "session.h"
 #include "shellcncnet.h"
 #include "shellxwis.h"
@@ -99,18 +101,16 @@ namespace {
 // Skirmish setup
 //---------------------------------------------------------------------------------------
 
-int const SLOT_COUNT = 9;			// The local seat and eight computer seats; the ninth row exists only while the local seat observes.
-int const OBSERVER_EXTRA_SLOT = SLOT_COUNT - 1;
+// The local seat and a computer seat for every other seat the largest mode holds, and one more
+// that exists only while the local seat observes (row 09, or 17 under a sixteen-seat mode).
+int const SLOT_COUNT = MAX_PLAYERS + 1;
+static_assert(SeatLimit::MAX_SEATS == MAX_PLAYERS && SeatLimit::START_POSITIONS == MAX_START_POSITIONS && SeatLimit::DEFAULT_SEATS == DEFAULT_MAX_PLAYERS);
+static_assert(PlayerColors::COUNT == MAX_MPLAYER_COLORS && PlayerColors::COUNT >= MAX_PLAYERS);
 int const SLOT_HUMAN = -2;
 int const SLOT_CLOSED = -1;
 int const MIN_MONEY = 2500;
 int const MONEY_STEP = 250;
 int const MAP_ROW_H = 64;
-
-int const ColorText[8] = {
-	TXT_GOLD, TXT_RED, TXT_BLUE, TXT_GREEN,
-	TXT_ORANGE, TXT_SKY_BLUE, TXT_PURPLE, TXT_PINK
-};
 
 char const * const TeamName[5] = {EN_DASH, "A", "B", "C", "D"};
 
@@ -231,7 +231,7 @@ struct GenSliderType
 };
 
 GenSliderType const GenSliders[] = {
-	{"Players", &MapSeedClass::NumPlayers, 2, MAX_PLAYERS, false},
+	{"Players", &MapSeedClass::NumPlayers, 2, MAX_START_POSITIONS, false},
 	{"Tiberium", &MapSeedClass::Tiberium, 1, 100, false},
 	{"Fields", &MapSeedClass::TiberiumLayout, 0, 100, false},
 	{"Hills", &MapSeedClass::Hills, 0, 100, false},
@@ -302,6 +302,7 @@ class SkirmishScreenClass : public ShellScreenClass
 		SkirmishScreenClass(void);
 
 		void Generation_Frame(void);
+		void Shoot_Seats(char const * folder);
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
@@ -317,6 +318,7 @@ class SkirmishScreenClass : public ShellScreenClass
 		void Render_Preview(ShellCanvasClass & canvas, float x, float y, float w, float h);
 		void Render_Rules(ShellCanvasClass & canvas, float x, float y, float w, float h);
 		void Render_Players(ShellCanvasClass & canvas, float x, float y, float w);
+		void Render_Seat_Columns(ShellCanvasClass & canvas, float x, float y, float w, float h);
 		void Render_Generator(ShellCanvasClass & canvas, float x, float y, float w, float h);
 
 		int Random_Index(void) const;
@@ -346,6 +348,8 @@ class SkirmishScreenClass : public ShellScreenClass
 		bool Matches_Filter(int index) const;
 		int Map_Count(int index);
 		int Map_Max(void);
+		int Table_Seats(void) const;
+		int Table_Rows(void) const;
 		void Enforce_Slot_Limit(void);
 		void Mode_Changed(void);
 		bool Rule_Value(int rule, bool * forced = nullptr) const;
@@ -486,16 +490,26 @@ SkirmishScreenClass::SkirmishScreenClass(void) :
 			human_side = house;
 		}
 	}
-	int human_color = (Session.PrefColor >= 0 && Session.PrefColor < 8) ? Session.PrefColor : 0;
+	int human_color = PlayerColors::Is_Valid(Session.PrefColor) ? Session.PrefColor : 0;
 	Slots[0] = {SLOT_HUMAN, human_side, human_color, -1, 0};
 
-	// Three medium computers on the other sides, as the dialog sets up.
+	// Three medium computers on the other sides, as the dialog sets up. The first seats take the
+	// game's eight colours after the player's, the rest the added ones.
+	bool given[PlayerColors::COUNT] = {};
+	given[human_color] = true;
 	for (int slot = 1; slot < SLOT_COUNT; slot++) {
 		int i = slot - 1;
 		SlotType & entry = Slots[slot];
 		entry.Status = i < 3 ? DIFF_NORMAL : SLOT_CLOSED;
 		entry.Side = Houses.empty() ? -1 : Houses[i % Houses.size()];
-		entry.Color = (human_color + 1 + i) % 8;
+		int color = human_color < PlayerColors::DRAWN ? (human_color + 1 + i) % PlayerColors::DRAWN : -1;
+		if (color < 0 || given[color]) {
+			color = PlayerColors::First_Free(given);
+		}
+		if (color >= 0) {
+			given[color] = true;
+		}
+		entry.Color = color;
 		entry.Start = -1;
 		entry.Team = 0;
 		entry.Style = AIP_BALANCED;
@@ -575,11 +589,23 @@ int SkirmishScreenClass::Map_Count(int index)
 */
 int SkirmishScreenClass::Map_Max(void)
 {
-	int count = Map_Count(MapIndex);
-	if (count <= 0) count = MAX_PLAYERS;
-	count = std::min(count, GameModes::At(Session.Options.GameMode).MaxPlayers);
 	// Playing seats only: an observing local seat is not one of them.
-	return(std::clamp(count, 1, MAX_PLAYERS));
+	GameModeType const & mode = GameModes::At(Session.Options.GameMode);
+	return(SeatLimit::Seats(Map_Count(MapIndex), mode.MaxPlayers, mode.SoleSurvivor));
+}
+
+
+// Seat rows the table lists: eight, or every seat of a mode that holds more.
+int SkirmishScreenClass::Table_Seats(void) const
+{
+	return(SeatLimit::Table_Seats(GameModes::At(Session.Options.GameMode).MaxPlayers));
+}
+
+
+// Rows shown: the seats, and one more for a computer while the local seat observes.
+int SkirmishScreenClass::Table_Rows(void) const
+{
+	return(std::min(Table_Seats() + (Observing ? 1 : 0), SLOT_COUNT));
 }
 
 
@@ -649,6 +675,11 @@ void SkirmishScreenClass::Mode_Changed(void)
 */
 void SkirmishScreenClass::Enforce_Slot_Limit(void)
 {
+	// A row the table no longer lists is closed first.
+	for (int slot = Table_Rows(); slot < SLOT_COUNT; slot++) {
+		Slots[slot].Status = SLOT_CLOSED;
+	}
+
 	int limit = Map_Max();
 	for (int slot = SLOT_COUNT - 1; slot > 0 && Open_Slots() > limit; slot--) {
 		if (Slots[slot].Status != SLOT_CLOSED && Slots[slot].Status != SLOT_HUMAN) {
@@ -920,8 +951,11 @@ void SkirmishScreenClass::Cycle(int id, int slot, int direction)
 				if (Observing) {
 					// Back in play: the seat needs room on the map and a colour and start of its own.
 					// The ninth row is only there for an observer, so it must be closed first.
-					if (Slots[OBSERVER_EXTRA_SLOT].Status != SLOT_CLOSED) {
-						Status = "CLOSE SEAT 09 TO PLAY";
+					int const extra = Table_Seats();
+					if (extra < SLOT_COUNT && Slots[extra].Status != SLOT_CLOSED) {
+						char text[48];
+						snprintf(text, sizeof(text), "CLOSE SEAT %02d TO PLAY", extra + 1);
+						Status = text;
 						StatusError = true;
 						return;
 					}
@@ -933,7 +967,7 @@ void SkirmishScreenClass::Cycle(int id, int slot, int direction)
 						return;
 					}
 					if (Color_Taken(entry.Color, slot)) {
-						for (int c = 0; c < 8; c++) {
+						for (int c = 0; c < PlayerColors::COUNT; c++) {
 							if (!Color_Taken(c, slot)) {
 								entry.Color = c;
 								break;
@@ -960,8 +994,8 @@ void SkirmishScreenClass::Cycle(int id, int slot, int direction)
 		case SK_SLOT_START: {
 			if (entry.Status == SLOT_HUMAN && Observing) return;
 			int count = Map_Count(MapIndex);
-			if (count <= 0) count = 8;
-			count = std::min(count, MAX_PLAYERS);
+			if (count <= 0) count = MAX_START_POSITIONS;
+			count = std::min(count, MAX_START_POSITIONS);
 			int value = entry.Start;
 			for (int tries = 0; tries <= count + 1; tries++) {
 				value += direction;
@@ -977,10 +1011,8 @@ void SkirmishScreenClass::Cycle(int id, int slot, int direction)
 			if (entry.Status == SLOT_HUMAN && Observing) return;
 			int low = entry.Status == SLOT_HUMAN ? 0 : -1;
 			int value = entry.Color;
-			for (int tries = 0; tries <= 9; tries++) {
-				value += direction;
-				if (value > 7) value = low;
-				if (value < low) value = 7;
+			for (int tries = 0; tries <= PlayerColors::COUNT + 1; tries++) {
+				value = PlayerColors::Step(value, direction, low);
 				if (value == -1 || !Color_Taken(value, slot)) break;
 			}
 			entry.Color = value;
@@ -1312,11 +1344,11 @@ void SkirmishScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float
 	Panel(canvas, x, y, w, h);
 	float row = Panel_Head(canvas, x, y, w, "RUL", "RULES", SHELL_BLUE) + 12.0f;
 
-	// The rows are spaced from what the panel holds: three pickers, a line describing them, four
-	// sliders and the rules in two columns. If the panel is ever too short for them at their
-	// natural pitch, the pitch shrinks to fit, so nothing is clipped or overlaps.
+	// The rows are spaced from what the panel holds: the pickers, four sliders and the rules in
+	// three columns (the mode's description is the Mode row's hover tip). If the panel is ever too
+	// short for them at their natural pitch, the pitch shrinks to fit, so nothing is clipped or overlaps.
 	int const rulerows = (SKR_COUNT + 1 + 2) / 3;	// The rules and Ion storms.
-	float const fixed = 14.0f + 44.0f + 26.0f + 16.0f;
+	float const fixed = 14.0f + 26.0f + 16.0f;
 	int const hordepicks = GameModes::At(Session.Options.GameMode).Horde ? 3 : 0;
 	int const zonepicks = ZoneMode::Offered(Session.Options.GameMode) ? 1 : 0;
 	float const wanted = (3 + hordepicks + zonepicks) * 64.0f + SKS_COUNT * 58.0f + rulerows * 58.0f;
@@ -1331,6 +1363,7 @@ void SkirmishScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float
 	float const pickw = 240.0f;
 	canvas.Text(x + 32.0f, row + 14.0f, "Mode", SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
 	Cycler(canvas, x + 32.0f + pickw, row, w - 64.0f - pickw, 56.0f, mode.Name, SK_MODE, 0, GameModes::Count() > 1);
+	Tip(x + 32.0f, row, w - 64.0f, 56.0f, mode.Summary);
 	row += pickpitch;
 	canvas.Text(x + 32.0f, row + 14.0f, "Game", SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
 	Cycler(canvas, x + 32.0f + pickw, row, w - 64.0f - pickw, 56.0f, GameFirestorm ? "Firestorm" : "Tiberian Sun", SK_GAME, 0, Addon_Installed(ADDON_FIRESTORM));
@@ -1355,10 +1388,7 @@ void SkirmishScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float
 		row += pickpitch;
 	}
 
-	// The description has a row of its own, with room above and below.
-	std::string summary = Shell_Upper(mode.Summary);
-	Marquee(canvas, x + 32.0f, row + 12.0f, w - 64.0f, summary.c_str(), SHELL_FONT_MONO, 18.0f, SHELL_MUTED);
-	row += 44.0f;
+	row += 4.0f;
 
 	char buffer[64];
 	struct {
@@ -1379,7 +1409,13 @@ void SkirmishScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float
 	snprintf(buffer, sizeof(buffer), "%d", Units);
 	int unitspan = std::max(1, SessionClass::CountMax[1] - SessionClass::CountMin[1]);
 	sliders[SKS_UNITS] = {"Starting units", buffer, (Units - SessionClass::CountMin[1]) / (float)unitspan};
-	snprintf(buffer, sizeof(buffer), "%d", Tech);
+	// Horde Defence starts lower and climbs to the slider's level as levels are cleared.
+	int const starttech = Horde::Start_Tech(Session.Options.GameMode, Tech);
+	if (starttech < Tech) {
+		snprintf(buffer, sizeof(buffer), "%d TO %d", starttech, Tech);
+	} else {
+		snprintf(buffer, sizeof(buffer), "%d", Tech);
+	}
 	sliders[SKS_TECH] = {"Tech level", buffer, (Tech - 1) / (float)std::max(1, MPLAYER_BUILD_LEVEL_MAX - 1)};
 
 	float labelw = 340.0f;
@@ -1404,6 +1440,9 @@ void SkirmishScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float
 		bool forced = false;
 		bool on = Rule_Value(index, &forced);
 		Checkbox(canvas, cx, cy, colw - 16.0f, RuleName[index], on, SK_RULE, index, !forced);
+		if (forced) {
+			Tip(cx, cy, colw - 16.0f, rulepitch, "Set by the mode");
+		}
 	}
 
 	// Ion storms takes the next place after the rules (with thirteen rules, below Active weather).
@@ -1419,13 +1458,18 @@ void SkirmishScreenClass::Render_Players(ShellCanvasClass & canvas, float x, flo
 {
 	/*
 	**	Eight rows normally. An observing local seat adds a ninth, a computer seat that takes the
-	**	place the local seat would have played in; the rows share the same panel height.
+	**	place the local seat would have played in; the rows share the same panel height. A mode
+	**	of more seats lists them in two columns.
 	*/
-	int const rows = Observing ? SLOT_COUNT : SLOT_COUNT - 1;
+	int const rows = Table_Rows();
 	float headh = 64.0f;
-	float rowh = 66.0f * (SLOT_COUNT - 1) / rows;
-	float h = headh + 66.0f * (SLOT_COUNT - 1);
+	float rowh = 66.0f * DEFAULT_MAX_PLAYERS / rows;
+	float h = headh + 66.0f * DEFAULT_MAX_PLAYERS;
 	Panel(canvas, x, y, w, h);
+	if (SeatLimit::Table_Columns(rows) > 1) {
+		Render_Seat_Columns(canvas, x, y, w, h);
+		return;
+	}
 
 	struct {
 		char const * Title;
@@ -1493,13 +1537,15 @@ void SkirmishScreenClass::Render_Players(ShellCanvasClass & canvas, float x, flo
 
 		if (entry.Status != SLOT_HUMAN) {
 			Cycler(canvas, x + columns[6].X + 16.0f, cy, columns[6].W - 32.0f, ch, AIPersonality::Name(entry.Style), SK_SLOT_STYLE, slot);
+			Tip(x + columns[6].X + 16.0f, cy, columns[6].W - 32.0f, ch, AIPersonality::Summary(entry.Style));
 		}
 		float sx = x + columns[2].X + 16.0f;
 		float sw = columns[2].W - 32.0f;
 		if (entry.Status == SLOT_HUMAN && Observing) {
 			// Watching: no side, team, start or colour on the map, so only the side cycler shows.
 			Cycler(canvas, sx, cy, sw, ch, "Observer", SK_SLOT_SIDE, slot, true, SHELL_SOFT);
-			canvas.Text(x + columns[3].X + 16.0f, cy + ch / 2.0f - 12.0f, "WATCHING " DOT " TAKES NO SEAT ON THE MAP", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+			float const said = canvas.Text(x + columns[3].X + 16.0f, cy + ch / 2.0f - 12.0f, "WATCHING", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+			Tip(sx, cy, x + columns[3].X + 16.0f + said - sx, ch, "Watching takes no seat on the map");
 			continue;
 		}
 		// Under a mode that fixes the side only the local seat's cycler works, to watch instead.
@@ -1519,9 +1565,166 @@ void SkirmishScreenClass::Render_Players(ShellCanvasClass & canvas, float x, flo
 		}
 		Cycler(canvas, x + columns[4].X + 16.0f, cy, columns[4].W - 32.0f, ch, start, SK_SLOT_START, slot);
 
-		char const * colorname = entry.Color >= 0 ? Fetch_String(ColorText[entry.Color]) : "Random";
+		char const * colorname = Player_Color_Name(entry.Color);
 		Cycler(canvas, x + columns[5].X + 16.0f, cy, columns[5].W - 48.0f, ch, colorname, SK_SLOT_COLOR, slot, true,
 			entry.Color >= 0 ? Shell_Colorref_To_RGB(PlayerColorTable[entry.Color]) : 0xFFFFFFFF);
+	}
+}
+
+
+// The seat table of a mode of more than eight seats: two columns of the same rows, side by side.
+void SkirmishScreenClass::Render_Seat_Columns(ShellCanvasClass & canvas, float x, float y, float w, float h)
+{
+	int const rows = Table_Rows();
+	int const per = SeatLimit::Rows_Per_Column(rows);
+	float const headh = 64.0f;
+	float const rowh = 66.0f * DEFAULT_MAX_PLAYERS / per;
+	float const gap = 24.0f;
+	float const cw = (w - gap) / 2.0f;
+
+	struct {
+		char const * Title;
+		float X;
+		float W;
+	} const columns[] = {
+		{"#", 0.0f, 72.0f},
+		{"PLAYER", 72.0f, 420.0f},
+		{"STYLE", 492.0f, 300.0f},
+		{"SIDE", 792.0f, 260.0f},
+		{"TEAM", 1052.0f, 160.0f},
+		{"START", 1212.0f, 180.0f},
+		{"COLOR", 1392.0f, cw - 1392.0f},
+	};
+	int const forced = Forced_Side();
+	std::string const forcedtitle = forced >= 0 ? std::string("SIDE " DOT " ") + Shell_Upper(Side_Name(forced)) + " ONLY" : std::string();
+	for (int half = 0; half < 2; half++) {
+		float const hx = x + half * (cw + gap);
+		for (auto const & column : columns) {
+			bool const lock = forced >= 0 && &column == &columns[3];
+			canvas.Text(hx + column.X + 24.0f, y + 20.0f, lock ? forcedtitle.c_str() : column.Title, SHELL_FONT_MONO, 20.0f, lock ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		}
+	}
+	canvas.Fill(x, y + headh, w, 2.0f, SHELL_RULE);
+	canvas.Fill(x + cw + gap / 2.0f - 1.0f, y + 12.0f, 2.0f, h - 24.0f, SHELL_RULE);
+
+	bool const coop = GameModes::At(Session.Options.GameMode).Horde && !Horde::Setup_Versus(Session.Options.GameMode, Session.Options.HordeSetup);
+	bool const teams = !coop && (GameModes::At(Session.Options.GameMode).Teams != MODETEAMS_NONE || Horde::Setup_Versus(Session.Options.GameMode, Session.Options.HordeSetup));
+
+	for (int slot = 0; slot < rows; slot++) {
+		SlotType const & entry = Slots[slot];
+		float const hx = x + (slot / per) * (cw + gap);
+		float const ry = y + headh + (slot % per) * rowh;
+		float const cy = ry + 6.0f;
+		float const ch = rowh - 12.0f;
+		bool const open = entry.Status != SLOT_CLOSED;
+		if (slot % per > 0) {
+			canvas.Fill(hx + 16.0f, ry, cw - 32.0f, 2.0f, 0x15181C);
+		}
+
+		char number[8];
+		snprintf(number, sizeof(number), "%02d", slot + 1);
+		canvas.Text(hx + 24.0f, ry + rowh / 2.0f - 14.0f, number, SHELL_FONT_MONO, 22.0f, open ? SHELL_SOFT : SHELL_RULE2);
+
+		float const px = hx + columns[1].X + 8.0f;
+		float const pw = columns[1].W - 16.0f;
+		if (entry.Status == SLOT_HUMAN) {
+			bool hover = Is_Hover(SK_SLOT_NAME, slot);
+			canvas.Fill(px, cy, pw, ch, Editing || hover ? SHELL_PANEL2 : SHELL_PANEL);
+			canvas.Frame(px, cy, pw, ch, 2.0f, Editing ? SHELL_GREEN : (hover ? SHELL_SOFT : SHELL_RULE));
+			std::string const shown = Fit(canvas, Name.c_str(), SHELL_FONT_BODY_BOLD, 24.0f, pw - 110.0f);
+			float tw = canvas.Text(px + 16.0f, cy + ch / 2.0f - 15.0f, shown.c_str(), SHELL_FONT_BODY_BOLD, 24.0f, SHELL_WHITE);
+			if (Editing && (GetTickCount() / 500) % 2 == 0) {
+				canvas.Fill(px + 20.0f + tw, cy + 8.0f, 3.0f, ch - 16.0f, SHELL_GREEN);
+			}
+			canvas.Text(px + pw - 16.0f, cy + ch / 2.0f - 11.0f, Editing ? "ENTER" : "YOU", SHELL_FONT_MONO, 18.0f, Editing ? SHELL_GREEN : SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+			Hit(px, cy, pw, ch, SK_SLOT_NAME, slot);
+			Tip(px, cy, pw, ch, Editing ? "Enter sets the name" : Name.c_str());
+		} else {
+			char const * level = "Closed";
+			if (entry.Status == DIFF_EASY) level = "Easy AI";
+			if (entry.Status == DIFF_NORMAL) level = "Medium AI";
+			if (entry.Status == DIFF_HARD) level = "Hard AI";
+			bool full = entry.Status == SLOT_CLOSED && Open_Slots() >= Map_Max();
+			if (full) level = "Unavailable";
+			Compact_Cycler(canvas, px, cy, pw, ch, level, SK_SLOT_TYPE, slot, !full);
+			Tip(px, cy, pw, ch, full ? "Every seat the match holds is taken" : "Open or close the seat, or set the computer's level");
+		}
+
+		if (!open) {
+			continue;
+		}
+
+		if (entry.Status != SLOT_HUMAN) {
+			Compact_Cycler(canvas, hx + columns[2].X + 8.0f, cy, columns[2].W - 16.0f, ch, AIPersonality::Name(entry.Style), SK_SLOT_STYLE, slot);
+			Tip(hx + columns[2].X + 8.0f, cy, columns[2].W - 16.0f, ch, AIPersonality::Summary(entry.Style));
+		}
+		float const sx = hx + columns[3].X + 8.0f;
+		float const sw = columns[3].W - 16.0f;
+		if (entry.Status == SLOT_HUMAN && Observing) {
+			Compact_Cycler(canvas, sx, cy, sw, ch, "Observer", SK_SLOT_SIDE, slot, true, SHELL_SOFT);
+			float const said = canvas.Text(hx + columns[4].X + 8.0f, cy + ch / 2.0f - 11.0f, "WATCHING", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+			Tip(sx, cy, hx + columns[4].X + 8.0f + said - sx, ch, "Watching takes no seat on the map");
+			continue;
+		}
+		int const side = forced >= 0 ? forced : entry.Side;
+		Compact_Cycler(canvas, sx, cy, sw, ch, Side_Name(side), SK_SLOT_SIDE, slot, forced < 0 || entry.Status == SLOT_HUMAN, side >= 0 ? Side_Color(side) : 0xFFFFFFFF);
+
+		Compact_Cycler(canvas, hx + columns[4].X + 8.0f, cy, columns[4].W - 16.0f, ch, coop ? "Co-op" : TeamName[entry.Team], SK_SLOT_TEAM, slot, teams);
+		Tip(hx + columns[4].X + 8.0f, cy, columns[4].W - 16.0f, ch, teams ? "Team: seats on one team are allies" : "This mode plays without teams");
+
+		char start[16];
+		if (entry.Start >= 0) {
+			snprintf(start, sizeof(start), "%d", entry.Start + 1);
+		} else {
+			strcpy(start, "Any");
+		}
+		Compact_Cycler(canvas, hx + columns[5].X + 8.0f, cy, columns[5].W - 16.0f, ch, start, SK_SLOT_START, slot);
+		Tip(hx + columns[5].X + 8.0f, cy, columns[5].W - 16.0f, ch, "Start position; Any lets the game choose");
+
+		float const colx = hx + columns[6].X + 8.0f;
+		float const colw = columns[6].W - 24.0f;
+		Compact_Cycler(canvas, colx, cy, colw, ch, Player_Color_Name(entry.Color), SK_SLOT_COLOR, slot, true,
+			PlayerColors::Is_Valid(entry.Color) ? Shell_Colorref_To_RGB(PlayerColorTable[entry.Color]) : 0xFFFFFFFF);
+		Tip(colx, cy, colw, ch, Player_Color_Name(entry.Color));
+	}
+}
+
+
+// Test only (-SHELLSHOT=): the seat table under Battle (eight seats) and Sole Survivor (sixteen,
+// playing and observing), each at 3840x2160 and 1920x1080, as BMP files in the folder.
+void SkirmishScreenClass::Shoot_Seats(char const * folder)
+{
+	struct {
+		char const * Name;
+		char const * Mode;
+		bool Observe;
+	} const shots[] = {
+		{"battle", "Battle", false},
+		{"survivor16", "SoleSurvivor", false},
+		{"survivor16_observer", "SoleSurvivor", true},
+	};
+	int const levels[3] = {DIFF_EASY, DIFF_NORMAL, DIFF_HARD};
+	for (auto const & shot : shots) {
+		Session.Options.GameMode = std::max(0, GameModes::Find(shot.Mode));
+		Mode_Changed();
+		Observing = shot.Observe;
+		for (int slot = 1; slot < SLOT_COUNT; slot++) {
+			SlotType & entry = Slots[slot];
+			entry.Status = slot < Table_Rows() ? levels[slot % 3] : SLOT_CLOSED;
+			entry.Side = Houses.empty() ? -1 : Houses[slot % Houses.size()];
+			entry.Color = Observing ? slot - 1 : (slot < PlayerColors::COUNT ? slot : -1);
+			entry.Start = slot < 4 ? slot : -1;
+			entry.Team = 0;
+			entry.Style = slot % (AIP_RANDOM + 1);
+		}
+		Slots[0].Color = 0;
+		Enforce_Slot_Limit();
+		int const sizes[2][2] = {{3840, 2160}, {1920, 1080}};
+		for (auto const & size : sizes) {
+			char path[MAX_PATH];
+			snprintf(path, sizeof(path), "%s/skirmish_%s_%dx%d.bmp", folder, shot.Name, size[0], size[1]);
+			Snapshot(path, size[0], size[1]);
+		}
 	}
 }
 
@@ -1956,8 +2159,8 @@ void SkirmishScreenClass::Load_Setup(void)
 		char section[16];
 		snprintf(section, sizeof(section), "Seat%d", slot);
 		if (!ini.Is_Present(section)) {
-			// Setups saved before the observer's ninth seat simply leave it closed.
-			if (slot == OBSERVER_EXTRA_SLOT) {
+			// Setups saved before the observer's ninth seat, or before sixteen seats, leave the rest closed.
+			if (slot >= DEFAULT_MAX_PLAYERS) {
 				loaded[slot] = Slots[slot];
 				loaded[slot].Status = SLOT_CLOSED;
 				continue;
@@ -1976,7 +2179,7 @@ void SkirmishScreenClass::Load_Setup(void)
 
 		if ((slot == 0) != (entry.Status == SLOT_HUMAN)) valid = false;
 		if (entry.Status != SLOT_HUMAN && entry.Status != SLOT_CLOSED && entry.Status != DIFF_EASY && entry.Status != DIFF_NORMAL && entry.Status != DIFF_HARD) valid = false;
-		if (entry.Color < -1 || entry.Color > 7 || entry.Team < 0 || entry.Team > 4 || entry.Start < -1 || entry.Start >= MAX_PLAYERS) valid = false;
+		if (entry.Color < -1 || entry.Color >= PlayerColors::COUNT || entry.Team < 0 || entry.Team > 4 || entry.Start < -1 || entry.Start >= MAX_START_POSITIONS) valid = false;
 		if (entry.Side != -1 && std::find(Houses.begin(), Houses.end(), entry.Side) == Houses.end()) valid = false;
 		if (entry.Status != SLOT_CLOSED && entry.Color >= 0 && !(slot == 0 && observe)) {
 			if (colors & (1u << entry.Color)) valid = false;
@@ -1992,8 +2195,8 @@ void SkirmishScreenClass::Load_Setup(void)
 			Slots[slot] = loaded[slot];
 		}
 		Observing = observe;
-		if (!Observing) {
-			Slots[OBSERVER_EXTRA_SLOT].Status = SLOT_CLOSED;
+		for (int slot = Table_Rows(); slot < SLOT_COUNT; slot++) {
+			Slots[slot].Status = SLOT_CLOSED;
 		}
 	}
 
@@ -2134,11 +2337,11 @@ bool SkirmishScreenClass::Start_Game(void)
 	seat_teams[0] = Observing ? 0 : Slots[0].Team;
 	int seated = 1;
 
-	bool color_taken[8];
+	bool color_taken[PlayerColors::COUNT];
 	memset(color_taken, 0, sizeof(color_taken));
 	for (int slot = 0; slot < SLOT_COUNT; slot++) {
 		if (slot == 0 && Observing) continue;
-		if (Slots[slot].Status != SLOT_CLOSED && Slots[slot].Color >= 0 && Slots[slot].Color < 8) {
+		if (Slots[slot].Status != SLOT_CLOSED && PlayerColors::Is_Valid(Slots[slot].Color)) {
 			color_taken[Slots[slot].Color] = true;
 		}
 	}
@@ -2156,9 +2359,9 @@ bool SkirmishScreenClass::Start_Game(void)
 		bot->Player.House = forced >= 0 ? forced : entry.Side;
 
 		int color = entry.Color;
-		if (color < 0 || color >= 8) {
+		if (!PlayerColors::Is_Valid(color)) {
 			color = 0;
-			for (int c = 0; c < 8; c++) {
+			for (int c = 0; c < PlayerColors::COUNT; c++) {
 				if (!color_taken[c]) {
 					color = c;
 					color_taken[c] = true;
@@ -2180,7 +2383,7 @@ bool SkirmishScreenClass::Start_Game(void)
 
 	// The observer's house has no units to show its colour on; it takes one the players left.
 	if (Observing) {
-		for (int c = 0; c < 8; c++) {
+		for (int c = 0; c < PlayerColors::COUNT; c++) {
 			if (!color_taken[c]) {
 				who->Player.Color = c;
 				break;
@@ -2966,7 +3169,9 @@ enum OptionSettingType {
 	OS_SUN_SHADING,
 	OS_BLEND_GROUND,
 	OS_GROUND_VARIATION,
+	OS_REFLECTIONS,
 	OS_DAMAGE_DETAIL,
+	OS_BUILDING_COLLAPSE,
 	OS_VOXEL_SMOOTH,
 	OS_SMOOTH_TURNING,
 	OS_IDLE_ANIM,
@@ -3004,6 +3209,7 @@ enum OptionSettingType {
 	OS_CAMEOTEXT,
 	OS_ACTIONLINES,
 	OS_BOX_HARVESTERS,
+	OS_MOVE_PREVIEW,
 	OS_TOOLTIPS,
 	OS_NET_AUTOCONNECT,
 	OS_NET_JOINQUIT,
@@ -3053,6 +3259,10 @@ enum OptionSettingType {
 	OS_ACCESS_TTS_ENGINE,
 	OS_ACCESS_TTS_LANGUAGES,
 	OS_ACCESS_TTS_PITCH,
+	OS_HEADLIGHT_BEAMS,
+	OS_SINKING_TURRETS,
+	OS_DISCORD_STATUS,
+	OS_DISCORD_INVITES,
 };
 
 /*
@@ -3790,11 +4000,11 @@ void OptionsScreenClass::Row_Cycler(ShellCanvasClass & canvas, float x, float & 
 }
 
 
-// A cheat's toggle, with its one-line description under the name.
+// A cheat's toggle; what it does is the row's hover tip.
 void OptionsScreenClass::Row_Cheat(ShellCanvasClass & canvas, float x, float & y, float w, CheatRowType const & row, bool on, bool enabled)
 {
-	canvas.Text(x + 32.0f, y + 14.0f, row.Label, SHELL_FONT_BODY, 30.0f, enabled || on ? SHELL_WHITE : SHELL_MUTED);
-	Marquee(canvas, x + 32.0f, y + 56.0f, w - 32.0f - 96.0f - 64.0f, row.Note, SHELL_FONT_BODY, 20.0f, SHELL_MUTED);
+	canvas.Text(x + 32.0f, y + 30.0f, row.Label, SHELL_FONT_BODY, 30.0f, enabled || on ? SHELL_WHITE : SHELL_MUTED);
+	Tip(x + 32.0f, y, w - 64.0f, 100.0f, row.Note);
 	Toggle(canvas, x + w - 32.0f - 96.0f, y + 26.0f, on, OP_SETTING, row.Setting, enabled);
 	canvas.Fill(x + 32.0f, y + 98.0f, w - 64.0f, 2.0f, 0x15181C);
 	y += 100.0f;
@@ -4025,6 +4235,9 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 		canvas.Text(SHELL_MARGIN + 32.0f, ny + 44.0f, code, SHELL_FONT_MONO, 26.0f, on ? SHELL_BLACK : SHELL_MUTED);
 		canvas.Text(SHELL_MARGIN + 116.0f, ny + 38.0f, sections[index], SHELL_FONT_DISPLAY, 34.0f, on ? SHELL_BLACK : SHELL_WHITE, SHELL_ALIGN_LEFT, 0.08f);
 		Hit(SHELL_MARGIN, ny, 600.0f, 120.0f, OP_NAV, index);
+		if (index == OPS_DEVELOPER) {
+			Tip(SHELL_MARGIN, ny, 600.0f, 120.0f, "Shown with Developer=yes under [Debug] in SUN.INI; saved under [Developer]");
+		}
 		ny += 132.0f;
 	}
 
@@ -4057,13 +4270,14 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				bool const on = InGame ? Cheats::Is_On(PlayerPtr, row.Flag) : refusal == nullptr && (Options.CheatFlags & row.Flag) != 0;
 				Row_Cheat(canvas, c2, y, cw, row, on, refusal == nullptr);
 			}
+			Tip(c2, cheat_y, cw, 70.0f, "Skirmish and campaign only. A match with cheats is unrated.");
 			char const * status = refusal;
 			if (InGame && Cheats::Match_Unrated()) {
 				status = "THIS MATCH IS UNRATED";
-			} else if (status == nullptr) {
-				status = "SKIRMISH AND CAMPAIGN ONLY " DOT " A MATCH WITH CHEATS IS UNRATED";
 			}
-			canvas.Text(c2 + 32.0f, y + 34.0f, status, SHELL_FONT_MONO, 20.0f, refusal != nullptr && !(InGame && Cheats::Match_Unrated()) ? SHELL_MUTED : SHELL_AMBER, SHELL_ALIGN_LEFT, 0.12f);
+			if (status != nullptr) {
+				canvas.Text(c2 + 32.0f, y + 34.0f, status, SHELL_FONT_MONO, 20.0f, refusal != nullptr && !(InGame && Cheats::Match_Unrated()) ? SHELL_MUTED : SHELL_AMBER, SHELL_ALIGN_LEFT, 0.12f);
+			}
 			break;
 		}
 
@@ -4090,10 +4304,10 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			Row_Cycler(canvas, cx, y, cw, "Scale filter", filter, OS_SCALEMODE);
 			Row_Toggle(canvas, cx, y, cw, "Integer scaling", Options.IntegerScaling, OS_INTEGER);
 			Row_Toggle(canvas, cx, y, cw, "Stretch movies", Options.StretchMovies, OS_STRETCH);
-			// Twelve quality rows fill the right column, so the shroud group sits under the display group.
+			// Fourteen quality rows fill the right column, so the shroud group sits under the display group.
 			float const shroud_y = y + OPTIONS_NEXT_GROUP;
 
-			y = Group(canvas, c2, SHELL_BODY_Y, cw, "QLT", "QUALITY", SHELL_BLUE, 12);
+			y = Group(canvas, c2, SHELL_BODY_Y, cw, "QLT", "QUALITY", SHELL_BLUE, 14);
 			char const * const detail[] = {"Low", "Medium", "High"};
 			int level = std::clamp(Options.DetailLevel, 0, OptionsClass::MAX_DETAIL_SETTING - 1);
 			Row_Slider(canvas, c2, y, cw, "Detail", level / (float)(OptionsClass::MAX_DETAIL_SETTING - 1), OS_DETAIL, detail[level]);
@@ -4107,8 +4321,14 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			Row_Toggle(canvas, c2, y, cw, "Blend ground tiles", Options.BlendGround, OS_BLEND_GROUND);
 			// GPU world view only (docs/gpu_ground_shading.md, Ground variation); a local display setting.
 			Row_Toggle(canvas, c2, y, cw, "Ground variation", Options.GroundVariation, OS_GROUND_VARIATION);
+			// GPU world view only (docs/gpu_water_stealth.md section 3.16); a local display setting.
+			Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Water, wet ground and ice mirror what stands behind them");
+			Row_Toggle(canvas, c2, y, cw, "Reflections", Options.Reflections, OS_REFLECTIONS);
 			// GPU world view only (docs/gpu_damage_look.md); a local display setting.
 			Row_Toggle(canvas, c2, y, cw, "Damage detail", Options.DamageDetail, OS_DAMAGE_DETAIL);
+			// GPU world view only (collapsefx.h, docs/_triage/plan-building-destruction.md); a local display setting.
+			Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "A destroyed structure sinks into its footprint in a cloud of dust instead of vanishing");
+			Row_Toggle(canvas, c2, y, cw, "Building collapse", Options.BuildingCollapse, OS_BUILDING_COLLAPSE);
 			// GPU world view, Modern HD look only (docs/gpu_voxels.md section 11); a local display setting.
 			Row_Toggle(canvas, c2, y, cw, "Smooth vehicles", Options.VoxelSupersample, OS_VOXEL_SMOOTH);
 			// Modern visual mode (docs/smooth_turning.md); a local display setting.
@@ -4117,7 +4337,9 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			Row_Toggle(canvas, c2, y, cw, "Show hidden objects", Options.ShowHiddenObjects, OS_HIDDEN_OBJECTS);
 			char const * const idle[] = {"Off", "Subtle", "All"};
 			Row_Cycler(canvas, c2, y, cw, "Vehicle idle animations", idle[std::clamp(Options.VehicleIdleAnimations, 0, 2)], OS_IDLE_ANIM);
-			// The environment's own dust, spores, mist and flurries on top of the weather cycle (code/atmosphere.h); a local display setting.
+			// The environment's own dust, spores, mist and flurries on top of the weather cycle (code/atmosphere.h), and the
+			// spray mist at the foot of waterfalls (fallmist.h, GPU world view); a local display setting.
+			Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Dust, spores, mist and flurries of the map's weather, and spray mist where waterfalls land");
 			char const * const atmosphere[] = {"Off", "Light", "Varied", "Heavy"};
 			Row_Cycler(canvas, c2, y, cw, "Weather", atmosphere[std::clamp(Options.AtmosphereMode, 0, 3)], OS_ATMOSPHERE);
 
@@ -4131,6 +4353,15 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			float const haze = std::clamp(Options.ShroudHaze, 0.0f, 2.0f);
 			snprintf(buffer, sizeof(buffer), "%.0f%%", haze * 100.0f);
 			Row_Slider(canvas, cx, y, cw, "Shroud haze", haze / 2.0f, OS_SHROUD_HAZE, buffer);
+
+			// Two rows end at 1834 of the 1920 the column may use.
+			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "LMP", "LIGHTS AND STRUCTURES", SHELL_BLUE, 2);
+			// GPU world view only (docs/gpu_lighting.md, headlight beams); a local display setting.
+			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "A soft glow on the ground from vehicle headlights at night");
+			Row_Toggle(canvas, cx, y, cw, "Headlight beams", Options.HeadlightBeams, OS_HEADLIGHT_BEAMS);
+			// Modern visual mode (turretsink.h, prototype); a local display setting.
+			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Idle Nod laser turrets lower into their base and rise when an enemy comes near. Looks only: they fire as before");
+			Row_Toggle(canvas, cx, y, cw, "Sinking laser turrets", Options.SinkingLaserTurrets, OS_SINKING_TURRETS);
 			break;
 		}
 
@@ -4219,6 +4450,14 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			Row_Cycler(canvas, cx, y, cw, "Clock readout", ClockFace::Name(AccessOptions.HudClock), OS_HUDCLOCK);
 			Row_Toggle(canvas, cx, y, cw, "House-colour logos", AccessOptions.HouseLogos, OS_ACCESS_HOUSELOGOS);
 
+			// The whole game's Discord switches ([Discord], mirrored to [CnCNet]; discordrpc.h).
+			DiscordSettingsType const & discord = Discord_Settings();
+			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "DSC", "DISCORD", SHELL_BLUE, 2);
+			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Shows what you are playing on your Discord profile, in every mode. Discord's overlay is switched on in Discord's own settings");
+			Row_Toggle(canvas, cx, y, cw, "Discord status", discord.Status && Discord_Available, OS_DISCORD_STATUS, nullptr, Discord_Available);
+			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Lets Discord friends join your online or local network room from your profile. Needs Discord status");
+			Row_Toggle(canvas, cx, y, cw, "Discord invites", discord.Status && discord.Invites && Discord_Available, OS_DISCORD_INVITES, nullptr, discord.Status && Discord_Available);
+
 			y = Group(canvas, c2, SHELL_BODY_Y, cw, "UNT", "UNITS", SHELL_GREEN, 5);
 			char const * const bars[] = {"Default", "Damaged", "All visible"};
 			Row_Cycler(canvas, c2, y, cw, "Health bars", bars[std::clamp(AccessOptions.HealthBars, 0, 2)], OS_ACCESS_HEALTHBARS);
@@ -4238,8 +4477,10 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			y += 100.0f;
 			Row_Toggle(canvas, cx, y, cw, "Build grid keys", AccessOptions.HudGridKeys, OS_ACCESS_GRIDKEYS);
 
-			y = Group(canvas, c2, SHELL_BODY_Y, cw, "MSE", "MOUSE", SHELL_GREEN, 7);
+			y = Group(canvas, c2, SHELL_BODY_Y, cw, "MSE", "MOUSE", SHELL_GREEN, 8);
 			Row_Cycler(canvas, c2, y, cw, "Click scheme", Options.ClickScheme == OptionsClass::CLICK_SCHEME_MODERN ? "Modern" : "Classic", OS_CLICKSCHEME);
+			Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Hold the order button to see where the group will go");
+			Row_Toggle(canvas, c2, y, cw, "Move preview", Options.MovePreview, OS_MOVE_PREVIEW);
 			int scroll = (OptionsClass::MAX_SCROLL_SETTING - 1) - Options.ScrollRate;
 			snprintf(buffer, sizeof(buffer), "%d", scroll + 1);
 			Row_Slider(canvas, c2, y, cw, "Scroll speed", scroll / 6.0f, OS_SCROLLRATE, buffer);
@@ -4284,11 +4525,15 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			std::vector<CnCNetToggleType> const & toggles = CnCNet_Toggles();
 			int online = 0;
 			int lobby = 0;
-			for (CnCNetToggleType const & toggle : toggles) (toggle.Lobby ? lobby : online)++;
+			// Discord's switches are on the Interface page, for the whole game.
+			auto discord_row = [](CnCNetToggleType const & toggle) {
+				return(toggle.Value == &CnCNetSettingsType::DiscordStatus || toggle.Value == &CnCNetSettingsType::DiscordInvites);
+			};
+			for (CnCNetToggleType const & toggle : toggles) if (!discord_row(toggle)) (toggle.Lobby ? lobby : online)++;
 
 			float y = Group(canvas, cx, SHELL_BODY_Y, cw, "CNC", "CNCNET", SHELL_GREEN, online + 3);
 			for (int index = 0; index < (int)toggles.size(); index++) {
-				if (toggles[index].Lobby) continue;
+				if (toggles[index].Lobby || discord_row(toggles[index])) continue;
 				Row(canvas, cx, y, cw, toggles[index].Label);
 				Toggle(canvas, cx + cw - 32.0f - 96.0f, y + 26.0f, net.*(toggles[index].Value), OP_NET_TOGGLE, index, toggles[index].Available);
 				canvas.Fill(cx + 32.0f, y + 98.0f, cw - 64.0f, 2.0f, 0x15181C);
@@ -4297,8 +4542,9 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			char const * const modes[2] = {"Closest relay", "A relay I choose"};
 			Row_Cycler(canvas, cx, y, cw, "Relay for games I host", modes[net.RelayMode != 0 ? 1 : 0], OS_NET_RELAYMODE);
 			Row(canvas, cx, y, cw, "Chosen relay");
-			std::string relay = net.Relay.empty() ? std::string("Pick one in the CnCNet lobby's settings") : net.Relay;
+			std::string relay = net.Relay.empty() ? std::string("Not set") : net.Relay;
 			canvas.Text(cx + cw - 32.0f, y + 32.0f, relay.c_str(), SHELL_FONT_MONO, 22.0f, net.Relay.empty() ? SHELL_MUTED : SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.06f);
+			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Pick a relay in the CnCNet lobby's settings");
 			y += 100.0f;
 			char const * const protocols[2] = {"V3 static", "V2 legacy"};
 			Row_Cycler(canvas, cx, y, cw, "Relay protocol", protocols[net.RelayVersion == 2 ? 1 : 0], OS_NET_PROTOCOL);
@@ -4330,11 +4576,6 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			Row_Edit(canvas, c2, y, cw, "Your name", 1, Session.Handle);
 			Row_Edit(canvas, c2, y, cw, "Lobby port (UDP)", 2, std::to_string(net.LanLobbyPort));
 			Row_Edit(canvas, c2, y, cw, "Match port (UDP)", 3, std::to_string(net.LanGamePort));
-
-			XwisSettingsType const & xwis = Xwis_Settings();
-			y = Group(canvas, c2, y + OPTIONS_NEXT_GROUP, cw, "XWS", "XWIS", SHELL_BLUE, 2);
-			Row_Toggle(canvas, c2, y, cw, "Remember XWIS sign-in", xwis.Remember, OS_XWIS_REMEMBER);
-			Row_Toggle(canvas, c2, y, cw, "Use unfinished XWIS steps", xwis.AllowUnfinished, OS_XWIS_UNFINISHED);
 			break;
 		}
 
@@ -4360,7 +4601,6 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 
 			y = Group(canvas, c2, SHELL_BODY_Y, cw, "FX", "EFFECTS", SHELL_BLUE, (int)std::size(effect_rows));
 			for (int group : effect_rows) look_row(c2, y, group);
-			canvas.Text(c2 + 32.0f, y + OPTIONS_NEXT_GROUP, "SUN.INI [DEBUG] DEVELOPER=YES " DOT " SAVED UNDER [DEVELOPER]", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
 			break;
 		}
 	}
@@ -4943,6 +5183,24 @@ void OptionsScreenClass::Change(int setting, int direction)
 			Options.BuildingNightLights = !Options.BuildingNightLights;	// Render-only; read each frame by tactical.cpp.
 			break;
 
+		case OS_HEADLIGHT_BEAMS:
+			Options.HeadlightBeams = !Options.HeadlightBeams;	// Render-only; read each frame by tactical.cpp.
+			break;
+
+		case OS_SINKING_TURRETS:
+			Options.SinkingLaserTurrets = !Options.SinkingLaserTurrets;	// Render-only; read each frame by turretsink.cpp.
+			break;
+
+		case OS_DISCORD_STATUS:
+		case OS_DISCORD_INVITES: {
+			DiscordSettingsType const & discord = Discord_Settings();
+			bool const status = setting == OS_DISCORD_STATUS ? !discord.Status : discord.Status;
+			bool const invites = setting == OS_DISCORD_INVITES ? !discord.Invites : discord.Invites;
+			Discord_Change_Settings(status, invites);
+			Options.Save_Settings();
+			break;
+		}
+
 		case OS_SMOOTH_STRUCT:
 			Options.SmoothStructureAnims = !Options.SmoothStructureAnims;	// Render-only; read each frame by anim.cpp.
 			break;
@@ -4955,12 +5213,20 @@ void OptionsScreenClass::Change(int setting, int direction)
 			Options.DamageDetail = !Options.DamageDetail;	// Render-only; read each frame by damagefx.cpp.
 			break;
 
+		case OS_BUILDING_COLLAPSE:
+			Options.BuildingCollapse = !Options.BuildingCollapse;	// Render-only; read by collapsefx.cpp.
+			break;
+
 		case OS_GROUND_VARIATION:
 			Options.GroundVariation = !Options.GroundVariation;	// Render-only; read each frame by gputerrain.cpp.
 			break;
 
 		case OS_BLEND_GROUND:
 			Options.BlendGround = !Options.BlendGround;	// Render-only; read each frame by gputerrain.cpp.
+			break;
+
+		case OS_REFLECTIONS:
+			Options.Reflections = !Options.Reflections;	// Render-only; read each frame by gputerrain.cpp.
 			break;
 
 		case OS_SMOOTH_TURNING:
@@ -5031,6 +5297,10 @@ void OptionsScreenClass::Change(int setting, int direction)
 
 		case OS_BOX_HARVESTERS:
 			Options.BoxSelectSkipsHarvesters = !Options.BoxSelectSkipsHarvesters;
+			break;
+
+		case OS_MOVE_PREVIEW:
+			Options.MovePreview = !Options.MovePreview;	// Local input and drawing only (moveprev.h).
 			break;
 
 		case OS_ACTIONLINES:
@@ -5551,6 +5821,11 @@ int Shell_Skirmish_Setup(void)
 	int result = 0;
 	{
 		SkirmishScreenClass screen;
+		if (Shell_Shot_Folder() != nullptr) {
+			screen.Shoot_Seats(Shell_Shot_Folder());
+			// A test run ends here; nothing of the session needs saving.
+			ExitProcess(0);
+		}
 		result = screen.Run();
 	}
 

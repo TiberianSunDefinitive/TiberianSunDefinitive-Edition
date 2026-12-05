@@ -1,18 +1,55 @@
 # Sound assignment tool
 
+## What changed (2026-12-04)
+
+* **No separate save step.** Every edit saves itself to `assignments.json` a moment later; the title bar says "saving..." until
+  it has. "Save now" (Ctrl+S) is still there.
+* **Apply to the game**, one button: it saves, writes the saved choices into the game data (as `apply_assignments.py --write`),
+  rebuilds the archives those files live in (`pack_game_data.py`, with its read-back and stock-name checks), installs them in the
+  game folder and shows one result line, such as "Applied 2 INI lines in 1 file. Rebuilt and installed EXPAND99.MIX. Start the game
+  to hear it." It refuses while the game runs from the game folder. The archives it replaces are moved to
+  `<dist>/_archive/sound-apply/<stamp>/`, the INI files it edits are copied to `_history/ini/` first; "details" shows the full log.
+  It packs the whole `game-src` folder of each archive it rebuilds, so anything else changed there since the last release goes in
+  too. When an Apply stops after writing game-src (the pack fails, the game starts meanwhile, an archive is locked), the archives
+  still owed are kept in `<dist>/_build/sound-apply/pending.json`; the next Apply rebuilds and installs them even with no new
+  choices ("No new choices; the last Apply had not finished installing. Rebuilt and installed ..."), and removes the record once
+  they are installed. A new archive is copied in under a temporary name before the old one is moved aside, so a failed copy leaves
+  the installed archive in place.
+* **Keys for the hands-on loop**: Up/Down pick a library row (also while typing in the library search), Space hears it, C hears the
+  highlighted slot as it is now, Enter or A adds the row to the highlighted slots, `[` and `]` step through the slots.
+* **One sound to many events**: Ctrl+click several slot cards to highlight them all; + or Enter adds the sound to each of them, on
+  every picked item, as one undo step.
+* **Find by typing**: the item search also matches event names (death, crush, select, fire and so on), and Enter picks the first
+  match.
+* **Every catalogued announcer line plays** (wave 1400): the Announcer line names library decodes the original EVA and CABAL
+  recordings from the installed speech archives, so a line such as `01-N192` ("Convoy truck lost.") is heard, not only named, and
+  its folder says which side hears it. Before, only the Definitive lines with a loose file could be heard.
+* **Tiberium Wars mech sounds** (wave 1400): a new library of 100 walker sounds (Juggernaut, Avatar, Mammoth, Scrin tripod
+  footsteps, servos, move starts, idle loops) for the Engine / movement loop slot of the walkers. Staged only: nothing plays them
+  until they are picked and applied.
+* Undo and redo (Ctrl+Z, Ctrl+Y) and the **Unassigned** filter work as before; an undo is saved like any other edit.
+
 A local browser page for choosing which sounds each unit, structure and weapon plays: voice responses, voice sets,
 engine and step loops, structure select sounds and weapon reports. It also covers features that take sounds but are not
 rules objects (announcer lines, superweapons, UI and world sounds, ambient layers, animation sounds), see Features below.
-It records the choices in `assignments.json` and never edits a game file. `apply_assignments.py` turns that file into INI changes, and changes nothing unless it is run
-with `--write`.
+It records the choices in `assignments.json`; only **Apply to the game** (or `apply_assignments.py --write`) changes game data.
 
 ## Start
 
-Double-click `C:\Westwood\SUN\Assign sounds.bat`, or run
+Double-click `C:\Westwood\SUN-dev\Assign sounds.bat`, or run
 
 ```
-py -I assign_sounds.py [--port 8775] [--no-browser] [--out FILE] [--game-dir DIR] [--verbose]
+py -I assign_sounds.py [--port 8775] [--no-browser] [--out FILE] [--game-dir DIR] [--data-src DIR] [--verbose]
 ```
+
+The folders come from `modernization/paths.json` (`tools/sunpaths.py`; the `SUN_*_DIR` environment variables win): the game folder
+for the MIX archives and the loose files (`rules.ini`, `firestrm.ini`, `SPATIAL.INI`), `<dev>/game-src` for the packed project data
+(`YRPARITY.INI`, `CHATTER.INI`, `BUILDSEL.INI` in `EXPAND99`, `art.ini` in `SUNFIRST`, `Speech`, `Ambient`, `BuildingSounds` in
+`EXPAND98`, `Chatter` in `EXPAND97`), `<dev>/modernization` for the audio library, and `<work>/Reference` for the reference voices. A
+name is looked up the way the engine finds it: a loose copy in the game folder wins, else the `game-src` copy. At start the tool lists
+any project file that is both loose and packed, because the loose copy hides the archive. A change to a `game-src` file reaches the game
+only after `modernization/tools/mix/pack_game_data.ps1` rebuilds the archives and they are installed; `apply_assignments.py --write` says
+so when it wrote one.
 
 The server listens on 127.0.0.1 only, from port 8775 (or the next port no other program holds on any address), and
 opens the default browser. Close its
@@ -21,6 +58,9 @@ system `py` has it); the stock sounds are unavailable without it and the page sa
 
 * `--out FILE` reads and writes another assignments file; used for testing.
 * `--game-dir DIR` reads another game folder laid out like `C:\Westwood\SUN`.
+* `--data-src DIR` reads another folder laid out like `game-src` (one folder per archive).
+* `--apply-dir DIR` puts the archives Apply builds in `DIR/_build/sound-apply/` and the ones it replaces in
+  `DIR/_archive/sound-apply/` (default the dist folder).
 
 ## What it reads
 
@@ -33,7 +73,7 @@ system `py` has it); the stock sounds are unavailable without it and the page sa
 | `SPATIAL.INI` `[Units]`, `[Walkers]`, `[Infantry]` | Engine / movement loop: the samples of the loop or step profile; start, stop, accent and idle samples under show/hide. |
 | `SPATIAL.INI` `[WorldSwap]`, `[WorldLoop]` | Fire: what is heard for each `Report` (`REPORT@Weapon` before `REPORT`, else the stock report). Rapid-fire loop: the loop sample, and the shot sample over it. |
 | `art.ini`, `rules.ini` sections, `SPATIAL.INI` profiles, `Speech\`, `OpenTS-src\code\vox.hh` and `vox.cpp` | Features, see below. |
-| Sound keys on units and structures (`CrushSound`, `AuxSound1`, `AuxSound2`, `UndeploySound`, ...) | One extra slot per key that the type's rules section defines, named after the key. |
+| Sound keys on units and structures (`CrushSound`, `AuxSound1`, `AuxSound2`, `UndeploySound`, ...) | One extra slot per key the engine reads for that kind of type, named after the key (see Features). |
 | `BUILDSEL.INI` | Structure select: `[Types]`, else the `[Classes]` entry of the class the engine picks (`Building_Class_Name` in `unitchatter.cpp`, rebuilt here from the rules keys). |
 
 Libraries (right column; the first six and Speech are on by default, the Reference ones load when ticked):
@@ -47,8 +87,9 @@ Libraries (right column; the first six and Speech are on by default, the Referen
 | BuildingSounds | `BuildingSounds\` |
 | audio_library/renegade | `modernization\audio_library\renegade\` without `chatter\` and `_preview\` |
 | Speech (EVA and CABAL lines) | `Speech\EVA\`, `Speech\CABAL\` (the loose Definitive announcer lines; the backup and work folders are skipped). On by default. |
-| Announcer line names | The engine's announcer table (`vox.hh`): a name such as `00-I156` and its words, for the superweapon Voice keys. Lines with a loose file in `Speech\EVA\` play; the original recordings are on the game disc, not in the installed archives, so the rest show a name and words only. Always loaded. |
+| Announcer line names | The engine's announcer table (`vox.hh`): a name such as `00-I156` and its words, for the superweapon Voice keys. Every line with a recording plays: a Definitive line from its loose file in `Speech\EVA\` (else `Speech\CABAL\`), an original line from the speech archives the engine mounts per side (`TIBSUN.MIX` > `SPEECH01.MIX` and `expand01.mix` > `E01VOX01.MIX` for GDI, `SPEECH02.MIX` and `E01VOX02.MIX` for Nod), the GDI side's copy first. The folder column says which side hears the line ("GDI and Nod", "GDI side only", "Nod side only"): a line recorded for one side only is silent for the other. Seven names have no recording anywhere (`00-N090`, `00-N092`, `00-N094`, `00-N224`, `00-N226`, `00-N228` and the retired `00-I701`) and show a name and words only. Always loaded. |
 | Reference Renegade sfx, voice; Tiberium Wars voice | `Reference\Voices\Renegade\sfx`, `...\Renegade\voice`, `Reference\Voices\CNC3\voice` (read only) |
+| Tiberium Wars mech sounds | `modernization\audio_library\cnc3_mech` (100 walker footsteps, servo and gear sounds, move starts and idle loops of the Juggernaut, Avatar, Mammoth and Scrin tripod, made by `tools\audio\cnc3_mech_extract.py`; ticked to load). For a walker's Engine / movement loop slot. |
 
 IMA ADPCM WAVs (most Renegade files), which browsers cannot play, are decoded to PCM by the server. Lengths come from
 the WAV headers and are cached in `_cache\library.json` by file size and time; the first listing of
@@ -63,17 +104,19 @@ found (everything read only):
 | --- | --- | --- |
 | Announcer lines, six groups (118) | `OpenTS-src\code\vox.hh`: the `VoxType` enum from `VOX_EXTENDED_FIRST` on, each line with its table name and comment; `vox.cpp` `ExtendedNames[]` (cross-checked: the same 118 names) and `MissingLines[]` (one CABAL-only line, `VOX_DROP_PODS_READY`). Spoken words from `Speech\lines.csv`. `VOX_RETIRED_I701` is left out. The group (ready and superweapon, lost and under attack, build and production, captured and garrison, game modes and match, other) is a guess from the line's name. | Announcer line, EVA voice and CABAL voice: one WAV each, copied to `Speech\<voice>\<VOX_NAME>.wav`, which is where `vox.cpp` `Loose_Speech_Path` looks. The old file is kept in `_history\ini\speech\<stamp>\`. The WAV must be mono 16-bit PCM, under 2.85 s: the tool does not check or convert it. The original (stock) announcer lines have no loose file, so they are not listed. |
 | Superweapons (13) | `[SuperWeaponTypes]` of the merged rules; keys from `suprtype.cpp` (`RechargeVoice`, `ChargingVoice`, `ImpatientVoice`, `SuspendVoice` take announcer line names; `LaunchSound`, `ArriveSound`, `EffectSound` take stock sound names). | Writes `YRPARITY.INI [<Section>] Key=` (the overlay the voice keys already use). One name per key; adding a sound replaces the one there. |
-| Command and UI sounds, World sounds, Weather and ion storm, Crates (1 each) | `[AudioVisual]` and `[CrateRules]` reads in `rules.cpp` (lines 999 to 1108): Stop, Guard, Scatter, Deploy, Scold, Sell; Dig, Cloak, Crumble, Blowup, Chute; Lightning, IceCrackSounds; HealCrateSound. `ion.cpp` also plays `Thunder1` or `Thunder2` by name first (noted on the item, not editable here). | `YRPARITY.INI [AudioVisual] Key=` and `[CrateRules]`. Stock sound names only; a WAV is skipped with a note (it needs a `[WorldSwap]` entry for the stock sound it replaces). An emptied key is written as `<none>` (an unknown name plays nothing in the engine, `Get_VocType`). |
+| Command and UI sounds, Messages and network lobby, World sounds, Weather and ion storm, Crates (1 each) | Every sound read from `[AudioVisual]` and `[CrateRules]` in `rules.cpp` that the engine plays: Stop, Guard, Scatter, Deploy, Scold, Sell, GenericClick, GenericBeep, RadarOn, RadarOff, CreditTicks; IncomingMessage, OptionsChanged, PlayerJoined, PlayerLeft, GameForming, GameClosed, SystemError; Dig, Cloak, Crumble, Blowup, Chute, BuildingSlam, BuildingDrop, GateUp, GateDown, TeslaCharge; Lightning, IceCrackSounds; HealCrateSound. `Construction` and `TeslaZap` are read but never played, so they are left out. `ion.cpp` also plays `Thunder1` or `Thunder2` by name first (noted on the item, not editable here). | `YRPARITY.INI [AudioVisual] Key=` and `[CrateRules]`. Stock sound names only; a WAV is skipped with a note (it needs a `[WorldSwap]` entry for the stock sound it replaces). An emptied key is written as `<none>` (an unknown name plays nothing in the engine, `Get_VocType`). |
 | Garrison (Definitive) (1) | `GarrisonEnterSound`, `GarrisonJoinSound`, `GarrisonLeaveSound` (`building.cpp` line 2029 to 2043) and `BuildingAbandonedSound`, all defined only in `YRPARITY.INI`. | As above. `SPATIAL.INI [WorldSwap] GATEUP1@GarrisonEnter` and the like replace the sample after the name is looked up, so the sound heard can differ from the name. |
 | Animation sounds (43) | `art.ini` sections that have `Report`, `StartSound`, `BounceSound`, `ExpireSound` or `StopSound` (`animtype.cpp`, `vanimtype.cpp`). | `YRPARITY.INI [<Anim>] Key=`, which the engine merges over `art.ini` (header of `YRPARITY.INI`). |
 | Ambient (103, five groups) | Every `SPATIAL.INI` section with a `Sample=` that is not an engine or start/stop profile (`Eng_*`, `Shot_*`) and is not named by `[Units]`, `[Walkers]` or `[Infantry]` (those are the Engine slot of the unit). Grouped by name: weather and ion storm, base and structures, environment, ground and surfaces, other. | Ambient sample: `SPATIAL.INI [<Profile>] Sample=`; WAVs outside `Ambient\` are copied there. Volume and the other keys of the profile are not re-levelled. Empty is not written. |
 
-Extra slots on units and structures: any of `CrushSound`, `AuxSound1`, `AuxSound2`, `DeploySound`, `UndeploySound`, `CloakSound`,
-`UncloakSound`, `EnterTransportSound`, `LeaveTransportSound`, `GateUpSound`, `GateDownSound`, `VoiceComment` that the type's merged
-rules section sets (found in the engine reads of `techtype.cpp`, `objtype.cpp`, `builtype.cpp`, `infatype.cpp`; today `CrushSound` on
-28 types, `AuxSound1` and `AuxSound2` on 6, `UndeploySound` on 1). A type that does not set the key has no slot for it.
+Extra slots on units and structures, one per sound key the engine reads for that kind (`objtype.cpp`, `techtype.cpp`, `builtype.cpp`,
+`infatype.cpp`): infantry and vehicles `CrushSound`, `CloakSound`, `UncloakSound`, `EnterTransportSound`, `LeaveTransportSound`,
+`AuxSound1`, `AuxSound2`; aircraft the same without `CrushSound`; structures `DeploySound`, `UndeploySound`, `GateUpSound`,
+`GateDownSound`, `CloakSound`, `UncloakSound`; infantry also `VoiceComment`. A key the type's merged rules section does not set shows an
+empty slot marked optional: the **Unassigned** filter ignores it, and a sound put there is written as `YRPARITY.INI [TYPE] Key=`. A key
+a type sets outside its kind's list still gets its slot.
 
-Not covered, because nothing in the data lets a sound be chosen: the original announcer recordings, the hard-coded `Thunder1`
+Not covered, because nothing in the data lets a sound be chosen: replacing an original announcer recording (the engine reads those from the speech archives only; they can be heard and named in the superweapon Voice keys), the hard-coded `Thunder1`
 and `Thunder2`, mission-script speech (`VOX_33_N000` and the like), music (`THEME01.INI`) and the WDT voice-overs
 (`WDTChoice.ini`, which have their own tools).
 
@@ -122,7 +165,9 @@ set to the Voice sets slot; adding it twice doubles its weight; a voice set can 
 
 For a key that takes one name (a superweapon Voice key, `CrushSound` and so on), **+** replaces the name there instead of adding a second.
 
-Keys: Ctrl+S save, Ctrl+Z / Ctrl+Y undo / redo, Esc stop the sound, Ctrl+F search items, Ctrl+L search the library.
+Keys: Up / Down pick a library row, Space hear it, C hear the highlighted slot, Enter or A add the row to the highlighted slots,
+`[` / `]` previous or next slot, Ctrl+S save at once, Ctrl+Z / Ctrl+Y undo / redo, Esc stop the sound, Ctrl+F search items (Enter
+picks the first match), Ctrl+L search the library.
 "Preview INI changes" shows the `apply_assignments.py` output for the saved file.
 
 ## assignments.json
@@ -150,7 +195,8 @@ additions load unchanged.
 
 Saving needs the per-run token the server puts in the page (`X-Assign-Token`), refuses a file that changed on disk since
 the page read it, and checks every key and reference. Before overwriting, it copies the old file to
-`_history\assignments.<yyyymmdd-hhmmss>.json`, at most once every 10 minutes of a run. The server writes nothing else
+`_history\assignments.<yyyymmdd-hhmmss>.json`, at most once every 10 minutes of a run. Apply (`POST /api/apply`, same token)
+writes what is described at the top. Otherwise the server writes nothing
 except `_cache\library.json`, the dated `proposed_sound_changes_*.ini` files of Export and its address file in `modernization\tools\_running\`, and answers only requests whose `Host` (and `Origin`, when sent) is 127.0.0.1 or localhost.
 
 ## apply_assignments.py
@@ -185,6 +231,21 @@ Limits:
   `User_<TYPE>` for both sides.
 
 ## Tested
+
+Pending-archives retry (2026-12-04, scratch folders, the plan stubbed to compare with game-src as the real one does, a fake
+packer): a failed pack, then a retry with nothing new rebuilds and installs the owed archive; a third Apply says "Nothing to
+apply"; a locked install keeps the installed archive and the record; a game started between pack and install keeps the record;
+each retry then installs. 20 checks pass.
+
+Changes of 2026-12-04 (no sound played: Chrome ran headless with `--mute-audio` and the page's `play()` replaced by a recorder):
+`apply_game.py` on a scratch game folder (the MIX archives hard-linked, the INI files copied) and a scratch copy of
+`game-src/EXPAND99` and `SUNFIRST`: one change applied, `EXPAND99.MIX` rebuilt (20 members, read back, no stock id collision),
+installed as a new file with the old one moved to the backup folder, the installed archive's `YRPARITY.INI` equal to the edited
+source, the real game archive unchanged (same file id, size and time), a second Apply "Nothing to apply". Then the page against a
+server on those folders: Enter in the item search picks Light Infantry, "crush" finds the 86 items with that slot, Ctrl+click
+highlights Select and Move, Up/Down pick a stock row, Space and C ask for the right file, Enter adds it to both slots and the file
+on disk has it 1.8 s later with nothing left unsaved, Ctrl+Z and Ctrl+Y each saved, Unassigned, Apply ("Applied 2 INI lines in 1
+file. Rebuilt and installed EXPAND99.MIX. Start the game to hear it.") and a second Apply ("Nothing to apply").
 
 Features added 2026-11-26 (no browser, no sound played): over HTTP on a spare port with `--out` in a scratch folder (the old
 `assignments.json` copied in, and it loaded): `/api/items` (630 items: 348 as before, 282 features), `/api/library/vox` and `speech`,

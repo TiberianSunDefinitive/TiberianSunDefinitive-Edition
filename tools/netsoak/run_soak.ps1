@@ -33,7 +33,7 @@
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
-    [ValidateRange(2, 4)][int]$Instances = 2,
+    [ValidateRange(2, 16)][int]$Instances = 2,
     [string]$GameDir = '',       # the install, read only (default: the game folder of modernization\paths.json)
     [string]$WorkRoot = (Join-Path $env:TEMP 'opents-soak'),
     [string]$Label = ('soak_' + (Get-Date -Format 'yyyyMMdd_HHmmss')),
@@ -63,6 +63,9 @@ param(
     [int]$Renderer = -1,        # SUN.INI [Video] Renderer for the copies: 0 auto, 1 Direct3D 11, 2 Direct3D 12; -1 keeps the install's
     [int]$RenderWidth = 0,      # SUN.INI [Video] ScreenWidth/ScreenHeight for the copies; 0 keeps the install's
     [int]$RenderHeight = 0,
+    [int]$WindowWidth = 960,    # the copies' window size
+    [int]$WindowHeight = 540,
+    [string]$SettingsExtra = '',  # extra SPAWN.INI [Settings] lines: "UIGameMode=SoleSurvivor,Crates=yes"
     [switch]$DryRun
 )
 
@@ -107,11 +110,11 @@ $GameBase = $BasePort
 $RelayBase = $BasePort + 100
 
 function Get-PeerPort([int]$From, [int]$To) {
-    if ($relay) { return $RelayBase + $From * 8 + $To }
+    if ($relay) { return $RelayBase + $From * 16 + $To }
     return $GameBase + $To
 }
 
-$names = 'Soak0', 'Soak1', 'Soak2', 'Soak3'
+$names = @(0..15 | ForEach-Object { "Soak$_" })
 $dirs = @()
 for ($i = 0; $i -lt $Instances; $i++) {
     $instExe = Join-Path $Run "inst$i\exe"
@@ -130,7 +133,7 @@ for ($i = 0; $i -lt $Instances; $i++) {
     # This copy's settings: the user's SUN.INI as a starting point, windowed and small. The original is only read.
     $sun = Get-Content (Join-Path $GameDir 'SUN.INI')
     $sun = $sun -replace '^(?i)Fullscreen=.*$', 'Fullscreen=no' -replace '^(?i)Video\.Windowed=.*$', 'Video.Windowed=yes' `
-                -replace '^(?i)WindowWidth=.*$', 'WindowWidth=960' -replace '^(?i)WindowHeight=.*$', 'WindowHeight=540'
+                -replace '^(?i)WindowWidth=.*$', "WindowWidth=$WindowWidth" -replace '^(?i)WindowHeight=.*$', "WindowHeight=$WindowHeight"
     if ($RenderWidth -gt 0)  { $sun = $sun -replace '^(?i)ScreenWidth=.*$', "ScreenWidth=$RenderWidth" }
     if ($RenderHeight -gt 0) { $sun = $sun -replace '^(?i)ScreenHeight=.*$', "ScreenHeight=$RenderHeight" }
     if ($Renderer -ge 0) {
@@ -156,6 +159,7 @@ for ($i = 0; $i -lt $Instances; $i++) {
             'BridgeDestroy=yes', 'SkipScoreScreen=yes', 'PlayMoviesInMultiplayer=no', 'AutoSaveGame=0',
             "ReconnectTimeout=$ReconnectTicks")) { $null = $lines.Add($l) }
     if ($FriendlyFire -ne '') { $null = $lines.Add("FriendlyFire=$FriendlyFire") }
+    foreach ($l in ($SettingsExtra -split ',' | Where-Object { $_ })) { $null = $lines.Add($l) }
     $other = 1
     for ($k = 0; $k -lt $Instances; $k++) {
         if ($k -eq $i) { continue }
@@ -164,7 +168,7 @@ for ($i = 0; $i -lt $Instances; $i++) {
         $other++
     }
     $countries = @(); $colors = @(); $spawns = @()
-    for ($s = 0; $s -lt (8 - $Instances) -and $s -lt $AIPlayers; $s++) {
+    for ($s = 0; $s -lt (16 - $Instances) -and $s -lt $AIPlayers; $s++) {
         $seat = $Instances + $s + 1
         $countries += "Multi$seat=$($seat % 2)"
         $colors += "Multi$seat=$($seat - 1)"
@@ -172,7 +176,8 @@ for ($i = 0; $i -lt $Instances; $i++) {
     for ($s = 1; $s -le ($Instances + $AIPlayers); $s++) { $spawns += "Multi$s=$($s - 1)" }
     $text = ($lines -join "`r`n")
     $text += "`r`n[HouseCountries]`r`n$($countries -join "`r`n")`r`n[HouseColors]`r`n$($colors -join "`r`n")`r`n[SpawnLocations]`r`n$($spawns -join "`r`n")"
-    $ordinals = 'HouseAllyOne', 'HouseAllyTwo', 'HouseAllyThree', 'HouseAllyFour', 'HouseAllyFive', 'HouseAllySix', 'HouseAllySeven', 'HouseAllyEight'
+    $ordinals = 'HouseAllyOne', 'HouseAllyTwo', 'HouseAllyThree', 'HouseAllyFour', 'HouseAllyFive', 'HouseAllySix', 'HouseAllySeven', 'HouseAllyEight',
+        'HouseAllyNine', 'HouseAllyTen', 'HouseAllyEleven', 'HouseAllyTwelve', 'HouseAllyThirteen', 'HouseAllyFourteen', 'HouseAllyFifteen', 'HouseAllySixteen'
     $allied = @{}
     foreach ($pair in ($Allies -split ';' | Where-Object { $_.Trim() -ne '' })) {
         $ends = $pair.Trim() -split '-'

@@ -187,7 +187,9 @@ void SpawnerConfigClass::Read_Slots(INIClass const & ini)
 	 */
 	static char const * const _ordinals[SLOT_COUNT] = {
 		"HouseAllyOne", "HouseAllyTwo", "HouseAllyThree", "HouseAllyFour",
-		"HouseAllyFive", "HouseAllySix", "HouseAllySeven", "HouseAllyEight"
+		"HouseAllyFive", "HouseAllySix", "HouseAllySeven", "HouseAllyEight",
+		"HouseAllyNine", "HouseAllyTen", "HouseAllyEleven", "HouseAllyTwelve",
+		"HouseAllyThirteen", "HouseAllyFourteen", "HouseAllyFifteen", "HouseAllySixteen"
 	};
 
 	for (int index = 0; index < SLOT_COUNT; index++) {
@@ -200,7 +202,7 @@ void SpawnerConfigClass::Read_Slots(INIClass const & ini)
 		/*
 		 * A start position outside the map's range is left to the game, as no position at all is.
 		 */
-		if (slot.StartingPosition < -1 || slot.StartingPosition >= SLOT_COUNT) {
+		if (slot.StartingPosition < -1 || slot.StartingPosition >= START_POSITIONS) {
 			slot.StartingPosition = -1;
 		}
 

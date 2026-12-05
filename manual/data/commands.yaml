@@ -2441,6 +2441,20 @@ fixed_controls:
   _provenance:
     source: code/sidebar.cpp
     guard: null
+- id: fixed:alt-remove-pavement
+  route_id: fixed-alt-remove-pavement
+  kind: fixed
+  title: Remove pavement
+  description: Turns the carried Pavement brush into Remove Pavement while Alt is held; a click or drag
+    then clears pavement back to bare ground and the pad stays on the cursor.
+  audience: player
+  availability: *id001
+  bindings:
+  - Alt
+  context: Placing Pavement under the Definitive rules
+  _provenance:
+    source: code/paveplan.cpp
+    guard: null
 - id: fixed:dropship-accept
   route_id: fixed-dropship-accept
   kind: fixed

@@ -26,9 +26,10 @@ while _sun_os.path.basename(_sun_d).lower() != "modernization" and _sun_os.path.
     _sun_d = _sun_os.path.dirname(_sun_d)
 _sun_sys.path.append(_sun_os.path.join(_sun_d, "tools"))
 try:
-    from sunpaths import DEV as _SUN_DEV
+    from sunpaths import DEV as _SUN_DEV, GAME as _SUN_GAME
 except ImportError:
     _SUN_DEV = _sun_os.environ.get("SUN_DEV_DIR", "C:/Westwood/SUN")
+    _SUN_GAME = _sun_os.environ.get("SUN_GAME_DIR", "C:/Westwood/SUN")
 import argparse
 import json
 import os
@@ -47,9 +48,19 @@ sys.path.insert(0, (_SUN_DEV.replace("/", "\\") + '\\modernization\\tools\\graph
 import ntcompress  # noqa: E402
 from matlook import MAT_STRUCTURE, MAT_INFANTRY, MAT_OBJECT, MAT_UNIT, MAT_SMUDGE  # noqa: E402
 
-ROOT = r"c:\Westwood\SUN"
-GFX = os.path.join(ROOT, "modernization", "graphics")
+ROOT = _SUN_GAME.replace("/", "\\")                 # The installed game: the packs' folder.
+MOD = os.path.join(_SUN_DEV.replace("/", "\\"), "modernization")
+GFX = os.path.join(MOD, "graphics")
 OUT_DEFAULT = os.path.join(ROOT, "MatMaps")
+
+
+def art_ini_paths():
+    """The art rules: the project's art.ini (game-src, or loose in the game folder) and the stock files of the MIX export."""
+    paths = [os.path.join(_SUN_DEV.replace("/", "\\"), "game-src", "SUNFIRST", "art.ini"), os.path.join(ROOT, "art.ini")]
+    inidir = os.path.join(MOD, "tools", "mix", "ini")
+    if os.path.isdir(inidir):
+        paths += [os.path.join(inidir, f) for f in os.listdir(inidir) if "ART" in f.upper()]
+    return paths
 MAGIC = b"MATP"
 VERSION = 1
 NAME_LEN = 32
@@ -103,11 +114,7 @@ def own_palette_anims():
     """Animations that keep their own palette (art.ini ShouldUseCellDrawer=no), cached."""
     if "own" not in _PAL_CACHE:
         names, sec = set(), None
-        inidir = os.path.join(ROOT, "modernization", "tools", "mix", "ini")
-        paths = [os.path.join(ROOT, "art.ini")]
-        if os.path.isdir(inidir):
-            paths += [os.path.join(inidir, f) for f in os.listdir(inidir) if "ART" in f.upper()]
-        for p in paths:
+        for p in art_ini_paths():
             try:
                 for line in open(p, encoding="latin-1"):
                     s = line.split(";")[0].strip()
@@ -148,10 +155,7 @@ def _infer():
 def art_anims():
     """Animation images that belong to buildings (art.ini *Anim* keys of building sections)."""
     names = set()
-    paths = [os.path.join(ROOT, "art.ini")]
-    inidir = os.path.join(ROOT, "modernization", "tools", "mix", "ini")
-    if os.path.isdir(inidir):
-        paths += [os.path.join(inidir, f) for f in os.listdir(inidir) if "ART" in f.upper()]
+    paths = art_ini_paths()
     key = re.compile(r"^(Active|Production|PreProduction|Special|Deploying|Door|UnderDoor|Idle)Anim\w*\s*=\s*([A-Za-z0-9_\-]+)", re.I)
     for p in paths:
         try:

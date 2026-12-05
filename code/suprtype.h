@@ -23,10 +23,12 @@
 #include "vox.hh"
 
 class BuildingTypeClass;
+class CellClass;
 class SuperWeaponTypeClass;
 class ShapeSet;
 class TechnoClass;
 class TechnoTypeClass;
+class WarheadTypeClass;
 class WeaponTypeClass;
 
 class SuperWeaponTypeClass : public AbstractTypeClass
@@ -50,7 +52,11 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 
 		virtual ActionType What_Action(Cell const & cell, ObjectClass * object);
 		bool Is_Valid_Target(Cell const & cell, ObjectClass const * object, HouseClass const * house, bool seen = false) const;
+		int Support_Refusal(Cell const & cell, HouseClass const * house, bool seen = false) const;
+		int Cursor_Refusal(Cell const & cell) const;
 		int Area_Radius(void) const;
+		WarheadTypeClass const * Seed_Warhead(void) const;
+		bool Seed_Takes(CellClass const & cell) const;
 		static bool Is_Raid_Target(TechnoClass const * techno, HouseClass const * house, bool aimed);
 		static bool Is_Support_Aircraft(TechnoTypeClass const * type);
 		static SuperWeaponTypeClass const * Support_Power_Of(TechnoTypeClass const * type);

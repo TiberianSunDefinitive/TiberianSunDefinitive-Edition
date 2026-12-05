@@ -17,7 +17,11 @@ Game.exe locks files while it runs: a locked file is reported and skipped.
 import argparse, datetime, json, os, re, shutil, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SUN = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import assign_data as A  # noqa: E402  (folders from modernization/paths.json; packed files resolve to game-src)
+SUN = A.SUN
+G = A.game_path
 
 def read(path):
     with open(path, encoding='latin-1', newline='') as f: return f.read()
@@ -52,13 +56,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--write', action='store_true')
     ap.add_argument('--game-dir', default=SUN)
+    ap.add_argument('--data-src', default=A.DATA_SRC)
     ap.add_argument('--ids', nargs='*')
     a = ap.parse_args()
     game = os.path.abspath(a.game_dir)
+    A.set_data_src(a.data_src)
     props = json.load(open(os.path.join(HERE, 'proposals.json'), encoding='utf-8'))
     try: state = json.load(open(os.path.join(HERE, 'proposals_state.json'), encoding='utf-8'))
     except OSError: state = {}
-    staged_root = os.path.join(game, 'modernization', 'audio', '_staged', 'renegade_1219')
+    staged_root = os.path.join(A.MOD, 'audio', '_staged', 'renegade_1219')
     todo = [p for p in props['proposals'] if state.get(p['id'], {}).get('status') == 'accepted' and (not a.ids or p['id'] in a.ids)]
     print('%d accepted proposals%s' % (len(todo), '' if a.write else ' (preview: nothing is written; add --write)'))
     stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
@@ -72,13 +78,13 @@ def main():
         if path not in texts: texts[path] = read(path)
         return texts[path]
     def copy(src, dst):
-        print('  copy  %s -> %s' % (os.path.relpath(src, game), os.path.relpath(dst, game)))
+        print('  copy  %s -> %s' % (src, dst))
         if a.write:
             if os.path.exists(dst):
                 os.makedirs(os.path.join(hist, 'speech', stamp), exist_ok=True); shutil.copy2(dst, os.path.join(hist, 'speech', stamp, os.path.basename(dst)))
             os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copy2(src, dst)
     src_lines = []; voice_src = []
-    rules = (read(os.path.join(game, 'rules.ini')) + '\n' + read(os.path.join(game, 'firestrm.ini'))) if todo else ''
+    rules = (read(G(game, 'rules.ini')) + '\n' + read(G(game, 'firestrm.ini'))) if todo else ''
     def reports(weapon):
         m = re.search(r'^\[%s\]\s*\n(.*?)(?=^\[)' % re.escape(weapon), rules, re.M | re.S | re.I)
         r = re.search(r'^Report=(\S+)', m.group(1), re.M) if m else None
@@ -88,21 +94,21 @@ def main():
         print('%s  %s  %s' % (p['id'], p['kind'], p['item_label']))
         try:
             if t == 'chatter':
-                dst = os.path.join(game, 'Chatter', ins['set'], ins['name'] + '.wav'); copy(st, dst)
-                path = os.path.join(game, 'CHATTER.INI'); backup(path)
+                dst = G(game, os.path.join('Chatter', ins['set'], ins['name'] + '.wav')); copy(st, dst)
+                path = G(game, 'CHATTER.INI'); backup(path)
                 txt, old, new = ini_set_line(get(path), ins['set'], ins['event'], lambda v: (v + ',' if v else '') + ins['name'] if (not v or ins['name'] not in v.split(',')) else v)
                 texts[path] = txt; print('  ini   CHATTER.INI [%s] %s= ...%s' % (ins['set'], ins['event'], ins['name']))
                 voice_src.append(p['source'])
             elif t == 'bselect':
-                dst = os.path.join(game, 'BuildingSounds', ins['name'] + '.wav'); copy(st, dst)
-                path = os.path.join(game, 'BUILDSEL.INI'); backup(path)
+                dst = G(game, os.path.join('BuildingSounds', ins['name'] + '.wav')); copy(st, dst)
+                path = G(game, 'BUILDSEL.INI'); backup(path)
                 for ty in ins['types']:
                     txt, old, new = ini_set_line(get(path), 'Types', ty, lambda v: ins['name']); texts[path] = txt
                     print('  ini   BUILDSEL.INI [Types] %s=%s (was %s)' % (ty, new, old))
                 src_lines.append('%s <- %s' % (ins['name'], p['source']))
             elif t == 'fire':
-                dst = os.path.join(game, 'Ambient', ins['name'] + '.wav'); copy(st, dst)
-                path = os.path.join(game, 'SPATIAL.INI'); backup(path)
+                dst = G(game, os.path.join('Ambient', ins['name'] + '.wav')); copy(st, dst)
+                path = G(game, 'SPATIAL.INI'); backup(path)
                 reps = reports(ins['weapon'])
                 for rep in reps:
                     txt = get(path)
@@ -116,12 +122,12 @@ def main():
                         print('  ini   SPATIAL.INI [WorldSwap] %s=%.2f,%s  (NEW swap: replaces the stock sound)' % (rep, lvl, ins['name']))
                 src_lines.append('%s <- %s' % (ins['name'], p['source']))
             elif t == 'ambient':
-                path = os.path.join(game, 'SPATIAL.INI'); backup(path)
+                path = G(game, 'SPATIAL.INI'); backup(path)
                 txt, old, new = ini_set_line(get(path), ins['profile'], 'Sample', lambda v: (v + ',' if v else '') + ins['name']); texts[path] = txt
                 print('  ini   SPATIAL.INI [%s] Sample=%s' % (ins['profile'], new))
                 src_lines.append('%s <- %s' % (ins['name'], p['source']))
             elif t == 'announce':
-                dst = os.path.join(game, 'Speech', 'EVA', ins['vox'] + '.wav'); copy(st, dst)
+                dst = G(game, os.path.join('Speech', 'EVA', ins['vox'] + '.wav')); copy(st, dst)
                 src_lines.append('Speech/EVA/%s.wav <- %s' % (ins['vox'], p['source']))
             else:
                 print('  skipped: unknown type', t)
@@ -129,9 +135,11 @@ def main():
             print('  NOT DONE:', e)
     if a.write:
         for path, txt in texts.items():
-            try: write(path, txt); print('written', os.path.relpath(path, game))
+            try: write(path, txt); print('written', path)
             except PermissionError: print('LOCKED (Game.exe running?): not written', path)
-        sdir = os.path.join(game, 'modernization', 'audio_library', 'renegade')
+        sdir = os.path.join(A.MOD, 'audio_library', 'renegade')
+        if any(A.is_packed(p) for p in texts):
+            print('Packed game data changed under %s: rebuild the archives with modernization/tools/mix/pack_game_data.ps1 and install them.' % A.DATA_SRC)
         if voice_src:
             with open(os.path.join(sdir, 'chatter', 'source_files_used.txt'), 'a', encoding='utf-8', newline='\n') as f:
                 f.write('\n'.join(voice_src) + '\n')

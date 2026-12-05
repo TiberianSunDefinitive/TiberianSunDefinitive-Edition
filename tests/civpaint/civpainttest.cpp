@@ -62,5 +62,22 @@ int main()
 	player.Passive_House = false;
 	Check(!CivilianPaint::Gets_Own_Colour(player), "a player's vehicle keeps the house colour");
 
+	// The colour key: the rules' own IDs are counted out, so a type added to the rules repaints nothing.
+	using namespace CivilianPaint;
+	std::vector<int> const types = {1000003, 1000004, 1000005, 1000009};
+	Check(Count_Below(types, 1000005) == 2 && Count_Below(types, 1000100) == 4 && Count_Below(types, 1000001) == 0, "counts the IDs below an object's");
+	int const before = Colour_Key(1000500, 4, 2, 20);
+	int const added_type = Colour_Key(1000501, 5, 2, 20);
+	int const added_super = Colour_Key(1000502, 4, 2, 22);
+	Check(before == added_type && before == added_super, "a type or a super weapon added to the rules keeps every key");
+	Check(Colour_Key(1000500, 4, 2, 20) + 1 == Colour_Key(1000501, 4, 2, 20), "objects made one after another get keys one apart");
+	Check(Colour_Key(1000000 + KEPT_TYPE_IDS + 50, KEPT_TYPE_IDS, 3, 3 * KEPT_SUPERS_PER_HOUSE) == 1000000 + KEPT_TYPE_IDS + 50,
+		"under the 26.12.0 counts the key is the ID itself, as 26.12.0 painted");
+	bool spread = true;
+	for (int k = 0; k < COLOURS; k++) {
+		spread = spread && Colour_Slot(1000000 + k) != Colour_Slot(1000000 + k + 1) && Colour_Slot(k) >= 0 && Colour_Slot(k) < COLOURS;
+	}
+	Check(spread && Colour_Slot(1000002) == (1000002 * 4) % 11, "the slot is 26.12.0's (id * 4) % 11, never the same twice in a row");
+
 	return(Failures == 0 ? 0 : 1);
 }

@@ -18,7 +18,24 @@ $input v_color0, v_texcoord0, v_texcoord1
  *   1  mist: one quad over the world; three slabs of banks drifting slowly over and near water
  *      (water field blue), at most u_wfMist.y opaque. The occluder map and the world depth give each
  *      pixel's height above its cell, so mist stays under bridge decks and off what stands on them.
- *   2  waterfall plume: one quad per waterfall foot; v_texcoord0 = pixels from the foot.
+ *   2  waterfall mist: one quad per puff of spray at a fall's foot (gputerrain.cpp Water_Mist_Puffs, fallmist.h);
+ *      v_texcoord0 = offset in radii, v_texcoord1 y its noise seed, z the ground row of its ground point, w the
+ *      pool's height over that row (px), v_color0.rg its radii (px), v_color0.a its opacity. Shaped as a mist bank's wisp
+ *      (fs_weather.sc kind 8).
+ *   3  reflections: one quad over the water, wet pavement, puddles and ice in view. A pixel of such a
+ *      surface shows what stands upright behind it, mirrored about the surface: the depth key gives
+ *      every depth-writing pixel its ground row, so a point h rows over ground row r is mirrored at
+ *      row r + h. The column above the pixel is searched for the point whose mirror image falls on
+ *      it. What writes no depth (infantry, sprite units, aircraft) comes from s_wfMirror, where the
+ *      sprite pass drew it upside down about its ground row (gpusprite.cpp).
+ *   4  bench only ([Benchmark] ReflectDebug): the reflection source mask over the whole view.
+ *   5  rocks painted in water tiles: the blocks round them; each rock mirrored about the line where it meets the water.
+ *   6  bench only ([Benchmark] ReflectDebug=2): each pixel's lift, coded for reading back from a shot.
+ * The mirror rule (kind 3): a point h rows above the water shows h rows above the row where it meets the water, and its image
+ * h rows below that row. The depth key gives each point's ground row, so the image of a point at view row q, lifted H rows, on
+ * a surface W rows up, falls on row q + 2 (H - W). Where the key does not give the true height, the pass corrects it: a sprite
+ * from its foot's ground (Sprite_Foot), a bridge deck from its slab (DECK_SIDE: the side face is upright, the mirror shows the
+ * underside), water painted behind a face (a cave's mouth: the face's key, as if it were rock) as the opening it is (Refl_Opening).
  * Everything is scaled by the light buffer (s_wfLight: shroud and fog darkness), so nothing
  * shows under shroud, and sheens by the lit brightness of the picture under them.
  */
@@ -31,17 +48,368 @@ uniform vec4 u_wfView;		// xy the world target's top left in frame pixels, zw it
 uniform vec4 u_wfProj;		// x TacPixelX, y TacPixelY, z depth bias, w screen pixels per lepton of height.
 uniform vec4 u_wfTime;		// x clock (game frames), y wind x, z wind y (ground), w falling rain 0..1.
 uniform vec4 u_wfPuddle;	// x wetness (0: off), y threshold, z edge, w centre darkening.
-uniform vec4 u_wfPuddle2;	// x sky sheen, y scorch / wet soil darkening, z ring slope, w unused.
+uniform vec4 u_wfPuddle2;	// x sky sheen, y scorch / wet soil darkening, z ring slope, w the share of its reach where a reflection starts to fade.
 uniform vec4 u_wfRing;		// x ring cell, y ring radius, z ring rate, w ring density.
 uniform vec4 u_wfMist;		// x level x opacity (0: off), y cap, z bank wave number, w drift speed.
-uniform vec4 u_wfMist2;		// x night 0..1, y plume opacity, z plume radius (ground px), w plume rise (px).
-uniform vec4 u_wfOcc;		// x 1 / (256 x 512), y unused, z leptons per unit, w occluder on.
+uniform vec4 u_wfMist2;		// x night 0..1, y waterfall mist strength (wetness boost), z its outline irregularity, w its churn per game frame.
+uniform vec4 u_wfOcc;		// x 1 / (256 x 512), y pixels below the view's top over which a reflection fades in, z leptons per unit, w occluder on.
+// Reflections (gputerrain.h GpuWaterLook REFLECT_*).
+SAMPLER2D(s_wfMirror, 5);	// The mirror copies, premultiplied, the world target's size.
+SAMPLER2D(s_wfGround, 6);	// The ground field's first square: B the ice share, A cracked ice (snow theatre).
+SAMPLER2D(s_wfGeom, 7);		// The G-buffer: A the material id x 32, B the terrain's depth key low byte (fs_gputerrain.sc).
+uniform vec4 u_wfRefl;		// x share on water (0: none), y longest reflection (px), z wave wobble (px per unit of slope), w tolerance (px; negative: nothing from the picture).
+uniform vec4 u_wfRefl2;		// x share in a puddle (times wetness; 0: none), y on wet pavement (times wetness), z on ice, w longest reflection on these (px).
+uniform vec4 u_wfRefl3;		// x pavement patch wave number, y share kept between the patches, z share kept on cracked ice, w ice blur radius at the foot (px).
+uniform vec4 u_wfRefl4;		// x mirror copies drawn, y ice field bound (snow theatre), z a lit vehicle's mark (world alpha), w share lost to the sea state.
+uniform vec4 u_wfRefl5;		// x churn where a reflection starts to fade, y where none is left, z churn the break-up noise adds or takes, w its wave number (per ground px).
+uniform vec4 u_wfRefl6;		// x rows below a terrain face's top over which its image fades out (0: none), yzw unused.
+uniform vec4 u_wfWave[4];	// [0] wave A, [1] wave B (water_common.sh), [2] rain, rain roughness, ring slope, ring density, [3] ring cell, radius, rate, extra wave time.
+
+/*
+ * A high bridge deck's side face, from the top of its near railing to the foot of its side wall, in leptons (28 rows at the world
+ * target's scale, measured on the stock high bridge art). The deck sprite's depth key is level over all of it, top and side alike.
+ */
+#define DECK_SIDE 243.0
+// A level sprite stands this far (leptons) clear of the water at least before it is taken for a deck with a side face and an underside.
+#define DECK_CLEAR 280.0
+// World alpha (x 255) the terrain pass writes on ice painted on a snow theatre water tile (fs_gputerrain.sc; water is 2, pavement 5).
+#define ICE_MARK 4.0
 
 float Occ_Height(vec2 p)
 {
 	return texture2DLod(s_wfOcc, p * u_wfOcc.xx, 0.0).r * u_wfOcc.z;
 }
 
+#ifndef WATERFX_MIST
+
+/*
+ * Reflections read the picture through its depth key. Refl_Raw: x the rows the picture at view pixel
+ * q stands over the ground plane as its key gives them (the key's ground row less its own row), y
+ * the key, z 1 where something is drawn. Refl_Kind: 0 a unit with no depth of its own (a marked
+ * pixel that is no lit vehicle), 1 terrain (the G-buffer says the depth is still the terrain's: a
+ * cliff face's key holds its true ground row), 2 a sprite, 3 a bridge head's extra image (terrain whose
+ * level parts are the deck's end, so they mirror as a deck does), 4 a rock painted in a water tile, 5 water painted behind a
+ * face (G-buffer A's low bits, fs_gputerrain.sc). Refl_Mode, from the kind and the lift
+ * gained two rows up: 0 upright terrain (a row per row), 1 an upright sprite (structures, walls,
+ * trees, vehicles: the key stands a third of a row nearer per row of height, so 4/3 per row and the
+ * height is three quarters of what the key gives over its foot's, Sprite_Foot), 2 a
+ * level sprite standing clear of the surface (a bridge deck), 3 level terrain (a plateau's top is seen from below in a mirror,
+ * which the picture does not hold: only a bridge head's road over the end of a deck is taken, as the deck), -1 anything else.
+ */
+vec3 Refl_Raw(vec2 q)
+{
+	float d = texture2DLod(s_wfDepth, (q + 0.5) / u_wfView.zw, 0.0).r;
+	float key = floor(d * 65535.0 + 0.125);
+	return vec3(32768.0 + u_wfProj.z - key - q.y, key, (d < 0.9999995) ? 1.0 : 0.0);
+}
+
+float Refl_Kind(vec2 q, float key)
+{
+	vec2 quv = (q + 0.5) / u_wfView.zw;
+	float a = texture2DLod(s_wfColor, quv, 0.0).a;
+	if (a > 5.5 / 255.0 && abs(a - u_wfRefl4.z) >= 0.6 / 255.0) {
+		return 0.0;
+	}
+	vec4 gm = floor(texture2DLod(s_wfGeom, quv, 0.0) * 255.0 + 0.5);
+	float mid = floor(gm.a / 32.0);
+	if (mid > 0.5 && mid < 1.5 && abs(mod(key, 256.0) - gm.b) < 0.5) {
+#ifdef WATERFX_BASIC
+		return 1.0;
+#else
+		float bits = gm.a - 32.0;
+		if (bits > 3.5) {
+			return 5.0;	// Water painted behind a face (fs_gputerrain.sc shore_hole).
+		}
+		return 1.0 + 2.0 * min(bits, 1.5);
+#endif
+	}
+	return 2.0;
+}
+
+#if !defined(WATERFX_BASIC) && !defined(WATERFX_ROCK)
+// Water painted behind a face (Refl_Kind 5): the face's key, but water at the level of what lies below it. Its colour carries no
+// mark, so the G-buffer and the depth key alone tell it.
+bool Refl_Hole_Key(vec2 q, float key)
+{
+	vec4 gm = floor(texture2DLod(s_wfGeom, (q + 0.5) / u_wfView.zw, 0.0) * 255.0 + 0.5);
+	return gm.a > 35.5 && gm.a < 63.5 && abs(mod(key, 256.0) - gm.b) < 0.5;
+}
+
+bool Refl_Hole(vec2 q)
+{
+	return Refl_Hole_Key(q, Refl_Raw(q).y);
+}
+
+// Water behind a face is part of the face's picture for the search (kind 1, terrain).
+float Refl_Family(float kind)
+{
+	return (kind > 4.5) ? 1.0 : kind;
+}
+
+/*
+ * Water painted behind a face (a cave's mouth) at view pixel q: the face's key puts it in the face, at the face's height, where
+ * the opening is: what a mirror shows of an opening is the inside seen through it, so the pixel shown is the first one above the
+ * painted water in the column (the cave's dark inside, or the rock the water lies under).
+ */
+vec2 Refl_Opening(vec2 q)
+{
+	vec2 p = q;
+	LOOP
+	for (int m = 1; m <= 32; ++m) {
+		if (p.y < 3.0 || !Refl_Hole(p)) {
+			break;
+		}
+		p.y -= 1.0;
+	}
+	return p;
+}
+
+/*
+ * The height (rows over the ground plane) of water painted behind a face at view pixel q, as a point of the face it shows through:
+ * the art's z data gives that water a level key of its own, a few rows over the water, so the opening would be mirrored as a
+ * low flat patch, never at all; the face meets the water where the first pixel below the painted water is, its rows over the
+ * plane are that pixel's, and the face rises a row per row above it.
+ */
+float Hole_Lift(vec2 q)
+{
+	vec2 p = q;
+	LOOP
+	for (int m = 1; m <= 32; ++m) {
+		p.y += 1.0;
+		if (p.y >= u_wfView.w - 1.0 || !Refl_Hole(p)) {
+			break;
+		}
+	}
+	return Refl_Raw(p).x + (p.y - q.y);
+}
+
+// The lift of an upright terrain pixel for the mirror (r: its Refl_Raw): its key's, or the face's where it is water painted behind the face.
+float Terrain_Lift(vec2 q, vec3 r)
+{
+	// An if, not ?: (HLSL evaluates both sides of ?:, and Hole_Lift is a loop).
+	float lift = r.x;
+	BRANCH
+	if (Refl_Hole_Key(q, r.y)) {
+		lift = Hole_Lift(q);
+	}
+	return lift;
+}
+#endif
+
+#ifndef WATERFX_ROCK
+/*
+ * A sprite's key stands a third of a row nearer per row of height, so its true height over its foot is three quarters of the lift
+ * it gains over the foot's; the foot's ground is read from the occluder map's ground (B) under the foot's ground row, found in two
+ * steps from the water's level. Rows.
+ */
+float Sprite_Foot(vec2 q, float raw, float base)
+{
+	float foot = base;
+	float b = (q.x + 0.5 + u_wfProj.x) * (256.0 / 24.0);
+	for (int i = 0; i < 2; ++i) {
+		float gr = q.y + raw - max(raw - foot, 0.0) * 0.25;
+		float a = (gr + 0.5 + u_wfProj.y) * (256.0 / 12.0);
+		vec2 xy = vec2((a + b) * 0.5, (a - b) * 0.5);
+		foot = max(texture2DLod(s_wfOcc, xy * u_wfOcc.xx, 0.0).b * u_wfOcc.z * u_wfProj.w, base);
+	}
+	// What the sprite stands on may be no ground: a bridge deck. The level picture just below its foot row gives that.
+	vec2 under = vec2(q.x, q.y + floor(max(raw - foot, 0.0) * 0.75 + 0.5) + 2.0);
+	vec3 r0 = Refl_Raw(under);
+	vec3 r1 = Refl_Raw(under + vec2(0.0, 2.0));
+	if (r0.z > 0.5 && r1.z > 0.5 && abs(r0.x - r1.x) < 0.7 && r0.x > foot + 2.5 && r0.x < raw) {
+		foot = r0.x;
+	}
+	return min(foot, raw);
+}
+
+float Refl_Mode(float kind, float gain)
+{
+	if (kind < 0.5) {
+		return -1.0;
+	}
+#ifdef WATERFX_BASIC
+	if (kind < 1.5) {
+		return (abs(gain - 2.0) <= 1.0) ? 0.0 : -1.0;
+	}
+#else
+	if (kind < 1.5) {
+		// Level terrain (3) is mirrored only where it is the road of a bridge head over a deck's end (Refl_Bridge_End).
+		return (abs(gain - 2.0) <= 1.0) ? 0.0 : ((abs(gain) <= 0.7) ? 3.0 : -1.0);
+	}
+	if (kind > 4.5) {
+		return 0.0;	// Water painted behind a face stands in the face (Hole_Lift, Refl_Opening).
+	}
+	if (kind > 3.5) {
+		return -1.0;	// A rock painted in a water tile: mirrored from where it meets the water (kind 5), not by this search.
+	}
+#ifndef WATERFX_BASIC
+	if (kind > 2.5)
+#endif
+	{
+		// A bridge head: its abutment upright as terrain, its deck end level and clear of the water like the deck beside it.
+		return (abs(gain - 2.0) <= 1.0) ? 0.0 : ((abs(gain) <= 0.7) ? 2.0 : -1.0);
+	}
+#endif
+	if (gain >= 1.7 && gain <= 3.7) {
+		return 1.0;
+	}
+	return (abs(gain) <= 0.7) ? 2.0 : -1.0;
+}
+
+// The rows over the ground plane a mode takes from the raw lift: an upright sprite from its foot (foot: Sprite_Foot, found once at
+// the first point of the sprite in the column and kept for the points tried after it, which lie on the same sprite), a deck from
+// its underside (DECK_SIDE below its key's level) when it stands clear of the water, a mirror plane base rows over the plane.
+float Refl_Lift(float mode, float raw, float base, float foot)
+{
+	float lift = raw;
+	if (mode > 0.5 && mode < 1.5) {
+		float f = min(foot, raw);
+		lift = f + (raw - f) * 0.75;
+#ifndef WATERFX_BASIC
+	} else if (mode > 1.5 && raw - base > DECK_CLEAR * u_wfProj.w) {
+		lift = raw - 0.5 * DECK_SIDE * u_wfProj.w;
+#endif
+	}
+	return lift;
+}
+#endif
+
+#if !defined(WATERFX_BASIC) && !defined(WATERFX_ROCK)
+
+// 1 where view pixel p shows something level at lift raw (a deck's top or side face, a bridge head's road at its height), else 0.
+float Deck_At(vec2 p, float raw)
+{
+	if (p.x < 0.0 || p.y < 2.0 || p.x >= u_wfView.z || p.y >= u_wfView.w) {
+		return 0.0;
+	}
+	vec3 r = Refl_Raw(p);
+	return (r.z > 0.5 && abs(r.x - raw) < 1.5) ? 1.0 : 0.0;
+}
+
+/*
+ * A bridge deck found at view pixel q (its key's level, lift raw): the mirror shows the slab from below. The search took the deck's
+ * level DECK_SIDE / 2 lower, so q is the top's pixel over the underside's point mirrored here. The deck's lowest row in this column
+ * is found below q; within DECK_SIDE rows of it lies the side face, which a mirror shows upside down (its foot first, its railing
+ * last). Returns x the rows from q to the deck's lowest row (the side face below DECK_SIDE of them), y the side face's row to show,
+ * z the deck's lowest row.
+ */
+vec3 Refl_Deck(vec2 q, float raw)
+{
+	float side = DECK_SIDE * u_wfProj.w;
+	float bot = q.y;
+	// Down in steps of 8 rows, then 4, 2 and 1: the deck ends where nothing level at its height is drawn.
+	LOOP
+	for (int j = 1; j <= 32; ++j) {
+		vec3 r = Refl_Raw(vec2(q.x, bot + 8.0));
+		if (bot + 8.0 >= u_wfView.w || r.z < 0.5 || r.x < raw - 1.5) {
+			break;
+		}
+		bot += 8.0;
+	}
+	float s = 4.0;
+	LOOP
+	for (int m = 1; m <= 3; ++m) {
+		vec3 r = Refl_Raw(vec2(q.x, bot + s));
+		if (bot + s < u_wfView.w && r.z > 0.5 && r.x >= raw - 1.5) {
+			bot += s;
+		}
+		s *= 0.5;
+	}
+	float k = bot - q.y;
+	return vec3(k, max(floor(q.y + 2.0 * k - side + 0.5), q.y), bot);
+}
+
+/*
+ * Level terrain at view pixel q (lift raw) is the road of a bridge head where a deck (a level sprite or a bridge head's level part)
+ * begins within a cell's depth below it in the column, at its level: the deck's end stands on the abutment the deck hides, so the
+ * mirror takes the road as the deck it continues (its underside joins the abutment's image).
+ */
+bool Refl_Bridge_End(vec2 q, float raw)
+{
+	bool found = false;
+	LOOP
+	for (int m = 1; m <= 6; ++m) {
+		vec2 p = vec2(q.x, q.y + 4.0 * float(m));
+		vec3 r = Refl_Raw(p);
+		if (p.y >= u_wfView.w || r.z < 0.5 || abs(r.x - raw) > 1.5) {
+			break;
+		}
+		float pk = Refl_Kind(p, r.y);
+		if (pk > 1.5 && pk < 3.5) {
+			found = true;
+			break;
+		}
+	}
+	return found;
+}
+
+/*
+ * The underside of a deck (Refl_Deck) at the point under view pixel q (lift raw), whose side wall ends at row bot of this column:
+ * plain poured concrete in the deck's own colour (the foot of its side wall nearby, lit by the hour and the lamps as the picture is),
+ * in the shade under the slab; girders run along the span, two to a cell, their soffits a little lighter and the slab between them
+ * softly shaded; weathering: slow blotches and stains drawn out along the span. The span runs the way the level deck goes on: three
+ * cells along each axis from q are probed (where neither or both say so, as at a short piece, the concrete is plain). World
+ * coordinates, so the pattern keeps its place and scale at every zoom and has no seam at the cell lines.
+ */
+vec3 Refl_Soffit(vec2 q, float raw, float bot)
+{
+	vec2 tx = 1.0 / u_wfView.zw;
+	float a = (q.y + raw + 0.5 + u_wfProj.y) * (256.0 / 12.0);
+	float b = (q.x + 0.5 + u_wfProj.x) * (256.0 / 24.0);
+	vec2 w = vec2((a + b) * 0.5, (a - b) * 0.5);		// The point's ground position, leptons (X, Y).
+	// Three cells along Y is (-72, +36) on the view, along X (+72, +36).
+	float ly = Deck_At(q + vec2(-72.0, 36.0), raw) + Deck_At(q - vec2(-72.0, 36.0), raw);
+	float lx = Deck_At(q + vec2(72.0, 36.0), raw) + Deck_At(q - vec2(72.0, 36.0), raw);
+	float known = (abs(ly - lx) > 0.5) ? 1.0 : 0.0;
+	/*
+	 * The concrete's colour: the foot of the side wall along two cells of it (the wall's foot rising half a row per pixel the way the
+	 * span runs), only pixels of the deck or a bridge head at the deck's height (not a road or a cliff top beside it). The taps sit on
+	 * a 16-pixel grid with tent weights at the ends, so the mean changes smoothly from one column to the next: no panel joint or
+	 * shadowed column of the wall art draws a stripe into the underside.
+	 */
+	float slope = known * ((ly > lx) ? -0.5 : 0.5);
+	float gx = floor(q.x * (1.0 / 16.0)) * 16.0;
+	float gf = (q.x - gx) * (1.0 / 16.0);
+	vec3 sum = vec3(0.0, 0.0, 0.0);
+	float wn = 0.0;
+	for (int i = 0; i < 6; ++i) {
+		float px = gx + 16.0 * float(i - 2);
+		float wt = (i == 0) ? 1.0 - gf : ((i == 5) ? gf : 1.0);
+		vec2 p = vec2(px, floor(bot + slope * (px - q.x) - 4.0 + 0.5));
+		vec3 r = Refl_Raw(p);
+		if (wt > 0.0 && p.x >= 0.0 && p.x < u_wfView.z && p.y > 2.0 && r.z > 0.5 && abs(r.x - raw) < 1.5
+			&& abs(Refl_Kind(p, r.y) - 2.5) < 0.6) {
+			sum += texture2DLod(s_wfColor, (p + 0.5) * tx, 0.0).rgb * wt;
+			wn += wt;
+		}
+	}
+	vec3 wall = vec3(0.0, 0.0, 0.0);
+	if (wn > 0.25) {
+		wall = sum * (1.0 / wn);
+	} else {
+		// No wall near this column (a bridge head's road over the deck's end): concrete as light as the road beside it lets it be.
+		float rl = dot(texture2DLod(s_wfColor, (q + 0.5) * tx, 0.0).rgb, vec3(0.299, 0.587, 0.114));
+		wall = vec3(0.62, 0.61, 0.58) * clamp(rl * 1.8, 0.0, 1.0);
+	}
+	float grey = dot(wall, vec3(0.299, 0.587, 0.114));
+	wall = mix(vec3(grey, grey, grey), wall, 0.7);
+	float across = (ly > lx) ? w.x : w.y;
+	float along = (ly > lx) ? w.y : w.x;
+	float d = abs(fract(across * (1.0 / 128.0)) - 0.5) * 128.0;	// Leptons from the nearest girder's middle.
+	float girder = 1.0 - smoothstep(12.0, 20.0, d);
+	float lip = smoothstep(14.0, 18.0, d) * (1.0 - smoothstep(19.0, 25.0, d));
+	float bay = smoothstep(20.0, 60.0, d);
+	float shape = 1.0 + known * (0.16 * girder - 0.10 * lip - 0.14 * bay);
+	float blotch = Wc_Noise(w * (1.0 / 170.0) + vec2(3.7, 8.1));
+	float stain = Wc_Noise(vec2(across * (1.0 / 36.0), along * (1.0 / 420.0)) + vec2(11.3, 2.9));
+	float weather = 0.93 + 0.12 * blotch - 0.09 * smoothstep(0.55, 0.85, stain);
+	// In the slab's shade, lit from below by the water: darker than the sunlit wall, still clearly concrete.
+	return wall * (0.72 * shape * weather);
+}
+#endif
+#endif
+
+#if !defined(WATERFX_BASIC) && !defined(WATERFX_ROCK)
 // Height of the surface a pixel shows above its ground cell, in leptons (a little slack for the art's depth).
 float Mist_Height(float d, float row_y, float ground)
 {
@@ -57,10 +425,20 @@ vec3 Mist_Slabs(float h)
 	vec3 s = clamp((top - max(vec3(h, h, h), bot)) / (top - bot), 0.0, 1.0);
 	return s * s * (3.0 - 2.0 * s);
 }
+#endif
 
 void main()
 {
+#ifndef WATERFX_ROCK
 	float kind = floor(v_texcoord1.x + 0.5);
+	// Kind 7 (bench only, [Benchmark] ReflectDebug=3): the reflections (kind 3) showing what each pixel took.
+#if !defined(WATERFX_MIST) && !defined(WATERFX_BASIC)
+	bool rdbg = kind > 6.5;
+	if (rdbg) {
+		kind = 3.0;
+	}
+#endif
+#endif
 	vec2 at = floor(gl_FragCoord.xy) - u_wfView.xy;
 	if (at.x < 0.0 || at.y < 0.0 || at.x >= u_wfView.z || at.y >= u_wfView.w) {
 		discard;
@@ -83,8 +461,54 @@ void main()
 	vec2 g = vec2(px.x, px.y * 2.0);
 	float t = u_wfTime.x;
 	vec4 under = texture2DLod(s_wfColor, uv, 0.0);
+#ifdef WATERFX_ROCK
+	// A rock painted in a water tile (Refl_Kind 4) is flat art: its height is taken from the line where it meets the water. A
+	// water pixel d rows below that line, in the same column, mirrors the rock's pixel d rows above it.
+	bool surface = under.a > 0.5 / 255.0 && under.a < 3.5 / 255.0 && u_wfOcc.w > 0.5 && u_wfRefl.x > 0.0 && u_wfRefl.w >= 0.0;
+	BRANCH
+	if (surface) {
+		// Never over a rock's own pixels (a rock may be any colour; the terrain shader keeps its water mark off them).
+		surface = wp.z - Occ_Height(wp.xy) < 24.0 && abs(Refl_Kind(at, key) - 4.0) > 0.5;
+	}
+	if (!surface) {
+		discard;
+	}
+	float share = u_wfRefl.x * (1.0 - u_wfRefl4.w) * vis;
+	vec2 slope = Wc_Surface(g, t, u_wfTime.yz, u_wfWave[0], u_wfWave[1], u_wfWave[2], vec4(u_wfWave[3].xyz, 0.0),
+		vec4(u_wfWave[3].w, 0.0, 0.0, 0.0), vec4(0.0, 0.0, 0.0, 0.0)) * u_wfRefl.z;
+	vec2 mp = floor(at + slope + 0.5);
+	float wline = -1.0;
+	LOOP
+	for (int i = 1; i <= 24; ++i) {
+		vec2 q = vec2(mp.x, mp.y - float(i));
+		if (q.y < 1.0 || q.x < 0.0 || q.x >= u_wfView.z) {
+			break;
+		}
+		// A rock's pixel ends the water first, even one that carries a water mark.
+		if (abs(Refl_Kind(q, Refl_Raw(q).y) - 4.0) < 0.5) {
+			wline = q.y + 1.0;
+			break;
+		}
+		float qa = texture2DLod(s_wfColor, (q + 0.5) / u_wfView.zw, 0.0).a;
+		if (qa > 0.5 / 255.0 && qa < 3.5 / 255.0) {
+			continue;	// Still water.
+		}
+		break;
+	}
+	vec2 src = vec2(mp.x, 2.0 * wline - mp.y - 1.0);
+	if (wline < 0.0 || src.y < 1.0 || abs(Refl_Kind(src, Refl_Raw(src).y) - 4.0) > 0.5) {
+		discard;
+	}
+	vec2 suv = (src + 0.5) / u_wfView.zw;
+	float k = share * smoothstep(0.1, 0.9, texture2DLod(s_wfLight, suv, 0.0).r);
+	if (k < 0.004) {
+		discard;
+	}
+	gl_FragColor = vec4(texture2DLod(s_wfColor, suv, 0.0).rgb * k, 1.0 - k);
+#else
 	float lum = dot(under.rgb, vec3(0.299, 0.587, 0.114));
 
+#ifndef WATERFX_MIST
 	if (kind < 0.5) {
 		// Puddles: only open ground (no object mark; water and wet pavement marks are ground).
 		if (under.a > 5.5 / 255.0 || u_wfOcc.w < 0.5 || wp.z - Occ_Height(wp.xy) >= 24.0) {
@@ -108,7 +532,10 @@ void main()
 			discard;
 		}
 		gl_FragColor = vec4(add, keep);
-	} else if (kind < 1.5) {
+	} else
+#endif
+#ifndef WATERFX_BASIC
+	if (kind < 1.5) {
 		// Mist: three slabs of drifting banks lying over the water. A pixel is veiled only by the
 		// part of each slab above the surface it shows, so decks, units on them and tall objects
 		// stand clear of it, and the mist is thicker toward open water.
@@ -163,18 +590,454 @@ void main()
 		vec3 tint = mix(vec3(0.80, 0.84, 0.88), vec3(0.20, 0.24, 0.30), u_wfMist2.x);
 		vec3 col = tint * (0.5 + 0.5 * lit) + scene * 0.45;
 		gl_FragColor = vec4(col * total, 1.0 - total);
-	} else {
-		// Waterfall plume: a soft column of spray rising from the foot, churning slowly.
+	} else
+#endif
+#ifndef WATERFX_MIST
+#ifndef WATERFX_BASIC
+	if (kind > 5.5) {
+		// Bench only ([Benchmark] ReflectDebug=2): each pixel's lift (Refl_Raw x, the rows its key stands over the ground plane)
+		// plus 128, three bits a channel in steps of 36, so a shot can be read back through the grade. Black: nothing drawn.
+		vec3 r = Refl_Raw(at);
+		float v = (r.z > 0.5) ? clamp(floor(r.x + 0.5) + 128.0, 1.0, 511.0) : 0.0;
+		gl_FragColor = vec4(vec3(mod(v, 8.0), mod(floor(v / 8.0), 8.0), floor(v / 64.0)) * (36.0 / 255.0), 0.0);
+	} else if (kind > 4.5) {
+		// A rock painted in a water tile (Refl_Kind 4) is flat art: its height is taken from the line where it meets the water. A
+		// water pixel d rows below that line, in the same column, mirrors the rock's pixel d rows above it.
+		bool surface = under.a > 0.5 / 255.0 && under.a < 3.5 / 255.0 && u_wfOcc.w > 0.5 && u_wfRefl.x > 0.0 && u_wfRefl.w >= 0.0;
+		BRANCH
+		if (surface) {
+			// Never over a rock's own pixels (a rock may be any colour; the terrain shader keeps its water mark off them).
+			surface = wp.z - Occ_Height(wp.xy) < 24.0 && abs(Refl_Kind(at, key) - 4.0) > 0.5;
+		}
+		if (!surface) {
+			discard;
+		}
+		float share = u_wfRefl.x * (1.0 - u_wfRefl4.w) * vis;
+		vec2 slope = Wc_Surface(g, t, u_wfTime.yz, u_wfWave[0], u_wfWave[1], u_wfWave[2], vec4(u_wfWave[3].xyz, 0.0),
+			vec4(u_wfWave[3].w, 0.0, 0.0, 0.0), vec4(0.0, 0.0, 0.0, 0.0)) * u_wfRefl.z;
+		vec2 mp = floor(at + slope + 0.5);
+		float wline = -1.0;
+		LOOP
+		for (int i = 1; i <= 24; ++i) {
+			vec2 q = vec2(mp.x, mp.y - float(i));
+			if (q.y < 1.0 || q.x < 0.0 || q.x >= u_wfView.z) {
+				break;
+			}
+			// A rock's pixel ends the water first, even one that carries a water mark.
+			if (abs(Refl_Kind(q, Refl_Raw(q).y) - 4.0) < 0.5) {
+				wline = q.y + 1.0;
+				break;
+			}
+			float qa = texture2DLod(s_wfColor, (q + 0.5) / u_wfView.zw, 0.0).a;
+			if (qa > 0.5 / 255.0 && qa < 3.5 / 255.0) {
+				continue;	// Still water.
+			}
+			break;
+		}
+		vec2 src = vec2(mp.x, 2.0 * wline - mp.y - 1.0);
+		if (wline < 0.0 || src.y < 1.0 || abs(Refl_Kind(src, Refl_Raw(src).y) - 4.0) > 0.5) {
+			discard;
+		}
+		vec2 suv = (src + 0.5) / u_wfView.zw;
+		float k = share * smoothstep(0.1, 0.9, texture2DLod(s_wfLight, suv, 0.0).r);
+		if (k < 0.004) {
+			discard;
+		}
+		gl_FragColor = vec4(texture2DLod(s_wfColor, suv, 0.0).rgb * k, 1.0 - k);
+	} else if (kind > 3.5) {
+		// Bench only ([Benchmark] ReflectDebug): the source mask. Grey: terrain a mirror takes upright, blue-grey: an upright
+		// sprite, yellow: a level deck, orange: a rock in a water tile, magenta: a unit without depth, dark blue: a mirroring surface,
+		// cyan: water painted behind a face (a mirroring surface at the level below it), black: level ground.
+		// Not taken although not level: red terrain, green a sprite (brighter the more it gains over two rows).
+		vec3 r = Refl_Raw(at);
+		vec3 c = vec3(0.0, 0.0, 0.0);
+		if (abs(under.a * 255.0 - ICE_MARK) < 0.5 && u_wfOcc.w > 0.5 && wp.z - Occ_Height(wp.xy) < 24.0) {
+			c = vec3(0.25, 0.45, 0.75) * (0.3 + lum);	// Light blue: ice painted on a water tile, mirroring as ice.
+		} else if (under.a > 0.5 / 255.0 && under.a < 5.5 / 255.0 && u_wfOcc.w > 0.5 && wp.z - Occ_Height(wp.xy) < 24.0) {
+			c = vec3(0.0, 0.05, 0.25) + vec3(0.1, 0.1, 0.2) * lum;
+		} else if (r.z > 0.5) {
+			float rk = Refl_Kind(at, r.y);
+			float gain = Refl_Raw(at + vec2(0.0, -2.0)).x - r.x;
+			float mode = Refl_Mode(rk, gain);
+			float gl = 0.25 + 1.5 * lum;
+			if (rk < 0.5) {
+				c = vec3(0.5, 0.0, 0.5);
+			} else if (rk > 4.5) {
+				c = vec3(0.0, 0.8, 0.9) * (0.4 + lum);
+			} else if (rk > 3.5) {
+				c = vec3(1.0, 0.5, 0.0) * gl;
+			} else if (mode > 2.5) {
+				c = vec3(0.0, 0.0, 0.0);	// Level ground (a bridge head's road over a deck's end is taken with the deck, not shown here).
+			} else if (mode > 1.5) {
+				c = vec3(1.0, 0.9, 0.2) * gl;
+			} else if (mode > 0.5) {
+				c = vec3(0.45, 0.6, 1.0) * gl;
+			} else if (mode > -0.5) {
+				c = vec3(gl, gl, gl);
+			} else if (abs(gain) > 0.7) {
+				float s = 0.3 + 0.7 * clamp(abs(gain) / 8.0, 0.0, 1.0);
+				c = ((rk < 1.5 || rk > 2.5) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)) * s;
+			}
+		}
+		gl_FragColor = vec4(min(c, vec3(1.0, 1.0, 1.0)), 0.0);
+	} else
+#endif
+#ifndef WATERFX_BASIC
+	if (kind > 2.5)
+#endif
+	{
+		// Reflections: only a surface at ground height without an object mark. Every costly step sits in a branch of its
+		// own, because a discard does not end the shader: the search must not run for pixels that mirror nothing.
+		float share = 0.0;
+		float reach = u_wfRefl2.w;
+		float scatter = 0.0;
+		vec2 slope = vec2(0.0, 0.0);
+		bool surface = under.a <= 5.5 / 255.0 && u_wfOcc.w > 0.5;
+		BRANCH
+		if (surface) {
+			surface = wp.z - Occ_Height(wp.xy) < 24.0;
+		}
+		BRANCH
+		if (surface) {
+			if (under.a > 0.5 / 255.0 && under.a < 3.5 / 255.0) {
+				// Water: moved by the waves the terrain pass draws (the calm surface and the rain's rings). A sprite drawn over a
+				// shore's water (a low bridge's deck) keeps the water mark: the shore's G-buffer key then is not the depth's.
+				vec4 gw = floor(texture2DLod(s_wfGeom, uv, 0.0) * 255.0 + 0.5);
+				bool covered = floor(gw.a / 32.0) > 0.5 && floor(gw.a / 32.0) < 1.5 && abs(mod(key, 256.0) - gw.b) > 0.5;
+				share = covered ? 0.0 : u_wfRefl.x * (1.0 - u_wfRefl4.w) * vis;
+				// The shore line: the terrain pass writes the water's coverage round a shore pixel into its mark (3: most of it, 1: the
+				// line itself; fs_gputerrain.sc Shore_Cover), so the mirror fades out over a few pixels instead of on the art's steps.
+				share *= (under.a < 1.5 / 255.0) ? 0.45 : ((under.a > 2.5 / 255.0) ? 0.75 : 1.0);
+				reach = u_wfRefl.y;
+				BRANCH
+				if (share >= 0.004) {
+					slope = Wc_Surface(g, t, u_wfTime.yz, u_wfWave[0], u_wfWave[1], u_wfWave[2], vec4(u_wfWave[3].xyz, 0.0),
+						vec4(u_wfWave[3].w, 0.0, 0.0, 0.0), vec4(0.0, 0.0, 0.0, 0.0)) * u_wfRefl.z;
+				}
+			} else if (under.a > 4.5 / 255.0) {
+				// Wet pavement: strongest in the terrain pass's puddle patches (fs_gputerrain.sc, same pattern).
+				vec2 pq = px * u_wfRefl3.x;
+				float patch = 0.5 + 0.25 * (sin(pq.x + 1.7 * sin(pq.y * 0.7)) + sin(pq.y * 1.3 - 1.3 * sin(pq.x * 0.9)));
+				share = u_wfRefl2.y * mix(u_wfRefl3.y, 1.0, smoothstep(0.45, 0.75, patch)) * vis;
+			} else {
+				// Open ground: a puddle (the same shape as kind 0 draws) or ice.
+				BRANCH
+				if (u_wfRefl2.x > 0.0) {
+					float fa = texture2DLod(s_wfField, wp.xy * (1.0 / (256.0 * 512.0)), 0.0).a;
+					BRANCH
+					if (fa >= 0.12) {
+						share = u_wfRefl2.x * Wc_Puddle(fa, g, u_wfPuddle.y, u_wfPuddle.z) * vis;
+						BRANCH
+						if (u_wfTime.w > 0.01 && share >= 0.004) {
+							slope = Wc_Rings(g, t, u_wfRing.x, u_wfRing.y, u_wfRing.z, u_wfRing.w * u_wfTime.w) * (u_wfPuddle2.z * u_wfRefl.z);
+						}
+					}
+				}
+				BRANCH
+				if (u_wfRefl4.y > 0.5) {
+					vec4 gf = texture2DLod(s_wfGround, vec2(wp.x * (0.5 / (256.0 * 512.0)), wp.y * (1.0 / (256.0 * 512.0))), 0.0);
+					/*
+					 * One sheet of ice: an ice cell takes the full share out to its edge (the field's bilinear ice share is a half
+					 * there), and ice painted on a water tile (the terrain pass's ice mark, fs_gputerrain.sc) takes the same, so
+					 * the ice cells and the floes on the water between them read alike instead of diamond by diamond.
+					 */
+					float sheet = max(smoothstep(0.2, 0.5, gf.b), (abs(under.a * 255.0 - ICE_MARK) < 0.5) ? 1.0 : 0.0);
+					float ice = u_wfRefl2.z * sheet * mix(1.0, u_wfRefl3.z, gf.a) * vis;
+					if (ice > share) {
+						// Frosted ice: faint, blurred, and still (no waves, no rain rings).
+						share = ice;
+						scatter = u_wfRefl3.w;
+						slope = vec2(0.0, 0.0);
+					}
+				}
+			}
+		}
+		BRANCH
+		if (share >= 0.004) {
+			/*
+			 * Churned water below a waterfall, and the spray over it, mirror nothing clearly: the share fades out with the
+			 * fall's churn (water field g, 1 at the foot down to 0 a few cells out, read between cell centres), so the falls'
+			 * bright copy is gone from the plunge pool and only calm water further out still mirrors them. The fade's contour
+			 * is bent by slow drifting noise, so it follows no cell.
+			 */
+			float churn = texture2DLod(s_wfField, wp.xy * (1.0 / (256.0 * 512.0)), 0.0).g;
+			BRANCH
+			if (churn > 0.002) {
+				float cb = (Wc_Noise(g * u_wfRefl5.w + vec2(2.3 + t * 0.0021, 6.1 - t * 0.0013)) - 0.5) * u_wfRefl5.z;
+				share *= 1.0 - smoothstep(u_wfRefl5.x, u_wfRefl5.y, churn + cb * smoothstep(0.0, 0.25, churn));
+			}
+		}
+		vec3 col = vec3(0.0, 0.0, 0.0);
+		float k = 0.0;
+		float dbg = 0.0;	// For the bench view (ReflectDebug=3): 0 nothing taken, 1 a hit, 2 a deck's side face, 3 its underside, 4 a road.
+		BRANCH
+		if (share >= 0.004) {
+			// Where the mirror stands for this pixel: moved by the surface's slope.
+			vec2 mp = floor(at + slope + 0.5);
+			float base = ground_row - at.y;		// The surface's own rows over the ground plane.
+			float ysum = mp.y + 2.0 * base;
+			vec3 seen = vec3(0.0, 0.0, 0.0);
+			float hit = 0.0;
+			vec3 face = vec3(0.0, 0.0, -1.0e6);	// A terrain face's point the image shows (xy) and its lift (z; far below zero: none).
+			float o = 1.0;
+			bool level_tried = false;		// A bridge head's road is looked for once (Refl_Bridge_End).
+			bool hit_found = false;
+			vec2 hit_q1 = vec2(0.0, 0.0);
+			vec3 hit_r1 = vec3(0.0, 0.0, 0.0);
+			float hit_rk1 = -1.0;
+			float hit_mode = -1.0;
+			LOOP
+			for (int i = 0; i < 24; ++i) {
+				if (o > reach || u_wfRefl.w < 0.0) {
+					break;
+				}
+				vec2 q = vec2(mp.x, mp.y - o);
+				if (q.y < 2.0 || q.x < 0.0 || q.x >= u_wfView.z) {
+					break;
+				}
+				vec3 r = Refl_Raw(q);
+				float rk = -1.0;
+				BRANCH
+				if (r.z > 0.5 && r.x - base > 1.5) {
+					rk = Refl_Kind(q, r.y);
+#ifndef WATERFX_BASIC
+					if (rk > 4.5) {
+						r.x = Hole_Lift(q);
+					}
+#endif
+				}
+				BRANCH
+				if (rk > -0.5 && r.x - base > 2.5) {
+#ifdef WATERFX_BASIC
+					float mode = Refl_Mode(rk, Refl_Raw(q + vec2(0.0, -2.0)).x - r.x);
+#else
+					float mode = (rk > 4.5) ? 0.0 : Refl_Mode(rk, Refl_Raw(q + vec2(0.0, -2.0)).x - r.x);
+#endif
+					// f: rows the mirror image of this point lies above the pixel (0: on it). Going up the picture it rises
+					// a row per row on an upright surface and falls a row per row on a level one.
+					float sfoot = base;
+					BRANCH
+					if (mode > 0.5 && mode < 1.5) {
+						sfoot = Sprite_Foot(q, r.x, base);
+					}
+					float f = q.y + 2.0 * Refl_Lift(mode, r.x, base, sfoot) - ysum;
+					float turn = (mode > 1.5) ? -1.0 : 1.0;
+#ifndef WATERFX_BASIC
+					BRANCH
+					if (mode > 2.5 && (level_tried || r.x - base <= DECK_CLEAR * u_wfProj.w)) {
+						mode = -1.0;
+					}
+#endif
+					if (mode > -0.5 && abs(f) <= reach && (mode > 1.5 || f < 0.0)) {
+						vec2 q1 = vec2(q.x, floor(q.y + turn * f + 0.5));
+						vec3 r1 = (q1.y >= 2.0) ? Refl_Raw(q1) : vec3(0.0, 0.0, 0.0);
+#ifndef WATERFX_BASIC
+						BRANCH
+						if (mode < 0.5 && r1.z > 0.5) {
+							r1.x = Terrain_Lift(q1, r1);
+						}
+#endif
+						float f1 = q1.y + 2.0 * Refl_Lift(mode, r1.x, base, sfoot) - ysum;
+						BRANCH
+						if (r1.z > 0.5 && abs(f1) > u_wfRefl.w && q1.y + turn * f1 >= 2.0) {
+							q1.y = floor(q1.y + turn * f1 + 0.5);
+							r1 = Refl_Raw(q1);
+#ifndef WATERFX_BASIC
+							BRANCH
+							if (mode < 0.5 && r1.z > 0.5) {
+								r1.x = Terrain_Lift(q1, r1);
+							}
+#endif
+							f1 = q1.y + 2.0 * Refl_Lift(mode, r1.x, base, sfoot) - ysum;
+						}
+						BRANCH
+						if (r1.z > 0.5 && abs(f1) <= u_wfRefl.w && r1.x - base > 2.5) {
+							// The same kind of surface there: two rows up or down it gains what its mode gains.
+							float up = Refl_Mode(rk, Refl_Raw(q1 + vec2(0.0, -2.0)).x - r1.x);
+							float down = Refl_Mode(rk, r1.x - Refl_Raw(q1 + vec2(0.0, 2.0)).x);
+							float rk1 = Refl_Kind(q1, r1.y);
+#ifdef WATERFX_BASIC
+							bool take = abs(rk1 - rk) < 0.5 && (abs(up - mode) < 0.5 || abs(down - mode) < 0.5);
+#else
+							bool take = abs(Refl_Family(rk1) - Refl_Family(rk)) < 0.5
+								&& (rk1 > 4.5 || rk > 4.5 || abs(up - mode) < 0.5 || abs(down - mode) < 0.5);
+							BRANCH
+							if (take && mode > 2.5) {
+								level_tried = true;
+								take = r1.x - base > DECK_CLEAR * u_wfProj.w && Refl_Bridge_End(q1, r1.x);
+							}
+#endif
+							if (take) {
+								hit_found = true;
+								hit_q1 = q1;
+								hit_r1 = r1;
+								hit_rk1 = rk1;
+								hit_mode = mode;
+								break;
+							}
+						}
+					}
+				}
+				o = floor(o * 1.3) + 1.0;
+			}
+			BRANCH
+			if (hit_found) {
+				vec2 hq = hit_q1;
+				float deckt = -1.0;		// -1 no deck; 0 its side face .. 1 its underside.
+#ifndef WATERFX_BASIC
+				vec3 deck = vec3(0.0, 0.0, 0.0);
+				BRANCH
+				if (hit_rk1 > 4.5) {
+					hq = Refl_Opening(hit_q1);
+				} else if (hit_mode > 1.5 && hit_r1.x - base > DECK_CLEAR * u_wfProj.w) {
+					deck = Refl_Deck(hit_q1, hit_r1.x);
+					// The side face's foot and the underside's edge meet softly over a few rows, not on a hard line.
+					float side = DECK_SIDE * u_wfProj.w;
+					deckt = smoothstep(side - 3.0, side + 3.0, deck.x);
+					hq = (deckt < 0.5) ? vec2(hit_q1.x, deck.y) : hit_q1;
+				}
+#endif
+				vec2 huv = (hq + 0.5) / u_wfView.zw;
+				// A level sprite that is no deck shows its top, darker; a deck its side face or its underside (Refl_Deck).
+				seen = texture2DLod(s_wfColor, huv, 0.0).rgb * ((hit_mode > 1.5) ? 0.6 : 1.0);
+				dbg = 1.0;
+#ifndef WATERFX_BASIC
+				BRANCH
+				if (deckt > -0.5) {
+					vec3 sidec = texture2DLod(s_wfColor, (vec2(hit_q1.x, deck.y) + 0.5) / u_wfView.zw, 0.0).rgb;
+					vec3 under = sidec;
+					BRANCH
+					if (deckt > 0.001) {
+						under = Refl_Soffit(hit_q1, hit_r1.x, deck.z);
+					}
+					seen = mix(sidec, under, deckt);
+					dbg = (hit_mode > 2.5) ? 4.0 : ((deckt > 0.5) ? 3.0 : 2.0);
+				}
+#endif
+				BRANCH
+				if (scatter > 0.0 && deckt < 0.001) {
+					// Ice: the image is blurred, the more the higher the point stands over the ice (a deck's underside is plain).
+					float rb = scatter * (1.0 + 2.0 * clamp((mp.y - hit_q1.y) / reach, 0.0, 1.0));
+					vec2 tx = 1.0 / u_wfView.zw;
+					seen = (seen * 2.0
+						+ texture2DLod(s_wfColor, huv + vec2(rb, 0.0) * tx, 0.0).rgb
+						+ texture2DLod(s_wfColor, huv - vec2(rb, 0.0) * tx, 0.0).rgb
+						+ texture2DLod(s_wfColor, huv + vec2(0.5 * rb, 0.6 * rb) * tx, 0.0).rgb
+						+ texture2DLod(s_wfColor, huv + vec2(-0.5 * rb, 0.6 * rb) * tx, 0.0).rgb
+						+ texture2DLod(s_wfColor, huv + vec2(0.5 * rb, -0.6 * rb) * tx, 0.0).rgb
+						+ texture2DLod(s_wfColor, huv + vec2(-0.5 * rb, -0.6 * rb) * tx, 0.0).rgb) * (1.0 / 8.0);
+				}
+				// Faded smoothly toward the far end of the reach and below the top of the view; nothing from under shroud.
+				hit = (1.0 - smoothstep(u_wfPuddle2.w * reach, reach, mp.y - hit_q1.y)) * smoothstep(2.0, u_wfOcc.y, hq.y)
+					* smoothstep(0.1, 0.9, texture2DLod(s_wfLight, huv, 0.0).r);
+				face = vec3(hit_q1, (hit_mode < 0.5) ? hit_r1.x : -1.0e6);
+			}
+			BRANCH
+			if (hit > 0.0 && face.z > -1.0e5 && u_wfRefl6.x > 0.0) {
+				/*
+				 * The far end of a terrain face's image: its top edge (a cliff's, a fall's) runs along the cells, so the image
+				 * fades out over the last rows below it instead of ending in a straight cut, however bright the face is (the
+				 * falls, or a lamp, a glow or a blast lighting it). Up a face the lift rises a row per row; above its top it stops
+				 * (a plateau keeps its lift), so the lift gained 4 and 12 rows up says how many rows of face are left.
+				 */
+				vec3 u4 = (face.y >= 6.0) ? Refl_Raw(face.xy - vec2(0.0, 4.0)) : vec3(0.0, 0.0, 0.0);
+				vec3 u12 = (face.y >= 14.0) ? Refl_Raw(face.xy - vec2(0.0, 12.0)) : vec3(0.0, 0.0, 0.0);
+				float e4 = (u4.z > 0.5) ? clamp(u4.x - face.z, 0.0, 4.0) : 0.0;
+				float e12 = (u12.z > 0.5) ? clamp(u12.x - face.z, 0.0, 12.0) : 0.0;
+				hit *= smoothstep(0.0, u_wfRefl6.x, (e4 > 3.5) ? max(e4, e12) : e4);
+			}
+			vec4 copy = vec4(0.0, 0.0, 0.0, 0.0);
+			BRANCH
+			if (u_wfRefl4.x > 0.5) {
+				vec2 muv = (mp + 0.5) / u_wfView.zw;
+				copy = texture2DLod(s_wfMirror, muv, 0.0);
+				BRANCH
+				if (scatter > 0.0 && copy.a > 0.003) {
+					vec2 mt = scatter / u_wfView.zw;
+					copy = (copy * 2.0 + texture2DLod(s_wfMirror, muv + vec2(mt.x, 0.0), 0.0) + texture2DLod(s_wfMirror, muv - vec2(mt.x, 0.0), 0.0)
+						+ texture2DLod(s_wfMirror, muv + vec2(0.0, mt.y), 0.0) + texture2DLod(s_wfMirror, muv - vec2(0.0, mt.y), 0.0)) * (1.0 / 6.0);
+				}
+			}
+			col = (copy.rgb + seen * (hit * (1.0 - copy.a))) * share;
+			k = share * (copy.a + hit * (1.0 - copy.a));
+		}
+#ifndef WATERFX_BASIC
+		if (rdbg) {
+			if (share < 0.004) {
+				discard;
+			}
+			// Bench only ([Benchmark] ReflectDebug=3): what each mirroring pixel took. Black nothing, grey a hit, blue a deck's side
+			// face, green its underside, magenta a bridge head's road taken as the deck; brighter the more of it shows.
+			vec3 dc = (dbg < 0.5) ? vec3(0.0, 0.0, 0.0) : ((dbg < 1.5) ? vec3(0.5, 0.5, 0.5) : ((dbg < 2.5) ? vec3(0.1, 0.3, 1.0)
+				: ((dbg < 3.5) ? vec3(0.1, 1.0, 0.2) : vec3(1.0, 0.1, 1.0))));
+			gl_FragColor = vec4(dc * (0.25 + 0.75 * clamp(k / max(share, 0.004), 0.0, 1.0)), 0.0);
+			return;
+		}
+#endif
+		if (k < 0.004) {
+			discard;
+		}
+		gl_FragColor = vec4(col, 1.0 - k);
+	}
+#ifndef WATERFX_BASIC
+	else
+#endif
+#endif
+#ifndef WATERFX_BASIC
+	{
+		/*
+		 * Waterfall mist: a puff of spray, the ragged wisp a mist bank is drawn with (fs_weather.sc kind 8: a noise-bent
+		 * outline, nothing past 0.92 of its reach), lumpier inside, its noise churning slowly on the game clock. A puff stands
+		 * like a sprite at its ground row over the pool: the falls behind it are veiled, and whatever stands nearer than
+		 * both that row and the pool under the pixel (a cliff in front, a unit) thins it out. That test is taken at the pixel
+		 * and at four points a third of the puff away and averaged, so a terrace edge in front softens the puff over a third
+		 * of its size instead of cutting it along the edge.
+		 */
 		vec2 p = v_texcoord0;
-		float r = u_wfMist2.z;
-		vec2 q = vec2(p.x / r, (p.y + u_wfMist2.w * 0.5) / (r * 0.55 + u_wfMist2.w * 0.5));
-		float shape = exp(-2.2 * dot(q, q));
-		float n = Wc_Noise(g * 0.03 + vec2(0.0, t * 0.035)) * 0.6 + Wc_Noise(g * 0.07 + vec2(t * 0.01, t * 0.06)) * 0.4;
-		float dens = min(u_wfMist2.y * shape * smoothstep(0.2, 0.8, n) * vis, u_wfMist.y);
+		vec2 rad = v_color0.xy;		// The puff's radii, px.
+		float irr = u_wfMist2.z;
+		vec2 q = p * 1.6 + vec2(v_texcoord1.y * 17.13, v_texcoord1.y * 5.71) + vec2(t * u_wfMist2.w, -t * u_wfMist2.w * 0.6);
+		float n = 0.6 * Wc_Noise(q) + 0.4 * Wc_Noise(q * 2.3 + vec2(7.1, 7.1));
+		float r = length(p) * (1.0 - irr * (2.0 * n - 1.0) * 0.7);
+		float a = (1.0 - smoothstep(0.0, 1.0, r)) * smoothstep(0.15, 0.75, n) * 1.6;
+		a = min(a, 1.0) * (1.0 - smoothstep(0.80, 0.92, length(p) * (1.0 - 0.7 * irr)));
+		float dens = a * v_color0.a * u_wfMist2.y * vis;
 		if (dens < 0.002) {
 			discard;
 		}
-		vec3 col = mix(vec3(0.88, 0.91, 0.94), vec3(0.24, 0.28, 0.34), u_wfMist2.x);
+		vec2 texel = 1.0 / u_wfView.zw;
+		vec2 off = vec2(rad.x, rad.x * 0.5) * 0.33;
+		float clear = 2.0 * (1.0 - smoothstep(8.0, 40.0, ground_row - max(v_texcoord1.z, at.y + v_texcoord1.w)));
+		for (int i = 0; i < 4; i++) {
+			vec2 o = off * vec2((i == 0 || i == 2) ? 1.0 : -1.0, (i < 2) ? 1.0 : -1.0);
+			float dk = texture2DLod(s_wfDepth, uv + o * texel, 0.0).r;
+			float gr = 32768.0 + u_wfProj.z - floor(dk * 65535.0 + 0.125);
+			float nr = (dk >= 0.9999995) ? -1.0e4 : gr - max(v_texcoord1.z, at.y + o.y + v_texcoord1.w);
+			clear += 1.0 - smoothstep(8.0, 40.0, nr);
+		}
+		dens *= clear * (1.0 / 6.0);
+		if (dens < 0.002) {
+			discard;
+		}
+		/*
+		 * Lit by the hour and by what lights the picture around the puff (lamps, flashes), as the mist over water is. The
+		 * light is taken over the whole puff (its centre and eight points half its size away), the same for every pixel of
+		 * it, so a shadow's edge or a terrace's edge under the puff is not printed into the mist.
+		 */
+		vec2 centre = at + 0.5 - p * rad;
+		vec3 scene = texture2DLod(s_wfColor, centre * texel, 0.0).rgb;
+		for (int j = 0; j < 8; j++) {
+			float ang = float(j) * 0.7853982;
+			vec2 o = vec2(cos(ang), sin(ang)) * rad * 0.5;
+			scene += texture2DLod(s_wfColor, (centre + o) * texel, 0.0).rgb;
+		}
+		scene *= 1.0 / 9.0;
+		float lit = clamp(dot(scene, vec3(0.299, 0.587, 0.114)) * 3.0, 0.0, 1.0);
+		vec3 tint = mix(vec3(0.80, 0.84, 0.88), vec3(0.20, 0.24, 0.30), u_wfMist2.x);
+		vec3 col = min(tint * (0.45 + 0.4 * lit) + scene * 0.3, vec3(1.0, 1.0, 1.0));
+		dens = min(dens, 0.85);
 		gl_FragColor = vec4(col * dens, 1.0 - dens);
 	}
+#endif
+#endif
 }

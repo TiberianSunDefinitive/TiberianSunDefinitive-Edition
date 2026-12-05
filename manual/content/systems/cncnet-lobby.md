@@ -5,8 +5,6 @@ category: multiplayer-networking
 keys: []
 related:
   - type: system
-    id: xwis-lobby
-  - type: system
     id: v2-shell
   - type: system
     id: chat

@@ -10,9 +10,13 @@
 #include "always.h"
 
 #include "shellmenu.h"
+#include "shellscreen.h"
 #include "shellcncnet.h"
 #include "shellxwis.h"
 #include "shellduel.h"
+#include "shelldesync.h"
+#include "shelllobby.h"
+#include "shellreconnect.h"
 
 #include "accessoptions.h"
 
@@ -705,8 +709,7 @@ void ShellMenuClass::Build_Items(void)
 	} else {
 		Items.push_back({"01", "LOCAL NETWORK", "Host or join a LAN game", 'L', ACT_LAN, PREVIEW_NETWORK, true});
 		Items.push_back({"02", "ONLINE " DOT " CNCNET", "Chat, host and join games on CnCNet", 'N', ACT_CNCNET, PREVIEW_NETWORK, true});
-		Items.push_back({"03", "ONLINE " DOT " XWIS", "Sign in and play on the XWIS lobby", 'X', ACT_XWIS, PREVIEW_NETWORK, true});
-		Items.push_back({"04", "BACK", "Return to the main menu", 'B', ACT_BACK, PREVIEW_NETWORK, true});
+		Items.push_back({"03", "BACK", "Return to the main menu", 'B', ACT_BACK, PREVIEW_NETWORK, true});
 	}
 
 	Focus = Next_Enabled(-1, 1);
@@ -1119,6 +1122,14 @@ int ShellMenuClass::Run(void)
 		ReopenMissions = false;
 		result = Activate(ACT_MISSIONS);
 		Keyboard->Clear();
+	}
+
+	if (Shell_Shot_Folder() != nullptr) {
+		Shell_Reconnect_Shoot(Shell_Shot_Folder());
+		Shell_Desync_Shoot(Shell_Shot_Folder());
+		Shell_Lobby_Shoot(Shell_Shot_Folder());
+		Shell_CnCNet_Shoot(Shell_Shot_Folder());
+		result = Activate(ACT_SKIRMISH);
 	}
 
 	while (result == -1) {
@@ -2007,11 +2018,13 @@ void ShellMenuClass::Draw_Skirmish_Base(ShellCanvasClass & canvas)
 	canvas.Text(bx + 32.0f, by + 26.0f, gdi ? "RES 01 " DOT " GDI" : "RES 01 " DOT " NOD", SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.16f);
 	canvas.Text(bx + 32.0f, by + 90.0f, Game.Won ? "VICTORY" : "DEFEAT", SHELL_FONT_DISPLAY, 80.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.12f);
 
-	// Player table.
+	// Player table. More than eight players take shorter rows.
+	float const rowh = Game.PlayerCount > 8 ? std::max(52.0f, 76.0f * 8.0f / Game.PlayerCount) : 76.0f;
+	float const k = rowh / 76.0f;
 	float tx = VIEW_X + VIEW_W - 72.0f - 1100.0f;
-	float ty = VIEW_Y + VIEW_H - 72.0f - (72.0f + Game.PlayerCount * 76.0f);
-	canvas.Fill(tx, ty, 1100.0f, 72.0f + Game.PlayerCount * 76.0f, SHELL_BLACK, 210);
-	canvas.Frame(tx, ty, 1100.0f, 72.0f + Game.PlayerCount * 76.0f, 2.0f, SHELL_RULE);
+	float ty = VIEW_Y + VIEW_H - 72.0f - (72.0f + Game.PlayerCount * rowh);
+	canvas.Fill(tx, ty, 1100.0f, 72.0f + Game.PlayerCount * rowh, SHELL_BLACK, 210);
+	canvas.Frame(tx, ty, 1100.0f, 72.0f + Game.PlayerCount * rowh, 2.0f, SHELL_RULE);
 	float columns[] = {tx + 32.0f, tx + 160.0f, tx + 560.0f, tx + 740.0f, tx + 920.0f};
 	char const * headings[] = {"SIDE", "PLAYER", "KILLS", "LOST", "HARVEST"};
 	for (int index = 0; index < 5; index++) {
@@ -2019,21 +2032,21 @@ void ShellMenuClass::Draw_Skirmish_Base(ShellCanvasClass & canvas)
 	}
 	for (int index = 0; index < Game.PlayerCount; index++) {
 		LastGamePlayerType const & player = Game.Players[index];
-		float rowy = ty + 72.0f + index * 76.0f;
+		float rowy = ty + 72.0f + index * rowh;
 		canvas.Fill(tx, rowy, 1100.0f, 2.0f, SHELL_RULE);
-		canvas.Fill(columns[0], rowy + 18.0f, 96.0f, 40.0f, player.IsGDI ? SHELL_AMBER : SHELL_RED);
-		canvas.Text(columns[0] + 48.0f, rowy + 26.0f, player.IsGDI ? "GDI" : "NOD", SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_CENTER);
-		canvas.Fill(columns[1], rowy + 26.0f, 24.0f, 24.0f, player.Color);
+		canvas.Fill(columns[0], rowy + 18.0f * k, 96.0f, 40.0f * k, player.IsGDI ? SHELL_AMBER : SHELL_RED);
+		canvas.Text(columns[0] + 48.0f, rowy + 26.0f * k, player.IsGDI ? "GDI" : "NOD", SHELL_FONT_MONO, 22.0f * std::max(k, 0.8f), SHELL_BLACK, SHELL_ALIGN_CENTER);
+		canvas.Fill(columns[1], rowy + 26.0f * k, 24.0f * k, 24.0f * k, player.Color);
 		std::string name = player.Name;
 		if (name.size() > 16) name.resize(16);
-		canvas.Text(columns[1] + 40.0f, rowy + 20.0f, name.c_str(), player.IsLocal ? SHELL_FONT_BODY_BOLD : SHELL_FONT_BODY, 30.0f, player.Survived ? SHELL_WHITE : SHELL_MUTED);
+		canvas.Text(columns[1] + 40.0f, rowy + 20.0f * k, name.c_str(), player.IsLocal ? SHELL_FONT_BODY_BOLD : SHELL_FONT_BODY, 30.0f * k, player.Survived ? SHELL_WHITE : SHELL_MUTED);
 		char value[32];
 		snprintf(value, sizeof(value), "%d", player.Kills);
-		canvas.Text(columns[2], rowy + 22.0f, value, SHELL_FONT_MONO, 28.0f, SHELL_WHITE);
+		canvas.Text(columns[2], rowy + 22.0f * k, value, SHELL_FONT_MONO, 28.0f * k, SHELL_WHITE);
 		snprintf(value, sizeof(value), "%d", player.Lost);
-		canvas.Text(columns[3], rowy + 22.0f, value, SHELL_FONT_MONO, 28.0f, SHELL_WHITE);
+		canvas.Text(columns[3], rowy + 22.0f * k, value, SHELL_FONT_MONO, 28.0f * k, SHELL_WHITE);
 		snprintf(value, sizeof(value), "%d", player.Harvested);
-		canvas.Text(columns[4], rowy + 22.0f, value, SHELL_FONT_MONO, 28.0f, SHELL_WHITE);
+		canvas.Text(columns[4], rowy + 22.0f * k, value, SHELL_FONT_MONO, 28.0f * k, SHELL_WHITE);
 	}
 }
 

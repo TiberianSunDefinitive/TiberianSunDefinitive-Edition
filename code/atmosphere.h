@@ -138,8 +138,8 @@ constexpr float DRIFT_PX = 60.0f;	// Wind carries a drift-1 particle this fast.
 constexpr float FOG_MAX = 0.6f;		// The strongest fog veil any atmosphere asks for.
 
 // The particle pool of the drawer (ion.cpp): all layers together, and one layer.
-constexpr int ATMO_POOL = 21000;
-constexpr int ATMO_LAYER_POOL = 16000;
+constexpr int ATMO_POOL = 84000;
+constexpr int ATMO_LAYER_POOL = 64000;
 
 // Particle execution. The view is drawn in world pixels, so a size in pixels is already a size against the
 // sprites and zoom stretches both together. A particle has a depth 0 (far) .. 1 (near): near ones are larger,
@@ -239,7 +239,7 @@ inline int Quads_Per_Particle(Kind kind)
 // Quads the drawer may emit in one frame, all layers together. Four vertices of 48 bytes each,
 // so the budget is 5.5 MiB of the transient vertex buffer (16 MiB, bgfxbackend.cpp), which the
 // rest of the frame shares. The densest field at the largest view needs about 34000.
-constexpr int ATMO_QUAD_BUDGET = 30000;
+constexpr int ATMO_QUAD_BUDGET = 120000;
 // Quads at which the drawer stops drawing whatever is left: the budget plus the splashes of landing rain.
 constexpr int ATMO_QUAD_LIMIT = ATMO_QUAD_BUDGET + ATMO_QUAD_BUDGET / 8;
 
@@ -247,6 +247,43 @@ constexpr int ATMO_QUAD_LIMIT = ATMO_QUAD_BUDGET + ATMO_QUAD_BUDGET / 8;
 inline float View_Area(int width, int height)
 {
 	return std::clamp(static_cast<float>(width) * static_cast<float>(height) / (3672.0f * 2128.0f), 0.15f, 1.1f);
+}
+
+/// View_Area of the unzoomed view (full_width by full_height) times the share of it a zoomed camera draws, so a
+/// closer view holds as many particles per world pixel as the whole one and none of the 0.15 floor.
+inline float Zoomed_View_Area(int width, int height, int full_width, int full_height)
+{
+	if (full_width <= 0 || full_height <= 0 || (width >= full_width && height >= full_height)) {
+		return View_Area(width, height);
+	}
+	float const share = static_cast<float>(width) * static_cast<float>(height) / (static_cast<float>(full_width) * static_cast<float>(full_height));
+	return View_Area(full_width, full_height) * std::clamp(share, 0.0f, 1.0f);
+}
+
+/// How far a wisp (fs_weather.sc kinds 8 and 9) of the given irregularity (0 .. 0.6) reaches past its radius:
+/// its ragged outline is drawn out to this many radii and its quad is this large plus 1.5 pixels.
+inline float Wisp_Reach(float irregularity)
+{
+	return 1.0f / (1.0f - 0.7f * std::clamp(irregularity, 0.0f, 0.6f));
+}
+
+constexpr float BANK_IRREGULARITY = 0.5f;	// The ragged outline of a bank's wisps.
+constexpr float BANK_FLAT = 0.42f;			// A bank's wisp is this flat (height over width) on the 2:1 ground.
+constexpr float BANK_SHOW_SECONDS = 0.8f;	// A bank fades in at spawn, and in or out as its cell leaves or enters shroud, over this time.
+
+/// How far past the edge of the view a particle's centre may drift before it is dropped, for a particle covering
+/// extent pixels from its centre: past the last pixel it can draw, so nothing is cut off on screen.
+inline float Cull_Pad(float extent)
+{
+	return std::max(240.0f, extent + 8.0f);
+}
+
+/// A bank's shown share (0 .. 1) after dt seconds, moving at a constant rate toward 1 while its cell is clear and
+/// toward 0 while it is shrouded. dt 0 (paused) holds it.
+inline float Ease_Shown(float shown, bool clear, float dt)
+{
+	float const step = std::max(dt, 0.0f) / BANK_SHOW_SECONDS;
+	return clear ? std::min(shown + step, 1.0f) : std::max(shown - step, 0.0f);
 }
 
 /// Particles a layer holds for a view of the given area (1 = the 3672 x 2128 reference): the kind's
@@ -375,32 +412,32 @@ inline Profile const & Get_Profile(Env env)
 				{1.08f, 1.00f, 0.94f}, {0.97f, 0.98f, 1.05f}, {1.0f, 0.10f, 1.0f, 1.0f}, 0.0f,
 				{1.20f, 1.02f, 0.76f}, {1.30f, 1.00f, 0.62f}, 0.0f,
 				{1.00f, 1.00f, 1.00f}, {1.18f, 1.00f, 0.76f}},
-		// Taiga: cold forest. Sheltered and damp, teal spores in the dusk, valley mist, sleet and heavy wet snow.
-		{"Taiga", {{KIND_TEAL_SPORES, 0.32f}, {KIND_FLURRY, 0.14f}}, 300.0f, 0.60f,
+		// Taiga: cold forest. Sheltered and damp, thin flurries, valley mist, sleet and heavy wet snow; no drifting motes.
+		{"Taiga", {{KIND_FLURRY, 0.14f}, {KIND_NONE, 0.0f}}, 300.0f, 0.60f,
 			{{KIND_VALLEY_MIST, {3.0f, 1.0f, 2.5f, 2.0f}, 0.40f, 0.90f, 120, 240},
 			 {KIND_SLEET,       {1.0f, 1.5f, 1.5f, 1.0f}, 0.30f, 0.80f, 60, 150},
 			 {KIND_WET_SNOW,    {1.0f, 1.4f, 1.0f, 1.2f}, 0.30f, 0.90f, 80, 180},
-			 {KIND_TEAL_SPORES, {0.5f, 0.4f, 1.5f, 2.0f}, 0.60f, 1.00f, 60, 120},
+			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0},
 			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0},
 			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0}},
 			0.6f, 0.7f, 0.30f, 0.9f, 0.08f, {0.42f, 0.74f, 0.66f},
 				{0.84f, 1.08f, 1.04f}, {0.72f, 1.14f, 1.06f}, {1.0f, 0.90f, 1.0f, 1.0f}, 0.0f,
 				{0.62f, 1.12f, 1.00f}, {0.50f, 1.18f, 1.00f}, 0.0f,
 				{0.96f, 1.03f, 0.96f}, {0.95f, 1.18f, 0.84f}},
-		// Temperate: drifting pollen, green dawn mist, acid drizzle, rare thunder.
-		{"Temperate", {{KIND_POLLEN, 0.28f}, {KIND_NONE, 0.0f}}, 300.0f, 0.50f,
+		// Temperate: green dawn mist, acid drizzle, rare thunder; no standing dusting and no drifting motes.
+		{"Temperate", {{KIND_NONE, 0.0f}, {KIND_NONE, 0.0f}}, 300.0f, 0.50f,
 			{{KIND_GROUND_MIST,  {3.0f, 0.4f, 1.2f, 1.5f}, 0.40f, 0.90f, 100, 220},
 			 {KIND_ACID_DRIZZLE, {0.6f, 1.2f, 1.5f, 1.0f}, 0.25f, 0.70f, 70, 170},
 			 {KIND_ACID_SHOWER,  {0.1f, 0.3f, 0.6f, 0.5f}, 0.60f, 1.00f, 40, 90},
-			 {KIND_POLLEN,       {0.8f, 1.6f, 0.6f, 0.0f}, 0.55f, 1.00f, 60, 140},
+			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0},
 			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0},
 			 {KIND_NONE, {0, 0, 0, 0}, 0, 0, 0, 0}},
 			1.0f, 1.0f, 0.20f, 0.7f, 0.0f, {1.0f, 1.0f, 1.0f},
 				{1.10f, 1.08f, 0.84f}, {1.04f, 1.10f, 0.88f}, {0.8f, 0.7f, 0.8f, 0.9f}, 0.0f,
 				{0.94f, 1.08f, 1.00f}, {0.76f, 1.10f, 1.00f}, 0.0f,
 				{1.02f, 1.03f, 0.94f}, {0.85f, 1.18f, 1.18f}},
-		// Desert: dry and hot. Ochre dust, heat shimmer by day, dust devils, rare ochre storms, dry lightning.
-		{"Desert", {{KIND_OCHRE_DUST, 0.40f}, {KIND_NONE, 0.0f}}, 270.0f, 0.55f,
+		// Desert: dry and hot. Heat shimmer by day, dust devils, rare ochre storms, dry lightning; no drifting motes.
+		{"Desert", {{KIND_NONE, 0.0f}, {KIND_NONE, 0.0f}}, 270.0f, 0.55f,
 			{{KIND_HEAT_SHIMMER,  {0.0f, 3.0f, 0.6f, 0.0f}, 0.50f, 1.00f, 100, 220},
 			 {KIND_DUST_DEVIL,    {0.2f, 2.0f, 1.0f, 0.0f}, 0.40f, 1.00f, 50, 110},
 			 {KIND_OCHRE_STORM,   {0.3f, 0.8f, 0.8f, 0.3f}, 0.50f, 1.00f, 60, 140},
@@ -411,9 +448,10 @@ inline Profile const & Get_Profile(Env env)
 				{1.14f, 1.00f, 0.82f}, {1.30f, 0.94f, 1.16f}, {0.8f, 0.5f, 0.9f, 1.0f}, 0.0f,
 				{1.30f, 0.96f, 0.86f}, {1.20f, 0.88f, 1.16f}, 0.0f,
 				{1.04f, 1.00f, 0.92f}, {1.18f, 0.95f, 1.08f}},
-		// Mutated (Firestorm): the Tiberian Sun-era counterpart of a red zone. Tiberium-laden air is the baseline: a standing
-		// dim green-teal haze, green spores with rarer blue ones. Events: low vein-coloured gas, thick Tiberium haze, spore blooms,
-		// crystal dust, frequent ion charge, and a regular, ordinary rain (owner: rain in red zones per the cinematics).
+		// Mutated (Firestorm): the Tiberian Sun-era counterpart of a red zone. Tiberium-laden air is the baseline: a thin
+		// green-teal haze, green spores with rarer blue ones; amber light and violet shade, which the moving cloud field of
+		// mutatedlook.h breaks up over the map. Events: low vein-coloured gas, thick Tiberium haze, spore blooms, crystal dust,
+		// frequent ion charge, and a regular, ordinary rain (owner: rain in red zones per the cinematics).
 		{"Mutated", {{KIND_TIB_SPORES, 0.40f}, {KIND_VINIFERA_SPORES, 0.12f}}, 240.0f, 0.75f,
 			{{KIND_TIB_GAS,      {3.0f, 0.5f, 1.5f, 1.2f}, 0.40f, 0.90f, 100, 200},
 			 {KIND_TIB_HAZE,     {2.0f, 1.2f, 1.6f, 1.4f}, 0.40f, 1.00f, 110, 200},
@@ -422,10 +460,10 @@ inline Profile const & Get_Profile(Env env)
 			 {KIND_ION_CHARGE,   {1.2f, 1.2f, 1.8f, 2.6f}, 0.40f, 0.85f, 80, 180},
 			 {KIND_RAIN,         {2.6f, 3.0f, 3.0f, 2.6f}, 0.45f, 1.00f, 70, 160}},
 			1.1f, 1.0f, 0.40f, 0.9f,
-			0.22f, {0.35f, 0.62f, 0.26f},
-				{1.06f, 1.12f, 0.52f}, {1.26f, 0.84f, 1.16f}, {1.0f, 1.0f, 1.0f, 1.0f}, 0.34f,
-				{1.06f, 1.08f, 0.62f}, {1.24f, 0.88f, 1.20f}, 0.26f,
-				{1.10f, 1.04f, 0.78f}, {1.12f, 1.06f, 0.92f}},
+			0.12f, {0.38f, 0.58f, 0.42f},
+				{1.20f, 1.04f, 0.66f}, {1.22f, 0.82f, 1.28f}, {1.0f, 1.0f, 1.0f, 1.0f}, 0.16f,
+				{1.04f, 1.02f, 1.12f}, {1.24f, 0.80f, 1.30f}, 0.12f,
+				{1.05f, 1.02f, 0.92f}, {1.14f, 0.96f, 1.06f}},
 	};
 	return table[std::clamp(static_cast<int>(env), 0, static_cast<int>(ENV_COUNT) - 1)];
 }
@@ -497,6 +535,7 @@ struct State {
 	float Desat = 0.0f;
 	float Dim = 0.0f;
 	float WorldTint[3] = {1.0f, 1.0f, 1.0f};	// The picture's multiply now, between DayTint and NightTint.
+	float StormKeep = 1.0f;				// How much of the environment's look a director's storm leaves, 1 none .. 0.
 };
 
 inline std::uint32_t Hash3(std::uint32_t a, std::uint32_t b, std::uint32_t c)
@@ -768,6 +807,7 @@ inline State Apply_Storm(State s, float storm_events, float storm_dust)
 {
 	float const k = Storm_Suppression(storm_events);
 	float const d = 1.0f - 0.7f * std::clamp(storm_dust, 0.0f, 1.0f);
+	s.StormKeep = k;
 	s.EventLevel *= k;
 	s.GradeMix *= k;
 	s.Desat *= k;

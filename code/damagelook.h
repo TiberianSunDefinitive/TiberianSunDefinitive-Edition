@@ -77,13 +77,13 @@ namespace Look {
 	static constexpr int CHANGE_DEBRIS = 5;
 	static constexpr float CHANGE_PUFF_A = 0.30f;	// Dust alpha at its start.
 	static constexpr float CHANGE_DEBRIS_A = 0.80f;	// Chip alpha.
-	static constexpr int MAX_CHANGES = 48;			// Stage changes remembered at once.
+	static constexpr int MAX_CHANGES = 192;			// Stage changes remembered at once.
 	// Recent hit scorch on walls and bridge cells: how long it stays, game frames.
 	static constexpr int HIT_FRAMES = 60;
 	// Smouldering broken ends.
 	static constexpr float SMOULDER_GLOW_A = 0.35f;
 	static constexpr float SMOULDER_SMOKE_A = 0.22f;
-	static constexpr int MAX_SMOULDERS = 40;
+	static constexpr int MAX_SMOULDERS = 160;
 	// How long the embers of a bridge end last after the stage that broke it, seconds; the last EMBER_FADE_S of it fade out.
 	static constexpr float EMBER_LIFE_S = 20.0f;
 	static constexpr float EMBER_FADE_S = 8.0f;

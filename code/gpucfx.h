@@ -67,14 +67,15 @@ enum {
 	GPU_CFX_SOIL = 19,
 	GPU_CFX_FLAME = 20,
 	GPU_CFX_GAS_HD = 21,
-	GPU_CFX_DECAY = 22
+	GPU_CFX_DECAY = 22,
+	GPU_CFX_CHEM_SPRAY = 23
 };
 
 // A depth offset below this draws without a depth test.
 static constexpr float GPU_CFX_NO_DEPTH = -100000.0f;
 
 // Quads per frame, all lists together; past it effects are dropped (counted).
-static constexpr int GPU_CFX_MAX_QUADS = 12000;
+static constexpr int GPU_CFX_MAX_QUADS = 48000;
 
 struct GpuCfxShape
 {
@@ -86,6 +87,11 @@ struct GpuCfxShape
 	float Time = 0.0f;		// Seconds of game time, smoothed between game frames.
 	float R = 1.0f, G = 1.0f, B = 1.0f, A = 1.0f;
 	float P[5] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };	// p0 .. p4 of the kind (fs_cfx.sc).
+	// Box and line quads: true for a shape standing up in the air (a glow round a lamp, a beam over a fence). Its depth then
+	// follows an upright surface through its anchor (an upright sprite's slope, a third of a row nearer per row up) instead
+	// of the ground's, so the part of the quad below the anchor is not taken for ground further south and drawn over the
+	// sprites standing there. The anchor is the box's centre or the line's centre line.
+	bool Upright = false;
 };
 
 bool GpuCfx_Init(void);

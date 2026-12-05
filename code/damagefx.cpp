@@ -92,7 +92,7 @@ float Hash(unsigned a, unsigned b = 0)
 
 float Clock(void)
 {
-	return static_cast<float>(std::fmod(RenderInterp::Wall_Seconds(), 10000.0));
+	return static_cast<float>(std::fmod(RenderInterp::Game_Seconds(), 10000.0));
 }
 
 
@@ -1123,22 +1123,29 @@ void Draw_Heads(float now, float dev)
 
 /*
  * ---- Bridge repair build-in ---------------------------------------------------------------------
- * A render-side record of when a restored segment started to come in; the map's own state is only read.
- * Kept per cell for a few seconds, dropped once whole, and never saved, so a loaded game replays nothing.
+ * A render-side record of when a restored segment appears; the map's own state is only read. Kept per cell
+ * for a few seconds, dropped once shown, and never saved, so a loaded game replays nothing.
  */
 struct BuildCell
 {
-	float Start;		// Render clock (seconds) at which the segment begins to come in.
+	float Start;		// Render clock (seconds) at which the segment appears.
 	int NoteFrame;		// Game frame of the repair, to drop records a load leaves behind.
 };
 
+struct PendingCell
+{
+	int Key;
+	int Distance;		// Cells from the hut.
+};
+
 std::unordered_map<int, BuildCell> _Building;
+std::vector<PendingCell> _Pending;		// Segments the running repair restored; timed when it ends.
 int _RepairDepth = 0;
 int _HutX = 0, _HutY = 0;
 
 
-// True while the cell's bridge segment is still coming in; progress 0 (waiting) to below 1.
-bool Build_Progress(CellClass const & cell, float & progress)
+// True while the cell's restored bridge segment waits for its turn (its deck and shadow are not drawn).
+bool Build_Waiting(CellClass const & cell)
 {
 	if (_Building.empty()) {
 		return false;
@@ -1147,12 +1154,27 @@ bool Build_Progress(CellClass const & cell, float & progress)
 	if (it == _Building.end()) {
 		return false;
 	}
-	float const age = Clock() - it->second.Start;
-	if (BridgeBuild::Finished(age, 0.0f)) {
-		return false;
+	return !BridgeBuild::Shown(Clock() - it->second.Start);
+}
+
+
+// The repair has ended: its segments appear one after another from the one nearest the hut.
+void Time_Pending(void)
+{
+	if (_Pending.empty()) {
+		return;
 	}
-	progress = BridgeBuild::Progress(age, 0.0f);
-	return true;
+	int first = _Pending.front().Distance;
+	for (PendingCell const & p : _Pending) {
+		first = std::min(first, p.Distance);
+	}
+	float const now = Clock();
+	for (PendingCell const & p : _Pending) {
+		BuildCell & b = _Building[p.Key];
+		b.Start = now + BridgeBuild::Start_Delay(p.Distance, first);
+		b.NoteFrame = Frame;
+	}
+	_Pending.clear();
 }
 
 
@@ -1164,21 +1186,16 @@ void Prune_Building(void)
 	float const now = Clock();
 	for (auto it = _Building.begin(); it != _Building.end();) {
 		float const age = now - it->second.Start;
-		bool const gone = Frame < it->second.NoteFrame || BridgeBuild::Finished(age, 0.0f) || age < -(BridgeBuild::Look::MAX_DELAY_S + 1.0f);
+		bool const gone = Frame < it->second.NoteFrame || BridgeBuild::Shown(age) || age < -(BridgeBuild::Look::MAX_DELAY_S + 1.0f);
 		it = gone ? _Building.erase(it) : std::next(it);
 	}
-}
-
-
-float Build_Glow(void)
-{
-	return BridgeBuild::Edge_Glow(AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED);
 }
 
 
 void Clear_All(void)
 {
 	_Building.clear();
+	_Pending.clear();
 	_State.clear();
 	_SeenAnims.clear();
 	_Welds.clear();
@@ -1212,8 +1229,7 @@ bool DamageFX::Begin_Cell(CellClass const & cell)
 		return false;
 	}
 	float const dev = Dev_Look(DEVLOOK_DAMAGE);
-	float build = 0.0f;
-	bool const building = Build_Progress(cell, build);
+	bool const building = Build_Waiting(cell);
 	if (dev <= 0.0f && !building) {
 		return false;
 	}
@@ -1301,16 +1317,15 @@ bool DamageFX::Begin_Cell(CellClass const & cell)
 		params[7] = std::floor(rad) + hit_fade * std::min(1.0f, dev);
 	}
 	SpriteFx_Ensure_Frame();
-	GpuSprite_Set_Damage(params, building ? build : -1.0f, Build_Glow());
+	GpuSprite_Set_Damage(params, building ? 0.0f : -1.0f);
 	return true;
 }
 
 
 bool DamageFX::Begin_Cell_Shadow(CellClass const & cell)
 {
-	float build = 0.0f;
 	OverlayType const ov = cell.Overlay;
-	if (ov == OVERLAY_NONE || TacticalMap == nullptr || !Options.DamageDetail || !GpuSprite_Skip_Cpu || !GpuCfx_Recording() || !Build_Progress(cell, build)) {
+	if (ov == OVERLAY_NONE || TacticalMap == nullptr || !Options.DamageDetail || !GpuSprite_Skip_Cpu || !GpuCfx_Recording() || !Build_Waiting(cell)) {
 		return false;
 	}
 	bool const deck = cell.IsBridgeDeck && (ov == OVERLAY_BRIDGE1 || ov == OVERLAY_BRIDGE2 || ov == OVERLAY_RAIL_BRIDGE1 || ov == OVERLAY_RAIL_BRIDGE2);
@@ -1327,7 +1342,7 @@ bool DamageFX::Begin_Cell_Shadow(CellClass const & cell)
 	float params[8] = {};
 	params[2] = ax;
 	params[3] = ay;
-	GpuSprite_Set_Damage(params, build, Build_Glow());
+	GpuSprite_Set_Damage(params, 0.0f);
 	return true;
 }
 
@@ -1343,31 +1358,52 @@ void DamageFX::Bridge_Repair_Begin(Cell const & hut)
 
 void DamageFX::Bridge_Repair_End(void)
 {
-	if (_RepairDepth > 0) {
-		_RepairDepth--;
+	if (_RepairDepth > 0 && --_RepairDepth == 0) {
+		Time_Pending();
 	}
 }
 
 
-void DamageFX::Bridge_Built(Cell const & cell)
+void DamageFX::Bridge_Built(Cell const & cell, OverlayType before)
 {
-	if (_RepairDepth <= 0 || TacticalMap == nullptr || !Options.DamageDetail || static_cast<int>(_Building.size()) >= BridgeBuild::Look::MAX_CELLS) {
+	if (_RepairDepth <= 0 || TacticalMap == nullptr || !Options.DamageDetail) {
 		return;
 	}
-	int const distance = BridgeBuild::Cell_Distance(cell.X, cell.Y, _HutX, _HutY);
-	BuildCell & b = _Building[Cell_Key(cell)];
-	b.Start = Clock() + BridgeBuild::Start_Delay(distance);
-	b.NoteFrame = Frame;
+	int const key = Cell_Key(cell);
+	OverlayType const now = Map[cell].Overlay;
+	bool comes_in = (before == OVERLAY_NONE);		// A high or train bridge deck that was missing.
+	if (now >= OVERLAY_LOWBRIDGE_FIRST && now <= OVERLAY_LOWBRIDGE_LAST) {
+		comes_in = before >= OVERLAY_LOWBRIDGE_FIRST && before <= OVERLAY_LOWBRIDGE_LAST
+			&& BridgeBuild::Low_Piece_Comes_In(static_cast<int>(before) - static_cast<int>(OVERLAY_LOWBRIDGE_FIRST) + 1);
+	}
+	if (!comes_in) {
+		_Building.erase(key);		// A standing segment is swapped at once.
+		return;
+	}
+	if (static_cast<int>(_Building.size() + _Pending.size()) >= BridgeBuild::Look::MAX_CELLS) {
+		return;
+	}
+	_Pending.push_back({ key, BridgeBuild::Cell_Distance(cell.X, cell.Y, _HutX, _HutY) });
 }
 
 
 bool DamageFX::Begin_Terrain(TerrainClass const & terrain)
 {
-	if (TacticalMap == nullptr || !Options.DamageDetail || !GpuSprite_Skip_Cpu || !GpuCfx_Recording() || terrain.Class == nullptr) {
+	if (TacticalMap == nullptr || !GpuSprite_Skip_Cpu || !GpuCfx_Recording() || terrain.Class == nullptr) {
+		return false;
+	}
+	Coord const centre = terrain.Center_Coord();
+	// A tree that burns or has burnt: the fire and its char on the sprite, a look of the fire rather than of damage.
+	float burn[8] = {};
+	if (Visible(centre) && ShaderFX::Tree_Burn_Look(terrain, burn)) {
+		SpriteFx_Ensure_Frame();
+		GpuSprite_Set_Damage(burn);
+		return true;
+	}
+	if (!Options.DamageDetail) {
 		return false;
 	}
 	float const dev = Dev_Look(DEVLOOK_DAMAGE);
-	Coord const centre = terrain.Center_Coord();
 	if (dev <= 0.0f || terrain.Is_Animating() || !Visible(centre)) {
 		return false;
 	}

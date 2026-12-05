@@ -90,6 +90,10 @@ a.link { color: var(--accent); cursor: pointer; text-decoration: underline; }
 .lib-row { display: grid; grid-template-columns: auto 1fr auto auto; gap: 0.4rem; align-items: center; padding: 0.12rem 0.6rem; border-bottom: 1px solid #1a1d22; cursor: pointer; }
 .lib-row:hover { background: var(--panel2); }
 .lib-row.playing { background: #1d3524; }
+.lib-row.cand { box-shadow: 0 0 0 2px var(--accent) inset; }
+.applyline { font-size: 0.85rem; }
+.applyline.ok { color: var(--ok); }
+.applyline.bad { color: var(--bad); }
 .lib-row .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.9rem; }
 .lib-row .w { display: block; color: var(--dim); font-size: 0.75rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lib-row .len { color: var(--dim); font-size: 0.78rem; font-variant-numeric: tabular-nums; }
@@ -121,7 +125,7 @@ kbd { background: var(--panel2); border: 1px solid var(--line); border-bottom-wi
 		<div class="head">
 			<h1>Sound assignment</h1>
 			<div class="crumbs"><a href="http://127.0.0.1:8765/" id="capLink" target="_blank" rel="noopener" title="Opens the cutscene caption review tool">Caption review</a> <span class="hint" id="capState"></span></div>
-			<input type="text" id="itemFilter" placeholder="Search name or ID (Ctrl+F)">
+			<input type="text" id="itemFilter" placeholder="Search name, ID or event such as death (Ctrl+F; Enter picks the first)">
 			<div class="seg" id="kindSeg">
 				<button data-k="all" class="on">All</button><button data-k="infantry">Infantry</button><button data-k="vehicle">Vehicles</button>
 				<button data-k="aircraft">Aircraft</button><button data-k="building">Structures</button><button data-k="weapon">Weapons</button>
@@ -145,7 +149,7 @@ kbd { background: var(--panel2); border: 1px solid var(--line); border-bottom-wi
 			<span class="meta" id="subtitle"></span>
 		</div>
 		<div class="bar">
-			<button id="bSave" title="Ctrl+S">Save</button>
+			<button id="bSave" title="Changes save by themselves a moment after each edit; Ctrl+S saves at once">Save now</button>
 			<button id="bUndo" title="Ctrl+Z">Undo</button>
 			<button id="bRedo" title="Ctrl+Y">Redo</button>
 			<button id="bStop" title="Esc">Stop sound</button>
@@ -153,8 +157,10 @@ kbd { background: var(--panel2); border: 1px solid var(--line); border-bottom-wi
 			<button id="bExport" title="Writes the proposed INI fragment of the saved file to a dated file beside assignments.json">Export</button>
 			<button id="bProposals" title="Renegade lines and sounds found for these slots; audition each and accept or reject it">Proposals</button>
 			<button id="bHelp">Help</button>
+			<button id="bApply" class="on" title="Writes the saved choices into the game data, rebuilds the archives they live in and installs them in the game folder. Close the game first.">Apply to the game</button>
 			<span class="hint" id="saveInfo"></span>
 		</div>
+		<div class="applyline" id="applyLine"></div>
 		<div id="editor"><div class="empty">Pick a unit, structure or weapon on the left. Pick several to give them the same sounds.</div></div>
 	</div>
 
@@ -164,7 +170,7 @@ kbd { background: var(--panel2); border: 1px solid var(--line); border-bottom-wi
 			<input type="text" id="libFilter" placeholder="Search name, words or folder (several words: all must match)">
 			<div class="roots" id="roots"></div>
 			<div class="hint" id="libCount"></div>
-			<div class="hint">Click a row to hear it. <b>+</b> adds it to the highlighted slot; or drag it onto any slot.</div>
+			<div class="hint">Click a row to hear it. <b>+</b> or <kbd>Enter</kbd> adds it to the highlighted slots (Ctrl+click a slot to highlight several); or drag it onto any slot. <kbd>&uarr;</kbd><kbd>&darr;</kbd> pick a row, <kbd>Space</kbd> hears it, <kbd>C</kbd> hears the slot as it is.</div>
 		</div>
 		<div class="scroll" id="lib"></div>
 	</div>
@@ -185,7 +191,8 @@ const DEFAULT_ROOTS = ['stock', 'chatter', 'ambient', 'newsounds', 'buildingsoun
 let items = [], byKey = {}, slotLabels = {}, voicesets = {};
 let doc = {items: {}}, rev = 'none', dirty = false;
 let undo = [], redo = [];
-let selection = [], anchor = null, targetSlot = null;
+let selection = [], anchor = null, targetSlot = null, targetSlots = new Set();
+let libCursor = -1;
 let kindFilter = 'all', editedOnly = false, hideDone = false, showUnused = false, unassignedOnly = false, newOnly = false;
 let roots = [], rootOn = new Set(), libs = {}, libIndex = new Map();
 let libLimit = 600;
@@ -278,6 +285,9 @@ function change(fn) {
 	undo.push(snapshot()); if (undo.length > 200) undo.shift(); redo = [];
 	fn(); setDirty(true); renderAll();
 }
+// every edit saves itself a moment later; several quick edits make one save
+let autoTimer = null, saving = null;
+function autosave() { clearTimeout(autoTimer); autoTimer = setTimeout(() => { if (dirty) save(true); }, 700); }
 // unsaved = differs from what was last loaded or saved (so undoing back to the saved state is not "unsaved")
 let savedSnap = '{}';
 function canon() {
@@ -289,7 +299,7 @@ function canon() {
 	}
 	return JSON.stringify(out);
 }
-function setDirty(v) { dirty = !!v && canon() !== savedSnap; $('dirty').textContent = dirty ? 'unsaved changes' : ''; }
+function setDirty(v) { dirty = !!v && canon() !== savedSnap; $('dirty').textContent = dirty ? 'saving...' : ''; if (dirty) autosave(); }
 
 // assignment state
 function entry(key, create) {
@@ -340,7 +350,7 @@ function acceptsRef(slot, ref, keys) {
 	return root !== 'voiceset' && root !== 'vox';
 }
 function itemUnassigned(it) {
-	return Object.keys(it.slots).some(s => effective(it.key, s).length === 0);
+	return Object.keys(it.slots).some(s => !it.slots[s].optional && effective(it.key, s).length === 0);
 }
 
 // ------------------------------------------------------------------ playback
@@ -397,7 +407,8 @@ function visibleItems() {
 		if (!showUnused && it.side === 'Unused' && !selection.includes(it.key)) return false;
 		if (editedOnly && !itemEdited(it.key)) return false;
 		if (hideDone && doc.items[it.key] && doc.items[it.key].done) return false;
-		const hay = (it.name + ' ' + it.id + ' ' + it.side + ' ' + it.kind + ' ' + (KIND_LABEL[it.kind] || '') + ' ' + (it.words || '')).toLowerCase();
+		const events = Object.keys(it.slots).map(s => slotLabels[s] || it.slots[s].label || s).join(' ');
+		const hay = (it.name + ' ' + it.id + ' ' + it.side + ' ' + it.kind + ' ' + (KIND_LABEL[it.kind] || '') + ' ' + (it.words || '') + ' ' + events).toLowerCase();
 		return words.every(w => hay.includes(w));
 	});
 }
@@ -494,6 +505,8 @@ function renderEditor() {
 	const keys = selection.filter(k => byKey[k]);
 	const slots = slotsFor(keys);
 	if (!targetSlot || !slots.includes(targetSlot)) targetSlot = slots[0] || null;
+	for (const t of [...targetSlots]) if (!slots.includes(t)) targetSlots.delete(t);
+	if (targetSlot) targetSlots.add(targetSlot);
 	const html = [];
 	if (keys.length === 1) {
 		const it = byKey[keys[0]];
@@ -567,7 +580,7 @@ function slotCardSingle(it, s) {
 		(edited ? `<button class="small" data-reset="${esc(key)}|${s}">Reset</button><span class="edited">edited</span>` : '') +
 		(list.length ? `<button class="small" data-clear="${esc(key)}|${s}">Clear</button>` : '');
 	const hint = info.accepts === 'vox' ? ' · takes announcer line names: use the "Announcer line names" library' : info.accepts === 'wav' ? ' · takes a WAV file, copied to the Speech folder' : '';
-	const parts = [`<div class="card${targetSlot === s ? ' target' : ''}" data-slot="${s}" data-keys="${esc(key)}">`, slotHead(s, (info.new ? '[new in Definitive] ' : '') + info.source + hint, btns, [key]), `<div class="chips">${chips}</div>`, crossWarn([key], s)];
+	const parts = [`<div class="card${targetSlots.has(s) ? ' target' : ''}" data-slot="${s}" data-keys="${esc(key)}">`, slotHead(s, (info.new ? '[new in Definitive] ' : '') + info.source + hint, btns, [key]), `<div class="chips">${chips}</div>`, crossWarn([key], s)];
 	if (edited) parts.push(`<div class="chips was"><span class="lbl">was:</span>${cur.map(r => chipHtml(r)).join('') || '<span class="empty">none</span>'}</div>`);
 	if (info.extra && info.extra.length) {
 		const open = showExtra.has(key + '|' + s);
@@ -588,7 +601,7 @@ function slotCardMulti(keys, s) {
 		`<button class="small" data-clearall="${s}">Clear all</button>` +
 		`<span class="${same ? 'hint' : 'edited'}">${same ? 'all the same' : 'they differ'}</span>`;
 	const src = `${have.length} of ${keys.length} picked have this slot`;
-	const parts = [`<div class="card${targetSlot === s ? ' target' : ''}" data-slot="${s}" data-keys="${esc(have.join(','))}">`, slotHead(s, src, btns, have)];
+	const parts = [`<div class="card${targetSlots.has(s) ? ' target' : ''}" data-slot="${s}" data-keys="${esc(have.join(','))}">`, slotHead(s, src, btns, have)];
 	parts.push(`<div class="chips"><span class="lbl">in all:</span>${common.map((r) => chipHtml(r, {remove: '*|' + s + '|' + r, keys: have, slot: s})).join('') || '<span class="empty">nothing shared: drop a sound here to add it to all</span>'}</div>`);
 	for (const k of have) {
 		const it = byKey[k];
@@ -664,11 +677,40 @@ $('editor').addEventListener('click', ev => {
 	const chip = t.closest('[data-playref]');
 	if (chip) { play(chip.dataset.playref); }
 	const card = t.closest('.card[data-slot]');
-	if (card && targetSlot !== card.dataset.slot) {
-		targetSlot = card.dataset.slot;
-		document.querySelectorAll('.card[data-slot]').forEach(c => c.classList.toggle('target', c.dataset.slot === targetSlot));
+	if (card && !t.closest('button, a, textarea, input')) {
+		const s = card.dataset.slot;
+		if (ev.ctrlKey || ev.metaKey) {
+			if (targetSlots.has(s) && targetSlots.size > 1) { targetSlots.delete(s); if (targetSlot === s) targetSlot = [...targetSlots][0]; }
+			else { targetSlots.add(s); targetSlot = s; }
+		} else { targetSlot = s; targetSlots = new Set([s]); }
+		showTargets();
 	}
 });
+function showTargets() { document.querySelectorAll('.card[data-slot]').forEach(c => c.classList.toggle('target', targetSlots.has(c.dataset.slot))); }
+// adds sounds to every highlighted slot of the picked items, as one undo step
+function addToTargets(refs) {
+	if (!selection.length) { toast('Pick an item on the left first.', true); return; }
+	if (!targetSlots.size) { toast('Click a slot in the middle to choose where sounds go.', true); return; }
+	const keys = selection.filter(k => byKey[k]);
+	const slots = [...targetSlots];
+	if (slots.length === 1) { addToSlot(keys, slots[0], refs); return; }
+	const done = [];
+	change(() => {
+		for (const s of slots) {
+			const ok = refs.filter(r => acceptsRef(s, r, keys));
+			if (!ok.length) continue;
+			for (const k of keys.filter(k => slotAllowed(k, s))) {
+				const info = byKey[k].slots[s];
+				if (info && info.list === false) { setSlot(k, s, [ok[ok.length - 1]]); continue; }
+				const l = effective(k, s).slice();
+				for (const r of ok) if (s === 'voicesets' || !l.includes(r)) l.push(r);
+				setSlot(k, s, l);
+			}
+			done.push(slotLabel(s, keys));
+		}
+	});
+	toast(done.length ? `Added ${refs.length === 1 ? refName(refs[0]) : refs.length + ' sounds'} to ${done.join(', ')} of ${keys.length} item${keys.length > 1 ? 's' : ''}` : 'None of the highlighted slots takes that sound.', !done.length);
+}
 $('editor').addEventListener('change', ev => {
 	const keys = selection.filter(k => byKey[k]);
 	if (ev.target.id === 'doneTick') { change(() => { entry(keys[0], true).done = ev.target.checked; tidy(keys[0]); }); }
@@ -691,7 +733,7 @@ $('editor').addEventListener('drop', ev => {
 	let refs = [];
 	try { refs = JSON.parse(ev.dataTransfer.getData('application/x-sound-refs') || '[]'); } catch (e) { refs = []; }
 	if (!refs.length) { const t = ev.dataTransfer.getData('text/plain'); if (t) refs = [t]; }
-	targetSlot = card.dataset.slot;
+	targetSlot = card.dataset.slot; targetSlots = new Set([targetSlot]);
 	addToSlot(selection.filter(k => byKey[k]), card.dataset.slot, refs);
 });
 
@@ -732,7 +774,7 @@ function renderLib() {
 	}
 	libRows = rows;
 	const html = [];
-	let lastDir = null;
+	let lastDir = null, rowNo = 0;
 	for (const [root, f] of rows.slice(0, libLimit)) {
 		const dir = root + '/' + f.f;
 		if (dir !== lastDir) {
@@ -743,11 +785,13 @@ function renderLib() {
 		}
 		const ref = root + ':' + f.p;
 		const name = f.p.split('/').pop();
-		html.push(`<div class="lib-row" draggable="true" data-ref="${esc(ref)}" data-libref="${esc(ref)}"><button class="play" tabindex="-1">&#9654;</button><span class="nm" title="${esc(ref)}">${sideBadge(root === 'chatter' ? refSide(ref) : '')}${esc(name)}${f.w ? `<span class="w">${esc(f.w)}</span>` : ''}</span><span class="len">${fmtLen(f.s)}</span><button class="small" data-add="${esc(ref)}" title="Add to the highlighted slot">+</button></div>`);
+		const ri = rowNo++;
+		html.push(`<div class="lib-row${ri === libCursor ? ' cand' : ''}" draggable="true" data-ref="${esc(ref)}" data-libref="${esc(ref)}" data-row="${ri}"><button class="play" tabindex="-1">&#9654;</button><span class="nm" title="${esc(ref)}">${sideBadge(root === 'chatter' ? refSide(ref) : '')}${esc(name)}${f.w ? `<span class="w">${esc(f.w)}</span>` : ''}</span><span class="len">${fmtLen(f.s)}</span><button class="small" data-add="${esc(ref)}" title="Add to the highlighted slot">+</button></div>`);
 	}
 	if (rows.length > libLimit) html.push(`<div style="padding:0.5rem"><button id="libMore">Show ${Math.min(600, rows.length - libLimit)} more</button></div>`);
 	$('lib').innerHTML = html.join('') || '<div class="empty" style="padding:0.6rem">Nothing matches.</div>';
 	$('libCount').textContent = `${rows.length} sounds` + (rows.length > libLimit ? `, first ${libLimit} shown` : '');
+	if (libCursor >= Math.min(rows.length, libLimit)) libCursor = -1;
 	markPlaying();
 }
 $('lib').addEventListener('click', ev => {
@@ -755,9 +799,7 @@ $('lib').addEventListener('click', ev => {
 	if (t.id === 'libMore') { libLimit += 600; renderLib(); return; }
 	if (t.dataset.add) {
 		ev.stopPropagation();
-		if (!selection.length) { toast('Pick an item on the left first.', true); return; }
-		if (!targetSlot) { toast('Click a slot in the middle to choose where sounds go.', true); return; }
-		addToSlot(selection.filter(k => byKey[k]), targetSlot, [t.dataset.add]);
+		addToTargets([t.dataset.add]);
 		return;
 	}
 	if (t.dataset.setadd) {
@@ -771,8 +813,17 @@ $('lib').addEventListener('click', ev => {
 		playList(lines, 200); return;
 	}
 	const row = t.closest('.lib-row');
-	if (row) play(row.dataset.libref);
+	if (row) { setCursor(+row.dataset.row, false); play(row.dataset.libref); }
 });
+function setCursor(i, scroll) {
+	const n = Math.min(libRows.length, libLimit);
+	if (!n) { libCursor = -1; return; }
+	libCursor = Math.max(0, Math.min(n - 1, i));
+	document.querySelectorAll('.lib-row.cand').forEach(el => el.classList.remove('cand'));
+	const el = document.querySelector(`.lib-row[data-row="${libCursor}"]`);
+	if (el) { el.classList.add('cand'); if (scroll) el.scrollIntoView({block: 'nearest'}); }
+}
+function candidateRef() { const r = libRows[libCursor]; return r ? r[0] + ':' + r[1].p : null; }
 $('lib').addEventListener('dragstart', ev => {
 	const set = ev.target.closest('[data-setdrag]');
 	const row = ev.target.closest('.lib-row');
@@ -786,26 +837,57 @@ $('lib').addEventListener('dragstart', ev => {
 });
 
 // ------------------------------------------------------------------ saving
-async function save() {
-	try {
+async function save(quiet) {
+	clearTimeout(autoTimer);
+	if (saving) await saving.catch(() => {});
+	if (!dirty && quiet) return;
+	const sent = snapshot();
+	saving = (async () => {
 		const res = await api('/api/assignments', {method: 'PUT', headers: {'Content-Type': 'application/json', 'X-Assign-Token': TOKEN},
-			body: JSON.stringify({doc: {format: doc.format, items: doc.items}, rev})});
-		rev = res.rev; doc = res.doc; savedSnap = canon(); setDirty(false);
-		$('saveInfo').textContent = 'Saved ' + new Date().toLocaleTimeString() + ' · ' + Object.keys(doc.items).length + ' items in assignments.json';
-		renderAll();
-		toast('Saved');
-	} catch (e) {
-		toast('Not saved: ' + e.message, true);
-	}
+			body: JSON.stringify({doc: {format: doc.format, items: JSON.parse(sent)}, rev})});
+		rev = res.rev;
+		// edits made while the save was on its way stay in the page and are saved next
+		const mine = doc.items;
+		const later = JSON.stringify(mine) !== sent;
+		doc = res.doc; savedSnap = canon();
+		if (later) doc.items = mine;
+		setDirty(later);
+		$('saveInfo').textContent = 'Saved ' + new Date().toLocaleTimeString() + ' · ' + Object.keys(res.doc.items).length + ' items in assignments.json';
+		renderItems();
+	})();
+	try { await saving; if (!quiet) toast('Saved'); }
+	catch (e) { $('dirty').textContent = 'NOT SAVED'; clearTimeout(autoTimer); toast('Not saved: ' + e.message, true); }
+	finally { saving = null; }
 }
-$('bSave').onclick = save;
+$('bSave').onclick = () => save(false);
+$('bApply').onclick = async () => {
+	const b = $('bApply'), line = $('applyLine');
+	b.disabled = true; line.className = 'applyline'; line.textContent = 'Applying: saving, writing the game data, rebuilding the archives. This can take a minute.';
+	try {
+		if (dirty) await save(true);
+		if (dirty) throw new Error('the changes could not be saved');
+		const r = await fetch('/api/apply', {method: 'POST', headers: {'X-Assign-Token': TOKEN}});
+		let data = null; try { data = await r.json(); } catch (e) { data = null; }
+		if (!data) throw new Error(r.statusText);
+		line.className = 'applyline ' + (data.ok ? 'ok' : 'bad');
+		line.innerHTML = esc(data.line || data.error || '') + (data.log ? ' <a class="link" id="applyLog">details</a>' : '');
+		if (data.log) $('applyLog').onclick = () => showModal('Apply to the game', '<pre>' + esc(data.log) + '</pre>');
+		if (data.ok && data.log) {
+			// the game data changed: read again what the game plays now
+			const [it, as] = await Promise.all([api('/api/items'), api('/api/assignments')]);
+			items = it.items; byKey = {}; for (const x of items) byKey[x.key] = x;
+			doc = as.doc; rev = as.rev; savedSnap = canon(); setDirty(false); renderAll();
+		}
+	} catch (e) { line.className = 'applyline bad'; line.textContent = 'Not applied: ' + e.message; }
+	finally { b.disabled = false; }
+};
 $('bUndo').onclick = () => { if (!undo.length) return; redo.push(snapshot()); doc.items = JSON.parse(undo.pop()); setDirty(true); renderAll(); };
 $('bRedo').onclick = () => { if (!redo.length) return; undo.push(snapshot()); doc.items = JSON.parse(redo.pop()); setDirty(true); renderAll(); };
 $('bStop').onclick = stop;
 $('bPreview').onclick = async () => {
 	try {
 		const r = await api('/api/preview');
-		showModal('INI changes apply_assignments.py would make', (dirty ? '<p class="dirty">Unsaved changes are not included: this is the saved file.</p>' : '') + '<pre>' + esc(r.text) + '</pre><p class="hint">Nothing is written. Run <kbd>py -I apply_assignments.py --write</kbd> to make these changes.</p>');
+		showModal('INI changes apply_assignments.py would make', (dirty ? '<p class="dirty">Unsaved changes are not included: this is the saved file.</p>' : '') + '<pre>' + esc(r.text) + '</pre><p class="hint">Nothing is written. <b>Apply to the game</b> makes these changes.</p>');
 	} catch (e) { toast(e.message, true); }
 };
 $('bExport').onclick = async () => {
@@ -822,8 +904,9 @@ $('bHelp').onclick = () => showModal('How it works', `
 <p><b>Several picked</b>: anything added goes to every picked item; &times; on an "in all" chip removes it from all; <i>Use for all</i> copies one item's list to the rest; <i>Play group</i> plays one random line of each picked item in turn. (In the game a box-selected group answers with one voice only: the first unit's.)</p>
 <p><b>Voice sets</b>: Chatter folders have <i>set</i> (add the whole set to the picked items' Voice sets slot; adding a set twice doubles its weight) and <i>hear</i>.</p>
 <p><b>Features</b> (button above the list): announcer lines (the loose lines in the Speech folder), superweapons, command and UI sounds, world and weather sounds, crates, garrison sounds, animation sounds from art.ini and the ambient layers of SPATIAL.INI. <b>Unassigned</b> keeps items with at least one slot that has no sound; <b>New in Definitive</b> keeps items and keys that come from YRPARITY.INI or other Definitive data. <b>Export</b> writes the proposed INI lines of the saved file to a dated <code>proposed_sound_changes_*.ini</code> beside assignments.json.</p>
-<p><b>Saving</b> writes only <code>assignments.json</code> beside the tool. No game file changes. <i>Preview INI changes</i> shows what <code>apply_assignments.py</code> would change from the saved file.</p>
-<p>Keys: <kbd>Ctrl+S</kbd> save · <kbd>Ctrl+Z</kbd>/<kbd>Ctrl+Y</kbd> undo/redo · <kbd>Esc</kbd> stop sound · <kbd>Ctrl+F</kbd> search items · <kbd>Ctrl+L</kbd> search library.</p>`);
+<p><b>Saving</b> happens by itself a moment after each edit and writes only <code>assignments.json</code> beside the tool. <b>Apply to the game</b> writes the saved choices into the game data, rebuilds the archives they live in, installs them in the game folder (the old archives are kept) and says in one line what it did; close the game first. <i>Preview INI changes</i> shows what it would change.</p>
+<p><b>Several slots at once</b>: Ctrl+click slots to highlight them all; <b>+</b> or <kbd>Enter</kbd> then adds the sound to each of them, on every picked item.</p>
+<p>Keys: <kbd>&uarr;</kbd>/<kbd>&darr;</kbd> pick a library row · <kbd>Space</kbd> hear it · <kbd>C</kbd> hear the highlighted slot as it is now · <kbd>Enter</kbd> or <kbd>A</kbd> add it to the highlighted slots · <kbd>[</kbd>/<kbd>]</kbd> previous or next slot · <kbd>Ctrl+Z</kbd>/<kbd>Ctrl+Y</kbd> undo/redo · <kbd>Esc</kbd> stop sound · <kbd>Ctrl+F</kbd> search items (Enter picks the first) · <kbd>Ctrl+L</kbd> search the library (the arrows and Enter work there too) · <kbd>Ctrl+S</kbd> save at once.</p>`);
 
 // ------------------------------------------------------------------ Renegade 1219 proposals (tier B): audition, accept or reject
 let prop = null, propKind = 'all', propStatus = 'open', propFilter = '';
@@ -886,12 +969,37 @@ document.addEventListener('keydown', ev => {
 	if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); save(); return; }
 	if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') { ev.preventDefault(); $('itemFilter').focus(); $('itemFilter').select(); return; }
 	if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'l') { ev.preventDefault(); $('libFilter').focus(); $('libFilter').select(); return; }
-	if (typing) { if (ev.key === 'Escape') ev.target.blur(); return; }
+	if (ev.target.id === 'itemFilter' && ev.key === 'Enter') { ev.preventDefault(); const first = visibleItems()[0]; if (first) { selection = [first.key]; anchor = first.key; renderAll(); } return; }
+	const libKey = ev.target.id === 'libFilter' && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'Enter');
+	if (typing && !libKey) { if (ev.key === 'Escape') ev.target.blur(); return; }
+	if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !$('modal').classList.contains('show') && !(ev.target.tagName === 'BUTTON' && (ev.key === 'Enter' || ev.key === ' '))) {
+		if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); setCursor(libCursor < 0 ? 0 : libCursor + (ev.key === 'ArrowDown' ? 1 : -1), true); return; }
+		if (ev.key === ' ' && !typing) { ev.preventDefault(); const r = candidateRef(); if (r) play(r); else toast('Pick a library row first (arrow keys or a click).', true); return; }
+		if (ev.key === 'Enter' || (!typing && ev.key.toLowerCase() === 'a')) { ev.preventDefault(); const r = candidateRef(); if (r) addToTargets([r]); else toast('Pick a library row first (arrow keys or a click).', true); return; }
+		if (!typing && ev.key.toLowerCase() === 'c') {
+			const keys = selection.filter(k => byKey[k]);
+			if (keys.length && targetSlot) {
+				const l = keys.length === 1 ? effective(keys[0], targetSlot) : keys.map(k => { const x = effective(k, targetSlot); return x[Math.floor(Math.random() * x.length)]; }).filter(Boolean);
+				if (l.length) playList(l); else toast('The slot is empty.', true);
+			}
+			return;
+		}
+		if (!typing && (ev.key === '[' || ev.key === ']')) {
+			const cards = [...document.querySelectorAll('.card[data-slot]')].map(c => c.dataset.slot);
+			if (cards.length) {
+				const i = cards.indexOf(targetSlot);
+				targetSlot = cards[(i + (ev.key === ']' ? 1 : cards.length - 1)) % cards.length]; targetSlots = new Set([targetSlot]); showTargets();
+				const el = document.querySelector(`.card[data-slot="${targetSlot}"]`); if (el) el.scrollIntoView({block: 'nearest'});
+			}
+			return;
+		}
+	}
+	if (typing) return;
 	if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') { ev.preventDefault(); $('bUndo').click(); return; }
 	if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'y') { ev.preventDefault(); $('bRedo').click(); return; }
 	if (ev.key === 'Escape') { stop(); $('modal').classList.remove('show'); }
 });
-window.addEventListener('beforeunload', ev => { if (dirty) { ev.preventDefault(); ev.returnValue = ''; } });
+window.addEventListener('beforeunload', ev => { if (dirty) { save(true); ev.preventDefault(); ev.returnValue = ''; } });
 
 // ------------------------------------------------------------------ filters
 // one timer per box: a shared one let typing in the library box cancel the item list's pending filter

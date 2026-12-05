@@ -167,6 +167,9 @@ void Windows_Message_Handler(void)
 	 */
 	Video_Present_If_Dirty();
 	Overlay_Poll();
+	if (Overlay_Needs_Present()) {
+		Video_Present_Keepalive();
+	}
 }
 
 

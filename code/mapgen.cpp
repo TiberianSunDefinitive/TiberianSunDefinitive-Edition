@@ -3956,7 +3956,7 @@ void MapSeedClass::Set_Settings(HWND dialog)
 		Set_Scroll_Bar(handle, 1, 100, Tiberium, TRUE);
 
 		handle = GetDlgItem(dialog, IDC_MAPGEN_PLAYERS);
-		Set_Scroll_Bar(handle, 2, MAX_PLAYERS, NumPlayers, TRUE);
+		Set_Scroll_Bar(handle, 2, MAX_START_POSITIONS, NumPlayers, TRUE);
 	}
 
 	handle = GetDlgItem(dialog, IDC_MAPGEN_HILLS);
@@ -4338,8 +4338,8 @@ void MapSeedClass::Fixup_Settings(void)
 		WaterAmount = 0;
 	}
 
-	if (NumPlayers > MAX_PLAYERS) {
-		NumPlayers = MAX_PLAYERS;
+	if (NumPlayers > MAX_START_POSITIONS) {
+		NumPlayers = MAX_START_POSITIONS;
 	} else if (NumPlayers < 2) {
 		NumPlayers = 2;
 	}
@@ -10908,7 +10908,7 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 	}
 
 	std::vector<Cell> starts;
-	for (int p = 0; p < SeedData.NumPlayers && p < MAX_PLAYERS; p++) {
+	for (int p = 0; p < SeedData.NumPlayers && p < MAX_START_POSITIONS; p++) {
 		Cell wp = Scen->Get_Waypoint_Cell((WAYPOINT)p);
 		if (wp != Cell(0, 0) && Map.In_Local_Radar(wp)) {
 			starts.push_back(wp);

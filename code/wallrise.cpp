@@ -172,11 +172,6 @@ namespace
 		}
 		dirty.X -= SHAKE_MARGIN;
 		dirty.Width += SHAKE_MARGIN * 2;
-		// Overlay_Render_Rect does not know the half level Draw_Overlay lifts a wall on a straight ramp.
-		if (cellref.Ramp >= RAMP_WEST && cellref.Ramp <= RAMP_SOUTH && RuleGate::Walls_On_Slopes()) {
-			dirty.Y -= LEVEL_PIXEL_H_1 / 2;
-			dirty.Height += LEVEL_PIXEL_H_1 / 2;
-		}
 		dirty.Y -= TacticalRect.Y;
 		TacticalMap->Register_Dirty_Area(dirty);
 	}
@@ -200,7 +195,7 @@ void WallRise::Start(Cell const & cell, bool upright)
 		return;
 	}
 
-	double const now = RenderInterp::Wall_Seconds();
+	double const now = RenderInterp::Game_Seconds();
 	Entry * entry = Find(cell);
 	if (entry == nullptr) {
 		_Entries.push_back(Entry{ cell, (int)cellref.Overlay, now, false });
@@ -265,7 +260,7 @@ bool WallRise::Hides_Shadow(Cell const & cell)
 }
 
 
-void WallRise::Draw(CellClass const &, ShapeSet const * shape, int frame, ConvertClass & convert, Point2D const & point, Rect const & cliprect, int flags, int height_offset, int brightness, int sink, int dx)
+void WallRise::Draw(CellClass const & cell, ShapeSet const * shape, int frame, ConvertClass & convert, Point2D const & point, Rect const & cliprect, int flags, int height_offset, int brightness, int sink, int dx)
 {
 	if (shape == NULL || LogicalSurface == NULL) {
 		return;
@@ -278,6 +273,7 @@ void WallRise::Draw(CellClass const &, ShapeSet const * shape, int frame, Conver
 	bool const rle = shape->Is_RLE_Compressed(frame);
 	int const left = cliprect.X + point.X - shape->Get_Width() / 2 + rect.X;
 	int const top = cliprect.Y + point.Y - shape->Get_Height() / 2 + rect.Y;
+	bool const sloped = Wall_Follows_Slope(cell);
 
 	int width = 1;
 	for (int column = 0; column < rect.Width; column += width) {
@@ -285,13 +281,15 @@ void WallRise::Draw(CellClass const &, ShapeSet const * shape, int frame, Conver
 		if (!WallRiseMath::Strip(profile.Base.data(), rect.Width, column, sink, base, width)) {
 			continue;
 		}
-		Rect const window = Intersect(cliprect, Rect(left + dx + column, top, width, base + 1));
+		// On sloped ground each column stands on the ground under the wall's run (wallslope.h).
+		int const lift = sloped ? Wall_Column_Lift(cell, frame, left + column + width / 2 - (cliprect.X + point.X)) : 0;
+		Rect const window = Intersect(cliprect, Rect(left + dx + column, top - lift, width, base + 1));
 		if (!window.Is_Valid()) {
 			continue;
 		}
-		int const cut = std::max(0, (top + sink + rect.Height) - (window.Y + window.Height));
-		Point2D const at(cliprect.X + point.X + dx - window.X, cliprect.Y + point.Y + sink - window.Y);
-		Draw_Shape(*LogicalSurface, convert, shape, frame, at, window, (ShapeFlags_Type)flags, 0, height_offset + WallRiseMath::Depth_Offset(sink, cut, rle), ZGRAD_90DEG, brightness);
+		int const cut = std::max(0, (top - lift + sink + rect.Height) - (window.Y + window.Height));
+		Point2D const at(cliprect.X + point.X + dx - window.X, cliprect.Y + point.Y - lift + sink - window.Y);
+		Draw_Shape(*LogicalSurface, convert, shape, frame, at, window, (ShapeFlags_Type)flags, 0, height_offset - lift + WallRiseMath::Depth_Offset(sink, cut, rle), ZGRAD_90DEG, brightness);
 	}
 }
 
@@ -301,7 +299,7 @@ void WallRise::Frame_Begin(void)
 	if (_Entries.empty()) {
 		return;
 	}
-	_Now = RenderInterp::Wall_Seconds();
+	_Now = RenderInterp::Game_Seconds();
 
 	bool topped_out = false;
 	Coord slam_at;

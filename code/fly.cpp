@@ -52,6 +52,7 @@
 #include "cell.h"
 #include "combat.h"
 #include "coord.h"
+#include "dbgprint.h"
 #include "face.h"
 #include "foot.h"
 #include "gamemode.h"
@@ -761,7 +762,9 @@ void FlyLocomotionClass::Movement_AI(void)
 
 	if (!IsElevating && LinkedTo->Strength > 0 && !IsLanding && !IsTakingOff) {
 		if (DestinationCoord.As_Cell() == LinkedTo->Get_Cell() && TargetSpeed == 0.0 && (!LinkedTo->TarCom || !LinkedTo->Ammo)) {
-			Land();
+			if (!Hold_Hover()) {
+				Land();
+			}
 		}
 	}
 
@@ -1284,7 +1287,7 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, Coord coord)
 				if (stage_approach) {
 					TargetSpeed = 0.0;
 				}
-				if (!IsElevating && CurrentSpeed < 0.05) {
+				if (!IsElevating && CurrentSpeed < 0.05 && !Hold_Hover()) {
 					Land();
 				}
 			} else if (dist < CELL_LEPTON * 2) {
@@ -1426,8 +1429,8 @@ Point2D STDMETHODCALLTYPE FlyLocomotionClass::Draw_Point(void)
 
 	if (!LinkedTo->TClass->IsDropship && !IsLanding && !IsTakingOff && LinkedTo->HeightAGL > landing_altitude) {
 		if (GpuSprite_Skip_Cpu) {
-			// Real-time bob, a phase per aircraft; the tick formula stays for the classic view.
-			double const phase = RenderInterp::Wall_Seconds() / 1.33 * 2.0 * M_PI + (LinkedTo->ID & 7);
+			// Smooth bob on game time, a phase per aircraft; the tick formula stays for the classic view.
+			double const phase = RenderInterp::Game_Seconds() / 1.33 * 2.0 * M_PI + (LinkedTo->ID & 7);
 			y = static_cast<int>(std::sin(phase) * 1.5 + 0.5);
 		} else {
 			y = (std::sin((Frame % 20) * M_PI / 10)) * 1.5 + 0.5;
@@ -1477,6 +1480,22 @@ void FlyLocomotionClass::Take_Off(void)
 /// </summary>
 void FlyLocomotionClass::Land(void)
 {
+	if (LinkedTo != NULL && LinkedTo->RTTI == RTTI_AIRCRAFT && static_cast<AircraftClass *>(LinkedTo)->Refuses_Landing_Here()) {
+		// Definitive rules: nothing sets down on open water. The craft holds where it is and hovers on guard.
+		AircraftClass * craft = static_cast<AircraftClass *>(LinkedTo);
+		if (craft->Water_Hover_Ticks() <= 0) {
+			craft->Start_Water_Hover();
+		}
+		IsMoving = false;
+		TargetSpeed = 0.0;
+		CurrentSpeed = 0.0;
+		DestinationCoord = COORD_NONE;
+		return;
+	}
+	if (LinkedTo != NULL && LinkedTo->RTTI == RTTI_AIRCRAFT && static_cast<AircraftClass *>(LinkedTo)->Class->IsHoverInPlace) {
+		DebugString("[HOVER] frame=%d %s #%d lands: mission=%d agl=%d moving=%d\n", (int)Frame, LinkedTo->TClass->Name(),
+			LinkedTo->Fetch_ID(), (int)LinkedTo->Get_Mission(), LinkedTo->HeightAGL, (int)IsMoving);
+	}
 	IsTakingOff = false;
 	IsLanding = true;
 	CommencedLanding = false;
@@ -1762,6 +1781,29 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Acquire_Hunter_Seeker_Target(void)
 /// it is making an attack run rather than an approach.
 /// </summary>
 /// <returns>bool; Should the aircraft slow down and land?</returns>
+/// <summary>
+/// Ends the move in the air instead of landing for a HoverInPlace= aircraft (AircraftClass::Holds_Hover): the craft
+/// stops where it is at its flight level and its mission code puts it on guard.
+/// </summary>
+/// <returns>bool; Did the aircraft stop in the air? False means it lands as usual.</returns>
+bool FlyLocomotionClass::Hold_Hover(void)
+{
+	if (LinkedTo->RTTI != RTTI_AIRCRAFT || !static_cast<AircraftClass *>(LinkedTo)->Holds_Hover()) {
+		return(false);
+	}
+	if (LinkedTo->HeightAGL < FlightLevel) {
+		return(true);	// still climbing back to its flight level: keep the move until it gets there
+	}
+	IsMoving = false;
+	TargetSpeed = 0.0;
+	CurrentSpeed = 0.0;
+	DestinationCoord = COORD_NONE;
+	DebugString("[HOVER] frame=%d %s #%d holds at %d,%d agl=%d\n", (int)Frame, LinkedTo->TClass->Name(), LinkedTo->Fetch_ID(),
+		(int)LinkedTo->Get_Cell().X, (int)LinkedTo->Get_Cell().Y, LinkedTo->HeightAGL);
+	return(true);
+}
+
+
 bool FlyLocomotionClass::Needs_To_Land(void)
 {
 	if (IsLanding) {

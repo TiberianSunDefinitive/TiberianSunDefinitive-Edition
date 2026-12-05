@@ -221,7 +221,7 @@ void ProgressScreenClass::Display_Progress(Point2D xpt)
 	static struct {
 		int Progress;
 		int Text;
-	}  _progress_messages[MAX_PLAYERS] = {
+	}  _progress_messages[] = {
 		{ 0,	TXT_LOADING_GAME1A },
 		{ 12,	TXT_LOADING_GAME1B },
 		{ 20,	TXT_LOADING_GAME1C },
@@ -307,6 +307,13 @@ void ProgressScreenClass::Display_Progress(Point2D xpt)
 				Rect rect = Shape->Get_Rect(0);
 				pt.X += rect.Width / -2;
 				pt.Y += rect.Height / -2;
+
+				// Bars stack ten pixels apart, so with many players the lower ones would fall off a
+				// small surface; the blitter does not clip, so a bar that does not fit is skipped.
+				if (pt.X < 0 || pt.Y < 0 || pt.X + rect.Width > surface->Get_Width() || pt.Y + rect.Height > surface->Get_Height()) {
+					pt = Point2D(-1,-1);
+					continue;
+				}
 				rect.Width = rect.Width * Get_Current_Progress(i);
 				rect.X = pt.X;
 				rect.Y = pt.Y;

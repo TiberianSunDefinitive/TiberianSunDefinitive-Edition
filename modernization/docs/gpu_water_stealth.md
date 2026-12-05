@@ -143,19 +143,19 @@ Not done: cloud shadows carried by the waves. The cloud layers are a present-tim
 
 How they exist in the data: four tile sets per theatre named in its INI `[General]` (`WaterfallEast/West/North/South`, `IsometricTileTypeClass`, `WATERFALL_*_COUNT` = 4 each, temperate sets 49, 51, 50, 30: "Waterfalls", "-B", "-C", "-D"), each tile with an attached animation (`TileNNAnim` = WA01X .. WD04X), placed as cells' tiles. The falling water itself is that animation, drawn as a sprite; the tile is the cliff.
 
-Done (identified from the data): the foot of each fall is the water (`LAND_WATER`) within two cells of a waterfall-set cell that stands higher than it (the water above a fall is level with its top, so it is not a foot). From the feet: churn foam in the water below (3.2 layer 5, spreading FALL_CHURN_CELLS through water of the same height), and a soft mist plume at each foot (feet within three cells merged; 3.7). Both are stronger by FALL_RAIN_BOOST x wetness, so during rain and for the 90 s the wetness takes to dry.
+Done (identified from the data): the foot of each fall is the water (`LAND_WATER`) within two cells of a waterfall-set cell that stands higher than it (the water above a fall is level with its top, so it is not a foot). From the feet: churn foam in the water below (3.2 layer 5, spreading FALL_CHURN_CELLS through water of the same height), and mist at the foot (3.18; until wave 1600 one soft plume per foot). Both are stronger by FALL_RAIN_BOOST x wetness, so during rain and for the 90 s the wetness takes to dry.
 
 Falling streaks (2026-11-15, built, never run): done in the sprite pass, not here. The waterfall tile's attached animation sprites are tagged in `anim.cpp` (identified from the same four tile sets, via `IsometricTileTypes[t]->Anim`) and `fs_gpusprite.sc` gives their opaque (spray) pixels faster, brighter downward streaks with foam at the lip and foot, stronger in rain and while wet. Details, values and limits (the halo was removed): docs/gpu_foliage_veins.md section 3.
 
 Current round the fall (batch 2, built, not run): `Water_Build_Flow` (gputerrain.cpp) writes a companion RG8 field (`s_waterFlow`, texture slot 7, FIELD_N x FIELD_N, linear) holding a flow vector per water cell (ground axes, 128 = zero, length 0..1). The direction is inferred from the data, not from the tile set's name: each foot cluster keeps the centroid of the higher waterfall cells within two cells of its seeds, and the downstream direction is the unit vector from that centroid to the foot (the cell axes (dx, dy) become ground axes (dx - dy, dx + dy)); the fall's top height is the highest of those cells. Downstream, in water at the foot's height: strength (1 - d / FLOW_DOWN_CELLS)^1.5 (9 cells) times a Gaussian across the current, half width FLOW_WIDTH 2.2 cells plus FLOW_SPREAD 0.22 per cell downstream. Upstream, in water at or above the fall's top height and within FLOW_UP_CELLS 3 (plus the two cells under the fall) of the foot: a pull toward the lip, FLOW_UP_SHARE 0.45 of full strength, fading over the last 3 cells. Only `LAND_WATER` cells are written; the strongest current wins where two overlap. The field is rebuilt with the water field (the same row-signature check, so a changed map or theatre rebuilds it).
 
-In the terrain pass the vector is sampled once per pixel (bilinear texture, so smooth between cells). Where its length exceeds 0.004 the wave surface is read twice, each read at the ground position moved back along the current by phase x FLOW_DISTANCE (130 px at full strength), the phases half a cycle apart (FLOW_CYCLE 40 fifteenths of a second of real time, `RenderInterp::Wall_Seconds`, so GameSpeed does not change how fast the current runs; the waves themselves keep the game-frame water clock) and blended by a triangle weight that is zero exactly when a phase resets, so the pattern never restarts visibly. The gradient is then scaled by 1 + FLOW_TURBULENCE (1.1) x strength (choppy fast water). The churn foam's boil noise is advected the same way, and foam streaks (noise stretched along the current, FLOW_STREAK_SCALE 0.012 along, 8x across, FLOW_FOAM 0.55) appear where strength is above about 0.3 and thin out as it calms. Zero flow takes the old code path, so water away from a fall is unchanged. Uniforms: `u_water[14].z` flow distance, `[15].z` flow cycle, `[15].w` flow field present; `u_waterFlow[0]` turbulence, foam, streak scale, flow clock.
+In the terrain pass the vector is sampled once per pixel (bilinear texture, so smooth between cells). Where its length exceeds 0.004 the wave surface is read twice, each read at the ground position moved back along the current by phase x FLOW_DISTANCE (130 px at full strength), the phases half a cycle apart (FLOW_CYCLE 40 fifteenths of a second of real time, `RenderInterp::Wall_Seconds`, so GameSpeed does not change how fast the current runs; the waves themselves keep the game-frame water clock) and blended by a triangle weight that is zero exactly when a phase resets, so the pattern never restarts visibly. The gradient is then scaled by 1 + FLOW_TURBULENCE (1.1) x strength (choppy fast water). The churn foam's boil noise is advected the same way, and foam flecks (round noise carried by the current and bent by slow noise, FLOW_FLECK_SCALE 0.026, FLOW_FOAM 0.45; 3.18) appear where strength is above about 0.3 and thin out as it calms. Zero flow takes the old code path, so water away from a fall is unchanged. Uniforms: `u_water[14].z` flow distance, `[15].z` flow cycle, `[15].w` flow field present; `u_waterFlow[0]` turbulence, foam, streak scale, flow clock.
 
 Limits: the current is a distance falloff on same-height water, not a fluid solution: it ignores shore bends and passes through a narrow land strip between two water cells of one height. A fall whose cells are not found next to its foot gets no current. Reflected lights (fs_worldlight.sc) and the puddle / mist pass still read the unadvected surface.
 
 ### 3.6 Water effects pass (fs_waterfx.sc)
 
-A new program (vs_glow + fs_waterfx) drawn by `GpuTerrain_Submit_Water_Fx` into the presenter's world view (`VIEW_WORLD_SHOW`), cut by scissor to the same pieces as the light pass (the world view less dialogs), only while the shell backdrop is not dimming the world. Stage 0 (before the light pass): crater puddles. Stage 1 (after it): mist and waterfall plumes. Both are before the weather grade, the soft shroud and the interface layer, so the grade shades them, the shroud covers them, and the interface (health bars, text, selection, order lines, tracers, sidebar) is drawn after and never touched. Premultiplied blend (ONE, SRC_ALPHA): one draw darkens and adds light. Every pixel is scaled by the light buffer (`_RtLight`: shroud and fog darkness, smoothstep 0.1 to 0.9), so nothing shows under shroud. Inputs captured at prepare: the view, the clock, the mist level, the waterfall feet in view, the crater box.
+A new program (vs_glow + fs_waterfx) drawn by `GpuTerrain_Submit_Water_Fx` into the presenter's world view (`VIEW_WORLD_SHOW`), cut by scissor to the same pieces as the light pass (the world view less dialogs), only while the shell backdrop is not dimming the world. Stage 0 (before the light pass): crater puddles. Stage 1 (after it): mist and the mist at waterfall feet (3.18). Both are before the weather grade, the soft shroud and the interface layer, so the grade shades them, the shroud covers them, and the interface (health bars, text, selection, order lines, tracers, sidebar) is drawn after and never touched. Premultiplied blend (ONE, SRC_ALPHA): one draw darkens and adds light. Every pixel is scaled by the light buffer (`_RtLight`: shroud and fog darkness, smoothstep 0.1 to 0.9), so nothing shows under shroud. Inputs captured at prepare: the view, the clock, the mist level, the waterfall mist puffs in view, the crater box.
 
 ### 3.7 Rain puddles in craters
 
@@ -171,8 +171,8 @@ See `gpu_weather_surfaces.md` section 9 for the model. Here: the puddle shape is
 - Light: the colour is the base tint (pale by day, dark blue-grey at night) times 0.5 to 1 by the picture's own brightness there, plus 0.45 x the picture's colour (average of the three taps), so lamps, flashes and burning wrecks on or near the water light it and it is dark where the scene is.
 - When: `Water_Step_Mist` (CPU, render-only). A "spell" curve, smooth value noise over the game clock with a knot every MIST_PERIOD / 2 frames, raised by MIST_NIGHT x night and MIST_RAIN x wetness, decides how much mist is wanted (most of the time none by day in dry weather). Nothing while an ion storm or a blizzard rages or above MIST_DUST_OFF dust ("strong wind": the director exposes no wind strength, so these stand in for it). The level moves toward that target with a time constant of MIST_FADE_FRAMES game frames (about 30 s at 15 frames a second), so it fades in and out over tens of seconds and never pops; after a load, a new game or a jump of more than 900 frames it starts at zero and fades in. Still while paused.
 - Colour: pale grey-blue by day, dark blue-grey at night.
-- Cap: opacity is clamped to MIST_CAP = 0.28 everywhere (plumes too), so anything under mist keeps at least 72 % of its own colour. Mist still lies over low things at the water's height (units on the shore, low bridges, boats); it no longer draws over high bridges and what stands on them. Before b18 it had no height and veiled the deck and the units on it.
-- Waterfall plume: a soft column rising FALL_MIST_RISE px above each foot, radius FALL_MIST_RADIUS, churning noise, opacity FALL_MIST x (1 + FALL_RAIN_BOOST x wetness), also capped at MIST_CAP.
+- Cap: opacity is clamped to MIST_CAP = 0.28 everywhere (the foot mist has its own cap, 0.85, 3.18), so anything under mist keeps at least 72 % of its own colour. Mist still lies over low things at the water's height (units on the shore, low bridges, boats); it no longer draws over high bridges and what stands on them. Before b18 it had no height and veiled the deck and the units on it.
+- Waterfall mist: puffs of spray at every fall's foot (3.18; it replaced a single plume per foot in wave 1600).
 
 ### 3.9 Clock, grade, shroud, interface, stealth
 
@@ -226,12 +226,10 @@ See `gpu_weather_surfaces.md` section 9 for the model. Here: the puddle shape is
 | RING_DENSITY | 0.55 | share of grid cells with a drop in full rain |
 | FALL_CHURN | 0.45 | churn foam at a waterfall's foot |
 | FALL_CHURN_CELLS | 3.2 | churn spread (cells; was 2.5) |
-| FALL_MIST | 0.20 | plume opacity at its core (also capped by MIST_CAP) |
-| FALL_MIST_RADIUS / FALL_MIST_RISE | 70 / 46 | plume radius (ground px) and rise (px) |
-| FALL_RAIN_BOOST | 0.8 | churn and plume stronger by this at full wetness |
+| FALL_RAIN_BOOST | 0.8 | churn and foot mist stronger by this at full wetness (foot mist values: fallmist.h, 3.18) |
 | PUDDLE_* , SCORCH_DARKEN | | see gpu_weather_surfaces.md section 9 |
 | MIST | 0.30 | mist opacity at the densest point, before the cap |
-| MIST_CAP | 0.28 | hard cap on mist and plume opacity |
+| MIST_CAP | 0.28 | hard cap on the mist's opacity over water |
 | MIST_SCALE / MIST_SPEED | 0.0065 / 0.0008 | lowest slab's bank wave number (banks about 150 px) and drift (was 0.0035: now about 2 pixels a second at 15 frames a second) |
 | MIST_FADE_FRAMES | 450 | fade time constant, game frames |
 | MIST_NIGHT / MIST_RAIN | 0.6 / 0.5 | extra likelihood at full night / full wetness |
@@ -374,6 +372,92 @@ one wave evaluation. Nothing was measured on a GPU or seen on screen.
 Hidden analysis view: `[Debug] WaterAnalysisView=yes` in SUN.INI tints water by class (red stream, orange river, yellow pond,
 green lake, blue sea) and draws a white arrow in every cell with a current (longer when faster). It is classified as excluded in
 manual/data/ini-read-exclusions.yaml. There is no new option: the water options are unchanged.
+
+### 3.16 Shore cells, snow shores, reflection reach and ice (wet-1300, wave 1400, 2026-12-04; built and seen at 4K)
+
+**Unaffected cells (owner shots 07a, 07c).** The water field and the terrain walk took water from `CellClass::Land_Type()`. The rules
+replace it: with `CliffBackImpassability=2` (stock rules) a water cell whose neighbour (0,-1), (-1,0), (+1,+1), (+2,+2), (-1,+1) or
+(+1,-1) stands four levels higher becomes `LAND_ROCK`, so the water at the foot of a high cliff or bridge abutment drew no waves,
+no reflection and broke the reflection pass's block cover; a low bridge makes its cells road. Now `Water_Tile_Land` (the tile's own
+land type) decides water in `Water_Build_Field`, `Water_Row_Signature`, the tile walk and `Ground_Cell_Kind`. Shore candidates are also
+the shore pieces of any land type (12 to 14 percent are clear or water) and the rock pieces of the open water set; ice never.
+
+**Snow shores (owner shot 14).** `_WaterShore` is built in the snow theatre too. Its art is told apart by the unlit table row (row
+32) of the pixel's palette index, not the lit colour: `Snow_Water_Art` in fs_gputerrain.sc, water = (b - r) / sum above 0.06 to 0.10,
+(b - g) / sum below 0.08 to 0.10 (ice shadow is bluer than green) and luminance below 0.36 to 0.46. Measured on the theatre palette:
+water tiles 0.97 water, shore pieces 0.36, cliff/water pieces 0.08, plain cliffs 0.04, clear and rough 0. A snow shore keeps its natural
+ground look (the shader draws its diamond as kind 2, its extra images keep the tone code, its field tone stays TONE_PLAIN); only its
+water pixels take the water layers, the ripple, the water mark and so the reflections. The lapping foam on a snow shore follows the
+painted bank: `Snow_Bank_Near` reads the land share of 12 art texels in three rings (3, 5 and 10 px, 2:1) inside the diamond; the
+lines run across that nearness with the lap phases, plus a thin wash against the bank. Water tiles keep no lapping lines in snow.
+
+**Cost.** Snow scene (desolar, 4K): +0.4 to +0.5 ms GPU with reflections on, none with them off; canyon scene: none.
+
+**Reflection reach (07a, 07b).** REFLECT_REACH 260 -> 520 px (24 search taps, was 20; two more on open water); the fade starts at
+REFLECT_FADE 0.6 of the reach (was 0.55) and over REFLECT_FADE_TOP 64 px below the view's top (was 24). The copy test
+(`GpuTerrain_Mirrors_Near`) is moved by the scroll since the last prepared frame, whose blocks it reads, and the copies'
+target is marked invalid on every early return of `GpuSprite_Submit`.
+
+**Ice (P7a).** REFLECT_ICE 0.22 -> 0.09; no wave or ring slope (as before); the random grain is replaced by an 8-tap blur of radius
+REFLECT_ICE_BLUR 6 px at the foot growing to 18 px at the end of the reach, and a 6-tap blur of the unit copies.
+
+### 3.17 Bridge heads, rocks in water and water pieces (water-1502, wave 1500, 2026-12-05; built and seen at 4K)
+
+**Bridge heads (owner shot 22, sup_bh_r 190:122).** Two causes. The cells at the foot of a high or train bridge head (the lowest
+cells of the `Bridges` and `TrainBridges` sets) are rock with water painted on them; they were no shore candidates, so the water there
+was plain art and mirrored nothing, and the abutment's image falls exactly on them. And the bridge head's extra images paint the
+deck's end with the z data of a level surface; as terrain a level surface is a plateau top and is never mirrored, so the deck's image
+stopped where the deck sprite ends. Now `Water_Piece_Tile` (bridge heads, train bridge heads, `WaterCaves`, and the water slope sets,
+found by the file names `wslope` and `mwslop` because no theatre key names them) makes such a cell a shore candidate when water or a
+shore piece of its own height lies beside it; the terrain pass marks a bridge head's extra image in the G-buffer (A = 32 + 1; the
+light pass reads only A / 32), and `Refl_Kind` 3 mirrors its upright parts as terrain and its level parts as a deck (the deck
+sprite's rule: placed by height, shown at 0.6 as its underside).
+
+**Water painted in extra images.** The extra image of a shore cell (cliff/water, cave, bridge head or slope piece; never a fall)
+carries kind 37, 38 or 39 (drawn as 0, KIND_FIRST or the bridge head kind 35). Its pixels whose unlit colour is water
+(`Shore_Extra_Water`: the shore piece test, or `Snow_Water_Art` in snow) and which lie no higher than their cell's ground (the depth
+key's ground row less the pixel's row, at most the cell's lift plus 1.5 px; a face's pixels stand above it) take the water layers,
+the water mark and so the reflections, reading the field at their cell and without the art ripple. The rock keeps its face shading.
+
+**Shore pieces without open water.** A shore piece beside another shore piece of its own height is a shore cell too, so a stream or
+shallows painted on shore pieces alone (GDI 6B, GDI 10A) get the water layers; before, a shore cell needed a water tile beside it.
+
+**Rocks in the water (owner shot 23, GDI10A 112:39).** The water set's tiles that paint a rock (water 07, 08 and 14 in temperate:
+a sub-tile of rock land) are drawn as shores (only their water pixels move), with kind 40 and the rock's pixels marked in the
+G-buffer (A = 32 + 2). The rock is flat art with no height, so the reflection pass (kind 5, only over the screen blocks round those
+cells, REFLECT_ROCK_REACH 40 px below each) mirrors it about the line where it meets the water: a water pixel d rows below that line
+shows the rock's pixel d rows above it, moved by the waves like the rest of the reflection (up to 24 rows).
+
+**Cost** (3840x2160, zoom 1, noon, clear, 900 frames, 3 alternating rounds, medians of run means, against 26.12.2 which also
+lacks 3.16): coast with the bridge (sup_bh_r 190:122) GPU 5.336 -> 5.359 ms, river with falls and rocks (GDI10A 112:39) 4.798 ->
+4.874 ms; CPU frame (`body`) not longer (7.82 -> 7.63, 9.49 -> 9.58 ms, within run noise); `field_update` +0.05 to +0.07 ms.
+
+**Source mask.** `[Benchmark] ReflectDebug=1` draws over the whole view what the reflection can take from each pixel: grey upright
+terrain, blue-grey upright sprites, yellow level decks, orange water rocks, magenta units without depth, dark blue mirroring surfaces,
+red or green non-level pixels it does not take, black level ground.
+
+### 3.18 Current foam flecks and mist at the foot of waterfalls (fallmist-1603, wave 1600, 2026-12-05; built and seen at 4K)
+
+**Straight streaks below falls (owner shot 28, pockets 99:116).** The current's foam term in `fs_gputerrain.sc` drew noise stretched 8x
+along the current's heading, turned about the world origin. Ground coordinates are near 10000 px, so a heading change of 0.1 rad across a
+cell swept the noise by about 26 noise cells: rows of thin straight lines fanning out from a fall's foot and marbled bands where the
+current bends along a shore. Rivers with a current had them too. The term now draws round noise, never turned, read where the current
+has carried it from (the two-phase flow advection) and bent by slow noise: foam flecks drifting with the current (FLOW_FLECK_SCALE 0.026
+per ground px, threshold 0.56..0.80, FLOW_FOAM 0.45). The waves and the churn foam keep their flow advection.
+
+**Foot mist (owner shot 29).** Replaces the single plume per foot. `code/fallmist.h` (tested in `tests/fallmist`): every cell of a fall's
+lower rows (a waterfall-set cell under a higher top: the rows whose art paints the plunge foam) is a source with 4 puffs at any time.
+A puff is a function of `RenderInterp::Game_Seconds()` and hashes of its cell only, so the mist keeps no state, stands still while paused,
+follows the game speed and is the same on every machine: life 7 s (0.8..1.25x), born over the cell and 0.25 cells downstream (away from
+the fall's higher cells within two cells, so falls whose pool is painted by shore pieces and have no water-tile foot get mist too), drifting
+0.2 cells/s out over the pool and 0.08 cells/s with the wind (double in a gale), rising up to 30 px, radius 36 world px growing by 0.8x,
+opacity 0.28 at the peak, in over 15 % and out over the last 60 % of its life. `Water_Mist_Puffs` (game thread, per frame) skips a source
+whose puffs cannot reach the view. `fs_waterfx.sc` kind 2 draws each puff as the mist banks' wisp (fs_weather.sc kind 8 outline,
+`Atmosphere::Wisp_Reach` quad), irregularity 0.6, lumpier inside, its noise churning at 0.006 per game frame; it stands like a sprite at
+its ground row over the pool (the falls behind are veiled, anything nearer than both that row and the pool under the pixel thins it over
+4..24 rows), is masked per pixel by the light buffer (shroud, fog), and is tinted by the hour and by three taps of the lit picture around
+it (lamps, flashes). `u_wfMist2`: x night, y 1 + FALL_RAIN_BOOST x wetness, z irregularity, w churn speed. Option: on unless the Weather
+row is Off. Cost: see `progress-fallmist-1603.md`.
 
 ## Wake sprites in the GPU view
 

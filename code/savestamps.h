@@ -56,8 +56,32 @@ inline constexpr unsigned int Shrinking_Zone = 0x00023B;
 /// The match option "Friendly fire" (GameOptionsType::FriendlyFire). An older save loads with it on.
 inline constexpr unsigned int Friendly_Fire = 0x00023C;
 
+/// A building type carries PaveRemove= (BuildingTypeClass::IsPaveRemove). An older save loads with it off.
+inline constexpr unsigned int Pave_Remove = 0x00023D;
+
+/// Horde Defence keeps a 512-entry soldier table and a stuck count per tracked soldier and vehicle. An older save
+/// loads its 256-entry table into the first half, with no stuck counts.
+inline constexpr unsigned int Horde_Routes = 0x00023E;
+
+/// A unit type carries CliffLeap= and CliffLeapLevels=, and a unit in mid leap carries the leap locomotor. An older
+/// save loads with no type leaping.
+inline constexpr unsigned int Cliff_Leap = 0x00023F;
+
+/// Horde Defence saves as many soldier and vehicle table entries as are in use (up to 2048 soldiers and 256
+/// vehicles). An older save loads its fixed 512 or 256 soldier and 64 vehicle entries.
+inline constexpr unsigned int Horde_Scale = 0x000240;
+
+/// A unit type carries CliffLeapDamage=, and an aircraft carries the time it has left hovering over water. An older
+/// save loads with the 2 percent default and no aircraft hovering over water.
+inline constexpr unsigned int Leap_Damage_Water_Hover = 0x000241;
+
+/// A building carries the frames a laser fence section laid during play has left to rise (BuildingClass::LaserFenceRise).
+/// An older save loads with every section risen. laserfence-1605 took 0x000241 on its branch; the 26.12.3 release merge
+/// renumbered it to 0x000242 because units-1287 was merged first with 0x000241.
+inline constexpr unsigned int Laser_Fence_Rise = 0x000242;
+
 /// The newest stamp this build writes.
-inline constexpr unsigned int Newest = Friendly_Fire;
+inline constexpr unsigned int Newest = Laser_Fence_Rise;
 
 /// Reports whether a save carrying this stamp is one this build lists and tries to load.
 inline constexpr bool Is_Known(unsigned int stamp)

@@ -62,6 +62,8 @@
 #include "anim.h"
 #include "bgfxbackend.h"
 #include "cell.h"
+#include "cheats.h"
+#include "chasemomentum.h"
 #include "drivestop.h"
 #include "rulegate.h"
 #include "reversemove.h"
@@ -432,6 +434,12 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Move_To(Coord to)
 		if (Coord(to) != COORD_NONE) {
 			if (Map[to].IsUnderBridge) {
 				DestinationCoord.Z += BRIDGE_LEPTON_HEIGHT;
+			}
+
+			// A stop order cut the speed to a crawl for the rest of the track; a new destination given on that track
+			// drives on at cruising speed instead (the next track sets its own speed as usual).
+			if (RuleGate::Chase_Momentum() && IsDriving && TrackNumber != -1 && TrackNumber < BACKUP_INTO_REFINERY && TargetSpeed <= _deaccel) {
+				TargetSpeed = ChaseMomentum::Resume_Speed(TargetSpeed, LinkedTo->HealthRatio <= Rule->ConditionYellow);
 			}
 		}
 	}
@@ -1056,7 +1064,7 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 			TechnoTypeClass const * tclass = LinkedTo->TClass;
 			int maxspeed = LinkedTo->Get_Max_Speed();
 
-			if (distance < tclass->SlowdownDistance) {
+			if (distance < tclass->SlowdownDistance && !(RuleGate::Chase_Momentum() && LinkedTo->Is_Chasing_Mover())) {
 				forced_speed = true;
 				speed = std::max(_deaccel, speed - maxspeed * tclass->DeaccelerationFactor);
 			} else if (LinkedTo->IsSinking) {
@@ -1230,7 +1238,7 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 									car = car->FollowingMe;
 								}
 							}
-							if (!occupier->Class_Of()->IsCrushable && !own_car) {
+							if (!occupier->Class_Of()->IsCrushable && !own_car && !Cheats::Spares(occupier)) {
 								int strength = 10000;
 								occupier->Take_Damage(strength, 0, Rule->C4Warhead, NULL, true, true);
 								strength = 20;
@@ -1388,7 +1396,8 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				**	past the destination cell.
 				*/
 				if (Rule->InstantStraightTrackStop && (tracknum == 1 || tracknum == 2)) {
-					if (arrived || DestinationCoord == COORD_NONE || LinkedTo->Path[0] == FACING_NONE) {
+					bool const chasing = RuleGate::Chase_Momentum() && !arrived && DestinationCoord != COORD_NONE && LinkedTo->Is_Chasing_Mover();
+					if (arrived || DestinationCoord == COORD_NONE || (LinkedTo->Path[0] == FACING_NONE && !chasing)) {
 						actual = 0;
 						SpeedAccum = 0;
 						TargetSpeed = 0.0;
@@ -1574,6 +1583,14 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 	**	generating a new path fails, then abort NavCom.
 	*/
 	if (facing == FACING_NONE) {
+
+		/*
+		**	A CliffLeap= vehicle on the take-off cell of its route leaps instead of searching a path.
+		*/
+		if (LinkedTo->Cliff_Leap_From_Here(DestinationCoord)) {
+			stop_processing = true;
+			return(false);
+		}
 
 		/*
 		**	If after a path search, there is still no valid path, then set the

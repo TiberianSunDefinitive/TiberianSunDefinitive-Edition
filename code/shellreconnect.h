@@ -26,6 +26,9 @@ bool Shell_Reconnect_Begin(void);
 
 bool Shell_Reconnect_Is_Open(void);
 
+// Test only (-SHELLSHOT=): pictures of the screen with eight and sixteen players.
+void Shell_Reconnect_Shoot(char const * folder);
+
 // Gives the screen its turn without waiting: it takes the view, the input and draws once.
 int Shell_Reconnect_Step(ReconnectView::View const & view);
 

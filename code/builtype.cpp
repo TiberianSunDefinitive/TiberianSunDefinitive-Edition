@@ -479,6 +479,7 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	PaveLevelCost(10),
 	PaveMaxSpan(16),
 	PaveSlopeSpan(4),
+	IsPaveRemove(false),
 	GateUpSound(VOC_NONE),
 	GateDownSound(VOC_NONE),
 	IsEMPulseCannon(false),
@@ -1482,6 +1483,7 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		PaveLevelCost = std::max(0, ini.Get_Int(Name(), "PaveLevelCost", PaveLevelCost));
 		PaveMaxSpan = std::clamp(ini.Get_Int(Name(), "PaveMaxSpan", PaveMaxSpan), 1, 32);
 		PaveSlopeSpan = std::clamp(ini.Get_Int(Name(), "PaveSlopeSpan", PaveSlopeSpan), 0, 11);
+		IsPaveRemove = Rulesets::Is_Definitive() && ini.Get_Bool(Name(), "PaveRemove", IsPaveRemove);
 		GateUpSound = ini.Get_VocType(Name(), "GateUpSound", GateUpSound);
 		GateDownSound = ini.Get_VocType(Name(), "GateDownSound", GateDownSound);
 		Rotation = IsTurretEquipped ? 32 : 1;
@@ -1977,6 +1979,7 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 		crc(PaveLevelCost);
 		crc(PaveMaxSpan);
 		crc(PaveSlopeSpan);
+		crc(IsPaveRemove);
 	}
 	crc(GateStages);
 	crc(PowersUpToLevel);
@@ -2172,6 +2175,11 @@ void BuildingTypeClass::Serialize(SaveStreamClass & stream)
 	if (stream.Version() >= 0x000235) {
 		stream.Serialize(GateUpSound);
 		stream.Serialize(GateDownSound);
+	}
+	if (stream.Version() >= 0x00023D) {
+		stream.Serialize(IsPaveRemove);
+	} else if (stream.Is_Loading()) {
+		IsPaveRemove = false;
 	}
 }
 

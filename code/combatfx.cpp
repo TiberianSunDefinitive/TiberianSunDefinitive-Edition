@@ -66,7 +66,7 @@ namespace {
 /*
  * ---- Tuning ----------------------------------------------------------------------------
  */
-static const int FX_PIXEL_BUDGET = 600000;		// Max smoke/dust pixels touched per frame (~7% of a 4K view).
+static const int FX_PIXEL_BUDGET = 2400000;		// Max smoke/dust pixels touched per frame (4x cap).
 static const int FX_MAX_PUFF_RADIUS = 24;		// Hard cap on any puff/glow half width, px.
 static const int FX_MAX_RING_RADIUS = 40;		// Shockwave ring half width cap, px.
 static const float FX_OPTIONAL_LOAD = 0.75f;	// Above this pool load, trails and damage smoke back off.

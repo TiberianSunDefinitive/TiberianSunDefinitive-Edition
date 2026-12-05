@@ -104,6 +104,9 @@ VoxType Match_End_Voice(bool won)
 	static long long latched_at[2] = {-1, -1};
 
 	VoxType const original = won ? VOX_YOU_ARE_VICTORIOUS : VOX_YOU_HAVE_LOST;
+	if (!won && Speech_Has_Resigned(PlayerPtr)) {
+		return(Restored_Voice_Or(VOX_YOU_HAVE_RESIGNED, original));
+	}
 	// The latch can outlive a match, so a ruleset that never speaks the new line must not reach it.
 	if (!GameModes::Hill_Won_By_Hold() || !Rulesets::Is_Definitive()) {
 		return(original);

@@ -223,3 +223,61 @@ Read and measured on the model: shader and C++ consistent, build and shader comp
 Owner screenshot (observer, GPU view, 26.11.8 era): hard sawtooth along the top edge, soft green and blue clouds above Tiberium fields in the black. The edge overlay in the shader (apron ring, ground fade, haze closing the void 2 cells past the box) would hide both, so the picture is one where the ring and the closing were not active or not drawn. The owner's log of the session (`Debug/DEBUG_27-11-2026_01-18-00.LOG`, 26.11.8, Direct3D 12, `GpuTerrain=1 GpuWorld=1/1`) has `[SHROUD_EDGE] apron=1.50` for its first scenario (so the overlay and apron ran there) but no line at all for the three scenarios after it, and it ends at 01:22:33 with a new game starting, so the observer game of the screenshot (01:25) is not in it. The missing lines were a logging bug: the 900 frame counter was never reset for a new scenario, so a session logged only once it ran longer than the one before.
 
 Changes: (1) `[EDGE_STATE]` line, one per session and then every 1800 frames, written also when the soft edge is off: soft edge on or off, overlay available, observer, no-shroud, world view, border, apron depth, play box, edge clip in view pixels, view rect, scroll. (2) `[SHROUD_EDGE]` resets with the frame counter. (3) `Update_Border_Metrics` runs every update, not only on a shroud resync. (4) The Tiberium haze and glow resolve (`GpuPost_Submit` pieces) is cut by `Clip_Pieces_To_Map` like the lights and particles. The root cause of the picture is not proven; the next screenshot plus its `[EDGE_STATE]` line settles which condition was false.
+
+## Soft edge over the map margin (2026-12-03, edge-1270; built, run in the bench)
+
+Replaces the straight cut, the black mask pass (`fs_mapmask.sc`, removed) and the 48 x 24 px fade to black of 26.11.27.
+
+- `MapBounds::Soft_Edge` (`code/mapbounds.h`) gives two boxes in absolute world pixels. Inner: the playable tips at the sides and
+  bottom, 36 px above them at the top (`TOP_CLEAR`). Outer: 72 px further out at the sides (`FEATHER_X`), 36 px at the top and
+  bottom (`FEATHER_Y`), never past the line whole map cells fill (`Edge_Box` of `Map_Area`), and never with less than half a cell
+  of fade (the fade moves in on maps with a thin margin).
+- The GPU world view draws every map cell (`In_Radar`), not only `In_Local_Radar` ones (`gputerrain.cpp` `_SoftEdge`). Ground is
+  clipped at Outer (`ShroudFX_Map_Clip_Params`); lights, glows, haze and particles are clipped at Outer (`Edge_Box_Screen_Rect`).
+- `fs_shroud.sc` no longer discards outside the map: it draws shroud and cloud over the whole view, with a border term that
+  rises from Inner to Outer (smoothstep, round corners). Past the line through the outermost playable cell centres the
+  explored and fog state is read on that line, so it carries straight outward.
+- Camera: `Tactical::Camera_World_Rect` = Outer; `MapBounds::Camera_Limits` keeps the view in it and centres it on an axis the
+  box does not fill, with no jump where the view grows past the box.
+- Bottom: ground standing high at the foot of the map is drawn lifted and the map has no cells for the room below it.
+  `shroudfx.cpp` `Refresh_Ground_End` reads where each cell column's ground ends, `MapBounds::Even_Ground_End` turns steps into
+  slopes, and the mask's alpha channel carries the per-column ramp (`Bottom_Ramp`), so the shroud is complete where the ground ends.
+- `[EDGE_STATE]` now logs `soft_edge`, `soft_inner`, `soft_outer`, `bottom_reach` and how many columns end short of Outer and of
+  the playable tips.
+- The view's first cell is found with `MapBounds::Cell_Of` (floor): `Coord::As_Cell` rounds towards 0 left of and above cell 0,
+  which dropped the leftmost cell column when a map smaller than the view was shown.
+- Without the shroud overlay or the GPU world view (`ShroudFX_Soft_Edge` false) the old limits and `Edge_Box` clip remain.
+- Cost, TIERS revealed at far zoom, 3840x2160, one run each way: GPU 3.3 to 3.5 ms before, 3.5 to 3.9 ms after; 128 fps both.
+
+## Edge at the playable boundary, border slider (wave 1400, branch edge-1270)
+
+- Owner report: on CASEYCAN (Size 0,0,128,102, LocalSize 6,7,118,89) the view ran 72 px past the playable tips and the railway
+  ended in a blunt stub in that margin. The Options "Map border fade" slider (`ShroudBorderWidth`) did nothing to this edge:
+  `_BorderCells` only fed the old CPU border and the shader's apron read distance, while `Soft_Edge` used the fixed
+  `FEATHER_X`/`FEATHER_Y` and `TOP_CLEAR`.
+- `MapBounds::Soft_Edge(play, map, feather_x, feather_y, bottom_reach)`: Outer is now `Edge_Box(play)`, the line through the centres of
+  the outermost playable cells (24 px inside the tips at the sides, 12 px at the top and bottom), clamped to whole map cells and to
+  the ground end at the bottom as before. Nothing outside the playable area lies inside it, so no margin ground shows in the valleys
+  of the cell sawtooth. Inner lies the feather further in; the feather never takes more than half the box. `SoftEdge` carries
+  `FeatherX`/`FeatherY`, which `Bottom_Ramp` and `_RampTop` use. `FEATHER_X`, `FEATHER_Y` and `TOP_CLEAR` are gone; the top no longer
+  lets the view run above the first row (tall art on the first playable row now sits in the feather and its top is cut by the view).
+- Feather = `MapBounds::Border_Feather_Cells(ShroudBorderWidth)` = 1 + width, held to 1 .. 6 cells; 48 px a cell at the sides, 24 px at
+  the top and bottom. The default 0.5 keeps the 1.5 cells of before. The camera box (Outer) does not change with the slider.
+- `ShroudFeatherWidth` (in-map shroud softness) and `ShroudHaze` (cloud strength, also over the edge) were already wired; checked at
+  runtime. Pictures and numbers: `_triage/shots-fixes-1400/edge-1270/index.md`.
+
+## Top edge over raised ground and cliff art (wave 1400 follow-up, branch edge-1270)
+
+- Review of 82a0be55: with `TOP_CLEAR` gone, the top stopped on the flat centre line of the first playable row, and raised ground and
+  cliff faces on the first rows (drawn lifted up the screen) sat above it under full shroud (CLIFFSIN, shot 08).
+- The mirror of the bottom treatment. `MapBounds::Top_Art_Line` walks the first 32 rows of playable cells (flat `In_Local_Radar`,
+  the cells gputerrain draws whole) and, per cell column x - y, lifts the line to each cell's lifted centre
+  (`CellClass::Render_Rise`: levels plus the cliff art above the tile), half a row lower in the two neighbour columns. `Even_Line`
+  (reach 2) smooths it without ever putting it below what a column needs. The map margin above a lifted cell lies higher still, so it
+  stays under the shroud.
+- `Soft_Edge(..., bottom_reach, top_reach)`: Outer's top (camera stop, light/glow/particle clips) rises to the highest column, never past
+  the map's own whole cells. `Top_Ramp` closes every other column on its own line over the whole feather; the mask's alpha is now the
+  larger of the top and bottom ramps (`Top_Ramp_At`, `Bottom_Ramp_At`), so `fs_shroud.sc` is unchanged. A changed top line resyncs the mask.
+- Read in `Refresh_Ground_End` (game thread) on a new map or view rectangle, on a forced read (resync) and otherwise every 30 game frames:
+  cell heights and tiles change rarely. `[EDGE_STATE]` logs `top_reach`, and `top_lifted` (columns lifted above the flat line).
+- Pictures: `_triage/shots-fixes-1400/edge-1270/index.md`, rows 14-17.

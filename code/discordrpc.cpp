@@ -11,6 +11,8 @@
 
 #include "discordrpc.h"
 
+#include "_rules.h"
+#include "ccini.h"
 #include "dbgprint.h"
 #include "discordjoin.h"
 #include "discordpolicy.h"
@@ -82,13 +84,14 @@ WantType Last;					// What the main thread last asked for, before the switch is 
 bool Changed = false;
 bool Started = false;
 bool Urgent = false;			// Send without waiting out the spacing.
-bool SettingsRead = false;
 unsigned Sent = 0;
 unsigned Posted = 0;
 std::deque<InboxType> Inbox;
 std::deque<ReplyType> Replies;
 
 // The main thread's alone.
+DiscordSettingsType Settings;
+bool SettingsRead = false;
 DiscordJoin::PartyType PartyWanted;
 bool PartyHosting = false;
 DiscordJoin::JoinMachine Joiner;
@@ -332,7 +335,7 @@ void Worker(void)
 
 
 // A background test run is cut off from Discord whatever the settings say: the pipe is the owner's real one.
-DiscordPolicy::PlanType Plan(CnCNetSettingsType const & settings)
+DiscordPolicy::PlanType Plan(DiscordSettingsType const & settings)
 {
 	bool const background = Spawner_Background();
 	if (background) {
@@ -342,7 +345,7 @@ DiscordPolicy::PlanType Plan(CnCNetSettingsType const & settings)
 			DebugString("Discord: disabled in background mode\n");
 		}
 	}
-	return(DiscordPolicy::Decide(Discord_Available && settings.DiscordStatus, settings.DiscordInvites, background));
+	return(DiscordPolicy::Decide(Discord_Available && settings.Status, settings.Invites, background));
 }
 
 
@@ -350,11 +353,10 @@ DiscordPolicy::PlanType Plan(CnCNetSettingsType const & settings)
 void Post(WantType want, bool urgent = false)
 {
 	if (!SettingsRead) {
-		SettingsRead = true;
-		CnCNet_Load_Settings();
+		Discord_Load_Settings();
 	}
-	CnCNetSettingsType const & settings = CnCNet_Settings();
-	want.AppId = settings.DiscordAppId.empty() ? std::string(DISCORD_DEFAULT_APP_ID) : settings.DiscordAppId;
+	DiscordSettingsType const & settings = Settings;
+	want.AppId = settings.AppId.empty() ? std::string(DISCORD_DEFAULT_APP_ID) : settings.AppId;
 	DiscordPolicy::PlanType const plan = Plan(settings);
 	if (!plan.Status) {
 		want.Show = false;
@@ -380,6 +382,74 @@ void Post(WantType want, bool urgent = false)
 	Wake.notify_all();
 }
 
+}
+
+
+void Discord_Load_Settings(void)
+{
+	// -1 for a key that is absent, else 0 or 1 (DiscordPolicy::Merge_Switch).
+	auto key = [](bool present, bool value) {return(present ? (value ? 1 : 0) : -1);};
+	int const status = key(ConfigINI.Is_Present("Discord", "Status"), ConfigINI.Get_Bool("Discord", "Status", true));
+	int const invites = key(ConfigINI.Is_Present("Discord", "Invites"), ConfigINI.Get_Bool("Discord", "Invites", true));
+	int const cncnet_status = key(ConfigINI.Is_Present("CnCNet", "DiscordStatus"), ConfigINI.Get_Int("CnCNet", "DiscordStatus", 1) != 0);
+	int const cncnet_invites = key(ConfigINI.Is_Present("CnCNet", "DiscordInvites"), ConfigINI.Get_Int("CnCNet", "DiscordInvites", 1) != 0);
+	char text[128] = "";
+	ConfigINI.Get_String("Discord", "AppId", "", text, sizeof(text));
+	std::string const app = text;
+	ConfigINI.Get_String("CnCNet", "DiscordAppId", "", text, sizeof(text));
+	std::string const cncnet_app = text;
+
+	Settings.Status = DiscordPolicy::Merge_Switch(status, cncnet_status);
+	Settings.Invites = DiscordPolicy::Merge_Switch(invites, cncnet_invites);
+	std::string const merged = DiscordPolicy::Merge_App_Id(app, cncnet_app, DISCORD_DEFAULT_APP_ID);
+	Settings.AppId = merged == DISCORD_DEFAULT_APP_ID ? std::string() : merged;
+	SettingsRead = true;
+
+	CnCNetSettingsType & mirror = CnCNet_Settings();
+	mirror.DiscordStatus = Settings.Status;
+	mirror.DiscordInvites = Settings.Invites;
+	mirror.DiscordAppId = Settings.AppId.empty() ? std::string(DISCORD_DEFAULT_APP_ID) : Settings.AppId;
+}
+
+
+DiscordSettingsType const & Discord_Settings(void)
+{
+	if (!SettingsRead) {
+		Discord_Load_Settings();
+	}
+	return(Settings);
+}
+
+
+void Discord_Store_Settings(DiscordSettingsType const & settings)
+{
+	Settings = settings;
+	if (Settings.AppId == DISCORD_DEFAULT_APP_ID) {
+		Settings.AppId.clear();
+	}
+	SettingsRead = true;
+	std::string const app = Settings.AppId.empty() ? std::string(DISCORD_DEFAULT_APP_ID) : Settings.AppId;
+	ConfigINI.Put_Bool("Discord", "Status", Settings.Status);
+	ConfigINI.Put_Bool("Discord", "Invites", Settings.Invites);
+	ConfigINI.Put_String("Discord", "AppId", app.c_str());
+	ConfigINI.Put_String("CnCNet", "DiscordStatus", Settings.Status ? "1" : "0");
+	ConfigINI.Put_String("CnCNet", "DiscordInvites", Settings.Invites ? "1" : "0");
+	ConfigINI.Put_String("CnCNet", "DiscordAppId", app.c_str());
+
+	CnCNetSettingsType & mirror = CnCNet_Settings();
+	mirror.DiscordStatus = Settings.Status;
+	mirror.DiscordInvites = Settings.Invites;
+	mirror.DiscordAppId = app;
+}
+
+
+void Discord_Change_Settings(bool status, bool invites)
+{
+	DiscordSettingsType settings = Discord_Settings();
+	settings.Status = status;
+	settings.Invites = invites;
+	Discord_Store_Settings(settings);
+	Discord_Refresh();
 }
 
 
@@ -468,8 +538,10 @@ void Discord_Pump(void)
 		std::lock_guard<std::mutex> guard(Lock);
 		if (!Inbox.empty()) events.swap(Inbox);
 	}
-	CnCNetSettingsType const & settings = CnCNet_Settings();
-	if (!Plan(settings).Invites) {
+	if (!SettingsRead) {
+		Discord_Load_Settings();
+	}
+	if (!Plan(Settings).Invites) {
 		events.clear();
 		Requests.Clear();
 	}

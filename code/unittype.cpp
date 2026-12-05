@@ -56,6 +56,7 @@
 #include "_rules.h"
 #include "animtype.h"
 #include "bsurface.h"
+#include "cliffleap.h"
 #include "convert.h"
 #include "face.h"
 #include "findmake.h"
@@ -64,6 +65,7 @@
 #include "mixfile.h"
 #include "mouse.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "sun.h"
 #include "tracker.h"
@@ -133,6 +135,10 @@ UnitTypeClass::UnitTypeClass(char const * ininame) :
 	IsReverse(true),
 	IsCommandeerable(false),
 	TurretArc(0),
+	IsCliffLeap(false),
+	IsCliffLeapUp(false),
+	CliffLeapLevels(0),
+	CliffLeapDamage(2),
 	BarrelOffset(0, 0, 0),
 	StartStandFrame(-1),
 	StartWalkFrame(-1),
@@ -416,6 +422,17 @@ bool UnitTypeClass::Read_INI(CCINIClass const & ini)
 		IsReverse = ini.Get_Bool(Name(), "Reverse", IsReverse);
 		IsCommandeerable = ini.Get_Bool(Name(), "Commandeerable", IsCommandeerable);
 		TurretArc = std::clamp(ini.Get_Int(Name(), "TurretArc", TurretArc), 0, 180);
+		if (ini.Is_Present(Name(), "CliffLeap")) {
+			int const up = ini.Is_Present(Name(), "CliffLeapUp") ? (ini.Get_Bool(Name(), "CliffLeapUp", true) ? 1 : 0) : -1;
+			CliffLeap::Mode const mode = CliffLeap::Parse_Mode(ini.Get_String(Name(), "CliffLeap", "no").c_str(), up);
+			IsCliffLeap = mode != CliffLeap::MODE_NONE;
+			IsCliffLeapUp = mode == CliffLeap::MODE_BOTH;
+		}
+		CliffLeapLevels = CliffLeap::Clamp_Levels(ini.Get_Int(Name(), "CliffLeapLevels", CliffLeapLevels > 0 ? CliffLeapLevels : 4));
+		if (!IsCliffLeap) {
+			CliffLeapLevels = 0;
+		}
+		CliffLeapDamage = std::clamp(ini.Get_Int(Name(), "CliffLeapDamage", CliffLeapDamage), 0, 100);
 		BarrelOffset = ArtINI.Get_Point(Graphic_Name(), "BarrelOffset", BarrelOffset);
 
 		if (FiringFrames > 0) {
@@ -548,6 +565,12 @@ void UnitTypeClass::Compute_CRC(CRCEngine & crc) const
 	if (TurretArc != 0) {
 		crc(TurretArc);
 	}
+	if (IsCliffLeap) {
+		crc(IsCliffLeap);
+		crc(IsCliffLeapUp);
+		crc(CliffLeapLevels);
+		crc(CliffLeapDamage);
+	}
 }
 
 
@@ -651,6 +674,20 @@ void UnitTypeClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(BarrelOffset);
 	} else if (stream.Is_Loading()) {
 		BarrelOffset = TPoint3D<int>(0, 0, 0);
+	}
+	if (stream.Version() >= SaveStamps::Cliff_Leap) {
+		stream.Serialize(IsCliffLeap);
+		stream.Serialize(IsCliffLeapUp);
+		stream.Serialize(CliffLeapLevels);
+	} else if (stream.Is_Loading()) {
+		IsCliffLeap = false;
+		IsCliffLeapUp = false;
+		CliffLeapLevels = 0;
+	}
+	if (stream.Version() >= SaveStamps::Leap_Damage_Water_Hover) {
+		stream.Serialize(CliffLeapDamage);
+	} else if (stream.Is_Loading()) {
+		CliffLeapDamage = 2;
 	}
 }
 

@@ -29,6 +29,7 @@
 #include "shellmenu.h"
 #include "surface.h"
 #include "video.h"
+#include "viewdiag.h"
 
 #include <algorithm>
 #include <cctype>
@@ -156,6 +157,77 @@ ShellScreenClass::ShellScreenClass(void) :
 	BackWidth(0),
 	BackHeight(0)
 {
+}
+
+
+namespace {
+	std::string ShotFolder;
+}
+
+
+void Shell_Shot_Request(char const * folder)
+{
+	ShotFolder = folder != nullptr ? folder : "";
+}
+
+
+char const * Shell_Shot_Folder(void)
+{
+	return(ShotFolder.empty() ? nullptr : ShotFolder.c_str());
+}
+
+
+bool ShellScreenClass::Snapshot(char const * path, int width, int height)
+{
+	ShellCanvasClass canvas;
+	if (!canvas.Resize(width, height)) {
+		return(false);
+	}
+	float const scale = std::min(width / (float)SHELL_DESIGN_WIDTH, height / (float)SHELL_DESIGN_HEIGHT);
+	canvas.Set_Transform(scale, (width - SHELL_DESIGN_WIDTH * scale) / 2.0f, (height - SHELL_DESIGN_HEIGHT * scale) / 2.0f);
+	canvas.Clear(SHELL_BLACK);
+	float const boxw = Box_Width();
+	float const boxh = Box_Height();
+	for (float x = 0.0f; x <= SHELL_DESIGN_WIDTH; x += 80.0f) {
+		canvas.Line(x, 0.0f, x, (float)SHELL_DESIGN_HEIGHT, 2.0f, SHELL_GRID);
+	}
+	for (float y = 0.0f; y <= SHELL_DESIGN_HEIGHT; y += 80.0f) {
+		canvas.Line(0.0f, y, (float)SHELL_DESIGN_WIDTH, y, 2.0f, SHELL_GRID);
+	}
+	if (boxw > 0.0f && boxh > 0.0f) {
+		// A box is placed as Layout places it on a display of this size.
+		float box = std::max(height / (float)SHELL_DESIGN_HEIGHT, 0.45f);
+		box = std::min(box, std::min(width * 0.94f / boxw, height * 0.94f / boxh));
+		canvas.Set_Transform(box, (width - boxw * box) / 2.0f, (height - boxh * box) / 2.0f);
+	}
+	Hits.clear();
+	Tips.clear();
+	Render(canvas);
+	canvas.Clear_Clip();
+	canvas.Sync();
+
+	FILE * file = fopen(path, "wb");
+	if (file == nullptr) {
+		return(false);
+	}
+	uint32_t const image = (uint32_t)width * (uint32_t)height * 4u;
+	uint8_t header[54] = {'B', 'M'};
+	auto put32 = [&header](int at, uint32_t value) {
+		for (int byte = 0; byte < 4; byte++) header[at + byte] = (uint8_t)(value >> (8 * byte));
+	};
+	put32(2, 54u + image);
+	put32(10, 54u);
+	put32(14, 40u);
+	put32(18, (uint32_t)width);
+	put32(22, (uint32_t)-height);
+	header[26] = 1;
+	header[28] = 32;
+	put32(34, image);
+	fwrite(header, 1, sizeof(header), file);
+	fwrite(canvas.Get_Pixels(), 4, (size_t)width * height, file);
+	fclose(file);
+	DebugString("[SHELLSHOT] %s %dx%d\n", path, width, height);
+	return(true);
 }
 
 
@@ -292,6 +364,7 @@ void ShellScreenClass::Redraw(void)
 	t1 = t2 = t3 = t0;
 	if (Dirty) {
 		Hits.clear();
+		Tips.clear();
 		Animating = false;
 		if (Backdrop && !BackPixels.empty()) {
 			Canvas.Reset_Transform();
@@ -322,6 +395,9 @@ void ShellScreenClass::Redraw(void)
 		Render(Canvas);
 		Audio_Service_Streams();
 		Canvas.Clear_Clip();
+		if (TipHover.Shown) {
+			Draw_Tip(Canvas);
+		}
 		Canvas.Sync();
 		QueryPerformanceCounter(&t2);
 		Canvas.Copy_To_16(Frame16.data(), ScreenWidth, ScreenWidth, ScreenHeight, 0, 0);
@@ -368,6 +444,62 @@ void ShellScreenClass::Hit(float x, float y, float w, float h, int id, int arg, 
 }
 
 
+void ShellScreenClass::Tip(float x, float y, float w, float h, char const * text)
+{
+	if (text != nullptr && text[0] != '\0') {
+		Tips.push_back({x, y, w, h, text});
+	}
+}
+
+
+ShellTipType const * ShellScreenClass::Find_Tip(float x, float y) const
+{
+	// Later tips sit on top, as hits do.
+	for (auto it = Tips.rbegin(); it != Tips.rend(); ++it) {
+		if (x >= it->X && x < it->X + it->W && y >= it->Y && y < it->Y + it->H) {
+			return(&(*it));
+		}
+	}
+	return(nullptr);
+}
+
+
+/// <summary>
+/// Draws the tip the mouse rests on, wrapped to a few lines in a framed box beside the mouse,
+/// inside the screen or the dialog's box.
+/// </summary>
+void ShellScreenClass::Draw_Tip(ShellCanvasClass & canvas)
+{
+	ShellTipType const * tip = Find_Tip(MouseX, MouseY);
+	if (tip == nullptr || tip->Text != TipHover.Text) {
+		return;
+	}
+	float const size = 26.0f;
+	float const pitch = 38.0f;
+	float const pad = 20.0f;
+	std::vector<std::string> const lines = Shell_Wrap(canvas, tip->Text.c_str(), SHELL_FONT_BODY, size, 1000.0f);
+	if (lines.empty()) {
+		return;
+	}
+	float width = 0.0f;
+	for (std::string const & line : lines) {
+		width = std::max(width, canvas.Measure(line.c_str(), SHELL_FONT_BODY, size));
+	}
+	float const w = width + pad * 2.0f;
+	float const h = lines.size() * pitch + pad * 2.0f - (pitch - size);
+	float const bw = Box_Width() > 0.0f ? Box_Width() : (float)SHELL_DESIGN_WIDTH;
+	float const bh = Box_Height() > 0.0f ? Box_Height() : (float)SHELL_DESIGN_HEIGHT;
+	float x = 0.0f;
+	float y = 0.0f;
+	ShellTip::Place(MouseX, MouseY, w, h, bw, bh, x, y);
+	canvas.Fill(x, y, w, h, SHELL_PANEL2);
+	canvas.Frame(x, y, w, h, 2.0f, SHELL_SOFT);
+	for (size_t index = 0; index < lines.size(); index++) {
+		canvas.Text(x + pad, y + pad + index * pitch, lines[index].c_str(), SHELL_FONT_BODY, size, SHELL_WHITE);
+	}
+}
+
+
 /// <summary>
 /// Keeps the game serviced for one pass. A network game goes on underneath, exactly as it
 /// does under the dialogs these screens replace.
@@ -376,7 +508,7 @@ void ShellScreenClass::Hit(float x, float y, float w, float h, int id, int arg, 
 bool ShellScreenClass::Pump(void)
 {
 	// A background test run that has been closed leaves whatever screen is up.
-	if (Spawner_Background_Quit()) {
+	if (Spawner_Background_Quit() || Viewdiag_Menu_Done()) {
 		return(true);
 	}
 	if (GameActive) {
@@ -647,6 +779,12 @@ int ShellScreenClass::Step(void)
 		}
 	}
 
+	// A tip shows once the mouse has rested on its area, and goes when the mouse leaves it.
+	ShellTipType const * tip = Find_Tip(MouseX, MouseY);
+	if (ShellTip::Step(TipHover, tip != nullptr ? tip->Text : std::string(), now, SHELL_TIP_DELAY, Dragging)) {
+		Dirty = true;
+	}
+
 	if (Animating && now - LastAnimate >= 50) {
 		LastAnimate = now;
 		Dirty = true;
@@ -817,6 +955,30 @@ void ShellScreenClass::Cycler(ShellCanvasClass & canvas, float x, float y, float
 		unsigned arrow = hover ? SHELL_WHITE : SHELL_MUTED;
 		canvas.Text(x + SHELL_CYCLER_ARROW / 2.0f, y + h / 2.0f - 22.0f, SHELL_LCHEVRON, SHELL_FONT_BODY_BOLD, 34.0f, arrow, SHELL_ALIGN_CENTER);
 		canvas.Text(x + w - SHELL_CYCLER_ARROW / 2.0f, y + h / 2.0f - 22.0f, SHELL_RCHEVRON, SHELL_FONT_BODY_BOLD, 34.0f, arrow, SHELL_ALIGN_CENTER);
+		Hit(x, y, w, h, id, arg, SHELL_HIT_CYCLE);
+	}
+}
+
+
+void ShellScreenClass::Compact_Cycler(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled, unsigned swatch)
+{
+	float const arrow = 40.0f;
+	bool hover = enabled && Is_Hover(id, arg);
+	canvas.Fill(x, y, w, h, hover ? SHELL_PANEL2 : SHELL_PANEL);
+	canvas.Frame(x, y, w, h, 2.0f, hover ? SHELL_SOFT : SHELL_RULE);
+	unsigned ink = enabled ? SHELL_WHITE : SHELL_RULE2;
+	float textx = x + arrow;
+	if (swatch != 0xFFFFFFFF) {
+		float const box = std::min(30.0f, h - 12.0f);
+		canvas.Fill(textx, y + (h - box) / 2.0f, box, box, swatch);
+		canvas.Frame(textx, y + (h - box) / 2.0f, box, box, 2.0f, SHELL_RULE2);
+		textx += box + 12.0f;
+	}
+	Marquee(canvas, textx, y + h / 2.0f - 15.0f, x + w - arrow - textx, value, SHELL_FONT_BODY, 24.0f, ink);
+	if (enabled) {
+		unsigned tint = hover ? SHELL_WHITE : SHELL_MUTED;
+		canvas.Text(x + arrow / 2.0f, y + h / 2.0f - 18.0f, SHELL_LCHEVRON, SHELL_FONT_BODY_BOLD, 28.0f, tint, SHELL_ALIGN_CENTER);
+		canvas.Text(x + w - arrow / 2.0f, y + h / 2.0f - 18.0f, SHELL_RCHEVRON, SHELL_FONT_BODY_BOLD, 28.0f, tint, SHELL_ALIGN_CENTER);
 		Hit(x, y, w, h, id, arg, SHELL_HIT_CYCLE);
 	}
 }

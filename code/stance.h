@@ -62,6 +62,24 @@ namespace Stance
 	}
 
 
+	// Is a human player's unit free to answer fire? It is while it guards (area guard, patrol, holding a spot,
+	// ambush, or an attack it took up by itself) or once its move order has ended. With a target it switches
+	// to the shooter only when that target is neither ordered nor in reach.
+	constexpr bool Free_To_Answer(bool guarding, bool move_ended, bool has_target, bool target_engaged)
+	{
+		return((guarding || move_ended) && !(has_target && target_engaged));
+	}
+
+
+	// Does a human player's crusher drive over the crushable soldier it targets instead of shooting it? Only with
+	// PlayerAutoCrush on, while attacking or attack-moving, on an enemy combatant (never a friend, a neutral or a
+	// civilian), and never holding ground or holding fire.
+	constexpr bool Drives_Over(bool auto_crush, StanceType stance, bool attacking, bool enemy_combatant)
+	{
+		return(auto_crush && attacking && enemy_combatant && stance != STANCE_HOLD_GROUND && stance != STANCE_HOLD_FIRE);
+	}
+
+
 	// Does the stance forbid stepping aside when hit?
 	constexpr bool Stays_Put(StanceType stance)
 	{
@@ -76,9 +94,24 @@ namespace Stance
 	}
 
 
-	constexpr bool Drops_Far_Target(StanceType stance, bool ordered_attack)
+	// Does the unit keep its place? Hold ground does, and so does a human player's unit on the map's sticky
+	// (stay still) mission, also while it answers fire from that post.
+	constexpr bool Holds_Place(StanceType stance, bool sticky_post)
 	{
-		return(stance == STANCE_HOLD_GROUND && !ordered_attack);
+		return(Stays_Put(stance) || sticky_post);
+	}
+
+
+	// Does a unit hit from beyond its weapon range walk to the shooter? Never holding fire or holding its place.
+	constexpr bool Walks_To_Shooter(StanceType stance, bool sticky_post)
+	{
+		return(Answers_Fire(stance, false) && !sticky_post);
+	}
+
+
+	constexpr bool Drops_Far_Target(StanceType stance, bool ordered_attack, bool sticky_post = false)
+	{
+		return(Holds_Place(stance, sticky_post) && !ordered_attack);
 	}
 
 
@@ -113,10 +146,11 @@ namespace Stance
 	}
 
 
-	// The letter the owner sees under a unit, or zero for none.
+	// The letter the owner sees under a unit, or zero for none. Guard and aggressive show none: the
+	// aggressive stance shows in what the unit does.
 	constexpr char Mark(StanceType stance)
 	{
-		return(stance == STANCE_AGGRESSIVE ? 'A' : (stance == STANCE_HOLD_GROUND ? 'H' : (stance == STANCE_HOLD_FIRE ? 'F' : 0)));
+		return(stance == STANCE_HOLD_GROUND ? 'H' : (stance == STANCE_HOLD_FIRE ? 'F' : 0));
 	}
 
 

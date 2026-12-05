@@ -15,6 +15,7 @@ enum LightBehaviorType {
 	LIGHT_BEHAVIOR_SWEEP,
 	LIGHT_BEHAVIOR_CIRCLE,
 	LIGHT_BEHAVIOR_FOLLOW,
+	LIGHT_BEHAVIOR_HOLD,		// The beam stays where it points (a player's Light Tower set to hold; spotlight.h).
 
 	LIGHT_BEHAVIOR_COUNT,
 	LIGHT_BEHAVIOR_FIRST=0

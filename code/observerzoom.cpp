@@ -26,6 +26,8 @@
 #include "session.h"
 #include "tactical.h"
 #include "video.h"
+#include "viewdiag.h"
+#include "zoomview.h"
 
 #include <algorithm>
 #include <chrono>
@@ -44,10 +46,14 @@ static bool _HeldLast = false;
 
 // The absolute map pixel held under a point of the tactical area while a gesture runs.
 static bool _Anchored = false;
-static double _AnchorMapX = 0.0;
-static double _AnchorMapY = 0.0;
-static float _AnchorScreenX = 0.0f;
-static float _AnchorScreenY = 0.0f;
+static ZoomView::Anchor _AnchorX;
+static ZoomView::Anchor _AnchorY;
+
+// Where the last frame of the gesture left the view, to tell how far it has been scrolled since.
+static bool _Placed = false;
+static Point2D _PlacedAt(0, 0);
+static int _PlacedWidth = 0;
+static int _PlacedHeight = 0;
 
 static std::chrono::steady_clock::time_point _LastTick;
 static bool _Ticked = false;
@@ -215,6 +221,7 @@ void Observer_Zoom_Reset(void)
 	_OffsetX = 0.0f;
 	_OffsetY = 0.0f;
 	_Anchored = false;
+	_Placed = false;
 	_HeldLast = false;
 	_StartPending = true;
 	Video_Reset_Tactical_Zoom();
@@ -255,11 +262,12 @@ static void Capture_Anchor(bool at_mouse)
 			sy = (float)(mouse.Y - full.Y) + 0.5f;
 		}
 	}
-	_AnchorScreenX = sx;
-	_AnchorScreenY = sy;
-	_AnchorMapX = (double)TacticalMap->TacPixelX + _OffsetX + sx / _Shown;
-	_AnchorMapY = (double)TacticalMap->TacPixelY + _OffsetY + sy / _Shown;
+	_AnchorX.Screen = sx;
+	_AnchorY.Screen = sy;
+	_AnchorX.Map = (double)TacticalMap->TacPixelX + _OffsetX + sx / _Shown;
+	_AnchorY.Map = (double)TacticalMap->TacPixelY + _OffsetY + sy / _Shown;
 	_Anchored = true;
+	_Placed = false;
 }
 
 
@@ -329,6 +337,7 @@ void Observer_Zoom_Apply(void)
 		_OffsetX = 0.0f;
 		_OffsetY = 0.0f;
 		_Anchored = false;
+		_Placed = false;
 		if (laid_out && !View_Matches(full)) {
 			Resize_View(full, 1.0f);
 			Map.Flag_To_Redraw(GS_REDRAW_ALL);
@@ -372,12 +381,22 @@ void Observer_Zoom_Apply(void)
 	bool const settled = _Shown == goal;
 
 	// Where the shown part's top left must sit, absolute map pixels: under the anchor while a
-	// gesture runs, else where it is.
+	// gesture runs, else where it is. A scroll since the last frame of the gesture carries the anchor along.
 	double want_x = (double)TacticalMap->TacPixelX + _OffsetX;
 	double want_y = (double)TacticalMap->TacPixelY + _OffsetY;
 	if (_Anchored) {
-		want_x = _AnchorMapX - _AnchorScreenX / _Shown;
-		want_y = _AnchorMapY - _AnchorScreenY / _Shown;
+		double scrolled_x = 0.0;
+		double scrolled_y = 0.0;
+		bool const as_before = Viewdiag_Edge_Debug() == 7;	// Bench only.
+		if (!as_before && _Placed && TacticalRect.Width == _PlacedWidth && TacticalRect.Height == _PlacedHeight) {
+			Point2D const now_at = TacticalMap->Get_Tactical_Position();
+			scrolled_x = now_at.X - _PlacedAt.X;
+			scrolled_y = now_at.Y - _PlacedAt.Y;
+		}
+		Rect camera;
+		bool const boxed = !as_before && TacticalMap->Camera_World_Rect(camera);
+		want_x = ZoomView::Place(_AnchorX, _Shown, scrolled_x, full.Width / _Shown, boxed, camera.X, camera.Width);
+		want_y = ZoomView::Place(_AnchorY, _Shown, scrolled_y, full.Height / _Shown, boxed, camera.Y, camera.Height);
 	}
 
 	/*
@@ -410,11 +429,16 @@ void Observer_Zoom_Apply(void)
 		_OffsetX = (float)(want_x - TacticalMap->TacPixelX);
 		_OffsetY = (float)(want_y - TacticalMap->TacPixelY);
 	}
+	_Placed = _Anchored;
+	_PlacedAt = TacticalMap->Get_Tactical_Position();
+	_PlacedWidth = TacticalRect.Width;
+	_PlacedHeight = TacticalRect.Height;
 	if (settled && _ViewZoom == _Shown) {
 		// At rest the drawn view is the shown part on whole pixels, so a whole factor stays point sampled.
 		_OffsetX = 0.0f;
 		_OffsetY = 0.0f;
 		_Anchored = false;
+		_Placed = false;
 	} else {
 		_OffsetX = std::clamp(_OffsetX, 0.0f, std::max(0.0f, TacticalRect.Width - full.Width / _Shown));
 		_OffsetY = std::clamp(_OffsetY, 0.0f, std::max(0.0f, TacticalRect.Height - full.Height / _Shown));
@@ -425,5 +449,6 @@ void Observer_Zoom_Apply(void)
 	} else if (moved || _Shown != before) {
 		Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
 	}
+	Viewdiag_Zoom_Placed(_Shown, (double)TacticalMap->TacPixelX + _OffsetX, (double)TacticalMap->TacPixelY + _OffsetY, _Anchored);
 	Observer_Zoom_Publish();
 }

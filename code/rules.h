@@ -2229,6 +2229,9 @@ class RulesClass
 		 * StreamNeedsClearGround: a stream weapon (flame) is out of range across rising ground.
 		 * SAMTracksWhileTurning: a SAM site re-aims every pass and may fire while still turning.
 		 * AnticipateGates: friendly gates open ahead of the units whose paths cross them.
+		 * GroupMoveFormation: a group ordered to move on open ground keeps its shape and spacing
+		 * (groupmove.h); the original packs it round the clicked cell. Read only on the machine of
+		 * the player who clicks: the cells go out in the order events.
 		 */
 		bool GuardLeash;
 		bool ApproachReplanChase;
@@ -2242,6 +2245,7 @@ class RulesClass
 		bool StreamNeedsClearGround;
 		bool SAMTracksWhileTurning;
 		bool AnticipateGates;
+		bool GroupMoveFormation;
 
 		/*
 		 * Combat behaviour of the Definitive rules ([General]); reset and re-read like the keys above.

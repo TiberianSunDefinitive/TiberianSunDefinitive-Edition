@@ -57,11 +57,92 @@ int main()
 	Check(LUT_SLOTS > 252 && LUT_SLOTS == LUT_SLOTS_PER_COLUMN * LUT_COLUMNS, "more slots than the old 252");
 	Check(LUT_CODE_STRIDE >= LUT_HEIGHT, "a slot code's row part never reaches the column step");
 
-	for (int slot = 0; slot < LUT_SLOTS_PER_COLUMN; ++slot) {
-		if (Lut_Slot_Code(slot) != float(slot * LUT_ROWS)) {
-			Check(false, "first column codes are the old row numbers");
-			break;
+	{
+		// The table starts small and doubles: every size holds its slots inside its own height, and a slot keeps its place.
+		bool fits = true;
+		int sizes = 0;
+		int rows = LUT_FIRST_SLOT_ROWS;
+		for (;;) {
+			++sizes;
+			for (int slot = 0; slot < Lut_Slots_Held(rows); ++slot) {
+				fits = fits && Lut_Slot_Row(slot) + LUT_ROWS <= Lut_Table_Height(rows) && Lut_Slot_Column(slot) * 256 + 256 <= LUT_WIDTH;
+			}
+			int const grown = Lut_Grown_Slot_Rows(rows);
+			if (grown == rows) {
+				break;
+			}
+			fits = fits && grown > rows;
+			rows = grown;
 		}
+		Check(fits, "at every size the slots it holds lie inside its texture");
+		Check(rows == LUT_SLOTS_PER_COLUMN && Lut_Slots_Held(rows) == LUT_SLOTS && Lut_Table_Height(rows) == LUT_HEIGHT, "the last size is the whole table");
+		Check(sizes == 5 && Lut_Slots_Held(LUT_FIRST_SLOT_ROWS) == 256, "256 slots at first, the whole table after four doublings");
+		Check(Lut_Table_Height(LUT_FIRST_SLOT_ROWS) * LUT_WIDTH * 4 < 18 * 1024 * 1024, "the first size is under 18 MB (the whole table is 268 MB)");
+	}
+
+	{
+		// Which slot a new table takes.
+		struct Slot { bool Empty; uint32_t Used; };
+		std::vector<Slot> slots(size_t(LUT_SLOTS), Slot{ true, 0 });
+		uint32_t const now = 5000;
+		bool grow = false;
+		auto const choose = [&](int held, bool can_grow) {
+			return Lut_Choose_Slot(held, now, can_grow, grow, [&](int i) { return slots[size_t(i)].Empty; }, [&](int i) { return slots[size_t(i)].Used; });
+		};
+		Check(choose(256, true) == 0 && !grow, "an empty table gives its first slot");
+		for (int i = 0; i < 256; ++i) {
+			slots[size_t(i)] = Slot{ false, now };
+		}
+		slots[100].Empty = true;
+		Check(choose(256, true) == 100 && !grow, "an empty slot is taken before anything else");
+		slots[100] = Slot{ false, now - 10 };
+		slots[7] = Slot{ false, now - 50 };
+		Check(choose(256, true) == 256 && grow, "every slot in recent use: the table grows and gives the first new slot");
+		Check(choose(256, false) == 7 && !grow, "a table that cannot grow gives the slot unused the longest");
+		slots[7].Used = now - uint32_t(LUT_STALE_FRAMES) - 1;
+		Check(choose(256, true) == 7 && !grow, "a slot unused for long is taken before the table grows");
+		for (int i = 0; i < 256; ++i) {
+			slots[size_t(i)] = Slot{ false, now };
+		}
+		Check(choose(256, false) == -1 && !grow, "every slot used by this frame and no room to grow: none");
+
+		// Tables that come and go: the table grows only as far as the frames' own need.
+		std::vector<int> owner(size_t(LUT_SLOTS), -1);
+		for (int i = 0; i < LUT_SLOTS; ++i) {
+			slots[size_t(i)] = Slot{ true, 0 };
+		}
+		int held = Lut_Slots_Held(LUT_FIRST_SLOT_ROWS);
+		int rows = LUT_FIRST_SLOT_ROWS;
+		bool placed = true;
+		for (uint32_t frame = 1; frame <= 6000; ++frame) {
+			// 300 tables a frame; every 100 frames 20 of them are replaced by tables never seen before.
+			for (int k = 0; k < 300; ++k) {
+				int const id = k + ((k < 20) ? int(frame / 100) * 1000 : 0);
+				int at = -1;
+				for (int i = 0; i < held && at < 0; ++i) {
+					at = (!slots[size_t(i)].Empty && owner[size_t(i)] == id) ? i : -1;
+				}
+				if (at < 0) {
+					bool g = false;
+					at = Lut_Choose_Slot(held, frame, rows < LUT_SLOTS_PER_COLUMN, g, [&](int i) { return slots[size_t(i)].Empty; }, [&](int i) { return slots[size_t(i)].Used; });
+					if (g) {
+						rows = Lut_Grown_Slot_Rows(rows);
+						held = Lut_Slots_Held(rows);
+					}
+					placed = placed && at >= 0 && at < held;
+					if (at >= 0) {
+						owner[size_t(at)] = id;
+						slots[size_t(at)].Empty = false;
+					}
+				}
+				if (at >= 0) {
+					slots[size_t(at)].Used = frame;
+				}
+			}
+		}
+		std::printf("  300 tables a frame, 1500 different ones over 6000 frames: the table holds %d slots\n", held);
+		Check(placed, "every table of every frame got a slot of its own");
+		Check(held == 512, "it grew once, to 512 slots, and the tables no longer used made room for the new ones");
 	}
 
 	{
@@ -86,7 +167,7 @@ int main()
 	{
 		// A frame of 2000 distinct tables in 7 arts and 3 house remaps, each used by a sprite: the
 		// first ones take free slots, the rest borrow, none may come back without a table.
-		int const tables = 2000;
+		int const tables = LUT_SLOTS + 1000;
 		std::vector<Table> held(size_t(LUT_SLOTS), Table{ -1, -1, -1 });
 		int next_free = 0;
 		int own = 0;

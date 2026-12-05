@@ -12,9 +12,13 @@ while _sun_os.path.basename(_sun_d).lower() != "modernization" and _sun_os.path.
     _sun_d = _sun_os.path.dirname(_sun_d)
 _sun_sys.path.append(_sun_os.path.join(_sun_d, "tools"))
 try:
-    from sunpaths import MEDIA as _SUN_MEDIA
+    from sunpaths import MEDIA as _SUN_MEDIA, GAME as _SUN_GAME, DEV as _SUN_DEV, WORK as _SUN_WORK, DIST as _SUN_DIST
 except ImportError:
     _SUN_MEDIA = _sun_os.environ.get("SUN_MEDIA_DIR", "C:/Westwood/SUN-work")
+    _SUN_GAME = _sun_os.environ.get("SUN_GAME_DIR", "C:/Westwood/SUN")
+    _SUN_DEV = _sun_os.environ.get("SUN_DEV_DIR", "C:/Westwood/SUN-dev")
+    _SUN_WORK = _sun_os.environ.get("SUN_WORK_DIR", "C:/Westwood/SUN-work")
+    _SUN_DIST = _sun_os.environ.get("SUN_DIST_DIR", "C:/Westwood/SUN-dist")
 
 import array
 import io
@@ -28,11 +32,77 @@ import wave
 from collections import OrderedDict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SUN = os.path.normpath(os.path.join(HERE, '..', '..', '..', '..'))
+# The folders come from modernization/paths.json (tools/sunpaths.py): the game folder holds the archives and the loose
+# files, game-src holds the editable source of the packed data, the modernization folder and Reference are elsewhere.
+SUN = os.path.normpath(_SUN_GAME)
+MOD = os.path.normpath(_sun_d)
+DEV = os.path.normpath(_SUN_DEV)
+REFERENCE = os.path.normpath(os.path.join(_SUN_WORK, 'Reference'))
+DATA_SRC = os.path.normpath(os.path.join(_SUN_DEV, 'game-src'))
+DIST = os.path.normpath(_SUN_DIST)
+# game-src folder per archive, in the engine's mount order (SUNFIRST ahead of PATCH, then the EXPAND archives).
+DATA_ARCHIVES = ('SUNFIRST', 'EXPAND99', 'EXPAND98', 'EXPAND97', 'PCACHE')
 AUDIO_TOOLS = os.path.normpath(os.path.join(HERE, '..'))
-MIXREAD_DIR = os.path.join(SUN, 'modernization', 'snapshots', 'pre-buildanim2', 'tools')
-EXTRACTED_INI = os.path.join(SUN, 'modernization', 'tools', 'mix', 'ini')
-TRIMS = os.path.join(SUN, 'modernization', 'audio_library', 'renegade', 'trims.tsv')
+MIXREAD_DIR = os.path.join(MOD, 'snapshots', 'pre-buildanim2', 'tools')
+EXTRACTED_INI = os.path.join(MOD, 'tools', 'mix', 'ini')
+TRIMS = os.path.join(MOD, 'audio_library', 'renegade', 'trims.tsv')
+
+
+def set_data_src(path):
+	"""Reads (and writes) the packed data's source from another folder laid out like game-src; used for testing."""
+	global DATA_SRC
+	DATA_SRC = os.path.abspath(path)
+
+
+def packed_path(rel):
+	"""The game-src copy of a packed game file or folder (relative path as the engine names it), or None."""
+	for arch in DATA_ARCHIVES:
+		p = os.path.join(DATA_SRC, arch, rel)
+		if os.path.exists(p):
+			return p
+	return None
+
+
+def game_path(sun, rel):
+	"""A game file or folder the way the engine finds it: a loose copy in the game folder wins, else the editable
+	source of the archive member under game-src. A name found in neither place resolves to the game folder."""
+	loose = os.path.join(sun, rel)
+	if os.path.exists(loose):
+		return loose
+	found = packed_path(rel)
+	if found:
+		return found
+	# A new file goes beside its siblings: under the nearest folder that exists, loose or packed.
+	parts = re.split(r'[\\/]+', rel)
+	for cut in range(len(parts) - 1, 0, -1):
+		parent = os.path.join(*parts[:cut])
+		if os.path.isdir(os.path.join(sun, parent)):
+			return loose
+		packed = packed_path(parent)
+		if packed:
+			return os.path.join(packed, *parts[cut:])
+	return loose
+
+
+def is_packed(path):
+	"""True for a path under game-src (a file the game reads only from a rebuilt archive)."""
+	try:
+		return os.path.commonpath([os.path.abspath(path), DATA_SRC]) == DATA_SRC
+	except ValueError:
+		return False
+
+
+def data_rel(path, sun):
+	"""The path as the engine names it: relative to the archive folder under game-src, or to the game folder."""
+	if is_packed(path):
+		rel = os.path.relpath(os.path.abspath(path), DATA_SRC)
+		return rel.split(os.sep, 1)[1] if os.sep in rel else rel
+	return os.path.relpath(os.path.abspath(path), sun)
+
+
+def stale_loose(sun, names):
+	"""Names that are both loose in the game folder and in game-src: the loose copy hides the packed one."""
+	return [n for n in names if os.path.exists(os.path.join(sun, n)) and packed_path(n)]
 for _p in (AUDIO_TOOLS, MIXREAD_DIR):
 	if _p not in sys.path:
 		sys.path.insert(0, _p)
@@ -135,6 +205,7 @@ class Archives:
 		self.lock = threading.Lock()
 		self.loaded = False
 		self.auds = {}        # crc -> bytes
+		self.speech = {'EVA': {}, 'CABAL': {}}  # voice -> crc -> bytes, the announcer archives the engine mounts per side
 		self.inis = {}        # 'SOUND.INI' -> text
 		self.error = None
 
@@ -152,6 +223,13 @@ class Archives:
 				for container, name in ((top, 'SOUNDS.MIX'), (exp, 'SOUNDS01.MIX')):
 					if tsid(name) in container:
 						self.auds.update(X.read_mix(container[tsid(name)]))
+				# Prep_Speech_For_Side: EVA speaks from SPEECH01.MIX and E01VOX01.MIX, CABAL from SPEECH02.MIX and
+				# E01VOX02.MIX, the Firestorm archive first.
+				for voice, names in (('EVA', ((exp, 'E01VOX01.MIX'), (top, 'SPEECH01.MIX'))), ('CABAL', ((exp, 'E01VOX02.MIX'), (top, 'SPEECH02.MIX')))):
+					for container, name in names:
+						if tsid(name) in container:
+							for crc, data in X.read_mix(container[tsid(name)]).items():
+								self.speech[voice].setdefault(crc, data)
 				self.aud_decode = X.aud_decode
 				for container, sub, ini in ((top, 'LOCAL.MIX', 'SOUND.INI'), (exp, None, 'SOUND01.INI'), (exp, 'ELOCAL01.MIX', 'SOUND01.INI')):
 					if ini in self.inis:
@@ -196,8 +274,37 @@ class Archives:
 		bits = 16 if flags & 2 else 8
 		return {'rate': rate, 'seconds': round(outsize / float(max(1, rate * ch * bits // 8)), 3), 'type': typ}
 
+	def speech_aud(self, voice, table):
+		"""The original recording of an announcer line (table name such as 01-N192) in one voice, or None."""
+		self._load()
+		lines = self.speech.get(voice)
+		if not lines:
+			return None
+		return lines.get(self.tsid(table.upper() + '.AUD'))
+
+	def speech_voices(self, table):
+		"""The voices that have an original recording of the line, EVA first."""
+		return [v for v in ('EVA', 'CABAL') if self.speech_aud(v, table) is not None]
+
+	def speech_seconds(self, voice, table):
+		return self._seconds(self.speech_aud(voice, table))
+
+	def speech_wav(self, voice, table):
+		return self._wav(self.speech_aud(voice, table))
+
+	@staticmethod
+	def _seconds(d):
+		if d is None or len(d) < 12:
+			return None
+		rate, size, outsize, flags, typ = struct.unpack_from('<HIIBB', d, 0)
+		ch = 2 if flags & 1 else 1
+		bits = 16 if flags & 2 else 8
+		return round(outsize / float(max(1, rate * ch * bits // 8)), 3)
+
 	def aud_wav(self, name):
-		d = self.aud(name)
+		return self._wav(self.aud(name))
+
+	def _wav(self, d):
 		if d is None:
 			return None
 		rate, pcm = self.aud_decode(d)
@@ -338,23 +445,24 @@ def decode_ima_wav(path):
 
 def library_roots(sun=SUN):
 	"""Root id -> (label, folder, subfolders to skip). Folders the audio documents name."""
-	ref = os.path.join(sun, 'Reference', 'Voices')
-	lib = os.path.join(sun, 'modernization', 'audio_library', 'renegade')
-	speech = os.path.join(sun, 'Speech')
+	ref = os.path.join(REFERENCE, 'Voices')
+	lib = os.path.join(MOD, 'audio_library', 'renegade')
+	speech = game_path(sun, 'Speech')
 	return OrderedDict([
 		('stock', ('Stock (game archives)', None, ())),
-		('chatter', ('Chatter voice sets', os.path.join(sun, 'Chatter'), ())),
-		('ambient', ('Ambient (world samples)', os.path.join(sun, 'Ambient'), ())),
+		('chatter', ('Chatter voice sets', game_path(sun, 'Chatter'), ())),
+		('ambient', ('Ambient (world samples)', game_path(sun, 'Ambient'), ())),
 		('newsounds', ('New Sounds (Renegade)', os.path.join(_SUN_MEDIA, 'source', 'New Sounds (Renegade)'), ())),
-		('buildingsounds', ('BuildingSounds', os.path.join(sun, 'BuildingSounds'), ())),
+		('buildingsounds', ('BuildingSounds', game_path(sun, 'BuildingSounds'), ())),
 		('library', ('audio_library/renegade', lib, ('chatter', '_preview'))),
-		('staged1219', ('Renegade 1219 proposals (staged, tier B)', os.path.join(sun, 'modernization', 'audio', '_staged', 'renegade_1219'), ())),
+		('staged1219', ('Renegade 1219 proposals (staged, tier B)', os.path.join(MOD, 'audio', '_staged', 'renegade_1219'), ())),
 		('renegade_sfx', ('Reference Renegade sfx', os.path.join(ref, 'Renegade', 'sfx'), ())),
 		('renegade_voice', ('Reference Renegade voice', os.path.join(ref, 'Renegade', 'voice'), ())),
 		('cnc3', ('Reference Tiberium Wars voice', os.path.join(ref, 'CNC3', 'voice'), ())),
+		('cnc3_mech', ('Tiberium Wars mech sounds (footsteps, servos)', os.path.join(MOD, 'audio_library', 'cnc3_mech'), ())),
 		('speech', ('Speech (EVA and CABAL lines)', speech, tuple(d for d in (os.listdir(speech) if os.path.isdir(speech) else [])
 			if d not in ('EVA', 'CABAL')))),
-		('vox', ('Announcer line names (rules keys; most have no audio)', None, ())),
+		('vox', ('Announcer line names (EVA and CABAL, original and Definitive)', None, ())),
 	])
 
 
@@ -407,7 +515,7 @@ class Library:
 		"""Chatter/<set>/<file>.wav -> words, from the chatter mapping.csv."""
 		if getattr(self, '_chatter_words', None) is None:
 			words = {}
-			path = os.path.join(self.sun, 'modernization', 'audio_library', 'renegade', 'chatter', 'mapping.csv')
+			path = os.path.join(MOD, 'audio_library', 'renegade', 'chatter', 'mapping.csv')
 			try:
 				import csv
 				with open(path, encoding='utf-8', newline='') as f:
@@ -525,6 +633,9 @@ class Library:
 			return (wav, 'audio/wav') if wav else None
 		if root == 'vox':
 			sp = self.vox_audio.get(rel)
+			if isinstance(sp, tuple):
+				wav = self.archives.speech_wav(sp[0], sp[1])
+				return (wav, 'audio/wav') if wav else None
 			return self.audio('speech', sp) if sp else None
 		path = self.file_path(root, rel)
 		if not path:
@@ -573,7 +684,7 @@ class GameData:
 		self.vox_audio = {}
 
 	def path(self, name):
-		return os.path.join(self.sun, name)
+		return game_path(self.sun, name)
 
 	def load(self, library):
 		self.library = library

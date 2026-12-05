@@ -18,6 +18,7 @@
 #include "data.h"
 #include "dbgprint.h"
 #include "gamemode.h"
+#include "seatlimit.h"
 #include "globals.h"
 #include "goptions.h"
 #include "ipxmgr.h"
@@ -31,6 +32,7 @@
 #include "netdlg2.h"
 #include "newmenu.h"
 #include "ownrdraw.h"
+#include "playercolors.h"
 #include "rules.h"
 #include "scenario.h"
 #include "sendfile.h"
@@ -64,7 +66,7 @@ const COLORREF ColorNoJoin     = RGB(128, 128, 128);            /// 0x00808080
  */
 int IsColorChangePending;
 
-COLORREF PlayerColorTable[MAX_PLAYERS] = {
+COLORREF PlayerColorTable[PlayerColors::COUNT] = {
 	RGB(255, 223, 94),	/// 0x005EDFFF
 	RGB(255, 26, 20),	/// 0x00141AFF
 	RGB(39, 60, 179),	/// 0x00B33C27
@@ -72,8 +74,28 @@ COLORREF PlayerColorTable[MAX_PLAYERS] = {
 	RGB(218, 137, 26),	/// 0x001A89DA
 	RGB(20, 177, 255),	/// 0x00FFB114
 	RGB(185, 20, 255),	/// 0x00FF14B9
-	RGB(255, 70, 173)	/// 0x00AD46FF
+	RGB(255, 70, 173),	/// 0x00AD46FF
+	RGB(PlayerColors::Table[8].Red, PlayerColors::Table[8].Green, PlayerColors::Table[8].Blue),
+	RGB(PlayerColors::Table[9].Red, PlayerColors::Table[9].Green, PlayerColors::Table[9].Blue),
+	RGB(PlayerColors::Table[10].Red, PlayerColors::Table[10].Green, PlayerColors::Table[10].Blue),
+	RGB(PlayerColors::Table[11].Red, PlayerColors::Table[11].Green, PlayerColors::Table[11].Blue),
+	RGB(PlayerColors::Table[12].Red, PlayerColors::Table[12].Green, PlayerColors::Table[12].Blue),
+	RGB(PlayerColors::Table[13].Red, PlayerColors::Table[13].Green, PlayerColors::Table[13].Blue),
+	RGB(PlayerColors::Table[14].Red, PlayerColors::Table[14].Green, PlayerColors::Table[14].Blue),
+	RGB(PlayerColors::Table[15].Red, PlayerColors::Table[15].Green, PlayerColors::Table[15].Blue),
 };
+
+
+char const * Player_Color_Name(int color)
+{
+	static int const _text[PlayerColors::DRAWN] = {
+		TXT_GOLD, TXT_RED, TXT_BLUE, TXT_GREEN, TXT_ORANGE, TXT_SKY_BLUE, TXT_PURPLE, TXT_PINK
+	};
+	if (color >= 0 && color < PlayerColors::DRAWN) {
+		return(Fetch_String(_text[color]));
+	}
+	return(PlayerColors::Is_Valid(color) ? PlayerColors::Table[color].Name : "Random");
+}
 
 
 bool IsRandomMap = true;
@@ -531,7 +553,8 @@ void DisplayGameopts(HWND window, BOOL initialize)
 		for (int i = 0; i < Session.Players.Count(); i++) {
 			if (Session.Players[i]->Player.House != LOBBY_OBSERVER_HOUSE) playing++;
 		}
-		int const most = std::clamp(MAX_PLAYERS - std::max(playing, 1), 0, MAX_PLAYERS - 1);
+		int const seats = SeatLimit::Join_Limit(Session.MaxPlayers, GameModes::At(Session.Options.GameMode).MaxPlayers);
+		int const most = std::clamp(seats - std::max(playing, 1), 0, MAX_PLAYERS - 1);
 		if ((int)SendDlgItemMessage(window, IDC_AIPLAYERS, TBM_GETRANGEMAX, 0, 0) != most) {
 			SendDlgItemMessage(window, IDC_AIPLAYERS, TBM_SETRANGE, TRUE, MAKELONG(0, most));
 		}
@@ -722,12 +745,19 @@ void PumpGameopts(bool force, bool now)
 			_last_scenario_file_length = Session.ScenarioFileLength;
 			_last_scenario_is_official = Session.ScenarioIsOfficial;
 
-			char buffer[513];
+			// Large enough for any file name; what goes out must fit the packet whole.
+			static char buffer[4096];
 			memset(buffer, '\0', sizeof(buffer));
 
 			Net2EncodeGameopt(buffer);
 
-			SendPublicGameopts(buffer);
+			size_t const length = strlen(buffer);
+			if (length < GAMEOPT_BUF_LEN) {
+				SendPublicGameopts(buffer);
+			} else {
+				// A cut string would drop seats on the guests; the start is refused until it fits.
+				DebugString("Game options of %d bytes do not fit the %d of a packet; not sent\n", (int)length, GAMEOPT_BUF_LEN - 1);
+			}
 		}
 	}
 }
@@ -743,7 +773,7 @@ void SendPublicGameopts(char const * options)
 	memset(&packet, 0, sizeof(packet));
 	packet.Command = NET_PUB_GAMEOPT;
 	strcpy(packet.Name, Session.Handle);
-	strcpy(packet.Options.Buf, options);
+	strncpy(packet.Options.Buf, options, sizeof(packet.Options.Buf) - 1);
 	packet.Options.Color = Session.ColorIdx;
 	packet.Options.NameCRC = Compute_Name_CRC(Session.GameName);
 	for (int i = 1; i < Session.Players.Count(); i++) {
@@ -764,7 +794,7 @@ void SendPrivateGameopts(char const * player, char const * options)
 	memset(&Session.GPacket, 0, sizeof(Session.GPacket));
 	Session.GPacket.Command = NET_PRIV_GAMEOPT;
 	strcpy(Session.GPacket.Name, Session.Handle);
-	strcpy(Session.GPacket.Options.Buf, options);
+	strncpy(Session.GPacket.Options.Buf, options, sizeof(Session.GPacket.Options.Buf) - 1);
 	Session.GPacket.Options.Color = Session.ColorIdx;
 	Session.GPacket.Options.NameCRC = Compute_Name_CRC(Session.GameName);
 	for (int i = 1; i < Session.Players.Count(); i++) {
@@ -1270,7 +1300,7 @@ int RandomMapWaypointCount(int index)
 
 		int count = 0;
 
-		for (int i = 0; i < MAX_PLAYERS; i++) {
+		for (int i = 0; i < MAX_START_POSITIONS; i++) {
 			sprintf(wp, "%d", i);
 			if (ini.Get_Int("Waypoints", wp, -1) != -1) {
 				count++;

@@ -11,6 +11,7 @@
 // Render-only: nothing here reads or writes simulation state, and nothing is read back.
 
 #include "gpulight.h"
+#include "lightgrow.h"
 #include "frameprof.h"
 #include "transientbuf.h"
 #include "devoptions.h"
@@ -36,6 +37,22 @@
 #include "dxbc/fs_worldlight.sc.bin.h"
 #include "dxil/fs_worldlight.sc.bin.h"
 #include "spirv/fs_worldlight.sc.bin.h"
+#if __has_include(<dxbc/fs_worldlight_noface.sc.bin.h>)
+#include "dxbc/fs_worldlight_noface.sc.bin.h"
+#include "dxil/fs_worldlight_noface.sc.bin.h"
+#include "spirv/fs_worldlight_noface.sc.bin.h"
+#define OPENTS_GPU_WORLDLIGHT_NOFACE_SHADER 1
+#else
+#define OPENTS_GPU_WORLDLIGHT_NOFACE_SHADER 0
+#endif
+#if __has_include(<dxbc/fs_worldlight_soft.sc.bin.h>)
+#include "dxbc/fs_worldlight_soft.sc.bin.h"
+#include "dxil/fs_worldlight_soft.sc.bin.h"
+#include "spirv/fs_worldlight_soft.sc.bin.h"
+#define OPENTS_GPU_WORLDLIGHT_SOFT_SHADER 1
+#else
+#define OPENTS_GPU_WORLDLIGHT_SOFT_SHADER 0
+#endif
 #include "dxbc/fs_hdrbloom.sc.bin.h"
 #include "dxil/fs_hdrbloom.sc.bin.h"
 #include "spirv/fs_hdrbloom.sc.bin.h"
@@ -60,10 +77,15 @@ struct TileRun {
 	int TY;
 	int First;		// First index entry of this tile (entries, not texels).
 	int Count;
+	uint8_t Tier = 2;	// 0: soft-only no bld, 1: noface, 2: full.
 };
 
 int const DATA_W = 1024;					// RGBA32F texels per row.
-int const DATA_H = 256;
+int const DATA_ROWS_FIRST = 256;			// The data texture's first height; it doubles when a frame stages more rows.
+// ... up to this or the device's largest texture. Only the rows a frame uses are staged and uploaded. The shader
+// finds a texel from its index plus a half in a float, which is exact below 2^23 texels: 8192 rows.
+int const DATA_ROWS_LIMIT = 8192;
+int const DATA_ENTRIES_LIMIT = 1 << 23;		// Tile entries are found the same way.
 int const TEXELS_PER_LIGHT = 4;
 float const ISO_X = 24.0f / 256.0f;			// Screen x per lepton of (X - Y).
 float const ISO_Y = 12.0f / 256.0f;			// Ground row per lepton of (X + Y).
@@ -71,6 +93,8 @@ float const RX_PER_LEPTON = 33.94f / 256.0f;	// A ground circle's horizontal hal
 
 bgfx::VertexLayout _Layout;
 bgfx::ProgramHandle _Program = BGFX_INVALID_HANDLE;
+bgfx::ProgramHandle _NoFaceProgram = BGFX_INVALID_HANDLE;
+bgfx::ProgramHandle _SoftProgram = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _DataSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _DepthSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _ColorSampler = BGFX_INVALID_HANDLE;
@@ -79,6 +103,8 @@ bgfx::UniformHandle _ProjParams = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _DataParams = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _ModeParams = BGFX_INVALID_HANDLE;
 bgfx::TextureHandle _DataTex = BGFX_INVALID_HANDLE;
+int _DataRows = 0;							// Rows _DataTex holds.
+int _DataRowsMax = DATA_ROWS_FIRST;			// Rows it may grow to (set from the device at init).
 bool _Ready = false;
 
 GpuLightView _View;
@@ -109,6 +135,8 @@ bgfx::TextureHandle _OccTex = BGFX_INVALID_HANDLE;
 std::vector<uint16_t> _OccCpu;
 std::vector<uint16_t> _OccTowerCpu;			// The tower beams' copy (G channel of the texture).
 std::vector<uint16_t> _OccGroundCpu;		// Ground only, shroud-aware (B channel; the sun shadows of the terrain).
+std::vector<uint16_t> _OccLowCpu;			// Low walls (A channel; the tower beams place their pixels by it).
+int _DebugMode = 0;							// GpuLight_Set_Debug.
 std::vector<uint16_t> _OccUpload;			// Both channels of the changed rectangle, interleaved for the upload.
 int _OccDirty[4] = { 0, 0, 0, 0 };			// Cells x0, y0, x1, y1 (exclusive); empty when x0 >= x1.
 bool _OccReady = false;
@@ -150,7 +178,6 @@ int _CastBase = 0;							// First texel of the caster records.
 int _CastIndexBase = 0;						// First texel of their tile entries.
 bool _CastOn = false;
 int const CAST_TEXELS = 4;
-int const CAST_ENTRY_SPLIT = 1024;			// Tile entry = light x this + caster (exact in float).
 float const PX_PER_LEPTON_X = 24.0f / 256.0f * 1.41421356f;	// Screen x per lepton along the screen's x axis on the ground.
 
 // Side and height on buildings (gpulight.h GpuLight_Add_Building): records after the light index
@@ -186,6 +213,7 @@ bool _BldOn = false;
 bgfx::UniformHandle _ZShapeSampler = BGFX_INVALID_HANDLE;	// s_wlZShape
 bgfx::UniformHandle _ZShapeParams = BGFX_INVALID_HANDLE;	// u_wlZShape: width, height, on, unused.
 bgfx::UniformHandle _Tower2Params = BGFX_INVALID_HANDLE;	// u_wlTower2: bounce share, its share at the top, its distance, tower map on.
+bgfx::UniformHandle _LowParams = BGFX_INVALID_HANDLE;		// u_wlLow: low walls known, their tallest, the key's reach behind and in front of the cell.
 bgfx::TextureHandle _ZShapeTex = BGFX_INVALID_HANDLE;
 unsigned char const * _ZShapeData = nullptr;
 int _ZShapeW = 0;
@@ -201,8 +229,9 @@ struct PendingBody {
 	int ZShapeW, ZShapeH;
 };
 std::vector<PendingBody> _PendingBodies;
-int const PENDING_BODIES_MAX = 4096;
+int const PENDING_BODIES_MAX = GpuLightLook::BLD_MAX * 2;
 GpuLightRoofStats _RoofStats;
+GpuLightLossStats _Loss;
 
 
 #if defined(OPENTS_GPU_SHADERS_AVAILABLE) && OPENTS_GPU_SHADERS_AVAILABLE
@@ -383,6 +412,9 @@ bool Ensure_Occluders(void)
 		if (_OccGroundCpu.size() != _OccCpu.size()) {
 			_OccGroundCpu.assign(_OccCpu.size(), 0);
 		}
+		if (_OccLowCpu.size() != _OccCpu.size()) {
+			_OccLowCpu.assign(_OccCpu.size(), 0);
+		}
 		_OccUpload.resize(size_t(w) * size_t(h) * 4u);
 		for (int y = 0; y < h; ++y) {
 			size_t const src = size_t(y0 + y) * size_t(GPU_LIGHT_OCC_W) + size_t(x0);
@@ -391,7 +423,7 @@ bool Ensure_Occluders(void)
 				dst[x * 4 + 0] = _OccCpu[src + size_t(x)];
 				dst[x * 4 + 1] = _OccTowerCpu[src + size_t(x)];
 				dst[x * 4 + 2] = _OccGroundCpu[src + size_t(x)];
-				dst[x * 4 + 3] = 0;
+				dst[x * 4 + 3] = _OccLowCpu[src + size_t(x)];
 			}
 		}
 		bgfx::updateTexture2D(_OccTex, 0, 0, uint16_t(x0), uint16_t(y0), uint16_t(w), uint16_t(h),
@@ -538,6 +570,7 @@ bool GpuLight_Init(void)
 	if (caps == nullptr || (caps->formats[bgfx::TextureFormat::RGBA32F] & BGFX_CAPS_FORMAT_TEXTURE_2D) == 0) {
 		return false;
 	}
+	_DataRowsMax = std::clamp(int(caps->limits.maxTextureSize), DATA_ROWS_FIRST, DATA_ROWS_LIMIT);
 
 	bgfx::ShaderHandle vs = Load_Embedded_Shader(
 		vs_glow_dxbc, sizeof(vs_glow_dxbc),
@@ -556,6 +589,42 @@ bool GpuLight_Init(void)
 	if (!bgfx::isValid(_Program)) {
 		return false;
 	}
+#if OPENTS_GPU_WORLDLIGHT_NOFACE_SHADER
+	{
+		bgfx::ShaderHandle nvs = Load_Embedded_Shader(
+			vs_glow_dxbc, sizeof(vs_glow_dxbc),
+			vs_glow_dxil, sizeof(vs_glow_dxil),
+			vs_glow_spv, sizeof(vs_glow_spv));
+		bgfx::ShaderHandle nfs = Load_Embedded_Shader(
+			fs_worldlight_noface_dxbc, sizeof(fs_worldlight_noface_dxbc),
+			fs_worldlight_noface_dxil, sizeof(fs_worldlight_noface_dxil),
+			fs_worldlight_noface_spv, sizeof(fs_worldlight_noface_spv));
+		if (bgfx::isValid(nvs) && bgfx::isValid(nfs)) {
+			_NoFaceProgram = bgfx::createProgram(nvs, nfs, true);
+		} else {
+			if (bgfx::isValid(nvs)) bgfx::destroy(nvs);
+			if (bgfx::isValid(nfs)) bgfx::destroy(nfs);
+		}
+	}
+#endif
+#if OPENTS_GPU_WORLDLIGHT_SOFT_SHADER
+	{
+		bgfx::ShaderHandle svs = Load_Embedded_Shader(
+			vs_glow_dxbc, sizeof(vs_glow_dxbc),
+			vs_glow_dxil, sizeof(vs_glow_dxil),
+			vs_glow_spv, sizeof(vs_glow_spv));
+		bgfx::ShaderHandle sfs = Load_Embedded_Shader(
+			fs_worldlight_soft_dxbc, sizeof(fs_worldlight_soft_dxbc),
+			fs_worldlight_soft_dxil, sizeof(fs_worldlight_soft_dxil),
+			fs_worldlight_soft_spv, sizeof(fs_worldlight_soft_spv));
+		if (bgfx::isValid(svs) && bgfx::isValid(sfs)) {
+			_SoftProgram = bgfx::createProgram(svs, sfs, true);
+		} else {
+			if (bgfx::isValid(svs)) bgfx::destroy(svs);
+			if (bgfx::isValid(sfs)) bgfx::destroy(sfs);
+		}
+	}
+#endif
 	_DataSampler = bgfx::createUniform("s_wlData", bgfx::UniformType::Sampler);
 	_DepthSampler = bgfx::createUniform("s_wlDepth", bgfx::UniformType::Sampler);
 	_ColorSampler = bgfx::createUniform("s_wlColor", bgfx::UniformType::Sampler);
@@ -589,6 +658,7 @@ bool GpuLight_Init(void)
 	_ZShapeSampler = bgfx::createUniform("s_wlZShape", bgfx::UniformType::Sampler);
 	_ZShapeParams = bgfx::createUniform("u_wlZShape", bgfx::UniformType::Vec4);
 	_Tower2Params = bgfx::createUniform("u_wlTower2", bgfx::UniformType::Vec4);
+	_LowParams = bgfx::createUniform("u_wlLow", bgfx::UniformType::Vec4);
 
 	// Simulated HDR and bloom: optional; without them the FLASH list blends as before.
 	{
@@ -630,8 +700,9 @@ bool GpuLight_Init(void)
 		_ResolveTone = bgfx::createUniform("u_hrTone", bgfx::UniformType::Vec4);
 		_ResolveMode = bgfx::createUniform("u_hrMode", bgfx::UniformType::Vec4);
 	}
-	// The data texture (4 MB of GPU memory) is made at the first submit with lights in view, the
-	// occluder map (512 KB) with it, the HDR targets at the first present with a flash in view.
+	// The data texture (4 MB of GPU memory at first, doubled when a frame needs more rows) is made at the
+	// first submit with lights in view, the occluder map with it, the HDR targets at the first present
+	// with a flash in view.
 	_Ready = true;
 	return true;
 #else
@@ -643,6 +714,8 @@ bool GpuLight_Init(void)
 void GpuLight_Shutdown(void)
 {
 	if (bgfx::isValid(_Program)) { bgfx::destroy(_Program); _Program = BGFX_INVALID_HANDLE; }
+	if (bgfx::isValid(_NoFaceProgram)) { bgfx::destroy(_NoFaceProgram); _NoFaceProgram = BGFX_INVALID_HANDLE; }
+	if (bgfx::isValid(_SoftProgram)) { bgfx::destroy(_SoftProgram); _SoftProgram = BGFX_INVALID_HANDLE; }
 	if (bgfx::isValid(_DataSampler)) { bgfx::destroy(_DataSampler); _DataSampler = BGFX_INVALID_HANDLE; }
 	if (bgfx::isValid(_DepthSampler)) { bgfx::destroy(_DepthSampler); _DepthSampler = BGFX_INVALID_HANDLE; }
 	if (bgfx::isValid(_ColorSampler)) { bgfx::destroy(_ColorSampler); _ColorSampler = BGFX_INVALID_HANDLE; }
@@ -651,11 +724,12 @@ void GpuLight_Shutdown(void)
 	if (bgfx::isValid(_DataParams)) { bgfx::destroy(_DataParams); _DataParams = BGFX_INVALID_HANDLE; }
 	if (bgfx::isValid(_ModeParams)) { bgfx::destroy(_ModeParams); _ModeParams = BGFX_INVALID_HANDLE; }
 	if (bgfx::isValid(_DataTex)) { bgfx::destroy(_DataTex); _DataTex = BGFX_INVALID_HANDLE; }
+	_DataRows = 0;
 	bgfx::UniformHandle * uniforms[] = { &_OccSampler, &_OccParams, &_ShadParams, &_Shad2Params, &_BloomSampler, &_BloomMode, &_BloomSize,
 		&_BaseSampler, &_EnergySampler, &_BloomTexSampler, &_ResolveView, &_ResolveTone, &_ResolveMode, &_WaterParams, &_PaveParams,
 		&_WaveParams, &_SeaParams, &_BodySampler, &_PuddleParams, &_FieldSampler, &_CastParams, &_Cast2Params, &_AtlasSampler, &_BldParams, &_Bld2Params,
 		&_GeomSampler, &_MatParams, &_VoxParams, &_PoolParams, &_TowerParams, &_LampParams, &_LookParams,
-		&_ZShapeSampler, &_ZShapeParams, &_Tower2Params };
+		&_ZShapeSampler, &_ZShapeParams, &_Tower2Params, &_LowParams };
 	for (bgfx::UniformHandle * u : uniforms) {
 		if (bgfx::isValid(*u)) { bgfx::destroy(*u); *u = BGFX_INVALID_HANDLE; }
 	}
@@ -698,6 +772,21 @@ uint16_t * GpuLight_Ground_Occluders(void)
 		_OccGroundCpu.assign(size_t(GPU_LIGHT_OCC_W) * size_t(GPU_LIGHT_OCC_H), 0);
 	}
 	return _OccGroundCpu.data();
+}
+
+
+uint16_t * GpuLight_Low_Occluders(void)
+{
+	if (_OccLowCpu.empty()) {
+		_OccLowCpu.assign(size_t(GPU_LIGHT_OCC_W) * size_t(GPU_LIGHT_OCC_H), 0);
+	}
+	return _OccLowCpu.data();
+}
+
+
+void GpuLight_Set_Debug(int mode)
+{
+	_DebugMode = mode;
 }
 
 
@@ -768,6 +857,9 @@ void GpuLight_Begin_Frame(GpuLightView const & view)
 void GpuLight_Add_Building(float corner_x, float corner_y, int cells_w, int cells_h, float base_z, float art_h,
 	void const * owner, float const body_box[4], float body_h, float const * roof, int roof_n, float roof_b0)
 {
+	if (_Ready && int(_Buildings.size()) >= GpuLightLook::BLD_MAX) {
+		_Loss.BuildingsRefused++;
+	}
 	if (!_Ready || int(_Buildings.size()) >= GpuLightLook::BLD_MAX || cells_w <= 0 || cells_h <= 0 || _View.ZPixPerLepton <= 0.0f) {
 		return;
 	}
@@ -841,22 +933,37 @@ void GpuLight_Get_Roof_Stats(GpuLightRoofStats & out)
 }
 
 
+void GpuLight_Take_Loss_Stats(GpuLightLossStats & out)
+{
+	out = _Loss;
+	out.DataRowsHeld = _DataRows;
+	out.DataRowsMax = _DataRowsMax;
+	_Loss = GpuLightLossStats();
+}
+
+
 int GpuLight_Add(int list, GpuWorldLight const & light)
 {
 	if (list < 0 || list >= GPU_LIGHT_LISTS) {
 		return -1;
 	}
-	if (int(_Lights[0].size() + _Lights[1].size()) >= GPU_LIGHT_MAX) {
-		return -1;
-	}
-	// The WORLD list is gathered first; the last 256 places are kept for the FLASH list.
-	if (list == GPU_LIGHT_WORLD && int(_Lights[GPU_LIGHT_WORLD].size()) >= GPU_LIGHT_MAX - 256) {
-		return -1;
-	}
 	if (light.R <= 0.0f && light.G <= 0.0f && light.B <= 0.0f) {
 		return -1;
 	}
+	if (int(_Lights[0].size() + _Lights[1].size()) >= GPU_LIGHT_MAX) {
+		_Loss.Refused[list]++;
+		return -1;
+	}
+	// The WORLD list is gathered first; the last places are kept for the FLASH list.
+	if (list == GPU_LIGHT_WORLD && int(_Lights[GPU_LIGHT_WORLD].size()) >= GPU_LIGHT_MAX - GPU_LIGHT_FLASH_RESERVE) {
+		_Loss.Refused[list]++;
+		return -1;
+	}
 	_Lights[list].push_back(light);
+	// A flash lights what stands round it up its height (a cliff face beside a blast), not a ball's worth of it.
+	if (list == GPU_LIGHT_FLASH && light.Kind == GPU_LIGHT_POINT) {
+		_Lights[list].back().KZ = std::min(light.KZ, GpuLightLook::FLASH_VERTICAL);
+	}
 	// Muzzle flashes, explosions and the other transient glows follow the Developer page's combat scale.
 	float const combat = list == GPU_LIGHT_FLASH ? Dev_Look(DEVLOOK_COMBAT) : 1.0f;
 	if (combat != 1.0f) {
@@ -871,6 +978,9 @@ int GpuLight_Add(int list, GpuWorldLight const & light)
 
 void GpuLight_Add_Caster(GpuLightCaster const & caster)
 {
+	if (_Ready && caster.Light >= 0 && int(_Casters.size()) >= GpuLightLook::CAST_MAX) {
+		_Loss.CastersDropped++;
+	}
 	if (!_Ready || caster.Light < 0 || caster.Strength <= 0.0f || caster.MaxLen <= 0.0f
 		|| int(_Casters.size()) >= GpuLightLook::CAST_MAX) {
 		return;
@@ -977,12 +1087,24 @@ void GpuLight_Finish_Casters(void)
 		_Casters.clear();
 		return;
 	}
+	bool bumped_caster_tier = false;
+	for (TileRun & r : _Tiles[GPU_LIGHT_WORLD]) {
+		if (r.Tier == 0 && _CastCount[size_t(r.TY * tw + r.TX)] > 0) {
+			r.Tier = 1;
+			bumped_caster_tier = true;
+		}
+	}
+	if (bumped_caster_tier) {
+		std::stable_sort(_Tiles[GPU_LIGHT_WORLD].begin(), _Tiles[GPU_LIGHT_WORLD].end(),
+			[](TileRun const & a, TileRun const & b) { return a.Tier < b.Tier; });
+	}
 	int const ncast = int(_Casters.size());
 	int const cast_base = _StagedRows * DATA_W;
 	int const index_base = ((cast_base + ncast * CAST_TEXELS + DATA_W - 1) / DATA_W) * DATA_W;
-	int const rows = (index_base + (total + 3) / 4 + DATA_W - 1) / DATA_W;
-	if (rows > DATA_H) {
-		_Casters.clear();		// No room this frame (only with a light list near its limit).
+	int const rows = (index_base + (total + 1) / 2 + DATA_W - 1) / DATA_W;
+	if (rows > _DataRowsMax) {
+		_Loss.CastersDropped += ncast;
+		_Casters.clear();		// No room this frame (only with the data texture at the device's largest size).
 		return;
 	}
 	_Staging.resize(size_t(rows) * size_t(DATA_W) * 4u, 0.0f);
@@ -1005,7 +1127,9 @@ void GpuLight_Finish_Casters(void)
 			for (int tx = b.X0; tx < b.X1; ++tx) {
 				size_t const t = size_t(ty * tw + tx);
 				if (lit[t] && fill[t] < _CastCount[t]) {
-					idx[_CastFirst[t] + fill[t]] = float(_Casters[size_t(i)].Light * CAST_ENTRY_SPLIT + i);
+					size_t const slot = size_t(_CastFirst[t] + fill[t]);
+					idx[slot * 2u + 0u] = float(_Casters[size_t(i)].Light);
+					idx[slot * 2u + 1u] = float(i);
 					fill[t]++;
 				}
 			}
@@ -1108,7 +1232,8 @@ static void Match_Pending_Bodies(void)
 /// <summary>
 /// Bins both lists into 64 x 64 pixel tiles (counting sort, insertion order kept, at most
 /// GPU_LIGHT_MAX_PER_TILE a tile) and lays out the data texture: the lights (four texels each),
-/// then the index entries, four to a texel. Only the rows used are uploaded, at the next submit.
+/// then the index entries, four to a texel. Only the rows used are staged and uploaded, at the next
+/// submit, which grows the texture to hold them.
 /// </summary>
 void GpuLight_End_Frame(void)
 {
@@ -1129,11 +1254,13 @@ void GpuLight_End_Frame(void)
 	int const tiles = tw * th;
 	int const light_texels = total * TEXELS_PER_LIGHT;
 	_IndexBase = ((light_texels + DATA_W - 1) / DATA_W) * DATA_W;
-	int const max_entries = (DATA_H * DATA_W - _IndexBase) * 4;
+	int const max_entries = std::min(std::max(_DataRowsMax * DATA_W - _IndexBase, 0), DATA_ENTRIES_LIMIT / 4) * 4;
 
 	struct Bounds { int X0, Y0, X1, Y1; };
 	static std::vector<Bounds> bounds;
 	static std::vector<int> entries;
+	static std::vector<uint8_t> tile_face;
+	static std::vector<uint8_t> tile_nonsoft;
 	entries.clear();
 
 	int global = 0;
@@ -1141,6 +1268,8 @@ void GpuLight_End_Frame(void)
 		std::vector<GpuWorldLight> const & lights = _Lights[li];
 		bounds.resize(lights.size());
 		_TileCounts.assign(size_t(tiles), 0);
+		tile_face.assign(size_t(tiles), 0);
+		tile_nonsoft.assign(size_t(tiles), 0);
 		for (size_t i = 0; i < lights.size(); ++i) {
 			int x0, y0, x1, y1;
 			Light_Rect(lights[i], x0, y0, x1, y1);
@@ -1151,8 +1280,7 @@ void GpuLight_End_Frame(void)
 			b.Y1 = (std::clamp(y1, 0, _View.Height) + GPU_LIGHT_TILE - 1) / GPU_LIGHT_TILE;
 			for (int ty = b.Y0; ty < b.Y1; ++ty) {
 				for (int tx = b.X0; tx < b.X1; ++tx) {
-					int & c = _TileCounts[size_t(ty * tw + tx)];
-					c = std::min(c + 1, GPU_LIGHT_MAX_PER_TILE);
+					_TileCounts[size_t(ty * tw + tx)]++;
 				}
 			}
 		}
@@ -1161,36 +1289,68 @@ void GpuLight_End_Frame(void)
 		_TileFill.assign(size_t(tiles), 0);
 		int const list_start = int(entries.size());
 		int running = list_start;
+		int tiles_over = 0;
+		int entries_lost = 0;
 		for (int t = 0; t < tiles; ++t) {
+			int & c = _TileCounts[size_t(t)];
+			_Loss.TileDemand[li] = std::max(_Loss.TileDemand[li], c);
+			if (c > GPU_LIGHT_MAX_PER_TILE) {
+				tiles_over++;
+				entries_lost += c - GPU_LIGHT_MAX_PER_TILE;
+				c = GPU_LIGHT_MAX_PER_TILE;
+			}
 			_TileFirst[size_t(t)] = running;
-			running += _TileCounts[size_t(t)];
+			running += c;
 		}
+		_Loss.TilesOver[li] = std::max(_Loss.TilesOver[li], tiles_over);
+		_Loss.EntriesLost[li] = std::max(_Loss.EntriesLost[li], entries_lost);
+		_Loss.Lights[li] = std::max(_Loss.Lights[li], int(lights.size()));
 		if (running > max_entries) {
 			// Over the texture: the tiles that do not fit are left unlit this frame.
+			int unlit = 0;
 			for (int t = 0; t < tiles; ++t) {
 				if (_TileFirst[size_t(t)] + _TileCounts[size_t(t)] > max_entries) {
+					unlit += _TileCounts[size_t(t)] > 0 ? 1 : 0;
 					_TileCounts[size_t(t)] = 0;
 				}
 			}
+			_Loss.TilesUnlit = std::max(_Loss.TilesUnlit, unlit);
 			running = std::min(running, max_entries);
 		}
 		entries.resize(size_t(running), 0);
 		for (size_t i = 0; i < lights.size(); ++i) {
 			Bounds const & b = bounds[i];
+			bool const need_face = (li == GPU_LIGHT_FLASH) || ((lights[i].Flags & (GPU_LIGHT_SOFT | GPU_LIGHT_SHADOW)) != GPU_LIGHT_SOFT);
+			bool const soft_only = (li == GPU_LIGHT_WORLD)
+				&& (lights[i].Kind == GPU_LIGHT_POINT)
+				&& ((lights[i].Flags & GPU_LIGHT_SOFT) != 0)
+				&& ((lights[i].Flags & (GPU_LIGHT_SHADOW | GPU_LIGHT_LAMP | GPU_LIGHT_LAMP_KEY | GPU_LIGHT_PANEL | GPU_LIGHT_OWN_FALLOFF)) == 0)
+				&& (lights[i].OwnRadius <= 0.5f);
 			for (int ty = b.Y0; ty < b.Y1; ++ty) {
 				for (int tx = b.X0; tx < b.X1; ++tx) {
 					size_t const t = size_t(ty * tw + tx);
 					if (_TileFill[t] < _TileCounts[t]) {
 						entries[size_t(_TileFirst[t] + _TileFill[t])] = global + int(i);
 						_TileFill[t]++;
+						if (need_face) {
+							tile_face[t] = 1;
+						}
+						if (!soft_only) {
+							tile_nonsoft[t] = 1;
+						}
 					}
 				}
 			}
 		}
 		for (int t = 0; t < tiles; ++t) {
 			if (_TileFill[size_t(t)] > 0) {
-				_Tiles[li].push_back(TileRun{ t % tw, t / tw, _TileFirst[size_t(t)], _TileFill[size_t(t)] });
+				uint8_t const tier = (tile_face[size_t(t)] != 0) ? 2u : (tile_nonsoft[size_t(t)] != 0 ? 1u : 0u);
+				_Tiles[li].push_back(TileRun{ t % tw, t / tw, _TileFirst[size_t(t)], _TileFill[size_t(t)], tier });
 			}
+		}
+		if (li != GPU_LIGHT_WORLD) {
+			std::stable_sort(_Tiles[li].begin(), _Tiles[li].end(),
+				[](TileRun const & a, TileRun const & b) { return a.Tier < b.Tier; });
 		}
 		global += int(lights.size());
 	}
@@ -1200,7 +1360,7 @@ void GpuLight_End_Frame(void)
 	}
 
 	int const index_texels = (int(entries.size()) + 3) / 4;
-	_StagedRows = std::min(DATA_H, (_IndexBase + index_texels + DATA_W - 1) / DATA_W);
+	_StagedRows = std::min(_DataRowsMax, (_IndexBase + index_texels + DATA_W - 1) / DATA_W);
 	_Staging.assign(size_t(_StagedRows) * size_t(DATA_W) * 4u, 0.0f);
 	int g = 0;
 	for (int li = 0; li < GPU_LIGHT_LISTS; ++li) {
@@ -1215,6 +1375,8 @@ void GpuLight_End_Frame(void)
 	}
 	_Staged = true;
 	_DataDirty = true;
+	_Loss.Frames++;
+	_Loss.DataRows = std::max(_Loss.DataRows, _StagedRows);
 
 	/*
 	 * Side and height on buildings: each building's record, and per lit tile (either list) the
@@ -1243,17 +1405,26 @@ void GpuLight_End_Frame(void)
 				for (int tx = tx0; tx < tx1; ++tx) {
 					size_t const t = size_t(ty * tw + tx);
 					if (lit[t]) {
-						_BldCount[t] = std::min(_BldCount[t] + 1, GpuLightLook::BLD_MAX_PER_TILE);
+						_BldCount[t]++;
 					}
 				}
 			}
 		}
 		_BldFirst.assign(size_t(tiles), 0);
 		int btotal = 0;
+		int bld_lost = 0;
 		for (int t = 0; t < tiles; ++t) {
+			int & c = _BldCount[size_t(t)];
+			_Loss.BuildingTileDemand = std::max(_Loss.BuildingTileDemand, c);
+			if (c > GpuLightLook::BLD_MAX_PER_TILE) {
+				bld_lost += c - GpuLightLook::BLD_MAX_PER_TILE;
+				c = GpuLightLook::BLD_MAX_PER_TILE;
+			}
 			_BldFirst[size_t(t)] = btotal;
-			btotal += _BldCount[size_t(t)];
+			btotal += c;
 		}
+		_Loss.BuildingEntriesLost = std::max(_Loss.BuildingEntriesLost, bld_lost);
+		_Loss.Buildings = std::max(_Loss.Buildings, int(_Buildings.size()));
 		int const nb = int(_Buildings.size());
 		int const bld_base = _StagedRows * DATA_W;
 		// Roof profiles after the records, four heights a texel, each array once (buildings of one type share it).
@@ -1280,7 +1451,7 @@ void GpuLight_End_Frame(void)
 		}
 		int const bld_index = ((bld_base + nb * BLD_TEXELS + roof_texels + DATA_W - 1) / DATA_W) * DATA_W;
 		int const rows = (bld_index + (btotal + 3) / 4 + DATA_W - 1) / DATA_W;
-		if (btotal > 0 && rows <= DATA_H) {
+		if (btotal > 0 && rows <= _DataRowsMax) {
 			_Staging.resize(size_t(rows) * size_t(DATA_W) * 4u, 0.0f);
 			for (int i = 0; i < nb; ++i) {
 				std::memcpy(_Staging.data() + size_t(bld_base + i * BLD_TEXELS) * 4u, _Buildings[size_t(i)].T, sizeof(_Buildings[size_t(i)].T));
@@ -1306,6 +1477,7 @@ void GpuLight_End_Frame(void)
 				}
 			}
 			_StagedRows = rows;
+			_Loss.DataRows = std::max(_Loss.DataRows, _StagedRows);
 			_BldBase = bld_base;
 			_BldIndexBase = bld_index;
 			_BldOn = true;
@@ -1314,6 +1486,20 @@ void GpuLight_End_Frame(void)
 		}
 	}
 	_Buildings.clear();
+	static std::vector<TileRun> tier_buf[3];
+	for (int k = 0; k < 3; ++k) {
+		tier_buf[k].clear();
+	}
+	for (TileRun r : _Tiles[GPU_LIGHT_WORLD]) {
+		if (r.Tier == 0 && _BldOn && _BldCount[size_t(r.TY * tw + r.TX)] > 0) {
+			r.Tier = 1;
+		}
+		tier_buf[r.Tier < 3u ? r.Tier : 2u].push_back(r);
+	}
+	_Tiles[GPU_LIGHT_WORLD].clear();
+	for (int k = 0; k < 3; ++k) {
+		_Tiles[GPU_LIGHT_WORLD].insert(_Tiles[GPU_LIGHT_WORLD].end(), tier_buf[k].begin(), tier_buf[k].end());
+	}
 }
 
 
@@ -1343,12 +1529,19 @@ void Submit_Tiles(int list, uint16_t view_id, int origin_x, int origin_y, uint16
 	if (TransientBuf::Avail_Vertices(uint32_t(n) * 4u, _Layout) < uint32_t(n) * 4u || TransientBuf::Avail_Indices(uint32_t(n) * 6u) < uint32_t(n) * 6u) {
 		return;
 	}
-	if (!bgfx::isValid(_DataTex)) {
-		_DataTex = bgfx::createTexture2D(uint16_t(DATA_W), uint16_t(DATA_H), false, 1, bgfx::TextureFormat::RGBA32F,
+	if (!bgfx::isValid(_DataTex) || _DataRows < _StagedRows) {
+		// Grown to what the frame staged, by doubling; never to more than the device allows (End_Frame stages no more).
+		int const rows = LightGrow::Data_Rows(_DataRows, _StagedRows, DATA_ROWS_FIRST, _DataRowsMax);
+		if (bgfx::isValid(_DataTex)) {
+			bgfx::destroy(_DataTex);
+		}
+		_DataRows = 0;
+		_DataTex = bgfx::createTexture2D(uint16_t(DATA_W), uint16_t(rows), false, 1, bgfx::TextureFormat::RGBA32F,
 			BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 		if (!bgfx::isValid(_DataTex)) {
 			return;
 		}
+		_DataRows = rows;
 		_DataDirty = true;
 	}
 	if (_DataDirty && _StagedRows > 0) {
@@ -1399,10 +1592,11 @@ void Submit_Tiles(int list, uint16_t view_id, int origin_x, int origin_y, uint16
 				bcount = float(_BldCount[ti]);
 			}
 		}
-		v[i * 4 + 0] = { x0, y0, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, 0.0f, 0.0f };
-		v[i * 4 + 1] = { x1, y0, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, 0.0f, 0.0f };
-		v[i * 4 + 2] = { x1, y1, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, 0.0f, 0.0f };
-		v[i * 4 + 3] = { x0, y1, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, 0.0f, 0.0f };
+		float const face = (t.Tier >= 2) ? 1.0f : 0.0f;
+		v[i * 4 + 0] = { x0, y0, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, face, 0.0f };
+		v[i * 4 + 1] = { x1, y0, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, face, 0.0f };
+		v[i * 4 + 2] = { x1, y1, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, face, 0.0f };
+		v[i * 4 + 3] = { x0, y1, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, face, 0.0f };
 		uint16_t const base = uint16_t(i * 4);
 		idx[i * 6 + 0] = uint16_t(base + 0);
 		idx[i * 6 + 1] = uint16_t(base + 1);
@@ -1414,8 +1608,8 @@ void Submit_Tiles(int list, uint16_t view_id, int origin_x, int origin_y, uint16
 
 	float const view_params[4] = { float(origin_x), float(origin_y), float(_View.Width), float(_View.Height) };
 	float const proj_params[4] = { float(_View.TacPixelX), float(_View.TacPixelY), _View.DepthBias, _View.ZPixPerLepton };
-	float const data_params[4] = { 1.0f / float(DATA_W), 1.0f / float(DATA_H), float(DATA_W), float(_IndexBase) };
-	float const mode_params[4] = { float(list), energy ? 1.0f : 0.0f, GpuLightLook::HDR_A_MAX, 0.0f };
+	float const data_params[4] = { 1.0f / float(DATA_W), 1.0f / float(std::max(_DataRows, 1)), float(DATA_W), float(_IndexBase) };
+	float const mode_params[4] = { float(list), energy ? 1.0f : 0.0f, GpuLightLook::HDR_A_MAX, (list == GPU_LIGHT_WORLD) ? float(_DebugMode) : 0.0f };
 	float const occ_params[4] = {
 		1.0f / (256.0f * float(GPU_LIGHT_OCC_W)),
 		1.0f / (256.0f * float(GPU_LIGHT_OCC_H)),
@@ -1533,6 +1727,9 @@ void Submit_Tiles(int list, uint16_t view_id, int origin_x, int origin_y, uint16
 	float const tower2_params[4] = {
 		GpuLightLook::TOWER_SPILL, GpuLightLook::TOWER_SPILL_TOP, GpuLightLook::TOWER_SPILL_OUT, (occ && _OccReady) ? 1.0f : 0.0f
 	};
+	float const low_params[4] = {
+		(occ && _OccReady) ? 1.0f : 0.0f, GpuLightLook::LOW_WALL_MAX, GpuLightLook::LOW_WALL_KEY_BACK, GpuLightLook::LOW_WALL_KEY_FRONT
+	};
 	float const lamp_params[16] = {
 		GpuLightLook::LAMP_STANDOFF, GpuLightLook::LAMP_FLOOR, GpuLightLook::LAMP_PEAK, GpuLightLook::LAMP_EMISSIVE,
 		GpuLightLook::LAMP_AO, ML::WRAP, RX_PER_LEPTON, GpuLightLook::LAMP_FILL,
@@ -1541,11 +1738,21 @@ void Submit_Tiles(int list, uint16_t view_id, int origin_x, int origin_y, uint16
 	};
 	uint32_t const point = BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 	uint32_t const linear = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
-	for (int pi = 0; pi < piece_count; ++pi) {
-		GpuPostRect const & p = pieces[pi];
-		if (p.X0 >= p.X1 || p.Y0 >= p.Y1) {
-			continue;
+	bool const can_soft = (list == GPU_LIGHT_WORLD && !energy && _DebugMode == 0 && bgfx::isValid(_SoftProgram));
+	bool const can_noface = bgfx::isValid(_NoFaceProgram);
+	int soft_end = 0;
+	if (can_soft) {
+		while (soft_end < n && tiles[size_t(soft_end)].Tier == 0) {
+			++soft_end;
 		}
+	}
+	int noface_end = soft_end;
+	if (can_noface) {
+		while (noface_end < n && tiles[size_t(noface_end)].Tier <= 1) {
+			++noface_end;
+		}
+	}
+	auto submit_range = [&](GpuPostRect const & p, uint32_t idx_start, uint32_t idx_count, bgfx::ProgramHandle prog) {
 		bgfx::setScissor(uint16_t(p.X0), uint16_t(p.Y0), uint16_t(p.X1 - p.X0), uint16_t(p.Y1 - p.Y0));
 		bgfx::setTexture(0, _DataSampler, _DataTex, point);
 		bgfx::setTexture(1, _DepthSampler, depth, point);
@@ -1582,13 +1789,29 @@ void Submit_Tiles(int list, uint16_t view_id, int origin_x, int origin_y, uint16
 		bgfx::setTexture(7, _ZShapeSampler, zshape ? _ZShapeTex : _DataTex, point);	// Unread when off.
 		bgfx::setUniform(_ZShapeParams, zshape_params);
 		bgfx::setUniform(_Tower2Params, tower2_params);
+		bgfx::setUniform(_LowParams, low_params);
 		if (casters) {
 			bgfx::setTexture(4, _AtlasSampler, atlas, point);
 		}
 		bgfx::setVertexBuffer(0, &tvb);
-		bgfx::setIndexBuffer(&tib);
+		bgfx::setIndexBuffer(&tib, idx_start, idx_count);
 		bgfx::setState(state, blend_rgba);
-		bgfx::submit(view_id, _Program);
+		bgfx::submit(view_id, prog);
+	};
+	for (int pi = 0; pi < piece_count; ++pi) {
+		GpuPostRect const & p = pieces[pi];
+		if (p.X0 >= p.X1 || p.Y0 >= p.Y1) {
+			continue;
+		}
+		if (soft_end > 0) {
+			submit_range(p, 0u, uint32_t(soft_end) * 6u, _SoftProgram);
+		}
+		if (noface_end > soft_end) {
+			submit_range(p, uint32_t(soft_end) * 6u, uint32_t(noface_end - soft_end) * 6u, _NoFaceProgram);
+		}
+		if (noface_end < n) {
+			submit_range(p, uint32_t(noface_end) * 6u, uint32_t(n - noface_end) * 6u, _Program);
+		}
 	}
 }
 

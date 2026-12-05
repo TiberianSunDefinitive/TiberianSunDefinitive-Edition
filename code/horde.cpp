@@ -40,6 +40,7 @@
 #include "queue.h"
 #include "revent.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scenario.h"
 #include "scheme.h"
@@ -60,6 +61,8 @@
 #include <cstring>
 #include <iterator>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace
@@ -76,7 +79,10 @@ namespace
 	constexpr int MAX_KINDS = 16;
 	constexpr int MAX_ENTRIES = 12;		// Four players with three open segments each.
 	constexpr int MAX_SEGMENTS = 64;	// Bits of HordeStateType::ActiveMask.
-	constexpr int MAX_TRACKED = 256;	// Above the largest living cap.
+	constexpr int MAX_TRACKED = 2048;	// Above the largest scaled living cap the code defaults give (Brutal 1980).
+	constexpr int ROUTES_TRACKED = 512;	// The soldier table of SaveStamps::Horde_Routes saves.
+	constexpr int OLD_TRACKED = 256;	// The soldier table of saves before SaveStamps::Horde_Routes.
+	constexpr int MAX_REROUTES = 4;		// Path searches for stuck units in one once-a-second pass.
 	constexpr int DESIGN_CAP = 30;		// The band table is written for this many levels.
 	constexpr int SAVE_FORMAT = 0x000221;
 	constexpr int SAVE_FORMAT_RECORD = 0x000222;	// Adds HordeStateType::OutLevel.
@@ -84,7 +90,8 @@ namespace
 	constexpr int SAVE_FORMAT_DIRECTOR = 0x000223;	// Adds the access classes and the air shares.
 	constexpr int SAVE_FORMAT_SETUP = 0x000227;		// Adds the lobby's setup, the vote, vehicles and air raids.
 	constexpr int MAX_VKINDS = 8;		// Vehicle or aircraft types in one band.
-	constexpr int MAX_VTRACKED = 64;	// Horde vehicles watched for being stuck.
+	constexpr int MAX_VTRACKED = 256;	// Horde vehicles watched for being stuck.
+	constexpr int OLD_VTRACKED = 64;	// The vehicle table of saves before SaveStamps::Horde_Scale.
 	constexpr int MAX_LEVEL_CHOICES = 8;
 	constexpr int MAX_MAPS = 24;
 
@@ -169,8 +176,10 @@ namespace
 		int AirFlyerPct;		// Of an air-only base's share, flyers once the band has a flying type.
 		int BandCount;
 		HordeBandType Bands[MAX_BANDS];
-		// Horde vehicles: [HordeVehicleBands] of vehicle types, counted by HordeWave::Band_Count.
+		// Horde vehicles: [HordeVehicleBands] of vehicle types, counted by HordeWave::Compound_Count
+		// (HordeWave::Band_Count when VehicleGrowthPerMille is 0).
 		int VehicleBase;
+		int VehicleGrowthPerMille;
 		int VehiclePerMille;
 		int VehiclePlayerScalePct;
 		long long VehicleMs;	// Between vehicles at each open segment.
@@ -298,6 +307,11 @@ namespace
 		int RaidsTotal = 0;
 		int RaidsLeft = 0;
 		long long RaidNextMs = 0;
+		// From SaveStamps::Horde_Routes: stuck checks failed since the last progress, per tracked soldier and vehicle.
+		int TrackStrikes[MAX_TRACKED] = {};
+		int VTrackStrikes[MAX_VTRACKED] = {};
+		int VRequeued = 0;					// Stuck vehicles sent again from the map edge this level.
+		int VBusy = 0;						// Vehicles put back in the queue this level because every route cell was taken.
 	};
 	HordeStateType State;
 
@@ -415,21 +429,22 @@ namespace
 		Config.ShieldMs = std::clamp(ini.Get_Int(SECTION, "ShieldSeconds", 6), 0, 120) * 1000LL;
 		Config.ShieldCells = std::clamp(ini.Get_Int(SECTION, "ShieldCells", 4), 0, 50);
 		Config.NoBuildCells = std::clamp(ini.Get_Int(SECTION, "NoBuildCells", 8), 0, 50);
-		Config.LivingCap = std::clamp(ini.Get_Int(SECTION, "LivingCap", 120), 1, MAX_TRACKED);
-		Config.LivingCapPerPlayer = std::clamp(ini.Get_Int(SECTION, "LivingCapPerPlayer", 40), 0, MAX_TRACKED);
-		Config.LivingCapMax = std::clamp(ini.Get_Int(SECTION, "LivingCapMax", 240), 1, MAX_TRACKED);
+		Config.LivingCap = std::clamp(ini.Get_Int(SECTION, "LivingCap", 200), 1, MAX_TRACKED);
+		Config.LivingCapPerPlayer = std::clamp(ini.Get_Int(SECTION, "LivingCapPerPlayer", 80), 0, MAX_TRACKED);
+		Config.LivingCapMax = std::clamp(ini.Get_Int(SECTION, "LivingCapMax", 1100), 1, MAX_TRACKED);
 		Config.TargetSwitchCells = std::clamp(ini.Get_Int(SECTION, "TargetSwitchCells", 10), 0, 100);
 		Config.NoTargetMs = std::clamp(ini.Get_Int(SECTION, "NoTargetSeconds", 10), 1, 600) * 1000LL;
-		Config.StuckMs = std::clamp(ini.Get_Int(SECTION, "StuckSeconds", 90), 5, 3600) * 1000LL;
+		Config.StuckMs = std::clamp(ini.Get_Int(SECTION, "StuckSeconds", 40), 5, 3600) * 1000LL;
 		Config.StuckCells = std::clamp(ini.Get_Int(SECTION, "StuckCells", 3), 0, 100);
 		Config.HuntSeconds = std::clamp(ini.Get_Int(SECTION, "HuntSeconds", 5), 1, 600);
 		Config.DestroyerStartLevel = std::clamp(ini.Get_Int(SECTION, "DestroyerStartLevel", 10), 1, 200);
 		Config.DestroyerPct = std::clamp(ini.Get_Int(SECTION, "DestroyerPercent", 20), 0, 100);
 		ini.Get_String(SECTION, "Destroyer", "E2", Config.Destroyer, sizeof(Config.Destroyer));
 		Config.Cap = std::clamp(ini.Get_Int(SECTION, "LevelCap", 100), 1, 200);
-		Config.Count.Base = std::clamp(ini.Get_Int(SECTION, "CountBase", 8), 0, 1000);
-		Config.Count.PerLevel = std::clamp(ini.Get_Int(SECTION, "CountPerLevel", 3), 0, 1000);
-		Config.Count.SquarePerMille = std::clamp(ini.Get_Int(SECTION, "CountSquarePerMille", 20), 0, 10000);
+		Config.Count.Base = std::clamp(ini.Get_Int(SECTION, "CountBase", 16), 0, 1000);
+		Config.Count.GrowthPerMille = std::clamp(ini.Get_Int(SECTION, "CountGrowthPerMille", 120), 0, HordeWave::GROWTH_LIMIT);
+		Config.Count.PerLevel = std::clamp(ini.Get_Int(SECTION, "CountPerLevel", 5), 0, 1000);
+		Config.Count.SquarePerMille = std::clamp(ini.Get_Int(SECTION, "CountSquarePerMille", 100), 0, 10000);
 		Config.Count.PlayerScalePct = std::clamp(ini.Get_Int(SECTION, "PlayerScalePercent", 65), 0, 400);
 		Config.DifficultyPct[0] = std::clamp(ini.Get_Int(SECTION, "EasyPercent", 75), 1, 1000);
 		Config.DifficultyPct[1] = std::clamp(ini.Get_Int(SECTION, "NormalPercent", 100), 1, 1000);
@@ -443,13 +458,14 @@ namespace
 		Read_Per_Difficulty(ini, "DamagePercent", Config.Difficulty.DamagePct, 10, 1000);
 		Config.Crushable = ini.Get_Bool(SECTION, "Crushable", false);
 		Read_Level_Choices(ini, Config.LevelChoices, Config.LevelChoiceCount);
-		Config.VehicleBase = std::clamp(ini.Get_Int(SECTION, "VehicleBase", 2), 0, 1000);
-		Config.VehiclePerMille = std::clamp(ini.Get_Int(SECTION, "VehiclePerLevelPerMille", 600), 0, 100000);
+		Config.VehicleBase = std::clamp(ini.Get_Int(SECTION, "VehicleBase", 3), 0, 1000);
+		Config.VehicleGrowthPerMille = std::clamp(ini.Get_Int(SECTION, "VehicleGrowthPerMille", 100), 0, HordeWave::GROWTH_LIMIT);
+		Config.VehiclePerMille = std::clamp(ini.Get_Int(SECTION, "VehiclePerLevelPerMille", 1000), 0, 100000);
 		Config.VehiclePlayerScalePct = std::clamp(ini.Get_Int(SECTION, "VehiclePlayerScalePercent", 65), 0, 400);
 		Config.VehicleMs = std::clamp(ini.Get_Int(SECTION, "VehicleSeconds", 8), 1, 600) * 1000LL;
-		Config.VehicleLivingCap = std::clamp(ini.Get_Int(SECTION, "VehicleLivingCap", 12), 1, MAX_VTRACKED);
-		Config.VehicleLivingCapPerPlayer = std::clamp(ini.Get_Int(SECTION, "VehicleLivingCapPerPlayer", 4), 0, MAX_VTRACKED);
-		Config.VehicleLivingCapMax = std::clamp(ini.Get_Int(SECTION, "VehicleLivingCapMax", 30), 1, MAX_VTRACKED);
+		Config.VehicleLivingCap = std::clamp(ini.Get_Int(SECTION, "VehicleLivingCap", 24), 1, MAX_VTRACKED);
+		Config.VehicleLivingCapPerPlayer = std::clamp(ini.Get_Int(SECTION, "VehicleLivingCapPerPlayer", 10), 0, MAX_VTRACKED);
+		Config.VehicleLivingCapMax = std::clamp(ini.Get_Int(SECTION, "VehicleLivingCapMax", 120), 1, MAX_VTRACKED);
 		Config.AirBase = std::clamp(ini.Get_Int(SECTION, "AirRaidBase", 1), 0, 1000);
 		Config.AirPerMille = std::clamp(ini.Get_Int(SECTION, "AirRaidPerLevelPerMille", 250), 0, 100000);
 		Config.AirPlayerScalePct = std::clamp(ini.Get_Int(SECTION, "AirRaidPlayerScalePercent", 50), 0, 400);
@@ -730,6 +746,12 @@ namespace
 		bool Ready = false;
 		std::vector<unsigned char> Strip;	// No-build cells, from the saved segments and the map size alone.
 		bool StripReady = false;
+		// Vehicles: a grid per speed type (bridges included), and the border cells they enter at, found
+		// once a level from the map as it is at the level's first vehicle of the type.
+		DropSpikes::GridType Speed[SPEED_COUNT];
+		bool SpeedReady[SPEED_COUNT] = {};
+		int RouteLevel[SPEED_COUNT] = {};
+		std::vector<int> Route[SPEED_COUNT];
 	};
 	HordeWalkType Walk;
 
@@ -745,8 +767,13 @@ namespace
 		return(cell.Y * side + cell.X);
 	}
 
-	// With bridges, the walkable cells of a standing bridge deck count, at the deck's height.
-	void Fill_Grid(DropSpikes::GridType & grid, bool bridges)
+	/*
+	 * A cell is open to the speed type where the ground's cost for it is above zero (rules.ini [Clear],
+	 * [Beach] and so on: the shore is closed to every ground unit, water open to hover). Walls count as
+	 * clear ground because the horde breaks them. With bridges, the walkable cells of a standing bridge
+	 * deck count, at the deck's height.
+	 */
+	void Fill_Grid(DropSpikes::GridType & grid, bool bridges, SpeedType speed = SPEED_FOOT)
 	{
 		int const side = Grid_Side();
 		grid.Resize(side, side);
@@ -755,11 +782,12 @@ namespace
 				Cell const cell(x, y);
 				if (!Map.In_Radar(cell)) continue;
 				CellClass const & cptr = Map[cell];
-				LandType const land = cptr.Land_Type();
+				bool const wall = cptr.Overlay != OVERLAY_NONE && OverlayTypes[cptr.Overlay]->IsWall;
+				LandType const land = wall ? LAND_CLEAR : cptr.Land_Type();
 				BuildingClass const * building = cptr.Cell_Building();
 				bool const deck = bridges && cptr.IsUnderBridge && cptr.IsBridgeTraversable;
 				bool walk = !cptr.IsUnderBridge && !cptr.Is_Bridge_Here()
-					&& land != LAND_ROCK && land != LAND_WATER && land != LAND_TUNNEL
+					&& land != LAND_TUNNEL && land > LAND_NONE && land < LAND_COUNT && ::Ground[land].Cost[speed] > 0
 					&& cptr.Cell_Terrain() == NULL && (building == NULL || Is_Player(building->House));
 				walk = walk || (deck && cptr.Cell_Terrain() == NULL && building == NULL);
 				int const at = grid.Index(x, y);
@@ -774,6 +802,26 @@ namespace
 	{
 		Fill_Grid(Walk.Grid, true);
 		Walk.Ready = true;
+	}
+
+	SpeedType Ground_Speed(TechnoTypeClass const * type)
+	{
+		SpeedType const speed = type != NULL ? type->Speed : SPEED_TRACK;
+		return((speed > SPEED_NONE && speed < SPEED_COUNT) ? speed : SPEED_TRACK);
+	}
+
+	// The grid of a speed type; infantry use the soldiers' grid. With fresh, made again from the live map.
+	DropSpikes::GridType const & Speed_Grid(SpeedType speed, bool fresh)
+	{
+		if (speed == SPEED_FOOT) {
+			if (fresh || !Walk.Ready) Build_Grid();
+			return(Walk.Grid);
+		}
+		if (fresh || !Walk.SpeedReady[speed]) {
+			Fill_Grid(Walk.Speed[speed], true, speed);
+			Walk.SpeedReady[speed] = true;
+		}
+		return(Walk.Speed[speed]);
 	}
 
 	// Border positions run once round the visible rectangle: north, east, south, west.
@@ -1185,15 +1233,28 @@ namespace
 		}
 	}
 
-	// The nearest player structure a group walks to from its entry: the first met by the walk.
-	BuildingClass * Group_Target(Cell const & entry)
+	// The grid cell at or next to a cell that a unit there can move on; -1 when none is.
+	int Open_Origin(DropSpikes::GridType const & grid, Cell const & cell)
 	{
-		if (!Walk.Ready) Build_Grid();
-		int const origin = Grid_Index(entry);
-		if (origin < 0 || !Walk.Grid.Walk[origin]) return(NULL);
+		for (int radius = 0; radius <= 1; radius++) {
+			for (int dy = -radius; dy <= radius; dy++) {
+				for (int dx = -radius; dx <= radius; dx++) {
+					if (std::max(std::abs(dx), std::abs(dy)) != radius) continue;
+					int const at = Grid_Index(Cell(cell.X + dx, cell.Y + dy));
+					if (at >= 0 && at < (int)grid.Walk.size() && grid.Walk[at]) return(at);
+				}
+			}
+		}
+		return(-1);
+	}
+
+	// The nearest player structure over the grid from a cell: the first met by the walk; NULL when none is reached.
+	BuildingClass * Nearest_Structure(DropSpikes::GridType const & grid, Cell const & from)
+	{
+		int const origin = Open_Origin(grid, from);
+		if (origin < 0) return(NULL);
 		static int const dx[8] = {0, 1, 1, 1, 0, -1, -1, -1};
 		static int const dy[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
-		DropSpikes::GridType const & grid = Walk.Grid;
 		std::vector<unsigned char> seen(grid.Walk.size(), 0);
 		std::vector<int> queue;
 		queue.push_back(origin);
@@ -1220,6 +1281,75 @@ namespace
 			}
 		}
 		return(NULL);
+	}
+
+	// The nearest player structure a group walks to from its entry.
+	BuildingClass * Group_Target(Cell const & entry)
+	{
+		if (!Walk.Ready) Build_Grid();
+		int const origin = Grid_Index(entry);
+		if (origin < 0 || !Walk.Grid.Walk[origin]) return(NULL);
+		return(Nearest_Structure(Walk.Grid, entry));
+	}
+
+	/*
+	 * The border cells a vehicle of the speed type enters at this level: the row just inside the visible
+	 * rectangle (a unit there is on the map, so the engine's own movement zones and paths apply to it),
+	 * on ground open to the speed type, from which some player's base is reached over the grid.
+	 */
+	std::vector<int> const & Vehicle_Route(SpeedType speed)
+	{
+		std::vector<int> & route = Walk.Route[speed];
+		if (Walk.RouteLevel[speed] == State.Level) return(route);
+		Walk.RouteLevel[speed] = State.Level;
+		route.clear();
+		DropSpikes::GridType const & grid = Speed_Grid(speed, true);
+		std::vector<unsigned char> reach(grid.Walk.size(), 0);
+		for (int index = 0; index < Houses.Count(); index++) {
+			HouseClass const * house = Houses[index];
+			if (!Is_Player(house)) continue;
+			std::vector<int> const dist = DropSpikes::Path_Distances(grid, Base_Origin(house, grid));
+			for (size_t at = 0; at < dist.size(); at++) {
+				if (dist[at] >= 0) reach[at] = 1;
+			}
+		}
+		int const length = Border_Length();
+		for (int pos = 0; pos < length; pos++) {
+			Cell out(0, 0);
+			Cell in(0, 0);
+			Border_Cells(pos, out, in);
+			int const at = Map.In_Local_Radar(in) ? Grid_Index(in) : -1;
+			if (at < 0 || at >= (int)reach.size() || !reach[at]) continue;
+			if (std::find(route.begin(), route.end(), at) == route.end()) route.push_back(at);
+		}
+		DebugString("Horde Defence: level %d, %d border cells let %s vehicles in\n", State.Level, (int)route.size(), Name_From_Speed(speed));
+		return(route);
+	}
+
+	enum PlaceResultType {
+		PLACE_DONE,
+		PLACE_BUSY,		// Every route cell tried is taken: try again later.
+		PLACE_NO_ROUTE	// No border cell lets the speed type in.
+	};
+
+	// Puts a horde vehicle on the free route cell nearest the entry, trying every route cell nearest first.
+	PlaceResultType Place_Vehicle(UnitClass * vehicle, Cell const & entry)
+	{
+		SpeedType const speed = Ground_Speed(vehicle->Class);
+		std::vector<int> const & route = Vehicle_Route(speed);
+		if (route.empty()) return(PLACE_NO_ROUTE);
+		int const width = Grid_Side();
+		std::vector<int> const order = HordeWave::Nearest_First(route.data(), (int)route.size(), width, entry.X, entry.Y, (int)route.size());
+		for (int at : order) {
+			Cell const cell(at % width, at / width);
+			CellClass & cptr = Map[cell];
+			if (cptr.Cell_Occupier() != NULL || !cptr.Is_Clear_To_Move(speed, false, false)) continue;
+			ScenarioInit++;
+			bool const placed = vehicle->Unlimbo(cptr.Cell_Coord(), DIR_N);
+			ScenarioInit--;
+			if (placed) return(PLACE_DONE);
+		}
+		return(PLACE_BUSY);
 	}
 
 	/*
@@ -1283,6 +1413,7 @@ namespace
 		State.TrackSampleY[to] = State.TrackSampleY[from];
 		State.TrackSampleMs[to] = State.TrackSampleMs[from];
 		State.TrackIdleMs[to] = State.TrackIdleMs[from];
+		State.TrackStrikes[to] = State.TrackStrikes[from];
 	}
 
 	int Track(InfantryClass const * soldier, int kind, int rank, int order, bool shielded, long long now)
@@ -1300,6 +1431,7 @@ namespace
 		State.TrackSampleY[t] = cell.Y;
 		State.TrackSampleMs[t] = now;
 		State.TrackIdleMs[t] = -1;
+		State.TrackStrikes[t] = 0;
 		return(t);
 	}
 
@@ -1368,16 +1500,27 @@ namespace
 	/*
 	 * Once a second during a level (plan sections 9 and 10), in the order soldiers were first
 	 * seen: drops the dead, ends spawn shields, turns marchers near a player object to hunting,
-	 * sends soldiers idle for NoTargetSeconds at the wall or structure towards the nearest yard,
-	 * and puts back in the queue any soldier that has not moved StuckCells in StuckSeconds.
+	 * sends soldiers idle for NoTargetSeconds at the wall or structure towards the nearest yard.
+	 * A soldier that has moved fewer than StuckCells in StuckSeconds while out of reach of its
+	 * target is sent again by another route: at the nearest player structure it can walk to, or,
+	 * when it can walk to none, back to the queue to come by air or at an open segment within the
+	 * level's allowances. Stuck again, or past the allowances, it is removed, so a level always ends.
 	 */
 	void Track_AI(HouseClass * horde, long long now)
 	{
-		InfantryClass * found[MAX_TRACKED] = {};
+		std::vector<InfantryClass *> found(MAX_TRACKED, nullptr);
+		// Slots by object ID, so finding each living soldier's slot does not walk the whole table.
+		std::vector<std::pair<int, int>> slots;
+		slots.reserve(State.TrackedCount);
+		for (int t = 0; t < State.TrackedCount; t++) {
+			slots.emplace_back(State.TrackId[t], t);
+		}
+		std::sort(slots.begin(), slots.end());
 		for (int index = 0; index < Infantry.Count(); index++) {
 			InfantryClass * soldier = Infantry[index];
 			if (soldier == NULL || soldier->House != horde || !soldier->IsActive || soldier->IsInLimbo || soldier->Strength <= 0) continue;
-			int t = Track_Slot(soldier->Fetch_ID());
+			auto const slot = std::lower_bound(slots.begin(), slots.end(), std::make_pair(soldier->Fetch_ID(), -1));
+			int t = (slot != slots.end() && slot->first == soldier->Fetch_ID()) ? slot->second : -1;
 			if (t < 0) {
 				int kind = -1;
 				for (int k = 0; k < State.KindCount; k++) {
@@ -1394,6 +1537,11 @@ namespace
 		bool spots_made = false;
 		std::vector<unsigned char> reach;
 		bool reach_made = false;
+		bool grid_fresh = false;
+		int searches = 0;
+		int rerouted = 0;
+		int resent = 0;
+		int removed = 0;
 		for (int t = 0; t < State.TrackedCount; t++) {
 			InfantryClass * soldier = found[t];
 			if (soldier == NULL) continue;
@@ -1407,40 +1555,74 @@ namespace
 				State.TrackSampleX[t] = cell.X;
 				State.TrackSampleY[t] = cell.Y;
 				State.TrackSampleMs[t] = now;
+				State.TrackStrikes[t] = 0;
 			} else if (now - State.TrackSampleMs[t] >= Config.StuckMs) {
 				int const moved = std::max(std::abs(cell.X - State.TrackSampleX[t]), std::abs(cell.Y - State.TrackSampleY[t]));
 				int const kind = State.TrackKind[t];
-				if (moved < Config.StuckCells && kind >= 0 && kind < State.KindCount) {
-					/*
-					 * One cut off from every base (a bridge fell) comes again by air, within its own
-					 * allowance; one that cannot attack, or past the level's allowance, is dropped so
-					 * the level ends.
-					 */
-					bool const armed = soldier->Combat_Damage() > 0;
-					int const air = (armed && State.Airlifted < State.LevelTotal) ? Stranded_Base(cell, reach, reach_made) : -1;
-					if (air >= 0) {
-						State.Airlifted++;
-						State.Queue[kind]++;
-						if (State.TrackRank[t] == 2) State.ElitesLeft++;
-						if (State.TrackRank[t] == 1) State.VeteransLeft++;
-						if (Flies(State.KindType[kind])) {
-							State.AirFly[air]++;
-						} else {
-							State.AirShip[air]++;
-						}
-					} else if (armed && State.Requeued < State.LevelTotal) {
-						State.Requeued++;
-						State.Queue[kind]++;
-						if (State.TrackRank[t] == 2) State.ElitesLeft++;
-						if (State.TrackRank[t] == 1) State.VeteransLeft++;
+				bool deferred = false;
+				if (moved >= Config.StuckCells) {
+					State.TrackStrikes[t] = 0;
+				} else if (State.TrackStrikes[t] == 0 && searches >= MAX_REROUTES) {
+					deferred = true;	// Looked at in the next pass.
+				} else {
+					BuildingClass * target = NULL;
+					if (State.TrackStrikes[t] == 0) {
+						DropSpikes::GridType const & grid = Speed_Grid(SPEED_FOOT, !grid_fresh);
+						grid_fresh = true;
+						searches++;
+						target = Nearest_Structure(grid, cell);
 					}
-					soldier->Delete_Me();
-					found[t] = NULL;
-					continue;
+					bool const armed = soldier->Combat_Damage() > 0;
+					bool const known = kind >= 0 && kind < State.KindCount;
+					bool const resend = armed && known && (State.Airlifted < State.LevelTotal || State.Requeued < State.LevelTotal);
+					HordeWave::StuckStepType const step = HordeWave::Stuck_Step(State.TrackStrikes[t], target != NULL, resend);
+					if (step == HordeWave::STUCK_REROUTE) {
+						State.TrackStrikes[t] = 1;
+						soldier->Assign_Destination(NULL);
+						if (armed && !soldier->Class->IsEngineer) {
+							soldier->Override_Mission(MISSION_ATTACK, target, NULL);
+							State.TrackOrder[t] = 1;
+						} else {
+							soldier->Assign_Mission(MISSION_HUNT);
+							State.TrackOrder[t] = 0;
+						}
+						rerouted++;
+					} else {
+						/*
+						 * Sent again: one cut off from every base (a bridge fell) comes by air, within its
+						 * own allowance, else from an open segment, within the level's allowance.
+						 */
+						int const air = (step == HordeWave::STUCK_RESEND && State.Airlifted < State.LevelTotal) ? Stranded_Base(cell, reach, reach_made) : -1;
+						if (air >= 0) {
+							State.Airlifted++;
+							State.Queue[kind]++;
+							if (State.TrackRank[t] == 2) State.ElitesLeft++;
+							if (State.TrackRank[t] == 1) State.VeteransLeft++;
+							if (Flies(State.KindType[kind])) {
+								State.AirFly[air]++;
+							} else {
+								State.AirShip[air]++;
+							}
+							resent++;
+						} else if (step == HordeWave::STUCK_RESEND && State.Requeued < State.LevelTotal) {
+							State.Requeued++;
+							State.Queue[kind]++;
+							if (State.TrackRank[t] == 2) State.ElitesLeft++;
+							if (State.TrackRank[t] == 1) State.VeteransLeft++;
+							resent++;
+						} else {
+							removed++;
+						}
+						soldier->Delete_Me();
+						found[t] = NULL;
+						continue;
+					}
 				}
-				State.TrackSampleX[t] = cell.X;
-				State.TrackSampleY[t] = cell.Y;
-				State.TrackSampleMs[t] = now;
+				if (!deferred) {
+					State.TrackSampleX[t] = cell.X;
+					State.TrackSampleY[t] = cell.Y;
+					State.TrackSampleMs[t] = now;
+				}
 			}
 
 			if (State.TrackOrder[t] == 1) {
@@ -1493,6 +1675,9 @@ namespace
 		}
 		State.TrackedCount = kept;
 		State.Living = kept;
+		if (rerouted + resent + removed > 0) {
+			DebugString("Horde Defence: stuck soldiers: %d sent at a structure, %d sent again, %d removed\n", rerouted, resent, removed);
+		}
 	}
 
 	// Puts a soldier on the map at or near the entry cell, outside the playable area where it can.
@@ -1868,11 +2053,17 @@ namespace
 		return(&bands[at]);
 	}
 
+	// Vehicles grow by VehicleGrowthPerMille for each level past the first level that has any.
 	int Vehicle_Count(int level)
 	{
 		int steps = -1;
 		if (Table_Band(Config.VBands, Config.VBandCount, level, steps) == NULL) return(0);
-		return(HordeWave::Band_Count(steps, Config.VehicleBase, Config.VehiclePerMille, Difficulty_Pct(), State.PlayersTenths, Config.VehiclePlayerScalePct));
+		if (Config.VehicleGrowthPerMille <= 0) {
+			return(HordeWave::Band_Count(steps, Config.VehicleBase, Config.VehiclePerMille, Difficulty_Pct(), State.PlayersTenths, Config.VehiclePlayerScalePct));
+		}
+		int const first = HordeWave::First_Band_Level(Config.VBands[0].Start, Match_Cap(), DESIGN_CAP, Config.Difficulty.EarlyBands[Difficulty_Index()], level);
+		return(HordeWave::Compound_Count(first < 1 ? 0 : level - first, Config.VehicleBase, Config.VehicleGrowthPerMille, Difficulty_Pct(),
+			State.PlayersTenths, Config.VehiclePlayerScalePct));
 	}
 
 	int Raid_Count(int level)
@@ -1958,6 +2149,7 @@ namespace
 		State.VTrackSampleX[t] = cell.X;
 		State.VTrackSampleY[t] = cell.Y;
 		State.VTrackSampleMs[t] = now;
+		State.VTrackStrikes[t] = 0;
 	}
 
 	/*
@@ -1989,8 +2181,20 @@ namespace
 			if (vehicle == NULL) continue;
 			vehicle->IsTeamRecruitable = false;
 			vehicle->IsAutocreateRecruitable = false;
-			if (!Place_Soldier(vehicle, Cell(State.EntryX[at], State.EntryY[at]))) {
+			PlaceResultType const placed = Place_Vehicle(vehicle, Cell(State.EntryX[at], State.EntryY[at]));
+			if (placed != PLACE_DONE) {
 				delete vehicle;
+				if (placed == PLACE_BUSY) {
+					if (HordeWave::Busy_Requeue(State.VBusy, State.VehicleTotal)) {
+						State.VBusy++;
+						State.VQueue[kind]++;
+					} else {
+						DebugString("Horde Defence: every border cell for a %s is taken again (%d waits this level); it is dropped\n",
+							UnitTypes[type]->Name(), State.VBusy);
+					}
+					continue;
+				}
+				DebugString("Horde Defence: no border cell lets a %s in; it is dropped\n", UnitTypes[type]->Name());
 				continue;
 			}
 			vehicle->Assign_Mission(MISSION_HUNT);
@@ -2001,10 +2205,11 @@ namespace
 	}
 
 	/*
-	 * Once a second during a level, in the order vehicles were first seen: drops the dead, puts
-	 * an idle vehicle back on the hunt, and removes one that has not moved StuckCells in
-	 * StuckSeconds while out of reach of its target, so a level always ends. A removed vehicle is
-	 * not queued again.
+	 * Once a second during a level, in the order vehicles were first seen: drops the dead and puts an
+	 * idle vehicle back on the hunt. One that has moved fewer than StuckCells in StuckSeconds while
+	 * out of reach of its target is sent again by another route: at the nearest player structure it
+	 * can drive to, or, when it can drive to none, back to the queue to come in again at the map edge
+	 * (at most the level's vehicle count of times). Stuck again, it is removed, so a level always ends.
 	 */
 	void Vehicle_Track_AI(HouseClass * horde, long long now)
 	{
@@ -2024,6 +2229,8 @@ namespace
 			}
 			if (t >= 0) found[t] = vehicle;
 		}
+		bool fresh[SPEED_COUNT] = {};
+		int searches = 0;
 		for (int t = 0; t < State.VTrackedCount; t++) {
 			UnitClass * vehicle = found[t];
 			if (vehicle == NULL) continue;
@@ -2032,13 +2239,46 @@ namespace
 				State.VTrackSampleX[t] = cell.X;
 				State.VTrackSampleY[t] = cell.Y;
 				State.VTrackSampleMs[t] = now;
+				State.VTrackStrikes[t] = 0;
 			} else if (now - State.VTrackSampleMs[t] >= Config.StuckMs) {
 				int const moved = std::max(std::abs(cell.X - State.VTrackSampleX[t]), std::abs(cell.Y - State.VTrackSampleY[t]));
-				if (moved < Config.StuckCells) {
-					vehicle->Delete_Me();
-					found[t] = NULL;
-					living--;
-					continue;
+				if (moved >= Config.StuckCells) {
+					State.VTrackStrikes[t] = 0;
+				} else if (State.VTrackStrikes[t] == 0 && searches >= MAX_REROUTES) {
+					continue;		// Looked at in the next pass.
+				} else {
+					BuildingClass * target = NULL;
+					if (State.VTrackStrikes[t] == 0) {
+						SpeedType const speed = Ground_Speed(vehicle->Class);
+						DropSpikes::GridType const & grid = Speed_Grid(speed, !fresh[speed]);
+						fresh[speed] = true;
+						searches++;
+						target = Nearest_Structure(grid, cell);
+					}
+					int kind = -1;
+					for (int k = 0; k < State.VKindCount; k++) {
+						if (State.VKindType[k] == vehicle->Class->HeapID) kind = k;
+					}
+					HordeWave::StuckStepType const step = HordeWave::Stuck_Step(State.VTrackStrikes[t], target != NULL,
+						kind >= 0 && State.VRequeued < State.VehicleTotal);
+					if (step == HordeWave::STUCK_REROUTE) {
+						DebugString("Horde Defence: vehicle %d (%s) stuck at %d,%d, sent at house %d's structure\n", vehicle->Fetch_ID(), vehicle->Class->Name(),
+							cell.X, cell.Y, target->House->HeapID);
+						State.VTrackStrikes[t] = 1;
+						vehicle->Assign_Destination(NULL);
+						vehicle->Override_Mission(MISSION_ATTACK, target, NULL);
+					} else {
+						if (step == HordeWave::STUCK_RESEND) {
+							State.VRequeued++;
+							State.VQueue[kind]++;
+						}
+						DebugString("Horde Defence: vehicle %d (%s) stuck at %d,%d (%s), %s\n", vehicle->Fetch_ID(), vehicle->Class->Name(), cell.X, cell.Y,
+							Map.In_Local_Radar(cell) ? "on the map" : "beyond the visible edge", step == HordeWave::STUCK_RESEND ? "sent again from the map edge" : "removed");
+						vehicle->Delete_Me();
+						found[t] = NULL;
+						living--;
+						continue;
+					}
 				}
 				State.VTrackSampleX[t] = cell.X;
 				State.VTrackSampleY[t] = cell.Y;
@@ -2057,6 +2297,7 @@ namespace
 				State.VTrackSampleX[kept] = State.VTrackSampleX[t];
 				State.VTrackSampleY[kept] = State.VTrackSampleY[t];
 				State.VTrackSampleMs[kept] = State.VTrackSampleMs[t];
+				State.VTrackStrikes[kept] = State.VTrackStrikes[t];
 			}
 			kept++;
 		}
@@ -2258,6 +2499,8 @@ namespace
 		State.Level = level;
 		State.Phase = HORDE_PHASE_LEVEL;
 		State.VoteYes = 0;
+		State.VRequeued = 0;
+		State.VBusy = 0;
 		Apply_Strength();
 		Players_AI();
 		Fill_Queue(level);
@@ -2543,6 +2786,33 @@ namespace
 		if (running ? State.RaidsTotal > 0 : (Config.ABandCount > 0 && Raid_Count(level) > 0)) tags |= HORDE_TAG_AIR_RAIDS;
 		return(tags);
 	}
+
+	// Soldier table entries a save holds: the ones in use from SaveStamps::Horde_Scale, else the old fixed table.
+	int Saved_Tracked(unsigned version, int count)
+	{
+		if (version >= SaveStamps::Horde_Scale) return(std::clamp(count, 0, MAX_TRACKED));
+		return(version >= SaveStamps::Horde_Routes ? ROUTES_TRACKED : OLD_TRACKED);
+	}
+
+	// Vehicle table entries a save holds: the ones in use from SaveStamps::Horde_Scale, else 64.
+	int Saved_VTracked(unsigned version, int count)
+	{
+		return(version >= SaveStamps::Horde_Scale ? std::clamp(count, 0, MAX_VTRACKED) : OLD_VTRACKED);
+	}
+
+	// The first saved entries of a table column; on a load the rest of the column is cleared.
+	template<typename T, int N>
+	void Serialize_Column(SaveStreamClass & stream, T (&column)[N], int saved)
+	{
+		static_assert(std::is_arithmetic_v<T>);
+		std::vector<T> held(saved > 0 ? saved : 0);
+		if (!stream.Is_Loading()) std::copy(column, column + std::min(saved, N), held.begin());
+		if (!held.empty()) stream.Serialize_Bytes(held.data(), (int)(held.size() * sizeof(T)));
+		if (stream.Is_Loading()) {
+			std::fill(std::begin(column), std::end(column), T{});
+			std::copy(held.begin(), held.begin() + std::min(saved, N), column);
+		}
+	}
 }
 
 
@@ -2796,6 +3066,7 @@ unsigned Horde::CRC(void)
 		mix(State.TrackSampleY[t]);
 		mix(State.TrackSampleMs[t]);
 		mix(State.TrackIdleMs[t]);
+		mix(State.TrackStrikes[t]);
 	}
 	mix(Config.SegmentCells);
 	mix(Config.SegmentMinPath);
@@ -2878,7 +3149,10 @@ unsigned Horde::CRC(void)
 		mix(State.VTrackSampleX[t]);
 		mix(State.VTrackSampleY[t]);
 		mix(State.VTrackSampleMs[t]);
+		mix(State.VTrackStrikes[t]);
 	}
+	mix(State.VRequeued);
+	mix(State.VBusy);
 	mix(State.AirKindCount);
 	mix(State.RaidsTotal);
 	mix(State.RaidsLeft);
@@ -2886,6 +3160,7 @@ unsigned Horde::CRC(void)
 	mix(Config.DifficultyPct[3]);
 	mix(Config.Crushable ? 1 : 0);
 	mix(Config.VehicleBase + Config.VehiclePerMille * 1000LL);
+	mix(Config.Count.GrowthPerMille + Config.VehicleGrowthPerMille * 10000LL);
 	mix(Config.VehicleMs);
 	mix(Config.VehicleLivingCap + Config.VehicleLivingCapPerPlayer * 1000 + Config.VehicleLivingCapMax * 1000000LL);
 	mix(Config.AirBase + Config.AirPerMille * 1000LL);
@@ -2938,16 +3213,18 @@ void Horde::Serialize(SaveStreamClass & stream)
 	stream.Serialize(State.ActiveMask);
 	stream.Serialize(State.WarnedLevel);
 	stream.Serialize(State.TrackedCount);
-	stream.Serialize(State.TrackId);
-	stream.Serialize(State.TrackKind);
-	stream.Serialize(State.TrackRank);
-	stream.Serialize(State.TrackOrder);
-	stream.Serialize(State.TrackShield);
-	stream.Serialize(State.TrackEnteredMs);
-	stream.Serialize(State.TrackSampleX);
-	stream.Serialize(State.TrackSampleY);
-	stream.Serialize(State.TrackSampleMs);
-	stream.Serialize(State.TrackIdleMs);
+	int const tracked = Saved_Tracked(stream.Version(), State.TrackedCount);
+	if (stream.Is_Loading()) State.TrackedCount = std::clamp(State.TrackedCount, 0, std::min(tracked, MAX_TRACKED));
+	Serialize_Column(stream, State.TrackId, tracked);
+	Serialize_Column(stream, State.TrackKind, tracked);
+	Serialize_Column(stream, State.TrackRank, tracked);
+	Serialize_Column(stream, State.TrackOrder, tracked);
+	Serialize_Column(stream, State.TrackShield, tracked);
+	Serialize_Column(stream, State.TrackEnteredMs, tracked);
+	Serialize_Column(stream, State.TrackSampleX, tracked);
+	Serialize_Column(stream, State.TrackSampleY, tracked);
+	Serialize_Column(stream, State.TrackSampleMs, tracked);
+	Serialize_Column(stream, State.TrackIdleMs, tracked);
 	stream.Serialize(State.SendNow);
 	stream.Serialize(State.TechCeiling);
 	stream.Serialize(State.TechLevel);
@@ -2987,10 +3264,12 @@ void Horde::Serialize(SaveStreamClass & stream)
 		stream.Serialize(State.VLiving);
 		stream.Serialize(State.VNextMs);
 		stream.Serialize(State.VTrackedCount);
-		stream.Serialize(State.VTrackId);
-		stream.Serialize(State.VTrackSampleX);
-		stream.Serialize(State.VTrackSampleY);
-		stream.Serialize(State.VTrackSampleMs);
+		int const vtracked = Saved_VTracked(stream.Version(), State.VTrackedCount);
+		if (stream.Is_Loading()) State.VTrackedCount = std::clamp(State.VTrackedCount, 0, vtracked);
+		Serialize_Column(stream, State.VTrackId, vtracked);
+		Serialize_Column(stream, State.VTrackSampleX, vtracked);
+		Serialize_Column(stream, State.VTrackSampleY, vtracked);
+		Serialize_Column(stream, State.VTrackSampleMs, vtracked);
 		stream.Serialize(State.AirKindCount);
 		stream.Serialize(State.AirKindType);
 		stream.Serialize(State.AirShare);
@@ -3015,6 +3294,17 @@ void Horde::Serialize(SaveStreamClass & stream)
 		State.RaidsLeft = 0;
 		State.RaidNextMs = 0;
 	}
+	if (stream.Version() >= SaveStamps::Horde_Routes) {
+		Serialize_Column(stream, State.TrackStrikes, tracked);
+		Serialize_Column(stream, State.VTrackStrikes, Saved_VTracked(stream.Version(), State.VTrackedCount));
+		stream.Serialize(State.VRequeued);
+		stream.Serialize(State.VBusy);
+	} else if (stream.Is_Loading()) {
+		std::fill(std::begin(State.TrackStrikes), std::end(State.TrackStrikes), 0);
+		std::fill(std::begin(State.VTrackStrikes), std::end(State.VTrackStrikes), 0);
+		State.VRequeued = 0;
+		State.VBusy = 0;
+	}
 	if (stream.Is_Loading()) {
 		State.KindCount = std::clamp(State.KindCount, 0, MAX_KINDS);
 		State.VKindCount = std::clamp(State.VKindCount, 0, MAX_VKINDS);
@@ -3022,7 +3312,7 @@ void Horde::Serialize(SaveStreamClass & stream)
 		State.VTrackedCount = std::clamp(State.VTrackedCount, 0, MAX_VTRACKED);
 		State.EntryCount = std::clamp(State.EntryCount, 0, MAX_ENTRIES);
 		State.SegmentCount = std::clamp(State.SegmentCount, 0, MAX_SEGMENTS);
-		State.TrackedCount = std::clamp(State.TrackedCount, 0, MAX_TRACKED);
+		State.TrackedCount = std::clamp(State.TrackedCount, 0, std::min(tracked, MAX_TRACKED));
 		Config.Loaded = false;
 		Walk = HordeWalkType{};
 	}
@@ -3314,6 +3604,7 @@ namespace
 	{
 		bool Known = false;
 		int Cap = 100;
+		int TechStart = 3;
 		int Choices[MAX_LEVEL_CHOICES] = {};
 		int ChoiceCount = 0;
 		char Maps[MAX_MAPS][32] = {};
@@ -3334,6 +3625,7 @@ namespace
 			GameModes::Rules_Overlay(mode, ini);
 		}
 		entry.Cap = std::clamp(ini.Get_Int(SECTION, "LevelCap", 100), 1, 200);
+		entry.TechStart = std::clamp(ini.Get_Int(SECTION, "TechStart", 3), 1, 10);
 		Read_Level_Choices(ini, entry.Choices, entry.ChoiceCount);
 		char text[512];
 		ini.Get_String(SECTION, "Maps", DEFAULT_MAPS, text, sizeof(text));
@@ -3399,6 +3691,15 @@ char const * Horde::Setup_Text(int mode, int setup, int field)
 bool Horde::Setup_Versus(int mode, int setup)
 {
 	return(Is_Horde_Mode(mode) && HordeWave::Setup_Versus(setup));
+}
+
+
+int Horde::Start_Tech(int mode, int lobby_tech)
+{
+	if (!Is_Horde_Mode(mode)) {
+		return(lobby_tech);
+	}
+	return(HordeWave::Tech_Level(0, Lobby_Config(mode).TechStart, 0, lobby_tech));
 }
 
 

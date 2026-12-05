@@ -99,3 +99,6 @@ void CnCNet_Save_Settings(void);
 // The ports the local network lobby and its matches use, from the settings.
 int Shell_LAN_Lobby_Port(void);
 int Shell_LAN_Game_Port(void);
+
+// Test only (-SHELLSHOT=): pictures of a hosted CnCNet room of eight and sixteen seats; never connects.
+void Shell_CnCNet_Shoot(char const * folder);

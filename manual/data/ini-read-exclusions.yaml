@@ -57,6 +57,24 @@ site_exclusions:
     classification: excluded
     reason: Benchmark harness switches (a ground blend debug view, a constants override); they are not authored settings.
 
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [FenceCensus, FenceFromYard, FenceHouse, FenceWatch]
+    classification: excluded
+    reason: Benchmark harness switches that log laser fence posts and sections as they are placed, rise and go live; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [PauseAt, PauseHold, ShotBurst]
+    classification: excluded
+    reason: Benchmark harness switches that open and close the in-game menu and take an image on every frame, to check the frames round a pause; they are not authored settings.
+
+  - path: code/moveprev.cpp
+    function: MovePreview::Bench_Configure
+    keys: [PreviewCount, PreviewFrame, PreviewHold, PreviewRelease, PreviewX, PreviewY]
+    classification: excluded
+    reason: Benchmark harness switches that press, hold and release a group move order at a chosen cell for a capture; they are not authored settings.
+
   - path: code/spawner.cpp
     function: Spawner_Prepare
     keys: [AudioLog, Background]
@@ -72,15 +90,33 @@ site_exclusions:
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
-    keys: [EffectsOff, IonStrength]
+    keys: [EffectsOff, IonStrength, MutatedLook]
     classification: excluded
-    reason: Benchmark harness switches that draw the picture without named effects or scale the ion storm's strength for a capture; they are not authored settings.
+    reason: Benchmark harness switches that draw the picture without named effects, scale the ion storm's strength or pick the Mutated light's variant for a capture; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [Cheats, GodProbe]
+    classification: excluded
+    reason: Benchmark harness switches that enable cheats and run a campaign God-mode probe in unattended runs; they are not authored settings.
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
     keys: [YardTest, YardExtra]
     classification: excluded
     reason: Benchmark harness switches that place a yard test scene for a capture; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [SinkForce, SinkTune]
+    classification: excluded
+    reason: Benchmark harness switches that hold the sinking laser turrets at one pose and override their turret travel for a capture; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [ReflectDebug]
+    classification: excluded
+    reason: A benchmark harness switch that draws the reflection source mask or what each mirroring pixel took, for a capture; it is not an authored setting.
 
   - path: code/preview.cpp
     function: MapPreviewClass::Read_INI
@@ -144,6 +180,11 @@ site_exclusions:
   - path: code/mschoice.cpp
     function: MapStage::MapStage
     keys: [ClickMap, Description, MapVQ, Overlays, Scenario, Targets, VoiceOver]
+    classification: excluded
+    reason: These fields configure the legacy campaign-selection UI resource, not scenario gameplay data.
+  - path: code/shellmapsel.cpp
+    function: Read_Campaign_Links
+    keys: [Scenario]
     classification: excluded
     reason: These fields configure the legacy campaign-selection UI resource, not scenario gameplay data.
   - path: code/mschoice.cpp
@@ -225,6 +266,12 @@ site_exclusions:
     keys: [RenderThread]
     classification: excluded
     reason: A hidden diagnostic switch in the Debug section that returns the renderer to the game thread, not an authored setting.
+
+  - path: code/renderprep.cpp
+    function: Configure
+    keys: [LightJobs, RenderJobThreads, RenderJobs, RenderWalkShare, ScanJobs, TerrainJobs]
+    classification: excluded
+    reason: Hidden diagnostic switches in the Debug section that keep the picture preparation on the game thread, step by step, for comparison and measuring; they are not authored settings.
 
   - path: code/achievements.cpp
     function: Load_Catalog
@@ -354,7 +401,7 @@ site_exclusions:
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
-    keys: [AttackMarks, CursorDump, DriveCount, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, ForceDamage, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, LampDebug, LampMarks, LampsOff, NozzleTune, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, Zoom]
+    keys: [AnimDemo, AttackMarks, BridgeHit, BridgeRepair, CursorDump, DrawEvery, DriveCount, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, FillSilos, FirestormOn, ForceDamage, ForceFirestorm, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, GarrisonShow, JumpjetTrailOff, LampDebug, LampMarks, LampsOff, LightDebug, LightMode, LightTune, NozzleTune, PadTest, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, TreeBurnOff, VeinholeKill, WallSlope, Zoom]
     classification: excluded
     reason: A hidden benchmark or test-harness switch for unattended runs; it is not a supported setting.
 
@@ -708,6 +755,13 @@ site_exclusions:
 
   - path: code/saveload.cpp
     function: Get_All
+    keys: [GroupMoveFormation]
+    classification: duplicate
+    canonical_key: GroupMoveFormation
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
     keys: [GuardLeash]
     classification: duplicate
     canonical_key: GuardLeash
@@ -999,6 +1053,36 @@ site_exclusions:
 
   - path: code/ion.cpp
     function: IonStormClass::Weather_Read_Scenario_INI
-    keys: [Blue, Green, Red]
+    keys: [Ambient, Blue, Green, Red]
     classification: excluded
-    reason: The weather code re-reads the scenario's own [Lighting] tint to know the authored colour; the setting is catalogued with the scenario.
+    reason: The weather code re-reads the scenario's own [Lighting] ambient and tint to know the authored light; the setting is catalogued with the scenario.
+
+  - path: code/shellxwis.cpp
+    function: Load_Into
+    keys: [AllowUnfinishedSteps, ChatHost, ChatPort, RegisterUrl, RememberSignIn, ServerListHost, ServerListPort]
+    classification: excluded
+    reason: The XWIS lobby was retired and no menu reaches it; its dormant settings reader is not a supported setting.
+
+  - path: code/benchplay.cpp
+    function: Benchplay_Configure
+    keys: [PlayLog]
+    classification: excluded
+    reason: A hidden benchmark switch that logs gameplay state for unattended runs; it is not a supported setting.
+
+  - path: code/benchplay.cpp
+    function: Benchplay_Configure
+    keys: [RowReach, WatchAt]
+    classification: excluded
+    reason: Benchmark harness switches that move bench row placements to level ground and pick the house the observer watches at a frame, for captures; they are not authored settings.
+
+  - path: code/latgensets.cpp
+    function: LatGen_Read
+    keys: [Base, FileName, FirstSet, FirstTile, Masks, Plain, SetName, Share, Slopes, Stock]
+    classification: excluded
+    reason: The section is named by the file's own list or by the theatre, which the catalog's closed section-selector vocabulary cannot express, so these entries are not catalogued.
+
+  - path: code/isotype.cpp
+    function: Append_Generated_Sets
+    keys: [AllowBurrowing, AllowTiberium, Morphable, RampBase, TilesInSet]
+    classification: excluded
+    reason: A generated tile set takes these flags from the theatre tile set of its ground (a slope set from the theatre's ramp set, named by RampBase), whose section the catalog already holds; the section is chosen by number at run time.

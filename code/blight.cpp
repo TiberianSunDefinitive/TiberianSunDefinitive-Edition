@@ -37,6 +37,9 @@
 #include "ovrlight.h"
 #include "renderinterp.h"
 #include "rules.h"
+#include "dbgprint.h"
+#include "event.h"
+#include "spotlight.h"
 #include "savestream.h"
 #include "sun.h"
 #include "tactical.h"
@@ -45,16 +48,17 @@
 #include "xsurface.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cmath>
 
 // The pool of a tower in the GPU light pass is 40 px of glow half width (tactical.cpp); the beam spans 80% of it.
 static constexpr float POOL_BEAM_HALF_WIDTH = 0.8f * 40.0f * 256.0f / 33.94f;
 static constexpr float BEAM_PEAK = 0.26f;
-// The tower's body as the beam sees it (shares of the footprint cell's half width, screen pixels): narrow at the lamp, wide at the foot.
-static constexpr float BODY_TOP_SHARE = 0.55f;
-static constexpr float BODY_FOOT_SHARE = 0.85f;
-static constexpr float BODY_MARGIN_PX = 2.0f;
-static constexpr int BEAM_TRIM_STEPS = 64;
+// A beam toward the viewer is drawn over its tower: its lamp end's depth stands the lamp's height in rows (the body's depth nears by a row for
+// each row of height) and this many cell half widths more in front of the tower's foot, reached once the pool lies BEAM_FRONT_BLEND of them
+// below the foot on the screen.
+static constexpr float BEAM_BODY_FRONT = 1.5f;
+static constexpr float BEAM_FRONT_BLEND = 0.5f;
 
 // Under the Definitive rules a light tower circles, hunts the nearest enemy and follows it; the original sweeps its arc.
 static inline bool Spotlights_Hunt(void) { return(Rulesets::Is_Definitive()); }
@@ -65,7 +69,8 @@ const char * LightBehaviorNames[LIGHT_BEHAVIOR_COUNT] =
 	"None (Invisible)",
 	"Sweep",
 	"Circle",
-	"Follow"
+	"Follow",
+	"Hold"
 };
 
 
@@ -231,13 +236,11 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 				return static_cast<float>(base) + 32768.0f - static_cast<float>(at.Y - ty);
 			};
 			/*
-			 * The beam starts where it leaves the tower's own body, not at the lamp: a trapezoid from the lamp
-			 * (half BODY_TOP_SHARE of a cell's half width) to the foot (BODY_FOOT_SHARE of it) is the body, and
-			 * the part of the beam inside it is left out, so the beam never draws over the tower. A beam that
-			 * stays inside the body down to its foot starts below the foot.
+			 * The lamp sits on the front of the tower's head, so a beam whose pool lies nearer the viewer than the
+			 * tower's foot passes in front of the body: its lamp end takes a depth before the body's front edge and
+			 * the whole beam shows over the tower. A beam that points away keeps the lamp's own depth.
 			 */
 			float lamp_depth = depth(zstart, lamp_px);
-			float const base_depth = 0.5f * (depth(zend, left_px) + depth(zend, right_px));
 			{
 				Coord foot = there;
 				foot.Z = Map.Get_Height_GL(there);
@@ -247,38 +250,17 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 				TacticalMap->Coord_To_Pixel(Coord(foot.X + CELL_LEPTON, foot.Y, foot.Z), step_px);
 				foot_px += TacticalRect.TopLeft;
 				step_px += TacticalRect.TopLeft;
-				float const cell_half = static_cast<float>(std::abs(step_px.X - foot_px.X));
-				float const top_half = BODY_TOP_SHARE * cell_half;
-				float const foot_half = BODY_FOOT_SHARE * cell_half;
-				float const mid_x = 0.5f * static_cast<float>(left_px.X + right_px.X);
+				float const cell_half = std::max(static_cast<float>(std::abs(step_px.X - foot_px.X)), 1.0f);
 				float const mid_y = 0.5f * static_cast<float>(left_px.Y + right_px.Y);
-				float const body_h = std::max(static_cast<float>(foot_px.Y - lamp_px.Y), 1.0f);
-				float start = 1.0f;
-				for (int i = 0; i <= BEAM_TRIM_STEPS; i++) {
-					float const f = static_cast<float>(i) / static_cast<float>(BEAM_TRIM_STEPS);
-					float const x = static_cast<float>(lamp_px.X) + f * (mid_x - static_cast<float>(lamp_px.X));
-					float const y = static_cast<float>(lamp_px.Y) + f * (mid_y - static_cast<float>(lamp_px.Y));
-					float const down = std::clamp((y - static_cast<float>(lamp_px.Y)) / body_h, 0.0f, 1.0f);
-					float const half = top_half + (foot_half - top_half) * down + BODY_MARGIN_PX;
-					bool const inside = std::fabs(x - static_cast<float>(foot_px.X)) <= half && y <= static_cast<float>(foot_px.Y) + BODY_MARGIN_PX;
-					if (!inside) {
-						start = f;
-						break;
-					}
-				}
-				if (start >= 1.0f) {
-					return;
-				}
-				if (start > 0.0f) {
-					lamp_px.X = static_cast<int>(std::lround(static_cast<float>(lamp_px.X) + start * (mid_x - static_cast<float>(lamp_px.X))));
-					lamp_px.Y = static_cast<int>(std::lround(static_cast<float>(lamp_px.Y) + start * (mid_y - static_cast<float>(lamp_px.Y))));
-					lamp_depth += start * (base_depth - lamp_depth);
-				}
+				float const front = std::clamp((mid_y - static_cast<float>(foot_px.Y)) / (BEAM_FRONT_BLEND * cell_half), 0.0f, 1.0f);
+				float const lamp_rows = std::max(static_cast<float>(foot_px.Y - lamp_px.Y), 0.0f);
+				float const body_front = depth(-Tactical::Z_Lepton_To_Pixel(foot.Z), foot_px) - (lamp_rows + BEAM_BODY_FRONT * cell_half);
+				lamp_depth = std::min(lamp_depth, lamp_depth + front * (body_front - lamp_depth));
 			}
 			float const dark = std::max(std::clamp(static_cast<float>(IonStormClass::Render_Night_Level()) / 1024.0f, 0.0f, 1.0f), IonStormClass::Render_Storm_Darkness() * 0.9f);
 			float const level = 0.08f + 0.92f * std::clamp((dark - 0.05f) / 0.5f, 0.0f, 1.0f);
 			float const phase = static_cast<float>((Owner->Center_Coord().X / 64 + 7 * (Owner->Center_Coord().Y / 64)) % 97);
-			float const clock = static_cast<float>(std::fmod(RenderInterp::Wall_Seconds(), 1000.0)) + phase;
+			float const clock = static_cast<float>(std::fmod(RenderInterp::Game_Seconds(), 1000.0)) + phase;
 			GpuPost_Fx_Cone(GPU_FX_LIGHT, GPU_FX_ADD,
 				static_cast<float>(lamp_px.X - tx) + 0.5f, static_cast<float>(lamp_px.Y - ty) + 0.5f,
 				static_cast<float>(left_px.X - tx) + 0.5f, static_cast<float>(left_px.Y - ty) + 0.5f,
@@ -447,7 +429,7 @@ void BuildingLightClass::AI(void)
 	}
 
 
-	if (Behavior == LIGHT_BEHAVIOR_SWEEP || (Spotlights_Hunt() && Behavior == LIGHT_BEHAVIOR_CIRCLE)) {
+	if (Behavior == LIGHT_BEHAVIOR_SWEEP || (Spotlights_Hunt() && (Behavior == LIGHT_BEHAVIOR_CIRCLE || Behavior == LIGHT_BEHAVIOR_HOLD))) {
 		if (owner_building != NULL && owner_building->IsActive && owner_building->Is_Powered_On() && owner_building->Tag != NULL) {
 			bool found = false;
 			Cell cell = PositionCell;
@@ -546,7 +528,8 @@ void BuildingLightClass::Detach(AbstractClass const * target, bool all)
 	if (Target == target) {
 		Target = NULL;
 	}
-	if (Owner == target) {
+	// A cloaking owner detaches with all false and stays in the game: the light stays with it.
+	if (Owner == target && all) {
 		Owner = NULL;
 	}
 }
@@ -599,6 +582,20 @@ void BuildingLightClass::Set_Behavior_Type(LightBehaviorType type)
 		while (angle < 0.0) angle += DEG_TO_RAD(360);
 		while (angle > DEG_TO_RAD(360)) angle -= DEG_TO_RAD(360);
 		Speed = angle;
+	}
+
+	/*
+	**	A sweep taken up from elsewhere (a player's mode change, a trigger) also starts where the
+	**	beam points now, held to its arc, so the beam does not jump to the middle of the arc.
+	*/
+	if (Spotlights_Hunt() && Behavior == LIGHT_BEHAVIOR_SWEEP && RotationPivot != COORD_NONE && RotationTarget != COORD_NONE) {
+		double const here = std::atan2((double)PositionCoord.Y - (double)RotationPivot.Y, (double)PositionCoord.X - (double)RotationPivot.X);
+		double const rest = std::atan2((double)RotationTarget.Y - (double)RotationPivot.Y, (double)RotationTarget.X - (double)RotationPivot.X);
+		double angle = here - rest;
+		while (angle < -DEG_TO_RAD(180)) angle += DEG_TO_RAD(360);
+		while (angle > DEG_TO_RAD(180)) angle -= DEG_TO_RAD(360);
+		Speed = std::clamp(angle, Rule->SpotlightAngle / -2, Rule->SpotlightAngle / 2);
+		Acceleration = 0;
 	}
 
 	if (Behavior == LIGHT_BEHAVIOR_FOLLOW) {
@@ -797,4 +794,60 @@ bool BuildingLightClass::Unlimbo(Coord const & coord, Dir256 dir)
 		return(true);
 	}
 	return(false);
+}
+
+
+/// <summary>
+/// The mode a click on this light's tower, or Deploy, sets next (spotlight.h), or -1 where the player may not change
+/// it: outside the game's rules, or a light its scenario switched off.
+/// </summary>
+int BuildingLightClass::Player_Next_Mode(void) const
+{
+	if (!Spotlights_Hunt()) return(-1);
+	return(Spotlight::Next_Mode(IdleBehavior));
+}
+
+
+/// <summary>
+/// Sets the mode a player chose (EventClass::LIGHT_MODE, on every machine alike): the beam drops what it was chasing
+/// and takes up the mode from where it points. A circling light finds its next target by itself.
+/// </summary>
+void BuildingLightClass::Player_Set_Mode(int mode)
+{
+	if (!Spotlights_Hunt() || !Spotlight::Is_Player_Mode(mode) || !Spotlight::Is_Player_Mode(IdleBehavior)) return;
+	Target = NULL;
+	Set_Behavior_Type((LightBehaviorType)mode);
+	DebugString("[LIGHT_MODE] frame=%d tower=%d mode=%s\n", (int)Frame, Owner != NULL ? Owner->Fetch_ID() : -1, LightBehaviorNames[mode]);
+}
+
+
+/// <summary>
+/// Sends the order that steps the player's own Light Tower to its next mode, when the object is one. Returns true when
+/// the order was sent (the click or key is used up).
+/// </summary>
+bool BuildingLight_Mode_Order(ObjectClass * object)
+{
+	if (object == NULL || object->RTTI != RTTI_BUILDING || PlayerPtr == NULL) return(false);
+	BuildingClass * building = (BuildingClass *)object;
+	if (building->House != PlayerPtr || building->BuildingLight == NULL || !building->IsActive || building->Strength <= 0) return(false);
+	int const mode = building->BuildingLight->Player_Next_Mode();
+	if (mode < 0) return(false);
+	EventClass event(PlayerPtr->HeapID, EventClass::LIGHT_MODE, TargetClass(building));
+	event.Data.Stance.IsOn = (unsigned char)mode;
+	OutList.push_back(event);
+	return(true);
+}
+
+
+/// <summary>
+/// A Light Tower's hover label: its name and the mode word when it is not the default (spotlight.h), else NULL.
+/// </summary>
+char const * BuildingLight_Help_Text(BuildingClass const * building, char const * name)
+{
+	if (building == NULL || name == NULL || building->BuildingLight == NULL || !Spotlights_Hunt()) return(NULL);
+	char const * word = Spotlight::State_Word(building->BuildingLight->IdleBehavior);
+	if (word == NULL) return(NULL);
+	static char _text[96];
+	std::snprintf(_text, sizeof(_text), "%s (%s)", name, word);
+	return(_text);
 }

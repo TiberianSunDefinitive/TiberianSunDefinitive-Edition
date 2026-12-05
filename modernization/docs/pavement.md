@@ -153,7 +153,14 @@ Local only, drawn with the build grid's cell marks under the objects, nothing ov
   or blue with the flat outline levelled, red with a cross refused, nothing on pavement or road,
   faint amber or blue outside where the ground slopes. The preview is worked out again when the
   rectangle changes and every 8 frames.
-- Hint beside the cursor: `PAVE  drag to paint` (nothing to level), `PAVE 16  LEVEL 6  +$60` (a
+- Build area grid (since 26.12.1): the grid leaves the brush's own cells (one cell, or the dragged
+  rectangle) to the brush, not the type's 4x4 foundation. Cells that are already pavement (the tile
+  or its edge pieces) or road get a plain outline, no cross: a stroke passes over them. Only cells a
+  stroke would pave but may not keep the amber cross.
+- HUD explainer (since 26.12.1): with the HUD on and nothing under the mouse, the HUD's tooltip panel
+  beside the sidebar shows the type's name, the stroke's figures (the hint's lines) and what a click
+  and a drag do and cost (`PavePlan::Explainer`); the hint beside the cursor is then not drawn.
+- Hint beside the cursor (HUD off only): `PAVE  drag to paint` (nothing to level), `PAVE 16  LEVEL 6  +$60` (a
   click with level work), `PAVE 6x4  22 cells  $150` and `LEVEL 9  +$90  2 blocked` (a drag),
   `PAVE  nothing to pave`. Short of credits the last line ends `needs $240` (the whole price).
 - The owner hears the building slam once for a painted rectangle (a click plays the stock slam) and
@@ -161,6 +168,21 @@ Local only, drawn with the build grid's cell marks under the objects, nothing ov
 - Sidebar tip (`BUILDTIP.INI`): `Pavement. Fast ground that stops Tiberium and burrowing units.`;
   under Definitive `Pavement. Levels the ground. Drag to paint an area.`
 - The build grid counts a slope that levelling can reshape as usable for pavement.
+
+## Remove Pavement
+
+`GAUNPAVE` (`YRPARITY.INI`, `[BuildingTypes] 904`), `PaveRemove=yes` on a `PaveLevels=yes` type: the
+same pad, cell price, build time, reach and strokes as pavement, beside it in the sidebar (cameo
+`PAVEICON` until it has its own). A click clears the cell under the pointer, a drag a rectangle up to
+`PaveMaxSpan` a side; each cleared cell is paid at the cell price as far as the credits reach. A cell
+is cleared when it holds the pavement tile or one of its edge pieces (`ClearToPaveLat`, 16 pieces),
+no wall or structure stands on it and it is in reach of the base (`paveremove.h`). Clearing sets the
+clear tile and redoes the four neighbours' edge pieces; no ground moves. Road, map pavement of other
+sets and medians are not touched. The preview marks cleared cells amber, blocked ones red with a
+cross; the grid marks pavement open to it and leaves other ground plain. It goes through `PAVE_PLAN`
+(the type decides) and `Level_Pad` refuses it, so it is never placed whole. The computer never builds
+it (`AIBuildThis` unset). Save format `0x00023D`: building types save `PaveRemove`; an older save loads
+with it off.
 
 ## Keys, event, save
 

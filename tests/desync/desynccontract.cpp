@@ -45,7 +45,7 @@ int main(void)
 		desync.Heard(2, 20000);
 		Check(!desync.Is_Silent(2, 20000 + DesyncClass::HEARTBEAT_TIMEOUT_MS), "a heartbeat pushes the timeout out");
 		Check(desync.Is_Silent(3, 20000 + DesyncClass::HEARTBEAT_TIMEOUT_MS), "another house keeps its own clock");
-		Check(!desync.Is_Silent(8, 999999), "a house outside the table is never silent");
+		Check(!desync.Is_Silent(MAX_PLAYERS, 999999), "a house outside the table is never silent");
 		Check(!desync.Is_Silent(-1, 999999), "a negative house is never silent");
 	}
 

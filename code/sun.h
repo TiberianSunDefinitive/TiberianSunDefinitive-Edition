@@ -121,8 +121,12 @@
 
 #define MAX_LOG_LEVEL		10
 
-// Maximum number of multi players possible.
-#define	MAX_PLAYERS						8		// max # of players we can have
+// The most seats one match holds (Sole Survivor); arrays indexed by a player's house or seat are this long.
+#define	MAX_PLAYERS						16
+// The numbered start positions (waypoints 0-7) a map can declare; waypoints past them are ordinary ones.
+#define	MAX_START_POSITIONS				8
+// The most seats a mode holds unless its MODES.INI section says otherwise.
+#define	DEFAULT_MAX_PLAYERS				8
 
 enum {
 	MAX_TEAM_CLASSCOUNT=6,

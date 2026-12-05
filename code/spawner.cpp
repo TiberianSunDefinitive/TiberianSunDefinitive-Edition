@@ -12,6 +12,7 @@
 
 #include "spawner.h"
 #include "viewdiag.h"
+#include "benchplay.h"
 #include "soakinject.h"
 
 #include "spawnerconfig.h"
@@ -742,6 +743,7 @@ bool Spawner_Prepare(bool & gameloaded)
 	AudioLogMode = BackgroundMode && ini.Get_Bool("Benchmark", "AudioLog", false);
 	Soak_Inject_Configure(ini, 0);
 	Viewdiag_Configure(ini);
+	Benchplay_Configure(ini);
 	Phase1_Optimisations = ini.Get_Bool("Benchmark", "Phase1Opt", true);
 	Phase2_Optimisations = ini.Get_Bool("Benchmark", "Phase2Opt", true);
 	if (BenchmarkFrames > 0 || FrameChecksum || !Phase1_Optimisations || !Phase2_Optimisations) {

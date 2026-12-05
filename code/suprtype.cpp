@@ -25,15 +25,19 @@
 #include "mouse.h"
 #include "rulegate.h"
 #include "savestream.h"
+#include "super.h"
+#include "supportcheck.h"
 #include "sun.h"
 #include "swizzle.h"
 #include "house.h"
 #include "houstype.h"
 #include "techtype.h"
+#include "tiberium.h"
 #include "warhead.h"
 #include "weapon.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 
 // Looks up any unit, infantry, aircraft or building type by the rules name an entry holds.
@@ -460,16 +464,27 @@ SuperWeaponTypeClass * SuperWeaponTypeClass::Find_Or_Make(const char *name)
 
 
 /// <summary>
-/// Can this support power be aimed at the cell specified?
-/// Every machine runs this as the weapon fires, so without seen it reads synced state only.
+/// Can this support power be aimed at the cell specified? See Support_Refusal.
 /// </summary>
 /// <param name="object">The object under the cursor, or NULL to look at the cell alone.</param>
-/// <param name="seen">For the cursor only: a structure under the local player's shroud does
-/// not count, so that the cursor cannot be used to find one.</param>
 bool SuperWeaponTypeClass::Is_Valid_Target(Cell const & cell, ObjectClass const * object, HouseClass const * house, bool seen) const
 {
+	return(Support_Refusal(cell, house, seen) == SupportCheck::REFUSE_NONE);
+}
+
+
+/// <summary>
+/// Why this support power cannot be aimed at the cell (a SupportCheck::Refusal), or REFUSE_NONE. It holds every
+/// check that could stop a call once it is paid for: an air raid needs an enemy structure in its area, a drop a
+/// cell where its transport can set down and let its passengers out, a seeding run ground that can take
+/// Tiberium. Every machine runs it as the power fires, so without seen it reads synced state only.
+/// </summary>
+/// <param name="seen">For the cursor only: a structure under the local player's shroud does
+/// not count, so that the cursor cannot be used to find one.</param>
+int SuperWeaponTypeClass::Support_Refusal(Cell const & cell, HouseClass const * house, bool seen) const
+{
 	if (!Map.In_Local_Radar(cell)) {
-		return(false);
+		return(SupportCheck::REFUSE_OUTSIDE);
 	}
 	if (IsBuildingTarget) {
 		int const radius = Area_Radius(house);
@@ -479,13 +494,47 @@ bool SuperWeaponTypeClass::Is_Valid_Target(Cell const & cell, ObjectClass const 
 				if (dx * dx + dy * dy > radius * radius || !Map.In_Local_Radar(spot)) continue;
 				if (seen && Map[spot].Is_Shrouded()) continue;
 				if (Is_Raid_Target(Map[spot].Cell_Building(), house, dx == 0 && dy == 0)) {
-					return(true);
+					return(SupportCheck::REFUSE_NONE);
 				}
 			}
 		}
-		return(false);
+		return(SupportCheck::REFUSE_NO_TARGET);
 	}
-	return(true);
+	if (Type == SUPER_SUPPORT_DROP && Transport != NULL) {
+		if (SuperClass::Support_Landing_Cell(this, cell) != CELL_NONE) {
+			return(SupportCheck::REFUSE_NONE);
+		}
+		// A tunnelling transport surfaces where it lands; an aircraft sets down.
+		return(Transport->RTTI == RTTI_AIRCRAFTTYPE ? SupportCheck::REFUSE_NO_LANDING : SupportCheck::REFUSE_NO_SURFACE);
+	}
+	if (Type == SUPER_SEED_TIBERIUM) {
+		int const radius = Area_Radius(house);
+		for (int dy = -radius; dy <= radius; dy++) {
+			for (int dx = -radius; dx <= radius; dx++) {
+				Cell const spot(cell.X + dx, cell.Y + dy);
+				// Only the play area counts: Tiberium in the hidden border past the map's edge is out of everyone's reach.
+				if (std::abs(dx) + std::abs(dy) > radius || !Map.In_Local_Radar(spot)) continue;
+				if (Seed_Takes(Map[spot])) {
+					return(SupportCheck::REFUSE_NONE);
+				}
+			}
+		}
+		return(SupportCheck::REFUSE_NO_GROUND);
+	}
+	return(SupportCheck::REFUSE_NONE);
+}
+
+
+/// <summary>
+/// Why the local player's cursor refuses the cell for this support power: unexplored ground where the power may
+/// not be aimed, else Support_Refusal as the player sees the map. Presentation only.
+/// </summary>
+int SuperWeaponTypeClass::Cursor_Refusal(Cell const & cell) const
+{
+	if (!IsShroudTarget && Map.In_Radar(cell) && Map[cell].Is_Shrouded()) {
+		return(SupportCheck::REFUSE_SHROUD);
+	}
+	return(Support_Refusal(cell, PlayerPtr, !IsShroudTarget));
 }
 
 
@@ -513,6 +562,50 @@ bool SuperWeaponTypeClass::Is_Raid_Target(TechnoClass const * techno, HouseClass
 
 
 /// <summary>
+/// Fetches the seeding warhead this power's craft drops, or NULL when the power seeds nothing
+/// (not a seeding run, no craft, or a craft whose weapon plants no Tiberium).
+/// </summary>
+WarheadTypeClass const * SuperWeaponTypeClass::Seed_Warhead(void) const
+{
+	if (Type != SUPER_SEED_TIBERIUM || Aircraft == NULL) {
+		return(NULL);
+	}
+	WeaponDataStruct const * data = Aircraft->Get_Weapon(0);
+	WarheadTypeClass const * warhead = (data != NULL && data->Weapon != NULL) ? data->Weapon->WarheadPtr : NULL;
+	if (warhead == NULL || warhead->SeedTiberium < 0 || warhead->SeedTiberium >= Tiberiums.Count()) {
+		return(NULL);
+	}
+	return(warhead);
+}
+
+
+/// <summary>
+/// Would this power's seed bomb plant on the cell? It mirrors Explosion_Damage and
+/// CellClass::Place_Tiberium: a cell with a structure is skipped; bare ground that can take the
+/// warhead's Tiberium germinates; a cell already carrying that Tiberium thickens while it can
+/// still grow. Reads synced map state only.
+/// </summary>
+bool SuperWeaponTypeClass::Seed_Takes(CellClass const & cell) const
+{
+	if (cell.Cell_Building() != NULL) {
+		return(false);
+	}
+	WarheadTypeClass const * warhead = Seed_Warhead();
+	if (warhead == NULL) {
+		return(cell.Can_Tiberium_Germinate(NULL));
+	}
+	TiberiumClass const * tiberium = Tiberiums[warhead->SeedTiberium];
+	if (warhead->SeedStage >= tiberium->FrameCount) {
+		return(false);
+	}
+	if (cell.Can_Tiberium_Germinate(tiberium)) {
+		return(true);
+	}
+	return(cell.Can_Tiberium_Grow() && cell.Tiberium_Type_Here() == (TiberiumType)warhead->SeedTiberium);
+}
+
+
+/// <summary>
 /// Fetches the radius in cells of the area this power acts on around its aim point. A radar
 /// scan's is its RevealRadius and a seeding run's is the diamond its bomb seeds, whatever
 /// AreaRadius= says, so that the answer is what the simulation does. For the rest it is
@@ -523,10 +616,9 @@ int SuperWeaponTypeClass::Area_Radius(void) const
 	if (Type == SUPER_RADAR_SCAN) {
 		return(RevealRadius);
 	}
-	if (Type == SUPER_SEED_TIBERIUM && Aircraft != NULL) {
-		WeaponDataStruct const * data = Aircraft->Get_Weapon(0);
-		WarheadTypeClass const * warhead = (data != NULL && data->Weapon != NULL) ? data->Weapon->WarheadPtr : NULL;
-		if (warhead != NULL && warhead->SeedTiberium >= 0) {
+	if (Type == SUPER_SEED_TIBERIUM) {
+		WarheadTypeClass const * warhead = Seed_Warhead();
+		if (warhead != NULL) {
 			return(warhead->SeedRadius);
 		}
 	}
@@ -656,10 +748,7 @@ bool SuperWeaponTypeClass::Is_Support_Aircraft(TechnoTypeClass const * type)
 ActionType SuperWeaponTypeClass::What_Action(Cell const & cell, ObjectClass * object)
 {
 	if (IsSupportPower) {
-		if (!IsShroudTarget && Map[cell].Is_Shrouded()) {
-			return(ACTION_SUPPORT_NO);
-		}
-		return(Is_Valid_Target(cell, object, PlayerPtr, !IsShroudTarget) ? Action : ACTION_SUPPORT_NO);
+		return(Cursor_Refusal(cell) == SupportCheck::REFUSE_NONE ? Action : ACTION_SUPPORT_NO);
 	}
 
 	if (Type != SUPER_EM_PULSE) {

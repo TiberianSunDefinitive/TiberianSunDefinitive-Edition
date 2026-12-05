@@ -12,6 +12,7 @@
 #include "overlaystate.h"
 
 #include <cstdio>
+#include <cstring>
 
 using namespace OverlayState;
 
@@ -127,6 +128,50 @@ int main()
 		Open(t);
 		t.Reset();
 		Check(!t.Is_Active(), "reset stands the hand-off down");
+	}
+
+	{
+		Check(Is_Discord_Process_Name("discord.exe") && Is_Discord_Process_Name("DiscordCanary.exe")
+			&& Is_Discord_Process_Name("DiscordPTB.exe") && Is_Discord_Process_Name("DiscordDevelopment.exe")
+			&& !Is_Discord_Process_Name("DiscordHook64.dll") && !Is_Discord_Process_Name(nullptr),
+			"Discord OOP host executable classification");
+		Check(Classify_Oop_Window("Discord.exe", true, true)
+			&& !Classify_Oop_Window("Discord.exe", false, true)
+			&& !Classify_Oop_Window("Discord.exe", true, false)
+			&& !Classify_Oop_Window("notepad.exe", true, true),
+			"OOP overlay window requires Discord process, topmost, and overlap");
+
+		Tracker t;
+		Signals s;
+		s.ModulePresent = false;
+		s.AppActive = false;
+		s.OopOverlayActive = true;
+		Check(t.Update(s) == EVENT_NONE && t.Update(s) == EVENT_OPENED && t.Is_Active(),
+			"OOP Discord overlay opens without module loaded or app focus");
+		s.OopOverlayActive = false;
+		s.AppActive = true;
+		Check(t.Update(s) == EVENT_CLOSED && !t.Is_Active(),
+			"OOP Discord overlay closes promptly when focus returns");
+	}
+
+	{
+		Check(!Suspend_Kept_Audio(false, true, true), "sound keeps running while Discord's overlay has the focus");
+		Check(Suspend_Kept_Audio(false, true, false), "sound is suspended once the overlay is gone and the game is still in the background");
+		Check(!Suspend_Kept_Audio(true, true, false) && !Suspend_Kept_Audio(false, false, false),
+			"nothing to suspend when the game has the focus or the sound was already suspended");
+	}
+
+	{
+		char word[32];
+		Check(Hostile_Layer("HIGHDPIAWARE 16BITCOLOR 8And16BitTimedPriSync", word, sizeof(word)) && std::strcmp(word, "16BITCOLOR") == 0,
+			"the reduced colour layer the old installers set is found");
+		Check(Hostile_Layer("~ RUNASADMIN", word, sizeof(word)) && std::strcmp(word, "RUNASADMIN") == 0, "run as administrator is found");
+		Check(Hostile_Layer("$ win98", word, sizeof(word)) && std::strcmp(word, "WIN98") != 0 && std::strcmp(word, "win98") == 0,
+			"layers are matched without regard to case and copied as written");
+		Check(!Hostile_Layer("HIGHDPIAWARE DISABLEDXMAXIMIZEDWINDOWEDMODE", word, sizeof(word)), "DPI and full-screen optimisation layers are harmless");
+		Check(!Hostile_Layer("", word, sizeof(word)) && !Hostile_Layer(nullptr, word, sizeof(word)), "no layers, nothing found");
+		char tiny[4];
+		Check(Hostile_Layer("16BITCOLOR", tiny, sizeof(tiny)) && std::strcmp(tiny, "16B") == 0, "the copy is cut to the buffer");
 	}
 
 	return(Failures == 0 ? 0 : 1);

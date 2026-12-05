@@ -154,7 +154,11 @@ void Test_Event_Contract(void)
 	Check(EventClass::LATENCYFUDGE == 35, "the last inherited event keeps numeric ID 35");
 	Check(EventClass::PAVE_PLAN == 49 && EventClass::DROP_CUTOFF == 50, "the added events keep their numbers");
 	Check(EventClass::STANCE_SET == 51 && EventClass::DROP_REPORT == 52 && EventClass::DROP_QUERY == 53 && EventClass::DROP_NEED == 54
-		&& EventClass::DROP_RELAY == 55 && EventClass::LAST_EVENT == 56, "the drop agreement events follow the highest event in use");
+		&& EventClass::DROP_RELAY == 55, "the drop agreement events follow the highest event in use");
+	Check(EventClass::LIGHT_MODE == 56 && EventClass::LAST_EVENT == 57, "the Light Tower mode order follows them");
+	Check(EventClass::EventLength[EventClass::LIGHT_MODE] == sizeof(std::declval<EventClass>().Data.Stance),
+		"the Light Tower mode order carries the tower and the mode");
+	Check(std::strcmp(EventClass::EventNames[EventClass::LIGHT_MODE], "LIGHT_MODE") == 0, "the Light Tower mode order is named in the event table");
 	Check(EventClass::EventLength[EventClass::STANCE_SET] == sizeof(std::declval<EventClass>().Data.Stance),
 		"the stance order carries the unit and the stance");
 	Check(EventClass::PAVE_PLAN == 49, "the pavement plan order keeps numeric ID 49");
@@ -888,7 +892,7 @@ void Test_Global_Packets(void)
 	Check_Global_Error(packet, packet_size, member, NetGlobal::DecodeError::INVALID_KICK_PLAYER,
 		"a kick target must be a current session member");
 
-	Check(sizeof(GlobalPacketType) == 455, "the global packet keeps its wire size");
+	Check(sizeof(GlobalPacketType) == 655, "the global packet keeps its wire size");
 
 	NetGlobal::ValidationContext master = Member_Context();
 	master.MasterPlayerID = 2;

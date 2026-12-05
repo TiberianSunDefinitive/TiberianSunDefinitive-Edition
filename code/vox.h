@@ -30,5 +30,12 @@ void Set_Speech_Voice(bool cabal);
 bool Is_Extended_Voice_Ready(VoxType voice);
 VoxType Extended_Voice_Or(VoxType voice, VoxType fallback);
 bool Is_Original_Voice_Present(VoxType voice);
+bool Is_Restored_Voice_Ready(VoxType voice);
+VoxType Restored_Voice_Or(VoxType voice, VoxType fallback);
+
+class HouseClass;
+void Speech_Note_Resign(HouseClass const * house);
+bool Speech_Has_Resigned(HouseClass const * house);
+void Speech_Clear_Match(void);
 
 extern char const * Speech[VOX_COUNT];

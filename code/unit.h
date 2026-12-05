@@ -230,6 +230,7 @@ class UnitClass : public FootClass
 		virtual void Draw_It(Point2D const & point, Rect const & cliprect) const override;
 		virtual void Unit_Draw_Voxel(Point2D xyoff, Rect rect, int intensity) const;
 		virtual void Unit_Draw_Shape(Point2D xyoff, Rect rect, int intensity) const;
+		DirType Sprite_Barrel_Pitch(void) const;
 		virtual void Unit_Blit_Voxel(Surface& surface, Point2D xyoff, Rect rect, int alpha) const;
 
 		/*

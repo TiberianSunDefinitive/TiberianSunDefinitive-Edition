@@ -35,8 +35,9 @@
  * them with the old screen ellipse (their depth is the ground behind them, units write none).
  *
  * Cost: lights are binned on the CPU into 64 x 64 pixel tiles; one quad per tile that any light
- * reaches, one draw per list and piece; the shader loops over that tile's lights only (at most
- * GPU_LIGHT_MAX_PER_TILE). Nothing is uploaded or drawn when no light is in view.
+ * reaches, one draw per list and piece; the shader loops over that tile's lights only. The lists, the
+ * tile entries and the data texture grow with what a frame holds (gpulight.cpp); nothing is uploaded or
+ * drawn when no light is in view.
  */
 
 enum {
@@ -84,6 +85,7 @@ namespace GpuLightLook {
 	static constexpr float SHADOW_UNIT_LIFT = 24.0f;		// Head- and taillight dots: leptons above their point.
 	static constexpr float SHADOW_FLASH_LIFT = 48.0f;		// Flashes: leptons above their point.
 	static constexpr float SHADOW_FLASH_CLEAR = 64.0f;		// Flashes: no occluder this close to the source.
+	static constexpr float FLASH_VERTICAL = 0.5f;			// Flashes: height distance counts this much, so a blast lights a cliff face up its height.
 	// Light tower pools (2026-11-15): the lamp stands this many leptons above the tower's centre,
 	// the point its beam lines are drawn from (blight.cpp BuildingLightClass::Draw_It, there.Z + 430).
 	static constexpr float SHADOW_TOWER_LAMP_Z = 430.0f;
@@ -117,6 +119,14 @@ namespace GpuLightLook {
 	static constexpr float TOWER_SPILL = 0.40f;			// Bounce share at the face's foot ...
 	static constexpr float TOWER_SPILL_TOP = 0.50f;		// ... times this at the body box's top.
 	static constexpr float TOWER_SPILL_OUT = 96.0f;		// Leptons in front of the face the lit ground is read at.
+	/*
+	 * Low walls (wall overlays and wall-like structures: sandbags, concrete and Nod walls, Firestorm plates, laser
+	 * fence sections). A tower beam places their pixels on the box of their cell, as high as their art
+	 * (GpuLight_Low_Occluders, fs_worldlight.sc u_wlLow), not as an upright card standing on the frame's bottom row.
+	 */
+	static constexpr float LOW_WALL_MAX = 208.0f;		// The tallest such wall (leptons): how far up the view ray its cell is looked for.
+	static constexpr float LOW_WALL_KEY_BACK = 96.0f;	// Leptons of X + Y behind its cell the depth key may place the foot of its art ...
+	static constexpr float LOW_WALL_KEY_FRONT = 128.0f;	// ... and in front of it.
 	/*
 	 * The body box's roof stands at a height per screen column of the type's frame 0 (ee22): the height that puts the
 	 * column's top pixel on the box's back edge, with plateaus narrower than ROOF_SPIKE_COLS removed (chimneys,
@@ -217,8 +227,8 @@ namespace GpuLightLook {
 	static constexpr float CAST_INF_HEIGHT = 140.0f;		// ... and height above the feet.
 	static constexpr float CAST_INF_SOFT = 0.35f;			// ... soft edge (share of the radius), plus the growth above.
 	static constexpr float CAST_FOG_STEP = 128.0f;			// Fog / shroud test spacing along the shadow (leptons); it stops before the first such cell.
-	static constexpr int CAST_MAX = 1024;					// Casters a frame (both kinds); more are dropped.
-	static constexpr int CAST_MAX_PER_TILE = 32;
+	static constexpr int CAST_MAX = 65536;					// Casters a frame (both kinds), a bound no view reaches; more are dropped and counted.
+	static constexpr int CAST_MAX_PER_TILE = 2048;			// As the caster loop of fs_worldlight.sc.
 	/*
 	 * Direction-aware light on vehicles (2026-11-15, fs_gpusprite.sc; voxel images drawn from
 	 * their true-colour twin, which carries each voxel's view-space normal). The object light's
@@ -269,8 +279,8 @@ namespace GpuLightLook {
 	static constexpr float BLD_FLAT_HI = 40.0f;
 	static constexpr float BLD_EDGE_PX = 16.0f;		// The effect fades to none over this many pixels at the building's screen box.
 	static constexpr float BLD_MARGIN = 128.0f;		// Leptons the box reaches past the footprint across the screen.
-	static constexpr int BLD_MAX = 512;				// Buildings a frame.
-	static constexpr int BLD_MAX_PER_TILE = 16;
+	static constexpr int BLD_MAX = 32768;			// Buildings a frame, a bound no view reaches (every Firestorm wall section is one).
+	static constexpr int BLD_MAX_PER_TILE = 1024;	// As the building loops of fs_worldlight.sc.
 	// Simulated HDR (fs_hdrresolve.sc): flash energy E = sum of -ln(1 - a) per light (a float
 	// target), shown as S + (1 - S)(1 - exp(-E)); energy past HDR_HOT is "beyond white".
 	static constexpr float HDR_HOT = 2.6f;				// Above any single flash (strength cap 0.92: -ln(0.08) = 2.53); only piled-up flashes pass it.
@@ -281,9 +291,17 @@ namespace GpuLightLook {
 	static constexpr int BLOOM_MARGIN = 128;			// View pixels the resolve reaches past the flash tiles (the blur's reach).
 }
 
-static constexpr int GPU_LIGHT_MAX = 2048;			// Both lists together.
+/*
+ * The lists, the tile entries and the data texture grow with what a frame holds, so these are bounds on a
+ * runaway frame, not budgets: a night base of 196 powered structures behind 736 active Firestorm wall sections
+ * at 3840 x 2160 asks for 11,886 lights and 330 in its fullest tile. A tile over its bound keeps its first
+ * lights in the order they were added and shows as a square block of missing light; what is lost is counted
+ * (GpuLightLossStats, the [GPULIGHT_LOSS] log line).
+ */
+static constexpr int GPU_LIGHT_MAX = 131072;			// Both lists together.
+static constexpr int GPU_LIGHT_FLASH_RESERVE = 16384;	// Places of them the WORLD list leaves for the FLASH list.
 static constexpr int GPU_LIGHT_TILE = 64;			// Binning tile, view pixels.
-static constexpr int GPU_LIGHT_MAX_PER_TILE = 64;
+static constexpr int GPU_LIGHT_MAX_PER_TILE = 4096;	// As the light loops of fs_worldlight.sc.
 
 struct GpuWorldLight {
 	int Kind = GPU_LIGHT_POINT;
@@ -414,8 +432,35 @@ struct GpuLightRoofStats {
 	bool ZShape = false;	// The z-shape texture was bound at the last submit, so key matches can run.
 };
 void GpuLight_Get_Roof_Stats(GpuLightRoofStats & out);
+/*
+ * What the limits cost since the last call (the call clears it): lights refused by GpuLight_Add per list, and
+ * over the staged frames the most lights any tile asked for, the tiles over GPU_LIGHT_MAX_PER_TILE and the
+ * tile entries they lost, tiles left unlit because the data texture was full, building records refused and
+ * building entries lost to BLD_MAX_PER_TILE. All zero in a frame that lost nothing.
+ */
+struct GpuLightLossStats {
+	int Frames = 0;					// Staged frames in the window.
+	int Lights[GPU_LIGHT_LISTS] = {};	// Most lights a frame, per list.
+	int Refused[GPU_LIGHT_LISTS] = {};	// Lights GpuLight_Add turned away (list full).
+	int TileDemand[GPU_LIGHT_LISTS] = {};	// Most lights one tile asked for.
+	int TilesOver[GPU_LIGHT_LISTS] = {};	// Tiles over the limit, most in one frame.
+	int EntriesLost[GPU_LIGHT_LISTS] = {};	// Tile entries dropped, most in one frame.
+	int TilesUnlit = 0;				// Tiles emptied because the data texture was full.
+	int Buildings = 0;				// Most building records a frame.
+	int BuildingsRefused = 0;
+	int BuildingTileDemand = 0;
+	int BuildingEntriesLost = 0;
+	int DataRows = 0;				// Most data texture rows staged.
+	int DataRowsHeld = 0;			// Rows the data texture holds now (it grows to what a frame stages).
+	int DataRowsMax = 0;			// Rows it can grow to on this device.
+	int CastersDropped = 0;			// Unit shadows left out (list full, or no room in the data texture).
+};
+void GpuLight_Take_Loss_Stats(GpuLightLossStats & out);
 // Forgets the lists (a frame that does not use the pass), so nothing stale is drawn.
 void GpuLight_Clear(void);
+// Bench only (SPAWN.INI [Benchmark] LightDebug; viewdiag.cpp): 1 draws how the WORLD list places the pixels near a
+// tower pool instead of lighting them (fs_worldlight.sc u_wlMode.w).
+void GpuLight_Set_Debug(int mode);
 int GpuLight_Count(int list);
 
 // Only called by bgfx renderer translation units: the scene target view, the world target's top
@@ -439,6 +484,9 @@ uint16_t * GpuLight_Tower_Occluders(void);
 // The ground alone (no structures), zero under shroud and outside the map (B channel of the texture): the heights the
 // terrain's sun shadows march over.
 uint16_t * GpuLight_Ground_Occluders(void);
+// Low walls (A channel): the height of the wall overlay or wall-like structure standing on the cell, 0 where none
+// stands. Same scale; marked for upload like the others.
+uint16_t * GpuLight_Low_Occluders(void);
 void GpuLight_Occluders_Changed(int x0, int y0, int x1, int y1);	// Cells, x1 / y1 exclusive.
 void GpuLight_Occluders_Set_Ready(bool ready);
 // The occluder height map as a texture (RGBA16, value x 65535 / GPU_LIGHT_OCC_SCALE = leptons; R the map, G the

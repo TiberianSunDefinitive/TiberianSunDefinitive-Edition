@@ -48,22 +48,35 @@ void Test_Stamp_List()
 {
 	// Every stamp ever issued keeps its value: these are the values older builds wrote.
 	bool all_known = SaveStamps::Is_Known(0x000100) && SaveStamps::Is_Known(0x000200);
-	for (unsigned int stamp = 0x000201; stamp <= 0x00023C; stamp++) {
+	for (unsigned int stamp = 0x000201; stamp <= 0x00023D; stamp++) {
 		all_known = all_known && SaveStamps::Is_Known(stamp);
 	}
-	Check(all_known, "0.1.0, the bare 0.2.0 stamp and 0x000201 to 0x00023C all load");
+	Check(all_known, "0.1.0, the bare 0.2.0 stamp and 0x000201 to 0x00023D all load");
 	Check(SaveStamps::Is_Known(SaveStamps::Newest), "the newest stamp loads");
 	Check(!SaveStamps::Is_Known(SaveStamps::Newest + 1), "a stamp newer than this build does not");
 	Check(!SaveStamps::Is_Known(0), "zero is not a stamp");
 	Check(!SaveStamps::Is_Known(0x000101) && !SaveStamps::Is_Known(0x0001FF), "the gap between 0.1.0 and 0.2.0 is not accepted");
 	Check(!SaveStamps::Is_Known(0x03000300), "upstream's 0x03000300 stamp is not accepted");
-	Check(SaveStamps::Newest >= 0x00023C, "the stamp counter never goes backwards");
+	Check(SaveStamps::Newest >= 0x00023D, "the stamp counter never goes backwards");
 	Check(SaveStamps::Immunity_Tristate == 0x000237 && SaveStamps::Newest > SaveStamps::Immunity_Tristate, "the three-valued ImmuneToEMP takes stamp 0x000237");
 	Check(SaveStamps::Build_Queue_Numbers == 0x000238 && SaveStamps::Newest > SaveStamps::Build_Queue_Numbers, "the build queue numbers take stamp 0x000238");
 	Check(SaveStamps::Unit_Stances == 0x000239 && SaveStamps::Newest > SaveStamps::Unit_Stances, "the unit stances take stamp 0x000239");
 	Check(SaveStamps::Tertiary_Weapon == 0x00023A && SaveStamps::Newest > SaveStamps::Tertiary_Weapon, "the tertiary weapon timer takes stamp 0x00023A");
 	Check(SaveStamps::Shrinking_Zone == 0x00023B && SaveStamps::Newest > SaveStamps::Shrinking_Zone, "the shrinking zone takes stamp 0x00023B");
-	Check(SaveStamps::Friendly_Fire == 0x00023C && SaveStamps::Newest == SaveStamps::Friendly_Fire, "the friendly fire option takes stamp 0x00023C, now the newest");
+	Check(SaveStamps::Friendly_Fire == 0x00023C && SaveStamps::Newest > SaveStamps::Friendly_Fire, "the friendly fire option takes stamp 0x00023C");
+	Check(SaveStamps::Pave_Remove == 0x00023D && SaveStamps::Newest > SaveStamps::Pave_Remove, "PaveRemove= takes stamp 0x00023D");
+	Check(SaveStamps::Horde_Routes == 0x00023E && SaveStamps::Newest > SaveStamps::Horde_Routes, "the Horde stuck counts take stamp 0x00023E");
+	Check(SaveStamps::Cliff_Leap == 0x00023F && SaveStamps::Newest > SaveStamps::Cliff_Leap, "the cliff leap keys and locomotor take stamp 0x00023F");
+	Check(SaveStamps::Horde_Scale == 0x000240 && SaveStamps::Newest > SaveStamps::Horde_Scale, "the Horde tables saved by use take stamp 0x000240");
+	Check(SaveStamps::Leap_Damage_Water_Hover == 0x000241 && SaveStamps::Newest > SaveStamps::Leap_Damage_Water_Hover, "the leap damage and water hover take stamp 0x000241");
+	Check(SaveStamps::Is_Known(SaveStamps::Leap_Damage_Water_Hover), "saves of 0x000241 load");
+	Check(SaveStamps::Laser_Fence_Rise == 0x000242 && SaveStamps::Newest == SaveStamps::Laser_Fence_Rise, "rising laser fence sections take stamp 0x000242, now the newest");
+	Check(SaveStamps::Horde_Scale + 1 == SaveStamps::Leap_Damage_Water_Hover && SaveStamps::Leap_Damage_Water_Hover + 1 == SaveStamps::Laser_Fence_Rise, "0x000240, 0x000241 and 0x000242 are consecutive");
+	Check(SaveStamps::Is_Known(SaveStamps::Laser_Fence_Rise), "saves of 0x000242 load");
+	Check(SaveStamps::Horde_Routes + 1 == SaveStamps::Cliff_Leap && SaveStamps::Cliff_Leap + 1 == SaveStamps::Horde_Scale, "0x00023E, 0x00023F and 0x000240 are consecutive");
+	Check(SaveStamps::Is_Known(SaveStamps::Cliff_Leap) && SaveStamps::Is_Known(SaveStamps::Horde_Scale), "saves of 0x00023F and 0x000240 load");
+	Check(SaveStamps::Is_Known(SaveStamps::Horde_Routes) && SaveStamps::Is_Known(SaveStamps::Pave_Remove), "saves of 26.12.1 (0x00023E) with the 512-entry Horde table and 0x00023D with the 256-entry table still load");
+	Check(SaveStamps::Is_Known(SaveStamps::Pave_Remove) && SaveStamps::Is_Known(SaveStamps::Friendly_Fire), "saves of 0x00023D and 26.12.0 (0x00023C) still load");
 	Check(SaveStamps::Is_Known(0x000229) && SaveStamps::Is_Known(0x000237), "saves from before the queue numbers still load");
 	Check(SaveStamps::Is_Known(0x000236) && SaveStamps::Is_Known(0x000235), "saves with the plain ImmuneToEMP flag still load");
 }

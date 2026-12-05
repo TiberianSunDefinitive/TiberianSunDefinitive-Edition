@@ -103,6 +103,7 @@ class FlyLocomotionClass : public LocomotionClass
 		bool Is_In_Flight(void);
 		void Tumble(void);
 		bool Needs_To_Land(void);
+		bool Hold_Hover(void);
 		bool Is_Locked_To_Straight_Flight(void);
 
 	private:

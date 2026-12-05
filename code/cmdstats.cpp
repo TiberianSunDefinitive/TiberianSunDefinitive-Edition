@@ -79,6 +79,7 @@ namespace
 			case EventClass::BUILD_QUEUE:
 			case EventClass::WALL_PLAN:
 			case EventClass::PAVE_PLAN:
+			case EventClass::LIGHT_MODE:
 				return(true);
 
 			default:
@@ -115,6 +116,7 @@ namespace
 
 			case EventClass::PRONE_HOLD:
 			case EventClass::STANCE_SET:
+			case EventClass::LIGHT_MODE:
 				key = Hash_Bytes(key, &event.Data.Stance.IsOn, sizeof(event.Data.Stance.IsOn));
 				return(true);
 

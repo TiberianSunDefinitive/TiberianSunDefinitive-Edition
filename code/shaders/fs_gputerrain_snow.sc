@@ -1,0 +1,2 @@
+#define TERRAIN_SNOW 1
+#include "fs_gputerrain.sc"

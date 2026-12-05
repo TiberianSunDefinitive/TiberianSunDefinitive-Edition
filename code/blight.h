@@ -128,4 +128,12 @@ class BuildingLightClass : public ObjectClass
 		TechnoClass * Find_Nearest_Enemy(void) const;
 		bool Is_Valid_Target(TechnoClass const * target) const;
 		void Return_To_Idle(void);
+
+		int Player_Next_Mode(void) const;
+		void Player_Set_Mode(int mode);
 };
+
+class BuildingClass;
+// A player's Light Tower modes (spotlight.h): the order a click or Deploy sends, and the hover label's state word.
+bool BuildingLight_Mode_Order(ObjectClass * object);
+char const * BuildingLight_Help_Text(BuildingClass const * building, char const * name);

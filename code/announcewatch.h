@@ -11,7 +11,8 @@ class TechnoClass;
 */
 namespace AnnounceWatch
 {
-	// Call once per logic frame: speaks when enemy units enter the range of the player's sensor arrays.
+	// Call once per logic frame: speaks when enemy units enter the range of the player's sensor arrays,
+	// and when a Tiberium lifeform comes into view.
 	void Sensor_AI(void);
 
 	// A light tower's beam has started following target.

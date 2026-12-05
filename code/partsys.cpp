@@ -30,9 +30,11 @@
 #include "gpusprite.h"
 #include "house.h"
 #include "inline.h"
+#include "ion.h"
 #include "laser.h"
 #include "light.h"
 #include "matrix3d.h"
+#include "mechprint.h"
 #include "motlib.h"
 #include "ovrlight.h"
 #include "particle.h"
@@ -1173,6 +1175,19 @@ static void Vfx_Draw_Soft_Puff(
  * direction in ground axes (x right, y toward the viewer, the screen's down); without it a fixed key light from the
  * upper left, softer.
  */
+/*
+ * The ground is drawn darkened for the hour; the marks' colours are daylight colours, so they take the same share
+ * (NightShade), or a groove's lit wall and a snow print shine at night. Set once per rendered frame.
+ */
+static float _GpuShade[3] = { 1.0f, 1.0f, 1.0f };
+
+static void Vfx_Gpu_Update_Shade(void)
+{
+	float tint[3];
+	IonStormClass::Render_Night_Tint(tint);
+	NightShade::Scale(IonStormClass::Render_Night_Headroom(false), tint, _GpuShade);
+}
+
 static void Vfx_Gpu_Groove(float sx, float sy, float ex, float ey, float a, float wall = 1.0f)
 {
 	float const dev = Dev_Look(DEVLOOK_RELIEF);
@@ -1202,11 +1217,12 @@ static void Vfx_Gpu_Groove(float sx, float sy, float ex, float ey, float a, floa
 	float const light = std::min(1.0f, a * (snow ? 0.8f : 0.6f) * k);
 	nx *= wall;
 	ny *= wall;
-	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx + nx, sy + ny, ex + nx, ey + ny, 0.5f, 0.05f, 0.045f, 0.04f, dark, dark);
+	float const * const sh = _GpuShade;
+	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx + nx, sy + ny, ex + nx, ey + ny, 0.5f, 0.05f * sh[0], 0.045f * sh[1], 0.04f * sh[2], dark, dark);
 	if (snow) {
-		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx - nx, sy - ny, ex - nx, ey - ny, 0.5f, 0.97f, 0.98f, 1.0f, light, light);
+		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx - nx, sy - ny, ex - nx, ey - ny, 0.5f, 0.97f * sh[0], 0.98f * sh[1], 1.0f * sh[2], light, light);
 	} else {
-		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx - nx, sy - ny, ex - nx, ey - ny, 0.5f, 0.80f, 0.74f, 0.62f, light, light);
+		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx - nx, sy - ny, ex - nx, ey - ny, 0.5f, 0.80f * sh[0], 0.74f * sh[1], 0.62f * sh[2], light, light);
 	}
 }
 
@@ -1229,13 +1245,14 @@ static void Vfx_Gpu_Segment(float ox, float oy, int x0, int y0, int x1, int y1, 
 	ey += 0.5f - oy;
 	float const a = static_cast<float>(std::min(alpha_256, 256)) / 256.0f;
 	Vfx_Gpu_Groove(sx, sy, ex, ey, a);
-	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx, sy, ex, ey, 0.5f, r / 255.0f, g / 255.0f, b / 255.0f, a, a);
+	float const * const sh = _GpuShade;
+	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx, sy, ex, ey, 0.5f, r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, a, a);
 	if (thick) {
 		// The edge pixel below (shallow) or to the right (steep) at five eighths.
 		float const ea = static_cast<float>(std::min((alpha_256 * 5) >> 3, 256)) / 256.0f;
 		float const offx = (adx >= ady) ? 0.0f : 1.0f;
 		float const offy = (adx >= ady) ? 1.0f : 0.0f;
-		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx + offx, sy + offy, ex + offx, ey + offy, 0.5f, r / 255.0f, g / 255.0f, b / 255.0f, ea, ea);
+		GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx + offx, sy + offy, ex + offx, ey + offy, 0.5f, r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, ea, ea);
 	}
 }
 
@@ -1255,7 +1272,8 @@ static void Vfx_Gpu_Band(float ox, float oy, float x0, float y0, float x1, float
 	float const a = static_cast<float>(std::min(alpha_256, 256)) / 256.0f;
 	float const fill = a * std::clamp(1.15f - 0.3f * half, 0.7f, 1.0f);
 	Vfx_Gpu_Groove(sx, sy, ex, ey, a, half);
-	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx, sy, ex, ey, half, r / 255.0f, g / 255.0f, b / 255.0f, fill, fill);
+	float const * const sh = _GpuShade;
+	GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, sx, sy, ex, ey, half, r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, fill, fill);
 }
 
 static void Vfx_Gpu_Iso_Ring(float ox, float oy, int cx, int cy, int rx, int ry, int r, int g, int b, int alpha_256)
@@ -1272,8 +1290,10 @@ static void Vfx_Gpu_Soft_Puff(float ox, float oy, int cx, int cy, int rad, int r
 {
 	if (peak_alpha_256 <= 0 || rad <= 0) return;
 	int const ry = std::max(1, (rad * 4 + 2) / 5);
+	float const * const sh = _GpuShade;
+	float const a = static_cast<float>(std::min(peak_alpha_256, 256)) / 256.0f * NightShade::Alpha(NightShade::Luma(sh));
 	GpuPost_Fx_Ellipse(GPU_FX_WORLD, GPU_FX_ALPHA, static_cast<float>(cx) - ox + 0.5f, static_cast<float>(cy) - oy + 0.5f,
-		static_cast<float>(rad), static_cast<float>(ry), 2.0f, r / 255.0f, g / 255.0f, b / 255.0f, static_cast<float>(std::min(peak_alpha_256, 256)) / 256.0f);
+		static_cast<float>(rad), static_cast<float>(ry), 2.0f, r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, a);
 }
 
 /// GPU world view: true the first time this rendered frame (serial from gpupost.h), so a draw
@@ -1322,6 +1342,40 @@ static inline void Vfx_Ground_To_Screen(float x, float y, float & sx, float & sy
 {
 	sx = (x - y) * static_cast<float>(ISO_TILE_PIXEL_W / 2) / static_cast<float>(CELL_LEPTON);
 	sy = (x + y) * static_cast<float>(ISO_TILE_PIXEL_H / 2) / static_cast<float>(CELL_LEPTON);
+}
+
+/*
+ * A walker's footfall (MechPrint): each pad a band from its start along its own direction, (cx, cy) the footfall's
+ * centre in composite pixels and radians the foot's facing (as the track marks take it).
+ */
+static void Vfx_Gpu_Mech_Print(float ox, float oy, float cx, float cy, float radians, int size, int r, int g, int b, int alpha_256)
+{
+	if (alpha_256 <= 0) return;
+	MechPrint::Pad pads[MechPrint::MAX_PADS];
+	int const count = MechPrint::Pads(size, pads);
+	for (int i = 0; i < count; i++) {
+		MechPrint::Pad const & p = pads[i];
+		float const fx = std::cos(radians), fy = -std::sin(radians);	// Facing on the ground.
+		float const lx = fy, ly = -fx;									// One lepton to the foot's left (facing + 192).
+		float const dx = fx * std::cos(p.Angle) + lx * std::sin(p.Angle);
+		float const dy = fy * std::cos(p.Angle) + ly * std::sin(p.Angle);
+		float sx, sy, ex, ey, nx, ny;
+		Vfx_Ground_To_Screen(fx * p.Along + lx * p.Across, fy * p.Along + ly * p.Across, sx, sy);
+		Vfx_Ground_To_Screen(dx * p.Length, dy * p.Length, ex, ey);
+		Vfx_Ground_To_Screen(dy, -dx, nx, ny);		// One lepton across the pad.
+		float const len = std::sqrt(ex * ex + ey * ey);
+		float const half = (len > 0.0f) ? std::abs(ex * ny - ey * nx) / len * p.HalfWidth : p.HalfWidth;
+		int const a = static_cast<int>(static_cast<float>(alpha_256) * p.Strength);
+		float const x0 = cx + sx, y0 = cy + sy;
+		if (p.Groove) {
+			Vfx_Gpu_Band(ox, oy, x0, y0, x0 + ex, y0 + ey, half, r, g, b, a);
+		} else {
+			float const * const sh = _GpuShade;
+			float const fa = static_cast<float>(std::min(a, 256)) / 256.0f;
+			GpuPost_Fx_Line(GPU_FX_GROUND, GPU_FX_ALPHA, x0 - ox + 0.5f, y0 - oy + 0.5f, x0 + ex - ox + 0.5f, y0 + ey - oy + 0.5f, std::max(half, 0.5f),
+				r * sh[0] / 255.0f, g * sh[1] / 255.0f, b * sh[2] / 255.0f, fa, fa);
+		}
+	}
 }
 
 // Gauges measured so far, by voxel body; each client measures its own model files.
@@ -1685,6 +1739,7 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 	 */
 	bool const gpu = GpuPost_Fx_Recording();
 	if (gpu && !Vfx_Gpu_First_Call(_GpuMarksSerial)) return;
+	if (gpu) Vfx_Gpu_Update_Shade();
 	float const gox = static_cast<float>(TacticalRect.X);	// Absolute composite pixels to view pixels.
 	float const goy = static_cast<float>(TacticalRect.Y);
 
@@ -1787,10 +1842,21 @@ void GroundMarkSystem::Render_Ground_Marks(Rect const & cliprect)
 			CompositeDirty_Mark_Surface(surf, Intersect(clip, Rect(minx - 2, miny - 2, maxx - minx + 5, maxy - miny + 5)));
 		} else {
 			int max_alpha = snow_theater ? 78 : 68;
+			bool big_foot = (m.Width >= 10);
+			if (gpu && big_foot) {
+				// A walker's foot: hard-edged pads that keep their shape while they fade (MechPrint).
+				int const pad_alpha = static_cast<int>(static_cast<float>(max_alpha * 2) * MechPrint::Fade(m.RemainingFrames, m.InitialLifetime));
+				if (pad_alpha <= 2) continue;
+				DirType const side(static_cast<Dir256>((static_cast<int>(m.Facing) + (m.LeftFoot ? 192 : 64)) & 0xFF));
+				Point2D foot_p;
+				TacticalMap->Coord_To_Pixel(Move_Coord(m.Location, side, m.Width * 3), foot_p);
+				Vfx_Gpu_Mech_Print(gox, goy, static_cast<float>(foot_p.X + cliprect.X), static_cast<float>(foot_p.Y + cliprect.Y),
+					static_cast<float>(DirType(m.Facing).As_Radian()), m.Width, track_r, track_g, track_b, pad_alpha);
+				continue;
+			}
 			int alpha = (max_alpha * m.RemainingFrames) / m.InitialLifetime;
 			if (alpha <= 2) continue;
 
-			bool big_foot = (m.Width >= 10);
 			DirType side_dir(static_cast<Dir256>((static_cast<int>(m.Facing) + (m.LeftFoot ? 192 : 64)) & 0xFF));
 			DirType fwd_dir(m.Facing);
 			DirType back_dir(static_cast<Dir256>((static_cast<int>(m.Facing) + 128) & 0xFF));
@@ -1892,6 +1958,7 @@ void GroundMarkSystem::Render_Particles(Rect const & cliprect)
 	// GPU world view: the puffs go to the GPU's world list (over the sprites), once per frame.
 	bool const gpu = GpuPost_Fx_Recording();
 	if (gpu && !Vfx_Gpu_First_Call(_GpuPuffsSerial)) return;
+	if (gpu) Vfx_Gpu_Update_Shade();
 	float const gox = static_cast<float>(TacticalRect.X);
 	float const goy = static_cast<float>(TacticalRect.Y);
 

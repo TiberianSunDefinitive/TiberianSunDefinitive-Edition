@@ -9,7 +9,9 @@ simulation and one for the picture.
 `SIMCRC frame= game= sim= objs= rng=` and, per drawn frame of any match, `FCRC frame= crc= sim= objs= game=`. `game=` and `sim=` fingerprint the simulation;
 `NETWORK_SOAK.md` describes them. `crc=` hashes the CPU-composited interface layer only, so it does not
 change when the world's shaders do. Checksum mode keeps the render clock on game time and ignores the real
-mouse and keyboard, so a repeated match draws the same pixels.
+mouse and keyboard, so a repeated match draws the same pixels. A checksum benchmark also presents every frame
+it draws; outside it a present is skipped when the last one was less than a display refresh ago, which above
+the display's rate would leave the image of an earlier frame in a frame image.
 
 A launch file that starts a campaign mission (`IsSinglePlayer=Yes`) honors `[Settings] Seed=` when it is not zero, so a mission run repeats: the same mission with the same seed gives the same per-frame checksums. Without the key the seed comes from the clock.
 
@@ -52,6 +54,9 @@ The benchmark, the shots, the profiler, the soak and the movie checks start the 
 | `ShotDir=path` | Folder for `VIEWDIAG_<n>.BMP` (24-bit, half the frame size unless `ShotFull=yes`). |
 | `RevealAll=yes` | Reveals the map at frame 2. |
 | `ShotFull=yes` | Writes the images at the back buffer's full size instead of averaging 2 x 2. |
+| `ShotBurst=66:10` | Takes an image on each of 10 game frames from frame 66 on, as `BURST_<frame>.BMP` at the back buffer's size. |
+| `PauseAt=70` | Opens the in-game menu at that game frame and closes it again as if resumed, to check the frames round a pause. `PAUSE_<frame>.BMP` is taken while it is up. |
+| `PauseHold=90` | Passes of the menu's loop it stays up (4 to 5000). |
 | `LatTune=a,b,...` | Replaces the ground blend constants for this run, for tuning without a rebuild, in this order: cross-fade band, the bend's first wave number, its octave step, its two shift amplitudes, blotch noise push, blotch noise pixels a wave, solid share, how fast the push grows as a share leaves none or all, tint octave swing, a factor on the tone drifts, fringe strength, how much the fringe comes and goes, its pixels a wave, rough tint swing, then the share of its painted ground that sand, rough, green, crystal and mold ground keep and the two differences between which a family keeps more of it (`GpuGroundLook::BLEND_*`, `LatBlend::DETAIL`). |
 | `LatDebug=n` | Ground debug view: 1 the blend field (hue the ground class; dark not open ground, dim a transition piece), 2 each pixel's share of the ground groups as a colour (brown clear, yellow sand, grey rough, green grass, cyan crystal, blue mold; dim where the pixel keeps its own art, dark blue where the blend does not reach), 3 ground class per pixel after the blend, 4 ground shading off, 5 relief off, 6 plain tint off, 7 ground variation off, 8 the classic ground of each pixel, 9 the ground with the largest share of each pixel (8 and 9 in the colours of 2, for measuring shapes). |
 

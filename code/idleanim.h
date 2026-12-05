@@ -37,6 +37,8 @@ namespace IdleAnim
 		IDLE_STEP,
 		IDLE_TWITCH,
 		IDLE_REV,
+		IDLE_SWEEP,
+		IDLE_LIFT,
 
 		// Character.
 		IDLE_JOG,
@@ -67,7 +69,8 @@ namespace IdleAnim
 		CAN_TURRET = 1,		// A turret drawn from SecondaryFacing.
 		CAN_ROTATE = 2,		// A voxel body: yaw, pitch and roll.
 		CAN_WALK = 4,		// A walk cycle (sprite walk frames or voxel motion frames).
-		CAN_LIFT = 8		// A body drawn apart from its shadow.
+		CAN_LIFT = 8,		// A body drawn apart from its shadow.
+		CAN_GUN = 16		// A voxel turret whose gun (its barrel, or the turret itself) can be raised.
 	};
 
 	struct AnimInfo
@@ -89,6 +92,8 @@ namespace IdleAnim
 			{"step", false, 1.8f, CAN_WALK},
 			{"twitch", false, 1.2f, CAN_ROTATE},
 			{"rev", false, 1.4f, 0},
+			{"sweep", false, 7.0f, CAN_TURRET},
+			{"lift", false, 3.2f, CAN_GUN},
 			{"jog", true, 4.0f, CAN_WALK},
 			{"moonwalk", true, 6.0f, CAN_WALK},
 			{"stomp", true, 3.6f, CAN_LIFT},
@@ -138,7 +143,8 @@ namespace IdleAnim
 	 * Matrix3D::Rotate_Z does (counter-clockwise on the map), Pitch raises the nose, Roll tips
 	 * the body sideways. Forward and Side are a ground slide in leptons along the unit's own
 	 * facing and to its right; Lift raises the body (not its shadow) in screen pixels.
-	 * WalkPhase counts walk cycles from the rest frame while Walk is set.
+	 * GunPitch raises the gun (its barrel, or the whole turret where it has no
+	 * barrel). WalkPhase counts walk cycles from the rest frame while Walk is set.
 	 */
 	struct Pose
 	{
@@ -149,6 +155,7 @@ namespace IdleAnim
 		float Forward = 0.0f;
 		float Side = 0.0f;
 		float Lift = 0.0f;
+		float GunPitch = 0.0f;
 		float WalkPhase = 0.0f;
 		bool Walk = false;
 	};
@@ -158,6 +165,7 @@ namespace IdleAnim
 	constexpr float MAX_SLIDE = 85.0f;		// Leptons: a third of a cell.
 	constexpr float MAX_LIFT = 6.0f;		// Pixels.
 	constexpr float MAX_TILT = 16.0f * PI / 180.0f;
+	constexpr float MAX_GUN = 12.0f * PI / 180.0f;
 	constexpr double CANCEL_SECONDS = 2.0 / 15.0;	// Two game frames: 133 ms at the nominal rate.
 
 
@@ -304,6 +312,15 @@ namespace IdleAnim
 				p.Side = 12.0f * std::sin(TWO_PI * 5.0f * t) * Hold(t, d, 0.3f, 0.4f);
 				break;
 
+			case IDLE_SWEEP:
+				// Out to one side, across to the other and back, slowly.
+				p.TurretYaw = dir * Deg(32.0f + 10.0f * u) * std::sin(TWO_PI * t / d) * Hold(t, d, 0.8f, 0.8f);
+				break;
+
+			case IDLE_LIFT:
+				p.GunPitch = Deg(6.0f + 4.0f * u) * Hold(t, d, 0.9f, 0.9f);
+				break;
+
 			case IDLE_JOG:
 				p.Walk = true;
 				p.WalkPhase = 4.0f * Ease(t / d);
@@ -430,6 +447,9 @@ namespace IdleAnim
 		if (!(caps & CAN_LIFT)) {
 			p.Lift = 0.0f;
 		}
+		if (!(caps & CAN_GUN)) {
+			p.GunPitch = 0.0f;
+		}
 		if (!(caps & CAN_WALK)) {
 			p.Walk = false;
 		}
@@ -467,6 +487,7 @@ namespace IdleAnim
 		out.Forward = p.Forward * w;
 		out.Side = p.Side * w;
 		out.Lift = p.Lift * w;
+		out.GunPitch = p.GunPitch * w;
 		return(out);
 	}
 
@@ -474,7 +495,7 @@ namespace IdleAnim
 	inline bool Is_Rest(Pose const & p)
 	{
 		return(p.BodyYaw == 0.0f && p.TurretYaw == 0.0f && p.Pitch == 0.0f && p.Roll == 0.0f
-			&& p.Forward == 0.0f && p.Side == 0.0f && p.Lift == 0.0f && !p.Walk);
+			&& p.Forward == 0.0f && p.Side == 0.0f && p.Lift == 0.0f && p.GunPitch == 0.0f && !p.Walk);
 	}
 
 
@@ -608,6 +629,7 @@ namespace IdleAnim
 		int SlideX = 0;
 		int SlideY = 0;
 		int Lift = 0;
+		float GunPitch = 0.0f;
 		float WalkPhase = 0.0f;
 		bool Walk = false;
 

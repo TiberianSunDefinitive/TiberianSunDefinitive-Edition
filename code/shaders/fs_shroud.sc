@@ -22,13 +22,19 @@ $input v_color0, v_texcoord0
  * u_shEdge   map border box in ground-level world pixels: left, right, top, bottom
  * u_shBorder x,y border fade width in pixels, z 1 when the border fade is on, w fog dimming
  * u_shRamp   x coverage where the ramp starts (c_lo), y where it is fully dark (c_hi), z dither
- * u_shApron  x 1 when the GPU world view clips the map to the edge box (0: the old border fade), y and z the real
- *            mask's texels and cells per side (s_mask; s_tex may be the noise tile past the mask)
+ * u_shApron  x 1 when the soft edge is drawn (0: the old border fade), y and z the real mask's texels and cells
+ *            per side (s_mask; s_tex may be the noise tile past the mask)
+ * u_shInner  where the soft edge's shroud starts, ground-level world pixels: left, right, top, bottom
+ * u_shOuter  where it is complete
  *
- * Straight edge (GPU world view, shroudfx.cpp ShroudFX_Map_Clip_Params): the edge box lies half a cell inside the
- * outer tips, on the line through the centres of the outermost playable cells. fs_gputerrain.sc draws no ground
- * past it and this shader draws nothing past it. Within the outer border width of the box the coverage is the
- * mask read on that line, so the blur of the always-hidden cells outside the map does not dim the edge.
+ * Soft edge (GPU world view, mapbounds.h Soft_Edge): the map outside the playable area lies under complete
+ * shroud, the same darkness and cloud as unexplored ground. u_shOuter is the line through the centres of the
+ * outermost playable cells, so no ground outside the playable area shows in the valleys of the cell sawtooth;
+ * the shroud closes from u_shInner (the Options border width further in) to it along straight lines, so no cell
+ * shape shows in it. u_shEdge is the line through the centres of the outermost playable cells: past it the
+ * explored and fogged state is the mask read on that line, so it carries straight outward under the edge.
+ * The mask's alpha is the bottom side's ramp again, per column (shroudfx.cpp Bottom_Ramp_At): ground standing
+ * high at the foot of the map is drawn lifted and the map has no cells for the room below it.
  */
 SAMPLER2D(s_tex, 0);
 SAMPLER2D(s_mask, 1);
@@ -37,6 +43,8 @@ uniform vec4 u_shEdge;
 uniform vec4 u_shBorder;
 uniform vec4 u_shRamp;
 uniform vec4 u_shApron;
+uniform vec4 u_shInner;
+uniform vec4 u_shOuter;
 
 vec4 Sample_Bspline(vec2 uv, float size)
 {
@@ -94,10 +102,8 @@ void main()
 	float shroud_cov = m.b;
 	float fog_cov = m.g;
 	if (apron > 0.0) {
-		// Nearer the box than the border width: the coverage on the line through the centres of the
-		// outermost playable cells, which is the box. The always-shrouded cells beyond the map leak
-		// into the blur (about 0.25 coverage at the tips at the default feather, more at wider ones),
-		// which would dim the edge of a revealed map.
+		// Nearer the box than the border width, and past it: the coverage on the line through the
+		// centres of the outermost playable cells, which is the box.
 		if (dx < u_shBorder.x || dy < 0.5 * u_shBorder.x) {
 			vec2 wc = clamp(w, u_shEdge.xz, u_shEdge.yw);
 			vec2 cc = vec2(wc.y / 24.0 + wc.x / 48.0, wc.y / 24.0 - wc.x / 48.0);
@@ -115,16 +121,20 @@ void main()
 	float s = smoothstep(u_shRamp.x, u_shRamp.y, shroud_cov + shift);
 	float f = smoothstep(u_shRamp.x, u_shRamp.y, fog_cov + shift);
 
-	// The straight cut at the edge box, fading in over the border width. Only without the clipped world view,
-	// which ends the ground on the box itself and leaves objects standing on the map undarkened.
 	float border = 0.0;
-	if (u_shBorder.z > 0.5 && apron <= 0.0) {
+	if (apron > 0.0) {
+		// The soft edge: shroud from the inner box to the outer one, round at the corners.
+		vec2 lo = (u_shInner.xz - w) / max(u_shInner.xz - u_shOuter.xz, vec2_splat(1.0));
+		vec2 hi = (w - u_shInner.yw) / max(u_shOuter.yw - u_shInner.yw, vec2_splat(1.0));
+		vec2 t = max(max(lo, hi), vec2_splat(0.0));
+		// The mask's alpha closes the bottom earlier where high ground at the foot of the map runs out of cells.
+		t.y = max(t.y, m.a);
+		border = smoothstep(0.0, 1.0, min(length(t), 1.0));
+	} else if (u_shBorder.z > 0.5) {
+		// Without the soft edge: the straight cut at the edge box, fading in over the border width.
 		vec2 out_cells = vec2(max(-dx, 0.0) / 48.0, max(-dy, 0.0) / 24.0);
 		float sd = (dx < 0.0 || dy < 0.0) ? -length(out_cells) : min(dx / 48.0, dy / 24.0);
 		border = 1.0 - smoothstep(0.0, u_shBorder.x / 48.0, sd);
-	} else if (apron > 0.0 && (dx < 0.0 || dy < 0.0)) {
-		// Nothing past the straight edge: the ground is not drawn there and no haze, cloud or fog takes its place.
-		discard;
 	}
 
 	float trans_border = 1.0 - border;

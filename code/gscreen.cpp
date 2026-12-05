@@ -52,6 +52,7 @@
 #include "battleoverlay.h"
 #include "_keyboar.h"
 #include "_map.h"
+#include "cell.h"
 #include "_rect.h"
 #include "_surface.h"
 #include "_tactica.h"
@@ -86,6 +87,7 @@
 #include "logic.h"
 #include "object.h"
 #include "queue.h"
+#include "renderinterp.h"
 #include "random.h"
 #include "scenario.h"
 #include "spawner.h"
@@ -381,6 +383,27 @@ static void Log_Frame_Checksum(Surface & surface)
 	Queue_Game_CRC_Parts(parts, sizeof(parts));
 	DebugString("FCRC frame=%u crc=%08x sim=%08x objs=%d game=%08x %s\n", static_cast<unsigned>(Frame),
 		static_cast<unsigned>(hash ^ (hash >> 32)), sim, Logic.Count(), Queue_Game_CRC_Snapshot(), parts);
+
+	// Once a run: the tile, height and land type of every cell, so two builds or data sets can be shown to give each cell the same tile.
+	if (Frame == 50) {
+		unsigned tiles = 2166136261u;
+		int cells = 0;
+		for (int y = 0; y < MAP_CELL_H; y++) {
+			for (int x = 0; x < MAP_CELL_W; x++) {
+				Cell const cell(x, y);
+				if (!Map.Is_Valid(cell)) {
+					continue;
+				}
+				CellClass const & c = Map[cell];
+				unsigned const values[4] = { static_cast<unsigned>(c.ITType), static_cast<unsigned>(c.SubTile), static_cast<unsigned>(c.Height), static_cast<unsigned>(c.Land_Type()) };
+				for (unsigned v : values) {
+					tiles = (tiles ^ v) * 16777619u;
+				}
+				cells++;
+			}
+		}
+		DebugString("TILECRC frame=%u tiles=%08x cells=%d\n", static_cast<unsigned>(Frame), tiles, cells);
+	}
 }
 
 
@@ -745,6 +768,9 @@ void GScreenClass::Render(void)
 	// The camera zoom eases, and resizes the view at most once per gesture (observerzoom.h).
 	Observer_Zoom_Apply();
 
+	// The moment of the simulation this frame shows, for every smoothed position and fade drawn in it.
+	RenderInterp::Begin_Frame();
+
 	Surface * oldpage = LogicalSurface;
 	LogicalSurface = CompositeSurface;
 
@@ -757,6 +783,7 @@ void GScreenClass::Render(void)
 	*/
 	DiagCount = 0;
 	DiagPasses++;
+	Video_Sync_Overlay_Brightness();
 	GpuSprite_Begin_Frame();
 	if (GpuSprite_Active) {
 		if (GpuTerrain_Want_Compare(Frame)) {

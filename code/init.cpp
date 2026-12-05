@@ -173,6 +173,7 @@
 #include "shelldialogs.h"
 #include "shellload.h"
 #include "shellmenu.h"
+#include "shellscreen.h"
 #include "gamemode.h"
 #include "spawner.h"
 #include "viewdiag.h"
@@ -1976,6 +1977,11 @@ bool Parse_Command_Line(int argc, char * argv[])
 
 		if (strnicmp(string, "-PROFILE=", strlen("-PROFILE=")) == 0) {
 			Set_Profile_Request(&original[strlen("-PROFILE=")]);
+			continue;
+		}
+
+		if (strnicmp(string, "-SHELLSHOT=", strlen("-SHELLSHOT=")) == 0) {
+			Shell_Shot_Request(&original[strlen("-SHELLSHOT=")]);
 			continue;
 		}
 
@@ -3915,6 +3921,10 @@ class DeployCommandClass : public CommandClass
 				AllowVoice = true;
 				for (int index = 0; index < CurrentObject.Count(); index++) {
 					ObjectClass * obj = CurrentObject[index];
+					if (BuildingLight_Mode_Order(obj)) {
+						done = true;	// The player's Light Tower steps its mode (spotlight.h).
+						continue;
+					}
 					if (obj != NULL && (obj->Can_Player_Move() || obj->Can_Player_Fire())) {
 						TechnoClass * tech = dynamic_cast<TechnoClass *>(obj);
 						if (tech == NULL || (tech->Can_Attack_Now() && tech->Can_Deploy_Now())) {

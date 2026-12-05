@@ -14,6 +14,7 @@ import csv
 import os
 import re
 from collections import OrderedDict
+import assign_data as A
 
 # categories (item "kind" of a feature) in list order
 FEATURE_KINDS = OrderedDict([
@@ -25,6 +26,7 @@ FEATURE_KINDS = OrderedDict([
 	('eva_other', 'Announcer: other'),
 	('super', 'Superweapons'),
 	('ui', 'Command and UI sounds'),
+	('messages', 'Messages and network lobby'),
 	('world', 'World sounds from the rules'),
 	('weather', 'Weather and ion storm'),
 	('crate', 'Crates'),
@@ -45,20 +47,44 @@ TYPE_KEYS = OrderedDict([
 	('EnterTransportSound', 'Enter transport sound'), ('LeaveTransportSound', 'Leave transport sound'),
 	('GateUpSound', 'Gate up sound'), ('GateDownSound', 'Gate down sound'),
 ])
-LIST_KEYS = {'VoiceComment', 'IceCrackSounds', 'PropulsionSoundEffect'}
+LIST_KEYS = {'VoiceComment', 'IceCrackSounds', 'PropulsionSoundEffect', 'CreditTicks'}
+
+# Which per-type keys the engine reads for each kind: objtype.cpp (CrushSound), techtype.cpp (AuxSound1/2, Cloak,
+# Uncloak, Enter/LeaveTransport), builtype.cpp (DeploySound/UndeploySound into the aux sounds, GateUp/GateDown) and
+# infatype.cpp (VoiceComment). A key the type does not set still gets a slot, marked optional, so a sound can be given.
+KIND_KEYS = {
+	'infantry': ['CrushSound', 'CloakSound', 'UncloakSound', 'EnterTransportSound', 'LeaveTransportSound', 'AuxSound1', 'AuxSound2'],
+	'vehicle': ['CrushSound', 'CloakSound', 'UncloakSound', 'EnterTransportSound', 'LeaveTransportSound', 'AuxSound1', 'AuxSound2'],
+	'aircraft': ['CloakSound', 'UncloakSound', 'EnterTransportSound', 'LeaveTransportSound', 'AuxSound1', 'AuxSound2'],
+	'building': ['DeploySound', 'UndeploySound', 'GateUpSound', 'GateDownSound', 'CloakSound', 'UncloakSound'],
+}
 
 # the global features: id -> (kind, name, meta, [(section, key, label)])
 GLOBAL = OrderedDict([
 	('UI', ('ui', 'Command and UI sounds',
-		'[AudioVisual] of the rules, read by rules.cpp. Played when a unit is told to stop, guard, scatter or deploy, when something is scolded or sold.',
+		'[AudioVisual] of the rules, read by rules.cpp. Played when a unit is told to stop, guard, scatter or deploy, when something is scolded '
+		'or sold, on interface clicks and beeps (hud.cpp, beacon.cpp, options.cpp), the radar going on and off (radar.cpp) and the credit counter (credits.cpp).',
 		[('AudioVisual', 'StopSound', 'Stop command'), ('AudioVisual', 'GuardSound', 'Guard command'),
 		 ('AudioVisual', 'ScatterSound', 'Scatter command'), ('AudioVisual', 'DeploySound', 'Deploy command'),
-		 ('AudioVisual', 'ScoldSound', 'Scold'), ('AudioVisual', 'SellSound', 'Sell')])),
+		 ('AudioVisual', 'ScoldSound', 'Scold'), ('AudioVisual', 'SellSound', 'Sell'),
+		 ('AudioVisual', 'GenericClick', 'Interface click'), ('AudioVisual', 'GenericBeep', 'Interface beep'),
+		 ('AudioVisual', 'RadarOn', 'Radar on'), ('AudioVisual', 'RadarOff', 'Radar off'),
+		 ('AudioVisual', 'CreditTicks', 'Credit counter ticks')])),
+	('MESSAGES', ('messages', 'Messages and network lobby',
+		'[AudioVisual] of the rules, read by rules.cpp. IncomingMessage plays for an in-game chat message (msglist.cpp); OptionsChanged when a '
+		'player changes the game options (init.cpp); the rest belong to the classic network dialogs (netdlg2.cpp).',
+		[('AudioVisual', 'IncomingMessage', 'Incoming message'), ('AudioVisual', 'OptionsChanged', 'Options changed'),
+		 ('AudioVisual', 'PlayerJoined', 'Player joined'), ('AudioVisual', 'PlayerLeft', 'Player left'),
+		 ('AudioVisual', 'GameForming', 'Game forming'), ('AudioVisual', 'GameClosed', 'Game closed'),
+		 ('AudioVisual', 'SystemError', 'System error')])),
 	('WORLD', ('world', 'World sounds from the rules',
-		'[AudioVisual] of the rules, read by rules.cpp. Digging, cloaking, building damage and collapse, parachutes.',
+		'[AudioVisual] of the rules, read by rules.cpp. Digging, cloaking, building damage and collapse, parachutes, a structure placed '
+		'(BuildingSlam, house.cpp), an MCV unpacking (BuildingDrop, unit.cpp), gates that set no sound of their own and the Obelisk charging (building.cpp).',
 		[('AudioVisual', 'DigSound', 'Dig'), ('AudioVisual', 'CloakSound', 'Cloak and decloak'),
 		 ('AudioVisual', 'CrumbleSound', 'Building crumble'), ('AudioVisual', 'BlowupSound', 'Building at half strength'),
-		 ('AudioVisual', 'ChuteSound', 'Parachute')])),
+		 ('AudioVisual', 'ChuteSound', 'Parachute'), ('AudioVisual', 'BuildingSlam', 'Structure placed'),
+		 ('AudioVisual', 'BuildingDrop', 'MCV unpacks'), ('AudioVisual', 'GateUp', 'Gate opens (default)'),
+		 ('AudioVisual', 'GateDown', 'Gate closes (default)'), ('AudioVisual', 'TeslaCharge', 'Obelisk charge')])),
 	('WEATHER', ('weather', 'Weather and ion storm (rules)',
 		'[AudioVisual] of the rules, read by rules.cpp; ion.cpp plays LightningSound for a flash and picks the sounds named Thunder1 or '
 		'Thunder2 first, so those two names win when they exist in the sound list. The rain, wind and storm beds are under Ambient.',
@@ -90,7 +116,7 @@ def split_names(value):
 def read_vox(sun):
 	"""(lines, extended names, missing lines) from OpenTS-src/code/vox.hh and vox.cpp; ([], set(), []) when absent.
 	A line is {'id': 'VOX_X', 'table': '00-I600', 'text': comment, 'index': enum position, 'extended': bool, 'definitive': bool}."""
-	code = os.path.join(sun, 'OpenTS-src', 'code')
+	code = os.path.join(A.DEV, 'OpenTS-src', 'code')
 	lines = []
 	try:
 		with open(os.path.join(code, 'vox.hh'), encoding='utf-8', errors='replace') as f:
@@ -141,7 +167,7 @@ def speech_texts(sun):
 	"""VOX name -> spoken text of the EVA line, from Speech/lines.csv."""
 	out = {}
 	try:
-		with open(os.path.join(sun, 'Speech', 'lines.csv'), encoding='utf-8', newline='') as f:
+		with open(A.game_path(sun, os.path.join('Speech', 'lines.csv')), encoding='utf-8', newline='') as f:
 			for row in csv.DictReader(f):
 				if row.get('voice') == 'EVA' and row.get('id') and row.get('text'):
 					out.setdefault(row['id'], row['text'])
@@ -197,11 +223,17 @@ def extend(game):
 		for slot, s in it['slots'].items():
 			if str(s.get('source', '')).startswith('YRPARITY.INI '):
 				s['new'] = True
+		wanted = KIND_KEYS.get(it['kind'], [])
 		for k, label in TYPE_KEYS.items():
-			if game.rules.section(up).get(k.upper()) is not None:
+			is_set = game.rules.section(up).get(k.upper()) is not None
+			if is_set or k in wanted:
 				it['slots']['k:' + k] = key_slot(up, k, label + ' (' + k + ')', 'sound')
-		if game.rules.section(up).get('VOICECOMMENT') is not None:
+				if not is_set:
+					it['slots']['k:' + k]['optional'] = True
+		if game.rules.section(up).get('VOICECOMMENT') is not None or it['kind'] == 'infantry':
 			it['slots']['k:VoiceComment'] = key_slot(up, 'VoiceComment', 'Comment lines (VoiceComment)', 'sound')
+			if game.rules.section(up).get('VOICECOMMENT') is None:
+				it['slots']['k:VoiceComment']['optional'] = True
 		it['new'] = it['new'] or any(s.get('new') for s in it['slots'].values())
 
 	def add(key, kind, ident, name, slots, meta=None, new=False, words=''):
@@ -218,12 +250,22 @@ def extend(game):
 	miss_cabal = {m[0]: m[2] for m in missing if m[1] == 'true'}
 	for l in lines:
 		fname = l['id'] + '.wav'
-		eva = os.path.isfile(os.path.join(sun, 'Speech', 'EVA', fname))
-		row = {'p': l['table'], 'f': ('announcer set ' if l['table'][:3] in ('00-', '01-') else 'mission speech ') + l['table'][:2],
-			'w': l['text'] or l['id'], 's': None}
-		if eva:
+		folder = ('announcer set ' if l['table'][:3] in ('00-', '01-') else 'mission speech ') + l['table'][:2]
+		row = {'p': l['table'], 'f': folder, 'w': l['text'] or l['id'], 's': None}
+		loose = [v for v in ('EVA', 'CABAL') if os.path.isfile(A.game_path(sun, os.path.join('Speech', v, fname)))]
+		# The Definitive lines play from Speech\; the original lines from the speech archives the engine mounts per
+		# side (EVA for GDI, CABAL for Nod). A line recorded for one voice only is silent for the other side.
+		voices = loose or game.archives.speech_voices(l['table'])
+		if voices:
 			row['a'] = 1
-			game.vox_audio[l['table']] = 'EVA/' + fname
+			# The GDI side's archives hold some CABAL lines too, so the label names the side that hears the line.
+			sides = ['GDI' if v == 'EVA' else 'Nod' for v in voices]
+			row['f'] = '%s (%s)' % (folder, 'GDI and Nod' if len(sides) > 1 else sides[0] + ' side only')
+			if loose:
+				game.vox_audio[l['table']] = voices[0] + '/' + fname
+			else:
+				game.vox_audio[l['table']] = (voices[0], l['table'])
+				row['s'] = game.archives.speech_seconds(voices[0], l['table'])
 		game.vox_rows.append(row)
 	for l in lines:
 		if 'retired' in l['text'].lower():
@@ -237,7 +279,7 @@ def extend(game):
 		for slot, voice, label in (('announce', 'EVA', 'Announcer line, EVA voice'), ('announce_cabal', 'CABAL', 'Announcer line, CABAL voice')):
 			if slot == 'announce' and cab_only and not loose:
 				continue
-			path = os.path.join(sun, 'Speech', voice, fname)
+			path = A.game_path(sun, os.path.join('Speech', voice, fname))
 			slots[slot] = OrderedDict(current=['speech:%s/%s' % (voice, fname)] if os.path.isfile(path) else [],
 				source='Speech\\%s\\%s%s' % (voice, fname, '' if os.path.isfile(path) else ' (no file: silent in this voice, caption only)'),
 				label=label, accepts='wav', new=True)
@@ -257,8 +299,8 @@ def extend(game):
 			slots['k:' + k] = key_slot(sec, k, label, accepts)
 		spell = game.rules.names.get(sec.upper(), sec)
 		add('SUPER_' + sec.upper(), 'super', spell, kv.get('NAME') or spell, slots,
-			['[SuperWeaponTypes] entry %s; keys read by suprtype.cpp. The four Voice keys name announcer lines (original recordings are on the '
-			 'game disc and not in the installed archives, so only the Definitive lines can be played here).' % sec])
+			['[SuperWeaponTypes] entry %s; keys read by suprtype.cpp. The four Voice keys name announcer lines (the original recordings '
+			 'play from the installed speech archives, the Definitive lines from Speech\\).' % sec])
 
 	# ---- global rules features
 	for ident, (kind, name, meta, keys) in GLOBAL.items():
@@ -269,7 +311,7 @@ def extend(game):
 
 	# ---- animation sounds (art.ini, merged with YRPARITY.INI by the engine)
 	art = None
-	art_path = os.path.join(sun, 'art.ini')
+	art_path = A.game_path(sun, 'art.ini')
 	if os.path.isfile(art_path):
 		art = A.Ini.load(art_path)
 	if art:

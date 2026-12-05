@@ -40,6 +40,7 @@
 #include "gpusprite.h"
 #include "gputerrain.h"
 #include "isotile.h"
+#include "latgensets.h"
 #include "lightcon.h"
 #include "mixfile.h"
 #include "palette.h"
@@ -718,6 +719,162 @@ static bool Tile_File_Available(char const * path)
 
 
 
+/// The first of the stock transition pieces of a plain ground tile, or -1 when the theatre has none for it.
+static int Stock_Pieces_Of(int plain)
+{
+	if (plain < 0) {
+		return(-1);
+	}
+	if (plain == IsometricTileTypeClass::RoughTile) return(IsometricTileTypeClass::ClearToRoughLat);
+	if (plain == IsometricTileTypeClass::SandTile) return(IsometricTileTypeClass::ClearToSandLat);
+	if (plain == IsometricTileTypeClass::GreenTile) return(IsometricTileTypeClass::ClearToGreenLat);
+	if (plain == IsometricTileTypeClass::CrystalTile) return(IsometricTileTypeClass::ClearToCrystalLat);
+	if (plain == IsometricTileTypeClass::BlueMoldTile) return(IsometricTileTypeClass::ClearToBlueMoldLat);
+	return(-1);
+}
+
+
+/// <summary>
+/// Appends the generated ground sets of LATGEN.INI (latgensets.h) after the theatre's own tile sets.
+/// No stock tile number moves. Where LATGEN.INI names the place of the first set, the tile numbers
+/// up to it are filled with placeholder tiles that have no image, so a map holding one of them
+/// loses that tile as it did when the number was past the end of the theatre.
+/// </summary>
+template<typename AddSet, typename FirstOf>
+static void Append_Generated_Sets(TheaterType theater, CCINIClass & ini, bool from_ccfile, int & setid, int & heapid, AddSet add_set, FirstOf first_of)
+{
+	LatGen_Read(theater);
+	GpuTerrain_Invalidate_Theater();
+	int const families = LatGen_Family_Count();
+	bool appends = false;
+	for (int f = 0; f < families; f++) {
+		LatGenFamily & family = LatGen_Family(f);
+		family.PlainTile = first_of(family.PlainSet);
+		family.BaseTile = first_of(family.BaseSet);
+		family.StockTile = first_of(family.StockSet);
+		family.PlainPieces = Stock_Pieces_Of(family.PlainTile);
+		family.BasePieces = Stock_Pieces_Of(family.BaseTile);
+		appends = appends || family.StockSet < 0;
+	}
+	if (!appends) {
+		return;
+	}
+	if (!from_ccfile) {
+		DebugString("[LATGEN] generated sets need tile art loaded on demand; none appended\n");
+		return;
+	}
+
+	int const wanted_set = LatGen_Wanted_First_Set();
+	int const wanted_tile = LatGen_Wanted_First_Tile();
+	if (wanted_set >= 0 || wanted_tile >= 0) {
+		int const placeholders = LatGen::Placeholder_Tiles(heapid, wanted_tile);
+		if (placeholders < 0 || wanted_set < setid) {
+			DebugString("[LATGEN] %s holds %d sets and %d tiles, past FirstSet=%d FirstTile=%d: the generated sets follow its last set, and a map editor's tile numbers will not agree\n",
+				Theaters[theater].Name, setid, heapid, wanted_set, wanted_tile);
+		} else {
+			LatGen_Set_Placeholders(heapid, placeholders);
+			int const first = heapid;
+			for (int i = 0; i < placeholders; i++) {
+				IsometricTileTypeClass * const tile = new IsometricTileTypeClass((IsometricTileType)heapid++, 3, 0, "LGNONE", false);
+				tile->IsAllowToPlace = false;
+				tile->IsFileLoaded = true;
+				tile->TileSetBaseID = first;
+				tile->PreviewTiles.Clear();
+			}
+			while (setid < wanted_set) {
+				add_set(heapid, 0);
+				setid++;
+			}
+			DebugString("[LATGEN] %s: %d placeholder tiles %d..%d, first generated set is %d\n", Theaters[theater].Name, placeholders, first, heapid - 1, setid);
+		}
+	}
+
+	int const ramp_set = ini.Get_Int("General", "RampBase", -1);
+	int const ramp_first = first_of(ramp_set);
+	for (int f = 0; f < families; f++) {
+		LatGenFamily & family = LatGen_Family(f);
+		if (family.StockSet >= 0) {
+			continue;
+		}
+		if (family.Slopes) {
+			// One tile a stock slope: the slope's file with the new ground laid on it. Its flags are the ramp set's.
+			if (family.PlainTile < 0 || ramp_first < 0) {
+				DebugString("[LATGEN] %s: tile set %d or the ramp set %d is not in the theatre; no set appended\n", family.Section, family.PlainSet, ramp_set);
+				continue;
+			}
+			char section[64];
+			sprintf(section, "TileSet%04d", ramp_set);
+			family.Count = std::min(ini.Get_Int(section, "TilesInSet", RAMP_BASE_COUNT), int(RAMP_BASE_COUNT));
+			family.TemplateTile = ramp_first;
+			family.Morphable = ini.Get_Bool(section, "Morphable", false);
+			family.AllowTiberium = ini.Get_Bool(section, "AllowTiberium", false);
+			family.AllowBurrowing = ini.Get_Bool(section, "AllowBurrowing", true);
+			family.SetNumber = setid;
+			family.First = heapid;
+			add_set(heapid, family.Count);
+			for (int k = 0; k < family.Count; k++) {
+				char tile_name[32];
+				char given_name[128];
+				_snprintf(tile_name, sizeof(tile_name), "%.8s%02d", family.FileName, k + 1);
+				tile_name[sizeof(tile_name) - 1] = '\0';
+				sprintf(given_name, "%.28s %02d", family.SetName, k + 1);
+				IsometricTileTypeClass * const tile = new IsometricTileTypeClass((IsometricTileType)heapid++, 3, 0, tile_name, false);
+				tile->GivenName = given_name;
+				tile->IsMorphable = family.Morphable;
+				tile->IsAllowTiberium = family.AllowTiberium;
+				tile->IsAllowBurrowing = family.AllowBurrowing;
+				tile->ImageData = NULL;
+				tile->IsFileLoaded = true;
+				char file_path[512];
+				_makepath(file_path, NULL, NULL, tile_name, Theaters[theater].Suffix);
+				strncpy(tile->Filename, file_path, sizeof(tile->Filename)-2);
+				tile->TileSetBaseID = family.First;
+				tile->PreviewTiles.Clear();
+			}
+			DebugString("[LATGEN] %s: set %d \"%s\" tiles %d..%d, stock slopes %d..%d with ground tile %d\n", Theaters[theater].Name, setid, family.SetName,
+				family.First, heapid - 1, ramp_first, ramp_first + family.Count - 1, family.PlainTile);
+			setid++;
+			continue;
+		}
+		if (family.PlainTile < 0 || family.BaseTile < 0) {
+			DebugString("[LATGEN] %s: tile set %d or %d is not in the theatre; no set appended\n", family.Section, family.PlainSet, family.BaseSet);
+			continue;
+		}
+		char section[64];
+		sprintf(section, "TileSet%04d", family.PlainSet);
+		family.Morphable = ini.Get_Bool(section, "Morphable", false);
+		family.AllowTiberium = ini.Get_Bool(section, "AllowTiberium", false);
+		family.AllowBurrowing = ini.Get_Bool(section, "AllowBurrowing", true);
+		family.SetNumber = setid;
+		family.First = heapid;
+		add_set(heapid, LatGen::CASES);
+		for (int k = 0; k < LatGen::CASES; k++) {
+			char tile_name[32];
+			char given_name[128];
+			_snprintf(tile_name, sizeof(tile_name), "%.8s%02d", family.FileName, k + 1);
+			tile_name[sizeof(tile_name) - 1] = '\0';
+			sprintf(given_name, "%.28s %02d", family.SetName, k + 1);
+			IsometricTileTypeClass * const tile = new IsometricTileTypeClass((IsometricTileType)heapid++, 3, 0, tile_name, false);
+			tile->GivenName = given_name;
+			tile->IsMorphable = family.Morphable;
+			tile->IsAllowTiberium = family.AllowTiberium;
+			tile->IsAllowBurrowing = family.AllowBurrowing;
+			tile->ImageData = NULL;
+			tile->IsFileLoaded = true;
+			char file_path[512];
+			_makepath(file_path, NULL, NULL, tile_name, Theaters[theater].Suffix);
+			strncpy(tile->Filename, file_path, sizeof(tile->Filename)-2);
+			tile->TileSetBaseID = family.First;
+			tile->PreviewTiles.Clear();
+		}
+		DebugString("[LATGEN] %s: set %d \"%s\" tiles %d..%d, new ground tile %d, meets tile %d, masks %s\n", Theaters[theater].Name, setid, family.SetName,
+			family.First, heapid - 1, family.PlainTile, family.BaseTile, family.Ready ? "read" : "MISSING (every piece shows the plain ground)");
+		setid++;
+	}
+	LatGen_Export_Editor_Files();
+}
+
+
 /// <summary>
 /// Reads the tile control file for a theater.
 /// This routine builds the isometric tile type heap from scratch: it loads the theater
@@ -1231,6 +1388,12 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 		setid++;
 	}
 
+	Append_Generated_Sets(theater, ini, from_ccfile, setid, heapid, [&](int base, int count) {
+		tile_set_lookup.push_back({ base, count });
+	}, [&](int set) {
+		return((set >= 0 && static_cast<std::size_t>(set) < tile_set_lookup.size() && tile_set_lookup[set].Count > 0) ? tile_set_lookup[set].BaseID : -1);
+	});
+
 	for (j = 0; j < IsometricTileTypes.Count(); ++j) {
 		IsometricTileTypeClass * isotype = IsometricTileTypes[j];
 		int offset = isotype->HeapID - isotype->TileSetBaseID;
@@ -1381,14 +1544,30 @@ void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 /// <returns>Returns with the number of bytes the artwork occupies.</returns>
 int IsometricTileTypeClass::Load_Tile_Data(void)
 {
-	CCFileClass file(Filename);
-	int size = file.Size();
-	if (ImageData != NULL) {
-		delete [] (unsigned char *)ImageData;
+	int size;
+	if (LatGen_Owns_Tile(HeapID)) {
+		// A generated tile has no file: its image is made from two plain tiles and a mask. A placeholder has none.
+		std::vector<uint8_t> generated;
+		if (!LatGen_Build_Tile(HeapID, generated)) {
+			return(0);
+		}
+		size = static_cast<int>(generated.size());
+		if (ImageData != NULL) {
+			delete [] (unsigned char *)ImageData;
+		}
+		unsigned char * data = new unsigned char[size];
+		ImageData = data;
+		memcpy(data, generated.data(), generated.size());
+	} else {
+		CCFileClass file(Filename);
+		size = file.Size();
+		if (ImageData != NULL) {
+			delete [] (unsigned char *)ImageData;
+		}
+		unsigned char * data = new unsigned char[size];
+		ImageData = data;
+		file.Read(data, size);
 	}
-	unsigned char * data = new unsigned char[size];
-	ImageData = data;
-	file.Read(data, size);
 
 	IsoTileSet * tileset = (IsoTileSet *)ImageData;
 
@@ -1536,7 +1715,7 @@ void IsometricTileTypeClass::Draw_Shadow_Caster(int index, Surface * surf, Point
 				can_draw = true;
 			}
 		}
-	} else if (IsShadowCaster) {
+	} else if (IsShadowCaster && !GpuTerrain_Sun_Shadow_Casts()) {
 
 		for (int i = 0; i < ARRAY_SIZE(ShadowCasterTiles); i++) {
 			caster_index = tiletype - ShadowCasterTiles[i];

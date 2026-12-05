@@ -16,8 +16,10 @@
 #include "globals.h"
 #include "misc.h"
 #include "overlaystate.h"
+#include "dsaudio.h"
 #include "spawner.h"
 #include "win.h"
+#include "winstub.h"
 
 #include <cstdlib>
 
@@ -47,6 +49,7 @@ ULONGLONG LastScan = 0;
 int Messages = 0;
 bool LastClipLost = false;
 bool LastOtherInFront = false;
+bool LastOopActive = false;
 
 bool Loaded(ModuleKind kind)
 {
@@ -133,10 +136,55 @@ void Take_Mouse_Back(void)
 }
 
 
+namespace {
+
+bool Process_Elevated(void)
+{
+	HANDLE token = nullptr;
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+		return(false);
+	}
+	TOKEN_ELEVATION elevation{};
+	DWORD size = 0;
+	bool const got = GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size) != FALSE;
+	CloseHandle(token);
+	return(got && elevation.TokenIsElevated != 0);
+}
+
+// The Layers value Windows keeps for this executable under one registry root, read only; "" when there is none.
+void Compat_Layers(HKEY root, char const * exe, char * out, DWORD size)
+{
+	out[0] = '\0';
+	if (RegGetValueA(root, "Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", exe, RRF_RT_REG_SZ,
+		nullptr, out, &size) != ERROR_SUCCESS) {
+		out[0] = '\0';
+	}
+}
+
+}
+
+
 void Overlay_Log_Startup(char const * renderer, bool vsync, bool render_thread)
 {
 	Scan_Modules();
 	DebugString("Overlay: Discord module %s\n", DiscordLoaded ? "present" : "absent");
+
+	// What Windows applies to this executable decides whether Discord's overlay can reach it at all.
+	char exe[MAX_PATH] = {};
+	GetModuleFileNameA(nullptr, exe, MAX_PATH);
+	char user[512];
+	char machine[512];
+	Compat_Layers(HKEY_CURRENT_USER, exe, user, sizeof(user));
+	Compat_Layers(HKEY_LOCAL_MACHINE, exe, machine, sizeof(machine));
+	bool const elevated = Process_Elevated();
+	DebugString("Overlay: process elevated %s, compatibility layers user \"%s\", machine \"%s\"\n", elevated ? "yes" : "no", user, machine);
+	char word[64];
+	if (OverlayState::Hostile_Layer(user, word, sizeof(word)) || OverlayState::Hostile_Layer(machine, word, sizeof(word))) {
+		DebugString("Overlay: compatibility layer %s is set on this executable and works against Discord's overlay; clear it under Properties, Compatibility\n", word);
+	}
+	if (elevated) {
+		DebugString("Overlay: the game runs as administrator; Discord's overlay reaches it only when Discord runs as administrator too\n");
+	}
 
 	DebugString("Overlay: renderer %s, %s, vsync %s, render thread %s, flip-model swap chain, 8-bit BGRA back buffer (no HDR output)\n",
 		renderer != nullptr ? renderer : "unknown", WindowedMode ? "windowed" : "borderless fullscreen", vsync ? "on" : "off",
@@ -169,7 +217,14 @@ void Overlay_Poll(void)
 
 	Signals signals;
 	signals.ModulePresent = DiscordLoaded;
-	if (!signals.ModulePresent) {
+	signals.OopOverlayActive = Overlay_Foreground_Is_Discord();
+	if (Suspend_Kept_Audio(GameInFocus, Audio_Kept_Unfocused(), signals.OopOverlayActive)) {
+		Focus_Overlay_Left();
+	}
+	if (!signals.ModulePresent && !signals.OopOverlayActive && !Hand.Is_Active()) {
+		LastClipLost = false;
+		LastOtherInFront = false;
+		LastOopActive = false;
 		return;
 	}
 	signals.AppActive = GameInFocus && MainWindow != nullptr;
@@ -184,12 +239,14 @@ void Overlay_Poll(void)
 		signals.ClipLost = LastClipLost;
 	}
 
-	if (signals.ClipLost != LastClipLost || signals.ForegroundOther != LastOtherInFront) {
-		DebugString("Overlay: signals changed (mouse confinement cleared: %s, other window in front: %s)\n",
-			signals.ClipLost ? "yes" : "no", signals.ForegroundOther ? "yes" : "no");
+	if (signals.ClipLost != LastClipLost || signals.ForegroundOther != LastOtherInFront || signals.OopOverlayActive != LastOopActive) {
+		DebugString("Overlay: signals changed (mouse confinement cleared: %s, other window in front: %s, oop discord: %s)\n",
+			signals.ClipLost ? "yes" : "no", signals.ForegroundOther ? "yes" : "no",
+			signals.OopOverlayActive ? "yes" : "no");
 	}
 	LastClipLost = signals.ClipLost;
 	LastOtherInFront = signals.ForegroundOther;
+	LastOopActive = signals.OopOverlayActive;
 
 	Event const event = Hand.Update(signals);
 	if (event == EVENT_OPENED) {
@@ -217,6 +274,16 @@ bool Overlay_Wants_Pause(void)
 bool Overlay_Focus_Lost(void)
 {
 	bool const held = ReleasedForOverlay;
+	if (Overlay_Foreground_Is_Discord()) {
+		if (Hand.Is_Active()) {
+			DebugString("Overlay: Discord out-of-process overlay took focus\n");
+		}
+		ReleasedForOverlay = false;
+		LastClipLost = false;
+		LastOtherInFront = false;
+		LastOopActive = true;
+		return(held);
+	}
 	if (Hand.Is_Active()) {
 		DebugString("Overlay: focus lost while the overlay was open, leaving the mouse to the focus handler\n");
 	}
@@ -224,5 +291,73 @@ bool Overlay_Focus_Lost(void)
 	ReleasedForOverlay = false;
 	LastClipLost = false;
 	LastOtherInFront = false;
+	LastOopActive = false;
 	return(held);
+}
+
+
+void Overlay_Focus_Restored(void)
+{
+	if (!Overlay_Foreground_Is_Discord()) {
+		if (Hand.Is_Active() && !Other_Window_In_Front()) {
+			Hand.Reset();
+		}
+		ReleasedForOverlay = false;
+		LastOopActive = false;
+	}
+}
+
+
+bool Overlay_Needs_Present(void)
+{
+	return(!Spawner_Background() && DiscordLoaded);
+}
+
+
+bool Overlay_Foreground_Is_Discord(void)
+{
+	if (Spawner_Background() || MainWindow == nullptr) {
+		return(false);
+	}
+	HWND const fg = GetForegroundWindow();
+	if (fg == nullptr || fg == MainWindow || !IsWindowVisible(fg)) {
+		return(false);
+	}
+	bool const topmost = (GetWindowLongPtrW(fg, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+	if (!topmost) {
+		return(false);
+	}
+	RECT fg_rect{};
+	RECT game_rect{};
+	RECT overlap{};
+	if (!GetWindowRect(fg, &fg_rect) || !GetWindowRect(MainWindow, &game_rect)) {
+		return(false);
+	}
+	bool const overlaps = IntersectRect(&overlap, &fg_rect, &game_rect) != FALSE;
+	if (!overlaps) {
+		return(false);
+	}
+	DWORD pid = 0;
+	GetWindowThreadProcessId(fg, &pid);
+	if (pid == 0 || pid == GetCurrentProcessId()) {
+		return(false);
+	}
+	HANDLE const proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+	if (proc == nullptr) {
+		return(false);
+	}
+	char path[MAX_PATH] = {};
+	DWORD len = DWORD(sizeof(path));
+	BOOL const got = QueryFullProcessImageNameA(proc, 0, path, &len);
+	CloseHandle(proc);
+	if (!got) {
+		return(false);
+	}
+	char const * base = path;
+	for (char const * p = path; *p != '\0'; ++p) {
+		if (*p == '\\' || *p == '/') {
+			base = p + 1;
+		}
+	}
+	return(Classify_Oop_Window(base, topmost, overlaps));
 }

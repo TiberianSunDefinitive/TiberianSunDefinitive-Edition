@@ -130,11 +130,16 @@ void DesyncScreenClass::Render(ShellCanvasClass & canvas)
 	float const lx = 60.0f;
 	float const lw = 900.0f;
 	canvas.Text(lx, top, "PLAYERS", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-	float const rowh = 80.0f;
+	// Eight rows of 80 fill the list; a match of more shares the same height out in thinner rows.
+	float const listh = 80.0f * 8.0f;
+	bool const compact = View.Players.size() > 8;
+	float const rowh = compact ? listh / (float)View.Players.size() : 80.0f;
 	float const listy = top + 40.0f;
-	canvas.Fill(lx, listy, lw, rowh * 8.0f, SHELL_BLACK, 160);
-	canvas.Frame(lx, listy, lw, rowh * 8.0f, 2.0f, SHELL_RULE);
-	for (size_t index = 0; index < View.Players.size() && index < 8; index++) {
+	canvas.Fill(lx, listy, lw, listh, SHELL_BLACK, 160);
+	canvas.Frame(lx, listy, lw, listh, 2.0f, SHELL_RULE);
+	float const namesize = compact ? std::min(32.0f, rowh * 0.6f) : 32.0f;
+	float const statesize = compact ? std::min(22.0f, rowh * 0.45f) : 22.0f;
+	for (size_t index = 0; index < View.Players.size(); index++) {
 		ShellDesyncPlayerType const & player = View.Players[index];
 		float ry = listy + index * rowh;
 		unsigned ink = SHELL_GREEN;
@@ -149,13 +154,14 @@ void DesyncScreenClass::Render(ShellCanvasClass & canvas)
 			state = "LEFT";
 			icon = SHELL_ICON_OFFLINE;
 		}
-		Icon(canvas, icon, lx + 44.0f, ry + rowh / 2.0f, 15.0f, ink);
-		std::string name = Fit(canvas, player.Name.c_str(), SHELL_FONT_BODY, 32.0f, lw - 520.0f);
-		float nw = canvas.Text(lx + 90.0f, ry + 20.0f, name.c_str(), SHELL_FONT_BODY, 32.0f, SHELL_WHITE);
+		Icon(canvas, icon, lx + 44.0f, ry + rowh / 2.0f, compact ? 11.0f : 15.0f, ink);
+		std::string name = Fit(canvas, player.Name.c_str(), SHELL_FONT_BODY, namesize, lw - 520.0f);
+		float nw = canvas.Text(lx + 90.0f, ry + (rowh - namesize * 1.25f) / 2.0f, name.c_str(), SHELL_FONT_BODY, namesize, SHELL_WHITE);
 		if (player.Host) {
-			canvas.Text(lx + 90.0f + nw + 20.0f, ry + 28.0f, "HOST", SHELL_FONT_MONO, 20.0f, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.14f);
+			float const hostsize = compact ? statesize * 0.9f : 20.0f;
+			canvas.Text(lx + 90.0f + nw + 20.0f, ry + (rowh - hostsize * 1.2f) / 2.0f, "HOST", SHELL_FONT_MONO, hostsize, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.14f);
 		}
-		canvas.Text(lx + lw - 30.0f, ry + 26.0f, state, SHELL_FONT_MONO, 22.0f, ink, SHELL_ALIGN_RIGHT, 0.14f);
+		canvas.Text(lx + lw - 30.0f, (compact ? ry + (rowh - statesize * 1.25f) / 2.0f : ry + 26.0f), state, SHELL_FONT_MONO, statesize, ink, SHELL_ALIGN_RIGHT, 0.14f);
 	}
 
 	// What happened, where the report is, and what can be done.
@@ -329,6 +335,43 @@ std::string Shell_Desync_Summary(ShellDesyncViewType const & view)
 	}
 	text += " Every machine has to play the same game step for step, so the match cannot go on as it is.";
 	return(text);
+}
+
+
+// Test only (-SHELLSHOT=): the screen for a match of eight and of sixteen players, two of them
+// out of sync and one gone, at 3840x2160 and 1920x1080.
+void Shell_Desync_Shoot(char const * folder)
+{
+	for (int const players : {8, 16}) {
+		ShellDesyncViewType view;
+		view.Host = true;
+		view.CanLoad = true;
+		view.Frame = 4321;
+		view.ReportPath = "Debug/SYNC_REPORT_4321.TXT";
+		view.Diverged = "units";
+		for (int seat = 0; seat < players; seat++) {
+			ShellDesyncPlayerType player;
+			char name[16];
+			std::snprintf(name, sizeof(name), "Commander%d", seat + 1);
+			player.Name = name;
+			player.Host = seat == 0;
+			if (seat == players - 1 || seat == players - 5) {
+				player.State = SHELL_DESYNC_OUT_OF_STEP;
+			} else if (seat == players - 3) {
+				player.State = SHELL_DESYNC_LEFT;
+			}
+			view.Players.push_back(player);
+		}
+		view.Chat.push_back("Commander2: again?");
+		DesyncScreenClass screen;
+		screen.Update(view);
+		int const sizes[2][2] = {{3840, 2160}, {1920, 1080}};
+		for (auto const & size : sizes) {
+			char path[MAX_PATH];
+			std::snprintf(path, sizeof(path), "%s/desync_%d_%dx%d.bmp", folder, players, size[0], size[1]);
+			screen.Snapshot(path, size[0], size[1]);
+		}
+	}
 }
 
 

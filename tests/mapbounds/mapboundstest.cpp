@@ -12,7 +12,10 @@
 #include "mapbounds.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <vector>
 
 
 namespace {
@@ -104,7 +107,7 @@ int main()
 		Check(cut.MinY == flat.MinY && cut.MaxY == flat.MaxY - 12, "inset pulls the bottom stop in by half a row");
 	}
 
-	// The edge box, its overlap with a view and its placement in the view.
+	// The line through the outermost cells' centres, its overlap with a view and its placement in the view.
 	{
 		MapBounds::Box const play = MapBounds::Play_Area(88, 2, 4, 84, 59);
 		MapBounds::Box const edge = MapBounds::Edge_Box(play);
@@ -119,6 +122,283 @@ int main()
 		Check(none.Width == 0 || none.Height == 0, "boxes that do not overlap give an empty box");
 		MapBounds::Box const part = MapBounds::Intersect(edge, MapBounds::Box{ play.X, play.Y, 100, 100 });
 		Check(part.X == edge.X && part.Y == edge.Y && part.Width == 100 - 24 && part.Height == 100 - 12, "overlap is the shared part");
+	}
+
+	// The whole map and the soft edge on GDI10B (Size 144x92, LocalSize 2,14,140,69): the numbers FinalSun's red and
+	// blue lines give (MissionEditor/IsoView.cpp), in the engine's world pixels.
+	{
+		MapBounds::Box const play = MapBounds::Play_Area(144, 2, 14, 140, 69);
+		MapBounds::Box const map = MapBounds::Map_Area(144, 92);
+		Check(play.X == -3360 && play.X + play.Width == 3360, "play area sides are the editor's blue lines");
+		Check(play.Y == 2076 && play.Y + play.Height == 3768, "play area top and bottom are the tips of the first and last playable rows");
+		Check(map.X == -3456 && map.X + map.Width == 3456 && map.Y == 1740 && map.Y + map.Height == 3960, "map area is the outer tips of Size");
+		MapBounds::Box const filled = MapBounds::Edge_Box(map);
+		Check(filled.X == -3432 && filled.X + filled.Width == 3432 && filled.Y == 1752, "whole map cells fill the box the editor's red lines mark at the sides and top");
+
+		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, map, 72, 36);
+		MapBounds::Box const whole = MapBounds::Edge_Box(play);
+		Check(soft.Outer.X == whole.X && soft.Outer.Y == whole.Y && soft.Outer.Width == whole.Width && soft.Outer.Height == whole.Height,
+			"shroud is complete on the centres of the outermost playable cells");
+		Check(soft.Outer.X == play.X + 24 && soft.Outer.Y == play.Y + 12 && soft.Outer.X + soft.Outer.Width == play.X + play.Width - 24
+			&& soft.Outer.Y + soft.Outer.Height == play.Y + play.Height - 12, "half a cell inside the playable tips on every side");
+		Check(soft.Inner.X == soft.Outer.X + 72 && soft.Inner.X + soft.Inner.Width == soft.Outer.X + soft.Outer.Width - 72
+			&& soft.Inner.Y == soft.Outer.Y + 36 && soft.Inner.Y + soft.Inner.Height == soft.Outer.Y + soft.Outer.Height - 36, "the feather lies inside the outer line");
+		Check(soft.FeatherX == 72 && soft.FeatherY == 36, "the feather is kept with the edge");
+
+		// The cover: none deep in the playable area, complete on the outer line and past it, rising between.
+		float const mid_y = float(play.Y + play.Height / 2);
+		Check(MapBounds::Soft_Edge_Cover(soft, float(soft.Inner.X), mid_y) == 0.0f && MapBounds::Soft_Edge_Cover(soft, float(play.X + 500), mid_y) == 0.0f, "no shroud inside the feather");
+		Check(MapBounds::Soft_Edge_Cover(soft, float(soft.Outer.X), mid_y) == 1.0f && MapBounds::Soft_Edge_Cover(soft, float(play.X), mid_y) == 1.0f
+			&& MapBounds::Soft_Edge_Cover(soft, float(play.X - 900), mid_y) == 1.0f, "shroud complete on the outer line, on the tips and past them");
+		float last = 0.0f;
+		bool rising = true;
+		for (int x = soft.Inner.X; x >= soft.Outer.X; x -= 4) {
+			float const c = MapBounds::Soft_Edge_Cover(soft, float(x), mid_y);
+			rising = rising && c >= last;
+			last = c;
+		}
+		Check(rising, "shroud rises steadily across the fade");
+		Check(MapBounds::Soft_Edge_Cover(soft, float(soft.Outer.X + 36), mid_y) == 0.5f, "half way out the shroud is half closed");
+		Check(MapBounds::Soft_Edge_Cover(soft, float(play.X + 500), float(soft.Inner.Y)) == 0.0f && MapBounds::Soft_Edge_Cover(soft, float(play.X + 500), float(play.Y + 12)) == 1.0f,
+			"top fade closes on the centres of the first playable row");
+	}
+
+	// CASEYCAN (Size 128x102, LocalSize 6,7,118,89): the rail runs on past the right playable tips. Nothing between
+	// the valleys of the cell sawtooth and the tips, where ground outside the playable area shows, is left uncovered.
+	{
+		MapBounds::Box const play = MapBounds::Play_Area(128, 6, 7, 118, 89);
+		MapBounds::Box const map = MapBounds::Map_Area(128, 102);
+		Check(play.X == -2784 && play.X + play.Width == 2880, "play area sides on CASEYCAN");
+		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, map, 72, 36);
+		Check(soft.Outer.X == -2760 && soft.Outer.X + soft.Outer.Width == 2856, "the shroud is complete half a cell inside the tips");
+		bool covered = true;
+		for (int y = soft.Outer.Y - 40; y <= soft.Outer.Y + soft.Outer.Height + 40; y += 3) {
+			for (int x = soft.Outer.X + soft.Outer.Width; x <= play.X + play.Width + 200; x += 5) {
+				covered = covered && MapBounds::Soft_Edge_Cover(soft, float(x), float(y)) == 1.0f;
+			}
+			for (int x = soft.Outer.X; x >= play.X - 200; x -= 5) {
+				covered = covered && MapBounds::Soft_Edge_Cover(soft, float(x), float(y)) == 1.0f;
+			}
+		}
+		Check(covered, "the margin past both sides lies under complete shroud at every height");
+		MapBounds::Limits const l = MapBounds::Camera_Limits(soft.Outer, 3840, 2160);
+		Check(l.MaxX + 3840 / 2 == 2856 && l.MinX - 3840 / 2 == -2760, "the view stops on the outer line, not on the margin");
+	}
+
+	// The Options shroud border width drives the feather; the outer line (and so the view's stop) does not move.
+	{
+		Check(MapBounds::Border_Feather_Cells(0.5f) == 1.5f && MapBounds::Border_Feather_Cells(0.0f) == 1.0f && MapBounds::Border_Feather_Cells(5.0f) == 6.0f,
+			"border width 0, 0.5 and 5 give 1, 1.5 and 6 cells");
+		Check(MapBounds::Border_Feather_Cells(-2.0f) == 1.0f && MapBounds::Border_Feather_Cells(9.0f) == 6.0f, "out of range widths are held to 1 .. 6 cells");
+		MapBounds::Box const play = MapBounds::Play_Area(128, 6, 7, 118, 89);
+		MapBounds::Box const map = MapBounds::Map_Area(128, 102);
+		MapBounds::SoftEdge const narrow = MapBounds::Soft_Edge(play, map, 48, 24);
+		MapBounds::SoftEdge const wide = MapBounds::Soft_Edge(play, map, 288, 144);
+		Check(narrow.Outer.X == wide.Outer.X && narrow.Outer.Width == wide.Outer.Width && narrow.Outer.Y == wide.Outer.Y && narrow.Outer.Height == wide.Outer.Height,
+			"the outer line does not depend on the width");
+		Check(wide.Inner.X - narrow.Inner.X == 240 && narrow.Inner.Y - wide.Inner.Y == -120, "the shroud starts further in as the width grows");
+		float const mid_y = float(play.Y + play.Height / 2);
+		float const at = float(narrow.Outer.X + 60);
+		Check(MapBounds::Soft_Edge_Cover(narrow, at, mid_y) == 0.0f && MapBounds::Soft_Edge_Cover(wide, at, mid_y) > 0.5f, "a wider border shrouds ground the narrow one leaves clear");
+		MapBounds::SoftEdge const tiny = MapBounds::Soft_Edge(MapBounds::Play_Area(20, 2, 2, 4, 3), MapBounds::Map_Area(20, 10), 288, 144);
+		Check(tiny.Inner.Width > 0 && tiny.Inner.Height > 0 && tiny.Inner.X > tiny.Outer.X, "on a tiny area the feather takes at most half of it");
+	}
+
+	// A map with few cells outside the playable area: whole map cells reach the outer line anyway.
+	{
+		MapBounds::Box const map = MapBounds::Map_Area(50, 50);
+		MapBounds::Box const play = MapBounds::Play_Area(50, 0, 0, 49, 40);		// No cell to the left, one to the right, none above.
+		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, map, 72, 36);
+		MapBounds::Box const filled = MapBounds::Edge_Box(map);
+		Check(soft.Outer.X == filled.X && soft.Inner.X == filled.X + 72, "no margin: the outer line is where whole map cells end");
+		Check(soft.Outer.X + soft.Outer.Width == play.X + play.Width - 24, "one cell of margin: the outer line stays half a cell inside the tips");
+		Check(soft.Outer.Y == filled.Y && soft.Inner.Y == filled.Y + 36, "no rows above: the top fade keeps its width");
+	}
+
+	// High ground at the foot of the map (TERRACE: Size 120x120, LocalSize 2,4,116,109, bottom rows 6 to 12 levels
+	// high): it is drawn lifted and the map has no cells for the room below, so the shroud closes earlier there.
+	{
+		MapBounds::Box const play = MapBounds::Play_Area(120, 2, 4, 116, 109);
+		MapBounds::Box const map = MapBounds::Map_Area(120, 120);
+		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, map, 72, 36);
+		Check(play.Y + play.Height == 4200 && soft.Outer.Y + soft.Outer.Height == 4188 && soft.Inner.Y + soft.Inner.Height == 4152,
+			"the bottom fade runs from 4152 to the last row's centres at 4188 on flat ground");
+		Check(MapBounds::Bottom_Ground_End(120, 120, 0) == 4320 && MapBounds::Bottom_Ground_End(120, 120, 6) == 4248
+			&& MapBounds::Bottom_Ground_End(120, 120, 10) == 4200 && MapBounds::Bottom_Ground_End(120, 120, 12) == 4176, "a level takes 12 pixels off where a column's ground ends");
+		Check(MapBounds::Bottom_Ramp(soft, 4152.0f, 4248.0f) == 0.0f && MapBounds::Bottom_Ramp(soft, 4170.0f, 4248.0f) == 0.5f
+			&& MapBounds::Bottom_Ramp(soft, 4188.0f, 4248.0f) == 1.0f, "ground that reaches past the fade leaves it as it is");
+		Check(MapBounds::Bottom_Ramp(soft, 4140.0f, 4176.0f) == 0.0f && MapBounds::Bottom_Ramp(soft, 4158.0f, 4176.0f) == 0.5f
+			&& MapBounds::Bottom_Ramp(soft, 4176.0f, 4176.0f) == 1.0f, "ground ending inside the fade: the shroud is complete where it ends, the feather keeps its width");
+		Check(MapBounds::Bottom_Ramp(soft, 4064.0f, 4100.0f) == 0.0f && MapBounds::Bottom_Ramp(soft, 4100.0f, 4100.0f) == 1.0f
+			&& MapBounds::Bottom_Ramp(soft, 4300.0f, 4100.0f) == 1.0f, "ground ending further up: the fade moves in with it");
+		float const mid_x = float(play.X + play.Width / 2);
+		Check(MapBounds::Soft_Edge_Cover(soft, mid_x, 4152.0f) == 0.0f
+			&& MapBounds::Soft_Edge_Cover(soft, mid_x, 4152.0f, MapBounds::Bottom_Ramp(soft, 4176.0f, 4176.0f)) == 1.0f, "the cover takes the column's ramp");
+		Check(MapBounds::Soft_Edge_Cover(soft, mid_x, 4000.0f, MapBounds::Bottom_Ramp(soft, 4000.0f, 4176.0f)) == 0.0f, "and is untouched above it");
+
+		// No column reaches the outer line: the bottom line (camera stop, clips) comes up to the furthest any does.
+		MapBounds::SoftEdge const reach = MapBounds::Soft_Edge(play, map, 72, 36, 4170);
+		Check(reach.Outer.Y + reach.Outer.Height == 4170 && reach.Inner.Y + reach.Inner.Height == 4134, "bottom line follows the furthest ground, the feather with it");
+		MapBounds::SoftEdge const far = MapBounds::Soft_Edge(play, map, 72, 36, 9000);
+		Check(far.Outer.Y + far.Outer.Height == 4188 && far.Outer.X == soft.Outer.X && far.Outer.Y == soft.Outer.Y, "ground that reaches further changes nothing");
+	}
+
+	// Raised ground and cliff art on the first playable rows (GDI10B's frame: Size 144x92, LocalSize 2,14,140,69): it is
+	// drawn lifted over the flat top line, which rises with it per column, while the margin above stays under the shroud.
+	{
+		int const w = 144;
+		int const lx = 2;
+		int const ly = 14;
+		int const lw = 140;
+		MapBounds::Box const play = MapBounds::Play_Area(w, lx, ly, lw, 69);
+		MapBounds::Box const map = MapBounds::Map_Area(w, 92);
+		int const first_row = w + 2 * ly + 1;
+		int const flat = MapBounds::Edge_Box(play).Y;
+		Check(flat == 2088 && flat == (MapBounds::TILE_H / 2) * (first_row + 1), "the flat top line is the centre line of the first playable row");
+
+		// MapClass::In_Local_Radar without height, and the pixels a few cells reach above their flat ground.
+		auto const rise = [&](int x, int y, int & pixels) {
+			if (!(x + y > w + 2 * ly && x - y < 2 * (lx + lw) - w && y - x < w - 2 * lx)) {
+				return(false);
+			}
+			pixels = 0;
+			if (x + y == first_row && x - y == 1) {
+				pixels = 4 * 12 + 30;	// Four levels high, cliff art 30 pixels above the tile.
+			}
+			if (x + y == first_row - 2 && x - y == 1) {
+				pixels = 200;			// Margin: does not count.
+			}
+			if (x + y == first_row + 20 && x - y == -41) {
+				pixels = 300;			// A tall cliff face twenty rows in.
+			}
+			if (x + y == first_row + 2 && x - y == 81) {
+				pixels = 12;			// One level: drawn lifted, still below the flat line.
+			}
+			return(true);
+		};
+		std::vector<int> raw;
+		MapBounds::Top_Art_Line(w, first_row, rise, raw);
+		auto const at = [w](std::vector<int> const & line, int column) { return(line[size_t(column + w - 1)]); };
+		Check(int(raw.size()) == 2 * w - 1 && at(raw, 60) == flat && at(raw, -100) == flat, "flat columns keep the flat line");
+		Check(at(raw, 1) == flat - 78 && at(raw, 0) == at(raw, 1) + 12 && at(raw, 2) == at(raw, 1) + 12,
+			"a raised first-row cell lifts its column to its lifted centre, its neighbours half a row less");
+		Check(at(raw, -41) == 12 * (first_row + 21) - 300 && at(raw, -41) < flat, "cliff art deeper in lifts the line where it reaches above it");
+		Check(at(raw, 81) == flat, "a cell lifted less than its depth leaves the line alone");
+		Check(at(raw, 3) == flat && at(raw, -1) == flat, "the margin cell above does not lift the line");
+
+		std::vector<int> line;
+		MapBounds::Even_Line(raw, line, MapBounds::TOP_LINE_REACH);
+		bool never_lower = line.size() == raw.size();
+		int steepest = 0;
+		for (size_t i = 0; never_lower && i < raw.size(); i++) {
+			never_lower = line[i] <= raw[i];
+			if (i > 0) {
+				steepest = std::max(steepest, std::abs(line[i] - line[i - 1]));
+			}
+		}
+		Check(never_lower, "the evened top line never lies below the line a column needs");
+		Check(at(line, 1) == at(raw, 1) && at(line, 60) == flat && at(line, 10) == flat, "the lifted column keeps its line, columns further off stay flat");
+		Check(steepest <= 40, "a lift of 66 pixels becomes a slope over several columns");
+
+		int reach = MapBounds::NO_TOP_REACH;
+		for (int c = 2 * lx - w; c <= 2 * (lx + lw) - w; c++) {
+			reach = std::min(reach, at(line, c));
+		}
+		Check(reach == at(raw, 1) && at(line, -41) == at(raw, -41), "the top reach is the highest column");
+		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, map, 72, 36, MapBounds::NO_BOTTOM_REACH, reach);
+		Check(soft.Outer.Y == reach && soft.Inner.Y == reach + 36 && soft.FeatherY == 36, "the top of the box (camera stop, clips) rises to the highest column");
+		MapBounds::SoftEdge const plain = MapBounds::Soft_Edge(play, map, 72, 36);
+		Check(soft.Outer.Y + soft.Outer.Height == plain.Outer.Y + plain.Outer.Height && soft.Outer.X == plain.Outer.X && soft.Outer.Width == plain.Outer.Width,
+			"the sides and the bottom do not move");
+		MapBounds::SoftEdge const capped = MapBounds::Soft_Edge(play, map, 72, 36, MapBounds::NO_BOTTOM_REACH, 1000);
+		Check(capped.Outer.Y == MapBounds::Edge_Box(map).Y, "the top never rises past the map's own whole cells");
+		MapBounds::SoftEdge const low = MapBounds::Soft_Edge(play, map, 72, 36, MapBounds::NO_BOTTOM_REACH, 3000);
+		Check(low.Outer.Y == plain.Outer.Y, "a top line below the flat one changes nothing");
+
+		// Per column: complete on its own line and above it, open the whole feather below it.
+		float const lifted = float(at(line, -41));
+		Check(MapBounds::Top_Ramp(soft, lifted, lifted) == 1.0f && MapBounds::Top_Ramp(soft, lifted + 18.0f, lifted) == 0.5f
+			&& MapBounds::Top_Ramp(soft, lifted + 36.0f, lifted) == 0.0f, "a lifted column fades over the feather below its own line");
+		Check(MapBounds::Top_Ramp(soft, float(flat), float(flat)) == 1.0f && MapBounds::Top_Ramp(soft, float(flat) + 18.0f, float(flat)) == 0.5f
+			&& MapBounds::Top_Ramp(soft, float(flat) + 36.0f, float(flat)) == 0.0f, "a flat column closes on the flat line as before");
+		float const mid_x = float(play.X + play.Width / 2);
+		float const above = float(flat) - 30.0f;
+		Check(MapBounds::Soft_Edge_Cover(soft, mid_x, above, MapBounds::Top_Ramp(soft, above, float(flat))) == 1.0f,
+			"the margin above a flat column stays under complete shroud");
+		Check(MapBounds::Soft_Edge_Cover(soft, mid_x, lifted + 36.0f, MapBounds::Top_Ramp(soft, lifted + 36.0f, lifted)) == 0.0f
+			&& lifted + 36.0f < float(flat), "art lifted over the flat line shows in its column");
+		Check(MapBounds::Top_Ramp(soft, float(reach), float(reach)) == 1.0f && MapBounds::Top_Ramp(soft, float(soft.Inner.Y), float(reach)) == 0.0f,
+			"the highest column keeps the box's own fade");
+	}
+
+	// Camera limits: the view is kept in the outer box, and nothing jumps where the view grows past the box.
+	{
+		MapBounds::Box const play = MapBounds::Play_Area(88, 2, 4, 84, 59);
+		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, MapBounds::Map_Area(88, 69), 72, 36);
+		MapBounds::Limits const l = MapBounds::Camera_Limits(soft.Outer, 1280, 720);
+		Check(l.MinX - 1280 / 2 == play.X + 24 && l.MaxX + 1280 / 2 == play.X + play.Width - 24, "view stops half a cell inside the playable tips at the sides");
+		Check(l.MinY - 720 / 2 == play.Y + 12 && l.MaxY + 720 / 2 == play.Y + play.Height - 12, "and half a row inside them at the top and bottom");
+
+		bool smooth = true;
+		double before = 0.0;
+		for (int h = soft.Outer.Height - 40; h <= soft.Outer.Height + 40; h++) {
+			MapBounds::Limits const at = MapBounds::Camera_Limits(soft.Outer, 1280, h);
+			// The top edge of a view pushed up as far as it goes (the centred place when it does not fit).
+			double const centre = at.MaxY < at.MinY ? (at.MinY + at.MaxY) * 0.5 : double(at.MinY);
+			double const top = centre - h * 0.5;
+			if (h > soft.Outer.Height - 40 && std::abs(top - before) > 1.01) {
+				smooth = false;
+			}
+			before = top;
+		}
+		Check(smooth, "view top moves by no more than a pixel as the view grows past the box");
+
+		// The limits used before the soft edge jump by half the top buffer at the same place.
+		MapBounds::Limits const fits = MapBounds::View_Limits(play, 1280, play.Height + 72, 72);
+		MapBounds::Limits const short_by_one = MapBounds::View_Limits(play, 1280, play.Height + 71, 72);
+		double const top_fits = (fits.MinY + fits.MaxY) * 0.5 - (play.Height + 72) * 0.5;
+		double const top_short = double(short_by_one.MinY) - (play.Height + 71) * 0.5;
+		Check(std::abs(top_fits - top_short) > 30.0, "the limits without the soft edge jump there (kept for the classic view)");
+
+		Check(MapBounds::Clamp_View_Edge(100.0, 500.0, 200.0, 50.0) == 100.0 && MapBounds::Clamp_View_Edge(100.0, 500.0, 200.0, 450.0) == 400.0, "a view shorter than the box stays inside it");
+		Check(MapBounds::Clamp_View_Edge(100.0, 500.0, 200.0, 250.0) == 250.0, "a legal view edge is left alone");
+		Check(MapBounds::Clamp_View_Edge(100.0, 500.0, 700.0, 250.0) == 0.0, "a view longer than the box is centred on it");
+		Check(MapBounds::Clamp_View_Edge(100.0, 500.0, 500.0, 250.0) == 100.0, "a view as long as the box has one place, where both rules meet");
+	}
+
+	// The ground end along the foot of the map: never below a column's own ground or its neighbours', and a step is a slope.
+	{
+		std::vector<int> raw(60, 4236);
+		for (int i = 20; i < 40; i++) {
+			raw[size_t(i)] = 4200;	// A plateau three levels high, twenty columns wide.
+		}
+		raw[50] = 4140;				// One column standing eight levels high.
+		std::vector<int> evened;
+		MapBounds::Even_Ground_End(raw, evened);
+		bool covered = evened.size() == raw.size();
+		int steepest = 0;
+		for (size_t i = 0; covered && i < raw.size(); i++) {
+			int allowed = raw[i];
+			if (i > 0) {
+				allowed = std::min(allowed, raw[i - 1]);
+				steepest = std::max(steepest, std::abs(evened[i] - evened[i - 1]));
+			}
+			if (i + 1 < raw.size()) {
+				allowed = std::min(allowed, raw[i + 1]);
+			}
+			covered = evened[i] <= allowed;
+		}
+		Check(covered, "the evened ground end is never below the ground of a column or its neighbours");
+		Check(evened[0] == 4236 && evened[30] == 4200 && evened[50] == 4140, "flat stretches and a lone high column keep their own ground end");
+		Check(steepest <= 24, "a step of three levels and a lone column of eight slope by at most two levels a column");
+		Check(evened[12] == 4236 && evened[13] < 4236 && evened[18] > 4200 && evened[19] == 4200, "the slope lies on the low side of the step, seven columns long");
+	}
+
+	// The cell under a position, also left of and above cell 0.
+	{
+		Check(MapBounds::Cell_Of(0, 256) == 0 && MapBounds::Cell_Of(255, 256) == 0 && MapBounds::Cell_Of(256, 256) == 1, "positions on the map");
+		Check(MapBounds::Cell_Of(-1, 256) == -1 && MapBounds::Cell_Of(-256, 256) == -1 && MapBounds::Cell_Of(-257, 256) == -2, "positions before cell 0 belong to the cell they lie in");
+		Check(-3800 / 256 == -14 && MapBounds::Cell_Of(-3800, 256) == -15, "where plain division names the cell one further in");
 	}
 
 	std::printf("%d failure(s)\n", Failures);

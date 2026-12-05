@@ -17,6 +17,7 @@
 #include "globals.h"
 #include "goptions.h"
 #include "mouse.h"
+#include "overlayhost.h"
 #include "shapeset.h"
 #include "vcursor.h"
 #include "video.h"
@@ -253,7 +254,7 @@ void Win_Cursor_Set(ShapeSet const * shape, int frame, int hotx, int hoty, bool 
 
 	_CurrentCursor = cursor;
 
-	if (apply) {
+	if (apply && !Overlay_Is_Active()) {
 		SetCursor(_CursorVisible ? _CurrentCursor : NULL);
 	}
 }
@@ -266,7 +267,7 @@ void Win_Cursor_Set_Visible(bool visible)
 {
 	_CursorVisible = visible;
 
-	if (MouseCursor != NULL && MouseCursor->Is_Captured()) {
+	if (MouseCursor != NULL && MouseCursor->Is_Captured() && !Overlay_Is_Active()) {
 		SetCursor(visible ? _CurrentCursor : NULL);
 	}
 }
@@ -279,7 +280,7 @@ void Win_Cursor_Set_Visible(bool visible)
 /// is not, and Windows keeps its own arrow.</returns>
 bool Win_Cursor_Handle_Set_Cursor(void)
 {
-	if (MouseCursor == NULL || !MouseCursor->Is_Captured()) {
+	if (MouseCursor == NULL || !MouseCursor->Is_Captured() || Overlay_Is_Active()) {
 		return(false);
 	}
 

@@ -88,7 +88,7 @@ int _Quads = 0;
 
 float Clock(void)
 {
-	return static_cast<float>(std::fmod(RenderInterp::Wall_Seconds(), 10000.0));
+	return static_cast<float>(std::fmod(RenderInterp::Game_Seconds(), 10000.0));
 }
 
 
@@ -239,7 +239,12 @@ void Touch(Event & ev)
 float Age(Event & ev)
 {
 	Touch(ev);
-	return Clock() - ev.Start - ev.Delay;
+	float since = Clock() - ev.Start;
+	// The clock wraps every 10000 game seconds (under 20 minutes at Fastest): an event running across it carries on.
+	if (since < 0.0f) {
+		since += 10000.0f;
+	}
+	return since - ev.Delay;
 }
 
 
@@ -824,7 +829,7 @@ void CliffFX::Shake(int & dx, int & dy)
 		if (!ev.Used || ev.Start < 0.0f || !Event_Visible(ev)) {
 			continue;
 		}
-		CM::Timeline const tl = CM::Timeline_At(Clock() - ev.Start - ev.Delay);
+		CM::Timeline const tl = CM::Timeline_At(Age(ev));
 		if (!tl.Started || tl.FallAge <= 0.0f) {
 			continue;
 		}

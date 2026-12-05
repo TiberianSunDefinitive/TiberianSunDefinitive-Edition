@@ -38,12 +38,22 @@ skirmish or campaign, `SET FROM THE MAIN MENU OPTIONS BEFORE A MATCH`. The foote
 
 ## What each cheat does
 
-All five apply only to the house that turned them on (the local player's house).
+All five apply to the house that turned them on (the local player's house). God mode and Manifest Destiny also
+cover every other house a campaign mission flags `PlayerControl=yes` (Umagon, the mutants, Tratos, Oxanna and the
+like: `Cheats::Covers_House`, `CHEAT_ALL_CONTROLLED`), because the player commands their units. Moneybags and Social
+Engineering stay with the player's own house: only its purse and build lists are on the sidebar.
 
 - **God mode.** `TechnoClass::Take_Damage` refuses positive damage to the house's units, infantry, aircraft and
-  buildings. Forced damage the game deals with no enemy behind it (a crashing aircraft, a unit stuck in a cell it
-  cannot be in, scripted removals) still applies, so objects can still leave the map; forced damage from another
-  house (C4, crushing) is refused. Healing works as before.
+  buildings (`Cheats::Turns_Away`). Forced damage the game deals with no enemy behind it (a crashing aircraft, a unit
+  stuck in a cell it cannot be in, a falling bridge, the end of the match, scripted removals) still applies, so
+  objects can still leave the map; forced damage from another house (C4, a laser fence) is refused. Healing works as
+  before. Hazards that reach an object without a shot ask `Cheats::Spares` first and leave a covered object alone:
+  crushing (`unit.cpp` `Is_Uncrushable_Here`: an enemy vehicle neither plans to drive over a covered soldier nor
+  crushes one in its cell), a train running into a covered unit (`drive.cpp`), Tiberium underfoot
+  (`InfantryClass::Per_Cell_Process`), crate explosions and napalm (`cell.cpp`), a Firestorm wall
+  (`BuildingClass::Crossing_Firestorm`, `Update_FS_Wall_State`; a covered house's wall keeps its charge when hit), a
+  structure that dies with a covered unit docked on it, and a breached or falling garrison (a covered occupant counts
+  as kept, like a mission hero: it is put outside instead of killed). Wave 1300B (lane campaign-1288).
 - **Moneybags.** `HouseClass::Spend_Money` takes nothing, and `HouseClass::Available_Money` reports at least
   `Cheats::MONEYBAGS_CREDITS` (1,000,000), so production, repairs and every other purchase go through and the real
   balance never falls. Harvesting and selling still add to it. The credit counter jumps to the new figure when the

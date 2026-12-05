@@ -71,11 +71,14 @@
 #include "globals.h"
 #include "incdec.h"
 #include "inline.h"
+#include "ion.h"
 #include "lightcon.h"
+#include "raindouse.h"
 #include "rect.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
+#include "shaderfx.h"
 #include "shapeset.h"
 #include "spritefx.h"
 #include "damagefx.h"
@@ -162,7 +165,9 @@ ResultType TerrainClass::Take_Damage(int & damage, int distance, WarheadTypeClas
 		}
 
 		if (!IsOnFire && damage > 0 && warhead->IsSparky) {
-			Catch_Fire();
+			if (Catch_Fire()) {
+				ShaderFX::Tree_Lit(*this, COORD_NONE);
+			}
 		}
 
 		/*
@@ -677,11 +682,14 @@ void TerrainClass::AI(void)
 
 		if (abs(Scen->RandomNumber()) % _interval == 0) {
 			CellClass & cellptr = Map[Get_Coord()];
+			double const flammability = Rule->TreeFlammability * (RainDouse::Spread_Scale(IonStormClass::Sim_Rain_Level()) / 1024.0);
 			for (FacingType facing = FACING_FIRST; facing < FACING_COUNT; facing++) {
 				CellClass & adjacent = cellptr.Adjacent_Cell(facing);
 				TerrainClass * terrain = adjacent.Cell_Terrain();
-				if (terrain && !terrain->IsOnFire && Random_Double(0.0, 1.0) < Rule->TreeFlammability) {
-					terrain->Catch_Fire();
+				if (terrain && !terrain->IsOnFire && Random_Double(0.0, 1.0) < flammability) {
+					if (terrain->Catch_Fire()) {
+						ShaderFX::Tree_Lit(*terrain, Center_Coord());
+					}
 				}
 			}
 		}

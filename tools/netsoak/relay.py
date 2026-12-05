@@ -1,9 +1,9 @@
 # Loopback UDP relay that drops, delays, jitters and reorders the datagrams of a soak run.
 #
 # Every game instance listens on its own port (game_base + i) and is told that each other instance is at a
-# relay port instead: instance i reaches instance j by sending to relay port listen_base + i * 8 + j. The
+# relay port instead: instance i reaches instance j by sending to relay port listen_base + i * 16 + j. The
 # relay forwards the datagram to instance j's game port from the relay port instance j has for instance i
-# (listen_base + j * 8 + i), so instance j sees it arrive from the address it recorded for instance i.
+# (listen_base + j * 16 + i), so instance j sees it arrive from the address it recorded for instance i.
 #
 # Usage: py -I relay.py --peers 3 --listen-base 41000 --game-base 42000 --loss 20 --delay 20 --jitter 30
 #                       --reorder 10 --seed 1 [--blackout 40,3] [--cut 0-1,60,8] [--duration 1800] [--stats relay_stats.json]
@@ -23,7 +23,7 @@ import threading
 import time
 
 HOST = "127.0.0.1"
-SPAN = 8
+SPAN = 16
 
 
 def relay_port(listen_base, src, dst):

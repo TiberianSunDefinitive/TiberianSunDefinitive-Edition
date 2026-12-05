@@ -89,6 +89,11 @@ class AircraftClass : public FootClass, public IFlyControl
 		virtual int Do_MISSION_ENTER(void) override;
 		virtual int Do_MISSION_GUARD(void) override;
 		bool Near_Friendly_Structure(void) const;
+		bool Holds_Hover(void) const;
+		bool Is_Over_Open_Water(void) const;
+		bool Refuses_Landing_Here(void) const;
+		void Start_Water_Hover(void);
+		int Water_Hover_Ticks(void) const { return(WaterHoverTicks); }
 		virtual int Do_MISSION_GUARD_AREA(void) override;
 		virtual int Do_MISSION_PATROL(void) override;
 
@@ -244,6 +249,9 @@ class AircraftClass : public FootClass, public IFlyControl
 		 * it through Is_Strafe and must see the same answer for a whole pass.
 		 */
 		int ActiveWeapon;
+
+		// Ticks left of hovering over water it was sent onto (hoverhold.h), Definitive rules only; 0 = none.
+		int WaterHoverTicks;
 
 		// Diagnostic only: the game frame of the last "cannot fire" log line. Not saved or checksummed.
 		int CantFireLogFrame;

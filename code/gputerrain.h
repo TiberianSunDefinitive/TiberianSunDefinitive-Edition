@@ -15,6 +15,7 @@
 #endif
 
 class Surface;
+class CellClass;
 
 struct GpuTerrainView
 {
@@ -62,6 +63,12 @@ struct GpuTerrainView
 	float Ion = 0.0f;
 	float Flash = 0.0f;
 	float StormTint[3] = { 0.55f, 0.45f, 1.0f };
+	// The hour's colours on water (IonStormClass::Render_Daylight_Look): the sky's and the sun's or moon's colour
+	// over noon's (1 at noon), and the lit share of the moon tonight (0 new .. 1 full).
+	float SkyRel[3] = { 1.0f, 1.0f, 1.0f };
+	float SunRel[3] = { 1.0f, 1.0f, 1.0f };
+	float MoonLight = 1.0f;
+	float LowSun = 0.0f;		// How low the sun stands, 0 (09:00 to 15:00, and without the clock) .. 1 (06:00 and 18:00): the hour's painted shadow length.
 	float DepthBias = 0.0f;
 	float ZPixPerLepton = 0.0f;
 	// Sun shading (docs/gpu_material_maps.md section 14): the ground relief is lit from the sun's ground
@@ -83,6 +90,7 @@ struct GpuSurfaceLook
 	static constexpr float MIN_STATE = 0.01f;			// A state below this draws nothing (no tile or sprite is tagged).
 
 	static constexpr float PAVE_CODE = 32.0f;			// Terrain instance code of a paved diamond (water uses 1 .. 16).
+	static constexpr float PAVE_DRY_CODE = 36.0f;		// Kind of a dry paved diamond: drawn as kind 0, its relief goes to the G-buffer (fs_gputerrain.sc).
 	static constexpr float PAVE_MARK = 5.0f / 255.0f;	// World target alpha written on wet pavement (light pass reads it; water is 2/255).
 	static constexpr float PAVE_DARKEN = 0.10f;			// Wet pavement is this much darker at full wetness ...
 	static constexpr float PAVE_SATURATE = 0.18f;		// ... and this much more saturated.
@@ -161,6 +169,12 @@ struct GpuWaterLook
 	static constexpr float SKY_SHEEN_SHARP = 24.0f;		// Its sharpness.
 	static constexpr float SKY_GLINT = 0.45f;			// Sun sparkles on the steepest facets, times the lit brightness and daylight.
 	static constexpr float GLINT_SHARP = 220.0f;		// Their sharpness (specular power).
+	static constexpr float SHEEN_SUN_SHARE = 0.6f;		// The broad sheen takes this share of the sun's hour colour, the rest the sky's.
+	// The low light's path on the water: a broad glitter on the facets turned to a low sun (dawn, dusk) or to the moon.
+	// Nothing from 09:00 to 15:00: it scales with how low the sun stands, and at night with the moon's lit share.
+	static constexpr float PATH_GLINT = 0.55f;			// Its strength at 06:00 and 18:00, times the water's lit brightness.
+	static constexpr float PATH_SHARP = 14.0f;			// Its sharpness: wide, so level water takes about a tenth and a facet turned to the light more (the day's sparkles use GLINT_SHARP).
+	static constexpr float MOON_GLINT = 0.9f;			// The moon's share of that path at full night under a full moon (the water's lit brightness is low then).
 	static constexpr float ART_RIPPLE_PX = 0.6f;		// The art itself still moves this much along the wave slope (rounded: 0 or 1 px).
 	static constexpr float NOMINAL_LUM = 0.32f;			// Lit brightness of water art in full daylight (sets "lit brightness" = lum / this, capped at 1.25).
 
@@ -233,10 +247,7 @@ struct GpuWaterLook
 	// Waterfalls (data: the theatre's WaterfallEast/West/North/South tile sets).
 	static constexpr float FALL_CHURN = 0.45f;			// Churn foam opacity at a waterfall's foot.
 	static constexpr float FALL_CHURN_CELLS = 3.2f;		// How far (cells) the churn spreads into the water below.
-	static constexpr float FALL_MIST = 0.20f;			// Plume opacity at its core (also under MIST_CAP).
-	static constexpr float FALL_MIST_RADIUS = 70.0f;	// Plume radius, ground px.
-	static constexpr float FALL_MIST_RISE = 46.0f;		// How far the plume rises up the screen, px.
-	static constexpr float FALL_RAIN_BOOST = 0.8f;		// Churn and plume this much stronger at full wetness (rain and after).
+	static constexpr float FALL_RAIN_BOOST = 0.8f;		// Churn and foot mist this much stronger at full wetness (rain and after; mist: fallmist.h).
 
 	// Current round a waterfall (the flow field: gputerrain.cpp Water_Build_Flow, fs_gputerrain.sc).
 	static constexpr float FLOW_DOWN_CELLS = 9.0f;		// How far downstream of the foot the current reaches.
@@ -247,11 +258,24 @@ struct GpuWaterLook
 	static constexpr float FLOW_DISTANCE = 130.0f;		// Pattern travel over one blend cycle at full strength, ground px.
 	static constexpr float FLOW_CYCLE = 40.0f;			// One blend cycle in 1/15 s of real time (two phases half a cycle apart).
 	static constexpr float FLOW_TURBULENCE = 1.1f;		// Extra wave height at full strength (choppy fast water).
-	static constexpr float FLOW_FOAM = 0.55f;			// Foam streaks along the current, opacity at full strength.
-	static constexpr float FLOW_STREAK_SCALE = 0.012f;	// Foam streak wave number along the current (across is 8x).
+	static constexpr float FLOW_FOAM = 0.45f;			// Foam flecks carried by the current, opacity at full strength.
+	static constexpr float FLOW_FLECK_SCALE = 0.026f;	// Foam fleck wave number, per ground px.
 
 	// Water near shores and at a fall's foot (b23-static-water; fs_gputerrain.sc).
 	static constexpr float SHORE_CODE = 33.0f;			// Terrain instance code kind of a shore tile (water is 1, ground 2 .. 17, paved 32).
+	// Kinds of the extra image of a shore cell (a cliff/water, cave, bridge head or water slope piece) drawn as kind 0, as
+	// GpuGroundLook::KIND_FIRST and as a bridge head (BRIDGE_PIECE_CODE): its water pixels at the water's level take the water layers.
+	// Kinds 18 to 29 (between the ground classes, 2 .. 17, and wet pavement, 32): 37 .. 44 and 48 .. 63 are the water pieces'
+	// (GpuGroundLook::SHORE_FALL_CODE, WATER_PIECE_CODE).
+	static constexpr float SHORE_EXTRA_CODE = 18.0f;
+	static constexpr float SHORE_EXTRA_TONED_CODE = 19.0f;
+	static constexpr float SHORE_EXTRA_BRIDGE_CODE = 20.0f;
+	// Kind of the diamond of a water tile that paints a rock standing in the water: drawn as a shore (SHORE_CODE), its rock pixels
+	// marked in the G-buffer so the reflections mirror the rock about the line where it meets the water (fs_waterfx.sc kind 5).
+	static constexpr float WATER_ROCK_CODE = 21.0f;
+	// Kind of such an extra image that is also a water piece's (gputerrain.cpp Water_Piece_Tile): 22, plus 1 when drawn as
+	// KIND_FIRST, plus the open ends of the piece's run (sunshadow.h FALL_ENDS_OPEN_LEFT 2, FALL_ENDS_OPEN_RIGHT 4): 22 .. 29.
+	static constexpr float SHORE_EXTRA_PIECE_CODE = 22.0f;
 	static constexpr float SHORE_BAND = 0.9f;			// Shore distance (cells) written on a shore, cliff/water or waterfall cell next to water.
 	static constexpr float SHORE_ART_LO = 0.04f;		// Blue share (b - r) / (r + g + b) of a shore pixel: none of the water layers below this...
 	static constexpr float SHORE_ART_HI = 0.16f;		// ...all of them above this (temperate water art 0.27 to 0.46, lit at night about 0.2; sand and rock -0.33 to 0).
@@ -283,6 +307,32 @@ struct GpuWaterLook
 	static constexpr float MIST_PERIOD = 5400.0f;		// Length of a mist "spell" cycle, game frames (about 6 min at 15 frames/s).
 
 	static constexpr float WATER_MARK = 2.0f / 255.0f;	// World target alpha written under water (light pass reads it).
+
+	// Reflections of what stands upright behind water, wet pavement, puddles and ice (fs_waterfx.sc kind 3).
+	static constexpr float REFLECT_WATER = 0.55f;		// Share of the mirrored picture on open water ...
+	static constexpr float REFLECT_SEA_DULL = 0.6f;		// ... less this share at full sea state.
+	static constexpr float REFLECT_REACH = 520.0f;		// Longest reflection searched on water, view pixels (an object 260 px tall: high cliffs, bridge decks).
+	static constexpr float REFLECT_FADE = 0.6f;			// A reflection fades out from this share of its reach to the reach ...
+	static constexpr float REFLECT_FADE_TOP = 64.0f;	// ... and over this many pixels below the top of the view, above which nothing is seen.
+	static constexpr float REFLECT_WOBBLE = 12.0f;		// The mirrored picture moves with the wave slope times this, pixels.
+	static constexpr float REFLECT_TOLERANCE = 2.5f;	// A mirror point may miss its pixel by this many rows.
+	static constexpr float REFLECT_PUDDLE = 0.40f;		// Share in a rain puddle at full wetness.
+	static constexpr float REFLECT_PAVE = 0.30f;		// Share on wet pavement inside a puddle patch at full wetness ...
+	static constexpr float REFLECT_PAVE_FILM = 0.35f;	// ... and this share of it between the patches.
+	static constexpr float REFLECT_ICE = 0.09f;			// Share on ice (snow theatre): frosted, far fainter than water ...
+	static constexpr float REFLECT_ICE_CRACKED = 0.5f;	// ... times this on cracked ice.
+	static constexpr float REFLECT_ICE_BLUR = 6.0f;		// Ice blurs the mirrored picture over this radius at its foot (pixels), more with height; no waves move it.
+	static constexpr float REFLECT_SHORT = 72.0f;		// Longest reflection in puddles, on pavement and on ice, view pixels.
+	// Churned water below a waterfall and its spray mirror nothing clearly: the reflection fades out with the fall's churn
+	// (water field g, 1 at the foot .. 0 FALL_CHURN_CELLS out), its contour broken by slow drifting noise so no cell shows.
+	static constexpr float REFLECT_CHURN_FROM = 0.04f;	// Churn where the reflection starts to fade ...
+	static constexpr float REFLECT_CHURN_TO = 0.5f;		// ... and where none is left.
+	static constexpr float REFLECT_CHURN_BREAK = 0.32f;	// Churn added or taken by the break-up noise (either way half of it).
+	static constexpr float REFLECT_CHURN_SCALE = 0.012f;	// Break-up noise wave number, per ground px (a swirl about two cells across).
+	static constexpr float REFLECT_TOP_SOFT = 10.0f;		// A terrain face's image fades out over this many rows below its top edge (cliff and fall tops run along the cells).
+	static constexpr int REFLECT_ROCK_REACH = 40;		// A rock painted in a water tile is mirrored at most this far below its diamond (pixels): rocks stand lower.
+	static constexpr int REFLECT_COPY_HALF_W = 96;		// A unit gets a mirror copy when the screen within this many pixels either side ...
+	static constexpr int REFLECT_COPY_TALL = 160;		// ... and from its ground row to this far below it (plus a flier's height) holds a reflecting surface.
 };
 
 /*
@@ -328,7 +378,11 @@ struct GpuGroundClass
 
 struct GpuGroundLook
 {
-	static constexpr float KIND_FIRST = 2.0f;			// Surface kind of class 0 (water is 1, wet pavement 32).
+	static constexpr float KIND_FIRST = 2.0f;			// Surface kind of class 0 (water is 1, wet pavement 32). Class 0 itself is drawn for natural ground of no class: cliffs, rock slopes, the images over plain ground.
+	static constexpr float CRYSTAL_CLIFF_CODE = 34.0f;	// Surface kind of a Firestorm crystal cliff piece and its cliff face (shore is 33): its crystal goo glows at night.
+	static constexpr float BRIDGE_PIECE_CODE = 35.0f;	// Kind of the extra image of a bridge head tile (deck edge, rail ends, abutment): the sun shadow takes it for no cliff face.
+	static constexpr float WATER_PIECE_CODE = 48.0f;	// Added to the kind (0 or KIND_FIRST) of the diamond and extra image of a piece with water painted on it (gputerrain.cpp Water_Piece_Tile), with the run's ends (sunshadow.h Fall_Piece_Code: kinds 48 .. 63): the shader takes the face shade off its water and lightens shadows on it.
+	static constexpr float SHORE_FALL_CODE = 37.0f;		// Kind of a shore diamond (SHORE_CODE) of such a piece, plus the run's ends (sunshadow.h Fall_Shore_Code: kinds 37 .. 44): shore water, and a water piece.
 
 	static constexpr GpuGroundClass CLASSES[GROUND_CLASS_COUNT] = {
 		//                 relief grass masked plain living  glow r    g     b
@@ -389,6 +443,7 @@ struct GpuGroundLook
 	static constexpr float VAR_FOOT_DARKEN = 0.07f;			// Context tint: darker at a cliff's foot ...
 	static constexpr float VAR_FOOT_SAT = 0.08f;			// ... and more saturated (damp).
 	static constexpr float VAR_FOOT_REACH = 0.5f;			// Share of the pixel's four nearest cells that are cliff tops at which the foot effect is full.
+	static constexpr float VAR_FIELD_RANGE = 0.2f;			// The macro drift that the ends of a byte of the ground field's second square stand for (at least GroundVar::MACRO_PEAK times every class's Bright, Sat and Hue).
 
 	enum VarScatterKind { SCATTER_NONE = 0, SCATTER_PEBBLES, SCATTER_TUFTS, SCATTER_CRACKS, SCATTER_DRIFT };
 
@@ -701,6 +756,16 @@ void GpuTerrain_Invalidate_Theater(void);
 void GpuTerrain_Prepare_Tactical(GpuTerrainView const & view);
 // The frame's sun shadow on the ground (docs/gpu_lighting.md section 27); off clears it. Taken by the next ground draw.
 void GpuTerrain_Set_Sun_Shadow(SunShadow::State const & state);
+// True while the ground draw casts the cliffs' shadows itself, so the stock cliff shadow shapes must not be drawn as well.
+bool GpuTerrain_Sun_Shadow_Casts(void);
+// The light pass's ground heights changed somewhere in cells [x0, x1) x [y0, y1): the sun shadow's maps follow the cells that differ (sunshadow.h Ground); with the shadow off they wait until it is used.
+void GpuTerrain_Sun_Ground_Changed(int x0, int y0, int x1, int y1);
+// Cell (x, y) carries the deck of an intact elevated span (road or rail) whose top is `top` leptons high, or none (0); revealed cells only. The sun shadow's maps take it within their frame budget.
+void GpuTerrain_Sun_Deck(int x, int y, int top);
+// Every deck is about to be given again (a new map or a loaded game): a deck not given again goes.
+void GpuTerrain_Sun_Decks_Reset(void);
+// The sun shadow's fine height map and cell heights as the CPU holds them; false while there are none.
+bool GpuTerrain_Sun_Fine(SunShadow::Fine & fine);
 bool GpuTerrain_Want_Compare(int frame);
 void GpuTerrain_Capture_Cpu_Compare(int frame, Surface & cpu_terrain_surface);
 void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t view_objects, uint16_t view_readback);
@@ -742,7 +807,7 @@ bool GpuTerrain_Get_Water_Body(uint16_t * idx);
  * Water effects drawn over the shown world (docs/gpu_water_stealth.md sections 3.6 to 3.8), in
  * the presenter's world view (frame pixels, world target at origin_x / origin_y, cut to pieces):
  * stage 0, before the light pass: rain puddles in craters; stage 1, after it: mist over and near
- * water and the mist plumes at waterfall feet. Nothing is drawn when there is nothing to draw.
+ * water and the mist at waterfall feet. Nothing is drawn when there is nothing to draw.
  */
 struct GpuPostRect;
 void GpuTerrain_Submit_Water_Fx(int stage, uint16_t view_id, int origin_x, int origin_y, GpuPostRect const * pieces, int piece_count);
@@ -755,6 +820,10 @@ bool GpuTerrain_Get_World_Depth(uint16_t * idx);
 // The partial G-buffer (gpumaterial.h layout; docs/gpu_material_maps.md), under the same
 // conditions, when it exists. Render-only: the light pass samples it; nothing reads it back.
 bool GpuTerrain_Get_World_Geom(uint16_t * idx);
+// Reflections: may a mirror image lying in the tactical-view rectangle [x0, x1) x [y0, y1) fall on a reflecting surface
+// in view this frame (water, shore water, wet pavement, ice, a rain pool or crater puddle while puddles reflect)? Read
+// from the screen blocks the terrain pass marked; false with [Video] Reflections off. Render-only.
+bool GpuTerrain_Mirrors_Near(int x0, int y0, int x1, int y1);
 // The framebuffer {G-buffer, world depth} the sprites' material pass draws into, when it exists.
 bool GpuTerrain_Get_Material_Fb(uint16_t * idx);
 
@@ -766,6 +835,12 @@ bool GpuTerrain_Ground_Depth(int cell_x, int cell_y, int vx, int vy, int * z);
 int GpuTerrain_Ground_Class_At(int cell_x, int cell_y);
 // Is the cell sand or a clear / sand blend tile (never in the snow theatre)? Render-only.
 bool GpuTerrain_Cell_Is_Sand(int cell_x, int cell_y);
+// Is the cell's tile a Firestorm crystal cliff piece (its green goo glows at night)? Render-only.
+bool GpuTerrain_Cell_Is_Crystal_Cliff(CellClass const & cell);
+// Holds that answer for every tile type, so that worker threads may ask it until the tile types are loaded again.
+void GpuTerrain_Crystal_Cliffs_Prepare(void);
+// True when any loaded tile type is a Firestorm crystal cliff piece.
+bool GpuTerrain_Has_Crystal_Cliffs(void);
 
 /*
  * Colour precision (modernization/docs/true_32bit_colour.md). Each prepared frame is drawn in

@@ -11,6 +11,7 @@
 
 #include "coord.h"
 #include "damagelook.h"
+#include "overlay.hh"
 #include "shaderfx.h"
 
 class AnimClass;
@@ -48,7 +49,7 @@ namespace DamageFxLook {
 	static constexpr float SPARK_LIFE = 8.0f;			// Game frames.
 	static constexpr int SPARK_COUNT = 3;
 	static constexpr float SPARK_A = 0.85f;
-	static constexpr int MAX_SPARKS = 240;				// Spark streaks a frame (bursts, welds, hits).
+	static constexpr int MAX_SPARKS = 960;				// Spark streaks a frame (bursts, welds, hits).
 	// Repair welding (repair depot, repair weapons on a vehicle).
 	static constexpr int WELD_HOLD = 30;				// A rise in strength this recent, with a depot or a repair hit, counts as repairing.
 	static constexpr float WELD_RISE = 0.35f;			// Weld level change per game frame (up / down).
@@ -60,9 +61,9 @@ namespace DamageFxLook {
 	static constexpr float WELD_LIGHT = 0.40f;			// FLASH light strength at full weld ...
 	static constexpr float WELD_LIGHT_REACH = 360.0f;	// ... and reach (leptons, 1.4 cells).
 	static constexpr float WELD_R = 0.62f, WELD_G = 0.80f, WELD_B = 1.0f;
-	static constexpr int MAX_WELDS = 24;
+	static constexpr int MAX_WELDS = 96;
 	// Blood under killed infantry (beside shaderfx's short stain): a pool that spreads, a few drops thrown away from the blast.
-	static constexpr int POOLS = 96;
+	static constexpr int POOLS = 384;
 	static constexpr float POOL_LIFE_S = 40.0f;
 	static constexpr float POOL_FADE = 0.6f;			// Fades over the last share of its life.
 	static constexpr float POOL_IN_FRAMES = 24.0f;
@@ -74,7 +75,7 @@ namespace DamageFxLook {
 	static constexpr float DROP_A = 0.60f;
 	static constexpr float BLOOD_R = 0.24f, BLOOD_G = 0.02f, BLOOD_B = 0.02f;
 	// Bullet hits on the ground (PIFF and PIFFPIFF art replaced on GPU frames).
-	static constexpr int POCKS = 160;
+	static constexpr int POCKS = 640;
 	static constexpr float POCK_LIFE_S = 1.8f;
 	static constexpr float POCK_PX = 2.4f;
 	static constexpr float POCK_A = 0.55f;
@@ -88,7 +89,7 @@ namespace DamageFxLook {
 	static constexpr int METAL_REACH = 96;				// A vehicle or structure this near keeps the sprite (a hit on metal).
 	static constexpr int GROUND_LIFT = 48;				// Higher above the ground than this keeps the sprite.
 	// Bridges struck.
-	static constexpr int BRIDGE_HITS = 32;
+	static constexpr int BRIDGE_HITS = 128;
 	static constexpr float BRIDGE_LIFE_S = 3.0f;
 	static constexpr float BRIDGE_PX = 4.0f, BRIDGE_PX_PER_TIER = 2.0f;
 	static constexpr float BRIDGE_A = 0.50f;
@@ -104,12 +105,13 @@ namespace DamageFX {
 	bool Begin_Cell(CellClass const & cell);
 	// CellClass::Draw_Overlay_Shadow, round the shadow it draws: a bridge segment still building in shows its shadow with the deck.
 	bool Begin_Cell_Shadow(CellClass const & cell);
-	// map.cpp Repair_Bridge and Repair_Train_Bridge: the span about to be repaired is ordered from the repair hut's cell, so the
-	// segments come in outward from it. Render record only; nothing is saved or read by the simulation.
+	// map.cpp Repair_Bridge and Repair_Train_Bridge: the segments the repair restores appear one after another, starting
+	// with the one nearest the repair hut's cell, once the repair ends. Render record only; nothing is saved or read by the simulation.
 	void Bridge_Repair_Begin(Cell const & hut);
 	void Bridge_Repair_End(void);
-	// map.cpp, while a bridge repair runs: the deck of this cell has just been restored (high bridge deck or low bridge piece).
-	void Bridge_Built(Cell const & cell);
+	// map.cpp, while a bridge repair runs: the deck of this cell has just been restored (high bridge deck or low bridge piece);
+	// before is the cell's overlay until then. Only a missing deck or a low bridge's gap takes part in the sequence.
+	void Bridge_Built(Cell const & cell, OverlayType before);
 	// TerrainClass::Draw_It, round the body: trees, rocks and other terrain objects by their health.
 	bool Begin_Terrain(TerrainClass const & terrain);
 	// combat.cpp Explosion_Damage: a blast on a cell with a wall or a low bridge (a deck is Bridge_Hit's).

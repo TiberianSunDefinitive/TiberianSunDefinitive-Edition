@@ -120,6 +120,109 @@ void Test_Phase_Clock(void)
 	n.Restart(0.37);
 	double const wn = n.Wrapped(-0.75, period);
 	Check(wn >= 0.0 && wn < period, "a clock before zero still wraps into the period");
+
+	// The clock steps back by part of a frame when a screen over a running game closes: that is not a new game.
+	Check(!GroundVar::Clock_Restarts(70.0f, 69.2f), "a step back by part of a frame does not restart the ground clock");
+	Check(!GroundVar::Clock_Restarts(70.0f, 70.0f) && !GroundVar::Clock_Restarts(70.0f, 71.0f), "a held or advancing clock does not restart it");
+	Check(GroundVar::Clock_Restarts(70.0f, 12.0f), "a clock far behind restarts it (a new game or a load)");
+	Check(GroundVar::Clock_Restarts(70.0f, 70.0f + GroundVar::CLOCK_JUMP), "a jump ahead restarts it");
+	Check(GroundVar::Clock_Restarts(-1.0f, 0.0f), "the first step restarts it");
+	GroundVar::PhaseClock back;
+	back.Restart(0.02);
+	back.Set_Speed(0.036, 40.0);
+	double const held = back.At(70.0);
+	back.Set_Speed(0.036, 70.0);
+	Check(std::fabs(back.At(69.2) - held) < 0.036, "the phase moves by less than a frame's worth over such a step");
+}
+
+void Test_Macro(void)
+{
+	uint32_t const seed = GroundVar::Map_Seed("SCM01EA.MAP", 120, 90);
+	bool range = true;
+	bool smooth = true;
+	double sum[3] = {};
+	double sq[3] = {};
+	int count = 0;
+	float prev[3] = {};
+	for (int y = 0; y < 200; ++y) {
+		for (int x = 0; x < 200; ++x) {
+			float d[3];
+			GroundVar::Macro_Drift(seed, x + 0.5f, y + 0.5f, 1.0f / 36.0f, 1.0f / 210.0f, 0.55f, d);
+			for (int k = 0; k < 3; ++k) {
+				range = range && d[k] >= -GroundVar::MACRO_PEAK && d[k] <= GroundVar::MACRO_PEAK;
+				// A cell to the next changes the drift by a small share of its range: no cell shows as a step.
+				smooth = smooth && (x == 0 || std::fabs(d[k] - prev[k]) < 0.09f);
+				prev[k] = d[k];
+				sum[k] += d[k];
+				sq[k] += double(d[k]) * d[k];
+			}
+			count++;
+		}
+	}
+	Check(range, "the macro drift stays inside its peak");
+	Check(smooth, "the macro drift changes by under 3 percent of its range from a cell to the next");
+	bool varies = true;
+	for (int k = 0; k < 3; ++k) {
+		double const mean = sum[k] / count;
+		varies = varies && sq[k] / count - mean * mean > 0.01;
+	}
+	Check(varies, "each of its three channels varies over a map");
+	float a[3];
+	float b[3];
+	GroundVar::Macro_Drift(seed, 40.5f, 60.5f, 1.0f / 36.0f, 1.0f / 210.0f, 0.55f, a);
+	GroundVar::Macro_Drift(seed, 40.5f, 60.5f, 1.0f / 36.0f, 1.0f / 210.0f, 0.55f, b);
+	Check(a[0] == b[0] && a[1] == b[1] && a[2] == b[2], "the macro drift of a cell is fixed");
+	GroundVar::Macro_Drift(seed + 1u, 40.5f, 60.5f, 1.0f / 36.0f, 1.0f / 210.0f, 0.55f, b);
+	Check(a[0] != b[0] || a[1] != b[1] || a[2] != b[2], "another map's seed gives another drift");
+	Check(GroundVar::Value_Noise(-3.25f, -7.5f, 9u) >= 0.0f && GroundVar::Value_Noise(-3.25f, -7.5f, 9u) <= 1.0f, "the noise is defined left of and above the origin");
+}
+
+void Test_Places(void)
+{
+	// The engine's layout: cell (x, y) at level l has its corner at corner + (24 (x - y), 12 (x + y) - 12 l).
+	double const corner_x = 2976.0;
+	double const corner_y = -37.0;
+	double const level_h = 12.0;
+	bool same = true;
+	bool inside = true;
+	bool own = true;
+	bool joined = true;
+	for (int level = 0; level <= 6; level += 3) {
+		for (int cy = 3; cy <= 40; cy += 37) {
+			for (int cx = 5; cx <= 60; cx += 11) {
+				double const top_x = corner_x + 24.0 * (cx - cy) - 24.0;
+				double const top_y = corner_y + 12.0 * (cx + cy) - level_h * level;
+				for (int ly = 0; ly < 24; ly += 5) {
+					for (int lx = 2; lx < 48; lx += 7) {
+						GroundVar::Place const d = GroundVar::Diamond_Place(cx, cy, lx + 0.5, ly + 0.5);
+						GroundVar::Place const p = GroundVar::Plane_Place(top_x + lx + 0.5, top_y + ly + 0.5, corner_x, corner_y, level_h * level);
+						same = same && std::fabs(d.X - p.X) < 1e-9 && std::fabs(d.Y - p.Y) < 1e-9;
+						bool const in_cell = d.X >= cx && d.X <= cx + 1.0 && d.Y >= cy && d.Y <= cy + 1.0;
+						GroundVar::Place const l = GroundVar::Light_Place(p, cx, cy);
+						own = own && (!in_cell || (std::fabs(l.X - p.X) < 1e-9 && std::fabs(l.Y - p.Y) < 1e-9));
+					}
+				}
+				// A pixel of an image standing 40 pixels above the diamond's middle row lands on the diamond's back edge.
+				for (int lx = 4; lx < 48; lx += 8) {
+					GroundVar::Place const p = GroundVar::Plane_Place(top_x + lx + 0.5, top_y + 12.5 - 40.0, corner_x, corner_y, level_h * level);
+					GroundVar::Place const l = GroundVar::Light_Place(p, cx, cy);
+					inside = inside && l.X >= cx && l.X <= cx + 1.0 && l.Y >= cy && l.Y <= cy + 1.0
+						&& (std::fabs(l.X - cx) < 1e-9 || std::fabs(l.Y - cy) < 1e-9);
+					// It is the point straight below on the screen: the same pixel column.
+					inside = inside && std::fabs((l.X - l.Y) - (p.X - p.Y)) < 1e-9;
+				}
+				// Two cells side by side along a cliff: the light points of a pixel column on their shared corner agree.
+				GroundVar::Place const edge = GroundVar::Plane_Place(top_x + 48.0, top_y + 12.0 - 30.0, corner_x, corner_y, level_h * level);
+				GroundVar::Place const a = GroundVar::Light_Place(edge, cx, cy);
+				GroundVar::Place const b = GroundVar::Light_Place(edge, cx + 1, cy - 1);
+				joined = joined && std::fabs(a.X - b.X) < 1e-9 && std::fabs(a.Y - b.Y) < 1e-9;
+			}
+		}
+	}
+	Check(same, "a diamond's pixel has the same map position from its cell and from its pixel");
+	Check(own, "inside its own cell an extra image's light point is its plane position");
+	Check(inside, "above the diamond the light point is on the diamond's back edge, straight below");
+	Check(joined, "the light points of neighbouring cliff cells meet at their shared corner");
 }
 
 void Test_Detail(void)
@@ -158,6 +261,8 @@ int main(void)
 	Test_Period();
 	Test_Seed();
 	Test_Phase_Clock();
+	Test_Macro();
+	Test_Places();
 	Test_Detail();
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILED");
 	return Failures == 0 ? 0 : 1;

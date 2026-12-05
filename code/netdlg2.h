@@ -21,6 +21,7 @@ bool Net2Callback(void);
 void Net2DisplayUsers(void);
 bool Net2Init_Network(void);
 void Net2EncodeGameopt(char *out);
+bool Net2_Gameopt_Fits(void);
 void Net2SetAccept(char *who, int status);
 int Net2GetAccept(char *who);
 int Net2SetHouseAndColor(char *who, int house, int color);

@@ -14,7 +14,7 @@ related:
     id: superweapons
 ---
 
-The lobby row "Friendly fire" is on by default, which is the original game: a shot, a blast or a crush hurts whatever it reaches, whoever owns it. With the row off, damage whose source belongs to the victim's own house, or to a house allied with the victim's at that moment, does nothing. The row is in the skirmish setup and in the LAN and CnCNet rooms. An XWIS room carries no rules rows and always plays with it on. A campaign mission never offers it and always plays with it on.
+The lobby row "Friendly fire" is on by default, which is the original game: a shot, a blast or a crush hurts whatever it reaches, whoever owns it. With the row off, damage whose source belongs to the victim's own house, or to a house allied with the victim's at that moment, does nothing. The row is in the skirmish setup and in the LAN and CnCNet rooms. A campaign mission never offers it and always plays with it on.
 
 ## The rule
 
@@ -33,7 +33,7 @@ Not damage, so not covered: an electromagnetic pulse ([EMP](/systems/emp-pulse/)
 
 ## How the match carries it
 
-The row travels with the other match rules, so every machine plays the same match. The host sends it with the other lobby options; `spawn.ini` carries it as `FriendlyFire=` in `[Settings]` (CnCNet and XWIS start the match this way, and an XWIS room writes `FriendlyFire=Yes`); it is part of the identity machines compare when a match starts, so a machine that has it on cannot start with one that has it off; and saves carry it from save format 0x00023C. An older save loads with friendly fire on. The check reads only values the simulation holds, so it adds nothing a machine could compute differently.
+The row travels with the other match rules, so every machine plays the same match. The host sends it with the other lobby options; `spawn.ini` carries it as `FriendlyFire=` in `[Settings]` (CnCNet starts the match this way); it is part of the identity machines compare when a match starts, so a machine that has it on cannot start with one that has it off; and saves carry it from save format 0x00023C. An older save loads with friendly fire on. The check reads only values the simulation holds, so it adds nothing a machine could compute differently.
 
 A game mode can fix the row with `Force.FriendlyFire=` in its section of `MODES.INI`.
 

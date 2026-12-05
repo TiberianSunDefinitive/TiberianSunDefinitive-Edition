@@ -58,6 +58,9 @@ int GpuSprite_Ui_Depth = 0;
 static bool _LightFrame = false;
 static bool _ObjLightOn = false;
 static float _SunShade = 0.0f;		// GpuSprite_Set_Sun_Shade.
+static float _ShadowLift = 0.0f;	// GpuSprite_Set_Shadow_Lift.
+static bool _MirrorOn = false;		// GpuSprite_Set_Mirror.
+static int _MirrorRow = 0;
 static float _ObjLightGain[3] = { 0.0f, 0.0f, 0.0f };
 static float _ObjLightDir[4] = { 0.0f, 0.0f, 0.0f, 0.0f };	// x, y, z (view screen frame), share.
 static bool _VoxLitBake = false;	// This bake may hand GPU voxel vehicles to the light pass (Bake_Records).
@@ -83,9 +86,21 @@ void GpuSprite_Set_Object_Light(bool on, float gain_r, float gain_g, float gain_
 	}
 }
 
+void GpuSprite_Set_Mirror(bool on, int row)
+{
+	_MirrorOn = on;
+	_MirrorRow = row;
+}
+
+
 void GpuSprite_Set_Sun_Shade(float deficit)
 {
 	_SunShade = std::clamp(deficit, 0.0f, 0.9f);
+}
+
+void GpuSprite_Set_Shadow_Lift(float leptons)
+{
+	_ShadowLift = std::clamp(leptons, 0.0f, 4096.0f);
 }
 
 void GpuSprite_Set_Object_Light_Dir(float x, float y, float z, float share)
@@ -191,7 +206,7 @@ struct DamageTag
 };
 static std::vector<DamageTag> _DmgTags;
 static int _DmgCurrent = -1;
-static int const DMG_TAG_MAX = 8192;
+static int const DMG_TAG_MAX = 32768;
 
 void GpuSprite_Set_Damage(float const * params, float build, float build_glow)
 {
@@ -260,6 +275,32 @@ void GpuSprite_Set_Painted_Shadow(float darkness, float stretch)
 {
 	_ShadowDark = std::clamp(darkness, 0.05f, 0.8f);
 	_ShadowReach = std::clamp((stretch - 1.0f) * PAINTED_SHADOW_LENGTH_SHARE, 0.0f, 0.25f);
+}
+
+/*
+ * Soft painted shadows (gpusprite.h GpuSprite_Set_Cast_Shadows): the frame's switch and the open scopes.
+ * CAST_SHADOW_MARGIN is the widest edge fs_gpusprite.sc draws (Shadow_Soft_Cover, sunshadow.h PENUMBRA_MAX 4.5 px) rounded up, plus one.
+ */
+static float const CAST_SHADOW_MARGIN = 6.0f;
+static bool _CastShadows = false;
+static int _CastShadowScope = 0;
+
+void GpuSprite_Set_Cast_Shadows(bool on)
+{
+	_CastShadows = on;
+	_CastShadowScope = 0;
+}
+
+void GpuSprite_Cast_Shadow_Begin(void)
+{
+	_CastShadowScope++;
+}
+
+void GpuSprite_Cast_Shadow_End(void)
+{
+	if (_CastShadowScope > 0) {
+		_CastShadowScope--;
+	}
 }
 
 /*
@@ -334,7 +375,8 @@ void GpuSprite_Set_Light_Casters(int count, GpuLightCaster const * casters)
  * Show hidden objects (gpusprite.h GpuSprite_Set_Hidden_Outline / GpuSprite_Add_Ground_Mark,
  * docs/gpu_hidden_objects.md). The overlay code a record or mark carries in its vertices' fourth
  * texcoord (0 = an ordinary sprite): 1 + (house colour as 5:6:5 bits) + fade in 6 bits << 16 +
- * kind << 22 (0 outline of a covered unit, 1 ground mark of an underground unit). Every part
+ * kind << 22 (0 outline of a covered unit, 1 ground mark of an underground unit, 2 move preview
+ * ghost). Every part
  * stays an exact integer in a float.
  */
 static float _HiddenCode = 0.0f;					// Outline code for the records being made now (0: none).
@@ -370,9 +412,17 @@ bool GpuSprite_Hidden_Outline_Open(void)
 	return _HiddenCode > 0.0f;
 }
 
+// Move preview ghosts (GpuSprite_Set_Ghost): the overlay code (kind 2) of the records being made now, 0 none.
+static float _GhostCode = 0.0f;
+
+void GpuSprite_Set_Ghost(float fade, float r, float g, float b)
+{
+	_GhostCode = GpuSprite_Skip_Cpu ? Hidden_Overlay_Code(2, fade, r, g, b) : 0.0f;
+}
+
 void GpuSprite_Add_Ground_Mark(float x, float y, float rx, float r, float g, float b, float fade, float clock)
 {
-	if (!GpuSprite_Skip_Cpu || _GroundMarks.size() >= 512 || rx < 2.0f) {
+	if (!GpuSprite_Skip_Cpu || _GroundMarks.size() >= 2048 || rx < 2.0f) {
 		return;
 	}
 	float const code = Hidden_Overlay_Code(1, fade, r, g, b);
@@ -459,15 +509,15 @@ int const ATLAS_SIZE = 4096;						// One R8 page, kept across frames, emptied wh
  * 252, so the table is several columns wide.
  */
 int const BAND_TABLES = 8;						// Band tables (one per drawer level count) held at once.
-int const MAX_SPRITES = 16383;					// Four 16-bit indexed vertices each.
+int const MAX_SPRITES = 65532;					// Four 32-bit indexed vertices each (4x cap).
 int const DATA_TEXELS = 13;						// RGBA32F texels of parameters per sprite (the ninth: weather on surfaces; tenth and eleventh: damage look; twelfth: ground apron; thirteenth: x sun shade).
 int const DATA_W = 2048;
 int const DATA_H = (MAX_SPRITES * DATA_TEXELS + DATA_W - 1) / DATA_W;
 int const GPU_SCROLL = 0x8000;					// The terrain pass's fixed z-buffer scroll.
-size_t const MAX_PIXEL_BYTES = 24u << 20;		// Copied voxel pixels per frame, transient.
+size_t const MAX_PIXEL_BYTES = 96u << 20;		// Copied voxel pixels per frame, transient.
 int const COLOUR_MODES = 2;						// 0 parity (565-derived), 1 true colour.
-int const TC_ATLAS_SIZE = 2048;					// TC32 frames: RGBA8 page plus an RG8 page (accent, emissive).
-int const TC_SLOTS = 64;						// Drawers whose TC32 lighting is held at once.
+int const TC_ATLAS_SIZE = 4096;					// TC32 frames: RGBA8 page plus an RG8 page (accent, emissive).
+int const TC_SLOTS = 256;						// Drawers whose TC32 lighting is held at once.
 int const TC_LIGHT_ROWS = TC_SLOTS * 2;			// Per slot: house ramp by luma, then the level scales.
 
 enum SpriteKind
@@ -543,6 +593,9 @@ struct SpriteRecord
 	bool ObjLit = false;						// Lit per object (GpuSprite_Set_Object_Light): marks the world alpha.
 	float ObjGain[3] = { 0.0f, 0.0f, 0.0f };
 	float SunShade = 0.0f;						// GpuSprite_Set_Sun_Shade: share of the colour a cliff's shadow removes.
+	bool CastSoft = false;						// Made inside GpuSprite_Cast_Shadow_Begin: a darkening record is a structure's cast shadow.
+	bool SoftShadow = false;					// A darkening record of the world takes the soft edge (GpuSprite_Set_Cast_Shadows on).
+	float ShadowLift = 0.0f;					// GpuSprite_Set_Shadow_Lift: leptons its caster is above the ground.
 	float ObjDir[4] = { 0.0f, 0.0f, 0.0f, 0.0f };	// GpuSprite_Set_Object_Light_Dir.
 	int VoxTcX = 0, VoxTcY = 0;					// True-colour voxel twin on the voxel page (true-colour frames only),
 	int VoxTcQuad = -1;							// in this quadrant (-1: none),
@@ -589,6 +642,8 @@ struct SpriteRecord
 
 	// Show hidden objects (GpuSprite_Set_Hidden_Outline): the outline code (0 none), see _HiddenCode.
 	float HiddenCode = 0.0f;
+	// Move preview ghost (GpuSprite_Set_Ghost): drawn only as its overlay copy (HiddenCode kind 2), never in the world.
+	bool GhostOnly = false;
 
 	// Sprite effects (GpuSprite_Set_Fx): index in _FxTags, -1 none.
 	int FxIndex = -1;
@@ -604,6 +659,9 @@ struct SpriteRecord
 
 	// Drawn over a building's body (GpuSprite_Set_Body_Front): that body's record, -1 none.
 	int FrontOf = -1;
+
+	// Mirror copy (GpuSprite_Set_Mirror): the tactical row it is turned upside down about, INT_MIN none.
+	int MirrorRow = INT_MIN;
 };
 
 /// A tagged image's silhouette, as the scene pass reads it from the atlas (gpupost.h).
@@ -704,6 +762,8 @@ struct UploadStats
 	uint32_t DeferredDeletes = 0;
 	// Records drawn per baked material id (GpuMaterialLook::MAT_*; index 0: no maps), over the window.
 	uint64_t MatDrawn[8] = {};
+	uint64_t CastSoft = 0;						// Structure shadows drawn as cast shadows.
+	uint32_t LutGrown = 0;						// Times a colour table texture was made taller.
 	uint32_t MatViewFrames = 0;					// Frames the material view ran.
 	uint32_t MatDecalFrames = 0;				// Of those, frames that also ran the decal sub-pass.
 };
@@ -725,6 +785,7 @@ struct FrameStats
 	int NoTable = 0;
 	int Overflow = 0;
 	int MatDrawn[8] = {};						// Drawn records by baked material id; [0] none.
+	int CastSoft = 0;							// Structure shadows drawn as cast shadows (GpuSprite_Cast_Shadow_Begin).
 };
 
 enum class CompareState
@@ -764,6 +825,7 @@ uint32_t _DrawerGeneration = 1;
 bool _AtlasOverflow = false;
 LutSlot _Slots[COLOUR_MODES][LUT_SLOTS];
 int _LastSlot[COLOUR_MODES] = { -1, -1 };
+int _LutSlotRows[COLOUR_MODES] = { 0, 0 };		// Rows of slots each mode's table texture holds now (lutslots.h); 0 without a texture.
 UploadStats _Uploads;
 
 struct BorrowedSlot
@@ -856,6 +918,15 @@ int _UiTargetH = 0;
 bool _UiTargetValid = false;
 bool _FrameRecorded = false;					// A frame was recorded since the last submit.
 
+// Mirror copies (gpusprite.h GpuSprite_Set_Mirror): their view and target, this bake's quads (indices into _Vertices).
+bgfx::ViewId _MirrorView = 0;
+bool _MirrorViewSet = false;
+bgfx::FrameBufferHandle _MirrorTarget = BGFX_INVALID_HANDLE;
+int _MirrorTargetW = 0;
+int _MirrorTargetH = 0;
+bool _MirrorTargetValid = false;
+std::vector<uint32_t> _MirrorIndices;
+
 /*
  * Record lifetime (2026-11-15 crash, exception-20261114-223651). A record holds pointers into
  * the game's data: drawers (ConvertClass), house remaps, shape sets, TC32 frames. Those are only
@@ -915,7 +986,7 @@ int _OpenCloakGroup = -1;
 std::vector<GpuLightCaster> _CastPrims;			// This emit pass's unit shadow outlines (light pass).
 std::vector<uint8_t> _Pixels;
 std::vector<SpriteVertex> _Vertices;
-std::vector<uint16_t> _Indices;
+std::vector<uint32_t> _Indices;
 std::vector<SpriteBatch> _Batches;
 std::vector<float> _DataStaging;
 int _LastShapeRecord = -1;
@@ -996,6 +1067,36 @@ void Reset_Lut_Slots_Of_Mode(int mode)
 }
 
 
+/// <summary>
+/// Makes a mode's colour table texture slot_rows rows of slots tall, in place of the one it has. The new texture is
+/// empty: the caller fills or forgets the slots. Returns false, with the old texture kept, if it cannot be made.
+/// </summary>
+bool Create_Lut(int mode, int slot_rows)
+{
+	uint64_t const point = BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+	bgfx::TextureHandle const made = bgfx::createTexture2D(uint16_t(LUT_WIDTH), uint16_t(Lut_Table_Height(slot_rows)), false, 1, bgfx::TextureFormat::BGRA8, point);
+	if (!bgfx::isValid(made)) {
+		return false;
+	}
+	if (bgfx::isValid(_Lut[mode])) {
+		bgfx::destroy(_Lut[mode]);
+	}
+	_Lut[mode] = made;
+	_LutSlotRows[mode] = slot_rows;
+	return true;
+}
+
+
+void Destroy_Lut(int mode)
+{
+	if (bgfx::isValid(_Lut[mode])) {
+		bgfx::destroy(_Lut[mode]);
+	}
+	_Lut[mode] = BGFX_INVALID_HANDLE;
+	_LutSlotRows[mode] = 0;
+}
+
+
 void Reset_Lut_Slots(void)
 {
 	for (int mode = 0; mode < COLOUR_MODES; ++mode) {
@@ -1030,7 +1131,7 @@ bool Ensure_True_Colour_Resources(void)
 	}
 	uint64_t const point = BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 	if (!bgfx::isValid(_Lut[1])) {
-		_Lut[1] = bgfx::createTexture2D(uint16_t(LUT_WIDTH), uint16_t(LUT_HEIGHT), false, 1, bgfx::TextureFormat::BGRA8, point);
+		Create_Lut(1, LUT_FIRST_SLOT_ROWS);
 		Reset_Lut_Slots_Of_Mode(1);
 	}
 	if (!bgfx::isValid(_Band[1])) {
@@ -1060,13 +1161,14 @@ void Voxel_Tc_Release(void);	// True-colour voxel page (below Mark_Coverage).
 
 void Release_True_Colour_Resources(void)
 {
-	bgfx::TextureHandle * const textures[] = { &_Lut[1], &_Band[1], &_TcAtlas, &_TcAux, &_TcLightTex };
+	bgfx::TextureHandle * const textures[] = { &_Band[1], &_TcAtlas, &_TcAux, &_TcLightTex };
 	for (bgfx::TextureHandle * texture : textures) {
 		if (bgfx::isValid(*texture)) {
 			bgfx::destroy(*texture);
 		}
 		*texture = BGFX_INVALID_HANDLE;
 	}
+	Destroy_Lut(1);
 	Reset_Lut_Slots_Of_Mode(1);
 	for (int i = 0; i < BAND_TABLES; ++i) {
 		_BandLevels[1][i] = 0;
@@ -1476,7 +1578,7 @@ bool Ensure_Content(uint64_t hash, uint8_t const * pixels, int w, int h, AtlasEn
 bool Ensure_Frame(ShapeSet const * shape, int frame, bool raw, AtlasEntry & out)
 {
 	uint64_t const key = (uint64_t(reinterpret_cast<uintptr_t>(shape)) << 32) | uint64_t(uint32_t(frame) & 0x7FFFFFFFu) | (raw ? 0x80000000ull : 0ull);
-	if (_FrameMemo.size() > 65536) {
+	if (_FrameMemo.size() > 262144) {
 		_FrameMemo.clear();		// Only a memo: shape sets come and go over a long game.
 	}
 	FrameMemo & memo = _FrameMemo[key];
@@ -1594,6 +1696,44 @@ void Fill_Slot(int slot, ConvertClass const * convert, uint16_t const * plain, u
 
 
 /// <summary>
+/// Makes the colour table of the mode being emitted taller (lutslots.h). The texture is new, so the tables this
+/// frame's sprites already use are written again and every other slot is emptied: its table is filled again when a
+/// sprite next asks for it. Slot numbers and codes stay as they are. Returns false if the table is whole or the
+/// texture cannot be made; nothing changes then.
+/// </summary>
+bool Grow_Lut(void)
+{
+	int const rows = Lut_Grown_Slot_Rows(_LutSlotRows[_Mode]);
+	if (rows <= _LutSlotRows[_Mode]) {
+		return false;
+	}
+	int const held = Lut_Slots_Held(_LutSlotRows[_Mode]);
+	if (!Create_Lut(_Mode, rows)) {
+		return false;
+	}
+	LutSlot * const slots = _Slots[_Mode];
+	for (int i = 0; i < held; ++i) {
+		LutSlot & slot = slots[i];
+		if (slot.Convert == nullptr) {
+			continue;
+		}
+		uint16_t const * const plain = (slot.LastUsedSerial == _EmitSerial) ? static_cast<uint16_t const *>(slot.Convert->Plain_Translator()) : nullptr;
+		if (plain == nullptr) {
+			slot = LutSlot();
+			continue;
+		}
+		uint16_t const * const lit = static_cast<uint16_t const *>(slot.Convert->Intensity_Translator());
+		int const levels = (lit != nullptr) ? std::clamp(slot.Convert->Intensity_Levels(), 0, LUT_BANDS) : 0;
+		Fill_Slot(i, slot.Convert, plain, lit, levels, slot.Remap);
+	}
+	_Uploads.LutGrown++;
+	DebugString("[GPUSPRITE] colour table (%s) grown to %d slots, %d x %d texels (%d MB)\n", (_Mode == 1) ? "true colour" : "parity",
+		Lut_Slots_Held(rows), LUT_WIDTH, Lut_Table_Height(rows), int((int64_t(LUT_WIDTH) * Lut_Table_Height(rows) * 4) >> 20));
+	return true;
+}
+
+
+/// <summary>
 /// Returns a slot this frame already uses for a drawer that found every slot in use: the same art,
 /// remap and level count under the nearest tint, failing that any slot of the same remap, failing
 /// that any slot at all, so its sprites draw mistinted rather than not at all. Returns -1 only when
@@ -1630,7 +1770,8 @@ int Borrow_Slot(ConvertClass const * convert, unsigned char const * remap)
 		}
 
 		LutSlot const * const slots = _Slots[_Mode];
-		for (int i = 0; i < LUT_SLOTS; ++i) {
+		int const held = Lut_Slots_Held(_LutSlotRows[_Mode]);
+		for (int i = 0; i < held; ++i) {
 			LutSlot const & slot = slots[i];
 			if (slot.Convert == nullptr || slot.LastUsedSerial != _EmitSerial) {
 				continue;
@@ -1679,12 +1820,13 @@ int Ensure_Slot(ConvertClass const * convert, unsigned char const * remap)
 	// Each colour mode has its own slots (and texture): a slot only ever holds its mode's table.
 	LutSlot * const slots = _Slots[_Mode];
 	int & last_slot = _LastSlot[_Mode];
+	int const held = Lut_Slots_Held(_LutSlotRows[_Mode]);	// No slot past it holds a table.
 
 	int found = -1;
 	if (last_slot >= 0 && slots[last_slot].Convert == convert && slots[last_slot].Remap == remap) {
 		found = last_slot;
 	} else {
-		for (int i = 0; i < LUT_SLOTS; ++i) {
+		for (int i = 0; i < held; ++i) {
 			if (slots[i].Convert == convert && slots[i].Remap == remap) {
 				found = i;
 				break;
@@ -1742,18 +1884,13 @@ int Ensure_Slot(ConvertClass const * convert, unsigned char const * remap)
 		return found;
 	}
 
-	int free_slot = -1;
-	uint32_t oldest = 0xFFFFFFFFu;
-	for (int i = 0; i < LUT_SLOTS; ++i) {
-		LutSlot const & slot = slots[i];
-		if (slot.Convert == nullptr) {
-			free_slot = i;
-			break;
-		}
-		if (slot.LastUsedSerial != _EmitSerial && slot.LastUsedSerial < oldest) {
-			oldest = slot.LastUsedSerial;
-			free_slot = i;
-		}
+	bool grow = false;
+	int free_slot = Lut_Choose_Slot(held, _EmitSerial, _LutSlotRows[_Mode] < LUT_SLOTS_PER_COLUMN, grow,
+		[slots](int i) { return slots[i].Convert == nullptr; }, [slots](int i) { return slots[i].LastUsedSerial; });
+	if (grow && !Grow_Lut()) {
+		// No taller texture to be had: as a full table does, the slot unused the longest by an earlier frame.
+		free_slot = Lut_Choose_Slot(held, _EmitSerial, false, grow,
+			[slots](int i) { return slots[i].Convert == nullptr; }, [slots](int i) { return slots[i].LastUsedSerial; });
 	}
 	if (free_slot < 0) {
 		int const borrowed = Borrow_Slot(convert, remap);
@@ -2432,7 +2569,7 @@ void Emit_Body_Front(float * data, SpriteRecord const & rec)
 void Emit_Hidden_Outline(SpriteRecord const & rec, float * data, int image_w, int image_h, int blend)
 {
 	if (rec.HiddenCode <= 0.0f || rec.Ui || blend == BLEND_DARKEN || image_w <= 0 || image_h <= 0
-		|| image_w >= 4096 || image_h >= 4096 || _Vertices.size() < 4 || _HiddenVerts.size() >= 4u * 4096u) {
+		|| image_w >= 4096 || image_h >= 4096 || _Vertices.size() < 4 || _HiddenVerts.size() >= 4u * 16384u) {
 		return;
 	}
 	data[8 * 4 + 3] = float(image_w + 4096 * image_h);
@@ -2466,8 +2603,8 @@ void Emit_Hidden_Overlay(void)
 		_HiddenVerts.push_back({ m.X - ex, m.Y + ey, -ex, ey, slot, m.Code });
 	}
 	size_t const quads = _HiddenVerts.size() / 4;
-	if (quads == 0 || _Vertices.size() + quads * 4 > 65535u) {
-		return;		// The indices are 16-bit and absolute: no room left this frame.
+	if (quads == 0) {
+		return;
 	}
 	uint32_t const start_index = uint32_t(_Indices.size());
 	for (size_t q = 0; q < quads; ++q) {
@@ -2475,12 +2612,12 @@ void Emit_Hidden_Overlay(void)
 		for (size_t k = 0; k < 4; ++k) {
 			_Vertices.push_back(_HiddenVerts[q * 4 + k]);
 		}
-		_Indices.push_back(uint16_t(base + 0));
-		_Indices.push_back(uint16_t(base + 1));
-		_Indices.push_back(uint16_t(base + 2));
-		_Indices.push_back(uint16_t(base + 0));
-		_Indices.push_back(uint16_t(base + 2));
-		_Indices.push_back(uint16_t(base + 3));
+		_Indices.push_back(base + 0);
+		_Indices.push_back(base + 1);
+		_Indices.push_back(base + 2);
+		_Indices.push_back(base + 0);
+		_Indices.push_back(base + 2);
+		_Indices.push_back(base + 3);
 	}
 	SpriteBatch batch;
 	batch.DepthMode = -2;		// Never matches a record: the interface records after it open their own batch.
@@ -2540,8 +2677,14 @@ int Emit_Fx(float * data, SpriteRecord const & rec, int image_w, int image_h, bo
 	if (t.Kind == GPU_FX_FOLIAGE || t.Kind == GPU_FX_FLORA) {
 		// The plant's foot, trunk and crown, read from its art, ride in the free slots of the seventh parameter texel.
 		FloraStructure structure;
-		if (!tc32 && rec.Shape != nullptr && SpriteFx_Flora_Structure(rec.Shape, rec.Frame, structure)) {
+		// A Tiberium field cell's crystals (the flora effect's field form, pod 3) use no structure.
+		bool const field = t.Kind == GPU_FX_FLORA && int(t.P[1] / 8.0f) / 4 == 3;
+		if (!field && !tc32 && rec.Shape != nullptr && SpriteFx_Flora_Structure(rec.Shape, rec.Frame, structure)) {
 			Flora_Pack(structure, data[6 * 4 + 2], data[6 * 4 + 3]);
+		}
+		// A plant that neither sways nor breathes (P[2]'s low byte and its part above 65535 both 0) never moves its image.
+		if (t.Kind == GPU_FX_FLORA && std::fmod(t.P[2], 256.0f) < 0.5f && t.P[2] < 65535.5f) {
+			return 0;
 		}
 		return int(std::ceil(GpuFoliageLook::MAX_SHIFT)) + 2;
 	}
@@ -2555,6 +2698,24 @@ int Emit_Fx(float * data, SpriteRecord const & rec, int image_w, int image_h, bo
 		return int(std::ceil(GpuFloaterLook::SWAY_PX + GpuFloaterLook::BOB_PX)) + 2;
 	}
 	return 0;
+}
+
+
+/// The record's quad again, upside down about its mirror row, when it is an opaque image without a depth of its own.
+void Emit_Mirror(SpriteRecord const & rec, int blend, bool own_depth, float x0, float y0, float x1, float y1, float lx0, float ly0, float lx1, float ly1, float id)
+{
+	if (rec.MirrorRow == INT_MIN || _Mode != 1 || own_depth || blend != BLEND_OPAQUE || rec.Ui || rec.GhostOnly || rec.Cloak || rec.CloakGroup >= 0
+		|| rec.FxIndex >= 0 || rec.Mode.Warp) {
+		return;
+	}
+	float const m = 2.0f * float(rec.MirrorRow);
+	uint32_t const base = uint32_t(_Vertices.size());
+	_Vertices.push_back({ x0, m - y0, lx0, ly0, id, 0.0f });
+	_Vertices.push_back({ x1, m - y0, lx1, ly0, id, 0.0f });
+	_Vertices.push_back({ x1, m - y1, lx1, ly1, id, 0.0f });
+	_Vertices.push_back({ x0, m - y1, lx0, ly1, id, 0.0f });
+	uint32_t const quad[6] = { base, base + 1, base + 2, base, base + 2, base + 3 };
+	_MirrorIndices.insert(_MirrorIndices.end(), quad, quad + 6);
 }
 
 
@@ -2645,13 +2806,17 @@ bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 	_Vertices.push_back({ x0, y1, lx0, ly1, id, 0.0f });
 
 	uint32_t const start_index = uint32_t(_Indices.size());
-	_Indices.push_back(uint16_t(base + 0));
-	_Indices.push_back(uint16_t(base + 1));
-	_Indices.push_back(uint16_t(base + 2));
-	_Indices.push_back(uint16_t(base + 0));
-	_Indices.push_back(uint16_t(base + 2));
-	_Indices.push_back(uint16_t(base + 3));
+	_Indices.push_back(base + 0);
+	_Indices.push_back(base + 1);
+	_Indices.push_back(base + 2);
+	_Indices.push_back(base + 0);
+	_Indices.push_back(base + 2);
+	_Indices.push_back(base + 3);
 	Emit_Hidden_Outline(rec, data, entry.W, entry.H, rec.TcBlend);
+	if (rec.GhostOnly) {
+		_Indices.resize(start_index);
+		return true;
+	}
 
 	if (!_Batches.empty() && _Batches.back().DepthMode == rec.TcDepthMode && _Batches.back().Mark == mark && !_Batches.back().VoxLit && !_Batches.back().VoxDepth) {
 		_Batches.back().IndexCount += 6;
@@ -2663,6 +2828,8 @@ bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 		batch.IndexCount = 6;
 		_Batches.push_back(batch);
 	}
+
+	Emit_Mirror(rec, rec.TcBlend, rec.TcDepthMode == 2, x0, y0, x1, y1, lx0, ly0, lx1, ly1, id);
 
 	_Stats.Drawn++;
 	if (!rec.Ui) {
@@ -2865,22 +3032,36 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 	 */
 	float grow_right = 0.0f;
 	float grow_up = 0.0f;
-	if (_Mode == 1 && _ShadowReach > 0.0f && rec.Mode.Blend == BLEND_DARKEN && !rec.Ui && rec.FxIndex < 0
-		&& entry.W > 0 && entry.H > 0 && entry.W < 4096 && entry.H < 4096) {
+	bool const shadow_image = _Mode == 1 && rec.Mode.Blend == BLEND_DARKEN && !rec.Ui && rec.FxIndex < 0
+		&& entry.W > 0 && entry.H > 0 && entry.W < 4096 && entry.H < 4096;
+	if (shadow_image && _ShadowReach > 0.0f) {
 		data[8 * 4 + 3] = float(entry.W + 4096 * entry.H);
 		float const reach = std::min(_ShadowReach * float(entry.W), PAINTED_SHADOW_MAX_PX);
 		grow_right = std::ceil(reach * PAINTED_SHADOW_DIR_X) + 1.0f;
 		grow_up = std::ceil(reach * -PAINTED_SHADOW_DIR_Y) + 1.0f;
 	}
+	/*
+	 * A painted shadow of the world with a soft edge (structures, vehicles and their voxel shadows, infantry, aircraft,
+	 * trees, overlays): the thirteenth texel's z is 1 + the caster's height above the ground (leptons), the image size as
+	 * above and room for the edge on every side. Every darkening record is an 8-bit atlas image (a GPU voxel job never
+	 * darkens: Gpu_Voxel_Record_Ok), so the shader can read its texels round the pixel.
+	 */
+	float soft_margin = 0.0f;
+	if (shadow_image && rec.SoftShadow && rec.GpuVoxJob < 0 && !rec.Cloak && rec.CloakGroup < 0) {
+		data[8 * 4 + 3] = float(entry.W + 4096 * entry.H);
+		data[12 * 4 + 2] = 1.0f + rec.ShadowLift;
+		soft_margin = CAST_SHADOW_MARGIN;
+		_Stats.CastSoft++;
+	}
 
-	float const x0 = float(rec.ClipX0) - fx_margin;
-	float const x1 = float(rec.ClipX1) + fx_margin + grow_right;
-	float const y0 = float(rec.ClipY0) - fx_margin - grow_up;
-	float const y1 = float(rec.ClipY1) + fx_margin;
-	float const lx0 = float(rec.ClipX0 - rec.X) - fx_margin;
-	float const lx1 = float(rec.ClipX1 - rec.X) + fx_margin + grow_right;
-	float const ly0 = float(rec.ClipY0 - rec.Y) - fx_margin - grow_up;
-	float const ly1 = float(rec.ClipY1 - rec.Y) + fx_margin;
+	float const x0 = float(rec.ClipX0) - fx_margin - soft_margin;
+	float const x1 = float(rec.ClipX1) + fx_margin + grow_right + soft_margin;
+	float const y0 = float(rec.ClipY0) - fx_margin - grow_up - soft_margin;
+	float const y1 = float(rec.ClipY1) + fx_margin + soft_margin;
+	float const lx0 = float(rec.ClipX0 - rec.X) - fx_margin - soft_margin;
+	float const lx1 = float(rec.ClipX1 - rec.X) + fx_margin + grow_right + soft_margin;
+	float const ly0 = float(rec.ClipY0 - rec.Y) - fx_margin - grow_up - soft_margin;
+	float const ly1 = float(rec.ClipY1 - rec.Y) + fx_margin + soft_margin;
 	float const id = float(sprite_index);
 
 	uint32_t const base = uint32_t(_Vertices.size());
@@ -2890,13 +3071,17 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 	_Vertices.push_back({ x0, y1, lx0, ly1, id, 0.0f });
 
 	uint32_t const start_index = uint32_t(_Indices.size());
-	_Indices.push_back(uint16_t(base + 0));
-	_Indices.push_back(uint16_t(base + 1));
-	_Indices.push_back(uint16_t(base + 2));
-	_Indices.push_back(uint16_t(base + 0));
-	_Indices.push_back(uint16_t(base + 2));
-	_Indices.push_back(uint16_t(base + 3));
+	_Indices.push_back(base + 0);
+	_Indices.push_back(base + 1);
+	_Indices.push_back(base + 2);
+	_Indices.push_back(base + 0);
+	_Indices.push_back(base + 2);
+	_Indices.push_back(base + 3);
 	Emit_Hidden_Outline(rec, data, rec.ImageW, rec.ImageH, rec.Mode.Blend);
+	if (rec.GhostOnly) {
+		_Indices.resize(start_index);
+		return true;
+	}
 
 	/*
 	 * Vehicles lit per pixel (docs/gpu_lighting.md section 18): an opaque, untagged, uncloaked GPU
@@ -2931,6 +3116,7 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 	if (entry.Mat == GpuMaterialLook::MAT_SMUDGE && depth_mode < 2 && !mark) {
 		_Batches.back().HasDecal = true;
 	}
+	Emit_Mirror(rec, rec.Mode.Blend, depth_mode == 2, x0, y0, x1, y1, lx0, ly0, lx1, ly1, id);
 
 	_Stats.Drawn++;
 	if (!rec.Ui) {
@@ -3021,6 +3207,10 @@ SpriteRecord * New_Record(Surface const & surface, Rect const & drawn_abs, int k
 	rec.Ui = GpuSprite_Ui_Depth > 0 && &surface == CompositeSurface;
 	rec.ObjLit = _ObjLightOn && !rec.Ui && &surface == CompositeSurface;
 	rec.SunShade = (_SunShade > 0.0f && !rec.Ui && &surface == CompositeSurface) ? _SunShade : 0.0f;
+	rec.MirrorRow = (_MirrorOn && !rec.Ui && &surface == CompositeSurface) ? _MirrorRow : INT_MIN;
+	rec.CastSoft = _CastShadows && _CastShadowScope > 0 && !rec.Ui;
+	rec.SoftShadow = _CastShadows && !rec.Ui;
+	rec.ShadowLift = rec.SoftShadow ? _ShadowLift : 0.0f;
 	if (_OpenCloakGroup >= 0 && !rec.Ui) {
 		rec.CloakGroup = _OpenCloakGroup;
 	}
@@ -3051,6 +3241,10 @@ SpriteRecord * New_Record(Surface const & surface, Rect const & drawn_abs, int k
 	}
 	if (_HiddenCode > 0.0f && !rec.Ui && &surface == CompositeSurface) {
 		rec.HiddenCode = _HiddenCode;	// Show hidden objects: outline where the world hides it.
+	}
+	if (_GhostCode > 0.0f && !rec.Ui && &surface == CompositeSurface) {
+		rec.HiddenCode = _GhostCode;
+		rec.GhostOnly = true;
 	}
 	// Veins, standing trees and building bodies are drawn in the tile layer, so that layer takes the tag too.
 	if (_FxCurrent >= 0 && !rec.Ui && (&surface == CompositeSurface || &surface == TileSurface)) {
@@ -3124,6 +3318,32 @@ bool Ensure_Ui_Target(int w, int h)
 }
 
 
+/// Makes the mirror copies' target the tactical view's size: made when the first copy is drawn, kept after.
+bool Ensure_Mirror_Target(int w, int h)
+{
+	if (!_MirrorViewSet || w <= 0 || h <= 0) {
+		return false;
+	}
+	if (bgfx::isValid(_MirrorTarget) && _MirrorTargetW == w && _MirrorTargetH == h) {
+		return true;
+	}
+	if (bgfx::isValid(_MirrorTarget)) {
+		bgfx::destroy(_MirrorTarget);
+		_MirrorTarget = BGFX_INVALID_HANDLE;
+	}
+	_MirrorTargetValid = false;
+	_MirrorTarget = bgfx::createFrameBuffer(uint16_t(w), uint16_t(h), bgfx::TextureFormat::BGRA8, BGFX_TEXTURE_RT | BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+	if (!bgfx::isValid(_MirrorTarget)) {
+		_MirrorTargetW = 0;
+		_MirrorTargetH = 0;
+		return false;
+	}
+	_MirrorTargetW = w;
+	_MirrorTargetH = h;
+	return true;
+}
+
+
 /// <summary>
 /// Opens the interface layer's view for a new frame: cleared to transparent, tactical pixels.
 /// </summary>
@@ -3139,6 +3359,25 @@ void Begin_Ui_View(int w, int h, float const * proj)
 }
 
 }	// namespace
+
+
+void GpuSprite_Set_Mirror_View(uint16_t view_mirror)
+{
+	_MirrorView = bgfx::ViewId(view_mirror);
+	_MirrorViewSet = true;
+}
+
+
+bool GpuSprite_Get_Mirror_Texture(uint16_t * tex_idx)
+{
+	if (!_Available || !_MirrorTargetValid || !bgfx::isValid(_MirrorTarget)) {
+		return false;
+	}
+	if (tex_idx != nullptr) {
+		*tex_idx = bgfx::getTexture(_MirrorTarget).idx;
+	}
+	return true;
+}
 
 
 void GpuSprite_Set_Ui_View(uint16_t view_ui)
@@ -3173,12 +3412,19 @@ bool GpuSprite_Get_Ui_Texture(uint16_t * tex_idx, int * width, int * height)
 /// composite: only a record the GPU draws, wholly inside the tactical rectangle (anything left
 /// to the CPU lands in the overlay, over the key, so it is at least seen).
 /// </summary>
+// While a ghost is drawn, nothing of it may reach the CPU composite: the GPU shows it or nothing does.
+static bool Ghost_Skips_Cpu(Surface const & surface)
+{
+	return _GhostCode > 0.0f && GpuSprite_Skip_Cpu && &surface == CompositeSurface;
+}
+
+
 static bool Cpu_May_Skip(Surface const & surface, SpriteRecord const * rec, Rect const & drawn_abs)
 {
 	if (!GpuSprite_Skip_Cpu) {
 		return false;
 	}
-	if (&surface == TileSurface) {
+	if (&surface == TileSurface || Ghost_Skips_Cpu(surface)) {
 		return true;
 	}
 	if (&surface != CompositeSurface || rec == nullptr || rec->Mode.NotDrawn != ND_NONE) {
@@ -3246,7 +3492,7 @@ bool GpuSprite_Init(void)
 
 	uint64_t const point = BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 	_Atlas = bgfx::createTexture2D(uint16_t(ATLAS_SIZE), uint16_t(ATLAS_SIZE), false, 1, bgfx::TextureFormat::R8, point);
-	_Lut[0] = bgfx::createTexture2D(uint16_t(LUT_WIDTH), uint16_t(LUT_HEIGHT), false, 1, bgfx::TextureFormat::BGRA8, point);
+	Create_Lut(0, LUT_FIRST_SLOT_ROWS);
 	_Band[0] = bgfx::createTexture2D(256, uint16_t(256 * BAND_TABLES), false, 1, bgfx::TextureFormat::R8, point);
 	_Data = bgfx::createTexture2D(uint16_t(DATA_W), uint16_t(DATA_H), false, 1, bgfx::TextureFormat::RGBA32F, point);
 
@@ -3291,13 +3537,14 @@ void GpuSprite_Shutdown(void)
 
 	GpuVoxel_Shutdown();
 	Release_True_Colour_Resources();
-	bgfx::TextureHandle * const textures[] = { &_Atlas, &_Lut[0], &_Band[0], &_Data, &_Staging };
+	bgfx::TextureHandle * const textures[] = { &_Atlas, &_Band[0], &_Data, &_Staging };
 	for (bgfx::TextureHandle * texture : textures) {
 		if (bgfx::isValid(*texture)) {
 			bgfx::destroy(*texture);
 		}
 		*texture = BGFX_INVALID_HANDLE;
 	}
+	Destroy_Lut(0);
 	_StagingW = 0;
 	_StagingH = 0;
 	if (bgfx::isValid(_UiTarget)) {
@@ -3306,6 +3553,13 @@ void GpuSprite_Shutdown(void)
 	_UiTarget = BGFX_INVALID_HANDLE;
 	_UiTargetW = 0;
 	_UiTargetH = 0;
+	if (bgfx::isValid(_MirrorTarget)) {
+		bgfx::destroy(_MirrorTarget);
+	}
+	_MirrorTarget = BGFX_INVALID_HANDLE;
+	_MirrorTargetW = 0;
+	_MirrorTargetH = 0;
+	_MirrorTargetValid = false;
 	_UiTargetValid = false;
 
 	bgfx::UniformHandle * const uniforms[] = { &_AtlasSampler, &_LightSampler, &_BandSampler, &_LutSampler, &_DataSampler, &_SpriteParams, &_SpriteLut, &_SpriteData, &_TcAtlasSampler, &_TcAuxSampler, &_TcLightSampler, &_SpriteTc, &_SpriteDir, &_SpriteWx, &_SpriteHidden, &_SpriteFx, &_WorldDepthSampler,
@@ -3335,7 +3589,7 @@ void GpuSprite_Shutdown(void)
 	Run_Deferred_Deletes();
 	std::vector<uint8_t>().swap(_Pixels);
 	std::vector<SpriteVertex>().swap(_Vertices);
-	std::vector<uint16_t>().swap(_Indices);
+	std::vector<uint32_t>().swap(_Indices);
 	std::vector<SpriteBatch>().swap(_Batches);
 	std::vector<float>().swap(_DataStaging);
 	std::vector<uint16_t>().swap(_CpuRef);
@@ -3386,7 +3640,7 @@ static void Release_Scratch(void)
 	std::vector<SpriteRecord>().swap(_Records);
 	std::vector<uint8_t>().swap(_Pixels);
 	std::vector<SpriteVertex>().swap(_Vertices);
-	std::vector<uint16_t>().swap(_Indices);
+	std::vector<uint32_t>().swap(_Indices);
 	std::vector<SpriteBatch>().swap(_Batches);
 	std::vector<float>().swap(_DataStaging);
 }
@@ -3445,6 +3699,7 @@ void GpuSprite_Begin_Frame(void)
 	GpuSprite_Set_Sun(false, GpuSunState());
 	GpuSprite_Set_Painted_Shadow(0.5f, 1.0f);
 	_HiddenCode = 0.0f;
+	_GhostCode = 0.0f;
 	_GroundMarks.clear();
 	_FxTags.clear();
 	_FxCurrent = -1;
@@ -3650,7 +3905,7 @@ bool GpuSprite_Get_Atlas(uint16_t * tex_idx, int * size)
 bool GpuSprite_Record_Shape(Surface const & surface, ConvertClass const & convert, ShapeSet const * shapefile, int shapenum, int x, int y, Rect const & window, unsigned int flags, unsigned char const * remap, int height_offset, int zgrad, int intensity, ShapeSet const * z_shapefile, int z_shapenum, int zpoint_x, int zpoint_y)
 {
 	_LastShapeRecord = -1;
-	bool const tile_layer = GpuSprite_Skip_Cpu && &surface == TileSurface;
+	bool const tile_layer = GpuSprite_Skip_Cpu && (&surface == TileSurface || Ghost_Skips_Cpu(surface));
 	if (!GpuSprite_Active || shapefile == nullptr || !window.Is_Valid()) {
 		return tile_layer;
 	}
@@ -3826,7 +4081,7 @@ void GpuSprite_Record_Tc32(ShapeSet const * shapefile, int shapenum, int base_x,
 
 bool GpuSprite_Record_Bit_Blit(Surface const & dest, ConvertClass const & convert, Blitter const * blitter, unsigned char const * remap, Rect const & dcliprect, Rect const & ddrect, Surface const & source, Rect const & scliprect, Rect const & ssrect, int zdepth, int zgrad, int intensity)
 {
-	bool const tile_layer = GpuSprite_Skip_Cpu && &dest == TileSurface;
+	bool const tile_layer = GpuSprite_Skip_Cpu && (&dest == TileSurface || Ghost_Skips_Cpu(dest));
 	if (!GpuSprite_Active || !dcliprect.Is_Valid() || !scliprect.Is_Valid() || !ddrect.Is_Valid() || !ssrect.Is_Valid()) {
 		return tile_layer;
 	}
@@ -3900,7 +4155,7 @@ bool GpuSprite_Record_Bit_Blit(Surface const & dest, ConvertClass const & conver
 
 bool GpuSprite_Record_Rle(Surface const & dest, ConvertClass const & convert, unsigned int flags, void const * rle_data, int width, int height, Rect const & dcliprect, Rect const & ddrect, int zdepth, int zgrad, int intensity)
 {
-	bool const tile_layer = GpuSprite_Skip_Cpu && &dest == TileSurface;
+	bool const tile_layer = GpuSprite_Skip_Cpu && (&dest == TileSurface || Ghost_Skips_Cpu(dest));
 	if (!GpuSprite_Active || rle_data == nullptr || width <= 0 || height <= 0 || !dcliprect.Is_Valid()) {
 		return tile_layer;
 	}
@@ -4314,6 +4569,7 @@ static void Bake_Records(int tactw, int tacth)
 		_Vertices.clear();
 		_HiddenVerts.clear();
 		_Indices.clear();
+		_MirrorIndices.clear();
 		_Batches.clear();
 		_CloakPrims.clear();
 		for (CloakGroup & g : _CloakGroups) {
@@ -4412,6 +4668,7 @@ static void Bake_Records(int tactw, int tacth)
 	for (int m = 0; m < 8; ++m) {
 		_Uploads.MatDrawn[m] += uint64_t(_Stats.MatDrawn[m]);
 	}
+	_Uploads.CastSoft += uint64_t(_Stats.CastSoft);
 	_Uploads.LostNoTable += uint32_t(_Stats.NoTable);
 	_Uploads.LostNoAtlas += uint32_t(_Stats.NoAtlas);
 	_Uploads.LostOverflow += uint32_t(_Stats.Overflow);
@@ -4451,8 +4708,10 @@ static void Bake_Records(int tactw, int tacth)
 				uint32_t(mat_resident / 1024u),
 				mat_matched,
 				mat_mismatched);
+			// A total, not a mean per frame: a few structures in view for part of the window would round to nothing.
+			DebugString("[GPUSPRITE_SHADOW] frames=%u soft painted shadows drawn=%u over the window (armed %s)\n", n, uint32_t(_Uploads.CastSoft), _CastShadows ? "yes" : "no");
 			// Records the CPU left to the GPU that the GPU could not draw, and record lifetime events (2026-11-15).
-			DebugString("[GPUSPRITE_LOSS] frames=%u lost: no_table=%u no_atlas=%u overflow=%u; table_borrowed=%u (other art %u) slots_peak=%d/%d; deferred_presents=%u mid_frame_presents=%u deferred_deletes=%u\n",
+			DebugString("[GPUSPRITE_LOSS] frames=%u lost: no_table=%u no_atlas=%u overflow=%u; table_borrowed=%u (other art %u) slots_peak=%d/%d; deferred_presents=%u mid_frame_presents=%u deferred_deletes=%u; table_slots=%d grown=%u\n",
 				n,
 				_Uploads.LostNoTable,
 				_Uploads.LostNoAtlas,
@@ -4463,7 +4722,9 @@ static void Bake_Records(int tactw, int tacth)
 				LUT_SLOTS,
 				_Uploads.DeferredPresents,
 				_Uploads.MidFramePresents,
-				_Uploads.DeferredDeletes);
+				_Uploads.DeferredDeletes,
+				Lut_Slots_Held(_LutSlotRows[_Mode]),
+				_Uploads.LutGrown);
 		}
 		_Uploads = UploadStats();
 		_TrueColourFallback = 0;
@@ -4504,11 +4765,14 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 		_Recording = false;
 		Run_Deferred_Deletes();
 		_UiTargetValid = false;
+		_MirrorTargetValid = false;
 		if (_CompareState == CompareState::Captured) {
 			_CompareState = CompareState::Idle;
 		}
 		return;
 	}
+	// Set again only when this frame's copies are drawn, so the reflection pass never reads an older frame's.
+	_MirrorTargetValid = false;
 
 	/*
 	 * The frame is normally baked when its recording ends (GpuSprite_End_Recording), before the
@@ -4548,14 +4812,19 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 
 	if (!_Batches.empty() && !_Indices.empty()) {	// A lone interface separator has nothing to draw.
 		uint32_t const num_v = uint32_t(_Vertices.size());
-		uint32_t const num_i = uint32_t(_Indices.size());
-		if (TransientBuf::Avail_Vertices(num_v, _Layout) >= num_v && TransientBuf::Avail_Indices(num_i) >= num_i) {
+		uint32_t const num_main = uint32_t(_Indices.size());
+		uint32_t const num_mirror = uint32_t(_MirrorIndices.size());	// The mirror copies' quads follow the batches' in the index buffer.
+		uint32_t const num_i = num_main + num_mirror;
+		if (TransientBuf::Avail_Vertices(num_v, _Layout) >= num_v && TransientBuf::Avail_Indices32(num_i) >= num_i) {
 			bgfx::TransientVertexBuffer tvb;
 			bgfx::TransientIndexBuffer tib;
 			bgfx::allocTransientVertexBuffer(&tvb, num_v, _Layout);
-			bgfx::allocTransientIndexBuffer(&tib, num_i);
+			bgfx::allocTransientIndexBuffer(&tib, num_i, true);
 			std::memcpy(tvb.data, _Vertices.data(), num_v * sizeof(SpriteVertex));
-			std::memcpy(tib.data, _Indices.data(), num_i * sizeof(uint16_t));
+			std::memcpy(tib.data, _Indices.data(), num_main * sizeof(uint32_t));
+			if (num_mirror > 0) {
+				std::memcpy(tib.data + size_t(num_main) * sizeof(uint32_t), _MirrorIndices.data(), num_mirror * sizeof(uint32_t));
+			}
 
 			uint16_t const data_rows = uint16_t(_DataStaging.size() / (size_t(DATA_W) * 4u));
 			if (data_rows > 0) {
@@ -4564,7 +4833,7 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 
 			// sprite_params.w = colour mode (1 true colour). u_spriteTc: x = 1 / TC32 page size, y = 1 / TC32 light table height.
 			float const sprite_params[4] = { 1.0f / float(tactw), 1.0f / float(tacth), bgfx::getCaps()->originBottomLeft ? 1.0f : 0.0f, (_Mode == 1) ? 1.0f : 0.0f };
-			float const lut_params[4] = { 1.0f / float(LUT_HEIGHT), float(LUT_BANDS), 1.0f / float(256 * BAND_TABLES), 1.0f / float(ATLAS_SIZE) };
+			float const lut_params[4] = { 1.0f / float(Lut_Table_Height(std::max(_LutSlotRows[_Mode], 1))), float(LUT_BANDS), 1.0f / float(256 * BAND_TABLES), 1.0f / float(ATLAS_SIZE) };
 			float const data_params[4] = { float(DATA_TEXELS), float(DATA_W), 1.0f / float(DATA_W), 1.0f / float(DATA_H) };
 			// z: 1 / true-colour voxel page size; w: 1 when the light pass lights this frame (TC32 emissive holds its brightness).
 			float const tc_params[4] = { 1.0f / float(TC_ATLAS_SIZE), 1.0f / float(TC_LIGHT_ROWS), 1.0f / float(VOXTC_PAGE), (_LightFrame && _Mode == 1 && !capture) ? 1.0f : 0.0f };
@@ -4661,7 +4930,7 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 			float const hidden_params[12] = {
 				GpuHiddenLook::FILL, GpuHiddenLook::OUTLINE, GpuHiddenLook::OUTLINE_OUTER, GpuHiddenLook::BRIGHT,
 				GpuHiddenLook::DEPTH_MARGIN, GpuHiddenLook::DEPTH_RAMP, GpuHiddenLook::RING, GpuHiddenLook::RIPPLE,
-				GpuHiddenLook::MARK_FILL, GpuHiddenLook::DASHES, GpuHiddenLook::RING_PX, 0.0f
+				GpuHiddenLook::MARK_FILL, GpuHiddenLook::DASHES, GpuHiddenLook::RING_PX, GpuGhostLook::FILL
 			};
 			float const mat_off[4] = { 0.0f, 0.0f, 0.0f, 0.0f };	// u_spriteMat: the colour pass.
 			/*
@@ -4817,6 +5086,66 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 					bgfx::setUniform(_SpriteVoxHi, batch.DepthPass ? vox_own : vox_hi_params);
 				}
 				bgfx::submit(in_ui ? _UiView : bgfx::ViewId(view_objects), _Program);
+			}
+
+			/*
+			 * Mirror copies (gpusprite.h GpuSprite_Set_Mirror): the units' quads upside down, as the colour pass
+			 * draws them, into their own cleared target with neither depth test nor mark. Read by the
+			 * reflection pass (fs_waterfx.sc), which cuts them to the reflecting surface.
+			 */
+			_MirrorTargetValid = false;
+			if (num_mirror > 0 && _Mode == 1 && !capture && Ensure_Mirror_Target(tactw, tacth)) {
+				bgfx::setViewFrameBuffer(_MirrorView, _MirrorTarget);
+				bgfx::setViewRect(_MirrorView, 0, 0, uint16_t(tactw), uint16_t(tacth));
+				bgfx::setViewClear(_MirrorView, BGFX_CLEAR_COLOR, 0x00000000);
+				bgfx::setViewTransform(_MirrorView, nullptr, proj);
+				bgfx::setViewMode(_MirrorView, bgfx::ViewMode::Sequential);
+				bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
+				bgfx::setUniform(_SpriteParams, sprite_params);
+				bgfx::setUniform(_SpriteLut, lut_params);
+				bgfx::setUniform(_SpriteData, data_params);
+				bgfx::setUniform(_SpriteTc, tc_params);
+				bgfx::setUniform(_SpriteDir, dir_params);
+				bgfx::setUniform(_SpriteWx, wx_params, 12);
+				bgfx::setVertexBuffer(0, &tvb);
+				bgfx::setIndexBuffer(&tib, num_main, num_mirror);
+				bgfx::setTexture(0, _AtlasSampler, _Atlas, point);
+				bgfx::setTexture(1, _LightSampler, light, point);
+				bgfx::setTexture(2, _BandSampler, _Band[_Mode], point);
+				bgfx::setTexture(3, _LutSampler, _Lut[_Mode], point);
+				bgfx::setTexture(4, _DataSampler, _Data, point);
+				bgfx::setTexture(5, _TcAtlasSampler, tc_atlas, point);
+				bgfx::setTexture(6, _TcAuxSampler, tc_aux, point);
+				bgfx::setTexture(7, _TcLightSampler, tc_light, point);
+				bgfx::setTexture(8, _VoxTcSampler, vox_tc, point);
+				if (bgfx::isValid(_WorldDepthSampler)) {
+					bgfx::setTexture(9, _WorldDepthSampler, _Atlas, point);
+				}
+				if (bgfx::isValid(_SpriteHidden)) {
+					bgfx::setUniform(_SpriteHidden, hidden_params, 3);
+				}
+				if (bgfx::isValid(_SpriteFx)) {
+					bgfx::setUniform(_SpriteFx, _FxBaked, 12);
+				}
+				if (bgfx::isValid(_SpriteMat)) {
+					bgfx::setUniform(_SpriteMat, mat_off);
+					bgfx::setTexture(10, _MatSampler, unit_on ? _MatPage : _Atlas, point);
+				}
+				if (bgfx::isValid(_SpriteUnit)) {
+					bgfx::setUniform(_SpriteUnit, unit_params, 4);
+				}
+				if (bgfx::isValid(_SpriteSun)) {
+					bgfx::setUniform(_SpriteSun, sun_params, 9);
+				}
+				if (bgfx::isValid(_VoxDepthSampler)) {
+					bgfx::setTexture(11, _VoxDepthSampler, vox_depth, point);
+				}
+				if (bgfx::isValid(_VoxHiSampler) && bgfx::isValid(_SpriteVoxHi)) {
+					bgfx::setTexture(12, _VoxHiSampler, vox_hi, point);
+					bgfx::setUniform(_SpriteVoxHi, vox_hi_params);
+				}
+				bgfx::submit(_MirrorView, _Program);
+				_MirrorTargetValid = true;
 			}
 
 			/*

@@ -665,7 +665,8 @@ void Load(void)
 				if (!unit.Type.empty()) prof.Units.push_back(unit);
 			}
 		}
-		if (ini.Get_String(s, "VoiceSets", "", buffer, sizeof(buffer)) > 0) {
+		int const listed = ini.Get_String(s, "VoiceSets", "", buffer, sizeof(buffer));
+		if (listed > 0) {
 			for (std::string const & one : Split(buffer, ',')) {
 				size_t const colon = one.find(':');
 				int const set = Set_From_Name(Trim(one.substr(0, colon)));
@@ -683,7 +684,10 @@ void Load(void)
 		prof.OriginalShare = std::clamp(ini.Get_Int(s, "OriginalShare", -1), -1, 100);
 		prof.Idle = ini.Get_Bool(s, "Idle", prof.Idle);
 		prof.Reactions = ini.Get_Bool(s, "Reactions", prof.Reactions);
-		if (!prof.Units.empty() && !prof.Sets.empty()) _Profiles.push_back(prof);
+		// A profile that names no voice set (the sound tool writes an empty VoiceSets= when every added voice is removed
+		// from a type, and the INI reader drops an empty value) still claims its units, so they keep their original voice
+		// instead of falling through to a later profile. One whose named sets are all unknown is skipped.
+		if (!prof.Units.empty() && (!prof.Sets.empty() || listed <= 0)) _Profiles.push_back(prof);
 	}
 
 	/*

@@ -57,8 +57,8 @@ namespace
 		{"HORV", "twitch,settle / shake"},
 		{"WEED", "twitch,settle / shake"},
 		{"APC", "settle,shudder / bounce"},
-		{"4TNK", "scan / sigh"},
-		{"MMCH", "scan,step / jog"},
+		{"4TNK", "scan,sweep,lift / sigh"},
+		{"MMCH", "scan,sweep,step / jog"},
 		{"SMECH", "sway,step / moonwalk"},
 		{"HMEC", "sway,step / stomp"},
 		{"JUGG", "sway,step / squat,stomp"},
@@ -68,11 +68,11 @@ namespace
 		{"BGGY", "settle,shudder / doughnut"},
 		{"SAPC", "settle,shudder / wiggle"},
 		{"SUBTANK", "settle,shudder / wiggle"},
-		{"SONIC", "scan / tremble"},
+		{"SONIC", "scan,sweep / tremble"},
 		{"STNK", "settle,shudder / nod"},
 		{"ART2", "settle,shudder / nod"},
-		{"TTNK", "scan,settle / turretspin"},
-		{"HVR", "drift,scan / pirouette"},
+		{"TTNK", "scan,sweep,lift,settle / turretspin"},
+		{"HVR", "drift,sweep,lift / pirouette"},
 		{"LPST", "settle / sigh"},
 		{"NLPST", "settle / sigh"},
 		{"REPAIR", "settle,shudder / wave,waggle"},
@@ -90,6 +90,13 @@ namespace
 		{"WINI", "settle / bounce"},
 		{"TRUCKA", "settle / bounce"},
 		{"TRUCKB", "settle / bounce"},
+		{"TD1TNK", "scan,sweep,lift,settle"},
+		{"TD2TNK", "scan,sweep,lift,settle"},
+		{"TD4TNK", "scan,sweep,lift,settle"},
+		{"TDJEEP", "sweep,settle,shudder"},
+		{"TDM113", "sweep,settle,shudder"},
+		{"TDMLRS", "sweep,lift,settle"},
+		{"TDARTY", "lift,settle"},
 		{"JFISH", "none"},
 		{"VISC_SML", "none"},
 		{"VISC_LRG", "none"},
@@ -217,7 +224,7 @@ namespace
 			}
 			unsigned caps = CAN_ROTATE | CAN_LIFT;
 			if (type->IsTurretEquipped && type->AuxVoxel.VoxLib != nullptr) {
-				caps |= CAN_TURRET;
+				caps |= CAN_TURRET | CAN_GUN;
 			}
 			bool const walker = type->Locomotor == CLSID_MechLocomotion || type->Locomotor == CLSID_WalkLocomotion;
 			if (walker && type->Voxel.MotLib != nullptr && type->Voxel.MotLib->Get_Frame_Count() > 1) {
@@ -483,6 +490,7 @@ namespace
 		out.Rotates = out.BodyYaw != 0.0f || out.Pitch != 0.0f || out.Roll != 0.0f;
 		out.TurretFacing = (int)std::lround(-Wrap_Angle(pose.BodyYaw + pose.TurretYaw) * (65536.0f / TWO_PI));
 		out.Lift = (int)std::lround(std::clamp(pose.Lift, -MAX_LIFT, MAX_LIFT));
+		out.GunPitch = std::clamp(pose.GunPitch, -MAX_GUN, MAX_GUN);
 		out.Walk = pose.Walk;
 		out.WalkPhase = pose.WalkPhase;
 

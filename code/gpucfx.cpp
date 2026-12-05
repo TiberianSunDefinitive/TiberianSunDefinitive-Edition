@@ -11,6 +11,7 @@
 // docs/gpu_combat_effects.md). Render-only: nothing here reads game state or reads back.
 
 #include "gpucfx.h"
+#include "cfxdepth.h"
 #include "frameprof.h"
 #include "transientbuf.h"
 #include "devoptions.h"
@@ -99,6 +100,7 @@ float Dev_Kind_Scale(int kind)
 		case GPU_CFX_GLOW:
 		case GPU_CFX_PLASMA:
 		case GPU_CFX_SPRAY:
+		case GPU_CFX_CHEM_SPRAY:
 		case GPU_CFX_RING:
 			return Dev_Look(DEVLOOK_COMBAT);
 		case GPU_CFX_MOTE:
@@ -240,7 +242,12 @@ void GpuCfx_Oriented(GpuCfxShape const & s, float ox, float oy, float ux, float 
 	bool const nod = z0 <= GPU_CFX_NO_DEPTH * 0.5f;
 	float const zz0 = nod ? GPU_CFX_NO_DEPTH : z0;
 	float const zz1 = nod ? GPU_CFX_NO_DEPTH : (z1 <= GPU_CFX_NO_DEPTH * 0.5f ? z0 : z1);
-	float const z[4] = { zz0, zz0, zz1, zz1 };
+	float z[4] = { zz0, zz0, zz1, zz1 };
+	if (s.Upright && !nod) {
+		for (int k = 0; k < 4; ++k) {
+			z[k] += CfxDepth::Upright_Offset(ny * across * (k == 0 || k == 3 ? -1.0f : 1.0f));
+		}
+	}
 	Push(s, x, y, lx, ly, z);
 }
 
@@ -278,7 +285,12 @@ void GpuCfx_Box(GpuCfxShape const & s, float cx, float cy, float rx, float ry, f
 	float const y[4] = { cy - ry, cy - ry, cy + ry, cy + ry };
 	float const lx[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
 	float const ly[4] = { -1.0f, -1.0f, 1.0f, 1.0f };
-	float const zz[4] = { z, z, z, z };
+	float zz[4] = { z, z, z, z };
+	if (s.Upright && z > GPU_CFX_NO_DEPTH * 0.5f) {
+		for (int k = 0; k < 4; ++k) {
+			zz[k] += CfxDepth::Upright_Offset(y[k] - cy);
+		}
+	}
 	Push(s, x, y, lx, ly, zz);
 }
 

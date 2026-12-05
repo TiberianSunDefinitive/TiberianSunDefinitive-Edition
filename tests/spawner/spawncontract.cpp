@@ -614,9 +614,9 @@ int main(void)
 			"Name=Commander\n"
 			"Side=0\n"
 			"Color=0\n"
-			"AIPlayers=8\n";
+			"AIPlayers=16\n";
 		Check(!Judge(crowded, sizeof(crowded) - 1, 2, 8, fault) &&
-			fault.find("8") != std::string::npos && fault.find("7") != std::string::npos,
+			fault.find("16") != std::string::npos && fault.find("15") != std::string::npos,
 			"more computer players than seats names both counts");
 
 		char const negative[] =

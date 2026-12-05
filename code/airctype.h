@@ -61,6 +61,12 @@ class AircraftTypeClass : public TechnoTypeClass
 		bool IsFireWhileMoving;
 
 		/*
+		 * HoverInPlace= (default no): a move order that ends over open ground leaves this aircraft hovering
+		 * there on guard instead of landing or flying home, until its ammunition is spent (hoverhold.h).
+		 */
+		bool IsHoverInPlace;
+
+		/*
 		 * CurleyShuffle= and ReloadRate= override the [General] values for this type. Negative
 		 * means the type sets none and the [General] value applies.
 		 */

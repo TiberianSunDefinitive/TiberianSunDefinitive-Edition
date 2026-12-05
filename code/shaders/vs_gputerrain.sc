@@ -1,5 +1,5 @@
 $input a_position, i_data0, i_data1, i_data2
-$output v_texcoord0, v_texcoord1, v_texcoord2, v_texcoord3
+$output v_texcoord0, v_texcoord1, v_texcoord2, v_texcoord3, v_texcoord4
 
 #include <bgfx_shader.sh>
 
@@ -40,4 +40,6 @@ void main()
 	float dv = local.y / 12.0;
 	// zw: the cell itself, for the cell light field (also on an extra image, whose xy mean nothing).
 	v_texcoord3 = vec4(cx + 0.5 * (dv + du), cy + 0.5 * (dv - du), cx, cy);
+	// The image's size in pixels, so a pixel's neighbourhood can stay inside its own image in the atlas.
+	v_texcoord4 = vec4(i_data0.z, i_data0.w, 0.0, 0.0);
 }

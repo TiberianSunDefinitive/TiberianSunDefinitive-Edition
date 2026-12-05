@@ -60,6 +60,7 @@
 
 #include "dbgprint.h"
 #include "misc.h"
+#include "overlayhost.h"
 #include "video.h"
 #include "vidscale.h"
 #include "win.h"
@@ -247,6 +248,9 @@ void WWMouseClass::Hide_Mouse(void)
 void WWMouseClass::Capture_Mouse(void)
 {
 	if (this != NULL && !Is_Captured()) {
+		if (Overlay_Is_Active()) {
+			return;
+		}
 		DebugString("Capture_Mouse()\n");
 		if (Spawner_Background()) {
 			// Nothing is captured, clipped or hidden: the game only records that it owns its pointer.

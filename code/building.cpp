@@ -150,6 +150,10 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include "event.h"
 #include "factory.h"
 #include "fog.h"
+#include "garrisonhold.h"
+#include "garrisonlook.h"
+#include "viewdiag.h"
+#include "turretsink.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gpumaterial.h"
@@ -190,6 +194,9 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include "tactical.h"
 #include "tag.h"
 #include "tagtype.h"
+#include "tevent.h"
+#include "trigger.h"
+#include "trigtype.h"
 #include "techtype.h"
 #include "threatsensor.h"
 #include "tiberium.h"
@@ -214,6 +221,7 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include "rulegate.h"
 #include "paveplan.h"
 #include "wallrise.h"
+#include "collapsefx.h"
 #include "cloak.h"
 #include "gpusprite.h"
 #include "gpulight.h"
@@ -401,6 +409,8 @@ enum {
 **	Garrison sandbag ring (render only; defined beside BuildingClass::Draw_Garrison_Look).
 */
 static bool Garrison_Sandbags_Shown(BuildingClass const * building);
+static bool Garrison_Held(BuildingClass const * building);
+static HouseClass const * Garrison_Look_House(BuildingClass const * building);
 static void Pave_Around(BuildingClass * building);
 static void Draw_Garrison_Sandbags(BuildingClass const * building, Point2D const & point, Rect const & cliprect, bool back);
 static Rect Garrison_Sandbag_Rect(BuildingClass const * building);
@@ -568,6 +578,7 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	GateTimer(0),
 	LightSource(NULL),
 	LaserFenceFrame(0),
+	LaserFenceRise(0),
 	FirestormWallFrame(0),
 	LastRenderRect(RECT_NONE),
 	LastRenderCoord(COORD_NONE),
@@ -778,6 +789,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 					*/
 					BreachedGarrison = this;
 					BreachedGarrisonFrame = Frame;
+					Eject_Garrison(false, true);
 					Kill_Cargo(inf);
 					Assign_Target(NULL);
 					if (inf->Class == NULL || !inf->Class->IsOccupier) {
@@ -792,7 +804,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 				if (Cargo.How_Many() >= Max_Occupants()) {
 					return(RADIO_NEGATIVE);
 				}
-				if (House != inf->House && (Cargo.How_Many() == 0 || Is_Neutral_Or_Special_House(House) || !House->Is_Ally(inf))) {
+				if (GarrisonHold::Entry_Takes_Over(House == inf->House, Cargo.How_Many(), House->Is_Ally(inf))) {
 
 					/*
 					**	The change of owner detaches this structure from every navigation
@@ -1257,6 +1269,10 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 
 	if (Class->IsInvisibleInGame) return;
 
+	// A lowered laser turret is drawn with its own build-up frame (turretsink.h, render only).
+	int body_shapenum = Shape_Number();
+	TurretSink::Body(this, shapefile, body_shapenum);
+
 	Point2D zdrawpoint(144, 172);
 	int zadjust = Class->NormalZAdjust;
 
@@ -1336,9 +1352,11 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 		**	Actually draw the building shape.
 		*/
 		if ((Class->IsLaserFence && (LaserFenceFrame == 12 || LaserFenceFrame == 8)) || Class->IsFirestormWall) {
-			Techno_Draw_Object(shapefile, Shape_Number(), drawpoint, cliprect, DIR_N, 256, -1 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].TileBrightness + Class->ExtraLight);
+			if (!Laser_Fence_Rise_Draw(shapefile, drawpoint, cliprect, Map[cell].TileBrightness + Class->ExtraLight)) {
+				Techno_Draw_Object(shapefile, Shape_Number(), drawpoint, cliprect, DIR_N, 256, -1 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].TileBrightness + Class->ExtraLight);
+			}
 		} else {
-			int const body_frame = Shape_Number() < shapefile->Get_Count() / 2 ? Shape_Number() : shapefile->Get_Count() / 2;
+			int const body_frame = body_shapenum < shapefile->Get_Count() / 2 ? body_shapenum : shapefile->Get_Count() / 2;
 			bool const dome_fx = SpriteFx_Tag_Dome(*this, shapefile, body_frame);
 			BuildingApronRow const * apron = (TranslucencyLevel == 0) ? Building_Apron_Row(Class, shapefile, body_frame) : NULL;
 			if (apron != NULL) {
@@ -1378,7 +1396,7 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 	**	Garrisoned look: window barricades and the front half of the sandbag ring
 	**	around its footprint.
 	*/
-	if (Class->CanBeOccupied && Cargo.How_Many() > 0) {
+	if (Class->CanBeOccupied && Garrison_Held(this)) {
 		if (!Map.Is_Shrouded_Apparent(Center_Coord()) && (!Scen->Special.IsFogOfWar || !IsFogged)) {
 			// GPU world view: the body's own depth never hides the front sandbags where they overlap it.
 			GpuSprite_Set_Body_Front(body_keyed);
@@ -1478,7 +1496,19 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 			construction = true;
 		}
 
-		if ((CurrentMission != MISSION_DECONSTRUCTION || Fetch_Stage() <= 0) && !construction || Class->IsArtillary) {
+		/*
+		 * A lowering laser turret retracts into its pylon: drawn lower and clipped at its foot, and not at all
+		 * once inside (turretsink.h, render only).
+		 */
+		TurretSinkLogic::Pose const sink = TurretSink::Pose(this);
+		Rect turret_rect = rect;
+		Point2D turret_xy = xy;
+		if (sink.TurretDrop > 0) {
+			turret_rect.Height = std::clamp(xy.Y + TurretSink::Turret_Foot(this), 0, rect.Height);
+			turret_xy.Y += sink.TurretDrop;
+		}
+
+		if (!sink.TurretHidden && ((CurrentMission != MISSION_DECONSTRUCTION || Fetch_Stage() <= 0) && !construction || Class->IsArtillary)) {
 
 			int key = UseVoxelCache ? 0 : -1;
 
@@ -1518,7 +1548,7 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 				barrel_matrix.Translate(flh);
 				barrel_matrix.Translate(vec2);
 
-				Point2D drawpoint = xy + Class->AnimData[BANIM_TURRET].Location;
+				Point2D drawpoint = turret_xy + Class->AnimData[BANIM_TURRET].Location;
 
 				VoxelDataStruct * voxl;
 				bool draw_barrel;
@@ -1526,18 +1556,18 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 					draw_barrel = false;
 					voxl = &Class->AuxVoxel2;
 					if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
-						Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * barrel_matrix, Map[cell].TileBrightness, SHAPE_NORMAL);
+						Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, turret_rect, drawpoint, Get_Isometric_View_Matrix() * barrel_matrix, Map[cell].TileBrightness, SHAPE_NORMAL);
 					}
 				} else {
 					draw_barrel = true;
 				}
 
-				Draw_Voxel(Class->AuxVoxel, 0, -1, &Class->AuxVoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * matrix, Map[cell].TileBrightness, SHAPE_NORMAL);
+				Draw_Voxel(Class->AuxVoxel, 0, -1, &Class->AuxVoxelIndex, turret_rect, drawpoint, Get_Isometric_View_Matrix() * matrix, Map[cell].TileBrightness, SHAPE_NORMAL);
 
 				if (draw_barrel) {
 					voxl = &Class->AuxVoxel2;
 					if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
-						Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * barrel_matrix, Map[cell].TileBrightness, SHAPE_NORMAL);
+						Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, turret_rect, drawpoint, Get_Isometric_View_Matrix() * barrel_matrix, Map[cell].TileBrightness, SHAPE_NORMAL);
 					}
 				}
 
@@ -1560,7 +1590,7 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 				matrix.Translate(flh);
 				matrix.Translate(vec2);
 
-				Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, rect, xy + Class->AnimData[BANIM_TURRET].Location, Get_Isometric_View_Matrix() * matrix, Map[cell].TileBrightness, SHAPE_NORMAL);
+				Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, turret_rect, turret_xy + Class->AnimData[BANIM_TURRET].Location, Get_Isometric_View_Matrix() * matrix, Map[cell].TileBrightness, SHAPE_NORMAL);
 			}
 		}
 
@@ -1854,7 +1884,7 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 **
 **	A garrisoned civilian structure is ringed by the game's own sandbag wall art
 **	(OverlayTypes[OVERLAY_SANDBAG_WALL] = GASAND.SHP; frames 0-15 are the healthy
-**	connection frames). Every type has wall data, so the ring follows its walls
+**	connection frames). The ring stands round the type's ground outline
 **	(Garrison_Wall_Bags), in the holder's scheme. The cell ring below is the fallback for art
 **	without walls: every cell 8-adjacent to the footprint that is not part
 **	of it (cells holding another building, a real wall or a bridge deck are left out). Each
@@ -1865,7 +1895,9 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 **	depth-written with ZGRAD_90DEG.
 **
 **	Drawing happens only in the background pass (BuildingClass::Draw_It, into the cached
-**	tile surface): segments behind the structure before its body, the rest after it. While
+**	tile surface): segments behind the structure before its body, and of those only the ones
+**	whose foot the drawn art leaves free, the rest after it, leaving gaps where the art has a yard,
+**	porch, fence or debris in front of a wall (Garrison_Bags_Look). While
 **	garrisoned, the render rectangle covers exactly the ring, and a change of garrison state
 **	dirties the ring area once, so the cache never keeps a partial or stale ring.
 */
@@ -1880,8 +1912,20 @@ struct GarrisonBagStruct
 struct GarrisonWallBagStruct
 {
 	Point2D At;
-	int Frame;
+	int Frame;		// Joined to both neighbours; an art frame with a gap beside it ends the run (Garrison_Bags_Look).
+	int Next;		// Wall connection bit toward the next segment along the ring ...
+	int Prev;		// ... and toward the previous one.
 	bool Back;		// Behind the structure: drawn before its body.
+	int Order;		// Place along the ring, from the left corner clockwise.
+};
+
+// Which segments of a type's ring one art frame draws, and with which sandbag shape frame.
+struct GarrisonBagsLookStruct
+{
+	void const * Data = NULL;
+	Rect Box;
+	std::vector<bool> Shown;
+	std::vector<int> Frame;
 };
 
 enum {
@@ -1889,7 +1933,10 @@ enum {
 	GARRISON_BAG_PITCH = 24			// One segment per this many pixels of wall, a cell edge's width.
 };
 
-static std::vector<GarrisonWallBagStruct> const & Garrison_Wall_Bags(BuildingClass const * building);
+static std::vector<GarrisonWallBagStruct> const & Garrison_Wall_Bags(BuildingTypeClass const * type);
+static GarrisonBagsLookStruct const & Garrison_Bags_Look(BuildingTypeClass const * type, ShapeSet const * art, int frame);
+static int Garrison_Flag_Art_Frame(BuildingClass const * building, ShapeSet const * art, bool & damaged);
+static bool Shape_Frame_Pixels(ShapeSet const * shape, int frame, std::vector<unsigned char> & out);
 
 struct GarrisonRingCacheStruct
 {
@@ -2027,13 +2074,27 @@ static Point2D Garrison_Bag_Anchor(void)
 }
 
 
+// Does the structure show the held look? With soldiers inside; a bench launch can show it on every structure ([Benchmark] GarrisonShow, viewdiag.h).
+static bool Garrison_Held(BuildingClass const * building)
+{
+	return(building->Cargo.How_Many() > 0 || Viewdiag_Garrison_Show());
+}
+
+
+// The house whose colour the held look takes: the owner, or the player under [Benchmark] GarrisonShow.
+static HouseClass const * Garrison_Look_House(BuildingClass const * building)
+{
+	return((Viewdiag_Garrison_Show() && PlayerPtr != NULL) ? PlayerPtr : building->House);
+}
+
+
 /// <summary>
 /// Is the sandbag ring of this structure to be drawn at all?
 /// </summary>
 static bool Garrison_Sandbags_Shown(BuildingClass const * building)
 {
 	if (building->Class == NULL || !building->Class->CanBeOccupied) return(false);
-	if (building->Cargo.How_Many() <= 0 || building->BState == BSTATE_CONSTRUCTION) return(false);
+	if (!Garrison_Held(building) || building->BState == BSTATE_CONSTRUCTION) return(false);
 	if (Map.Is_Shrouded_Apparent(building->Center_Coord())) return(false);
 	if (Scen->Special.IsFogOfWar && building->IsFogged) return(false);
 	return(true);
@@ -2117,18 +2178,29 @@ static void Draw_Garrison_Sandbags(BuildingClass const * building, Point2D const
 	**	The ring follows the walls of the art: the camera-facing runs go over the body and the
 	**	barricades, the runs behind the structure are laid down before the body.
 	*/
-	std::vector<GarrisonWallBagStruct> const & wall_bags = Garrison_Wall_Bags(building);
+	std::vector<GarrisonWallBagStruct> const & wall_bags = Garrison_Wall_Bags(building->Class);
 	if (!wall_bags.empty()) {
-		HouseClass const * house = building->House;
+		HouseClass const * house = Garrison_Look_House(building);
 		if (house != NULL && house->Scheme >= 0 && house->Scheme < ColorSchemes.Count() && ColorSchemes[house->Scheme] != NULL && ColorSchemes[house->Scheme]->Converter != NULL) {
 			scheme = ColorSchemes[house->Scheme];
 		}
 		CellClass & cellref = Map[building->PositionCell];
 		int yoffset = LEVEL_PIXEL_H_1 * cellref.Height;
 		Point2D const anchor = Garrison_Bag_Anchor();
-		for (GarrisonWallBagStruct const & bag : wall_bags) {
+
+		// Only the segments the drawn art frame leaves room for are laid down, each run ending at a gap.
+		GarrisonBagsLookStruct const * look = NULL;
+		ShapeSet const * art = (ShapeSet const *)building->Get_Image_Data();
+		if (art != NULL && art->Get_Count() > 0) {
+			bool damaged;
+			look = &Garrison_Bags_Look(building->Class, art, Garrison_Flag_Art_Frame(building, art, damaged));
+		}
+		for (size_t index = 0; index < wall_bags.size(); index++) {
+			GarrisonWallBagStruct const & bag = wall_bags[index];
 			if (bag.Back != back) continue;
-			Draw_Shape(*LogicalSurface, *scheme->Converter, shape, bag.Frame, point + bag.At + anchor, cliprect,
+			bool const known = look != NULL && index < look->Shown.size();
+			if (known && !look->Shown[index]) continue;
+			Draw_Shape(*LogicalSurface, *scheme->Converter, shape, known ? look->Frame[index] : bag.Frame, point + bag.At + anchor, cliprect,
 				ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE),
 				0, -2 - yoffset, ZGRAD_90DEG, cellref.Brightness);
 		}
@@ -2168,7 +2240,7 @@ static Rect Garrison_Sandbag_Rect(BuildingClass const * building)
 	int h = shape->Get_Height();
 	Point2D tac(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
 
-	std::vector<GarrisonWallBagStruct> const & wall_bags = Garrison_Wall_Bags(building);
+	std::vector<GarrisonWallBagStruct> const & wall_bags = Garrison_Wall_Bags(building->Class);
 	if (!wall_bags.empty()) {
 		Point2D const base = TacticalMap->Coord_To_Pixel_Absolute(building->Render_Coord()) - tac + Garrison_Bag_Anchor();
 		for (GarrisonWallBagStruct const & bag : wall_bags) {
@@ -2208,7 +2280,7 @@ static void Garrison_Sandbag_Change_Check(BuildingClass const * building)
 	**	the occupant count and the damaged look are part of the signature as well.
 	*/
 	int signature = 0;
-	if (building->Cargo.How_Many() > 0 && building->BState != BSTATE_CONSTRUCTION) {
+	if (Garrison_Held(building) && building->BState != BSTATE_CONSTRUCTION) {
 		int house = (building->House != NULL ? building->House->ID + 1 : 0);
 		int manned = std::min(building->Cargo.How_Many(), 63);
 		signature = 1 + ((house * 64 + manned) * 2 + (Garrison_Damaged_Look(building) ? 1 : 0));
@@ -2256,9 +2328,24 @@ enum {
 	GARRISON_FLAG_HEIGHT = 37,
 	GARRISON_FLAG_POLE_X = 1,
 	GARRISON_FLAG_POLE_Y = 36,
-	GARRISON_FLAG_RATE = 220,		// Rate= of the GDI barracks flag, GAPILE_C.
-	GARRISON_FLAG_ROOF_INSET = 2,
-	GARRISON_FLAG_ROOF_BAND = 3
+	GARRISON_FLAG_RATE = 220		// Rate= of the GDI barracks flag, GAPILE_C.
+};
+
+struct GarrisonFlagStruct
+{
+	char const * Image;		// The type's art name.
+	char Theater;			// 'T' temperate or 'A' snow art only; 0 both.
+	int Frame;				// Art frame: 0 normal, 1 damaged.
+	bool Shown;				// false: this frame flies no flag.
+	int X, Y;				// The pole foot, pixels from the draw point.
+};
+
+/*
+**	Art frames whose pole does not stand where Garrison_Flag_Base finds a footing. Twin of FLAG_FIX in
+**	modernization/tools/garrison_accent/accent.py, which writes the table ("accent.py emit").
+*/
+static GarrisonFlagStruct const GarrisonFlagTable[] = {
+	{ "ABAN05", 0, 0, true, 4, -16 },
 };
 
 
@@ -2284,46 +2371,6 @@ static ShapeSet const * Garrison_Flag_Shape(void)
 
 
 /// <summary>
-/// Fetches the first opaque row of one column of a shape frame, relative to the frame's
-/// data rectangle, or -1 when that column has no pixels.
-/// </summary>
-static int Shape_Column_Top(ShapeSet const * shape, int frame, int column)
-{
-	Rect rect = shape->Get_Rect(frame);
-	unsigned char const * data = (unsigned char const *)shape->Get_Data(frame);
-	if (data == NULL || column < 0 || column >= rect.Width) return(-1);
-
-	if (!shape->Is_RLE_Compressed(frame)) {
-		for (int row = 0; row < rect.Height; row++) {
-			if (data[row * rect.Width + column] != 0) return(row);
-		}
-		return(-1);
-	}
-
-	unsigned char const * line = data;
-	for (int row = 0; row < rect.Height; row++) {
-		int length = line[0] | (line[1] << 8);
-		if (length < 2) return(-1);
-		unsigned char const * p = line + 2;
-		unsigned char const * end = line + length;
-		int x = 0;
-		while (p < end && x <= column) {
-			unsigned char value = *p++;
-			if (value == 0) {
-				if (p >= end) break;
-				x += *p++;
-			} else {
-				if (x == column) return(row);
-				x++;
-			}
-		}
-		line = end;
-	}
-	return(-1);
-}
-
-
-/// <summary>
 /// Fetches the art frame the structure body is drawn with (as BuildingClass::Draw_It picks
 /// it) and whether that frame is the damaged art.
 /// </summary>
@@ -2338,46 +2385,58 @@ static int Garrison_Flag_Art_Frame(BuildingClass const * building, ShapeSet cons
 }
 
 
-/// <summary>
-/// Fetches where the flag's pole base stands, relative to the structure's draw point: on the
-/// top edge of the drawn art, straight above the middle of the foundation. The result depends
-/// only on the type and art frame, so it is worked out once per frame of art.
-/// </summary>
-static Point2D Garrison_Flag_Base(BuildingClass const * building, ShapeSet const * art, int frame)
+static bool Garrison_Art_Is_Snow(void)
 {
-	static std::map<std::tuple<void const *, void const *, int>, Point2D> _cache;
+	return(Scen != NULL && Scen->Theater == THEATER_SNOW);
+}
 
-	auto key = std::make_tuple((void const *)building->Class, (void const *)art, frame);
-	auto found = _cache.find(key);
-	if (found != _cache.end()) {
-		return(found->second);
+
+/// <summary>
+/// Fetches where the flag's pole base stands on one art frame of a type, relative to the structure's
+/// draw point: the highest solid footing of that frame near the middle of the foundation
+/// (GarrisonLook::Flag_Foot), so the pole never stands on a spar or in the air, or the place
+/// GarrisonFlagTable gives. Worked out once per frame of art.
+/// </summary>
+/// <returns>false when that frame flies no flag.</returns>
+static bool Garrison_Flag_Base(BuildingTypeClass const * type, ShapeSet const * art, int frame, Point2D & base)
+{
+	struct EntryStruct
+	{
+		void const * Data = NULL;
+		bool Shown = false;
+		Point2D Base;
+	};
+	static std::map<std::tuple<void const *, void const *, int>, EntryStruct> _cache;
+
+	void const * const data = art->Get_Data(frame);
+	EntryStruct & entry = _cache[std::make_tuple((void const *)type, (void const *)art, frame)];
+	if (entry.Data != NULL && entry.Data == data) {
+		base = entry.Base;
+		return(entry.Shown);
+	}
+	entry = EntryStruct{ data, false, Point2D(0, 0) };
+
+	for (GarrisonFlagStruct const & fix : GarrisonFlagTable) {
+		if (fix.Frame != frame || stricmp(fix.Image, type->Graphic_Name()) != 0) continue;
+		if (fix.Theater != 0 && (fix.Theater == 'A') != Garrison_Art_Is_Snow()) continue;
+		entry.Shown = fix.Shown;
+		entry.Base = Point2D(fix.X, fix.Y);
+		base = entry.Base;
+		return(entry.Shown);
 	}
 
-	Point2D middle = TacticalMap->Coord_To_Pixel_Absolute(building->Center_Coord()) - TacticalMap->Coord_To_Pixel_Absolute(building->Render_Coord());
-	int half_w = art->Get_Width() / 2;
-	int half_h = art->Get_Height() / 2;
-	Rect rect = art->Get_Rect(frame);
-	int column = half_w + middle.X - rect.X;
-
-	int top = -1;
-	for (int dx = -GARRISON_FLAG_ROOF_BAND; dx <= GARRISON_FLAG_ROOF_BAND; dx++) {
-		int row = Shape_Column_Top(art, frame, column + dx);
-		if (row >= 0 && (top < 0 || row < top)) top = row;
+	std::vector<unsigned char> pix;
+	if (!Shape_Frame_Pixels(art, frame, pix)) return(false);
+	Rect const rect = art->Get_Rect(frame);
+	int const middle = (type->Width() - type->Height()) * (ISO_TILE_PIXEL_W / 4);
+	int offset = 0;
+	int row = 0;
+	if (GarrisonLook::Flag_Foot(pix.data(), rect.Width, rect.Height, art->Get_Width() / 2 + middle - rect.X, offset, row)) {
+		entry.Shown = true;
+		entry.Base = Point2D(middle + offset, rect.Y + row - art->Get_Height() / 2);
 	}
-
-	// Art with nothing above the foundation middle: stand on the nearest column that has pixels.
-	for (int reach = GARRISON_FLAG_ROOF_BAND + 1; top < 0 && reach < rect.Width; reach++) {
-		int left = Shape_Column_Top(art, frame, column - reach);
-		int right = Shape_Column_Top(art, frame, column + reach);
-		if (left >= 0) top = left;
-		if (right >= 0 && (top < 0 || right < top)) top = right;
-	}
-	if (top < 0) top = 0;
-
-	int y = std::min(top + GARRISON_FLAG_ROOF_INSET, std::max(rect.Height - 1, 0));
-	Point2D base(middle.X, rect.Y + y - half_h);
-	_cache[key] = base;
-	return(base);
+	base = entry.Base;
+	return(entry.Shown);
 }
 
 
@@ -2430,7 +2489,7 @@ static bool Tech_Flag_Owned(BuildingClass const * building)
 	if (building->Class == NULL || !Tech_Flag_Type(building->Class)) return(false);
 	if (!building->Class->Is_Captureable_Here() && building->Class->Is_Original_Civilian_Array()) return(false);
 	if (building->BState == BSTATE_CONSTRUCTION) return(false);
-	if (building->Class->CanBeOccupied && building->Cargo.How_Many() > 0) return(false);
+	if (building->Class->CanBeOccupied && Garrison_Held(building)) return(false);
 	return(true);
 }
 
@@ -2449,10 +2508,11 @@ static bool Tech_Flag_Shown(BuildingClass const * building)
 /// its foundation). A tech structure's pole stands on the ground at the foundation's right corner, so the
 /// cloth flies outward and never hangs on a roof or a dish; any other structure keeps the roof anchor.
 /// </summary>
-static Point2D Flag_Anchor(BuildingClass const * building, ShapeSet const * art, int frame)
+/// <returns>false when the drawn art frame flies no flag.</returns>
+static bool Flag_Anchor(BuildingClass const * building, ShapeSet const * art, int frame, Point2D & anchor)
 {
 	if (!Tech_Flag_Owned(building)) {
-		return(Garrison_Flag_Base(building, art, frame));
+		return(Garrison_Flag_Base(building->Class, art, frame, anchor));
 	}
 
 	// The occupied cell furthest right on the screen (x - y), the lowest of a tie; a footprint that is not a rectangle has no box corner to use.
@@ -2475,7 +2535,8 @@ static Point2D Flag_Anchor(BuildingClass const * building, ShapeSet const * art,
 		}
 	}
 	Point2D const corner(cell_x * CELL_LEPTON + CELL_LEPTON - INSET, cell_y * CELL_LEPTON + INSET);
-	return(TacticalMap->Coord_To_Pixel_Absolute(corner) - TacticalMap->Coord_To_Pixel_Absolute(Point2D(0, 0)));
+	anchor = TacticalMap->Coord_To_Pixel_Absolute(corner) - TacticalMap->Coord_To_Pixel_Absolute(Point2D(0, 0));
+	return(true);
 }
 
 
@@ -2492,7 +2553,9 @@ static Rect Garrison_Flag_Rect(BuildingClass const * building)
 	bool damaged;
 	int frame = Garrison_Flag_Art_Frame(building, art, damaged);
 	Point2D tac(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
-	Point2D base = TacticalMap->Coord_To_Pixel_Absolute(building->Render_Coord()) - tac + Flag_Anchor(building, art, frame);
+	Point2D anchor;
+	if (!Flag_Anchor(building, art, frame, anchor)) return(Rect(0, 0, 0, 0));
+	Point2D base = TacticalMap->Coord_To_Pixel_Absolute(building->Render_Coord()) - tac + anchor;
 	return(Rect(base.X - GARRISON_FLAG_POLE_X - 1, base.Y - GARRISON_FLAG_POLE_Y - 1, flag->Get_Width() + 2, flag->Get_Height() + 2));
 }
 
@@ -2509,7 +2572,7 @@ static void Draw_Garrison_Flag(BuildingClass const * building, Point2D const & p
 
 	if (!Garrison_Sandbags_Shown(building) && !Tech_Flag_Shown(building)) return;
 
-	HouseClass const * house = building->House;
+	HouseClass const * house = Garrison_Look_House(building);
 	if (house == NULL) return;
 	// A neutral or special house holds no flag on a structure that is not a tech structure.
 	if (Is_Neutral_Or_Special_House(house) && !Tech_Flag_Type(building->Class)) return;
@@ -2542,7 +2605,9 @@ static void Draw_Garrison_Flag(BuildingClass const * building, Point2D const & p
 
 	bool damaged;
 	int artframe = Garrison_Flag_Art_Frame(building, art, damaged);
-	Point2D base = point + Flag_Anchor(building, art, artframe);
+	Point2D anchor;
+	if (!Flag_Anchor(building, art, artframe, anchor)) return;
+	Point2D base = point + anchor;
 
 	int delay = std::max(1, Options.Normalize_Delay(TICKS_PER_MINUTE / GARRISON_FLAG_RATE));
 	unsigned stage = (unsigned(Frame) / unsigned(delay) + unsigned(building->ID) * 3u) % GARRISON_FLAG_LOOP;
@@ -2684,22 +2749,62 @@ static GarrisonSegTableStruct const GarrisonSegTable[] = {
 struct GarrisonRingStruct
 {
 	char const * Name;
-	int Front;					// Front corners of the body's ground contact, left to right ...
-	int Count;					// ... then any back corners, right to left; none completes the back as for wall ends.
+	int Front;					// Front corners of the lot's ground outline, left to right ...
+	int Count;					// ... then the corners behind the body, right to left; none completes the back as for wall ends.
 	Point2D Corner[GARRISON_BAR_MAX_SEGS * 2];
 };
 
 /*
-**	Sandbag ring outlines for types whose barricade walls are not the body's ground contact (a
-**	yard, forecourt or annex in front of or beside the habitable block). Twin of RING in
-**	modernization/tools/garrison_accent/accent.py.
+**	The outline the sandbag ring hugs, per type: the front corners lie on the camera-facing wall
+**	bases of the body (not its yard, forecourt or apron), the corners behind it close the ring round
+**	the body (for a box body the back edges of the foundation, which meet at the draw point). Twin of
+**	ring_points() in modernization/tools/garrison_accent/accent.py, which writes the table
+**	("accent.py emit").
 */
 static GarrisonRingStruct const GarrisonRingTable[] = {
-	{ "CA0002", 4, 4, { Point2D(-32, 28), Point2D(-16, 38), Point2D(16, 38), Point2D(32, 28) } },	// module on stilts, not the courtyard
-	{ "ABAN02", 3, 3, { Point2D(-36, 37), Point2D(62, 86), Point2D(108, 63) } },					// whole church, not the annex alone
-	{ "ABAN03", 3, 3, { Point2D(-100, 46), Point2D(-59, 66), Point2D(26, 24) } },					// house, not the lamp post
-	{ "CITY15", 3, 3, { Point2D(-45, 21), Point2D(38, 62), Point2D(62, 50) } },					// shop, not the planted forecourt
-	{ "CA0010", 3, 5, { Point2D(-46, 19), Point2D(-1, 42), Point2D(46, 22), Point2D(0, 0), Point2D(-20, 4) } },	// module and the hall behind it
+	{ "ABAN01", 3, 4, { Point2D(-129, 65), Point2D(-96, 81), Point2D(33, 17), Point2D(0, 0) } },
+	{ "ABAN02", 3, 4, { Point2D(-55, 28), Point2D(62, 86), Point2D(117, 59), Point2D(0, 0) } },
+	{ "ABAN03", 3, 4, { Point2D(-95, 48), Point2D(-59, 66), Point2D(37, 18), Point2D(0, 0) } },
+	{ "ABAN04", 3, 4, { Point2D(-35, 18), Point2D(52, 61), Point2D(87, 44), Point2D(0, 0) } },
+	{ "ABAN05", 3, 4, { Point2D(-32, 16), Point2D(16, 40), Point2D(48, 24), Point2D(0, 0) } },
+	{ "ABAN06", 3, 4, { Point2D(-40, 20), Point2D(1, 41), Point2D(42, 21), Point2D(0, 0) } },
+	{ "ABAN07", 3, 4, { Point2D(-43, 22), Point2D(0, 43), Point2D(43, 22), Point2D(0, 0) } },
+	{ "ABAN08", 3, 4, { Point2D(-43, 22), Point2D(0, 43), Point2D(43, 22), Point2D(0, 0) } },
+	{ "ABAN09", 3, 4, { Point2D(-31, 16), Point2D(2, 32), Point2D(33, 17), Point2D(0, 0) } },
+	{ "ABAN10", 3, 4, { Point2D(-34, 17), Point2D(2, 35), Point2D(36, 18), Point2D(0, 0) } },
+	{ "ABAN11", 3, 4, { Point2D(-37, 19), Point2D(0, 37), Point2D(37, 19), Point2D(0, 0) } },
+	{ "ABAN12", 3, 4, { Point2D(-38, 19), Point2D(-6, 35), Point2D(32, 16), Point2D(0, 0) } },
+	{ "ABAN13", 3, 4, { Point2D(-12, 6), Point2D(5, 15), Point2D(18, 9), Point2D(0, 0) } },
+	{ "ABAN14", 3, 4, { Point2D(-19, 10), Point2D(3, 21), Point2D(23, 11), Point2D(0, 0) } },
+	{ "ABAN15", 3, 4, { Point2D(-15, 8), Point2D(3, 17), Point2D(19, 9), Point2D(0, 0) } },
+	{ "CA0001", 3, 4, { Point2D(-48, 35), Point2D(-8, 55), Point2D(36, 32), Point2D(-20, 12) } },
+	{ "CA0002", 3, 4, { Point2D(-36, 18), Point2D(0, 36), Point2D(36, 18), Point2D(0, 0) } },
+	{ "CA0003", 4, 6, { Point2D(-40, 23), Point2D(-16, 35), Point2D(16, 35), Point2D(38, 24), Point2D(14, 12), Point2D(-18, 12) } },
+	{ "CA0004", 3, 4, { Point2D(-43, 22), Point2D(-21, 33), Point2D(23, 11), Point2D(0, 0) } },
+	{ "CA0005", 3, 4, { Point2D(-43, 22), Point2D(-25, 31), Point2D(19, 9), Point2D(0, 0) } },
+	{ "CA0006", 3, 4, { Point2D(-44, 22), Point2D(-26, 31), Point2D(18, 9), Point2D(0, 0) } },
+	{ "CA0010", 3, 4, { Point2D(-42, 21), Point2D(-1, 42), Point2D(42, 21), Point2D(0, 0) } },
+	{ "CA0015", 3, 4, { Point2D(-19, 10), Point2D(0, 19), Point2D(19, 10), Point2D(0, 0) } },
+	{ "CA0016", 3, 4, { Point2D(-19, 10), Point2D(0, 19), Point2D(19, 10), Point2D(0, 0) } },
+	{ "CITY01", 3, 4, { Point2D(-32, 16), Point2D(36, 50), Point2D(68, 34), Point2D(0, 0) } },
+	{ "CITY02", 3, 4, { Point2D(-69, 35), Point2D(-30, 54), Point2D(39, 20), Point2D(0, 0) } },
+	{ "CITY03", 3, 4, { Point2D(-40, 20), Point2D(29, 55), Point2D(70, 35), Point2D(0, 0) } },
+	{ "CITY04", 3, 4, { Point2D(-44, 22), Point2D(18, 53), Point2D(62, 31), Point2D(0, 0) } },
+	{ "CITY05", 3, 4, { Point2D(-38, 19), Point2D(27, 52), Point2D(66, 33), Point2D(0, 0) } },
+	{ "CITY06", 3, 5, { Point2D(-2, 53), Point2D(64, 62), Point2D(85, 52), Point2D(43, 31), Point2D(-2, 45) } },
+	{ "CITY07", 3, 4, { Point2D(-42, 21), Point2D(34, 59), Point2D(76, 38), Point2D(0, 0) } },
+	{ "CITY08", 2, 4, { Point2D(-25, 36), Point2D(24, 36), Point2D(24, 28), Point2D(-25, 28) } },
+	{ "CITY09", 3, 4, { Point2D(-43, 22), Point2D(2, 44), Point2D(45, 23), Point2D(0, 0) } },
+	{ "CITY10", 3, 4, { Point2D(-46, 23), Point2D(0, 46), Point2D(46, 23), Point2D(0, 0) } },
+	{ "CITY11", 3, 4, { Point2D(-44, 22), Point2D(1, 45), Point2D(46, 23), Point2D(0, 0) } },
+	{ "CITY12", 3, 4, { Point2D(-37, 19), Point2D(1, 38), Point2D(39, 19), Point2D(0, 0) } },
+	{ "CITY13", 3, 4, { Point2D(-33, 17), Point2D(5, 36), Point2D(39, 19), Point2D(0, 0) } },
+	{ "CITY14", 3, 4, { Point2D(-22, 11), Point2D(0, 22), Point2D(22, 11), Point2D(0, 0) } },
+	{ "CITY15", 3, 4, { Point2D(-44, 22), Point2D(26, 57), Point2D(70, 35), Point2D(0, 0) } },
+	{ "CITY16", 3, 4, { Point2D(-33, 17), Point2D(48, 57), Point2D(81, 41), Point2D(0, 0) } },
+	{ "CITY17", 3, 5, { Point2D(-69, 35), Point2D(-20, 59), Point2D(62, 59), Point2D(62, 51), Point2D(-27, 14) } },
+	{ "CITY18", 5, 6, { Point2D(-99, 64), Point2D(-63, 82), Point2D(-36, 69), Point2D(-23, 77), Point2D(56, 38), Point2D(5, 12) } },
+	{ "CITY22", 3, 4, { Point2D(-43, 22), Point2D(0, 43), Point2D(43, 22), Point2D(0, 0) } },
 };
 
 struct GarrisonSlotStruct
@@ -2794,17 +2899,17 @@ static void Garrison_Bag_Step(double dx, double dy, int & forward, int & backwar
 
 
 /// <summary>
-/// Fetches the sandbag ring of a garrisoned structure, in back-to-front order: the front runs along
-/// the type's ring outline (GarrisonRingTable) or else the same camera-facing wall bases as the barricades, closed behind the structure by two runs
-/// parallel to them that meet at the back corner, a little out from the walls, with a segment at
-/// every corner and at most a cell length between segments. Worked out once per type. Mirrors
-/// wall_bags() in modernization/tools/garrison_accent/accent.py.
+/// Fetches the sandbag ring of a garrisoned structure type, in back-to-front order: round the type's
+/// ground outline (GarrisonRingTable), or for a type without one along the camera-facing wall bases of
+/// the barricades, closed behind the structure by two runs parallel to them that meet at the back
+/// corner. The segments stand a little out from the outline, one at every corner and at most a cell
+/// length apart. Worked out once per type. Mirrors ring_bags() and wall_bags() in
+/// modernization/tools/garrison_accent/accent.py.
 /// </summary>
-static std::vector<GarrisonWallBagStruct> const & Garrison_Wall_Bags(BuildingClass const * building)
+static std::vector<GarrisonWallBagStruct> const & Garrison_Wall_Bags(BuildingTypeClass const * type)
 {
 	static std::map<BuildingTypeClass const *, std::vector<GarrisonWallBagStruct>> _cache;
 
-	BuildingTypeClass const * type = building->Class;
 	auto found = _cache.find(type);
 	if (found != _cache.end()) {
 		return(found->second);
@@ -2898,9 +3003,12 @@ static std::vector<GarrisonWallBagStruct> const & Garrison_Wall_Bags(BuildingCla
 		for (int k = 0; k < count; k++) {
 			GarrisonWallBagStruct bag;
 			bag.At = Point2D(int(std::floor(mx[i] + dx * k / count + 0.5)), int(std::floor(my[i] + dy * k / count + 0.5)));
-			bag.Frame = fwd | (k == 0 ? pbwd : bwd);
+			bag.Next = fwd;
+			bag.Prev = (k == 0 ? pbwd : bwd);
+			bag.Frame = bag.Next | bag.Prev;
 			// The right-hand corner stands beside the body, so it is drawn with the front runs.
 			bag.Back = back && !(k == 0 && i == nfront - 1);
+			bag.Order = int(bags.size());
 			bags.push_back(bag);
 		}
 	}
@@ -2910,6 +3018,96 @@ static std::vector<GarrisonWallBagStruct> const & Garrison_Wall_Bags(BuildingCla
 		return(a.At.X < b.At.X);
 	});
 	return(bags);
+}
+
+
+/// <summary>
+/// Fetches which segments of a type's sandbag ring one frame of its art draws, and with which
+/// shape frame, parallel to Garrison_Wall_Bags. A segment along the walls is left out where that
+/// frame has art in its way (GarrisonLook::Bag_Front_Blocked: a yard, forecourt, porch, fence or
+/// debris field), and its neighbours end their runs there. Behind the body the ring is followed
+/// from each side corner only as far as the segments have a free foot on that frame
+/// (GarrisonLook::Bag_Foot_Hidden): the body hides the rest, and a ruin that has fallen away shows
+/// more of the ring. Worked out once per frame of art. Mirrors frame_segments() in
+/// modernization/tools/garrison_accent/accent.py.
+/// </summary>
+static GarrisonBagsLookStruct const & Garrison_Bags_Look(BuildingTypeClass const * type, ShapeSet const * art, int frame)
+{
+	static std::map<std::tuple<void const *, void const *, int>, GarrisonBagsLookStruct> _cache;
+
+	void const * const data = art->Get_Data(frame);
+	Rect const rect = art->Get_Rect(frame);
+	GarrisonBagsLookStruct & entry = _cache[std::make_tuple((void const *)type, (void const *)art, frame)];
+	if (entry.Data != NULL && entry.Data == data && entry.Box == rect) {
+		return(entry);
+	}
+	entry.Data = data;
+	entry.Box = rect;
+
+	std::vector<GarrisonWallBagStruct> const & bags = Garrison_Wall_Bags(type);
+	entry.Shown.assign(bags.size(), true);
+	entry.Frame.resize(bags.size());
+	for (size_t i = 0; i < bags.size(); i++) {
+		entry.Frame[i] = bags[i].Frame;
+	}
+	std::vector<unsigned char> pix;
+	if (!Shape_Frame_Pixels(art, frame, pix)) return(entry);
+	int const ox = art->Get_Width() / 2 - rect.X;
+	int const oy = art->Get_Height() / 2 - rect.Y;
+
+	// The ring in its own order, from the left corner clockwise.
+	std::vector<int> order(bags.size());
+	for (int i = 0; i < int(bags.size()); i++) {
+		order[i] = i;
+	}
+	std::sort(order.begin(), order.end(), [&bags](int a, int b) { return(bags[a].Order < bags[b].Order); });
+	std::vector<GarrisonLook::RingBagStruct> ring(bags.size());
+	std::vector<bool> blocked(bags.size());
+	std::vector<bool> hidden(bags.size());
+	for (size_t k = 0; k < order.size(); k++) {
+		GarrisonWallBagStruct const & bag = bags[order[k]];
+		ring[k] = GarrisonLook::RingBagStruct{ bag.Back, bag.Next, bag.Prev };
+		int const x = bag.At.X + ox;
+		int const y = bag.At.Y + oy;
+		if (bag.Back) {
+			hidden[k] = GarrisonLook::Bag_Foot_Hidden(pix.data(), rect.Width, rect.Height, x, y);
+		} else {
+			blocked[k] = GarrisonLook::Bag_Front_Blocked(pix.data(), rect.Width, rect.Height, x, y);
+		}
+	}
+	std::vector<bool> shown;
+	std::vector<int> shapes;
+	GarrisonLook::Ring_Look(ring, blocked, hidden, shown, shapes);
+	for (size_t k = 0; k < order.size(); k++) {
+		entry.Shown[order[k]] = shown[k];
+		entry.Frame[order[k]] = shapes[k];
+	}
+	return(entry);
+}
+
+
+// Bench aid ([Benchmark] GarrisonShow, viewdiag.h): one "[GARRISONLOOK]" line for every art frame of every
+// garrisonable type with the pole foot and the sandbag segments drawn, to compare with audit.py of the design tool.
+void Garrison_Look_Dump(void)
+{
+	for (int index = 0; index < BuildingTypes.Count(); index++) {
+		BuildingTypeClass const * type = BuildingTypes[index];
+		if (type == NULL || !type->CanBeOccupied) continue;
+		ShapeSet const * art = (ShapeSet const *)type->Get_Image_Data();
+		if (art == NULL || art->Get_Count() <= 0) continue;
+		std::vector<GarrisonWallBagStruct> const & bags = Garrison_Wall_Bags(type);
+		for (int frame = 0; frame < (art->Get_Count() > 2 ? 2 : 1); frame++) {
+			Point2D foot(0, 0);
+			bool const flag = Garrison_Flag_Base(type, art, frame, foot);
+			GarrisonBagsLookStruct const & look = Garrison_Bags_Look(type, art, frame);
+			DebugString("[GARRISONLOOK] type=%s image=%s snow=%d frame=%d flag=%d,%d,%d bags=%d\n", type->IniName, type->Graphic_Name(),
+				Garrison_Art_Is_Snow() ? 1 : 0, frame, flag ? 1 : 0, foot.X, foot.Y, int(bags.size()));
+			for (size_t i = 0; i < bags.size(); i++) {
+				if (!look.Shown[i]) continue;
+				DebugString("[GARRISONBAG] type=%s frame=%d at=%d,%d shape=%d back=%d\n", type->IniName, frame, bags[i].At.X, bags[i].At.Y, look.Frame[i], bags[i].Back ? 1 : 0);
+			}
+		}
+	}
 }
 
 
@@ -3182,7 +3380,7 @@ static void Draw_Garrison_Barricades(BuildingClass const * building, Point2D con
 {
 	if (LogicalSurface == NULL || TacticalMap == NULL || building->Class == NULL) return;
 
-	HouseClass const * house = building->House;
+	HouseClass const * house = Garrison_Look_House(building);
 	if (house == NULL || house->Scheme < 0 || house->Scheme >= ColorSchemes.Count()) return;
 	ColorScheme * scheme = ColorSchemes[house->Scheme];
 	ShapeSet const * shape = Garrison_Barricade_Shape();
@@ -3235,88 +3433,68 @@ struct GarrisonRoofStruct
 };
 
 static GarrisonRoofStruct const GarrisonRoofs[] = {
-	{ "ABAN01", 0, 0, true, "-131,62 -122,55 -121,35 -86,17 -85,-8 -84,-9 -42,-30 -29,-30 -28,-29 -25,-29 -23,-28 -19,-24 -18,-24 -13,-19 -6,-23 -3,-23 -2,-24 10,-23 15,-20 15,-15 10,-18 -2,-19 -3,-18 -6,-18 -13,-14 -18,-19 -19,-19 -23,-23 -25,-24 -28,-24 -29,-25 -42,-25 -84,-4 -85,-3 -86,22 -121,40 -122,60 -131,67" },
-	{ "ABAN02", 0, 0, true, "-41,-7 -34,-13 -33,-15 -31,-17 -30,-17 -26,-21 -25,-21 -23,-23 -18,-24 -17,-52 -15,-53 -15,-48 -17,-47 -18,-19 -23,-18 -25,-16 -26,-16 -30,-12 -31,-12 -33,-10 -34,-8 -41,-2" },
-	{ "ABAN02", 0, 0, true, "55,-17 72,-9 74,-9 75,17 76,18 108,34 111,34 111,39 108,39 76,23 75,22 74,-4 72,-4 55,-12" },
-	{ "ABAN03", 0, 0, true, "-106,57 -98,53 -97,23 -77,16 -72,6 -70,14 -61,8 -58,-7 -52,-10 -40,-7 -38,-13 -36,-6 -24,-15 -19,-9 -11,-19 0,-20 26,7 27,21 32,23 32,28 27,26 26,12 0,-15 -11,-14 -19,-4 -24,-10 -36,-1 -38,-8 -40,-2 -52,-5 -58,-2 -61,13 -70,19 -72,11 -77,21 -97,28 -98,58 -106,62" },
-	{ "ABAN04", 0, 0, false, "-28,-48 -8,-58 72,-18 52,-8" },
-	{ "ABAN05", 0, 0, true, "-47,22 -45,20 -40,16 -39,-7 -29,-16 -24,-19 -23,-22 -21,-26 -19,-26 -18,-25 -16,-26 -10,-26 9,-16 10,-21 11,-22 15,-22 18,-20 19,-11 36,-3 36,2 19,-6 18,-15 15,-17 11,-17 10,-16 9,-11 -10,-21 -16,-21 -18,-20 -19,-21 -21,-21 -23,-17 -24,-14 -29,-11 -39,-2 -40,21 -45,25 -47,27" },
+	{ "ABAN01", 0, 0, true, "-122,35 -86,18 -86,23 -122,40" },
+	{ "ABAN01", 0, 0, true, "-85,-9 -42,-30 -29,-30 -28,-29 -25,-29 -23,-28 -19,-24 -18,-24 -12,-19 -12,-14 -18,-19 -19,-19 -23,-23 -25,-24 -28,-24 -29,-25 -42,-25 -85,-4" },
+	{ "ABAN02", 0, 0, true, "-41,-7 -34,-13 -33,-15 -31,-17 -30,-17 -26,-21 -25,-21 -23,-23 -17,-24 -17,-19 -23,-18 -25,-16 -26,-16 -30,-12 -31,-12 -33,-10 -34,-8 -41,-2" },
+	{ "ABAN02", 0, 0, true, "76,18 108,34 111,34 111,39 108,39 76,23" },
+	{ "ABAN04", 0, 0, false, "-31,-37 -14,-44 -13,-48 2,-55 21,-43 41,-33 55,-27 67,-21 35,-6" },
+	{ "ABAN05", 0, 0, true, "-40,-7 -29,-16 -28,-16 -25,-19 -24,-19 -23,-22 -21,-26 -19,-26 -18,-25 -16,-26 -10,-26 9,-17 9,-12 -10,-21 -16,-21 -18,-20 -19,-21 -21,-21 -23,-17 -24,-14 -25,-14 -28,-11 -29,-11 -40,-2" },
+	{ "ABAN05", 0, 0, true, "19,-11 36,-3 36,2 19,-6" },
 	{ "ABAN06", 0, 0, true, "-31,-15 -27,-17 -26,-22 -25,-23 -23,-23 -21,-26 -14,-27 -13,-26 -6,-25 19,-38 22,-38 24,-36 28,-29 36,-19 36,-14 28,-24 24,-31 22,-33 19,-33 -6,-20 -13,-21 -14,-22 -21,-21 -23,-18 -25,-18 -26,-17 -27,-12 -31,-10" },
 	{ "ABAN07", 0, 0, true, "-41,4 -37,1 -34,-5 -31,-15 -24,-27 -15,-22 -9,-26 -8,-28 -3,-49 -2,-49 3,-27 8,-24 9,-21 18,-27 21,-25 29,-6 33,2 37,7 40,19 40,24 37,12 33,7 29,-1 21,-20 18,-22 9,-16 8,-19 3,-22 -2,-44 -3,-44 -8,-23 -9,-21 -15,-17 -24,-22 -31,-10 -34,0 -37,6 -41,9" },
 	{ "ABAN08", 0, 0, false, "-44,-25 -1,-46 43,-24 0,-3" },
 	{ "ABAN09", 0, 0, true, "-41,7 -38,4 -35,-2 -31,-8 -25,-19 -23,-20 18,1 22,2 25,5 26,5 29,8 31,8 31,13 29,13 26,10 25,10 22,7 18,6 -23,-15 -25,-14 -31,-3 -35,3 -38,9 -41,12" },
-	{ "ABAN10", 0, 0, false, "-29,-20 5,-37 36,-22 2,-5" },
+	{ "ABAN10", 0, 0, false, "-25,-22 2,-35 29,-22 2,-9" },
 	{ "ABAN11", 0, 0, false, "-30,-3 -8,-14 22,1 0,12" },
 	{ "ABAN12", 0, 0, true, "-31,-5 -28,-5 -24,-7 -22,-9 -14,-13 -12,-13 -10,-22 -8,-23 -5,-23 -3,-20 -2,-21 2,-20 9,-24 11,-24 14,-22 20,-13 22,-9 26,-5 26,0 22,-4 20,-8 14,-17 11,-19 9,-19 2,-15 -2,-16 -3,-15 -5,-18 -8,-18 -10,-17 -12,-8 -14,-8 -22,-4 -24,-2 -28,0 -31,0" },
-	{ "ABAN13", 0, 0, false, "-10,-4 2,-10 17,-3 5,3" },
+	{ "ABAN13", 0, 0, true, "-23,-5 -14,-17 -13,-18 -10,-18 19,-4 19,1 -10,-13 -13,-13 -14,-12 -23,0" },
 	{ "ABAN14", 0, 0, false, "-18,-2 -2,-10 19,0 3,8" },
-	{ "ABAN15", 0, 0, false, "-17,-6 -3,-13 17,-3 3,4" },
-	{ "CA0001", 'T', 0, true, "-46,5 -42,2 -26,-6 -22,-6 -18,-10 -1,-18 0,-23 2,-26 3,-24 4,-25 5,-16 17,-10 21,-6 25,-6 40,2 41,-7 42,3 46,6 46,11 42,8 41,-2 40,7 25,-1 21,-1 17,-5 5,-11 4,-20 3,-19 2,-21 0,-18 -1,-13 -18,-5 -22,-1 -26,-1 -42,7 -46,10" },
-	{ "CA0001", 'A', 0, true, "-46,5 -41,1 -27,-6 -23,-6 -19,-10 -3,-18 -1,-18 0,-23 2,-26 3,-24 4,-25 5,-16 16,-11 21,-6 26,-6 40,1 41,-7 42,2 46,5 46,10 42,7 41,-2 40,6 26,-1 21,-1 16,-6 5,-11 4,-20 3,-19 2,-21 0,-18 -1,-13 -3,-13 -19,-5 -23,-1 -27,-1 -41,6 -46,10" },
-	{ "CA0001", 'T', 1, true, "-46,11 -44,6 -37,5 -35,0 -33,3 -28,-3 -1,-20 1,-17 4,-18 7,-12 9,-14 21,-6 27,-5 28,0 29,1 34,-2 35,6 39,10 46,10 46,15 39,15 35,11 34,3 29,6 28,5 27,0 21,-1 9,-9 7,-7 4,-13 1,-12 -1,-15 -28,2 -33,8 -35,5 -37,10 -44,11 -46,16" },
-	{ "CA0001", 'A', 1, true, "-46,9 -34,0 -24,-4 -18,-10 -3,-18 1,-18 2,-15 4,-14 5,-10 7,-9 8,-11 10,-8 17,-10 21,-6 29,-4 40,4 41,4 42,-1 46,-5 46,0 42,4 41,9 40,9 29,1 21,-1 17,-5 10,-3 8,-6 7,-4 5,-5 4,-9 2,-10 1,-13 -3,-13 -18,-5 -24,1 -34,5 -46,14" },
-	{ "CA0002", 'T', 0, true, "-38,43 -36,11 -35,11 -33,9 -32,9 -30,7 -29,7 -27,5 -26,5 -22,2 7,2 9,0 13,0 15,2 32,2 34,9 36,11 36,16 34,14 32,7 15,7 13,5 9,5 7,7 -22,7 -26,10 -27,10 -29,12 -30,12 -32,14 -33,14 -35,16 -36,16 -38,48" },
-	{ "CA0002", 'A', 0, true, "-38,42 -36,11 -35,11 -33,9 -32,9 -30,7 -29,7 -27,5 -26,5 -22,2 7,2 9,0 13,0 15,2 32,2 34,9 36,11 36,16 34,14 32,7 15,7 13,5 9,5 7,7 -22,7 -26,10 -27,10 -29,12 -30,12 -32,14 -33,14 -35,16 -36,16 -38,47" },
+	{ "ABAN15", 0, 0, true, "-23,-5 -17,-13 -12,-19 3,-11 8,-10 19,-5 19,0 8,-5 3,-6 -12,-14 -17,-8 -23,0" },
+	{ "CA0002", 0, 0, true, "-36,11 -33,9 -32,9 -30,7 -29,7 -27,5 -26,5 -22,2 7,2 9,0 13,0 15,2 32,2 34,9 36,11 36,16 34,14 32,7 15,7 13,5 9,5 7,7 -22,7 -26,10 -27,10 -29,12 -30,12 -32,14 -33,14 -36,16" },
 	{ "CA0003", 'T', 0, true, "-37,11 -35,11 -33,9 -32,9 -30,7 -29,7 -27,5 -26,5 -22,2 22,2 25,5 26,5 34,11 36,11 36,16 34,16 26,10 25,10 22,7 -22,7 -26,10 -27,10 -29,12 -30,12 -32,14 -33,14 -35,16 -37,16" },
-	{ "CA0003", 'A', 0, true, "-37,11 -35,11 -27,5 -26,5 -23,2 -22,2 -21,0 -20,-12 -18,-14 -15,-14 -13,-12 -12,2 7,2 9,0 13,0 15,2 32,2 34,9 36,11 36,16 34,14 32,7 15,7 13,5 9,5 7,7 -12,7 -13,-7 -15,-9 -18,-9 -20,-7 -21,5 -22,7 -23,7 -26,10 -27,10 -35,16 -37,16" },
-	{ "CA0003", 'T', 1, true, "-40,18 -37,15 -36,11 -35,11 -28,6 -27,1 -26,0 -8,0 -7,2 -5,1 22,2 29,8 30,11 31,11 32,8 33,8 35,11 36,17 38,18 38,23 36,22 35,16 33,13 32,13 31,16 30,16 29,13 22,7 -5,6 -7,7 -8,5 -26,5 -27,6 -28,11 -35,16 -36,16 -37,20 -40,23" },
-	{ "CA0003", 'A', 1, true, "-41,22 -38,23 -37,16 -36,11 -26,5 -24,2 -21,1 -19,1 -18,3 -16,2 15,2 16,1 20,1 28,7 35,11 36,14 37,24 38,22 41,21 41,26 38,27 37,29 36,19 35,16 28,12 20,6 16,6 15,7 -16,7 -18,8 -19,6 -21,6 -24,7 -26,10 -36,16 -37,21 -38,28 -41,27" },
-	{ "CA0004", 0, 0, false, "-46,9 -10,-9 15,3 -21,21" },
-	{ "CA0004", 0, 1, false, "-46,9 -10,-9 15,3 -21,21" },
-	{ "CA0005", 0, 0, false, "-46,11 -4,-10 17,0 -25,21" },
-	{ "CA0005", 0, 1, false, "-46,11 -4,-10 17,0 -25,21" },
+	{ "CA0003", 'A', 0, true, "-37,11 -35,11 -27,5 -26,5 -23,2 7,2 9,0 13,0 15,2 32,2 34,9 36,11 36,16 34,14 32,7 15,7 13,5 9,5 7,7 -23,7 -26,10 -27,10 -35,16 -37,16" },
+	{ "CA0004", 0, 0, false, "-42,7 -10,-9 13,2 -19,18" },
+	{ "CA0005", 0, 0, false, "-42,8 -5,-11 13,-2 -24,17" },
 	{ "CA0006", 0, 0, false, "-46,11 -3,-10 17,0 -26,21" },
 	{ "CA0008", 0, 0, false, "-57,27 2,-2 9,-3 18,5 18,11 -4,25 -36,40 -60,31" },
-	{ "CA0008", 0, 1, false, "-57,27 2,-2 9,-3 18,5 18,11 -4,25 -36,40 -60,31" },
-	{ "CA0010", 'T', 0, true, "-49,8 -40,0 -26,-7 -23,-7 -14,-2 -12,-5 -10,-6 -9,-23 -7,-7 -7,-2 -9,-18 -10,-1 -12,0 -14,3 -23,-2 -26,-2 -40,5 -49,13" },
-	{ "CA0010", 'A', 0, true, "-49,8 -40,0 -26,-7 -23,-7 -14,-2 -10,-6 -9,-23 -7,-7 -7,-2 -9,-18 -10,-1 -14,3 -23,-2 -26,-2 -40,5 -49,13" },
-	{ "CA0010", 0, 0, true, "1,-12 5,-9 9,-7 12,-7 15,-4 19,-2 22,-2 25,1 29,3 32,3 33,4 34,-3 35,6 39,8 42,8 48,13 48,18 42,13 39,13 35,11 34,2 33,9 32,8 29,8 25,6 22,3 19,3 15,1 12,-2 9,-2 5,-4 1,-7" },
+	{ "CA0010", 'T', 0, true, "-49,8 -40,0 -26,-7 -23,-7 -14,-2 -12,-5 -7,-7 -7,-2 -12,0 -14,3 -23,-2 -26,-2 -40,5 -49,13" },
+	{ "CA0010", 'T', 0, true, "1,-12 5,-9 9,-7 12,-7 15,-4 19,-2 22,-2 25,1 29,3 32,3 35,6 39,8 42,8 48,13 48,18 42,13 39,13 35,11 32,8 29,8 25,6 22,3 19,3 15,1 12,-2 9,-2 5,-4 1,-7" },
+	{ "CA0010", 'A', 0, true, "-49,8 -40,0 -26,-7 -23,-7 -14,-2 -10,-6 -7,-7 -7,-2 -10,-1 -14,3 -23,-2 -26,-2 -40,5 -49,13" },
+	{ "CA0010", 'A', 0, true, "1,-12 5,-9 9,-7 12,-7 15,-4 19,-2 22,-2 25,1 29,3 32,3 35,6 39,8 42,8 48,13 48,18 42,13 39,13 35,11 32,8 29,8 25,6 22,3 19,3 15,1 12,-2 9,-2 5,-4 1,-7" },
 	{ "CA0015", 0, 0, false, "-22,-7 -1,-17 21,-6 0,4" },
-	{ "CA0015", 0, 1, false, "-22,-7 -1,-17 21,-6 0,4" },
 	{ "CA0016", 0, 0, false, "-22,-31 -1,-41 21,-30 0,-20" },
-	{ "CAARAY", 0, 0, false, "-42,21! 2,-1! 42,23 -1,45" },
-	{ "CAARAY", 0, 1, false, "-42,21! 2,-1! 42,23 -1,45" },
-	{ "CAHOSP", 'T', 0, false, "-79,30 -57,19 -5,24 5,29 5,30 -29,47 -46,48 -78,32" },
-	{ "CAHOSP", 'A', 0, false, "-79,30 -57,19 -7,23 5,30 -5,36 -30,47 -46,48 -71,36" },
-	{ "CAHOSP", 'T', 0, false, "-44,-8 -27,-16 12,-16 24,-6 28,11 12,19 -28,19 -44,11" },
-	{ "CAHOSP", 'A', 0, false, "-44,-8 -39,-17 12,-16 24,-6 28,11 13,18 -28,19 -44,11" },
-	{ "CAHOSP", 'T', 1, false, "-79,30 -57,19 -5,24 5,29 5,30 -29,47 -46,48 -78,32" },
-	{ "CAHOSP", 'A', 1, false, "-79,30 -57,19 -7,23 5,30 -5,36 -30,47 -46,48 -71,36" },
-	{ "CAHOSP", 'T', 1, false, "-44,-8 -27,-16 12,-16 24,-6 28,11 12,19 -28,19 -44,11" },
-	{ "CAHOSP", 'A', 1, false, "-44,-8 -39,-17 12,-16 24,-6 28,11 13,18 -28,19 -44,11" },
-	{ "CITY01", 0, 0, false, "-32,-44 -1,-59 67,-25 36,-10" },
+	{ "CAHOSP", 'T', 0, false, "-79,30 -57,19! -5,24 5,29 5,30 -29,47 -46,48 -78,32" },
+	{ "CAHOSP", 'T', 0, false, "-48,-4 -25,-15 -8,-7 11,-16 21,-8 25,12 14,18! -30,18 -48,9" },
+	{ "CAHOSP", 'A', 0, false, "-79,30 -57,19! -7,23 5,30 -5,36 -30,47 -46,48 -71,36" },
+	{ "CAHOSP", 'A', 0, false, "-48,-4 -25,-15 -8,-7 11,-16 21,-8 25,12 14,18! -30,18 -48,9" },
+	{ "CAHOSP", 0, 1, false, "-42,-5! -34,-9! -19,-10! -8,-7 11,-16 21,-8 25,12 14,18! -30,18! -42,12!" },
+	{ "CITY01", 0, 0, false, "-31,-43 0,-58 67,-25 36,-10" },
 	{ "CITY01", 0, 0, true, "-15,-52 -2,-59 8,-54 8,-50 -6,-43 -15,-47" },
-	{ "CITY01", 0, 1, false, "-32,-42 -1,-57 67,-23 36,-8" },
-	{ "CITY02", 0, 0, false, "-56,-30 -31,-17 24,-44 26,-51 14,-55 -1,-57" },
+	{ "CITY01", 0, 1, false, "-31,-41 0,-56 67,-23 36,-8" },
+	{ "CITY02", 0, 0, false, "-58,-29 -35,-17 -6,-31! -3,-56" },
 	{ "CITY02", 0, 0, true, "-30,-55 -21,-62 -10,-59 -10,-52 -26,-47 -30,-49" },
-	{ "CITY02", 0, 1, false, "-56,-30 -31,-17 24,-44 26,-51 14,-55 -1,-57" },
-	{ "CITY02", 0, 1, true, "-30,-55 -21,-62 -10,-59 -10,-52 -26,-47 -30,-49" },
 	{ "CITY03", 0, 0, false, "-40,-51 -10,-66 59,-32 29,-17" },
-	{ "CITY04", 0, 0, false, "-28,-75 -13,-82 33,-59 18,-52" },
-	{ "CITY05", 0, 0, false, "-38,-92 -25,-98 40,-66 27,-60" },
-	{ "CITY06", 0, 0, true, "-39,-5 -26,-2 -25,4 -24,28 -23,-47 -14,-48 -7,-54 -4,-52 3,-58 21,-56 22,-50 29,-47 30,-37 31,-36 57,-27 61,-21 62,-23 63,-19 76,-18 76,-13 63,-14 62,-18 61,-16 57,-22 31,-31 30,-32 29,-42 22,-45 21,-51 3,-53 -4,-47 -7,-49 -14,-43 -23,-42 -24,33 -25,9 -26,3 -39,0" },
+	{ "CITY04", 0, 0, false, "-22,-75 -10,-81 21,-66 9,-60" },
+	{ "CITY05", 0, 0, false, "-20,-77 0,-87 37,-68 17,-58" },
 	{ "CITY07", 0, 0, false, "-44,-40 -17,-53 61,-14 34,-1" },
-	{ "CITY08", 0, 0, true, "-27,1 15,1 15,6 -27,6" },
-	{ "CITY08", 0, 1, true, "-27,7 -22,2 -17,2 -16,1 -8,1 -7,10 -5,12 -1,12 1,13 2,9 3,8 4,9 5,8 9,9 10,12 11,12 13,10 15,12 15,17 13,15 11,17 10,17 9,14 5,13 4,14 3,13 2,14 1,18 -1,17 -5,17 -7,15 -8,6 -16,6 -17,7 -22,7 -27,12" },
-	{ "CITY09", 0, 0, false, "-26,-21 -1,-33 24,-21 -1,-9" },
-	{ "CITY10", 0, 0, false, "-48,-23 -1,-46 47,-22 0,1" },
-	{ "CITY11", 0, 0, false, "8,-43 6,-39 2,-36 -4,-34 -12,-33 -20,-34 -26,-36 -30,-39 -32,-43 -30,-47 -26,-50 -20,-52 -12,-53 -4,-52 2,-50 6,-47" },
-	{ "CITY11", 0, 0, false, "46,-48 45,-45 40,-42 34,-40 27,-39 20,-40 14,-42 9,-45 8,-48 9,-51 14,-54 20,-56 27,-57 34,-56 40,-54 45,-51" },
-	{ "CITY12", 0, 0, false, "20,-61 18,-58 14,-56 6,-55 -2,-54 -10,-55 -18,-56 -22,-58 -24,-61 -22,-64 -18,-66 -10,-67 -2,-68 6,-67 14,-66 18,-64" },
-	{ "CITY13", 0, 0, false, "20,-60 19,-57 14,-55 8,-54 1,-53 -6,-54 -12,-55 -17,-57 -18,-60 -17,-63 -12,-65 -6,-66 1,-67 8,-66 14,-65 19,-63" },
-	{ "CITY13", 0, 0, false, "-8,-46 -9,-44 -12,-42 -16,-40 -21,-40 -26,-40 -30,-42 -33,-44 -34,-46 -33,-48 -30,-50 -26,-52 -21,-52 -16,-52 -12,-50 -9,-48" },
+	{ "CITY08", 0, 0, true, "-27,1 17,1 18,-21 22,-23 23,-23 25,-21 25,-16 23,-18 22,-18 18,-16 17,6 -27,6" },
+	{ "CITY09", 0, 0, false, "-27,-22 1,-35 29,-22 0,-8" },
+	{ "CITY10", 0, 0, false, "-43,-25 0,-47 46,-24 2,-2" },
+	{ "CITY11", 0, 0, false, "11,-45! 9,-42! 5,-39! -3,-37 -11,-36 -19,-37 -27,-39 -31,-42 -33,-45 -31,-48 -27,-51 -19,-53 -11,-54 -3,-53 5,-51! 9,-48!" },
+	{ "CITY11", 0, 0, false, "46,-47 44,-43 40,-40 34,-38 26,-37 18,-38 12,-40 8,-43! 6,-47! 8,-51! 12,-54 18,-56 26,-57 34,-56 40,-54 44,-51" },
+	{ "CITY12", 0, 0, false, "20,-60 18,-57 14,-54 7,-52 -1,-51 -9,-52 -16,-54 -20,-57 -22,-60 -20,-63 -16,-66 -9,-68 -1,-69 7,-68 14,-66 18,-63" },
+	{ "CITY13", 0, 0, false, "20,-61 18,-58 14,-55 8,-54 0,-53 -8,-54 -14,-55 -18,-58 -20,-61 -18,-64 -14,-67 -8,-68 0,-69 8,-68 14,-67 18,-64" },
+	{ "CITY13", 0, 0, false, "-8,-46! -9,-44! -12,-42! -16,-40! -21,-40! -26,-40 -30,-42 -33,-44 -34,-46 -33,-48 -30,-50 -26,-52 -21,-52! -16,-52! -12,-50! -9,-48!" },
 	{ "CITY14", 0, 0, false, "21,-58 19,-54 15,-50 8,-48 0,-47 -8,-48 -15,-50 -19,-54 -21,-58 -19,-62 -15,-66 -8,-68 0,-69 8,-68 15,-66 19,-62" },
-	{ "CITY15", 0, 0, false, "-45,-6 -4,-26 92,22 51,42" },
+	{ "CITY15", 0, 0, false, "-45,-6 -4,-26 66,9 25,29" },
 	{ "CITY16", 0, 0, false, "-34,-51 -7,-64 75,-23 48,-10" },
 	{ "CITY17", 0, 0, false, "-15,-79 60,-79 60,-43 -15,-43" },
-	{ "CITY17", 0, 0, false, "-69,-16 -37,-32 -20,-24! -20,8" },
+	{ "CITY17", 0, 0, false, "-72,-14 -37,-32! -21,-25! -21,11" },
 	{ "CITY17", 0, 0, true, "-13,-83 1,-83 1,-69 -13,-69" },
 	{ "CITY18", 0, 0, false, "-99,-12 -63,6 -36,-8 -23,1 56,-38 -20,-63 -78,-34 -78,-23" },
 	{ "CITY18", 0, 0, true, "-2,-38 2,-41 10,-41 14,-38 14,-27 -2,-27" },
-	{ "CITY19", 0, 0, false, "-39,10 -3,-8 1,-8 41,12 41,15 26,24 23,24 -28,16" },
-	{ "CITY19", 0, 1, false, "-39,10 -3,-8 1,-8 41,12 41,15 26,24 23,24 -28,16" },
+	{ "CITY19", 0, 0, false, "-39,10 -3,-8 1,-8 41,12 41,15 26,24 23,24! -28,16" },
 	{ "CITY22", 0, 0, true, "-36,4 -32,-1 -29,-11 -23,-23 -11,-17 -10,-21 -6,-23 -1,-46 0,-46 2,-36 5,-24 6,-22 9,-21 10,-18 11,-18 22,-23 26,-16 31,-3 36,5 36,10 31,2 26,-11 22,-18 11,-13 10,-13 9,-16 6,-17 5,-19 2,-31 0,-41 -1,-41 -6,-18 -10,-16 -11,-12 -23,-18 -29,-6 -32,4 -36,9" },
-	{ "CITY22", 0, 1, true, "-36,4 -31,-4 -29,-4 -24,-11 -18,-13 -13,-10 -12,-11 -11,-17 -3,-18 10,-37 11,-13 17,-12 18,-6 21,-7 22,0 25,1 27,10 30,11 35,22 35,27 30,16 27,15 25,6 22,5 21,-2 18,-1 17,-7 11,-8 10,-32 -3,-13 -11,-12 -12,-6 -13,-5 -18,-8 -24,-6 -29,1 -31,1 -36,9" },
 };
 
 enum {
@@ -3446,9 +3624,7 @@ static float Garrison_Segment_Distance(float x, float y, float ax, float ay, flo
 static bool Garrison_Roof_Applies(GarrisonRoofStruct const & roof, char const * image, int frame)
 {
 	if (roof.Frame != frame || stricmp(roof.Image, image) != 0) return(false);
-	if (roof.Theater == 0) return(true);
-	bool const snow = (Scen != NULL && Scen->Theater == THEATER_SNOW);
-	return((roof.Theater == 'A') == snow);
+	return(roof.Theater == 0 || (roof.Theater == 'A') == Garrison_Art_Is_Snow());
 }
 
 
@@ -3639,7 +3815,7 @@ static void Draw_Garrison_Accent(BuildingClass const * building, ShapeSet const 
 	if (LogicalSurface == NULL || (!Garrison_Sandbags_Shown(building) && !Tech_Flag_Shown(building))) return;
 	if (building->Visual_Character() != VISUAL_NORMAL) return;
 
-	HouseClass const * house = building->House;
+	HouseClass const * house = Garrison_Look_House(building);
 	if (house == NULL || Is_Neutral_Or_Special_House(house) || house->Scheme < 0 || house->Scheme >= ColorSchemes.Count()) return;
 	ColorScheme * scheme = ColorSchemes[house->Scheme];
 	if (scheme == NULL) return;
@@ -4507,6 +4683,13 @@ void BuildingClass::AI(void)
 		return;
 	}
 
+	if (Class->IsLaserFence && LaserFenceRise > 0) {
+		Laser_Fence_Rise_AI();
+		if (!IsActive) {
+			return;
+		}
+	}
+
 	/*
 	** Auto-evacuate civilian garrison if heavily damaged
 	*/
@@ -4917,10 +5100,13 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 
 		if (Class->IsLaserFencePost && !ScenarioInit) {
 			if (IsActive && !IsInLimbo) {
-				Connect_Laser_Fence(FACING_N);
-				Connect_Laser_Fence(FACING_E);
-				Connect_Laser_Fence(FACING_S);
-				Connect_Laser_Fence(FACING_W);
+				// A post being built lays its runs once it is finished (Grand_Opening).
+				if (!RuleGate::Laser_Fence_Rise() || LaserFence::Links_On_Placement(Laser_Fence_Post_State())) {
+					Connect_Laser_Fence(FACING_N, false);
+					Connect_Laser_Fence(FACING_E, false);
+					Connect_Laser_Fence(FACING_S, false);
+					Connect_Laser_Fence(FACING_W, false);
+				}
 				Toggle_Laser_Fence_Post(true);
 			}
 		}
@@ -4999,10 +5185,11 @@ void BuildingClass::Do_Destruction(TechnoClass *last_contact, TechnoClass *sourc
 
 	/*
 	**	A garrisoned civilian structure throws its occupants out before it collapses
-	**	(RA2 behaviour); only those that cannot be placed die with it below.
+	**	(RA2 behaviour); only those that cannot be placed die with it below. Mission-critical
+	**	occupants leave even a forced destruction.
 	*/
-	if (!forced && Class->CanBeOccupied && Cargo.How_Many() > 0) {
-		Eject_Garrison(false);
+	if (Class->CanBeOccupied && Cargo.How_Many() > 0) {
+		Eject_Garrison(false, forced);
 	}
 
 	/*
@@ -5199,6 +5386,11 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 		}
 
 		if (Class->IsFirestormWall && House->FirestormDefenseActivated) {
+			// God mode keeps the wall's charge as it keeps any other structure's strength.
+			if (Cheats::Turns_Away(Cheats::Is_On(House, CHEAT_GOD_MODE), damage, forced, source != NULL, source != NULL && source->House == House)) {
+				damage = 0;
+				return(RESULT_NONE);
+			}
 			for (i = 0; i < House->SuperWeapon.Count(); i++) {
 				if (House->SuperWeapon[i]->Class->Type == SUPER_FIRESTORM) {
 					double const drain = (warhead != NULL && !forced) ? (double)damage / warhead->DamageSplit : (double)damage;
@@ -5235,7 +5427,7 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 					 * Otherwise it is told to get out of the way.
 					 */
 					if (tech != NULL) {
-						if (::Distance(Center_Coord(), tech->Center_Coord()) < CELL_LEPTON) {
+						if (::Distance(Center_Coord(), tech->Center_Coord()) < CELL_LEPTON && !Cheats::Spares(tech)) {
 							int strength = tech->Strength;
 							tech->Take_Damage(strength, 0, Rule->C4Warhead, NULL, true, true);
 						} else {
@@ -5563,6 +5755,9 @@ bool BuildingClass::Active_Click_With(ActionType action, ObjectClass * object, b
 	if (action == ACTION_SELF) {
 		if (Class->CanBeOccupied && Cargo.How_Many() > 0) {
 			Player_Assign_Mission(MISSION_UNLOAD);
+			return(true);
+		}
+		if (BuildingLight_Mode_Order(this)) {
 			return(true);
 		}
 		if (Class->Is_Factory() && !House->Has_Build_Queues()) {
@@ -6400,6 +6595,12 @@ bool BuildingClass::Limbo(void)
 
 	if (!IsInLimbo) {
 
+		// A destroyed structure leaves the map here (Take_Damage's Delete_Me, or AI once its count runs out). Render only:
+		// keeps its last picture to draw it collapsing (collapsefx.h); reads nothing back and draws no random numbers.
+		if (Strength == 0) {
+			CollapseFX::Building_Removed(*this);
+		}
+
 		if (Class->IsLaserFencePost) {
 			Update_Laser_Fence_Connections(false);
 		}
@@ -6657,6 +6858,13 @@ void BuildingClass::Grand_Opening(bool captured)
 				LightSource->Enable();
 			}
 			if (Class->IsLaserFencePost) {
+				// Runs are laid once a post is finished, toward posts that are finished too (laserfence.h).
+				if (RuleGate::Laser_Fence_Rise()) {
+					Connect_Laser_Fence(FACING_N, true);
+					Connect_Laser_Fence(FACING_E, true);
+					Connect_Laser_Fence(FACING_S, true);
+					Connect_Laser_Fence(FACING_W, true);
+				}
 				Toggle_Laser_Fence_Post(false);
 			}
 			if (Class->IsSensorArray) {
@@ -6921,6 +7129,8 @@ ActionType BuildingClass::What_Action(ObjectClass const * object, bool disallow_
 		int index;
 		if (StunDuration == 0 && Class->CanBeOccupied && Cargo.How_Many() > 0 && PlayerPtr == House) {
 			action = ACTION_SELF;
+		} else if (PlayerPtr == House && BuildingLight != NULL && BuildingLight->Player_Next_Mode() >= 0) {
+			action = ACTION_SELF;	// A click on the selected Light Tower steps its mode (spotlight.h).
 		} else if (StunDuration == 0 && Class->Is_Factory() && PlayerPtr == House && !House->Has_Build_Queues() && *House->Factory_Counter(Class->ToBuild) > 1) {
 			switch (Class->ToBuild) {
 				case RTTI_INFANTRYTYPE:
@@ -7293,6 +7503,21 @@ bool BuildingClass::Toggle_Primary(void)
 }
 
 
+// Is one of the soldiers garrisoning the structure no friend of the house given?
+static bool Garrison_Has_Foe_Of(BuildingClass const * building, HouseClass * house)
+{
+	int const count = building->Cargo.How_Many();
+	int seen = 0;
+	for (ObjectClass const * object = building->Cargo.Attached_Object(); object != NULL && seen < count; object = object->Next, seen++) {
+		TechnoClass const * occupant = object->Is_Techno() ? static_cast<TechnoClass const *>(object) : NULL;
+		if (occupant != NULL && occupant->House != NULL && !house->Is_Ally(occupant->House)) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
 /***********************************************************************************************
  * BuildingClass::Captured -- Captures the building.                                           *
  *                                                                                             *
@@ -7380,10 +7605,18 @@ bool BuildingClass::Captured(HouseClass * newowner)
 		}
 
 		/*
-		**	If there is something loaded, then it gets captured as well.
+		**	If there is something loaded, then it gets captured as well. The soldiers of a
+		**	garrison are not: they keep their own house, and when one of them is no friend of
+		**	the new owner the garrison is put out first.
 		*/
 		TechnoClass * tech = Cargo.Attached_Object();
-		if (tech) tech->Captured(newowner);
+		if (Class->CanBeOccupied) {
+			if (!swap && Garrison_Has_Foe_Of(this, newowner)) {
+				Eject_Garrison(false);
+			}
+		} else if (tech) {
+			tech->Captured(newowner);
+		}
 
 		/*
 		**	If something isn't technically attached, but is sitting on this
@@ -7467,7 +7700,7 @@ bool BuildingClass::Captured(HouseClass * newowner)
 		Grand_Opening(true);
 
 		if (Class->IsLaserFencePost) {
-			Init_Laser_Fence();
+			Init_Laser_Fence(RuleGate::Laser_Fence_Rise());
 			Init_Laser_Fence_Frame();
 		}
 
@@ -11874,6 +12107,33 @@ void BuildingClass::Evacuate_Garrison(void)
 
 
 /// <summary>
+/// Is this occupant mission-critical (GarrisonHold::Is_Critical)? A trigger watches it die when its
+/// tag carries a trigger with a destroyed event. An occupant God mode covers is kept the same way, so
+/// a breach or a fall puts it out instead of killing it. Reads synced state only.
+/// </summary>
+static bool Is_Critical_Occupant(FootClass const * foot)
+{
+	if (foot == NULL || foot->House == NULL) return(false);
+	if (Cheats::Spares(foot)) return(true);
+	if (Session.Type != GAME_NORMAL) return(false);
+	HouseClass const * house = foot->House;
+	bool watched = false;
+	if (foot->Tag != NULL) {
+		for (TriggerClass const * trigger = foot->Tag->Trigger; trigger != NULL && !watched; trigger = trigger->LinkedTo) {
+			if (trigger->Class == NULL) continue;
+			for (TEventClass const * event = trigger->Class->FirstEvent; event != NULL; event = event->Next) {
+				if (event->Event == TEVENT_DESTROYED || event->Event == TEVENT_DESTROYED_ANY || event->Event == TEVENT_DESTROYED_ANY_X) {
+					watched = true;
+					break;
+				}
+			}
+		}
+	}
+	return(GarrisonHold::Is_Critical(true, house->IsHuman || house->IsPlayerControl, house->IsPlayerControl && !house->IsHuman, watched));
+}
+
+
+/// <summary>
 /// Finds the house an emptied civilian structure reverts to.
 /// The scenario house list is scanned in its fixed order (never by pointer), so every
 /// peer picks the same house. The Neutral house is preferred, then any civilian-side
@@ -11918,21 +12178,11 @@ int BuildingClass::Garrison_Entry_Type(TechnoClass const * occupant) const
 	if (Mission == MISSION_DECONSTRUCTION || BState == BSTATE_CONSTRUCTION) return(0);
 	if (HealthRatio <= Rule->ConditionRed) return(0);
 
-	bool neutral = Is_Neutral_Or_Special_House(House);
-
 	/*
 	**	Enemy-held garrison: only an assaulter may go in (and clears it out).
 	*/
-	if (!neutral && !House->Is_Ally(occupant)) {
-		if (Cargo.How_Many() > 0 && inf->Class->IsAssaulter) {
-			return(2);
-		}
-		return(0);
-	}
-
-	if (!inf->Class->IsOccupier) return(0);
-	if (Cargo.How_Many() >= Max_Occupants()) return(0);
-	return(1);
+	bool const unheld = GarrisonHold::Is_Unheld(Is_Neutral_Or_Special_House(House), Cargo.How_Many());
+	return(GarrisonHold::Entry_Type(unheld, House->Is_Ally(occupant), Cargo.How_Many(), Max_Occupants(), inf->Class->IsOccupier, inf->Class->IsAssaulter));
 }
 
 
@@ -11940,10 +12190,12 @@ int BuildingClass::Garrison_Entry_Type(TechnoClass const * occupant) const
 /// Puts every occupant back on the map in the free cells bordering the structure.
 /// Cells are tried in a fixed order (foundation list, then facings) so every peer places
 /// the same soldier in the same spot. Anyone who cannot be placed stays inside (a dying
-/// structure then kills them through Kill_Cargo).
+/// structure then kills them through Kill_Cargo), except a mission-critical occupant, who
+/// is placed in the nearest free cell further out.
 /// </summary>
 /// <param name="revert_owner">Hand an empty structure back to its neutral owner?</param>
-void BuildingClass::Eject_Garrison(bool revert_owner)
+/// <param name="critical_only">Put out only the mission-critical occupants?</param>
+void BuildingClass::Eject_Garrison(bool revert_owner, bool critical_only)
 {
 	if (Class == NULL || !Class->CanBeOccupied) return;
 
@@ -11983,6 +12235,16 @@ void BuildingClass::Eject_Garrison(bool revert_owner)
 			FootClass * passenger = Cargo.Detach_Object();
 			if (passenger == NULL) break;
 
+			bool const critical = Is_Critical_Occupant(passenger);
+			if (critical_only && !critical) {
+				if (stuckcount < 32) {
+					stuck[stuckcount++] = passenger;
+					continue;
+				}
+				Cargo.Attach(passenger);
+				break;
+			}
+
 			SpeedType speed = passenger->Techno_Type_Class()->Speed;
 			bool placed = false;
 			for (int tries = 0; tries < exitcount && !placed; tries++) {
@@ -11995,6 +12257,12 @@ void BuildingClass::Eject_Garrison(bool revert_owner)
 				if (passenger->Unlimbo(coord, Facing_Dir(face))) {
 					placed = true;
 					next = idx + 1;
+				}
+			}
+			if (!placed && critical) {
+				Cell const spot = Map.Nearby_Location(base, speed, -1, MZONE_NORMAL, false, Point2D(1, 1), false, false, false, false, base);
+				if (spot != CELL_NONE && Map.In_Local_Radar(spot) && Map[spot].Cell_Building() == NULL) {
+					placed = passenger->Unlimbo(Map.Closest_Free_Spot(Map[spot].Cell_Coord()), Facing_Dir(FACING_S));
 				}
 			}
 
@@ -12056,6 +12324,7 @@ void BuildingClass::Hurt_Garrison(int damage, WarheadTypeClass const * warhead, 
 	}
 
 	bool killed = false;
+	bool spared = false;
 	for (int i = 0; i < count; i++) {
 		FootClass * foot = held[i];
 		if (foot->Strength <= 0 || foot->Class_Of()->IsImmune) continue;
@@ -12080,6 +12349,13 @@ void BuildingClass::Hurt_Garrison(int damage, WarheadTypeClass const * warhead, 
 			continue;
 		}
 
+		// A mission-critical occupant is not killed inside: it is left at its last point and put out.
+		if (Is_Critical_Occupant(foot)) {
+			foot->Strength = 1;
+			spared = true;
+			continue;
+		}
+
 		Cargo.Detach(foot);
 		foot->Remove_From_Team();
 		foot->Record_The_Kill(source);
@@ -12087,7 +12363,10 @@ void BuildingClass::Hurt_Garrison(int damage, WarheadTypeClass const * warhead, 
 		killed = true;
 	}
 
-	if (killed) {
+	if (spared) {
+		Eject_Garrison(false, true);
+	}
+	if (killed || spared) {
 		Mark(MARK_CHANGE);
 		if (Cargo.How_Many() == 0) {
 			Eject_Garrison(true);
@@ -12169,17 +12448,153 @@ bool BuildingClass::Is_Turret_Equipped(void) const
 /// This routine runs a fence out in each of the four cardinal directions and then
 /// switches the post on.
 /// </summary>
-void BuildingClass::Init_Laser_Fence(void)
+/// <param name="rise">Laid during play: only toward finished posts, and the new sections rise
+/// before the run may go live (laserfence.h). Otherwise laid complete, as at scenario start.</param>
+void BuildingClass::Init_Laser_Fence(bool rise)
 {
 	if (!ScenarioInit && Class->IsLaserFencePost) {
 		if (IsActive && !IsInLimbo) {
-			Connect_Laser_Fence(FACING_N);
-			Connect_Laser_Fence(FACING_E);
-			Connect_Laser_Fence(FACING_S);
-			Connect_Laser_Fence(FACING_W);
+			Connect_Laser_Fence(FACING_N, rise);
+			Connect_Laser_Fence(FACING_E, rise);
+			Connect_Laser_Fence(FACING_S, rise);
+			Connect_Laser_Fence(FACING_W, rise);
 			Toggle_Laser_Fence_Post(true);
 		}
 	}
+}
+
+
+/// <summary>
+/// Reports how far this laser fence post is in its life, for linking runs (laserfence.h).
+/// </summary>
+LaserFence::PostState BuildingClass::Laser_Fence_Post_State(void) const
+{
+	return(LaserFence::State_Of(Mission == MISSION_DECONSTRUCTION, HasOpened, BState == BSTATE_CONSTRUCTION || Mission == MISSION_CONSTRUCTION));
+}
+
+
+/// <summary>
+/// Counts down a rising laser fence section. Once it has risen, the post at one end of its run
+/// re-evaluates the run, which goes live when no section in it is still rising and both posts
+/// are operational.
+/// </summary>
+void BuildingClass::Laser_Fence_Rise_AI(void)
+{
+	IsToDisplay = true;
+	if (--LaserFenceRise > 0) {
+		return;
+	}
+
+	int const axis = PrimaryFacing.Current().As_Axis();
+	Cell const origin = Center_Coord().As_Cell();
+	FacingType const ends[2] = { (FacingType)axis, (FacingType)(axis | FACING_180) };
+	for (FacingType const dir : ends) {
+		Cell working_cell = origin;
+		for (int i = 0; i < MAP_CELL_W; i++) {
+			working_cell = Adjacent_Cell(working_cell, dir);
+			if (!Map.In_Radar(working_cell)) break;
+			BuildingClass * building = Map[working_cell].Cell_Building();
+			if (building == NULL || building->Owner() != Owner()) break;
+			if (building->Class->IsLaserFencePost) {
+				building->Toggle_Laser_Fence_Post(false);
+				return;
+			}
+			if (!building->Class->IsLaserFence || building->PrimaryFacing.Current().As_Axis() != axis) break;
+		}
+	}
+}
+
+
+/// <summary>
+/// Finds the posts at the two ends of this laser fence section's run: [0] toward -X or -Y, [1] toward +X or +Y
+/// (laserfence.h Low_End, High_End), each with the number of sections between this one and it.
+/// </summary>
+void BuildingClass::Laser_Fence_Run_Ends(BuildingClass const * posts[2], int gaps[2]) const
+{
+	int const axis = PrimaryFacing.Current().As_Axis();
+	Cell const origin = Center_Coord().As_Cell();
+	FacingType const ends[2] = { (FacingType)LaserFence::Low_End(axis), (FacingType)LaserFence::High_End(axis) };
+	for (int e = 0; e < 2; e++) {
+		posts[e] = NULL;
+		gaps[e] = 0;
+		Cell working_cell = origin;
+		for (int i = 0; i < MAP_CELL_W; i++) {
+			working_cell = Adjacent_Cell(working_cell, ends[e]);
+			if (!Map.In_Radar(working_cell)) break;
+			BuildingClass const * building = Map[working_cell].Cell_Building();
+			if (building == NULL || building->Owner() != Owner()) break;
+			if (building->Class->IsLaserFencePost) {
+				posts[e] = building;
+				break;
+			}
+			if (!building->Class->IsLaserFence || building->PrimaryFacing.Current().As_Axis() != axis) break;
+			gaps[e]++;
+		}
+	}
+}
+
+
+/// <summary>
+/// Whether both posts of a rising run are powered, so its beam charges (presentation only).
+/// </summary>
+static bool Laser_Fence_Charged(BuildingClass const * const posts[2])
+{
+	return(posts[0] != NULL && posts[1] != NULL
+		&& posts[0]->Is_Powered_On() && posts[0]->IsPoweredOn && posts[1]->Is_Powered_On() && posts[1]->IsPoweredOn);
+}
+
+
+/// <summary>
+/// Draws a laser fence section that is still rising (presentation only; laserfence.h Rise_Look):
+/// the slack track fades in from the posts outward, then the beam charges up.
+/// </summary>
+/// <returns>Returns false, drawing nothing, when the section is not rising.</returns>
+bool BuildingClass::Laser_Fence_Rise_Draw(ShapeSet const * shapefile, Point2D const & drawpoint, Rect const & cliprect, int brightness) const
+{
+	if (!Class->IsLaserFence || LaserFenceRise <= 0 || shapefile == NULL) {
+		return(false);
+	}
+
+	int const axis = PrimaryFacing.Current().As_Axis();
+	BuildingClass const * posts[2];
+	int gaps[2];
+	Laser_Fence_Run_Ends(posts, gaps);
+
+	int const near_gap = (posts[0] != NULL && (posts[1] == NULL || gaps[0] <= gaps[1])) ? gaps[0] : gaps[1];
+	int const half = (gaps[0] + gaps[1] + 2) / 2;
+	LaserFence::RiseLook const look = LaserFence::Rise_Look(LaserFenceRise, LaserFence::RISE_FRAMES, near_gap + 1, half);
+
+	static ShapeFlags_Type const _level_flags[5] = { SHAPE_NORMAL, SHAPE_TRANSLUCENT75, SHAPE_TRANSLUCENT50, SHAPE_TRANSLUCENT25, SHAPE_NORMAL };
+	if (look.Track > 0) {
+		Techno_Draw_Object(shapefile, Shape_Number(), drawpoint, cliprect, DIR_N, 256, -1 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, look.Track == 4, brightness, NULL, 0, Point2D(0, 0), SHAPE_NORMAL, _level_flags[look.Track]);
+	}
+
+	if (look.Beam > 0 && Laser_Fence_Charged(posts)) {
+		int const frame = LaserFence::Live_Frame(axis == (FACING_E & 3), gaps[0] == 0, gaps[1] == 0);
+		Techno_Draw_Object(shapefile, frame, drawpoint, cliprect, DIR_N, 256, Class->NormalZAdjust - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_90DEG, false, brightness, NULL, 0, Point2D(0, 0), SHAPE_NORMAL, _level_flags[look.Beam]);
+	}
+	return(true);
+}
+
+
+/// <summary>
+/// How strongly a rising laser fence section's beam glows (presentation only; laserfence.h Rise_Glow): 0 while
+/// its track grows in or while a post of its run is unpowered, then growing with the beam's charge.
+/// </summary>
+/// <param name="into">How far into the current game frame the picture is, 0..1.</param>
+float BuildingClass::Laser_Fence_Rise_Glow(float into) const
+{
+	if (!Class->IsLaserFence || LaserFenceRise <= 0) {
+		return(0.0f);
+	}
+	float const glow = LaserFence::Rise_Glow(LaserFenceRise, LaserFence::RISE_FRAMES, into);
+	if (glow <= 0.0f) {
+		return(0.0f);
+	}
+	BuildingClass const * posts[2];
+	int gaps[2];
+	Laser_Fence_Run_Ends(posts, gaps);
+	return(Laser_Fence_Charged(posts) ? glow : 0.0f);
 }
 
 
@@ -12279,7 +12694,7 @@ void BuildingClass::Init_All_Laser_Fences(void)
 	for (int i = 0; i < Buildings.Count(); i++) {
 		BuildingClass * building = Buildings[i];
 		if (building != NULL && building->Class->IsLaserFencePost) {
-			building->Init_Laser_Fence();
+			building->Init_Laser_Fence(false);
 		}
 	}
 }
@@ -12293,7 +12708,9 @@ void BuildingClass::Init_All_Laser_Fences(void)
 /// whole run is torn down again.
 /// </summary>
 /// <param name="dir">The direction of the neighboring fence post to link with.</param>
-void BuildingClass::Connect_Laser_Fence(FacingType dir)
+/// <param name="rise">Laid during play: the neighbor must have finished building, and the new
+/// sections rise before the run may go live (laserfence.h).</param>
+void BuildingClass::Connect_Laser_Fence(FacingType dir, bool rise)
 {
 	BuildingClass * building;
 
@@ -12307,7 +12724,7 @@ void BuildingClass::Connect_Laser_Fence(FacingType dir)
 		}
 
 		BuildingClass * post = Find_Laser_Fence_Post(dir, false, -1);
-		if (post != NULL && post->Mission != MISSION_DECONSTRUCTION) {
+		if (post != NULL && LaserFence::May_Link(post->Laser_Fence_Post_State(), rise)) {
 			int fenceid;
 			for (fenceid = 0; fenceid < BuildingTypes.Count(); fenceid++) {
 				if (BuildingTypes[fenceid]->IsLaserFence) {
@@ -12327,6 +12744,9 @@ void BuildingClass::Connect_Laser_Fence(FacingType dir)
 						delete building;
 						Disconnect_Laser_Fence(dir, false);
 						return;
+					}
+					if (rise) {
+						building->LaserFenceRise = LaserFence::RISE_FRAMES;
 					}
 				}
 
@@ -12513,10 +12933,26 @@ void BuildingClass::Toggle_Laser_Fence_Post(bool force)
 
 			/*
 			 * The fence only energizes if the post at the far end of this
-			 * fence run is also powered up and online.
+			 * fence run is also powered up and online, and no section of the
+			 * run is still rising (laserfence.h).
 			 */
+			bool risen = true;
+			if (on && post != NULL) {
+				Cell scan_cell = working_cell;
+				BuildingClass const * scan = building;
+				for (int index = 0; scan != NULL && index < range; index++) {
+					if (!scan->Class->IsLaserFence || Owner() != scan->Owner() || scan->PrimaryFacing.Current().As_Axis() != face) break;
+					if (scan->LaserFenceRise > 0) {
+						risen = false;
+						break;
+					}
+					scan_cell = Adjacent_Cell(scan_cell, dir);
+					scan = Map[scan_cell].Cell_Building();
+				}
+			}
+
 			bool post_on = false;
-			if (on && post != NULL && post->Is_Powered_On() && post->IsPoweredOn
+			if (on && risen && post != NULL && post->Is_Powered_On() && post->IsPoweredOn
 					&& post->Mission != MISSION_DECONSTRUCTION && post->Mission != MISSION_CONSTRUCTION) {
 
 				post_on = true;
@@ -12841,6 +13277,11 @@ void BuildingClass::Serialize(SaveStreamClass & stream)
 	} else if (stream.Is_Loading()) {
 		QueueNumber = 0;
 	}
+	if (stream.Version() >= SaveStamps::Laser_Fence_Rise) {
+		stream.Serialize(LaserFenceRise);
+	} else if (stream.Is_Loading()) {
+		LaserFenceRise = 0;
+	}
 }
 
 
@@ -12897,6 +13338,9 @@ void BuildingClass::Compute_CRC(CRCEngine & crc) const
 	crc((int)PlacementDelay);
 	crc(TurretIndex);
 	crc(LaserFenceFrame);
+	if (Class->IsLaserFence) {
+		crc(LaserFenceRise);
+	}
 	crc(FirestormWallFrame);
 	crc(IsOn);
 	crc(IsPoweredOn);
@@ -13487,7 +13931,7 @@ void BuildingClass::Update_FS_Wall_State(void)
 					ObjectClass * occupier = cptr->Cell_Occupier();
 					while (occupier != NULL) {
 						ObjectClass * next = occupier->Next;
-						if (occupier->Is_Foot() && ((FootClass *)occupier)->Locomotion->Is_Moving_Here(coord) && !occupier->TClass->IsIgnoresFirestorm) {
+						if (occupier->Is_Foot() && ((FootClass *)occupier)->Locomotion->Is_Moving_Here(coord) && !occupier->TClass->IsIgnoresFirestorm && !Cheats::Spares(occupier)) {
 							int damage = occupier->Strength;
 							occupier->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, true);
 						}
@@ -13510,6 +13954,10 @@ void BuildingClass::Update_FS_Wall_State(void)
 bool BuildingClass::Crossing_Firestorm(ObjectClass * object, bool do_damage)
 {
 	if (object && object->Strength > 0) {
+		// God mode: the wall does not touch the object at all, so it shows no flare either.
+		if (do_damage && Cheats::Spares(object)) {
+			return(false);
+		}
 		Achievements_Note_Firestorm(House, object);
 		if (do_damage) {
 			int const credit = GameModes::Arena_Credit(House->HeapID);
@@ -13544,7 +13992,7 @@ Rect BuildingClass::Get_Render_Rect(void)
 	**	never stored in the cache below, so the cache always holds the plain body rectangle
 	**	and a change of garrison state can never leave a stale size behind.
 	*/
-	if (Class->CanBeOccupied && Cargo.How_Many() > 0 && BState != BSTATE_CONSTRUCTION) {
+	if (Class->CanBeOccupied && Garrison_Held(this) && BState != BSTATE_CONSTRUCTION) {
 		Point2D pixel = TacticalMap->Coord_To_Pixel_Absolute(render) - tac;
 		rect = Class->Get_Draw_Rect() + pixel;
 		Rect bags = Garrison_Sandbag_Rect(this);

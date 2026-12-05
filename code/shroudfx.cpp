@@ -125,6 +125,17 @@ float _EdgeLeft = 0.0f;
 float _EdgeRight = 0.0f;
 float _EdgeTop = 0.0f;
 float _EdgeBottom = 0.0f;
+float _SoftInner[4] = {};						// The soft edge's Inner and Outer boxes: left, right, top, bottom.
+float _SoftOuter[4] = {};
+bool _HasSoftEdge = false;
+MapBounds::SoftEdge _Soft;						// The soft edge the mask's bottom ramp is built for.
+std::vector<int> _GroundEnd;					// Per cell column (x - y, from 1 - map width up): where the map's ground ends at the bottom, world pixels, smoothed (Refresh_Ground_End).
+int _GroundReach = MapBounds::NO_BOTTOM_REACH;	// The furthest down the ground goes in any column between the playable sides.
+float _RampTop = 0.0f;							// No bottom ramp above this world y.
+std::vector<int> _TopLine;						// Per cell column (as _GroundEnd): where the shroud is complete at the top, lifted over raised ground and cliff art of the first rows, smoothed (Refresh_Ground_End).
+int _TopReach = MapBounds::NO_TOP_REACH;		// The highest the top line goes in any column between the playable sides.
+float _RampBottom = 0.0f;						// No top ramp below this world y.
+int const TOP_LINE_FRAMES = 30;					// Game frames between two reads of the top line (Refresh_Ground_End).
 float _BorderPxX = 1.0f;
 float _BorderPxY = 1.0f;
 bool _HasBorder = false;
@@ -182,6 +193,147 @@ void Build_Tables(int sub)
 }
 
 
+/// <summary>
+/// Height in levels of the bottom-most map cell of a cell column (x - y), or -1 when the map has no such column.
+/// </summary>
+int Bottom_Cell_Height(int column)
+{
+	int const last = Map.PlayRect.Width + 2 * Map.PlayRect.Height;
+	int const row = ((last + column) & 1) ? last - 1 : last;
+	int const x = (row + column) / 2;
+	int const y = (row - column) / 2;
+	if (x < 0 || y < 0 || x >= MAP_CELL_W || y >= MAP_CELL_H || !Map.In_Radar(Cell(x, y))) {
+		return(-1);
+	}
+	return(Map[Cell(x, y)].Height);
+}
+
+
+/// <summary>
+/// Reads where the map's ground ends at the bottom of every cell column. High ground at the foot of the map is
+/// drawn lifted up the screen and the map has no cells to fill the room below it, so the soft edge closes there
+/// before the ground does. Also reads the top line (_TopLine): raised ground and cliff art on the first playable
+/// rows lift it. Read again when the map or the game frame changed, or when forced.
+/// </summary>
+void Refresh_Ground_End(bool force)
+{
+	static int _frame = -1;
+	static Rect _play;
+	static Rect _local;
+	if (!force && _frame == Frame && !(_play != Map.PlayRect) && !(_local != Map.LocalRect)) {
+		return;
+	}
+	bool const moved = _play != Map.PlayRect || _local != Map.LocalRect;
+	_frame = Frame;
+	_play = Map.PlayRect;
+	_local = Map.LocalRect;
+
+	int const w = Map.PlayRect.Width;
+	_GroundEnd.clear();
+	_GroundReach = MapBounds::NO_BOTTOM_REACH;
+	if (w < 2 || Map.PlayRect.Height <= 0) {
+		_TopLine.clear();
+		_TopReach = MapBounds::NO_TOP_REACH;
+		return;
+	}
+	static std::vector<int> raw;
+	raw.assign((size_t)(2 * w - 1), MapBounds::NO_BOTTOM_REACH);
+	for (int c = 1 - w; c <= w - 1; c++) {
+		int const levels = Bottom_Cell_Height(c);
+		if (levels >= 0) {
+			raw[(size_t)(c + w - 1)] = MapBounds::Bottom_Ground_End(w, Map.PlayRect.Height, levels);
+		}
+	}
+	MapBounds::Even_Ground_End(raw, _GroundEnd);
+	int reach = 0;
+	bool any = false;
+	for (int c = 2 * Map.LocalRect.X - w; c <= 2 * (Map.LocalRect.X + Map.LocalRect.Width) - w; c++) {
+		if (c >= 1 - w && c <= w - 1 && _GroundEnd[(size_t)(c + w - 1)] < MapBounds::NO_BOTTOM_REACH / 2) {
+			reach = any ? std::max(reach, _GroundEnd[(size_t)(c + w - 1)]) : _GroundEnd[(size_t)(c + w - 1)];
+			any = true;
+		}
+	}
+	if (any) {
+		_GroundReach = reach;
+	}
+
+	/*
+	 * The top: ground standing high and cliff art on the first playable rows is drawn lifted up the screen, over
+	 * the line the shroud is complete on when flat. The line rises with it per column (MapBounds::Top_Art_Line),
+	 * so playable art stays in view while the margin above it stays under the shroud. The cells' height and
+	 * art change rarely, so the walk (32 rows) runs on a new map or view rectangle, when forced, and otherwise
+	 * every TOP_LINE_FRAMES game frames.
+	 */
+	static int _top_frame = -1;
+	if (!force && !moved && _TopLine.size() == (size_t)(2 * w - 1) && Frame >= _top_frame && Frame - _top_frame < TOP_LINE_FRAMES) {
+		return;
+	}
+	_top_frame = Frame;
+	static std::vector<int> top_raw;
+	static std::vector<int> top_line;
+	int const first_row = w + 2 * Map.LocalRect.Y + 1;
+	MapBounds::Top_Art_Line(w, first_row, [](int x, int y, int & pixels) {
+		Cell const cell(x, y);
+		if (x < 0 || y < 0 || x >= MAP_CELL_W || y >= MAP_CELL_H || !Map.In_Radar(cell) || !Map.In_Local_Radar(cell, false)) {
+			return(false);
+		}
+		pixels = Map[cell].Render_Rise();
+		return(true);
+	}, top_raw);
+	MapBounds::Even_Line(top_raw, top_line, MapBounds::TOP_LINE_REACH);
+	if (top_line != _TopLine) {
+		_TopLine = top_line;
+		_NeedResync = true;	// The mask's alpha carries the top ramp.
+	}
+	_TopReach = MapBounds::NO_TOP_REACH;
+	for (int c = 2 * Map.LocalRect.X - w; c <= 2 * (Map.LocalRect.X + Map.LocalRect.Width) - w; c++) {
+		if (c >= 1 - w && c <= w - 1) {
+			_TopReach = std::min(_TopReach, _TopLine[(size_t)(c + w - 1)]);
+		}
+	}
+}
+
+
+/// <summary>
+/// The soft edge's bottom ramp (MapBounds::Bottom_Ramp) at a point of the mask given in cells.
+/// </summary>
+float Bottom_Ramp_At(float u, float v)
+{
+	if (!_HasSoftEdge || _GroundEnd.size() < 2) {
+		return(0.0f);
+	}
+	float const wy = (float)(ISO_TILE_PIXEL_H / 2) * (u + v);
+	if (wy <= _RampTop) {
+		return(0.0f);
+	}
+	float const at = std::min(std::max((u - v) + (float)(Map.PlayRect.Width - 1), 0.0f), (float)(_GroundEnd.size() - 1));
+	size_t const i = std::min((size_t)at, _GroundEnd.size() - 2);
+	float const f = at - (float)i;
+	float const end = (float)_GroundEnd[i] * (1.0f - f) + (float)_GroundEnd[i + 1] * f;
+	return(MapBounds::Bottom_Ramp(_Soft, wy, end));
+}
+
+
+/// <summary>
+/// The soft edge's top ramp (MapBounds::Top_Ramp) at a point of the mask given in cells.
+/// </summary>
+float Top_Ramp_At(float u, float v)
+{
+	if (!_HasSoftEdge || _TopLine.size() < 2) {
+		return(0.0f);
+	}
+	float const wy = (float)(ISO_TILE_PIXEL_H / 2) * (u + v);
+	if (wy >= _RampBottom) {
+		return(0.0f);
+	}
+	float const at = std::min(std::max((u - v) + (float)(Map.PlayRect.Width - 1), 0.0f), (float)(_TopLine.size() - 1));
+	size_t const i = std::min((size_t)at, _TopLine.size() - 2);
+	float const f = at - (float)i;
+	float const line = (float)_TopLine[i] * (1.0f - f) + (float)_TopLine[i + 1] * f;
+	return(MapBounds::Top_Ramp(_Soft, wy, line));
+}
+
+
 void Update_Border_Metrics(void)
 {
 	_HasBorder = false;
@@ -193,15 +345,45 @@ void Update_Border_Metrics(void)
 	_BorderPxX = std::max(1.0f, _BorderCells * (float)ISO_TILE_PIXEL_W);
 	_BorderPxY = std::max(1.0f, _BorderCells * (float)ISO_TILE_PIXEL_H);
 	Rect const play = TacticalMap->Play_Area_World_Rect();
-	// The rect runs through the outer tips of the outermost playable cells. The map ends in a straight cut half
-	// a cell inside it (MapBounds::Edge_Box), on the valleys of the cell sawtooth, where whole playable cells
-	// fill the line. Nothing outside the map is drawn to make it straight.
+	// The rect runs through the outer tips of the outermost playable cells. The edge box is the line through
+	// their centres, half a cell inside it: the mask is read on that line for everything past it, so the
+	// state of the outermost playable cells carries straight outward.
 	MapBounds::Box const edge = MapBounds::Edge_Box(MapBounds::Box{ play.X, play.Y, play.Width, play.Height });
 	_EdgeLeft = (float)edge.X;
 	_EdgeRight = (float)(edge.X + edge.Width);
 	_EdgeTop = (float)edge.Y;
 	_EdgeBottom = (float)(edge.Y + edge.Height);
 	_HasBorder = (_EdgeRight > _EdgeLeft && _EdgeBottom > _EdgeTop);
+
+	MapBounds::SoftEdge soft;
+	bool const had_soft = _HasSoftEdge;
+	_HasSoftEdge = _HasBorder && ShroudFX_Soft_Edge(soft);
+	if (_HasSoftEdge != had_soft || (_HasSoftEdge && (soft.Inner.Y + soft.Inner.Height != _Soft.Inner.Y + _Soft.Inner.Height
+		|| soft.Outer.Y + soft.Outer.Height != _Soft.Outer.Y + _Soft.Outer.Height
+		|| soft.Inner.Y != _Soft.Inner.Y || soft.Outer.Y != _Soft.Outer.Y))) {
+		_NeedResync = true;	// The mask's top and bottom ramps are built for the soft edge.
+	}
+	if (_HasSoftEdge) {
+		_Soft = soft;
+		int lowest = soft.Outer.Y + soft.Outer.Height;
+		for (int end : _GroundEnd) {
+			lowest = std::min(lowest, end);
+		}
+		_RampTop = (float)std::min(soft.Inner.Y + soft.Inner.Height, lowest - soft.FeatherY);
+		int highest = soft.Outer.Y;
+		for (int line : _TopLine) {
+			highest = std::max(highest, line);
+		}
+		_RampBottom = (float)std::max(soft.Inner.Y, highest + std::max(soft.FeatherY, 1));
+		_SoftInner[0] = (float)soft.Inner.X;
+		_SoftInner[1] = (float)(soft.Inner.X + soft.Inner.Width);
+		_SoftInner[2] = (float)soft.Inner.Y;
+		_SoftInner[3] = (float)(soft.Inner.Y + soft.Inner.Height);
+		_SoftOuter[0] = (float)soft.Outer.X;
+		_SoftOuter[1] = (float)(soft.Outer.X + soft.Outer.Width);
+		_SoftOuter[2] = (float)soft.Outer.Y;
+		_SoftOuter[3] = (float)(soft.Outer.Y + soft.Outer.Height);
+	}
 }
 
 
@@ -316,7 +498,7 @@ bool Is_Apron(Cell const & cell)
 }
 
 
-bool _WorldClip = false;						// The GPU world view clips its ground and shroud to the edge box (fs_gputerrain.sc, fs_shroud.sc).
+bool _WorldClip = false;						// The soft edge is drawn this frame (fs_shroud.sc u_shApron.x).
 
 
 void Mark_Dirty_Around(int cx, int cy)
@@ -338,13 +520,14 @@ void Mark_Dirty_Around(int cx, int cy)
 
 
 /// <summary>
-/// One mask texel: r haze noise (0 .. 1), g fog coverage, b shroud coverage (both 0 .. 1), a unused.
-/// fs_shroud.sc reads them back; the map border fade is computed there per pixel.
+/// One mask texel: r haze noise (0 .. 1), g fog coverage, b shroud coverage (both 0 .. 1), a the soft edge's
+/// top and bottom ramps (Top_Ramp_At, Bottom_Ramp_At). fs_shroud.sc reads them back; the rest of the map border is computed there
+/// per pixel.
 /// </summary>
-inline unsigned int Pack(float noise, float fog, float shroud)
+inline unsigned int Pack(float noise, float fog, float shroud, float ramp)
 {
 	auto const q = [](float v) { return((unsigned int)(std::min(std::max(v, 0.0f), 1.0f) * 255.0f + 0.5f)); };
-	return(0xFF000000u | (q(noise) << 16) | (q(fog) << 8) | q(shroud));
+	return((q(ramp) << 24) | (q(noise) << 16) | (q(fog) << 8) | q(shroud));
 }
 
 
@@ -384,6 +567,11 @@ void Rebuild_Cell(int cx, int cy)
 	}
 
 	unsigned int * row = &_Texels[(cy * _S) * _TW + cx * _S];
+	auto const ramp_at = [cx, cy](int sx, int sy) {
+		float const u = (float)cx + ((float)sx + 0.5f) / (float)_S;
+		float const v = (float)cy + ((float)sy + 0.5f) / (float)_S;
+		return(std::max(Bottom_Ramp_At(u, v), Top_Ramp_At(u, v)));
+	};
 
 	/*
 	 * Away from any change in level the blurred coverage is the level itself (the kernel sums
@@ -394,7 +582,7 @@ void Rebuild_Cell(int cx, int cy)
 		float const f_cov = (float)f_level[0] * (1.0f / 255.0f);
 		for (int sy = 0; sy < _S; sy++) {
 			for (int sx = 0; sx < _S; sx++) {
-				row[sy * _TW + sx] = Pack(Haze_Noise(cx * _S + sx, cy * _S + sy), f_cov, s_cov);
+				row[sy * _TW + sx] = Pack(Haze_Noise(cx * _S + sx, cy * _S + sy), f_cov, s_cov, ramp_at(sx, sy));
 			}
 		}
 		return;
@@ -410,7 +598,7 @@ void Rebuild_Cell(int cx, int cy)
 				s_cov += (float)s_level[k] * w[k];
 				f_cov += (float)f_level[k] * w[k];
 			}
-			row[sy * _TW + sx] = Pack(Haze_Noise(cx * _S + sx, cy * _S + sy), f_cov * (1.0f / 255.0f), s_cov * (1.0f / 255.0f));
+			row[sy * _TW + sx] = Pack(Haze_Noise(cx * _S + sx, cy * _S + sy), f_cov * (1.0f / 255.0f), s_cov * (1.0f / 255.0f), ramp_at(sx, sy));
 		}
 	}
 }
@@ -461,6 +649,7 @@ void Build_Outer_Sources(void)
 
 void Resync(void)
 {
+	Refresh_Ground_End(true);
 	Update_Border_Metrics();
 	for (int y = 0; y < _N; y++) {
 		for (int x = 0; x < _N; x++) {
@@ -602,13 +791,34 @@ bool ShroudFX_Raised_Top_Cell(Cell const & cell)
 }
 
 
+bool ShroudFX_Soft_Edge(MapBounds::SoftEdge & edge)
+{
+	if (!_ReplaceEdges || !GpuTerrain_World_View_Active() || Map.PlayRect.Width <= 0 || Map.PlayRect.Height <= 0) {
+		return(false);
+	}
+	MapBounds::Box const play = MapBounds::Play_Area(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
+	Refresh_Ground_End(false);
+	// The Options shroud border width sets how far into the playable area the shroud closes.
+	float const feather = MapBounds::Border_Feather_Cells(_BorderCells);
+	int const feather_x = (int)std::lround(feather * (float)ISO_TILE_PIXEL_W);
+	int const feather_y = (int)std::lround(feather * (float)ISO_TILE_PIXEL_H);
+	MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, MapBounds::Map_Area(Map.PlayRect.Width, Map.PlayRect.Height), feather_x, feather_y, _GroundReach, _TopReach);
+	if (soft.Inner.Width <= 0 || soft.Inner.Height <= 0) {
+		return(false);
+	}
+	edge = soft;
+	return(true);
+}
+
+
 bool ShroudFX_Map_Clip_Params(float * out)
 {
 	if (!GpuTerrain_World_View_Active() || Map.PlayRect.Width <= 0) {
 		return(false);
 	}
 	MapBounds::Box const play = MapBounds::Play_Area(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
-	MapBounds::Box const edge = MapBounds::Edge_Box(play);
+	MapBounds::SoftEdge soft;
+	MapBounds::Box const edge = ShroudFX_Soft_Edge(soft) ? soft.Outer : MapBounds::Edge_Box(play);
 	if (edge.Width <= 0 || edge.Height <= 0) {
 		return(false);
 	}
@@ -730,11 +940,36 @@ static void Log_Edge_State(Rect const & tacticalrect, int tacpixelx, int tacpixe
 	}
 	_state_log_frame = Frame;
 	MapBounds::Box const play = MapBounds::Play_Area(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
-	MapBounds::Box const clip = MapBounds::To_View(MapBounds::Edge_Box(play), tacticalrect.X, tacticalrect.Y, tacpixelx, tacpixely);
-	DebugString("[EDGE_STATE] frame=%d replace_edges=%d overlay_available=%d obiwan=%d no_shroud=%d world_view=%d has_border=%d apron=%.2f play=%d,%d,%d,%d edge_clip_in_view=%d,%d,%d,%d view=%d,%d,%d,%d pixel=%d,%d\n",
+	MapBounds::SoftEdge soft;
+	bool const has_soft = ShroudFX_Soft_Edge(soft);
+	MapBounds::Box const clip = MapBounds::To_View(has_soft ? soft.Outer : MapBounds::Edge_Box(play), tacticalrect.X, tacticalrect.Y, tacpixelx, tacpixely);
+	// How many columns between the playable sides have ground that ends above the soft edge's bottom line, and above the playable tips,
+	// and how many have a top line lifted above the flat one (raised ground or cliff art on the first rows).
+	int columns = 0;
+	int short_of_outer = 0;
+	int short_of_play = 0;
+	int top_lifted = 0;
+	int const flat_top = MapBounds::Edge_Box(play).Y;
+	int const w = Map.PlayRect.Width;
+	for (int c = 2 * Map.LocalRect.X - w; has_soft && c <= 2 * (Map.LocalRect.X + Map.LocalRect.Width) - w; c++) {
+		if (c >= 1 - w && c + w - 1 < (int)_GroundEnd.size()) {
+			columns++;
+			short_of_outer += _GroundEnd[(size_t)(c + w - 1)] < soft.Outer.Y + soft.Outer.Height ? 1 : 0;
+			short_of_play += _GroundEnd[(size_t)(c + w - 1)] < play.Y + play.Height ? 1 : 0;
+		}
+		if (c >= 1 - w && c + w - 1 < (int)_TopLine.size()) {
+			top_lifted += _TopLine[(size_t)(c + w - 1)] < flat_top ? 1 : 0;
+		}
+	}
+	DebugString("[EDGE_STATE] frame=%d replace_edges=%d overlay_available=%d obiwan=%d no_shroud=%d world_view=%d has_border=%d soft_edge=%d play=%d,%d,%d,%d soft_inner=%d,%d,%d,%d soft_outer=%d,%d,%d,%d bottom_reach=%d columns=%d ground_short_of_outer=%d ground_short_of_play=%d top_reach=%d top_lifted=%d edge_clip_in_view=%d,%d,%d,%d view=%d,%d,%d,%d pixel=%d,%d\n",
 		Frame, _ReplaceEdges ? 1 : 0, Video_Shroud_Overlay_Available() ? 1 : 0, Session.ObiWan ? 1 : 0, No_Shroud_Session() ? 1 : 0,
-		GpuTerrain_World_View_Active() ? 1 : 0, _HasBorder ? 1 : 0, _WorldClip ? 1.0f : 0.0f,
-		play.X, play.Y, play.Width, play.Height, clip.X, clip.Y, clip.Width, clip.Height,
+		GpuTerrain_World_View_Active() ? 1 : 0, _HasBorder ? 1 : 0, has_soft ? 1 : 0,
+		play.X, play.Y, play.Width, play.Height,
+		has_soft ? soft.Inner.X : 0, has_soft ? soft.Inner.Y : 0, has_soft ? soft.Inner.Width : 0, has_soft ? soft.Inner.Height : 0,
+		has_soft ? soft.Outer.X : 0, has_soft ? soft.Outer.Y : 0, has_soft ? soft.Outer.Width : 0, has_soft ? soft.Outer.Height : 0,
+		_GroundReach == MapBounds::NO_BOTTOM_REACH ? -1 : _GroundReach, columns, short_of_outer, short_of_play,
+		_TopReach == MapBounds::NO_TOP_REACH ? -1 : _TopReach, top_lifted,
+		clip.X, clip.Y, clip.Width, clip.Height,
 		tacticalrect.X, tacticalrect.Y, tacticalrect.Width, tacticalrect.Height, tacpixelx, tacpixely);
 }
 
@@ -933,13 +1168,15 @@ void ShroudFX_Update(Rect const & tacticalrect, int tacpixelx, int tacpixely)
 	 * Constants for fs_shroud.sc. The drift is kept below the ramp start so it cannot light or
 	 * darken ground that is not on an edge; the border box is the one the old bake used.
 	 */
-	_WorldClip = _HasBorder && GpuTerrain_World_View_Active();
-	float const params[20] = {
+	_WorldClip = _HasSoftEdge;
+	float const params[28] = {
 		(float)_TW, (float)_N, _DriftPhase, std::min(DRIFT_AMPLITUDE, 0.4f * _RampLow),
 		_EdgeLeft, _EdgeRight, _EdgeTop, _EdgeBottom,
 		_BorderPxX, _BorderPxY, _HasBorder ? 1.0f : 0.0f, FOG_DIM,
 		_RampLow, RAMP_HIGH, 1.0f, 0.0f,
-		_WorldClip ? 1.0f : 0.0f, (float)_TW, (float)_N, 0.0f
+		_WorldClip ? 1.0f : 0.0f, (float)_TW, (float)_N, 0.0f,
+		_SoftInner[0], _SoftInner[1], _SoftInner[2], _SoftInner[3],
+		_SoftOuter[0], _SoftOuter[1], _SoftOuter[2], _SoftOuter[3]
 	};
 	Video_Set_Shroud_Params(params);
 
@@ -963,12 +1200,13 @@ void ShroudFX_Update(Rect const & tacticalrect, int tacpixelx, int tacpixely)
 		cov(0.5f * (_EdgeLeft + _EdgeRight), _EdgeTop, ts, tf);
 		cov(_EdgeLeft, 0.5f * (_EdgeTop + _EdgeBottom), ls, lf);
 		cov(_EdgeLeft, _EdgeTop, cs, cf);
-		DebugString("[SHROUD_EDGE] frame=%d apron=%.2f feather=%.2f ramp_lo=%.3f no_shroud=%d fog_of_war=%d shroud/fog of 255 past the box: top=%d/%d left=%d/%d corner=%d/%d\n",
+		DebugString("[SHROUD_EDGE] frame=%d soft_edge=%.2f feather=%.2f ramp_lo=%.3f no_shroud=%d fog_of_war=%d shroud/fog of 255 past the box: top=%d/%d left=%d/%d corner=%d/%d\n",
 			Frame, _WorldClip ? 1.0f : 0.0f, _FeatherCells, _RampLow, No_Shroud_Session() ? 1 : 0,
 			(Scen != NULL && Scen->Special.IsFogOfWar) ? 1 : 0, ts, tf, ls, lf, cs, cf);
 	}
-	// With nothing that can be hidden there is no cloud: the map edge fades into the dark backdrop.
-	float const haze = No_Shroud_Session() ? 0.0f : _HazeScale;
+	// The soft edge is shroud like any other, so its cloud shows in a session with nothing else hidden too.
+	// Without it and with nothing that can be hidden there is no cloud: the map edge fades into the dark backdrop.
+	float const haze = (No_Shroud_Session() && !_WorldClip) ? 0.0f : _HazeScale;
 	Video_Set_Shroud_Overlay(clip.X, clip.Y, clip.Width, clip.Height, uv,
 		HAZE_R * haze, HAZE_G * haze, HAZE_B * haze);
 

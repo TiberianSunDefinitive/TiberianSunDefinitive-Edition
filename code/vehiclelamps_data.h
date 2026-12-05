@@ -26,7 +26,7 @@ static VehicleLampDef const VehicleLampDefs[] = {
 	{ "STNK", 93, 64, 47, 0, 4 },	// voxel bounds
 	{ "WINI", 80, 26, 79, 0, 4 },	// voxel bounds
 	{ "PICK", 100, 18, 40, 0, 5 },	// 26 lamp voxels
-	{ "ART2", 130, 40, 86, 0, 4 },	// voxel bounds
+	{ "ART2", 130, 40, 38, 0, 4 },	// voxel bounds, hull top at the lamp
 	{ "TTNK", 74, 38, 71, 0, 4 },	// voxel bounds
 	{ "HMEC", 70, 0, 135, 0, 0 },	// voxel bounds
 	{ "SMECH", 12, 19, 161, 0, 1 },	// shp SMECH, 6 facings

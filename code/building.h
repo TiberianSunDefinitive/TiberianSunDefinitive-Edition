@@ -33,6 +33,7 @@
 #pragma once
 
 #include "builtype.h"
+#include "laserfence.h"
 #include "rect.h"
 #include "techno.h"
 
@@ -170,6 +171,12 @@ class BuildingClass : public TechnoClass
 		 * carried fence, so that the runs can be laid down again afterwards.
 		 */
 		int LaserFenceFrame;
+
+		/*
+		 * The game frames a laser fence section laid during play still has to rise before its run may go live
+		 * (laserfence.h); 0 once risen, and always 0 on any other building.
+		 */
+		int LaserFenceRise;
 
 		/*
 		 * This is the shape frame that a firestorm wall section displays. The low bits pick the
@@ -493,7 +500,7 @@ class BuildingClass : public TechnoClass
 		virtual BulletClass * Fire_At(AbstractClass * target, int which=0) override;
 		int Max_Occupants(void) const;
 		void Evacuate_Garrison(void);
-		void Eject_Garrison(bool revert_owner);
+		void Eject_Garrison(bool revert_owner, bool critical_only = false);
 		static bool Is_Garrison_Transfer(void);
 		void Hurt_Garrison(int damage, WarheadTypeClass const * warhead, TechnoClass * source);
 		int Garrison_Entry_Type(TechnoClass const * occupant) const;	// 0 = refused, 1 = enter, 2 = assault (clear enemy occupants)
@@ -573,11 +580,16 @@ class BuildingClass : public TechnoClass
 
 		bool Clear_Weapons_Factory_Bib(void);
 
-		void Init_Laser_Fence(void);
+		void Init_Laser_Fence(bool rise);
 		void Update_Laser_Fence_Connections(int explode);
 		BuildingClass * Find_Laser_Fence_Post(FacingType dir, bool connected, int range);
 		static void Init_All_Laser_Fences(void);
-		void Connect_Laser_Fence(FacingType dir);
+		void Connect_Laser_Fence(FacingType dir, bool rise);
+		LaserFence::PostState Laser_Fence_Post_State(void) const;
+		void Laser_Fence_Rise_AI(void);
+		void Laser_Fence_Run_Ends(BuildingClass const * posts[2], int gaps[2]) const;
+		bool Laser_Fence_Rise_Draw(ShapeSet const * shapefile, Point2D const & drawpoint, Rect const & cliprect, int brightness) const;
+		float Laser_Fence_Rise_Glow(float into) const;
 		void Disconnect_Laser_Fence(FacingType dir, bool explode);
 		static void Unlimbo_Laser_Fence_Helper(Cell const & cell);
 		void Init_Laser_Fence_Frame(void);
@@ -635,6 +647,7 @@ int Tech_Structure_Count(HouseClass const * house, int kind);
 bool Tech_Prerequisite_Met(HouseClass const * house, BuildingTypeClass const * btype);
 void Tech_Structure_Heal_AI(HouseClass * house);
 int Tech_Heal_Indicator(TechnoClass const * techno);
+void Garrison_Look_Dump(void);
 enum {
 	TECHKIND_HOSPITAL,
 	TECHKIND_MECH_BAY,

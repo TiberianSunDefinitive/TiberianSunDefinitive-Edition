@@ -7,7 +7,7 @@ when_omitted:
   value: "no"
 ---
 
-At `no`, a human-owned object that is not a building answers damage only while its current mission is Guard, Area Guard or Patrol. Damage taken while it is moving, attacking, harvesting or in any other mission is absorbed without a response. At `yes` that mission restriction is lifted and any human-owned object that clears the remaining retaliation tests answers.
+At `no`, a human-owned aircraft answers damage only while its current mission is Guard, Area Guard or Patrol. A human-owned vehicle or soldier does not read the key: it answers whenever it is free to, as [target selection](/systems/target-selection/#retaliation) sets out. At `yes` that mission restriction is lifted and any human-owned object that clears the remaining retaliation tests answers.
 
 ```ini title="rules.ini"
 [CombatDamage]

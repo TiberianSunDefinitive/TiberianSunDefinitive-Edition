@@ -307,7 +307,6 @@ if(OPENTS_GPU_SHADERS)
         "fragment|fs_weather|varying_gpupost.def.sc"
         "fragment|fs_overlaykey|varying_gpupost.def.sc"
         "fragment|fs_uirestore|varying_gpupost.def.sc"
-        "fragment|fs_mapmask|varying_gpupost.def.sc"
         "vertex|vs_worldfx|varying_gpupost.def.sc"
         "fragment|fs_worldfx|varying_gpupost.def.sc"
         "fragment|fs_worldfx_map|varying_gpupost.def.sc"

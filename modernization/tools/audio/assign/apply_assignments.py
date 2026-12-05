@@ -175,7 +175,7 @@ class Plan:
 
 	def ini(self, name):
 		if name not in self.files:
-			self.files[name] = IniText(os.path.join(self.sun, name))
+			self.files[name] = IniText(A.game_path(self.sun, name))
 		return self.files[name]
 
 	def op(self, file, kind, section, key, value, why):
@@ -207,7 +207,7 @@ class Plan:
 	def copy_into(self, ref, folder, prefix=''):
 		"""Name (without extension) the sample has in folder after the copy; None when it cannot be copied."""
 		root, rel = A.ref_split(ref)
-		dest_dir = os.path.join(self.sun, folder)
+		dest_dir = A.game_path(self.sun, folder)
 		if root == 'stock':
 			name = prefix + 'stock_' + rel.lower()
 			pair = (('stock', rel), os.path.join(dest_dir, name + '.wav'))
@@ -609,7 +609,7 @@ def plan_announce(p, item, slot, files, where):
 	if not src or not src.lower().endswith('.wav'):
 		p.note(item['key'], '%s: %s is not a WAV file the tool can copy; skipped' % (slot, files[0]))
 		return
-	dst = os.path.join(p.sun, 'Speech', voice, item['id'] + '.wav')
+	dst = A.game_path(p.sun, os.path.join('Speech', voice, item['id'] + '.wav'))
 	if os.path.abspath(src) == os.path.abspath(dst):
 		return
 	(p.replaces if os.path.isfile(dst) else p.copies).append((src, dst))
@@ -673,7 +673,7 @@ def plan_text(doc, sun, game, only=None):
 	if not p.ops and not p.copies and not p.replaces:
 		out.append('No INI change: every saved slot matches what the game plays now.')
 	for f in OrderedDict((o[0], 1) for o in p.ops):
-		out.append('== %s' % f)
+		out.append('== %s (%s)' % (f, p.ini(f).path))
 		for (file, kind, section, key, value, old, why) in [o for o in p.ops if o[0] == f]:
 			if kind == 'set':
 				out.append('  [%s] %s=%s' % (section, key, value))
@@ -719,7 +719,7 @@ def write_plan(p, history_dir):
 		elif not os.path.isfile(dst):
 			shutil.copy2(src, dst)
 	for src, dst in p.replaces:
-		keep = os.path.join(history_dir, 'speech', stamp, os.path.relpath(dst, p.sun))
+		keep = os.path.join(history_dir, 'speech', stamp, A.data_rel(dst, p.sun))
 		os.makedirs(os.path.dirname(keep), exist_ok=True)
 		shutil.copy2(dst, keep)
 		shutil.copy2(src, dst)
@@ -728,12 +728,19 @@ def write_plan(p, history_dir):
 		if any(o[0] == name for o in p.ops):
 			ini.save()
 			print('wrote ' + ini.path)
+	packed = [d for d in [ini.path for name, ini in p.files.items() if any(o[0] == name for o in p.ops)]
+		+ [dst for src, dst in p.copies + p.replaces] if A.is_packed(d) and os.path.exists(d)]
+	if packed:
+		print()
+		print('%d of these files are the source of packed archives (%s). The game reads them after the archives are rebuilt with'
+			' modernization/tools/mix/pack_game_data.ps1 and installed in the game folder.' % (len(packed), A.DATA_SRC))
 
 
 def main():
 	ap = argparse.ArgumentParser(description='Show (or with --write make) the INI changes assignments.json asks for.')
 	ap.add_argument('--in', dest='src', default=os.path.join(HERE, 'assignments.json'))
 	ap.add_argument('--game-dir', default=A.SUN)
+	ap.add_argument('--data-src', default=A.DATA_SRC, help='editable source of the packed game data (default <dev>/game-src)')
 	ap.add_argument('--only', nargs='*', help='item keys to apply, e.g. type:E1 weapon:MINIGUN')
 	ap.add_argument('--write', action='store_true', help='make the changes (backups go to _history/ini/)')
 	a = ap.parse_args()
@@ -744,6 +751,7 @@ def main():
 	if errors:
 		raise SystemExit('assignments file has errors:\n' + '\n'.join(errors))
 	sun = os.path.abspath(a.game_dir)
+	A.set_data_src(a.data_src)
 	archives = A.Archives(sun)
 	game = A.GameData(sun, archives).load(A.Library(sun, archives, os.path.join(HERE, '_cache')))
 	only = set(a.only) if a.only else None

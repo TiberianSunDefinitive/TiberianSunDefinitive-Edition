@@ -637,6 +637,7 @@ class CellClass : public AbstractClass
 		int Render_Rise(void) const;
 		void Draw_Shroud_And_Fog(Point2D const & point, Rect const & cliprect, bool alpha_is_neutral = false);
 		void Draw_Shadow_Cast(Point2D const & point, Rect const & cliprect);
+		bool Casts_Tile_Shadow(void) const;
 		void Draw_It(Point2D const & xy, Rect const & cliprect, bool objects=false) const;
 		void Shimmer(void);
 		void Init_Drawer(LightConvertClass * drawer = NULL, int intensity = 0x10000, int ambient = 0, int brightness = 1000, int tile_brightness = 1000, int alt_brightness = 1000);
@@ -722,6 +723,11 @@ class CellClass : public AbstractClass
 	private:
 		CellClass (CellClass const &);
 };
+
+
+// A wall on sloped ground is drawn along the slope (wallslope.h). Presentation only.
+bool Wall_Follows_Slope(CellClass const & cell);
+int Wall_Column_Lift(CellClass const & cell, int frame, int dx);
 
 
 inline CellClass * AbstractClass::As_CellClass(void)

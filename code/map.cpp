@@ -288,6 +288,9 @@ void MapClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(PendingBridgeCells);
 	stream.Serialize(DirtyIceCells);
 	stream.Serialize(PlayRect);
+	if (stream.Is_Loading()) {
+		Cliff_Leap_Reset();
+	}
 	stream.Serialize(LocalRect);
 
 	// IterX -- the cell iterators, which name a slot of a cell array that the load throws away.
@@ -969,6 +972,7 @@ void MapClass::Fresh_Map(void)
 		SubzoneTracking[i].Set_Growth_Step((4 * PlayRect.Width * PlayRect.Height) / (v * v));
 	}
 
+	Cliff_Leap_Reset();
 	Overpass();
 	Compute_Zone_Connections();
 	Zone_Reset();
@@ -1477,13 +1481,13 @@ void MapClass::Repair_High_Bridge_Span(CellClass * cptr, FacingType dir, Rect * 
 		do {
 			int ittype = cellptr->ITType - IsometricTileTypeClass::BridgeSet + 1;
 			if ((ittype != IsometricTileTypeClass::BridgeMiddle1 || (cellptr->SubTile & 1) != 0) && (ittype != IsometricTileTypeClass::BridgeMiddle2 || (unsigned char)cellptr->SubTile >= 5)) {
+				OverlayType const before = cellptr->Overlay;
 				if (dir == FACING_E) {
 					new OverlayClass(OverlayTypes[OVERLAY_BRIDGE1], cellptr->Fetch_CellID(), HOUSE_NONE);
-					DamageFX::Bridge_Built(cellptr->Fetch_CellID());
 				} else {
 					new OverlayClass(OverlayTypes[OVERLAY_BRIDGE2], cellptr->Fetch_CellID(), HOUSE_NONE);
-					DamageFX::Bridge_Built(cellptr->Fetch_CellID());
 				}
+				DamageFX::Bridge_Built(cellptr->Fetch_CellID(), before);
 			}
 
 			Cell newcell = Adjacent_Cell(cellptr->Fetch_CellID(), dir);
@@ -1665,13 +1669,13 @@ void MapClass::Repair_Train_Bridge_Span(CellClass * cptr, FacingType dir, Rect *
 		do {
 			int ittype = cellptr->ITType - IsometricTileTypeClass::TrainBridgeSet + 1;
 			if ((ittype != IsometricTileTypeClass::BridgeMiddle1 || (cellptr->SubTile & 1) != 0) && (ittype != IsometricTileTypeClass::BridgeMiddle2 || (unsigned char)cellptr->SubTile >= 5)) {
+				OverlayType const before = cellptr->Overlay;
 				if (dir == FACING_E) {
 					new OverlayClass(OverlayTypes[OVERLAY_RAIL_BRIDGE1], cellptr->Fetch_CellID(), HOUSE_NONE);
-					DamageFX::Bridge_Built(cellptr->Fetch_CellID());
 				} else {
 					new OverlayClass(OverlayTypes[OVERLAY_RAIL_BRIDGE2], cellptr->Fetch_CellID(), HOUSE_NONE);
-					DamageFX::Bridge_Built(cellptr->Fetch_CellID());
 				}
+				DamageFX::Bridge_Built(cellptr->Fetch_CellID(), before);
 			}
 
 			Cell newcell = Adjacent_Cell(cellptr->Fetch_CellID(), dir);
@@ -2823,6 +2827,7 @@ int MapClass::Zone_Reset(void)
 	DynamicVectorClass<PassabilityType> vec;
 	vec.Set_Growth_Step(300);
 
+	Cliff_Leap_Zones_Changed();
 	ZoneAdjacency.clear();
 
 	for (i = 0; i < MZONE_COUNT; i++) {
@@ -3317,6 +3322,7 @@ void MapClass::Update_Cell_Zone(Cell const & cell)
 			 */
 			if (transitions <= 3 && cell_data->Passability == PASSABLE_LAND) {
 				cell_data->ZoneID = land_neighbor->ZoneID;
+				Cliff_Leap_Zones_Changed();
 				return;
 			}
 		}
@@ -3395,6 +3401,7 @@ void MapClass::Update_Cell_Zone_Constructively(Cell const & cell)
 			 */
 			if (transitions <= 3) {
 				cell_data->ZoneID = land_neighbor->ZoneID;
+				Cliff_Leap_Zones_Changed();
 				return;
 			}
 		}
@@ -9616,9 +9623,9 @@ void MapClass::Repair_Low_Bridge_EW(Cell const & cell)
 			cellptr1->Overlay = newtype;
 			cellptr2->Overlay = newtype;
 			cellptr3->Overlay = newtype;
-			DamageFX::Bridge_Built(cellptr1->CellID);
-			DamageFX::Bridge_Built(cellptr2->CellID);
-			DamageFX::Bridge_Built(cellptr3->CellID);
+			DamageFX::Bridge_Built(cellptr1->CellID, otype);
+			DamageFX::Bridge_Built(cellptr2->CellID, otype);
+			DamageFX::Bridge_Built(cellptr3->CellID, otype);
 
 			draw_rect = Union(draw_rect, Union(cellptr1->Overlay_Render_Rect(), cellptr1->Overlay_Shadow_Render_Rect())) - TacticalRect.TopLeft;
 			TacticalMap->Register_Dirty_Area(draw_rect, false);
@@ -9704,9 +9711,9 @@ void MapClass::Repair_Low_Bridge_NS(Cell const & cell)
 			cellptr1->Overlay = newtype;
 			cellptr2->Overlay = newtype;
 			cellptr3->Overlay = newtype;
-			DamageFX::Bridge_Built(cellptr1->CellID);
-			DamageFX::Bridge_Built(cellptr2->CellID);
-			DamageFX::Bridge_Built(cellptr3->CellID);
+			DamageFX::Bridge_Built(cellptr1->CellID, otype);
+			DamageFX::Bridge_Built(cellptr2->CellID, otype);
+			DamageFX::Bridge_Built(cellptr3->CellID, otype);
 
 			draw_rect = Union(draw_rect, Union(cellptr1->Overlay_Render_Rect(), cellptr1->Overlay_Shadow_Render_Rect())) - TacticalRect.TopLeft;
 			TacticalMap->Register_Dirty_Area(draw_rect, false);
@@ -9873,6 +9880,7 @@ void MapClass::Shutdown(void)
 	}
 
 	ZoneAdjacency.clear();
+	Cliff_Leap_Reset();
 
 	for (index = 0; index < SUBZONE_COUNT; index++) {
 		SubzoneTracking[index].Clear();

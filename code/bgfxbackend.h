@@ -95,7 +95,7 @@ void Backend_Hold_Cloud_Overlay(bool hold);
 // pixels; the glow is an ellipse RadiusX by RadiusY (2:1 on the isometric ground plane) with a
 // smooth falloff, and Red/Green/Blue are the 0..1 peak added to the frame. Render-only. The overlay
 // lapses after a few presents unless refreshed, and is held together with the clouds.
-#define BACKEND_MAX_LIGHTS 2048
+#define BACKEND_MAX_LIGHTS 8192
 struct BackendLight
 {
 	float X;
@@ -122,7 +122,7 @@ void Backend_Set_Overlay_Brightness(float brightness);
 bool Backend_Shroud_Overlay_Available(void);
 int Backend_Set_Shroud_Mask_Size(int width, int height);
 void Backend_Update_Shroud_Mask(int x, int y, int width, int height, unsigned int const * texels, int pitch);
-// Constants for fs_shroud.sc (16 floats: u_shMask, u_shEdge, u_shBorder, u_shRamp), see shroudfx.cpp.
+// Constants for fs_shroud.sc (28 floats: u_shMask, u_shEdge, u_shBorder, u_shRamp, u_shApron, u_shInner, u_shOuter), see shroudfx.cpp.
 void Backend_Set_Shroud_Params(float const * params);
 void Backend_Set_Shroud_Overlay(int x, int y, int width, int height, float const * uv, float hazer, float hazeg, float hazeb);
 
@@ -133,7 +133,6 @@ void Backend_Set_Shroud_Overlay(int x, int y, int width, int height, float const
 // shown as before) whenever the world target has no finished frame of the same size.
 void Backend_Set_Gpu_World_Rect(int x, int y, int width, int height);
 void Backend_Set_Map_Clip(bool on, int x, int y, int width, int height);
-void Backend_Set_Map_Edge(bool on, int x, int y, int width, int height);
 // GPU world view, slice 2: whether the CPU composite inside the world rectangle holds only the
 // overlay set over the given 565 key (then it is drawn keyed over the world target and uploaded
 // in full where it changed). Set once per rendered frame by GScreenClass::Render.

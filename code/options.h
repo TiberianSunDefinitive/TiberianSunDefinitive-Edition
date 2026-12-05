@@ -198,6 +198,12 @@ class OptionsClass {
 		bool BoxSelectSkipsHarvesters;
 
 		/*
+		 * Holding the order button on open ground shows where a selected group will go (moveprev.h).
+		 * Local input and presentation only; never in saves or multiplayer sync.
+		 */
+		bool MovePreview;
+
+		/*
 		 * If tooltips are to pop up over the user interface, then this flag will be true.
 		 */
 		bool ToolTips;
@@ -303,9 +309,23 @@ class OptionsClass {
 		bool BuildingNightLights;
 
 		/*
+		 * GPU world view only: some vehicles' headlights show a short beam in the air at night
+		 * (docs/gpu_lighting.md, headlight beams). Render-only local display setting, kept in
+		 * [Video] HeadlightBeams; never in saves or multiplayer sync.
+		 */
+		bool HeadlightBeams;
+
+		/*
+		 * Modern visual mode: an idle Nod Laser Turret lowers into its base and rises when an enemy comes near
+		 * (turretsink.h, prototype). Render-only local display setting, kept in [Video] SinkingLaserTurrets;
+		 * never in saves or multiplayer sync.
+		 */
+		bool SinkingLaserTurrets;
+
+		/*
 		 * Smooth animation. GPU world view, Modern HD look only: radar dishes and soft effects (smoke, steam, flames,
 		 * glows) cross-fade between their art frames at render rate, effects attached to a moving object follow its
-		 * smoothed position, and a walking soldier's frame follows the distance it moves
+		 * smoothed position, and a walking soldier's or sprite walker's frame follows the distance it moves
 		 * (docs/gpu_combat_effects.md section 24.5, framesmooth.h). Render-only local display setting, kept in [Video]
 		 * SmoothStructureAnims; never in saves or multiplayer sync.
 		 */
@@ -325,6 +345,11 @@ class OptionsClass {
 		// in the shader instead of ending in a diamond outline. A local display setting in [Video] BlendGround.
 		bool BlendGround;
 
+		// GPU world view, Modern HD look: water, wet pavement, rain puddles and ice mirror what stands upright behind them
+		// (structures, trees, walls, bridges, vehicles; infantry and sprite units as a mirror copy). A local display
+		// setting in [Video] Reflections.
+		bool Reflections;
+
 		// GPU world view, true-colour look: map-fixed ground variation (macro colour drift, stochastic detail, varied plain
 		// tiles, micro scatter, context tint). A local display setting in [Video] GroundVariation.
 		bool GroundVariation;
@@ -332,6 +357,10 @@ class OptionsClass {
 		// GPU world view, true-colour look: damage look of bridges, walls, fences, structures and terrain objects by their
 		// own damage stage (damagefx.h, docs/gpu_damage_look.md). A local display setting in [Video] DamageDetail.
 		bool DamageDetail;
+
+		// GPU world view: a destroyed structure the player sees sinks into its footprint in a cloud of dust instead of
+		// vanishing (collapsefx.h, docs/_triage/plan-building-destruction.md). A local display setting in [Video] BuildingCollapse.
+		bool BuildingCollapse;
 
 		/*
 		 * GPU world view, Modern HD look only: voxel vehicles and aircraft are also drawn at twice the size and

@@ -2,7 +2,8 @@
 
 Serves index.html on 127.0.0.1. Reads the live rules, SPATIAL.INI, CHATTER.INI, BUILDSEL.INI and the sound libraries,
 plays any library sound (stock sounds decoded from the game archives on demand), and writes only assignments.json
-beside this file, with copies in _history/, and the dated proposed_sound_changes_*.ini files of the Export button. It never writes a game file. Standard library plus the pycryptodome the
+beside this file, with copies in _history/, and the dated proposed_sound_changes_*.ini files of the Export button. Only the
+Apply button (apply_game.py) writes game data. Standard library plus the pycryptodome the
 project's AUD tools use. Run with `py -I assign_sounds.py`; see README.md beside this file.
 """
 
@@ -32,7 +33,7 @@ SUN = A.SUN
 
 # ---- links between the sound assignment tool and the caption review tool: each running tool leaves its address in
 # modernization/tools/_running/<name>.url (removed when it stops), so the other tool's page can link to it
-RUN_DIR = os.path.join(SUN, 'modernization', 'tools', '_running')
+RUN_DIR = os.path.join(A.MOD, 'tools', '_running')
 
 
 def announce(name, url):
@@ -77,6 +78,7 @@ class State:
 		self.library = A.Library(self.sun, self.archives, self.cache_dir)
 		self.audio_cache = {}
 		self.audio_cache_bytes = 0
+		self.apply_dir = os.path.abspath(args.apply_dir)
 		self.reload()
 
 	def reload(self):
@@ -148,6 +150,18 @@ class State:
 			with open(path, 'w', encoding='utf-8', newline='\n') as f:
 				f.write(text)
 		return path, text
+
+	def apply(self):
+		"""Makes the saved choices in the game data, rebuilds and installs the archives they touched (apply_game.py),
+		then reads the game data again so the page shows the new state."""
+		import apply_game
+		with self.lock:
+			doc = self.load_doc()
+			result = apply_game.apply_to_game(doc, self.sun, self.game, os.path.join(self.history_dir, 'ini'),
+				os.path.join(self.apply_dir, '_build', 'sound-apply'), os.path.join(self.apply_dir, '_archive', 'sound-apply'))
+		if result.get('log'):
+			self.reload()
+		return result
 
 	# ---- Renegade 1219 proposals: proposals.json (written by the match pass) and proposals_state.json (the owner's accept / reject marks).
 	# The tool only records the marks; apply_proposals.py installs the accepted ones (with backups) and changes nothing unless run with --write.
@@ -360,6 +374,12 @@ class Handler(BaseHTTPRequestHandler):
 			except Exception as exc:
 				return self.fail(500, '%s: %s' % (type(exc).__name__, exc))
 			return self.send_json({'ok': True, 'path': path, 'lines': text.count('\n'), 'text': text})
+		if parts == ['api', 'apply']:
+			try:
+				result = self.state.apply()
+			except Exception as exc:
+				return self.send_json({'ok': False, 'line': 'Not applied: %s: %s' % (type(exc).__name__, exc), 'log': ''}, 500)
+			return self.send_json(result, 200 if result.get('ok') else 409)
 		return self.fail(404, 'not found')
 
 
@@ -377,16 +397,24 @@ def open_server(start):
 def main():
 	ap = argparse.ArgumentParser(description='Choose unit, structure and weapon sounds in a browser.')
 	ap.add_argument('--port', type=int, default=8775, help='first port to try (default 8775)')
-	ap.add_argument('--game-dir', default=A.SUN, help='game folder to read (default the one holding this tool)')
+	ap.add_argument('--game-dir', default=A.SUN, help='game folder to read (default the game folder of modernization/paths.json)')
+	ap.add_argument('--data-src', default=A.DATA_SRC, help='editable source of the packed game data (default <dev>/game-src)')
 	ap.add_argument('--out', default=os.path.join(HERE, 'assignments.json'), help='assignments file to read and write')
+	ap.add_argument('--apply-dir', default=A.DIST, help='folder for the archives Apply builds (_build/sound-apply) and the ones it replaces (_archive/sound-apply); default the dist folder')
 	ap.add_argument('--no-browser', action='store_true', help='do not open the browser')
 	ap.add_argument('--verbose', action='store_true', help='log every request')
 	args = ap.parse_args()
 
+	default_src = os.path.normcase(os.path.abspath(args.data_src)) == os.path.normcase(A.DATA_SRC)
+	A.set_data_src(args.data_src)
 	state = State(args)
 	Handler.state = state
 	Handler.verbose = args.verbose
 	print('Game folder: ' + state.sun)
+	print('Data source: ' + A.DATA_SRC + ('' if os.path.isdir(A.DATA_SRC) else '  (missing: packed project files are not shown)'))
+	stale = A.stale_loose(state.sun, ['YRPARITY.INI', 'CHATTER.INI', 'BUILDSEL.INI', 'SPATIAL.INI', 'art.ini', 'Chatter', 'Ambient', 'BuildingSounds', 'Speech'])
+	if stale:
+		print('Loose in the game folder and also packed (the loose copy wins in the game and here): ' + ', '.join(stale))
 	print('Items:       %d units, structures, weapons and features' % len(state.game.items))
 	print('Saves to:    ' + state.out_path)
 	if state.archives.error:
@@ -397,7 +425,7 @@ def main():
 	server.daemon_threads = True
 	url = 'http://127.0.0.1:%d/' % port
 	print('Sound assignment running at ' + url, flush=True)
-	default_run = os.path.normcase(state.out_path) == os.path.normcase(os.path.join(HERE, 'assignments.json')) and state.sun == os.path.abspath(A.SUN)
+	default_run = os.path.normcase(state.out_path) == os.path.normcase(os.path.join(HERE, 'assignments.json')) and state.sun == os.path.abspath(A.SUN) and default_src
 	if default_run:
 		announce('sound-assign', url)
 	print('Close this window or press Ctrl+C to stop.', flush=True)

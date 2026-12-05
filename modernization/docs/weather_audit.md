@@ -307,7 +307,7 @@ Nothing below was run in game or seen on screen; it is verified by reading and b
 | # | Status | What the user will see |
 |---|---|---|
 | V6 | done | When the GPU weather layer is available and checksums are off, a gameplay ion storm no longer re-tints every drawer and colour scheme: no screen static and no stall at start or end. Its colour is a GPU grade (per channel IonTint / normal tint, the ratio the CPU re-tint applied) that eases in and out with a time constant of about one game second. The decision is made when the storm starts or is restored after a load (`_IonTintOnGpu`) and kept to its end; lightcon.cpp only bakes the ion tint into new converters when the CPU path is in use (`IonStormClass::Ion_Tint_In_Drawers`). Still a one-frame full redraw at start and end: the storm changes the cells' height lighting (IonLevel/IonGround) and the ambient target, which are cell lighting and therefore saved state. |
-| V7 | partial | The day-night and weather ambient and tint now glide on screen instead of stepping every 3 s: when a relight step lands, the grade starts at old/new and eases to 1 (time constant one game second, pauses with the game). The relight itself stays: CellClass::Brightness, TileBrightness, AltBrightness, Intensity and the cell tints are serialized in cell.cpp (CellClass::Serialize), so baking the cells at a frozen reference and grading the rest would change what saves contain. The grade is exact on cells lit only by the scenario ambient; where local lights also reach a cell the step is under-compensated in proportion to the lights' share (never a larger jump than before). The CPU fallback keeps the plain steps. |
+| V7 | partial | The day-night and weather ambient and tint glide on screen instead of stepping every 3 s (wave 1400, sky-1303): the screen shows them through `DayGlide::Glide` (dayglide.h), which on each change crosses from the value shown to the new one at an even rate over the 45-frame relight interval, on `Frame + RenderInterp::Alpha()` (stands still while paused), so consecutive steps join into one ramp; a sudden change (trigger, storm, load into a storm) is spread over the same time. The grade is the affine ratio (10 x shown + offset) / (10 x baked + offset), where the offset is the mean over a 8 x 6 grid of cells in view of height x LevelLight - GroundLight + the cell's local light (CellClass::Init_Light is affine in the ambient); the plain ratio over-brightened every step by about 0.75 % (measured). Night headroom and particle shading read the glided ambient (`Weather_Shown_Ambient`). The relight itself stays: CellClass::Brightness, TileBrightness, AltBrightness, Intensity and the cell tints are serialized in cell.cpp (CellClass::Serialize), so baking the cells at a frozen reference and grading the rest would change what saves contain. Cells whose height or local lights differ from the view's mean are still off by their share for the frames after a step. The CPU fallback keeps the plain steps. |
 | D2 | done (GPU path) | One-unit ambient steps still update every cell (Update_Cell_Colors, exact), but do not flag the 4K tile-cache rebuild while the GPU grade is drawn; the grade carries the 1% on cached tiles and the next step redraws. Halves full rebuilds in slow dawn/dusk. Tint steps (Relight_Map) are not merged: a 3-point tint step on mixed fresh and cached tiles would show. |
 | D1 | not done | Spreading the full rebuild over frames needs changes inside Tactical::Render's redraw scheduling (not the hook lines), and partly rebuilt bands would sit one step apart in a way a single full-view grade cannot correct. Left for a dedicated change with an in-game check. |
 | V9 | done (GPU) | In heavy rain (precipitation above 500/1024, full at 900) the world grade darkens red 12%, green 10%, blue 5%, building up over about 15 s of game time and drying over about 40 s; one splash in four also throws a brief additive glint (1.4 x 1.0 px, up to 0.45). No saturation boost (a per-channel multiply cannot raise saturation). |
@@ -879,3 +879,72 @@ The user, after 0.2.30: "Light interference might be interesting for storms." La
   interference" (`[Audio] IonStormInterference`) as the ion storm effect does.
 - **Ion storms** are unchanged: with a gameplay storm or a cycle ion storm (lobby rule on) the share is 1 and the
   values are the 0.2.30 ones.
+
+## Mutated environment by terrain (sky-1303, 2026-12-04; render only)
+
+Owner: "If the map terrain selection is mutated/mutant as are many default TS one, yes!" A map that names no
+environment (`[Weather] Environment=`) and is not a generated map (`[RandomMap] Biome=`) gets the Mutated
+environment when its terrain is mutated. Code: `code/mutatedmap.h` (pure, `tests/mutatedmap`), `ion.cpp`
+`Weather_Mutated_Counts` and `Atmo_Env`.
+
+- Counted once per scenario read or load (cached on the atmosphere epoch), one pass over the map's cells: crystal
+  ground, its LAT and crystal cliff pieces; swamp and its LAT; blue mold and its LAT (tile sets from the theatre
+  INI's `CrystalTile`, `ClearToCrystalLat`, `CrystalCliff`, `SwampTile`, `WaterToSwampLat`, `BlueMoldTile`,
+  `ClearToBlueMoldLat`); Tiberium flora (FONA terrain objects and the mutated flora stages); veins, veinhole and
+  veinhole dummy overlay, veinhole terrain. Each cell counts once.
+- Mutated when those cells are at least 10 per thousand of the map's cells, on the temperate theatre only.
+- The debug log names the counts: `Weather: map terrain mutated N of M cells (...), P permille`.
+- The stock maps it picks are listed in `_triage/progress-sky-1303.md` (30 of 98: 15 missions, 15 skirmish maps).
+- After a load the count comes from the map as saved.
+
+## Environment banks (wave 1400, sky-1303)
+
+The low banks of the environment atmosphere (`atmosphere.h` `STYLE_BANK`: ground mist, ice fog, valley mist,
+Tiberium gas) are drawn by `ion.cpp Atmo_Update_Emit` as wisps of shape kind 9 (`fs_weather.sc`).
+
+- Size: `KindInfo::Size` world pixels (150) times the particle's 0.7 .. 1.5, at every zoom and screen size. The old
+  `bank_res` (square root of view height / 1080, 0.8 .. 1.5) followed the drawn view, which the camera zoom shrinks.
+  The count follows the world area shown (`Zoomed_View_Area`), without `View_Area`'s 0.15 floor when zoomed.
+- Depth: the code is the world depth of the ground under the quad's centre (`Weather_Bank_Depth`). The shader follows
+  that ground one depth unit per frame row (rows from `p.y / |dFdy(p.y)|`; bgfx negates `dFdy` on HLSL, so only its
+  size is used) and multiplies by `smoothstep(-28, -4, stored - ground)`: a bank thins out where raised ground,
+  cliffs, buildings, trees or units stand nearer than its ground. Before, Tiberium gas was tested against its
+  centre's depth and cut along a frame row through every puff; the other banks were not tested at all.
+- Edges: dropped only when the whole puff is off screen (`Cull_Pad`), eased in at spawn and out and in at the shroud
+  over 0.8 s (`AtmoMote::Shown`, `Ease_Shown`), and every wisp (kinds 8 and 9) is 0 from 0.92 of its reach.
+- Frame time at 3840x2160, CLIFFSIN, Tiberium gas at level 100, 3 alternating runs each: frame 7.86 ms / GPU 4.67 ms
+  before, 7.56 / 4.64 after (medians; no measurable cost).
+
+## Mutated moving light (mutated-1500, wave 1500; render only)
+
+Owner: "amber green purple, maybe play with light filtering methods a bit and cloud overlays. I'd rather it feel like a
+more dynamic environment visually than the green flat qualities it has currently." Code: `code/mutatedlook.h` (pure,
+`tests/mutatedlook`), `ion.cpp` `Mutated_Seconds` and `Weather_Mutated_Light`, `gpupost.cpp` `GpuPost_Fx_Scene_Mutated`,
+`fs_worldfx_scene.sc` `Mutant_Cloud` / `Mutant_Light` (uniform `u_fxMutant[12]`).
+
+- Where: inside the existing atmosphere quad of the scene pass (kind 7, `Atmos`), after the split grade and before the
+  fog veil, only while the environment is Mutated and the Weather option is not Off. No new pass or target. The soft
+  shroud and the interface are drawn after it, so the shroud covers it and the interface never takes it.
+- Fields on the ground plane (view px + map px, rows doubled), so they stay on the ground as the view scrolls: two
+  value-noise cloud layers of 2100 and 780 px drifting at 14 and 27 px per game second times the atmosphere's wind scale
+  and gust, the lower one veered 0.35 rad off the wind (`IonStormClass::Render_Wind` with the heading wander), and a
+  1300 px toxic field at 5 px/s. Cloud edges are a smoothstep of half width 0.08 in noise density: no line anywhere.
+- Light: amber multiply in the gaps, violet in the shade, a coloured rim at the cloud edges, green toxic patches weighted
+  to darker tones, green middle tones; colours per day part (dawn, day, dusk, night) in `MutatedLook::Evaluate`.
+- Over time: cover 0.32 .. 0.60 over about 55 s and the green bloom over about 38 s without events; spore bloom, Tiberium
+  gas and haze, rain, crystal dust and ion charge change it (`mutatedlook.h`). Ion charge's violet flicker is off with
+  Reduce flashes. A director's storm takes it away with the rest of the environment look (`State::StormKeep`).
+- Clock: `Mutated_Seconds()` = `RenderInterp::Game_Seconds()` (fx-1284's world effects clock; wired in the 26.12.3
+  release). The cloud offsets integrate on it, so the field stops
+  while the game is paused, and holds still across a load or a jump of more than 2 s.
+- Variants (`[Benchmark] MutatedLook`): 0 filtered light through the cloud field, 1 a split tone by light and shade in
+  slow colour fields with little cloud shade, 2 denser darker cloud with light shafts (three taps toward the sun, light
+  added in the air only on lit pixels). **2 is the default** (`MutatedLook::VARIANT_DEFAULT`): the owner's choice of
+  2026-12-05 ("I kinda want v2.") after the pictures of all three; 0 and 1 stay selectable by the bench key for
+  comparison.
+- The Mutated profile row: haze 0.12 teal-green (was 0.22 green), desaturation 0.16 (0.34), dim 0.12 (0.26), amber
+  highlight grade and violet shade grade, violet night tint.
+- Cost at 3840x2160, zoom 1, FSGDI05, 6 alternating runs: GPU p50 5.82 ms (26.12.2) and 5.86 ms (branch), frame body p50
+  7.38 and 7.36 ms (medians; other lanes' game runs were on the GPU at the same time). That covered v0. v2, the default,
+  4 alternating runs each on a quiet machine (no other game running): GPU p50 4.13 ms (26.12.2) and 4.34 ms (v2),
+  +0.21 ms; GPU mean 3.02 and 3.17 ms; frame body p50 5.53 and 5.72 ms, inside the run-to-run spread (5.25..6.10).

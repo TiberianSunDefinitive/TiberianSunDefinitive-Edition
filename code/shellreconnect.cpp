@@ -77,11 +77,23 @@ class ReconnectScreenClass : public ShellScreenClass
 		}
 		virtual int Abandoned(void) override {return(SHELL_RECONNECT_LEAVE);}
 		virtual float Box_Width(void) const override {return(WIDTH);}
-		virtual float Box_Height(void) const override {return(HEIGHT);}
+		virtual float Box_Height(void) const override {return(HEIGHT + Extra_Height());}
 
 	private:
 		static constexpr float WIDTH = 2400.0f;
 		static constexpr float HEIGHT = 1500.0f;
+
+		/*
+		 * Eight players keep their full rows. A match of more lists every player in compact rows,
+		 * one line each, and the box grows by what the longer list needs.
+		 */
+		static constexpr size_t FULL_ROWS = 8;
+		static constexpr float ROW_H = 78.0f;
+		static constexpr float COMPACT_ROW_H = 48.0f;
+		bool Compact(void) const {return(Model.Rows.size() > FULL_ROWS);}
+		float Row_Height(void) const {return(Compact() ? COMPACT_ROW_H : ROW_H);}
+		float List_Height(void) const {return(Compact() ? COMPACT_ROW_H * Model.Rows.size() : ROW_H * FULL_ROWS);}
+		float Extra_Height(void) const {return(std::max(0.0f, List_Height() - ROW_H * FULL_ROWS));}
 		static constexpr int ITEM_NONE = -2;
 
 		bool Can_Focus(int item) const
@@ -213,7 +225,7 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 	bool const settling = Model.Stage == Phase::Settling;
 	bool const bad = Model.Kind == Headline::NotResponding || Model.Kind == Headline::YouOffline;
 
-	Panel(canvas, 0.0f, 0.0f, WIDTH, HEIGHT);
+	Panel(canvas, 0.0f, 0.0f, WIDTH, Box_Height());
 	Panel_Head(canvas, 0.0f, 0.0f, WIDTH, "NET", Model.Where == Situation::Start ? "WAITING FOR PLAYERS" : "CONNECTION PROBLEM", bad ? SHELL_RED : SHELL_AMBER);
 
 	float const lx = 60.0f;
@@ -229,7 +241,8 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 
 	// The players.
 	float const listtop = 360.0f;
-	float const rowh = 78.0f;
+	bool const compact = Compact();
+	float const rowh = Row_Height();
 	float const xname = lx + 112.0f;
 	float const xstate = lx + 860.0f;
 	float const xheard = lx + 1120.0f;
@@ -243,11 +256,11 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 	canvas.Text(xvotes, listtop, "REMOVE VOTES", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 
 	float const listy = listtop + 36.0f;
-	float const listh = rowh * 8.0f;
+	float const listh = List_Height();
 	canvas.Fill(lx, listy, lw, listh, SHELL_BLACK, 160);
 	canvas.Frame(lx, listy, lw, listh, 2.0f, SHELL_RULE);
 
-	for (size_t index = 0; index < Model.Rows.size() && index < 8; index++) {
+	for (size_t index = 0; index < Model.Rows.size(); index++) {
 		Row const & row = Model.Rows[index];
 		float const ry = listy + index * rowh;
 		if (row.NextToDrop && !settling) {
@@ -270,14 +283,18 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 		}
 
 		unsigned swatch = SHELL_MUTED;
-		if (row.Color >= 0 && row.Color < MAX_PLAYERS) {
+		if (row.Color >= 0 && row.Color < (int)ARRAY_SIZE(PlayerColorTable)) {
 			swatch = Shell_Colorref_To_RGB(PlayerColorTable[row.Color]);
 		}
-		canvas.Fill(lx + 24.0f, ry + rowh / 2.0f - 15.0f, 30.0f, 30.0f, swatch);
-		Icon(canvas, icon, lx + 84.0f, ry + rowh / 2.0f, 13.0f, ink);
+		float const sw = compact ? 22.0f : 30.0f;
+		canvas.Fill(lx + 24.0f, ry + rowh / 2.0f - sw / 2.0f, sw, sw, swatch);
+		Icon(canvas, icon, lx + 84.0f, ry + rowh / 2.0f, compact ? 11.0f : 13.0f, ink);
 
-		std::string name = Fit(canvas, Shell_From_Ansi(row.Name.c_str()).c_str(), SHELL_FONT_BODY, 32.0f, 700.0f);
-		canvas.Text(xname, ry + 8.0f, name.c_str(), SHELL_FONT_BODY, 32.0f, SHELL_WHITE);
+		// A compact row is one line: the tags follow the name, and the text sits lower.
+		float const namesize = compact ? 26.0f : 32.0f;
+		float const texty = compact ? ry + 12.0f : ry + 26.0f;
+		std::string name = Fit(canvas, Shell_From_Ansi(row.Name.c_str()).c_str(), SHELL_FONT_BODY, namesize, compact ? 420.0f : 700.0f);
+		float const namew = canvas.Text(xname, ry + 8.0f, name.c_str(), SHELL_FONT_BODY, namesize, SHELL_WHITE);
 
 		std::string tags;
 		auto add_tag = [&](char const * tag) {
@@ -289,10 +306,20 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 		if (row.NextToDrop && !settling) add_tag("NEXT TO BE DROPPED");
 		if (row.Local && row.Votes > 0) add_tag("VOTES AGAINST YOU");
 		if (!tags.empty()) {
-			canvas.Text(xname, ry + 48.0f, tags.c_str(), SHELL_FONT_MONO, 17.0f, row.NextToDrop ? SHELL_RED : SHELL_AMBER, SHELL_ALIGN_LEFT, 0.12f);
+			unsigned const tagink = row.NextToDrop ? SHELL_RED : SHELL_AMBER;
+			if (compact) {
+				float const tx = xname + namew + 18.0f;
+				std::string const fitted = Fit(canvas, tags.c_str(), SHELL_FONT_MONO, 15.0f, std::max(0.0f, xstate - 24.0f - tx));
+				canvas.Text(tx, ry + 16.0f, fitted.c_str(), SHELL_FONT_MONO, 15.0f, tagink, SHELL_ALIGN_LEFT, 0.12f);
+				if (fitted != tags) {
+					Tip(xname, ry, xstate - 24.0f - xname, rowh, tags.c_str());
+				}
+			} else {
+				canvas.Text(xname, ry + 48.0f, tags.c_str(), SHELL_FONT_MONO, 17.0f, tagink, SHELL_ALIGN_LEFT, 0.12f);
+			}
 		}
 
-		canvas.Text(xstate, ry + 26.0f, state, SHELL_FONT_MONO, 22.0f, ink, SHELL_ALIGN_LEFT, 0.14f);
+		canvas.Text(xstate, texty, state, SHELL_FONT_MONO, compact ? 20.0f : 22.0f, ink, SHELL_ALIGN_LEFT, 0.14f);
 
 		if (!row.Local) {
 			char heard[32] = "NO SIGNAL";
@@ -301,32 +328,38 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 			} else if (row.HeardSeconds > 0) {
 				std::snprintf(heard, sizeof(heard), "%d S AGO", row.HeardSeconds);
 			}
-			canvas.Text(xheard, ry + 26.0f, heard, SHELL_FONT_MONO, 22.0f, ink, SHELL_ALIGN_LEFT, 0.14f);
+			canvas.Text(xheard, texty, heard, SHELL_FONT_MONO, compact ? 20.0f : 22.0f, ink, SHELL_ALIGN_LEFT, 0.14f);
 		}
-		Draw_Signal(canvas, xsignal, ry + 18.0f, row.Bars, ink);
+		Draw_Signal(canvas, xsignal, compact ? ry + 4.0f : ry + 18.0f, row.Bars, ink);
 
 		if (row.Votes > 0) {
 			char votes[32];
 			std::snprintf(votes, sizeof(votes), "%d OF %d", row.Votes, row.VotesNeeded);
-			canvas.Text(xvotes, ry + 12.0f, votes, SHELL_FONT_MONO, 22.0f, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.14f);
+			canvas.Text(xvotes, compact ? texty : ry + 12.0f, votes, SHELL_FONT_MONO, compact ? 20.0f : 22.0f, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.14f);
 			std::string who;
 			for (size_t voter = 0; voter < row.Voters.size(); voter++) {
 				if (voter > 0) who += ", ";
 				who += Shell_From_Ansi(row.Voters[voter].c_str());
 			}
-			std::string fitted = Fit(canvas, who.c_str(), SHELL_FONT_BODY, 22.0f, 400.0f);
-			canvas.Text(xvotes, ry + 42.0f, fitted.c_str(), SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
+			if (compact) {
+				// No second line: the voters' names show on hover.
+				Tip(xvotes, ry, xact - 20.0f - xvotes, rowh, ("Voted by " + who).c_str());
+			} else {
+				std::string fitted = Fit(canvas, who.c_str(), SHELL_FONT_BODY, 22.0f, 400.0f);
+				canvas.Text(xvotes, ry + 42.0f, fitted.c_str(), SHELL_FONT_BODY, 22.0f, SHELL_MUTED);
+			}
 		}
 
+		float const inset = compact ? 6.0f : 12.0f;
 		if (row.CanVote) {
 			float const bx = xact;
-			float const by = ry + 12.0f;
-			Button(canvas, bx, by, 280.0f, rowh - 24.0f, "REMOVE", HIT_VOTE, (int)index, false);
+			float const by = ry + inset;
+			Button(canvas, bx, by, 280.0f, rowh - 2.0f * inset, "REMOVE", HIT_VOTE, (int)index, false);
 			if (Focus == (int)index) {
-				canvas.Frame(bx - 4.0f, by - 4.0f, 288.0f, rowh - 16.0f, 4.0f, SHELL_GREEN);
+				canvas.Frame(bx - 4.0f, by - 4.0f, 288.0f, rowh - 2.0f * inset + 8.0f, 4.0f, SHELL_GREEN);
 			}
 		} else if (row.VotedByMe) {
-			canvas.Text(xact + 280.0f, ry + 26.0f, "YOU VOTED", SHELL_FONT_MONO, 22.0f, SHELL_GREEN, SHELL_ALIGN_RIGHT, 0.14f);
+			canvas.Text(xact + 280.0f, texty, "YOU VOTED", SHELL_FONT_MONO, compact ? 20.0f : 22.0f, SHELL_GREEN, SHELL_ALIGN_RIGHT, 0.14f);
 		}
 	}
 
@@ -363,7 +396,7 @@ void ReconnectScreenClass::Render(ShellCanvasClass & canvas)
 
 	// The way out.
 	float const bh = 96.0f;
-	float const by = HEIGHT - 44.0f - bh;
+	float const by = Box_Height() - 44.0f - bh;
 	Button(canvas, lx, by, 520.0f, bh, "LEAVE THE MATCH", HIT_LEAVE, 0, false);
 	if (Focus == ITEM_LEAVE) {
 		canvas.Frame(lx - 5.0f, by - 5.0f, 530.0f, bh + 10.0f, 4.0f, SHELL_GREEN);
@@ -439,6 +472,53 @@ bool Shell_Reconnect_Begin(void)
 	Screen = new ReconnectScreenClass;
 	Screen->Begin();
 	return(true);
+}
+
+
+// Test only (-SHELLSHOT=): the screen for a stall in a match of eight and of sixteen players, at
+// 3840x2160 and 1920x1080. In the larger one the players that went quiet sit in the last rows,
+// one of them with votes against it.
+void Shell_Reconnect_Shoot(char const * folder)
+{
+	for (int const players : {8, 16}) {
+		ReconnectView::Input input;
+		input.Where = ReconnectView::Situation::InGame;
+		input.TotalTicks = 60 * ReconnectView::SECOND_TICKS;
+		input.RemainingTicks = 37 * ReconnectView::SECOND_TICKS;
+		for (int seat = 0; seat < players; seat++) {
+			ReconnectView::PlayerInput player;
+			char name[16];
+			std::snprintf(name, sizeof(name), "Commander%d", seat + 1);
+			player.Name = name;
+			player.Id = seat;
+			player.Color = seat;
+			player.ConnIndex = seat == 0 ? -1 : seat - 1;
+			player.Local = seat == 0;
+			player.Host = seat == 0;
+			player.Heard = true;
+			player.Frame = 4000;
+			player.HeardTicks = 20 + seat * 3;
+			if (seat == players - 1 || seat == players - 4) {
+				player.Frame = 3990;
+				player.HeardTicks = 900;
+			}
+			if (seat == players - 6) {
+				player.HeardTicks = 300;
+			}
+			if (seat == players - 1) {
+				player.VoterIds = {2, 3, 5};
+			}
+			input.Players.push_back(player);
+		}
+		ReconnectScreenClass screen;
+		screen.Update(ReconnectView::Build_View(input));
+		int const sizes[2][2] = {{3840, 2160}, {1920, 1080}};
+		for (auto const & size : sizes) {
+			char path[MAX_PATH];
+			std::snprintf(path, sizeof(path), "%s/reconnect_%d_%dx%d.bmp", folder, players, size[0], size[1]);
+			screen.Snapshot(path, size[0], size[1]);
+		}
+	}
 }
 
 

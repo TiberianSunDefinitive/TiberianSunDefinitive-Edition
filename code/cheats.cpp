@@ -45,6 +45,9 @@ int _Used = 0;
 // Interface side: has this match taken its cheats from the options (or from a save) yet?
 bool _Taken = false;
 
+// A benchmark run of a campaign scenario (spawner-launched, so otherwise refused) turned cheats on.
+bool _Bench = false;
+
 struct CheatNameType {
 	int Flag;
 	char const * Name;
@@ -116,7 +119,7 @@ bool Cheats::Session_Allows(void)
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 		return(false);
 	}
-	return(!Spawner_Is_Active());
+	return(!Spawner_Is_Active() || _Bench);
 }
 
 
@@ -141,6 +144,7 @@ void Cheats::Reset(void)
 	_House = -1;
 	_Used = 0;
 	_Taken = false;
+	_Bench = false;
 }
 
 
@@ -185,7 +189,27 @@ void Cheats::Execute(HouseClass * house, int flags)
 
 bool Cheats::Is_On(HouseClass const * house, int cheat)
 {
-	return((_Flags & cheat) != 0 && house != NULL && house->HeapID == _House && Session_Allows());
+	if ((_Flags & cheat) == 0 || house == NULL || _House < 0 || !Session_Allows()) {
+		return(false);
+	}
+	bool const controlled = Session.Type == GAME_NORMAL && house->IsPlayerControl;
+	return(Covers_House(cheat, house->HeapID == _House, controlled));
+}
+
+
+bool Cheats::Spares(ObjectClass const * object)
+{
+	return(object != NULL && object->Is_Techno() && Is_On(((TechnoClass const *)object)->House, CHEAT_GOD_MODE));
+}
+
+
+void Cheats::Bench_Turn_On(int flags)
+{
+	if (Session.Type != GAME_NORMAL || PlayerPtr == NULL) {
+		return;
+	}
+	_Bench = true;
+	Execute(PlayerPtr, flags);
 }
 
 

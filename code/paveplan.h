@@ -11,6 +11,9 @@
 
 #include "coord.h"
 #include "pavelevel.h"
+#include "paveremove.h"
+
+#include <string>
 
 class BuildingTypeClass;
 class CellClass;
@@ -42,6 +45,12 @@ class Surface;
  * never levelled, its corners stay fixed, and the structure is not touched. Allies', enemies' and
  * neutral structures keep their ground.
  *
+ * Remove. Holding Alt while the pad is carried turns the brush into Remove Pavement: the stroke
+ * (PLAN_REMOVE) clears the pavement instead (paveremove.h): the type's tile and its edge pieces go
+ * back to bare ground at the cell price, no ground moves, pavement under a wall or structure stays,
+ * and the pad stays on the cursor (a click is a one-cell stroke). A type with PaveRemove=yes
+ * (kept for older rules and saves) always removes and is never placed whole.
+ *
  * The plan (pavelevel.h) reads the event, the house and the map only. Nothing is kept between
  * frames, so there is nothing to save; the interface state is local.
  */
@@ -61,18 +70,24 @@ namespace PavePlan
 	};
 
 	// PAVE_PLAN flags: the stroke is a click, which hands the carried pad back and pays by the cell for what it lays.
-	int const PLAN_CLICK = 1;
+	int const PLAN_CLICK = PaveRemove::FLAG_CLICK;
+	// PAVE_PLAN flags: the stroke clears pavement (Alt held, or a PaveRemove= type); never with PLAN_CLICK.
+	int const PLAN_REMOVE = PaveRemove::FLAG_REMOVE;
 
 	// Simulation.
+	bool Is_Remove_Type(BuildingTypeClass const * type);
+	bool Is_Pavement(CellClass const & cell, BuildingTypeClass const * type);
 	bool Under_Ok(HouseClass const * house, BuildingTypeClass const * type, CellClass const & cell);
 	bool In_Reach(HouseClass const * house, BuildingTypeClass const * type, Cell const & cell);
 	bool Pad_Ready(HouseClass const * house, BuildingTypeClass const * type);
 	void Build(HouseClass * house, BuildingTypeClass const * type, Cell const & from, Cell const & to, int target, bool click, Result & out);
+	void Build_Remove(HouseClass * house, BuildingTypeClass const * type, Cell const & from, Cell const & to, Result & out);
 	bool Level_Pad(HouseClass * house, BuildingTypeClass const * type, Cell const & footprint);
 	void Plan_Event(HouseClass * house, int type, int flags, Cell const & from, Cell const & to);
 
 	// Interface and display (render only).
 	bool Brush_Active(void);
+	bool Brush_Removing(void);
 	void Mouse_Press(Cell const & footprint);
 	bool Mouse_Release(Cell const & footprint);
 	bool Cancel_Drag(void);
@@ -80,5 +95,8 @@ namespace PavePlan
 	bool Cursor_Cell_Ok(CellClass const & cell);
 	void Draw_Ground(Surface & composite);
 	void Draw_Hint(Surface & composite);
+	BuildingTypeClass const * Brush_Type(void);
+	bool Brush_Cells(int & x0, int & y0, int & x1, int & y1);
+	bool Explainer(std::string & title, std::string & stats, std::string & body);
 	void Clear(void);
 }

@@ -7,7 +7,7 @@ when_omitted:
   value: "1.5"
 ---
 
-The distance is written in cells and measured between the two objects. Two decisions read it, and both are reached only for a house under computer control.
+The distance is written in cells and measured between the two objects. Two decisions read it for a house under computer control, and a third for the player's crushers when [`PlayerAutoCrush=yes`](/keys/playerautocrush/).
 
 The first is the approach step. A unit carrying [`Crusher=yes`](/keys/crusher/), or one that has earned the crush ability, whose target is a [`Crushable=yes`](/keys/crushable/#scope-aircrafttype) object standing inside this distance, is sent to drive onto the target instead of closing to weapon range.
 

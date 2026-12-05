@@ -63,6 +63,7 @@
 #include "spawner.h"
 #include "ailog.h"
 #include "aipersonality.h"
+#include "extrastarts.h"
 #include "aivision.h"
 #include "viewdiag.h"
 #include "gamemode.h"
@@ -94,6 +95,7 @@
 #include "astar.h"
 #include "savemgr.h"
 #include "profile.h"
+#include "playercolors.h"
 #include "playstats.h"
 #include "achievements.h"
 #include "beacon.h"
@@ -101,7 +103,9 @@
 #include "buildplan.h"
 #include "paveplan.h"
 #include "wallrise.h"
+#include "collapsefx.h"
 #include "ordermode.h"
+#include "moveprev.h"
 #include "scoutorder.h"
 #include "bench.h"
 #include "building.h"
@@ -143,6 +147,7 @@
 #include "light.h"
 #include "logic.h"
 #include "mainopt.h"
+#include "mapfix.h"
 #include "mapgen.h"
 #include "mapsel.h"
 #include "misc.h"
@@ -169,6 +174,7 @@
 #include "shellscreen.h"
 #include "psystype.h"
 #include "queue.h"
+#include "objective.h"
 #include "renderinterp.h"
 #include "restate.h"
 #include "revent.h"
@@ -1240,13 +1246,16 @@ void Clear_Scenario(void)
 {
 	Sync_Recorder_Disarm();
 	RenderInterp::Clear();
+	Objective::Clear();
 	Beacon_Clear();		// Team beacons belong to the match being cleared (beacon.h).
 	Drop_LZ_Clear();	// So does Orbital Drop landing zone mode (dropmode.h).
 	BuildPlan::Clear();	// And the queued wall plans and waiting placements (buildplan.h).
 	PavePlan::Clear();	// And a pavement drag in progress (paveplan.h).
 	WallRise::Clear();	// And the walls drawn rising (wallrise.h).
+	CollapseFX::Clear();	// And the structures drawn collapsing (collapsefx.h).
 	CommandStats::Clear();	// And every house's command counts (cmdstats.h).
 	Order_Mode_Clear();	// And a latched command bar order mode (ordermode.h).
+	MovePreview::Release();	// And a held group move preview, whose orders point at the units deleted below (moveprev.h).
 	Scout_Order_Clear();	// And which units scout, which is not saved: a loaded unit finishes its leg and stops (scoutorder.h).
 	Cheats::Reset();	// And the cheats, with whether the match was unrated (cheats.h).
 	UnitChatter::Reset();	// And unit voice lines and what they remember, keyed by object ID (unitchatter.h).
@@ -1944,6 +1953,22 @@ void ScenarioClass::Set_Scenario_Name(char const * name)
 }
 
 
+/// <summary>
+/// Corrects the known authoring errors of the stock campaign maps (mapfix.h) in the map just read.
+/// </summary>
+static void Apply_Map_Fixes(CCINIClass & ini, char const * fname)
+{
+	for (MapFix::EntryType const & entry : MapFix::Entries) {
+		char value[256] = "";
+		ini.Get_String(entry.Section, entry.Key, "", value, sizeof(value));
+		if (MapFix::Applies(entry, fname, entry.Section, entry.Key, value)) {
+			ini.Put_String(entry.Section, entry.Key, entry.Fixed);
+			DebugString("MapFix: %s [%s] %s corrected\n", entry.Map, entry.Section, entry.Key);
+		}
+	}
+}
+
+
 /***********************************************************************************************
  * Read_Scenario_INI -- Read specified scenario INI file.                                      *
  *                                                                                             *
@@ -1988,6 +2013,8 @@ ScenarioState Read_Scenario_INI(char const * fname, bool)
 	}
 
 	strcpy(Scen->ScenarioName, fname);
+
+	Apply_Map_Fixes(ini, fname);
 
 	return(Read_Scenario_INI(ini));
 }
@@ -2787,6 +2814,7 @@ void Assign_Houses(void)
 	// Initialize
 	//------------------------------------------------------------------------
 	bool color_used[64];
+	static_assert(ARRAY_SIZE(color_used) >= PlayerColors::COUNT);
 	for (i = 0; i < ARRAY_SIZE(color_used); i++) {
 		color_used[i] = false;
 	}
@@ -2819,6 +2847,30 @@ void Assign_Houses(void)
 					seat->Player.House = h;
 					break;
 				}
+			}
+		}
+	}
+
+	/*
+	**	Every seat must wear one of the sixteen colours: the colour indexes color_used and the
+	**	scheme table. A seat whose colour is none (a lobby that sent -1) takes the first colour no
+	**	other seat holds. Every machine holds the same seat list, so each repairs it alike; a list
+	**	of valid colours is left exactly as it was.
+	*/
+	{
+		bool held[PlayerColors::COUNT] = {};
+		for (i = 0; i < Session.Players.Count(); i++) {
+			int const color = Session.Players[i]->Player.Color;
+			if (PlayerColors::Is_Valid(color)) {
+				held[color] = true;
+			}
+		}
+		for (i = 0; i < Session.Players.Count(); i++) {
+			NodeNameType * seat = Session.Players[i];
+			if (!PlayerColors::Is_Valid(seat->Player.Color)) {
+				int const color = PlayerColors::First_Free(held);
+				seat->Player.Color = color >= 0 ? color : 0;
+				held[seat->Player.Color] = true;
 			}
 		}
 	}
@@ -2937,18 +2989,22 @@ void Assign_Houses(void)
 			pref_house = (HousesType)forced_house;
 		}
 
-		// Pick a color for this house; keep looping until we find one. When all eight are taken
-		// (eight players beside an observer, each seated with its own), the seat's colour decides.
+		// Pick a color for this house; keep looping until we find one. When all eight drawn
+		// colours are taken, the first free one of the rest is used without a draw, and the
+		// seat's colour still decides.
 		int color = 0;
 		bool any_free = false;
-		for (int c = 0; c < 8; c++) {
+		for (int c = 0; c < PlayerColors::DRAWN; c++) {
 			any_free = any_free || !color_used[c];
 		}
 		while (any_free) {
-			color = Random_Pick(0, 7);
+			color = Random_Pick(0, PlayerColors::DRAWN - 1);
 			if (color_used[color] == false) {
 				break;
 			}
+		}
+		if (!any_free) {
+			color = std::max(PlayerColors::First_Free_Undrawn(color_used), 0);
 		}
 
 		/*
@@ -3120,6 +3176,66 @@ static void Append_Open_Start_Positions(DynamicVectorClass<Cell> & waypts, int &
 
 
 /// <summary>
+/// Sole Survivor's way of making up a shortfall of starting locations: open ground the numbered
+/// starts can walk to, each new start as far as it can be from every one already taken (see
+/// extrastarts.h). It draws no random number, so every machine places them alike.
+/// </summary>
+static void Append_Spread_Start_Positions(DynamicVectorClass<Cell> & waypts, int & usable, int wanted, DynamicVectorClass<Cell> const & taken)
+{
+	if (usable >= wanted) {
+		return;
+	}
+
+	// A start keeps this many cells inside the playable area and stands on a clear 3 by 3 patch.
+	constexpr int EDGE = 4;
+	int const size = std::min(Map.PlayRect.Width + Map.PlayRect.Height + 1, (int)MAP_CELL_W);
+
+	// In_Local_Radar reads the cell, so a cell off the cell array is answered first.
+	auto playable = [](int x, int y) {
+		return(x >= 0 && y >= 0 && x < MAP_CELL_W && y < MAP_CELL_H && Map.In_Local_Radar(Cell(x, y), true));
+	};
+
+	// The movement zones are not built yet, so the pieces of walkable ground are found here.
+	ExtraStarts::GridType grid;
+	grid.Resize(size, size);
+	std::vector<int> heights((size_t)size * size, 0);
+	for (int y = 0; y < size; y++) {
+		for (int x = 0; x < size; x++) {
+			Cell const cell(x, y);
+			if (!playable(x, y) || !Map.Is_Clear_To_Move(cell, 1, 1, SPEED_FOOT, -1, MZONE_NORMAL, -1, false, false)) {
+				continue;
+			}
+			size_t const at = (size_t)y * size + x;
+			grid.Zone[at] = 0;
+			heights[at] = Map[cell].Height;
+			bool const inside = playable(x - EDGE, y) && playable(x + EDGE, y) && playable(x, y - EDGE) && playable(x, y + EDGE);
+			grid.Site[at] = inside && Map.Is_Clear_To_Move(Cell(x - 1, y - 1), 3, 3, SPEED_FOOT, -1, MZONE_NORMAL, -1, false, false) ? 1 : 0;
+		}
+	}
+	ExtraStarts::Join_Ground(grid, heights);
+
+	std::vector<ExtraStarts::PointType> held;
+	for (int index = 0; index < taken.Count(); index++) {
+		held.push_back({taken[index].X, taken[index].Y});
+	}
+	for (int index = 0; index < waypts.Count(); index++) {
+		held.push_back({waypts[index].X, waypts[index].Y});
+	}
+
+	int const zone = ExtraStarts::Main_Zone(grid, held);
+	std::vector<ExtraStarts::PointType> const picked = ExtraStarts::Pick(grid, held, wanted - usable, zone);
+	for (ExtraStarts::PointType const & point : picked) {
+		waypts.Add(Cell(point.X, point.Y));
+		usable++;
+		DebugString("Spread start position added at cell %d,%d (zone %d)\n", point.X, point.Y, zone);
+	}
+	if (usable < wanted) {
+		DebugString("Spread start positions ran out of open ground with %d of %d positions\n", usable, wanted);
+	}
+}
+
+
+/// <summary>
 /// Allies the house with whoever the section names: a spawn house, or every playing house
 /// of a country. One way, as a campaign house record is.
 /// </summary>
@@ -3191,7 +3307,7 @@ static void Read_Spawn_Houses(CCINIClass const & ini)
 /// <remarks>Calling this again leaves every house that already holds a position alone.</remarks>
 static void Assign_Start_Positions(bool official)
 {
-	static_assert(SPAWN_HOUSE_COUNT == MAX_PLAYERS, "a spawn house names a multiplayer start position");
+	static_assert(SPAWN_HOUSE_COUNT == MAX_START_POSITIONS, "a spawn house names a multiplayer start position");
 
 	/*
 	 * Only a playing house holds a position, whatever a launch file wrote for a spectator's seat.
@@ -3223,19 +3339,19 @@ static void Assign_Start_Positions(bool official)
 		}
 	}
 
-	int look_for = MAX_PLAYERS;
+	int look_for = MAX_START_POSITIONS;
 	if (official && !choices) {
 		int placed = 0;
-		while (placed < MAX_PLAYERS && Scen->Is_Valid_Waypoint(placed)) {
+		while (placed < MAX_START_POSITIONS && Scen->Is_Valid_Waypoint(placed)) {
 			placed++;
 		}
 		look_for = std::max(placed, playing);
 	}
 
-	bool open[MAX_PLAYERS];
-	bool held[MAX_PLAYERS];
-	HouseClass * holder[MAX_PLAYERS];
-	for (int spot = 0; spot < MAX_PLAYERS; spot++) {
+	bool open[MAX_START_POSITIONS];
+	bool held[MAX_START_POSITIONS];
+	HouseClass * holder[MAX_START_POSITIONS];
+	for (int spot = 0; spot < MAX_START_POSITIONS; spot++) {
 		open[spot] = spot < look_for && Scen->Is_Valid_Waypoint(spot);
 		held[spot] = false;
 		holder[spot] = NULL;
@@ -3251,7 +3367,7 @@ static void Assign_Start_Positions(bool official)
 		if (spot < 0) {
 			continue;
 		}
-		if (spot < MAX_PLAYERS && open[spot]) {
+		if (spot < MAX_START_POSITIONS && open[spot]) {
 			open[spot] = false;
 			held[spot] = true;
 			holder[spot] = housep;
@@ -3271,15 +3387,15 @@ static void Assign_Start_Positions(bool official)
 		}
 
 		bool anyone = false;
-		for (int spot = 0; spot < MAX_PLAYERS; spot++) {
+		for (int spot = 0; spot < MAX_START_POSITIONS; spot++) {
 			anyone = anyone || held[spot];
 		}
 
 		int best = -1;
 		if (!anyone) {
-			int candidates[MAX_PLAYERS];
+			int candidates[MAX_START_POSITIONS];
 			int count = 0;
-			for (int spot = 0; spot < MAX_PLAYERS; spot++) {
+			for (int spot = 0; spot < MAX_START_POSITIONS; spot++) {
 				if (open[spot]) {
 					candidates[count++] = spot;
 				}
@@ -3289,12 +3405,12 @@ static void Assign_Start_Positions(bool official)
 			}
 		} else {
 			int bestvalue = 0;
-			for (int spot = 0; spot < MAX_PLAYERS; spot++) {
+			for (int spot = 0; spot < MAX_START_POSITIONS; spot++) {
 				if (!open[spot]) {
 					continue;
 				}
 				int score = 0;
-				for (int other = 0; other < MAX_PLAYERS; other++) {
+				for (int other = 0; other < MAX_START_POSITIONS; other++) {
 					if (held[other]) {
 						int distance = Distance(Scen->Get_Waypoint_Cell(spot), Scen->Get_Waypoint_Cell(other));
 						if (by_team && holder[other] != NULL && housep->Is_Ally(holder[other])) {
@@ -3597,7 +3713,7 @@ int Convert_Tiberium_To_Spikes(void)
 	}
 
 	DynamicVectorClass<Cell> starts;
-	for (int spot = 0; spot < MAX_PLAYERS; spot++) {
+	for (int spot = 0; spot < MAX_START_POSITIONS; spot++) {
 		if (Scen->Is_Valid_Waypoint(spot)) {
 			starts.Add(Scen->Get_Waypoint_Cell(spot));
 		}
@@ -3762,7 +3878,11 @@ static void Create_Units(bool official)
 			numbered_starts.Add(Scen->Get_Waypoint_Cell(housep->SpawnWaypoint));
 		}
 	}
-	Append_Open_Start_Positions(open_ground, usable, wanted, numbered_starts);
+	if (Session.Type != GAME_NORMAL && mode.SoleSurvivor) {
+		Append_Spread_Start_Positions(open_ground, usable, wanted, numbered_starts);
+	} else {
+		Append_Open_Start_Positions(open_ground, usable, wanted, numbered_starts);
+	}
 	int next_open = 0;
 
 	DynamicVectorClass<Cell> homes;

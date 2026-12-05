@@ -194,6 +194,30 @@ parallel to the tile atlas for no gain. The tool can still bake them (`--tiles`)
   1: today's light. A ramp or crack facing the light takes more of it, one facing away less, never
   under 55 %. Low lights (ground lights, headlights) rake hardest.
 
+### 3.4 Pavement relief and cliff faces for night lights (relief-1302, 2026-12-04; run in a bench scene)
+
+Plan `_triage/plan-render-research-1203.md` section 4, stages 1 and 2. Both only change the G-buffer normal, so only
+the light pass's added light (lamps, light posts, headlights, tower beams, flashes) changes; the colour the terrain pass
+draws, and with it the painted daytime look and the sun shading, is untouched.
+
+* Pavement and paved roads: the tile walk (`gputerrain.cpp`) marks a dry paved diamond of no ground class with kind 36
+  (`GpuSurfaceLook::PAVE_DRY_CODE`; the paved test is the wet pavement's: road land that is not a dirt road, or the
+  pavement sets). The terrain shader draws kind 36 exactly as kind 0. For kinds 36 and 32 (wet) it takes the same five
+  luminance taps as the ground relief (diamond-edge fade and the large-step fade included) and writes the slope as the
+  relief gradient at `GpuMaterialLook::PAVE_RELIEF` (`u_matGround[1].z`), times `GROUND_RELIEF` and the Developer
+  page's relief scale like every ground class.
+* Cliff faces: `Sun_Face_Cover` already placed an extra image's pixel on the sun shadow's fine height map (`s_sunOcc`)
+  and decided whether it stands on a face. That part is now `Face_Frame` (down-slope direction in map axes, face share
+  0..1), computed once per extra-image pixel for both the sun shadow and the G-buffer. On a face the normal is tilted
+  down the slope by `GpuMaterialLook::FACE_TILT` (2: about 63 degrees from the ground) times the face share
+  (`u_matGround[1].w`, 0 when the fine map is missing). The fine map is uploaded and bound also while Sun shading is
+  off, and `GpuTerrain_Sun_Ground_Changed` keeps it current then. Bridge-head images (kind 35) are no face.
+* The light pass is unchanged: `Mat_Factor` turns the normal into a share of each light between `GROUND_FLOOR` 0.55 and
+  `GROUND_PEAK` 1.6, so a face turned to a lamp takes up to 1.6 times the light, one turned away down to 0.55.
+* Limits: face pixels drawn in a cliff tile's diamond (not its extra image) keep the flat normal; a face turned fully
+  away from a lamp still takes 55 percent (the ground floor); pavement relief reads the art's brightness as height, so
+  painted road markings count as bumps where they are faint (strong ones fade out as large steps).
+
 ## 4. Buildings, infantry and terrain objects
 
 Done:
@@ -941,3 +965,16 @@ animation frames (blinkers) now keep half their strength by day (`0.50 + 0.50 x 
 `0.20 + 0.80 x night`). Both need "Building lights at night" on. Which buildings gain a visible
 light: those whose animation frames carry baked emissive pixels or lamp palette indices
 (`Structure_Lamps(..., true)`); the frames were not enumerated here.
+
+## 16. Structure coverage audit and STRUCTX.MATP (shadow-1273, 2026-12-03; pack checked in a bench run)
+
+The owner: "Make sure ALL structures were lightmapped using the construction yard's method." The audit, its table and the file list for the release step are in `_triage/structure-lightmap-audit-1273.md`.
+
+- `tools/matbake/structure_audit.py` lists every `[BuildingTypes]` entry of the rules the game reads (187), resolves the art as the engine does (rules `Image=`, art.ini `Image=`, `NewTheater`, `Theater`, `Buildup`, `BibShape`, the animation keys of `builtype.cpp`, `DoorAnim`, `UnderDoorAnim`, `DeployingAnim`, rules `TurretAnim=`) and tests each file as the loader does (name, canvas, frame count). `--packs` takes several folders; a later one wins, as a later pack does.
+- Found without a map: two bodies (Tiberium Spike CASPIK/CTSPIK, Dropship Bay GTDROP), 14 build-up files (the Construction Yard's GACNSTMK/GTCNSTMK among them) and 5 turret animations. The MIX export files those build-ups and turrets under `anims` or `other_shp`, and `matbake.py` bakes an anim only when an art.ini `*Anim` key names it.
+- `tools/matbake/bake_structure_extras.py` bakes them as buildings (unit palette, as the house drawer draws a build-up and a turret) into a pack of its own, `STRUCTX.MATP` (22 files, 511 frames with data, 1.27 MB). The seven earlier packs are untouched.
+- Both steps of the installed STRUCT.MATP are applied: matbake's bake, then the lamp pass of `emissive_extra.py` (13.1; the installed pack went through it on 2026-11-27). `emissive_extra.py` exposes the pass as `add_lamp_emissive`; its own command line is unchanged and gives the installed pack back byte for byte. The lamp pass raised 823 pixels in five of the 22 files (CASPIK, CTSPIK, DJUGG_A, OBL1_C, OBL2_C); build-ups never glow.
+- `--check` re-bakes GTCNST.SHP, GAPOWRMK.SHP and DJUGG.SHP (a body the lamp pass changed) and compares them byte for byte with STRUCT.MATP.
+- Left without data by rule: frames of one or two colours (11 lamp-dot animation files and GAPAVE's one pixel placeholder).
+- `matbake.py` and `bake_loose.py` take their folders from `tools/sunpaths.py` (they still named the pre-cleanup `C:/Westwood/SUN/modernization`); `bake_loose.py` reads the project art from `game-src/PCACHE` first and takes `--out`.
+- The loader looks for `MatMaps` beside the exe and then under the working directory, not under `-DATADIR`: a bench run from a scratch copy loads no pack unless the packs are copied to `<GameDir>/MatMaps`.

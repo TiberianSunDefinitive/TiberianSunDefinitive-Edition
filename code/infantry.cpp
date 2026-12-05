@@ -102,6 +102,7 @@
 #include "builtype.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "cheats.h"
 #include "combat.h"
 #include "data.h"
 #include "draw.h"
@@ -1259,7 +1260,7 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 			return;
 		}
 
-		if (!Class->IsTiberiumProof && !Has_Ability(ABILITY_TIBERIUM_PROOF) && Strength > 0) {
+		if (!Class->IsTiberiumProof && !Has_Ability(ABILITY_TIBERIUM_PROOF) && Strength > 0 && !Cheats::Spares(this)) {
 			TiberiumType tiberium = Map[Get_Coord()].Tiberium_Type_Here();
 			if (tiberium != TIBERIUM_NONE) {
 				int damage = Tiberiums[tiberium]->Power / 10;

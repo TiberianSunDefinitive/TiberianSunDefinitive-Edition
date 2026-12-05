@@ -14,6 +14,21 @@ from tslib import read_shp, write_shp, load_pal, png
 
 RAW = (_SUN_DEV.replace("/", "\\") + '\\modernization\\tools\\batch12\\raw') + '\\'
 G = 'C:\\Westwood\\SUN\\'
+GAME = G
+# The project art and INI files left the game folder for archives; their editable source is game-src/<ARCHIVE>.
+if not os.path.isfile(G + 'GARBARR.SHP'):
+    G = _SUN_DEV.replace("/", "\\") + '\\game-src\\PCACHE\\'
+
+
+def data_file(name):
+    """A game data file as the engine finds it: loose in the game folder, else its game-src copy."""
+    if os.path.isfile(GAME + name):
+        return GAME + name
+    for arch in ('SUNFIRST', 'EXPAND99', 'PCACHE'):
+        p = _SUN_DEV.replace("/", "\\") + '\\game-src\\' + arch + '\\' + name
+        if os.path.isfile(p):
+            return p
+    return GAME + name
 
 
 def parse(path, d):
@@ -34,9 +49,9 @@ def parse(path, d):
 def garrisonables():
     R = collections.OrderedDict()
     for f in ('rules.ini', 'firestrm.ini', 'YRPARITY.INI'):
-        parse(G + f, R)
+        parse(data_file(f), R)
     A = collections.OrderedDict()
-    parse(G + 'art.ini', A)
+    parse(data_file('art.ini'), A)
     out = []
     for sec, kv in R.items():
         if kv.get('CanBeOccupied', '').lower() in ('yes', 'true', '1'):

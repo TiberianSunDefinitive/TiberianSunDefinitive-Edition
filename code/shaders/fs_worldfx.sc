@@ -26,6 +26,10 @@ $input v_color0, v_texcoord0, v_texcoord1
  *               -v .. +v so width / v is the position across (-1 .. 1); y = the drifting haze's clock
  *               in seconds, z = the beam's length in pixels. Soft edges, brightest at the lamp and
  *               gone toward the pool, which takes over there.
+ *  7  soft cone: a vehicle's headlight glow on the ground (tactical.cpp): as 6, but y = where the lamp
+ *               sits along it (the apex lies behind the lamp, so the light has width where it starts).
+ *               No edge and no dust: it fades out to the sides, rises softly at the lamp and is gone
+ *               by the cone's end, the headlight pool taking over.
  *
  * LIGHT list (drawn on the scene target, which has no depth attachment): when u_fxLight.z > 0
  * a shape with a depth (v_texcoord1.w > 0, the clip depth (z + 0.25) / 65535 vs_worldfx gets)
@@ -71,6 +75,17 @@ float Cone_Alpha(vec2 p, float clock, float len)
 	return edge * (0.55 + 0.45 * core) * lamp * fall * pool * (haze + mote * core);
 }
 
+float Soft_Cone_Alpha(vec2 p, float lamp)
+{
+	float s = clamp(p.y, 0.0, 1.0);
+	float across = abs(p.x / max(s, 0.02));
+	float spread = exp(-2.6 * across * across) * (1.0 - smoothstep(0.55, 1.0, across));
+	float rise = smoothstep(lamp * 0.7, lamp + 0.1, s);
+	float t = clamp((s - lamp) / max(1.0 - lamp, 0.05), 0.0, 1.0);
+	float fall = (1.0 - t) * (1.0 - t);
+	return spread * rise * fall;
+}
+
 void main()
 {
 	if (u_fxLight.z > 0.0 && v_texcoord1.w > 0.0) {
@@ -100,6 +115,8 @@ void main()
 		float across = clamp(v_texcoord1.y + 0.5 - abs(p.x), 0.0, 1.0);
 		float ends = clamp(p.y + 1.0, 0.0, 1.0) * clamp(len + 1.0 - p.y, 0.0, 1.0);
 		a = across * ends;
+	} else if (kind > 6.5) {
+		a = Soft_Cone_Alpha(p, v_texcoord1.y);
 	} else if (kind > 5.5) {
 		a = Cone_Alpha(p, v_texcoord1.y, v_texcoord1.z);
 	} else {

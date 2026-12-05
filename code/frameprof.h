@@ -88,6 +88,35 @@ enum Stage {
 	S_Api_Wait,		// Game thread blocked in bgfx::frame() waiting for the render thread (same time as bgfx_frame).
 	S_Rt_Busy,		// Render thread: bgfx submit time of the previous frame (Stats cpuTimeEnd - cpuTimeBegin).
 	S_Rt_Cycle,		// Render thread: time inside renderFrame for the frames rendered since the last present, including its wait for the hand-off and the present.
+	// Parts of the light lists and of the weather.
+	S_Ll_Cells,		// Visible Tiberium cell walk: haze, patch lights, spore sources, motes (inside S_Light_Lists).
+	S_Ll_Fx,		// Effect lights: ShaderFX, DamageFX and CliffFX Add_Lights (inside S_Light_Lists).
+	S_Ll_End,		// GpuLight_End_Frame: tile binning and data staging (inside S_Light_Lists).
+	S_Wx_Depth,		// Weather depth calibration (inside S_Weather).
+	S_Wx_Spores,	// Spore update and emit (inside S_Weather).
+	S_Wx_Atmo,		// Atmosphere particles update and emit (inside S_Weather).
+	S_Sun_Maps,		// The sun shadow's height maps: noting changed ground (inside S_Light_Occ), bringing the maps up to it and their upload (inside S_Terrain_Prep).
+	// The six cell and object walks of the background pass (inside S_Bg_Scans), and the terrain cell walk.
+	S_Bg_Tiles,		// Render_Tiles.
+	S_Bg_Fogged,	// Render_Fogged_Objects.
+	S_Bg_Overlays,	// Render_Overlays.
+	S_Bg_Terrain,	// Render_Terrain.
+	S_Bg_TShadows,	// Render_Tile_Shadows.
+	S_Bg_Buildings,	// Render_Buildings.
+	S_Tp_Cells,		// The visible cell walk of GpuTerrain_Prepare_Tactical (inside S_Terrain_Prep).
+	// GPU time of each bgfx view of the previous frame (bgfx's view profiler, on in a benchmark run); the views of bgfxbackend.cpp.
+	S_Gv_Light,		// VIEW_LIGHT.
+	S_Gv_World,		// VIEW_WORLD: the terrain.
+	S_Gv_Objects,	// VIEW_OBJECTS: the sprites.
+	S_Gv_Material,	// VIEW_MATERIAL.
+	S_Gv_Mirror,	// VIEW_MIRROR.
+	S_Gv_Ui,		// VIEW_UI_SPRITES.
+	S_Gv_Show,		// VIEW_WORLD_SHOW: the world shown, water, weather, ground lights.
+	S_Gv_Haze,		// VIEW_POST_HAZE.
+	S_Gv_Post,		// VIEW_POST.
+	S_Gv_Hdr,		// VIEW_HDR_ENERGY and the bloom chain.
+	S_Gv_Overlays,	// VIEW_POST_OVERLAYS.
+	S_Gv_Other,		// Every other view (upload, zoom, prescale, present).
 	S_Count
 };
 
@@ -101,6 +130,10 @@ inline char const * const Names[S_Count] = {
 	"fg_prelude", "ground_light", "layer_underground", "layer_surface", "layer_ground", "layer_air", "layer_top", "obj_sort", "obj_attach",
 	"voxel_add", "voxel_bake", "fg_ui", "combat_fx", "weather", "cloud_setup", "shroudfx_update", "hud_update", "quad_submit",
 	"api_wait", "rt_busy", "rt_cycle",
+	"ll_cells", "ll_fx", "ll_end", "wx_depth", "wx_spores", "wx_atmo", "sun_maps",
+	"bg_tiles", "bg_fogged", "bg_overlays", "bg_terrain", "bg_tshadows", "bg_buildings", "tp_cells",
+	"gv_light", "gv_world", "gv_objects", "gv_material", "gv_mirror", "gv_ui", "gv_show", "gv_haze", "gv_post", "gv_hdr",
+	"gv_overlays", "gv_other",
 };
 static_assert(sizeof(Names) / sizeof(Names[0]) == S_Count, "every stage needs a name");
 

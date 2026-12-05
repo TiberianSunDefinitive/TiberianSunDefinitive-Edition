@@ -96,12 +96,15 @@ namespace
 	int _Serial = 0;				// Rendered frames that tagged something.
 	int _TacX = 0, _TacY = 0;		// This frame's scroll, and last frame's.
 	int _PrevTacX = 0, _PrevTacY = 0;
+	int _TacW = 0, _TacH = 0;		// This frame's tactical view size, and last frame's (a zoom changes it).
+	int _PrevTacW = 0, _PrevTacH = 0;
 	bool _HavePrevTac = false;
+	float _TibCrystalTag = 0.0f;	// Per-frame cached field crystal glow parameter.
 
 	float Game_Clock(void)
 	{
-		// Real seconds at the 15 per second unit the shader and the duration constants use.
-		return static_cast<float>(std::fmod(RenderInterp::Wall_Seconds(), 60000.0) * GpuFoliageLook::GAME_FPS);
+		// Game seconds at the 15 per second unit the shader and the duration constants use.
+		return static_cast<float>(std::fmod(RenderInterp::Game_Seconds(), 60000.0) * GpuFoliageLook::GAME_FPS);
 	}
 
 	void Ensure_Frame(void)
@@ -144,6 +147,10 @@ namespace
 			_HavePrevTac = (_Serial > 1);
 			_TacX = TacticalMap->TacPixelX;
 			_TacY = TacticalMap->TacPixelY;
+			_PrevTacW = _TacW;
+			_PrevTacH = _TacH;
+			_TacW = TacticalRect.Width;
+			_TacH = TacticalRect.Height;
 		}
 
 		float v[GPU_FX_FRAME_FLOATS] = {};
@@ -175,6 +182,10 @@ namespace
 		put(10, GpuVeinLook::AGIT_GAIN, GpuVeinLook::AGIT_STEPS, GpuFloaterLook::GLOW, GpuFloaterLook::CLEAR);
 		put(11, GpuVeinLook::BREATH_AMOUNT, GpuFloaterLook::FLASH, GpuVeinLook::EXCITE_SPEED, GpuVeinLook::EXCITE_AMOUNT - 1.0f);
 		GpuSprite_Set_Fx_Frame(v);
+		float const glow = ((Viewdiag_Effects_Off() & VIEWDIAG_OFF_TIBERIUM_GLOW) != 0)
+			? 0.0f
+			: std::clamp(Dev_Look(DEVLOOK_TIBERIUM), 0.0f, 1.0f) * IonStormClass::Render_Tiberium_Share(false);
+		_TibCrystalTag = 256.0f * std::round(glow * 255.0f);
 	}
 }
 
@@ -367,7 +378,7 @@ bool SpriteFx_Waterfall_Frames(ShapeSet const & shapes, int first, int last, int
 		return false;
 	}
 	double const period = double(count) / double(GpuWaterfallLook::SPRAY_FPS);
-	double const pos = std::fmod(RenderInterp::Wall_Seconds(), period) * double(GpuWaterfallLook::SPRAY_FPS);
+	double const pos = std::fmod(RenderInterp::Game_Seconds(), period) * double(GpuWaterfallLook::SPRAY_FPS);
 	int const step = std::clamp(int(pos), 0, count - 1);
 	float const s = std::clamp(float(pos - double(step)), 0.0f, 1.0f);
 	frame_a = ids[step];
@@ -388,7 +399,7 @@ namespace
 		int Data = 0;					// Overlay data when last drawn.
 		int LastSerial = 0;				// Rendered frame it was last drawn in.
 		float ChangeClock = -1.0e9f;	// Game clock of the change the simulation made (seen while on screen).
-		int Style = 0;					// 0 settled, 1 appeared, 2 changed stage, 3 shrivelled (dead patch).
+		int Style = 0;					// 0 settled, 1 appeared (fading in).
 		float Agit = 0.0f;				// Agitation level, smoothed.
 		float AgitClock = 0.0f;
 		int PointX = 0, PointY = 0;		// The draw point at the last draw, and the scroll then.
@@ -410,8 +421,10 @@ namespace
 		int TacX, TacY;
 		int ZAdjust, Brightness, Ramp;
 		float Start;
+		float Wither;		// The patch's wither when the picture changed: the old picture fades at the look it had.
 	};
 	std::vector<VeinFade> _VeinFades;
+	constexpr size_t VEIN_FADES_MAX = SPRITEFX_VEIN_GHOSTS_MAX;
 
 	// Frames a removed or thinned vein takes to fade (the Developer page's Tiberium scale stretches it; 0: none).
 	float Vein_Fade_Frames(void)
@@ -461,15 +474,16 @@ namespace
 		return 0.0f;
 	}
 
+	// Was the point inside last frame's view? Never across a zoom step: the view then shows cells it did not show before.
 	bool Was_Visible(int px, int py)
 	{
-		if (!_HavePrevTac) {
+		if (!_HavePrevTac || _TacW != _PrevTacW || _TacH != _PrevTacH) {
 			return false;
 		}
 		int const x = px + (_TacX - _PrevTacX);		// Where it was drawn last frame.
 		int const y = py + (_TacY - _PrevTacY);
 		int const margin = 24;
-		return x >= margin && y >= margin && x < TacticalRect.Width - margin && y < TacticalRect.Height - margin;
+		return x >= margin && y >= margin && x < _PrevTacW - margin && y < _PrevTacH - margin;
 	}
 
 	bool Has_Live_Neighbour(int cx, int cy)
@@ -519,6 +533,12 @@ bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zad
 	int const data = int(cell.OverlayData);
 	VeinholeMonsterClass const * owner = Vein_Owner(cell.CellID);
 	bool const dead = owner != nullptr && owner->IsDead;
+	// Wither: every cell of a destroyed veinhole's patch darkens as the patch dies.
+	float patch_wither = 0.0f;
+	if (dead) {
+		float const ramp_frames = GpuVeinLook::WITHER_RAMP * GpuFoliageLook::GAME_FPS;
+		patch_wither = GpuVeinLook::WITHER_LEVEL * Smooth(0.0f, 1.0f, Dead_Age(owner) / ramp_frames);
+	}
 
 	int const key = Vein_Key(cx, cy);
 	auto it = _VeinCells.find(key);
@@ -540,16 +560,12 @@ bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zad
 		it->second.AgitClock = _Clock;
 		it->second.Ghost = false;
 	} else if (it->second.Data != data) {
-		bool const solid_now = data >= OVERLAYDATA_FIRST_SOLID_VEIN;
-		bool const solid_was = it->second.Data >= OVERLAYDATA_FIRST_SOLID_VEIN;
-		it->second.Style = dead ? 3 : ((solid_now && !solid_was) ? 1 : 2);
-		if (solid_was && !solid_now && _VeinFades.size() < 512) {
-			// Thinned (harvested, or a dead patch shrinking): the thick vein it was fades out over the thin one it is now.
+		// Any new picture (grown, thickened, thinned, or a neighbour's change picking another variant) shows at once under
+		// the old one, which fades out over it.
+		it->second.Style = 0;
+		if (_VeinFades.size() < VEIN_FADES_MAX) {
 			VeinCell const & old = it->second;
-			_VeinFades.push_back({ cx, cy, old.Data, old.PointX, old.PointY, old.TacX, old.TacY, old.ZAdjust, old.Brightness, old.Ramp, _Clock });
-			if (!dead) {
-				it->second.Style = 0;
-			}
+			_VeinFades.push_back({ cx, cy, old.Data, old.PointX, old.PointY, old.TacX, old.TacY, old.ZAdjust, old.Brightness, old.Ramp, _Clock, patch_wither });
 		}
 		it->second.ChangeClock = _Clock;
 		it->second.Data = data;
@@ -576,33 +592,15 @@ bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zad
 	float const phase = (top + (bot - top) * fy) * TWO_PI;
 	int const dir16 = 16;
 
-	// Growth: creep and fade in over GROW_SECONDS of game time after the change.
-	float scale = 1.0f;
+	// Growth: a new cell fades in over GROW_SECONDS after it appeared; it is never scaled (a smaller cell opens seams).
+	float const scale = 1.0f;
 	float fade = 1.0f;
 	float const frames = GpuVeinLook::GROW_SECONDS * GpuFoliageLook::GAME_FPS;
 	float const age = (_Clock - e.ChangeClock) / frames;
-	float pulse_wither = 0.0f;
-	if (e.Style != 0 && age >= 0.0f && age < 1.0f) {
-		float const u = Smooth(0.0f, 1.0f, age);
-		if (e.Style == 1) {
-			scale = GpuVeinLook::APPEAR_SCALE + (1.0f - GpuVeinLook::APPEAR_SCALE) * u;
-			fade = GpuVeinLook::APPEAR_FADE + (1.0f - GpuVeinLook::APPEAR_FADE) * u;
-		} else if (e.Style == 2) {
-			scale = GpuVeinLook::ADVANCE_SCALE + (1.0f - GpuVeinLook::ADVANCE_SCALE) * u;
-			fade = GpuVeinLook::ADVANCE_FADE + (1.0f - GpuVeinLook::ADVANCE_FADE) * u;
-		} else {
-			pulse_wither = 1.0f - u;	// A cell of a dead patch that just thinned: shrivels, then settles at the patch's level.
-		}
+	if (e.Style == 1 && age >= 0.0f && age < 1.0f) {
+		fade = GpuVeinLook::APPEAR_FADE + (1.0f - GpuVeinLook::APPEAR_FADE) * Smooth(0.0f, 1.0f, age);
 	}
-
-	// Wither: every cell of a destroyed veinhole's patch darkens and shrinks as the patch dies.
-	float wither = 0.0f;
-	if (dead) {
-		float const ramp_frames = GpuVeinLook::WITHER_RAMP * GpuFoliageLook::GAME_FPS;
-		wither = GpuVeinLook::WITHER_LEVEL * Smooth(0.0f, 1.0f, Dead_Age(owner) / ramp_frames);
-	}
-	wither = wither + (1.0f - wither) * pulse_wither;
-	scale *= 1.0f - GpuVeinLook::WITHER_SHRINK * wither;
+	float const wither = patch_wither;
 
 	// Agitation: the vein-attack animation is alive on this cell (a unit is being hurt there).
 	float const dc = (_Clock >= e.AgitClock && _Clock - e.AgitClock < 120.0f) ? (_Clock - e.AgitClock) : 0.0f;
@@ -645,6 +643,7 @@ int SpriteFx_Vein_Ghosts(SpriteFxVeinGhost * out, int max_count)
 			g.Brightness = f.Brightness;
 			g.Ramp = f.Ramp;
 			g.Progress = u;
+			g.Wither = f.Wither;
 		}
 		++i;
 	}
@@ -668,6 +667,7 @@ int SpriteFx_Vein_Ghosts(SpriteFxVeinGhost * out, int max_count)
 				g.Brightness = e.Brightness;
 				g.Ramp = e.Ramp;
 				g.Progress = u;
+				g.Wither = -1.0f;
 			}
 		} else if (e.LastSerial == _Serial - 1) {
 			// Drawn last frame, not yet this one. If the simulation has removed the veins from the cell and the cell is
@@ -711,9 +711,10 @@ bool SpriteFx_Tag_Vein_Ghost(SpriteFxVeinGhost const & g)
 	}
 	Ensure_Frame();
 	float const u = Smooth(0.0f, 1.0f, g.Progress);
-	float const scale = 1.0f - GpuVeinLook::WITHER_SHRINK * 2.0f * u;
+	float const scale = 1.0f;
 	float const fade = 1.0f - u;
-	float const wither = 0.35f + 0.65f * u;
+	// A removed cell withers as it goes; the old picture of a changed cell keeps the look the cell has.
+	float const wither = (g.Wither < 0.0f) ? 0.35f + 0.65f * u : g.Wither;
 	float p0, p1, p2;
 	Pack_Vein(0.0f, 16, scale, fade, wither, 0.0f, p0, p1, p2);
 	GpuSprite_Set_Fx(GPU_FX_VEIN, p0, p1, p2);
@@ -929,7 +930,7 @@ namespace
 	// Interior light 0 .. 1: eased over half a second to off while the structure is dark (unpowered, off, EMP).
 	float Dome_Level(BuildingClass const & b)
 	{
-		double const now = RenderInterp::Wall_Seconds();
+		double const now = RenderInterp::Game_Seconds();
 		float const target = b.Lights_Dark() ? 0.0f : 1.0f;
 		auto it = _DomeLights.find(b.ID);
 		if (it == _DomeLights.end()) {
@@ -1284,6 +1285,31 @@ bool SpriteFx_Tag_Flora(TerrainTypeClass const & type, int cx, int cy, bool idle
 }
 
 
+bool SpriteFx_Tag_Silo_Fill(int cx, int cy)
+{
+	if (!SpriteFx_Active()) {
+		return false;
+	}
+	Ensure_Frame();
+	float const glow = ((Viewdiag_Effects_Off() & VIEWDIAG_OFF_TIBERIUM_GLOW) != 0) ? 0.0f : std::clamp(Dev_Look(DEVLOOK_TIBERIUM), 0.0f, 1.0f) * IonStormClass::Render_Tiberium_Share(false);
+	// The flora effect with the unit palette's crystal mask (3), no sway and no breath.
+	GpuSprite_Set_Fx(GPU_FX_FLORA, 0.0f, Hash01(cx, cy) * TWO_PI + 8.0f * 3.0f, 256.0f * std::round(glow * 255.0f));
+	return true;
+}
+
+
+bool SpriteFx_Tag_Tiberium_Field(int cx, int cy, float growth)
+{
+	if (!SpriteFx_Active()) {
+		return false;
+	}
+	Ensure_Frame();
+	// The flora effect in its field crystal form (pod 3), the remap ramp's crystal mask (1), no sway and no breath.
+	GpuSprite_Set_Fx(GPU_FX_FLORA, std::clamp(growth, 0.0f, 1.0f), Hash01(cx, cy) * TWO_PI + 8.0f * 1.0f + 32.0f * 3.0f, _TibCrystalTag);
+	return true;
+}
+
+
 int SpriteFx_Flora_Frame(TerrainTypeClass const & type, int cx, int cy, int frame)
 {
 	SpriteFxFlora const * flora = SpriteFx_Flora(type);
@@ -1291,7 +1317,7 @@ int SpriteFx_Flora_Frame(TerrainTypeClass const & type, int cx, int cy, int fram
 		return frame;
 	}
 	double const n = double(flora->LoopFrames);
-	double const s = std::fmod(RenderInterp::Wall_Seconds(), 60000.0) * double(flora->LoopFps) + double(Hash01(cx + 31, cy + 17)) * n;
+	double const s = std::fmod(RenderInterp::Game_Seconds(), 60000.0) * double(flora->LoopFps) + double(Hash01(cx + 31, cy + 17)) * n;
 	return std::clamp(int(std::fmod(s, n)), 0, flora->LoopFrames - 1);
 }
 

@@ -3039,7 +3039,11 @@ bool DSAudio::Start_Primary_Sound_Buffer (bool forced)
 {
 	DWORD status;
 
-	if (SoundObject != NULL && !AudioDone && PrimaryBufferPtr && GameInFocus){
+	/*
+	**	While Discord's overlay holds the focus the sound is kept on (Audio_Kept_Unfocused) and Call_Back
+	**	still runs the music and speech; their new samples must be able to start the buffer as well.
+	*/
+	if (SoundObject != NULL && !AudioDone && PrimaryBufferPtr && (GameInFocus || Audio_Kept_Unfocused())){
 
 		LOCK_GLOBAL_MUTEX();
 
@@ -3290,13 +3294,26 @@ int DSAudio::Sample_Copy(SampleTrackerType *st, void ** source, int * ssize, voi
 static std::mutex _ServiceLock;
 static std::atomic<DWORD> _LastService{0};
 static std::atomic<bool> _KeeperStarted{false};
+static std::atomic<bool> _KeepUnfocused{false};
+
+
+void Audio_Keep_Unfocused(bool keep)
+{
+	_KeepUnfocused = keep;
+}
+
+
+bool Audio_Kept_Unfocused(void)
+{
+	return(_KeepUnfocused);
+}
 
 
 static void Audio_Keeper(void)
 {
 	for (;;) {
 		Sleep(25);
-		if (!Audio_Available() || !GameInFocus) continue;
+		if (!Audio_Available() || !(GameInFocus || _KeepUnfocused)) continue;
 		if (GetTickCount() - _LastService < 60) continue;
 		std::lock_guard<std::mutex> lock(_ServiceLock);
 		Audio.Sound_Callback();

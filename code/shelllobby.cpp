@@ -27,6 +27,7 @@
 #include "netdlg.h"
 #include "netdlg2.h"
 #include "netshare.h"
+#include "playercolors.h"
 #include "preview.h"
 #include "session.h"
 #include "shellmenu.h"
@@ -53,11 +54,6 @@ struct LogLineType
 
 std::deque<LogLineType> Log;
 size_t const LOG_LIMIT = 200;
-
-int const ColorText[8] = {
-	TXT_GOLD, TXT_RED, TXT_BLUE, TXT_GREEN,
-	TXT_ORANGE, TXT_SKY_BLUE, TXT_PURPLE, TXT_PINK
-};
 
 enum LobbyHitType {
 	LH_GAME,
@@ -143,7 +139,7 @@ bool Lobby_Ion_Storms(bool weather, bool & enabled)
 bool Lobby_Offers_Mode(int index)
 {
 	GameModeType const & mode = GameModes::At(index);
-	return(mode.Teams != MODETEAMS_FIXED && (mode.MaxPlayers >= MAX_PLAYERS || mode.Horde) && mode.MapMaxPlayers == 0);
+	return(mode.Teams != MODETEAMS_FIXED && (mode.MaxPlayers >= DEFAULT_MAX_PLAYERS || mode.Horde) && mode.MapMaxPlayers == 0);
 }
 
 
@@ -208,6 +204,9 @@ class LobbyScreenClass : public ShellScreenClass
 	public:
 		LobbyScreenClass(void);
 
+		// Test only (-SHELLSHOT=): pictures of the game list and of a hosted and a joined room.
+		void Shoot(char const * folder);
+
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
 		virtual int Click(int id, int arg, int direction) override;
@@ -228,6 +227,7 @@ class LobbyScreenClass : public ShellScreenClass
 		void Render_Maps(ShellCanvasClass & canvas, float x, float y, float w, float h);
 		void Refresh_Preview(void);
 
+		int ShotDialog = 0;		// Test only: the dialog the pictures stand for (no dialog is open then).
 		std::string Chat;
 		bool EditingName;
 		std::string Name;
@@ -327,7 +327,7 @@ void LobbyScreenClass::Refresh_Preview(void)
 
 void LobbyScreenClass::Render(ShellCanvasClass & canvas)
 {
-	int dialog = Net2_Shell_Dialog();
+	int dialog = ShotDialog != 0 ? ShotDialog : Net2_Shell_Dialog();
 	if (dialog == IDD_MPLAYER_HOST) {
 		Render_Room(canvas, true);
 	} else if (dialog == IDD_MPLAYER_GUEST) {
@@ -453,18 +453,21 @@ void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 	y += 136.0f;
 
 	canvas.Text(px + 32.0f, y, "COLOR", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+	// Two rows of eight: the game's colours, then the added ones.
 	float sw = (pw - 64.0f - 7 * 12.0f) / 8.0f;
-	for (int color = 0; color < 8; color++) {
-		float sx = px + 32.0f + color * (sw + 12.0f);
-		canvas.Fill(sx, y + 30.0f, sw, sw, Shell_Colorref_To_RGB(PlayerColorTable[color]));
+	for (int color = 0; color < PlayerColors::COUNT; color++) {
+		float sx = px + 32.0f + (color % 8) * (sw + 12.0f);
+		float sy = y + 30.0f + (color / 8) * (sw + 16.0f);
+		canvas.Fill(sx, sy, sw, sw, Shell_Colorref_To_RGB(PlayerColorTable[color]));
 		if (color == Session.ColorIdx) {
-			canvas.Frame(sx - 6.0f, y + 24.0f, sw + 12.0f, sw + 12.0f, 4.0f, SHELL_WHITE);
+			canvas.Frame(sx - 6.0f, sy - 6.0f, sw + 12.0f, sw + 12.0f, 4.0f, SHELL_WHITE);
 		} else if (Is_Hover(LH_COLOR, color)) {
-			canvas.Frame(sx - 4.0f, y + 26.0f, sw + 8.0f, sw + 8.0f, 2.0f, SHELL_SOFT);
+			canvas.Frame(sx - 4.0f, sy - 4.0f, sw + 8.0f, sw + 8.0f, 2.0f, SHELL_SOFT);
 		}
-		Hit(sx, y + 30.0f, sw, sw, LH_COLOR, color);
+		Hit(sx, sy, sw, sw, LH_COLOR, color);
+		Tip(sx, sy, sw, sw, Player_Color_Name(color));
 	}
-	y += sw + 70.0f;
+	y += 2.0f * sw + 16.0f + 70.0f;
 
 	canvas.Fill(px + 32.0f, y, pw - 64.0f, 2.0f, SHELL_RULE);
 	y += 24.0f;
@@ -480,7 +483,7 @@ void LobbyScreenClass::Render_Browser(ShellCanvasClass & canvas)
 	} else {
 		for (int index = 0; index < Session.Players.Count() && y + 52.0f < top + height; index++) {
 			NodeNameType const * player = Session.Players[index];
-			int color = std::clamp((int)player->Player.Color, 0, 7);
+			int color = std::clamp((int)player->Player.Color, 0, PlayerColors::COUNT - 1);
 			canvas.Fill(px + 32.0f, y + 10.0f, 22.0f, 22.0f, Shell_Colorref_To_RGB(PlayerColorTable[color]));
 			canvas.Text(px + 72.0f, y, Shell_From_Ansi(player->Name).c_str(), SHELL_FONT_BODY, 28.0f, SHELL_WHITE);
 			canvas.Text(px + pw - 32.0f, y + 6.0f, Shell_Upper(House_Name(player->Player.House)).c_str(), SHELL_FONT_MONO, 20.0f, House_Color(player->Player.House), SHELL_ALIGN_RIGHT, 0.12f);
@@ -576,27 +579,54 @@ void LobbyScreenClass::Render_Players(ShellCanvasClass & canvas, float x, float 
 {
 	Panel(canvas, x, y, w, h);
 	float top = Panel_Head(canvas, x, y, w, "PLY", "PLAYERS", SHELL_WHITE) + 8.0f;
-	float rowh = 72.0f;
-	for (int index = 0; index < Session.Players.Count() && top + rowh <= y + h; index++) {
+
+	// Eight rows fit; more players are listed in two columns of shorter rows, the side as a
+	// coloured mark and the full name, side and state in the row's hover text.
+	int const count = Session.Players.Count();
+	bool const two = count > 8;
+	int const per = two ? (count + 1) / 2 : 8;
+	float const rowh = two ? 72.0f * 8.0f / per : 72.0f;
+	float const colw = two ? (w - 24.0f) / 2.0f : w;
+	for (int index = 0; index < count; index++) {
 		NodeNameType const * player = Session.Players[index];
+		float const cx = x + (two ? (index / per) * (colw + 24.0f) : 0.0f);
+		float const cy = top + (two ? index % per : index) * rowh;
+		if (cy + rowh > y + h) break;
 		bool is_host = strcmp(player->Name, Session.GameName) == 0;
 		bool is_me = strcmp(player->Name, Session.Handle) == 0;
-		int color = std::clamp((int)player->Player.Color, 0, 7);
-		canvas.Fill(x + 32.0f, top + 18.0f, 32.0f, 32.0f, Shell_Colorref_To_RGB(PlayerColorTable[color]));
-		std::string name = Shell_From_Ansi(player->Name);
-		if (is_me) name += "  (you)";
-		canvas.Text(x + 90.0f, top + 14.0f, name.c_str(), SHELL_FONT_BODY_BOLD, 28.0f, SHELL_WHITE);
+		int color = std::clamp((int)player->Player.Color, 0, PlayerColors::COUNT - 1);
 		int const house = Shown_House(player->Player.House);
-		canvas.Text(x + w * 0.55f, top + 20.0f, Shell_Upper(House_Name(house)).c_str(), SHELL_FONT_MONO, 22.0f, House_Color(house), SHELL_ALIGN_LEFT, 0.12f);
 		char const * state = is_host ? "HOST" : (player->Player.Status != 0 ? "READY" : "NOT READY");
 		unsigned stateink = is_host ? SHELL_BLUE : (player->Player.Status != 0 ? SHELL_GREEN : SHELL_MUTED);
-		float statex = x + w - (host && !is_host ? 220.0f : 40.0f);
-		canvas.Text(statex, top + 20.0f, state, SHELL_FONT_MONO, 22.0f, stateink, SHELL_ALIGN_RIGHT, 0.12f);
-		if (host && !is_host && !is_me) {
-			Button(canvas, x + w - 200.0f, top + 10.0f, 160.0f, 52.0f, "KICK", LH_KICK, index, false);
+		std::string name = Shell_From_Ansi(player->Name);
+		if (is_me) name += "  (you)";
+		if (!two) {
+			canvas.Fill(cx + 32.0f, cy + 18.0f, 32.0f, 32.0f, Shell_Colorref_To_RGB(PlayerColorTable[color]));
+			canvas.Text(cx + 90.0f, cy + 14.0f, name.c_str(), SHELL_FONT_BODY_BOLD, 28.0f, SHELL_WHITE);
+			canvas.Text(cx + w * 0.55f, cy + 20.0f, Shell_Upper(House_Name(house)).c_str(), SHELL_FONT_MONO, 22.0f, House_Color(house), SHELL_ALIGN_LEFT, 0.12f);
+			float statex = cx + w - (host && !is_host ? 220.0f : 40.0f);
+			canvas.Text(statex, cy + 20.0f, state, SHELL_FONT_MONO, 22.0f, stateink, SHELL_ALIGN_RIGHT, 0.12f);
+			if (host && !is_host && !is_me) {
+				Button(canvas, cx + w - 200.0f, cy + 10.0f, 160.0f, 52.0f, "KICK", LH_KICK, index, false);
+			}
+			canvas.Fill(cx + 24.0f, cy + rowh - 2.0f, w - 48.0f, 2.0f, 0x15181C);
+			continue;
 		}
-		canvas.Fill(x + 24.0f, top + rowh - 2.0f, w - 48.0f, 2.0f, 0x15181C);
-		top += rowh;
+
+		float const mid = cy + rowh / 2.0f;
+		canvas.Fill(cx + 24.0f, mid - 13.0f, 26.0f, 26.0f, Shell_Colorref_To_RGB(PlayerColorTable[color]));
+		canvas.Fill(cx + 56.0f, mid - 13.0f, 6.0f, 26.0f, House_Color(house));
+		float const kickw = host && !is_host && !is_me ? 110.0f : 0.0f;
+		float const statew = 150.0f;
+		std::string const shown = Fit(canvas, name.c_str(), SHELL_FONT_BODY_BOLD, 24.0f, colw - 90.0f - statew - kickw - 24.0f);
+		canvas.Text(cx + 76.0f, mid - 15.0f, shown.c_str(), SHELL_FONT_BODY_BOLD, 24.0f, SHELL_WHITE);
+		canvas.Text(cx + colw - 16.0f - kickw, mid - 11.0f, state, SHELL_FONT_MONO, 18.0f, stateink, SHELL_ALIGN_RIGHT, 0.12f);
+		if (kickw > 0.0f) {
+			Button(canvas, cx + colw - kickw, mid - 22.0f, kickw - 12.0f, 44.0f, "KICK", LH_KICK, index, false);
+		}
+		std::string const tip = Shell_From_Ansi(player->Name) + " " SHELL_DOT " " + House_Name(house) + " " SHELL_DOT " " + Player_Color_Name(color);
+		Tip(cx + 16.0f, cy, colw - 32.0f - kickw, rowh, tip.c_str());
+		canvas.Fill(cx + 16.0f, cy + rowh - 2.0f, colw - 32.0f, 2.0f, 0x15181C);
 	}
 }
 
@@ -618,8 +648,8 @@ void LobbyScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float y,
 	char const * sidename = side >= 0 && side < sides ? House_Name(Shown_House(Net2_Shell_Combo_Data(IDC_YOURSIDE, side))) : "?";
 	Cycler(canvas, x + 32.0f, top, w - 64.0f, 64.0f, sidename, LH_SIDE, 0, (forced >= 0 ? can_watch : sides > 1) && !Net2_Shell_Game_Started());
 	top += 80.0f;
-	int color = std::clamp(Net2_Shell_Get_Combo(IDC_YOURCOLOR), 0, 7);
-	Cycler(canvas, x + 32.0f, top, w - 64.0f, 64.0f, Fetch_String(ColorText[color]), LH_MYCOLOR, 0, !Net2_Shell_Game_Started(), Shell_Colorref_To_RGB(PlayerColorTable[color]));
+	int color = std::clamp(Net2_Shell_Get_Combo(IDC_YOURCOLOR), 0, PlayerColors::COUNT - 1);
+	Cycler(canvas, x + 32.0f, top, w - 64.0f, 64.0f, Player_Color_Name(color), LH_MYCOLOR, 0, !Net2_Shell_Game_Started(), Shell_Colorref_To_RGB(PlayerColorTable[color]));
 	top += 100.0f;
 
 	top = Panel_Head(canvas, x, top, w, "RUL", host ? "RULES" : "HOST'S RULES", SHELL_AMBER) + 20.0f;
@@ -945,7 +975,7 @@ int LobbyScreenClass::Click(int id, int arg, int direction)
 
 		case LH_MYCOLOR: {
 			int at = std::max(0, Net2_Shell_Get_Combo(IDC_YOURCOLOR));
-			Net2_Shell_Set_Combo(IDC_YOURCOLOR, (at + direction + 8) % 8);
+			Net2_Shell_Set_Combo(IDC_YOURCOLOR, (at + direction + PlayerColors::COUNT) % PlayerColors::COUNT);
 			break;
 		}
 
@@ -1084,6 +1114,65 @@ void Shell_Lobby_Log(int color, char const * text)
 	while (Log.size() > LOG_LIMIT) {
 		Log.pop_front();
 	}
+}
+
+
+// Test only (-SHELLSHOT=): the network lobby with no network: the game list with the sixteen
+// colour swatches, and the room of a Sole Survivor game hosted and joined, with eight and with
+// sixteen players, at 3840x2160 and 1920x1080. The dialogs underneath are not open, so the
+// side, colour and rule controls read as empty.
+void LobbyScreenClass::Shoot(char const * folder)
+{
+	int const mode = GameModes::Find("SoleSurvivor");
+	Session.Options.GameMode = std::max(0, mode);
+	strcpy(Session.Options.ScenarioDescription, "Ice Cliffs");
+	strcpy(Session.GameName, "Commander1");
+	std::vector<int> sides;
+	for (int index = 0; index < HouseTypes.Count(); index++) {
+		if (HouseTypes[index]->IsMultiplay) sides.push_back(index);
+	}
+	struct {
+		char const * Name;
+		int Dialog;
+		int Players;
+		char const * Handle;
+	} const shots[] = {
+		{"browser", -1, 16, "Commander1"},
+		{"host_8", IDD_MPLAYER_HOST, 8, "Commander1"},
+		{"host_16", IDD_MPLAYER_HOST, 16, "Commander1"},
+		{"guest_16", IDD_MPLAYER_GUEST, 16, "Commander9"},
+	};
+	for (auto const & shot : shots) {
+		while (Session.Players.Count() > 0) {
+			delete Session.Players[0];
+			Session.Players.Delete_Index(0);
+		}
+		for (int seat = 0; seat < shot.Players; seat++) {
+			NodeNameType * node = new NodeNameType;
+			snprintf(node->Name, sizeof(node->Name), "Commander%d", seat + 1);
+			node->Player.House = sides.empty() ? 0 : sides[(size_t)seat % sides.size()];
+			node->Player.Color = seat;
+			node->Player.Status = (seat % 3 == 1) ? 0 : 1;
+			Session.Players.Add(node);
+		}
+		strcpy(Session.Handle, shot.Handle);
+		Session.ColorIdx = 11;
+		ShotDialog = shot.Dialog;
+		int const sizes[2][2] = {{3840, 2160}, {1920, 1080}};
+		for (auto const & size : sizes) {
+			char path[MAX_PATH];
+			snprintf(path, sizeof(path), "%s/lobby_%s_%dx%d.bmp", folder, shot.Name, size[0], size[1]);
+			Snapshot(path, size[0], size[1]);
+		}
+	}
+	ShotDialog = 0;
+}
+
+
+void Shell_Lobby_Shoot(char const * folder)
+{
+	LobbyScreenClass screen;
+	screen.Shoot(folder);
 }
 
 

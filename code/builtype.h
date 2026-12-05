@@ -609,6 +609,9 @@ class BuildingTypeClass : public TechnoTypeClass
 		int PaveMaxSpan;
 		int PaveSlopeSpan;
 
+		// A PaveLevels type that clears pavement back to bare ground instead of laying it (PaveRemove=, Definitive only; paveplan.h).
+		bool IsPaveRemove;
+
 		/*
 		 * Sounds played as this building's gate rises and lowers (GateUpSound=, GateDownSound=).
 		 * VOC_NONE uses [AudioVisual] GateUp= and GateDown=.

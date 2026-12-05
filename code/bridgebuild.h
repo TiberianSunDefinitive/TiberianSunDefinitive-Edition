@@ -15,44 +15,37 @@
 
 /*
  * Build-in of repaired bridge segments in the GPU world view (docs/gpu_damage_look.md, "Bridge repair
- * build-in"). Pure timing functions on the render clock; no engine types, nothing saved, nothing the
- * simulation reads. damagefx.cpp keeps the record and tags the sprites, fs_gpusprite.sc Bridge_Build
- * reveals the pixels; tests/bridgebuild checks the timing.
+ * build-in"): the segments a repair restores appear whole, one after another, starting with the one nearest the
+ * repair hut. A segment that was standing before the repair is not part of the sequence. Pure timing on the render
+ * clock; no engine types, nothing saved, nothing the simulation reads. damagefx.cpp keeps the record and hides the
+ * sprites of a segment still waiting; tests/bridgebuild checks the rules.
  */
 namespace BridgeBuild {
 
 namespace Look {
-	static constexpr float DURATION_S = 1.4f;		// One segment, from nothing to whole.
-	static constexpr float STAGGER_S = 0.16f;		// Start delay per cell of distance from the repair hut.
-	static constexpr int HUT_REACH = 2;				// Cells nearest the hut start at once (the hut stands beside the span's end).
-	static constexpr float MAX_DELAY_S = 4.0f;		// Far segments of a long span start together after this.
-	static constexpr float GLOW = 0.55f;			// Strength of the warm edge on the reveal front; none under Reduce flashes.
-	static constexpr int MAX_CELLS = 2048;			// Records kept at once.
+	static constexpr float STAGGER_S = 0.20f;		// Between a segment and the next one a cell further from the hut.
+	static constexpr float MAX_DELAY_S = 6.0f;		// The far segments of a very long span appear together after this.
+	static constexpr int MAX_CELLS = 8192;			// Records kept at once.
 }
 
-// Seconds before a segment `distance` cells from the hut starts to come in.
-inline float Start_Delay(int distance)
+// Seconds before a segment `distance` cells from the hut appears, the restored segment nearest the hut being `first` cells from it.
+inline float Start_Delay(int distance, int first)
 {
-	int const steps = std::max(0, std::abs(distance) - Look::HUT_REACH);
+	int const steps = std::max(0, std::abs(distance) - std::abs(first));
 	return std::min(Look::MAX_DELAY_S, static_cast<float>(steps) * Look::STAGGER_S);
 }
 
-// The segment's reveal, 0 (not drawn) to 1 (whole), `age` seconds after the repair; a negative age waits.
-inline float Progress(float age, float delay)
+// True once a segment is shown, `age` seconds after its start time; its record can then go.
+inline bool Shown(float age)
 {
-	return std::clamp((age - delay) / Look::DURATION_S, 0.0f, 1.0f);
+	return age >= 0.0f;
 }
 
-// True once the segment is whole and its record can go.
-inline bool Finished(float age, float delay)
+// A low bridge piece (1 for OVERLAY_LOWBRIDGE_01 .. 28 for _28, damagelook.h Low_Bridge_Look) the repair replaced: only
+// the gap of a destroyed span (27, 28) comes in; a standing piece (whole, damaged, a flank beside the gap) is swapped at once.
+inline bool Low_Piece_Comes_In(int index)
 {
-	return age - delay >= Look::DURATION_S;
-}
-
-// Strength of the glowing edge: the front is steady (no flicker); Reduce flashes removes it.
-inline float Edge_Glow(bool reduce_flashes)
-{
-	return reduce_flashes ? 0.0f : Look::GLOW;
+	return index == 27 || index == 28;
 }
 
 // Chebyshev distance in cells from the hut.

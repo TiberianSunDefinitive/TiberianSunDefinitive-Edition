@@ -31,23 +31,26 @@ int main()
 {
 	using namespace BridgeBuild;
 
-	Check(Start_Delay(0) == 0.0f && Start_Delay(Look::HUT_REACH) == 0.0f, "the cells beside the hut start at once");
-	Check(Start_Delay(Look::HUT_REACH + 1) == Look::STAGGER_S, "each cell further out starts one step later");
-	Check(Start_Delay(-5) == Start_Delay(5), "distance has no sign");
-	Check(Start_Delay(1000) == Look::MAX_DELAY_S, "far segments start after the cap");
+	Check(Start_Delay(0, 0) == 0.0f && Start_Delay(4, 4) == 0.0f, "the restored segment nearest the hut appears at once");
+	Check(Start_Delay(5, 4) == Look::STAGGER_S && Start_Delay(7, 4) == 3.0f * Look::STAGGER_S, "each segment further out appears one step later");
+	Check(Start_Delay(3, 4) == 0.0f, "a segment nearer than the first never waits");
+	Check(Start_Delay(-6, 2) == Start_Delay(6, 2), "distance has no sign");
+	Check(Start_Delay(1000, 0) == Look::MAX_DELAY_S, "far segments appear after the cap");
 	bool mono = true;
 	for (int d = 0; d < 60; ++d) {
-		mono = mono && Start_Delay(d + 1) >= Start_Delay(d);
+		mono = mono && Start_Delay(d + 1, 0) > Start_Delay(d, 0) - 1.0e-6f && Start_Delay(d + 1, 0) - Start_Delay(d, 0) <= Look::STAGGER_S + 1.0e-6f;
 	}
-	Check(mono, "the start delay never falls with distance");
+	Check(mono, "segments appear in order of distance, one step apart at most");
+	Check(Look::STAGGER_S >= 0.1f && Look::STAGGER_S <= 0.4f && Look::MAX_DELAY_S >= 20.0f * Look::STAGGER_S, "a usual span appears one segment at a time within a few seconds");
 
-	Check(Progress(-1.0f, 0.5f) == 0.0f && Progress(0.5f, 0.5f) == 0.0f, "nothing is shown before the start");
-	Check(Progress(0.5f + Look::DURATION_S * 0.5f, 0.5f) > 0.49f && Progress(0.5f + Look::DURATION_S * 0.5f, 0.5f) < 0.51f, "half way through is half");
-	Check(Progress(100.0f, 0.5f) == 1.0f, "a finished segment is whole");
-	Check(!Finished(1.0f, 0.0f) && Finished(Look::DURATION_S, 0.0f) && Finished(5.0f, 1.0f), "a record is finished once whole");
-	Check(Look::DURATION_S >= 1.0f && Look::DURATION_S <= 2.0f, "a segment takes one to two seconds");
+	Check(!Shown(-0.01f) && Shown(0.0f) && Shown(3.0f), "a segment is hidden until its start, then whole");
 
-	Check(Edge_Glow(true) == 0.0f && Edge_Glow(false) > 0.0f, "Reduce flashes removes the glowing edge");
+	Check(Low_Piece_Comes_In(27) && Low_Piece_Comes_In(28), "the gap of a low bridge comes in");
+	bool standing = true;
+	for (int i = 1; i <= 26; ++i) {
+		standing = standing && !Low_Piece_Comes_In(i);
+	}
+	Check(standing, "a standing low bridge piece is swapped at once");
 	Check(Cell_Distance(10, 20, 13, 18) == 3 && Cell_Distance(5, 5, 5, 5) == 0, "cell distance is the larger axis");
 
 	return Failures == 0 ? 0 : 1;

@@ -77,6 +77,7 @@ unsigned char EventClass::EventLength[EventClass::LAST_EVENT] = {
 	size_of(EventClass, Data.DropCutoff),            // DROP_QUERY
 	size_of(EventClass, Data.DropCutoff),            // DROP_NEED
 	size_of(EventClass, Data.DropCutoff),            // DROP_RELAY
+	size_of(EventClass, Data.Stance),                // LIGHT_MODE
 };
 
 char const * EventClass::EventNames[EventClass::LAST_EVENT] = {
@@ -136,6 +137,7 @@ char const * EventClass::EventNames[EventClass::LAST_EVENT] = {
 	"DROP_QUERY",
 	"DROP_NEED",
 	"DROP_RELAY",
+	"LIGHT_MODE",
 };
 
 static_assert(offsetof(EventClass, Data.DropCutoff.Delay) - offsetof(EventClass, Data.DropCutoff) ==

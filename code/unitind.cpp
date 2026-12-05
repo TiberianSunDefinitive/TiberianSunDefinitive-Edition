@@ -308,7 +308,7 @@ float UnitInd_Scale(void)
 }
 
 
-void UnitInd_Health_Bar(void const * owner, Point2D const & a, Point2D const & b, float ratio, float yellow, float red, float thickness)
+void UnitInd_Health_Bar(void const * owner, Point2D const & center, bool infantry, float ratio, float yellow, float red, float thickness)
 {
 	using namespace UnitIndLogic;
 	float const s = UnitInd_Scale();
@@ -318,13 +318,14 @@ void UnitInd_Health_Bar(void const * owner, Point2D const & a, Point2D const & b
 	Bar_Update(state, ratio, now);
 	float const level = Object_Level(owner, &state);
 
-	// a and b are the bar's left and right edges (pixel edges, not centres) at its centre line. Every part is a whole-pixel rectangle that does not overlap another, so the fill starts exactly at the left edge and the bar ends where the stock row of pips ends.
-	int const left = a.X, right = b.X;
-	if (right - left < 2) return;
+	// Every part is a whole-pixel rectangle that does not overlap another; the outline is the outer edge of the select frame's bar box, so the bar shares the brackets' ends and top.
 	int const rows = std::max(3, (int)std::lround(thickness * s));
 	int const edge = std::max(1, (int)std::lround(0.6f * s));
-	int const top = a.Y - rows / 2;
-	int const bottom = top + rows;
+	BarRect const outer = Unit_Bar_Rect(center.X, center.Y, infantry, rows + 2 * edge);
+	int const left = outer.Left + edge, right = outer.Right - edge;
+	int const top = outer.Top + edge;
+	int const bottom = outer.Bottom - edge;
+	if (right - left < 2) return;
 
 	ToneType const tone = Bar_Tone(ratio, yellow, red);
 	unsigned const mid = tone == TONE_GREEN ? INK_GREEN_MID : (tone == TONE_YELLOW ? INK_GOLD_MID : INK_RED_MID);

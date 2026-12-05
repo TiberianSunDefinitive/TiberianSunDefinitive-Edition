@@ -149,6 +149,18 @@ class MapClass: public GScreenClass
 		bool Unregister_Subzone_Connections(Cell const & cell);
 
 		/*
+		 * Cliff leaps (cliffleap.h, mapleap.cpp): links built from the terrain, and the movement zones they join for
+		 * a type that may leap. Derived from saved data and rebuilt when needed, so nothing of it is saved.
+		 */
+		void Cliff_Leap_Reset(void);
+		void Cliff_Leap_Zones_Changed(void);
+		int Cliff_Leap_Link_Count(void);
+		bool Is_Same_Leap_Zone(Cell const & from, Cell const & to, MZoneType mzone, int levels, bool up, bool from_bridge = false, bool to_bridge = false);
+		bool Zone_Reaches_By_Drop(int from_zone, int to_zone, MZoneType mzone, int levels);
+		bool Cliff_Leap_Next(Cell const & from, Cell const & to, MZoneType mzone, int levels, bool up, bool from_bridge, Cell & takeoff, Cell & landing, TechnoClass const * self = NULL);
+		bool Cliff_Leap_Shortcut(Cell const & from, Cell const & to, MZoneType mzone, int levels, bool up, bool from_bridge, bool to_bridge, FootClass const * foot, Cell & takeoff, Cell & landing, bool from_only = false);
+
+		/*
 		 * Zone / subzone connection graph
 		 */
 		void Reset_All_Subzones(void);

@@ -20,8 +20,12 @@ $input v_color0, v_texcoord0, v_texcoord1
  *  7  soft streak: as 0, with a soft cross-section, a round head and a tapering tail (weather particles).
  *  8  wisp:    texcoord0 = offset in radii, y = solid core, z = noise seed, w = irregularity 0 .. 0.6.
  *              A soft blob with a ragged, noise-bent outline and a patchy density (dust, mist).
+ *  9  bank:    as 8, for a mist or gas bank lying on the ground. Its code is the depth of the ground
+ *              under the quad's centre; the ground is followed down the quad one unit per row, and the
+ *              bank thins out softly where the world stands nearer than that ground (cliffs, raised
+ *              ground, buildings, units) instead of being cut where the test fails.
  *
- * Every shape of kinds 6 to 8 falls off smoothly to zero inside its quad, so no edge of a quad shows.
+ * Every shape of kinds 6 to 9 falls off smoothly to zero inside its quad, so no edge of a quad shows.
  *
  * GPU world view occlusion (gpupost.h GpuPost_Set_Weather_Depth): v_texcoord1.x is
  * kind + 16 * code; code = z + 1 (world pass z-buffer units) tests the pixel against the world
@@ -51,17 +55,31 @@ void main()
 {
 	float code = floor((v_texcoord1.x + 0.5) / 16.0);
 	float kind = v_texcoord1.x - code * 16.0;
+	vec2 p = v_texcoord0;
+#ifdef WEATHER_BANK
+	// Frame rows down from the quad's centre to this pixel (kind 9): p.y grows down the frame by construction, and
+	// only the derivative's size is used, as its sign differs between backends (bgfx negates dFdy on HLSL).
+	// A derivative, so taken before any branch.
+	float rows = p.y / max(abs(dFdy(p.y)), 0.000001);
+#endif
+	float depth_fade = 1.0;
 	if (code > 0.5 && u_wxDepth.z > 0.0) {
 		vec2 at = floor(gl_FragCoord.xy) - u_wxDepth.xy;
 		vec2 uv = (at + 0.5) * u_wxDepth.zw;
 		if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
 			float buffer_z = texture2DLod(s_wxDepth, uv, 0.0).r;
+#ifdef WEATHER_BANK
+			if (kind > 8.5) {
+				// The depth key falls by one per row down the frame, as the ground under the bank does.
+				float ground = code - 1.0 - rows;
+				depth_fade = smoothstep(-28.0, -4.0, buffer_z * 65535.0 - ground);
+			} else
+#endif
 			if (!((code - 1.0 + 0.25) / 65535.0 < buffer_z)) {
 				discard;
 			}
 		}
 	}
-	vec2 p = v_texcoord0;
 	float a = 1.0;
 	vec3 rgb = v_color0.rgb;
 	float o = v_color0.a;
@@ -109,6 +127,9 @@ void main()
 		float r = length(p) * (1.0 - v_texcoord1.w * (2.0 * n - 1.0) * 0.7);
 		a = 1.0 - smoothstep(v_texcoord1.y, 1.0, r);
 		a *= mix(1.0, 0.45 + 0.9 * n, v_texcoord1.w);
+		// Gone well inside the quad whatever the noise does: the quad reaches past 1 / (1 - 0.7 w) radii.
+		float reach = 1.0 / (1.0 - 0.7 * v_texcoord1.w);
+		a = min(a, 1.0) * (1.0 - smoothstep(0.80, 0.92, length(p) / reach)) * depth_fade;
 	}
 
 	if (a <= 0.002) {

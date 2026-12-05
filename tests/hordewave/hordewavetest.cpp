@@ -7,7 +7,7 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-// Horde Defence: level counts, the mix by largest remainder, veterancy shares and wave pay.
+// Horde Defence: level counts (compound growth and the polynomial), the mix by largest remainder, veterancy shares and wave pay.
 
 #include "hordewave.h"
 
@@ -36,25 +36,68 @@ int main(void)
 
 	CountRulesType const rules;
 
-	// Solo Normal with the 100-level defaults.
-	Check(Count(1, 100, 10, rules) == 11, "solo normal level 1 brings 11");
-	Check(Count(10, 100, 10, rules) == 40, "solo normal level 10 brings 40");
-	Check(Count(30, 100, 10, rules) == 116, "solo normal level 30 brings 116");
-	Check(Count(50, 100, 10, rules) == 208, "solo normal level 50 brings 208");
-	Check(Count(100, 100, 10, rules) == 508, "solo normal level 100 brings 508");
-	Check(Count(100, 100, 40, rules) == 1499, "four players at level 100 bring 1499");
-	Check(Count(200, 130, 40, rules) == 5400, "four players on hard at level 200 bring 5400");
-	Check(Count(1, 75, 10, rules) == 8&& Count(1, 130, 10, rules) == 14, "easy and hard scale the count");
-	Check(Count(0, 100, 10, rules) == 0, "level 0 brings nobody");
-	bool rises = true;
-	for (int level = 2; level <= 200; level++) {
-		rises = rises && Count(level, 100, 10, rules) > Count(level - 1, 100, 10, rules) && Count(level, 75, 10, rules) > Count(level - 1, 75, 10, rules);
+	// Compound growth, +12% a level: Solo Normal (P 1.0, D 100) and Brutal with a human and three computers (P 2.8, D 170).
+	Check(rules.Base == 16 && rules.GrowthPerMille == 120, "defaults: 16 soldiers at level 1, +12% a level");
+	Check(Count(1, 100, 10, rules) == 16 && Count(2, 100, 10, rules) == 18 && Count(10, 100, 10, rules) == 44, "solo normal levels 1, 2, 10 bring 16, 18, 44");
+	Check(Count(20, 100, 10, rules) == 138 && Count(21, 100, 10, rules) == 154 && Count(30, 100, 10, rules) == 428, "solo normal levels 20, 21, 30 bring 138, 154, 428");
+	Check(Count(1, 170, 28, rules) == 59 && Count(20, 170, 28, rules) == 508 && Count(21, 170, 28, rules) == 569, "brutal 1+3 levels 1, 20, 21 bring 59, 508, 569");
+	Check(Count(1, 75, 10, rules) == 12 && Count(1, 130, 10, rules) == 21, "easy and hard scale the count");
+	Check(Count(20, 130, 40, rules) == 528 && Count(1, 100, 40, rules) == 47, "four players scale the count");
+	Check(Count(0, 100, 10, rules) == 0 && Count(5, 0, 10, rules) == 0, "level 0 or no difficulty brings nobody");
+	bool compounds = true;
+	for (int level = 20; level < 60; level++) {
+		int const now = Count(level, 100, 10, rules);
+		int const next = Count(level + 1, 100, 10, rules);
+		compounds = compounds && next * 1000LL >= now * 1115LL && next * 1000LL <= now * 1125LL;
 	}
-	Check(rises, "the count rises with every level to 200");
+	Check(compounds, "past level 20 each level brings 12% more (within rounding)");
+	bool rises = true;
+	for (int level = 2; level <= 255; level++) {
+		int const now = Count(level, 100, 10, rules);
+		int const before = Count(level - 1, 100, 10, rules);
+		rises = rises && (now > before || now == COUNT_LIMIT) && now >= before && Count(level, 75, 10, rules) >= Count(level - 1, 75, 10, rules);
+	}
+	Check(rises, "the count rises with every level until the limit and never falls");
+	Check(Count(100, 100, 10, rules) == COUNT_LIMIT && Count(255, 170, 28, rules) == COUNT_LIMIT, "late levels stop at the limit");
+	Check(Count(2000000000, 100, 10, rules) == COUNT_LIMIT, "an Endless level far past the limit stops there");
+	CountRulesType steep;
+	steep.Base = 1000;
+	steep.GrowthPerMille = 5000;	// Above GROWTH_LIMIT: +100% a level.
+	Check(Count(255, 1000, 1000, steep) == COUNT_LIMIT && Count(2, 100, 10, steep) == 2000, "the largest inputs clamp without overflow; growth stops at +100%");
+	CountRulesType slow;
+	slow.GrowthPerMille = 1;
+	Check(Count(2000000000, 100, 10, slow) == COUNT_LIMIT && Count(1001, 100, 10, slow) == 43, "+0.1% a level still compounds, in bounded steps");
+	Check(Compound(0, 50, 120, 1000) == 0 && Compound(500, 0, 120, 1000) == 500 && Compound(1000, 10, 0, 1000000) == 1000, "no value, no steps or no growth: unchanged");
+	Check(Compound(1000, 1, 120, 1000000) == 1120 && Compound(1000, 2, 120, 1000000) == 1254 && Compound(900, 5, 120, 1000) == 1000, "one rounding a step, stopped at the limit");
+	bool repeat = true;
+	for (int level = 1; level <= 60; level++) {
+		repeat = repeat && Count(level, 170, 28, rules) == Count(level, 170, 28, CountRulesType{});
+	}
+	Check(repeat, "the same inputs give the same count every time");
+
+	// CountGrowthPerMille=0 keeps the polynomial: the previous 26.12.1 rules and the 26.12.0 rules, passed explicitly.
+	CountRulesType legacy;
+	legacy.Base = 12;
+	legacy.GrowthPerMille = 0;
+	Check(Count(1, 100, 10, legacy) == 17 && Count(10, 100, 10, legacy) == 72 && Count(20, 100, 10, legacy) == 152, "growth 0: the polynomial brings 17, 72, 152");
+	Check(Count(100, 100, 10, legacy) == 1512 && Count(100, 100, 40, legacy) == 4460 && Count(200, 130, 40, legacy) == 19221, "growth 0: levels 100 and 200 as before");
+	Check(Count(1, 170, 28, legacy) == 63 && Count(20, 170, 28, legacy) == 561, "growth 0: brutal 1+3 brings 63 and 561");
+	CountRulesType before;
+	before.Base = 8;
+	before.GrowthPerMille = 0;
+	before.PerLevel = 3;
+	before.SquarePerMille = 20;
+	Check(Count(1, 100, 10, before) == 11 && Count(20, 100, 10, before) == 76, "26.12.0: level 1 brought 11, level 20 brought 76");
+	bool overtakes = true;
+	for (int level = 22; level <= 100; level++) {
+		overtakes = overtakes && Count(level, 100, 10, rules) > Count(level, 100, 10, legacy);
+	}
+	Check(overtakes && Count(21, 100, 10, rules) < Count(21, 100, 10, legacy), "compound growth passes the polynomial from level 22 on");
 
 	// The 30-level plan's rules, passed explicitly.
 	CountRulesType thirty;
 	thirty.Base = 6;
+	thirty.GrowthPerMille = 0;
 	thirty.PerLevel = 3;
 	thirty.SquarePerMille = 125;
 	thirty.PlayerScalePct = 65;
@@ -208,6 +251,13 @@ int main(void)
 	}
 	Check(vgrows, "vehicle counts never fall as levels rise");
 
+	// Vehicles compound +10% a level from the first level whose band level has them.
+	Check(First_Band_Level(8, 100, 30, 0, 100) == 25 && First_Band_Level(8, 100, 30, 7, 100) == 1, "vehicles from level 25 on normal, level 1 on brutal (7 bands early)");
+	Check(First_Band_Level(8, 30, 30, 0, 30) == 8 && First_Band_Level(8, 100, 30, 0, 24) == -1 && First_Band_Level(8, 0, 30, 0, 10) == 8, "30 levels and Endless read the table directly; none yet is -1");
+	Check(Compound_Count(-1, 3, 100, 100, 10, 65) == 0 && Compound_Count(0, 3, 100, 100, 10, 65) == 3 && Compound_Count(5, 3, 100, 100, 10, 65) == 5, "3 vehicles at the first level, 5 five levels on");
+	Check(Compound_Count(0, 3, 100, 170, 28, 65) == 11 && Compound_Count(19, 3, 100, 170, 28, 65) == 68, "brutal 1+3: 11 vehicles at level 1, 68 at level 20");
+	Check(Compound_Count(100000, 1000, 1000, 1000, 1000, 400) == COUNT_LIMIT && Compound_Count(5, 0, 100, 100, 10, 65) == 0, "vehicle counts clamp too; no base, none");
+
 	// The lobby's setup number.
 	int const packed = Setup_Pack(3, 0, true);
 	Check(Setup_Difficulty(packed, 1) == 3 && Setup_Levels(packed, 100) == 0 && Setup_Versus(packed), "Brutal, Endless, Versus round trip");
@@ -249,6 +299,44 @@ int main(void)
 	Check(Band_Count(Early_Band_Level(Band_Level(25, 100, 30), diff.EarlyBands[3]) - 15, 1, 250, 170, 10, 50) == 2, "Brutal brings air raids from level 25");
 	Check(Early_Band_Level(5, -3) == 5, "a negative shift is ignored");
 	Check(diff.StrengthPct[3] > diff.StrengthPct[2] && diff.DamagePct[3] > diff.DamagePct[2] && diff.StrengthPct[2] > 100, "Brutal horde is tougher and hits harder than Hard");
+
+	// The stuck check: re-routed in place once, sent again when cut off, removed when stuck again.
+	Check(Stuck_Step(0, true, true) == STUCK_REROUTE && Stuck_Step(0, true, false) == STUCK_REROUTE, "first stuck and still reaching a structure: re-routed");
+	Check(Stuck_Step(0, false, true) == STUCK_RESEND, "first stuck and cut off: sent again");
+	Check(Stuck_Step(0, false, false) == STUCK_REMOVE, "cut off with nothing left to send again: removed");
+	Check(Stuck_Step(1, true, true) == STUCK_REMOVE && Stuck_Step(2, false, true) == STUCK_REMOVE, "stuck again: removed");
+
+	// A vehicle that finds the whole route taken waits in the queue at most the level's vehicle count of times.
+	Check(Busy_Requeue(0, 30) && Busy_Requeue(29, 30) && !Busy_Requeue(30, 30), "busy re-queues stop at the level's vehicle count");
+	Check(Busy_Requeue(0, 0) && !Busy_Requeue(1, 0) && !Busy_Requeue(1, -3), "at least one wait, even with no vehicle count");
+	{
+		// A held edge: 7 vehicles queued, 3 open entries tried each pass, every placement busy. The
+		// queue empties (so Level_Cleared can run) after a bounded number of passes.
+		int const total = 7;
+		int queued = total;
+		int busy = 0;
+		int passes = 0;
+		while (queued > 0 && passes < 1000) {
+			passes++;
+			for (int at = 0; at < 3 && queued > 0; at++) {
+				queued--;
+				if (Busy_Requeue(busy, total)) {
+					busy++;
+					queued++;
+				}
+			}
+		}
+		Check(queued == 0 && busy == total && passes <= total / 3 + total + 1, "a held edge empties the vehicle queue in bounded passes");
+	}
+
+	// Border cells nearest an entry first, ties in list order.
+	int const cells[] = {5 * 100 + 10, 5 * 100 + 2, 5 * 100 + 8, 5 * 100 + 12, 40 * 100 + 40};
+	std::vector<int> const nearest = Nearest_First(cells, 5, 100, 10, 5, 3);
+	Check(nearest.size() == 3 && nearest[0] == 510 && nearest[1] == 508 && nearest[2] == 512, "the entry cell first, then its two neighbours in list order");
+	Check(Nearest_First(cells, 5, 100, 0, 0, 9).size() == 5 && Nearest_First(cells, 0, 100, 0, 0, 3).empty(), "no more than there are, nothing from nothing");
+	std::vector<int> const all = Nearest_First(cells, 5, 100, 10, 5, 5);
+	Check(all.size() == 5 && std::equal(nearest.begin(), nearest.end(), all.begin()) && all[3] == 502 && all[4] == 4040,
+		"the whole route nearest first begins with the nearest few, then the rest by distance");
 
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
