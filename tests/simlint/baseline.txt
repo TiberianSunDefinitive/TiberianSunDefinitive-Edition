@@ -54,6 +54,7 @@ wallclock 1 conquer.cpp
 wallclock 1 credits.cpp
 wallclock 3 dbgprint.cpp
 wallclock 4 discordrpc.cpp
+wallclock 1 discordsocial.cpp
 wallclock 16 dropship.cpp
 wallclock 3 dsaudio.cpp
 wallclock 2 except.cpp
@@ -70,6 +71,7 @@ wallclock 1 lastgame.cpp
 wallclock 1 loaddlg.cpp
 wallclock 5 mainloop.cpp
 wallclock 1 milsectmr.cpp
+wallclock 1 mp4movie.cpp
 wallclock 1 mpload.cpp
 wallclock 3 mpu.cpp
 wallclock 2 mstimer.cpp

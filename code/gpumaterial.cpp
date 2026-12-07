@@ -28,6 +28,7 @@
 #include <windows.h>
 
 #include "dbgprint.h"
+#include "gamedirs.h"
 
 #include <algorithm>
 #include <cctype>
@@ -206,6 +207,16 @@ void Ensure_Indexed(void)
 	Index_Dir(base + "MatMaps\\");
 	if (_Entries.empty()) {
 		Index_Dir("MatMaps\\");
+	}
+	if (_Entries.empty()) {
+		std::string data_dir = Data_Directory_Name();
+		if (!data_dir.empty()) {
+			char const last = data_dir.back();
+			if (last != '\\' && last != '/' && last != ':') {
+				data_dir += '\\';
+			}
+			Index_Dir(data_dir + "MatMaps\\");
+		}
 	}
 	Log_Load();
 }
@@ -394,4 +405,23 @@ void GpuMaterial_Stats(int * packs, int * entries, int * decoded, size_t * resid
 int GpuMaterial_Entries_Of(int category)
 {
 	return Count_Category(category);
+}
+
+
+void GpuMaterial_Reset(void)
+{
+	_Indexed = false;
+	_PackPaths.clear();
+	_Entries.clear();
+	_ByName.clear();
+	_Seen.clear();
+	_Decoded.clear();
+	_LruList.clear();
+	_Resident = 0;
+	_PacksFailed = 0;
+	_Matched = 0;
+	_Mismatched = 0;
+	_MismatchLogged = 0;
+	_FailNotes.clear();
+	_FolderTried.clear();
 }

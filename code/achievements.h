@@ -109,12 +109,15 @@ bool Achievements_Take_Notice(std::string & text);
 // synchronised game; nothing here writes game state, draws random numbers or sends anything. A
 // replay, an observer, a benchmark, the map editor and a match that used cheats at any time earn
 // nothing: cheats switched on part way through take back what the match had already awarded.
+class AircraftClass;
 class BuildingClass;
 class Cell;
 class Coord;
 class HouseClass;
+class InfantryClass;
 class ObjectClass;
 class TechnoClass;
+class UnitClass;
 
 // Once per game frame, after the frame's logic. Starts the record of a new match by itself.
 void Achievements_Match_Sample(void);
@@ -144,6 +147,10 @@ void Achievements_Note_Crate(HouseClass const * house, bool new_unit);
 void Achievements_Note_Super(HouseClass const * house, int super, Cell const & cell);
 void Achievements_Note_Visceroid(Coord const & where);
 void Achievements_Note_Firestorm(HouseClass const * wall_owner, ObjectClass const * object);
+void Achievements_Note_Garrison_Breach(TechnoClass const * by, HouseClass const * victim_house);
+void Achievements_Note_Spy(BuildingClass const * target, HouseClass const * spy_owner, bool ion_hijacked);
+void Achievements_Note_Carryall(AircraftClass const * carrier, UnitClass const * cargo);
+void Achievements_Note_Commandeer(UnitClass const * vehicle, InfantryClass const * driver);
 
 // Ground a weapon has just broken: what dies of it soon after, nearby, is put down to the firer.
 enum AchievementHazardType {

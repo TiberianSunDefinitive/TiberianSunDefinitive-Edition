@@ -217,6 +217,8 @@ void Read_Totals(INIClass const & ini, char const * section, PlayStatsTotalsType
 	totals.AsNod = Read(ini, section, "AsNod");
 	totals.WinsGDI = Read(ini, section, "WinsGDI");
 	totals.WinsNod = Read(ini, section, "WinsNod");
+	totals.HumanWins = Read(ini, section, "HumanWins");
+	totals.HumanDecided = std::max(Read(ini, section, "HumanDecided"), totals.HumanWins);
 	totals.Streak = ini.Get_Int(section, "Streak", 0);
 	totals.BestStreak = Read(ini, section, "BestStreak");
 	totals.WorstStreak = Read(ini, section, "WorstStreak");
@@ -250,6 +252,8 @@ void Write_Totals(INIClass & ini, char const * section, PlayStatsTotalsType cons
 	ini.Put_Int(section, "AsNod", totals.AsNod);
 	ini.Put_Int(section, "WinsGDI", totals.WinsGDI);
 	ini.Put_Int(section, "WinsNod", totals.WinsNod);
+	ini.Put_Int(section, "HumanWins", totals.HumanWins);
+	ini.Put_Int(section, "HumanDecided", totals.HumanDecided);
 	ini.Put_Int(section, "Streak", totals.Streak);
 	ini.Put_Int(section, "BestStreak", totals.BestStreak);
 	ini.Put_Int(section, "WorstStreak", totals.WorstStreak);
@@ -403,7 +407,8 @@ bool Takes_Part(HouseClass const * house)
 
 
 void Fold(PlayStatsTotalsType & totals, PlayStatsResultType result, bool nod, int seconds, bool tracked,
-	int ubuilt, int ukilled, int ulost, int sbuilt, int skilled, int slost, int harvested, int spent, std::string const & when)
+	int ubuilt, int ukilled, int ulost, int sbuilt, int skilled, int slost, int harvested, int spent, std::string const & when,
+	bool human_only = false)
 {
 	totals.Played = Add(totals.Played, 1);
 	switch (result) {
@@ -447,6 +452,14 @@ void Fold(PlayStatsTotalsType & totals, PlayStatsResultType result, bool nod, in
 	} else {
 		totals.AsGDI = Add(totals.AsGDI, 1);
 		if (result == STATS_WIN) totals.WinsGDI = Add(totals.WinsGDI, 1);
+	}
+	if (human_only) {
+		if (result == STATS_WIN) {
+			totals.HumanWins = Add(totals.HumanWins, 1);
+			totals.HumanDecided = Add(totals.HumanDecided, 1);
+		} else if (result == STATS_LOSS) {
+			totals.HumanDecided = Add(totals.HumanDecided, 1);
+		}
 	}
 	totals.LastPlayed = when;
 }
@@ -645,6 +658,7 @@ void Play_Stats_Record(PlayStatsResultType result)
 	ini.Put_String("Record", "Profile", Profiles.Name().c_str());
 	ini.Put_String("Record", "Updated", when.c_str());
 
+	bool const human_only = (category == STATS_LAN || category == STATS_ONLINE) && opponents >= 1 && !computers;
 	int const folds[] = {STATS_ALL, category};
 	for (int target : folds) {
 		std::string section = std::string("Totals.") + CategoryKeys[target];
@@ -652,7 +666,7 @@ void Play_Stats_Record(PlayStatsResultType result)
 		Read_Totals(ini, section.c_str(), totals);
 		Fold(totals, result, nod, seconds, tracked, ubuilt, ukilled, PlayerPtr->UnitsLost, sbuilt, skilled,
 			PlayerPtr->BuildingsLost, (int)std::min<unsigned>(PlayerPtr->HarvestedCredits, INT_MAX),
-			(int)std::min<unsigned>(PlayerPtr->CreditsSpent, INT_MAX), when);
+			(int)std::min<unsigned>(PlayerPtr->CreditsSpent, INT_MAX), when, human_only);
 		Write_Totals(ini, section.c_str(), totals);
 	}
 

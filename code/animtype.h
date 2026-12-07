@@ -429,6 +429,10 @@ class AnimTypeClass : public ObjectTypeClass
 		 */
 		bool IsShouldFogRemove;
 
+		// Tracks the ArtINI generation last read so rule overlays that do not modify ArtINI
+		// avoid re-parsing every AnimType from ArtINI redundantly.
+		unsigned LastArtGeneration;
+
 		//---------------------------------------------------------------------------
 		AnimTypeClass(char const * ininame = NULL);
 		virtual ~AnimTypeClass(void) override;

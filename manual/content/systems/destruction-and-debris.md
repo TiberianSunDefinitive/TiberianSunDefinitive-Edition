@@ -57,7 +57,9 @@ The shared step runs first, in this order, on a vehicle, a structure, an infantr
 
 Two readings off that order are worth keeping. Debris is thrown before the blast, so a type that both sheds wreckage and explodes scatters its pieces into its own explosion rather than out of it. And the water exit sits above both, which is why a vehicle knocked off a bridge into a river leaves nothing but the splash, whatever its wreckage settings say.
 
-A destroyed harvester's cargo is spilled inside step 7 rather than beside it. The Tiberium goes out one cell at a time to the eight neighbors, reaching as many of them as the fraction of [`Storage`](/keys/storage/) it was carrying covers, and always as the first registered Tiberium type whatever it had aboard. Because the spill sits inside the collateral blast, a harvester that is neither `Explodes=yes` nor carrying the ability keeps its load and is taken off the map with it. The extra blast the load itself produces is a separate setting, [`TiberiumExplosive`](/keys/tiberiumexplosive/#scope-global-rules).
+A destroyed harvester's cargo is spilled inside step 7 rather than beside it. `HarvScatter::Build_Plan` allocates up to nine cells (the harvester's own cell plus its eight neighbors) in proportion to the load carried in each Tiberium slot relative to [`Storage`](/keys/storage/) using Hamilton's largest-remainder method, so mixed green and blue loads scatter fairly rather than turning completely into slot zero. Because the spill sits inside the collateral blast, a harvester that is neither `Explodes=yes` nor carrying the ability keeps its load and is taken off the map with it. The extra blast the load itself produces is a separate setting, [`TiberiumExplosive`](/keys/tiberiumexplosive/#scope-global-rules).
+
+Structures costing enough relative to [`[AudioVisual] ShakeScreen`](/keys/shakescreen/) and heavy exploding vehicles can trigger a render-side destruction screen shake controlled per type by [`CanShakeScreen`](/keys/canshakescreen/) and [`ShakeScreenMinX`](/keys/shakescreenminx/)..[`ShakeScreenMaxY`](/keys/shakescreenmaxy/).
 
 ## A vehicle
 
@@ -74,6 +76,8 @@ A vehicle finished outright takes one of three exits, and the first that applies
 - otherwise one entry of its [`Explosion`](/keys/explosion/) list is created where it stood.
 
 The rest follows in order: a train car releases whatever was following it, the vehicle is lifted off its cells, passengers are put out or killed with it, the crew rolls to escape, and a crate-carrying truck may drop a wooden crate on a nearby cell.
+
+In the GPU world view, [`[Video] VehicleDestruction`](/keys/vehicledestruction/#scope-client-settings) plays render-only archetype collapse, turret pop-off, walker buckling, smoldering solid-land carcasses that slowly sink and fade out, aircraft crash spirals, and terrain-reactive ice, water, shore, and swamp sinking without changing removal timing, survivor rolls, saves, or multiplayer synchronization. Under [`[Video] DamageDetail`](/keys/damagedetail/), bridge segments accumulate persistent render-only stress and blast scorch with neighbor spread, material-specific concrete/steel/wood shaders, underside falling spall trickle, and span-wide visual reset on `CABHUT` repair.
 
 ## A structure
 

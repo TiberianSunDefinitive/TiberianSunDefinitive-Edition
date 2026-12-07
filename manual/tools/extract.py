@@ -191,6 +191,12 @@ ADAPTER_UNITS = [
           {"key": "GarrisonJoinSound", "section": '"AudioVisual"', "suffix": "VocType"},
           {"key": "GarrisonLeaveSound", "section": '"AudioVisual"', "suffix": "VocType"},
       ]}),
+    ("techno.cpp", "TechnoClass", ["Play_Transport_Sound"],
+     {"file": "rules.ini", "group": "global rules",
+      "declared": [
+          {"key": "TransportEnterSound", "section": '"AudioVisual"', "suffix": "VocType"},
+          {"key": "TransportLeaveSound", "section": '"AudioVisual"', "suffix": "VocType"},
+      ]}),
     # The five damage modifiers are read from a table of key names in Read_INI.
     ("warhead.cpp", "WarheadTypeClass", ["Read_INI"],
      {"file": "rules.ini", "group": "WarheadType", "only_declared": True,

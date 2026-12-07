@@ -257,8 +257,16 @@ void SmudgeTypeClass::Draw_It(Point2D const & point, Rect const & cliprect, int 
 			drawpoint.X -= ISO_TILE_PIXEL_W * (width - height) / 2;
 		}
 		CellClass * cellptr = &Map[cell];
-		int brightness = cellptr->TileBrightness;
-		Draw_Shape(*LogicalSurface, *cellptr->Drawer, ptr, 0, drawpoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL, -1 - TacticalMap->Z_Lepton_To_Pixel(z), ZGRAD_GROUND, brightness);
+		if (cellptr->Drawer == NULL) {
+			cellptr->Init_Drawer();
+		}
+		LightConvertClass * base_drawer = cellptr->Drawer;
+		int base_b, base_tb, base_ab, base_r, base_g, base_bl;
+		cellptr->Pick_Gpu_Base_Drawer(base_drawer, base_b, base_tb, base_ab, base_r, base_g, base_bl);
+		if (base_drawer == NULL) {
+			base_drawer = cellptr->Drawer;
+		}
+		Draw_Shape(*LogicalSurface, *base_drawer, ptr, 0, drawpoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL, -1 - TacticalMap->Z_Lepton_To_Pixel(z), ZGRAD_GROUND, base_tb);
 	}
 }
 

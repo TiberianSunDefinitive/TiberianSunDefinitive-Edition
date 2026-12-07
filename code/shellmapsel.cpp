@@ -2467,7 +2467,17 @@ void MapSelectScreenClass::Draw_Brief(ShellCanvasClass & canvas, DWORD now)
 
 	float x = SHELL_MARGIN;
 	float w = LIST_X - 24.0f - SHELL_MARGIN;
-	float h = 236.0f;
+	std::string const & text = choice.Brief;
+	float size = 30.0f;
+	float lineh = 42.0f;
+	float tw = w - 80.0f;
+	std::vector<std::string> lines = Shell_Wrap(canvas, text.c_str(), SHELL_FONT_BODY, size, tw);
+	if (lines.size() > 3) {
+		size = 25.0f;
+		lineh = 34.0f;
+		lines = Shell_Wrap(canvas, text.c_str(), SHELL_FONT_BODY, size, tw);
+	}
+	float h = std::max(236.0f, 88.0f + 16.0f + (float)lines.size() * lineh);
 	float y = MAP_BOTTOM - 24.0f - h;
 	canvas.Fill(x, y, w, h, SHELL_BLACK, 225);
 	canvas.Frame(x, y, w, h, 2.0f, SHELL_RULE);
@@ -2482,21 +2492,11 @@ void MapSelectScreenClass::Draw_Brief(ShellCanvasClass & canvas, DWORD now)
 
 	// Typed at about forty characters a second, whole UTF-8 characters at a time.
 	size_t shown = (size_t)((now - FocusSince) / 25);
-	std::string const & text = choice.Brief;
 	if (shown > text.size()) shown = text.size();
 	while (shown < text.size() && ((unsigned char)text[shown] & 0xC0) == 0x80) shown++;
 	bool typing = shown < text.size();
 	std::string typed = text.substr(0, shown);
 
-	float size = 30.0f;
-	float lineh = 42.0f;
-	float tw = w - 80.0f;
-	std::vector<std::string> lines = Shell_Wrap(canvas, text.c_str(), SHELL_FONT_BODY, size, tw);
-	if (lines.size() > 3) {
-		size = 25.0f;
-		lineh = 34.0f;
-		lines = Shell_Wrap(canvas, text.c_str(), SHELL_FONT_BODY, size, tw);
-	}
 	// Lay the whole text out first, so lines do not jump as it types, then show what has been
 	// typed of it.
 	size_t used = 0;

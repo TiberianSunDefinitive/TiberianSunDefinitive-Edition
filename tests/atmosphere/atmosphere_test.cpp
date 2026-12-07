@@ -225,12 +225,12 @@ void Test_Character(void)
 		(en.What == KIND_ION_CHARGE ? ion_weight : other_weight) += w;
 	}
 	Check(ion_weight > 0.15f * (ion_weight + other_weight) && mut.Events[4].LevelHi <= 0.9f, "mutated ion charge is common but never a full storm");
-	Check(Get_Profile(ENV_TEMPERATE).Haze == 0.0f && mut.Haze > 0.0f && mut.Haze <= 0.25f, "only mutated land has a standing haze, and it is thin enough to read units");
-	Check(mut.HazeRgb[1] > mut.HazeRgb[0] && mut.HazeRgb[1] > mut.HazeRgb[2] && mut.HazeRgb[1] - mut.HazeRgb[0] > 0.15f, "the standing haze is Tiberium green, not grey");
+	Check(Get_Profile(ENV_TEMPERATE).Haze == 0.0f && mut.Haze > 0.0f && mut.Haze <= 0.06f, "only mutated land has a standing rust veil, and it is thin enough to read units");
+	Check(mut.HazeRgb[0] > mut.HazeRgb[1] && mut.HazeRgb[1] > mut.HazeRgb[2], "the standing haze is a rust-earth veil, not a thick green wash");
 	Clock const noon{0.0f, 8.0f};
 	Override const free_run;
 	State const calm = Evaluate(ENV_MUTATED, MODE_LIGHT, 3, 5u, noon, free_run);
-	Check(calm.Fog >= mut.Haze * 0.99f && calm.FogRgb[1] > calm.FogRgb[0], "the mutated baseline carries the haze before any event");
+	Check(calm.Fog >= mut.Haze * 0.99f && calm.FogRgb[0] > calm.FogRgb[1], "the mutated baseline carries the rust haze before any event");
 	State const temperate_calm = Evaluate(ENV_TEMPERATE, MODE_LIGHT, 3, 5u, noon, free_run);
 	Check(temperate_calm.Fog == 0.0f, "other environments have no standing haze");
 	KindInfo const & haze = Info(KIND_TIB_HAZE);
@@ -306,6 +306,9 @@ void Test_Resolve_And_Hooks(void)
 	Check(Resolve_Env(-1, -1, false) == ENV_TEMPERATE && Resolve_Env(-1, -1, true) == ENV_TUNDRA, "a plain theatre maps to Temperate or Tundra");
 	Check(Resolve_Env(-1, 3, false) == ENV_DESERT && Resolve_Env(ENV_TAIGA, 3, false) == ENV_TAIGA, "a biome in the file, then an explicit request, win");
 	Check(Resolve_Env(9, 9, false) == ENV_TEMPERATE, "out of range values fall back to the theatre");
+	Check(Resolve_Env(-1, 0, true) == ENV_TUNDRA && Resolve_Env(-1, 1, true) == ENV_TAIGA
+		&& Resolve_Env(-1, 2, false) == ENV_TEMPERATE && Resolve_Env(-1, 3, false) == ENV_DESERT
+		&& Resolve_Env(-1, 4, false) == ENV_MUTATED, "every RandomMap biome 0..4 resolves deterministically");
 	Check(Storm_Suppression(0.0f) == 1.0f && Storm_Suppression(1.0f) == 0.0f && Storm_Suppression(0.5f) < 1.0f, "a storm hides the atmosphere");
 	Clock const clock = Day_Clock();
 	bool bounded = true;
@@ -343,7 +346,7 @@ void Test_Round2(void)
 	Clock const day = Day_Clock();
 	State const mut_noon = Evaluate(ENV_MUTATED, MODE_LIGHT, 100, 7u, day, Override());
 	State const tun_noon = Evaluate(ENV_TUNDRA, MODE_LIGHT, 100, 7u, day, Override());
-	Check(mut_noon.GradeMix > 0.9f && mut_noon.GradeSun[0] > mut_noon.GradeSun[2] + 0.3f && mut_noon.GradeSky[2] > mut_noon.GradeSky[1] + 0.3f && mut_noon.Desat > 0.0f && mut_noon.HazeFog > 0.1f, "mutated land is graded amber in the light and violet in the shade, a little desaturated and hazy");
+	Check(mut_noon.GradeMix > 0.9f && mut_noon.GradeSun[0] > mut_noon.GradeSun[2] + 0.4f && mut_noon.GradeSky[2] > mut_noon.GradeSky[1] && mut_noon.GradeSky[1] >= mut_noon.GradeSky[0] && mut_noon.Desat >= 0.24f && mut_noon.HazeFog > 0.02f && mut_noon.HazeFog <= 0.06f, "mutated land is graded rust-amber in the light and cool slate in the shade, bleached and thinly hazed");
 	Check(tun_noon.GradeSun[0] > tun_noon.GradeSun[2] && tun_noon.Desat == 0.0f, "the tundra's light leans warm, not grey");
 	bool desert_night_warm = true;
 	for (int f = 0; f < 40500; f += 337) {
@@ -372,7 +375,7 @@ void Test_Round3(void)
 	Check(Info(KIND_DIAMOND_DUST).Draw == STYLE_GLINT && Info(KIND_DIAMOND_DUST).Count >= 1000.0f, "diamond dust is many small glints, enough to read on night snow");
 	Check(Info(KIND_RAIN).Look.Splash > 0.0f && Info(KIND_RAIN).Size < 1.0f, "rain falls as plain thin streaks and splashes where it lands");
 	Check(Info(KIND_CRYSTAL_DUST).Draw == STYLE_SHARD && Info(KIND_SPORE_BLOOM).Look.Cluster > 0.0f, "crystal dust is angular shards and spore blooms gather in clouds");
-	Check(Get_Profile(ENV_MUTATED).Dim > 0.0f && Get_Profile(ENV_MUTATED).Desat >= 0.1f, "the mutated lands are darker and less saturated at all hours");
+	Check(Get_Profile(ENV_MUTATED).Dim == 0.0f && Get_Profile(ENV_MUTATED).Desat >= 0.24f, "the mutated lands keep full directional sun contrast while bleaching dead ground");
 }
 
 void Test_Execution(void)
@@ -519,6 +522,74 @@ void Test_Banks(void)
 	Check(near(shown, 0.75f), "over shroud it fades out the same way");
 	shown = Ease_Shown(shown, false, 10.0f);
 	Check(shown == 0.0f, "and is gone, never below zero");
+
+	float const zpx = 12.0f / 104.0f;
+	float z = 416.0f + 14.0f / zpx;
+	float const next_z = Bank_Ease_Z(z, 0.0f, zpx, 0.5f);
+	Check(next_z < z && next_z > 0.0f, "a bank drifting off a cliff over water glides down smoothly without popping");
+	float const height_px = (next_z - 0.0f) * zpx;
+	Check(near(Bank_Depth_Ground_Row(500.0f, 0.0f, height_px), 500.0f - height_px)
+		&& Bank_Depth_Ground_Row(500.0f, 48.0f, -20.0f) == 500.0f,
+		"bank depth tracks terrain surface over water and clamps below-cliff drift behind obstacles");
+}
+
+// Clustered Tiberium/flora motes stay invariant per revealed cell across shroud fraction and zoom; Pollen stays area/margin invariant across zoom.
+void Test_Clustered_Shroud_And_Zoom_Invariance(void)
+{
+	auto near = [](float a, float b, float tol = 0.05f) { return std::fabs(a - b) <= tol; };
+	int const full_w = 1920;
+	int const full_h = 1080;
+	float const area_1x = Zoomed_View_Area(full_w, full_h, full_w, full_h);
+	float const area_2x = Zoomed_View_Area(full_w / 2, full_h / 2, full_w, full_h);
+	float const area_4x = Zoomed_View_Area(full_w / 4, full_h / 4, full_w, full_h);
+
+	// 1. Non-clustered Pollen keeps world density invariant across 1x, 2x, 4x and keeps cluster_prob == 0.
+	float prob_pollen = 1.0f;
+	int const pollen_1x = Clustered_Layer_Wanted(KIND_POLLEN, 1.0f, area_1x, 20, 150, 150, prob_pollen);
+	int const pollen_2x = Clustered_Layer_Wanted(KIND_POLLEN, 1.0f, area_2x, 10, 38, 38, prob_pollen);
+	int const pollen_4x = Clustered_Layer_Wanted(KIND_POLLEN, 1.0f, area_4x, 5, 10, 10, prob_pollen);
+	Check(prob_pollen == 0.0f && pollen_1x > 0
+		&& std::abs(pollen_2x * 4 - pollen_1x) <= 4
+		&& std::abs(pollen_4x * 16 - pollen_1x) <= 16,
+		"pollen keeps constant world density across 1x, 2x and 4x zoom");
+
+	// 2. Clustered Spore bloom across shroud fractions: 100% revealed vs 10% revealed must not inflate revealed-cell density.
+	float prob_100 = 0.0f;
+	float prob_10 = 0.0f;
+	float prob_0 = 1.0f;
+	int const bloom_100 = Clustered_Layer_Wanted(KIND_SPORE_BLOOM, 1.0f, area_1x, 150, 150, 150, prob_100);
+	int const bloom_10 = Clustered_Layer_Wanted(KIND_SPORE_BLOOM, 1.0f, area_1x, 15, 15, 150, prob_10);
+	int const bloom_0 = Clustered_Layer_Wanted(KIND_SPORE_BLOOM, 1.0f, area_1x, 0, 0, 150, prob_0);
+	float const clustered_100 = static_cast<float>(bloom_100) * prob_100;
+	float const clustered_10 = static_cast<float>(bloom_10) * prob_10;
+	Check(near(prob_100, 0.35f, 0.001f), "unshrouded large Tiberium field keeps 0.35 clustered share");
+	Check(near(clustered_10 / 15.0f, clustered_100 / 150.0f, 0.1f),
+		"10% revealed Tiberium field keeps the same clustered particle density per revealed cell as 100% revealed");
+	Check(prob_0 == 0.0f && bloom_0 <= static_cast<int>(std::ceil(static_cast<float>(Layer_Wanted(KIND_SPORE_BLOOM, 1.0f, area_1x)) * CLUSTER_AMBIENT_SHARE)) + 1,
+		"fully shrouded field spawns zero clustered particles (0 drawn under shroud)");
+
+	// 3. Small 4-cell patch never absorbs the entire screen's clustered quota.
+	float prob_small = 0.0f;
+	int const bloom_small = Clustered_Layer_Wanted(KIND_TIB_DUST, 1.0f, area_1x, 4, 4, 4, prob_small);
+	float const per_small_cell = (static_cast<float>(bloom_small) * prob_small) / 4.0f;
+	Check(per_small_cell < 12.0f, "a small revealed Tiberium patch is capped per cell rather than concentrated to viewport count");
+
+	// 4. Zoom 1x vs 2x on the same field density keeps per-cell clustered density constant.
+	float prob_2x = 0.0f;
+	int const bloom_2x = Clustered_Layer_Wanted(KIND_SPORE_BLOOM, 1.0f, area_2x, 38, 38, 38, prob_2x);
+	float const clustered_2x = static_cast<float>(bloom_2x) * prob_2x;
+	Check(near(clustered_2x / 38.0f, clustered_100 / 150.0f, 0.15f),
+		"2x zoomed view keeps clustered density per revealed cell invariant with 1x");
+
+	// 5. Horizontal spawn/cull bounds stay proportional to drawn view width at 1x, 2x and 4x zoom.
+	float m1, p1, s1, z1, m2, p2, s2, z2, m4, p4, s4, z4;
+	Zoomed_Atmo_Bounds(1920, 1080, 1920, 1080, 240.0f, m1, p1, s1, z1);
+	Zoomed_Atmo_Bounds(960, 540, 1920, 1080, 240.0f, m2, p2, s2, z2);
+	Zoomed_Atmo_Bounds(480, 270, 1920, 1080, 240.0f, m4, p4, s4, z4);
+	Check(near(z1, 1.0f, 0.001f) && near(z2, 2.0f, 0.001f) && near(z4, 4.0f, 0.001f)
+		&& near(p1 / 1920.0f, p2 / 960.0f, 0.001f) && near(p1 / 1920.0f, p4 / 480.0f, 0.001f)
+		&& near(m1 / 1920.0f, m4 / 480.0f, 0.001f),
+		"spawn and cull margins scale with zoom so zoomed views keep uniform pollen density");
 }
 
 }	// namespace
@@ -538,6 +609,7 @@ int main()
 	Test_Execution();
 	Test_Budget();
 	Test_Banks();
+	Test_Clustered_Shroud_And_Zoom_Invariance();
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
 	return Failures == 0 ? 0 : 1;
 }

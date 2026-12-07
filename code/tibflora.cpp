@@ -194,7 +194,9 @@ ConvertClass * TiberiumFlora::Drawer(CellClass const & cell)
 	if (tib == NULL || tib->Color < 0 || tib->Color >= ColorSchemes.Count()) return(NULL);
 	ColorScheme * scheme = ColorSchemes[tib->Color];
 	if (scheme == NULL) return(NULL);
-	ConvertClass * drawer = scheme->Converter_For_Tint(cell.RedTint, cell.GreenTint, cell.BlueTint);
+	int r_tint, g_tint, b_tint;
+	cell.Display_Tint(r_tint, g_tint, b_tint);
+	ConvertClass * drawer = scheme->Converter_For_Tint(r_tint, g_tint, b_tint);
 	if (drawer == NULL) drawer = scheme->Converter;
 	return(drawer);
 }

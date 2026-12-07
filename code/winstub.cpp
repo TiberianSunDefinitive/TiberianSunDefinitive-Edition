@@ -428,7 +428,7 @@ LRESULT CALLBACK /*_export*/ Windows_Procedure(HWND hwnd, UINT message, WPARAM w
 			return(On_WM_MOVING(hwnd, wParam, lParam));
 
 		case WM_MOUSEWHEEL:
-			if (!Spawner_Frame_Checksum() && !Overlay_Is_Active()) {
+			if (GameInFocus && !Spawner_Frame_Checksum() && !Overlay_Is_Active()) {
 				Game_Window_On_Mouse_Wheel(GET_WHEEL_DELTA_WPARAM(wParam));
 			}
 			break;

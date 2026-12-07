@@ -16,6 +16,8 @@ $input v_color0, v_texcoord0, v_texcoord1
  *  3  flat:    the whole quad.
  *  4  flash:   texcoord0 = offset from the strike in radii (iso ellipse), y = gain far away,
  *              z = gain at the strike; rgb is the per-channel gain colour, alpha unused.
+ *  5  depth line: as 0 without tail fade; texcoord1.w carries interpolated normalized world depth
+ *              (z + 0.25) / 65535 (> 0 tests against s_wxDepth so rear brackets occlude per pixel).
  *  6  point:   texcoord0 = offset in radii. A gaussian point of light (spores, motes, glints).
  *  7  soft streak: as 0, with a soft cross-section, a round head and a tapering tail (weather particles).
  *  8  wisp:    texcoord0 = offset in radii, y = solid core, z = noise seed, w = irregularity 0 .. 0.6.
@@ -37,18 +39,25 @@ uniform vec4 u_wxDepth;
 
 float wx_hash(vec2 p)
 {
-	p = fract(p * vec2(123.34, 456.21));
-	p += dot(p, p + 45.32);
-	return fract(p.x * p.y);
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
 }
 
 float wx_noise(vec2 p)
 {
 	vec2 i = floor(p);
-	vec2 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(wx_hash(i), wx_hash(i + vec2(1.0, 0.0)), f.x),
-	           mix(wx_hash(i + vec2(0.0, 1.0)), wx_hash(i + vec2(1.0, 1.0)), f.x), f.y);
+	vec2 f = p - i;
+	vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	return mix(mix(wx_hash(i), wx_hash(i + vec2(1.0, 0.0)), u.x),
+	           mix(wx_hash(i + vec2(0.0, 1.0)), wx_hash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+
+vec2 wx_rot(vec2 v, float a)
+{
+	float c = cos(a);
+	float s = sin(a);
+	return vec2(c * v.x - s * v.y, s * v.x + c * v.y);
 }
 
 void main()
@@ -63,21 +72,37 @@ void main()
 	float rows = p.y / max(abs(dFdy(p.y)), 0.000001);
 #endif
 	float depth_fade = 1.0;
-	if (code > 0.5 && u_wxDepth.z > 0.0) {
+	bool depth_line = kind > 4.5 && kind < 5.5 && v_texcoord1.w > 0.0;
+	if ((code > 0.5 || depth_line) && u_wxDepth.z > 0.0) {
 		vec2 at = floor(gl_FragCoord.xy) - u_wxDepth.xy;
 		vec2 uv = (at + 0.5) * u_wxDepth.zw;
 		if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
-			float buffer_z = texture2DLod(s_wxDepth, uv, 0.0).r;
+			float test_z = depth_line ? v_texcoord1.w : ((code - 1.0 + 0.25) / 65535.0);
 #ifdef WEATHER_BANK
 			if (kind > 8.5) {
-				// The depth key falls by one per row down the frame, as the ground under the bank does.
+				// The depth key falls by one per row down the frame, as the ground under the bank does; soften spatially
+				// across five taps so foreground silhouettes never slice a point-sampled stair-step through mist.
+				vec2 texel = u_wxDepth.zw;
 				float ground = code - 1.0 - rows;
-				depth_fade = smoothstep(-28.0, -4.0, buffer_z * 65535.0 - ground);
-			} else
-#endif
-			if (!((code - 1.0 + 0.25) / 65535.0 < buffer_z)) {
+				float f0 = smoothstep(-32.0, -2.0, texture2DLod(s_wxDepth, uv, 0.0).r * 65535.0 - ground);
+				vec2 off = vec2(6.0, 4.0);
+				float f1 = smoothstep(-32.0, -2.0, texture2DLod(s_wxDepth, uv + vec2(-off.x, -off.y) * texel, 0.0).r * 65535.0 - (ground + off.y));
+				float f2 = smoothstep(-32.0, -2.0, texture2DLod(s_wxDepth, uv + vec2( off.x, -off.y) * texel, 0.0).r * 65535.0 - (ground + off.y));
+				float f3 = smoothstep(-32.0, -2.0, texture2DLod(s_wxDepth, uv + vec2(-off.x,  off.y) * texel, 0.0).r * 65535.0 - (ground - off.y));
+				float f4 = smoothstep(-32.0, -2.0, texture2DLod(s_wxDepth, uv + vec2( off.x,  off.y) * texel, 0.0).r * 65535.0 - (ground - off.y));
+				depth_fade = 0.4 * f0 + 0.15 * (f1 + f2 + f3 + f4);
+			} else {
+				float buffer_z = texture2DLod(s_wxDepth, uv, 0.0).r;
+				if (!(test_z < buffer_z)) {
+					discard;
+				}
+			}
+#else
+			float buffer_z = texture2DLod(s_wxDepth, uv, 0.0).r;
+			if (!(test_z < buffer_z)) {
 				discard;
 			}
+#endif
 		}
 	}
 	float a = 1.0;
@@ -85,14 +110,15 @@ void main()
 	float o = v_color0.a;
 
 	float flash = 0.0;
-	if (kind < 0.5) {
+	if (kind < 0.5 || (kind > 4.5 && kind < 5.5)) {
 		float hw = v_texcoord1.y;
 		float len = max(v_texcoord1.z, 1.0);
 		float across = clamp(hw + 0.5 - abs(p.x), 0.0, 1.0);
 		float along = clamp(p.y, 0.0, 1.0);
 		float head = clamp(p.y * len + 0.5, 0.0, 1.0);
 		float tail = clamp((1.0 - p.y) * len * 0.5, 0.0, 1.0);
-		a = across * head * tail * mix(1.0, v_texcoord1.w, along);
+		float tail_fade = (kind < 0.5) ? mix(1.0, v_texcoord1.w, along) : 1.0;
+		a = across * head * tail * tail_fade;
 	} else if (kind < 1.5) {
 		float r = length(p);
 		a = 1.0 - smoothstep(v_texcoord1.y, 1.0, r);
@@ -122,8 +148,22 @@ void main()
 		float along = clamp(p.y, 0.0, 1.0);
 		a = across * head * tail * mix(1.0, v_texcoord1.w, along);
 	} else {
-		vec2 q = p * 1.6 + vec2(v_texcoord1.z * 17.13, v_texcoord1.z * 5.71);
-		float n = 0.6 * wx_noise(q) + 0.4 * wx_noise(q * 2.3 + 7.1);
+		float n;
+#ifdef WEATHER_BANK
+		if (kind > 8.5) {
+			// Evaluate in isotropic screen space (bank quads have 0.42 height/width ratio) with three rotated C2 octaves.
+			vec2 iso = vec2(p.x, p.y * 0.42);
+			float ang = v_texcoord1.z;
+			vec2 q1 = wx_rot(iso * 2.4, ang) + vec2(v_texcoord1.z * 17.13, v_texcoord1.z * 5.71);
+			vec2 q2 = wx_rot(iso * 5.1, ang + 1.0472) + vec2(v_texcoord1.z * 29.31 + 7.1, v_texcoord1.z * 9.43 + 13.7);
+			vec2 q3 = wx_rot(iso * 10.7, ang + 2.2143) + vec2(v_texcoord1.z * 41.73 + 23.3, v_texcoord1.z * 14.17 + 4.9);
+			n = 0.54 * wx_noise(q1) + 0.30 * wx_noise(q2) + 0.16 * wx_noise(q3);
+		} else
+#endif
+		{
+			vec2 q = p * 1.6 + vec2(v_texcoord1.z * 17.13, v_texcoord1.z * 5.71);
+			n = 0.6 * wx_noise(q) + 0.4 * wx_noise(q * 2.3 + 7.1);
+		}
 		float r = length(p) * (1.0 - v_texcoord1.w * (2.0 * n - 1.0) * 0.7);
 		a = 1.0 - smoothstep(v_texcoord1.y, 1.0, r);
 		a *= mix(1.0, 0.45 + 0.9 * n, v_texcoord1.w);
@@ -136,5 +176,17 @@ void main()
 		discard;
 	}
 
-	gl_FragColor = vec4(rgb * (a * max(o, flash)), o * a);
+	vec3 out_rgb = rgb * (a * max(o, flash));
+	float out_a = o * a;
+#ifdef WEATHER_BANK
+	if (kind > 8.5) {
+		// Dither 8-bit _SceneTarget output so soft low-alpha fog over dark water has no contour banding.
+		float dn = (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+		out_rgb = max(out_rgb + vec3_splat(dn), vec3_splat(0.0));
+		if (out_a > 0.0) {
+			out_a = clamp(out_a + dn, 0.0, 1.0);
+		}
+	}
+#endif
+	gl_FragColor = vec4(out_rgb, out_a);
 }

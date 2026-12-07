@@ -4,12 +4,13 @@ name: Engine
 # the build runs on pushes to main (one per release) and on request, not on pull requests or other branches.
 on:
   push:
-    branches: [main]
+    branches: [main, modernization]
     paths:
       - "code/**"
       - "cmake/**"
       - "tests/**"
       - "thirdparty/**"
+      - "modernization/**"
       - "CMakeLists.txt"
       - ".gitmodules"
       - ".github/msvc-problem-matcher.json"

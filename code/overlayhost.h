@@ -39,8 +39,15 @@ bool Overlay_Focus_Lost(void);
 // The application focus returned to the game window.
 void Overlay_Focus_Restored(void);
 
-// True when the legacy overlay hook module is loaded and expects regular presents even when idle.
+// Records that Capture_Mouse was deferred while an overlay held input, so closing it recaptures.
+void Overlay_Note_Deferred_Capture(void);
+
+// True when the legacy overlay hook module is loaded or keepalive timer expects a present.
 bool Overlay_Needs_Present(void);
 
 // True when a visible topmost Discord process window overlapping the game has foreground focus.
 bool Overlay_Foreground_Is_Discord(void);
+
+// Returns the hostile Windows compatibility token detected on this executable (e.g. "16BITCOLOR",
+// "RUNASADMIN"), or nullptr if none is present. Read-only registry inspection.
+char const * Overlay_Hostile_Compat_Layer(void);

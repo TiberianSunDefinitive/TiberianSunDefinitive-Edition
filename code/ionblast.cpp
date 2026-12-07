@@ -132,9 +132,13 @@ void IonBlastClass::AI(void)
 		if (Map[Position].Land_Type() == LAND_WATER) {
 			new AnimClass(Rule->SplashList[Rule->SplashList.Count() - 1], Position + Coord(0,0,5), 0, 1, (ShapeFlags_Type)(SHAPE_CENTER|SHAPE_WIN_REL), 0);
 		} else {
-			new AnimClass(Rule->IonBlast, Position + Coord(0,0,5), 0, 1, (ShapeFlags_Type)(SHAPE_CENTER|SHAPE_WIN_REL), 0);
+			if (AnimClass * blast = new AnimClass(Rule->IonBlast, Position + Coord(0,0,5), 0, 1, (ShapeFlags_Type)(SHAPE_CENTER|SHAPE_WIN_REL), 0)) {
+				blast->Mark_Gpu_Ion();
+			}
 		}
-		new AnimClass(Rule->IonBeam, Position + Coord(0,0,5), 0, 1, (ShapeFlags_Type)(SHAPE_CENTER|SHAPE_WIN_REL), 0);
+		if (AnimClass * beam = new AnimClass(Rule->IonBeam, Position + Coord(0,0,5), 0, 1, (ShapeFlags_Type)(SHAPE_CENTER|SHAPE_WIN_REL), 0)) {
+			beam->Mark_Gpu_Ion();
+		}
 
 		int const credit = GameModes::Arena_Credit(House);
 		if (Map[Position].IsUnderBridge) {

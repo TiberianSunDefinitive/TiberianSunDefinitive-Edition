@@ -17,6 +17,7 @@
 #include "globals.h"
 #include "goptions.h"
 #include "menuduel.h"
+#include "overlayhost.h"
 #include "shellscreen.h"
 #include "taunt.h"
 
@@ -239,7 +240,7 @@ bool DuelScreenClass::Tick(DWORD now)
 		Player = false;
 	}
 	float dir = 0.0f;
-	if (Player) {
+	if (Player && !Overlay_Is_Active()) {
 		if (GetAsyncKeyState(VK_UP) & 0x8000) dir -= 1.0f;
 		if (GetAsyncKeyState(VK_DOWN) & 0x8000) dir += 1.0f;
 		if (dir != 0.0f) LastKey = now;

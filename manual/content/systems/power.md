@@ -184,14 +184,14 @@ Under the Definitive rules, a structure whose primary weapon is an electric weap
 - A [`CloakGenerator=yes`](/keys/cloakgenerator/) structure collapses its field one ring per frame when it stops being operational and regrows it the same way afterwards. A generator left at `Powered=no` is exempt and keeps its field through any shortfall.
 - [Laser fences](/systems/laser-fences/) are re-evaluated on every change to the balance, and a run energizes only while the posts at both ends are operational, so low power drops the whole run.
 - A spotlight is neither drawn nor able to notice an intruder unless its structure is operational.
-- At full power, powered animations are enabled and powered lights started for every structure the house owns. Below full power the matching shutdown runs only for a type that is `Powered=yes` with drain and `TogglePower=yes`.
+- At full power, powered animations are enabled and powered lights started for every structure the house owns. Below full power under original rules, the shutdown runs only for a type that is `Powered=yes` with drain and `TogglePower=yes`. Under Definitive rules, low power also freezes `Powered=yes` animations in non-production ambient slots (`Upgrade1..3` and `Active1..4`, on buildings such as `GARADR`, `GAWEAP`, `GAHPAD`, and `GACTWR`), suppresses `PoweredLight=yes` overlays, shuts down `GASPOT` spotlights, and darkens baked lamp pixels on any non-power-plant structure (`Power <= 0`, excluding map-placed lightposts, neutral/civilian/passive houses, and passive non-powered non-draining structures) while production, turret, and special slots continue running unless the host or upgrade itself is `Powered=yes` with drain and `TogglePower=yes`.
 
 :::caution[A sensor array does not go dark with the rest of the base]
 Nothing lifts sensor coverage on a power change; a [`SensorArray=yes`](/keys/sensorarray/) structure gives its cells up only when it is taken off the map. What a shortfall costs it is the refresh, since the re-marking that follows a cloak field completing or another array shutting down skips an array that is not operational. Its cloak-generator counterpart, which shares [`CloakRadiusInCells`](/keys/cloakradiusincells/), collapses immediately.
 :::
 
-:::caution[A TogglePower=no defense is silenced but stays lit]
-The animation shutdown and the out-of-service test both spare a `TogglePower=no` structure, while the weapon test does not. Such a defense holds fire through a shortfall with its idle animations and lights still running, which reads on screen as a working turret.
+:::caution[Under original rules, a TogglePower=no defense stays lit]
+Under original rules, the animation shutdown and the out-of-service test both spare a `TogglePower=no` structure, while the weapon test does not. Such a defense holds fire through a shortfall with its idle animations and lights still running; Definitive rules freeze its ambient powered slots and darken its lamps during brownout.
 :::
 
 ### Player feedback

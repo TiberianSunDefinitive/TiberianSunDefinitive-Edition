@@ -51,8 +51,8 @@ int main()
 	Check(!Firestorm_Cabal_Hostile("FSGDI08"), "GDI missions never change speaker");
 	Check(!Firestorm_Cabal_Hostile(nullptr), "no map, no change");
 
-	Check(!Firestorm_Map_Brief_Shown("FSGDI02.MAP"), "FSGDI02 suppresses the map briefing panel");
-	Check(!Firestorm_Map_Brief_Shown("fsnod05"), "fsnod05 suppresses the map briefing panel");
+	Check(Firestorm_Map_Brief_Shown("FSGDI02.MAP"), "FSGDI02 shows the map briefing panel");
+	Check(Firestorm_Map_Brief_Shown("fsnod05"), "fsnod05 shows the map briefing panel");
 	Check(Firestorm_Map_Brief_Shown("GDI2A.MAP"), "base game mission keeps its map briefing panel");
 	Check(Firestorm_Map_Brief_Shown(nullptr), "non-Firestorm fallback keeps the briefing panel");
 

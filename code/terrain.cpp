@@ -69,6 +69,7 @@
 #include "draw.h"
 #include "findmake.h"
 #include "globals.h"
+#include "gpusprite.h"
 #include "incdec.h"
 #include "inline.h"
 #include "ion.h"
@@ -78,6 +79,7 @@
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
+#include "scheme.h"
 #include "shaderfx.h"
 #include "shapeset.h"
 #include "spritefx.h"
@@ -85,6 +87,7 @@
 #include "sun.h"
 #include "tactical.h"
 #include "terrtype.h"
+#include "tiberium.h"
 #include "tibflora.h"
 #include "tracker.h"
 #include "warhead.h"
@@ -425,13 +428,17 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		int tint;
 		ConvertClass * drawer;
 
+		LightConvertClass * base_drawer = NULL;
+		int base_b, base_tb, base_ab, base_r, base_g, base_bl;
+		cellptr.Pick_Gpu_Base_Drawer(base_drawer, base_b, base_tb, base_ab, base_r, base_g, base_bl);
+
 		if (Class->IsTiberiumSpawn) {
 			drawer = TiberiumDrawer;
-			tint = cellptr.Brightness;
+			tint = base_b;
 			drawpoint -= Point2D(0,16);
 		} else {
-			drawer = cellptr.Drawer;
-			tint = cellptr.TileBrightness;
+			drawer = (base_drawer != NULL) ? base_drawer : cellptr.Drawer;
+			tint = base_tb;
 
 			/*
 			**	Tiberium-mutated vegetation is authored in the unit palette with its crystals on

@@ -44,6 +44,7 @@
 #include "_tactica.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "cratemath.h"
 #include "overlay.h"
 #include "rules.h"
 #include "tactical.h"
@@ -104,7 +105,10 @@ bool CrateClass::Create_Crate(Cell const & cell)
 	if (Put_Crate(loc)) {
 		TacticalMap->Flag_Cell(Map[cell]);
 		Location = loc;
-		Timer = int(Random_Double(Rule->CrateTime * (TICKS_PER_MINUTE/2), Rule->CrateTime * (TICKS_PER_MINUTE*2)));
+		int min_ticks = 0;
+		int max_ticks = 0;
+		CrateMath::Lifespan_Tick_Bounds(Rule->CrateTime, TICKS_PER_MINUTE, min_ticks, max_ticks);
+		Timer = int(Random_Double(min_ticks, max_ticks));
 		Timer.Start();
 		return(true);
 	}

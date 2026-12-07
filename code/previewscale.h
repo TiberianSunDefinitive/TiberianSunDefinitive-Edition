@@ -12,6 +12,8 @@
 // Area-averaged downscaling of the map render into a preview picture, in linear light.
 // Pure: no engine types. Presentation only.
 
+#include "mapbounds.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -28,6 +30,22 @@ namespace PreviewScale
 	{
 		scale = std::clamp(scale, 1, MAP_PIXELS_PER_PREVIEW_PIXEL);
 		return(std::max(1, (map_pixels * scale + MAP_PIXELS_PER_PREVIEW_PIXEL - 1) / MAP_PIXELS_PER_PREVIEW_PIXEL));
+	}
+
+
+	// Crops a playable map rectangle to the centres of its outermost playable cells (MapBounds::Edge_Box)
+	// so outer sawtooth gaps and border cells stay out of previews. Falls back to `play` when the playable
+	// area is smaller than two cells on either axis or Edge_Box collapses.
+	inline MapBounds::Box Preview_Bounds(MapBounds::Box const & play, int local_width, int local_height)
+	{
+		if (local_width < 2 || local_height < 2) {
+			return(play);
+		}
+		MapBounds::Box const edge = MapBounds::Edge_Box(play);
+		if (edge.Width <= 0 || edge.Height <= 0) {
+			return(play);
+		}
+		return(edge);
 	}
 
 

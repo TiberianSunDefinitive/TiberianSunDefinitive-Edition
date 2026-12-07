@@ -86,6 +86,7 @@
 #include "mixfile.h"
 #include "overtype.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scenario.h"
 #include "session.h"
@@ -490,6 +491,10 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 	IsICBMLauncher(false),
 	IsArtillary(false),
 	IsHelipad(false),
+	IsAirstrip(false),
+	RunwayFacing(DIR_S),
+	RunwayThresholdOffset(-160),
+	RunwayDockOffset(Point2D(0, 0)),
 	IsGDIBarracks(false),
 	IsNODBarracks(false),
 	SuperWeapon(SUPER_NONE),
@@ -1139,6 +1144,13 @@ void const * BuildingTypeClass::Get_Image_Data(void) const
 			(void *&)ImageData = Load_Alloc_Data(file);
 			if (ImageData != NULL) {
 				GpuMaterial_On_Shp_Retrieved(TheaterImageFile, ImageData);	// Baked maps by file name (loose art: LOOSE.MATP).
+			} else {
+				char temperate[MAX_PATH];
+				temperate[0] = '\0';
+				(void const *&)ImageData = Fetch_Temperate_Fallback(TheaterImageFile, Scen->Theater, true, temperate, sizeof(temperate));
+				if (temperate[0] != '\0') {
+					DebugString("%s: no %s, %s temperate art %s\n", Name(), TheaterImageFile, ImageData != NULL ? "using" : "and no", temperate);
+				}
 			}
 		}
 		return(ImageData);
@@ -1167,7 +1179,7 @@ void BuildingTypeClass::Fetch_Building_Normal_Image(TheaterType theater)
 			*/
 			_makepath(fullname, NULL, NULL, BuildupFilename, ".SHP");
 			Theater_Naming_Convention(fullname, theater);
-			BuildupData = MFCD::Retrieve(fullname);
+			BuildupData = Retrieve_With_Temperate_Fallback(fullname, theater);
 			if (BuildupData != NULL) {
 				int timedelay = 1;
 				int count = ((ShapeSet const *)BuildupData)->Get_Count()/2;
@@ -1186,35 +1198,35 @@ void BuildingTypeClass::Fetch_Building_Normal_Image(TheaterType theater)
 	if (strlen(buffer) != 0) {
 		_makepath(fullname, NULL, NULL, buffer, ".SHP");
 		ObjectTypeClass::Theater_Naming_Convention(fullname, theater);
-		DeployingAnim = (ShapeSet const *)MFCD::Retrieve(fullname);
+		DeployingAnim = (ShapeSet const *)Retrieve_With_Temperate_Fallback(fullname, theater);
 	}
 
 	ArtINI.Get_String(Graphic_Name(), "DoorAnim", "", buffer, sizeof(buffer));
 	if (strlen(buffer) != 0) {
 		_makepath(fullname, NULL, NULL, buffer, ".SHP");
 		ObjectTypeClass::Theater_Naming_Convention(fullname, theater);
-		DoorAnim = (ShapeSet const *)MFCD::Retrieve(fullname);
+		DoorAnim = (ShapeSet const *)Retrieve_With_Temperate_Fallback(fullname, theater);
 	}
 
 	ArtINI.Get_String(Graphic_Name(), "UnderDoorAnim", "", buffer, sizeof(buffer));
 	if (strlen(buffer) != 0) {
 		_makepath(fullname, NULL, NULL, buffer, ".SHP");
 		ObjectTypeClass::Theater_Naming_Convention(fullname, theater);
-		UnderDoorAnim = (ShapeSet const *)MFCD::Retrieve(fullname);
+		UnderDoorAnim = (ShapeSet const *)Retrieve_With_Temperate_Fallback(fullname, theater);
 	}
 
 	ArtINI.Get_String(Graphic_Name(), "SpecialZOverlay", "", buffer, sizeof(buffer));
 	if (strlen(buffer) != 0) {
 		_makepath(fullname, NULL, NULL, buffer, ".SHP");
 		ObjectTypeClass::Theater_Naming_Convention(fullname, theater);
-		SpecialZOverlay = (ShapeSet const *)MFCD::Retrieve(fullname);
+		SpecialZOverlay = (ShapeSet const *)Retrieve_With_Temperate_Fallback(fullname, theater);
 	}
 
 	ArtINI.Get_String(Graphic_Name(), "BibShape", "", buffer, sizeof(buffer));
 	if (strlen(buffer) != 0) {
 		_makepath(fullname, NULL, NULL, buffer, ".SHP");
 		ObjectTypeClass::Theater_Naming_Convention(fullname, theater);
-		BibShape = (ShapeSet const *)MFCD::Retrieve(fullname);
+		BibShape = (ShapeSet const *)Retrieve_With_Temperate_Fallback(fullname, theater);
 	}
 
 	char ext[16];
@@ -1238,21 +1250,7 @@ void BuildingTypeClass::Fetch_Building_Normal_Image(TheaterType theater)
 	**	Fetch the normal game shape for this building.
 	*/
 	if (!IsDemandLoad) {
-		ImageData = MFCD::Retrieve(fullname);
-
-		// Art that exists only for temperate (the cut dropship bay's GTDROP.SHP) is read from the
-		// temperate archive rather than leaving the building invisible on other theaters.
-		if (ImageData == NULL && IsNewTheater && !IsTheater && theater != THEATER_NONE && theater != THEATER_TEMPERATE) {
-			char temperate[MAX_PATH];
-			strcpy(temperate, fullname);
-			ObjectTypeClass::Theater_Naming_Convention(temperate, THEATER_TEMPERATE);
-			if (stricmp(temperate, fullname) != 0) {
-				char mixname[32];
-				std::snprintf(mixname, sizeof(mixname), "%s.MIX", Theaters[THEATER_TEMPERATE].Root);
-				ImageData = MFCD::Retrieve_From(mixname, temperate, &FastKey);
-				DebugString("%s: no %s, %s temperate art %s\n", Name(), fullname, ImageData != NULL ? "using" : "and no", temperate);
-			}
-		}
+		ImageData = Retrieve_With_Temperate_Fallback(fullname, theater);
 	}
 
 	Fetch_Building_Voxel_Image();
@@ -1384,6 +1382,32 @@ bool BuildingTypeClass::Read_INI(CCINIClass const & ini)
 		IsWall = ini.Get_Bool(Name(), "Wall", IsWall);
 		IsWeeder = ini.Get_Bool(Name(), "Weeder", IsWeeder);
 		IsHelipad = ini.Get_Bool(Name(), "Helipad", IsHelipad);
+		IsAirstrip = ini.Get_Bool(Name(), "Airstrip", IsAirstrip);
+		if (ini.Is_Present(Name(), "RunwayFacing")) {
+			char fbuf[16];
+			ini.Get_String(Name(), "RunwayFacing", "", fbuf, sizeof(fbuf));
+			static struct { char const * name; Dir256 dir; } const facings[] = {
+				{"N", DIR_N}, {"NE", DIR_NE}, {"E", DIR_E}, {"SE", DIR_SE},
+				{"S", DIR_S}, {"SW", DIR_SW}, {"W", DIR_W}, {"NW", DIR_NW}
+			};
+			bool matched = false;
+			for (auto const & entry : facings) {
+				if (stricmp(fbuf, entry.name) == 0) {
+					RunwayFacing = entry.dir;
+					matched = true;
+					break;
+				}
+			}
+			if (!matched && fbuf[0] != '\0') {
+				char * end = NULL;
+				long const v = strtol(fbuf, &end, 10);
+				if (end != fbuf) {
+					RunwayFacing = (v >= 0 && v < 8) ? Dir256(v << 5) : Dir256(v & 0xFF);
+				}
+			}
+		}
+		RunwayThresholdOffset = ini.Get_Int(Name(), "RunwayThresholdOffset", RunwayThresholdOffset);
+		RunwayDockOffset = ini.Get_Point(Name(), "RunwayDockOffset", RunwayDockOffset);
 		IsLimpetMine = ini.Get_Bool(Name(), "IsLimpetMine", IsLimpetMine);
 		IsMobileWar = ini.Get_Bool(Name(), "IsMobileWar", IsMobileWar);
 		IsMobileStealth = ini.Get_Bool(Name(), "IsMobileStealth", IsMobileStealth);
@@ -1949,6 +1973,13 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsLaserFence);
 	crc(IsFirestormWall);
 	crc(IsHelipad);
+	if (IsAirstrip) {
+		crc(IsAirstrip);
+		crc(RunwayFacing);
+		crc(RunwayThresholdOffset);
+		crc(RunwayDockOffset.X);
+		crc(RunwayDockOffset.Y);
+	}
 	crc(VoxelBarrelFile);
 	crc(VoxelBarrelScale);
 	crc(&VoxelBarrelOffsetToPitchPivotPoint, sizeof(VoxelBarrelOffsetToPitchPivotPoint));
@@ -2180,6 +2211,17 @@ void BuildingTypeClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(IsPaveRemove);
 	} else if (stream.Is_Loading()) {
 		IsPaveRemove = false;
+	}
+	if (stream.Version() >= SaveStamps::HTOL_Airstrip) {
+		stream.Serialize(IsAirstrip);
+		stream.Serialize(RunwayFacing);
+		stream.Serialize(RunwayThresholdOffset);
+		stream.Serialize(RunwayDockOffset);
+	} else if (stream.Is_Loading()) {
+		IsAirstrip = false;
+		RunwayFacing = DIR_S;
+		RunwayThresholdOffset = -160;
+		RunwayDockOffset = Point2D(0, 0);
 	}
 }
 

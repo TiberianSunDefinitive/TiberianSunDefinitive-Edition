@@ -127,6 +127,7 @@
 #include "ccrand.h"
 #include "cell.h"
 #include "cheats.h"
+#include "collapsefx.h"
 #include "combat.h"
 #include "commandeerpick.h"
 #include "conquer.h"
@@ -137,6 +138,7 @@
 #include "voxdrsys.h"
 #include "depotwait.h"
 #include "harvwait.h"
+#include "harvwarn.h"
 #include "house.h"
 #include "horde.h"
 #include "houstype.h"
@@ -162,6 +164,7 @@
 #include "savestream.h"
 #include "scheme.h"
 #include "session.h"
+#include "shaderfx.h"
 #include "shapeset.h"
 #include "suprtype.h"
 #include "super.h"
@@ -178,6 +181,8 @@
 #include "tiberium.h"
 #include "tracker.h"
 #include "tube.h"
+#include "tunneltraffic.h"
+#include "unitactivity.h"
 #include "unittype.h"
 #include "voc.h"
 #include "vox.h"
@@ -190,6 +195,7 @@
 
 #include "spritefx.h"
 #include "unitchatter.h"
+#include "ship.h"
 #include "voxel.h"
 #include "voxtc.h"
 #include "bgfxbackend.h"
@@ -389,103 +395,130 @@ void UnitClass::Debug_Dump(MonoClass * mono) const
 /// </summary>
 void UnitClass::Tunnel_AI(void)
 {
-	Coord coord;
-	bool finished = Tubes[CurrentTube]->Dirs[CurrentTubeDir] == FACING_NONE;
+	TubeClass * tube = Tubes[CurrentTube];
+	FacingType active_dir = tube->Dirs[CurrentTubeDir];
+	bool finished = (active_dir == FACING_NONE);
 	if (!finished) {
-		int distance = Distance(LastTubeCoord);
-		TubeClass * tube = Tubes[CurrentTube];
+		int const distance = Distance(LastTubeCoord);
 		Get_Coord();	/// Result discarded.
 
-		DirType direction_temp;
-		DirType direction = direction_temp.Direction(Center_Coord(), LastTubeCoord);
-		int speed = (int)(Class->MaxSpeed * 1.5);
+		DirType const direction = DirType().Direction(Center_Coord(), LastTubeCoord);
+		int const speed = static_cast<int>(static_cast<int>(Class->MaxSpeed) * 1.5);
 
 		Coord exit(tube->Exit);
 		Coord enter(tube->Enter);
-		int height_step = tube->Count;
-		int enter_height = Map.Get_Height_GL(enter);
-		height_step = (Map.Get_Height_GL(exit) - enter_height) / height_step;
+		int const total_steps = std::max(1, tube->Count);
+		int const enter_height = Map.Get_Height_GL(enter);
+		int const height_step = (Map.Get_Height_GL(exit) - enter_height) / total_steps;
 
 		if (distance <= speed) {
 			CurrentTubeDir++;
-			FacingType tube_dir = tube->Dirs[CurrentTubeDir];
-			finished = tube_dir == FACING_NONE;
+			active_dir = tube->Dirs[CurrentTubeDir];
+			finished = (active_dir == FACING_NONE);
 			PositionCoord = LastTubeCoord;
 
 			if (!finished) {
-				coord = Adjacent_Cell(LastTubeCoord, tube_dir);
-				Coord delta = Map[coord].Cell_Coord() - Map[LastTubeCoord].Cell_Coord();
+				Coord const coord = Adjacent_Cell(LastTubeCoord, active_dir);
+				Coord const delta = Map[coord].Cell_Coord() - Map[LastTubeCoord].Cell_Coord();
 				LastTubeCoord += Coord(delta.X, delta.Y, 0);
 				LastTubeCoord.Z += height_step;
 
-				DirType dir = DirType().Direction(Center_Coord(), LastTubeCoord);
+				DirType const dir = DirType().Direction(Center_Coord(), LastTubeCoord);
 				Coord new_coord = Move_Coord(PositionCoord, dir, speed - distance);
-				double divisor;
-				if (tube_dir % 2) {
-					divisor = CELL_LEPTON_H * M_SQRT2;
-				} else {
-					divisor = CELL_LEPTON_H;
-				}
+				double const divisor = (active_dir % 2) ? (CELL_LEPTON_H * M_SQRT2) : CELL_LEPTON_H;
 				new_coord.Z += (speed - distance) / divisor * height_step;
 				PositionCoord = new_coord;
-				return;
 			}
 		} else {
-			FacingType tube_dir = tube->Dirs[CurrentTubeDir];
 			Coord new_coord = Move_Coord(Get_Coord(), direction, speed);
-			double divisor;
-			if (tube_dir % 2) {
-				divisor = CELL_LEPTON_H * M_SQRT2;
-			} else {
-				divisor = CELL_LEPTON_H;
-			}
-			new_coord.Z += (speed) / divisor * height_step;
+			double const divisor = (active_dir % 2) ? (CELL_LEPTON_H * M_SQRT2) : CELL_LEPTON_H;
+			new_coord.Z += speed / divisor * height_step;
 			PositionCoord = new_coord;
+		}
+
+		if (TunnelTraffic::Should_Advance_Tunnel_Anim(finished, active_dir >= FACING_FIRST && active_dir < FACING_COUNT)) {
+			PrimaryFacing.Set_Desired(DirType(active_dir));
+			if (Class->ROT <= 0) {
+				PrimaryFacing.Set(DirType(active_dir));
+			}
+			Set_Speed(1);
+			if ((Frame % std::max(1, Class->WalkRate)) == 0) {
+				TotalFramesWalked++;
+			}
 			return;
 		}
 	}
 
 	if (finished) {
 		CellClass * cellptr = &Map[Get_Coord()];
-		ObjectClass * occupier = cellptr->Cell_Occupier();
-		bool was_down = true;
-		bool was_marked = true;
-
-		while (occupier) {
-			if (occupier == this) {
-				was_marked = false;
-			} else {
-				if (occupier->RTTI == RTTI_UNIT || occupier->RTTI == RTTI_INFANTRY) {
-					if (!((FootClass *)occupier)->Locomotion->Is_Moving()) {
-						Coord scatter_coord(0, 0, 0);
-						occupier->Scatter(scatter_coord, true, true);
-					}
-					was_down = false;
+		auto check_exit_clear = [&](CellClass const * cptr, bool & out_was_marked) {
+			out_was_marked = true;
+			bool clear = !(cptr->Flag.Occupy.Vehicle || cptr->Cell_Building() != NULL);
+			for (ObjectClass * occupier = cptr->Cell_Occupier(); occupier != NULL; occupier = occupier->Next) {
+				if (occupier == this) {
+					out_was_marked = false;
+				} else if (occupier->RTTI == RTTI_UNIT || occupier->RTTI == RTTI_INFANTRY || occupier->RTTI == RTTI_BUILDING) {
+					clear = false;
 				}
 			}
-			occupier = occupier->Next;
+			return(clear);
+		};
+
+		bool was_marked = true;
+		bool was_down = check_exit_clear(cellptr, was_marked);
+		if (!was_down) {
+			for (ObjectClass * occupier = cellptr->Cell_Occupier(); occupier != NULL; ) {
+				ObjectClass * next = occupier->Next;
+				if (occupier != this && occupier->Is_Foot()) {
+					FootClass * foot_occ = static_cast<FootClass *>(occupier);
+					if (!foot_occ->Locomotion->Is_Moving() || (Map[Get_Coord()].Has_Tunnel() && !foot_occ->Locomotion->Is_Really_Moving_Now())) {
+						TubeClass::Clear_Tunnel_Mouth(foot_occ, Get_Cell(), PrimaryFacing.Current().As_Dir8());
+					}
+				}
+				occupier = next;
+			}
+			was_down = check_exit_clear(cellptr, was_marked);
+		}
+
+		if (!was_down) {
+			TubeType const sibling = TubeClass::Find_Free_Sibling_Exit(CurrentTube, this);
+			if (sibling >= TUBE_FIRST) {
+				CurrentTube = sibling;
+				tube = Tubes[sibling];
+				Cell const sib_exit = tube->Exit;
+				Coord sib_coord = sib_exit.As_Coord();
+				sib_coord.Z = Map.Get_Height_GL(sib_coord);
+				PositionCoord = sib_coord;
+				LastTubeCoord = sib_coord;
+				LastPathingCell = sib_exit;
+				cellptr = &Map[sib_exit];
+				was_down = check_exit_clear(cellptr, was_marked);
+			}
 		}
 
 		if (was_down) {
-			TubeClass * tube = Tubes[CurrentTube];
-			Cell exit_cell = tube->Exit;
+			Cell const exit_cell = tube->Exit;
 			Coord exit_coord(exit_cell, LastTubeCoord.Z);
 			PositionCoord = exit_coord;
+			bool const clear_exit = (NavCom == cellptr || NavCom == NULL);
 			CurrentTube = TUBE_NONE;
+			Locomotion->Force_Immediate_Destination(COORD_NONE);
 
 			if (was_marked) Mark(MARK_DOWN);
 
-			if (NavCom == cellptr) {
-				Scatter(Coord(0, 0, 0), true, true);
-			}
-
 			IsPlanningToLook = true;
 			Per_Cell_Process(PCP_END);
+			if (!IsActive || IsInLimbo || IsFalling) {
+				return;
+			}
 			Set_Speed(1);
 
 			TubeClass * tube_here = Map[Get_Coord()].Get_Tunnel();
 			if (tube_here != NULL) {
 				PrimaryFacing.Set(DirType(DirType(tube_here->EnterDir).As_Int() - DirType(FACING_135).As_Int() - 1).Snap_To_8());
+			}
+			if ((clear_exit || NavCom == NULL) && RouteQueue.Count() == 0 && !In_Radio_Contact() && Map[Get_Coord()].Land_Type() == LAND_TUNNEL) {
+				TubeClass::Clear_Tunnel_Mouth(this, Get_Cell(), PrimaryFacing.Current().As_Dir8());
 			}
 		} else {
 			Set_Speed(0);
@@ -572,6 +605,7 @@ void UnitClass::AI(void)
 		PositionCoord = coord - Coord(0, 0, 9);
 
 		if (HeightAGL < -400) {
+			CollapseFX::Unit_Sinking_Ended(*this);
 			Record_The_Kill(NULL);
 			Delete_Me();
 			return;
@@ -580,6 +614,23 @@ void UnitClass::AI(void)
 
 	if (!IsActive) {
 		return;
+	}
+
+	if (Class != NULL && (Class->IsToHarvest || Class->IsToVeinHarvest)
+		&& !IsInLimbo && !IsFalling && CurrentTube < TUBE_FIRST && Locomotion != NULL
+		&& (NavCom != NULL || Locomotion->Is_Moving())) {
+		Cell step_cell = Center_Coord().As_Cell();
+		bool const on_bridge = Is_Moving_Onto_Bridge();
+		for (int step = 0; step < 2; step++) {
+			FacingType const face = Path[step];
+			if (face < FACING_FIRST || face >= FACING_COUNT) {
+				break;
+			}
+			step_cell = Adjacent_Cell(step_cell, face);
+			if (Map.In_Local_Radar(step_cell)) {
+				Request_Priority_Yield_At(step_cell, on_bridge);
+			}
+		}
 	}
 
 	if (SuperClass::Support_Loaner_AI(this)) {
@@ -1536,6 +1587,9 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 					count--;
 				} ;
 			} else if (HeightAGL <= 10 && IsToExplode && Map[Get_Coord()].Land_Type() == LAND_WATER) {
+				static VocType const splash_vocs[3] = { VOC_SSPLASH1, VOC_SSPLASH2, VOC_SSPLASH3 };
+				unsigned const sidx = (static_cast<unsigned>(Frame) * 19u + static_cast<unsigned>(ID) * 13u + static_cast<unsigned>(PositionCoord.X) + static_cast<unsigned>(PositionCoord.Y)) % 3u;
+				Sound_Effect(splash_vocs[sidx], PositionCoord);
 				new AnimClass(Rule->Wake, PositionCoord);
 				new AnimClass(Rule->SplashList[Rule->SplashList.Count() - 1], PositionCoord + Coord(0, 0, 5));
 			} else {
@@ -1565,7 +1619,12 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 				}
 			}
 
+			CollapseFX::Unit_Removed(*this, warhead);
 			Mark(MARK_UP);
+			Stop_Driver();
+			if (Locomotion != NULL) {
+				Locomotion->Mark_All_Occupation_Bits(MARK_UP);
+			}
 
 			while (Cargo.Is_Something_Attached()) {
 				FootClass * object = Cargo.Detach_Object();
@@ -1649,6 +1708,11 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 				if (cell != CELL_NONE) {
 					new OverlayClass(Rule->WoodCrateImg, cell);
 					Map[cell].Register_For_Redraw();
+					if (ScenarioInit == 0 && Frame > 0 && Map.In_Radar(cell)
+						&& Map[cell].Overlay != OVERLAY_NONE && OverlayTypes[Map[cell].Overlay]->IsCrate) {
+						SpriteFx_Crate_Appear(cell);
+						ShaderFX::Crate_Appear(Map[cell].Cell_Coord(), cell);
+					}
 				}
 			}
 
@@ -1662,8 +1726,10 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 
 		if (res != RESULT_NONE && source != NULL) {
 			if (Class->IsToHarvest && House == PlayerPtr) {
-				if (Submit_Radar_Event(RADAREVENT_HARVESTER_ATTACKED, Destination_Coord().As_Cell())) {
+				if (HarvesterWarning::Should_Alert(Frame, Rule->HarvesterUnderAttackThrottleTime)
+					&& Submit_Radar_Event(RADAREVENT_HARVESTER_ATTACKED, Destination_Coord().As_Cell())) {
 					Speak(VOX_HARVESTER_UNDER_ATTACK);
+					HarvesterWarning::Record_Alert(Frame);
 				}
 			}
 		}
@@ -2060,7 +2126,7 @@ bool UnitClass::Goto_Clear_Spot(void)
 bool UnitClass::Try_To_Deploy(void)
 {
 	if (NavCom == NULL && !Locomotion->Is_Moving()) {
-		if (Class->DeploysInto != NULL) {
+		if (Class->DeploysInto != NULL && Can_Deploy_Now()) {
 
 			/*
 			**	Determine if it is legal to deploy at this location. If not, tell the
@@ -2339,6 +2405,7 @@ void UnitClass::Per_Cell_Process(PCPType why)
 			if (Transmit_Message(RADIO_IM_IN) == RADIO_ATTACH) {
 				Limbo();
 				techno->Cargo.Attach(this);
+				TechnoClass::Play_Transport_Sound(techno, true);
 				Hidden();
 			}
 			BEnd(BENCH_PCP);
@@ -2475,6 +2542,7 @@ void UnitClass::Per_Cell_Process(PCPType why)
 			Look(true);
 		}
 
+		bool const was_sinking = IsSinking;
 		bool broke_ice = false;
 		if (Scen->Theater == THEATER_SNOW) {
 			Map.DirtyIceCells.Clear();
@@ -2483,8 +2551,18 @@ void UnitClass::Per_Cell_Process(PCPType why)
 			} else if (Class->Weight >= Rule->IceCrackingWeight) {
 				broke_ice = Map.Crack_Ice(&Map[(Coord const &)PositionCoord], this);
 			}
+			bool const sunk_in_break = !was_sinking && IsSinking;
 			if (broke_ice) {
+				if (!was_sinking && !sunk_in_break) {
+					static VocType const splash_vocs[3] = { VOC_SSPLASH1, VOC_SSPLASH2, VOC_SSPLASH3 };
+					unsigned const sidx = (static_cast<unsigned>(Frame) * 19u + static_cast<unsigned>(ID) * 13u + static_cast<unsigned>(PositionCoord.X) + static_cast<unsigned>(PositionCoord.Y)) % 3u;
+					Sound_Effect(splash_vocs[sidx], PositionCoord);
+					if (Rule->SplashList.Count() > 0) {
+						new AnimClass(Rule->SplashList[0], PositionCoord + Coord(0, 0, 3));
+					}
+				}
 				IsSinking = true;
+				CollapseFX::Note_Live_Sinking(*this);
 				Stun();
 				Map.Recalc_Ice_Cells();
 			}
@@ -2843,9 +2921,14 @@ namespace {
 			Coord at = unit.Center_Coord();
 			RenderInterp::Lerp(&unit, at);
 			if (roll.HasLast) {
-				double const step = std::hypot(double(at.X - roll.Last.X), double(at.Y - roll.Last.Y));
+				double const dx = double(at.X - roll.Last.X);
+				double const dy = double(at.Y - roll.Last.Y);
+				double const step = std::hypot(dx, dy);
 				if (step <= double(CELL_LEPTON_W)) {
-					roll.Rolled += unit.IsReverseDriving ? -step : step;
+					double const rad = unit.PrimaryFacing.Current().As_Radian();
+					// World Coord Y increases south while DirType::As_Radian() maps North to +pi/2.
+					double const dot = dx * std::cos(rad) - dy * std::sin(rad);
+					roll.Rolled += (dot < 0.0) ? -step : step;
 				}
 			}
 			roll.Last = at;
@@ -3011,7 +3094,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			VoxelTc::Begin_Compose();	/// GPU world view, true colour: a new composition (voxtc.h).
 		}
 
-		if (UseVoxelCache && !idle.Rotates) {
+		if (UseVoxelCache && !idle.Rotates && !(IsSinking && Options.VehicleDestruction)) {
 			key = 0;
 		} else {
 			key = -1;
@@ -3028,6 +3111,9 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			main_matrix.Rotate_Z(idle.BodyYaw);
 			main_matrix.Rotate_Y(-idle.Pitch);
 			main_matrix.Rotate_X(idle.Roll);
+		}
+		if (IsSinking) {
+			CollapseFX::Live_Sink_Matrix_Adjust(*this, main_matrix);
 		}
 
 		Rect rect = cliprect;
@@ -3538,17 +3624,20 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				(cptr->IsUnderBridge &&
 					(cptr->IsBridgeEastWest && cptr->Adjacent_Cell(FACING_N).IsUnderBridge ||
 					!cptr->IsBridgeEastWest && cptr->Adjacent_Cell(FACING_W).IsUnderBridge))) {
-			brightness = Map[cell].TileBrightness + (4 * (IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLevelLight : Scen->LevelLight));
+			brightness = Map[cell].Display_Tile_Brightness() + (4 * (IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLevelLight : Scen->LevelLight));
 		} else {
-			brightness = Map[cell].TileBrightness + (Map[cell].IsOvershadowed ? -500 : 0);
+			brightness = Map[cell].Display_Tile_Brightness() + (Map[cell].IsOvershadowed ? -500 : 0);
 		}
 		brightness += Rule->ExtraUnitLight;
 
 		if (Class->IsToHarvest && IsHarvesting && !Locomotion->Is_Moving_Now()) {
-			Point2D pixel;
 			FacingType face = (FacingType)PrimaryFacing.Current().As_Dir8();
-			TacticalMap->Coord_To_Pixel(Move_Coord(Render_Coord(), face, 150), pixel);
-			Draw_Shape(*LogicalSurface, *AnimDrawer, harvesting_shape, (Frame + TotalFramesWalked) % 15, pixel, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_ALPHA|SHAPE_ZGRAD), NULL, Get_Z_Adjust() - 2, ZGRAD_GROUND, brightness);
+			Coord const scoop_coord = Move_Coord(Render_Coord(), face, 150);
+			if (!ShaderFX::Harvester_Scoop(*this, scoop_coord, Get_Z_Adjust() - 2)) {
+				Point2D pixel;
+				TacticalMap->Coord_To_Pixel(scoop_coord, pixel);
+				Draw_Shape(*LogicalSurface, *AnimDrawer, harvesting_shape, (Frame + TotalFramesWalked) % 15, pixel, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_ALPHA|SHAPE_ZGRAD), NULL, Get_Z_Adjust() - 2, ZGRAD_GROUND, brightness);
+			}
 		}
 
 		UnitTypeClass * oldclass = Class;
@@ -3582,6 +3671,10 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 
 		((UnitClass *)this)->Class = oldclass;
 
+		if (IsSinking) {
+			CollapseFX::Draw_Live_Sinking(*this);
+		}
+
 		/*
 		**	If this unit is carrying the flag, then draw that on top of everything else.
 		*/
@@ -3591,7 +3684,7 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 
 		BASECLASS::Draw_It(raw_point, cliprect);
 
-		if (TargetingLaserTimer != 0) {
+		if (Options.TargetLasers && TargetingLaserTimer != 0) {
 			Draw_Target_Laser();
 		}
 	}
@@ -3675,6 +3768,63 @@ bool UnitClass::Harvesting(void)
 	}
 
 	return(true);
+}
+
+
+/// <summary>
+/// Read-only presentation query: is this harvester actively collecting Tiberium or veins
+/// right now (not queued, waiting for storage, blocked, or travelling between patches)?
+/// </summary>
+bool UnitClass::Is_Actively_Harvesting(void) const
+{
+	if (IsInLimbo || !IsActive || Class == NULL || (!Class->IsToHarvest && !Class->IsToVeinHarvest)) {
+		return(false);
+	}
+	if (Mission != MISSION_HARVEST || !IsHarvesting || NavCom != NULL) {
+		return(false);
+	}
+	int const speed = const_cast<UnitClass *>(this)->Current_Speed();
+	bool const loco_moving = (Locomotion != NULL && Locomotion->Is_Moving_Now());
+	bool const load_below_full = Class->IsToHarvest ? (Tiberium_Load() < 1) : (Weed_Load() < 1);
+	Cell const cell_id = Get_Coord().As_Cell();
+	bool cell_has_resource = false;
+	if (Map.Is_Valid(cell_id)) {
+		CellClass const & cell = Map[cell_id];
+		cell_has_resource = Class->IsToHarvest
+			? (cell.Land_Type() == LAND_TIBERIUM)
+			: (cell.Land_Type() == LAND_WEEDS && cell.OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN);
+	}
+	return(UnitActivity::Harvester_Actively_Harvesting(
+		true,
+		Mission,
+		IsHarvesting,
+		NavCom != NULL,
+		speed,
+		loco_moving,
+		load_below_full,
+		cell_has_resource));
+}
+
+
+/// <summary>
+/// Read-only presentation query: is this harvester actively dumping cargo at a dock?
+/// </summary>
+bool UnitClass::Is_Actively_Unloading(void) const
+{
+	if (IsInLimbo || !IsActive || Class == NULL) {
+		return(false);
+	}
+	bool const harvester = (Class->IsToHarvest || Class->IsToVeinHarvest);
+	return(UnitActivity::Harvester_Actively_Unloading(harvester, Mission, IsDumping));
+}
+
+
+/// <summary>
+/// Read-only presentation query: is this unit actively harvesting or unloading?
+/// </summary>
+bool UnitClass::Is_Actively_Working(void) const
+{
+	return(Is_Actively_Harvesting() || Is_Actively_Unloading());
 }
 
 
@@ -3767,9 +3917,7 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 
 
 						if (placed) {
-							if (Class->LeaveTransportSound != VOC_NONE) {
-								Sound_Effect(Class->LeaveTransportSound, PositionCoord);
-							}
+							TechnoClass::Play_Transport_Sound(this, false);
 							// A passenger of a support power's transport (super.cpp) carries the mark only while aboard.
 							if (IsALoaner) {
 								passenger->IsInTransport = false;
@@ -5011,6 +5159,27 @@ static int Harvester_Wait_For_Storage(UnitClass * unit)
 
 
 /// <summary>
+/// Reports whether a failed Basic_Path belongs to a harvester heading home or docking at a refinery
+/// that Harvester_No_Route handles immediately instead of waiting on PathDelay retries.
+/// </summary>
+bool UnitClass::Can_Handle_Harvester_No_Route(void) const
+{
+	if (Rule->HarvesterQueuePenalty <= 0 || (!Class->IsToHarvest && !Class->IsToVeinHarvest)) {
+		return(false);
+	}
+
+	TechnoClass * contact = Contact_With_Whom();
+	bool const docked = (contact != NULL && contact->RTTI == RTTI_BUILDING
+		&& Harvester_Is_Dock_Type(this, static_cast<BuildingClass *>(contact)->Class));
+	bool const entering = (docked && (CurrentMission == MISSION_ENTER || MissionQueue == MISSION_ENTER)
+		&& (MissionQueue == MISSION_NONE || MissionQueue == MISSION_ENTER));
+	bool const homeward = (CurrentMission == MISSION_HARVEST && MissionQueue == MISSION_NONE
+		&& (Status == HARVEST_FINDHOME || Status == HARVEST_HEADINGHOME));
+	return(entering || homeward);
+}
+
+
+/// <summary>
 /// Handles a failed route (FootClass::Basic_Path) for a harvester heading home or entering its
 /// refinery under the Definitive queue. Instead of the original drop to guard, it stays in (or
 /// goes back to) the harvest mission, gives up the dock if it held it, and avoids that refinery
@@ -5020,22 +5189,17 @@ static int Harvester_Wait_For_Storage(UnitClass * unit)
 /// <returns>Returns true if the failure was handled here.</returns>
 bool UnitClass::Harvester_No_Route(Cell const & cell)
 {
-	if (Rule->HarvesterQueuePenalty <= 0 || (!Class->IsToHarvest && !Class->IsToVeinHarvest)) {
+	if (!Can_Handle_Harvester_No_Route()) {
 		return(false);
 	}
 
-	BuildingClass * dock = NULL;
 	TechnoClass * contact = Contact_With_Whom();
-	if (contact != NULL && contact->RTTI == RTTI_BUILDING && Harvester_Is_Dock_Type(this, static_cast<BuildingClass *>(contact)->Class)) {
-		dock = static_cast<BuildingClass *>(contact);
-	}
-	bool entering = (dock != NULL && (CurrentMission == MISSION_ENTER || MissionQueue == MISSION_ENTER) &&
-		(MissionQueue == MISSION_NONE || MissionQueue == MISSION_ENTER));
-	bool homeward = (CurrentMission == MISSION_HARVEST && MissionQueue == MISSION_NONE &&
-		(Status == HARVEST_FINDHOME || Status == HARVEST_HEADINGHOME));
-	if (!entering && !homeward) {
-		return(false);
-	}
+	BuildingClass * dock = (contact != NULL && contact->RTTI == RTTI_BUILDING
+		&& Harvester_Is_Dock_Type(this, static_cast<BuildingClass *>(contact)->Class))
+		? static_cast<BuildingClass *>(contact)
+		: NULL;
+	bool const entering = (dock != NULL && (CurrentMission == MISSION_ENTER || MissionQueue == MISSION_ENTER)
+		&& (MissionQueue == MISSION_NONE || MissionQueue == MISSION_ENTER));
 
 	BuildingClass * target = dock;
 	if (!entering) {
@@ -5526,7 +5690,7 @@ int UnitClass::Do_MISSION_HUNT(void)
 	}
 
 	// A Horde Defence vehicle that deployed (a Tick Tank) would stop counting in its level and stay as a structure.
-	if (Class->DeploysInto != NULL && !Horde::Is_Horde(House) && (Class->DeploysInto == Rule->BuildConst[0] || TarCom != NULL || House->Is_Human_Player())) {
+	if (Class->DeploysInto != NULL && Can_Deploy_Now() && !Horde::Is_Horde(House) && (Class->DeploysInto == Rule->BuildConst[0] || TarCom != NULL || House->Is_Human_Player())) {
 		enum {
 			FIND_SPOT,
 			WAITING
@@ -5595,7 +5759,17 @@ int UnitClass::Do_MISSION_HUNT(void)
  *=============================================================================================*/
 MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, int cell_height, CellClass const *cellptr2, bool use_locomotor_enter_check) const
 {
-	bool bridge = cellptr->IsUnderBridge && (cell_height == -1 || abs(cell_height - cellptr->Height) > 1);
+	bool const water_only = Class->Is_Naval_Water_Only();
+	if (water_only) {
+		if (cellptr == NULL || cellptr->Land_Type() != LAND_WATER) {
+			return(MOVE_NO);
+		}
+		if (cell_height != -1 && cell_height != cellptr->Height) {
+			return(MOVE_NO);
+		}
+	}
+
+	bool bridge = !water_only && cellptr->IsUnderBridge && (cell_height == -1 || abs(cell_height - cellptr->Height) > 1);
 	unsigned char flags = cellptr->Flag.Composite;
 	bool vehicle = cellptr->Flag.Occupy.Vehicle;
 	HousesType inftype = cellptr->InfType;
@@ -5620,41 +5794,46 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 	}
 
 	if (dir == FACING_COUNT) {
+		TubeClass * enter_tube = (cellptr2 != NULL) ? cellptr2->Get_Tunnel() : tunnel;
+		if (enter_tube == NULL || Cell(enter_tube->Exit) == Cell(enter_tube->Enter)) {
+			return(MOVE_NO);
+		}
+		bridge = false;
+		cell_height = cellptr->Height;
+		flags = cellptr->Flag.Composite;
+		vehicle = cellptr->Flag.Occupy.Vehicle;
+		inftype = cellptr->InfType;
+	}
+
+	MoveType retval = MOVE_OK;
+	if (dir != FACING_NONE && dir != FACING_COUNT) {
 		if (tunnel != NULL) {
-			Cell exit = tunnel->Exit;
-			if (exit != Cell(0, 0)) {
-				return(MOVE_OK);
+			int dist = abs(dir - tunnel->EnterDir);
+			if (dist > 2 && dist < 6) {
+				return(MOVE_NO);
 			}
 		}
-		return(MOVE_NO);
-	}
 
-	if (tunnel != NULL) {
-		int dist = abs(dir - tunnel->EnterDir);
-		if (dist > 2 && dist < 6 && dir != FACING_NONE) {
+		/*
+		 * Check the tunnel of the cell entered from (the cell in the opposite
+		 * direction) so that the unit can't drive through a tunnel sideways.
+		 */
+		TubeClass *backtunnel = cellptr->Adjacent_Cell(Facing_Sub(dir, FACING_180)).Get_Tunnel();
+		if (backtunnel != NULL) {
+			int dist = abs(Facing_Sub(dir, FACING_180) - backtunnel->EnterDir);
+			if (dist > FACING_90 && dist < FACING_270) {
+				return(MOVE_NO);
+			}
+		}
+
+		retval = Can_Reach(cellptr, dir, cell_height, bridge, cellptr2);
+
+		if (retval == MOVE_NO) {
 			return(MOVE_NO);
 		}
 	}
 
-	/*
-	 * Check the tunnel of the cell entered from (the cell in the opposite
-	 * direction) so that the unit can't drive through a tunnel sideways.
-	 */
-	TubeClass *backtunnel = cellptr->Adjacent_Cell(Facing_Sub(dir, FACING_180)).Get_Tunnel();
-	if (backtunnel != NULL) {
-		int dist = abs(Facing_Sub(dir, FACING_180) - backtunnel->EnterDir);
-		if (dist > FACING_90 && dist < FACING_270 && dir != FACING_NONE) {
-			return(MOVE_NO);
-		}
-	}
-
-	MoveType retval = Can_Reach(cellptr, dir, cell_height, bridge, cellptr2);
-
-	if (retval == MOVE_NO) {
-		return(MOVE_NO);
-	}
-
-	if (cell_height != -1 && cellptr->IsUnderBridge && cell_height == cellptr->Height + BRIDGE_CELL_HEIGHT) {
+	if (!water_only && cell_height != -1 && cellptr->IsUnderBridge && cell_height == cellptr->Height + BRIDGE_CELL_HEIGHT) {
 		flags = cellptr->BridgeFlag.Composite;
 		vehicle = cellptr->BridgeFlag.Occupy.Vehicle;
 		inftype = cellptr->BridgeInfType;
@@ -5764,7 +5943,7 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 				 * A unit can drive onto the building it is trying to enter (repair
 				 * bay) if that building is in the cell it is entering from.
 				 */
-				if (dir != FACING_NONE && bptr->Class->IsCanUnitRepair && Map[Adjacent_Cell(cellptr->CellID, Facing_Sub(dir, FACING_180))].Cell_Building() == bptr) {
+				if (dir >= FACING_FIRST && dir < FACING_COUNT && bptr->Class->IsCanUnitRepair && Map[Adjacent_Cell(cellptr->CellID, Facing_Sub(dir, FACING_180))].Cell_Building() == bptr) {
 					obj = obj->Next;
 					continue;
 				}
@@ -5953,6 +6132,9 @@ MoveType UnitClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir, in
 	**	If the cell is out and out impassable because of underlying terrain, then
 	**	return this immutable fact.
 	*/
+	if (water_only && cellptr->Land_Type() != LAND_WATER) {
+		return(MOVE_NO);
+	}
 	if (!bridge && Ground[cellptr->Land_Type()].Cost[Class->Speed] == 0) {
 		return(MOVE_NO);
 	}
@@ -6162,7 +6344,7 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 						action = ACTION_GREPAIR;
 					}
 				}
-			} else if ( object->RTTI != RTTI_BUILDING ) {
+			} else if ( object->RTTI != RTTI_BUILDING && action != ACTION_TOGGLE_SELECT ) {
 				action = ACTION_SELECT;
 			}
 		} else {
@@ -6236,11 +6418,11 @@ ActionType UnitClass::What_Action(Cell const & cell, bool check_fog, bool disall
 
 	Coord coord = cell;
 	coord.Z = Map.Get_Height_GL(coord);
-	if (Map[coord].IsUnderBridge) {
+	if (!Uses_Water_Surface_Only() && Map[coord].IsUnderBridge) {
 		coord.Z += BRIDGE_LEPTON_HEIGHT;
 	}
 
-	if (!Map.Is_Shrouded(coord) && !cellptr->IsUnderBridge) {
+	if (!Map.Is_Shrouded(coord) && (Uses_Water_Surface_Only() || !cellptr->IsUnderBridge)) {
 		if (action == ACTION_MOVE) {
 			if ((cellptr->Land_Type() == LAND_TIBERIUM || overlay != OVERLAY_NONE && OverlayTypes[overlay]->IsTiberium && check_fog) && Class->IsToHarvest) {
 				return(ACTION_HARVEST);
@@ -6297,7 +6479,7 @@ int UnitClass::Do_MISSION_GUARD(void)
 	}
 
 	if (needs_dock || (Class->IsToHarvest && House->IsTiberiumShort)) {
-		if (Class->DeploysInto == Rule->BuildConst[0] && House->IsBaseBuilding && !House->Is_Human_Player()) {
+		if (Class->DeploysInto == Rule->BuildConst[0] && Can_Deploy_Now() && House->IsBaseBuilding && !House->Is_Human_Player()) {
 			Assign_Mission(MISSION_UNLOAD);
 			return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 		}
@@ -7210,7 +7392,7 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 		IPersistPtr persist(Locomotion);
 		CLSID clsid;
 		persist->GetClassID(&clsid);
-		if (clsid == CLSID_DriveLocomotion) {
+		if (clsid == CLSID_DriveLocomotion || clsid == CLSID_WheeledLocomotion) {
 			NavQueue.Add_Head(target);
 			RouteQueue.Clear();
 			CellClass * tcell = Get_Target_Cell_Ptr();
@@ -7380,7 +7562,7 @@ void UnitClass::Assign_Destination(AbstractClass * target, bool immediate)
 	 */
 	BuildingClass * wf = (BuildingClass *)Contact_With_Whom();
 	if (wf != NULL && wf->Fetch_RTTI() == RTTI_BUILDING && wf->Class->IsWeaponsFactory) {
-		Cell exitcell = wf->Get_Coord().As_Cell() + Cell(3, 1);
+		Cell exitcell = wf->Factory_Exit_Cell(this);
 		if (target != &Map[exitcell]) {
 			NavQueue.Clear();
 			RouteQueue.Clear();
@@ -7614,7 +7796,7 @@ void UnitClass::Read_INI(CCINIClass const & ini)
 						unit->Strength = unit->Class->MaxStrength * (double)strength / 256.0;
 						if (unit->Strength > unit->Class->MaxStrength-3) unit->Strength = unit->Class->MaxStrength;
 						if (unit->Strength == 0) unit->Strength = 1;
-						if (Session.Type == GAME_NORMAL || unit->House->Is_Human_Player()) {
+						if (mission != MISSION_NONE) {
 							unit->Assign_Mission(mission);
 							if (unit->Ready_To_Commence()) {
 								unit->Commence();
@@ -7817,8 +7999,14 @@ void UnitClass::Scatter(Coord const & threat, bool forced, bool nokidding)
 
 	if (NavCom != NULL && !nokidding) return;
 
+	bool const on_tunnel = (Map[Destination_Coord()].Land_Type() == LAND_TUNNEL);
+
 	if (threat == COORD_NONE) {
-		Cell nearby = Map.Nearby_Location(Destination_Coord().As_Cell(), Class->Speed, -1, MZONE_NORMAL, IsOnBridge, Point2D(1,1), false, true);
+		if (on_tunnel && TubeClass::Clear_Tunnel_Mouth(this, Destination_Coord().As_Cell(), PrimaryFacing.Current().As_Dir8())) {
+			return;
+		}
+		MZoneType const scatter_mzone = Uses_Water_Surface_Only() ? MZONE_WATER : MZONE_NORMAL;
+		Cell nearby = Map.Nearby_Location(Destination_Coord().As_Cell(), Class->Speed, -1, scatter_mzone, IsOnBridge, Point2D(1,1), false, true);
 		if (nearby != CELL_NONE) {
 			Assign_Destination(&Map[nearby]);
 		}
@@ -7832,10 +8020,12 @@ void UnitClass::Scatter(Coord const & threat, bool forced, bool nokidding)
 	if (Current_Mission_Control().IsParalyzed) return;
 
 	if ((Fetch_RTTI() != RTTI_UNIT || !((UnitClass *)this)->IsDumping) && (NavCom == NULL || (nokidding && !IsRotating))) {
-		if (TarCom == NULL || forced || Random_Pick(1, 4) == 1) {
+		if (TarCom == NULL || forced || on_tunnel || Random_Pick(1, 4) == 1) {
 			FacingType	toface;
 
-			if (threat != COORD_NONE) {
+			if (on_tunnel) {
+				toface = (threat != COORD_NONE) ? Dir_Facing(::Direction(threat, PositionCoord)) : PrimaryFacing.Current().As_Dir8();
+			} else if (threat != COORD_NONE) {
 				toface = Dir_Facing(::Direction(threat, PositionCoord));
 				toface = Facing_Add(toface, Random_Pick(FACING_0, FACING_90)-FACING_45);
 			} else {
@@ -7853,15 +8043,16 @@ void UnitClass::Scatter(Coord const & threat, bool forced, bool nokidding)
 			Coord destcoord = Destination_Coord();
 			destcoord.Z = z * LEVEL_LEPTON_H;
 
-			FacingType face;
-			for (face = FACING_N; face < FACING_COUNT; face++) {
-				FacingType newface = Facing_Add(toface, face);
+			for (int step = 0; step < FACING_COUNT; step++) {
+				FacingType newface = on_tunnel
+					? static_cast<FacingType>(TunnelTraffic::Next_Tunnel_Scatter_Dir(step, static_cast<int>(toface)))
+					: Facing_Add(toface, static_cast<FacingType>(step));
 				Cell checkcell = Adjacent_Cell(destcell, newface);
 				CellClass *cptr = &Map[checkcell];
 
 				if (Map.In_Local_Radar(checkcell) && Can_Enter_Cell(cptr, newface, Get_Cell_Height()) == MOVE_OK) {
 					if (altcell == CELL_NONE) altcell = checkcell;
-					if (CELL_NONE == Cell(0,0)) {
+					if (!on_tunnel || cptr->Land_Type() != LAND_TUNNEL) {
 						Coord checkcoord = checkcell.As_Coord();
 						checkcoord.Z = destcoord.Z;
 						if (checkcell == TacticalMap->Coord_To_Cell(checkcoord) && !Map[checkcell].IsUnderBridge) {
@@ -8126,6 +8317,16 @@ void UnitClass::Compute_CRC(CRCEngine & crc) const
 	crc(HarvesterDockID);
 	if (CommandeeredFrom != HOUSE_NONE) {
 		crc(CommandeeredFrom);
+	}
+	if (Locomotion != NULL) {
+		IPersistPtr persist(Locomotion);
+		CLSID clsid;
+		if (persist != NULL && SUCCEEDED(persist->GetClassID(&clsid)) && clsid == CLSID_ShipLocomotion) {
+			ShipLocomotionClass const * ship = dynamic_cast<ShipLocomotionClass const *>(Locomotion.GetInterfacePtr());
+			if (ship != NULL) {
+				ship->Compute_CRC(crc);
+			}
+		}
 	}
 }
 
@@ -8665,6 +8866,9 @@ void UnitClass::Commandeer(InfantryClass * driver)
 	IsAutocreateRecruitable = false;
 
 	Cargo.Attach(driver);
+	if (from != driver->House->HeapID) {
+		Achievements_Note_Commandeer(this, driver);
+	}
 }
 
 
@@ -8807,7 +9011,7 @@ void UnitClass::Explode(void)
 		if (Rule->ShakeScreen / 2 > 0 && Class->MaxStrength > Rule->ShakeScreen) {
 			int shakes = Class->MaxStrength / (Rule->ShakeScreen / 2) + 3;
 			shakes = std::min(shakes, 6);
-			Shake_The_Screen(shakes);
+			Shake_The_Screen(shakes, Class);
 		}
 	}
 }

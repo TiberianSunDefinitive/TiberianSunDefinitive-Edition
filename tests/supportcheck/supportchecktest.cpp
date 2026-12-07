@@ -266,6 +266,17 @@ int main()
 	std::printf("-- maps --\n");
 	Check_Maps();
 
+	std::printf("-- cabal subterranean support gate --\n");
+	Check(Forbids_Subterranean_Support(false, "Cabal", true, true, false), "FS CABAL AI is forbidden subterranean drop support");
+	Check(Forbids_Subterranean_Support(false, "CABAL", true, true, false), "CABAL house name match is case-insensitive");
+	Check(Forbids_Subterranean_Support(false, "Cabal1", true, true, false), "numbered CABAL AI houses (Cabal1..4) are also forbidden");
+	Check(Forbids_Subterranean_Support(false, "Cabal_Air", true, true, false), "Cabal_Air AI house is also forbidden subterranean drop");
+	Check(!Forbids_Subterranean_Support(true, "Cabal", true, true, false), "human player capturing CABAL keeps subterranean drop support");
+	Check(!Forbids_Subterranean_Support(false, "Nod", true, true, false), "genuine Nod AI keeps subterranean drop support");
+	Check(!Forbids_Subterranean_Support(false, "Cabal", true, false, false), "CABAL AI still keeps NodRadarScan");
+	Check(!Forbids_Subterranean_Support(false, "Cabal", true, true, true), "aircraft-delivered dropship powers are not gated as subterranean");
+	Check(!Forbids_Subterranean_Support(false, nullptr, true, true, false), "null house name does not trigger the gate");
+
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

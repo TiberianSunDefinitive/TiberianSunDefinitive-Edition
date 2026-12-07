@@ -405,13 +405,15 @@ void VeinholeMonsterClass::Draw_All(void)
 			if (!Map.Is_Valid(gcell)) continue;
 			CellClass const & gc = Map[gcell];
 			if (gc.IsFogged) continue;
+			int r_tint, g_tint, b_tint;
+			gc.Display_Tint(r_tint, g_tint, b_tint);
 			ColorScheme * scheme = ColorSchemes[PlayerPtr->Scheme];
-			ConvertClass * drawer = (scheme != NULL) ? scheme->Converter_For_Tint(gc.RedTint, gc.GreenTint, gc.BlueTint) : NULL;
+			ConvertClass * drawer = (scheme != NULL) ? scheme->Converter_For_Tint(r_tint, g_tint, b_tint) : NULL;
 			if (drawer == NULL && scheme != NULL) drawer = scheme->Converter;
 			if (drawer == NULL) continue;
 			Point2D point(g.PointX, g.PointY);
 			if (!SpriteFx_Tag_Vein_Ghost(g)) continue;
-			if (g.Ramp != RAMP_NONE) {
+			if (g.Ramp >= RAMP_WEST && g.Ramp <= RAMP_SOUTH) {
 				Draw_Shape(*LogicalSurface, *drawer, shape, g.Data, point, TacticalRect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA), 0, g.ZAdjust, ZGRAD_GROUND, g.Brightness, SlopeZShapes[g.Ramp - 1]);
 			} else {
 				Draw_Shape(*LogicalSurface, *drawer, shape, g.Data, point, TacticalRect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA), 0, g.ZAdjust, ZGRAD_GROUND, g.Brightness);
@@ -459,14 +461,16 @@ void VeinholeMonsterClass::Draw_It(void)
 		drawpoint.Y += -49 - height;
 		TacticalMap->Add_To_Selectables(this, Point2D(drawpoint.X, TacticalRect.Y + drawpoint.Y + 49));
 		CellClass const & cell = Map[CellID];
+		int r_tint, g_tint, b_tint;
+		cell.Display_Tint(r_tint, g_tint, b_tint);
 		ColorScheme * scheme = ColorSchemes[PlayerPtr->Scheme];
-		ConvertClass * drawer = scheme->Converter_For_Tint(cell.RedTint, cell.GreenTint, cell.BlueTint);
+		ConvertClass * drawer = scheme->Converter_For_Tint(r_tint, g_tint, b_tint);
 		if (drawer == NULL) {
 			drawer = scheme->Converter;
 		}
 		// GPU world view: slow breathing, quicker when hit or puffing (spritefx.cpp). Not under fog.
 		bool const fx = SpriteFx_Tag_Veinhole(*this);
-		Draw_Shape(*LogicalSurface, *drawer, shape, frame, drawpoint, TacticalRect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), 0, -2 - LEVEL_PIXEL_H_1 - height, ZGRAD_GROUND, Map[coord].TileBrightness);
+		Draw_Shape(*LogicalSurface, *drawer, shape, frame, drawpoint, TacticalRect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), 0, -2 - LEVEL_PIXEL_H_1 - height, ZGRAD_GROUND, Map[coord].Display_Tile_Brightness());
 		SpriteFx_Clear(fx);
 	}
 }

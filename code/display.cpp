@@ -127,7 +127,10 @@
 #include "foot.h"
 #include "globals.h"
 #include "goptions.h"
+#include "house.h"
+#include "houstype.h"
 #include "hud.h"
+#include "hudaudiologic.h"
 #include "incdec.h"
 #include "infatype.h"
 #include "inline.h"
@@ -1037,7 +1040,7 @@ static void Sync_Mapped_Layer_Neighbors(DisplayClass * disp, Cell const & cell, 
 {
 	for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
 		Cell c = Adjacent_Cell(cell, dir);
-		if (c == cell || !disp->In_Local_Radar(c, true)) {
+		if (c == cell || !disp->In_Playable_Radar(c)) {
 			continue;
 		}
 		CellClass * cptr = &(*disp)[c];
@@ -1069,7 +1072,7 @@ static void Sync_Mapped_Layer_Neighbors(DisplayClass * disp, Cell const & cell, 
 				TacticalMap->Flag_Cell(*cptr);
 				for (FacingType dir2 = FACING_FIRST; dir2 < FACING_COUNT; dir2++) {
 					Cell cc = Adjacent_Cell(c, dir2);
-					if (!disp->In_Local_Radar(cc, true)) {
+					if (!disp->In_Playable_Radar(cc)) {
 						continue;
 					}
 					CellClass * ncptr = &(*disp)[cc];
@@ -1112,7 +1115,7 @@ static void Sync_Mapped_Layer_Neighbors(DisplayClass * disp, Cell const & cell, 
 
 bool DisplayClass::Map_Cell(Cell const & cell, HouseClass * house)
 {
-	if (!In_Local_Radar(cell, true)) {
+	if (!In_Playable_Radar(cell)) {
 		return(false);
 	}
 
@@ -1584,37 +1587,37 @@ Cell DisplayClass::Calculated_Cell(SourceType dir, Cell const & waypoint, Cell c
 	*/
 	Point2D trypoint = Cell_To_LocalRect_Point(Point2D(trycell.X, trycell.Y));
 	if (trycell != CELL_NONE) {
-		x = trypoint.X - LocalRect.X;
-		x = std::min(x, (-trypoint.X + (LocalRect.X+LocalRect.Width)));
+		x = trypoint.X;
+		x = std::min(x, LocalRect.Width - trypoint.X);
 		x *= 2;
 
-		y = trypoint.Y - 2 * LocalRect.Y;
-		y = std::min(y, (-trypoint.Y + 2 * (LocalRect.Y+LocalRect.Height)));
+		y = trypoint.Y;
+		y = std::min(y, 2 * LocalRect.Height - trypoint.Y);
 
 		if (x < y) {
 			vert = true;
 			horz = false;
-			if ((trypoint.X-LocalRect.X) < LocalRect.Width/2) {
+			if (trypoint.X < LocalRect.Width / 2) {
 				x = -1;
 				dir = SOURCE_WEST;
 			} else {
 				x = LocalRect.Width;
 				dir = SOURCE_EAST;
 			}
-			y = trypoint.Y - LocalRect.Y;
+			y = std::clamp(trypoint.Y, 0, std::max(0, 2 * LocalRect.Height - 1));
 
 		} else {
 
 			vert = false;
 			horz = true;
-			if ((trypoint.Y - 2 * LocalRect.Y) < (2 * LocalRect.Height)/2) {
+			if (trypoint.Y < LocalRect.Height) {
 				y = -1;
 				dir = SOURCE_NORTH;
 			} else {
 				y = 2 * LocalRect.Height;
 				dir = SOURCE_SOUTH;
 			}
-			x = trypoint.X - LocalRect.X;
+			x = std::clamp(trypoint.X, 0, std::max(0, LocalRect.Width - 1));
 		}
 
 	} else {
@@ -1657,7 +1660,7 @@ Cell DisplayClass::Calculated_Cell(SourceType dir, Cell const & waypoint, Cell c
 	/*
 	**	Determine the default reinforcement cell if all else fails.
 	*/
-	punt = Cell(LocalRect_To_Cell_Point(Point2D(1, LocalRect.Width/2)));
+	punt = Cell(LocalRect_To_Cell_Point(Point2D(1, std::max(1, std::min(LocalRect.Width / 2, 2 * LocalRect.Height - 1)))));
 
 	/*
 	**	Scan through the vertical and horizontal edges of the map looking for
@@ -1686,30 +1689,44 @@ Cell DisplayClass::Calculated_Cell(SourceType dir, Cell const & waypoint, Cell c
 		if (dir == SOURCE_SOUTH) {
 			DynamicVectorClass<Cell> cells;
 
-			for (x = 0; x < LocalRect.Width; x++) {
-				for (y = 0; y < 15; y++) {
-					Cell newcell(LocalRect_To_Cell_Point(Point2D(x, y + 2 * LocalRect.Height)));
-					if (!In_Local_Radar(newcell, true) && Good_Reinforcement_Cell(newcell, trycell, loco, zone, mzone)) {
+			for (int sx = 0; sx < LocalRect.Width; sx++) {
+				for (int sy = 0; sy < 15; sy++) {
+					Cell newcell(LocalRect_To_Cell_Point(Point2D(sx, sy + 2 * LocalRect.Height)));
+					Cell incell(LocalRect_To_Cell_Point(Point2D(sx, sy + 2 * LocalRect.Height - 1)));
+					if (Map.Is_Valid(newcell) && Map.Is_Valid(incell) && !In_Local_Radar(newcell, true) && Good_Reinforcement_Cell(newcell, incell, loco, zone, mzone)) {
 						cells.Add(newcell);
 						break;
 					}
 				}
 			}
-			index = cells.Count();
 
-			if (trycell == CELL_NONE) {
-				punt = cells[Random_Pick(0, index)];
-			} else {
-				int dist = -1;
-				Cell best = CELL_NONE;
-				for (int i = 0; i < cells.Count(); i++) {
-					int d = trycell.Distance_To(cells[i]);
-					if (dist == -1 || d < dist) {
-						best = cells[i];
-						dist = d;
+			if (cells.Count() > 0) {
+				if (trycell == CELL_NONE) {
+					punt = cells[Random_Pick(0, cells.Count() - 1)];
+				} else {
+					int dist = -1;
+					Cell best = CELL_NONE;
+					for (int i = 0; i < cells.Count(); i++) {
+						int d = trycell.Distance_To(cells[i]);
+						if (dist == -1 || d < dist) {
+							best = cells[i];
+							dist = d;
+						}
+					}
+					if (best != CELL_NONE) {
+						punt = best;
 					}
 				}
-				punt = best;
+			} else if (LocalRect.Width > 0) {
+				int const start_x = std::max(0, x);
+				for (index = 0; index < LocalRect.Width; index++) {
+					int xx = (start_x + index) % LocalRect.Width;
+					Cell outcell(LocalRect_To_Cell_Point(Point2D(xx, 2 * LocalRect.Height + 2)));
+					Cell incell(LocalRect_To_Cell_Point(Point2D(xx, 2 * LocalRect.Height + 1)));
+					if (Map.Is_Valid(outcell) && Map.Is_Valid(incell) && Good_Reinforcement_Cell(outcell, incell, loco, zone, mzone)) {
+						return(outcell);
+					}
+				}
 			}
 
 			return(punt);
@@ -3218,7 +3235,7 @@ void DisplayClass::Encroach_Shadow(void)
 		for (x = 0; x < MAP_CELL_W; x++) {
 			cell.X = x;
 			cell.Y = y;
-			if (!In_Local_Radar(cell, true)) continue;
+			if (!In_Playable_Radar(cell)) continue;
 			Cell c;
 			c.X = x;
 			c.Y = y;
@@ -3237,7 +3254,7 @@ void DisplayClass::Encroach_Shadow(void)
 		for (x = 0; x < MAP_CELL_W; x++) {
 			cell.X = x;
 			cell.Y = y;
-			if (!In_Local_Radar(cell, true)) continue;
+			if (!In_Playable_Radar(cell)) continue;
 
 			if ((*this)[cell].IsToShroud) {
 				(*this)[cell].IsToShroud = false;
@@ -3294,7 +3311,7 @@ void DisplayClass::Encroach_Fog(void)
 /// <param name="cell">The cell that the fog is to be regrown upon.</param>
 void DisplayClass::Fog_Cell(Cell const & cell)
 {
-	if (!In_Local_Radar(cell, true)) return;
+	if (!In_Playable_Radar(cell)) return;
 
 	CellClass * cellptr = &(*this)[cell];
 	bool fog = false;
@@ -3319,7 +3336,7 @@ void DisplayClass::Fog_Cell(Cell const & cell)
 
 	for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
 		Cell c = Adjacent_Cell(cell, dir);
-		if (!In_Local_Radar(c, true)) {
+		if (!In_Playable_Radar(c)) {
 			continue;
 		}
 		CellClass * cptr = &(*this)[c];
@@ -3380,7 +3397,7 @@ void DisplayClass::Fog_Cell(Cell const & cell)
  *=============================================================================================*/
 void DisplayClass::Shroud_Cell(Cell const & cell)
 {
-	if (!In_Local_Radar(cell, true)) return;
+	if (!In_Playable_Radar(cell)) return;
 
 	CellClass * cellptr = &(*this)[cell];
 	if (cellptr->IsMapped) {
@@ -3402,7 +3419,7 @@ void DisplayClass::Shroud_Cell(Cell const & cell)
 		*/
 		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
 			Cell c = Adjacent_Cell(cell, dir);
-			if (!In_Local_Radar(c, true)) {
+			if (!In_Playable_Radar(c)) {
 				continue;
 			}
 			CellClass * cptr = &(*this)[c];
@@ -4134,25 +4151,30 @@ char const * DisplayClass::Help_Text(int id)
 		text = object->Full_Name();
 
 		if (techno != NULL) {
-			if (object->RTTI != RTTI_BUILDING || !((BuildingClass *)object)->IsNominal) {
-				if (!dynamic_cast<TechnoTypeClass const *>(object->Class_Of())->IsNominal) {
+			BuildingClass const * b = (object->RTTI == RTTI_BUILDING) ? static_cast<BuildingClass const *>(object) : NULL;
+			HouseClass const * h = techno->House;
+			bool const is_tech = b != NULL && b->Class != NULL && b->Class->IsTechBuilding;
+			bool const is_passive_or_neutral = h != NULL && h->Class != NULL && HudAudioLogic::Is_Passive_Or_Neutral_House(
+				h->Class->IsMultiplayPassive, h->Class->House == HOUSE_NEUTRAL, h->Class->Side == SIDE_CIVILIAN, h->Class->IniName);
+			bool const is_hostile = h != NULL && PlayerPtr != NULL && (h->Enemy == PlayerPtr->HeapID || PlayerPtr->Enemy == h->HeapID);
+			bool const keep_shared_or_unowned = (h == NULL) || h->Shares_View_With(PlayerPtr);
+			bool const hide_name = (b != NULL)
+				? !HudAudioLogic::Keep_Building_Hover_Name(b->IsNominal, is_tech, is_passive_or_neutral, is_hostile, keep_shared_or_unowned)
+				: (!dynamic_cast<TechnoTypeClass const *>(object->Class_Of())->IsNominal && !keep_shared_or_unowned);
+			if (hide_name) {
+				switch ((RTTIType)object->RTTI) {
+					case RTTI_INFANTRY:
+						text = Fetch_String(TXT_ENEMY_SOLDIER);
+						break;
 
-					if (!techno->House->Shares_View_With(PlayerPtr)) {
-						switch ((RTTIType)object->RTTI) {
-							case RTTI_INFANTRY:
-								text = Fetch_String(TXT_ENEMY_SOLDIER);
-								break;
+					case RTTI_UNIT:
+					case RTTI_AIRCRAFT:
+						text = Fetch_String(TXT_ENEMY_VEHICLE);
+						break;
 
-							case RTTI_UNIT:
-							case RTTI_AIRCRAFT:
-								text = Fetch_String(TXT_ENEMY_VEHICLE);
-								break;
-
-							case RTTI_BUILDING:
-								text = Fetch_String(TXT_ENEMY_STRUCTURE);
-								break;
-						}
-					}
+					case RTTI_BUILDING:
+						text = Fetch_String(TXT_ENEMY_STRUCTURE);
+						break;
 				}
 			}
 			if (object->RTTI == RTTI_BUILDING && text == object->Full_Name()) {
@@ -4391,16 +4413,20 @@ void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType acti
 				MovePreview::Build_Plan(movers, cell, plan);
 			}
 
+			bool voiced = false;
 			for (MovePreview::Order const & order : plan.Orders) {
 				ObjectClass * mover = order.Object;
 				if (order.Anchor) {
 					mover->Active_Click_With(mover->What_Action(cell), cell, false);
-					AllowVoice = false;
 				} else {
 					if (!order.Follower) {
 						order.Unit->WaypointOffsetCell = order.Target - cell;
 					}
 					mover->Active_Click_With(mover->What_Action(order.Target), order.Target, false);
+				}
+				if (!voiced) {
+					AllowVoice = false;
+					voiced = true;
 				}
 			}
 

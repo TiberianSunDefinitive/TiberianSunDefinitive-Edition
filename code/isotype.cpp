@@ -36,6 +36,7 @@
 #include "dbgprint.h"
 #include "draw.h"
 #include "dsurface.h"
+#include "gamedirs.h"
 #include "globals.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
@@ -44,6 +45,7 @@
 #include "lightcon.h"
 #include "mixfile.h"
 #include "palette.h"
+#include "rawfile.h"
 #include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
@@ -55,8 +57,10 @@
 #include "zbuffer.h"
 
 #include <algorithm>
+#include <cctype>
 #include <emmintrin.h>
 #include <limits>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -697,24 +701,100 @@ void IsometricTileTypeClass::Init_Drawers(void)
 	GpuTerrain_Invalidate_Drawers();
 }
 
-// Remembers which loose tile files exist, since probing the search directories for every
-// variant of every tile set is tens of thousands of failed opens during a theater load. The
-// answers are kept while the same theater is loaded again; mixfiles are always asked afresh.
-static std::unordered_map<std::string, bool> TileFileProbes;
+// Indexes all loose files across UserDirectory, CWD, and search directories once per theater
+// so Read_Control_File and Load_Tile_Data avoid tens of thousands of failed CreateFile probes.
+static std::unordered_map<std::string, std::string> LooseTileFiles;
 static TheaterType TileFileProbeTheater = THEATER_NONE;
+static bool LooseTileScanDone = false;
+
+static std::string Lower_Name(char const * name)
+{
+	std::string out;
+	if (name != nullptr) {
+		out.reserve(strlen(name));
+		for (unsigned char ch : std::string_view(name)) {
+			out.push_back((char)std::tolower(ch));
+		}
+	}
+	return(out);
+}
+
+static void Scan_Loose_Tile_Dir(std::string const & dir)
+{
+	if (dir.empty()) {
+		return;
+	}
+	std::string normalized = dir;
+	char back = normalized.back();
+	if (back != '\\' && back != '/' && back != ':') {
+		normalized.push_back('\\');
+	}
+	std::string pattern = normalized + "*";
+	WIN32_FIND_DATAA fd;
+	HANDLE find = FindFirstFileA(pattern.c_str(), &fd);
+	if (find == INVALID_HANDLE_VALUE) {
+		return;
+	}
+	do {
+		if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+			continue;
+		}
+		std::string key = Lower_Name(fd.cFileName);
+		LooseTileFiles.try_emplace(std::move(key), normalized + fd.cFileName);
+	} while (FindNextFileA(find, &fd));
+	FindClose(find);
+}
+
+static void Ensure_Loose_Tile_Lookup(void)
+{
+	if (LooseTileScanDone) {
+		return;
+	}
+	LooseTileScanDone = true;
+	LooseTileFiles.clear();
+
+	std::string const user_dir = User_Directory_Name();
+	if (!user_dir.empty()) {
+		Scan_Loose_Tile_Dir(user_dir);
+	}
+	char cwd[MAX_PATH] = {};
+	if (GetCurrentDirectoryA(sizeof(cwd), cwd) > 0) {
+		Scan_Loose_Tile_Dir(cwd);
+	}
+	for (int idx = 0; ; ++idx) {
+		char const * sp = CDFileClass::Search_Path(idx);
+		if (sp == nullptr) {
+			break;
+		}
+		Scan_Loose_Tile_Dir(sp);
+	}
+}
+
+static std::string const * Find_Loose_Tile_Path(char const * path)
+{
+	if (path == nullptr || path[0] == '\0' || strchr(path, '\\') != NULL || strchr(path, '/') != NULL) {
+		return(nullptr);
+	}
+	Ensure_Loose_Tile_Lookup();
+	auto const found = LooseTileFiles.find(Lower_Name(path));
+	return(found != LooseTileFiles.end() ? &found->second : nullptr);
+}
 
 static bool Tile_File_Available(char const * path)
 {
-	CCFileClass file(path);
-	if (MFCD::Offset(file.File_Name())) {
+	if (path == nullptr || path[0] == '\0') {
+		return(false);
+	}
+	if (strchr(path, '\\') != NULL || strchr(path, '/') != NULL) {
+		CCFileClass file(path);
+		return(file.Is_Available());
+	}
+	char upper[_MAX_PATH];
+	snprintf(upper, sizeof(upper), "%s", path);
+	if (MFCD::Offset(upper) != 0) {
 		return(true);
 	}
-
-	auto found = TileFileProbes.find(path);
-	if (found == TileFileProbes.end()) {
-		found = TileFileProbes.emplace(path, file.CDFileClass::Is_Available()).first;
-	}
-	return(found->second);
+	return(Find_Loose_Tile_Path(path) != nullptr);
 }
 
 
@@ -899,9 +979,11 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	memset(ShadowCasterTiles, 0, sizeof(ShadowCasterTiles));
 
 	if (theater != TileFileProbeTheater) {
-		TileFileProbes.clear();
+		LooseTileFiles.clear();
+		LooseTileScanDone = false;
 		TileFileProbeTheater = theater;
 	}
+	Ensure_Loose_Tile_Lookup();
 
 	CCFileClass cshadow("C_SHADOW.SHP");
 	if (CellShadowShapes) {
@@ -1217,7 +1299,13 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 			shadow_tiles = ini.Get_Int(section, "ShadowTiles", shadow_tiles);
 		}
 
-		bool has_section = ini.Is_Present(set_name);
+		char const * anim_section = set_name;
+		if (!ini.Is_Present(anim_section)
+			&& (_stricmp(set_name, "Tunnels") == 0 || _stricmp(set_name, "Tunnels Floor") == 0)
+			&& ini.Is_Present("Tunnel Floor")) {
+			anim_section = "Tunnel Floor";
+		}
+		bool has_section = ini.Is_Present(anim_section);
 
 		for (i = 0; i < tiles_in_set; i++) {
 			int tile_count = 0;
@@ -1277,19 +1365,19 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 						sprintf(entry, "Tile%02dAnim", i + 1);
 
 						char anim_name[128];
-						if (ini.Get_String(set_name, entry, (const char *)"", anim_name, sizeof(anim_name))) {
+						if (ini.Get_String(anim_section, entry, (const char *)"", anim_name, sizeof(anim_name))) {
 
 							AnimTypeClass * animtype = AnimTypeClass::Find_Or_Make(anim_name);
 							if (animtype != NULL) {
 								tile->Anim = (AnimType)animtype->Fetch_Heap_ID();
 								sprintf(entry, "Tile%02dXOffset", i + 1);
-								tile->Offset.X = ini.Get_Int(set_name, entry, tile->Offset.X);
+								tile->Offset.X = ini.Get_Int(anim_section, entry, tile->Offset.X);
 								sprintf(entry, "Tile%02dYOffset", i + 1);
-								tile->Offset.Y = ini.Get_Int(set_name, entry, tile->Offset.Y);
+								tile->Offset.Y = ini.Get_Int(anim_section, entry, tile->Offset.Y);
 								sprintf(entry, "Tile%02dAttachesTo", i + 1);
-								tile->AttachesTo = ini.Get_Int(set_name, entry, tile->AttachesTo);
+								tile->AttachesTo = ini.Get_Int(anim_section, entry, tile->AttachesTo);
 								sprintf(entry, "Tile%02dZAdjust", i + 1);
-								tile->ZAdjust = ini.Get_Int(set_name, entry, tile->ZAdjust);
+								tile->ZAdjust = ini.Get_Int(anim_section, entry, tile->ZAdjust);
 							}
 						}
 					}
@@ -1455,6 +1543,41 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 }
 
 
+namespace
+{
+struct IsoMixStreamCache
+{
+	struct Entry
+	{
+		MFCD * Mix = nullptr;
+		std::unique_ptr<CCFileClass> Stream;
+	};
+	std::vector<Entry> Entries;
+
+	CCFileClass * Get_Or_Open(MFCD * mixfile)
+	{
+		if (mixfile == nullptr) {
+			return(nullptr);
+		}
+		for (Entry const & entry : Entries) {
+			if (entry.Mix == mixfile) {
+				return(entry.Stream.get());
+			}
+		}
+		auto opened = std::make_unique<CCFileClass>(mixfile->Filename);
+		if (!opened->Open(FileClass::READ)) {
+			opened.reset();
+		} else if (!opened->Is_Resident()) {
+			opened->Bias(0);
+		}
+		CCFileClass * raw = opened.get();
+		Entries.push_back({mixfile, std::move(opened)});
+		return(raw);
+	}
+};
+}
+
+
 /// <summary>
 /// Loads the tile artwork that the scenario needs.
 /// This routine walks the map to find which tile types are actually in use, loads the
@@ -1503,6 +1626,7 @@ void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 	int tile_count = 0;
 	int bytes = 0;
 	timer = 1;
+	IsoMixStreamCache mix_streams;
 
 	for (int i = 0; i < IsometricTileTypes.Count(); i++) {
 		if (!timer) {
@@ -1521,7 +1645,7 @@ void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 					}
 				} else {
 					if (ptr->ImageData == NULL) {
-						bytes += ptr->Load_Tile_Data();
+						bytes += ptr->Load_Tile_Data(false, &mix_streams);
 						tile_count++;
 					}
 				}
@@ -1542,9 +1666,10 @@ void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 /// artwork already resident is thrown away first, so a tile type never holds two copies.
 /// </summary>
 /// <returns>Returns with the number of bytes the artwork occupies.</returns>
-int IsometricTileTypeClass::Load_Tile_Data(void)
+int IsometricTileTypeClass::Load_Tile_Data(bool invalidate, void * mix_streams_ptr)
 {
-	int size;
+	int size = 0;
+	bool const had_image = (ImageData != NULL);
 	if (LatGen_Owns_Tile(HeapID)) {
 		// A generated tile has no file: its image is made from two plain tiles and a mask. A placeholder has none.
 		std::vector<uint8_t> generated;
@@ -1559,14 +1684,72 @@ int IsometricTileTypeClass::Load_Tile_Data(void)
 		ImageData = data;
 		memcpy(data, generated.data(), generated.size());
 	} else {
-		CCFileClass file(Filename);
-		size = file.Size();
-		if (ImageData != NULL) {
-			delete [] (unsigned char *)ImageData;
+		std::string const * loose = Find_Loose_Tile_Path(Filename);
+		if (loose != nullptr) {
+			RawFileClass raw(loose->c_str());
+			size = raw.Size();
+			if (size <= 0) {
+				return(0);
+			}
+			if (ImageData != NULL) {
+				delete [] (unsigned char *)ImageData;
+			}
+			unsigned char * data = new unsigned char[size];
+			ImageData = data;
+			raw.Read(data, size);
+		} else {
+			char upper[_MAX_PATH];
+			snprintf(upper, sizeof(upper), "%s", Filename);
+			void * pointer = nullptr;
+			MFCD * mixfile = nullptr;
+			int start = 0;
+			int length = 0;
+			if (strchr(Filename, '\\') == NULL && strchr(Filename, '/') == NULL
+				&& MFCD::Offset(upper, &pointer, &mixfile, &start, &length)) {
+				if (length <= 0) {
+					return(0);
+				}
+				size = length;
+				if (ImageData != NULL) {
+					delete [] (unsigned char *)ImageData;
+				}
+				unsigned char * data = new unsigned char[size];
+				ImageData = data;
+				if (pointer != nullptr) {
+					memcpy(data, pointer, (size_t)size);
+				} else if (mixfile != nullptr) {
+					if (mix_streams_ptr != nullptr) {
+						CCFileClass * stream = static_cast<IsoMixStreamCache *>(mix_streams_ptr)->Get_Or_Open(mixfile);
+						if (stream != nullptr) {
+							stream->Seek(start, SEEK_SET);
+							stream->Read(data, length);
+						}
+					} else {
+						CCFileClass mf(mixfile->Filename);
+						if (mf.Open(FileClass::READ)) {
+							if (!mf.Is_Resident()) {
+								mf.Bias(0);
+							}
+							mf.Seek(start, SEEK_SET);
+							mf.Read(data, length);
+							mf.Close();
+						}
+					}
+				}
+			} else {
+				CCFileClass file(Filename);
+				size = file.Size();
+				if (size <= 0) {
+					return(0);
+				}
+				if (ImageData != NULL) {
+					delete [] (unsigned char *)ImageData;
+				}
+				unsigned char * data = new unsigned char[size];
+				ImageData = data;
+				file.Read(data, size);
+			}
 		}
-		unsigned char * data = new unsigned char[size];
-		ImageData = data;
-		file.Read(data, size);
 	}
 
 	IsoTileSet * tileset = (IsoTileSet *)ImageData;
@@ -1576,7 +1759,9 @@ int IsometricTileTypeClass::Load_Tile_Data(void)
 
 	Build_Preview_Tiles();
 
-	GpuTerrain_Invalidate_Theater();
+	if (invalidate) {
+		GpuTerrain_Invalidate_Theater();
+	}
 
 	return(size);
 }

@@ -309,6 +309,10 @@ bool Video_Scale_Smooth(Surface & dest, Rect const & destrect, Surface const & s
 		return false;
 	}
 
+	if (destrect.Width == srcrect.Width && destrect.Height == srcrect.Height) {
+		return dest.Blit_From(destrect, src, srcrect);
+	}
+
 	// When both surfaces are GDI-backed DSurfaces, DSurface::Blit_From will use SetStretchBltMode HALFTONE
 	if (dest.Is_GDI_Backed() && src.Is_GDI_Backed()) {
 		return dest.Blit_From(destrect, src, srcrect);

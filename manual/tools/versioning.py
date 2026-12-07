@@ -603,12 +603,19 @@ def validate_changes(
                     "array of names")
 
         base_change = (base_changes or {}).get(change_id)
-        if base_registry and base_change is None and release != development:
+        base_release_row = (
+            (base_registry or {}).get("by_version", {}).get(release)
+        )
+        if (base_registry
+                and base_change is None
+                and release != development
+                and base_release_row is not None
+                and base_release_row.get("status") == "released"):
             errors.append(
                 f"{context}: new changes must target development release {development}")
         if base_change and base_registry:
             old_release = base_change.get("release")
-            if release != old_release:
+            if old_release is not None and release != old_release:
                 errors.append(
                     f"{context}: release assignment is stable and cannot be "
                     f"changed from {old_release!r} to {release!r}")

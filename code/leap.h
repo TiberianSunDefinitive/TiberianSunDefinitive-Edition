@@ -55,6 +55,8 @@ class LeapLocomotionClass : public LocomotionClass, public IPiggyback
 		void Launch(Coord const & to);
 
 	private:
+		bool Is_Hover_Piggyback(void);
+		int Target_Hover_AGL(void);
 		void Land(void);
 		void Hurt_On_Landing(void);
 		bool Is_Landing_Blocked(Cell const & cell) const;

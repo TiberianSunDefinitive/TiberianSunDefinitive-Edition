@@ -874,6 +874,8 @@
 #define TXT_CHAT_HINT                   1116
 #define TXT_DIFFICULTY_LEVEL            1117
 #define TXT_SCENARIO_DATA_DAMAGED       1118
+#define TXT_SCREENSHOT_SAVED            1119
+#define TXT_SCREENSHOT_FAILED           1120
 #define IDC_LADDER_TYPE                 1043
 #define IDC_LADDER_LOCATION             1044
 #define IDC_FINDGAME_LOCATION           1046
@@ -1069,6 +1071,7 @@
 #define IDC_OPTIONBTN                   1567
 #define IDC_MAPGEN_PREVIEW              1568
 #define IDC_MAPGEN_SURPRISE             1569
+#define IDC_MAPGEN_SYMMETRY             1570
 #define IDC_BRIDGE_DESTROY              1572
 #define IDC_NEWNICK                     1573
 #define IDC_EDIT_LOC                    1574

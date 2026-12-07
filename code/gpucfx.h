@@ -68,14 +68,19 @@ enum {
 	GPU_CFX_FLAME = 20,
 	GPU_CFX_GAS_HD = 21,
 	GPU_CFX_DECAY = 22,
-	GPU_CFX_CHEM_SPRAY = 23
+	GPU_CFX_CHEM_SPRAY = 23,
+	GPU_CFX_SHARD = 24,
+	GPU_CFX_GLINT = 25,
+	GPU_CFX_SPLASH = 26,
+	GPU_CFX_LIGHTNING = 27,
+	GPU_CFX_CRATE_FX = 28
 };
 
 // A depth offset below this draws without a depth test.
 static constexpr float GPU_CFX_NO_DEPTH = -100000.0f;
 
 // Quads per frame, all lists together; past it effects are dropped (counted).
-static constexpr int GPU_CFX_MAX_QUADS = 48000;
+static constexpr int GPU_CFX_MAX_QUADS = 96000;
 
 struct GpuCfxShape
 {
@@ -118,10 +123,12 @@ void GpuCfx_Box(GpuCfxShape const & s, float cx, float cy, float rx, float ry, f
 void GpuCfx_Upright(GpuCfxShape const & s, float cx, float base_y, float half_w, float height, float z);
 
 int GpuCfx_Count(int list);
+int GpuCfx_Remaining_Quads(void);
+bool GpuCfx_Can_Record(int needed = 1);
 int GpuCfx_Take_Dropped(void);
 
 // Only called by bgfx renderer translation units (gpupost.cpp): draws one list into view_id,
 // vertices moved by (dx, dy). GROUND / WORLD: into the world target (hardware depth test).
 // LIGHT: onto the scene, pieces as scissors, tested in the shader against depth_tex_idx with the
 // world target at (dx, dy) in frame pixels and of size (w, h).
-void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h);
+void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h, float brightness = 1.0f);

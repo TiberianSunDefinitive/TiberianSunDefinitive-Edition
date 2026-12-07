@@ -177,19 +177,18 @@ void Test_Foot_Line(void)
 		lit = lit && Cover(south, 20.37f, 20.0f + k, 0.0f, noon) == 0.0f;
 	}
 	Check(lit, "no shadow at the foot of a wall turned to the sun");
-	// Wall the sun grazes from behind (a face toward +X, the south-east faces of the view): a band whose width is the height above the bias x the length x the sun's share across the wall.
+	// Wall the sun grazes from behind (a face toward +X, the south-east faces of the view): grazing cast is attenuated and softened, fading cleanly past the band without a razor wedge or corner cutoff.
 	Map const east([](int x, int) { return x < 20 ? 416.0f : 0.0f; });
 	float const want = (416.0f - SunShadow::BIAS) * noon.Tan * -noon.SunX / 256.0f;
-	float band = 0.0f;
-	for (float k = 0.01f; k < 3.0f; k += 0.01f) {
-		if (Cover(east, 20.0f + k, 20.4f, 0.0f, noon) < 0.5f) {
-			band = k;
-			break;
-		}
-	}
-	char what[112];
-	std::snprintf(what, sizeof(what), "a wall the sun grazes from behind shades a band %.2f cells wide at its foot (geometry %.2f)", band, want);
-	Check(band > 0.3f && band < want + 0.05f && Cover(east, 20.01f, 20.4f, 0.0f, noon) == 1.0f, what);
+	float const east_foot = Cover(east, 20.01f, 20.4f, 0.0f, noon);
+	float const east_mid = Cover(east, 20.0f + want * 0.7f, 20.4f, 0.0f, noon);
+	float const east_out = Cover(east, 20.0f + want * 1.25f, 20.4f, 0.0f, noon);
+	char what[128];
+	std::snprintf(what, sizeof(what), "a wall the sun grazes from behind attenuates and softens across its foot (%.3f -> %.3f -> %.3f)", east_foot, east_mid, east_out);
+	Check(east_foot > 0.10f && east_foot < 0.45f && east_mid > east_out && east_out == 0.0f, what);
+	// South-west corner of an east wall fades smoothly at the tip instead of leaving a razor corner cutoff.
+	Map const east_corner([](int x, int y) { return (x < 20 && y <= 24) ? 416.0f : 0.0f; });
+	Check(Cover(east_corner, 20.1f, 24.0f, 0.0f, noon) < east_foot * 0.5f && Cover(east_corner, 20.1f, 21.0f, 0.0f, noon) > 0.10f, "an east wall's corner tip fades gently instead of cutting off sharply");
 	// The same wall seen from the other side: the sun grazes its face, nothing at the foot.
 	Map const west([](int x, int) { return x >= 20 ? 416.0f : 0.0f; });
 	lit = true;
@@ -288,7 +287,7 @@ void Test_Receiver_Height(void)
 	SunShadow::State const s = SunShadow::Make_State(true, 0.5f, 1.0f);
 	Check(Cover(m, 20.5f, CLIFF_ROW - 0.5f, 208.0f, s) == 1.0f, "a terrace under a cliff is shaded at its own height");
 	float const terrace_end = (624.0f - 208.0f - SunShadow::BIAS) * s.Tan / 256.0f;
-	Check(Cover(m, 20.5f, CLIFF_ROW - terrace_end - 0.4f, 208.0f, s) == 0.0f && Cover(m, 20.5f, CLIFF_ROW - terrace_end + 0.4f, 208.0f, s) > 0.95f, "and the shadow ends on it where the height above the terrace puts it");
+	Check(Cover(m, 20.5f, CLIFF_ROW - terrace_end - 0.4f, 208.0f, s) == 0.0f && Cover(m, 20.5f, CLIFF_ROW - terrace_end + 0.7f, 208.0f, s) > 0.95f, "and the shadow ends on it where the height above the terrace puts it");
 	Check(Cover(m, 20.5f, CLIFF_ROW - 3.1f, 0.0f, s) == 1.0f && Cover(m, 20.5f, CLIFF_ROW - 4.5f, 0.0f, s) == 0.0f, "below the terrace's own wall the low ground is shaded again, as far as that wall's height reaches");
 }
 
@@ -390,6 +389,10 @@ void Test_Faces(void)
 		dark_face = dark_face && SunShadow::Face_Cover(head.Fine(), 20.0f, 10.5f, z, noon, false) > 0.05f;
 	}
 	Check(lit_piece && dark_face, "a bridge head's rail end and abutment take no face shade where a cliff face does");
+	Check(SunShadow::Face_Cover(head.Fine(), 20.0f, 10.5f, 4.0f, noon, true) > 0.10f
+		&& SunShadow::Face_Cover(head.Fine(), 20.0f, 10.5f, 4.0f, noon, true) <= 0.45f
+		&& SunShadow::Face_Cover(south.Fine(), 20.4f, 20.0f, 4.0f, noon, true) == 0.0f,
+		"a bridge head's ground foot eases into the adjacent wall cast without shading sunlit banks");
 	Check(SunShadow::Face_Cover(head.Fine(), 20.0f, 24.5f, 250.0f, noon, true) == 1.0f && SunShadow::Face_Cover(head.Fine(), 19.5f, 24.5f, 416.0f, noon, true) == 1.0f, "and a taller cliff's shadow as the deck beside them does");
 }
 
@@ -431,8 +434,22 @@ void Test_Edge_And_Reach(void)
 	}
 	char what[112];
 	std::snprintf(what, sizeof(what), "the shadow's edge falls in steps of at most %.2f per 0.05 cell", worst);
-	Check(worst < 0.3f, what);
+	Check(worst < 0.18f, what);
 	Check(rise < 0.02f, "and the shadow never darkens again away from the cliff");
+	// Penumbra width stays soft even for a close two-level cliff shadow.
+	Map const two = North_Wall(208.0f);
+	float two_lo = 99.0f;
+	float two_hi = 0.0f;
+	for (float k = 0.05f; k < 2.0f; k += 0.01f) {
+		float const occ = Cover(two, 20.5f, CLIFF_ROW - k, 0.0f, s);
+		if (occ < 0.95f && k < two_lo) {
+			two_lo = k;
+		}
+		if (occ > 0.05f) {
+			two_hi = k;
+		}
+	}
+	Check(two_hi - two_lo > 0.20f, "a close two-level cliff keeps a softened penumbra band");
 	// A twelve level cliff at the longest shadow of the day: still whole 8 cells out, inside the march.
 	Map const tall = North_Wall(1248.0f);
 	SunShadow::State const dusk = SunShadow::Make_State(true, 0.38f, 1.3f);
@@ -1238,8 +1255,111 @@ void Test_Falls(void)
 	Check(gentle, "a diamond's water weight rises over the border in steps, none of them near half");
 	Check(FALL_DIAMOND_TAPS_X * FALL_DIAMOND_TAPS_Y == FALL_TAPS_X * FALL_TAPS_Y && FALL_TAP_DX_DIAMOND * float(FALL_DIAMOND_TAPS_X - 1) >= 12.0f,
 		"a diamond reads as many taps as an image, spread over at least half a cell across");
+
+	// NE (W-C) cliff waterfall: dry flanking rock keeps full face shade, while falling water takes no turned/self-step
+	// darkening and no horizontal two-tone self-cast band; taller cliffs further behind still cast softly onto it.
+	SunShadow::State const noon = SunShadow::Make_State(true, 0.5f, 1.0f);
+	Map const north([](int, int y) { return y >= 20 ? 416.0f : 0.0f; });
+	Check(SunShadow::Face_Cover(north.Fine(), 20.4f, 20.0f, 200.0f, noon, false, 0.0f) == 1.0f,
+		"NE cliff dry flanking rock still takes full self-cast + turned shadow");
+	bool ne_clean = true;
+	for (float z : { 30.0f, 120.0f, 220.0f, 340.0f, 400.0f }) {
+		ne_clean = ne_clean && SunShadow::Face_Cover(north.Fine(), 20.4f, 20.0f, z, noon, false, 1.0f) == 0.0f;
+		ne_clean = ne_clean && SunShadow::Face_Cover(north.Fine(), 20.4f, 20.0f, z, noon, false, 0.35f) == 0.0f;
+	}
+	Check(ne_clean, "NE (W-C) waterfall fall_w water pixels have no horizontal self-cast band and no turned/self-step darkening");
+	Map const east([](int x, int) { return x < 20 ? 416.0f : 0.0f; });
+	Check(SunShadow::Face_Cover(east.Fine(), 20.0f, 20.4f, 200.0f, noon, false, 0.4f) == 0.0f,
+		"East (W-B) waterfall fall_w water pixels drop turned face darkening");
+	Map const north_tall([](int, int y) { return (y >= 22) ? 1040.0f : ((y >= 20) ? 416.0f : 0.0f); });
+	float const cast_hi = SunShadow::Face_Cover(north_tall.Fine(), 20.4f, 20.0f, 200.0f, noon, false, 1.0f);
+	float const cast_lo = SunShadow::Face_Cover(north_tall.Fine(), 20.4f, 20.0f, 40.0f, noon, false, 1.0f);
+	Check(std::fabs(cast_hi - SunShadow::FALL_CAST) < 0.05f && std::fabs(cast_lo - SunShadow::FALL_CAST) < 0.05f,
+		"another taller cliff behind an NE waterfall still casts a uniform lighter shadow onto it");
 }
 
+
+void Test_Corner_And_Staircase_Jaggies(void)
+{
+	SunShadow::State const noon = SunShadow::Make_State(true, 0.5f, 1.0f);
+
+	// (a) Buried corner/foot never returns 1000.0f slope or dist = 0.0f cutout, and Graze_Factor guards dist <= 0.
+	Map const east_corner([](int x, int y) { return (x < 20 && y <= 24) ? 416.0f : 0.0f; });
+	float dist = 0.0f;
+	float const buried_slope = SunShadow::Horizon_Slope_Hit(east_corner.Fine(), 19.8f, 22.0f, 0.0f, noon, dist);
+	Check(buried_slope > 0.0f && buried_slope < 50.0f && dist >= 64.0f,
+		"buried cliff foot/corner returns continuous slope and nonzero hit distance");
+	Check(SunShadow::Graze_Factor(east_corner.Fine(), 19.8f, 22.0f, noon, buried_slope, 0.0f) == 1.0f,
+		"Graze_Factor never attenuates a receiver when dist <= 0");
+	bool corner_cutout = false;
+	for (float y = 21.0f; y <= 23.0f; y += 0.25f) {
+		if (Cover(east_corner, 19.85f, y, 0.0f, noon) < 0.10f) {
+			corner_cutout = true;
+		}
+	}
+	Map const concave_corner([](int x, int y) { return (x < 20 || y >= 24) ? 416.0f : 0.0f; });
+	for (float y = 23.6f; y <= 24.4f; y += 0.1f) {
+		if (Cover(concave_corner, 19.95f, y, 0.0f, noon) < 0.85f) {
+			corner_cutout = true;
+		}
+	}
+	Check(!corner_cutout, "buried cliff corners keep smooth shadow without white triangular cutouts");
+
+	// (b) 90-degree outer cliff ridge with r0 > 0 still catches close wall at d = 64 instead of skipping sample i = 0,
+	//     and a 1-cell North-facing ridge preserves full shade across its width.
+	Map const ridge([](int x, int y) { return (x <= 20 && y == 24) ? 624.0f : 0.0f; });
+	bool ridge_drop = false;
+	for (float y = 23.75f; y <= 24.05f; y += 0.05f) {
+		if (Cover(ridge, 19.5f, y, 0.0f, noon) < 0.65f) {
+			ridge_drop = true;
+		}
+	}
+	Check(!ridge_drop, "90-degree outer cliff ridge catches d=64 across r0 > 0 without a white corner cutout");
+
+	// (c) Diagonal 2:1 and 3:1 staircase cliffs smooth gradient across tread+riser without 1.0 <-> 0.35 oscillation.
+	Map const stair_2_1([](int x, int y) { return (2 * x - y < 20) ? 416.0f : 0.0f; });
+	float g_min = 99.0f;
+	float g_max = 0.0f;
+	for (float y = 14.0f; y <= 26.0f; y += 0.25f) {
+		float const cx = std::ceil((y + 20.0f) * 0.5f) + 0.15f;
+		float d_hit = 0.0f;
+		float const sl = SunShadow::Horizon_Slope_Hit(stair_2_1.Fine(), cx, y, 0.0f, noon, d_hit);
+		float const gz = SunShadow::Graze_Factor(stair_2_1.Fine(), cx, y, noon, sl, std::max(d_hit, 64.0f));
+		g_min = std::min(g_min, gz);
+		g_max = std::max(g_max, gz);
+	}
+	Map const stair_3_1([](int x, int y) { return (3 * x - y < 40) ? 416.0f : 0.0f; });
+	float g3_min = 99.0f;
+	float g3_max = 0.0f;
+	for (float y = 14.0f; y <= 28.0f; y += 0.25f) {
+		float const cx = std::ceil((y + 40.0f) / 3.0f) + 0.15f;
+		float d_hit = 0.0f;
+		float const sl = SunShadow::Horizon_Slope_Hit(stair_3_1.Fine(), cx, y, 0.0f, noon, d_hit);
+		float const gz = SunShadow::Graze_Factor(stair_3_1.Fine(), cx, y, noon, sl, std::max(d_hit, 64.0f));
+		g3_min = std::min(g3_min, gz);
+		g3_max = std::max(g3_max, gz);
+	}
+	char what[128];
+	std::snprintf(what, sizeof(what), "staircase gradient smooth across tread+riser (2:1=%.3f..%.3f, 3:1=%.3f..%.3f)", g_min, g_max, g3_min, g3_max);
+	Check(g_max - g_min < 0.20f && g_min > 0.80f && g3_max - g3_min < 0.35f && g3_min > 0.55f, what);
+
+	// (d) Fine_Blend preserves diagonal symmetry on corner/saddle quads (no 0.707 bulge / 0.293 pinch).
+	Check(std::fabs(SunShadow::Fine_Blend(416.0f, 0.0f, 0.0f, 0.0f, 0.25f, 0.25f) - 208.0f) < 1.0e-4f
+		&& std::fabs(SunShadow::Fine_Blend(416.0f, 416.0f, 416.0f, 0.0f, 0.75f, 0.75f) - 208.0f) < 1.0e-4f,
+		"Fine_Blend splits diagonal staircase corners symmetrically along the 0.5 contour");
+
+	// (e) Densified initial raymarch steps (64, 152, 240, 328, 416) catch a cliff wall at d = 152 before d = 240
+	//     and catch a narrow beveled corner tip clipped around d = 152 that sparse steps (64, 240, 416) straddle.
+	Map const spur_wall([](int x, int y) { return (x >= 19 && x <= 21 && y == 22) ? 832.0f : 0.0f; });
+	float spur_d = 0.0f;
+	float const spur_sl = SunShadow::Horizon_Slope_Hit(spur_wall.Fine(), 20.25f, 21.65f, 0.0f, noon, spur_d);
+	float const spur_cov = Cover(spur_wall, 20.25f, 21.65f, 0.0f, noon);
+	Map const narrow_spur([](int x, int y) { return (x == 20 && y == 22) ? 832.0f : 0.0f; });
+	float narrow_d = 0.0f;
+	float const narrow_sl = SunShadow::Horizon_Slope_Hit(narrow_spur.Fine(), 20.42f, 21.65f, 0.0f, noon, narrow_d);
+	Check(spur_cov > 0.85f && spur_d > 70.0f && spur_d < 200.0f && narrow_sl > 2.4f && narrow_d < 200.0f,
+		"densified initial raymarch catches narrow cliff spur around d=152");
+}
 
 void Test_Penumbra(void)
 {
@@ -1283,6 +1403,7 @@ int main()
 	Test_Bridge_Changes();
 	Test_Penumbra();
 	Test_Falls();
+	Test_Corner_And_Staircase_Jaggies();
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
 	return Failures == 0 ? 0 : 1;
 }

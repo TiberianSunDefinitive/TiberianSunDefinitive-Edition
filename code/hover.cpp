@@ -28,6 +28,7 @@
 #include "infantry.h"
 #include "inline.h"
 #include "ion.h"
+#include "moverecovery.h"
 #include "overtype.h"
 #include "rules.h"
 #include "savestream.h"
@@ -137,7 +138,7 @@ void HoverLocomotionClass::Gravity_AI(void)
 	int clearance = height;
 	bool resting = Is_Resting_On_Ground();
 
-	if (LinkedTo->Path[0] != FACING_NONE) {
+	if (LinkedTo->Path[0] != FACING_NONE && LinkedTo->Path[0] != FACING_COUNT) {
 		int mheight = Map.Get_Height_GL(LinkedTo->PositionCoord);
 		if (Map.Get_Height_GL(Adjacent_Cell(LinkedTo->PositionCoord, LinkedTo->Path[0])) > mheight) {
 			clearance -= Rule->HoverHeight;
@@ -210,50 +211,125 @@ Matrix3D STDMETHODCALLTYPE HoverLocomotionClass::Draw_Matrix(int *key)
 /// <returns>bool; Is the object still moving?</returns>
 boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 {
+	if (LinkedTo != NULL && LinkedTo->CurrentTube == TUBE_NONE && HeadToCoord != COORD_NONE && Map[HeadToCoord].Has_Tunnel() && LinkedTo->LastPathingCell != HeadToCoord.As_Cell()) {
+		HeadToCoord = COORD_NONE;
+	}
 	if (Is_Moving() && Is_Moving1()) {
 		Motion_AI();
+		if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->Locomotion.GetInterfacePtr() != this) {
+			return(false);
+		}
+		if (HeadToCoord != COORD_NONE) {
 
 		int height = LinkedTo->Height;
 		int speed = LinkedTo->Current_Speed() * Acceleration;
 		DirType direction = Direction(LinkedTo->Center_Coord(), HeadToCoord);
 
-		if (speed == 0 && (Rule->HoverMoveWhileTurning ? abs((int)(short)(direction.As_Int() - Facing.Current().As_Int())) <= 0x6000 : Facing.Current().Is_Complete_Turn(direction, 0))) {
+		if (speed == 0 && !LinkedTo->Is_Immobilized() && BASECLASS::Is_Powered() && (Rule->HoverMoveWhileTurning ? abs((int)(short)(direction.As_Int() - Facing.Current().As_Int())) <= 0x6000 : Facing.Current().Is_Complete_Turn(direction, 0))) {
 			Start();
 			speed = LinkedTo->Current_Speed() * Acceleration;
 		}
 
 		if (speed >= Point2D(LinkedTo->PositionCoord).Distance_To(HeadToCoord)) {
+			Coord snapped = HeadToCoord;
+			snapped.Z = Map.Get_Height_GL(snapped);
+			if (snapped.As_Cell() != LinkedTo->PositionCoord.As_Cell()) {
+				LinkedTo->Mark(MARK_UP);
+				LinkedTo->PositionCoord = snapped;
+				LinkedTo->Height = height;
+				CellClass * snapcell = &Map[snapped];
+				if (!LinkedTo->IsOnBridge && snapcell->IsUnderBridge && LinkedTo->HeightAGL >= BRIDGE_LEPTON_HEIGHT) {
+					LinkedTo->IsOnBridge = true;
+				}
+				if (LinkedTo->IsOnBridge == true && !snapcell->IsUnderBridge) {
+					LinkedTo->IsOnBridge = false;
+				}
+				LinkedTo->Mark(MARK_DOWN);
+			} else {
+				bool wasdown = LinkedTo->IsDown;
+				LinkedTo->IsDown = false;
+				LinkedTo->PositionCoord = snapped;
+				LinkedTo->Height = height;
+				LinkedTo->IsDown = wasdown;
+			}
+			if (LinkedTo->Occupies_Cells()) {
+				LinkedTo->Clear_Occupy_Bit(HeadToCoord);
+			}
 			LinkedTo->IsOccupyingCell = true;
 			LinkedTo->IsToPathAroundBlockage = false;
 			WasPushed = false;
+			HeadToCoord = COORD_NONE;
 
-			Start_Of_Move(0);
-
-			if (LinkedTo->Path[0] == FACING_NONE && DestinationCoord == COORD_NONE) {
-				HeadToCoord = COORD_NONE;
+			bool const stunned_or_unpowered = (LinkedTo->StunDuration > 0 || !BASECLASS::Is_Powered());
+			if (!stunned_or_unpowered) {
+				Start_Of_Move(0);
+				if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->Locomotion.GetInterfacePtr() != this) {
+					return(false);
+				}
 			}
 
-			if (DestinationCoord != COORD_NONE) {
+			if (stunned_or_unpowered || (LinkedTo->Path[0] == FACING_NONE && DestinationCoord == COORD_NONE)) {
+				HeadToCoord = COORD_NONE;
+				if (MoveRecovery::Should_Clear_Order_On_Stop(false, stunned_or_unpowered)) {
+					Stop();
+				} else {
+					Acceleration = 0;
+					Height = 0;
+					LinkedTo->Set_Speed(0);
+					if (stunned_or_unpowered) {
+						DestinationCoord = COORD_NONE;
+						LinkedTo->Path[0] = FACING_NONE;
+					}
+				}
+				speed = 0;
+				if (LinkedTo->IsLocked) {
+					LinkedTo->Set_Occupy_Bit(LinkedTo->PositionCoord);
+				}
+				LinkedTo->Per_Cell_Process(PCP_END);
+				if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling
+					|| LinkedTo->Locomotion.GetInterfacePtr() != this) {
+					return(false);
+				}
+			}
+
+			if (!stunned_or_unpowered && DestinationCoord != COORD_NONE) {
 				MoveType ok = While_Moving(true);
-				if (!LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling) return(MOVE_NO);
+				if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling
+					|| LinkedTo->Locomotion.GetInterfacePtr() != this) {
+					return(false);
+				}
 				if (ok == MOVE_OK && HeadToCoord == COORD_NONE) {
 					/*
 					**	Perform "per cell" activities.
 					*/
+					if (LinkedTo->IsLocked) {
+						LinkedTo->Set_Occupy_Bit(LinkedTo->PositionCoord);
+					}
 					LinkedTo->Per_Cell_Process(PCP_END);
-					if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling) return(false);
+					if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling
+						|| LinkedTo->Locomotion.GetInterfacePtr() != this) {
+						return(false);
+					}
 				}
 				if (ok == MOVE_NO) {
 					if (LinkedTo->CurrentTube >= TUBE_FIRST) return(false);
 					Stop();
+					speed = 0;
+					if (LinkedTo->IsLocked) {
+						LinkedTo->Set_Occupy_Bit(LinkedTo->PositionCoord);
+					}
 				} else if (ok != MOVE_OK) {
 					Stop_Driver();
 					speed = 0;
+					if (LinkedTo->IsLocked) {
+						LinkedTo->Set_Occupy_Bit(LinkedTo->PositionCoord);
+					}
 				}
 			}
+			height = LinkedTo->Height;
 		}
 
-		if (speed > 0) {
+		if (speed > 0 && HeadToCoord != COORD_NONE) {
 			Coord coord = LinkedTo->PositionCoord;
 
 			if (LinkedTo->Occupies_Cells() && HeadToCoord != COORD_NONE) {
@@ -290,6 +366,8 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 				LinkedTo->Height = height;
 				LinkedTo->IsDown = wasdown;
 			}
+		}
+
 		}
 
 		if (Rule->PreserveGlideOnFire && LinkedTo != NULL && LinkedTo->IsFiring) {
@@ -399,21 +477,32 @@ Coord STDMETHODCALLTYPE HoverLocomotionClass::Head_To_Coord(void)
 /// <param name="to">The coordinate to move to.</param>
 void STDMETHODCALLTYPE HoverLocomotionClass::Move_To(Coord to)
 {
+	if (LinkedTo != NULL && LinkedTo->StunDuration > 0) {
+		if (to == COORD_NONE) {
+			DestinationCoord = COORD_NONE;
+		}
+		return;
+	}
+
 	DestinationCoord = to;
-	if (Is_Powered() && Is_Ion_Sensitive() && IonStormClass::Is_Ion_Storm_Active()) {
+	if (BASECLASS::Is_Powered() && Is_Ion_Sensitive() && IonStormClass::Is_Ion_Storm_Active()) {
 		Power_Off();
 	}
-	DestinationCoord.Z = Map.Get_Height_GL(DestinationCoord);
+	if (to != COORD_NONE) {
+		DestinationCoord.Z = Map.Get_Height_GL(DestinationCoord);
 
-	if (Map[to].IsUnderBridge) {
-		DestinationCoord.Z += BRIDGE_LEPTON_HEIGHT;
+		if (Map[to].IsUnderBridge) {
+			DestinationCoord.Z += BRIDGE_LEPTON_HEIGHT;
+		}
 	}
 
-	if (to != COORD_NONE && Is_Powered()) {
+	if (to != COORD_NONE && BASECLASS::Is_Powered()) {
 		if (!Is_Moving_Now()) {
 			LinkedTo->Set_Speed(1.0);
 			Start_Of_Move(0);
-			While_Moving(true);
+			if (LinkedTo != NULL && LinkedTo->Locomotion.GetInterfacePtr() == this) {
+				While_Moving(true);
+			}
 		} else if (HeadToCoord == COORD_NONE) {
 			Start();
 		}
@@ -463,6 +552,12 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 	if (nextface == FACING_COUNT) {
 		TubeType tubenum = (TubeType)Map[LinkedTo->Get_Coord()].Tube;
 		if (tubenum >= TUBE_FIRST && tubenum < Tubes.Count()) {
+			if (!Map[LinkedTo->Get_Coord()].Can_Enter_Tunnel(LinkedTo)) {
+				HeadToCoord = COORD_NONE;
+				Stop_Driver();
+				LinkedTo->Handle_Tunnel_Entry_Block(DestinationCoord);
+				return(MOVE_TEMP);
+			}
 			LinkedTo->Mark(MARK_UP);
 			LinkedTo->Clear_Occupy_Bit(LinkedTo->PositionCoord);
 			TubeClass * tube = Tubes[tubenum];
@@ -478,11 +573,23 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 			int count = tube->Count;
 			exit = tube->Exit;
 			LinkedTo->LastTubeCoord.Z = height + (Map.Get_Height_GL(exit) - current_height) / count;
+		} else if (LinkedTo->Cliff_Leap_From_Here(DestinationCoord)) {
+			HeadToCoord = COORD_NONE;
+			if (LinkedTo->Locomotion.GetInterfacePtr() == this) {
+				Stop_Driver();
+				return(MOVE_TEMP);
+			}
+			return(MOVE_OK);
 		} else {
 			LinkedTo->Path[0] = FACING_NONE;
 			HeadToCoord = COORD_NONE;
-			Stop();
-			LinkedTo->Assign_Destination(NULL);
+			if (LinkedTo->RouteQueue.Count() > 0) {
+				Stop_Driver();
+				LinkedTo->Advance_Or_Clear_Destination();
+			} else {
+				Stop();
+				LinkedTo->Assign_Destination(NULL);
+			}
 		}
 		return(MOVE_NO);
 	}
@@ -513,6 +620,12 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 		}
 
 		Cell c = HeadToCoord;
+		if (LinkedTo->Path[1] == FACING_COUNT && Map[c].Has_Tunnel() && !Map[c].Can_Enter_Tunnel(LinkedTo)) {
+			HeadToCoord = COORD_NONE;
+			Stop_Driver();
+			LinkedTo->Handle_Tunnel_Entry_Block(DestinationCoord);
+			return(MOVE_TEMP);
+		}
 		MoveType ok = LinkedTo->Can_Enter_Cell(&Map[c], nextface, LinkedTo->Get_Cell_Height());
 
 		switch (ok) {
@@ -547,8 +660,13 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 				ok = While_Moving(false);
 			} else {
 				if (LinkedTo->Center_Coord().Distance_To(DestinationCoord) < Rule->CloseEnoughDistance && abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) < 2 * LEVEL_LEPTON_H && Map[LinkedTo->Get_Coord()].Land_Type() != LAND_TUNNEL) {
-					Stop_Moving();
-					LinkedTo->Assign_Destination(NULL);
+					if (LinkedTo->RouteQueue.Count() > 0) {
+						Stop_Driver();
+						LinkedTo->Advance_Or_Clear_Destination();
+					} else {
+						Stop_Moving();
+						LinkedTo->Assign_Destination(NULL);
+					}
 					return(MOVE_NO);
 				}
 				bool bridge;
@@ -557,7 +675,9 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 				} else {
 					bridge = true;
 				}
-				Map[HeadToCoord].Incoming(COORD_NONE, true, true, bridge);
+				if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(c, bridge))) {
+					Map[HeadToCoord].Incoming(COORD_NONE, true, true, bridge);
+				}
 				HeadToCoord = COORD_NONE;
 				Stop_Driver();
 				return(ok);
@@ -793,10 +913,12 @@ void HoverLocomotionClass::Motion_AI(void)
 		return;
 	}
 
-	if (Is_Moving() && HeadToCoord == COORD_NONE) {
+	if (Is_Moving() && HeadToCoord == COORD_NONE && LinkedTo->StunDuration <= 0 && BASECLASS::Is_Powered()) {
 		LinkedTo->Set_Speed(1);
 		Start_Of_Move(0);
-		While_Moving(true);
+		if (LinkedTo != NULL && LinkedTo->Locomotion.GetInterfacePtr() == this) {
+			While_Moving(true);
+		}
 	}
 }
 
@@ -920,9 +1042,17 @@ void HoverLocomotionClass::Start_Of_Move(int num)
 	if (DestinationCoord != COORD_NONE) {
 		if (LinkedTo->PositionCell == DestinationCoord.As_Cell() && abs(LinkedTo->Destination_Coord().Z - DestinationCoord.Z) < 2 * LEVEL_LEPTON_H) {
 			Stop_Moving();
-			LinkedTo->Assign_Destination(NULL);
+			LinkedTo->Advance_Or_Clear_Destination();
 			return;
 		}
+	}
+
+	if (facing == FACING_COUNT && Map[LinkedTo->Get_Cell()].Tube == TUBE_NONE) {
+		if (LinkedTo->Cliff_Leap_From_Here(DestinationCoord)) {
+			return;
+		}
+		LinkedTo->Path[0] = FACING_NONE;
+		facing = FACING_NONE;
 	}
 
 	/*
@@ -931,6 +1061,10 @@ void HoverLocomotionClass::Start_Of_Move(int num)
 	*/
 	if (facing == FACING_NONE) {
 		if (DestinationCoord == COORD_NONE) {
+			return;
+		}
+
+		if (LinkedTo->Cliff_Leap_From_Here(DestinationCoord)) {
 			return;
 		}
 
@@ -944,54 +1078,70 @@ void HoverLocomotionClass::Start_Of_Move(int num)
 		**	navigation target.
 		*/
 		if (LinkedTo->PathDelay != 0) {
+			LinkedTo->Set_Speed(0);
 			return;
 		}
 
-		if (!LinkedTo->Basic_Path(DestinationCoord.As_Cell(), 0, num)) {
+		Coord const attempt_dest = DestinationCoord;
+		AbstractClass * const attempt_nav = LinkedTo->NavCom;
+
+		if (!LinkedTo->Basic_Path(attempt_dest.As_Cell(), 0, num)) {
+			if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->Locomotion.GetInterfacePtr() != this) {
+				return;
+			}
 			LinkedTo->PathDelay = Rule->PathDelay * TICKS_PER_MINUTE;
 
-			if (!LinkedTo->Is_In_Same_Zone(DestinationCoord)) {
-				LinkedTo->Assign_Destination(NULL);
+			if (MoveRecovery::Was_Rerouted_On_Path_Failure(
+				LinkedTo->NavCom != NULL,
+				DestinationCoord != COORD_NONE,
+				LinkedTo->NavCom != attempt_nav || DestinationCoord != attempt_dest)) {
+				Stop_Driver();
 				return;
 			}
 
-			/*
-			**	If the unit is close enough to the target then just stop
-			**	driving now. This prevents the fidgeting that would occur
-			**	if they mindlessly kept trying to get to the exact location
-			**	desired. This is quite necessary since it is typical to move
-			**	several units with the same mouse click.
-			*/
-			if (!LinkedTo->Is_On_Priority_Mission() && LinkedTo->Distance(DestinationCoord) < Rule->CloseEnoughDistance && (LinkedTo->Mission == MISSION_MOVE || LinkedTo->Mission == MISSION_GUARD_AREA)) {
-				LinkedTo->Assign_Destination(NULL);
-				if (!LinkedTo->IsActive) return;
-			} else {
-				if (LinkedTo->TryTryAgain > 0) {
-					LinkedTo->TryTryAgain--;
-				} else {
+			if (!LinkedTo->Is_In_Same_Zone(attempt_dest)) {
+				if (LinkedTo->NavCom != NULL) {
 					LinkedTo->Assign_Destination(NULL);
-					if (!LinkedTo->IsActive) return;
-					if (LinkedTo->IsNewNavCom) Sound_Effect(Rule->ScoldSound);
-					LinkedTo->IsNewNavCom = false;
 				}
+				Stop_Moving();
+				return;
 			}
 
-			/*
-			**	Since the path was blocked, check to make sure that it was completely
-			**	blocked. If so and it has a valid TarCom and it is out of range of the
-			**	TarCom, then give this unit a range limit so that it might not pick
-			**	a "can't reach" target again.
-			*/
+			MoveRecovery::RetryAction const action = MoveRecovery::Decide_Retry_Action(
+				LinkedTo->TryTryAgain,
+				LinkedTo->Distance(attempt_dest) < Rule->CloseEnoughDistance,
+				LinkedTo->Allows_Close_Enough_Stop(),
+				LinkedTo->IsTethered);
+
+			if (action == MoveRecovery::RetryAction::RetryLater) {
+				LinkedTo->TryTryAgain--;
+				// Keep DestinationCoord intact so Hover waits out PathDelay and retries automatically.
+				Stop_Driver();
+				return;
+			}
+
+			if (action == MoveRecovery::RetryAction::CloseEnough) {
+				if (LinkedTo->NavCom != NULL && LinkedTo->Advance_Or_Clear_Destination()) {
+					if (!LinkedTo->IsActive) return;
+					Stop_Driver();
+					return;
+				}
+				if (!LinkedTo->IsActive) return;
+			} else {
+				if (LinkedTo->NavCom != NULL) {
+					LinkedTo->Assign_Destination(NULL);
+				}
+				if (!LinkedTo->IsActive) return;
+				if (LinkedTo->IsNewNavCom) Sound_Effect(Rule->ScoldSound);
+				LinkedTo->IsNewNavCom = false;
+			}
+
 			if (!Is_Moving() && LinkedTo->TarCom != NULL && !LinkedTo->In_Range(LinkedTo->TarCom)) {
 				LinkedTo->IsScanLimited = true;
 				if (LinkedTo->Team != NULL) LinkedTo->Team->Scan_Limit();
 				LinkedTo->Assign_Target(NULL);
 			}
 
-			/*
-			**	Stop the movement, for now, and let the subsequent logic in later game
-			**	frames resume movement as appropriate.
-			*/
 			if (HeadToCoord != COORD_NONE) {
 				LinkedTo->Clear_Occupy_Bit(HeadToCoord);
 				HeadToCoord = COORD_NONE;
@@ -1001,6 +1151,21 @@ void HoverLocomotionClass::Start_Of_Move(int num)
 		}
 
 		LinkedTo->PathDelay = Rule->PathDelay * TICKS_PER_MINUTE;
+
+		if (LinkedTo->Path[0] == FACING_NONE) {
+			if (LinkedTo->RouteQueue.Count() > 0) {
+				Stop_Driver();
+				LinkedTo->Advance_Or_Clear_Destination();
+			} else {
+				Stop_Moving();
+				LinkedTo->Assign_Destination(NULL);
+			}
+			return;
+		}
+
+		if (LinkedTo->Path[0] == FACING_COUNT) {
+			return;
+		}
 
 		/*
 		**	If a basic path could be found, but the immediate move destination is
@@ -1024,11 +1189,13 @@ void HoverLocomotionClass::Start_Of_Move(int num)
 						abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) < 2 * LEVEL_LEPTON_H && Map[LinkedTo->Get_Coord()].Land_Type() != LAND_TUNNEL) {
 
 						Stop_Moving();
-						LinkedTo->Assign_Destination(NULL);
+						LinkedTo->Advance_Or_Clear_Destination();
 						return;
 					} else {
 						bool bridge = (cellptr->IsUnderBridge && abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - cellptr->Height) > 2);
-						cellptr->Incoming(COORD_NONE, true, true, bridge);
+						if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(cell, bridge))) {
+							cellptr->Incoming(COORD_NONE, true, true, bridge);
+						}
 					}
 				}
 			}

@@ -72,6 +72,8 @@ struct PlayStatsTotalsType
 	int AsNod = 0;
 	int WinsGDI = 0;
 	int WinsNod = 0;
+	int HumanWins = 0;
+	int HumanDecided = 0;
 
 	// Positive for a run of wins, negative for a run of losses.
 	int Streak = 0;

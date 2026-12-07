@@ -108,6 +108,15 @@ struct GameModeType
 	bool TacitusFragments;	// Tacitus Fragments: fragments carried home raise the tech level; all of them decoded wins (tacitus.h).
 };
 
+// What the HUD shows of an opening truce (e.g. Siege). Display only.
+struct TruceStatusType
+{
+	int SecondsLeft;
+	int TotalSeconds;
+	bool Active;
+	int OverSeconds;
+};
+
 // What the HUD shows of a match time limit. Display only.
 struct TimedStatusType
 {
@@ -261,6 +270,9 @@ namespace GameModes
 	/// Is the opening truce of the active mode still in force? Counted in real minutes of play.
 	bool Truce_Active(void);
 
+	/// Display query for the HUD's opening-truce timer; changes no match state.
+	bool Truce_Status(TruceStatusType & status);
+
 	/// Does the truce stop these two players fighting? True while it lasts for two players'
 	/// houses that are not allied; never for neutral houses. No targeting, firing, damage,
 	/// capture or infiltration across it.
@@ -376,6 +388,7 @@ namespace GameModes
 	// Time limit display queries for the HUD; none changes the match.
 	bool Timed_Status(TimedStatusType & status);
 	int Timed_Table(ArenaRowType * rows, int max);	// Teams leader first; returns the count.
+	bool Sudden_Death_Reached(void);				// Time limit or Disc Arena reached Sudden Death during the match.
 
 	/// Saves and loads what a mode keeps during a match.
 	void Serialize(SaveStreamClass & stream);
@@ -389,7 +402,7 @@ namespace GameModes
 
 	/// Loads the active mode's rule overlay into the art database too, for a mode whose overlay
 	/// defines new art (Orbital Drop's bay). Call before the overlay's rules are added.
-	void Art_Overlay(CCINIClass & art);
+	bool Art_Overlay(CCINIClass & art);
 
 	/// Orbital Drop: a skirmish or network match of a dropship mode.
 	bool Is_Drop_Active(void);

@@ -52,6 +52,9 @@ struct LeapZoneCache
 };
 
 std::vector<CliffLeap::Link> _Links;
+int _OutStride = 0;
+std::vector<int> _OutOffsets;
+std::vector<CliffLeap::OutEdge> _OutEdges;
 bool _LinksBuilt = false;
 unsigned _ZoneSerial = 1;
 std::vector<LeapZoneCache> _Caches;
@@ -85,6 +88,9 @@ bool Is_Usable_Zone(int zone)
 void MapClass::Cliff_Leap_Reset(void)
 {
 	_Links.clear();
+	_OutStride = 0;
+	_OutOffsets.clear();
+	_OutEdges.clear();
 	_LinksBuilt = false;
 	_Caches.clear();
 	_ZoneSerial++;
@@ -124,15 +130,40 @@ int MapClass::Cliff_Leap_Link_Count(void)
 				CellClass const & cptr = (*this)[cell];
 				LandType const land = cptr.Land_Type();
 				bool const landing = cptr.Ramp == 0 && !cptr.IsUnderBridge && !cptr.Is_Tile_Bridge() && !cptr.Is_Tile_Train_Bridge()
-					&& cptr.Tube == TUBE_NONE && land != LAND_WATER && land != LAND_ICE && land != LAND_ROCK && land != LAND_TUNNEL
+					&& cptr.Tube == TUBE_NONE && land != LAND_ROCK && land != LAND_TUNNEL
 					&& land != LAND_RAILROAD;
 				return(CliffLeap::Probe{true, landing, (int)cptr.Height});
 			};
 			CliffLeap::Find_Links(stride, stride, levels, probe, _Links);
+			_OutStride = stride;
+			CliffLeap::Build_Cell_Index(stride, _Links, _OutOffsets, _OutEdges);
 		}
 		DebugString("[CLIFFLEAP] links=%d levels=%d\n", (int)_Links.size(), levels);
 	}
 	return((int)_Links.size());
+}
+
+
+/// <summary>
+/// Returns all directed cliff-leap edges taking off from the given cell (O(1) CSR lookup).
+/// </summary>
+CliffLeap::OutEdge const * MapClass::Cliff_Leap_Edges_At(Cell const & cell, int & count)
+{
+	count = 0;
+	if (Cliff_Leap_Link_Count() == 0 || _OutStride <= 0) {
+		return(NULL);
+	}
+	if (cell.X < 0 || cell.Y < 0 || cell.X >= _OutStride || cell.Y >= _OutStride) {
+		return(NULL);
+	}
+	int const idx = cell.Y * _OutStride + cell.X;
+	if (idx + 1 >= (int)_OutOffsets.size()) {
+		return(NULL);
+	}
+	int const begin = _OutOffsets[size_t(idx)];
+	int const end = _OutOffsets[size_t(idx + 1)];
+	count = end - begin;
+	return(count > 0 ? &_OutEdges[size_t(begin)] : NULL);
 }
 
 

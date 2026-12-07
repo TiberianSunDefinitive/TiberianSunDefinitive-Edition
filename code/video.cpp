@@ -34,6 +34,7 @@
 #include "gputerrain.h"
 #include "misc.h"
 #include "movies.h"
+#include "presentpolicy.h"
 #include "renderprep.h"
 #include "shellscreen.h"
 #include "spawner.h"
@@ -576,10 +577,11 @@ static void Ui_Touch_Tile(int tile)
  * explicit Video_Hold_Cloud_Overlay(false) elsewhere still releases everything at once.
  */
 static bool _PopupHold = false;
+static bool _ZoomPopup = false;
 
 static void Popup_Hold_Acquire(void)
 {
-	if (!_PopupHold && _dialog_count > 0) {
+	if (!_PopupHold && (_ZoomPopup || _dialog_count > 0)) {
 		_PopupHold = true;
 		Backend_Hold_Cloud_Overlay(true);
 	}
@@ -811,7 +813,7 @@ static void Ui_Send_Mask(int mapx, bool playfield)
 static void Zoom_Send(int mapx)
 {
 	// A dialog or shell screen is up: the presenter keeps the last zoomed battlefield behind it.
-	Backend_Set_Tactical_Zoom_Popup(_dialog_count > 0);
+	Backend_Set_Tactical_Zoom_Popup(_ZoomPopup || _dialog_count > 0);
 	Backend_Set_Tactical_Zoom(_ZoomOn,
 		(float)mapx + _ZoomView[0], _ZoomView[1], _ZoomView[2], _ZoomView[3],
 		mapx + _ZoomFull[0], _ZoomFull[1], _ZoomFull[2], _ZoomFull[3]);
@@ -932,6 +934,19 @@ void Video_Hold_Cloud_Overlay(bool hold)
 		return;
 	}
 	Backend_Hold_Cloud_Overlay(hold);
+}
+
+
+/// <summary>
+/// Holds popup zoom composition active across an entire in-game modal dialog loop.
+/// </summary>
+void Video_Set_Zoom_Popup(bool popup)
+{
+	_ZoomPopup = popup;
+	if (!_Initialized) {
+		return;
+	}
+	Backend_Set_Tactical_Zoom_Popup(_ZoomPopup || _dialog_count > 0);
 }
 
 
@@ -1120,7 +1135,7 @@ static void Update_Overlay_Exclusions(void)
 	if (MainWindow != NULL) {
 		EnumThreadWindows(GetCurrentThreadId(), Collect_Overlay_Exclusion, reinterpret_cast<LPARAM>(&list));
 		// Owner-draw dialogs are WS_CHILD windows, which EnumThreadWindows skips; zoomed, the presenter needs their rectangles (Submit_Tactical_Zoom_Popup).
-		if (_ZoomOn && _dialog_count > 0) {
+		if (_ZoomOn && (_ZoomPopup || _dialog_count > 0)) {
 			for (HWND child = GetWindow(MainWindow, GW_CHILD); child != NULL; child = GetWindow(child, GW_HWNDNEXT)) {
 				Collect_Overlay_Exclusion(child, reinterpret_cast<LPARAM>(&list));
 			}
@@ -1186,6 +1201,9 @@ void Video_Present(void)
 	_PlayfieldPresent = false;
 	_FrameIsDirty = false;
 	CompositeDirty_Reset();
+	if (Backend_Take_Device_Recovered()) {
+		Video_Mark_Dirty();
+	}
 	_LastPresentTime = timeGetTime();
 }
 
@@ -1279,6 +1297,10 @@ void Video_Present_Playfield(void)
 
 	_PlayfieldPresent = true;
 	_FrameIsDirty = false;
+	if (Backend_Take_Device_Recovered()) {
+		CompositeDirty_Reset();
+		Video_Mark_Dirty();
+	}
 	_LastPresentTime = timeGetTime();
 }
 
@@ -1299,16 +1321,17 @@ static bool Every_Frame_Presented(void)
 /// </summary>
 static void Present_Current_If_Due(bool require_dirty, unsigned int interval_ms)
 {
-	if (require_dirty && !_FrameIsDirty) {
+	bool const screenshot_pending = Backend_Has_Pending_Screenshots();
+	if (require_dirty && !_FrameIsDirty && !screenshot_pending) {
 		return;
 	}
 
 	unsigned int const now = timeGetTime();
-	if ((now - _LastPresentTime) < interval_ms && !Every_Frame_Presented()) {
+	if (Present_Should_Skip(now - _LastPresentTime, interval_ms, Every_Frame_Presented(), screenshot_pending)) {
 		return;
 	}
 
-	if (_PlayfieldPresent && _dialog_count <= 0) {
+	if (_PlayfieldPresent && !_ZoomPopup && _dialog_count <= 0) {
 		Video_Present_Playfield();
 	} else {
 		Video_Present();
@@ -1328,12 +1351,13 @@ void Video_Present_If_Dirty(void)
 /// </summary>
 void Video_Present_Playfield_If_Dirty(void)
 {
-	if (!_FrameIsDirty) {
+	bool const screenshot_pending = Backend_Has_Pending_Screenshots();
+	if (!_FrameIsDirty && !screenshot_pending) {
 		return;
 	}
 
-	unsigned int now = timeGetTime();
-	if ((now - _LastPresentTime) < _PresentInterval && !Every_Frame_Presented()) {
+	unsigned int const now = timeGetTime();
+	if (Present_Should_Skip(now - _LastPresentTime, _PresentInterval, Every_Frame_Presented(), screenshot_pending)) {
 		return;
 	}
 

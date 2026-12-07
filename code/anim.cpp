@@ -163,7 +163,7 @@ static unsigned char const * Silo_Fill_Remap(AnimClass const & anim, int & stage
 			int const green = b->Storage.Get_Amount(0);
 			int const total = b->Storage.Get_Total_Amount();
 			float const share = (total > 0) ? (float)(total - green) / (float)total : 0.0f;
-			unsigned const now = Spawner_Render_Clock_Ms();
+			unsigned const now = static_cast<unsigned>(std::max(0.0, RenderInterp::Game_Seconds() * 1000.0));
 			holds = total > 0;
 
 			if (states.size() > 512) states.clear();
@@ -178,7 +178,9 @@ static unsigned char const * Silo_Fill_Remap(AnimClass const & anim, int & stage
 				found = states.emplace(b, first).first;
 			}
 			SiloLookState & state = found->second;
-			if (now != state.Ms) {
+			if (now < state.Ms) {
+				state.Ms = now;
+			} else if (now > state.Ms) {
 				state.Share = TibMix::Hold_Share(state.Share, share);
 				state.Blue = TibMix::Target_Blue(state.Share, state.Blue);
 				state.Level = TibMix::Fade_Level(state.Level, state.Blue, (float)(now - state.Ms));
@@ -223,6 +225,7 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	StageClass(),
 	Class((AnimTypeClass *)type),
 	xObject(NULL),
+	BuildingOwner(NULL),
 	OwnerHouse(HOUSE_NONE),
 	AlternativeDrawer(NULL),
 	AlternativeBrightness(NORMAL_LIGHT),
@@ -349,6 +352,7 @@ AnimClass::AnimClass(void) :
 	BASECLASS(),
 	Class(NULL),
 	xObject(NULL),
+	BuildingOwner(NULL),
 	OwnerHouse(HOUSE_NONE),
 	Loops(1),
 	IsToDelete(false),
@@ -419,6 +423,7 @@ AnimClass::~AnimClass(void)
 			}
 			xObject = NULL;
 		}
+		BuildingOwner = NULL;
 		Limbo();
 	}
 
@@ -427,6 +432,7 @@ AnimClass::~AnimClass(void)
 	Class->Free_Image();
 
 	xObject = NULL;
+	BuildingOwner = NULL;
 	Class = 0;
 
 	if (Fetch_ID() == -2) {
@@ -590,6 +596,18 @@ bool AnimClass::Render(Rect & rect, bool forced, bool extras_only) const
  *   09/24/1994 JLB : Created.                                                                 *
  *   05/19/1995 JLB : Added white translucent effect.                                          *
  *=============================================================================================*/
+BuildingClass * AnimClass::Building_Owner(void) const
+{
+	if (BuildingOwner != NULL) {
+		return(BuildingOwner);
+	}
+	if (IsBuildingAnim && xObject != NULL && xObject->RTTI == RTTI_BUILDING) {
+		return(static_cast<BuildingClass *>(xObject));
+	}
+	return(NULL);
+}
+
+
 void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
 	// The dirt shader draws the dig effect on GPU frames; the animation object itself still runs.
@@ -597,8 +615,8 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		return;
 	}
 
-	// The shader wake of a hull, hover or levitating craft replaces the classic sprite on GPU frames; the animation still runs.
-	if (Class != NULL && Rule != NULL && Class == Rule->Wake && ShaderFX::Replaces_Wake_Anim(*this)) {
+	// The shader wake of a hull, hover or levitating craft (and orphan WAKE1/WAKE2 ripples) replaces the classic sprite on GPU frames; the animation still runs.
+	if (ShaderFX::Replaces_Wake_Anim(*this)) {
 		return;
 	}
 
@@ -618,13 +636,40 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		return;
 	}
 
-	if (IsBuildingAnim && xObject != NULL && xObject->RTTI == RTTI_BUILDING && MainWindow && !Debug_Map && ((TechnoClass *)xObject)->Visual_Character() == VISUAL_HIDDEN) {
+	// A Hover MLRS rocket's smoke trailer is replaced by the shader's ribbon plume on GPU frames; the animation still runs.
+	if (ShaderFX::Replaces_Trailer_Anim(*this)) {
 		return;
 	}
 
-	// GPU world view: a blinking light overlay goes dark with its structure on low power or EMP (render only).
-	if (GpuSprite_Skip_Cpu && IsBuildingAnim && xObject != NULL && xObject->RTTI == RTTI_BUILDING && ((BuildingClass const *)xObject)->Lights_Dark() && Structure_Overlay_Is_Light(static_cast<ShapeSet const *>(Get_Image_Data()), Structure_Overlay_Glow_Index(Class->IniName), Class->Start + (Class->LoopEnd > Class->LoopStart ? Class->LoopStart : 0), Class->Start + (Class->LoopEnd > Class->LoopStart ? Class->LoopEnd : Class->Stages))) {
+	BuildingClass * const building_owner = Building_Owner();
+	if (IsBuildingAnim && building_owner != NULL && MainWindow && !Debug_Map && building_owner->Visual_Character() == VISUAL_HIDDEN) {
 		return;
+	}
+
+	// GPU world view: smoke/steam, water splash, orphan wake, Firestorm wall/air, Ion, EMP, shock ring,
+	// drop-pod landing, Tiberium twinkle, blossom spore and vein attack sprites are replaced by shaders.
+	if (ShaderFX::Replaced_Anim(*this, ZAdjust)) {
+		return;
+	}
+
+	// A pure lamp/blinker ambient overlay goes dark with its structure on low power or EMP (render only).
+	if (IsBuildingAnim && building_owner != NULL && Class != NULL) {
+		bool hide_light = true;
+		for (int slot = 0; slot < BANIM_COUNT; slot++) {
+			if (building_owner->Anims[slot] == this && !BuildingClass::Is_Ambient_Anim_Slot(slot)) {
+				hide_light = false;
+				break;
+			}
+		}
+		if (hide_light && building_owner->Lights_Dark()) {
+			ShapeSet const * shape = static_cast<ShapeSet const *>(Get_Image_Data());
+			int const first = Class->Start + (Class->LoopEnd > Class->LoopStart ? Class->LoopStart : 0);
+			int const last = Class->Start + (Class->LoopEnd > Class->LoopStart ? Class->LoopEnd : Class->Stages);
+			if (Structure_Overlay_Is_Light(shape, Structure_Overlay_Glow_Index(Class->IniName), first, last)
+				&& Structure_Frame_Is_Lamp_Sprite(shape, Class->Start + Fetch_Stage())) {
+				return;
+			}
+		}
 	}
 
 	/*
@@ -634,15 +679,15 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 	struct CloakGroupScope {
 		int Token;
 		~CloakGroupScope() { StealthEngineClass::Gpu_Building_Group_End(Token); }
-	} const cloak_scope{ (IsBuildingAnim && xObject != NULL && xObject->RTTI == RTTI_BUILDING) ? StealthEngineClass::Gpu_Building_Group_Begin((TechnoClass const *)xObject) : 0 };
+	} const cloak_scope{ (IsBuildingAnim && building_owner != NULL) ? StealthEngineClass::Gpu_Building_Group_Begin((TechnoClass const *)building_owner) : 0 };
 	(void)cloak_scope;
 
 	// GPU world view: the GDI Tech Center's dome animation is glass (spritefx.cpp).
 	struct DomeFxScope {
 		bool Tagged;
 		~DomeFxScope() { SpriteFx_Clear(Tagged); }
-	} const dome_scope{ IsBuildingAnim && xObject != NULL && xObject->RTTI == RTTI_BUILDING
-		&& SpriteFx_Tag_Dome_Anim(*static_cast<BuildingClass const *>(xObject), static_cast<ShapeSet const *>(Get_Image_Data())) };
+	} const dome_scope{ IsBuildingAnim && building_owner != NULL
+		&& SpriteFx_Tag_Dome_Anim(*building_owner, static_cast<ShapeSet const *>(Get_Image_Data())) };
 	(void)dome_scope;
 
 	// GPU world view: an explosion fireball burns brighter from its own art and cools toward smoke (shaderfx.cpp).
@@ -655,16 +700,49 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 	// GPU world view: a building's animation holds its baked glowing pixels at its owner's glow level (tactical.cpp).
 	struct GlowScope {
 		bool Set;
-		~GlowScope() { if (Set) GpuSprite_Set_Emissive(0.0f); }
+		~GlowScope() {
+			if (Set) {
+				GpuSprite_Set_Emissive(0.0f);
+				GpuSprite_Set_Dark_Lamps(false);
+			}
+		}
 	} const glow_scope{ [&]() {
-		if (!(GpuSprite_Skip_Cpu && IsBuildingAnim && xObject != NULL && xObject->RTTI == RTTI_BUILDING)) return false;
-		float const level = Gpu_Building_Glow_Level(static_cast<BuildingClass const *>(xObject));
-		if (level <= 0.0f) return false;
+		if (!(GpuSprite_Skip_Cpu && IsBuildingAnim && building_owner != NULL)) return false;
+		bool dark_lamps = false;
+		if (building_owner->IsActive && !building_owner->IsInLimbo && building_owner->IsDown && building_owner->Class != NULL
+			&& !building_owner->Class->IsInvisibleInGame && !building_owner->Class->IsWall && building_owner->Lights_Dark()) {
+			dark_lamps = true;
+			GpuSprite_Set_Dark_Lamps(true);
+		}
+		float const level = Gpu_Building_Glow_Level(building_owner);
+		if (level <= 0.0f) return dark_lamps;
 		// Only a lamp-sized frame glows by day; a larger one's emissive pixels are lit windows and highlights.
 		GpuSprite_Set_Emissive(level, Structure_Frame_Is_Lamp_Sprite(static_cast<ShapeSet const *>(Get_Image_Data()), Class->Start + Fetch_Stage()));
 		return true;
 	}() };
 	(void)glow_scope;
+
+	// GPU world view: building animations (excluding fire/smoke/damage) inherit parent building weathering and heat.
+	WeatheringState anim_wx;
+	bool apply_anim_wx = false;
+	if (GpuSprite_Skip_Cpu && IsBuildingAnim && Class != NULL && !IsAttachedToCell
+		&& !Class->IsTranslucent && Class->Translucency == 0 && TranslucencyLevel == 0
+		&& !Class->IsFlameThrower && !Class->IsScorcher && !Class->IsCraterForming && !Class->IsFlamingGuy && Class->Damage <= 0.0
+		&& (Rule == NULL || (Class != Rule->SmallFire && Class != Rule->LargeFire
+			&& Class != Rule->OnFire[0] && Class != Rule->OnFire[1] && Class != Rule->OnFire[2]))
+		&& (ShapeFlags & (SHAPE_DARKEN | SHAPE_TRANSLUCENT25 | SHAPE_TRANSLUCENT50 | SHAPE_TRANSLUCENT75)) == 0) {
+		if (building_owner != NULL) {
+			anim_wx = Gpu_Weathering_For(building_owner);
+		} else {
+			anim_wx = Gpu_Weathering_For_Overlay(Class->IsFlat);
+		}
+		if (anim_wx.active && Class->IsFlat) {
+			anim_wx.flat_pad = true;
+		}
+		apply_anim_wx = anim_wx.active;
+	}
+	WeatheringScope const anim_weather_scope(anim_wx, apply_anim_wx);
+	(void)anim_weather_scope;
 
 	/*
 	**	Stock TS culls an animation whose art DetailLevel exceeds the player's visual detail
@@ -730,29 +808,52 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			if (Class->IsVeins) {
 				convert = ColorSchemes[PlayerPtr->Scheme]->Converter;
 				if (!Class->IsUseNormalLight) {
-					brightness = Map[Render_Coord()].TileBrightness;
+					brightness = Map[Render_Coord()].Display_Tile_Brightness();
 				}
 			} else if (IsAttachedToCell) {
 				CellClass * cellptr = &Map[Render_Coord().As_Cell()];
 				if (cellptr->Drawer == NULL) {
 					cellptr->Init_Drawer();
 				}
-				convert = cellptr->Drawer;
+				LightConvertClass * base_drawer = NULL;
+				int base_b, base_tb, base_ab, base_r, base_g, base_bl;
+				cellptr->Pick_Gpu_Base_Drawer(base_drawer, base_b, base_tb, base_ab, base_r, base_g, base_bl);
+				convert = (base_drawer != NULL) ? base_drawer : cellptr->Drawer;
 				if (!Class->IsUseNormalLight) {
-					brightness = cellptr->TileBrightness;
+					brightness = base_tb;
 				}
 			} else if (AlternativeDrawer != NULL) {
 				convert = AlternativeDrawer;
-				if (!Class->IsUseNormalLight) {
+				if (GpuSprite_Light_Frame() && IsBuildingAnim && building_owner != NULL) {
+					BuildingClass const * bld = building_owner;
+					if (ConvertClass * bld_conv = bld->Object_Converter()) {
+						convert = bld_conv;
+					}
+					if (!Class->IsUseNormalLight) {
+						brightness = bld->Apparent_Brightness(bld->Get_Cell_Ptr()->Display_Tile_Brightness());
+					}
+				} else if (!Class->IsUseNormalLight) {
 					brightness = AlternativeBrightness;
 				}
 			} else {
 				convert = AnimDrawer;
 				if (Class->IsAltPalette) {
 					convert = ColorSchemes[0]->Converter;
+					HousesType owner = OwnerHouse;
+					if (owner == HOUSE_NONE && Class == Rule->Parachute && xObject != NULL && xObject->Is_Techno()) {
+						if (HouseClass const * house = xObject->Owner_HouseClass()) {
+							owner = house->HeapID;
+						}
+					}
+					if (owner != HOUSE_NONE && (unsigned)owner < (unsigned)Houses.Count() && Houses[owner] != NULL) {
+						int const scheme = Houses[owner]->Scheme;
+						if (scheme >= 0 && scheme < ColorSchemes.Count() && ColorSchemes[scheme] != NULL && ColorSchemes[scheme]->Converter != NULL) {
+							convert = ColorSchemes[scheme]->Converter;
+						}
+					}
 				}
 				if (!Class->IsUseNormalLight) {
-					brightness = Map[Render_Coord().As_Cell()].TileBrightness;
+					brightness = Map[Render_Coord().As_Cell()].Display_Tile_Brightness();
 				}
 			}
 
@@ -982,6 +1083,7 @@ BounceResultType AnimClass::Bounce_AI(void)
 			break;
 		}
 		case BOUNCE_SETTLED:
+			PositionCoord = bounce.Get_Bounce_Coord();
 			Delete_Me();
 			break;
 	}
@@ -1185,7 +1287,7 @@ void AnimClass::AI(void)
 					if (strcmp(Class->IniName, "INVISO") == 0) {
 						Explosion_Damage(Center_Coord(), damage, NULL, Rule->C4Warhead);
 					} else {
-						Explosion_Damage(Center_Coord(), damage, NULL, (Class->Warhead != NULL && Rulesets::Is_Definitive()) ? Class->Warhead : Rule->FlameDamage2);
+						Explosion_Damage(Center_Coord(), damage, NULL, (Class->Warhead != NULL) ? Class->Warhead : Rule->FlameDamage2);
 					}
 					if (!IsActive) {
 						return;
@@ -1269,9 +1371,6 @@ void AnimClass::AI(void)
 						Set_Stage(Class->Start);
 						Start();
 					} else {
-						if (Class->StopSound != VOC_NONE) {
-							Sound_Effect(Class->StopSound, Center_Coord(), WORLD_EXPLOSION);
-						}
 						Delete_Me();
 					}
 				}
@@ -1558,6 +1657,9 @@ void AnimClass::Detach(AbstractClass const * target, bool all)
 		IsToDelete = true;
 		Mark(MARK_UP);
 	}
+	if (BuildingOwner == target) {
+		BuildingOwner = NULL;
+	}
 	if (Class == target) {
 		Class = NULL;
 	}
@@ -1776,6 +1878,9 @@ void AnimClass::Vein_Attack_AI(void)
 /// </summary>
 void AnimClass::Delete_Me(void)
 {
+	if (IsActive && !IsInert && !ScenarioInit && Class->StopSound != VOC_NONE) {
+		Sound_Effect(Class->StopSound, Center_Coord(), WORLD_EXPLOSION);
+	}
 	Attach_To(NULL);
 	BASECLASS::Delete_Me();
 }

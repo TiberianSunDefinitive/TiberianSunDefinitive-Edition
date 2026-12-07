@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -112,6 +114,8 @@ class ShellCanvasClass
 		void Set_Clip(float x, float y, float width, float height);
 		void Clear_Clip(void);
 
+		void Get_Transform(float & scale, float & offsetx, float & offsety) const {scale = Scale; offsetx = OffX; offsety = OffY;}
+
 		// Finishes any drawing GDI+ still holds, before the pixels are read directly.
 		void Sync(void);
 
@@ -160,3 +164,250 @@ void Shell_Copy_16(Surface & surface, uint16_t const * source, int sourcewidth, 
 
 // The scanline scale (out of 256) of every row of a picture, as the menu video feeds darken them.
 void Shell_Scanline_Rows(std::vector<uint16_t> & rows, int height, int screenheight);
+
+
+namespace ShellGrid {
+
+float const STEP = 160.0f;
+float const ANCHOR_X = SHELL_DESIGN_WIDTH * 0.5f;
+float const ANCHOR_Y = SHELL_DESIGN_HEIGHT * 0.5f;
+float const SCROLL_SPEED_X = 6.0f;
+float const SCROLL_SPEED_Y = 2.5f;
+float const SCROLL_PERIOD_X = STEP;
+float const SCROLL_PERIOD_Y = STEP * 0.5f;
+unsigned const MASK_SENTINEL = 0x050606u;
+
+struct SegmentType {
+	float X1;
+	float Y1;
+	float X2;
+	float Y2;
+	int Family;
+	int Index;
+};
+
+struct ViewportType {
+	float FullScale;
+	float FullOffX;
+	float FullOffY;
+	float Stroke;
+	float Left;
+	float Top;
+	float Right;
+	float Bottom;
+};
+
+inline float Wrap_Coord(float value, float period)
+{
+	if (period <= 0.0f) {
+		return(0.0f);
+	}
+	float m = std::fmod(value, period);
+	if (m < 0.0f) {
+		m += period;
+	}
+	return(m >= period ? 0.0f : m);
+}
+
+inline void Wrap_Scroll(double seconds, float & out_x, float & out_y)
+{
+	auto wrap_d = [](double val, float period) -> float {
+		if (period <= 0.0f) {
+			return(0.0f);
+		}
+		double m = std::fmod(val, static_cast<double>(period));
+		if (m < 0.0) {
+			m += static_cast<double>(period);
+		}
+		float r = static_cast<float>(m);
+		return(r >= period ? 0.0f : r);
+	};
+	out_x = wrap_d(seconds * static_cast<double>(SCROLL_SPEED_X), SCROLL_PERIOD_X);
+	out_y = wrap_d(seconds * static_cast<double>(SCROLL_SPEED_Y), SCROLL_PERIOD_Y);
+}
+
+inline float Vignette_Axis(float coord, float extent, float start)
+{
+	if (extent <= 0.0f) {
+		return(0.0f);
+	}
+	float const n = std::abs(2.0f * (coord + 0.5f) / extent - 1.0f);
+	if (n <= start) {
+		return(1.0f);
+	}
+	float const t = std::clamp((n - start) / (1.0f - start), 0.0f, 1.0f);
+	float const s = t * t * (3.0f - 2.0f * t);
+	return(1.0f - s);
+}
+
+inline float Vignette(float x, float y, float width, float height)
+{
+	return(Vignette_Axis(x, width, 0.55f) * Vignette_Axis(y, height, 0.50f));
+}
+
+inline ViewportType Viewport(int width, int height)
+{
+	ViewportType v = {};
+	if (width <= 0 || height <= 0) {
+		return(v);
+	}
+	float const w = (float)width;
+	float const h = (float)height;
+	v.FullScale = std::min(w / (float)SHELL_DESIGN_WIDTH, h / (float)SHELL_DESIGN_HEIGHT);
+	v.FullOffX = (w - SHELL_DESIGN_WIDTH * v.FullScale) * 0.5f;
+	v.FullOffY = (h - SHELL_DESIGN_HEIGHT * v.FullScale) * 0.5f;
+	v.Stroke = std::max(2.0f, 1.0f / v.FullScale);
+	v.Left = -v.FullOffX / v.FullScale;
+	v.Top = -v.FullOffY / v.FullScale;
+	v.Right = (w - v.FullOffX) / v.FullScale;
+	v.Bottom = (h - v.FullOffY) / v.FullScale;
+	return(v);
+}
+
+inline std::vector<SegmentType> Lines(ViewportType const & v, float scroll_x = 0.0f, float scroll_y = 0.0f)
+{
+	std::vector<SegmentType> out;
+	if (v.FullScale <= 0.0f) {
+		return(out);
+	}
+	float const sx = Wrap_Coord(scroll_x, SCROLL_PERIOD_X);
+	float const sy = Wrap_Coord(scroll_y, SCROLL_PERIOD_Y);
+	float const wp = Wrap_Coord(sx - 2.0f * sy, STEP);
+	float const wm = Wrap_Coord(sx + 2.0f * sy, STEP);
+
+	float const pad = v.Stroke;
+	float const dl = (v.Left - pad) - ANCHOR_X;
+	float const dt = (v.Top - pad) - ANCHOR_Y;
+	float const dr = (v.Right + pad) - ANCHOR_X;
+	float const db = (v.Bottom + pad) - ANCHOR_Y;
+
+	int const kmin = (int)std::floor(((dl - 2.0f * db) - wp) / STEP);
+	int const kmax = (int)std::ceil(((dr - 2.0f * dt) - wp) / STEP);
+	for (int k = kmin; k <= kmax; ++k) {
+		float const u = k * STEP + wp;
+		float const dy0 = std::max(dt, (dl - u) * 0.5f);
+		float const dy1 = std::min(db, (dr - u) * 0.5f);
+		if (dy0 < dy1) {
+			out.push_back({ANCHOR_X + u + 2.0f * dy0, ANCHOR_Y + dy0, ANCHOR_X + u + 2.0f * dy1, ANCHOR_Y + dy1, +1, k});
+		}
+	}
+
+	int const mmin = (int)std::floor(((dl + 2.0f * dt) - wm) / STEP);
+	int const mmax = (int)std::ceil(((dr + 2.0f * db) - wm) / STEP);
+	for (int m = mmin; m <= mmax; ++m) {
+		float const u = m * STEP + wm;
+		float const dy0 = std::max(dt, (u - dr) * 0.5f);
+		float const dy1 = std::min(db, (u - dl) * 0.5f);
+		if (dy0 < dy1) {
+			out.push_back({ANCHOR_X + u - 2.0f * dy0, ANCHOR_Y + dy0, ANCHOR_X + u - 2.0f * dy1, ANCHOR_Y + dy1, -1, m});
+		}
+	}
+	return(out);
+}
+
+template<typename PlotFn>
+inline void Render_Grid(int width, int height, float scroll_x, float scroll_y, PlotFn && plot)
+{
+	ViewportType const vp = Viewport(width, height);
+	if (vp.FullScale <= 0.0f) {
+		return;
+	}
+	float const sx = Wrap_Coord(scroll_x, SCROLL_PERIOD_X);
+	float const sy = Wrap_Coord(scroll_y, SCROLL_PERIOD_Y);
+	float const wp = Wrap_Coord(sx - 2.0f * sy, STEP);
+	float const wm = Wrap_Coord(sx + 2.0f * sy, STEP);
+
+	float const dev_stroke = vp.Stroke * vp.FullScale;
+	float const half_w = 0.5f * dev_stroke;
+	float const inv_sqrt5 = 0.447213595f;
+	float const reach_x = (half_w + 0.5f) * 2.236067977f;
+	float const pitch = STEP * vp.FullScale;
+	if (pitch <= 0.0f) {
+		return;
+	}
+	float const inv_pitch = 1.0f / pitch;
+
+	std::vector<uint16_t> col_vig((size_t)width);
+	for (int x = 0; x < width; ++x) {
+		col_vig[(size_t)x] = (uint16_t)(Vignette_Axis((float)x, (float)width, 0.55f) * 256.0f + 0.5f);
+	}
+	std::vector<uint8_t> row_cov((size_t)width, 0);
+
+	for (int y = 0; y < height; ++y) {
+		uint32_t const rv = (uint32_t)(Vignette_Axis((float)y, (float)height, 0.50f) * 256.0f + 0.5f);
+		if (rv == 0) {
+			continue;
+		}
+		float const dy = ((float)y + 0.5f - vp.FullOffY) / vp.FullScale - ANCHOR_Y;
+		float const xref_p = vp.FullOffX - 0.5f + vp.FullScale * (ANCHOR_X + 2.0f * dy + wp);
+		float const xref_m = vp.FullOffX - 0.5f + vp.FullScale * (ANCHOR_X - 2.0f * dy + wm);
+
+		int const k0 = (int)std::ceil((-reach_x - xref_p) * inv_pitch);
+		int const k1 = (int)std::floor((((float)(width - 1) + reach_x) - xref_p) * inv_pitch);
+		int const m0 = (int)std::ceil((-reach_x - xref_m) * inv_pitch);
+		int const m1 = (int)std::floor((((float)(width - 1) + reach_x) - xref_m) * inv_pitch);
+
+		auto mark_family = [&](float xref, int i0, int i1) {
+			for (int idx = i0; idx <= i1; ++idx) {
+				float const xc = xref + (float)idx * pitch;
+				int const x0 = std::max(0, (int)std::floor(xc - reach_x));
+				int const x1 = std::min(width - 1, (int)std::ceil(xc + reach_x));
+				for (int x = x0; x <= x1; ++x) {
+					float const d = std::fabs((float)x - xc) * inv_sqrt5;
+					float const c = std::clamp((half_w + 0.5f) - d, 0.0f, 1.0f);
+					uint8_t const cov = (uint8_t)(c * 255.0f + 0.5f);
+					if (cov > row_cov[(size_t)x]) {
+						row_cov[(size_t)x] = cov;
+					}
+				}
+			}
+		};
+
+		mark_family(xref_p, k0, k1);
+		mark_family(xref_m, m0, m1);
+
+		auto flush_family = [&](float xref, int i0, int i1) {
+			for (int idx = i0; idx <= i1; ++idx) {
+				float const xc = xref + (float)idx * pitch;
+				int const x0 = std::max(0, (int)std::floor(xc - reach_x));
+				int const x1 = std::min(width - 1, (int)std::ceil(xc + reach_x));
+				for (int x = x0; x <= x1; ++x) {
+					uint8_t const cov = row_cov[(size_t)x];
+					if (cov == 0) {
+						continue;
+					}
+					row_cov[(size_t)x] = 0;
+					uint32_t const vig = (rv * (uint32_t)col_vig[(size_t)x]) >> 8;
+					uint32_t const alpha = ((uint32_t)cov * vig) >> 8;
+					if (alpha > 0) {
+						plot(x, y, alpha);
+					}
+				}
+			}
+		};
+
+		flush_family(xref_p, k0, k1);
+		flush_family(xref_m, m0, m1);
+	}
+}
+
+} // namespace ShellGrid
+
+// Draws the 2:1 dimetric diamond background grid across the full viewport with edge vignette fade.
+// Default scroll offsets (0, 0) stay deterministic for Snapshot() and unit tests.
+void Shell_Draw_Grid(ShellCanvasClass & canvas, float scroll_x = 0.0f, float scroll_y = 0.0f);
+
+// Returns scroll offsets wrapped modulo the grid period from a caller QPC timestamp.
+void Shell_Grid_Scroll_At(int64_t ticks, int64_t freq, float & scroll_x, float & scroll_y);
+
+// Composites the faded scrolling grid into a 16-bit target frame wherever mask_pixels[i] matches mask_rgb.
+void Shell_Draw_Grid_Masked_16(
+	uint16_t * dest16,
+	int dest_stride,
+	uint32_t const * mask_pixels,
+	unsigned mask_rgb,
+	int width,
+	int height,
+	float scroll_x,
+	float scroll_y
+);

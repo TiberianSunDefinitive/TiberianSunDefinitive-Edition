@@ -226,7 +226,7 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		static void Init_Drawers(void);
 		static void Read_Control_File(TheaterType theater, bool from_ccfile);
 		static void Load_Tiles(bool,bool);
-		int Load_Tile_Data(void);
+		int Load_Tile_Data(bool invalidate = true, void * mix_streams = nullptr);
 		static void Clear_Use_Counts(void);
 		bool Get_Tile_Pixel_Dimensions(int tile, int & width, int & height);
 		int Ramp_Type(int tile) const;

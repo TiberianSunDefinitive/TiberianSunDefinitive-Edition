@@ -241,7 +241,7 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 	 * play: its ground cannot be selected, targeted or ordered to. An object on the map whose art
 	 * reaches over it can still be picked there.
 	 */
-	bool apron = cell != CELL_NONE && !Map.In_Local_Radar(cell, true) && (ShroudFX_Is_Apron(cell) || !Map.In_Local_Radar(cell, false));
+	bool apron = cell != CELL_NONE && !Map.In_Playable_Radar(cell) && (ShroudFX_Is_Apron(cell) || !Map.In_Local_Radar(cell, false));
 
 	if (apron) {
 		object = (TacticalMap != NULL && Map.In_Radar(coord)) ? TacticalMap->Get_Selectable_Object(point) : NULL;
@@ -270,7 +270,7 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 		/*
 		**	Determine the object that the mouse is currently over.
 		*/
-		if (!fog) {
+		if (!shadow && !fog) {
 			object = TacticalMap->Get_Selectable_Object(point);
 
 			TechnoClass * techno = Dynamic_Cast<TechnoClass *>(object);
@@ -356,8 +356,9 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 		if (Map.IsPowerMode) {
 			action = ACTION_NO_TOGGLE_POWER;
 			if (object != NULL && object->Owner_HouseClass() != NULL && object->Owner_HouseClass()->Is_Player_Control() && object->RTTI == RTTI_BUILDING && object->Class_Of()->IsSelectable && !object->Considered_Vehicle()) {
-				BuildingTypeClass * bclass = ((BuildingClass *)object)->Class;
-				if (bclass->IsCanTogglePower && (bclass->Drain > 0 || bclass->IsPowered)) {
+				BuildingClass * bld = (BuildingClass *)object;
+				BuildingTypeClass * bclass = bld->Class;
+				if (bclass->IsCanTogglePower && (bclass->Drain > 0 || bclass->IsPowered || bld->Has_Powered_Or_Draining_Upgrade())) {
 					action = ACTION_TOGGLE_POWER;
 				}
 			}

@@ -70,7 +70,11 @@ const char * LightBehaviorNames[LIGHT_BEHAVIOR_COUNT] =
 	"Sweep",
 	"Circle",
 	"Follow",
-	"Hold"
+	"Hold",
+	"Sweep North",
+	"Sweep East",
+	"Sweep South",
+	"Sweep West"
 };
 
 
@@ -126,7 +130,7 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 	if (!Behavior || Owner == NULL || Owner->RTTI != RTTI_BUILDING) return;
 
 	BuildingClass * building = (BuildingClass *)Owner;
-	if (building == NULL || !building->IsActive || !building->Is_Powered_On() || building->IsFogged) return;
+	if (building == NULL || !building->IsActive || !building->Is_Powered_On() || building->Lights_Dark() || building->IsFogged) return;
 	// A tower the player is not shown (cloaked enemy) throws no pool and no beam (2026-11-15, both paths).
 	if (MainWindow && !Debug_Map && building->Visual_Character() == VISUAL_HIDDEN) return;
 
@@ -295,7 +299,7 @@ void BuildingLightClass::AI(void)
 	}
 
 	BuildingClass * owner_building = (Owner->RTTI == RTTI_BUILDING) ? (BuildingClass *)Owner : NULL;
-	bool const operational = owner_building == NULL || (owner_building->IsActive && owner_building->Is_Powered_On());
+	bool const operational = owner_building == NULL || (owner_building->IsActive && owner_building->Is_Powered_On() && !owner_building->Lights_Dark());
 
 	/*
 	**	Target selection. This is simulation state (Target is saved and CRC'd), so it only
@@ -334,6 +338,7 @@ void BuildingLightClass::AI(void)
 	}
 
 	Coord coord = PositionCoord;
+	if (operational) {
 	switch (Behavior) {
 		default:
 			coord = PositionCoord;
@@ -380,7 +385,11 @@ void BuildingLightClass::AI(void)
 		}
 		break;
 
-		case LIGHT_BEHAVIOR_SWEEP: {
+		case LIGHT_BEHAVIOR_SWEEP:
+		case LIGHT_BEHAVIOR_SWEEP_NORTH:
+		case LIGHT_BEHAVIOR_SWEEP_EAST:
+		case LIGHT_BEHAVIOR_SWEEP_SOUTH:
+		case LIGHT_BEHAVIOR_SWEEP_WEST: {
 			Speed += Acceleration;
 			if (IsOppositeDirection) {
 				if (Speed > Rule->SpotlightAngle / 2) {
@@ -410,9 +419,11 @@ void BuildingLightClass::AI(void)
 
 			Vector3 v(RotationTarget.X - RotationPivot.X, RotationTarget.Y - RotationPivot.Y, RotationTarget.Z - RotationPivot.Z);
 			Vector3 vec = mtx * v;
-			coord = Coord(RotationPivot.X + vec.X, RotationPivot.Y + vec.Y, RotationPivot.Z + vec.Z);
+			Coord desired = Coord(RotationPivot.X + vec.X, RotationPivot.Y + vec.Y, RotationPivot.Z + vec.Z);
+			coord = Spotlights_Hunt() ? Lerp(PositionCoord, desired, 0.2f) : desired;
 		}
 		break;
+	}
 	}
 
 	PositionCoord = coord;
@@ -429,8 +440,8 @@ void BuildingLightClass::AI(void)
 	}
 
 
-	if (Behavior == LIGHT_BEHAVIOR_SWEEP || (Spotlights_Hunt() && (Behavior == LIGHT_BEHAVIOR_CIRCLE || Behavior == LIGHT_BEHAVIOR_HOLD))) {
-		if (owner_building != NULL && owner_building->IsActive && owner_building->Is_Powered_On() && owner_building->Tag != NULL) {
+	if (Spotlight::Is_Sweep(Behavior) || (Spotlights_Hunt() && (Behavior == LIGHT_BEHAVIOR_CIRCLE || Behavior == LIGHT_BEHAVIOR_HOLD))) {
+		if (operational && owner_building != NULL && owner_building->Tag != NULL) {
 			bool found = false;
 			Cell cell = PositionCell;
 			int detection = Detection_Radius() + 30;
@@ -536,6 +547,19 @@ void BuildingLightClass::Detach(AbstractClass const * target, bool all)
 
 
 /// <summary>
+/// Aims the spotlight's sweep arc along the supplied facing without snapping the beam pool.
+/// </summary>
+/// <param name="owner">The object that this light is mounted upon.</param>
+/// <param name="facing">The direction the center of the sweep arc points toward.</param>
+void BuildingLightClass::Set_Rotation_Arc(TechnoClass * owner, DirType facing)
+{
+	if (owner == NULL) return;
+	RotationTarget = Move_Coord(owner->PositionCoord, facing, Rule->SpotlightLocationRadius);
+	RotationPivot = Move_Coord(owner->PositionCoord, facing, -Rule->SpotlightMovementRadius);
+}
+
+
+/// <summary>
 /// Sets up the arc that the spotlight will sweep through.
 /// The pivot and target points are taken from the owner's facing, so the beam swings
 /// out in front of whatever building the light is mounted on.
@@ -543,12 +567,8 @@ void BuildingLightClass::Detach(AbstractClass const * target, bool all)
 /// <param name="owner">The object that this light is mounted upon.</param>
 void BuildingLightClass::Init_Rotation_Arc(TechnoClass * owner)
 {
-	Coord target = Move_Coord(owner->PositionCoord, owner->PrimaryFacing.Current(), Rule->SpotlightLocationRadius);
-	RotationTarget = target;
-
-	RotationPivot = Move_Coord(owner->PositionCoord, owner->PrimaryFacing.Current(), -Rule->SpotlightMovementRadius);
-
-	PositionCoord = target;
+	Set_Rotation_Arc(owner, owner->PrimaryFacing.Current());
+	PositionCoord = RotationTarget;
 }
 
 
@@ -571,24 +591,34 @@ void BuildingLightClass::Set_Behavior_Type(LightBehaviorType type)
 	}
 
 	/*
-	**	A circling light resumes its turn from wherever the beam is now pointing, so coming
-	**	back from a chase does not swing it round to the start of its circle.
+	**	A cardinal sweep aims the arc in that compass direction without snapping the beam.
 	*/
-	if (Spotlights_Hunt() && Behavior == LIGHT_BEHAVIOR_CIRCLE && Owner != NULL && RotationTarget != COORD_NONE) {
-		Coord const o = Owner->PositionCoord;
-		double const here = std::atan2((double)PositionCoord.Y - (double)o.Y, (double)PositionCoord.X - (double)o.X);
-		double const rest = std::atan2((double)RotationTarget.Y - (double)o.Y, (double)RotationTarget.X - (double)o.X);
-		double angle = here - rest;
-		while (angle < 0.0) angle += DEG_TO_RAD(360);
-		while (angle > DEG_TO_RAD(360)) angle -= DEG_TO_RAD(360);
-		Speed = angle;
+	if (int dir = Spotlight::Sweep_Dir256(type); dir >= 0 && Owner != NULL) {
+		Set_Rotation_Arc(Owner, DirType((Dir256)dir));
+	}
+
+	/*
+	**	A circling light keeps the owner's full radius and resumes its turn from wherever the beam
+	**	is now pointing, so coming back from a cardinal sweep or a chase does not jump.
+	*/
+	if (Behavior == LIGHT_BEHAVIOR_CIRCLE && Owner != NULL) {
+		RotationTarget = Move_Coord(Owner->PositionCoord, Owner->PrimaryFacing.Current(), Rule->SpotlightLocationRadius);
+		if (Spotlights_Hunt()) {
+			Coord const o = Owner->PositionCoord;
+			double const here = std::atan2((double)PositionCoord.Y - (double)o.Y, (double)PositionCoord.X - (double)o.X);
+			double const rest = std::atan2((double)RotationTarget.Y - (double)o.Y, (double)RotationTarget.X - (double)o.X);
+			double angle = here - rest;
+			while (angle < 0.0) angle += DEG_TO_RAD(360);
+			while (angle > DEG_TO_RAD(360)) angle -= DEG_TO_RAD(360);
+			Speed = angle;
+		}
 	}
 
 	/*
 	**	A sweep taken up from elsewhere (a player's mode change, a trigger) also starts where the
 	**	beam points now, held to its arc, so the beam does not jump to the middle of the arc.
 	*/
-	if (Spotlights_Hunt() && Behavior == LIGHT_BEHAVIOR_SWEEP && RotationPivot != COORD_NONE && RotationTarget != COORD_NONE) {
+	if (Spotlights_Hunt() && Spotlight::Is_Sweep(Behavior) && RotationPivot != COORD_NONE && RotationTarget != COORD_NONE) {
 		double const here = std::atan2((double)PositionCoord.Y - (double)RotationPivot.Y, (double)PositionCoord.X - (double)RotationPivot.X);
 		double const rest = std::atan2((double)RotationTarget.Y - (double)RotationPivot.Y, (double)RotationTarget.X - (double)RotationPivot.X);
 		double angle = here - rest;
@@ -814,7 +844,7 @@ int BuildingLightClass::Player_Next_Mode(void) const
 /// </summary>
 void BuildingLightClass::Player_Set_Mode(int mode)
 {
-	if (!Spotlights_Hunt() || !Spotlight::Is_Player_Mode(mode) || !Spotlight::Is_Player_Mode(IdleBehavior)) return;
+	if (!Spotlights_Hunt() || !Spotlight::Is_Player_Mode(mode) || !Spotlight::Can_Step_From(IdleBehavior)) return;
 	Target = NULL;
 	Set_Behavior_Type((LightBehaviorType)mode);
 	DebugString("[LIGHT_MODE] frame=%d tower=%d mode=%s\n", (int)Frame, Owner != NULL ? Owner->Fetch_ID() : -1, LightBehaviorNames[mode]);
@@ -822,14 +852,21 @@ void BuildingLightClass::Player_Set_Mode(int mode)
 
 
 /// <summary>
-/// Sends the order that steps the player's own Light Tower to its next mode, when the object is one. Returns true when
-/// the order was sent (the click or key is used up).
+/// Sends the order that steps the player's own Light Tower mode or Light Post color, when the object is one.
+/// Returns true when the order was sent (the click or key is used up).
 /// </summary>
 bool BuildingLight_Mode_Order(ObjectClass * object)
 {
 	if (object == NULL || object->RTTI != RTTI_BUILDING || PlayerPtr == NULL) return(false);
 	BuildingClass * building = (BuildingClass *)object;
-	if (building->House != PlayerPtr || building->BuildingLight == NULL || !building->IsActive || building->Strength <= 0) return(false);
+	if (building->House != PlayerPtr || !building->IsActive || building->Strength <= 0) return(false);
+	if (building->Class != NULL && LampPost::Is_Colorable_Post(building->Class->IniName, building->Class->LightIntensity, building->Class->IsInvisibleInGame)) {
+		EventClass event(PlayerPtr->HeapID, EventClass::LIGHT_MODE, TargetClass(building));
+		event.Data.Stance.IsOn = (unsigned char)LampPost::Next_Color(building->LampColor);
+		OutList.push_back(event);
+		return(true);
+	}
+	if (building->BuildingLight == NULL) return(false);
 	int const mode = building->BuildingLight->Player_Next_Mode();
 	if (mode < 0) return(false);
 	EventClass event(PlayerPtr->HeapID, EventClass::LIGHT_MODE, TargetClass(building));
@@ -840,12 +877,17 @@ bool BuildingLight_Mode_Order(ObjectClass * object)
 
 
 /// <summary>
-/// A Light Tower's hover label: its name and the mode word when it is not the default (spotlight.h), else NULL.
+/// A Light Tower or Light Post's hover label: its name and the mode/color word when it is not the default, else NULL.
 /// </summary>
 char const * BuildingLight_Help_Text(BuildingClass const * building, char const * name)
 {
-	if (building == NULL || name == NULL || building->BuildingLight == NULL || !Spotlights_Hunt()) return(NULL);
-	char const * word = Spotlight::State_Word(building->BuildingLight->IdleBehavior);
+	if (building == NULL || name == NULL) return(NULL);
+	char const * word = nullptr;
+	if (building->Class != NULL && LampPost::Is_Colorable_Post(building->Class->IniName, building->Class->LightIntensity, building->Class->IsInvisibleInGame)) {
+		word = LampPost::State_Word(building->LampColor);
+	} else if (building->BuildingLight != NULL && Spotlights_Hunt()) {
+		word = Spotlight::State_Word(building->BuildingLight->IdleBehavior);
+	}
 	if (word == NULL) return(NULL);
 	static char _text[96];
 	std::snprintf(_text, sizeof(_text), "%s (%s)", name, word);

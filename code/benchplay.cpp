@@ -12,12 +12,16 @@
 #include "benchplay.h"
 
 #include "_map.h"
+#include "_rules.h"
+#include "_tactica.h"
 #include "aircraft.h"
 #include "airctype.h"
 #include "building.h"
 #include "builtype.h"
 #include "cell.h"
 #include "dbgprint.h"
+#include "factory.h"
+#include "fly.h"
 #include "foot.h"
 #include "globals.h"
 #include "house.h"
@@ -26,8 +30,11 @@
 #include "infatype.h"
 #include "ini.h"
 #include "observerview.h"
+#include "rules.h"
+#include "saveload.h"
 #include "super.h"
 #include "suprtype.h"
+#include "tactical.h"
 #include "unit.h"
 #include "unittype.h"
 
@@ -54,6 +61,22 @@ int _WatchFrame = -1;		// WatchAt=frame:n: on that frame a spectator watches the
 int _WatchIndex = 0;
 int _RowReach = 0;		// RowReach=n: a colour row moves a thing up to n cells down or up the screen to level ground.
 int _LogEvery = 0;
+bool _HtolTest = false;
+int _HtolStage = 0;
+int _HtolTimer = 0;
+int _HtolMaxRoll = 0;
+int _HtolLastPhase = -1;
+bool _HtolSawStrafe = false;
+bool _HtolSawDownwind = false;
+bool _HtolSawBase = false;
+bool _HtolSawFinal = false;
+bool _HtolSawRollout = false;
+bool _HtolSawLoseOrbit = false;
+bool _HtolSaved = false;
+bool _HtolLoaded = false;
+bool _HtolSpawnedOrca = false;
+bool _HtolSpawnedFoe = false;
+Coord _HtolRollOrigin = COORD_NONE;
 
 // Go<n>=TYPE:fromX:fromY:toX:toY:frame (bench only): a unit, soldier or aircraft of the local house made at frame 10
 // near from and given a move order to the cell at frame, through the same Move_Order a click uses.
@@ -310,6 +333,389 @@ void Benchplay_Configure(INIClass const & ini)
 		}
 	}
 	_LogEvery = std::max(0, ini.Get_Int("Benchmark", "PlayLog", 0));
+	_HtolTest = ini.Get_Bool("Benchmark", "HtolTest", false);
+	_HtolStage = 0;
+	_HtolTimer = 0;
+	_HtolMaxRoll = 0;
+	_HtolLastPhase = -1;
+	_HtolSawStrafe = false;
+	_HtolSawDownwind = false;
+	_HtolSawBase = false;
+	_HtolSawFinal = false;
+	_HtolSawRollout = false;
+	_HtolSawLoseOrbit = false;
+	_HtolSaved = false;
+	_HtolLoaded = false;
+	_HtolSpawnedOrca = false;
+	_HtolSpawnedFoe = false;
+	_HtolRollOrigin = COORD_NONE;
+}
+
+static BuildingClass * Htol_Find_Strip(HouseClass * house)
+{
+	for (int i = 0; i < Buildings.Count(); i++) {
+		BuildingClass * b = Buildings[i];
+		if (b != NULL && b->IsActive && !b->IsInLimbo && b->House == house && b->Class->IsAirstrip) {
+			return(b);
+		}
+	}
+	return(NULL);
+}
+
+static AircraftClass * Htol_Find_Firehawk(HouseClass * house)
+{
+	for (int i = 0; i < Aircraft.Count(); i++) {
+		AircraftClass * a = Aircraft[i];
+		if (a != NULL && a->IsActive && !a->IsInLimbo && a->House == house && a->Class->IsHTOL) {
+			return(a);
+		}
+	}
+	return(NULL);
+}
+
+static Cell Htol_Find_Build_Cell(HouseClass * house, BuildingTypeClass const * btype, Cell const & center, bool check_proximity)
+{
+	if (house == NULL || btype == NULL) return(CELL_NONE);
+	int const w = btype->Width();
+	int const h = btype->Height();
+	for (int pass = 0; pass < 2; pass++) {
+		bool const require_level = (pass == 0);
+		for (int ring = 0; ring <= 24; ring++) {
+			for (int dy = -ring; dy <= ring; dy++) {
+				for (int dx = -ring; dx <= ring; dx++) {
+					if (std::max(std::abs(dx), std::abs(dy)) != ring) continue;
+					Cell const pos(center.X + dx, center.Y + dy);
+					if (!Map.In_Local_Radar(pos)) continue;
+					if (require_level && !Level_Site(pos, w, h)) continue;
+					if (!btype->Legal_Placement(pos, house)) continue;
+					if (check_proximity && !Map.Passes_Proximity_Check(btype, house->Class->House, btype->Occupy_List(true), pos)) continue;
+					return(pos);
+				}
+			}
+		}
+	}
+	return(CELL_NONE);
+}
+
+static BuildingClass * Htol_Place_Instant_Building(HouseClass * house, char const * name, Cell fallback = CELL_NONE)
+{
+	StructType const id = BuildingTypeClass::From_Name(name);
+	if (id == STRUCT_NONE || house == NULL) return(NULL);
+	BuildingTypeClass const * btype = BuildingTypes[(int)id];
+	BuildingClass * b = (BuildingClass *)btype->Create_One_Of(house);
+	if (b == NULL) return(NULL);
+	Cell anchor = fallback;
+	if (anchor == CELL_NONE) {
+		anchor = (house->ConYards.Count() > 0)
+			? house->ConYards[0]->Center_Coord().As_Cell()
+			: Cell(Map.LocalRect.X + Map.LocalRect.Width / 2, Map.LocalRect.Y + Map.LocalRect.Height / 2);
+	}
+	Cell cell = CELL_NONE;
+	if (fallback != CELL_NONE && Map.In_Local_Radar(fallback) && Level_Site(fallback, btype->Width(), btype->Height()) && btype->Legal_Placement(fallback, house)) {
+		cell = fallback;
+	} else {
+		cell = Htol_Find_Build_Cell(house, btype, anchor, false);
+	}
+	if (cell == CELL_NONE && fallback != CELL_NONE) {
+		cell = fallback;
+	}
+	ScenarioInit++;
+	bool const ok = (cell != CELL_NONE) && b->Unlimbo(cell.As_Coord(), DIR_N);
+	ScenarioInit--;
+	if (!ok) {
+		delete b;
+		return(NULL);
+	}
+	return(b);
+}
+
+static void Step_Htol_Bench(void)
+{
+	if (PlayerPtr == NULL || Frame < 15 || _HtolStage >= 8) return;
+
+	StructType const gaairs_id = BuildingTypeClass::From_Name("GAAIRS");
+	AircraftType const fhawk_id = AircraftTypeClass::From_Name("FIREHAWK");
+	AircraftType const orca_id = AircraftTypeClass::From_Name("ORCA");
+	if (gaairs_id == STRUCT_NONE || fhawk_id == AIRCRAFT_NONE) {
+		if (_HtolStage == 0) {
+			DebugString("[HTOLTEST] ERROR missing types gaairs=%d firehawk=%d\n", (int)gaairs_id, (int)fhawk_id);
+			_HtolStage = 99;
+		}
+		return;
+	}
+	BuildingTypeClass const * gaairs = BuildingTypes[(int)gaairs_id];
+	AircraftTypeClass const * fhawk_type = AircraftTypes[(int)fhawk_id];
+	AircraftTypeClass const * orca_type = (orca_id != AIRCRAFT_NONE) ? AircraftTypes[(int)orca_id] : NULL;
+
+	if (_HtolStage == 0) {
+		if (PlayerPtr->ConYards.Count() == 0) {
+			for (int i = 0; i < Units.Count(); i++) {
+				UnitClass * u = Units[i];
+				if (u != NULL && u->IsActive && !u->IsInLimbo && u->House == PlayerPtr && u->Class->DeploysInto != NULL) {
+					if (u->Get_Mission() != MISSION_UNLOAD) {
+						u->Assign_Mission(MISSION_UNLOAD);
+					}
+					return;
+				}
+			}
+			Htol_Place_Instant_Building(PlayerPtr, "GACNST",
+				Cell(Map.LocalRect.X + Map.LocalRect.Width / 2, Map.LocalRect.Y + Map.LocalRect.Height / 2));
+			return;
+		}
+		BuildingClass * yard = PlayerPtr->ConYards[0];
+		if (yard == NULL || yard->Get_Mission() == MISSION_CONSTRUCTION) {
+			return;
+		}
+		int const pre_radar = PlayerPtr->Can_Build(gaairs, false, false);
+		PlayerPtr->Refund_Money(25000);
+		Cell const cy = yard->Center_Coord().As_Cell();
+		Htol_Place_Instant_Building(PlayerPtr, "GAPOWR", Cell(cy.X - 4, cy.Y));
+		Htol_Place_Instant_Building(PlayerPtr, "GAPOWR", Cell(cy.X + 4, cy.Y));
+		BuildingClass * radr = Htol_Place_Instant_Building(PlayerPtr, "GARADR", Cell(cy.X, cy.Y - 4));
+		BuildingClass * pad = Htol_Place_Instant_Building(PlayerPtr, "GAHPAD", Cell(cy.X - 4, cy.Y + 4));
+		PlayerPtr->Recalc_Power_Drain();
+		PlayerPtr->Recalc_Radar_Availability();
+		int const with_radar = PlayerPtr->Can_Build(gaairs, false, false);
+		int const pre_strip_fhawk = PlayerPtr->Can_Build(fhawk_type, false, false);
+		int const begin_strip = (int)PlayerPtr->Begin_Production(RTTI_BUILDINGTYPE, (int)gaairs_id);
+		if (TacticalMap != NULL) {
+			TacticalMap->Set_Tactical_Position(yard->Center_Coord());
+		}
+		DebugString("[HTOLTEST] stage=0 frame=%d radr=%d pad=%d pre_radar=%d with_radar=%d pre_strip_fhawk=%d begin_gaairs=%d\n",
+			(int)Frame, (int)(radr != NULL), (int)(pad != NULL), pre_radar, with_radar, pre_strip_fhawk, begin_strip);
+		_HtolStage = 1;
+		_HtolTimer = 0;
+		return;
+	}
+
+	if (_HtolStage == 1) {
+		_HtolTimer++;
+		FactoryClass * bf = PlayerPtr->Fetch_Factory(RTTI_BUILDINGTYPE, (int)gaairs_id);
+		if (bf != NULL && bf->Has_Completed() && bf->Get_Object() != NULL) {
+			BuildingClass * pending = (BuildingClass *)bf->Get_Object();
+			Cell const cy = PlayerPtr->ConYards.Count() > 0
+				? PlayerPtr->ConYards[0]->Center_Coord().As_Cell()
+				: Cell(Map.LocalRect.X + Map.LocalRect.Width / 2, Map.LocalRect.Y + Map.LocalRect.Height / 2);
+			Cell const loc = Htol_Find_Build_Cell(PlayerPtr, pending->Class, cy, true);
+			bool const placed = (loc != CELL_NONE) && PlayerPtr->Place_Object(RTTI_BUILDING, loc);
+			BuildingClass * strip = Htol_Find_Strip(PlayerPtr);
+			if (strip != NULL) {
+				if (TacticalMap != NULL) {
+					TacticalMap->Set_Tactical_Position(strip->Center_Coord());
+				}
+				int const img_ok = (strip->Class->Get_Image_Data() != NULL) ? 1 : 0;
+				int const bld_ok = (strip->Class->Get_Buildup_Data() != NULL) ? 1 : 0;
+				int const cam_ok = (strip->Class->Get_Cameo_Data() != NULL) ? 1 : 0;
+				// Pool isolation: fill helipad with 1 ORCA, confirm FIREHAWK slot remains open.
+				if (orca_type != NULL && !_HtolSpawnedOrca) {
+					_HtolSpawnedOrca = true;
+					Cell const near_base = PlayerPtr->ConYards.Count() > 0 ? PlayerPtr->ConYards[0]->Center_Coord().As_Cell() : Cell(20, 20);
+					TechnoClass * orca = Make_Techno("ORCA", PlayerPtr, near_base);
+					if (orca != NULL) {
+						orca->Enter_Idle_Mode();
+					}
+				}
+				int const orca_full = (orca_type != NULL) ? (int)PlayerPtr->Is_Pad_Aircraft_Full(orca_type) : -1;
+				int const fhawk_full = (int)PlayerPtr->Is_Pad_Aircraft_Full(fhawk_type);
+				int const can_fhawk = PlayerPtr->Can_Build(fhawk_type, false, false);
+				int const begin_fhawk = (int)PlayerPtr->Begin_Production(RTTI_AIRCRAFTTYPE, (int)fhawk_id);
+				DebugString("[HTOLTEST] stage=1 frame=%d placed_gaairs=%d cell=%d,%d img=%d buildup=%d cameo=%d pads=%d strips=%d orca_full=%d fhawk_full=%d can_fhawk=%d begin_fhawk=%d\n",
+					(int)Frame, (int)placed, (int)loc.X, (int)loc.Y, img_ok, bld_ok, cam_ok,
+					PlayerPtr->Pads_Owned(), PlayerPtr->Airstrips_Owned(),
+					orca_full, fhawk_full, can_fhawk, begin_fhawk);
+				_HtolStage = 2;
+				_HtolTimer = 0;
+			} else if (loc == CELL_NONE || _HtolTimer > 1500) {
+				DebugString("[HTOLTEST] ERROR frame=%d stage=1 could not place GAAIRS loc=%d,%d placed=%d\n",
+					(int)Frame, (int)loc.X, (int)loc.Y, (int)placed);
+				_HtolStage = 99;
+			}
+		} else if (_HtolTimer > 1500) {
+			DebugString("[HTOLTEST] ERROR frame=%d stage=1 gaairs production timeout\n", (int)Frame);
+			_HtolStage = 99;
+		}
+		return;
+	}
+
+	if (_HtolStage == 2) {
+		_HtolTimer++;
+		FactoryClass * af = PlayerPtr->Fetch_Factory(RTTI_AIRCRAFTTYPE, (int)fhawk_id);
+		if (af != NULL && af->Has_Completed()) {
+			PlayerPtr->Place_Object(RTTI_AIRCRAFT, CELL_NONE);
+		}
+		AircraftClass * fhawk = Htol_Find_Firehawk(PlayerPtr);
+		BuildingClass * strip = Htol_Find_Strip(PlayerPtr);
+		if (fhawk != NULL && strip != NULL) {
+			int const full_2nd = (int)PlayerPtr->Is_Pad_Aircraft_Full(fhawk_type);
+			int const begin_2nd = (int)PlayerPtr->Begin_Production(RTTI_AIRCRAFTTYPE, (int)fhawk_id);
+			Cell const sc = strip->Center_Coord().As_Cell();
+			Cell const foe_cell(std::min(115, (int)sc.X + 4), std::min(115, (int)sc.Y + 14));
+			TechnoClass * foe = NULL;
+			if (!_HtolSpawnedFoe) {
+				_HtolSpawnedFoe = true;
+				foe = Htol_Place_Instant_Building(Rival_House(), "NAPOWR", foe_cell);
+				if (foe == NULL) {
+					foe = Make_Techno("MCV", Rival_House(), foe_cell);
+				}
+			}
+			DebugString("[HTOLTEST] stage=2 frame=%d fhawk_spawn id=%d agl=%d dir=%d ammo=%d radio=%d full_2nd=%d begin_2nd=%d foe=%d\n",
+				(int)Frame, fhawk->Fetch_ID(), fhawk->HeightAGL, (int)fhawk->PrimaryFacing.Current().As_Dir256(),
+				fhawk->Ammo, (int)(fhawk->In_Radio_Contact() != NULL), full_2nd, begin_2nd, (int)(foe != NULL));
+			if (foe != NULL) {
+				_HtolRollOrigin = fhawk->Center_Coord();
+				fhawk->Assign_Target(foe);
+				fhawk->Assign_Mission(MISSION_ATTACK);
+				_HtolStage = 3;
+				_HtolTimer = 0;
+			} else {
+				DebugString("[HTOLTEST] ERROR frame=%d stage=2 could not spawn foe\n", (int)Frame);
+				_HtolStage = 99;
+			}
+		} else if (_HtolTimer > 1800) {
+			DebugString("[HTOLTEST] ERROR frame=%d stage=2 firehawk build timeout fhawk=%p strip=%p\n", (int)Frame, fhawk, strip);
+			_HtolStage = 99;
+		}
+		return;
+	}
+
+	AircraftClass * fhawk = Htol_Find_Firehawk(PlayerPtr);
+	BuildingClass * strip = Htol_Find_Strip(PlayerPtr);
+	if (fhawk == NULL) {
+		DebugString("[HTOLTEST] ERROR frame=%d stage=%d firehawk missing\n", (int)Frame, _HtolStage);
+		_HtolStage = 99;
+		return;
+	}
+	if (TacticalMap != NULL && (_HtolStage == 3 || _HtolStage == 4 || _HtolStage == 6 || _HtolStage == 7)) {
+		TacticalMap->Set_Tactical_Position(fhawk->Center_Coord());
+	}
+	FlyLocomotionClass * fly = dynamic_cast<FlyLocomotionClass *>(fhawk->Locomotion.GetInterfacePtr());
+	int const phase = (fly != NULL) ? (int)fly->HTOL_Phase() : -1;
+	if (phase != _HtolLastPhase) {
+		_HtolLastPhase = phase;
+		DebugString("[HTOLTEST] frame=%d stage=%d phase=%d agl=%d ammo=%d dir=%d orbit=%d mission=%d\n",
+			(int)Frame, _HtolStage, phase, fhawk->HeightAGL, fhawk->Ammo,
+			(int)fhawk->PrimaryFacing.Current().As_Dir256(), fly ? (int)fly->Is_HTOL_Orbiting() : -1, (int)fhawk->Get_Mission());
+	}
+
+	if (_HtolStage == 3) {
+		if (phase == HTOL_TAKEOFF_ROLL && fhawk->HeightAGL == 0 && _HtolRollOrigin != COORD_NONE) {
+			int const d = ::Distance(Point2D(_HtolRollOrigin), Point2D(fhawk->Center_Coord()));
+			if (d > _HtolMaxRoll) _HtolMaxRoll = d;
+		}
+		if (fhawk->Is_Strafe() && fhawk->Ammo < fhawk->Class->MaxAmmo) _HtolSawStrafe = true;
+		if (phase == HTOL_DOWNWIND) _HtolSawDownwind = true;
+		if (phase == HTOL_BASE) _HtolSawBase = true;
+		if (phase == HTOL_FINAL_GLIDE) _HtolSawFinal = true;
+		if (phase == HTOL_ROLLOUT) _HtolSawRollout = true;
+
+		_HtolTimer++;
+		if (_HtolSawStrafe && fhawk->HeightAGL == 0 && fhawk->Contact_With_Whom() == strip &&
+			fhawk->Ammo == fhawk->Class->MaxAmmo) {
+			DebugString("[HTOLTEST] stage=3 frame=%d cycle_done max_roll=%d strafe=%d downwind=%d base=%d final=%d rollout=%d rearmed=%d\n",
+				(int)Frame, _HtolMaxRoll, (int)_HtolSawStrafe, (int)_HtolSawDownwind,
+				(int)_HtolSawBase, (int)_HtolSawFinal, (int)_HtolSawRollout, fhawk->Ammo);
+			if (strip != NULL) {
+				Cell const sc = strip->Center_Coord().As_Cell();
+				Cell const move_cell(std::min(115, (int)sc.X + 8), std::min(115, (int)sc.Y + 8));
+				fhawk->Assign_Target(NULL);
+				fhawk->Assign_Mission(MISSION_MOVE);
+				fhawk->Assign_Destination(&Map[move_cell]);
+			}
+			_HtolStage = 4;
+			_HtolTimer = 0;
+		} else if (_HtolTimer > 1500) {
+			DebugString("[HTOLTEST] ERROR frame=%d stage=3 timeout max_roll=%d strafe=%d downwind=%d base=%d final=%d rollout=%d ammo=%d agl=%d mission=%d phase=%d\n",
+				(int)Frame, _HtolMaxRoll, (int)_HtolSawStrafe, (int)_HtolSawDownwind,
+				(int)_HtolSawBase, (int)_HtolSawFinal, (int)_HtolSawRollout, fhawk->Ammo, fhawk->HeightAGL, (int)fhawk->Get_Mission(), phase);
+			_HtolStage = 99;
+		}
+		return;
+	}
+
+	if (_HtolStage == 4) {
+		_HtolTimer++;
+		if (fly != NULL && fly->Is_HTOL_Orbiting() && fhawk->HeightAGL > 0) {
+			if (!_HtolSaved && _HtolTimer > 80) {
+				_HtolSaved = Save_Game("HTOLBENCH.SAV", "HTOL Bench");
+				DebugString("[HTOLTEST] stage=4 frame=%d orbit_agl=%d saved=%d\n", (int)Frame, fhawk->HeightAGL, (int)_HtolSaved);
+				return;
+			}
+			if (_HtolSaved && !_HtolLoaded) {
+				_HtolLoaded = true;
+				bool const loaded = Load_Game("HTOLBENCH.SAV");
+				fhawk = Htol_Find_Firehawk(PlayerPtr);
+				BuildingClass * lstrip = Htol_Find_Strip(PlayerPtr);
+				FlyLocomotionClass * lfly = (fhawk != NULL) ? dynamic_cast<FlyLocomotionClass *>(fhawk->Locomotion.GetInterfacePtr()) : NULL;
+				DebugString("[HTOLTEST] stage=4 frame=%d loaded=%d reloaded_agl=%d reloaded_orbit=%d\n",
+					(int)Frame, (int)loaded, fhawk ? fhawk->HeightAGL : -1, lfly ? (int)lfly->Is_HTOL_Orbiting() : -1);
+				if (fhawk != NULL && lstrip != NULL) {
+					fhawk->Assign_Mission(MISSION_ENTER);
+					fhawk->Assign_Destination(lstrip);
+					_HtolStage = 5;
+					_HtolTimer = 0;
+				} else {
+					DebugString("[HTOLTEST] ERROR frame=%d stage=4 missing reloaded objects\n", (int)Frame);
+					_HtolStage = 99;
+				}
+				return;
+			}
+		} else if (_HtolTimer > 1200) {
+			DebugString("[HTOLTEST] ERROR frame=%d stage=4 orbit/save timeout orbit=%d agl=%d mission=%d phase=%d\n",
+				(int)Frame, fly ? (int)fly->Is_HTOL_Orbiting() : -1, fhawk->HeightAGL, (int)fhawk->Get_Mission(), phase);
+			_HtolStage = 99;
+		}
+		return;
+	}
+
+	if (_HtolStage == 5) {
+		_HtolTimer++;
+		if (strip != NULL && phase >= HTOL_DOWNWIND && phase <= HTOL_FINAL_GLIDE) {
+			DebugString("[HTOLTEST] stage=5 frame=%d destroying_strip_mid_pattern phase=%d\n", (int)Frame, phase);
+			strip->Take_Damage(strip->Strength, 0, Rule->C4Warhead, NULL, true, true);
+			_HtolTimer = 0;
+			_HtolStage = 6;
+		} else if (_HtolTimer > 1200) {
+			DebugString("[HTOLTEST] ERROR frame=%d stage=5 pattern timeout phase=%d mission=%d\n", (int)Frame, phase, (int)fhawk->Get_Mission());
+			_HtolStage = 99;
+		}
+		return;
+	}
+
+	if (_HtolStage == 6) {
+		_HtolTimer++;
+		if (fly != NULL && fly->Is_HTOL_Orbiting() && fhawk->HeightAGL > 0 && PlayerPtr->Airstrips_Owned() == 0) {
+			_HtolSawLoseOrbit = true;
+		}
+		if (_HtolSawLoseOrbit && _HtolTimer >= 60 && strip == NULL) {
+			BuildingClass * rebuilt = Htol_Place_Instant_Building(PlayerPtr, "GAAIRS");
+			DebugString("[HTOLTEST] stage=6 frame=%d lost_strip_orbit=%d rebuilt=%d strips=%d\n",
+				(int)Frame, (int)_HtolSawLoseOrbit, (int)(rebuilt != NULL), PlayerPtr->Airstrips_Owned());
+			if (rebuilt != NULL) {
+				_HtolStage = 7;
+				_HtolTimer = 0;
+			} else {
+				DebugString("[HTOLTEST] ERROR frame=%d stage=6 could not rebuild GAAIRS\n", (int)Frame);
+				_HtolStage = 99;
+			}
+		} else if (_HtolTimer > 1200) {
+			DebugString("[HTOLTEST] ERROR frame=%d stage=6 lost-strip timeout saw_orbit=%d strips=%d agl=%d phase=%d\n",
+				(int)Frame, (int)_HtolSawLoseOrbit, PlayerPtr->Airstrips_Owned(), fhawk->HeightAGL, phase);
+			_HtolStage = 99;
+		}
+		return;
+	}
+
+	if (_HtolStage == 7) {
+		_HtolTimer++;
+		if (strip != NULL && fhawk->HeightAGL == 0 && fhawk->Contact_With_Whom() == strip) {
+			DebugString("[HTOLTEST] stage=7 frame=%d recovered_dock=1 ALL_PASSED=1\n", (int)Frame);
+			_HtolStage = 8;
+		} else if (_HtolTimer > 1200) {
+			DebugString("[HTOLTEST] ERROR frame=%d stage=7 recovery dock timeout agl=%d mission=%d phase=%d want_dock=%d\n",
+				(int)Frame, fhawk->HeightAGL, (int)fhawk->Get_Mission(), phase, 0);
+			_HtolStage = 99;
+		}
+	}
 }
 
 
@@ -466,10 +872,11 @@ void Benchplay_Tick(void)
 		}
 		if (_LogEvery == 1) {
 			Coord const pos = order.Unit->PositionCoord;
-			DebugString("[BENCHPLAY] frame=%d track %s #%d pos=%d,%d speed=%d target=%d nav=%d,%d\n", (int)Frame, order.Type, order.Unit->Fetch_ID(),
+			DebugString("[BENCHPLAY] frame=%d track %s #%d pos=%d,%d speed=%d target=%d nav=%d,%d facing=%d\n", (int)Frame, order.Type, order.Unit->Fetch_ID(),
 				pos.X, pos.Y, (int)(order.Unit->Speed * 100.0), (int)(order.Unit->TarCom != NULL),
 				order.Unit->NavCom != NULL ? (int)order.Unit->NavCom->Center_Coord().As_Cell().X : -1,
-				order.Unit->NavCom != NULL ? (int)order.Unit->NavCom->Center_Coord().As_Cell().Y : -1);
+				order.Unit->NavCom != NULL ? (int)order.Unit->NavCom->Center_Coord().As_Cell().Y : -1,
+				order.Unit->PrimaryFacing.Current().As_Int() & 0xFFFF);
 		}
 	}
 	for (HuntOrder const & order : _Hunts) {
@@ -496,4 +903,13 @@ void Benchplay_Tick(void)
 	if (_LogEvery > 0 && (int)Frame % _LogEvery == 0) {
 		Log_State();
 	}
+	if (_HtolTest) {
+		Step_Htol_Bench();
+	}
+}
+
+
+bool Benchplay_Is_Htol_Test(void)
+{
+	return(_HtolTest);
 }

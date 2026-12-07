@@ -13,14 +13,17 @@
 
 #include "_xmouse.h"
 #include "dbgprint.h"
+#include "discordrpc.h"
 #include "globals.h"
 #include "misc.h"
 #include "overlaystate.h"
+#include "ownrdraw.h"
 #include "dsaudio.h"
 #include "spawner.h"
 #include "win.h"
 #include "winstub.h"
 
+#include <cstdio>
 #include <cstdlib>
 
 namespace {
@@ -43,6 +46,7 @@ ModuleName const Modules[] = {
 
 Tracker Hand;
 bool DiscordLoaded = false;
+bool KeepaliveDue = false;
 bool ReleasedForOverlay = false;
 ULONGLONG LastPoll = 0;
 ULONGLONG LastScan = 0;
@@ -127,7 +131,7 @@ void Take_Mouse_Back(void)
 {
 	if (ReleasedForOverlay) {
 		ReleasedForOverlay = false;
-		if (MouseCursor != nullptr && GameInFocus && !Debug_Map) {
+		if (MouseCursor != nullptr && GameInFocus && !Debug_Map && !OwnerDraw::Has_Mouse_Capture()) {
 			MouseCursor->Capture_Mouse();
 		}
 	}
@@ -151,7 +155,9 @@ bool Process_Elevated(void)
 	return(got && elevation.TokenIsElevated != 0);
 }
 
-// The Layers value Windows keeps for this executable under one registry root, read only; "" when there is none.
+char HostileLayerToken[64] = "";
+bool HostileLayerScanned = false;
+
 void Compat_Layers(HKEY root, char const * exe, char * out, DWORD size)
 {
 	out[0] = '\0';
@@ -159,6 +165,16 @@ void Compat_Layers(HKEY root, char const * exe, char * out, DWORD size)
 		nullptr, out, &size) != ERROR_SUCCESS) {
 		out[0] = '\0';
 	}
+}
+
+bool Query_Hostile_Layers(char * user, size_t user_size, char * machine, size_t machine_size, char * word, size_t word_size)
+{
+	char exe[MAX_PATH] = {};
+	GetModuleFileNameA(nullptr, exe, MAX_PATH);
+	Compat_Layers(HKEY_CURRENT_USER, exe, user, (DWORD)user_size);
+	Compat_Layers(HKEY_LOCAL_MACHINE, exe, machine, (DWORD)machine_size);
+	word[0] = '\0';
+	return(OverlayState::Hostile_Layer(user, word, (int)word_size) || OverlayState::Hostile_Layer(machine, word, (int)word_size));
 }
 
 }
@@ -170,16 +186,19 @@ void Overlay_Log_Startup(char const * renderer, bool vsync, bool render_thread)
 	DebugString("Overlay: Discord module %s\n", DiscordLoaded ? "present" : "absent");
 
 	// What Windows applies to this executable decides whether Discord's overlay can reach it at all.
-	char exe[MAX_PATH] = {};
-	GetModuleFileNameA(nullptr, exe, MAX_PATH);
 	char user[512];
 	char machine[512];
-	Compat_Layers(HKEY_CURRENT_USER, exe, user, sizeof(user));
-	Compat_Layers(HKEY_LOCAL_MACHINE, exe, machine, sizeof(machine));
+	char word[64];
+	bool const hostile = Query_Hostile_Layers(user, sizeof(user), machine, sizeof(machine), word, sizeof(word));
+	HostileLayerScanned = true;
+	if (hostile) {
+		std::snprintf(HostileLayerToken, sizeof(HostileLayerToken), "%s", word);
+	} else {
+		HostileLayerToken[0] = '\0';
+	}
 	bool const elevated = Process_Elevated();
 	DebugString("Overlay: process elevated %s, compatibility layers user \"%s\", machine \"%s\"\n", elevated ? "yes" : "no", user, machine);
-	char word[64];
-	if (OverlayState::Hostile_Layer(user, word, sizeof(word)) || OverlayState::Hostile_Layer(machine, word, sizeof(word))) {
+	if (hostile) {
 		DebugString("Overlay: compatibility layer %s is set on this executable and works against Discord's overlay; clear it under Properties, Compatibility\n", word);
 	}
 	if (elevated) {
@@ -211,6 +230,11 @@ void Overlay_Poll(void)
 		return;
 	}
 	LastPoll = now;
+
+	bool const main_fg = MainWindow != nullptr && GetForegroundWindow() == MainWindow;
+	if (!DiscordLoaded && OverlayState::Keepalive_Present_Due(Spawner_Background(), DiscordLoaded, Discord_Settings().Status, main_fg, true)) {
+		KeepaliveDue = true;
+	}
 
 	int const messages = Messages;
 	Messages = 0;
@@ -308,9 +332,48 @@ void Overlay_Focus_Restored(void)
 }
 
 
+void Overlay_Note_Deferred_Capture(void)
+{
+	if (Hand.Is_Active() || Overlay_Foreground_Is_Discord()) {
+		ReleasedForOverlay = true;
+	}
+}
+
+
 bool Overlay_Needs_Present(void)
 {
-	return(!Spawner_Background() && DiscordLoaded);
+	if (Spawner_Background()) {
+		KeepaliveDue = false;
+		return(false);
+	}
+	if (DiscordLoaded) {
+		KeepaliveDue = false;
+		return(true);
+	}
+	bool const due = KeepaliveDue;
+	KeepaliveDue = false;
+	return(due);
+}
+
+
+char const * Overlay_Hostile_Compat_Layer(void)
+{
+	if (Spawner_Background()) {
+		return(nullptr);
+	}
+	if (!HostileLayerScanned) {
+		char user[512];
+		char machine[512];
+		char word[64];
+		bool const hostile = Query_Hostile_Layers(user, sizeof(user), machine, sizeof(machine), word, sizeof(word));
+		HostileLayerScanned = true;
+		if (hostile) {
+			std::snprintf(HostileLayerToken, sizeof(HostileLayerToken), "%s", word);
+		} else {
+			HostileLayerToken[0] = '\0';
+		}
+	}
+	return(HostileLayerToken[0] != '\0' ? HostileLayerToken : nullptr);
 }
 
 
@@ -323,14 +386,29 @@ bool Overlay_Foreground_Is_Discord(void)
 	if (fg == nullptr || fg == MainWindow || !IsWindowVisible(fg)) {
 		return(false);
 	}
-	bool const topmost = (GetWindowLongPtrW(fg, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+	// If focus sits on an owned child control inside Discord's OOP overlay, check its root ancestors too.
+	HWND check = fg;
+	bool topmost = (GetWindowLongPtrW(check, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+	if (!topmost) {
+		HWND const root = GetAncestor(fg, GA_ROOT);
+		if (root != nullptr && IsWindowVisible(root) && (GetWindowLongPtrW(root, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) {
+			check = root;
+			topmost = true;
+		} else {
+			HWND const owner = GetAncestor(fg, GA_ROOTOWNER);
+			if (owner != nullptr && IsWindowVisible(owner) && (GetWindowLongPtrW(owner, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) {
+				check = owner;
+				topmost = true;
+			}
+		}
+	}
 	if (!topmost) {
 		return(false);
 	}
 	RECT fg_rect{};
 	RECT game_rect{};
 	RECT overlap{};
-	if (!GetWindowRect(fg, &fg_rect) || !GetWindowRect(MainWindow, &game_rect)) {
+	if (!GetWindowRect(check, &fg_rect) || !GetWindowRect(MainWindow, &game_rect)) {
 		return(false);
 	}
 	bool const overlaps = IntersectRect(&overlap, &fg_rect, &game_rect) != FALSE;

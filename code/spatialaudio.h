@@ -85,6 +85,11 @@ class SpatialAudio
 		/// line is heard through the ion storm interference (ionradio.h); others stay clean.
 		int Play_Voice(char const * file, Coord const * at, float gain, bool radio = true);
 
+		/// Plays a non-positional WAV UI or alert sound (from EXPAND98/game folder or mixfiles)
+		/// flat on the effects bus, obeying sound-effects volume rather than voice volume.
+		/// Returns INVALID_EMITTER if audio is unavailable or the file cannot be loaded.
+		int Play_Ui_Wav(char const * file, float gain = 1.0f);
+
 		/// The level of the voice bus (0..1); nothing else scales it.
 		void Set_Voice_Level(float level);
 

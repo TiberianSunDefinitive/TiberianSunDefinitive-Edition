@@ -80,4 +80,59 @@ namespace ShroudProxy
 			return(in_local(x, y, true));
 		}));
 	}
+
+	enum class RadarVisibility : unsigned char {
+		Unexplored = 0,
+		Explored,
+		Visible,
+	};
+
+	struct RadarCellFlags {
+		bool Mapped = false;
+		bool Visible = false;
+		bool FogMapped = false;
+		bool FogVisible = false;
+	};
+
+	/// <summary>
+	/// Resolves radar cell (x, y) to the mappable cell whose visibility flags stand in for it.
+	/// Returns false if (x, y) lies outside the flat playable bounds or no mappable stand-in
+	/// exists within MAX_STEPS; otherwise moves (x, y) to the stand-in cell and returns true.
+	/// </summary>
+	template<class InLocal>
+	bool Resolve_Radar_Cell(int & x, int & y, InLocal in_local)
+	{
+		if (!in_local(x, y, false)) {
+			return(false);
+		}
+		Stand_In(x, y, in_local);
+		return(in_local(x, y, true));
+	}
+
+	/// <summary>
+	/// Pure minimap visibility evaluation for radar cell (x, y), enforcing flat LocalRect bounds
+	/// before reveal_all (Debug_Map / Session.ObiWan) and resolving raised top-edge cells via
+	/// their stand-in mappable cell.
+	/// </summary>
+	template<class InLocal, class ReadFlags>
+	RadarVisibility Radar_Cell_Visibility(int x, int y, bool reveal_all, bool fog_of_war, InLocal in_local, ReadFlags read_flags)
+	{
+		if (!in_local(x, y, false)) {
+			return(RadarVisibility::Unexplored);
+		}
+		if (reveal_all) {
+			return(RadarVisibility::Visible);
+		}
+		if (!Resolve_Radar_Cell(x, y, in_local)) {
+			return(RadarVisibility::Unexplored);
+		}
+		RadarCellFlags const flags = read_flags(x, y);
+		if (!flags.Mapped && !flags.Visible) {
+			return(RadarVisibility::Unexplored);
+		}
+		if (fog_of_war && !flags.FogMapped && !flags.FogVisible) {
+			return(RadarVisibility::Explored);
+		}
+		return(RadarVisibility::Visible);
+	}
 }

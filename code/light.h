@@ -93,7 +93,10 @@ class LightSourceClass : public AbstractClass
 		static void Reset(void);
 		static void Relight_Map(void);
 		static void Process_Lighting(int cell_budget, bool force = false);
-		static void Gather_Cell_Light(Coord const & cell_coord, int & ambient, int & red_tint, int & green_tint, int & blue_tint);
+		static void Gather_Cell_Light(Coord const & cell_coord, int & ambient, int & red_tint, int & green_tint, int & blue_tint, bool include_positive = true);
+		static bool Has_Negative_Lights(void);
+		static bool Has_Cell_Base_Lights(void);
+		static void Refresh_Enabled_Lights(void);
 
 		// Dynamic lighting and weather orchestration
 		static void Register_Dynamic_Light(Coord const & coord, int visibility, int intensity, int red, int green, int blue, int duration_frames = 1, LightFalloffType falloff = FALLOFF_INVERSE_SQUARE, int glow_radius = 0, DynamicLightKind kind = DLIGHT_GENERIC);
@@ -190,6 +193,12 @@ class LightSourceClass : public AbstractClass
 		 * Radial attenuation profile (linear, smoothstep, or inverse-square).
 		 */
 		LightFalloffType Falloff;
+
+		/*
+		 * Render-only marker (transient, never serialized/CRC'd): true while this light's
+		 * radial illumination is replaced by a GPU 3D post/dome light (GALITE, GATECH).
+		 */
+		bool IsGpu3DLight;
 
 	private:
 		/*

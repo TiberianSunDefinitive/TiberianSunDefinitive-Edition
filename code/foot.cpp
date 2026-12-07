@@ -104,11 +104,14 @@
 #include "ccrand.h"
 #include "cell.h"
 #include "chasemomentum.h"
+#include "cliffleap.h"
+#include "cloakrules.h"
 #include "convert.h"
 #include "ddist.h"
 #include "defenceresponse.h"
 #include "gamemode.h"
 #include "harvkind.h"
+#include "harvwait.h"
 #include "goptions.h"
 #include "house.h"
 #include "hud.h"
@@ -121,6 +124,7 @@
 #include "leap.h"
 #include "loco.h"
 #include "mono.h"
+#include "moverecovery.h"
 #include "ordermode.h"
 #include "overlay.h"
 #include "rulegate.h"
@@ -141,6 +145,7 @@
 #include "team.h"
 #include "tracker.h"
 #include "tube.h"
+#include "tunneltraffic.h"
 #include "uicontrol.h"
 #include "unit.h"
 #include "unittype.h"
@@ -414,10 +419,11 @@ bool FootClass::Is_In_Same_Zone(Coord const & coord) const
 	Cell cell2 = Destination_Coord().As_Cell();
 
 	bool const onto_bridge = ((ObjectClass *)this)->Is_Moving_Onto_Bridge();
-	if (Map.Is_Same_Cell_Zone(cell2, cell1, zone, onto_bridge, Map[cell1].IsUnderBridge, Is_Allowed_To_Leave_Map())) {
+	bool const to_bridge = !Uses_Water_Surface_Only() && Map[cell1].IsUnderBridge;
+	if (Map.Is_Same_Cell_Zone(cell2, cell1, zone, onto_bridge, to_bridge, Is_Allowed_To_Leave_Map())) {
 		return(true);
 	}
-	return(Cliff_Leap_Reaches(cell2, cell1, onto_bridge, Map[cell1].IsUnderBridge));
+	return(Cliff_Leap_Reaches(cell2, cell1, onto_bridge, to_bridge));
 }
 
 
@@ -519,6 +525,7 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 		MZONE_INFANTRY,
 		MZONE_INFANTRY,
 		MZONE_FLYER,
+		MZONE_WATER,
 	};
 
 	PathStruct		* path;			// Pointer to path control structure.
@@ -559,31 +566,7 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 		return(false);
 	}
 
-	/*
-	**	A leaper whose destination lies over a cliff drives to the take-off of the next leap; Drive leaps from there
-	**	(Cliff_Leap_From_Here) and paths on after landing. One whose destination the ground reaches only by a long
-	**	way round does the same when a leap saves enough driving; standing on that take-off it paths on the ground,
-	**	so a leap Drive could not start falls back to driving.
-	*/
-	bool leap_leg = false;
-	if (Can_Cliff_Leap()) {
-		Cell const here = Destination_Coord().As_Cell();
-		Cell takeoff;
-		Cell landing;
-		UnitTypeClass const * utype = static_cast<UnitTypeClass const *>(TClass);
-		if (!Map.Is_Same_Cell_Zone(here, cell, TClass->MZone, Is_Moving_Onto_Bridge(), Map[cell].IsUnderBridge, Is_Allowed_To_Leave_Map())) {
-			if (!Map.Cliff_Leap_Next(here, cell, TClass->MZone, utype->CliffLeapLevels, utype->IsCliffLeapUp, Is_Moving_Onto_Bridge(), takeoff, landing, this) || takeoff == here) {
-				return(false);
-			}
-			cell = takeoff;
-			leap_leg = true;
-		} else if (RuleGate::Cliff_Leap_Rules()
-			&& Map.Cliff_Leap_Shortcut(here, cell, TClass->MZone, utype->CliffLeapLevels, utype->IsCliffLeapUp, Is_Moving_Onto_Bridge(), Map[cell].IsUnderBridge, this, takeoff, landing)
-			&& takeoff != here) {
-			cell = takeoff;
-			leap_leg = true;
-		}
-	}
+	bool const water_only = Uses_Water_Surface_Only();
 
 	/*
 	**	When the navigation computer is set to a location that is impassible, then
@@ -598,12 +581,23 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 
 	MoveType move = Can_Enter_Cell(&Map[cell]);
 
-	if (move == MOVE_TEMP && dist > checkdist && !istrain && !leap_leg) {
+	auto nearby_zone_for = [&](MZoneType mzone) {
+		bool const from_bridge = !water_only && IsOnBridge;
+		bool const to_bridge = !water_only && Map[cell].IsUnderBridge;
+		if (Can_Cliff_Leap()
+			&& !Map.Is_Same_Cell_Zone(PositionCell, cell, mzone, from_bridge, to_bridge, Is_Allowed_To_Leave_Map())
+			&& Cliff_Leap_Reaches(PositionCell, cell, from_bridge, to_bridge)) {
+			return(Map.Get_Cell_Zone(cell, mzone, to_bridge));
+		}
+		return(Map.Get_Cell_Zone(PositionCell, mzone, from_bridge));
+	};
+
+	if (move == MOVE_TEMP && dist > checkdist && !istrain) {
 
 		MZoneType mzone = _simple_mzone[TClass->MZone];
 		bool check = TClass->IsSubterranean && Map[cell].Can_Burrow_Here() ? true : false;
 
-		Cell nearby = Map.Nearby_Location(cell, TClass->Speed, Map.Get_Cell_Zone(PositionCell, mzone, IsOnBridge), mzone, IsOnBridge, Point2D(1, 1), false, true, check, true, PositionCell);
+		Cell nearby = Map.Nearby_Location(cell, TClass->Speed, nearby_zone_for(mzone), mzone, IsOnBridge && !water_only, Point2D(1, 1), false, true, check, true, PositionCell);
 		if (nearby != CELL_NONE && RTTI == RTTI_INFANTRY) {
 			nearby = static_cast<InfantryClass *>(this)->Clear_Of_Tiberium(nearby);
 		}
@@ -611,7 +605,7 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 
 		if (nearby != CELL_NONE && ::Distance(Coord(cell), Coord(nearby)) < dist) {
 
-			int adist = Search.Test_Cell_Walk(nearby, cell, this, Map[nearby].IsUnderBridge, Map[cell].IsUnderBridge, check ? MZONE_NORMAL : MZONE_NONE);
+			int adist = Search.Test_Cell_Walk(nearby, cell, this, !water_only && Map[nearby].IsUnderBridge, !water_only && Map[cell].IsUnderBridge, check ? MZONE_NORMAL : MZONE_NONE);
 			if (adist <= maxdist + 6) {
 				Assign_Destination(&Map[nearby]);
 				cell = nearby;
@@ -619,17 +613,19 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 		}
 	}
 
-	if (move == MOVE_NO && !istrain && !leap_leg) {
+	if (move == MOVE_NO && !istrain) {
 
 		if (Map[cell].Cell_Building() != NULL) {
 
 			MZoneType mzone = _simple_mzone[TClass->MZone];
 			bool check = TClass->IsSubterranean && Map[cell].Can_Burrow_Here() ? true : false;
 
-			Cell nearby = Map.Nearby_Location(cell, TClass->Speed, Map.Get_Cell_Zone(PositionCell, mzone, IsOnBridge), mzone, IsOnBridge, Point2D(1, 1), false, true, check, true, PositionCell);
+			Cell nearby = Map.Nearby_Location(cell, TClass->Speed, nearby_zone_for(mzone), mzone, IsOnBridge && !water_only, Point2D(1, 1), false, true, check, true, PositionCell);
 
-			Assign_Destination(&Map[nearby]);
-			cell = nearby;
+			if (nearby != CELL_NONE) {
+				Assign_Destination(&Map[nearby]);
+				cell = nearby;
+			}
 		}
 	}
 
@@ -701,13 +697,22 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 	}
 
 	/*
-	**	If a basic path couldn't be determined, then abort the navigation process.
+	**	If a basic path couldn't be determined, abort once retries are spent (or a harvester
+	**	can immediately switch refineries); otherwise leave the order intact for PathDelay retry.
 	*/
-	Stop_Driver();
-
 	Cell mycell = PositionCoord;
 	maxdist = std::max(abs(mycell.X - cell.X), abs(mycell.Y - cell.Y));
-	if (maxdist > 1 || (!IsOnBridge && Map[cell].IsUnderBridge)) {
+	bool const under_bridge_mismatch = (!IsOnBridge && Map[cell].IsUnderBridge);
+	bool const harvester_reroute = (RTTI == RTTI_UNIT)
+		&& (maxdist > 1 || under_bridge_mismatch)
+		&& static_cast<UnitClass const *>(this)->Can_Handle_Harvester_No_Route();
+	if (MoveRecovery::Should_Preserve_Order_On_Path_Failure(TryTryAgain, Is_In_Same_Zone(cell), harvester_reroute)) {
+		return(false);
+	}
+
+	Stop_Driver();
+
+	if (maxdist > 1 || under_bridge_mismatch) {
 		if (Team != NULL) {
 			Locomotion->Lock();
 			Team->Remove(this);
@@ -726,6 +731,7 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 			if (Session.Type != GAME_NORMAL) {
 				Cell where = House->Where_To_Go(this);
 				if (where != CELL_NONE) {
+					TryTryAgain = PATH_RETRY;
 					Assign_Destination(&Map[where]);
 				}
 			}
@@ -859,6 +865,8 @@ int FootClass::Do_MISSION_PATROL(void)
 				Assign_Target(target);
 				Status = PATROL_ENGAGE_TARGET;
 
+			} else if (NavCom != NULL && (Is_Immobilized() || (Locomotion != NULL && !Locomotion->Is_Powered()))) {
+				return(1);
 			} else if (NavCom == NULL || !Locomotion->Is_Moving()) {
 				Enter_Idle_Mode();
 				Status = PATROL_RESET;
@@ -1125,7 +1133,7 @@ bool FootClass::Can_Reverse(void) const
 	if (persist == NULL || FAILED(persist->GetClassID(&locoid))) {
 		return(false);
 	}
-	return(locoid == CLSID_DriveLocomotion || locoid == CLSID_MechLocomotion);
+	return(locoid == CLSID_DriveLocomotion || locoid == CLSID_MechLocomotion || locoid == CLSID_WheeledLocomotion);
 }
 
 
@@ -1360,14 +1368,19 @@ bool FootClass::Can_Reach_Fire_Position(int weapon)
 
 	// Zones from 2 up are passable areas; anything lower means this unit's own cell is not zoned.
 	MZoneType mzone = TClass->MZone;
-	int zone = Map.Get_Cell_Zone(here, mzone, IsOnBridge);
+	bool const water_only = Uses_Water_Surface_Only();
+	bool const from_bridge = !water_only && IsOnBridge;
+	int zone = Map.Get_Cell_Zone(here, mzone, from_bridge);
 	if (zone < 2) {
 		return(true);
 	}
-	auto bridge_zone = [&](Cell const & cell) {
-		return(Map[cell].IsUnderBridge && Map.Get_Cell_Zone(cell, mzone, true) == zone);
+	auto reaches = [&](Cell const & cell, bool to_bridge) {
+		if (to_bridge && water_only) {
+			return(false);
+		}
+		return(Map.Get_Cell_Zone(cell, mzone, to_bridge) == zone || Cliff_Leap_Reaches(here, cell, from_bridge, to_bridge));
 	};
-	if (Map.Get_Cell_Zone(tcell, mzone, false) == zone || bridge_zone(tcell)) {
+	if (reaches(tcell, false) || (Map[tcell].IsUnderBridge && reaches(tcell, true))) {
 		return(true);
 	}
 
@@ -1382,8 +1395,8 @@ bool FootClass::Can_Reach_Fire_Position(int weapon)
 		for (int x = -radius; x <= radius; x++) {
 			Cell cell(tcell.X + x, tcell.Y + y);
 			if (!Map.In_Local_Radar(cell)) continue;
-			bool ground = Map.Get_Cell_Zone(cell, mzone, false) == zone;
-			bool bridge = !ground && bridge_zone(cell);
+			bool ground = reaches(cell, false);
+			bool bridge = !ground && Map[cell].IsUnderBridge && reaches(cell, true);
 			if (!ground && !bridge) continue;
 			Coord coord(cell, 0);
 			coord.Z = Map.Get_Height_GL(coord) + (bridge ? BRIDGE_LEPTON_HEIGHT : 0);
@@ -1470,7 +1483,11 @@ int FootClass::Do_MISSION_GUARD(void)
 	}
 
 	bool renovator = Is_Renovator();
-	if (!renovator && (TarCom == NULL || RTTI != RTTI_AIRCRAFT || House->Is_Human_Player())) {
+	if (renovator) {
+		if (TarCom == NULL) {
+			Random_Animate();
+		}
+	} else if (TarCom == NULL || RTTI != RTTI_AIRCRAFT || House->Is_Human_Player()) {
 		// Walking back to the post, it only fires at what is in range, so it is not turned round at the leash.
 		bool const returning = aggressive && GuardOrigin != Cell(0, 0) && NavCom != NULL && NavCom == &Map[GuardOrigin];
 		if (!Target_Something_Nearby(PositionCoord, (aggressive && !returning) ? THREAT_AREA : THREAT_RANGE)) {
@@ -1750,7 +1767,7 @@ void FootClass::Approach_Target(void)
 					int allowed = std::clamp(away / 4, 2, 6);
 					if (moved >= allowed && Frame - ApproachFrame >= APPROACH_REPLAN_FRAMES) {
 						chase = true;
-					} else if (RuleGate::Chase_Momentum() && ChaseMomentum::Replan_Near_Spot(RTTI == RTTI_UNIT && !flyer, moved, Distance(NavCom), TClass->SlowdownDistance,
+					} else if (HeightAGL >= 0 && RuleGate::Chase_Momentum() && ChaseMomentum::Replan_Near_Spot(RTTI == RTTI_UNIT && !flyer, moved, Distance(NavCom), TClass->SlowdownDistance,
 						static_cast<FootClass *>(quarry)->Locomotion->Is_Moving_Now() != 0)) {
 						chase = true;
 					}
@@ -1875,11 +1892,13 @@ void FootClass::Approach_Target(void)
 			**	Definitive rules: a ground vehicle after a target on the move heads for the target's own cell, so its
 			**	destination never lies short of the target. It stops when the target comes in range (Per_Cell_Process).
 			*/
+			Cell const here = Destination_Coord().As_Cell();
+			int const here_zone = Map.Get_Cell_Zone(here, mzone, IsOnBridge);
 			FootClass * const runner = dynamic_cast<FootClass *>(TarCom);
 			bool const lead = RuleGate::Chase_Momentum() && RTTI == RTTI_UNIT && !flyer && !checkbuild && !inrange && runner != NULL
 				&& runner->Locomotion->Is_Moving_Now() != 0;
 			if (lead && Map.In_Local_Radar(tcell)
-				&& Map.Get_Cell_Zone(tcell, mzone, tarbridge) == Map.Get_Cell_Zone(Destination_Coord().As_Cell(), mzone, IsOnBridge)) {
+				&& (Map.Get_Cell_Zone(tcell, mzone, tarbridge) == here_zone || Cliff_Leap_Reaches(here, tcell, IsOnBridge, tarbridge))) {
 				trycell = tcell;
 				found = true;
 			}
@@ -1908,30 +1927,36 @@ void FootClass::Approach_Target(void)
 					if (checkbuild && !Map[trycoord].Can_Build_Here()) continue;
 
 					trycoord.Z = Map.Get_Height_GL(trycoord);
-					if (Map[trycoord].IsUnderBridge) {
+					bool const water_only = Uses_Water_Surface_Only();
+					if (!water_only && Map[trycoord].IsUnderBridge) {
 						trycoord.Z += BRIDGE_LEPTON_HEIGHT;
 					}
 
 					if (TClass->In_Range(trycoord, TarCom, Get_Class_Weapon_Data(primary)->Weapon)) {
 						trycell = trycoord.As_Cell();
-						if (Map.In_Local_Radar(trycell) && Map[trycell].Is_Clear_To_Move(TClass->Speed, false, false, Map.Get_Cell_Zone(Destination_Coord().As_Cell(), mzone, IsOnBridge), mzone)) {
+						bool const try_bridge = !water_only && Map[trycell].IsUnderBridge;
+						int const try_zone = Map.Get_Cell_Zone(trycell, mzone, try_bridge);
+						bool const zone_ok = (try_zone == here_zone) || Cliff_Leap_Reaches(here, trycell, !water_only && IsOnBridge, try_bridge);
+						if (Map.In_Local_Radar(trycell) && zone_ok && Map[trycell].Is_Clear_To_Move(TClass->Speed, false, false, try_zone, mzone, -1, !water_only)) {
 
 							int maxdist = std::max(abs(trycell.X - tcell.X), abs(trycell.Y - tcell.Y));
 							CellClass * cellptr = &Map[trycell];
+							bool const trybridge = !water_only && cellptr->IsUnderBridge;
 
 							if (flyer) {
 								found = true;
 								break;
 							}
 
-							if (Search.Test_Cell_Walk(trycell, tcell, this, cellptr->IsUnderBridge, tarbridge, MZONE_NONE) <= maxdist + 8) {
+							if (Search.Test_Cell_Walk(trycell, tcell, this, trybridge, tarbridge, MZONE_NONE) <= maxdist + 8) {
 								found = true;
 								break;
 							}
 
 							Cell destcell = Destination_Coord().As_Cell();
 							int destdist = std::max(abs(destcell.X - trycell.X), abs(destcell.Y - trycell.Y));
-							if (Search.Test_Cell_Walk(destcell, trycell, this, Is_Moving_Onto_Bridge(), cellptr->IsUnderBridge, MZONE_NONE) <= destdist + 8) {
+							if (Search.Test_Cell_Walk(destcell, trycell, this, Is_Moving_Onto_Bridge(), trybridge, MZONE_NONE) <= destdist + 8
+								|| Cliff_Leap_Reaches(destcell, trycell, Is_Moving_Onto_Bridge(), trybridge)) {
 								found = true;
 								break;
 							}
@@ -1961,9 +1986,15 @@ void FootClass::Approach_Target(void)
 				 * chosen rather than giving the target up; the next pass tries again.
 				 */
 			} else {
+				int nearby_zone = Map.Get_Cell_Zone(Destination_Coord().As_Cell(), mzone, Is_Moving_Onto_Bridge());
+				if (Can_Cliff_Leap()
+					&& !Map.Is_Same_Cell_Zone(Destination_Coord().As_Cell(), trycell, mzone, Is_Moving_Onto_Bridge(), Map[trycell].IsUnderBridge, false)
+					&& Cliff_Leap_Reaches(Destination_Coord().As_Cell(), trycell, Is_Moving_Onto_Bridge(), Map[trycell].IsUnderBridge)) {
+					nearby_zone = Map.Get_Cell_Zone(trycell, mzone, Map[trycell].IsUnderBridge);
+				}
 				trycell = Map.Nearby_Location(trycell,
 					TClass->Speed,
-					Map.Get_Cell_Zone(Destination_Coord().As_Cell(), mzone, Is_Moving_Onto_Bridge()),
+					nearby_zone,
 					mzone,
 					Map[trycell].IsUnderBridge,
 					Point2D(1, 1),
@@ -2146,7 +2177,10 @@ int FootClass::Do_MISSION_GUARD_AREA(void)
 			}
 			Random_Animate();
 		} else {
-			Assign_Destination(NULL);
+			bool const returning_to_guard = (NavCom == ArchiveTarget);
+			if (HeightAGL >= 0 && (!TClass->IsSubterranean || returning_to_guard || In_Range(TarCom))) {
+				Assign_Destination(NULL);
+			}
 			Approach_Target();
 		}
 	}
@@ -2421,7 +2455,7 @@ bool FootClass::Active_Click_With(ActionType action, ObjectClass * object, bool 
 
 				MZoneType mzone = TClass->MZone;
 				Cell cell = object->Destination_Coord().As_Cell();
-				bool in_radar = Map.In_Local_Radar(cell);
+				bool in_radar = Map.In_Playable_Radar(cell);
 				CellClass * cptr = &Map[Destination_Coord()];
 
 				if (mzone == MZONE_SUBTERANNEAN) mzone = MZONE_NORMAL;
@@ -2430,13 +2464,15 @@ bool FootClass::Active_Click_With(ActionType action, ObjectClass * object, bool 
 				bool moveanywhere = TClass->IsSubterranean || (RTTI == RTTI_INFANTRY && ((InfantryClass*)this)->Class->IsJumpJet) || RTTI == RTTI_AIRCRAFT;
 
 				bool ontobridge = Is_Moving_Onto_Bridge();
+				bool const to_bridge = !Uses_Water_Surface_Only() && Map[cell].IsUnderBridge;
 				Coord coord = cell.As_Coord();
 				coord.Z = Map.Get_Height_GL(coord);
 				bool shrouded = Map.Is_Shrouded(coord);
 				bool forcemove = !is_waypoint && (Keyboard->Down(Options.KeyForceMove1) || Keyboard->Down(Options.KeyForceMove2) || Hud_Force_Move());
 
 				if (moveanywhere && action == ACTION_NOMOVE) {
-					Cell nearby = Map.Nearby_Location(cell, TClass->Speed, -1, mzone, Map[cell].IsUnderBridge, Point2D(1, 1), false, true, TClass->IsSubterranean && HeightAGL < 0, true);
+					bool const jumpjet = RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->IsJumpJet && !IonStormClass::Is_Ion_Storm_Active();
+					Cell nearby = Map.Nearby_Location(cell, TClass->Speed, -1, mzone, to_bridge, Point2D(1, 1), false, !jumpjet, TClass->IsSubterranean && HeightAGL < 0, true, jumpjet ? cell : Cell(0, 0));
 					if (nearby != CELL_NONE) {
 						targ = &Map[nearby];
 					}
@@ -2444,8 +2480,11 @@ bool FootClass::Active_Click_With(ActionType action, ObjectClass * object, bool 
 					/*
 					**	If the destination object is not the same zone, then pick a nearby location.
 					*/
-					if (!in_radar || !moveanywhere && (shrouded || action == ACTION_NOMOVE || forcemove && RTTI == RTTI_INFANTRY || (!Map.Is_Same_Cell_Zone(cptr->CellID, cell, mzone, ontobridge, Map[cell].IsUnderBridge, false) && !Cliff_Leap_Reaches(cptr->CellID, cell, ontobridge, Map[cell].IsUnderBridge)))) {
-						Cell nearby = Map.Nearby_Location(cell, TClass->Speed, Map.Get_Cell_Zone(cptr->CellID, mzone, ontobridge), mzone, Map[cell].IsUnderBridge, Point2D(1, 1), false, true, false, true);
+					int const dest_zone = (Can_Cliff_Leap() && Cliff_Leap_Reaches(cptr->CellID, cell, ontobridge, to_bridge))
+						? Map.Get_Cell_Zone(cell, mzone, to_bridge)
+						: Map.Get_Cell_Zone(cptr->CellID, mzone, ontobridge);
+					if (!in_radar || !moveanywhere && (shrouded || action == ACTION_NOMOVE || forcemove && RTTI == RTTI_INFANTRY || (!Map.Is_Same_Cell_Zone(cptr->CellID, cell, mzone, ontobridge, to_bridge, false) && !Cliff_Leap_Reaches(cptr->CellID, cell, ontobridge, to_bridge)))) {
+						Cell nearby = Map.Nearby_Location(cell, TClass->Speed, dest_zone, mzone, to_bridge, Point2D(1, 1), false, true, false, true);
 						if (nearby != CELL_NONE) {
 							targ = &Map[nearby];
 						}
@@ -2497,7 +2536,7 @@ bool FootClass::Active_Click_With(ActionType action, Cell const & cell, bool is_
 {
 	action = What_Action(cell, false, is_waypoint);
 
-	if (!Map.In_Local_Radar(cell) && action != ACTION_NOMOVE) {
+	if (!Map.In_Playable_Radar(cell) && action != ACTION_NOMOVE) {
 		return(false);
 	}
 
@@ -2529,7 +2568,7 @@ bool FootClass::Active_Click_With(ActionType action, Cell const & cell, bool is_
 			if (AllowVoice) {
 				Coord coord = cell;
 				coord.Z = Map.Get_Height_GL(coord);
-				if (Map[coord].IsUnderBridge) {
+				if (!Uses_Water_Surface_Only() && Map[coord].IsUnderBridge) {
 					coord.Z += BRIDGE_LEPTON_HEIGHT;
 				}
 				int scenid = Scen->UniqueID;
@@ -3191,9 +3230,13 @@ void FootClass::Assign_Destination(AbstractClass * target, bool)
 		ReverseCell = NULL;
 	}
 
+	AbstractClass * const prev_nav = NavCom;
 	NavCom = target;
 
 	if (NavCom != NULL) {
+		if (NavCom != prev_nav) {
+			TryTryAgain = PATH_RETRY;
+		}
 		if (ParticleSystems[ATTACHED_PARTICLE_FIRE] != NULL) {
 			ParticleSystems[ATTACHED_PARTICLE_FIRE]->Delete_Me();
 			ParticleSystems[ATTACHED_PARTICLE_FIRE] = NULL;
@@ -3360,7 +3403,7 @@ int FootClass::Rescue_Mission(AbstractClass * tarcom)
  *=============================================================================================*/
 void FootClass::Death_Announcement(TechnoClass const * ) const
 {
-	if (IsOwnedByPlayer) {
+	if (!TClass->IsInsignificant && !TClass->IsSpawned && IsOwnedByPlayer) {
 		LastRadarEventCell = Destination_Coord().As_Cell();
 		VoxType line = VOX_NONE;
 		if (RTTI == RTTI_UNIT) {
@@ -3608,24 +3651,30 @@ MoveType FootClass::Can_Reach(CellClass const * current_cell, FacingType facing,
 		adjacent_cell = &Map[Adjacent_Cell(current_cell->CellID, Facing_Sub(facing, FACING_180))];
 	}
 
+	bool const water_only = Uses_Water_Surface_Only();
+
 	if (facing != FACING_NONE) {
 		if (adjacent_cell == NULL || current_cell == NULL) {
 			return(MOVE_OK);
 		}
 
-		if (cell_height == -1 && adjacent_cell->IsUnderBridge) {
+		if (!water_only && cell_height == -1 && adjacent_cell->IsUnderBridge) {
 			cell_height = adjacent_cell->Height + BRIDGE_CELL_HEIGHT;
 			if (!current_cell->IsBridgeTraversable) {
 				return(MOVE_NO);
 			}
 		}
 
-		int height_difference = adjacent_cell->IsUnderBridge ? adjacent_cell->Height : cell_height;
+		int height_difference = (water_only || adjacent_cell->IsUnderBridge) ? adjacent_cell->Height : cell_height;
 		int current_height = current_cell->Height;
 
 		switch (abs(height_difference - current_height)) {
 			case 0:
-				if ((!current_cell->IsUnderBridge || !current_cell->IsBridgeTraversable || !adjacent_cell->IsUnderBridge) && cell_height != -1 && cell_height != current_height) {
+				if (water_only) {
+					if (cell_height != -1 && cell_height != current_height) {
+						return(MOVE_NO);
+					}
+				} else if ((!current_cell->IsUnderBridge || !current_cell->IsBridgeTraversable || !adjacent_cell->IsUnderBridge) && cell_height != -1 && cell_height != current_height) {
 					return(MOVE_NO);
 				}
 				break;
@@ -3641,6 +3690,9 @@ MoveType FootClass::Can_Reach(CellClass const * current_cell, FacingType facing,
 				break;
 
 			case BRIDGE_CELL_HEIGHT:
+				if (water_only) {
+					return(MOVE_NO);
+				}
 				if (adjacent_cell->Height == current_height - BRIDGE_CELL_HEIGHT) {
 					if (cell_height != current_height) return(MOVE_NO);
 					if (!adjacent_cell->IsUnderBridge) return(MOVE_NO);
@@ -3655,7 +3707,7 @@ MoveType FootClass::Can_Reach(CellClass const * current_cell, FacingType facing,
 				return(MOVE_NO);
 		}
 	} else {
-		if (cell_height == -1 && current_cell->IsUnderBridge) {
+		if (!water_only && cell_height == -1 && current_cell->IsUnderBridge) {
 			cell_height = current_cell->Height + BRIDGE_CELL_HEIGHT;
 		}
 	}
@@ -4016,6 +4068,12 @@ bool FootClass::Is_On_Priority_Mission(void) const
 {
 	if (Mission == MISSION_ENTER) return(true);
 	return(false);
+}
+
+
+bool FootClass::Allows_Close_Enough_Stop(void) const
+{
+	return(!Is_On_Priority_Mission() && (Mission == MISSION_MOVE || Mission == MISSION_GUARD_AREA));
 }
 
 
@@ -4554,7 +4612,7 @@ bool FootClass::Is_Chasing_Mover(void) const
 
 
 /// <summary>
-/// Can this object leap cliffs? Only a vehicle type with CliffLeap=down, both or yes on the Drive locomotor does.
+/// Can this object leap cliffs? Vehicles with CliffLeap=down, both or yes on the Drive or Hover locomotor do.
 /// </summary>
 bool FootClass::Can_Cliff_Leap(void) const
 {
@@ -4562,7 +4620,8 @@ bool FootClass::Can_Cliff_Leap(void) const
 		return(false);
 	}
 	UnitTypeClass const * type = static_cast<UnitTypeClass const *>(TClass);
-	return(type->IsCliffLeap && type->CliffLeapLevels > 0 && type->Locomotor == CLSID_DriveLocomotion && !type->IsTrain);
+	return(type->IsCliffLeap && type->CliffLeapLevels > 0 && !type->IsTrain
+		&& (type->Locomotor == CLSID_DriveLocomotion || type->Locomotor == CLSID_HoverLocomotion || type->Locomotor == CLSID_WheeledLocomotion));
 }
 
 
@@ -4593,18 +4652,23 @@ bool FootClass::Cliff_Leap_From_Here(Coord const & destination)
 	}
 	Cell const here = Get_Cell();
 	Cell const goal = destination.As_Cell();
-	Cell takeoff;
-	Cell landing;
-	UnitTypeClass const * type = static_cast<UnitTypeClass const *>(TClass);
-	if (Map.Is_Same_Cell_Zone(here, goal, TClass->MZone, false, Map[goal].IsUnderBridge, Is_Allowed_To_Leave_Map())) {
-		if (!RuleGate::Cliff_Leap_Rules()
-			|| !Map.Cliff_Leap_Shortcut(here, goal, TClass->MZone, type->CliffLeapLevels, type->IsCliffLeapUp, false, Map[goal].IsUnderBridge, this, takeoff, landing, true)
-			|| takeoff != here) {
-			return(false);
-		}
-	} else if (!Map.Cliff_Leap_Next(here, goal, TClass->MZone, type->CliffLeapLevels, type->IsCliffLeapUp, false, takeoff, landing, this) || takeoff != here) {
+	if (here == goal) {
 		return(false);
 	}
+	int edge_count = 0;
+	if (Map.Cliff_Leap_Edges_At(here, edge_count) == NULL || edge_count == 0) {
+		return(false);
+	}
+
+	Cell landing;
+	FacingType workpath[PATH_LENGTH_MAX + 1];
+	workpath[0] = FACING_NONE;
+	PathStruct * path = Search.Find_Path(here, goal, this, workpath, -1, MZONE_NONE, AStarClass::AVOIDANCE_NONE);
+	bool found_leap = (path != NULL && path->Length >= 2 && workpath[0] == FACING_COUNT && Search.First_Leap_Landing(here, landing));
+	if (!found_leap) {
+		return(false);
+	}
+
 	CellClass * cptr = &Map[landing];
 	if (cptr->Cell_Building() != NULL) {
 		return(false);
@@ -4612,10 +4676,18 @@ bool FootClass::Cliff_Leap_From_Here(Coord const & destination)
 	TechnoClass * blocker = cptr->Cell_Techno(Point2D(0, 0), false, this);
 	if (blocker != NULL) {
 		if (blocker->Is_Foot() && House->Is_Ally(blocker)) {
-			cptr->Incoming(COORD_NONE, true, true);
+			FootClass const * other = static_cast<FootClass const *>(blocker);
+			if (other->NavCom == NULL) {
+				cptr->Incoming(PositionCoord, true, true);
+			}
 			return(true);
 		}
 		return(false);
+	}
+	std::fill(std::begin(Path), std::end(Path), FACING_NONE);
+	int const copy_len = std::clamp(path->Length - 1, 0, ARRAY_SIZE(Path));
+	if (copy_len > 0) {
+		memcpy(&Path[0], &workpath[1], size_t(copy_len) * sizeof(Path[0]));
 	}
 	Link_Cliff_Leap(cptr->Cell_Coord());
 	return(true);
@@ -4662,6 +4734,58 @@ bool FootClass::Is_Docked_For_Repair(void)
 		return(Enter_Idle_Mode(false, going_to_repair == false));
 	}
 	return(false);
+}
+
+
+void FootClass::Resume_Destination_After_Stun(void)
+{
+	if (Locomotion == NULL || NavCom == NULL) {
+		return;
+	}
+
+	Coord const nav_coord = NavCom->Destination_Coord();
+	if (nav_coord == COORD_NONE) {
+		return;
+	}
+
+	CLSID locoid = CLSID_NULL;
+	IPersistPtr persist(Locomotion);
+	if (persist != NULL) {
+		persist->GetClassID(&locoid);
+	}
+
+	MissionType const effective = (MissionQueue != MISSION_NONE) ? MissionQueue : CurrentMission;
+	bool const mission_allows_move =
+		effective != MISSION_NONE
+		&& effective != MISSION_UNLOAD
+		&& effective != MISSION_SLEEP
+		&& effective != MISSION_STOP
+		&& effective != MISSION_STICKY
+		&& effective != MISSION_DECONSTRUCTION;
+
+	Coord const loco_dest = Locomotion->Destination();
+	MoveRecovery::StunResumeInput input;
+	input.ActiveAndAlive = IsActive && !IsInLimbo && Strength > 0;
+	input.Immobilized = Is_Immobilized();
+	input.HasNavCom = true;
+	input.IsPowered = Locomotion->Is_Powered();
+	input.IonBlocked = Locomotion->Is_Ion_Sensitive() && IonStormClass::Is_Ion_Storm_Active();
+	input.MissionAllowsMove = mission_allows_move;
+	input.IsJumpjet = (locoid == CLSID_JumpjetLocomotion);
+	input.IsTunnel = (locoid == CLSID_TunnelLocomotion);
+	input.LocoIsMoving = (Locomotion->Is_Moving() != FALSE);
+	input.DestIsNone = (loco_dest == COORD_NONE);
+	input.NavDiffersFromDest = (loco_dest == COORD_NONE || loco_dest.As_Cell() != nav_coord.As_Cell());
+
+	if (!MoveRecovery::Should_Resume_After_Stun(input)) {
+		return;
+	}
+
+	if (!Locomotion->Is_Moving_Now() || Path[0] == FACING_NONE) {
+		Path[0] = FACING_NONE;
+		PathDelay = 0;
+	}
+	Locomotion->Move_To(nav_coord);
 }
 
 
@@ -4747,12 +4871,10 @@ void FootClass::Compute_CRC(CRCEngine & crc) const
 /// <returns>bool; Is the object allowed to recloak?</returns>
 bool FootClass::Is_Allowed_To_Recloak(void) const
 {
-	if (BASECLASS::Is_Allowed_To_Recloak()) {
-		if (!TClass->IsCloakStop || !Locomotion->Is_Moving_Now()) {
-			return(true);
-		}
-	}
-	return(false);
+	return(CloakRules::Foot_Allowed_To_Recloak(
+		BASECLASS::Is_Allowed_To_Recloak(),
+		TClass->IsCloakStop,
+		Locomotion != NULL && Locomotion->Is_Moving()));
 }
 
 
@@ -5184,7 +5306,10 @@ static Cell Harvest_Home_Cell(FootClass const * foot)
 	}
 
 	UnitClass const * unit = (UnitClass const *)foot;
+	Cell const from = foot->Center_Coord().As_Cell();
+	bool const from_bridge = Map.In_Local_Radar(from) ? (bool)Map[from].IsUnderBridge : false;
 	BuildingClass * best = NULL;
+	int bestwalk = INT_MAX;
 	int bestdist = -1;
 
 	for (int d = 0; d < unit->Class->Dock.Count(); d++) {
@@ -5199,9 +5324,21 @@ static Cell Harvest_Home_Cell(FootClass const * foot)
 				continue;
 			}
 
+			Cell const dock_cell = building->Center_Coord().As_Cell();
+			if (!Map.In_Local_Radar(dock_cell)) {
+				continue;
+			}
+			int const walk = (from == dock_cell)
+				? 0
+				: Search.Test_Cell_Walk(from, dock_cell, foot, from_bridge, Map[dock_cell].IsUnderBridge, MZONE_NONE);
+			if (walk == INT_MAX) {
+				continue;
+			}
+
 			int dist = foot->Relative_Distance(building);
-			if (bestdist == -1 || dist < bestdist) {
+			if (best == NULL || walk < bestwalk || (walk == bestwalk && (bestdist == -1 || dist < bestdist))) {
 				best = building;
+				bestwalk = walk;
 				bestdist = dist;
 			}
 		}
@@ -5264,13 +5401,62 @@ static int Harvest_Path_Estimate(Cell const & from, Cell const & to)
 /// The distance from the harvester dominates. The distance from the refinery is a quarter
 /// weight tie breaker, so of two equally near cells the one on the way home is chosen.
 /// </summary>
-static int Harvest_Seek_Score(Cell const & cell, Cell const & center, Cell const & home)
+static int Harvest_Seek_Score(Cell const & cell, Cell const & center, Cell const & home, int walk_center = -1, int walk_home = -1)
 {
-	int score = Harvest_Path_Estimate(cell, center) * 4;
+	int dist_center = Harvest_Path_Estimate(cell, center);
+	if (walk_center > dist_center) {
+		dist_center = walk_center;
+	}
+	int score = dist_center * 4;
 	if (home != CELL_NONE) {
-		score += Harvest_Path_Estimate(cell, home);
+		int dist_home = Harvest_Path_Estimate(cell, home);
+		if (walk_home > dist_home) {
+			dist_home = walk_home;
+		}
+		score += dist_home;
 	}
 	return(score);
+}
+
+
+static void Harvest_Seek_Consider(FootClass * foot, Cell cell, Cell const & center, Cell const & home, Cell & best, int & bestscore)
+{
+	if (!Map.In_Local_Radar(cell) || Map[cell].Land_Type() != LAND_TIBERIUM) {
+		return;
+	}
+	// Octile estimate is a strict lower bound on real Test_Cell_Walk scoring, so prune lazily before walking.
+	int score = Harvest_Seek_Score(cell, center, home);
+	if (best != CELL_NONE && score > bestscore) {
+		return;
+	}
+	if (!foot->Tiberium_Check(cell)) {
+		return;
+	}
+	int walk_center = 0;
+	if (center != cell) {
+		walk_center = Search.Test_Cell_Walk(center, cell, foot, Map[center].IsUnderBridge, Map[cell].IsUnderBridge, MZONE_NONE);
+		if (walk_center == INT_MAX) {
+			return;
+		}
+		walk_center *= 10;
+	}
+	int walk_home = -1;
+	if (home != CELL_NONE) {
+		if (cell == home) {
+			walk_home = 0;
+		} else {
+			walk_home = Search.Test_Cell_Walk(cell, home, foot, Map[cell].IsUnderBridge, Map[home].IsUnderBridge, MZONE_NONE);
+			if (walk_home == INT_MAX) {
+				return;
+			}
+			walk_home *= 10;
+		}
+	}
+	score = Harvest_Seek_Score(cell, center, home, walk_center, walk_home);
+	if (Harvest_Cell_Better(cell, score, best, bestscore)) {
+		best = cell;
+		bestscore = score;
+	}
 }
 
 
@@ -5366,21 +5552,7 @@ Cell FootClass::Search_For_Tiberium(int rad, bool allow_weighted)
 			if (x == 0 && y == 0) {
 				continue;
 			}
-			Cell cell = center + Cell(x, y);
-			if (!Map.In_Local_Radar(cell) || Map[cell].Land_Type() != LAND_TIBERIUM) {
-				continue;
-			}
-			int score = Harvest_Seek_Score(cell, center, home);
-			if (best != CELL_NONE && score > bestscore) {
-				continue;
-			}
-			if (!Tiberium_Check(cell)) {
-				continue;
-			}
-			if (Harvest_Cell_Better(cell, score, best, bestscore)) {
-				best = cell;
-				bestscore = score;
-			}
+			Harvest_Seek_Consider(this, center + Cell(x, y), center, home, best, bestscore);
 		}
 	}
 	return(best);
@@ -5524,18 +5696,7 @@ Cell FootClass::Search_For_Tiberium_Anywhere(void)
 		if (cellptr->Land_Type() != LAND_TIBERIUM) {
 			continue;
 		}
-		Cell cell = cellptr->CellID;
-		int score = Harvest_Seek_Score(cell, center, home);
-		if (best != CELL_NONE && score > bestscore) {
-			continue;
-		}
-		if (!Tiberium_Check(cell)) {
-			continue;
-		}
-		if (Harvest_Cell_Better(cell, score, best, bestscore)) {
-			best = cell;
-			bestscore = score;
-		}
+		Harvest_Seek_Consider(this, cellptr->CellID, center, home, best, bestscore);
 	}
 	return(best);
 }
@@ -5667,7 +5828,7 @@ static bool Harvest_Value_Better(Cell const & cell, int score, Cell const & best
 /// <summary>
 /// Considers one candidate cell for a valued search.
 /// </summary>
-static void Harvest_Value_Consider(FootClass * foot, Cell cell, Cell const & from, Cell const & home, Cell & best, int & bestscore)
+static void Harvest_Value_Consider(FootClass * foot, Cell cell, Cell const & from, Cell const & home, Cell const & anchor, int rad, Cell & best, int & bestscore)
 {
 	if (!Map.In_Local_Radar(cell) || Map[cell].Land_Type() != LAND_TIBERIUM) {
 		return;
@@ -5683,22 +5844,52 @@ static void Harvest_Value_Consider(FootClass * foot, Cell cell, Cell const & fro
 	/*
 	**	Account for the real distance across the map: the straight line score above is a
 	**	lower bound, so only a candidate that survived it is worth measuring. A field that
-	**	is radially near but a long drive around an obstacle loses to a handier one.
+	**	is radially near but a long drive around an obstacle loses to a handier one and is
+	**	rejected by the reach gate.
 	*/
+	int walk_from = 0;
 	if (from != cell) {
-		int walk_from = Search.Test_Cell_Walk(from, cell, foot, Map[from].IsUnderBridge, Map[cell].IsUnderBridge, MZONE_NONE);
+		walk_from = Search.Test_Cell_Walk(from, cell, foot, Map[from].IsUnderBridge, Map[cell].IsUnderBridge, MZONE_NONE);
 		if (walk_from == INT_MAX) {
 			return;
 		}
-		int walk_home = -1;
-		if (home != CELL_NONE) {
+		walk_from *= 10;
+	}
+
+	int walk_home = -1;
+	if (home != CELL_NONE) {
+		if (cell == home) {
+			walk_home = 0;
+		} else {
 			walk_home = Search.Test_Cell_Walk(cell, home, foot, Map[cell].IsUnderBridge, Map[home].IsUnderBridge, MZONE_NONE);
-			walk_home = (walk_home == INT_MAX) ? -1 : walk_home * 10;
+			if (walk_home == INT_MAX) {
+				return;
+			}
+			walk_home *= 10;
 		}
-		score = Harvest_Value_Score(cell, from, home, walk_from * 10, walk_home);
-		if (best != CELL_NONE && !Harvest_Value_Better(cell, score, best, bestscore)) {
-			return;
+	}
+
+	int walk_anchor = walk_from;
+	if (anchor == home) {
+		walk_anchor = walk_home;
+	} else if (anchor != from && anchor != CELL_NONE) {
+		if (anchor == cell) {
+			walk_anchor = 0;
+		} else {
+			int const w = Search.Test_Cell_Walk(anchor, cell, foot, Map[anchor].IsUnderBridge, Map[cell].IsUnderBridge, MZONE_NONE);
+			if (w == INT_MAX) {
+				return;
+			}
+			walk_anchor = w * 10;
 		}
+	}
+	if (!HarvestKind::Within_Reach(walk_anchor, rad)) {
+		return;
+	}
+
+	score = Harvest_Value_Score(cell, from, home, walk_from, walk_home);
+	if (best != CELL_NONE && !Harvest_Value_Better(cell, score, best, bestscore)) {
+		return;
 	}
 	best = cell;
 	bestscore = score;
@@ -5723,7 +5914,7 @@ Cell FootClass::Search_For_Tiberium_Valued(Cell const & origin, int rad)
 
 	for (int y = -rad; y <= rad; y++) {
 		for (int x = -rad; x <= rad; x++) {
-			Harvest_Value_Consider(this, origin + Cell(x, y), from, home, best, bestscore);
+			Harvest_Value_Consider(this, origin + Cell(x, y), from, home, origin, rad, best, bestscore);
 		}
 	}
 
@@ -5734,7 +5925,7 @@ Cell FootClass::Search_For_Tiberium_Valued(Cell const & origin, int rad)
 				if (std::abs((int)cell.X - (int)origin.X) <= rad && std::abs((int)cell.Y - (int)origin.Y) <= rad) {
 					continue;
 				}
-				Harvest_Value_Consider(this, cell, from, home, best, bestscore);
+				Harvest_Value_Consider(this, cell, from, home, home, rad, best, bestscore);
 			}
 		}
 	}
@@ -5769,6 +5960,7 @@ Cell FootClass::Search_For_Tiberium_Field(Cell const & field, int rad)
 	Cell home = Harvest_Home_Cell(this);
 	Cell best = CELL_NONE;
 	int bestscore = 0;
+	bool const from_near_field = (std::abs((int)from.X - (int)field.X) <= rad && std::abs((int)from.Y - (int)field.Y) <= rad);
 	for (int y = -rad; y <= rad; y++) {
 		for (int x = -rad; x <= rad; x++) {
 			Cell cell = field + Cell(x, y);
@@ -5782,7 +5974,34 @@ Cell FootClass::Search_For_Tiberium_Field(Cell const & field, int rad)
 			if (!Tiberium_Check(cell)) {
 				continue;
 			}
-			if (from != cell && Search.Test_Cell_Walk(from, cell, this, Map[from].IsUnderBridge, Map[cell].IsUnderBridge, MZONE_NONE) == INT_MAX) {
+			int walk_from = 0;
+			if (from != cell) {
+				walk_from = Search.Test_Cell_Walk(from, cell, this, Map[from].IsUnderBridge, Map[cell].IsUnderBridge, MZONE_NONE);
+				if (walk_from == INT_MAX || (from_near_field && walk_from > rad * 2)) {
+					continue;
+				}
+				if (!from_near_field && field != cell) {
+					int const walk_field = Search.Test_Cell_Walk(field, cell, this, Map[field].IsUnderBridge, Map[cell].IsUnderBridge, MZONE_NONE);
+					if (walk_field == INT_MAX || walk_field > rad * 2) {
+						continue;
+					}
+				}
+				walk_from *= 10;
+			}
+			int walk_home = -1;
+			if (home != CELL_NONE) {
+				if (cell == home) {
+					walk_home = 0;
+				} else {
+					walk_home = Search.Test_Cell_Walk(cell, home, this, Map[cell].IsUnderBridge, Map[home].IsUnderBridge, MZONE_NONE);
+					if (walk_home == INT_MAX) {
+						continue;
+					}
+					walk_home *= 10;
+				}
+			}
+			score = Harvest_Seek_Score(cell, from, home, walk_from, walk_home);
+			if (best != CELL_NONE && !Harvest_Value_Better(cell, score, best, bestscore)) {
 				continue;
 			}
 			best = cell;
@@ -5868,7 +6087,7 @@ bool FootClass::Weed_Check(Cell & center, int x, int y)
 	**	If the specified offset from the origin will cause it
 	**	to spill past the map edge, then abort this cell check.
 	*/
-	if (!Map.In_Local_Radar(cell)) return(false);
+	if (!Map.In_Playable_Radar(cell)) return(false);
 
 	/*
 	 * Pass the probed cell back through the center reference. The
@@ -5954,7 +6173,7 @@ bool FootClass::Is_LZ_Clear(AbstractClass * target) const
 {
 	if (target == NULL) return(false);
 	Cell cell = target->Center_Coord().As_Cell();
-	if (!Map.In_Local_Radar(cell)) return(false);
+	if (!Map.In_Playable_Radar(cell)) return(false);
 
 	/*
 	**	If the requested landing location is occupied, then only consider that location
@@ -5997,12 +6216,12 @@ ActionType FootClass::What_Action(Cell const & cell, bool check_fog, bool disall
 
 	Coord coord = cell;
 	coord.Z = Map.Get_Height_GL(coord);
-	if (Map[coord].IsUnderBridge) {
+	if (!Uses_Water_Surface_Only() && Map[coord].IsUnderBridge) {
 		coord.Z += BRIDGE_LEPTON_HEIGHT;
 	}
 
 	if (Map.Is_Shrouded(coord) && action != ACTION_NONE) {
-		if (TClass->IsMoveToShroud && Map.In_Local_Radar(cell)) {
+		if (TClass->IsMoveToShroud && Map.In_Playable_Radar(cell)) {
 			if (action != ACTION_PATROL_WAYPOINT) {
 				action = ACTION_MOVE;
 			}
@@ -6028,7 +6247,7 @@ ActionType FootClass::What_Action(ObjectClass const * target, bool disallow_forc
 
 	Coord coord = target->Center_Coord();
 	coord.Z = Map.Get_Height_GL(coord);
-	if (Map[coord].IsUnderBridge) {
+	if (!Uses_Water_Surface_Only() && Map[coord].IsUnderBridge) {
 		coord.Z += BRIDGE_LEPTON_HEIGHT;
 	}
 
@@ -6131,9 +6350,12 @@ Cell FootClass::Move_Order(Cell const & where, bool consider_fog)
 	ActionType action = What_Action(where, consider_fog, false);
 	bool inradar = Map.In_Local_Radar(where);
 
+	bool const water_only = Uses_Water_Surface_Only();
+	bool const to_bridge = !water_only && Map[where].IsUnderBridge;
+
 	Coord coord = where;
 	coord.Z = Map.Get_Height_GL(coord);
-	if (Map[coord].IsUnderBridge) {
+	if (to_bridge) {
 		coord.Z += BRIDGE_LEPTON_HEIGHT;
 	}
 
@@ -6154,16 +6376,24 @@ Cell FootClass::Move_Order(Cell const & where, bool consider_fog)
 
 		Coord coord2 = where.As_Coord();
 		coord2.Z = Map.Get_Height_GL(coord2);
-		if (Map[coord2].IsUnderBridge) {
+		if (to_bridge) {
 			coord2.Z += BRIDGE_LEPTON_HEIGHT;
 		}
 
 		bool shroud = Map.Is_Shrouded(coord2);
 
+		int const dest_zone = (Can_Cliff_Leap() && Cliff_Leap_Reaches(cptr->CellID, cell, ontobridge, to_bridge))
+			? Map.Get_Cell_Zone(cell, mzone, to_bridge)
+			: Map.Get_Cell_Zone(cptr->CellID, mzone, ontobridge);
+
 		if (moveanywhere && action == ACTION_NOMOVE) {
-			cell = Map.Nearby_Location(where, TClass->Speed, -1, mzone, Map[where].IsUnderBridge, Point2D(1, 1), false, true, TClass->IsSubterranean && HeightAGL < 0);
-		} else if (!inradar || shroud || (!moveanywhere && !Map.Is_Same_Cell_Zone(cptr->CellID, cell, mzone, ontobridge, Map[where].IsUnderBridge, false) && !Cliff_Leap_Reaches(cptr->CellID, cell, ontobridge, Map[where].IsUnderBridge))) {
-			cell = Map.Nearby_Location(where, TClass->Speed, Map.Get_Cell_Zone(cptr->CellID, mzone, ontobridge), mzone, Map[where].IsUnderBridge, Point2D(1, 1), false, true, false, true);
+			bool const jumpjet = RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->IsJumpJet && !IonStormClass::Is_Ion_Storm_Active();
+			cell = Map.Nearby_Location(where, TClass->Speed, -1, mzone, to_bridge, Point2D(1, 1), false, !jumpjet, TClass->IsSubterranean && HeightAGL < 0, true, jumpjet ? where : Cell(0, 0));
+		} else if (!inradar || shroud || (!moveanywhere && !Map.Is_Same_Cell_Zone(cptr->CellID, cell, mzone, ontobridge, to_bridge, false) && !Cliff_Leap_Reaches(cptr->CellID, cell, ontobridge, to_bridge))) {
+			cell = Map.Nearby_Location(where, TClass->Speed, dest_zone, mzone, to_bridge, Point2D(1, 1), false, true, false, true);
+			if (cell == CELL_NONE && shroud) {
+				cell = Map.Nearby_Location(where, TClass->Speed, -1, mzone, to_bridge, Point2D(1, 1), false, false, false, true);
+			}
 		}
 
 		if (cell != CELL_NONE) {
@@ -6242,4 +6472,213 @@ bool FootClass::On_Ground(void) const
 	loco->GetClassID(&clsid);
 
 	return(IsDown && clsid == CLSID_HoverLocomotion);
+}
+
+
+bool FootClass::Is_Harvester(void) const
+{
+	if (RTTI != RTTI_UNIT) {
+		return(false);
+	}
+	UnitTypeClass const * uc = static_cast<UnitClass const *>(this)->Class;
+	return(uc != NULL && (uc->IsToHarvest || uc->IsToVeinHarvest));
+}
+
+
+bool FootClass::Yield_To_Priority_Mover(FootClass const * mover, Cell const & blocked_cell, FacingType preferred_dir)
+{
+	if (!IsActive || IsInLimbo || IsFalling || CurrentTube >= TUBE_FIRST || In_Air()) {
+		return(false);
+	}
+	if (TClass == NULL || TClass->IsTrain || !Can_Scatter() || Current_Mission_Control().IsParalyzed || Current_Mission_Control().IsZombie) {
+		return(false);
+	}
+	if (In_Radio_Contact()) {
+		return(false);
+	}
+	if (RTTI == RTTI_UNIT) {
+		UnitClass const * unit = static_cast<UnitClass const *>(this);
+		if (unit->IsDumping || unit->IsHarvesting) {
+			return(false);
+		}
+	}
+	if (mover != NULL && (mover->House == NULL || !mover->House->Is_Ally(this))) {
+		return(false);
+	}
+	if (Locomotion != NULL && Locomotion->Is_Really_Moving_Now()) {
+		return(false);
+	}
+
+	Cell const here = Get_Cell();
+	if (RouteQueue.Count() > 0 && NavCom != NULL && NavCom != &Map[blocked_cell]) {
+		Cell const nav_cell = NavCom->Center_Coord().As_Cell();
+		if (nav_cell != here && TunnelTraffic::Chebyshev(here.X, here.Y, nav_cell.X, nav_cell.Y) <= 1
+			&& !Map[nav_cell].Has_Tunnel() && TryTryAgain >= PATH_RETRY - 1) {
+			return(false);
+		}
+	}
+
+	// Build up to mover's next 4 Path steps (plus current cell) so yielding avoids its corridor.
+	Cell mover_lane[5];
+	int lane_count = 0;
+	if (mover != NULL) {
+		Cell mcell = mover->Center_Coord().As_Cell();
+		mover_lane[lane_count++] = mcell;
+		for (int step = 0; step < 4 && step < ARRAY_SIZE(mover->Path); step++) {
+			FacingType const face = mover->Path[step];
+			if (face < FACING_FIRST || face >= FACING_COUNT) {
+				break;
+			}
+			mcell = Adjacent_Cell(mcell, face);
+			mover_lane[lane_count++] = mcell;
+		}
+	}
+
+	int mover_dir8 = static_cast<int>(PrimaryFacing.Current().As_Dir8());
+	if (preferred_dir >= FACING_FIRST && preferred_dir < FACING_COUNT) {
+		mover_dir8 = static_cast<int>(preferred_dir);
+	} else if (mover != NULL) {
+		if (mover->Path[0] >= FACING_FIRST && mover->Path[0] < FACING_COUNT) {
+			mover_dir8 = static_cast<int>(mover->Path[0]);
+		} else {
+			mover_dir8 = static_cast<int>(mover->PrimaryFacing.Current().As_Dir8());
+		}
+	}
+
+	auto is_harv_keep_lane = [&](Cell const & cand) {
+		HarvWait::Point const pt{cand.X, cand.Y};
+		for (int bi = 0; bi < Buildings.Count(); bi++) {
+			BuildingClass const * b = Buildings[bi];
+			if (b == NULL || !b->IsActive || b->IsInLimbo || b->Class == NULL) {
+				continue;
+			}
+			if (!b->Class->IsRefinery && !b->Class->IsWeeder) {
+				continue;
+			}
+			if (House != NULL && !House->Is_Ally(b->House)) {
+				continue;
+			}
+			Cell const orig = b->Get_Cell();
+			int const w = b->Class->Width();
+			int const h = b->Class->Height();
+			HarvWait::Rect const lane = HarvWait::Lane_Of(HarvWait::Rect{orig.X, orig.Y, w, h});
+			if (lane.Contains(pt)) {
+				return(true);
+			}
+			Cell const approach(orig.X + w, orig.Y + 1);
+			if (!Map.In_Local_Radar(approach) || !Map.Is_Same_Cell_Zone(orig, approach, TClass->MZone, false, false, false)) {
+				HarvWait::Rect const top_apron{orig.X + w - 2, orig.Y - 1, 3, 1};
+				HarvWait::Rect const bot_apron{orig.X + w - 2, orig.Y + h, 3, 1};
+				if (top_apron.Contains(pt) || bot_apron.Contains(pt)) {
+					return(true);
+				}
+			}
+		}
+		return(false);
+	};
+
+	Cell yield_cell = CELL_NONE;
+	for (int attempt = 0; attempt < FACING_COUNT; attempt++) {
+		FacingType const dir = static_cast<FacingType>(TunnelTraffic::Pick_Lateral_Yield_Dir(mover_dir8, attempt));
+		Cell const cand = Adjacent_Cell(here, dir);
+		if (cand == here || cand == blocked_cell || !Map.In_Local_Radar(cand)) {
+			continue;
+		}
+		CellClass const * cptr = &Map[cand];
+		if (cptr->Land_Type() == LAND_TUNNEL || cptr->Has_Tunnel() || cptr->IsUnderBridge != IsOnBridge) {
+			continue;
+		}
+		if (IsLocked && !Is_In_Same_Zone(cand)) {
+			continue;
+		}
+		bool hits_lane = false;
+		for (int k = 0; k < lane_count; k++) {
+			if (mover_lane[k] == cand) {
+				hits_lane = true;
+				break;
+			}
+		}
+		if (hits_lane || is_harv_keep_lane(cand)) {
+			continue;
+		}
+		if (Can_Enter_Cell(cptr, dir, Get_Cell_Height()) != MOVE_OK) {
+			continue;
+		}
+		yield_cell = cand;
+		break;
+	}
+
+	if (yield_cell == CELL_NONE) {
+		return(false);
+	}
+
+	// Clear stale aim/idle turning before stepping aside so turretless vehicles do not freeze.
+	if (PrimaryFacing.Is_Rotating()) {
+		DirType const cur = PrimaryFacing.Current();
+		PrimaryFacing.Set_Desired(cur);
+		PrimaryFacing.Set(cur);
+	}
+
+	if (NavCom != NULL && NavCom != &Map[blocked_cell]) {
+		RouteQueue.Add_Head(NavCom);
+	}
+	Assign_Destination(&Map[yield_cell], false);
+	return(true);
+}
+
+
+bool FootClass::Request_Priority_Yield_At(Cell const & cell, bool on_bridge) const
+{
+	if (!IsActive || IsInLimbo || !Map.In_Local_Radar(cell) || House == NULL) {
+		return(false);
+	}
+	for (ObjectClass * occ = Map[cell].Cell_Occupier(on_bridge); occ != NULL; occ = occ->Next) {
+		if (occ != this && occ->Is_Foot()) {
+			FootClass * foot_occ = static_cast<FootClass *>(occ);
+			if (foot_occ->Yield_To_Priority_Mover(this, cell)) {
+				return(true);
+			}
+		}
+	}
+	return(false);
+}
+
+
+bool FootClass::Handle_Tunnel_Entry_Block(Coord const & dest_coord)
+{
+	if (!IsToPathAroundBlockage) {
+		IsToPathAroundBlockage = true;
+		BlockagePathDelay = Rule->BlockagePathDelay;
+		return(false);
+	}
+	if (BlockagePathDelay == 0 && PathDelay == 0 && dest_coord != COORD_NONE) {
+		bool const ok = Basic_Path(dest_coord.As_Cell(), 0, AStarClass::AVOIDANCE_HARD);
+		PathDelay = Rule->PathDelay * TICKS_PER_MINUTE;
+		if (!IsActive || IsInLimbo) {
+			return(false);
+		}
+		if (ok) {
+			JumpJet_To_Walk();
+			IsToPathAroundBlockage = false;
+			return(true);
+		}
+		BlockagePathDelay = Rule->BlockagePathDelay;
+	}
+	return(false);
+}
+
+
+bool FootClass::Advance_Or_Clear_Destination(void)
+{
+	if (RouteQueue.Count() > 0) {
+		AbstractClass * next = RouteQueue[0];
+		RouteQueue.Delete_Index(0);
+		if (next != NULL) {
+			TryTryAgain = PATH_RETRY;
+			Assign_Destination(next, false);
+			return(true);
+		}
+	}
+	Assign_Destination(NULL);
+	return(false);
 }

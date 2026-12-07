@@ -19,7 +19,11 @@
 #include "dbgprint.h"
 #include "gamedirs.h"
 #include "globals.h"
+#include "goptions.h"
 #include "ipxmgr.h"
+#include "_keyboar.h"
+#include "keyboard.h"
+#include "_xmouse.h"
 #include "language/language.h"
 #include "loaddlg.h"
 #include "msgbox.h"
@@ -216,9 +220,13 @@ void SaveManagerClass::Autosave_Service(void)
 	// Single-player saves run on real time; a multiplayer save stays on the frame count every peer shares,
 	// and needs a shared launch-file interval.
 	if (single) {
-		Autosave.Tick_Real(GetTickCount64());
+		if (Session.Type != GAME_SKIRMISH || Options.AutoSaveInSkirmish) {
+			Autosave.Tick_Real(GetTickCount64());
+		}
 	}
-	bool due = single ? Autosave.Is_Real_Due() : (Spawner_Is_Active() && Autosave.Is_Due(Frame));
+	bool due = single
+		? ((Session.Type != GAME_SKIRMISH || Options.AutoSaveInSkirmish) && Autosave.Is_Real_Due())
+		: (Spawner_Is_Active() && Autosave.Is_Due(Frame));
 	if (due) {
 		Autosave.Arm();
 		Post_Save_Notice(TXT_AUTOSAVING);
@@ -499,6 +507,17 @@ bool SaveManagerClass::Perform_Multiplayer_Load(char const * file_name)
 	Spawner_Announce_Master();
 
 	Reset_Multiplayer_Save_State();
+	if (Keyboard != NULL) {
+		Keyboard->Clear();
+	}
+	IgnoreInput = Scen->IsInputLocked;
+	if (MouseCursor != NULL) {
+		if (!MouseCursor->Is_Hidden() && Scen->IsInputLocked) {
+			Hide_Mouse();
+		} else if (MouseCursor->Is_Hidden() && !Scen->IsInputLocked) {
+			Show_Mouse();
+		}
+	}
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 	return(true);
 }

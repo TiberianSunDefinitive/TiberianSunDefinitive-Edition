@@ -49,8 +49,12 @@
 #include "shellstats.h"
 #include "achievements.h"
 #include "shellachieve.h"
+#include "houstype.h"
 #include "loaddlg.h"
+#include "preview.h"
 #include "saveload.h"
+#include "savethumb.h"
+#include "savever.h"
 #include "movies.h"
 #include "msgloop.h"
 #include "newmenu.h"
@@ -66,6 +70,7 @@
 #include "vqoption.h"
 #include "win.h"
 #include "worldmap.h"
+#include "xsurface.h"
 
 #include <algorithm>
 #include <cmath>
@@ -91,6 +96,8 @@ bool WDT_Read_Progress(char const * handle, int & side, int & map_id, int & gdi,
 #define DOT "\xC2\xB7"
 #define TIMES "\xC3\x97"
 #define EN_DASH "\xE2\x80\x93"
+#define ELLIPSIS "\xE2\x80\xA6"
+#define DEGREE "\xC2\xB0"
 
 
 namespace {
@@ -226,8 +233,17 @@ struct ShellTileType
 struct SaveEntryType
 {
 	std::string Name;
-	FILETIME Time;
+	FILETIME Time = {};
 	bool Unrated = false;	// Made in a match that used cheats; read only for the entries the Archive preview shows.
+	bool HasInfo = false;
+	bool Compatible = true;
+	std::string Description;
+	std::string House;
+	int Side = -1;			// 0 = GDI, 1 = Nod, -1 = other/unknown.
+	int GameKind = 0;
+	std::vector<uint32_t> Thumb;
+	int ThumbW = 0;
+	int ThumbH = 0;
 };
 
 
@@ -252,6 +268,111 @@ void Upper(std::string & text)
 	for (char & ch : text) {
 		ch = (char)toupper((unsigned char)ch);
 	}
+}
+
+
+std::string Fit_Text(ShellCanvasClass & canvas, char const * text, ShellFontType font, float size, float width, float tracking = 0.0f)
+{
+	std::string source = text != nullptr ? text : "";
+	if (canvas.Measure(source.c_str(), font, size, tracking) <= width) {
+		return(source);
+	}
+
+	std::vector<size_t> cuts;
+	for (size_t at = 0; at < source.size(); at++) {
+		if (((unsigned char)source[at] & 0xC0) != 0x80) cuts.push_back(at);
+	}
+	int low = 0;
+	int high = (int)cuts.size() - 1;
+	std::string best = ELLIPSIS;
+	while (low <= high) {
+		int middle = (low + high) / 2;
+		std::string trial = source.substr(0, cuts[middle]) + ELLIPSIS;
+		if (canvas.Measure(trial.c_str(), font, size, tracking) <= width) {
+			best = trial;
+			low = middle + 1;
+		} else {
+			high = middle - 1;
+		}
+	}
+	return(best);
+}
+
+
+std::string Save_File_Stem(std::string name)
+{
+	size_t dot = name.rfind('.');
+	if (dot != std::string::npos) name.resize(dot);
+	Upper(name);
+	return(name);
+}
+
+
+int Resolve_Save_Side(char const * house)
+{
+	if (house == nullptr || house[0] == '\0') {
+		return(-1);
+	}
+	for (int index = 0; index < HouseTypes.Count(); index++) {
+		HouseTypeClass const * type = HouseTypes[index];
+		if (type == nullptr) continue;
+		if (_stricmp(type->GivenName, house) == 0 || _stricmp(type->IniName, house) == 0) {
+			if (type->Side == SIDE_GDI) return(0);
+			if (type->Side == SIDE_NOD) return(1);
+			return(-1);
+		}
+	}
+	std::string upper = house;
+	Upper(upper);
+	if (upper.find("NOD") != std::string::npos || upper.find("CABAL") != std::string::npos) return(1);
+	if (upper.find("GDI") != std::string::npos) return(0);
+	return(-1);
+}
+
+
+bool Load_Save_Preview(char const * filename, std::vector<uint32_t> & pixels, int & width, int & height)
+{
+	pixels.clear();
+	width = height = 0;
+
+	MapPreviewClass preview;
+	if (!Save_Thumbnail_Read(filename, preview)) {
+		return(false);
+	}
+	XSurface * surface = preview.Get_Preview_Surface();
+	if (surface == nullptr || surface->Bytes_Per_Pixel() != 2 || surface->Get_Width() <= 0 || surface->Get_Height() <= 0) {
+		return(false);
+	}
+	uint8_t const * base = (uint8_t const *)surface->Lock();
+	if (base == nullptr) {
+		return(false);
+	}
+
+	width = surface->Get_Width();
+	height = surface->Get_Height();
+	pixels.assign((size_t)width * height, 0xFF000000u);
+	bool const is565 = Shell_Surface_Is_565();
+	int const stride = surface->Stride();
+	for (int y = 0; y < height; y++) {
+		uint16_t const * row = (uint16_t const *)(base + (size_t)y * stride);
+		uint32_t * out = &pixels[(size_t)y * width];
+		for (int x = 0; x < width; x++) {
+			unsigned const p = row[x];
+			unsigned r = 0;
+			unsigned g = 0;
+			unsigned b = 0;
+			if (is565) {
+				r = (p >> 11) & 0x1F; g = (p >> 5) & 0x3F; b = p & 0x1F;
+				r = (r << 3) | (r >> 2); g = (g << 2) | (g >> 4); b = (b << 3) | (b >> 2);
+			} else {
+				r = (p >> 10) & 0x1F; g = (p >> 5) & 0x1F; b = p & 0x1F;
+				r = (r << 3) | (r >> 2); g = (g << 3) | (g >> 2); b = (b << 3) | (b >> 2);
+			}
+			out[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+		}
+	}
+	surface->Unlock();
+	return(true);
 }
 
 
@@ -315,7 +436,7 @@ class ShellMenuClass
 		void Refresh_Data(void);
 		bool Is_Firestorm(void) const {return(Firestorm);}
 
-		int Handle_Input(void);
+		int Handle_Input(DWORD now);
 		int Activate(ShellActionType action);
 		void Set_Focus(int item, bool from_mouse);
 		int Next_Enabled(int from, int step) const;
@@ -334,6 +455,7 @@ class ShellMenuClass
 		void Build_Preview_Base(ShellPreviewType preview);
 		void Draw_Skirmish_Base(ShellCanvasClass & canvas);
 		void Draw_Skirmish_Frame(ShellCanvasClass & canvas, float t);
+		void Draw_Network_Base(ShellCanvasClass & canvas);
 		void Draw_Network_Frame(ShellCanvasClass & canvas, float t);
 		void Draw_Tour_Frame(ShellCanvasClass & canvas, float t, bool over_video = false);
 		void Draw_Archive_Base(ShellCanvasClass & canvas);
@@ -351,6 +473,7 @@ class ShellMenuClass
 		void Draw_Stats_Frame(ShellCanvasClass & canvas, float t);
 		void Draw_Achievements_Base(ShellCanvasClass & canvas);
 		void Draw_Achievements_Frame(ShellCanvasClass & canvas, float t);
+		void Shoot_Views(char const * folder);
 		void Draw_Iso_Box(ShellCanvasClass & canvas, IsoType const & iso, float gx, float gy, float w, float d, float h, unsigned top, unsigned left, unsigned right);
 		void Draw_Iso_Field(ShellCanvasClass & canvas, float t);
 
@@ -372,6 +495,7 @@ class ShellMenuClass
 		int MouseArg;
 		bool MouseOnAction;
 		DWORD FocusTime;
+		DWORD LastHoverSfx;
 		bool TooltipShown;
 		bool StaticDirty;
 		int ClockMinute;
@@ -392,6 +516,7 @@ class ShellMenuClass
 
 		ShellCanvasClass StaticCanvas;
 		std::vector<uint16_t> Static16;
+		std::vector<uint16_t> Frame16;
 		ShellCanvasClass ViewCanvas;
 		std::vector<uint32_t> BaseCache;
 		int BaseCacheFor;
@@ -490,6 +615,7 @@ ShellMenuClass::ShellMenuClass(int & gamemode) :
 	MouseArg(-1),
 	MouseOnAction(false),
 	FocusTime(0),
+	LastHoverSfx(0),
 	TooltipShown(false),
 	StaticDirty(true),
 	ClockMinute(-1),
@@ -505,6 +631,7 @@ ShellMenuClass::ShellMenuClass(int & gamemode) :
 	ViewY(0),
 	StaticCanvas(),
 	Static16(),
+	Frame16(),
 	ViewCanvas(),
 	BaseCache(),
 	BaseCacheFor(-1),
@@ -568,6 +695,7 @@ ShellMenuClass::ShellMenuClass(int & gamemode) :
 	StaticCanvas.Resize(ScreenWidth, ScreenHeight);
 	StaticCanvas.Set_Transform(Scale, OffX, OffY);
 	Static16.assign((size_t)ScreenWidth * ScreenHeight, 0);
+	Frame16.assign((size_t)ScreenWidth * ScreenHeight, 0);
 
 	ViewCanvas.Resize(viewwidth, viewheight);
 	ViewCanvas.Set_Transform(Scale, OffX - ViewX, OffY - ViewY);
@@ -647,7 +775,22 @@ void ShellMenuClass::Refresh_Data(void)
 		return(CompareFileTime(&a.Time, &b.Time) > 0);
 	});
 	for (size_t index = 0; index < Saves.size() && index < 6; index++) {
-		Saves[index].Unrated = Savefile_Is_Unrated(Saves[index].Name.c_str());
+		SaveEntryType & entry = Saves[index];
+		entry.Unrated = Savefile_Is_Unrated(entry.Name.c_str());
+
+		SaveVersionInfo info;
+		if (Get_Savefile_Info(entry.Name.c_str(), &info)) {
+			entry.HasInfo = true;
+			entry.Compatible = Is_Compatible_Save_Version(info.Get_Internal_Version());
+			entry.Description = Shell_From_Ansi(info.Get_Scenario_Description());
+			entry.House = Shell_From_Ansi(info.Get_Player_House());
+			entry.Side = Resolve_Save_Side(info.Get_Player_House());
+			entry.GameKind = info.Get_Game_Type();
+		}
+		if (entry.Description.empty()) {
+			entry.Description = Save_File_Stem(entry.Name);
+		}
+		Load_Save_Preview(entry.Name.c_str(), entry.Thumb, entry.ThumbW, entry.ThumbH);
 	}
 }
 
@@ -783,6 +926,7 @@ int ShellMenuClass::Activate(ShellActionType action)
 {
 	switch (action) {
 		case ACT_SKIRMISH:
+			Shell_Play_Sound(SHELL_SFX_SELECT);
 			return(NSEL_SKIRMISH);
 
 		case ACT_DISCORD_JOIN:
@@ -798,9 +942,11 @@ int ShellMenuClass::Activate(ShellActionType action)
 		case ACT_CNCNET:
 		case ACT_XWIS:
 		{
+			Shell_Play_Sound(SHELL_SFX_SELECT);
 			// Both lobbies run over the menu, so the menu's movie is put away first; a match a
 			// lobby starts is handed to a fresh copy of the game through the spawner.
 			Movie_Stop();
+			Video_Stop();
 			int lobby = action == ACT_XWIS ? Shell_Xwis_Lobby() : Shell_Network_Lobby(action == ACT_LAN);
 			if (lobby == -1 && action == ACT_LAN) {
 				return(NSEL_LAN);
@@ -827,30 +973,39 @@ int ShellMenuClass::Activate(ShellActionType action)
 		}
 
 		case ACT_LOAD:
-			return(SavesPresent ? NSEL_LOAD_MISSION : -1);
+			if (!SavesPresent) return(-1);
+			Shell_Play_Sound(SHELL_SFX_SELECT);
+			return(NSEL_LOAD_MISSION);
 
 		case ACT_OPTIONS:
+			Shell_Play_Sound(SHELL_SFX_SELECT);
 			return(NSEL_OPTIONS);
 
 		case ACT_QUIT:
+			Shell_Play_Sound(SHELL_SFX_BACK);
 			return(NSEL_EXIT);
 
 		case ACT_INTRO:
+			Shell_Play_Sound(SHELL_SFX_SELECT);
 			return(NSEL_INTRO);
 
 		case ACT_CREDITS:
+			Shell_Play_Sound(SHELL_SFX_SELECT);
 			return(NSEL_VIEW_CREDITS);
 
 		case ACT_VERSION:
+			Shell_Play_Sound(SHELL_SFX_SELECT);
 			return(NSEL_VERSION);
 
 		case ACT_WDT:
 			if (!FirestormInstalled) return(-1);
+			Shell_Play_Sound(SHELL_SFX_SELECT);
 			Firestorm = true;
 			Apply_Rules();
 			return(NSEL_WDT);
 
 		case ACT_CAMPAIGN_PAGE:
+			Shell_Play_Sound(SHELL_SFX_SELECT);
 			Page = PAGE_CAMPAIGN;
 			Build_Items();
 			if (Firestorm) Set_Focus(2, false);
@@ -858,12 +1013,14 @@ int ShellMenuClass::Activate(ShellActionType action)
 			return(-1);
 
 		case ACT_MP_PAGE:
+			Shell_Play_Sound(SHELL_SFX_SELECT);
 			Page = PAGE_MULTIPLAYER;
 			Build_Items();
 			return(-1);
 
 		case ACT_BACK:
 		{
+			Shell_Play_Sound(SHELL_SFX_BACK);
 			ShellPageType from = Page;
 			Page = PAGE_MAIN;
 			Build_Items();
@@ -875,6 +1032,7 @@ int ShellMenuClass::Activate(ShellActionType action)
 		{
 			ShellItemType const & item = Items[Focus];
 			if (!item.Enabled || item.Campaign < 0) return(-1);
+			Shell_Play_Sound(SHELL_SFX_SELECT);
 			Firestorm = (item.Preview == PREVIEW_CAMPAIGN_FS);
 			Apply_Rules();
 			Preselect_Campaign(item.Campaign);
@@ -890,8 +1048,10 @@ int ShellMenuClass::Activate(ShellActionType action)
 			if (Page != PAGE_CAMPAIGN || Focus < 0 || Focus >= (int)Items.size()) return(-1);
 			ShellItemType const & item = Items[Focus];
 			if (item.Action != ACT_CAMPAIGN || !item.Enabled || item.Campaign < 0) return(-1);
+			Shell_Play_Sound(SHELL_SFX_SELECT);
 
 			Movie_Stop();
+			Video_Stop();
 			std::string title = std::string(item.Preview == PREVIEW_CAMPAIGN_FS ? "FIRESTORM " : "TIBERIAN SUN ") + (item.Faction == 1 ? "NOD" : "GDI");
 			bool const was = Firestorm;
 			bool const wanted = (item.Preview == PREVIEW_CAMPAIGN_FS);
@@ -926,6 +1086,7 @@ int ShellMenuClass::Activate(ShellActionType action)
 			if (LogoClicks >= 10) {
 				LogoClicks = 0;
 				Movie_Stop();
+				Video_Stop();
 				Shell_Menu_Duel();
 				Keyboard->Clear();
 				StaticDirty = true;
@@ -937,15 +1098,19 @@ int ShellMenuClass::Activate(ShellActionType action)
 		}
 
 		case ACT_STATS:
+			Shell_Play_Sound(SHELL_SFX_SELECT);
 			// The record is read again on the way back, so the preview matches what was shown.
 			Movie_Stop();
+			Video_Stop();
 			Shell_Stats_Screen();
 			Refresh_Data();
 			StaticDirty = true;
 			return(-1);
 
 		case ACT_ACHIEVEMENTS:
+			Shell_Play_Sound(SHELL_SFX_SELECT);
 			Movie_Stop();
+			Video_Stop();
 			Shell_Achievements_Screen();
 			Refresh_Achievement_Item();
 			BaseCacheFor = -1;
@@ -954,16 +1119,20 @@ int ShellMenuClass::Activate(ShellActionType action)
 
 		case ACT_PROFILE:
 			// A new profile has its own saved games, so the archive is looked at again.
-			if (Page == PAGE_MAIN && Shell_Profile_Picker() == 1) {
-				Refresh_Data();
-				Build_Items();
-				StaticDirty = true;
+			if (Page == PAGE_MAIN) {
+				Shell_Play_Sound(SHELL_SFX_SELECT);
+				if (Shell_Profile_Picker() == 1) {
+					Refresh_Data();
+					Build_Items();
+					StaticDirty = true;
+				}
 			}
 			return(-1);
 
 		case ACT_DIFFICULTY:
 			if (Page == PAGE_CAMPAIGN) {
 				int step = (MouseOnAction && MouseAction == ACT_DIFFICULTY && MouseArg == 0) ? -1 : 1;
+				Shell_Play_Sound(SHELL_SFX_TOGGLE, step > 0 ? 1050 : 940);
 				Options.Difficulty = (Options.Difficulty + step + OptionsClass::MAX_DIFFICULTY_SETTING) % OptionsClass::MAX_DIFFICULTY_SETTING;
 				Options.Save_Settings();
 				StaticDirty = true;
@@ -974,7 +1143,7 @@ int ShellMenuClass::Activate(ShellActionType action)
 }
 
 
-int ShellMenuClass::Handle_Input(void)
+int ShellMenuClass::Handle_Input(DWORD now)
 {
 	int mousex = Get_Mouse_X();
 	int mousey = Get_Mouse_Y();
@@ -1003,12 +1172,21 @@ int ShellMenuClass::Handle_Input(void)
 
 	if (MouseOnAction != wason || (MouseOnAction && (MouseAction != wasaction || MouseArg != wasarg))) {
 		StaticDirty = true;
+		if (MouseOnAction && MouseAction != ACT_LOGO && now - LastHoverSfx >= 35) {
+			Shell_Play_Sound(SHELL_SFX_ROLLOVER);
+			LastHoverSfx = now;
+		}
 	}
 
 	static int _lastx = -1;
 	static int _lasty = -1;
 	if ((mousex != _lastx || mousey != _lasty) && MouseItem >= 0) {
+		int const prev = Focus;
 		Set_Focus(MouseItem, true);
+		if (Focus != prev && now - LastHoverSfx >= 35) {
+			Shell_Play_Sound(SHELL_SFX_ROLLOVER);
+			LastHoverSfx = now;
+		}
 	}
 	_lastx = mousex;
 	_lasty = mousey;
@@ -1042,12 +1220,26 @@ int ShellMenuClass::Handle_Input(void)
 
 		switch (code) {
 			case VK_UP:
+			{
+				int const prev = Focus;
 				Set_Focus(Next_Enabled(Focus, -1), false);
+				if (Focus != prev && now - LastHoverSfx >= 35) {
+					Shell_Play_Sound(SHELL_SFX_ROLLOVER);
+					LastHoverSfx = now;
+				}
 				break;
+			}
 
 			case VK_DOWN:
+			{
+				int const prev = Focus;
 				Set_Focus(Next_Enabled(Focus, 1), false);
+				if (Focus != prev && now - LastHoverSfx >= 35) {
+					Shell_Play_Sound(SHELL_SFX_ROLLOVER);
+					LastHoverSfx = now;
+				}
 				break;
+			}
 
 			case VK_RETURN:
 				if (Items[Focus].Enabled) {
@@ -1063,7 +1255,14 @@ int ShellMenuClass::Handle_Input(void)
 				if (Items[Focus].Action == ACT_QUIT) {
 					return(Activate(ACT_QUIT));
 				}
-				Set_Focus((int)Items.size() - 1, false);
+				{
+					int const prev = Focus;
+					Set_Focus((int)Items.size() - 1, false);
+					if (Focus != prev && now - LastHoverSfx >= 35) {
+						Shell_Play_Sound(SHELL_SFX_ROLLOVER);
+						LastHoverSfx = now;
+					}
+				}
 				break;
 
 			case 'P':
@@ -1125,6 +1324,8 @@ int ShellMenuClass::Run(void)
 	}
 
 	if (Shell_Shot_Folder() != nullptr) {
+		Shoot_Views(Shell_Shot_Folder());
+		Shell_Options_Shoot(Shell_Shot_Folder());
 		Shell_Reconnect_Shoot(Shell_Shot_Folder());
 		Shell_Desync_Shoot(Shell_Shot_Folder());
 		Shell_Lobby_Shoot(Shell_Shot_Folder());
@@ -1154,13 +1355,13 @@ int ShellMenuClass::Run(void)
 		LARGE_INTEGER frequency, t0, t1, t2, t3, t4;
 		QueryPerformanceFrequency(&frequency);
 		QueryPerformanceCounter(&t0);
-		result = Handle_Input();
+		DWORD now = GetTickCount();
+		result = Handle_Input(now);
 		if (result != -1) {
 			break;
 		}
 		QueryPerformanceCounter(&t1);
 
-		DWORD now = GetTickCount();
 		if (!TooltipShown && now - FocusTime > 300) {
 			TooltipShown = true;
 			StaticDirty = true;
@@ -1181,7 +1382,25 @@ int ShellMenuClass::Run(void)
 		Render_View();
 		QueryPerformanceCounter(&t3);
 
-		Shell_Copy_16(*HiddenSurface, Static16.data(), ScreenWidth, ScreenHeight);
+		float scroll_x = 0.0f;
+		float scroll_y = 0.0f;
+		Shell_Grid_Scroll_At(t0.QuadPart, frequency.QuadPart, scroll_x, scroll_y);
+		if (Frame16.size() != Static16.size()) {
+			Frame16.resize(Static16.size());
+		}
+		std::memcpy(Frame16.data(), Static16.data(), Static16.size() * sizeof(uint16_t));
+		Shell_Draw_Grid_Masked_16(
+			Frame16.data(),
+			ScreenWidth,
+			StaticCanvas.Get_Pixels(),
+			ShellGrid::MASK_SENTINEL,
+			ScreenWidth,
+			ScreenHeight,
+			scroll_x,
+			scroll_y
+		);
+
+		Shell_Copy_16(*HiddenSurface, Frame16.data(), ScreenWidth, ScreenHeight);
 		ViewCanvas.Copy_To_Surface(*HiddenSurface, ViewX, ViewY);
 		Update_Visible_Surface(HiddenSurface);
 		Shell_Transition_Shown("the main menu");
@@ -1201,6 +1420,7 @@ int ShellMenuClass::Run(void)
 	}
 
 	Movie_Stop();
+	Video_Stop();
 	OwnerDraw::Release_Mouse();
 	Keyboard->Clear();
 	return(result);
@@ -1216,13 +1436,7 @@ void ShellMenuClass::Render_Static(void)
 	ShellCanvasClass & canvas = StaticCanvas;
 	Hits.clear();
 
-	canvas.Clear(SHELL_BLACK);
-	for (float x = 0.0f; x <= SHELL_DESIGN_WIDTH; x += 80.0f) {
-		canvas.Line(x, 0.0f, x, (float)SHELL_DESIGN_HEIGHT, 2.0f, SHELL_GRID);
-	}
-	for (float y = 0.0f; y <= SHELL_DESIGN_HEIGHT; y += 80.0f) {
-		canvas.Line(0.0f, y, (float)SHELL_DESIGN_WIDTH, y, 2.0f, SHELL_GRID);
-	}
+	canvas.Clear(ShellGrid::MASK_SENTINEL);
 
 	Render_Header(canvas);
 	Render_Nav(canvas);
@@ -1234,6 +1448,7 @@ void ShellMenuClass::Render_Static(void)
 	Render_Strip(canvas);
 	Render_Tooltip(canvas);
 
+	canvas.Sync();
 	canvas.Copy_To_16(Static16.data(), ScreenWidth, ScreenWidth, ScreenHeight, 0, 0);
 	StaticDirty = false;
 }
@@ -1870,6 +2085,100 @@ void ShellMenuClass::Render_View(void)
 }
 
 
+void ShellMenuClass::Shoot_Views(char const * folder)
+{
+	if (folder == nullptr || folder[0] == '\0') {
+		return;
+	}
+	int const width = 1920;
+	int const height = 1080;
+	auto render_and_write = [&](char const * file_name, ShellPreviewType preview, float t) {
+		ShellCanvasClass canvas;
+		if (!canvas.Resize(width, height)) {
+			return;
+		}
+		float const scale = std::min(width / (float)SHELL_DESIGN_WIDTH, height / (float)SHELL_DESIGN_HEIGHT);
+		float const off_x = (width - SHELL_DESIGN_WIDTH * scale) / 2.0f;
+		float const off_y = (height - SHELL_DESIGN_HEIGHT * scale) / 2.0f;
+		canvas.Set_Transform(scale, off_x, off_y);
+		canvas.Clear(SHELL_BLACK);
+
+		Render_Header(canvas);
+		Render_Nav(canvas);
+		Render_Footer(canvas);
+		canvas.Fill(VIEW_X, VIEW_Y, VIEW_W, VIEW_H, SHELL_PANEL);
+		Render_Strip(canvas);
+
+		canvas.Set_Clip(VIEW_X + 2.0f, VIEW_Y + 2.0f, VIEW_W - 4.0f, VIEW_H - 4.0f);
+		if (preview == PREVIEW_NETWORK) {
+			Draw_Network_Base(canvas);
+			char socket[32];
+			snprintf(socket, sizeof(socket), "SOCKET %d", NetSocket);
+			View_Chrome(canvas, "VIEW 01 " DOT " GLOBAL NETWORK", "LAN " DOT " CNCNET", socket);
+			Draw_Network_Frame(canvas, t);
+		} else if (preview == PREVIEW_ARCHIVE) {
+			Draw_Archive_Base(canvas);
+			Draw_Archive_Frame(canvas, t);
+		}
+		canvas.Clear_Clip();
+		canvas.Frame(VIEW_X, VIEW_Y, VIEW_W, VIEW_H, 2.0f, SHELL_RULE);
+		canvas.Sync();
+
+		char path[MAX_PATH];
+		snprintf(path, sizeof(path), "%s/%s", folder, file_name);
+		FILE * file = fopen(path, "wb");
+		if (file == nullptr) {
+			return;
+		}
+		uint32_t const image = (uint32_t)width * (uint32_t)height * 4u;
+		uint8_t header[54] = {'B', 'M'};
+		auto put32 = [&header](int at, uint32_t value) {
+			for (int byte = 0; byte < 4; byte++) header[at + byte] = (uint8_t)(value >> (8 * byte));
+		};
+		put32(2, 54u + image);
+		put32(10, 54u);
+		put32(14, 40u);
+		put32(18, (uint32_t)width);
+		put32(22, (uint32_t)-height);
+		header[26] = 1;
+		header[28] = 32;
+		put32(34, image);
+		fwrite(header, 1, sizeof(header), file);
+		fwrite(canvas.Get_Pixels(), 4, (size_t)width * height, file);
+		fclose(file);
+		DebugString("[SHELLSHOT] %s %dx%d\n", path, width, height);
+	};
+
+	ShellPageType const saved_page = Page;
+	int const saved_focus = Focus;
+
+	Page = PAGE_MULTIPLAYER;
+	Build_Items();
+	for (int i = 0; i < (int)Items.size(); i++) {
+		if (Items[i].Preview == PREVIEW_NETWORK) {
+			Focus = i;
+			break;
+		}
+	}
+	render_and_write("menu_network_1920x1080.bmp", PREVIEW_NETWORK, 4.5f);
+
+	Page = PAGE_MAIN;
+	Build_Items();
+	for (int i = 0; i < (int)Items.size(); i++) {
+		if (Items[i].Action == ACT_LOAD || Items[i].Preview == PREVIEW_ARCHIVE) {
+			Focus = i;
+			break;
+		}
+	}
+	render_and_write("menu_archive_1920x1080.bmp", PREVIEW_ARCHIVE, 3.8f);
+
+	Page = saved_page;
+	Build_Items();
+	Focus = std::clamp(saved_focus, 0, std::max(0, (int)Items.size() - 1));
+	BaseCacheFor = -1;
+}
+
+
 void ShellMenuClass::Build_Preview_Base(ShellPreviewType preview)
 {
 	ShellCanvasClass & canvas = ViewCanvas;
@@ -1882,7 +2191,7 @@ void ShellMenuClass::Build_Preview_Base(ShellPreviewType preview)
 
 		case PREVIEW_NETWORK:
 		{
-			Draw_World(canvas);
+			Draw_Network_Base(canvas);
 			char socket[32];
 			snprintf(socket, sizeof(socket), "SOCKET %d", NetSocket);
 			View_Chrome(canvas, "VIEW 01 " DOT " GLOBAL NETWORK", "LAN " DOT " CNCNET", socket);
@@ -2073,7 +2382,7 @@ void ShellMenuClass::Draw_Skirmish_Frame(ShellCanvasClass & canvas, float t)
 
 
 //---------------------------------------------------------------------------------------
-// Multiplayer: link establishment
+// Multiplayer: WDT/DEFCON/EVA global network link map
 //---------------------------------------------------------------------------------------
 
 namespace {
@@ -2085,31 +2394,523 @@ void World_Point(float longitude, float latitude, float lift, float * out)
 	WORLD_ISO.At(longitude / 18.0f, -latitude / 18.0f, lift, out);
 }
 
+float const NET_MAP_X = VIEW_X + 72.0f;
+float const NET_MAP_Y = VIEW_Y + 148.0f;
+float const NET_MAP_W = VIEW_W - 144.0f;
+float const NET_MAP_H = VIEW_H - 284.0f;
+float const NET_LAT_MIN = -58.0f;
+float const NET_LAT_MAX = 82.0f;
+
+void Net_Point(float longitude, float latitude, float * out)
+{
+	out[0] = NET_MAP_X + (longitude + 180.0f) * (NET_MAP_W / 360.0f);
+	out[1] = NET_MAP_Y + (NET_LAT_MAX - latitude) * (NET_MAP_H / (NET_LAT_MAX - NET_LAT_MIN));
+}
+
 struct WorldNodeType
 {
 	char const * Code;
 	float Longitude;
 	float Latitude;
+	float LabelDx;
+	float LabelDy;
+	ShellAlignType Align;
 };
 
 WorldNodeType const WORLD_NODES[] = {
-	{"VAN", -123.1f, 49.3f}, {"NYC", -74.0f, 40.7f}, {"SAO", -46.6f, -23.5f}, {"LON", -0.1f, 51.5f},
-	{"BER", 13.4f, 52.5f}, {"CAI", 31.2f, 30.0f}, {"MOS", 37.6f, 55.8f}, {"JNB", 28.0f, -26.2f},
-	{"BOM", 72.8f, 19.1f}, {"PEK", 116.4f, 39.9f}, {"TYO", 139.7f, 35.7f}, {"SYD", 151.2f, -33.9f},
+	{"VAN", -123.1f, 49.3f, -14.0f, -10.0f, SHELL_ALIGN_RIGHT},
+	{"NYC",  -74.0f, 40.7f,  14.0f,   4.0f, SHELL_ALIGN_LEFT},
+	{"SAO",  -46.6f,-23.5f,  14.0f, -10.0f, SHELL_ALIGN_LEFT},
+	{"LON",   -0.1f, 51.5f, -14.0f, -10.0f, SHELL_ALIGN_RIGHT},
+	{"BER",   13.4f, 52.5f,  14.0f, -12.0f, SHELL_ALIGN_LEFT},
+	{"CAI",   31.2f, 30.0f,  14.0f,   4.0f, SHELL_ALIGN_LEFT},
+	{"MOS",   37.6f, 55.8f,  14.0f, -14.0f, SHELL_ALIGN_LEFT},
+	{"JNB",   28.0f,-26.2f,  14.0f, -10.0f, SHELL_ALIGN_LEFT},
+	{"BOM",   72.8f, 19.1f, -14.0f,   2.0f, SHELL_ALIGN_RIGHT},
+	{"PEK",  116.4f, 39.9f, -14.0f, -14.0f, SHELL_ALIGN_RIGHT},
+	{"TYO",  139.7f, 35.7f,  14.0f, -10.0f, SHELL_ALIGN_LEFT},
+	{"SYD",  151.2f,-33.9f,  14.0f, -10.0f, SHELL_ALIGN_LEFT},
 };
 
 int const WORLD_LINKS[][2] = {
 	{0, 1}, {1, 3}, {1, 2}, {3, 4}, {4, 6}, {3, 5}, {5, 7}, {5, 8}, {8, 9}, {9, 10}, {10, 11}, {6, 9}, {0, 10}, {2, 7},
 };
 
-// A link arcs up off the map in proportion to its length, like a flight path.
-void Link_Point(int from, int to, float u, float * out)
+void Net_Slerp(float lat0, float lon0, float lat1, float lon1, float u, float & out_lat, float & out_lon)
 {
+	float const rad = PI / 180.0f;
+	float const clat0 = std::cos(lat0 * rad);
+	float const clat1 = std::cos(lat1 * rad);
+	float const ax = clat0 * std::cos(lon0 * rad);
+	float const ay = clat0 * std::sin(lon0 * rad);
+	float const az = std::sin(lat0 * rad);
+	float const bx = clat1 * std::cos(lon1 * rad);
+	float const by = clat1 * std::sin(lon1 * rad);
+	float const bz = std::sin(lat1 * rad);
+
+	float const dot = std::clamp(ax * bx + ay * by + az * bz, -1.0f, 1.0f);
+	float const omega = std::acos(dot);
+	if (omega < 1e-4f) {
+		out_lat = lat0 + (lat1 - lat0) * u;
+		out_lon = lon0 + (lon1 - lon0) * u;
+		return;
+	}
+	float const s = std::sin(omega);
+	float const wa = std::sin((1.0f - u) * omega) / s;
+	float const wb = std::sin(u * omega) / s;
+	float const vx = ax * wa + bx * wb;
+	float const vy = ay * wa + by * wb;
+	float const vz = az * wa + bz * wb;
+	float const len = std::sqrt(vx * vx + vy * vy + vz * vz);
+	if (len < 1e-6f) {
+		out_lat = lat0;
+		out_lon = lon0;
+		return;
+	}
+	out_lat = std::asin(std::clamp(vz / len, -1.0f, 1.0f)) / rad;
+	out_lon = std::atan2(vy, vx) / rad;
+}
+
+void Net_Draw_Arc(ShellCanvasClass & canvas, int from, int to, float max_u, float thickness, unsigned rgb, int alpha, float * out_end = nullptr)
+{
+	if (max_u <= 0.01f) {
+		return;
+	}
 	WorldNodeType const & a = WORLD_NODES[from];
 	WorldNodeType const & b = WORLD_NODES[to];
-	float length = std::hypot(b.Longitude - a.Longitude, b.Latitude - a.Latitude);
-	float lift = std::sin(u * PI) * length / 40.0f;
-	World_Point(a.Longitude + (b.Longitude - a.Longitude) * u, a.Latitude + (b.Latitude - a.Latitude) * u, lift, out);
+	int const steps = 32;
+	std::vector<float> points;
+	float prev_lat = a.Latitude;
+	float prev_lon = a.Longitude;
+	float end_pt[2] = {0.0f, 0.0f};
+
+	for (int step = 0; step <= steps; step++) {
+		float const u = max_u * step / (float)steps;
+		float lat = 0.0f;
+		float lon = 0.0f;
+		Net_Slerp(a.Latitude, a.Longitude, b.Latitude, b.Longitude, u, lat, lon);
+
+		if (step > 0 && std::fabs(lon - prev_lon) > 180.0f) {
+			float edge_lon_a = 180.0f;
+			float edge_lon_b = -180.0f;
+			float unwrap = lon + 360.0f;
+			if (lon - prev_lon > 180.0f) {
+				edge_lon_a = -180.0f;
+				edge_lon_b = 180.0f;
+				unwrap = lon - 360.0f;
+			}
+			float const denom = unwrap - prev_lon;
+			float const frac = std::fabs(denom) > 1e-4f ? std::clamp((edge_lon_a - prev_lon) / denom, 0.0f, 1.0f) : 0.5f;
+			float const edge_lat = prev_lat + (lat - prev_lat) * frac;
+			float edge_pt[2];
+			Net_Point(edge_lon_a, edge_lat, edge_pt);
+			points.push_back(edge_pt[0]);
+			points.push_back(edge_pt[1]);
+			if (points.size() >= 4) {
+				canvas.Polyline(points.data(), (int)points.size() / 2, thickness, rgb, alpha);
+			}
+			points.clear();
+			Net_Point(edge_lon_b, edge_lat, edge_pt);
+			points.push_back(edge_pt[0]);
+			points.push_back(edge_pt[1]);
+		}
+
+		float pt[2];
+		Net_Point(lon, lat, pt);
+		points.push_back(pt[0]);
+		points.push_back(pt[1]);
+		end_pt[0] = pt[0];
+		end_pt[1] = pt[1];
+		prev_lat = lat;
+		prev_lon = lon;
+	}
+	if (points.size() >= 4) {
+		canvas.Polyline(points.data(), (int)points.size() / 2, thickness, rgb, alpha);
+	}
+	if (out_end != nullptr) {
+		out_end[0] = end_pt[0];
+		out_end[1] = end_pt[1];
+	}
+}
+
+struct NetVecItemType
+{
+	uint32_t First = 0;
+	uint32_t Count = 0;
+};
+
+struct NetVecLayerType
+{
+	uint8_t Kind = 1;
+	uint8_t Ink = 255;
+	std::vector<NetVecItemType> Items;
+};
+
+struct NetVecEarthType
+{
+	bool Loaded = false;
+	bool Available = false;
+	std::vector<NetVecLayerType> Layers;
+	std::vector<float> Points;	// Stored as (lat, lon) pairs from the coarsest LOD of Shell\EARTHVEC.BIN.
+};
+
+NetVecEarthType & Get_Net_Vec_Earth(void)
+{
+	static NetVecEarthType _earth;
+	if (_earth.Loaded) {
+		return(_earth);
+	}
+	_earth.Loaded = true;
+
+	wchar_t path[MAX_PATH * 2];
+	GetModuleFileNameW(NULL, path, MAX_PATH);
+	wchar_t * slash = wcsrchr(path, L'\\');
+	if (slash != nullptr) slash[1] = L'\0'; else path[0] = L'\0';
+	wcscat_s(path, sizeof(path) / sizeof(path[0]), L"Shell\\EARTHVEC.BIN");
+	FILE * file = nullptr;
+	_wfopen_s(&file, path, L"rb");
+	if (file == nullptr) {
+		return(_earth);
+	}
+	fseek(file, 0, SEEK_END);
+	long size = ftell(file);
+	fseek(file, 0, SEEK_SET);
+	std::vector<uint8_t> bytes((size_t)std::max(0L, size));
+	bool const read = size > 16 && fread(bytes.data(), 1, bytes.size(), file) == bytes.size();
+	fclose(file);
+	if (!read || memcmp(bytes.data(), "EVEC", 4) != 0) {
+		return(_earth);
+	}
+
+	size_t at = 4;
+	auto take = [&](void * out, size_t length) {
+		if (at + length > bytes.size()) return(false);
+		memcpy(out, bytes.data() + at, length);
+		at += length;
+		return(true);
+	};
+
+	uint32_t version = 0;
+	uint32_t lods = 0;
+	if (!take(&version, 4) || !take(&lods, 4) || version != 1 || lods == 0 || lods > 16) {
+		return(_earth);
+	}
+	at += (size_t)lods * 4;
+	if (at > bytes.size()) {
+		return(_earth);
+	}
+
+	// Only the coarsest LOD (0.1 deg tolerance) is needed for the full-globe overview, keeping load instant.
+	for (uint32_t lod = 0; lod < lods; lod++) {
+		uint32_t layers = 0;
+		if (!take(&layers, 4) || layers > 64) {
+			_earth.Layers.clear();
+			_earth.Points.clear();
+			return(_earth);
+		}
+		bool const keep = (lod + 1 == lods);
+		if (keep) {
+			_earth.Layers.resize(layers);
+		}
+		for (uint32_t l = 0; l < layers; l++) {
+			uint8_t head[4] = {};
+			uint32_t items = 0;
+			if (!take(head, 4) || !take(&items, 4)) {
+				_earth.Layers.clear();
+				_earth.Points.clear();
+				return(_earth);
+			}
+			if (keep) {
+				_earth.Layers[l].Kind = head[0];
+				_earth.Layers[l].Ink = head[1];
+				_earth.Layers[l].Items.resize(items);
+			}
+			for (uint32_t i = 0; i < items; i++) {
+				uint32_t count = 0;
+				float box[4] = {};
+				if (!take(&count, 4) || !take(box, 16)) {
+					_earth.Layers.clear();
+					_earth.Points.clear();
+					return(_earth);
+				}
+				size_t const byte_len = (size_t)count * 8;
+				if (at + byte_len > bytes.size()) {
+					_earth.Layers.clear();
+					_earth.Points.clear();
+					return(_earth);
+				}
+				if (keep) {
+					NetVecItemType & item = _earth.Layers[l].Items[i];
+					item.Count = count;
+					item.First = (uint32_t)(_earth.Points.size() / 2);
+					size_t const base = _earth.Points.size();
+					_earth.Points.resize(base + (size_t)count * 2);
+					memcpy(_earth.Points.data() + base, bytes.data() + at, byte_len);
+				}
+				at += byte_len;
+			}
+		}
+	}
+
+	_earth.Points.shrink_to_fit();
+	_earth.Available = !_earth.Layers.empty();
+	return(_earth);
+}
+
+struct NetEdgeType
+{
+	float X0, Y0, X1, Y1;
+};
+
+struct NetSegType
+{
+	float X0, Y0, X1, Y1;
+	float YMin, YMax;
+	uint8_t Ink;
+};
+
+void Net_Fill_Rows(std::vector<NetEdgeType> const & edges, int width, int height, uint8_t * coverage)
+{
+	std::fill(coverage, coverage + (size_t)width * height, 0);
+	std::vector<NetEdgeType const *> local;
+	local.reserve(edges.size());
+	for (NetEdgeType const & edge : edges) {
+		if (edge.Y1 > 0.0f && edge.Y0 < (float)height) {
+			local.push_back(&edge);
+		}
+	}
+	std::sort(local.begin(), local.end(), [](NetEdgeType const * a, NetEdgeType const * b) {return(a->Y0 < b->Y0);});
+
+	std::vector<int> run((size_t)width + 2);
+	std::vector<int> part((size_t)width + 2);
+	std::vector<NetEdgeType const *> active;
+	std::vector<float> cross;
+	size_t next = 0;
+
+	for (int row = 0; row < height; row++) {
+		std::fill(run.begin(), run.end(), 0);
+		std::fill(part.begin(), part.end(), 0);
+		for (int sub = 0; sub < 4; sub++) {
+			float const y = row + (sub + 0.5f) * 0.25f;
+			while (next < local.size() && local[next]->Y0 <= y) {
+				if (local[next]->Y1 > y) active.push_back(local[next]);
+				next++;
+			}
+			cross.clear();
+			for (size_t i = 0; i < active.size(); ) {
+				NetEdgeType const * edge = active[i];
+				if (edge->Y1 <= y) {
+					active[i] = active.back();
+					active.pop_back();
+					continue;
+				}
+				cross.push_back(edge->X0 + (y - edge->Y0) * (edge->X1 - edge->X0) / (edge->Y1 - edge->Y0));
+				i++;
+			}
+			std::sort(cross.begin(), cross.end());
+			for (size_t i = 0; i + 1 < cross.size(); i += 2) {
+				float const xa = std::max(cross[i], 0.0f);
+				float const xb = std::min(cross[i + 1], (float)width);
+				if (xb <= xa) continue;
+				int const ia = (int)xa;
+				int const ib = (int)xb;
+				if (ia == ib) {
+					part[ia] += (int)((xb - xa) * 64.0f + 0.5f);
+					continue;
+				}
+				part[ia] += (int)((ia + 1 - xa) * 64.0f + 0.5f);
+				run[ia + 1] += 64;
+				run[ib] -= 64;
+				if (ib < width) part[ib] += (int)((xb - ib) * 64.0f + 0.5f);
+			}
+		}
+		uint8_t * out = coverage + (size_t)row * width;
+		int level = 0;
+		for (int x = 0; x < width; x++) {
+			level += run[x];
+			out[x] = (uint8_t)std::min(255, level + part[x]);
+		}
+	}
+}
+
+void Net_Stroke_Rows(std::vector<NetSegType> const & segs, int width, int height, float half_width, uint8_t * ink)
+{
+	std::fill(ink, ink + (size_t)width * height, 0);
+	float const reach = half_width + 1.0f;
+	for (NetSegType const & seg : segs) {
+		if (seg.YMax + reach < 0.0f || seg.YMin - reach >= (float)height) continue;
+		float const dx = seg.X1 - seg.X0;
+		float const dy = seg.Y1 - seg.Y0;
+		float const length2 = dx * dx + dy * dy;
+		int const r0 = std::max(0, (int)std::floor(seg.YMin - reach));
+		int const r1 = std::min(height - 1, (int)std::ceil(seg.YMax + reach));
+		for (int row = r0; row <= r1; row++) {
+			float const yc = row + 0.5f;
+			float ta = 0.0f;
+			float tb = 1.0f;
+			if (std::fabs(dy) > 1e-4f) {
+				ta = (yc - reach - seg.Y0) / dy;
+				tb = (yc + reach - seg.Y0) / dy;
+				if (ta > tb) std::swap(ta, tb);
+				ta = std::max(ta, 0.0f);
+				tb = std::min(tb, 1.0f);
+				if (ta > tb) continue;
+			} else if (std::fabs(seg.Y0 - yc) > reach) {
+				continue;
+			}
+			float xa = seg.X0 + dx * ta;
+			float xb = seg.X0 + dx * tb;
+			if (xa > xb) std::swap(xa, xb);
+			int const c0 = std::max(0, (int)std::floor(xa - reach));
+			int const c1 = std::min(width - 1, (int)std::ceil(xb + reach));
+			uint8_t * out = ink + (size_t)row * width;
+			for (int col = c0; col <= c1; col++) {
+				float const px = col + 0.5f - seg.X0;
+				float const py = yc - seg.Y0;
+				float const u = length2 > 0.0f ? std::clamp((px * dx + py * dy) / length2, 0.0f, 1.0f) : 0.0f;
+				float const ex = px - dx * u;
+				float const ey = py - dy * u;
+				float const cover = half_width + 0.5f - std::sqrt(ex * ex + ey * ey);
+				if (cover <= 0.0f) continue;
+				int const value = (int)(std::min(cover, 1.0f) * seg.Ink + 0.5f);
+				if (value > out[col]) out[col] = (uint8_t)value;
+			}
+		}
+	}
+}
+
+inline void Net_Blend_Coverage(uint32_t * pixels, int stride, int left, int top, int bw, int bh, uint8_t const * cov, unsigned rgb)
+{
+	unsigned const sr = (rgb >> 16) & 0xFFu;
+	unsigned const sg = (rgb >> 8) & 0xFFu;
+	unsigned const sb = rgb & 0xFFu;
+	for (int row = 0; row < bh; row++) {
+		uint8_t const * c = cov + (size_t)row * bw;
+		uint32_t * dst = pixels + (size_t)(top + row) * stride + left;
+		for (int col = 0; col < bw; col++) {
+			unsigned const a = c[col];
+			if (a == 0) continue;
+			if (a >= 255) {
+				dst[col] = 0xFF000000u | (sr << 16) | (sg << 8) | sb;
+				continue;
+			}
+			unsigned const keep = 255u - a;
+			uint32_t const px = dst[col];
+			unsigned const r = (sr * a + ((px >> 16) & 0xFFu) * keep + 127u) / 255u;
+			unsigned const g = (sg * a + ((px >> 8) & 0xFFu) * keep + 127u) / 255u;
+			unsigned const b = (sb * a + (px & 0xFFu) * keep + 127u) / 255u;
+			dst[col] = 0xFF000000u | (r << 16) | (g << 8) | b;
+		}
+	}
+}
+
+void Draw_Net_Vec_Earth(ShellCanvasClass & canvas, NetVecEarthType const & earth)
+{
+	canvas.Sync();
+	float scale = 1.0f;
+	float offx = 0.0f;
+	float offy = 0.0f;
+	canvas.Get_Transform(scale, offx, offy);
+
+	int const cw = canvas.Get_Width();
+	int const ch = canvas.Get_Height();
+	int const left = std::clamp((int)std::floor(offx + NET_MAP_X * scale + 0.5f), 0, cw);
+	int const top = std::clamp((int)std::floor(offy + NET_MAP_Y * scale + 0.5f), 0, ch);
+	int const right = std::clamp((int)std::floor(offx + (NET_MAP_X + NET_MAP_W) * scale + 0.5f), 0, cw);
+	int const bottom = std::clamp((int)std::floor(offy + (NET_MAP_Y + NET_MAP_H) * scale + 0.5f), 0, ch);
+	int const bw = right - left;
+	int const bh = bottom - top;
+	if (bw <= 0 || bh <= 0) {
+		return;
+	}
+
+	std::vector<NetEdgeType> edges;
+	std::vector<NetSegType> offshore_segs;
+	std::vector<NetSegType> border_segs;
+	std::vector<NetSegType> coast_segs;
+
+	float const sx = (NET_MAP_W / 360.0f) * scale;
+	float const sy = (NET_MAP_H / (NET_LAT_MAX - NET_LAT_MIN)) * scale;
+	float const origin_x = offx + NET_MAP_X * scale - (float)left;
+	float const origin_y = offy + NET_MAP_Y * scale - (float)top;
+	float const reach = std::max(1.0f, 1.35f * scale) * 0.5f + 2.0f;
+	float const * points = earth.Points.data();
+
+	for (NetVecLayerType const & layer : earth.Layers) {
+		bool const fill = layer.Kind == 0;
+		for (NetVecItemType const & item : layer.Items) {
+			float const * p = points + (size_t)item.First * 2;
+			uint32_t const count = item.Count;
+			if (count < 2) continue;
+
+			float px = 0.0f;
+			float py = 0.0f;
+			float plon = 0.0f;
+			for (uint32_t i = 0; i <= count; i++) {
+				if (i == count && !fill) break;
+				uint32_t const k = (i == count) ? 0u : i;
+				float const lat = p[k * 2];
+				float const lon = p[k * 2 + 1];
+				float const x = origin_x + (lon + 180.0f) * sx;
+				float const y = origin_y + (NET_LAT_MAX - lat) * sy;
+				if (i > 0 && std::fabs(lon - plon) <= 180.0f) {
+					bool const vis_y = !((py < -reach && y < -reach) || (py > (float)bh + reach && y > (float)bh + reach));
+					if (fill && vis_y && py != y) {
+						edges.push_back(py < y ? NetEdgeType{px, py, x, y} : NetEdgeType{x, y, px, py});
+					}
+					if (vis_y && !((px < -reach && x < -reach) || (px > (float)bw + reach && x > (float)bw + reach))) {
+						NetSegType seg = {px, py, x, y, std::min(py, y), std::max(py, y), layer.Ink};
+						if (fill) {
+							coast_segs.push_back(seg);
+						} else if (layer.Ink <= 45) {
+							seg.Ink = (uint8_t)std::min(255, (int)layer.Ink * 5);
+							offshore_segs.push_back(seg);
+						} else {
+							seg.Ink = (uint8_t)std::min(255, (int)layer.Ink * 2);
+							border_segs.push_back(seg);
+						}
+					}
+				}
+				px = x;
+				py = y;
+				plon = lon;
+			}
+		}
+	}
+
+	uint32_t * pixels = canvas.Get_Pixels();
+	std::vector<uint8_t> buf((size_t)bw * bh, 0);
+
+	// Offshore depth contours glow faintly over the ocean before landmasses are filled over them.
+	if (!offshore_segs.empty()) {
+		Net_Stroke_Rows(offshore_segs, bw, bh, std::max(0.55f, 0.75f * scale), buf.data());
+		Net_Blend_Coverage(pixels, cw, left, top, bw, bh, buf.data(), 0x1A3548);
+	}
+	if (!edges.empty()) {
+		Net_Fill_Rows(edges, bw, bh, buf.data());
+		Net_Blend_Coverage(pixels, cw, left, top, bw, bh, buf.data(), 0x131A22);
+	}
+	if (!border_segs.empty()) {
+		Net_Stroke_Rows(border_segs, bw, bh, std::max(0.5f, 0.65f * scale), buf.data());
+		Net_Blend_Coverage(pixels, cw, left, top, bw, bh, buf.data(), 0x2C3D4E);
+	}
+	if (!coast_segs.empty()) {
+		Net_Stroke_Rows(coast_segs, bw, bh, std::max(0.75f, 0.95f * scale), buf.data());
+		Net_Blend_Coverage(pixels, cw, left, top, bw, bh, buf.data(), 0x527894);
+	}
+}
+
+void Draw_EVA_Corner_Brackets(ShellCanvasClass & canvas, float x, float y, float w, float h, float len, float thick, unsigned rgb, int alpha = 255)
+{
+	float const segs[8][4] = {
+		{x, y, x + len, y}, {x, y, x, y + len},
+		{x + w - len, y, x + w, y}, {x + w, y, x + w, y + len},
+		{x, y + h, x + len, y + h}, {x, y + h - len, x, y + h},
+		{x + w - len, y + h, x + w, y + h}, {x + w, y + h - len, x + w, y + h},
+	};
+	for (auto const & s : segs) {
+		canvas.Line(s[0], s[1], s[2], s[3], thick, rgb, alpha);
+	}
 }
 
 }
@@ -2153,157 +2954,558 @@ void ShellMenuClass::Draw_World(ShellCanvasClass & canvas)
 }
 
 
+void ShellMenuClass::Draw_Network_Base(ShellCanvasClass & canvas)
+{
+	canvas.Fill(NET_MAP_X, NET_MAP_Y, NET_MAP_W, NET_MAP_H, 0x06090D);
+
+	NetVecEarthType const & earth = Get_Net_Vec_Earth();
+	if (earth.Available) {
+		Draw_Net_Vec_Earth(canvas, earth);
+	} else {
+		canvas.Set_Clip(NET_MAP_X, NET_MAP_Y, NET_MAP_W, NET_MAP_H);
+		int16_t const * data = WORLD_MAP_DATA;
+		while (*data != 0) {
+			int count = *data++;
+			std::vector<float> xy((size_t)count * 2);
+			for (int index = 0; index < count; index++) {
+				Net_Point(data[index * 2] / 10.0f, data[index * 2 + 1] / 10.0f, &xy[index * 2]);
+			}
+			data += count * 2;
+			canvas.Polygon_Any(xy.data(), count, 0x131A22);
+			canvas.Polyline(xy.data(), count, 2.0f, 0x527894, 230, true);
+		}
+		canvas.Clear_Clip();
+	}
+
+	// Tactical lat/lon graticule and intersection crosshairs over the flat projection.
+	canvas.Set_Clip(NET_MAP_X, NET_MAP_Y, NET_MAP_W, NET_MAP_H);
+	for (int lon = -150; lon <= 150; lon += 30) {
+		float pt[2];
+		Net_Point((float)lon, 0.0f, pt);
+		bool const zero = (lon == 0);
+		canvas.Line(pt[0], NET_MAP_Y, pt[0], NET_MAP_Y + NET_MAP_H, 1.5f, zero ? 0x223240 : 0x151E28, zero ? 160 : 105);
+	}
+	for (int lat = -40; lat <= 60; lat += 20) {
+		float pt[2];
+		Net_Point(0.0f, (float)lat, pt);
+		bool const zero = (lat == 0);
+		canvas.Line(NET_MAP_X, pt[1], NET_MAP_X + NET_MAP_W, pt[1], 1.5f, zero ? 0x223240 : 0x151E28, zero ? 160 : 105);
+	}
+	for (int lon = -120; lon <= 120; lon += 60) {
+		for (int lat = -40; lat <= 60; lat += 20) {
+			float pt[2];
+			Net_Point((float)lon, (float)lat, pt);
+			canvas.Line(pt[0] - 6.0f, pt[1], pt[0] + 6.0f, pt[1], 1.5f, 0x2E4354, 150);
+			canvas.Line(pt[0], pt[1] - 6.0f, pt[0], pt[1] + 6.0f, 1.5f, 0x2E4354, 150);
+		}
+	}
+
+	// Subtle horizontal EVA scanlines over the map glass without dimming labels or chrome.
+	if (Options.MenuScanlines) {
+		canvas.Sync();
+		float scale = 1.0f;
+		float offx = 0.0f;
+		float offy = 0.0f;
+		canvas.Get_Transform(scale, offx, offy);
+		int const cw = canvas.Get_Width();
+		int const ch = canvas.Get_Height();
+		int const left = std::clamp((int)std::floor(offx + NET_MAP_X * scale + 0.5f), 0, cw);
+		int const top = std::clamp((int)std::floor(offy + NET_MAP_Y * scale + 0.5f), 0, ch);
+		int const right = std::clamp((int)std::floor(offx + (NET_MAP_X + NET_MAP_W) * scale + 0.5f), 0, cw);
+		int const bottom = std::clamp((int)std::floor(offy + (NET_MAP_Y + NET_MAP_H) * scale + 0.5f), 0, ch);
+		int const pitch = std::max(2, (int)(3.0f * ScreenHeight / 2160.0f + 0.5f));
+		uint32_t * pixels = canvas.Get_Pixels();
+		for (int y = top; y < bottom; y += pitch) {
+			uint32_t * row = pixels + (size_t)y * cw;
+			for (int x = left; x < right; x++) {
+				uint32_t const px = row[x];
+				uint32_t const rb = (((px & 0x00FF00FFu) * 224u) >> 8) & 0x00FF00FFu;
+				uint32_t const g = (((px & 0x0000FF00u) * 224u) >> 8) & 0x0000FF00u;
+				row[x] = 0xFF000000u | rb | g;
+			}
+		}
+	}
+	canvas.Clear_Clip();
+
+	// Map bezel, degree ticks, and EVA coordinate markers.
+	canvas.Frame(NET_MAP_X, NET_MAP_Y, NET_MAP_W, NET_MAP_H, 2.0f, SHELL_RULE);
+	Draw_EVA_Corner_Brackets(canvas, NET_MAP_X - 8.0f, NET_MAP_Y - 8.0f, NET_MAP_W + 16.0f, NET_MAP_H + 16.0f, 22.0f, 2.5f, SHELL_SOFT, 190);
+
+	for (int lon = -165; lon <= 165; lon += 15) {
+		float pt[2];
+		Net_Point((float)lon, 0.0f, pt);
+		bool const major = (lon % 30 == 0);
+		float const tick = major ? 9.0f : 5.0f;
+		canvas.Line(pt[0], NET_MAP_Y, pt[0], NET_MAP_Y + tick, 1.5f, major ? SHELL_RULE2 : SHELL_RULE);
+		canvas.Line(pt[0], NET_MAP_Y + NET_MAP_H - tick, pt[0], NET_MAP_Y + NET_MAP_H, 1.5f, major ? SHELL_RULE2 : SHELL_RULE);
+		if (lon % 60 == 0) {
+			char label[16];
+			if (lon == 0) snprintf(label, sizeof(label), "0" DEGREE);
+			else snprintf(label, sizeof(label), "%d" DEGREE "%c", std::abs(lon), lon > 0 ? 'E' : 'W');
+			float const tw = canvas.Measure(label, SHELL_FONT_MONO, 15.0f, 0.08f);
+			canvas.Fill(pt[0] - tw * 0.5f - 6.0f, NET_MAP_Y + NET_MAP_H - 34.0f, tw + 12.0f, 22.0f, 0x06090D, 210);
+			canvas.Text(pt[0], NET_MAP_Y + NET_MAP_H - 31.0f, label, SHELL_FONT_MONO, 15.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.08f, 185);
+		}
+	}
+	for (int lat = -40; lat <= 60; lat += 20) {
+		float pt[2];
+		Net_Point(-180.0f, (float)lat, pt);
+		canvas.Line(NET_MAP_X, pt[1], NET_MAP_X + 9.0f, pt[1], 1.5f, SHELL_RULE2);
+		canvas.Line(NET_MAP_X + NET_MAP_W - 9.0f, pt[1], NET_MAP_X + NET_MAP_W, pt[1], 1.5f, SHELL_RULE2);
+		char label[16];
+		if (lat == 0) snprintf(label, sizeof(label), "EQ");
+		else snprintf(label, sizeof(label), "%d" DEGREE "%c", std::abs(lat), lat > 0 ? 'N' : 'S');
+		float const tw = canvas.Measure(label, SHELL_FONT_MONO, 15.0f, 0.08f);
+		canvas.Fill(NET_MAP_X + 14.0f, pt[1] - 11.0f, tw + 10.0f, 22.0f, 0x06090D, 210);
+		canvas.Text(NET_MAP_X + 19.0f, pt[1] - 8.0f, label, SHELL_FONT_MONO, 15.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.08f, 185);
+	}
+}
+
+
 void ShellMenuClass::Draw_Network_Frame(ShellCanvasClass & canvas, float t)
 {
 	int const links = (int)(sizeof(WORLD_LINKS) / sizeof(WORLD_LINKS[0]));
 	int const nodes = (int)(sizeof(WORLD_NODES) / sizeof(WORLD_NODES[0]));
 	int linked = 0;
+	int node_state[sizeof(WORLD_NODES) / sizeof(WORLD_NODES[0])] = {};
 
-	// Each link runs its own cycle: silent, handshaking, then linked with packets flowing.
+	canvas.Set_Clip(NET_MAP_X + 1.0f, NET_MAP_Y + 1.0f, NET_MAP_W - 2.0f, NET_MAP_H - 2.0f);
+
+	// Sweeping EVA meridian scan beam across the tactical projection.
+	float const scan_u = std::fmod(t / 11.0f, 1.0f);
+	float const scan_lon = -180.0f + scan_u * 360.0f;
+	float const scan_x = NET_MAP_X + scan_u * NET_MAP_W;
+	canvas.Fill(scan_x - 28.0f, NET_MAP_Y, 28.0f, NET_MAP_H, SHELL_GREEN, 12);
+	canvas.Fill(scan_x - 10.0f, NET_MAP_Y, 10.0f, NET_MAP_H, SHELL_GREEN, 26);
+	canvas.Line(scan_x, NET_MAP_Y, scan_x, NET_MAP_Y + NET_MAP_H, 2.0f, SHELL_GREEN, 105);
+
+	// Great-circle strategic arcs cycling through standby, amber handshake, and live emerald sync.
 	for (int index = 0; index < links; index++) {
-		int from = WORLD_LINKS[index][0];
-		int to = WORLD_LINKS[index][1];
-		float cycle = std::fmod(t + index * 1.13f, 9.0f);
-		int state = cycle < 2.0f ? 0 : (cycle < 4.0f ? 1 : 2);
-		unsigned color = state == 0 ? SHELL_RULE2 : (state == 1 ? SHELL_AMBER : SHELL_GREEN);
-		if (state == 2) linked++;
+		int const from = WORLD_LINKS[index][0];
+		int const to = WORLD_LINKS[index][1];
+		float const cycle = std::fmod(t + index * 1.13f, 9.0f);
+		int const state = cycle < 1.8f ? 0 : (cycle < 3.8f ? 1 : 2);
+		node_state[from] = std::max(node_state[from], state);
+		node_state[to] = std::max(node_state[to], state);
 
-		float xy[2 * 25];
-		for (int step = 0; step <= 24; step++) {
-			Link_Point(from, to, step / 24.0f, &xy[step * 2]);
+		if (state == 0) {
+			Net_Draw_Arc(canvas, from, to, 1.0f, 1.5f, 0x263544, 95);
+			continue;
 		}
-		canvas.Polyline(xy, 25, state == 2 ? 3.0f : 2.0f, color, state == 0 ? 110 : 220);
+		if (state == 1) {
+			float const trace = (cycle - 1.8f) / 2.0f;
+			Net_Draw_Arc(canvas, from, to, 1.0f, 1.5f, 0x263544, 75);
+			float head[2] = {};
+			Net_Draw_Arc(canvas, from, to, trace, 2.5f, SHELL_AMBER, 220, head);
+			if (head[0] > 0.0f) {
+				canvas.Fill(head[0] - 5.0f, head[1] - 5.0f, 10.0f, 10.0f, SHELL_WHITE);
+			}
+			continue;
+		}
 
-		if (state == 2) {
-			for (int packet = 0; packet < 2; packet++) {
-				float u = std::fmod(t * 0.45f + packet * 0.5f + index * 0.07f, 1.0f);
-				if (packet == 1) u = 1.0f - u;
-				float point[2];
-				Link_Point(from, to, u, point);
-				canvas.Fill(point[0] - 7.0f, point[1] - 7.0f, 14.0f, 14.0f, packet == 0 ? SHELL_WHITE : SHELL_GREEN);
+		linked++;
+		Net_Draw_Arc(canvas, from, to, 1.0f, 6.0f, SHELL_GREEN, 28);
+		Net_Draw_Arc(canvas, from, to, 1.0f, 2.5f, SHELL_GREEN, 180);
+
+		for (int packet = 0; packet < 2; packet++) {
+			float u = std::fmod(t * 0.42f + packet * 0.5f + index * 0.07f, 1.0f);
+			if (packet == 1) u = 1.0f - u;
+			float lat = 0.0f;
+			float lon = 0.0f;
+			Net_Slerp(WORLD_NODES[from].Latitude, WORLD_NODES[from].Longitude, WORLD_NODES[to].Latitude, WORLD_NODES[to].Longitude, u, lat, lon);
+			float pt[2];
+			Net_Point(lon, lat, pt);
+			canvas.Fill(pt[0] - 5.5f, pt[1] - 5.5f, 11.0f, 11.0f, packet == 0 ? SHELL_WHITE : SHELL_GREEN);
+		}
+	}
+
+	// Global relay hubs with circular DEFCON ping rings and clean non-overlapping labels.
+	for (int index = 0; index < nodes; index++) {
+		WorldNodeType const & node = WORLD_NODES[index];
+		float pt[2];
+		Net_Point(node.Longitude, node.Latitude, pt);
+		int const nstate = node_state[index];
+		unsigned const ring_col = nstate == 2 ? SHELL_GREEN : (nstate == 1 ? SHELL_AMBER : SHELL_RULE2);
+
+		float const sweep_dist = std::fabs(scan_lon - node.Longitude);
+		float const sweep_boost = sweep_dist < 10.0f ? (1.0f - sweep_dist / 10.0f) : 0.0f;
+		if (nstate > 0 || sweep_boost > 0.0f) {
+			float const ping = std::fmod(t * 0.65f + index * 0.21f, 1.0f);
+			float const radius = 12.0f + ping * 24.0f;
+			int const alpha = (int)((1.0f - ping) * (nstate == 2 ? 150.0f : 115.0f));
+			if (alpha > 8) {
+				canvas.Ellipse_Outline(pt[0], pt[1], radius, radius, 2.0f, ring_col, alpha);
+			}
+			if (sweep_boost > 0.05f) {
+				canvas.Ellipse_Outline(pt[0], pt[1], 14.0f + (1.0f - sweep_boost) * 26.0f, 14.0f + (1.0f - sweep_boost) * 26.0f, 2.0f, SHELL_WHITE, (int)(170.0f * sweep_boost));
 			}
 		}
+
+		canvas.Fill(pt[0] - 7.0f, pt[1] - 7.0f, 14.0f, 14.0f, 0x06090D);
+		canvas.Frame(pt[0] - 7.0f, pt[1] - 7.0f, 14.0f, 14.0f, 2.0f, ring_col);
+		canvas.Fill(pt[0] - 3.0f, pt[1] - 3.0f, 6.0f, 6.0f, nstate == 2 ? SHELL_WHITE : SHELL_SOFT);
+
+		float const lx = pt[0] + node.LabelDx;
+		float const ly = pt[1] + node.LabelDy;
+		float const lw = canvas.Measure(node.Code, SHELL_FONT_MONO, 19.0f, 0.12f);
+		float const bx = (node.Align == SHELL_ALIGN_RIGHT) ? (lx - lw - 10.0f) : (lx - 4.0f);
+		canvas.Fill(bx, ly - 3.0f, lw + 14.0f, 26.0f, 0x06090D, 195);
+		canvas.Text(lx, ly, node.Code, SHELL_FONT_MONO, 19.0f, nstate == 2 ? SHELL_WHITE : SHELL_SOFT, node.Align, 0.12f);
 	}
 
-	for (int index = 0; index < nodes; index++) {
-		float point[2];
-		World_Point(WORLD_NODES[index].Longitude, WORLD_NODES[index].Latitude, 0.0f, point);
-		float pulse = 4.0f * std::sin(t * 3.0f + index);
-		canvas.Ellipse_Outline(point[0], point[1], 22.0f + pulse, 11.0f + pulse * 0.5f, 2.0f, SHELL_GREEN, 140);
-		canvas.Fill(point[0] - 9.0f, point[1] - 9.0f, 18.0f, 18.0f, SHELL_WHITE);
-		canvas.Text(point[0] + 18.0f, point[1] - 44.0f, WORLD_NODES[index].Code, SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.12f);
+	canvas.Clear_Clip();
+
+	// Scan meridian coordinate marker tucked cleanly inside the top bezel of the map.
+	int const scan_deg = (int)std::round(std::fabs(scan_lon));
+	char scan_tag[24];
+	if (scan_deg == 0 || scan_deg == 180) {
+		snprintf(scan_tag, sizeof(scan_tag), "%d" DEGREE, scan_deg);
+	} else {
+		snprintf(scan_tag, sizeof(scan_tag), "%d" DEGREE "%c", scan_deg, scan_lon >= 0.0f ? 'E' : 'W');
 	}
+	float const scan_tw = canvas.Measure(scan_tag, SHELL_FONT_MONO, 16.0f, 0.1f);
+	float const clamped_x = std::clamp(scan_x, NET_MAP_X + scan_tw * 0.5f + 16.0f, NET_MAP_X + NET_MAP_W - scan_tw * 0.5f - 16.0f);
+	canvas.Fill(scan_x - 2.0f, NET_MAP_Y, 4.0f, 12.0f, SHELL_GREEN);
+	canvas.Fill(clamped_x - scan_tw * 0.5f - 8.0f, NET_MAP_Y + 14.0f, scan_tw + 16.0f, 24.0f, 0x06090D, 215);
+	canvas.Text(clamped_x, NET_MAP_Y + 17.0f, scan_tag, SHELL_FONT_MONO, 16.0f, SHELL_GREEN, SHELL_ALIGN_CENTER, 0.1f, 220);
+
+	// Bottom EVA uplink status + compact DEFCON readiness steps.
+	float const footy = VIEW_Y + VIEW_H - 112.0f;
+	bool const blink = std::fmod(t, 1.0f) < 0.6f;
+	canvas.Fill(VIEW_X + 72.0f, footy + 4.0f, 16.0f, 16.0f, blink ? SHELL_GREEN : SHELL_RULE2);
 
 	char line[64];
-	int dots = (int)(t * 3.0f) % 4;
-	snprintf(line, sizeof(line), "ESTABLISHING LINKS%.*s", dots, "...");
-	canvas.Text(VIEW_X + 72.0f, VIEW_Y + VIEW_H - 112.0f, line, SHELL_FONT_MONO, 26.0f, SHELL_GREEN, SHELL_ALIGN_LEFT, 0.16f);
+	int const dots = (int)(t * 3.0f) % 4;
+	if (linked >= 10) {
+		snprintf(line, sizeof(line), "EVA UPLINK  //  GLOBAL RELAY SYNCHRONIZED");
+	} else {
+		snprintf(line, sizeof(line), "EVA UPLINK  //  ESTABLISHING LINKS%.*s", dots, "...");
+	}
+	canvas.Text(VIEW_X + 104.0f, footy, line, SHELL_FONT_MONO, 24.0f, SHELL_GREEN, SHELL_ALIGN_LEFT, 0.14f);
+
+	int const defcon = 5 - std::clamp((linked * 4) / std::max(1, links), 0, 4);
+	static unsigned const _defcon_colors[5] = {SHELL_RED, 0xF07838, SHELL_AMBER, SHELL_GREEN, SHELL_BLUE};
 	snprintf(line, sizeof(line), "LINKS %d/%d", linked, links);
-	canvas.Text(VIEW_X + VIEW_W - 72.0f, VIEW_Y + VIEW_H - 112.0f, line, SHELL_FONT_MONO, 26.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT, 0.16f);
+	float const linksw = canvas.Measure(line, SHELL_FONT_MONO, 24.0f, 0.14f);
+	canvas.Text(VIEW_X + VIEW_W - 72.0f, footy, line, SHELL_FONT_MONO, 24.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT, 0.14f);
+
+	float const strip_right = VIEW_X + VIEW_W - 72.0f - linksw - 48.0f;
+	float const block_w = 34.0f;
+	float const block_gap = 6.0f;
+	float const blocks_x = strip_right - (block_w * 5.0f + block_gap * 4.0f);
+	canvas.Text(blocks_x - 18.0f, footy + 2.0f, "DEFCON", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+	for (int level = 5; level >= 1; level--) {
+		int const slot = 5 - level;
+		float const bx = blocks_x + slot * (block_w + block_gap);
+		bool const active = (level == defcon);
+		unsigned const color = _defcon_colors[level - 1];
+		canvas.Fill(bx, footy - 4.0f, block_w, 32.0f, active ? color : SHELL_BLACK, active ? 255 : 210);
+		canvas.Frame(bx, footy - 4.0f, block_w, 32.0f, 2.0f, active ? color : SHELL_RULE);
+		char num[4];
+		snprintf(num, sizeof(num), "%d", level);
+		canvas.Text(bx + block_w * 0.5f, footy + 1.0f, num, SHELL_FONT_MONO, 20.0f, active ? SHELL_BLACK : SHELL_MUTED, SHELL_ALIGN_CENTER);
+	}
 }
 
 
 //---------------------------------------------------------------------------------------
-// Archive: an isometric disc spinning up to read a save
+// Archive: EVA cycling dossier and battlefield recon showcase of current saves
 //---------------------------------------------------------------------------------------
+
+namespace {
+
+float const ARC_MON_X = VIEW_X + 72.0f;
+float const ARC_MON_Y = VIEW_Y + 150.0f;
+float const ARC_MON_W = 1220.0f;
+float const ARC_MON_H = 820.0f;
+float const ARC_LIST_X = ARC_MON_X + ARC_MON_W + 40.0f;
+float const ARC_LIST_Y = VIEW_Y + 150.0f;
+float const ARC_LIST_W = VIEW_X + VIEW_W - 72.0f - ARC_LIST_X;
+float const ARC_BAR_X = VIEW_X + 72.0f;
+float const ARC_BAR_Y = VIEW_Y + 1018.0f;
+float const ARC_BAR_W = VIEW_W - 144.0f;
+float const ARC_BAR_H = 12.0f;
+
+unsigned Save_Accent_Color(SaveEntryType const & entry)
+{
+	if (entry.Side == 1) return(SHELL_RED);
+	if (entry.Side == 0) return(SHELL_AMBER);
+	return(SHELL_BLUE);
+}
+
+char const * Save_Kind_Label(int game_kind)
+{
+	if (game_kind == GAME_NORMAL) return("CAMPAIGN");
+	if (game_kind == GAME_SKIRMISH) return("SKIRMISH");
+	return("MULTIPLAYER");
+}
+
+}
+
 
 void ShellMenuClass::Draw_Archive_Base(ShellCanvasClass & canvas)
 {
-	Draw_Iso_Field(canvas, 0.0f);
-
 	char count[32];
-	snprintf(count, sizeof(count), "%d FILES", (int)Saves.size());
-	View_Chrome(canvas, "VIEW 01 " DOT " ARCHIVE " DOT " SAVED GAMES", count, nullptr);
+	snprintf(count, sizeof(count), Saves.size() == 1 ? "%d FILE" : "%d FILES", (int)Saves.size());
+	View_Chrome(canvas, "VIEW 01 " DOT " ARCHIVE " DOT " EVA RECORD INDEX", count, Options.AutoSaveInterval > 0 ? "AUTOSAVE ON" : "AUTOSAVE OFF");
 
-	// The stack of saves, newest on top.
-	IsoType iso = {VIEW_X + 1700.0f, VIEW_Y + 900.0f, 60.0f};
-	int shown = std::min((int)Saves.size(), 6);
-	for (int index = shown - 1; index >= 0; index--) {
-		float z = (shown - 1 - index) * 0.55f;
-		Draw_Iso_Box(canvas, iso, -2.0f, -2.0f, 4.0f, 4.0f, 0.4f, 0x2A3036, 0x1C2025, 0x15181C);
-		iso.Y -= 0.55f * 60.0f;
-		(void)z;
+	// Left tactical recon monitor frame and drafting grid.
+	canvas.Fill(ARC_MON_X, ARC_MON_Y, ARC_MON_W, ARC_MON_H, SHELL_BLACK);
+	for (float gx = ARC_MON_X + 100.0f; gx < ARC_MON_X + ARC_MON_W; gx += 100.0f) {
+		canvas.Line(gx, ARC_MON_Y, gx, ARC_MON_Y + ARC_MON_H, 1.5f, 0x0F1318);
+	}
+	for (float gy = ARC_MON_Y + 100.0f; gy < ARC_MON_Y + ARC_MON_H; gy += 100.0f) {
+		canvas.Line(ARC_MON_X, gy, ARC_MON_X + ARC_MON_W, gy, 1.5f, 0x0F1318);
+	}
+	canvas.Frame(ARC_MON_X, ARC_MON_Y, ARC_MON_W, ARC_MON_H, 2.0f, SHELL_RULE);
+	Draw_EVA_Corner_Brackets(canvas, ARC_MON_X - 6.0f, ARC_MON_Y - 6.0f, ARC_MON_W + 12.0f, ARC_MON_H + 12.0f, 20.0f, 2.5f, SHELL_SOFT, 180);
+
+	// Right dossier stack header and slot backing.
+	int const shown = std::min((int)Saves.size(), 6);
+	char index_info[32];
+	snprintf(index_info, sizeof(index_info), "%d / %d", shown, (int)Saves.size());
+	canvas.Text(ARC_LIST_X, ARC_LIST_Y, "INDEXED RECORDS", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+	canvas.Text(ARC_LIST_X + ARC_LIST_W, ARC_LIST_Y, index_info, SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.12f);
+
+	float const slot_y0 = ARC_LIST_Y + 38.0f;
+	float const slot_h = 120.0f;
+	float const slot_gap = 12.0f;
+	for (int slot = 0; slot < 6; slot++) {
+		float const y = slot_y0 + slot * (slot_h + slot_gap);
+		canvas.Fill(ARC_LIST_X, y, ARC_LIST_W, slot_h, SHELL_BLACK, 150);
+		canvas.Frame(ARC_LIST_X, y, ARC_LIST_W, slot_h, 2.0f, SHELL_RULE);
 	}
 
-	float listy = VIEW_Y + 200.0f;
-	for (int index = 0; index < shown; index++) {
-		std::string name = Saves[index].Name;
-		size_t dot = name.rfind('.');
-		if (dot != std::string::npos) name.resize(dot);
-		Upper(name);
-		char date[32];
-		Format_Date(Saves[index].Time, date, sizeof(date));
-		canvas.Text(VIEW_X + VIEW_W - 72.0f, listy + index * 64.0f, name.c_str(), SHELL_FONT_MONO, 24.0f, index == 0 ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.08f);
-		canvas.Text(VIEW_X + VIEW_W - 72.0f, listy + index * 64.0f + 32.0f, date, SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT);
-		if (Saves[index].Unrated) {
-			float const datew = canvas.Measure(date, SHELL_FONT_MONO, 20.0f);
-			canvas.Text(VIEW_X + VIEW_W - 72.0f - datew - 24.0f, listy + index * 64.0f + 32.0f, "CHEATS " DOT " UNRATED", SHELL_FONT_MONO, 20.0f, SHELL_RED, SHELL_ALIGN_RIGHT, 0.1f);
-		}
-	}
-	if (Saves.empty()) {
-		canvas.Text(VIEW_X + VIEW_W - 72.0f, listy, "NO SAVED GAMES", SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.08f);
-	}
+	canvas.Fill(ARC_BAR_X, ARC_BAR_Y, ARC_BAR_W, ARC_BAR_H, SHELL_BLACK);
+	canvas.Frame(ARC_BAR_X, ARC_BAR_Y, ARC_BAR_W, ARC_BAR_H, 2.0f, SHELL_RULE);
 }
 
 
 void ShellMenuClass::Draw_Archive_Frame(ShellCanvasClass & canvas, float t)
 {
-	float cx = VIEW_X + 860.0f;
-	float cy = VIEW_Y + 660.0f;
-	float rx = 520.0f;
-	float ry = 260.0f;
-	float thickness = 44.0f;
+	float const slot_y0 = ARC_LIST_Y + 38.0f;
+	float const slot_h = 120.0f;
+	float const slot_gap = 12.0f;
 
-	// Rim, then platter.
-	canvas.Ellipse(cx, cy + thickness, rx, ry, 0x0E1114);
-	canvas.Fill(cx - rx, cy, rx * 2.0f, thickness, 0x15181C);
-	canvas.Ellipse(cx, cy, rx, ry, 0x1C2025);
-	canvas.Ellipse_Outline(cx, cy, rx, ry, 3.0f, SHELL_RULE2);
+	if (Saves.empty()) {
+		float const cx = ARC_MON_X + ARC_MON_W * 0.5f;
+		float const cy = ARC_MON_Y + ARC_MON_H * 0.5f - 28.0f;
+		canvas.Ellipse_Outline(cx, cy, 170.0f, 170.0f, 2.0f, SHELL_RULE2);
+		canvas.Ellipse_Outline(cx, cy, 96.0f, 96.0f, 2.0f, SHELL_RULE);
+		canvas.Line(cx - 210.0f, cy, cx - 120.0f, cy, 2.0f, SHELL_RULE2);
+		canvas.Line(cx + 120.0f, cy, cx + 210.0f, cy, 2.0f, SHELL_RULE2);
+		canvas.Line(cx, cy - 210.0f, cx, cy - 120.0f, 2.0f, SHELL_RULE2);
+		canvas.Line(cx, cy + 120.0f, cx, cy + 210.0f, 2.0f, SHELL_RULE2);
+		float const sweep = std::fmod(t * 50.0f, 360.0f);
+		canvas.Arc(cx, cy, 170.0f, 170.0f, sweep - 90.0f, 24.0f, 4.0f, SHELL_BLUE, 180);
 
-	float spin = std::fmod(t * 140.0f, 360.0f);
-	int const sectors = 16;
-	for (int index = 0; index < sectors; index++) {
-		float angle = (spin + index * 360.0f / sectors) * PI / 180.0f;
-		canvas.Line(cx + std::cos(angle) * rx * 0.22f, cy + std::sin(angle) * ry * 0.22f,
-			cx + std::cos(angle) * rx * 0.96f, cy + std::sin(angle) * ry * 0.96f, 2.0f, 0x2A3036);
+		float const scan_y = ARC_MON_Y + 4.0f + std::fmod(t * 140.0f, ARC_MON_H - 8.0f);
+		canvas.Fill(ARC_MON_X + 2.0f, scan_y, ARC_MON_W - 4.0f, 2.0f, SHELL_BLUE, 60);
+
+		canvas.Text(cx, cy + 216.0f, "NO ARCHIVED RECORDS", SHELL_FONT_DISPLAY, 36.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.1f);
+		canvas.Text(cx, cy + 274.0f, "Save a campaign or skirmish to index tactical records here.", SHELL_FONT_BODY, 24.0f, SHELL_MUTED, SHELL_ALIGN_CENTER);
+
+		for (int slot = 0; slot < 6; slot++) {
+			float const y = slot_y0 + slot * (slot_h + slot_gap);
+			char tag[16];
+			snprintf(tag, sizeof(tag), "%02d", slot + 1);
+			canvas.Text(ARC_LIST_X + 24.0f, y + 48.0f, tag, SHELL_FONT_MONO, 20.0f, SHELL_RULE2);
+			canvas.Text(ARC_LIST_X + 74.0f, y + 48.0f, "EMPTY RECORD SLOT", SHELL_FONT_MONO, 20.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.12f);
+		}
+
+		canvas.Text(VIEW_X + 72.0f, VIEW_Y + VIEW_H - 112.0f, "EVA ARCHIVE  //  STANDBY", SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.16f);
+		canvas.Text(VIEW_X + VIEW_W - 72.0f, VIEW_Y + VIEW_H - 112.0f, "0 / 0 INDEXED", SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+		return;
 	}
-	for (float ring = 0.35f; ring < 0.95f; ring += 0.15f) {
-		canvas.Ellipse_Outline(cx, cy, rx * ring, ry * ring, 2.0f, 0x23282E);
+
+	int const shown = std::min((int)Saves.size(), 6);
+	float const cycle_seconds = 3.2f;
+	float const cycle_pos = t / cycle_seconds;
+	int const active = ((int)std::floor(cycle_pos)) % shown;
+	float const phase = cycle_pos - std::floor(cycle_pos);
+
+	SaveEntryType const & cur = Saves[active];
+	unsigned const accent = Save_Accent_Color(cur);
+	char const * mode_str = cur.HasInfo ? Save_Kind_Label(cur.GameKind) : "ARCHIVE";
+	std::string house_str = cur.House;
+	Upper(house_str);
+	std::string file_stem = Save_File_Stem(cur.Name);
+	char date[32];
+	Format_Date(cur.Time, date, sizeof(date));
+
+	// Left Recon Monitor: header bar, battlefield preview or EVA schematic, and dossier plate.
+	float const head_h = 58.0f;
+	float const plate_h = 134.0f;
+	float const feed_x = ARC_MON_X + 16.0f;
+	float const feed_y = ARC_MON_Y + head_h + 10.0f;
+	float const feed_w = ARC_MON_W - 32.0f;
+	float const feed_h = ARC_MON_H - head_h - plate_h - 20.0f;
+
+	canvas.Fill(ARC_MON_X, ARC_MON_Y, ARC_MON_W, head_h, SHELL_PANEL2);
+	canvas.Fill(ARC_MON_X, ARC_MON_Y + head_h - 2.0f, ARC_MON_W, 2.0f, accent);
+	char rec_tag[16];
+	snprintf(rec_tag, sizeof(rec_tag), "REC %02d", active + 1);
+	float const tag_w = canvas.Measure(rec_tag, SHELL_FONT_MONO, 22.0f, 0.14f) + 36.0f;
+	canvas.Fill(ARC_MON_X, ARC_MON_Y, tag_w, head_h, accent);
+	canvas.Text(ARC_MON_X + 18.0f, ARC_MON_Y + 17.0f, rec_tag, SHELL_FONT_MONO, 22.0f, SHELL_BLACK, SHELL_ALIGN_LEFT, 0.14f);
+
+	std::string feed_meta = mode_str;
+	if (!house_str.empty()) {
+		feed_meta += "  " DOT "  " + house_str;
+	}
+	float const name_w = canvas.Measure(cur.Name.c_str(), SHELL_FONT_MONO, 20.0f, 0.08f);
+	float const meta_max_w = std::max(120.0f, ARC_MON_W - tag_w - name_w - 110.0f);
+	feed_meta = Fit_Text(canvas, feed_meta.c_str(), SHELL_FONT_MONO, 22.0f, meta_max_w, 0.12f);
+	canvas.Text(ARC_MON_X + tag_w + 24.0f, ARC_MON_Y + 17.0f, feed_meta.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.12f);
+
+	bool const blink = std::fmod(t, 1.0f) < 0.6f;
+	canvas.Ellipse(ARC_MON_X + ARC_MON_W - 32.0f, ARC_MON_Y + head_h * 0.5f, 8.0f, 8.0f, blink ? accent : SHELL_RULE2);
+	canvas.Text(ARC_MON_X + ARC_MON_W - 56.0f, ARC_MON_Y + 17.0f, cur.Name.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.08f);
+
+	canvas.Set_Clip(feed_x, feed_y, feed_w, feed_h);
+	if (!cur.Thumb.empty() && cur.ThumbW > 0 && cur.ThumbH > 0) {
+		float const fit = std::min(feed_w / (float)cur.ThumbW, feed_h / (float)cur.ThumbH);
+		float const dw = cur.ThumbW * fit;
+		float const dh = cur.ThumbH * fit;
+		float const dx = feed_x + (feed_w - dw) * 0.5f;
+		float const dy = feed_y + (feed_h - dh) * 0.5f;
+		canvas.Draw_Pixels(cur.Thumb.data(), cur.ThumbW, cur.ThumbH, dx, dy, dw, dh);
+		canvas.Fill(feed_x, feed_y, feed_w, feed_h, SHELL_BLACK, 45);
+		canvas.Frame(dx, dy, dw, dh, 2.0f, SHELL_RULE2, 180);
+
+		// Drifting EVA recon reticle over the archived battlefield still.
+		float const rx = feed_x + feed_w * (0.5f + 0.16f * std::sin(t * 0.42f + active));
+		float const ry = feed_y + feed_h * (0.5f + 0.12f * std::cos(t * 0.31f + active));
+		canvas.Ellipse_Outline(rx, ry, 42.0f, 42.0f, 2.5f, accent, 200);
+		canvas.Line(rx - 68.0f, ry, rx - 48.0f, ry, 2.5f, accent, 200);
+		canvas.Line(rx + 48.0f, ry, rx + 68.0f, ry, 2.5f, accent, 200);
+		canvas.Line(rx, ry - 68.0f, rx, ry - 48.0f, 2.5f, accent, 200);
+		canvas.Line(rx, ry + 48.0f, rx, ry + 68.0f, 2.5f, accent, 200);
+	} else {
+		float const cx = feed_x + feed_w * 0.5f;
+		float const cy = feed_y + feed_h * 0.5f - 16.0f;
+		canvas.Ellipse_Outline(cx, cy, 180.0f, 180.0f, 2.0f, accent, 95);
+		canvas.Ellipse_Outline(cx, cy, 110.0f, 110.0f, 2.0f, SHELL_RULE2, 130);
+		canvas.Line(cx - 220.0f, cy, cx + 220.0f, cy, 1.5f, SHELL_RULE, 130);
+		canvas.Line(cx, cy - 220.0f, cx, cy + 220.0f, 1.5f, SHELL_RULE, 130);
+		float const angle = std::fmod(t * 75.0f, 360.0f);
+		canvas.Arc(cx, cy, 180.0f, 180.0f, angle - 90.0f, 32.0f, 4.0f, accent, 200);
+
+		char const * watermark = cur.Side == 1 ? "NOD.PNG" : (cur.Side == 0 ? "GDI.PNG" : "EVA.PNG");
+		int iw = 0;
+		int ih = 0;
+		if (Shell_Image_Size(watermark, iw, ih) && iw > 0 && ih > 0) {
+			float const box = 160.0f;
+			float const s = std::min(box / iw, box / ih);
+			canvas.Draw_Image(watermark, cx - iw * s * 0.5f, cy - ih * s * 0.5f, iw * s, ih * s, 90);
+		}
+		canvas.Text(cx, feed_y + feed_h - 68.0f, cur.HasInfo ? "HEADER VERIFIED " DOT " NO MAP THUMBNAIL" : "ARCHIVE FILE INDEXED", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
 	}
 
-	int sector = (int)(t * 4.0f) % sectors;
-	canvas.Pie(cx, cy, rx * 0.94f, ry * 0.94f, spin + sector * 360.0f / sectors, 360.0f / sectors, SHELL_BLUE, 120);
-
-	canvas.Ellipse(cx, cy, rx * 0.2f, ry * 0.2f, SHELL_PANEL2);
-	canvas.Ellipse_Outline(cx, cy, rx * 0.2f, ry * 0.2f, 3.0f, SHELL_WHITE);
-	canvas.Ellipse(cx, cy, rx * 0.06f, ry * 0.06f, SHELL_WHITE);
-
-	// The read arm tracks in and out across the platter.
-	float pivotx = cx + rx + 160.0f;
-	float pivoty = cy - ry - 40.0f;
-	float reach = 0.45f + 0.35f * (0.5f + 0.5f * std::sin(t * 1.3f));
-	float tipx = cx + rx * reach * 0.7f;
-	float tipy = cy - ry * reach * 0.3f;
-	canvas.Line(pivotx, pivoty, tipx, tipy, 10.0f, SHELL_SOFT);
-	canvas.Ellipse(pivotx, pivoty, 26.0f, 26.0f, SHELL_PANEL2);
-	canvas.Ellipse_Outline(pivotx, pivoty, 26.0f, 26.0f, 3.0f, SHELL_SOFT);
-	canvas.Fill(tipx - 14.0f, tipy - 14.0f, 28.0f, 28.0f, std::fmod(t, 0.5f) < 0.25f ? SHELL_AMBER : SHELL_WHITE);
-
-	int progress = (int)(std::fmod(t * 22.0f, 100.0f));
-	char line[64];
-	snprintf(line, sizeof(line), "READING SECTOR %02d/%02d", sector + 1, sectors);
-	canvas.Text(VIEW_X + 72.0f, VIEW_Y + VIEW_H - 150.0f, line, SHELL_FONT_MONO, 26.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.16f);
-	canvas.Fill(VIEW_X + 72.0f, VIEW_Y + VIEW_H - 96.0f, 900.0f, 14.0f, SHELL_BLACK);
-	canvas.Fill(VIEW_X + 72.0f, VIEW_Y + VIEW_H - 96.0f, 900.0f * progress / 100.0f, 14.0f, SHELL_BLUE);
-	snprintf(line, sizeof(line), "%d%%", progress);
-	canvas.Text(VIEW_X + 1000.0f, VIEW_Y + VIEW_H - 108.0f, line, SHELL_FONT_MONO, 26.0f, SHELL_BLUE);
-
-	if (!Saves.empty()) {
-		int shown = std::min((int)Saves.size(), 6);
-		int active = (int)(t * 0.8f) % shown;
-		float y = VIEW_Y + 200.0f + active * 64.0f;
-		canvas.Fill(VIEW_X + VIEW_W - 60.0f, y + 6.0f, 8.0f, 48.0f, SHELL_BLUE);
+	float const scan_y = feed_y + std::fmod(t * 170.0f, feed_h);
+	canvas.Fill(feed_x, scan_y, feed_w, 3.0f, SHELL_WHITE, 36);
+	if (shown > 1 && phase < 0.07f && !AccessOptions.MenuStaticReduced) {
+		float const wipe = phase / 0.07f;
+		float const wy = feed_y + wipe * feed_h;
+		canvas.Fill(feed_x, feed_y, feed_w, feed_h, SHELL_BLACK, (int)((1.0f - wipe) * 140.0f));
+		canvas.Fill(feed_x, wy - 4.0f, feed_w, 8.0f, accent, 210);
 	}
+	canvas.Clear_Clip();
+
+	// Dossier footer inside the Recon Monitor.
+	float const plate_y = ARC_MON_Y + ARC_MON_H - plate_h;
+	canvas.Fill(ARC_MON_X, plate_y, ARC_MON_W, plate_h, 0x07090C);
+	canvas.Fill(ARC_MON_X, plate_y, ARC_MON_W, 2.0f, accent);
+	std::string const title = Fit_Text(canvas, cur.Description.c_str(), SHELL_FONT_DISPLAY, 34.0f, ARC_MON_W - 64.0f, 0.06f);
+	canvas.Text(ARC_MON_X + 28.0f, plate_y + 22.0f, title.c_str(), SHELL_FONT_DISPLAY, 34.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
+
+	char dossier_sub[96];
+	snprintf(dossier_sub, sizeof(dossier_sub), "FILE %s  " DOT "  LOGGED %s", file_stem.c_str(), date);
+	canvas.Text(ARC_MON_X + 28.0f, plate_y + 82.0f, dossier_sub, SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.08f);
+
+	if (cur.Unrated) {
+		char const * badge = "CHEATS " DOT " UNRATED";
+		float const bw = canvas.Measure(badge, SHELL_FONT_MONO, 18.0f, 0.12f) + 28.0f;
+		canvas.Fill(ARC_MON_X + ARC_MON_W - 28.0f - bw, plate_y + 76.0f, bw, 34.0f, SHELL_RED);
+		canvas.Text(ARC_MON_X + ARC_MON_W - 28.0f - bw * 0.5f, plate_y + 84.0f, badge, SHELL_FONT_MONO, 18.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
+	} else if (!cur.Compatible) {
+		char const * badge = "LEGACY FORMAT";
+		float const bw = canvas.Measure(badge, SHELL_FONT_MONO, 18.0f, 0.12f) + 28.0f;
+		canvas.Fill(ARC_MON_X + ARC_MON_W - 28.0f - bw, plate_y + 76.0f, bw, 34.0f, SHELL_AMBER);
+		canvas.Text(ARC_MON_X + ARC_MON_W - 28.0f - bw * 0.5f, plate_y + 84.0f, badge, SHELL_FONT_MONO, 18.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.12f);
+	} else {
+		canvas.Text(ARC_MON_X + ARC_MON_W - 28.0f, plate_y + 82.0f, "RECORD VERIFIED", SHELL_FONT_MONO, 20.0f, SHELL_GREEN, SHELL_ALIGN_RIGHT, 0.12f);
+	}
+
+	// Right Dossier Stack: highlights the currently indexed record and links it to the monitor.
+	for (int index = 0; index < shown; index++) {
+		SaveEntryType const & item = Saves[index];
+		float const y = slot_y0 + index * (slot_h + slot_gap);
+		bool const is_active = (index == active);
+		unsigned const item_accent = Save_Accent_Color(item);
+
+		if (is_active) {
+			canvas.Fill(ARC_LIST_X, y, ARC_LIST_W, slot_h, SHELL_PANEL2);
+			canvas.Frame(ARC_LIST_X, y, ARC_LIST_W, slot_h, 2.0f, accent);
+			canvas.Fill(ARC_LIST_X, y, 10.0f, slot_h, accent);
+			canvas.Fill(ARC_MON_X + ARC_MON_W, y + slot_h * 0.5f - 2.0f, ARC_LIST_X - (ARC_MON_X + ARC_MON_W), 4.0f, accent);
+		} else {
+			canvas.Fill(ARC_LIST_X, y, 6.0f, slot_h, item_accent, 110);
+		}
+
+		char num[8];
+		snprintf(num, sizeof(num), "%02d", index + 1);
+		canvas.Text(ARC_LIST_X + 26.0f, y + 20.0f, num, SHELL_FONT_MONO, 22.0f, is_active ? accent : SHELL_MUTED);
+
+		std::string const row_title = Fit_Text(canvas, item.Description.c_str(), is_active ? SHELL_FONT_BODY_BOLD : SHELL_FONT_BODY, 28.0f, ARC_LIST_W - 110.0f);
+		canvas.Text(ARC_LIST_X + 76.0f, y + 16.0f, row_title.c_str(), is_active ? SHELL_FONT_BODY_BOLD : SHELL_FONT_BODY, 28.0f, is_active ? SHELL_WHITE : SHELL_SOFT);
+
+		char item_date[32];
+		Format_Date(item.Time, item_date, sizeof(item_date));
+		float const dw = canvas.Measure(item_date, SHELL_FONT_MONO, 18.0f);
+		float const unrated_w = item.Unrated ? (canvas.Measure("UNRATED", SHELL_FONT_MONO, 18.0f, 0.1f) + 24.0f) : 0.0f;
+		float const sub_max_w = std::max(80.0f, ARC_LIST_W - 116.0f - dw - unrated_w);
+		std::string sub = item.HasInfo ? std::string(Save_Kind_Label(item.GameKind)) : Save_File_Stem(item.Name);
+		if (item.HasInfo && !item.House.empty()) {
+			std::string h = item.House;
+			Upper(h);
+			sub += " " DOT " " + h;
+		}
+		sub = Fit_Text(canvas, sub.c_str(), SHELL_FONT_MONO, 18.0f, sub_max_w, 0.1f);
+		canvas.Text(ARC_LIST_X + 76.0f, y + 72.0f, sub.c_str(), SHELL_FONT_MONO, 18.0f, is_active ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.1f);
+		canvas.Text(ARC_LIST_X + ARC_LIST_W - 24.0f, y + 72.0f, item_date, SHELL_FONT_MONO, 18.0f, is_active ? SHELL_SOFT : SHELL_MUTED, SHELL_ALIGN_RIGHT);
+		if (item.Unrated) {
+			canvas.Text(ARC_LIST_X + ARC_LIST_W - 24.0f - dw - 18.0f, y + 72.0f, "UNRATED", SHELL_FONT_MONO, 18.0f, SHELL_RED, SHELL_ALIGN_RIGHT, 0.1f);
+		}
+	}
+	for (int slot = shown; slot < 6; slot++) {
+		float const y = slot_y0 + slot * (slot_h + slot_gap);
+		canvas.Text(ARC_LIST_X + 26.0f, y + 48.0f, "EMPTY RECORD SLOT", SHELL_FONT_MONO, 18.0f, SHELL_RULE2, SHELL_ALIGN_LEFT, 0.12f);
+	}
+
+	// Segmented EVA timeline scrubber across the indexed saves.
+	float const seg_gap = 10.0f;
+	float const seg_w = (ARC_BAR_W - seg_gap * (shown - 1)) / (float)shown;
+	for (int index = 0; index < shown; index++) {
+		float const sx = ARC_BAR_X + index * (seg_w + seg_gap);
+		if (index < active) {
+			canvas.Fill(sx, ARC_BAR_Y, seg_w, ARC_BAR_H, accent, 100);
+		} else if (index == active) {
+			canvas.Fill(sx, ARC_BAR_Y, seg_w * phase, ARC_BAR_H, accent);
+		} else {
+			canvas.Fill(sx, ARC_BAR_Y, seg_w, ARC_BAR_H, SHELL_PANEL2);
+		}
+		canvas.Frame(sx, ARC_BAR_Y, seg_w, ARC_BAR_H, 1.5f, index == active ? accent : SHELL_RULE);
+	}
+
+	char status[64];
+	if (shown > 1) {
+		snprintf(status, sizeof(status), "EVA ARCHIVE  //  CYCLING RECORD %02d OF %02d", active + 1, shown);
+	} else {
+		snprintf(status, sizeof(status), "EVA ARCHIVE  //  RECORD 01 OF 01");
+	}
+	canvas.Text(VIEW_X + 72.0f, VIEW_Y + VIEW_H - 112.0f, status, SHELL_FONT_MONO, 24.0f, accent, SHELL_ALIGN_LEFT, 0.14f);
+	canvas.Text(VIEW_X + VIEW_W - 72.0f, VIEW_Y + VIEW_H - 112.0f, "SELECT ARCHIVE TO LOAD", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
 }
 
 
@@ -3375,12 +4577,7 @@ bool Shell_Draw_Backdrop(Surface & surface)
 		float offy = (height - SHELL_DESIGN_HEIGHT * scale) / 2.0f;
 		canvas.Set_Transform(scale, offx, offy);
 		canvas.Clear(SHELL_BLACK);
-		for (float x = 0.0f; x <= SHELL_DESIGN_WIDTH; x += 80.0f) {
-			canvas.Line(x, 0.0f, x, (float)SHELL_DESIGN_HEIGHT, 2.0f, SHELL_GRID);
-		}
-		for (float y = 0.0f; y <= SHELL_DESIGN_HEIGHT; y += 80.0f) {
-			canvas.Line(0.0f, y, (float)SHELL_DESIGN_WIDTH, y, 2.0f, SHELL_GRID);
-		}
+		Shell_Draw_Grid(canvas);
 		// In the 640 x 400 dialog mode the title would be a few pixels high, so it is left out.
 		if (scale >= 0.5f) {
 			Draw_Brand(canvas, "COMMAND INTERFACE");

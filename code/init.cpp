@@ -86,8 +86,10 @@
 #include "airctype.h"
 #include "alphashp.h"
 #include "anim.h"
+#include "animtype.h"
 #include "autosave.h"
 #include "beacon.h"
+#include "devsuite.h"
 #include "dropmode.h"
 #include "horde.h"
 #include "ordermode.h"
@@ -110,6 +112,7 @@
 #include "data.h"
 #include "dbgprint.h"
 #include "dialog.h"
+#include "display.h"
 #include "dsaudio.h"
 #include "spatialaudio.h"
 #include "dsurface.h"
@@ -124,6 +127,7 @@
 #include "gamedlg.h"
 #include "getcpu.h"
 #include "globals.h"
+#include "gpusprite.h"
 #include "houstype.h"
 #include "hud.h"
 #include "incdec.h"
@@ -139,10 +143,12 @@
 #include "lightcon.h"
 #include "loaddlg.h"
 #include "logic.h"
+#include "mainloop.h"
 #include "mainopt.h"
 #include "mixfile.h"
 #include "misc.h"
 #include "mono.h"
+#include "mouse.h"
 #include "movie.h"
 #include "mplayer.h"
 #include "msgbox.h"
@@ -158,6 +164,7 @@
 #include "ownrdraw.h"
 #include "partsys.h"
 #include "pcx.h"
+#include "ptype.h"
 #include "queue.h"
 #include "ramfile.h"
 #include "revent.h"
@@ -170,6 +177,7 @@
 #include "scheme.h"
 #include "script.h"
 #include "session.h"
+#include "shapeset.h"
 #include "shelldialogs.h"
 #include "shellload.h"
 #include "shellmenu.h"
@@ -178,15 +186,18 @@
 #include "spawner.h"
 #include "viewdiag.h"
 #include "side.h"
+#include "sidebar.h"
 #include "skirmish.h"
 #include "smudtype.h"
 #include "stimer.h"
+#include "suprtype.h"
 #include "tactical.h"
 #include "taunt.h"
 #include "tag.h"
 #include "team.h"
 #include "techno.h"
 #include "terrain.h"
+#include "terrtype.h"
 #include "theme.h"
 #include "timer.h"
 #include "tracker.h"
@@ -1985,6 +1996,27 @@ bool Parse_Command_Line(int argc, char * argv[])
 			continue;
 		}
 
+		if (stricmp(string, "-DEVBENCH") == 0) {
+			DevSuite::Set_Cli_Request(0, false);
+			continue;
+		}
+
+		if (stricmp(string, "-DEVBENCHCTEST") == 0) {
+			DevSuite::Set_Cli_Request(0, true);
+			continue;
+		}
+
+		if (strnicmp(string, "-DEVBENCH=", strlen("-DEVBENCH=")) == 0) {
+			int profile_filter = 0;
+			bool run_ctest = false;
+			if (!DevSuite::Parse_Profile_Token(&original[strlen("-DEVBENCH=")], profile_filter, run_ctest)) {
+				DevSuite::Set_Cli_Request(-1, false);
+			} else {
+				DevSuite::Set_Cli_Request(profile_filter, run_ctest);
+			}
+			continue;
+		}
+
 		// A client asking the game to launch what SPAWN.INI describes.
 		if (stricmp(string, "-SPAWN") == 0) {
 			Spawner_Request();
@@ -3100,14 +3132,7 @@ static bool Init_Bulk_Data(void)
 	INIClass ini;
 	CCFileClass file("TUTORIAL.INI");
 	ini.Load(file);
-	int count = ini.Entry_Count("Tutorial");
-	for (int index = 0; index < count; index++) {
-		char buffer[300];
-		const char *entry = ini.Get_Entry("Tutorial", index);
-		if (ini.Get_String("Tutorial", entry, "", buffer, sizeof(buffer))) {
-			TutorialText.Add_Index(atoi(entry), (char *)strdup(buffer));
-		}
-	}
+	TutorialText.Read_Base(ini);
 
 	/*
 	**	Perform one-time game system initializations.
@@ -5299,7 +5324,7 @@ class SuperweaponCommandClass : public CommandClass
 
 
 /*
- * Capture the screen to SCRNnnnn.PCX file.
+ * Capture the screen to Screenshots\SCRNnnnn.png file.
  */
 class ScreenCaptureCommandClass : public CommandClass
 {
@@ -5317,33 +5342,24 @@ class ScreenCaptureCommandClass : public CommandClass
 			return(Fetch_String(TXT_SCRNCAP_DESC));
 		}
 		virtual void Execute(void) const {
-			{
-				/*
-				 * The whole frame is captured whatever size the window happens to be,
-				 * limited only by the surface it is copied into.
-				 */
-				Rect dest_rect = VisibleSurface->Get_Rect();
-				dest_rect.Width = std::min(dest_rect.Width, HiddenSurface->Get_Width());
-				dest_rect.Height = std::min(dest_rect.Height, HiddenSurface->Get_Height());
-
-				Hide_Mouse();
-
-				HiddenSurface->Blit_From(Rect(0, 0, HiddenSurface->Get_Width(), HiddenSurface->Get_Height()),
-					*VisibleSurface, dest_rect);
-
-				Show_Mouse();
-
-				char fname[128];
-				int index = -1;
-
-				do {
-					index++;
-					sprintf(fname, "SCRN%04d.pcx", index);
-				} while (CCFileClass(fname).Is_Available());
-
-				CCFileClass file(fname);
-				Write_PCX_File(file, *HiddenSurface, &GamePalette);
+			std::string short_name;
+			std::string full_path;
+			bool ready = false;
+			for (int index = 0; index < 10000; index++) {
+				short_name = Image_Format_Screenshot_Name(index);
+				std::string const rel_path = std::string("Screenshots\\") + short_name;
+				full_path = User_File_Write_Name(rel_path.c_str());
+				if (!ScreenCapture_Path_Taken(full_path.c_str())) {
+					ready = true;
+					break;
+				}
 			}
+
+			if (!ready || !ScreenCapture_Ensure_Directory(full_path.c_str()) || !ScreenCapture_Request_Png(full_path.c_str(), short_name.c_str())) {
+				ScreenCapture_Show_Message(false, NULL);
+				return;
+			}
+			Map.Flag_To_Redraw(GS_REDRAW_ALL);
 		}
 };
 
@@ -6120,6 +6136,243 @@ class DeleteWaypointCommandClass : public CommandClass
 };
 
 
+extern void Hud_Run_Selection_Action(int action);
+extern void Hud_Scoreboard_Toggle(void);
+
+
+class SidebarTab1CommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("SidebarTab1");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Structures tab");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Switches the sidebar to the Structures build tab.");
+		}
+		virtual void Execute(void) const {
+			Map.Set_Active_Tab(0);
+		}
+};
+
+
+class SidebarTab2CommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("SidebarTab2");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Defences tab");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Switches the sidebar to the Defences build tab.");
+		}
+		virtual void Execute(void) const {
+			Map.Set_Active_Tab(1);
+		}
+};
+
+
+class SidebarTab3CommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("SidebarTab3");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Infantry tab");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Switches the sidebar to the Infantry build tab.");
+		}
+		virtual void Execute(void) const {
+			Map.Set_Active_Tab(2);
+		}
+};
+
+
+class SidebarTab4CommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("SidebarTab4");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Vehicles tab");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Switches the sidebar to the Vehicles and aircraft build tab.");
+		}
+		virtual void Execute(void) const {
+			Map.Set_Active_Tab(3);
+		}
+};
+
+
+class VisualModeCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("VisualMode");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Visual mode");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Toggles between the Modern HD and Classic 1999 visual modes.");
+		}
+
+		virtual void Execute(void) const {
+			Toggle_Visual_Mode();
+		}
+};
+
+
+class ScoreboardCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("ToggleScoreboard");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Scoreboard / Radar list");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Shows or hides the scoreboard in skirmish and multiplayer matches, or cycles radar zoom in classic view.");
+		}
+
+		virtual void Execute(void) const {
+			Hud_Scoreboard_Toggle();
+		}
+};
+
+
+class HarvestObjectCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("HarvestObject");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Harvest (Selected)");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Orders selected harvesters to gather Tiberium.");
+		}
+		virtual void Execute(void) const {
+			Hud_Run_Selection_Action(4);
+		}
+};
+
+
+class RepairObjectCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("RepairObject");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Repair (Selected)");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Starts or stops repairing the selected structures.");
+		}
+		virtual void Execute(void) const {
+			Hud_Run_Selection_Action(5);
+		}
+};
+
+
+class SellObjectCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("SellObject");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Sell (Selected)");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Sells the selected structures for a refund.");
+		}
+		virtual void Execute(void) const {
+			Hud_Run_Selection_Action(6);
+		}
+};
+
+
+class PrimaryObjectCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("PrimaryObject");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Primary Factory");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Sets the selected production building as the primary factory.");
+		}
+		virtual void Execute(void) const {
+			Hud_Run_Selection_Action(7);
+		}
+};
+
+
+class PowerObjectCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const {
+			return("PowerObject");
+		}
+		virtual char const * Get_Display_Name(void) const {
+			return("Toggle Power (Selected)");
+		}
+		virtual char const * Get_Category(void) const {
+			return(Fetch_String((TXT_INTERFACE)));
+		}
+		virtual char const * Get_Description(void) const {
+			return("Switches power off or on for the selected structures.");
+		}
+		virtual void Execute(void) const {
+			Hud_Run_Selection_Action(8);
+		}
+};
+
+
 /// <summary>
 /// Gives a command a key when the keyboard file bound neither the command nor the key.
 /// </summary>
@@ -6134,6 +6387,94 @@ static void Claim_Free_Key(KeyNumType key, CommandClass const * command)
 		}
 	}
 	HotkeyCommands.Add_Index(key, command);
+}
+
+
+static void Apply_Default_Hotkeys(std::unordered_set<std::string> const * unbound)
+{
+	auto find_cmd = [](char const * name) -> CommandClass const * {
+		for (int index = 0; index < AllCommands.Count(); index++) {
+			if (strcmp(AllCommands[index]->Get_Unique_Name(), name) == 0) {
+				return(AllCommands[index]);
+			}
+		}
+		return(NULL);
+	};
+	auto claim = [&](KeyNumType key, char const * name) {
+		CommandClass const * command = find_cmd(name);
+		if (command == NULL || key == KN_NONE) return;
+		if (unbound != NULL && unbound->count(name) != 0) return;
+		Claim_Free_Key(key, command);
+	};
+
+	if (CommandClass const * delwpcmd = find_cmd("DeleteWaypoint")) {
+		if (HotkeyCommands.Is_Present(KN_DELETE)) {
+			HotkeyCommands.Remove_Index(KN_DELETE);
+		}
+		HotkeyCommands.Add_Index(KN_DELETE, delwpcmd);
+	}
+
+	if (CommandClass const * optcmd = find_cmd("Options")) {
+		if (HotkeyCommands.Is_Present(KN_ESC)) {
+			HotkeyCommands.Remove_Index(KN_ESC);
+		}
+		HotkeyCommands.Add_Index(KN_ESC, optcmd);
+	}
+
+	claim(KN_RETURN, "ChatToAll");
+	claim(KN_BACKSPACE, "ChatToAllies");
+	claim(KN_KEYPAD_PLUS, "ObserverZoomIn");
+	claim(KN_KEYPAD_MINUS, "ObserverZoomOut");
+	claim(KN_KEYPAD_ASTERISK, "CameraZoomReset");
+	claim(KN_B, "PlaceBeacon");
+	claim(KN_L, "SetDropZone");
+	claim(KN_K, "DropshipBay");
+	claim((KeyNumType)(KN_A | KN_ALT_BIT), "AttackMove");
+	claim((KeyNumType)(KN_H | KN_ALT_BIT), "HoldGround");
+	claim((KeyNumType)(KN_G | KN_ALT_BIT), "AggressiveStance");
+	claim((KeyNumType)(KN_F | KN_ALT_BIT), "HoldFire");
+	claim((KeyNumType)(KN_D | KN_ALT_BIT), "ReverseMove");
+	claim((KeyNumType)(KN_S | KN_ALT_BIT), "ScoutOrder");
+	claim((KeyNumType)(KN_P | KN_ALT_BIT), "ProneOrder");
+	claim((KeyNumType)(KN_N | KN_ALT_BIT), "HordeSendNow");
+	claim((KeyNumType)(KN_L | KN_CTRL_BIT), "ChatLog");
+	claim((KeyNumType)(KN_T | KN_CTRL_BIT), "TauntMenu");
+
+	claim(KN_Q, "SidebarTab1");
+	claim(KN_W, "SidebarTab2");
+	claim(KN_E, "SidebarTab3");
+	claim(KN_R, "SidebarTab4");
+	claim(KN_Z, "WaypointMode");
+	claim(KN_F11, "VisualMode");
+	claim(KN_TAB, "ToggleScoreboard");
+	claim(KN_I, "HarvestObject");
+	claim(KN_Y, "RepairObject");
+	claim(KN_U, "SellObject");
+	claim(KN_P, "PrimaryObject");
+	claim(KN_O, "PowerObject");
+
+	/*
+	**	The superweapon commands take Shift+F1 to Shift+F4 where the keyboard file left them free.
+	**	Plain F1 and up chat to a player in a network game, so the shifted keys are the free ones.
+	*/
+	for (int number = 0; number < 4; number++) {
+		char name[32];
+		sprintf(name, "Superweapon%d", number + 1);
+		claim((KeyNumType)((KN_F1 + number) | KN_SHIFT_BIT), name);
+	}
+
+	/*
+	**	The taunts take F5 to F12 where the keyboard file left them free. F11 is claimed by
+	**	VisualMode by default, so the seventh taunt starts unbound.
+	*/
+	static KeyNumType const tauntkeys[TAUNT_COUNT] = {KN_F5, KN_F6, KN_F7, KN_F8, KN_F9, KN_F10, KN_NONE, KN_F12};
+	for (int taunt = 0; taunt < TAUNT_COUNT; taunt++) {
+		if (tauntkeys[taunt] != KN_NONE) {
+			char name[32];
+			sprintf(name, "Taunt%d", taunt + 1);
+			claim(tauntkeys[taunt], name);
+		}
+	}
 }
 
 
@@ -6352,55 +6693,19 @@ static void Init_Commands(void)
 		AllCommands.Add(tauntcmds[taunt]);
 	}
 
+	AllCommands.Add(new SidebarTab1CommandClass);
+	AllCommands.Add(new SidebarTab2CommandClass);
+	AllCommands.Add(new SidebarTab3CommandClass);
+	AllCommands.Add(new SidebarTab4CommandClass);
+	AllCommands.Add(new VisualModeCommandClass);
+	AllCommands.Add(new ScoreboardCommandClass);
+	AllCommands.Add(new HarvestObjectCommandClass);
+	AllCommands.Add(new RepairObjectCommandClass);
+	AllCommands.Add(new SellObjectCommandClass);
+	AllCommands.Add(new PrimaryObjectCommandClass);
+	AllCommands.Add(new PowerObjectCommandClass);
+
 	Init_Hotkeys();
-
-	if (HotkeyCommands.Is_Present(KN_DELETE)) {
-		HotkeyCommands.Remove_Index(KN_DELETE);
-	}
-	HotkeyCommands.Add_Index(KN_DELETE, delwpcmd);
-
-	if (HotkeyCommands.Is_Present(KN_ESC)) {
-		HotkeyCommands.Remove_Index(KN_ESC);
-	}
-	HotkeyCommands.Add_Index(KN_ESC, optcmd);
-
-	Claim_Free_Key(KN_RETURN, chatallcmd);
-	Claim_Free_Key(KN_BACKSPACE, chatteamcmd);
-	Claim_Free_Key(KN_KEYPAD_PLUS, zoomincmd);
-	Claim_Free_Key(KN_KEYPAD_MINUS, zoomoutcmd);
-	Claim_Free_Key(KN_KEYPAD_ASTERISK, zoomresetcmd);
-	Claim_Free_Key(KN_B, beaconcmd);
-	Claim_Free_Key(KN_L, dropzonecmd);
-	Claim_Free_Key(KN_K, dropbaycmd);
-	Claim_Free_Key((KeyNumType)(KN_A | KN_ALT_BIT), attackmovecmd);
-	Claim_Free_Key((KeyNumType)(KN_H | KN_ALT_BIT), holdgroundcmd);
-	Claim_Free_Key((KeyNumType)(KN_G | KN_ALT_BIT), aggressivecmd);
-	Claim_Free_Key((KeyNumType)(KN_F | KN_ALT_BIT), holdfirecmd);
-	Claim_Free_Key((KeyNumType)(KN_D | KN_ALT_BIT), reversemovecmd);
-	Claim_Free_Key((KeyNumType)(KN_S | KN_ALT_BIT), scoutcmd);
-	Claim_Free_Key((KeyNumType)(KN_P | KN_ALT_BIT), pronecmd);
-	Claim_Free_Key((KeyNumType)(KN_N | KN_ALT_BIT), hordesendcmd);
-	Claim_Free_Key((KeyNumType)(KN_L | KN_CTRL_BIT), chatlogcmd);
-	Claim_Free_Key((KeyNumType)(KN_T | KN_CTRL_BIT), tauntmenucmd);
-
-	/*
-	**	The superweapon commands take Shift+F1 to Shift+F4 where the keyboard file left them free.
-	**	Plain F1 and up chat to a player in a network game, so the shifted keys are the free ones.
-	*/
-	for (int number = 0; number < 4; number++) {
-		Claim_Free_Key((KeyNumType)(KN_F1 + number | KN_SHIFT_BIT), superweaponcmds[number]);
-	}
-
-	/*
-	**	The taunts take F5 to F12 where the keyboard file left them free. F11 is not offered:
-	**	it switches the visual mode whatever the hotkeys say, so the seventh taunt starts unbound.
-	*/
-	static KeyNumType const tauntkeys[TAUNT_COUNT] = {KN_F5, KN_F6, KN_F7, KN_F8, KN_F9, KN_F10, KN_NONE, KN_F12};
-	for (int taunt = 0; taunt < TAUNT_COUNT; taunt++) {
-		if (tauntkeys[taunt] != KN_NONE) {
-			Claim_Free_Key(tauntkeys[taunt], tauntcmds[taunt]);
-		}
-	}
 }
 
 
@@ -6419,6 +6724,7 @@ bool Init_Hotkeys(void)
 	if (ini.Load(file, false)) {
 
 		HotkeyCommands.Clear();
+		std::unordered_set<std::string> unbound;
 
 		for (int index = 0; index < ini.Entry_Count("Hotkey"); index++) {
 			const char *entry = ini.Get_Entry("Hotkey", index);
@@ -6432,14 +6738,25 @@ bool Init_Hotkeys(void)
 				}
 			}
 
-			if ((command != NULL) && (id != 0)) {
-				HotkeyCommands.Add_Index(id, command);
+			if (command != NULL) {
+				if (id != 0) {
+					HotkeyCommands.Add_Index(id, command);
+				} else if (entry != NULL) {
+					unbound.insert(entry);
+				}
 			}
 		}
 
+		if (AllCommands.Count() > 0) {
+			Apply_Default_Hotkeys(&unbound);
+		}
 		return(true);
 	}
 
+	if (AllCommands.Count() > 0) {
+		HotkeyCommands.Clear();
+		Apply_Default_Hotkeys(NULL);
+	}
 	DebugString("Unable to load KEYBOARD.INI\n");
 	return(false);
 }
@@ -6856,139 +7173,530 @@ void Init_Theater(TheaterType theater)
 }
 
 
+namespace {
+
+bool Mix_List_Contains_Pointer(DynamicVectorClass<MFCD *> const & mixes, void const * ptr)
+{
+	if (ptr == NULL) {
+		return(false);
+	}
+	for (int i = 0; i < mixes.Count(); ++i) {
+		if (mixes[i] != NULL && mixes[i]->Contains_Cached_Pointer(ptr)) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+ShapeSet const * Retrieve_Side_Cameo_Replacement(char const * filename)
+{
+	ShapeSet const * shape = (ShapeSet const *)MFCD::Retrieve_Or_Loose(filename);
+	if (shape == NULL || (shape->Get_Width() == 64 && shape->Get_Height() == 48)) {
+		return(shape);
+	}
+	static char const * const _sides[] = {"SIDEC01.MIX", "SIDEC02.MIX"};
+	for (char const * mix : _sides) {
+		ShapeSet const * other = (ShapeSet const *)MFCD::Retrieve_From(mix, filename, &FastKey);
+		if (other != NULL && other->Get_Width() == 64 && other->Get_Height() == 48) {
+			return(other);
+		}
+	}
+	return(shape);
+}
+
+
+void Refresh_Retiring_Techno_Cameo(TechnoTypeClass * type)
+{
+	if (type == NULL) {
+		return;
+	}
+	char buffer[256];
+	char fname[_MAX_PATH];
+	ArtINI.Get_String(type->Graphic_Name(), "Cameo", "XXICON", buffer, sizeof(buffer));
+	if (stricmp(buffer, "XXICON") == 0) {
+		ArtINI.Get_String(type->Name(), "Cameo", "XXICON", buffer, sizeof(buffer));
+	}
+	_makepath(fname, NULL, NULL, buffer, ".SHP");
+	type->CameoData = Retrieve_Side_Cameo_Replacement(fname);
+	if (type->CameoData == NULL) {
+		type->CameoData = MFCD::Retrieve("XXICON.SHP");
+	}
+}
+
+
+struct RetiringSidePointers {
+	bool mouse_shapes = false;
+	bool clock_shapes = false;
+	bool recharge_clock_shapes = false;
+	bool darken_shapes = false;
+	bool lrotor = false;
+	bool rrotor = false;
+	bool power_off = false;
+	bool wrench = false;
+	std::vector<SuperWeaponTypeClass *> superweapon_cameos;
+	std::vector<TechnoTypeClass *> techno_cameos;
+	std::vector<ObjectTypeClass *> alpha_images;
+	std::vector<ObjectTypeClass *> object_images;
+	std::vector<BuildingTypeClass *> building_images;
+	std::vector<UnitTypeClass *> unit_alt_images;
+};
+
+
+void Record_Object_Image_Pointers(
+	ObjectTypeClass * obj,
+	DynamicVectorClass<MFCD *> const & retiring,
+	RetiringSidePointers & out
+)
+{
+	if (obj == NULL) {
+		return;
+	}
+	if (Mix_List_Contains_Pointer(retiring, obj->AlphaImageData)) {
+		obj->AlphaImageData = NULL;
+		out.alpha_images.push_back(obj);
+	}
+	if (Mix_List_Contains_Pointer(retiring, obj->ImageData)) {
+		obj->ImageData = NULL;
+		out.object_images.push_back(obj);
+	}
+}
+
+
+void Collect_Retiring_Side_Pointers(
+	DynamicVectorClass<MFCD *> const & retiring,
+	RetiringSidePointers & out
+)
+{
+	if (retiring.Count() == 0) {
+		return;
+	}
+
+	if (Mix_List_Contains_Pointer(retiring, MouseClass::MouseShapes)) {
+		out.mouse_shapes = true;
+		MouseClass::MouseShapes = NULL;
+	}
+	if (Mix_List_Contains_Pointer(retiring, SidebarClass::StripClass::ClockShapes)) {
+		out.clock_shapes = true;
+		SidebarClass::StripClass::ClockShapes = NULL;
+	}
+	if (Mix_List_Contains_Pointer(retiring, SidebarClass::StripClass::RechargeClockShapes)) {
+		out.recharge_clock_shapes = true;
+		SidebarClass::StripClass::RechargeClockShapes = NULL;
+	}
+	if (Mix_List_Contains_Pointer(retiring, SidebarClass::StripClass::DarkenShapes)) {
+		out.darken_shapes = true;
+		SidebarClass::StripClass::DarkenShapes = NULL;
+	}
+	if (Mix_List_Contains_Pointer(retiring, AircraftTypeClass::LRotorData)) {
+		out.lrotor = true;
+		AircraftTypeClass::LRotorData = NULL;
+	}
+	if (Mix_List_Contains_Pointer(retiring, AircraftTypeClass::RRotorData)) {
+		out.rrotor = true;
+		AircraftTypeClass::RRotorData = NULL;
+	}
+	if (Mix_List_Contains_Pointer(retiring, BuildingTypeClass::PowerOffShapes)) {
+		out.power_off = true;
+		BuildingTypeClass::PowerOffShapes = NULL;
+	}
+	if (Mix_List_Contains_Pointer(retiring, BuildingTypeClass::WrenchShapes)) {
+		out.wrench = true;
+		BuildingTypeClass::WrenchShapes = NULL;
+	}
+
+	for (int i = 0; i < SuperWeaponTypes.Count(); ++i) {
+		SuperWeaponTypeClass * sw = SuperWeaponTypes[i];
+		if (sw != NULL && Mix_List_Contains_Pointer(retiring, sw->CameoData)) {
+			sw->CameoData = NULL;
+			out.superweapon_cameos.push_back(sw);
+		}
+	}
+
+	for (int i = 0; i < TechnoTypes.Count(); ++i) {
+		TechnoTypeClass * tech = TechnoTypes[i];
+		if (tech == NULL) {
+			continue;
+		}
+		if (Mix_List_Contains_Pointer(retiring, tech->CameoData)) {
+			tech->CameoData = NULL;
+			out.techno_cameos.push_back(tech);
+		}
+		Record_Object_Image_Pointers(tech, retiring, out);
+	}
+
+	for (int i = 0; i < BuildingTypes.Count(); ++i) {
+		BuildingTypeClass * b = BuildingTypes[i];
+		if (b == NULL) {
+			continue;
+		}
+		bool hit = false;
+		if (Mix_List_Contains_Pointer(retiring, b->BuildupData)) {
+			b->BuildupData = NULL;
+			hit = true;
+		}
+		if (Mix_List_Contains_Pointer(retiring, b->DeployingAnim)) {
+			b->DeployingAnim = NULL;
+			hit = true;
+		}
+		if (Mix_List_Contains_Pointer(retiring, b->UnderDoorAnim)) {
+			b->UnderDoorAnim = NULL;
+			hit = true;
+		}
+		if (Mix_List_Contains_Pointer(retiring, b->DoorAnim)) {
+			b->DoorAnim = NULL;
+			hit = true;
+		}
+		if (Mix_List_Contains_Pointer(retiring, b->SpecialZOverlay)) {
+			b->SpecialZOverlay = NULL;
+			hit = true;
+		}
+		if (Mix_List_Contains_Pointer(retiring, b->BibShape)) {
+			b->BibShape = NULL;
+			hit = true;
+		}
+		if (hit) {
+			out.building_images.push_back(b);
+		}
+	}
+
+	for (int i = 0; i < UnitTypes.Count(); ++i) {
+		UnitTypeClass * u = UnitTypes[i];
+		if (u != NULL && Mix_List_Contains_Pointer(retiring, u->AltImageData)) {
+			u->AltImageData = NULL;
+			out.unit_alt_images.push_back(u);
+		}
+	}
+
+	for (int i = 0; i < AnimTypes.Count(); ++i) {
+		Record_Object_Image_Pointers(AnimTypes[i], retiring, out);
+	}
+	for (int i = 0; i < OverlayTypes.Count(); ++i) {
+		Record_Object_Image_Pointers(OverlayTypes[i], retiring, out);
+	}
+	for (int i = 0; i < SmudgeTypes.Count(); ++i) {
+		Record_Object_Image_Pointers(SmudgeTypes[i], retiring, out);
+	}
+	for (int i = 0; i < TerrainTypes.Count(); ++i) {
+		Record_Object_Image_Pointers(TerrainTypes[i], retiring, out);
+	}
+	for (int i = 0; i < BulletTypes.Count(); ++i) {
+		Record_Object_Image_Pointers(BulletTypes[i], retiring, out);
+	}
+	for (int i = 0; i < ParticleTypes.Count(); ++i) {
+		Record_Object_Image_Pointers(ParticleTypes[i], retiring, out);
+	}
+}
+
+
+void Refresh_Retiring_Side_Pointers(RetiringSidePointers const & in)
+{
+	if (in.mouse_shapes) {
+		MouseClass::MouseShapes = (ShapeSet const *)MFCD::Retrieve("MOUSE.SHP");
+	}
+	if (in.clock_shapes) {
+		SidebarClass::StripClass::ClockShapes = (ShapeSet const *)MFCD::Retrieve("GCLOCK2.SHP");
+	}
+	if (in.recharge_clock_shapes) {
+		SidebarClass::StripClass::RechargeClockShapes = (ShapeSet const *)MFCD::Retrieve("RCLOCK2.SHP");
+	}
+	if (in.darken_shapes) {
+		SidebarClass::StripClass::DarkenShapes = (ShapeSet const *)MFCD::Retrieve("DARKEN.SHP");
+	}
+	if (in.lrotor) {
+		AircraftTypeClass::LRotorData = MFCD::Retrieve("LROTOR.SHP");
+	}
+	if (in.rrotor) {
+		AircraftTypeClass::RRotorData = MFCD::Retrieve("RROTOR.SHP");
+	}
+	if (in.power_off) {
+		BuildingTypeClass::PowerOffShapes = MFCD::Retrieve("POWEROFF.SHP");
+	}
+	if (in.wrench) {
+		BuildingTypeClass::WrenchShapes = MFCD::Retrieve("WRENCH.SHP");
+	}
+
+	for (SuperWeaponTypeClass * sw : in.superweapon_cameos) {
+		if (sw != NULL) {
+			sw->Post_Load();
+		}
+	}
+	for (TechnoTypeClass * tech : in.techno_cameos) {
+		Refresh_Retiring_Techno_Cameo(tech);
+	}
+	for (ObjectTypeClass * obj : in.alpha_images) {
+		if (obj != NULL && obj->Alpha_Graphic_Name() != NULL && obj->Alpha_Graphic_Name()[0] != '\0') {
+			char filename[_MAX_FNAME + _MAX_EXT];
+			_makepath(filename, NULL, NULL, obj->Alpha_Graphic_Name(), ".SHP");
+			obj->AlphaImageData = MFCD::Retrieve(filename);
+		}
+	}
+
+	TheaterType const theater = (Scen != NULL) ? Scen->Theater : THEATER_NONE;
+	for (ObjectTypeClass * obj : in.object_images) {
+		if (obj == NULL) {
+			continue;
+		}
+		if (obj->IsTheater && theater == THEATER_NONE) {
+			continue;
+		}
+		if (obj->What_Am_I() == RTTI_BUILDINGTYPE) {
+			BuildingTypeClass * b = static_cast<BuildingTypeClass *>(obj);
+			if (!b->IsDemandLoad) {
+				b->Fetch_Normal_Image();
+			}
+			if (theater != THEATER_NONE) {
+				b->Fetch_Building_Normal_Image(theater);
+			}
+			continue;
+		}
+		if (obj->What_Am_I() == RTTI_ANIMTYPE) {
+			AnimTypeClass * a = static_cast<AnimTypeClass *>(obj);
+			if (!a->IsDemandLoad) {
+				a->Fetch_Normal_Image();
+				if (a->IsTheater) {
+					char fullname[_MAX_FNAME + _MAX_EXT];
+					_makepath(fullname, NULL, NULL, a->Name(), Theaters[theater].Suffix);
+					a->ImageData = MFCD::Retrieve(fullname);
+				} else if (a->IsNewTheater && theater != THEATER_NONE) {
+					a->Load_Image(theater);
+				}
+			}
+			continue;
+		}
+		if (obj->What_Am_I() == RTTI_OVERLAYTYPE) {
+			OverlayTypeClass * o = static_cast<OverlayTypeClass *>(obj);
+			if (!o->DemandLoad) {
+				o->Fetch_Normal_Image();
+				char fullname[_MAX_FNAME + _MAX_EXT];
+				if (o->IsTheater) {
+					_makepath(fullname, NULL, NULL, o->Graphic_Name(), Theaters[theater].Suffix);
+				} else {
+					_makepath(fullname, NULL, NULL, o->Graphic_Name(), ".SHP");
+					if (theater != THEATER_NONE) {
+						o->Theater_Naming_Convention(fullname, theater);
+					}
+				}
+				o->ImageData = MFCD::Retrieve(fullname);
+			}
+			continue;
+		}
+		if (obj->What_Am_I() == RTTI_TERRAINTYPE) {
+			if (theater != THEATER_NONE) {
+				obj->Post_Load();
+			} else if (!obj->IsTheater) {
+				obj->Fetch_Normal_Image();
+			}
+			continue;
+		}
+		obj->Fetch_Normal_Image();
+	}
+
+	if (theater != THEATER_NONE) {
+		for (BuildingTypeClass * b : in.building_images) {
+			if (b != NULL) {
+				b->Fetch_Building_Normal_Image(theater);
+			}
+		}
+	}
+
+	for (UnitTypeClass * u : in.unit_alt_images) {
+		if (u != NULL && !u->AltImageFile.empty()) {
+			char filename[_MAX_PATH];
+			_makepath(filename, NULL, NULL, u->AltImageFile, ".SHP");
+			u->AltImageData = (ShapeSet const *)MFCD::Retrieve(filename);
+		}
+	}
+}
+
+
+void Delete_Side_Mix_Stage(
+	MFCD * & sidec,
+	MFCD * & sidenc,
+	MFCD * & sidecd,
+	DynamicVectorClass<MFCD *> & expand
+)
+{
+	if (sidec != NULL) {
+		delete sidec;
+		sidec = NULL;
+	}
+	if (sidenc != NULL) {
+		delete sidenc;
+		sidenc = NULL;
+	}
+	if (sidecd != NULL) {
+		delete sidecd;
+		sidecd = NULL;
+	}
+	while (expand.Count() > 0) {
+		delete expand[0];
+		expand.Delete_Index(0);
+	}
+}
+
+} // namespace
+
+
 /// <summary>
 /// Prepares the art and data mixfiles for the specified side.
-/// This routine is called whenever the side being played changes. It releases the previous
-/// side's archives, mounts the cached, uncached and CD archives belonging to the new one,
-/// and then lets the map rebuild whatever it keeps on a per house basis.
+/// Archives for the new side are staged and verified before the currently active side
+/// archives are retired, so a missing archive stays permitted while a corrupt archive
+/// preserves the active side intact.
 /// </summary>
 /// <param name="side">The side whose archives should be made available.</param>
-/// <returns>bool; Were all of the required archives for the side found?</returns>
+/// <returns>bool; False if the side is invalid or a present side archive fails staging.</returns>
 bool Prep_For_Side(SideType side)
 {
-	int id;
 	char name[64];
-	int index;
+	int const side_count = std::max<int>(Sides.Count(), (int)SIDE_COUNT);
+	if (side == SIDE_NONE || (int)side < 0 || (int)side >= side_count) {
+		return(false);
+	}
 
+	int const id = (int)side + 1;
 	DebugString("Preparing Mixfiles for Side %02d.\n", side);
 
-	// The required archives are checked first so that a side that cannot be mounted leaves the
-	// current side in place.
-	{
-		int const wanted_id = (int)side + 1;
-		sprintf(name, "SIDEC%02d.MIX", wanted_id);
-		if (!CCFileClass(name).Is_Available()) {
-			DebugString("     %s is missing; keeping the current side\n", name);
-			return(false);
-		}
-		if (Session.Type == GAME_NORMAL) {
-			if (Addon_Enabled(ADDON_ANY) == false) {
-				sprintf(name, "SIDECD%02d.MIX", wanted_id);
-			} else {
-				sprintf(name, "E%02dSCD%02d.MIX", Get_Required_Addon(), wanted_id);
-			}
-			if (!CCFileClass(name).Is_Available()) {
-				DebugString("     %s is missing; keeping the current side\n", name);
-				return(false);
-			}
-		}
-	}
+	MFCD * staged_sidec = NULL;
+	MFCD * staged_sidenc = NULL;
+	MFCD * staged_sidecd = NULL;
+	DynamicVectorClass<MFCD *> staged_expand;
 
-	if (SideCMix != NULL) {
-		DebugString("     Releasing %s\n", SideCMix->Filename);
-		delete SideCMix;
-		SideCMix = NULL;
-	}
-
-	if (SideNCMix != NULL) {
-		DebugString("     Releasing %s\n", SideNCMix->Filename);
-		delete SideNCMix;
-		SideNCMix = NULL;
-	}
-
-	if (SideCDMix != NULL) {
-		DebugString("     Releasing %s\n", SideCDMix->Filename);
-		delete SideCDMix;
-		SideCDMix = NULL;
-	}
-
-	id = (int)side + 1;
-
-	while (ExpandSideMix.Count() > 0) {
-		delete ExpandSideMix[0];
-		ExpandSideMix.Delete_Index(0);
-	}
+	auto stage_failed = [&](char const * reason_name, char const * what) -> bool {
+		DebugString("     %s failed to %s; keeping the current side\n", reason_name, what);
+		Delete_Side_Mix_Stage(staged_sidec, staged_sidenc, staged_sidecd, staged_expand);
+		return(false);
+	};
 
 	if (Addon_Enabled(ADDON_ANY) == true) {
-		for (index = 99; index >= 0; index--) {
+		for (int index = 99; index >= 0; index--) {
 			sprintf(name, "E%02dSC%02d.MIX", index, id);
-
 			if (CCFileClass(name).Is_Available()) {
-
-				DebugString("     Initializing %s\n", name);
+				DebugString("     Staging %s\n", name);
 				MFCD * mix = new MFCD(name, &FastKey);
-				ExpandSideMix.Add(mix);
-				mix->Cache();
+				if (mix == NULL || !mix->Is_Valid()) {
+					delete mix;
+					return(stage_failed(name, "open"));
+				}
+				staged_expand.Add(mix);
+				if (!mix->Cache()) {
+					return(stage_failed(name, "cache"));
+				}
 			}
 		}
 	}
 
 	sprintf(name, "SIDEC%02d.MIX", id);
-	DebugString("     Initializing %s\n", name);
-
 	if (CCFileClass(name).Is_Available()) {
-		SideCMix = new MFCD(name, &FastKey);
+		DebugString("     Staging %s\n", name);
+		staged_sidec = new MFCD(name, &FastKey);
+		if (staged_sidec == NULL || !staged_sidec->Is_Valid()) {
+			return(stage_failed(name, "open"));
+		}
+		if (!staged_sidec->Cache()) {
+			return(stage_failed(name, "cache"));
+		}
+	} else {
+		DebugString("     %s is absent; continuing without it\n", name);
 	}
-
-	if (SideCMix == NULL) {
-		DebugString("     FAILED!\n");
-		return(false);
-	}
-
-	SideCMix->Cache();
 
 	if (Addon_Enabled(ADDON_ANY) == true) {
-		for (index = 99; index >= 0; index--) {
+		for (int index = 99; index >= 0; index--) {
 			sprintf(name, "E%02dSNC%02d.MIX", index, id);
-
 			if (CCFileClass(name).Is_Available()) {
-
-				DebugString("     Initializing %s\n", name);
-				MFCD *mix = new MFCD(name, &FastKey);
-				ExpandSideMix.Add(mix);
+				DebugString("     Staging %s\n", name);
+				MFCD * mix = new MFCD(name, &FastKey);
+				if (mix == NULL || !mix->Is_Valid()) {
+					delete mix;
+					return(stage_failed(name, "open"));
+				}
+				staged_expand.Add(mix);
 			}
 		}
 	}
 
 	sprintf(name, "SIDENC%02d.MIX", id);
-	DebugString("     Initilizing %s\n", name);
-
 	if (CCFileClass(name).Is_Available()) {
-		SideNCMix = new MFCD(name, &FastKey);
+		DebugString("     Staging %s\n", name);
+		staged_sidenc = new MFCD(name, &FastKey);
+		if (staged_sidenc == NULL || !staged_sidenc->Is_Valid()) {
+			return(stage_failed(name, "open"));
+		}
+	} else {
+		DebugString("     %s is absent; continuing without it\n", name);
 	}
 
 	if (Session.Type == GAME_NORMAL) {
-
 		if (Addon_Enabled(ADDON_ANY) == false) {
 			sprintf(name, "SIDECD%02d.MIX", id);
 		} else {
 			sprintf(name, "E%02dSCD%02d.MIX", Get_Required_Addon(), id);
 		}
-
-		DebugString("     Initilizing %s\n", name);
 		if (CCFileClass(name).Is_Available()) {
-			SideCDMix = new MFCD(name, &FastKey);
-		}
-		if (SideCDMix == NULL) {
-			DebugString("     FAILED!\n");
-			return(false);
+			DebugString("     Staging %s\n", name);
+			staged_sidecd = new MFCD(name, &FastKey);
+			if (staged_sidecd == NULL || !staged_sidecd->Is_Valid()) {
+				return(stage_failed(name, "open"));
+			}
+		} else {
+			DebugString("     %s is absent; continuing without it\n", name);
 		}
 	}
+
+	Stop_Speaking();
+	Theme.Stop();
+	if (Audio_Available()) {
+		Audio.Stop_Effects();
+	}
+	if (Spatial.Available()) {
+		Spatial.Stop_All();
+	}
+
+	DynamicVectorClass<MFCD *> retiring;
+	if (SideCMix != NULL) {
+		DebugString("     Releasing %s\n", SideCMix->Filename);
+		retiring.Add(SideCMix);
+		SideCMix = NULL;
+	}
+	if (SideNCMix != NULL) {
+		DebugString("     Releasing %s\n", SideNCMix->Filename);
+		retiring.Add(SideNCMix);
+		SideNCMix = NULL;
+	}
+	if (SideCDMix != NULL) {
+		DebugString("     Releasing %s\n", SideCDMix->Filename);
+		retiring.Add(SideCDMix);
+		SideCDMix = NULL;
+	}
+	while (ExpandSideMix.Count() > 0) {
+		retiring.Add(ExpandSideMix[0]);
+		ExpandSideMix.Delete_Index(0);
+	}
+
+	RetiringSidePointers retiring_pointers;
+	Collect_Retiring_Side_Pointers(retiring, retiring_pointers);
+
+	while (retiring.Count() > 0) {
+		delete retiring[0];
+		retiring.Delete_Index(0);
+	}
+
+	SideCMix = staged_sidec;
+	SideNCMix = staged_sidenc;
+	SideCDMix = staged_sidecd;
+	for (int i = 0; i < staged_expand.Count(); ++i) {
+		ExpandSideMix.Add(staged_expand[i]);
+	}
+	staged_expand.Clear();
+
+	Refresh_Retiring_Side_Pointers(retiring_pointers);
 
 	// A side archive may carry its own copy of the file.
 	UIControls.Read_INI_File("UI.INI", true);
 
 	Map.Init_For_House();
+
+	GpuSprite_Invalidate();
 
 	return(true);
 }
@@ -6996,18 +7704,25 @@ bool Prep_For_Side(SideType side)
 
 /// <summary>
 /// Prepares the speech mixfiles for the specified side.
-/// This routine releases whatever voices are currently mounted and brings in the archive
-/// belonging to the new side, along with any expansion voices that apply to it.
+/// This routine stops active speech, clears the cached speech record, releases whatever
+/// voices are currently mounted and brings in the archives belonging to the new side
+/// (along with generic SPEECH.MIX and any expansion voices that apply to it).
 /// </summary>
 /// <param name="side">The side whose speech should be made available.</param>
-/// <returns>bool; Was the speech archive for the side found and mounted?</returns>
+/// <returns>bool; True for any valid side (even when zero speech archives exist).</returns>
 bool Prep_Speech_For_Side(SideType side)
 {
 	int id;
 	char name[64];
 
-	if (side == SIDE_NONE) {
+	int const side_count = std::max<int>(Sides.Count(), (int)SIDE_COUNT);
+	if (side == SIDE_NONE || (int)side < 0 || (int)side >= side_count) {
 		return(false);
+	}
+
+	Stop_Speaking();
+	for (int index = 0; index < ARRAY_SIZE(SpeechRecord); ++index) {
+		SpeechRecord[index] = VOX_NONE;
 	}
 
 	if (SpeechMix != NULL) {
@@ -7030,8 +7745,12 @@ bool Prep_Speech_For_Side(SideType side)
 
 			if (CCFileClass(name).Is_Available()) {
 				MFCD *mix = new MFCD(name, &FastKey);
-				ExpandSpeechMix.Add(mix);
-				DebugStringNoPrefix(" %s", name);
+				if (mix != NULL && mix->Is_Valid()) {
+					ExpandSpeechMix.Add(mix);
+					DebugStringNoPrefix(" %s", name);
+				} else {
+					delete mix;
+				}
 			}
 		}
 	}
@@ -7044,12 +7763,22 @@ bool Prep_Speech_For_Side(SideType side)
 		sprintf(name, "SPEECH%02d.MIX", id);
 	}
 	if (CCFileClass(name).Is_Available()) {
-		SpeechMix = new MFCD(name, &FastKey);
+		MFCD * mix = new MFCD(name, &FastKey);
+		if (mix != NULL && mix->Is_Valid()) {
+			SpeechMix = mix;
+		} else {
+			delete mix;
+		}
 	}
 
-	if (SpeechMix == NULL) {
-		DebugString("     FAILED!\n");
-		return(false);
+	if (CCFileClass("SPEECH.MIX").Is_Available()) {
+		MFCD * mix = new MFCD("SPEECH.MIX", &FastKey);
+		if (mix != NULL && mix->Is_Valid()) {
+			ExpandSpeechMix.Add(mix);
+			DebugStringNoPrefix(" SPEECH.MIX");
+		} else {
+			delete mix;
+		}
 	}
 
 	return(true);

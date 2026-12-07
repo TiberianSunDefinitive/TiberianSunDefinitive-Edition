@@ -32,7 +32,7 @@ static VehicleLampDef const VehicleLampDefs[] = {
 	{ "SMECH", 12, 19, 161, 0, 1 },	// shp SMECH, 6 facings
 	{ "HVR", 103, 37, 31, 0, 4 },	// voxel bounds
 	{ "LPST", 92, -21, 42, 0, 1 },	// 31 lamp voxels
-	{ "REPAIR", 100, 50, 90, 0, 4 },	// no art, old height
+	{ "REPAIR", 90, 40, 79, 0, 4 },	// voxel bounds, hull top at the lamp
 	{ "HORV", 145, 38, 81, 0, 4 },	// voxel bounds
 	{ "LOCOMOTIVE", 157, 28, 46, 0, 4 },	// voxel bounds
 	{ "SUBTANK", 128, 51, 55, 0, 4 },	// voxel bounds
@@ -42,8 +42,6 @@ static VehicleLampDef const VehicleLampDefs[] = {
 	{ "TRUCKB", 82, 41, 15, 0, 5 },	// 4 lamp voxels
 	{ "ICBM", 235, 48, 80, 0, 4 },	// voxel bounds
 	{ "WEED", 103, 30, 22, 0, 5 },	// 4 lamp voxels
-	{ "NLPST", 100, 50, 90, 0, 4 },	// no art, old height
-	{ "NMCV", 100, 50, 90, 0, 4 },	// no art, old height
 	{ "REAPER", 70, 0, 175, 0, 0 },	// shp bounds
 	{ "JUGG", 70, 0, 167, 0, 0 },	// shp bounds
 	{ "MOBILEMP", 95, 57, 95, 0, 4 },	// voxel bounds
@@ -53,6 +51,16 @@ static VehicleLampDef const VehicleLampDefs[] = {
 	{ "FLMTNK", 77, 1, 36, 0, 1 },	// 12 lamp voxels
 	{ "DEFENDER", 92, 110, 585, 0, 1 },	// shp DEFENDER, 3 facings
 	{ "CMOBILEMP", 95, 57, 95, 0, 4 },	// voxel bounds
+	{ "TD1TNK", 82, 26, 48, 0, 4 },	// voxel bounds
+	{ "TD2TNK", 79, 30, 37, 0, 4 },	// voxel bounds
+	{ "TD4TNK", 102, 18, 54, 0, 5 },	// 8 lamp voxels
+	{ "TDJEEP", 107, -30, 19, 0, 1 },	// 4 lamp voxels
+	{ "TDM113", 70, 45, 82, 0, 5 },	// 4 lamp voxels
+	{ "TDMLRS", 95, 43, 39, 0, 5 },	// 11 lamp voxels
+	{ "TDARTY", 79, 31, 32, 0, 4 },	// voxel bounds
+	{ "TDFTNK", 77, 1, 36, 0, 1 },	// 12 lamp voxels
+	{ "NMCV", 131, 58, 64, 0, 4 },	// voxel bounds
+	{ "NLPST", 92, -21, 42, 0, 1 },	// 31 lamp voxels
 	{ "E1", 30, 0, 148, 0, 0 },	// infantry sprite height
 	{ "E2", 30, 0, 148, 0, 0 },	// infantry sprite height
 	{ "E3", 30, 0, 170, 0, 0 },	// infantry sprite height
@@ -61,4 +69,17 @@ static VehicleLampDef const VehicleLampDefs[] = {
 	{ "GHOST", 30, 0, 141, 0, 0 },	// infantry sprite height
 	{ "ENGINEER", 30, 0, 141, 0, 0 },	// infantry sprite height
 	{ "CYBORG", 30, 0, 178, 0, 0 },	// infantry sprite height
+	{ "WEEDGUY", 30, 0, 137, 0, 0 },	// infantry sprite height
+	{ "CYC2", 30, 0, 185, 0, 0 },	// infantry sprite height
+	{ "ELCAD", 30, 0, 141, 0, 0 },	// infantry sprite height
+	{ "CHAMSPY", 30, 0, 141, 0, 0 },	// infantry sprite height
+	{ "MWMN", 30, 0, 141, 0, 0 },	// infantry sprite height
+	{ "UMAGON", 30, 0, 133, 0, 0 },	// infantry sprite height
+	{ "MUTANT", 30, 0, 141, 0, 0 },	// infantry sprite height
+	{ "MUTANT3", 30, 0, 148, 0, 0 },	// infantry sprite height
+	{ "MHIJACK", 30, 0, 126, 0, 0 },	// infantry sprite height
+	{ "SLAV", 30, 0, 141, 0, 0 },	// infantry sprite height
+	{ "OXANNA", 30, 0, 126, 0, 0 },	// infantry sprite height
+	{ "TRATOS", 30, 0, 133, 0, 0 },	// infantry sprite height
+	{ "HUEY", 30, 0, 178, 0, 0 },	// infantry sprite height
 };

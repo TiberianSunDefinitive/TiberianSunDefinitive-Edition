@@ -45,6 +45,7 @@
 #include "gputerrain.h"
 #include "mapbounds.h"
 #include "renderinterp.h"
+#include "rulegate.h"
 #include "scenario.h"
 #include "session.h"
 #include "spawner.h"
@@ -75,7 +76,7 @@ const float HAZE_G = 0.28f;
 const float HAZE_B = 0.36f;
 
 float _FeatherCells = 0.5f;						// Configurable edge feather width in cells [0.5 .. _Radius].
-float _BorderCells = 0.5f;						// Configurable screen-space border vignette width (48px units).
+float _BorderCells = 0.25f;						// Configurable screen-space border vignette width (48px units).
 float _HazeScale = 1.0f;						// Configurable haze intensity multiplier [0 .. 2].
 bool _DebugOverlay = false;
 int _Radius = 1;								// Cells whose shroud/fog can reach a texel: ceil(feather), 1 .. MAX_RADIUS.
@@ -128,13 +129,10 @@ float _EdgeBottom = 0.0f;
 float _SoftInner[4] = {};						// The soft edge's Inner and Outer boxes: left, right, top, bottom.
 float _SoftOuter[4] = {};
 bool _HasSoftEdge = false;
-MapBounds::SoftEdge _Soft;						// The soft edge the mask's bottom ramp is built for.
 std::vector<int> _GroundEnd;					// Per cell column (x - y, from 1 - map width up): where the map's ground ends at the bottom, world pixels, smoothed (Refresh_Ground_End).
 int _GroundReach = MapBounds::NO_BOTTOM_REACH;	// The furthest down the ground goes in any column between the playable sides.
-float _RampTop = 0.0f;							// No bottom ramp above this world y.
-std::vector<int> _TopLine;						// Per cell column (as _GroundEnd): where the shroud is complete at the top, lifted over raised ground and cliff art of the first rows, smoothed (Refresh_Ground_End).
+std::vector<int> _TopLine;						// Per cell column (as _GroundEnd): where raised ground and cliff art of the first rows reach at the top, smoothed (Refresh_Ground_End).
 int _TopReach = MapBounds::NO_TOP_REACH;		// The highest the top line goes in any column between the playable sides.
-float _RampBottom = 0.0f;						// No top ramp below this world y.
 int const TOP_LINE_FRAMES = 30;					// Game frames between two reads of the top line (Refresh_Ground_End).
 float _BorderPxX = 1.0f;
 float _BorderPxY = 1.0f;
@@ -245,17 +243,13 @@ void Refresh_Ground_End(bool force)
 		}
 	}
 	MapBounds::Even_Ground_End(raw, _GroundEnd);
-	int reach = 0;
-	bool any = false;
+	int reach = MapBounds::NO_BOTTOM_REACH;
 	for (int c = 2 * Map.LocalRect.X - w; c <= 2 * (Map.LocalRect.X + Map.LocalRect.Width) - w; c++) {
 		if (c >= 1 - w && c <= w - 1 && _GroundEnd[(size_t)(c + w - 1)] < MapBounds::NO_BOTTOM_REACH / 2) {
-			reach = any ? std::max(reach, _GroundEnd[(size_t)(c + w - 1)]) : _GroundEnd[(size_t)(c + w - 1)];
-			any = true;
+			reach = std::min(reach, _GroundEnd[(size_t)(c + w - 1)]);
 		}
 	}
-	if (any) {
-		_GroundReach = reach;
-	}
+	_GroundReach = reach;
 
 	/*
 	 * The top: ground standing high and cliff art on the first playable rows is drawn lifted up the screen, over
@@ -283,7 +277,6 @@ void Refresh_Ground_End(bool force)
 	MapBounds::Even_Line(top_raw, top_line, MapBounds::TOP_LINE_REACH);
 	if (top_line != _TopLine) {
 		_TopLine = top_line;
-		_NeedResync = true;	// The mask's alpha carries the top ramp.
 	}
 	_TopReach = MapBounds::NO_TOP_REACH;
 	for (int c = 2 * Map.LocalRect.X - w; c <= 2 * (Map.LocalRect.X + Map.LocalRect.Width) - w; c++) {
@@ -297,43 +290,6 @@ void Refresh_Ground_End(bool force)
 /// <summary>
 /// The soft edge's bottom ramp (MapBounds::Bottom_Ramp) at a point of the mask given in cells.
 /// </summary>
-float Bottom_Ramp_At(float u, float v)
-{
-	if (!_HasSoftEdge || _GroundEnd.size() < 2) {
-		return(0.0f);
-	}
-	float const wy = (float)(ISO_TILE_PIXEL_H / 2) * (u + v);
-	if (wy <= _RampTop) {
-		return(0.0f);
-	}
-	float const at = std::min(std::max((u - v) + (float)(Map.PlayRect.Width - 1), 0.0f), (float)(_GroundEnd.size() - 1));
-	size_t const i = std::min((size_t)at, _GroundEnd.size() - 2);
-	float const f = at - (float)i;
-	float const end = (float)_GroundEnd[i] * (1.0f - f) + (float)_GroundEnd[i + 1] * f;
-	return(MapBounds::Bottom_Ramp(_Soft, wy, end));
-}
-
-
-/// <summary>
-/// The soft edge's top ramp (MapBounds::Top_Ramp) at a point of the mask given in cells.
-/// </summary>
-float Top_Ramp_At(float u, float v)
-{
-	if (!_HasSoftEdge || _TopLine.size() < 2) {
-		return(0.0f);
-	}
-	float const wy = (float)(ISO_TILE_PIXEL_H / 2) * (u + v);
-	if (wy >= _RampBottom) {
-		return(0.0f);
-	}
-	float const at = std::min(std::max((u - v) + (float)(Map.PlayRect.Width - 1), 0.0f), (float)(_TopLine.size() - 1));
-	size_t const i = std::min((size_t)at, _TopLine.size() - 2);
-	float const f = at - (float)i;
-	float const line = (float)_TopLine[i] * (1.0f - f) + (float)_TopLine[i + 1] * f;
-	return(MapBounds::Top_Ramp(_Soft, wy, line));
-}
-
-
 void Update_Border_Metrics(void)
 {
 	_HasBorder = false;
@@ -356,25 +312,8 @@ void Update_Border_Metrics(void)
 	_HasBorder = (_EdgeRight > _EdgeLeft && _EdgeBottom > _EdgeTop);
 
 	MapBounds::SoftEdge soft;
-	bool const had_soft = _HasSoftEdge;
 	_HasSoftEdge = _HasBorder && ShroudFX_Soft_Edge(soft);
-	if (_HasSoftEdge != had_soft || (_HasSoftEdge && (soft.Inner.Y + soft.Inner.Height != _Soft.Inner.Y + _Soft.Inner.Height
-		|| soft.Outer.Y + soft.Outer.Height != _Soft.Outer.Y + _Soft.Outer.Height
-		|| soft.Inner.Y != _Soft.Inner.Y || soft.Outer.Y != _Soft.Outer.Y))) {
-		_NeedResync = true;	// The mask's top and bottom ramps are built for the soft edge.
-	}
 	if (_HasSoftEdge) {
-		_Soft = soft;
-		int lowest = soft.Outer.Y + soft.Outer.Height;
-		for (int end : _GroundEnd) {
-			lowest = std::min(lowest, end);
-		}
-		_RampTop = (float)std::min(soft.Inner.Y + soft.Inner.Height, lowest - soft.FeatherY);
-		int highest = soft.Outer.Y;
-		for (int line : _TopLine) {
-			highest = std::max(highest, line);
-		}
-		_RampBottom = (float)std::max(soft.Inner.Y, highest + std::max(soft.FeatherY, 1));
 		_SoftInner[0] = (float)soft.Inner.X;
 		_SoftInner[1] = (float)(soft.Inner.X + soft.Inner.Width);
 		_SoftInner[2] = (float)soft.Inner.Y;
@@ -407,7 +346,7 @@ CellVisibility Flag_Visibility(CellClass const & cellref);
 /// </summary>
 inline bool Mappable(Cell const & cell)
 {
-	return(Map.In_Local_Radar(cell, true));
+	return(Map.In_Playable_Radar(cell));
 }
 
 bool Is_Apron(Cell const & cell);
@@ -490,11 +429,11 @@ bool Is_Apron(Cell const & cell)
 	if (cell.X <= 0 || cell.Y <= 0 || cell.X >= MAP_CELL_W - 1 || cell.Y >= MAP_CELL_W - 1) {
 		return(false);
 	}
-	if (Map.In_Local_Radar(cell, true)) {
+	if (Map.In_Playable_Radar(cell)) {
 		return(false);
 	}
-	return(Map.In_Local_Radar(Cell(cell.X + 1, cell.Y), true) || Map.In_Local_Radar(Cell(cell.X - 1, cell.Y), true) ||
-		Map.In_Local_Radar(Cell(cell.X, cell.Y + 1), true) || Map.In_Local_Radar(Cell(cell.X, cell.Y - 1), true));
+	return(Map.In_Playable_Radar(Cell(cell.X + 1, cell.Y)) || Map.In_Playable_Radar(Cell(cell.X - 1, cell.Y)) ||
+		Map.In_Playable_Radar(Cell(cell.X, cell.Y + 1)) || Map.In_Playable_Radar(Cell(cell.X, cell.Y - 1)));
 }
 
 
@@ -520,14 +459,13 @@ void Mark_Dirty_Around(int cx, int cy)
 
 
 /// <summary>
-/// One mask texel: r haze noise (0 .. 1), g fog coverage, b shroud coverage (both 0 .. 1), a the soft edge's
-/// top and bottom ramps (Top_Ramp_At, Bottom_Ramp_At). fs_shroud.sc reads them back; the rest of the map border is computed there
-/// per pixel.
+/// One mask texel: r haze noise (0 .. 1), g fog coverage, b shroud coverage (both 0 .. 1), a zero (the straight
+/// top and bottom soft edge ramps are evaluated per pixel in fs_shroud.sc).
 /// </summary>
-inline unsigned int Pack(float noise, float fog, float shroud, float ramp)
+inline unsigned int Pack(float noise, float fog, float shroud)
 {
 	auto const q = [](float v) { return((unsigned int)(std::min(std::max(v, 0.0f), 1.0f) * 255.0f + 0.5f)); };
-	return((q(ramp) << 24) | (q(noise) << 16) | (q(fog) << 8) | q(shroud));
+	return((q(noise) << 16) | (q(fog) << 8) | q(shroud));
 }
 
 
@@ -567,11 +505,6 @@ void Rebuild_Cell(int cx, int cy)
 	}
 
 	unsigned int * row = &_Texels[(cy * _S) * _TW + cx * _S];
-	auto const ramp_at = [cx, cy](int sx, int sy) {
-		float const u = (float)cx + ((float)sx + 0.5f) / (float)_S;
-		float const v = (float)cy + ((float)sy + 0.5f) / (float)_S;
-		return(std::max(Bottom_Ramp_At(u, v), Top_Ramp_At(u, v)));
-	};
 
 	/*
 	 * Away from any change in level the blurred coverage is the level itself (the kernel sums
@@ -582,7 +515,7 @@ void Rebuild_Cell(int cx, int cy)
 		float const f_cov = (float)f_level[0] * (1.0f / 255.0f);
 		for (int sy = 0; sy < _S; sy++) {
 			for (int sx = 0; sx < _S; sx++) {
-				row[sy * _TW + sx] = Pack(Haze_Noise(cx * _S + sx, cy * _S + sy), f_cov, s_cov, ramp_at(sx, sy));
+				row[sy * _TW + sx] = Pack(Haze_Noise(cx * _S + sx, cy * _S + sy), f_cov, s_cov);
 			}
 		}
 		return;
@@ -598,7 +531,7 @@ void Rebuild_Cell(int cx, int cy)
 				s_cov += (float)s_level[k] * w[k];
 				f_cov += (float)f_level[k] * w[k];
 			}
-			row[sy * _TW + sx] = Pack(Haze_Noise(cx * _S + sx, cy * _S + sy), f_cov * (1.0f / 255.0f), s_cov * (1.0f / 255.0f), ramp_at(sx, sy));
+			row[sy * _TW + sx] = Pack(Haze_Noise(cx * _S + sx, cy * _S + sy), f_cov * (1.0f / 255.0f), s_cov * (1.0f / 255.0f));
 		}
 	}
 }

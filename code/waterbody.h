@@ -153,8 +153,9 @@ inline void Distances(int n, std::vector<int32_t> const & chan, int32_t id, std:
 }	// namespace detail
 
 /// Analyses the water of an n by n map. water: 1 on a water cell; height: the cell's level (water at another level is another body,
-/// and its edge is shore); falls: the waterfalls found by the caller.
-inline void Analyse(int n, uint8_t const * water, int8_t const * height, std::vector<Fall> const & falls, Analysis & out)
+/// and its edge is shore); falls: the waterfalls found by the caller; on_map: optional 1 on cells inside the map boundary.
+inline void Analyse(int n, uint8_t const * water, int8_t const * height, std::vector<Fall> const & falls, Analysis & out,
+	uint8_t const * on_map = nullptr)
 {
 	using namespace detail;
 	size_t const count = size_t(n) * size_t(n);
@@ -211,7 +212,8 @@ inline void Analyse(int n, uint8_t const * water, int8_t const * height, std::ve
 		for (Offset const & o : NB8) {
 			int const nx = x + o.dx;
 			int const ny = y + o.dy;
-			if (In(n, nx, ny) && out.Label[size_t(nx) + size_t(ny) * size_t(n)] != out.Label[i]) {
+			if (In(n, nx, ny) && (on_map == nullptr || on_map[size_t(nx) + size_t(ny) * size_t(n)] != 0)
+				&& out.Label[size_t(nx) + size_t(ny) * size_t(n)] != out.Label[i]) {
 				d = std::min(d, o.step);
 			}
 		}
@@ -469,6 +471,25 @@ inline void Analyse(int n, uint8_t const * water, int8_t const * height, std::ve
 		ch.Lips = int(lip_seeds.size());
 		ch.Feet = int(foot_seeds.size());
 
+		bool touches_edge = false;
+		if (lip_seeds.empty() && foot_seeds.empty()) {
+			for (size_t i : cells) {
+				int const x = int(i % size_t(n));
+				int const y = int(i / size_t(n));
+				for (Offset const & o : NB8) {
+					int const nx = x + o.dx;
+					int const ny = y + o.dy;
+					if (!In(n, nx, ny) || (on_map != nullptr && on_map[size_t(nx) + size_t(ny) * size_t(n)] == 0)) {
+						touches_edge = true;
+						break;
+					}
+				}
+				if (touches_edge) {
+					break;
+				}
+			}
+		}
+
 		std::vector<size_t> seeds;
 		float sign = 1.0f;		// +1: the water runs down the distance to the seeds; -1: away from them.
 		bool gentle = false;
@@ -479,6 +500,9 @@ inline void Analyse(int n, uint8_t const * water, int8_t const * height, std::ve
 			ch.Mode = FLOW_FOOT;
 			seeds = foot_seeds;
 			sign = -1.0f;
+		} else if (!touches_edge) {
+			// Landlocked channels with neither a waterfall source nor map-edge inflow stand still.
+			ch.Mode = FLOW_NONE;
 		} else if (ch.Mouths == 1) {
 			ch.Mode = FLOW_MOUTH;
 			seeds = mouth_seeds;

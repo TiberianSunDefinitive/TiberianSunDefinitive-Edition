@@ -95,14 +95,15 @@ namespace MapBounds
 	};
 
 
-	// How wide the soft edge's feather is, in cells, for the Options shroud border width (0 .. 5): a cell more than
-	// the option, so its default of half a cell keeps the cell and a half the feather had before the option drove it.
-	float const BORDER_FEATHER_MIN = 1.0f;
-	float const BORDER_FEATHER_MAX = 6.0f;
+	// How wide the soft edge's feather is, in cells, for the Options shroud border width (0 .. 5): 0.25 + 0.5 * w,
+	// clamped to [0.25 .. 3.0] cells, so "Off" (0) is a subtle 12 px feather and Outer stays on Edge_Box(play).
+	float const BORDER_FEATHER_MIN = 0.25f;
+	float const BORDER_FEATHER_MAX = 3.0f;
 
 	inline float Border_Feather_Cells(float border_width)
 	{
-		return(std::min(std::max(1.0f + border_width, BORDER_FEATHER_MIN), BORDER_FEATHER_MAX));
+		float const w = std::max(border_width, 0.0f);
+		return(std::min(std::max(0.25f + 0.5f * w, BORDER_FEATHER_MIN), BORDER_FEATHER_MAX));
 	}
 
 

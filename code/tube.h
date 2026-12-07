@@ -14,8 +14,12 @@
 #include "globals.h"
 
 #include "facing.hh"
+#include "move.hh"
+#include "tube.hh"
 
 class CCINIClass;
+class CellClass;
+class FootClass;
 
 
 class TubeClass : public AbstractClass
@@ -40,6 +44,16 @@ class TubeClass : public AbstractClass
 
 		bool Not_In_Tube(Cell const & cell) const;
 		void Add_Direction(FacingType dir);
+
+		bool Is_Sibling_Of(TubeClass const & other) const;
+		bool Is_Counterflow_Of(TubeClass const & other) const;
+
+		static int Count_Tube_Occupants(int tube_index, bool * out_has_stalled_exit = NULL);
+		static int Count_Counterflow_Traffic(int tube_index, bool * out_approaching_exit = NULL);
+		static bool Has_Exiting_Yield_Conflict(int enter_tube_index, Cell const & enter_cell, FootClass const * entering_foot);
+		static TubeType Find_Free_Sibling_Exit(int tube_index, FootClass const * foot);
+		static float AStar_Tunnel_Penalty(int tube_index, FootClass const * foot, MoveType exit_move, CellClass const * from_cell, CellClass const * exit_cell, bool avoid_hard);
+		static bool Clear_Tunnel_Mouth(FootClass * foot, Cell const & mouth_cell, FacingType preferred_dir);
 
 	public:
 		/*

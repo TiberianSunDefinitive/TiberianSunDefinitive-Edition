@@ -92,7 +92,9 @@ void Show_Change(HouseClass * house, int before, int after, bool newly_unrated)
 	}
 	if ((changed & CHEAT_SEE_EVERYTHING) != 0) {
 		if ((after & CHEAT_SEE_EVERYTHING) != 0) {
+			ScenarioInit++;
 			Map.Reveal_The_Map(true);
+			ScenarioInit--;
 		} else {
 			Map.Shroud_The_Map();
 		}
@@ -155,8 +157,8 @@ void Cheats::Request_From_Options(void)
 	}
 	_Taken = true;
 
-	// The choice never reaches a session that forbids it, and it does not wait there for the next match.
-	if (Session_Refusal() != NULL) {
+	// The choice never reaches a session that forbids it, and skirmish options do not auto-apply in campaign.
+	if (Session_Refusal() != NULL || Session.Type == GAME_NORMAL) {
 		Options.CheatFlags = 0;
 		return;
 	}
@@ -228,7 +230,9 @@ int Cheats::CRC(void)
 void Cheats::Map_Resized(void)
 {
 	if (PlayerPtr != NULL && Is_On(PlayerPtr, CHEAT_SEE_EVERYTHING)) {
+		ScenarioInit++;
 		Map.Reveal_The_Map(true);
+		ScenarioInit--;
 	}
 }
 

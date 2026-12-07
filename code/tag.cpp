@@ -73,27 +73,15 @@ TagClass::TagClass(TagTypeClass *type) :
 /// </summary>
 TagClass::~TagClass(void)
 {
-	Detach_This_From_All(this, true);
-
-	if (GameActive && ScenarioActive &&
-		Class != NULL && (Class->Attaches_To() & ATTACH_GENERAL) != 0) {
-		if (LogicTriggerID >= LogicTags.ID(this)) {
-			LogicTriggerID--;
-			if (LogicTriggerID < 0 && LogicTags.Count() == 0) {
-				LogicTriggerID = 0;
-			}
-		}
-	}
-
 	if (GameActive && ScenarioActive &&
 		Class != NULL && (Class->Attaches_To() & ATTACH_MAP) != 0) {
-		if (MapTriggerID >= MapTags.ID(this)) {
+		int const map_index = MapTags.ID(this);
+		if (map_index >= 0 && MapTriggerID >= map_index) {
 			MapTriggerID--;
-			if (MapTriggerID < 0 && MapTags.Count() == 0) {
-				MapTriggerID = 0;
-			}
 		}
 	}
+
+	Detach_This_From_All(this, true);
 
 	if (GameActive && ScenarioActive &&
 		Trigger != NULL && Trigger->Class != NULL && Trigger->Class->House != NULL && Class->Is_Allow_Win()) {
@@ -309,6 +297,13 @@ bool TagClass::Spring(TEventType event, ObjectClass * object, Cell cell, bool fo
 	}
 
 	if (die) {
+		if (GameActive && ScenarioActive &&
+			Class != NULL && (Class->Attaches_To() & ATTACH_MAP) != 0) {
+			int const map_index = MapTags.ID(this);
+			if (map_index >= 0 && MapTriggerID >= map_index) {
+				MapTriggerID--;
+			}
+		}
 		Detach_This_From_All(this, true);
 		ObjectsToDelete.Add(this);
 	}

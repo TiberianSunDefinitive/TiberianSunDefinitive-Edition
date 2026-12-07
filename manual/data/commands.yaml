@@ -2114,43 +2114,183 @@ registered_commands:
     source: code/taunt.cpp
     class: TauntCommandClass
     guard: null
-fixed_controls:
-- id: fixed:options-menu
-  route_id: fixed-options-menu
-  kind: fixed
-  title: Options menu
-  description: Opens the in-game options menu when no rebindable command claims the key.
+- id: SidebarTab1
+  route_id: sidebartab1
+  kind: registered
+  title: Structures tab
+  description: Switches the sidebar to the Structures build tab.
+  category: Interface
   audience: player
-  availability: &id001
+  availability:
     builds:
     - release
     - debug
-  bindings:
-  - Space
-  context: In-game
   _provenance:
-    source: code/mainloop.cpp
+    source: code/init.cpp
+    class: SidebarTab1CommandClass
     guard: null
-- id: fixed:map-zoom
-  route_id: fixed-map-zoom
-  kind: fixed
-  title: Map zoom
-  description: Toggles the tactical map zoom mode.
+- id: SidebarTab2
+  route_id: sidebartab2
+  kind: registered
+  title: Defences tab
+  description: Switches the sidebar to the Defences build tab.
+  category: Interface
   audience: player
-  availability: *id001
-  bindings:
-  - Tab
-  context: In-game
+  availability:
+    builds:
+    - release
+    - debug
   _provenance:
-    source: code/mainloop.cpp
+    source: code/init.cpp
+    class: SidebarTab2CommandClass
     guard: null
+- id: SidebarTab3
+  route_id: sidebartab3
+  kind: registered
+  title: Infantry tab
+  description: Switches the sidebar to the Infantry build tab.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: SidebarTab3CommandClass
+    guard: null
+- id: SidebarTab4
+  route_id: sidebartab4
+  kind: registered
+  title: Vehicles tab
+  description: Switches the sidebar to the Vehicles and aircraft build tab.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: SidebarTab4CommandClass
+    guard: null
+- id: VisualMode
+  route_id: visualmode
+  kind: registered
+  title: Visual mode
+  description: Toggles between the Modern HD and Classic 1999 visual modes.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: VisualModeCommandClass
+    guard: null
+- id: ToggleScoreboard
+  route_id: togglescoreboard
+  kind: registered
+  title: Scoreboard / Radar list
+  description: Shows or hides the scoreboard in skirmish and multiplayer matches, or cycles radar zoom
+    in classic view.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: ScoreboardCommandClass
+    guard: null
+- id: HarvestObject
+  route_id: harvestobject
+  kind: registered
+  title: Harvest (Selected)
+  description: Orders selected harvesters to gather Tiberium.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: HarvestObjectCommandClass
+    guard: null
+- id: RepairObject
+  route_id: repairobject
+  kind: registered
+  title: Repair (Selected)
+  description: Starts or stops repairing the selected structures.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: RepairObjectCommandClass
+    guard: null
+- id: SellObject
+  route_id: sellobject
+  kind: registered
+  title: Sell (Selected)
+  description: Sells the selected structures for a refund.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: SellObjectCommandClass
+    guard: null
+- id: PrimaryObject
+  route_id: primaryobject
+  kind: registered
+  title: Primary Factory
+  description: Sets the selected production building as the primary factory.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: PrimaryObjectCommandClass
+    guard: null
+- id: PowerObject
+  route_id: powerobject
+  kind: registered
+  title: Toggle Power (Selected)
+  description: Switches power off or on for the selected structures.
+  category: Interface
+  audience: player
+  availability:
+    builds:
+    - release
+    - debug
+  _provenance:
+    source: code/init.cpp
+    class: PowerObjectCommandClass
+    guard: null
+fixed_controls:
 - id: fixed:multiplayer-message
   route_id: fixed-multiplayer-message
   kind: fixed
   title: Multiplayer message recipient
   description: Starts a private message to one connection, or a message to everyone.
   audience: player
-  availability: *id001
+  availability: &id001
+    builds:
+    - release
+    - debug
   bindings:
   - F1 through the session player limit
   context: Multiplayer match
@@ -2563,48 +2703,6 @@ fixed_controls:
   _provenance:
     source: code/wdtsel.cpp
     guard: null
-- id: fixed:sidebar-tabs
-  route_id: fixed-sidebar-tabs
-  kind: fixed
-  title: Sidebar tabs
-  description: Switches the sidebar to the structures, defenses, infantry or vehicles tab.
-  audience: player
-  availability: *id001
-  bindings:
-  - Q
-  - W
-  - E
-  - R
-  context: In-game
-  _provenance:
-    source: code/mainloop.cpp
-    guard: null
-- id: fixed:waypoint-mode
-  route_id: fixed-waypoint-mode
-  kind: fixed
-  title: Waypoint mode
-  description: Switches waypoint mode on or off.
-  audience: player
-  availability: *id001
-  bindings:
-  - Z
-  context: In-game
-  _provenance:
-    source: code/mainloop.cpp
-    guard: null
-- id: fixed:visual-mode
-  route_id: fixed-visual-mode
-  kind: fixed
-  title: Visual mode
-  description: Switches between the classic and modern visual modes.
-  audience: player
-  availability: *id001
-  bindings:
-  - F11
-  context: In-game
-  _provenance:
-    source: code/mainloop.cpp
-    guard: null
 - id: fixed:shroud-debug-overlay
   route_id: fixed-shroud-debug-overlay
   kind: fixed
@@ -2916,6 +3014,44 @@ launch_options:
   audience: developer
   availability: *id001
   syntax: -XQ
+  _provenance:
+    source: code/init.cpp
+    guard: null
+- id: launch:dev-bench
+  route_id: dev-bench
+  kind: launch
+  title: Developer suite and net benchmark
+  description: Runs the in-process developer subsystem contract suite and deterministic closed-loop network/ping
+    simulation benchmark headlessly without opening the game window or loading game assets, writes DEVBENCH_REPORT.TXT
+    to the Debug directory, and exits zero on pass or one on failure.
+  audience: developer
+  availability: *id001
+  syntax: -DEVBENCH
+  _provenance:
+    source: code/init.cpp
+    guard: null
+- id: launch:dev-bench-ctest
+  route_id: dev-bench-ctest
+  kind: launch
+  title: Developer benchmark with CTest
+  description: Runs the full -DEVBENCH suite and additionally executes external CTest when launched from
+    or beside a CMake build tree containing CTestTestfile.cmake.
+  audience: developer
+  availability: *id001
+  syntax: -DEVBENCHCTEST
+  _provenance:
+    source: code/init.cpp
+    guard: null
+- id: launch:dev-bench-profile
+  route_id: dev-bench-profile
+  kind: launch
+  title: Developer benchmark profile filter
+  description: Runs the headless -DEVBENCH suite filtered to a single named or numbered network/ping simulation
+    profile (CLEAN_LAN, METRO_JITTER, LOSSY_WAN, PING_SPIKE, BLACKOUT_AND_CUT, CMD_WRAP_BURST, ALL, or
+    CTEST).
+  audience: developer
+  availability: *id001
+  syntax: -DEVBENCH=<profile>
   _provenance:
     source: code/init.cpp
     guard: null

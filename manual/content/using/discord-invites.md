@@ -1,58 +1,64 @@
 ---
 title: Discord invites
-summary: A room on CnCNet or the local network shows on the host's Discord profile with a Join button, and a friend who joins from Discord lands in that room's lobby.
+summary: Rich Presence invites, Discord Social SDK account linking, in-room friend invites, synchronized lobby chat, and matchmaking in the CnCNet and LAN lobbies.
 category: troubleshooting
 source_files:
   - code/discordjoin.cpp
   - code/discordrpc.cpp
+  - code/discordsocial.h
+  - code/discordsocial.cpp
   - code/shellcncnet.cpp
   - code/shellmenu.cpp
+  - code/shellsetup.cpp
 related:
   - type: using
     id: debug-logging
+  - type: using
+    id: discord-overlay
 ---
 
-Discord invites get a friend into a room that already exists. They change nothing about how the match starts: the room still writes the match for the spawner and plays over the relay or the local network as before.
+Discord integration combines two parts without linking Discord's SDK into `Game.exe`: local Discord desktop IPC (`discord-ipc-N`) for lightweight Rich Presence and profile Join tickets (`TSJ1`), and an optional out-of-process bridge (`Discord/discord-bridge.exe` with Discord Social SDK `v1.10.19337` in `discord_partner_sdk.dll`) for Discord sign-in, friend invites inside CnCNet rooms, synchronized Discord lobby chat, and deterministic matchmaking. Nothing changes how a match launches or runs: rooms still write the match for the spawner and play over CnCNet relays or LAN as before.
 
-Unfinished: the Discord side has not been tried with this build. The game sends the party, the ticket, the subscriptions and the answers to join requests in the form the older Discord client library used, but whether Discord still shows a Join button for the game, delivers join events, starts a closed game, or sends invitations from its friend list is not confirmed. The Discord behaviour described below is what the game expects, not what has been observed.
+## Local Rich Presence and profile Join (`TSJ1`)
 
-## What the host sees
+While you host a CnCNet or LAN room that has a free seat, Discord desktop IPC shows the room's size (for example "2 of 4") with a Join button on your profile. When a friend asks to join, a banner in the room names the Discord user and offers Accept and Refuse; Accept lets Discord hand the friend the room's `TSJ1` ticket, and regular lobby join checks still apply. A full room, a starting room, and a room you have left clear the Join button.
 
-While you host a room that has a free seat, your Discord profile shows the room's size, for example "2 of 4", with a Join button for your friends. A friend can also ask to join. When they do, a banner in the room names the Discord user and offers Accept and Refuse. Accept lets Discord hand the friend the room's ticket. Refuse closes the request. The room itself has no other approval step; once the friend is in the lobby, joining is the lobby's normal join.
+When a friend clicks Join in Discord or accepts a `TSJ1` invitation:
 
-A full room, a room that is starting, and a room you have left show no Join button.
+- If the game is closed, Discord starts it via the registered `discord-<application id>` URL handler and shows **Join a friend** on the main menu (expiring unused after two minutes).
+- If the build or base rules digest differs, the menu notes the mismatch and refuses to join.
+- Clicking **Join a friend** opens the CnCNet or LAN lobby, prompts by room name (and password if protected), and times out if the room is not found within 25 seconds.
 
-There is no Invite on Discord button in the room: the game has no way to pick a friend over the local Discord connection. Discord's own Invite in its friend list may work while you are in a joinable party; that is not confirmed.
+## Discord Social SDK bridge (`Discord/discord-bridge.exe`)
 
-## What the friend sees
+When `Discord/discord-bridge.exe` is present beside `Game.exe`, `Game.exe` spawns it on demand over UTF-8 JSON-lines stdio pipes (`Game.exe` never loads `discord_partner_sdk.dll` into its own process):
 
-When the friend clicks Join in Discord (or accepts an invitation), the game receives the ticket. If the game is closed, Discord is expected to start it through the launch command below. In the main menu a new entry, Join a friend, appears. If the ticket is for a different game version or different rules files than the friend's, the entry says so and cannot be used; nothing else happens. An unused entry goes away after two minutes.
+- **Account connection (Options -> Interface -> DISCORD)**: **CONNECT DISCORD** starts an OAuth2 PKCE browser flow and saves refresh credentials to `Profiles/discord_auth.ini`; once linked, your display name and connection status show directly in Options (`DISCONNECT` signs out and clears saved state). Provisional guest authentication (`auth_provisional`) is also supported by the bridge protocol.
+- **In-room friend invites (`INVITE DISCORD`)**: inside any online CnCNet room, **INVITE DISCORD** opens an overlay listing Discord friends with Online / In Game / Offline status and one-click **INVITE** buttons (prompting to connect Discord first if not signed in). Incoming invites show a **DISCORD INVITE** modal with **JOIN** and **DECLINE**.
+- **Synchronized room lobby and chat (`TSRL1`)**: active online CnCNet rooms automatically bind to a deterministic Discord Social SDK lobby (`TSRL1-<channel>-<build>`) via `CreateOrJoinLobbyWithMetadata`, syncing room metadata and bridging Discord lobby chat messages into the in-game room chat as `[Discord] <author>: <text>`.
+- **Discord matchmaking (`DISCORD MATCH`)**: in the online CnCNet lobby, **DISCORD MATCH** (or **CANCEL MATCH** while active) searches/creates a lobby under the deterministic bucket `TSMM1-<build>-<rules>` via `CreateOrJoinLobbyWithMetadata`. One matched peer is elected to auto-host a 2-player CnCNet room (`Match-<nick>`) and publishes its `TSJ1` join secret in lobby metadata so the other peer automatically locates and joins the room.
 
-Clicking the entry opens the CnCNet lobby, or the local network lobby for a LAN room. In the CnCNet lobby the friend signs in as usual. When the room is found the game asks whether to join it, by the room's name, and joins only on Join. A room that is full, locked, or running is reported with its reason. The search gives up after 25 seconds. A password-protected room still asks for its password.
-
-If the game is already in a lobby when the invitation arrives, the same question appears there.
+Automated test suites exercise the protocol, lobby key formatting, and host-election helpers offline without connecting to live Discord servers; live end-to-end Discord traffic depends on the local Discord desktop client and Discord services.
 
 ## What the ticket holds
 
-The join secret is `TSJ1`, the kind of lobby, a random 128-bit room token, the build id and a digest of the base rules. It never holds an address, a host or player name, a room name or an account detail. The token means nothing outside the host's machine and the lobby the room lives in: the room's channel name is derived from it, so only a player signed in to that lobby can find the room, and only by asking. Whoever holds a leaked ticket can ask to join and nothing more.
+The join secret `TSJ1` carries the lobby kind, a random 128-bit room token, the build id, and a digest of the base rules. It never holds an IP address, host/player name, room name, or account detail. The room's IRC/lobby channel name is derived from the token so only players signed in to the same lobby can locate the room.
 
 ## Settings
 
-Two switches in the DISCORD group of the Interface page of the options (also over a running match), and the same two in the CnCNet and local network lobbies' settings:
+The **DISCORD** group on the Interface page of Options (and in-game pause Settings), mirrored to the CnCNet and LAN lobby settings, holds:
 
-- Discord status (Show detailed status in Discord in the lobbies). Off sends nothing: no status, no party, no ticket.
-- Discord invites, on by default and below the first. Off keeps the status but sends no party or ticket, and the game neither listens for join events nor registers its launch command.
+- **Discord status**: off stops all Discord IPC and bridge activity (no status, party, invites, or matchmaking).
+- **Discord invites** (on by default): keeps status active without publishing joinable party secrets or listening for join events, and skips registering the `HKEY_CURRENT_USER\Software\Classes\discord-<application id>` launch command.
+- **Discord account** and **SOCIAL SDK** status (shown when `Discord/discord-bridge.exe` is installed): connect/disconnect account and inspect connection errors or Windows compatibility warnings.
 
-Both belong to the whole game and are saved under `[Discord]` (`Status`, `Invites`, `AppId`) in `SUN.INI`, and also under `[CnCNet]` (`DiscordStatus`, `DiscordInvites`, `DiscordAppId`) for the CnCNet client and earlier builds. A switch is on unless either section turns it off. A background test run takes no part in Discord whatever either section says.
-
-With Discord invites on, the game registers a launch command for its Discord application under `HKEY_CURRENT_USER\Software\Classes\discord-<application id>`, so that Discord can start the game from a Join click.
+Settings persist in `SUN.INI` under `[Discord]` (`Status`, `Invites`, `AppId`) and `[CnCNet]` (`DiscordStatus`, `DiscordInvites`, `DiscordAppId`). A background test run disables Discord integration regardless of INI values.
 
 ## Limits
 
-- The match start is unchanged. A friend still needs the room's map.
-- The rules digest in the ticket covers the base rules, art, AI and mode files and the build. The full match check at the start of the match is unchanged and still refuses a mismatch.
-- Requests to join are limited: one per user at a time, ten seconds apart per user, eight in thirty seconds from everyone, four waiting, and each lapses after a minute. Join events from Discord are accepted two seconds apart.
+- Guests still need the host's map; the full start-of-match hash check still enforces identical rules, art, AI, mode files, and build.
+- Join requests over local IPC are rate-limited (one per user at a time, 10 seconds apart per user, 8 in 30 seconds total, max 4 pending, 60-second expiry; join events accepted 2 seconds apart).
 
 ## Log lines
 
-The debug log has `Discord:` lines for the pipe opening, the subscription to join events, the launch command, a join invitation or request received or dropped, and a request accepted or refused. They never contain the ticket, the application id, or any user name.
+The debug log records `Discord:` and `DiscordSocial:` lines for IPC pipe opening, launch command registration, `discord-bridge.exe` spawn and exit, OAuth/provisional auth state transitions, matchmaking (`TSMM1`), room lobby sync (`TSRL1`), and invite send/receive/accept events, without logging tokens, secrets, or credentials.

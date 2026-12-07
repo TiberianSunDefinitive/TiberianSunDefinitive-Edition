@@ -62,7 +62,7 @@ namespace RMGTech
 	// allows a second copy, every role again in the same order. pick(lo, hi) returns an inclusive
 	// random integer and is called role_count - 1 times.
 	template<class Pick>
-	std::vector<int> Plan_Slots(int role_count, int total, Pick && pick)
+	std::vector<int> Plan_Slots(int role_count, int total, Pick && pick, int reserved_role = -1)
 	{
 		std::vector<int> order;
 		for (int role = 0; role < role_count; role++) {
@@ -71,6 +71,12 @@ namespace RMGTech
 		for (int i = role_count - 1; i > 0; i--) {
 			int const j = pick(0, i);
 			std::swap(order[i], order[j]);
+		}
+		if (reserved_role >= 0 && reserved_role < role_count) {
+			auto it = std::find(order.begin(), order.end(), reserved_role);
+			if (it != order.end() && it != order.begin()) {
+				std::rotate(order.begin(), it, it + 1);
+			}
 		}
 
 		std::vector<int> slots;
@@ -190,6 +196,16 @@ namespace RMGTech
 				return(tiberium_near && civilians_close == 0);
 		}
 		return(false);
+	}
+
+	inline bool Has_Fallback_Setting(Setting setting, bool unit_factory)
+	{
+		return(setting == Setting::Tiberium || (unit_factory && setting == Setting::Industrial));
+	}
+
+	inline Setting Fallback_Setting(Setting setting, bool unit_factory)
+	{
+		return(Has_Fallback_Setting(setting, unit_factory) ? Setting::Standalone : setting);
 	}
 
 	// The rule keys that make a building type a tech structure.

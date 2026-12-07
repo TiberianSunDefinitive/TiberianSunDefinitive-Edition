@@ -17,8 +17,10 @@
 
 #include "sun.h"
 #include "_mixfile.h"
+#include "_pk.h"
 #include "_rules.h"
 #include "_theater.h"
+#include "_pk.h"
 #include "aircraft.h"
 #include "airctype.h"
 #include "building.h"
@@ -26,6 +28,8 @@
 #include "ccfile.h"
 #include "cheats.h"
 #include "coord.h"
+#include "data.h"
+#include "dbgprint.h"
 #include "globals.h"
 #include "house.h"
 #include "mixfile.h"
@@ -33,12 +37,14 @@
 #include "savestream.h"
 #include "scenario.h"
 #include "shapeset.h"
+#include "tc_engine_glue.h"
 #include "unittype.h"
 #include "vector.h"
 #include "voc.h"
 #include "voxdrsys.h"
 
 #include <algorithm>
+#include <cstdio>
 
 /*
 **	Selected objects have a special marking box around them. This is the shapes that are
@@ -344,9 +350,11 @@ BuildingClass * ObjectTypeClass::Who_Can_Build_Me(bool intheory, bool needsnopow
 			(building->Class != Rule->BuildConst[0] || any_yard || (1L << building->ActLike) & ownable)) {
 
 			/*
-			**	HACK ALERT: Helipads can build aircraft and airstrips can build
-			**	fixed wing craft only.
+			**	Helipads build VTOL aircraft and airstrips build HTOL aircraft only.
 			*/
+			if (RTTI == RTTI_AIRCRAFTTYPE && building->Class->IsAirstrip != ((AircraftTypeClass const *)this)->IsHTOL) {
+				continue;
+			}
 			if (intheory || !building->In_Radio_Contact() || RTTI != RTTI_AIRCRAFTTYPE) {
 				if (building->IsLeader) return(building);
 				freebuilding = building;
@@ -727,6 +735,78 @@ void ObjectTypeClass::Theater_Naming_Convention(char * name, TheaterType theater
 			}
 		}
 	}
+}
+
+
+void const * ObjectTypeClass::Fetch_Temperate_Fallback(char const * fullname, TheaterType theater, bool demand_load, char * out_temperate, int out_size, bool allow_loose) const
+{
+	if (!IsNewTheater || IsTheater || theater == THEATER_NONE || theater == THEATER_TEMPERATE || fullname == NULL || fullname[0] == '\0') {
+		return(NULL);
+	}
+
+	char temperate[MAX_PATH];
+	std::snprintf(temperate, sizeof(temperate), "%s", fullname);
+	Theater_Naming_Convention(temperate, THEATER_TEMPERATE);
+	if (stricmp(temperate, fullname) == 0) {
+		return(NULL);
+	}
+	if (out_temperate != NULL && out_size > 0) {
+		std::snprintf(out_temperate, (size_t)out_size, "%s", temperate);
+	}
+
+	char root_mix[32];
+	char iso_mix[32];
+	std::snprintf(root_mix, sizeof(root_mix), "%s.MIX", Theaters[THEATER_TEMPERATE].Root);
+	std::snprintf(iso_mix, sizeof(iso_mix), "%s.MIX", Theaters[THEATER_TEMPERATE].IsoRoot);
+
+	void const * data = NULL;
+	if (demand_load) {
+		CCFileClass file(temperate);
+		void * copy = Load_Alloc_Data(file);
+		if (copy == NULL) {
+			copy = MFCD::Copy_From(root_mix, temperate, &FastKey);
+		}
+		if (copy == NULL) {
+			copy = MFCD::Copy_From(iso_mix, temperate, &FastKey);
+		}
+		if (copy != NULL) {
+			Tc32_On_Shp_Retrieved(temperate, copy);
+		}
+		data = copy;
+	} else {
+		data = allow_loose ? MFCD::Retrieve_Or_Loose(temperate) : MFCD::Retrieve(temperate);
+		if (data == NULL) {
+			data = MFCD::Retrieve_From(root_mix, temperate, &FastKey);
+		}
+		if (data == NULL) {
+			data = MFCD::Retrieve_From(iso_mix, temperate, &FastKey);
+		}
+	}
+	return(data);
+}
+
+
+/// <summary>
+/// Fetches shape artwork for the active theater, falling back to TEMPERAT.MIX when a
+/// NewTheater=yes asset (such as GTDROP/GTDROPMK/GTDROP_A/GTDROP_B) ships only in temperate.
+/// </summary>
+void const * ObjectTypeClass::Retrieve_With_Temperate_Fallback(char const * fullname, TheaterType theater, bool allow_loose) const
+{
+	void const * data = allow_loose ? MFCD::Retrieve_Or_Loose(fullname) : MFCD::Retrieve(fullname);
+	if (data == NULL && theater != THEATER_NONE && Theaters[theater].IsoRoot[0] != '\0') {
+		char isomix[32];
+		std::snprintf(isomix, sizeof(isomix), "%s.MIX", Theaters[theater].IsoRoot);
+		data = MFCD::Retrieve_From(isomix, fullname, &FastKey);
+	}
+	if (data == NULL) {
+		char temperate[MAX_PATH];
+		temperate[0] = '\0';
+		data = Fetch_Temperate_Fallback(fullname, theater, false, temperate, sizeof(temperate), allow_loose);
+		if (temperate[0] != '\0') {
+			DebugString("%s: no %s, %s temperate art %s\n", Name(), fullname, data != NULL ? "using" : "and no", temperate);
+		}
+	}
+	return(data);
 }
 
 

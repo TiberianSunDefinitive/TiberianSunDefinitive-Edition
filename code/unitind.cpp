@@ -37,19 +37,19 @@ namespace {
 
 float const PI = 3.14159265f;
 
-unsigned const INK_OUTLINE = 0x0A0E12;
-unsigned const INK_TRACK = 0x1B222A;
-unsigned const INK_SILVER_HI = 0xE6EEF6;
-unsigned const INK_SILVER_LO = 0x8A98A8;
-unsigned const INK_GREEN_HI = 0x7CFF68;
-unsigned const INK_GREEN_MID = 0x24D820;
-unsigned const INK_GOLD_HI = 0xFFE866;
-unsigned const INK_GOLD_MID = 0xF0AC18;
-unsigned const INK_RED_HI = 0xFF6858;
-unsigned const INK_RED_MID = 0xEC2820;
-unsigned const INK_BLUE_HI = 0x78E0FF;
-unsigned const INK_BLUE_MID = 0x2898F0;
-unsigned const INK_WHITE = 0xF4F8FC;
+unsigned const INK_OUTLINE = SHELL_BLACK;
+unsigned const INK_TRACK = SHELL_PANEL2;
+unsigned const INK_SILVER_HI = SHELL_WHITE;
+unsigned const INK_SILVER_LO = SHELL_MUTED;
+unsigned const INK_GREEN_HI = SHELL_GREEN;
+unsigned const INK_GREEN_MID = SHELL_GREEN;
+unsigned const INK_GOLD_HI = SHELL_AMBER;
+unsigned const INK_GOLD_MID = SHELL_AMBER;
+unsigned const INK_RED_HI = SHELL_RED;
+unsigned const INK_RED_MID = SHELL_RED;
+unsigned const INK_BLUE_HI = SHELL_BLUE;
+unsigned const INK_BLUE_MID = SHELL_BLUE;
+unsigned const INK_WHITE = SHELL_WHITE;
 
 struct Rgb
 {
@@ -59,22 +59,22 @@ struct Rgb
 
 
 // Coordinates are tactical window pixels; callers add a half so a whole-number point is a pixel's centre.
-void Stroke(float x0, float y0, float x1, float y1, float half, unsigned rgb, float alpha)
+void Stroke(float x0, float y0, float x1, float y1, float half, unsigned rgb, float alpha, float z0 = 0.0f, float z1 = 0.0f)
 {
 	if (alpha <= 0.0f || half <= 0.0f) return;
 	Rgb const c(rgb);
 	if (std::fabs(x1 - x0) + std::fabs(y1 - y0) < 0.01f) {
 		x1 += 0.02f;
 	}
-	GpuPost_Add_Overlay_Line(x0, y0, x1, y1, half, c.R, c.G, c.B, std::min(alpha, 1.0f), GPU_WEATHER_ALPHA);
+	GpuPost_Add_Overlay_Line(x0, y0, x1, y1, half, c.R, c.G, c.B, std::min(alpha, 1.0f), GPU_WEATHER_ALPHA, z0, z1);
 }
 
 
 // A stroke with its dark outline under it.
-void Outlined(float x0, float y0, float x1, float y1, float half, unsigned rgb, float alpha, float outline)
+void Outlined(float x0, float y0, float x1, float y1, float half, unsigned rgb, float alpha, float outline, float z0 = 0.0f, float z1 = 0.0f)
 {
-	Stroke(x0, y0, x1, y1, half + outline, INK_OUTLINE, alpha * 0.85f);
-	Stroke(x0, y0, x1, y1, half, rgb, alpha);
+	Stroke(x0, y0, x1, y1, half + outline, INK_OUTLINE, alpha * 0.85f, z0, z1);
+	Stroke(x0, y0, x1, y1, half, rgb, alpha, z0, z1);
 }
 
 
@@ -91,13 +91,21 @@ void Outlined_Polyline(float const * xy, int count, float half, unsigned rgb, fl
 
 unsigned Pip_Hi(int kind)
 {
+	if (kind >= UNITIND_PIP_AMMO) {
+		switch (kind - UNITIND_PIP_AMMO) {
+			case 0: return 0xFFC060;
+			case 1: return INK_GREEN_HI;
+			case 2: return INK_BLUE_HI;
+			case 3: return INK_RED_HI;
+			default: return INK_WHITE;
+		}
+	}
 	switch (kind) {
 		case UNITIND_PIP_GREEN: return INK_GREEN_HI;
 		case UNITIND_PIP_YELLOW: return INK_GOLD_HI;
 		case UNITIND_PIP_WHITE: return INK_WHITE;
 		case UNITIND_PIP_RED: return INK_RED_HI;
 		case UNITIND_PIP_BLUE: return INK_BLUE_HI;
-		case UNITIND_PIP_AMMO: return 0xFFC060;
 		default: return INK_TRACK;
 	}
 }
@@ -105,14 +113,22 @@ unsigned Pip_Hi(int kind)
 
 unsigned Pip_Mid(int kind)
 {
+	if (kind >= UNITIND_PIP_AMMO) {
+		switch (kind - UNITIND_PIP_AMMO) {
+			case 0: return SHELL_AMBER;
+			case 1: return SHELL_GREEN;
+			case 2: return SHELL_BLUE;
+			case 3: return SHELL_RED;
+			default: return SHELL_WHITE;
+		}
+	}
 	switch (kind) {
-		case UNITIND_PIP_GREEN: return INK_GREEN_MID;
-		case UNITIND_PIP_YELLOW: return INK_GOLD_MID;
-		case UNITIND_PIP_WHITE: return INK_SILVER_LO;
-		case UNITIND_PIP_RED: return INK_RED_MID;
-		case UNITIND_PIP_BLUE: return INK_BLUE_MID;
-		case UNITIND_PIP_AMMO: return 0xD07010;
-		default: return INK_TRACK;
+		case UNITIND_PIP_GREEN: return SHELL_GREEN;
+		case UNITIND_PIP_YELLOW: return SHELL_AMBER;
+		case UNITIND_PIP_WHITE: return SHELL_WHITE;
+		case UNITIND_PIP_RED: return SHELL_RED;
+		case UNITIND_PIP_BLUE: return SHELL_BLUE;
+		default: return SHELL_PANEL2;
 	}
 }
 
@@ -328,8 +344,7 @@ void UnitInd_Health_Bar(void const * owner, Point2D const & center, bool infantr
 	if (right - left < 2) return;
 
 	ToneType const tone = Bar_Tone(ratio, yellow, red);
-	unsigned const mid = tone == TONE_GREEN ? INK_GREEN_MID : (tone == TONE_YELLOW ? INK_GOLD_MID : INK_RED_MID);
-	unsigned const hi = tone == TONE_GREEN ? INK_GREEN_HI : (tone == TONE_YELLOW ? INK_GOLD_HI : INK_RED_HI);
+	unsigned const fill = tone == TONE_GREEN ? SHELL_GREEN : (tone == TONE_YELLOW ? SHELL_AMBER : SHELL_RED);
 
 	auto box = [&](int x0, int y0, int x1, int y1, unsigned rgb, float alpha) {
 		if (x1 <= x0 || y1 <= y0) return;
@@ -339,14 +354,17 @@ void UnitInd_Health_Bar(void const * owner, Point2D const & center, bool infantr
 
 	int const fill_end = left + (int)std::lround((float)(right - left) * std::clamp(state.Shown, 0.0f, 1.0f));
 	int const fill_to = std::max(fill_end, left + 1);
-	box(left - edge, top - edge, right + edge, top, INK_OUTLINE, 0.85f);
-	box(left - edge, bottom, right + edge, bottom + edge, INK_OUTLINE, 0.85f);
-	box(left - edge, top, left, bottom, INK_OUTLINE, 0.85f);
-	box(right, top, right + edge, bottom, INK_OUTLINE, 0.85f);
+	int const ghost_to = left + (int)std::lround((float)(right - left) * std::clamp(state.Ghost, 0.0f, 1.0f));
+	float const ghost_a = Ghost_Alpha(state, now);
+	box(left - edge, top - edge, right + edge, top, INK_OUTLINE, 0.88f);
+	box(left - edge, bottom, right + edge, bottom + edge, INK_OUTLINE, 0.88f);
+	box(left - edge, top, left, bottom, INK_OUTLINE, 0.88f);
+	box(right, top, right + edge, bottom, INK_OUTLINE, 0.88f);
 	box(fill_to, top, right, bottom, INK_TRACK, 0.92f);
-	int const light = std::max(1, rows / 3);
-	box(left, top, fill_to, top + light, hi, 1.0f);
-	box(left, top + light, fill_to, bottom, mid, 1.0f);
+	if (ghost_a > 0.0f && ghost_to > fill_to) {
+		box(fill_to, top, std::min(ghost_to, right), bottom, SHELL_WHITE, 0.78f * ghost_a);
+	}
+	box(left, top, fill_to, bottom, fill, 1.0f);
 }
 
 
@@ -410,9 +428,22 @@ void UnitInd_Block_Bar(void const * owner, Point2D const & first, int count, flo
 		Fill_Poly(sideq, 4, side, level);
 	};
 
-	unsigned const empty_top = 0x303B47, empty_side = 0x1B222A, empty_end = 0x252E38;
-	face(0, lit, hi, Shade(mid, 0.62f));
+	unsigned const empty_top = SHELL_PANEL2, empty_side = SHELL_PANEL, empty_end = SHELL_PANEL2;
+	int const ghost_lit = Blocks_Filled(count, state.Ghost);
+	float const ghost_a = Ghost_Alpha(state, now);
+	face(0, lit, mid, Shade(mid, 0.65f));
 	face(lit, count, empty_top, empty_side);
+	if (ghost_a > 0.0f && ghost_lit > lit) {
+		float q[4][2];
+		along((float)lit, -0.5f, 0.0f, q[0]);
+		along((float)ghost_lit, -0.5f, 0.0f, q[1]);
+		along((float)ghost_lit, 0.5f, 0.0f, q[2]);
+		along((float)lit, 0.5f, 0.0f, q[3]);
+		float const topq[8] = { q[0][0], q[0][1], q[1][0], q[1][1], q[2][0], q[2][1], q[3][0], q[3][1] };
+		float const sideq[8] = { q[3][0], q[3][1], q[2][0], q[2][1], q[2][0], q[2][1] + height, q[3][0], q[3][1] + height };
+		Fill_Poly(topq, 4, SHELL_WHITE, level * 0.78f * ghost_a);
+		Fill_Poly(sideq, 4, SHELL_SOFT, level * 0.78f * ghost_a);
+	}
 
 	// The end face at the lower end of the strip.
 	{
@@ -459,20 +490,19 @@ void UnitInd_Block_Bar(void const * owner, Point2D const & first, int count, flo
 
 void UnitInd_Pip(Point2D const & center, int kind)
 {
+	float const s = UnitInd_Scale();
 	float const level = Object_Level(_Cur.Owner, nullptr);
 	float const x = (float)center.X, y = (float)center.Y;
 
-	// A pip is a small upright tick, 2 pixels wide with 2 clear pixels between neighbours (the step is 4), so a row reads as separate pips and never as a second bar. Only a one pixel shadow below and to the right, so the pips never run together into a dark strip.
-	float const w = 2.0f, h = 3.0f;
+	// A pip scales with UnitInd_Scale() (w = max(2, round(2s)), h = max(3, round(3s)), step = 2w in callers) and uses v2 flat fills.
+	float const w = (float)std::max(2, (int)std::lround(2.0f * s));
+	float const h = (float)std::max(3, (int)std::lround(3.0f * s));
+	float const sh = (float)std::max(1, (int)std::lround(0.5f * s));
 	float const x0 = std::floor(x - w * 0.5f), x1 = x0 + w, y0 = std::floor(y - h * 0.5f), y1 = y0 + h;
 	Rgb const dark(INK_OUTLINE);
-	GpuPost_Add_Overlay_Rect(x0, y0, x1 + 1.0f, y1 + 1.0f, dark.R, dark.G, dark.B, 0.8f * level);
+	GpuPost_Add_Overlay_Rect(x0, y0, x1 + sh, y1 + sh, dark.R, dark.G, dark.B, 0.85f * level);
 	Rgb const body(kind == UNITIND_PIP_EMPTY ? INK_TRACK : Pip_Mid(kind));
-	GpuPost_Add_Overlay_Rect(x0, y0, x1, y1, body.R, body.G, body.B, (kind == UNITIND_PIP_EMPTY ? 0.9f : 1.0f) * level);
-	if (kind != UNITIND_PIP_EMPTY) {
-		Rgb const light(Pip_Hi(kind));
-		GpuPost_Add_Overlay_Rect(x0, y0, x1, y0 + 1.0f, light.R, light.G, light.B, 0.9f * level);
-	}
+	GpuPost_Add_Overlay_Rect(x0, y0, x1, y1, body.R, body.G, body.B, (kind == UNITIND_PIP_EMPTY ? 0.92f : 1.0f) * level);
 }
 
 
@@ -604,14 +634,17 @@ bool UnitInd_Text(Point2D const & at, char const * text, unsigned rgb, float siz
 }
 
 
-void UnitInd_Bracket(Point2D const & a, Point2D const & b, bool dbl, unsigned rgb, float alpha)
+void UnitInd_Bracket(Point2D const & a, Point2D const & b, bool dbl, unsigned rgb, float alpha, float z0, float z1)
 {
 	float const s = UnitInd_Scale();
 	float const ax = (float)a.X + 0.5f, ay = (float)a.Y + 0.5f, bx = (float)b.X + 0.5f, by = (float)b.Y + 0.5f;
 	float const half = std::max(0.6f, 0.45f * s);
 	float const outline = std::max(0.75f, 0.6f * s);
-	Outlined(ax, ay, (3.0f * ax + bx) * 0.25f, (3.0f * ay + by) * 0.25f, half, rgb, alpha, outline);
+	bool const depth = z0 > 0.0f && z1 > 0.0f;
+	float const zm_a = depth ? (0.75f * z0 + 0.25f * z1) : 0.0f;
+	Outlined(ax, ay, (3.0f * ax + bx) * 0.25f, (3.0f * ay + by) * 0.25f, half, rgb, alpha, outline, depth ? z0 : 0.0f, zm_a);
 	if (dbl) {
-		Outlined(bx, by, (3.0f * bx + ax) * 0.25f, (3.0f * by + ay) * 0.25f, half, rgb, alpha, outline);
+		float const zm_b = depth ? (0.75f * z1 + 0.25f * z0) : 0.0f;
+		Outlined(bx, by, (3.0f * bx + ax) * 0.25f, (3.0f * by + ay) * 0.25f, half, rgb, alpha, outline, depth ? z1 : 0.0f, zm_b);
 	}
 }

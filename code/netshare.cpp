@@ -8,6 +8,7 @@
  ******************************************************************************/
 
 #include "always.h"
+#include <cstddef>
 
 #include "netshare.h"
 #include "shelldialogs.h"
@@ -1810,9 +1811,15 @@ char * CalcRandomMapDigest(void)
 
 	memcpy(description, RandomMapGen.SeedData.MapDescription, sizeof(description));
 
-	/// Hash all of SeedData except UseTransitions
+	/// Hash all of SeedData from Biome up to (but not including) UseTransitions.
+	static_assert(
+		offsetof(MapSeedClass, UseTransitions) == offsetof(MapSeedClass, Biome) + 18 * sizeof(int) + sizeof(RandomMapGen.SeedData.MapDescription) + 3 * sizeof(bool),
+		"CalcRandomMapDigest expects packed SeedData fields from Biome to UseTransitions with no padding");
+	static_assert(offsetof(MapSeedClass, Symmetry) >= offsetof(MapSeedClass, Biome)
+		&& offsetof(MapSeedClass, Symmetry) < offsetof(MapSeedClass, UseTransitions),
+		"CalcRandomMapDigest must cover MapSeedClass::Symmetry");
 	data = (unsigned char *)&RandomMapGen.SeedData.Biome;
-	size = (sizeof(RandomMapGen.SeedData) - offsetof(MapSeedClass, Biome) - sizeof(RandomMapGen.SeedData.UseTransitions));
+	size = (int)(offsetof(MapSeedClass, UseTransitions) - offsetof(MapSeedClass, Biome));
 	memset(RandomMapGen.SeedData.MapDescription, '\0', sizeof(description));
 
 	while (size > 0) {

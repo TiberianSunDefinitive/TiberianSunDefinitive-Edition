@@ -838,14 +838,13 @@ namespace
 
 	/*
 	 * The cell just outside the visible rectangle at a border position, and the one just inside.
-	 * Local rows LocalRect.Y + 1 to LocalRect.Y + 2 x Height + 2 are the ones MapClass::In_Local_Radar
-	 * counts as visible.
+	 * Local rows 1 to 2 x Height + 2 are the ones MapClass::In_Local_Radar counts as visible.
 	 */
 	void Border_Cells(int index, Cell & out, Cell & in)
 	{
 		int const w = Map.LocalRect.Width;
 		int const h2 = 2 * Map.LocalRect.Height;
-		int const top = Map.LocalRect.Y + 1;
+		int const top = 1;
 		Point2D o;
 		Point2D i;
 		if (index < w) {
@@ -1318,6 +1317,15 @@ namespace
 			Cell out(0, 0);
 			Cell in(0, 0);
 			Border_Cells(pos, out, in);
+			if (!Map.In_Local_Radar(in)) {
+				for (int step = 1; step <= 4; step++) {
+					Cell const moved = Inward(in, step);
+					if (Map.In_Local_Radar(moved)) {
+						in = moved;
+						break;
+					}
+				}
+			}
 			int const at = Map.In_Local_Radar(in) ? Grid_Index(in) : -1;
 			if (at < 0 || at >= (int)reach.size() || !reach[at]) continue;
 			if (std::find(route.begin(), route.end(), at) == route.end()) route.push_back(at);
@@ -1340,10 +1348,12 @@ namespace
 		if (route.empty()) return(PLACE_NO_ROUTE);
 		int const width = Grid_Side();
 		std::vector<int> const order = HordeWave::Nearest_First(route.data(), (int)route.size(), width, entry.X, entry.Y, (int)route.size());
-		for (int at : order) {
+		for (size_t idx = 0; idx < order.size(); idx++) {
+			int const at = order[idx];
 			Cell const cell(at % width, at / width);
 			CellClass & cptr = Map[cell];
-			if (cptr.Cell_Occupier() != NULL || !cptr.Is_Clear_To_Move(speed, false, false)) continue;
+			if (cptr.Cell_Occupier() != NULL) continue;
+			if (!cptr.Is_Clear_To_Move(speed, false, false)) continue;
 			ScenarioInit++;
 			bool const placed = vehicle->Unlimbo(cptr.Cell_Coord(), DIR_N);
 			ScenarioInit--;
@@ -2895,6 +2905,7 @@ void Horde::Start_Match(void)
 	State.Difficulty = std::clamp(HordeWave::Setup_Difficulty(setup, 1), 0, HordeWave::DIFFICULTY_COUNT - 1);
 	State.Cap = std::clamp(HordeWave::Setup_Levels(setup, Config.Cap), 0, HordeWave::MAX_LEVELS);
 	State.Versus = HordeWave::Setup_Versus(setup) ? 1 : 0;
+	Apply_Strength();
 	Players_AI();
 	if (State.Versus) {
 		unsigned const teams = Teams_In(NULL);

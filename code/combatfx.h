@@ -35,7 +35,7 @@ class WarheadTypeClass;
  */
 namespace CombatFX
 {
-	static const int POOL_MAX = 2560;
+	static const int POOL_MAX = 5120;
 
 	/*
 	 * A projectile has detonated. land is the land type under the blast, LAND_NONE for an

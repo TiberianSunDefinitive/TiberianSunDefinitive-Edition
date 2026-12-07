@@ -136,6 +136,26 @@ void Test_Motion(void)
 	// Half weight at half step.
 	h = Tangent_Heading(0, Vec{1, 0}, (MIN_STEP_LEPTONS + FULL_STEP_LEPTONS) / 2.0);
 	Check(h == MAX_HEADING_UNITS / 2, "weight grows with the step");
+
+	// Diagonal 3-cell corner preservation: diagonal prev/curr permits shared corner cells,
+	// whereas straight edge moves never bleed sideways into unvisited cells.
+	Check(Cell_Allowed(10, 11, 11, 10, 10, 10), "diagonal step preserves spline in upper corner cell");
+	Check(Cell_Allowed(10, 11, 11, 10, 11, 11), "diagonal step preserves spline in lower corner cell");
+	Check(Cell_Allowed(10, 10, 11, 11, 10, 11), "SE diagonal step preserves spline in corner cell");
+	Check(!Cell_Allowed(10, 10, 11, 10, 10, 11), "straight horizontal move rejects unvisited side cell");
+	Check(!Cell_Allowed(10, 10, 11, 10, 11, 9), "straight horizontal move rejects opposite side cell");
+	Check(Cell_Allowed(10, 10, 11, 10, 10, 11, true, 10, 11), "adjacent older cell stays allowed through turn");
+
+	// Smooth_Cell_Clamp keeps interior points untouched and pulls boundary crossings continuously instead of snapping.
+	Vec const lin{10 * 256 + 128.0, 10 * 256 + 240.0};
+	Vec const allowed_pt{10 * 256 + 140.0, 10 * 256 + 250.0};
+	Vec const kept = Smooth_Cell_Clamp(lin, allowed_pt, 10, 10, 11, 10);
+	Check(kept.X == allowed_pt.X && kept.Y == allowed_pt.Y, "Smooth_Cell_Clamp leaves allowed spline point untouched");
+
+	Vec const crossing_pt{10 * 256 + 140.0, 11 * 256 + 10.0};
+	Vec const clamped = Smooth_Cell_Clamp(lin, crossing_pt, 10, 10, 11, 10);
+	Check(static_cast<int>(std::lround(clamped.Y)) / 256 == 10 && clamped.Y > lin.Y + 5.0,
+		"Smooth_Cell_Clamp clamps near cell boundary without snapping back to linear");
 }
 }
 

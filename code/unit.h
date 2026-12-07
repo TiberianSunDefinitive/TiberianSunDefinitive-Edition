@@ -180,6 +180,7 @@ class UnitClass : public FootClass
 		void Set_Harvest_Field(Cell const & cell);
 
 		// Definitive queue: keeps a harvester whose route home or to its dock failed in the harvest mission; false leaves the original handling.
+		bool Can_Handle_Harvester_No_Route(void) const;
 		bool Harvester_No_Route(Cell const & cell);
 
 		// Definitive waiting line at a service depot (depotwait.h): the cell this vehicle waits at, or CELL_NONE to
@@ -195,6 +196,9 @@ class UnitClass : public FootClass
 		*/
 		virtual bool Considered_Vehicle(void) const override;
 		virtual bool Is_Ready_To_Move(void) const override;
+		bool Is_Actively_Harvesting(void) const;
+		bool Is_Actively_Unloading(void) const;
+		virtual bool Is_Actively_Working(void) const override;
 		bool Should_Crush_It(TechnoClass const * it) const;
 		int Credit_Load(void) const;
 		virtual DirType Turret_Facing(void) const override;

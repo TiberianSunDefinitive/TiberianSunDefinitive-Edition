@@ -584,7 +584,7 @@ bool Create_Reinforcement(TeamTypeClass const * teamtype, FootClass * object, Ce
 		eface = (FacingType)(source << 1);
 		cell = Map.Calculated_Cell(source, cell, CELL_NONE, object->TClass->Speed);
 	} else {
-		cell = Map.Nearby_Location(cell, object->TClass->Speed);
+		cell = Map.Nearby_Location(cell, object->TClass->Speed, -1, MZONE_NORMAL, false, Point2D(1, 1), false, false, false, true, cell);
 	}
 
 	Cell newcell = cell;

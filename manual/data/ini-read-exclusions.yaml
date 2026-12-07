@@ -118,6 +118,12 @@ site_exclusions:
     classification: excluded
     reason: A benchmark harness switch that draws the reflection source mask or what each mirroring pixel took, for a capture; it is not an authored setting.
 
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [CrateDemo, HudDemo, LightStress, MassBattle, SaveLoadFrame, SkipMovies, StructStress]
+    classification: excluded
+    reason: Benchmark harness switches that stage HUD, crate, lighting, structure, mass-combat, and campaign save/load test scenes in unattended runs; they are not authored settings.
+
   - path: code/preview.cpp
     function: MapPreviewClass::Read_INI
     keys: [Size]
@@ -298,6 +304,12 @@ site_exclusions:
     reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
 
   - path: code/achievements.cpp
+    function: Wdt_Enemy_Capital_Held
+    keys: [Capital, Start]
+    classification: excluded
+    reason: The section is named by the file's own list or id, which the catalog's closed section-selector vocabulary cannot express, so these entries are not catalogued.
+
+  - path: code/achievements.cpp
     function: Achievements_Refresh
     keys: [CatalogVersion, RetroScanned]
     classification: excluded
@@ -401,7 +413,7 @@ site_exclusions:
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
-    keys: [AnimDemo, AttackMarks, BridgeHit, BridgeRepair, CursorDump, DrawEvery, DriveCount, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, FillSilos, FirestormOn, ForceDamage, ForceFirestorm, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, GarrisonShow, JumpjetTrailOff, LampDebug, LampMarks, LampsOff, LightDebug, LightMode, LightTune, NozzleTune, PadTest, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, TreeBurnOff, VeinholeKill, WallSlope, Zoom]
+    keys: [AnimDemo, AttackMarks, BridgeHit, BridgeRepair, CampaignProbe, CursorDump, DrawEvery, DriveCount, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, FillSilos, FirestormOn, ForceDamage, ForceFirestorm, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, GarrisonShow, JumpjetTrailOff, LampDebug, LampMarks, LampsOff, LightDebug, LightMode, LightTune, NozzleTune, PadTest, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, TreeBurnOff, VeinholeKill, WallSlope, Zoom]
     classification: excluded
     reason: A hidden benchmark or test-harness switch for unattended runs; it is not a supported setting.
 
@@ -1065,9 +1077,9 @@ site_exclusions:
 
   - path: code/benchplay.cpp
     function: Benchplay_Configure
-    keys: [PlayLog]
+    keys: [HtolTest, PlayLog]
     classification: excluded
-    reason: A hidden benchmark switch that logs gameplay state for unattended runs; it is not a supported setting.
+    reason: Hidden benchmark harness switches for HTOL verification and gameplay logging during unattended runs; they are not supported settings.
 
   - path: code/benchplay.cpp
     function: Benchplay_Configure

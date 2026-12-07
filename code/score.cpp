@@ -663,8 +663,12 @@ void ScoreClass::Do_Graphs(void)
 			break;
 		}
 	}
-	RGBClass const & left_color = (PlayerPtr->Class->Side == SIDE_NOD) ? nod_color : gdi_color;
-	RGBClass const & right_color = (enemy_side == SIDE_NOD) ? nod_color : gdi_color;
+	RGBClass const left_color = (Scen != NULL && Scen->ScorePlayerColor.has_value())
+		? *Scen->ScorePlayerColor
+		: ((PlayerPtr->Class->Side == SIDE_NOD) ? nod_color : gdi_color);
+	RGBClass const right_color = (Scen != NULL && Scen->ScoreEnemyColor.has_value())
+		? *Scen->ScoreEnemyColor
+		: ((enemy_side == SIDE_NOD) ? nod_color : gdi_color);
 
 	Do_Graph(allyb, enemyb, 227, left_color, right_color);
 	Do_Graph(allyu, enemyu, 283, left_color, right_color);

@@ -48,6 +48,7 @@
 class AbstractClass;
 class ObjectClass;
 class HouseClass;
+namespace CliffLeap { struct OutEdge; }
 class TechnoClass;
 class Straw;
 class Pipe;
@@ -127,6 +128,9 @@ class MapClass: public GScreenClass
 		Cell Pick_Random_Location(void) const;
 		bool Place_Random_Crate(void);
 		bool Remove_Crate(Cell const & cell);
+		int Crate_Count(void) const {return(static_cast<int>(sizeof(Crates) / sizeof(Crates[0])));}
+		CrateClass const & Crate_At(int index) const {return(Crates[index]);}
+		int Random_Crate_Remaining_Ticks(Cell const & cell) const;
 		void Shroud_The_Map(void);
 		void Reveal_The_Map(bool unfog = false);
 		virtual void Detach(AbstractClass const * , bool all = true);
@@ -142,6 +146,8 @@ class MapClass: public GScreenClass
 		void Update_Cell_Zone(Cell const & cell);
 		void Update_Cell_Zone_Constructively(Cell const & cell);
 		int Zone_Reset(void);
+		void Build_Movement_Zone_Layer(MZoneType mzone, unsigned char const * zone_passability, int const * const * zone_neighbors, int const * zone_degree, int * stack);
+		void Rebuild_Movement_Zone_Layer(MZoneType mzone);
 		int Zone_Span(CellZoneStruct * data, int zone, int & skip);
 		void Compute_Zone_Connections(void);
 		int Zone_Connection_Index(Cell const & cell, int maxdist, int index = 0);
@@ -155,6 +161,7 @@ class MapClass: public GScreenClass
 		void Cliff_Leap_Reset(void);
 		void Cliff_Leap_Zones_Changed(void);
 		int Cliff_Leap_Link_Count(void);
+		CliffLeap::OutEdge const * Cliff_Leap_Edges_At(Cell const & cell, int & count);
 		bool Is_Same_Leap_Zone(Cell const & from, Cell const & to, MZoneType mzone, int levels, bool up, bool from_bridge = false, bool to_bridge = false);
 		bool Zone_Reaches_By_Drop(int from_zone, int to_zone, MZoneType mzone, int levels);
 		bool Cliff_Leap_Next(Cell const & from, Cell const & to, MZoneType mzone, int levels, bool up, bool from_bridge, Cell & takeoff, Cell & landing, TechnoClass const * self = NULL);
@@ -243,6 +250,7 @@ class MapClass: public GScreenClass
 		static int Get_Low_Bridge_NS_Neighbor_Mask(Cell const & cell);
 		bool Damage_Low_Bridge_EW(Cell const & cell);
 		bool Damage_Low_Bridge_NS(Cell const & cell);
+		bool Damage_Low_Bridge_Span(Cell const & anchor, bool ew);
 		void Damage_Low_Bridge_Piece_EW(Cell const & cell);
 		void Damage_Low_Bridge_Piece_NS(Cell const & cell);
 		void Spring_Low_Bridge_Destroyed_EW(Cell cell);
@@ -311,6 +319,8 @@ class MapClass: public GScreenClass
 		bool In_Local_Radar(Cell const & cell, bool useheight = true) const;
 		bool In_Local_Radar(CellClass const * cell, bool useheight = true) const;
 		bool In_Local_Radar(Coord const & rect) const;
+		bool In_Playable_Radar(Cell const & cell) const;
+		bool In_Playable_Radar(CellClass const * cell) const;
 		bool In_Area_Radar(Rect const & rect, Cell const & cell, bool useheight = true) const;
 		int Cell_To_Local_Sector_Index(Cell const & cell);
 		Cell Local_Sector_Index_To_Cell(int index);

@@ -87,6 +87,15 @@ namespace Look {
 	// How long the embers of a bridge end last after the stage that broke it, seconds; the last EMBER_FADE_S of it fade out.
 	static constexpr float EMBER_LIFE_S = 20.0f;
 	static constexpr float EMBER_FADE_S = 8.0f;
+	// Persistent render-only bridge stress / blast scorch accumulation and neighbor spread (damagelook.h / damagefx.cpp).
+	static constexpr float BRIDGE_STRESS_MAX = 1.15f;
+	static constexpr float BRIDGE_SCORCH_MAX = 1.00f;
+	static constexpr float BRIDGE_NEIGHBOR_STRESS_1 = 0.42f;
+	static constexpr float BRIDGE_NEIGHBOR_STRESS_2 = 0.16f;
+	static constexpr float BRIDGE_NEIGHBOR_SCORCH_1 = 0.35f;
+	static constexpr float BRIDGE_NEIGHBOR_SCORCH_2 = 0.12f;
+	static constexpr float BRIDGE_TRICKLE_MIN_STRESS = 0.45f;
+	static constexpr int MAX_BRIDGE_SEGMENTS = 2048;
 }
 
 inline float Clamp01(float v)
@@ -218,9 +227,22 @@ inline int Material_Of(int armor, int kind, bool flammable)
 {
 	switch (kind) {
 		case KIND_BRIDGE_HIGH:
-		case KIND_BRIDGE_LOW:
 		case KIND_BRIDGE_HEAD:
+			if (armor == ARMOR_STEEL || armor == ARMOR_ALUMINUM) {
+				return MATERIAL_STEEL;
+			}
+			if (armor == ARMOR_WOOD) {
+				return MATERIAL_WOOD;
+			}
 			return MATERIAL_DECK;
+		case KIND_BRIDGE_LOW:
+			if (armor == ARMOR_STEEL || armor == ARMOR_ALUMINUM) {
+				return MATERIAL_STEEL;
+			}
+			if (armor == ARMOR_CONCRETE) {
+				return MATERIAL_DECK;
+			}
+			return MATERIAL_WOOD;
 		case KIND_TREE:
 			return MATERIAL_WOOD;
 		case KIND_TERRAIN:
@@ -240,6 +262,603 @@ inline int Material_Of(int armor, int kind, bool flammable)
 			return (kind == KIND_WALL) ? MATERIAL_CONCRETE : MATERIAL_METAL;
 	}
 }
+
+// Bridge visual material style across concrete, steel rail, and timber spans.
+enum BridgeStyle {
+	BRIDGE_STYLE_NONE = 0,
+	BRIDGE_STYLE_HIGH = 1,		// Concrete high bridges (BRIDGE1/2, BRIDGB1/2) -> MATERIAL_DECK
+	BRIDGE_STYLE_RAIL = 2,		// Steel train bridges (RAIL_BRIDGE1/2 / RAILBRDG1/2) -> MATERIAL_STEEL
+	BRIDGE_STYLE_LOW = 3,		// Wooden low bridges (LOBRDG*, NLOBRDG*, LOWBRIDGE) -> MATERIAL_WOOD
+	BRIDGE_STYLE_LOW_END = 4	// Wooden low bridge shore ends (LOBRDGE1..4, NLOBRDGE*) -> MATERIAL_WOOD
+};
+
+enum BridgeAxis : uint8_t {
+	BRIDGE_AXIS_NONE = 0,
+	BRIDGE_AXIS_EW = 1,			// East-West span (+X)
+	BRIDGE_AXIS_NS = 2,			// North-South span (+Y)
+	BRIDGE_AXIS_DIAG_NE = 3,	// Diagonal NE-SW (+X, -Y)
+	BRIDGE_AXIS_DIAG_NW = 4		// Diagonal NW-SE (+X, +Y)
+};
+
+namespace detail {
+
+inline char Ascii_Upper(char c)
+{
+	return (c >= 'a' && c <= 'z') ? static_cast<char>(c - ('a' - 'A')) : c;
+}
+
+inline bool Contains_NoCase(char const * haystack, char const * needle)
+{
+	if (haystack == nullptr || needle == nullptr || *needle == '\0') {
+		return false;
+	}
+	for (char const * p = haystack; *p != '\0'; ++p) {
+		char const * a = p;
+		char const * b = needle;
+		while (*a != '\0' && *b != '\0' && Ascii_Upper(*a) == Ascii_Upper(*b)) {
+			++a;
+			++b;
+		}
+		if (*b == '\0') {
+			return true;
+		}
+	}
+	return false;
+}
+
+inline char const * Find_Prefix_NoCase(char const * text, char const * prefix)
+{
+	if (text == nullptr || prefix == nullptr) {
+		return nullptr;
+	}
+	for (char const * p = text; *p != '\0'; ++p) {
+		char const * a = p;
+		char const * b = prefix;
+		while (*a != '\0' && *b != '\0' && Ascii_Upper(*a) == Ascii_Upper(*b)) {
+			++a;
+			++b;
+		}
+		if (*b == '\0') {
+			return a;
+		}
+	}
+	return nullptr;
+}
+
+}	// namespace detail
+
+// Parses a numbered low-bridge piece suffix (`LOBRDG01..28` or `NLOBRDG01..28`); returns 1..28 or 0.
+inline int Parse_Low_Bridge_Index(char const * name)
+{
+	if (name == nullptr) {
+		return 0;
+	}
+	char const * suffix = detail::Find_Prefix_NoCase(name, "NLOBRDG");
+	if (suffix == nullptr) {
+		suffix = detail::Find_Prefix_NoCase(name, "LOBRDG");
+	}
+	if (suffix == nullptr || detail::Ascii_Upper(suffix[0]) == 'E') {
+		return 0;
+	}
+	if (suffix[0] < '0' || suffix[0] > '9') {
+		return 0;
+	}
+	int val = suffix[0] - '0';
+	if (suffix[1] >= '0' && suffix[1] <= '9') {
+		val = val * 10 + (suffix[1] - '0');
+	}
+	return (val >= 1 && val <= 28) ? val : 0;
+}
+
+// Parses a low-bridge shore end suffix (`LOBRDGE1..4` or `NLOBRDGE1..4`); returns 1..4 or 0.
+inline int Parse_Low_Bridge_End_Index(char const * name)
+{
+	if (name == nullptr) {
+		return 0;
+	}
+	char const * suffix = detail::Find_Prefix_NoCase(name, "NLOBRDGE");
+	if (suffix == nullptr) {
+		suffix = detail::Find_Prefix_NoCase(name, "LOBRDGE");
+	}
+	if (suffix == nullptr || suffix[0] < '1' || suffix[0] > '4') {
+		return 0;
+	}
+	return suffix[0] - '0';
+}
+
+inline bool Is_Low_Bridge_Gap_Index(int index)
+{
+	return index == 27 || index == 28;
+}
+
+inline BridgeAxis Low_Bridge_Axis(int index)
+{
+	if ((index >= 1 && index <= 9) || (index >= 19 && index <= 22) || index == 27) {
+		return BRIDGE_AXIS_EW;
+	}
+	if ((index >= 10 && index <= 18) || (index >= 23 && index <= 26) || index == 28) {
+		return BRIDGE_AXIS_NS;
+	}
+	return BRIDGE_AXIS_NONE;
+}
+
+// Classifies an overlay by INI/graphic name alone (supports BRIDGE*, BRIDGB*, RAILBRDG*, LOBRDG*, NLOBRDG*).
+inline BridgeStyle Classify_Bridge_Names(char const * ini_name, char const * graphic_name = nullptr)
+{
+	auto has = [&](char const * pat) {
+		return detail::Contains_NoCase(ini_name, pat) || detail::Contains_NoCase(graphic_name, pat);
+	};
+	if (has("RAILBRDG") || has("RAIL_BRIDGE") || has("RAILBRIDGE")) {
+		return BRIDGE_STYLE_RAIL;
+	}
+	if (Parse_Low_Bridge_End_Index(ini_name) > 0 || Parse_Low_Bridge_End_Index(graphic_name) > 0 || has("LOBRDGE") || has("NLOBRDGE")) {
+		return BRIDGE_STYLE_LOW_END;
+	}
+	if (Parse_Low_Bridge_Index(ini_name) > 0 || Parse_Low_Bridge_Index(graphic_name) > 0 || has("NLOBRDG") || has("LOBRDG") || has("LOWBRIDGE")) {
+		return BRIDGE_STYLE_LOW;
+	}
+	if (has("BRIDGB") || (has("BRIDGE") && !has("LOW"))) {
+		return BRIDGE_STYLE_HIGH;
+	}
+	return BRIDGE_STYLE_NONE;
+}
+
+// Classifies an overlay by compile-time enum IDs first, falling back safely to overlay names/attributes.
+inline BridgeStyle Classify_Bridge_Overlay(
+	char const * ini_name,
+	char const * graphic_name,
+	int overlay_id,
+	int low_first,
+	int low_last,
+	int low_end_first,
+	int low_end_last,
+	int bridge1,
+	int bridge2,
+	int rail1,
+	int rail2)
+{
+	if (overlay_id >= 0) {
+		if (overlay_id == rail1 || overlay_id == rail2) {
+			return BRIDGE_STYLE_RAIL;
+		}
+		if (overlay_id == bridge1 || overlay_id == bridge2) {
+			return BRIDGE_STYLE_HIGH;
+		}
+		if (overlay_id >= low_first && overlay_id <= low_last) {
+			return BRIDGE_STYLE_LOW;
+		}
+		if (overlay_id >= low_end_first && overlay_id <= low_end_last) {
+			return BRIDGE_STYLE_LOW_END;
+		}
+	}
+	return Classify_Bridge_Names(ini_name, graphic_name);
+}
+
+inline int Bridge_Material(BridgeStyle style, int armor = ARMOR_NONE)
+{
+	switch (style) {
+		case BRIDGE_STYLE_RAIL:
+			return MATERIAL_STEEL;
+		case BRIDGE_STYLE_LOW:
+		case BRIDGE_STYLE_LOW_END:
+			return (armor == ARMOR_STEEL || armor == ARMOR_ALUMINUM) ? MATERIAL_STEEL : MATERIAL_WOOD;
+		case BRIDGE_STYLE_HIGH:
+			return (armor == ARMOR_STEEL || armor == ARMOR_ALUMINUM) ? MATERIAL_STEEL : MATERIAL_DECK;
+		default:
+			return Material_Of(armor, KIND_BRIDGE_HIGH, false);
+	}
+}
+
+/*
+ * Encodes sag, broken-end ember fade, and persistent scorch (0 .. 1) in cue (< 5.0):
+ * - scorch <= 0 uses exact legacy values: 0, 1, or 2 .. 2.49 (so non-bridge objects stay identical).
+ * - intact + scorch: 0.49 * scorch in (0, 0.49]
+ * - sag + scorch:    1.0 + 0.49 * scorch in [1.0, 1.49]
+ * - broken + scorch: 3.0 + sq * 0.125 + 0.060 * (1 - ember) in [3.125, 4.935], sq in 1..15
+ */
+inline float Pack_Bridge_Cue(bool sag, bool broken, float ember, float scorch)
+{
+	float const s = Clamp01(scorch);
+	float const e = Clamp01(ember);
+	if (broken) {
+		if (s <= 0.001f) {
+			return (e > 0.0f) ? (Look::CUE_BROKEN + 0.49f * (1.0f - e)) : Look::CUE_NONE;
+		}
+		int const sq = std::clamp(static_cast<int>(std::lround(s * 15.0f)), 1, 15);
+		return 3.0f + static_cast<float>(sq) * 0.125f + 0.060f * (1.0f - e);
+	}
+	if (sag) {
+		return Look::CUE_SAG + 0.49f * s;
+	}
+	return 0.49f * s;
+}
+
+// Warhead attributes normalized into bridge impact stress & scorch weights (free of engine types).
+struct WarheadProfile
+{
+	float ConcreteMod = 1.0f;
+	float WoodMod = 1.0f;
+	float SteelMod = 1.0f;
+	bool IsWallDestroyer = false;
+	bool IsWoodDestroyer = false;
+	bool IsFire = false;
+	bool IsSparky = false;
+	bool IsEMEffect = false;
+	bool IsConventional = true;
+	bool IsBright = false;
+	bool IsOrganic = false;
+	bool IsPlasmaOrEnergy = false;
+};
+
+struct BridgeImpactWeights
+{
+	float StressDelta = 0.0f;
+	float ScorchDelta = 0.0f;
+};
+
+inline BridgeImpactWeights Warhead_Bridge_Weights(WarheadProfile const & wp, int strength, BridgeStyle style = BRIDGE_STYLE_HIGH)
+{
+	if (strength <= 0 || wp.IsEMEffect) {
+		return { 0.0f, 0.0f };
+	}
+	float const base = 0.04f + 0.34f * Clamp01(static_cast<float>(strength) / 140.0f);
+	float style_armor = wp.ConcreteMod;
+	if (style == BRIDGE_STYLE_RAIL) {
+		style_armor = wp.SteelMod;
+	} else if (style == BRIDGE_STYLE_LOW || style == BRIDGE_STYLE_LOW_END) {
+		style_armor = wp.WoodMod;
+	}
+	float const armor_factor = std::clamp(0.45f + 0.70f * std::max(0.0f, style_armor), 0.30f, 1.45f);
+	bool const small_arms = !wp.IsWallDestroyer && !wp.IsFire && !wp.IsSparky && !wp.IsBright && !wp.IsPlasmaOrEnergy && wp.ConcreteMod <= 0.40f;
+
+	float stress_mult = 0.78f;
+	float scorch_mult = 0.65f;
+	if (wp.IsWallDestroyer) {
+		stress_mult += 0.55f;
+		scorch_mult += 0.42f;
+	}
+	if (wp.IsFire || wp.IsPlasmaOrEnergy) {
+		stress_mult += 0.28f;
+		scorch_mult += 0.75f;
+	} else if (wp.IsSparky || wp.IsBright) {
+		stress_mult += 0.20f;
+		scorch_mult += 0.52f;
+	}
+	if (style == BRIDGE_STYLE_LOW || style == BRIDGE_STYLE_LOW_END) {
+		if (wp.IsWoodDestroyer || wp.IsFire) {
+			stress_mult *= 1.25f;
+			scorch_mult *= 1.25f;
+		}
+	}
+	if (small_arms) {
+		stress_mult *= 0.28f;
+		scorch_mult *= 0.22f;
+	} else if (wp.IsOrganic && !wp.IsFire) {
+		stress_mult *= 0.22f;
+		scorch_mult *= 0.20f;
+	}
+	return {
+		Clamp01(base * armor_factor * stress_mult / Look::BRIDGE_STRESS_MAX) * Look::BRIDGE_STRESS_MAX,
+		Clamp01(base * armor_factor * scorch_mult)
+	};
+}
+
+// Strongly boosts fracture stress & blast char on intact bridge cells bordering a destroyed gap.
+inline void Gap_Edge_Boost(float & stress, float & scorch, bool borders_destroyed_gap)
+{
+	if (!borders_destroyed_gap) {
+		return;
+	}
+	stress = std::min(Look::BRIDGE_STRESS_MAX, std::max(stress + 0.35f, 0.72f));
+	scorch = std::min(Look::BRIDGE_SCORCH_MAX, std::max(scorch + 0.30f, 0.62f));
+}
+
+// Canonical bridge segment identity along EW, NS, or diagonal bridge spans (invariant to destroyed gaps).
+struct BridgeSegmentKey
+{
+	uint8_t Axis = BRIDGE_AXIS_NONE;
+	int16_t OriginX = 0;
+	int16_t OriginY = 0;
+	int16_t SegOffset = 0;
+
+	bool Valid(void) const { return Axis != BRIDGE_AXIS_NONE; }
+
+	bool operator==(BridgeSegmentKey const & other) const
+	{
+		return Axis == other.Axis && OriginX == other.OriginX && OriginY == other.OriginY && SegOffset == other.SegOffset;
+	}
+};
+
+inline void Bridge_Step(BridgeAxis axis, int & dx, int & dy)
+{
+	switch (axis) {
+		case BRIDGE_AXIS_EW: dx = 1; dy = 0; break;
+		case BRIDGE_AXIS_NS: dx = 0; dy = 1; break;
+		case BRIDGE_AXIS_DIAG_NE: dx = 1; dy = -1; break;
+		case BRIDGE_AXIS_DIAG_NW: dx = 1; dy = 1; break;
+		default: dx = 0; dy = 0; break;
+	}
+}
+
+inline BridgeSegmentKey Make_Bridge_Key(BridgeAxis axis, int cell_x, int cell_y)
+{
+	switch (axis) {
+		case BRIDGE_AXIS_EW:
+			return { static_cast<uint8_t>(axis), 0, static_cast<int16_t>(cell_y), static_cast<int16_t>(cell_x) };
+		case BRIDGE_AXIS_NS:
+			return { static_cast<uint8_t>(axis), static_cast<int16_t>(cell_x), 0, static_cast<int16_t>(cell_y) };
+		case BRIDGE_AXIS_DIAG_NE:
+			return { static_cast<uint8_t>(axis), 0, static_cast<int16_t>(cell_x + cell_y), static_cast<int16_t>(cell_x) };
+		case BRIDGE_AXIS_DIAG_NW:
+			return { static_cast<uint8_t>(axis), 0, static_cast<int16_t>(cell_y - cell_x), static_cast<int16_t>(cell_x) };
+		default:
+			return {};
+	}
+}
+
+inline BridgeSegmentKey Offset_Bridge_Key(BridgeSegmentKey const & key, int delta)
+{
+	BridgeSegmentKey out = key;
+	out.SegOffset = static_cast<int16_t>(static_cast<int>(key.SegOffset) + delta);
+	return out;
+}
+
+inline bool Cell_From_Bridge_Key(BridgeSegmentKey const & key, int & cell_x, int & cell_y)
+{
+	switch (static_cast<BridgeAxis>(key.Axis)) {
+		case BRIDGE_AXIS_EW:
+			cell_x = key.OriginX + key.SegOffset;
+			cell_y = key.OriginY;
+			return true;
+		case BRIDGE_AXIS_NS:
+			cell_x = key.OriginX;
+			cell_y = key.OriginY + key.SegOffset;
+			return true;
+		case BRIDGE_AXIS_DIAG_NE:
+			cell_x = key.OriginX + key.SegOffset;
+			cell_y = key.OriginY - key.SegOffset;
+			return true;
+		case BRIDGE_AXIS_DIAG_NW:
+			cell_x = key.OriginX + key.SegOffset;
+			cell_y = key.OriginY + key.SegOffset;
+			return true;
+		default:
+			return false;
+	}
+}
+
+struct BridgeSegmentState
+{
+	float Stress = 0.0f;
+	float Scorch = 0.0f;
+	int LastStage = -1;
+	uint32_t LastSeq = 0;
+	bool WasDestroyed = false;
+	bool BorderedGap = false;
+};
+
+inline uint32_t Mix(uint32_t a, uint32_t b);
+
+/*
+ * Bounded, deterministic render-only bridge stress & blast scorch table (no pointer keys, no RNG).
+ * Supports cumulative hit accumulation, +-1 / +-2 span & head neighbor spread, and span-wide repair reset.
+ */
+class BridgeAccumTable
+{
+public:
+	static constexpr int MAX_ENTRIES = Look::MAX_BRIDGE_SEGMENTS;
+	static constexpr int TABLE_SLOTS = 4096;
+
+	struct SlotEntry
+	{
+		BridgeSegmentKey Key;
+		BridgeSegmentState State;
+		bool Used = false;
+	};
+
+	BridgeAccumTable() { Clear(); }
+
+	void Clear(void)
+	{
+		for (int i = 0; i < MAX_ENTRIES; ++i) {
+			Entries[i].Used = false;
+			Entries[i].Key = {};
+			Entries[i].State = {};
+			FreeStack[i] = static_cast<int16_t>(MAX_ENTRIES - 1 - i);
+		}
+		FreeTop = MAX_ENTRIES;
+		ActiveCount = 0;
+		HighWater = 0;
+		Tombstones = 0;
+		SeqCounter = 1;
+		for (int i = 0; i < TABLE_SLOTS; ++i) {
+			Buckets[i] = -1;
+		}
+	}
+
+	int Count(void) const { return ActiveCount; }
+	int Active_High_Water(void) const { return HighWater; }
+	SlotEntry const & Entry_At(int idx) const { return Entries[idx]; }
+
+	BridgeSegmentState const * Find(BridgeSegmentKey const & key) const
+	{
+		int const slot = Find_Slot(key);
+		if (slot < 0) {
+			return nullptr;
+		}
+		return &Entries[Buckets[slot]].State;
+	}
+
+	BridgeSegmentState & Get_Or_Create(BridgeSegmentKey const & key)
+	{
+		int const slot = Find_Slot(key);
+		if (slot >= 0) {
+			int const idx = Buckets[slot];
+			Entries[idx].State.LastSeq = SeqCounter++;
+			return Entries[idx].State;
+		}
+		if (FreeTop == 0) {
+			Evict_Oldest();
+		}
+		if (Tombstones > 1024) {
+			Rebuild_Buckets();
+		}
+		int const idx = FreeStack[--FreeTop];
+		Entries[idx].Used = true;
+		Entries[idx].Key = key;
+		Entries[idx].State = {};
+		Entries[idx].State.LastSeq = SeqCounter++;
+		ActiveCount++;
+		if (idx + 1 > HighWater) {
+			HighWater = idx + 1;
+		}
+		Insert_Bucket(key, idx);
+		return Entries[idx].State;
+	}
+
+	// Applies cumulative hit at key (attenuated by scale) and spreads fracture & scorch to +-1 and +-2 neighbors.
+	void Apply_Hit(BridgeSegmentKey const & key, float stress_delta, float scorch_delta, float scale = 1.0f)
+	{
+		if (!key.Valid() || scale <= 0.0f || (stress_delta <= 0.0f && scorch_delta <= 0.0f)) {
+			return;
+		}
+		auto accum = [&](BridgeSegmentKey const & target, float ws, float wc) {
+			float const ds = stress_delta * scale * ws;
+			float const dc = scorch_delta * scale * wc;
+			if (ds <= 0.0f && dc <= 0.0f) {
+				return;
+			}
+			BridgeSegmentState & st = Get_Or_Create(target);
+			st.Stress = std::min(Look::BRIDGE_STRESS_MAX, st.Stress + ds);
+			st.Scorch = std::min(Look::BRIDGE_SCORCH_MAX, st.Scorch + dc);
+		};
+		accum(key, 1.0f, 1.0f);
+		accum(Offset_Bridge_Key(key, -1), Look::BRIDGE_NEIGHBOR_STRESS_1, Look::BRIDGE_NEIGHBOR_SCORCH_1);
+		accum(Offset_Bridge_Key(key, 1), Look::BRIDGE_NEIGHBOR_STRESS_1, Look::BRIDGE_NEIGHBOR_SCORCH_1);
+		accum(Offset_Bridge_Key(key, -2), Look::BRIDGE_NEIGHBOR_STRESS_2, Look::BRIDGE_NEIGHBOR_SCORCH_2);
+		accum(Offset_Bridge_Key(key, 2), Look::BRIDGE_NEIGHBOR_STRESS_2, Look::BRIDGE_NEIGHBOR_SCORCH_2);
+	}
+
+	void Remove(BridgeSegmentKey const & key)
+	{
+		int const slot = Find_Slot(key);
+		if (slot < 0) {
+			return;
+		}
+		int const idx = Buckets[slot];
+		Buckets[slot] = -2;
+		Tombstones++;
+		Entries[idx].Used = false;
+		Entries[idx].Key = {};
+		Entries[idx].State = {};
+		FreeStack[FreeTop++] = static_cast<int16_t>(idx);
+		ActiveCount--;
+	}
+
+	// Resets a contiguous offset range [min_offset, max_offset] sharing (Axis, OriginX, OriginY) back to pristine.
+	void Reset_Span(BridgeSegmentKey const & anchor, int min_offset, int max_offset)
+	{
+		if (!anchor.Valid() || min_offset > max_offset) {
+			return;
+		}
+		for (int off = min_offset; off <= max_offset; ++off) {
+			BridgeSegmentKey k = anchor;
+			k.SegOffset = static_cast<int16_t>(off);
+			Remove(k);
+		}
+	}
+
+private:
+	SlotEntry Entries[MAX_ENTRIES];
+	int16_t Buckets[TABLE_SLOTS];
+	int16_t FreeStack[MAX_ENTRIES];
+	int FreeTop = MAX_ENTRIES;
+	int ActiveCount = 0;
+	int HighWater = 0;
+	int Tombstones = 0;
+	uint32_t SeqCounter = 1;
+
+	static uint32_t Key_Hash(BridgeSegmentKey const & k)
+	{
+		uint32_t a = (static_cast<uint32_t>(k.Axis) << 16) ^ static_cast<uint16_t>(k.OriginX);
+		uint32_t b = (static_cast<uint32_t>(static_cast<uint16_t>(k.OriginY)) << 16) ^ static_cast<uint16_t>(k.SegOffset);
+		return Mix(a, b);
+	}
+
+	int Find_Slot(BridgeSegmentKey const & key) const
+	{
+		if (!key.Valid()) {
+			return -1;
+		}
+		uint32_t const mask = static_cast<uint32_t>(TABLE_SLOTS - 1);
+		uint32_t pos = Key_Hash(key) & mask;
+		for (int probe = 0; probe < TABLE_SLOTS; ++probe) {
+			int const idx = Buckets[pos];
+			if (idx == -1) {
+				return -1;
+			}
+			if (idx >= 0 && Entries[idx].Used && Entries[idx].Key == key) {
+				return static_cast<int>(pos);
+			}
+			pos = (pos + 1u) & mask;
+		}
+		return -1;
+	}
+
+	void Insert_Bucket(BridgeSegmentKey const & key, int entry_idx)
+	{
+		uint32_t const mask = static_cast<uint32_t>(TABLE_SLOTS - 1);
+		uint32_t pos = Key_Hash(key) & mask;
+		int first_tomb = -1;
+		for (int probe = 0; probe < TABLE_SLOTS; ++probe) {
+			int const cur = Buckets[pos];
+			if (cur == -1) {
+				int const target = (first_tomb >= 0) ? first_tomb : static_cast<int>(pos);
+				if (first_tomb >= 0) {
+					Tombstones--;
+				}
+				Buckets[target] = static_cast<int16_t>(entry_idx);
+				return;
+			}
+			if (cur == -2 && first_tomb < 0) {
+				first_tomb = static_cast<int>(pos);
+			}
+			pos = (pos + 1u) & mask;
+		}
+		if (first_tomb >= 0) {
+			Tombstones--;
+			Buckets[first_tomb] = static_cast<int16_t>(entry_idx);
+		}
+	}
+
+	void Rebuild_Buckets(void)
+	{
+		for (int i = 0; i < TABLE_SLOTS; ++i) {
+			Buckets[i] = -1;
+		}
+		Tombstones = 0;
+		for (int i = 0; i < HighWater; ++i) {
+			if (Entries[i].Used) {
+				Insert_Bucket(Entries[i].Key, i);
+			}
+		}
+	}
+
+	void Evict_Oldest(void)
+	{
+		int victim = -1;
+		uint32_t oldest = 0xFFFFFFFFu;
+		for (int i = 0; i < HighWater; ++i) {
+			if (Entries[i].Used && Entries[i].State.LastSeq <= oldest) {
+				oldest = Entries[i].State.LastSeq;
+				victim = i;
+			}
+		}
+		if (victim >= 0) {
+			Remove(Entries[victim].Key);
+		}
+	}
+};
 
 // The size scale of the look by kind.
 inline float Kind_Scale(int kind)

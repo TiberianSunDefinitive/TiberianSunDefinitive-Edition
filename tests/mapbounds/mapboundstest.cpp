@@ -187,9 +187,9 @@ int main()
 
 	// The Options shroud border width drives the feather; the outer line (and so the view's stop) does not move.
 	{
-		Check(MapBounds::Border_Feather_Cells(0.5f) == 1.5f && MapBounds::Border_Feather_Cells(0.0f) == 1.0f && MapBounds::Border_Feather_Cells(5.0f) == 6.0f,
-			"border width 0, 0.5 and 5 give 1, 1.5 and 6 cells");
-		Check(MapBounds::Border_Feather_Cells(-2.0f) == 1.0f && MapBounds::Border_Feather_Cells(9.0f) == 6.0f, "out of range widths are held to 1 .. 6 cells");
+		Check(MapBounds::Border_Feather_Cells(0.5f) == 0.5f && MapBounds::Border_Feather_Cells(0.0f) == 0.25f && MapBounds::Border_Feather_Cells(5.0f) == 2.75f,
+			"border width 0, 0.5 and 5 give 0.25, 0.5 and 2.75 cells");
+		Check(MapBounds::Border_Feather_Cells(-2.0f) == 0.25f && MapBounds::Border_Feather_Cells(9.0f) == 3.0f, "out of range widths are held to 0.25 .. 3 cells");
 		MapBounds::Box const play = MapBounds::Play_Area(128, 6, 7, 118, 89);
 		MapBounds::Box const map = MapBounds::Map_Area(128, 102);
 		MapBounds::SoftEdge const narrow = MapBounds::Soft_Edge(play, map, 48, 24);
@@ -329,6 +329,29 @@ int main()
 			&& lifted + 36.0f < float(flat), "art lifted over the flat line shows in its column");
 		Check(MapBounds::Top_Ramp(soft, float(reach), float(reach)) == 1.0f && MapBounds::Top_Ramp(soft, float(soft.Inner.Y), float(reach)) == 0.0f,
 			"the highest column keeps the box's own fade");
+		// North border uses scalar outer_top (reach) with bottom-only m.a (0 at top), so the north shroud line stays straight across columns without clipping north-row cliffs.
+		float const flat_edge_cov = MapBounds::Soft_Edge_Cover(soft, float(play.X + 480), float(reach) + 18.0f, 0.0f);
+		Check(MapBounds::Soft_Edge_Cover(soft, mid_x, float(reach), 0.0f) == 1.0f
+			&& std::fabs(MapBounds::Soft_Edge_Cover(soft, mid_x, float(reach) + 18.0f, 0.0f) - flat_edge_cov) < 1.0e-5f
+			&& MapBounds::Soft_Edge_Cover(soft, mid_x, float(soft.Inner.Y), 0.0f) == 0.0f,
+			"with bottom-only mask ramp, the north shroud border is a straight horizontal line clearing north cliffs");
+	}
+
+	// Bottom shroud border: scalar outer_bottom (ground_reach) with zero m.a bump keeps the bottom edge straight across columns over bottom cliffs.
+	{
+		MapBounds::Box const play = MapBounds::Play_Area(100, 2, 2, 92, 92);
+		MapBounds::Box const map = MapBounds::Map_Area(100, 96);
+		int const bottom_reach = MapBounds::Bottom_Ground_End(100, 96, 6);
+		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, map, 48, 24, bottom_reach);
+		int const outer_bottom = soft.Outer.Y + soft.Outer.Height;
+		float const col_left = float(play.X + 480);
+		float const col_right = float(play.X + play.Width - 480);
+		float const mid_y = float(soft.Inner.Y + soft.Inner.Height) + 12.0f;
+		Check(outer_bottom <= bottom_reach
+			&& MapBounds::Soft_Edge_Cover(soft, col_left, float(outer_bottom), 0.0f) == 1.0f
+			&& std::fabs(MapBounds::Soft_Edge_Cover(soft, col_left, mid_y, 0.0f) - MapBounds::Soft_Edge_Cover(soft, col_right, mid_y, 0.0f)) < 1.0e-5f
+			&& MapBounds::Soft_Edge_Cover(soft, col_left, float(soft.Inner.Y + soft.Inner.Height), 0.0f) == 0.0f,
+			"bottom shroud border holds a straight horizontal line clearing raised bottom cliffs");
 	}
 
 	// Camera limits: the view is kept in the outer box, and nothing jumps where the view grows past the box.

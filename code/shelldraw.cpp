@@ -1184,3 +1184,104 @@ std::string Shell_Draw_Profile(void)
 	}
 	return(out);
 }
+
+
+/// <summary>
+/// Renders a crisp 2:1 dimetric diamond grid covering the full viewport with smooth edge/vignette fade.
+/// </summary>
+void Shell_Draw_Grid(ShellCanvasClass & canvas, float scroll_x, float scroll_y)
+{
+	int const width = canvas.Get_Width();
+	int const height = canvas.Get_Height();
+	uint32_t * const pixels = canvas.Get_Pixels();
+	if (pixels == nullptr || width <= 0 || height <= 0) {
+		return;
+	}
+	canvas.Sync();
+
+	uint32_t const gr = (SHELL_GRID >> 16) & 0xFFu;
+	uint32_t const gg = (SHELL_GRID >> 8) & 0xFFu;
+	uint32_t const gb = SHELL_GRID & 0xFFu;
+
+	ShellGrid::Render_Grid(width, height, scroll_x, scroll_y, [&](int x, int y, uint32_t alpha) {
+		uint32_t & dst = pixels[(size_t)y * (size_t)width + (size_t)x];
+		if (alpha >= 255u) {
+			dst = 0xFF000000u | (gr << 16) | (gg << 8) | gb;
+			return;
+		}
+		uint32_t const keep = 255u - alpha;
+		uint32_t const dr = (dst >> 16) & 0xFFu;
+		uint32_t const dg = (dst >> 8) & 0xFFu;
+		uint32_t const db = dst & 0xFFu;
+		uint32_t const r = (gr * alpha + dr * keep + 127u) / 255u;
+		uint32_t const g = (gg * alpha + dg * keep + 127u) / 255u;
+		uint32_t const b = (gb * alpha + db * keep + 127u) / 255u;
+		dst = 0xFF000000u | (r << 16) | (g << 8) | b;
+	});
+}
+
+
+void Shell_Grid_Scroll_At(int64_t ticks, int64_t freq, float & scroll_x, float & scroll_y)
+{
+	static int64_t start_ticks = ticks;
+	double const seconds = (freq > 0 && ticks >= start_ticks)
+		? static_cast<double>(ticks - start_ticks) / static_cast<double>(freq)
+		: 0.0;
+	ShellGrid::Wrap_Scroll(seconds, scroll_x, scroll_y);
+}
+
+
+void Shell_Draw_Grid_Masked_16(
+	uint16_t * dest16,
+	int dest_stride,
+	uint32_t const * mask_pixels,
+	unsigned mask_rgb,
+	int width,
+	int height,
+	float scroll_x,
+	float scroll_y
+)
+{
+	if (dest16 == nullptr || mask_pixels == nullptr || width <= 0 || height <= 0 || dest_stride < width) {
+		return;
+	}
+
+	uint32_t const sentinel = 0xFF000000u | (mask_rgb & 0xFFFFFFu);
+	bool const is565 = Shell_Surface_Is_565();
+
+	uint32_t const br = (SHELL_BLACK >> 16) & 0xFFu;
+	uint32_t const bg = (SHELL_BLACK >> 8) & 0xFFu;
+	uint32_t const bb = SHELL_BLACK & 0xFFu;
+	uint32_t const gr = (SHELL_GRID >> 16) & 0xFFu;
+	uint32_t const gg = (SHELL_GRID >> 8) & 0xFFu;
+	uint32_t const gb = SHELL_GRID & 0xFFu;
+
+	static uint8_t const _bayer4[4][4] = {
+		{  0,  8,  2, 10 },
+		{ 12,  4, 14,  6 },
+		{  3, 11,  1,  9 },
+		{ 15,  7, 13,  5 }
+	};
+
+	ShellGrid::Render_Grid(width, height, scroll_x, scroll_y, [&](int x, int y, uint32_t alpha) {
+		size_t const src_idx = (size_t)y * (size_t)width + (size_t)x;
+		if (mask_pixels[src_idx] != sentinel) {
+			return;
+		}
+		uint32_t const keep = 255u - alpha;
+		uint32_t const d = (uint32_t)_bayer4[y & 3][x & 3];
+		uint32_t r = (gr * alpha + br * keep + 127u) / 255u;
+		uint32_t g = (gg * alpha + bg * keep + 127u) / 255u;
+		uint32_t b = (gb * alpha + bb * keep + 127u) / 255u;
+		uint32_t const d5 = (d * 8u) >> 4;
+		r = std::min(255u, r + d5);
+		b = std::min(255u, b + d5);
+		if (is565) {
+			g = std::min(255u, g + ((d * 4u) >> 4));
+			dest16[(size_t)y * (size_t)dest_stride + (size_t)x] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+		} else {
+			g = std::min(255u, g + d5);
+			dest16[(size_t)y * (size_t)dest_stride + (size_t)x] = (uint16_t)(((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3));
+		}
+	});
+}

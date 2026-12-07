@@ -57,8 +57,11 @@ int Viewdiag_Mutated_Look(void);
 // [Benchmark] SlotReserve=no runs the sprite pass without its colour table reservation, to compare before and after.
 bool Viewdiag_Slot_Reserve(void);
 
-// Does this launch take shots? It then skips the briefing and its movies.
+// Does this launch take shots (or skip movies in an unattended benchmark)? It then skips the briefing and its movies.
 bool Viewdiag_Active(void);
+
+// [Benchmark] SkipMovies=yes skips briefing and mid-mission full-screen VQA cutscenes during unattended benchmark runs.
+bool Viewdiag_Skip_Movies(void);
 
 // Is the frame being drawn one that is logged?
 bool Viewdiag_Logging(void);

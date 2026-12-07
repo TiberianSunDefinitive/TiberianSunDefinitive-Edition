@@ -104,15 +104,24 @@ vec2 Wc_Surface(vec2 g, float t, vec2 wind, vec4 p0, vec4 p1, vec4 p2, vec4 p3, 
 	float ca = cos(p1.y);
 	float sa = sin(p1.y);
 	vec2 dir_b = vec2(wind.x * ca - wind.y * sa, wind.x * sa + wind.y * ca);
-	vec2 grad = Wc_Layer(g, wind, p0.x, p0.y, p0.z, p0.w, tw, vec2(0.0, 0.0))
-		+ Wc_Layer(g, dir_b, p1.x, 1.0, p1.z, p1.w, tw, vec2(41.7, 13.3));
+	vec2 gw = g;
 	if (s0.y > 0.002) {
-		// Short steep crests running with the wind and a second set across it, in slow gust patches.
+		// Domain-warp storm wave coordinates so crests bend organically rather than forming straight wind lanes.
+		vec2 wq = g * 0.0075 + vec2(tw * 0.0018, -tw * 0.0013);
+		vec2 wb = vec2(Wc_Noise(wq + vec2(2.3, 8.7)), Wc_Noise(wq + vec2(11.1, 4.5)));
+		gw += (wb - 0.5) * (34.0 * s0.y);
+	}
+	vec2 grad = Wc_Layer(gw, wind, p0.x, p0.y, p0.z, p0.w, tw, vec2(0.0, 0.0))
+		+ Wc_Layer(gw, dir_b, p1.x, 1.0, p1.z, p1.w, tw, vec2(41.7, 13.3));
+	if (s0.y > 0.002) {
+		// Short steep crests running with the wind and a second set across it, in 2-octave gust patches.
 		vec2 dir_c = vec2(wind.x * 0.6216 + wind.y * 0.7833, -wind.x * 0.7833 + wind.y * 0.6216);
-		float patch = 1.0 - s1.z + 2.0 * s1.z * Wc_Noise(g * 0.0045 + vec2(tw * 0.0016, -tw * 0.0011) + vec2(9.1, 3.7));
+		float g0 = Wc_Noise(g * 0.0045 + vec2(tw * 0.0016, -tw * 0.0011) + vec2(9.1, 3.7));
+		float g1 = Wc_Noise(g * 0.011 - vec2(tw * 0.0022, tw * 0.0014) + vec2(3.7, 14.2));
+		float patch = 1.0 - s1.z + 2.0 * s1.z * (0.65 * g0 + 0.35 * g1);
 		float amp = s0.y * patch;
-		grad += amp * (Wc_Layer(g, wind, s0.z, s1.x, s1.y, s0.w, tw, vec2(77.1, 29.9))
-			+ Wc_Layer(g, dir_c, s0.z * 0.71, 1.0, s1.y * 0.8, s0.w * 0.6, tw, vec2(5.5, 91.2)));
+		grad += amp * (Wc_Layer(gw, wind, s0.z, s1.x, s1.y, s0.w, tw, vec2(77.1, 29.9))
+			+ Wc_Layer(gw, dir_c, s0.z * 0.71, 1.0, s1.y * 0.8, s0.w * 0.6, tw, vec2(5.5, 91.2)));
 	}
 	grad *= 1.0 + p2.y * p2.x;
 	if (p2.x > 0.01) {

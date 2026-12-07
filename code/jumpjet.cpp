@@ -21,6 +21,7 @@
 #include "globals.h"
 #include "house.h"
 #include "houstype.h"
+#include "infantry.h"
 #include "inline.h"
 #include "ion.h"
 #include "mouse.h"
@@ -98,6 +99,13 @@ Coord STDMETHODCALLTYPE JumpjetLocomotionClass::Destination(void)
 /// </summary>
 boolean STDMETHODCALLTYPE JumpjetLocomotionClass::Process(void)
 {
+	if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->Strength <= 0) {
+		IsMoving = false;
+		CurrentSpeed = 0;
+		TargetSpeed = 0;
+		return(false);
+	}
+
 	LayerType layer = In_Which_Layer();
 
 	/*
@@ -105,7 +113,7 @@ boolean STDMETHODCALLTYPE JumpjetLocomotionClass::Process(void)
 	**	comes close. It is given its own spot as a destination, so it climbs, hovers there
 	**	while the structure stays near, and settles back down once it is not.
 	*/
-	if (CurrentState == GROUNDED && !IsMoving && !LinkedTo->IsInLimbo && !IonStormClass::Is_Ion_Storm_Active()
+	if (CurrentState == GROUNDED && !IsMoving && !LinkedTo->IsInLimbo && LinkedTo->StunDuration <= 0 && Is_Powered() && !IonStormClass::Is_Ion_Storm_Active()
 		&& Hostile_Structure_Distance() <= TAKEOFF_CELLS) {
 		HeadToCoord = LinkedTo->PositionCoord;
 		IsMoving = true;
@@ -186,6 +194,14 @@ boolean STDMETHODCALLTYPE JumpjetLocomotionClass::Process(void)
 /// destination at all.</param>
 void STDMETHODCALLTYPE JumpjetLocomotionClass::Move_To(Coord to)
 {
+	if (LinkedTo != NULL && CurrentState == GROUNDED && (LinkedTo->StunDuration > 0 || !Is_Powered())) {
+		if (to == COORD_NONE) {
+			HeadToCoord = COORD_NONE;
+			IsMoving = false;
+		}
+		return;
+	}
+
 	if (HeadToCoord != COORD_NONE && CurrentState != GROUNDED && IsLanding) {
 		LinkedTo->Clear_Occupy_Bit(HeadToCoord);
 		IsLanding = false;
@@ -194,8 +210,16 @@ void STDMETHODCALLTYPE JumpjetLocomotionClass::Move_To(Coord to)
 	HeadToCoord = to;
 
 	if (to != COORD_NONE) {
-		Cell cell = Map.Nearby_Location(to.As_Cell(), LinkedTo->TClass->Speed, -1, MZONE_FLYER, Map[to].IsUnderBridge);
-		Coord free = Closest_Free_Spot(cell);
+		Cell cell = Map.Nearby_Location(to.As_Cell(), LinkedTo->TClass->Speed, -1, MZONE_FLYER, Map[to].IsUnderBridge, Point2D(1, 1), false, false, false, true, to.As_Cell());
+		Coord free = COORD_NONE;
+		if (cell != CELL_NONE) {
+			Coord spot = cell.As_Coord();
+			spot.Z = Map.Get_Height_GL(spot);
+			if (Map[cell].IsUnderBridge) {
+				spot.Z += BRIDGE_LEPTON_HEIGHT;
+			}
+			free = Closest_Free_Spot(spot);
+		}
 		if (free != COORD_NONE) {
 			HeadToCoord = free;
 			LinkedTo->NavCom = &Map[HeadToCoord];
@@ -223,6 +247,13 @@ void STDMETHODCALLTYPE JumpjetLocomotionClass::Stop_Moving(void)
 		if (HeadToCoord != COORD_NONE && CurrentState != GROUNDED && IsLanding) {
 			LinkedTo->Clear_Occupy_Bit(HeadToCoord);
 			IsLanding = false;
+		}
+		if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->Strength <= 0) {
+			IsMoving = false;
+			HeadToCoord = COORD_NONE;
+			CurrentSpeed = 0;
+			TargetSpeed = 0;
+			return;
 		}
 		Cell cell = LinkedTo->PositionCoord.As_Cell();
 		Cell nearby = Map.Nearby_Location(cell, SPEED_TRACK);
@@ -326,8 +357,11 @@ void JumpjetLocomotionClass::Process_Grounded(void)
 		CurrentSpeed = 0;
 		TargetSpeed = 0;
 		FlightLevel = Rule->JumpjetCruiseHeight;
-		if (!IonStormClass::Is_Ion_Storm_Active()) {
+		if (LinkedTo->StunDuration <= 0 && Is_Powered() && !IonStormClass::Is_Ion_Storm_Active()) {
 			CurrentState = ASCENDING;
+			if (LinkedTo != NULL && LinkedTo->RTTI == RTTI_INFANTRY && LinkedTo->Strength > 0) {
+				((InfantryClass *)LinkedTo)->Do_Action(DO_GET_UP, true);
+			}
 		}
 	}
 }
@@ -471,6 +505,12 @@ void JumpjetLocomotionClass::Process_Descent(void)
 				LinkedTo->Look();
 				CurrentState = GROUNDED;
 				IsLanding = false;
+				if (LinkedTo->RTTI == RTTI_INFANTRY && LinkedTo->Strength > 0) {
+					InfantryClass * inf = (InfantryClass *)LinkedTo;
+					if (inf->Do_Action(DO_LIE_DOWN, true)) {
+						inf->IsProne = false;
+					}
+				}
 			}
 		}
 		stop = false;

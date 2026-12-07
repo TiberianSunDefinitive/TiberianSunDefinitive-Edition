@@ -19,6 +19,7 @@
 #include "hud.h"
 #include "movieskip.h"
 #include "moviestill.h"
+#include "mp4movie.h"
 #include "surface.h"
 #include "theme.h"
 #include "vqa.h"
@@ -125,7 +126,8 @@ VQHandle * Movie_Create(char const * name, Surface * surface, Rect rect1, Rect r
 	VQA_SURF_DRAW_CALLBACK callback = NULL;
 	VQHandle *handle = new VQHandle;
 	if (handle != NULL) {
-		if (!CCFileClass(name).Is_Available()) {
+		if (!CCFileClass(name).Is_Available() && !Mp4Movie_Available(name)) {
+			delete handle;
 			return(NULL);
 		}
 		int flags = 0;
@@ -369,6 +371,8 @@ void Movie_Queue_Ingame(VQHandle * handle)
 
 		handle->InitialRect.X = Map.RadX + Map.RadOffX;
 		handle->InitialRect.Y = Map.RadY + Map.RadOffY;
+		handle->InitialRect.Width = std::min(handle->InitialRect.Width, std::max(1, Map.RadWidth - 2 * Map.RadOffX));
+		handle->InitialRect.Height = std::min(handle->InitialRect.Height, std::max(1, Map.RadHeight - 2 * Map.RadOffY));
 		handle->StretchRect = handle->InitialRect;
 		IngameVQ.Add(handle);
 	}

@@ -23,6 +23,7 @@ class InfantryClass;
 class BuildingClass;
 class ObjectClass;
 class ShapeSet;
+class Cell;
 
 /*
  * 1. Foliage. A vegetation terrain object's sprite is sheared about its foot: the foot of the
@@ -159,7 +160,7 @@ bool SpriteFx_Waterfall_Frames(ShapeSet const & shapes, int first, int last, int
 // Tags the records made next as the vein overlay of this cell. point is where the CellClass::Draw_Overlay
 // draws it (tactical window pixels), zadjust and brightness the Draw_Shape arguments of that draw (kept
 // so a removed cell can be drawn once more while it shrivels). Returns false if nothing was tagged.
-bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zadjust, int brightness, int ramp);
+bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zadjust, int brightness, int ramp, int vein_data = -1);
 bool SpriteFx_Tag_Veinhole(VeinholeMonsterClass const & monster);
 
 // A vein cell the simulation has just removed, still on screen: drawn once more, withering, for a moment.
@@ -281,3 +282,15 @@ struct FloraStructure;
 bool SpriteFx_Flora_Structure(ShapeSet const * shape, int frame, FloraStructure & out);
 // The frame to draw for the simulation's frame: an art loop's frame from the render clock, else frame unchanged.
 int SpriteFx_Flora_Frame(TerrainTypeClass const & type, int cx, int cy, int frame);
+
+/*
+ * 12. Map crates (random crates, mission-placed crates, unit-dropped crates): appear materialize,
+ * pre-despawn warning pulse, timeout disappear dissolve ghost, and capture burst ghost.
+ */
+void SpriteFx_Crate_Appear(Cell const & cell);
+void SpriteFx_Crate_Disappear(CellClass const & cell);
+void SpriteFx_Crate_Capture(CellClass const & cell, int overlay_type, int overlay_data);
+void SpriteFx_Crate_Clear(void);
+bool SpriteFx_Tag_Crate(CellClass const & cell);
+bool SpriteFx_Tag_Crate_Shadow(CellClass const & cell);
+void SpriteFx_Draw_Crate_Ghosts(void);

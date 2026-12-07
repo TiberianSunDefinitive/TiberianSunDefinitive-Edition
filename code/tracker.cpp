@@ -48,6 +48,7 @@
 #include "rules.h"
 #include "tactical.h"
 #include "tacitus.h"
+#include "trigsound.h"
 #include "unit.h"
 #include "vector.h"
 
@@ -134,6 +135,7 @@ void Detach_This_From_All(AbstractClass const * target, bool all)
 
 	if (target->As_ObjectClass() != NULL) {
 		Tacitus::Detach(target, all);
+		TrigSound::Detach(target, all);
 		for (index = 0; index < ObjectPtrTracker.Count(); index++) {
 			ObjectPtrTracker[index]->Detach(target, all);
 		}

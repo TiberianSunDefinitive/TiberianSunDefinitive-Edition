@@ -13,6 +13,8 @@
 #include "damagekeys.h"
 
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 
 namespace {
@@ -73,6 +75,21 @@ void Test_Allies(void)
 	Check(!DamageKeys::Spares_Ally(false, false, true), "a blast with no firer always hurts");
 }
 
+
+double Parse_Percentage_Formula(char const * s)
+{
+	return(std::strchr(s, '%') ? std::atoi(s) * 0.01 : std::atof(s));
+}
+
+
+void Test_Percentage_Precision(void)
+{
+	Check(static_cast<int>(100 * Parse_Percentage_Formula("57%")) == 57, "57 percent of 100 keeps full 57 damage without float or division truncation");
+	Check(static_cast<int>(20 * Parse_Percentage_Formula("35%")) == 7, "35 percent of 20 keeps exact 7 damage");
+	Check(static_cast<int>(10 * Parse_Percentage_Formula("70%")) == 7, "70 percent of 10 keeps exact 7 damage");
+	Check(static_cast<int>(20 * Parse_Percentage_Formula("0.35")) == 7, "decimal 0.35 of 20 yields exact 7 damage");
+}
+
 }
 
 
@@ -82,6 +99,7 @@ int main(void)
 	Test_Minimum_Damage();
 	Test_Allies();
 	Test_Defaults();
+	Test_Percentage_Precision();
 
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);

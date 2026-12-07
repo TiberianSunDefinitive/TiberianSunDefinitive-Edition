@@ -42,15 +42,18 @@ void main()
 	if (u_hrMode.x > 0.5) {
 		// Overlay and Light map (Light blending): the light is a multiple of the scene colour, so hue and relief stay,
 		// with the light tower's dark-ground boost and soft shoulder, and a small additive core where the light is hot.
+		// s is already dimmed (s = b * s0 when u_hrTone.w < 0.999); recover s0 so lit0 - s0 approaches 0 continuously as e + bl -> 0.
 		vec3 light = vec3(1.0, 1.0, 1.0) - exp(-(e + bl));
-		float lum = max(dot(s, vec3(0.299, 0.587, 0.114)), 0.05);
+		float b = max(u_hrTone.w, 1.0e-3);
+		vec3 s0 = (u_hrTone.w < 0.999) ? min(s / b, vec3(1.0, 1.0, 1.0)) : s;
+		float lum = max(dot(s0, vec3(0.299, 0.587, 0.114)), 0.05);
 		float g = u_hrMode.y * clamp(0.28 / lum, 1.0, 2.8);
-		vec3 t = s * (vec3(1.0, 1.0, 1.0) + g * light);
+		vec3 t = s0 * (vec3(1.0, 1.0, 1.0) + g * light);
 		vec3 over = max(t - vec3(0.8, 0.8, 0.8), vec3(0.0, 0.0, 0.0));
 		vec3 target = min(t, vec3(0.8, 0.8, 0.8)) + 0.2 * (vec3(1.0, 1.0, 1.0) - exp(-over * 5.0));
 		target = target + (vec3(1.0, 1.0, 1.0) - target) * (light * light * u_hrMode.z);
-		float k = min(u_hrTone.w, 1.0);
-		gl_FragColor = vec4(mix(s, max(target, s), k), 1.0);
+		vec3 lit0 = max(target, s0);
+		gl_FragColor = vec4((u_hrTone.w < 0.999) ? (s + u_hrTone.w * (lit0 - s0)) : lit0, 1.0);
 		return;
 	}
 	vec3 room = max(vec3(u_hrTone.w, u_hrTone.w, u_hrTone.w) - s, vec3(0.0, 0.0, 0.0));

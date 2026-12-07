@@ -26,6 +26,7 @@
 #include "globals.h"
 #include "house.h"
 #include "inline.h"
+#include "moverecovery.h"
 #include "overtype.h"
 #include "partsys.h"
 #include "rules.h"
@@ -235,50 +236,76 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 {
 	if (HeadToCoord == COORD_NONE) {
 		if (DestinationCoord != COORD_NONE) {
+			if (LinkedTo->Is_Immobilized() || !Is_Powered()) {
+				LinkedTo->Set_Speed(0.0);
+				LinkedTo->Stop_Movement_Animation();
+				LinkedTo->IsNewNavCom = false;
+				return;
+			}
 			if (LinkedTo->Path[0] == FACING_NONE) {
 				if (LinkedTo->PathDelay != 0) {
 					LinkedTo->Stop_Movement_Animation();
 					return;
 				}
 
+				Coord const attempt_dest = DestinationCoord;
+				AbstractClass * const attempt_nav = LinkedTo->NavCom;
 				LinkedTo->PathDelay = Rule->PathDelay * TICKS_PER_MINUTE;
 
-				if (!LinkedTo->Basic_Path(DestinationCoord.As_Cell(), 0, 0)) {
+				if (!LinkedTo->Basic_Path(attempt_dest.As_Cell(), 0, 0)) {
 					IsReallyMoving = false;
+					if (!Is_Still_Owned()) {
+						return;
+					}
+					if (MoveRecovery::Was_Rerouted_On_Path_Failure(
+						LinkedTo->NavCom != NULL,
+						DestinationCoord != COORD_NONE,
+						LinkedTo->NavCom != attempt_nav || DestinationCoord != attempt_dest)) {
+						LinkedTo->Set_Speed(0.0);
+						LinkedTo->Stop_Movement_Animation();
+						return;
+					}
 
-					if (LinkedTo->Is_In_Same_Zone(DestinationCoord)) {
+					if (LinkedTo->Is_In_Same_Zone(attempt_dest)) {
 						LinkedTo->On_Movement_Blocked();
 
-						if (Distance(LinkedTo->Center_Coord(), DestinationCoord) < Rule->CloseEnoughDistance && !LinkedTo->IsTethered) {
-							LinkedTo->Assign_Destination(NULL);
+						MoveRecovery::RetryAction const action = MoveRecovery::Decide_Retry_Action(
+							LinkedTo->TryTryAgain,
+							Distance(LinkedTo->Center_Coord(), attempt_dest) < Rule->CloseEnoughDistance,
+							LinkedTo->Allows_Close_Enough_Stop(),
+							LinkedTo->IsTethered);
+
+						if (action == MoveRecovery::RetryAction::RetryLater) {
+							LinkedTo->TryTryAgain--;
+							// Keep DestinationCoord and IsMoving intact so PathDelay expiry retries Basic_Path.
+							LinkedTo->Set_Speed(0.0);
+							LinkedTo->Stop_Movement_Animation();
+							return;
+						}
+
+						if (action == MoveRecovery::RetryAction::CloseEnough) {
+							if (LinkedTo->NavCom != NULL && LinkedTo->Advance_Or_Clear_Destination()) {
+								if (!Is_Still_Owned()) {
+									return;
+								}
+								LinkedTo->Set_Speed(0.0);
+								LinkedTo->Stop_Movement_Animation();
+								return;
+							}
 						} else {
-							if (LinkedTo->TryTryAgain) {
-								LinkedTo->TryTryAgain--;
-							} else {
-								if (LinkedTo->IsNewNavCom) {
-									Sound_Effect(Rule->ScoldSound);
-								}
-								LinkedTo->IsNewNavCom = false;
+							if (LinkedTo->IsNewNavCom) {
+								Sound_Effect(Rule->ScoldSound);
+							}
+							LinkedTo->IsNewNavCom = false;
+							if (LinkedTo->NavCom != NULL) {
+								LinkedTo->Assign_Destination(NULL);
+							}
 
-								Cell dest = DestinationCoord.As_Cell();
-
-								if (LinkedTo->IsLocked) {
-									Cell nav_dest = LinkedTo->Destination_Coord().As_Cell();
-									if (!Map.Is_Same_Cell_Zone(nav_dest, dest, LinkedTo->TClass->MZone, LinkedTo->Is_Moving_Onto_Bridge(), Map[dest].IsUnderBridge, LinkedTo->Is_Allowed_To_Leave_Map())) {
-										LinkedTo->Assign_Destination(NULL);
-									}
-								}
-
-								if (LinkedTo->TarCom != NULL) {
-									Cell tar_dest = LinkedTo->TarCom->Destination_Coord().As_Cell();
-									if (LinkedTo->IsLocked) {
-										if (LinkedTo->TarCom != NULL) {
-											Cell nav_dest = LinkedTo->Destination_Coord().As_Cell();
-											if (!Map.Is_Same_Cell_Zone(nav_dest, tar_dest, LinkedTo->TClass->MZone, LinkedTo->Is_Moving_Onto_Bridge(), Map[tar_dest].IsUnderBridge, LinkedTo->Is_Allowed_To_Leave_Map())) {
-												LinkedTo->Assign_Target(NULL);
-											}
-										}
-									}
+							if (LinkedTo->IsActive && LinkedTo->TarCom != NULL && LinkedTo->IsLocked) {
+								Cell const tar_dest = LinkedTo->TarCom->Destination_Coord().As_Cell();
+								Cell const nav_dest = attempt_dest.As_Cell();
+								if (!Map.Is_Same_Cell_Zone(nav_dest, tar_dest, LinkedTo->TClass->MZone, LinkedTo->Is_Moving_Onto_Bridge(), Map[tar_dest].IsUnderBridge, LinkedTo->Is_Allowed_To_Leave_Map())) {
+									LinkedTo->Assign_Target(NULL);
 								}
 							}
 						}
@@ -288,7 +315,11 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 						return;
 					}
 
-					LinkedTo->Assign_Destination(NULL);
+					if (LinkedTo->NavCom != NULL) {
+						LinkedTo->Assign_Destination(NULL);
+					}
+					LinkedTo->Set_Speed(0.0);
+					Stop_Moving();
 					return;
 				}
 
@@ -299,9 +330,22 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 			}
 
 			FacingType dir = (FacingType)LinkedTo->Path[0];
+			if (dir == FACING_NONE) {
+				HeadToCoord = COORD_NONE;
+				Stop_Moving();
+				LinkedTo->Advance_Or_Clear_Destination();
+				return;
+			}
 			if (dir == FACING_COUNT) {
 				int tube = Map[LinkedTo->Get_Coord()].Tube;
 				if (tube >= 0 && tube < Tubes.Count()) {
+					if (!Map[LinkedTo->Get_Coord()].Can_Enter_Tunnel(LinkedTo)) {
+						IsReallyMoving = false;
+						LinkedTo->Stop_Movement_Animation();
+						LinkedTo->Set_Speed(0.0);
+						LinkedTo->Handle_Tunnel_Entry_Block(DestinationCoord);
+						return;
+					}
 					LinkedTo->Mark(MARK_UP);
 					LinkedTo->Clear_Occupy_Bit(LinkedTo->Get_Coord());
 
@@ -329,7 +373,7 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 				LinkedTo->Path[0] = FACING_NONE;
 				HeadToCoord = COORD_NONE;
 				Stop_Moving();
-				LinkedTo->Assign_Destination(NULL);
+				LinkedTo->Advance_Or_Clear_Destination();
 				return;
 			}
 
@@ -338,6 +382,14 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 
 			if (LinkedTo->IsOnBridge ^ Map[Adjacent_Cell(LinkedTo->Get_Coord(), dir)].IsUnderBridge) {
 				LinkedTo->IsPlanningToLook = true;
+			}
+
+			if (LinkedTo->Path[1] == FACING_COUNT && Map[cell].Has_Tunnel() && !Map[cell].Can_Enter_Tunnel(LinkedTo)) {
+				IsReallyMoving = false;
+				LinkedTo->Stop_Movement_Animation();
+				LinkedTo->Set_Speed(0.0);
+				LinkedTo->Handle_Tunnel_Entry_Block(DestinationCoord);
+				return;
 			}
 
 			MoveType move = LinkedTo->Can_Enter_Cell(&Map[cell], dir, LinkedTo->Get_Cell_Height(), NULL, true);
@@ -362,11 +414,13 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 							HeadToCoord = COORD_NONE;
 							Stop_Moving();
 							LinkedTo->Set_Speed(0.0);
-							LinkedTo->Assign_Destination(NULL);
 							LinkedTo->Path[0] = FACING_NONE;
+							LinkedTo->Advance_Or_Clear_Destination();
 						} else {
 							bool isbridge = cellptr.IsUnderBridge && abs(LinkedTo->Get_Coord().Z / LEVEL_LEPTON_H - cellptr.Height) > 2;
-							cellptr.Incoming(COORD_NONE, true, true, isbridge);
+							if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(cell, isbridge))) {
+								cellptr.Incoming(COORD_NONE, true, true, isbridge);
+							}
 						}
 					}
 					return;
@@ -382,13 +436,26 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 						return;
 					}
 
+					Coord const attempt_dest = DestinationCoord;
+					AbstractClass * const attempt_nav = LinkedTo->NavCom;
 					bool blocked = LinkedTo->IsToPathAroundBlockage && LinkedTo->BlockagePathDelay == 0;
-					bool found = LinkedTo->Basic_Path(DestinationCoord.As_Cell(), 0, blocked ? 2 : 1);
+					bool found = LinkedTo->Basic_Path(attempt_dest.As_Cell(), 0, blocked ? 2 : 1);
 					LinkedTo->PathDelay = Rule->PathDelay * TICKS_PER_MINUTE;
 
 					if (!found) {
-						if (!LinkedTo->Is_In_Same_Zone(DestinationCoord)) {
-							LinkedTo->Assign_Destination(NULL);
+						if (!Is_Still_Owned()) {
+							return;
+						}
+						if (MoveRecovery::Was_Rerouted_On_Path_Failure(
+							LinkedTo->NavCom != NULL,
+							DestinationCoord != COORD_NONE,
+							LinkedTo->NavCom != attempt_nav || DestinationCoord != attempt_dest)) {
+							return;
+						}
+						if (!LinkedTo->Is_In_Same_Zone(attempt_dest)) {
+							if (LinkedTo->NavCom != NULL) {
+								LinkedTo->Assign_Destination(NULL);
+							}
 						} else {
 							LinkedTo->On_Movement_Blocked();
 						}
@@ -504,7 +571,9 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 			}
 			if (LinkedTo && LinkedTo->IsActive && !LinkedTo->IsInLimbo && !LinkedTo->IsFalling) {
 				if (DestinationCoord == COORD_NONE) {
-					LinkedTo->Assign_Destination(NULL);
+					if (MoveRecovery::Should_Clear_Order_On_Stop(false, LinkedTo->Is_Immobilized() || !Is_Powered())) {
+						LinkedTo->Assign_Destination(NULL);
+					}
 					LinkedTo->Set_Speed(0.0);
 					HeadToCoord = COORD_NONE;
 					Stop_Moving();
@@ -512,11 +581,11 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 				} else {
 					if (LinkedTo->Destination_Coord().As_Cell() == DestinationCoord.As_Cell()) {
 						if (abs(LinkedTo->Destination_Coord().Z - DestinationCoord.Z) < 2 * LEVEL_LEPTON_H) {
-							LinkedTo->Assign_Destination(NULL);
 							LinkedTo->Set_Speed(0.0);
 							HeadToCoord = COORD_NONE;
 							Stop_Moving();
 							IsReallyMoving = false;
+							LinkedTo->Advance_Or_Clear_Destination();
 						}
 					}
 				}
@@ -528,6 +597,7 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 		}
 
 		if (LinkedTo->Is_Immobilized()) {
+			LinkedTo->Set_Speed(0.0);
 			IsReallyMoving = false;
 			LinkedTo->IsNewNavCom = false;
 			return;

@@ -16,6 +16,7 @@
 #include "mapfix.h"
 #include "maplight.h"
 #include "teamwaypt.h"
+#include "techcapture.h"
 
 #include <cstdio>
 #include <cstring>
@@ -146,6 +147,34 @@ int main(void)
 	int const plain[3] = {100, 100, 100};
 	Tint(plain, night_colour, dusk_colour, out, &kept);
 	Check(kept == 1000 && out[2] > out[0], "a neutral tint takes the hour's change in full");
+
+	// Engineer capture of allied passive/neutral tech buildings and campaign objectives (17a, 17b).
+	using TechCapture::Engineer_Can_Capture_Ally;
+	Check(Engineer_Can_Capture_Ally(true, true, false, true, false), "an allied neutral tech building (CITY19/CA0008/CAHOSP) is capturable");
+	Check(Engineer_Can_Capture_Ally(true, false, true, true, false), "a capturable campaign objective reverted to Neutral (GDI3B CA0004) stays capturable");
+	Check(!Engineer_Can_Capture_Ally(true, true, false, false, false), "an active allied faction building is repaired instead of captured");
+	Check(!Engineer_Can_Capture_Ally(true, true, true, true, true), "a building already owned by the engineer's own house is never captured");
+	Check(!Engineer_Can_Capture_Ally(false, true, true, true, false), "a non-capturable civilian structure cannot be captured");
+	Check(!Engineer_Can_Capture_Ally(true, false, false, true, false), "a plain non-tech non-objective passive building stays allied");
+
+	// Campaign storm gating for support powers (17c).
+	using TechCapture::Support_Craft_Storm_Bound;
+	Check(Support_Craft_Storm_Bound(false, false, true) && Support_Craft_Storm_Bound(false, false, false), "air raid craft are always held during an ion storm");
+	Check(!Support_Craft_Storm_Bound(false, true, true), "outside the campaign dropships fly safely through ion storms");
+	Check(Support_Craft_Storm_Bound(false, true, false), "in the campaign (GAME_NORMAL) dropships are held during ion storms");
+	Check(!Support_Craft_Storm_Bound(true, false, false), "hunter-seekers are never storm-bound");
+
+	// Definitive split bans mapping (17d: LPST -> NLPST, MCV -> NMCV).
+	using TechCapture::SplitBans;
+	Check(std::strcmp(SplitBans[0].Base, "LPST") == 0 && std::strcmp(SplitBans[0].Split, "NLPST") == 0, "LPST maps to NLPST");
+	Check(std::strcmp(SplitBans[1].Base, "MCV") == 0 && std::strcmp(SplitBans[1].Split, "NMCV") == 0, "MCV maps to NMCV");
+
+	// Campaign ConYard MCVDeploy gating (17e: FSGDI07 MCVDeploy=yes).
+	using TechCapture::Can_ConYard_Redeploy;
+	Check(Can_ConYard_Redeploy(true, true, true, false), "campaign honors [SpecialFlags] MCVDeploy=yes even if skirmish MCVRedeploy is off");
+	Check(!Can_ConYard_Redeploy(true, true, false, true), "campaign keeps MCVDeploy=no maps blocked even if skirmish MCVRedeploy is on");
+	Check(Can_ConYard_Redeploy(true, false, false, true) && !Can_ConYard_Redeploy(true, false, true, false), "skirmish/MP uses MCVRedeploy");
+	Check(!Can_ConYard_Redeploy(false, true, true, true), "AI construction yards do not player-redeploy");
 
 	return(Failures == 0 ? 0 : 1);
 }

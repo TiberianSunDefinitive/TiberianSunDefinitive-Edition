@@ -4,6 +4,7 @@ summary: The game works with the Discord in-game overlay without linking its SDK
 category: troubleshooting
 source_files:
   - code/overlayhost.cpp
+  - code/overlayhost.h
   - code/overlaystate.h
   - code/discordrpc.cpp
   - code/winstub.cpp
@@ -13,14 +14,14 @@ related:
     id: debug-logging
 ---
 
-The Discord overlay works either by injecting its hook module (`DiscordHook64.dll` / `DiscordHook.dll`) into the game process or as an out-of-process overlay window (Discord's newer overlay v3). The game supports both without linking any Discord SDK: it keeps presenting smoothly while idle or paused, steps aside while the overlay has input, and avoids suspending audio when focus moves to Discord's out-of-process overlay window.
+The Discord overlay works either by injecting its hook module (`DiscordHook64.dll` / `DiscordHook.dll`) into `Game.exe` or as an out-of-process overlay window (Discord's newer overlay v3). `Game.exe` itself links no Discord SDK (optional Discord Social SDK features run in the separate `Discord/discord-bridge.exe` companion process): the game keeps presenting smoothly while idle or paused, steps aside while the overlay has input, and avoids suspending audio when focus moves to Discord's out-of-process overlay window.
 
 ## What works
 
 - Both the Direct3D 11 and Direct3D 12 renderers present through a flip-model swap chain with an 8-bit back buffer. The game sets no window display affinity and no layered, topmost or no-activate window style. The borderless fullscreen window and the normal window are both accepted.
-- When `DiscordHook64.dll` (or `DiscordHook.dll`) is loaded, the game maintains keepalive presents while paused or sitting in idle menus so the hook receives regular frame boundaries.
-- The game reads the keyboard and mouse as window messages and also polls held keys with `GetAsyncKeyState`. While an overlay is active, it releases mouse confinement, stops `Capture_Mouse` and `SetCursor` from reclaiming the pointer, suppresses game mouse-button, scroll-wheel, right-click, and `Down` held-key checks, and stops edge scrolling. In a single player or skirmish game it also pauses; in a network game it keeps running.
-- When focus moves to a visible, topmost Discord out-of-process overlay window (`Discord.exe`, `DiscordPTB.exe`, `DiscordCanary.exe`, or `DiscordDevelopment.exe`) overlapping the game window, the game hands off input without suspending sound or music, and resumes control cleanly when the overlay closes.
+- When `DiscordHook64.dll` (or `DiscordHook.dll`) is loaded, the game maintains keepalive presents while paused, playing cutscenes, showing modal dialogs, or sitting in idle menus so the hook receives regular frame boundaries. Even before an injected hook module is detected, periodic keepalive presents run (`Keepalive_Present_Due`) whenever Discord status is enabled and the game window is in the foreground so DXGI hooks do not starve on static menus.
+- The game reads the keyboard and mouse as window messages and also polls held keys with `GetAsyncKeyState`. While an overlay is active, it releases mouse confinement, stops `Capture_Mouse` and `SetCursor` from reclaiming the pointer, suppresses game mouse-button, scroll-wheel, right-click, `Down` held-key checks, menu clicks/drags, and cutscene skip keys, and stops edge scrolling. In a single player or skirmish game (and single-player cutscenes) it also pauses; in a network game or multiplayer menu lobby it keeps running.
+- When focus moves to a visible, topmost Discord out-of-process overlay window (`Discord.exe`, `DiscordPTB.exe`, `DiscordCanary.exe`, `DiscordDevelopment.exe`, or `DiscordOverlayHost.exe`, or any child control owned by one) overlapping the game window, the game hands off input without suspending sound or music, keeps lobby/menu state live, and resumes control cleanly when the overlay closes.
 - When the window loses application focus to any other program, the existing focus handling suspends audio and releases the mouse as before.
 - There is no option for this. With neither a loaded overlay module nor an active Discord overlay window, the game does nothing extra.
 
@@ -49,7 +50,7 @@ Discord decides whether its overlay appears over a program; the game cannot swit
 2. Start the game. In User Settings, Registered Games (under Activity Settings), the game should show as playing. If Discord says no game is detected, choose Add it! and pick the running `Game.exe`.
 3. In that entry, turn the overlay switch on.
 4. In a skirmish, press the overlay key.
-5. If nothing appears: run the game and Discord at the same privilege level (not one of them as administrator); try with Fullscreen off on the Video page, and with `Renderer=1` (Direct3D 11) under `[Video]` in `SUN.INI`; switch Discord status off (Interface page, DISCORD) and restart the game, to rule the status connection out.
+5. If nothing appears: check **Options -> Interface -> DISCORD** for an `OVERLAY BLOCKED: Windows compatibility mode (...)` banner — Windows compatibility shims (`RUNASADMIN`, `16BITCOLOR`, `256COLOR`, `640X480`, `8And16BitTimedPriSync`, or legacy OS version modes such as `WIN95`/`WINXP`) prevent Discord's overlay from attaching and should be cleared under `Game.exe` **Properties -> Compatibility**; run the game and Discord at the same privilege level (not one of them as administrator); try with Fullscreen off on the Video page, and with `Renderer=1` (Direct3D 11) under `[Video]` in `SUN.INI`; switch Discord status off (Interface page, DISCORD) and restart the game, to rule the status connection out.
 
 The overlay does not depend on CnCNet, an online lobby or the rich presence status: it is Discord's own, over the whole game, from the main menu to a campaign mission. The rich presence status is separate from it and is switched with the Discord status row on the Interface page of the options, in the menus and during a match.
 

@@ -67,6 +67,13 @@ class AircraftTypeClass : public TechnoTypeClass
 		bool IsHoverInPlace;
 
 		/*
+		 * HTOL= (default no): fixed-wing horizontal takeoff and landing aircraft that uses Airstrip=
+		 * runways (takeoff roll, downwind/final approach glide, rollout taxi), orbits instead of landing
+		 * on open ground, and makes strafing passes.
+		 */
+		bool IsHTOL;
+
+		/*
 		 * CurleyShuffle= and ReloadRate= override the [General] values for this type. Negative
 		 * means the type sets none and the [General] value applies.
 		 */

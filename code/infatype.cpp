@@ -124,6 +124,7 @@ InfantryTypeClass::InfantryTypeClass(char const * ininame) :
 	/*
 	**	Forced infantry overrides from the default.
 	*/
+	CollateralDamageCoefficient = 0.66f;
 	Rotation = FACING_COUNT;
 	IsRadarVisible = false;
 	IsCrushable = true;

@@ -109,6 +109,8 @@
 #include "rules.h"
 #include "savestream.h"
 #include "scheme.h"
+#include "shroudproxy.h"
+#include "spydisguise.h"
 #include "tactical.h"
 #include "threatsensor.h"
 #include "voc.h"
@@ -820,7 +822,7 @@ void RadarClass::Set_Tactical_Position(Coord const & coord)
  *=============================================================================================*/
 bool RadarClass::Cell_On_Radar(Cell const & cell)
 {
-	return(In_Local_Radar(cell));
+	return(In_Local_Radar(cell, false));
 }
 
 
@@ -966,7 +968,7 @@ void RadarClass::Set_Local_Dimensions(Rect const & size)
 	while (iter != NULL) {
 		Cell cell = iter->CellID;
 
-		if (In_Local_Radar(cell)) {
+		if (In_Local_Radar(cell, false)) {
 
 			if (RadarY == -1) {
 				RadarY = iter->CellID.X + iter->CellID.Y;
@@ -1288,7 +1290,7 @@ void RadarClass::Fill_In_Background(Rect const & cell_rect, Rect const & update_
 		int x = iter->CellID.X;
 		int y = iter->CellID.Y;
 
-		if (x + y >= RadarY) {
+		if (In_Local_Radar(iter->CellID, false) && x + y >= RadarY) {
 			int origx = x - y - a;
 			int origy = x + y - RadarY;
 			Rect mrect(origx, origy, 2, 1);
@@ -1402,7 +1404,7 @@ void RadarClass::Plot_Radar_Background(void)
 	for (int i = BackgroundStack.Count() - 1; i >= 0; i--) {
 
 		Cell cell = BackgroundStack[i];
-		if (In_Local_Radar(cell)) {
+		if (In_Local_Radar(cell, false)) {
 			Rect update_rect = Cell_Radar_Rect(cell);
 
 			int x = update_rect.X;
@@ -1693,14 +1695,13 @@ void RadarClass::Plot_Radar_Pixel(Point2D const & point)
 		if (tech != NULL) {
 			HouseClass *house = tech->House;
 
-			if (tech->RTTI == RTTI_INFANTRY) {
-				InfantryClass *inf = ((InfantryClass *)tech);
-				if (inf->Class->IsDisguised) {
-					house = (HouseClass *)PlayerPtr;
+			if (tech->RTTI == RTTI_INFANTRY && ((InfantryClass *)tech)->Is_Disguise_Shown()) {
+				if (HouseClass * viewer = Disguise_Viewer_House()) {
+					house = viewer;
 				}
 			}
 
-			int color = DSurface::Build_Hicolor_Pixel(house->RemapColorRGB.Get_Red(), house->RemapColorRGB.Get_Green(), house->RemapColorRGB.Get_Blue());
+			int color = (house != NULL) ? DSurface::Build_Hicolor_Pixel(house->RemapColorRGB.Get_Red(), house->RemapColorRGB.Get_Green(), house->RemapColorRGB.Get_Blue()) : 0;
 
 			int v = tech->RadarFlashTimer;
 			if (v > 0 && (v - 1) / Rule->FlashFrameTime % 2 == 1 && tech->House == PlayerPtr) {
@@ -1745,14 +1746,15 @@ void RadarClass::Render_Tracked_Objects(void)
 		if ((PixelFlags[i] & bit) == 0) {
 			PixelFlags[i] |= bit;
 
-			ColorScheme *scheme = ColorSchemes[tech->House->Scheme];
+			HouseClass const * color_house = tech->House;
 
-			if (tech->RTTI == RTTI_INFANTRY) {
-				InfantryClass *inf = (InfantryClass *)tech;
-				if (inf->Class->IsDisguised) {
-					scheme = ColorSchemes[PlayerPtr->Scheme];
+			if (tech->RTTI == RTTI_INFANTRY && ((InfantryClass *)tech)->Is_Disguise_Shown()) {
+				if (HouseClass * viewer = Disguise_Viewer_House()) {
+					color_house = viewer;
 				}
 			}
+
+			ColorScheme *scheme = ColorSchemes[color_house->Scheme];
 
 			int color = scheme->Bright;
 			ConvertClass *drawer = scheme->Converter;
@@ -1899,14 +1901,16 @@ FOUNDATION_LIST const& RadarClass::Get_Foundation(BuildingTypeClass * btype)
  *=============================================================================================*/
 void RadarClass::Radar_Cell(Cell const & cell)
 {
-	if (RadarSurface != NULL) {
-		Rect r1 = Cell_Radar_Rect(cell);
+	if (RadarSurface == NULL) {
+		return;
+	}
+
+	int const swidth = RadarSurface->Get_Width();
+	int const sheight = RadarSurface->Get_Height();
+	auto mark_one = [&](Cell const & c) {
+		Rect r1 = Cell_Radar_Rect(c);
 		r1 = Intersect(r1, Rect(0, 0, RadarCellWidth, RadarCellHeight));
-		int swidth = RadarSurface->Get_Width();
-		int sheight = RadarSurface->Get_Height();
-
 		if (r1.Is_Valid()) {
-
 			int zx = (int)(r1.X * ZoomFactor);
 			int startx = (zx - 1) & ((zx - 1 < 0) - 1);
 			int width = std::min((int)((double)(r1.X + r1.Width) * ZoomFactor) + 1, swidth);
@@ -1920,6 +1924,20 @@ void RadarClass::Radar_Cell(Cell const & cell)
 					Radar_Pixel(Point2D(x, y));
 				}
 			}
+		}
+	};
+
+	mark_one(cell);
+
+	// Raised top-edge cells inside the flat play box never map themselves; their minimap
+	// visibility stands in from the first mappable cell down the diagonal, so refresh them too.
+	if (Is_Valid(cell) && In_Local_Radar(cell, true)) {
+		for (int k = 1; k <= ShroudProxy::MAX_STEPS; k++) {
+			Cell const up(cell.X - k, cell.Y - k);
+			if (!Is_Valid(up) || !In_Local_Radar(up, false) || In_Local_Radar(up, true)) {
+				break;
+			}
+			mark_one(up);
 		}
 	}
 }

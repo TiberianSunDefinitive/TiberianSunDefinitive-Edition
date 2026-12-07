@@ -15,7 +15,9 @@
 #include "_rect.h"
 #include "_rules.h"
 #include "_tactica.h"
+#include "armor.hh"
 #include "beacon.h"
+#include "category.hh"
 #include "cell.h"
 #include "conquer.h"
 #include "dbgprint.h"
@@ -27,17 +29,20 @@
 #include "gpusprite.h"
 #include "groupmove.h"
 #include "house.h"
+#include "ilocos.h"
 #include "index.h"
 #include "infantry.h"
 #include "infatype.h"
 #include "ini.h"
 #include "inline.h"
+#include "ion.h"
 #include "ordermode.h"
 #include "renderinterp.h"
 #include "rules.h"
 #include "tactical.h"
 #include "unit.h"
 #include "unittype.h"
+#include "weapon.h"
 
 #include <algorithm>
 
@@ -73,6 +78,25 @@ bool _BenchRelease = false;
 bool _BenchActive = false;
 
 
+bool Is_Flying_Jumpjet(FootClass const * unit)
+{
+	return unit != NULL
+		&& unit->RTTI == RTTI_INFANTRY
+		&& static_cast<InfantryClass const *>(unit)->Class->IsJumpJet
+		&& !IonStormClass::Is_Ion_Storm_Active();
+}
+
+
+MZoneType Effective_MZone(FootClass const * unit)
+{
+	MZoneType const mzone = unit->TClass->MZone;
+	if (mzone == MZONE_FLYER && IonStormClass::Is_Ion_Storm_Active()) {
+		return MZONE_INFANTRY;
+	}
+	return mzone;
+}
+
+
 struct MapWorld
 {
 	std::vector<FootClass *> const & Units;
@@ -82,13 +106,38 @@ struct MapWorld
 	bool In_Radar(GroupMove::CellXY c) const { return Map.In_Local_Radar(To_Cell(c), true); }
 	bool Under_Bridge(GroupMove::CellXY c) const { return Map[To_Cell(c)].IsUnderBridge; }
 	int Height(GroupMove::CellXY c) const { return Map[To_Cell(c)].Height; }
+	bool Ignores_Height(int mover) const { return Is_Flying_Jumpjet(Units[size_t(mover)]); }
 	int Zone(int mover, GroupMove::CellXY c, bool under_bridge) const
 	{
-		return Map.Get_Cell_Zone(To_Cell(c), Units[size_t(mover)]->TClass->MZone, under_bridge);
+		return Map.Get_Cell_Zone(To_Cell(c), Effective_MZone(Units[size_t(mover)]), under_bridge);
+	}
+	bool Same_Zone(int mover, GroupMove::CellXY clicked, bool clicked_bridge, GroupMove::CellXY target, bool target_bridge) const
+	{
+		FootClass const * unit = Units[size_t(mover)];
+		Cell const c_click = To_Cell(clicked);
+		Cell const c_tar = To_Cell(target);
+		MZoneType const mzone = Effective_MZone(unit);
+		if (Map.Get_Cell_Zone(c_click, mzone, clicked_bridge) == Map.Get_Cell_Zone(c_tar, mzone, target_bridge)) {
+			return true;
+		}
+		if (!unit->Can_Cliff_Leap()) {
+			return false;
+		}
+		Cell const pos = unit->PositionCell;
+		bool const pos_bridge = unit->Is_Moving_Onto_Bridge();
+		bool const unit_reaches = Map.Is_Same_Cell_Zone(pos, c_tar, mzone, pos_bridge, target_bridge, false)
+			|| unit->Cliff_Leap_Reaches(pos, c_tar, pos_bridge, target_bridge);
+		if (!unit_reaches) {
+			return false;
+		}
+		return unit->Cliff_Leap_Reaches(c_click, c_tar, clicked_bridge, target_bridge)
+			|| unit->Cliff_Leap_Reaches(c_tar, c_click, target_bridge, clicked_bridge);
 	}
 	bool Can_Stop(int mover, GroupMove::CellXY c, int height) const
 	{
-		MoveType const move = Units[size_t(mover)]->Can_Enter_Cell(&Map[To_Cell(c)], FACING_NONE, height);
+		FootClass * const unit = Units[size_t(mover)];
+		int const check_height = Is_Flying_Jumpjet(unit) ? -1 : height;
+		MoveType const move = unit->Can_Enter_Cell(&Map[To_Cell(c)], FACING_NONE, check_height);
 		return move < MOVE_FRIENDLY_DESTROYABLE || move == MOVE_TEMP;
 	}
 };
@@ -213,6 +262,38 @@ void MovePreview::Build_Plan(DynamicVectorClass<ObjectClass *> const & movers, C
 		GroupMove::Mover mover;
 		mover.Position = To_XY(unit->PositionCell);
 		mover.Heading = GroupMove::CellXY{ Lepton_To_Cell(dest.X), Lepton_To_Cell(dest.Y) };
+		GroupMove::UnitFacts facts{};
+		TechnoTypeClass const * tclass = unit->TClass;
+		if (tclass != NULL) {
+			facts.IsLRFSCategory = (tclass->Category == CATEGORY_ARTY);
+			facts.IsHeavyArmor = (tclass->Armor >= ARMOR_STEEL);
+			facts.IsAFV = (tclass->Category == CATEGORY_AFV || tclass->Category == CATEGORY_IFV);
+			facts.IsUtilityRole = (tclass->Category == CATEGORY_CIVILIAN || tclass->Category == CATEGORY_SUPPORT);
+
+			WeaponTypeClass const * w0 = tclass->Get_Weapon(0)->Weapon;
+			WeaponTypeClass const * w1 = tclass->Get_Weapon(1)->Weapon;
+			WeaponTypeClass const * w2 = tclass->Get_Weapon(2)->Weapon;
+			facts.HasCombatWeapon = (w0 != NULL && w0->Attack > 0) || (w1 != NULL && w1->Attack > 0) || (w2 != NULL && w2->Attack > 0);
+			if (w0 != NULL && w0->Attack > 0) {
+				facts.PrimaryRange = int(w0->Range);
+				facts.PrimaryMinRange = int(w0->MinimumRange);
+			}
+
+			if (unit->RTTI == RTTI_UNIT) {
+				UnitTypeClass const * utype = static_cast<UnitTypeClass const *>(tclass);
+				facts.IsWalker = (utype->Locomotor == CLSID_MechLocomotion || utype->Locomotor == CLSID_WalkLocomotion);
+				if (utype->IsToHarvest || utype->IsToVeinHarvest || utype->IsMobileEMP || utype->IsNonVehicle) {
+					facts.IsUtilityRole = true;
+				}
+			} else if (unit->RTTI == RTTI_INFANTRY) {
+				InfantryTypeClass const * itype = static_cast<InfantryTypeClass const *>(tclass);
+				facts.IsCyborg = itype->IsCyborg;
+				if (itype->IsCivilian || itype->IsEngineer || itype->IsAgent || itype->IsThief || itype->IsVehicleThief) {
+					facts.IsUtilityRole = true;
+				}
+			}
+		}
+		mover.Rank = GroupMove::Classify_Rank(facts);
 		units.push_back(unit);
 		sorted.push_back(mover);
 	}
@@ -255,7 +336,8 @@ bool MovePreview::Take_Shown_Plan(DynamicVectorClass<ObjectClass *> const & move
 		if (order.Anchor || order.Follower || order.Fallback) {
 			continue;
 		}
-		MoveType const move = order.Unit->Can_Enter_Cell(&Map[order.Target], FACING_NONE, height);
+		int const check_height = Is_Flying_Jumpjet(order.Unit) ? -1 : height;
+		MoveType const move = order.Unit->Can_Enter_Cell(&Map[order.Target], FACING_NONE, check_height);
 		if (!Map.In_Local_Radar(order.Target, true) || !(move < MOVE_FRIENDLY_DESTROYABLE || move == MOVE_TEMP)) {
 			DebugString("[MOVEPREVIEW] release: shown cell %d,%d is blocked now, worked out again\n", (int)order.Target.X, (int)order.Target.Y);
 			return false;

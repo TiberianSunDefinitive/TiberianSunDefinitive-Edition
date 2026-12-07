@@ -229,6 +229,38 @@ enum OverlayType {
 	OVERLAY_VEINHOLE_DUMMY,
 
 	OVERLAY_CRATE,
+	OVERLAY_NARROW_LOWBRIDGE_01,
+	OVERLAY_NARROW_LOWBRIDGE_02,
+	OVERLAY_NARROW_LOWBRIDGE_03,
+	OVERLAY_NARROW_LOWBRIDGE_04,
+	OVERLAY_NARROW_LOWBRIDGE_05,
+	OVERLAY_NARROW_LOWBRIDGE_06,
+	OVERLAY_NARROW_LOWBRIDGE_07,
+	OVERLAY_NARROW_LOWBRIDGE_08,
+	OVERLAY_NARROW_LOWBRIDGE_09,
+	OVERLAY_NARROW_LOWBRIDGE_10,
+	OVERLAY_NARROW_LOWBRIDGE_11,
+	OVERLAY_NARROW_LOWBRIDGE_12,
+	OVERLAY_NARROW_LOWBRIDGE_13,
+	OVERLAY_NARROW_LOWBRIDGE_14,
+	OVERLAY_NARROW_LOWBRIDGE_15,
+	OVERLAY_NARROW_LOWBRIDGE_16,
+	OVERLAY_NARROW_LOWBRIDGE_17,
+	OVERLAY_NARROW_LOWBRIDGE_18,
+	OVERLAY_NARROW_LOWBRIDGE_19,
+	OVERLAY_NARROW_LOWBRIDGE_20,
+	OVERLAY_NARROW_LOWBRIDGE_21,
+	OVERLAY_NARROW_LOWBRIDGE_22,
+	OVERLAY_NARROW_LOWBRIDGE_23,
+	OVERLAY_NARROW_LOWBRIDGE_24,
+	OVERLAY_NARROW_LOWBRIDGE_25,
+	OVERLAY_NARROW_LOWBRIDGE_26,
+	OVERLAY_NARROW_LOWBRIDGE_27,
+	OVERLAY_NARROW_LOWBRIDGE_28,
+	OVERLAY_NARROW_LOWBRIDGE_E1,
+	OVERLAY_NARROW_LOWBRIDGE_E2,
+	OVERLAY_NARROW_LOWBRIDGE_E3,
+	OVERLAY_NARROW_LOWBRIDGE_E4,
 
 	OVERLAY_COUNT,
 	OVERLAY_FIRST=0,
@@ -243,7 +275,93 @@ enum OverlayType {
 
 	OVERLAY_LOWBRIDGE_FIRST = OVERLAY_LOWBRIDGE_01,
 	OVERLAY_LOWBRIDGE_LAST = OVERLAY_LOWBRIDGE_28,
+	OVERLAY_NARROW_LOWBRIDGE_FIRST = OVERLAY_NARROW_LOWBRIDGE_01,
+	OVERLAY_NARROW_LOWBRIDGE_LAST = OVERLAY_NARROW_LOWBRIDGE_28,
+	OVERLAY_NARROW_LOWBRIDGE_E_FIRST = OVERLAY_NARROW_LOWBRIDGE_E1,
+	OVERLAY_NARROW_LOWBRIDGE_E_LAST = OVERLAY_NARROW_LOWBRIDGE_E4,
 };
+
+
+/// Returns true for 3-lane concrete/asphalt low bridge pieces (LOBRDG01..28).
+inline bool Overlay_Is_Wide_Low_Bridge(OverlayType overlay)
+{
+	return(overlay >= OVERLAY_LOWBRIDGE_FIRST && overlay <= OVERLAY_LOWBRIDGE_LAST);
+}
+
+/// Returns true for 2-lane narrow wooden low bridge pieces (NLOBRDG01..28).
+inline bool Overlay_Is_Narrow_Low_Bridge(OverlayType overlay)
+{
+	return(overlay >= OVERLAY_NARROW_LOWBRIDGE_FIRST && overlay <= OVERLAY_NARROW_LOWBRIDGE_LAST);
+}
+
+/// Returns true for any low bridge piece (both 3-lane LOBRDG01..28 and 2-lane NLOBRDG01..28).
+inline bool Overlay_Is_Any_Low_Bridge(OverlayType overlay)
+{
+	return(Overlay_Is_Wide_Low_Bridge(overlay) || Overlay_Is_Narrow_Low_Bridge(overlay));
+}
+
+/// Returns true for standing (passable) low bridge pieces (01..26 of either wide or narrow low bridge).
+inline bool Overlay_Is_Standing_Low_Bridge(OverlayType overlay)
+{
+	return((overlay >= OVERLAY_LOWBRIDGE_01 && overlay <= OVERLAY_LOWBRIDGE_26) ||
+		(overlay >= OVERLAY_NARROW_LOWBRIDGE_01 && overlay <= OVERLAY_NARROW_LOWBRIDGE_26));
+}
+
+/// Returns the transverse lane count (2 for narrow NLOBRDG, 3 for wide LOBRDG, 0 otherwise).
+inline int Low_Bridge_Span_Width(OverlayType overlay)
+{
+	if (Overlay_Is_Narrow_Low_Bridge(overlay) ||
+		(overlay >= OVERLAY_NARROW_LOWBRIDGE_E_FIRST && overlay <= OVERLAY_NARROW_LOWBRIDGE_E_LAST)) {
+		return(2);
+	}
+	if (Overlay_Is_Wide_Low_Bridge(overlay) ||
+		(overlay >= OVERLAY_LOWBRIDGE_FAKE_END1 && overlay <= OVERLAY_LOWBRIDGE_FAKE_END4)) {
+		return(3);
+	}
+	return(0);
+}
+
+/// Returns the 1-based piece index (1..28) within the wide or narrow low bridge family, or 0 if not a low bridge.
+inline int Low_Bridge_Piece_Index(OverlayType overlay)
+{
+	if (Overlay_Is_Wide_Low_Bridge(overlay)) {
+		return((int)overlay - (int)OVERLAY_LOWBRIDGE_FIRST + 1);
+	}
+	if (Overlay_Is_Narrow_Low_Bridge(overlay)) {
+		return((int)overlay - (int)OVERLAY_NARROW_LOWBRIDGE_FIRST + 1);
+	}
+	return(0);
+}
+
+/// Returns true if both overlays belong to the same low-bridge family (both wide 3-lane or both narrow 2-lane).
+inline bool Overlay_Same_Low_Bridge_Family(OverlayType a, OverlayType b)
+{
+	return((Overlay_Is_Wide_Low_Bridge(a) && Overlay_Is_Wide_Low_Bridge(b)) ||
+		(Overlay_Is_Narrow_Low_Bridge(a) && Overlay_Is_Narrow_Low_Bridge(b)));
+}
+
+/// Converts a family piece index (1..28) back to an OverlayType (wide or narrow).
+inline OverlayType Low_Bridge_Piece_Overlay(bool narrow, int piece_index)
+{
+	if (piece_index < 1 || piece_index > 28) {
+		return(OVERLAY_NONE);
+	}
+	return((OverlayType)((narrow ? (int)OVERLAY_NARROW_LOWBRIDGE_FIRST : (int)OVERLAY_LOWBRIDGE_FIRST) + (piece_index - 1)));
+}
+
+/// Returns true when the low-bridge piece runs east-west along X (indices 1..9, 19..22, 27).
+inline bool Low_Bridge_Is_EW(OverlayType overlay)
+{
+	int const idx = Low_Bridge_Piece_Index(overlay);
+	return((idx >= 1 && idx <= 9) || (idx >= 19 && idx <= 22) || idx == 27);
+}
+
+/// Returns true when the low-bridge piece runs north-south along Y (indices 10..18, 23..26, 28).
+inline bool Low_Bridge_Is_NS(OverlayType overlay)
+{
+	int const idx = Low_Bridge_Piece_Index(overlay);
+	return((idx >= 10 && idx <= 18) || (idx >= 23 && idx <= 26) || idx == 28);
+}
 
 
 /*

@@ -12,6 +12,7 @@
 
 #include "gpucfx.h"
 #include "cfxdepth.h"
+#include "gpurectclamp.h"
 #include "frameprof.h"
 #include "transientbuf.h"
 #include "devoptions.h"
@@ -102,9 +103,13 @@ float Dev_Kind_Scale(int kind)
 		case GPU_CFX_SPRAY:
 		case GPU_CFX_CHEM_SPRAY:
 		case GPU_CFX_RING:
+		case GPU_CFX_SHARD:
 			return Dev_Look(DEVLOOK_COMBAT);
 		case GPU_CFX_MOTE:
+		case GPU_CFX_GLINT:
 			return Dev_Look(DEVLOOK_TIBERIUM);
+		case GPU_CFX_SPLASH:
+			return Dev_Look(DEVLOOK_WATER);
 		case GPU_CFX_FLAME:
 			return Dev_Look(DEVLOOK_FLAMES);
 		default:
@@ -318,6 +323,18 @@ int GpuCfx_Count(int list)
 }
 
 
+int GpuCfx_Remaining_Quads(void)
+{
+	return _Ready ? std::max(0, GPU_CFX_MAX_QUADS - _Quads) : 0;
+}
+
+
+bool GpuCfx_Can_Record(int needed)
+{
+	return _Ready && (_Quads + std::max(needed, 1) <= GPU_CFX_MAX_QUADS);
+}
+
+
 int GpuCfx_Take_Dropped(void)
 {
 	int const d = _Dropped;
@@ -326,7 +343,7 @@ int GpuCfx_Take_Dropped(void)
 }
 
 
-void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h)
+void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect const * pieces, int piece_count, uint16_t depth_tex_idx, int w, int h, float brightness)
 {
 	FrameProf::Scope prof(FrameProf::S_Cfx_Sub);
 	if (!_Ready || list < 0 || list >= GPU_CFX_LISTS) {
@@ -382,13 +399,20 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 			idx[i * 6 + 4] = uint16_t(base + 2);
 			idx[i * 6 + 5] = uint16_t(base + 3);
 		}
+		bool const dim = light && brightness < 0.999f;
+		uint64_t const one_src = dim ? BGFX_STATE_BLEND_FACTOR : BGFX_STATE_BLEND_ONE;
+		uint32_t rgba = 0u;
 		uint64_t state = BGFX_STATE_WRITE_RGB;
 		if (blend == GPU_CFX_ALPHA) {
-			state |= BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
+			state |= BGFX_STATE_BLEND_FUNC(one_src, BGFX_STATE_BLEND_INV_SRC_ALPHA);
 		} else if (blend == GPU_CFX_LIFT) {
 			state |= BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_DST_COLOR, BGFX_STATE_BLEND_ONE);
 		} else {
-			state |= BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_COLOR);
+			state |= BGFX_STATE_BLEND_FUNC(one_src, BGFX_STATE_BLEND_INV_SRC_COLOR);
+		}
+		if (dim && blend != GPU_CFX_LIFT) {
+			uint32_t const level = uint32_t(std::clamp(brightness, 0.0f, 1.0f) * 255.0f + 0.5f);
+			rgba = (level << 24) | (level << 16) | (level << 8) | 0xFFu;
 		}
 		if (!light) {
 			state |= BGFX_STATE_DEPTH_TEST_LESS;
@@ -400,7 +424,7 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 			bgfx::setUniform(_ModeParams, mode);
 			bgfx::setVertexBuffer(0, &tvb);
 			bgfx::setIndexBuffer(&tib);
-			bgfx::setState(state);
+			bgfx::setState(state, rgba);
 		};
 		if (pieces == nullptr || piece_count <= 0) {
 			bind();
@@ -408,10 +432,11 @@ void GpuCfx_Submit(int list, uint16_t view_id, float dx, float dy, GpuPostRect c
 		} else {
 			for (int pi = 0; pi < piece_count; ++pi) {
 				GpuPostRect const & p = pieces[pi];
-				if (p.X0 >= p.X1 || p.Y0 >= p.Y1) {
+				int sx = 0, sy = 0, sw = 0, sh = 0;
+				if (!Clamp_NonNegative_Scissor(p.X0, p.Y0, p.X1, p.Y1, sx, sy, sw, sh)) {
 					continue;
 				}
-				bgfx::setScissor(uint16_t(p.X0), uint16_t(p.Y0), uint16_t(p.X1 - p.X0), uint16_t(p.Y1 - p.Y0));
+				bgfx::setScissor(uint16_t(sx), uint16_t(sy), uint16_t(sw), uint16_t(sh));
 				bind();
 				bgfx::submit(bgfx::ViewId(view_id), _Program);
 			}

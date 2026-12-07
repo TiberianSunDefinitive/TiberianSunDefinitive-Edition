@@ -28,6 +28,7 @@
 #include "special.hh"
 #include "speed.hh"
 #include "theater.hh"
+#include "tutorial.h"
 #include "vox.hh"
 
 #include <deque>
@@ -131,7 +132,7 @@ extern int NewINIFormat;
 **	Dynamic global variables (these change or are initialized at run time).
 */
 extern MissionControlClass			MissionControl[MISSION_COUNT];
-extern IndexClass<int, char *> 		TutorialText;
+extern TutorialTextClass			TutorialText;
 extern int							MapTriggerID;
 extern int							LogicTriggerID;
 extern RandomStraw					CryptRandom;

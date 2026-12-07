@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "land.hh"
+#include "screenblocks.h"
 #include "sunshadow.h"
 
 #ifndef OPENTS_GPU_TERRAIN
@@ -76,6 +78,8 @@ struct GpuTerrainView
 	bool Sun = false;
 	float SunX = 0.0f;
 	float SunY = 0.0f;
+	// True when the GPU world light pass draws positive LightSourceClass lights (skip baking them into s_cellLight).
+	bool GpuLights = false;
 };
 
 /*
@@ -309,7 +313,7 @@ struct GpuWaterLook
 	static constexpr float WATER_MARK = 2.0f / 255.0f;	// World target alpha written under water (light pass reads it).
 
 	// Reflections of what stands upright behind water, wet pavement, puddles and ice (fs_waterfx.sc kind 3).
-	static constexpr float REFLECT_WATER = 0.55f;		// Share of the mirrored picture on open water ...
+	static constexpr float REFLECT_WATER = 0.36f;		// Share of the mirrored picture on open water ...
 	static constexpr float REFLECT_SEA_DULL = 0.6f;		// ... less this share at full sea state.
 	static constexpr float REFLECT_REACH = 520.0f;		// Longest reflection searched on water, view pixels (an object 260 px tall: high cliffs, bridge decks).
 	static constexpr float REFLECT_FADE = 0.6f;			// A reflection fades out from this share of its reach to the reach ...
@@ -396,8 +400,8 @@ struct GpuGroundLook
 		/* ROUGH     */ { 1.00f, 0.0f, 0.0f, 1.0f, 0.00f, 0.0f, 0.0f, 0.0f },
 		/* SAND      */ { 0.45f, 0.0f, 0.0f, 1.0f, 0.00f, 0.0f, 0.0f, 0.0f },
 		/* ROCK      */ { 0.90f, 0.0f, 0.0f, 0.0f, 0.00f, 0.0f, 0.0f, 0.0f },
-		/* CRYSTAL   */ { 0.50f, 0.0f, 0.0f, 0.0f, 0.55f, 0.50f, 1.00f, 0.50f },
-		/* SWAMP     */ { 0.30f, 0.0f, 0.0f, 0.0f, 0.45f, 0.45f, 0.95f, 0.50f },
+		/* CRYSTAL   */ { 0.50f, 0.0f, 0.0f, 0.0f, 0.55f, 0.32f, 1.00f, 0.52f },
+		/* SWAMP     */ { 0.30f, 0.0f, 0.0f, 0.0f, 0.45f, 0.32f, 0.95f, 0.52f },
 		/* MOLD      */ { 0.30f, 0.0f, 0.0f, 0.0f, 1.00f, 0.40f, 0.80f, 1.00f },
 		/* PLAIN     */ { 0.35f, 0.0f, 0.0f, 1.0f, 0.00f, 0.0f, 0.0f, 0.0f },
 		/* ICE       */ { 0.30f, 0.0f, 0.0f, 0.0f, 0.00f, 0.0f, 0.0f, 0.0f },
@@ -820,6 +824,59 @@ bool GpuTerrain_Get_World_Depth(uint16_t * idx);
 // The partial G-buffer (gpumaterial.h layout; docs/gpu_material_maps.md), under the same
 // conditions, when it exists. Render-only: the light pass samples it; nothing reads it back.
 bool GpuTerrain_Get_World_Geom(uint16_t * idx);
+struct GpuReflectTopFade
+{
+	float ShownTopPx = 0.0f;
+	float FadePx = GpuWaterLook::REFLECT_FADE_TOP;
+};
+
+/// Top-edge reflection fade parameters in tactical-target space for the shown camera viewport.
+inline GpuReflectTopFade GpuWater_Reflect_Top_Fade(float shown_y, int tact_y, float zoom, float base_fade_top = GpuWaterLook::REFLECT_FADE_TOP)
+{
+	GpuReflectTopFade r;
+	r.ShownTopPx = std::max(0.0f, shown_y - static_cast<float>(tact_y));
+	r.FadePx = std::max(base_fade_top / std::max(zoom, 1.0f), 8.0f);
+	return r;
+}
+
+/// Checks whether a tactical-relative mirror box [x0, x1) x [y0, y1) in the current view (new_w x new_h)
+/// overlaps marked reflecting/puddle blocks from the previous prepared view (old_w x old_h, shifted by dx, dy).
+/// Conservatively returns true across view dimension changes or full camera jumps so mirror copies are not
+/// dropped before GpuTerrain_Prepare_Tactical rebuilds the blocks for the new view.
+inline bool GpuTerrain_Mirror_Near_In_Blocks(
+	ScreenBlocks::Grid const & reflect_blocks,
+	bool check_puddles,
+	ScreenBlocks::Grid const & puddle_blocks,
+	int old_w,
+	int old_h,
+	int new_w,
+	int new_h,
+	int dx,
+	int dy,
+	int x0,
+	int y0,
+	int x1,
+	int y1)
+{
+	if (x1 <= x0 || y1 <= y0) {
+		return false;
+	}
+	if (old_w <= 0 || old_h <= 0 || new_w != old_w || new_h != old_h) {
+		return true;
+	}
+	x0 += dx;
+	x1 += dx;
+	y0 += dy;
+	y1 += dy;
+	if (x1 <= 0 || y1 <= 0 || x0 >= old_w || y0 >= old_h) {
+		return true;
+	}
+	if (reflect_blocks.Any(x0, y0, x1, y1)) {
+		return true;
+	}
+	return check_puddles && puddle_blocks.Any(x0, y0, x1, y1);
+}
+
 // Reflections: may a mirror image lying in the tactical-view rectangle [x0, x1) x [y0, y1) fall on a reflecting surface
 // in view this frame (water, shore water, wet pavement, ice, a rain pool or crater puddle while puddles reflect)? Read
 // from the screen blocks the terrain pass marked; false with [Video] Reflections off. Render-only.
@@ -842,6 +899,43 @@ void GpuTerrain_Crystal_Cliffs_Prepare(void);
 // True when any loaded tile type is a Firestorm crystal cliff piece.
 bool GpuTerrain_Has_Crystal_Cliffs(void);
 
+// Non-water surface ground class for Firestorm green goop sets (`CrystalTile` / `ClearToCrystalLat` and
+// `SwampTile` / `WaterToSwampLat`): `LAND_WATER` subtiles remain on the water path (`GROUND_NONE`), while
+// `LAND_CLEAR`, `LAND_ROUGH`, `LAND_TIBERIUM`, and `LAND_BEACH` on swamp tiles resolve to `GROUND_SWAMP`.
+inline GpuGroundClassId GpuTerrain_Classify_Green_Goo_Ground(
+	bool is_crystal_set,
+	bool is_swamp_set,
+	LandType land,
+	bool snow)
+{
+	if (snow) {
+		return GROUND_NONE;
+	}
+	if (is_crystal_set && (land == LAND_CLEAR || land == LAND_ROUGH || land == LAND_TIBERIUM)) {
+		return GROUND_CRYSTAL;
+	}
+	if (is_swamp_set && (land == LAND_CLEAR || land == LAND_ROUGH || land == LAND_TIBERIUM || land == LAND_BEACH)) {
+		return GROUND_SWAMP;
+	}
+	return GROUND_NONE;
+}
+
+// Tiberium-equivalent weight for green goop haze, bounce lighting, and sparse spores (~185 solid, ~105 LAT).
+inline int GpuTerrain_Green_Goo_Weight_For_Class(GpuGroundClassId ground_class, bool is_lat)
+{
+	if (ground_class != GROUND_CRYSTAL && ground_class != GROUND_SWAMP) {
+		return 0;
+	}
+	return is_lat ? 105 : 185;
+}
+
+// Non-water green goop weight for the cell's tile+subtile (0 if none, snow, water subtile, or unloaded). Render-only.
+int GpuTerrain_Cell_Green_Goo_Weight(CellClass const & cell);
+// Pre-populates non-water green goop tile weights so worker threads never touch tile loading globals.
+void GpuTerrain_Green_Goo_Prepare(void);
+// True when any resident tile type carries non-water Firestorm green goop.
+bool GpuTerrain_Has_Green_Goo(void);
+
 /*
  * Colour precision (modernization/docs/true_32bit_colour.md). Each prepared frame is drawn in
  * one of two modes. Parity: the drawers' 565 tables and the CPU's integer lighting bands, what
@@ -861,6 +955,163 @@ bool GpuTerrain_Build_True_Colour_Table(ConvertClass const * drawer, int rows, u
 
 // Hash of the true-colour table's inputs beyond the 565 table (palette, tint mask, level scales).
 uint64_t GpuTerrain_True_Colour_Inputs_Hash(ConvertClass const * drawer);
+
+// Mist source classification for a waterfall cell (x, y): W-A / W-B lower rows have fall_top[i] > height[i] and drain away
+// from higher fall cells within 2 cells; W-C / W-D sit at their upper rim (fall_top[i] == height[i]) next to 8-neighbour low
+// plunge water cells (kind == k_water, height < height[i]) and place mist at that low plunge height drifting into the pool.
+inline bool GpuTerrain_Fall_Mist_Cell(
+	uint8_t const * kind,
+	int8_t const * height,
+	int8_t const * fall_top,
+	int n,
+	int x,
+	int y,
+	uint8_t k_water,
+	uint8_t k_fall,
+	float & dir_x,
+	float & dir_y,
+	int & mist_height)
+{
+	dir_x = 0.0f;
+	dir_y = 0.0f;
+	mist_height = 0;
+	if (kind == nullptr || height == nullptr || fall_top == nullptr || x < 0 || y < 0 || x >= n || y >= n) {
+		return false;
+	}
+	size_t const i = size_t(x) + size_t(y) * size_t(n);
+	if (kind[i] != k_fall) {
+		return false;
+	}
+	int const own_h = int(height[i]);
+	if (int(fall_top[i]) > own_h) {
+		float ux = 0.0f;
+		float uy = 0.0f;
+		int up = 0;
+		for (int dy = -2; dy <= 2; ++dy) {
+			for (int dx = -2; dx <= 2; ++dx) {
+				int const nx = x + dx;
+				int const ny = y + dy;
+				if (nx >= 0 && ny >= 0 && nx < n && ny < n) {
+					size_t const j = size_t(nx) + size_t(ny) * size_t(n);
+					if (kind[j] == k_fall && int(height[j]) > own_h) {
+						ux += float(dx);
+						uy += float(dy);
+						++up;
+					}
+				}
+			}
+		}
+		float const ul = std::sqrt(ux * ux + uy * uy);
+		dir_x = (up > 0 && ul > 0.001f) ? -ux / ul : 0.0f;
+		dir_y = (up > 0 && ul > 0.001f) ? -uy / ul : 0.0f;
+		mist_height = own_h;
+		return true;
+	}
+	if (int(fall_top[i]) == own_h) {
+		float lx = 0.0f;
+		float ly = 0.0f;
+		int low = 0;
+		int low_h = own_h;
+		for (int dy = -1; dy <= 1; ++dy) {
+			for (int dx = -1; dx <= 1; ++dx) {
+				int const nx = x + dx;
+				int const ny = y + dy;
+				if (nx >= 0 && ny >= 0 && nx < n && ny < n) {
+					size_t const j = size_t(nx) + size_t(ny) * size_t(n);
+					if (kind[j] == k_water && int(height[j]) < own_h) {
+						lx += float(dx);
+						ly += float(dy);
+						low_h = (low == 0) ? int(height[j]) : std::max(low_h, int(height[j]));
+						++low;
+					}
+				}
+			}
+		}
+		if (low > 0) {
+			float const ll = std::sqrt(lx * lx + ly * ly);
+			dir_x = (ll > 0.001f) ? lx / ll : 0.0f;
+			dir_y = (ll > 0.001f) ? ly / ll : 0.0f;
+			mist_height = low_h;
+			return true;
+		}
+	}
+	return false;
+}
+
+// Dilates water-body class (cls) and shape (shp) onto non-water cells within 2 cells so bilinear
+// reads along shores, coves and shore pieces never dip sea-state fetch across a 1-cell border.
+inline void GpuTerrain_Dilate_Water_Class(
+	uint8_t const * kind,
+	float const * src_cls,
+	uint8_t const * src_shp,
+	float * dst_cls,
+	uint8_t * dst_shp,
+	int n,
+	uint8_t water_kind = 2)
+{
+	if (kind == nullptr || src_cls == nullptr || src_shp == nullptr || dst_cls == nullptr || dst_shp == nullptr || n <= 0) {
+		return;
+	}
+	size_t const count = size_t(n) * size_t(n);
+	for (size_t i = 0; i < count; ++i) {
+		dst_cls[i] = src_cls[i];
+		dst_shp[i] = src_shp[i];
+	}
+	for (int y = 0; y < n; ++y) {
+		for (int x = 0; x < n; ++x) {
+			size_t const i = size_t(x) + size_t(y) * size_t(n);
+			if (kind[i] == water_kind) {
+				continue;
+			}
+			for (int dy = -2; dy <= 2; ++dy) {
+				int const ny = y + dy;
+				if (ny < 0 || ny >= n) {
+					continue;
+				}
+				for (int dx = -2; dx <= 2; ++dx) {
+					int const nx = x + dx;
+					if (nx < 0 || nx >= n) {
+						continue;
+					}
+					size_t const j = size_t(nx) + size_t(ny) * size_t(n);
+					if (kind[j] == water_kind && src_cls[j] > dst_cls[i]) {
+						dst_cls[i] = src_cls[j];
+						dst_shp[i] = src_shp[j];
+					}
+				}
+			}
+		}
+	}
+}
+
+/// Pure-snow skirt subtile of a Snow tunnel set (0..8 pixels out of 576 outside the ClearTile palette).
+inline bool GpuTerrain_Is_Pure_Snow_Tunnel_Skirt(
+	uint8_t const * diamond_576,
+	uint32_t const * clear_counts_256)
+{
+	if (diamond_576 == nullptr || clear_counts_256 == nullptr) {
+		return false;
+	}
+	int non_clear = 0;
+	for (int i = 0; i < 576; ++i) {
+		if (clear_counts_256[diamond_576[i]] == 0u) {
+			if (++non_clear > 8) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+/// Clamps TUNNEX01 ST=0 (Height == 4 above base) receiver height in s_cellHeight to the tunnel mouth floor.
+inline uint8_t GpuTerrain_Cell_Light_Height(int cell_height, int record_height, bool is_tunnex01_st0)
+{
+	int h = cell_height;
+	if (is_tunnex01_st0 && record_height == 4) {
+		h -= record_height;
+	}
+	return uint8_t(std::clamp(h, 0, 254));
+}
 
 // 256 x 256 floats (row = shade, column = alpha): the CPU's lighting band before rounding.
 // Returns how many entries had to be kept at the CPU's integer band.

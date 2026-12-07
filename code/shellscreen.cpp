@@ -12,6 +12,7 @@
 #include "shellscreen.h"
 
 #include "_keyboar.h"
+#include "_rules.h"
 #include "_surface.h"
 #include "_xmouse.h"
 #include "conquer.h"
@@ -22,14 +23,20 @@
 #include "globals.h"
 #include "keyboard.h"
 #include "msgloop.h"
+#include "netshare.h"
+#include "overlayhost.h"
+#include "playercolors.h"
 #include "goptions.h"
 #include "gpusprite.h"
 #include "gscreen.h"
 #include "ownrdraw.h"
+#include "rules.h"
 #include "shellmenu.h"
 #include "surface.h"
+#include "taunt.h"
 #include "video.h"
 #include "viewdiag.h"
+#include "voc.h"
 
 #include <algorithm>
 #include <cctype>
@@ -133,7 +140,7 @@ ShellScreenClass::ShellScreenClass(void) :
 	OffY(0.0f),
 	Canvas(),
 	Frame16(),
-	GridPixels(),
+	Clean16(),
 	LastPresent(0),
 	Animating(false),
 	LastAnimate(0),
@@ -155,13 +162,139 @@ ShellScreenClass::ShellScreenClass(void) :
 	BackdropDarkness(0),
 	BackPixels(),
 	BackWidth(0),
-	BackHeight(0)
+	BackHeight(0),
+	HoverPrimed(false),
+	LastHoverSfx(0),
+	LastDragSfx(0),
+	LastDragFraction(0.0f)
 {
 }
 
 
 namespace {
 	std::string ShotFolder;
+
+	struct ShellSfxSlotType {
+		char const * Filename;
+		std::vector<unsigned char> Sample;
+		bool Attempted;
+	};
+
+	ShellSfxSlotType _ShellSfxSlots[SHELL_SFX_COUNT] = {
+		{"ui_select.wav", {}, false},
+		{"ui_rollover.wav", {}, false},
+		{"ui_back.wav", {}, false},
+		{"ui_toggle.wav", {}, false}
+	};
+
+	bool Shell_Is_Back_Button_Label(char const * label)
+	{
+		if (label == nullptr || label[0] == '\0') {
+			return(false);
+		}
+		static char const * const _back_labels[] = {
+			"BACK", "CANCEL", "MAIN MENU", "CLOSE", "LEAVE",
+			"REVERT", "ABORT", "NO", "HIDE", "DISCONNECT",
+			"SIGN OUT", "REFUSE"
+		};
+		for (char const * back : _back_labels) {
+			if (_stricmp(label, back) == 0) {
+				return(true);
+			}
+		}
+		return(false);
+	}
+
+	bool Shell_Hit_Is_Interactive(ShellHitType const & hit)
+	{
+		if (hit.Id == SHELL_DROPDOWN_ITEM_HIT) {
+			return(true);
+		}
+		if (hit.Id < 0 || hit.Id == SHELL_LOGO_HIT) {
+			return(false);
+		}
+		if (hit.W >= 3839.0f && hit.H >= 2159.0f) {
+			return(false);
+		}
+		if (hit.Flags == SHELL_HIT_PLAIN && hit.W >= 600.0f && hit.H >= 300.0f) {
+			return(false);
+		}
+		return(true);
+	}
+
+	void Shell_Play_Click_Sound(ShellHitType const & hit, int direction)
+	{
+		if ((hit.Flags & SHELL_HIT_DROPDOWN) != 0) {
+			return;
+		}
+		if (!Shell_Hit_Is_Interactive(hit)) {
+			return;
+		}
+		if ((hit.Flags & (SHELL_HIT_TOGGLE | SHELL_HIT_CHECK)) != 0) {
+			bool const turning_on = (hit.Flags & SHELL_HIT_STATE_ON) == 0;
+			Shell_Play_Sound(SHELL_SFX_TOGGLE, turning_on ? 1050 : 940);
+			return;
+		}
+		if ((hit.Flags & SHELL_HIT_CYCLE) != 0) {
+			Shell_Play_Sound(SHELL_SFX_TOGGLE, direction > 0 ? 1020 : 980);
+			return;
+		}
+		if (direction <= 0) {
+			return;
+		}
+		Shell_Play_Sound((hit.Flags & SHELL_HIT_BACK) != 0 ? SHELL_SFX_BACK : SHELL_SFX_SELECT);
+	}
+}
+
+
+void Shell_Play_Sound(ShellSfx sfx, int freq_permille)
+{
+	if (Debug_Quiet || !Audio_Available() || Options.SoundVolume <= 0.0f) {
+		return;
+	}
+	if (sfx < 0 || sfx >= SHELL_SFX_COUNT) {
+		return;
+	}
+	int const freq = std::clamp(freq_permille, 500, 2000);
+	float const gain = (sfx == SHELL_SFX_ROLLOVER) ? 0.55f : 0.70f;
+	ShellSfxSlotType & slot = _ShellSfxSlots[sfx];
+	if (!slot.Attempted) {
+		slot.Attempted = true;
+		if (!Taunt_Read_Sound(slot.Filename, slot.Sample)) {
+			slot.Sample.clear();
+		}
+	}
+	if (!slot.Sample.empty()) {
+		int const volume = std::clamp(int(255.0f * gain * Options.SoundVolume + 0.5f), 0, 255);
+		if (volume > 0) {
+			Audio.Play_Sample(slot.Sample.data(), 100, volume, 0, freq);
+		}
+		return;
+	}
+	if (Rule != nullptr) {
+		VocType voc = VOC_NONE;
+		switch (sfx) {
+			case SHELL_SFX_SELECT:
+			case SHELL_SFX_TOGGLE:
+				voc = Rule->GenericClick;
+				break;
+			case SHELL_SFX_ROLLOVER:
+				voc = Rule->GenericBeep;
+				break;
+			case SHELL_SFX_BACK:
+				voc = Rule->ScoldSound;
+				break;
+			default:
+				break;
+		}
+		if (voc != VOC_NONE) {
+			if (VocClass * v = VocClass_From_Name(Voc_Name(voc))) {
+				v->Play(gain, 0, 0, freq);
+			} else {
+				Sound_Effect(voc, gain);
+			}
+		}
+	}
 }
 
 
@@ -188,12 +321,7 @@ bool ShellScreenClass::Snapshot(char const * path, int width, int height)
 	canvas.Clear(SHELL_BLACK);
 	float const boxw = Box_Width();
 	float const boxh = Box_Height();
-	for (float x = 0.0f; x <= SHELL_DESIGN_WIDTH; x += 80.0f) {
-		canvas.Line(x, 0.0f, x, (float)SHELL_DESIGN_HEIGHT, 2.0f, SHELL_GRID);
-	}
-	for (float y = 0.0f; y <= SHELL_DESIGN_HEIGHT; y += 80.0f) {
-		canvas.Line(0.0f, y, (float)SHELL_DESIGN_WIDTH, y, 2.0f, SHELL_GRID);
-	}
+	Shell_Draw_Grid(canvas);
 	if (boxw > 0.0f && boxh > 0.0f) {
 		// A box is placed as Layout places it on a display of this size.
 		float box = std::max(height / (float)SHELL_DESIGN_HEIGHT, 0.45f);
@@ -204,6 +332,7 @@ bool ShellScreenClass::Snapshot(char const * path, int width, int height)
 	Tips.clear();
 	Render(canvas);
 	canvas.Clear_Clip();
+	Draw_Dropdown(canvas);
 	canvas.Sync();
 
 	FILE * file = fopen(path, "wb");
@@ -253,6 +382,7 @@ void ShellScreenClass::Layout(void)
 	Canvas.Resize(ScreenWidth, ScreenHeight);
 	Canvas.Set_Transform(Scale, OffX, OffY);
 	Frame16.assign((size_t)ScreenWidth * ScreenHeight, 0);
+	Clean16.clear();
 	Dirty = true;
 }
 
@@ -301,7 +431,7 @@ void ShellScreenClass::Capture_Backdrop(void)
 	BackPixels.assign((size_t)BackWidth * BackHeight, 0xFF000000u);
 	bool is565 = Shell_Surface_Is_565();
 
-	if (GameActive && Video_Get_Playfield_Present() && CompositeSurface != nullptr && CompositeSurface->Get_Height() == BackHeight) {
+	if (ScenarioActive && GameActive && CompositeSurface != nullptr && CompositeSurface->Get_Height() == BackHeight) {
 		int mapx = 0;
 		if (!Options.IsSidebarOnRight && SidebarSurface != nullptr) {
 			mapx = SidebarSurface->Get_Width();
@@ -321,7 +451,7 @@ void ShellScreenClass::Capture_Backdrop(void)
 	 * darkened it would be the same black as the interface's darkest fills and those would turn
 	 * see-through while the menu is up.
 	 */
-	bool const keyed = GameActive && GpuSprite_Skip_Cpu && Video_Get_Playfield_Present() && CompositeSurface != nullptr && CompositeSurface->Get_Height() == BackHeight;
+	bool const keyed = ScenarioActive && GameActive && GpuSprite_Skip_Cpu && CompositeSurface != nullptr && CompositeSurface->Get_Height() == BackHeight;
 	int keyx0 = 0;
 	int keyx1 = 0;
 	uint32_t key = 0;
@@ -371,21 +501,7 @@ void ShellScreenClass::Redraw(void)
 			Canvas.Draw_Pixels(BackPixels.data(), BackWidth, BackHeight, 0.0f, 0.0f, (float)ScreenWidth, (float)ScreenHeight);
 			Canvas.Set_Transform(Scale, OffX, OffY);
 		} else {
-			// The grid never changes, so it is drawn once and copied in after that.
-			size_t pixels = (size_t)Canvas.Get_Width() * Canvas.Get_Height();
-			if (GridPixels.size() != pixels) {
-				Canvas.Clear(SHELL_BLACK);
-				for (float x = 0.0f; x <= SHELL_DESIGN_WIDTH; x += 80.0f) {
-					Canvas.Line(x, 0.0f, x, (float)SHELL_DESIGN_HEIGHT, 2.0f, SHELL_GRID);
-				}
-				for (float y = 0.0f; y <= SHELL_DESIGN_HEIGHT; y += 80.0f) {
-					Canvas.Line(0.0f, y, (float)SHELL_DESIGN_WIDTH, y, 2.0f, SHELL_GRID);
-				}
-				Canvas.Sync();
-				GridPixels.assign(Canvas.Get_Pixels(), Canvas.Get_Pixels() + pixels);
-			} else {
-				memcpy(Canvas.Get_Pixels(), GridPixels.data(), pixels * sizeof(uint32_t));
-			}
+			Canvas.Clear(ShellGrid::MASK_SENTINEL);
 		}
 		QueryPerformanceCounter(&t1);
 
@@ -395,18 +511,41 @@ void ShellScreenClass::Redraw(void)
 		Render(Canvas);
 		Audio_Service_Streams();
 		Canvas.Clear_Clip();
+		Draw_Dropdown(Canvas);
 		if (TipHover.Shown) {
 			Draw_Tip(Canvas);
 		}
 		Canvas.Sync();
 		QueryPerformanceCounter(&t2);
-		Canvas.Copy_To_16(Frame16.data(), ScreenWidth, ScreenWidth, ScreenHeight, 0, 0);
+		if (Backdrop && !BackPixels.empty()) {
+			Canvas.Copy_To_16(Frame16.data(), ScreenWidth, ScreenWidth, ScreenHeight, 0, 0);
+		} else {
+			Clean16.resize((size_t)ScreenWidth * ScreenHeight);
+			Canvas.Copy_To_16(Clean16.data(), ScreenWidth, ScreenWidth, ScreenHeight, 0, 0);
+		}
 		QueryPerformanceCounter(&t3);
 		Dirty = false;
 	}
 
-	// An unchanged frame is put up again now and then only, in case something drew over it.
-	if (drew || now - LastPresent >= 250) {
+	bool const animate_grid = !Backdrop && !Clean16.empty() && Clean16.size() == Frame16.size() && Canvas.Get_Width() == ScreenWidth && Canvas.Get_Height() == ScreenHeight;
+	// Animate the background grid smoothly at interactive frame rate without re-running Render().
+	if (drew || (animate_grid && now - LastPresent >= 16) || now - LastPresent >= 250) {
+		if (animate_grid) {
+			float scroll_x = 0.0f;
+			float scroll_y = 0.0f;
+			Shell_Grid_Scroll_At(t0.QuadPart, frequency.QuadPart, scroll_x, scroll_y);
+			std::memcpy(Frame16.data(), Clean16.data(), Clean16.size() * sizeof(uint16_t));
+			Shell_Draw_Grid_Masked_16(
+				Frame16.data(),
+				ScreenWidth,
+				Canvas.Get_Pixels(),
+				ShellGrid::MASK_SENTINEL,
+				ScreenWidth,
+				ScreenHeight,
+				scroll_x,
+				scroll_y
+			);
+		}
 		Shell_Copy_16(*HiddenSurface, Frame16.data(), ScreenWidth, ScreenHeight);
 		Update_Visible_Surface(HiddenSurface);
 		LastPresent = now;
@@ -628,6 +767,8 @@ void ShellScreenClass::Begin(void)
 		Capture_Backdrop();
 	}
 	Layout();
+	HoverPrimed = false;
+	Close_Dropdown();
 	OwnerDraw::Capture_Mouse();
 	Keyboard->Clear();
 	Game_Window_Take_Wheel();
@@ -642,6 +783,7 @@ void ShellScreenClass::Begin(void)
 /// </summary>
 void ShellScreenClass::End(void)
 {
+	Close_Dropdown();
 	auto found = std::find(_OpenScreens.begin(), _OpenScreens.end(), this);
 	if (found != _OpenScreens.end()) {
 		_OpenScreens.erase(found);
@@ -659,7 +801,8 @@ void ShellScreenClass::End(void)
 /// <returns>Returns with the screen's result, or -1 while it is still going.</returns>
 int ShellScreenClass::Step(void)
 {
-	if (!GameInFocus || HiddenSurface == nullptr) {
+	bool const oop_overlay = !GameInFocus && Overlay_Foreground_Is_Discord();
+	if ((!GameInFocus && !oop_overlay) || HiddenSurface == nullptr) {
 		return(-1);
 	}
 
@@ -668,121 +811,210 @@ int ShellScreenClass::Step(void)
 		Layout();
 	}
 
-	MouseX = (Get_Mouse_X() - OffX) / Scale;
-	MouseY = (Get_Mouse_Y() - OffY) / Scale;
-
-	ShellHitType const * hover = Find_Hit(MouseX, MouseY);
-	int hoverid = hover != nullptr ? hover->Id : -1;
-	int hoverarg = hover != nullptr ? hover->Arg : 0;
-	if (hoverid != HoverId || hoverarg != HoverArg) {
-		HoverId = hoverid;
-		HoverArg = hoverarg;
-		Dirty = true;
-	}
-
-	if (Dragging) {
-		if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) {
-			float fraction = DragVertical
-				? std::clamp((MouseY - DragY) / DragH, 0.0f, 1.0f)
-				: std::clamp((MouseX - DragX) / DragW, 0.0f, 1.0f);
-			Drag(DragId, DragArg, fraction);
-		} else {
-			Dragging = false;
-			Release(DragId, DragArg);
-		}
-		Dirty = true;
-	}
-
-	int wheel = Game_Window_Take_Wheel();
-	if (wheel != 0 && hover != nullptr) {
-		Wheel(hover->Id, hover->Arg, wheel > 0 ? 1 : -1);
-		Dirty = true;
-	}
-
 	int result = -1;
-	while (result == -1 && Keyboard->Check() != KN_NONE) {
-		int key = Keyboard->Get();
-		if (key & KN_RLSE_BIT) {
-			if ((key & 0xFF) == RepeatCode) {
-				RepeatCode = 0;
-			}
-			continue;
+	DWORD now = GetTickCount();
+	if (!GameInFocus || Overlay_Is_Active()) {
+		// While an overlay has focus or input, hold menu interaction still so clicks/keys/tips never leak through,
+		// while letting live lobby refreshes, animations and keepalive presents continue.
+		Dragging = false;
+		RepeatCode = 0;
+		Keyboard->Clear();
+		Game_Window_Take_Wheel();
+		if (ShellTip::Step(TipHover, std::string(), now, SHELL_TIP_DELAY, false)) {
+			Dirty = true;
 		}
-		int code = key & 0xFF;
-		Dirty = true;
+	} else {
+		MouseX = (Get_Mouse_X() - OffX) / Scale;
+		MouseY = (Get_Mouse_Y() - OffY) / Scale;
 
-		if (code == VK_LBUTTON || code == VK_RBUTTON) {
-			ClickButton = code;
-			hover = Find_Hit(MouseX, MouseY);
-			if (hover == nullptr) {
-				result = Click(-1, 0, 1);
-				continue;
+		ShellHitType const * hover = Find_Hit(MouseX, MouseY);
+		int hoverid = hover != nullptr ? hover->Id : -1;
+		int hoverarg = hover != nullptr ? hover->Arg : 0;
+		if (!Hits.empty()) {
+			if (!HoverPrimed) {
+				HoverPrimed = true;
+				LastHoverSfx = now;
+			} else if ((hoverid != HoverId || hoverarg != HoverArg) && hover != nullptr && Shell_Hit_Is_Interactive(*hover) && now - LastHoverSfx >= 35) {
+				Shell_Play_Sound(SHELL_SFX_ROLLOVER);
+				LastHoverSfx = now;
 			}
-			int direction = code == VK_LBUTTON ? 1 : -1;
-			if (hover->Id == SHELL_LOGO_HIT) {
-				if (direction > 0) Shell_Logo_Click(hover->Arg != 0);
-				continue;
-			}
-			if ((hover->Flags & SHELL_HIT_DRAG) && direction > 0) {
-				Dragging = true;
-				DragId = hover->Id;
-				DragArg = hover->Arg;
-				DragX = hover->X;
-				DragY = hover->Y;
-				DragW = std::max(hover->W, 1.0f);
-				DragH = std::max(hover->H, 1.0f);
-				DragVertical = (hover->H > hover->W);
+		}
+		if (hoverid != HoverId || hoverarg != HoverArg) {
+			HoverId = hoverid;
+			HoverArg = hoverarg;
+			Dirty = true;
+		}
+
+		if (Dragging) {
+			if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) {
 				float fraction = DragVertical
 					? std::clamp((MouseY - DragY) / DragH, 0.0f, 1.0f)
 					: std::clamp((MouseX - DragX) / DragW, 0.0f, 1.0f);
-				Drag(DragId, DragArg, fraction);
+				if (DragId == SHELL_DROPDOWN_SCROLL_HIT) {
+					Set_Dropdown_Scroll_Fraction(fraction);
+				} else {
+					Drag(DragId, DragArg, fraction);
+					if (!DragVertical && fabsf(fraction - LastDragFraction) >= 0.015f && now - LastDragSfx >= 60) {
+						Shell_Play_Sound(SHELL_SFX_TOGGLE, 960 + (int)(fraction * 80.0f));
+						LastDragFraction = fraction;
+						LastDragSfx = now;
+					}
+				}
+			} else {
+				Dragging = false;
+				if (DragId != SHELL_DROPDOWN_SCROLL_HIT) {
+					Release(DragId, DragArg);
+				}
+			}
+			Dirty = true;
+		}
+
+		int wheel = Game_Window_Take_Wheel();
+		if (wheel != 0 && hover != nullptr) {
+			int const step = wheel > 0 ? 1 : -1;
+			if (DropdownState.Open) {
+				if (hover->Id == SHELL_DROPDOWN_ITEM_HIT || hover->Id == SHELL_DROPDOWN_PANEL_HIT || hover->Id == SHELL_DROPDOWN_SCROLL_HIT) {
+					Step_Dropdown_Scroll(step);
+				}
+			} else {
+				if ((hover->Flags & (SHELL_HIT_CYCLE | SHELL_HIT_DRAG | SHELL_HIT_DROPDOWN)) != 0) {
+					Shell_Play_Sound(SHELL_SFX_TOGGLE, step > 0 ? 1050 : 940);
+				}
+				Wheel(hover->Id, hover->Arg, step);
+			}
+			Dirty = true;
+		}
+
+		while (result == -1 && Keyboard->Check() != KN_NONE) {
+			int key = Keyboard->Get();
+			if (key & KN_RLSE_BIT) {
+				if ((key & 0xFF) == RepeatCode) {
+					RepeatCode = 0;
+				}
 				continue;
 			}
-			// The left end of a cycler steps it back, like the arrow drawn there.
-			if ((hover->Flags & SHELL_HIT_CYCLE) && MouseX < hover->X + SHELL_CYCLER_ARROW) {
-				direction = -1;
-			}
-			result = Click(hover->Id, hover->Arg, direction);
-			continue;
-		}
-
-		// The first press of a key that repeats starts the repeat; Windows' own repeats are
-		// passed over so the timing is the same everywhere.
-		bool repeats = Repeats(code);
-		if (repeats && code == RepeatCode) {
-			continue;
-		}
-		if (repeats) {
-			RepeatCode = code;
-			RepeatKey = key;
-			RepeatNext = GetTickCount() + 450;
-		}
-		result = Key(code, key);
-	}
-	if (result != -1) {
-		return(result);
-	}
-
-	// Held keys repeat after a pause, as text fields do everywhere else.
-	DWORD now = GetTickCount();
-	if (RepeatCode != 0) {
-		if ((GetAsyncKeyState(RepeatCode) & 0x8000) == 0 || !Repeats(RepeatCode)) {
-			RepeatCode = 0;
-		} else if ((int)(now - RepeatNext) >= 0) {
-			RepeatNext = now + 33;
+			int code = key & 0xFF;
 			Dirty = true;
-			result = Key(RepeatCode, RepeatKey);
-			if (result != -1) {
+
+			if (code == VK_LBUTTON || code == VK_RBUTTON) {
+				ClickButton = code;
+				hover = Find_Hit(MouseX, MouseY);
+				if (hover == nullptr) {
+					result = Click(-1, 0, 1);
+					continue;
+				}
+				int direction = code == VK_LBUTTON ? 1 : -1;
+				if (DropdownState.Open) {
+					if (hover->Id == SHELL_DROPDOWN_DISMISS_HIT) {
+						Close_Dropdown();
+						Shell_Play_Sound(SHELL_SFX_BACK);
+						continue;
+					}
+					if (hover->Id == SHELL_DROPDOWN_PANEL_HIT) {
+						continue;
+					}
+					if (hover->Id == SHELL_DROPDOWN_ITEM_HIT) {
+						if (direction > 0) {
+							Accept_Dropdown_Item(hover->Arg);
+						}
+						continue;
+					}
+				}
+				if (hover->Id == SHELL_LOGO_HIT) {
+					if (direction > 0) Shell_Logo_Click(hover->Arg != 0);
+					continue;
+				}
+				if ((hover->Flags & SHELL_HIT_DRAG) && direction > 0) {
+					Dragging = true;
+					DragId = hover->Id;
+					DragArg = hover->Arg;
+					DragX = hover->X;
+					DragY = hover->Y;
+					DragW = std::max(hover->W, 1.0f);
+					DragH = std::max(hover->H, 1.0f);
+					DragVertical = (hover->H > hover->W);
+					float fraction = DragVertical
+						? std::clamp((MouseY - DragY) / DragH, 0.0f, 1.0f)
+						: std::clamp((MouseX - DragX) / DragW, 0.0f, 1.0f);
+					if (DragId == SHELL_DROPDOWN_SCROLL_HIT) {
+						Set_Dropdown_Scroll_Fraction(fraction);
+					} else {
+						Drag(DragId, DragArg, fraction);
+						if (!DragVertical) {
+							Shell_Play_Sound(SHELL_SFX_TOGGLE, 960 + (int)(fraction * 80.0f));
+						}
+					}
+					LastDragFraction = fraction;
+					LastDragSfx = now;
+					continue;
+				}
+				// The left end of a cycler steps it back, like the arrow drawn there.
+				if ((hover->Flags & SHELL_HIT_CYCLE) && MouseX < hover->X + SHELL_CYCLER_ARROW) {
+					direction = -1;
+				}
+				ShellHitType const clicked = *hover;
+				bool const was_dropdown = DropdownState.Open;
+				int const prev_trig_id = DropdownState.TriggerId;
+				int const prev_trig_arg = DropdownState.TriggerArg;
+				Shell_Play_Click_Sound(clicked, direction);
+				result = Click(clicked.Id, clicked.Arg, direction);
+				if ((clicked.Flags & SHELL_HIT_DROPDOWN) != 0 && result == -1) {
+					if (direction < 0) {
+						Shell_Play_Sound(SHELL_SFX_TOGGLE, 940);
+					} else if (DropdownState.Open && (!was_dropdown || DropdownState.TriggerId != prev_trig_id || DropdownState.TriggerArg != prev_trig_arg)) {
+						Shell_Play_Sound(SHELL_SFX_TOGGLE, 1050);
+					} else if (was_dropdown && !DropdownState.Open) {
+						Shell_Play_Sound(SHELL_SFX_BACK);
+					}
+				}
+				continue;
+			}
+
+			// The first press of a key that repeats starts the repeat; Windows' own repeats are
+			// passed over so the timing is the same everywhere.
+			bool repeats = Repeats(code);
+			if (repeats && code == RepeatCode) {
+				continue;
+			}
+			if (repeats) {
+				RepeatCode = code;
+				RepeatKey = key;
+				RepeatNext = GetTickCount() + 450;
+			}
+			if (code == VK_ESCAPE && DropdownState.Open) {
+				Close_Dropdown();
+				Shell_Play_Sound(SHELL_SFX_BACK);
+				continue;
+			}
+			if (code == VK_ESCAPE) {
+				Shell_Play_Sound(SHELL_SFX_BACK);
+			}
+			result = Key(code, key);
+		}
+		if (result != -1) {
+			return(result);
+		}
+
+		// Held keys repeat after a pause, as text fields do everywhere else.
+		if (RepeatCode != 0) {
+			if ((GetAsyncKeyState(RepeatCode) & 0x8000) == 0 || !Repeats(RepeatCode)) {
 				RepeatCode = 0;
-				return(result);
+			} else if ((int)(now - RepeatNext) >= 0) {
+				RepeatNext = now + 33;
+				Dirty = true;
+				result = Key(RepeatCode, RepeatKey);
+				if (result != -1) {
+					RepeatCode = 0;
+					return(result);
+				}
 			}
 		}
-	}
 
-	// A tip shows once the mouse has rested on its area, and goes when the mouse leaves it.
-	ShellTipType const * tip = Find_Tip(MouseX, MouseY);
-	if (ShellTip::Step(TipHover, tip != nullptr ? tip->Text : std::string(), now, SHELL_TIP_DELAY, Dragging)) {
-		Dirty = true;
+		// A tip shows once the mouse has rested on its area, and goes when the mouse leaves it.
+		ShellTipType const * tip = DropdownState.Open ? nullptr : Find_Tip(MouseX, MouseY);
+		if (ShellTip::Step(TipHover, tip != nullptr ? tip->Text : std::string(), now, SHELL_TIP_DELAY, Dragging)) {
+			Dirty = true;
+		}
 	}
 
 	if (Animating && now - LastAnimate >= 50) {
@@ -810,7 +1042,8 @@ int ShellScreenClass::Run(void)
 			break;
 		}
 
-		if (!GameInFocus) {
+		bool const oop_overlay = !GameInFocus && Overlay_Foreground_Is_Discord();
+		if (!GameInFocus && !oop_overlay) {
 			Sleep(50);
 			continue;
 		}
@@ -857,7 +1090,7 @@ void ShellScreenClass::Header(ShellCanvasClass & canvas, char const * title, cha
 			if (Is_Hover(tile.Hit, 0)) {
 				canvas.Frame(x, 96.0f, width, 104.0f, 4.0f, SHELL_WHITE);
 			}
-			Hit(x, 96.0f, width, 104.0f, tile.Hit, 0);
+			Hit(x, 96.0f, width, 104.0f, tile.Hit, 0, SHELL_HIT_BUTTON);
 		}
 		x += width + 12.0f;
 	}
@@ -905,7 +1138,11 @@ void ShellScreenClass::Button(ShellCanvasClass & canvas, float x, float y, float
 	}
 	canvas.Text(x + w / 2.0f, y + h / 2.0f - size * 0.5625f, label, SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_CENTER, 0.12f);
 	if (enabled) {
-		Hit(x, y, w, h, id, arg);
+		int flags = SHELL_HIT_BUTTON;
+		if (Shell_Is_Back_Button_Label(label)) {
+			flags |= SHELL_HIT_BACK;
+		}
+		Hit(x, y, w, h, id, arg, flags);
 	}
 }
 
@@ -933,7 +1170,7 @@ void ShellScreenClass::Toggle(ShellCanvasClass & canvas, float x, float y, bool 
 	canvas.Fill(on ? x + 52.0f : x + 6.0f, y + 6.0f, 38.0f, 36.0f, !enabled ? (on ? SHELL_RULE2 : SHELL_RULE) : (on ? SHELL_BLACK : SHELL_MUTED));
 	canvas.Text(x - 20.0f, y + 10.0f, on ? "ON" : "OFF", SHELL_FONT_MONO, 24.0f, enabled ? SHELL_MUTED : SHELL_RULE2, SHELL_ALIGN_RIGHT, 0.1f);
 	if (enabled) {
-		Hit(x - 100.0f, y - 8.0f, 204.0f, 64.0f, id, arg);
+		Hit(x - 100.0f, y - 8.0f, 204.0f, 64.0f, id, arg, SHELL_HIT_TOGGLE | (on ? SHELL_HIT_STATE_ON : 0));
 	}
 }
 
@@ -984,6 +1221,278 @@ void ShellScreenClass::Compact_Cycler(ShellCanvasClass & canvas, float x, float 
 }
 
 
+std::vector<ShellDropdown::OptionType> Shell_Color_Dropdown_Options(
+	bool include_random,
+	int random_value,
+	int color_offset,
+	unsigned taken_mask,
+	int current_value)
+{
+	return(ShellDropdown::Build_Color_Options(
+		include_random,
+		random_value,
+		color_offset,
+		PlayerColors::COUNT,
+		taken_mask,
+		current_value,
+		[](int color_index) {return(Player_Color_Name(color_index));},
+		[](int color_index) {return(Shell_Colorref_To_RGB(PlayerColorTable[color_index]));}
+	));
+}
+
+
+void ShellScreenClass::Dropdown(ShellCanvasClass & canvas, float x, float y, float w, float h, char const * value, int id, int arg, bool enabled, unsigned swatch)
+{
+	bool const open = Dropdown_Open(id, arg);
+	bool const hover = enabled && Is_Hover(id, arg);
+	bool const compact = (w < 210.0f || h < 54.0f);
+	float const pad_l = compact ? 14.0f : 20.0f;
+	float const chevron_w = compact ? 36.0f : 48.0f;
+	canvas.Fill(x, y, w, h, open || hover ? SHELL_PANEL2 : SHELL_PANEL);
+	canvas.Frame(x, y, w, h, 2.0f, open ? SHELL_WHITE : (hover ? SHELL_SOFT : SHELL_RULE));
+	unsigned const ink = enabled ? SHELL_WHITE : SHELL_RULE2;
+	float textx = x + pad_l;
+	if (swatch != 0xFFFFFFFF) {
+		float const box = compact ? std::min(28.0f, h - 14.0f) : std::min(34.0f, h - 16.0f);
+		canvas.Fill(textx, y + (h - box) / 2.0f, box, box, swatch);
+		canvas.Frame(textx, y + (h - box) / 2.0f, box, box, 2.0f, SHELL_RULE2);
+		textx += box + (compact ? 10.0f : 16.0f);
+	}
+	float const fontsize = compact ? 24.0f : 28.0f;
+	Marquee(canvas, textx, y + h / 2.0f - fontsize * 0.56f, std::max(24.0f, x + w - chevron_w - textx), value, SHELL_FONT_BODY, fontsize, ink);
+	if (enabled) {
+		unsigned const tint = open || hover ? SHELL_WHITE : SHELL_MUTED;
+		float const cx = x + w - chevron_w * 0.5f;
+		float const cy = y + h * 0.5f;
+		float const s = compact ? 6.0f : 8.0f;
+		if (open) {
+			float pts[] = {cx - s, cy + s * 0.45f, cx, cy - s * 0.45f, cx + s, cy + s * 0.45f};
+			canvas.Polyline(pts, 3, compact ? 2.5f : 3.0f, tint);
+		} else {
+			float pts[] = {cx - s, cy - s * 0.45f, cx, cy + s * 0.45f, cx + s, cy - s * 0.45f};
+			canvas.Polyline(pts, 3, compact ? 2.5f : 3.0f, tint);
+		}
+		Hit(x, y, w, h, id, arg, SHELL_HIT_DROPDOWN);
+	}
+}
+
+
+void ShellScreenClass::Open_Dropdown(int id, int arg, int selected, std::vector<ShellDropdown::OptionType> options)
+{
+	if (options.empty()) {
+		Close_Dropdown();
+		return;
+	}
+	ShellHitType const * anchor = nullptr;
+	for (auto it = Hits.rbegin(); it != Hits.rend(); ++it) {
+		if (it->Id == id && it->Arg == arg && (it->Flags & SHELL_HIT_DROPDOWN) != 0) {
+			anchor = &(*it);
+			break;
+		}
+	}
+	DropdownState.Open = true;
+	DropdownState.TriggerId = id;
+	DropdownState.TriggerArg = arg;
+	DropdownState.SelectedValue = selected;
+	DropdownState.Options = std::move(options);
+	if (anchor != nullptr) {
+		DropdownState.AnchorX = anchor->X;
+		DropdownState.AnchorY = anchor->Y;
+		DropdownState.AnchorW = anchor->W;
+		DropdownState.AnchorH = anchor->H;
+	}
+	float const view_w = (Box_Width() > 0.0f && Box_Height() > 0.0f) ? Box_Width() : (float)SHELL_DESIGN_WIDTH;
+	float const view_h = (Box_Width() > 0.0f && Box_Height() > 0.0f) ? Box_Height() : (float)SHELL_DESIGN_HEIGHT;
+	ShellDropdown::LayoutType const lp = ShellDropdown::Compute_Layout(
+		DropdownState.AnchorX, DropdownState.AnchorY, DropdownState.AnchorW, DropdownState.AnchorH,
+		(int)DropdownState.Options.size(), 0, view_w, view_h);
+	int selected_index = -1;
+	for (int i = 0; i < (int)DropdownState.Options.size(); ++i) {
+		if (DropdownState.Options[i].Value == selected) {
+			selected_index = i;
+			break;
+		}
+	}
+	DropdownState.Scroll = ShellDropdown::Scroll_To_Ensure_Visible(0, selected_index, (int)DropdownState.Options.size(), lp.VisibleRows);
+	Dirty = true;
+}
+
+
+void ShellScreenClass::Close_Dropdown(void)
+{
+	if (!DropdownState.Open) {
+		return;
+	}
+	DropdownState.Open = false;
+	DropdownState.TriggerId = -1;
+	DropdownState.TriggerArg = 0;
+	DropdownState.Scroll = 0;
+	DropdownState.Options.clear();
+	if (Dragging && DragId == SHELL_DROPDOWN_SCROLL_HIT) {
+		Dragging = false;
+	}
+	Dirty = true;
+}
+
+
+void ShellScreenClass::Set_Dropdown_Scroll_Fraction(float fraction)
+{
+	if (!DropdownState.Open || DropdownState.Options.empty()) {
+		return;
+	}
+	float const view_w = (Box_Width() > 0.0f && Box_Height() > 0.0f) ? Box_Width() : (float)SHELL_DESIGN_WIDTH;
+	float const view_h = (Box_Width() > 0.0f && Box_Height() > 0.0f) ? Box_Height() : (float)SHELL_DESIGN_HEIGHT;
+	ShellDropdown::LayoutType const lp = ShellDropdown::Compute_Layout(
+		DropdownState.AnchorX, DropdownState.AnchorY, DropdownState.AnchorW, DropdownState.AnchorH,
+		(int)DropdownState.Options.size(), DropdownState.Scroll, view_w, view_h);
+	if (lp.MaxScroll > 0) {
+		DropdownState.Scroll = std::clamp((int)std::lround(fraction * lp.MaxScroll), 0, lp.MaxScroll);
+		Dirty = true;
+	}
+}
+
+
+void ShellScreenClass::Step_Dropdown_Scroll(int steps)
+{
+	if (!DropdownState.Open || DropdownState.Options.empty() || steps == 0) {
+		return;
+	}
+	float const view_w = (Box_Width() > 0.0f && Box_Height() > 0.0f) ? Box_Width() : (float)SHELL_DESIGN_WIDTH;
+	float const view_h = (Box_Width() > 0.0f && Box_Height() > 0.0f) ? Box_Height() : (float)SHELL_DESIGN_HEIGHT;
+	ShellDropdown::LayoutType const lp = ShellDropdown::Compute_Layout(
+		DropdownState.AnchorX, DropdownState.AnchorY, DropdownState.AnchorW, DropdownState.AnchorH,
+		(int)DropdownState.Options.size(), DropdownState.Scroll, view_w, view_h);
+	if (lp.MaxScroll <= 0) {
+		return;
+	}
+	int const old_scroll = DropdownState.Scroll;
+	int const amount = (lp.MaxScroll > 8) ? 2 : 1;
+	DropdownState.Scroll = std::clamp(DropdownState.Scroll + (steps > 0 ? -amount : amount), 0, lp.MaxScroll);
+	if (DropdownState.Scroll != old_scroll) {
+		Shell_Play_Sound(SHELL_SFX_TOGGLE, steps > 0 ? 1050 : 940);
+		Dirty = true;
+	}
+}
+
+
+void ShellScreenClass::Accept_Dropdown_Item(int index)
+{
+	if (!DropdownState.Open || index < 0 || index >= (int)DropdownState.Options.size()) {
+		return;
+	}
+	ShellDropdown::OptionType const opt = DropdownState.Options[index];
+	if (opt.Disabled) {
+		return;
+	}
+	int const tid = DropdownState.TriggerId;
+	int const targ = DropdownState.TriggerArg;
+	Close_Dropdown();
+	Shell_Play_Sound(SHELL_SFX_SELECT);
+	Select_Dropdown(tid, targ, opt.Value);
+}
+
+
+void ShellScreenClass::Draw_Dropdown(ShellCanvasClass & canvas)
+{
+	if (!DropdownState.Open) {
+		return;
+	}
+	ShellHitType const * anchor = nullptr;
+	for (auto it = Hits.rbegin(); it != Hits.rend(); ++it) {
+		if (it->Id == DropdownState.TriggerId && it->Arg == DropdownState.TriggerArg && (it->Flags & SHELL_HIT_DROPDOWN) != 0) {
+			anchor = &(*it);
+			break;
+		}
+	}
+	if (anchor == nullptr || DropdownState.Options.empty()) {
+		Close_Dropdown();
+		return;
+	}
+	DropdownState.AnchorX = anchor->X;
+	DropdownState.AnchorY = anchor->Y;
+	DropdownState.AnchorW = anchor->W;
+	DropdownState.AnchorH = anchor->H;
+
+	float const view_w = (Box_Width() > 0.0f && Box_Height() > 0.0f) ? Box_Width() : (float)SHELL_DESIGN_WIDTH;
+	float const view_h = (Box_Width() > 0.0f && Box_Height() > 0.0f) ? Box_Height() : (float)SHELL_DESIGN_HEIGHT;
+	ShellDropdown::LayoutType const lp = ShellDropdown::Compute_Layout(
+		DropdownState.AnchorX, DropdownState.AnchorY, DropdownState.AnchorW, DropdownState.AnchorH,
+		(int)DropdownState.Options.size(), DropdownState.Scroll, view_w, view_h);
+	DropdownState.Scroll = lp.Scroll;
+
+	canvas.Fill(lp.X - 4.0f, lp.Y - 4.0f, lp.W + 8.0f, lp.H + 8.0f, SHELL_BLACK, 180);
+	canvas.Fill(lp.X, lp.Y, lp.W, lp.H, SHELL_BLACK, 250);
+	canvas.Frame(lp.X, lp.Y, lp.W, lp.H, 2.0f, SHELL_WHITE);
+
+	Hit(-4000.0f, -4000.0f, 12000.0f, 10000.0f, SHELL_DROPDOWN_DISMISS_HIT, 0, SHELL_HIT_BACK);
+	Hit(lp.X, lp.Y, lp.W, lp.H, SHELL_DROPDOWN_PANEL_HIT, 0, SHELL_HIT_PLAIN);
+
+	float const rw = lp.W - lp.Pad * 2.0f - (lp.HasScrollbar ? lp.ScrollbarW + 6.0f : 0.0f);
+	float const rx = lp.X + lp.Pad;
+	float const sw = std::min(30.0f, lp.RowH - 14.0f);
+	float const fontsize = lp.RowH >= 48.0f ? 26.0f : 23.0f;
+
+	for (int row = 0; row < lp.VisibleRows; ++row) {
+		int const idx = lp.Scroll + row;
+		if (idx < 0 || idx >= (int)DropdownState.Options.size()) {
+			break;
+		}
+		ShellDropdown::OptionType const & opt = DropdownState.Options[idx];
+		float const ry = lp.Y + lp.Pad + row * lp.RowH;
+		bool const selected = (opt.Value == DropdownState.SelectedValue);
+		bool const hovered = !opt.Disabled && Is_Hover(SHELL_DROPDOWN_ITEM_HIT, idx);
+
+		if (selected || hovered) {
+			canvas.Fill(rx, ry, rw, lp.RowH - 2.0f, SHELL_PANEL2);
+		}
+		if (selected) {
+			canvas.Fill(rx, ry, 4.0f, lp.RowH - 2.0f, SHELL_GREEN);
+		}
+
+		float const sy = ry + (lp.RowH - 2.0f - sw) * 0.5f;
+		float const sx = rx + 12.0f;
+		if (opt.Swatch != 0xFFFFFFFF) {
+			if (opt.Disabled) {
+				canvas.Fill(sx, sy, sw, sw, opt.Swatch, 75);
+				canvas.Frame(sx, sy, sw, sw, 2.0f, SHELL_RULE);
+				canvas.Line(sx + 3.0f, sy + sw - 3.0f, sx + sw - 3.0f, sy + 3.0f, 2.0f, SHELL_RULE2);
+			} else {
+				canvas.Fill(sx, sy, sw, sw, opt.Swatch);
+				canvas.Frame(sx, sy, sw, sw, 2.0f, selected || hovered ? SHELL_WHITE : SHELL_RULE2);
+			}
+		} else {
+			canvas.Fill(sx, sy, sw, sw, SHELL_PANEL);
+			canvas.Frame(sx, sy, sw, sw, 2.0f, opt.Disabled ? SHELL_RULE : SHELL_MUTED);
+		}
+
+		float const tx = sx + sw + 14.0f;
+		float const right_pad = selected ? 34.0f : 10.0f;
+		unsigned const ink = opt.Disabled ? SHELL_RULE2 : (selected || hovered ? SHELL_WHITE : SHELL_SOFT);
+		Marquee(canvas, tx, ry + (lp.RowH - 2.0f) * 0.5f - fontsize * 0.56f, std::max(40.0f, rx + rw - right_pad - tx), opt.Label.c_str(), SHELL_FONT_BODY, fontsize, ink);
+
+		if (selected) {
+			float const cx = rx + rw - 28.0f;
+			float const cy = ry + (lp.RowH - 2.0f) * 0.5f;
+			float tick[] = {cx, cy, cx + 6.0f, cy + 6.0f, cx + 16.0f, cy - 6.0f};
+			canvas.Polyline(tick, 3, 3.0f, SHELL_GREEN);
+		}
+
+		if (!opt.Disabled) {
+			Hit(rx, ry, rw, lp.RowH, SHELL_DROPDOWN_ITEM_HIT, idx, SHELL_HIT_BUTTON | (selected ? SHELL_HIT_STATE_ON : 0));
+		}
+	}
+
+	if (lp.HasScrollbar) {
+		float const track_y = lp.Y + lp.Pad;
+		float const track_h = std::max(1.0f, lp.H - lp.Pad * 2.0f);
+		canvas.Fill(lp.ScrollbarX + lp.ScrollbarW * 0.5f - 2.0f, track_y, 4.0f, track_h, SHELL_RULE);
+		bool const sb_hover = Is_Hover_Id(SHELL_DROPDOWN_SCROLL_HIT);
+		canvas.Fill(lp.ScrollbarX + 6.0f, lp.ThumbY, lp.ScrollbarW - 12.0f, lp.ThumbH, sb_hover ? SHELL_WHITE : SHELL_MUTED);
+		Hit(lp.ScrollbarX, track_y, lp.ScrollbarW, track_h, SHELL_DROPDOWN_SCROLL_HIT, 0, SHELL_HIT_DRAG);
+	}
+}
+
+
 void ShellScreenClass::Checkbox(ShellCanvasClass & canvas, float x, float y, float w, char const * label, bool on, int id, int arg, bool enabled)
 {
 	bool hover = enabled && Is_Hover(id, arg);
@@ -995,7 +1504,7 @@ void ShellScreenClass::Checkbox(ShellCanvasClass & canvas, float x, float y, flo
 	}
 	canvas.Text(x + 68.0f, y + 4.0f, label, SHELL_FONT_BODY, 28.0f, !enabled ? SHELL_RULE2 : (hover ? SHELL_WHITE : SHELL_SOFT));
 	if (enabled) {
-		Hit(x - 8.0f, y - 10.0f, w, 64.0f, id, arg);
+		Hit(x - 8.0f, y - 10.0f, w, 64.0f, id, arg, SHELL_HIT_CHECK | (on ? SHELL_HIT_STATE_ON : 0));
 	}
 }
 

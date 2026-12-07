@@ -88,6 +88,7 @@
 #include "damagekeys.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <windef.h>
 
 
@@ -299,7 +300,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 		for (int y = -seedradius; y <= seedradius; y++) {
 			for (int x = -seedradius; x <= seedradius; x++) {
 				Cell const seedcell(center.X + x, center.Y + y);
-				if (abs(x) + abs(y) <= seedradius && Map.In_Radar(seedcell) && Map[seedcell].Cell_Building() == NULL) {
+				if (abs(x) + abs(y) <= seedradius && Map.In_Local_Radar(seedcell) && Map[seedcell].Cell_Building() == NULL) {
 					planted += Map[seedcell].Place_Tiberium((TiberiumType)warhead->SeedTiberium, warhead->SeedStage) ? 1 : 0;
 				}
 			}
@@ -348,7 +349,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 		for (index = 0; index < Units.Count(); index++) {
 			UnitClass * unit = Units[index];
 
-			bool const flies = unit->Class->IsJellyfish || (Rulesets::Is_Definitive() && unit->Class->Locomotor == CLSID_JumpjetLocomotion);
+			bool const flies = unit->Class->IsJellyfish || unit->Class->Locomotor == CLSID_JumpjetLocomotion || unit->Class->Locomotor == CLSID_FlyerLocomotion || unit->Class->Locomotor == CLSID_LevitateLocomotion;
 			if (unit->IsActive && flies) {
 				if (unit->IsDown && unit->Strength > 0) {
 					distance = coord.Distance_To(unit->PositionCoord);
@@ -363,6 +364,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 	}
 
 	CellClass *cptr = cellptr;
+	DamageFX::Explosion_Hit(coord, strength, warhead);
 	ObjectClass *impacto;
 	bool isbridge = false;
 	if (cptr->IsUnderBridge && coord.Z > Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT / 2) {
@@ -484,8 +486,9 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 	**	If there is a wall present at this location, it may be destroyed. Check to
 	**	make sure that the warhead is of the kind that can destroy walls.
 	*/
+	bool const near_ground = std::abs(coord.Z - Map.Get_Height_GL(coord)) < LEVEL_LEPTON_H;
 	cellptr = &Map[cell];
-	if (cellptr->Overlay != OVERLAY_NONE) {
+	if (near_ground && cellptr->Overlay != OVERLAY_NONE) {
 		OverlayTypeClass const * optr = OverlayTypes[cellptr->Overlay];
 
 		if (optr->IsChainReaction && (!optr->IsTiberium || warhead->IsTiberiumDestroyer) && dochainreaction) {
@@ -494,7 +497,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 			cellptr->Reduce_Tiberium(strength / 10);
 		}
 
-		if (optr->IsWall || (cellptr->Overlay >= OVERLAY_LOWBRIDGE_FIRST && cellptr->Overlay <= OVERLAY_LOWBRIDGE_LAST)) {
+		if (optr->IsWall || Overlay_Is_Any_Low_Bridge(cellptr->Overlay)) {
 			DamageFX::Cell_Hit(coord, strength, warhead);	// Render-only scorch on the piece.
 		}
 
@@ -575,7 +578,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 			}
 		}
 
-		if (cellptr->Overlay >= OVERLAY_LOWBRIDGE_01 && cellptr->Overlay <= OVERLAY_LOWBRIDGE_26) {
+		if (near_ground && Overlay_Is_Standing_Low_Bridge(cellptr->Overlay)) {
 			if (warhead == Rule->IonCannonWarhead || Random_Pick(1, Rule->BridgeStrength) < strength) {
 				bool destroyed = Map.Damage_Low_Bridge(cell);
 				Map.Damage_Low_Bridge(cell);
@@ -586,7 +589,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 		}
 	}
 
-	if (cellptr->Overlay != OVERLAY_NONE && OverlayTypes[cellptr->Overlay]->IsExplosive) {
+	if (near_ground && cellptr->Overlay != OVERLAY_NONE && OverlayTypes[cellptr->Overlay]->IsExplosive) {
 		cellptr->Register_For_Redraw();
 		cellptr->Overlay = OVERLAY_NONE;
 		cellptr->Recalc_Attributes();
@@ -617,13 +620,13 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 		}
 	}
 
-	if (strength > warhead->DeformThreshhold) {
+	if (near_ground && strength > warhead->DeformThreshhold) {
 		if (Percent_Chance((strength * 0.01) * warhead->Deform * 100.0) && !(Map[coord].IsUnderBridge && coord.Z >= BRIDGE_LEPTON_HEIGHT + Map.Get_Height_GL(coord))) {
 			Map.Deform_Terrain(coord.As_Cell(), false);
 		}
 	}
 
-	if (cellptr->Is_Tile_Destroyable_Cliff()) {
+	if (near_ground && cellptr->Is_Tile_Destroyable_Cliff()) {
 		if (Percent_Chance(Rule->CollapseChance)) {
 			Map.Collapse_Cliff(cellptr);
 		}
@@ -642,7 +645,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 		}
 	}
 
-	if ((warhead->IsWallDestroyer || warhead->IsFire) && !(Map[coord].IsUnderBridge && coord.Z >= BRIDGE_LEPTON_HEIGHT + Map.Get_Height_GL(coord))) {
+	if (near_ground && (warhead->IsWallDestroyer || warhead->IsFire) && !(Map[coord].IsUnderBridge && coord.Z >= BRIDGE_LEPTON_HEIGHT + Map.Get_Height_GL(coord))) {
 		Map.DirtyIceCells.Clear();
 		if (Map.Crack_Ice(cellptr, NULL)) {
 			Map.Recalc_Ice_Cells();
@@ -728,7 +731,9 @@ void Combat_Lighting(Coord coord, int damage, WarheadTypeClass const * warhead, 
 		ShaderFX::Blast_Note(coord, damage, warhead);
 	}
 
-	if (forced || warhead != NULL && warhead->IsBright) {
+	bool const ion_wh = (warhead != NULL && warhead == Rule->IonCannonWarhead);
+	bool const c4_wh = (warhead != NULL && warhead == Rule->C4Warhead);
+	if (forced || ion_wh || c4_wh || (warhead != NULL && (warhead->IsBright || warhead->IsEMEffect))) {
 		damage *= 64;
 		int size = damage >> 8;
 		if (size >= 63) {
@@ -740,7 +745,13 @@ void Combat_Lighting(Coord coord, int damage, WarheadTypeClass const * warhead, 
 		new SpotLightClass(coord, size);
 
 		// Glow scales with the clamped flash size; the raw damage was scaled by 64 above.
-		LightSourceClass::Register_Explosion_Light(coord, size * 3);
+		if (ion_wh || (warhead != NULL && (warhead == Rule->IonStormWarhead || warhead->IsEMEffect))) {
+			LightSourceClass::Register_Explosion_Light(coord, size * 3, 450, 1050, 1500, ion_wh ? 8 : 5);
+		} else if (warhead != NULL && (_stricmp(warhead->IniName, "PlasmaWH") == 0 || _stricmp(warhead->IniName, "Gas") == 0)) {
+			LightSourceClass::Register_Explosion_Light(coord, size * 3, 450, 1300, 450, 5);
+		} else {
+			LightSourceClass::Register_Explosion_Light(coord, size * 3);
+		}
 	}
 }
 

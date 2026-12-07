@@ -32,6 +32,9 @@ class MixFileClass : public Node<MixFileClass *>
 		MixFileClass(char const *filename, PKey const * key);
 		virtual ~MixFileClass(void);
 
+		bool Is_Valid(void) const {return(Node<MixFileClass *>::Is_Valid() && HeaderBuffer != NULL);}
+		bool Contains_Cached_Pointer(void const * ptr) const;
+
 		static bool Free(char const *filename);
 		void Free(void);
 		bool Cache(Buffer const * buffer = NULL);
@@ -44,6 +47,10 @@ class MixFileClass : public Node<MixFileClass *>
 		// theater's archive); the copy lives for the session and is never to be freed. NULL if
 		// either is missing.
 		static void const * Retrieve_From(char const * mixname, char const * filename, PKey const * key);
+
+		// Allocates and returns a fresh caller-owned copy (delete []) of one file from the named
+		// mixfile, suitable for demand-loaded types that free their buffer. NULL if missing.
+		static void * Copy_From(char const * mixname, char const * filename, PKey const * key);
 
 		// Gives a file inside one particular mixfile a name of its own. Both game discs carry
 		// a file called INTRO.VQA, so only the first one registered can be found by that name;

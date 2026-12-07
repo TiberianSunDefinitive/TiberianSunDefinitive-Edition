@@ -30,6 +30,7 @@ keys:
   - IonCannonWarhead
   - IsPowered
   - ManualControl
+  - MissileLaunchedVoice
   - NodHunterSeeker
   - NukeSilo
   - RechargeTime
@@ -255,7 +256,7 @@ The blast lands at the target cell, at the height of that cell's terrain. Over w
 
 An ordinary weapon of either behavior searches the declared BuildingTypes for the first [`NukeSilo=yes`](/keys/nukesilo/) type that names this weapon in `SuperWeapon=` or `SuperWeapon2=`, then looks for one of the house's structures of that type. That silo takes the missile mission, and the target is stored on the house as a single value, so a second launch overwrites a destination the silo has not yet read. A missile already in flight keeps the cell it was launched against.
 
-The silo opens its door, holds it, and launches a projectile drawn from the fired weapon's `WeaponType=`: its projectile, warhead, maximum speed and projectile range, carrying a hard-coded strength of 200, released 160 leptons — five eighths of a cell — north of the structure's center and pointed straight up. The launch-detected announcement plays whenever the launching house is not player-controlled. The door then closes and the structure returns to guard.
+The silo opens its door, holds it, and launches a projectile drawn from the fired weapon's `WeaponType=`: its projectile, warhead, maximum speed and projectile range, carrying a hard-coded strength of 200, released 160 leptons — five eighths of a cell — north of the structure's center and pointed straight up. The [`MissileLaunchedVoice`](/keys/missilelaunchedvoice/) announcement plays whenever the launching house is not player-controlled (defaulting to `VOX_MISSILE_LAUNCH_DETECTED`). The door then closes and the structure returns to guard.
 
 A one-time missile has no silo at all. It is created from the map edge closest to the target, out of the hard-coded weapon `MultiLauncher` or `ChemLauncher` according to the behavior, at a hard-coded range of `100000`, which is longer than any map is wide.
 

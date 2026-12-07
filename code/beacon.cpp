@@ -209,6 +209,25 @@ void Queue_Beacon_Event(EventClass::EventType type, int slot, Cell const & where
 }
 
 
+bool Slot_Is_Pending(int slot)
+{
+	if (slot < 0 || slot >= BEACON_PER_HOUSE) {
+		return(false);
+	}
+	int const asked = _PendingFrame[slot];
+	return(asked >= 0 && Frame >= asked && Frame - asked < BEACON_PENDING_FRAMES);
+}
+
+
+bool Slot_May_Accept_Label(int slot)
+{
+	if (!Local_Player_May_Place() || slot < 0 || slot >= BEACON_PER_HOUSE) {
+		return(false);
+	}
+	return(Find_Beacon(PlayerPtr->HeapID, slot) >= 0 || Slot_Is_Pending(slot));
+}
+
+
 /// <summary>
 /// Picks the slot the local player's next beacon takes: the first that neither holds a
 /// beacon nor was asked for a moment ago by an event still on its way.
@@ -217,11 +236,7 @@ void Queue_Beacon_Event(EventClass::EventType type, int slot, Cell const & where
 int Free_Local_Slot(void)
 {
 	for (int slot = 0; slot < BEACON_PER_HOUSE; slot++) {
-		if (Find_Beacon(PlayerPtr->HeapID, slot) >= 0) {
-			continue;
-		}
-		int const asked = _PendingFrame[slot];
-		if (asked >= 0 && Frame >= asked && Frame - asked < BEACON_PENDING_FRAMES) {
+		if (Find_Beacon(PlayerPtr->HeapID, slot) >= 0 || Slot_Is_Pending(slot)) {
 			continue;
 		}
 		return(slot);
@@ -254,6 +269,9 @@ void Begin_Label(int slot)
 /// </summary>
 void Send_Label(int slot, char const * typed)
 {
+	if (typed == NULL || !Slot_May_Accept_Label(slot)) {
+		return;
+	}
 	char label[BEACON_LABEL_MAX + 1];
 	int length = 0;
 	while (*typed == ' ') {
@@ -599,15 +617,25 @@ void Beacon_Execute_Event(EventClass const & event)
 /// </summary>
 void Beacon_Clear(void)
 {
+	Close_Label(false);
 	_Beacons.clear();
 	_Placing = false;
 	_SelectedSlot = -1;
 	_HoverSlot = -1;
-	_LabelSlot = -1;
 	for (int slot = 0; slot < BEACON_PER_HOUSE; slot++) {
 		_PendingFrame[slot] = -1;
 	}
 	_RadarPixels.clear();
+}
+
+
+void Beacon_Unselect(void)
+{
+	Close_Label(false);
+	if (_SelectedSlot >= 0) {
+		_SelectedSlot = -1;
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+	}
 }
 
 
@@ -646,6 +674,10 @@ bool Beacon_Save(IStream * stream)
 /// <returns>bool; Was the stream read to its end?</returns>
 bool Beacon_Load(IStream * stream)
 {
+	Close_Label(false);
+	_SelectedSlot = -1;
+	_HoverSlot = -1;
+	_Placing = false;
 	_Beacons.clear();
 	if (stream == NULL) {
 		return(false);
@@ -749,7 +781,11 @@ bool Beacon_Is_Placing(void)
 /// <returns>bool; Was the key used here?</returns>
 bool Beacon_Keyboard(KeyNumType & input)
 {
-	if (input == KN_NONE || PlayerPtr == NULL) {
+	if (input == KN_NONE) {
+		return(false);
+	}
+	if (PlayerPtr == NULL) {
+		Close_Label(false);
 		return(false);
 	}
 	int const code = int(input);
@@ -759,13 +795,14 @@ bool Beacon_Keyboard(KeyNumType & input)
 
 	/*
 	 * A label is being typed: the entry line takes the key. Enter on an empty line and Escape
-	 * both close it without a label.
+	 * both close it without a label. If the player can no longer place or the beacon is gone,
+	 * drop the draft without sending.
 	 */
 	if (_LabelSlot >= 0) {
-		if (!Session.Messages.Is_Edit()) {
-			_LabelSlot = -1;
+		int const slot = _LabelSlot;
+		if (!Session.Messages.Is_Edit() || !Slot_May_Accept_Label(slot)) {
+			Close_Label(false);
 		} else {
-			int const slot = _LabelSlot;
 			bool const is_return = ((code & 0xFF) == (KN_RETURN & 0xFF)) && !(code & KN_RLSE_BIT);
 
 			// Delete while the label is still open takes the beacon away, label and all.
@@ -775,9 +812,7 @@ bool Beacon_Keyboard(KeyNumType & input)
 				return(true);
 			}
 			if (is_return && Session.Messages.Get_Edit_Buf()[0] == '\0') {
-				Session.Messages.Remove_Edit();
-				_LabelSlot = -1;
-				Map.Flag_To_Redraw(GS_REDRAW_ALL);
+				Close_Label(false);
 				return(true);
 			}
 			int const result = Session.Messages.Input(input);
@@ -844,7 +879,7 @@ bool Beacon_Keyboard(KeyNumType & input)
 /// selected units; outside placement mode an object under the mouse takes the click instead.
 /// Otherwise, in placement mode the click places a beacon at the cell and opens the label
 /// entry. Any other click drops the beacon selection and is left to the game. A label still
-/// being typed is sent as it stands by any click.
+/// being typed is cancelled without sending by any click.
 /// </summary>
 /// <param name="cell">The cell under the mouse.</param>
 /// <param name="object">The object under the mouse, if any.</param>
@@ -853,7 +888,7 @@ bool Beacon_Keyboard(KeyNumType & input)
 /// <returns>bool; Did the click place or select a beacon?</returns>
 bool Beacon_Left_Click(Cell const & cell, ObjectClass const * object, bool dragging, bool on_radar)
 {
-	Close_Label(true);
+	Close_Label(false);
 
 	int hit = -1;
 	if (!on_radar && (!dragging || _Placing) && Local_Player_May_Place() && (object == NULL || _Placing)) {
@@ -909,7 +944,7 @@ bool Beacon_Left_Click(Cell const & cell, ObjectClass const * object, bool dragg
 /// <returns>bool; Was placement mode on? The click is then spent here.</returns>
 bool Beacon_Cancel_Placement(void)
 {
-	Close_Label(true);
+	Close_Label(false);
 	_SelectedSlot = -1;
 	if (!_Placing) {
 		return(false);

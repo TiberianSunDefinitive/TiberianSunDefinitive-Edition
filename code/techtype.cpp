@@ -25,6 +25,7 @@
 #include "bullettype.h"
 #include "cell.h"
 #include "combat.h"
+#include "conquer.h"
 #include "findmake.h"
 #include "globals.h"
 #include "ilocos.h"
@@ -136,8 +137,9 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	Rotation(0),
 	ROT(0),
 	Points(0),
-	CollateralDamageCoefficient(.33f),
-	IsCollateralExplicit(false),
+	CollateralDamageCoefficient(1.0f),
+	IsMZoneExplicit(false),
+	IsSpeedTypeExplicit(false),
 	WalkRate(1),
 	SpecialThreatValue(0),
 	MyEffectivenessCoefficient(0),
@@ -167,6 +169,7 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	DeployTime(0),
 	FireAngle(8),
 	PipScale(PIPSCALE_NONE),
+	PipWrap(0),
 	Dock(),
 	DeploysInto(NULL),
 	UndeploysInto(NULL),
@@ -243,7 +246,13 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	CloakSound(VOC_NONE),
 	UncloakSound(VOC_NONE),
 	EnterTransportSound(VOC_NONE),
-	LeaveTransportSound(VOC_NONE)
+	LeaveTransportSound(VOC_NONE),
+	IsSpawned(false),
+	CanShakeScreen(true),
+	ShakeScreenMinX(DestructionShake::DEFAULT_MIN_X),
+	ShakeScreenMaxX(DestructionShake::DEFAULT_MAX_X),
+	ShakeScreenMinY(DestructionShake::DEFAULT_MIN_Y),
+	ShakeScreenMaxY(DestructionShake::DEFAULT_MAX_Y)
 {
 	IsSentient = true;
 
@@ -533,25 +542,11 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 
 		// The rules file starts over; a map section read afterwards keeps what the rules gave.
 		if (&ini == RuleINI) {
-			IsCollateralExplicit = false;
+			IsMZoneExplicit = false;
+			IsSpeedTypeExplicit = false;
+			CollateralDamageCoefficient = (RTTI == RTTI_INFANTRYTYPE) ? 0.66f : 1.0f;
 		}
-		if (!IsCollateralExplicit) {
-			if (RTTI == RTTI_INFANTRYTYPE) {
-				/// This routine runs before InfantryTypeClass reads its own flags, so IsCyborg is
-				/// still false on the first pass through the rules.
-				if (((InfantryTypeClass *)this)->IsCyborg) {
-					CollateralDamageCoefficient = 0.33f;
-				} else {
-					CollateralDamageCoefficient = 0.66f;
-				}
-			} else {
-				CollateralDamageCoefficient = 1.0;
-			}
-		}
-		if (ini.Is_Present(Name(), "CollateralDamageCoefficient")) {
-			CollateralDamageCoefficient = ini.Get_Float(Name(), "CollateralDamageCoefficient", CollateralDamageCoefficient);
-			IsCollateralExplicit = true;
-		}
+		CollateralDamageCoefficient = ini.Get_Float(Name(), "CollateralDamageCoefficient", CollateralDamageCoefficient);
 
 		if (strcmp(Name(), "GAFSDF") == 0 || strcmp(Name(), "GAWALL") == 0 || strcmp(Name(), "NAWALL") == 0) {
 			ThreatRange = (CELL_LEPTON*5); /// 1280
@@ -619,6 +614,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		IsCloakable = ini.Get_Bool(Name(), "Cloakable", IsCloakable);
 		IsScanner = ini.Get_Bool(Name(), "Sensors", IsScanner);
 		PipScale = ini.Get_PipScaleType(Name(), "PipScale", PipScale);
+		PipWrap = std::max(0, ini.Get_Int(Name(), "PipWrap", PipWrap));
 		Prerequisite = ini.Get_BuildingType_List(ini, IniName, "Prerequisite", Prerequisite);
 		SightRange = ini.Get_Int(Name(), "Sight", SightRange);
 		Level = ini.Get_Int(Name(), "TechLevel", Level);
@@ -678,6 +674,7 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 			IsImmuneToEMP = ini.Get_Bool(Name(), "ImmuneToEMP", IsImmuneToEMP.value_or(false));
 		}
 		IsDontScore = ini.Get_Bool(Name(), "DontScore", IsDontScore);
+		IsSpawned = ini.Get_Bool(Name(), "Spawned", IsSpawned);
 		Soylent = ini.Get_Int(Name(), "Soylent", Soylent);
 		CloakSound = ini.Get_VocType(Name(), "CloakSound", CloakSound);
 		UncloakSound = ini.Get_VocType(Name(), "UncloakSound", UncloakSound);
@@ -742,7 +739,13 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 		/*
 		**	Check to see what zone this object should recognize.
 		*/
+		if (ini.Is_Present(Name(), "MovementZone")) {
+			IsMZoneExplicit = true;
+		}
 		MZone = ini.Get_MZoneType(Name(), "MovementZone", MZone);
+		if (!IsMZoneExplicit && Locomotor == CLSID_ShipLocomotion) {
+			MZone = MZONE_WATER;
+		}
 		IsSubterranean = MZone == MZONE_SUBTERANNEAN;
 
 		if (IsVoxel) {
@@ -755,6 +758,14 @@ bool TechnoTypeClass::Read_INI(CCINIClass const & ini)
 			VoxelCenterY = Voxel.VoxLib->Get_Layer_Info(0, 0).YSize * 0.5f + 0.5;
 			VoxelCenterX = Voxel.VoxLib->Get_Layer_Info(0, 0).XSize * 0.5f;
 		}
+
+		CanShakeScreen = ini.Get_Bool(Name(), "CanShakeScreen", CanShakeScreen);
+		ShakeScreenMinX = ini.Get_Int(Name(), "ShakeScreenMinX", ShakeScreenMinX);
+		ShakeScreenMaxX = ini.Get_Int(Name(), "ShakeScreenMaxX", ShakeScreenMaxX);
+		ShakeScreenMinY = ini.Get_Int(Name(), "ShakeScreenMinY", ShakeScreenMinY);
+		ShakeScreenMaxY = ini.Get_Int(Name(), "ShakeScreenMaxY", ShakeScreenMaxY);
+		DestructionShake::Normalize_Bounds(ShakeScreenMinX, ShakeScreenMaxX);
+		DestructionShake::Normalize_Bounds(ShakeScreenMinY, ShakeScreenMaxY);
 
 		return(true);
 	}
@@ -827,6 +838,9 @@ int TechnoTypeClass::Max_Pips(void) const
 			return(10);
 
 		case PIPSCALE_AMMO:
+			if (PipWrap > 0) {
+				return(std::max(0, MaxAmmo));
+			}
 			return(std::min(MaxAmmo, 5));
 
 		case PIPSCALE_TIBERIUM:
@@ -990,7 +1004,11 @@ void TechnoTypeClass::Post_Load(void)
 		if (stricmp(buffer, "XXICON") == 0) {
 			ArtINI.Get_String((const char *)IniName, "Cameo", "XXICON", buffer, sizeof(buffer));
 		}
-		_makepath(fname, NULL, NULL, buffer, ".SHP");
+		if (stricmp(buffer, "XXICON") == 0 && !CameoFilename.empty()) {
+			_makepath(fname, NULL, NULL, (const char *)CameoFilename, ".SHP");
+		} else {
+			_makepath(fname, NULL, NULL, buffer, ".SHP");
+		}
 		CameoData = Retrieve_Cameo(fname);
 }
 
@@ -1157,6 +1175,27 @@ void TechnoTypeClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(EnterTransportSound);
 		stream.Serialize(LeaveTransportSound);
 	}
+	if (stream.Version() >= SaveStamps::Wave_2000) {
+		stream.Serialize(PipWrap);
+		stream.Serialize(IsSpawned);
+		stream.Serialize(CanShakeScreen);
+		stream.Serialize(ShakeScreenMinX);
+		stream.Serialize(ShakeScreenMaxX);
+		stream.Serialize(ShakeScreenMinY);
+		stream.Serialize(ShakeScreenMaxY);
+		if (stream.Is_Loading()) {
+			DestructionShake::Normalize_Bounds(ShakeScreenMinX, ShakeScreenMaxX);
+			DestructionShake::Normalize_Bounds(ShakeScreenMinY, ShakeScreenMaxY);
+		}
+	} else if (stream.Is_Loading()) {
+		PipWrap = 0;
+		IsSpawned = false;
+		CanShakeScreen = true;
+		ShakeScreenMinX = DestructionShake::DEFAULT_MIN_X;
+		ShakeScreenMaxX = DestructionShake::DEFAULT_MAX_X;
+		ShakeScreenMinY = DestructionShake::DEFAULT_MIN_Y;
+		ShakeScreenMaxY = DestructionShake::DEFAULT_MAX_Y;
+	}
 }
 
 
@@ -1260,12 +1299,35 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 		crc(IsDontScore);
 		crc(Soylent);
 	}
+	if (PipWrap > 0) {
+		crc(PipWrap);
+	}
+	if (IsSpawned) {
+		crc(IsSpawned);
+	}
+	if (Has_Destruction_Shake_Keys()) {
+		crc(CanShakeScreen);
+		crc(ShakeScreenMinX);
+		crc(ShakeScreenMaxX);
+		crc(ShakeScreenMinY);
+		crc(ShakeScreenMaxY);
+	}
 }
 
 
 bool TechnoTypeClass::Has_Parity_Keys(void) const
 {
 	return(!IsAILegalTarget || !IsCanPassiveAcquire || !IsCanRetaliate || !IsDecloakToFire || IsImmuneToEMP.has_value() || IsDontScore || Soylent >= 0);
+}
+
+
+bool TechnoTypeClass::Has_Destruction_Shake_Keys(void) const
+{
+	return(!CanShakeScreen
+		|| ShakeScreenMinX != DestructionShake::DEFAULT_MIN_X
+		|| ShakeScreenMaxX != DestructionShake::DEFAULT_MAX_X
+		|| ShakeScreenMinY != DestructionShake::DEFAULT_MIN_Y
+		|| ShakeScreenMaxY != DestructionShake::DEFAULT_MAX_Y);
 }
 
 

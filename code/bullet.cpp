@@ -84,6 +84,7 @@
 #include "rules.h"
 #include "savestream.h"
 #include "scheme.h"
+#include "shaderfx.h"
 #include "stimer.h"
 #include "sun.h"
 #include "syncrechook.h"
@@ -227,6 +228,7 @@ BulletClass::BulletClass(void) :
 	Payback(NULL),
 	PaybackHouse(-1),
 	IsInaccurate(false),
+	ShaderShellKind(0),
 	Fuse(),
 	IsBright(false),
 	SmoothedClosure(0),
@@ -242,6 +244,61 @@ BulletClass::BulletClass(void) :
 {
 	Create_ID();
 	Bullets.Add(this);
+}
+
+
+namespace {
+
+int Derive_Shader_Shell_Kind(BulletTypeClass const * type, TechnoClass const * payback)
+{
+	if (type == NULL) {
+		return 0;
+	}
+	bool const is_unit = (payback != NULL && payback->RTTI == RTTI_UNIT);
+	bool const is_building = (payback != NULL && payback->RTTI == RTTI_BUILDING);
+	char const * firer_ini = NULL;
+	bool is_artillery_building = false;
+	bool is_juggernaut_building = false;
+	bool deploys_artillery = false;
+	bool deploys_juggernaut = false;
+	char const * weapon_ini = NULL;
+	if (is_building) {
+		BuildingClass const * bldg = static_cast<BuildingClass const *>(payback);
+		if (bldg->Class != NULL) {
+			firer_ini = bldg->Class->IniName;
+			is_artillery_building = bldg->Class->IsArtillary;
+			is_juggernaut_building = bldg->Class->IsJuggernaut;
+		}
+	} else if (is_unit && payback->TClass != NULL) {
+		firer_ini = payback->TClass->IniName;
+		if (payback->TClass->DeploysInto != NULL) {
+			deploys_artillery = payback->TClass->DeploysInto->IsArtillary;
+			deploys_juggernaut = payback->TClass->DeploysInto->IsJuggernaut;
+		}
+	}
+	if (payback != NULL && payback->PrimaryWeapon != NULL) {
+		weapon_ini = payback->PrimaryWeapon->IniName;
+	}
+	return ShaderFX::Classify_Shell(
+		type->Name(),
+		type->IsInvisible,
+		type->IsArcing,
+		is_unit,
+		is_building,
+		firer_ini,
+		is_artillery_building,
+		is_juggernaut_building,
+		deploys_artillery,
+		deploys_juggernaut,
+		weapon_ini);
+}
+
+}
+
+
+int BulletClass::Resolve_Shader_Shell_Kind(void) const
+{
+	return (ShaderShellKind != 0) ? ShaderShellKind : Derive_Shader_Shell_Kind(Class, Payback);
 }
 
 
@@ -267,6 +324,9 @@ void BulletClass::Set_Bullet_Data(BulletTypeClass const *type, AbstractClass *ta
 	Range = range;
 	AnimFrame = 0;
 	AnimRate = Class->AnimRate;
+	IsHoverRocket = (payback != NULL && payback->RTTI == RTTI_UNIT && payback->TClass != NULL
+		&& _stricmp(payback->TClass->IniName, "HVR") == 0 && type != NULL && !type->IsInvisible);
+	ShaderShellKind = Derive_Shader_Shell_Kind(type, payback);
 }
 
 
@@ -482,7 +542,10 @@ void BulletClass::AI(void)
 	 */
 	if (Class->Trailer != NULL) {
 		if (!(Frame % 3)) {
-			new AnimClass(Class->Trailer, coord, 1, 1);
+			AnimClass * trailer = new AnimClass(Class->Trailer, coord, 1, 1);
+			if (trailer != NULL && (IsHoverRocket || ShaderFX::Tracks_Bullet_Trailer(*this))) {
+				trailer->Mark_Gpu_Trailer();
+			}
 		}
 	}
 
@@ -1034,6 +1097,8 @@ void BulletClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 	*/
 	if (Class->IsInvisible) return;
 
+	if (ShaderFX::Replaces_Bullet_Sprite(*this)) return;
+
 	if (Class->IsVoxel) {
 		Matrix3D matrix(true);
 		matrix.Rotate_Z(Velocity.Get_Yaw().As_Radian32());
@@ -1169,6 +1234,9 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 	*/
 	if (BASECLASS::Unlimbo(coord)) {
 		Velocity = velocity;
+		if (ShaderShellKind == 0) {
+			ShaderShellKind = Resolve_Shader_Shell_Kind();
+		}
 		Map.Remove(this);
 
 		Coord tcoord = TarCom->As_Coord();
@@ -1483,7 +1551,13 @@ void BulletClass::Detonate(Coord const & coord)
 
 	const AnimTypeClass * anim = Combat_Anim(Strength, Warhead, land, PositionCoord);
 
-	if (IsBright) {
+	bool const bright_warhead = Warhead != NULL && (Warhead->IsBright
+		|| Warhead->IsEMEffect
+		|| _stricmp(Warhead->IniName, "ORCAAP") == 0
+		|| _stricmp(Warhead->IniName, "AP") == 0
+		|| _stricmp(Warhead->IniName, "SAMWH") == 0
+		|| _stricmp(Warhead->IniName, "RPG") == 0);
+	if (IsBright || bright_warhead) {
 		Combat_Lighting(blast_coord, Strength, Warhead, true);
 	}
 

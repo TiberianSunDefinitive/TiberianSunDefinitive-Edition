@@ -14,6 +14,7 @@
 #pragma once
 
 #include "_weapon.h"
+#include "ilocos.h"
 #include "objtype.h"
 #include "typelist.h"
 
@@ -55,8 +56,10 @@ class TechnoTypeClass : public ObjectTypeClass
 		 */
 		float CollateralDamageCoefficient;
 
-		// Not saved: whether an INI has set the coefficient itself, which later reads must not reset.
-		bool IsCollateralExplicit;
+		// Not saved: whether an INI has set the movement zone or speed type itself,
+		// which later reads must not reset or override with locomotor defaults.
+		bool IsMZoneExplicit;
+		bool IsSpeedTypeExplicit;
 
 		/// Unused
 		float Unused1;
@@ -199,6 +202,9 @@ class TechnoTypeClass : public ObjectTypeClass
 		 * tiberium load, passengers, or charge. If PIPSCALE_NONE, then no pips are drawn.
 		 */
 		PipScaleType PipScale;
+
+		/// If positive, ammo pips wrap after this many slots using higher-tier pip colors or frames.
+		int PipWrap;
 
 		/*
 		 * These are the building types this object docks with for service, listed in order of
@@ -734,13 +740,32 @@ class TechnoTypeClass : public ObjectTypeClass
 		VocType EnterTransportSound;
 		VocType LeaveTransportSound;
 
+		/// Spawned= (such as aircraft-carrier drones): its loss is silent to the player.
+		bool IsSpawned;
+
 		/// <summary>
 		/// Whether any parity key differs from its default, so the type checksum stays unchanged for rules that set none.
 		/// </summary>
 		bool Has_Parity_Keys(void) const;
 
+		/*
+		 * Destruction screen shake configuration (Wave_2000). CanShakeScreen defaults to true so
+		 * vanilla types keep shaking on destruction unless explicitly opted out.
+		 */
+		bool CanShakeScreen;
+		int ShakeScreenMinX;
+		int ShakeScreenMaxX;
+		int ShakeScreenMinY;
+		int ShakeScreenMaxY;
+
+		/// <summary>
+		/// Whether any destruction shake key differs from its default, preserving stock type checksums when omitted.
+		/// </summary>
+		bool Has_Destruction_Shake_Keys(void) const;
+
 		//--------------------------------------------------------------------
 		TechnoTypeClass(char const * ininame, SpeedType speed);
+		bool Is_Naval_Water_Only(void) const {return(Locomotor == CLSID_ShipLocomotion || (Speed == SPEED_FLOAT && MZone == MZONE_WATER));}
 		virtual ~TechnoTypeClass() override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;

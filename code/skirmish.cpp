@@ -466,11 +466,11 @@ bool Skirmish_Mode_Dialog(void)
 
 	Prepare_Side_Roster();
 
-	// Opening the skirmish setup renders the previews of any maps that have none, once per renderer version.
-	MapPreviewClass::Render_Missing_Previews();
-
-	// It also makes the converted copies of maps for the modes that change the map.
+	// Make any missing mode-converted map copies before rendering missing previews so mode maps get previews too.
 	ModeMaps::Build_Missing();
+
+	// Opening the skirmish setup renders previews for any maps that do not have one cached yet.
+	MapPreviewClass::Render_Missing_Previews();
 
 	if (Shell_Menu_Wanted()) {
 		int shell = Shell_Skirmish_Setup();

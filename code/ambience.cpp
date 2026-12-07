@@ -19,8 +19,10 @@
 #include "_map.h"
 #include "_rect.h"
 #include "_tactica.h"
+#include "audio.h"
 #include "ccfile.h"
 #include "ccini.h"
+#include "clockface.h"
 #include "dsaudio.h"
 #include "cell.h"
 #include "dbgprint.h"
@@ -29,10 +31,13 @@
 #include "goptions.h"
 #include "hud.h"
 #include "house.h"
+#include "houstype.h"
+#include "hudaudiologic.h"
 #include "infantry.h"
 #include "infatype.h"
 #include "ion.h"
 #include "isotype.h"
+#include "latgensets.h"
 #include "lifesound.h"
 #include "movie.h"
 #include "observerzoom.h"
@@ -44,6 +49,7 @@
 #include "tactical.h"
 #include "terrain.h"
 #include "terrtype.h"
+#include "theme.h"
 #include "tiberium.h"
 #include "unit.h"
 #include "unitactivity.h"
@@ -55,6 +61,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -204,6 +211,14 @@ std::unordered_map<std::string, int> _InfByType;		// Infantry type name -> index
 std::unordered_map<void const *, int> _TypeCache;		// Type object -> index, or -1.
 std::unordered_map<void const *, Track> _Tracks;
 std::unordered_map<void const *, StepTrack> _Steps;
+struct WaterEntry {
+	bool InWater = false;
+	long Seen = 0;
+	unsigned long LastSplashMs = 0;
+};
+// Keyed by packed (RTTI << 32 | ID) rather than pointer to stay deterministic / SimLint-clean.
+std::unordered_map<uint64_t, WaterEntry> _WaterEntries;
+long _WaterPruneFrame = -1;
 VoiceMap _Engines;					// Engine loops, by group leader.
 VoiceMap _Grounds;					// Tread and roll loops under them.
 VoiceMap _Troops;					// Troop loops for large infantry groups.
@@ -215,6 +230,9 @@ VoiceMap _Base;						// Buildings that are doing something.
 VoiceMap _Monsters;					// The low idle of veinhole monsters near the view.
 int _BaseVoices = 3;				// Most buildings heard at once.
 int _LowPower = -1;					// Whether the player was short of power when last looked at (-1 = not yet).
+int _LowPowerHumHandle = -1;
+int _LowPowerHumVol = -1;
+std::vector<uint8_t> _LowPowerHumAud;
 
 struct Happening {
 	int Kind;
@@ -267,16 +285,21 @@ unsigned _IdleSeed = 0x517CC1B7u;	// Presentation only; the simulation's random 
 
 /*
 	Environment: the terrain's own sounds. A coarse grid of blocks over the map holds how much
-	water, Tiberium and contaminated ground each block shows the player; the few strongest
-	groups of blocks near the view are heard.
+	water, Tiberium, contaminated ground and biome terrain each block shows the player; the few
+	strongest groups of blocks near the view are heard, with zoomed-in detail layers layered on top.
 */
 char const * const _EnvProfile[EnvSound::KIND_COUNT] = {
 	"Env_Shore", "Env_River", "Env_Sea", "Env_Fall", "Env_Tiberium", "Env_TiberiumBlue",
-	"Env_Vein", "Env_Veinhole", "Env_Flora", "Env_Mold"
+	"Env_Vein", "Env_Veinhole", "Env_Flora", "Env_Mold",
+	"Env_Swamp", "Env_Cave", "Env_TreesDay", "Env_Ice", "Env_Sand"
 };
-char const * const _EnvFamilyName[EnvSound::FAMILY_COUNT] = { "Water", "Fall", "Tiberium", "Contaminated" };
-uint8_t const ENV_VOID = 0xFF;		// Static code of a place with no cell.
-uint8_t const ENV_POISONED = 0x10;	// Static flag: a poisoned ground tile.
+char const * const _EnvFamilyName[EnvSound::FAMILY_COUNT] = { "Water", "Fall", "Tiberium", "Contaminated", "Biome" };
+uint16_t const ENV_VOID = 0xFFFF;		// Static code of a place with no cell.
+uint16_t const ENV_POISONED = 0x0100;	// Static flag: a poisoned ground tile (crystal, blue mold).
+uint16_t const ENV_SWAMP = 0x0200;		// Static flag: a swamp / green-goop tile.
+uint16_t const ENV_CAVE = 0x0400;		// Static flag: a water cave mouth tile.
+uint16_t const ENV_ICE = 0x0800;		// Static flag: a snow-theater ice sheet tile.
+uint16_t const ENV_SAND = 0x1000;		// Static flag: a desert sand tile.
 
 struct EnvMap {
 	bool Built = false;
@@ -289,7 +312,7 @@ struct EnvMap {
 	int H = 0;
 	int BW = 0;						// Size of the block grid.
 	int BH = 0;
-	std::vector<uint8_t> Static;	// Per cell of the box: water kind (low nibble), ENV_POISONED, or ENV_VOID.
+	std::vector<uint16_t> Static;	// Per cell of the box: water kind (low byte), static terrain flags, or ENV_VOID.
 	std::vector<EnvSound::Block> Blocks;
 	uint32_t Update = 0;
 };
@@ -297,11 +320,12 @@ EnvMap _EnvMap;
 std::array<std::vector<EnvSound::Voice>, EnvSound::FAMILY_COUNT> _EnvVoice;
 VoiceMap _EnvSounds;				// Environment beds, by voice.
 VoiceMap _EnvLayers;				// Surf and flies added on top of a bed.
+VoiceMap _EnvDetails;				// Zoomed-in radiation scintillation and coastal gull layers.
 std::unordered_map<void const *, bool> _FloraCache;
-std::vector<std::string> _EnvFlora = { "FONA" };	// Terrain type name prefixes that count as Tiberium flora.
-int _EnvCap[EnvSound::FAMILY_COUNT] = { 2, 1, 2, 1 };
-float _EnvLevel[EnvSound::FAMILY_COUNT] = { 1.0f, 1.0f, 1.0f, 1.0f };
-float _EnvHalf[EnvSound::FAMILY_COUNT] = { 40.0f, 4.0f, 24.0f, 12.0f };
+std::vector<std::string> _EnvFlora = { "FONA" };	// Terrain type name prefixes heard as Tiberium flora.
+int _EnvCap[EnvSound::FAMILY_COUNT] = { 2, 1, 2, 1, 2 };
+float _EnvLevel[EnvSound::FAMILY_COUNT] = { 1.0f, 1.0f, 1.0f, 1.0f, 0.7f };
+float _EnvHalf[EnvSound::FAMILY_COUNT] = { 40.0f, 4.0f, 24.0f, 12.0f, 24.0f };
 EnvSound::Tuning _EnvTuning;
 int _EnvBlockCells = 8;
 int _EnvMergeBlocks = 2;
@@ -312,6 +336,9 @@ float _EnvSurfLevel = 0.5f;
 int _EnvFliesCells = 30;
 float _EnvFliesLevel = 0.35f;
 float _EnvIonBoost = 1.25f;
+float _EnvTibRadLevel = 0.85f;
+float _EnvChemRadLevel = 0.75f;
+float _EnvGullsLevel = 0.50f;
 unsigned long _EnvLastMs = 0;
 
 float _Duck = 1.0f;
@@ -457,6 +484,9 @@ void Load(void)
 	_EnvFliesCells = std::max(1, ini.Get_Int(S, "EnvFliesCells", _EnvFliesCells));
 	_EnvFliesLevel = std::clamp((float)ini.Get_Float(S, "EnvFliesLevel", _EnvFliesLevel), 0.0f, 4.0f);
 	_EnvIonBoost = std::clamp((float)ini.Get_Float(S, "EnvIonBoost", _EnvIonBoost), 0.0f, 4.0f);
+	_EnvTibRadLevel = std::clamp((float)ini.Get_Float(S, "EnvTibRadLevel", _EnvTibRadLevel), 0.0f, 4.0f);
+	_EnvChemRadLevel = std::clamp((float)ini.Get_Float(S, "EnvChemRadLevel", _EnvChemRadLevel), 0.0f, 4.0f);
+	_EnvGullsLevel = std::clamp((float)ini.Get_Float(S, "EnvGullsLevel", _EnvGullsLevel), 0.0f, 4.0f);
 	if (ini.Get_String(S, "EnvFlora", "FONA", buffer, sizeof(buffer)) >= 0) {
 		_EnvFlora.clear();
 		for (std::string const & prefix : Split(buffer)) {
@@ -545,7 +575,7 @@ int Surface_At(Coord const & at, bool on_bridge)
 {
 	if (on_bridge) return(SURF_CONCRETE);
 	CellClass const & cell = Map[at];
-	if (cell.Overlay >= OVERLAY_LOWBRIDGE_01 && cell.Overlay <= OVERLAY_LOWBRIDGE_28) return(SURF_WOOD);
+	if (Overlay_Is_Any_Low_Bridge(cell.Overlay)) return(SURF_WOOD);
 	if (cell.Overlay == OVERLAY_VEINS || cell.Land_Type() == LAND_WEEDS) return(SURF_VEIN);
 	return(Land_Surface(cell.Land_Type()));
 }
@@ -594,6 +624,7 @@ void Silence_All(void)
 	Silence(_Monsters);
 	Silence(_EnvSounds);
 	Silence(_EnvLayers);
+	Silence(_EnvDetails);
 	for (auto & family : _EnvVoice) {
 		for (EnvSound::Voice & voice : family) voice = EnvSound::Voice();
 	}
@@ -604,7 +635,7 @@ void Silence_All(void)
 bool Any_Voices(void)
 {
 	return(!_Engines.empty() || !_Grounds.empty() || !_Troops.empty() || !_AirEngines.empty() || !_Columns.empty() || !_Jets.empty() || !_Weather.empty() || !_Base.empty()
-		|| !_Monsters.empty() || !_EnvSounds.empty() || !_EnvLayers.empty());
+		|| !_Monsters.empty() || !_EnvSounds.empty() || !_EnvLayers.empty() || !_EnvDetails.empty());
 }
 
 
@@ -715,6 +746,12 @@ int Sound_For(AircraftTypeClass const * type)
 bool Is_Harvester(UnitClass const * u) { return(u->Class->IsToHarvest || u->Class->IsToVeinHarvest); }
 bool Is_Harvester(AircraftClass const *) { return(false); }
 
+bool Is_Actively_Harvesting(UnitClass const * u) { return(u->Is_Actively_Harvesting()); }
+bool Is_Actively_Harvesting(AircraftClass const *) { return(false); }
+
+bool Is_Actively_Unloading(UnitClass const * u) { return(u->Is_Actively_Unloading()); }
+bool Is_Actively_Unloading(AircraftClass const *) { return(false); }
+
 int Walker_For(UnitClass const * u)
 {
 	auto cached = _WalkCache.find(u->Class);
@@ -810,6 +847,8 @@ void Scan_Movers(LIST & list, VoiceMap & engines, int cap, bool air, long frame,
 		UnitSound const & def = _Sounds[sound];
 
 		bool const harvester = Is_Harvester(u);
+		bool const harvesting = harvester && Is_Actively_Harvesting(u);
+		bool const unloading = harvester && Is_Actively_Unloading(u);
 		bool const flying = air && u->In_Air();
 		bool const active = flying || under_way || UnitActivity::Held_Up(u) || UnitActivity::Working(u, harvester);
 
@@ -822,7 +861,6 @@ void Scan_Movers(LIST & list, VoiceMap & engines, int cap, bool air, long frame,
 		if (track.Under && !under && on_screen) One_Shot("Surface_Break", at, master * side, 1.0f, now_ms);
 		track.Under = under;
 		if (harvester) {
-			bool const unloading = (u->Mission == MISSION_UNLOAD);
 			if (unloading && !track.Unloading && on_screen) One_Shot("Harvester_Dock", at, master * side, 1.0f, now_ms);
 			track.Unloading = unloading;
 		}
@@ -858,6 +896,8 @@ void Scan_Movers(LIST & list, VoiceMap & engines, int cap, bool air, long frame,
 			if (hover) level *= 0.7f;
 		}
 
+		int const work = harvesting ? 1 : (unloading ? 2 : 0);
+
 		/*
 		**	Units that sound the same and travel together share one voice, carried by the first
 		**	of them. The group reads a little louder as it grows, never many times louder.
@@ -868,6 +908,7 @@ void Scan_Movers(LIST & list, VoiceMap & engines, int cap, bool air, long frame,
 				c.Count++;
 				c.Intensity = std::max(c.Intensity, intensity);
 				c.Level = std::max(c.Level, level * side);
+				if (c.Work == 0 && work != 0) c.Work = work;
 				if (u->IsSelected) c.Score += 0.5f;
 				joined = true;
 				break;
@@ -885,7 +926,7 @@ void Scan_Movers(LIST & list, VoiceMap & engines, int cap, bool air, long frame,
 		c.Score = level + (on_screen ? 1.0f : 0.0f) + (u->IsSelected ? 2.0f : 0.0f) + (own ? 1.0f : (ally ? 0.5f : 0.0f)) + intensity * 0.5f;
 		c.Surface = air ? SURF_GRASS : Surface_At(at, u->IsOnBridge);
 		c.Under = under;
-		c.Work = (harvester && !under_way) ? (u->Mission == MISSION_HARVEST ? 1 : (u->Mission == MISSION_UNLOAD ? 2 : 0)) : 0;
+		c.Work = work;
 		clusters.push_back(c);
 	}
 
@@ -1161,6 +1202,18 @@ void Scan_Infantry(long frame, unsigned long now_ms, float master)
 }
 
 
+// Sparking Base_Damage only belongs on damaged powered faction structures, never neutral/ABAN* ruins.
+bool Is_Powered_Damage_Source(BuildingClass const * b)
+{
+	HouseClass const * h = b->House;
+	bool const passive_or_neutral = h != NULL && h->Class != NULL && HudAudioLogic::Is_Passive_Or_Neutral_House(
+		h->Class->IsMultiplayPassive, h->Class->House == HOUSE_NEUTRAL, h->Class->Side == SIDE_CIVILIAN, h->Class->IniName);
+	return(HudAudioLogic::Is_Powered_Damage_Source(
+		b->HealthRatio, b->Class->Power, b->Class->Drain, b->Class->IsPowered,
+		b->Class->IniName, h != NULL && h->Class != NULL, passive_or_neutral));
+}
+
+
 /// <summary>
 /// Base: buildings are heard only for what they are doing, never as a constant hum. A defence
 /// swinging its turret, a factory that is building something, a building damaged past half
@@ -1198,7 +1251,7 @@ void Scan_Base(unsigned long now_ms, float master)
 			id = 1; profile = "Base_Turret"; interest = 3.0f;
 		} else if (b->Class->Is_Factory() && b->Factory != NULL && b->Factory->Is_Building()) {
 			id = 2; profile = "Base_Factory"; interest = 2.5f;
-		} else if (b->HealthRatio < 0.5) {
+		} else if (Is_Powered_Damage_Source(b)) {
 			id = 3; profile = "Base_Damage"; interest = 2.0f;
 		} else if (b->Class->Power > 0 && b->Is_Powered_On()) {
 			id = 4; profile = "Base_Power"; interest = 1.0f;
@@ -1334,7 +1387,7 @@ uint8_t Env_Ground(CellClass const & cell)
 			|| In_Tile_Set(t, IsometricTileTypeClass::WaterfallSouth, WATERFALL_SOUTH_COUNT)) {
 		return(EnvSound::GROUND_FALL);
 	}
-	if (cell.Land_Type() == LAND_ICE || cell.Is_Tile_Ice()) return(EnvSound::GROUND_ICE);
+	if (cell.Land_Type() == LAND_ICE || (LastTheater == THEATER_SNOW && cell.Is_Tile_Ice())) return(EnvSound::GROUND_ICE);
 	if (cell.Land_Type() == LAND_WATER || cell.Is_Tile_Water()) return(EnvSound::GROUND_WATER);
 	return(EnvSound::GROUND_LAND);
 }
@@ -1349,6 +1402,46 @@ bool Env_Poisoned(CellClass const & cell)
 		|| In_Tile_Set(t, IsometricTileTypeClass::ClearToCrystalLat, 16)
 		|| In_Tile_Set(t, IsometricTileTypeClass::ClearToBlueMoldLat, 16)
 		|| In_Tile_Set(t, IsometricTileTypeClass::CrystalCliff, 6));
+}
+
+
+bool Env_Cave(CellClass const & cell)
+{
+	return(In_Tile_Set(cell.ITType, IsometricTileTypeClass::WaterCaves, WATER_CAVES_COUNT));
+}
+
+
+bool Env_Ice(CellClass const & cell)
+{
+	if (LastTheater != THEATER_SNOW) return(false);
+	IsometricTileType const t = cell.ITType;
+	return(cell.Land_Type() == LAND_ICE
+		|| In_Tile_Set(t, IsometricTileTypeClass::Ice1Set, ICE1_COUNT)
+		|| In_Tile_Set(t, IsometricTileTypeClass::Ice2Set, ICE2_COUNT)
+		|| In_Tile_Set(t, IsometricTileTypeClass::Ice3Set, ICE3_COUNT)
+		|| In_Tile_Set(t, IsometricTileTypeClass::IceShoreSet, ICE_SHORE_COUNT));
+}
+
+
+bool Env_Sand(CellClass const & cell)
+{
+	if (LastTheater == THEATER_SNOW) return(false);
+	IsometricTileType const t = cell.ITType;
+	if (t == ISOTILE_INVALID) return(false);
+	if (t == IsometricTileTypeClass::SandTile || In_Tile_Set(t, IsometricTileTypeClass::ClearToSandLat, 16)) return(true);
+	int const lat = LatGen_Family_Of_Tile((int)t);
+	return(lat >= 0 && LatGen_Family(lat).PlainTile == (int)IsometricTileTypeClass::SandTile);
+}
+
+
+bool Env_Is_Daytime(void)
+{
+	int phase = 0;
+	bool running = false;
+	if (IonStormClass::Clock_Phase(phase, running)) {
+		return(ClockFace::Is_Daytime(ClockFace::Minutes_From_Phase(phase)));
+	}
+	return(Scen == NULL || Scen->CurrentAmbientLight >= 65);
 }
 
 
@@ -1368,7 +1461,7 @@ bool Env_Is_Flora(TerrainTypeClass const * type)
 
 /// <summary>
 /// Reads the map's ground once: the box of its cells, each cell's water kind (shore, river,
-/// open water, waterfall) and the poisoned ground tiles, and an empty block grid over the box.
+/// open water, waterfall) and static terrain biome/contamination flags, and an empty block grid.
 /// </summary>
 void Env_Build(void)
 {
@@ -1404,12 +1497,18 @@ void Env_Build(void)
 			if (!Map.Is_Valid(where)) continue;
 			CellClass const & cell = Map[where];
 			ground[size_t(y) * size_t(m.W) + size_t(x)] = Env_Ground(cell);
-			m.Static[size_t(y) * size_t(m.W) + size_t(x)] = Env_Poisoned(cell) ? ENV_POISONED : 0;
+			uint16_t flags = 0;
+			if (Env_Poisoned(cell)) flags |= ENV_POISONED;
+			if (cell.Is_Tile_Swamp()) flags |= ENV_SWAMP;
+			if (Env_Cave(cell)) flags |= ENV_CAVE;
+			if (Env_Ice(cell)) flags |= ENV_ICE;
+			if (Env_Sand(cell)) flags |= ENV_SAND;
+			m.Static[size_t(y) * size_t(m.W) + size_t(x)] = flags;
 		}
 	}
 	EnvSound::Classify_Water(ground, m.W, m.H, _EnvChannelCells, kinds);
 	for (size_t i = 0; i < kinds.size(); i++) {
-		if (m.Static[i] != ENV_VOID) m.Static[i] |= kinds[i];
+		if (m.Static[i] != ENV_VOID) m.Static[i] |= (uint16_t)kinds[i];
 	}
 	m.BW = (m.W + _EnvBlockCells - 1) / _EnvBlockCells;
 	m.BH = (m.H + _EnvBlockCells - 1) / _EnvBlockCells;
@@ -1417,8 +1516,8 @@ void Env_Build(void)
 }
 
 
-/// Counts what one block shows the player now: water and poisoned ground from the static
-/// map, Tiberium, veins, the veinhole and flora from the cells, nothing under the shroud.
+/// Counts what one block shows the player now: water, cave, swamp, ice, sand and poisoned ground from
+/// the static map, Tiberium, veins, the veinhole, flora and trees from the cells, nothing under the shroud.
 void Env_Count(int index)
 {
 	EnvMap & m = _EnvMap;
@@ -1429,14 +1528,18 @@ void Env_Count(int index)
 	int const by = (index / m.BW) * _EnvBlockCells;
 	for (int y = by; y < std::min(by + _EnvBlockCells, m.H); y++) {
 		for (int x = bx; x < std::min(bx + _EnvBlockCells, m.W); x++) {
-			uint8_t const code = m.Static[size_t(y) * size_t(m.W) + size_t(x)];
+			uint16_t const code = m.Static[size_t(y) * size_t(m.W) + size_t(x)];
 			if (code == ENV_VOID) continue;
 			CellClass const & cell = Map[Cell(m.X0 + x, m.Y0 + y)];
 			if (Map.Is_Shrouded_Apparent(cell.Cell_Coord())) continue;
 
 			EnvSound::CellFacts facts;
-			facts.Water = code & 0x0F;
+			facts.Water = (uint8_t)(code & 0x00FF);
 			facts.Mold = (code & ENV_POISONED) != 0;
+			facts.Swamp = (code & ENV_SWAMP) != 0;
+			facts.Cave = (code & ENV_CAVE) != 0;
+			facts.Ice = (code & ENV_ICE) != 0;
+			facts.Sand = (code & ENV_SAND) != 0;
 			if (cell.Overlay == OVERLAY_VEINHOLE || cell.Overlay == OVERLAY_VEINHOLE_DUMMY) {
 				facts.VeinHole = true;
 			} else if (cell.Overlay == OVERLAY_VEINS) {
@@ -1455,6 +1558,8 @@ void Env_Count(int index)
 					facts.VeinHole = true;
 				} else if (Env_Is_Flora(terrain->Class)) {
 					facts.Flora = true;
+				} else if (terrain->Class->IsFlammable && !terrain->Class->IsWaterBased) {
+					facts.Tree = true;
 				}
 			}
 			EnvSound::Add_Cell(block, x, y, facts);
@@ -1472,12 +1577,11 @@ Coord Env_Coord(float x, float y)
 
 
 /// <summary>
-/// Environment: water lapping at the shore, rivers, open water, waterfalls, Tiberium fields
-/// (green and blue, fuller as they ripen, a little stronger in an ion storm) and contaminated
-/// ground (veins, the veinhole, Tiberium flora, poisoned ground), heard only from what the
-/// player has uncovered. Per update it counts at most EnvRefreshBlocks blocks near the view
-/// (the longest uncounted first), merges the blocks of each kind into a few sources and hands
-/// them to the family's voices, which fade and glide rather than restart.
+/// Environment: water lapping at the shore, rivers, open water, water caves, waterfalls, Tiberium
+/// fields (green and blue, fuller as they ripen, stronger in an ion storm, with zoomed-in Geiger
+/// scintillation), contaminated ground (veins, veinhole, Tiberium flora, mold, swamp goop with
+/// zoomed-in chemical radiation), and biome terrain (day/night tree groves, snow ice sheets, desert
+/// sand dunes, zoomed-in coastal gulls), heard only from what the player has uncovered.
 /// </summary>
 void Scan_Environment(unsigned long now_ms, float master)
 {
@@ -1485,6 +1589,7 @@ void Scan_Environment(unsigned long now_ms, float master)
 	if (master <= 0.0f) {
 		Silence(_EnvSounds);
 		Silence(_EnvLayers);
+		Silence(_EnvDetails);
 		for (auto & family : _EnvVoice) {
 			for (EnvSound::Voice & voice : family) voice = EnvSound::Voice();
 		}
@@ -1495,6 +1600,7 @@ void Scan_Environment(unsigned long now_ms, float master)
 			|| m.Area.Height != area.Height || m.Name != (Scen != NULL ? Scen->ScenarioName : "")) {
 		Silence(_EnvSounds);
 		Silence(_EnvLayers);
+		Silence(_EnvDetails);
 		for (auto & family : _EnvVoice) {
 			for (EnvSound::Voice & voice : family) voice = EnvSound::Voice();
 		}
@@ -1562,10 +1668,13 @@ void Scan_Environment(unsigned long now_ms, float master)
 	for (size_t i = 0; i < count; i++) Env_Count(due[i]);
 
 	bool const ion = IonStormClass::Is_Ion_Storm_Active();
+	float const zoom_detail = EnvSound::Zoom_Detail_Gain(Camera_Zoom());
+	bool const daytime = Env_Is_Daytime();
 	float const step = dt / std::max(_EnvTuning.FadeSeconds, 0.01f);
 	static std::vector<EnvSound::Source> sources;
 	Begin(_EnvSounds);
 	Begin(_EnvLayers);
+	Begin(_EnvDetails);
 	for (int f = 0; f < EnvSound::FAMILY_COUNT; f++) {
 		sources.clear();
 		for (int kind = 0; kind < EnvSound::KIND_COUNT; kind++) {
@@ -1578,7 +1687,18 @@ void Scan_Environment(unsigned long now_ms, float master)
 			if (voice.Kind == EnvSound::KIND_NONE || voice.Level <= 0.0f) continue;
 			Coord const at = Env_Coord(voice.X, voice.Y);
 			float const intensity = (f == EnvSound::FAMILY_TIBERIUM) ? voice.Ripe : 1.0f;
-			Sustain(_EnvSounds, &voice, voice.Kind, _EnvProfile[voice.Kind], at, intensity, family * voice.Level, 1.0f);
+
+			char const * profile = _EnvProfile[voice.Kind];
+			int sustain_id = voice.Kind;
+			float bed_gain = family * voice.Level;
+			if (voice.Kind == EnvSound::KIND_TREES) {
+				profile = daytime ? "Env_TreesDay" : "Env_TreesNight";
+				sustain_id = voice.Kind * 2 + (daytime ? 0 : 1);
+				bed_gain *= (0.55f + 0.45f * zoom_detail);
+			} else if (voice.Kind == EnvSound::KIND_ICE || voice.Kind == EnvSound::KIND_SAND) {
+				bed_gain *= (0.25f + 0.75f * zoom_detail);
+			}
+			Sustain(_EnvSounds, &voice, sustain_id, profile, at, intensity, bed_gain, 1.0f);
 
 			// A long coast adds the surf; a large vein field, a few flies.
 			char const * layer = NULL;
@@ -1599,10 +1719,22 @@ void Scan_Environment(unsigned long now_ms, float master)
 			if (layer != NULL && voice.Layer > 0.0f) {
 				Sustain(_EnvLayers, &voice, voice.Kind, layer, at, 1.0f, family * voice.Layer * layer_level, 1.0f);
 			}
+
+			// Zoomed-in detail layers: Geiger scintillation on Tiberium, toxic radiation on swamp/mold, coastal gulls by day.
+			if (zoom_detail > 0.01f) {
+				if (voice.Kind == EnvSound::KIND_TIB_GREEN || voice.Kind == EnvSound::KIND_TIB_BLUE) {
+					Sustain(_EnvDetails, &voice, voice.Kind, "Env_TibRad", at, voice.Ripe, family * voice.Level * zoom_detail * _EnvTibRadLevel, 1.0f);
+				} else if (voice.Kind == EnvSound::KIND_SWAMP || voice.Kind == EnvSound::KIND_MOLD) {
+					Sustain(_EnvDetails, &voice, voice.Kind, "Env_ChemRad", at, 1.0f, family * voice.Level * zoom_detail * _EnvChemRadLevel, 1.0f);
+				} else if (voice.Kind == EnvSound::KIND_SHORE && daytime && voice.Weight >= (float)_EnvSurfCells * 0.75f) {
+					Sustain(_EnvDetails, &voice, voice.Kind, "Env_Gulls", at, 1.0f, family * voice.Level * zoom_detail * _EnvGullsLevel, 1.0f);
+				}
+			}
 		}
 	}
 	Sweep(_EnvSounds);
 	Sweep(_EnvLayers);
+	Sweep(_EnvDetails);
 }
 
 
@@ -1638,12 +1770,141 @@ void Ambience::Event(EventType kind, Coord const & at)
 }
 
 
+void Stop_Low_Power_Hum(void)
+{
+	if (_LowPowerHumHandle != -1) {
+		if (Audio_Available()) Audio.Stop_Sample(_LowPowerHumHandle);
+		_LowPowerHumHandle = -1;
+		_LowPowerHumVol = -1;
+	}
+}
+
+
+void Ensure_Low_Power_Hum_Aud(void)
+{
+	if (!_LowPowerHumAud.empty()) return;
+	int constexpr rate = 22050;
+	int constexpr samples = 33075;	// 1.5 seconds of 16-bit mono PCM (< secondary buffer whole-sample threshold).
+	int constexpr pcm_bytes = samples * 2;
+	_LowPowerHumAud.resize(sizeof(AUDHeaderType) + pcm_bytes);
+	AUDHeaderType header;
+	header.Rate = (unsigned short)rate;
+	header.Size = pcm_bytes;
+	header.UncompSize = pcm_bytes;
+	header.Flags = AUD_FLAG_16BIT;
+	header.Compression = SCOMP_NONE;
+	std::memcpy(_LowPowerHumAud.data(), &header, sizeof(header));
+	int16_t * pcm = reinterpret_cast<int16_t *>(_LowPowerHumAud.data() + sizeof(header));
+	uint32_t rng = 0x51A71C01u;
+	float lp = 0.0f;
+	float const two_pi = 6.283185307f;
+	int constexpr fade = 550;	// ~25 ms edge taper so repeats never click.
+	for (int i = 0; i < samples; i++) {
+		rng = rng * 1664525u + 1013904223u;
+		float const white = (static_cast<float>(rng >> 16) / 32767.5f) - 1.0f;
+		lp = lp * 0.84f + white * 0.16f;
+		float const t = static_cast<float>(i) / static_cast<float>(rate);
+		float const hum = std::sin(two_pi * 60.0f * t) * 0.65f + std::sin(two_pi * 120.0f * t) * 0.35f;
+		float env = 1.0f;
+		if (i < fade) {
+			env = static_cast<float>(i) / static_cast<float>(fade);
+		} else if (i > samples - fade) {
+			env = static_cast<float>(samples - i) / static_cast<float>(fade);
+		}
+		float const signal = (hum * 420.0f + lp * 780.0f) * env;
+		pcm[i] = static_cast<int16_t>(std::clamp(signal, -32767.0f, 32767.0f));
+	}
+}
+
+
+void Update_Water_Entries(long frame, unsigned long now_ms)
+{
+	if (frame - _WaterPruneFrame > TICKS_PER_SECOND * 30 || _WaterEntries.size() > 4096) {
+		for (auto it = _WaterEntries.begin(); it != _WaterEntries.end(); ) {
+			it = (frame - it->second.Seen > TICKS_PER_SECOND * 10) ? _WaterEntries.erase(it) : std::next(it);
+		}
+		_WaterPruneFrame = frame;
+	}
+
+	static VocType const splash_vocs[3] = { VOC_SSPLASH1, VOC_SSPLASH2, VOC_SSPLASH3 };
+	auto check_object = [&](TechnoClass const * obj, bool is_unit) {
+		if (obj == NULL || !obj->IsActive || obj->IsInLimbo || obj->Strength <= 0 || obj->IsSinking) {
+			return;
+		}
+		Coord const pos = obj->PositionCoord;
+		if (!Map.In_Radar(pos)) {
+			return;
+		}
+		int const max_agl = is_unit ? BRIDGE_LEPTON_HEIGHT : LEVEL_LEPTON_H;
+		bool const low_surface = !obj->IsOnBridge && !obj->IsFalling && (obj->HeightAGL < max_agl);
+		bool const in_water = low_surface && (Surface_At(pos, obj->IsOnBridge) == SURF_WATER);
+		uint64_t const key = (static_cast<uint64_t>(obj->RTTI) << 32) | static_cast<uint64_t>(static_cast<uint32_t>(obj->ID));
+		auto it = _WaterEntries.find(key);
+		if (it == _WaterEntries.end()) {
+			_WaterEntries.emplace(key, WaterEntry{ in_water, frame, 0ul });
+			return;
+		}
+		if (!it->second.InWater && in_water) {
+			if (now_ms - it->second.LastSplashMs >= 1200ul
+				&& !Map.Is_Shrouded_Apparent(pos) && !Map.Is_Fogged_Apparent(pos)
+				&& obj->Visual_Character() == VISUAL_NORMAL) {
+				unsigned const sidx = (static_cast<unsigned>(obj->ID) * 29u + static_cast<unsigned>(frame) * 7u + static_cast<unsigned>(pos.X) + static_cast<unsigned>(pos.Y) * 3u) % 3u;
+				Sound_Effect(splash_vocs[sidx], pos);
+				it->second.LastSplashMs = now_ms;
+			}
+		}
+		it->second.InWater = in_water;
+		it->second.Seen = frame;
+	};
+
+	for (int i = 0; i < Units.Count(); i++) {
+		UnitClass const * u = Units[i];
+		if (u != NULL && !u->IsInTransport) {
+			check_object(u, true);
+		}
+	}
+	for (int i = 0; i < Infantry.Count(); i++) {
+		InfantryClass const * inf = Infantry[i];
+		if (inf != NULL && !inf->IsInTransport) {
+			check_object(inf, false);
+		}
+	}
+}
+
+
+void Update_Low_Power_Audio(bool active, bool paused)
+{
+	Theme.Set_Low_Power_Hold(active);
+	if (!active || paused || !Options.LowPowerInterference || !Audio_Available() || Debug_Quiet || Options.SoundVolume <= 0.0f) {
+		Stop_Low_Power_Hum();
+		return;
+	}
+	int const vol = std::clamp(static_cast<int>(std::lround(38.0f * std::clamp(Options.SoundVolume, 0.0f, 1.0f))), 0, 255);
+	if (vol <= 0) {
+		Stop_Low_Power_Hum();
+		return;
+	}
+	if (_LowPowerHumHandle != -1 && Audio.Sample_Status(_LowPowerHumHandle)) {
+		if (_LowPowerHumVol != vol) {
+			Audio.Set_Sample_Volume(_LowPowerHumAud.data(), vol);
+			_LowPowerHumVol = vol;
+		}
+		return;
+	}
+	Ensure_Low_Power_Hum_Aud();
+	_LowPowerHumHandle = Audio.Play_Sample(_LowPowerHumAud.data(), 64, vol);
+	_LowPowerHumVol = (_LowPowerHumHandle != -1) ? vol : -1;
+}
+
+
 void Ambience::Reset(void)
 {
 	_Events.clear();
 	_LowPower = -1;
 	_FlashSeen = -1;
 	_ThunderAt = 0;
+	Stop_Low_Power_Hum();
+	Theme.Clear_Low_Power_Hold();
 	if (Spatial.Available()) Silence_All();
 	_Engines.clear();
 	_Grounds.clear();
@@ -1653,6 +1914,8 @@ void Ambience::Reset(void)
 	_Jets.clear();
 	_Tracks.clear();
 	_Steps.clear();
+	_WaterEntries.clear();
+	_WaterPruneFrame = -1;
 	_LastIdleAt = 0;
 	_TypeCache.clear();
 	_WalkCache.clear();
@@ -1667,6 +1930,8 @@ void Ambience::End_Match(bool cut_voice)
 {
 	if (cut_voice) Stop_Speaking();
 	Reset();
+	Stop_Low_Power_Hum();
+	Theme.Clear_Low_Power_Hold();
 	UnitChatter::Reset();
 	Radar_Movie_Volume_Reset();
 	Hud_Transmission_Reset();
@@ -1710,6 +1975,28 @@ void Ambience::Update(void)
 	if (now_ms - _LastScan < 100) return;
 	_LastScan = now_ms;
 
+	/*
+	**	A game that is not advancing (paused, a menu up) falls silent, and a frame counter
+	**	that has gone backwards means a new game: nothing remembered still applies.
+	*/
+	long const frame = static_cast<long>(Frame);
+	if (frame < _LastFrame) Ambience::Reset();
+	bool paused = false;
+	if (frame != _LastFrame) {
+		_LastFrame = frame;
+		_FrameMovedAt = now_ms;
+	} else if (now_ms - _FrameMovedAt > 400) {
+		paused = true;
+	}
+
+	bool const in_match = ScenarioActive && GameActive && !Debug_Map && PlayerPtr != NULL && !PlayerPtr->IsObserver && TacticalMap != NULL
+			&& TacticalRect.Width > 0 && TacticalRect.Height > 0;
+	bool const low_power = in_match && PlayerPtr->Drain > 0 && PlayerPtr->Power < PlayerPtr->Drain;
+	Update_Low_Power_Audio(low_power, paused);
+	if (in_match && !paused) {
+		Update_Water_Entries(frame, now_ms);
+	}
+
 	if (!Options.IsAmbient || !Spatial.Available() || !ScenarioActive || PlayerPtr == NULL || TacticalMap == NULL || Debug_Map
 			|| TacticalRect.Width <= 0 || TacticalRect.Height <= 0) {
 		if (Any_Voices()) Silence_All();
@@ -1717,16 +2004,7 @@ void Ambience::Update(void)
 	}
 	if (!_Loaded) Load();
 
-	/*
-	**	A game that is not advancing (paused, a menu up) falls silent, and a frame counter
-	**	that has gone backwards means a new game: nothing remembered still applies.
-	*/
-	long const frame = static_cast<long>(Frame);
-	if (frame < _LastFrame) Ambience::Reset();
-	if (frame != _LastFrame) {
-		_LastFrame = frame;
-		_FrameMovedAt = now_ms;
-	} else if (now_ms - _FrameMovedAt > 400) {
+	if (paused) {
 		if (Any_Voices()) Silence_All();
 		return;
 	}

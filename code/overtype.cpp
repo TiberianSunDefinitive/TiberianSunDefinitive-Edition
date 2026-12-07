@@ -65,6 +65,7 @@
 #include "dbgprint.h"
 #include "draw.h"
 #include "findmake.h"
+#include "gpumaterial.h"
 #include "init.h"
 #include "mixfile.h"
 #include "overlay.h"
@@ -575,6 +576,9 @@ void const * OverlayTypeClass::Get_Image_Data(void) const
 	CCFileClass file (fullname);
 
 	_this->ImageData = Load_Alloc_Data(file);
+	if (_this->ImageData != NULL) {
+		GpuMaterial_On_Shp_Retrieved(fullname, _this->ImageData);
+	}
 
 	return(ImageData);
 }

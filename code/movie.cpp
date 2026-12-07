@@ -31,10 +31,12 @@
 #include "movies.h"
 #include "movieskip.h"
 #include "moviestill.h"
+#include "mp4movie.h"
 #include "session.h"
 #include "vector.h"
 #include "vidscale.h"
 #include "video.h"
+#include "viewdiag.h"
 #include "conquer.h"
 #include "vqa.h"
 
@@ -132,15 +134,6 @@ ParitySink _ParitySink;
 bool _ParityActive = false;
 bool _ParityListRun = false;
 
-bool Movie_Parity_Wanted(void)
-{
-	static int setting = -1;
-	if (setting < 0) {
-		setting = ConfigINI.Get_Bool("Debug", "MovieParity", false) ? 1 : 0;
-	}
-	return(setting == 1);
-}
-
 bool Movie_Parity_Exit_Wanted(void)
 {
 	static int setting = -1;
@@ -150,7 +143,40 @@ bool Movie_Parity_Exit_Wanted(void)
 	return(setting == 1);
 }
 
+static bool Movie_File_Available(char const * name)
+{
+	return(CCFileClass(name).Is_Available() || (!Movie_Parity_Wanted() && Mp4Movie_Available(name)));
+}
+
+static DSurface * Prepare_Offscreen_Surface(VQHandle * vqa)
+{
+	if (vqa == NULL || HiddenSurface == NULL) {
+		return(NULL);
+	}
+	if (vqa->InitialRect.Width <= HiddenSurface->Get_Width() && vqa->InitialRect.Height <= HiddenSurface->Get_Height()) {
+		return(NULL);
+	}
+	DSurface * offscreen = new DSurface(vqa->InitialRect.Width, vqa->InitialRect.Height);
+	if (offscreen == NULL || offscreen->Bytes_Per_Pixel() <= 0) {
+		delete offscreen;
+		return(NULL);
+	}
+	vqa->DrawSurface = offscreen;
+	vqa->VQA->Set_Draw_Buffer(NULL, offscreen->Stride() / offscreen->Bytes_Per_Pixel(), offscreen->Get_Height());
+	return(offscreen);
+}
+
 }	// namespace
+
+
+bool Movie_Parity_Wanted(void)
+{
+	static int setting = -1;
+	if (setting < 0) {
+		setting = ConfigINI.Get_Bool("Debug", "MovieParity", false) ? 1 : 0;
+	}
+	return(setting == 1);
+}
 
 
 /// <summary>
@@ -201,6 +227,11 @@ void Movie_Parity_Frame_Done(Surface & surface, Rect const & rect)
 
 void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool stretch, bool clrscrn_before)
 {
+	if (Viewdiag_Skip_Movies() && !_ParityListRun) {
+		DebugString("[VIEWDIAG] skip_movie name=%s\n", name != NULL ? name : "");
+		return;
+	}
+
 	// Outside a campaign, movies play only when the launch file asked for them.
 	if (Session.Type != GAME_NORMAL && !Session.PlayMovies) {
 		return;
@@ -220,7 +251,7 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 	// Opened ahead of the file test so the other machines count this movie even if it is missing here.
 	MovieSkip::Playback playback(name);
 
-	if (!CCFileClass(name).Is_Available()) {
+	if (!Movie_File_Available(name)) {
 		DebugString("Movie %s is not available.\n", name);
 		return;
 	}
@@ -241,7 +272,9 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 			return;
 		}
 
-		bool dostretch = (stretch == true && (Options.StretchMovies == true || VisibleRect.Width > vqa->InitialRect.Width || VisibleRect.Height > vqa->InitialRect.Height));
+		DSurface * offscreen = Prepare_Offscreen_Surface(vqa);
+
+		bool dostretch = (stretch == true && (Options.StretchMovies == true || VisibleRect.Width != vqa->InitialRect.Width || VisibleRect.Height != vqa->InitialRect.Height));
 
 		if (DSurface::AllowStretchBlits == true && dostretch == true && vqa->InitialRect.Is_Valid()) {
 			vqa->StretchRect = Video_Calculate_FMV_Rect(vqa->InitialRect.Width, vqa->InitialRect.Height, VisibleRect.Width, VisibleRect.Height);
@@ -292,6 +325,7 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 
 		Movie_Destroy(vqa);
 		delete vqa;
+		delete offscreen;
 
 		/*
 		**	Presume that the screen is left in a garbage state as well as the palette
@@ -329,20 +363,22 @@ void _Play_Movie(char const * name, ThemeType theme)
 		}
 	}
 
-	bool notavailable = CCFileClass(name).Is_Available() == false;
+	bool notavailable = !Movie_File_Available(name);
 	if (!notavailable) {
 		HiddenSurface->Fill(0);
 		Update_Visible_Surface(HiddenSurface);
 		Keyboard->Clear();
 		VQHandle * vqa = Movie_Create(name, HiddenSurface, Rect(0,0,0,0), Rect(0,0,0,0), -1, true);
 		if (vqa != NULL) {
+			DSurface * offscreen = Prepare_Offscreen_Surface(vqa);
 			if (DSurface::AllowStretchBlits == true && vqa->InitialRect.Is_Valid() &&
-			    (VisibleRect.Width > vqa->InitialRect.Width || VisibleRect.Height > vqa->InitialRect.Height)) {
+			    (VisibleRect.Width != vqa->InitialRect.Width || VisibleRect.Height != vqa->InitialRect.Height)) {
 				vqa->StretchRect = Video_Calculate_FMV_Rect(vqa->InitialRect.Width, vqa->InitialRect.Height, VisibleRect.Width, VisibleRect.Height);
 			}
 			Movie_Play(vqa, true, theme, true);
 			Movie_Destroy(vqa);
 			delete vqa;
+			delete offscreen;
 			Keyboard->Clear();
 		}
 	}
@@ -374,7 +410,7 @@ void Play_Movie(VQType vq, ThemeType theme, bool clrscrn, bool stretch)
 /// <param name="name">The name of the movie file, including the ".VQA" extension.</param>
 void Play_Ingame_Movie(const char * name)
 {
-	bool notavailable = CCFileClass(name).Is_Available() == false;
+	bool notavailable = !Movie_File_Available(name);
 	if (!notavailable && (Session.Type == GAME_NORMAL || Session.PlayMovies)) {
 		VQHandle * vqa = Movie_Create(name, SidebarSurface, Rect(0,0,0,0), SidebarSurface->Get_Rect(), int(Options.SoundVolume * 255.0), false);
 		if (vqa != NULL) {

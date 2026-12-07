@@ -94,6 +94,52 @@ int main()
 		Check(all, "scale 5 covers the picture evenly");
 	}
 
+	// Playable preview bounds crop to Edge_Box so sawtooth margins stay out, falling back on tiny maps.
+	{
+		MapBounds::Box const duel_play = MapBounds::Play_Area(88, 2, 4, 84, 59);
+		MapBounds::Box const duel_edge = PreviewScale::Preview_Bounds(duel_play, 84, 59);
+		Check(duel_edge.X == duel_play.X + MapBounds::TILE_W / 2 &&
+			duel_edge.Y == duel_play.Y + MapBounds::TILE_H / 2 &&
+			duel_edge.Width == duel_play.Width - MapBounds::TILE_W &&
+			duel_edge.Height == duel_play.Height - MapBounds::TILE_H,
+			"preview bounds inset Play_Area by half a tile on every side");
+		Check(duel_edge.Width == 3984 && duel_edge.Height == 1428, "DUEL preview bounds match Edge_Box size");
+		Check(PreviewScale::Output_Size(duel_edge.Width, 4) == 664 &&
+			PreviewScale::Output_Size(duel_edge.Height, 4) == 238,
+			"DUEL cropped preview output at scale 4 is 664x238");
+		Check(PreviewScale::Output_Size(duel_edge.Width, 1) == 166 &&
+			PreviewScale::Output_Size(duel_edge.Height, 1) == 60,
+			"DUEL cropped preview output at scale 1 is 166x60");
+
+		MapBounds::Box const gdi10b_play = MapBounds::Play_Area(144, 2, 14, 140, 69);
+		MapBounds::Box const gdi10b_edge = PreviewScale::Preview_Bounds(gdi10b_play, 140, 69);
+		MapBounds::Box const expected = MapBounds::Edge_Box(gdi10b_play);
+		Check(gdi10b_edge.X == expected.X && gdi10b_edge.Y == expected.Y &&
+			gdi10b_edge.Width == expected.Width && gdi10b_edge.Height == expected.Height,
+			"GDI10B preview bounds match MapBounds::Edge_Box");
+
+		MapBounds::Box const one_by_one = MapBounds::Play_Area(10, 2, 2, 1, 1);
+		MapBounds::Box const tiny_w = PreviewScale::Preview_Bounds(one_by_one, 1, 1);
+		Check(tiny_w.X == one_by_one.X && tiny_w.Y == one_by_one.Y &&
+			tiny_w.Width == one_by_one.Width && tiny_w.Height == one_by_one.Height,
+			"1x1 tiny map falls back to uncropped Play_Area");
+
+		MapBounds::Box const narrow_h = MapBounds::Play_Area(10, 2, 2, 4, 1);
+		MapBounds::Box const tiny_h = PreviewScale::Preview_Bounds(narrow_h, 4, 1);
+		Check(tiny_h.X == narrow_h.X && tiny_h.Width == narrow_h.Width && tiny_h.Height == narrow_h.Height,
+			"map under 2 cells high falls back to uncropped Play_Area");
+
+		MapBounds::Box const collapsed{ 100, 200, 30, 10 };
+		MapBounds::Box const kept = PreviewScale::Preview_Bounds(collapsed, 4, 4);
+		Check(kept.X == collapsed.X && kept.Y == collapsed.Y && kept.Width == collapsed.Width && kept.Height == collapsed.Height,
+			"collapsed Edge_Box falls back to input bounds");
+
+		// First and last playable cell centers lie cleanly on the cropped edge bounds (0.0 and 1.0).
+		float const left_norm = float(duel_edge.X - duel_edge.X) / float(duel_edge.Width);
+		float const right_norm = float((duel_edge.X + duel_edge.Width) - duel_edge.X) / float(duel_edge.Width);
+		Check(left_norm == 0.0f && right_norm == 1.0f, "cropped bounds span [0, 1] at outermost cell centers");
+	}
+
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

@@ -74,6 +74,7 @@ enum {
 	VQACF_PLAY_FROM_MIXFILE = 1 << 0,
 	VQACF_2 = 1 << 1,
 	VQACF_4 = 1 << 2,
+	VQACF_NO_MP4 = 1 << 3,
 };
 
 //==========================================================================
@@ -95,6 +96,8 @@ struct VQACacheHeader {
 	unsigned long	file_buffer_pos;
 	unsigned char	*file_buffer;
 };
+
+class Mp4MoviePlayer;
 
 class VQAClass
 {
@@ -126,6 +129,7 @@ class VQAClass
 		VqaRawSink * RawSink;
 		std::vector<uint16_t> RawCodebook;
 		uint32_t RawGeneration;
+		Mp4MoviePlayer * Mp4;
 
 	public:
 		VQAClass(char const * filename, int flags, VQA_SURF_LOCK_CALLBACK surface_lock, VQA_SURF_UNLOCK_CALLBACK surface_unlock, VQA_SURF_DRAW_CALLBACK surface_draw, VQA_IDLE_CALLBACK idle = NULL, int frame_rate = -1, int draw_rate = -1);

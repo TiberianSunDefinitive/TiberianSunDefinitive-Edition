@@ -101,7 +101,7 @@ bool LatGen_Has_Fixups(void);
  * art's mean brightness within 3 pixels over flat clear ground's, times 128 (LatGen::Slope_Shade halved). False when
  * the theatre has no clear ground to compare with.
  */
-bool LatGen_Slope_Light(IsoTileRecord const * ramp, std::vector<uint8_t> & out, int & top, int & rows);
+bool LatGen_Slope_Light(IsoTileRecord const * ramp, std::vector<uint8_t> & out, int & top, int & rows, int ref_tile = -1);
 
 /*
  * A flat transition piece of a ground (piece: its record; ground: that ground's plain flat tile number) whose rim

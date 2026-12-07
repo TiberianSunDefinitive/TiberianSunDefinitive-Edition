@@ -436,8 +436,8 @@ BEGIN
                     WS_GROUP
     CONTROL         "Preview Map",IDC_MAPGEN_PREVIEW,"Button",BS_OWNERDRAW,
                     314,193,88,14
-    GROUPBOX        "",IDC_PREVIEW_FRAME,205,47,197,134
-    CTEXT           "Preview",-1,208,101,194,16,SS_CENTERIMAGE | NOT 
+    GROUPBOX        "",IDC_PREVIEW_FRAME,205,57,197,124
+    CTEXT           "Preview",-1,208,111,194,16,SS_CENTERIMAGE | NOT 
                     WS_GROUP
     CONTROL         "Surprise Me",IDC_MAPGEN_SURPRISE,"Button",BS_OWNERDRAW,
                     205,193,88,14
@@ -455,6 +455,10 @@ BEGIN
     COMBOBOX        IDC_MAPGEN_MAP_WIDTH,277,8,63,103,CBS_DROPDOWNLIST | 
                     CBS_OWNERDRAWFIXED | CBS_HASSTRINGS
     COMBOBOX        IDC_MAPGEN_MAP_HEIGHT,277,25,63,103,CBS_DROPDOWNLIST | 
+                    CBS_OWNERDRAWFIXED | CBS_HASSTRINGS
+    LTEXT           "Symmetry:",-1,205,41,65,12,SS_CENTERIMAGE | NOT 
+                    WS_GROUP
+    COMBOBOX        IDC_MAPGEN_SYMMETRY,277,42,63,103,CBS_DROPDOWNLIST | 
                     CBS_OWNERDRAWFIXED | CBS_HASSTRINGS
 END
 
@@ -1426,6 +1430,10 @@ BEGIN
                     CBS_OWNERDRAWFIXED | CBS_HASSTRINGS
     COMBOBOX        IDC_MAPGEN_MAP_HEIGHT,248,26,63,103,CBS_DROPDOWNLIST | 
                     CBS_OWNERDRAWFIXED | CBS_HASSTRINGS
+    LTEXT           "Symmetry:",-1,187,42,53,12,SS_CENTERIMAGE | NOT 
+                    WS_GROUP
+    COMBOBOX        IDC_MAPGEN_SYMMETRY,248,43,63,103,CBS_DROPDOWNLIST | 
+                    CBS_OWNERDRAWFIXED | CBS_HASSTRINGS
     CONTROL         "Transitions",IDC_MAPGEN_TRANSITIONS,"Button",
                     BS_AUTOCHECKBOX,320,26,84,10
     CONTROL         "Ion Storms",IDC_MAPGEN_ION_STORMS,"Button",
@@ -1546,6 +1554,10 @@ BEGIN
     COMBOBOX        IDC_MAPGEN_MAP_WIDTH,248,8,63,103,CBS_DROPDOWNLIST | 
                     CBS_OWNERDRAWFIXED | CBS_HASSTRINGS
     COMBOBOX        IDC_MAPGEN_MAP_HEIGHT,248,26,63,103,CBS_DROPDOWNLIST | 
+                    CBS_OWNERDRAWFIXED | CBS_HASSTRINGS
+    LTEXT           "Symmetry:",-1,187,42,53,12,SS_CENTERIMAGE | NOT 
+                    WS_GROUP
+    COMBOBOX        IDC_MAPGEN_SYMMETRY,248,42,63,103,CBS_DROPDOWNLIST | 
                     CBS_OWNERDRAWFIXED | CBS_HASSTRINGS
     CONTROL         "Transitions",IDC_MAPGEN_TRANSITIONS,"Button",
                     BS_AUTOCHECKBOX,320,25,84,10
@@ -2642,6 +2654,8 @@ BEGIN
     TXT_CHAT_HINT           "Type here to chat..."
     TXT_DIFFICULTY_LEVEL    "Difficulty: %s"
     TXT_SCENARIO_DATA_DAMAGED "Unable to read scenario %s: its map data is damaged."
+    TXT_SCREENSHOT_SAVED    "Screenshot saved: %s"
+    TXT_SCREENSHOT_FAILED   "Screenshot capture failed."
 END
 
 #endif    // English (U.S.) resources

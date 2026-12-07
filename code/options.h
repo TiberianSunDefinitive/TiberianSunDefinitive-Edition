@@ -193,6 +193,12 @@ class OptionsClass {
 		bool ActionLines;
 
 		/*
+		 * If units with TargetLaser=yes draw their brief firing targeting laser line, then this
+		 * flag will be true. Local presentation only; never in saves or multiplayer sync.
+		 */
+		bool TargetLasers;
+
+		/*
 		 * A drag box or select-all-in-view leaves harvesters out when it also holds another unit.
 		 */
 		bool BoxSelectSkipsHarvesters;
@@ -239,6 +245,8 @@ class OptionsClass {
 		 */
 		bool MenuNoise;
 		int AutoSaveMinutes;
+		int AutoSaveCount;
+		bool AutoSaveInSkirmish;
 		static int const AUTOSAVE_FRAMES_PER_MINUTE = 900;
 		void Apply_AutoSave(void);
 
@@ -316,6 +324,13 @@ class OptionsClass {
 		bool HeadlightBeams;
 
 		/*
+		 * GPU world view lamp post color preset override (lamppost.h): 0 Default, 1..7 preset
+		 * color, 8 Faction. Render-only local display setting, kept in [Video] LampPostColor;
+		 * never in saves or multiplayer sync.
+		 */
+		int LampPostColor;
+
+		/*
 		 * Modern visual mode: an idle Nod Laser Turret lowers into its base and rises when an enemy comes near
 		 * (turretsink.h, prototype). Render-only local display setting, kept in [Video] SinkingLaserTurrets;
 		 * never in saves or multiplayer sync.
@@ -362,6 +377,10 @@ class OptionsClass {
 		// vanishing (collapsefx.h, docs/_triage/plan-building-destruction.md). A local display setting in [Video] BuildingCollapse.
 		bool BuildingCollapse;
 
+		// GPU world view: destroyed vehicles and walkers play blast-reaction, turret blow-off, and buckling animations
+		// instead of disappearing instantly (collapsefx.h). A local display setting in [Video] VehicleDestruction.
+		bool VehicleDestruction;
+
 		/*
 		 * GPU world view, Modern HD look only: voxel vehicles and aircraft are also drawn at twice the size and
 		 * each pixel takes the mean colour of its block (gpuvoxel.h GpuVoxel_Job_Hi, docs/gpu_voxels.md
@@ -392,6 +411,12 @@ class OptionsClass {
 		 * Varied, Heavy); never in saves or multiplayer sync.
 		 */
 		int AtmosphereMode;
+
+		/*
+		 * Subtle CRT/screen scan interference and static hum while the player's base is short
+		 * of power. Presentation-only, kept in [Video] LowPowerInterference.
+		 */
+		bool LowPowerInterference;
 
 		/*
 		 * This is the graphics interface the renderer is asked for, as one of the
@@ -472,6 +497,7 @@ class OptionsClass {
 		KeyNumType KeySelect2;
 		KeyNumType KeyQueueMove1;
 		KeyNumType KeyQueueMove2;
+		void Reset_Modifier_Keys(void);
 
 	private:
 

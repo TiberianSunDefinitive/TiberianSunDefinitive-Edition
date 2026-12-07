@@ -215,9 +215,11 @@ class LobbyScreenClass : public ShellScreenClass
 		virtual void Drag(int id, int arg, float fraction) override;
 		virtual void Release(int id, int arg) override;
 		virtual void Wheel(int id, int arg, int steps) override;
+		virtual void Select_Dropdown(int id, int arg, int value) override;
 		virtual bool Tick(DWORD now) override;
 
 	private:
+		void Cycle_Color(int direction);
 		void Render_Browser(ShellCanvasClass & canvas);
 		void Render_Room(ShellCanvasClass & canvas, bool host);
 		void Render_Chat(ShellCanvasClass & canvas, float x, float y, float w, float h);
@@ -240,6 +242,7 @@ class LobbyScreenClass : public ShellScreenClass
 
 		XSurface * PreviewSurface;
 		int PreviewScenario;
+		int PreviewMode;
 		std::vector<uint32_t> PreviewPixels;
 		int PreviewWidth;
 		int PreviewHeight;
@@ -257,6 +260,7 @@ LobbyScreenClass::LobbyScreenClass(void) :
 	MapRows(10),
 	PreviewSurface(nullptr),
 	PreviewScenario(-1),
+	PreviewMode(-1),
 	PreviewPixels(),
 	PreviewWidth(0),
 	PreviewHeight(0)
@@ -285,11 +289,12 @@ bool LobbyScreenClass::Tick(DWORD now)
 void LobbyScreenClass::Refresh_Preview(void)
 {
 	XSurface * surface = MultiplayerMapPreview != NULL ? MultiplayerMapPreview->Get_Preview_Surface() : nullptr;
-	if (surface == PreviewSurface && PreviewScenario == Session.Options.ScenarioIndex) {
+	if (surface == PreviewSurface && PreviewScenario == Session.Options.ScenarioIndex && PreviewMode == Session.Options.GameMode) {
 		return;
 	}
 	PreviewSurface = surface;
 	PreviewScenario = Session.Options.ScenarioIndex;
+	PreviewMode = Session.Options.GameMode;
 	PreviewPixels.clear();
 	PreviewWidth = PreviewHeight = 0;
 	if (surface == nullptr || surface->Bytes_Per_Pixel() != 2) {
@@ -649,7 +654,7 @@ void LobbyScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float y,
 	Cycler(canvas, x + 32.0f, top, w - 64.0f, 64.0f, sidename, LH_SIDE, 0, (forced >= 0 ? can_watch : sides > 1) && !Net2_Shell_Game_Started());
 	top += 80.0f;
 	int color = std::clamp(Net2_Shell_Get_Combo(IDC_YOURCOLOR), 0, PlayerColors::COUNT - 1);
-	Cycler(canvas, x + 32.0f, top, w - 64.0f, 64.0f, Player_Color_Name(color), LH_MYCOLOR, 0, !Net2_Shell_Game_Started(), Shell_Colorref_To_RGB(PlayerColorTable[color]));
+	Dropdown(canvas, x + 32.0f, top, w - 64.0f, 64.0f, Player_Color_Name(color), LH_MYCOLOR, 0, !Net2_Shell_Game_Started(), Shell_Colorref_To_RGB(PlayerColorTable[color]));
 	top += 100.0f;
 
 	top = Panel_Head(canvas, x, top, w, "RUL", host ? "RULES" : "HOST'S RULES", SHELL_AMBER) + 20.0f;
@@ -891,8 +896,28 @@ void LobbyScreenClass::Wheel(int id, int arg, int steps)
 		if (Net2_Shell_Get_Slider(RuleSliders[arg].Control, low, high, pos)) {
 			Net2_Shell_Set_Slider(RuleSliders[arg].Control, std::clamp(pos + steps, low, high));
 		}
-	} else if (id == LH_SIDE || id == LH_MYCOLOR) {
+	} else if (id == LH_SIDE) {
 		Click(id, arg, -steps);
+	} else if (id == LH_MYCOLOR) {
+		Cycle_Color(-steps);
+	}
+}
+
+
+void LobbyScreenClass::Cycle_Color(int direction)
+{
+	if (Net2_Shell_Game_Started()) {
+		return;
+	}
+	int at = std::max(0, Net2_Shell_Get_Combo(IDC_YOURCOLOR));
+	Net2_Shell_Set_Combo(IDC_YOURCOLOR, (at + direction + PlayerColors::COUNT) % PlayerColors::COUNT);
+}
+
+
+void LobbyScreenClass::Select_Dropdown(int id, int, int value)
+{
+	if (id == LH_MYCOLOR && !Net2_Shell_Game_Started() && PlayerColors::Is_Valid(value)) {
+		Net2_Shell_Set_Combo(IDC_YOURCOLOR, value);
 	}
 }
 
@@ -974,8 +999,22 @@ int LobbyScreenClass::Click(int id, int arg, int direction)
 		}
 
 		case LH_MYCOLOR: {
-			int at = std::max(0, Net2_Shell_Get_Combo(IDC_YOURCOLOR));
-			Net2_Shell_Set_Combo(IDC_YOURCOLOR, (at + direction + PlayerColors::COUNT) % PlayerColors::COUNT);
+			if (direction > 0) {
+				if (!Net2_Shell_Game_Started()) {
+					int const current = std::clamp(Net2_Shell_Get_Combo(IDC_YOURCOLOR), 0, PlayerColors::COUNT - 1);
+					unsigned mask = 0;
+					for (int index = 0; index < Session.Players.Count(); ++index) {
+						NodeNameType const * other = Session.Players[index];
+						if (other != nullptr && strcmp(other->Name, Session.Handle) != 0 && PlayerColors::Is_Valid((int)other->Player.Color)) {
+							mask |= (1u << (int)other->Player.Color);
+						}
+					}
+					Open_Dropdown(LH_MYCOLOR, 0, current,
+						Shell_Color_Dropdown_Options(false, -1, 0, mask, current));
+				}
+			} else {
+				Cycle_Color(direction);
+			}
 			break;
 		}
 
@@ -1002,6 +1041,8 @@ int LobbyScreenClass::Click(int id, int arg, int direction)
 			if (current < 0 || current >= Session.Scenarios.Count() || !Horde::Offers_Map(Session.Options.GameMode, Session.Scenarios[current]->Get_Filename())) {
 				std::vector<int> const offered = Offered_Maps();
 				if (!offered.empty()) Net2_Shell_Set_Scenario(offered[0]);
+			} else {
+				Net2_Shell_Set_Scenario(current);
 			}
 
 			// The dialog underneath holds the rules, so the ones the mode fixes are set there.

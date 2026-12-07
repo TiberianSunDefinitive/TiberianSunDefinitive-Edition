@@ -459,10 +459,10 @@ struct JsonParser
 	std::string_view Text;
 	size_t At = 0;
 	int Nodes = 0;
+	int MaxNodes = 128;
+	size_t MaxString = 1024;
 
 	static int const MAX_DEPTH = 6;
-	static int const MAX_NODES = 128;
-	static size_t const MAX_STRING = 1024;
 
 	void Skip(void)
 	{
@@ -498,7 +498,7 @@ struct JsonParser
 		while (At < Text.size()) {
 			char c = Text[At++];
 			if (c == '"') return(true);
-			if (out.size() > MAX_STRING) return(false);
+			if (out.size() > MaxString) return(false);
 			if ((unsigned char)c < 32) return(false);
 			if (c != '\\') { out.push_back(c); continue; }
 			if (At >= Text.size()) return(false);
@@ -531,7 +531,7 @@ struct JsonParser
 
 	bool Value(JsonValue & out, int depth)
 	{
-		if (depth > MAX_DEPTH || ++Nodes > MAX_NODES) return(false);
+		if (depth > MAX_DEPTH || ++Nodes > MaxNodes) return(false);
 		Skip();
 		if (At >= Text.size()) return(false);
 		char c = Text[At];
@@ -593,9 +593,17 @@ struct JsonParser
 
 bool Parse_Json(std::string_view text, JsonValue & out)
 {
-	if (text.size() > MAX_FRAME_PAYLOAD) return(false);
+	return(Parse_Json_Ex(text, out, MAX_FRAME_PAYLOAD, 128, 1024));
+}
+
+
+bool Parse_Json_Ex(std::string_view text, JsonValue & out, size_t max_bytes, int max_nodes, size_t max_string)
+{
+	if (text.size() > max_bytes) return(false);
 	JsonParser parser;
 	parser.Text = text;
+	parser.MaxNodes = max_nodes;
+	parser.MaxString = max_string;
 	JsonValue value;
 	if (!parser.Value(value, 0)) return(false);
 	parser.Skip();
@@ -672,6 +680,16 @@ EventType Parse_Event(std::string_view payload)
 		event.Kind = EventType::Ready;
 	} else if (evt->Text == "ERROR") {
 		event.Kind = EventType::Error;
+		if (data != nullptr && data->Type == JsonValue::Object) {
+			JsonValue const * code = data->Find("code");
+			if (code != nullptr && code->Type == JsonValue::Number) {
+				event.ErrorCode = (int)code->Value;
+			}
+			JsonValue const * msg = data->Find("message");
+			if (msg != nullptr && msg->Type == JsonValue::String) {
+				event.ErrorMessage = Clean_Text(msg->Text, 128);
+			}
+		}
 	} else if (evt->Text == "ACTIVITY_JOIN") {
 		JsonValue const * secret = data != nullptr ? data->Find("secret") : nullptr;
 		if (secret != nullptr && secret->Type == JsonValue::String && secret->Text.size() >= 2 && secret->Text.size() <= 128) {

@@ -38,6 +38,7 @@
 
 #include "cargo.h"
 
+#include "carryallrules.h"
 #include "foot.h"
 #include "mono.h"
 #include "techno.h"
@@ -204,22 +205,12 @@ FootClass * CargoClass::Attached_Object(void) const
 /// <param name="object">The passenger to remove from the cargo hold.</param>
 void CargoClass::Detach(FootClass * object)
 {
-	if (object != NULL && CargoHold != NULL) {
-		if (CargoHold == object) {
-			CargoHold = (FootClass *)CargoHold->Next;
-			object->Next = NULL;
-		} else {
-			FootClass * o = CargoHold;
-			if (o->Next != NULL) {
-				while (o->Next != NULL && object != o->Next) {
-					o = (FootClass*)o->Next;
-					if (o->Next == NULL) return;
-				}
-				o->Next = o->Next->Next;
-				object->Next = NULL;
-			}
-		}
-	}
+	CarryallRules::Detach_Node(
+		CargoHold,
+		Quantity,
+		object,
+		[](ObjectClass * node) -> ObjectClass * { return(node->Next); },
+		[](ObjectClass * node, ObjectClass * next) { node->Next = next; });
 }
 
 

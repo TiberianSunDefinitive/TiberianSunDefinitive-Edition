@@ -362,6 +362,12 @@ class BuildingClass : public TechnoClass
 		 */
 		int QueueNumber;
 
+		/*
+		 * Per-post custom color preset index for light posts (lamppost.h): 0 follows the global
+		 * option or rules tint, 1..7 pick a custom preset cycled by click or Deploy.
+		 */
+		unsigned char LampColor;
+
 		/*---------------------------------------------------------------------
 		**	Constructors, Destructors, and overloaded operators.
 		*/
@@ -395,10 +401,13 @@ class BuildingClass : public TechnoClass
 		virtual bool Should_Uncloak(void) const override;
 		virtual DirType Barrel_Pitch(AbstractClass * target) const override;
 		virtual Cell Find_Exit_Cell(TechnoClass const * techno) const override;
+		Cell Factory_Exit_Cell(class UnitClass const * unit) const;
 		virtual Coord Turret_Coord(int which=0) const override;
 		virtual InfantryTypeClass const * Crew_Type(void) const override;
 		virtual int Pip_Count(void) const override;
 		virtual bool Can_Player_Move(void) const override;
+		bool Can_Redeploy_Yard(void) const;
+		bool Is_Engineer_Capturable_Ally(HouseClass const * capturer) const;
 		virtual ActionType What_Action(ObjectClass const * target, bool disallow_force = false) const override;
 		virtual ActionType What_Action(Cell const & cell, bool check_fog = false, bool disallow_force = false) const override;
 		virtual bool Can_Repair(void) const override;
@@ -419,7 +428,14 @@ class BuildingClass : public TechnoClass
 		int Power_Drain(void) const;
 		Cell Check_Point(CheckPointType cp) const;
 		bool Is_Powered_On(void) const;
+		BuildingTypeClass const * Weapon_Source_Type(int which) const;
+		bool Is_Upgrade_Powered_On(BuildingTypeClass const * upgrade) const;
+		bool Is_Upgrade_Powered_On(void) const;
+		bool Is_Weapon_Powered_On(int which=0) const;
+		bool Has_Powered_Or_Draining_Upgrade(void) const;
 		bool Powered_Anims_Held(void) const;
+		static bool Is_Ambient_Anim_Slot(int slot);
+		bool Ambient_Anims_Held(int slot) const;
 		bool Lights_Dark(void) const;
 		SuperWeaponType Fetch_Super_Weapon(void) const;
 		SuperWeaponType Fetch_Super_Weapon2(void) const;
@@ -607,6 +623,7 @@ class BuildingClass : public TechnoClass
 		void Update_Anim_Appearance(void);
 		void Set_Anim_Translucency(int translucency);
 		void Restore_Light_Source(void);
+		void Update_Light_Source_Tint(void);
 		void Refresh_Hidden_Footprint(void);
 		bool Anim_Active(BAnimType anim) { return(Anims[anim] != NULL); }
 

@@ -63,6 +63,7 @@
 #include "captions.h"
 #include "cctooltip.h"
 #include "combatfx.h"
+#include "conquer.h"
 #include "gadget.h"
 #include "globals.h"
 #include "goptions.h"
@@ -70,6 +71,7 @@
 #include "gpupost.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
+#include "house.h"
 #include "keyboard.h"
 #include "misc.h"
 #include "savestream.h"
@@ -413,7 +415,10 @@ static int Drawn_Shake_X(void)
 	int cliff_x = 0;
 	int cliff_y = 0;
 	CliffFX::Shake(cliff_x, cliff_y);
-	return(AccessOptions.ScreenShake ? Map.ScreenX + cliff_x : 0);
+	int destr_x = 0;
+	int destr_y = 0;
+	Destruction_Shake_Offset(destr_x, destr_y);
+	return(AccessOptions.ScreenShake ? Map.ScreenX + cliff_x + destr_x : 0);
 }
 
 
@@ -422,7 +427,10 @@ static int Drawn_Shake_Y(void)
 	int cliff_x = 0;
 	int cliff_y = 0;
 	CliffFX::Shake(cliff_x, cliff_y);
-	return(AccessOptions.ScreenShake ? Map.ScreenY + cliff_y : 0);
+	int destr_x = 0;
+	int destr_y = 0;
+	Destruction_Shake_Offset(destr_x, destr_y);
+	return(AccessOptions.ScreenShake ? Map.ScreenY + cliff_y + destr_y : 0);
 }
 
 
@@ -564,6 +572,7 @@ void GScreenClass::Init(TheaterType theater)
  *=============================================================================================*/
 void GScreenClass::Init_Clear(void)
 {
+	Clear_Destruction_Shake();
 	DrawFlags = GS_REDRAW_ALL;
 }
 
@@ -760,6 +769,96 @@ void GScreenClass::Remove_A_Button(GadgetClass & gadget)
  * HISTORY:                                                                                    *
  *   12/15/1994 JLB : Created.                                                                 *
  *=============================================================================================*/
+static void Render_Low_Power_Interference(Surface * composite, unsigned long now)
+{
+	if (!Options.LowPowerInterference || !ScenarioActive || !GameActive || Debug_Map || PlayerPtr == NULL || PlayerPtr->IsObserver
+		|| PlayerPtr->Drain <= 0 || PlayerPtr->Power >= PlayerPtr->Drain || Spawner_Frame_Checksum()
+		|| !TacticalRect.Is_Valid() || TacticalRect.Width <= 0 || TacticalRect.Height <= 0 || composite == NULL) {
+		return;
+	}
+	int const w = TacticalRect.Width;
+	int const h = TacticalRect.Height;
+	float const severity = std::clamp(1.0f - static_cast<float>(PlayerPtr->Power_Fraction()), 0.25f, 1.0f);
+	float const reduce = (AccessOptions.ReduceFlashes == ACCESS_FLASHES_REDUCED) ? 0.45f : 1.0f;
+	int const roll_h = std::max(4, h / 120);
+	int const roll_y = static_cast<int>(((now / 6u) % static_cast<unsigned long>(h + roll_h))) - roll_h;
+	unsigned seed = static_cast<unsigned>((now / 70u) * 2654435761u + 0x9E3779B9u);
+	auto next_u = [&seed]() -> unsigned {
+		seed = seed * 1664525u + 1013904223u;
+		return(seed >> 16);
+	};
+	int const glitch_y0 = static_cast<int>(next_u() % static_cast<unsigned>(h));
+	int const glitch_y1 = static_cast<int>(next_u() % static_cast<unsigned>(h));
+
+	if (GpuSprite_Skip_Cpu) {
+		if (!GpuPost_Overlay_Available()) {
+			return;
+		}
+		int const stride_px = std::max(28, h / 14);
+		int const phase = static_cast<int>((now / 45u) % static_cast<unsigned long>(stride_px));
+		for (int y = phase; y < h; y += stride_px) {
+			GpuPost_Add_Overlay_Rect(0.0f, static_cast<float>(y), static_cast<float>(w), static_cast<float>(std::min(y + 1, h)), 0.02f, 0.05f, 0.06f, 0.035f * reduce);
+		}
+		int const ry0 = std::max(0, roll_y);
+		int const ry1 = std::min(h, roll_y + roll_h);
+		if (ry1 > ry0) {
+			GpuPost_Add_Overlay_Rect(0.0f, static_cast<float>(ry0), static_cast<float>(w), static_cast<float>(ry1), 0.05f, 0.08f, 0.09f, (0.045f + 0.035f * severity) * reduce);
+		}
+		float const ga = (0.045f + 0.045f * severity) * reduce;
+		GpuPost_Add_Overlay_Rect(0.0f, static_cast<float>(glitch_y0), static_cast<float>(w), static_cast<float>(std::min(glitch_y0 + 1, h)), 0.62f, 0.76f, 0.80f, ga);
+		GpuPost_Add_Overlay_Rect(0.0f, static_cast<float>(glitch_y1), static_cast<float>(w), static_cast<float>(std::min(glitch_y1 + 2, h)), 0.10f, 0.14f, 0.16f, ga);
+		return;
+	}
+
+	if (composite->Bytes_Per_Pixel() != 2) {
+		return;
+	}
+	Rect const bounds(0, 0, composite->Get_Width(), composite->Get_Height());
+	Rect const area = Intersect(TacticalRect, bounds);
+	if (!area.Is_Valid() || area.Width <= 0 || area.Height <= 0) {
+		return;
+	}
+	void * base = NULL;
+	{
+		CompositeDirtyKnownLockScope known_lock;
+		base = composite->Lock(Point2D(area.X, area.Y));
+	}
+	if (base == NULL) {
+		return;
+	}
+	unsigned char * const pixels = static_cast<unsigned char *>(base);
+	int const stride = composite->Stride();
+	auto draw_band = [&](int by, int bh, bool bright) {
+		int const y0 = std::max(0, by);
+		int const y1 = std::min(area.Height, by + bh);
+		if (y1 <= y0) return;
+		Rect const rect(area.X, area.Y + y0, area.Width, y1 - y0);
+		CompositeDirty_Mark_Surface(composite, rect);
+		Video_Ui_Scope_Rect(rect.X, rect.Y, rect.Width, rect.Height);
+		int const scale = bright ? 28 : 26;
+		for (int row = y0; row < y1; row++) {
+			unsigned short * dst = reinterpret_cast<unsigned short *>(pixels + static_cast<size_t>(row) * stride);
+			for (int col = 0; col < area.Width; col++) {
+				unsigned const p = dst[col];
+				unsigned const wide = ((p | (p << 16)) & 0x07E0F81Fu);
+				unsigned const scaled = ((wide * static_cast<unsigned>(scale)) >> 5) & 0x07E0F81Fu;
+				unsigned const out = static_cast<unsigned short>(scaled | (scaled >> 16));
+				if (bright) {
+					unsigned const add = ((2u << 11) | (4u << 5) | 3u);
+					dst[col] = static_cast<unsigned short>(std::min(0xFFFFu, out + add));
+				} else {
+					dst[col] = static_cast<unsigned short>(out);
+				}
+			}
+		}
+	};
+	draw_band(roll_y, roll_h, false);
+	draw_band(glitch_y0, 1, true);
+	draw_band(glitch_y1, 2, false);
+	composite->Unlock();
+}
+
+
 void GScreenClass::Render(void)
 {
 	BStart(BENCH_GSCREEN_RENDER);
@@ -844,6 +943,7 @@ void GScreenClass::Render(void)
 	 */
 	// The threat glow is laid out on the drawn view's edges, so it magnifies with the view: a scope of its own, not lifted.
 	Video_Ui_Scope_Open();
+	Render_Low_Power_Interference(CompositeSurface, static_cast<unsigned long>(std::chrono::duration_cast<std::chrono::milliseconds>(split_at.time_since_epoch()).count()));
 	BattleOverlay_Draw_Threats(*CompositeSurface);	// Directional threat glow (battleoverlay.h): interface, under the buttons and readouts.
 	Video_Ui_Scope_Close();
 	Video_Ui_Screen_Layer(true);	// Kept at native size over a zoomed view (observerzoom.cpp).
@@ -1118,8 +1218,10 @@ void GScreenClass::Blit_Display(void)
 {
 	BStart(BENCH_BLIT_DISPLAY);
 	SplitClock::time_point const split_at = SplitClock::now();	// Logging only (FrameSplit).
+	Step_Destruction_Shake();
 	bool playfield = Can_Present_Playfield();
 	if (playfield) {
+		Backend_Set_World_Shake(0, 0);
 		Video_Set_Playfield_Present(true);
 		Video_Mark_Dirty();
 		Heal_Dialog_Controls();
@@ -1179,6 +1281,7 @@ void Update_Visible_Surface(Surface *surface, Rect *rect)
 	/// Screen shake handling
 	int const shake_x = Drawn_Shake_X();
 	int const shake_y = Drawn_Shake_Y();
+	Backend_Set_World_Shake(shake_x, shake_y);
 	if (shake_x == 0 && shake_y == 0) {
 		// Do nothing
 	} else {

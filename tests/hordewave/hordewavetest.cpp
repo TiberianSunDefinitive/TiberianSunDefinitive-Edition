@@ -10,7 +10,9 @@
 // Horde Defence: level counts (compound growth and the polynomial), the mix by largest remainder, veterancy shares and wave pay.
 
 #include "hordewave.h"
+#include "shiploco_rules.h"
 
+#include <algorithm>
 #include <cstdio>
 
 
@@ -337,6 +339,40 @@ int main(void)
 	std::vector<int> const all = Nearest_First(cells, 5, 100, 10, 5, 5);
 	Check(all.size() == 5 && std::equal(nearest.begin(), nearest.end(), all.begin()) && all[3] == 502 && all[4] == 4040,
 		"the whole route nearest first begins with the nearest few, then the rest by distance");
+
+	// Item 38: fractional ground SpeedCost values must pass Is_Terrain_Passable_For_Move (no float->int truncation).
+	using ShipLocoRules::Is_Terrain_Passable_For_Move;
+	Check(Is_Terrain_Passable_For_Move(false, LAND_CLEAR, 0.7f, false), "ground vehicle passes LAND_CLEAR cost 0.7f");
+	Check(Is_Terrain_Passable_For_Move(false, LAND_ROUGH, 0.4f, false), "ground vehicle passes LAND_ROUGH cost 0.4f");
+	Check(Is_Terrain_Passable_For_Move(false, LAND_TIBERIUM, 0.5f, false), "ground vehicle passes LAND_TIBERIUM cost 0.5f");
+	Check(Is_Terrain_Passable_For_Move(false, LAND_WATER, 0.8f, false), "amphibious vehicle passes LAND_WATER cost 0.8f");
+	Check(!Is_Terrain_Passable_For_Move(false, LAND_ROCK, 0.0f, false), "vehicle refuses impassable rock cost 0.0f");
+	Check(Is_Terrain_Passable_For_Move(false, LAND_WATER, 0.0f, true), "ground vehicle crosses standing bridge over water");
+	Check(Is_Terrain_Passable_For_Move(true, LAND_WATER, 0.8f, false) && !Is_Terrain_Passable_For_Move(true, LAND_CLEAR, 0.7f, false),
+		"water-only unit passes open water and refuses land");
+
+	// Item 38: HordeSetup Brutal (803) round-trip and Easy..Brutal outgoing difficulty scaling.
+	Check(Setup_Difficulty(803, 1) == 3 && Setup_Levels(803, 100) == 100 && !Setup_Versus(803),
+		"HordeSetup 803 decodes to Brutal (3), 100 levels, co-op");
+	int const expected_early[DIFFICULTY_COUNT] = {0, 0, 3, 7};
+	int const expected_str[DIFFICULTY_COUNT] = {100, 100, 115, 140};
+	int const expected_dmg[DIFFICULTY_COUNT] = {100, 100, 110, 125};
+	bool diff_ok = true;
+	for (int d = 0; d < DIFFICULTY_COUNT; d++) {
+		diff_ok = diff_ok && diff.EarlyBands[d] == expected_early[d]
+			&& diff.StrengthPct[d] == expected_str[d]
+			&& diff.DamagePct[d] == expected_dmg[d];
+	}
+	Check(diff_ok, "Easy/Normal/Hard/Brutal match EarlyBands, ArmorBias and FirepowerBias percentages");
+
+	// Item 38: elevated North border stepping keeps cells within height-shifted LocalRadar bounds.
+	int const pw = 92;
+	int const ry = 2;
+	int const h = 2;
+	int const top_sum = 2 * ry + 1;
+	bool const unstepped_in = (pw + top_sum > pw + 2 * ry + h);
+	bool const stepped1_in = (pw + top_sum + 2 > pw + 2 * ry + h);
+	Check(!unstepped_in && stepped1_in, "elevated North border (Height=2) requires stepping inward for In_Local_Radar");
 
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);

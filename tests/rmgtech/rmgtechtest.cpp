@@ -235,6 +235,18 @@ void Check_Game_Rules()
 	Check(all_known, "every tech structure a mode defines is in the Definitive rules");
 	Check(std::find(definitive.begin(), definitive.end(), "TSPIKE") != definitive.end()
 		&& RMGTech::Is_Tech(Keys_Of(chain["TSPIKE"])), "the Tiberium Spike is a Definitive tech structure");
+	Check(std::find(definitive.begin(), definitive.end(), "CAOLDWF") != definitive.end()
+		&& RMGTech::Is_Tech(Keys_Of(chain["CAOLDWF"])), "the Abandoned War Factory is a Definitive tech structure");
+
+	char const * const excluded_modes[] = {"DROPSHIP.INI", "DISCARENA.INI"};
+	for (char const * mode_file : excluded_modes) {
+		IniFile overlay;
+		if (!Read_Ini(dir + mode_file, overlay)) continue;
+		IniFile merged = chain;
+		Merge(merged, overlay);
+		auto it = merged.find("CAOLDWF");
+		Check(it != merged.end() && !RMGTech::Is_Tech(Keys_Of(it->second)), "mode overlay with Capturable=no excludes CAOLDWF");
+	}
 }
 
 }
@@ -276,6 +288,20 @@ int main()
 		int calls = 0;
 		RMGTech::Plan_Slots(5, 2, [&](int lo, int) { calls++; return(lo); });
 		Check(calls == 4, "shuffle draws role_count - 1 numbers");
+	}
+	{
+		bool reserved_first = true;
+		for (unsigned seed = 1; seed <= 12 && reserved_first; seed++) {
+			std::vector<int> slots = RMGTech::Plan_Slots(5, 1, Lcg{seed}, 3);
+			if (slots.size() != 5 || slots[0] != 3) reserved_first = false;
+			for (int role = 0; role < 5 && reserved_first; role++) {
+				if (Count_Of(slots, role) != 1) reserved_first = false;
+			}
+		}
+		Check(reserved_first, "reserved role always takes slot 0 before first pass continues");
+
+		std::vector<int> multi = RMGTech::Plan_Slots(5, 8, Lcg{19}, 4);
+		Check(multi.size() == 10 && multi[0] == 4 && multi[5] == 4, "reserved role keeps slot 0 across repeated copies");
 	}
 
 	Check(!RMGTech::Want_Pair(4, 8, 8, 0), "no pairs with four starts");
@@ -333,6 +359,15 @@ int main()
 	Check(!RMGTech::Fits_Setting(RMGTech::Setting::Civic, 0, 0, true), "civic site in the open rejected");
 	Check(RMGTech::Fits_Setting(RMGTech::Setting::Industrial, 0, 0, true), "industrial site by a road");
 	Check(!RMGTech::Fits_Setting(RMGTech::Setting::Standalone, 3, 1, true), "standalone site beside houses rejected");
+	Check(RMGTech::Has_Fallback_Setting(RMGTech::Setting::Industrial, true)
+		&& RMGTech::Fallback_Setting(RMGTech::Setting::Industrial, true) == RMGTech::Setting::Standalone,
+		"unit factory falls back from Industrial to Standalone");
+	Check(!RMGTech::Has_Fallback_Setting(RMGTech::Setting::Industrial, false)
+		&& RMGTech::Fallback_Setting(RMGTech::Setting::Industrial, false) == RMGTech::Setting::Industrial,
+		"non-factory industrial buildings stay roadside");
+	Check(RMGTech::Has_Fallback_Setting(RMGTech::Setting::Tiberium, false)
+		&& RMGTech::Fallback_Setting(RMGTech::Setting::Tiberium, false) == RMGTech::Setting::Standalone,
+		"income structure falls back from Tiberium to Standalone");
 
 	{
 		RMGTech::TypeKind hospital;

@@ -197,6 +197,7 @@
 #include "sun.h"
 #include "super.h"
 #include "suprtype.h"
+#include "supportcheck.h"
 #include "surface.h"
 #include "survivorcrates.h"
 #include "tacitus.h"
@@ -950,6 +951,21 @@ static bool Match_Allows_Super(SuperWeaponTypeClass const * type)
 }
 
 
+static bool House_Forbids_Super(HouseClass const * house, SuperWeaponTypeClass const * type)
+{
+	if (house == NULL || type == NULL) {
+		return(false);
+	}
+	bool const is_aircraft = type->Transport != NULL && type->Transport->RTTI == RTTI_AIRCRAFTTYPE;
+	return(SupportCheck::Forbids_Subterranean_Support(
+		house->Is_Human_Player(),
+		(char const *)house->IniName,
+		type->IsSupportPower,
+		type->Type == SUPER_SUPPORT_DROP,
+		is_aircraft));
+}
+
+
 /***********************************************************************************************
  * HouseClass::Can_Build -- General purpose build legality checker.                            *
  *                                                                                             *
@@ -1356,7 +1372,7 @@ static bool Has_Unpowered_Defense(HouseClass const * house)
 		BuildingClass const * building = Buildings[index];
 		if (building == NULL || building->House != house || !building->IsActive || building->IsInLimbo) continue;
 		if (!building->IsOn || building->Strength <= 0 || building->StunDuration > 0) continue;
-		if (building->Is_Weapon_Equipped() && !building->Is_Powered_On()) {
+		if (building->Is_Weapon_Equipped() && (!building->Is_Weapon_Powered_On(0) || !building->Is_Weapon_Powered_On(1))) {
 			return(true);
 		}
 	}
@@ -1763,10 +1779,16 @@ void HouseClass::AI(void)
 	**	Try to spring all events attached to this house. The triggers will check
 	**	for themselves if they actually need to be sprung or not.
 	*/
-	for (int index = 0; index < HouseTags.Count(); index++) {
-		if (HouseTags[index]->Spring() && index > 0) {
-			index--;
-			continue;
+	for (int index = 0; index < HouseTags.Count(); ) {
+		TagClass * tag = HouseTags[index];
+		tag->Spring();
+		if (index < HouseTags.Count() && HouseTags[index] == tag) {
+			index++;
+		} else {
+			int const pos = HouseTags.ID(tag);
+			if (pos >= 0) {
+				index = pos + 1;
+			}
 		}
 	}
 
@@ -2541,7 +2563,9 @@ void HouseClass::Make_Enemy(HouseClass * house)
 void HouseClass::Become_ObiWan(void)
 {
 	Session.ObiWan = 1;
+	ScenarioInit++;
 	Map.Reveal_The_Map(true);
+	ScenarioInit--;
 	HiddenSurface->Fill(TBLACK);
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 	RecalcRadar = true;
@@ -2647,6 +2671,22 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool resume)
 	if (tech == NULL) {
 		DebugString("Request to Begin_Production of type %d, ID %d was rejected. No such object type.\n", type, id);
 		return(PROD_CANT);
+	}
+
+	if (Is_Human_Player() && tech->Level != -1) {
+		int effective_level = Control.TechLevel;
+#ifdef _DEBUG
+		if (Debug_Cheat) {
+			effective_level = 98;
+		}
+#endif
+		if (Cheats::Is_On(this, CHEAT_SOCIAL_ENGINEERING)) {
+			effective_level = std::max(effective_level, Cheats::OPEN_TECH_LEVEL);
+		}
+		if (tech->Level > effective_level) {
+			DebugString("Request to Begin_Production of '%s' was rejected. Tech level %d > %d.\n", (const char *)tech->GivenName, tech->Level, effective_level);
+			return(PROD_CANT);
+		}
 	}
 
 	BuildingClass *who = tech->Who_Can_Build_Me(false, true, true, this);
@@ -3081,11 +3121,7 @@ bool HouseClass::Place_Object(RTTIType type, Cell const & cell)
 						**	The object could not leave under it's own power. Just wait
 						**	until the player tries to place the object again.
 						*/
-						// The Definitive rules keep the finished vehicle in its factory until one can release it.
-						if (tech->RTTI != RTTI_BUILDING && !Rulesets::Is_Definitive()) {
-							DebugString("Failed to exit object from factory - refunding money\n");
-							Abandon_Production(type, tech_id);
-						}
+						// Hold finished non-building objects until a factory can release them.
 						return(placed);
 					}
 				} else {
@@ -6237,7 +6273,7 @@ void HouseClass::Held_Production_AI(void)
 {
 	static int const slots[3] = {BuildQueue::SLOT_INFANTRY, BuildQueue::SLOT_UNIT, BuildQueue::SLOT_AIRCRAFT};
 
-	if (!RuleGate::Held_Unit_Timeout() || !Is_Human_Player()) {
+	if (!Is_Human_Player()) {
 		return;
 	}
 	for (int index = 0; index < 3; index++) {
@@ -6254,7 +6290,7 @@ void HouseClass::Held_Production_AI(void)
 			if (factory->HeldSince <= 0 || factory->HeldSince > (int)Frame + 1) {
 				factory->HeldSince = (int)Frame + 1;
 			}
-			if (Rule->HeldUnitTimeout > 0 && (int)Frame + 1 - factory->HeldSince >= Rule->HeldUnitTimeout * TICKS_PER_SECOND) {
+			if (RuleGate::Held_Unit_Timeout() && Rule->HeldUnitTimeout > 0 && (int)Frame + 1 - factory->HeldSince >= Rule->HeldUnitTimeout * TICKS_PER_SECOND) {
 				DebugString("Finished object found no exit - refunding money\n");
 				factory->HeldSince = 0;
 				int const selected = QueueSelected[kind];
@@ -6356,54 +6392,71 @@ void HouseClass::Collapse_Aircraft_Queues(void)
 /// </summary>
 void HouseClass::Build_Queue_AI(void)
 {
-	if (!RuleGate::Build_Queues()) {
-		return;
-	}
-	if (Has_Build_Queues()) {
-		Bind_Build_Queues();
-		Collapse_Aircraft_Queues();
-	}
-	for (int kind = 0; kind < BuildQueue::KIND_COUNT; kind++) {
-		bool live[BuildQueue::MAX];
-		Build_Queue_Live(kind, live);
-		int const kept = BuildQueue::Clamp(QueueSelected[kind], live);
-		if (QueueSelected[kind] != kept) {
-			Select_Build_Queue(kind, kept);
-			Show_Build_Queue(*this, kind);
+	if (RuleGate::Build_Queues()) {
+		if (Has_Build_Queues()) {
+			Bind_Build_Queues();
+			Collapse_Aircraft_Queues();
 		}
-		for (int slot = 0; slot < BuildQueue::SLOT_COUNT; slot++) {
-			if (BuildQueue::Kind_Of_Slot(slot) != kind) continue;
-			for (int queue = 0; queue < BuildQueue::MAX; queue++) {
-				FactoryClass * factory = QueueParked[slot][queue];
-				if (factory == NULL) continue;
-				if (!live[queue]) {
-					if (PlayerPtr == this) {
-						Map.Abandon_Production(Build_Queue_RTTI(kind), factory);
-					}
-					QueueParked[slot][queue] = NULL;
-					delete factory;
-					continue;
-				}
-				if (!factory->Has_Completed() || factory->Get_Object() == NULL) continue;
-				TechnoClass * object = factory->Get_Object();
-				if (kind != BuildQueue::KIND_STRUCTURE) {
-					int const selected = QueueSelected[kind];
-					Select_Build_Queue(kind, queue);
-					bool const placed = Place_Object(object->RTTI, CELL_NONE);
-					Select_Build_Queue(kind, selected);
-
-					// Production restarted in this queue took the cameo link, which belongs to the selected queue.
-					if (placed || QueueParked[slot][queue] != factory) {
-						Link_Build_Queue(*this, kind);
-						if (placed && PlayerPtr == this) {
-							Speak(VOX_UNIT_READY);
+		for (int kind = 0; kind < BuildQueue::KIND_COUNT; kind++) {
+			bool live[BuildQueue::MAX];
+			Build_Queue_Live(kind, live);
+			int const kept = BuildQueue::Clamp(QueueSelected[kind], live);
+			if (QueueSelected[kind] != kept) {
+				Select_Build_Queue(kind, kept);
+				Show_Build_Queue(*this, kind);
+			}
+			for (int slot = 0; slot < BuildQueue::SLOT_COUNT; slot++) {
+				if (BuildQueue::Kind_Of_Slot(slot) != kind) continue;
+				for (int queue = 0; queue < BuildQueue::MAX; queue++) {
+					FactoryClass * factory = QueueParked[slot][queue];
+					if (factory == NULL) continue;
+					if (!live[queue]) {
+						if (PlayerPtr == this) {
+							Map.Abandon_Production(Build_Queue_RTTI(kind), factory);
 						}
+						QueueParked[slot][queue] = NULL;
+						delete factory;
+						continue;
 					}
-				} else if (PlayerPtr == this && factory->Has_Changed()) {
-					Speak(VOX_CONSTRUCTION);
-					Map.Flash_Tab(SidebarClass::Tab_For_Type(object->TClass->RTTI, object->TClass->Fetch_Heap_ID()));
+					if (!factory->Has_Completed() || factory->Get_Object() == NULL) continue;
+					TechnoClass * object = factory->Get_Object();
+					if (kind != BuildQueue::KIND_STRUCTURE) {
+						int const selected = QueueSelected[kind];
+						Select_Build_Queue(kind, queue);
+						bool const placed = Place_Object(object->RTTI, CELL_NONE);
+						Select_Build_Queue(kind, selected);
+
+						// Production restarted in this queue took the cameo link, which belongs to the selected queue.
+						if (placed || QueueParked[slot][queue] != factory) {
+							Link_Build_Queue(*this, kind);
+							if (placed && PlayerPtr == this) {
+								Speak(VOX_UNIT_READY);
+							}
+						}
+					} else if (PlayerPtr == this && factory->Has_Changed()) {
+						Speak(VOX_CONSTRUCTION);
+						Map.Flash_Tab(SidebarClass::Tab_For_Type(object->TClass->RTTI, object->TClass->Fetch_Heap_ID()));
+					}
 				}
 			}
+		}
+	}
+
+	if (Is_Human_Player()) {
+		FactoryClass * const active[3] = { UnitFactory, InfantryFactory, AircraftFactory };
+		for (int index = 0; index < 3; index++) {
+			FactoryClass * factory = active[index];
+			if (factory == NULL || !factory->Has_Completed() || factory->Get_Object() == NULL) continue;
+			TechnoClass * object = factory->Get_Object();
+			if (object->RTTI == RTTI_BUILDING) continue;
+			// Leave the completion tick for SidebarClass::AI so VOX_UNIT_READY plays once before retries start.
+			if (factory->HeldSince <= 0 || factory->HeldSince >= (int)Frame + 1) {
+				if (factory->HeldSince <= 0 || factory->HeldSince > (int)Frame + 1) {
+					factory->HeldSince = (int)Frame + 1;
+				}
+				continue;
+			}
+			Place_Object(object->RTTI, CELL_NONE);
 		}
 	}
 }
@@ -8100,8 +8153,8 @@ void HouseClass::Make_Base_Nodes(void)
 			if (AI_Has_Prerequisites(b, startingqueue, queued)) {
 				isadded[index] = true;
 				startingqueue.Add(b);
-				if (b->IsHelipad) {
-					int num = Random_Pick(1, 3);
+				if (b->IsHelipad || b->IsAirstrip) {
+					int num = b->IsAirstrip ? Random_Pick(1, 2) : Random_Pick(1, 3);
 					for (int i = 0; i < num; i++) {
 						startingqueue.Add(b);
 					}
@@ -8623,12 +8676,16 @@ bool HouseClass::Is_Plug_Limited(TechnoTypeClass const * type) const
 }
 
 
-/// <summary>
-/// Is the type an aircraft that docks at a helipad (one helipad, one aircraft: padlimit.h)?
-/// </summary>
-bool HouseClass::Is_Pad_Aircraft(TechnoTypeClass const * type)
+static bool Slot_Aircraft_Matches(TechnoTypeClass const * type, bool airstrip)
 {
 	if (type == NULL || type->RTTI != RTTI_AIRCRAFTTYPE) {
+		return(false);
+	}
+	AircraftTypeClass const * const air = (AircraftTypeClass const *)type;
+	if (airstrip) {
+		return(air->IsHTOL);
+	}
+	if (air->IsHTOL) {
 		return(false);
 	}
 	for (int i = 0; i < type->Dock.Count(); i++) {
@@ -8639,49 +8696,29 @@ bool HouseClass::Is_Pad_Aircraft(TechnoTypeClass const * type)
 	return(false);
 }
 
-
-/// <summary>
-/// Does one helipad, one aircraft bind this house? Every house in skirmish and network games; in
-/// the campaign only the player, so the missions' computer air forces stay as they were made.
-/// </summary>
-bool HouseClass::Pad_Limit_Applies(void) const
+int HouseClass::Slot_Buildings_Owned(bool airstrip) const
 {
-	return(RuleGate::Pad_Aircraft_Limit() && (Session.Type != GAME_NORMAL || Is_Human_Player()));
-}
-
-
-int HouseClass::Pads_Owned(void) const
-{
-	int pads = 0;
+	int count = 0;
 	for (int i = 0; i < BuildingTypes.Count(); i++) {
-		if (BuildingTypes[i]->IsHelipad) {
-			pads += ABQuantity.Value(i);
+		if (airstrip ? BuildingTypes[i]->IsAirstrip : BuildingTypes[i]->IsHelipad) {
+			count += ABQuantity.Value(i);
 		}
 	}
-	return(pads);
+	return(count);
 }
 
-
-/// <summary>
-/// Counts this house's pad aircraft, the one being built in a factory included (it exists from
-/// the start of production).
-/// </summary>
-int HouseClass::Pad_Aircraft_Owned(void) const
+int HouseClass::Slot_Aircraft_Owned(bool airstrip) const
 {
 	int owned = 0;
 	for (int i = 0; i < AircraftTypes.Count(); i++) {
-		if (Is_Pad_Aircraft(AircraftTypes[i])) {
+		if (Slot_Aircraft_Matches(AircraftTypes[i], airstrip)) {
 			owned += AQuantity.Value(i);
 		}
 	}
 	return(owned);
 }
 
-
-/// <summary>
-/// Counts the pad aircraft waiting in this house's factory queues, not yet started.
-/// </summary>
-int HouseClass::Pad_Aircraft_Queued(void) const
+int HouseClass::Slot_Aircraft_Queued(bool airstrip) const
 {
 	int queued = 0;
 	for (int i = 0; i < Factories.Count(); i++) {
@@ -8690,7 +8727,7 @@ int HouseClass::Pad_Aircraft_Queued(void) const
 			continue;
 		}
 		for (int q = 0; q < f->QueuedObjects.Count(); q++) {
-			if (Is_Pad_Aircraft(f->QueuedObjects[q])) {
+			if (Slot_Aircraft_Matches(f->QueuedObjects[q], airstrip)) {
 				queued++;
 			}
 		}
@@ -8698,35 +8735,16 @@ int HouseClass::Pad_Aircraft_Queued(void) const
 	return(queued);
 }
 
-
-/// <summary>
-/// True when the type docks at a helipad and every helipad of this house already has an
-/// aircraft, built, in production or queued. Simulation state only, so every machine refuses the
-/// same order.
-/// </summary>
-bool HouseClass::Is_Pad_Aircraft_Full(TechnoTypeClass const * type) const
+void HouseClass::Trim_Slot_Queue(bool airstrip)
 {
-	if (!Is_Pad_Aircraft(type) || !Pad_Limit_Applies()) {
-		return(false);
-	}
-	return(PadLimit::Is_Full(Pads_Owned(), Pad_Aircraft_Owned(), Pad_Aircraft_Queued()));
-}
-
-
-/// <summary>
-/// Drops queued pad aircraft, newest first, that no longer have a helipad, as after a pad is lost
-/// or sold. Nothing queued has been paid for; aircraft built or in production are left alone.
-/// </summary>
-void HouseClass::Trim_Pad_Aircraft_Queue(void)
-{
-	if (!Pad_Limit_Applies()) {
-		return;
-	}
-	int const queued = Pad_Aircraft_Queued();
+	int const queued = Slot_Aircraft_Queued(airstrip);
 	if (queued == 0) {
 		return;
 	}
-	int excess = PadLimit::Excess_Queued(Pads_Owned(), Pad_Aircraft_Owned(), queued);
+	int excess = PadLimit::Excess_Queued(
+		Slot_Buildings_Owned(airstrip),
+		Slot_Aircraft_Owned(airstrip),
+		queued);
 	for (int i = Factories.Count() - 1; i >= 0 && excess > 0; i--) {
 		FactoryClass * f = Factories[i];
 		if (f == NULL || f->House != this) {
@@ -8734,7 +8752,7 @@ void HouseClass::Trim_Pad_Aircraft_Queue(void)
 		}
 		bool trimmed = false;
 		for (int q = f->QueuedObjects.Count() - 1; q >= 0 && excess > 0; q--) {
-			if (Is_Pad_Aircraft(f->QueuedObjects[q])) {
+			if (Slot_Aircraft_Matches(f->QueuedObjects[q], airstrip)) {
 				f->QueuedObjects.Delete_Index(q);
 				excess--;
 				trimmed = true;
@@ -8745,6 +8763,99 @@ void HouseClass::Trim_Pad_Aircraft_Queue(void)
 			Map.Column[1].Flag_To_Redraw();
 		}
 	}
+}
+
+/// <summary>
+/// Is the type an aircraft that docks at a helipad (one helipad, one aircraft: padlimit.h)?
+/// </summary>
+bool HouseClass::Is_Pad_Aircraft(TechnoTypeClass const * type)
+{
+	return(Slot_Aircraft_Matches(type, false));
+}
+
+
+/// <summary>
+/// Is the type a fixed-wing HTOL aircraft that occupies an airstrip slot (separate from helipads)?
+/// </summary>
+bool HouseClass::Is_Airstrip_Aircraft(TechnoTypeClass const * type)
+{
+	return(Slot_Aircraft_Matches(type, true));
+}
+
+
+/// <summary>
+/// Does one helipad/airstrip, one aircraft bind this house? Every house in skirmish and network games;
+/// in the campaign only the player, so the missions' computer air forces stay as they were made.
+/// </summary>
+bool HouseClass::Pad_Limit_Applies(void) const
+{
+	return(RuleGate::Pad_Aircraft_Limit() && (Session.Type != GAME_NORMAL || Is_Human_Player()));
+}
+
+
+int HouseClass::Pads_Owned(void) const
+{
+	return(Slot_Buildings_Owned(false));
+}
+
+
+int HouseClass::Airstrips_Owned(void) const
+{
+	return(Slot_Buildings_Owned(true));
+}
+
+
+/// <summary>
+/// Counts this house's pad aircraft, the one being built in a factory included (it exists from
+/// the start of production).
+/// </summary>
+int HouseClass::Pad_Aircraft_Owned(void) const
+{
+	return(Slot_Aircraft_Owned(false));
+}
+
+
+/// <summary>
+/// Counts the pad aircraft waiting in this house's factory queues, not yet started.
+/// </summary>
+int HouseClass::Pad_Aircraft_Queued(void) const
+{
+	return(Slot_Aircraft_Queued(false));
+}
+
+
+/// <summary>
+/// True when the type belongs to the helipad or airstrip pool and every slot of that pool
+/// already has an aircraft, built, in production or queued. Simulation state only, so every
+/// machine refuses the same order.
+/// </summary>
+bool HouseClass::Is_Pad_Aircraft_Full(TechnoTypeClass const * type) const
+{
+	if (!Pad_Limit_Applies() || type == NULL || type->RTTI != RTTI_AIRCRAFTTYPE) {
+		return(false);
+	}
+	bool const airstrip = Is_Airstrip_Aircraft(type);
+	if (!Slot_Aircraft_Matches(type, airstrip)) {
+		return(false);
+	}
+	return(PadLimit::Is_Full(
+		Slot_Buildings_Owned(airstrip),
+		Slot_Aircraft_Owned(airstrip),
+		Slot_Aircraft_Queued(airstrip)));
+}
+
+
+/// <summary>
+/// Drops excess queued pad and airstrip aircraft independently, newest first, when slots are
+/// lost or sold. Nothing queued has been paid for; aircraft built or in production are left alone.
+/// </summary>
+void HouseClass::Trim_Pad_Aircraft_Queue(void)
+{
+	if (!Pad_Limit_Applies()) {
+		return;
+	}
+	Trim_Slot_Queue(false);
+	Trim_Slot_Queue(true);
 }
 
 
@@ -9928,6 +10039,7 @@ void HouseClass::AI_Super_Weapons(void)
 			SuperClass * super = SuperWeapon[i];
 
 			if (super != NULL && super->Is_Ready()) {
+				if (House_Forbids_Super(this, super->Class)) continue;
 				if (super->Class->Cost > Available_Money()) continue;
 
 				switch (super->Class->Type) {
@@ -10443,7 +10555,7 @@ void HouseClass::Update_Present_Super_Weapons(void)
 			if (SuperWeapon[s]->Is_Present() && ((SuperWeapon[s]->NeedsBuilding && !SuperWeapon[s]->Is_One_Time()) || IsDefeated)) {
 				bool present = false;
 				bool enabled = false;
-				if (!IsDefeated) {
+				if (!IsDefeated && !House_Forbids_Super(this, SuperWeapon[s]->Class)) {
 					for (int j = 0; j < Buildings.Count(); j++) {
 						BuildingClass * b = Buildings[j];
 						if (!b->IsInLimbo && b->IsActive && b->House->Fetch_ID() == Fetch_ID()) {
@@ -10520,7 +10632,7 @@ void HouseClass::Enable_Available_Super_Weapons(void)
 {
 	if (!IsDefeated) {
 		for (int s = 0; s < SuperWeapon.Count(); s++) {
-			if (!Match_Allows_Super(SuperWeapon[s]->Class)) continue;
+			if (!Match_Allows_Super(SuperWeapon[s]->Class) || House_Forbids_Super(this, SuperWeapon[s]->Class)) continue;
 			if (!SuperWeapon[s]->Is_Present() || SuperWeapon[s]->Is_One_Time()) {
 				bool present = false;
 				bool switched_on = false;

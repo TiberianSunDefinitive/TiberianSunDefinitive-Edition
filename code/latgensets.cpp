@@ -50,6 +50,13 @@ namespace
 	// The plain tile files the pieces are made of, by tile number, read once a theatre.
 	std::map<int, std::vector<uint8_t>> _PlainFiles;
 
+	// Decoded LATGEN transition masks persist across theater reloads (immutable mask PNG assets).
+	std::map<std::pair<std::string, int>, std::pair<bool, LatGen::Mask>> _MaskCache;
+
+	// Synthesized generated tiles for the active theater (reused between LatGen_Export and Load_Tiles).
+	std::map<int, std::vector<uint8_t>> _BuiltTileCache;
+	std::map<std::string, std::string> _ExportedFolderStamps;
+
 	std::set<int> _Unbuilt;		// Tiles whose image could not be made, so the log names each once.
 	std::string _FixPrefix;		// Name prefix of the ramp edge fix-up masks; empty: no fix-ups.
 	std::map<std::pair<int, int>, std::vector<uint8_t>> _FixMasks;	// By ramp type and edges; empty: none.
@@ -82,11 +89,22 @@ namespace
 
 	bool Read_Mask(char const * prefix, int piece_case, LatGen::Mask & mask)
 	{
+		std::pair<std::string, int> const key(prefix != nullptr ? prefix : "", piece_case);
+		auto const cached = _MaskCache.find(key);
+		if (cached != _MaskCache.end()) {
+			if (cached->second.first) {
+				mask = cached->second.second;
+				return(true);
+			}
+			return(false);
+		}
+
 		char name[64];
 		_snprintf(name, sizeof(name), "%s%02d.png", prefix, piece_case);
 		name[sizeof(name) - 1] = '\0';
 		std::vector<uint8_t> bytes;
 		if (!Read_File(name, bytes)) {
+			_MaskCache.emplace(key, std::make_pair(false, LatGen::Mask{}));
 			return(false);
 		}
 		int width = 0;
@@ -95,6 +113,7 @@ namespace
 		stbi_uc * const pixels = stbi_load_from_memory(bytes.data(), int(bytes.size()), &width, &height, &channels, 4);
 		if (pixels == nullptr) {
 			DebugString("[LATGEN] mask %s cannot be read (%s)\n", name, stbi_failure_reason());
+			_MaskCache.emplace(key, std::make_pair(false, LatGen::Mask{}));
 			return(false);
 		}
 		int errors = 0;
@@ -102,12 +121,15 @@ namespace
 		stbi_image_free(pixels);
 		if (result == LatGen::MASK_SIZE) {
 			DebugString("[LATGEN] mask %s refused: it is %d x %d, a flat cell is %d x %d\n", name, width, height, LatGen::TILE_W, LatGen::TILE_H);
+			_MaskCache.emplace(key, std::make_pair(false, LatGen::Mask{}));
 			return(false);
 		}
 		if (result == LatGen::MASK_OUTLINE) {
 			DebugString("[LATGEN] mask %s refused: %d pixels differ from the tile's diamond (blue must be exactly the outside)\n", name, errors);
+			_MaskCache.emplace(key, std::make_pair(false, LatGen::Mask{}));
 			return(false);
 		}
+		_MaskCache.emplace(key, std::make_pair(true, mask));
 		return(true);
 	}
 
@@ -323,6 +345,7 @@ void LatGen_Read(TheaterType theater)
 {
 	_Families.clear();
 	_PlainFiles.clear();
+	_BuiltTileCache.clear();
 	_Unbuilt.clear();
 	_Theater = theater;
 	_WantedFirstSet = -1;
@@ -333,11 +356,18 @@ void LatGen_Read(TheaterType theater)
 	_FixMasks.clear();
 	LatGen_Picture_Reset();
 
-	CCFileClass file("LATGEN.INI");
-	CCINIClass ini;
-	if (!file.Is_Available() || !ini.Load(file, false)) {
+	static CCINIClass _cached_ini;
+	static bool _ini_checked = false;
+	static bool _ini_loaded = false;
+	if (!_ini_checked) {
+		_ini_checked = true;
+		CCFileClass file("LATGEN.INI");
+		_ini_loaded = file.Is_Available() && _cached_ini.Load(file, false);
+	}
+	if (!_ini_loaded) {
 		return;
 	}
+	CCINIClass const & ini = _cached_ini;
 	char const * const theatre = Theaters[theater].Name;
 	char fix_prefix[32];
 	ini.Get_String("RampFixups", "Masks", "", fix_prefix, sizeof(fix_prefix));
@@ -458,6 +488,11 @@ bool LatGen_Owns_Tile(int tile)
 
 bool LatGen_Build_Tile(int tile, std::vector<uint8_t> & file)
 {
+	auto const cached = _BuiltTileCache.find(tile);
+	if (cached != _BuiltTileCache.end()) {
+		file = cached->second;
+		return(true);
+	}
 	int const index = LatGen_Family_Of_Tile(tile);
 	if (index < 0) {
 		return(false);
@@ -480,6 +515,7 @@ bool LatGen_Build_Tile(int tile, std::vector<uint8_t> & file)
 			for (int i = 0; i < 6; i++) {
 				file[sr + LatGen::RECORD_LOW_COLOR + i] = (*plain)[pr + LatGen::RECORD_LOW_COLOR + i];
 			}
+			_BuiltTileCache.emplace(tile, file);
 			return(true);
 		}
 		if (_Unbuilt.insert(tile).second) {
@@ -491,6 +527,7 @@ bool LatGen_Build_Tile(int tile, std::vector<uint8_t> & file)
 	std::vector<uint8_t> const * const base = Plain_File(family.BaseTile);
 	// A family without its masks still loads: every piece shows the plain ground, and the log says why.
 	if (plain != nullptr && base != nullptr && LatGen::Build_Piece(*plain, *base, family.Masks[family.Ready ? piece : 0], file)) {
+		_BuiltTileCache.emplace(tile, file);
 		return(true);
 	}
 	if (_Unbuilt.insert(tile).second) {
@@ -650,7 +687,7 @@ namespace
 }
 
 
-bool LatGen_Slope_Light(IsoTileRecord const * ramp, std::vector<uint8_t> & out, int & top, int & rows)
+bool LatGen_Slope_Light(IsoTileRecord const * ramp, std::vector<uint8_t> & out, int & top, int & rows, int ref_tile)
 {
 	out.clear();
 	top = 0;
@@ -660,12 +697,13 @@ bool LatGen_Slope_Light(IsoTileRecord const * ramp, std::vector<uint8_t> & out, 
 	}
 	uint8_t rgb[768];
 	Palette_Rgb(rgb);
-	uint8_t const * const clear = Plain_Diamond(int(IsometricTileTypeClass::ClearTile));
+	int const ref_id = ref_tile >= 0 ? ref_tile : int(IsometricTileTypeClass::ClearTile);
+	uint8_t const * const ref = Plain_Diamond(ref_id);
 	int total = 0;
 	int count = 0;
-	for (int i = 0; clear != nullptr && i < LatGen::DIAMOND_BYTES; i++) {
-		if (clear[i] != 0) {
-			total += LatGen::Luma(rgb + clear[i] * 3);
+	for (int i = 0; ref != nullptr && i < LatGen::DIAMOND_BYTES; i++) {
+		if (ref[i] != 0) {
+			total += LatGen::Luma(rgb + ref[i] * 3);
 			count++;
 		}
 	}
@@ -835,12 +873,17 @@ int LatGen_Export(char const * folder)
 	char stamp[32];
 	_snprintf(stamp, sizeof(stamp), "%08X %d", unsigned(hash), int(files.size()));
 	stamp[sizeof(stamp) - 1] = '\0';
+	auto const exported = _ExportedFolderStamps.find(folder);
+	if (exported != _ExportedFolderStamps.end() && exported->second == stamp) {
+		return(0);
+	}
 	std::string const stamp_path = std::string(folder) + "/latgen.stamp";
 	if (FILE * const in = fopen(stamp_path.c_str(), "rb")) {
 		char have[32] = {};
 		size_t const got = fread(have, 1, sizeof(have) - 1, in);
 		fclose(in);
 		if (got == strlen(stamp) && std::memcmp(have, stamp, got) == 0) {
+			_ExportedFolderStamps[folder] = stamp;
 			return(0);
 		}
 	}
@@ -858,6 +901,7 @@ int LatGen_Export(char const * folder)
 			fwrite(stamp, 1, strlen(stamp), out);
 			fclose(out);
 		}
+		_ExportedFolderStamps[folder] = stamp;
 	}
 	DebugString("[LATGEN] editor export: %d of %d files written to %s\n", written, int(files.size()), folder);
 	return(written);

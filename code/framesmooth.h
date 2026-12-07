@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include "rtti.hh"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -21,7 +23,7 @@
  * Draw-time frame smoothing (docs/_triage/plan-sprite-frames.md, stage 0). Everything here is pure
  * presentation logic: it reads a simulation animation's stage, timer and rate and never writes them,
  * so saves, checksums and replays are untouched. The callers are anim.cpp (cross-fade of soft effects),
- * infantry.cpp and unit.cpp (walk frame from distance travelled) and tactical.cpp / shaderfx.cpp (attached
+ * unit.cpp (walk frame from distance travelled) and tactical.cpp / shaderfx.cpp (attached
  * effects following their host).
  */
 namespace FrameSmooth
@@ -189,59 +191,6 @@ namespace FrameSmooth
 	{
 		int const from = Soft_Anim_From(name);
 		return(from >= 0 && stage >= from);
-	}
-
-	/*
-	 * Walk phase from distance travelled. The simulation steps a walk sequence on a timer; this follows the
-	 * soldier's own movement instead, so the feet keep pace on a slope or in a slowed stride. The simulation's
-	 * stage is only read: each time it wraps to its first frame the distance of the finished cycle becomes the
-	 * stride estimate, and the drawn frame advances by distance from that wrap. Until one full cycle has been
-	 * seen the time-based fraction is used.
-	 */
-	struct WalkTrack
-	{
-		double Travelled = 0.0;		// Distance accumulated over the track's life.
-		double CycleStart = 0.0;	// Travelled at the last wrap of the simulation's stage.
-		double Stride = 0.0;		// Distance per full cycle, 0 until measured.
-		int LastStage = -1;
-		bool Synced = false;	// A wrap has been seen, so CycleStart marks a true cycle start.
-	};
-
-	static constexpr double MIN_STRIDE = 8.0;	// Leptons: a cycle shorter than this is a stall, not a stride.
-
-	inline void Walk_Advance(WalkTrack & track, double step, int stage)
-	{
-		track.Travelled += std::max(step, 0.0);
-		if (track.LastStage < 0) {
-			track.CycleStart = track.Travelled;
-		} else if (stage != track.LastStage && stage < track.LastStage) {
-			double const measured = track.Travelled - track.CycleStart;
-			if (track.Synced && measured >= MIN_STRIDE) {
-				track.Stride = (track.Stride > 0.0) ? 0.5 * (track.Stride + measured) : measured;
-			}
-			track.CycleStart = track.Travelled;
-			track.Synced = true;
-		}
-		track.LastStage = stage;
-	}
-
-	// 0..just under 1: how far through the walk cycle the soldier is.
-	inline float Walk_Fraction(WalkTrack const & track, float time_fraction)
-	{
-		if (track.Stride <= 0.0) {
-			return(std::clamp(time_fraction, 0.0f, 0.9999f));
-		}
-		double const f = (track.Travelled - track.CycleStart) / track.Stride;
-		return(float(std::clamp(f, 0.0, 0.9999)));
-	}
-
-	// The frame of a cycle of count frames at a cycle fraction.
-	inline int Walk_Frame(float fraction, int count)
-	{
-		if (count <= 1) {
-			return(0);
-		}
-		return(std::clamp(int(std::clamp(fraction, 0.0f, 0.9999f) * float(count)), 0, count - 1));
 	}
 
 	/*
@@ -542,5 +491,14 @@ namespace FrameSmooth
 		}
 		clock.Pos = next;
 		return(latest - next);
+	}
+
+	/*
+	 * Which mobile RTTI kinds are smoothed between simulation ticks by RenderInterp.
+	 * Infantry step on simulation ticks without motion interpolation; vehicles, aircraft and projectiles glide.
+	 */
+	inline bool Is_Interpolated_Kind(RTTIType rtti)
+	{
+		return(rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_BULLET);
 	}
 }

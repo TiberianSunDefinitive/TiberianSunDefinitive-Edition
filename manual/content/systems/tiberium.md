@@ -137,10 +137,10 @@ A neighboring cell accepts growth when all of the following hold, tested in this
 4. it holds no [`SpawnsTiberium=yes`](/keys/spawnstiberium/) terrain object, which is what keeps a blossom tree's own cell bare;
 5. its land type is [`Buildable=yes`](/keys/buildable/);
 6. it carries no overlay at all, so veins, walls, crates and existing Tiberium all block it;
-7. it is flat, or carries one of the four standard ramps, and a type whose overlay set carries no ramp frames refuses every slope; and
+7. it is flat (`0`), or carries any standard, corner, or steep ramp (`Ramp` `1` through `16`, up to `RAMP_STEEP_SW`), and a type whose overlay set carries no ramp frames refuses every slope; and
 8. its theater tile set is [`AllowTiberium=yes`](/keys/allowtiberium/).
 
-The four standard ramps of rule 7 are the slopes that fall away toward one of the map's four directions, raising two of the cell's corners; the corner, steep and double ramp shapes lie outside that set. A Tiberium overlay found on one of those other slopes is removed outright the next time the cell's attributes are recalculated.
+Ramps `1` through `4` (`RAMP_WEST` through `RAMP_SOUTH`, the four standard slopes falling away toward a cardinal direction) draw from the overlay set's ramp frames when `RampVariety >= 8`, while corner and steep slopes (`5` through `16`) germinate and draw safely using the flat variety frames. Only the four double-ramp shapes (`17` through `20`) lie outside that set, and a Tiberium overlay found on a double ramp is removed outright the next time the cell's attributes are recalculated.
 
 The census that decides whether a cell is worth a pass runs that same list, and it is where a wasted pass comes from. The census puts the question without naming a type, so the second half of rule 7 — the refusal a type whose overlay set carries no ramp frames applies to every slope — is skipped, and a sloped neighbor counts as free. The seeding walk then puts the question again with the type in hand, and that refusal runs. A type barred from slopes therefore spends a pass on a cell whose only free neighbors are sloped, and seeds nothing.
 

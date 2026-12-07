@@ -403,10 +403,12 @@ void Test_Cover_Map(void)
 		}
 	}
 	tuft.Finish_Rows(0, n - 1, first, last);
-	Check(tuft.Wide_At(n + 5, 5)[2] == 0 && tuft.Wide_At(n + 7, 4)[2] == 0 && tuft.Wide_At(n + 8, 5)[2] == 255 && tuft.Wide_At(n + 2, 2)[2] == 255,
-		"a grass patch of half a cell and the cells beside it keep their painted picture; further off the border is redrawn");
-	Check(tuft.Patch_At(7.5f, 5.5f) == 0.0f && tuft.Patch_At(8.0f, 5.5f) > 0.4f && tuft.Patch_At(8.0f, 5.5f) < 0.6f, "the share of the redraw changes smoothly between cells");
-	// The same tuft beside a broad patch of its own family, and joined to it by a strip of thin pieces, is still a tuft.
+	Check(tuft.Wide_At(n + 5, 5)[2] > 0 && tuft.Wide_At(n + 5, 5)[2] < 255 && tuft.Wide_At(n + 7, 4)[2] > 0 && tuft.Wide_At(n + 7, 4)[2] < 255
+		&& tuft.Wide_At(n + 8, 5)[2] == 255 && tuft.Wide_At(n + 2, 2)[2] == 255,
+		"a grass patch of half a cell and the cells beside it blend smoothly without snapping; further off the border is redrawn");
+	Check(tuft.Patch_At(7.5f, 5.5f) > 0.2f && tuft.Patch_At(7.5f, 5.5f) < 0.5f && tuft.Patch_At(8.0f, 5.5f) > tuft.Patch_At(7.5f, 5.5f) && tuft.Patch_At(8.0f, 5.5f) < 0.8f,
+		"the share of the redraw changes smoothly between cells");
+	// The same tuft beside a broad patch of its own family, and joined to it by a strip of thin pieces, still keeps a partial share.
 	for (int y = 0; y < n; ++y) {
 		tuft.Set_Cell(10, y, GREEN, false, 0, 255);
 		tuft.Set_Cell(11, y, GREEN, false, 0, 255);
@@ -415,9 +417,10 @@ void Test_Cover_Map(void)
 	tuft.Set_Cell(8, 5, GREEN, true, 3, 8);
 	tuft.Set_Cell(9, 5, GREEN, true, 3, 8);
 	tuft.Finish_Rows(0, n - 1, first, last);
-	Check(tuft.Wide_At(n + 5, 5)[2] == 0 && tuft.Wide_At(n + 6, 5)[2] == 0 && tuft.Wide_At(n + 10, 2)[2] == 255, "a tuft joined to a broad patch by a thin strip keeps its own small share");
+	Check(tuft.Wide_At(n + 5, 5)[2] > 0 && tuft.Wide_At(n + 5, 5)[2] < 255 && tuft.Wide_At(n + 6, 5)[2] > 0 && tuft.Wide_At(n + 6, 5)[2] < 255
+		&& tuft.Wide_At(n + 10, 2)[2] == 255, "a tuft joined to a broad patch by a thin strip keeps its own small share");
 
-	// By family: three grass cells in a row are still partly a painted tuft; sand and rough ground are always redrawn.
+	// By family: three grass cells in a row exceed PATCH_FULL[GREEN] (1.5) and are redrawn whole, like sand and rough ground.
 	CoverMap kinds;
 	kinds.Reset(n);
 	for (int y = 0; y < n; ++y) {
@@ -427,8 +430,8 @@ void Test_Cover_Map(void)
 		}
 	}
 	kinds.Finish_Rows(0, n - 1, first, last);
-	Check(kinds.Wide_At(n + 5, 2)[2] > 0 && kinds.Wide_At(n + 5, 2)[2] < 255 && kinds.Wide_At(n + 5, 6)[2] == 255 && kinds.Wide_At(n + 5, 10)[2] == 255,
-		"grass keeps its painted picture up to a few cells; a lone cell of sand or rough ground is redrawn");
+	Check(kinds.Wide_At(n + 5, 2)[2] == 255 && kinds.Wide_At(n + 5, 6)[2] == 255 && kinds.Wide_At(n + 5, 10)[2] == 255,
+		"three grass cells in a row and a lone cell of sand or rough ground are redrawn whole");
 	Check(Detail_Mix(SAND, 0.2f, 1.0f) == 0.2f && Detail_Mix(GREEN, 0.2f, 1.0f) == 1.0f && Detail_Mix(GREEN, 0.9f, 0.0f) == 0.0f
 		&& std::fabs(Detail_Mix(GREEN, 0.5f, 0.6f) - (0.5f + DETAIL[GREEN] * 0.1f)) < 1e-6f,
 		"grass far from its smoothed outline is the painted picture (a frond, a hole); near it the two are mixed; sand is the smoothed outline alone");
@@ -914,8 +917,9 @@ void Test_Shapes(Look const & look, bool quiet)
 	int first = 0;
 	int last = 0;
 	map.Finish_Rows(0, n - 1, first, last);
-	Check(map.Patch_At(21.5f, 24.5f) == 0.0f && map.Patch_At(27.5f, 20.5f) == 0.0f && map.Patch_At(27.5f, 6.5f) == 1.0f && map.Patch_At(27.2f, 30.4f) == 1.0f,
-		"the shapes hold tufts that stay as painted and broad patches that are redrawn");
+	Check(map.Patch_At(21.5f, 24.5f) > 0.0f && map.Patch_At(21.5f, 24.5f) < 0.25f && map.Patch_At(27.5f, 20.5f) > 0.0f && map.Patch_At(27.5f, 20.5f) < 1.0f
+		&& map.Patch_At(27.5f, 6.5f) == 1.0f && map.Patch_At(27.2f, 30.4f) == 1.0f,
+		"the shapes hold tufts with partial redraws and broad patches that are redrawn whole");
 	std::vector<uint8_t> lattice(size_t(NOISE_N) * NOISE_N * 2u);
 	Noise_Fill(lattice.data());
 
@@ -1197,6 +1201,89 @@ void Test_Painted(void)
 	Check(keep > 0.999f, "a painted family has no small-patch rule of its own");
 }
 
+// A transition piece whose background is another ground (e.g. SandGreen: SAND over GREEN) packs base_group and blends with no CLEAR strip between them.
+void Test_Base_Groups(void)
+{
+	uint16_t t[4] = {};
+	Pack(10, 20, 4, SAND, true, 7, t, 0, false, GREEN);
+	int rx = 0, ry = 0, rc = 0, rg = 0, rs = 0;
+	bool ro = false, rpiece = false;
+	Unpack(t, rx, ry, rc, rg, ro, rpiece, rs);
+	int const rbg = (t[3] >> CODE_BASE_SHIFT) & CODE_GROUP_MASK;
+	Check(ro && rpiece && rg == SAND && rbg == GREEN && rs == 7, "Pack preserves group in low bits and stores non-clear base_group in upper bits");
+
+	uint16_t st[4] = {};
+	Pack_Slope(50, 60, -12, 8, st, GREEN);
+	Unpack(st, rx, ry, rc, rg, ro, rpiece, rs);
+	Check(ro && !rpiece && rg == GREEN && (st[3] & CODE_SLOPE) != 0, "Pack_Slope preserves a generated slope's own group");
+
+	int const n = 24;
+	CoverMap sg;
+	sg.Reset(n);
+	uint8_t const half[FINE_SUBS] = { 255, 0, 255, 0 };
+	sg.Set_Slot_Subs(7, half);
+	for (int y = 0; y < n; ++y) {
+		for (int x = 0; x < n; ++x) {
+			if (x < 11) {
+				sg.Set_Cell(x, y, SAND, false, 0, 255);
+			} else if (x == 11) {
+				sg.Set_Cell(x, y, SAND, true, 7, 128, NONE, 0, GREEN);
+			} else {
+				sg.Set_Cell(x, y, GREEN, false, 0, 255);
+			}
+		}
+	}
+	int first = 0, last = 0;
+	sg.Finish_Rows(0, n - 1, first, last);
+	float cover[GROUP_COUNT];
+	bool no_clear = true;
+	for (int k = 0; k <= 32; ++k) {
+		sg.Fine_At_Place(10.5f + float(k) / 16.0f, 12.5f, cover);
+		no_clear = no_clear && cover[CLEAR] < 0.02f && std::fabs(cover[SAND] + cover[GREEN] - 1.0f) < 0.02f;
+	}
+	sg.Fine_At_Place(11.5f, 12.5f, cover);
+	Check(no_clear && cover[SAND] > 0.2f && cover[GREEN] > 0.2f, "SandGreen blends directly between SAND and GREEN without injecting CLEAR dirt");
+}
+
+// Across a multi-cell unreadable slope band between GREEN and CLEAR, Smooth_Cell does not snap between 255 and 0 across step(0.998).
+void Test_Slope_Smooth_Transition(void)
+{
+	int const n = 24;
+	CoverMap map;
+	map.Reset(n);
+	for (int y = 0; y < n; ++y) {
+		for (int x = 0; x < n; ++x) {
+			int const g = x < 10 ? int(GREEN) : (x < 12 ? int(NONE) : int(CLEAR));
+			map.Set_Cell(x, y, g, false, 0, 255);
+		}
+	}
+	int first = 0, last = 0;
+	map.Finish_Rows(0, n - 1, first, last);
+	uint8_t const w10 = map.Wide_At(10, 12)[GREEN - SAND];
+	uint8_t const w11 = map.Wide_At(11, 12)[GREEN - SAND];
+	std::printf("  slope wide green across 2-cell unreadable band: w[10]=%d, w[11]=%d\n", int(w10), int(w11));
+	Check(w10 < 254 && w11 > 0 && w10 > w11, "Wide_At tapers across an unreadable slope band instead of jumping 255 -> 0");
+}
+
+void Test_Green_Threshold_And_Clear_Carrier(void)
+{
+	Check(PATCH_NONE[GREEN] == 0.0f && PATCH_FULL[GREEN] == 1.5f, "PATCH_NONE[GREEN] is 0.0 and PATCH_FULL[GREEN] is 1.5");
+	int const n = 12;
+	CoverMap map;
+	map.Reset(n);
+	for (int y = 0; y < n; ++y) {
+		for (int x = 0; x < n; ++x) {
+			map.Set_Cell(x, y, x < 6 ? int(GREEN) : int(CLEAR), false, 0, 255);
+		}
+	}
+	int first = 0, last = 0;
+	map.Finish_Rows(0, n - 1, first, last);
+	float cover[GROUP_COUNT] = {};
+	map.Fine_At_Place(6.0f, 6.5f, cover);
+	Check(map.Open(6, 6) && cover[GREEN] > 0.25f && cover[CLEAR] > 0.25f,
+		"open CLEAR carrier cell blends across the border against GREEN instead of clamping hard");
+}
+
 }
 
 int main()
@@ -1213,6 +1300,9 @@ int main()
 	Test_Shapes(Shipped, false);
 	Test_Looks();
 	Test_Painted();
+	Test_Base_Groups();
+	Test_Slope_Smooth_Transition();
+	Test_Green_Threshold_And_Clear_Carrier();
 	std::printf("%d failure(s)\n", Failures);
 	return Failures == 0 ? 0 : 1;
 }

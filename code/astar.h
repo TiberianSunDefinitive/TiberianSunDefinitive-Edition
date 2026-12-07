@@ -62,6 +62,8 @@ class AStarClass
 		 * Query / estimation (non-path-building)
 		 */
 		int Test_Cell_Walk(Cell const & from, Cell const & to, FootClass const * foot, bool from_bridge, bool to_bridge, MZoneType mzone);
+		bool Is_Same_Heading_Friendly_Blocker(CellClass const * to_cell, bool on_bridge, FootClass const * foot, FacingType step_face);
+		bool First_Leap_Landing(Cell const & takeoff, Cell & landing) const;
 
 	private:
 		struct RegularNode {
@@ -157,7 +159,7 @@ class AStarClass
 		PathStruct * Find_Path_Regular(Cell const & from, Cell const & to, FootClass * foot, FacingType * moves, int max_loops, bool with_hs);
 		RegularOpenNode * Create_Node(RegularOpenNode * parent, CellClass ** cell, Cell const & to, float movement_cost);
 		bool Is_Visited(int, bool base_level, int index);
-		double Get_Movement_Cost(CellClass ** from, CellClass ** to, bool bridge, MoveType move, FootClass * foot);
+		double Get_Movement_Cost(CellClass ** from, CellClass ** to, bool bridge, MoveType move, FootClass * foot, FacingType step_face = FACING_NONE);
 		void Apply_Path_Collision_Avoidance(FootClass * foot);
 		FootClass * Find_Moving_Blocker(Cell const & cell, int cell_height);
 		PathStruct * Build_Final_Path(RegularOpenNode * nodes, FacingType * moves);
@@ -166,6 +168,13 @@ class AStarClass
 		void Optimize_Moves(PathStruct * path, FootClass * foot);
 		void Splice_Path(FacingType * moves, int start_index, int end_index, int & splice_index, Cell & cell);
 		bool Plot_Straight_Line(FacingType * moves, int move_count, Cell const & from, Cell const & to, FootClass * foot, int cell_height, bool fearless);
+		Cell Advance_Step_Cell(Cell const & cell, FacingType facing) const;
+
+		struct LeapHop {
+			Cell Takeoff;
+			Cell Landing;
+		};
+		std::vector<LeapHop> LastLeapHops;
 
 		/* ----------------------------------------------------------------------------------
 		 * Hierarchical pathfinder (subzone-level A*)

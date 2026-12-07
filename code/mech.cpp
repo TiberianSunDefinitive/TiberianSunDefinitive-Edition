@@ -19,6 +19,7 @@
 #include "globals.h"
 #include "house.h"
 #include "inline.h"
+#include "moverecovery.h"
 #include "overtype.h"
 #include "partsys.h"
 #include "reversemove.h"
@@ -199,6 +200,12 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 
 	if (HeadToCoord == COORD_NONE) {
 		if (DestinationCoord != COORD_NONE) {
+			if (LinkedTo->Is_Immobilized() || !Is_Powered()) {
+				LinkedTo->Set_Speed(0);
+				LinkedTo->Stop_Movement_Animation();
+				LinkedTo->IsNewNavCom = false;
+				return;
+			}
 			/*
 			 * A destination exists. If there is no current path then try to build
 			 * one. If a path already exists, fall through to dispatch the next leg.
@@ -210,43 +217,63 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 					return;
 				}
 
+				Coord const attempt_dest = DestinationCoord;
+				AbstractClass * const attempt_nav = LinkedTo->NavCom;
 				LinkedTo->PathDelay = Rule->PathDelay * TICKS_PER_MINUTE;
 
-				if (!LinkedTo->Basic_Path(DestinationCoord.As_Cell(), 0, 0)) {
+				if (!LinkedTo->Basic_Path(attempt_dest.As_Cell(), 0, 0)) {
+					if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->Locomotion.GetInterfacePtr() != this) {
+						return;
+					}
+					if (MoveRecovery::Was_Rerouted_On_Path_Failure(
+						LinkedTo->NavCom != NULL,
+						DestinationCoord != COORD_NONE,
+						LinkedTo->NavCom != attempt_nav || DestinationCoord != attempt_dest)) {
+						LinkedTo->Set_Speed(0);
+						LinkedTo->Stop_Movement_Animation();
+						return;
+					}
 
-					if (LinkedTo->Is_In_Same_Zone(DestinationCoord)) {
+					if (LinkedTo->Is_In_Same_Zone(attempt_dest)) {
 
-						int dist = Distance(LinkedTo->Center_Coord(), DestinationCoord);
+						int dist = Distance(LinkedTo->Center_Coord(), attempt_dest);
+						MoveRecovery::RetryAction const action = MoveRecovery::Decide_Retry_Action(
+							LinkedTo->TryTryAgain,
+							dist < (int)Rule->CloseEnoughDistance,
+							LinkedTo->Allows_Close_Enough_Stop(),
+							LinkedTo->IsTethered);
 
-						if (dist < (int)Rule->CloseEnoughDistance && !LinkedTo->IsTethered) {
-							LinkedTo->Assign_Destination(NULL);
+						if (action == MoveRecovery::RetryAction::RetryLater) {
+							LinkedTo->TryTryAgain--;
+							// Keep DestinationCoord and IsMoving intact so PathDelay expiry retries Basic_Path.
+							LinkedTo->Set_Speed(0);
+							LinkedTo->Stop_Movement_Animation();
+							return;
+						}
+
+						if (action == MoveRecovery::RetryAction::CloseEnough) {
+							if (LinkedTo->NavCom != NULL && LinkedTo->Advance_Or_Clear_Destination()) {
+								if (!LinkedTo->IsActive) {
+									return;
+								}
+								LinkedTo->Set_Speed(0);
+								LinkedTo->Stop_Movement_Animation();
+								return;
+							}
 						} else {
+							if (LinkedTo->IsNewNavCom) {
+								Sound_Effect(Rule->ScoldSound);
+							}
+							LinkedTo->IsNewNavCom = false;
+							if (LinkedTo->NavCom != NULL) {
+								LinkedTo->Assign_Destination(NULL);
+							}
 
-							if (LinkedTo->TryTryAgain != 0) {
-								LinkedTo->TryTryAgain--;
-							} else {
-
-								if (LinkedTo->IsNewNavCom) {
-									Sound_Effect(Rule->ScoldSound);
-								}
-								LinkedTo->IsNewNavCom = false;
-
-								Cell dest_cell = DestinationCoord;
-								if (LinkedTo->IsLocked) {
-									Cell src_cell = LinkedTo->Destination_Coord().As_Cell();
-									if (!Map.Is_Same_Cell_Zone(src_cell, dest_cell, LinkedTo->TClass->MZone, LinkedTo->Is_Moving_Onto_Bridge(), Map[dest_cell].IsUnderBridge, LinkedTo->Is_Allowed_To_Leave_Map())) {
-										LinkedTo->Assign_Destination(NULL);
-									}
-								}
-
-								if (LinkedTo->TarCom != NULL) {
-									Cell tar_cell = LinkedTo->TarCom->Destination_Coord().As_Cell();
-									if (LinkedTo->IsLocked) {
-										Cell src_cell = LinkedTo->Destination_Coord().As_Cell();
-										if (!Map.Is_Same_Cell_Zone(src_cell, tar_cell, LinkedTo->TClass->MZone, LinkedTo->Is_Moving_Onto_Bridge(), Map[tar_cell].IsUnderBridge, LinkedTo->Is_Allowed_To_Leave_Map())) {
-											LinkedTo->Assign_Target(NULL);
-										}
-									}
+							if (LinkedTo->IsActive && LinkedTo->TarCom != NULL && LinkedTo->IsLocked) {
+								Cell const tar_cell = LinkedTo->TarCom->Destination_Coord().As_Cell();
+								Cell const src_cell = attempt_dest.As_Cell();
+								if (!Map.Is_Same_Cell_Zone(src_cell, tar_cell, LinkedTo->TClass->MZone, LinkedTo->Is_Moving_Onto_Bridge(), Map[tar_cell].IsUnderBridge, LinkedTo->Is_Allowed_To_Leave_Map())) {
+									LinkedTo->Assign_Target(NULL);
 								}
 							}
 						}
@@ -257,7 +284,12 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 						return;
 					}
 
-					LinkedTo->Assign_Destination(NULL);
+					if (LinkedTo->NavCom != NULL) {
+						LinkedTo->Assign_Destination(NULL);
+					}
+					LinkedTo->Set_Speed(0);
+					Stop_Moving();
+					IsMoving = false;
 					return;
 				}
 
@@ -269,10 +301,22 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 			 * a special tunnel transition.
 			 */
 			FacingType dir = LinkedTo->Path[0];
+			if (dir == FACING_NONE) {
+				HeadToCoord = COORD_NONE;
+				Stop_Moving();
+				LinkedTo->Advance_Or_Clear_Destination();
+				return;
+			}
 			if (dir == FACING_COUNT) {
 
 				int tube = Map[LinkedTo->Get_Coord()].Tube;
 				if (tube >= 0 && tube < Tubes.Count()) {
+					if (!Map[LinkedTo->Get_Coord()].Can_Enter_Tunnel(LinkedTo)) {
+						LinkedTo->Stop_Movement_Animation();
+						LinkedTo->Set_Speed(0);
+						LinkedTo->Handle_Tunnel_Entry_Block(DestinationCoord);
+						return;
+					}
 					LinkedTo->Mark(MARK_UP);
 					LinkedTo->Clear_Occupy_Bit(LinkedTo->Get_Coord());
 
@@ -306,7 +350,7 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 				LinkedTo->Path[0] = FACING_NONE;
 				HeadToCoord = COORD_NONE;
 				Stop_Moving();
-				LinkedTo->Assign_Destination(NULL);
+				LinkedTo->Advance_Or_Clear_Destination();
 				return;
 			}
 
@@ -323,6 +367,13 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 			 */
 			if (LinkedTo->IsOnBridge ^ what_cell->IsUnderBridge) {
 				LinkedTo->IsPlanningToLook = true;
+			}
+
+			if (LinkedTo->Path[1] == FACING_COUNT && what_cell->Has_Tunnel() && !what_cell->Can_Enter_Tunnel(LinkedTo)) {
+				LinkedTo->Stop_Movement_Animation();
+				LinkedTo->Set_Speed(0);
+				LinkedTo->Handle_Tunnel_Entry_Block(DestinationCoord);
+				return;
 			}
 
 			MoveType can_enter = LinkedTo->Can_Enter_Cell(&Map[what], dir, LinkedTo->Get_Cell_Height(), 0, true);
@@ -354,10 +405,10 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 						&& Map[LinkedTo->Get_Coord()].Land_Type() != LAND_TUNNEL) {
 
 						LinkedTo->Set_Speed(0);
-						LinkedTo->Assign_Destination(NULL);
 						LinkedTo->Path[0] = FACING_NONE;
 						Stop_Moving();
 						IsMoving = false;
+						LinkedTo->Advance_Or_Clear_Destination();
 					} else {
 
 						bool bridge;
@@ -370,7 +421,9 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 						} else {
 							bridge = false;
 						}
-						cellptr->Incoming(COORD_NONE, true, true, bridge);
+						if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(what, bridge))) {
+							cellptr->Incoming(COORD_NONE, true, true, bridge);
+						}
 					}
 					return;
 				}
@@ -384,14 +437,27 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 
 					if (LinkedTo->PathDelay == 0) {
 
+						Coord const attempt_dest = DestinationCoord;
+						AbstractClass * const attempt_nav = LinkedTo->NavCom;
 						bool blockage_expired = LinkedTo->IsToPathAroundBlockage && LinkedTo->BlockagePathDelay == 0;
 
-						bool path_ok = LinkedTo->Basic_Path(DestinationCoord.As_Cell(), 0, blockage_expired ? 2 : 1);
+						bool path_ok = LinkedTo->Basic_Path(attempt_dest.As_Cell(), 0, blockage_expired ? 2 : 1);
 						LinkedTo->PathDelay = Rule->PathDelay * TICKS_PER_MINUTE;
 
 						if (!path_ok) {
-							if (!LinkedTo->Is_In_Same_Zone(DestinationCoord)) {
-								LinkedTo->Assign_Destination(NULL);
+							if (LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->Locomotion.GetInterfacePtr() != this) {
+								return;
+							}
+							if (MoveRecovery::Was_Rerouted_On_Path_Failure(
+								LinkedTo->NavCom != NULL,
+								DestinationCoord != COORD_NONE,
+								LinkedTo->NavCom != attempt_nav || DestinationCoord != attempt_dest)) {
+								return;
+							}
+							if (!LinkedTo->Is_In_Same_Zone(attempt_dest)) {
+								if (LinkedTo->NavCom != NULL) {
+									LinkedTo->Assign_Destination(NULL);
+								}
 							} else {
 								LinkedTo->On_Movement_Blocked();
 							}
@@ -490,6 +556,12 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 					Do_Turn(face);
 
 					if (!LinkedTo->PrimaryFacing.Is_Rotating()) {
+						if (LinkedTo->Is_Immobilized()) {
+							LinkedTo->Set_Speed(0);
+							LinkedTo->IsNewNavCom = false;
+							return;
+						}
+
 						LinkedTo->Set_Speed(1.0);
 						LinkedTo->IsNewNavCom = false;
 					}
@@ -546,16 +618,19 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 			 * this cell is the destination cell and the two are close in height.
 			 */
 			bool arrived = false;
-			if (DestinationCoord == COORD_NONE
+			bool const has_dest = (DestinationCoord != COORD_NONE);
+			if (!has_dest
 				|| (LinkedTo->Get_Cell() == DestinationCoord.As_Cell()
 					&& abs(LinkedTo->Destination_Coord().Z - DestinationCoord.Z) < 2 * LEVEL_LEPTON_H)) {
 
-				LinkedTo->Assign_Destination(NULL);
 				LinkedTo->ReverseCell = NULL;
 				LinkedTo->Set_Speed(0.0);
 				Stop_Moving();
 				IsMoving = false;
 				arrived = true;
+				if (MoveRecovery::Should_Clear_Order_On_Stop(has_dest, LinkedTo->Is_Immobilized() || !Is_Powered())) {
+					LinkedTo->Advance_Or_Clear_Destination();
+				}
 			}
 
 			LinkedTo->Per_Cell_Process(PCP_END);
@@ -590,6 +665,12 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 					}
 				}
 			}
+			return;
+		}
+
+		if (LinkedTo->Is_Immobilized()) {
+			LinkedTo->Set_Speed(0);
+			LinkedTo->IsNewNavCom = false;
 			return;
 		}
 

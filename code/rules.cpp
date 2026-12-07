@@ -61,16 +61,20 @@
 #include "anim.h"
 #include "animtype.h"
 #include "bench.h"
+#include "benchplay.h"
 #include "builtype.h"
 #include "bullettype.h"
 #include "ccfile.h"
 #include "conquer.h"
 #include "convert.h"
 #include "dbgprint.h"
+#include "devoptions.h"
+#include "engineermulti.h"
 #include "findmake.h"
 #include "globals.h"
 #include "house.h"
 #include "houstype.h"
+#include "ilocos.h"
 #include "infatype.h"
 #include "levitate.h"
 #include "mission.h"
@@ -79,9 +83,11 @@
 #include "psystype.h"
 #include "playercolors.h"
 #include "ptype.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scheme.h"
 #include "script.h"
+#include "session.h"
 #include "side.h"
 #include "sidebarorder.h"
 #include "smudtype.h"
@@ -92,6 +98,7 @@
 #include "teamtype.h"
 #include "terrtype.h"
 #include "tiberium.h"
+#include "techcapture.h"
 #include "trim.h"
 #include "unittype.h"
 #include "vanimtype.h"
@@ -103,6 +110,67 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+
+namespace
+{
+	unsigned _ArtGeneration = 1;
+
+	CCINIClass const * Load_Cached_Overlay_INI(char const * primary, char const * fallback = nullptr)
+	{
+		struct CachedOverlay {
+			std::string Key;
+			bool Available = false;
+			CCINIClass Ini;
+		};
+		static std::vector<std::unique_ptr<CachedOverlay>> _overlays;
+
+		std::string key = primary != nullptr ? primary : "";
+		if (fallback != nullptr) {
+			key += '|';
+			key += fallback;
+		}
+		for (std::unique_ptr<CachedOverlay> const & entry : _overlays) {
+			if (entry->Key == key) {
+				return(entry->Available ? &entry->Ini : nullptr);
+			}
+		}
+
+		std::unique_ptr<CachedOverlay> entry = std::make_unique<CachedOverlay>();
+		entry->Key = std::move(key);
+		CCFileClass file(primary);
+		if (!file.Is_Available() && fallback != nullptr) {
+			file.Set_Name(fallback);
+		}
+		if (file.Is_Available() && entry->Ini.Load(file, false)) {
+			entry->Available = true;
+		}
+		CCINIClass const * result = entry->Available ? &entry->Ini : nullptr;
+		_overlays.push_back(std::move(entry));
+		return(result);
+	}
+
+	// Definitive Edition enables smooth car locomotion by default for Attack Cycles,
+	// Attack Buggies, and civilian wheeled vehicles unless overridden away from Drive.
+	void Apply_Definitive_Wheeled_Defaults(void)
+	{
+		if (!Rulesets::Is_Definitive()) {
+			return;
+		}
+		static char const * const _wheeled_units[] = {
+			"BIKE", "BGGY", "TRUCKA", "TRUCKB", "BUS", "PICK", "CAR", "WINI"
+		};
+		for (char const * name : _wheeled_units) {
+			UnitType const id = UnitTypeClass::From_Name(name);
+			if (id != UNIT_NONE && UnitTypes[id] != nullptr && UnitTypes[id]->Locomotor == CLSID_DriveLocomotion) {
+				UnitTypes[id]->Locomotor = CLSID_WheeledLocomotion;
+			}
+		}
+	}
+}
 
 
 void Difficulty_Get(CCINIClass const & ini, DifficultyClass & diff, char const * section);
@@ -257,6 +325,7 @@ RulesClass::RulesClass(void) :
 	FirestormTime(10),
 	SpeakDelay(2),
 	DamageDelay(1),
+	HarvesterUnderAttackThrottleTime(0.0),
 	Gravity(3),
 	LeptonsPerSightIncrease(50),
 	Incoming(MPH_IMMOBILE),
@@ -379,8 +448,8 @@ RulesClass::RulesClass(void) :
 	TalkBubbleTime(5 * TIMER_SECOND),
 	PrerequisiteGDIFactory(),
 	PrerequisiteNodFactory(),
-	EngineerCaptureLevel(1),
-	EngineerDamage(0),
+	EngineerCaptureLevel(EngineerMulti::DEFAULT_CAPTURE_LEVEL),
+	EngineerDamage(EngineerMulti::DEFAULT_DAMAGE),
 	AmmoCrateDamage(100),
 	LargeVisceroid(NULL),
 	SmallVisceroid(NULL),
@@ -759,13 +828,15 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	Load_Art_INI();
 
 	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
-		CCFileClass artfsfile("ARTFS.INI");
-		if (artfsfile.Is_Available() == true) {
-			ArtINI.Load(artfsfile, false);
+		if (CCINIClass const * artfs = Load_Cached_Overlay_INI("ARTFS.INI")) {
+			ArtINI.Merge_From(*artfs, "ARTFS.INI");
+			++_ArtGeneration;
 		}
 	}
 
 	// Every ruleset starts from the code default, so a value one ruleset sets does not carry over.
+	EngineerCaptureLevel = EngineerMulti::DEFAULT_CAPTURE_LEVEL;
+	EngineerDamage = EngineerMulti::DEFAULT_DAMAGE;
 	EnableTriggerKeepsTimer = true;
 	AIAntiAirSecondWeapon = true;
 	ChargeThroughLowPower = true;
@@ -815,6 +886,7 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	ReverseMove = false;
 	ReverseSpeed = 0.75;
 	ReverseFireArc = 22.5;
+	HarvesterUnderAttackThrottleTime = 0.0;
 
 	// Values only the Definitive overlay sets would otherwise carry over from the last match
 	// into one played on the original rules, which never mention them.
@@ -849,46 +921,54 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	}
 
 	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
+		float const before_capture = EngineerCaptureLevel;
+		float const before_damage = EngineerDamage;
 		Addition(Rulesets::Firestorm_Rules());
+		EngineerMulti::Normalize_Firestorm_Defaults(before_capture, before_damage, EngineerCaptureLevel, EngineerDamage);
 	}
 
-	CCFileClass langfsfile("LANGFS.INI");
-	if (langfsfile.Is_Available() == true) {
-		CCINIClass langfsini;
-		langfsini.Load(langfsfile, false);
-		Addition(langfsini);
+	if (CCINIClass const * langfs = Load_Cached_Overlay_INI("LANGFS.INI")) {
+		Addition(*langfs);
 	}
 
-	CCFileClass yrfile("YRPARITY.INI");
-	if (!yrfile.Is_Available()) {
-		yrfile.Set_Name("YRPARITY_COMPLETE.INI");
-	}
-	if (Rulesets::Is_Definitive() && yrfile.Is_Available()) {
-		ArtINI.Load(yrfile, false);
-		CCINIClass yrini;
-		if (yrini.Load(yrfile, false)) {
-			Addition(yrini);
-			Sidebar_Order_Read(yrini);
+	if (Rulesets::Is_Definitive()) {
+		if (CCINIClass const * yrini = Load_Cached_Overlay_INI("YRPARITY.INI", "YRPARITY_COMPLETE.INI")) {
+			ArtINI.Merge_From(*yrini, "YRPARITY.INI");
+			++_ArtGeneration;
+			Addition(*yrini);
+			Sidebar_Order_Read(*yrini);
 		}
 	}
 
 	// The Tiberium Spike is a Definitive tech structure the map generator places; the modes
 	// that pay from spikes list the same file again.
-	CCFileClass spikefile("TSPIKE.INI");
-	if (Rulesets::Is_Definitive() && spikefile.Is_Available()) {
-		CCINIClass spikeini;
-		if (spikeini.Load(spikefile, false)) {
-			Addition(spikeini);
+	if (Rulesets::Is_Definitive()) {
+		if (CCINIClass const * spikeini = Load_Cached_Overlay_INI("TSPIKE.INI")) {
+			Addition(*spikeini);
+		}
+	}
+
+	// HTOL aircraft and airstrips are skirmish-only when the HTOL demo toggle or HTOL benchmark is active.
+	if (Rulesets::Is_Definitive() && Session.Type == GAME_SKIRMISH && (Dev_Htol_Demo_Enabled() || Benchplay_Is_Htol_Test())) {
+		if (CCINIClass const * htolini = Load_Cached_Overlay_INI("HTOL.INI")) {
+			ArtINI.Merge_From(*htolini, "HTOL.INI");
+			++_ArtGeneration;
+			Addition(*htolini);
+			Sidebar_Order_Read(*htolini);
 		}
 	}
 
 	// The match's mode has the last word on the rules.
 	CCINIClass modeini;
 	if (GameModes::Rules_Overlay(modeini)) {
-		GameModes::Art_Overlay(ArtINI);
+		if (GameModes::Art_Overlay(ArtINI)) {
+			++_ArtGeneration;
+		}
 		Addition(modeini);
 		Sidebar_Order_Read(modeini);
 	}
+
+	Apply_Definitive_Wheeled_Defaults();
 }
 
 
@@ -950,6 +1030,30 @@ bool RulesClass::Addition(CCINIClass const & ini)
 	BEnd(BENCH_RULES);
 
 	return(result);
+}
+
+
+/// <summary>
+/// Applies scenario TechLevel=-1 bans authored against stock unit IDs (LPST, MCV) to the
+/// Definitive Edition Nod split variants (NLPST, NMCV) unless overridden in the map INI.
+/// </summary>
+void RulesClass::Mirror_Split_Bans(CCINIClass const & ini) const
+{
+	if (!Rulesets::Is_Definitive()) {
+		return;
+	}
+	for (auto const & entry : TechCapture::SplitBans) {
+		if (!ini.Is_Present(entry.Base, "TechLevel") || ini.Is_Present(entry.Split, "TechLevel")) {
+			continue;
+		}
+		UnitType const base_id = UnitTypeClass::From_Name(entry.Base);
+		UnitType const split_id = UnitTypeClass::From_Name(entry.Split);
+		if (base_id != UNIT_NONE && split_id != UNIT_NONE
+			&& UnitTypes[base_id] != NULL && UnitTypes[split_id] != NULL
+			&& UnitTypes[base_id]->Level < 0) {
+			UnitTypes[split_id]->Level = UnitTypes[base_id]->Level;
+		}
+	}
 }
 
 
@@ -1083,6 +1187,7 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		AmbientLightChangeStep = ini.Get_Float(AUDIOVISUAL, "AmbientChangeStep", AmbientLightChangeStep);
 		SpeakDelay = ini.Get_Float(AUDIOVISUAL, "SpeakDelay", SpeakDelay);
 		TimerWarning = ini.Get_Float(AUDIOVISUAL, "TimerWarning", TimerWarning);
+		HarvesterUnderAttackThrottleTime = std::max(0.0, ini.Get_Float(AUDIOVISUAL, "HarvesterUnderAttackThrottleTime", HarvesterUnderAttackThrottleTime));
 
 		ExtraUnitLight = (int)(NORMAL_LIGHT * ini.Get_Float(AUDIOVISUAL, "ExtraUnitLight", ExtraUnitLight / NORMAL_LIGHT));
 		ExtraInfantryLight = (int)(NORMAL_LIGHT * ini.Get_Float(AUDIOVISUAL, "ExtraInfantryLight", ExtraInfantryLight / NORMAL_LIGHT));
@@ -1703,6 +1808,9 @@ bool RulesClass::Do_Sides(CCINIClass const & ini)
 {
 	static char const * const SIDES = "Sides";
 	int count = ini.Entry_Count(SIDES);
+	if (count <= 0) {
+		return(false);
+	}
 	DebugString("Processing sides.\n");
 	for (int i = 0; i < count; i++) {
 		char const * name = ini.Get_Entry(SIDES, i);
@@ -2848,6 +2956,11 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	if (stream.Version() >= 0x000214) {
 		stream.Serialize(GrantedVeterancyCap);
 	}
+	if (stream.Version() >= SaveStamps::Wave_2000) {
+		stream.Serialize(HarvesterUnderAttackThrottleTime);
+	} else if (stream.Is_Loading()) {
+		HarvesterUnderAttackThrottleTime = 0.0;
+	}
 }
 
 
@@ -3151,6 +3264,17 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
  *=============================================================================================*/
 bool RulesClass::Objects(CCINIClass const & ini)
 {
+	for (int anim = 0; anim < AnimTypes.Count(); anim++) {
+		if (AnimTypes[anim]->LastArtGeneration != _ArtGeneration) {
+			AnimTypes[anim]->Read_INI(ArtINI);
+			AnimTypes[anim]->LastArtGeneration = _ArtGeneration;
+		}
+	}
+
+	if (ini.Section_Count() == 0) {
+		return(true);
+	}
+
 	/*
 	**	Fetch the house attribute override values.
 	*/
@@ -3165,13 +3289,14 @@ bool RulesClass::Objects(CCINIClass const & ini)
 		SuperWeaponTypes[index]->Read_INI(ini);
 	}
 
-	for (int anim = 0; anim < AnimTypes.Count(); anim++) {
-		AnimTypes[anim]->Read_INI(ArtINI);
-	}
+	bool building_touched = (&ini == RuleINI) || ini.Section_Present("AI") || ini.Section_Present("General");
+	bool weapon_touched = (&ini == RuleINI);
 
 	int bindex;
 	for (bindex = 0; bindex < BuildingTypes.Count(); bindex++) {
-		BuildingTypes[bindex]->Read_INI(ini);
+		if (BuildingTypes[bindex]->Read_INI(ini)) {
+			building_touched = true;
+		}
 	}
 
 	for (int aindex = 0; aindex < AircraftTypes.Count(); aindex++) {
@@ -3189,23 +3314,33 @@ bool RulesClass::Objects(CCINIClass const & ini)
 
 	int windex;
 	for (windex = 0; windex < Weapons.Count(); windex++) {
-		Weapons[windex]->Read_INI(ini);
+		if (Weapons[windex]->Read_INI(ini)) {
+			weapon_touched = true;
+		}
 	}
 
 	for (int proj = 0; proj < BulletTypes.Count(); proj++) {
-		BulletTypes[proj]->Read_INI(ini);
+		if (BulletTypes[proj]->Read_INI(ini)) {
+			weapon_touched = true;
+		}
 	}
 
 	for (int whead = 0; whead < ::Warheads.Count(); whead++) {
-		::Warheads[whead]->Read_INI(ini);
+		if (::Warheads[whead]->Read_INI(ini)) {
+			building_touched = true;
+		}
 	}
 
-	for (windex = 0; windex < Weapons.Count(); windex++) {
-		Weapons[windex]->Init_Max_Speed();
+	if (weapon_touched) {
+		for (windex = 0; windex < Weapons.Count(); windex++) {
+			Weapons[windex]->Init_Max_Speed();
+		}
 	}
 
-	for (bindex = 0; bindex < BuildingTypes.Count(); bindex++) {
-		BuildingTypes[bindex]->Calculate_Base_Defense_Values();
+	if (building_touched || weapon_touched) {
+		for (bindex = 0; bindex < BuildingTypes.Count(); bindex++) {
+			BuildingTypes[bindex]->Calculate_Base_Defense_Values();
+		}
 	}
 
 	for (int tindex = 0; tindex < TerrainTypes.Count(); tindex++) {
@@ -3310,7 +3445,20 @@ int RulesClass::Get_AI_Unique_ID(void)
 /// </summary>
 void RulesClass::Load_Art_INI(void)
 {
-	ArtINI.Clear();
-	CCFileClass art("ART.INI");
-	ArtINI.Load(art, false);
+	static std::unique_ptr<CCINIClass> _cached_art;
+	if (!_cached_art) {
+		std::unique_ptr<CCINIClass> base = std::make_unique<CCINIClass>();
+		CCFileClass art("ART.INI");
+		if (base->Load(art, false)) {
+			_cached_art = std::move(base);
+		}
+	}
+	if (_cached_art) {
+		ArtINI.Copy_From(*_cached_art);
+	} else {
+		ArtINI.Clear();
+		CCFileClass art("ART.INI");
+		ArtINI.Load(art, false);
+	}
+	++_ArtGeneration;
 }

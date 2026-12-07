@@ -153,7 +153,8 @@ AnimTypeClass::AnimTypeClass(char const *ininame) :
 	IsSticky(false),
 	IsPingPong(false),
 	IsReverse(false),
-	IsShouldFogRemove(true)
+	IsShouldFogRemove(true),
+	LastArtGeneration(0)
 {
 	Create_ID();
 	IsSentient = true;
@@ -224,6 +225,7 @@ void AnimTypeClass::Init(TheaterType theater)
 						anim->ImageData = MFCD::Retrieve(fullname);
 					}
 				} else if (anim->IsNewTheater) {
+					anim->ImageData = NULL;
 					anim->Load_Image(theater);
 				}
 			} else {
@@ -256,6 +258,9 @@ void AnimTypeClass::Init_Theater(TheaterType theater)
 	if (Debug_Map || theater != LastTheater) {
 		if (!IsTheater || IsDemandLoad) {
 			if (IsNewTheater) {
+				if (!IsDemandLoad) {
+					ImageData = NULL;
+				}
 				Load_Image(theater);
 			}
 		} else {
@@ -287,7 +292,7 @@ void AnimTypeClass::Load_Image(TheaterType theater)
 			**	Not demand loaded (so never freed): a loose file in the game folder is acceptable,
 			**	e.g. the Chem Spray impact splash CHEMSPLT.SHP.
 			*/
-			ImageData = IsNewTheater ? MFCD::Retrieve(fullname) : MFCD::Retrieve_Or_Loose(fullname);
+			ImageData = Retrieve_With_Temperate_Fallback(fullname, theater, !IsNewTheater);
 		}
 	}
 
@@ -453,7 +458,7 @@ bool AnimTypeClass::Read_INI(CCINIClass const & ini)
 		StartSound = ini.Get_VocType(Name(), "StartSound", StartSound);
 		BounceSound = ini.Get_VocType(Name(), "BounceSound", BounceSound);
 		ExpireSound = ini.Get_VocType(Name(), "ExpireSound", ExpireSound);
-		StopSound = ArtINI.Get_VocType(Name(), "StopSound", ini.Get_VocType(Name(), "StopSound", StopSound));
+		StopSound = ini.Get_VocType(Name(), "StopSound", StopSound);
 
 		BounceAnim = TGet_Class(ini, Name(), "BounceAnim", BounceAnim);
 		ExpireAnim = TGet_Class(ini, Name(), "ExpireAnim", ExpireAnim);
@@ -468,18 +473,20 @@ bool AnimTypeClass::Read_INI(CCINIClass const & ini)
 		IsShouldUseCellDrawer = ini.Get_Bool(Name(), "ShouldUseCellDrawer", IsShouldUseCellDrawer);
 		IsUseNormalLight = ini.Get_Bool(Name(), "UseNormalLight", IsUseNormalLight);
 
-		Point2D random_rate = ini.Get_Point(Name(), "RandomRate", Point2D(-1, -1));
-		if (random_rate.X != -1) {
-			RandomRateMin = (random_rate.X > 0) ? TICKS_PER_MINUTE / random_rate.X : 0;
-		}
-		if (random_rate.Y != -1) {
-			RandomRateMax = (random_rate.Y > 0) ? TICKS_PER_MINUTE / random_rate.Y : 0;
-		}
-		if (RandomRateMax < 0) {
-			RandomRateMax = 0;
-		}
-		if (RandomRateMin > RandomRateMax) {
-			std::swap(RandomRateMin, RandomRateMax);
+		if (ini.Is_Present(Name(), "RandomRate")) {
+			Point2D random_rate = ini.Get_Point(Name(), "RandomRate", Point2D(-1, -1));
+			if (random_rate.X != -1) {
+				RandomRateMin = (random_rate.X > 0) ? TICKS_PER_MINUTE / random_rate.X : 0;
+			}
+			if (random_rate.Y != -1) {
+				RandomRateMax = (random_rate.Y > 0) ? TICKS_PER_MINUTE / random_rate.Y : 0;
+			}
+			if (RandomRateMax < 0) {
+				RandomRateMax = 0;
+			}
+			if (RandomRateMin > RandomRateMax) {
+				std::swap(RandomRateMin, RandomRateMax);
+			}
 		}
 
 		return(true);
@@ -691,6 +698,14 @@ void const * AnimTypeClass::Get_Image_Data(void) const
 
 		CCFileClass file(fullname);
 		((void const *&)ImageData) = Load_Alloc_Data(file);
+		if (ImageData == NULL) {
+			char temperate[MAX_PATH];
+			temperate[0] = '\0';
+			((void const *&)ImageData) = Fetch_Temperate_Fallback(fullname, Scen->Theater, true, temperate, sizeof(temperate));
+			if (temperate[0] != '\0') {
+				DebugString("%s: no %s, %s temperate art %s\n", Name(), fullname, ImageData != NULL ? "using" : "and no", temperate);
+			}
+		}
 		((AnimTypeClass*)this)->Load_Image(Scen->Theater);
 
 		data = ImageData;

@@ -205,9 +205,9 @@ MissionControlClass MissionControl[MISSION_COUNT];
 
 /***************************************************************************
 **	There are various tutorial messages that can appear in the game. These
-**	are called upon by number and pointed to by this array.
+**	are called upon by key and pointed to by this table.
 */
-IndexClass<int, char *> TutorialText;
+TutorialTextClass TutorialText;
 
 
 /***************************************************************************

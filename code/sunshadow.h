@@ -47,20 +47,29 @@ namespace SunShadow
 	inline constexpr float CLIFF_TAN = 1.8f;			// Horizontal shadow length per unit of height at stretch 1: a four level cliff's shadow is at half strength 2.25 cells from its foot, where the stock cliff shadow shapes end.
 	inline constexpr float DARK_NOON = 0.5f;			// Darkness of a painted shadow at noon (a darkening blit removes half).
 	inline constexpr float MARCH_START = 64.0f;			// Leptons from the receiver to the first sample.
-	inline constexpr float MARCH_STEP = 176.0f;			// Leptons between the first MARCH_LINEAR samples (narrower than a cell, so no ridge is stepped over).
-	inline constexpr int MARCH_LINEAR = 10;				// Samples at the fixed step (6.4 cells); each later one lies MARCH_GROW times farther.
+	inline constexpr float MARCH_STEP = 176.0f;			// Leptons between the later linear samples (narrower than a cell); the first four step at half this width so narrow ridges are not straddled.
+	inline constexpr int MARCH_LINEAR = 12;				// Samples at linear spacing (6.4 cells); each later one lies MARCH_GROW times farther.
 	inline constexpr float MARCH_GROW = 1.25f;
-	inline constexpr int MARCH_STEPS = 16;				// 24.6 cells: past the whole shadow of a fourteen level cliff, the tallest a map holds, at stretch 1.3 (18 cells).
+	inline constexpr int MARCH_STEPS = 18;				// 24.6 cells: past the whole shadow of a fourteen level cliff, the tallest a map holds, at stretch 1.3 (18 cells).
 	inline constexpr int MARCH_REFINE = 3;				// Halvings round the best sample: the cliff's edge is found to an eighth of a step, or the shadow's edge shows the steps as bands.
 	inline constexpr float BIAS = 96.0f;				// Leptons the occluder must stand above the receiver: a ramp (104 a cell) shades nothing.
-	inline constexpr float SOFT = 0.1f;					// Half width of the edge, in units of the threshold slope: the edge widens with the distance from the cliff.
+	inline constexpr float SOFT = 0.15f;					// Half width of the edge, in units of the threshold slope: keeps 1-level ramps lit (1 - SOFT = 0.85) while widening edges 1.5x.
+	inline constexpr float CAST_INNER_SOFT = 0.25f;			// Minimum inward penumbra width on cast shadows (keeps 4+ level and dusk shadows softly feathered while preserving hour stretch ratio).
+	inline constexpr float CAST_PENUMBRA_LEPTONS = 128.0f;	// Minimum world-space inner penumbra ramp (leptons), so short and close cliffs still feather gently.
+	inline constexpr float CAST_PENUMBRA_CAP = 0.38f;		// Maximum inner edge expansion in units of threshold slope (keeps face cast tests solidly grounded).
+	inline constexpr float CAST_PENUMBRA_MIN_DIST = 96.0f;	// Floor ray distance (leptons) near cliff feet so inner edge expansion stays bounded.
+	inline constexpr float GRAZE_LO = 0.08f;			// Minimum alignment (uphill . SunDir) where a grazing cast shadow begins to appear.
+	inline constexpr float GRAZE_HI = 0.58f;			// Alignment at which a cliff wall casts at full strength (east +X is 0.253, north -Y is 0.967).
+	inline constexpr float GRAZE_WIDE = 2.5f;			// Extra inner edge width added at full grazing angle, in units of SOFT (without lowering 1 - SOFT).
+	inline constexpr float GRAZE_GRAD = 1.35f;			// Half-span in cells over which the occluder's wall orientation is sampled (straddles staircase tread + riser).
+	inline constexpr float FACE_FOOT_LO = 8.0f;			// Leptons above low ground where a bridge head's foot begins to clear cast shadows ...
+	inline constexpr float FACE_FOOT_HI = 56.0f;		// ... and is whole above low ground (below rail ends at 60).
 	inline constexpr float SPRITE_SHARE = 0.8f;			// Share of the darkness an object standing in the shadow takes.
 	inline constexpr float FACTOR_MIN = 0.35f;			// The terrain colour is never scaled below this.
 
 	inline constexpr int FINE = 4;						// Fine field values per cell and axis.
 	inline constexpr float CLIFF_STEP = 200.0f;			// Height range of four neighbouring cells (leptons) from which the fine field holds a wall: two levels.
-	inline constexpr int MARCH_BURY = 2;				// A receiver the fine field has inside a cliff whose ray is still inside after this many samples (0.94 cells) is in the cliff's shade.
-	inline constexpr float BURIED_SLOPE = 1000.0f;		// The slope such a receiver is given.
+	inline constexpr int MARCH_BURY = 3;				// A receiver the fine field has inside a cliff whose ray is still inside after this many samples (0.94 cells, d = 240) takes continuous buried slope.
 	inline constexpr float WALL_LO = 130.0f;			// Ground this much higher behind an upright pixel than in front of it begins to make it a face,
 	inline constexpr float WALL_HI = 190.0f;			// and makes it one in full from here (one level is a ramp, two are a cliff).
 	inline constexpr float REACH_STRETCH = 1.5f;		// The longest stretch the reach map allows for (the hour table's longest is 1.3); beyond it the march is never skipped.
@@ -106,11 +115,11 @@ namespace SunShadow
 	inline constexpr int FALL_TAPS_X = 3;
 	inline constexpr int FALL_TAPS_Y = 5;
 	inline constexpr float FALL_TAP_DX = 2.0f;
-	inline constexpr float FALL_TAP_DY = 5.0f;
+	inline constexpr float FALL_TAP_DY = 2.0f;
 	inline constexpr float FALL_WEIGHT_LO = 0.30f;		// Mean likeness at which a pixel begins to count as water,
 	inline constexpr float FALL_WEIGHT_HI = 0.65f;		// and counts in full.
 	inline constexpr float FALL_CAST = 0.55f;			// Share of a cast shadow's darkness falling water and the churned pool take.
-	inline constexpr float FALL_SOFT = 3.0f;			// Edge width of a cast shadow on them, in units of SOFT.
+	inline constexpr float FALL_SOFT = 2.5f;			// Edge width of a cast shadow on them, in units of SOFT (0.375 at SOFT = 0.15).
 	inline constexpr float FALL_SPREAD = 0.3f;			// Cells along the wall to either side the cast on falling water is averaged over.
 	inline constexpr float FALL_FLAT = 0.6f;			// Share of the face's slope falling water drops from its normal for the lights: spray takes lamp light from every side.
 	/*
@@ -233,6 +242,20 @@ namespace SunShadow
 	/// Bilinear height between four cell heights (a at the lower x and y, b beyond it in x, c in y, d in both), tx and ty of the way across.
 	inline float Fine_Blend(float a, float b, float c, float d, float tx, float ty)
 	{
+		float const diag_main = std::abs(a - d);
+		float const diag_anti = std::abs(b - c);
+		if (diag_main < diag_anti) {
+			if (ty >= tx) {
+				return a * (1.0f - ty) + c * (ty - tx) + d * tx;
+			}
+			return a * (1.0f - tx) + b * (tx - ty) + d * ty;
+		}
+		if (diag_anti < diag_main) {
+			if (tx + ty <= 1.0f) {
+				return a * (1.0f - tx - ty) + b * tx + c * ty;
+			}
+			return b * (1.0f - ty) + c * (1.0f - tx) + d * (tx + ty - 1.0f);
+		}
 		return (a + (b - a) * tx) * (1.0f - ty) + (c + (d - c) * tx) * ty;
 	}
 
@@ -483,17 +506,17 @@ namespace SunShadow
 		return static_cast<float>(f.Cells[static_cast<size_t>(y) * static_cast<size_t>(f.Side) + static_cast<size_t>(x)]) * (1.0f / OCC_SCALE);
 	}
 
-	/// The steepest slope (rise over run, leptons) up toward the sun over the fine field from a receiver at (cx, cy) cells and height z. 0 in the open.
-	/// The fine field has the ground in the notches of a diagonal cliff line inside the cliff. Such a receiver counts nothing until its ray has come out (the field fallen to half the depth it began at, or to the bias): it is lit where the cliff is turned to the sun, and in the cliff's shade (BURIED_SLOPE) where the ray stays inside.
-	/// limit: leptons at which the march may end (March_Limit); the shader ends its march there.
-	inline float Horizon_Slope(Fine const & f, float cx, float cy, float z, State const & s, float limit = 1.0e9f)
+	/// The steepest slope (rise over run, leptons) up toward the sun over the fine field from a receiver at (cx, cy) cells and height z, plus the distance `out_dist` (leptons, 0 for buried/open) to that occluding edge.
+	inline float Horizon_Slope_Hit(Fine const & f, float cx, float cy, float z, State const & s, float & out_dist, float limit = 1.0e9f)
 	{
+		out_dist = 0.0f;
 		auto const rise = [&](float d) {
 			float const dc = d * (1.0f / CELL_LEPTONS);
 			return Fine_At(f, cx + s.SunX * dc, cy + s.SunY * dc) - z - BIAS;
 		};
 		float const r0 = Fine_At(f, cx, cy) - z - BIAS;
 		bool open = !(r0 > 0.0f);
+		float open_d = open ? 0.0f : 1.0e9f;
 		float const open_at = std::max(0.5f * (r0 + BIAS) - BIAS, 0.0f);
 		float best = 0.0f;
 		float best_d = MARCH_START;
@@ -502,31 +525,40 @@ namespace SunShadow
 		float prev = 0.0f;
 		for (int i = 0; i < MARCH_STEPS && d <= limit; ++i) {
 			float const r = rise(d);
-			bool const was_open = open;
-			if (r <= open_at) {
+			if (!open && r <= open_at) {
 				open = true;
+				open_d = d;
 			}
-			if (i + 1 == MARCH_BURY && !open) {
-				return BURIED_SLOPE;
-			}
-			float const v = was_open ? r / d : 0.0f;
+			float const w_open = open ? 1.0f : Smooth(8.0f, 64.0f, r - r0);
+			float const v = (w_open * r) / d;
 			if (v > best) {
 				best = v;
 				best_d = d;
 				best_step = d - prev;
 			}
+			if (i + 1 == MARCH_BURY && !open) {
+				float const bury_slope = r0 * (1.0f / 48.0f);
+				out_dist = best_d;
+				return std::max(bury_slope, best);
+			}
 			prev = d;
-			d = (i + 1 < MARCH_LINEAR) ? d + MARCH_STEP : d * MARCH_GROW;
+			float const step_inc = (i < 4) ? 0.5f * MARCH_STEP : MARCH_STEP;
+			d = (i + 1 < MARCH_LINEAR) ? d + step_inc : d * MARCH_GROW;
 		}
 		if (best <= 0.0f) {
 			return 0.0f;
 		}
+		auto const refine_slope = [&](float dd) {
+			float const rr = rise(dd);
+			float const w = (dd >= open_d) ? 1.0f : Smooth(8.0f, 64.0f, rr - r0);
+			return (w * rr) / dd;
+		};
 		float half = best_step * 0.5f;
 		for (int k = 0; k < MARCH_REFINE; ++k) {
 			float const lo = std::max(best_d - half, 8.0f);
 			float const hi = best_d + half;
-			float const r_lo = rise(lo) / lo;
-			float const r_hi = rise(hi) / hi;
+			float const r_lo = refine_slope(lo);
+			float const r_hi = refine_slope(hi);
 			if (r_lo > best) {
 				best = r_lo;
 				best_d = lo;
@@ -537,13 +569,62 @@ namespace SunShadow
 			}
 			half *= 0.5f;
 		}
+		out_dist = best_d;
 		return best;
+	}
+
+	inline float Horizon_Slope(Fine const & f, float cx, float cy, float z, State const & s, float limit = 1.0e9f)
+	{
+		float hit_d = 0.0f;
+		return Horizon_Slope_Hit(f, cx, cy, z, s, hit_d, limit);
+	}
+
+	/// Grazing attenuation of a wall's cast shadow from its uphill alignment with the sun at the hit point `dist` leptons along the ray.
+	inline float Graze_Factor(Fine const & f, float cx, float cy, State const & s, float slope, float dist)
+	{
+		if (slope <= 0.0f || dist <= 0.0f) {
+			return 1.0f;
+		}
+		float const dc = dist * (1.0f / CELL_LEPTONS);
+		float const hx = cx + s.SunX * dc;
+		float const hy = cy + s.SunY * dc;
+		float const rn = 0.50f;
+		float const near_x = Fine_At(f, hx + rn, hy) - Fine_At(f, hx - rn, hy);
+		float const near_y = Fine_At(f, hx, hy + rn) - Fine_At(f, hx, hy - rn);
+		float const rw = GRAZE_GRAD;
+		float const rs = 0.80f;
+		float const wide_x = (Fine_At(f, hx + rw, hy - rs) - Fine_At(f, hx - rw, hy - rs))
+			+ (Fine_At(f, hx + rw, hy) - Fine_At(f, hx - rw, hy))
+			+ (Fine_At(f, hx + rw, hy + rs) - Fine_At(f, hx - rw, hy + rs));
+		float const wide_y = (Fine_At(f, hx - rs, hy + rw) - Fine_At(f, hx - rs, hy - rw))
+			+ (Fine_At(f, hx, hy + rw) - Fine_At(f, hx, hy - rw))
+			+ (Fine_At(f, hx + rs, hy + rw) - Fine_At(f, hx + rs, hy - rw));
+		float const gx = near_x * 1.6f + wide_x;
+		float const gy = near_y * 1.6f + wide_y;
+		float const gl = std::sqrt(gx * gx + gy * gy);
+		if (gl <= 1.0f) {
+			return 1.0f;
+		}
+		return Smooth(GRAZE_LO, GRAZE_HI, (gx * s.SunX + gy * s.SunY) / gl);
 	}
 
 	/// Share of the pixel in shadow for a sun whose shadows are `tan` long per unit of height: the ray to the sun climbs 1 / tan per unit run.
 	inline float Occlusion(float slope, float tan)
 	{
 		return Smooth(1.0f - SOFT, 1.0f + SOFT, slope * tan);
+	}
+
+	/// Cast shadow share with grazing wall attenuation and inward penumbra softening (keeps the 1 - SOFT reach cutoff unchanged).
+	inline float Occlusion_Cast(Fine const & f, float cx, float cy, State const & s, float slope, float dist)
+	{
+		float const t = slope * s.Tan;
+		if (t <= 1.0f - SOFT) {
+			return 0.0f;
+		}
+		float const graze = Graze_Factor(f, cx, cy, s, slope, dist);
+		float const wide = 1.0f + GRAZE_WIDE * (1.0f - graze);
+		float const k_in = std::max(CAST_INNER_SOFT, std::min(CAST_PENUMBRA_CAP, CAST_PENUMBRA_LEPTONS / std::max(dist, CAST_PENUMBRA_MIN_DIST)));
+		return Smooth(1.0f - SOFT, 1.0f + k_in * wide, t) * graze;
 	}
 
 	// A per-cell map read as the texture reads it: each cell's value in its FINE x FINE texels, bilinear between texel centres, edges clamped.
@@ -607,7 +688,9 @@ namespace SunShadow
 	/// Share of a ground point in shadow.
 	inline float Ground_Cover(Fine const & f, float cx, float cy, float z, State const & s)
 	{
-		return std::max(Occlusion(Horizon_Slope(f, cx, cy, z, s), s.Tan), Deck_Cover(f, cx, cy, z, s));
+		float hit_d = 0.0f;
+		float const slope = Horizon_Slope_Hit(f, cx, cy, z, s, hit_d);
+		return std::max(Occlusion_Cast(f, cx, cy, s, slope, hit_d), Deck_Cover(f, cx, cy, z, s));
 	}
 
 	/// Share in shade of a pixel of an upright image (a cliff face, a rock) at plan position (cx, cy) and height z. A pixel between the low and the high ground of a wall is a face: it is shaded when the wall is turned away from the sun, and takes other cliffs' shadows from a point in front of its wall. Any other pixel is shaded as ground at its height.
@@ -749,7 +832,36 @@ namespace SunShadow
 		d_right = axis_y ? fy : 1.0f - fx;
 	}
 
-	inline float Face_Cover(Fine const & f, float cx, float cy, float z, State const & s, bool piece = false)
+	/// Other cliffs' shadows on falling water at (cx, cy), height z, from Face_Cover's facing and ground heights: softer (FALL_SOFT)
+	/// and averaged over FALL_SPREAD along the wall, raising back-facing (W-C NE / W-B East) test heights to high so a waterfall's
+	/// own cliff step casts no horizontal two-tone self-shadow across the falls.
+	inline float Fall_Cast(Fine const & f, float cx, float cy, float z, float nx, float ny, float low, float high, float up, State const & s)
+	{
+		float const wall = Smooth(WALL_LO, WALL_HI, high - low);
+		float const push = std::max(FACE_PUSH * wall * Smooth(8.0f, 40.0f, high - z), FACE_PUSH * up);
+		float const pfx = cx + nx * push;
+		float const pfy = cy + ny * push;
+		float const behind = Smooth(0.05f, -0.25f, nx * s.SunX + ny * s.SunY) * wall;
+		float const zf = z + (std::max(z, high) - z) * behind;
+		bool const has_n = nx * nx + ny * ny > 0.25f;
+		float const tx = has_n ? -ny : 0.70710678f;
+		float const ty = has_n ? nx : -0.70710678f;
+		float const soft = SOFT * FALL_SOFT;
+		float sum = 0.0f;
+		for (int i = 0; i < 3; ++i) {
+			float const off = FALL_SPREAD * static_cast<float>(i - 1);
+			float const qx = pfx + tx * off;
+			float const qy = pfy + ty * off;
+			float hit_d = 0.0f;
+			float const slope = Horizon_Slope_Hit(f, qx, qy, zf, s, hit_d);
+			float const graze = (slope * s.Tan > 1.0f - soft) ? Graze_Factor(f, qx, qy, s, slope, hit_d) : 1.0f;
+			float const occ = Smooth(1.0f - soft, 1.0f + soft, slope * s.Tan) * graze;
+			sum += std::max(occ, Deck_Cover(f, qx, qy, z, s));
+		}
+		return sum * (1.0f / 3.0f);
+	}
+
+	inline float Face_Cover(Fine const & f, float cx, float cy, float z, State const & s, bool piece = false, float fall_w = 0.0f)
 	{
 		float const gx = Fine_At(f, cx + FACE_REACH, cy) - Fine_At(f, cx - FACE_REACH, cy);
 		float const gy = Fine_At(f, cx, cy + FACE_REACH) - Fine_At(f, cx, cy - FACE_REACH);
@@ -763,11 +875,31 @@ namespace SunShadow
 		float const low = Fine_At(f, cx + nx * FACE_REACH, cy + ny * FACE_REACH);
 		float const high = Fine_At(f, cx - nx * FACE_REACH, cy - ny * FACE_REACH);
 		if (piece) {
-			return Occlusion(Horizon_Slope(f, cx, cy, std::max(z, high), s), s.Tan);
+			float const base_t = Smooth(FACE_FOOT_LO, FACE_FOOT_HI, z - low);
+			float const push = 0.5f * FACE_PUSH * (1.0f - base_t);
+			float const px = cx + nx * push;
+			float const py = cy + ny * push;
+			float const zf = z + (std::max(z, high) - z) * base_t;
+			float hit_d = 0.0f;
+			float const slope = Horizon_Slope_Hit(f, px, py, zf, s, hit_d);
+			return Occlusion_Cast(f, px, py, s, slope, hit_d);
 		}
 		float const up = Smooth(12.0f, 40.0f, z - low) * Smooth(8.0f, 40.0f, high - z) * Smooth(WALL_LO, WALL_HI, high - low);
-		if (up > 0.0f) {
+		if (up > 0.0f || fall_w > 0.0f) {
 			Face_Facing(f, cx, cy, nx, ny);
+		}
+		if (fall_w > 0.0f) {
+			float const fall_clear = Smooth(0.02f, 0.15f, fall_w);
+			float cast = 0.0f;
+			float turned = 0.0f;
+			if (fall_clear < 1.0f) {
+				cast = Ground_Cover(f, cx + nx * FACE_PUSH * up, cy + ny * FACE_PUSH * up, z, s);
+				turned = up * Face_Turned(nx, ny, s);
+			}
+			float const fall_cast = Fall_Cast(f, cx, cy, z, nx, ny, low, high, up, s);
+			cast = (cast + (fall_cast - cast) * fall_clear) * (1.0f - (1.0f - FALL_CAST) * fall_w);
+			turned *= 1.0f - fall_clear;
+			return std::max(cast, turned);
 		}
 		float const cast = Ground_Cover(f, cx + nx * FACE_PUSH * up, cy + ny * FACE_PUSH * up, z, s);
 		float const turned = up * Face_Turned(nx, ny, s);

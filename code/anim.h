@@ -41,6 +41,7 @@
 #include "draw.hh"
 #include "layer.hh"
 
+class BuildingClass;
 class ConvertClass;
 
 
@@ -81,6 +82,10 @@ class AnimClass : public ObjectClass, public StageClass
 		bool Is_Disabled(void) const {return(IsDisabled);};
 		void Mark_Gpu_Muzzle(void) {IsGpuMuzzle = true;};
 		bool Is_Gpu_Muzzle(void) const {return(IsGpuMuzzle);};
+		void Mark_Gpu_Trailer(void) {IsGpuTrailer = true;};
+		bool Is_Gpu_Trailer(void) const {return(IsGpuTrailer);};
+		void Mark_Gpu_Ion(void) {IsGpuIon = true;};
+		bool Is_Gpu_Ion(void) const {return(IsGpuIon);};
 		static void Do_Atom_Damage(HousesType ownerhouse, Cell const & cell);
 
 		virtual RTTIType Fetch_RTTI(void) const override;
@@ -125,6 +130,13 @@ class AnimClass : public ObjectClass, public StageClass
 		**	for animations such as flames and smoke.
 		*/
 		ObjectClass * xObject;
+
+		/*
+		**	Render/logic helper pointer back to the owning building for BuildingClass::Anims[]
+		**	(transient, never serialized/CRC'd; restored in BuildingClass::Post_Load).
+		*/
+		BuildingClass * BuildingOwner;
+		BuildingClass * Building_Owner(void) const;
 
 		/*
 		**	If this animation has an owner, then it will be recorded here. An owner
@@ -295,6 +307,14 @@ class AnimClass : public ObjectClass, public StageClass
 		 * frames; the animation itself still runs, so its timing and identity are untouched.
 		 */
 		bool IsGpuMuzzle = false;
+		/*
+		 * Render only, never saved or checked: a rocket/pod smoke trailer marked by AI.
+		 */
+		bool IsGpuTrailer = false;
+		/*
+		 * Render only, never saved or checked: an ion blast / ring animation marked by IonBlastClass::AI.
+		 */
+		bool IsGpuIon = false;
 };
 
 void Shorten_Attached_Anims(ObjectClass * obj);

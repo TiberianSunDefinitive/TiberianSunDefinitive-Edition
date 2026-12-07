@@ -28,6 +28,7 @@
 #include "mainopt.h"
 #include "mapgen.h"
 #include "mplayer.h"
+#include "overlayhost.h"
 #include "overlay.h"
 #include "preview.h"
 #include "rawfile.h"
@@ -593,7 +594,7 @@ bool Cancel_Requested(void)
 			if (Keyboard->Get() == KN_ESC) cancel = true;
 		}
 	}
-	if (GameInFocus && (GetAsyncKeyState(VK_ESCAPE) & 0x8001) != 0) cancel = true;
+	if (GameInFocus && !Overlay_Is_Active() && (GetAsyncKeyState(VK_ESCAPE) & 0x8001) != 0) cancel = true;
 	return(cancel);
 }
 

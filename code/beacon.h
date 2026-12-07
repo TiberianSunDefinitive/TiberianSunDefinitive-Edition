@@ -53,6 +53,18 @@ void Beacon_Execute_Event(EventClass const & event);
 void Beacon_Clear(void);
 
 /*
+ * Cancels any unfinished beacon label without sending it and clears the selected beacon.
+ */
+void Beacon_Unselect(void);
+
+/// Pure policy check: a draft beacon label may be published only on explicit submit while the
+/// local player may still place beacons and the target slot is active.
+inline bool Beacon_May_Commit_Draft(bool explicit_submit, bool local_player_may_place, bool slot_active)
+{
+	return(explicit_submit && local_player_may_place && slot_active);
+}
+
+/*
  * Write the beacons to, and read them back from, a stream of their own in a saved game. A save
  * without the stream loads with no beacons.
  */

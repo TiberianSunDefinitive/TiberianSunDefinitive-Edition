@@ -24,6 +24,7 @@
 #include "house.h"
 #include "inline.h"
 #include "map.h"
+#include "moverecovery.h"
 #include "rules.h"
 #include "savestream.h"
 #include "shaderfx.h"
@@ -99,11 +100,17 @@ Coord STDMETHODCALLTYPE TunnelLocomotionClass::Destination(void)
 /// <param name="to">The location to travel to.</param>
 void STDMETHODCALLTYPE TunnelLocomotionClass::Move_To(Coord to)
 {
-	if (LinkedTo->StunDuration <= 0) {
-		Coord coord = to;
+	if (LinkedTo->StunDuration <= 0 && Is_Powered()) {
+		if (to == COORD_NONE) {
+			Stop_Moving();
+			return;
+		}
 		DestinationCoord = LinkedTo->Class_Of()->Coord_Fixup(to);
-		if (coord != COORD_NONE && LinkedTo->HeightAGL < 0) {
-			if (State != STATE_DESCENDING && State != STATE_ASCENDING && State != STATE_TURNING && State != STATE_EMERGING && State != STATE_DIGGING_IN) {
+		if (LinkedTo->HeightAGL < 0) {
+			if (State == STATE_ASCENDING && Point2D(LinkedTo->PositionCoord - DestinationCoord).Length() > CELL_LEPTON_DIAG) {
+				LinkedTo->Mark(MARK_UP);
+				State = STATE_DESCENDING;
+			} else if (State != STATE_DESCENDING && State != STATE_ASCENDING && State != STATE_TURNING && State != STATE_EMERGING && State != STATE_DIGGING_IN) {
 				LinkedTo->Mark(MARK_UP);
 				State = STATE_TUNNELING;
 			}
@@ -137,6 +144,7 @@ void STDMETHODCALLTYPE TunnelLocomotionClass::Stop_Moving(void)
 
 		case STATE_TURNING:
 			DestinationCoord = COORD_NONE;
+			State = STATE_IDLE;
 			break;
 
 		case STATE_TUNNELING: {
@@ -315,8 +323,15 @@ void TunnelLocomotionClass::Process_Digging_In(void)
 void TunnelLocomotionClass::Process_Aborting(void)
 {
 	if (DigTimer.Progress() >= 1.0) {
-		State = STATE_IDLE;
-		LinkedTo->NavCom = NULL;
+		bool const paused = (LinkedTo->Is_Immobilized() || !Is_Powered());
+		if (DestinationCoord == COORD_NONE) {
+			State = STATE_IDLE;
+			if (MoveRecovery::Should_Clear_Order_On_Stop(false, paused)) {
+				LinkedTo->NavCom = NULL;
+			}
+		} else if (!paused) {
+			State = STATE_TURNING;
+		}
 	}
 }
 
@@ -445,9 +460,19 @@ void TunnelLocomotionClass::Process_Emerging(void)
 	if (DigTimer.Progress() >= 1.0) {
 		LinkedTo->Per_Cell_Process(PCP_END);
 		if (LinkedTo != NULL && LinkedTo->IsActive && !LinkedTo->IsInLimbo && !LinkedTo->IsFalling) {
-			Stop_Moving();
+			Coord const pending = DestinationCoord;
+			bool const new_order = (pending != COORD_NONE && Point2D(pending - LinkedTo->PositionCoord).Length() > CELL_LEPTON_DIAG);
+			bool const paused = (LinkedTo->Is_Immobilized() || !Is_Powered());
 			State = STATE_IDLE;
-			LinkedTo->NavCom = NULL;
+			if (new_order && !paused) {
+				State = STATE_TURNING;
+			} else {
+				Stop_Moving();
+				DestinationCoord = COORD_NONE;
+				if (MoveRecovery::Should_Clear_Order_On_Stop(false, paused)) {
+					LinkedTo->NavCom = NULL;
+				}
+			}
 		}
 	}
 }

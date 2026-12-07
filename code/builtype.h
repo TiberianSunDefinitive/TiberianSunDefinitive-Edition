@@ -668,6 +668,18 @@ class BuildingTypeClass : public TechnoTypeClass
 		bool IsHelipad;
 
 		/*
+		 * Airstrip= (default no): fixed-wing runway building supporting HTOL aircraft takeoff
+		 * rolls, pattern landings, and a separate slot pool from helipads.
+		 * RunwayFacing= sets takeoff/landing direction (default DIR_S); RunwayThresholdOffset=
+		 * sets approach threshold offset in leptons behind pad center (default -160);
+		 * RunwayDockOffset= offsets Docking_Coord() in leptons relative to Center_Coord() (default 0,0).
+		 */
+		bool IsAirstrip;
+		Dir256 RunwayFacing;
+		int RunwayThresholdOffset;
+		Point2D RunwayDockOffset;
+
+		/*
 		 * If this building is the GDI barracks, then this flag will be true. Infantry leaving
 		 * it prefer the cell one in and two down, shifted by the ExitCoordinate.
 		 */

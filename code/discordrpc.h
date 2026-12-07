@@ -66,12 +66,14 @@ void Discord_Set_Party(char kind, DiscordJoin::TokenType const & token, int size
 void Discord_Clear_Party(void);
 
 // Moves what Discord sent (a friend's Join, a request to join) into the join state and the request
-// list. Called on the main thread by the menu and the lobbies.
+// list. Called on the main thread by the message loop, the menu, and the lobbies.
+void Discord_Poll_Join(void);
 void Discord_Pump(void);
 DiscordJoin::JoinMachine & Discord_Joiner(void);
 DiscordJoin::RequestBook & Discord_Requests(void);
 
 // Answers the oldest request to join: true lets the friend in, false refuses.
+void Discord_Reply_Join(bool accept);
 void Discord_Answer_Request(bool accept);
 
 // Takes the status down before the game closes, waiting a moment for it to reach Discord.

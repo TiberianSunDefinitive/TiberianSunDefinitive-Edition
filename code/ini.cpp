@@ -159,24 +159,122 @@ int INIClass::Load(FileClass & file, bool keepcomments)
 
 
 /// <summary>
-/// Reads one line of the file, dropping carriage returns and the newline that ends it.
+/// Chunked line reader over a Straw so large INI and scenario files do not dispatch a virtual
+/// call per byte. Preserves Read_Line semantics: strips CR, splits on LF, keeps final non-empty line.
 /// </summary>
-/// <returns>bool; Was a line read? The last line of a file is read whether or not a newline
-/// ends it, so only the end of the file returns false.</returns>
-static bool Read_Line(Straw & file, std::string & line)
-{
-	line.clear();
+class BufferedLineReader {
+	public:
+		explicit BufferedLineReader(Straw & source) : Source(source) {}
 
-	for (;;) {
-		char c;
-		if (file.Get(&c, sizeof(c)) != sizeof(c)) {
-			return(!line.empty());
+		bool Next_Line(std::string & line)
+		{
+			line.clear();
+			for (;;) {
+				if (Pos >= Len) {
+					Len = Source.Get(Buf, sizeof(Buf));
+					Pos = 0;
+					if (Len <= 0) {
+						return(!line.empty());
+					}
+				}
+				char const * start = Buf + Pos;
+				int const avail = Len - Pos;
+				void const * lf = std::memchr(start, '\n', (size_t)avail);
+				if (lf != NULL) {
+					int const chunk = (int)((char const *)lf - start);
+					Append_Without_CR(line, start, chunk);
+					Pos += chunk + 1;
+					return(true);
+				}
+				Append_Without_CR(line, start, avail);
+				Pos = Len;
+			}
 		}
-		if (c == '\n') {
-			return(true);
+
+	private:
+		static void Append_Without_CR(std::string & out, char const * data, int count)
+		{
+			int seg = 0;
+			for (int i = 0; i < count; ++i) {
+				if (data[i] == '\r') {
+					if (i > seg) {
+						out.append(data + seg, (size_t)(i - seg));
+					}
+					seg = i + 1;
+				}
+			}
+			if (count > seg) {
+				out.append(data + seg, (size_t)(count - seg));
+			}
 		}
-		if (c != '\r') {
-			line.push_back(c);
+
+		Straw & Source;
+		char Buf[16384];
+		int Pos = 0;
+		int Len = 0;
+};
+
+
+void INIClass::Copy_From(INIClass const & source)
+{
+	Clear();
+	SourceNames = source.SourceNames;
+	if (SourceNames.empty()) {
+		SourceNames.emplace_back("");
+	}
+	LoadGeneration = source.LoadGeneration;
+	TailComment = source.TailComment;
+
+	SectionList.reserve(source.SectionList.size());
+	SectionIndex.reserve(source.SectionList.size());
+	for (std::unique_ptr<INISection> const & src_sec : source.SectionList) {
+		std::unique_ptr<INISection> dst_sec = std::make_unique<INISection>();
+		dst_sec->Section = src_sec->Section;
+		dst_sec->PrefixComment = src_sec->PrefixComment;
+		dst_sec->Generation = src_sec->Generation;
+		dst_sec->EntryList.reserve(src_sec->EntryList.size());
+		dst_sec->EntryIndex.reserve(src_sec->EntryList.size());
+		for (std::unique_ptr<INIEntry> const & src_ent : src_sec->EntryList) {
+			std::unique_ptr<INIEntry> dst_ent = std::make_unique<INIEntry>();
+			dst_ent->Entry = src_ent->Entry;
+			dst_ent->Value = src_ent->Value;
+			dst_ent->PrefixComment = src_ent->PrefixComment;
+			dst_ent->LineComment = src_ent->LineComment;
+			dst_ent->AssignColumn = src_ent->AssignColumn;
+			dst_ent->ValueColumn = src_ent->ValueColumn;
+			dst_ent->CommentColumn = src_ent->CommentColumn;
+			dst_ent->Generation = src_ent->Generation;
+			INIEntry * raw_ent = dst_ent.get();
+			dst_sec->EntryList.push_back(std::move(dst_ent));
+			dst_sec->EntryIndex.emplace(raw_ent->Entry, raw_ent);
+		}
+		INISection * raw_sec = dst_sec.get();
+		SectionList.push_back(std::move(dst_sec));
+		SectionIndex.emplace(raw_sec->Section, raw_sec);
+	}
+}
+
+
+void INIClass::Merge_From(INIClass const & source, char const * source_name)
+{
+	if (source_name != NULL && source_name[0] != '\0') {
+		SourceNames.emplace_back(source_name);
+	} else if (source.SourceNames.size() > 1 && !source.SourceNames.back().empty()) {
+		SourceNames.push_back(source.SourceNames.back());
+	} else {
+		SourceNames.emplace_back("");
+	}
+	LoadGeneration = (unsigned)(SourceNames.size() - 1);
+
+	for (std::unique_ptr<INISection> const & src_sec : source.SectionList) {
+		if (src_sec->EntryList.empty()) {
+			continue;
+		}
+		INISection & dst_sec = Find_Or_Add_Section(src_sec->Section);
+		dst_sec.Generation = LoadGeneration;
+		for (std::unique_ptr<INIEntry> const & src_ent : src_sec->EntryList) {
+			INIEntry & dst_ent = Store_Entry(dst_sec, src_ent->Entry, src_ent->Value);
+			dst_ent.Generation = LoadGeneration;
 		}
 	}
 }
@@ -232,8 +330,7 @@ int INIClass::Load(Straw & ffile, bool keepcomments, char const * source)
 	LoadGeneration = (unsigned)(SourceNames.size() - 1);
 	std::string const prefix = SourceNames.back().empty() ? std::string() : SourceNames.back() + " ";
 
-	CacheStraw file;
-	file.Get_From(ffile);
+	BufferedLineReader reader(ffile);
 
 	std::string line;
 	line.reserve(MAX_LINE_LENGTH);
@@ -243,7 +340,7 @@ int INIClass::Load(Straw & ffile, bool keepcomments, char const * source)
 	std::string currentname;
 	bool sawsection = false;
 
-	while (Read_Line(file, line)) {
+	while (reader.Next_Line(line)) {
 		char * buffer = line.data();
 
 		if (Is_A_Section(buffer)) {

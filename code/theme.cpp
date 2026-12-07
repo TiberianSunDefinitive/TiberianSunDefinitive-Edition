@@ -379,6 +379,7 @@ ThemeClass::ThemeClass(void) :
 	PlayStartTick(0),
 	Suspended(false),
 	SuspendHold(false),
+	LowPowerHold(false),
 	SuspendFraction(0.0f),
 	LoopCurrent(false),
 	LoopNext(false),
@@ -436,10 +437,10 @@ void ThemeClass::AI(void)
 		**	passing loss of focus carries on here from where it was. A held score waits for
 		**	whoever held it.
 		*/
-		if (Suspended && !SuspendHold) {
+		if (Suspended && !SuspendHold && !LowPowerHold) {
 			Resume();
 		}
-		if (!Suspended && ScoresPresent && Volume > 0 && (!Still_Playing() || Crossfade_Due())) {
+		if (!Suspended && !LowPowerHold && ScoresPresent && Volume > 0 && (!Still_Playing() || Crossfade_Due())) {
 			if (Pending != THEME_NONE && Pending != THEME_QUIET && !ScenarioInit) {
 				if (Pending > THEME_NONE && !Is_Enabled(Pending)) {
 					Pending = THEME_PICK_ANOTHER;
@@ -989,6 +990,7 @@ void ThemeClass::Stop(bool fade)
 	/*
 	**	An explicit stop ends a suspended score for good; it must not come back on resume.
 	*/
+	LowPowerHold = false;
 	if (Suspended) {
 		Suspended = false;
 		SuspendHold = false;
@@ -1048,6 +1050,10 @@ void ThemeClass::Suspend(bool hold)
 void ThemeClass::Resume(bool force)
 {
 	if (!Suspended || (SuspendHold && !force)) return;
+	if (LowPowerHold) {
+		if (force) SuspendHold = false;
+		return;
+	}
 	Suspended = false;
 	SuspendHold = false;
 
@@ -1312,6 +1318,7 @@ void ThemeClass::Begin_Mission_Music(ThemeType start)
 /// </summary>
 void ThemeClass::Play_Screen_Song(ThemeType theme)
 {
+	LowPowerHold = false;
 	if (theme < THEME_FIRST || theme >= Themes.Count()) {
 		return;
 	}
@@ -1321,6 +1328,32 @@ void ThemeClass::Play_Screen_Song(ThemeType theme)
 	LoopNext = true;
 	Play_Song(theme);
 	LoopNext = false;
+}
+
+
+void ThemeClass::Set_Low_Power_Hold(bool on)
+{
+	if (on) {
+		LowPowerHold = true;
+		if (!Suspended && ScoresPresent && Audio_Available() && !Debug_Quiet && Current != -1 && Still_Playing()) {
+			SuspendFraction = Play_Progress();
+			DebugString("Theme::Suspend(low power, %d) at %d%%\n", Score, (int)(SuspendFraction * 100.0f));
+			Audio.Stop_Sample(Current);
+			Current = -1;
+			Suspended = true;
+		}
+	} else {
+		Clear_Low_Power_Hold();
+	}
+}
+
+
+void ThemeClass::Clear_Low_Power_Hold(void)
+{
+	LowPowerHold = false;
+	if (Suspended && !SuspendHold) {
+		Resume(false);
+	}
 }
 
 

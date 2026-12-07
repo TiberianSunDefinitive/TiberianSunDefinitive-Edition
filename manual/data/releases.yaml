@@ -225,4 +225,25 @@ releases:
     status: released
     date: '2026-12-04'
   - version: 26.12.3
+    status: released
+    date: '2026-12-05'
+  - version: 26.12.4
+    status: released
+    date: '2026-12-06'
+  - version: 26.12.5
+    status: released
+    date: '2026-12-06'
+  - version: 26.12.6
+    status: released
+    date: '2026-12-06'
+  - version: 26.12.7
+    status: released
+    date: '2026-12-06'
+  - version: 26.12.8
+    status: released
+    date: '2026-12-06'
+  - version: 26.12.9
+    status: released
+    date: '2026-12-06'
+  - version: 26.12.10
     status: development

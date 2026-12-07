@@ -48,6 +48,7 @@
 #include "cell.h"
 #include "data.h"
 #include "savestamps.h"
+#include "shiploco_rules.h"
 #include "zoneids.h"
 #include "isotype.h"
 #include "mixfile.h"
@@ -500,7 +501,8 @@ HRESULT MouseClass::Load(IStream * stream)
 			delete [] narrow;
 		}
 
-		for (i = 0; i < MZONE_COUNT; i++) {
+		int const saved_zones = ShipLocoRules::Saved_Zone_Layer_Count(savestream.Version());
+		for (i = 0; i < saved_zones; i++) {
 			Zones[i] = new int[ZoneCount];
 			if (wide) {
 				result = stream->Read(Zones[i], sizeof(*Zones[i]) * ZoneCount, &readcount);
@@ -526,6 +528,10 @@ HRESULT MouseClass::Load(IStream * stream)
 		result = savestream.Result();
 		if (FAILED(result)) {
 			return(result);
+		}
+
+		if (savestream.Version() < SaveStamps::HTOL_Airstrip) {
+			Rebuild_Movement_Zone_Layer(MZONE_WATER);
 		}
 
 		for (i = 0; i < Array.Length(); i++) {

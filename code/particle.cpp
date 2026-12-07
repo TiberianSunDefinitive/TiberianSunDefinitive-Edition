@@ -47,6 +47,7 @@
 #include "tactical.h"
 #include "tracker.h"
 #include "unit.h"
+#include "visceroidchance.h"
 #include "warhead.h"
 #include "wave.h"
 #include "zbuffer.h"
@@ -331,9 +332,12 @@ void ParticleClass::Gas_Behavior_AI(void)
 				ObjectClass * next = occupier->Next;
 				Coord ocoord = occupier->Get_Coord();
 				ResultType result = RESULT_NONE;
-				// Only soldiers and the crews of vehicles leave a visceroid behind; read before the hit can delete the object.
+				// Only soldiers and the crews of non-building objects leave a visceroid behind; read before the hit can delete the object.
 				TechnoClass const * occupier_techno = occupier->Is_Techno() ? (TechnoClass const *)occupier : NULL;
-				bool const crewed = occupier->RTTI == RTTI_INFANTRY || (occupier_techno != NULL && occupier_techno->Techno_Type_Class() != NULL && occupier_techno->Techno_Type_Class()->IsCrew);
+				bool const crewed = VisceroidChance::Gas_Victim_Crewed(
+					occupier->RTTI == RTTI_INFANTRY,
+					occupier->RTTI == RTTI_BUILDING,
+					occupier_techno != NULL && occupier_techno->Techno_Type_Class() != NULL && occupier_techno->Techno_Type_Class()->IsCrew);
 				if (occupier->IsActive) {
 					if (occupier->Strength > 0) {
 						int damage = Class->Damage;
@@ -344,13 +348,16 @@ void ParticleClass::Gas_Behavior_AI(void)
 
 				if (result == RESULT_DESTROYED) {
 					if (Scen->IsTiberiumDeathToVisceroid && crewed) {
-						UnitClass * visc = new UnitClass(Rule->SmallVisceroid, House_From_HousesType(HouseTypeClass::From_Name("Neutral")));
-						if (visc) {
-							Coord coord = Map[ocoord].Cell_Coord();
-							if (!Map[coord].Flag.Occupy.Vehicle) {
+						Coord coord = Map[ocoord].Cell_Coord();
+						if (!Map[coord].Flag.Occupy.Vehicle) {
+							UnitClass * visc = new UnitClass(Rule->SmallVisceroid, House_From_HousesType(HouseTypeClass::From_Name("Neutral")));
+							if (visc) {
 								ScenarioInit++;
-								visc->Unlimbo(coord, DIR_N);
+								bool const placed = visc->Unlimbo(coord, DIR_N);
 								ScenarioInit--;
+								if (!placed) {
+									delete visc;
+								}
 							}
 						}
 					}
@@ -738,6 +745,8 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 							}
 							if (gpu_fx && Class->BehavesLike == BEHAVIOR_RAILGUN && ShaderFX::Rail_Particle(*this, red, green, blue)) {
 								// Railgun coil: a soft glow at the particle (shaderfx.h) instead of one pixel.
+							} else if (gpu_fx && Class->BehavesLike == BEHAVIOR_SPARK && ShaderFX::Spark_Particle(*this, red, green, blue)) {
+								// Spark particle: velocity-stretched hot tracer streak and glow (shaderfx.h) instead of one pixel.
 							} else if (gpu_fx) {
 								GpuPost_Fx_Pixel(GPU_FX_WORLD, GPU_FX_ALPHA, pixel.X - TacticalRect.X, pixel.Y - TacticalRect.Y,
 									(float)std::clamp(red, 0, 255) / 255.0f, (float)std::clamp(green, 0, 255) / 255.0f, (float)std::clamp(blue, 0, 255) / 255.0f, 1.0f,

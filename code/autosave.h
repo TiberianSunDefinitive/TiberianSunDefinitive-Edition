@@ -21,11 +21,16 @@ class AutosaveClass
 
 		// One ring per kind of game. The client reads a slot back as a single digit.
 		static constexpr int SLOT_COUNT = 5;
+		static constexpr int MAX_SLOT_COUNT = 9;
 
 		enum class KindType {
 			Campaign,
 			Skirmish,
 		};
+
+		// A slot count of zero turns the single-player ring off while leaving frame-based saves active.
+		void Set_Slot_Count(int count);
+		int Slot_Count(void) const {return(SlotCount);}
 
 		// An interval of zero or less turns automatic saves off.
 		void Set_Interval(int frames);
@@ -60,8 +65,9 @@ class AutosaveClass
 
 	private:
 
-		static int Held_Slot(int slot);
+		int Held_Slot(int slot) const;
 
+		int SlotCount = SLOT_COUNT;
 		int IntervalFrames = 0;
 		int NextFrame = -1;
 		unsigned long long RealElapsedMs = 0;

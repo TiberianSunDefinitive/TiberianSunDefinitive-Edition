@@ -54,6 +54,7 @@
 #include "_rules.h"
 #include "astar.h"
 #include "bench.h"
+#include "cell.h"
 #include "foot.h"
 #include "inline.h"
 #include "rules.h"
@@ -135,6 +136,30 @@ PathStruct * FootClass::Find_Path(Cell const & dest, FacingType * final_moves, i
 		follow++;
 	}
 	source = Follow_Path(source, follow, Path);
+	if (source == dest) {
+		CellClass const * cellptr = &Map[dest];
+		int dest_h = (RTTI == RTTI_AIRCRAFT || !cellptr->IsUnderBridge) ? cellptr->Height : cellptr->Height + BRIDGE_CELL_HEIGHT;
+		int cur_h = (RTTI == RTTI_AIRCRAFT || !IsOnBridge) ? cellptr->Height : cellptr->Height + BRIDGE_CELL_HEIGHT;
+		if (TClass->IsTrain && cellptr->IsUnderBridge && abs(PositionCoord.Z / LEVEL_LEPTON_H - cur_h) > 2) {
+			cur_h += BRIDGE_CELL_HEIGHT;
+		}
+		if (cur_h == dest_h) {
+			static PathStruct _empty_path;
+			_empty_path.Start = source;
+			_empty_path.Cost = 1;
+			_empty_path.Length = 0;
+			_empty_path.Command = final_moves;
+			_empty_path.Overlap = 0;
+			_empty_path.Height = NULL;
+			_empty_path.LastOverlap = Cell(0, 0);
+			_empty_path.LastFixup = Cell(0, 0);
+			if (maxlen > 0) {
+				final_moves[0] = FACING_NONE;
+			}
+			BEnd(BENCH_FINDPATH);
+			return(&_empty_path);
+		}
+	}
 	path = Search.Find_Path(source, dest, this, final_moves, -1, MZONE_NONE, (AStarClass::ObstacleAvoidanceType)avoidance);
 
 	BEnd(BENCH_FINDPATH);
@@ -150,7 +175,7 @@ PathStruct * FootClass::Find_Path(Cell const & dest, FacingType * final_moves, i
 				IsToPathAroundBlockage = true;
 				BlockagePathDelay = Rule->BlockagePathDelay;
 			}
-		} else if (final_moves[0] != FACING_NONE) {
+		} else if (final_moves[0] >= FACING_FIRST && final_moves[0] < FACING_COUNT) {
 			Cell next_cell = Adjacent_Cell(source, final_moves[0]);
 			if (Map.In_Local_Radar(next_cell)) {
 				MoveType move = Can_Enter_Cell(&Map[next_cell], final_moves[0], Get_Cell_Height());

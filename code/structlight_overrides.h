@@ -58,6 +58,8 @@ static char const * const StructureNoGroundLightAnims[] = {
 	"GASPOT_A",		// Light tower: the three marker lamps under its head stand 430 leptons up; their light was thrown from the foot instead, a yellow patch on the ground cut by the tower's own body.
 	"GAWEAP_A",		// GDI War Factory: the white and red chase lights run along the roof ridge at the back of the footprint; their light was thrown from the footprint's front edge, a pale patch on one end of the pad cut by the body.
 	"GAWEAP_B",
+	"NAWEAP_A",		// Nod War Factory: roof production blink lights stay on the roof only, without lighting ground or tunnels.
+	"NTWEAP_A",
 };
 
 /*

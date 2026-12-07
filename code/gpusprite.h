@@ -21,6 +21,7 @@
 #pragma once
 
 #include "rect.h"
+#include "weathermath.h"
 
 #include <cstdint>
 
@@ -109,7 +110,34 @@ static constexpr int GPU_VOXEL_DEPTH_NEAR = 2;
  */
 void GpuSprite_Set_Surface_Weather(float wet, float rain, float snow, float dust, float ambient, float clock);
 // charge: the object's ion storm crackle now as ioncharge.h Code gives it (1: none).
-void GpuSprite_Set_Weathering(bool on, int top, int height, float charge = 1.0f);
+void GpuSprite_Set_Weathering(bool on, int top, int height, float charge = 1.0f, float heat = 0.0f, bool flat_pad = false);
+WeatheringState GpuSprite_Get_Weathering(void);
+void GpuSprite_Set_Weathering_State(WeatheringState const & state);
+
+/// RAII weathering scope: saves the active state and restores it on exit.
+struct WeatheringScope
+{
+	WeatheringState Prev;
+	bool Active;
+
+	explicit WeatheringScope(WeatheringState const & next, bool apply = true)
+		: Prev(GpuSprite_Get_Weathering()), Active(apply)
+	{
+		if (Active) {
+			GpuSprite_Set_Weathering_State(next);
+		}
+	}
+
+	~WeatheringScope()
+	{
+		if (Active) {
+			GpuSprite_Set_Weathering_State(Prev);
+		}
+	}
+
+	WeatheringScope(WeatheringScope const &) = delete;
+	WeatheringScope & operator=(WeatheringScope const &) = delete;
+};
 // Ion storm charge on weathered records: the storm 0 .. 2 (0 off; also off with calm, Reduce flashes) and a
 // clock in game seconds that re-draws a running crackle. Cleared with the surface weather.
 void GpuSprite_Set_Ion_Radiance(float storm, bool calm, float seconds);
@@ -173,6 +201,8 @@ void GpuSprite_Set_Damage(float const * params, float build = -1.0f, float build
 void GpuSprite_Set_Emissive_Scene(bool on, float dark);
 float GpuSprite_Emissive_Dark(void);
 void GpuSprite_Set_Emissive(float level, bool lamp = false);
+// While on, opaque world records without emissive glow dampen fullbright lamp pixels (240..254, TC32 emissive).
+void GpuSprite_Set_Dark_Lamps(bool dark);
 
 /*
  * Sun shading (docs/gpu_material_maps.md section 14). Render-only, light frames in true colour only.
@@ -244,7 +274,8 @@ enum GpuSpriteFxKind
 	GPU_FX_TIBERIUM = 10,		// Horde Defence unit (spritefx.cpp): green crystalline tint and a faint pulse (phase rad, tint 0..1, glow 0..1); colour only.
 	GPU_FX_FRAME_BLEND = 11,	// The next frame of a structure animation laid over the current one (-, opacity 0..1, -); alpha only.
 	GPU_FX_FRAME_FADE = 12,		// The current frame under it, faded where the next frame does not cover (next frame, share 0..1, -); alpha only.
-	GPU_FX_FLORA = 13			// Tiberium flora (spritefx.cpp): crystals lit and pulsing, gentle sway (along wind, phase rad + 8 x mask, sway x 200 + 256 x glow x 255).
+	GPU_FX_FLORA = 13,			// Tiberium flora (spritefx.cpp): crystals lit and pulsing, gentle sway (along wind, phase rad + 8 x mask, sway x 200 + 256 x glow x 255).
+	GPU_FX_CRATE = 14			// Map crates (spritefx.cpp): appear materialize, pre-despawn warn pulse, disappear dissolve, capture flash (mode, progress/warn, seed).
 };
 void GpuSprite_Set_Fx(int kind, float p0, float p1, float p2);
 void GpuSprite_Clear_Fx(void);

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <vector>
 
@@ -35,6 +36,47 @@
 namespace GroupMove
 {
 
+enum RoleRank : int
+{
+	RANK_NONE = -1,
+	RANK_ASSAULT = 0,		// Front (clicked end): armed heavy/medium armor, AFVs, walkers, cyborgs
+	RANK_SKIRMISHER = 1,	// Second line: infantry, light recon, light skirmishers
+	RANK_FIRE_SUPPORT = 2,	// Third line: LRFS, minimum range >= 512, or primary range >= 1920
+	RANK_UTILITY = 3,		// Rear (toward centroid): unarmed, healers/repairers, harvesters, MCV, support
+	RANK_COUNT = 4
+};
+
+constexpr int LRFS_MIN_RANGE_LEPTONS = 512;
+constexpr int LRFS_RANGE_LEPTONS = 1920;
+
+struct UnitFacts
+{
+	bool HasCombatWeapon = false;	// Equipped weapon with positive Attack
+	bool IsUtilityRole = false;		// Harvester/weeder/MCV/EMP/engineer/agent/thief/civilian/support
+	bool IsLRFSCategory = false;	// Category=LRFS (CATEGORY_ARTY)
+	int PrimaryRange = 0;			// Primary weapon range in leptons
+	int PrimaryMinRange = 0;		// Primary weapon minimum range in leptons
+	bool IsHeavyArmor = false;		// ARMOR_STEEL or ARMOR_CONCRETE
+	bool IsAFV = false;				// CATEGORY_AFV or CATEGORY_IFV
+	bool IsWalker = false;			// Mech/Walk locomotor
+	bool IsCyborg = false;			// Infantry IsCyborg
+};
+
+// Pure deterministic integer 4-rank classifier used for organized group movement.
+constexpr int Classify_Rank(UnitFacts const & facts)
+{
+	if (!facts.HasCombatWeapon || facts.IsUtilityRole) {
+		return RANK_UTILITY;
+	}
+	if (facts.IsLRFSCategory || facts.PrimaryMinRange >= LRFS_MIN_RANGE_LEPTONS || facts.PrimaryRange >= LRFS_RANGE_LEPTONS) {
+		return RANK_FIRE_SUPPORT;
+	}
+	if (facts.IsHeavyArmor || facts.IsWalker || facts.IsCyborg || facts.IsAFV) {
+		return RANK_ASSAULT;
+	}
+	return RANK_SKIRMISHER;
+}
+
 struct CellXY
 {
 	int X = 0;
@@ -48,6 +90,7 @@ struct Mover
 {
 	CellXY Position;	// The cell it stands in.
 	CellXY Heading;		// The cell of its next step, or its own cell when idle (FootClass::Destination_Coord).
+	int Rank = RANK_NONE;	// Tactical role rank 0..3 (-1 = unranked / legacy shape).
 };
 
 /*
@@ -84,6 +127,44 @@ inline bool Taken(std::vector<CellXY> const & taken, CellXY c)
 }
 
 
+template<class World>
+bool Zones_Match(World const & world, int index, CellXY from, bool from_bridge, CellXY to, bool to_bridge)
+{
+	if constexpr (requires { world.Same_Zone(index, from, from_bridge, to, to_bridge); }) {
+		return world.Same_Zone(index, from, from_bridge, to, to_bridge);
+	} else {
+		return world.Zone(index, from, from_bridge) == world.Zone(index, to, to_bridge);
+	}
+}
+
+
+template<class World>
+bool Mover_Ignores_Height(World const & world, int index)
+{
+	if constexpr (requires { world.Ignores_Height(index); }) {
+		return world.Ignores_Height(index);
+	} else {
+		return false;
+	}
+}
+
+
+inline int Integer_Sqrt(int value)
+{
+	int root = 0;
+	while ((root + 1) * (root + 1) <= value) {
+		root++;
+	}
+	return root;
+}
+
+
+inline int Round_Div(int64_t num, int64_t den)
+{
+	return (num >= 0) ? int((num + den / 2) / den) : -int((-num + den / 2) / den);
+}
+
+
 /*
  * The stock search for one unit: from the clicked cell, step toward the side of the anchor the
  * unit is on, at most STOCK_STEPS cells, and take the first free cell of the same zone near the
@@ -103,7 +184,7 @@ CellXY Stock_Search(World const & world, int index, Mover const & mover, CellXY 
 	dir = (len != 0.0) ? dir / len : dir;
 
 	bool blocked = false;
-	int const zone = world.Zone(index, clicked, true);
+	bool const clicked_bridge = world.Under_Bridge(clicked);
 	CellXY fallback_cell = clicked;
 
 	for (int tries = 0; tries < STOCK_STEPS; tries++) {
@@ -115,14 +196,13 @@ CellXY Stock_Search(World const & world, int index, Mover const & mover, CellXY 
 		}
 
 		bool const under = world.Under_Bridge(trycell);
-		int const tryzone = world.Zone(index, trycell, under);
-		if (tryzone != zone) {
+		if (!Zones_Match(world, index, clicked, clicked_bridge, trycell, under)) {
 			blocked = true;
 		} else if (Taken(taken, trycell)) {
 			fallback_cell = trycell;
 		} else {
 			int const level = world.Height(trycell) + (under ? bridge_levels : 0);
-			if (std::abs(height - level) > HEIGHT_REACH) {
+			if (!Mover_Ignores_Height(world, index) && std::abs(height - level) > HEIGHT_REACH) {
 				break;
 			}
 			if (world.Can_Stop(index, trycell, height)) {
@@ -166,12 +246,13 @@ inline int Scaled_Offset(int offset, int reach, int spread)
 
 
 template<class World>
-bool Formation_Fits(World const & world, int index, CellXY c, int zone, int height, std::vector<CellXY> const & taken, int bridge_levels)
+bool Formation_Fits(World const & world, int index, CellXY c, CellXY clicked, bool clicked_bridge, int height, std::vector<CellXY> const & taken, int bridge_levels)
 {
 	if (!world.In_Radar(c) || Taken(taken, c)) {
 		return false;
 	}
-	if (world.Zone(index, c, world.Under_Bridge(c)) != zone || !Height_Fits(world, c, height, bridge_levels)) {
+	if (!Zones_Match(world, index, clicked, clicked_bridge, c, world.Under_Bridge(c))
+		|| (!Mover_Ignores_Height(world, index) && !Height_Fits(world, c, height, bridge_levels))) {
 		return false;
 	}
 	return world.Can_Stop(index, c, height);
@@ -188,9 +269,9 @@ CellXY Formation_Search(World const & world, int index, Mover const & mover, Cel
 	std::vector<CellXY> const & taken, int bridge_levels, bool & fallback)
 {
 	int const height = world.Height(clicked) + bridge_levels * (world.Under_Bridge(clicked) ? 1 : 0);
-	int const zone = world.Zone(index, clicked, true);
+	bool const clicked_bridge = world.Under_Bridge(clicked);
 	fallback = false;
-	if (Formation_Fits(world, index, spot, zone, height, taken, bridge_levels)) {
+	if (Formation_Fits(world, index, spot, clicked, clicked_bridge, height, taken, bridge_levels)) {
 		return spot;
 	}
 	for (int ring = 1; ring <= FORMATION_SEARCH; ring++) {
@@ -204,7 +285,7 @@ CellXY Formation_Search(World const & world, int index, Mover const & mover, Cel
 					continue;
 				}
 				CellXY const c{ spot.X + dx, spot.Y + dy };
-				if (!Formation_Fits(world, index, c, zone, height, taken, bridge_levels)) {
+				if (!Formation_Fits(world, index, c, clicked, clicked_bridge, height, taken, bridge_levels)) {
 					continue;
 				}
 				int const to_spot = dx * dx + dy * dy;
@@ -225,17 +306,203 @@ CellXY Formation_Search(World const & world, int index, Mover const & mover, Cel
 }
 
 
+// True when movers span at least two valid tactical ranks 0..3.
+inline bool Has_Mixed_Ranks(std::vector<Mover> const & movers)
+{
+	int mask = 0;
+	for (Mover const & m : movers) {
+		if (m.Rank >= 0 && m.Rank < RANK_COUNT) {
+			mask |= (1 << m.Rank);
+		}
+	}
+	return (mask & (mask - 1)) != 0;
+}
+
+
+/*
+ * Four-rank organized echelon placement: Assault (0) at front toward clicked, Skirmishers (1),
+ * Fire Support (2), Utility (3) at rear toward centroid along (clicked - center). Within each row
+ * units are sorted laterally by (pos - center) dot right in exact integer math so paths never cross.
+ */
+template<class World>
+std::vector<Assignment> Organized_Plan(World const & world, std::vector<Mover> const & movers, CellXY clicked, CellXY anchor_cell, int bridge_levels)
+{
+	int const count = int(movers.size());
+	std::vector<Assignment> orders;
+	orders.reserve(size_t(count));
+
+	int64_t sum_x = 0;
+	int64_t sum_y = 0;
+	for (Mover const & m : movers) {
+		sum_x += int64_t(m.Position.X);
+		sum_y += int64_t(m.Position.Y);
+	}
+
+	int64_t fwd_x = int64_t(clicked.X) * int64_t(count) - sum_x;
+	int64_t fwd_y = int64_t(clicked.Y) * int64_t(count) - sum_y;
+	if (fwd_x == 0 && fwd_y == 0) {
+		for (Mover const & m : movers) {
+			fwd_x += int64_t(m.Heading.X - m.Position.X);
+			fwd_y += int64_t(m.Heading.Y - m.Position.Y);
+		}
+	}
+	if (fwd_x == 0 && fwd_y == 0) {
+		fwd_y = -1;
+	}
+	int64_t const right_x = -fwd_y;
+	int64_t const right_y = fwd_x;
+	int64_t const axis_max = std::max(std::abs(fwd_x), std::abs(fwd_y));
+
+	struct Rep
+	{
+		int Index = 0;
+		int Rank = RANK_SKIRMISHER;
+		int64_t Lateral = 0;
+		int64_t Forward = 0;
+	};
+
+	std::vector<std::vector<int>> followers;
+	followers.resize(size_t(count));
+	std::vector<Rep> reps[RANK_COUNT];
+	std::vector<bool> grouped(size_t(count), false);
+
+	for (int i = 0; i < count; i++) {
+		if (grouped[size_t(i)]) {
+			continue;
+		}
+		grouped[size_t(i)] = true;
+		int const rank = (movers[size_t(i)].Rank >= 0 && movers[size_t(i)].Rank < RANK_COUNT) ? movers[size_t(i)].Rank : RANK_SKIRMISHER;
+		for (int j = i + 1; j < count; j++) {
+			if (!grouped[size_t(j)] && movers[size_t(i)].Position == movers[size_t(j)].Position) {
+				int const jrank = (movers[size_t(j)].Rank >= 0 && movers[size_t(j)].Rank < RANK_COUNT) ? movers[size_t(j)].Rank : RANK_SKIRMISHER;
+				if (jrank == rank) {
+					followers[size_t(i)].push_back(j);
+					grouped[size_t(j)] = true;
+				}
+			}
+		}
+		int64_t const dx = int64_t(movers[size_t(i)].Position.X) * int64_t(count) - sum_x;
+		int64_t const dy = int64_t(movers[size_t(i)].Position.Y) * int64_t(count) - sum_y;
+		Rep rep;
+		rep.Index = i;
+		rep.Rank = rank;
+		rep.Lateral = dx * right_x + dy * right_y;
+		rep.Forward = dx * fwd_x + dy * fwd_y;
+		reps[rank].push_back(rep);
+	}
+
+	int const max_cols = std::max(5, Integer_Sqrt(count) + 1);
+	struct Slot
+	{
+		int Mover = 0;
+		int Row = 0;
+		int Col = 0;
+		CellXY Spot;
+	};
+	std::vector<Slot> slots;
+	slots.reserve(size_t(count));
+
+	int row_idx = 0;
+	for (int rank = 0; rank < RANK_COUNT; rank++) {
+		std::vector<Rep> & bucket = reps[rank];
+		if (bucket.empty()) {
+			continue;
+		}
+		// Place frontmost units in front sub-rows first when a large rank wraps, then sort each sub-row left-to-right.
+		if (int(bucket.size()) > max_cols) {
+			std::sort(bucket.begin(), bucket.end(), [&](Rep const & a, Rep const & b) {
+				if (a.Forward != b.Forward) return a.Forward > b.Forward;
+				if (a.Lateral != b.Lateral) return a.Lateral < b.Lateral;
+				return a.Index < b.Index;
+			});
+		}
+		for (size_t start = 0; start < bucket.size(); start += size_t(max_cols)) {
+			size_t const end = std::min(bucket.size(), start + size_t(max_cols));
+			std::sort(bucket.begin() + ptrdiff_t(start), bucket.begin() + ptrdiff_t(end), [&](Rep const & a, Rep const & b) {
+				if (a.Lateral != b.Lateral) return a.Lateral < b.Lateral;
+				if (a.Forward != b.Forward) return a.Forward > b.Forward;
+				CellXY const & pa = movers[size_t(a.Index)].Position;
+				CellXY const & pb = movers[size_t(b.Index)].Position;
+				if (pa.Y != pb.Y) return pa.Y < pb.Y;
+				if (pa.X != pb.X) return pa.X < pb.X;
+				return a.Index < b.Index;
+			});
+
+			int const row_len = int(end - start);
+			int const mid = (row_len - 1) / 2;
+			std::vector<int> visit_order;
+			visit_order.reserve(size_t(row_len));
+			visit_order.push_back(mid);
+			for (int d = 1; int(visit_order.size()) < row_len; d++) {
+				if (mid - d >= 0) visit_order.push_back(mid - d);
+				if (mid + d < row_len) visit_order.push_back(mid + d);
+			}
+
+			for (int k : visit_order) {
+				int const col = k - mid;
+				int const dx = Round_Div(int64_t(row_idx) * (-fwd_x) + int64_t(col) * right_x, axis_max);
+				int const dy = Round_Div(int64_t(row_idx) * (-fwd_y) + int64_t(col) * right_y, axis_max);
+				slots.push_back(Slot{ bucket[start + size_t(k)].Index, row_idx, col, CellXY{ clicked.X + dx, clicked.Y + dy } });
+			}
+			row_idx++;
+		}
+	}
+
+	std::vector<CellXY> taken;
+	taken.reserve(size_t(count));
+	int const click_height = world.Height(clicked) + bridge_levels * (world.Under_Bridge(clicked) ? 1 : 0);
+	bool const click_bridge = world.Under_Bridge(clicked);
+
+	for (size_t s = 0; s < slots.size(); s++) {
+		Slot const & slot = slots[s];
+		int const mover_idx = slot.Mover;
+		CellXY assigned = clicked;
+		bool anchor = false;
+		bool fallback = false;
+
+		if (s == 0 && Formation_Fits(world, mover_idx, clicked, clicked, click_bridge, click_height, taken, bridge_levels)) {
+			assigned = clicked;
+			anchor = true;
+		} else if (s == 0 && world.Can_Stop(mover_idx, clicked, click_height)) {
+			assigned = clicked;
+			anchor = true;
+		} else {
+			assigned = Formation_Search(world, mover_idx, movers[size_t(mover_idx)], clicked, anchor_cell, slot.Spot, taken, bridge_levels, fallback);
+		}
+
+		Assignment a;
+		a.Mover = mover_idx;
+		a.Target = assigned;
+		a.Anchor = anchor;
+		orders.push_back(a);
+		taken.push_back(assigned);
+		orders.back().Fallback = fallback;
+
+		for (int f_idx : followers[size_t(mover_idx)]) {
+			Assignment f;
+			f.Mover = f_idx;
+			f.Target = assigned;
+			f.Follower = true;
+			orders.push_back(f);
+		}
+	}
+	return orders;
+}
+
+
 /*
  * The orders for the whole group. anchor_cell: the cell the anchor stands in (the first mover is
  * the anchor unless another unit is as near the centre). formation false: the stock spread (each
- * unit keeps its direction from the anchor but not its distance). formation true: each unit keeps
- * its offset from the anchor, so the group keeps its shape and spacing. The first mover always
- * takes the clicked cell, and a unit standing in the cell of the unit ordered before it always
- * follows it there.
+ * unit keeps its direction from the anchor but not its distance). formation true: mixed-rank
+ * armies organize into 4 ranks from clicked back toward center sorted laterally by dot(right),
+ * while same-rank groups keep their offset shape.
  */
 template<class World>
 std::vector<Assignment> Plan(World const & world, std::vector<Mover> const & movers, CellXY clicked, CellXY anchor_cell, bool formation, int bridge_levels)
 {
+	if (formation && Has_Mixed_Ranks(movers)) {
+		return Organized_Plan(world, movers, clicked, anchor_cell, bridge_levels);
+	}
 	std::vector<Assignment> orders;
 	int const count = int(movers.size());
 	if (count == 0) {
