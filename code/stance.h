@@ -55,6 +55,15 @@ namespace Stance
 	}
 
 
+	// Does this stance auto-target enemy structures in weapon range? Definitive Guard and Hold
+	// Ground engage any enemy in range, structures included; Classic and campaign (GAME_NORMAL)
+	// Guard and Hold Ground leave unarmed structures to direct orders unless Aggressive.
+	constexpr bool Engages_Buildings(StanceType stance, bool definitive, bool campaign = false)
+	{
+		return(stance == STANCE_AGGRESSIVE || (definitive && !campaign && (stance == STANCE_GUARD || stance == STANCE_HOLD_GROUND)));
+	}
+
+
 	// Hold ground answers only a shooter already in weapon range, since it never walks to one.
 	constexpr bool Answers_Fire(StanceType stance, bool shooter_in_range)
 	{

@@ -8,16 +8,19 @@ when_omitted:
   note: "640 leptons."
 ---
 
-The figure is written in cells and multiplied by 256 as it is read, so the stock `2.25` is 576 leptons. It is the tolerance a ground object applies when its route will not go through, and infantry, walkers, hovercraft and driven vehicles all apply it. Two situations reach it.
+The figure is written in cells and multiplied by 256 as it is read, so the stock `2.25` is 576 leptons. It is the tolerance a ground or sea object applies when its route will not go through, and infantry, walkers, hovercraft, ships, and driven vehicles all apply it. Two situations reach it.
 
-Where no path can be found at all, an object stops and drops the order. Every kind has to be nearer than this to its destination, and what else it has to clear depends on the kind:
-
-- a driven vehicle or a hovercraft — **All of:** its mission is Move or Guard area, and it is not on a priority mission;
-- infantry or a walker — it is not tethered to something.
-
-Where a friendly object is instead sitting temporarily in the way, an object stops rather than telling the obstruction to move aside, under **All of:**
+Where no path can be found at all, an object skips remaining retries and advances to its next queued destination — or stops and clears the order when none remains — under **All of:**
 
 - it is nearer than this to its destination;
+- its mission is Move or Guard area;
+- it is not on a priority mission;
+- it is not tethered to something.
+
+Where a friendly object is instead sitting temporarily in the way, an object advances or stops rather than telling the obstruction to move aside, under **All of:**
+
+- it is nearer than this to its destination;
+- for a driven vehicle blocking check, its mission is Move or Guard area, it is not on a priority mission, and it is not tethered to something;
 - the destination stands less than two terrain levels above or below it;
 - it is not standing in a tunnel.
 

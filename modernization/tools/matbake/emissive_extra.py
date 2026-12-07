@@ -9,12 +9,23 @@
 # agrees, keeping MatMaps_backup_before_emissive as the earlier backup).
 # Usage: py -I emissive_extra.py <game dir> <out dir> [report.md]
 # add_lamp_emissive is the pass itself, for a tool that bakes further structure art (bake_structure_extras.py).
-import os, sys, json, struct
+import os, sys, json, glob, struct, types
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '..', 'lightscan'))
 sys.path.insert(0, os.path.join(HERE, '..', 'graphics'))
 sys.path.insert(0, os.path.join(HERE, '..'))
+try:
+    import Crypto.Cipher.Blowfish  # noqa: F401
+except ImportError:
+    _c = types.ModuleType('Crypto')
+    _cc = types.ModuleType('Crypto.Cipher')
+    _cb = types.ModuleType('Crypto.Cipher.Blowfish')
+    _cc.Blowfish = _cb
+    _c.Cipher = _cc
+    sys.modules.setdefault('Crypto', _c)
+    sys.modules.setdefault('Crypto.Cipher', _cc)
+    sys.modules.setdefault('Crypto.Cipher.Blowfish', _cb)
 from sunpaths import DEV as _DEV
 import numpy as np
 import gcommon
@@ -85,27 +96,40 @@ def main():
     for _e in pack.values():
         _e['frames'] = [None if f is None else (f[0], f[1], f[2].copy()) for f in _e['frames']]
     paths = {}
-    base = os.path.join(gfx, 'buildings')
-    for group in os.listdir(base):
-        gd = os.path.join(base, group)
-        for sub in os.listdir(gd) if os.path.isdir(gd) else []:
-            mp = os.path.join(gd, sub, 'meta.json')
-            if os.path.exists(mp):
-                paths[sub.upper()] = os.path.join(gd, sub)
+    for subroot in ('other_shp', 'anims', 'buildings'):
+        base = os.path.join(gfx, subroot)
+        if not os.path.isdir(base):
+            continue
+        for group in os.listdir(base):
+            gd = os.path.join(base, group)
+            for sub in os.listdir(gd) if os.path.isdir(gd) else []:
+                mp = os.path.join(gd, sub, 'meta.json')
+                if os.path.exists(mp):
+                    paths[sub.upper()] = dict(dir=os.path.join(gd, sub))
+    game_src = os.path.join(_DEV, 'game-src')
+    for folder in ('SUNFIRST', 'PCACHE'):
+        for p in glob.glob(os.path.join(game_src, folder, '*.SHP')):
+            paths[os.path.basename(p).upper()] = dict(path=p)
 
     entries, rows = [], []
     for name, e in sorted(pack.items()):
         stem = os.path.splitext(name)[0]
-        sdir = paths.get(name.upper())
+        info = paths.get(name.upper())
         added = {}
         already = 0
-        if sdir is not None and not matbake.EM_NEVER.search(stem):
-            meta = json.load(open(os.path.join(sdir, 'meta.json')))
-            raw = [f for f in os.listdir(sdir) if f.upper().endswith('.SHP') and not f.lower().startswith('frame')]
-            if raw:
-                W, H, shp = gcommon.read_shp(open(os.path.join(sdir, raw[0]), 'rb').read())
+        if info is not None and not matbake.EM_NEVER.search(stem):
+            if 'path' in info:
+                raw_bytes = open(info['path'], 'rb').read()
+                meta = {}
+            else:
+                sdir = info['dir']
+                meta = json.load(open(os.path.join(sdir, 'meta.json')))
+                raw = [f for f in os.listdir(sdir) if f.upper().endswith('.SHP') and not f.lower().startswith('frame')]
+                raw_bytes = open(os.path.join(sdir, raw[0]), 'rb').read() if raw else None
+            if raw_bytes is not None:
+                W, H, shp = gcommon.read_shp(raw_bytes)
                 count = len(e['frames'])
-                half = count // 2 if meta.get('shadow_second_half') else count
+                half = count // 2 if meta.get('shadow_second_half', True) else count
                 added, already = add_lamp_emissive(e['frames'], shp, half)
         entries.append(encode_entry(name, e))
         rows.append((name, sum(added.values()), len(added), already))

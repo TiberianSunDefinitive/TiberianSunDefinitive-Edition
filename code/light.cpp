@@ -72,15 +72,26 @@ struct EnabledLightRec
 	int GreenTint;
 	int BlueTint;
 	LightFalloffType Falloff;
+	bool IsGpu3DLight;
 };
 
 static DynamicVectorClass<EnabledLightRec> EnabledLights;
 static unsigned char PendingQueued[MAP_CELL_TOTAL];
+static bool HasNegativeLights = false;
+static bool HasCellBaseLights = false;
 
 
-static void Refresh_Enabled_Lights(void)
+static inline bool Is_Negative_Light_Rec(EnabledLightRec const & rec)
+{
+	return rec.Intensity <= 0 || rec.RedTint < 0 || rec.GreenTint < 0 || rec.BlueTint < 0;
+}
+
+
+static void Refresh_Enabled_Lights_Internal(void)
 {
 	EnabledLights.Clear();
+	HasNegativeLights = false;
+	HasCellBaseLights = false;
 	for (int i = 0; i < LightSources.Count(); i++) {
 		LightSourceClass * light = LightSources[i];
 		if (light != NULL && light->Is_Enabled() && light->Visibility > 0) {
@@ -93,6 +104,14 @@ static void Refresh_Enabled_Lights(void)
 			rec.GreenTint = light->GreenTint;
 			rec.BlueTint = light->BlueTint;
 			rec.Falloff = light->Falloff;
+			rec.IsGpu3DLight = light->IsGpu3DLight;
+			bool const is_neg = Is_Negative_Light_Rec(rec);
+			if (is_neg) {
+				HasNegativeLights = true;
+			}
+			if (!rec.IsGpu3DLight || is_neg) {
+				HasCellBaseLights = true;
+			}
 			EnabledLights.Add(rec);
 		}
 	}
@@ -170,7 +189,8 @@ LightSourceClass::LightSourceClass(Coord coord, int visibility, int intensity, i
 	Position(coord),
 	Visibility(visibility),
 	Falloff(falloff),
-	IsEnabled(false)
+	IsEnabled(false),
+	IsGpu3DLight(false)
 {
 	LightSources.Add(this);
 }
@@ -190,7 +210,8 @@ LightSourceClass::LightSourceClass(void) :
 	Position(COORD_NONE),
 	Visibility(0),
 	Falloff(FALLOFF_INVERSE_SQUARE),
-	IsEnabled(false)
+	IsEnabled(false),
+	IsGpu3DLight(false)
 {
 	LightSources.Add(this);
 }
@@ -230,6 +251,7 @@ void LightSourceClass::Reset(void)
 	PendingCells.Clear();
 	std::memset(PendingQueued, 0, sizeof(PendingQueued));
 	EnabledLights.Clear();
+	HasNegativeLights = false;
 	DynamicLights.Clear();
 
 	CurrentWeather = WEATHER_ILLUM_CLEAR;
@@ -263,7 +285,7 @@ void LightSourceClass::Reset(void)
 /// </summary>
 void LightSourceClass::Relight_Map(void)
 {
-	Refresh_Enabled_Lights();
+	Refresh_Enabled_Lights_Internal();
 
 	Map.Reset_Iterator();
 	CellClass * cptr = Map.Iterate();
@@ -286,7 +308,7 @@ void LightSourceClass::Enable(bool defer)
 {
 	if (!IsEnabled) {
 		IsEnabled = true;
-		Refresh_Enabled_Lights();
+		Refresh_Enabled_Lights_Internal();
 		Recalculate_Affected_Cells(defer);
 	}
 }
@@ -302,7 +324,7 @@ void LightSourceClass::Disable(bool defer)
 {
 	if (IsEnabled) {
 		IsEnabled = false;
-		Refresh_Enabled_Lights();
+		Refresh_Enabled_Lights_Internal();
 		Recalculate_Affected_Cells(defer);
 	}
 }
@@ -447,10 +469,28 @@ void LightSourceClass::Process_Lighting(int cell_budget, bool force)
 }
 
 
+bool LightSourceClass::Has_Negative_Lights(void)
+{
+	return HasNegativeLights;
+}
+
+
+bool LightSourceClass::Has_Cell_Base_Lights(void)
+{
+	return HasCellBaseLights;
+}
+
+
+void LightSourceClass::Refresh_Enabled_Lights(void)
+{
+	Refresh_Enabled_Lights_Internal();
+}
+
+
 /// <summary>
 /// Adds every enabled light and dynamic point light that reaches this coordinate into the running tint.
 /// </summary>
-void LightSourceClass::Gather_Cell_Light(Coord const & cell_coord, int & ambient, int & red_tint, int & green_tint, int & blue_tint)
+void LightSourceClass::Gather_Cell_Light(Coord const & cell_coord, int & ambient, int & red_tint, int & green_tint, int & blue_tint, bool include_positive)
 {
 	int const cx = cell_coord.X;
 	int const cy = cell_coord.Y;
@@ -479,6 +519,9 @@ void LightSourceClass::Gather_Cell_Light(Coord const & cell_coord, int & ambient
 			if ((mask & (1 << lane)) == 0) {
 				continue;
 			}
+			if (!include_positive && lights[lane].IsGpu3DLight && !Is_Negative_Light_Rec(lights[lane])) {
+				continue;
+			}
 			int visibility = lights[lane].Visibility;
 			int dist = (int)(dists[lane] + 0.5f);
 			if (dist <= visibility) {
@@ -489,6 +532,9 @@ void LightSourceClass::Gather_Cell_Light(Coord const & cell_coord, int & ambient
 
 	for (; i < count; i++) {
 		EnabledLightRec const & light = EnabledLights[i];
+		if (!include_positive && light.IsGpu3DLight && !Is_Negative_Light_Rec(light)) {
+			continue;
+		}
 		int dx = cx - light.X;
 		int dy = cy - light.Y;
 		long long dist_sq = (long long)dx * dx + (long long)dy * dy;

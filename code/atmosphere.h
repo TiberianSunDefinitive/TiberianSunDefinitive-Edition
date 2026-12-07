@@ -260,6 +260,31 @@ inline float Zoomed_View_Area(int width, int height, int full_width, int full_he
 	return View_Area(full_width, full_height) * std::clamp(share, 0.0f, 1.0f);
 }
 
+/// Scales horizontal spawn/cull bounds proportionally to the current drawn-view zoom ratio so zoomed views
+/// do not strand particles in a fixed-pixel offscreen border or drop freshly drifted spawns on frame 1.
+inline void Zoomed_Atmo_Bounds(
+	int width,
+	int height,
+	int full_width,
+	int full_height,
+	float base_pad,
+	float & out_margin,
+	float & out_pad,
+	float & out_shift_cap,
+	float & out_zoom)
+{
+	float zoom = 1.0f;
+	if (width > 0 && height > 0 && full_width > 0 && full_height > 0 && (width < full_width || height < full_height)) {
+		float const ratio = (static_cast<float>(full_width) * static_cast<float>(full_height))
+			/ (static_cast<float>(width) * static_cast<float>(height));
+		zoom = std::max(1.0f, std::sqrt(ratio));
+	}
+	out_zoom = zoom;
+	out_margin = 160.0f / zoom;
+	out_pad = std::max(48.0f, base_pad / zoom);
+	out_shift_cap = 700.0f / zoom;
+}
+
 /// How far a wisp (fs_weather.sc kinds 8 and 9) of the given irregularity (0 .. 0.6) reaches past its radius:
 /// its ragged outline is drawn out to this many radii and its quad is this large plus 1.5 pixels.
 inline float Wisp_Reach(float irregularity)
@@ -286,11 +311,78 @@ inline float Ease_Shown(float shown, bool clear, float dt)
 	return clear ? std::min(shown + step, 1.0f) : std::max(shown - step, 0.0f);
 }
 
+/// Eases a mist bank's world altitude after drifting over a new ground surface without popping vertically.
+inline float Bank_Ease_Z(float z, float surface, float zpx, float dt)
+{
+	float const scale = zpx > 0.001f ? zpx : 0.1f;
+	float const step_z = 18.0f * std::max(dt, 0.0f) / scale;
+	float const max_z = surface + 28.0f / scale;
+	float const min_z = surface + 2.0f / scale;
+	if (z > max_z) {
+		return std::max(z - step_z, surface + 18.0f / scale);
+	}
+	if (z < min_z) {
+		return std::min(z + step_z, surface + 6.0f / scale);
+	}
+	return z;
+}
+
+/// Depth reference row under a bank drawn at sy = ground_row - surface_px - height_px: matches terrain
+/// drawn above surface_px (sy + surface_px = ground_row - height_px), clamping underground drift softly behind cliffs.
+inline float Bank_Depth_Ground_Row(float ground_row, float surface_px, float height_px)
+{
+	(void)surface_px;
+	return ground_row - std::max(height_px, 0.0f);
+}
+
 /// Particles a layer holds for a view of the given area (1 = the 3672 x 2128 reference): the kind's
 /// density at the level, within the layer's pool.
 inline int Layer_Wanted(Kind kind, float level, float area)
 {
 	return std::clamp(static_cast<int>(Info(kind).Count * area * level), 0, ATMO_LAYER_POOL);
+}
+
+constexpr float CLUSTER_AMBIENT_SHARE = 0.65f;
+constexpr float CLUSTER_SOURCE_SHARE = 1.0f - CLUSTER_AMBIENT_SHARE;
+constexpr float CLUSTER_REF_CELLS_4K = 160.0f;
+
+/// Returns the clustered share (0..CLUSTER_SOURCE_SHARE) of a clustered atmosphere kind's quota. Scaling by
+/// revealed_cells / max(total_view_cells, revealed_cells, CLUSTER_REF_CELLS_4K * area) keeps the density over
+/// revealed Tiberium/flora cells invariant when most of the map is shrouded or when camera zoom shrinks the view.
+inline float Clustered_Share(Kind kind, int revealed_sources, int revealed_cells, int total_view_cells, float area)
+{
+	if (Info(kind).Look.Cluster <= 0.0f || revealed_sources <= 0 || revealed_cells <= 0) {
+		return 0.0f;
+	}
+	float const denom = std::max(
+		static_cast<float>(std::max(total_view_cells, revealed_cells)),
+		CLUSTER_REF_CELLS_4K * std::max(area, 0.0f));
+	if (denom <= 0.0f) {
+		return 0.0f;
+	}
+	return CLUSTER_SOURCE_SHARE * std::clamp(static_cast<float>(revealed_cells) / denom, 0.0f, 1.0f);
+}
+
+/// Computes total target particles and clustered spawn share (out_cluster_prob) for an atmosphere layer.
+/// Non-clustered kinds return Layer_Wanted unchanged with out_cluster_prob = 0.
+inline int Clustered_Layer_Wanted(
+	Kind kind,
+	float level,
+	float area,
+	int revealed_sources,
+	int revealed_cells,
+	int total_view_cells,
+	float & out_cluster_prob)
+{
+	int const base = Layer_Wanted(kind, level, area);
+	if (Info(kind).Look.Cluster <= 0.0f) {
+		out_cluster_prob = 0.0f;
+		return base;
+	}
+	float const cshare = Clustered_Share(kind, revealed_sources, revealed_cells, total_view_cells, area);
+	float const total_share = CLUSTER_AMBIENT_SHARE + cshare;
+	out_cluster_prob = (total_share > 0.0f) ? std::clamp(cshare / total_share, 0.0f, 1.0f) : 0.0f;
+	return std::clamp(static_cast<int>(std::round(static_cast<float>(base) * total_share)), 0, ATMO_LAYER_POOL);
 }
 
 /// The share of every layer's particles that fits the quad budget: 1 when all of them do.
@@ -448,11 +540,10 @@ inline Profile const & Get_Profile(Env env)
 				{1.14f, 1.00f, 0.82f}, {1.30f, 0.94f, 1.16f}, {0.8f, 0.5f, 0.9f, 1.0f}, 0.0f,
 				{1.30f, 0.96f, 0.86f}, {1.20f, 0.88f, 1.16f}, 0.0f,
 				{1.04f, 1.00f, 0.92f}, {1.18f, 0.95f, 1.08f}},
-		// Mutated (Firestorm): the Tiberian Sun-era counterpart of a red zone. Tiberium-laden air is the baseline: a thin
-		// green-teal haze, green spores with rarer blue ones; amber light and violet shade, which the moving cloud field of
-		// mutatedlook.h breaks up over the map. Events: low vein-coloured gas, thick Tiberium haze, spore blooms, crystal dust,
-		// frequent ion charge, and a regular, ordinary rain (owner: rain in red zones per the cinematics).
-		{"Mutated", {{KIND_TIB_SPORES, 0.40f}, {KIND_VINIFERA_SPORES, 0.12f}}, 240.0f, 0.75f,
+		// Mutated (Firestorm): the Tiberian Sun-era counterpart of a red zone (Option B: Rust & Ash). Bleached rust-amber
+		// sunlight with cool slate shadows so mutated moss/mold never turn muddy grey-brown, a thin uniform rust-earth veil,
+		// full directional sun contrast (Dim = 0), and Tiberium spores/crystal events slicing through the wasteland.
+		{"Mutated", {{KIND_TIB_SPORES, 0.28f}, {KIND_VINIFERA_SPORES, 0.10f}}, 240.0f, 0.75f,
 			{{KIND_TIB_GAS,      {3.0f, 0.5f, 1.5f, 1.2f}, 0.40f, 0.90f, 100, 200},
 			 {KIND_TIB_HAZE,     {2.0f, 1.2f, 1.6f, 1.4f}, 0.40f, 1.00f, 110, 200},
 			 {KIND_SPORE_BLOOM,  {1.5f, 2.0f, 1.8f, 1.6f}, 0.50f, 1.00f, 25, 55},
@@ -460,10 +551,10 @@ inline Profile const & Get_Profile(Env env)
 			 {KIND_ION_CHARGE,   {1.2f, 1.2f, 1.8f, 2.6f}, 0.40f, 0.85f, 80, 180},
 			 {KIND_RAIN,         {2.6f, 3.0f, 3.0f, 2.6f}, 0.45f, 1.00f, 70, 160}},
 			1.1f, 1.0f, 0.40f, 0.9f,
-			0.12f, {0.38f, 0.58f, 0.42f},
-				{1.20f, 1.04f, 0.66f}, {1.22f, 0.82f, 1.28f}, {1.0f, 1.0f, 1.0f, 1.0f}, 0.16f,
-				{1.04f, 1.02f, 1.12f}, {1.24f, 0.80f, 1.30f}, 0.12f,
-				{1.05f, 1.02f, 0.92f}, {1.14f, 0.96f, 1.06f}},
+			0.04f, {0.44f, 0.29f, 0.24f},
+				{1.26f, 0.98f, 0.70f}, {0.88f, 0.90f, 1.06f}, {1.0f, 1.0f, 1.0f, 0.7f}, 0.28f,
+				{0.96f, 0.98f, 1.12f}, {0.86f, 0.90f, 1.16f}, 0.0f,
+				{1.06f, 0.99f, 0.92f}, {1.06f, 0.98f, 1.08f}},
 	};
 	return table[std::clamp(static_cast<int>(env), 0, static_cast<int>(ENV_COUNT) - 1)];
 }

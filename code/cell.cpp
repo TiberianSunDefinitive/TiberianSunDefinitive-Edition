@@ -93,6 +93,7 @@
 #include "abuffer.h"
 #include "achievements.h"
 #include "anim.h"
+#include "shiploco_rules.h"
 #include "astar.h"
 #include "bench.h"
 #include "buildgrid.h"
@@ -107,6 +108,7 @@
 #include "draw.h"
 #include "dsurface.h"
 #include "shroudfx.h"
+#include "shroudart.h"
 #include "fog.h"
 #include "gamemode.h"
 #include "globals.h"
@@ -131,6 +133,7 @@
 #include "savestream.h"
 #include "scheme.h"
 #include "session.h"
+#include "shaderfx.h"
 #include "shapeset.h"
 #include "spritefx.h"
 #include "damagefx.h"
@@ -146,6 +149,7 @@
 #include "tiberium.h"
 #include "tracker.h"
 #include "tube.h"
+#include "tunneltraffic.h"
 #include "wallslope.h"
 #include "unit.h"
 #include "unittype.h"
@@ -472,7 +476,8 @@ void CellClass::Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const
 	IsometricTileTypeClass * itype = (ITType != ISOTILE_NONE) ? IsometricTileTypes[ITType] : IsometricTileTypes[TILE_CLEAR];
 
 	OverlayType overlay = Overlay;
-	if (overlay != OVERLAY_NONE && overlay != OVERLAY_LOWBRIDGE_27 && overlay != OVERLAY_LOWBRIDGE_28) {
+	if (overlay != OVERLAY_NONE && overlay != OVERLAY_LOWBRIDGE_27 && overlay != OVERLAY_LOWBRIDGE_28 &&
+		overlay != OVERLAY_NARROW_LOWBRIDGE_27 && overlay != OVERLAY_NARROW_LOWBRIDGE_28) {
 		OverlayTypeClass * otype = OverlayTypes[overlay];
 
 		/*
@@ -506,10 +511,10 @@ void CellClass::Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const
 			TiberiumClass * tiberium = Tiberiums[tib];
 
 			int index;
-			if (Ramp != 0) {
+			if (Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH && tiberium->RampVariety >= 8) {
 				index = tiberium->Variety + tiberium->Overlay->HeapID + tiberium->RampVariety / 4 * (Ramp - 1) + CellID.X * CellID.Y % (tiberium->RampVariety / 4);
 			} else {
-				index = tiberium->Overlay->HeapID + CellID.X * CellID.Y % tiberium->Variety;
+				index = tiberium->Overlay->HeapID + CellID.X * CellID.Y % std::max(1, tiberium->Variety);
 			}
 
 			ShapeSet * shape = (ShapeSet *)OverlayTypes[index]->Get_Image_Data();
@@ -833,7 +838,7 @@ bool CellClass::Is_Clear_To_Build(SpeedType loco, BuildingTypeClass * what, Hous
 			return(false);
 		}
 	} else {
-		if (!Map.In_Local_Radar(this)) {
+		if (!Map.In_Playable_Radar(this)) {
 			return(false);
 		}
 	}
@@ -2188,21 +2193,11 @@ static unsigned short * Alpha_Row_Linear(int viewx, int viewy, int width)
 /// <param name="shapenum">The shroud shape to draw.</param>
 void CellClass::Draw_Shroud_Or_Fog_Shape(Point2D const & drawpoint, Rect const & cliprect, int shapenum)
 {
-	static bool shapes_loaded = false;
-	static ShapeSet const * shadow_shapes = NULL;
-	static ShapeSet const * fog_shapes = NULL;
-
-	if (!shapes_loaded) {
-		shapes_loaded = true;
-		shadow_shapes = (ShapeSet const *)MFCD::Retrieve("SHROUD.SHP");
-		fog_shapes = (ShapeSet const *)MFCD::Retrieve("FOG.SHP");
-	}
-
 	ShapeSet const * shapes;
 	if (Scen->Special.IsFogOfWar && !ShroudFX_Replaces_Edges()) {
-		shapes = fog_shapes;
+		shapes = ShroudArt::Fog();
 	} else {
-		shapes = shadow_shapes;
+		shapes = ShroudArt::Shroud();
 	}
 
 	if (shapes == NULL) {
@@ -2279,13 +2274,7 @@ void CellClass::Draw_Shroud_Or_Fog_Shape(Point2D const & drawpoint, Rect const &
 /// <param name="shapenum">The fog shape to draw.</param>
 void CellClass::Draw_Fog_Shape(Point2D const & drawpoint, Rect const & cliprect, int shapenum)
 {
-	static bool shapes_loaded = false;
-	static ShapeSet const * shapes = NULL;
-
-	if (!shapes_loaded) {
-		shapes_loaded = true;
-		shapes = (ShapeSet const *)MFCD::Retrieve("FOG.SHP");
-	}
+	ShapeSet const * shapes = ShroudArt::Fog();
 
 	if (shapes == NULL) {
 		return;
@@ -2367,13 +2356,7 @@ void CellClass::Draw_Fog_Shape(Point2D const & drawpoint, Rect const & cliprect,
 /// <param name="cliprect">The clipping rectangle to draw within.</param>
 void CellClass::Clear_Alpha_Tile(Point2D const & drawpoint, Rect const & cliprect)
 {
-	static bool shapes_loaded = false;
-	static ShapeSet const * shapes = NULL;
-
-	if (!shapes_loaded) {
-		shapes_loaded = true;
-		shapes = (ShapeSet const *)MFCD::Retrieve("SHROUD.SHP");
-	}
+	ShapeSet const * shapes = ShroudArt::Shroud();
 
 	if (shapes == NULL || shapes->Get_Count() <= 0) {
 		return;
@@ -2434,12 +2417,12 @@ void CellClass::Clear_Alpha_Tile(Point2D const & drawpoint, Rect const & cliprec
 static ShapeSet const * Tiberium_Overlay_Image(CellClass const & cell, TiberiumClass const & tiberium)
 {
 	int overlay = tiberium.Overlay->HeapID;
-	if (cell.Ramp != RAMP_NONE) {
+	if (cell.Ramp >= RAMP_WEST && cell.Ramp <= RAMP_SOUTH && tiberium.RampVariety >= 8) {
 		overlay += tiberium.Variety
 			+ tiberium.RampVariety / 4 * (cell.Ramp - 1)
 			+ cell.CellID.X * cell.CellID.Y % (tiberium.RampVariety / 4);
 	} else {
-		overlay += cell.CellID.X * cell.CellID.Y % tiberium.Variety;
+		overlay += cell.CellID.X * cell.CellID.Y % std::max(1, tiberium.Variety);
 	}
 	return((ShapeSet const *)OverlayTypes[overlay]->Get_Image_Data());
 }
@@ -2512,6 +2495,10 @@ static void Draw_Wall_Along_Slope(CellClass const & cell, ConvertClass & convert
 /// <param name="cliprect">The clipping rectangle to draw within.</param>
 void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprect)
 {
+	if (Overlay == OVERLAY_VEINHOLE || Overlay == OVERLAY_VEINHOLE_DUMMY) {
+		return;
+	}
+
 	int yoffset = LEVEL_PIXEL_H_1 * Height;
 
 	OverlayTypeClass const * overlay = OverlayTypes[Overlay];
@@ -2552,6 +2539,7 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 			ShapeFlags_Type(SHAPE_ZWRITE|SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_DARKEN), -2 - yoffset, ZGRAD_GROUND, 1000);
 		return;
 	}
+	bool const crate_shadow_fx = overlay->IsCrate && SpriteFx_Tag_Crate_Shadow(*this);
 	Draw_Shape(
 		*LogicalSurface,
 		*Drawer,
@@ -2563,6 +2551,7 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 		0,
 		-2 - yoffset
 		);
+	SpriteFx_Clear(crate_shadow_fx);
 }
 
 
@@ -2576,7 +2565,7 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 /// <param name="cliprect">The clipping rectangle to draw within.</param>
 void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 {
-	if (Overlay == OVERLAY_VEINHOLE || Overlay == OVERLAY_VEINHOLE_DUMMY) {
+	if (Overlay == OVERLAY_VEINHOLE) {
 		return;
 	}
 
@@ -2593,6 +2582,19 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 
 	if (Drawer == NULL) {
 		Init_Drawer();
+	}
+	LightConvertClass * base_drawer = Drawer;
+	int base_brightness = Brightness;
+	int base_tile_brightness = Draw_Tile_Brightness(*this);
+	int base_alt_brightness = AltBrightness;
+	int base_red = RedTint;
+	int base_green = GreenTint;
+	int base_blue = BlueTint;
+	if (GpuSprite_Light_Frame()) {
+		Pick_Gpu_Base_Drawer(base_drawer, base_brightness, base_tile_brightness, base_alt_brightness, base_red, base_green, base_blue);
+		if (base_drawer == NULL) {
+			base_drawer = Drawer;
+		}
 	}
 
 	if (IsBridgeDeck) {
@@ -2612,7 +2614,9 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 				shapenum += _bridge_variation[(CellID.X & 3) | (4 * (CellID.Y & 3))];
 			}
 
-			Draw_Shape(*LogicalSurface, *Drawer, shape, shapenum, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, AltBrightness);
+			WeatheringState const bridge_wx = Gpu_Weathering_For_Overlay(true);
+			WeatheringScope const bridge_weather(bridge_wx, bridge_wx.active);
+			Draw_Shape(*LogicalSurface, *base_drawer, shape, shapenum, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, base_alt_brightness);
 			LastBridgeDrawFrame = Frame;
 			LastBridgeDrawRect = TacticalRect;
 			LastBridgeDrawRedraws = Map.Redraws;
@@ -2640,49 +2644,73 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		// GPU world view: pale mint crystals, brighter tips at night (spritefx.h).
 		int const stages = std::max(tib_count / 2 - 1, 1);
 		bool const crystal_fx = SpriteFx_Tag_Tiberium_Field(CellID.X, CellID.Y, static_cast<float>(OverlayData) / static_cast<float>(stages));
-		if (Ramp != RAMP_NONE) {
+		if (Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH) {
 			Draw_Shape(*LogicalSurface, *scheme->Converter, tibshape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, tiberium_light, SlopeZShapes[Ramp - 1]);
 		} else {
 			Draw_Shape(*LogicalSurface, *scheme->Converter, tibshape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, tiberium_light);
 		}
 		SpriteFx_Clear(crystal_fx);
 	} else if (otype->IsWall) {
+		WeatheringState const wall_wx = Gpu_Weathering_For_Overlay(false);
+		WeatheringScope const wall_weather(wall_wx, wall_wx.active);
 		// A wall on sloped ground (RuleGate::Walls_On_Slopes) is drawn along the slope, column by column (wallslope.h).
 		int sink = 0;
 		int dx = 0;
 		if (WallRise::State(CellID, sink, dx)) {
-			WallRise::Draw(*this, shape, OverlayData, *ColorSchemes[PlayerPtr->Scheme]->Converter, point, cliprect, SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE, -2 - yoffset, Brightness, sink, dx);
+			WallRise::Draw(*this, shape, OverlayData, *ColorSchemes[PlayerPtr->Scheme]->Converter, point, cliprect, SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE, -2 - yoffset, base_brightness, sink, dx);
 		} else if (Wall_Follows_Slope(*this)) {
 			Draw_Wall_Along_Slope(*this, *ColorSchemes[PlayerPtr->Scheme]->Converter, shape, OverlayData, OverlayData, point, cliprect,
-				ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), -2 - yoffset, ZGRAD_90DEG, Brightness);
+				ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), -2 - yoffset, ZGRAD_90DEG, base_brightness);
 		} else {
-			Draw_Shape(*LogicalSurface, *ColorSchemes[PlayerPtr->Scheme]->Converter, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_90DEG, Brightness);
+			Draw_Shape(*LogicalSurface, *ColorSchemes[PlayerPtr->Scheme]->Converter, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_90DEG, base_brightness);
 		}
-	} else if (otype->HeapID == OVERLAY_VEINS) {
-		int tile_brightness = Draw_Tile_Brightness(*this);
+	} else if (otype->HeapID == OVERLAY_VEINS || otype->HeapID == OVERLAY_VEINHOLE_DUMMY) {
+		bool const is_dummy = (otype->HeapID == OVERLAY_VEINHOLE_DUMMY);
+		ShapeSet const * vein_shape = is_dummy
+			? (ShapeSet const *)OverlayTypes[OVERLAY_VEINS]->Get_Image_Data()
+			: shape;
+		int const vein_data = is_dummy
+			? Get_Veinhole_Dummy_Vein_Data()
+			: int(OverlayData);
+		if (vein_shape == NULL || vein_data < 0) {
+			return;
+		}
+		// Sunken pit dummies sit one level below the outer rim while VEINHOLE.TEM and outer veins align to the rim.
+		int const rim_lift = (is_dummy && Ramp != RAMP_NONE) ? LEVEL_PIXEL_H_1 : 0;
+		Point2D const vein_point(point.X, point.Y - rim_lift);
+		int tile_brightness = base_tile_brightness;
 		int offsetY = -12;
+		int const z_adj = offsetY - yoffset - rim_lift - 2;
 		ColorScheme * scheme = ColorSchemes[PlayerPtr->Scheme];
-		ConvertClass * drawer = (scheme != NULL) ? scheme->Converter_For_Tint(RedTint, GreenTint, BlueTint) : NULL;
+		ConvertClass * drawer = (scheme != NULL) ? scheme->Converter_For_Tint(base_red, base_green, base_blue) : NULL;
 		if (drawer == NULL && scheme != NULL) drawer = scheme->Converter;
-		if (drawer == NULL) drawer = Drawer;
+		if (drawer == NULL) drawer = base_drawer;
 		if (drawer != NULL) {
 			// GPU world view: pulse, sheen, growth, wither (spritefx.cpp). Nothing under fog.
-			bool const vein_fx = SpriteFx_Tag_Vein(*this, point.X, point.Y, offsetY - yoffset - 2, tile_brightness, int(Ramp));
+			bool const vein_fx = SpriteFx_Tag_Vein(*this, vein_point.X, vein_point.Y, z_adj, tile_brightness, rim_lift ? int(RAMP_NONE) : int(Ramp), vein_data);
 			// GPU world view: veins are ground, so they test the depth but never write it. The depth they wrote sat 12 rows nearer than the ground and hid the lower body of whatever stood on them.
-			int const vein_depth = SpriteFx_Active() ? SHAPE_ZGRAD : SHAPE_ZWRITE;
-			if (Ramp != RAMP_NONE) {
-				Draw_Shape(*LogicalSurface, *drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | vein_depth), 0, offsetY - yoffset - 2, ZGRAD_GROUND, tile_brightness, SlopeZShapes[Ramp - 1]);
+			int const vein_depth = (SpriteFx_Active() || is_dummy) ? SHAPE_ZGRAD : SHAPE_ZWRITE;
+			if (!is_dummy && Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH) {
+				Draw_Shape(*LogicalSurface, *drawer, vein_shape, vein_data, vein_point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | vein_depth), 0, z_adj, ZGRAD_GROUND, tile_brightness, SlopeZShapes[Ramp - 1]);
 			} else {
-				Draw_Shape(*LogicalSurface, *drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | vein_depth), 0, offsetY - yoffset - 2, ZGRAD_GROUND, tile_brightness);
+				Draw_Shape(*LogicalSurface, *drawer, vein_shape, vein_data, vein_point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | vein_depth), 0, z_adj, ZGRAD_GROUND, tile_brightness);
 			}
 			SpriteFx_Clear(vein_fx);
 		}
+	} else if (otype->IsCrate) {
+		int offsetY = (otype->IsDrawFlat || otype->IsARock) ? 0 : CELL_PIXEL_W / -2;
+		bool const crate_fx = SpriteFx_Tag_Crate(*this);
+		Draw_Shape(*LogicalSurface, *base_drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, base_tile_brightness);
+		SpriteFx_Clear(crate_fx);
 	} else {
+		bool const is_low_bridge = Overlay_Is_Any_Low_Bridge(Overlay);
+		WeatheringState const low_bridge_wx = is_low_bridge ? Gpu_Weathering_For_Overlay(true) : WeatheringState{};
+		WeatheringScope const low_bridge_weather(low_bridge_wx, low_bridge_wx.active);
 		int offsetY = (otype->IsDrawFlat) ? 0 : CELL_PIXEL_W / -2;
 		if (otype->IsARock) {
 			offsetY = 0;
 		}
-		Draw_Shape(*LogicalSurface, *Drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, Draw_Tile_Brightness(*this));
+		Draw_Shape(*LogicalSurface, *base_drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, base_tile_brightness);
 	}
 }
 
@@ -2704,7 +2732,14 @@ Rect CellClass::Overlay_Render_Rect(void) const
 	ShapeSet const * image = NULL;
 	OverlayTypeClass const * overlay = OverlayTypes[Overlay];
 
-	if (overlay->IsTiberium) {
+	int frame = OverlayData;
+	if (Overlay == OVERLAY_VEINHOLE_DUMMY) {
+		frame = Get_Veinhole_Dummy_Vein_Data();
+		if (frame < 0) {
+			return(Rect(0, 0, 0, 0));
+		}
+		image = (ShapeSet const *)OverlayTypes[OVERLAY_VEINS]->Get_Image_Data();
+	} else if (overlay->IsTiberium) {
 		TiberiumType tib = Tiberium_Type_Here();
 		if (tib != TIBERIUM_NONE) {
 			TiberiumClass * tiberium = Tiberiums[tib];
@@ -2728,7 +2763,10 @@ Rect CellClass::Overlay_Render_Rect(void) const
 	int height = image->Get_Height() / 2;
 	Point2D rect_point = point;
 	rect_point -= Point2D(width, height);
-	Rect rect = image->Get_Rect(OverlayData) + rect_point;
+	if (Overlay == OVERLAY_VEINHOLE_DUMMY && Ramp != RAMP_NONE) {
+		rect_point.Y -= LEVEL_PIXEL_H_1;
+	}
+	Rect rect = image->Get_Rect(frame) + rect_point;
 	if (IsBridgeDeck) {
 		/*
 		**	Draw_Overlay picks deck frames 0 and 9 from a 4-frame variation set (_bridge_variation),
@@ -4051,11 +4089,16 @@ bool CellClass::Goodie_Check(FootClass * object)
 			object->House->TotalCrates->Increment_Unit_Total(powerup);
 		}
 
+		OverlayType const captured_overlay = Overlay;
+		int const captured_data = static_cast<int>(OverlayData);
+		bool const captured_silver = (OverlayTypes[Overlay] == Rule->CrateImg);
+
 		/*
 		**	Remove the crate from the map.
 		*/
 		Map.Remove_Crate(Fetch_CellID());
 //		Map[CellID].Overlay = OVERLAY_NONE;
+		SpriteFx_Crate_Capture(*this, static_cast<int>(captured_overlay), captured_data);
 
 		if (Session.Type != GAME_NORMAL && Rule->IsMPCrates && Session.Options.Goodies) {
 			Map.Place_Random_Crate();
@@ -4070,6 +4113,8 @@ bool CellClass::Goodie_Check(FootClass * object)
 		if (powerup == CRATE_ICBM && GameModes::Is_Drop_Active() && SuperWeaponTypeClass::From_Action(ACTION_DROP_POD) == NULL) {
 			powerup = CRATE_MONEY;
 		}
+
+		ShaderFX::Crate_Capture(Cell_Coord(), static_cast<int>(powerup), captured_silver);
 
 		/*
 		**	Generate any corresponding animation associated with this crate powerup.
@@ -4561,34 +4606,23 @@ bool CellClass::Is_Clear_To_Move(SpeedType loco, bool ignoreinfantry, bool ignor
 		return(true);
 	}
 
+	bool const water_only = ShipLocoRules::Is_Water_Only_Move(loco, check);
+
 	/*
 	**	If a zone was specified, then see if the cell is in a legal
 	**	zone to allow movement.
 	*/
 	if (zone != -1) {
-		if (zone != Map.Get_Cell_Zone(CellID, check, checkbridge)) {
-			return(false);
-		}
-	}
-
-	if (cell_height != -1) {
-		if (cell_height != Height) {
-			if (!IsUnderBridge || cell_height != Height + BRIDGE_CELL_HEIGHT) {
-				return(false);
-			}
-		} else if (IsUnderBridge && !checkbridge) {
+		if (zone != Map.Get_Cell_Zone(CellID, check, checkbridge && !water_only)) {
 			return(false);
 		}
 	}
 
 	bool bridge = false;
-	int composite;
-	if ((cell_height == -1 || cell_height == Height + BRIDGE_CELL_HEIGHT) && IsUnderBridge) {
-		bridge = true;
-		composite = BridgeFlag.Composite;
-	} else {
-		composite = Flag.Composite;
+	if (!ShipLocoRules::Evaluate_Cell_Surface(water_only, IsUnderBridge, Height, BRIDGE_CELL_HEIGHT, cell_height, checkbridge, bridge)) {
+		return(false);
 	}
+	int composite = bridge ? BridgeFlag.Composite : Flag.Composite;
 
 	/*
 	**	Check the occupy bits for passable legality. If ignore infantry is true, then
@@ -4634,7 +4668,7 @@ bool CellClass::Is_Clear_To_Move(SpeedType loco, bool ignoreinfantry, bool ignor
 	**	See if the ground type is impassable to this locomotion type and if
 	**	so, return the error condition.
 	*/
-	if (::Ground[land].Cost[loco] == 0 && !bridge) {
+	if (!ShipLocoRules::Is_Terrain_Passable_For_Move(water_only, land, ::Ground[land].Cost[loco], bridge)) {
 		return(false);
 	}
 
@@ -4835,15 +4869,17 @@ bool CellClass::Can_Tiberium_Germinate(TiberiumClass const * tiberium) const
 	if (building != NULL && building->Strength > 0 && !building->Class->IsInvisible && !building->Class->IsInvisibleInGame) return(false);
 
 	TerrainClass * terrain = Cell_Terrain();
-	if (terrain != NULL && terrain->Class->IsTiberiumSpawn) return(false);
+	if (terrain != NULL || Flag.Occupy.Monolith) return(false);
 
 	if (!Ground[Land_Type()].Build) return(false);
 
 	if (Overlay != OVERLAY_NONE) return(false);
 
-	if (Ramp > RAMP_SOUTH || (Ramp != RAMP_NONE && tiberium != NULL && tiberium->RampVariety == 0)) return(false);
+	if (Ramp > RAMP_STEEP_SW || (Ramp != RAMP_NONE && tiberium != NULL && tiberium->RampVariety == 0)) return(false);
 
 	if (ITType >= ISOTILE_FIRST && ITType < IsometricTileTypes.Count() && !IsometricTileTypes[ITType]->IsAllowTiberium) return(false);
+
+	if (!Is_Clear_To_Move(SPEED_TRACK, true, true)) return(false);
 
 	return(true);
 }
@@ -5213,6 +5249,134 @@ static int Scale_Light(int light, int intensity)
 }
 
 
+static void Compute_Cell_Gpu_Base_Light(CellClass const & cell, int & brightness, int & tile_brightness, int & alt_brightness, int & red_tint, int & green_tint, int & blue_tint)
+{
+	if ((!GpuSprite_Light_Frame() && cell.Drawer != NULL) || Scen == NULL) {
+		brightness = cell.Brightness;
+		tile_brightness = cell.TileBrightness;
+		alt_brightness = cell.AltBrightness;
+		red_tint = cell.RedTint;
+		green_tint = cell.GreenTint;
+		blue_tint = cell.BlueTint;
+		return;
+	}
+
+	if (cell.CellID == Cell(0, 0) || cell.CellID == Cell(-1, -1)) {
+		brightness = NORMAL_LIGHT;
+		tile_brightness = NORMAL_LIGHT;
+		alt_brightness = NORMAL_LIGHT;
+		red_tint = NORMAL_LIGHT;
+		green_tint = NORMAL_LIGHT;
+		blue_tint = NORMAL_LIGHT;
+		return;
+	}
+
+	bool const include_positive = !GpuSprite_Light_Frame();
+	brightness = NORMAL_LIGHT * Scen->CurrentAmbientLight / 100;
+	red_tint = NORMAL_LIGHT * Scen->RedTint / 100;
+	green_tint = NORMAL_LIGHT * Scen->GreenTint / 100;
+	blue_tint = NORMAL_LIGHT * Scen->BlueTint / 100;
+	int ambient = 0;
+	if (include_positive || LightSourceClass::Has_Cell_Base_Lights()) {
+		LightSourceClass::Gather_Cell_Light(cell.Cell_Coord(), ambient, red_tint, green_tint, blue_tint, include_positive);
+	}
+	brightness += ambient;
+	alt_brightness = brightness;
+
+	if (IonStormClass::Is_Ion_Storm_Active()) {
+		brightness += cell.Height * Scen->IonLevelLight - Scen->IonGroundLight;
+		alt_brightness += (cell.Height + BRIDGE_CELL_HEIGHT) * Scen->IonLevelLight - Scen->IonGroundLight;
+	} else {
+		brightness += cell.Height * Scen->LevelLight - Scen->GroundLight;
+		alt_brightness += (cell.Height + BRIDGE_CELL_HEIGHT) * Scen->LevelLight - Scen->GroundLight;
+	}
+
+	tile_brightness = brightness;
+	int intensity = 0x10000;
+	Adjust_Tile_RGB(intensity, tile_brightness, red_tint, green_tint, blue_tint);
+	alt_brightness = Scale_Light(alt_brightness, intensity);
+
+	brightness = std::clamp(brightness, 0, 2000);
+	tile_brightness = std::clamp(tile_brightness, 0, 2000);
+	alt_brightness = std::clamp(alt_brightness, 0, 2000);
+}
+
+
+void CellClass::Pick_Gpu_Base_Drawer(LightConvertClass * & drawer, int & brightness, int & tile_brightness, int & alt_brightness, int & red_tint, int & green_tint, int & blue_tint) const
+{
+	if (!GpuSprite_Light_Frame() && Drawer != NULL) {
+		drawer = Drawer;
+		brightness = Brightness;
+		tile_brightness = TileBrightness;
+		alt_brightness = AltBrightness;
+		red_tint = RedTint;
+		green_tint = GreenTint;
+		blue_tint = BlueTint;
+		return;
+	}
+
+	if (CellID == Cell(0, 0) || CellID == Cell(-1, -1)) {
+		brightness = NORMAL_LIGHT;
+		tile_brightness = NORMAL_LIGHT;
+		alt_brightness = NORMAL_LIGHT;
+		red_tint = NORMAL_LIGHT;
+		green_tint = NORMAL_LIGHT;
+		blue_tint = NORMAL_LIGHT;
+		drawer = IsometricTileTypeClass::Find_Or_Make_Drawer(NORMAL_LIGHT, NORMAL_LIGHT, NORMAL_LIGHT);
+		return;
+	}
+
+	Compute_Cell_Gpu_Base_Light(*this, brightness, tile_brightness, alt_brightness, red_tint, green_tint, blue_tint);
+
+	if (Drawer != NULL) {
+		int r_clamped = red_tint, g_clamped = green_tint, b_clamped = blue_tint;
+		Clamp_Tile_RGB(r_clamped, g_clamped, b_clamped);
+		if (Drawer->NormalRedTint == r_clamped &&
+			Drawer->NormalGreenTint == g_clamped &&
+			Drawer->NormalBlueTint == b_clamped) {
+			drawer = Drawer;
+			return;
+		}
+	}
+	drawer = IsometricTileTypeClass::Find_Or_Make_Drawer(red_tint, green_tint, blue_tint);
+}
+
+
+int CellClass::Display_Tile_Brightness(void) const
+{
+	if (!GpuSprite_Light_Frame() || Scen == NULL) {
+		return TileBrightness;
+	}
+	int brightness, tile_brightness, alt_brightness, red_tint, green_tint, blue_tint;
+	Compute_Cell_Gpu_Base_Light(*this, brightness, tile_brightness, alt_brightness, red_tint, green_tint, blue_tint);
+	return tile_brightness;
+}
+
+
+int CellClass::Display_Brightness(void) const
+{
+	if (!GpuSprite_Light_Frame() || Scen == NULL) {
+		return Brightness;
+	}
+	int brightness, tile_brightness, alt_brightness, red_tint, green_tint, blue_tint;
+	Compute_Cell_Gpu_Base_Light(*this, brightness, tile_brightness, alt_brightness, red_tint, green_tint, blue_tint);
+	return brightness;
+}
+
+
+void CellClass::Display_Tint(int & red_tint, int & green_tint, int & blue_tint) const
+{
+	if (!GpuSprite_Light_Frame() || Scen == NULL) {
+		red_tint = RedTint;
+		green_tint = GreenTint;
+		blue_tint = BlueTint;
+		return;
+	}
+	int brightness, tile_brightness, alt_brightness;
+	Compute_Cell_Gpu_Base_Light(*this, brightness, tile_brightness, alt_brightness, red_tint, green_tint, blue_tint);
+}
+
+
 /// <summary>
 /// Computes the lighting values that apply to this cell.
 /// This routine gathers the scenario's ambient light, every light source within reach of
@@ -5484,6 +5648,69 @@ bool CellClass::Is_Near_Tunnel_ES(void) const
 /// </summary>
 bool CellClass::Can_Enter_Tunnel(FootClass const * foot) const
 {
+	if (Tube < TUBE_FIRST || Tube >= Tubes.Count()) {
+		return(false);
+	}
+
+	TubeClass const * tube = Tubes[Tube];
+	if (tube == NULL || Cell(tube->Exit) == Cell(tube->Enter)) {
+		return(false);
+	}
+
+	if (TubeClass::Has_Exiting_Yield_Conflict(Tube, CellID, foot)) {
+		return(false);
+	}
+
+	bool const on_enter = (foot != NULL && foot->Get_Cell() == CellID);
+	if (!on_enter) {
+		bool has_stalled_exit = false;
+		TubeClass::Count_Tube_Occupants(Tube, &has_stalled_exit);
+		if (has_stalled_exit && TubeClass::Find_Free_Sibling_Exit(Tube, foot) == TUBE_NONE) {
+			return(false);
+		}
+
+		// Non-harvesters outside the mouth yield priority when an allied harvester within radius 3
+		// already holds a path terminating in this tunnel entrance.
+		bool const foot_is_harv = (foot != NULL && foot->RTTI == RTTI_UNIT
+			&& static_cast<UnitClass const *>(foot)->Class != NULL
+			&& (static_cast<UnitClass const *>(foot)->Class->IsToHarvest || static_cast<UnitClass const *>(foot)->Class->IsToVeinHarvest));
+		if (!foot_is_harv && foot != NULL && foot->House != NULL) {
+			for (int i = 0; i < Units.Count(); i++) {
+				UnitClass const * harv = Units[i];
+				if (harv == NULL || harv == foot || !harv->IsActive || harv->IsInLimbo || harv->CurrentTube >= TUBE_FIRST) {
+					continue;
+				}
+				if (harv->Class == NULL || (!harv->Class->IsToHarvest && !harv->Class->IsToVeinHarvest)) {
+					continue;
+				}
+				if (!foot->House->Is_Ally(harv)) {
+					continue;
+				}
+				Cell const hcell = harv->Get_Cell();
+				if (TunnelTraffic::Chebyshev(CellID.X, CellID.Y, hcell.X, hcell.Y) > 3) {
+					continue;
+				}
+				Cell walk_cell = hcell;
+				for (int step = 0; step < ARRAY_SIZE(harv->Path); step++) {
+					FacingType const face = harv->Path[step];
+					if (face == FACING_NONE) {
+						break;
+					}
+					if (face == FACING_COUNT) {
+						if (walk_cell == CellID) {
+							return(false);
+						}
+						break;
+					}
+					if (face < FACING_FIRST || face > FACING_COUNT) {
+						break;
+					}
+					walk_cell = ::Adjacent_Cell(walk_cell, face);
+				}
+			}
+		}
+	}
+
 	return(true);
 }
 
@@ -5741,6 +5968,89 @@ int CellClass::Get_Vein_Frame(void) const
 }
 
 
+static bool Vein_Edge_Connects_From(CellClass const & adjacent, int opposite_bit)
+{
+	if (adjacent.Overlay != OVERLAY_VEINS) {
+		return false;
+	}
+	if (adjacent.OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN) {
+		return true;
+	}
+	return ((adjacent.OverlayData / 3) & opposite_bit) != 0;
+}
+
+
+static bool Veinhole_Dummy_Has_Outer_Vein(CellClass const & cell)
+{
+	for (int i = 0; i < FACING_COUNT / 2; ++i) {
+		CellClass const & adjacent = cell.Adjacent_Cell(FacingType(i << FACING_45));
+		if (Vein_Edge_Connects_From(adjacent, 1 << ((i + 2) & 3))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
+static bool Veinhole_Dummy_Has_Center(CellClass const & cell)
+{
+	for (int i = 0; i < FACING_COUNT / 2; ++i) {
+		if (cell.Adjacent_Cell(FacingType(i << FACING_45)).Overlay == OVERLAY_VEINHOLE) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
+static bool Veinhole_Dummy_Is_Active(CellClass const & cell)
+{
+	if (cell.Overlay != OVERLAY_VEINHOLE_DUMMY) {
+		return false;
+	}
+	if (Veinhole_Dummy_Has_Outer_Vein(cell)) {
+		return true;
+	}
+	// Corner dummies never activate without outer veins; cardinal dummies bridge active corners into the hole.
+	if (!Veinhole_Dummy_Has_Center(cell)) {
+		return false;
+	}
+	for (int i = 0; i < FACING_COUNT / 2; ++i) {
+		CellClass const & adjacent = cell.Adjacent_Cell(FacingType(i << FACING_45));
+		if (adjacent.Overlay == OVERLAY_VEINHOLE_DUMMY && Veinhole_Dummy_Has_Outer_Vein(adjacent)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
+/// <summary>
+/// Deterministically picks the connected vein overlay frame for an OVERLAY_VEINHOLE_DUMMY cell,
+/// treating the veinhole center and surrounding active veins as neighbors. Render-only (-1 if bare).
+/// </summary>
+int CellClass::Get_Veinhole_Dummy_Vein_Data(void) const
+{
+	if (!Veinhole_Dummy_Is_Active(*this)) {
+		return -1;
+	}
+	int frame = 0;
+	for (int i = 0; i < FACING_COUNT / 2; ++i) {
+		CellClass const & adjacent = Adjacent_Cell(FacingType(i << FACING_45));
+		if (adjacent.Overlay == OVERLAY_VEINHOLE
+			|| Veinhole_Dummy_Is_Active(adjacent)
+			|| Vein_Edge_Connects_From(adjacent, 1 << ((i + 2) & 3))) {
+			frame |= 1 << i;
+		}
+	}
+	if (frame == 0) {
+		return -1;
+	}
+	unsigned const variant = (static_cast<unsigned>(CellID.X) * 7u + static_cast<unsigned>(CellID.Y) * 13u) % 3u;
+	return 3 * frame + static_cast<int>(variant);
+}
+
+
 /// <summary>
 /// May veins spread onto this cell?
 /// This routine is used by the veinhole growth logic to decide where the vein field is
@@ -5750,12 +6060,12 @@ int CellClass::Get_Vein_Frame(void) const
 /// <returns>bool; May veins be placed here?</returns>
 bool CellClass::Can_Place_Veins(void)
 {
-	if (Ramp <= RAMP_SOUTH) {
+	if (Ramp <= RAMP_STEEP_SW) {
 		if (Land != LAND_WATER && Land != LAND_ROCK && Land != LAND_ICE && Land != LAND_BEACH) {
 			if (Overlay == OVERLAY_NONE || OverlayTypes[Overlay]->IsVeins) {
 				for (int dir = FACING_N; dir < FACING_COUNT; dir += FACING_90) {
 					CellClass & adjacent = Adjacent_Cell(FacingType(dir));
-					if (adjacent.Ramp > RAMP_SOUTH && Ramp == RAMP_NONE) {
+					if (adjacent.Ramp > RAMP_STEEP_SW) {
 						if (adjacent.Overlay == OVERLAY_NONE || !OverlayTypes[adjacent.Overlay]->IsVeins) {
 							return(false);
 						}
@@ -5859,7 +6169,7 @@ void CellClass::Place_Veins(void)
 		Map.Radar_Background(CellID);
 		Overlay = OVERLAY_VEINS;
 
-		if (Ramp == RAMP_NONE) {
+		if (Ramp == RAMP_NONE || Ramp > RAMP_SOUTH) {
 			OverlayData = abs(Scen->RandomNumber()) % 3 + OVERLAYDATA_FIRST_SOLID_VEIN;
 
 			for (FacingType dir = FACING_N; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
@@ -5886,21 +6196,32 @@ void CellClass::Place_Veins(void)
 						adjacent.Recalc_Attributes();
 						Point2D origin = TacticalRect.TopLeft;
 						adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect())) - origin;
-						TacticalMap->Register_Dirty_Area(adjrect);
+						if (TacticalMap != NULL) {
+							TacticalMap->Register_Dirty_Area(adjrect);
+						}
 					}
-				} else {
+				} else if (adjacent.Ramp <= RAMP_STEEP_SW) {
 					Rect adjrect(0, 0, 0, 0);
 					adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect()));
 					adjacent.Overlay = OVERLAY_VEINS;
-					adjacent.OverlayData = 2 * adjacent.Ramp + (abs(Scen->RandomNumber()) & 1) + OVERLAYDATA_FIRST_RAMP_VEIN;
+					if (adjacent.Ramp <= RAMP_SOUTH) {
+						adjacent.OverlayData = 2 * adjacent.Ramp + (abs(Scen->RandomNumber()) & 1) + OVERLAYDATA_FIRST_RAMP_VEIN;
+					} else {
+						adjacent.OverlayData = abs(Scen->RandomNumber()) % 3 + OVERLAYDATA_FIRST_SOLID_VEIN;
+					}
+					adjacent.Recalc_Attributes();
 					adjrect = Union(adjrect, Union(adjacent.Overlay_Render_Rect(), adjacent.Overlay_Shadow_Render_Rect())) - TacticalRect.TopLeft;
-					TacticalMap->Register_Dirty_Area(adjrect);
+					if (TacticalMap != NULL) {
+						TacticalMap->Register_Dirty_Area(adjrect);
+					}
 				}
 
 				Map.Radar_Background(adjacent.CellID);
 			}
 
-			Trigger_Veins();
+			if (Ramp == RAMP_NONE) {
+				Trigger_Veins();
+			}
 		} else {
 			OverlayData = 2 * Ramp + (abs(Scen->RandomNumber()) & 1) + OVERLAYDATA_FIRST_RAMP_VEIN;
 		}
@@ -6490,8 +6811,10 @@ int CellClass::Reduce_Weed(void)
 /// </summary>
 void CellClass::Register_For_Redraw(void)
 {
-	Rect rect = Union(Union(Cell_Render_Rect(), Overlay_Render_Rect()), Overlay_Shadow_Render_Rect());
-	TacticalMap->Register_Dirty_Area(rect - TacticalRect.TopLeft);
+	if (TacticalMap != NULL) {
+		Rect rect = Union(Union(Cell_Render_Rect(), Overlay_Render_Rect()), Overlay_Shadow_Render_Rect());
+		TacticalMap->Register_Dirty_Area(rect - TacticalRect.TopLeft);
+	}
 	Map.Radar_Background(CellID);
 }
 
@@ -6595,13 +6918,23 @@ void CellClass::Unsensed_By(HousesType house)
 /// <returns>bool; Was tiberium planted or grown here?</returns>
 bool CellClass::Place_Tiberium(TiberiumType tib, int data)
 {
+	if (tib < 0 || tib >= Tiberiums.Count()) return(false);
 	TiberiumClass * tiberium = Tiberiums[tib];
+	if (tiberium == NULL || tiberium->Overlay == NULL) return(false);
+	if (data < 0) data = 0;
+
 	if (data < tiberium->FrameCount) {
 		if (Can_Tiberium_Germinate(tiberium)) {
-			if (Ramp != RAMP_NONE) {
-				new OverlayClass(OverlayTypes[tiberium->Overlay->HeapID + tiberium->Variety + 2 * Ramp + (Random_Pick(0, 1) - 2)], Fetch_CellID());
+			int const flat_variety = std::max(1, tiberium->Variety);
+			OverlayTypeClass const * otype = NULL;
+			if (Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH && tiberium->RampVariety >= 8) {
+				otype = OverlayTypes[tiberium->Overlay->HeapID + tiberium->Variety + 2 * Ramp + (Random_Pick(0, 1) - 2)];
 			} else {
-				new OverlayClass(OverlayTypes[tiberium->Overlay->HeapID + Random_Pick(0, 11)], Fetch_CellID());
+				otype = OverlayTypes[tiberium->Overlay->HeapID + Random_Pick(0, flat_variety - 1)];
+			}
+			new OverlayClass(otype, Fetch_CellID());
+			if (Tiberium_Type_Here() != tib) {
+				return(false);
 			}
 			tiberium->Queue_Growth(CellID);
 			OverlayData = data;
@@ -6613,8 +6946,10 @@ bool CellClass::Place_Tiberium(TiberiumType tib, int data)
 			if (Tiberium_Type_Here() == tib) {
 				OverlayData += data;
 				OverlayData = std::min<int>(OverlayData, tiberium->FrameCount - 1);
-				Rect rect = Union(Union(Cell_Render_Rect(), Overlay_Render_Rect()), Overlay_Shadow_Render_Rect());
-				TacticalMap->Register_Dirty_Area(rect - TacticalRect.TopLeft);
+				if (TacticalMap != NULL) {
+					Rect rect = Union(Union(Cell_Render_Rect(), Overlay_Render_Rect()), Overlay_Shadow_Render_Rect());
+					TacticalMap->Register_Dirty_Area(rect - TacticalRect.TopLeft);
+				}
 				tiberium->Queue_Spread(CellID);
 				return(true);
 			}

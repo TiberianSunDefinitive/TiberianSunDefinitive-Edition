@@ -34,4 +34,14 @@ inline bool Succeeds(int chance_percent, int roll_0_to_99)
 	return(roll_0_to_99 < chance_percent);
 }
 
+
+/// <summary>
+/// Does a destroyed object count as crewed for gas-particle visceroid spawning? Soldiers and
+/// crewed non-building objects qualify; buildings never leave a visceroid behind.
+/// </summary>
+inline bool Gas_Victim_Crewed(bool is_infantry, bool is_building, bool has_crew)
+{
+	return(is_infantry || (!is_building && has_crew));
+}
+
 }

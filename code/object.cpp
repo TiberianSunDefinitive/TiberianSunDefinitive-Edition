@@ -114,6 +114,7 @@
 #include "conquer.h"
 #include "damagekeys.h"
 #include "foot.h"
+#include "house.h"
 #include "infantry.h"
 #include "infatype.h"
 #include "inline.h"
@@ -130,6 +131,7 @@
 #include "tag.h"
 #include "tagtype.h"
 #include "tracker.h"
+#include "voc.h"
 #include "warhead.h"
 
 #include <algorithm>
@@ -312,7 +314,11 @@ void ObjectClass::AI(void)
 						anim->Set_Rate(1);
 						anim->Set_Stage(FACING_COUNT * anim->Class->RunningFrames + 1);
 						if (Map[Get_Coord()].Land_Type() == LAND_WATER) {
-							new AnimClass(Rule->SplashList[0], Get_Coord() + Coord(0, 0, 3));
+							static VocType const splash_vocs[3] = { VOC_SSPLASH1, VOC_SSPLASH2, VOC_SSPLASH3 };
+							Coord const splash_at = Get_Coord();
+							unsigned const sidx = (static_cast<unsigned>(Frame) * 19u + static_cast<unsigned>(ID) * 13u + static_cast<unsigned>(splash_at.X) + static_cast<unsigned>(splash_at.Y)) % 3u;
+							Sound_Effect(splash_vocs[sidx], splash_at);
+							new AnimClass(Rule->SplashList[0], splash_at + Coord(0, 0, 3));
 						}
 					}
 				}
@@ -1949,6 +1955,9 @@ bool ObjectClass::Paradrop(Coord const & coord)
 		*/
 		if (anim != NULL) {
 			anim->Attach_To(this);
+			if (HouseClass const * house = Owner_HouseClass()) {
+				anim->OwnerHouse = house->HeapID;
+			}
 		}
 		return(true);
 	}

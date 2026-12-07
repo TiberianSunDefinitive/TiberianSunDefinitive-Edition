@@ -40,12 +40,14 @@
 #include "inline.h"
 #include "isotype.h"
 #include "language/language.h"
+#include "lowbridge.h"
 #include "netshare.h"
 #include "nodes.h"
 #include "overtype.h"
 #include "ownrdraw.h"
 #include "pcx.h"
 #include "progress.h"
+#include "rmgsymmetry.h"
 #include "rmgtech.h"
 #include "rules.h"
 #include "smartdeform.h"
@@ -68,6 +70,10 @@
 
 #include <algorithm>
 #include <deque>
+#include <map>
+#include <set>
+#include <utility>
+#include <vector>
 
 
 bool (*RMGCallback)() = MapGen_Call_Back;
@@ -89,6 +95,604 @@ Random2Class RMGRandom;
 #define RMG_RANDOM_DOUBLE2(max_value) ((unsigned int)RMGRandom() * (1.0 / UINT_MAX)) * (double)(max_value)
 
 double Sample_Normal(double mean, double standard_dev);
+
+namespace {
+
+int Cell_Distance_Squared(Cell const & a, Cell const & b)
+{
+	int const dx = a.X - b.X;
+	int const dy = a.Y - b.Y;
+	return(dx * dx + dy * dy);
+}
+
+RMGSymmetry::Mode Symmetry_Mode()
+{
+	return((RMGSymmetry::Mode)RMGSymmetry::Clamp_Mode(RandomMapGen.SeedData.Symmetry));
+}
+
+int Symmetry_Center_Sum()
+{
+	return(RMGSymmetry::Center_Sum(RandomMapGen.LocalWidth, RandomMapGen.LocalHeight));
+}
+
+Cell Symmetry_Transform(Cell const & cell, RMGSymmetry::Mode mode, int copy)
+{
+	RMGSymmetry::Point const pt = RMGSymmetry::Transform_Cell(
+		RMGSymmetry::Point{cell.X, cell.Y}, Symmetry_Center_Sum(), mode, copy);
+	return(Cell(pt.X, pt.Y));
+}
+
+Cell Symmetry_Transform_Footprint(Cell const & anchor, int w, int h, RMGSymmetry::Mode mode, int copy)
+{
+	RMGSymmetry::Point const pt = RMGSymmetry::Transform_Footprint(
+		RMGSymmetry::Point{anchor.X, anchor.Y}, w, h, Symmetry_Center_Sum(), mode, copy);
+	return(Cell(pt.X, pt.Y));
+}
+
+int Symmetry_Orbit_Cells(Cell const & cell, RMGSymmetry::Mode mode, Cell out[4])
+{
+	int const total = RMGSymmetry::Copy_Count(mode);
+	int count = 0;
+	for (int copy = 0; copy < total; copy++) {
+		Cell const mapped = Symmetry_Transform(cell, mode, copy);
+		bool seen = false;
+		for (int i = 0; i < count; i++) {
+			if (out[i] == mapped) {
+				seen = true;
+				break;
+			}
+		}
+		if (!seen) {
+			out[count++] = mapped;
+		}
+	}
+	return(count);
+}
+
+bool Has_Symmetric_Footprint(BuildingTypeClass const * btype)
+{
+	return(btype != NULL && btype->Width() == btype->Height());
+}
+
+Cell Symmetry_Transform_Building(BuildingTypeClass const * btype, Cell const & anchor, RMGSymmetry::Mode mode, int copy)
+{
+	int const w = (btype != NULL) ? btype->Width() : 1;
+	int const h = (btype != NULL) ? btype->Height() : 1;
+	return(Symmetry_Transform_Footprint(anchor, w, h, mode, copy));
+}
+
+int Symmetry_Building_Orbit(BuildingTypeClass const * btype, Cell const & anchor, RMGSymmetry::Mode mode, Cell out[4], bool const copy_mask[4] = NULL)
+{
+	if (btype == NULL) {
+		return(0);
+	}
+	int const total = RMGSymmetry::Copy_Count(mode);
+	int count = 0;
+	for (int copy = 0; copy < total; copy++) {
+		if (copy_mask != NULL && !copy_mask[copy]) {
+			continue;
+		}
+		if (mode == RMGSymmetry::Mode::FourWay && copy >= 2 && !Has_Symmetric_Footprint(btype)) {
+			return(0);
+		}
+		Cell const mapped = Symmetry_Transform_Building(btype, anchor, mode, copy);
+		bool seen = false;
+		for (int i = 0; i < count; i++) {
+			if (out[i] == mapped) {
+				seen = true;
+				break;
+			}
+		}
+		if (!seen) {
+			out[count++] = mapped;
+		}
+	}
+	return(count);
+}
+
+bool Is_Symmetry_Active()
+{
+	return(Symmetry_Mode() != RMGSymmetry::Mode::None);
+}
+
+bool Is_Canonical_Symmetry_Cell(Cell const & cell, RMGSymmetry::Mode mode)
+{
+	if (mode == RMGSymmetry::Mode::None) {
+		return(true);
+	}
+	return(RMGSymmetry::Is_Canonical_Cell(RMGSymmetry::Point{cell.X, cell.Y}, Symmetry_Center_Sum(), mode));
+}
+
+Cell Symmetry_Canonical_Cell(Cell const & cell, RMGSymmetry::Mode mode)
+{
+	if (mode == RMGSymmetry::Mode::None) {
+		return(cell);
+	}
+	RMGSymmetry::Point const pt = RMGSymmetry::Canonical_Cell(RMGSymmetry::Point{cell.X, cell.Y}, Symmetry_Center_Sum(), mode);
+	return(Cell(pt.X, pt.Y));
+}
+
+FacingType Symmetry_Facing(FacingType facing, RMGSymmetry::Mode mode, int copy)
+{
+	return((FacingType)RMGSymmetry::Transform_Facing((int)facing, mode, copy));
+}
+
+bool Is_Building_Orbit_Distinct(BuildingTypeClass const * btype, Cell const out_cells[], int count)
+{
+	if (btype == NULL || count <= 1) {
+		return(count == 1);
+	}
+	Cell const * occ_a = btype->Occupy_List(true);
+	if (occ_a == NULL) {
+		return(false);
+	}
+	for (int i = 0; i < count; i++) {
+		for (int j = i + 1; j < count; j++) {
+			for (Cell const * a = occ_a; *a != REFRESH_EOL; a++) {
+				Cell const ca = out_cells[i] + *a;
+				for (Cell const * b = occ_a; *b != REFRESH_EOL; b++) {
+					if (ca == out_cells[j] + *b) {
+						return(false);
+					}
+				}
+			}
+		}
+	}
+	return(true);
+}
+
+void Mark_Building_And_Ring_Inviolate(BuildingClass const * building, Cell const & anchor, bool mark_ring)
+{
+	if (building == NULL || building->Class == NULL || !mark_ring) {
+		return;
+	}
+	Cell const * occ_list = building->Class->Occupy_List(true);
+	while (*occ_list != REFRESH_EOL) {
+		Cell const occ = anchor + *occ_list;
+		MapRegionClass::CellData::Set_Inviolate(occ);
+		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
+			Cell const adj = Adjacent_Cell(occ, dir);
+			if (Map.In_Local_Radar(adj)) {
+				CellClass * adj_cptr = &Map[adj];
+				if (adj_cptr->Is_Tile_Clear() && adj_cptr->Cell_Occupier() == NULL) {
+					adj_cptr->Overlay = OVERLAY_NONE;
+					adj_cptr->OverlayData = 0;
+					MapRegionClass::CellData::Set_Inviolate(adj);
+				}
+			}
+		}
+		occ_list++;
+	}
+}
+
+template<class SiteOk>
+bool Place_Building_Orbit(StructType bindex, HouseClass * house, Cell const & anchor, double health_ratio, RMGSymmetry::Mode mode, bool mark_ring, SiteOk && site_ok, std::vector<BuildingClass *> * out_placed = NULL, bool const copy_mask[4] = NULL)
+{
+	if (bindex == STRUCT_NONE || house == NULL) {
+		return(false);
+	}
+	BuildingTypeClass * btype = BuildingTypes[bindex];
+	if (btype == NULL) {
+		return(false);
+	}
+
+	Cell out_cells[4];
+	int const count = Symmetry_Building_Orbit(btype, anchor, mode, out_cells, copy_mask);
+	if (count <= 0 || !Is_Building_Orbit_Distinct(btype, out_cells, count)) {
+		return(false);
+	}
+	for (int i = 0; i < count; i++) {
+		if (!site_ok(out_cells[i])) {
+			return(false);
+		}
+	}
+
+	BuildingClass * created[4] = {NULL, NULL, NULL, NULL};
+	for (int i = 0; i < count; i++) {
+		created[i] = new BuildingClass(btype, house);
+		if (created[i] == NULL || !created[i]->Unlimbo(Coord(out_cells[i], 0))) {
+			if (created[i] != NULL) {
+				delete created[i];
+				created[i] = NULL;
+			}
+			for (int j = i - 1; j >= 0; j--) {
+				created[j]->Limbo();
+				delete created[j];
+			}
+			return(false);
+		}
+	}
+
+	for (int i = 0; i < count; i++) {
+		created[i]->Strength = (int)((double)created[i]->Class->MaxStrength * health_ratio);
+		created[i]->Mark(MARK_CHANGE);
+		Mark_Building_And_Ring_Inviolate(created[i], out_cells[i], mark_ring);
+		if (out_placed != NULL) {
+			out_placed->push_back(created[i]);
+		}
+	}
+	return(true);
+}
+
+void Mirror_Water_Or_Ice_Region(int source_region, int dest_region, bool is_ice, RMGSymmetry::Mode mode)
+{
+	if (mode == RMGSymmetry::Mode::None) {
+		return;
+	}
+	struct RawTile {
+		Cell Pos;
+		IsometricTileType Tile;
+		unsigned char SubTile;
+	};
+	std::vector<RawTile> cells;
+	Map.Reset_Iterator();
+	for (CellClass * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
+		Cell const c = cptr->CellID;
+		if (MapRegionClass::CellData::Get_Region(c) == source_region) {
+			cells.push_back(RawTile{c, cptr->ITType, cptr->SubTile});
+			MapRegionClass::CellData::Set_Region(c, dest_region);
+			if (is_ice) {
+				cptr->IsIceGrowthAllowed = true;
+			}
+		}
+	}
+
+	int const copy_count = RMGSymmetry::Copy_Count(mode);
+	for (RawTile const & src : cells) {
+		for (int copy = 1; copy < copy_count; copy++) {
+			Cell const tc = Symmetry_Transform(src.Pos, mode, copy);
+			if (My_In_Radar(tc)) {
+				CellClass & dst = Map[tc];
+				dst.ITType = src.Tile;
+				dst.SubTile = src.SubTile;
+				if (is_ice) {
+					dst.IsIceGrowthAllowed = true;
+				}
+				MapRegionClass::CellData::Set_Region(tc, dest_region);
+			}
+		}
+	}
+}
+
+bool Symmetrize_Cell_Heights(RMGSymmetry::Mode mode, bool merge_max)
+{
+	if (mode == RMGSymmetry::Mode::None) {
+		return(false);
+	}
+	bool changed = false;
+	int const copy_count = RMGSymmetry::Copy_Count(mode);
+	Map.Reset_Iterator();
+	for (CellClass * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
+		Cell const c = cptr->CellID;
+		if (!My_In_Radar(c) || !Is_Canonical_Symmetry_Cell(c, mode)) {
+			continue;
+		}
+		Cell orb[4];
+		int n = 0;
+		bool has_water = false;
+		for (int copy = 0; copy < copy_count; copy++) {
+			Cell const tc = Symmetry_Transform(c, mode, copy);
+			if (!My_In_Radar(tc)) {
+				continue;
+			}
+			bool seen = false;
+			for (int i = 0; i < n; i++) {
+				if (orb[i] == tc) {
+					seen = true;
+					break;
+				}
+			}
+			if (!seen) {
+				orb[n++] = tc;
+				if (Map[tc].Is_Tile_With_Water() || Map[tc].Is_Tile_Swamp()) {
+					has_water = true;
+				}
+			}
+		}
+		if (has_water || n <= 1) {
+			continue;
+		}
+		char target_h = Map[orb[0]].Height;
+		if (merge_max) {
+			for (int i = 1; i < n; i++) {
+				if (Map[orb[i]].Height > target_h) {
+					target_h = Map[orb[i]].Height;
+				}
+			}
+		}
+		for (int i = 0; i < n; i++) {
+			if (Map[orb[i]].Height != target_h) {
+				Map[orb[i]].Height = target_h;
+				changed = true;
+			}
+		}
+	}
+	return(changed);
+}
+
+void Symmetrize_Hill_Heights(RMGSymmetry::Mode mode)
+{
+	if (mode == RMGSymmetry::Mode::None) {
+		return;
+	}
+	int const copy_count = RMGSymmetry::Copy_Count(mode);
+	Map.Reset_Iterator();
+	for (CellClass * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
+		Cell const c = cptr->CellID;
+		if (!My_In_Radar(c) || !Is_Canonical_Symmetry_Cell(c, mode)) {
+			continue;
+		}
+		char const h = MapRegionClass::Get_Cell_Data(c).HillHeight;
+		for (int copy = 1; copy < copy_count; copy++) {
+			Cell const tc = Symmetry_Transform(c, mode, copy);
+			if (My_In_Radar(tc)) {
+				MapRegionClass::CellData & tdata = MapRegionClass::Get_Cell_Data(tc);
+				tdata.HillHeight = tdata.Inviolate ? 0 : h;
+			}
+		}
+	}
+}
+
+Rect Ramp_Bounds_For_Spec(RMGSymmetry::RampSpec const & spec)
+{
+	Cell const c1(spec.C1.X, spec.C1.Y);
+	Cell const c2(spec.C2.X, spec.C2.Y);
+	switch (spec.Kind) {
+		case RMGSymmetry::RampKind::South:
+			return(Rect(c1.X - 5, std::min(c1.Y, c2.Y) - 3, c2.X - c1.X + 9, std::max(c1.Y, c2.Y) - std::min(c1.Y, c2.Y) + 11));
+		case RMGSymmetry::RampKind::East:
+			return(Rect(std::min(c1.X, c2.X) - 3, c2.Y - 4, std::max(c1.X, c2.X) - std::min(c1.X, c2.X) + 11, c1.Y - c2.Y + 9));
+		case RMGSymmetry::RampKind::North:
+			return(Rect(c2.X - 4, std::min(c1.Y, c2.Y) - 7, c1.X - c2.X + 8, std::max(c1.Y, c2.Y) - std::min(c1.Y, c2.Y) + 11));
+		case RMGSymmetry::RampKind::West:
+			return(Rect(std::min(c1.X, c2.X) - 7, c1.Y - 4, std::max(c1.X, c2.X) - std::min(c1.X, c2.X) + 11, c2.Y - c1.Y + 9));
+		case RMGSymmetry::RampKind::CornerSE:
+			if (c2.X - c1.X < 3 || c1.Y - c2.Y < 3) return(Rect());
+			return(Rect(c1.X - 2, c2.Y - 2, (c2.X - c1.X) + 10, (c1.Y - c2.Y) + 10));
+		case RMGSymmetry::RampKind::CornerNE:
+			if (c1.X - c2.X < 3 || c1.Y - c2.Y < 3) return(Rect());
+			return(Rect(c2.X - 2, c2.Y - 7, (c1.X - c2.X) + 10, (c1.Y - c2.Y) + 10));
+		case RMGSymmetry::RampKind::CornerNW:
+			if (c1.X - c2.X < 3 || c2.Y - c1.Y < 3) return(Rect());
+			return(Rect(c2.X - 7, c1.Y - 7, (c1.X - c2.X) + 10, (c2.Y - c1.Y) + 10));
+		case RMGSymmetry::RampKind::CornerSW:
+			if (c2.X - c1.X < 3 || c2.Y - c1.Y < 3) return(Rect());
+			return(Rect(c1.X - 7, c1.Y - 4, (c2.X - c1.X) + 10, (c2.Y - c1.Y) + 10));
+	}
+	return(Rect());
+}
+
+bool Rects_Overlap(Rect const & a, Rect const & b)
+{
+	return(a.X < b.X + b.Width && a.X + a.Width > b.X && a.Y < b.Y + b.Height && a.Y + a.Height > b.Y);
+}
+
+void Transform_Footprint_Dims(int w, int h, RMGSymmetry::Mode mode, int copy, int & out_w, int & out_h)
+{
+	if (mode == RMGSymmetry::Mode::FourWay && (copy == 2 || copy == 3)) {
+		out_w = h;
+		out_h = w;
+	} else {
+		out_w = w;
+		out_h = h;
+	}
+}
+
+bool Transform_Paved_Road_Tile(IsometricTileType ittype, Cell const & origin, RMGSymmetry::Mode mode, int copy, IsometricTileType & out_tile, Cell & out_origin)
+{
+	if (ittype < 0 || ittype >= IsometricTileTypes.Count() || IsometricTileTypes[ittype] == NULL) {
+		return(false);
+	}
+	IsometricTileTypeClass const * itype = IsometricTileTypes[ittype];
+	int const w = itype->Width;
+	int const h = itype->Height;
+	int tw = w;
+	int th = h;
+	Transform_Footprint_Dims(w, h, mode, copy, tw, th);
+	out_origin = Symmetry_Transform_Footprint(origin, w, h, mode, copy);
+	if (mode == RMGSymmetry::Mode::None || copy == 0) {
+		out_tile = ittype;
+		return(true);
+	}
+
+	int const pr = IsometricTileTypeClass::PavedRoads;
+	int const pre = IsometricTileTypeClass::PavedRoadEnds;
+	int const med = IsometricTileTypeClass::Medians;
+
+	auto map_180 = [&](IsometricTileType t) -> IsometricTileType {
+		if (t == pr + 5) return((IsometricTileType)(pr + 7));
+		if (t == pr + 7) return((IsometricTileType)(pr + 5));
+		if (t == pr + 9) return((IsometricTileType)(pr + 10));
+		if (t == pr + 10) return((IsometricTileType)(pr + 9));
+		if (t == pr + 12) return((IsometricTileType)(pr + 13));
+		if (t == pr + 13) return((IsometricTileType)(pr + 12));
+		if (t == pre + 0) return((IsometricTileType)(pre + 2));
+		if (t == pre + 2) return((IsometricTileType)(pre + 0));
+		if (t == pre + 1) return((IsometricTileType)(pre + 3));
+		if (t == pre + 3) return((IsometricTileType)(pre + 1));
+		return(t);
+	};
+
+	auto map_swap = [&](IsometricTileType t) -> IsometricTileType {
+		if (t == pr + 0) return((IsometricTileType)(pr + 1));
+		if (t == pr + 1) return((IsometricTileType)(pr + 0));
+		if (t == pr + 3) return((IsometricTileType)(pr + 3));
+		if (t == pr + 5 || t == pr + 7) return((IsometricTileType)(pr + 3));
+		if (t == pr + 9) return((IsometricTileType)(pr + 13));
+		if (t == pr + 13) return((IsometricTileType)(pr + 9));
+		if (t == pr + 10) return((IsometricTileType)(pr + 12));
+		if (t == pr + 12) return((IsometricTileType)(pr + 10));
+		if (t == pre + 0) return((IsometricTileType)(pre + 3));
+		if (t == pre + 3) return((IsometricTileType)(pre + 0));
+		if (t == pre + 2) return((IsometricTileType)(pre + 1));
+		if (t == pre + 1) return((IsometricTileType)(pre + 2));
+		if (t >= med && t < med + 20) return(IsometricTileTypeClass::PaveTile);
+		return(t);
+	};
+
+	IsometricTileType result = ittype;
+	if (copy == 1) {
+		result = map_180(result);
+	} else if (copy == 2) {
+		result = map_swap(result);
+	} else if (copy == 3) {
+		result = map_180(map_swap(result));
+	}
+
+	if (result < 0 || result >= IsometricTileTypes.Count() || IsometricTileTypes[result] == NULL) {
+		return(false);
+	}
+	if (IsometricTileTypes[result]->Width != tw || IsometricTileTypes[result]->Height != th) {
+		if (w == h && tw == th && result != IsometricTileTypeClass::PaveTile) {
+			return(false);
+		}
+		if (IsometricTileTypes[result]->Width != tw || IsometricTileTypes[result]->Height != th) {
+			return(false);
+		}
+	}
+	out_tile = result;
+	return(true);
+}
+
+void Place_Symmetric_Paved_Tile(IsometricTileType ittype, Cell const & base, RMGSymmetry::Mode mode)
+{
+	MapGeneratorClass::Place_Tile(ittype, base);
+	if (mode == RMGSymmetry::Mode::None) {
+		return;
+	}
+	int const copies = RMGSymmetry::Copy_Count(mode);
+	for (int copy = 1; copy < copies; copy++) {
+		IsometricTileType mapped = ISOTILE_NONE;
+		Cell mapped_cell;
+		if (Transform_Paved_Road_Tile(ittype, base, mode, copy, mapped, mapped_cell)) {
+			IsometricTileTypeClass const * mt = IsometricTileTypes[mapped];
+			if (mt != NULL && MapGeneratorClass::Is_Cell_Area_Clear(Rect(mapped_cell.X, mapped_cell.Y, mt->Width, mt->Height), false)) {
+				MapGeneratorClass::Place_Tile(mapped, mapped_cell);
+			} else if (mt != NULL && My_In_Radar(mapped_cell)) {
+				bool ok = true;
+				for (int y = 0; y < mt->Height && ok; y++) {
+					for (int x = 0; x < mt->Width && ok; x++) {
+						Cell const c = mapped_cell + Cell(x, y);
+						if (!My_In_Radar(c) || Map[c].Is_Tile_With_Water() || Map[c].Is_Tile_Cliff()
+							|| Map[c].Overlay != OVERLAY_NONE || Map[c].Cell_Occupier() != NULL
+							|| Map[c].Height != Map[base].Height) {
+							ok = false;
+						}
+					}
+				}
+				if (ok) {
+					MapGeneratorClass::Place_Tile(mapped, mapped_cell);
+				}
+			}
+		}
+	}
+}
+
+std::set<std::pair<int, int>> * ActiveBridgedPairs = NULL;
+std::map<std::pair<int, int>, int> * ActiveRampCounts = NULL;
+
+bool Carve_Ramp_Spec(MapRegionClass * hi_region, RMGSymmetry::RampSpec const & spec, int lo_id)
+{
+	if (hi_region == NULL) {
+		return(false);
+	}
+	Cell const c1(spec.C1.X, spec.C1.Y);
+	Cell const c2(spec.C2.X, spec.C2.Y);
+	switch (spec.Kind) {
+		case RMGSymmetry::RampKind::South:    return(hi_region->Build_South_Ramp(c1, c2, lo_id));
+		case RMGSymmetry::RampKind::East:     return(hi_region->Build_East_Ramp(c1, c2, lo_id));
+		case RMGSymmetry::RampKind::North:    return(hi_region->Build_North_Ramp(c1, c2, lo_id));
+		case RMGSymmetry::RampKind::West:     return(hi_region->Build_West_Ramp(c1, c2, lo_id));
+		case RMGSymmetry::RampKind::CornerSE: return(hi_region->Build_Corner_Ramp_SE(c1, c2, lo_id));
+		case RMGSymmetry::RampKind::CornerNE: return(hi_region->Build_Corner_Ramp_NE(c1, c2, lo_id));
+		case RMGSymmetry::RampKind::CornerNW: return(hi_region->Build_Corner_Ramp_NW(c1, c2, lo_id));
+		case RMGSymmetry::RampKind::CornerSW: return(hi_region->Build_Corner_Ramp_SW(c1, c2, lo_id));
+	}
+	return(false);
+}
+
+void Mirror_Tiberium_Patch(int patch_id, RMGSymmetry::Mode mode, bool const copy_mask[4] = NULL)
+{
+	if (mode == RMGSymmetry::Mode::None) {
+		return;
+	}
+	struct TibCellInfo {
+		Cell Pos;
+		OverlayType Overlay;
+		unsigned char OverlayData;
+		TerrainTypeClass const * Terrain;
+		UnitTypeClass const * Unit;
+		InfantryTypeClass const * Infantry;
+	};
+	std::vector<TibCellInfo> src_cells;
+	Map.Reset_Iterator();
+	for (CellClass * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
+		Cell const c = cptr->CellID;
+		if (RandomMapGen.Get_Cell_Data_Spread(c) != patch_id) {
+			continue;
+		}
+		TibCellInfo info{};
+		info.Pos = c;
+		info.Overlay = (cptr->Tiberium_Type_Here() != TIBERIUM_NONE) ? cptr->Overlay : OVERLAY_NONE;
+		info.OverlayData = cptr->OverlayData;
+		TerrainClass * terr = cptr->Cell_Terrain(false);
+		info.Terrain = (terr != NULL) ? terr->Class : NULL;
+		ObjectClass * occ = cptr->Cell_Occupier();
+		if (occ != NULL && occ->What_Am_I() == RTTI_UNIT) {
+			info.Unit = ((UnitClass *)occ)->Class;
+		} else if (occ != NULL && occ->What_Am_I() == RTTI_INFANTRY) {
+			info.Infantry = ((InfantryClass *)occ)->Class;
+		}
+		if (info.Overlay != OVERLAY_NONE || info.Terrain != NULL || info.Unit != NULL || info.Infantry != NULL) {
+			src_cells.push_back(info);
+		}
+	}
+
+	HouseClass * neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+	int const total_copies = RMGSymmetry::Copy_Count(mode);
+	for (TibCellInfo const & src : src_cells) {
+		for (int copy = 1; copy < total_copies; copy++) {
+			if (copy_mask != NULL && !copy_mask[copy]) {
+				continue;
+			}
+			Cell const tc = Symmetry_Transform(src.Pos, mode, copy);
+			if (tc == src.Pos || !Map.In_Local_Radar(tc, true)) {
+				continue;
+			}
+			CellClass * dst = &Map[tc];
+			if (!dst->Is_Tile_Clear() || !MapRegionClass::CellData::Is_Not_Inviolate(tc)) {
+				continue;
+			}
+			if (src.Terrain != NULL) {
+				if (dst->Cell_Terrain(false) == NULL && dst->Cell_Occupier() == NULL) {
+					dst->Overlay = OVERLAY_NONE;
+					dst->OverlayData = 0;
+					new TerrainClass(src.Terrain, tc);
+				}
+			} else if (src.Overlay != OVERLAY_NONE) {
+				if (dst->Overlay == OVERLAY_NONE && dst->Cell_Terrain(false) == NULL) {
+					dst->Overlay = src.Overlay;
+					dst->OverlayData = src.OverlayData;
+				}
+			}
+			if (neutral != NULL && dst->Cell_Occupier() == NULL) {
+				if (src.Unit != NULL) {
+					UnitClass * u = new UnitClass(src.Unit, neutral);
+					if (!u->Unlimbo(tc.As_Coord(), (Dir256)(Symmetry_Facing(FACING_N, mode, copy) * DIR_STEP_8))) {
+						delete u;
+					}
+				} else if (src.Infantry != NULL) {
+					InfantryClass * inf = new InfantryClass(src.Infantry, neutral);
+					if (!inf->Unlimbo(tc.As_Coord(), (Dir256)(Symmetry_Facing(FACING_N, mode, copy) * DIR_STEP_8))) {
+						delete inf;
+					}
+				}
+			}
+		}
+	}
+}
+
+} // namespace
 
 
 
@@ -1443,10 +2047,31 @@ void MapRegionClass::Mark_Interior_Cells(void)
 /// <returns>bool; Always true.</returns>
 bool MapRegionClass::Make_Regions(void)
 {
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	if (sym != RMGSymmetry::Mode::None) {
+		Symmetrize_Cell_Heights(sym, false);
+	}
 	bool success = RandomMapGen.Expand_All_High_Ground();
+	if (success && sym != RMGSymmetry::Mode::None) {
+		for (int pass = 0; pass < 3; pass++) {
+			if (!Symmetrize_Cell_Heights(sym, true)) {
+				break;
+			}
+			if (!RandomMapGen.Expand_All_High_Ground()) {
+				success = false;
+				break;
+			}
+		}
+	}
 	Destroy_Cell_Regions();
 	Create_Land_Regions(false);
 	if (success) {
+		std::set<std::pair<int, int>> bridged_pairs;
+		std::map<std::pair<int, int>, int> ramp_counts;
+		if (sym != RMGSymmetry::Mode::None) {
+			ActiveBridgedPairs = &bridged_pairs;
+			ActiveRampCounts = &ramp_counts;
+		}
 		int i;
 		for (i = 0; i < MapRegions.Count(); i++) {
 			MapRegions[i]->Build_Neighbor_Regions();
@@ -1458,6 +2083,8 @@ bool MapRegionClass::Make_Regions(void)
 			delete MapRegions[i]->NeighborRegions;
 			MapRegions[i]->NeighborRegions = NULL;
 		}
+		ActiveBridgedPairs = NULL;
+		ActiveRampCounts = NULL;
 	}
 	return(true);
 }
@@ -1518,6 +2145,12 @@ bool MapRegionClass::Connect_Regions_With_Bridge(MapRegionClass * region1, MapRe
 {
 	int id1 = region1->ID;
 	int id2 = region2->ID;
+	if (ActiveBridgedPairs != NULL) {
+		std::pair<int, int> const key(std::min(id1, id2), std::max(id1, id2));
+		if (ActiveBridgedPairs->count(key) != 0) {
+			return(true);
+		}
+	}
 
 	int tries = 0;
 	bool result = false;
@@ -1684,78 +2317,143 @@ bool MapRegionClass::Connect_Regions_With_Bridge(MapRegionClass * region1, MapRe
 		}
 
 		if (bridge.Is_Valid()) {
-			if (allow_rect3) {
-				if (Is_Bridge_Allowed(bridge)) {
-					for (int y = bridge.Y; y < bridge.Y + bridge.Height; y++) {
-						for (int x = bridge.X; x < bridge.X + bridge.Width; x++) {
-							if (x == bridge.X) {
+			RMGSymmetry::Mode const sym = Symmetry_Mode();
+			auto stamp_single_bridge = [&](Rect const & b, bool horizontal, bool cap_a, bool cap_b) {
+				if (horizontal) {
+					for (int y = b.Y; y < b.Y + b.Height; y++) {
+						for (int x = b.X; x < b.X + b.Width; x++) {
+							if (x == b.X) {
 								Map[Cell(x, y)].Overlay = OVERLAY_LOWBRIDGE_21;
-							} else if (x == bridge.X + bridge.Width - 1) {
+							} else if (x == b.X + b.Width - 1) {
 								Map[Cell(x, y)].Overlay = OVERLAY_LOWBRIDGE_19;
 							} else {
 								Map[Cell(x, y)].Overlay = (OverlayType)(OVERLAY_LOWBRIDGE_01 + (x % 4));
 							}
-							Map[Cell(x, y)].OverlayData = y - bridge.Y;
+							Map[Cell(x, y)].OverlayData = y - b.Y;
 						}
 					}
 
-					if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(bridge.X + bridge.Width, bridge.Y - 2, 6, 6), false) && Pick_Random_UInt(0, 1)) {
-						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 10), Cell(bridge.X + bridge.Width, bridge.Y));
+					if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(b.X + b.Width, b.Y - 2, 6, 6), false) && cap_a) {
+						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 10), Cell(b.X + b.Width, b.Y));
 					} else {
-						MapGeneratorClass::Place_Tile(IsometricTileTypeClass::PavedRoadEnds, Cell(bridge.X + bridge.Width, bridge.Y));
+						MapGeneratorClass::Place_Tile(IsometricTileTypeClass::PavedRoadEnds, Cell(b.X + b.Width, b.Y));
 					}
 
-					if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(bridge.X - 6, bridge.Y - 2, 6, 6), false) && Pick_Random_UInt(0, 1)) {
-						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 9), Cell(bridge.X - 4, bridge.Y));
+					if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(b.X - 6, b.Y - 2, 6, 6), false) && cap_b) {
+						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 9), Cell(b.X - 4, b.Y));
 					} else {
-						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 2), Cell(bridge.X - 1, bridge.Y));
+						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 2), Cell(b.X - 1, b.Y));
 					}
 
-					if (!Place_Bridge_Hut(Rect(bridge.X, bridge.Y - 1, 2, 5))) {
-						Place_Bridge_Hut(Rect(bridge.X - 1, bridge.Y - 2, 3, 7));
+					if (!Place_Bridge_Hut(Rect(b.X, b.Y - 1, 2, 5))) {
+						Place_Bridge_Hut(Rect(b.X - 1, b.Y - 2, 3, 7));
 					}
 
-					if (!Place_Bridge_Hut(Rect(bridge.X + bridge.Width - 2, bridge.Y - 1, 2, 5))) {
-						Place_Bridge_Hut(Rect(bridge.X + bridge.Width - 2, bridge.Y - 2, 3, 7));
+					if (!Place_Bridge_Hut(Rect(b.X + b.Width - 2, b.Y - 1, 2, 5))) {
+						Place_Bridge_Hut(Rect(b.X + b.Width - 2, b.Y - 2, 3, 7));
+					}
+				} else {
+					for (int y = b.Y; y < b.Y + b.Height; y++) {
+						for (int x = b.X; x < b.X + b.Width; x++) {
+							if (y == b.Y) {
+								Map[Cell(x, y)].Overlay = OVERLAY_LOWBRIDGE_23;
+							} else if (y == b.Y + b.Height - 1) {
+								Map[Cell(x, y)].Overlay = OVERLAY_LOWBRIDGE_25;
+							} else {
+								Map[Cell(x, y)].Overlay = (OverlayType)(OVERLAY_LOWBRIDGE_10 + (y % 4));
+							}
+							Map[Cell(x, y)].OverlayData = x - b.X;
+						}
 					}
 
+					if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(b.X - 2, b.Y - 6, 7, 6), false) && cap_a) {
+						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 13), Cell(b.X, b.Y - 4));
+					} else {
+						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 1), Cell(b.X, b.Y - 1));
+					}
+
+					if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(b.X - 2, b.Y + b.Height, 7, 6), false) && cap_b) {
+						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 12), Cell(b.X, b.Y + b.Height));
+					} else {
+						MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 3), Cell(b.X, b.Y + b.Height));
+					}
+
+					if (!Place_Bridge_Hut(Rect(b.X - 1, b.Y, 5, 2))) {
+						Place_Bridge_Hut(Rect(b.X - 2, b.Y - 1, 7, 3));
+					}
+
+					if (!Place_Bridge_Hut(Rect(b.X - 1, b.Y + b.Height - 2, 5, 2))) {
+						Place_Bridge_Hut(Rect(b.X - 2, b.Y + b.Height - 2, 7, 3));
+					}
+				}
+			};
+
+			bool const is_horiz = allow_rect3;
+			bool const base_ok = (is_horiz || (bridge.Height > 0 && allow_rect1)) && Is_Bridge_Allowed(bridge);
+			if (base_ok && sym == RMGSymmetry::Mode::None) {
+				bool const cap_a = Pick_Random_UInt(0, 1) != 0;
+				bool const cap_b = Pick_Random_UInt(0, 1) != 0;
+				stamp_single_bridge(bridge, is_horiz, cap_a, cap_b);
+				result = true;
+			} else if (base_ok) {
+				Rect copy_rects[4];
+				bool copy_horiz[4];
+				int n = 0;
+				bool all_ok = true;
+				int const total_copies = RMGSymmetry::Copy_Count(sym);
+				for (int copy = 0; copy < total_copies; copy++) {
+					int tw = bridge.Width;
+					int th = bridge.Height;
+					Transform_Footprint_Dims(bridge.Width, bridge.Height, sym, copy, tw, th);
+					Cell const pt = Symmetry_Transform_Footprint(Cell(bridge.X, bridge.Y), bridge.Width, bridge.Height, sym, copy);
+					Rect const rk(pt.X, pt.Y, tw, th);
+					bool const hk = (sym == RMGSymmetry::Mode::FourWay && copy >= 2) ? !is_horiz : is_horiz;
+					bool seen = false;
+					for (int j = 0; j < n; j++) {
+						if (copy_rects[j].X == rk.X && copy_rects[j].Y == rk.Y && copy_rects[j].Width == rk.Width && copy_rects[j].Height == rk.Height) {
+							seen = true;
+							break;
+						}
+						if (Rects_Overlap(copy_rects[j], rk)) {
+							all_ok = false;
+							break;
+						}
+					}
+					if (!all_ok) break;
+					if (!seen) {
+						if (!Is_Bridge_Allowed(rk)) {
+							all_ok = false;
+							break;
+						}
+						Rect const app_a = hk ? Rect(rk.X - 3, rk.Y, 3, 3) : Rect(rk.X, rk.Y - 3, 3, 3);
+						Rect const app_b = hk ? Rect(rk.X + rk.Width, rk.Y, 3, 3) : Rect(rk.X, rk.Y + rk.Height, 3, 3);
+						if (!MapGeneratorClass::Can_Place_Paved_Road(app_a, false, false) || !MapGeneratorClass::Can_Place_Paved_Road(app_b, false, false)) {
+							all_ok = false;
+							break;
+						}
+						copy_rects[n] = rk;
+						copy_horiz[n] = hk;
+						n++;
+					}
+				}
+				if (all_ok && n > 0) {
+					bool const cap_a = Pick_Random_UInt(0, 1) != 0;
+					bool const cap_b = Pick_Random_UInt(0, 1) != 0;
+					for (int k = 0; k < n; k++) {
+						if (ActiveBridgedPairs != NULL) {
+							Rect const & rk = copy_rects[k];
+							Cell const e1 = copy_horiz[k] ? Cell(rk.X - 1, rk.Y + 1) : Cell(rk.X + 1, rk.Y - 1);
+							Cell const e2 = copy_horiz[k] ? Cell(rk.X + rk.Width, rk.Y + 1) : Cell(rk.X + 1, rk.Y + rk.Height);
+							int const r_a = CellData::Get_Region(e1);
+							int const r_b = CellData::Get_Region(e2);
+							if (r_a >= 0 && r_b >= 0) {
+								ActiveBridgedPairs->insert(std::make_pair(std::min(r_a, r_b), std::max(r_a, r_b)));
+							}
+						}
+						stamp_single_bridge(copy_rects[k], copy_horiz[k], cap_a, cap_b);
+					}
 					result = true;
 				}
-			} else if (bridge.Height > 0 && allow_rect1 && Is_Bridge_Allowed(bridge)) {
-				for (int y = bridge.Y; y < bridge.Y + bridge.Height; y++) {
-					for (int x = bridge.X; x < bridge.X + bridge.Width; x++) {
-						if (y == bridge.Y) {
-							Map[Cell(x, y)].Overlay = OVERLAY_LOWBRIDGE_23;
-						} else if (y == bridge.Y + bridge.Height - 1) {
-							Map[Cell(x, y)].Overlay = OVERLAY_LOWBRIDGE_25;
-						} else {
-							Map[Cell(x, y)].Overlay = (OverlayType)(OVERLAY_LOWBRIDGE_10 + (y % 4));
-						}
-						Map[Cell(x, y)].OverlayData = x - bridge.X;
-					}
-				}
-
-				if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(bridge.X - 2, bridge.Y - 6, 7, 6), false) && Pick_Random_UInt(0, 1)) {
-					MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 13), Cell(bridge.X, bridge.Y - 4));
-				} else {
-					MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 1), Cell(bridge.X, bridge.Y - 1));
-				}
-
-				if (MapGeneratorClass::Can_Place_Paved_Road_End(Rect(bridge.X - 2, bridge.Y + bridge.Height, 7, 6), false) && Pick_Random_UInt(0, 1)) {
-					MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 12), Cell(bridge.X, bridge.Y + bridge.Height));
-				} else {
-					MapGeneratorClass::Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 3), Cell(bridge.X, bridge.Y + bridge.Height));
-				}
-
-				if (!Place_Bridge_Hut(Rect(bridge.X - 1, bridge.Y, 5, 2))) {
-					Place_Bridge_Hut(Rect(bridge.X - 2, bridge.Y - 1, 7, 3));
-				}
-
-				if (!Place_Bridge_Hut(Rect(bridge.X - 1, bridge.Y + bridge.Height - 2, 5, 2))) {
-					Place_Bridge_Hut(Rect(bridge.X - 2, bridge.Y + bridge.Height - 2, 7, 3));
-				}
-
-				result = true;
 			}
 		}
 
@@ -1820,6 +2518,9 @@ bool MapRegionClass::Place_Bridge_Hut(Rect const & rect) const
 			CellClass *cptr = &Map[Cell(x,y)];
 			if (cptr->Overlay == OVERLAY_NONE && cptr->Is_Tile_Clear() && cptr->Cell_Occupier() == NULL) {
 				HouseClass *hptr = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+				if (hptr == NULL) {
+					return(false);
+				}
 				StructType caba = BuildingTypeClass::From_Name("CABHUT");
 				if (caba != STRUCT_NONE) {
 					BuildingClass *thehut = new BuildingClass(BuildingTypes[caba], hptr);
@@ -1883,7 +2584,8 @@ void MapRegionClass::Make_Region_Connections(void)
 		for (int i = 0; i < NeighborRegions->Count(); i++) {
 			MapRegionClass * region = From_ID((*NeighborRegions)[i]);
 			if (region->ID > ID && region->CellHeight != CellHeight) {
-				int total = 0;
+				std::pair<int, int> const pair_key(std::min(ID, region->ID), std::max(ID, region->ID));
+				int total = (ActiveRampCounts != NULL) ? (*ActiveRampCounts)[pair_key] : 0;
 				int target = ((int)Pick_Random_UInt(0, 100) < RandomMapGen.SeedData.Accessibility ? Pick_Random_UInt(1, 2) : 0) + 1;
 
 				int tries = 0;
@@ -1897,7 +2599,12 @@ void MapRegionClass::Make_Region_Connections(void)
 				while (total < target && tries < 100) {
 					Cell cell = (*cells)[Pick_Random_UInt(0, cells->Count() - 1)];
 					if (Map.In_Local_Radar(cell)) {
-						total += region2->Connect_Regions_With_Ramp(cell, id2, (tries > 50)) ? 1 : 0;
+						if (region2->Connect_Regions_With_Ramp(cell, id2, (tries > 50))) {
+							total++;
+							if (ActiveRampCounts != NULL) {
+								total = (*ActiveRampCounts)[pair_key];
+							}
+						}
 					}
 					tries++;
 				}
@@ -1941,6 +2648,94 @@ bool MapRegionClass::Connect_Regions_With_Ramp(Cell const & cell, int region_id,
 	{
 		Cell c1;
 		Cell c2;
+		RMGSymmetry::Mode const sym = Symmetry_Mode();
+		auto try_ramp = [&](RMGSymmetry::RampKind kind, Cell const & rc1, Cell const & rc2) -> bool {
+			RMGSymmetry::RampSpec const base{kind, RMGSymmetry::Point{rc1.X, rc1.Y}, RMGSymmetry::Point{rc2.X, rc2.Y}};
+			if (sym == RMGSymmetry::Mode::None) {
+				return(Carve_Ramp_Spec(this, base, region_id));
+			}
+			MapRegionClass * lo_base = From_ID(region_id);
+			if (lo_base == NULL || lo_base->CellHeight >= CellHeight) {
+				return(false);
+			}
+			int const total_copies = RMGSymmetry::Copy_Count(sym);
+			RMGSymmetry::RampSpec specs[4];
+			Rect bounds[4];
+			int hi_ids[4];
+			int lo_ids[4];
+			int n = 0;
+			int const csum = Symmetry_Center_Sum();
+			for (int copy = 0; copy < total_copies; copy++) {
+				RMGSymmetry::RampSpec const sk = RMGSymmetry::Transform_Ramp(base, csum, sym, copy);
+				Rect const rk = Ramp_Bounds_For_Spec(sk);
+				if (!rk.Is_Valid()) {
+					return(false);
+				}
+				bool seen = false;
+				for (int j = 0; j < n; j++) {
+					if (bounds[j].X == rk.X && bounds[j].Y == rk.Y && bounds[j].Width == rk.Width && bounds[j].Height == rk.Height && specs[j].Kind == sk.Kind) {
+						seen = true;
+						break;
+					}
+					if (Rects_Overlap(bounds[j], rk)) {
+						return(false);
+					}
+				}
+				if (seen) continue;
+				if (!Map.In_Local_Radar(Cell(rk.X, rk.Y)) ||
+					!Map.In_Local_Radar(Cell(rk.X + rk.Width - 1, rk.Y)) ||
+					!Map.In_Local_Radar(Cell(rk.X, rk.Y + rk.Height - 1)) ||
+					!Map.In_Local_Radar(Cell(rk.X + rk.Width - 1, rk.Y + rk.Height - 1))) {
+					return(false);
+				}
+				int hk = -1;
+				int lk = -1;
+				for (int y = rk.Y; y < rk.Y + rk.Height; y++) {
+					for (int x = rk.X; x < rk.X + rk.Width; x++) {
+						Cell const tc(x, y);
+						if (!Map[tc].Is_Tile_Clear()) {
+							return(false);
+						}
+						int const rid = CellData::Get_Region(tc);
+						MapRegionClass * reg = From_ID(rid);
+						if (reg == NULL || reg->ContainsWater) {
+							return(false);
+						}
+						if (reg->CellHeight == CellHeight) {
+							if (hk != -1 && hk != rid) return(false);
+							hk = rid;
+						} else if (reg->CellHeight == lo_base->CellHeight) {
+							if (lk != -1 && lk != rid) return(false);
+							lk = rid;
+						} else {
+							return(false);
+						}
+					}
+				}
+				if (hk < 0 || lk < 0 || (copy == 0 && (hk != ID || lk != region_id))) {
+					return(false);
+				}
+				specs[n] = sk;
+				bounds[n] = rk;
+				hi_ids[n] = hk;
+				lo_ids[n] = lk;
+				n++;
+			}
+			if (n <= 0) {
+				return(false);
+			}
+			for (int k = 0; k < n; k++) {
+				MapRegionClass * hi_k = From_ID(hi_ids[k]);
+				if (!Carve_Ramp_Spec(hi_k, specs[k], lo_ids[k])) {
+					return(k > 0);
+				}
+				if (ActiveRampCounts != NULL) {
+					std::pair<int, int> const key(std::min(hi_ids[k], lo_ids[k]), std::max(hi_ids[k], lo_ids[k]));
+					(*ActiveRampCounts)[key]++;
+				}
+			}
+			return(true);
+		};
 
 		/*
 		 * Try each of the four corner ramp orientations that matches the
@@ -1958,7 +2753,7 @@ bool MapRegionClass::Connect_Regions_With_Ramp(Cell const & cell, int region_id,
 			if ((mask & MG_FACINGF_SE) != 0) {
 				--c2.X;
 			}
-			result = Build_Corner_Ramp_SW(c1, c2, region_id);
+			result = try_ramp(RMGSymmetry::RampKind::CornerSW, c1, c2);
 		}
 
 		if (!result && (mask & (MG_FACINGF_E | MG_FACINGF_S)) == (MG_FACINGF_E | MG_FACINGF_S)
@@ -1973,7 +2768,7 @@ bool MapRegionClass::Connect_Regions_With_Ramp(Cell const & cell, int region_id,
 			if ((mask & MG_FACINGF_NE) != 0) {
 				--c1.X;
 			}
-			result = Build_Corner_Ramp_NW(c1, c2, region_id);
+			result = try_ramp(RMGSymmetry::RampKind::CornerNW, c1, c2);
 		}
 
 		if (!result && (mask & (MG_FACINGF_S | MG_FACINGF_W)) == (MG_FACINGF_S | MG_FACINGF_W)
@@ -1988,7 +2783,7 @@ bool MapRegionClass::Connect_Regions_With_Ramp(Cell const & cell, int region_id,
 			if ((mask & MG_FACINGF_SE) != 0) {
 				--c1.Y;
 			}
-			result = Build_Corner_Ramp_NE(c1, c2, region_id);
+			result = try_ramp(RMGSymmetry::RampKind::CornerNE, c1, c2);
 		}
 
 		if (!result && (mask & (MG_FACINGF_N | MG_FACINGF_W)) == (MG_FACINGF_N | MG_FACINGF_W)
@@ -2003,7 +2798,7 @@ bool MapRegionClass::Connect_Regions_With_Ramp(Cell const & cell, int region_id,
 			if ((mask & MG_FACINGF_SW) != 0) {
 				++c1.X;
 			}
-			result = Build_Corner_Ramp_NE(c1, c2, region_id);
+			result = try_ramp(RMGSymmetry::RampKind::CornerNE, c1, c2);
 		}
 
 		if (!result && (mask & (MG_FACINGF_SW | MG_FACINGF_W | MG_FACINGF_NW)) == 0
@@ -2024,7 +2819,7 @@ bool MapRegionClass::Connect_Regions_With_Ramp(Cell const & cell, int region_id,
 			c1.X += Pick_Random_UInt(0, 1);
 			c2.X += Pick_Random_UInt(0, 1);
 
-			result = Build_West_Ramp(c1, c2, region_id);
+			result = try_ramp(RMGSymmetry::RampKind::West, c1, c2);
 		}
 
 		if (!result && (mask & (MG_FACINGF_NE | MG_FACINGF_E | MG_FACINGF_SE)) == 0
@@ -2045,7 +2840,7 @@ bool MapRegionClass::Connect_Regions_With_Ramp(Cell const & cell, int region_id,
 			c1.X += Pick_Random_UInt(0, 1) - 1;
 			c2.X += Pick_Random_UInt(0, 1) - 1;
 
-			result = Build_East_Ramp(c1, c2, region_id);
+			result = try_ramp(RMGSymmetry::RampKind::East, c1, c2);
 		}
 
 		if (!result && (mask & (MG_FACINGF_N | MG_FACINGF_NE | MG_FACINGF_NW)) == 0
@@ -2066,7 +2861,7 @@ bool MapRegionClass::Connect_Regions_With_Ramp(Cell const & cell, int region_id,
 			c1.Y += Pick_Random_UInt(0, 1);
 			c2.Y += Pick_Random_UInt(0, 1);
 
-			result = Build_North_Ramp(c1, c2, region_id);
+			result = try_ramp(RMGSymmetry::RampKind::North, c1, c2);
 		}
 
 		if (!result && (mask & (MG_FACINGF_SE | MG_FACINGF_S | MG_FACINGF_SW)) == 0
@@ -2087,7 +2882,7 @@ bool MapRegionClass::Connect_Regions_With_Ramp(Cell const & cell, int region_id,
 			c1.Y += Pick_Random_UInt(0, 1) - 1;
 			c2.Y += Pick_Random_UInt(0, 1) - 1;
 
-			result = Build_South_Ramp(c1, c2, region_id);
+			result = try_ramp(RMGSymmetry::RampKind::South, c1, c2);
 		}
 
 		/*
@@ -2098,19 +2893,19 @@ bool MapRegionClass::Connect_Regions_With_Ramp(Cell const & cell, int region_id,
 			if (!result) {
 
 				if ((mask & MG_FACINGF_S) == 0) {
-					result = Build_South_Ramp(Cell(cell.X - 4, cell.Y + 1), Cell(cell.X + 4, cell.Y + 1), region_id);
+					result = try_ramp(RMGSymmetry::RampKind::South, Cell(cell.X - 4, cell.Y + 1), Cell(cell.X + 4, cell.Y + 1));
 				}
 
 				if (!result && (mask & MG_FACINGF_E) == 0) {
-					result = Build_East_Ramp(Cell(cell.X + 1, cell.Y + 4), Cell(cell.X + 1, cell.Y - 4), region_id);
+					result = try_ramp(RMGSymmetry::RampKind::East, Cell(cell.X + 1, cell.Y + 4), Cell(cell.X + 1, cell.Y - 4));
 				}
 
 				if (!result && (mask & MG_FACINGF_S) == 0) {
-					result = Build_North_Ramp(Cell(cell.X + 4, cell.Y - 1), Cell(cell.X - 4, cell.Y - 1), region_id);
+					result = try_ramp(RMGSymmetry::RampKind::North, Cell(cell.X + 4, cell.Y - 1), Cell(cell.X - 4, cell.Y - 1));
 				}
 
 				if (!result && (mask & MG_FACINGF_W) == 0) {
-					return(Build_West_Ramp(Cell(cell.X - 1, cell.Y - 4), Cell(cell.X - 1, cell.Y + 4), region_id));
+					return(try_ramp(RMGSymmetry::RampKind::West, Cell(cell.X - 1, cell.Y - 4), Cell(cell.X - 1, cell.Y + 4)));
 				}
 			}
 		}
@@ -2684,7 +3479,7 @@ bool MapRegionClass::Build_Corner_Ramp_SE(Cell const & cell1, Cell const & cell2
 				Flatten_Area(Rect(rect.X, cell1.Y + 1, rect.Width, 7), region_id);
 				Flatten_Area(Rect(cell2.X + 1, rect.Y, 7, rect.Height), region_id);
 				Flatten_Area(Rect(cell1.X, cell1.Y - 1, 1, 2));
-				Flatten_Area(Rect(cell2.X - 1, cell2.X, 2, 1));
+				Flatten_Area(Rect(cell2.X - 1, Is_Symmetry_Active() ? cell2.Y : cell2.X, 2, 1));
 				Flatten_Area(Rect(cell1.X + 1, cell2.Y + 1, cell2.X - cell1.X - 1, cell1.Y - cell2.Y - 1));
 
 				MapGeneratorClass::Place_Tile(IsometricTileTypeClass::SlopeSetPieces, cell1, region_id, CellHeight);
@@ -3053,57 +3848,269 @@ bool Generate_Starting_Points(void)
 	}
 
 	Rect bounds(Map.LocalRect.X + 4, Map.LocalRect.Y + 4, Map.LocalRect.Width - 8, Map.LocalRect.Height - 8);
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
 
-	while (cells->Count() < 15 * RandomMapGen.SeedData.NumPlayers) {
-		Cell c(0,0);
+	if (sym == RMGSymmetry::Mode::None) {
+		int candidate_tries = 0;
+		while (cells->Count() < 15 * RandomMapGen.SeedData.NumPlayers && candidate_tries < 4000) {
+			candidate_tries++;
+			Cell c(0, 0);
 
-		if (regions->Count() > 0) {
-			c = MapRegionClass::Pick_Random_Clear_Cell_In_Zone(zone, (*regions)[Pick_Random_UInt(0, regions->Count() - 1)]);
-		} else {
-			c = MapRegionClass::Pick_Random_Clear_Map_Cell();
+			if (regions->Count() > 0) {
+				c = MapRegionClass::Pick_Random_Clear_Cell_In_Zone(zone, (*regions)[Pick_Random_UInt(0, regions->Count() - 1)]);
+			} else {
+				c = MapRegionClass::Pick_Random_Clear_Map_Cell();
+			}
+
+			if (c != Cell(0, 0)) {
+				Rect rect(c.X - 5, c.Y - 5, 10, 10);
+				if (MapGeneratorClass::Can_Place_Paved_Road(rect, false, false) && Map.In_Area_Radar(bounds, c, true)) {
+					cells->Add(c);
+				}
+			}
 		}
 
-		if (c != Cell(0,0)) {
-			Rect rect(c.X - 5, c.Y - 5, 10, 10);
-			if (MapGeneratorClass::Can_Place_Paved_Road(rect, false, false) && Map.In_Area_Radar(bounds, c, true)) {
-				cells->Add(c);
+		if (cells->Count() < RandomMapGen.SeedData.NumPlayers) {
+			delete cells;
+			delete regions;
+			return(false);
+		}
+
+		DynamicVectorClass<Cell> * layout = Pick_Spread_Cells(*cells);
+
+		for (i = 0; i < RandomMapGen.SeedData.NumPlayers; i++) {
+			Scen->Set_Waypoint(i, (*layout)[i]);
+			Map[Scen->Get_Waypoint_Cell(i)].IsWaypoint = true;
+		}
+
+		for (i = 0; i < RandomMapGen.SeedData.NumPlayers; i++) {
+			if (layout->Count() > 0) {
+				layout->Delete_Index(0);
+			}
+		}
+
+		delete TiberiumLayoutCells;
+		TiberiumLayoutCells = layout;
+
+		delete cells;
+		delete regions;
+		return(true);
+	}
+
+	int const copy_count = RMGSymmetry::Copy_Count(sym);
+	auto valid_start_orbit = [&](Cell const & c, int pad, bool check_zone, Cell out_orb[4], int & out_n) -> bool {
+		if (c == Cell(0, 0)) {
+			return(false);
+		}
+		out_n = Symmetry_Orbit_Cells(c, sym, out_orb);
+		for (int k = 0; k < out_n; k++) {
+			Cell const & tc = out_orb[k];
+			if (!Map.In_Area_Radar(bounds, tc, true)) {
+				return(false);
+			}
+			Rect const rect(tc.X - pad, tc.Y - pad, pad * 2, pad * 2);
+			if (!MapGeneratorClass::Can_Place_Paved_Road(rect, false, false)) {
+				return(false);
+			}
+			if (check_zone && regions->Count() > 0 && Map.Get_Cell_Zone(tc, MZONE_NORMAL, false) != zone) {
+				return(false);
+			}
+		}
+		return(true);
+	};
+
+	std::vector<Cell> pool;
+	int const pool_target = 24 * RandomMapGen.SeedData.NumPlayers;
+	for (int pass = 0; pass < 3 && (int)pool.size() < RandomMapGen.SeedData.NumPlayers; pass++) {
+		int const pad = (pass == 0) ? 5 : 3;
+		bool const check_zone = (pass < 2);
+		for (int tries = 0; tries < 2500 && (int)pool.size() < pool_target; tries++) {
+			Cell c(0, 0);
+			if (regions->Count() > 0 && check_zone) {
+				c = MapRegionClass::Pick_Random_Clear_Cell_In_Zone(zone, (*regions)[Pick_Random_UInt(0, regions->Count() - 1)]);
+			} else {
+				c = MapRegionClass::Pick_Random_Clear_Map_Cell();
+			}
+			if (c == Cell(0, 0) || !Is_Canonical_Symmetry_Cell(c, sym)) {
+				continue;
+			}
+			Cell orb[4];
+			int n = 0;
+			if (valid_start_orbit(c, pad, check_zone, orb, n)) {
+				bool dup = false;
+				for (Cell const & ex : pool) {
+					if (ex == c) {
+						dup = true;
+						break;
+					}
+				}
+				if (!dup) {
+					pool.push_back(c);
+				}
 			}
 		}
 	}
 
-	if (cells->Count() < RandomMapGen.SeedData.NumPlayers) {
-		if (cells != NULL) {
-			delete cells;
-		}
-		if (regions != NULL) {
-			delete regions;
-		}
-
+	if (pool.empty()) {
+		delete cells;
+		delete regions;
 		return(false);
 	}
 
-	DynamicVectorClass<Cell> *layout = Pick_Spread_Cells(*cells);
+	std::vector<Cell> starts;
+	int const num_players = RandomMapGen.SeedData.NumPlayers;
+	auto min_dist_to = [&](Cell const & c, std::vector<Cell> const & list) -> int {
+		if (list.empty()) {
+			return(999999);
+		}
+		int best = 999999;
+		for (Cell const & other : list) {
+			int const d2 = Cell_Distance_Squared(c, other);
+			if (d2 < best) best = d2;
+		}
+		return(best);
+	};
+	auto eval_group_score = [&](Cell const g[], int gn, int min_internal_d2) -> int {
+		int score = 999999;
+		for (int a = 0; a < gn; a++) {
+			if (min_internal_d2 > 0) {
+				for (int b = a + 1; b < gn; b++) {
+					int const d2 = Cell_Distance_Squared(g[a], g[b]);
+					if (d2 < min_internal_d2) return(-1);
+					if (d2 < score) score = d2;
+				}
+			}
+			int const ext = min_dist_to(g[a], starts);
+			if (ext < score) score = ext;
+		}
+		return(score);
+	};
 
-	for (i = 0; i < RandomMapGen.SeedData.NumPlayers; i++) {
-		Scen->Set_Waypoint(i, (*layout)[i]);
+	while ((int)starts.size() < num_players) {
+		int const remaining = num_players - (int)starts.size();
+		int const wanted_group = (sym == RMGSymmetry::Mode::FourWay && remaining >= 4) ? 4 : (remaining >= 2 ? 2 : 1);
+		int best_idx = -1;
+		int best_score = -1;
+		Cell best_group[4];
+
+		for (int relax = 0; relax < 2 && best_idx < 0; relax++) {
+			int const min_d2 = (relax == 0) ? 16 * 16 : 6 * 6;
+			for (int idx = 0; idx < (int)pool.size(); idx++) {
+				Cell cand[4];
+				int gn = 0;
+				if (wanted_group == 4) {
+					gn = Symmetry_Orbit_Cells(pool[idx], RMGSymmetry::Mode::FourWay, cand);
+					if (gn != 4) continue;
+				} else if (wanted_group == 2) {
+					Cell const twin = Symmetry_Transform(pool[idx], RMGSymmetry::Mode::Rot180, 1);
+					if (twin == pool[idx] || !Map.In_Area_Radar(bounds, twin, true)) continue;
+					cand[0] = pool[idx];
+					cand[1] = twin;
+					gn = 2;
+				} else {
+					cand[0] = pool[idx];
+					gn = 1;
+				}
+
+				bool unique = true;
+				for (int k = 0; k < gn; k++) {
+					if (min_dist_to(cand[k], starts) < min_d2) {
+						unique = false;
+						break;
+					}
+				}
+				if (!unique) continue;
+
+				int score = eval_group_score(cand, gn, min_d2);
+				if (wanted_group == 1 && starts.size() > 0) {
+					// Keep the odd player near the center or equidistant from existing starts.
+					int const csum = Symmetry_Center_Sum() / 2;
+					int const dc = Cell_Distance_Squared(cand[0], Cell(csum, csum));
+					score = score - dc / 8;
+				}
+				if (score > best_score) {
+					best_score = score;
+					best_idx = idx;
+					for (int k = 0; k < gn; k++) {
+						best_group[k] = cand[k];
+					}
+				}
+			}
+		}
+
+		if (best_idx < 0) {
+			break;
+		}
+		for (int k = 0; k < wanted_group && (int)starts.size() < num_players; k++) {
+			starts.push_back(best_group[k]);
+		}
+	}
+
+	if ((int)starts.size() < num_players) {
+		delete cells;
+		delete regions;
+		return(false);
+	}
+
+	for (i = 0; i < num_players; i++) {
+		Scen->Set_Waypoint(i, starts[i]);
 		Map[Scen->Get_Waypoint_Cell(i)].IsWaypoint = true;
 	}
 
-	for (i = 0; i < RandomMapGen.SeedData.NumPlayers; i++) {
-		if (layout->Count() > 0) {
-			layout->Delete_Index(0);
+	double const layout_fraction = (double)RandomMapGen.SeedData.TiberiumLayout / 100.0;
+	int const total_fields = (int)(layout_fraction * 10.0 + 3.0);
+	int const orbit_fields = std::max(1, (total_fields + copy_count - 1) / copy_count);
+
+	DynamicVectorClass<Cell> * layout = new DynamicVectorClass<Cell>;
+	std::vector<Cell> field_centers;
+	for (int f = 0; f < orbit_fields; f++) {
+		Cell best_cell = CELL_NONE;
+		int best_d2 = -1;
+		for (int tries = 0; tries < 300; tries++) {
+			Cell cand(0, 0);
+			if (regions->Count() > 0) {
+				cand = MapRegionClass::Pick_Random_Clear_Cell_In_Zone(zone, (*regions)[Pick_Random_UInt(0, regions->Count() - 1)]);
+			} else {
+				cand = MapRegionClass::Pick_Random_Clear_Map_Cell();
+			}
+			if (cand == Cell(0, 0) || !Is_Canonical_Symmetry_Cell(cand, sym)) {
+				continue;
+			}
+			Cell orb[4];
+			int const n = Symmetry_Orbit_Cells(cand, sym, orb);
+			bool ok_field = true;
+			int min_d = 999999;
+			for (int k = 0; k < n; k++) {
+				if (!Map.In_Local_Radar(orb[k], true) || !Map[orb[k]].Is_Tile_Clear()) {
+					ok_field = false;
+					break;
+				}
+				int const d_start = min_dist_to(orb[k], starts);
+				int const d_field = min_dist_to(orb[k], field_centers);
+				int const dm = std::min(d_start, d_field);
+				if (dm < min_d) min_d = dm;
+			}
+			if (ok_field && min_d > best_d2) {
+				best_d2 = min_d;
+				best_cell = cand;
+			}
+		}
+		if (best_cell == CELL_NONE) {
+			break;
+		}
+		layout->Add(best_cell);
+		Cell orb[4];
+		int const n = Symmetry_Orbit_Cells(best_cell, sym, orb);
+		for (int k = 0; k < n; k++) {
+			field_centers.push_back(orb[k]);
 		}
 	}
 
 	delete TiberiumLayoutCells;
 	TiberiumLayoutCells = layout;
 
-	if (cells != NULL) {
-		delete cells;
-	}
-	if (regions != NULL) {
-		delete regions;
-	}
+	delete cells;
+	delete regions;
 
 	return(true);
 }
@@ -3203,6 +4210,12 @@ DynamicVectorClass<Cell> * Pick_Spread_Cells(DynamicVectorClass<Cell> & cells)
 }
 
 
+int MapSeedClass::Default_Symmetry_For_Players(int num_players)
+{
+	return((int)RMGSymmetry::Default_For_Players(num_players));
+}
+
+
 /// <summary>
 /// Creates a random map seed with the default settings.
 /// This routine establishes the map parameters the random map dialog offers the player
@@ -3227,6 +4240,7 @@ MapSeedClass::MapSeedClass(void) :
 	TiberiumWildlife(0),
 	VeinholeMonsters(0),
 	TechStructures(4),
+	Symmetry(SYMMETRY_ROT180),
 	UseTechStructures(true),
 	UseIonStorms(0),
 	UseBlueTiberium(0),
@@ -3580,6 +4594,7 @@ bool Render_Random_Map_Preview(char const * path, bool (*callback)())
 INT_PTR CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	static int _unused = -1;
+	static bool _symmetry_custom = false;
 
 	INT_PTR result = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
 	if (result) {
@@ -3615,6 +4630,7 @@ INT_PTR CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, 
 				RandomMapGen.SeedData.Seed = Sim_Random_Pick(0U, 65535U);
 			}
 			RandomMapGen.SeedData.Set_Settings(window);
+			_symmetry_custom = (RandomMapGen.SeedData.Symmetry != MapSeedClass::Default_Symmetry_For_Players(RandomMapGen.SeedData.NumPlayers));
 
 			bool enable = RandomMapGen.SeedData.Files_Present();
 			handle = GetDlgItem(window, IDC_MAPGEN_LOAD_MAP);
@@ -3666,6 +4682,7 @@ INT_PTR CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, 
 				case IDC_MAPGEN_LOAD_MAP:
 					RandomMapGen.SeedData.Get_Settings(window);
 					if (RandomMapGen.SeedData.LoadOptionsClass::Load() == true) {
+						_symmetry_custom = true;
 						PostMessageA(window, WM_COMMAND, MAKEWPARAM(IDC_MAPGEN_PREVIEW, BN_CLICKED), (LPARAM)GetDlgItem(window, IDC_MAPGEN_PREVIEW));
 					}
 					RandomMapGen.SeedData.Set_Settings(window);
@@ -3733,12 +4750,30 @@ INT_PTR CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, 
 				case IDC_MAPGEN_SURPRISE:
 					RandomMapGen.SeedData.Get_Settings(window);
 					RandomMapGen.SeedData.Randomize();
+					_symmetry_custom = false;
 					RandomMapGen.SeedData.Set_Settings(window);
+					return(0);
+
+				case IDC_MAPGEN_SYMMETRY:
+					if (HIWORD(wparam) == CBN_SELCHANGE) {
+						_symmetry_custom = true;
+					}
 					return(0);
 
 				default:
 					return(0);
 			}
+
+		case WM_HSCROLL:
+			if (!Session.IsWDT && !_symmetry_custom && (HWND)lparam == GetDlgItem(window, IDC_MAPGEN_PLAYERS)) {
+				HWND sym = GetDlgItem(window, IDC_MAPGEN_SYMMETRY);
+				if (sym != NULL) {
+					int const players = Slider_GetPos((HWND)lparam);
+					int const def_sym = MapSeedClass::Default_Symmetry_For_Players(players);
+					SendMessageA(sym, CB_SETCURSEL, def_sym, 0);
+				}
+			}
+			return(0);
 
 		default:
 			return(0);
@@ -3775,6 +4810,14 @@ void MapSeedClass::Get_Settings(HWND dialog)
 
 	handle = GetDlgItem(dialog, IDC_MAPGEN_MAP_HEIGHT);
 	Height = ComboBox_GetItemData(handle, ComboBox_GetCurSel(handle));
+
+	handle = GetDlgItem(dialog, IDC_MAPGEN_SYMMETRY);
+	if (handle != NULL) {
+		LRESULT sel = ComboBox_GetCurSel(handle);
+		if (sel != CB_ERR) {
+			Symmetry = (int)ComboBox_GetItemData(handle, sel);
+		}
+	}
 
 	handle = GetDlgItem(dialog, IDC_MAPGEN_DIMENSION_EDIT);
 	GetWindowText(handle, str, ARRAY_SIZE(str));
@@ -3935,6 +4978,26 @@ void MapSeedClass::Set_Settings(HWND dialog)
 	}
 	item = SendMessageA(handle, CB_FINDSTRING, 0, (LPARAM)Fetch_String(_map_size_names[Height]));
 	SendMessageA(handle, CB_SETCURSEL, item, 0);
+
+	handle = GetDlgItem(dialog, IDC_MAPGEN_SYMMETRY);
+	if (handle != NULL) {
+		static char const * const _symmetry_names[SYMMETRY_COUNT] = {
+			"Off",
+			"180\xB0",
+			"4-Way"
+		};
+		while (SendMessageA(handle, CB_GETCOUNT, 0, 0) > 0) {
+			SendMessageA(handle, CB_DELETESTRING, 0, 0);
+		}
+		for (i = 0; i < SYMMETRY_COUNT; i++) {
+			item = SendMessageA(handle, CB_ADDSTRING, 0, (LPARAM)_symmetry_names[i]);
+			SendMessageA(handle, CB_SETITEMDATA, item, i);
+		}
+		SendMessageA(handle, CB_SETCURSEL, (WPARAM)(int)RMGSymmetry::Clamp_Mode(Symmetry), 0);
+		if (wdt != NULL) {
+			EnableWindow(handle, FALSE);
+		}
+	}
 
 	handle = GetDlgItem(dialog, IDC_MAPGEN_DIMENSION_EDIT);
 	sprintf(_win_name, "%d", Seed);
@@ -4161,6 +5224,7 @@ void MapSeedClass::Randomize(void)
 
 	UseTechStructures = Sim_Random_Pick(0U, 1000U) >= 200U;
 	TechStructures = (int)Sim_Random_Pick(1U, 8U);
+	Symmetry = Default_Symmetry_For_Players(NumPlayers);
 
 	if (wdt == NULL || wdt->UserModSeed) {
 		Seed = Sim_Random_Pick(0U, 65535U);
@@ -4282,6 +5346,7 @@ void MapSeedClass::Fixup_WDT_Settings(void)
 			// The territory record has no tech structure fields, so every battle uses the generator's defaults.
 			UseTechStructures = true;
 			TechStructures = 4;
+			Symmetry = SYMMETRY_NONE;
 		}
 	}
 }
@@ -4415,6 +5480,12 @@ void MapSeedClass::Fixup_Settings(void)
 	} else if (TechStructures > 8) {
 		TechStructures = 8;
 	}
+
+	if (Session.IsWDT) {
+		Symmetry = SYMMETRY_NONE;
+	} else {
+		Symmetry = (int)RMGSymmetry::Clamp_Mode(Symmetry);
+	}
 }
 
 
@@ -4490,13 +5561,26 @@ static bool Is_Shared_Map_File(char const * file_name)
 /// <param name="descr">Description to keep with the settings. This is the text the load
 /// dialog lists the map under.</param>
 /// <returns>bool; Were the settings written?</returns>
+static void Ensure_Parent_Directories(std::string const & filepath)
+{
+	for (size_t pos = 0; (pos = filepath.find_first_of("\\/", pos)) != std::string::npos; pos++) {
+		if (pos > 0 && filepath[pos - 1] != ':') {
+			CreateDirectoryA(filepath.substr(0, pos).c_str(), NULL);
+		}
+	}
+}
+
+
 bool MapSeedClass::Save_File(const char * file_name, const char * descr)
 {
 	if (file_name != NULL) {
 		DebugString("Saving random map: %s - %s\n", file_name, descr);
+		std::string const owned_name = Saved_Game_Name(file_name);
+		bool const is_shared = Is_Shared_Map_File(file_name);
+		Ensure_Parent_Directories(is_shared ? std::string(file_name) : owned_name);
 		CCFileClass shared(file_name);
-		RawFileClass owned(Saved_Game_Name(file_name).c_str());
-		FileClass & file = Is_Shared_Map_File(file_name) ? (FileClass &)shared : (FileClass &)owned;
+		RawFileClass owned(owned_name.c_str());
+		FileClass & file = is_shared ? (FileClass &)shared : (FileClass &)owned;
 		INIClass ini;
 		ini.Put_String("RandomMap", "Description", descr);
 		ini.Put_Int("RandomMap", "Width", Width, 0);
@@ -4516,12 +5600,12 @@ bool MapSeedClass::Save_File(const char * file_name, const char * descr)
 		ini.Put_Int("RandomMap", "VeinholeMonsters", VeinholeMonsters, 0);
 		ini.Put_Int("RandomMap", "TiberiumWildlife", TiberiumWildlife, 0);
 		ini.Put_Int("RandomMap", "TechStructures", TechStructures, 0);
+		ini.Put_Int("RandomMap", "Symmetry", Symmetry, 0);
 		ini.Put_Bool("RandomMap", "UseTechStructures", UseTechStructures);
 		ini.Put_Bool("RandomMap", "UseIonStorms", UseIonStorms);
 		ini.Put_Bool("RandomMap", "UseBlueTiberium", UseBlueTiberium);
 		ini.Put_Bool("RandomMap", "UseTransitions", UseTransitions);
-		ini.Save(file);
-		return(true);
+		return(ini.Save(file) > 0);
 	}
 	return(false);
 }
@@ -4558,8 +5642,9 @@ bool MapSeedClass::Load_File(const char * file_name)
 {
 	if (file_name != NULL) {
 		DebugString("Loading random map: %s\n", file_name);
+		std::string const owned_name = Saved_Game_Name(file_name);
 		CCFileClass shared(file_name);
-		RawFileClass owned(Saved_Game_Name(file_name).c_str());
+		RawFileClass owned(owned_name.c_str());
 		FileClass & file = Is_Shared_Map_File(file_name) ? (FileClass &)shared : (FileClass &)owned;
 		INIClass ini;
 
@@ -4595,6 +5680,7 @@ bool MapSeedClass::Load_File(const char * file_name)
 			// Maps saved before the option existed had tech structures, so a file that leaves
 			// them out means on, whatever the settings were set to before it was read.
 			TechStructures = ini.Get_Int("RandomMap", "TechStructures", 4);
+			Symmetry = ini.Get_Int("RandomMap", "Symmetry", SYMMETRY_NONE);
 			UseTechStructures = ini.Get_Bool("RandomMap", "UseTechStructures", true);
 			UseIonStorms = ini.Get_Bool("RandomMap", "UseIonStorms", UseIonStorms);
 			UseBlueTiberium = ini.Get_Bool("RandomMap", "UseBlueTiberium", UseBlueTiberium);
@@ -4656,7 +5742,8 @@ bool MapSeedClass::Read_File(FileEntryClass * entry, WIN32_FIND_DATAA * ff)
 
 	if (entry != NULL && ff != NULL) {
 		if (stricmp(ff->cFileName, RANDOM_MAP_FILE_NAME)) {
-			RawFileClass file(Saved_Game_Name(ff->cFileName).c_str());
+			std::string const owned_name = Saved_Game_Name(ff->cFileName);
+			RawFileClass file(owned_name.c_str());
 			INIClass ini;
 			if (ini.Load(file)) {
 				if (ini.Get_String("RandomMap", "Description", 0, buffer, sizeof(buffer)) > 0 )
@@ -4933,11 +6020,13 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 	DebugString("RMG: Creating starting points\n");
 
 	bool ok = false;
-	while (!ok) {
+	int sp_attempts = 0;
+	while (!ok && sp_attempts < 20) {
 		ok = Generate_Starting_Points();
 		if (ok) {
 			ok = Init_Start_Points();
 		}
+		sp_attempts++;
 	}
 
 	DebugString("RMG: Adding lights\n");
@@ -5212,6 +6301,7 @@ void MapGeneratorClass::Init_Map(bool full_init)
 	ini.Put_Rect("Map", "LocalSize", lsize);
 	ini.Put_Int("Map", "Level", CellHeight, 0);
 	ini.Put_String("Map", "Fill", _fills[biome]);
+	ini.Put_Int("RandomMap", "Biome", biome, 0);
 	ini.Put_String(HouseTypes[HOUSE_GOOD]->IniName, "TechLevel", "0");
 	ini.Put_String("Basic", "Player", HouseTypes[HOUSE_GOOD]->IniName);
 	char const * territory_name = WDT_Battle_Name();
@@ -5344,6 +6434,8 @@ void MapGeneratorClass::Init_Map(bool full_init)
 			cptr->SubTile = 0;
 			cptr->Overlay = OVERLAY_NONE;
 			cptr->OverlayData = 0;
+			cptr->Smudge = SMUDGE_NONE;
+			cptr->SmudgeData = 0;
 			cptr = Map.Iterate();
 		}
 
@@ -5465,7 +6557,7 @@ void MapGeneratorClass::Init_Map(bool full_init)
 
 	SeededWaterAmount = 0;
 	WorkingRegionID = 0;
-	PlaceWaterfall = (float)Random_Fraction() < 0.25f;
+	PlaceWaterfall = (Symmetry_Mode() == RMGSymmetry::Mode::None) && ((float)Random_Fraction() < 0.25f);
 	Map.Clear_Radar();
 	Map.Set_Local_Dimensions(lsize);
 	Map.Init_Radar();
@@ -5546,8 +6638,10 @@ void MapGeneratorClass::Seed_Water(void)
 {
 	WorkingRegionID++;
 
-	bool river_seeded;
-	bool lake_seeded;
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	bool const symmetric = (sym != RMGSymmetry::Mode::None);
+	bool river_seeded = false;
+	bool lake_seeded = false;
 	int i;
 	int j;
 
@@ -5563,6 +6657,12 @@ void MapGeneratorClass::Seed_Water(void)
 			i++;
 		}
 		if (river_seeded) {
+			if (symmetric) {
+				Mirror_Water_Or_Ice_Region(WorkingRegionID, 1, SeedData.Biome <= BIOME_TUNDRA, sym);
+				if (WorkingRegionID == 1) {
+					WorkingRegionID++;
+				}
+			}
 			WorkingRegionID++;
 		}
 	}
@@ -5578,7 +6678,58 @@ void MapGeneratorClass::Seed_Water(void)
 		j++;
 	}
 	if (lake_seeded) {
+		if (symmetric) {
+			Mirror_Water_Or_Ice_Region(WorkingRegionID, 1, SeedData.Biome <= BIOME_TUNDRA, sym);
+		}
 		WorkingRegionID++;
+	}
+
+	if (symmetric && (river_seeded || lake_seeded)) {
+		if (SeedData.Biome <= BIOME_TUNDRA) {
+			DynamicVectorClass<Cell> ice_cells;
+			ice_cells.Set_Growth_Step(5000);
+			Map.Reset_Iterator();
+			for (CellClass * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
+				if (cptr->ITType == IsometricTileTypeClass::Ice1Set) {
+					ice_cells.Add(cptr->CellID);
+				}
+			}
+			if (ice_cells.Count() > 0) {
+				Seed_Ice(ice_cells, (IsometricTileType)(IsometricTileTypeClass::Ice1Set + ICE_CRACKED));
+				Seed_Ice(ice_cells, (IsometricTileType)(IsometricTileTypeClass::Ice1Set + ICE_EDGE));
+			}
+		} else {
+			int const saved_wid = std::max(2, WorkingRegionID);
+			WorkingRegionID = 1;
+			bool shore_ok = Map.Build_All_Shores(1);
+			if (shore_ok) {
+				shore_ok = Grow_Region(1, 1, Rect(0, 0, MAP_CELL_W, MAP_CELL_H), 0, 0);
+			}
+			if (!shore_ok) {
+				Clear_Region_Cells(1, 0, -1);
+			} else if (SeedData.Biome == BIOME_MUTATED) {
+				DynamicVectorClass<Cell> water_cells;
+				water_cells.Set_Growth_Step(5000);
+				Map.Reset_Iterator();
+				for (CellClass * cptr = Map.Iterate(); cptr != NULL; cptr = Map.Iterate()) {
+					if (MapRegionClass::CellData::Get_Region(cptr->CellID) == 1 && cptr->Is_Tile_With_Water()) {
+						water_cells.Add(cptr->CellID);
+					}
+				}
+				if (water_cells.Count() > 0) {
+					int const heap_size = std::max(water_cells.Count() * 2 + 16, 128);
+					CellNode * nodes = new CellNode[heap_size];
+					PriorityQueueClass<CellNode> * queue = new PriorityQueueClass<CellNode>(heap_size);
+					int const swamp_count = (int)Pick_Random_UInt(0, 2);
+					for (int s = 0; s < swamp_count; s++) {
+						Generate_Swamp(water_cells, water_cells.Count(), nodes, queue);
+					}
+					delete queue;
+					delete[] nodes;
+				}
+			}
+			WorkingRegionID = saved_wid;
+		}
 	}
 }
 
@@ -5633,13 +6784,21 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell)
 		0.30f,
 	};
 
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	bool const symmetric = (sym != RMGSymmetry::Mode::None);
+	int const copy_count = RMGSymmetry::Copy_Count(sym);
+
 	int water_value = SeedData.WaterAmount;
 	if (water_value != 0) {
 		water_value = (int)(ratios[SeedData.Biome] * (double)LocalWidth * (double)LocalHeight * (double)water_value * 0.02 + 100.0);
+		if (symmetric) {
+			water_value = std::max(100, water_value / copy_count);
+		}
 	}
 
 	int spread_limit = water_value - SeededWaterAmount;
-	if (spread_limit <= 75) {
+	int const min_spread = symmetric ? std::max(25, 75 / copy_count) : 75;
+	if (spread_limit <= min_spread) {
 		return(false);
 	}
 
@@ -5792,14 +6951,15 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell)
 	}
 
 	if (success) {
-		if (seeded_count <= 75 || seeded_count <= spread_count / 4) {
+		int const min_keep = (Symmetry_Mode() != RMGSymmetry::Mode::None) ? std::max(25, 75 / RMGSymmetry::Copy_Count(Symmetry_Mode())) : 75;
+		if (seeded_count <= min_keep || seeded_count <= spread_count / 4) {
 			success = false;
 		} else {
 			success = true;
-			if (cell == Cell(0, 0)) {
+			if (cell == Cell(0, 0) && !Is_Symmetry_Active()) {
 				success = Map.Build_All_Shores(WorkingRegionID);
 			}
-			if (success && cell == Cell(0, 0)) {
+			if (success && cell == Cell(0, 0) && !Is_Symmetry_Active()) {
 				success = Grow_Region(WorkingRegionID, 1, Rect(0, 0, MAP_CELL_W, MAP_CELL_H), 0, 0);
 				if (success) {
 					if (SeedData.Biome == BIOME_MUTATED) {
@@ -5841,6 +7001,10 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell)
 /// <param name="queue">The queue that orders the spread.</param>
 void MapGeneratorClass::Generate_Swamp(DynamicVectorClass<Cell> &cells, int last, CellNode *nodes, PriorityQueueClass<CellNode> *queue)
 {
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	bool const symmetric = (sym != RMGSymmetry::Mode::None);
+	int const copy_count = RMGSymmetry::Copy_Count(sym);
+
 	Cell swamp_origin = CELL_NONE;
 	int tries = 0;
 
@@ -5848,7 +7012,7 @@ void MapGeneratorClass::Generate_Swamp(DynamicVectorClass<Cell> &cells, int last
 
 	while (swamp_origin == CELL_NONE) {
 		Cell c = cells[Pick_Random_UInt(0, cells.Count() - 1)];
-		if (!Map[c].Is_Tile_Swamp()) {
+		if (!Map[c].Is_Tile_Swamp() && (!symmetric || Is_Canonical_Symmetry_Cell(c, sym))) {
 			swamp_origin = c;
 		}
 
@@ -5867,6 +7031,10 @@ void MapGeneratorClass::Generate_Swamp(DynamicVectorClass<Cell> &cells, int last
 
 	int max_spread = std::min(last / 2, 200);
 	int min_spread = std::min(last / 8, 50);
+	if (symmetric) {
+		max_spread = std::max(8, max_spread / copy_count);
+		min_spread = std::max(4, std::min(min_spread / copy_count, max_spread));
+	}
 
 	int spread_count = Pick_Random_UInt(min_spread, max_spread);
 	queue->Clear();
@@ -5904,6 +7072,21 @@ void MapGeneratorClass::Generate_Swamp(DynamicVectorClass<Cell> &cells, int last
 		node = queue->Extract_Min();
 	}
 
+	if (symmetric) {
+		int const base_count = swamp_cells.Count();
+		for (int s = 0; s < base_count; s++) {
+			Cell const sc = swamp_cells[s];
+			for (int copy = 1; copy < copy_count; copy++) {
+				Cell const tc = Symmetry_Transform(sc, sym, copy);
+				if (My_In_Radar(tc) && Map[tc].Is_Tile_With_Water() && Map[tc].ITType != IsometricTileTypeClass::SwampTile) {
+					Map[tc].ITType = IsometricTileTypeClass::SwampTile;
+					Map[tc].SubTile = 0;
+					swamp_cells.Add(tc);
+				}
+			}
+		}
+	}
+
 	int i;
 	for (i = 0; i < swamp_cells.Count(); i++) {
 		Map[swamp_cells[i]].Fixup_LAT();
@@ -5922,15 +7105,25 @@ void MapGeneratorClass::Generate_Swamp(DynamicVectorClass<Cell> &cells, int last
 		int width = itype->Width;
 		int height = itype->Height;
 
+		if (sym == RMGSymmetry::Mode::FourWay && width != height) {
+			swamp_tiles.Delete_Index(patch_index);
+			continue;
+		}
+
 		Cell patch_cell = CELL_NONE;
 		int patch_tries = 0;
 		while (patch_cell == CELL_NONE) {
 			Cell base = swamp_cells[Pick_Random_UInt(0, swamp_cells.Count() - 1)];
 			patch_cell = base;
-			for (int y = 0; y < height; y++) {
-				for (int x = 0; x < width; x++) {
-					if (Map[base + Cell(x, y)].ITType != IsometricTileTypeClass::SwampTile) {
-						patch_cell = CELL_NONE;
+			for (int copy = 0; copy < copy_count && patch_cell != CELL_NONE; copy++) {
+				Cell const pt = Symmetry_Transform_Footprint(base, width, height, sym, copy);
+				for (int y = 0; y < height && patch_cell != CELL_NONE; y++) {
+					for (int x = 0; x < width; x++) {
+						Cell const c(pt.X + x, pt.Y + y);
+						if (!My_In_Radar(c) || Map[c].ITType != IsometricTileTypeClass::SwampTile) {
+							patch_cell = CELL_NONE;
+							break;
+						}
 					}
 				}
 			}
@@ -5945,12 +7138,15 @@ void MapGeneratorClass::Generate_Swamp(DynamicVectorClass<Cell> &cells, int last
 			break;
 		}
 
-		for (int y = 0; y < height; y++) {
-			char subtile = width * y;
-			for (int x = 0; x < width; x++) {
-				Cell c = patch_cell + Cell(x, y);
-				Map[c].ITType = (IsometricTileType)swamp_tiles[patch_index];
-				Map[c].SubTile = subtile + x;
+		for (int copy = 0; copy < copy_count; copy++) {
+			Cell const pt = Symmetry_Transform_Footprint(patch_cell, width, height, sym, copy);
+			for (int y = 0; y < height; y++) {
+				char subtile = width * y;
+				for (int x = 0; x < width; x++) {
+					Cell c(pt.X + x, pt.Y + y);
+					Map[c].ITType = (IsometricTileType)swamp_tiles[patch_index];
+					Map[c].SubTile = subtile + x;
+				}
 			}
 		}
 
@@ -5960,11 +7156,18 @@ void MapGeneratorClass::Generate_Swamp(DynamicVectorClass<Cell> &cells, int last
 	int foliage_count = Pick_Random_UInt(0, 4);
 	for (i = 0; i < foliage_count; i++) {
 		Cell c = swamp_cells[Pick_Random_UInt(0, swamp_cells.Count() - 1)];
-		if (Map[c].Cell_Terrain(false) == NULL) {
-			char terrain_name[8];
-			int terrain_index = Pick_Random_UInt(1, 5);
-			sprintf(terrain_name, "FONA0%d", terrain_index);
-			new TerrainClass(TerrainTypes[TerrainTypeClass::From_Name(terrain_name)], c);
+		char terrain_name[8];
+		int terrain_index = Pick_Random_UInt(1, 5);
+		sprintf(terrain_name, "FONA0%d", terrain_index);
+		TerrainType const ttype = TerrainTypeClass::From_Name(terrain_name);
+		if (ttype != TERRAIN_NONE) {
+			Cell orb[4];
+			int const n = Symmetry_Orbit_Cells(c, sym, orb);
+			for (int k = 0; k < n; k++) {
+				if (My_In_Radar(orb[k]) && Map[orb[k]].Cell_Terrain(false) == NULL && Map[orb[k]].Overlay == OVERLAY_NONE) {
+					new TerrainClass(TerrainTypes[ttype], orb[k]);
+				}
+			}
 		}
 	}
 
@@ -5991,11 +7194,18 @@ bool MapGeneratorClass::Seed_Arctic_Lake(const Cell & cell)
 		0.30f,
 	};
 
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	bool const symmetric = (sym != RMGSymmetry::Mode::None);
+	int const copy_count = RMGSymmetry::Copy_Count(sym);
+
 	int water_value;
 	if (SeedData.WaterAmount == 0) {
 		water_value = 0;
 	} else {
 		water_value = (int)(ratios[SeedData.Biome] * (double)LocalWidth * (double)LocalHeight * (double)SeedData.WaterAmount * 0.02 + 100.0);
+		if (symmetric) {
+			water_value = std::max(100, water_value / copy_count);
+		}
 	}
 
 	int spread_limit = water_value - SeededWaterAmount;
@@ -6042,11 +7252,12 @@ bool MapGeneratorClass::Seed_Arctic_Lake(const Cell & cell)
 	bool success = true;
 	int seeded_count = 0;
 
-	int max_spread = std::max(spread_limit, 76);
+	int min_spread_ice = (Symmetry_Mode() != RMGSymmetry::Mode::None) ? std::max(25, 75 / RMGSymmetry::Copy_Count(Symmetry_Mode())) : 75;
+	int max_spread = std::max(spread_limit, min_spread_ice + 1);
 	double scale = (double)(spread_limit / 6);
 	double mean = (double)(spread_limit / 4);
 
-	int spread_count = (int)Sample_Truncated_Normal(mean, scale, 75.0, (double)max_spread);
+	int spread_count = (int)Sample_Truncated_Normal(mean, scale, (double)min_spread_ice, (double)max_spread);
 
 	queue->Clear();
 
@@ -6119,8 +7330,10 @@ bool MapGeneratorClass::Seed_Arctic_Lake(const Cell & cell)
 		seeded_count++;
 	}
 
-	Seed_Ice(*ice_cells, (IsometricTileType)(IsometricTileTypeClass::Ice1Set + ICE_CRACKED));
-	Seed_Ice(*ice_cells, (IsometricTileType)(IsometricTileTypeClass::Ice1Set + ICE_EDGE));
+	if (!Is_Symmetry_Active()) {
+		Seed_Ice(*ice_cells, (IsometricTileType)(IsometricTileTypeClass::Ice1Set + ICE_CRACKED));
+		Seed_Ice(*ice_cells, (IsometricTileType)(IsometricTileTypeClass::Ice1Set + ICE_EDGE));
+	}
 
 	delete queue;
 	delete[] nodes;
@@ -6146,9 +7359,21 @@ bool MapGeneratorClass::Seed_Arctic_Lake(const Cell & cell)
 /// <param name="last">The ice variant to paint with.</param>
 void MapGeneratorClass::Seed_Ice(DynamicVectorClass<Cell> & cells, IsometricTileType last)
 {
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	bool const symmetric = (sym != RMGSymmetry::Mode::None);
+	int const copy_count = RMGSymmetry::Copy_Count(sym);
+
 	double rand_scale = last == IsometricTileTypeClass::Ice1Set + ICE_CRACKED ? ICE_CRACKED - 1 : 1;
 
 	int seed_count = Pick_Random_UInt(0, 15);
+	std::vector<int> canon_indices;
+	if (symmetric) {
+		for (int idx = 0; idx < cells.Count(); idx++) {
+			if (Is_Canonical_Symmetry_Cell(cells[idx], sym)) {
+				canon_indices.push_back(idx);
+			}
+		}
+	}
 
 	CellNode * nodes = new CellNode[std::max(cells.Count() * 2, 64)];
 	PriorityQueueClass<CellNode> * queue = new PriorityQueueClass<CellNode>(std::max(cells.Count() * 2, 64));
@@ -6159,11 +7384,13 @@ void MapGeneratorClass::Seed_Ice(DynamicVectorClass<Cell> & cells, IsometricTile
 
 	while (seed_count > 0) {
 		int spread_step = 0;
-		int spread_limit = std::max(4, cells.Count() / 20);
+		int spread_limit = std::max(4, cells.Count() / (20 * copy_count));
 		int spread_count = Pick_Random_UInt(3, spread_limit);
 		queue->Clear();
 
-		int seed_index = Pick_Random_UInt(0, cells.Count() - 1);
+		int seed_index = (!canon_indices.empty())
+			? canon_indices[Pick_Random_UInt(0, (unsigned int)(canon_indices.size() - 1))]
+			: (int)Pick_Random_UInt(0, cells.Count() - 1);
 		int node_count = 1;
 		Cell seed_cell = cells[seed_index];
 		nodes[0].Element = seed_cell;
@@ -6174,7 +7401,14 @@ void MapGeneratorClass::Seed_Ice(DynamicVectorClass<Cell> & cells, IsometricTile
 
 		CellNode * node = queue->Extract_Min();
 		while (spread_step < spread_count && node != NULL) {
-			Map[node->Element].ITType = (IsometricTileType)last;
+			Cell orb[4];
+			int const n = Symmetry_Orbit_Cells(node->Element, sym, orb);
+			for (int k = 0; k < n; k++) {
+				if (My_In_Radar(orb[k]) && Map[orb[k]].Is_Tile_Ice()) {
+					Map[orb[k]].ITType = (IsometricTileType)last;
+					MapRegionClass::Get_Cell_Data(orb[k]).Iced = true;
+				}
+			}
 
 			CellNode * newnode = &nodes[node_count];
 			for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
@@ -6480,13 +7714,14 @@ bool MapGeneratorClass::Seed_River(const Cell & cell, double start_angle, bool i
 		}
 	}
 
-	if (!orig_subcall && success) {
+	bool const symmetric = Is_Symmetry_Active();
+	if (!orig_subcall && success && !symmetric) {
 		success = Map.Build_All_Shores(WorkingRegionID);
 	}
 
 	bool raised = false;
 
-	if (waterfall_count == 0 && success && CellHeight == 4 && !orig_subcall) {
+	if (waterfall_count == 0 && success && CellHeight == 4 && !orig_subcall && !symmetric) {
 
 		if (Random_Fraction() < 0.7 && SeedData.Biome != BIOME_TUNDRA) {
 
@@ -6513,7 +7748,7 @@ bool MapGeneratorClass::Seed_River(const Cell & cell, double start_angle, bool i
 		}
 	}
 
-	if (!orig_subcall && success && waterfall_count == 0) {
+	if (!orig_subcall && success && waterfall_count == 0 && !symmetric) {
 		if (!raised) {
 			success = Grow_Region(WorkingRegionID, 2, Rect(0, 0, MAP_CELL_W, MAP_CELL_H), 0, 0);
 		}
@@ -6673,7 +7908,7 @@ bool MapGeneratorClass::Seed_Arctic_River(const Cell & cell, double start_angle)
 		}
 	}
 
-	if (success) {
+	if (success && !Is_Symmetry_Active()) {
 		Seed_Ice(*ice_cells, (IsometricTileType)(IsometricTileTypeClass::Ice1Set + ICE_CRACKED));
 		Seed_Ice(*ice_cells, (IsometricTileType)(IsometricTileTypeClass::Ice1Set + ICE_EDGE));
 	}
@@ -7796,7 +9031,10 @@ bool MapGeneratorClass::Init_Start_Points(void)
 /// </summary>
 void MapGeneratorClass::Create_Tiberium(void)
 {
-	int tiberium_count = SeedData.NumPlayers * (30 * SeedData.Tiberium + 2500) / TiberiumLayoutCells->Count();
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	int const copy_count = RMGSymmetry::Copy_Count(sym);
+	int const total_layout_fields = std::max(1, TiberiumLayoutCells->Count() * ((sym != RMGSymmetry::Mode::None) ? copy_count : 1));
+	int tiberium_count = SeedData.NumPlayers * (30 * SeedData.Tiberium + 2500) / total_layout_fields;
 	int tib_index = 0;
 	int layout_index = 0;
 
@@ -7817,9 +9055,22 @@ void MapGeneratorClass::Create_Tiberium(void)
 			}
 
 			if (amount >= 0) {
-				Create_Tiberium_Patch((*TiberiumLayoutCells)[layout_index], amount, layout_index + 1, use_blue_tiberium, use_tiberium_tree, 1);
+				int const patch_id = layout_index + 1;
+				Create_Tiberium_Patch((*TiberiumLayoutCells)[layout_index], amount, patch_id, use_blue_tiberium, use_tiberium_tree, 1);
+				if (sym != RMGSymmetry::Mode::None) {
+					Mirror_Tiberium_Patch(patch_id, sym);
+				}
 			}
 		} while (++layout_index < TiberiumLayoutCells->Count());
+	}
+
+	std::vector<Cell> all_layout;
+	for (int idx = 0; idx < TiberiumLayoutCells->Count(); idx++) {
+		Cell orb[4];
+		int const n = Symmetry_Orbit_Cells((*TiberiumLayoutCells)[idx], sym, orb);
+		for (int k = 0; k < n; k++) {
+			all_layout.push_back(orb[k]);
+		}
 	}
 
 	double *mean_distances = new double[SeedData.NumPlayers];
@@ -7830,18 +9081,17 @@ void MapGeneratorClass::Create_Tiberium(void)
 		do {
 			double total_distance = 0.0;
 			Cell waypoint = Scen->Get_Waypoint_Cell((WAYPOINT)player_index);
-			if (TiberiumLayoutCells->Count() > 0) {
+			if (!all_layout.empty()) {
 				int y = waypoint.Y;
 				int x = waypoint.X;
-				do {
-					Cell c = (*TiberiumLayoutCells)[tib_index];
+				for (Cell const & c : all_layout) {
 					total_distance += std::sqrt((double)((c.X - x) * (c.X - x) + (c.Y - y) * (c.Y - y)));
-					tib_index++;
-				} while (tib_index < TiberiumLayoutCells->Count());
-				tib_index = 0;
+				}
+				*dptr++ = total_distance / (double)all_layout.size();
+			} else {
+				*dptr++ = 0.0;
 			}
 			player_index++;
-			*dptr++ = total_distance / (double)TiberiumLayoutCells->Count();
 		} while (player_index < SeedData.NumPlayers);
 	}
 
@@ -7861,13 +9111,35 @@ void MapGeneratorClass::Create_Tiberium(void)
 
 	static const double _distance_scale = 15.0;
 
-	if (SeedData.NumPlayers > 0) {
-		do {
-			int d = (int)((*mean_distances - min_mean_distance) * _distance_scale) + 500;
-			Create_Tiberium_Patch(Scen->Get_Waypoint_Cell((WAYPOINT)tib_index), d, ++tib_index, use_blue_tiberium, use_blue_tiberium, 0);
-			mean_distances++;
-		} while (tib_index < SeedData.NumPlayers);
-		mean_distances = mean_distances_start;
+	if (sym == RMGSymmetry::Mode::None) {
+		if (SeedData.NumPlayers > 0) {
+			do {
+				int d = (int)((*mean_distances - min_mean_distance) * _distance_scale) + 500;
+				Create_Tiberium_Patch(Scen->Get_Waypoint_Cell((WAYPOINT)tib_index), d, ++tib_index, use_blue_tiberium, use_blue_tiberium, 0);
+				mean_distances++;
+			} while (tib_index < SeedData.NumPlayers);
+			mean_distances = mean_distances_start;
+		}
+	} else {
+		bool start_done[MAX_START_POSITIONS] = {};
+		for (int p = 0; p < SeedData.NumPlayers; p++) {
+			if (start_done[p]) continue;
+			Cell const wp_p = Scen->Get_Waypoint_Cell((WAYPOINT)p);
+			bool copy_mask[4] = {false, false, false, false};
+			for (int q = p; q < SeedData.NumPlayers; q++) {
+				Cell const wp_q = Scen->Get_Waypoint_Cell((WAYPOINT)q);
+				for (int copy = 0; copy < copy_count; copy++) {
+					if (wp_q == Symmetry_Transform(wp_p, sym, copy)) {
+						start_done[q] = true;
+						copy_mask[copy] = true;
+					}
+				}
+			}
+			int const d = (int)((mean_distances[p] - min_mean_distance) * _distance_scale) + 500;
+			int const patch_id = p + 1;
+			Create_Tiberium_Patch(wp_p, d, patch_id, use_blue_tiberium, use_blue_tiberium, 0);
+			Mirror_Tiberium_Patch(patch_id, sym, copy_mask);
+		}
 	}
 
 	delete[] mean_distances;
@@ -7921,6 +9193,9 @@ void MapGeneratorClass::Create_Tiberium_Patch(Cell const &cell, int count, int p
 
 	int wildlife_trigger = Pick_Random_UInt(0, count);
 	HouseClass *neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+	if (neutral == NULL) {
+		wildlife_count = 0;
+	}
 
 	queue->Clear();
 	CellNode *node = NULL;
@@ -8202,6 +9477,7 @@ void MapGeneratorClass::Generate_Hills(void)
 {
 	Seed_Hill_Anchors();
 	Seed_Hill_Heights();
+	Symmetrize_Hill_Heights(Symmetry_Mode());
 
 	Init_Deform_Grid_RMG();
 
@@ -8346,37 +9622,51 @@ void MapGeneratorClass::Seed_Arctic_Vegetation(void)
 void MapGeneratorClass::Generate_Vegetation(void)
 {
 	CellClass * cptr;
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	bool const symmetric = (sym != RMGSymmetry::Mode::None);
+	int const copy_count = RMGSymmetry::Copy_Count(sym);
 
 	if (SeedData.Biome == BIOME_MUTATED) {
 		int map_size = ((SeedData.Width + 1) * (SeedData.Height + 1));
 
 		int mold_count = Pick_Random_UInt(3, (map_size / 4) + 4);
+		if (symmetric) {
+			mold_count = std::max(1, mold_count / copy_count);
+		}
 		while (mold_count > 0) {
 			Generate_Mold();
 			mold_count--;
 		}
 
 		DynamicVectorClass<Cell> crystal_cliffs;
-		Map.Reset_Iterator();
-		cptr = Map.Iterate();
-		while (cptr != NULL) {
-			if (cptr->Is_Tile_Cliff() && cptr->SubTile == 0) {
-				int cliff = cptr->ITType - IsometricTileTypeClass::CliffSet;
-				if ((cliff >= 4 && cliff <= 6 || cliff >= 14 && cliff <= 16)) {
-					crystal_cliffs.Add(cptr->CellID);
-				}
-			}
+		if (!symmetric) {
+			Map.Reset_Iterator();
 			cptr = Map.Iterate();
+			while (cptr != NULL) {
+				if (cptr->Is_Tile_Cliff() && cptr->SubTile == 0) {
+					int cliff = cptr->ITType - IsometricTileTypeClass::CliffSet;
+					if ((cliff >= 4 && cliff <= 6 || cliff >= 14 && cliff <= 16)) {
+						crystal_cliffs.Add(cptr->CellID);
+					}
+				}
+				cptr = Map.Iterate();
+			}
 		}
 
 		int crystal_count = Pick_Random_UInt(6, (SeedData.Width + 1) * (SeedData.Height + 1) + 8);
+		if (symmetric) {
+			crystal_count = std::max(2, crystal_count / copy_count);
+		}
 		while (crystal_count > 0) {
-			if (Pick_Random_UInt(0, 1) == 0 && crystal_cliffs.Count() > 0) {
+			if (!symmetric && Pick_Random_UInt(0, 1) == 0 && crystal_cliffs.Count() > 0) {
 				int cell_index = Pick_Random_UInt(0, crystal_cliffs.Count() - 1);
 				Generate_Crystals(crystal_cliffs[cell_index]);
 				crystal_cliffs.Delete_Index(cell_index);
 			} else {
-				Generate_Crystals(MapRegionClass::Pick_Random_Clear_Map_Cell());
+				Cell cand = MapRegionClass::Pick_Random_Clear_Map_Cell();
+				if (cand != Cell(0, 0)) {
+					Generate_Crystals(symmetric ? Symmetry_Canonical_Cell(cand, sym) : cand);
+				}
 			}
 			crystal_count--;
 		}
@@ -8384,13 +9674,41 @@ void MapGeneratorClass::Generate_Vegetation(void)
 
 	if (SeedData.Biome == BIOME_MUTATED || SeedData.Biome == BIOME_DESERT) {
 		int rough_count = Pick_Random_UInt(5, 30);
+		if (symmetric) {
+			rough_count = std::max(2, rough_count / copy_count);
+		}
 		int placed = 0;
 		for (int tries = 0; tries < rough_count * 20 && placed < rough_count; tries++) {
 			IsometricTileType rough_tile = IsometricTileType(IsometricTileTypeClass::RoughGround + Pick_Random_UInt(0, 9));
+			IsometricTileTypeClass const * rtype = IsometricTileTypes[rough_tile];
+			if (sym == RMGSymmetry::Mode::FourWay && (rtype == NULL || rtype->Width != rtype->Height)) {
+				continue;
+			}
 			Cell c = MapRegionClass::Pick_Random_Map_Cell();
-			if (Can_Place_Tile(rough_tile, c, false, false)) {
-				Place_Tile(rough_tile, c);
-				placed++;
+			if (rtype != NULL) {
+				Cell dest[4];
+				int n = 0;
+				bool all_ok = true;
+				for (int copy = 0; copy < copy_count; copy++) {
+					Cell const tc = Symmetry_Transform_Footprint(c, rtype->Width, rtype->Height, sym, copy);
+					bool seen = false;
+					for (int i = 0; i < n; i++) {
+						if (dest[i] == tc) { seen = true; break; }
+					}
+					if (!seen) {
+						if (!Can_Place_Tile(rough_tile, tc, false, false)) {
+							all_ok = false;
+							break;
+						}
+						dest[n++] = tc;
+					}
+				}
+				if (all_ok) {
+					for (int k = 0; k < n; k++) {
+						Place_Tile(rough_tile, dest[k]);
+					}
+					placed++;
+				}
 			}
 		}
 	}
@@ -8409,8 +9727,9 @@ void MapGeneratorClass::Generate_Vegetation(void)
 
 	while (cptr != NULL) {
 		MapRegionClass::CellData & data = MapRegionClass::Get_Cell_Data(cptr->Fetch_CellID());
-		if (cptr->Is_Tile_Clear() && cptr->Ramp == RAMP_NONE && cptr->Overlay == OVERLAY_NONE && cptr->Cell_Occupier() == NULL && !data.Inviolate) {
-			Cell cell = cptr->Fetch_CellID();
+		Cell cell = cptr->Fetch_CellID();
+		if ((!symmetric || Is_Canonical_Symmetry_Cell(cell, sym))
+			&& cptr->Is_Tile_Clear() && cptr->Ramp == RAMP_NONE && cptr->Overlay == OVERLAY_NONE && cptr->Cell_Occupier() == NULL && !data.Inviolate) {
 			int origin_id = cell.X + cell.Y * MAP_CELL_W;
 			if (Random_Fraction() < data.GreenTileChance) {
 				Place_Tile_Patch(cptr, IsometricTileTypeClass::GreenTile, Sample_Truncated_Normal(means[mean_index][0], 20, 4, 80), origin_id, false);
@@ -8442,20 +9761,42 @@ void MapGeneratorClass::Generate_Vegetation(void)
 	if (SeedData.Biome == BIOME_TEMPERATE) {
 		overlay_count /= 2;
 	}
+	if (symmetric) {
+		overlay_count = std::max(1, overlay_count / copy_count);
+	}
 
 	int placed = 0;
 	for (int tries = 0; tries < overlay_count * 5 && placed < overlay_count; tries++) {
-		CellClass * cellptr = &Map[MapRegionClass::Pick_Random_Map_Cell()];
-		if (cellptr->Overlay == OVERLAY_NONE) {
-			if (cellptr->Is_Tile_Clear_To_Sand_LAT()) {
-				cellptr->Overlay = OverlayType(Pick_Random_UInt(0, 4) + OVERLAY_SAND_ROCK_01);
-			} else {
-				if (cellptr->Is_Tile_Clear() || cellptr->Is_Tile_Clear_To_Green_LAT()) {
-					cellptr->Overlay = OverlayType(Pick_Random_UInt(0, 4) + OVERLAY_CLEAR_ROCK_01);
-				}
+		Cell base = MapRegionClass::Pick_Random_Map_Cell();
+		Cell orb[4];
+		int const n = Symmetry_Orbit_Cells(base, sym, orb);
+		bool const sand_ok = Map[base].Is_Tile_Clear_To_Sand_LAT();
+		bool const clear_ok = !sand_ok && (Map[base].Is_Tile_Clear() || Map[base].Is_Tile_Clear_To_Green_LAT());
+		if (!sand_ok && !clear_ok) {
+			continue;
+		}
+		bool all_ok = true;
+		for (int k = 0; k < n; k++) {
+			CellClass * cellptr = &Map[orb[k]];
+			if (!My_In_Radar(orb[k]) || cellptr->Overlay != OVERLAY_NONE || cellptr->Cell_Occupier() != NULL || MapRegionClass::Get_Cell_Data(orb[k]).Inviolate) {
+				all_ok = false;
+				break;
 			}
-			cellptr->OverlayData = 0;
-			cellptr->Recalc_Attributes();
+			if (sand_ok ? !cellptr->Is_Tile_Clear_To_Sand_LAT() : (!cellptr->Is_Tile_Clear() && !cellptr->Is_Tile_Clear_To_Green_LAT())) {
+				all_ok = false;
+				break;
+			}
+		}
+		if (all_ok) {
+			OverlayType const ovl = sand_ok
+				? OverlayType(Pick_Random_UInt(0, 4) + OVERLAY_SAND_ROCK_01)
+				: OverlayType(Pick_Random_UInt(0, 4) + OVERLAY_CLEAR_ROCK_01);
+			for (int k = 0; k < n; k++) {
+				CellClass * cellptr = &Map[orb[k]];
+				cellptr->Overlay = ovl;
+				cellptr->OverlayData = 0;
+				cellptr->Recalc_Attributes();
+			}
 			placed++;
 		}
 	}
@@ -8471,15 +9812,46 @@ void MapGeneratorClass::Generate_Vegetation(void)
 void MapGeneratorClass::Generate_Arctic_Vegetation(void)
 {
 	CellClass * cptr;
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	bool const symmetric = (sym != RMGSymmetry::Mode::None);
+	int const copy_count = RMGSymmetry::Copy_Count(sym);
 
 	int rough_count = Pick_Random_UInt(5, 30);
+	if (symmetric) {
+		rough_count = std::max(2, rough_count / copy_count);
+	}
 	int placed = 0;
 	for (int tries = 0; tries < rough_count * 20 && placed < rough_count; tries++) {
 		IsometricTileType rough_tile = IsometricTileType(IsometricTileTypeClass::RoughGround + Pick_Random_UInt(0, 9));
+		IsometricTileTypeClass const * rtype = IsometricTileTypes[rough_tile];
+		if (sym == RMGSymmetry::Mode::FourWay && (rtype == NULL || rtype->Width != rtype->Height)) {
+			continue;
+		}
 		Cell c = MapRegionClass::Pick_Random_Map_Cell();
-		if (Can_Place_Tile(rough_tile, c, false, false)) {
-			Place_Tile(rough_tile, c);
-			placed++;
+		if (rtype != NULL) {
+			Cell dest[4];
+			int n = 0;
+			bool all_ok = true;
+			for (int copy = 0; copy < copy_count; copy++) {
+				Cell const tc = Symmetry_Transform_Footprint(c, rtype->Width, rtype->Height, sym, copy);
+				bool seen = false;
+				for (int i = 0; i < n; i++) {
+					if (dest[i] == tc) { seen = true; break; }
+				}
+				if (!seen) {
+					if (!Can_Place_Tile(rough_tile, tc, false, false)) {
+						all_ok = false;
+						break;
+					}
+					dest[n++] = tc;
+				}
+			}
+			if (all_ok) {
+				for (int k = 0; k < n; k++) {
+					Place_Tile(rough_tile, dest[k]);
+				}
+				placed++;
+			}
 		}
 	}
 
@@ -8497,8 +9869,9 @@ void MapGeneratorClass::Generate_Arctic_Vegetation(void)
 
 	while (cptr != NULL) {
 		MapRegionClass::CellData & data = MapRegionClass::Get_Cell_Data(cptr->Fetch_CellID());
-		if (cptr->Is_Tile_Clear() && cptr->Ramp == RAMP_NONE && !data.Inviolate) {
-			Cell cell = cptr->CellID;
+		Cell cell = cptr->CellID;
+		if ((!symmetric || Is_Canonical_Symmetry_Cell(cell, sym))
+			&& cptr->Is_Tile_Clear() && cptr->Ramp == RAMP_NONE && !data.Inviolate) {
 			int origin_id = cell.X + cell.Y * MAP_CELL_W;
 			if (Random_Fraction() < data.RoughTileChance) {
 				Place_Tile_Patch(cptr, IsometricTileTypeClass::RoughTile, Sample_Truncated_Normal(means[mean_index], 15, 4, 60), origin_id, false);
@@ -8559,6 +9932,7 @@ void MapGeneratorClass::Place_Forest(CellClass const * cellptr, int count, doubl
 		min_tree = 21;
 	}
 
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
 	while (i < count && node != NULL) {
 		CellClass * cptr = &Map[node->Element];
 		if (cptr->Is_Tile_Clear() && cptr->Cell_Occupier() == NULL && cptr->Overlay == OVERLAY_NONE && cptr->Land_Type() != LAND_ROCK) {
@@ -8566,7 +9940,20 @@ void MapGeneratorClass::Place_Forest(CellClass const * cellptr, int count, doubl
 				char tree_name[20];
 				int tree_index = Pick_Random_UInt(min_tree, max_tree);
 				sprintf(tree_name, "TREE%d%d", tree_index / 10, tree_index % 10);
-				new TerrainClass(TerrainTypes[TerrainTypeClass::From_Name(tree_name)], cptr->Fetch_CellID());
+				TerrainType const ttype = TerrainTypeClass::From_Name(tree_name);
+				if (ttype != TERRAIN_NONE) {
+					Cell orb[4];
+					int const n = Symmetry_Orbit_Cells(node->Element, sym, orb);
+					for (int k = 0; k < n; k++) {
+						CellClass * tcptr = &Map[orb[k]];
+						if (My_In_Radar(orb[k]) && !MapRegionClass::Get_Cell_Data(orb[k]).Inviolate
+							&& tcptr->Is_Tile_Clear() && tcptr->Cell_Occupier() == NULL && tcptr->Cell_Terrain(false) == NULL
+							&& tcptr->Overlay == OVERLAY_NONE && tcptr->Land_Type() != LAND_ROCK) {
+							new TerrainClass(TerrainTypes[ttype], orb[k]);
+							MapRegionClass::Get_Cell_Data(orb[k]).Forested = true;
+						}
+					}
+				}
 			}
 		}
 
@@ -8641,10 +10028,25 @@ void MapGeneratorClass::Place_Tile_Patch(CellClass * cellptr, IsometricTileType 
 
 	queue->Insert(*nodes);
 
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
 	CellNode * node = queue->Extract_Min();
 	while (i < count && node != NULL) {
 		CellClass * cptr = &Map[node->Element];
 		cptr->ITType = ittype;
+		if (sym != RMGSymmetry::Mode::None) {
+			Cell orb[4];
+			int const n = Symmetry_Orbit_Cells(node->Element, sym, orb);
+			for (int k = 1; k < n; k++) {
+				Cell const & tc = orb[k];
+				if (My_In_Radar(tc)) {
+					CellClass * tcptr = &Map[tc];
+					if (!MapRegionClass::Get_Cell_Data(tc).Inviolate && tcptr->Ramp == RAMP_NONE && tcptr->Overlay == OVERLAY_NONE && tcptr->Cell_Occupier() == NULL
+						&& (tcptr->Is_Tile_Clear() || (on_pavement && (tcptr->Is_Tile_Pavement() || tcptr->Is_Tile_Misc_Pavement())))) {
+						tcptr->ITType = ittype;
+					}
+				}
+			}
+		}
 
 		CellNode * newnode = &nodes[node_count];
 		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
@@ -8699,6 +10101,10 @@ double MapGeneratorClass::Get_Tile_Patch_Score(const Cell & cell1, const Cell & 
 /// </summary>
 void MapGeneratorClass::Generate_Mold(void)
 {
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	bool const symmetric = (sym != RMGSymmetry::Mode::None);
+	int const copy_count = RMGSymmetry::Copy_Count(sym);
+
 	Cell mold_origin = CELL_NONE;
 	int tries = 0;
 
@@ -8706,7 +10112,8 @@ void MapGeneratorClass::Generate_Mold(void)
 
 	while (mold_origin == CELL_NONE) {
 		Cell c = MapRegionClass::Pick_Random_Clear_Map_Cell();
-		if (Is_Cell_Area_Clear(Rect(c.X - 1, c.Y - 1, 3, 3), true)) {
+		if (c != Cell(0, 0) && (!symmetric || Is_Canonical_Symmetry_Cell(c, sym))
+			&& Is_Cell_Area_Clear(Rect(c.X - 1, c.Y - 1, 3, 3), true)) {
 			mold_origin = c;
 		}
 		if (++tries >= 200) {
@@ -8722,6 +10129,9 @@ void MapGeneratorClass::Generate_Mold(void)
 	cells.Set_Growth_Step(500);
 
 	int spread_count = Pick_Random_UInt(30, 150);
+	if (symmetric) {
+		spread_count = std::max(8, spread_count / copy_count);
+	}
 	int heap_size = std::max(100, 6 * spread_count);
 
 	CellNode * nodes = new CellNode[heap_size];
@@ -8771,6 +10181,22 @@ void MapGeneratorClass::Generate_Mold(void)
 		node = queue->Extract_Min();
 	}
 
+	if (symmetric) {
+		int const base_count = cells.Count();
+		for (int s = 0; s < base_count; s++) {
+			Cell orb[4];
+			int const n = Symmetry_Orbit_Cells(cells[s], sym, orb);
+			for (int k = 1; k < n; k++) {
+				Cell const & tc = orb[k];
+				if (My_In_Radar(tc) && !MapRegionClass::Get_Cell_Data(tc).Inviolate && Map[tc].Is_Tile_Clear() && Map[tc].Overlay == OVERLAY_NONE && Map[tc].ITType != IsometricTileTypeClass::BlueMoldTile) {
+					Map[tc].ITType = IsometricTileTypeClass::BlueMoldTile;
+					Map[tc].SubTile = 0;
+					cells.Add(tc);
+				}
+			}
+		}
+	}
+
 	int i;
 	for (i = 0; i < cells.Count(); i++) {
 		Map[cells[i]].Fixup_LAT();
@@ -8782,7 +10208,7 @@ void MapGeneratorClass::Generate_Mold(void)
 		int local_tries = 0;
 		while (c == CELL_NONE) {
 			c = cells[Pick_Random_UInt(0, cells.Count() - 1)];
-			if (Map[c].ITType != IsometricTileTypeClass::BlueMoldTile) {
+			if (Map[c].ITType != IsometricTileTypeClass::BlueMoldTile || (symmetric && !Is_Canonical_Symmetry_Cell(c, sym))) {
 				c = CELL_NONE;
 			}
 			if (++local_tries >= 200) {
@@ -8794,15 +10220,25 @@ void MapGeneratorClass::Generate_Mold(void)
 			break;
 		}
 
-		if (Map[c].Cell_Terrain(false) == NULL && Map[c].Overlay == OVERLAY_NONE) {
-			if (Random_Fraction() < 0.75) {
-				char terrain_name[8];
-				int terrain_index = Pick_Random_UInt(1, 5);
-				sprintf(terrain_name, "FONA0%d", terrain_index);
-				new TerrainClass(TerrainTypes[TerrainTypeClass::From_Name(terrain_name)], c);
-			} else {
-				Map[c].Overlay = OVERLAY_LARGE_TIBERIUM01;
-				Map[c].OverlayData = 0;
+		bool const do_tree = Random_Fraction() < 0.75;
+		char terrain_name[8] = {};
+		TerrainType ttype = TERRAIN_NONE;
+		if (do_tree) {
+			int terrain_index = Pick_Random_UInt(1, 5);
+			sprintf(terrain_name, "FONA0%d", terrain_index);
+			ttype = TerrainTypeClass::From_Name(terrain_name);
+		}
+		Cell orb[4];
+		int const n = Symmetry_Orbit_Cells(c, sym, orb);
+		for (int k = 0; k < n; k++) {
+			Cell const & tc = orb[k];
+			if (My_In_Radar(tc) && Map[tc].Cell_Terrain(false) == NULL && Map[tc].Overlay == OVERLAY_NONE && !MapRegionClass::Get_Cell_Data(tc).Inviolate) {
+				if (do_tree && ttype != TERRAIN_NONE) {
+					new TerrainClass(TerrainTypes[ttype], tc);
+				} else if (!do_tree) {
+					Map[tc].Overlay = OVERLAY_LARGE_TIBERIUM01;
+					Map[tc].OverlayData = 0;
+				}
 			}
 		}
 	}
@@ -8871,9 +10307,14 @@ void MapGeneratorClass::Generate_Crystals(const Cell & cell)
 		return;
 	}
 
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	bool const symmetric = (sym != RMGSymmetry::Mode::None);
 	DynamicVectorClass<Cell> cells;
 	cells.Set_Growth_Step(500);
 	int spread_count = Pick_Random_UInt(30, 150);
+	if (symmetric) {
+		spread_count = std::max(8, spread_count / RMGSymmetry::Copy_Count(sym));
+	}
 	int heap_size = 6 * spread_count;
 	if (heap_size < 100) {
 		heap_size = 100;
@@ -8926,6 +10367,22 @@ void MapGeneratorClass::Generate_Crystals(const Cell & cell)
 		node = queue->Extract_Min();
 	}
 
+	if (symmetric) {
+		int const base_count = cells.Count();
+		for (int s = 0; s < base_count; s++) {
+			Cell orb[4];
+			int const n = Symmetry_Orbit_Cells(cells[s], sym, orb);
+			for (int k = 1; k < n; k++) {
+				Cell const & tc = orb[k];
+				if (My_In_Radar(tc) && !MapRegionClass::Get_Cell_Data(tc).Inviolate && Map[tc].Is_Tile_Clear() && Map[tc].Overlay == OVERLAY_NONE && Map[tc].ITType != IsometricTileTypeClass::CrystalTile) {
+					Map[tc].ITType = IsometricTileTypeClass::CrystalTile;
+					Map[tc].SubTile = 0;
+					cells.Add(tc);
+				}
+			}
+		}
+	}
+
 	int i;
 	for (i = 0; i < cells.Count(); i++) {
 		Map[cells[i]].Fixup_LAT();
@@ -8937,7 +10394,7 @@ void MapGeneratorClass::Generate_Crystals(const Cell & cell)
 		int local_tries = 0;
 		while (c == CELL_NONE) {
 			c = cells[Pick_Random_UInt(0, cells.Count() - 1)];
-			if (Map[c].ITType != IsometricTileTypeClass::CrystalTile || MapRegionClass::Get_Cell_Data(c).Inviolate) {
+			if (Map[c].ITType != IsometricTileTypeClass::CrystalTile || MapRegionClass::Get_Cell_Data(c).Inviolate || (symmetric && !Is_Canonical_Symmetry_Cell(c, sym))) {
 				c = CELL_NONE;
 			}
 			if (++local_tries >= 200) {
@@ -8949,11 +10406,19 @@ void MapGeneratorClass::Generate_Crystals(const Cell & cell)
 			break;
 		}
 
-		if (Map[c].Cell_Terrain(false) == NULL) {
-			char terrain_name[8];
-			int terrain_index = Pick_Random_UInt(6, 15);
-			sprintf(terrain_name, "FONA%d%d", terrain_index / 10, terrain_index % 10);
-			new TerrainClass(TerrainTypes[TerrainTypeClass::From_Name(terrain_name)], c);
+		char terrain_name[8];
+		int terrain_index = Pick_Random_UInt(6, 15);
+		sprintf(terrain_name, "FONA%d%d", terrain_index / 10, terrain_index % 10);
+		TerrainType const ttype = TerrainTypeClass::From_Name(terrain_name);
+		if (ttype != TERRAIN_NONE) {
+			Cell orb[4];
+			int const n = Symmetry_Orbit_Cells(c, sym, orb);
+			for (int k = 0; k < n; k++) {
+				Cell const & tc = orb[k];
+				if (My_In_Radar(tc) && Map[tc].Cell_Terrain(false) == NULL && Map[tc].Overlay == OVERLAY_NONE && !MapRegionClass::Get_Cell_Data(tc).Inviolate) {
+					new TerrainClass(TerrainTypes[ttype], tc);
+				}
+			}
 		}
 	}
 
@@ -8976,14 +10441,23 @@ double ConditionYellowChances[BIOME_COUNT] = {0.5, 0.3, 0.2, 0.5, 0.95};
 /// </summary>
 void MapGeneratorClass::Generate_Urban_Areas(void)
 {
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	bool const symmetric = (sym != RMGSymmetry::Mode::None);
+	int const copy_count = RMGSymmetry::Copy_Count(sym);
+
 	int count = (SeedData.Cities + 0.32) * 3;
+	if (symmetric && count > 0) {
+		count = std::max(1, count / copy_count);
+	}
+	int const max_tries = symmetric ? std::max(4, 10 / copy_count) : 10;
 	int tries = 0;
 	int placed = 0;
+	int total_iters = 0;
 
 	Init_Dirt_Roads();
 
 	while (true) {
-		if (placed >= count) {
+		if (placed >= count || ++total_iters > 200) {
 			break;
 		}
 		Cell cell(0, 0);
@@ -8991,20 +10465,26 @@ void MapGeneratorClass::Generate_Urban_Areas(void)
 		while (true) {
 			cell = MapRegionClass::Pick_Random_Clear_Map_Cell();
 			if (++tries_here >= 20) break;
-			if (MapRegionClass::CellData::Is_Not_Inviolate(cell) || Is_Area_Cliff_Free(cell)) {
+			if (cell != Cell(0, 0) && (!symmetric || Is_Canonical_Symmetry_Cell(cell, sym))
+				&& (MapRegionClass::CellData::Is_Not_Inviolate(cell) || Is_Area_Cliff_Free(cell))) {
 				break;
 			}
 		}
 
-		if (Random_Fraction() < (1.0 - SeedData.Cities)) {
+		if (Random_Fraction() < (1.0 - SeedData.Cities * 0.01)) {
 			if (Generate_Rural_Roads(cell)) {
 				Generate_Rural_Buildings(cell);
 				Generate_Rural_Units(cell);
 				placed++;
+			} else {
+				tries++;
 			}
 		} else {
 			if (tries_here != 20) {
 				int size = Sample_Truncated_Normal(2 * Map.PlayRect.Width * Map.PlayRect.Height / 30, 300, 100, 2000);
+				if (symmetric) {
+					size = std::max(100, size / copy_count);
+				}
 				DynamicVectorClass<Cell> * cells = Create_Urban_Area(cell, size);
 				if (cells != NULL) {
 					Generate_Urban_Roads(*cells);
@@ -9018,7 +10498,7 @@ void MapGeneratorClass::Generate_Urban_Areas(void)
 			tries++;
 		}
 
-		if (tries >= 10) {
+		if (tries >= max_tries) {
 			break;
 		}
 	}
@@ -9113,25 +10593,62 @@ DynamicVectorClass<Cell> * MapGeneratorClass::Create_Urban_Area(Cell const & cel
 		MapRegionClass::CellData::Set_Inviolate((*cells)[k]);
 	}
 
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	if (sym != RMGSymmetry::Mode::None) {
+		int const copy_count = RMGSymmetry::Copy_Count(sym);
+		// Also mirror the 1-cell border pavement ring left around trimmed interior cells.
+		std::vector<Cell> base_paved;
+		for (int k = 0; k < cells->Count(); k++) {
+			Cell const c = (*cells)[k];
+			base_paved.push_back(c);
+			for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
+				Cell const adj = Adjacent_Cell(c, dir);
+				if (My_In_Radar(adj) && Map[adj].ITType == IsometricTileTypeClass::PaveTile) {
+					base_paved.push_back(adj);
+				}
+			}
+		}
+		for (Cell const & c : base_paved) {
+			for (int copy = 1; copy < copy_count; copy++) {
+				Cell const tc = Symmetry_Transform(c, sym, copy);
+				if (My_In_Radar(tc)) {
+					CellClass & dst = Map[tc];
+					if (dst.Is_Tile_Clear() && dst.Overlay == OVERLAY_NONE && !MapRegionClass::Get_Cell_Data(tc).Inviolate) {
+						dst.ITType = IsometricTileTypeClass::PaveTile;
+						MapRegionClass::CellData::Set_Inviolate(tc);
+					}
+				}
+			}
+		}
+	}
+
 	int patch_count = cells->Count() / 3;
 	for (int i = 0; i < patch_count; i++) {
 		Cell base = (*cells)[Pick_Random_UInt(0, cells->Count() - 1)];
 		int tile_variant = Pick_Random_UInt(0, 6);
+		int const sz = (tile_variant > 3) ? 2 : 1;
+		int const copy_count = RMGSymmetry::Copy_Count(sym);
 
 		bool place = true;
-		if (tile_variant > 3) {
-			for (int m = 0; m < 2; m++) {
-				for (int n = 0; n < 2; n++) {
-					Cell c(base.X + m, base.Y + n);
-					if (!MapRegionClass::Get_Cell_Data(c).Inviolate || Map[c].ITType != IsometricTileTypeClass::PaveTile) {
+		for (int copy = 0; copy < copy_count && place; copy++) {
+			Cell const pt = Symmetry_Transform_Footprint(base, sz, sz, sym, copy);
+			for (int m = 0; m < sz && place; m++) {
+				for (int n = 0; n < sz; n++) {
+					Cell const c(pt.X + m, pt.Y + n);
+					if (!My_In_Radar(c) || (tile_variant > 3 && (!MapRegionClass::Get_Cell_Data(c).Inviolate || Map[c].ITType != IsometricTileTypeClass::PaveTile))
+						|| (tile_variant <= 3 && (!My_In_Radar(c) || Map[c].Is_Tile_With_Water() || Map[c].Is_Tile_Cliff()))) {
 						place = false;
+						break;
 					}
 				}
 			}
 		}
 
 		if (place) {
-			Place_Tile((IsometricTileType)(IsometricTileTypeClass::MiscPaveTile + tile_variant), base, -1, -1);
+			for (int copy = 0; copy < copy_count; copy++) {
+				Cell const pt = Symmetry_Transform_Footprint(base, sz, sz, sym, copy);
+				Place_Tile((IsometricTileType)(IsometricTileTypeClass::MiscPaveTile + tile_variant), pt, -1, -1);
+			}
 		}
 	}
 
@@ -9168,6 +10685,7 @@ double MapGeneratorClass::Get_Urban_Score(const Cell & cell1, const Cell & cell2
 void MapGeneratorClass::Generate_Urban_Roads(const DynamicVectorClass<Cell> & cells)
 {
 	Rect bounds = Get_Cell_Bounding_Rect(cells);
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
 
 	/// Horizontal east-west road bands
 	if (bounds.Height > 5) {
@@ -9185,21 +10703,21 @@ void MapGeneratorClass::Generate_Urban_Roads(const DynamicVectorClass<Cell> & ce
 
 				/// Left road cap / start piece
 				if (Can_Place_Paved_Road(Rect(junction.X - 4, junction.Y, 4, 3), false, false) && Pick_Random_UInt(0, 1)) {
-					Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 9), junction - Cell(3, 0));
+					Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 9), junction - Cell(3, 0), sym);
 				} else {
-					Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 2), junction);
+					Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 2), junction, sym);
 				}
 
 				/// Fill straight horizontal road
 				for (int x = 0; x < end.X - junction.X - 1; x++) {
-					Place_Tile(IsometricTileTypeClass::PavedRoads, junction + Cell(x + 1, 0));
+					Place_Symmetric_Paved_Tile(IsometricTileTypeClass::PavedRoads, junction + Cell(x + 1, 0), sym);
 				}
 
 				/// Right road cap / end piece
 				if (Can_Place_Paved_Road(Rect(end.X, end.Y, 4, 3), false, false) && Pick_Random_UInt(0, 1)) {
-					Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 10), end);
+					Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 10), end, sym);
 				} else {
-					Place_Tile(IsometricTileTypeClass::PavedRoadEnds, end);
+					Place_Symmetric_Paved_Tile(IsometricTileTypeClass::PavedRoadEnds, end, sym);
 				}
 
 				remaining -= 10;
@@ -9229,6 +10747,7 @@ void MapGeneratorClass::Generate_Urban_Roads(const DynamicVectorClass<Cell> & ce
 				bool median_pending = false;
 				bool median_flip = false;
 				bool skip_tail = false;
+				bool const allow_medians = (sym != RMGSymmetry::Mode::FourWay);
 
 				while (cursor.Y < end.Y) {
 
@@ -9251,14 +10770,14 @@ void MapGeneratorClass::Generate_Urban_Roads(const DynamicVectorClass<Cell> & ce
 						}
 
 						if (initial && Can_Place_Paved_Road(Rect(cursor.X, cursor.Y - 3, 3, 4), false, false) && Pick_Random_UInt(0, 1)) {
-							Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 13), cursor - Cell(0, 3));
+							Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 13), cursor - Cell(0, 3), sym);
 							in_segment = true;
 						} else if (Can_Place_Paved_Road_Junction(junction_rect)) {
-							Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 5), cursor - Cell(0, 3));
-							Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 1), cursor);
+							Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 5), cursor - Cell(0, 3), sym);
+							Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 1), cursor, sym);
 							in_segment = true;
 						} else if (Can_Place_Paved_Road(road_rect, false, false)) {
-							Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 1), cursor);
+							Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 1), cursor, sym);
 							in_segment = true;
 						}
 					} else {
@@ -9266,22 +10785,22 @@ void MapGeneratorClass::Generate_Urban_Roads(const DynamicVectorClass<Cell> & ce
 						/// Straight vertical road segment
 						if (Can_Place_Paved_Road(Rect(cursor.X, cursor.Y, 3, 1), false, false)) {
 
-							Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 1), cursor);
+							Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 1), cursor, sym);
 
-							if (median_pending) {
+							if (median_pending && allow_medians) {
 								if (median_flip) {
-									Place_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 5), cursor + Cell(1, 0));
+									Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 5), cursor + Cell(1, 0), sym);
 									median_flip = false;
 								} else {
-									Place_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 4), cursor + Cell(1, 0));
+									Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 4), cursor + Cell(1, 0), sym);
 								}
 							}
 						} else {
 
 							Rect junction_rect(cursor.X, cursor.Y, 3, 4);
 
-							if (median_pending) {
-								Place_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 3), cursor + Cell(1, -1));
+							if (median_pending && allow_medians) {
+								Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 3), cursor + Cell(1, -1), sym);
 								median_pending = false;
 							}
 
@@ -9290,32 +10809,32 @@ void MapGeneratorClass::Generate_Urban_Roads(const DynamicVectorClass<Cell> & ce
 								int bottom = end.Y;
 
 								if ((bottom - cursor.Y) < 4) {
-									Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 7), cursor);
+									Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 7), cursor, sym);
 									skip_tail = true;
 									break;
 								}
 
-								if (Can_Place_Paved_Road(Rect(cursor.X, cursor.Y + 3, 3, 2), false, false)) {
+								if (allow_medians && Can_Place_Paved_Road(Rect(cursor.X, cursor.Y + 3, 3, 2), false, false)) {
 									if ((bottom - cursor.Y) > 5) {
 										median_pending = true;
 										median_flip = true;
 									}
 								}
 
-								Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 3), cursor);
+								Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 3), cursor, sym);
 
-								if (Can_Place_Paved_Road(Rect(cursor.X - 1, cursor.Y, 1, 3), true, false)) {
-									Place_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 12), cursor - Cell(1, 0));
+								if (allow_medians && Can_Place_Paved_Road(Rect(cursor.X - 1, cursor.Y, 1, 3), true, false)) {
+									Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 12), cursor - Cell(1, 0), sym);
 								}
 
-								if (Can_Place_Paved_Road(Rect(cursor.X + 3, cursor.Y, 1, 3), true, false)) {
-									Place_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 12), cursor + Cell(3, 0));
+								if (allow_medians && Can_Place_Paved_Road(Rect(cursor.X + 3, cursor.Y, 1, 3), true, false)) {
+									Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 12), cursor + Cell(3, 0), sym);
 								}
 
 								cursor.Y += 2;
 							} else {
 
-								Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 3), cursor - Cell(0, 1));
+								Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 3), cursor - Cell(0, 1), sym);
 
 								CellClass * cellptr = &Map[cursor + Cell(1, -2)];
 
@@ -9323,6 +10842,13 @@ void MapGeneratorClass::Generate_Urban_Roads(const DynamicVectorClass<Cell> & ce
 									while (cellptr->Is_Tile_Road_Median()) {
 										cellptr->ITType = (IsometricTileType)(IsometricTileTypeClass::PavedRoads + 1);
 										cellptr->SubTile = 1;
+										if (sym == RMGSymmetry::Mode::Rot180) {
+											Cell const tc = Symmetry_Transform(cellptr->CellID, sym, 1);
+											if (My_In_Radar(tc) && Map[tc].Is_Tile_Road_Median()) {
+												Map[tc].ITType = (IsometricTileType)(IsometricTileTypeClass::PavedRoads + 1);
+												Map[tc].SubTile = 1;
+											}
+										}
 										cellptr = &cellptr->Adjacent_Cell(FACING_N);
 									}
 								}
@@ -9337,15 +10863,15 @@ void MapGeneratorClass::Generate_Urban_Roads(const DynamicVectorClass<Cell> & ce
 				}
 
 				if (!skip_tail) {
-					if (median_pending) {
-						Place_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 3), cursor + Cell(1, -1));
+					if (median_pending && allow_medians) {
+						Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::Medians + 3), cursor + Cell(1, -1), sym);
 					}
 
 					/// Final vertical end cap
 					if (Can_Place_Paved_Road(Rect(cursor.X, cursor.Y, 3, 4), false, false) && Pick_Random_UInt(0, 1)) {
-						Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 12), cursor);
+						Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoads + 12), cursor, sym);
 					} else {
-						Place_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 3), cursor);
+						Place_Symmetric_Paved_Tile((IsometricTileType)(IsometricTileTypeClass::PavedRoadEnds + 3), cursor, sym);
 					}
 				}
 
@@ -9407,6 +10933,10 @@ void MapGeneratorClass::Generate_Urban_Buildings(const DynamicVectorClass<Cell> 
 	}
 
 	HouseClass * neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+	if (neutral == NULL) {
+		return;
+	}
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
 
 	if (count > 0) {
 		while (true) {
@@ -9421,75 +10951,51 @@ void MapGeneratorClass::Generate_Urban_Buildings(const DynamicVectorClass<Cell> 
 				tries++;
 				continue;
 			}
-			BuildingClass * building = new BuildingClass(BuildingTypes[bindex], neutral);
+			if (sym == RMGSymmetry::Mode::FourWay && !Has_Symmetric_Footprint(BuildingTypes[bindex])) {
+				names.Delete_Index(name_index);
+				tries++;
+				continue;
+			}
+
+			BuildingTypeClass * btype = BuildingTypes[bindex];
+			auto site_ok = [&](Cell const & anchor) -> bool {
+				Cell const * list = btype->Occupy_List(true);
+				while (*list != REFRESH_EOL) {
+					CellClass * cellptr = &Map[anchor + *list];
+					if ((!cellptr->Is_Tile_Pavement() && !cellptr->Is_Tile_Misc_Pavement())
+						|| cellptr->Cell_Occupier() != NULL
+						|| cellptr->Land_Type() == LAND_ROCK
+						|| !Map.In_Local_Radar(cellptr)) {
+						return(false);
+					}
+					list++;
+				}
+				return(true);
+			};
+
+			double condition_red_chance = ConditionRedChances[SeedData.Biome];
+			double condition_yellow_chance = ConditionYellowChances[SeedData.Biome];
+			double health_ratio = 1.0;
+			if (name_index < 18 || !Definitive_Map_Dressing()) {
+				if (Random_Fraction() < condition_red_chance) {
+					health_ratio = Rule->ConditionRed;
+				} else if (Random_Fraction() < condition_yellow_chance) {
+					health_ratio = Rule->ConditionYellow;
+				}
+			}
 
 			int tries_here = 0;
 			bool was_placed = false;
-			while (!was_placed) {
-				if (tries_here >= 60) {
-					break;
-				}
-
+			while (!was_placed && tries_here < 60) {
 				Cell building_cell = cells[Pick_Random_UInt(0, cells.Count() - 1)];
-
-				Cell const * list = building->Class->Occupy_List(true);
-				bool ok = true;
-				while (*list != REFRESH_EOL) {
-					CellClass * cellptr = &Map[building_cell + *list];
-					if (!cellptr->Is_Tile_Pavement() && !cellptr->Is_Tile_Misc_Pavement() || cellptr->Cell_Occupier() != NULL || cellptr->Land_Type() == LAND_ROCK || !Map.In_Local_Radar(cellptr)) {
-						ok = false;
-					}
-					list++;
-					if (!ok) break;
-				}
-
-				if (ok) {
-					if (building->Unlimbo(Coord(building_cell, 0))) {
-
-						double condition_red_chance = ConditionRedChances[SeedData.Biome];
-						double condition_yellow_chance = ConditionYellowChances[SeedData.Biome];
-
-						double health_ratio = 1.0;
-						if (name_index < 18 || !Definitive_Map_Dressing()) {
-							if (Random_Fraction() < condition_red_chance) {
-								health_ratio = Rule->ConditionRed;
-							} else if (Random_Fraction() < condition_yellow_chance) {
-								health_ratio = Rule->ConditionYellow;
-							}
-						}
-						building->Strength = building->Class->MaxStrength * health_ratio;
-
-						building->Mark(MARK_CHANGE);
-
-						Cell const * occ_list = building->Class->Occupy_List(true);
-						while (Definitive_Map_Dressing() && *occ_list != REFRESH_EOL) {
-							MapRegionClass::CellData::Set_Inviolate(building_cell + *occ_list);
-							occ_list++;
-						}
-						for (FacingType dir = FACING_FIRST; Definitive_Map_Dressing() && dir < FACING_COUNT; dir++) {
-							Cell adj = Adjacent_Cell(building_cell, dir);
-							if (Map.In_Local_Radar(adj)) {
-								CellClass * adj_cptr = &Map[adj];
-								if (adj_cptr->Is_Tile_Clear() && adj_cptr->Cell_Occupier() == NULL) {
-									adj_cptr->Overlay = OVERLAY_NONE;
-									adj_cptr->OverlayData = 0;
-									MapRegionClass::CellData::Set_Inviolate(adj);
-								}
-							}
-						}
-
-						was_placed = true;
-						placed++;
-						if (name_index >= 18) {
-							names.Delete_Index(name_index);
-						}
+				if (Place_Building_Orbit(bindex, neutral, building_cell, health_ratio, sym, Definitive_Map_Dressing(), site_ok)) {
+					was_placed = true;
+					placed++;
+					if (name_index >= 18) {
+						names.Delete_Index(name_index);
 					}
 				}
 				tries_here++;
-			}
-
-			if (!was_placed) {
-				delete building;
 			}
 
 			tries++;
@@ -9529,7 +11035,11 @@ void MapGeneratorClass::Generate_Urban_Units(const DynamicVectorClass<Cell> & ce
 	};
 
 	HouseClass * neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+	if (neutral == NULL) {
+		return;
+	}
 	int count = Pick_Random_UInt(1, _max_counts[SeedData.Biome]);
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
 
 	int tries = 0;
 	int placed = 0;
@@ -9541,44 +11051,61 @@ void MapGeneratorClass::Generate_Urban_Units(const DynamicVectorClass<Cell> & ce
 			}
 
 			int unit_index = Pick_Random_UInt(0, ARRAY_SIZE(_names) - 1);
-			FootClass * foot = NULL;
-			if (unit_index <= 2) {
-				foot = new InfantryClass(InfantryTypes[InfantryTypeClass::From_Name(_names[unit_index])], neutral);
-			} else {
-				foot = new UnitClass(UnitTypes[UnitTypeClass::From_Name(_names[unit_index])], neutral);
+			double condition_red_chance = ConditionRedChances[SeedData.Biome];
+			double condition_yellow_chance = ConditionYellowChances[SeedData.Biome];
+			double health_ratio = 1.0;
+			if (Random_Fraction() < condition_red_chance) {
+				health_ratio = Rule->ConditionRed;
+			} else if (Random_Fraction() < condition_yellow_chance) {
+				health_ratio = Rule->ConditionYellow;
 			}
+			FacingType const base_facing = (FacingType)Pick_Random_UInt(FACING_FIRST, FACING_COUNT - 1);
 
 			int tries_here = 0;
 			bool was_placed = false;
-			while (!was_placed) {
-				if (tries_here >= 60) {
-					break;
-				}
+			while (!was_placed && tries_here < 60) {
 				Cell unit_cell = cells[Pick_Random_UInt(0, cells.Count() - 1)];
-				if (Map.In_Local_Radar(unit_cell) && Map[unit_cell].Cell_Occupier() == NULL) {
-					if (foot->Unlimbo(Coord(unit_cell), (Dir256)(Pick_Random_UInt(FACING_FIRST, FACING_COUNT - 1) * DIR_STEP_8))) {
-
-						double condition_red_chance = ConditionRedChances[SeedData.Biome];
-						double condition_yellow_chance = ConditionYellowChances[SeedData.Biome];
-
-						double health_ratio = 1.0;
-						if (Random_Fraction() < condition_red_chance) {
-							health_ratio = Rule->ConditionRed;
-						} else if (Random_Fraction() < condition_yellow_chance) {
-							health_ratio = Rule->ConditionYellow;
+				Cell orb[4];
+				int const n = Symmetry_Orbit_Cells(unit_cell, sym, orb);
+				bool all_free = true;
+				for (int k = 0; k < n; k++) {
+					if (!Map.In_Local_Radar(orb[k]) || Map[orb[k]].Cell_Occupier() != NULL) {
+						all_free = false;
+						break;
+					}
+				}
+				if (all_free) {
+					FootClass * spawned[4] = {NULL, NULL, NULL, NULL};
+					bool all_unlimbo = true;
+					for (int k = 0; k < n; k++) {
+						FootClass * foot = NULL;
+						if (unit_index <= 2) {
+							foot = new InfantryClass(InfantryTypes[InfantryTypeClass::From_Name(_names[unit_index])], neutral);
+						} else {
+							foot = new UnitClass(UnitTypes[UnitTypeClass::From_Name(_names[unit_index])], neutral);
 						}
-						foot->Strength = foot->TClass->MaxStrength * health_ratio;
-
-						foot->Mark(MARK_CHANGE);
+						Dir256 const dir = (Dir256)(Symmetry_Facing(base_facing, sym, k) * DIR_STEP_8);
+						if (!foot->Unlimbo(Coord(orb[k]), dir)) {
+							delete foot;
+							all_unlimbo = false;
+							for (int j = k - 1; j >= 0; j--) {
+								spawned[j]->Limbo();
+								delete spawned[j];
+							}
+							break;
+						}
+						spawned[k] = foot;
+					}
+					if (all_unlimbo) {
+						for (int k = 0; k < n; k++) {
+							spawned[k]->Strength = spawned[k]->TClass->MaxStrength * health_ratio;
+							spawned[k]->Mark(MARK_CHANGE);
+						}
 						was_placed = true;
 						placed++;
 					}
 				}
 				tries_here++;
-			}
-
-			if (!was_placed) {
-				delete foot;
 			}
 
 			tries++;
@@ -9959,6 +11486,8 @@ void MapGeneratorClass::Generate_Urban_Pavement(DynamicVectorClass<Cell> & cells
 		Rect(0, 0, 2, 4)
 	};
 
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	int const copy_count = RMGSymmetry::Copy_Count(sym);
 	int count = cells.Count() / 50;
 	int placed = 0;
 
@@ -9967,13 +11496,42 @@ void MapGeneratorClass::Generate_Urban_Pavement(DynamicVectorClass<Cell> & cells
 		int size = 0;
 		bool place = false;
 		Rect area(cell.X, cell.Y, 0, 0);
+		Rect copy_areas[4];
+		int copy_n = 0;
 		while (true) {
 			if (size >= 5) {
 				break;
 			}
 			area.Width = sizes[size].Width;
 			area.Height = sizes[size].Height;
-			if (Can_Place_Misc_Pavement(area)) {
+			copy_n = 0;
+			bool all_ok = true;
+			for (int copy = 0; copy < copy_count && all_ok; copy++) {
+				int tw = area.Width;
+				int th = area.Height;
+				Transform_Footprint_Dims(area.Width, area.Height, sym, copy, tw, th);
+				Cell const pt = Symmetry_Transform_Footprint(Cell(area.X, area.Y), area.Width, area.Height, sym, copy);
+				Rect const ak(pt.X, pt.Y, tw, th);
+				bool seen = false;
+				for (int j = 0; j < copy_n; j++) {
+					if (copy_areas[j].X == ak.X && copy_areas[j].Y == ak.Y && copy_areas[j].Width == ak.Width && copy_areas[j].Height == ak.Height) {
+						seen = true;
+						break;
+					}
+					if (Rects_Overlap(copy_areas[j], ak)) {
+						all_ok = false;
+						break;
+					}
+				}
+				if (all_ok && !seen) {
+					if (!Can_Place_Misc_Pavement(ak)) {
+						all_ok = false;
+						break;
+					}
+					copy_areas[copy_n++] = ak;
+				}
+			}
+			if (all_ok && copy_n > 0) {
 				place = true;
 			}
 			size++;
@@ -9983,9 +11541,12 @@ void MapGeneratorClass::Generate_Urban_Pavement(DynamicVectorClass<Cell> & cells
 		}
 		if (place) {
 			IsometricTileType tile = (IsometricTileType)(Pick_Random_UInt(0, 5) + IsometricTileTypeClass::MiscPaveTile + 8);
-			for (int y = 0; y < area.Height / 2; y++) {
-				for (int x = 0; x < area.Width / 2; x++) {
-					Place_Tile(tile, Cell(area.X + 2 * x, area.Y + 2 * y));
+			for (int k = 0; k < copy_n; k++) {
+				Rect const & ak = copy_areas[k];
+				for (int y = 0; y < ak.Height / 2; y++) {
+					for (int x = 0; x < ak.Width / 2; x++) {
+						Place_Tile(tile, Cell(ak.X + 2 * x, ak.Y + 2 * y));
+					}
 				}
 			}
 			placed++;
@@ -10134,7 +11695,15 @@ void MapGeneratorClass::Generate_Rural_Areas(void)
 {
 	Init_Dirt_Roads();
 
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	bool const symmetric = (sym != RMGSymmetry::Mode::None);
+	int const copy_count = RMGSymmetry::Copy_Count(sym);
+
 	int count = (SeedData.Cities + 0.49) * 2;
+	if (symmetric && count > 0) {
+		count = std::max(1, count / copy_count);
+	}
+	int const max_tries = symmetric ? std::max(4, 10 / copy_count) : 10;
 	int tries = 0;
 	int placed = 0;
 
@@ -10149,7 +11718,10 @@ void MapGeneratorClass::Generate_Rural_Areas(void)
 		while (true) {
 			cell = MapRegionClass::Pick_Random_Clear_Map_Cell();
 			if (++tries_here >= 20) break;
-			if (MapRegionClass::CellData::Is_Not_Inviolate(cell) && Can_Place_Paved_Road(Rect(cell.X - 4, cell.Y - 4, 8, 8), false, false) && Map.In_Local_Radar(cell)) {
+			if (cell != Cell(0, 0) && (!symmetric || Is_Canonical_Symmetry_Cell(cell, sym))
+				&& MapRegionClass::CellData::Is_Not_Inviolate(cell)
+				&& Can_Place_Paved_Road(Rect(cell.X - 4, cell.Y - 4, 8, 8), false, false)
+				&& Map.In_Local_Radar(cell)) {
 				break;
 			}
 		}
@@ -10163,7 +11735,7 @@ void MapGeneratorClass::Generate_Rural_Areas(void)
 		}
 
 		tries++;
-		if (tries >= 10) {
+		if (tries >= max_tries) {
 			break;
 		}
 	}
@@ -10242,6 +11814,10 @@ void MapGeneratorClass::Generate_Rural_Buildings(const Cell & cell)
 	}
 
 	HouseClass * neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+	if (neutral == NULL) {
+		return;
+	}
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
 
 	if (count > 0) {
 		while (true) {
@@ -10259,33 +11835,28 @@ void MapGeneratorClass::Generate_Rural_Buildings(const Cell & cell)
 				tries++;
 				continue;
 			}
-			BuildingClass * building = new BuildingClass(BuildingTypes[bindex], neutral);
+			if (sym == RMGSymmetry::Mode::FourWay && !Has_Symmetric_Footprint(BuildingTypes[bindex])) {
+				names.Delete_Index(name_index);
+				max_building--;
+				tries++;
+				continue;
+			}
 
-			int tries_here = 0;
-			bool was_placed = false;
-			while (!was_placed) {
-				if (tries_here >= 60) {
-					break;
-				}
-
-				Cell building_cell = cell + Cell(Pick_Random_UInt(0, 14) - 7, Pick_Random_UInt(0, 14) - 7);
-
-				Cell const * list = building->Class->Occupy_List(true);
-				bool ok = true;
+			BuildingTypeClass * btype = BuildingTypes[bindex];
+			auto site_ok = [&](Cell const & anchor) -> bool {
+				Cell const * list = btype->Occupy_List(true);
 				while (*list != REFRESH_EOL) {
-					CellClass * cellptr = &Map[building_cell + *list];
+					CellClass * cellptr = &Map[anchor + *list];
 					if (cellptr->Cell_Occupier() != NULL || !cellptr->Is_Tile_Clear() || cellptr->Height != height || cellptr->Land_Type() == LAND_ROCK || !Map.In_Local_Radar(cellptr)) {
-						ok = false;
+						return(false);
 					}
 					list++;
-					if (!ok) break;
 				}
-
-				if (ok && Definitive_Map_Dressing()) {
+				if (Definitive_Map_Dressing()) {
 					int accessible_neighbors = 0;
-					list = building->Class->Occupy_List(true);
+					list = btype->Occupy_List(true);
 					while (*list != REFRESH_EOL) {
-						Cell occ = building_cell + *list;
+						Cell occ = anchor + *list;
 						for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
 							Cell adj = Adjacent_Cell(occ, dir);
 							if (Map.In_Local_Radar(adj)) {
@@ -10299,46 +11870,23 @@ void MapGeneratorClass::Generate_Rural_Buildings(const Cell & cell)
 						list++;
 					}
 					if (accessible_neighbors < 3) {
-						ok = false;
+						return(false);
 					}
 				}
+				return(true);
+			};
 
-				if (ok) {
-					if (building->Unlimbo(Coord(building_cell, 0))) {
-						was_placed = true;
-						placed++;
-						names.Delete_Index(name_index);
-						max_building--;
-
-						list = building->Class->Occupy_List(true);
-						while (Definitive_Map_Dressing() && *list != REFRESH_EOL) {
-							MapRegionClass::CellData::Set_Inviolate(building_cell + *list);
-							list++;
-						}
-
-						list = building->Class->Occupy_List(true);
-						while (Definitive_Map_Dressing() && *list != REFRESH_EOL) {
-							Cell occ = building_cell + *list;
-							for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
-								Cell adj = Adjacent_Cell(occ, dir);
-								if (Map.In_Local_Radar(adj)) {
-									CellClass * adj_cptr = &Map[adj];
-									if (adj_cptr->Cell_Occupier() == NULL && adj_cptr->Is_Tile_Clear()) {
-										adj_cptr->Overlay = OVERLAY_NONE;
-										adj_cptr->OverlayData = 0;
-										MapRegionClass::CellData::Set_Inviolate(adj);
-									}
-								}
-							}
-							list++;
-						}
-					}
+			int tries_here = 0;
+			bool was_placed = false;
+			while (!was_placed && tries_here < 60) {
+				Cell building_cell = cell + Cell(Pick_Random_UInt(0, 14) - 7, Pick_Random_UInt(0, 14) - 7);
+				if (Place_Building_Orbit(bindex, neutral, building_cell, 1.0, sym, Definitive_Map_Dressing(), site_ok)) {
+					was_placed = true;
+					placed++;
+					names.Delete_Index(name_index);
+					max_building--;
 				}
 				tries_here++;
-			}
-
-			if (!was_placed) {
-				delete building;
 			}
 
 			tries++;
@@ -10376,7 +11924,11 @@ void MapGeneratorClass::Generate_Rural_Units(const Cell & cell)
 	};
 
 	HouseClass * neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+	if (neutral == NULL) {
+		return;
+	}
 	int count = Pick_Random_UInt(1, _max_counts[SeedData.Biome]);
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
 
 	int tries = 0;
 	int placed = 0;
@@ -10387,44 +11939,61 @@ void MapGeneratorClass::Generate_Rural_Units(const Cell & cell)
 		}
 
 		int name_index = Pick_Random_UInt(0, ARRAY_SIZE(_names) - 1);
-		FootClass * foot = NULL;
-		if (name_index <= 2) {
-			foot = new InfantryClass(InfantryTypes[InfantryTypeClass::From_Name(_names[name_index])], neutral);
-		} else {
-			foot = new UnitClass(UnitTypes[UnitTypeClass::From_Name(_names[name_index])], neutral);
+		double condition_red_chance = ConditionRedChances[SeedData.Biome];
+		double condition_yellow_chance = ConditionYellowChances[SeedData.Biome];
+		double health_ratio = 1.0;
+		if (Random_Fraction() < condition_red_chance) {
+			health_ratio = Rule->ConditionRed;
+		} else if (Random_Fraction() < condition_yellow_chance) {
+			health_ratio = Rule->ConditionYellow;
 		}
+		FacingType const base_facing = (FacingType)Pick_Random_UInt(FACING_FIRST, FACING_COUNT - 1);
 
 		int tries_here = 0;
 		bool was_placed = false;
-		while (!was_placed) {
-			if (tries_here >= 60) {
-				break;
-			}
+		while (!was_placed && tries_here < 60) {
 			Cell unit_cell = cell + Cell(Pick_Random_UInt(0, 16) - 8, Pick_Random_UInt(0, 16) - 8);
-			if (Map.In_Local_Radar(unit_cell) && Map[unit_cell].Cell_Occupier() == NULL) {
-				if (foot->Unlimbo(Coord(unit_cell), (Dir256)(Pick_Random_UInt(FACING_FIRST, FACING_COUNT - 1) * DIR_STEP_8))) {
-
-					double condition_red_chance = ConditionRedChances[SeedData.Biome];
-					double condition_yellow_chance = ConditionYellowChances[SeedData.Biome];
-
-					double health_ratio = 1.0;
-					if (Random_Fraction() < condition_red_chance) {
-						health_ratio = Rule->ConditionRed;
-					} else if (Random_Fraction() < condition_yellow_chance) {
-						health_ratio = Rule->ConditionYellow;
+			Cell orb[4];
+			int const n = Symmetry_Orbit_Cells(unit_cell, sym, orb);
+			bool all_free = true;
+			for (int k = 0; k < n; k++) {
+				if (!Map.In_Local_Radar(orb[k]) || Map[orb[k]].Cell_Occupier() != NULL) {
+					all_free = false;
+					break;
+				}
+			}
+			if (all_free) {
+				FootClass * spawned[4] = {NULL, NULL, NULL, NULL};
+				bool all_unlimbo = true;
+				for (int k = 0; k < n; k++) {
+					FootClass * foot = NULL;
+					if (name_index <= 2) {
+						foot = new InfantryClass(InfantryTypes[InfantryTypeClass::From_Name(_names[name_index])], neutral);
+					} else {
+						foot = new UnitClass(UnitTypes[UnitTypeClass::From_Name(_names[name_index])], neutral);
 					}
-					foot->Strength = foot->TClass->MaxStrength * health_ratio;
-
-					foot->Mark(MARK_CHANGE);
+					Dir256 const dir = (Dir256)(Symmetry_Facing(base_facing, sym, k) * DIR_STEP_8);
+					if (!foot->Unlimbo(Coord(orb[k]), dir)) {
+						delete foot;
+						all_unlimbo = false;
+						for (int j = k - 1; j >= 0; j--) {
+							spawned[j]->Limbo();
+							delete spawned[j];
+						}
+						break;
+					}
+					spawned[k] = foot;
+				}
+				if (all_unlimbo) {
+					for (int k = 0; k < n; k++) {
+						spawned[k]->Strength = spawned[k]->TClass->MaxStrength * health_ratio;
+						spawned[k]->Mark(MARK_CHANGE);
+					}
 					was_placed = true;
 					placed++;
 				}
 			}
 			tries_here++;
-		}
-
-		if (!was_placed) {
-			delete foot;
 		}
 
 		tries++;
@@ -10441,9 +12010,521 @@ void MapGeneratorClass::Generate_Rural_Units(const Cell & cell)
 /// </summary>
 /// <param name="cell">The cell the road network should start from.</param>
 /// <returns>bool; Was anything more than a lone junction laid down?</returns>
+namespace {
+
+bool Transform_Dirt_Road_Tile(IsometricTileType ittype, Cell const & origin, RMGSymmetry::Mode mode, int copy, IsometricTileType & out_tile, Cell & out_origin)
+{
+	if (ittype < IsometricTileTypeClass::DirtRoadCurve || ittype >= IsometricTileTypeClass::DirtRoadCurve + DIRT_ROAD_TILE_TOTAL) {
+		return(false);
+	}
+	IsometricTileTypeClass const * itype = IsometricTileTypes[ittype];
+	if (itype == NULL) {
+		return(false);
+	}
+	int const w = itype->Width;
+	int const h = itype->Height;
+	int tw = w;
+	int th = h;
+	Transform_Footprint_Dims(w, h, mode, copy, tw, th);
+	out_origin = Symmetry_Transform_Footprint(origin, w, h, mode, copy);
+	if (mode == RMGSymmetry::Mode::None || copy == 0) {
+		out_tile = ittype;
+		return(true);
+	}
+
+	int const src_idx = Dirt_Road_Tile_Index(ittype);
+	DirtRoadTile const & src = DirtRoadTiles[src_idx];
+
+	auto transform_offset = [&](Cell const & o) -> Cell {
+		if (copy == 1) return(Cell(w - 1 - o.X, h - 1 - o.Y));
+		if (copy == 2) return(Cell(o.Y, o.X));
+		return(Cell(h - 1 - o.Y, w - 1 - o.X));
+	};
+
+	std::vector<std::pair<int, int>> target_links;
+	for (int k = 0; k < src.Count; k++) {
+		Cell const toff = transform_offset(src.Links[k].Offset);
+		FacingType const tf = Symmetry_Facing(src.Links[k].Facing, mode, copy);
+		target_links.push_back(std::make_pair(((toff.X & 0xFF) << 8) | (toff.Y & 0xFF), (int)tf));
+	}
+	std::sort(target_links.begin(), target_links.end());
+
+	for (int cidx = 0; cidx < DIRT_ROAD_TILE_TOTAL; cidx++) {
+		DirtRoadTile const & cand = DirtRoadTiles[cidx];
+		if (cand.Count != src.Count || cand.ITType == ISOTILE_NONE) {
+			continue;
+		}
+		IsometricTileTypeClass const * ctype = IsometricTileTypes[cand.ITType];
+		if (ctype == NULL || ctype->Width != tw || ctype->Height != th) {
+			continue;
+		}
+		std::vector<std::pair<int, int>> cand_links;
+		for (int k = 0; k < cand.Count; k++) {
+			Cell const & off = cand.Links[k].Offset;
+			cand_links.push_back(std::make_pair(((off.X & 0xFF) << 8) | (off.Y & 0xFF), (int)cand.Links[k].Facing));
+		}
+		std::sort(cand_links.begin(), cand_links.end());
+		if (cand_links == target_links) {
+			out_tile = cand.ITType;
+			return(true);
+		}
+	}
+	return(false);
+}
+
+void Mirror_Dirt_Road_List(std::vector<std::pair<IsometricTileType, Cell>> const & placed_roads, RMGSymmetry::Mode sym)
+{
+	if (sym == RMGSymmetry::Mode::None) {
+		return;
+	}
+	int const copies = RMGSymmetry::Copy_Count(sym);
+	for (std::pair<IsometricTileType, Cell> const & entry : placed_roads) {
+		if (entry.first == ISOTILE_NONE) {
+			continue;
+		}
+		int const src_h = My_In_Radar(entry.second) ? Map[entry.second].Height : -1;
+		for (int copy = 1; copy < copies; copy++) {
+			IsometricTileType mtile = ISOTILE_NONE;
+			Cell mcell;
+			if (!Transform_Dirt_Road_Tile(entry.first, entry.second, sym, copy, mtile, mcell)) {
+				continue;
+			}
+			IsometricTileTypeClass const * mtype = IsometricTileTypes[mtile];
+			if (mtype == NULL) continue;
+			bool ok = true;
+			for (int y = 0; y < mtype->Height && ok; y++) {
+				for (int x = 0; x < mtype->Width; x++) {
+					Cell const c = mcell + Cell(x, y);
+					if (!My_In_Radar(c) || Map[c].Is_Tile_With_Water() || Map[c].Is_Tile_Cliff()
+						|| Map[c].Overlay != OVERLAY_NONE || Map[c].Cell_Occupier() != NULL
+						|| MapRegionClass::Get_Cell_Data(c).Inviolate
+						|| (src_h >= 0 && Map[c].Height != src_h)) {
+						ok = false;
+						break;
+					}
+				}
+			}
+			if (ok) {
+				MapGeneratorClass::Place_Tile(mtile, mcell);
+			}
+		}
+	}
+}
+
+bool Is_Narrow_Bridge_Allowed(Rect const & rect, bool horizontal)
+{
+	if (rect.Width <= 0 || rect.Height <= 0 || !My_In_Radar(Cell(rect.X, rect.Y))) {
+		return(false);
+	}
+	int const bank_h = Map[Cell(rect.X, rect.Y)].Height;
+	for (int y = rect.Y; y < rect.Y + rect.Height; y++) {
+		for (int x = rect.X; x < rect.X + rect.Width; x++) {
+			Cell const c(x, y);
+			if (!My_In_Radar(c)) {
+				return(false);
+			}
+			CellClass const & cell = Map[c];
+			if (cell.Height != bank_h || cell.Overlay != OVERLAY_NONE || cell.Cell_Occupier() != NULL ||
+				cell.Is_Tile_Cliff() || cell.Is_Tile_Bridge() ||
+				MapRegionClass::Get_Cell_Data(c).Inviolate) {
+				return(false);
+			}
+			if (!cell.Is_Tile_Clear() && !cell.Is_Tile_With_Water()) {
+				return(false);
+			}
+		}
+	}
+	// Require 1-cell lateral buffer clear of any low or high bridge so parallel spans never merge.
+	int const span_len = horizontal ? rect.Width : rect.Height;
+	for (int s = 0; s < span_len; s++) {
+		for (int lat = -1; lat <= 2; lat += 3) {
+			Cell const side = horizontal ? Cell(rect.X + s, rect.Y + lat) : Cell(rect.X + lat, rect.Y + s);
+			if (My_In_Radar(side)) {
+				if (Overlay_Is_Any_Low_Bridge(Map[side].Overlay) || Map[side].Is_Tile_Bridge()) {
+					return(false);
+				}
+			}
+		}
+	}
+	return(true);
+}
+
+bool Place_Narrow_Bridge_Hut_At(Rect const & rect)
+{
+	HouseClass * hptr = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
+	StructType const caba = BuildingTypeClass::From_Name("CABHUT");
+	if (hptr == NULL || caba == STRUCT_NONE) {
+		return(false);
+	}
+	for (int y = rect.Y; y < rect.Y + rect.Height + 1; y++) {
+		for (int x = rect.X; x < rect.X + rect.Width + 1; x++) {
+			Cell const c(x, y);
+			if (!My_In_Radar(c)) {
+				continue;
+			}
+			CellClass * cptr = &Map[c];
+			if (cptr->Overlay == OVERLAY_NONE && cptr->Is_Tile_Clear() && cptr->Cell_Occupier() == NULL) {
+				BuildingClass * thehut = new BuildingClass(BuildingTypes[caba], hptr);
+				if (thehut != NULL && thehut->Unlimbo(c)) {
+					MapRegionClass::CellData::Set_Inviolate(c);
+					for (FacingType d = FACING_FIRST; d < FACING_COUNT; d++) {
+						Cell const adj = Adjacent_Cell(c, d);
+						if (My_In_Radar(adj)) {
+							CellClass * adj_c = &Map[adj];
+							if (adj_c->Is_Tile_Clear() && adj_c->Cell_Occupier() == NULL) {
+								adj_c->Overlay = OVERLAY_NONE;
+								adj_c->OverlayData = 0;
+								MapRegionClass::CellData::Set_Inviolate(adj);
+							}
+						}
+					}
+					return(true);
+				}
+				delete thehut;
+			}
+		}
+	}
+	return(false);
+}
+
+void Stamp_Narrow_Bridge(Rect const & b, bool horizontal)
+{
+	if (horizontal) {
+		for (int y = b.Y; y < b.Y + b.Height; y++) {
+			for (int x = b.X; x < b.X + b.Width; x++) {
+				Cell const c(x, y);
+				OverlayType ov = OVERLAY_NONE;
+				if (x == b.X) {
+					ov = OVERLAY_NARROW_LOWBRIDGE_21;
+				} else if (x == b.X + b.Width - 1) {
+					ov = OVERLAY_NARROW_LOWBRIDGE_19;
+				} else {
+					ov = (OverlayType)(OVERLAY_NARROW_LOWBRIDGE_01 + (x % 4));
+				}
+				Map[c].Overlay = ov;
+				Map[c].OverlayData = (unsigned char)(y - b.Y);
+				MapRegionClass::CellData::Set_Inviolate(c);
+				Map[c].Recalc_Attributes(-1);
+			}
+		}
+		if (!Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y - 2, 4, 5))) {
+			Place_Narrow_Bridge_Hut_At(Rect(b.X + b.Width - 3, b.Y - 2, 4, 5));
+		}
+	} else {
+		for (int y = b.Y; y < b.Y + b.Height; y++) {
+			for (int x = b.X; x < b.X + b.Width; x++) {
+				Cell const c(x, y);
+				OverlayType ov = OVERLAY_NONE;
+				if (y == b.Y) {
+					ov = OVERLAY_NARROW_LOWBRIDGE_23;
+				} else if (y == b.Y + b.Height - 1) {
+					ov = OVERLAY_NARROW_LOWBRIDGE_25;
+				} else {
+					ov = (OverlayType)(OVERLAY_NARROW_LOWBRIDGE_10 + (y % 4));
+				}
+				Map[c].Overlay = ov;
+				Map[c].OverlayData = (unsigned char)(x - b.X);
+				MapRegionClass::CellData::Set_Inviolate(c);
+				Map[c].Recalc_Attributes(-1);
+			}
+		}
+		if (!Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y - 2, 5, 4))) {
+			Place_Narrow_Bridge_Hut_At(Rect(b.X - 2, b.Y + b.Height - 3, 5, 4));
+		}
+	}
+}
+
+bool Try_Fill_Straight_Dirt_Span(Cell const & start_l0, FacingType dir, int span_cells, std::vector<std::pair<IsometricTileType, Cell>> & out_tiles)
+{
+	if (span_cells <= 0) {
+		return(true);
+	}
+	bool const horizontal = (dir == FACING_E || dir == FACING_W);
+	Cell const step = AdjacentCell[dir];
+	Cell cursor = start_l0;
+	int remaining = span_cells;
+
+	// Prefer longest straight DROADS segment (4 -> 3 -> 2 -> 1) that fits strictly within remaining.
+	while (remaining > 0) {
+		bool placed_seg = false;
+		static int const _ew_straight[] = {51, 55, 56, 57};
+		static int const _ns_straight[] = {84, 88, 89, 90};
+		int const * cand_ids = horizontal ? _ew_straight : _ns_straight;
+		for (int ci = 0; ci < 4; ci++) {
+			IsometricTileType const tile = DirtRoadTiles[cand_ids[ci]].ITType;
+			if (tile == ISOTILE_NONE) {
+				continue;
+			}
+			IsometricTileTypeClass const * itype = IsometricTileTypes[tile];
+			if (itype == NULL) {
+				continue;
+			}
+			int const seg_len = horizontal ? itype->Width : itype->Height;
+			int const seg_lat = horizontal ? itype->Height : itype->Width;
+			if (seg_len <= 0 || seg_len > remaining || seg_lat != 2) {
+				continue;
+			}
+			Cell origin = cursor;
+			if (dir == FACING_W) {
+				origin = cursor - Cell(seg_len - 1, 0);
+			} else if (dir == FACING_N) {
+				origin = cursor - Cell(0, seg_len - 1);
+			}
+			if (MapGeneratorClass::Can_Place_Tile(tile, origin, false, true)) {
+				MapGeneratorClass::Place_Tile(tile, origin);
+				out_tiles.push_back(std::make_pair(tile, origin));
+				cursor = cursor + Cell(step.X * seg_len, step.Y * seg_len);
+				remaining -= seg_len;
+				placed_seg = true;
+				break;
+			}
+		}
+		if (!placed_seg) {
+			for (auto it = out_tiles.rbegin(); it != out_tiles.rend(); ++it) {
+				MapGeneratorClass::Remove_Tile(it->first, it->second);
+			}
+			out_tiles.clear();
+			return(false);
+		}
+	}
+	return(true);
+}
+
+bool Try_Place_Narrow_Bridge_Crossing(
+	Cell const & start_l0,
+	FacingType dir,
+	RMGSymmetry::Mode sym,
+	std::vector<std::pair<IsometricTileType, Cell>> & out_approach,
+	std::vector<std::pair<IsometricTileType, Cell>> & out_far_roads,
+	Rect & out_bridge,
+	bool & out_horizontal)
+{
+	if (!Rulesets::Is_Definitive() || OverlayTypes.Count() <= OVERLAY_NARROW_LOWBRIDGE_E4) {
+		return(false);
+	}
+	if (dir != FACING_N && dir != FACING_S && dir != FACING_E && dir != FACING_W) {
+		return(false);
+	}
+	if (!My_In_Radar(start_l0)) {
+		return(false);
+	}
+
+	bool horizontal = true;
+	Cell const step = AdjacentCell[dir];
+	int lead = 0;
+	int water_len = 0;
+	LowBridge::Box plan_box{};
+	LowBridge::Box hut_near{};
+	LowBridge::Box hut_far{};
+	if (!LowBridge::Plan_Narrow_Crossing(
+			start_l0.X, start_l0.Y, step.X, step.Y,
+			[](int px, int py) -> bool {
+				return(My_In_Radar(Cell(px, py)));
+			},
+			[](int px, int py, int & h, OverlayType & ov, bool & is_clear, bool & is_water,
+				bool & occ, bool & cliff, bool & br, bool & inv) {
+				Cell const c(px, py);
+				CellClass const & cell = Map[c];
+				h = cell.Height;
+				ov = cell.Overlay;
+				is_clear = cell.Is_Tile_Clear();
+				is_water = cell.Is_Tile_With_Water();
+				occ = (cell.Cell_Occupier() != NULL);
+				cliff = cell.Is_Tile_Cliff();
+				br = cell.Is_Tile_Bridge();
+				inv = MapRegionClass::Get_Cell_Data(c).Inviolate;
+			},
+			lead, water_len, plan_box, horizontal, hut_near, hut_far)) {
+		return(false);
+	}
+	(void)water_len;
+	(void)hut_near;
+	(void)hut_far;
+
+	Rect const bridge(plan_box.X, plan_box.Y, plan_box.Width, plan_box.Height);
+	Cell const far_abut = start_l0 + Cell(step.X * (lead + water_len), step.Y * (lead + water_len));
+
+	// Fill any dry gap (lead - 1 cells) between start_l0 and near_abut using straight DROADS tiles.
+	if (!Try_Fill_Straight_Dirt_Span(start_l0, dir, lead - 1, out_approach)) {
+		return(false);
+	}
+
+	// Continue the 2-lane dirt road onto the opposite bank with a matching DROADS piece.
+	Cell const far_road_cell = far_abut + step;
+	FacingType const back_dir = Facing_Add(dir, FACING_180);
+	IsometricTileType far_tile = ISOTILE_NONE;
+	Cell far_origin;
+	int far_link = -1;
+	if (MapGeneratorClass::Find_Dirt_Road_Tile(back_dir, far_road_cell, 1, far_tile, far_origin, far_link)) {
+		MapGeneratorClass::Place_Tile(far_tile, far_origin);
+		out_far_roads.push_back(std::make_pair(far_tile, far_origin));
+	}
+
+	// Validate symmetry copies before keeping road/bridge placements.
+	if (sym != RMGSymmetry::Mode::None) {
+		int const copies = RMGSymmetry::Copy_Count(sym);
+		bool all_ok = true;
+		std::vector<Rect> copy_rects;
+		copy_rects.push_back(bridge);
+		for (int copy = 1; copy < copies && all_ok; copy++) {
+			int tw = bridge.Width;
+			int th = bridge.Height;
+			Transform_Footprint_Dims(bridge.Width, bridge.Height, sym, copy, tw, th);
+			Cell const pt = Symmetry_Transform_Footprint(Cell(bridge.X, bridge.Y), bridge.Width, bridge.Height, sym, copy);
+			Rect const rk(pt.X, pt.Y, tw, th);
+			bool const hk = (sym == RMGSymmetry::Mode::FourWay && copy >= 2) ? !horizontal : horizontal;
+			bool seen = false;
+			for (Rect const & prev : copy_rects) {
+				if (prev.X == rk.X && prev.Y == rk.Y && prev.Width == rk.Width && prev.Height == rk.Height) {
+					seen = true;
+					break;
+				}
+				if (Rects_Overlap(prev, rk)) {
+					all_ok = false;
+					break;
+				}
+			}
+			if (!all_ok) {
+				break;
+			}
+			if (!seen && !Is_Narrow_Bridge_Allowed(rk, hk)) {
+				all_ok = false;
+			}
+			if (!seen) {
+				copy_rects.push_back(rk);
+			}
+		}
+		if (!all_ok) {
+			for (auto it = out_far_roads.rbegin(); it != out_far_roads.rend(); ++it) {
+				MapGeneratorClass::Remove_Tile(it->first, it->second);
+			}
+			out_far_roads.clear();
+			for (auto it = out_approach.rbegin(); it != out_approach.rend(); ++it) {
+				MapGeneratorClass::Remove_Tile(it->first, it->second);
+			}
+			out_approach.clear();
+			return(false);
+		}
+	}
+
+	out_bridge = bridge;
+	out_horizontal = horizontal;
+	return(true);
+}
+
+void Bridge_Rural_Road_Water_Crossings(
+	std::vector<std::pair<IsometricTileType, Cell>> & placed_roads,
+	RMGSymmetry::Mode sym,
+	std::vector<std::pair<Rect, bool>> & out_bridges)
+{
+	if (!Rulesets::Is_Definitive() || OverlayTypes.Count() <= OVERLAY_NARROW_LOWBRIDGE_E4) {
+		return;
+	}
+	std::size_t const initial_count = placed_roads.size();
+	for (std::size_t i = 0; i < initial_count; i++) {
+		IsometricTileType const cap_tile = placed_roads[i].first;
+		Cell const cap_origin = placed_roads[i].second;
+		if (cap_tile == ISOTILE_NONE) {
+			continue;
+		}
+		int const tidx = Dirt_Road_Tile_Index(cap_tile);
+		DirtRoadTile const & dt = DirtRoadTiles[tidx];
+		if (dt.Count != 1 || dt.ITType != cap_tile) {
+			continue;
+		}
+		FacingType const back_dir = dt.Links[0].Facing;
+		if (back_dir != FACING_N && back_dir != FACING_S && back_dir != FACING_E && back_dir != FACING_W) {
+			continue;
+		}
+		Cell const back_l0 = cap_origin + dt.Links[0].Offset;
+		if (!My_In_Radar(back_l0) || Map[back_l0].ITType != cap_tile) {
+			continue;
+		}
+		FacingType const fwd_dir = Facing_Add(back_dir, FACING_180);
+
+		MapGeneratorClass::Remove_Tile(cap_tile, cap_origin);
+		std::vector<std::pair<IsometricTileType, Cell>> approach;
+		std::vector<std::pair<IsometricTileType, Cell>> far_roads;
+		Rect bridge(0, 0, 0, 0);
+		bool horiz = true;
+		if (Try_Place_Narrow_Bridge_Crossing(back_l0, fwd_dir, sym, approach, far_roads, bridge, horiz)) {
+			placed_roads[i].first = ISOTILE_NONE;
+			for (auto const & r : approach) {
+				placed_roads.push_back(r);
+			}
+			for (auto const & r : far_roads) {
+				placed_roads.push_back(r);
+			}
+			out_bridges.push_back(std::make_pair(bridge, horiz));
+		} else {
+			MapGeneratorClass::Place_Tile(cap_tile, cap_origin);
+		}
+	}
+}
+
+void Stamp_Symmetric_Narrow_Bridges(std::vector<std::pair<Rect, bool>> const & bridges, RMGSymmetry::Mode sym)
+{
+	int const copies = (sym == RMGSymmetry::Mode::None) ? 1 : RMGSymmetry::Copy_Count(sym);
+	for (std::pair<Rect, bool> const & entry : bridges) {
+		Rect const & b = entry.first;
+		bool const horiz = entry.second;
+		std::vector<Rect> done;
+		for (int copy = 0; copy < copies; copy++) {
+			int tw = b.Width;
+			int th = b.Height;
+			Transform_Footprint_Dims(b.Width, b.Height, sym, copy, tw, th);
+			Cell const pt = Symmetry_Transform_Footprint(Cell(b.X, b.Y), b.Width, b.Height, sym, copy);
+			Rect const rk(pt.X, pt.Y, tw, th);
+			bool const hk = (sym == RMGSymmetry::Mode::FourWay && copy >= 2) ? !horiz : horiz;
+			bool seen = false;
+			for (Rect const & d : done) {
+				if (d.X == rk.X && d.Y == rk.Y && d.Width == rk.Width && d.Height == rk.Height) {
+					seen = true;
+					break;
+				}
+			}
+			if (!seen && Is_Narrow_Bridge_Allowed(rk, hk)) {
+				Stamp_Narrow_Bridge(rk, hk);
+				done.push_back(rk);
+			}
+		}
+	}
+}
+
+void Finish_Rural_Road_Network(std::vector<std::pair<IsometricTileType, Cell>> & placed_roads, RMGSymmetry::Mode sym)
+{
+	std::vector<std::pair<Rect, bool>> narrow_bridges;
+	Bridge_Rural_Road_Water_Crossings(placed_roads, sym, narrow_bridges);
+	if (sym != RMGSymmetry::Mode::None) {
+		Mirror_Dirt_Road_List(placed_roads, sym);
+	}
+	Stamp_Symmetric_Narrow_Bridges(narrow_bridges, sym);
+}
+
+} // namespace
+
+bool MapGeneratorClass::Try_Place_Narrow_Dirt_Road_Bridge(Cell const & start_l0, FacingType dir, Rect * out_bridge)
+{
+	Init_Dirt_Roads();
+	std::vector<std::pair<IsometricTileType, Cell>> approach;
+	std::vector<std::pair<IsometricTileType, Cell>> far_roads;
+	Rect bridge(0, 0, 0, 0);
+	bool horiz = true;
+	if (!Try_Place_Narrow_Bridge_Crossing(start_l0, dir, RMGSymmetry::Mode::None, approach, far_roads, bridge, horiz)) {
+		return(false);
+	}
+	Stamp_Narrow_Bridge(bridge, horiz);
+	if (out_bridge != NULL) {
+		*out_bridge = bridge;
+	}
+	return(true);
+}
+
 bool MapGeneratorClass::Generate_Rural_Roads(const Cell & cell)
 {
 	std::deque<DirtRoadNode> queue;
+	std::vector<std::pair<IsometricTileType, Cell>> placed_roads;
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
 
 	int processed = 0;
 
@@ -10538,6 +12619,7 @@ bool MapGeneratorClass::Generate_Rural_Roads(const Cell & cell)
 		}
 
 		if (success && node.Tile != ISOTILE_NONE) {
+			placed_roads.push_back(std::make_pair(node.Tile, node.Origin));
 
 			/*
 			**	Every link found a continuation, so queue the new road pieces up
@@ -10573,6 +12655,7 @@ bool MapGeneratorClass::Generate_Rural_Roads(const Cell & cell)
 			}
 			if (node.CapTile != ISOTILE_NONE) {
 				Place_Tile(node.CapTile, node.CapOrigin);
+				placed_roads.push_back(std::make_pair(node.CapTile, node.CapOrigin));
 			}
 		}
 
@@ -10583,6 +12666,9 @@ bool MapGeneratorClass::Generate_Rural_Roads(const Cell & cell)
 		queue.pop_front();
 		processed++;
 		if (queue.empty()) {
+			if (processed > 1) {
+				Finish_Rural_Road_Network(placed_roads, sym);
+			}
 			return(processed > 1);
 		}
 	}
@@ -10594,7 +12680,11 @@ bool MapGeneratorClass::Generate_Rural_Roads(const Cell & cell)
 	while (!queue.empty()) {
 		DirtRoadNode node = queue.front();
 		Place_Tile(node.CapTile, node.CapOrigin);
+		placed_roads.push_back(std::make_pair(node.CapTile, node.CapOrigin));
 		queue.pop_front();
+	}
+	if (processed > 1) {
+		Finish_Rural_Road_Network(placed_roads, sym);
 	}
 	return(processed > 1);
 }
@@ -10789,6 +12879,7 @@ struct TechRole
 {
 	int Key;
 	RMGTech::Setting Where;
+	bool UnitFactory;
 	std::vector<StructType> Types;
 };
 
@@ -10799,14 +12890,6 @@ struct PlacedTech
 	Cell Center;
 	int Role;
 };
-
-
-int Cell_Distance_Squared(Cell const & a, Cell const & b)
-{
-	int const dx = a.X - b.X;
-	int const dy = a.Y - b.Y;
-	return(dx * dx + dy * dy);
-}
 
 
 bool Is_Road_Cell(CellClass const & cell)
@@ -10830,6 +12913,463 @@ bool Is_Land_Step(CellClass const & from, CellClass const & to)
 		return(false);
 	}
 	return(to.Cell_Building() == NULL && to.Cell_Terrain() == NULL);
+}
+
+
+// True if cell lies in the 1-cell ring around the 2x2 factory or its +Y rollout bay (0..1, 2..3).
+bool Is_Old_WF_Exclusion_Cell(Cell const & anchor, Cell const & cell)
+{
+	int const dx = cell.X - anchor.X;
+	int const dy = cell.Y - anchor.Y;
+	if (dx >= -1 && dx <= 2 && dy >= -1 && dy <= 2) {
+		return(true);
+	}
+	return((dx == 0 || dx == 1) && dy == 3);
+}
+
+
+bool Is_Cell_In_Any_WF_Exclusion(std::vector<Cell> const & wf_anchors, Cell const & cell)
+{
+	for (Cell const & a : wf_anchors) {
+		if (Is_Old_WF_Exclusion_Cell(a, cell)) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+void Lay_Old_WF_Pad(Cell const & anchor, int base_height)
+{
+	for (int dy = -1; dy <= 3; dy++) {
+		for (int dx = -1; dx <= 2; dx++) {
+			if (dy == 3 && (dx < 0 || dx > 1)) {
+				continue;
+			}
+			Cell const c(anchor.X + dx, anchor.Y + dy);
+			if (!Map.In_Local_Radar(c)) {
+				continue;
+			}
+			CellClass & cell = Map[c];
+			bool const is_wf_body = (dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1);
+			if (cell.Height != base_height || cell.Is_Tile_With_Water() || cell.Is_Tile_Cliff()) {
+				continue;
+			}
+			if (cell.Overlay != OVERLAY_NONE && !cell.Is_Tile_Pavement()) {
+				continue;
+			}
+			if (!is_wf_body && cell.Cell_Occupier() != NULL) {
+				continue;
+			}
+			if (cell.Is_Tile_Clear() || cell.Is_Tile_Pavement()) {
+				cell.ITType = IsometricTileTypeClass::PaveTile;
+				cell.SubTile = 0;
+				MapRegionClass::CellData::Set_Inviolate(c);
+			}
+		}
+	}
+}
+
+
+std::vector<StructType> Collect_Compound_Buildings(char const * const names[], int count)
+{
+	std::vector<StructType> pool;
+	for (int i = 0; i < count; i++) {
+		StructType const st = BuildingTypeClass::From_Name(names[i]);
+		if (st == STRUCT_NONE) {
+			continue;
+		}
+		BuildingTypeClass const * bt = BuildingTypes[st];
+		if (bt == NULL || bt->Get_Image_Data() == NULL || bt->Is_Captureable_Here() || Is_Tech_Structure_Type(bt)) {
+			continue;
+		}
+		pool.push_back(st);
+	}
+	return(pool);
+}
+
+
+std::vector<OverlayType> Collect_Compound_Overlays(char const * const names[], int count)
+{
+	std::vector<OverlayType> pool;
+	for (int i = 0; i < count; i++) {
+		OverlayType const ov = OverlayTypeClass::From_Name(names[i]);
+		if (ov == OVERLAY_NONE || OverlayTypes[ov] == NULL || OverlayTypes[ov]->Get_Image_Data() == NULL) {
+			continue;
+		}
+		pool.push_back(ov);
+	}
+	return(pool);
+}
+
+
+std::vector<SmudgeType> Collect_Compound_Smudges(char const * const names[], int count)
+{
+	std::vector<SmudgeType> pool;
+	for (int i = 0; i < count; i++) {
+		SmudgeType const sm = SmudgeTypeClass::From_Name(names[i]);
+		if (sm == SMUDGE_NONE || SmudgeTypes[sm] == NULL || SmudgeTypes[sm]->Get_Image_Data() == NULL) {
+			continue;
+		}
+		pool.push_back(sm);
+	}
+	return(pool);
+}
+
+
+void Place_Old_WF_Compound(
+	Cell const & canonical_wf,
+	std::vector<Cell> const & all_wf_anchors,
+	std::vector<PlacedTech> const & all_tech,
+	RMGSymmetry::Mode sym,
+	bool const copy_mask[4],
+	HouseClass * neutral)
+{
+	if (neutral == NULL || !Map.In_Local_Radar(canonical_wf)) {
+		return;
+	}
+	int const base_height = Map[canonical_wf].Height;
+	int const total_copies = RMGSymmetry::Copy_Count(sym);
+
+	for (Cell const & a : all_wf_anchors) {
+		Lay_Old_WF_Pad(a, Map[a].Height);
+	}
+
+	auto cell_clear_for_compound = [&](Cell const & c, bool allow_pave, bool check_inviolate) -> bool {
+		if (!Map.In_Local_Radar(c)) {
+			return(false);
+		}
+		if (Is_Cell_In_Any_WF_Exclusion(all_wf_anchors, c)) {
+			return(false);
+		}
+		for (PlacedTech const & pt : all_tech) {
+			if (abs(c.X - pt.Anchor.X) <= 3 && abs(c.Y - pt.Anchor.Y) <= 3) {
+				if (abs(c.X - pt.Center.X) <= 1 && abs(c.Y - pt.Center.Y) <= 1) {
+					return(false);
+				}
+			}
+		}
+		if (check_inviolate && !MapRegionClass::CellData::Is_Not_Inviolate(c)) {
+			return(false);
+		}
+		CellClass const & cell = Map[c];
+		if (cell.Height != base_height || cell.Overlay != OVERLAY_NONE || cell.Cell_Occupier() != NULL) {
+			return(false);
+		}
+		if (cell.Land_Type() == LAND_ROCK || cell.Is_Tile_With_Water() || cell.Is_Tile_Cliff()) {
+			return(false);
+		}
+		return(cell.Is_Tile_Clear() || (allow_pave && cell.Is_Tile_Pavement()));
+	};
+
+	auto orbit_cells_for = [&](Cell const & c, Cell out[4]) -> int {
+		int n = 0;
+		for (int copy = 0; copy < total_copies; copy++) {
+			if (copy_mask != NULL && !copy_mask[copy]) {
+				continue;
+			}
+			Cell const tc = Symmetry_Transform(c, sym, copy);
+			bool seen = false;
+			for (int i = 0; i < n; i++) {
+				if (out[i] == tc) {
+					seen = true;
+					break;
+				}
+			}
+			if (!seen) {
+				out[n++] = tc;
+			}
+		}
+		return(n);
+	};
+
+	// 1. Secondary neutral uncapturable industrial & ruined civilian buildings (skip GAOLDCC2).
+	static char const * const _old_yard_names[] = {
+		"GAOLDCC1", "GAOLDCC4", "GAOLDCC5", "GAOLDCC6"
+	};
+	static char const * const _civil_ruin_names[] = {
+		"ABAN03", "ABAN08", "ABAN13", "ABAN14", "ABAN15", "ABAN17", "ABAN18",
+		"CA0014", "CA0017", "CA0018", "CA0019", "CA0020", "CA0021"
+	};
+	std::vector<StructType> yard_pool = Collect_Compound_Buildings(_old_yard_names, (int)ARRAY_SIZE(_old_yard_names));
+	std::vector<StructType> ruin_pool = Collect_Compound_Buildings(_civil_ruin_names, (int)ARRAY_SIZE(_civil_ruin_names));
+
+	auto try_compound_building_pool = [&](std::vector<StructType> & pool, int min_place, int max_place, int rmin, int rmax) {
+		if (pool.empty()) {
+			return;
+		}
+		int const goal = (int)Pick_Random_UInt((unsigned)min_place, (unsigned)max_place);
+		std::vector<Cell> offsets;
+		for (int dy = -rmax; dy <= rmax; dy++) {
+			for (int dx = -rmax; dx <= rmax; dx++) {
+				int const dist = std::max(abs(dx), abs(dy));
+				if (dist < rmin || dist > rmax) {
+					continue;
+				}
+				offsets.push_back(Cell(canonical_wf.X + dx, canonical_wf.Y + dy));
+			}
+		}
+		int placed_cnt = 0;
+		for (int attempt = 0; attempt < 48 && placed_cnt < goal && !pool.empty(); attempt++) {
+			int const pidx = (int)Pick_Random_UInt(0U, (unsigned)pool.size() - 1U);
+			StructType const st = pool[pidx];
+			BuildingTypeClass const * bt = BuildingTypes[st];
+			if (sym == RMGSymmetry::Mode::FourWay && copy_mask != NULL && (copy_mask[2] || copy_mask[3]) && !Has_Symmetric_Footprint(bt)) {
+				pool.erase(pool.begin() + pidx);
+				continue;
+			}
+			auto site_ok = [&](Cell const & anchor) -> bool {
+				Cell const * occ = bt->Occupy_List(true);
+				for (; *occ != REFRESH_EOL; occ++) {
+					Cell const c = anchor + *occ;
+					if (!cell_clear_for_compound(c, true, true)) {
+						return(false);
+					}
+					for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
+						if (Is_Cell_In_Any_WF_Exclusion(all_wf_anchors, Adjacent_Cell(c, dir))) {
+							// Secondary structures keep a buffer outside every factory's 1-cell ring + exit.
+							return(false);
+						}
+					}
+				}
+				return(true);
+			};
+			double const hp = 0.60 + 0.35 * Random_Fraction();
+			bool placed_here = false;
+			if (!offsets.empty()) {
+				int const start_off = (int)Pick_Random_UInt(0U, (unsigned)offsets.size() - 1U);
+				for (int step = 0; step < (int)offsets.size() && !placed_here; step++) {
+					Cell const & cand = offsets[(start_off + step) % (int)offsets.size()];
+					if (Place_Building_Orbit(st, neutral, cand, hp, sym, false, site_ok, NULL, copy_mask)) {
+						// Mark placed secondary footprint Inviolate cleanly while never clamping into exits.
+						Cell out_c[4];
+						int const n = Symmetry_Building_Orbit(bt, cand, sym, out_c, copy_mask);
+						for (int k = 0; k < n; k++) {
+							Cell const * occ = bt->Occupy_List(true);
+							for (; *occ != REFRESH_EOL; occ++) {
+								MapRegionClass::CellData::Set_Inviolate(out_c[k] + *occ);
+							}
+						}
+						placed_here = true;
+						placed_cnt++;
+						pool.erase(pool.begin() + pidx);
+					}
+				}
+			}
+			if (!placed_here && pool.size() == 1) {
+				break;
+			}
+		}
+	};
+
+	try_compound_building_pool(yard_pool, 1, 2, 3, 5);
+	try_compound_building_pool(ruin_pool, 1, 3, 4, 7);
+
+	// 2. Broken GAWALL / GASAND perimeter segments outside the 1-cell ring & exit bay.
+	OverlayType const ov_brick = OverlayTypeClass::From_Name("GAWALL");
+	OverlayType const ov_sand = OverlayTypeClass::From_Name("GASAND");
+	std::vector<Cell> placed_walls;
+	auto try_wall_segment = [&](Cell const & start, int dx_step, int dy_step, int len, OverlayType ov) {
+		if (ov == OVERLAY_NONE || OverlayTypes[ov] == NULL) {
+			return;
+		}
+		for (int s = 0; s < len; s++) {
+			if (s > 0 && s + 1 < len && Pick_Random_UInt(0, 4) == 0) {
+				continue;	// intentional breach gap
+			}
+			Cell const base(start.X + s * dx_step, start.Y + s * dy_step);
+			Cell orb[4];
+			int const n = orbit_cells_for(base, orb);
+			bool all_ok = (n > 0);
+			for (int k = 0; k < n; k++) {
+				if (!cell_clear_for_compound(orb[k], true, false)) {
+					all_ok = false;
+					break;
+				}
+			}
+			if (!all_ok) continue;
+			for (int k = 0; k < n; k++) {
+				CellClass & cell = Map[orb[k]];
+				cell.Overlay = ov;
+				cell.OverlayData = 0;
+				cell.Owner = neutral->HeapID;
+				MapRegionClass::CellData::Set_Inviolate(orb[k]);
+				placed_walls.push_back(orb[k]);
+			}
+		}
+	};
+
+	try_wall_segment(Cell(canonical_wf.X - 2, canonical_wf.Y - 2), 1, 0, 6, ov_brick);
+	try_wall_segment(Cell(canonical_wf.X - 2, canonical_wf.Y - 1), 0, 1, 4, (ov_sand != OVERLAY_NONE && Pick_Random_UInt(0, 1) == 0) ? ov_sand : ov_brick);
+	try_wall_segment(Cell(canonical_wf.X + 3, canonical_wf.Y - 1), 0, 1, 4, (ov_sand != OVERLAY_NONE && Pick_Random_UInt(0, 1) == 0) ? ov_sand : ov_brick);
+	if (ov_sand != OVERLAY_NONE) {
+		try_wall_segment(Cell(canonical_wf.X - 3, canonical_wf.Y + 3), 1, 0, 2, ov_sand);
+		try_wall_segment(Cell(canonical_wf.X + 2, canonical_wf.Y + 3), 1, 0, 2, ov_sand);
+	}
+
+	// Apply safe weathering damage stage before Wall_Update() auto-links neighboring tiles.
+	for (Cell const & wc : placed_walls) {
+		CellClass & cell = Map[wc];
+		int adj_same = 0;
+		for (int d = 0; d < 4; d++) {
+			static FacingType const _cardinals[4] = {FACING_N, FACING_E, FACING_S, FACING_W};
+			Cell const nb = Adjacent_Cell(wc, _cardinals[d]);
+			if (Map.In_Local_Radar(nb) && Map[nb].Overlay == cell.Overlay) {
+				adj_same++;
+			}
+		}
+		if (cell.Overlay == OVERLAY_BRICK_WALL) {
+			unsigned int const roll = Pick_Random_UInt(0, 3);
+			if (roll == 1) {
+				cell.OverlayData = OVERLAYDATA_WALL_DAMAGE_STAGE;
+			} else if (roll == 2 && adj_same > 0) {
+				cell.OverlayData = (unsigned char)(2 * OVERLAYDATA_WALL_DAMAGE_STAGE);
+			}
+		} else if (cell.Overlay == OVERLAY_SANDBAG_WALL && adj_same > 0 && Pick_Random_UInt(0, 2) == 0) {
+			cell.OverlayData = OVERLAYDATA_WALL_DAMAGE_STAGE;
+		}
+	}
+	for (Cell const & wc : placed_walls) {
+		Map[wc].Wall_Update();
+		Map[wc].Recalc_Attributes();
+	}
+
+	// 3. Crates, drums, and pallets outside the 1-cell ring and +Y exit bay.
+	static char const * const _prop_names[] = {
+		"CRAT01", "CRAT02", "CRAT03", "CRAT04", "CRAT0A", "CRAT0B", "CRAT0C",
+		"DRUM01", "DRUM02", "PALET01", "PALET02", "PALET03", "PALET04"
+	};
+	std::vector<OverlayType> prop_pool = Collect_Compound_Overlays(_prop_names, (int)ARRAY_SIZE(_prop_names));
+	if (!prop_pool.empty()) {
+		int const prop_goal = (int)Pick_Random_UInt(5U, 9U);
+		int prop_placed = 0;
+		for (int tries = 0; tries < 80 && prop_placed < prop_goal; tries++) {
+			int const dx = (int)Pick_Random_UInt(0U, 9U) - 4;
+			int const dy = (int)Pick_Random_UInt(0U, 9U) - 4;
+			Cell const base(canonical_wf.X + dx, canonical_wf.Y + dy);
+			Cell orb[4];
+			int const n = orbit_cells_for(base, orb);
+			bool all_ok = (n > 0);
+			for (int k = 0; k < n; k++) {
+				if (!cell_clear_for_compound(orb[k], true, false)) {
+					all_ok = false;
+					break;
+				}
+			}
+			if (!all_ok) continue;
+			OverlayType const ov = prop_pool[Pick_Random_UInt(0U, (unsigned)prop_pool.size() - 1U)];
+			for (int k = 0; k < n; k++) {
+				CellClass & cell = Map[orb[k]];
+				cell.Overlay = ov;
+				cell.OverlayData = 0;
+				cell.Recalc_Attributes();
+				MapRegionClass::CellData::Set_Inviolate(orb[k]);
+			}
+			prop_placed++;
+		}
+	}
+
+	// 4. Vehicle TRACKS trailing outside the cleared (0..1, 2) bay (starting at dy = 3).
+	OverlayType const ov_track_ns = OverlayTypeClass::From_Name("TRACKS03");
+	OverlayType const ov_track_ew = OverlayTypeClass::From_Name("TRACKS04");
+	if (ov_track_ns != OVERLAY_NONE && OverlayTypes[ov_track_ns] != NULL && OverlayTypes[ov_track_ns]->Get_Image_Data() != NULL) {
+		int const lane_dx = (int)Pick_Random_UInt(0U, 1U);
+		int const len = (int)Pick_Random_UInt(2U, 4U);
+		for (int step = 0; step < len; step++) {
+			Cell const base(canonical_wf.X + lane_dx, canonical_wf.Y + 3 + step);
+			for (int copy = 0; copy < total_copies; copy++) {
+				if (copy_mask != NULL && !copy_mask[copy]) {
+					continue;
+				}
+				Cell const tc = Symmetry_Transform(base, sym, copy);
+				if (!Map.In_Local_Radar(tc)) continue;
+				bool in_ring = false;
+				for (Cell const & a : all_wf_anchors) {
+					int const adx = tc.X - a.X;
+					int const ady = tc.Y - a.Y;
+					if (adx >= -1 && adx <= 2 && ady >= -1 && ady <= 2) {
+						in_ring = true;
+						break;
+					}
+				}
+				if (in_ring) continue;
+				CellClass const & cell = Map[tc];
+				if (cell.Height != base_height || cell.Overlay != OVERLAY_NONE || cell.Cell_Occupier() != NULL
+					|| cell.Land_Type() == LAND_ROCK || cell.Is_Tile_With_Water() || cell.Is_Tile_Cliff()
+					|| (!cell.Is_Tile_Clear() && !cell.Is_Tile_Pavement())) {
+					continue;
+				}
+				OverlayType ov = ov_track_ns;
+				if (sym == RMGSymmetry::Mode::FourWay && (copy == 2 || copy == 3)
+					&& ov_track_ew != OVERLAY_NONE && OverlayTypes[ov_track_ew] != NULL && OverlayTypes[ov_track_ew]->Get_Image_Data() != NULL) {
+					ov = ov_track_ew;
+				}
+				CellClass & dst = Map[tc];
+				dst.Overlay = ov;
+				dst.OverlayData = 0;
+				dst.Recalc_Attributes();
+				MapRegionClass::CellData::Set_Inviolate(tc);
+			}
+		}
+	}
+
+	// 5. BURNT and CRATER smudges around the compound perimeter.
+	static char const * const _smudge_names[] = {
+		"BURNT01", "BURNT02", "BURNT03", "BURNT04", "BURNT05", "BURNT06",
+		"BURNT07", "BURNT08", "BURNT09", "BURNT10", "BURNT11", "BURNT12",
+		"CRATER01", "CRATER02", "CRATER03", "CRATER04", "CRATER05", "CRATER06",
+		"CRATER07", "CRATER08", "CRATER09", "CRATER10", "CRATER11", "CRATER12"
+	};
+	std::vector<SmudgeType> smudge_pool = Collect_Compound_Smudges(_smudge_names, (int)ARRAY_SIZE(_smudge_names));
+	if (!smudge_pool.empty()) {
+		int const smudge_goal = (int)Pick_Random_UInt(4U, 8U);
+		int smudge_placed = 0;
+		for (int tries = 0; tries < 96 && smudge_placed < smudge_goal; tries++) {
+			SmudgeType const sm = smudge_pool[Pick_Random_UInt(0U, (unsigned)smudge_pool.size() - 1U)];
+			SmudgeTypeClass const * st = SmudgeTypes[sm];
+			if (sym == RMGSymmetry::Mode::FourWay && copy_mask != NULL && (copy_mask[2] || copy_mask[3]) && st->Width != st->Height) {
+				continue;
+			}
+			int const dx = (int)Pick_Random_UInt(0U, 12U) - 6;
+			int const dy = (int)Pick_Random_UInt(0U, 12U) - 6;
+			Cell const base(canonical_wf.X + dx, canonical_wf.Y + dy);
+			Cell dest[4];
+			int n = 0;
+			bool all_ok = true;
+			for (int copy = 0; copy < total_copies && all_ok; copy++) {
+				if (copy_mask != NULL && !copy_mask[copy]) continue;
+				Cell const tc = Symmetry_Transform_Footprint(base, st->Width, st->Height, sym, copy);
+				bool seen = false;
+				for (int j = 0; j < n; j++) {
+					if (dest[j] == tc) { seen = true; break; }
+				}
+				if (!seen) {
+					if (!st->Can_Place_Here(tc, false)) {
+						all_ok = false;
+						break;
+					}
+					for (int sh = 0; sh < st->Height && all_ok; sh++) {
+						for (int sw = 0; sw < st->Width; sw++) {
+							Cell const sc(tc.X + sw, tc.Y + sh);
+							if (Map[sc].Height != base_height || Is_Cell_In_Any_WF_Exclusion(all_wf_anchors, sc)) {
+								all_ok = false;
+								break;
+							}
+						}
+					}
+					if (all_ok) {
+						dest[n++] = tc;
+					}
+				}
+			}
+			if (all_ok && n > 0) {
+				for (int k = 0; k < n; k++) {
+					st->Place(dest[k]);
+				}
+				smudge_placed++;
+			}
+		}
+	}
 }
 
 }
@@ -10870,6 +13410,7 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 	// A type with no art in this theater (ABAN16 is snow only, CITY19 and CAARMR temperate only)
 	// would stand invisible, so it is left out; every peer has the same game archives.
 	std::vector<TechRole> roles;
+	int reserved_role = -1;
 	for (int index = 0; index < BuildingTypes.Count(); index++) {
 		BuildingTypeClass const * type = BuildingTypes[index];
 		if (!Is_Tech_Structure_Type(type) || type->Get_Image_Data() == NULL) {
@@ -10895,12 +13436,18 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 		for (TechRole & role : roles) {
 			if (role.Key == key) {
 				role.Types.push_back((StructType)index);
+				if (kind.UnitFactory) {
+					role.UnitFactory = true;
+				}
 				merged = true;
 				break;
 			}
 		}
 		if (!merged) {
-			roles.push_back(TechRole{key, where, std::vector<StructType>(1, (StructType)index)});
+			if (kind.UnitFactory && reserved_role < 0) {
+				reserved_role = (int)roles.size();
+			}
+			roles.push_back(TechRole{key, where, kind.UnitFactory, std::vector<StructType>(1, (StructType)index)});
 		}
 	}
 	if (roles.empty()) {
@@ -11006,6 +13553,22 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 			if (!MapRegionClass::CellData::Is_Not_Inviolate(c) || !cell.Is_Tile_Clear() || cell.Overlay != OVERLAY_NONE
 				|| cell.Cell_Occupier() != NULL || cell.Height != base_height || cell.Land_Type() == LAND_ROCK) {
 				return(false);
+			}
+		}
+
+		if (btype->ToBuild == RTTI_UNITTYPE) {
+			// Reserve flat clear ground for the 1-cell ring around 2x2 CAOLDWF and its +Y bay (0..1, 2..3).
+			for (int dy = -1; dy <= 3; dy++) {
+				for (int dx = -1; dx <= 2; dx++) {
+					if (dy == 3 && (dx < 0 || dx > 1)) continue;
+					Cell const c(anchor.X + dx, anchor.Y + dy);
+					if (!Map.In_Local_Radar(c)) return(false);
+					CellClass const & cell = Map[c];
+					if (!MapRegionClass::CellData::Is_Not_Inviolate(c) || !cell.Is_Tile_Clear() || cell.Overlay != OVERLAY_NONE
+						|| cell.Cell_Occupier() != NULL || cell.Height != base_height || cell.Land_Type() == LAND_ROCK) {
+						return(false);
+					}
+				}
 			}
 		}
 
@@ -11208,10 +13771,140 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 		return(true);
 	};
 
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+
+	struct WFGroup
+	{
+		Cell Canonical;
+		std::vector<Cell> Anchors;
+		bool CopyMask[4];
+	};
+	std::vector<WFGroup> wf_groups;
+
+	auto record_wf_group = [&](Cell const & canonical, Cell const anchors[], int anchor_count, bool const mask[4]) {
+		WFGroup grp{};
+		grp.Canonical = canonical;
+		for (int i = 0; i < anchor_count; i++) {
+			grp.Anchors.push_back(anchors[i]);
+		}
+		for (int c = 0; c < 4; c++) {
+			grp.CopyMask[c] = mask[c];
+		}
+		wf_groups.push_back(grp);
+	};
+
+	auto place_sym_orbit = [&](int role, BuildingTypeClass * btype, RMGSymmetry::Mode orbit_mode) -> bool {
+		if (orbit_mode == RMGSymmetry::Mode::None) {
+			return(false);
+		}
+		int const want_n = RMGSymmetry::Copy_Count(orbit_mode);
+		if (orbit_mode == RMGSymmetry::Mode::FourWay && !Has_Symmetric_Footprint(btype)) {
+			return(false);
+		}
+		Cell best_anchors[4];
+		int best_n = 0;
+		int best_score = 0;
+		bool found = false;
+
+		for (int i = 0; i < (int)sites.size(); i++) {
+			Cell const & a = sites[i].Anchor;
+			Cell orb[4];
+			int const n = Symmetry_Building_Orbit(btype, a, orbit_mode, orb);
+			if (n != want_n || !Is_Building_Orbit_Distinct(btype, orb, n)) {
+				continue;
+			}
+			bool is_canonical = true;
+			int const a_sum = (int)a.X + (int)a.Y;
+			for (int k = 1; k < n; k++) {
+				int const k_sum = (int)orb[k].X + (int)orb[k].Y;
+				if (k_sum < a_sum || (k_sum == a_sum && (orb[k].X < a.X || (orb[k].X == a.X && orb[k].Y < a.Y)))) {
+					is_canonical = false;
+					break;
+				}
+			}
+			if (!is_canonical) {
+				continue;
+			}
+			bool ok = true;
+			int d[MAX_PLAYERS] = {};
+			for (int s = 0; s < start_count; s++) {
+				d[s] = 999999;
+			}
+			for (int k = 0; k < n && ok; k++) {
+				int const idx = index_of(orb[k]);
+				if (idx < 0 || !site_ok(role, btype, orb[k])) {
+					ok = false;
+					break;
+				}
+				Cell const ck = center_of(btype, orb[k]);
+				for (int j = k + 1; j < n; j++) {
+					if (Cell_Distance_Squared(ck, center_of(btype, orb[j])) <= role_spacing * role_spacing) {
+						ok = false;
+						break;
+					}
+				}
+				for (int s = 0; s < start_count; s++) {
+					int const ds = dist[s][idx];
+					if (ds < RMGTech::START_CLEAR_PATH) {
+						ok = false;
+						break;
+					}
+					if (ds < d[s]) {
+						d[s] = ds;
+					}
+				}
+			}
+			if (!ok) continue;
+
+			int score = 0;
+			if (!RMGTech::Contested_Score(d, start_count, score)) {
+				continue;
+			}
+			if (start_count == 2 && n == 2) {
+				int own_s = 0;
+				if (!RMGTech::Own_Side_Score(dist[0][sites[i].Index], dist[1][sites[i].Index], own_s)) {
+					own_s = 1000;
+				}
+				score = score * 2 + own_s / 8;
+			}
+			if (!found || score < best_score) {
+				found = true;
+				best_score = score;
+				best_n = n;
+				for (int k = 0; k < n; k++) {
+					best_anchors[k] = orb[k];
+				}
+			}
+		}
+
+		if (!found) {
+			return(false);
+		}
+		std::vector<BuildingClass *> created;
+		for (int k = 0; k < best_n; k++) {
+			BuildingClass * bld = place(role, btype, best_anchors[k]);
+			if (bld == NULL) {
+				for (size_t j = 0; j < created.size(); j++) {
+					created[j]->Limbo();
+					delete created[j];
+					placed.pop_back();
+				}
+				return(false);
+			}
+			created.push_back(bld);
+		}
+		if (btype->ToBuild == RTTI_UNITTYPE) {
+			bool mask[4] = {false, false, false, false};
+			for (int k = 0; k < want_n && k < 4; k++) mask[k] = true;
+			record_wf_group(best_anchors[0], best_anchors, best_n, mask);
+		}
+		return(true);
+	};
+
 	int const total = RMGTech::Clamp_Count(SeedData.TechStructures);
 	int const cap = RMGTech::Role_Cap(total);
 	std::vector<int> const slots = RMGTech::Plan_Slots((int)roles.size(), total,
-		[](int lo, int hi) { return((int)Pick_Random_UInt((unsigned)lo, (unsigned)hi)); });
+		[](int lo, int hi) { return((int)Pick_Random_UInt((unsigned)lo, (unsigned)hi)); }, reserved_role);
 	std::vector<int> role_count(roles.size(), 0);
 
 	for (int s = 0; s < (int)slots.size() && (int)placed.size() < total; s++) {
@@ -11226,24 +13919,68 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 		int const before = (int)placed.size();
 		bool const first_pass = s < (int)roles.size();
 		int const roles_after = first_pass ? (int)roles.size() - 1 - s : 0;
-		// Fields mostly lie by the starts, so a fair site beside one may not exist; the spike then
-		// takes open ground rather than be left off the map.
+		int const avail = total - before;
 		RMGTech::Setting const wanted = roles[role].Where;
 		for (;;) {
-			if (first_pass && RMGTech::Want_Pair(start_count, total, total - before, roles_after) && place_pair(role, btype)) {
-				role_count[role] += (int)placed.size() - before;
+			if (sym != RMGSymmetry::Mode::None) {
+				bool const allow_quad = (sym == RMGSymmetry::Mode::FourWay && avail >= 4
+					&& (role_count[role] == 0 || role_count[role] + 4 <= cap));
+				if (allow_quad && place_sym_orbit(role, btype, RMGSymmetry::Mode::FourWay)) {
+					role_count[role] += (int)placed.size() - before;
+					break;
+				}
+				bool const allow_pair = ((sym == RMGSymmetry::Mode::Rot180 || start_count < 4)
+					&& avail >= 2 && (role_count[role] == 0 || role_count[role] + 2 <= cap));
+				if (allow_pair && place_sym_orbit(role, btype, RMGSymmetry::Mode::Rot180)) {
+					role_count[role] += (int)placed.size() - before;
+					break;
+				}
+				if (place_contested(role, btype)) {
+					role_count[role]++;
+					if (btype->ToBuild == RTTI_UNITTYPE && !placed.empty()) {
+						Cell const single_a[1] = {placed.back().Anchor};
+						bool mask[4] = {true, false, false, false};
+						int const total_c = RMGSymmetry::Copy_Count(sym);
+						for (int copy = 1; copy < total_c; copy++) {
+							if (Symmetry_Transform_Building(btype, single_a[0], sym, copy) == single_a[0]) {
+								mask[copy] = true;
+							}
+						}
+						record_wf_group(single_a[0], single_a, 1, mask);
+					}
+					break;
+				}
+			} else {
+				if (first_pass && RMGTech::Want_Pair(start_count, total, avail, roles_after) && place_pair(role, btype)) {
+					role_count[role] += (int)placed.size() - before;
+					break;
+				}
+				if (place_contested(role, btype) || (start_count > 2 && place_shared(role, btype))) {
+					role_count[role]++;
+					if (btype->ToBuild == RTTI_UNITTYPE && !placed.empty()) {
+						Cell const single_a[1] = {placed.back().Anchor};
+						bool const mask[4] = {true, false, false, false};
+						record_wf_group(single_a[0], single_a, 1, mask);
+					}
+					break;
+				}
+			}
+			if (!RMGTech::Has_Fallback_Setting(roles[role].Where, roles[role].UnitFactory)) {
 				break;
 			}
-			if (place_contested(role, btype) || (start_count > 2 && place_shared(role, btype))) {
-				role_count[role]++;
-				break;
-			}
-			if (roles[role].Where != RMGTech::Setting::Tiberium) {
-				break;
-			}
-			roles[role].Where = RMGTech::Setting::Standalone;
+			roles[role].Where = RMGTech::Fallback_Setting(roles[role].Where, roles[role].UnitFactory);
 		}
 		roles[role].Where = wanted;
+	}
+
+	std::vector<Cell> all_wf_anchors;
+	for (WFGroup const & grp : wf_groups) {
+		for (Cell const & a : grp.Anchors) {
+			all_wf_anchors.push_back(a);
+		}
+	}
+	for (WFGroup const & grp : wf_groups) {
+		Place_Old_WF_Compound(grp.Canonical, all_wf_anchors, placed, sym, grp.CopyMask, neutral);
 	}
 
 	DebugString("RMG: %d of %d tech structures placed from %d roles\n", (int)placed.size(), total, (int)roles.size());
@@ -11269,9 +14006,28 @@ void MapGeneratorClass::Generate_Lights(void)
 		if (hptr != NULL) {
 			bool old = Debug_Map;
 			Debug_Map = true;
+			RMGSymmetry::Mode const sym = Symmetry_Mode();
+			int const total_copies = RMGSymmetry::Copy_Count(sym);
+			bool lit[MAX_START_POSITIONS] = {};
 			int i;
 			for (i = 0; i < SeedData.NumPlayers; i++) {
+				if (sym != RMGSymmetry::Mode::None && lit[i]) {
+					continue;
+				}
 				Cell waypoint = Scen->Get_Waypoint_Cell(i);
+				bool copy_mask[4] = {true, false, false, false};
+				if (sym != RMGSymmetry::Mode::None) {
+					lit[i] = true;
+					for (int p = i + 1; p < SeedData.NumPlayers; p++) {
+						Cell const wp_p = Scen->Get_Waypoint_Cell(p);
+						for (int copy = 1; copy < total_copies; copy++) {
+							if (wp_p == Symmetry_Transform(waypoint, sym, copy)) {
+								lit[p] = true;
+								copy_mask[copy] = true;
+							}
+						}
+					}
+				}
 				int tries = 20;
 
 				static const int _light_counts[] = {0, 0, 2, 4};
@@ -11286,26 +14042,33 @@ void MapGeneratorClass::Generate_Lights(void)
 					double angle = Random_Fraction() * DEG_TO_RAD(360);
 					can_place = true;
 
-					for (j = 0; j < light_count; j++) {
+					for (j = 0; j < light_count && can_place; j++) {
 						Cell place_cell = Move_Coord(Coord(waypoint), j * DEG_TO_RAD(360) / light_count + angle, 8 * CELL_LEPTON);
-						if (!BuildingTypes[glite]->Legal_Placement(place_cell, hptr) || !Map.In_Radar(place_cell)) {
-							can_place = false;
-							break;
+						for (int copy = 0; copy < total_copies; copy++) {
+							if (!copy_mask[copy]) continue;
+							Cell const tc = Symmetry_Transform(place_cell, sym, copy);
+							if (!BuildingTypes[glite]->Legal_Placement(tc, hptr) || !Map.In_Radar(tc)) {
+								can_place = false;
+								break;
+							}
 						}
 					}
 
 					if (can_place) {
 						for (j = 0; j < light_count; j++) {
 							Cell place_cell = Move_Coord(Coord(waypoint), j * DEG_TO_RAD(360) / light_count + angle, 8 * CELL_LEPTON);
-							BuildingClass * light = new BuildingClass(BuildingTypes[glite], hptr);
-							if (!light->Unlimbo(Coord(place_cell))) {
-								delete light;
-							} else {
-								if (light != NULL && SeedData.UseTransitions) {
-									light->Attach_Tag(Find_Or_Make(onoff));
+							for (int copy = 0; copy < total_copies; copy++) {
+								if (!copy_mask[copy]) continue;
+								Cell const tc = Symmetry_Transform(place_cell, sym, copy);
+								BuildingClass * light = new BuildingClass(BuildingTypes[glite], hptr);
+								if (!light->Unlimbo(Coord(tc))) {
+									delete light;
+								} else {
+									if (light != NULL && SeedData.UseTransitions) {
+										light->Attach_Tag(Find_Or_Make(onoff));
+									}
 								}
 							}
-
 						}
 					}
 
@@ -11326,9 +14089,16 @@ void MapGeneratorClass::Generate_Lights(void)
 /// </summary>
 void MapGeneratorClass::Generate_Veinholes(void)
 {
+	RMGSymmetry::Mode const sym = Symmetry_Mode();
+	bool const symmetric = (sym != RMGSymmetry::Mode::None);
+	int const copy_count = RMGSymmetry::Copy_Count(sym);
+
 	int tries = 0;
 	int placed = 0;
 	int count = SeedData.VeinholeMonsters;
+	if (symmetric && count > 0) {
+		count = std::max(1, count / copy_count);
+	}
 
 	int save_init = ScenarioInit;
 	ScenarioInit = 0;
@@ -11336,53 +14106,72 @@ void MapGeneratorClass::Generate_Veinholes(void)
 	while (tries < 200 && placed < count) {
 
 		Cell cell = MapRegionClass::Pick_Random_Clear_Map_Cell();
+		if (symmetric && SeedData.VeinholeMonsters == 1 && tries < 40) {
+			int const c = Symmetry_Center_Sum() / 2;
+			cell = Cell(c, c);
+		}
+		Cell orb[4];
+		int const n = Symmetry_Orbit_Cells(cell, sym, orb);
+		bool valid = true;
+		for (int a = 0; a < n && valid; a++) {
+			for (int b = a + 1; b < n; b++) {
+				if (abs(orb[a].X - orb[b].X) < 6 && abs(orb[a].Y - orb[b].Y) < 6) {
+					valid = false;
+					break;
+				}
+			}
+		}
 
-		Rect area(cell.X - 2, cell.Y - 2, 5, 5);
-
-		if (Map.In_Local_Radar(Cell(area.X - 1, area.Y - 1))) {
-			if (Map.In_Local_Radar(Cell(area.X + area.Width, area.Y - 1))) {
-				if (Map.In_Local_Radar(Cell(area.X - 1, area.Y + area.Height))) {
-					if (Map.In_Local_Radar(Cell(area.X + area.Width, area.Y + area.Height))) {
-						bool valid = true;
-						int height = Map[cell].Height;
-						for (int y = area.Y; y < area.Y + area.Height; y++) {
-							for (int x = area.X; x < area.X + area.Width; x++) {
-								CellClass * cptr = &Map[Cell(x, y)];
-								if (!MapRegionClass::CellData::Is_Not_Inviolate(cptr->CellID)) {
-									valid = false;
-								}
-								if (!cptr->Is_Tile_Clear() || cptr->Height != height || cptr->Overlay != OVERLAY_NONE) {
-									valid = false;
-								}
-							}
-						}
-
-						if (valid && VeinholeMonsterClass::Can_Monster_Go_Here(cell) && valid) {
-							CellClass * cellptr = &Map[cell];
-							for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
-								CellClass * adjacent = &cellptr->Adjacent_Cell(dir);
-								adjacent->Overlay = OVERLAY_VEINHOLE_DUMMY;
-								adjacent->OverlayData = 0;
-							}
-							cellptr->Overlay = OVERLAY_VEINHOLE;
-							cellptr->OverlayData = 0;
-
-							new VeinholeMonsterClass(cellptr->CellID);
-							for (int y = -2; y <= 2; y++) {
-								for (int x = -2; x <= 2; x++) {
-									CellClass * vein_cell = &Map[cell + Cell(x, y)];
-									if (abs(y) == 2 || abs(x) == 2) {
-										vein_cell->Place_Veins();
-									}
-									vein_cell->Recalc_Attributes();
-								}
-							}
-
-							placed++;
-						}
+		for (int k = 0; k < n && valid; k++) {
+			Cell const & tc = orb[k];
+			Rect area(tc.X - 2, tc.Y - 2, 5, 5);
+			if (!Map.In_Local_Radar(Cell(area.X - 1, area.Y - 1)) ||
+				!Map.In_Local_Radar(Cell(area.X + area.Width, area.Y - 1)) ||
+				!Map.In_Local_Radar(Cell(area.X - 1, area.Y + area.Height)) ||
+				!Map.In_Local_Radar(Cell(area.X + area.Width, area.Y + area.Height))) {
+				valid = false;
+				break;
+			}
+			int height = Map[tc].Height;
+			for (int y = area.Y; y < area.Y + area.Height && valid; y++) {
+				for (int x = area.X; x < area.X + area.Width; x++) {
+					CellClass * cptr = &Map[Cell(x, y)];
+					if (!MapRegionClass::CellData::Is_Not_Inviolate(cptr->CellID) ||
+						!cptr->Is_Tile_Clear() || cptr->Height != height || cptr->Overlay != OVERLAY_NONE) {
+						valid = false;
+						break;
 					}
 				}
 			}
+			if (valid && !VeinholeMonsterClass::Can_Monster_Go_Here(tc)) {
+				valid = false;
+			}
+		}
+
+		if (valid) {
+			for (int k = 0; k < n; k++) {
+				Cell const & tc = orb[k];
+				CellClass * cellptr = &Map[tc];
+				for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
+					CellClass * adjacent = &cellptr->Adjacent_Cell(dir);
+					adjacent->Overlay = OVERLAY_VEINHOLE_DUMMY;
+					adjacent->OverlayData = 0;
+				}
+				cellptr->Overlay = OVERLAY_VEINHOLE;
+				cellptr->OverlayData = 0;
+
+				new VeinholeMonsterClass(cellptr->CellID);
+				for (int y = -2; y <= 2; y++) {
+					for (int x = -2; x <= 2; x++) {
+						CellClass * vein_cell = &Map[tc + Cell(x, y)];
+						if (abs(y) == 2 || abs(x) == 2) {
+							vein_cell->Place_Veins();
+						}
+						vein_cell->Recalc_Attributes();
+					}
+				}
+			}
+			placed++;
 		}
 
 		tries++;

@@ -108,7 +108,8 @@ class LaserDrawClass : public StageClass
 			FX_LASER = 1,		// Weapon laser (TechnoClass::Laser_Zap).
 			FX_BIG_LASER = 2,	// Weapon laser of an IsBigLaser weapon (Obelisk class).
 			FX_RAIL = 3,		// Railgun core (railgun particle system).
-			FX_LIGHTNING = 4	// Ion storm bolt segment (IonStormClass::Lightning_Bolt).
+			FX_LIGHTNING = 4,	// Non-damaging thunderstorm bolt segment (Weather_Harmless_Bolt).
+			FX_ION_LIGHTNING = 5	// Ion storm bolt segment (IonStormClass::Lightning_Bolt).
 		};
 		unsigned char FxStyle = FX_LEGACY;
 

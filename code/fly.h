@@ -32,6 +32,7 @@
 
 #pragma once
 
+#include "htol.h"
 #include "ipiggy.h"
 #include "loco.h"
 
@@ -42,6 +43,7 @@ enum ImpactType {
 };
 
 class DirType;
+class BuildingClass;
 
 /****************************************************************************
 **	Flying objects are handled by this class definition.
@@ -105,6 +107,15 @@ class FlyLocomotionClass : public LocomotionClass
 		bool Needs_To_Land(void);
 		bool Hold_Hover(void);
 		bool Is_Locked_To_Straight_Flight(void);
+
+		bool Is_HTOL_Craft(void) const;
+		HTOLPhaseType HTOL_Phase(void) const { return(HTOLPhase); }
+		bool Is_HTOL_Orbiting(void) const { return(HTOLOrbiting); }
+		void Begin_Airstrip_Approach(BuildingClass * strip);
+		void Begin_HTOL_Orbit(Coord const & anchor);
+		void Clear_HTOL_Orbit(void);
+		void Step_HTOL_Navigation(void);
+		bool Process_HTOL_Landing(void);
 
 	private:
 		/*
@@ -178,4 +189,14 @@ class FlyLocomotionClass : public LocomotionClass
 		 * destination is assigned, and cleared when the aircraft is sent into a building.
 		 */
 		bool IsElevating;
+
+		/*
+		 * Fixed-wing HTOL pattern state (htol.h), saved with SaveStamps::HTOL_Airstrip.
+		 */
+		HTOLPhaseType HTOLPhase;
+		Coord HTOLAnchor;
+		DirType HTOLRunwayFacing;
+		int HTOLThresholdOffset;
+		bool HTOLPatternLeft;
+		bool HTOLOrbiting;
 };

@@ -20,8 +20,10 @@
 #include <winsock.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdio>
 #include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -367,7 +369,10 @@ struct FakeServer
 	SOCKET Listener = INVALID_SOCKET;
 	int Port = 0;
 	std::thread Worker;
+	mutable std::mutex Lock;
+	std::condition_variable Cv;
 	std::string Received;
+	std::atomic<bool> StopRequested{false};
 	std::atomic<bool> Done{false};
 
 	bool Open(void)
@@ -390,59 +395,120 @@ struct FakeServer
 		Listener = INVALID_SOCKET;
 	}
 
+	bool Has_Received(char const * marker) const
+	{
+		std::lock_guard<std::mutex> hold(Lock);
+		return(Received.find(marker) != std::string::npos);
+	}
+
+	bool Wait_Received(char const * marker, int milliseconds)
+	{
+		std::unique_lock<std::mutex> hold(Lock);
+		return(Cv.wait_for(hold, std::chrono::milliseconds(milliseconds), [&]() {
+			return(Received.find(marker) != std::string::npos || Done.load() || StopRequested.load());
+		}) && Received.find(marker) != std::string::npos);
+	}
+
+	std::string Snapshot_Received(void) const
+	{
+		std::lock_guard<std::mutex> hold(Lock);
+		return(Received);
+	}
+
 	// reply: what to send once the USER line has arrived.
 	void Serve(std::string reply, bool expect_quit)
 	{
 		Worker = std::thread([this, reply, expect_quit]() {
 			SOCKET client = accept(Listener, nullptr, nullptr);
-			if (client == INVALID_SOCKET) {Done = true; return;}
+			if (client == INVALID_SOCKET) {
+				Done = true;
+				Cv.notify_all();
+				return;
+			}
 			auto read_until = [&](char const * marker, int milliseconds) {
 				DWORD start = GetTickCount();
-				while (Received.find(marker) == std::string::npos && GetTickCount() - start < (DWORD)milliseconds) {
+				while (!StopRequested.load() && GetTickCount() - start < (DWORD)milliseconds) {
+					{
+						std::lock_guard<std::mutex> hold(Lock);
+						if (Received.find(marker) != std::string::npos) {
+							return(true);
+						}
+					}
 					fd_set readable;
 					FD_ZERO(&readable);
 					FD_SET(client, &readable);
-					timeval wait = {0, 50000};
+					timeval wait = {0, 20000};
 					if (select(0, &readable, nullptr, nullptr, &wait) > 0) {
 						char buffer[512];
 						int count = recv(client, buffer, sizeof(buffer), 0);
-						if (count <= 0) return(false);
-						Received.append(buffer, (size_t)count);
+						if (count <= 0) {
+							Cv.notify_all();
+							return(false);
+						}
+						{
+							std::lock_guard<std::mutex> hold(Lock);
+							Received.append(buffer, (size_t)count);
+						}
+						Cv.notify_all();
 					}
 				}
-				return(Received.find(marker) != std::string::npos);
+				return(Has_Received(marker));
 			};
 			read_until("USER ", 5000);
-			send(client, reply.data(), (int)reply.size(), 0);
+			if (!reply.empty()) {
+				send(client, reply.data(), (int)reply.size(), 0);
+			}
 			if (expect_quit) {
 				send(client, "PING :tick\r\n", 12, 0);
 				read_until("PONG tick", 5000);
 				read_until("PRIVMSG #Lob_18_1 hi", 5000);
 				read_until("QUIT", 5000);
 			} else {
-				Sleep(300);
+				// Half-close the write direction (1 == SD_SEND in winsock.h) so the client gets clean EOF after reading the reply, then wait briefly for client close.
+				shutdown(client, 1);
+				DWORD start = GetTickCount();
+				while (!StopRequested.load() && GetTickCount() - start < 2000) {
+					fd_set readable;
+					FD_ZERO(&readable);
+					FD_SET(client, &readable);
+					timeval wait = {0, 20000};
+					if (select(0, &readable, nullptr, nullptr, &wait) > 0) {
+						char buffer[256];
+						if (recv(client, buffer, sizeof(buffer), 0) <= 0) break;
+					}
+				}
 			}
 			closesocket(client);
 			Done = true;
+			Cv.notify_all();
 		});
 	}
 
 	~FakeServer(void)
 	{
+		StopRequested = true;
+		Cv.notify_all();
 		Close_Listener();
 		if (Worker.joinable()) Worker.join();
 	}
 };
 
 
-bool Wait_For(Xwis::ClientType & client, StateType want, int milliseconds)
+template <typename Pred>
+bool Wait_Until(int milliseconds, Pred && pred)
 {
 	DWORD start = GetTickCount();
 	while (GetTickCount() - start < (DWORD)milliseconds) {
-		if (client.State() == want) return(true);
-		Sleep(20);
+		if (pred()) return(true);
+		Sleep(15);
 	}
-	return(client.State() == want);
+	return(pred());
+}
+
+
+bool Wait_For(Xwis::ClientType & client, StateType want, int milliseconds)
+{
+	return(Wait_Until(milliseconds, [&]() { return(client.State() == want); }));
 }
 
 
@@ -460,16 +526,21 @@ void Test_Client_Loopback(void)
 		Check(client.Start("127.0.0.1", server.Port, "Player", password), "client starts");
 		Check(password.empty(), "caller's password wiped on start");
 		Check(Wait_For(client, XS_SIGNED_IN, 5000), "signs in over the socket");
-		Check(Wait_For(client, XS_SIGNED_IN, 100) && client.Lobby().Channels().size() == 1 && client.Lobby().Joined() == "#Lob_18_1", "lobby model follows the lines");
+		Check(Wait_Until(5000, [&]() {
+			auto const lobby = client.Lobby();
+			return(client.State() == XS_SIGNED_IN && lobby.Channels().size() == 1 && lobby.Joined() == "#Lob_18_1");
+		}), "lobby model follows the lines");
+		Check(server.Wait_Received("PONG tick", 5000), "server received PONG tick");
 		client.Say("hi", false);
-		Sleep(400);
+		Check(server.Wait_Received("PRIVMSG #Lob_18_1 hi", 5000), "server received PRIVMSG before sign out");
 		client.Stop();
 		Check(client.State() == XS_SIGNED_OUT, "sign out");
 		if (server.Worker.joinable()) server.Worker.join();
-		Check(server.Received.find("PASS pw123456\r\n") != std::string::npos && server.Received.find("NICK Player\r\n") != std::string::npos, "server saw the registration lines");
-		Check(server.Received.find("PONG tick") != std::string::npos, "client answered PING");
-		Check(server.Received.find("PRIVMSG #Lob_18_1 hi") != std::string::npos, "chat line sent");
-		Check(server.Received.find("QUIT") != std::string::npos, "QUIT sent on sign out");
+		std::string const received = server.Snapshot_Received();
+		Check(received.find("PASS pw123456\r\n") != std::string::npos && received.find("NICK Player\r\n") != std::string::npos, "server saw the registration lines");
+		Check(received.find("PONG tick") != std::string::npos, "client answered PING");
+		Check(received.find("PRIVMSG #Lob_18_1 hi") != std::string::npos, "chat line sent");
+		Check(received.find("QUIT") != std::string::npos, "QUIT sent on sign out");
 	}
 
 	{

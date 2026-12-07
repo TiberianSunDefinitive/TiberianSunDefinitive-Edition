@@ -13,7 +13,7 @@
 #include "globals.h"
 
 #include "stealthfx.h"
-#include "spawner.h"
+#include "renderinterp.h"
 
 #include <windows.h>
 #include <mmsystem.h>
@@ -93,7 +93,7 @@ void Stealth_Fx_End(Surface & surface, StealthFxSnapshot const & snap, float str
 		return;
 	}
 
-	float const t = static_cast<float>(Spawner_Render_Clock_Ms() % 100000u) * 0.001f;
+	float const t = static_cast<float>(std::fmod(RenderInterp::Game_Seconds(), 100.0));
 	float const phase = static_cast<float>(seed % 97) * 0.37f;
 	float const amp = 3.0f * strength;
 	int const keep_256 = std::clamp(static_cast<int>(keep * 256.0f), 0, 256);

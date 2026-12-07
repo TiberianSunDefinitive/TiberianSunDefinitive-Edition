@@ -116,10 +116,7 @@ void GpuSprite_Set_Object_Light_Dir(float x, float y, float z, float share)
  * this frame's state and the tag the records being made now carry.
  */
 static float _WxState[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };	// Wet, rain, snow, dust, light level, clock.
-static bool _WxOn = false;
-static int _WxTop = 0;
-static int _WxHeight = 0;
-static float _WxCharge = 1.0f;
+static WeatheringState _WxCurrent;
 
 void GpuSprite_Set_Surface_Weather(float wet, float rain, float snow, float dust, float ambient, float clock)
 {
@@ -152,12 +149,31 @@ void GpuSprite_Set_Ion_Sheen(float r, float g, float b)
 	_IonSheen[2] = b;
 }
 
-void GpuSprite_Set_Weathering(bool on, int top, int height, float charge)
+void GpuSprite_Set_Weathering_State(WeatheringState const & state)
 {
-	_WxOn = on;
-	_WxTop = on ? top : 0;
-	_WxHeight = on ? height : 0;
-	_WxCharge = (on && charge > 1.0f) ? charge : 1.0f;
+	_WxCurrent.active = state.active;
+	_WxCurrent.top = state.active ? state.top : 0;
+	_WxCurrent.height = state.active ? state.height : 0;
+	_WxCurrent.charge = (state.active && state.charge > 1.0f) ? state.charge : 1.0f;
+	_WxCurrent.heat = state.active ? std::clamp(state.heat, 0.0f, 1.0f) : 0.0f;
+	_WxCurrent.flat_pad = state.active && state.flat_pad;
+}
+
+WeatheringState GpuSprite_Get_Weathering(void)
+{
+	return _WxCurrent;
+}
+
+void GpuSprite_Set_Weathering(bool on, int top, int height, float charge, float heat, bool flat_pad)
+{
+	WeatheringState state;
+	state.active = on;
+	state.top = top;
+	state.height = height;
+	state.charge = charge;
+	state.heat = heat;
+	state.flat_pad = flat_pad;
+	GpuSprite_Set_Weathering_State(state);
 }
 
 // Ground apron (gpusprite.h GpuSprite_Set_Apron): the tag the next records carry, in canvas coordinates.
@@ -206,7 +222,7 @@ struct DamageTag
 };
 static std::vector<DamageTag> _DmgTags;
 static int _DmgCurrent = -1;
-static int const DMG_TAG_MAX = 32768;
+static int const DMG_TAG_MAX = 65536;
 
 void GpuSprite_Set_Damage(float const * params, float build, float build_glow)
 {
@@ -226,6 +242,7 @@ static bool _EmOn = false;
 static float _EmDark = 0.0f;
 static float _EmLevel = 0.0f;
 static bool _EmLamp = false;
+static bool _DarkLamps = false;
 
 void GpuSprite_Set_Emissive_Scene(bool on, float dark)
 {
@@ -242,6 +259,14 @@ void GpuSprite_Set_Emissive(float level, bool lamp)
 {
 	_EmLevel = (_EmOn && level > 0.0f) ? ((level < 1.0f) ? level : 1.0f) : 0.0f;
 	_EmLamp = lamp;
+	if (level <= 0.0f) {
+		_DarkLamps = false;
+	}
+}
+
+void GpuSprite_Set_Dark_Lamps(bool dark)
+{
+	_DarkLamps = dark;
 }
 
 static bool _SunOn = false;
@@ -316,7 +341,7 @@ static std::vector<FxTag> _FxTags;
 static int _FxCurrent = -1;
 static float _FxFrame[GPU_FX_FRAME_FLOATS] = {};
 static bool _FxFrameSet = false;
-static int const FX_TAG_MAX = 8192;
+static int const FX_TAG_MAX = 16384;
 
 void GpuSprite_Set_Fx(int kind, float p0, float p1, float p2)
 {
@@ -509,7 +534,7 @@ int const ATLAS_SIZE = 4096;						// One R8 page, kept across frames, emptied wh
  * 252, so the table is several columns wide.
  */
 int const BAND_TABLES = 8;						// Band tables (one per drawer level count) held at once.
-int const MAX_SPRITES = 65532;					// Four 32-bit indexed vertices each (4x cap).
+int const MAX_SPRITES = 98304;					// Four 32-bit indexed vertices each (6x cap).
 int const DATA_TEXELS = 13;						// RGBA32F texels of parameters per sprite (the ninth: weather on surfaces; tenth and eleventh: damage look; twelfth: ground apron; thirteenth: x sun shade).
 int const DATA_W = 2048;
 int const DATA_H = (MAX_SPRITES * DATA_TEXELS + DATA_W - 1) / DATA_W;
@@ -633,12 +658,15 @@ struct SpriteRecord
 
 	// Building glow (GpuSprite_Set_Emissive): the building's share of the glow, 0 none.
 	float Emis = 0.0f;
+	bool DarkLamps = false;
 
 	// Weather on surfaces (GpuSprite_Set_Weathering): the object's rows, tactical pixels (height <= 0: the image's own).
 	bool Weathered = false;
 	int WxTop = 0;
 	int WxHeight = 0;
 	float WxCharge = 1.0f;
+	float WxHeat = 0.0f;
+	bool WxFlatPad = false;
 
 	// Show hidden objects (GpuSprite_Set_Hidden_Outline): the outline code (0 none), see _HiddenCode.
 	float HiddenCode = 0.0f;
@@ -926,6 +954,7 @@ int _MirrorTargetW = 0;
 int _MirrorTargetH = 0;
 bool _MirrorTargetValid = false;
 std::vector<uint32_t> _MirrorIndices;
+std::vector<uint32_t> _BurnFlameIndices;
 
 /*
  * Record lifetime (2026-11-15 crash, exception-20261114-223651). A record holds pointers into
@@ -2446,14 +2475,13 @@ void Voxel_Tc_Log(void)
 
 
 /// <summary>
-/// Weather on surfaces (GpuSprite_Set_Weathering): fills the ninth parameter texel of a weathered
-/// record: on with the object's ion crackle (ioncharge.h Code), the image's first row relative to the object's top, 1 / the object's height (the
-/// image's own rows when the object gave none). True colour only; a record tagged for the stealth
-/// shader, alone or in a building's group, takes nothing, so a cloak is never given away.
+/// Weather on surfaces (GpuSprite_Set_Weathering): fills the ninth parameter texel and packs the
+/// vertical row range plus `(active, flat_pad, heat)` into texel 12 `z` and `w` for opaque
+/// uncloaked records on true-colour frames (works alongside fxk == 7, 11, 12 which overwrite p8.xyz).
 /// </summary>
-void Emit_Weathering(float * data, SpriteRecord const & rec, int image_y, int image_w, int image_h)
+void Emit_Weathering(float * data, SpriteRecord const & rec, int image_y, int image_w, int image_h, int blend)
 {
-	if (!rec.Weathered || rec.Cloak || rec.CloakGroup >= 0 || _Mode != 1) {
+	if (!rec.Weathered || rec.Cloak || rec.CloakGroup >= 0 || blend == BLEND_DARKEN || _Mode != 1) {
 		return;
 	}
 	int const top = (rec.WxHeight > 0) ? rec.WxTop : image_y;
@@ -2461,12 +2489,15 @@ void Emit_Weathering(float * data, SpriteRecord const & rec, int image_y, int im
 	if (height <= 0) {
 		return;
 	}
+	int const dy = image_y - top;
 	data[8 * 4 + 0] = rec.WxCharge;
-	data[8 * 4 + 1] = float(image_y - top);
+	data[8 * 4 + 1] = float(dy);
 	data[8 * 4 + 2] = 1.0f / float(height);
 	if (image_w > 0 && image_h > 0 && image_w < 4096 && image_h < 4096) {
 		data[8 * 4 + 3] = float(image_w + 4096 * image_h);
 	}
+	data[12 * 4 + 2] = WeatherMath::Pack_Rows(dy, height);
+	data[12 * 4 + 3] = WeatherMath::Pack_Tag(true, rec.WxFlatPad, rec.WxHeat);
 	_WxBakedAny = true;
 }
 
@@ -2697,6 +2728,9 @@ int Emit_Fx(float * data, SpriteRecord const & rec, int image_w, int image_h, bo
 	if (t.Kind == GPU_FX_FLOATER) {
 		return int(std::ceil(GpuFloaterLook::SWAY_PX + GpuFloaterLook::BOB_PX)) + 2;
 	}
+	if (t.Kind == GPU_FX_CRATE) {
+		return (t.P[0] > 2.5f) ? 8 : 0;
+	}
 	return 0;
 }
 
@@ -2716,6 +2750,51 @@ void Emit_Mirror(SpriteRecord const & rec, int blend, bool own_depth, float x0, 
 	_Vertices.push_back({ x0, m - y1, lx0, ly1, id, 0.0f });
 	uint32_t const quad[6] = { base, base + 1, base + 2, base, base + 2, base + 3 };
 	_MirrorIndices.insert(_MirrorIndices.end(), quad, quad + 6);
+}
+
+
+/// <summary>
+/// Expanded non-depth-writing quad for a burning tree's exterior flames (Pad = -1): sorted in
+/// front of its own tree and occluded by any nearer opaque sprite without corrupting world depth.
+/// </summary>
+void Emit_Burn_Flame(SpriteRecord const & rec, float * data, int img_w, int img_h,
+	int clip_x0, int clip_y0, int clip_x1, int clip_y1, int orig_x, int orig_y,
+	float fx_margin, int blend, float id)
+{
+	if (_Mode != 1 || rec.Ui || rec.GhostOnly || rec.Cloak || rec.CloakGroup >= 0
+		|| blend != BLEND_OPAQUE || rec.Weathered || rec.Mode.Warp || rec.Mode.NoTrans
+		|| rec.GpuVoxJob >= 0 || rec.VoxTcQuad >= 0) {
+		return;
+	}
+	if (rec.DmgIndex < 0 || size_t(rec.DmgIndex) >= _DmgTags.size()
+		|| img_w <= 0 || img_h <= 0 || img_w >= 4096 || img_h >= 4096) {
+		return;
+	}
+	DamageTag const & tag = _DmgTags[size_t(rec.DmgIndex)];
+	if (tag.P[1] < 6.5f || tag.P[5] <= 0.01f) {
+		return;
+	}
+	// Ensure the image size is available in texel 8.w even when the tree is damaged enough to skip foliage sway.
+	data[8 * 4 + 3] = float(img_w + 4096 * img_h);
+
+	float const pad_x = fx_margin + 13.0f;
+	float const pad_top = fx_margin + 30.0f;
+	float const pad_bot = 2.0f;
+	float const x0 = float(clip_x0) - pad_x;
+	float const x1 = float(clip_x1) + pad_x;
+	float const y0 = float(clip_y0) - pad_top;
+	float const y1 = float(clip_y1) + pad_bot;
+	float const lx0 = float(clip_x0 - orig_x) - pad_x;
+	float const lx1 = float(clip_x1 - orig_x) + pad_x;
+	float const ly0 = float(clip_y0 - orig_y) - pad_top;
+	float const ly1 = float(clip_y1 - orig_y) + pad_bot;
+	uint32_t const base = uint32_t(_Vertices.size());
+	_Vertices.push_back({ x0, y0, lx0, ly0, id, -1.0f });
+	_Vertices.push_back({ x1, y0, lx1, ly0, id, -1.0f });
+	_Vertices.push_back({ x1, y1, lx1, ly1, id, -1.0f });
+	_Vertices.push_back({ x0, y1, lx0, ly1, id, -1.0f });
+	uint32_t const quad[6] = { base, base + 1, base + 2, base, base + 2, base + 3 };
+	_BurnFlameIndices.insert(_BurnFlameIndices.end(), quad, quad + 6);
 }
 
 
@@ -2783,7 +2862,11 @@ bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 			tc_mat = plain.Mat;
 		}
 	}
-	Emit_Weathering(data, rec, rec.TcY, entry.W, entry.H);
+	if (_Mode == 1 && rec.DarkLamps && rec.Emis <= 0.0f && rec.TcBlend == BLEND_OPAQUE
+		&& !rec.Ui && !rec.ObjLit && !rec.Cloak && rec.CloakGroup < 0 && rec.FxIndex < 0 && tc_mat == 0) {
+		data[6 * 4 + 2] = -1.0f;
+	}
+	Emit_Weathering(data, rec, rec.TcY, entry.W, entry.H, rec.TcBlend);
 	Emit_Damage(data, rec);
 	Emit_Sun_Shade(data, rec);
 	float const fx_margin = float(Emit_Fx(data, rec, entry.W, entry.H, true));
@@ -2828,6 +2911,7 @@ bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 		batch.IndexCount = 6;
 		_Batches.push_back(batch);
 	}
+	Emit_Burn_Flame(rec, data, entry.W, entry.H, rec.TcClipX0, rec.TcClipY0, rec.TcClipX1, rec.TcClipY1, rec.TcX, rec.TcY, fx_margin, rec.TcBlend, id);
 
 	Emit_Mirror(rec, rec.TcBlend, rec.TcDepthMode == 2, x0, y0, x1, y1, lx0, ly0, lx1, ly1, id);
 
@@ -2943,7 +3027,7 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 		{ rec.ObjGain[0], rec.ObjGain[1], rec.ObjGain[2], rec.ObjLit ? 1.0f : 0.0f }
 	};
 	std::memcpy(data, texels, sizeof(texels));
-	Emit_Weathering(data, rec, rec.Y, entry.W, entry.H);
+	Emit_Weathering(data, rec, rec.Y, entry.W, entry.H, rec.Mode.Blend);
 	Emit_Damage(data, rec);
 	Emit_Sun_Shade(data, rec);
 	Emit_Apron(data, rec);
@@ -2951,8 +3035,12 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 	if (_Mode == 1 && rec.Emis > 0.0f && !rec.ObjLit && !rec.Cloak && rec.CloakGroup < 0 && rec.GpuVoxJob < 0 && rec.VoxTcQuad < 0
 		&& entry.Mat == GpuMaterialLook::MAT_STRUCTURE) {
 		data[6 * 4 + 2] = rec.Emis;
+	} else if (_Mode == 1 && rec.DarkLamps && rec.Emis <= 0.0f && rec.Mode.Blend == BLEND_OPAQUE
+		&& !rec.Ui && !rec.ObjLit && !rec.Cloak && rec.CloakGroup < 0 && rec.GpuVoxJob < 0 && rec.VoxTcQuad < 0
+		&& (rec.FxIndex < 0 || (size_t(rec.FxIndex) < _FxTags.size() && _FxTags[size_t(rec.FxIndex)].Kind == GPU_FX_FRAME_BLEND))) {
+		data[6 * 4 + 2] = -1.0f;
 	}
-	bool const mark = rec.ObjLit && _Mode == 1;
+	bool const mark = rec.ObjLit && _Mode == 1 && rec.Mode.Blend == BLEND_OPAQUE;
 
 	/*
 	 * True-colour frames: a voxel image with a true-colour twin is drawn from the voxel page
@@ -3117,6 +3205,7 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 		_Batches.back().HasDecal = true;
 	}
 	Emit_Mirror(rec, rec.Mode.Blend, depth_mode == 2, x0, y0, x1, y1, lx0, ly0, lx1, ly1, id);
+	Emit_Burn_Flame(rec, data, entry.W, entry.H, rec.ClipX0, rec.ClipY0, rec.ClipX1, rec.ClipY1, rec.X, rec.Y, fx_margin, rec.Mode.Blend, id);
 
 	_Stats.Drawn++;
 	if (!rec.Ui) {
@@ -3145,7 +3234,7 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 	 * shadow, translucent parts, index-0-drawing blits and tagged (cloaked) images cast nothing.
 	 */
 	if (rec.CastCount > 0 && !rec.Ui && !rec.Cloak && rec.Mode.Blend == BLEND_OPAQUE && !rec.Mode.NoTrans
-		&& rec.CastFirst >= 0 && size_t(rec.CastFirst + rec.CastCount) <= _CastDescs.size()) {
+		&& rec.GpuVoxJob < 0 && rec.CastFirst >= 0 && size_t(rec.CastFirst + rec.CastCount) <= _CastDescs.size()) {
 		for (int k = 0; k < rec.CastCount; ++k) {
 			GpuLightCaster c = _CastDescs[size_t(rec.CastFirst + k)];
 			c.Shape = GPU_CAST_OUTLINE;
@@ -3224,20 +3313,18 @@ SpriteRecord * New_Record(Surface const & surface, Rect const & drawn_abs, int k
 		rec.CastFirst = _CastSetFirst;
 		rec.CastCount = _CastSetCount;
 	}
-	if (_EmLevel > 0.0f && !rec.Ui && &surface == CompositeSurface) {
+	if (_EmLevel > 0.0f && !rec.Ui && (&surface == CompositeSurface || &surface == TileSurface)) {
 		rec.Emis = _EmLevel + (_EmLamp ? 2.0f : 0.0f);	// fs_gpusprite.sc: 2 and over marks a lamp frame.
+	} else if (_DarkLamps && _EmLevel <= 0.0f && !rec.Ui && (&surface == CompositeSurface || &surface == TileSurface)) {
+		rec.DarkLamps = true;
 	}
-	if (_WxOn && !rec.Ui && &surface == CompositeSurface) {
+	if (_WxCurrent.active && !rec.Ui && (&surface == CompositeSurface || &surface == TileSurface)) {
 		rec.Weathered = true;
-		rec.WxTop = _WxTop;
-		rec.WxHeight = _WxHeight;
-		rec.WxCharge = _WxCharge;
-	} else if (_WxOn && _WxCharge > 1.0f && !rec.Ui && &surface == TileSurface) {
-		// A structure's body is drawn in the tile layer: it takes the ion crackle while one runs, and no weather film.
-		rec.Weathered = true;
-		rec.WxTop = _WxTop;
-		rec.WxHeight = _WxHeight;
-		rec.WxCharge = _WxCharge + IonCharge::CHARGE_ONLY;
+		rec.WxTop = _WxCurrent.top;
+		rec.WxHeight = _WxCurrent.height;
+		rec.WxCharge = _WxCurrent.charge;
+		rec.WxHeat = _WxCurrent.heat;
+		rec.WxFlatPad = _WxCurrent.flat_pad;
 	}
 	if (_HiddenCode > 0.0f && !rec.Ui && &surface == CompositeSurface) {
 		rec.HiddenCode = _HiddenCode;	// Show hidden objects: outline where the world hides it.
@@ -3696,8 +3783,10 @@ void GpuSprite_Begin_Frame(void)
 	_DmgCurrent = -1;
 	GpuSprite_Set_Emissive_Scene(false, 0.0f);
 	GpuSprite_Set_Emissive(0.0f);
+	GpuSprite_Set_Dark_Lamps(false);
 	GpuSprite_Set_Sun(false, GpuSunState());
 	GpuSprite_Set_Painted_Shadow(0.5f, 1.0f);
+	GpuSprite_Set_Cast_Shadows(false);
 	_HiddenCode = 0.0f;
 	_GhostCode = 0.0f;
 	_GroundMarks.clear();
@@ -4570,6 +4659,7 @@ static void Bake_Records(int tactw, int tacth)
 		_HiddenVerts.clear();
 		_Indices.clear();
 		_MirrorIndices.clear();
+		_BurnFlameIndices.clear();
 		_Batches.clear();
 		_CloakPrims.clear();
 		for (CloakGroup & g : _CloakGroups) {
@@ -4814,7 +4904,8 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 		uint32_t const num_v = uint32_t(_Vertices.size());
 		uint32_t const num_main = uint32_t(_Indices.size());
 		uint32_t const num_mirror = uint32_t(_MirrorIndices.size());	// The mirror copies' quads follow the batches' in the index buffer.
-		uint32_t const num_i = num_main + num_mirror;
+		uint32_t const num_burn_flame = (_Mode == 1 && !capture) ? uint32_t(_BurnFlameIndices.size()) : 0u;
+		uint32_t const num_i = num_main + num_mirror + num_burn_flame;
 		if (TransientBuf::Avail_Vertices(num_v, _Layout) >= num_v && TransientBuf::Avail_Indices32(num_i) >= num_i) {
 			bgfx::TransientVertexBuffer tvb;
 			bgfx::TransientIndexBuffer tib;
@@ -4824,6 +4915,9 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 			std::memcpy(tib.data, _Indices.data(), num_main * sizeof(uint32_t));
 			if (num_mirror > 0) {
 				std::memcpy(tib.data + size_t(num_main) * sizeof(uint32_t), _MirrorIndices.data(), num_mirror * sizeof(uint32_t));
+			}
+			if (num_burn_flame > 0) {
+				std::memcpy(tib.data + size_t(num_main + num_mirror) * sizeof(uint32_t), _BurnFlameIndices.data(), num_burn_flame * sizeof(uint32_t));
 			}
 
 			uint16_t const data_rows = uint16_t(_DataStaging.size() / (size_t(DATA_W) * 4u));
@@ -4985,6 +5079,54 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 			float sun_off[36] = {};
 			sun_off[2] = 1.0f;
 			sun_off[7] = 1.0f;
+			auto bind_colour_draw = [&](uint32_t start_idx, uint32_t idx_count, bool in_ui, bool overlay, bool vox_lit, bool depth_pass) {
+				bgfx::setUniform(_SpriteParams, sprite_params);
+				bgfx::setUniform(_SpriteLut, lut_params);
+				bgfx::setUniform(_SpriteData, data_params);
+				bgfx::setUniform(_SpriteTc, tc_params);
+				bgfx::setUniform(_SpriteDir, dir_params);
+				bgfx::setUniform(_SpriteWx, in_ui ? wx_ui : wx_params, 12);
+				// Indices are absolute, so the whole vertex buffer is bound and only the index range moves.
+				bgfx::setVertexBuffer(0, &tvb);
+				bgfx::setIndexBuffer(&tib, start_idx, idx_count);
+				bgfx::setTexture(0, _AtlasSampler, _Atlas, point);
+				bgfx::setTexture(1, _LightSampler, light, point);
+				bgfx::setTexture(2, _BandSampler, _Band[_Mode], point);
+				bgfx::setTexture(3, _LutSampler, _Lut[_Mode], point);
+				bgfx::setTexture(4, _DataSampler, _Data, point);
+				bgfx::setTexture(5, _TcAtlasSampler, tc_atlas, point);
+				bgfx::setTexture(6, _TcAuxSampler, tc_aux, point);
+				bgfx::setTexture(7, _TcLightSampler, tc_light, point);
+				bgfx::setTexture(8, _VoxTcSampler, vox_tc, point);
+				if (bgfx::isValid(_WorldDepthSampler)) {
+					bgfx::TextureHandle const world_depth = { world_depth_idx };
+					bgfx::setTexture(9, _WorldDepthSampler, overlay ? world_depth : _Atlas, point);
+				}
+				if (bgfx::isValid(_SpriteHidden)) {
+					bgfx::setUniform(_SpriteHidden, hidden_params, 3);
+				}
+				if (bgfx::isValid(_SpriteFx)) {
+					bgfx::setUniform(_SpriteFx, _FxBaked, 12);	// Sprite effects: read only by tagged records.
+				}
+				if (bgfx::isValid(_SpriteMat)) {
+					bgfx::setUniform(_SpriteMat, vox_lit ? mat_vox : mat_off);		// Colour, not the material pass.
+					// Read only by infantry and SHP units (u_spriteUnit), and only when it is on.
+					bgfx::setTexture(10, _MatSampler, (unit_on && !in_ui) ? _MatPage : _Atlas, point);
+				}
+				if (bgfx::isValid(_SpriteUnit)) {
+					bgfx::setUniform(_SpriteUnit, unit_params, 4);
+				}
+				if (bgfx::isValid(_SpriteSun)) {
+					bgfx::setUniform(_SpriteSun, in_ui ? sun_off : sun_params, 9);
+				}
+				if (bgfx::isValid(_VoxDepthSampler)) {
+					bgfx::setTexture(11, _VoxDepthSampler, vox_depth, point);
+				}
+				if (bgfx::isValid(_VoxHiSampler) && bgfx::isValid(_SpriteVoxHi)) {
+					bgfx::setTexture(12, _VoxHiSampler, vox_hi, point);
+					bgfx::setUniform(_SpriteVoxHi, depth_pass ? vox_own : vox_hi_params);
+				}
+			};
 			if (mat_view) {
 				_Uploads.MatViewFrames++;
 			}
@@ -5039,53 +5181,14 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 					}
 				}
 				bgfx::setState(state);
-				bgfx::setUniform(_SpriteParams, sprite_params);
-				bgfx::setUniform(_SpriteLut, lut_params);
-				bgfx::setUniform(_SpriteData, data_params);
-				bgfx::setUniform(_SpriteTc, tc_params);
-				bgfx::setUniform(_SpriteDir, dir_params);
-				bgfx::setUniform(_SpriteWx, in_ui ? wx_ui : wx_params, 12);
-				// Indices are absolute, so the whole vertex buffer is bound and only the index range moves.
-				bgfx::setVertexBuffer(0, &tvb);
-				bgfx::setIndexBuffer(&tib, batch.StartIndex, batch.IndexCount);
-				bgfx::setTexture(0, _AtlasSampler, _Atlas, point);
-				bgfx::setTexture(1, _LightSampler, light, point);
-				bgfx::setTexture(2, _BandSampler, _Band[_Mode], point);
-				bgfx::setTexture(3, _LutSampler, _Lut[_Mode], point);
-				bgfx::setTexture(4, _DataSampler, _Data, point);
-				bgfx::setTexture(5, _TcAtlasSampler, tc_atlas, point);
-				bgfx::setTexture(6, _TcAuxSampler, tc_aux, point);
-				bgfx::setTexture(7, _TcLightSampler, tc_light, point);
-				bgfx::setTexture(8, _VoxTcSampler, vox_tc, point);
-				if (bgfx::isValid(_WorldDepthSampler)) {
-					bgfx::TextureHandle const world_depth = { world_depth_idx };
-					bgfx::setTexture(9, _WorldDepthSampler, batch.Overlay ? world_depth : _Atlas, point);
-				}
-				if (bgfx::isValid(_SpriteHidden)) {
-					bgfx::setUniform(_SpriteHidden, hidden_params, 3);
-				}
-				if (bgfx::isValid(_SpriteFx)) {
-					bgfx::setUniform(_SpriteFx, _FxBaked, 12);	// Sprite effects: read only by tagged records.
-				}
-				if (bgfx::isValid(_SpriteMat)) {
-					bgfx::setUniform(_SpriteMat, vox_lit ? mat_vox : mat_off);		// Colour, not the material pass.
-					// Read only by infantry and SHP units (u_spriteUnit), and only when it is on.
-					bgfx::setTexture(10, _MatSampler, (unit_on && !in_ui) ? _MatPage : _Atlas, point);
-				}
-				if (bgfx::isValid(_SpriteUnit)) {
-					bgfx::setUniform(_SpriteUnit, unit_params, 4);
-				}
-				if (bgfx::isValid(_SpriteSun)) {
-					bgfx::setUniform(_SpriteSun, in_ui ? sun_off : sun_params, 9);
-				}
-				if (bgfx::isValid(_VoxDepthSampler)) {
-					bgfx::setTexture(11, _VoxDepthSampler, vox_depth, point);
-				}
-				if (bgfx::isValid(_VoxHiSampler) && bgfx::isValid(_SpriteVoxHi)) {
-					bgfx::setTexture(12, _VoxHiSampler, vox_hi, point);
-					bgfx::setUniform(_SpriteVoxHi, batch.DepthPass ? vox_own : vox_hi_params);
-				}
+				bind_colour_draw(batch.StartIndex, batch.IndexCount, in_ui, batch.Overlay, vox_lit, batch.DepthPass);
 				bgfx::submit(in_ui ? _UiView : bgfx::ViewId(view_objects), _Program);
+			}
+			// Translucent silhouette-advected flames on burning trees: tested against all opaque depth, never writing depth.
+			if (num_burn_flame > 0) {
+				bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA) | BGFX_STATE_DEPTH_TEST_LESS);
+				bind_colour_draw(num_main + num_mirror, num_burn_flame, false, false, false, false);
+				bgfx::submit(bgfx::ViewId(view_objects), _Program);
 			}
 
 			/*
@@ -5101,49 +5204,7 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 				bgfx::setViewTransform(_MirrorView, nullptr, proj);
 				bgfx::setViewMode(_MirrorView, bgfx::ViewMode::Sequential);
 				bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
-				bgfx::setUniform(_SpriteParams, sprite_params);
-				bgfx::setUniform(_SpriteLut, lut_params);
-				bgfx::setUniform(_SpriteData, data_params);
-				bgfx::setUniform(_SpriteTc, tc_params);
-				bgfx::setUniform(_SpriteDir, dir_params);
-				bgfx::setUniform(_SpriteWx, wx_params, 12);
-				bgfx::setVertexBuffer(0, &tvb);
-				bgfx::setIndexBuffer(&tib, num_main, num_mirror);
-				bgfx::setTexture(0, _AtlasSampler, _Atlas, point);
-				bgfx::setTexture(1, _LightSampler, light, point);
-				bgfx::setTexture(2, _BandSampler, _Band[_Mode], point);
-				bgfx::setTexture(3, _LutSampler, _Lut[_Mode], point);
-				bgfx::setTexture(4, _DataSampler, _Data, point);
-				bgfx::setTexture(5, _TcAtlasSampler, tc_atlas, point);
-				bgfx::setTexture(6, _TcAuxSampler, tc_aux, point);
-				bgfx::setTexture(7, _TcLightSampler, tc_light, point);
-				bgfx::setTexture(8, _VoxTcSampler, vox_tc, point);
-				if (bgfx::isValid(_WorldDepthSampler)) {
-					bgfx::setTexture(9, _WorldDepthSampler, _Atlas, point);
-				}
-				if (bgfx::isValid(_SpriteHidden)) {
-					bgfx::setUniform(_SpriteHidden, hidden_params, 3);
-				}
-				if (bgfx::isValid(_SpriteFx)) {
-					bgfx::setUniform(_SpriteFx, _FxBaked, 12);
-				}
-				if (bgfx::isValid(_SpriteMat)) {
-					bgfx::setUniform(_SpriteMat, mat_off);
-					bgfx::setTexture(10, _MatSampler, unit_on ? _MatPage : _Atlas, point);
-				}
-				if (bgfx::isValid(_SpriteUnit)) {
-					bgfx::setUniform(_SpriteUnit, unit_params, 4);
-				}
-				if (bgfx::isValid(_SpriteSun)) {
-					bgfx::setUniform(_SpriteSun, sun_params, 9);
-				}
-				if (bgfx::isValid(_VoxDepthSampler)) {
-					bgfx::setTexture(11, _VoxDepthSampler, vox_depth, point);
-				}
-				if (bgfx::isValid(_VoxHiSampler) && bgfx::isValid(_SpriteVoxHi)) {
-					bgfx::setTexture(12, _VoxHiSampler, vox_hi, point);
-					bgfx::setUniform(_SpriteVoxHi, vox_hi_params);
-				}
+				bind_colour_draw(num_main, num_mirror, false, false, false, false);
 				bgfx::submit(_MirrorView, _Program);
 				_MirrorTargetValid = true;
 			}

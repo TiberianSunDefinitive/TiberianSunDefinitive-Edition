@@ -10,14 +10,18 @@
 #include "always.h"
 
 #include "achievements.h"
+#include "achievementslogic.h"
 
 #include "_map.h"
+#include "aircraft.h"
+#include "airctype.h"
 #include "building.h"
 #include "builtype.h"
 #include "campaign.h"
 #include "ccfile.h"
 #include "cell.h"
 #include "cheats.h"
+#include "computerlevel.h"
 #include "dbgprint.h"
 #include "gamemode.h"
 #include "horde.h"
@@ -27,6 +31,7 @@
 #include "infantry.h"
 #include "infatype.h"
 #include "ini.h"
+#include "ion.h"
 #include "playstats.h"
 #include "profile.h"
 #include "scenario.h"
@@ -38,6 +43,7 @@
 #include "unit.h"
 #include "unittype.h"
 #include "vector.h"
+#include "worlddom.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -271,6 +277,21 @@ bool Is_Date(std::string const & text)
 }
 
 
+std::vector<std::string> Offered_Mode_Ids(void)
+{
+	std::vector<std::string> ids;
+	int const count = GameModes::Count();
+	ids.reserve(count);
+	for (int index = 0; index < count; index++) {
+		char const * id = GameModes::At(index).ID;
+		if (id != nullptr && id[0] != '\0') {
+			ids.push_back(id);
+		}
+	}
+	return(ids);
+}
+
+
 // Reads one profile's ACHIEVE.INI, forgiving whatever a hand edit left behind.
 void Load_State(void)
 {
@@ -280,6 +301,7 @@ void Load_State(void)
 		return;
 	}
 
+	std::vector<std::string> const offered = Offered_Mode_Ids();
 	for (int index = 0; index < (int)Catalog.size(); index++) {
 		AchievementDefType const & def = Catalog[index];
 		AchievementProgressType & progress = State[index];
@@ -298,15 +320,26 @@ void Load_State(void)
 
 		if (ini.Is_Present("Sets", def.Id.c_str())) {
 			for (std::string const & item : Split(ini.Get_String("Sets", def.Id.c_str()))) {
-				bool legal = !item.empty() && item.size() <= 40;
-				for (char c : item) {
-					if (!isalnum((unsigned char)c) && c != '_') legal = false;
-				}
+				if (!AchievementsLogic::Is_Valid_Set_Token(item)) continue;
 				std::string name = Upper(item);
-				if (legal && (int)Sets[index].size() < SET_MAX
+				if ((int)Sets[index].size() < SET_MAX
 					&& std::find(Sets[index].begin(), Sets[index].end(), name) == Sets[index].end()) {
 					Sets[index].push_back(name);
 				}
+			}
+		}
+
+		if (Is_Yes(def.Condition("RequireAllModes"))) {
+			if (!offered.empty()) {
+				Sets[index] = AchievementsLogic::Filter_Offered_Modes(Sets[index], offered, SET_MAX);
+			} else {
+				Sets[index].erase(
+					std::remove_if(Sets[index].begin(), Sets[index].end(),
+						[](std::string const & name) {return(AchievementsLogic::Is_Retired_Mode_Id(name));}),
+					Sets[index].end());
+			}
+			if (!progress.Unlocked) {
+				progress.Progress = std::min(progress.Progress, std::min(def.Goal, (int)Sets[index].size()));
 			}
 		}
 	}
@@ -570,6 +603,44 @@ int Wdt_Opening(int side, int continent)
 }
 
 
+// Nonzero when the player's side owns an enemy starting Capital in the recorded WDT cycle.
+int Wdt_Enemy_Capital_Held(RetroFactsType const & facts)
+{
+	if (facts.WdtSide != 2 && facts.WdtSide != 3) return(0);
+	int const side_owner = facts.WdtSide - 1;
+	char const * const own_name = facts.WdtSide == 2 ? "GDI" : "Nod";
+
+	CCFileClass file("WDTRULES.INI");
+	if (file.Is_Available()) {
+		INIClass ini;
+		ini.Load(file);
+		file.Close();
+		for (int continent = 0; continent < 2; continent++) {
+			char key[8];
+			snprintf(key, sizeof(key), "%d", continent);
+			std::string region = Trim(ini.Get_String("Maps", key));
+			if (region.empty()) continue;
+			for (int slot = 0; slot < 30; slot++) {
+				char section[96];
+				snprintf(section, sizeof(section), "%s%02d", region.c_str(), slot);
+				if (!Is_Yes(ini.Get_String(section, "Capital"))) continue;
+				std::string start = Trim(ini.Get_String(section, "Start"));
+				if (_stricmp(start.c_str(), own_name) != 0 && facts.WdtOwners[continent * 30 + slot] == side_owner) {
+					return(1);
+				}
+			}
+		}
+		return(0);
+	}
+
+	int const fallback_slots[2] = {facts.WdtSide == 2 ? 25 : 7, facts.WdtSide == 2 ? 57 : 32};
+	for (int slot : fallback_slots) {
+		if (facts.WdtOwners[slot] == side_owner) return(1);
+	}
+	return(0);
+}
+
+
 // The progress the campaign record proves for an entry, or -1 when this entry is not one the
 // campaign record decides. fill_set receives the maps or stages that counted.
 int Campaign_Progress(AchievementDefType const & def, RetroFactsType const & facts, std::vector<std::string> * fill_set)
@@ -660,17 +731,16 @@ int Other_Progress(AchievementDefType const & def, RetroFactsType const & facts)
 		return(stats.Totals[STATS_SKIRMISH].Wins);
 	}
 	if (id == "ACH_MP_LINK_ESTABLISHED" || id == "ACH_MP_TEN_WINS" || id == "ACH_MP_FIFTY_WINS" || id == "ACH_MP_NO_QUIT") {
-		// The totals cannot tell a human opponent from an AI one. A recent match that kept no
-		// AI difficulty had none among its opponents, so only those count.
 		bool const decided = id == "ACH_MP_NO_QUIT";
-		int count = 0;
+		int history_count = 0;
 		for (PlayStatsMatchType const & match : stats.History) {
 			if ((match.Category == STATS_LAN || match.Category == STATS_ONLINE) && match.Opponents >= 1 && match.Difficulty < 0
 				&& (match.Result == STATS_WIN || (decided && match.Result == STATS_LOSS))) {
-				count++;
+				history_count++;
 			}
 		}
-		return(count);
+		int const lifetime = decided ? stats.Totals[STATS_ALL].HumanDecided : stats.Totals[STATS_ALL].HumanWins;
+		return(AchievementsLogic::Reconcile_Monotonic_Progress(0, history_count, lifetime));
 	}
 	if (id == "ACH_FEAT_HARVEST_100K" || id == "ACH_FEAT_HARVEST_1M") {
 		return(stats.Totals[STATS_ALL].Harvested);
@@ -707,6 +777,12 @@ int Other_Progress(AchievementDefType const & def, RetroFactsType const & facts)
 	if (id == "ACH_WDT_CYCLE_GDI" || id == "ACH_WDT_CYCLE_NOD") {
 		int const side = id == "ACH_WDT_CYCLE_GDI" ? 2 : 3;
 		return(facts.WdtSide == side && Wdt_Held(facts, 0) == 30 && Wdt_Held(facts, 1) == 30 ? 1 : 0);
+	}
+	if (id == "ACH_WDT_TOUR_VICTORY") {
+		return((facts.WdtSide == 2 || facts.WdtSide == 3) && Wdt_Held(facts, 0) == 30 && Wdt_Held(facts, 1) == 30 ? 1 : 0);
+	}
+	if (id == "ACH_WDT_CAPITAL") {
+		return(Wdt_Enemy_Capital_Held(facts));
 	}
 	return(-1);
 }
@@ -995,6 +1071,7 @@ struct LiveType
 	int BaseHarvested = 0;
 
 	std::vector<std::string> Built;	// Every structure type the player has owned.
+	std::vector<std::string> UnitsOwned;	// Every unit type the player has owned.
 	bool HadYard = false;
 	int Mcvs = -1;
 	bool McvLostEarly = false;
@@ -1002,6 +1079,9 @@ struct LiveType
 	bool HillBroken = false;
 	bool CrateSwap = false;
 	bool AnyKill = false;
+	bool SawIonStorm = false;
+	bool SawSuddenDeath = false;
+	int HordeLevelCleared = 0;
 	int Weed = -1;
 	std::vector<StrikeType> Strikes;
 	std::vector<SurfacingType> Surfacings;
@@ -1255,11 +1335,61 @@ void Live_Look(void)
 	for (int index = 0; index < Units.Count(); index++) {
 		UnitClass const * unit = Units[index];
 		if (unit == nullptr || !unit->IsActive || unit->House != PlayerPtr) continue;
+		char const * uname = Type_Name(unit);
+		if (uname[0] != '\0' && std::find_if(Live.UnitsOwned.begin(), Live.UnitsOwned.end(), [&](std::string const & seen) {return(_stricmp(seen.c_str(), uname) == 0);}) == Live.UnitsOwned.end()) {
+			Live.UnitsOwned.push_back(uname);
+		}
 		if (unit->Class->DeploysInto != nullptr && unit->Class->DeploysInto->IsConstructionYard) mcvs++;
 	}
 	if (yard) Live.HadYard = true;
 	if (!Live.HadYard && Live.Mcvs > 0 && mcvs == 0) Live.McvLostEarly = true;
 	Live.Mcvs = mcvs;
+
+	if (IonStormClass::Is_Ion_Storm_Active()) Live.SawIonStorm = true;
+	if (GameModes::Sudden_Death_Reached()) Live.SawSuddenDeath = true;
+
+	if (Horde::Is_Active()) {
+		HordeStatusType hstatus;
+		if (Horde::Status(hstatus)) {
+			int cleared = 0;
+			if (hstatus.Phase == HORDE_PHASE_WON || hstatus.Phase == HORDE_PHASE_REST) {
+				cleared = hstatus.Level;
+			} else if (hstatus.Phase == HORDE_PHASE_LEVEL && hstatus.Level > 1) {
+				cleared = hstatus.Level - 1;
+			}
+			if (cleared > Live.HordeLevelCleared) {
+				Live.HordeLevelCleared = cleared;
+				Live_Event("HORDE_LEVEL", [&](AchievementDefType const &, std::string const & key, std::string const & value) {
+					return(_stricmp(key.c_str(), "MinLevel") == 0 && Live.HordeLevelCleared >= Parse_Int(value, 1));
+				});
+			}
+		}
+	}
+
+	if (GameModes::Is_Drop_Active()) {
+		int const zones = GameModes::Drop_Zone_Count();
+		if (zones > 0) {
+			bool all_held = true;
+			int const self = (int)PlayerPtr->HeapID;
+			for (int zone = 0; zone < zones; zone++) {
+				if (GameModes::Drop_Zone_Contested(zone)) {
+					all_held = false;
+					break;
+				}
+				int const holder = GameModes::Drop_Zone_Holder(zone);
+				HouseClass const * hhouse = (holder >= 0 && holder < Houses.Count()) ? Houses[holder] : nullptr;
+				if (hhouse == nullptr || (holder != self && !PlayerPtr->Is_Ally(hhouse))) {
+					all_held = false;
+					break;
+				}
+			}
+			if (all_held) {
+				Live_Event("DROP_ZONE_HOLD", [](AchievementDefType const &, std::string const & key, std::string const & value) {
+					return(_stricmp(key.c_str(), "AllDropZones") == 0 && Is_Yes(value));
+				});
+			}
+		}
+	}
 
 	// A limpet drone of the player's clamped to an enemy harvester.
 	for (int index = 0; index < Units.Count(); index++) {
@@ -1349,7 +1479,7 @@ long Strike_Window(std::string const & weapon)
 		// The pods take a few seconds to come down after the call.
 		return((long)(window + 10) * TICKS_PER_SECOND);
 	}
-	if (_stricmp(weapon.c_str(), "MultiSpecial") == 0) return(25L * TICKS_PER_SECOND);
+	if (_stricmp(weapon.c_str(), "MultiSpecial") == 0 || _stricmp(weapon.c_str(), "ChemicalSpecial") == 0) return(25L * TICKS_PER_SECOND);
 	return(8L * TICKS_PER_SECOND);
 }
 
@@ -1358,6 +1488,7 @@ long Strike_Window(std::string const & weapon)
 int Strike_Reach(std::string const & weapon)
 {
 	if (_stricmp(weapon.c_str(), "DropPodSpecial") == 0) return(12);
+	if (_stricmp(weapon.c_str(), "ChemicalSpecial") == 0) return(10);
 	if (_stricmp(weapon.c_str(), "MultiSpecial") == 0) return(8);
 	return(6);
 }
@@ -1392,6 +1523,9 @@ void Achievements_Match_Sample(void)
 	if (PlayerPtr->IsObserver) {
 		return;
 	}
+
+	if (IonStormClass::Is_Ion_Storm_Active()) Live.SawIonStorm = true;
+	if (GameModes::Sudden_Death_Reached()) Live.SawSuddenDeath = true;
 
 	Live_Hill();
 	if (Frame % SURFACE_FRAMES == 0) {
@@ -1438,10 +1572,39 @@ void Achievements_Match_End(int result)
 	int const self = (int)PlayerPtr->HeapID;
 	int const holder = GameModes::Is_Hill_Active() ? GameModes::Hill_Holder() : -1;
 	HouseClass const * king = holder >= 0 && holder < Houses.Count() ? Houses[holder] : nullptr;
-	bool const hill_won = GameModes::Is_Hill_Active() && GameModes::Hill_Decided() && king != nullptr && (holder == self || PlayerPtr->Is_Ally(king));
+	bool const holder_on_team = king != nullptr && (holder == self || PlayerPtr->Is_Ally(king));
+	int const hold_ms = GameModes::Is_Hill_Active() ? GameModes::Hill_Hold_Ms(PlayerPtr) : 0;
+	int const target_ms = GameModes::Is_Hill_Active() ? GameModes::Hill_Target_Ms() : 0;
+	bool const hill_won = AchievementsLogic::Hill_Victory_Earned(
+		GameModes::Is_Hill_Active(),
+		GameModes::Hill_Won_By_Hold(),
+		holder_on_team,
+		hold_ms,
+		target_ms);
+	bool const ion_storm = Live.SawIonStorm || IonStormClass::Is_Ion_Storm_Active();
+	bool const sudden_death = Live.SawSuddenDeath || GameModes::Sudden_Death_Reached();
+
+	int hardest = DIFF_HARD;
+	bool any_ai = false;
+	for (int index = 0; index < Houses.Count(); index++) {
+		HouseClass const * house = Houses[index];
+		if (!Takes_Part(house) || house == PlayerPtr || PlayerPtr->Is_Ally(house)) continue;
+		if (!house->IsHuman) {
+			any_ai = true;
+			hardest = std::min(hardest, (int)house->Difficulty);
+		}
+	}
+	int const hardest_ai = any_ai ? (int)Computer_Level(hardest) : -1;
+	std::vector<std::string> const offered_modes = Offered_Mode_Ids();
 
 	auto built = [&](char const * name) {
 		for (std::string const & seen : Live.Built) {
+			if (_stricmp(seen.c_str(), name) == 0) return(true);
+		}
+		return(false);
+	};
+	auto owned_unit = [&](char const * name) {
+		for (std::string const & seen : Live.UnitsOwned) {
 			if (_stricmp(seen.c_str(), name) == 0) return(true);
 		}
 		return(false);
@@ -1455,11 +1618,11 @@ void Achievements_Match_End(int result)
 		return(count);
 	};
 
-	// The entries the profile's own records cannot prove are judged here; the rest are read
-	// back from the records the match has just written.
+	// Evaluate every MATCH_END achievement (including retroactive counters so progress past
+	// the 60-match history ring buffer advances monotonically without waiting on Scan_Retroactive).
 	for (int index = 0; index < (int)Catalog.size(); index++) {
 		AchievementDefType const & def = Catalog[index];
-		if (def.Retroactive || State[index].Unlocked || def.Event != "MATCH_END") continue;
+		if (State[index].Unlocked || def.Event != "MATCH_END") continue;
 		bool pass = true;
 		bool all_modes = false;
 		for (auto const & condition : def.Conditions) {
@@ -1475,11 +1638,17 @@ void Achievements_Match_End(int result)
 			else if (_stricmp(key, "MinAllies") == 0) ok = sides.Allies >= number;
 			else if (_stricmp(key, "MinHumanOpponents") == 0) ok = sides.HumanOpponents >= number;
 			else if (_stricmp(key, "MinHumanAllies") == 0) ok = sides.HumanAllies >= number;
-			else if (_stricmp(key, "MaxSeconds") == 0) ok = seconds > 0 && seconds <= number;
+			else if (_stricmp(key, "MinDifficulty") == 0) {
+				int const req = _stricmp(value.c_str(), "Hard") == 0 ? 2 : (_stricmp(value.c_str(), "Normal") == 0 ? 1 : 0);
+				ok = hardest_ai >= req;
+			} else if (_stricmp(key, "MaxSeconds") == 0) ok = seconds > 0 && seconds <= number;
 			else if (_stricmp(key, "ForceBases") == 0) ok = !Is_Yes(value) || Session.Options.Bases;
 			else if (_stricmp(key, "BuiltAll") == 0) {
 				ok = true;
 				for (std::string const & name : Split(value)) ok = ok && built(name.c_str());
+			} else if (_stricmp(key, "OwnedUnit") == 0) {
+				ok = true;
+				for (std::string const & name : Split(value)) ok = ok && owned_unit(name.c_str());
 			} else if (_stricmp(key, "ForbidBuilt") == 0) {
 				ok = true;
 				for (std::string const & name : Split(value)) ok = ok && !built(name.c_str());
@@ -1490,6 +1659,8 @@ void Achievements_Match_End(int result)
 			else if (_stricmp(key, "HillVictory") == 0) ok = !Is_Yes(value) || hill_won;
 			else if (_stricmp(key, "HillUnbroken") == 0) ok = !Is_Yes(value) || (Live.HillHeld && !Live.HillBroken);
 			else if (_stricmp(key, "NoCrateUnitSwap") == 0) ok = !Is_Yes(value) || !Live.CrateSwap;
+			else if (_stricmp(key, "IonStorm") == 0) ok = !Is_Yes(value) || ion_storm;
+			else if (_stricmp(key, "SuddenDeath") == 0) ok = !Is_Yes(value) || sudden_death;
 			else if (_stricmp(key, "RequireAllModes") == 0) ok = all_modes = versus && Is_Yes(value);
 			if (!ok) {
 				pass = false;
@@ -1498,10 +1669,15 @@ void Achievements_Match_End(int result)
 		}
 		if (!pass) continue;
 		if (all_modes) {
-			std::string item = Upper(mode.ID);
-			if (std::find(Sets[index].begin(), Sets[index].end(), item) == Sets[index].end() && (int)Sets[index].size() < SET_MAX) {
-				Sets[index].push_back(item);
-				Live.Changed = true;
+			bool const allowed = offered_modes.empty()
+				? (AchievementsLogic::Is_Valid_Set_Token(mode.ID) && !AchievementsLogic::Is_Retired_Mode_Id(mode.ID))
+				: AchievementsLogic::Is_Offered_Mode_Id(mode.ID, offered_modes);
+			if (allowed) {
+				std::string item = Upper(mode.ID);
+				if (std::find(Sets[index].begin(), Sets[index].end(), item) == Sets[index].end() && (int)Sets[index].size() < SET_MAX) {
+					Sets[index].push_back(item);
+					Live.Changed = true;
+				}
 			}
 			Live_Raise(index, (int)Sets[index].size());
 		} else {
@@ -1510,8 +1686,24 @@ void Achievements_Match_End(int result)
 	}
 
 	if (Session.IsWDT && result == STATS_WIN) {
+		WDTTerritoryRulesView const wdt_rules = WDT_Territory_Rules(Session.WDTTerritory);
+		bool const wdt_strike_force = wdt_rules.FromRuleFile && (!wdt_rules.AllowMCV || _stricmp(wdt_rules.ProfileName, "Strike Force") == 0);
 		for (int index = 0; index < (int)Catalog.size(); index++) {
-			if (Catalog[index].Event == "WDT_BATTLE_WIN" && Catalog[index].Conditions.empty()) Live_Award(index);
+			AchievementDefType const & def = Catalog[index];
+			if (def.Retroactive || State[index].Unlocked || def.Event != "WDT_BATTLE_WIN") continue;
+			bool pass = true;
+			for (auto const & condition : def.Conditions) {
+				if (_stricmp(condition.first.c_str(), "WdtStrikeForce") == 0) {
+					if (Is_Yes(condition.second) && !wdt_strike_force) {
+						pass = false;
+						break;
+					}
+				} else {
+					pass = false;
+					break;
+				}
+			}
+			if (pass) Live_Award(index);
 		}
 	}
 
@@ -1567,8 +1759,10 @@ void Achievements_Note_Kill(TechnoClass const * victim, TechnoClass const * sour
 	Coord const where = victim->Center_Coord();
 	bool const building = victim->RTTI == RTTI_BUILDING;
 
-	// Superweapon strikes take the kills around their aim point, whoever is credited with them.
-	if (source == nullptr || source->House == PlayerPtr) {
+	// Superweapon strikes take the kills around their aim point when credited to the player (or unattributed).
+	HouseClass const * credit = (source == nullptr) ? GameModes::Kill_Credit_House() : source->House;
+	bool const ours_or_unattributed = (source != nullptr && source->House == PlayerPtr) || (source == nullptr && (credit == nullptr || credit == PlayerPtr));
+	if (ours_or_unattributed) {
 		for (StrikeType & strike : Live.Strikes) {
 			int const reach = Strike_Reach(strike.Weapon);
 			if (Frame - strike.Frame > Strike_Window(strike.Weapon) || Cells_Apart_Squared(where, strike.Where) > reach * reach) continue;
@@ -1615,6 +1809,13 @@ void Achievements_Note_Kill(TechnoClass const * victim, TechnoClass const * sour
 	char const * victim_name = Type_Name(victim);
 	char const * source_name = Type_Name(source);
 	bool const core_defender = victim->RTTI == RTTI_UNIT && ((UnitClass const *)victim)->Class->IsCoreDefender;
+
+	if (source->RTTI == RTTI_BUILDING) {
+		BuildingClass const * b = static_cast<BuildingClass const *>(source);
+		if (b->Class != nullptr && b->Class->CanBeOccupied && b->Cargo.How_Many() > 0) {
+			Live_Event("GARRISON_KILL", [](AchievementDefType const &, std::string const &, std::string const &) {return(false);});
+		}
+	}
 
 	Live_Event("UNIT_KILL", [&](AchievementDefType const & def, std::string const & key, std::string const & value) {
 		char const * name = key.c_str();
@@ -1769,4 +1970,50 @@ void Achievements_Note_Firestorm(HouseClass const * wall_owner, ObjectClass cons
 		return;
 	}
 	Live_Event("FIRESTORM_BLOCK", [](AchievementDefType const &, std::string const &, std::string const &) {return(false);});
+}
+
+
+void Achievements_Note_Garrison_Breach(TechnoClass const * by, HouseClass const * victim_house)
+{
+	if (!Live_Ready() || by == nullptr || by->House != PlayerPtr || !Is_Enemy(victim_house)) {
+		return;
+	}
+	Live_Event("GARRISON_BREACH", [](AchievementDefType const &, std::string const &, std::string const &) {return(false);});
+}
+
+
+void Achievements_Note_Spy(BuildingClass const * target, HouseClass const * spy_owner, bool ion_hijacked)
+{
+	if (!Live_Ready() || target == nullptr || spy_owner != PlayerPtr || !Is_Enemy(target->House)) {
+		return;
+	}
+	bool const valuable = target->Class != nullptr
+		&& (target->Class->IsRadar || target->Class->Power > 0 || target->Class->IsRefinery || target->Class->Capacity > 0 || ion_hijacked);
+	if (valuable) {
+		Live_Event("SPY_INFILTRATE", [](AchievementDefType const &, std::string const &, std::string const &) {return(false);});
+	}
+	if (ion_hijacked) {
+		Live_Event("SPY_ION_HIJACK", [](AchievementDefType const &, std::string const &, std::string const &) {return(false);});
+	}
+}
+
+
+void Achievements_Note_Carryall(AircraftClass const * carrier, UnitClass const * cargo)
+{
+	if (!Live_Ready() || carrier == nullptr || carrier->House != PlayerPtr || cargo == nullptr || cargo->House != PlayerPtr) {
+		return;
+	}
+	if (carrier->Class == nullptr || !carrier->Class->IsCarryall) {
+		return;
+	}
+	Live_Event("CARRYALL_DROP", [](AchievementDefType const &, std::string const &, std::string const &) {return(false);});
+}
+
+
+void Achievements_Note_Commandeer(UnitClass const * vehicle, InfantryClass const * driver)
+{
+	if (!Live_Ready() || vehicle == nullptr || driver == nullptr || driver->House != PlayerPtr) {
+		return;
+	}
+	Live_Event("VEHICLE_COMMANDEER", [](AchievementDefType const &, std::string const &, std::string const &) {return(false);});
 }

@@ -110,6 +110,7 @@ class DriveLocomotionClass : public LocomotionClass, public IPiggyback
 		BOOL Is_Angled(void) const;
 		bool Incoming(Cell cell);
 		bool Abandon_Navigation(void);
+		void Replan_Mid_Track(void);
 
 		/**********************************************************************
 		**	These enumerations are used as working constants that exist only
@@ -133,7 +134,23 @@ class DriveLocomotionClass : public LocomotionClass, public IPiggyback
 			F_D=0x08    // Two cell consumption?
 		};
 
-	private:
+	protected:
+		bool Start_Short_Track(int track, Coord const & coord);
+		virtual bool Should_Jump_Tracks(void) const;
+		virtual bool Use_Car_Turning(void) const { return(false); }
+		virtual void On_Track_Started(void) {}
+		virtual void On_Track_Cleared(void) {}
+		// Called by Start_Of_Move once the path for this step is known, just before the reverse decision.
+		virtual void Before_Reverse_Decision(void) {}
+		virtual bool Handle_Pre_Move_Turn(bool & stop_processing, bool retry, bool force_straight, FacingType & facing, Coord & dest, bool & out_result);
+		virtual bool Should_Snap_Turn_Before_Move(DirType body) const;
+		virtual bool Can_Jump_To_Track(int cur_track, int cur_ctrl, int new_track, int new_ctrl, FacingType nextface) const;
+		virtual void Apply_Track_Step_Facing(Dir256 raw_world_dir, int tracknum, int track_index);
+
+		int Effective_Track_Control_Index(void) const;
+		static bool Is_Normal_Movement_Track(int track_number);
+		static Point2D Transform_Track_Point(Point2D const & adj, Dir256 & dir, TrackControlType flags, Coord const & origin);
+		double Compute_Move_Target_Speed(Coord const & dest) const;
 
 		struct TurnTrackType {
 			char					Track;      // Which track to use.
@@ -146,6 +163,8 @@ class DriveLocomotionClass : public LocomotionClass, public IPiggyback
 			Point2D Offset;   // Offset to origin coordinate.
 			Dir256	Facing;         // Facing (primary track).
 		};
+
+		virtual void Apply_Substep_Motion(TrackType const * ptr, int tracknum, int ctrl_idx);
 
 		struct RawTrackType {
 			TrackType const * Track;    // Pointer to track list.
@@ -250,8 +269,8 @@ class DriveLocomotionClass : public LocomotionClass, public IPiggyback
 		/*---------------------------------------------------------------------
 		**	Member function prototypes.
 		*/
-		bool While_Moving(bool just_started=false);
-		bool Start_Of_Move(bool & stop_processing, bool retry = true, bool force_straight = false);
+		virtual bool While_Moving(bool just_started=false);
+		virtual bool Start_Of_Move(bool & stop_processing, bool retry = true, bool force_straight = false);
 		void Lay_Track(void);
 		Point2D Smooth_Turn(Point2D const & adj, Dir256 & dir);
 

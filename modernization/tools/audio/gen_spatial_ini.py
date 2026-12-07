@@ -1,11 +1,23 @@
-"""Writes <game>/SPATIAL.INI for the ambient layer from the unit table below and the measured
+"""Writes SPATIAL.INI for the ambient layer from the unit table below and the measured
 loudness in audio_library/renegade/trims.tsv. Re-run after changing the table.
 The Volume of each profile evens out Renegade's uneven levels at playback; no file is changed.
 """
+import argparse
 import os
+import sys
 
-GAME = r"C:\Westwood\SUN"
-LIB = os.path.join(GAME, "modernization", "audio_library", "renegade")
+TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(TOOLS_DIR))
+try:
+    import sunpaths  # noqa: E402
+except Exception:
+    sunpaths = None
+
+DEFAULT_DEV = sunpaths.DEV if sunpaths else r"C:\Westwood\SUN-dev"
+DEFAULT_DIST = sunpaths.DIST if sunpaths else r"C:\Westwood\SUN-dist"
+GAME = sunpaths.GAME if sunpaths else r"C:\Westwood\SUN"
+LIB = os.path.join(DEFAULT_DEV, "modernization", "audio_library", "renegade")
+DEFAULT_OUT = os.path.join(DEFAULT_DIST, "_build", "spatial-261204", "SPATIAL.INI")
 TARGET_DB = -22.0
 WORLD_DB = -15.0
 
@@ -42,6 +54,24 @@ WORLD_SWAP = [
     ("EXPNEW09", ["explodelarge2", "explodelarge9", "explodelarge10", "explodelarge13"]),
     ("EXPNEW10", ["explodelarge2", "explodelarge9", "explodelarge10", "explodelarge13"]),
     ("EXPNEW11", ["explodelarge2", "explodelarge7subbass", "explodelarge9", "explodelarge13"]),
+    # Garrison sounds (YRPARITY.INI [AudioVisual] GarrisonEnterSound, GarrisonJoinSound, GarrisonLeaveSound):
+    # SOUND@GarrisonEnter, @GarrisonJoin and @GarrisonLeave swap the stock sound for that cue only.
+    ("GATEUP1@GarrisonEnter", 0.55, ["amb_slam1"]),
+    ("SANDBAG1@GarrisonJoin", 0.45, ["metal_thunk_01", "metal_thunk_02"]),
+    ("GATEDWN1@GarrisonLeave", 0.45, ["elev_doortech1"]),
+    ("120MMF@155mm", 0.55, ["r1219_tank_light_fire"]),
+    ("HEALER1@Heal", 0.60, ["healer1"]),
+    ("DISC1@UCDiscLauncher", 0.60, ["CLICKY1"]),
+    ("RKETINF1@DualRockets", 0.41, ["tank_stealth_fire"]),
+    ("SSPLASH2@TibBomb", 0.67, ["explodetiberium"]),
+    ("FIEND2@FiendShard", 0.60, ["renegade_sfx_tibautorifle_fire"]),
+    ("LASTUR1@LaserFire2", 0.60, ["laser_rifle_fire_01"]),
+    ("JUGGER1@Jugg90mm", 0.85, ["jugger2"]),
+    # Transport load / unload / Carryall pickup & drop cues:
+    ("SANDBAG1@TransportEnter", ["metal_thunk_01", "metal_thunk_02", "metal_thunk_03"]),
+    ("GATEDWN1@TransportLeave", ["door_open_hydrolic", "elev_doortech1"]),
+    ("GATEUP1@CarryallPickup", ["mgiantpist", "door_open_hydrolic"]),
+    ("GATEDWN1@CarryallDrop", ["door_open_hydrolic", "metal_thunk_03"]),
 ]
 
 # Rapid-fire weapons heard as one sustained loop while they keep firing: (sound, loop sample,
@@ -95,6 +125,7 @@ UNITS = {
     # aircraft
     "ORCA": ("orca_loop", "orca_start", "orca_stop", 1.00, 60),
     "ORCAB": ("orca_loop", "orca_start", "orca_stop", 0.85, 62),
+    "FIREHAWK": ("aircraft_jet_a10_loop_1", "aircraft_jet_a10_start", "aircraft_jet_a10_stop", 1.10, 62),
     "ORCATRAN": ("orca_loop", "orca_start", "orca_stop", 0.75, 62),
     "TRNSPORT": ("heli_chinook_loop_1", "heli_chinook_start", "heli_chinook_stop", 1.00, 65),
     "DSHP": ("c130_loop", "c130_start", "c130_stop", 1.00, 68),
@@ -108,7 +139,7 @@ UNITS = {
 }
 
 # Kind of each type that is not a plain tracked vehicle: W wheeled, H rotorcraft, J jet, "" none.
-KIND = {"HVR": "", "LIMPET": "", "GHUNTER": "", "NHUNTER": "", "ORCA": "H", "ORCAB": "H", "ORCATRAN": "H",
+KIND = {"HVR": "", "LIMPET": "", "GHUNTER": "", "NHUNTER": "", "ORCA": "H", "ORCAB": "H", "FIREHAWK": "J", "ORCATRAN": "H",
         "TRNSPORT": "H", "APACHE": "H", "DSHP": "J", "SCRIN": "J", "DPOD": "J",
         "ORCASTRK": "H", "BSHESTRK": "J", "BSHESEED": "H"}
 # Engine samples used only by aircraft: wider pitch and level swing with speed, longer reach, so a
@@ -189,6 +220,15 @@ NAMED = {
     "Env_Flora": ("ambtiberiumgas", True, 0.9, env("Spread=0.3", "Range=500", "Priority=20")),
     "Env_Mold": ("amb_steam_loop", True, 0.7, env("HighPass=300", "Cutoff=6000", "Spread=0.5", "Range=450", "Priority=18")),
     "Env_Flies": ("amb_flies1_loop", True, 0.8, env("Spread=0.3", "Range=400", "Priority=16")),
+    "Env_TibRad": ("tib_geiger_loop", True, 0.90, env("HighPass=120", "VolumeMin=0.70", "PitchMin=1.04", "PitchMax=0.96", "Spread=0.4", "Range=480", "Falloff=220", "Priority=28")),
+    "Env_ChemRad": ("amb_nod_chem_loop", True, 0.80, env("HighPass=100", "Spread=0.4", "Range=460", "Falloff=210", "Priority=26")),
+    "Env_Swamp": (["ambliquidtiberium_loop", "slow_thick_bubble_01_loop"], True, 0.72, env("Bass=2", "Cutoff=3200", "Spread=0.5", "Range=520", "Priority=22")),
+    "Env_Cave": (["re_drips_loop", "amb_cave_loop"], True, 0.80, env("EchoMs=320", "EchoLevel=0.35", "Spread=0.5", "Range=600", "Priority=25")),
+    "Env_TreesDay": ("amb_trees_day_loop", True, 0.68, env("HighPass=180", "Spread=0.6", "Range=520", "Priority=16")),
+    "Env_TreesNight": ("amb_crickets_loop", True, 0.65, env("HighPass=300", "Cutoff=7000", "Spread=0.6", "Range=520", "Priority=16")),
+    "Env_Ice": ("wndcold_loop", True, 0.55, env("HighPass=120", "Cutoff=5000", "Spread=0.7", "Range=650", "Priority=14")),
+    "Env_Sand": ("wnddes_loop", True, 0.55, env("HighPass=120", "Cutoff=4500", "Spread=0.7", "Range=650", "Priority=14")),
+    "Env_Gulls": ("ambgull_loop", True, 0.58, env("HighPass=250", "Spread=0.6", "Range=550", "Priority=17")),
 }
 
 # Surfaces with no single-step recording in Renegade: a step is cut at playback from the
@@ -246,9 +286,18 @@ INFANTRY = {
 FIXED_STEPS = {"Step_Cyborg": "stpmthw", "Step_Heavy": "metal_thunk_0"}
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", default=DEFAULT_OUT, help="Destination SPATIAL.INI path (default: staged under dist/_build)")
+    parser.add_argument("--lib-dir", default=LIB, help="Renegade audio_library directory containing trims.tsv")
+    parser.add_argument("--game-dir", default=GAME, help="Game directory (for reference only)")
+    args = parser.parse_args(argv)
+
+    lib_dir = os.path.abspath(args.lib_dir)
+    out_path = os.path.abspath(args.out)
+
     mean = {}
-    with open(os.path.join(LIB, "trims.tsv"), encoding="ascii") as f:
+    with open(os.path.join(lib_dir, "trims.tsv"), encoding="ascii") as f:
         next(f)
         for line in f:
             p = line.rstrip("\n").split("\t")
@@ -320,7 +369,14 @@ def main():
     w("; NAME=Level,sample,sample...   plays Renegade samples (from the Ambient folder) in place of")
     w("; one of the game's own sounds; one is picked at random each time. Delete a line to get the")
     w("; original sound back. SOUND@Weapon swaps a shared sound for that one weapon only.")
-    for ts, names in WORLD_SWAP:
+    for item in WORLD_SWAP:
+        if len(item) == 3:
+            ts, fixed_level, raw_names = item
+            # Explicit level entries include EXPAND98 samples outside trims.tsv and stock AUD names like CLICKY1.
+            print("swap %-9s explicit level %.2f  %s" % (ts, fixed_level, ",".join(raw_names)))
+            w("%s=%.2f,%s" % (ts, fixed_level, ",".join(raw_names)))
+            continue
+        ts, names = item
         names = [n for n in names if n in mean]
         if not names:
             print("WorldSwap: no samples for", ts)
@@ -381,21 +437,24 @@ def main():
     w("MuffleMax=0.8        ; how dull the thick of a dust storm or blizzard makes everything (0 = not at all)")
     w("CollapseGap=1500     ; milliseconds between bridge and cliff collapse sounds")
     w("BaseVoices=3         ; most buildings heard at once (0 turns base sounds off)")
-    w("; Environment: water, waterfalls, Tiberium and contaminated ground, heard from uncovered cells only.")
-    w("; Per family (Water, Fall, Tiberium, Contaminated): Env<Family>Voices = most sources heard at once")
+    w("; Environment: water, waterfalls, Tiberium, contaminated ground, and biome terrain (uncovered cells only).")
+    w("; Per family (Water, Fall, Tiberium, Contaminated, Biome): Env<Family>Voices = most sources heard at once")
     w("; (0 turns the family off), Env<Family>Level = trim, Env<Family>Half = cells for half of full level.")
     w("EnvWaterVoices=2")
     w("EnvFallVoices=1")
     w("EnvTiberiumVoices=2")
     w("EnvContaminatedVoices=1")
+    w("EnvBiomeVoices=2")
     w("EnvWaterLevel=1.0")
     w("EnvFallLevel=1.0")
     w("EnvTiberiumLevel=1.0")
     w("EnvContaminatedLevel=1.0")
+    w("EnvBiomeLevel=0.7")
     w("EnvWaterHalf=40")
     w("EnvFallHalf=4")
     w("EnvTiberiumHalf=24")
     w("EnvContaminatedHalf=12  ; a vein cell counts 1, a blossom tree or flora 3, the veinhole 6")
+    w("EnvBiomeHalf=24         ; a tree counts 3, ice and desert sand cells count 1")
     w("EnvBlockCells=8      ; cells along each side of a block of the coarse grid")
     w("EnvMergeBlocks=2     ; blocks of one kind this close (either axis) merge into one source")
     w("EnvRefreshBlocks=32  ; blocks near the view counted again per update (10 a second), longest uncounted first")
@@ -410,6 +469,9 @@ def main():
     w("EnvFliesCells=30     ; vein cells in one source that add a few flies")
     w("EnvFliesLevel=0.35   ; level of the flies against the veins")
     w("EnvIonBoost=1.25     ; Tiberium is this much louder during an ion storm")
+    w("EnvTibRadLevel=0.85  ; zoomed-in radioactive Geiger and crystal scintillation layer over Tiberium")
+    w("EnvChemRadLevel=0.75 ; zoomed-in toxic chemical radiation layer over swamp goop and mold")
+    w("EnvGullsLevel=0.50   ; zoomed-in daytime coastal seagulls over long shores")
     w("EnvFlora=FONA        ; terrain type name prefixes heard as Tiberium flora (besides blossom trees)")
     w("")
     w("[Units]")
@@ -540,8 +602,10 @@ def main():
         for k in keys:
             w(k)
     longest = max(len(l) for l in out)
-    with open(os.path.join(GAME, "SPATIAL.INI"), "w", encoding="ascii", newline="\r\n") as f:
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "w", encoding="ascii", newline="\r\n") as f:
         f.write("\n".join(out) + "\n")
+    print("wrote:", out_path)
     print("profiles:", len(loops) + len(shots) + len(surface_profiles), "units:", len(UNITS),
           "infantry overrides:", len(INFANTRY), "longest line:", longest)
 

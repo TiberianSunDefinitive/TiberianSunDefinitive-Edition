@@ -219,6 +219,8 @@ class ObjectTypeClass : public AbstractTypeClass
 		void Fetch_Normal_Image(void);
 
 		void Theater_Naming_Convention(char * name, TheaterType theater) const;
+		void const * Fetch_Temperate_Fallback(char const * fullname, TheaterType theater, bool demand_load, char * out_temperate = NULL, int out_size = 0, bool allow_loose = false) const;
+		void const * Retrieve_With_Temperate_Fallback(char const * fullname, TheaterType theater, bool allow_loose = false) const;
 
 		static void Clear_Voxel_Indexes(void);
 

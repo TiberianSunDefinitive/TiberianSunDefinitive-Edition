@@ -73,7 +73,7 @@ static const float FX_OPTIONAL_LOAD = 0.75f;	// Above this pool load, trails and
 static const int FX_TRACER_MAX_PX = 14;			// Longest tracer streak, px.
 static const float FX_WIND_SCALE = 0.6f;		// Leptons per tick per unit of the classic smoke wind table.
 
-static const int SPARKS_PER_TIER[4] = { 2, 4, 6, 9 };
+static const int SPARKS_PER_TIER[4] = { 1, 2, 3, 5 };
 static const int SMOKE_PER_TIER[4] = { 0, 1, 2, 4 };
 static const int DUST_PER_TIER[4] = { 1, 2, 3, 4 };
 
@@ -240,7 +240,7 @@ void Fx_Sparks(Coord const & c, int count, int r, int g, int b, float speed, flo
 		p.Floor = floor;
 		p.Life = static_cast<int16_t>(life + Fx_Rand_Int(0, life / 2));
 		int const tone = Fx_Rand_Int(-20, 10);
-		Fx_Color(p, r, g + tone, b + tone, 235);
+		Fx_Color(p, r, g + tone, b + tone, 130);
 	}
 }
 
@@ -510,17 +510,17 @@ void Fx_Damage_Emitters(void)
 					if (Fx_Rand_Float(0.0f, 1.0f) < 0.45f) {
 						Fx_Glow(src, 4.0f, 7.0f, 255, 130, 40, 150, 5, -6.0f);
 					}
-					if (Fx_Rand_Float(0.0f, 1.0f) < 0.15f) {
-						Fx_Sparks(src, 1, 255, 150, 50, 2.0f, 8.0f, 14, static_cast<float>(center.Z), -0.5f);
+					if (Fx_Rand_Float(0.0f, 1.0f) < 0.08f) {
+						Fx_Sparks(src, 1, 255, 150, 50, 1.6f, 6.0f, 9, static_cast<float>(center.Z), -0.5f);
 					}
 				}
 			}
 		}
 
-		if (stunned && Fx_Rand_Float(0.0f, 1.0f) < 0.3f) {
+		if (stunned && Fx_Rand_Float(0.0f, 1.0f) < 0.18f) {
 			Coord src = center;
 			src.Z += static_cast<int>(lift * 0.6f);
-			Fx_Sparks(src, 1, 130, 200, 255, 4.0f, 10.0f, 5, static_cast<float>(center.Z));
+			Fx_Sparks(src, 1, 130, 200, 255, 3.0f, 7.5f, 4, static_cast<float>(center.Z));
 		}
 	}
 }
@@ -721,10 +721,10 @@ void Fx_Draw_Streak(FxTarget const & tgt, int x0, int y0, int x1, int y1, int r,
 		if (steps == 0) {
 			GpuCfxShape d = s;
 			d.Kind = GPU_CFX_GLOW;
-			GpuCfx_Box(d, hx, hy, 1.5f, 1.5f, GPU_CFX_NO_DEPTH);
+			GpuCfx_Box(d, hx, hy, 1.0f, 1.0f, GPU_CFX_NO_DEPTH);
 		} else {
 			GpuCfx_Line(s, static_cast<float>(x0 - tgt.OriginX) + 0.5f, static_cast<float>(y0 - tgt.OriginY) + 0.5f, hx, hy,
-				ShaderFxLook::Impact::SPARK_HALF_PX + 2.0f, 1.0f, GPU_CFX_NO_DEPTH, GPU_CFX_NO_DEPTH);
+				ShaderFxLook::Impact::SPARK_HALF_PX + 1.0f, 1.0f, GPU_CFX_NO_DEPTH, GPU_CFX_NO_DEPTH);
 		}
 		return;
 	}
@@ -887,7 +887,7 @@ void CombatFX::Impact(Coord const & coord, int strength, WarheadTypeClass const 
 	float const floor = air ? static_cast<float>(coord.Z) - 4000.0f : ground;
 
 	if (emp) {
-		Fx_Sparks(coord, 4 + 3 * tier, 120, 190, 255, 6.0f + tier, 12.0f, 8, floor);
+		Fx_Sparks(coord, 2 + tier, 120, 190, 255, 4.5f + 0.7f * tier, 9.0f, 6, floor);
 		if (tier >= 1) {
 			Fx_Ring(coord, 6.0f, 18.0f + 8.0f * tier, 110, 180, 255, 90, 8);
 		}
@@ -927,8 +927,8 @@ void CombatFX::Impact(Coord const & coord, int strength, WarheadTypeClass const 
 		Fx_Glow(coord, 6.0f + 3.0f * tier, 9.0f + 4.0f * tier, 255, 200, 120, 170, 3, 6.0f);
 	}
 
-	Fx_Sparks(coord, SPARKS_PER_TIER[tier] + (fire ? 3 : 0), 255, fire ? 140 : 185, fire ? 40 : 80,
-		5.0f + 1.5f * tier, 12.0f + 3.0f * tier, fire ? 14 : 9, floor);
+	Fx_Sparks(coord, SPARKS_PER_TIER[tier] + (fire ? 1 : 0), 255, fire ? 140 : 185, fire ? 40 : 80,
+		3.8f + 1.0f * tier, 9.0f + 2.0f * tier, fire ? 10 : 6, floor);
 
 	if (!air) {
 		bool const snow = (Scen != NULL && Scen->Theater == THEATER_SNOW);

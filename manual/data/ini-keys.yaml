@@ -1763,6 +1763,23 @@ Airspeed:
       source: code/rules.cpp
       guard: null
     level: DifficultyClass
+Airstrip:
+  key: Airstrip
+  scopes:
+  - applies_to: *id003
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: BuildingTypeClass
+      member: IsAirstrip
+      source: code/builtype.cpp
+      guard: null
+    level: BuildingTypeClass
 AirstripLimit:
   key: AirstripLimit
   scopes:
@@ -3128,6 +3145,42 @@ AutoSave:
       default_candidate: 'yes'
       declared_in: OptionsClass
       member: AutoSave
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+AutoSaveCount:
+  key: AutoSaveCount
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Options
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+AutoSaveInSkirmish:
+  key: AutoSaveInSkirmish
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Options
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: OptionsClass
+      member: AutoSaveInSkirmish
       source: code/options.cpp
       guard: null
     level: OptionsClass
@@ -5201,6 +5254,23 @@ CanRetaliate:
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
+CanShakeScreen:
+  key: CanShakeScreen
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: TechnoTypeClass
+      member: CanShakeScreen
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
 Cap:
   key: Cap
   scopes:
@@ -6503,7 +6573,7 @@ CollateralDamageCoefficient:
     value_type: floating point
     status: generated
     _provenance:
-      default_candidate: '.33'
+      default_candidate: '1.0'
       declared_in: TechnoTypeClass
       member: CollateralDamageCoefficient
       source: code/techtype.cpp
@@ -10604,7 +10674,7 @@ EngineerCaptureLevel:
     value_type: floating point
     status: generated
     _provenance:
-      default_candidate: '1'
+      default_candidate: EngineerMulti::DEFAULT_CAPTURE_LEVEL
       declared_in: RulesClass
       member: EngineerCaptureLevel
       source: code/rules.cpp
@@ -10622,7 +10692,7 @@ EngineerDamage:
     value_type: floating point
     status: generated
     _provenance:
-      default_candidate: '0'
+      default_candidate: EngineerMulti::DEFAULT_DAMAGE
       declared_in: RulesClass
       member: EngineerDamage
       source: code/rules.cpp
@@ -10673,6 +10743,24 @@ EnvChannelCells:
       kind: literal
       name: Ambience
     value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: Ambience
+      member: null
+      source: code/ambience.cpp
+      guard: null
+    level: Ambience
+EnvChemRadLevel:
+  key: EnvChemRadLevel
+  scopes:
+  - applies_to:
+    - ambient sound
+    file: spatial.ini
+    section:
+      kind: literal
+      name: Ambience
+    value_type: floating point
     status: generated
     _provenance:
       default_candidate: null
@@ -10807,6 +10895,24 @@ EnvGlideMs:
       source: code/ambience.cpp
       guard: null
     level: Ambience
+EnvGullsLevel:
+  key: EnvGullsLevel
+  scopes:
+  - applies_to:
+    - ambient sound
+    file: spatial.ini
+    section:
+      kind: literal
+      name: Ambience
+    value_type: floating point
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: Ambience
+      member: null
+      source: code/ambience.cpp
+      guard: null
+    level: Ambience
 EnvHold:
   key: EnvHold
   scopes:
@@ -10899,6 +11005,24 @@ EnvSurfCells:
     level: Ambience
 EnvSurfLevel:
   key: EnvSurfLevel
+  scopes:
+  - applies_to:
+    - ambient sound
+    file: spatial.ini
+    section:
+      kind: literal
+      name: Ambience
+    value_type: floating point
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: Ambience
+      member: null
+      source: code/ambience.cpp
+      guard: null
+    level: Ambience
+EnvTibRadLevel:
+  key: EnvTibRadLevel
   scopes:
   - applies_to:
     - ambient sound
@@ -13447,6 +13571,23 @@ HSBuilding:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+HTOL:
+  key: HTOL
+  scopes:
+  - applies_to: *id020
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: AircraftTypeClass
+      member: IsHTOL
+      source: code/airctype.cpp
+      guard: null
+    level: AircraftTypeClass
 HalfDamageSmokeLocation:
   key: HalfDamageSmokeLocation
   scopes:
@@ -13648,6 +13789,24 @@ HarvesterQueuePenalty:
       kind: literal
       name: General
     value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
+HarvesterUnderAttackThrottleTime:
+  key: HarvesterUnderAttackThrottleTime
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: AudioVisual
+    value_type: floating point
     status: generated
     _provenance:
       default_candidate: null
@@ -14419,6 +14578,24 @@ HoverPad:
       source: code/builtype.cpp
       guard: null
     level: BuildingTypeClass
+HtolDemo:
+  key: HtolDemo
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Developer
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: DevOptionsType
+      member: HtolDemo
+      source: code/devoptions.cpp
+      guard: null
+    level: DevOptionsType
 HudClock:
   key: HudClock
   scopes:
@@ -17074,6 +17251,24 @@ KillBountyPercent:
       source: code/horde.cpp
       guard: null
     level: HordeDefence
+LampPostColor:
+  key: LampPostColor
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: lamp_color
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 LanGamePort:
   key: LanGamePort
   scopes:
@@ -18003,6 +18198,24 @@ Lose:
       source: code/scenario.cpp
       guard: null
     level: ScenarioClass
+LowPowerInterference:
+  key: LowPowerInterference
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: OptionsClass
+      member: LowPowerInterference
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 MCVDeploy:
   key: MCVDeploy
   scopes:
@@ -19012,6 +19225,23 @@ MiscPaveTile:
       source: code/isotype.cpp
       guard: null
     level: IsometricTileTypeClass
+MissileLaunchedVoice:
+  key: MissileLaunchedVoice
+  scopes:
+  - applies_to: *id004
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: SuperWeaponTypeClass
+      member: voice
+      source: code/suprtype.cpp
+      guard: null
+    level: SuperWeaponTypeClass
 MissileROTVar:
   key: MissileROTVar
   scopes:
@@ -19811,6 +20041,24 @@ NavComQueueLineThick:
       source: code/uicontrol.cpp
       guard: null
     level: UIControlsClass
+NetBenchProfile:
+  key: NetBenchProfile
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Developer
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '0'
+      declared_in: DevOptionsType
+      member: null
+      source: code/devoptions.cpp
+      guard: null
+    level: DevOptionsType
 NewINIFormat:
   key: NewINIFormat
   scopes:
@@ -21446,6 +21694,23 @@ PipScale:
       default_candidate: none
       declared_in: TechnoTypeClass
       member: PipScale
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
+PipWrap:
+  key: PipWrap
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '0'
+      declared_in: TechnoTypeClass
+      member: PipWrap
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
@@ -24503,6 +24768,57 @@ RunningFrames:
       source: code/animtype.cpp
       guard: null
     level: AnimTypeClass
+RunwayDockOffset:
+  key: RunwayDockOffset
+  scopes:
+  - applies_to: *id003
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: point (x,y)
+    status: generated
+    _provenance:
+      default_candidate: 0,0
+      declared_in: BuildingTypeClass
+      member: RunwayDockOffset
+      source: code/builtype.cpp
+      guard: null
+    level: BuildingTypeClass
+RunwayFacing:
+  key: RunwayFacing
+  scopes:
+  - applies_to: *id003
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: BuildingTypeClass
+      member: fbuf
+      source: code/builtype.cpp
+      guard: null
+    level: BuildingTypeClass
+RunwayThresholdOffset:
+  key: RunwayThresholdOffset
+  scopes:
+  - applies_to: *id003
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '-160'
+      declared_in: BuildingTypeClass
+      member: RunwayThresholdOffset
+      source: code/builtype.cpp
+      guard: null
+    level: BuildingTypeClass
 SAM:
   key: SAM
   scopes:
@@ -25692,6 +26008,74 @@ ShakeScreen:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+ShakeScreenMaxX:
+  key: ShakeScreenMaxX
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: DestructionShake::DEFAULT_MAX_X
+      declared_in: TechnoTypeClass
+      member: ShakeScreenMaxX
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
+ShakeScreenMaxY:
+  key: ShakeScreenMaxY
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: DestructionShake::DEFAULT_MAX_Y
+      declared_in: TechnoTypeClass
+      member: ShakeScreenMaxY
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
+ShakeScreenMinX:
+  key: ShakeScreenMinX
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: DestructionShake::DEFAULT_MIN_X
+      declared_in: TechnoTypeClass
+      member: ShakeScreenMinX
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
+ShakeScreenMinY:
+  key: ShakeScreenMinY
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: DestructionShake::DEFAULT_MIN_Y
+      declared_in: TechnoTypeClass
+      member: ShakeScreenMinY
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
 ShareBarrelData:
   key: ShareBarrelData
   scopes:
@@ -25985,7 +26369,7 @@ ShroudBorderWidth:
     value_type: floating point
     status: generated
     _provenance:
-      default_candidate: '0.5'
+      default_candidate: '0.25'
       declared_in: OptionsClass
       member: ShroudBorderWidth
       source: code/options.cpp
@@ -26785,6 +27169,23 @@ SpawnTranslucencyCutoff:
       source: code/psystype.cpp
       guard: null
     level: ParticleSystemTypeClass
+Spawned:
+  key: Spawned
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: TechnoTypeClass
+      member: IsSpawned
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
 Spawns:
   key: Spawns
   scopes:
@@ -28931,6 +29332,24 @@ SwapShrink:
       source: code/musicalchairs.cpp
       guard: null
     level: MusicalChairs
+Symmetry:
+  key: Symmetry
+  scopes:
+  - applies_to:
+    - random map generation
+    file: map seed file
+    section:
+      kind: literal
+      name: RandomMap
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: MapSeedClass
+      member: Symmetry
+      source: code/mapgen.cpp
+      guard: null
+    level: MapSeedClass
 SystemError:
   key: SystemError
   scopes:
@@ -29248,6 +29667,24 @@ TargetLaserTime:
       source: code/uicontrol.cpp
       guard: null
     level: UIControlsClass
+TargetLasers:
+  key: TargetLasers
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Options
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: OptionsClass
+      member: TargetLasers
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 TargetLineColor:
   key: TargetLineColor
   scopes:
@@ -31158,6 +31595,42 @@ Translucent50State:
       source: code/ptype.cpp
       guard: null
     level: ParticleTypeClass
+TransportEnterSound:
+  key: TransportEnterSound
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: AudioVisual
+    value_type: sound
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: TechnoClass
+      member: null
+      source: code/techno.cpp
+      guard: null
+    level: TechnoClass
+TransportLeaveSound:
+  key: TransportLeaveSound
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: AudioVisual
+    value_type: sound
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: TechnoClass
+      member: null
+      source: code/techno.cpp
+      guard: null
+    level: TechnoClass
 TransportsReturnOnUnload:
   key: TransportsReturnOnUnload
   scopes:
@@ -32304,6 +32777,24 @@ VehicleBase:
       source: code/horde.cpp
       guard: null
     level: HordeDefence
+VehicleDestruction:
+  key: VehicleDestruction
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: OptionsClass
+      member: VehicleDestruction
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 VehicleFireOnMove:
   key: VehicleFireOnMove
   scopes:

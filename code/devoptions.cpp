@@ -80,6 +80,8 @@ void DevOptionsType::Load(INIClass const & ini)
 	FrameStats = ini.Get_Bool(SECTION, "FrameStats", false);
 	InfantryAnimLog = ini.Get_Bool(SECTION, "InfantryAnimLog", false);
 	InfantryAnimLogFrames = std::clamp(ini.Get_Int(SECTION, "InfantryAnimLogFrames", 300), 30, 100000);
+	HtolDemo = ini.Get_Bool(SECTION, "HtolDemo", false);
+	NetBenchProfile = std::clamp(ini.Get_Int(SECTION, "NetBenchProfile", 0), 0, 6);
 	for (int group = 0; group < DEVLOOK_COUNT; group++) {
 		Look[group] = std::clamp(static_cast<float>(ini.Get_Float(SECTION, LookInfo[group].Key, 1.0)), 0.0f, DEVLOOK_MAX);
 	}
@@ -99,6 +101,8 @@ void DevOptionsType::Save(INIClass & ini) const
 	ini.Put_Bool(SECTION, "FrameStats", FrameStats);
 	ini.Put_Bool(SECTION, "InfantryAnimLog", InfantryAnimLog);
 	ini.Put_Int(SECTION, "InfantryAnimLogFrames", InfantryAnimLogFrames);
+	ini.Put_Bool(SECTION, "HtolDemo", HtolDemo);
+	ini.Put_Int(SECTION, "NetBenchProfile", std::clamp(NetBenchProfile, 0, 6));
 	for (int group = 0; group < DEVLOOK_COUNT; group++) {
 		ini.Put_Float(SECTION, LookInfo[group].Key, Look[group]);
 	}

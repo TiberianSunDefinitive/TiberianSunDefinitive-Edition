@@ -10,26 +10,28 @@
 #pragma once
 
 // Does a map's own terrain make it a mutated land (Atmosphere::ENV_MUTATED)? Picture only: the answer picks the
-// environment atmosphere of a map that names none (ion.cpp Atmo_Env). Every function here is pure.
+// environment atmosphere of a map that names none (ion.cpp Atmo_Env). ENV_MUTATED derives strictly from Firestorm's
+// Mutated terrain option (BIOME_MUTATED: [RandomMap] Biome=4 or its 4 Firestorm terrain sets: Crystal, Swamp, Blue
+// Mold, and FONA* flora — never vanilla TS veins/veinholes). Every function here is pure.
 namespace MutatedMap
 {
-	// Cells of the map as it was read, by what stands on them.
+	// Cells of the map as it was read, by Firestorm Mutated terrain kind.
 	struct Counts
 	{
 		int Cells = 0;			// Every cell of the map.
-		int Crystal = 0;		// Crystal ground, its blend with clear ground and crystal cliff pieces.
+		int Crystal = 0;		// Crystal ground, its blend with clear ground, and crystal cliff pieces.
 		int Swamp = 0;			// Swamp and its blend with water.
 		int Mold = 0;			// Blue mold and its blend with clear ground.
-		int Flora = 0;			// Tiberium flora (FONA plants, mutated trees).
-		int Veins = 0;			// Veins, the veinhole and its dummy cells.
+		int Flora = 0;			// Firestorm alien pod flora (FONA*).
 	};
 
-	// The mutated share at which a map counts as a mutated land: 1 cell in 100.
-	constexpr int MUTATED_PERMILLE = 10;
+	// Threshold at which Firestorm Mutated terrain qualifies as ENV_MUTATED: 5 cells in 1000.
+	constexpr int MUTATED_PERMILLE = 5;
 
+	// Mutated cells count only Firestorm's Mutated terrain sets (never vanilla TS veins or veinholes).
 	constexpr int Mutated_Cells(Counts const & c)
 	{
-		return(c.Crystal + c.Swamp + c.Mold + c.Flora + c.Veins);
+		return(c.Crystal + c.Swamp + c.Mold + c.Flora);
 	}
 
 	// The mutated cells per thousand cells of the map.
@@ -39,8 +41,16 @@ namespace MutatedMap
 	}
 
 	// Mutated lands lie on the temperate theatre only; a snow map stays a snow land whatever it holds.
+	// At least one mutated Firestorm ground cell (Crystal, Swamp, or Blue Mold) is required so clear maps
+	// with FONA* flora alone stay Temperate; otherwise >= 5 permille of Firestorm mutated terrain qualifies.
 	constexpr bool Is_Mutated(Counts const & c, bool snow_theatre)
 	{
-		return(!snow_theatre && c.Cells > 0 && static_cast<long long>(Mutated_Cells(c)) * 1000 >= static_cast<long long>(MUTATED_PERMILLE) * c.Cells);
+		if (snow_theatre || c.Cells <= 0) {
+			return(false);
+		}
+		if ((c.Crystal + c.Swamp + c.Mold) <= 0) {
+			return(false);
+		}
+		return(static_cast<long long>(Mutated_Cells(c)) * 1000 >= static_cast<long long>(MUTATED_PERMILLE) * c.Cells);
 	}
 }

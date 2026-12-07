@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <vector>
 
 CDTimerClass<SystemTimerClass> SpeakTimer;
@@ -901,11 +902,35 @@ static int SpeechBufferIndex = 0;
 
 static int const EXTENDED_COUNT = VOX_COUNT - VOX_EXTENDED_FIRST;
 static int const EXTENDED_REPEAT_TICKS = TIMER_SECOND * 10;
-static int const LOOSE_SPEECH_MAX_FILE = 1024 * 1024;
+static int const SPEECH_WAV_MAX_FILE = 8 * 1024 * 1024;
+static int SpeechBufferCapacity[ARRAY_SIZE(SpeechBuffer)] = { SPEECH_BUFFER_SIZE };
 
 static bool LooseVoiceCabal = false;
 static signed char LooseFound[2][EXTENDED_COUNT];	// 0 not looked for yet, 1 present, -1 absent.
 static CDTimerClass<SystemTimerClass> ExtendedRepeat[EXTENDED_COUNT];
+
+
+static bool Ensure_Speech_Buffer(int slot, int needed)
+{
+	if (needed <= 0 || needed > SPEECH_WAV_MAX_FILE) {
+		return(false);
+	}
+	if (SpeechBuffer[slot] != NULL && SpeechBufferCapacity[slot] >= needed) {
+		return(true);
+	}
+	char * resized = new (std::nothrow) char[needed];
+	if (resized == NULL) {
+		return(false);
+	}
+	if (Audio_Available()) {
+		Audio.Stop_Sample_Playing(SpeechBuffer[slot]);
+	}
+	SpeechRecord[slot] = VOX_NONE;
+	delete [] static_cast<char *>(SpeechBuffer[slot]);
+	SpeechBuffer[slot] = resized;
+	SpeechBufferCapacity[slot] = needed;
+	return(true);
+}
 
 
 /// <summary>
@@ -950,72 +975,70 @@ static bool Is_Extended_Voice_Present(VoxType voice)
 
 
 /// <summary>
-/// Reads a mono or stereo 8 or 16 bit PCM .WAV into the buffer as an uncompressed AUD sample.
+/// Reads a mono or stereo 8 or 16 bit PCM .WAV into the speech staging slot as an uncompressed AUD sample,
+/// growing the slot buffer if needed.
 /// </summary>
-/// <returns>bool; Was a playable sample written? On failure the buffer content is undefined.</returns>
-static bool Read_Loose_Speech(char const * path, void * buffer, int buffer_size)
+/// <returns>bool; Was a playable sample written?</returns>
+static bool Read_WAV_Into_Slot(char const * path, int slot)
 {
 	CCFileClass file(path);
 	if (!file.Is_Available()) {
 		return(false);
 	}
 	int const size = file.Size();
-	if (size <= 12 || size > LOOSE_SPEECH_MAX_FILE || !file.Open()) {
+	if (size <= 12 || size > SPEECH_WAV_MAX_FILE || !file.Open()) {
 		return(false);
 	}
-	std::vector<unsigned char> data((size_t)size);
+	std::vector<unsigned char> data(static_cast<size_t>(size));
 	int const got = file.Read(data.data(), size);
 	file.Close();
-	if (got != size || std::memcmp(data.data(), "RIFF", 4) != 0 || std::memcmp(data.data() + 8, "WAVE", 4) != 0) {
-		DebugString("Speech: %s is not a RIFF WAVE file\n", path);
+	if (got != size) {
 		return(false);
 	}
 
-	unsigned format = 0;
-	unsigned channels = 0;
 	unsigned rate = 0;
+	unsigned channels = 0;
 	unsigned bits = 0;
-	bool have_format = false;
-	size_t at = 12;
-	while (at + 8 <= (size_t)size) {
-		unsigned chunk = 0;
-		std::memcpy(&chunk, data.data() + at + 4, 4);
-		unsigned char const * const body = data.data() + at + 8;
-		size_t const room = (size_t)size - (at + 8);
-		if (std::memcmp(data.data() + at, "fmt ", 4) == 0 && chunk >= 16 && room >= 16) {
-			format = body[0] | (body[1] << 8);
-			channels = body[2] | (body[3] << 8);
-			std::memcpy(&rate, body + 4, 4);
-			bits = body[14] | (body[15] << 8);
-			have_format = true;
-		} else if (std::memcmp(data.data() + at, "data", 4) == 0) {
-			if (!have_format || format != 1 || (channels != 1 && channels != 2) || (bits != 8 && bits != 16) || rate < 4000 || rate > 65535) {
-				DebugString("Speech: %s is not a PCM WAV the game can play\n", path);
-				return(false);
-			}
-			size_t length = std::min((size_t)chunk, room);
-			length -= length % (channels * (bits / 8));
-			if (length == 0 || sizeof(AUDHeaderType) + length > (size_t)buffer_size) {
-				DebugString("Speech: %s is empty or longer than the speech buffer\n", path);
-				return(false);
-			}
-			AUDHeaderType header;
-			std::memset(&header, 0, sizeof(header));
-			header.Rate = (unsigned short)rate;
-			header.Size = (int)length;
-			header.UncompSize = (int)length;
-			header.Flags = (unsigned char)(((channels == 2) ? AUD_FLAG_STEREO : 0) | ((bits == 16) ? AUD_FLAG_16BIT : 0));
-			header.Compression = SCOMP_NONE;
-			std::memcpy(buffer, &header, sizeof(header));
-			std::memcpy((unsigned char *)buffer + sizeof(header), body, length);
-			return(true);
-		}
-		if (chunk > room) {
-			break;
-		}
-		at += 8 + (((size_t)chunk + 1) & ~(size_t)1);
+	size_t data_offset = 0;
+	size_t length = 0;
+	size_t const max_payload = static_cast<size_t>(SPEECH_WAV_MAX_FILE) - sizeof(AUDHeaderType);
+	if (!Parse_Speech_WAV_Memory(data.data(), static_cast<size_t>(size), max_payload, rate, channels, bits, data_offset, length)) {
+		DebugString("Speech: %s is not a playable PCM WAV\n", path);
+		return(false);
 	}
-	return(false);
+
+	int const total = static_cast<int>(sizeof(AUDHeaderType) + length);
+	if (!Ensure_Speech_Buffer(slot, total)) {
+		DebugString("Speech: %s could not allocate speech buffer (%d bytes)\n", path, total);
+		return(false);
+	}
+	AUDHeaderType header;
+	std::memset(&header, 0, sizeof(header));
+	header.Rate = static_cast<unsigned short>(rate);
+	header.Size = static_cast<int>(length);
+	header.UncompSize = static_cast<int>(length);
+	header.Flags = static_cast<unsigned char>(((channels == 2) ? AUD_FLAG_STEREO : 0) | ((bits == 16) ? AUD_FLAG_16BIT : 0));
+	header.Compression = SCOMP_NONE;
+	std::memcpy(SpeechBuffer[slot], &header, sizeof(header));
+	std::memcpy(static_cast<unsigned char *>(SpeechBuffer[slot]) + sizeof(header), data.data() + data_offset, length);
+	return(true);
+}
+
+
+static bool Read_AUD_Into_Slot(char const * path, int slot)
+{
+	CCFileClass file(path);
+	if (!file.Is_Available()) {
+		return(false);
+	}
+	int const size = file.Size();
+	int const needed = (size > 0) ? size : SPEECH_BUFFER_SIZE;
+	if (needed < static_cast<int>(sizeof(AUDHeaderType)) || !Ensure_Speech_Buffer(slot, needed)) {
+		return(false);
+	}
+	int const got = file.Read(SpeechBuffer[slot], SpeechBufferCapacity[slot]);
+	file.Close();
+	return(got >= static_cast<int>(sizeof(AUDHeaderType)));
 }
 
 
@@ -1138,6 +1161,15 @@ char const * Speech_Name(VoxType speech)
 
 
 /// <summary>
+/// Converts a rules voice name or filename stem into its VoxType without remapping absent values.
+/// </summary>
+VoxType Vox_From_Name(char const * name)
+{
+	return(Resolve_Vox_From_Tables(name, Speech, ARRAY_SIZE(Speech), ExtendedNames, ARRAY_SIZE(ExtendedNames)));
+}
+
+
+/// <summary>
 /// May the line be spoken while a script has the EVA voice set silenced? Only lines outside the
 /// "00-" and "01-" announcer sets may.
 /// </summary>
@@ -1166,6 +1198,10 @@ static void Caption_Voice(VoxType voice)
 static bool Is_Speech_File_Present(VoxType voice)
 {
 	char name[MAX_PATH];
+	_makepath(name, NULL, NULL, Speech[voice], ".WAV");
+	if (CCFileClass(name).Is_Available()) {
+		return(true);
+	}
 	_makepath(name, NULL, NULL, Speech[voice], ".AUD");
 	if (CCFileClass(name).Is_Available()) {
 		return(true);
@@ -1183,6 +1219,10 @@ bool Is_Original_Voice_Present(VoxType voice)
 		return(false);
 	}
 	char name[MAX_PATH];
+	_makepath(name, NULL, NULL, Speech[voice], ".WAV");
+	if (CCFileClass(name).Is_Available()) {
+		return(true);
+	}
 	_makepath(name, NULL, NULL, Speech[voice], ".AUD");
 	return(CCFileClass(name).Is_Available());
 }
@@ -1302,14 +1342,19 @@ void Speak_AI(void)
 
 				char name[MAX_PATH];
 
-				_makepath(name, NULL, NULL, Speech[next], ".AUD");
-				CCFileClass file(name);
-				if (file.Is_Available() && file.Read(SpeechBuffer[SpeechBufferIndex], SPEECH_BUFFER_SIZE)) {
+				_makepath(name, NULL, NULL, Speech[next], ".WAV");
+				if (Read_WAV_Into_Slot(name, SpeechBufferIndex)) {
 					speech = SpeechBuffer[SpeechBufferIndex];
 					SpeechRecord[SpeechBufferIndex] = next;
-				} else if (Loose_Speech_Path(next, name, sizeof(name)) != NULL && Read_Loose_Speech(name, SpeechBuffer[SpeechBufferIndex], SPEECH_BUFFER_SIZE)) {
-					speech = SpeechBuffer[SpeechBufferIndex];
-					SpeechRecord[SpeechBufferIndex] = next;
+				} else {
+					_makepath(name, NULL, NULL, Speech[next], ".AUD");
+					if (Read_AUD_Into_Slot(name, SpeechBufferIndex)) {
+						speech = SpeechBuffer[SpeechBufferIndex];
+						SpeechRecord[SpeechBufferIndex] = next;
+					} else if (Loose_Speech_Path(next, name, sizeof(name)) != NULL && Read_WAV_Into_Slot(name, SpeechBufferIndex)) {
+						speech = SpeechBuffer[SpeechBufferIndex];
+						SpeechRecord[SpeechBufferIndex] = next;
+					}
 				}
 			}
 

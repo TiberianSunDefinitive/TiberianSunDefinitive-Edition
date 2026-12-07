@@ -23,6 +23,12 @@
 #include <thread>
 #include <vector>
 
+struct IMFAttributes;
+
+// Configures Media Foundation source reader attributes to decode shell preview video in
+// software (RGB32 on CPU) without DXVA hardware transforms or a D3D device manager.
+bool Shell_Video_Configure_Reader_Attributes(IMFAttributes * attributes);
+
 // Is a frame (0xAARRGGBB) too dark, or too much of one flat colour, to be worth showing? Sampled
 // on a coarse grid, so it is cheap enough for every frame.
 inline bool Shell_Frame_Is_Dull(uint32_t const * pixels, int width, int height)
@@ -53,6 +59,9 @@ class ShellVideoClass
 	public:
 		ShellVideoClass(void);
 		~ShellVideoClass(void);
+
+		// Stops the background decoding worker and releases the active source reader.
+		void Stop(void);
 
 		// Starts a new stretch of a file, dropping whatever was playing. The stretch begins at a
 		// random place between startmin and startmax (fractions of the file's length), early

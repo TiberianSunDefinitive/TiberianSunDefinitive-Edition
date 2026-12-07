@@ -52,12 +52,11 @@ std::wstring Wide(char const * text)
 	return(wide);
 }
 
-}
 
-
-bool Image_Write_Jpeg(char const * path, int width, int height, uint8_t const * bgr, int stride, int quality)
+bool Write_Encoded_Image(char const * path, GUID const & container, int width, int height, uint8_t const * bgr, int stride, int quality, bool set_quality)
 {
-	if (path == nullptr || bgr == nullptr || width <= 0 || height <= 0) return(false);
+	if (path == nullptr || bgr == nullptr || width <= 0 || height <= 0 || stride < width * 3) return(false);
+	if (static_cast<uint64_t>(stride) * static_cast<uint64_t>(height) > 0xFFFFFFFFull) return(false);
 
 	bool uninit = false;
 	IWICImagingFactory * factory = Make_Factory(uninit);
@@ -66,29 +65,32 @@ bool Image_Write_Jpeg(char const * path, int width, int height, uint8_t const * 
 	IWICBitmapFrameEncode * frame = nullptr;
 	IPropertyBag2 * props = nullptr;
 	bool ok = false;
+	bool opened = false;
 
 	if (factory != nullptr
 		&& SUCCEEDED(factory->CreateStream(&stream))
-		&& SUCCEEDED(stream->InitializeFromFilename(Wide(path).c_str(), GENERIC_WRITE))
-		&& SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatJpeg, NULL, &encoder))
+		&& (opened = SUCCEEDED(stream->InitializeFromFilename(Wide(path).c_str(), GENERIC_WRITE)))
+		&& SUCCEEDED(factory->CreateEncoder(container, NULL, &encoder))
 		&& SUCCEEDED(encoder->Initialize(stream, WICBitmapEncoderNoCache))
 		&& SUCCEEDED(encoder->CreateNewFrame(&frame, &props))) {
 
-		PROPBAG2 option = {};
-		wchar_t name[] = L"ImageQuality";
-		option.pstrName = name;
-		VARIANT value;
-		VariantInit(&value);
-		value.vt = VT_R4;
-		value.fltVal = (float)quality / 100.0f;
-		props->Write(1, &option, &value);
+		if (set_quality && props != nullptr) {
+			PROPBAG2 option = {};
+			wchar_t name[] = L"ImageQuality";
+			option.pstrName = name;
+			VARIANT value;
+			VariantInit(&value);
+			value.vt = VT_R4;
+			value.fltVal = (float)quality / 100.0f;
+			props->Write(1, &option, &value);
+		}
 
 		WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
 		ok = SUCCEEDED(frame->Initialize(props))
 			&& SUCCEEDED(frame->SetSize((UINT)width, (UINT)height))
 			&& SUCCEEDED(frame->SetPixelFormat(&format))
 			&& IsEqualGUID(format, GUID_WICPixelFormat24bppBGR)
-			&& SUCCEEDED(frame->WritePixels((UINT)height, (UINT)stride, (UINT)stride * height, const_cast<BYTE *>(bgr)))
+			&& SUCCEEDED(frame->WritePixels((UINT)height, (UINT)stride, (UINT)((uint64_t)stride * (uint64_t)height), const_cast<BYTE *>(bgr)))
 			&& SUCCEEDED(frame->Commit())
 			&& SUCCEEDED(encoder->Commit());
 	}
@@ -99,25 +101,19 @@ bool Image_Write_Jpeg(char const * path, int width, int height, uint8_t const * 
 	Release(stream);
 	Release(factory);
 	if (uninit) CoUninitialize();
-	if (!ok) DeleteFileA(path);
+	if (opened && !ok) DeleteFileA(path);
 	return(ok);
 }
 
-
-bool Image_Read(char const * path, std::vector<uint32_t> & pixels, int & width, int & height)
+bool Decode_Decoder(IWICImagingFactory * factory, IWICBitmapDecoder * decoder, std::vector<uint32_t> & pixels, int & width, int & height)
 {
-	if (path == nullptr) return(false);
+	if (factory == nullptr || decoder == nullptr) return(false);
 
-	bool uninit = false;
-	IWICImagingFactory * factory = Make_Factory(uninit);
-	IWICBitmapDecoder * decoder = nullptr;
 	IWICBitmapFrameDecode * frame = nullptr;
 	IWICFormatConverter * converter = nullptr;
 	bool ok = false;
 
-	if (factory != nullptr
-		&& SUCCEEDED(factory->CreateDecoderFromFilename(Wide(path).c_str(), NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder))
-		&& SUCCEEDED(decoder->GetFrame(0, &frame))
+	if (SUCCEEDED(decoder->GetFrame(0, &frame))
 		&& SUCCEEDED(factory->CreateFormatConverter(&converter))
 		&& SUCCEEDED(converter->Initialize(frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom))) {
 
@@ -135,7 +131,64 @@ bool Image_Read(char const * path, std::vector<uint32_t> & pixels, int & width, 
 
 	Release(converter);
 	Release(frame);
+	return(ok);
+}
+
+}
+
+
+bool Image_Write_Jpeg(char const * path, int width, int height, uint8_t const * bgr, int stride, int quality)
+{
+	return(Write_Encoded_Image(path, GUID_ContainerFormatJpeg, width, height, bgr, stride, quality, true));
+}
+
+
+bool Image_Write_Png(char const * path, int width, int height, uint8_t const * bgr, int stride)
+{
+	return(Write_Encoded_Image(path, GUID_ContainerFormatPng, width, height, bgr, stride, 0, false));
+}
+
+
+bool Image_Read(char const * path, std::vector<uint32_t> & pixels, int & width, int & height)
+{
+	if (path == nullptr) return(false);
+
+	bool uninit = false;
+	IWICImagingFactory * factory = Make_Factory(uninit);
+	IWICBitmapDecoder * decoder = nullptr;
+	bool ok = false;
+
+	if (factory != nullptr
+		&& SUCCEEDED(factory->CreateDecoderFromFilename(Wide(path).c_str(), NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder))) {
+		ok = Decode_Decoder(factory, decoder, pixels, width, height);
+	}
+
 	Release(decoder);
+	Release(factory);
+	if (uninit) CoUninitialize();
+	return(ok);
+}
+
+
+bool Image_Read_Memory(uint8_t const * data, size_t size, std::vector<uint32_t> & pixels, int & width, int & height)
+{
+	if (data == nullptr || size == 0 || size > 0x7FFFFFFFull) return(false);
+
+	bool uninit = false;
+	IWICImagingFactory * factory = Make_Factory(uninit);
+	IWICStream * stream = nullptr;
+	IWICBitmapDecoder * decoder = nullptr;
+	bool ok = false;
+
+	if (factory != nullptr
+		&& SUCCEEDED(factory->CreateStream(&stream))
+		&& SUCCEEDED(stream->InitializeFromMemory(const_cast<BYTE *>(data), (DWORD)size))
+		&& SUCCEEDED(factory->CreateDecoderFromStream(stream, NULL, WICDecodeMetadataCacheOnDemand, &decoder))) {
+		ok = Decode_Decoder(factory, decoder, pixels, width, height);
+	}
+
+	Release(decoder);
+	Release(stream);
 	Release(factory);
 	if (uninit) CoUninitialize();
 	return(ok);

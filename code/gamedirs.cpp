@@ -307,6 +307,12 @@ std::string User_File_Write_Name(char const * filename)
 }
 
 
+std::string Data_Directory_Name(void)
+{
+	return(DataDirectory);
+}
+
+
 std::string User_Directory_Name(void)
 {
 	return(UserDirectory);

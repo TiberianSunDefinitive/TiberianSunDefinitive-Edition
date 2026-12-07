@@ -310,7 +310,11 @@ def bake_frame(cat, im, mask, fr, W, H, fns, name="", pal_name="", flora=False):
     if not np.any(opaque):
         return None
     rgb = np.asarray(canvas)[..., :3][opaque]
-    if len(np.unique(rgb.view([("", rgb.dtype)] * 3))) <= 2:
+    ucols = np.unique(rgb.view([("", rgb.dtype)] * 3))
+    # Skip flat shadow silhouettes ([170,0,170] / [255,255,255]) or larger <=2-colour flat silhouettes,
+    # while keeping tiny sprites (e.g. GTAIRS_B runway lights, CRYSTAL1..4 shards, <= 24 opaque px).
+    is_shadow = len(ucols) == 1 and tuple(int(c) for c in rgb[0]) in ((170, 0, 170), (255, 255, 255))
+    if len(ucols) <= 2 and (is_shadow or int(opaque.sum()) > 24):
         return None                         # A shadow or flat silhouette frame: nothing to infer.
     if P["crop"]:
         bx0, by0, bx1, by1 = canvas.getbbox()

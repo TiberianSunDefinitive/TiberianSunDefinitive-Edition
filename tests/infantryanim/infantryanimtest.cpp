@@ -42,6 +42,9 @@ int main()
 	Check(Airborne_Pose(DO_STAND_READY, false, false, 0.0) == DO_NOTHING, "grounded soldier is left alone");
 	Check(Airborne_Pose(DO_STAND_READY, true, true, 0.0) == DO_NOTHING, "firing soldier is left alone");
 	Check(Airborne_Pose(DO_FIREFLY, true, false, 0.0) == DO_NOTHING, "fire sequence is not interrupted");
+	Check(Airborne_Pose(DO_GET_UP, true, false, 0.0) == DO_NOTHING, "takeoff brace is not interrupted");
+	Check(Airborne_Pose(DO_LIE_DOWN, true, false, 0.0) == DO_NOTHING, "landing brace is not interrupted");
+	Check(Airborne_Pose(DO_TUMBLE, true, false, 0.0) == DO_NOTHING, "tumbling death is not interrupted");
 	Check(Airborne_Pose(DO_GUN_DEATH, true, false, 0.0) == DO_NOTHING, "death is not interrupted");
 	Check(Airborne_Pose(DO_NOTHING, true, false, 0.0) == DO_HOVER, "no sequence in the air -> hover");
 
@@ -50,6 +53,16 @@ int main()
 	Check(Sequence_End_Pose(false, false, true, 1.0, false) == DO_WALK, "moving soldier walks on");
 	Check(Sequence_End_Pose(false, false, true, 1.0, true) == DO_CRAWL, "moving prone soldier crawls on");
 	Check(Sequence_End_Pose(true, false, false, 0.0, false) == DO_HOVER, "airborne soldier hovers");
+
+	Check(Fire_Pose(true, false) == DO_FIREFLY, "airborne jumpjet fires with firefly");
+	Check(Fire_Pose(true, true) == DO_FIREFLY, "airborne jumpjet stays firefly regardless of prone flag");
+	Check(Fire_Pose(false, false) == DO_FIRE_WEAPON, "grounded jumpjet fires standing pose");
+	Check(Fire_Pose(false, true) == DO_FIRE_PRONE, "grounded prone soldier fires prone pose");
+
+	Check(Ready_Pose(true, false) == DO_HOVER, "airborne jumpjet returns to hover");
+	Check(Ready_Pose(true, true) == DO_HOVER, "airborne jumpjet does not drop to prone");
+	Check(Ready_Pose(false, false) == DO_STAND_READY, "grounded soldier returns to stand ready");
+	Check(Ready_Pose(false, true) == DO_PRONE, "grounded prone soldier returns to prone");
 
 	Watch w;
 	Check(!Step(w, DO_FIRE_WEAPON, false, false, 100, 300), "a new sequence starts the clock");

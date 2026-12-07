@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include <string>
+
 #include "nativewindow.hh"
 
 
@@ -132,6 +134,7 @@ void Backend_Set_Shroud_Overlay(int x, int y, int width, int height, float const
 // presents unless refreshed, is held together with the clouds, and is skipped (the CPU frame is
 // shown as before) whenever the world target has no finished frame of the same size.
 void Backend_Set_Gpu_World_Rect(int x, int y, int width, int height);
+void Backend_Set_World_Shake(int shake_x, int shake_y);
 void Backend_Set_Map_Clip(bool on, int x, int y, int width, int height);
 // GPU world view, slice 2: whether the CPU composite inside the world rectangle holds only the
 // overlay set over the given 565 key (then it is drawn keyed over the world target and uploaded
@@ -187,6 +190,11 @@ char const * Backend_Renderer_Name(void);
 // frame coordinates and scaled to the drawable if the two differ.
 void Backend_Set_Screenshot_Full(bool full);
 void Backend_Request_Screenshot(char const * path, int x, int y, int width, int height, int framewidth, int frameheight);
+bool Backend_Request_Screenshot_Report(char const * path, char const * display_name);
+bool Backend_Is_Screenshot_Path_Pending(char const * path);
+bool Backend_Take_Screenshot_Status(bool & ok, std::string & display_name);
 // With a render thread the file is written a frame or so after the present that carried the request.
 // Waits up to timeout_ms for every request so far to be written; false if some still are not.
 bool Backend_Wait_Screenshots(int timeout_ms);
+bool Backend_Has_Pending_Screenshots(void);
+bool Backend_Take_Device_Recovered(void);

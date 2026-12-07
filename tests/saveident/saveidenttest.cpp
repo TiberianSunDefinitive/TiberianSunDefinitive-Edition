@@ -70,9 +70,11 @@ void Test_Stamp_List()
 	Check(SaveStamps::Horde_Scale == 0x000240 && SaveStamps::Newest > SaveStamps::Horde_Scale, "the Horde tables saved by use take stamp 0x000240");
 	Check(SaveStamps::Leap_Damage_Water_Hover == 0x000241 && SaveStamps::Newest > SaveStamps::Leap_Damage_Water_Hover, "the leap damage and water hover take stamp 0x000241");
 	Check(SaveStamps::Is_Known(SaveStamps::Leap_Damage_Water_Hover), "saves of 0x000241 load");
-	Check(SaveStamps::Laser_Fence_Rise == 0x000242 && SaveStamps::Newest == SaveStamps::Laser_Fence_Rise, "rising laser fence sections take stamp 0x000242, now the newest");
-	Check(SaveStamps::Horde_Scale + 1 == SaveStamps::Leap_Damage_Water_Hover && SaveStamps::Leap_Damage_Water_Hover + 1 == SaveStamps::Laser_Fence_Rise, "0x000240, 0x000241 and 0x000242 are consecutive");
-	Check(SaveStamps::Is_Known(SaveStamps::Laser_Fence_Rise), "saves of 0x000242 load");
+	Check(SaveStamps::Laser_Fence_Rise == 0x000242 && SaveStamps::Newest > SaveStamps::Laser_Fence_Rise, "rising laser fence sections take stamp 0x000242");
+	Check(SaveStamps::HTOL_Airstrip == 0x000243 && SaveStamps::Newest > SaveStamps::HTOL_Airstrip, "HTOL airstrip, Wave 1800 fields, and MZONE_WATER take stamp 0x000243");
+	Check(SaveStamps::Wave_2000 == 0x000244 && SaveStamps::Newest == SaveStamps::Wave_2000, "Wave 2000 schema additions take stamp 0x000244, now the newest");
+	Check(SaveStamps::Horde_Scale + 1 == SaveStamps::Leap_Damage_Water_Hover && SaveStamps::Leap_Damage_Water_Hover + 1 == SaveStamps::Laser_Fence_Rise && SaveStamps::Laser_Fence_Rise + 1 == SaveStamps::HTOL_Airstrip && SaveStamps::HTOL_Airstrip + 1 == SaveStamps::Wave_2000, "0x000240, 0x000241, 0x000242, 0x000243 and 0x000244 are consecutive");
+	Check(SaveStamps::Is_Known(SaveStamps::Laser_Fence_Rise) && SaveStamps::Is_Known(SaveStamps::HTOL_Airstrip) && SaveStamps::Is_Known(SaveStamps::Wave_2000), "saves of 0x000242, 0x000243 and 0x000244 load");
 	Check(SaveStamps::Horde_Routes + 1 == SaveStamps::Cliff_Leap && SaveStamps::Cliff_Leap + 1 == SaveStamps::Horde_Scale, "0x00023E, 0x00023F and 0x000240 are consecutive");
 	Check(SaveStamps::Is_Known(SaveStamps::Cliff_Leap) && SaveStamps::Is_Known(SaveStamps::Horde_Scale), "saves of 0x00023F and 0x000240 load");
 	Check(SaveStamps::Is_Known(SaveStamps::Horde_Routes) && SaveStamps::Is_Known(SaveStamps::Pave_Remove), "saves of 26.12.1 (0x00023E) with the 512-entry Horde table and 0x00023D with the 256-entry table still load");

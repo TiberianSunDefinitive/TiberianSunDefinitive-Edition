@@ -23,7 +23,7 @@ The Audio page of the options screen holds the sound levels, the effects mix, th
 
 ## Ambient layer
 
-With Ambient sounds on, the terrain the player has uncovered makes quiet positional sound: water at shores, rivers and open water, waterfalls, Tiberium fields, veins, blossom trees and flora, and crystal and blue mold ground. Nothing is heard from under the shroud, and ice is silent. The **Environment** slider (`AmbientEnvironment`, 0.5 without the key) sets its level, and the `Env*` keys in `[Ambience]` of `SPATIAL.INI` tune the voice counts, levels and grid.
+With Ambient sounds on, the terrain the player has uncovered makes quiet positional sound: water at shores, rivers, open water and water caves, waterfalls, Tiberium fields, veins, blossom trees and flora, swamp goop, crystal and blue mold ground, day/night tree groves, snow-theater ice sheets and desert sand expanses. When zoomed in past `1.1x`, Tiberium fields add Geiger scintillation, swamp and mold add toxic chemical radiation, and long daytime shores add coastal gulls. Nothing is heard from under the shroud. The **Environment** slider (`AmbientEnvironment`, 0.5 without the key) sets its level, and the `Env*` keys in `[Ambience]` of `SPATIAL.INI` tune the voice counts, levels and grid.
 
 ## Ion storm interference
 

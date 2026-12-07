@@ -57,7 +57,8 @@ inline bool Is_Discord_Process_Name(char const * name)
 	return(Name_Equals(name, "Discord.exe")
 		|| Name_Equals(name, "DiscordPTB.exe")
 		|| Name_Equals(name, "DiscordCanary.exe")
-		|| Name_Equals(name, "DiscordDevelopment.exe"));
+		|| Name_Equals(name, "DiscordDevelopment.exe")
+		|| Name_Equals(name, "DiscordOverlayHost.exe"));
 }
 
 inline bool Classify_Oop_Window(char const * process_name, bool topmost, bool overlaps_game)
@@ -71,6 +72,25 @@ inline bool Suspend_Kept_Audio(bool app_active, bool audio_kept, bool oop_overla
 {
 	return(!app_active && audio_kept && !oop_overlay_active);
 }
+
+// True when a swap-chain keepalive present should run on this tick so DXGI overlay
+// hooks do not starve on static menus before DiscordLoaded flips true.
+inline bool Keepalive_Present_Due(
+	bool background,
+	bool discord_loaded,
+	bool discord_status_enabled,
+	bool main_window_foreground,
+	bool poll_tick_due)
+{
+	if (background) {
+		return(false);
+	}
+	if (discord_loaded) {
+		return(true);
+	}
+	return(discord_status_enabled && main_window_foreground && poll_tick_due);
+}
+
 
 // The first Windows compatibility layer in a Layers value (AppCompatFlags, words separated by spaces) that works
 // against Discord's overlay: a run-as-administrator flag (an elevated game and a normal Discord cannot reach each

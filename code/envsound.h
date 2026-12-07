@@ -32,6 +32,11 @@ namespace EnvSound {
 		KIND_VEINHOLE,
 		KIND_FLORA,			// Blossom trees and other Tiberium flora.
 		KIND_MOLD,			// Tiberium-poisoned ground tiles (crystal, blue mold).
+		KIND_SWAMP,			// Green Goop / Swamp tiles.
+		KIND_CAVE,			// Water cave mouths cut into cliffs at the water line.
+		KIND_TREES,			// Non-Tiberium forest / tree groves.
+		KIND_ICE,			// Frozen ice sheet expanses.
+		KIND_SAND,			// Desert sand dunes.
 		KIND_COUNT,
 		KIND_NONE = KIND_COUNT
 	};
@@ -41,6 +46,7 @@ namespace EnvSound {
 		FAMILY_FALL,
 		FAMILY_TIBERIUM,
 		FAMILY_CONTAMINATED,
+		FAMILY_BIOME,
 		FAMILY_COUNT
 	};
 
@@ -49,10 +55,14 @@ namespace EnvSound {
 		switch (kind) {
 			case KIND_SHORE:
 			case KIND_RIVER:
-			case KIND_SEA:			return(FAMILY_WATER);
+			case KIND_SEA:
+			case KIND_CAVE:			return(FAMILY_WATER);
 			case KIND_FALL:			return(FAMILY_FALL);
 			case KIND_TIB_GREEN:
 			case KIND_TIB_BLUE:		return(FAMILY_TIBERIUM);
+			case KIND_TREES:
+			case KIND_ICE:
+			case KIND_SAND:			return(FAMILY_BIOME);
 			default:				break;
 		}
 		return(FAMILY_CONTAMINATED);
@@ -149,6 +159,11 @@ namespace EnvSound {
 		bool VeinHole = false;
 		bool Flora = false;
 		bool Mold = false;
+		bool Swamp = false;
+		bool Cave = false;
+		bool Tree = false;
+		bool Ice = false;
+		bool Sand = false;
 	};
 
 	struct Amount {
@@ -164,9 +179,11 @@ namespace EnvSound {
 		uint32_t Stamp = 0;			// Update it was last counted on; 0 = never.
 	};
 
-	/// Weights: a veinhole and a blossom tree are one object each but a strong source.
+	/// Weights: a veinhole, cave mouth, blossom tree or forest tree is a localized landmark source.
 	float const VEINHOLE_WEIGHT = 6.0f;
 	float const FLORA_WEIGHT = 3.0f;
+	float const TREE_WEIGHT = 3.0f;
+	float const CAVE_WEIGHT = 8.0f;
 
 	inline void Clear(Block & block)
 	{
@@ -195,6 +212,18 @@ namespace EnvSound {
 		}
 		if (c.Flora) Add(block, KIND_FLORA, x, y, FLORA_WEIGHT);
 		if (c.Mold) Add(block, KIND_MOLD, x, y, 1.0f);
+		if (c.Swamp) Add(block, KIND_SWAMP, x, y, 1.0f);
+		if (c.Cave) Add(block, KIND_CAVE, x, y, CAVE_WEIGHT);
+		if (c.Tree) Add(block, KIND_TREES, x, y, TREE_WEIGHT);
+		if (c.Ice) Add(block, KIND_ICE, x, y, 1.0f);
+		if (c.Sand) Add(block, KIND_SAND, x, y, 1.0f);
+	}
+
+	/// How strongly zoomed-in terrain detail layers are heard: 0 at <= 1.1x zoom, rising smoothly to 1 at >= 2.0x.
+	inline float Zoom_Detail_Gain(float camera_zoom)
+	{
+		float const t = std::clamp((camera_zoom - 1.10f) / 0.90f, 0.0f, 1.0f);
+		return(t * t * (3.0f - 2.0f * t));
 	}
 
 	/// A block within reach of the listener, and how well it is heard there (0..1).

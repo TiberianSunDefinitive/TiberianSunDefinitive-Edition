@@ -133,6 +133,7 @@ int main()
 	{
 		Check(Is_Discord_Process_Name("discord.exe") && Is_Discord_Process_Name("DiscordCanary.exe")
 			&& Is_Discord_Process_Name("DiscordPTB.exe") && Is_Discord_Process_Name("DiscordDevelopment.exe")
+			&& Is_Discord_Process_Name("DiscordOverlayHost.exe")
 			&& !Is_Discord_Process_Name("DiscordHook64.dll") && !Is_Discord_Process_Name(nullptr),
 			"Discord OOP host executable classification");
 		Check(Classify_Oop_Window("Discord.exe", true, true)
@@ -172,6 +173,15 @@ int main()
 		Check(!Hostile_Layer("", word, sizeof(word)) && !Hostile_Layer(nullptr, word, sizeof(word)), "no layers, nothing found");
 		char tiny[4];
 		Check(Hostile_Layer("16BITCOLOR", tiny, sizeof(tiny)) && std::strcmp(tiny, "16B") == 0, "the copy is cut to the buffer");
+	}
+
+	{
+		Check(!Keepalive_Present_Due(true, true, true, true, true), "background run never keeps presenting");
+		Check(Keepalive_Present_Due(false, true, false, false, false), "loaded legacy hook keeps presenting even off-tick");
+		Check(Keepalive_Present_Due(false, false, true, true, true), "menu keepalive runs on poll tick before DiscordLoaded flips true");
+		Check(!Keepalive_Present_Due(false, false, false, true, true), "disabled Discord status does not force idle keepalive");
+		Check(!Keepalive_Present_Due(false, false, true, false, true), "unfocused game window does not force idle keepalive");
+		Check(!Keepalive_Present_Due(false, false, true, true, false), "between poll ticks does not trigger keepalive before load");
 	}
 
 	return(Failures == 0 ? 0 : 1);

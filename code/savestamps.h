@@ -80,8 +80,19 @@ inline constexpr unsigned int Leap_Damage_Water_Hover = 0x000241;
 /// renumbered it to 0x000242 because units-1287 was merged first with 0x000241.
 inline constexpr unsigned int Laser_Fence_Rise = 0x000242;
 
+/// HTOL aircraft type flag, Airstrip building type runway fields, FlyLocomotionClass HTOL phase state,
+/// lamp post color, and MouseClass::Zones MZONE_WATER persistence (11 layers; older saves rebuild MZONE_WATER).
+inline constexpr unsigned int HTOL_Airstrip = 0x000243;
+
+/// RulesClass::HarvesterUnderAttackThrottleTime warning throttle rule,
+/// TechnoTypeClass::IsSpawned and TechnoTypeClass::PipWrap fields,
+/// Case-sensitive TutorialText string keys & TActionClass::TextKey, TrigSound attached trigger sounds,
+/// SuperWeaponTypeClass::MissileLaunchedVoice,
+/// and TechnoTypeClass destruction screen shake settings.
+inline constexpr unsigned int Wave_2000 = 0x000244;
+
 /// The newest stamp this build writes.
-inline constexpr unsigned int Newest = Laser_Fence_Rise;
+inline constexpr unsigned int Newest = Wave_2000;
 
 /// Reports whether a save carrying this stamp is one this build lists and tries to load.
 inline constexpr bool Is_Known(unsigned int stamp)

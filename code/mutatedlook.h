@@ -24,17 +24,18 @@ namespace MutatedLook
 	// The looks the owner chose between ([Benchmark] MutatedLook). Shafts is the default: the owner's choice of 2026-12-05
 	// ("I kinda want v2."); the other two stay selectable by the bench key.
 	enum Variant : int {
-		VARIANT_FILTERED = 0,	// Light filtered through a moving cloud field: amber gaps, violet shade, coloured edges.
+		VARIANT_FILTERED = 0,	// Clean Red Zone rust-amber highlight warmth & cool slate relief; no daytime green blotch decal. The default.
 		VARIANT_SPLIT,			// A split tone by light and shade (amber light, green middle, violet shade) in slow colour fields, little cloud shade.
-		VARIANT_SHAFTS,			// Denser, darker cloud with coloured light shafts where it breaks. The default.
+		VARIANT_SHAFTS,			// Legacy shafts bench variant.
 		VARIANT_COUNT
 	};
-	constexpr Variant VARIANT_DEFAULT = VARIANT_SHAFTS;	// What plays with no bench key.
+	constexpr Variant VARIANT_DEFAULT = VARIANT_FILTERED;	// What plays with no bench key (Option B: Red Zone Rust & Ash).
+	constexpr bool CLOUD_TOP_CUTOUT = false;			// Top Mutant_Cloud cutout layer disabled in scene FX; drifting fair/overcast clouds stay active.
 
 	// Sizes of the fields on the ground, map pixels (one noise unit), and how fast they drift with the wind, px per game second.
 	constexpr float LAYER_A_PX = 2100.0f;	// The cloud banks.
 	constexpr float LAYER_B_PX = 780.0f;	// Smaller, faster cloud under them.
-	constexpr float TOXIC_PX = 1300.0f;		// Green toxic patches near the ground.
+	constexpr float TOXIC_PX = 360.0f;		// Tight local ground luminescence during night / active spore events (never a 1300px daytime blotch).
 	constexpr float LAYER_A_SPEED = 14.0f;
 	constexpr float LAYER_B_SPEED = 27.0f;
 	constexpr float TOXIC_SPEED = 5.0f;
@@ -56,7 +57,7 @@ namespace MutatedLook
 	struct Look {
 		float Strength = 0.0f;		// 0 draws nothing.
 		float Cover = 0.0f;			// Share of the ground under cloud, 0..1.
-		float Soft = 0.08f;			// Half width of a cloud edge in noise density: wide, so no edge is a line.
+		float Soft = 0.042f;		// Half width of a cloud edge in noise density: sharp enough for distinct cloud banks without a hard line.
 		float Split = 0.0f;			// Share of light and shade taken from the picture's own tones instead of the clouds.
 		float GapRgb[3] = {1.0f, 1.0f, 1.0f};
 		float GapGain = 0.0f;
@@ -127,11 +128,11 @@ namespace MutatedLook
 		float const level = std::clamp(in.EventLevel, 0.0f, 1.0f);
 
 		// By day part: dawn, day, dusk, night.
-		static float const gap[4][3] = {{1.24f, 1.04f, 0.80f}, {1.18f, 1.08f, 0.82f}, {1.28f, 1.00f, 0.74f}, {1.04f, 1.00f, 1.16f}};
-		static float const shade[4][3] = {{0.90f, 0.76f, 1.00f}, {0.90f, 0.80f, 0.98f}, {0.90f, 0.72f, 1.00f}, {0.88f, 0.72f, 0.98f}};
-		static float const edge[4][3] = {{1.20f, 0.96f, 1.10f}, {1.04f, 1.16f, 0.84f}, {1.18f, 0.92f, 1.14f}, {0.94f, 1.10f, 1.12f}};
+		static float const gap[4][3] = {{1.24f, 1.04f, 0.80f}, {1.18f, 1.04f, 0.86f}, {1.28f, 1.00f, 0.76f}, {1.04f, 1.02f, 1.18f}};
+		static float const shade[4][3] = {{0.56f, 0.43f, 0.70f}, {0.54f, 0.43f, 0.68f}, {0.56f, 0.41f, 0.71f}, {0.62f, 0.52f, 0.78f}};
+		static float const edge[4][3] = {{1.12f, 0.98f, 1.08f}, {1.02f, 1.12f, 0.86f}, {1.12f, 0.94f, 1.12f}, {0.94f, 1.10f, 1.12f}};
 		static float const toxic[4][3] = {{0.86f, 1.16f, 0.84f}, {0.84f, 1.16f, 0.86f}, {0.86f, 1.14f, 0.86f}, {0.80f, 1.26f, 0.88f}};
-		static float const shaft[4][3] = {{0.16f, 0.10f, 0.04f}, {0.14f, 0.11f, 0.05f}, {0.18f, 0.09f, 0.04f}, {0.05f, 0.05f, 0.09f}};
+		static float const shaft[4][3] = {{0.19f, 0.12f, 0.05f}, {0.17f, 0.13f, 0.06f}, {0.21f, 0.11f, 0.05f}, {0.06f, 0.06f, 0.11f}};
 		Mix4(in.DayMix, gap, o.GapRgb);
 		Mix4(in.DayMix, shade, o.ShadeRgb);
 		Mix4(in.DayMix, edge, o.EdgeRgb);
@@ -144,27 +145,28 @@ namespace MutatedLook
 		o.MidRgb[1] = 1.07f;
 		o.MidRgb[2] = 0.94f;
 
-		// The air breathes without any event: a cloud bank passing and a green bloom swelling over about a minute.
+		// Option B (Red Zone): no painted green toxic decal or green midtone push by day in calm weather;
+		// faint local luminescence appears only at night or during active spore/gas/haze events.
 		float const breath = Noise(sec / 55.0f, in.Seed, 0x5101u);
 		float const swell = Noise(sec / 38.0f, in.Seed, 0x5102u);
-		float cover = 0.46f + 0.28f * (breath - 0.5f);
-		float gap_gain = Lerp(1.0f, 0.6f, night);
+		float cover = 0.48f + 0.28f * (breath - 0.5f);
+		float gap_gain = Lerp(0.85f, 0.50f, night);
 		float shade_depth = 1.0f;
 		float edge_gain = 1.0f;
-		float toxic_gain = (0.45f + 0.55f * swell) * Lerp(1.0f, 1.4f, night);
-		float toxic_cut = 0.64f - 0.12f * swell;
+		float toxic_gain = (0.14f + 0.18f * swell) * night;
+		float toxic_cut = 0.66f - 0.10f * swell;
 
 		switch (in.Event) {
 			case KIND_SPORE_BLOOM:
-				toxic_gain += 0.9f * level;
+				toxic_gain += 0.65f * level;
 				toxic_cut -= 0.16f * level;
 				break;
 			case KIND_TIB_GAS:
-				toxic_gain += 0.5f * level;
+				toxic_gain += 0.32f * level;
 				cover += 0.10f * level;
 				break;
 			case KIND_TIB_HAZE:
-				toxic_gain += 0.6f * level;
+				toxic_gain += 0.38f * level;
 				cover += 0.15f * level;
 				gap_gain *= 1.0f - 0.4f * level;
 				break;
@@ -200,14 +202,15 @@ namespace MutatedLook
 			case VARIANT_SHAFTS:
 				o.Split = 0.1f;
 				cover += 0.14f;
-				shade_depth *= 1.25f;
-				gap_gain *= 1.2f;
-				o.ShaftGain = 1.0f;
-				o.MidGain = 0.3f;
+				shade_depth *= 1.45f;
+				gap_gain *= 1.30f;
+				edge_gain *= 0.90f;
+				o.ShaftGain = 1.20f;
+				o.MidGain = 0.0f;
 				break;
 			default:
-				o.Split = 0.25f;
-				o.MidGain = 0.5f;
+				o.Split = 0.18f;
+				o.MidGain = 0.0f;
 				break;
 		}
 
@@ -222,12 +225,20 @@ namespace MutatedLook
 
 		o.Cover = std::clamp(cover, 0.05f, 0.85f);
 		o.GapGain = std::clamp(gap_gain, 0.0f, 1.5f);
-		o.ShadeDepth = std::clamp(shade_depth, 0.0f, 1.5f);
+		o.ShadeDepth = std::clamp(shade_depth, 0.0f, 1.85f);
 		o.EdgeGain = std::clamp(edge_gain, 0.0f, 1.5f);
 		o.ToxicGain = std::clamp(toxic_gain, 0.0f, 2.0f);
 		o.ToxicCut = std::clamp(toxic_cut, 0.3f, 0.8f);
 		o.Strength = keep;
 		return o;
+	}
+
+	// Zeroes the top cloud cutout layer parameters for scene rendering while keeping drifting cloud fields intact.
+	inline void Disable_Top_Cutout(Look & o)
+	{
+		o.ShadeDepth = 0.0f;
+		o.EdgeGain = 0.0f;
+		o.ShaftGain = 0.0f;
 	}
 
 	/// The heading of a layer on the ground plane (x, 2y screen axes) from the wind's screen direction, turned by veer.

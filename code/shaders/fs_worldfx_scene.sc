@@ -167,6 +167,9 @@ float Aurora_Warmth(vec2 g, float t)
 }
 
 #ifdef FX_MUTANT
+#ifndef FX_MUTANT_FIELD
+SAMPLER2D(s_fxMutant, 4);
+#endif
 /*
  * The Mutated environment's moving light (mutatedlook.h Look; zero strength draws nothing). Fields lie on the ground
  * plane (map pixels, rows doubled), so they stay on the ground as the view scrolls:
@@ -184,41 +187,20 @@ vec2 Mutant_Turn(vec2 p, float c, float s)
 	return vec2(p.x * c - p.y * s, p.x * s + p.y * c);
 }
 
-#ifdef FX_MUTANT_FIELD
-// Cloud density 0..1 at ground point g: two layers at two scales, turned against each other so neither shows its lattice.
-float Mutant_Cloud(vec2 g)
-{
-	float a = Aurora_Noise(Mutant_Turn(g * u_fxMutant[11].x + u_fxMutant[1].xy, 0.825, 0.565));
-	float b = Aurora_Noise(Mutant_Turn(g * u_fxMutant[11].y + u_fxMutant[1].zw, 0.622, -0.783));
-	float d = 0.64 * a + 0.36 * b;
-	float th = 0.5 + (0.5 - u_fxMutant[0].y) * 0.5;
-	return smoothstep(th - u_fxMutant[0].z, th + u_fxMutant[0].z, d);
-}
-#endif
-
 #if defined(FX_MUTANT) && !defined(FX_MUTANT_FIELD)
 vec3 Mutant_Light(vec3 c, vec2 at, float lo, float hi, out float bank_n)
 {
 	vec2 muv = (at + 0.5) * u_fxCopy.xy;
-	vec4 mf = texture2DLod(s_fxAtlas, vec2(muv.x, mix(muv.y, 1.0 - muv.y, u_fxTable.w)), 0.0);
-	float cloud = mf.r;
-	float rim = 1.0 - abs(2.0 * cloud - 1.0);
-	rim *= rim;
-	float shade_w = mix(cloud, lo, u_fxMutant[0].w);
-	float gap_w = mix(1.0 - cloud, hi, u_fxMutant[0].w);
+	vec4 mf = texture2DLod(s_fxMutant, vec2(muv.x, mix(muv.y, 1.0 - muv.y, u_fxTable.w)), 0.0);
+	float shade_w = lo * u_fxMutant[0].w;
+	float gap_w = hi * u_fxMutant[0].w;
 	vec3 one = vec3(1.0, 1.0, 1.0);
 	vec3 m = mix(one, u_fxMutant[2].rgb, clamp(gap_w * u_fxMutant[2].w, 0.0, 1.5));
-	m *= mix(one, u_fxMutant[3].rgb, clamp(shade_w * u_fxMutant[3].w, 0.0, 1.5));
-	m *= mix(one, u_fxMutant[4].rgb, clamp(rim * u_fxMutant[4].w, 0.0, 1.5));
 	float tox = mf.g * u_fxMutant[5].w * (1.0 - 0.5 * hi);
 	m *= mix(one, u_fxMutant[5].rgb, clamp(tox, 0.0, 1.5));
 	m *= mix(one, u_fxMutant[9].rgb, clamp((1.0 - lo - hi) * u_fxMutant[8].w, 0.0, 1.0));
 	m *= mix(one, u_fxMutant[7].rgb, u_fxMutant[6].w * (0.4 + 0.6 * shade_w));
 	c *= mix(one, m, u_fxMutant[0].x);
-	if (u_fxMutant[7].w > 0.0) {
-		float lum = dot(c, vec3(0.299, 0.587, 0.114));
-		c += u_fxMutant[8].rgb * (mf.b * u_fxMutant[7].w * u_fxMutant[0].x * smoothstep(0.02, 0.14, lum));
-	}
 	bank_n = mf.a;
 	return c;
 }
@@ -238,17 +220,54 @@ vec3 Atmos(vec3 c, vec2 at)
 	if (u_fxAtmos[4].w < 0.5) {
 		return c;
 	}
+	float bank_n = -1.0;
+#ifdef FX_MUTANT
+	vec3 c0 = c;
+	float lum0 = dot(c0, vec3(0.299, 0.587, 0.114));
+	float g_exc = c0.g - max(c0.r, c0.b);
+	float b_exc = c0.b - max(c0.r, c0.g);
+	float tib_prot = clamp(
+		smoothstep(0.08, 0.21, g_exc) * smoothstep(0.22, 0.44, lum0) +
+		smoothstep(0.06, 0.18, b_exc) * smoothstep(0.18, 0.40, lum0),
+		0.0, 1.0);
+	float vein_prot = smoothstep(0.14, 0.28, c0.r - c0.g) * smoothstep(0.24, 0.42, c0.r - c0.b);
+
+	// Option B (Red Zone: Rust & Ash) graded across actual TS terrain luminance (0.15..0.41) so sunlit ground
+	// receives the full scorching rust-amber sun grade while cliff/cloud shadows stay cool slate-umber.
+	float mut_k = clamp(u_fxMutant[0].x, 0.0, 1.0);
+	float day_k = clamp(1.0 - u_fxAtmos[9].w, 0.0, 1.0);
+	float sun_m = smoothstep(0.15, 0.41, lum0);
+	float shad_m = 1.0 - sun_m;
+	vec3 gs = u_fxAtmos[1].rgb / max(dot(u_fxAtmos[1].rgb, vec3(0.299, 0.587, 0.114)), 0.1);
+	vec3 gk = u_fxAtmos[0].rgb / max(dot(u_fxAtmos[0].rgb, vec3(0.299, 0.587, 0.114)), 0.1);
+	float rel_exp = mix(1.0, mix(0.86, 1.10, sun_m), day_k);
+	vec3 graded = c0 * rel_exp * (sun_m * gs + shad_m * gk);
+	graded = mix(graded, c0, 0.74 * tib_prot);
+	float grade_w = clamp(max(u_fxAtmos[0].w, mut_k), 0.0, 1.0);
+	c = mix(c0, graded, grade_w);
+
+	float lum = dot(c, vec3(0.299, 0.587, 0.114));
+	float desat_k = u_fxAtmos[2].x * (1.0 - 0.84 * tib_prot) * (1.0 - 0.65 * vein_prot);
+	c = mix(c, vec3(lum, lum, lum), desat_k);
+
+	float lo = 1.0 - smoothstep(0.0, 0.30, lum0);
+	float hi = smoothstep(0.45, 0.90, lum0);
+	if (mut_k > 0.0) {
+		c = Mutant_Light(c, at, lo, hi, bank_n);
+		float ml = max(dot(c, vec3(0.299, 0.587, 0.114)), 1.0e-3);
+		float mlc = min(ml, 1.0);
+		float ms = mlc * mlc * (3.0 - 2.0 * mlc);
+		float scurve_k = 0.35 * mut_k * (0.45 + 0.55 * day_k) * (1.0 - 0.50 * tib_prot);
+		c *= mix(1.0, ms / ml, scurve_k);
+		c += c0 * (0.09 * tib_prot * mut_k * day_k);
+	}
+#else
 	float lum = dot(c, vec3(0.299, 0.587, 0.114));
 	c = mix(c, vec3(lum, lum, lum), u_fxAtmos[2].x);
 	float lo = 1.0 - smoothstep(0.0, 0.30, lum);
 	float hi = smoothstep(0.55, 1.0, lum);
 	c *= mix(vec3(1.0, 1.0, 1.0), u_fxAtmos[0].rgb, lo * u_fxAtmos[0].w);
 	c *= mix(vec3(1.0, 1.0, 1.0), u_fxAtmos[1].rgb, hi * u_fxAtmos[1].w);
-	float bank_n = -1.0;
-#ifdef FX_MUTANT
-	if (u_fxMutant[0].x > 0.0) {
-		c = Mutant_Light(c, at, lo, hi, bank_n);
-	}
 #endif
 	if (u_fxAtmos[2].y > 0.0) {
 		// Banks drifting slowly over the map: fixed to the ground, without a period.
@@ -258,7 +277,12 @@ vec3 Atmos(vec3 c, vec2 at)
 			vec2 fg = (at + u_fxAtmos[6].zw) * vec2(1.0, 2.0);
 			n = 0.6 * Aurora_Noise(fg * (1.0 / 1400.0) + vec2(t * 0.012, t * 0.004)) + 0.4 * Aurora_Noise(fg * (1.0 / 610.0) + vec2(23.0 - t * 0.007, t * 0.009));
 		}
-		c = mix(c, u_fxAtmos[3].rgb, clamp(u_fxAtmos[2].y * mix(0.7, 1.2, n), 0.0, 0.62));
+#ifdef FX_MUTANT
+		float haze_mod = mix(0.95, 1.05, n);
+#else
+		float haze_mod = mix(0.7, 1.2, n);
+#endif
+		c = mix(c, u_fxAtmos[3].rgb, clamp(u_fxAtmos[2].y * haze_mod, 0.0, 0.62));
 	}
 	if (u_fxAtmos[5].x > 0.0) {
 		/*
@@ -390,18 +414,13 @@ void main()
 {
 	vec2 at = v_texcoord0 - 0.5;
 	vec2 g = (at + u_fxAtmos[6].zw) * vec2(1.0, 2.0);
-	float cloud = Mutant_Cloud(g);
+	float cloud = 0.0;
 	float tox_m = 0.0;
 	if (u_fxMutant[5].w > 0.0) {
 		float tox = Aurora_Noise(Mutant_Turn(g * u_fxMutant[11].z + u_fxMutant[6].xy, 0.951, 0.309));
 		tox_m = smoothstep(u_fxMutant[6].z, u_fxMutant[6].z + 0.18, tox);
 	}
 	float shaft_sq = 0.0;
-	if (u_fxMutant[7].w > 0.0) {
-		vec2 stepv = u_fxMutant[10].xy * u_fxMutant[11].w;
-		float shaft = (3.0 - Mutant_Cloud(g + stepv) - Mutant_Cloud(g + 2.0 * stepv) - Mutant_Cloud(g + 3.0 * stepv)) * (1.0 / 3.0);
-		shaft_sq = shaft * shaft;
-	}
 	float bank_n = 0.0;
 	if (u_fxAtmos[2].y > 0.0) {
 		float t = u_fxAtmos[2].w;

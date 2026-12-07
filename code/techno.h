@@ -517,6 +517,7 @@ class TechnoClass :	public RadioClass,
 		*/
 		virtual void Compute_CRC(CRCEngine &) const override;
 		virtual TechnoTypeClass const * Techno_Type_Class(void) const override;
+		bool Uses_Water_Surface_Only(void) const {return(TClass != NULL && TClass->Is_Naval_Water_Only());}
 
 		virtual bool Is_Move_Override(void) const;
 		virtual bool Is_Allowed_To_Recloak(void) const;
@@ -753,6 +754,7 @@ class TechnoClass :	public RadioClass,
 		void Remove_Damage_Particle(void);
 		bool Enter_Object_Nearby(void);
 		bool Move_To_Object_Nearby(void);
+		static void Play_Transport_Sound(TechnoClass const * transport, bool entering);
 
 		/*
 		**	Map entry and exit logic.

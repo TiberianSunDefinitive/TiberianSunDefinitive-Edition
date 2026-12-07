@@ -22,6 +22,7 @@
 #include "ccrand.h"
 #include "builtype.h"
 #include "cell.h"
+#include "cheats.h"
 #include "foot.h"
 #include "globals.h"
 #include "house.h"
@@ -508,7 +509,7 @@ bool AIOpportunity::Infantry_Ability(InfantryClass * soldier)
 		}
 		int zone = Map.Get_Cell_Zone(soldier->Center_Coord().As_Cell(), type->MZone, soldier->IsOnBridge);
 		BuildingClass * tech = Building_Within(soldier, 8, [house, zone](BuildingClass * building) {
-			return(Is_Tech(building->Class) && Is_Neutral(building) && AIVision::Is_Known(building, house) &&
+			return(Is_Tech(building->Class) && Is_Neutral(building) && !Cheats::Spares(building) && AIVision::Is_Known(building, house) &&
 				Map.Get_Cell_Zone(building->Center_Coord().As_Cell(), MZONE_NORMAL, false) == zone);
 		});
 		if (tech == NULL) {

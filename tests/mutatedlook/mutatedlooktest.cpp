@@ -55,10 +55,11 @@ int main()
 	Check(dusk.GapRgb[0] - dusk.GapRgb[2] > noon.GapRgb[0] - noon.GapRgb[2], "dusk light is deeper amber than noon's");
 	Check(dusk.ShadeRgb[2] - dusk.ShadeRgb[1] > noon.ShadeRgb[2] - noon.ShadeRgb[1], "dusk shade is more purple than noon's");
 	Check(night.GapRgb[2] > night.GapRgb[0] && night.GapGain < noon.GapGain, "night gaps are faint lilac, not amber");
-	Check(night.ToxicGain > noon.ToxicGain * 1.2f, "the green glow near the ground is stronger at night");
-	Check(Luma(noon.ShadeRgb) >= 0.78f && Luma(noon.GapRgb) <= 1.15f, "light and shade stay within reading range");
+	Check(noon.ToxicGain == 0.0f && noon.MidGain == 0.0f && night.ToxicGain > 0.10f, "calm daytime leaves zero green toxic blotch or midtone wash; faint ground luminescence shows at night");
+	Check(Luma(noon.ShadeRgb) >= 0.42f && Luma(noon.ShadeRgb) <= 0.60f && Luma(noon.GapRgb) <= 1.15f, "light and shade stay within reading range");
+	Check(noon.Soft < 0.05f, "cloud bank edges are sharp");
 
-	// Over a minute the cloud cover and the green bloom change noticeably, smoothly from one frame to the next.
+	// Over a few minutes the cloud cover and night ground luminescence breathe smoothly from one frame to the next.
 	float lo = 1.0f;
 	float hi = 0.0f;
 	float tlo = 9.0f;
@@ -67,15 +68,16 @@ int main()
 	Look prev = Evaluate(At(12.0f, 0.0));
 	for (int f = 1; f <= 15 * 180; f++) {
 		Look const now = Evaluate(At(12.0f, f / 15.0));
+		Look const now_night = Evaluate(At(1.0f, f / 15.0));
 		lo = std::fmin(lo, now.Cover);
 		hi = std::fmax(hi, now.Cover);
-		tlo = std::fmin(tlo, now.ToxicGain);
-		thi = std::fmax(thi, now.ToxicGain);
+		tlo = std::fmin(tlo, now_night.ToxicGain);
+		thi = std::fmax(thi, now_night.ToxicGain);
 		step = std::fmax(step, std::fabs(now.Cover - prev.Cover));
 		prev = now;
 	}
 	Check(hi - lo > 0.08f, "the cloud cover changes over a few minutes");
-	Check(thi - tlo > 0.15f, "the green bloom swells and fades");
+	Check(thi - tlo > 0.05f, "the night ground luminescence swells and fades");
 	Check(step < 0.002f, "no jump between frames");
 	Check(Evaluate(At(12.0f, 300.0)).Cover == Evaluate(At(12.0f, 300.0)).Cover, "the look is a pure function of time");
 
@@ -111,14 +113,15 @@ int main()
 	storm.StormKeep = 0.5f;
 	Check(Evaluate(storm).Strength == 0.5f, "a rising storm thins it");
 
-	// Variants differ clearly. The owner chose the shafts look (2026-12-05); it plays with no bench key.
-	Check(Input{}.Look == VARIANT_SHAFTS && VARIANT_DEFAULT == VARIANT_SHAFTS, "the light shafts look is the default");
-	Check(Evaluate(At(12.0f, 100.0, VARIANT_DEFAULT)).ShaftGain > 0.5f, "the default look draws light shafts");
+	// Variants differ clearly. Option B (Red Zone Rust & Ash) defaults to clean VARIANT_FILTERED; bench variants stay selectable.
+	Check(Input{}.Look == VARIANT_FILTERED && VARIANT_DEFAULT == VARIANT_FILTERED, "the clean Red Zone filtered look is the default");
+	Check(Evaluate(At(12.0f, 100.0, VARIANT_DEFAULT)).ShaftGain == 0.0f, "the default look retires legacy dark-blotch shafts");
 	Look const split = Evaluate(At(12.0f, 100.0, VARIANT_SPLIT));
 	Look const shafts = Evaluate(At(12.0f, 100.0, VARIANT_SHAFTS));
-	Check(noon.ShaftGain == 0.0f && split.ShaftGain == 0.0f && shafts.ShaftGain > 0.5f, "only the shafts variant draws light shafts");
+	Check(noon.ShaftGain == 0.0f && split.ShaftGain == 0.0f && shafts.ShaftGain > 0.5f, "only the shafts bench variant draws legacy shafts");
 	Check(split.Split > noon.Split + 0.3f && split.ShadeDepth < noon.ShadeDepth, "the split-tone variant shades by the picture's tones, not by cloud");
 	Check(shafts.Cover > noon.Cover && shafts.ShadeDepth > noon.ShadeDepth, "the shafts variant has denser, darker cloud");
+	Check(shafts.ShadeDepth >= 1.45f && with(Atmosphere::KIND_RAIN, 1.0f).ShadeDepth <= 1.85f, "shafts shade depth reaches deeper contrast within cap");
 	Input bad = At(12.0f, 100.0);
 	bad.Look = static_cast<Variant>(9);
 	Check(Evaluate(bad).ShaftGain == shafts.ShaftGain, "an out-of-range variant is clamped");

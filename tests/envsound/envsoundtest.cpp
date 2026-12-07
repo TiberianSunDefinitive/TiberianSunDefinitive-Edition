@@ -219,6 +219,89 @@ int main()
 	}
 	Check(playing == 2 && sea == 0, "the cap keeps the two strongest water sources");
 
+	// Family mapping for water caves, swamp, and the new biome family.
+	Check(Family_Of(KIND_CAVE) == FAMILY_WATER, "water caves belong to the water family");
+	Check(Family_Of(KIND_SWAMP) == FAMILY_CONTAMINATED, "swamp belongs to the contaminated family");
+	Check(Family_Of(KIND_TREES) == FAMILY_BIOME && Family_Of(KIND_ICE) == FAMILY_BIOME && Family_Of(KIND_SAND) == FAMILY_BIOME,
+		"trees, ice and sand belong to the biome family");
+
+	// New cell facts: weights, accumulation, and shroud suppression.
+	{
+		Block b;
+		CellFacts visible;
+		visible.Swamp = true;
+		visible.Cave = true;
+		visible.Tree = true;
+		visible.Ice = true;
+		visible.Sand = true;
+		Add_Cell(b, 3, 4, visible);
+		Check(std::fabs(b.K[KIND_SWAMP].Weight - 1.0f) < 1e-4f, "swamp cell adds unit weight");
+		Check(std::fabs(b.K[KIND_CAVE].Weight - CAVE_WEIGHT) < 1e-4f, "water cave cell adds CAVE_WEIGHT");
+		Check(std::fabs(b.K[KIND_TREES].Weight - TREE_WEIGHT) < 1e-4f, "tree cell adds TREE_WEIGHT");
+		Check(std::fabs(b.K[KIND_ICE].Weight - 1.0f) < 1e-4f, "ice cell adds unit weight");
+		Check(std::fabs(b.K[KIND_SAND].Weight - 1.0f) < 1e-4f, "sand cell adds unit weight");
+
+		Block shrouded;
+		CellFacts hidden = visible;
+		hidden.Hidden = true;
+		Add_Cell(shrouded, 3, 4, hidden);
+		Check(shrouded.K[KIND_SWAMP].Weight == 0.0f && shrouded.K[KIND_CAVE].Weight == 0.0f
+			&& shrouded.K[KIND_TREES].Weight == 0.0f && shrouded.K[KIND_ICE].Weight == 0.0f
+			&& shrouded.K[KIND_SAND].Weight == 0.0f,
+			"shrouded cells count nothing for swamp, cave or biome terrain");
+
+		// Gather swamp, cave, trees, ice, and sand sources cleanly.
+		std::vector<Block> grid(size_t(BW) * BH);
+		grid[0] = b;
+		std::vector<Source> extra;
+		for (int k : {KIND_SWAMP, KIND_CAVE, KIND_TREES, KIND_ICE, KIND_SAND}) {
+			Gather(grid, BW, {Spot{0, 1.0f}}, k, 1, 24.0f, extra);
+		}
+		Check(Find(extra, KIND_SWAMP, 3.5f, 4.5f, 0.1f) != nullptr
+			&& Find(extra, KIND_CAVE, 3.5f, 4.5f, 0.1f) != nullptr
+			&& Find(extra, KIND_TREES, 3.5f, 4.5f, 0.1f) != nullptr
+			&& Find(extra, KIND_ICE, 3.5f, 4.5f, 0.1f) != nullptr
+			&& Find(extra, KIND_SAND, 3.5f, 4.5f, 0.1f) != nullptr,
+			"gather produces swamp, cave, tree, ice and sand sources");
+	}
+
+	// Biome family cap: keeps the two strongest biome sources.
+	{
+		std::vector<Voice> biome_voices(4);
+		Update_Family(biome_voices, {
+			Made(KIND_TREES, 2, 2, 0.7f, 0.7f),
+			Made(KIND_SAND, 10, 10, 0.5f, 0.5f),
+			Made(KIND_ICE, 18, 18, 0.25f, 0.25f)
+		}, 2, t, 0.1f);
+		int biome_playing = 0, ice_playing = 0;
+		for (Voice const & v : biome_voices) {
+			if (v.Kind != KIND_NONE) biome_playing++;
+			if (v.Kind == KIND_ICE) ice_playing++;
+		}
+		Check(biome_playing == 2 && ice_playing == 0, "biome cap keeps the two strongest biome sources");
+	}
+
+	// Zoom detail gain: 0 at <= 1.10x, smooth inside (1.10, 2.00), 1 at >= 2.00x, monotonic non-decreasing.
+	Check(Zoom_Detail_Gain(0.5f) == 0.0f && Zoom_Detail_Gain(1.0f) == 0.0f && Zoom_Detail_Gain(1.10f) == 0.0f,
+		"zoom detail gain stays zero up to 1.10x zoom");
+	Check(Zoom_Detail_Gain(1.55f) > 0.0f && Zoom_Detail_Gain(1.55f) < 1.0f,
+		"zoom detail gain is strictly in (0, 1) at 1.55x zoom");
+	Check(Zoom_Detail_Gain(2.0f) == 1.0f && Zoom_Detail_Gain(4.0f) == 1.0f,
+		"zoom detail gain reaches full 1.0 by 2.0x zoom");
+	{
+		bool mono = true;
+		float prev = Zoom_Detail_Gain(1.0f);
+		for (int i = 1; i <= 60; i++) {
+			float const cur = Zoom_Detail_Gain(1.0f + 0.05f * (float)i);
+			if (cur < prev - 1e-6f) {
+				mono = false;
+				break;
+			}
+			prev = cur;
+		}
+		Check(mono, "zoom detail gain is monotonic non-decreasing across [1.0, 4.0]");
+	}
+
 	std::printf("%s\n", Failures == 0 ? "envsound: all checks passed" : "envsound: FAILURES");
 	return(Failures == 0 ? 0 : 1);
 }

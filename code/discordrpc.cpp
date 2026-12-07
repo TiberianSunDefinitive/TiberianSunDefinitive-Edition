@@ -16,6 +16,7 @@
 #include "dbgprint.h"
 #include "discordjoin.h"
 #include "discordpolicy.h"
+#include "discordsocial.h"
 #include "gamemode.h"
 #include "shellcncnet.h"
 #include "spawner.h"
@@ -237,6 +238,11 @@ void Register_Launch(std::string const & app_id)
 void Queue_Events(std::vector<DiscordJoin::EventType> & events)
 {
 	if (events.empty()) return;
+	for (DiscordJoin::EventType const & event : events) {
+		if (event.Kind == DiscordJoin::EventType::Error) {
+			DebugString("Discord: IPC error %d: %s\n", event.ErrorCode, event.ErrorMessage.empty() ? "unknown" : event.ErrorMessage.c_str());
+		}
+	}
 	std::lock_guard<std::mutex> guard(Lock);
 	for (DiscordJoin::EventType & event : events) {
 		if (event.Kind != DiscordJoin::EventType::Join && event.Kind != DiscordJoin::EventType::JoinRequest) continue;
@@ -349,9 +355,13 @@ DiscordPolicy::PlanType Plan(DiscordSettingsType const & settings)
 }
 
 
+bool PostShuttingDown = false;
+
+
 // Applies the player's switch and the application ID on the calling thread, which owns the settings.
 void Post(WantType want, bool urgent = false)
 {
+	if (PostShuttingDown) return;
 	if (!SettingsRead) {
 		Discord_Load_Settings();
 	}
@@ -366,6 +376,15 @@ void Post(WantType want, bool urgent = false)
 		want = WantType();
 	} else if (want.Invites) {
 		want.Party = PartyWanted;
+	}
+
+	if (DiscordSocial::Bridge_Installed()) {
+		if (!want.Show) {
+			DiscordSocial::Clear_Presence();
+		} else {
+			DiscordSocial::Set_Presence(want.Details.c_str(), want.State.c_str(), want.Started, want.Party, want.Invites);
+		}
+		return;
 	}
 
 	std::lock_guard<std::mutex> guard(Lock);
@@ -450,6 +469,9 @@ void Discord_Change_Settings(bool status, bool invites)
 	settings.Invites = invites;
 	Discord_Store_Settings(settings);
 	Discord_Refresh();
+	if (DiscordSocial::Bridge_Installed()) {
+		DiscordSocial::Pump();
+	}
 }
 
 
@@ -531,42 +553,67 @@ void Discord_Clear_Party(void)
 }
 
 
-void Discord_Pump(void)
+static void Dispatch_Join_Event(DiscordJoin::EventType const & event, ULONGLONG now)
 {
-	std::deque<InboxType> events;
-	{
-		std::lock_guard<std::mutex> guard(Lock);
-		if (!Inbox.empty()) events.swap(Inbox);
+	if (event.Kind == DiscordJoin::EventType::Join) {
+		if (Joiner.On_Join_Event(event.Secret, now)) {
+			DebugString("Discord: join invitation received\n");
+		} else {
+			DebugString("Discord: join event dropped\n");
+		}
+	} else if (event.Kind == DiscordJoin::EventType::JoinRequest && PartyHosting) {
+		if (Requests.Add(event.UserId, event.UserName, now)) {
+			DebugString("Discord: join request received\n");
+		} else {
+			DebugString("Discord: join request dropped\n");
+		}
 	}
+}
+
+
+void Discord_Poll_Join(void)
+{
+	if (PostShuttingDown) return;
 	if (!SettingsRead) {
 		Discord_Load_Settings();
 	}
-	if (!Plan(Settings).Invites) {
+	bool const social = DiscordSocial::Bridge_Installed();
+	if (social) {
+		DiscordSocial::Pump();
+	}
+	std::deque<InboxType> events;
+	std::vector<DiscordJoin::EventType> social_events;
+	if (social) {
+		DiscordSocial::Poll_Join_Events(social_events);
+	} else {
+		std::lock_guard<std::mutex> guard(Lock);
+		if (!Inbox.empty()) events.swap(Inbox);
+	}
+	bool const invites_allowed = Plan(Settings).Invites;
+	if (!invites_allowed) {
 		events.clear();
+		social_events.clear();
 		Requests.Clear();
 	}
 	ULONGLONG now = GetTickCount64();
-	if (!events.empty()) {
+	if (!events.empty() || !social_events.empty()) {
 		Joiner.Set_Local(Network_Build_Id(), Rulesets::Lobby_Hash());
+	}
+	for (DiscordJoin::EventType const & event : social_events) {
+		Dispatch_Join_Event(event, now);
 	}
 	for (InboxType const & item : events) {
 		if (now - item.At > EVENT_LIFE_MS) continue;
-		if (item.Event.Kind == DiscordJoin::EventType::Join) {
-			if (Joiner.On_Join_Event(item.Event.Secret, now)) {
-				DebugString("Discord: join invitation received\n");
-			} else {
-				DebugString("Discord: join event dropped\n");
-			}
-		} else if (item.Event.Kind == DiscordJoin::EventType::JoinRequest && PartyHosting) {
-			if (Requests.Add(item.Event.UserId, item.Event.UserName, now)) {
-				DebugString("Discord: join request received\n");
-			} else {
-				DebugString("Discord: join request dropped\n");
-			}
-		}
+		Dispatch_Join_Event(item.Event, now);
 	}
 	Joiner.Tick(now);
 	Requests.Expire(now);
+}
+
+
+void Discord_Pump(void)
+{
+	Discord_Poll_Join();
 }
 
 
@@ -582,14 +629,24 @@ DiscordJoin::RequestBook & Discord_Requests(void)
 }
 
 
-void Discord_Answer_Request(bool accept)
+void Discord_Reply_Join(bool accept)
 {
 	DiscordJoin::RequestBook::RequestType request;
 	if (!Requests.Front(request)) return;
 	Requests.Remove_Front();
+	if (DiscordSocial::Bridge_Installed()) {
+		DiscordSocial::Reply_Join(request.UserId, accept);
+		return;
+	}
 	std::lock_guard<std::mutex> guard(Lock);
 	if (Replies.size() < 8) Replies.push_back({request.UserId, accept});
 	Wake.notify_all();
+}
+
+
+void Discord_Answer_Request(bool accept)
+{
+	Discord_Reply_Join(accept);
 }
 
 
@@ -597,7 +654,12 @@ void Discord_Shutdown(void)
 {
 	Last = WantType();
 	PartyWanted = DiscordJoin::PartyType();
+	PartyHosting = false;
+	if (DiscordSocial::Bridge_Installed()) {
+		DiscordSocial::Shutdown();
+	}
 	Post(WantType(), true);
+	PostShuttingDown = true;
 	std::unique_lock<std::mutex> guard(Lock);
 	if (!Started) return;
 	unsigned const wanted = Posted;

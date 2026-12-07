@@ -11,7 +11,37 @@
 
 #include "gpupost.h"
 
+#include <algorithm>
 #include <cstdint>
+
+static constexpr int GPU_LIGHT_TILE_BATCH_MAX = 16000;
+
+/// Number of transient VB/IB batches needed to submit `total` tiles within 16-bit index limits.
+inline int GpuLight_Tile_Batch_Count(int total, int batch_max = GPU_LIGHT_TILE_BATCH_MAX)
+{
+	if (total <= 0 || batch_max <= 0) {
+		return 0;
+	}
+	return (total + batch_max - 1) / batch_max;
+}
+
+/// Start index and tile count for batch `batch_index` when chunking `total` tiles by `batch_max`.
+inline void GpuLight_Tile_Batch_Bounds(int total, int batch_index, int batch_max, int & start, int & count)
+{
+	if (total <= 0 || batch_index < 0 || batch_max <= 0) {
+		start = 0;
+		count = 0;
+		return;
+	}
+	int const offset = batch_index * batch_max;
+	if (offset >= total) {
+		start = 0;
+		count = 0;
+		return;
+	}
+	start = offset;
+	count = std::min(batch_max, total - offset);
+}
 
 /*
  * GPU world view light pass (modernization/docs/gpu_lighting.md). Render-only.
@@ -60,7 +90,7 @@ enum {
 	GPU_LIGHT_NOT_UNITS = 8,	// Never lights vehicle pixels lit per pixel (spill lights, which the per-object light never took).
 	GPU_LIGHT_LAMP = 16,		// POINT: a lamp on structure art; lights the ground, units and trees, not building bodies.
 	GPU_LIGHT_LAMP_KEY = 32,	// With GPU_LIGHT_LAMP: a building's key light from the lamps near it; lights only that building (ScreenX, ScreenY: footprint lat and dep centre), in screen space by its baked normals.
-	GPU_LIGHT_PANEL = 64,		// POINT: a lamp panel's pool (light posts): mostly the way the panel faces (DirX, DirY), multiplies the colour under it as tower pools do, not on building bodies.
+	GPU_LIGHT_PANEL = 64,		// POINT: a lamp post downlight (diffused circular ground glow, gentle forward hood bias, screen-blended).
 	GPU_LIGHT_SOFT = 128,		// POINT: a broad glow (Tiberium): a smooth bell over the distance on the light's own level, read from the pixel's screen row, not from the sprite's depth key that steps once per cell.
 	GPU_LIGHT_OWN_FALLOFF = 256	// POINT: keeps its own (1 - d^2)^2 falloff under the spotlight styles instead of the tower pool's flat top; the blend is still the pool's (fires).
 };
@@ -199,14 +229,14 @@ namespace GpuLightLook {
 	static constexpr float LAMP_LIFT_MAX = 0.38f;
 	/*
 	 * Light posts (d22, tactical.cpp; fs_worldlight.sc GPU_LIGHT_PANEL): the rules light of a post comes from its lamp
-	 * panels, found in the post's art (GALITE frame 0: two pale panels either side of the head, facing +Y and +X, 20 px
-	 * above the foot). Each panel shows a flare and throws one pool from its height, most of it the way it faces.
+	 * panels, found in the post's art (GALITE frame 0: two pale panels either side of the head, facing +Y and +X, 19 px
+	 * above the foot). Each panel shows a flare and throws a softly diffused circular downlight pool from head height.
 	 */
-	static constexpr float PANEL_REACH = 1000.0f;		// Leptons (the old ground glow reached 1400 from the ground).
-	static constexpr float PANEL_SHARE = 0.60f;			// Each panel's strength, share of the old rules light.
-	static constexpr float PANEL_BACK = 0.25f;			// Share thrown straight behind the panel (cos lobe ((1 + cos) / 2)^2 above it).
-	static constexpr float PANEL_OUT = 40.0f;			// Leptons the panel stands out from the post's centre.
-	static constexpr float PANEL_ROWS = 19.0f;			// Screen rows the panels stand above the post's foot (the cell centre).
+	static constexpr float PANEL_REACH = 1152.0f;		// Leptons (4.5x cell reach, 1.5x original 768 pool, wide feathered skirt to zero).
+	static constexpr float PANEL_SHARE = 0.54f;			// Each panel's strength, tuned so two panels combine cleanly with multiplicative ground tint.
+	static constexpr float PANEL_BACK = 0.78f;			// Residual share behind the arm so the pool diffuses seamlessly round the pole.
+	static constexpr float PANEL_OUT = 40.0f;			// Leptons the panel overhangs from the post's centre.
+	static constexpr float PANEL_ROWS = 22.0f;			// Screen rows the panels stand above the post's foot (the cell centre).
 	/*
 	 * Unit shadows from lights (2026-11-15, fs_worldlight.sc Caster_Occ, tactical.cpp
 	 * Gpu_Light_Object). Each vehicle, aircraft or infantryman casts from its CAST_LIGHTS
@@ -508,4 +538,4 @@ bool GpuLight_Get_Occluder_Texture(uint16_t * idx);
 int const GPU_LIGHT_BLOOM_VIEWS = 7;
 bool GpuLight_Hdr_Wanted(void);
 bool GpuLight_Submit_Hdr(uint16_t energy_view, uint16_t const * bloom_views, int world_w, int world_h, uint16_t depth_tex_idx, uint16_t color_tex_idx, GpuPostRect const * pieces, int piece_count, int origin_x, int origin_y);
-bool GpuLight_Submit_Hdr_Resolve(uint16_t view_id, uint16_t scene_tex_idx, int origin_x, int origin_y, GpuPostRect const * pieces, int piece_count, float brightness);
+bool GpuLight_Submit_Hdr_Resolve(uint16_t view_id, uint16_t scene_tex_idx, int scene_w, int scene_h, int origin_x, int origin_y, GpuPostRect const * pieces, int piece_count, float brightness);

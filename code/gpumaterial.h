@@ -218,3 +218,6 @@ void GpuMaterial_Stats(int * packs, int * entries, int * decoded, size_t * resid
 
 /// How many pack entries carry this material id (GpuMaterialLook::MAT_*); 0 before the packs are indexed.
 int GpuMaterial_Entries_Of(int category);
+
+/// Clears indexed packs, matched shape state, and decoded cache (used by tests).
+void GpuMaterial_Reset(void);

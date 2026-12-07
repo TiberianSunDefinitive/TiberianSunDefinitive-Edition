@@ -53,18 +53,23 @@
 #include "bullet.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "combat.h"
 #include "cheats.h"
 #include "crc.h"
 #include "data.h"
 #include "dbgprint.h"
 #include "globals.h"
 #include "house.h"
+#include "houstype.h"
 #include "incdec.h"
 #include "infantry.h"
 #include "infatype.h"
 #include "aircraft.h"
+#include "airctype.h"
 #include "anim.h"
 #include "foot.h"
+#include "gamemode.h"
+#include "techcapture.h"
 #include "techtype.h"
 #include "inline.h"
 #include "ion.h"
@@ -79,6 +84,7 @@
 #include "savestream.h"
 #include "scenario.h"
 #include "session.h"
+#include "spatialaudio.h"
 #include "sun.h"
 #include "suprtype.h"
 #include "swizzle.h"
@@ -842,7 +848,7 @@ bool SuperClass::Is_Unaffordable(void) const
 /// </summary>
 bool SuperClass::Is_Storm_Bound(void) const
 {
-	if (Class == NULL || !Class->IsSupportPower || !RuleGate::Ion_Storm_Rules() || !IonStormClass::Is_Ion_Storm_Active()) {
+	if (Class == NULL || !Class->IsSupportPower || !Rulesets::Is_Definitive() || !IonStormClass::Is_Ion_Storm_Active()) {
 		return(false);
 	}
 	if (Class->Type == SUPER_RADAR_SCAN) {
@@ -852,7 +858,10 @@ bool SuperClass::Is_Storm_Bound(void) const
 		return(false);
 	}
 	TechnoTypeClass const * craft = (Class->Type == SUPER_SUPPORT_DROP) ? Class->Transport : Class->Aircraft;
-	return(craft != NULL && !craft->IsHunterSeeker && !craft->IsDropship);
+	if (craft == NULL) {
+		return(false);
+	}
+	return(TechCapture::Support_Craft_Storm_Bound(craft->IsHunterSeeker, craft->IsDropship, RuleGate::Ion_Storm_Rules()));
 }
 
 
@@ -1097,10 +1106,99 @@ bool SuperClass::Is_Shielded_Dropship(ObjectClass const * object)
 /// (Support_Leaves). Call once per frame from the unit's AI.
 /// </summary>
 /// <returns>bool; Was the unit removed? If so, the caller must stop processing it.</returns>
+// Drops the seeding warhead straight down onto the target cell so strafe flight physics
+// cannot release it several cells short of the player's aim point.
+static void Deliver_Seed_Bomb(AircraftClass * craft, Coord const & drop_coord)
+{
+	if (craft == NULL) {
+		return;
+	}
+	WeaponDataStruct const * wdata = craft->Get_Class_Weapon_Data(0);
+	WeaponTypeClass const * weapon = (wdata != NULL) ? wdata->Weapon : NULL;
+	int firepower = (weapon != NULL) ? weapon->Attack : 0;
+	if (firepower > 0 && craft->House != NULL) {
+		firepower = (int)(craft->House->FirepowerBias * craft->FirepowerBias * firepower);
+	}
+	if (weapon != NULL && weapon->Sound.Count() > 0) {
+		Sound_Effect((VocType)weapon->Sound.Pick(craft->SoundRandomSeed), craft->PositionCoord);
+	}
+
+	bool detonated = false;
+	if (weapon != NULL && weapon->Bullet != NULL) {
+		BulletClass * bullet = Create_Bullet(weapon->Bullet, craft->ArchiveTarget, craft, firepower,
+			weapon->WarheadPtr, weapon->MaxSpeed, weapon->Range, weapon->IsBright);
+		if (bullet != NULL) {
+			Coord start = drop_coord;
+			int const ground = Map.Get_Height_GL(drop_coord);
+			start.Z = std::max(ground + LEVEL_LEPTON_H / 2, std::min(craft->PositionCoord.Z, ground + LEVEL_LEPTON_H));
+			TVelocity3D<double> const drop_vel(0.0, 0.0, -(double)std::max(80, (int)weapon->MaxSpeed));
+			if (bullet->Unlimbo(start, drop_vel)) {
+				detonated = true;
+			} else {
+				delete bullet;
+			}
+		}
+	}
+	if (!detonated && weapon != NULL && weapon->WarheadPtr != NULL) {
+		Explosion_Damage(drop_coord, firepower, craft, weapon->WarheadPtr, true);
+	}
+
+	craft->Ammo = 0;
+	craft->IsToSpendAmmo = false;
+	craft->ArchiveTarget = NULL;
+	craft->Assign_Target(NULL);
+	craft->Assign_Destination(NULL);
+	craft->Assign_Mission(MISSION_RETREAT);
+	craft->Commence();
+	craft->IdleTimer = SUPPORT_IDLE_LIMIT;
+}
+
+
+static bool Update_Seed_Sortie(AircraftClass * craft)
+{
+	if (craft == NULL) {
+		return(false);
+	}
+	if (craft->Ammo > 0 && craft->ArchiveTarget != NULL) {
+		Coord const drop_coord = craft->ArchiveTarget->Center_Coord();
+		int const drop_range = std::max(CELL_LEPTON / 2, craft->Locomotion->Apparent_Speed() + 16);
+		int const dist2d = Point2D(craft->PositionCoord).Distance_To(Point2D(drop_coord));
+		if (dist2d <= drop_range) {
+			Deliver_Seed_Bomb(craft, drop_coord);
+			return(false);
+		}
+		if (craft->CurrentMission != MISSION_HARMLESS) {
+			craft->Assign_Mission(MISSION_HARMLESS);
+			craft->Assign_Target(NULL);
+			craft->Assign_Destination(NULL);
+			craft->Commence();
+		}
+		if (!craft->Locomotion->Is_Moving()) {
+			Coord air_dest = drop_coord;
+			air_dest.Z = Map.Get_Height_GL(drop_coord) + craft->Class->Flight_Level();
+			craft->Locomotion->Move_To(air_dest);
+		}
+		return(true);
+	}
+	if (craft->Ammo == 0 && craft->CurrentMission == MISSION_HARMLESS) {
+		craft->Assign_Target(NULL);
+		craft->Assign_Destination(NULL);
+		craft->Assign_Mission(MISSION_RETREAT);
+		craft->Commence();
+	}
+	return(false);
+}
+
+
 bool SuperClass::Support_Loaner_AI(FootClass * foot)
 {
 	if (!Is_Support_Loaner(foot) || foot->IsInLimbo || !foot->IsActive || foot->Strength <= 0) {
 		return(false);
+	}
+
+	SuperWeaponTypeClass const * power = SuperWeaponTypeClass::Support_Power_Of(foot->TClass);
+	if (power != NULL && power->Type == SUPER_SEED_TIBERIUM && power->Aircraft == foot->TClass && foot->RTTI == RTTI_AIRCRAFT) {
+		Update_Seed_Sortie((AircraftClass *)foot);
 	}
 
 	// Is_Moving is an aircraft's intent and stays set while it hovers, so only real motion counts.
@@ -1114,7 +1212,6 @@ bool SuperClass::Support_Loaner_AI(FootClass * foot)
 
 	// The idle handling of a loaner with cargo and no team is to unload, unless nobody aboard can get out here.
 	if (foot->Cargo.Is_Something_Attached()) {
-		SuperWeaponTypeClass const * power = SuperWeaponTypeClass::Support_Power_Of(foot->TClass);
 		if (power == NULL || power->Transport != foot->TClass || Support_Passengers_Can_Leave(power, foot->Get_Coord().As_Cell())) {
 			foot->IdleTimer = SUPPORT_IDLE_LIMIT;
 			foot->Enter_Idle_Mode();
@@ -1208,6 +1305,9 @@ AbstractClass * SuperClass::Support_Next_Target(FootClass const * foot)
 		return(NULL);
 	}
 	CellClass * centre = (CellClass *)foot->ArchiveTarget;
+	if (power->Type == SUPER_SEED_TIBERIUM) {
+		return(NULL);
+	}
 	if (power->Type == SUPER_AIR_RAID) {
 		TechnoClass * enemy = Support_Area_Target(centre->Fetch_CellID(), power->Area_Radius(foot->House), foot->House);
 		if (enemy != NULL) {
@@ -1240,8 +1340,10 @@ int SuperClass::Launch_Support_Aircraft(Cell const & cell, AbstractClass * targe
 			return(sent);
 		}
 		craft->IsALoaner = true;
+		craft->IsTeamRecruitable = false;
+		craft->IsAutocreateRecruitable = false;
 		craft->IdleTimer = SUPPORT_IDLE_LIMIT;
-		craft->ArchiveTarget = &Map[cell];
+		craft->ArchiveTarget = (Class->Type == SUPER_SEED_TIBERIUM) ? NULL : &Map[cell];
 		craft->FirepowerBias *= strength;
 
 		// Off the radar map an aircraft never moves (FlyLocomotionClass::Movement_AI), so it would hang there with its load.
@@ -1256,9 +1358,20 @@ int SuperClass::Launch_Support_Aircraft(Cell const & cell, AbstractClass * targe
 			delete craft;
 			continue;
 		}
-		craft->Assign_Mission(MISSION_ATTACK);
-		craft->Assign_Target(target);
-		craft->Commence();
+		if (Class->Type == SUPER_SEED_TIBERIUM) {
+			Coord dest = target->Center_Coord();
+			dest.Z = Map.Get_Height_GL(dest) + craft->Class->Flight_Level();
+			craft->Assign_Mission(MISSION_HARMLESS);
+			craft->Assign_Target(NULL);
+			craft->Assign_Destination(NULL);
+			craft->Commence();
+			craft->ArchiveTarget = &Map[cell];
+			craft->Locomotion->Move_To(dest);
+		} else {
+			craft->Assign_Mission(MISSION_ATTACK);
+			craft->Assign_Target(target);
+			craft->Commence();
+		}
 		sent++;
 	}
 	return(sent);
@@ -1473,6 +1586,22 @@ void SuperClass::Place(Cell const & cell, bool player)
 				(char const *)House->IniName, Class->Name(), (int)cell.X, (int)cell.Y, reveal, maps ? "yes" : "no",
 				unmapped - Radar_Scan_Unmapped(cell, reveal));
 			Support_Sounds(Class, House, cell);
+			if (PlayerPtr != NULL && !PlayerPtr->IsObserver && House != PlayerPtr && (!PlayerPtr->Is_Ally(House) || !House->Is_Ally(PlayerPtr))) {
+				static int _last_radar_alert_frame = -1000;
+				if ((int)Frame < _last_radar_alert_frame || (int)Frame - _last_radar_alert_frame >= TICKS_PER_SECOND) {
+					_last_radar_alert_frame = (int)Frame;
+					bool const is_nod = (PlayerPtr->Class != NULL && PlayerPtr->Class->Side == SIDE_NOD) || PlayerPtr->ActLike == HOUSE_BAD;
+					char const * const alert_wav = is_nod ? "Ambient\\mradar5.wav" : "Ambient\\mradar1.wav";
+					if (Spatial.Play_Ui_Wav(alert_wav, 1.0f) == SpatialAudio::INVALID_EMITTER) {
+						VocType const fallback = (Class->EffectSound != VOC_NONE)
+							? Class->EffectSound
+							: ((Class->LaunchSound != VOC_NONE) ? Class->LaunchSound : Rule->RadarOn);
+						if (fallback != VOC_NONE) {
+							Sound_Effect(fallback);
+						}
+					}
+				}
+			}
 			RangeRing_Note_Scan(cell, reveal, House);
 			if (player) {
 				Map.IsTargettingMode = SUPER_NONE;

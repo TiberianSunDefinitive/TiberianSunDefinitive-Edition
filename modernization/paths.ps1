@@ -8,7 +8,7 @@
 # $SunMod ($SunDev\modernization), $SunEngine ($SunDev\OpenTS-src), $SunWorktrees ($SunDev\_worktrees).
 # Order: environment variable SUN_GAME_DIR / SUN_DEV_DIR / SUN_WORK_DIR / SUN_DIST_DIR, then paths.json, then the literals below.
 # Paths come back with backslashes and no trailing separator.
-$_sunDefaults = @{ game = 'C:/Westwood/SUN'; dev = 'C:/Westwood/SUN'; work = 'C:/Westwood/SUN'; dist = 'C:/Westwood/SUN-dist'; media = '' }
+$_sunDefaults = @{ game = 'C:/Westwood/SUN'; dev = 'C:/Westwood/SUN-dev'; work = 'C:/Westwood/SUN-dev/work'; dist = 'C:/Westwood/SUN-dev/dist'; media = '' }
 $_sunJson = Join-Path $PSScriptRoot 'paths.json'
 if (Test-Path -LiteralPath $_sunJson) {
     try {

@@ -28,6 +28,7 @@
 #include "computerlevel.h"
 #include "data.h"
 #include "discordrpc.h"
+#include "discordsocial.h"
 #include "dbgprint.h"
 #include "globals.h"
 #include "houstype.h"
@@ -47,6 +48,7 @@
 #include "shellsetup.h"
 #include "spawner.h"
 #include "voc.h"
+#include "winstub.h"
 #include "xsurface.h"
 
 #include <winsock.h>
@@ -1006,6 +1008,7 @@ class CnCNetClientClass
 		void Say(std::string const & text);
 		void Change_Nick(std::string const & nick);
 		void Add_Note(std::string const & text) {Add_Log(SHELL_MUTED, text);}
+		void Add_Room_Note(std::string const & text) {Room_Log(SHELL_SOFT, text);}
 
 		void Host_Room(std::string const & name, int maxplayers, std::string const & password);
 		void Join_Room(CnCNetGameType const & game, std::string const & password);
@@ -1498,6 +1501,9 @@ void CnCNetClientClass::Say(std::string const & text)
 	if (Room == ROOM_IN || Room == ROOM_STARTING) {
 		Send("PRIVMSG " + RoomChannel + " :" + text);
 		Room_Log(SHELL_GREEN, "[" + Nick + "] " + text);
+		if (!Lan && DiscordSocial::Bridge_Installed() && DiscordSocial::Auth_State().Connected) {
+			DiscordSocial::Room_Lobby_Send_Chat(text);
+		}
 		return;
 	}
 
@@ -3194,6 +3200,14 @@ enum CnCNetHitType {
 	CH_DISCORD_CANCEL,
 	CH_DISCORD_ALLOW,
 	CH_DISCORD_REFUSE,
+	CH_DISCORD_MATCH,
+	CH_DISCORD_INVITE_OPEN,
+	CH_DISCORD_INVITE_CLOSE,
+	CH_DISCORD_INVITE_SCROLL,
+	CH_DISCORD_INVITE_SEND,
+	CH_DISCORD_AUTH_NOW,
+	CH_DISCORD_ACCEPT_GO,
+	CH_DISCORD_ACCEPT_CANCEL,
 };
 
 // The columns of the game list, each of which the list can be sorted by.
@@ -3236,6 +3250,8 @@ enum OverlayType {
 	OVERLAY_SETTINGS,
 	OVERLAY_RELAY,
 	OVERLAY_DISCORD,
+	OVERLAY_DISCORD_INVITE,
+	OVERLAY_DISCORD_ACCEPT,
 };
 
 // The CnCNet settings the player can change, in the order they are shown.
@@ -3271,6 +3287,7 @@ class CnCNetScreenClass : public ShellScreenClass
 		virtual int Key(int code, int key) override;
 		virtual void Drag(int id, int arg, float fraction) override;
 		virtual void Wheel(int id, int arg, int steps) override;
+		virtual void Select_Dropdown(int id, int arg, int value) override;
 		virtual bool Tick(DWORD now) override;
 		virtual int Poll(void) override;
 		virtual bool Text_Active(void) const override {return(true);}
@@ -3348,6 +3365,14 @@ class CnCNetScreenClass : public ShellScreenClass
 		std::string DiscordPartyShown;
 		std::string DiscordRoomName;		// The room the invitation found, for the question.
 		std::string DiscordRoomKey;
+		std::string DiscordRoomLobbyKey;
+		int DiscordInviteScroll = 0;
+		bool DiscordMatchHosting = false;
+		bool DiscordMatchPublished = false;
+		std::string DiscordMatchBucket;
+		std::string DiscordMatchTargetSecret;
+		DWORD DiscordMatchFoundAt = 0;
+		DiscordSocialLogic::ActivityInviteInfoType IncomingSocialInvite;
 		void Discord_Join_Step(DWORD now, bool & changed);
 		void Render_Discord_Requests(ShellCanvasClass & canvas);
 };
@@ -3437,6 +3462,10 @@ CnCNetScreenClass::~CnCNetScreenClass(void)
 	Apply_Room_Game(EntryFirestorm);
 	if (Discord_Joiner().Stage() != DiscordJoin::JoinStage::Offer) Discord_Joiner().Cancel();
 	Discord_Clear_Party();
+	if (DiscordSocial::Bridge_Installed()) {
+		DiscordSocial::Matchmake_Stop();
+		DiscordSocial::Room_Lobby_Leave();
+	}
 
 	// Staying connected keeps a client that is in the lobby and out of any room.
 	if (!Lan && Settings.StayConnected && Client != nullptr && Client->State == CNC_ONLINE && Client->Room == ROOM_NONE) {
@@ -3583,6 +3612,7 @@ void CnCNetScreenClass::Discord_Join_Step(DWORD now, bool & changed)
 	CnCNetClientClass & client = *Client;
 	char const kind = Lan ? DiscordJoin::KIND_LAN : DiscordJoin::KIND_CNCNET;
 	bool const invites = Settings.DiscordStatus && Settings.DiscordInvites && Discord_Available;
+	bool const bridge = DiscordSocial::Bridge_Installed();
 
 	// A room others can join shows as a Discord party.
 	bool const inroom = client.Room == ROOM_IN || client.Room == ROOM_STARTING;
@@ -3607,6 +3637,124 @@ void CnCNetScreenClass::Discord_Join_Step(DWORD now, bool & changed)
 		Discord_Clear_Party();
 	}
 	DiscordPartyShown = party;
+
+	// Bind active online rooms to a Discord Social SDK lobby and bridge Discord lobby chat.
+	if (!Lan && bridge) {
+		if (client.Room == ROOM_IN && !client.RoomChannel.empty()) {
+			std::string const lobby_secret = "TSRL1-" + client.RoomChannel + "-" + DiscordSocialLogic::Format_Hex8(Network_Build_Id());
+			bool const linked = DiscordSocial::Auth_State().Connected;
+			std::string const sync_key = lobby_secret + "|" + std::to_string(client.Host ? 1 : 0) + "|" +
+				client.RoomName + "|" + client.MapName + "|" + GameModes::At(client.Mode).Name + "|" +
+				std::to_string(client.Human_Count()) + "|" + std::to_string(client.RoomMax) + "|" + (linked ? "1" : "0");
+			if (sync_key != DiscordRoomLobbyKey) {
+				DiscordRoomLobbyKey = sync_key;
+				DiscordSocial::Room_Lobby_Sync(
+					lobby_secret,
+					client.Host,
+					client.RoomName,
+					client.MapName,
+					GameModes::At(client.Mode).Name,
+					client.Human_Count(),
+					client.RoomMax,
+					client.Nick);
+			}
+			DiscordSocialLogic::RoomLobbyChatType dchat;
+			while (DiscordSocial::Poll_Room_Lobby_Chat(dchat)) {
+				if (!dchat.FromGame) {
+					client.Add_Room_Note("[Discord] " + dchat.Author + ": " + dchat.Content);
+					changed = true;
+				}
+			}
+		} else if (!DiscordRoomLobbyKey.empty()) {
+			DiscordRoomLobbyKey.clear();
+			DiscordSocial::Room_Lobby_Leave();
+		}
+
+		// Matchmaking state machine (`TSMM1-<build>-<rules>` -> auto-host or auto-join CnCNet room).
+		if (DiscordSocial::Consume_Match_Dirty()) {
+			changed = true;
+		}
+		DiscordSocialLogic::MatchStateType const & mm = DiscordSocial::Match_State();
+		if (mm.Stage == DiscordSocialLogic::MatchStage::HostNeeded) {
+			if (!DiscordMatchHosting && client.State == CNC_ONLINE && client.Room == ROOM_NONE) {
+				DiscordMatchHosting = true;
+				DiscordMatchPublished = false;
+				DiscordMatchBucket = mm.Bucket;
+				client.Host_Room("Match-" + client.Nick, 2, std::string());
+				PreviewMap = -2;
+				changed = true;
+			} else if (client.Room != ROOM_NONE && !DiscordMatchHosting) {
+				DiscordSocial::Matchmake_Stop();
+			}
+		}
+		if (DiscordMatchHosting) {
+			if (client.Room == ROOM_IN && client.Host && client.HasDiscordToken && !DiscordMatchPublished) {
+				DiscordJoin::SecretType sec;
+				sec.Kind = DiscordJoin::KIND_CNCNET;
+				sec.Token = client.DiscordToken;
+				sec.Build = Network_Build_Id();
+				sec.Rules = Rulesets::Lobby_Hash();
+				DiscordSocial::Matchmake_Publish(DiscordMatchBucket, DiscordJoin::Format_Secret(sec), client.Nick, client.MapName);
+				DiscordMatchPublished = true;
+				changed = true;
+			} else if (client.Room == ROOM_IN && client.Human_Count() >= 2) {
+				DiscordSocial::Matchmake_Stop();
+				DiscordMatchHosting = false;
+				DiscordMatchPublished = false;
+				changed = true;
+			} else if (mm.Stage == DiscordSocialLogic::MatchStage::Idle || mm.Stage == DiscordSocialLogic::MatchStage::Error) {
+				DiscordMatchHosting = false;
+				DiscordMatchPublished = false;
+			}
+		}
+		if (mm.Stage == DiscordSocialLogic::MatchStage::Matched) {
+			if (client.Room != ROOM_NONE) {
+				DiscordSocial::Matchmake_Stop();
+				DiscordMatchTargetSecret.clear();
+			} else {
+				if (DiscordMatchTargetSecret != mm.HostJoinSecret) {
+					DiscordMatchTargetSecret = mm.HostJoinSecret;
+					DiscordMatchFoundAt = now;
+				}
+				DiscordJoin::SecretType sec;
+				if (!DiscordJoin::Parse_Secret(mm.HostJoinSecret, sec) || sec.Kind != DiscordJoin::KIND_CNCNET ||
+					sec.Build != Network_Build_Id() || sec.Rules != Rulesets::Lobby_Hash()) {
+					client.Add_Note("Discord match uses a different build or rules.");
+					DiscordSocial::Matchmake_Stop();
+					DiscordMatchTargetSecret.clear();
+					changed = true;
+				} else {
+					std::string const channel = std::string(CHAT_CHANNEL) + "-game" + DiscordJoin::Channel_Digits(sec.Token);
+					bool joined_now = false;
+					for (auto const & entry : client.Games) {
+						if (!entry.second.Other.empty() || _stricmp(entry.second.Channel.c_str(), channel.c_str()) != 0) continue;
+						std::string why;
+						if (client.Game_Joinable(entry.second, why)) {
+							client.Join_Room(entry.second, std::string());
+							DiscordGuestToken = sec.Token;
+							DiscordGuest = true;
+							PreviewMap = -2;
+							DiscordSocial::Matchmake_Stop();
+							DiscordMatchTargetSecret.clear();
+							changed = true;
+							joined_now = true;
+							break;
+						}
+					}
+					if (!joined_now && now - DiscordMatchFoundAt >= 15000) {
+						client.Add_Note("Matched room did not appear in lobby.");
+						DiscordSocial::Matchmake_Stop();
+						DiscordMatchTargetSecret.clear();
+						changed = true;
+					}
+				}
+			}
+		}
+
+		if (Overlay == OVERLAY_DISCORD_INVITE && (DiscordSocial::Consume_Friends_Dirty() || DiscordSocial::Consume_Auth_Dirty())) {
+			changed = true;
+		}
+	}
 
 	// An invitation from Discord: nothing moves until the player has clicked.
 	DiscordJoin::JoinMachine & joiner = Discord_Joiner();
@@ -3635,6 +3783,11 @@ void CnCNetScreenClass::Discord_Join_Step(DWORD now, bool & changed)
 	} else if (!shows && Overlay == OVERLAY_DISCORD) {
 		Overlay = OVERLAY_NONE;
 		changed = true;
+	} else if (!Lan && bridge && Overlay == OVERLAY_NONE && client.Room == ROOM_NONE && now_stage == DiscordJoin::JoinStage::None) {
+		if (DiscordSocial::Poll_Incoming_Invite(IncomingSocialInvite)) {
+			Overlay = OVERLAY_DISCORD_ACCEPT;
+			changed = true;
+		}
 	}
 	(void)now;
 }
@@ -3643,7 +3796,10 @@ void CnCNetScreenClass::Discord_Join_Step(DWORD now, bool & changed)
 void CnCNetScreenClass::Render_Discord_Requests(ShellCanvasClass & canvas)
 {
 	if (!DiscordPartyShown.empty()) {
-		canvas.Text(SHELL_MARGIN + 940.0f, SHELL_FOOT_Y + 44.0f, "FRIENDS CAN JOIN FROM DISCORD", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
+		float const status_x = (!Lan && DiscordSocial::Bridge_Installed())
+			? (Client != nullptr && Client->Host ? SHELL_MARGIN + 1330.0f : SHELL_MARGIN + 870.0f)
+			: (SHELL_MARGIN + 940.0f);
+		canvas.Text(status_x, SHELL_FOOT_Y + 44.0f, "FRIENDS CAN JOIN FROM DISCORD", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
 	}
 	DiscordJoin::RequestBook::RequestType request;
 	if (!Discord_Requests().Front(request)) return;
@@ -4068,6 +4224,28 @@ void CnCNetScreenClass::Render_Lobby(ShellCanvasClass & canvas)
 		bx += 464.0f;
 	}
 	float right = SHELL_MARGIN + SHELL_CONTENT_W;
+	if (!Lan && DiscordSocial::Bridge_Installed()) {
+		DiscordSocialLogic::MatchStateType const & mm = DiscordSocial::Match_State();
+		bool const mm_busy = mm.Stage == DiscordSocialLogic::MatchStage::Searching ||
+			mm.Stage == DiscordSocialLogic::MatchStage::HostNeeded ||
+			mm.Stage == DiscordSocialLogic::MatchStage::HostPublished ||
+			mm.Stage == DiscordSocialLogic::MatchStage::Matched;
+		bool const mm_enabled = client.State == CNC_ONLINE && (client.Room == ROOM_NONE || mm_busy) && Discord_Settings().Status;
+		char const * mm_label = mm_busy ? "CANCEL MATCH" : "DISCORD MATCH";
+		Button(canvas, bx, SHELL_FOOT_Y, 410.0f, SHELL_FOOT_H, mm_label, CH_DISCORD_MATCH, 0, mm_busy, mm_enabled);
+		if (bx + 432.0f < right - 1010.0f) {
+			if (mm.Stage == DiscordSocialLogic::MatchStage::Searching) {
+				canvas.Text(bx + 432.0f, SHELL_FOOT_Y + 44.0f, "FINDING MATCH" SHELL_ELLIPSIS, SHELL_FONT_MONO, 19.0f, SHELL_AMBER, SHELL_ALIGN_LEFT, 0.12f);
+			} else if (mm.Stage == DiscordSocialLogic::MatchStage::HostNeeded || mm.Stage == DiscordSocialLogic::MatchStage::HostPublished) {
+				canvas.Text(bx + 432.0f, SHELL_FOOT_Y + 44.0f, "MATCH READY " SHELL_EN_DASH " WAITING", SHELL_FONT_MONO, 19.0f, SHELL_GREEN, SHELL_ALIGN_LEFT, 0.12f);
+			} else if (mm.Stage == DiscordSocialLogic::MatchStage::Matched) {
+				canvas.Text(bx + 432.0f, SHELL_FOOT_Y + 44.0f, "JOINING MATCH" SHELL_ELLIPSIS, SHELL_FONT_MONO, 19.0f, SHELL_GREEN, SHELL_ALIGN_LEFT, 0.12f);
+			} else if (mm.Stage == DiscordSocialLogic::MatchStage::Error && !mm.ErrorMessage.empty()) {
+				std::string err = Fit(canvas, mm.ErrorMessage.c_str(), SHELL_FONT_MONO, 17.0f, right - 1008.0f - (bx + 432.0f));
+				canvas.Text(bx + 432.0f, SHELL_FOOT_Y + 44.0f, err.c_str(), SHELL_FONT_MONO, 17.0f, SHELL_RED, SHELL_ALIGN_LEFT, 0.08f);
+			}
+		}
+	}
 	Button(canvas, right - 480.0f, SHELL_FOOT_Y, 480.0f, SHELL_FOOT_H, client.Room == ROOM_JOINING ? "JOINING" SHELL_ELLIPSIS : "JOIN", CH_JOIN, 0, true, can_join);
 	Button(canvas, right - 984.0f, SHELL_FOOT_Y, 480.0f, SHELL_FOOT_H, "HOST GAME", CH_HOST, 0, false, client.State == CNC_ONLINE && client.Room == ROOM_NONE);
 }
@@ -4646,7 +4824,7 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 		std::string side = forced >= 0 ? forcedname : House_Name_Of(player.Side);
 		cycle(mx + columns[1].X + 16.0f, ry, columns[1].W - 32.0f, ch, side.c_str(), CH_SEAT_SIDE, index, editable && forced < 0);
 		char const * colorname = player.Color > 0 ? Player_Color_Name(std::clamp(player.Color - 1, 0, PlayerColors::COUNT - 1)) : "Random";
-		cycle(mx + columns[2].X + 16.0f, ry, columns[2].W - 32.0f, ch, colorname, CH_SEAT_COLOR, index, editable,
+		Dropdown(canvas, mx + columns[2].X + 16.0f, ry, columns[2].W - 32.0f, ch, colorname, CH_SEAT_COLOR, index, editable,
 			player.Color > 0 ? Shell_Colorref_To_RGB(PlayerColorTable[std::clamp(player.Color - 1, 0, PlayerColors::COUNT - 1)]) : 0xFFFFFFFF);
 		std::string start = player.Start > 0 ? std::to_string(player.Start) : std::string("Any");
 		cycle(mx + columns[3].X + 16.0f, ry, columns[3].W - 32.0f, ch, start.c_str(), CH_SEAT_START, index, editable);
@@ -4741,6 +4919,7 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 
 	Button(canvas, SHELL_MARGIN, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, "LEAVE", CH_LEAVE, 0, false, open);
 	float right = SHELL_MARGIN + SHELL_CONTENT_W;
+	bool const show_discord_invite = !Lan && DiscordSocial::Bridge_Installed();
 	if (host) {
 		std::string why;
 		bool can = client.Can_Start(why);
@@ -4749,11 +4928,17 @@ void CnCNetScreenClass::Render_Room(ShellCanvasClass & canvas)
 		if (!Lan) {
 			Button(canvas, SHELL_MARGIN + 464.0f, SHELL_FOOT_Y, 440.0f, SHELL_FOOT_H, "RELAY SERVER", CH_ROOM_RELAY, 0, false, open && Client->Tunnels_Ready());
 		}
+		if (show_discord_invite) {
+			Button(canvas, SHELL_MARGIN + 928.0f, SHELL_FOOT_Y, 380.0f, SHELL_FOOT_H, "INVITE DISCORD", CH_DISCORD_INVITE_OPEN, 0, false, open);
+		}
 		if (!can && open) {
 			float tw = canvas.Text(right - 1008.0f, SHELL_FOOT_Y + 44.0f, why.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_AMBER, SHELL_ALIGN_RIGHT, 0.12f);
 			Icon(canvas, SHELL_ICON_BUSY, right - 1008.0f - tw - 30.0f, SHELL_FOOT_Y + 56.0f, 13.0f, SHELL_AMBER);
 		}
 	} else {
+		if (show_discord_invite) {
+			Button(canvas, SHELL_MARGIN + 464.0f, SHELL_FOOT_Y, 380.0f, SHELL_FOOT_H, "INVITE DISCORD", CH_DISCORD_INVITE_OPEN, 0, false, open);
+		}
 		bool mine_ready = me >= 0 && client.Players[me].Ready;
 		bool have_map = client.MapIndex >= 0;
 		Button(canvas, right - 560.0f, SHELL_FOOT_Y, 560.0f, SHELL_FOOT_H, !open ? "STARTING" SHELL_ELLIPSIS : (mine_ready ? "NOT READY" : "READY"), CH_READY, 0, !mine_ready, open && have_map);
@@ -5016,6 +5201,84 @@ void CnCNetScreenClass::Render_Overlay(ShellCanvasClass & canvas)
 			}
 			return;
 		}
+		case OVERLAY_DISCORD_INVITE: {
+			float bw = 1560.0f;
+			float bh = 1040.0f;
+			float bx = (SHELL_DESIGN_WIDTH - bw) / 2.0f;
+			float by = (SHELL_DESIGN_HEIGHT - bh) / 2.0f;
+			Panel(canvas, bx, by, bw, bh);
+			Panel_Head(canvas, bx, by, bw, "DSC", "INVITE DISCORD FRIENDS", SHELL_BLUE);
+
+			DiscordSocialLogic::AuthStateType const & auth = DiscordSocial::Auth_State();
+			if (!auth.Connected) {
+				bool const busy = auth.Status == DiscordSocialLogic::AuthStateType::Refreshing ||
+					auth.Status == DiscordSocialLogic::AuthStateType::Authorizing ||
+					auth.Status == DiscordSocialLogic::AuthStateType::Connecting;
+				std::string msg = busy ? "Waiting for Discord sign-in" SHELL_ELLIPSIS : "Connect your Discord account to browse friends and send room invites.";
+				canvas.Text(bx + 60.0f, by + 160.0f, msg.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_WHITE);
+				if (!auth.LastError.empty()) {
+					std::string err = Fit(canvas, auth.LastError.c_str(), SHELL_FONT_BODY, 24.0f, bw - 120.0f);
+					canvas.Text(bx + 60.0f, by + 230.0f, err.c_str(), SHELL_FONT_BODY, 24.0f, SHELL_RED);
+				}
+				Button(canvas, bx + 60.0f, by + bh - 150.0f, 440.0f, 104.0f, "CLOSE", CH_DISCORD_INVITE_CLOSE, 0, false);
+				Button(canvas, bx + bw - 540.0f, by + bh - 150.0f, 480.0f, 104.0f, busy ? "CONNECTING" SHELL_ELLIPSIS : "CONNECT DISCORD", CH_DISCORD_AUTH_NOW, 0, true, !busy && Discord_Settings().Status);
+				return;
+			}
+
+			std::vector<DiscordSocialLogic::FriendInfoType> const & friends = DiscordSocial::Friends();
+			float listy = by + 110.0f;
+			float rowh = 84.0f;
+			float listh = bh - 110.0f - 180.0f;
+			int rows = (int)(listh / rowh);
+			DiscordInviteScroll = std::clamp(DiscordInviteScroll, 0, std::max(0, (int)friends.size() - rows));
+			Hit(bx, listy, bw, listh, CH_DISCORD_INVITE_SCROLL, -1);
+
+			if (friends.empty()) {
+				canvas.Text(bx + bw / 2.0f, listy + 160.0f, "NO DISCORD FRIENDS LOADED", SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
+			} else {
+				for (int row = 0; row < rows && DiscordInviteScroll + row < (int)friends.size(); row++) {
+					int index = DiscordInviteScroll + row;
+					DiscordSocialLogic::FriendInfoType const & f = friends[index];
+					float ry = listy + row * rowh;
+					bool hover = Is_Hover(CH_DISCORD_INVITE_SEND, index);
+					canvas.Fill(bx + 36.0f, ry, bw - 72.0f, rowh - 8.0f, hover ? SHELL_PANEL2 : SHELL_PANEL);
+					canvas.Frame(bx + 36.0f, ry, bw - 72.0f, rowh - 8.0f, 2.0f, hover ? SHELL_SOFT : SHELL_RULE);
+
+					unsigned dot_color = f.InGame ? SHELL_GREEN : (f.Online() ? SHELL_BLUE : SHELL_MUTED);
+					canvas.Fill(bx + 60.0f, ry + (rowh - 8.0f) * 0.5f - 7.0f, 14.0f, 14.0f, dot_color);
+
+					std::string name_fit = Fit(canvas, f.DisplayName.c_str(), SHELL_FONT_BODY_BOLD, 28.0f, bw - 580.0f);
+					canvas.Text(bx + 94.0f, ry + 20.0f, name_fit.c_str(), SHELL_FONT_BODY_BOLD, 28.0f, SHELL_WHITE);
+
+					char const * st_label = f.InGame ? "IN GAME" : (f.Online() ? "ONLINE" : "OFFLINE");
+					canvas.Text(bx + bw - 340.0f, ry + 24.0f, st_label, SHELL_FONT_MONO, 20.0f, dot_color, SHELL_ALIGN_RIGHT, 0.12f);
+					Button(canvas, bx + bw - 300.0f, ry + 8.0f, 240.0f, rowh - 24.0f, "INVITE", CH_DISCORD_INVITE_SEND, index, f.Online() || f.InGame, true);
+				}
+			}
+
+			std::string const & notice = DiscordSocial::Last_Notice();
+			if (!notice.empty()) {
+				std::string note_fit = Fit(canvas, notice.c_str(), SHELL_FONT_MONO, 20.0f, bw - 580.0f);
+				canvas.Text(bx + 60.0f, by + bh - 110.0f, note_fit.c_str(), SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.08f);
+			}
+			Button(canvas, bx + bw - 500.0f, by + bh - 150.0f, 440.0f, 104.0f, "CLOSE", CH_DISCORD_INVITE_CLOSE, 0, false);
+			return;
+		}
+		case OVERLAY_DISCORD_ACCEPT: {
+			float dw = 1400.0f;
+			float dh = 520.0f;
+			float dx = (SHELL_DESIGN_WIDTH - dw) / 2.0f;
+			float dy = (SHELL_DESIGN_HEIGHT - dh) / 2.0f;
+			Panel(canvas, dx, dy, dw, dh);
+			Panel_Head(canvas, dx, dy, dw, "DSC", "DISCORD INVITE", SHELL_BLUE);
+			std::string who = !IncomingSocialInvite.DisplayName.empty() ? IncomingSocialInvite.DisplayName : IncomingSocialInvite.Username;
+			if (who.empty()) who = "A Discord friend";
+			std::string msg = Fit(canvas, (who + " invited you to join their game.").c_str(), SHELL_FONT_BODY_BOLD, 30.0f, dw - 120.0f);
+			canvas.Text(dx + 60.0f, dy + 150.0f, msg.c_str(), SHELL_FONT_BODY_BOLD, 30.0f, SHELL_WHITE);
+			Button(canvas, dx + 60.0f, dy + dh - 150.0f, 440.0f, 104.0f, "DECLINE", CH_DISCORD_ACCEPT_CANCEL, 0, false);
+			Button(canvas, dx + dw - 500.0f, dy + dh - 150.0f, 440.0f, 104.0f, "JOIN", CH_DISCORD_ACCEPT_GO, 0, true);
+			return;
+		}
 		default: break;
 	}
 	float bw = 1400.0f;
@@ -5152,6 +5415,10 @@ void CnCNetScreenClass::Wheel(int id, int arg, int steps)
 		RelayScroll = std::max(0, RelayScroll - steps * 3);
 		return;
 	}
+	if (id == CH_DISCORD_INVITE_SCROLL || id == CH_DISCORD_INVITE_SEND) {
+		DiscordInviteScroll = std::max(0, DiscordInviteScroll - steps * 3);
+		return;
+	}
 	if (id == CH_MAP || id == CH_MAPSCROLL) {
 		MapScroll = std::clamp(MapScroll - steps * 3, 0, std::max(0, (int)Offered_Maps(Client->Mode).size() - MapRows));
 	}
@@ -5160,6 +5427,38 @@ void CnCNetScreenClass::Wheel(int id, int arg, int steps)
 		GameScroll = std::max(0, GameScroll - steps * 2);
 		SelectedRow = -1;
 	}
+	if (id == CH_SEAT_COLOR) {
+		Cycle_Seat(id, arg, -steps);
+	}
+}
+
+
+void CnCNetScreenClass::Select_Dropdown(int id, int arg, int value)
+{
+	if (id != CH_SEAT_COLOR || Client == nullptr) {
+		return;
+	}
+	CnCNetClientClass & client = *Client;
+	if (client.Room != ROOM_IN || arg < 0 || arg >= (int)client.Players.size()) {
+		return;
+	}
+	RoomPlayerType player = client.Players[arg];
+	bool const mine = (arg == client.My_Index());
+	if (!mine && !(client.Host && player.AI)) {
+		return;
+	}
+	if (value < 0 || value > PlayerColors::COUNT) {
+		return;
+	}
+	if (value > 0) {
+		for (int other = 0; other < (int)client.Players.size(); ++other) {
+			if (other != arg && client.Players[other].Color == value) {
+				return;
+			}
+		}
+	}
+	player.Color = value;
+	client.Request_Options(arg, player);
 }
 
 
@@ -5285,6 +5584,30 @@ int CnCNetScreenClass::Click(int id, int arg, int direction)
 				break;
 			case CH_DISCORD_CANCEL:
 				Discord_Joiner().Cancel();
+				Overlay = OVERLAY_NONE;
+				break;
+			case CH_DISCORD_INVITE_CLOSE:
+				Overlay = OVERLAY_NONE;
+				break;
+			case CH_DISCORD_AUTH_NOW:
+				DiscordSocial::Auth_Connect();
+				break;
+			case CH_DISCORD_INVITE_SEND: {
+				std::vector<DiscordSocialLogic::FriendInfoType> const & friends = DiscordSocial::Friends();
+				if (arg >= 0 && arg < (int)friends.size()) {
+					std::string content = "Join my Tiberian Sun room (" + client.RoomName + ")";
+					DiscordSocial::Send_Invite(friends[arg].UserId, content);
+					client.Add_Room_Note("Sent Discord invite to " + friends[arg].DisplayName + ".");
+				}
+				break;
+			}
+			case CH_DISCORD_ACCEPT_CANCEL:
+				IncomingSocialInvite = DiscordSocialLogic::ActivityInviteInfoType();
+				Overlay = OVERLAY_NONE;
+				break;
+			case CH_DISCORD_ACCEPT_GO:
+				DiscordSocial::Accept_Incoming_Invite(IncomingSocialInvite.InviteKey, IncomingSocialInvite.UserId);
+				IncomingSocialInvite = DiscordSocialLogic::ActivityInviteInfoType();
 				Overlay = OVERLAY_NONE;
 				break;
 			case CH_DISCORD_GO: {
@@ -5496,6 +5819,46 @@ int CnCNetScreenClass::Click(int id, int arg, int direction)
 			Discord_Answer_Request(false);
 			break;
 
+		case CH_DISCORD_MATCH: {
+			if (Lan || !DiscordSocial::Bridge_Installed()) break;
+			DiscordSocialLogic::MatchStateType const & mm = DiscordSocial::Match_State();
+			bool const mm_busy = mm.Stage == DiscordSocialLogic::MatchStage::Searching ||
+				mm.Stage == DiscordSocialLogic::MatchStage::HostNeeded ||
+				mm.Stage == DiscordSocialLogic::MatchStage::HostPublished ||
+				mm.Stage == DiscordSocialLogic::MatchStage::Matched;
+			if (mm_busy) {
+				DiscordSocial::Matchmake_Stop();
+				DiscordMatchHosting = false;
+				DiscordMatchPublished = false;
+				DiscordMatchTargetSecret.clear();
+				client.Add_Note("Discord matchmaking canceled.");
+				break;
+			}
+			DiscordSocialLogic::AuthStateType const & auth = DiscordSocial::Auth_State();
+			if (!auth.Connected) {
+				DiscordSocial::Auth_Connect();
+				client.Add_Note("Opening Discord account authorization; click DISCORD MATCH once connected.");
+				break;
+			}
+			if (client.State == CNC_ONLINE && client.Room == ROOM_NONE) {
+				DiscordMatchHosting = false;
+				DiscordMatchPublished = false;
+				DiscordMatchTargetSecret.clear();
+				std::string const bucket = DiscordSocialLogic::Format_Match_Bucket(Network_Build_Id(), Rulesets::Lobby_Hash());
+				DiscordSocial::Matchmake_Start(bucket, client.Nick);
+				client.Add_Note("Searching Discord matchmaking (" + bucket + ")...");
+			}
+			break;
+		}
+
+		case CH_DISCORD_INVITE_OPEN:
+			if (!Lan && DiscordSocial::Bridge_Installed() && client.Room == ROOM_IN) {
+				DiscordSocial::Refresh_Relationships();
+				DiscordInviteScroll = 0;
+				Overlay = OVERLAY_DISCORD_INVITE;
+			}
+			break;
+
 		case CH_LEAVE:
 			client.Leave_Room();
 			PreviewMap = -2;
@@ -5514,11 +5877,31 @@ int CnCNetScreenClass::Click(int id, int arg, int direction)
 			break;
 
 		case CH_SEAT_SIDE:
-		case CH_SEAT_COLOR:
 		case CH_SEAT_START:
 		case CH_SEAT_TEAM:
 		case CH_SEAT_AI:
 			Cycle_Seat(id, arg, direction);
+			break;
+
+		case CH_SEAT_COLOR:
+			if (direction > 0) {
+				if (client.Room == ROOM_IN && arg >= 0 && arg < (int)client.Players.size()) {
+					RoomPlayerType const & player = client.Players[arg];
+					bool const mine = (arg == client.My_Index());
+					if (mine || (client.Host && player.AI)) {
+						unsigned mask = 0;
+						for (int other = 0; other < (int)client.Players.size(); ++other) {
+							if (other != arg && client.Players[other].Color > 0 && client.Players[other].Color <= PlayerColors::COUNT) {
+								mask |= (1u << (client.Players[other].Color - 1));
+							}
+						}
+						Open_Dropdown(CH_SEAT_COLOR, arg, player.Color,
+							Shell_Color_Dropdown_Options(true, 0, 1, mask, player.Color));
+					}
+				}
+			} else {
+				Cycle_Seat(id, arg, direction);
+			}
 			break;
 
 		case CH_START_PICK:
@@ -5586,7 +5969,7 @@ int CnCNetScreenClass::Click(int id, int arg, int direction)
 int CnCNetScreenClass::Key(int code, int key)
 {
 	// The windows without a text field take only Escape and Enter.
-	if (Overlay == OVERLAY_CONNECTION || Overlay == OVERLAY_SETTINGS || Overlay == OVERLAY_RELAY) {
+	if (Overlay == OVERLAY_CONNECTION || Overlay == OVERLAY_SETTINGS || Overlay == OVERLAY_RELAY || Overlay == OVERLAY_DISCORD_INVITE) {
 		if (code == VK_ESCAPE || code == VK_RETURN) {
 			if (Overlay == OVERLAY_RELAY && RelayForSettings) {
 				Overlay = OVERLAY_SETTINGS;

@@ -300,6 +300,219 @@ static bool Test_Software_Pipeline_Parity() {
 	return true;
 }
 
+static bool Test_Green_Goo_Classification() {
+	std::cout << "Running Test_Green_Goo_Classification...\n";
+
+	// Glow tint aligns with Riparius emerald-mint (vec3(0.32, 1.0, 0.52) in fs_haze_resolve.sc).
+	GpuGroundClass const & crys = GpuGroundLook::CLASSES[GROUND_CRYSTAL];
+	GpuGroundClass const & swamp = GpuGroundLook::CLASSES[GROUND_SWAMP];
+	CHECK(std::fabs(crys.GlowR - 0.32f) < 0.001f);
+	CHECK(std::fabs(crys.GlowG - 1.00f) < 0.001f);
+	CHECK(std::fabs(crys.GlowB - 0.52f) < 0.001f);
+	CHECK(std::fabs(swamp.GlowR - 0.32f) < 0.001f);
+	CHECK(std::fabs(swamp.GlowG - 0.95f) < 0.001f);
+	CHECK(std::fabs(swamp.GlowB - 0.52f) < 0.001f);
+
+	// Non-snow crystal ground covers clear, rough, and tiberium-land subtiles, excluding rock/water.
+	CHECK(GpuTerrain_Classify_Green_Goo_Ground(true, false, LAND_CLEAR, false) == GROUND_CRYSTAL);
+	CHECK(GpuTerrain_Classify_Green_Goo_Ground(true, false, LAND_ROUGH, false) == GROUND_CRYSTAL);
+	CHECK(GpuTerrain_Classify_Green_Goo_Ground(true, false, LAND_TIBERIUM, false) == GROUND_CRYSTAL);
+	CHECK(GpuTerrain_Classify_Green_Goo_Ground(true, false, LAND_ROCK, false) == GROUND_NONE);
+	CHECK(GpuTerrain_Classify_Green_Goo_Ground(true, false, LAND_WATER, false) == GROUND_NONE);
+
+	// Non-water swamp subtiles (including tiberium/beach land) resolve to GROUND_SWAMP while keeping LAND_WATER out.
+	CHECK(GpuTerrain_Classify_Green_Goo_Ground(false, true, LAND_CLEAR, false) == GROUND_SWAMP);
+	CHECK(GpuTerrain_Classify_Green_Goo_Ground(false, true, LAND_ROUGH, false) == GROUND_SWAMP);
+	CHECK(GpuTerrain_Classify_Green_Goo_Ground(false, true, LAND_TIBERIUM, false) == GROUND_SWAMP);
+	CHECK(GpuTerrain_Classify_Green_Goo_Ground(false, true, LAND_BEACH, false) == GROUND_SWAMP);
+	CHECK(GpuTerrain_Classify_Green_Goo_Ground(false, true, LAND_WATER, false) == GROUND_NONE);
+	CHECK(GpuTerrain_Classify_Green_Goo_Ground(false, true, LAND_ROCK, false) == GROUND_NONE);
+
+	// Snow theatre and unrelated tiles never classify as green goop.
+	CHECK(GpuTerrain_Classify_Green_Goo_Ground(true, false, LAND_ROUGH, true) == GROUND_NONE);
+	CHECK(GpuTerrain_Classify_Green_Goo_Ground(false, true, LAND_TIBERIUM, true) == GROUND_NONE);
+	CHECK(GpuTerrain_Classify_Green_Goo_Ground(false, false, LAND_CLEAR, false) == GROUND_NONE);
+
+	// Solid vs LAT transition weights stay in calibrated Riparius-equivalent ranges.
+	int const crys_solid = GpuTerrain_Green_Goo_Weight_For_Class(GROUND_CRYSTAL, false);
+	int const crys_lat = GpuTerrain_Green_Goo_Weight_For_Class(GROUND_CRYSTAL, true);
+	int const swamp_solid = GpuTerrain_Green_Goo_Weight_For_Class(GROUND_SWAMP, false);
+	int const swamp_lat = GpuTerrain_Green_Goo_Weight_For_Class(GROUND_SWAMP, true);
+	CHECK(crys_solid >= 170 && crys_solid <= 200);
+	CHECK(swamp_solid >= 170 && swamp_solid <= 200);
+	CHECK(crys_lat >= 95 && crys_lat <= 115);
+	CHECK(swamp_lat >= 95 && swamp_lat <= 115);
+	CHECK(GpuTerrain_Green_Goo_Weight_For_Class(GROUND_NONE, false) == 0);
+	CHECK(GpuTerrain_Green_Goo_Weight_For_Class(GROUND_MOLD, false) == 0);
+	CHECK(GpuTerrain_Green_Goo_Weight_For_Class(GROUND_CLEAR, true) == 0);
+
+	std::cout << "  PASS: Test_Green_Goo_Classification\n";
+	s_testsPassed++;
+	return true;
+}
+
+static bool Test_Fall_Mist_Detection() {
+	std::cout << "Running Test_Fall_Mist_Detection...\n";
+	int const n = 10;
+	enum { K_LAND = 1, K_WATER = 2, K_FALL = 3 };
+	std::vector<uint8_t> kind(n * n, K_LAND);
+	std::vector<int8_t> height(n * n, 10);
+	std::vector<int8_t> fall_top(n * n, 10);
+	auto idx = [&](int x, int y) { return size_t(x) + size_t(y) * size_t(n); };
+
+	// W-A/W-B style: fall cell at low height (6) under higher fall cell (10) at y - 1.
+	kind[idx(5, 4)] = K_FALL;
+	height[idx(5, 4)] = 10;
+	fall_top[idx(5, 4)] = 10;
+	kind[idx(5, 5)] = K_FALL;
+	height[idx(5, 5)] = 6;
+	fall_top[idx(5, 5)] = 10;
+	float dx = 0.0f, dy = 0.0f;
+	int mh = 0;
+	CHECK(GpuTerrain_Fall_Mist_Cell(kind.data(), height.data(), fall_top.data(), n, 5, 5, K_WATER, K_FALL, dx, dy, mh));
+	CHECK(mh == 6 && dx == 0.0f && dy > 0.99f);
+	CHECK(!GpuTerrain_Fall_Mist_Cell(kind.data(), height.data(), fall_top.data(), n, 5, 4, K_WATER, K_FALL, dx, dy, mh));
+
+	// W-C NE style: fall cell stays at high rim (10) with low plunge water (6) at (5, 3) -> y - 1.
+	std::fill(kind.begin(), kind.end(), K_LAND);
+	std::fill(height.begin(), height.end(), 10);
+	std::fill(fall_top.begin(), fall_top.end(), 10);
+	kind[idx(5, 4)] = K_FALL;
+	height[idx(5, 4)] = 10;
+	fall_top[idx(5, 4)] = 10;
+	kind[idx(5, 3)] = K_WATER;
+	height[idx(5, 3)] = 6;
+	CHECK(GpuTerrain_Fall_Mist_Cell(kind.data(), height.data(), fall_top.data(), n, 5, 4, K_WATER, K_FALL, dx, dy, mh));
+	CHECK(mh == 6 && dx == 0.0f && dy < -0.99f);
+
+	// W-D NW style: fall cell at high rim (10) with low plunge water (6) at (4, 4) -> x - 1.
+	kind[idx(5, 3)] = K_LAND;
+	height[idx(5, 3)] = 10;
+	kind[idx(4, 4)] = K_WATER;
+	height[idx(4, 4)] = 6;
+	CHECK(GpuTerrain_Fall_Mist_Cell(kind.data(), height.data(), fall_top.data(), n, 5, 4, K_WATER, K_FALL, dx, dy, mh));
+	CHECK(mh == 6 && dx < -0.99f && dy == 0.0f);
+
+	// Dry cliff W-C/W-D without low plunge water emits no mist.
+	kind[idx(4, 4)] = K_LAND;
+	height[idx(4, 4)] = 6;
+	CHECK(!GpuTerrain_Fall_Mist_Cell(kind.data(), height.data(), fall_top.data(), n, 5, 4, K_WATER, K_FALL, dx, dy, mh));
+
+	std::cout << "  PASS: Test_Fall_Mist_Detection\n";
+	s_testsPassed++;
+	return true;
+}
+
+static bool Test_Water_Class_Dilation() {
+	std::cout << "Running Test_Water_Class_Dilation...\n";
+	int const n = 7;
+	std::vector<uint8_t> kind(n * n, 1);
+	std::vector<float> src_cls(n * n, 0.0f);
+	std::vector<uint8_t> src_shp(n * n, 0);
+	std::vector<float> dst_cls(n * n, 0.0f);
+	std::vector<uint8_t> dst_shp(n * n, 0);
+	size_t const w = 3u + 3u * size_t(n);
+	kind[w] = 2;
+	src_cls[w] = 0.85f;
+	src_shp[w] = 12;
+	// Separate pond 2 cells away keeps its own water class (not overwritten by dilation).
+	size_t const p = 1u + 3u * size_t(n);
+	kind[p] = 2;
+	src_cls[p] = 0.25f;
+	src_shp[p] = 40;
+	GpuTerrain_Dilate_Water_Class(kind.data(), src_cls.data(), src_shp.data(), dst_cls.data(), dst_shp.data(), n, 2);
+	CHECK(std::fabs(dst_cls[3u + 3u * size_t(n)] - 0.85f) < 1.0e-5f);
+	CHECK(std::fabs(dst_cls[5u + 5u * size_t(n)] - 0.85f) < 1.0e-5f && dst_shp[5u + 5u * size_t(n)] == 12);
+	CHECK(std::fabs(dst_cls[2u + 3u * size_t(n)] - 0.85f) < 1.0e-5f);
+	CHECK(std::fabs(dst_cls[p] - 0.25f) < 1.0e-5f && dst_shp[p] == 40);
+	CHECK(dst_cls[6u + 3u * size_t(n)] == 0.0f);
+	std::cout << "  PASS: Test_Water_Class_Dilation\n";
+	s_testsPassed++;
+	return true;
+}
+
+static bool Test_Snow_Tunnel_Skirt_And_Height() {
+	std::cout << "Running Test_Snow_Tunnel_Skirt_And_Height...\n";
+	uint32_t clear_counts[256] = {};
+	for (int c = 16; c <= 50; ++c) {
+		clear_counts[c] = 100u;
+	}
+	uint8_t subtile[576];
+	std::fill(std::begin(subtile), std::end(subtile), uint8_t(24));
+	CHECK(GpuTerrain_Is_Pure_Snow_Tunnel_Skirt(subtile, clear_counts));
+	for (int k = 0; k < 8; ++k) {
+		subtile[k * 20] = 200;
+	}
+	CHECK(GpuTerrain_Is_Pure_Snow_Tunnel_Skirt(subtile, clear_counts));
+	subtile[500] = 201; // 9th non-clear pixel rejects dirty/rock subtiles.
+	CHECK(!GpuTerrain_Is_Pure_Snow_Tunnel_Skirt(subtile, clear_counts));
+	CHECK(!GpuTerrain_Is_Pure_Snow_Tunnel_Skirt(nullptr, clear_counts));
+	CHECK(!GpuTerrain_Is_Pure_Snow_Tunnel_Skirt(subtile, nullptr));
+	uint32_t empty_counts[256] = {};
+	CHECK(!GpuTerrain_Is_Pure_Snow_Tunnel_Skirt(subtile, empty_counts));
+
+	// TUNNEX01 ST=0 (Height == 4 above base) clamps s_cellHeight receiver height to tunnel mouth floor.
+	CHECK(GpuTerrain_Cell_Light_Height(6, 4, true) == 2);
+	CHECK(GpuTerrain_Cell_Light_Height(4, 4, true) == 0);
+	CHECK(GpuTerrain_Cell_Light_Height(6, 4, false) == 6);
+	CHECK(GpuTerrain_Cell_Light_Height(6, 2, true) == 6);
+	CHECK(GpuTerrain_Cell_Light_Height(260, 0, false) == 254);
+
+	std::cout << "  PASS: Test_Snow_Tunnel_Skirt_And_Height\n";
+	s_testsPassed++;
+	return true;
+}
+
+static bool Test_Mirror_Query_And_Reflect_Viewport() {
+	std::cout << "Running Test_Mirror_Query_And_Reflect_Viewport...\n";
+
+	// 1. Steady 2x view (960x540) with water marked only in [320, 448) x [160, 224).
+	ScreenBlocks::Grid reflect_blocks;
+	ScreenBlocks::Grid puddle_blocks;
+	reflect_blocks.Reset(960, 540);
+	puddle_blocks.Reset(960, 540);
+	reflect_blocks.Mark(320, 160, 448, 224);
+	puddle_blocks.Mark(640, 320, 704, 352);
+
+	CHECK(GpuTerrain_Mirror_Near_In_Blocks(reflect_blocks, false, puddle_blocks, 960, 540, 960, 540, 0, 0, 350, 180, 410, 220));
+	CHECK(!GpuTerrain_Mirror_Near_In_Blocks(reflect_blocks, false, puddle_blocks, 960, 540, 960, 540, 0, 0, -40, 180, 80, 260));
+	CHECK(!GpuTerrain_Mirror_Near_In_Blocks(reflect_blocks, false, puddle_blocks, 960, 540, 960, 540, 0, 0, 640, 320, 700, 350));
+	CHECK(GpuTerrain_Mirror_Near_In_Blocks(reflect_blocks, true, puddle_blocks, 960, 540, 960, 540, 0, 0, 640, 320, 700, 350));
+
+	// 2. Normal 8px scroll shifts query into previous frame's grid; empty box always stays false.
+	CHECK(GpuTerrain_Mirror_Near_In_Blocks(reflect_blocks, false, puddle_blocks, 960, 540, 960, 540, -8, 0, 330, 180, 360, 210));
+	CHECK(!GpuTerrain_Mirror_Near_In_Blocks(reflect_blocks, false, puddle_blocks, 960, 540, 1920, 1080, 0, 0, 100, 100, 100, 200));
+
+	// 3. Initial zoom-out frame (960x540 -> 1920x1080) and zoom-in settle frame (1920x1080 -> 960x540):
+	// blocks were prepared for the old TacticalRect, so newly uncovered outer regions must not be dropped.
+	CHECK(GpuTerrain_Mirror_Near_In_Blocks(reflect_blocks, false, puddle_blocks, 960, 540, 1920, 1080, -480, -270, 20, 20, 200, 240));
+	CHECK(GpuTerrain_Mirror_Near_In_Blocks(reflect_blocks, false, puddle_blocks, 1920, 1080, 960, 540, 480, 270, 10, 10, 180, 190));
+
+	// 4. Camera jump completely outside old bounds conservatively returns true.
+	CHECK(GpuTerrain_Mirror_Near_In_Blocks(reflect_blocks, false, puddle_blocks, 960, 540, 960, 540, -1200, 0, 10, 100, 100, 200));
+
+	// 5. Reflection top-edge fade tracks the shown viewport top and scales smoothly across zoom ease -> settle.
+	GpuReflectTopFade const unzoomed = GpuWater_Reflect_Top_Fade(0.0f, 0, 1.0f);
+	CHECK(std::fabs(unzoomed.ShownTopPx - 0.0f) < 1.0e-5f);
+	CHECK(std::fabs(unzoomed.FadePx - GpuWaterLook::REFLECT_FADE_TOP) < 1.0e-5f);
+
+	GpuReflectTopFade const easing = GpuWater_Reflect_Top_Fade(180.0f, 0, 1.5f);
+	CHECK(std::fabs(easing.ShownTopPx - 180.0f) < 1.0e-5f);
+	CHECK(std::fabs(easing.FadePx * 1.5f - GpuWaterLook::REFLECT_FADE_TOP) < 1.0e-4f);
+
+	GpuReflectTopFade const settled = GpuWater_Reflect_Top_Fade(0.0f, 0, 2.0f);
+	CHECK(std::fabs(settled.ShownTopPx - 0.0f) < 1.0e-5f);
+	CHECK(std::fabs(settled.FadePx * 2.0f - GpuWaterLook::REFLECT_FADE_TOP) < 1.0e-4f);
+
+	GpuReflectTopFade const clamped = GpuWater_Reflect_Top_Fade(24.0f, 24, 16.0f);
+	CHECK(std::fabs(clamped.ShownTopPx - 0.0f) < 1.0e-5f);
+	CHECK(clamped.FadePx >= 8.0f);
+
+	std::cout << "  PASS: Test_Mirror_Query_And_Reflect_Viewport\n";
+	s_testsPassed++;
+	return true;
+}
+
 int main() {
 	std::cout << "=== Starting GpuTerrain Unit Tests ===\n";
 
@@ -310,6 +523,11 @@ int main() {
 	Test_Depth_Calculation();
 	Test_Shelf_Packer();
 	Test_Software_Pipeline_Parity();
+	Test_Green_Goo_Classification();
+	Test_Fall_Mist_Detection();
+	Test_Water_Class_Dilation();
+	Test_Snow_Tunnel_Skirt_And_Height();
+	Test_Mirror_Query_And_Reflect_Viewport();
 
 	std::cout << "\n=== Test Summary ===\n";
 	std::cout << "Passed: " << s_testsPassed << "\n";

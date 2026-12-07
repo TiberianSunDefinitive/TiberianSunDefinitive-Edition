@@ -169,7 +169,6 @@ class InfantryClass : public FootClass
 		virtual bool Is_Ready_To_Random_Animate(void) const override;
 		virtual void const * Get_Image_Data(void) const override;
 		int Shape_Number(void) const;
-		int Render_Shape_Number(void const * shapefile) const;
 		virtual ObjectTypeClass const * Class_Of(void) const override;
 		virtual const char * Full_Name(void) const override;
 

@@ -6746,6 +6746,12 @@ int OwnerDraw::Release_Mouse(void)
 }
 
 
+bool OwnerDraw::Has_Mouse_Capture(void)
+{
+	return(_mouse_counter > 0);
+}
+
+
 /// <summary>
 /// Creates a modeless dialog from a resource template.
 /// This routine fetches the dialog template out of the game resources, creates the dialog

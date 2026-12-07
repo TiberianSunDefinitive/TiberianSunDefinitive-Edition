@@ -182,4 +182,20 @@ namespace SupportCheck
 		}
 		return(room);
 	}
+
+	// Returns true when an AI-controlled Firestorm CABAL house should not be granted or fire
+	// subterranean reinforcement support powers (its NARADR acts as RadarScan only). Human
+	// players (e.g. if they capture CABAL's NARADR) and genuine Nod houses are unaffected.
+	constexpr bool Forbids_Subterranean_Support(bool is_human, char const * house_ini, bool is_support_power, bool is_support_drop, bool is_aircraft_transport)
+	{
+		if (is_human || house_ini == nullptr || !is_support_power || !is_support_drop || is_aircraft_transport) {
+			return(false);
+		}
+		return(
+			(house_ini[0] == 'C' || house_ini[0] == 'c') &&
+			(house_ini[1] == 'A' || house_ini[1] == 'a') &&
+			(house_ini[2] == 'B' || house_ini[2] == 'b') &&
+			(house_ini[3] == 'A' || house_ini[3] == 'a') &&
+			(house_ini[4] == 'L' || house_ini[4] == 'l'));
+	}
 }

@@ -19,8 +19,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Engine,
     [Parameter(Mandatory = $true)][string]$Subject,
     [string]$EngineRepo = 'C:/Westwood/SUN-dev/OpenTS-src',
-    [string]$Staging = 'C:/Westwood/SUN-dist/_github-staging',
-    [string]$Scratch = 'C:/Westwood/SUN-dist/_publish-tree',
+    [string]$Staging = 'C:/Westwood/SUN-dev/dist/_github-staging',
+    [string]$Scratch = 'C:/Westwood/SUN-dev/dist/_publish-tree',
     [switch]$Push,
     [switch]$Keep,
     [switch]$CarryMissing
@@ -55,7 +55,7 @@ foreach ($line in (Invoke-Git $EngineRepo @('ls-tree', '-r', $engineSha))) {
     if (-not $m.Success) { throw "unreadable ls-tree line: $line" }
     $entries[$m.Groups[4].Value] = @($m.Groups[1].Value, $m.Groups[2].Value, $m.Groups[3].Value)
 }
-if ($entries.Keys | Where-Object { $_ -like 'modernization/*' -or $_ -like 'game/*' }) { throw 'The engine tree already has modernization/ or game/; the rule needs review.' }
+if ($entries.Keys | Where-Object { ($_ -like 'modernization/*' -and $_ -notlike 'modernization/include/*' -and $_ -notlike 'modernization/src/*') -or $_ -like 'game/*' }) { throw 'The engine tree has unexpected modernization/ or game/ paths; the rule needs review.' }
 
 if (Test-Path $Scratch) { Remove-Item -Recurse -Force $Scratch }
 New-Item -ItemType Directory -Force $Scratch | Out-Null
@@ -72,6 +72,7 @@ if ($LASTEXITCODE -ne 0) { throw 'select_files.py failed' }
 $projectCount = 0
 foreach ($row in $sel) {
     $parts = $row -split "`t"
+    if ($entries.ContainsKey($parts[0])) { continue }
     $dest = Join-Path $Scratch $parts[0]
     New-Item -ItemType Directory -Force (Split-Path -Parent $dest) | Out-Null
     Copy-Item -LiteralPath $parts[1] -Destination $dest
@@ -135,7 +136,9 @@ try {
     # project files of the previous commit that the rule no longer finds (the source is gone from the game or dev
     # folder): listed always, kept in the tree only with -CarryMissing (a deletion is then a decision, not an accident)
     $excl = @(Get-Content (Join-Path $here 'exclude.txt') | Where-Object { $_ -and -not $_.StartsWith('#') })
-    $inNew = @{}; foreach ($r in $rels) { $inNew[$r] = $true }
+    $inNew = @{}
+    foreach ($r in $rels) { $inNew[$r] = $true }
+    foreach ($k in $entries.Keys) { $inNew[$k] = $true }
     $gone = @()
     foreach ($line in (Invoke-Git $Staging @('ls-tree', '-r', $head))) {
         $m = [regex]::Match($line, '^(\d+) (\w+) (\w+)	(.+)$')

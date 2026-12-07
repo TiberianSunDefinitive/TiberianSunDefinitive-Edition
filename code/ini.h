@@ -73,6 +73,8 @@ class INIClass {
 		int Load(Straw & file, bool keepcomments = false);
 		int Save(FileClass & file) const;
 		int Save(Pipe & file) const;
+		void Copy_From(INIClass const & source);
+		void Merge_From(INIClass const & source, char const * source_name = NULL);
 
 		/*
 		**	Erase all data within this INI file manager.

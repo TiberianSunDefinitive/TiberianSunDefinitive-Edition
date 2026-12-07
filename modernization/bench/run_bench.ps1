@@ -21,7 +21,7 @@
 #>
 param(
     [string]$Exe = '',
-    [string]$GameDir = 'C:\Westwood\_scratch_iso\SUN',   # scratch folder for the exe and the run's files; never the install
+    [string]$GameDir = '',                                  # scratch folder for the exe and the run's files (default: <WORK>\_scratch\iso\SUN); never the install
     [string]$DataDir = '',                                  # the install (default: the game folder of paths.json): read only, passed as -DATADIR
     [int]$Frames = 3000,
     [string]$Label = ('run_' + (Get-Date -Format 'yyyyMMdd_HHmmss')),
@@ -51,7 +51,10 @@ param(
     [string]$Credits = '',     # credits for every house (scratch SPAWN.INI)
     [string]$UnitCount = '',   # starting units per house (scratch SPAWN.INI)
     [string]$ShortGame = '',   # "no" writes ShortGame=no (a house with any unit is still alive)
-    [switch]$Player            # the local house plays instead of observing: build queues, power-off and repair icons are the player's
+    [switch]$Player,           # the local house plays instead of observing: build queues, power-off and repair icons are the player's
+    [string]$CampaignScenario = '', # e.g. GDI1A.MAP, NOD1A.MAP, FSGDI01.MAP, FSNOD01.MAP (launches single-player campaign from MIX)
+    [int]$CampaignID = -1,
+    [string]$CampaignFirestorm = '' # 'yes' or 'no' (defaults to 'yes' for FS* scenarios, 'no' otherwise)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,6 +62,7 @@ $BenchDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $BenchDir 'isolation.ps1')
 . (Join-Path $BenchDir '..\paths.ps1')
 if (-not $DataDir) { $DataDir = $SunGame }
+if (-not $GameDir) { $GameDir = Join-Path $SunWork '_scratch\iso\SUN' }
 Assert-IsolatedDesktop
 $ResultsDir = if ($env:SUN_ISO_RESULTS) { $env:SUN_ISO_RESULTS } else { Join-Path $BenchDir 'results' }
 New-Item -ItemType Directory -Force -Path $ResultsDir | Out-Null
@@ -97,9 +101,12 @@ New-Item -ItemType Directory -Force -Path $User | Out-Null
 $SpawnIni = Join-Path $User 'SPAWN.INI'
 $SpawnMap = Join-Path $User 'spawnmap.ini'
 
-$MapSrc = Join-Path $DataDir "Maps\Standards\$Map"
-if (-not (Test-Path $MapSrc)) { $MapSrc = Join-Path $DataDir "Maps\Firestorm\$Map" }
-if (-not (Test-Path $MapSrc)) { throw "Map $Map not found under Maps\Standards or Maps\Firestorm" }
+$MapSrc = ''
+if (-not $CampaignScenario) {
+    $MapSrc = Join-Path $DataDir "Maps\Standards\$Map"
+    if (-not (Test-Path $MapSrc)) { $MapSrc = Join-Path $DataDir "Maps\Firestorm\$Map" }
+    if (-not (Test-Path $MapSrc)) { throw "Map $Map not found under Maps\Standards or Maps\Firestorm" }
+}
 
 $checksum = if ($NoChecksum) { 'no' } else { 'yes' }
 if ($Shots -and -not $ShotFrames) { $ShotFrames = '120,600,1200' }
@@ -117,6 +124,33 @@ for ($i = 2; $i -le (1 + $AIPlayers); $i++) {
 }
 $bg = if ($AudioMode -eq 'key') { 'yes' } else { 'no' }
 
+if ($CampaignScenario) {
+    $fsVal = if ($CampaignFirestorm) { $CampaignFirestorm } elseif ($CampaignScenario -match '^(?i)FS') { 'yes' } else { 'no' }
+    $spawn = @"
+[Settings]
+IsSinglePlayer=yes
+Scenario=$CampaignScenario
+CampaignID=$CampaignID
+GameSpeed=0
+Seed=$Seed
+Firestorm=$fsVal
+DifficultyModeHuman=1
+DifficultyModeComputer=1
+SkipScoreScreen=yes
+AutoSaveGame=0
+
+[Benchmark]
+BenchmarkFrames=$Frames
+FrameChecksum=$checksum
+Background=$bg
+ShotFrames=$ShotFrames
+ShotViews=$ShotViews
+ShotDir=$ShotDir
+ScrollPath=$(if ($ScrollPath) { "yes" } else { "no" })
+ScrollSpeed=$ScrollSpeed
+$(($BenchExtra -split ',' | Where-Object { $_ }) -join "`r`n")
+"@
+} else {
 $spawn = @"
 [Settings]
 Name=Bench
@@ -165,6 +199,7 @@ ScrollPath=$(if ($ScrollPath) { "yes" } else { "no" })
 ScrollSpeed=$ScrollSpeed
 $(($BenchExtra -split ',' | Where-Object { $_ }) -join "`r`n")
 "@
+}
 
 # This run's own SUN.INI, derived from the install's (only read): windowed unless -Fullscreen, scratch only.
 $sun = Get-Content (Join-Path $DataDir 'SUN.INI')
@@ -202,22 +237,24 @@ foreach ($kv in ($IniSet -split ',' | Where-Object { $_ })) {
     else { $sun = @($sun) + "$k=$v" }
 }
 Set-Content -Path (Join-Path $User 'SUN.INI') -Value $sun -Encoding ASCII
-$mapText = @(Get-Content $MapSrc)
-if ($WeatherIni) {
-    $keep = New-Object System.Collections.ArrayList; $skip = $false
-    foreach ($l in $mapText) {
-        if ($l -match '^\s*\[(.+?)\]') { $skip = ($Matches[1] -ieq 'Weather') }
-        if (-not $skip) { $null = $keep.Add($l) }
+if (-not $CampaignScenario) {
+    $mapText = @(Get-Content $MapSrc)
+    if ($WeatherIni) {
+        $keep = New-Object System.Collections.ArrayList; $skip = $false
+        foreach ($l in $mapText) {
+            if ($l -match '^\s*\[(.+?)\]') { $skip = ($Matches[1] -ieq 'Weather') }
+            if (-not $skip) { $null = $keep.Add($l) }
+        }
+        $mapText = @($keep) + @('', '[Weather]') + @($WeatherIni -split ',' | Where-Object { $_ })
     }
-    $mapText = @($keep) + @('', '[Weather]') + @($WeatherIni -split ',' | Where-Object { $_ })
+    if ($StructFile) {
+        $extra = @(Get-Content $StructFile | Where-Object { $_ -match '\S' })
+        $out = New-Object System.Collections.ArrayList
+        foreach ($l in $mapText) { $null = $out.Add($l); if ($l -match '^\s*\[Structures\]') { foreach ($e in $extra) { $null = $out.Add($e) } } }
+        $mapText = @($out)
+    }
+    Set-Content -Path $SpawnMap -Value $mapText -Encoding ASCII
 }
-if ($StructFile) {
-    $extra = @(Get-Content $StructFile | Where-Object { $_ -match '\S' })
-    $out = New-Object System.Collections.ArrayList
-    foreach ($l in $mapText) { $null = $out.Add($l); if ($l -match '^\s*\[Structures\]') { foreach ($e in $extra) { $null = $out.Add($e) } } }
-    $mapText = @($out)
-}
-Set-Content -Path $SpawnMap -Value $mapText -Encoding ASCII
 if ($Bases) { $spawn = $spawn -replace '(?m)^Bases=yes', ('Bases=' + $Bases) }
 if ($Credits) { $spawn = $spawn -replace '(?m)^Credits=10000', ('Credits=' + $Credits) }
 if ($UnitCount) { $spawn = $spawn -replace '(?m)^UnitCount=0', ('UnitCount=' + $UnitCount) }
@@ -231,7 +268,8 @@ Set-DiscordOffInIni -IniPath (Join-Path $User 'SUN.INI')
 $proc = $null
 $start = Get-Date
 $launch = @('-SPAWN', '-MULTIINSTANCE', "`"-DATADIR=$DataDir`"", "`"-USERDIR=$User`"")
-Write-Host "[$Label] launching $Exe -SPAWN ($Frames frames, map $Map, seed $Seed, checksum $checksum, audio mode $AudioMode)"
+$mapLabel = if ($CampaignScenario) { "campaign $CampaignScenario" } else { "map $Map" }
+Write-Host "[$Label] launching $Exe -SPAWN ($Frames frames, $mapLabel, seed $Seed, checksum $checksum, audio mode $AudioMode)"
 try {
     $proc = Start-Process -FilePath $RunExe -ArgumentList $launch -WorkingDirectory $GameDir -PassThru
     if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
@@ -253,7 +291,7 @@ $log = Get-ChildItem -Path $User, $GameDir -Recurse -Filter 'DEBUG_*.LOG' -Error
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $log) { throw "[$Label] no debug log written since launch" }
 
-$lines = Get-Content $log.FullName | Where-Object { $_ -match 'BENCH |FCRC |SIMCRC |VIEWDIAG\] shot|BENCH_DONE|BENCH_ABORTED|\[Spawner\]|Game loop finished|Adding event' }
+$lines = Get-Content $log.FullName | Where-Object { $_ -match 'BENCH |FCRC |SIMCRC |VIEWDIAG\] (shot|saveload_|struct_stress_|light_stress_|mass_battle_)|\[CAMPAIGNPROBE\]|BENCH_DONE|BENCH_ABORTED|\[Spawner\]|Game loop finished|Adding event' }
 Copy-Item $log.FullName (Join-Path $ResultsDir "$Label.log") -Force
 $out = Join-Path $ResultsDir "$Label.txt"
 @("# label=$Label exe=$Exe frames=$Frames map=$Map seed=$Seed checksum=$checksum log=$($log.Name)") + $lines |

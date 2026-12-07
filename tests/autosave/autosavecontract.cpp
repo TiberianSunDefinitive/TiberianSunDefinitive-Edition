@@ -201,6 +201,51 @@ int main(void)
 	Check(Quick_Save_File_Name(KindType::Skirmish) == "QUICKSAVE_SKIRMISH.SAV",
 		"the skirmish quick save keeps a file of its own");
 
+	/*
+	 * Configurable SP autosave slot count (0..9): 0 disables timed SP autosaves without blocking
+	 * deterministic spawner saves, and loaded slots wrap cleanly into the configured ring.
+	 */
+	{
+		AutosaveClass autosave;
+		Check(autosave.Slot_Count() == AutosaveClass::SLOT_COUNT,
+			"the default autosave slot count matches SLOT_COUNT (5)");
+
+		autosave.Set_Slot_Count(-3);
+		Check(autosave.Slot_Count() == 0, "negative slot count clamps to zero");
+		autosave.Set_Slot_Count(42);
+		Check(autosave.Slot_Count() == AutosaveClass::MAX_SLOT_COUNT,
+			"excessive slot count clamps to MAX_SLOT_COUNT (9)");
+
+		autosave.Set_Slot_Count(3);
+		autosave.Seed_Slots(7, 8);
+		Check(autosave.Campaign_Slot() == 1 && autosave.Skirmish_Slot() == 2,
+			"loaded out-of-range slots wrap into the configured ring");
+		Check(autosave.Advance(KindType::Campaign) == 1 && autosave.Advance(KindType::Campaign) == 2 &&
+			autosave.Advance(KindType::Campaign) == 0,
+			"advancing with custom slot count 3 wraps around cleanly");
+
+		autosave.Set_Slot_Count(0);
+		autosave.Seed_Slots(4, 2);
+		Check(autosave.Campaign_Slot() == 0 && autosave.Skirmish_Slot() == 0,
+			"zero slots hold index at zero");
+		autosave.Set_Interval(AutosaveClass::FRAMES_PER_MINUTE);
+		autosave.Schedule(0);
+		unsigned long long now = 1000;
+		autosave.Tick_Real(now);
+		for (int i = 0; i < 60; i++) {
+			now += 1000;
+			autosave.Tick_Real(now);
+		}
+		Check(!autosave.Is_Real_Due(),
+			"zero slot count disables the SP real-time autosave timer");
+		Check(autosave.Is_Due(AutosaveClass::FRAMES_PER_MINUTE),
+			"zero SP slot count keeps frame-based spawner Is_Due() working");
+
+		autosave.Set_Slot_Count(2);
+		Check(autosave.Is_Real_Due(),
+			"enabling slots re-allows due real-time autosaves");
+	}
+
 	std::printf("\n%s\n", Failures == 0 ? "PASSED" : "FAILED");
 	return(Failures == 0 ? 0 : 1);
 }

@@ -83,4 +83,4 @@ A stunned object cannot move, and cannot fire unless it is a visceroid; it unclo
 
 ## Recovery
 
-The pulse is removed once its duration elapses, and its removal touches no object. Each caught object counts its own stun down and recovers on the frame it reaches zero: a building powers back on and refreshes radar coverage, a vehicle, infantryman or aircraft powers its locomotor back on, and a harvester that is not unloading returns to harvesting.
+The pulse is removed once its duration elapses, and its removal touches no object. Each caught object counts its own stun down and recovers on the frame it reaches zero: a building powers back on and refreshes radar coverage, a harvester that is not unloading clears its destination and returns to harvesting, and any other powered vehicle, cyborg infantryman, or aircraft holding an active navigation target (including one ordered while stunned) resumes traveling once its stun and any overlapping immobilization end. A hover vehicle ordered while stunned ignores move requests until its stun ends even while still off the ground, and a grounded jumpjet unit waits on the ground until its stun ends.

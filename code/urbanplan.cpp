@@ -60,7 +60,7 @@ namespace
 
 	DistrictType District_Of(BuildingTypeClass const * type)
 	{
-		if (type->IsHelipad) {
+		if (type->IsHelipad || type->IsAirstrip) {
 			return(DISTRICT_AIR);
 		}
 		if (type->Power > 0) {

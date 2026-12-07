@@ -240,6 +240,8 @@ struct SpatialAudio::Impl {
 	unsigned long long VoiceTick = 0;
 	std::shared_ptr<VoiceSample> Load_Voice(std::string const & key);
 	int Voice_Profile(bool placed);
+	int Ui_Effect_Profile(void);
+	int Start_Wav(SpatialAudio & owner, char const * file, int prof, Coord const * at, float gain, bool radio);
 
 	// Radio voices take the voice bus's level through a group of their own, then the ion storm stage.
 	ma_sound_group RadioGroup;
@@ -415,7 +417,8 @@ std::shared_ptr<VoiceSample> SpatialAudio::Impl::Load_Voice(std::string const & 
 	if (VoiceFailed.find(key) != VoiceFailed.end()) return(nullptr);
 
 	std::shared_ptr<VoiceSample> sample;
-	CCFileClass file(key.c_str());
+	std::string const resolved = CCFileClass(key.c_str()).Is_Available() ? key : Sample_File(key);
+	CCFileClass file(resolved.c_str());
 	if (file.Is_Available()) {
 		int const size = file.Size();
 		if (size > 44 && size <= 16 * 1024 * 1024) {
@@ -497,22 +500,62 @@ int SpatialAudio::Impl::Voice_Profile(bool placed)
 }
 
 
-int SpatialAudio::Play_Voice(char const * file, Coord const * at, float gain, bool radio)
+int SpatialAudio::Impl::Ui_Effect_Profile(void)
 {
-	if (!Ready || !P->VoiceOk || file == NULL || file[0] == '\0') return(INVALID_EMITTER);
-	std::shared_ptr<VoiceSample> sample = P->Load_Voice(Upper(file));
-	if (sample == nullptr) return(INVALID_EMITTER);
+	std::string const key = "UI_EFFECT";
+	auto found = ProfileIndex.find(key);
+	if (found != ProfileIndex.end()) return(found->second);
 
-	int const prof = P->Voice_Profile(at != NULL);
-	int const handle = Start(P->Profiles[prof].Name.c_str(), at != NULL ? *at : Coord());
-	int const index = P->Find(handle);
-	if (index < 0) return(INVALID_EMITTER);
-	Emitter & e = P->Emitters[index];
+	Profile p;
+	p.Name = key;
+	p.Loop = false;
+	p.Bus = 1;
+	p.VolumeMin = 1.0f;
+	p.PitchJitter = 0.0f;
+	p.Doppler = 0.0f;
+	p.Priority = 95;
+	p.FadeIn = 0;
+	p.FadeOut = 100;
+	p.Range = WorldRange;
+	p.Flat = true;
+	p.NoMuffle = true;
+	p.Spread = 0.0f;
+	int const index = (int)Profiles.size();
+	ProfileIndex[key] = index;
+	Profiles.push_back(p);
+	return(index);
+}
+
+
+int SpatialAudio::Impl::Start_Wav(SpatialAudio & owner, char const * file, int prof, Coord const * at, float gain, bool radio)
+{
+	if (file == NULL || file[0] == '\0') return(SpatialAudio::INVALID_EMITTER);
+	std::shared_ptr<VoiceSample> sample = Load_Voice(Upper(file));
+	if (sample == nullptr) return(SpatialAudio::INVALID_EMITTER);
+
+	int const handle = owner.Start(Profiles[prof].Name.c_str(), at != NULL ? *at : Coord());
+	int const index = Find(handle);
+	if (index < 0) return(SpatialAudio::INVALID_EMITTER);
+	Emitter & e = Emitters[index];
 	e.OneShot = true;
 	e.Voice = sample;
 	e.Radio = radio;
 	e.MixGain = std::clamp(gain, 0.0f, 4.0f);
 	return(handle);
+}
+
+
+int SpatialAudio::Play_Voice(char const * file, Coord const * at, float gain, bool radio)
+{
+	if (!Ready || !P->VoiceOk) return(INVALID_EMITTER);
+	return(P->Start_Wav(*this, file, P->Voice_Profile(at != NULL), at, gain, radio));
+}
+
+
+int SpatialAudio::Play_Ui_Wav(char const * file, float gain)
+{
+	if (!Ready || !P->WorldOk) return(INVALID_EMITTER);
+	return(P->Start_Wav(*this, file, P->Ui_Effect_Profile(), NULL, gain, false));
 }
 
 
@@ -986,8 +1029,12 @@ bool SpatialAudio::Impl::Make_Real(Emitter & e)
 	Profile const & p = Profiles[e.Prof];
 	ma_sound_group * bus = (p.Bus == 1 && WorldOk) ? &WorldGroup : &Group;
 	if (e.Voice != nullptr) {
-		if (!VoiceOk) return(false);
-		bus = (e.Radio && RadioOk) ? &RadioGroup : &VoiceGroup;
+		if (p.Bus == 1) {
+			if (!WorldOk) return(false);
+		} else {
+			if (!VoiceOk) return(false);
+			bus = (e.Radio && RadioOk) ? &RadioGroup : &VoiceGroup;
+		}
 		if (ma_audio_buffer_ref_init(ma_format_s16, 1, e.Voice->Pcm.data(), (ma_uint64)e.Voice->Pcm.size(), &e.VoiceRef) != MA_SUCCESS) {
 			return(false);
 		}

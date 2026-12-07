@@ -168,9 +168,9 @@ DEFAULT_TYPE_FILE = "rules.ini"
 # or renamed dispatch fail extraction instead of silently changing inherited
 # applicability.
 RULES_OBJECTS_LOADERS = {
+    'AnimTypes': 'AnimTypeClass',
     'HouseTypes': 'HouseTypeClass',
     'SuperWeaponTypes': 'SuperWeaponTypeClass',
-    'AnimTypes': 'AnimTypeClass',
     'BuildingTypes': 'BuildingTypeClass',
     'AircraftTypes': 'AircraftTypeClass',
     'UnitTypes': 'UnitTypeClass',
@@ -978,13 +978,16 @@ KNOWN_DEFAULTS = {
     "CRATE_MONEY": "Money",
     "CRATE_HEAL_BASE": "HealBase",
     "LAND_CLEAR": "Clear",
+    "SPEED_FLOAT": "Float",
     "MZONE_NORMAL": "Normal",
+    "MZONE_WATER": "Water",
     "PIP_GREEN": "green",
     "DIFF_NORMAL": "1",
     "DIR_N": "0",
     "CALL_WAIT_CUSTOM": "3",
     "MAX_PLAYERS": "8",
     "CLSID_TeleportLocomotion": "the Teleport locomotor",
+    "CLSID_ShipLocomotion": "the Ship locomotor",
     "CELL_LEPTON_W": "256",
     "4*CELL_LEPTON_W": "1024",
     "9*CELL_LEPTON_W": "2304",

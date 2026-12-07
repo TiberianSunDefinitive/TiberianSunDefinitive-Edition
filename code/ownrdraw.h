@@ -293,6 +293,7 @@ namespace OwnerDraw {
 
 	int Capture_Mouse(void);
 	int Release_Mouse(void);
+	bool Has_Mouse_Capture(void);
 
 	HWND Begin_Dialog(int id, DLGPROC proc);
 	void Display_Dialog(HWND window);

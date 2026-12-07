@@ -61,7 +61,7 @@ related:
 
 An object that will not go where it is sent and an object that arrives slower than its [`Speed=`](/keys/speed/) suggests are two different faults, and three mechanisms stand between the order and the moving object. A per-step test decides whether this object may enter that [cell](/glossary/#cell) at all. A map-wide grouping decides whether the destination is reachable before a route is attempted. A throttle decides what fraction of the type's top speed the object crosses at. Four things feed those three: one table in the rules files, and the type's [`SpeedType`](/keys/speedtype/), [`MovementZone`](/keys/movementzone/) and [`Locomotor`](/keys/locomotor/).
 
-The four are routinely mistaken for one another. `SpeedType` picks a column of the terrain table and reaches both the per-step test and the throttle. `MovementZone` reaches the grouping and nothing else. The locomotor decides how the object travels and, for all but one of the ten, has no say in the terrain figures or the per-step test. Setting one without the others is the usual reason a change appears to do nothing.
+The four are routinely mistaken for one another. `SpeedType` picks a column of the terrain table and reaches both the per-step test and the throttle. `MovementZone` reaches the grouping and nothing else. The locomotor decides how the object travels and, except for `Drive` (terrain throttling) and `Ship` (strictly water-only cells under bridges), leaves terrain figures to the per-step test. Setting one without the others is the usual reason a change appears to do nothing.
 
 ## The terrain table
 
@@ -150,10 +150,10 @@ Which classes accept which rating is the whole of what a movement zone name mean
 
 | Rating | Movement zones that accept it |
 | --- | --- |
-| Open land | All ten |
+| Open land | All except `Water` |
 | Crushable | `Crusher`, `Destroyer`, `AmphibiousDestroyer`, `AmphibiousCrusher`, `Subterannean`, `InfantryDestroyer`, `Fly` |
 | Blocked | `Destroyer`, `AmphibiousDestroyer`, `Subterannean`, `InfantryDestroyer`, `Fly` |
-| Water | `Amphibious`, `AmphibiousCrusher`, `AmphibiousDestroyer`, `Fly` |
+| Water | `Amphibious`, `AmphibiousCrusher`, `AmphibiousDestroyer`, `Fly`, `Water` |
 | Partly blocked | `Infantry`, `InfantryDestroyer`, `Fly` |
 | Impassable | `Subterannean`, `Fly` |
 | Outside | None |
@@ -192,12 +192,12 @@ The damage penalty belongs to the drive locomotor alone: everything else on the 
 
 ## What each locomotor drives its speed from
 
-[`Locomotor=`](/keys/locomotor/) names one of ten travel routines, and which one it is settles more about how a type moves than the rest of this page put together. The table gives where each takes its speed; the last column is the one to read first, because only one entry in it consults the terrain table at all.
+[`Locomotor=`](/keys/locomotor/) names one of twelve travel routines, and which one it is settles more about how a type moves than the rest of this page put together. The table gives where each takes its speed; the last column is the one to read first, because only `Drive` (and its wheeled variant `Wheeled`) scales movement speed by the terrain figure.
 
 | Locomotor | Speed comes from | Terrain figure |
 | --- | --- | --- |
-| Drive | The full chain above | Throttles it |
-| Walk, Mech | The chain above at a fixed full throttle | Ignored |
+| Drive, Wheeled | The full chain above | Throttles it |
+| Walk, Mech, Ship | The chain above at a fixed full throttle | Ignored (`Ship` stays strictly on `LAND_WATER` under bridges) |
 | Hover | The same, times the locomotor's own acceleration ramp | Ignored |
 | Tunnel | The same, times [`TunnelSpeed`](/keys/tunnelspeed/) going down and coming up; a fixed rate underground | Ignored |
 | Fly | The type's top speed times its own throttle, and nothing else | Ignored |
@@ -210,7 +210,7 @@ The fly locomotor's entry is worth reading twice: an aircraft's travel bypasses 
 
 The rest of the cluster divides the same way, each setting reaching one locomotor: [`Accelerates`](/keys/accelerates/), [`AccelerationFactor`](/keys/accelerationfactor/), [`DeaccelerationFactor`](/keys/deaccelerationfactor/) and the slope multipliers the drive locomotor; [`PitchAngle`](/keys/pitchangle/), [`PitchSpeed`](/keys/pitchspeed/), [`RollAngle`](/keys/rollangle/), [`FlightLevel`](/keys/flightlevel/) and [`IsDropship`](/keys/isdropship/) the fly locomotor; [`HoverBob`](/keys/hoverbob/) and [`HoverDampen`](/keys/hoverdampen/) the hover and levitate locomotors together; [`AllowBurrowing`](/keys/allowburrowing/) and [`TunnelSpeed`](/keys/tunnelspeed/) the tunnel locomotor. [`SlowdownDistance`](/keys/slowdowndistance/) is the one read by two, the fly and the drive. [`Climb`](/keys/climb/), [`CruiseHeight`](/keys/cruiseheight/), [`WobbleDeviation`](/keys/wobbledeviation/), [`WobblesPerSecond`](/keys/wobblespersecond/), [`TurnRate`](/keys/turnrate/) and [`Acceleration`](/keys/acceleration/) belong to no type at all: all six are written once in the shared `[JumpjetControls]` section.
 
-[`ROT`](/keys/rot/) is read differently again. A mech stands still until its turn is finished, and so does a turretless driving vehicle; one carrying a turret keeps moving through the turn. A hovercraft is given twice its written figure and steers a drive direction separately from the facing it is drawn at, which is why it slews rather than turns. Infantry are created on a fixed maximum rate rather than the figure written on their type, and pick that figure up the first time they are healed.
+[`ROT`](/keys/rot/) is read differently again. A mech stands still until its turn is finished, and so does a turretless `Drive` vehicle; one carrying a turret keeps moving through the turn. Under the Definitive ruleset (in campaign, skirmish, and multiplayer), a `Wheeled` vehicle (`{4A58274B-9839-11D1-B709-00A024DDAFD1}`, the default for `BIKE`, `BGGY`, and civilian wheeled vehicles `TRUCKA`, `TRUCKB`, `BUS`, `PICK`, `CAR`, and `WINI` unless overridden from `Drive` in a scenario file) drives a curve from its actual position and heading through each cell centre, slowing for tight curves, and backs up or makes a three-point turn in its own cell for turns over 90°. Under the Classic and CnCNet rulesets, car mode is inactive and those vehicles turn on the spot as `Drive`. A hovercraft is given twice its written figure and steers a drive direction separately from the facing it is drawn at, which is why it slews rather than turns. Infantry are created on a fixed maximum rate rather than the figure written on their type, and pick that figure up the first time they are healed.
 
 A running object can be moved by a locomotor other than the one its type names — a tunneler leaving a war factory, a passenger falling in a drop pod, a jump jet infantryman on the ground. [Locomotion and piggybacking](/internals/locomotion/) covers the swap.
 

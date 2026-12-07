@@ -139,6 +139,19 @@ float Fx_Hash(vec2 p)
 	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
 
+// Smooth value noise, 0..1, one lattice step per unit of p.
+float Fx_Value_Noise(vec2 p)
+{
+	vec2 i = floor(p);
+	vec2 f = p - i;
+	f = f * f * (3.0 - 2.0 * f);
+	float a = Fx_Hash(i);
+	float b = Fx_Hash(i + vec2(1.0, 0.0));
+	float c = Fx_Hash(i + vec2(0.0, 1.0));
+	float d = Fx_Hash(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
 // How far the pixel at local moves, as a multiple of the shear's top strength, for a plant whose structure (foot, trunk, crown,
 // from its own art: florastruct.h Flora_Pack, st = parameter texel 6 zw, z = base + 256 crown + 65536 top, w = axis + 256
 // crown reach + 65536 trunk half; z 0 = unknown) is known. Mirrors Flora_Sway_Profile (the numbers are FloraSwayLook):
@@ -176,6 +189,25 @@ float Fx_Flora_Bend(vec2 st, vec2 local, vec2 isz)
 	return amp * prof * across;
 }
 
+// Foliage & flora horizontal shear about the foot at `local`, returning pixel shift to subtract.
+float Fx_Foliage_Shift(vec2 local, vec2 isz, float x, float phase, float strength, vec2 st, float t)
+{
+	float wl = u_spriteFx[3].x;
+	float g1 = 0.5 + 0.5 * sin(6.2831853 * (x - t * u_spriteFx[3].y) / wl);
+	float g2 = 0.5 + 0.5 * sin(6.2831853 * (x - t * u_spriteFx[3].y * 1.35) / (wl * 0.38) + 1.7);
+	float g = mix(g1, g2, 0.3);
+	g = g * g * (3.0 - 2.0 * g);
+	float gain = 1.0 + u_spriteFx[3].z * u_spriteFx[0].w;
+	float lean = u_spriteFx[0].y * (u_spriteFx[7].z + (1.0 - u_spriteFx[7].z) * g);
+	float flutter = sin(phase + u_spriteFx[7].w) * u_spriteFx[3].w * (0.4 + 0.6 * g);
+	float h = isz.y - (local.y + 0.5);
+	float bend = pow(abs(max(h - u_spriteFx[7].y, 0.0) / u_spriteFx[2].y), u_spriteFx[2].z);
+	if (st.x > 0.5) {
+		bend = Fx_Flora_Bend(st, local, isz);
+	}
+	return clamp((lean + flutter) * gain * u_spriteFx[2].x * strength * bend, -u_spriteFx[2].w, u_spriteFx[2].w);
+}
+
 // Tiberium flora: the foliage shear about the foot at the plant's own strength (p8.z's low byte / 200; none while the
 // art animates). The phase carries the crystal mask in steps of 8, which only offsets the flutter.
 vec2 Fx_Flora_Source(vec2 local_in, vec2 isz, vec4 p8, vec2 st, float t)
@@ -207,21 +239,98 @@ vec2 Fx_Flora_Source(vec2 local_in, vec2 isz, vec4 p8, vec2 st, float t)
 	if (strength <= 0.0) {
 		return local;
 	}
-	float wl = u_spriteFx[3].x;
-	float g1 = 0.5 + 0.5 * sin(6.2831853 * (p8.x - t * u_spriteFx[3].y) / wl);
-	float g2 = 0.5 + 0.5 * sin(6.2831853 * (p8.x - t * u_spriteFx[3].y * 1.35) / (wl * 0.38) + 1.7);
-	float g = mix(g1, g2, 0.3);
-	g = g * g * (3.0 - 2.0 * g);
-	float gain = 1.0 + u_spriteFx[3].z * u_spriteFx[0].w;
-	float lean = u_spriteFx[0].y * (u_spriteFx[7].z + (1.0 - u_spriteFx[7].z) * g);
-	float flutter = sin(p8.y + u_spriteFx[7].w) * u_spriteFx[3].w * (0.4 + 0.6 * g);
-	float h = isz.y - (local.y + 0.5);
-	float bend = pow(abs(max(h - u_spriteFx[7].y, 0.0) / u_spriteFx[2].y), u_spriteFx[2].z);
-	if (st.x > 0.5) {
-		bend = Fx_Flora_Bend(st, local, isz);
-	}
-	float shift = clamp((lean + flutter) * gain * u_spriteFx[2].x * strength * bend, -u_spriteFx[2].w, u_spriteFx[2].w);
+	float shift = Fx_Foliage_Shift(local, isz, p8.x, p8.y, strength, st, t);
 	return vec2(floor(local.x + 0.5 - shift), local.y);
+}
+
+// Map crates (kind 14): mode in p8.x (0 idle gleam, 1 appear materialize, 2 warn pulse, 3 disappear dissolve ghost, 4 capture burst).
+vec2 Fx_Crate_Source(vec2 local, vec2 isz, vec4 p8, float t, out float alpha_mul)
+{
+	alpha_mul = 1.0;
+	vec2 src = local;
+	float mode = p8.x;
+	if (mode < 0.5) {
+		return src;
+	}
+	if (mode < 1.5) {
+		float prog = clamp(p8.y, 0.0, 1.0);
+		float ny = clamp(1.0 - (local.y + 0.5) / max(isz.y, 1.0), 0.0, 1.0);
+		float n = Fx_Value_Noise(local * 0.44 + vec2(p8.z * 29.0, p8.z * 11.0));
+		float front = prog * 1.28 - 0.14;
+		float reveal = 1.0 - smoothstep(front - 0.20, front + 0.06, ny + (n - 0.5) * 0.26);
+		alpha_mul = clamp(max(reveal, smoothstep(0.92, 1.0, prog)) * smoothstep(0.0, 0.14, prog), 0.0, 1.0);
+		return src;
+	}
+	if (mode < 2.5) {
+		float warn = clamp(p8.y, 0.0, 1.0);
+		float p_slow = 0.5 - 0.5 * cos(t * 7.8 + p8.z * 6.2831853);
+		float p_fast = 0.5 - 0.5 * cos(t * 17.5 + p8.z * 6.2831853);
+		float pulse = mix(p_slow, p_fast, smoothstep(0.30, 0.95, warn));
+		alpha_mul = clamp(1.0 - warn * (0.18 + 0.45 * pulse), 0.25, 1.0);
+		return src;
+	}
+	if (mode < 3.5) {
+		float prog = clamp(p8.y, 0.0, 1.0);
+		float lift = prog * prog * 6.5;
+		src = vec2(local.x, floor(local.y + lift + 0.5));
+		float ny = clamp(1.0 - (src.y + 0.5) / max(isz.y, 1.0), 0.0, 1.0);
+		float n = Fx_Value_Noise(src * 0.46 + vec2(p8.z * 37.0, t * 1.8));
+		float thresh = prog * 1.24 - 0.10;
+		float dissolve = smoothstep(thresh - 0.12, thresh + 0.12, (1.0 - ny) * 0.42 + n * 0.58);
+		alpha_mul = clamp(dissolve * (1.0 - smoothstep(0.45, 1.0, prog)), 0.0, 1.0);
+		return src;
+	}
+	float prog = clamp(p8.y, 0.0, 1.0);
+	float sc = 1.0 + 0.22 * prog;
+	vec2 c = isz * 0.5;
+	src = floor(c + (local + 0.5 - c) / sc + 0.001);
+	alpha_mul = clamp(1.0 - smoothstep(0.05, 1.0, prog), 0.0, 1.0);
+	return src;
+}
+
+vec3 Fx_Crate_Colour(vec3 color, vec2 local, vec2 isz, vec4 p8, float t)
+{
+	float mode = p8.x;
+	float lum = dot(color, vec3(0.299, 0.587, 0.114));
+	if (mode < 0.5) {
+		float cycle = fract(t * 0.22 + p8.z * 1.7);
+		float diag = (local.x / max(isz.x, 1.0) + local.y / max(isz.y, 1.0)) * 0.5;
+		float sw = exp(-pow((diag - (cycle * 3.8 - 0.4)) / 0.14, 2.0));
+		color += vec3(1.0, 0.90, 0.58) * (sw * 0.24 * (0.35 + 0.65 * lum));
+		return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+	}
+	if (mode < 1.5) {
+		float prog = clamp(p8.y, 0.0, 1.0);
+		float ny = clamp(1.0 - (local.y + 0.5) / max(isz.y, 1.0), 0.0, 1.0);
+		float front = prog * 1.28 - 0.14;
+		float band = exp(-pow((ny - front) / 0.12, 2.0));
+		float after_glow = (1.0 - smoothstep(0.45, 1.0, prog)) * 0.32;
+		vec3 tint = mix(vec3(0.32, 0.92, 1.0), vec3(1.0, 0.88, 0.42), 0.45);
+		color += tint * (band * 0.85 * (1.0 - smoothstep(0.82, 1.0, prog)) + after_glow * (0.4 + 0.6 * lum));
+		return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+	}
+	if (mode < 2.5) {
+		float warn = clamp(p8.y, 0.0, 1.0);
+		float p_slow = 0.5 - 0.5 * cos(t * 7.8 + p8.z * 6.2831853);
+		float p_fast = 0.5 - 0.5 * cos(t * 17.5 + p8.z * 6.2831853);
+		float pulse = mix(p_slow, p_fast, smoothstep(0.30, 0.95, warn));
+		vec3 warmed = color * vec3(1.22, 0.92, 0.54) + vec3(1.0, 0.58, 0.14) * (0.26 + 0.34 * lum);
+		color = mix(color, warmed, warn * (0.25 + 0.65 * pulse));
+		return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+	}
+	if (mode < 3.5) {
+		float prog = clamp(p8.y, 0.0, 1.0);
+		float ny = clamp(1.0 - (local.y + 0.5) / max(isz.y, 1.0), 0.0, 1.0);
+		float n = Fx_Value_Noise(local * 0.46 + vec2(p8.z * 37.0, t * 1.8));
+		float thresh = prog * 1.24 - 0.10;
+		float edge = exp(-pow(((1.0 - ny) * 0.42 + n * 0.58 - thresh) / 0.11, 2.0));
+		color = mix(color, vec3(1.0, 0.78, 0.28), clamp(0.25 + 0.55 * prog + edge * 0.45, 0.0, 1.0));
+		color += vec3(1.0, 0.86, 0.42) * (edge * 0.52);
+		return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+	}
+	float prog = clamp(p8.y, 0.0, 1.0);
+	color = mix(color, vec3(1.0, 0.96, 0.70), 0.50 + 0.45 * (1.0 - prog));
+	return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 }
 
 // Where the image is read for the pixel at local (a shear, a swell or a creep move the image, never the quad's depth).
@@ -230,7 +339,9 @@ vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, out float alp
 	alpha_mul = 1.0;
 	vec2 src = local;
 	float t = u_spriteFx[0].x / 15.0;
-	if (kind > 12.5) {
+	if (kind > 13.5) {
+		src = Fx_Crate_Source(local, isz, p8, t, alpha_mul);
+	} else if (kind > 12.5) {
 		src = Fx_Flora_Source(local, isz, p8, st, t);
 	} else if (kind > 11.5) {
 		// Frame fade: the current frame of a turning radar dish, whole where the next frame covers the pixel (the
@@ -255,22 +366,7 @@ vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, out float alp
 	} else if (kind < 1.5) {
 		// Foliage: shear about the foot. Gusts travel along the wind (the sum of two crest trains), each tree
 		// sways round the lean with its own phase; the lowest rows (the foot) never move.
-		float x = p8.x;
-		float wl = u_spriteFx[3].x;
-		float g1 = 0.5 + 0.5 * sin(6.2831853 * (x - t * u_spriteFx[3].y) / wl);
-		float g2 = 0.5 + 0.5 * sin(6.2831853 * (x - t * u_spriteFx[3].y * 1.35) / (wl * 0.38) + 1.7);
-		float g = mix(g1, g2, 0.3);
-		g = g * g * (3.0 - 2.0 * g);
-		float storm = u_spriteFx[0].w;
-		float gain = 1.0 + u_spriteFx[3].z * storm;
-		float lean = u_spriteFx[0].y * (u_spriteFx[7].z + (1.0 - u_spriteFx[7].z) * g);
-		float flutter = sin(p8.y + u_spriteFx[7].w) * u_spriteFx[3].w * (0.4 + 0.6 * g);
-		float h = isz.y - (local.y + 0.5);
-		float bend = pow(abs(max(h - u_spriteFx[7].y, 0.0) / u_spriteFx[2].y), u_spriteFx[2].z);
-		if (st.x > 0.5) {
-			bend = Fx_Flora_Bend(st, local, isz);
-		}
-		float shift = clamp((lean + flutter) * gain * u_spriteFx[2].x * p8.z * bend, -u_spriteFx[2].w, u_spriteFx[2].w);
+		float shift = Fx_Foliage_Shift(local, isz, p8.x, p8.y, p8.z, st, t);
 		src.x = floor(local.x + 0.5 - shift);
 	} else if (kind > 4.5) {
 		// Floater: the tendrils (below 40 percent of the height) sway, growing toward their tips; the whole body bobs.
@@ -285,16 +381,27 @@ vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, out float alp
 		vec2 c = isz * 0.5;
 		vec2 rel = local + 0.5 - c;
 		// Only the monster's own pixels swell; the ground footprint round it stays put.
-		float w = 1.0 - smoothstep(0.35, 0.75, length(rel / max(c, vec2(1.0, 1.0))));
+		vec2 nq = rel / max(c, vec2(1.0, 1.0));
+		float w = 1.0 - smoothstep(0.35, 0.75, length(nq));
 		float s = 1.0 + amount * sin(p8.x) * w;
 		src = floor(c + rel / s + 0.001);
 		/*
-		 * The art is a whole three-cell diamond of painted ground, darkest on the pit's far slope, drawn at one cell's
-		 * light: where it met the real ground its border showed as a straight cell edge. It fades into the terrain
-		 * under it over the outer 0.14 of the diamond (10 pixels across, 5 down).
+		 * Feather the outer rim organically in ground-plane coordinates instead of the tight 0.14 diamond
+		 * clip, so the painted 3x3 dirt apron melts into real terrain and the connected vein frames on
+		 * OVERLAY_VEINHOLE_DUMMY cells shine through underneath, with tendril lanes bridging out into them.
 		 */
-		vec2 vrd = abs(rel) / max(c, vec2(1.0, 1.0));
-		alpha_mul = smoothstep(0.0, 0.14, 1.0 - (vrd.x + vrd.y));
+		vec2 vrd = abs(nq);
+		float diamond_fade = smoothstep(0.0, 0.14, 1.0 - (vrd.x + vrd.y));
+		vec2 rd = nq - vec2(0.0, 0.05);
+		float rad = length(rd);
+		float ang = (rad > 0.001) ? atan2(rd.y, rd.x) : 0.0;
+		float tend_rip = (Fx_Value_Noise(vec2(cos(ang) * 2.8 + sin(ang) * 1.4, rad * 4.5) + vec2(4.2, 1.7)) - 0.5) * 0.14;
+		float rim_alpha = 1.0 - smoothstep(0.50, 0.78 + tend_rip, rad);
+		float lanes = 11.0;
+		float wob = (Fx_Value_Noise(vec2(rad * 6.0, ang * 2.0 + 4.0)) - 0.5) * 0.9;
+		float lane = abs(fract(ang * lanes / 6.2831853 + wob) - 0.5);
+		float tendril_reach = (1.0 - smoothstep(0.10, 0.28, lane)) * (1.0 - smoothstep(0.50, 0.84, rad)) * clamp(p8.z * 2.0, 0.0, 1.0);
+		alpha_mul = clamp(max(rim_alpha, tendril_reach * 0.75) * diamond_fade, 0.0, 1.0);
 	} else if (kind > 2.5) {
 		// Vein: creeps in (scale from below), fades, shrinks when withering; both come ready from the CPU.
 		float sq = floor(p8.y / 256.0);
@@ -547,19 +654,6 @@ vec3 Fx_Tiberium_Colour(vec3 color, vec2 local, vec4 p8)
 	return clamp(c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 }
 
-// Smooth value noise, 0..1, one lattice step per unit of p.
-float Fx_Value_Noise(vec2 p)
-{
-	vec2 i = floor(p);
-	vec2 f = p - i;
-	f = f * f * (3.0 - 2.0 * f);
-	float a = Fx_Hash(i);
-	float b = Fx_Hash(i + vec2(1.0, 0.0));
-	float c = Fx_Hash(i + vec2(0.0, 1.0));
-	float d = Fx_Hash(i + vec2(1.0, 1.0));
-	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-
 /*
  * The veinhole's painted pit (VEINHOLE.TEM, a three-cell diamond of painted ground drawn over the real ground) is darker
  * than the veins round it: a band down its west slope and along its far rim, on top of the deep throat round the
@@ -616,12 +710,15 @@ float Vein_Crack(vec2 p)
  * and down (ground axes: the frame is 2:1 like the ground, so a unit of q is half_w ground pixels either way); px: the
  * pixel's offset from the frame centre in pixels.
  */
-vec3 Veinhole_Veins(vec3 color, vec2 q, vec2 px, float half_w, float breath)
+vec3 Veinhole_Veins(vec3 color, vec2 q, vec2 px, float half_w, float breath, float vein_share)
 {
+	if (vein_share <= 0.0) {
+		return color;
+	}
 	vec2 qq = q - vec2(0.013, 0.250);
 	float rr = length(qq);
 	float diamond = abs(q.x) + abs(q.y);
-	float reach = smoothstep(0.36, 0.55, rr) * (1.0 - smoothstep(0.97, 1.04, diamond));
+	float reach = smoothstep(0.36, 0.55, rr) * (1.0 - smoothstep(0.85, 1.02, diamond)) * clamp(vein_share * 4.0, 0.0, 1.0);
 	if (reach <= 0.0) {
 		return color;
 	}
@@ -676,7 +773,7 @@ vec3 Fx_Colour(float kind, vec3 color, vec2 local, vec2 isz, vec4 p8, vec2 mp)
 		float k = w * (0.7 + 0.8 * p8.y);
 		color *= 1.0 + 0.06 * k * (breath - 0.5);
 		color = Veinhole_Lift(color, q);
-		color = Veinhole_Veins(color, q, local + 0.5 - c, c.x, breath);
+		color = Veinhole_Veins(color, q, local + 0.5 - c, c.x, breath, p8.z);
 		return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 	}
 	if (kind < 1.5) {
@@ -1138,9 +1235,8 @@ float Dmg_Noise(vec2 p)
 /*
  * Structure damage look (modes 2 to 6 of Damage_Colour: concrete, wood, rock, bridge deck, steel; damagelook.h).
  * cv 0 .. 1.4 is the stage's damage; metal 0 .. 1 is the pixel's baked spec (shiny metal against matte stone and
- * wood); cue 1 is the stage before collapse (a light dip and slow flicker), 2 a broken end (embers); t is the render
- * clock in seconds. The pattern lives in g, the object's own pixel frame, so it stays put as the view scrolls. Every
- * term darkens, greys or tints the art's own colour, so the object stays recognisable.
+ * wood); cue encodes sag (1..1.49), broken embers (2..4.935), and persistent blast scorch; t is the render clock
+ * in seconds. The pattern lives in world-anchored g so adjacent bridge cells flow continuously across spans.
  */
 vec3 Damage_Structure(vec3 color, float keep, vec2 g, float cv, float mode, float metal, float cue, float t)
 {
@@ -1149,45 +1245,105 @@ vec3 Damage_Structure(vec3 color, float keep, vec2 g, float cv, float mode, floa
 	float rock = step(3.5, mode) * (1.0 - step(4.5, mode));
 	float deck = step(4.5, mode) * (1.0 - step(5.5, mode));
 	float steel = step(5.5, mode);
+	float is_sag = step(0.99, cue) * (1.0 - step(1.5, cue));
+	float is_leg_broken = step(1.99, cue) * (1.0 - step(2.5, cue));
+	float is_sc_broken = step(2.99, cue) * (1.0 - step(5.0, cue));
+	float is_broken = max(is_leg_broken, is_sc_broken);
+	float scorch = 0.0;
+	float efade = 0.0;
+	if (is_sc_broken > 0.5) {
+		float enc = cue - 3.0;
+		float sq = clamp(floor(enc * 8.0 + 0.01), 1.0, 15.0);
+		scorch = sq / 15.0;
+		efade = clamp(1.0 - (enc - sq * 0.125) / 0.060, 0.0, 1.0);
+	} else if (is_sag > 0.5) {
+		scorch = clamp((cue - 1.0) / 0.49, 0.0, 1.0);
+	} else if (is_leg_broken > 0.5) {
+		efade = clamp(1.0 - (cue - 2.0) / 0.49, 0.0, 1.0);
+	} else {
+		scorch = clamp(cue / 0.49, 0.0, 1.0);
+	}
+	vec2 g_iso = vec2(0.5 * g.x + g.y, g.y - 0.5 * g.x);
 	float n1 = 0.65 * Dmg_Noise(g / 14.0) + 0.35 * Dmg_Noise(g / 6.0 + vec2(4.1, 7.7));
 	float grime = smoothstep(1.0 - 0.55 * cv, 1.15 - 0.55 * cv, n1);
 	float dark = 0.30 + 0.06 * deck + 0.08 * wood;
 	color *= 1.0 - dark * (0.30 * min(cv, 1.0) + 0.70 * grime) * keep;
-	if (wood > 0.5) {
-		float char_n = smoothstep(1.0 - 0.35 * cv, 1.05 - 0.35 * cv, Dmg_Noise(g * vec2(0.25, 1.0) / 4.0 + vec2(9.0, 3.0)));
-		color = mix(color, vec3(0.13, 0.10, 0.08) * (0.5 + lum), char_n * 0.75 * keep);
-	}
-	vec2 gc = (wood > 0.5) ? g * vec2(0.3, 1.0) : g;
-	float region = smoothstep(1.0 - 0.60 * cv, 1.1 - 0.60 * cv, Dmg_Noise(g / 18.0 + vec2(13.0, 5.0)));
-	float ridge = 1.0 - abs(2.0 * Dmg_Noise(gc / 7.0 + vec2(51.0, 17.0)) - 1.0);
-	float ridge2 = 1.0 - abs(2.0 * Dmg_Noise(gc / 3.2 + vec2(5.0, 29.0)) - 1.0);
-	float crack = smoothstep(0.92, 0.98, ridge) * region + smoothstep(0.95, 0.99, ridge2) * region * step(0.55, cv);
-	color *= 1.0 - (0.70 - 0.15 * rock) * min(crack, 1.0) * keep;
-	float chip_n = Dmg_Noise(g / 3.0 + vec2(31.0, 2.0)) * (0.6 + 0.4 * Dmg_Noise(g / 9.0 + vec2(2.0, 71.0)));
-	float chip = smoothstep(1.0 - 0.20 * (cv - 0.25), 1.05 - 0.20 * (cv - 0.25), chip_n) * step(0.25, cv);
-	vec3 bare = vec3(lum, lum, lum) * mix(vec3(0.80, 0.76, 0.70), vec3(0.66, 0.70, 0.76), metal) + 0.04;
-	color = mix(color, bare, chip * (0.55 + 0.30 * metal) * keep * (1.0 - wood));
-	if (wood > 0.5) {
-		color = mix(color, vec3(lum, lum, lum) * vec3(1.15, 0.95, 0.70), chip * 0.6 * keep);
-	}
-	if (deck > 0.5 || steel > 0.5) {
-		float d = abs(fract((g.y - 0.5 * g.x) / 4.5) - 0.5);
-		float bar = 1.0 - smoothstep(0.06, 0.16, d);
+	float soot_pat = 0.62 * Dmg_Noise(g / 21.0 + vec2(12.3, 6.7)) + 0.38 * Dmg_Noise(g / 6.5 + vec2(31.7, 9.1));
+	float soot = smoothstep(0.68 - 0.52 * scorch, 1.02 - 0.52 * scorch, soot_pat) * smoothstep(0.02, 0.22, scorch);
+	float crack = 0.0;
+	float chip = 0.0;
+	if (deck > 0.5) {
+		vec2 gw = g + (Dmg_Noise(g / 11.0 + vec2(6.0, 2.0)) - 0.5) * 4.5;
+		float region = smoothstep(1.0 - 0.62 * max(cv, scorch * 0.55), 1.1 - 0.62 * max(cv, scorch * 0.55), Dmg_Noise(g / 18.0 + vec2(13.0, 5.0)));
+		float ridge1 = 1.0 - abs(2.0 * Dmg_Noise(gw / 8.0 + vec2(51.0, 17.0)) - 1.0);
+		float ridge2 = 1.0 - abs(2.0 * Dmg_Noise(gw / 3.4 + vec2(5.0, 29.0)) - 1.0);
+		float web_r = 1.0 - abs(2.0 * Dmg_Noise(g_iso / 4.8 + vec2(19.0, 41.0)) - 1.0);
+		crack = smoothstep(0.90, 0.97, ridge1) * region + smoothstep(0.93, 0.985, max(ridge2, web_r)) * region * smoothstep(0.25, 0.55, max(cv, scorch * 0.5));
+		color *= 1.0 - 0.74 * min(crack, 1.0) * keep;
+		float spall_n = Dmg_Noise(g / 3.8 + vec2(31.0, 2.0)) * (0.58 + 0.42 * Dmg_Noise(g / 10.5 + vec2(2.0, 71.0)));
+		chip = smoothstep(0.96 - 0.30 * max(cv - 0.18, 0.0), 1.02 - 0.30 * max(cv - 0.18, 0.0), spall_n) * step(0.18, cv);
+		vec3 aggr = vec3(0.25, 0.24, 0.23) * (0.65 + 0.75 * lum) + 0.03;
+		color = mix(color, aggr, chip * 0.72 * keep);
+		vec2 rb_f = abs(fract(g_iso / 5.5) - 0.5);
+		float bar_x = 1.0 - smoothstep(0.06, 0.16, rb_f.x);
+		float bar_y = 1.0 - smoothstep(0.06, 0.16, rb_f.y);
 		float rust_n = Dmg_Noise(g / 2.5 + vec2(17.0, 43.0));
-		vec3 steel_c = mix(vec3(0.50, 0.27, 0.15), vec3(0.34, 0.36, 0.40), step(0.55, rust_n)) * (0.55 + 0.9 * lum);
-		float exposed = max(chip * deck, steel * smoothstep(0.2, 0.9, cv) * smoothstep(0.55, 0.8, Dmg_Noise(g / 5.0 + vec2(3.0, 8.0))));
-		color = mix(color, steel_c, exposed * max(bar, steel * 0.7) * smoothstep(0.30, 0.70, cv) * keep);
+		vec3 rebar_c = mix(vec3(0.28, 0.14, 0.09), vec3(0.14, 0.14, 0.16), step(0.45, rust_n)) * (0.55 + 0.85 * lum);
+		color = mix(color, rebar_c, chip * max(bar_x, bar_y) * smoothstep(0.32, 0.72, cv) * 0.90 * keep);
+		color = mix(color, vec3(0.055, 0.050, 0.048) * (0.35 + 0.65 * lum), soot * 0.76 * keep);
+	} else if (steel > 0.5) {
+		vec2 g_warp = g_iso + vec2(Dmg_Noise(g_iso / 13.0) - 0.5, Dmg_Noise(g_iso / 11.0 + vec2(8.0, 3.0)) - 0.5) * 4.0;
+		vec2 gw_f = abs(fract(g_warp / 8.0) - 0.5);
+		float girder = 1.0 - smoothstep(0.07, 0.22, min(gw_f.x, gw_f.y));
+		float buckle = smoothstep(0.84 - 0.45 * cv, 0.98 - 0.45 * cv, Dmg_Noise(g_warp * vec2(0.35, 1.0) / 5.0 + vec2(21.0, 9.0))) * girder;
+		vec2 rv_f = fract(g_iso / 7.0) - 0.5;
+		float seam = 1.0 - smoothstep(0.04, 0.11, min(abs(rv_f.x), abs(rv_f.y)));
+		float rivet = 1.0 - smoothstep(0.12, 0.26, length(rv_f));
+		float blister_n = 0.60 * Dmg_Noise(g / 2.2 + vec2(17.0, 43.0)) + 0.40 * Dmg_Noise(g / 6.0 + vec2(3.0, 8.0));
+		float blister = smoothstep(0.86 - 0.48 * max(cv, scorch * 0.75), 0.98 - 0.48 * max(cv, scorch * 0.75), blister_n);
+		crack = smoothstep(0.89, 0.97, 1.0 - abs(2.0 * Dmg_Noise(g_warp / 6.5 + vec2(51.0, 17.0)) - 1.0)) * smoothstep(0.15, 0.60, cv) + rivet * smoothstep(0.25, 0.85, cv) * 0.65;
+		color *= 1.0 - (0.62 * min(crack, 1.0) + 0.48 * buckle) * keep;
+		vec3 heat_rust = mix(vec3(0.46, 0.21, 0.10), vec3(0.13, 0.11, 0.10), smoothstep(0.35, 0.85, scorch)) * (0.55 + 0.85 * lum);
+		vec3 bare_steel = vec3(0.54, 0.57, 0.62) * (0.45 + 0.85 * lum) + 0.03;
+		float bare_k = blister * smoothstep(0.42, 0.78, Dmg_Noise(g / 3.5 + vec2(29.0, 11.0)));
+		color = mix(color, heat_rust, max(blister, seam * smoothstep(0.25, 0.85, cv) * 0.7) * 0.78 * keep);
+		color = mix(color, bare_steel, bare_k * (0.50 + 0.35 * metal) * keep);
+		color = mix(color, vec3(0.05, 0.045, 0.045) * (0.35 + 0.6 * lum), soot * 0.70 * keep);
+		chip = blister;
+	} else if (wood > 0.5) {
+		float wdir = step(0.5, Dmg_Noise(floor(g_iso / 18.0) + vec2(4.0, 9.0)));
+		vec2 g_plank = mix(g_iso, vec2(g_iso.y, g_iso.x), wdir) * vec2(0.18, 1.0);
+		float region = smoothstep(1.0 - 0.60 * max(cv, scorch * 0.5), 1.1 - 0.60 * max(cv, scorch * 0.5), Dmg_Noise(g / 16.0 + vec2(13.0, 5.0)));
+		float split_r = 1.0 - abs(2.0 * Dmg_Noise(g_plank / 3.2 + vec2(51.0, 17.0)) - 1.0);
+		float split_f = 1.0 - abs(2.0 * Dmg_Noise(g_plank / 1.7 + vec2(5.0, 29.0)) - 1.0);
+		crack = (smoothstep(0.87, 0.96, split_r) + smoothstep(0.92, 0.98, split_f) * step(0.35, cv)) * region;
+		color *= 1.0 - 0.76 * min(crack, 1.0) * keep;
+		float spl_n = Dmg_Noise(g_plank / 2.0 + vec2(31.0, 2.0));
+		chip = smoothstep(0.88 - 0.25 * max(cv - 0.20, 0.0), 0.96 - 0.25 * max(cv - 0.20, 0.0), spl_n) * step(0.20, cv);
+		vec3 raw_splinter = vec3(lum, lum, lum) * vec3(1.18, 0.92, 0.64);
+		color = mix(color, raw_splinter, chip * 0.55 * (1.0 - 0.7 * scorch) * keep);
+		float char_edge = smoothstep(0.75 - 0.50 * max(cv * 0.6, scorch), 1.02 - 0.50 * max(cv * 0.6, scorch), Dmg_Noise(g_plank / 3.0 + vec2(9.0, 3.0)) + 0.35 * soot_pat);
+		vec3 char_col = mix(vec3(0.26, 0.14, 0.07), vec3(0.07, 0.055, 0.045), smoothstep(0.25, 0.80, max(scorch, char_edge))) * (0.4 + 0.7 * lum);
+		color = mix(color, char_col, max(char_edge * 0.78, soot * 0.85) * keep);
+	} else {
+		float region = smoothstep(1.0 - 0.60 * cv, 1.1 - 0.60 * cv, Dmg_Noise(g / 18.0 + vec2(13.0, 5.0)));
+		float ridge = 1.0 - abs(2.0 * Dmg_Noise(g / 7.0 + vec2(51.0, 17.0)) - 1.0);
+		float ridge2 = 1.0 - abs(2.0 * Dmg_Noise(g / 3.2 + vec2(5.0, 29.0)) - 1.0);
+		crack = smoothstep(0.92, 0.98, ridge) * region + smoothstep(0.95, 0.99, ridge2) * region * step(0.55, cv);
+		color *= 1.0 - (0.70 - 0.15 * rock) * min(crack, 1.0) * keep;
+		float chip_n = Dmg_Noise(g / 3.0 + vec2(31.0, 2.0)) * (0.6 + 0.4 * Dmg_Noise(g / 9.0 + vec2(2.0, 71.0)));
+		chip = smoothstep(1.0 - 0.20 * (cv - 0.25), 1.05 - 0.20 * (cv - 0.25), chip_n) * step(0.25, cv);
+		vec3 bare = vec3(lum, lum, lum) * mix(vec3(0.80, 0.76, 0.70), vec3(0.66, 0.70, 0.76), metal) + 0.04;
+		color = mix(color, bare, chip * (0.55 + 0.30 * metal) * keep);
 	}
-	if (cue > 0.5 && cue < 1.5) {
+	if (is_sag > 0.5) {
 		float dip = 0.5 + 0.5 * sin(t * 2.4 + g.x * 0.02 + g.y * 0.01);
 		float sag = 0.5 + 0.5 * sin(g.x * 0.015 - g.y * 0.03);
 		color *= 1.0 - 0.07 - 0.05 * dip * sag;
 	}
-	if (cue > 1.5 && cue < 2.5) {
+	if (is_broken > 0.5 && efade > 0.001) {
 		vec2 ec = floor(g / 2.0);
 		float ember = step(0.93, Dmg_Hash(ec)) * (0.5 + 0.5 * sin(t * 3.0 + Dmg_Hash(ec + vec2(3.0, 9.0)) * 6.2832));
-		// The cue's fraction over 2 is how far the embers have faded since the end broke (0 full, 0.49 none).
-		float efade = clamp(1.0 - (cue - 2.0) / 0.49, 0.0, 1.0);
 		color += vec3(1.0, 0.42, 0.10) * (ember * 0.45 * (0.4 + crack + chip) * efade);
 	}
 	return color;
@@ -1196,36 +1352,140 @@ vec3 Damage_Structure(vec3 color, float keep, vec2 g, float cv, float mode, floa
 /*
  * A burning tree (mode 7; shaderfx.cpp Tree_Burn_Look, treeburn.h). q: view pixels from the point the fire was lit;
  * p10.x the burn front's distance from it, p10.y the fire's level (0 once out), p10.z the tree's reach; p9.x - 1 the
- * glow left in the char after the fire. The distance counts upward at treeburn.h CLIMB, and a part goes out as in
- * Still_Burning. No flames are drawn on the sprite: behind the front the art darkens to charcoal and ash, the part
- * that burns smoulders with a few slowly breathing ember specks, and the specks stay a while after the fire is out.
+ * glow left in the char after the fire. The sprite pass draws warm preheat light ahead of the front, crackling
+ * combustion fissures along it, and multi-scale charcoal/ash/embers behind it; the expanded non-depth pass advects
+ * exterior and rim flames off the actively burning foliage silhouette.
  */
+void Burn_Tree_Front(vec2 q, float seed, vec4 p10, out float behind, out float alive, out float reach)
+{
+	reach = max(p10.z, 1.0);
+	vec2 g = q + vec2(seed * 173.0, seed * 91.0);
+	float dy = (q.y < 0.0) ? q.y * 0.55 : q.y;
+	float d = length(vec2(q.x, dy)) + (Dmg_Noise(g / 6.0) - 0.5) * min(10.0, 0.35 * reach);
+	behind = p10.x - d;
+	float u = clamp(d / reach, 0.0, 1.0);
+	alive = clamp((p10.y - (1.0 - u) * 0.85) / 0.15, 0.0, 1.0);
+}
+
+float Burn_Tree_Cover(vec2 sp, vec2 place, vec2 isz, float is_tc, float is_vtc, float fxk, vec4 p8, vec2 st, float t)
+{
+	if (fxk > 0.5 && fxk < 1.5 && sp.y >= 0.0 && sp.y < isz.y) {
+		sp.x -= Fx_Foliage_Shift(sp, isz, p8.x, p8.y, p8.z, st, t);
+	}
+	return Hidden_Cover(floor(sp), isz, place, is_tc, is_vtc);
+}
+
+vec4 Burn_Tree_Flames(vec2 sp_local, vec2 fdpx, vec2 place, vec2 isz, float is_tc, float is_vtc, float fxk, vec4 p8, vec2 st, vec4 p9, vec4 p10, float t)
+{
+	float fire_lv = clamp(p10.y, 0.0, 1.0);
+	if (fire_lv <= 0.01) {
+		return vec4(0.0, 0.0, 0.0, 0.0);
+	}
+	float seed = p9.y - floor(p9.y);
+	float wind_x = clamp(u_spriteFx[0].y, -1.0, 1.0);
+	vec2 q_here = fdpx - p9.zw;
+	vec2 p_flow = q_here + vec2(seed * 137.0, seed * 73.0);
+	float rise_h = clamp(0.55 * isz.y, 14.0, 28.0);
+	float neck_x = clamp((isz.x * 0.5 - sp_local.x) * 0.16, -3.0, 3.0);
+
+	float cov_here = Burn_Tree_Cover(sp_local, place, isz, is_tc, is_vtc, fxk, p8, st, t);
+	float cov_rim = cov_here * (1.0 - Burn_Tree_Cover(sp_local + vec2(wind_x * 1.5, -3.0), place, isz, is_tc, is_vtc, fxk, p8, st, t));
+
+	float sum_f = 0.0;
+	float peak_f = 0.0;
+	for (int i = 0; i < 7; ++i) {
+		float u = float(i) / 6.0;
+		float h_u = mix(u, u * u, 0.45);
+		float wob = (Dmg_Noise(p_flow * 0.11 + vec2(0.0, t * 2.2 + h_u * 1.5)) - 0.5) * (5.5 * h_u + 1.0);
+		vec2 off = vec2(-wind_x * 9.5 * pow(abs(h_u), 1.25) + neck_x * h_u + wob, h_u * rise_h);
+		float c = Burn_Tree_Cover(sp_local + off, place, isz, is_tc, is_vtc, fxk, p8, st, t);
+		if (c > 0.5) {
+			float sb, sa, sreach;
+			Burn_Tree_Front(q_here + off, seed, p10, sb, sa, sreach);
+			float fband = smoothstep(-2.0, 2.2, sb) * (0.45 + 0.55 * exp(-max(sb - 2.5, 0.0) / max(8.0, 0.40 * sreach)));
+			float sf = fband * sa * (1.0 - 0.78 * h_u);
+			sum_f += sf;
+			peak_f = max(peak_f, sf);
+		}
+	}
+	float fuel = mix(peak_f, (sum_f / 7.0) * 1.40, 0.40);
+	if (fuel <= 0.01) {
+		return vec4(0.0, 0.0, 0.0, 0.0);
+	}
+
+	vec2 uv_warp = vec2(
+		Dmg_Noise(p_flow * 0.11 + vec2(3.1, t * 2.8)) - 0.5,
+		Dmg_Noise(p_flow * 0.09 + vec2(9.7, t * 3.5)) - 0.5
+	) * vec2(4.8, 6.2);
+	vec2 fp = p_flow + uv_warp + vec2(-wind_x * (max(-sp_local.y, 0.0) * 0.30), t * 30.0);
+	vec2 fr = vec2(fp.x * 0.91 - fp.y * 0.41, fp.x * 0.41 + fp.y * 0.91);
+	float n1 = Dmg_Noise(vec2(fp.x * 0.19, fp.y * 0.085));
+	float n2 = 1.0 - abs(2.0 * Dmg_Noise(vec2(fr.x * 0.33, fr.y * 0.13) + vec2(17.3, t * 1.9)) - 1.0);
+	float n3 = Dmg_Noise(vec2(fp.x * 0.52, fp.y * 0.22) + vec2(5.2, t * 4.4));
+	float lick = clamp(0.46 * n1 + 0.38 * n2 + 0.16 * n3, 0.0, 1.0);
+
+	float shape = fuel * (0.28 + 1.24 * lick) + 0.14 * (lick - 0.42) * smoothstep(0.06, 0.26, fuel);
+	float flame = smoothstep(0.32, 0.74, shape);
+	float filament = smoothstep(0.35, 0.90, lick);
+	float interior_att = (cov_here > 0.5) ? mix(0.08 + 0.44 * filament, 0.24 + 0.64 * filament, cov_rim) : 1.0;
+	float alpha = clamp(flame * fire_lv * interior_att * 0.92, 0.0, 0.92);
+	if (alpha < 1.0 / 255.0) {
+		return vec4(0.0, 0.0, 0.0, 0.0);
+	}
+
+	float heat = clamp(flame * (0.38 + 0.65 * fuel) * (0.55 + 0.45 * n2), 0.0, 1.0);
+	vec3 deep_red = vec3(0.55, 0.06, 0.01);
+	vec3 mid_orange = vec3(0.98, 0.28, 0.025);
+	vec3 bright_amber = vec3(1.0, 0.54, 0.07);
+	vec3 hot_gold = vec3(1.0, 0.86, 0.24);
+	vec3 flame_col = mix(deep_red, mid_orange, smoothstep(0.05, 0.38, heat));
+	flame_col = mix(flame_col, bright_amber, smoothstep(0.38, 0.74, heat));
+	flame_col = mix(flame_col, hot_gold, smoothstep(0.76, 0.98, heat));
+	return vec4(flame_col * alpha, alpha);
+}
+
 vec3 Burn_Tree(vec3 color, vec2 q, float seed, vec4 p9, vec4 p10, float t)
 {
 	float lum = dot(color, vec3(0.299, 0.587, 0.114));
 	vec2 g = q + vec2(seed * 173.0, seed * 91.0);
-	float reach = max(p10.z, 1.0);
-	float dy = (q.y < 0.0) ? q.y * 0.55 : q.y;
-	float d = length(vec2(q.x, dy)) + (Dmg_Noise(g / 6.0) - 0.5) * min(10.0, 0.35 * reach);
-	float behind = p10.x - d;
-	// The char deepens over a few pixels behind the front, so it creeps over the tree rather than switching on.
-	float burnt = smoothstep(-1.5, 2.5, behind) * (0.55 + 0.45 * smoothstep(0.0, max(6.0, 0.25 * reach), behind));
+	float behind, alive, reach;
+	Burn_Tree_Front(q, seed, p10, behind, alive, reach);
+	float fire_lv = clamp(p10.y, 0.0, 1.0);
+
+	// Warm flickering bounce light illuminating unburnt foliage right ahead of the advancing front.
+	float ahead = smoothstep(-8.5, -0.5, behind) * (1.0 - smoothstep(-0.5, 2.2, behind));
+	float flick = 0.70 + 0.30 * sin(t * 8.5 + seed * 19.0 + Dmg_Noise(g * 0.22 - vec2(0.0, t * 2.5)) * 6.2832);
+	float preheat = ahead * fire_lv * flick;
+	color += color * vec3(1.15, 0.28, 0.03) * (preheat * (0.40 + 0.80 * lum) * 0.78);
+	color += vec3(0.32, 0.06, 0.005) * (preheat * (0.20 + 0.45 * lum));
+
+	// Deep charcoal behind the front keeps trunk/foliage relief dark so incandescent flames pop.
+	float burnt = smoothstep(-1.5, 2.2, behind) * (0.60 + 0.40 * smoothstep(0.0, max(5.5, 0.24 * reach), behind));
 	float cn = Dmg_Noise(g / 3.0 + vec2(7.0, 3.0));
-	vec3 coal = vec3(0.10, 0.085, 0.07) * (0.55 + 0.9 * lum);
-	vec3 ash = vec3(0.31, 0.30, 0.28) * (0.55 + 0.7 * lum);
-	color = mix(color, mix(coal, ash, smoothstep(0.70, 0.92, cn) * 0.55), burnt * 0.86);
-	float u = clamp(d / reach, 0.0, 1.0);
-	float alive = clamp((p10.y - (1.0 - u) * 0.85) / 0.15, 0.0, 1.0);
+	float bark = Dmg_Noise(g / 1.8 + vec2(19.0, 11.0));
+	vec3 coal = vec3(0.065, 0.052, 0.044) * (0.45 + 0.95 * lum) * (0.85 + 0.30 * bark);
+	vec3 ash = vec3(0.28, 0.26, 0.24) * (0.50 + 0.70 * lum);
+	color = mix(color, mix(coal, ash, smoothstep(0.70, 0.93, cn) * 0.52), burnt * 0.91);
+
+	// Crackling combustion fissures along the front and multi-scale embers in hot char.
+	float crack1 = 1.0 - abs(2.0 * Dmg_Noise(g / 3.4 + vec2(4.3, 8.7)) - 1.0);
+	float crack2 = 1.0 - abs(2.0 * Dmg_Noise(g / 1.8 + vec2(11.1, 2.3)) - 1.0);
+	float crack = mix(crack1, crack2, 0.45);
 	float level = smoothstep(0.0, max(6.0, 0.25 * reach), behind + 1.0) * alive;
-	// Ember specks in the char: sparse where it still burns, a few more where it has burnt out, and for a while after
-	// the whole fire is out. Each breathes slowly, amber to dull red; no flame and no glow over the art.
-	float glow = burnt * max(max(p9.x - 1.0, 0.0), max((1.0 - alive) * step(0.001, p10.y), 0.6 * level));
+	float front_ring = smoothstep(-1.8, 0.8, behind) * (1.0 - smoothstep(1.0, max(6.0, 0.26 * reach), behind));
+	float fissure = smoothstep(0.58, 0.92, crack) * front_ring * fire_lv * alive * (0.70 + 0.30 * flick);
+	vec3 front_col = mix(vec3(0.95, 0.20, 0.02), vec3(1.0, 0.60, 0.12), smoothstep(0.74, 0.97, crack) * flick);
+	color += front_col * (fissure * 0.90);
+
+	float glow = burnt * max(max(p9.x - 1.0, 0.0), max((1.0 - alive) * step(0.001, p10.y), 0.75 * level));
+	float vein_breath = 0.55 + 0.45 * sin(t * 1.4 + Dmg_Noise(g / 5.0) * 6.2832);
+	float ember_vein = smoothstep(0.82, 0.96, crack) * vein_breath * 0.42;
 	vec2 ec = floor(g / 2.0);
 	float h = Dmg_Hash(ec);
 	float breath = 0.5 + 0.5 * sin(t * (0.9 + 0.8 * Dmg_Hash(ec + vec2(5.0, 1.0))) + Dmg_Hash(ec + vec2(3.0, 9.0)) * 6.2832);
-	float ember = step(0.91, h) * breath;
-	vec3 ec_col = mix(vec3(0.85, 0.16, 0.03), vec3(1.0, 0.48, 0.10), smoothstep(0.96, 1.0, h) * breath);
-	color += ec_col * (ember * glow * 0.6);
+	float ember = step(0.89, h) * breath;
+	vec3 ec_col = mix(vec3(0.90, 0.16, 0.02), vec3(1.0, 0.54, 0.10), smoothstep(0.95, 1.0, h) * breath);
+	color += ec_col * ((ember * 0.78 + ember_vein) * glow);
 	return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 }
 
@@ -1297,6 +1557,45 @@ vec3 Damage_Colour(vec3 color, float house, vec2 view_px, vec4 p9, vec4 p10, flo
 
 void main()
 {
+	// Burning tree exterior and crown flames (v_texcoord0.w < -0.5; gpusprite.cpp Emit_Burn_Flame).
+	if (v_texcoord0.w < -0.5) {
+		if (u_spriteMat.x > 0.5 || u_spriteParams.w < 0.5) {
+			discard;
+		}
+		float f_first = floor(v_texcoord0.z + 0.5) * u_spriteData.x;
+		vec4 fp0 = Sprite_Data(f_first, 0.0);
+		vec4 fp2 = Sprite_Data(f_first, 2.0);
+		vec4 fp3 = Sprite_Data(f_first, 3.0);
+		vec4 fp4 = Sprite_Data(f_first, 4.0);
+		vec4 fp8 = Sprite_Data(f_first, 8.0);
+		vec4 fp9 = Sprite_Data(f_first, 9.0);
+		vec4 fp10 = Sprite_Data(f_first, 10.0);
+		if (floor(fp9.y) < 6.5 || fp10.y <= 0.01) {
+			discard;
+		}
+		float f_fxk = floor(fp2.w * 0.25 + 0.001);
+		float f_img = fp2.w - 4.0 * f_fxk;
+		float f_vtc = step(1.5, f_img);
+		float f_tc = f_img - 2.0 * f_vtc;
+		float fsz = floor(fp8.w + 0.5);
+		float fih = floor(fsz / 4096.0);
+		vec2 f_isz = vec2(fsz - fih * 4096.0, fih);
+		if (f_isz.x < 1.0 || f_isz.y < 1.0) {
+			discard;
+		}
+		vec2 f_st = (f_fxk > 0.5 && f_fxk < 1.5) ? Sprite_Data(f_first, 6.0).zw : vec2(0.0, 0.0);
+		vec2 fdpx = vec2(v_texcoord1.x, (u_spriteParams.z > 0.5) ? 1.0 - v_texcoord1.y : v_texcoord1.y) / max(u_spriteParams.xy, vec2(1.0e-6, 1.0e-6));
+		vec4 flame = Burn_Tree_Flames(v_texcoord0.xy, fdpx, fp0.xy, f_isz, f_tc, f_vtc, f_fxk, fp8, f_st, fp9, fp10, u_spriteFx[0].x / 15.0);
+		if (flame.a < 1.0 / 255.0) {
+			discard;
+		}
+		vec2 z_loc = vec2(clamp(floor(v_texcoord0.x), 0.0, max(f_isz.x - 1.0, 0.0)), clamp(floor(v_texcoord0.y), 0.0, max(f_isz.y - 1.0, 0.0)));
+		float z_flame = Sprite_Depth(f_first, z_loc, fp2, fp3, fp4, vec2(0.0, 0.0)) - max(0.0, -v_texcoord0.y) / 3.0 - 2.0;
+		gl_FragDepth = clamp((floor(z_flame + 0.5) + 0.25) / 65535.0, 0.0, 1.0);
+		gl_FragColor = flame;
+		return;
+	}
+
 	// Show hidden objects: an underground unit's ground mark reads no sprite parameters.
 	float hidden_code = floor(v_texcoord0.w + 0.5);
 	if (u_spriteMat.x > 0.5 && hidden_code > 0.5) {
@@ -1446,10 +1745,13 @@ void main()
 		float fsz = floor(fx8.w + 0.5);
 		float fih = floor(fsz / 4096.0);
 		fx_isz = vec2(fsz - fih * 4096.0, fih);
-		if (fxk > 0.5) {
-			sloc = Fx_Source(fxk, local, fx_isz, fx8, (fxk < 1.5 || fxk > 12.5) ? Sprite_Data(first, 6.0).zw : vec2(0.0, 0.0), fx_alpha);
-			// A faded-out pixel of the dish's old frame leaves no depth behind it.
-			if (fxk > 11.5 && fx_alpha <= 0.0) {
+		if (fxk > 13.5 && p1.y > 3.5) {
+			sloc = local;
+			fx_alpha = clamp(fx8.y, 0.0, 1.0);
+		} else if (fxk > 0.5) {
+			sloc = Fx_Source(fxk, local, fx_isz, fx8, (fxk < 1.5 || (fxk > 12.5 && fxk < 13.5)) ? Sprite_Data(first, 6.0).zw : vec2(0.0, 0.0), fx_alpha);
+			// A faded-out pixel of the dish's old frame or a dissolved/unrevealed crate pixel leaves no depth behind it.
+			if (((fxk > 11.5 && fxk < 12.5) || fxk > 13.5) && fx_alpha <= 0.004) {
 				discard;
 			}
 		} else if (fsz > 0.5) {
@@ -1499,7 +1801,7 @@ void main()
 		if (fxk < 0.5) {
 			discard;
 		}
-		bool shifted = fxk < 1.5 || (fxk > 3.5 && fxk < 5.5) || fxk > 12.5;
+		bool shifted = fxk < 1.5 || (fxk > 3.5 && fxk < 5.5) || (fxk > 12.5 && fxk < 13.5);
 		if (shifted && p1.y < 0.5 && p2.z < 0.5 && Hidden_Cover(local, fx_isz, p0.xy, is_tc, is_vtc) > 0.5) {
 			// A swaying tree's footprint: the pixel held the tree before it swayed, so it still stands in the depth (no colour).
 			float rz = local.y - p4.y;
@@ -1571,20 +1873,21 @@ void main()
 			gl_FragColor = vec4(vnormal / 255.0, dm.r, dm.g, 160.0 / 255.0);
 			return;
 		}
-		if (is_tc > 0.5 || is_vtc > 0.5 || p1.y > 0.5 || (fxk > 1.5 && fxk < 6.5) || (fxk > 7.5 && fxk < 12.5)) {
+		bool frame_blend = fxk > 10.5 && fxk < 11.5;
+		if (is_tc > 0.5 || is_vtc > 0.5 || p1.y > 0.5 || (fxk > 1.5 && fxk < 6.5) || (fxk > 7.5 && fxk < 10.5) || (fxk > 11.5 && fxk < 12.5)) {
 			discard;
 		}
 		vec4 mt = texture2DLod(s_spriteMat, (p0.xy + sloc + 0.5) * u_spriteLut.w, 0.0);
 		float mid = floor(floor(mt.a * 255.0 + 0.5) / 32.0);
 		if (u_spriteMat.y > 0.5) {
-			if (mid < 6.5) {
+			if (frame_blend || mid < 6.5) {
 				discard;
 			}
 			// A smudge has no depth of its own; B (masked off) keeps the terrain's key, so the AO goes in A's low bits.
 			gl_FragDepth = 1.0;
 			gl_FragColor = vec4(mt.rg, 0.0, (224.0 + floor(floor(mt.b * 255.0 + 0.5) / 16.0)) / 255.0);
 			return;
-		} else if (!((mid > 1.5 && mid < 2.5) || (mid > 3.5 && mid < 4.5))) {
+		} else if (!((mid > 1.5 && mid < 2.5) || (!frame_blend && mid > 3.5 && mid < 4.5))) {
 			discard;
 		}
 		gl_FragDepth = clamp((Sprite_Depth(first, local, p2, p3, p4, apron_key) + 0.25) / 65535.0, 0.0, 1.0);
@@ -1613,6 +1916,9 @@ void main()
 		lit_row = band_f;
 	}
 
+	float p6_em = (true_colour > 0.5 && p1.y < 0.5 && (fxk < 0.5 || (fxk > 10.5 && fxk < 11.5)) && is_vtc < 0.5) ? Sprite_Data(first, 6.0).z : 0.0;
+	float dark_lamps = (p6_em < -0.5) ? 1.0 : 0.0;
+
 	vec3 color;
 	if (is_tc > 0.5) {
 		// TcShade: accent mixes the house ramp (looked up by integer luma) into the art colour,
@@ -1632,7 +1938,9 @@ void main()
 			base = mix(base, ramp, tc_aux.r);
 		}
 		vec3 sc = mix(s.rgb, vec3(s.a, s.a, s.a), tc_aux.g);
-		if (u_spriteTc.w > 0.5) {
+		if (dark_lamps > 0.5) {
+			sc = s.rgb * mix(vec3(1.0, 1.0, 1.0), vec3(0.45, 0.45, 0.45), tc_aux.g);
+		} else if (u_spriteTc.w > 0.5) {
 			// Light pass frames: the emissive mask holds the art's own brightness, however dark the cell.
 			sc = max(sc, vec3(tc_aux.g, tc_aux.g, tc_aux.g));
 		}
@@ -1645,6 +1953,9 @@ void main()
 		if (true_colour > 0.5 && frac_row > 0.0) {
 			vec2 lut_uv1 = vec2(lut_uv.x, lut_uv.y + u_spriteLut.x);
 			color = mix(color, texture2DLod(s_spriteLut, lut_uv1, 0.0).rgb, frac_row);
+		}
+		if (dark_lamps > 0.5 && pal_idx > 239.5 && pal_idx < 254.5) {
+			color *= clamp(lit_row / max(u_spriteLut.y, 1.0), 0.15, 1.0) * 0.45;
 		}
 		// The voxel's light, which the VPL row would have folded into the index: the drawer's
 		// colour (house remap, tint, level) scaled smoothly, capped at full as the VPL caps it.
@@ -1694,26 +2005,71 @@ void main()
 	}
 
 	/*
-	 * Weather on surfaces: opaque images of uncloaked vehicles and structures only (tagged per
-	 * record). How far a pixel faces up: from the voxel's normal where the image has one,
-	 * otherwise guessed from its screen row up the object (a weaker cover). House colour
-	 * (palette 16 .. 31; TC32 accent and emissive) keeps most of itself. The films follow the
-	 * scene's light level and the pixel's own shading, so they never glow in the dark; the
-	 * per-object light below then lights them like the rest of the object.
+	 * Weather on surfaces: opaque images of uncloaked vehicles, structures, bibs, walls, bridges
+	 * and structural building anims (fxk == 0, 7 dome, 11/12 frame-blend radar). Normal/AO/emissive
+	 * maps from s_spriteMat refine flat roofs, bevels, and vertical frost relative to u_spriteWx[1].z;
+	 * horizontal bibs/bridge decks force flat_pad; structure heat melts snow and dries strong fire.
 	 */
-	if (true_colour > 0.5 && u_spriteWx[1].w > 0.0 && p1.y < 0.5 && fxk < 0.5) {
+	bool wx_fx_ok = fxk < 0.5 || (fxk > 6.5 && fxk < 7.5) || (fxk > 10.5 && fxk < 12.5);
+	if (true_colour > 0.5 && u_spriteWx[1].w > 0.0 && p1.y < 0.5 && wx_fx_ok) {
 		vec4 p8 = Sprite_Data(first, 8.0);
-		if (p8.x > 0.5) {
+		vec4 p12w = Sprite_Data(first, 12.0);
+		float wx_code = floor(p12w.w + 0.5);
+		bool wx_on = wx_code > 0.5 || (fxk < 0.5 && p8.x > 0.5);
+		if (wx_on) {
 			float house = (pal_idx > 15.5 && pal_idx < 31.5) ? 1.0 : 0.0;
 			if (is_tc > 0.5) {
 				house = max(tc_aux.r, tc_aux.g);
 			}
-			// A tag past ioncharge.h CHARGE_ONLY (a structure's body in the tile layer) takes the crackle and no film.
-			float ion_tag = floor(p8.x + 0.5);
-			float films = (ion_tag < 262144.0) ? 1.0 : 0.0;
+			float ion_tag = (fxk < 0.5 && p8.x > 0.5) ? floor(p8.x + 0.5) : 1.0;
+			float films = (wx_code > 0.5 || ion_tag < 262144.0) ? 1.0 : 0.0;
+			float wx_hq = clamp(floor(wx_code * 0.25), 0.0, 255.0);
+			float wx_heat = (wx_code > 0.5) ? (wx_hq / 255.0) : 0.0;
+			float wx_flat = (wx_code > 0.5) ? step(2.5, wx_code - 4.0 * wx_hq) : 0.0;
 			float film = 1.0 - house * u_spriteWx[4].z;
-			float row = clamp(1.0 - (local.y + p8.y) * p8.z, 0.0, 1.0);
+
+			float row = 0.5;
+			if (p12w.z > 0.5) {
+				float wz = floor(p12w.z + 0.5);
+				float wh = max(floor(wz / 4096.0), 1.0);
+				float wdy = (wz - wh * 4096.0) - 2048.0;
+				row = clamp(1.0 - (local.y + wdy) / wh, 0.0, 1.0);
+			} else if (fxk < 0.5) {
+				row = clamp(1.0 - (local.y + p8.y) * p8.z, 0.0, 1.0);
+			}
 			float up = smoothstep(u_spriteWx[5].x, u_spriteWx[5].y, row) * u_spriteWx[4].w;
+
+			float mat_ao = 1.0;
+			float mat_spec = 0.5;
+			float mat_emis = 0.0;
+			bool has_mat = false;
+			if (is_vtc < 0.5 && is_tc < 0.5 && u_spriteUnit[2].y > 0.5) {
+				vec4 mtw = texture2DLod(s_spriteMat, (p0.xy + sloc + 0.5) * u_spriteLut.w, 0.0);
+				vec4 mbw = floor(mtw * 255.0 + 0.5);
+				float mid = floor(mbw.a / 32.0);
+				if ((mid > 1.5 && mid < 2.5) || (mid > 3.5 && mid < 4.5) || (mid > 5.5 && mid < 6.5)) {
+					has_mat = true;
+					mat_ao = floor(mbw.b / 16.0) / 15.0;
+					mat_spec = (mbw.b - 16.0 * floor(mbw.b / 16.0)) / 15.0;
+					mat_emis = (mbw.a - mid * 32.0) / 31.0;
+					vec2 mnxy = (mbw.rg - 128.0) / 127.0;
+					float mnz = sqrt(clamp(1.0 - dot(mnxy, mnxy), 0.0, 1.0));
+					float wn_up = mnxy.y * u_spriteWx[1].y + mnz * u_spriteWx[1].z;
+					float ao_shelter = smoothstep(0.35, 0.95, mat_ao);
+					if (wx_flat > 0.5) {
+						float pad_slope = smoothstep(u_spriteWx[1].z - 0.25, u_spriteWx[1].z + 0.25, wn_up);
+						up = mix(0.82, 1.0, pad_slope) * mix(0.45, 1.0, ao_shelter);
+					} else {
+						float roof_up = smoothstep(0.35, 0.85, row) * smoothstep(u_spriteWx[1].z - 0.16, u_spriteWx[1].z + 0.08, wn_up);
+						float bevel_up = smoothstep(u_spriteWx[1].z + 0.04, u_spriteWx[1].z + 0.32, wn_up) * smoothstep(0.08, 0.35, row);
+						float wall_frost = 0.07 * smoothstep(u_spriteWx[1].z - 0.22, u_spriteWx[1].z + 0.10, wn_up);
+						up = max(max(roof_up, bevel_up), wall_frost) * mix(0.25, 1.0, ao_shelter);
+					}
+				}
+			}
+			if (wx_flat > 0.5 && !has_mat) {
+				up = 0.92;
+			}
 			if (is_vtc > 0.5 && vnormal > 0.5 && vnormal < 225.5) {
 				vec3 wn = Decode_Normal(vnormal);
 				up = smoothstep(u_spriteWx[3].y, u_spriteWx[3].z, wn.y * u_spriteWx[1].y + wn.z * u_spriteWx[1].z);
@@ -1722,19 +2078,29 @@ void main()
 			float lum = dot(color, vec3(0.299, 0.587, 0.114));
 			float lit_level = amb * (0.55 + 0.45 * clamp(2.0 * lum / amb, 0.0, 1.0));
 
+			float snow_heat = clamp(1.0 - wx_heat * 1.5, 0.0, 1.0);
+			float wet_dry = 1.0 - smoothstep(0.45, 0.90, wx_heat);
+			float sheen_mod = has_mat ? (mix(0.65, 1.35, mat_spec) * mix(0.35, 1.0, mat_ao)) : 1.0;
+
+			float pal_emis = (is_tc < 0.5 && is_vtc < 0.5 && pal_idx > 239.5 && pal_idx < 254.5) ? 1.0 : 0.0;
+			float m_emis = (has_mat && mat_emis > 0.08) ? smoothstep(0.08, 0.30, mat_emis) : 0.0;
+			float tc_emis = (is_tc > 0.5 && tc_aux.g > 0.08) ? smoothstep(0.08, 0.30, tc_aux.g) : 0.0;
+			float dome_glass = (fxk > 6.5 && fxk < 7.5) ? Fx_Dome_Glass(pal_idx, local, p8) : 0.0;
+			float no_snow = clamp(max(max(pal_emis, m_emis), max(tc_emis, dome_glass)), 0.0, 1.0);
+
 			// Wet: a little darker and richer, a cool sheen on what faces up, flickering in rain.
-			float wet = u_spriteWx[0].x * film * films;
+			float wet = u_spriteWx[0].x * film * films * wet_dry;
 			color = max(mix(vec3(lum, lum, lum), color, 1.0 + u_spriteWx[2].y * wet), vec3(0.0, 0.0, 0.0)) * (1.0 - u_spriteWx[2].x * wet);
 			float flick = 1.0 + u_spriteWx[2].w * u_spriteWx[0].w * sin(local.x * 1.7 + local.y * 2.3 + u_spriteWx[1].x * 0.9);
-			color += vec3(0.80, 0.88, 1.0) * (u_spriteWx[2].z * wet * up * lit_level * flick);
+			color += vec3(0.80, 0.88, 1.0) * (u_spriteWx[2].z * wet * up * sheen_mod * lit_level * flick);
 
 			// Dust: a tan film, thicker on what faces up.
-			float dust = u_spriteWx[0].z * u_spriteWx[4].x * film * films * mix(u_spriteWx[4].y, 1.0, up);
+			float dust = u_spriteWx[0].z * u_spriteWx[4].x * film * films * mix(u_spriteWx[4].y, 1.0, up) * (1.0 - 0.65 * no_snow);
 			color = mix(color, u_spriteWx[7].rgb * lit_level, dust);
 
-			// Snow: a dusting on what faces up, a little uneven.
+			// Snow: a dusting on what faces up, a little uneven, melted by structure heat and kept off lights/dome glass.
 			float grain = fract(sin(dot(local, vec2(12.9898, 78.233))) * 43758.5453);
-			float snow = u_spriteWx[0].y * u_spriteWx[3].x * film * films * up * (1.0 - u_spriteWx[3].w * grain);
+			float snow = u_spriteWx[0].y * u_spriteWx[3].x * film * films * up * snow_heat * (1.0 - no_snow) * (1.0 - u_spriteWx[3].w * grain);
 			color = mix(color, u_spriteWx[6].rgb * lit_level, snow);
 
 			/*
@@ -1746,8 +2112,8 @@ void main()
 			 * strongest on metal. Metal from the baked spec of structures and objects, the whole hull
 			 * of a voxel vehicle, a fixed share elsewhere. House colour keeps most of itself through film.
 			 */
-			float ion_code = ion_tag - (1.0 - films) * 262144.0;
-			if (u_spriteWx[8].x > 0.0 && ion_code > 1.5) {
+			float ion_code = (fxk < 0.5 && p8.x > 0.5) ? (ion_tag - (1.0 - films) * 262144.0) : 0.0;
+			if (fxk < 0.5 && u_spriteWx[8].x > 0.0 && ion_code > 1.5) {
 				float ion_v = floor((ion_code - 1.0) / 2.0);
 				float ion_seed = floor(ion_v / 256.0);
 				float ion_level = (ion_v - ion_seed * 256.0) / 255.0;
@@ -1865,30 +2231,30 @@ void main()
 	 */
 	float sun_share = 1.0;		// Share of the sun's ratio a pixel takes: a glowing window or lamp is its own light.
 	if (true_colour > 0.5 && u_spriteUnit[2].z > 0.0 && u_spriteUnit[2].y > 0.5 && is_tc < 0.5 && is_vtc < 0.5 && p1.y < 0.5 && fxk < 0.5) {
-		float em_level = Sprite_Data(first, 6.0).z;
-		float em_lamp = step(1.5, em_level);		// A building animation's lamp frame (gpusprite.cpp adds 2).
+		vec4 me = texture2DLod(s_spriteMat, (p0.xy + sloc + 0.5) * u_spriteLut.w, 0.0);
+		float me_a = floor(me.a * 255.0 + 0.5);
+		float me_id = floor(me_a / 32.0);
+		float em = (me_a - me_id * 32.0) / 31.0;
+		bool is_struct = me_id > 1.5 && me_id < 2.5;
+		bool is_object = me_id > 3.5 && me_id < 4.5;
+		float em_level = is_struct ? p6_em : (is_object ? 1.0 : 0.0);
+		float em_lamp = is_struct ? step(1.5, em_level) : 0.0;		// A building animation's lamp frame (gpusprite.cpp adds 2).
 		em_level -= 2.0 * em_lamp;
-		if (em_level > 0.0) {
-			vec4 me = texture2DLod(s_spriteMat, (p0.xy + sloc + 0.5) * u_spriteLut.w, 0.0);
-			float me_a = floor(me.a * 255.0 + 0.5);
-			float me_id = floor(me_a / 32.0);
-			float em = (me_a - me_id * 32.0) / 31.0;
-			if (em > 0.0 && me_id > 1.5 && me_id < 2.5) {
-				vec3 neutral = texture2DLod(s_spriteLut, Lut_Uv(p0.z, u_spriteLut.y, pal_idx), 0.0).rgb;
-				float lost = 1.0 - clamp((color.r + color.g + color.b) / max(neutral.r + neutral.g + neutral.b, 0.01), 0.0, 1.0);
-				float dark = max(max(u_spriteUnit[2].w, em_lamp * u_spriteUnit[3].w), smoothstep(u_spriteUnit[3].x, u_spriteUnit[3].y, lost));
-				float glow = clamp(em * u_spriteUnit[2].z * em_level * dark, 0.0, 1.0);
-				color = mix(color, max(color, neutral), glow);
-				color = min(color * (1.0 + u_spriteUnit[3].z * (1.0 + 2.0 * em_lamp) * glow), vec3(1.0, 1.0, 1.0));
-				sun_share = 1.0 - glow;
-			}
+		if (em > 0.0 && em_level > 0.0 && (is_struct || is_object)) {
+			vec3 neutral = texture2DLod(s_spriteLut, Lut_Uv(p0.z, u_spriteLut.y, pal_idx), 0.0).rgb;
+			float lost = 1.0 - clamp((color.r + color.g + color.b) / max(neutral.r + neutral.g + neutral.b, 0.01), 0.0, 1.0);
+			float dark = max(max(u_spriteUnit[2].w, em_lamp * u_spriteUnit[3].w), smoothstep(u_spriteUnit[3].x, u_spriteUnit[3].y, lost));
+			float glow = clamp(em * u_spriteUnit[2].z * em_level * dark, 0.0, 1.0);
+			color = mix(color, max(color, neutral), glow);
+			color = min(color * (1.0 + u_spriteUnit[3].z * (1.0 + 2.0 * em_lamp) * glow), vec3(1.0, 1.0, 1.0));
+			sun_share = 1.0 - glow;
 		}
 	}
 
 	// Sun shading (u_spriteSun), after the glow (which measures the cell's darkness on the unshaded colour) and before
 	// the per-object light: opaque 8-bit and TC32 images with a baked texel; a TC32 frame reads its 8-bit frame's. The fiend's
 	// effect (kind 6) only recolours, so the texel at sloc is still its own.
-	if (true_colour > 0.5 && u_spriteSun[0].w > 0.0 && u_spriteUnit[2].y > 0.5 && is_vtc < 0.5 && p1.y < 0.5 && (fxk < 1.5 || (fxk > 5.5 && fxk < 7.5) || fxk > 8.5)) {
+	if (true_colour > 0.5 && u_spriteSun[0].w > 0.0 && u_spriteUnit[2].y > 0.5 && is_vtc < 0.5 && p1.y < 0.5 && (fxk < 1.5 || (fxk > 5.5 && fxk < 7.5) || (fxk > 8.5 && fxk < 11.5) || fxk > 12.5)) {
 		vec2 suv = (p0.xy + sloc + 0.5) * u_spriteLut.w;
 		bool sok = true;
 		if (is_tc > 0.5) {
@@ -1899,15 +2265,18 @@ void main()
 		}
 		if (sok) {
 			vec4 smt = texture2DLod(s_spriteMat, suv, 0.0);
-			float sr = Sun_Ratio(smt);
-			color = min(color * (vec3(1.0, 1.0, 1.0) + (sr - 1.0) * sun_share * u_spriteSun[2].rgb), vec3(1.0, 1.0, 1.0));
-			// Night rim: moonlight on a structure's outline (the baked dome tilts it away from the viewer), more along its top.
 			float sid = floor(floor(smt.a * 255.0 + 0.5) / 32.0);
-			if (u_spriteSun[8].z > 0.0 && sid > 1.5 && sid < 2.5) {
-				vec2 rxy = smt.rg * (255.0 / 127.0) - 128.0 / 127.0;
-				float rnz = sqrt(clamp(1.0 - dot(rxy, rxy), 0.0, 1.0));
-				float rim = pow(clamp(1.0 - rnz, 0.0, 1.0), u_spriteSun[8].w) * (0.6 + 0.4 * clamp(rxy.y, 0.0, 1.0));
-				color = min(color + u_spriteSun[2].rgb * (u_spriteSun[8].z * rim * sun_share), vec3(1.0, 1.0, 1.0));
+			bool is_struct = sid > 1.5 && sid < 2.5;
+			if (fxk < 10.5 || fxk > 11.5 || is_struct) {
+				float sr = Sun_Ratio(smt);
+				color = min(color * (vec3(1.0, 1.0, 1.0) + (sr - 1.0) * sun_share * u_spriteSun[2].rgb), vec3(1.0, 1.0, 1.0));
+				// Night rim: moonlight on a structure's outline (the baked dome tilts it away from the viewer), more along its top.
+				if (u_spriteSun[8].z > 0.0 && is_struct && dark_lamps < 0.5) {
+					vec2 rxy = smt.rg * (255.0 / 127.0) - 128.0 / 127.0;
+					float rnz = sqrt(clamp(1.0 - dot(rxy, rxy), 0.0, 1.0));
+					float rim = pow(clamp(1.0 - rnz, 0.0, 1.0), u_spriteSun[8].w) * (0.6 + 0.4 * clamp(rxy.y, 0.0, 1.0));
+					color = min(color + u_spriteSun[2].rgb * (u_spriteSun[8].z * rim * sun_share), vec3(1.0, 1.0, 1.0));
+				}
 			}
 		}
 	}
@@ -1974,7 +2343,11 @@ void main()
 
 	// Sprite effects: the pixel's own colour changed (waterfall streaks and foam, vein pulse, sheen and wither).
 	if (fxk > 1.5 && (p1.y < 0.5 || fxk > 7.5)) {
-		if (fxk > 12.5) {
+		if (fxk > 13.5) {
+			if (p1.y < 0.5) {
+				color = Fx_Crate_Colour(color, local, fx_isz, fx8, u_spriteFx[0].x / 15.0);
+			}
+		} else if (fxk > 12.5) {
 			// Tiberium flora: not on a translucent or darkened draw.
 			if (p1.y < 0.5 && is_tc < 0.5 && is_vtc < 0.5) {
 				if (floor(floor(fx8.y / 8.0) / 4.0) > 2.5) {

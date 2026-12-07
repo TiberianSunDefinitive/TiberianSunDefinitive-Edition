@@ -34,7 +34,23 @@ static StructurePlacedLamp const StructurePlacedLamps[] = {
 	{ "NAPULS", -8, 16, 1.0f, 0.15f, 0.10f, 0.8f, 0, 1 },		// EMP Cannon: red crater dome.
 	{ "NASAM", -5, 16, 1.0f, 0.15f, 0.10f, 0.6f, 0, 1 },		// SAM Site: red rim of the hatch.
 	{ "NAGATE_A", 20, 19, 1.0f, 0.15f, 0.10f, 0.6f, 0, 0 },	// Nod gate, closed: red emblem.
+	{ "NAGATE_A", -8, 12, 1.0f, 0.22f, 0.12f, 0.5f, 0, 14 },	// Nod gate: left post warning lamp.
+	{ "NAGATE_A", 52, 36, 1.0f, 0.22f, 0.12f, 0.5f, 0, 14 },	// Nod gate: right post warning lamp.
 	{ "NAGATE_B", -20, 17, 1.0f, 0.15f, 0.10f, 0.6f, 0, 0 },	// Nod gate, closed: red emblem.
+	{ "NAGATE_B", -52, 36, 1.0f, 0.22f, 0.12f, 0.5f, 0, 14 },	// Nod gate: left post warning lamp.
+	{ "NAGATE_B", 8, 12, 1.0f, 0.22f, 0.12f, 0.5f, 0, 14 },		// Nod gate: right post warning lamp.
+	{ "NALASR", -6, 3, 1.0f, 0.15f, 0.10f, 0.7f, 0, 1 },		// Nod Laser Turret: red optic emitter.
+	{ "NALASR", -2, 11, 1.0f, 0.18f, 0.12f, 0.45f, 0, 1 },		// Nod Laser Turret: base status lamp.
+	{ "GARADR", 2, -16, 1.0f, 0.74f, 0.30f, 0.5f, 0, 1 },		// GDI Radar: dish mast beacon.
+	{ "GARADR", -14, 16, 1.0f, 0.68f, 0.25f, 0.55f, 0, 1 },		// GDI Radar: left console bay.
+	{ "GARADR", 14, 18, 1.0f, 0.68f, 0.25f, 0.55f, 0, 1 },		// GDI Radar: right console bay.
+	{ "GAAIRS", 6, -22, 1.0f, 0.78f, 0.42f, 0.7f, 0, 1 },		// GDI Airstrip: control cab.
+	{ "GAAIRS", -44, 32, 1.0f, 0.72f, 0.32f, 0.55f, 0, 1 },		// GDI Airstrip: left apron marker.
+	{ "GAAIRS", 8, 44, 1.0f, 0.75f, 0.35f, 0.55f, 0, 1 },		// GDI Airstrip: runway edge marker.
+	{ "GAAIRS", 56, 38, 1.0f, 0.72f, 0.32f, 0.55f, 0, 1 },		// GDI Airstrip: right apron marker.
+	{ "GADROP", -14, -4, 1.0f, 0.80f, 0.45f, 0.7f, 0, 1 },		// Dropship Bay: gantry tower light.
+	{ "GADROP", -32, 26, 1.0f, 0.84f, 0.50f, 0.6f, 0, 1 },		// Dropship Bay: left pad beacon.
+	{ "GADROP", 34, 24, 1.0f, 0.84f, 0.50f, 0.6f, 0, 1 },		// Dropship Bay: right pad beacon.
 	// Nod War Factory: the three red oval vents on the roof. Their flash (NAWEAP_A, a production animation) is not an animation of
 	// the game, so what the art shows is the steady red of the vents: a steady glow, in the owner's colour.
 	// They glow on the roof only (no light on the ground, tactical.cpp), at the strength of the other structure lamps.

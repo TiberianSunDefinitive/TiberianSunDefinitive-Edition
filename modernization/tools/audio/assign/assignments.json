@@ -1,6 +1,6 @@
 {
  "format": "sun-sound-assignments/1",
- "saved": "2026-12-05T13:27:20",
+ "saved": "2026-12-06T14:10:06",
  "items": {
   "type:4TNK": {
    "kind": "vehicle",
@@ -9,7 +9,7 @@
    "done": false,
    "slots": {
     "voicesets": [
-     "voiceset:TW_GDI_TankCrew"
+     "voiceset:GDI_RocketSoldier"
     ],
     "attack": [],
     "move": [],
@@ -24,7 +24,10 @@
    "slots": {
     "move": [],
     "select": [],
-    "attack": []
+    "attack": [],
+    "voicesets": [
+     "voiceset:TW_Nod_Harpy"
+    ]
    }
   },
   "type:APC": {
@@ -107,6 +110,17 @@
     ]
    }
   },
+  "type:CAARAY": {
+   "kind": "building",
+   "name": "Civilian Array",
+   "note": "",
+   "done": false,
+   "slots": {
+    "bselect": [
+     "library:base/power_comm/amb_hon_power.wav"
+    ]
+   }
+  },
   "type:CAOLDWF": {
    "kind": "building",
    "name": "Abandoned War Factory",
@@ -115,6 +129,37 @@
    "slots": {
     "bselect": [
      "stock:FACBLD1"
+    ]
+   }
+  },
+  "type:CASENSOR": {
+   "kind": "building",
+   "name": "Civilian Array",
+   "note": "",
+   "done": false,
+   "slots": {
+    "bselect": [
+     "library:base/power_comm/amb_hon_power.wav"
+    ]
+   }
+  },
+  "type:CHAMSPY": {
+   "kind": "infantry",
+   "name": "Chameleon Spy",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": []
+   }
+  },
+  "type:CITY22": {
+   "kind": "building",
+   "name": "Church",
+   "note": "",
+   "done": false,
+   "slots": {
+    "bselect": [
+     "library:base/ambient/amb_curchbell1.wav"
     ]
    }
   },
@@ -128,14 +173,35 @@
     "move": [],
     "select": [],
     "voicesets": [
-     "voiceset:TW_GDI_Rig",
-     "voiceset:TW_GDI_Rig"
+     "voiceset:GDI_Scientist"
+    ]
+   }
+  },
+  "type:CTDAM": {
+   "kind": "building",
+   "name": "Dam",
+   "note": "",
+   "done": false,
+   "slots": {
+    "bselect": [
+     "library:base/power_comm/amb_obelisk2.wav"
     ]
    }
   },
   "type:CTECH": {
    "kind": "infantry",
    "name": "Technician",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:Civ_Scientist"
+    ]
+   }
+  },
+  "type:CYBORG": {
+   "kind": "infantry",
+   "name": "Cyborg",
    "note": "",
    "done": false,
    "slots": {
@@ -176,8 +242,7 @@
      "voiceset:TW_GDI_Rifleman",
      "voiceset:Nod_Soldier",
      "voiceset:Nod_Soldier",
-     "voiceset:Nod_Elite",
-     "voiceset:GDI_RocketElite"
+     "voiceset:Nod_Elite"
     ],
     "fear": [
      "chatter:GDI_RocketElite/m00ffire_003in_gers.wav",
@@ -188,6 +253,12 @@
     "attack": [],
     "k:CrushSound": [
      "stock:SQUISHY2"
+    ],
+    "k:AuxSound1": [
+     "chatter:GDI_RocketElite/m02dsgn_dsgn0182i1gers.wav"
+    ],
+    "k:LeaveTransportSound": [
+     "chatter:GDI_RocketElite/m02dsgn_dsgn0125r1gers.wav"
     ]
    }
   },
@@ -200,8 +271,7 @@
     "voicesets": [
      "voiceset:GDI_EliteGrenadier",
      "voiceset:TW_GDI_Grenadier",
-     "voiceset:TW_GDI_Grenadier",
-     "voiceset:TW_GDI_MissileSoldier"
+     "voiceset:TW_GDI_Grenadier"
     ],
     "attack": [],
     "move": [],
@@ -229,7 +299,12 @@
     ],
     "attack": [],
     "move": [],
-    "select": []
+    "select": [],
+    "voicesets": [
+     "voiceset:Nod_RocketSoldier",
+     "voiceset:Nod_RocketOfficer",
+     "voiceset:Nod_RocketElite"
+    ]
    }
   },
   "type:ELCAD": {
@@ -240,7 +315,9 @@
    "slots": {
     "voicesets": [
      "voiceset:TW_Nod_BlackHand",
-     "voiceset:TW_Nod_BlackHand"
+     "voiceset:TW_Nod_BlackHand",
+     "voiceset:Nod_BlackHandFlamer",
+     "voiceset:Ren_Nod_BlackHandZealot"
     ],
     "select": [],
     "move": [],
@@ -253,16 +330,70 @@
    "note": "",
    "done": false,
    "slots": {
-    "voicesets": [
-     "voiceset:GDI_Engineer",
-     "voiceset:GDI_EliteEngineer",
-     "voiceset:TW_GDI_Engineer",
-     "voiceset:TW_GDI_Engineer",
-     "voiceset:Nod_Engineer"
-    ],
     "attack": [],
     "move": [],
-    "select": []
+    "select": [],
+    "voicesets": [
+     "voiceset:TW_GDI_Engineer",
+     "voiceset:TW_GDI_Engineer",
+     "voiceset:TW_Nod_Saboteur"
+    ]
+   }
+  },
+  "type:FIREHAWK": {
+   "kind": "?",
+   "name": "",
+   "note": "HTOL GDI strike fighter (GAAIRS)",
+   "done": false,
+   "slots": {
+    "select": [],
+    "move": [],
+    "attack": [],
+    "engine": [
+     "library:vehicle/air/aircraft_jet_a10_loop_1.wav"
+    ],
+    "voicesets": [
+     "voiceset:TW_GDI_Firehawk",
+     "voiceset:Ren_GDI_AirWing"
+    ]
+   }
+  },
+  "type:FLMTNK": {
+   "kind": "vehicle",
+   "name": "Flame Tank",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:TW_GDI_TankCrew",
+     "voiceset:TW_GDI_TankCrew",
+     "voiceset:TW_GDI_TankCrew",
+     "voiceset:TW_Nod_FlameTank",
+     "voiceset:TW_Nod_FlameTank",
+     "voiceset:TW_Nod_FlameTank"
+    ]
+   }
+  },
+  "type:GALITE": {
+   "kind": "building",
+   "name": "Light Post",
+   "note": "",
+   "done": false,
+   "slots": {
+    "bselect": [
+     "library:base/machinery/rmtnelec4.wav"
+    ]
+   }
+  },
+  "type:GASPOT": {
+   "kind": "building",
+   "name": "Light Tower",
+   "note": "",
+   "done": false,
+   "slots": {
+    "bselect": [
+     "library:infantry/heavy_steps/metal_thunk_01.wav"
+    ]
    }
   },
   "type:GEXC": {
@@ -277,6 +408,15 @@
      "voiceset:TW_GDI_Rig",
      "voiceset:TW_GDI_Rig"
     ]
+   }
+  },
+  "type:GHOST": {
+   "kind": "infantry",
+   "name": "Ghost Stalker",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": []
    }
   },
   "type:GHUNTER": {
@@ -310,9 +450,6 @@
      "voiceset:TW_GDI_Harvester",
      "voiceset:TW_GDI_Harvester",
      "voiceset:TW_GDI_Harvester",
-     "voiceset:Nod_Crew",
-     "voiceset:Nod_Crew",
-     "voiceset:Nod_Engineer_Veh",
      "voiceset:TW_Nod_Harvester",
      "voiceset:TW_Nod_Harvester",
      "voiceset:TW_Nod_Harvester"
@@ -351,9 +488,6 @@
      "voiceset:TW_GDI_Harvester",
      "voiceset:TW_GDI_Harvester",
      "voiceset:TW_GDI_Harvester",
-     "voiceset:Nod_Crew",
-     "voiceset:Nod_Crew",
-     "voiceset:Nod_Engineer_Veh",
      "voiceset:TW_Nod_Harvester",
      "voiceset:TW_Nod_Harvester",
      "voiceset:TW_Nod_Harvester"
@@ -367,11 +501,11 @@
    "done": true,
    "slots": {
     "voicesets": [
-     "voiceset:GDI_Elite_Veh",
-     "voiceset:TW_GDI_TankCrew",
-     "voiceset:TW_GDI_TankCrew",
-     "voiceset:TW_GDI_Pitbull"
-    ]
+     "voiceset:GDI_EliteGrenadier_Veh"
+    ],
+    "attack": [],
+    "move": [],
+    "select": []
    }
   },
   "type:JUGG": {
@@ -384,7 +518,10 @@
      "voiceset:TW_GDI_Juggernaut",
      "voiceset:TW_GDI_Juggernaut",
      "voiceset:TW_GDI_Juggernaut"
-    ]
+    ],
+    "attack": [],
+    "move": [],
+    "select": []
    }
   },
   "type:JUMPJET": {
@@ -394,7 +531,8 @@
    "done": false,
    "slots": {
     "voicesets": [
-     "voiceset:GDI_RocketElite"
+     "voiceset:TW_GDI_JumpTrooper",
+     "voiceset:TW_GDI_JumpTrooper"
     ],
     "move": [],
     "select": [],
@@ -411,8 +549,7 @@
     "move": [],
     "select": [],
     "voicesets": [
-     "voiceset:TW_GDI_Rig",
-     "voiceset:TW_GDI_Rig"
+     "voiceset:TW_GDI_Surveyor"
     ]
    }
   },
@@ -430,6 +567,15 @@
     ],
     "select": [],
     "move": []
+   }
+  },
+  "type:MHIJACK": {
+   "kind": "infantry",
+   "name": "Mutant Hijacker",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": []
    }
   },
   "type:MMCH": {
@@ -459,8 +605,7 @@
    "done": false,
    "slots": {
     "voicesets": [
-     "voiceset:TW_GDI_Rig",
-     "voiceset:TW_GDI_Rig"
+     "voiceset:GDI_Scientist"
     ],
     "attack": [],
     "move": [],
@@ -475,7 +620,12 @@
    "slots": {
     "attack": [],
     "move": [],
-    "select": []
+    "select": [],
+    "voicesets": [
+     "voiceset:TW_GDI_Rig",
+     "voiceset:TW_GDI_Rig",
+     "voiceset:TW_GDI_Rig"
+    ]
    }
   },
   "type:MOBWARN": {
@@ -486,7 +636,12 @@
    "slots": {
     "attack": [],
     "move": [],
-    "select": []
+    "select": [],
+    "voicesets": [
+     "voiceset:TW_Nod_Emissary",
+     "voiceset:TW_Nod_Emissary",
+     "voiceset:TW_Nod_Emissary"
+    ]
    }
   },
   "type:MUTANT": {
@@ -497,8 +652,12 @@
    "slots": {
     "voicesets": [
      "voiceset:Forgotten_Militia1",
-     "voiceset:Forgotten_Militia2"
-    ]
+     "voiceset:Forgotten_Militia2",
+     "voiceset:Civ_Partisan3"
+    ],
+    "move": [],
+    "select": [],
+    "attack": []
    }
   },
   "type:MUTANT3": {
@@ -509,7 +668,8 @@
    "slots": {
     "voicesets": [
      "voiceset:Forgotten_Militia1",
-     "voiceset:Forgotten_Militia2"
+     "voiceset:Forgotten_Militia2",
+     "voiceset:Civ_Townsman"
     ]
    }
   },
@@ -525,6 +685,20 @@
     "voicesets": [
      "voiceset:Civ_Female1"
     ],
+    "move": [],
+    "select": []
+   }
+  },
+  "type:NLPST": {
+   "kind": "vehicle",
+   "name": "Mobile Sensor Array",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:Nod_Crew"
+    ],
+    "attack": [],
     "move": [],
     "select": []
    }
@@ -553,7 +727,10 @@
    "slots": {
     "attack": [],
     "move": [],
-    "select": []
+    "select": [],
+    "voicesets": [
+     "voiceset:TW_GDI_Orca"
+    ]
    }
   },
   "type:ORCAB": {
@@ -566,7 +743,8 @@
     "move": [],
     "voicesets": [
      "voiceset:TW_GDI_Firehawk"
-    ]
+    ],
+    "select": []
    }
   },
   "type:ORCATRAN": {
@@ -577,7 +755,48 @@
    "slots": {
     "move": [],
     "select": [],
-    "attack": []
+    "attack": [],
+    "voicesets": [
+     "voiceset:TW_GDI_Transport"
+    ],
+    "fear": [
+     "chatter:Ren_GDI_TransportPilot/m01vgch_dsgn0084i1vgch.wav",
+     "chatter:Ren_GDI_TransportPilot/m03dsgn_dsgn0076i1vgch.wav"
+    ]
+   }
+  },
+  "type:PICK": {
+   "kind": "vehicle",
+   "name": "Pickup Truck",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:Civ_Worker"
+    ]
+   }
+  },
+  "type:REAPER": {
+   "kind": "vehicle",
+   "name": "Cyborg Reaper",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": []
+   }
+  },
+  "type:REPAIR": {
+   "kind": "vehicle",
+   "name": "Mobile Repair Vehicle",
+   "note": "",
+   "done": false,
+   "slots": {
+    "attack": [],
+    "move": [],
+    "select": [],
+    "voicesets": [
+     "voiceset:Nod_Engineer"
+    ]
    }
   },
   "type:SAPC": {
@@ -603,7 +822,10 @@
    "slots": {
     "select": [],
     "move": [],
-    "attack": []
+    "attack": [],
+    "voicesets": [
+     "voiceset:TW_Nod_Banshee"
+    ]
    }
   },
   "type:SGEN": {
@@ -613,8 +835,11 @@
    "done": false,
    "slots": {
     "voicesets": [
-     "voiceset:Nod_Crew"
-    ]
+     "voiceset:Nod_Stealth"
+    ],
+    "attack": [],
+    "move": [],
+    "select": []
    }
   },
   "type:SMECH": {
@@ -649,6 +874,22 @@
     ]
    }
   },
+  "type:STNK": {
+   "kind": "vehicle",
+   "name": "Stealth Tank",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:TW_Nod_StealthTank",
+     "voiceset:TW_Nod_StealthTank",
+     "voiceset:TW_Nod_StealthTank"
+    ],
+    "attack": [],
+    "move": [],
+    "select": []
+   }
+  },
   "type:SUBTANK": {
    "kind": "vehicle",
    "name": "Devil's Tongue",
@@ -657,7 +898,100 @@
    "slots": {
     "move": [],
     "attack": [],
-    "select": []
+    "select": [],
+    "voicesets": [
+     "voiceset:Nod_BlackHandFlamer"
+    ]
+   }
+  },
+  "type:TD1TNK": {
+   "kind": "vehicle",
+   "name": "Light Tank",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:TW_GDI_TankCrew",
+     "voiceset:TW_GDI_TankCrew",
+     "voiceset:TW_Nod_TankCrew",
+     "voiceset:TW_Nod_TankCrew"
+    ]
+   }
+  },
+  "type:TD2TNK": {
+   "kind": "vehicle",
+   "name": "Medium Tank",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:TW_GDI_TankCrew",
+     "voiceset:TW_GDI_TankCrew",
+     "voiceset:TW_Nod_TankCrew",
+     "voiceset:TW_Nod_TankCrew",
+     "voiceset:TW_Nod_TankCrew"
+    ]
+   }
+  },
+  "type:TD4TNK": {
+   "kind": "vehicle",
+   "name": "Mammoth Tank",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:TW_GDI_Mammoth",
+     "voiceset:TW_GDI_Mammoth",
+     "voiceset:TW_GDI_Mammoth",
+     "voiceset:TW_Nod_Avatar",
+     "voiceset:TW_Nod_Avatar"
+    ]
+   }
+  },
+  "type:TDFTNK": {
+   "kind": "vehicle",
+   "name": "Flame Tank",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:TW_GDI_TankCrew",
+     "voiceset:TW_Nod_FlameTank",
+     "voiceset:TW_Nod_FlameTank",
+     "voiceset:TW_Nod_FlameTank"
+    ]
+   }
+  },
+  "type:TDJEEP": {
+   "kind": "vehicle",
+   "name": "Humvee",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:TW_GDI_Pitbull",
+     "voiceset:TW_GDI_Pitbull",
+     "voiceset:TW_GDI_Pitbull",
+     "voiceset:TW_Nod_BuggyDriver",
+     "voiceset:TW_Nod_BuggyDriver",
+     "voiceset:TW_Nod_BuggyDriver",
+     "voiceset:Nod_Crew"
+    ]
+   }
+  },
+  "type:TDMLRS": {
+   "kind": "vehicle",
+   "name": "MLRS",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:TW_GDI_TankCrew",
+     "voiceset:TW_GDI_TankCrew",
+     "voiceset:TW_Nod_ArtilleryCrew",
+     "voiceset:TW_Nod_ArtilleryCrew",
+     "voiceset:TW_Nod_ArtilleryCrew"
+    ]
    }
   },
   "type:TRNSPORT": {
@@ -673,7 +1007,8 @@
     "move": [],
     "select": [],
     "voicesets": [
-     "voiceset:TW_Nod_Carryall"
+     "voiceset:TW_Nod_Carryall",
+     "voiceset:TW_GDI_Transport"
     ]
    }
   },
@@ -692,6 +1027,15 @@
     ]
    }
   },
+  "type:UMAGON": {
+   "kind": "infantry",
+   "name": "Umagon",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": []
+   }
+  },
   "type:WEED": {
    "kind": "vehicle",
    "name": "Weed Eater",
@@ -702,7 +1046,7 @@
     "move": [],
     "select": [],
     "voicesets": [
-     "voiceset:TW_Nod_TankCrew"
+     "voiceset:Nod_ChemWarrior_Veh"
     ]
    }
   },
@@ -714,7 +1058,11 @@
    "slots": {
     "move": [],
     "select": [],
-    "attack": []
+    "attack": [],
+    "voicesets": [
+     "voiceset:Nod_ChemWarrior",
+     "voiceset:Nod_ChemWarrior"
+    ]
    }
   },
   "weapon:155MM": {
@@ -786,6 +1134,18 @@
     ]
    }
   },
+  "weapon:RAIDERCANNON": {
+   "kind": "weapon",
+   "name": "RaiderCannon",
+   "note": "",
+   "done": false,
+   "slots": {
+    "fire": [
+     "ambient:humveegun1.wav",
+     "library:base/power_comm/humveegun1.wav"
+    ]
+   }
+  },
   "weapon:TIBBOMB": {
    "kind": "weapon",
    "name": "TibBomb",
@@ -808,5 +1168,14 @@
     ]
    }
   }
+ },
+ "excluded_clips": {
+  "Nod_Elite": [
+   "m00bgcc_kill0022i1nemg.wav",
+   "m00geen_kiam0008i1nemg.wav",
+   "m00geen_kick0008i1nemg.wav",
+   "m00geen_kill0021i1nemg.wav",
+   "m00geen_kill0022i1nemg.wav"
+  ]
  }
 }

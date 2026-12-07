@@ -50,6 +50,7 @@
 #include "fog.h"
 #include "globals.h"
 #include "goptions.h"
+#include "hud.h"
 #include "ipxmgr.h"
 #include "language/language.h"
 #include "logic.h"
@@ -338,6 +339,14 @@ static void Check_For_Focus_Loss(void)
 	return;
 }
 
+static bool Should_Render_Current_Frame(bool is_network_session)
+{
+	bool const visible = (MainWindow != NULL && IsWindowVisible(MainWindow) != FALSE);
+	bool const minimized = (MainWindow != NULL && IsIconic(MainWindow) != FALSE);
+	return(NetFocus_Should_Render(GameInFocus, is_network_session, visible, minimized));
+}
+
+
 bool InMainLoop = false;
 
 /***********************************************************************************************
@@ -500,23 +509,26 @@ bool Main_Loop(void)
 	**	Update the display, unless we're inside a dialog.
 	*/
 	if (!Session.Play) {
-		if (SpecialDialog == SDLG_NONE && GameInFocus) {
-			Map.Input(input, x, y);
+		bool const is_network_session = (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH);
+		if (SpecialDialog == SDLG_NONE && Should_Render_Current_Frame(is_network_session)) {
+			if (NetFocus_Accept_Input(GameInFocus)) {
+				Map.Input(input, x, y);
 
-			/*
-			 * A benchmark run takes no keys, so a stray press cannot steer it; Escape ends it.
-			 */
-			if (input && Spawner_Benchmark_Frames() > 0) {
-				KeyNumType plain = KeyNumType(input & ~(WWKEY_SHIFT_BIT|WWKEY_ALT_BIT|WWKEY_CTRL_BIT|WWKEY_VK_BIT));
-				if (plain == KN_ESC) {
-					DebugString("BENCH_ABORTED frame=%d (Escape)\n", static_cast<int>(Frame));
-					GameActive = false;
+				/*
+				 * A benchmark run takes no keys, so a stray press cannot steer it; Escape ends it.
+				 */
+				if (input && Spawner_Benchmark_Frames() > 0) {
+					KeyNumType plain = KeyNumType(input & ~(WWKEY_SHIFT_BIT|WWKEY_ALT_BIT|WWKEY_CTRL_BIT|WWKEY_VK_BIT));
+					if (plain == KN_ESC) {
+						DebugString("BENCH_ABORTED frame=%d (Escape)\n", static_cast<int>(Frame));
+						GameActive = false;
+					}
+					input = KN_NONE;
 				}
-				input = KN_NONE;
-			}
 
-			if (input) {
-				Keyboard_Process(input);
+				if (input) {
+					Keyboard_Process(input);
+				}
 			}
 			if (Session.ShowInternetDebug) {
 				Multiplayer_Debug_Print(false);
@@ -770,45 +782,6 @@ bool Handle_Keyboard(KeyNumType input)
 		return true;
 	}
 
-	switch (plain) {
-		case KN_Q:
-			Map.Set_Active_Tab(SidebarClass::TAB_BLD);
-			return true;
-
-		case KN_W:
-			/*
-			**	KN_W switches to Sidebar Tab 1 (Infantry).
-			**	Note: Waypoint mode is triggered by KN_Z, NOT KN_W.
-			*/
-			Map.Set_Active_Tab(SidebarClass::TAB_DEF);
-			return true;
-
-		case KN_E:
-			Map.Set_Active_Tab(SidebarClass::TAB_INF);
-			return true;
-
-		case KN_R:
-			Map.Set_Active_Tab(SidebarClass::TAB_VEH);
-			return true;
-
-		case KN_Z:
-			/*
-			**	KN_Z toggles Waypoint mode.
-			*/
-			Map.Waypoint_Mode_Control(-1);
-			return true;
-
-		case KN_F11:
-			/*
-			**	KN_F11 toggles between the classic and modern visual modes.
-			*/
-			Toggle_Visual_Mode();
-			return true;
-
-		default:
-			break;
-	}
-
 	return false;
 }
 
@@ -838,6 +811,29 @@ void Keyboard_Process(KeyNumType & input)
 	if (input == KN_NONE) {
 		return;
 	}
+
+	// A scripted input lock blocks beacons, hotkeys and HUD modes; chat still runs and only
+	// the bound "Options" command (or unbound Escape) may open the options menu.
+	if (Scen != NULL && Scen->IsInputLocked) {
+		Message_Input(input);
+		if (input == KN_NONE) {
+			return;
+		}
+		KeyNumType plain = KeyNumType(input & ~(WWKEY_SHIFT_BIT|WWKEY_ALT_BIT|WWKEY_CTRL_BIT|WWKEY_VK_BIT));
+		const CommandClass * cmd = HotkeyCommands[input];
+		const CommandClass * options_cmd = Find_Command("Options");
+		bool const is_options = (cmd != NULL && cmd == options_cmd);
+		if (InputLock_Should_Execute(true, cmd != NULL, is_options, plain == KN_ESC)) {
+			if (is_options) {
+				cmd->Execute();
+			} else {
+				Queue_Options();
+			}
+		}
+		input = KN_NONE;
+		return;
+	}
+
 	/*
 	**	Team beacons take their keys first: Escape, Delete and Enter while placing or holding
 	**	one, and every key while a beacon's label is being typed (beacon.h).
@@ -887,12 +883,6 @@ void Keyboard_Process(KeyNumType & input)
 		return;
 	}
 
-	// A scripted input lock keeps the game hotkeys off; Escape still opens the options and chat has been handled above.
-	if (Scen != NULL && Scen->IsInputLocked && KeyNumType(input & ~(WWKEY_SHIFT_BIT|WWKEY_ALT_BIT|WWKEY_CTRL_BIT|WWKEY_VK_BIT)) != KN_ESC) {
-		input = KN_NONE;
-		return;
-	}
-
 	/*
 	**	Process custom sidebar HUD tabs and tactical hotkeys.
 	*/
@@ -919,15 +909,8 @@ void Keyboard_Process(KeyNumType & input)
 		/*
 		**	Brings up the options dialog box.
 		*/
-		if (plain == KN_SPACE || plain == KN_ESC) {
+		if (plain == KN_ESC) {
 			Queue_Options();
-		}
-
-		/*
-		**	Toggles the map zoom mode similarly to pressing the map button.
-		*/
-		if (plain == KN_TAB) {
-			Map.Zoom_Mode_Control();
 		}
 
 #ifdef _DEBUG
@@ -1011,12 +994,14 @@ void Sync_Delay(void)
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 		while (NetFrameTimer) {
 			Call_Back();
-			if (SpecialDialog == SDLG_NONE && GameInFocus == true) {
-				KeyNumType input = KN_NONE;
-				int x, y;
+			if (SpecialDialog == SDLG_NONE && Should_Render_Current_Frame(true)) {
 				if (NetFrameTimer > 10 && Render_Pace_Due()) {
-					Map.Input(input, x, y);
-					Keyboard_Process(input);
+					if (NetFocus_Accept_Input(GameInFocus)) {
+						KeyNumType input = KN_NONE;
+						int x, y;
+						Map.Input(input, x, y);
+						Keyboard_Process(input);
+					}
 					TacticalMap->AI();
 					RenderJobs::Scope jobs;
 					Map.Render();

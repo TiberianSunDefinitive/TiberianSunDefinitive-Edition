@@ -72,9 +72,11 @@
 #include "cstream.h"
 #include "data.h"
 #include "dbgprint.h"
+#include "devsuite.h"
 #include "discordrpc.h"
 #include "dllver.h"
 #include "drive.h"
+#include "wheel.h"
 #include "droppod.h"
 #include "dsaudio.h"
 #include "spatialaudio.h"
@@ -107,6 +109,7 @@
 #include "mech.h"
 #include "mixfile.h"
 #include "misc.h"
+#include "mpload.h"
 #include "movie.h"
 #include "msgloop.h"
 #include "netdlg.h" // for Shutdown_Network.
@@ -123,6 +126,7 @@
 #include "script.h"
 #include "session.h"
 #include "shapeset.h"
+#include "ship.h"
 #include "side.h"
 #include "sidebar.h"
 #include "spawner.h"
@@ -146,6 +150,7 @@
 #include "theme.h"
 #include "tiberium.h"
 #include "trigger.h"
+#include "trigsound.h"
 #include "trigtype.h"
 #include "trim.h"
 #include "tube.h"
@@ -341,6 +346,7 @@ static bool RegisterClasses(void)
 	REGISTER_CLASS(HouseTypeClass, CLSID_HouseTypeClass);
 	REGISTER_CLASS(HouseClass, CLSID_HouseClass);
 	REGISTER_CLASS(DriveLocomotionClass, CLSID_DriveLocomotion);
+	REGISTER_CLASS(WheeledLocomotionClass, CLSID_WheeledLocomotion);
 	REGISTER_CLASS(JumpjetLocomotionClass, CLSID_JumpjetLocomotion);
 	REGISTER_CLASS(HoverLocomotionClass, CLSID_HoverLocomotion);
 	REGISTER_CLASS(TunnelLocomotionClass, CLSID_TunnelLocomotion);
@@ -351,6 +357,7 @@ static bool RegisterClasses(void)
 	REGISTER_CLASS(MechLocomotionClass, CLSID_MechLocomotion);
 	REGISTER_CLASS(LevitateLocomotionClass, CLSID_LevitateLocomotion);
 	REGISTER_CLASS(LeapLocomotionClass, CLSID_LeapLocomotion);
+	REGISTER_CLASS(ShipLocomotionClass, CLSID_ShipLocomotion);
 	REGISTER_CLASS(BulletClass, CLSID_BulletClass);
 	REGISTER_CLASS(FactoryClass, CLSID_FactoryClass);
 	REGISTER_CLASS(WarheadTypeClass, CLSID_WarheadTypeClass);
@@ -472,6 +479,47 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		DebugString("lzo_init failed with %d.\n", lzo_status);
 		MessageBox(NULL, "The compression library failed its startup check. This build is faulty.", "OpenTS", MB_OK | MB_ICONERROR);
 		return(EXIT_FAILURE);
+	}
+
+	// Headless dev suite / net benchmark (-DEVBENCH) runs without Language.dll, window, or assets.
+	{
+		GetModuleFileName(instance, &path_to_exe[0], sizeof(path_to_exe));
+		argc = Build_Arguments(path_to_exe, argv);
+		bool devbench_arg = false;
+		for (int index = 1; index < argc; index++) {
+			if (strnicmp(argv[index], "-DEVBENCH", 9) == 0) {
+				devbench_arg = true;
+				break;
+			}
+		}
+		if (devbench_arg) {
+			char drive[_MAX_DRIVE];
+			char path[_MAX_PATH];
+			char dir[_MAX_DIR];
+			_splitpath(argv[0], drive, dir, NULL, NULL);
+			_makepath(path, drive, dir, NULL, NULL);
+			SetCurrentDirectory(path);
+
+			Parse_Command_Line(argc, argv);
+			if (DevSuite::Has_Cli_Request()) {
+				DevSuite::RunConfig cfg;
+				cfg.ProfileFilter = DevSuite::Cli_Profile_Filter();
+				cfg.RunExternalCTest = DevSuite::Cli_Run_CTest();
+				cfg.WriteReportFile = true;
+				cfg.LogToDebug = true;
+				cfg.NowMs = [](void *) -> double {
+					return(static_cast<double>(Monotonic_Milliseconds()));
+				};
+				DevSuite::Report const report = DevSuite::Run(cfg);
+				HANDLE stdout_handle = GetStdHandle(STD_OUTPUT_HANDLE);
+				if (stdout_handle != NULL && stdout_handle != INVALID_HANDLE_VALUE) {
+					DWORD wrote = 0;
+					WriteFile(stdout_handle, report.FormattedText.data(),
+						static_cast<DWORD>(report.FormattedText.size()), &wrote, NULL);
+				}
+				return(report.AllPassed ? EXIT_SUCCESS : EXIT_FAILURE);
+			}
+		}
 	}
 
 	/*
@@ -718,6 +766,7 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 				Fetch_String(TXT_SHORT_TITLE), MB_ICONWARNING);
 			exit(EXIT_FAILURE);
 		}
+		Discord_Presence("Starting up", nullptr);
 
 		VisibleSurface = DSurface::Create_Primary();
 		if (VisibleSurface == NULL) {
@@ -850,10 +899,8 @@ void __cdecl Prog_End(void)
 	}
 	ColorSchemes.Clear();
 
-	for (i = 0; i < TutorialText.Count(); i++) {
-		free((void *)TutorialText.Fetch_By_Position(i));
-	}
 	TutorialText.Clear();
+	TrigSound::Clear();
 
 	Delete_All_Objects();
 
@@ -1114,7 +1161,7 @@ void __cdecl Prog_End(void)
 		TacticalMap = NULL;
 	}
 
-	delete SpeechBuffer[0];
+	delete [] static_cast<char *>(SpeechBuffer[0]);
 	SpeechBuffer[0] = NULL;
 
 	Free_Vocs();
@@ -1182,6 +1229,7 @@ void __cdecl Prog_End(void)
  *=============================================================================================*/
 void Emergency_Exit(void)
 {
+	Discord_Shutdown();
 	Chat_Speech_Shutdown();
 	Spatial.Shutdown();
 	Audio.End();

@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.23)
 # Releases are numbered by date, YY.MM.patch: 26.11.0 is the first release of November 2026, a later
 # release in that month raises the patch, and the first release of a new month is YY.MM.0. Releases up
 # to 0.2.41 used the older 0.2.x numbers. The version is not the save format stamp (code/savestamps.h).
-project(OpenTS VERSION 26.12.3 LANGUAGES C CXX)
+project(OpenTS VERSION 26.12.10 LANGUAGES C CXX)
 
 # A SemVer prerelease label, which project() cannot carry because it takes numbers only. Set it
 # to "beta1" and the version reads 0.1.0-beta1; leave it empty outside a prerelease series. The
@@ -15,6 +15,7 @@ set(OPENTS_VERSION_PRERELEASE "")
 option(OPENTS_OFFICIAL_BUILD "Build as an official release of the declared version" OFF)
 
 option(OPENTS_EXPERIMENTAL_CLANG_CL "Build with clang-cl using the MSVC ABI" OFF)
+option(OPENTS_TEST_ON_BUILD "Run CTest suite automatically on build" ON)
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
    AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
@@ -88,3 +89,26 @@ add_subdirectory(code/language)
 
 enable_testing()
 add_subdirectory(tests)
+
+function(opents_collect_targets dir out_var)
+    get_directory_property(targets DIRECTORY "${dir}" BUILDSYSTEM_TARGETS)
+    set(collected ${targets})
+    get_directory_property(subdirs DIRECTORY "${dir}" SUBDIRECTORIES)
+    foreach(subdir IN LISTS subdirs)
+        opents_collect_targets("${subdir}" sub_targets)
+        list(APPEND collected ${sub_targets})
+    endforeach()
+    set(${out_var} "${collected}" PARENT_SCOPE)
+endfunction()
+
+if(OPENTS_TEST_ON_BUILD)
+    opents_collect_targets("${CMAKE_SOURCE_DIR}/tests" _opents_test_targets)
+    add_custom_target(OpenTSRunTests ALL
+        COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${CMAKE_BINARY_DIR}" -C $<CONFIG> --output-on-failure -j8
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+        COMMENT "Running OpenTS CTest suite"
+        USES_TERMINAL
+        VERBATIM
+    )
+    add_dependencies(OpenTSRunTests OpenTS Language ${_opents_test_targets})
+endif()

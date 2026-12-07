@@ -23,10 +23,19 @@ import re
 import sys
 from collections import OrderedDict, defaultdict
 
-ROOT = r"C:\Westwood\SUN"
-CH = os.path.join(ROOT, r"modernization\audio_library\renegade\chatter")
-SOUND_LISTS = [os.path.join(ROOT, r"modernization\tools\mix\ini\TIBSUN.MIX_A8548FD9__SOUND.INI"),
-               os.path.join(ROOT, r"modernization\tools\mix\ini\EXPAND01.MIX__SOUND01.INI")]
+_TOOLS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+try:
+    from sunpaths import GAME as ROOT, DEV as DEV_ROOT
+except ImportError:
+    ROOT = r"C:\Westwood\SUN"
+    DEV_ROOT = r"C:\Westwood\SUN-dev"
+
+GAME_SRC_E99 = os.path.join(DEV_ROOT, "game-src", "EXPAND99")
+CH = os.path.join(DEV_ROOT, r"modernization\audio_library\renegade\chatter")
+SOUND_LISTS = [os.path.join(DEV_ROOT, r"modernization\tools\mix\ini\TIBSUN.MIX_A8548FD9__SOUND.INI"),
+               os.path.join(DEV_ROOT, r"modernization\tools\mix\ini\EXPAND01.MIX__SOUND01.INI")]
 
 FALLBACK = {"SelectAlert": "Select", "SelectCombat": "Select", "GroupMove": "Move", "Escort": "Move", "Garrison": "Move",
             "Capture": "Move", "GroupAttack": "Attack", "NeedBackup": "UnderFire", "KillVehicle": "Kill", "KillStructure": "Kill",
@@ -138,6 +147,8 @@ def simulate(sets, profs, default_share, rules, sounds, unit_side):
     for pn, p in profs.items():
         for t, s in p["units"]:
             key = (t, s)
+            if key in out:
+                continue
             sections = [t]
             vc = voice_counts(rules, sounds, t)
             elig = []; rej = []
@@ -159,15 +170,16 @@ def simulate(sets, profs, default_share, rules, sounds, unit_side):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ini", default=os.path.join(ROOT, "CHATTER.INI"))
+    ap.add_argument("--ini", default=os.path.join(GAME_SRC_E99, "CHATTER.INI"))
     ap.add_argument("--draft", default=os.path.join(CH, "CHATTER.draft.ini"))
     ap.add_argument("--csv")
     a = ap.parse_args()
     sounds = sound_names()
     rules_base = read_ini(os.path.join(ROOT, "rules.ini"))
     fs = read_ini(os.path.join(ROOT, "firestrm.ini"))
-    yr = read_ini(os.path.join(ROOT, "YRPARITY.INI"))
-    stacks = OrderedDict([("rules+YRPARITY", merge(rules_base, yr)), ("rules+FIRESTRM+YRPARITY", merge(rules_base, fs, yr))])
+    yr = read_ini(os.path.join(GAME_SRC_E99, "YRPARITY.INI"))
+    htol = read_ini(os.path.join(GAME_SRC_E99, "HTOL.INI"))
+    stacks = OrderedDict([("rules+YRPARITY", merge(rules_base, yr)), ("rules+FIRESTRM+YRPARITY+HTOL", merge(rules_base, fs, yr, htol))])
     sets, profs, share = parse_chatter(a.ini)
     dsets, dprofs, dshare = parse_chatter(a.draft)
 
@@ -215,7 +227,7 @@ def main():
     print(problems if problems else "none")
     # the stacks should agree
     a_rows = {r["unit"]: r for r in rows if r["stack"] == "rules+YRPARITY"}
-    b_rows = {r["unit"]: r for r in rows if r["stack"] == "rules+FIRESTRM+YRPARITY"}
+    b_rows = {r["unit"]: r for r in rows if r["stack"] == "rules+FIRESTRM+YRPARITY+HTOL"}
     diff = [(u, a_rows[u]["eligible"], b_rows[u]["eligible"]) for u in a_rows if a_rows[u]["eligible"] != b_rows[u]["eligible"]]
     print("\nunits whose eligible sets differ between the two rules stacks:", diff if diff else "none")
     # event coverage: lines in a set that the profile's Events list silences (reactions only; commands are never silenced)

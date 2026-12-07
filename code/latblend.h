@@ -58,6 +58,8 @@ namespace LatBlend
 	int const CODE_PIECE = 64;			// The cell's tile is a transition piece.
 	int const CODE_PURE = 128;			// The cell and a 5x5 neighbourhood are pure single non-rough ground (no pieces or slopes).
 	int const CODE_GROUP_SHIFT = 8;
+	int const CODE_BASE_SHIFT = 11;		// Optional background group for non-clear transition sets (e.g. SandGreen: green under sand).
+	int const CODE_GROUP_MASK = 7;
 
 	/*
 	 * The neighbours of an open cell that are stock slopes drawn under the blend (a bit each): across its edges, map
@@ -73,31 +75,32 @@ namespace LatBlend
 	 * (SLOPE_NEAR_*), and the code above. A cell that is not open holds only the group it stands in for
 	 * (Pack_Closed; NONE: it cannot be read).
 	 */
-	inline void Pack(int atlas_x, int atlas_y, int ground_class, int group, bool piece, int slot, uint16_t out[4], int slopes_near = 0, bool pure = false)
+	inline void Pack(int atlas_x, int atlas_y, int ground_class, int group, bool piece, int slot, uint16_t out[4], int slopes_near = 0, bool pure = false, int base_group = CLEAR)
 	{
+		int const bg = (base_group > CLEAR && base_group < GROUP_COUNT) ? base_group : 0;
 		out[0] = uint16_t(atlas_x);
 		out[1] = uint16_t(atlas_y);
 		out[2] = uint16_t(((slot & 255) << 8) | (slopes_near & 255));
-		out[3] = uint16_t((ground_class & CODE_CLASS) | CODE_OPEN | (piece ? CODE_PIECE : 0) | ((pure && !piece) ? CODE_PURE : 0) | (group << CODE_GROUP_SHIFT));
+		out[3] = uint16_t((ground_class & CODE_CLASS) | CODE_OPEN | (piece ? CODE_PIECE : 0) | ((pure && !piece) ? CODE_PURE : 0)
+			| ((group & CODE_GROUP_MASK) << CODE_GROUP_SHIFT) | (bg << CODE_BASE_SHIFT));
 	}
 
 	/*
-	 * A stock slope drawn under the blend: its own art is clear ground, and a family's plain tile drawn on it takes
-	 * the light of its art, read from its light box (the atlas place of the box's top left and the rows of raised art
-	 * above the diamond, LatGen_Slope_Light).
+	 * A stock slope drawn under the blend: its own art is clear ground (or its generated slope group), and another
+	 * family's plain tile drawn on it takes the light of its art, read from its light box (LatGen_Slope_Light).
 	 */
-	inline void Pack_Slope(int box_x, int box_y, int box_top, int ground_class, uint16_t out[4])
+	inline void Pack_Slope(int box_x, int box_y, int box_top, int ground_class, uint16_t out[4], int group = CLEAR)
 	{
 		out[0] = uint16_t(box_x);
 		out[1] = uint16_t(box_y);
 		out[2] = uint16_t(std::clamp(-box_top, 0, 255));
-		out[3] = uint16_t((ground_class & CODE_CLASS) | CODE_OPEN | CODE_SLOPE | (CLEAR << CODE_GROUP_SHIFT));
+		out[3] = uint16_t((ground_class & CODE_CLASS) | CODE_OPEN | CODE_SLOPE | ((group & CODE_GROUP_MASK) << CODE_GROUP_SHIFT));
 	}
 
 	inline void Pack_Closed(int stand_in, uint16_t out[4])
 	{
 		out[0] = out[1] = out[2] = 0;
-		out[3] = uint16_t(stand_in << CODE_GROUP_SHIFT);
+		out[3] = uint16_t((stand_in & CODE_GROUP_MASK) << CODE_GROUP_SHIFT);
 	}
 
 	inline void Unpack(uint16_t const in[4], int & atlas_x, int & atlas_y, int & ground_class, int & group, bool & open, bool & piece, int & slot)
@@ -108,7 +111,7 @@ namespace LatBlend
 		ground_class = in[3] & CODE_CLASS;
 		open = (in[3] & CODE_OPEN) != 0;
 		piece = (in[3] & CODE_PIECE) != 0;
-		group = in[3] >> CODE_GROUP_SHIFT;
+		group = (in[3] >> CODE_GROUP_SHIFT) & CODE_GROUP_MASK;
 	}
 
 	int const TILE_W = 48;
@@ -574,8 +577,8 @@ namespace LatBlend
 	}
 
 	// Family coverage, in cells, of the joined-up ground within PATCH_REACH cells, by group: at or under PATCH_NONE the patch is drawn as painted, at or over PATCH_FULL it is redrawn whole. Sand and rough ground have no painted shape to keep: a lone piece of either is a diamond with hard edges.
-	float const PATCH_NONE[GROUP_COUNT] = { 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 2.0f, 2.0f };
-	float const PATCH_FULL[GROUP_COUNT] = { 0.0f, 0.0f, 0.0f, 0.0f, 4.0f, 4.0f, 4.0f };
+	float const PATCH_NONE[GROUP_COUNT] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 2.0f };
+	float const PATCH_FULL[GROUP_COUNT] = { 0.0f, 0.0f, 0.0f, 0.0f, 1.5f, 4.0f, 4.0f };
 	int const PATCH_REACH = 2;			// A tuft joined to a broad patch by a thin strip is still a tuft: only the ground close by counts.
 	int const PATCH_SEARCH = (2 * PATCH_REACH + 1) * (2 * PATCH_REACH + 1);
 
@@ -632,6 +635,7 @@ namespace LatBlend
 			Size = size;
 			size_t const cells = size_t(size) * size_t(size);
 			Groups.assign(cells, 0);
+			BaseGroups.assign(cells, CLEAR);
 			Pieces.assign(cells, 0);
 			Slots.assign(cells, 0);
 			StandIns.assign(cells, 0);
@@ -669,6 +673,7 @@ namespace LatBlend
 		uint8_t const * Wide_At(int x, int y) const { return &Image[(size_t(x) + size_t(y + Size * FINE) * size_t(Size) * 2u) * 4u]; }
 
 		int Group(int x, int y) const { return Inside(x, y) ? Groups[Index(x, y)] : 0; }
+		int Base_Group(int x, int y) const { return Inside(x, y) ? BaseGroups[Index(x, y)] : int(CLEAR); }
 		bool Open(int x, int y) const { return Group(x, y) != NONE; }
 		bool Piece(int x, int y) const { return Inside(x, y) && Pieces[Index(x, y)] != 0; }
 		int Slot(int x, int y) const { return Inside(x, y) ? Slots[Index(x, y)] : 0; }
@@ -698,23 +703,34 @@ namespace LatBlend
 		 * 1 << group): it cannot be read for those, and is ground without it for any other family that keeps no
 		 * share of its painted outline (DETAIL). Returns true when anything changed.
 		 */
-		bool Set_Cell(int x, int y, int group, bool piece, int slot, int cover, int stand_in = NONE, unsigned looks = 0)
+		bool Set_Cell(int x, int y, int group, bool piece, int slot, int cover, int stand_in = NONE, unsigned looks = 0, int base_group = CLEAR)
 		{
 			if (!Inside(x, y)) {
 				return false;
 			}
 			size_t const at = Index(x, y);
+			int const bg = (group != NONE && piece && base_group > CLEAR && base_group < GROUP_COUNT && base_group != group) ? base_group : int(CLEAR);
 			uint8_t px[4] = { 0, 0, 0, uint8_t(COVER_MID) };
 			if (group != NONE) {
-				Cover_Encode(group, piece ? cover : 255, px);
+				if (bg > CLEAR) {
+					int all_covers[FAMILY_COUNT] = {};
+					if (group > CLEAR) {
+						all_covers[group - SAND] = cover;
+					}
+					all_covers[bg - SAND] = 255 - cover;
+					Cover_Encode_All(all_covers, px);
+				} else {
+					Cover_Encode(group, piece ? cover : 255, px);
+				}
 			}
 			uint8_t const s = uint8_t(piece ? slot : 0);
 			uint8_t const v = uint8_t(group == NONE ? stand_in : int(NONE));
 			uint8_t const c = uint8_t(group > CLEAR ? (piece ? cover : 255) : 0);
 			uint8_t const l = uint8_t(group == NONE && v == NONE ? looks : 0u);
-			bool changed = Groups[at] != uint8_t(group) || Pieces[at] != uint8_t(piece ? 1 : 0) || Slots[at] != s || StandIns[at] != v || Covers[at] != c || Looks[at] != l;
+			bool changed = Groups[at] != uint8_t(group) || BaseGroups[at] != uint8_t(bg) || Pieces[at] != uint8_t(piece ? 1 : 0) || Slots[at] != s || StandIns[at] != v || Covers[at] != c || Looks[at] != l;
 			Looks[at] = l;
 			Groups[at] = uint8_t(group);
+			BaseGroups[at] = uint8_t(bg);
 			Pieces[at] = piece ? 1 : 0;
 			Slots[at] = s;
 			StandIns[at] = v;
@@ -832,18 +848,25 @@ namespace LatBlend
 		{
 			int const x = fx / FINE;
 			int const y = fy / FINE;
-			if (!Inside(x, y) || Groups[Index(x, y)] != uint8_t(group)) {
+			if (!Inside(x, y)) {
 				return 0;
 			}
 			size_t const at = Index(x, y);
-			return Pieces[at] != 0 ? SlotSubs[size_t(Slots[at]) * size_t(FINE_SUBS) + size_t(fx % FINE) + size_t(fy % FINE) * size_t(FINE)] : 255;
+			int const share = Pieces[at] != 0 ? SlotSubs[size_t(Slots[at]) * size_t(FINE_SUBS) + size_t(fx % FINE) + size_t(fy % FINE) * size_t(FINE)] : 255;
+			if (Groups[at] == uint8_t(group)) {
+				return share;
+			}
+			if (Pieces[at] != 0 && BaseGroups[at] == uint8_t(group)) {
+				return 255 - share;
+			}
+			return 0;
 		}
 
 		bool Family_Near(int x, int y, int reach) const
 		{
 			for (int dy = -reach; dy <= reach; ++dy) {
 				for (int dx = -reach; dx <= reach; ++dx) {
-					if (Group(x + dx, y + dy) > CLEAR) {
+					if (Group(x + dx, y + dy) > CLEAR || Base_Group(x + dx, y + dy) > CLEAR) {
 						return true;
 					}
 				}
@@ -896,11 +919,15 @@ namespace LatBlend
 							// A cell that is not open but stands in for a family (a slope laid with that ground) counts as all of it.
 							int g = Group(tx / FINE, ty / FINE);
 							int const raw = (g != NONE) ? (g > CLEAR ? Raw(tx, ty, g) : 0) : 255;
+							int const bg = (g != NONE && Piece(tx / FINE, ty / FINE)) ? Base_Group(tx / FINE, ty / FINE) : int(CLEAR);
 							if (g == NONE) {
 								g = Stand_In(tx / FINE, ty / FINE);
 							}
 							if (g > CLEAR) {
 								sum[g - SAND] += w * raw;
+							}
+							if (bg > CLEAR && bg != g) {
+								sum[bg - SAND] += w * (255 - raw);
 							}
 						}
 					}
@@ -925,11 +952,15 @@ namespace LatBlend
 								broad_total += w;
 								int g = Group(tx / FINE, ty / FINE);
 								int const raw = (g != NONE) ? (g > CLEAR ? Raw(tx, ty, g) : 0) : 255;
+								int const bg = (g != NONE && Piece(tx / FINE, ty / FINE)) ? Base_Group(tx / FINE, ty / FINE) : int(CLEAR);
 								if (g == NONE) {
 									g = Stand_In(tx / FINE, ty / FINE);
 								}
 								if (g > CLEAR) {
 									broad_sum[g - SAND] += w * float(raw);
+								}
+								if (bg > CLEAR && bg != g) {
+									broad_sum[bg - SAND] += w * float(255 - raw);
 								}
 							}
 						}
@@ -1052,7 +1083,8 @@ namespace LatBlend
 			}
 		}
 
-		// Cells that are not open take no part, so the open ground carries on under them.
+		// Cells that are not open take no part in the 3x3 average; where closed neighbours break that window,
+		// use the cell's multi-cell fine average instead so Wide_At never snaps across step(0.998) at slopes.
 		void Smooth_Cell(int x, int y)
 		{
 			static int const kernel[3] = { 1, 2, 1 };
@@ -1069,6 +1101,22 @@ namespace LatBlend
 						sum[c] += k * Means[Index(x + dx, y + dy) * 4u + size_t(c)];
 					}
 				}
+			}
+			if (total > 0 && total < 16) {
+				int fine_sum[4] = { 0, 0, 0, 0 };
+				for (int sy = 0; sy < FINE; ++sy) {
+					for (int sx = 0; sx < FINE; ++sx) {
+						uint8_t const * const ft = Fine_Texel(x * FINE + sx, y * FINE + sy);
+						for (int c = 0; c < 4; ++c) {
+							fine_sum[c] += ft[c];
+						}
+					}
+				}
+				int const sub_total = FINE * FINE;
+				for (int c = 0; c < 4; ++c) {
+					Wide_At(x, y)[c] = uint8_t((fine_sum[c] + sub_total / 2) / sub_total);
+				}
+				return;
 			}
 			for (int c = 0; c < 4; ++c) {
 				uint8_t const none = c == 3 ? uint8_t(COVER_MID) : uint8_t(0);
@@ -1126,6 +1174,7 @@ namespace LatBlend
 		int Size = 0;
 		unsigned PaintedGroups = 0;
 		std::vector<uint8_t> Groups;
+		std::vector<uint8_t> BaseGroups;
 		std::vector<uint8_t> Pieces;
 		std::vector<uint8_t> Slots;
 		std::vector<uint8_t> StandIns;

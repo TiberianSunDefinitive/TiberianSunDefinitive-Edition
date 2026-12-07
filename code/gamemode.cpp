@@ -15,13 +15,16 @@
 #include "_rules.h"
 #include "aircraft.h"
 #include "airctype.h"
+#include "benchplay.h"
 #include "ccfile.h"
 #include "addon.h"
 #include "ccini.h"
 #include "cell.h"
 #include "dbgprint.h"
+#include "devoptions.h"
 #include "dropspikes.h"
 #include "discarena.h"
+#include "engineermulti.h"
 #include "globals.h"
 #include "horde.h"
 #include "base.h"
@@ -35,10 +38,12 @@
 #include "mixfile.h"
 #include "opents_build.h"
 #include "rulesmatch.h"
+#include "shroudart.h"
 #include "modeavailability.h"
 #include "musicalchairs.h"
 #include "savestream.h"
 #include "tacitus.h"
+#include "trucestatuslogic.h"
 #include "unit.h"
 #include "unittype.h"
 #include "vox.h"
@@ -649,6 +654,13 @@ unsigned int Rulesets::Match_Hash(unsigned int map_digest)
 	if (latgen.Is_Available() && latgen_ini.Load(latgen, false)) {
 		hash = RulesMatch::Fold(hash, (unsigned int)latgen_ini.Get_Unique_ID());
 	}
+	if (Is_Definitive() && Session.Type == GAME_SKIRMISH && (Dev_Htol_Demo_Enabled() || Benchplay_Is_Htol_Test())) {
+		CCFileClass htol("HTOL.INI");
+		CCINIClass htol_ini;
+		if (htol.Is_Available() && htol_ini.Load(htol, false)) {
+			hash = RulesMatch::Fold(hash, (unsigned int)htol_ini.Get_Unique_ID());
+		}
+	}
 	// The shrinking zone's settings live in the mode's overlay and its lobby row is not a rule: both must agree.
 	if (unsigned const zone = ZoneMode::Config_Digest()) {
 		hash = RulesMatch::Fold(hash, zone);
@@ -658,6 +670,7 @@ unsigned int Rulesets::Match_Hash(unsigned int map_digest)
 		hash = RulesMatch::Fold_Text(hash, "FriendlyFire=no");
 	}
 	hash = RulesMatch::Fold(hash, map_digest);
+	hash = RulesMatch::Fold(hash, ShroudArt::Digest());
 
 	// A development build shares its release number with the commits around it; its commit name
 	// keeps two of them apart, and the digest of its uncommitted changes separates a modified
@@ -685,6 +698,7 @@ unsigned int Rulesets::Lobby_Hash(void)
 	if (latgen.Is_Available() && latgen_ini.Load(latgen, false)) {
 		hash = RulesMatch::Fold(hash, (unsigned int)latgen_ini.Get_Unique_ID());
 	}
+	hash = RulesMatch::Fold(hash, ShroudArt::Digest());
 	hash = RulesMatch::Fold_Text(hash, OPENTS_VERSION_DISPLAY);
 	hash = RulesMatch::Fold_Text(hash, OPENTS_TREE_DIGEST);
 	return(hash);
@@ -812,6 +826,20 @@ bool GameModes::Truce_Active(void)
 	}
 	int minutes = Active().TruceMinutes;
 	return(minutes > 0 && ClockMs < Minutes_Ms(minutes));
+}
+
+
+bool GameModes::Truce_Status(TruceStatusType & status)
+{
+	status = TruceStatusType{};
+	return(TruceStatusLogic::Evaluate(
+		Active().TruceMinutes,
+		Session.Type == GAME_NORMAL,
+		ClockMs,
+		status.SecondsLeft,
+		status.TotalSeconds,
+		status.Active,
+		status.OverSeconds));
 }
 
 
@@ -971,8 +999,9 @@ namespace
 				if (GameModes::Truce_Between(house, building->House)) {
 					continue;
 				}
-				// An enemy spike can be taken only once it is badly damaged.
-				if (!building->House->Class->IsMultiplayPassive && building->Get_Health_Ratio() > Rule->EngineerCaptureLevel) {
+				// An enemy spike can be taken only once it is badly damaged under Multi-Engineer.
+				if (!building->House->Class->IsMultiplayPassive
+					&& EngineerMulti::Should_Damage(Session.Type != GAME_NORMAL && Session.Options.CrapEngineers, building->Class->IsIndestructible, building->Get_Health_Ratio(), Rule->EngineerCaptureLevel)) {
 					continue;
 				}
 				wanted.Add(building);
@@ -3219,6 +3248,12 @@ int GameModes::Timed_Table(ArenaRowType * rows, int max)
 }
 
 
+bool GameModes::Sudden_Death_Reached(void)
+{
+	return(TimedSudden || ArenaSudden);
+}
+
+
 Cell GameModes::Hill_Cell(void)
 {
 	int sum_x = 0;
@@ -3326,13 +3361,14 @@ int GameModes::Forced_House_Type(int mode)
 }
 
 
-void GameModes::Art_Overlay(CCINIClass & art)
+bool GameModes::Art_Overlay(CCINIClass & art)
 {
 	GameModeType const & mode = Active();
 	if (Session.Type == GAME_NORMAL || !mode.DropshipMode || mode.RulesOverlay[0] == '\0') {
-		return;
+		return(false);
 	}
 	Load_Overlay_List(mode, art);
+	return(true);
 }
 
 

@@ -99,6 +99,7 @@ class RulesClass
 		void Initialize(CCINIClass const & ini);
 
 		bool Addition(CCINIClass const & ini);
+		void Mirror_Split_Bans(CCINIClass const & ini) const;
 
 		bool Special_Weapons(CCINIClass const & ini);
 		bool Audio_Visual_Rules(CCINIClass const & ini);
@@ -1979,6 +1980,7 @@ class RulesClass
 		*/
 		double SpeakDelay;
 		double DamageDelay;
+		double HarvesterUnderAttackThrottleTime;
 
 		/*
 		**	This is the gravity constant used to control the arcing and descent of ballistic

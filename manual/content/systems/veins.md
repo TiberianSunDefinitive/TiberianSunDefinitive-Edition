@@ -113,7 +113,7 @@ A vein overlay carrying [`Land=Weeds`](/keys/land/) makes its cell report that [
 
 Each monster keeps its own growth timer. The first step falls due [`VeinholeGrowthRate`](/keys/veinholegrowthrate/) frames after the monster is created, and every later step reloads with that figure plus a random extra of up to half of it.
 
-A step takes 1 to 5 cells off the monster's frontier — the queue of cells it has claimed to grow into but has not yet grown, held in the score order set out below — lowest score first. A cell not yet mature is made mature if it still accepts veins, and each cardinal neighbor that is not already mature vein is drawn into the field: as thin vein on flat ground, as a mature ramp piece on a slope. A cell that is mature then offers each of its four cardinal neighbors to the frontier — the field advances on the cardinals only, never diagonally — and a neighbor is queued when all of the following hold:
+A step takes 1 to 5 cells off the monster's frontier — the queue of cells it has claimed to grow into but has not yet grown, held in the score order set out below — lowest score first. A cell not yet mature is made mature if it still accepts veins, and each cardinal neighbor that is not already mature vein is drawn into the field: as thin vein on flat ground, as a ramp piece on standard ramps (`1` through `4`), or as a solid vein piece on corner and steep ramps (`5` through `16`). A cell that is mature then offers each of its four cardinal neighbors to the frontier — the field advances on the cardinals only, never diagonally — and a neighbor is queued when all of the following hold:
 
 1. it lies inside the playable area;
 2. its height differs from the source cell's by less than two levels;
@@ -129,12 +129,12 @@ A step runs at all only while the monster has handed out no more than `MaxVeinho
 
 A cell accepts veins when all of the following hold:
 
-1. it is flat, or on one of the four standard ramps — the slopes that fall away toward one of the map's four directions, raising two of the cell's corners, as against the corner, steep and double ramp shapes;
+1. it is flat (`0`), or on any standard, corner, or steep ramp (`1` through `16`, up to `RAMP_STEEP_SW`), as against the four double-ramp shapes (`17` through `20`);
 2. its land type is not `Water`, `Rock`, `Ice`, or `Beach`;
 3. it carries no overlay, or one declaring [`IsVeins=yes`](/keys/isveins/#scope-overlaytype); and
 4. each of its four cardinal neighbors satisfies **all of**, in this order:
 
-   - where the neighbor stands on a slope outside the four standard ramps while this cell is flat, it already carries an `IsVeins=yes` overlay;
+   - where the neighbor stands on a double ramp (`17` through `20`), it already carries an `IsVeins=yes` overlay;
    - its land type is outside that same list of four;
    - it carries no overlay other than an `IsVeins=yes` one.
 

@@ -10,6 +10,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 
 
 /*
@@ -36,5 +37,25 @@ namespace GameClock
 	inline double Seconds(double ticks)
 	{
 		return(ticks / NORMAL_TICK_RATE);
+	}
+
+	inline float Step_Dt(double now_s, double & last_s, bool & init, float max_dt = 0.1f)
+	{
+		if (!init || now_s < last_s) {
+			last_s = now_s;
+			init = true;
+			return(0.0f);
+		}
+		float const dt = std::clamp(static_cast<float>(now_s - last_s), 0.0f, max_dt);
+		last_s = now_s;
+		return(dt);
+	}
+
+	inline float Ease_Factor(float rate_per_s, float dt)
+	{
+		if (rate_per_s <= 0.0f || dt <= 0.0f) {
+			return(0.0f);
+		}
+		return(1.0f - std::exp(-rate_per_s * dt));
 	}
 }

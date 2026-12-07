@@ -154,6 +154,8 @@ def apply_to_game(doc, sun, game, history_dir, build_root, backup_root, packer=p
 	if game_running(sun):
 		return {'ok': False, 'line': 'Not applied: the game is running from ' + sun + '. Close it and press Apply again.', 'log': ''}
 	owed = pending_read(pending_path, sun)
+	if hasattr(game, 'apply_excluded_clips'):
+		game.apply_excluded_clips(doc.get('excluded_clips'))
 	plan = apply_assignments.plan_doc(doc, sun, game)
 	ini_files = sorted({o[0] for o in plan.ops})
 	ini_lines = sum(1 for o in plan.ops if o[1] in ('set', 'delete', 'section', 'list'))
@@ -167,6 +169,8 @@ def apply_to_game(doc, sun, game, history_dir, build_root, backup_root, packer=p
 		with contextlib.redirect_stdout(out):
 			apply_assignments.write_plan(plan, history_dir)
 		log = out.getvalue()
+		if plan.notes:
+			log += '\nnotes:\n' + '\n'.join('  %s: %s' % (k, t) for k, t in plan.notes) + '\n'
 		written = [plan.files[f].path for f in ini_files] + [dst for src, dst in plan.copies + plan.replaces]
 	archives = sorted(set(archives_touched([p for p in written if A.is_packed(p)], A.DATA_SRC)) | set(owed))
 	# Game-src now differs from the installed archives until the install below succeeds.

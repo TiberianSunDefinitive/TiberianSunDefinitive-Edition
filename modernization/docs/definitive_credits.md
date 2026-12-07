@@ -53,12 +53,17 @@ reproducing the copyright notice and licence text.
 
 Checked and not in Game.exe: miniz (compiled into `bimg.lib` by `cmake/bimg/3rdparty/miniz.cmake`, but no `mz_`, `tinfl` or
 `tdefl` symbol in `Game.map`); bx's `3rdparty/ini/ini.h` (no `ini_` symbol in `Game.map`). `dr_wav` is linked inside miniaudio
-under the `ma_dr_wav` prefix.
+under the `ma_dr_wav` prefix. `Game.exe` does not link `discord_partner_sdk.lib` or `discord_partner_sdk.dll`; Discord Social SDK calls run in the companion `Discord\discord-bridge.exe` process below.
 
-Not compiled in, though present in the install folder: `discord_social_sdk` (Discord Inc., licence notices in
-`discord_social_sdk/License-Notices.txt`: function2 Boost, jsoncpp MIT, and others). `code/discordrpc.cpp` talks to
-Discord over the local named pipe `discord-ipc-N` and the CMake link list does not name the SDK, so it is not
-credited as a component. If the SDK is ever linked, its notices must be added.
+### Shipped beside Game.exe: Discord Social Bridge (`Discord\` folder)
+
+Optional Discord Social SDK integration (`code/discordsocial.cpp`) communicates over UTF-8 JSON-lines stdio pipes with `Discord\discord-bridge.exe` (source in `modernization/tools/discord_bridge/`). The in-game roll (`DEFINITIVE_LINES`, section "Discord Social Bridge") credits this companion component.
+
+| Entry | Where | Author or holder | Licence, evidence | Notice required | Redistribution |
+|---|---|---|---|---|---|
+| `discord-bridge.exe` | `modernization/tools/discord_bridge/discord_bridge.cpp`, `CMakeLists.txt` | Project build (`SPDX-License-Identifier: MIT`) | MIT | Yes | Yes |
+| Discord Social SDK v1.10.19337 (`discord_partner_sdk.dll`) | `work/thirdparty/discord_social_sdk/bin/release/discord_partner_sdk.dll` | Discord Inc. | Proprietary SDK licence / Discord Developer Terms | Yes, proprietary runtime notice and third-party disclosures | Subject to Discord SDK terms |
+| SDK third-party open-source dependencies (`License-Notices.txt`) | `Discord\License-Notices.txt` (copied from `work/thirdparty/discord_social_sdk/License-Notices.txt`) | Respective authors (`function2`, `jsoncpp`, `libuv`, `llhttp`, `minimp3`, `uWebSockets`, `WebRTC`, `Websocketpp`) | Boost-1.0, MIT, CC0-1.0, Apache-2.0, BSD-3-Clause (+ WebRTC patent grant) | Yes (`Discord\License-Notices.txt` ships alongside DLL) | Yes, notices included |
 
 ### Shipped beside Game.exe: the Piper chat voice (optional `Piper\` folder)
 

@@ -297,6 +297,9 @@ if(OPENTS_GPU_SHADERS)
     set(OPENTS_SHADER_JOBS
         "vertex|vs_gputerrain|varying_gputerrain.def.sc"
         "fragment|fs_gputerrain|varying_gputerrain.def.sc"
+        "fragment|fs_gputerrain_land|varying_gputerrain.def.sc"
+        "fragment|fs_gputerrain_snow|varying_gputerrain.def.sc"
+        "fragment|fs_gputerrain_snow_land|varying_gputerrain.def.sc"
         "vertex|vs_gpulight|varying_gpulight.def.sc"
         "fragment|fs_gpulight|varying_gpulight.def.sc"
         "vertex|vs_glow|varying_gpupost.def.sc"
@@ -305,14 +308,22 @@ if(OPENTS_GPU_SHADERS)
         "fragment|fs_haze_splat|varying_gpupost.def.sc"
         "fragment|fs_haze_resolve|varying_gpupost.def.sc"
         "fragment|fs_weather|varying_gpupost.def.sc"
+        "fragment|fs_weather_bank|varying_gpupost.def.sc"
         "fragment|fs_overlaykey|varying_gpupost.def.sc"
         "fragment|fs_uirestore|varying_gpupost.def.sc"
         "vertex|vs_worldfx|varying_gpupost.def.sc"
         "fragment|fs_worldfx|varying_gpupost.def.sc"
         "fragment|fs_worldfx_map|varying_gpupost.def.sc"
         "fragment|fs_worldfx_scene|varying_gpupost.def.sc"
+        "fragment|fs_worldfx_mutant|varying_gpupost.def.sc"
+        "fragment|fs_worldfx_mutant_field|varying_gpupost.def.sc"
         "fragment|fs_worldlight|varying_gpupost.def.sc"
+        "fragment|fs_worldlight_noface|varying_gpupost.def.sc"
+        "fragment|fs_worldlight_soft|varying_gpupost.def.sc"
         "fragment|fs_waterfx|varying_gpupost.def.sc"
+        "fragment|fs_waterfx_basic|varying_gpupost.def.sc"
+        "fragment|fs_waterfx_rock|varying_gpupost.def.sc"
+        "fragment|fs_waterfx_mist|varying_gpupost.def.sc"
         "fragment|fs_hdrbloom|varying_gpupost.def.sc"
         "fragment|fs_hdrresolve|varying_gpupost.def.sc"
         "vertex|vs_gpusprite|varying_gpusprite.def.sc"
@@ -334,7 +345,7 @@ if(OPENTS_GPU_SHADERS)
     )
 
     set(OPENTS_SHADER_HEADERS "")
-    set(OPENTS_SHADER_SOURCES "${OPENTS_SHADER_VARYING}" "${OPENTS_SHADER_DIR}/varying_gpulight.def.sc" "${OPENTS_SHADER_DIR}/varying_gpupost.def.sc" "${OPENTS_SHADER_DIR}/varying_gpusprite.def.sc" "${OPENTS_SHADER_DIR}/varying_shroud.def.sc")
+    set(OPENTS_SHADER_SOURCES "${OPENTS_SHADER_VARYING}" "${OPENTS_SHADER_DIR}/varying_cfx.def.sc" "${OPENTS_SHADER_DIR}/varying_gpulight.def.sc" "${OPENTS_SHADER_DIR}/varying_gpupost.def.sc" "${OPENTS_SHADER_DIR}/varying_gpusprite.def.sc" "${OPENTS_SHADER_DIR}/varying_shroud.def.sc")
     foreach(job ${OPENTS_SHADER_JOBS})
         string(REPLACE "|" ";" job_fields "${job}")
         list(GET job_fields 0 stage)

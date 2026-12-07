@@ -52,15 +52,34 @@ LeapLocomotionClass::~LeapLocomotionClass(void)
 }
 
 
+bool LeapLocomotionClass::Is_Hover_Piggyback(void)
+{
+	if (Piggybacker == NULL) {
+		return(false);
+	}
+	CLSID clsid = CLSID_NULL;
+	IPersistPtr ptr(Piggybacker);
+	return(ptr != NULL && SUCCEEDED(ptr->GetClassID(&clsid)) && clsid == CLSID_HoverLocomotion);
+}
+
+
+int LeapLocomotionClass::Target_Hover_AGL(void)
+{
+	return((Is_Hover_Piggyback() && Piggybacker->Is_Powered()) ? Rule->HoverHeight : 0);
+}
+
+
 /// <summary>
 /// Aims the leap from where the object stands to the landing coordinate and turns it to face the landing.
 /// </summary>
 void LeapLocomotionClass::Launch(Coord const & to)
 {
 	From = LinkedTo->PositionCoord;
-	From.Z = Map.Get_Height_GL(From);
+	int const from_agl = Is_Hover_Piggyback() ? std::max(0, LinkedTo->HeightAGL) : 0;
+	int const to_agl = Target_Hover_AGL();
+	From.Z = Map.Get_Height_GL(From) + from_agl;
 	To = to;
-	To.Z = Map.Get_Height_GL(To);
+	To.Z = Map.Get_Height_GL(To) + to_agl;
 
 	int const dx = std::abs(To.X - From.X);
 	int const dy = std::abs(To.Y - From.Y);
@@ -176,8 +195,10 @@ boolean STDMETHODCALLTYPE LeapLocomotionClass::Process(void)
 	}
 
 	if (Tick >= Ticks) {
+		int const ground_delta = Map.Get_Height_GL(To) - Map.Get_Height_GL(From);
+		bool const is_side_step = CliffLeap::Is_Side_Step(ground_delta, LEVEL_LEPTON_H);
 
-		if (!CliffLeap::Is_Side_Step(To.Z - From.Z, LEVEL_LEPTON_H)) {
+		if (!is_side_step) {
 			Hurt_On_Landing();
 			// A trigger sprung by the damage may have removed the vehicle.
 			if (!LinkedTo->IsActive) {
@@ -191,14 +212,15 @@ boolean STDMETHODCALLTYPE LeapLocomotionClass::Process(void)
 		**	pushes the others off (Land), so a leap side-steps at most once.
 		*/
 		Cell const cell = To.As_Cell();
-		if (Is_Landing_Blocked(cell) && !CliffLeap::Is_Side_Step(To.Z - From.Z, LEVEL_LEPTON_H)) {
+		if (Is_Landing_Blocked(cell) && !is_side_step) {
 			Cell const beside = Free_Landing_Beside(cell);
 			if (beside != CELL_NONE) {
 				DebugString("[CLIFFLEAP] frame=%d %s #%d landing %d,%d taken, steps to %d,%d\n", (int)Frame, LinkedTo->TClass->Name(),
 					LinkedTo->Fetch_ID(), (int)cell.X, (int)cell.Y, (int)beside.X, (int)beside.Y);
 				From = To;
 				To = Map[beside].Cell_Coord();
-				To.Z = Map.Get_Height_GL(To);
+				To.Z = Map.Get_Height_GL(To) + Target_Hover_AGL();
+				LinkedTo->Path[0] = FACING_NONE;
 				int const dx = std::abs(To.X - From.X);
 				int const dy = std::abs(To.Y - From.Y);
 				Ticks = CliffLeap::Duration(std::max(dx, dy) + std::min(dx, dy) / 2, To.Z - From.Z);
@@ -277,18 +299,27 @@ void LeapLocomotionClass::Land(void)
 	LinkedTo->PathDelay = 0;
 
 	Coord const where = LinkedTo->PositionCoord;
-	AnimType const dust = AnimTypeClass::From_Name("CLDRNGSM");
-	if (dust != ANIM_NONE) {
-		new AnimClass(AnimTypes[dust], where);
+	CellClass & cptr = Map[where.As_Cell()];
+	bool effect_ok = false;
+	if (cptr.Land_Type() == LAND_WATER) {
+		if (Rule->Wake != NULL) {
+			new AnimClass(Rule->Wake, where);
+			effect_ok = true;
+		}
+	} else {
+		AnimType const dust = AnimTypeClass::From_Name("CLDRNGSM");
+		if (dust != ANIM_NONE) {
+			new AnimClass(AnimTypes[dust], where);
+			effect_ok = true;
+		}
 	}
-	DebugString("[CLIFFLEAP] frame=%d %s #%d lands %d,%d dust=%d\n", (int)Frame, LinkedTo->TClass->Name(), LinkedTo->Fetch_ID(),
-		(int)where.As_Cell().X, (int)where.As_Cell().Y, (int)(dust != ANIM_NONE));
+	DebugString("[CLIFFLEAP] frame=%d %s #%d lands %d,%d %s=%d\n", (int)Frame, LinkedTo->TClass->Name(), LinkedTo->Fetch_ID(),
+		(int)where.As_Cell().X, (int)where.As_Cell().Y, cptr.Land_Type() == LAND_WATER ? "wake" : "dust", (int)effect_ok);
 
 	/*
 	**	Landed on a cell that is still taken (every cell beside it was too): the others there are pushed off so two
 	**	objects do not share it. A building cannot move and is left as it is.
 	*/
-	CellClass & cptr = Map[where.As_Cell()];
 	ObjectClass * others[16];
 	int count = 0;
 	for (ObjectClass * object = cptr.Cell_Occupier(); object != NULL && count < ARRAY_SIZE(others); object = object->Next) {
@@ -302,6 +333,24 @@ void LeapLocomotionClass::Land(void)
 	}
 	for (int i = 0; i < count; i++) {
 		others[i]->Scatter(COORD_NONE, true, true);
+	}
+
+	/*
+	**	Clear pending move targets on direct landing so the restored locomotor does not
+	**	re-enter a path or cliff-leap cycle back across the ridge it just cleared.
+	*/
+	Cell const landed = where.As_Cell();
+	bool const at_dest = (Piggybacker != NULL && Piggybacker->Destination() != COORD_NONE && Piggybacker->Destination().As_Cell() == landed);
+	bool const at_nav = (LinkedTo->NavCom != NULL && LinkedTo->NavCom->Destination_Coord() != COORD_NONE && LinkedTo->NavCom->Destination_Coord().As_Cell() == landed);
+	if (at_dest || at_nav) {
+		if (Piggybacker != NULL) {
+			Piggybacker->Force_Immediate_Destination(COORD_NONE);
+			Piggybacker->Stop_Moving();
+		}
+		LinkedTo->Path[0] = FACING_NONE;
+		if (LinkedTo->RouteQueue.Count() == 0 && LinkedTo->NavCom != NULL) {
+			LinkedTo->Assign_Destination(NULL);
+		}
 	}
 }
 

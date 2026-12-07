@@ -139,6 +139,20 @@
     ],
     "note": "installed 2026-11-19 after proof sheets proof_batch02/03/02_run2; approved by the user (Cameo proof approved)"
   },
+  "CSPYICON": {
+    "source": "C:/Westwood/SUN-dev/work/_scratch/cameos-w2000/CSPYICON.PNG",
+    "source_size": [
+      1192,
+      894
+    ],
+    "attempt": "",
+    "installed": "2026-12-06T14:42:23",
+    "size": [
+      1192,
+      894
+    ],
+    "note": "Wave 2000"
+  },
   "CYBCICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/CYBCICON/attempt2.png",
     "source_size": [
@@ -265,6 +279,20 @@
     ],
     "note": "installed 2026-11-20 after the user verdict on the evening run: \"Everything else is acceptable for deployment.\""
   },
+  "ELCDICON": {
+    "source": "C:/Westwood/SUN-dev/work/_scratch/cameos-w2000/ELCDICON.PNG",
+    "source_size": [
+      1192,
+      894
+    ],
+    "attempt": "",
+    "installed": "2026-12-06T14:42:24",
+    "size": [
+      1192,
+      894
+    ],
+    "note": "Wave 2000"
+  },
   "EMPICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/EMPICON/attempt1.png",
     "source_size": [
@@ -364,32 +392,32 @@
     "note": "installed 2026-11-27 (wave 1210 E) after owner grade of run 19b and standing rule"
   },
   "GAT2ICON": {
-    "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/GAT2ICON/attempt1.png",
+    "source": "C:/Westwood/SUN-dev/work/_scratch/cameos-w2000/GAT2ICON.PNG",
     "source_size": [
-      590,
-      444
+      1192,
+      894
     ],
-    "attempt": "1",
-    "installed": "2026-11-16T08:41:26",
+    "attempt": "",
+    "installed": "2026-12-06T14:42:22",
     "size": [
-      256,
-      192
+      1192,
+      894
     ],
-    "note": "installed 2026-11-16 after proof sheets batch 1 and 2 were shown; the user objected only to Umagon"
+    "note": "Wave 2000"
   },
   "GATEICON": {
-    "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/GATEICON/attempt1.png",
+    "source": "C:/Westwood/SUN-dev/work/_scratch/cameos-w2000/GATEICON.PNG",
     "source_size": [
-      590,
-      444
+      1192,
+      894
     ],
-    "attempt": "1",
-    "installed": "2026-11-16T08:41:26",
+    "attempt": "",
+    "installed": "2026-12-06T14:42:22",
     "size": [
-      256,
-      192
+      1192,
+      894
     ],
-    "note": "installed 2026-11-16 after proof sheets batch 1 and 2 were shown; the user objected only to Umagon"
+    "note": "Wave 2000"
   },
   "GLMPICON": {
     "source": "C:/Westwood/SUN/modernization/graphics/_cameo_study/hd/full/GLMPICON/attempt1.png",

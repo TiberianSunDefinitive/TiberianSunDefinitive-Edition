@@ -133,6 +133,16 @@ class BulletClass : public ObjectClass
 		*/
 		bool IsInaccurate;
 
+		// Render-only: true when fired by a Hover MLRS (`HVR`); drawn by shaderfx.cpp on GPU frames without
+		// touching simulation timing or object identity.
+		bool IsHoverRocket = false;
+
+		// Render-only: 0 = none, 1 = Artillery 155mm (`Ballistic`), 2 = Juggernaut Jugg90mm (`Ballistic2`).
+		// Derived from projectile/weapon/firer without changing save format or simulation state.
+		int ShaderShellKind = 0;
+
+		int Resolve_Shader_Shell_Kind(void) const;
+
 	private:
 		/*
 		 * This is the fuse that decides when a homing projectile has arrived. It is armed

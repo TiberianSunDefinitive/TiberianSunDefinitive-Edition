@@ -25,8 +25,8 @@ namespace UnitIndLogic
 	};
 
 	// How long the lost part of a bar stays after damage, and how long it then takes to fade.
-	unsigned const GHOST_HOLD_MS = 120;
-	unsigned const GHOST_FADE_MS = 360;
+	unsigned const GHOST_HOLD_MS = 220;
+	unsigned const GHOST_FADE_MS = 480;
 
 	// Time constant of a bar filling up while the object heals.
 	float const FILL_MS = 140.0f;

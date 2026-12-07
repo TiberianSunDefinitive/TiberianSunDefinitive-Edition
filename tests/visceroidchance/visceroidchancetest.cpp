@@ -53,6 +53,12 @@ int main(void)
 	}
 	Check(hits == 25, "25 percent succeeds on exactly 25 of the 100 rolls");
 
+	Check(Gas_Victim_Crewed(true, false, false), "infantry victims always count as crewed for gas visceroids");
+	Check(Gas_Victim_Crewed(false, false, true), "crewed non-building vehicles count as crewed for gas visceroids");
+	Check(!Gas_Victim_Crewed(false, false, false), "uncrewed non-building objects do not spawn gas visceroids");
+	Check(!Gas_Victim_Crewed(false, true, true), "crewed buildings never spawn gas visceroids");
+	Check(!Gas_Victim_Crewed(false, true, false), "uncrewed buildings never spawn gas visceroids");
+
 	std::printf(Failures == 0 ? "all passed\n" : "%d failed\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

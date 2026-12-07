@@ -95,6 +95,18 @@ int main(void)
 	Check(Stop_At(true, 1, 0).Ticks > 1, "a stop just after leaving a cell takes more than one tick");
 	Check(Stop_At(true, 1, 0).Ticks < Stop_At(false, 1, 0).Ticks, "an instant straight stop does not crawl");
 
+	// Track end speed zeroing: only when arrived or DestinationCoord == COORD_NONE.
+	Check(DriveStop::Should_Zero_Speed_On_Track_End(true, 1, true, false), "straight track zeroes speed on arrival");
+	Check(DriveStop::Should_Zero_Speed_On_Track_End(true, 2, false, true), "straight diagonal track zeroes speed when destination cleared");
+	Check(!DriveStop::Should_Zero_Speed_On_Track_End(true, 1, false, false), "straight track keeps speed mid-route even after re-click");
+	Check(!DriveStop::Should_Zero_Speed_On_Track_End(true, 5, true, true), "curved track uses normal speed control");
+	Check(!DriveStop::Should_Zero_Speed_On_Track_End(false, 1, true, true), "instant straight stop disabled leaves speed unchanged");
+
+	// Convoy heading cone: same or +/- 45 deg only, rejecting cross or opposing facings.
+	Check(DriveStop::Is_Same_Heading_Facing(0, 0) && DriveStop::Is_Same_Heading_Facing(0, 1) && DriveStop::Is_Same_Heading_Facing(0, 7), "same heading allows wraparound +/- 45 deg");
+	Check(!DriveStop::Is_Same_Heading_Facing(0, 2) && !DriveStop::Is_Same_Heading_Facing(0, 4) && !DriveStop::Is_Same_Heading_Facing(0, 6), "same heading rejects perpendicular and head-on blockers");
+	Check(!DriveStop::Is_Same_Heading_Facing(-1, 0) && !DriveStop::Is_Same_Heading_Facing(8, 0), "invalid facings never match convoy cone");
+
 	std::printf("\n%s\n", Failures == 0 ? "All checks passed." : "Some checks FAILED.");
 	return(Failures == 0 ? 0 : 1);
 }

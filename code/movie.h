@@ -42,6 +42,7 @@ void Movie_Log_Set(std::vector<std::string> const & movies);
 
 // Hidden diagnostics for [Debug] MovieParity: wait for the GPU read-backs to be logged, then end
 // the process.
+bool Movie_Parity_Wanted(void);
 void Movie_Parity_List_Run(bool on);
 void Movie_Parity_Drain(void);
 void Movie_Parity_Exit(void);

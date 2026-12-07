@@ -32,6 +32,7 @@ struct Map
 	int N;
 	std::vector<uint8_t> Water;
 	std::vector<int8_t> Height;
+	std::vector<uint8_t> OnMap;
 	std::vector<WaterBody::Fall> Falls;
 	explicit Map(int n) : N(n), Water(size_t(n) * size_t(n), 0), Height(size_t(n) * size_t(n), 0) {}
 	size_t At(int x, int y) const { return size_t(x) + size_t(y) * size_t(N); }
@@ -47,7 +48,7 @@ struct Map
 	WaterBody::Analysis Run() const
 	{
 		WaterBody::Analysis a;
-		WaterBody::Analyse(N, Water.data(), Height.data(), Falls, a);
+		WaterBody::Analyse(N, Water.data(), Height.data(), Falls, a, OnMap.empty() ? nullptr : OnMap.data());
 		return a;
 	}
 };
@@ -137,7 +138,7 @@ void Test_Pond_And_Shape(void)
 void Test_Flow_To_Outlet(void)
 {
 	Map m(100);
-	m.Fill(5, 40, 50, 42);			// river, 3 wide, running east
+	m.Fill(0, 40, 50, 42);			// river, 3 wide, fed from map edge, running east
 	m.Fill(51, 25, 80, 57);			// a lake it opens into
 	WaterBody::Analysis a = m.Run();
 	Check(a.Channels.size() == 1 && a.Channels[0].Mouths == 1, "one channel with one mouth");
@@ -151,8 +152,8 @@ void Test_Flow_To_Outlet(void)
 	Check(Len(a, m.At(65, 41)) == 0.0f, "the lake has no flow");
 
 	Map w(100);
-	w.Fill(5, 40, 50, 40);			// the same river, one cell wide, and one 5 wide
-	w.Fill(5, 60, 50, 64);
+	w.Fill(0, 40, 50, 40);			// the same river, one cell wide, and one 5 wide
+	w.Fill(0, 60, 50, 64);
 	w.Fill(51, 30, 80, 70);
 	a = w.Run();
 	Check(Len(a, w.At(25, 40)) > Len(a, w.At(25, 62)), "the narrow channel runs faster than the wider one");
@@ -209,25 +210,61 @@ void Test_Foot_Source(void)
 
 void Test_No_Clear_Direction(void)
 {
-	// A closed canal along x runs toward ground +x; along y it runs north, the map-fixed sign.
-	Map m(100);
-	m.Fill(10, 20, 60, 21);
-	m.Fill(10, 60, 11, 95);
-	WaterBody::Analysis a = m.Run();
+	// Closed inland canals have no source and stand still.
+	Map inland(100);
+	inland.Fill(10, 20, 60, 21);
+	inland.Fill(10, 60, 11, 95);
+	WaterBody::Analysis a = inland.Run();
 	Check(a.Channels.size() == 2, "two closed canals");
+	Check(a.Channels[0].Mode == WaterBody::FLOW_NONE && a.Channels[1].Mode == WaterBody::FLOW_NONE, "landlocked canals stand still");
+
+	// Edge-fed canals along x run toward ground +x; along y they run north, the map-fixed sign.
+	Map m(100);
+	m.Fill(0, 20, 60, 21);
+	m.Fill(10, 60, 11, 99);
+	a = m.Run();
+	Check(a.Channels.size() == 2, "two edge-fed canals");
 	Check(a.Channels[0].Mode == WaterBody::FLOW_AXIS && a.Channels[1].Mode == WaterBody::FLOW_AXIS, "each gets the long-axis current");
 	Check(Dot(a, m.At(30, 20), 1.0f, 0.0f) > 0.99f, "along x the current runs east");
 	Check(Dot(a, m.At(10, 80), 0.0f, -1.0f) > 0.99f, "along y the current runs north");
 	Check(std::abs(Len(a, m.At(30, 20)) - WaterBody::SPEED_GENTLE) < 0.05f, "and is gentle");
 
-	// Open at both ends into wider water: no clear outlet, so the same fixed axis rule applies.
+	// Open at both ends along the map edge into wider water: no clear outlet, so the fixed axis rule applies.
 	Map s(100);
-	s.Fill(5, 20, 20, 50);
-	s.Fill(21, 34, 60, 36);
-	s.Fill(61, 20, 80, 50);
+	s.Fill(5, 0, 20, 30);
+	s.Fill(21, 0, 60, 2);
+	s.Fill(61, 0, 80, 30);
 	a = s.Run();
 	Check(a.Channels.size() == 1 && a.Channels[0].Mouths == 2, "a strait has two mouths");
 	Check(a.Channels[0].Mode == WaterBody::FLOW_AXIS, "and gets the fixed axis current, not an invented outlet");
+}
+
+void Test_Landlocked_Cove_And_On_Map(void)
+{
+	// A landlocked cove opening into an inland lake (as on Ice Cliffs) has no water source and must stand still.
+	Map cove(100);
+	cove.Fill(10, 40, 45, 42);
+	cove.Fill(46, 25, 75, 57);
+	WaterBody::Analysis a = cove.Run();
+	Check(a.Channels.size() == 1 && a.Channels[0].Mouths == 1 && a.Channels[0].Lips == 0 && a.Channels[0].Feet == 0, "cove opens into a single inland lake");
+	Check(a.Channels[0].Mode == WaterBody::FLOW_NONE, "a landlocked cove gets no flow");
+	Check(Len(a, cove.At(25, 41)) == 0.0f, "cove water velocity is zero");
+
+	// An interior map boundary provided via OnMap marks a river reaching that boundary as edge-fed, unlike an enclosed cove.
+	Map iso(100);
+	iso.OnMap.assign(size_t(100) * size_t(100), 1);
+	for (int y = 0; y < 100; ++y) {
+		for (int x = 0; x < 15; ++x) {
+			iso.OnMap[iso.At(x, y)] = 0;
+		}
+	}
+	iso.Fill(15, 20, 50, 22);		// touches OnMap rim at x = 15
+	iso.Fill(51, 10, 75, 34);
+	iso.Fill(25, 70, 50, 72);		// strictly inside OnMap: landlocked cove
+	iso.Fill(51, 60, 75, 84);
+	a = iso.Run();
+	Check(a.Channels.size() == 2, "two channels on diamond-masked map");
+	Check(a.Channels[0].Mode == WaterBody::FLOW_MOUTH && a.Channels[1].Mode == WaterBody::FLOW_NONE, "only the channel reaching the map boundary flows");
 }
 
 void Test_Moat(void)
@@ -314,6 +351,7 @@ int main(void)
 	Test_River_With_Fall();
 	Test_Foot_Source();
 	Test_No_Clear_Direction();
+	Test_Landlocked_Cove_And_On_Map();
 	Test_Moat();
 	Test_Edge_And_Determinism();
 	Test_Large_Map();

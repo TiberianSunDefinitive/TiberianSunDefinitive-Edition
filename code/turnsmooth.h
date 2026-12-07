@@ -161,6 +161,63 @@ namespace TurnSmooth
 		return(PathSample{point, Hermite_Tangent(prev, curr, m0, step, t)});
 	}
 
+	/*
+	 * Keeps the smoothed point inside a cell the vehicle touches during the corner: either the prev
+	 * or curr tick's cell, the corner cell inside a diagonal step between them (3-cell corner), or
+	 * the adjacent older tick cell. Prevents clipping into side walls while keeping corners smooth.
+	 */
+	inline bool Cell_Allowed(int prev_x, int prev_y, int curr_x, int curr_y, int drawn_x, int drawn_y, bool has_older = false, int older_x = 0, int older_y = 0)
+	{
+		if ((drawn_x == prev_x && drawn_y == prev_y) || (drawn_x == curr_x && drawn_y == curr_y)) {
+			return(true);
+		}
+		if (std::abs(prev_x - curr_x) <= 1 && std::abs(prev_y - curr_y) <= 1
+			&& (drawn_x == prev_x || drawn_x == curr_x) && (drawn_y == prev_y || drawn_y == curr_y)) {
+			return(true);
+		}
+		if (has_older && drawn_x == older_x && drawn_y == older_y
+			&& std::abs(drawn_x - prev_x) <= 1 && std::abs(drawn_y - prev_y) <= 1) {
+			return(true);
+		}
+		return(false);
+	}
+
+	/*
+	 * Pulls a spline-smoothed point continuously back toward the linear segment when it would leave
+	 * the allowed cell neighborhood, avoiding discontinuous jumps back to linear at cell boundaries.
+	 */
+	inline Vec Smooth_Cell_Clamp(
+		Vec linear, Vec drawn,
+		int prev_cx, int prev_cy,
+		int curr_cx, int curr_cy,
+		bool has_older = false, int older_cx = 0, int older_cy = 0,
+		int cell_leptons = 256)
+	{
+		auto to_cell = [cell_leptons](double v) {
+			return(static_cast<int>(std::lround(v)) / cell_leptons);
+		};
+		if (Cell_Allowed(prev_cx, prev_cy, curr_cx, curr_cy, to_cell(drawn.X), to_cell(drawn.Y), has_older, older_cx, older_cy)) {
+			return(drawn);
+		}
+		if (!Cell_Allowed(prev_cx, prev_cy, curr_cx, curr_cy, to_cell(linear.X), to_cell(linear.Y), has_older, older_cx, older_cy)) {
+			return(linear);
+		}
+		double lo = 0.0;
+		double hi = 1.0;
+		Vec best = linear;
+		for (int i = 0; i < 12; ++i) {
+			double const mid = 0.5 * (lo + hi);
+			Vec const probe{linear.X + (drawn.X - linear.X) * mid, linear.Y + (drawn.Y - linear.Y) * mid};
+			if (Cell_Allowed(prev_cx, prev_cy, curr_cx, curr_cy, to_cell(probe.X), to_cell(probe.Y), has_older, older_cx, older_cy)) {
+				lo = mid;
+				best = probe;
+			} else {
+				hi = mid;
+			}
+		}
+		return(best);
+	}
+
 	// The 16-bit angle of a direction of travel (X east, Y south), 0 = north, clockwise.
 	inline unsigned short Heading_Of(double dx, double dy)
 	{

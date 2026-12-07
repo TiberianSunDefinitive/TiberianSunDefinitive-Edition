@@ -1,12 +1,12 @@
 ---
 key: EngineerCaptureLevel
-summary: The fraction of maximum strength at or below which an engineer's cursor over a non-allied structure is the enter cursor.
-see_also: ["system:capture"]
+summary: The fraction of maximum strength at or below which an engineer captures rather than damages a non-allied structure under Multi-Engineer.
+see_also: ["system:capture", "EngineerDamage"]
 when_omitted:
   kind: value
-  value: "1"
+  value: "0.25"
 ---
 
-The value decides nothing but the cursor. Above the fraction the engineer takes a damage action that has no cursor art of its own and falls back to the ordinary pointer; at or below it the enter cursor appears. Clicking folds the damage action, the enter cursor and the engineer's repair cursor into one capture order, and [what happens at the structure](/systems/capture/#walking-in) is settled again from the flags found there, so lowering the value cannot make an engineer damage anything.
+Sets the health-fraction cutoff (default `0.25` via `EngineerMulti::DEFAULT_CAPTURE_LEVEL`) used by both cursor checks and engineer arrival when the multiplayer Multi-Engineer option is active outside campaign games (`Session.Type != GAME_NORMAL && Session.Options.CrapEngineers`). Above this fraction on a non-indestructible structure, the cursor yields `ACTION_DAMAGE` and arrival deals [`EngineerDamage`](/keys/engineerdamage/) instead of capturing. At or below this fraction — or on an indestructible structure — the engineer shows the enter cursor and captures immediately.
 
-At the engine default of `1` the damage action is unreachable, because a structure's strength as a fraction of its maximum can never exceed `1`. Any value below `1` opens a band in which a healthy non-allied structure shows no capture cursor at all.
+`FIRESTRM.INI` ships unused legacy defaults `(EngineerCaptureLevel=1.0, EngineerDamage=0.0)`; `EngineerMulti::Normalize_Firestorm_Defaults` restores the active pre-Firestorm pair (`0.25`, `1/3`) when that exact legacy pair overwrites them.

@@ -879,10 +879,13 @@ struct Smoulder
 
 std::vector<Smoulder> _Smoulders;		// Broken ends drawn by the last overlay pass.
 unsigned _SmoulderSerial = 0;
-std::vector<int> _HeadCells;		// Bridge head tiles of the map (found once per map).
+std::vector<int> _HeadCells;		// Bridge head & middle pier tiles of the map (found once per map).
 bool _HeadsBuilt = false;
 std::unordered_map<int, int> _HeadStage;
 std::unordered_map<int, int> _HeadBroken;		// Game frame each head tile turned damaged.
+DL::BridgeAccumTable _BridgeAccum;				// Render-only cumulative segment stress & blast scorch.
+int _LastExplosionFrame = -1;
+Coord _LastExplosionCoord = Coord(-1, -1, -1);
 
 
 int Cell_Key(Cell const & c)
@@ -1056,22 +1059,597 @@ void Draw_Smoulders(float now, float dev)
 }
 
 
-bool Is_Head_Tile(CellClass const & c)
+bool Parse_Bridge_Tile(CellClass const & c, bool & is_train, bool & is_head, bool & is_middle, int & stage, bool & destroyed, DL::BridgeAxis & axis)
 {
 	using Iso = IsometricTileTypeClass;
-	auto head_of = [&](IsometricTileType set) {
-		int const rel = static_cast<int>(c.ITType) - static_cast<int>(set) + 1;
-		return rel == Iso::BridgeTopLeft1 || rel == Iso::BridgeTopLeft2 || rel == Iso::BridgeBottomRight1 || rel == Iso::BridgeBottomRight2
-			|| rel == Iso::BridgeTopRight1 || rel == Iso::BridgeTopRight2 || rel == Iso::BridgeBottomLeft1 || rel == Iso::BridgeBottomLeft2;
-	};
-	if (c.Is_Tile_Bridge() && Iso::BridgeSet != ISOTILE_INVALID && head_of(Iso::BridgeSet)) {
+	is_train = false;
+	is_head = false;
+	is_middle = false;
+	stage = 0;
+	destroyed = false;
+	axis = DL::BRIDGE_AXIS_NONE;
+	IsometricTileType set = ISOTILE_INVALID;
+	if (c.Is_Tile_Bridge() && Iso::BridgeSet != ISOTILE_INVALID) {
+		set = Iso::BridgeSet;
+		is_train = false;
+	} else if (c.Is_Tile_Train_Bridge() && Iso::TrainBridgeSet != ISOTILE_INVALID) {
+		set = Iso::TrainBridgeSet;
+		is_train = true;
+	} else {
+		return false;
+	}
+	int const rel = static_cast<int>(c.ITType) - static_cast<int>(set) + 1;
+	if (rel == Iso::BridgeTopLeft1 || rel == Iso::BridgeTopLeft2 || rel == Iso::BridgeBottomRight1 || rel == Iso::BridgeBottomRight2) {
+		is_head = true;
+		axis = DL::BRIDGE_AXIS_EW;
+		stage = c.IsBridgeDamaged ? 2 : 0;
 		return true;
 	}
-	return c.Is_Tile_Train_Bridge() && Iso::TrainBridgeSet != ISOTILE_INVALID && head_of(Iso::TrainBridgeSet);
+	if (rel == Iso::BridgeTopRight1 || rel == Iso::BridgeTopRight2 || rel == Iso::BridgeBottomLeft1 || rel == Iso::BridgeBottomLeft2) {
+		is_head = true;
+		axis = DL::BRIDGE_AXIS_NS;
+		stage = c.IsBridgeDamaged ? 2 : 0;
+		return true;
+	}
+	if (Iso::BridgeMiddle1 != ISOTILE_INVALID && rel >= Iso::BridgeMiddle1 && rel <= Iso::BridgeMiddle1 + 4) {
+		int const m = rel - Iso::BridgeMiddle1;
+		is_middle = true;
+		axis = DL::BRIDGE_AXIS_EW;
+		destroyed = (m >= 4);
+		stage = (m == 0) ? 0 : ((m <= 2) ? 1 : ((m == 3) ? 2 : 3));
+		return true;
+	}
+	if (Iso::BridgeMiddle2 != ISOTILE_INVALID && rel >= Iso::BridgeMiddle2 && rel <= Iso::BridgeMiddle2 + 4) {
+		int const m = rel - Iso::BridgeMiddle2;
+		is_middle = true;
+		axis = DL::BRIDGE_AXIS_NS;
+		destroyed = (m >= 4);
+		stage = (m == 0) ? 0 : ((m <= 2) ? 1 : ((m == 3) ? 2 : 3));
+		return true;
+	}
+	return false;
 }
 
 
-// Bridge heads are ground tiles in the terrain pass: a damaged one gets a decal on the ground list, and its edges smoulder.
+bool Is_Head_Tile(CellClass const & c)
+{
+	bool is_train = false, is_head = false, is_middle = false, destroyed = false;
+	int stage = 0;
+	DL::BridgeAxis axis = DL::BRIDGE_AXIS_NONE;
+	return Parse_Bridge_Tile(c, is_train, is_head, is_middle, stage, destroyed, axis) && (is_head || is_middle);
+}
+
+
+DL::BridgeStyle Classify_Cell_Bridge(CellClass const & c, int * low_idx = nullptr, int * low_end_idx = nullptr)
+{
+	if (low_idx != nullptr) {
+		*low_idx = 0;
+	}
+	if (low_end_idx != nullptr) {
+		*low_end_idx = 0;
+	}
+	OverlayType const ov = c.Overlay;
+	if (ov != OVERLAY_NONE && OverlayTypes[ov] != nullptr) {
+		OverlayTypeClass const * ot = OverlayTypes[ov];
+		DL::BridgeStyle style = DL::Classify_Bridge_Overlay(
+			ot->Name(), ot->Graphic_Name(), static_cast<int>(ov),
+			static_cast<int>(OVERLAY_LOWBRIDGE_FIRST), static_cast<int>(OVERLAY_LOWBRIDGE_LAST),
+			static_cast<int>(OVERLAY_LOWBRIDGE_FAKE_END1), static_cast<int>(OVERLAY_LOWBRIDGE_FAKE_END4),
+			static_cast<int>(OVERLAY_BRIDGE1), static_cast<int>(OVERLAY_BRIDGE2),
+			static_cast<int>(OVERLAY_RAIL_BRIDGE1), static_cast<int>(OVERLAY_RAIL_BRIDGE2));
+		if (style == DL::BRIDGE_STYLE_NONE) {
+			if (Overlay_Is_Any_Low_Bridge(ov)) {
+				style = DL::BRIDGE_STYLE_LOW;
+			} else if (ov >= OVERLAY_NARROW_LOWBRIDGE_E_FIRST && ov <= OVERLAY_NARROW_LOWBRIDGE_E_LAST) {
+				style = DL::BRIDGE_STYLE_LOW_END;
+			}
+		}
+		if (style == DL::BRIDGE_STYLE_LOW && low_idx != nullptr) {
+			if (Overlay_Is_Any_Low_Bridge(ov)) {
+				*low_idx = Low_Bridge_Piece_Index(ov);
+			} else {
+				*low_idx = DL::Parse_Low_Bridge_Index(ot->Name());
+			}
+		} else if (style == DL::BRIDGE_STYLE_LOW_END && low_end_idx != nullptr) {
+			if (ov >= OVERLAY_LOWBRIDGE_FAKE_END1 && ov <= OVERLAY_LOWBRIDGE_FAKE_END4) {
+				*low_end_idx = static_cast<int>(ov) - static_cast<int>(OVERLAY_LOWBRIDGE_FAKE_END1) + 1;
+			} else if (ov >= OVERLAY_NARROW_LOWBRIDGE_E_FIRST && ov <= OVERLAY_NARROW_LOWBRIDGE_E_LAST) {
+				*low_end_idx = static_cast<int>(ov) - static_cast<int>(OVERLAY_NARROW_LOWBRIDGE_E_FIRST) + 1;
+			} else {
+				*low_end_idx = DL::Parse_Low_Bridge_End_Index(ot->Name());
+			}
+		}
+		if (style != DL::BRIDGE_STYLE_NONE) {
+			return style;
+		}
+	}
+	if (c.Is_Tile_Train_Bridge()) {
+		return DL::BRIDGE_STYLE_RAIL;
+	}
+	if (c.Is_Tile_Bridge()) {
+		return DL::BRIDGE_STYLE_HIGH;
+	}
+	if (c.WasUnderBridge || c.IsUnderBridge || c.IsBridgeDeck) {
+		return DL::BRIDGE_STYLE_HIGH;
+	}
+	return DL::BRIDGE_STYLE_NONE;
+}
+
+
+bool Is_Bridge_Destroyed_At(Cell const & pos)
+{
+	if (!Map.In_Radar(pos)) {
+		return false;
+	}
+	CellClass const & c = Map[pos];
+	int low_idx = 0;
+	DL::BridgeStyle const style = Classify_Cell_Bridge(c, &low_idx);
+	if (style == DL::BRIDGE_STYLE_LOW && DL::Is_Low_Bridge_Gap_Index(low_idx)) {
+		return true;
+	}
+	bool is_train = false, is_head = false, is_middle = false, destroyed = false;
+	int stage = 0;
+	DL::BridgeAxis tile_axis = DL::BRIDGE_AXIS_NONE;
+	if (Parse_Bridge_Tile(c, is_train, is_head, is_middle, stage, destroyed, tile_axis) && is_middle && destroyed) {
+		return true;
+	}
+	if (c.WasUnderBridge && !c.IsUnderBridge && !c.IsBridgeDeck) {
+		return true;
+	}
+	return false;
+}
+
+
+DL::BridgeAxis Infer_High_Axis(Cell const & pos)
+{
+	CellClass const & c = Map[pos];
+	if (c.IsUnderBridge || c.IsBridgeDeck) {
+		return c.IsBridgeEastWest ? DL::BRIDGE_AXIS_EW : DL::BRIDGE_AXIS_NS;
+	}
+	bool is_train = false, is_head = false, is_middle = false, destroyed = false;
+	int stage = 0;
+	DL::BridgeAxis tile_axis = DL::BRIDGE_AXIS_NONE;
+	if (Parse_Bridge_Tile(c, is_train, is_head, is_middle, stage, destroyed, tile_axis) && tile_axis != DL::BRIDGE_AXIS_NONE) {
+		return tile_axis;
+	}
+	for (int d = -3; d <= 3; ++d) {
+		Cell px(pos.X, pos.Y + d);
+		if (Map.In_Radar(px) && (Map[px].IsUnderBridge || Map[px].IsBridgeDeck)) {
+			return Map[px].IsBridgeEastWest ? DL::BRIDGE_AXIS_EW : DL::BRIDGE_AXIS_NS;
+		}
+		Cell py(pos.X + d, pos.Y);
+		if (Map.In_Radar(py) && (Map[py].IsUnderBridge || Map[py].IsBridgeDeck)) {
+			return Map[py].IsBridgeEastWest ? DL::BRIDGE_AXIS_EW : DL::BRIDGE_AXIS_NS;
+		}
+	}
+	auto run_len = [&](int dx, int dy) {
+		int len = 0;
+		for (int s = -6; s <= 6; ++s) {
+			Cell p(pos.X + dx * s, pos.Y + dy * s);
+			if (Map.In_Radar(p) && (Map[p].WasUnderBridge || Map[p].IsUnderBridge)) {
+				len++;
+			}
+		}
+		return len;
+	};
+	return (run_len(1, 0) >= run_len(0, 1)) ? DL::BRIDGE_AXIS_EW : DL::BRIDGE_AXIS_NS;
+}
+
+
+DL::BridgeSegmentKey Resolve_Bridge_Segment(Cell const & pos, DL::BridgeStyle * out_style = nullptr)
+{
+	if (!Map.In_Radar(pos)) {
+		return {};
+	}
+	CellClass const & c = Map[pos];
+	int low_idx = 0, low_end_idx = 0;
+	DL::BridgeStyle style = Classify_Cell_Bridge(c, &low_idx, &low_end_idx);
+	if (style == DL::BRIDGE_STYLE_NONE) {
+		if (out_style != nullptr) {
+			*out_style = DL::BRIDGE_STYLE_NONE;
+		}
+		return {};
+	}
+
+	if (style == DL::BRIDGE_STYLE_LOW || style == DL::BRIDGE_STYLE_LOW_END) {
+		DL::BridgeAxis axis = DL::Low_Bridge_Axis(low_idx);
+		if (axis == DL::BRIDGE_AXIS_NONE) {
+			DL::BridgeAxis const candidates[4] = {
+				DL::BRIDGE_AXIS_EW, DL::BRIDGE_AXIS_NS, DL::BRIDGE_AXIS_DIAG_NE, DL::BRIDGE_AXIS_DIAG_NW
+			};
+			int best_score = 0;
+			for (DL::BridgeAxis cand : candidates) {
+				int dx = 0, dy = 0;
+				DL::Bridge_Step(cand, dx, dy);
+				int score = 0;
+				for (int s = -2; s <= 2; ++s) {
+					if (s == 0) continue;
+					Cell nb(pos.X + dx * s, pos.Y + dy * s);
+					if (!Map.In_Radar(nb)) continue;
+					int nlow = 0, nend = 0;
+					DL::BridgeStyle nst = Classify_Cell_Bridge(Map[nb], &nlow, &nend);
+					if (nst == DL::BRIDGE_STYLE_LOW || nst == DL::BRIDGE_STYLE_LOW_END) {
+						score += (DL::Low_Bridge_Axis(nlow) == cand) ? 3 : 1;
+					}
+				}
+				if (score > best_score) {
+					best_score = score;
+					axis = cand;
+				}
+			}
+			if (axis == DL::BRIDGE_AXIS_NONE) {
+				axis = DL::BRIDGE_AXIS_EW;
+			}
+		}
+		int dx = 0, dy = 0;
+		DL::Bridge_Step(axis, dx, dy);
+		int const pdx = -dy;
+		int const pdy = dx;
+		auto is_low = [&](int x, int y) {
+			Cell q(x, y);
+			if (!Map.In_Radar(q)) return false;
+			DL::BridgeStyle s = Classify_Cell_Bridge(Map[q]);
+			return s == DL::BRIDGE_STYLE_LOW || s == DL::BRIDGE_STYLE_LOW_END;
+		};
+		int pmin = 0, pmax = 0;
+		while (pmin > -3 && is_low(pos.X + pdx * (pmin - 1), pos.Y + pdy * (pmin - 1))) {
+			pmin--;
+		}
+		while (pmax < 3 && is_low(pos.X + pdx * (pmax + 1), pos.Y + pdy * (pmax + 1))) {
+			pmax++;
+		}
+		int const pmid = (pmin + pmax) / 2;
+		if (out_style != nullptr) {
+			*out_style = style;
+		}
+		return DL::Make_Bridge_Key(axis, pos.X + pdx * pmid, pos.Y + pdy * pmid);
+	}
+
+	// High or train bridge: resolve deck centerline (for deck, across1/2/back, destroyed gap, head or middle pier).
+	DL::BridgeAxis const axis = Infer_High_Axis(pos);
+	int dx = 0, dy = 0;
+	DL::Bridge_Step(axis, dx, dy);
+	int const pdx = -dy;
+	int const pdy = dx;
+
+	Cell center = pos;
+	if (c.IsBridgeDeck) {
+		center = c.CellID;
+	} else if (c.BridgeDeckCell != nullptr) {
+		center = c.BridgeDeckCell->CellID;
+	} else {
+		// Scan perpendicular & along span for an intact deck centerline cell first.
+		bool found_deck = false;
+		for (int along = 0; along <= 6 && !found_deck; ++along) {
+			for (int sign = (along == 0 ? 1 : -1); sign <= 1 && !found_deck; sign += 2) {
+				int const ax_off = along * sign;
+				for (int p = -3; p <= 3; ++p) {
+					Cell probe(pos.X + dx * ax_off + pdx * p, pos.Y + dy * ax_off + pdy * p);
+					if (!Map.In_Radar(probe)) continue;
+					CellClass const & pc = Map[probe];
+					if (pc.IsBridgeDeck || pc.BridgeDeckCell != nullptr) {
+						Cell const deck_c = pc.IsBridgeDeck ? pc.CellID : pc.BridgeDeckCell->CellID;
+						if (axis == DL::BRIDGE_AXIS_EW) {
+							center = Cell(pos.X, deck_c.Y);
+						} else {
+							center = Cell(deck_c.X, pos.Y);
+						}
+						if (style == DL::BRIDGE_STYLE_HIGH && Classify_Cell_Bridge(Map[deck_c]) == DL::BRIDGE_STYLE_RAIL) {
+							style = DL::BRIDGE_STYLE_RAIL;
+						}
+						found_deck = true;
+						break;
+					}
+				}
+			}
+		}
+		if (!found_deck) {
+			// Entire local span destroyed: walk perpendicular to max WasUnderBridge and step back 1 cell (back -> deck).
+			int pmax = 0;
+			while (pmax < 4) {
+				Cell next_c(pos.X + pdx * (pmax + 1), pos.Y + pdy * (pmax + 1));
+				if (!Map.In_Radar(next_c) || (!Map[next_c].WasUnderBridge && !Map[next_c].IsUnderBridge)) {
+					break;
+				}
+				pmax++;
+			}
+			int pmin = 0;
+			while (pmin > -4) {
+				Cell prev_c(pos.X + pdx * (pmin - 1), pos.Y + pdy * (pmin - 1));
+				if (!Map.In_Radar(prev_c) || (!Map[prev_c].WasUnderBridge && !Map[prev_c].IsUnderBridge)) {
+					break;
+				}
+				pmin--;
+			}
+			if (pmax - pmin >= 2) {
+				int const deck_p = pmax - 1;
+				center = Cell(pos.X + pdx * deck_p, pos.Y + pdy * deck_p);
+			}
+		}
+	}
+
+	if (out_style != nullptr) {
+		*out_style = style;
+	}
+	return DL::Make_Bridge_Key(axis, center.X, center.Y);
+}
+
+
+bool Neighbor_Gap_Destroyed(DL::BridgeSegmentKey const & key)
+{
+	if (!key.Valid()) {
+		return false;
+	}
+	for (int d = -1; d <= 1; d += 2) {
+		int nx = 0, ny = 0;
+		if (DL::Cell_From_Bridge_Key(DL::Offset_Bridge_Key(key, d), nx, ny)) {
+			if (Is_Bridge_Destroyed_At(Cell(nx, ny))) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+
+void Reset_Bridge_Span_State(Cell const & seed_cell, DL::BridgeSegmentKey const & key)
+{
+	if (!key.Valid()) {
+		return;
+	}
+	int const seg = static_cast<int>(key.SegOffset);
+	_BridgeAccum.Reset_Span(key, seg - 48, seg + 48);
+	int dx = 0, dy = 0;
+	DL::Bridge_Step(static_cast<DL::BridgeAxis>(key.Axis), dx, dy);
+	int const pdx = -dy;
+	int const pdy = dx;
+	int cx = 0, cy = 0;
+	if (!DL::Cell_From_Bridge_Key(key, cx, cy)) {
+		cx = seed_cell.X;
+		cy = seed_cell.Y;
+	}
+	for (int s = -48; s <= 48; ++s) {
+		for (int p = -3; p <= 3; ++p) {
+			Cell const c(cx + dx * s + pdx * p, cy + dy * s + pdy * p);
+			if (!Map.In_Radar(c)) {
+				continue;
+			}
+			int const ck = Cell_Key(c);
+			_Cells.erase(ck);
+			_HeadStage.erase(ck);
+			_HeadBroken.erase(ck);
+		}
+	}
+}
+
+
+DL::WarheadProfile Build_Warhead_Profile(WarheadTypeClass const * warhead)
+{
+	DL::WarheadProfile wp;
+	if (warhead == nullptr) {
+		return wp;
+	}
+	wp.ConcreteMod = static_cast<float>(warhead->Modifier[::ARMOR_CONCRETE]);
+	wp.WoodMod = static_cast<float>(warhead->Modifier[::ARMOR_WOOD]);
+	wp.SteelMod = static_cast<float>(warhead->Modifier[::ARMOR_STEEL]);
+	wp.IsWallDestroyer = warhead->IsWallDestroyer;
+	wp.IsWoodDestroyer = warhead->IsWoodDestroyer;
+	wp.IsFire = warhead->IsFire;
+	wp.IsSparky = warhead->IsSparky;
+	wp.IsEMEffect = warhead->IsEMEffect;
+	wp.IsConventional = warhead->IsConventional;
+	wp.IsBright = warhead->IsBright;
+	wp.IsOrganic = warhead->IsOrganic;
+	char const * nm = warhead->Name();
+	wp.IsPlasmaOrEnergy = DL::detail::Contains_NoCase(nm, "Plasma")
+		|| DL::detail::Contains_NoCase(nm, "Laser")
+		|| DL::detail::Contains_NoCase(nm, "Sonic")
+		|| DL::detail::Contains_NoCase(nm, "Ion")
+		|| DL::detail::Contains_NoCase(nm, "Rail");
+	return wp;
+}
+
+
+void Accumulate_Bridge_Impact(Coord const & at, int strength, WarheadTypeClass const * warhead)
+{
+	if (TacticalMap == nullptr || strength <= 0) {
+		return;
+	}
+	if (warhead != nullptr && warhead->IsEMEffect) {
+		return;
+	}
+	DL::WarheadProfile const wp = Build_Warhead_Profile(warhead);
+	Cell const hit_cell = at.As_Cell();
+	if (!Map.In_Radar(hit_cell)) {
+		return;
+	}
+	DL::BridgeStyle style = DL::BRIDGE_STYLE_NONE;
+	DL::BridgeSegmentKey const direct_key = Resolve_Bridge_Segment(hit_cell, &style);
+	if (direct_key.Valid() && style != DL::BRIDGE_STYLE_NONE) {
+		DL::BridgeImpactWeights const w = DL::Warhead_Bridge_Weights(wp, strength, style);
+		_BridgeAccum.Apply_Hit(direct_key, w.StressDelta, w.ScorchDelta, 1.0f);
+		return;
+	}
+	// Explosion adjacent to a bridge or shore head: bleed attenuated stress & scorch into nearby canonical segments.
+	DL::BridgeSegmentKey seen[8];
+	int seen_count = 0;
+	for (int dy = -1; dy <= 1; ++dy) {
+		for (int dx = -1; dx <= 1; ++dx) {
+			if (dx == 0 && dy == 0) {
+				continue;
+			}
+			Cell const nb(hit_cell.X + dx, hit_cell.Y + dy);
+			DL::BridgeStyle nstyle = DL::BRIDGE_STYLE_NONE;
+			DL::BridgeSegmentKey const nkey = Resolve_Bridge_Segment(nb, &nstyle);
+			if (!nkey.Valid() || nstyle == DL::BRIDGE_STYLE_NONE) {
+				continue;
+			}
+			bool dup = false;
+			for (int k = 0; k < seen_count; ++k) {
+				if (seen[k] == nkey) {
+					dup = true;
+					break;
+				}
+			}
+			if (dup || seen_count >= 8) {
+				continue;
+			}
+			seen[seen_count++] = nkey;
+			DL::BridgeImpactWeights const w = DL::Warhead_Bridge_Weights(wp, strength, nstyle);
+			float const dist_scale = (dx != 0 && dy != 0) ? 0.42f : 0.58f;
+			_BridgeAccum.Apply_Hit(nkey, w.StressDelta, w.ScorchDelta, dist_scale);
+		}
+	}
+}
+
+
+// Heavily stressed bridge segments periodically shed falling spall/splinters/sparks below deck, rippling water beneath.
+void Draw_Bridge_Trickle(double game_seconds, float dev)
+{
+	if (dev <= 0.0f || TacticalMap == nullptr || !GpuCfx_Can_Record(8)) {
+		return;
+	}
+	int processed = 0;
+	int const hw = _BridgeAccum.Active_High_Water();
+	for (int i = 0; i < hw && processed < 96; ++i) {
+		DL::BridgeAccumTable::SlotEntry const & ent = _BridgeAccum.Entry_At(i);
+		if (!ent.Used || ent.State.Stress <= DL::Look::BRIDGE_TRICKLE_MIN_STRESS) {
+			continue;
+		}
+		int cx = 0, cy = 0;
+		if (!DL::Cell_From_Bridge_Key(ent.Key, cx, cy)) {
+			continue;
+		}
+		Cell const cell(cx, cy);
+		if (!Map.In_Radar(cell) || Is_Bridge_Destroyed_At(cell)) {
+			continue;
+		}
+		CellClass const & c = Map[cell];
+		DL::BridgeStyle const style = Classify_Cell_Bridge(c);
+		bool const suspended = (style == DL::BRIDGE_STYLE_LOW && c.Overlay != OVERLAY_NONE)
+			|| ((style == DL::BRIDGE_STYLE_HIGH || style == DL::BRIDGE_STYLE_RAIL) && c.IsBridgeDeck);
+		if (!suspended) {
+			continue;
+		}
+		bool const elevated = (style == DL::BRIDGE_STYLE_HIGH || style == DL::BRIDGE_STYLE_RAIL);
+		Coord const deck_at = Deck_Centre(c, elevated);
+		if (!Visible(deck_at)) {
+			continue;
+		}
+		processed++;
+		int const ground = Map.Get_Height_GL(deck_at);
+		bool const over_water = c.Land_Type() == LAND_WATER || c.Is_Tile_Water() || c.Is_Tile_With_Water();
+		float const excess = DL::Clamp01((ent.State.Stress - DL::Look::BRIDGE_TRICKLE_MIN_STRESS) / (DL::Look::BRIDGE_STRESS_MAX - DL::Look::BRIDGE_TRICKLE_MIN_STRESS));
+		int const streams = (ent.State.Stress > 0.82f) ? 2 : 1;
+		unsigned const base_id = static_cast<unsigned>(cx) * 73856093u ^ static_cast<unsigned>(cy) * 19349663u ^ static_cast<unsigned>(ent.Key.Axis);
+		float const now_f = static_cast<float>(std::fmod(game_seconds, 10000.0));
+		if (now_f < 0.0f) {
+			continue;
+		}
+		for (int k = 0; k < streams && GpuCfx_Can_Record(4); ++k) {
+			double const period = 2.0 + 1.3 * static_cast<double>(Hash(base_id, static_cast<unsigned>(10 + k)));
+			double const t_shifted = game_seconds + period * static_cast<double>(Hash(base_id, static_cast<unsigned>(20 + k)));
+			if (t_shifted < 0.0) {
+				continue;
+			}
+			int const slot = static_cast<int>(std::floor(t_shifted / period));
+			double const t_rel = t_shifted - static_cast<double>(slot) * period;
+			unsigned const ev_seed = Mix(base_id, static_cast<unsigned>(slot) * 31u + static_cast<unsigned>(k));
+			int const z0 = elevated ? std::max(ground + 48, deck_at.Z - 48) : (ground + 34);
+			double const drop_z = static_cast<double>(std::max(16, z0 - ground));
+			double const grav = 540.0;
+			double const fall_t = std::sqrt(2.0 * drop_z / grav);
+			double const splash_t = 0.72;
+			if (t_rel > fall_t + splash_t) {
+				continue;
+			}
+			float const ang = TWO_PI * Hash(ev_seed, 1u);
+			float const off_r = 24.0f + 72.0f * Hash(ev_seed, 2u);
+			float const drift_x = std::cos(ang) * off_r;
+			float const drift_y = std::sin(ang) * off_r;
+			if (t_rel < fall_t) {
+				double const u = t_rel / std::max(0.05, fall_t);
+				Coord p = deck_at;
+				p.X += static_cast<int>(drift_x + (Hash(ev_seed, 3u) - 0.5f) * 28.0f * static_cast<float>(u));
+				p.Y += static_cast<int>(drift_y + (Hash(ev_seed, 4u) - 0.5f) * 28.0f * static_cast<float>(u));
+				p.Z = z0 - static_cast<int>(0.5 * grav * t_rel * t_rel);
+				float px = 0.0f, py = 0.0f;
+				Project(p, px, py);
+				float r = 0.56f, g = 0.53f, b = 0.49f;
+				if (style == DL::BRIDGE_STYLE_LOW) {
+					float const ch = DL::Clamp01(ent.State.Scorch);
+					r = 0.48f * (1.0f - 0.65f * ch);
+					g = 0.36f * (1.0f - 0.65f * ch);
+					b = 0.24f * (1.0f - 0.65f * ch);
+				} else if (style == DL::BRIDGE_STYLE_RAIL) {
+					r = 0.42f;
+					g = 0.27f;
+					b = 0.19f;
+				}
+				float const rad = 1.2f + 0.7f * Hash(ev_seed, 5u);
+				float const fade_in = static_cast<float>(std::min(1.0, u / 0.12));
+				float const alpha_k = (0.28f + 0.28f * excess) * fade_in * std::min(1.0f, dev);
+				GpuCfxShape sp;
+				sp.List = GPU_CFX_WORLD;
+				sp.Blend = GPU_CFX_ALPHA;
+				sp.Kind = GPU_CFX_PUFF;
+				sp.Seed = Hash(ev_seed, 6u);
+				sp.Age = static_cast<float>(u);
+				sp.Time = now_f;
+				sp.R = r;
+				sp.G = g;
+				sp.B = b;
+				sp.A = std::min(0.65f, alpha_k);
+				sp.P[0] = rad;
+				sp.P[2] = 0.25f;
+				GpuCfx_Box(sp, px + 0.5f, py + 0.5f, rad, rad, Depth(p, 0.0f));
+				if (style == DL::BRIDGE_STYLE_RAIL && ent.State.Stress > 0.72f && Hash(ev_seed, 7u) > 0.45f) {
+					Coord prev = p;
+					prev.Z = std::min(z0, p.Z + 18);
+					float ptx = 0.0f, pty = 0.0f;
+					Project(prev, ptx, pty);
+					GpuCfxShape tr;
+					tr.List = GPU_CFX_LIGHT;
+					tr.Blend = GPU_CFX_SCREEN;
+					tr.Kind = GPU_CFX_TRACER;
+					tr.Time = now_f;
+					tr.R = 1.0f;
+					tr.G = 0.52f;
+					tr.B = 0.16f;
+					tr.A = std::min(0.65f, 0.45f * excess * std::min(1.0f, dev));
+					tr.P[1] = 0.5f;
+					GpuCfx_Line(tr, ptx, pty, px, py, 1.5f, 0.7f, Depth(p, 2.0f), Depth(prev, 2.0f));
+				}
+			} else if (over_water) {
+				float const su = static_cast<float>((t_rel - fall_t) / splash_t);
+				Coord water_at = deck_at;
+				water_at.X += static_cast<int>(drift_x + (Hash(ev_seed, 3u) - 0.5f) * 28.0f);
+				water_at.Y += static_cast<int>(drift_y + (Hash(ev_seed, 4u) - 0.5f) * 28.0f);
+				water_at.Z = ground;
+				float wx = 0.0f, wy = 0.0f;
+				Project(water_at, wx, wy);
+				float const rx = 6.5f + 3.0f * Hash(ev_seed, 8u);
+				GpuCfxShape rip;
+				rip.List = GPU_CFX_GROUND;
+				rip.Blend = GPU_CFX_ALPHA;
+				rip.Kind = GPU_CFX_SPLASH;
+				rip.Seed = Hash(ev_seed, 9u);
+				rip.Age = DL::Clamp01(su);
+				rip.Time = now_f;
+				rip.R = 0.74f;
+				rip.G = 0.84f;
+				rip.B = 0.90f;
+				rip.A = std::min(0.45f, (0.24f + 0.18f * excess) * std::min(1.0f, dev));
+				rip.P[2] = 1.0f;
+				rip.P[3] = 0.08f;
+				GpuCfx_Box(rip, wx + 0.5f, wy + 0.5f, rx, rx * 0.52f, Ground_Depth(water_at, 2.0f));
+			}
+		}
+	}
+}
+
+
+// Bridge heads & middle piers are ground tiles in the terrain pass: damaged or scorched ones get a decal on the ground list.
 void Draw_Heads(float now, float dev)
 {
 	if (!_HeadsBuilt) {
@@ -1086,24 +1664,56 @@ void Draw_Heads(float now, float dev)
 	}
 	for (int key : _HeadCells) {
 		CellClass const & c = Map[Cell(key & 0xFFFF, key >> 16)];
-		int const stage = DL::Bridge_Head_Look(c.IsBridgeDamaged != 0).Stage;
+		bool is_train = false, is_head = false, is_middle = false, destroyed = false;
+		int stage = 0;
+		DL::BridgeAxis tile_axis = DL::BRIDGE_AXIS_NONE;
+		if (!Parse_Bridge_Tile(c, is_train, is_head, is_middle, stage, destroyed, tile_axis)) {
+			continue;
+		}
+		if (!is_head && !is_middle) {
+			continue;
+		}
+		DL::BridgeStyle style = is_train ? DL::BRIDGE_STYLE_RAIL : DL::BRIDGE_STYLE_HIGH;
+		DL::BridgeSegmentKey const seg_key = Resolve_Bridge_Segment(c.CellID, &style);
+		bool const borders_gap = Neighbor_Gap_Destroyed(seg_key);
+		DL::BridgeSegmentState const * existing = _BridgeAccum.Find(seg_key);
+		if (existing != nullptr && ((existing->LastStage > 0 && stage == 0) || (existing->WasDestroyed && !destroyed))) {
+			Reset_Bridge_Span_State(c.CellID, seg_key);
+			existing = nullptr;
+		}
 		Coord at = c.Cell_Coord();
 		at.Z = Map.Get_Height_GL(at);
 		int & last = _HeadStage.emplace(key, -1).first->second;
 		bool const rose = DL::Stage_Rose(last, stage);
 		if (rose && Visible(at)) {
-			Add_Change(at, DL::MATERIAL_DECK);
+			Add_Change(at, is_train ? DL::MATERIAL_STEEL : DL::MATERIAL_DECK);
 		}
-		// Embers and smoke last a short while after the head broke, then fade; a head already broken at load stays quiet.
+		// Embers and smoke last a short while after the head/pier broke, then fade; one already broken at load stays quiet.
 		int & broken = _HeadBroken.emplace(key, -100000).first->second;
 		if (rose) {
 			broken = Frame;
 		}
 		float const ember = (stage == 0) ? 0.0f : DL::Ember_Level((static_cast<float>(Frame - broken) + Alpha()) / static_cast<float>(TICKS_PER_SECOND));
-		if (stage == 0 || !Visible(at)) {
+		float stress = (existing != nullptr) ? existing->Stress : 0.0f;
+		float scorch = (existing != nullptr) ? existing->Scorch : 0.0f;
+		if (stage > 0) {
+			scorch = std::max(scorch, 0.55f);
+		}
+		DL::Gap_Edge_Boost(stress, scorch, borders_gap);
+		float const stage_str = DL::Stage_Strength(stage, is_middle ? 3 : 2);
+		float const cv = std::min(1.4f, std::max(stage_str, stress) * DL::Look::SCALE_BRIDGE);
+		if (stage > 0 || destroyed || borders_gap) {
+			DL::BridgeSegmentState & st = _BridgeAccum.Get_Or_Create(seg_key);
+			st.LastStage = std::max(st.LastStage, stage);
+			st.WasDestroyed = st.WasDestroyed || destroyed;
+			st.BorderedGap = st.BorderedGap || borders_gap;
+		}
+		if ((cv <= 0.005f && scorch <= 0.005f) || !Visible(at)) {
 			continue;
 		}
-		Add_Smoulder(at, ember);
+		if (stage > 0 && ember > 0.0f) {
+			Add_Smoulder(at, ember);
+		}
 		float x, y;
 		Project(at, x, y);
 		GpuCfxShape s;
@@ -1113,9 +1723,10 @@ void Draw_Heads(float now, float dev)
 		s.Seed = Hash(static_cast<unsigned>(key), 11u);
 		s.Time = now;
 		s.A = std::min(1.0f, dev);
-		s.P[0] = DL::Stage_Strength(stage, 2) * DL::Look::SCALE_BRIDGE;
-		s.P[1] = 0.55f;
-		s.P[2] = 0.7f * ember;
+		s.P[0] = std::max(cv, scorch > 0.01f ? 0.08f : 0.0f);
+		s.P[1] = DL::Clamp01(scorch);
+		s.P[2] = (stage > 0) ? (0.7f * ember) : 0.0f;
+		s.P[3] = is_train ? 1.0f : 0.0f;
 		GpuCfx_Box(s, x + 0.5f, y + 0.5f, 24.0f, 12.0f, Ground_Depth(at, 2.0f));
 	}
 }
@@ -1217,6 +1828,9 @@ void Clear_All(void)
 	_HeadStage.clear();
 	_HeadBroken.clear();
 	_HeadsBuilt = false;
+	_BridgeAccum.Clear();
+	_LastExplosionFrame = -1;
+	_LastExplosionCoord = Coord(-1, -1, -1);
 }
 
 }
@@ -1240,17 +1854,32 @@ bool DamageFX::Begin_Cell(CellClass const & cell)
 	bool deck = false;
 	OverlayTypeClass const * otype = OverlayTypes[ov];
 	int armor = static_cast<int>(otype->Armor);
-	if (cell.IsBridgeDeck && (ov == OVERLAY_BRIDGE1 || ov == OVERLAY_BRIDGE2 || ov == OVERLAY_RAIL_BRIDGE1 || ov == OVERLAY_RAIL_BRIDGE2)) {
+	int low_idx = 0;
+	int low_end_idx = 0;
+	DL::BridgeStyle const bstyle = Classify_Cell_Bridge(cell, &low_idx, &low_end_idx);
+	bool is_bridge = false;
+	bool destroyed_gap = false;
+	if (cell.IsBridgeDeck && (bstyle == DL::BRIDGE_STYLE_HIGH || bstyle == DL::BRIDGE_STYLE_RAIL)) {
 		kind = DL::KIND_BRIDGE_HIGH;
 		look = DL::High_Bridge_Look(cell.OverlayData);
 		last = DL::HIGH_LAST_STAGE;
 		deck = true;
+		is_bridge = true;
 		strength = DL::Bridge_Strength(look, last);
-	} else if (ov >= OVERLAY_LOWBRIDGE_FIRST && ov <= OVERLAY_LOWBRIDGE_LAST) {
+	} else if (bstyle == DL::BRIDGE_STYLE_LOW || Overlay_Is_Any_Low_Bridge(ov)) {
 		kind = DL::KIND_BRIDGE_LOW;
-		look = DL::Low_Bridge_Look(static_cast<int>(ov) - static_cast<int>(OVERLAY_LOWBRIDGE_FIRST) + 1);
+		int const piece_idx = Overlay_Is_Any_Low_Bridge(ov) ? Low_Bridge_Piece_Index(ov) : low_idx;
+		look = DL::Low_Bridge_Look(piece_idx);
 		last = DL::LOW_LAST_STAGE;
+		is_bridge = true;
+		destroyed_gap = DL::Is_Low_Bridge_Gap_Index(piece_idx);
 		strength = DL::Bridge_Strength(look, last);
+	} else if (bstyle == DL::BRIDGE_STYLE_LOW_END) {
+		kind = DL::KIND_BRIDGE_HEAD;
+		look = { 0, false, false };
+		last = DL::LOW_LAST_STAGE;
+		is_bridge = true;
+		strength = 0.0f;
 	} else if (otype->IsWall) {
 		kind = (ov == OVERLAY_FENCE || ov == OVERLAY_BARBWIRE_WALL) ? DL::KIND_FENCE : DL::KIND_WALL;
 		strength = DL::Wall_Strength(cell.OverlayData, otype->DamageLevels);
@@ -1264,11 +1893,38 @@ bool DamageFX::Begin_Cell(CellClass const & cell)
 	if (!Visible(centre)) {
 		return false;
 	}
+	int const material = is_bridge ? DL::Bridge_Material(bstyle, armor) : DL::Material_Of(armor, kind, false);
+	float stress = 0.0f;
+	float scorch = 0.0f;
+	if (is_bridge) {
+		DL::BridgeSegmentKey const seg_key = Resolve_Bridge_Segment(cell.CellID);
+		bool const borders_gap = Neighbor_Gap_Destroyed(seg_key);
+		DL::BridgeSegmentState const * existing = _BridgeAccum.Find(seg_key);
+		if (existing != nullptr && !destroyed_gap
+			&& ((existing->LastStage > 0 && look.Stage == 0)
+				|| existing->WasDestroyed
+				|| (existing->BorderedGap && !borders_gap && look.Stage == 0))) {
+			Reset_Bridge_Span_State(cell.CellID, seg_key);
+			existing = nullptr;
+		}
+		if (existing != nullptr) {
+			stress = existing->Stress;
+			scorch = existing->Scorch;
+		}
+		if (look.Stage > 0 || destroyed_gap || borders_gap) {
+			DL::BridgeSegmentState & bs = _BridgeAccum.Get_Or_Create(seg_key);
+			bs.LastStage = look.Stage;
+			bs.WasDestroyed = bs.WasDestroyed || destroyed_gap;
+			bs.BorderedGap = bs.BorderedGap || borders_gap;
+		}
+		DL::Gap_Edge_Boost(stress, scorch, borders_gap || look.Broken);
+	}
+
 	int const key = Cell_Key(cell.CellID);
 	CellState & st = _Cells[key];
 	bool const rose = DL::Stage_Rose(st.Stage, look.Stage);
 	if (rose) {
-		Add_Change(centre, DL::Material_Of(armor, kind, false));
+		Add_Change(centre, material);
 	}
 	// Embers, glow and smoke last a short while after the piece broke, then fade; one already broken when first seen stays quiet.
 	float ember = 0.0f;
@@ -1287,11 +1943,11 @@ bool DamageFX::Begin_Cell(CellClass const & cell)
 			hit_fade = std::min(0.99f, 1.0f - age / static_cast<float>(DL::Look::HIT_FRAMES));
 		}
 	}
-	if (strength <= 0.0f && hit_fade <= 0.0f && !building) {
+	float const combined_strength = is_bridge ? std::max(strength, stress) : strength;
+	if (combined_strength <= 0.0f && scorch <= 0.0f && hit_fade <= 0.0f && !building) {
 		return false;
 	}
 
-	int const material = DL::Material_Of(armor, kind, false);
 	Coord origin;
 	origin.X = 0;
 	origin.Y = 0;
@@ -1299,12 +1955,19 @@ bool DamageFX::Begin_Cell(CellClass const & cell)
 	float ax, ay;
 	Project(origin, ax, ay);
 	float params[8] = {};
-	params[0] = std::min(1.4f, strength * DL::Kind_Scale(kind)) * dev;
-	params[1] = DL::Mode_Word(material, DL::Hash01(static_cast<uint32_t>(kind), 77u));
+	float cv_raw = combined_strength * DL::Kind_Scale(kind);
+	if (is_bridge && scorch > 0.01f) {
+		cv_raw = std::max(cv_raw, 0.05f);
+	}
+	params[0] = std::min(1.4f, cv_raw) * dev;
+	uint32_t const seed_key = is_bridge ? static_cast<uint32_t>(bstyle) : static_cast<uint32_t>(kind);
+	params[1] = DL::Mode_Word(material, DL::Hash01(seed_key, 77u));
 	params[2] = ax;
 	params[3] = ay;
-	// A broken end's cue carries its fading as the fraction over 2: 2.00 full embers, 2.49 none (fs_gpusprite.sc Damage_Structure).
-	params[4] = look.Sag ? DL::Look::CUE_SAG : ((look.Broken && ember > 0.0f) ? DL::Look::CUE_BROKEN + 0.49f * (1.0f - ember) : DL::Look::CUE_NONE);
+	// A broken end's cue carries its fading as the fraction over 2 (or 3..5 with blast scorch); fs_gpusprite.sc decodes both.
+	params[4] = is_bridge
+		? DL::Pack_Bridge_Cue(look.Sag, look.Broken && ember > 0.0f, ember, scorch)
+		: (look.Sag ? DL::Look::CUE_SAG : ((look.Broken && ember > 0.0f) ? DL::Look::CUE_BROKEN + 0.49f * (1.0f - ember) : DL::Look::CUE_NONE));
 	if (hit_fade > 0.0f) {
 		Coord hp = centre;
 		hp.X += st.HitDX;
@@ -1369,12 +2032,16 @@ void DamageFX::Bridge_Built(Cell const & cell, OverlayType before)
 	if (_RepairDepth <= 0 || TacticalMap == nullptr || !Options.DamageDetail) {
 		return;
 	}
+	DL::BridgeSegmentKey const bkey = Resolve_Bridge_Segment(cell);
+	if (bkey.Valid()) {
+		Reset_Bridge_Span_State(cell, bkey);
+	}
 	int const key = Cell_Key(cell);
 	OverlayType const now = Map[cell].Overlay;
 	bool comes_in = (before == OVERLAY_NONE);		// A high or train bridge deck that was missing.
-	if (now >= OVERLAY_LOWBRIDGE_FIRST && now <= OVERLAY_LOWBRIDGE_LAST) {
-		comes_in = before >= OVERLAY_LOWBRIDGE_FIRST && before <= OVERLAY_LOWBRIDGE_LAST
-			&& BridgeBuild::Low_Piece_Comes_In(static_cast<int>(before) - static_cast<int>(OVERLAY_LOWBRIDGE_FIRST) + 1);
+	if (Overlay_Is_Any_Low_Bridge(now)) {
+		comes_in = Overlay_Is_Any_Low_Bridge(before)
+			&& BridgeBuild::Low_Piece_Comes_In(Low_Bridge_Piece_Index(before));
 	}
 	if (!comes_in) {
 		_Building.erase(key);		// A standing segment is swapped at once.
@@ -1434,6 +2101,9 @@ void DamageFX::Cell_Hit(Coord const & at, int strength, WarheadTypeClass const *
 	}
 	if (warhead != nullptr && warhead->IsEMEffect) {
 		return;
+	}
+	if (Frame != _LastExplosionFrame || at != _LastExplosionCoord) {
+		Accumulate_Bridge_Impact(at, strength, warhead);
 	}
 	Cell const cell = at.As_Cell();
 	CellClass const & c = Map[cell];
@@ -1613,6 +2283,20 @@ void DamageFX::Bridge_Hit(Coord const & at, int strength, WarheadTypeClass const
 }
 
 
+void DamageFX::Explosion_Hit(Coord const & at, int strength, WarheadTypeClass const * warhead)
+{
+	if (TacticalMap == nullptr || !GpuCfx_Recording() || strength <= 0 || !Options.DamageDetail) {
+		return;
+	}
+	if (warhead != nullptr && warhead->IsEMEffect) {
+		return;
+	}
+	_LastExplosionFrame = Frame;
+	_LastExplosionCoord = at;
+	Accumulate_Bridge_Impact(at, strength, warhead);
+}
+
+
 bool DamageFX::Replaces_Hit_Anim(AnimClass const & anim)
 {
 	// With "Tracers and impacts" at 0 no puff is drawn, so the sprite stays.
@@ -1661,6 +2345,7 @@ void DamageFX::Render(void)
 		Draw_Heads(now, dev);
 		Draw_Changes(now, alpha, dev);
 		Draw_Smoulders(now, dev);
+		Draw_Bridge_Trickle(RenderInterp::Game_Seconds(), dev);
 	}
 }
 

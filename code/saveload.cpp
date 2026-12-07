@@ -64,6 +64,8 @@
 #include "paveplan.h"
 #include "wallrise.h"
 #include "collapsefx.h"
+#include "shaderfx.h"
+#include "spritefx.h"
 #include "cmdstats.h"
 #include "airctype.h"
 #include "aitrig.h"
@@ -136,6 +138,7 @@
 #include "tevent.h"
 #include "tiberium.h"
 #include "trigger.h"
+#include "trigsound.h"
 #include "trigtype.h"
 #include "tube.h"
 #include "unit.h"
@@ -561,9 +564,25 @@ static unsigned int const SaveFormat_LeapDamageWaterHover = 0x000241;
  */
 static unsigned int const SaveFormat_LaserFenceRise = 0x000242;
 
-static_assert(SaveFormat_LaserFenceRise == SaveStamps::Newest && SaveFormat_LaserFenceRise == SaveStamps::Laser_Fence_Rise, "the newest stamp constant and savestamps.h must agree");
+/*
+ * HTOL aircraft type flag, Airstrip building runway fields, FlyLocomotionClass HTOL phase state,
+ * per-lamp post color, and MouseClass::Zones persisting MZONE_WATER (11 layers; older saves load
+ * 10 layers and reconstruct Zones[MZONE_WATER] from CellZones and ZoneConnections).
+ */
+static unsigned int const SaveFormat_HTOLAirstrip = 0x000243;
+
+/*
+ * Wave 2000 schema additions: RulesClass::HarvesterUnderAttackThrottleTime, TechnoTypeClass::PipWrap /
+ * IsSpawned / destruction screen shake bounds, case-sensitive string-keyed tutorial text &
+ * TActionClass::TextKey, TrigSound attached trigger sounds, and SuperWeaponTypeClass::MissileLaunchedVoice.
+ */
+static unsigned int const SaveFormat_Wave2000 = 0x000244;
+
+static_assert(SaveFormat_Wave2000 == SaveStamps::Newest && SaveFormat_Wave2000 == SaveStamps::Wave_2000, "the newest stamp constant and savestamps.h must agree");
+static_assert(SaveFormat_HTOLAirstrip == SaveStamps::HTOL_Airstrip, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_LaserFenceRise == SaveStamps::Laser_Fence_Rise, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_LeapDamageWaterHover == SaveStamps::Leap_Damage_Water_Hover, "the stamp constants and savestamps.h must agree");
-static_assert(SaveFormat_LeapDamageWaterHover + 1 == SaveFormat_LaserFenceRise, "stamps are consecutive");
+static_assert(SaveFormat_LeapDamageWaterHover + 1 == SaveFormat_LaserFenceRise && SaveFormat_LaserFenceRise + 1 == SaveFormat_HTOLAirstrip && SaveFormat_HTOLAirstrip + 1 == SaveFormat_Wave2000, "stamps are consecutive");
 static_assert(SaveFormat_HordeScale + 1 == SaveFormat_LeapDamageWaterHover, "stamps are consecutive");
 static_assert(SaveFormat_HordeScale == SaveStamps::Horde_Scale, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_CliffLeap + 1 == SaveFormat_HordeScale, "stamps are consecutive");
@@ -1157,6 +1176,23 @@ static bool Get_All(IStream *stream, bool save_net)
 		CCFileClass artfs("ARTFS.INI");
 		if (artfs.Is_Available() == true) {
 			ArtINI.Load(artfs, false);
+		}
+	}
+
+	if (Rulesets::Is_Definitive()) {
+		CCFileClass yr_file("YRPARITY.INI");
+		if (!yr_file.Is_Available()) {
+			yr_file.Set_Name("YRPARITY_COMPLETE.INI");
+		}
+		if (yr_file.Is_Available()) {
+			ArtINI.Load(yr_file, false);
+		}
+	}
+
+	if (Rulesets::Is_Definitive() && Session.Type != GAME_NORMAL) {
+		CCFileClass htol("HTOL.INI");
+		if (htol.Is_Available() == true) {
+			ArtINI.Load(htol, false);
 		}
 	}
 
@@ -2107,12 +2143,22 @@ static void Serialize_Misc_Values(SaveStreamClass & stream)
 		PavePlan::Clear();	// A pavement drag is interface state and is not saved (paveplan.h).
 		WallRise::Clear();	// Sections rising when the game was saved load standing (wallrise.h).
 		CollapseFX::Clear();	// Structures collapsing when the game was saved are not saved (collapsefx.h).
+		ShaderFX::Crate_Clear();	// Crate appear/disappear/capture visual state is render-only.
+		SpriteFx_Crate_Clear();
 	}
 
 	if (stream.Version() >= SaveFormat_CommandCounts) {
 		CommandStats::Serialize(stream);
 	} else if (stream.Is_Loading()) {
 		CommandStats::Clear();
+	}
+
+	if (stream.Version() >= SaveFormat_Wave2000) {
+		TutorialText.Serialize(stream);
+		TrigSound::Serialize(stream);
+	} else if (stream.Is_Loading()) {
+		TutorialText.Clear_Overrides();
+		TrigSound::Clear();
 	}
 }
 

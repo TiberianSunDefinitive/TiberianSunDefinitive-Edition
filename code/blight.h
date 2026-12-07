@@ -14,6 +14,7 @@
 #pragma once
 
 #include "object.h"
+#include "lamppost.h"
 
 #include "blight.hh"
 
@@ -55,6 +56,7 @@ class BuildingLightClass : public ObjectClass
 		*/
 		virtual void AI(void) override;
 
+		void Set_Rotation_Arc(TechnoClass * owner, DirType facing);
 		void Init_Rotation_Arc(TechnoClass * obj);
 		void Set_Behavior_Type(LightBehaviorType type);
 		int Detection_Radius(void) const;

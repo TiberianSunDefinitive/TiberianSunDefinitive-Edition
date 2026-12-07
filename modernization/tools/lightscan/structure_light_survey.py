@@ -8,36 +8,60 @@
 #     the loop frames, and the lamps by the old rules (before lights-1243), the new rules, and the kind;
 #   - the raw shapes the building draws itself (DoorAnim, UnderDoorAnim, DeployingAnim, SpecialZOverlay).
 # Usage: py -I structure_light_survey.py <game dir> <graphics dir> <out.json>
-import os, re, sys, json, collections
+import os, re, sys, json, collections, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'graphics'))
 sys.path.insert(0, os.path.join(HERE, '..', 'matbake'))
 sys.path.insert(0, HERE)
+import mix_assets
+if 'mixread' not in sys.modules:
+    try:
+        import Crypto.Cipher.Blowfish  # noqa
+    except ImportError:
+        import types
+        _m = types.ModuleType('mixread')
+        _m.tsid = mix_assets.mix_id
+        sys.modules['mixread'] = _m
 import gcommon
 import lampscan
 
 game, gfx, out_json = sys.argv[1:4]
+lib = mix_assets.AssetLibrary(gfx, game_src=game if os.path.isdir(game) else None, here=HERE)
+
+
+def _ini_from_text(txt, dst=None):
+    if dst is None:
+        dst = collections.OrderedDict()
+    fd, tmp = tempfile.mkstemp(suffix='.ini')
+    try:
+        with os.fdopen(fd, 'w', encoding='latin-1') as fh:
+            fh.write(txt)
+        gcommon.parse_ini(tmp, dst)
+    finally:
+        os.unlink(tmp)
+    return dst
 
 
 def merged(files):
     d = collections.OrderedDict()
     for f in files:
-        p = os.path.join(game, f)
-        if os.path.exists(p):
-            gcommon.parse_ini(p, d)
+        txt, _src = lib.read_ini_text(f, explicit_dir=game)
+        if txt:
+            _ini_from_text(txt, d)
     return d
 
 
-RULE_FILES = ['RULES.INI', 'FIRESTRM.INI', 'YRPARITY.INI']
+RULE_FILES = ['RULES.INI', 'FIRESTRM.INI', 'YRPARITY.INI', 'HTOL.INI', 'DROPSHIP.INI', 'TSPIKE.INI']
 rules = merged(RULE_FILES)
-art = merged(['ART.INI'])
+art = merged(['ART.INI', 'ARTFS.INI', 'art.ini', 'YRPARITY.INI', 'HTOL.INI', 'DROPSHIP.INI', 'TSPIKE.INI'])
 lampscan.UNIT = gcommon.pal_from_bytes(open(os.path.join(gfx, 'palettes', 'UNITTEM.PAL'), 'rb').read())
 scan = lampscan.scan
 flash_masks = lampscan.flash_masks
 
 declared = set()
 for f in RULE_FILES:
-    d = gcommon.parse_ini(os.path.join(game, f))
+    txt, _src = lib.read_ini_text(f, explicit_dir=game)
+    d = _ini_from_text(txt) if txt else {}
     for v in d.get('Animations', {}).values():
         declared.add(v.upper())
 
@@ -52,7 +76,11 @@ shp_cache = {}
 
 def load(path):
     if path not in shp_cache:
-        shp_cache[path] = gcommon.read_shp(open(path, 'rb').read())
+        if path.startswith('MIX:'):
+            raw, _src = lib.find_shp(path[4:], cats=('buildings', 'anims', 'units', 'infantry'))
+            shp_cache[path] = gcommon.read_shp(raw)
+        else:
+            shp_cache[path] = gcommon.read_shp(open(path, 'rb').read())
     return shp_cache[path]
 
 
@@ -69,12 +97,17 @@ def find_shp(cats, image, letter, newtheater):
                         for raw in os.listdir(os.path.join(p, sub)):
                             if raw.upper().endswith('.SHP') and not raw.lower().startswith('frame'):
                                 return os.path.join(p, sub, raw), n
-            for sub in ([os.path.join(gfx, cat, d) for d in os.listdir(os.path.join(gfx, cat))] if cat == 'buildings' else []):
-                q = os.path.join(sub, n + '.SHP')
-                if os.path.isdir(q):
-                    for raw in os.listdir(q):
-                        if raw.upper().endswith('.SHP') and not raw.lower().startswith('frame'):
-                            return os.path.join(q, raw), n
+            if cat == 'buildings' and os.path.isdir(os.path.join(gfx, cat)):
+                for d in os.listdir(os.path.join(gfx, cat)):
+                    sub = os.path.join(gfx, cat, d)
+                    q = os.path.join(sub, n + '.SHP')
+                    if os.path.isdir(q):
+                        for raw in os.listdir(q):
+                            if raw.upper().endswith('.SHP') and not raw.lower().startswith('frame'):
+                                return os.path.join(q, raw), n
+        raw, _src = lib.find_shp(n, cats=cats)
+        if raw:
+            return 'MIX:' + n, n
     return None, None
 
 
@@ -136,7 +169,8 @@ RAW_KEYS = ['DoorAnim', 'UnderDoorAnim', 'DeployingAnim', 'SpecialZOverlay']
 
 buildings = []
 for f in RULE_FILES:
-    d = gcommon.parse_ini(os.path.join(game, f))
+    txt, _src = lib.read_ini_text(f, explicit_dir=game)
+    d = _ini_from_text(txt) if txt else {}
     for v in d.get('BuildingTypes', {}).values():
         if v not in buildings:
             buildings.append(v)

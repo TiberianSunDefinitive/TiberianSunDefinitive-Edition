@@ -77,6 +77,7 @@
 #include "init.h"
 #include "ipxmgr.h"
 #include "keyboard.h"
+#include "lamppost.h"
 #include "language/language.h"
 #include "mouse.h"
 #include "msgbox.h"
@@ -182,6 +183,7 @@ OptionsClass::OptionsClass(void) :
 	IsSidebarOnRight(true),
 	SidebarCameoText(true),
 	ActionLines(true),
+	TargetLasers(false),
 	BoxSelectSkipsHarvesters(true),
 	MovePreview(true),
 	ToolTips(true),
@@ -191,6 +193,8 @@ OptionsClass::OptionsClass(void) :
 	MenuScanlines(true),
 	MenuNoise(true),
 	AutoSaveMinutes(5),
+	AutoSaveCount(5),
+	AutoSaveInSkirmish(true),
 	ScreenWidth(-1),
 	ScreenHeight(-1),
 	ScrollMethod(0),
@@ -206,6 +210,7 @@ OptionsClass::OptionsClass(void) :
 	ShowHiddenObjects(true),
 	BuildingNightLights(true),
 	HeadlightBeams(true),
+	LampPostColor(0),
 	SinkingLaserTurrets(true),
 	SmoothStructureAnims(true),
 	SunShading(true),
@@ -215,16 +220,18 @@ OptionsClass::OptionsClass(void) :
 	GroundVariation(true),
 	DamageDetail(true),
 	BuildingCollapse(true),
+	VehicleDestruction(true),
 	VoxelSupersample(true),
 	SmoothTurning(true),
 	VehicleIdleAnimations(2),
 	AtmosphereMode(1),
+	LowPowerInterference(true),
 	Renderer(0),
 	CursorScale(0),
 	VectorCursor(true),
 	RenderFPS(0),
 	ShroudFeatherWidth(0.5f),
-	ShroudBorderWidth(0.5f),
+	ShroudBorderWidth(0.25f),
 	ShroudHaze(1.0f),
 	ShroudDebugOverlay(false),
 	SoundLatency(9),
@@ -557,6 +564,7 @@ void OptionsClass::Load_Settings(void)
 
 	ActionLines = ConfigINI.Get_Bool("Options", "UnitActionLines", ActionLines);
 	DebugString("ActionLines are %s\n", ActionLines == true ? "ON" : "OFF");
+	TargetLasers = ConfigINI.Get_Bool("Options", "TargetLasers", TargetLasers);
 
 	BoxSelectSkipsHarvesters = ConfigINI.Get_Bool("Options", "BoxSelectSkipsHarvesters", BoxSelectSkipsHarvesters);
 	MovePreview = ConfigINI.Get_Bool("Options", "MovePreview", MovePreview);
@@ -582,8 +590,11 @@ void OptionsClass::Load_Settings(void)
 		}
 	}
 	AutoSaveMinutes = std::clamp(AutoSaveMinutes, 1, 60);
+	AutoSaveCount = std::clamp(ConfigINI.Get_Int("Options", "AutoSaveCount", AutoSaveCount), 0, 9);
+	AutoSaveInSkirmish = ConfigINI.Get_Bool("Options", "AutoSaveInSkirmish", AutoSaveInSkirmish);
+	SaveManager.Autosave.Set_Slot_Count(AutoSaveCount);
 	AutoSaveInterval = AutoSave ? AutoSaveMinutes * AUTOSAVE_FRAMES_PER_MINUTE : 0;
-	DebugString("AutoSave = %d, every %d minutes\n", AutoSave ? 1 : 0, AutoSaveMinutes);
+	DebugString("AutoSave = %d, every %d minutes, count %d, skirmish %d\n", AutoSave ? 1 : 0, AutoSaveMinutes, AutoSaveCount, AutoSaveInSkirmish ? 1 : 0);
 
 	ScreenWidth = ConfigINI.Get_Int("Video", "ScreenWidth", ScreenWidth);
 	ScreenHeight = ConfigINI.Get_Int("Video", "ScreenHeight", ScreenHeight);
@@ -603,6 +614,10 @@ void OptionsClass::Load_Settings(void)
 	ShowHiddenObjects = ConfigINI.Get_Bool("Video", "ShowHiddenObjects", ShowHiddenObjects);
 	BuildingNightLights = ConfigINI.Get_Bool("Video", "BuildingNightLights", BuildingNightLights);
 	HeadlightBeams = ConfigINI.Get_Bool("Video", "HeadlightBeams", HeadlightBeams);
+	{
+		int const lamp_color = ConfigINI.Get_Int("Video", "LampPostColor", LampPostColor);
+		LampPostColor = (lamp_color >= 0 && lamp_color < LampPost::OPTION_COUNT) ? lamp_color : 0;
+	}
 	SinkingLaserTurrets = ConfigINI.Get_Bool("Video", "SinkingLaserTurrets", SinkingLaserTurrets);
 	SmoothStructureAnims = ConfigINI.Get_Bool("Video", "SmoothStructureAnims", SmoothStructureAnims);
 	SunShading = ConfigINI.Get_Bool("Video", "SunShading", SunShading);
@@ -612,6 +627,7 @@ void OptionsClass::Load_Settings(void)
 	Reflections = ConfigINI.Get_Bool("Video", "Reflections", Reflections);
 	DamageDetail = ConfigINI.Get_Bool("Video", "DamageDetail", DamageDetail);
 	BuildingCollapse = ConfigINI.Get_Bool("Video", "BuildingCollapse", BuildingCollapse);
+	VehicleDestruction = ConfigINI.Get_Bool("Video", "VehicleDestruction", VehicleDestruction);
 	VoxelSupersample = ConfigINI.Get_Bool("Video", "VoxelSupersample", VoxelSupersample);
 	SmoothTurning = ConfigINI.Get_Bool("Video", "SmoothTurning", SmoothTurning);
 	{
@@ -624,6 +640,20 @@ void OptionsClass::Load_Settings(void)
 		ConfigINI.Get_String("Video", "Weather", "Light", weather, sizeof(weather));
 		AtmosphereMode = _stricmp(weather, "Off") == 0 ? 0 : (_stricmp(weather, "Varied") == 0 ? 2 : (_stricmp(weather, "Heavy") == 0 ? 3 : 1));
 	}
+	LowPowerInterference = ConfigINI.Get_Bool("Video", "LowPowerInterference", LowPowerInterference);
+
+	Reset_Modifier_Keys();
+	auto read_mod = [](char const * key, KeyNumType & k1, KeyNumType & k2) {
+		int const raw = ConfigINI.Get_Int("Modifiers", key, (int)k1);
+		if (raw != 0) {
+			k1 = (KeyNumType)raw;
+			k2 = (KeyNumType)raw;
+		}
+	};
+	read_mod("ForceMove", KeyForceMove1, KeyForceMove2);
+	read_mod("ForceAttack", KeyForceAttack1, KeyForceAttack2);
+	read_mod("Select", KeySelect1, KeySelect2);
+	read_mod("QueueMove", KeyQueueMove1, KeyQueueMove2);
 
 	// A negative size was the old row's Classic, which also hid the vector pointers; read it as Auto.
 	CursorScale = std::clamp(ConfigINI.Get_Int("Video", "CursorScale", CursorScale), 0, 8);
@@ -735,6 +765,7 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Int("Options", "DetailLevel", DetailLevel);
 	ConfigINI.Put_Bool("Options", "SidebarCameoText", SidebarCameoText);
 	ConfigINI.Put_Bool("Options", "UnitActionLines", ActionLines);
+	ConfigINI.Put_Bool("Options", "TargetLasers", TargetLasers);
 	ConfigINI.Put_Bool("Options", "BoxSelectSkipsHarvesters", BoxSelectSkipsHarvesters);
 	ConfigINI.Put_Bool("Options", "MovePreview", MovePreview);
 	ConfigINI.Put_Bool("Options", "ToolTips", ToolTips);
@@ -743,6 +774,8 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Options", "MenuScanlines", MenuScanlines);
 	ConfigINI.Put_Bool("Options", "MenuNoise", MenuNoise);
 	ConfigINI.Put_Int("Options", "AutoSaveMinutes", AutoSaveMinutes);
+	ConfigINI.Put_Int("Options", "AutoSaveCount", AutoSaveCount);
+	ConfigINI.Put_Bool("Options", "AutoSaveInSkirmish", AutoSaveInSkirmish);
 	ConfigINI.Put_Int("Video", "ScreenWidth", ScreenWidth);
 	ConfigINI.Put_Int("Video", "ScreenHeight", ScreenHeight);
 	ConfigINI.Put_Bool("Video", "StretchMovies", StretchMovies);
@@ -756,6 +789,7 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Video", "ShowHiddenObjects", ShowHiddenObjects);
 	ConfigINI.Put_Bool("Video", "BuildingNightLights", BuildingNightLights);
 	ConfigINI.Put_Bool("Video", "HeadlightBeams", HeadlightBeams);
+	ConfigINI.Put_Int("Video", "LampPostColor", LampPostColor);
 	ConfigINI.Put_Bool("Video", "SinkingLaserTurrets", SinkingLaserTurrets);
 	ConfigINI.Put_Bool("Video", "SmoothStructureAnims", SmoothStructureAnims);
 	ConfigINI.Put_Bool("Video", "SunShading", SunShading);
@@ -765,6 +799,7 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Video", "Reflections", Reflections);
 	ConfigINI.Put_Bool("Video", "DamageDetail", DamageDetail);
 	ConfigINI.Put_Bool("Video", "BuildingCollapse", BuildingCollapse);
+	ConfigINI.Put_Bool("Video", "VehicleDestruction", VehicleDestruction);
 	ConfigINI.Put_Bool("Video", "VoxelSupersample", VoxelSupersample);
 	ConfigINI.Put_Bool("Video", "SmoothTurning", SmoothTurning);
 	ConfigINI.Put_String("Video", "VehicleIdleAnimations", VehicleIdleAnimations <= 0 ? "Off" : (VehicleIdleAnimations == 1 ? "Subtle" : "All"));
@@ -772,6 +807,11 @@ void OptionsClass::Save_Settings (void)
 		static char const * const names[4] = {"Off", "Light", "Varied", "Heavy"};
 		ConfigINI.Put_String("Video", "Weather", names[std::clamp(AtmosphereMode, 0, 3)]);
 	}
+	ConfigINI.Put_Bool("Video", "LowPowerInterference", LowPowerInterference);
+	ConfigINI.Put_Int("Modifiers", "ForceMove", (int)KeyForceMove1);
+	ConfigINI.Put_Int("Modifiers", "ForceAttack", (int)KeyForceAttack1);
+	ConfigINI.Put_Int("Modifiers", "Select", (int)KeySelect1);
+	ConfigINI.Put_Int("Modifiers", "QueueMove", (int)KeyQueueMove1);
 	ConfigINI.Put_Int("Video", "Renderer", Renderer);
 	ConfigINI.Put_Int("Video", "CursorScale", CursorScale);
 	ConfigINI.Put_Bool("Video", "VectorCursor", VectorCursor);
@@ -1191,7 +1231,22 @@ int OptionsClass::Get_Scroll_Method(void) const
 void OptionsClass::Apply_AutoSave(void)
 {
 	AutoSaveMinutes = std::clamp(AutoSaveMinutes, 1, 60);
+	AutoSaveCount = std::clamp(AutoSaveCount, 0, 9);
 	AutoSaveInterval = AutoSave ? AutoSaveMinutes * AUTOSAVE_FRAMES_PER_MINUTE : 0;
+	SaveManager.Autosave.Set_Slot_Count(AutoSaveCount);
 	SaveManager.Autosave.Set_Interval(AutoSaveInterval);
 	SaveManager.Autosave.Schedule(Frame);
+}
+
+
+void OptionsClass::Reset_Modifier_Keys(void)
+{
+	KeyForceMove1 = KN_LALT;
+	KeyForceMove2 = KN_LALT;
+	KeyForceAttack1 = KN_LCTRL;
+	KeyForceAttack2 = KN_LCTRL;
+	KeySelect1 = KN_LSHIFT;
+	KeySelect2 = KN_LSHIFT;
+	KeyQueueMove1 = KN_Q;
+	KeyQueueMove2 = KN_Q;
 }

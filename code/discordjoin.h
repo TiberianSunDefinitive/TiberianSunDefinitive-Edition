@@ -212,6 +212,7 @@ struct JsonValue
 size_t const MAX_FRAME_PAYLOAD = 16384;
 
 bool Parse_Json(std::string_view text, JsonValue & out);
+bool Parse_Json_Ex(std::string_view text, JsonValue & out, size_t max_bytes, int max_nodes, size_t max_string = 2048);
 std::string Json_Escape(std::string_view text);
 
 // Collects the bytes read from the pipe into frames: eight bytes of operation and length, then the
@@ -244,6 +245,8 @@ struct EventType
 	std::string Secret;
 	std::string UserId;
 	std::string UserName;
+	int ErrorCode = 0;
+	std::string ErrorMessage;
 };
 
 // Reads one frame's text. Anything not understood, or over a limit, is None.

@@ -65,11 +65,13 @@
 #include "always.h"
 
 #include "conquer.h"
+#include "accessoptions.h"
 #include "announceduckgame.h"
 
 #include "_keyboar.h"
 #include "_map.h"
 #include "_palette.h"
+#include "_rand.h"
 #include "_rules.h"
 #include "_source.h"
 #include "_surface.h"
@@ -78,6 +80,8 @@
 #include "_tooltip.h"
 #include "_wsproto.h"
 #include "autosave.h"
+#include "beacon.h"
+#include "bgfxbackend.h"
 #include "cctooltip.h"
 #include "chat.h"
 #include "chatspeech.h"
@@ -123,9 +127,11 @@
 #include "shellload.h"
 #include "sidebar.h"
 #include "sounddlg.h"
+#include "spawner.h"
 #include "stats.h"
 #include "surface.h"
 #include "tactical.h"
+#include "techtype.h"
 #include "theme.h"
 #include "video.h"
 #include "voc.h"
@@ -142,6 +148,7 @@
 #include <direct.h>
 #include <dos.h>
 #include <fcntl.h>
+#include <filesystem>
 #include <io.h>
 #include <share.h>
 #include <span>
@@ -220,6 +227,11 @@ void Ingame_Menu_Dialog(void)
 		 * The battlefield stays visible (paused) behind the menus, so it keeps its GPU cloud
 		 * shadows while they are up, frozen where the last tactical frame left them.
 		 */
+		struct ZoomPopupGuard {
+			ZoomPopupGuard(void) { Video_Set_Zoom_Popup(true); }
+			~ZoomPopupGuard(void) { Video_Set_Zoom_Popup(false); }
+		} const zoom_popup_guard;
+		(void)zoom_popup_guard;
 		Video_Hold_Cloud_Overlay(true);
 		Pause_Scenario();
 
@@ -518,6 +530,7 @@ void Main_Game(int argc, char * argv[])
 		Hide_Mouse();
 		ScenarioActive = false;
 		TacticalActive = false;
+		Clear_Destruction_Shake();
 		Ambience::End_Match();
 
 		DebugString("Game loop finished. Average FPS = %d\n", SecondsPassed ? TotalFrames / SecondsPassed : 0);
@@ -605,6 +618,7 @@ void Call_Back(void)
 		Spatial.Suspend();
 	}
 	Chat_Speech_Service();
+	ScreenCapture_Service();
 
 	/*
 	 * Network game maintenance.
@@ -1228,6 +1242,7 @@ void Go_Editor(bool flag)
  *=============================================================================================*/
 void Unselect_All(void)
 {
+	Beacon_Unselect();
 	while (CurrentObject.Count()) {
 		CurrentObject[0]->Unselect();
 	}
@@ -1416,6 +1431,19 @@ int Owner_From_Name(char const * text)
 }
 
 
+static DestructionShake::State _DestructionShake;
+
+static bool Destruction_Shake_Allowed(void)
+{
+	return(AccessOptions.ScreenShake && !Spawner_Frame_Checksum());
+}
+
+static int Pick_Destruction_Offset(int min_v, int max_v)
+{
+	return(NonCriticalRandomNumber(min_v, max_v));
+}
+
+
 /***********************************************************************************************
  * Shake_The_Screen -- Dispatcher that shakes the screen.                                      *
  *                                                                                             *
@@ -1432,7 +1460,92 @@ int Owner_From_Name(char const * text)
  *=============================================================================================*/
 void Shake_The_Screen(int shakes)
 {
-	//
+	Shake_The_Screen(shakes, NULL);
+}
+
+
+void Shake_The_Screen(int shakes, TechnoTypeClass const * type)
+{
+	bool const can_shake = (type != NULL) ? type->CanShakeScreen : true;
+	int const min_x = (type != NULL) ? type->ShakeScreenMinX : DestructionShake::DEFAULT_MIN_X;
+	int const max_x = (type != NULL) ? type->ShakeScreenMaxX : DestructionShake::DEFAULT_MAX_X;
+	int const min_y = (type != NULL) ? type->ShakeScreenMinY : DestructionShake::DEFAULT_MIN_Y;
+	int const max_y = (type != NULL) ? type->ShakeScreenMaxY : DestructionShake::DEFAULT_MAX_Y;
+	DestructionShake::Trigger(_DestructionShake, shakes, can_shake, min_x, max_x, min_y, max_y,
+		Destruction_Shake_Allowed(), Spawner_Render_Clock_Ms(), Pick_Destruction_Offset);
+}
+
+
+void Step_Destruction_Shake(void)
+{
+	DestructionShake::Step_If_Due(_DestructionShake, Destruction_Shake_Allowed(),
+		Spawner_Render_Clock_Ms(), Pick_Destruction_Offset);
+}
+
+
+void Destruction_Shake_Offset(int & dx, int & dy)
+{
+	DestructionShake::Read_Offset(_DestructionShake, Destruction_Shake_Allowed(), dx, dy);
+}
+
+
+void Clear_Destruction_Shake(void)
+{
+	_DestructionShake.Clear();
+}
+
+
+bool ScreenCapture_Path_Taken(char const * full_path)
+{
+	if (full_path == NULL || full_path[0] == '\0') {
+		return(true);
+	}
+	if (GetFileAttributesA(full_path) != INVALID_FILE_ATTRIBUTES) {
+		return(true);
+	}
+	return(Backend_Is_Screenshot_Path_Pending(full_path));
+}
+
+
+bool ScreenCapture_Ensure_Directory(char const * full_path)
+{
+	if (full_path == NULL || full_path[0] == '\0') {
+		return(false);
+	}
+	std::filesystem::path const dir = std::filesystem::path(full_path).parent_path();
+	if (dir.empty()) {
+		return(true);
+	}
+	std::error_code ec;
+	std::filesystem::create_directories(dir, ec);
+	return(!ec && std::filesystem::is_directory(dir, ec));
+}
+
+
+bool ScreenCapture_Request_Png(char const * full_path, char const * short_name)
+{
+	Video_Mark_Dirty();
+	return(Backend_Request_Screenshot_Report(full_path, short_name));
+}
+
+
+void ScreenCapture_Show_Message(bool ok, char const * short_name)
+{
+	std::string const msg = Image_Format_Screenshot_Message(ok, Fetch_String(TXT_SCREENSHOT_SAVED), Fetch_String(TXT_SCREENSHOT_FAILED), short_name);
+	int const scheme = (PlayerPtr != NULL) ? PlayerPtr->Scheme : 0;
+	Session.Messages.Add_Message(NULL, 0, msg.c_str(), scheme,
+		TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), TICKS_PER_SECOND * 4);
+	Map.Flag_To_Redraw();
+}
+
+
+void ScreenCapture_Service(void)
+{
+	bool ok = false;
+	std::string display_name;
+	while (Backend_Take_Screenshot_Status(ok, display_name)) {
+		ScreenCapture_Show_Message(ok, display_name.c_str());
+	}
 }
 
 

@@ -23,7 +23,56 @@
 #include "point.h"
 #include "rect.h"
 
+#include <cctype>
+#include <cstddef>
+#include <cstring>
+#include <string>
+
+inline constexpr std::size_t HUD_CAMEO_MIN_DIM = 16u;
+inline constexpr std::size_t HUD_CAMEO_MAX_DIM = 2048u;
+inline constexpr std::size_t HUD_CAMEO_BUDGET_BYTES = 96u * 1024u * 1024u;
+
+/// Normalizes a cameo path or filename into an uppercase filename stem without directories or extension.
+inline std::string Hud_Normalize_Cameo_Stem(char const * filename)
+{
+	if (filename == nullptr || filename[0] == '\0') {
+		return(std::string());
+	}
+	char const * slash = std::strrchr(filename, '\\');
+	char const * slash2 = std::strrchr(filename, '/');
+	char const * base = (slash != nullptr && (slash2 == nullptr || slash > slash2)) ? slash + 1 : ((slash2 != nullptr) ? slash2 + 1 : filename);
+	std::string stem(base);
+	std::size_t const dot = stem.find_last_of('.');
+	if (dot != std::string::npos) {
+		std::string ext = stem.substr(dot);
+		for (char & c : ext) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+		if (ext == ".SHP" || ext == ".PNG" || ext == ".PCX") {
+			stem.resize(dot);
+		}
+	}
+	if (stem.empty() || stem.size() >= 64) {
+		return(std::string());
+	}
+	for (char & c : stem) {
+		c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+	}
+	return(stem);
+}
+
+/// Returns true when decoded bitmap cameo dimensions are valid for native-resolution caching.
+inline bool Hud_Cameo_Dimensions_Valid(int width, int height)
+{
+	return(width >= static_cast<int>(HUD_CAMEO_MIN_DIM)
+		&& width <= static_cast<int>(HUD_CAMEO_MAX_DIM)
+		&& height >= static_cast<int>(HUD_CAMEO_MIN_DIM)
+		&& height <= static_cast<int>(HUD_CAMEO_MAX_DIM));
+}
+
+class CommandClass;
 struct VQHandle;
+
+/// Finds a registered command by its unique name.
+CommandClass const * Find_Command(char const * name);
 
 /// Is the v2 HUD in use? False when the v2 canvas cannot draw, which leaves the old sidebar.
 bool Hud_Active(void);

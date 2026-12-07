@@ -13,14 +13,22 @@
 #define COLLAPSEFX_H
 
 /*
- * Building collapse (GPU world view, render only; docs/_triage/plan-building-destruction.md). A structure the
- * player saw die goes on being drawn from its last picture (the body with its bib, factory door, every animation
- * and upgrade at its own place, and a voxel turret), which sinks into its footprint in vertical bands while dust
- * rolls out round its base, pieces are flung off and smoke rises from the wreck (collapsemath.h). The simulation removes the
- * structure as before; nothing here is saved or read by it. Option "Building collapse" ([Video] BuildingCollapse).
+ * Building and vehicle destruction (GPU world view, render only; docs/_triage/plan-building-destruction.md).
+ * A structure the player saw die goes on being drawn from its last picture (the body with its bib, factory
+ * door, every animation and upgrade at its own place, and a voxel turret) across four archetype- and cause-driven
+ * destruction modes (collapsemath.h): outward ballistic chunk blowout (COLLAPSE_BLOWOUT), mid-height tower shear
+ * & sideways topple (COLLAPSE_TOPPLE), staggered cook-off & inward industrial implosion (COLLAPSE_IMPLODE), and
+ * enhanced progressive vertical collapse (COLLAPSE_SINK), plus kind-specific electrical, Tiberium, capacitor,
+ * and C4 ignition visuals and dynamic GPU lights. The simulation removes the structure as before; nothing here
+ * is saved or read by it. Option "Building collapse" ([Video] BuildingCollapse).
  */
 
+class AircraftClass;
 class BuildingClass;
+class Coord;
+class Matrix3D;
+class UnitClass;
+class WarheadTypeClass;
 
 namespace CollapseFX
 {
@@ -28,7 +36,25 @@ namespace CollapseFX
 	// where the player can see it. Write-only render state; reads no random numbers and changes nothing the
 	// simulation reads.
 	void Building_Removed(BuildingClass const & building);
-	// Tactical::Render after Draw_Objects, GPU world view: the collapsing pictures, their dust and pieces.
+	// UnitClass::Take_Damage, as a vehicle/walker without DeathFrames dies (Strength <= 0): plays render-only
+	// archetype physics, turret blow-off, HMEC multi-layer / sprite waist-shear topples, Option 3A smoldering land
+	// husks, elemental warhead deaths, or reactive ice/water/shore/swamp sinking ([Video] VehicleDestruction).
+	void Unit_Removed(UnitClass const & unit, WarheadTypeClass const * warhead);
+	// AircraftClass::Take_Damage / FlyLocomotionClass::Movement_AI: track falling aircraft spiral, GPU fire & smoke
+	// ribbons, and post-impact airframe breakup or reactive water/ice plunge (100% render-only).
+	void Aircraft_Crashing(AircraftClass const & aircraft, WarheadTypeClass const * warhead);
+	void Aircraft_Impacted(AircraftClass const & aircraft, WarheadTypeClass const * warhead);
+	void Update_Aircraft_Crash(AircraftClass const & aircraft, Coord const & render_coord, Matrix3D & in_out_matrix);
+	// UnitClass::Per_Cell_Process / MapClass::Break_Ice / UnitClass::AI / Draw_It: render-only tracking and reactive
+	// ice/water/shore/swamp spray, steam, bubbles, ice floes, oil slick, and tilt during live IsSinking.
+	void Note_Live_Sinking(UnitClass const & unit);
+	void Unit_Sinking_Ended(UnitClass const & unit);
+	void Live_Sink_Matrix_Adjust(UnitClass const & unit, Matrix3D & in_out_matrix);
+	void Draw_Live_Sinking(UnitClass const & unit);
+	// Tactical::Render light pass (inside _GpuLights): dynamic GPU flash lights for dying vehicles and
+	// collapsing structures (electrical arcs, Tiberium surges, capacitor discharges, cook-offs, C4 ignition).
+	void Add_Lights(void);
+	// Tactical::Render after Draw_Objects, GPU world view: the collapsing pictures, chunks, dust and effects.
 	void Draw(void);
 	// A new scenario or a load: forget every collapse.
 	void Clear(void);

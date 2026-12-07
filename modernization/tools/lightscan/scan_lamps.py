@@ -6,6 +6,11 @@
 # Usage: py -I scan_lamps.py <graphics dir> <vehiclelights_data.h> <out header> [art.ini ...]
 import os, re, struct, sys
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import mix_assets
+
 gfx, defs_path, out = sys.argv[1], sys.argv[2], sys.argv[3]
 arts = sys.argv[4:]
 
@@ -30,22 +35,13 @@ SHP = {
 }
 INFANTRY_SHARE = 0.85          # Infantry helmet lamp: this share of the standing sprite's height.
 
-art = {}
-for path in arts:
-    cur = None
-    for line in open(path, encoding='latin-1'):
-        line = line.split(';')[0].strip()
-        m = re.match(r'\[(.+?)\]', line)
-        if m:
-            cur = m.group(1).upper(); art.setdefault(cur, {}); continue
-        if cur and '=' in line:
-            k, v = [s.strip() for s in line.split('=', 1)]
-            art[cur][k] = v
+lib = mix_assets.AssetLibrary(gfx, here=HERE)
+art = mix_assets.merge_art_sources(arts, lib)
+rules = mix_assets.merge_rule_sources([], lib)
 
 
-def vxl(path):
-    d = open(path, 'rb').read()
-    if d[:15] != b'Voxel Animation':
+def vxl_bytes(d):
+    if not d or d[:15] != b'Voxel Animation':
         return None
     nl = struct.unpack_from('<I', d, 20)[0]
     bsize = struct.unpack_from('<I', d, 28)[0]
@@ -76,10 +72,9 @@ def vxl(path):
     return secs
 
 
-def hva(path, count):
-    if not os.path.exists(path):
+def hva_bytes(d, count):
+    if not d:
         return [None] * count
-    d = open(path, 'rb').read()
     nf, ns = struct.unpack_from('<2I', d, 16)
     base = 24 + 16 * ns
     return [struct.unpack_from('<12f', d, base + 48 * i) for i in range(min(ns, count))] + [None] * max(0, count - ns)
@@ -87,13 +82,11 @@ def hva(path, count):
 
 def model_points(image):
     """Every voxel of the model as (x, y, z, colour) in leptons, x forward, y left, z up."""
-    p = os.path.join(gfx, 'voxels', image, image + '.VXL')
-    if not os.path.exists(p):
-        return None
-    secs = vxl(p)
+    vd, hd, _src = lib.find_vxl_hva(image)
+    secs = vxl_bytes(vd)
     if not secs:
         return None
-    mats = hva(p[:-4] + '.HVA', len(secs))
+    mats = hva_bytes(hd, len(secs))
     pts = []
     for sec, m in zip(secs, mats):
         xs, ys, zs = sec['size']
@@ -126,12 +119,9 @@ def place(lit):
 
 
 def shp(image):
-    p = os.path.join(gfx, 'units', image, image + '.SHP', image + '.SHP.SHP')
-    if not os.path.exists(p):
-        p = os.path.join(gfx, 'infantry', image, image + '.SHP', image + '.SHP.SHP')
-    if not os.path.exists(p):
+    d, _src = lib.find_shp(image, cats=('units', 'infantry'))
+    if not d:
         return None
-    d = open(p, 'rb').read()
     _, W, H, n = struct.unpack_from('<4H', d, 0)
     frames = []
     for i in range(n):
@@ -262,7 +252,7 @@ for line in open(defs_path):
     if not m:
         continue
     name, head_fwd, head_half, flags, image = m.group(1), int(m.group(2)), int(m.group(3)), int(m.group(4)), m.group(5)
-    if flags & (1 | 16):
+    if flags & (1 | 16 | 32):
         continue
     if name in SHP:
         r = shp_lamp(SHP[name])
@@ -272,7 +262,8 @@ for line in open(defs_path):
         rows.append((name, f if found else head_fwd, s, h, tur, found, pair, 0, 'shp %s, %d facings' % (SHP[name]['image'], n) if found else 'shp bounds'))
         continue
     if image == 'infantry':
-        frames = shp(name)
+        inf_img = rules.get(name, {}).get('Image', art.get(name.upper(), {}).get('Image', name)).upper()
+        frames = shp(inf_img)
         if frames:
             tops = [min(y for (_, y) in frames[k]) for k in range(8) if frames[k]]
             h = -min(tops) / ZPIX * INFANTRY_SHARE
@@ -293,7 +284,7 @@ for line in open(defs_path):
             tl = lamps_in(tpts)
             if tl:
                 lit, tur = tl, True
-                pivot = int(art.get(image, {}).get('TurretOffset', '0'))
+                pivot = int(art.get(image, art.get(name.upper(), {})).get('TurretOffset', '0'))
     if lit and place(lit)[2] < 10.0:
         lit = []        # Below the hull's floor (JEEP's two-section model): not a lamp.
     if lit:

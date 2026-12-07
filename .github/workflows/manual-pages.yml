@@ -17,7 +17,7 @@ on:
       - "CMakeLists.txt"
       - ".github/workflows/manual-pages.yml"
   push:
-    branches: [main]
+    branches: [main, modernization]
     paths:
       - "manual/**"
       - "README.md"

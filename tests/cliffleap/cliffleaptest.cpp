@@ -110,12 +110,43 @@ int main()
 	Find_Links(wet_grid.Width, wet_grid.Height, 4, wet_grid, wet_links);
 	Check(wet_links.empty(), "no link ends on water, a bridge or blocked ground");
 
-	// A cliff wider than SPAN_MAX cells is not leapt.
+	// Cliffs up to SPAN_MAX (4) are leapt; cliffs wider than SPAN_MAX cells are not leapt.
+	char const * const span4[] = {"0###4"};
+	Grid const span4_grid(5, 1, span4);
+	std::vector<Link> span4_links;
+	Find_Links(span4_grid.Width, span4_grid.Height, 4, span4_grid, span4_links);
+	Check(span4_links.size() == 1 && span4_links[0].Span == 4 && span4_links[0].HighX == 4, "a cliff spanning four cells is linked under SPAN_MAX=4");
+
+	// When a hover unit's probe marks shallow water/ice open at level 0, links attach there too.
+	char const * const hover_shore[] = {"0#44"};
+	Grid const hover_grid(4, 1, hover_shore);
+	std::vector<Link> hover_links;
+	Find_Links(hover_grid.Width, hover_grid.Height, 4, hover_grid, hover_links);
+	Check(hover_links.size() == 1 && hover_links[0].LowX == 0 && hover_links[0].HighX == 2,
+		"open water/ice landing cells link when the probe accepts them");
+
 	char const * const wide[] = {"0####4"};
 	Grid const wide_grid(6, 1, wide);
 	std::vector<Link> wide_links;
 	Find_Links(wide_grid.Width, wide_grid.Height, 8, wide_grid, wide_links);
-	Check(wide_links.empty(), "a cliff face wider than three cells is not leapt");
+	Check(wide_links.empty(), "a cliff face wider than four cells is not leapt");
+
+	// Per-cell CSR outgoing neighbor index (virtual A* edges) covers rises, drops, and multi-edge takeoffs.
+	std::vector<int> offsets;
+	std::vector<OutEdge> out_edges;
+	std::vector<Link> const multi = {
+		Link{2, 2, 2, 0, 4, 0, 2},	// (2,2) <-> (2,0)
+		Link{2, 2, 5, 2, 4, 2, 3},	// (2,2) <-> (5,2)
+	};
+	Build_Cell_Index(6, multi, offsets, out_edges);
+	int const c22_idx = 2 * 6 + 2;
+	int const c20_idx = 0 * 6 + 2;
+	Check(offsets[c22_idx + 1] - offsets[c22_idx] == 2
+		&& out_edges[offsets[c22_idx]].Rising && out_edges[offsets[c22_idx] + 1].Rising,
+		"low corner cell indexes both rising virtual leap edges in link order");
+	Check(offsets[c20_idx + 1] - offsets[c20_idx] == 1
+		&& !out_edges[offsets[c20_idx]].Rising && out_edges[offsets[c20_idx]].ToX == 2 && out_edges[offsets[c20_idx]].ToY == 2,
+		"high cliff edge indexes its downward drop neighbor with flipped direction");
 
 	// Zones: 0 below, 1 on the plateau, 2 an island no link reaches. Normal units keep three zones.
 	Joiner join(3);

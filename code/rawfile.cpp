@@ -136,11 +136,12 @@ RawFileClass::RawFileClass(char const * filename) :
 	BiasStart(0),
 	BiasLength(-1),
 	Handle(NULL_HANDLE),
-	Filename(filename),
+	Filename(NULL),
 	Date(0),
 	Time(0),
 	Allocated(false)
 {
+	Set_Name(filename);
 }
 
 

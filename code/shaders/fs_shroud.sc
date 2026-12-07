@@ -127,8 +127,6 @@ void main()
 		vec2 lo = (u_shInner.xz - w) / max(u_shInner.xz - u_shOuter.xz, vec2_splat(1.0));
 		vec2 hi = (w - u_shInner.yw) / max(u_shOuter.yw - u_shInner.yw, vec2_splat(1.0));
 		vec2 t = max(max(lo, hi), vec2_splat(0.0));
-		// The mask's alpha closes the bottom earlier where high ground at the foot of the map runs out of cells.
-		t.y = max(t.y, m.a);
 		border = smoothstep(0.0, 1.0, min(length(t), 1.0));
 	} else if (u_shBorder.z > 0.5) {
 		// Without the soft edge: the straight cut at the edge box, fading in over the border width.

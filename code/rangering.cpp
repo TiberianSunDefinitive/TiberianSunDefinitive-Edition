@@ -1024,7 +1024,7 @@ bool Em_Targeting(void)
 bool Qualify_Em(BuildingClass * building, Pick & pick)
 {
 	if (building == NULL || building->IsInLimbo || building->Class == NULL || !building->Class->IsEMPulseCannon
-		|| building->House != PlayerPtr || !building->Is_Powered_On()) {
+		|| building->House != PlayerPtr || !building->Is_Weapon_Powered_On(0)) {
 		return(false);
 	}
 	WeaponDataStruct const * data = building->Get_Class_Weapon_Data();

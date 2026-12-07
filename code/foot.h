@@ -313,6 +313,9 @@ class FootClass : public TechnoClass
 		/// Starts the abandon-chase timer afresh, as an order from the owner does.
 		void Restart_Approach(void);
 
+		/// <summary>Re-issues NavCom to the locomotor once EMP stun or prone paralysis ends if it was dropped or ignored.</summary>
+		void Resume_Destination_After_Stun(void);
+
 		/// Can this unit's movement zone reach a cell from which the weapon reaches TarCom?
 		/// Terrain only: units in the way, shroud and the target's motion do not count.
 		bool Can_Reach_Fire_Position(int weapon);
@@ -526,12 +529,15 @@ class FootClass : public TechnoClass
 		virtual bool Can_Demolish(void) const override;
 		bool Is_Recruitable(HouseClass const * house=NULL) const;
 		bool Is_On_Priority_Mission(void) const;
+		/// <summary>Reports whether blocked movement may stop early within CloseEnoughDistance.</summary>
+		bool Allows_Close_Enough_Stop(void) const;
 		virtual bool Is_Moving_Onto_Bridge(void) const override;
 		virtual bool Occupies_Cells(void) const override {return(IsOccupyingCell);};
 		virtual void Delete_Me(void) override;
 		virtual bool Should_Delete_Off_Map(void);
 		virtual bool Is_Considered_Slow(void);
 		virtual bool Deploy_To_Fire(void) const {return(false);};
+		virtual bool Is_Actively_Working(void) const {return(false);};
 
 		/*
 		**	Coordinate inquiry functions. These are used for both display and
@@ -553,6 +559,11 @@ class FootClass : public TechnoClass
 		virtual bool Start_Driver(Coord & headto);
 		virtual bool Stop_Driver(void);
 		virtual void Assign_Destination(AbstractClass * target, bool = true) override;
+		bool Is_Harvester(void) const;
+		bool Yield_To_Priority_Mover(FootClass const * mover, Cell const & blocked_cell, FacingType preferred_dir = FACING_NONE);
+		bool Request_Priority_Yield_At(Cell const & cell, bool on_bridge) const;
+		bool Handle_Tunnel_Entry_Block(Coord const & dest_coord);
+		bool Advance_Or_Clear_Destination(void);
 		virtual bool Enter_Idle_Mode(bool initial=false, bool = true) override;
 		virtual bool Is_Allowed_To_Leave_Map(void) const override;
 		virtual bool Is_Docked_For_Repair(void);

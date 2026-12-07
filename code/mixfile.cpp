@@ -56,10 +56,11 @@
 #include "pkstraw.h"
 #include "shastraw.h"
 #include "xstraw.h"
-#include <string>
-#include <vector>
-#include <unordered_map>
 #include <cctype>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 
 //template<class T> int Compare(T const *obj1, T const *obj2) {
@@ -177,6 +178,9 @@ MixFileClass::MixFileClass(char const * filename, PKey const * key) :
 	**	extended format may have extra options or data layout.
 	*/
 	int got = straw->Get(&alternate, sizeof(alternate));
+	if (got != (int)sizeof(alternate)) {
+		return;
+	}
 
 	/*
 	**	Detect if this is an extended mixfile. If so, then see if it is encrypted
@@ -192,11 +196,20 @@ MixFileClass::MixFileClass(char const * filename, PKey const * key) :
 			pstraw.Get_From(&fstraw);
 			straw = &pstraw;
 		}
-		straw->Get(&fileheader, sizeof(fileheader));
+		if (straw->Get(&fileheader, sizeof(fileheader)) != (int)sizeof(fileheader)) {
+			return;
+		}
 
 	} else {
 		memmove(&fileheader, &alternate, sizeof(alternate));
-		straw->Get(((char*)&fileheader)+sizeof(alternate), sizeof(fileheader)-sizeof(alternate));
+		int const remaining = (int)(sizeof(fileheader) - sizeof(alternate));
+		if (straw->Get(((char*)&fileheader)+sizeof(alternate), remaining) != remaining) {
+			return;
+		}
+	}
+
+	if (fileheader.count < 0 || fileheader.size < 0) {
+		return;
 	}
 
 	Count = fileheader.count;
@@ -206,8 +219,19 @@ MixFileClass::MixFileClass(char const * filename, PKey const * key) :
 	**	Load up the offset control array. If RAM is exhausted, then the mixfile is invalid.
 	*/
 	HeaderBuffer = new SubBlock [Count];
-	if (HeaderBuffer == NULL) return;
-	straw->Get(HeaderBuffer, Count * sizeof(SubBlock));
+	if (HeaderBuffer == NULL) {
+		Count = 0;
+		DataSize = 0;
+		return;
+	}
+	int const header_bytes = Count * (int)sizeof(SubBlock);
+	if (header_bytes > 0 && straw->Get(HeaderBuffer, header_bytes) != header_bytes) {
+		delete [] HeaderBuffer;
+		HeaderBuffer = NULL;
+		Count = 0;
+		DataSize = 0;
+		return;
+	}
 
 	/*
 	**	The start of the embedded mixfile data will be at the current file offset.
@@ -294,6 +318,17 @@ MixFileClass::~MixFileClass(void)
 }
 
 
+bool MixFileClass::Contains_Cached_Pointer(void const * ptr) const
+{
+	if (ptr == NULL || Data == NULL || DataSize <= 0) {
+		return(false);
+	}
+	uintptr_t const addr = reinterpret_cast<uintptr_t>(ptr);
+	uintptr_t const base = reinterpret_cast<uintptr_t>(Data);
+	return(addr >= base && addr < base + static_cast<uintptr_t>(DataSize));
+}
+
+
 /***********************************************************************************************
  * MixFileClass::Retrieve -- Retrieves a pointer to the specified data file.                   *
  *                                                                                             *
@@ -358,19 +393,12 @@ void const * MixFileClass::Retrieve_Or_Loose(char const * filename)
 }
 
 
-void const * MixFileClass::Retrieve_From(char const * mixname, char const * filename, PKey const * key)
+void * MixFileClass::Copy_From(char const * mixname, char const * filename, PKey const * key)
 {
 	if (mixname == NULL || filename == NULL || *mixname == '\0' || *filename == '\0') return(NULL);
 
-	static std::unordered_map<std::string, void const *> _copies;
 	std::string real(filename);
 	for (char & c : real) c = (char)toupper((unsigned char)c);
-	std::string id(mixname);
-	for (char & c : id) c = (char)toupper((unsigned char)c);
-	id += '/';
-	id += real;
-	auto found = _copies.find(id);
-	if (found != _copies.end()) return(found->second);
 
 	// A mixfile opened here is closed again before returning, so other lookups never see it.
 	MixFileClass * owner = Finder(mixname);
@@ -407,7 +435,25 @@ void const * MixFileClass::Retrieve_From(char const * mixname, char const * file
 		}
 	}
 	delete opened;
+	return(data);
+}
 
+
+void const * MixFileClass::Retrieve_From(char const * mixname, char const * filename, PKey const * key)
+{
+	if (mixname == NULL || filename == NULL || *mixname == '\0' || *filename == '\0') return(NULL);
+
+	static std::unordered_map<std::string, void const *> _copies;
+	std::string real(filename);
+	for (char & c : real) c = (char)toupper((unsigned char)c);
+	std::string id(mixname);
+	for (char & c : id) c = (char)toupper((unsigned char)c);
+	id += '/';
+	id += real;
+	auto found = _copies.find(id);
+	if (found != _copies.end()) return(found->second);
+
+	void * data = Copy_From(mixname, real.c_str(), key);
 	_copies[id] = data;
 	if (data != NULL) Tc32_On_Shp_Retrieved(real.c_str(), data);
 	return(data);

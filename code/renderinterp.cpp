@@ -12,18 +12,23 @@
 #include "renderinterp.h"
 
 #include "bgfxbackend.h"
+#include "devoptions.h"
 #include "turretsink.h"
 #include "display.h"
 #include "framesmooth.h"
 #include "gameclock.h"
 #include "globals.h"
 #include "idleanim.h"
+#include "ilocos.h"
 #include "layer.h"
 #include "goptions.h"
 #include "object.h"
 #include "spawner.h"
 #include "techno.h"
 #include "turnsmooth.h"
+#include "unit.h"
+#include "unittype.h"
+#include "wheel.h"
 #include "win.h"
 
 #include "special.hh"
@@ -108,7 +113,7 @@ namespace
 	bool Is_Interpolated_Kind(RTTIType rtti)
 	{
 		// Projectiles too: shells and missiles glide between ticks instead of stepping.
-		return(rtti == RTTI_UNIT || rtti == RTTI_INFANTRY || rtti == RTTI_AIRCRAFT || rtti == RTTI_BULLET);
+		return(FrameSmooth::Is_Interpolated_Kind(rtti));
 	}
 
 
@@ -300,25 +305,42 @@ bool RenderInterp::Lerp(ObjectClass const * object, Coord & coord, unsigned shor
 		Lerp_Int(prev.Y, curr.Y, alpha),
 		Lerp_Int(prev.Z, curr.Z, alpha));
 
+	bool is_wheeled_car = false;
+	if (object->RTTI == RTTI_UNIT) {
+		UnitClass const * unit = static_cast<UnitClass const *>(object);
+		is_wheeled_car = unit->Class != nullptr
+			&& unit->Class->Locomotor == CLSID_WheeledLocomotion
+			&& !unit->Class->IsTrain
+			&& unit->CurrentTube < 0
+			&& unit->HeightAGL == 0
+			&& !unit->IsFalling
+			&& !unit->IsTethered
+			&& WheeledLocomotionClass::Car_Mode_Allowed();
+	}
+
 	unsigned short body_angle = Lerp_Angle(prev_state.Body, curr_state.Body, alpha);
 
 	/*
 	 * Smooth turning: a moving vehicle follows a spline through its tick positions and heads along its
-	 * tangent. The drawn point stays in a cell the vehicle occupies at one of the two ticks.
+	 * tangent. The drawn point stays continuously clamped inside a cell the vehicle occupies. A car-mode
+	 * wheeled vehicle already moves along a smooth curve in the simulation, so it is only interpolated.
 	 */
-	if (Options.SmoothTurning && object->RTTI == RTTI_UNIT && Backend_Get_Visual_Mode() != VISUAL_MODE_CLASSIC_1999
+	if (!is_wheeled_car && Options.SmoothTurning && object->RTTI == RTTI_UNIT && Backend_Get_Visual_Mode() != VISUAL_MODE_CLASSIC_1999
 		&& !Spawner_Frame_Checksum() && (prev.X != curr.X || prev.Y != curr.Y)) {
 		Coord const & older = older_state.At;
+		TurnSmooth::Vec const linear{double(coord.X), double(coord.Y)};
 		TurnSmooth::PathSample const sample = TurnSmooth::Sample_Path(
 			TurnSmooth::Vec{double(older.X), double(older.Y)}, has_older,
 			TurnSmooth::Vec{double(prev.X), double(prev.Y)}, TurnSmooth::Vec{double(curr.X), double(curr.Y)}, alpha);
-		Coord drawn = coord;
-		drawn.X = static_cast<int>(std::lround(sample.Point.X));
-		drawn.Y = static_cast<int>(std::lround(sample.Point.Y));
-		Cell const cell = drawn.As_Cell();
-		if (cell == prev.As_Cell() || cell == curr.As_Cell()) {
-			coord = drawn;
-		}
+		Cell const prev_cell = prev.As_Cell();
+		Cell const curr_cell = curr.As_Cell();
+		Cell const older_cell = older.As_Cell();
+		TurnSmooth::Vec const clamped = TurnSmooth::Smooth_Cell_Clamp(
+			linear, sample.Point,
+			prev_cell.X, prev_cell.Y, curr_cell.X, curr_cell.Y,
+			has_older, older_cell.X, older_cell.Y);
+		coord.X = static_cast<int>(std::lround(clamped.X));
+		coord.Y = static_cast<int>(std::lround(clamped.Y));
 		double const step = std::hypot(double(curr.X - prev.X), double(curr.Y - prev.Y));
 		body_angle = TurnSmooth::Tangent_Heading(body_angle, sample.Tangent, step);
 	}

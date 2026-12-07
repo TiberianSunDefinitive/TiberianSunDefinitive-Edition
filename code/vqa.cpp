@@ -15,15 +15,20 @@
 
 #include "vqa.h"
 
+#include "_keyboar.h"
 #include "ccfile.h"
 #include "dbgprint.h"
 #include "globals.h"
 #include "goptions.h"
 #include "mixfile.h"
+#include "movie.h"
 #include "movies.h"
+#include "mp4movie.h"
+#include "overlayhost.h"
 #include "session.h"
 #include "unvqtblc.h"
 #include "vector.h"
+#include "video.h"
 #include "vqoption.h"
 #include "win.h"
 
@@ -47,13 +52,17 @@ bool VQA_Message_Handler(void)
 {
 	MSG msg;
 
-	if (PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE)) {
+	while (PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE)) {
 		if (GetMessage(&msg, NULL, 0, 0)) {
 			TranslateMessage(&msg);
 			DispatchMessage(&msg);
 		} else {
 			return(false);
 		}
+	}
+	Overlay_Poll();
+	if (Overlay_Needs_Present()) {
+		Video_Present_Keepalive();
 	}
 	return(true);
 }
@@ -217,11 +226,16 @@ VQAClass::VQAClass(char const * filename, int flags, VQA_SURF_LOCK_CALLBACK surf
 	IsAdvanceReady = false;
 	RawSink = NULL;
 	RawGeneration = 0;
+	Mp4 = NULL;
 }
 
 
 VQAClass::~VQAClass(void)
 {
+	if (Mp4 != NULL) {
+		delete Mp4;
+		Mp4 = NULL;
+	}
 	Hicolor_Clear_Table();
 }
 
@@ -347,6 +361,24 @@ long VQAClass::CacheHandler(long action, void * buffer, long nbytes)
  *=========================================================================*/
 bool VQAClass::Open_And_Load_Buffers(void)
 {
+	if (!(Flags & VQACF_NO_MP4) && RawSink == NULL && !Movie_Parity_Wanted()) {
+		std::wstring const mp4_path = Mp4Movie_Find_Path(Filename);
+		if (!mp4_path.empty()) {
+			Mp4MoviePlayer * player = new Mp4MoviePlayer();
+			if (player->Open(mp4_path, Config.Volume, Get_Option(OPTION_NO_AUDIO) == false)) {
+				Mp4 = player;
+				Width = Mp4->Width();
+				Height = Mp4->Height();
+				TotalFrames = Mp4->Total_Frames();
+				DesiredColorMode = 1;
+				IsOpen = true;
+				DebugString("VQAClass: Playing MP4 replacement for %s (%dx%d @ %dfps)\n",
+					Filename, Width, Height, Mp4->Frame_Rate());
+				return(true);
+			}
+			delete player;
+		}
+	}
 
 	//
 	// Open the VQA file, allocate the buffers for this VQ instance, and pre-
@@ -386,6 +418,9 @@ int VQAClass::Get_VQA_Version(void) const
 /// </summary>
 int VQAClass::Get_Frame_Rate(void) const
 {
+	if (Mp4 != NULL) {
+		return(Mp4->Frame_Rate());
+	}
 	if (Handle != NULL) {
 		return(((VQAHandleP *)Handle)->Header.FPS);
 	}
@@ -398,6 +433,9 @@ int VQAClass::Set_VQA_Volume(int vol)
 	int old = Config.Volume;
 	if (vol != -1) {
 		Config.Volume = vol;
+		if (Mp4 != NULL) {
+			Mp4->Set_Volume(vol);
+		}
 	}
 	return(old);
 }
@@ -454,6 +492,13 @@ bool VQAClass::Set_Loop(int start, int end, int iterations)
  *=========================================================================*/
 void VQAClass::Seek_To_Frame(int frame)
 {
+	if (Mp4 != NULL) {
+		if (frame == 0 && CurrentFrame != 0) {
+			Mp4->Reset();
+			CurrentFrame = 0;
+		}
+		return;
+	}
 	if (frame == (int)CurrentFrame) {
 		return;
 	}
@@ -492,6 +537,54 @@ bool VQAClass::Seek_To_Stored_Frame(void)
  *=========================================================================*/
 int VQAClass::Play_VQA(int last_frame_to_play, bool nobreakout)
 {
+	if (Mp4 != NULL) {
+		auto lock_cb = [](void * ctx) -> void * { return(static_cast<VQAClass *>(ctx)->Handle_Lock_Event()); };
+		auto unlock_cb = [](void * ctx) -> bool { return(static_cast<VQAClass *>(ctx)->Handle_Unlock_Event()); };
+		auto draw_cb = [](void * ctx) {
+			VQAClass * self = static_cast<VQAClass *>(ctx);
+			if (self->SurfaceDrawCallback != NULL) {
+				self->SurfaceDrawCallback();
+			}
+		};
+		bool brokeout = false;
+		bool sleeping = false;
+		while (!brokeout) {
+			VQA_Message_Handler();
+			if (Overlay_Is_Active() || Overlay_Foreground_Is_Discord()) {
+				if (Keyboard != NULL) {
+					Keyboard->Clear();
+				}
+			} else if (IdleCallback != NULL && IdleCallback() && !nobreakout) {
+				brokeout = true;
+				break;
+			}
+			bool const overlay_pause = PauseOnFocusLoss && Overlay_Wants_Pause();
+			if (sleeping) {
+				if (!GameInFocus || overlay_pause) {
+					Sleep(Overlay_Needs_Present() ? 16 : (1000 / 30));
+					continue;
+				}
+				sleeping = false;
+				Resume_VQA();
+			}
+			if ((GameInFocus == true || !PauseOnFocusLoss) && !overlay_pause && !IsPaused) {
+				bool finished = false;
+				bool drew = Mp4->Walk(lock_cb, unlock_cb, draw_cb, this, finished);
+				CurrentFrame = Mp4->Current_Frame();
+				if (finished || (last_frame_to_play >= 0 && CurrentFrame > last_frame_to_play)) {
+					break;
+				}
+				if (!drew) {
+					Sleep(1);
+				}
+			} else if (!sleeping) {
+				sleeping = true;
+				Pause_VQA();
+			}
+		}
+		return(brokeout ? VQA_PLAY_USER_BREAK : VQA_PLAY_NO_ERROR);
+	}
+
 	long errval;
 
 	bool brokeout = false;
@@ -533,18 +626,23 @@ int VQAClass::Play_VQA(int last_frame_to_play, bool nobreakout)
 		}
 
 		//
-		// Check for Windows Messages.
+		// Check for Windows Messages and Discord overlay handoff.
 		//
 		VQA_Message_Handler();
 
-		if (IdleCallback != NULL && IdleCallback() && !nobreakout) {
+		if (Overlay_Is_Active() || Overlay_Foreground_Is_Discord()) {
+			if (Keyboard != NULL) {
+				Keyboard->Clear();
+			}
+		} else if (IdleCallback != NULL && IdleCallback() && !nobreakout) {
 			brokeout = true;
 			continue;
 		}
 
+		bool const overlay_pause = PauseOnFocusLoss && Overlay_Wants_Pause();
 		if (sleeping == true) {
-			if (!GameInFocus) {
-				Sleep((1000/30));
+			if (!GameInFocus || overlay_pause) {
+				Sleep(Overlay_Needs_Present() ? 16 : (1000/30));
 				continue;
 			} else {
 				sleeping = false;
@@ -553,7 +651,7 @@ int VQAClass::Play_VQA(int last_frame_to_play, bool nobreakout)
 			}
 		}
 
-		if ((GameInFocus == true || !PauseOnFocusLoss) && !IsPaused) {
+		if ((GameInFocus == true || !PauseOnFocusLoss) && !overlay_pause && !IsPaused) {
 
 			//
 			// Maybe draw another frame.
@@ -635,6 +733,31 @@ bool VQAClass::Advance_Frame(bool & finished)
 	static bool _state = false;
 	finished = false;
 
+	if (Mp4 != NULL) {
+		if (IsPaused && !Session.Play && SpecialDialog == SDLG_NONE && GameInFocus == true) {
+			IsPaused = false;
+			Mp4->Resume();
+		}
+		if (GameInFocus == true && !IsPaused) {
+			auto lock_cb = [](void * ctx) -> void * { return(static_cast<VQAClass *>(ctx)->Handle_Lock_Event()); };
+			auto unlock_cb = [](void * ctx) -> bool { return(static_cast<VQAClass *>(ctx)->Handle_Unlock_Event()); };
+			auto draw_cb = [](void * ctx) {
+				VQAClass * self = static_cast<VQAClass *>(ctx);
+				if (self->SurfaceDrawCallback != NULL) {
+					self->SurfaceDrawCallback();
+				}
+			};
+			bool drew = Mp4->Walk(lock_cb, unlock_cb, draw_cb, this, finished);
+			CurrentFrame = Mp4->Current_Frame();
+			return(drew);
+		}
+		if (!_state) {
+			Pause_VQA();
+			_state = true;
+		}
+		return(false);
+	}
+
 	if (!IsAdvanceReady) {
 		VQA_SetStop(Handle, TotalFrames);
 		if (PrimaryColorMode != -1) {
@@ -702,6 +825,11 @@ bool VQAClass::Advance_Frame(bool & finished)
  *=========================================================================*/
 void VQAClass::Pause_VQA(void)
 {
+	if (Mp4 != NULL) {
+		Mp4->Pause();
+		IsPaused = true;
+		return;
+	}
 	if (IsOpen) {
 		if (!IsPaused) {
 			VQA_Play(Handle, VQAMODE_PAUSE, 0);
@@ -713,6 +841,9 @@ void VQAClass::Pause_VQA(void)
 
 void VQAClass::Resume_VQA(void)
 {
+	if (Mp4 != NULL) {
+		Mp4->Resume();
+	}
 	IsPaused = false;
 }
 
@@ -733,6 +864,13 @@ void VQAClass::Resume_VQA(void)
  *=========================================================================*/
 void VQAClass::Close_And_Free_VQA(void)
 {
+	if (Mp4 != NULL) {
+		Mp4->Close();
+		delete Mp4;
+		Mp4 = NULL;
+		IsOpen = false;
+		return;
+	}
 	if (IsOpen) {
 		VQA_Close(Handle);
 	}
@@ -742,6 +880,12 @@ void VQAClass::Close_And_Free_VQA(void)
 
 void VQAClass::Reset_VQA(void)
 {
+	if (Mp4 != NULL) {
+		Mp4->Reset();
+		CurrentFrame = 0;
+		IsAdvanceReady = false;
+		return;
+	}
 	VQA_Reset(Handle);
 }
 
@@ -770,6 +914,10 @@ bool VQAClass::Set_Draw_Buffer(void * buffer, int buffer_width, int buffer_heigh
 	if (y_offset == -1) {
 		y_offset = 0;
 	}
+	if (Mp4 != NULL) {
+		Mp4->Set_Draw_Target(DrawBufferWidth, DrawBufferHeight, x_offset, y_offset, PrimaryColorMode);
+		return(true);
+	}
 	long rc = VQA_Set_DrawBuffer(Handle, (unsigned char *)buffer, buffer_width, buffer_height, x_offset, y_offset);
 	if (rc == VQAERR_NONE) {
 		return(true);
@@ -781,6 +929,9 @@ bool VQAClass::Set_Draw_Buffer(void * buffer, int buffer_width, int buffer_heigh
 void VQAClass::Set_Primary_Color_Mode(int mode)
 {
 	PrimaryColorMode = mode;
+	if (Mp4 != NULL) {
+		Mp4->Set_Draw_Target(-1, -1, -1, -1, mode);
+	}
 }
 
 

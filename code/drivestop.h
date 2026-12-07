@@ -36,4 +36,21 @@ namespace DriveStop
 		}
 		return(target_speed < deaccel ? target_speed : deaccel);
 	}
+
+
+	inline bool Should_Zero_Speed_On_Track_End(bool instant_straight_stop, int tracknum, bool arrived, bool dest_none)
+	{
+		return(instant_straight_stop && Is_Straight_Track(tracknum) && (arrived || dest_none));
+	}
+
+
+	// True when two 8-way headings are aligned within 45 degrees (convoy follow cone).
+	inline bool Is_Same_Heading_Facing(int a, int b)
+	{
+		if (a < 0 || a >= 8 || b < 0 || b >= 8) {
+			return(false);
+		}
+		int const diff = a > b ? a - b : b - a;
+		return((diff <= 1) || (8 - diff <= 1));
+	}
 }

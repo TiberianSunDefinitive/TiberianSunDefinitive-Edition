@@ -57,7 +57,7 @@ BLD = dict(APWR='NAAPWR', BRRK='GAPILE', CLCK='NASTLH', FIX='GADEPT', FSD='GAFIR
 
 # infantry: cameo -> (group, facing frame)
 INF = dict(E1=('E1', 3), E2=('E2', 3), E4=('E3', 3), ENGN=('ENGINEER', 4), GOST=('GHOST', 3), JJET=('JUMPJET', 4), MEDI=('MEDIC', 4),
-           CYBI=('CYBORG', 3), CYBC=('CYC2', 3), CHAM=('MHIJACK', 3), WEAT=('CHAMSPY', 3), UMAG=('UMAGON', 3))
+           CYBI=('CYBORG', 3), CYBC=('CYC2', 3), CHAM=('MHIJACK', 3), CSPY=('CHAMSPY', 3), UMAG=('UMAGON', 3))
 UNITS = dict(SMCH=('SMECH', 84), MMCH=('MMCH', 3), JUGG=('JUGGER', 3), LIMP=('LIMPED', 0), REAP=('REAPER', 4))
 # explicit per-cameo overrides: dict(frame=..) for buildings
 BFRAME = {}

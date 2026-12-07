@@ -24,6 +24,7 @@
 #include "mixfile.h"
 #include "mouse.h"
 #include "rulegate.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "super.h"
 #include "supportcheck.h"
@@ -33,6 +34,7 @@
 #include "houstype.h"
 #include "techtype.h"
 #include "tiberium.h"
+#include "vox.h"
 #include "warhead.h"
 #include "weapon.h"
 
@@ -142,6 +144,7 @@ SuperWeaponTypeClass::SuperWeaponTypeClass(char const * ininame) :
 	VoxCharging(VOX_NONE),
 	VoxImpatient(VOX_NONE),
 	VoxSuspend(VOX_NONE),
+	MissileLaunchedVoice(VOX_MISSILE_LAUNCH_DETECTED),
 	Type(SUPER_NONE),
 	Weapon(NULL),
 	RechargeTime(4500),
@@ -267,6 +270,9 @@ void SuperWeaponTypeClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(UpgradeStrength);
 		stream.Serialize(UpgradeArea);
 	}
+	if (stream.Version() >= SaveStamps::Wave_2000) {
+		stream.Serialize(MissileLaunchedVoice);
+	}
 }
 
 
@@ -294,6 +300,7 @@ void SuperWeaponTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(VoxCharging);
 	crc(VoxImpatient);
 	crc(VoxSuspend);
+	crc(MissileLaunchedVoice);
 	crc(IsPowered);
 	crc(RechargeTime);
 	crc(Type);
@@ -343,6 +350,10 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass const & ini)
 		VoxCharging = ini.Get_VoxType(IniName, "ChargingVoice", VoxCharging);
 		VoxImpatient = ini.Get_VoxType(IniName, "ImpatientVoice", VoxImpatient);
 		VoxSuspend = ini.Get_VoxType(IniName, "SuspendVoice", VoxSuspend);
+		if (ini.Is_Present(Name(), "MissileLaunchedVoice")) {
+			std::string const voice = ini.Get_String(Name(), "MissileLaunchedVoice", "");
+			MissileLaunchedVoice = Vox_From_Name(voice.c_str());
+		}
 
 		Action = ini.Get_ActionType(IniName, "Action", Action);
 		IsPowered = ini.Get_Bool(IniName, "IsPowered", IsPowered);

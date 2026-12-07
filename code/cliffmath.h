@@ -46,7 +46,7 @@ namespace Look {
 	static constexpr float SWAY_PX = 5.0f;				// Sideways wander of a slab.
 	static constexpr float SHUDDER_PX = 1.6f;			// Trembling amplitude in the lead-in, pixels.
 	static constexpr float SHUDDER_HZ = 30.0f;			// Trembling steps a second.
-	static constexpr float DEPTH_BIAS = 2.0f;			// Ghost depth units toward the viewer.
+	static constexpr float DEPTH_BIAS = 8.0f;			// Ghost depth units toward the viewer (clears replacement slope ZData).
 	static constexpr int MAX_GHOST_PIECES = 64;			// Cells of old face kept per event.
 
 	// Chain: sections collapsing near each other in time and place are one event.

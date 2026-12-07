@@ -23,7 +23,7 @@ static void Check(bool condition, char const * what)
 	}
 }
 
-static MutatedMap::Counts Map(int cells, int crystal, int swamp, int mold, int flora, int veins)
+static MutatedMap::Counts Map(int cells, int crystal, int swamp, int mold, int flora)
 {
 	MutatedMap::Counts c;
 	c.Cells = cells;
@@ -31,7 +31,6 @@ static MutatedMap::Counts Map(int cells, int crystal, int swamp, int mold, int f
 	c.Swamp = swamp;
 	c.Mold = mold;
 	c.Flora = flora;
-	c.Veins = veins;
 	return(c);
 }
 
@@ -41,21 +40,31 @@ int main()
 
 	Check(!Is_Mutated(Counts(), false), "an empty map is not mutated");
 	Check(Share_Permille(Counts()) == 0, "an empty map has no share");
-	Check(Is_Mutated(Map(1000, 10, 0, 0, 0, 0), false), "1 cell in 100 is mutated");
-	Check(!Is_Mutated(Map(1000, 9, 0, 0, 0, 0), false), "just under 1 cell in 100 is not");
-	Check(Is_Mutated(Map(1000, 2, 2, 2, 2, 2), false), "every kind counts toward the share");
-	Check(!Is_Mutated(Map(1000, 500, 0, 0, 0, 0), true), "a snow map is never a mutated land");
-	Check(Share_Permille(Map(2000, 30, 0, 0, 0, 7)) == 18, "the share is per thousand cells");
+	Check(Is_Mutated(Map(1000, 5, 0, 0, 0), false), "5 crystal cells in 1000 is mutated");
+	Check(Is_Mutated(Map(1000, 0, 5, 0, 0), false), "5 swamp cells in 1000 is mutated");
+	Check(Is_Mutated(Map(1000, 0, 0, 5, 0), false), "5 blue mold cells in 1000 is mutated");
+	Check(Is_Mutated(Map(1000, 3, 0, 2, 0), false), "5 per 1000 across crystal and blue mold is mutated");
+	Check(Is_Mutated(Map(1000, 1, 0, 0, 4), false), "5 per 1000 with mutated ground + FONA flora is mutated");
+	Check(!Is_Mutated(Map(1000, 4, 0, 0, 0), false), "under 5 per 1000 is not mutated");
+	Check(!Is_Mutated(Map(1000, 0, 0, 0, 10), false), "FONA flora alone without mutated ground stays Temperate");
+	Check(!Is_Mutated(Map(1000, 500, 0, 0, 0), true), "a snow map is never a mutated land");
+	Check(Share_Permille(Map(2000, 10, 10, 5, 5)) == 15, "share sums Firestorm mutated cells per thousand");
 
-	// Counts from the stock maps (see the lane's progress notes): Firestorm's crystal lands, a Tiberian Sun
-	// veinhole map, and maps that hold only a little of either.
-	Check(Is_Mutated(Map(11625, 411, 108, 198, 62, 1133), false), "GDI 05: Dogma Day Afternoon");
-	Check(Is_Mutated(Map(19900, 0, 0, 0, 0, 751), false), "Sinkholes (veinholes)");
-	Check(Is_Mutated(Map(20856, 0, 0, 0, 0, 219), false), "Capture Umagon (veinhole)");
-	Check(!Is_Mutated(Map(12510, 100, 6, 0, 0, 0), false), "Party Crashers (a little crystal)");
-	Check(!Is_Mutated(Map(14520, 0, 0, 0, 0, 52), false), "Destroy Radar Array (one small vein field)");
-	Check(!Is_Mutated(Map(37045, 0, 0, 0, 76, 0), false), "River Raid (flora only)");
-	Check(!Is_Mutated(Map(5985, 0, 0, 0, 0, 0), false), "Reinforce Phoenix Base (none)");
+	// Counts from the stock maps: Firestorm Mutated terrain maps vs vanilla TS maps (0 Firestorm mutated terrain).
+	Check(Is_Mutated(Map(11625, 411, 108, 198, 62), false), "GDI 05: Dogma Day Afternoon");
+	Check(Is_Mutated(Map(32065, 77, 0, 110, 8), false), "FS Nod 09 (mold + FONA + crystal)");
+	Check(Is_Mutated(Map(26219, 201, 0, 125, 68), false), "Firestorm 1lworld7");
+	Check(Is_Mutated(Map(27860, 206, 0, 0, 44), false), "Firestorm 3tweak10 (crystal + FONA)");
+	Check(Is_Mutated(Map(7740, 103, 18, 195, 42), false), "Firestorm tiers");
+	Check(Is_Mutated(Map(39875, 114, 205, 333, 41), false), "Firestorm cityscape");
+	Check(Is_Mutated(Map(12510, 100, 6, 0, 0), false), "Party Crashers (Firestorm crystal/swamp >= 5 permille)");
+	Check(!Is_Mutated(Map(31125, 0, 0, 0, 0), false), "Grand Canyon (vanilla TS map stays Temperate)");
+	Check(!Is_Mutated(Map(19900, 0, 0, 0, 0), false), "Sinkholes (vanilla TS map stays Temperate)");
+	Check(!Is_Mutated(Map(20856, 0, 0, 0, 0), false), "Capture Umagon (vanilla TS map stays Temperate)");
+	Check(!Is_Mutated(Map(31125, 0, 0, 0, 0), false), "Seismic (vanilla TS map stays Temperate)");
+	Check(!Is_Mutated(Map(14520, 0, 0, 0, 0), false), "Destroy Radar Array (vanilla TS map stays Temperate)");
+	Check(!Is_Mutated(Map(37045, 0, 0, 0, 76), false), "River Raid (flora only stays Temperate)");
+	Check(!Is_Mutated(Map(5985, 0, 0, 0, 0), false), "Reinforce Phoenix Base (none)");
 
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
 	return(Failures == 0 ? 0 : 1);

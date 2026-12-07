@@ -17,12 +17,14 @@
 */
 #include "always.h"
 #include "spritefx.h"
+#include "cratemath.h"
 #include "florastruct.h"
 #include "shapeset.h"
 #include "structlights.h"
 
 #include "_map.h"
 #include "_rules.h"
+#include "_surface.h"
 #include "_tactica.h"
 #include "accessoptions.h"
 #include "animtype.h"
@@ -32,16 +34,21 @@
 #include "builtype.h"
 #include "cell.h"
 #include "coord.h"
+#include "crate.h"
 #include "devoptions.h"
+#include "draw.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gpusprite.h"
 #include "groundvar.h"
 #include "horde.h"
 #include "infantry.h"
+#include "inline.h"
 #include "ion.h"
 #include "isotype.h"
+#include "lightcon.h"
 #include "map.h"
+#include "overlay.h"
 #include "overtype.h"
 #include "palette.h"
 #include "renderinterp.h"
@@ -49,6 +56,7 @@
 #include "shaderfx.h"
 #include "shapeset.h"
 #include "structlights.h"
+#include "stimer.h"
 #include "tactical.h"
 #include "terrtype.h"
 #include "tibflora.h"
@@ -454,7 +462,8 @@ namespace
 		}
 		for (int i = VeinholeMonsterClass::VeinholeMonsters.Count() - 1; i >= 0; --i) {
 			VeinholeMonsterClass const * m = VeinholeMonsterClass::VeinholeMonsters[i];
-			if (m != nullptr && m->GrowthState != nullptr && m->GrowthState[index]) {
+			if (m != nullptr && ((m->GrowthState != nullptr && m->GrowthState[index])
+				|| (Map[cell].Overlay == OVERLAY_VEINHOLE_DUMMY && std::abs(cell.X - m->CellID.X) <= 1 && std::abs(cell.Y - m->CellID.Y) <= 1))) {
 				return m;
 			}
 		}
@@ -522,7 +531,7 @@ namespace
 **	veins). The cell's real state is never touched: a cell that appears or changes is animated
 **	after the fact, over GROW_SECONDS, from the moment the render side first sees the change.
 */
-bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zadjust, int brightness, int ramp)
+bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zadjust, int brightness, int ramp, int vein_data)
 {
 	if (!SpriteFx_Active() || cell.IsFogged) {
 		return false;
@@ -530,7 +539,7 @@ bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zad
 	Ensure_Frame();
 	int const cx = cell.CellID.X;
 	int const cy = cell.CellID.Y;
-	int const data = int(cell.OverlayData);
+	int const data = (vein_data >= 0) ? vein_data : int(cell.OverlayData);
 	VeinholeMonsterClass const * owner = Vein_Owner(cell.CellID);
 	bool const dead = owner != nullptr && owner->IsDead;
 	// Wither: every cell of a destroyed veinhole's patch darkens as the patch dies.
@@ -678,7 +687,8 @@ int SpriteFx_Vein_Ghosts(SpriteFxVeinGhost * out, int max_count)
 				int const x = e.PointX + (e.TacX - _TacX);
 				int const y = e.PointY + (e.TacY - _TacY);
 				bool const inside = x >= 0 && y >= 0 && x < TacticalRect.Width && y < TacticalRect.Height;
-				bool const gone = cc.Overlay != OVERLAY_VEINS;
+				bool const gone = (cc.Overlay != OVERLAY_VEINS)
+					&& (cc.Overlay != OVERLAY_VEINHOLE_DUMMY || cc.Get_Veinhole_Dummy_Vein_Data() < 0);
 				if (inside && gone && !cc.IsFogged && !Map.Is_Shrouded_Apparent(c.As_Coord()) && e.Style != -1) {
 					e.Ghost = true;
 					e.GhostStart = _Clock;
@@ -792,7 +802,20 @@ bool SpriteFx_Tag_Veinhole(VeinholeMonsterClass const & m)
 	float const ex = Smooth(0.0f, 1.0f, h->Excite);
 	float const rate = TWO_PI / (GpuVeinLook::BREATH_PERIOD * GpuFoliageLook::GAME_FPS);
 	h->Phase = std::fmod(h->Phase + dc * rate * (1.0f + (GpuVeinLook::EXCITE_SPEED - 1.0f) * ex), TWO_PI);
-	GpuSprite_Set_Fx(GPU_FX_VEINHOLE, h->Phase, ex, 0.0f);
+	int active_dummy = 0;
+	for (int dy = -1; dy <= 1; ++dy) {
+		for (int dx = -1; dx <= 1; ++dx) {
+			if (dx == 0 && dy == 0) {
+				continue;
+			}
+			Cell const nc(m.CellID.X + dx, m.CellID.Y + dy);
+			if (Map.In_Radar(nc) && Map[nc].Get_Veinhole_Dummy_Vein_Data() >= 0) {
+				++active_dummy;
+			}
+		}
+	}
+	float const vein_share = std::clamp(float(active_dummy) / 8.0f, 0.0f, 1.0f);
+	GpuSprite_Set_Fx(GPU_FX_VEINHOLE, h->Phase, ex, vein_share);
 	return true;
 }
 
@@ -1366,5 +1389,259 @@ bool SpriteFx_Flora_Structure(ShapeSet const * shape, int frame, FloraStructure 
 	cache[key] = e;
 	out = e.Structure;
 	return out.Valid;
+}
+
+
+// ------------------------------------------------------------------------------------------
+// 12. Map crates (appear materialize, pre-despawn warning pulse, disappear dissolve, capture flash)
+// ------------------------------------------------------------------------------------------
+
+namespace
+{
+	struct CrateAppearEntry
+	{
+		Cell Where;
+		double StartSeconds = 0.0;
+	};
+
+	struct CrateGhostEntry
+	{
+		Cell Where;
+		int Overlay = -1;
+		int Data = 0;
+		int Brightness = NORMAL_LIGHT;
+		int Mode = CrateMath::MODE_DISAPPEAR;
+		double StartSeconds = 0.0;
+		float DurationSeconds = CrateMath::DISAPPEAR_SECONDS;
+	};
+
+	std::vector<CrateAppearEntry> _CrateAppears;
+	std::vector<CrateGhostEntry> _CrateGhosts;
+	constexpr size_t CRATE_APPEARS_MAX = 128;
+	constexpr size_t CRATE_GHOSTS_MAX = 64;
+
+	void Remove_Appear_At(Cell const & cell)
+	{
+		for (size_t i = 0; i < _CrateAppears.size();) {
+			if (_CrateAppears[i].Where == cell) {
+				_CrateAppears.erase(_CrateAppears.begin() + std::ptrdiff_t(i));
+			} else {
+				++i;
+			}
+		}
+	}
+
+	float Find_Appear_Progress(Cell const & cell, double now)
+	{
+		for (size_t i = 0; i < _CrateAppears.size();) {
+			CrateAppearEntry & e = _CrateAppears[i];
+			if (now < e.StartSeconds) {
+				e.StartSeconds = now;
+			}
+			float const elapsed = static_cast<float>(now - e.StartSeconds);
+			if (elapsed >= CrateMath::APPEAR_SECONDS) {
+				_CrateAppears.erase(_CrateAppears.begin() + std::ptrdiff_t(i));
+				continue;
+			}
+			if (e.Where == cell) {
+				return CrateMath::Progress(elapsed, CrateMath::APPEAR_SECONDS);
+			}
+			++i;
+		}
+		return -1.0f;
+	}
+
+	// Returns remaining ticks for a random crate at cell (0 if not tracked in Map.Crates).
+	int Random_Crate_Remaining_Ticks(Cell const & cell)
+	{
+		return Map.Random_Crate_Remaining_Ticks(cell);
+	}
+}
+
+
+void SpriteFx_Crate_Appear(Cell const & cell)
+{
+	if (!Map.In_Radar(cell) || !SpriteFx_Active()) {
+		return;
+	}
+	Remove_Appear_At(cell);
+	if (_CrateAppears.size() >= CRATE_APPEARS_MAX) {
+		_CrateAppears.erase(_CrateAppears.begin());
+	}
+	_CrateAppears.push_back(CrateAppearEntry{ cell, RenderInterp::Game_Seconds() });
+}
+
+
+void SpriteFx_Crate_Disappear(CellClass const & cell)
+{
+	if (!SpriteFx_Active() || cell.Overlay == OVERLAY_NONE) {
+		return;
+	}
+	Remove_Appear_At(cell.CellID);
+	if (_CrateGhosts.size() >= CRATE_GHOSTS_MAX) {
+		_CrateGhosts.erase(_CrateGhosts.begin());
+	}
+	CrateGhostEntry g;
+	g.Where = cell.CellID;
+	g.Overlay = static_cast<int>(cell.Overlay);
+	g.Data = static_cast<int>(cell.OverlayData);
+	g.Brightness = cell.TileBrightness;
+	g.Mode = CrateMath::MODE_DISAPPEAR;
+	g.StartSeconds = RenderInterp::Game_Seconds();
+	g.DurationSeconds = CrateMath::DISAPPEAR_SECONDS;
+	_CrateGhosts.push_back(g);
+}
+
+
+void SpriteFx_Crate_Capture(CellClass const & cell, int overlay_type, int overlay_data)
+{
+	Remove_Appear_At(cell.CellID);
+	if (!SpriteFx_Active() || overlay_type == OVERLAY_NONE) {
+		return;
+	}
+	for (size_t i = 0; i < _CrateGhosts.size();) {
+		if (_CrateGhosts[i].Where == cell.CellID) {
+			_CrateGhosts.erase(_CrateGhosts.begin() + std::ptrdiff_t(i));
+		} else {
+			++i;
+		}
+	}
+	if (_CrateGhosts.size() >= CRATE_GHOSTS_MAX) {
+		_CrateGhosts.erase(_CrateGhosts.begin());
+	}
+	CrateGhostEntry g;
+	g.Where = cell.CellID;
+	g.Overlay = overlay_type;
+	g.Data = overlay_data;
+	g.Brightness = cell.TileBrightness;
+	g.Mode = CrateMath::MODE_CAPTURE;
+	g.StartSeconds = RenderInterp::Game_Seconds();
+	g.DurationSeconds = CrateMath::CAPTURE_GHOST_SECONDS;
+	_CrateGhosts.push_back(g);
+}
+
+
+void SpriteFx_Crate_Clear(void)
+{
+	_CrateAppears.clear();
+	_CrateGhosts.clear();
+}
+
+
+bool SpriteFx_Tag_Crate(CellClass const & cell)
+{
+	if (!SpriteFx_Active() || !cell.IsMapped || cell.IsFogged) {
+		return false;
+	}
+	Ensure_Frame();
+	double const now = RenderInterp::Game_Seconds();
+	float const seed = Hash01(cell.CellID.X, cell.CellID.Y);
+
+	float const appear = Find_Appear_Progress(cell.CellID, now);
+	if (appear >= 0.0f) {
+		GpuSprite_Set_Fx(GPU_FX_CRATE, static_cast<float>(CrateMath::MODE_APPEAR), appear, seed);
+		return true;
+	}
+
+	int const rem = Random_Crate_Remaining_Ticks(cell.CellID);
+	int const warn_ticks = CrateMath::Warn_Window_Ticks(TICKS_PER_SECOND);
+	float const warn = CrateMath::Warn_Strength(rem, warn_ticks);
+	if (warn > 0.0f) {
+		GpuSprite_Set_Fx(GPU_FX_CRATE, static_cast<float>(CrateMath::MODE_WARN), warn, seed);
+		return true;
+	}
+
+	GpuSprite_Set_Fx(GPU_FX_CRATE, static_cast<float>(CrateMath::MODE_IDLE), 0.0f, seed);
+	return true;
+}
+
+
+bool SpriteFx_Tag_Crate_Shadow(CellClass const & cell)
+{
+	if (!SpriteFx_Active() || !cell.IsMapped || cell.IsFogged || _CrateAppears.empty()) {
+		return false;
+	}
+	double const now = RenderInterp::Game_Seconds();
+	float const appear = Find_Appear_Progress(cell.CellID, now);
+	if (appear < 0.0f) {
+		return false;
+	}
+	Ensure_Frame();
+	GpuSprite_Set_Fx(GPU_FX_CRATE, static_cast<float>(CrateMath::MODE_APPEAR), appear, 0.0f);
+	return true;
+}
+
+
+void SpriteFx_Draw_Crate_Ghosts(void)
+{
+	if (_CrateGhosts.empty() || !SpriteFx_Active() || TacticalMap == nullptr || LogicalSurface == nullptr) {
+		return;
+	}
+	Ensure_Frame();
+	double const now = RenderInterp::Game_Seconds();
+
+	for (size_t i = 0; i < _CrateGhosts.size();) {
+		CrateGhostEntry & g = _CrateGhosts[i];
+		if (now < g.StartSeconds) {
+			g.StartSeconds = now;
+		}
+		float const elapsed = static_cast<float>(now - g.StartSeconds);
+		if (elapsed >= g.DurationSeconds) {
+			_CrateGhosts.erase(_CrateGhosts.begin() + std::ptrdiff_t(i));
+			continue;
+		}
+		++i;
+
+		if (!Map.In_Local_Radar(g.Where, true)) {
+			continue;
+		}
+		CellClass const & cellref = Map[g.Where];
+		if (!cellref.IsMapped || cellref.IsFogged) {
+			continue;
+		}
+		if (g.Overlay < 0 || g.Overlay >= OverlayTypes.Count()) {
+			continue;
+		}
+		OverlayTypeClass const * otype = OverlayTypes[g.Overlay];
+		if (otype == nullptr) {
+			continue;
+		}
+		ShapeSet const * shape = static_cast<ShapeSet const *>(otype->Get_Image_Data());
+		if (shape == nullptr || cellref.Drawer == nullptr) {
+			continue;
+		}
+
+		Point2D point;
+		TacticalMap->Coord_To_Pixel(Coord_Whole(g.Where), point);
+		point.X += ISO_TILE_PIXEL_W / -2;
+		point = point + Overlay_Draw_Offset(static_cast<OverlayType>(g.Overlay));
+		if (cellref.IsBridgeDeck) {
+			point.Y -= ISO_TILE_PIXEL_H / 2 + 1;
+			if (g.Data >= OVERLAYDATA_BRIDGE_NS_FULL1 && g.Data <= OVERLAYDATA_BRIDGE_NS_END2) {
+				point.Y -= ISO_TILE_PIXEL_H / 2;
+			}
+		}
+		point -= TacticalRect.Top_Left();
+		int const yoffset = LEVEL_PIXEL_H_1 * (cellref.Height + (cellref.IsBridgeDeck ? BRIDGE_CELL_HEIGHT : 0));
+		int const offset_y = (otype->IsDrawFlat || otype->IsARock) ? 0 : CELL_PIXEL_W / -2;
+
+		float const prog = CrateMath::Progress(elapsed, g.DurationSeconds);
+		float const seed = Hash01(g.Where.X, g.Where.Y);
+		GpuSprite_Set_Fx(GPU_FX_CRATE, static_cast<float>(g.Mode), prog, seed);
+		Draw_Shape(
+			*LogicalSurface,
+			*cellref.Drawer,
+			shape,
+			g.Data,
+			point,
+			TacticalRect,
+			static_cast<ShapeFlags_Type>(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD),
+			0,
+			offset_y - yoffset - 2,
+			otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG,
+			g.Brightness
+		);
+		SpriteFx_Clear(true);
+	}
 }
 

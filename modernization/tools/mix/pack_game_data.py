@@ -70,7 +70,7 @@ def main(argv):
 
     dev = sunpaths.dev() if sunpaths else 'C:/Westwood/SUN-dev'
     game = sunpaths.game() if sunpaths else 'C:/Westwood/SUN'
-    dist = sunpaths.dist() if sunpaths else 'C:/Westwood/SUN-dist'
+    dist = sunpaths.dist() if sunpaths else 'C:/Westwood/SUN-dev/dist'
     src = os.path.abspath(opt('--src', dev + '/game-src'))
     out = os.path.abspath(opt('--out', dist + '/_build/game-data'))
     stock_dir = opt('--stock-dir', game)

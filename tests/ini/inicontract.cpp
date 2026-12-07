@@ -542,6 +542,47 @@ int main(void)
 		Check(count == 250, "a long list tokenizes to every name it holds");
 	}
 
+	{
+		INIClass rules;
+		Read(rules, "[MYUNIT]\nCollateralDamageCoefficient=0.25\n[MYANIM]\nRandomRate=200,500\n");
+
+		INIClass expansion;
+		Read(expansion, "[MYUNIT]\nStrength=500\n[MYANIM]\nLayer=top\n");
+
+		Check(rules.Is_Present("MYUNIT", "CollateralDamageCoefficient"), "base rules section sees CollateralDamageCoefficient=");
+		Check(!expansion.Is_Present("MYUNIT", "CollateralDamageCoefficient"), "overlay section without CollateralDamageCoefficient= reports Is_Present false");
+		Check(expansion.Get_Float("MYUNIT", "CollateralDamageCoefficient", 0.25) == 0.25, "omitted CollateralDamageCoefficient= preserves prior rule value");
+		Check(rules.Is_Present("MYANIM", "RandomRate"), "base art section sees RandomRate=");
+		Check(!expansion.Is_Present("MYANIM", "RandomRate"), "overlay anim section without RandomRate= reports Is_Present false");
+	}
+
+	{
+		// Verify Copy_From, Merge_From, and multi-chunk (>16KB) BufferedLineReader parity.
+		std::string big;
+		big.reserve(24000);
+		for (int s = 0; s < 400; ++s) {
+			big += "[SEC" + std::to_string(s) + "]\r\nA=" + std::to_string(s) + "\r\nB=val_" + std::to_string(s * 7) + "\r\n";
+		}
+		INIClass large;
+		Read(large, big.c_str());
+		Check(large.Section_Count() == 400 && large.Get_Int("SEC399", "A", -1) == 399 && large.Get_String("SEC250", "B") == "val_1750",
+			"chunked INI reader parses inputs crossing 16KB buffers identically");
+
+		INIClass copied;
+		copied.Copy_From(large);
+		Check(Save_Bytes(copied) == Save_Bytes(large), "Copy_From reproduces identical serialized INI bytes");
+
+		INIClass overlay;
+		Read(overlay, "[SEC0]\nA=999\n[NEWSEC]\nFlag=yes\n");
+		INIClass via_load;
+		Read(via_load, big.c_str());
+		Read(via_load, "[SEC0]\nA=999\n[NEWSEC]\nFlag=yes\n");
+		INIClass via_merge;
+		via_merge.Copy_From(large);
+		via_merge.Merge_From(overlay);
+		Check(Save_Bytes(via_merge) == Save_Bytes(via_load), "Merge_From matches sequential INI Load byte-for-byte");
+	}
+
 	std::printf("\n%s\n", Failures == 0 ? "PASSED" : "FAILED");
 	return(Failures == 0 ? 0 : 1);
 }

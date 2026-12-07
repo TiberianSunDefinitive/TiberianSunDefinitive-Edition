@@ -71,9 +71,7 @@
 /// <returns>Returns with the value as a fraction, such that "100%" becomes one.</returns>
 double _Parse_Percentage(const char * string)
 {
-	// The older rules went through a float, which loses a damage point at 35%.
-	double const value = strchr(string, '%') ? (double)atoi(string) / 100 : atof(string);
-	return(Rulesets::Is_Definitive() ? value : (double)(float)value);
+	return(strchr(string, '%') ? atoi(string) * 0.01 : atof(string));
 }
 
 

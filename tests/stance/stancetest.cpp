@@ -42,6 +42,15 @@ int main()
 		"the other stances pick targets");
 	Check(Stance::Hunts_In_Sight(STANCE_AGGRESSIVE) && !Stance::Hunts_In_Sight(STANCE_GUARD) && !Stance::Hunts_In_Sight(STANCE_HOLD_GROUND),
 		"only aggressive hunts what it sees");
+	Check(Stance::Engages_Buildings(STANCE_GUARD, true) && Stance::Engages_Buildings(STANCE_HOLD_GROUND, true)
+		&& Stance::Engages_Buildings(STANCE_AGGRESSIVE, true) && !Stance::Engages_Buildings(STANCE_HOLD_FIRE, true),
+		"definitive guard, hold ground and aggressive engage structures; hold fire does not");
+	Check(!Stance::Engages_Buildings(STANCE_GUARD, false) && !Stance::Engages_Buildings(STANCE_HOLD_GROUND, false)
+		&& Stance::Engages_Buildings(STANCE_AGGRESSIVE, false),
+		"classic guard and hold ground leave structures alone");
+	Check(!Stance::Engages_Buildings(STANCE_GUARD, true, true) && !Stance::Engages_Buildings(STANCE_HOLD_GROUND, true, true)
+		&& Stance::Engages_Buildings(STANCE_AGGRESSIVE, true, true) && !Stance::Engages_Buildings(STANCE_HOLD_FIRE, true, true),
+		"campaign (GAME_NORMAL) guard and hold ground leave unarmed structures alone even under definitive rules");
 
 	Check(!Stance::Answers_Fire(STANCE_HOLD_FIRE, true), "hold fire does not return fire in range");
 	Check(Stance::Answers_Fire(STANCE_HOLD_GROUND, true) && !Stance::Answers_Fire(STANCE_HOLD_GROUND, false), "hold ground answers only a shooter in range");

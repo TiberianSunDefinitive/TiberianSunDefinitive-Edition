@@ -236,7 +236,7 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 					flags = ShapeFlags_Type(SHAPE_TRANSLUCENT50|SHAPE_ALPHA|SHAPE_ZGRAD);
 				}
 
-				int brightness = Map[Coord(Position)].TileBrightness;
+				int brightness = Map[Coord(Position)].Display_Tile_Brightness();
 
 				ConvertClass * drawer;
 				if (House != NULL) {

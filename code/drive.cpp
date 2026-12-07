@@ -57,9 +57,11 @@
 
 #include "drive.h"
 
+#include "_astar.h"
 #include "_map.h"
 #include "_rules.h"
 #include "anim.h"
+#include "astar.h"
 #include "bgfxbackend.h"
 #include "cell.h"
 #include "cheats.h"
@@ -72,6 +74,7 @@
 #include "house.h"
 #include "infantry.h"
 #include "inline.h"
+#include "moverecovery.h"
 #include "overtype.h"
 #include "partsys.h"
 #include "rules.h"
@@ -80,6 +83,7 @@
 #include "unit.h"
 #include "unittype.h"
 #include "wave.h"
+#include "wheelturn.h"
 
 #include "layer.hh"
 #include "tube.hh"
@@ -371,6 +375,9 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Is_Moving(void)
 	if (DestinationCoord != COORD_NONE) {
 		return(true);
 	}
+	if (IsOnShortTrack && IsDriving && TrackNumber != -1) {
+		return(true);
+	}
 	if (HeadToCoord != COORD_NONE && (HeadToCoord.X != LinkedTo->PositionCoord.X || HeadToCoord.Y != LinkedTo->PositionCoord.Y)) {
 		return(true);
 	}
@@ -436,12 +443,45 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Move_To(Coord to)
 				DestinationCoord.Z += BRIDGE_LEPTON_HEIGHT;
 			}
 
+			// Clear stale idle body rotation so turretless vehicles (e.g. BGGY) never block new move orders.
+			if (!IsDriving && TrackNumber == -1 && !LinkedTo->TClass->IsTurretEquipped) {
+				if (LinkedTo->PrimaryFacing.Is_Rotating()) {
+					DirType const cur = LinkedTo->PrimaryFacing.Current();
+					LinkedTo->PrimaryFacing.Set_Desired(cur);
+					LinkedTo->PrimaryFacing.Set(cur);
+				}
+				IsRotating = false;
+			}
+
 			// A stop order cut the speed to a crawl for the rest of the track; a new destination given on that track
 			// drives on at cruising speed instead (the next track sets its own speed as usual).
-			if (RuleGate::Chase_Momentum() && IsDriving && TrackNumber != -1 && TrackNumber < BACKUP_INTO_REFINERY && TargetSpeed <= _deaccel) {
+			if (RuleGate::Chase_Momentum() && IsDriving && Is_Normal_Movement_Track(TrackNumber) && TargetSpeed <= _deaccel) {
 				TargetSpeed = ChaseMomentum::Resume_Speed(TargetSpeed, LinkedTo->HealthRatio <= Rule->ConditionYellow);
 			}
+
+			// Re-clicking while mid-track clears Path[0] in UnitClass::Assign_Destination; replan from HeadToCoord now.
+			// Never replan during ScenarioInit / Delete_All_Objects teardown, where cells may still reference half-destroyed occupiers.
+			if (!ScenarioInit && !IsOnShortTrack && IsDriving && Is_Normal_Movement_Track(TrackNumber) && LinkedTo != NULL && LinkedTo->IsActive && !LinkedTo->IsInLimbo) {
+				Replan_Mid_Track();
+			}
 		}
+	}
+}
+
+
+void DriveLocomotionClass::Replan_Mid_Track(void)
+{
+	Coord const saved_head = HeadToCoord;
+	bool const saved_driving = IsDriving;
+	bool const saved_short = IsOnShortTrack;
+	if (!LinkedTo->Basic_Path(DestinationCoord.As_Cell(), 0)) {
+		if (LinkedTo != NULL && LinkedTo->IsActive && TrackNumber != -1 && saved_driving && saved_head != COORD_NONE) {
+			HeadToCoord = saved_head;
+			IsDriving = true;
+			IsOnShortTrack = saved_short;
+		}
+	} else if (LinkedTo != NULL && LinkedTo->IsActive && TrackNumber != -1) {
+		IsOnShortTrack = saved_short;
 	}
 }
 
@@ -478,7 +518,8 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Stop_Moving(void)
 	*/
 	int tracknum = 0;
 	if (TrackNumber != -1) {
-		tracknum = IsOnShortTrack ? TrackControl[TrackNumber].StartTrack : TrackControl[TrackNumber].Track;
+		int const ctrl = Effective_Track_Control_Index();
+		tracknum = IsOnShortTrack ? TrackControl[ctrl].StartTrack : TrackControl[ctrl].Track;
 	}
 	TargetSpeed = DriveStop::Target_Speed(Rule->InstantStraightTrackStop, tracknum, TargetSpeed, _deaccel);
 	DestinationCoord = COORD_NONE;
@@ -633,8 +674,11 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 				}
 				if (DestinationCoord != target_coord) {
 					DestinationCoord = target_coord;
-					int path_offset = (TrackNumber != -1 && IsDriving) ? 1 : 0;
-					LinkedTo->Basic_Path(DestinationCoord.As_Cell(), path_offset);
+					if (TrackNumber != -1 && IsDriving) {
+						Replan_Mid_Track();
+					} else {
+						LinkedTo->Basic_Path(DestinationCoord.As_Cell(), 0);
+					}
 				}
 			}
 		}
@@ -825,7 +869,8 @@ void DriveLocomotionClass::Mark_Track(Coord const & headto, MarkType type)
 			**	If we have not passed the per cell process point we need
 			**	to deal with it.
 			*/
-			int tracknum = TrackControl[TrackNumber].Track;
+			int const ctrl = Effective_Track_Control_Index();
+			int tracknum = TrackControl[ctrl].Track;
 			if (tracknum) {
 				TrackType const * ptr = RawTracks[tracknum - 1].Track;
 				int cellidx = RawTracks[tracknum - 1].Cell;
@@ -894,6 +939,179 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Force_Track(int track, Coord coord)
 }
 
 
+bool DriveLocomotionClass::Start_Short_Track(int track, Coord const & coord)
+{
+	assert(LinkedTo->IsActive);
+
+	if (coord == COORD_NONE || track < 0 || track >= ARRAY_SIZE(TrackControl) || TrackControl[track].StartTrack == 0) {
+		return(false);
+	}
+
+	TrackNumber = -1;
+	if (!Start_Driver(coord)) {
+		IsOnShortTrack = false;
+		return(false);
+	}
+
+	if (LinkedTo->PrimaryFacing.Is_Rotating()) {
+		DirType const cur = LinkedTo->PrimaryFacing.Current();
+		LinkedTo->PrimaryFacing.Set_Desired(cur);
+		LinkedTo->PrimaryFacing.Set(cur);
+	}
+	IsRotating = false;
+
+	TrackNumber = track;
+	TrackIndex = 0;
+	IsOnShortTrack = true;
+	LinkedTo->IsReverseDriving = false;
+	TargetSpeed = 1.0;
+	LinkedTo->Set_Speed(1.0);
+	return(true);
+}
+
+
+bool DriveLocomotionClass::Should_Jump_Tracks(void) const
+{
+	return(LinkedTo->RTTI != RTTI_UNIT || ((UnitClass *)LinkedTo)->Class->IsPassive);
+}
+
+
+int DriveLocomotionClass::Effective_Track_Control_Index(void) const
+{
+	return(TrackNumber);
+}
+
+
+bool DriveLocomotionClass::Is_Normal_Movement_Track(int track_number)
+{
+	return(track_number >= 0 && track_number < BACKUP_INTO_REFINERY);
+}
+
+
+double DriveLocomotionClass::Compute_Move_Target_Speed(Coord const & dest) const
+{
+	Cell const destcell = dest.As_Cell();
+	int const cell_height = Map[(Coord const &)LinkedTo->PositionCoord].Height + (LinkedTo->IsOnBridge ? BRIDGE_CELL_HEIGHT : 0);
+
+	LandType ground;
+	if (abs(cell_height - Map[destcell].Height) < 2) {
+		ground = Map[destcell].Land_Type();
+	} else {
+		ground = LAND_ROAD;
+	}
+
+	double speed = Ground[ground].Cost[LinkedTo->TClass->Speed];
+	if (speed > 1.0) speed = 1.0;
+
+	int const destheight = Map.Get_Height_GL(Map[destcell].Cell_Coord());
+	int const unitheight = Map.Get_Height_GL(LinkedTo->PositionCoord);
+	if (destheight > unitheight) {
+		if (LinkedTo->RTTI == RTTI_UNIT) {
+			if (LinkedTo->TClass->Speed == SPEED_TRACK) {
+				speed *= Rule->TrackedUphill;
+			} else {
+				speed *= Rule->WheeledUphill;
+			}
+		}
+	} else if (destheight < unitheight) {
+		if (LinkedTo->RTTI == RTTI_UNIT) {
+			if (LinkedTo->TClass->Speed == SPEED_TRACK) {
+				speed *= Rule->TrackedDownhill;
+			} else {
+				speed *= Rule->WheeledDownhill;
+			}
+		}
+	}
+	if (speed == 0.0) speed = 0.5;
+
+	if (LinkedTo->HealthRatio <= Rule->ConditionYellow) {
+		speed *= 0.75;
+	}
+	return(speed);
+}
+
+
+bool DriveLocomotionClass::Handle_Pre_Move_Turn(bool &, bool, bool, FacingType &, Coord &, bool &)
+{
+	return(false);
+}
+
+
+bool DriveLocomotionClass::Should_Snap_Turn_Before_Move(DirType body) const
+{
+	return(DIR_MIN < LinkedTo->PrimaryFacing.Current() - body);
+}
+
+
+bool DriveLocomotionClass::Can_Jump_To_Track(int, int, int, int, FacingType) const
+{
+	return(true);
+}
+
+
+void DriveLocomotionClass::Apply_Track_Step_Facing(Dir256 raw_world_dir, int, int)
+{
+	if (LinkedTo->IsReverseDriving) {
+		LinkedTo->PrimaryFacing.Set(DirType(ReverseMove::Flip(DirType(raw_world_dir).Facing)));
+	} else {
+		LinkedTo->PrimaryFacing.Set(raw_world_dir);
+	}
+}
+
+
+void DriveLocomotionClass::Apply_Substep_Motion(TrackType const * ptr, int, int)
+{
+	Point2D const offset = ptr[TrackIndex].Offset;
+	if (offset != Point2D(0, 0) || !TrackIndex) {
+		Coord oldcoord = LinkedTo->PositionCoord;
+
+		Dir256 dir = ptr[TrackIndex].Facing;
+		Coord movement = Coord(Smooth_Turn(offset, dir) - LinkedTo->PositionCoord, 0);
+		Coord stepcoord = movement + LinkedTo->PositionCoord;
+		CellClass * stepcellptr = &Map[stepcoord];
+
+		Coord partial(0, 0, 0);
+		partial = Lerp(partial, movement, SpeedAccum / 7.0); /// 7 == (CELL_LEPTON / ((CELL_PIXEL_W + CELL_PIXEL_H) / 2))
+		Coord partialcoord = oldcoord + partial;
+
+		CellClass * oldcellptr = &Map[oldcoord];
+		CellClass * partialcellptr = &Map[partialcoord];
+
+		Coord poscoord = LinkedTo->PositionCoord;
+		Coord coord = poscoord;
+
+		if (partialcellptr != stepcellptr && partialcellptr != oldcellptr) {
+			if (SpeedAccum > 3) {
+				coord = stepcoord;
+				coord.Z = poscoord.Z;
+			}
+		} else {
+			coord = partialcoord;
+			coord.Z = poscoord.Z;
+		}
+
+		CellClass * newcellptr = &Map[coord];
+
+		if (coord.As_Cell() != LinkedTo->PositionCoord.As_Cell()) {
+			LinkedTo->Mark(MARK_UP);
+			LinkedTo->PositionCoord = coord;
+			if (newcellptr->Height == oldcellptr->Height - BRIDGE_CELL_HEIGHT && newcellptr->IsUnderBridge) {
+				LinkedTo->IsOnBridge = true;
+			}
+			if (!newcellptr->IsUnderBridge && oldcellptr->IsUnderBridge) {
+				LinkedTo->IsOnBridge = false;
+			}
+			LinkedTo->Mark(MARK_DOWN);
+		} else {
+			bool down = LinkedTo->IsDown;
+			LinkedTo->IsDown = false;
+			LinkedTo->PositionCoord = coord;
+			LinkedTo->IsDown = down;
+		}
+	}
+}
+
+
 /***********************************************************************************************
  * DriveClass::Stop_Driver -- Handles removing occupation bits when driving stops.             *
  *                                                                                             *
@@ -920,6 +1138,8 @@ bool DriveLocomotionClass::Stop_Driver(void)
 	if (HeadToCoord != COORD_NONE) {
 		HeadToCoord = COORD_NONE;
 		IsDriving = false;
+		IsOnShortTrack = false;
+		On_Track_Cleared();
 		return(true);
 	}
 	return(false);
@@ -957,6 +1177,7 @@ bool DriveLocomotionClass::Start_Driver(Coord const & headto)
 		*/
 		if (Map[headto].Goodie_Check(LinkedTo) && !LinkedTo->IsInLimbo) {
 			Mark_Track(headto, MARK_DOWN);
+			On_Track_Started();
 			return(true);
 		}
 		if (!LinkedTo->IsActive) return(false);
@@ -1053,7 +1274,7 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 	}
 	if (LinkedTo->TClass->IsAccelerates) {
 		bool not_passive = LinkedTo->RTTI != RTTI_UNIT || !((UnitClass *)LinkedTo)->Class->IsPassive;
-		if (TrackNumber < BACKUP_INTO_REFINERY && not_passive) {
+		if (!IsOnShortTrack && DestinationCoord != COORD_NONE && TrackNumber < BACKUP_INTO_REFINERY && not_passive) {
 			Coord dest_coord = DestinationCoord;
 			dest_coord.Z = Map.Get_Height_GL(dest_coord) + (Map[dest_coord].IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
 			int distance = (LinkedTo->PositionCoord - dest_coord).Length();//LinkedTo->PositionCoord.Distance_To(dest_coord);
@@ -1112,15 +1333,23 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 	actual = SpeedAccum + (just_started ? 0 : maxspeed);
 
 	if (nextface == FACING_COUNT && TrackNumber == -1) {
-		LinkedTo->Mark(MARK_UP);
-		Stop_Driver();
-
-		// A reverse order never outlasts a tube, also when the tube is the first step of a fresh path.
-		LinkedTo->ReverseCell = NULL;
-		LinkedTo->IsReverseDriving = false;
-
 		TubeType tubenum = (TubeType)LinkedTo->Get_Cell_Ptr()->Tube;
 		if (tubenum >= TUBE_FIRST && tubenum < Tubes.Count()) {
+			if (!LinkedTo->Get_Cell_Ptr()->Can_Enter_Tunnel(LinkedTo)) {
+				Stop_Driver();
+				IsDriving = false;
+				TargetSpeed = 0.0;
+				LinkedTo->Set_Speed(0.0);
+				LinkedTo->Handle_Tunnel_Entry_Block(DestinationCoord);
+				return(false);
+			}
+			LinkedTo->Mark(MARK_UP);
+			Stop_Driver();
+
+			// A reverse order never outlasts a tube, also when the tube is the first step of a fresh path.
+			LinkedTo->ReverseCell = NULL;
+			LinkedTo->IsReverseDriving = false;
+
 			TubeClass * tube = Tubes[tubenum];
 			Cell c = tube->Exit;
 			HeadToCoord = c.As_Coord();
@@ -1134,6 +1363,8 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 			LinkedTo->LastTubeCoord.Z = current_height + (Map.Get_Height_GL(c) - current_height) / count;
 			IsDriving = true;
 			TrackNumber = -1;
+		} else if (LinkedTo->Cliff_Leap_From_Here(DestinationCoord)) {
+			return(false);
 		} else {
 			LinkedTo->Path[0] = FACING_NONE;
 			TrackNumber = -1;
@@ -1149,7 +1380,8 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 		int				tracknum;       // The track number being processed.
 		bool				adj;        // Is a turn coming up?
 
-		track = &TrackControl[TrackNumber];
+		int ctrl = Effective_Track_Control_Index();
+		track = &TrackControl[ctrl];
 		if (IsOnShortTrack) {
 			tracknum = track->StartTrack;
 		} else {
@@ -1184,9 +1416,13 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 
 			actual -= (PIXEL_LEPTON_W + PIXEL_LEPTON_H) / 2;
 
+			if (Use_Car_Turning() && WheeledTurn::Should_Skip_Track_Zero(tracknum, TrackIndex, IsOnShortTrack)) {
+				TrackIndex = 1;
+			}
+
 			offset = ptr[TrackIndex].Offset;
 			if (offset != Point2D(0, 0) || !TrackIndex) {
-				if (LinkedTo->Occupies_Cells()) {
+				if (!IsOnShortTrack && LinkedTo->Occupies_Cells()) {
 					LinkedTo->Clear_Occupy_Bit(LinkedTo->PositionCoord);
 					LinkedTo->IsOccupyingCell = false;
 					LinkedTo->IsToPathAroundBlockage = false;
@@ -1202,6 +1438,9 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				}
 
 				dir = ptr[TrackIndex].Facing;
+				if (Use_Car_Turning()) {
+					dir = (Dir256)WheeledTurn::Sanitize_Track_Raw_Facing(tracknum, TrackIndex, (int)dir);
+				}
 				Coord newcoord = Coord(Smooth_Turn(offset, dir), 0);
 				Cell newcell = newcoord.As_Cell();
 
@@ -1275,17 +1514,12 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				LinkedTo->HeightAGL = 0;
 				LinkedTo->IsDown = down;
 
-				// The track's facing is the direction of travel; a hull driven in reverse points the other way.
-				if (LinkedTo->IsReverseDriving) {
-					LinkedTo->PrimaryFacing.Set(DirType(ReverseMove::Flip(DirType(dir).Facing)));
-				} else {
-					LinkedTo->PrimaryFacing.Set(dir);
-				}
+				Apply_Track_Step_Facing(dir, tracknum, TrackIndex);
 
 				/*
 				**	See if "per cell" processing is necessary.
 				*/
-				if (TrackIndex && RawTracks[tracknum-1].Cell == TrackIndex) {
+				if (!IsOnShortTrack && TrackIndex && RawTracks[tracknum-1].Cell == TrackIndex) {
 					LinkedTo->Clear_Occupy_Bit(LinkedTo->PositionCoord);
 				}
 
@@ -1308,9 +1542,11 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 						switch (LinkedTo->Can_Enter_Cell(&Map[c.As_Cell()], nextface, LinkedTo->Get_Cell_Height())) {
 							case MOVE_OK:
 							case MOVE_MOVING_BLOCK:
-								if (LinkedTo->RTTI == RTTI_UNIT && !((UnitClass *)LinkedTo)->Class->IsPassive) break;
+								if (!Should_Jump_Tracks() || Map[c.As_Cell()].Tube != TUBE_NONE
+									|| (Use_Car_Turning() && !Can_Jump_To_Track(tracknum, ctrl, newtrack->Track, tnum, nextface))) break;
 								IsOnShortTrack = false;		// Shouldn't be necessary, but...
 								TrackNumber = tnum;
+								ctrl = Effective_Track_Control_Index();
 								track = newtrack;
 
 								tracknum = track->Track;
@@ -1345,7 +1581,9 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 									} else {
 										bridge = true;
 									}
-									Map[HeadToCoord].Incoming(COORD_NONE, true, true, bridge);
+									if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(c.As_Cell(), bridge))) {
+										Map[HeadToCoord].Incoming(COORD_NONE, true, true, bridge);
+									}
 								}
 								break;
 						}
@@ -1354,9 +1592,11 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				TrackIndex++;
 
 			} else {
-				Coord dc = HeadToCoord - LinkedTo->PositionCoord;
-				int d = abs(dc.X) + abs(dc.Y);
-				actual += (int)((1.0 - (double)d / 11.0) * 7.0);
+				if (!Use_Car_Turning()) {
+					Coord dc = HeadToCoord - LinkedTo->PositionCoord;
+					int d = abs(dc.X) + abs(dc.Y);
+					actual += (int)((1.0 - (double)d / 11.0) * 7.0);
+				}
 				LinkedTo->IsOccupyingCell = true;
 				LinkedTo->IsToPathAroundBlockage = false;
 
@@ -1375,9 +1615,26 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 
 				//actual = 0;
 				//DestinationCoord = Head_To_Coord();
+				bool const finished_short_track = IsOnShortTrack;
 				Stop_Driver();
 				TrackNumber = -1;
 				TrackIndex = NULL;
+				IsOnShortTrack = false;
+				if (finished_short_track) {
+					if (Is_Moving() || LinkedTo->Path[0] != FACING_NONE) {
+						SpeedAccum = std::clamp(actual, 0, maxspeed);
+						actual = SpeedAccum;
+					} else {
+						actual = 0;
+						SpeedAccum = 0;
+						TargetSpeed = 0.0;
+					}
+					LinkedTo->Per_Cell_Process(PCP_ROTATION);
+					if (!Is_Still_Owned() || LinkedTo == NULL || !LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling) {
+						return(true);
+					}
+					return(false);
+				}
 
 				bool arrived = false;
 				if (LinkedTo->NavCom != NULL && LinkedTo->PositionCell == LinkedTo->NavCom->Destination_Coord().As_Cell()) {
@@ -1395,14 +1652,11 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				**	Snap forward momentum velocity to zero with 0 leptons overshoot instead of skidding
 				**	past the destination cell.
 				*/
-				if (Rule->InstantStraightTrackStop && (tracknum == 1 || tracknum == 2)) {
-					bool const chasing = RuleGate::Chase_Momentum() && !arrived && DestinationCoord != COORD_NONE && LinkedTo->Is_Chasing_Mover();
-					if (arrived || DestinationCoord == COORD_NONE || (LinkedTo->Path[0] == FACING_NONE && !chasing)) {
-						actual = 0;
-						SpeedAccum = 0;
-						TargetSpeed = 0.0;
-						LinkedTo->Set_Speed(0.0);
-					}
+				if (DriveStop::Should_Zero_Speed_On_Track_End(Rule->InstantStraightTrackStop, tracknum, arrived, DestinationCoord == COORD_NONE)) {
+					actual = 0;
+					SpeedAccum = 0;
+					TargetSpeed = 0.0;
+					LinkedTo->Set_Speed(0.0);
 				}
 
 				/*
@@ -1422,7 +1676,11 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 					LinkedTo->ReverseCell = NULL;
 					LinkedTo->NavCom = NULL;
 					LinkedTo->Path[0] = FACING_NONE;
-					if (LinkedTo->Mission == MISSION_MOVE && LinkedTo->Enter_Idle_Mode()) {
+					if (LinkedTo->RouteQueue.Count() > 0) {
+						if (LinkedTo->Advance_Or_Clear_Destination()) {
+							return(true);
+						}
+					} else if (LinkedTo->Mission == MISSION_MOVE && LinkedTo->Enter_Idle_Mode()) {
 						return(true);
 					}
 				}
@@ -1448,70 +1706,11 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 	SpeedAccum = actual;
 
 	if (actual > 0 && TrackNumber > -1) {
-		TurnTrackType	const * track;  // Track control pointer.
-		TrackType		const	* ptr;  // Pointer to coord offset values.
-		int				tracknum;       // The track number being processed.
-
-		track = &TrackControl[TrackNumber];
-		if (IsOnShortTrack) {
-			tracknum = track->StartTrack;
-		} else {
-			tracknum = track->Track;
-		}
-		ptr = RawTracks[tracknum-1].Track;
-
-		Point2D	offset;
-		Dir256	dir;
-
-		offset = ptr[TrackIndex].Offset;
-		if (offset != Point2D(0, 0) || !TrackIndex) {
-
-			Coord oldcoord = LinkedTo->PositionCoord;
-
-			dir = ptr[TrackIndex].Facing;
-			Coord movement = Coord(Smooth_Turn(offset, dir) - LinkedTo->PositionCoord, 0);
-			Coord stepcoord = movement + LinkedTo->PositionCoord;
-			CellClass * stepcellptr = &Map[stepcoord];
-
-			Coord partial(0, 0, 0);
-			partial = Lerp(partial, movement, SpeedAccum / 7.0); /// 7 == (CELL_LEPTON / ((CELL_PIXEL_W + CELL_PIXEL_H) / 2))
-			Coord partialcoord = oldcoord + partial;
-
-			CellClass * oldcellptr = &Map[oldcoord];
-			CellClass * partialcellptr = &Map[partialcoord];
-
-			Coord poscoord = LinkedTo->PositionCoord;
-			Coord coord = poscoord;
-
-			if (partialcellptr != stepcellptr && partialcellptr != oldcellptr) {
-				if (SpeedAccum > 3) {
-					coord = stepcoord;
-					coord.Z = poscoord.Z;
-				}
-			} else {
-				coord = partialcoord;
-				coord.Z = poscoord.Z;
-			}
-
-			CellClass * newcellptr = &Map[coord];
-
-			if (coord.As_Cell() != LinkedTo->PositionCoord.As_Cell()) {
-				LinkedTo->Mark(MARK_UP);
-				LinkedTo->PositionCoord = coord;
-				if (newcellptr->Height == oldcellptr->Height - BRIDGE_CELL_HEIGHT && newcellptr->IsUnderBridge) {
-					LinkedTo->IsOnBridge = true;
-				}
-				if (!newcellptr->IsUnderBridge && oldcellptr->IsUnderBridge) {
-					LinkedTo->IsOnBridge = false;
-				}
-				LinkedTo->Mark(MARK_DOWN);
-			} else {
-				bool down = LinkedTo->IsDown;
-				LinkedTo->IsDown = false;
-				LinkedTo->PositionCoord = coord;
-				LinkedTo->IsDown = down;
-			}
-		}
+		int const ctrl = Effective_Track_Control_Index();
+		TurnTrackType const * track = &TrackControl[ctrl];
+		int tracknum = IsOnShortTrack ? track->StartTrack : track->Track;
+		TrackType const * ptr = RawTracks[tracknum-1].Track;
+		Apply_Substep_Motion(ptr, tracknum, ctrl);
 	}
 
 	return(false);
@@ -1578,6 +1777,15 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 		}
 	}
 
+	if (facing == FACING_COUNT && Map[LinkedTo->Get_Cell()].Tube == TUBE_NONE) {
+		if (LinkedTo->Cliff_Leap_From_Here(DestinationCoord)) {
+			stop_processing = true;
+			return(false);
+		}
+		LinkedTo->Path[0] = FACING_NONE;
+		facing = FACING_NONE;
+	}
+
 	/*
 	**	If the path is invalid at this point, then generate one. If
 	**	generating a new path fails, then abort NavCom.
@@ -1602,13 +1810,21 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 		}
 		LinkedTo->PathDelay = Rule->PathDelay * TICKS_PER_MINUTE;
 
-		if (!LinkedTo->Basic_Path(DestinationCoord.As_Cell())) {
+		Coord const attempt_dest = DestinationCoord;
+		AbstractClass * const attempt_nav = LinkedTo->NavCom;
+
+		if (!LinkedTo->Basic_Path(attempt_dest.As_Cell())) {
 			if (LinkedTo == NULL) {
 				stop_processing = true;
 				return(false);
 			}
-			if (LinkedTo->Is_In_Same_Zone(DestinationCoord)) {
-				if (DestinationCoord == COORD_NONE) return(false);
+			if (MoveRecovery::Was_Rerouted_On_Path_Failure(
+				LinkedTo->NavCom != NULL,
+				DestinationCoord != COORD_NONE,
+				LinkedTo->NavCom != attempt_nav || DestinationCoord != attempt_dest)) {
+				return(false);
+			}
+			if (LinkedTo->Is_In_Same_Zone(attempt_dest)) {
 
 				/*
 				**	If the unit is close enough to the target then just stop
@@ -1617,7 +1833,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 				**	desired. This is quite necessary since it is typical to move
 				**	several units with the same mouse click.
 				*/
-				if (!LinkedTo->Is_On_Priority_Mission() && LinkedTo->Distance(DestinationCoord) < Rule->CloseEnoughDistance && (LinkedTo->Mission == MISSION_MOVE || LinkedTo->Mission == MISSION_GUARD_AREA)) {
+				if (LinkedTo->NavCom != NULL && LinkedTo->Allows_Close_Enough_Stop() && !LinkedTo->IsTethered && LinkedTo->Distance(attempt_dest) < Rule->CloseEnoughDistance) {
 					Stop_Driver();
 					if (Abandon_Navigation()) return(true);
 					if (!LinkedTo->IsActive) return(false);
@@ -1627,37 +1843,41 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 					**	blocked by a friendly temporary blockage, then cause that blockage
 					**	to scatter.
 					*/
-					Cell cell = Adjacent_Cell(LinkedTo->Center_Coord().As_Cell(), LinkedTo->Travel_Facing().As_Dir8());
-					if (Map.In_Local_Radar(cell)) {
-						MoveType ok = LinkedTo->Can_Enter_Cell(&Map[cell], LinkedTo->Travel_Facing().As_Dir8(), LinkedTo->Get_Cell_Height());
-						if (ok == MOVE_CLOSED_GATE) {
-							Incoming(cell);
-						} else if (ok == MOVE_TEMP) {
-							CellClass * cellptr = &Map[cell];
-							TechnoClass * blockage = cellptr->Cell_Techno(Point2D(0,0), LinkedTo->PositionCoord.Z > (Map.Get_Height_GL(cell) + (2 * LEVEL_LEPTON_H)));
-							if (blockage != NULL && LinkedTo->House->Is_Ally(blockage) && !LinkedTo->TClass->IsTrain) {
+					if (LinkedTo->NavCom != NULL && LinkedTo->TryTryAgain > 0) {
+						Cell cell = Adjacent_Cell(LinkedTo->Center_Coord().As_Cell(), LinkedTo->Travel_Facing().As_Dir8());
+						if (Map.In_Local_Radar(cell)) {
+							MoveType ok = LinkedTo->Can_Enter_Cell(&Map[cell], LinkedTo->Travel_Facing().As_Dir8(), LinkedTo->Get_Cell_Height());
+							if (ok == MOVE_CLOSED_GATE) {
+								Incoming(cell);
+							} else if (ok == MOVE_TEMP) {
+								CellClass * cellptr = &Map[cell];
+								TechnoClass * blockage = cellptr->Cell_Techno(Point2D(0,0), LinkedTo->PositionCoord.Z > (Map.Get_Height_GL(cell) + (2 * LEVEL_LEPTON_H)));
+								if (blockage != NULL && LinkedTo->House->Is_Ally(blockage) && !LinkedTo->TClass->IsTrain) {
 
-								/*
-								**	If the target can be told to get out of the way, only bother
-								**	to do so if we aren't very close to the target and this
-								**	object can just say "good enough" and stop here.
-								*/
-								if (LinkedTo->Distance(DestinationCoord) < Rule->CloseEnoughDistance && !LinkedTo->In_Radio_Contact()) {
-									if (abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) < 2 * LEVEL_LEPTON_H) {
-										if (Map[(Coord const &)LinkedTo->PositionCoord].Land_Type() != LAND_TUNNEL) {
-											Stop_Driver();
-											return(Abandon_Navigation());
+									/*
+									**	If the target can be told to get out of the way, only bother
+									**	to do so if we aren't very close to the target and this
+									**	object can just say "good enough" and stop here.
+									*/
+									if (LinkedTo->Allows_Close_Enough_Stop() && !LinkedTo->IsTethered && LinkedTo->Distance(attempt_dest) < Rule->CloseEnoughDistance && !LinkedTo->In_Radio_Contact()) {
+										if (abs(attempt_dest.Z - LinkedTo->PositionCoord.Z) < 2 * LEVEL_LEPTON_H) {
+											if (Map[(Coord const &)LinkedTo->PositionCoord].Land_Type() != LAND_TUNNEL) {
+												Stop_Driver();
+												return(Abandon_Navigation());
+											}
 										}
 									}
-								}
 
-								bool is_bridge;
-								if (!cellptr->IsUnderBridge || abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - cellptr->Height) <= 2) {
-									is_bridge = false;
-								} else {
-									is_bridge = true;
+									bool is_bridge;
+									if (!cellptr->IsUnderBridge || abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - cellptr->Height) <= 2) {
+										is_bridge = false;
+									} else {
+										is_bridge = true;
+									}
+									if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(cell, is_bridge))) {
+										cellptr->Incoming(COORD_NONE, true, true, is_bridge);
+									}
 								}
-								cellptr->Incoming(COORD_NONE, true, true, is_bridge);
 							}
 						}
 					}
@@ -1666,7 +1886,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 						LinkedTo->TryTryAgain--;
 					} else {
 						Stop_Driver();
-						if (Abandon_Navigation()) return(true);
+						if (LinkedTo->NavCom != NULL && Abandon_Navigation()) return(true);
 						if (!LinkedTo->IsActive) return(false);
 						if (LinkedTo->IsNewNavCom) Sound_Effect(Rule->ScoldSound);
 						LinkedTo->IsNewNavCom = false;
@@ -1694,9 +1914,22 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 				IsTurretLockedDown = false;
 				return(false);
 			} else {
-				LinkedTo->Assign_Destination(NULL);
+				if (LinkedTo->NavCom != NULL) {
+					LinkedTo->Assign_Destination(NULL);
+				}
 				return(false);
 			}
+		}
+
+		if (LinkedTo->Path[0] == FACING_NONE) {
+			if (LinkedTo->Allows_Close_Enough_Stop() && !LinkedTo->IsTethered && LinkedTo->Distance(DestinationCoord) < Rule->CloseEnoughDistance) {
+				Stop_Driver();
+				return(Abandon_Navigation());
+			}
+			Stop_Driver();
+			TrackNumber = -1;
+			IsTurretLockedDown = false;
+			return(false);
 		}
 
 		if (LinkedTo->Path[0] == FACING_COUNT) {
@@ -1739,7 +1972,9 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 					} else {
 						is_bridge = true;
 					}
-					cellptr->Incoming(COORD_NONE, true, true, is_bridge);
+					if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(cell, is_bridge))) {
+						cellptr->Incoming(COORD_NONE, true, true, is_bridge);
+					}
 				}
 			}
 		}
@@ -1773,6 +2008,12 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 	if (!LinkedTo->Is_Ready_To_Move()) {
 		return(true);
 	}
+	{
+		bool pre_result = false;
+		if (Handle_Pre_Move_Turn(stop_processing, retry, force_straight, facing, dest, pre_result)) {
+			return(pre_result);
+		}
+	}
 	if (!Incoming(dest.As_Cell())) {
 		return(true);
 	}
@@ -1782,9 +2023,10 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 	**	means starting a rotation track if necessary. A reversing unit
 	**	faces away from the cell it backs into.
 	*/
+	Before_Reverse_Decision();
 	bool const reverse = LinkedTo->Decide_Reverse_Step();
 	DirType const body = reverse ? DirType(ReverseMove::Flip(DirType(facing).Facing)) : DirType(facing);
-	if (DIR_MIN < LinkedTo->PrimaryFacing.Current() - body) {
+	if (Should_Snap_Turn_Before_Move(body)) {
 
 		/*
 		**	Request a change of facing.
@@ -1802,6 +2044,12 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 		*/
 		Cell destcell = dest.As_Cell();
 		CellClass * destptr = &Map[destcell];
+		if (LinkedTo->Path[1] == FACING_COUNT && destptr->Has_Tunnel() && !destptr->Can_Enter_Tunnel(LinkedTo)) {
+			Stop_Driver();
+			LinkedTo->Set_Speed(0.0);
+			LinkedTo->Handle_Tunnel_Entry_Block(DestinationCoord);
+			return(true);
+		}
 		bool crushable_dest = false;
 		LinkedTo->Mark(MARK_UP);
 		MoveType cando = LinkedTo->Can_Enter_Cell(destptr, facing, cell_height);
@@ -1854,7 +2102,9 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 						} else {
 							is_bridge = true;
 						}
-						Map[destcell].Incoming(COORD_NONE, true, true, is_bridge);
+						if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(destcell, is_bridge))) {
+							Map[destcell].Incoming(COORD_NONE, true, true, is_bridge);
+						}
 					} else {
 						Stop_Driver();
 						if (Abandon_Navigation()) {
@@ -1889,16 +2139,29 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 				}
 				if (LinkedTo->PathDelay == 0) {
 					bool around_blockage = LinkedTo->IsToPathAroundBlockage && LinkedTo->BlockagePathDelay == 0;
-					bool ok = LinkedTo->Basic_Path(DestinationCoord.As_Cell(), 0, (around_blockage != 0) + 1);
+					int avoidance = (around_blockage != 0) + 1;
+					bool const on_bridge = Map[destcell].IsUnderBridge && abs(LinkedTo->PositionCoord.Z / LEVEL_LEPTON_H - Map[destcell].Height) > 2;
+					if (avoidance == AStarClass::AVOIDANCE_HARD && Search.Is_Same_Heading_Friendly_Blocker(&Map[destcell], on_bridge, LinkedTo, LinkedTo->Path[0])) {
+						avoidance = AStarClass::AVOIDANCE_SOFT;
+					}
+					Coord const attempt_dest = DestinationCoord;
+					AbstractClass * const attempt_nav = LinkedTo->NavCom;
+					bool ok = LinkedTo->Basic_Path(attempt_dest.As_Cell(), 0, avoidance);
 					if (LinkedTo == NULL) {
 						stop_processing = true;
 						return(false);
 					}
-					if (ok || LinkedTo->Is_In_Same_Zone(DestinationCoord)) {
+					if (ok || MoveRecovery::Was_Rerouted_On_Path_Failure(
+						LinkedTo->NavCom != NULL,
+						DestinationCoord != COORD_NONE,
+						LinkedTo->NavCom != attempt_nav || DestinationCoord != attempt_dest)
+						|| LinkedTo->Is_In_Same_Zone(attempt_dest)) {
 						LinkedTo->PathDelay = Rule->PathDelay * TICKS_PER_MINUTE;
 						return(true);
 					}
-					LinkedTo->Assign_Destination(NULL);
+					if (LinkedTo->NavCom != NULL) {
+						LinkedTo->Assign_Destination(NULL);
+					}
 					return(false);
 				}
 			}
@@ -1950,46 +2213,9 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 		 * is clamped to a maximum of full speed and scaled according to whether
 		 * the unit is travelling uphill or downhill.
 		 */
-		int height;
-		LandType ground;
-		if (abs(cell_height - Map[destcell].Height) < 2) {
-			height = Map[destcell].Height;
-			ground = Map[destcell].Land_Type();
-		} else {
-			height = cell_height;
-			ground = LAND_ROAD;
-		}
-
-		double speed = Ground[ground].Cost[LinkedTo->TClass->Speed];
-		if (speed > 1.0) speed = 1.0;
-
-		int destheight = Map.Get_Height_GL(Map[destcell].Cell_Coord());
-		int unitheight = Map.Get_Height_GL(LinkedTo->PositionCoord);
-		if (destheight > unitheight) {
-			if (LinkedTo->RTTI == RTTI_UNIT) {
-				if (LinkedTo->TClass->Speed == SPEED_TRACK) {
-					speed *= Rule->TrackedUphill;
-				} else {
-					speed *= Rule->WheeledUphill;
-				}
-			}
-		} else if (destheight < unitheight) {
-			if (LinkedTo->RTTI == RTTI_UNIT) {
-				if (LinkedTo->TClass->Speed == SPEED_TRACK) {
-					speed *= Rule->TrackedDownhill;
-				} else {
-					speed *= Rule->WheeledDownhill;
-				}
-			}
-		}
-		if (speed == 0.0) speed = 0.5;
-
-		/*
-		**	A damaged unit has a reduced speed.
-		*/
-		if (LinkedTo->HealthRatio <= Rule->ConditionYellow) {
-			speed *= 0.75;	// Three quarters speed.
-		}
+		int height = (abs(cell_height - Map[destcell].Height) < 2) ? Map[destcell].Height : cell_height;
+		double speed = Compute_Move_Target_Speed(dest);
+		// TrackNumber is still the previous track here, or -1 between tracks; both must refresh TargetSpeed.
 		if (TrackNumber < BACKUP_INTO_REFINERY) {
 			TargetSpeed = speed;
 		} else {
@@ -2015,13 +2241,20 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 				 * The end of the path was reached but the destination is still far away.
 				 * Regenerate the path so that movement can continue.
 				 */
+				Coord const attempt_dest = DestinationCoord;
+				AbstractClass * const attempt_nav = LinkedTo->NavCom;
 				int patharg = LinkedTo->TClass->IsTrain ? 1 : 0;
-				if (!LinkedTo->Basic_Path(DestinationCoord.As_Cell(), patharg)) {
+				if (!LinkedTo->Basic_Path(attempt_dest.As_Cell(), patharg)) {
 					if (LinkedTo == NULL) {
 						stop_processing = true;
 						return(false);
 					}
-					if (!LinkedTo->Is_In_Same_Zone(DestinationCoord)) {
+					if (!MoveRecovery::Was_Rerouted_On_Path_Failure(
+						LinkedTo->NavCom != NULL,
+						DestinationCoord != COORD_NONE,
+						LinkedTo->NavCom != attempt_nav || DestinationCoord != attempt_dest)
+						&& !LinkedTo->Is_In_Same_Zone(attempt_dest)
+						&& LinkedTo->NavCom != NULL) {
 						LinkedTo->Assign_Destination(NULL);
 					}
 				}
@@ -2106,8 +2339,11 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 							} else {
 								is_bridge = true;
 							}
-							cellptr->Incoming(COORD_NONE, true, true, is_bridge);
+							if (!(LinkedTo->Is_Harvester() && LinkedTo->Request_Priority_Yield_At(destcell, is_bridge))) {
+								cellptr->Incoming(COORD_NONE, true, true, is_bridge);
+							}
 						} else {
+							TrackNumber = -1;
 							Stop_Driver();
 							if (Abandon_Navigation()) {
 								return(true);
@@ -2125,6 +2361,7 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 						LinkedTo->Path[0] = FACING_NONE;
 						return(Start_Of_Move(stop_processing, false, false));
 					}
+					TrackNumber = -1;
 					Stop_Driver();
 					return(Abandon_Navigation());
 				}
@@ -2135,6 +2372,8 @@ bool DriveLocomotionClass::Start_Of_Move(bool & stop_processing, bool retry, boo
 						LinkedTo->PathDelay = 0;
 						return(Start_Of_Move(stop_processing, false, false));
 					}
+					// The second cell of a two-cell curve is blocked: the curve's track number must not outlive it.
+					TrackNumber = -1;
 					Stop_Driver();
 					return(Abandon_Navigation());
 				}
@@ -2239,27 +2478,21 @@ void DriveLocomotionClass::Lay_Track(void)
  *   03/14/1994 JLB : Created.                                                                 *
  *   07/13/1994 JLB : Converted to member function.                                            *
  *=============================================================================================*/
-Point2D DriveLocomotionClass::Smooth_Turn(Point2D const & adj, Dir256 & dir)
+Point2D DriveLocomotionClass::Transform_Track_Point(Point2D const & adj, Dir256 & dir, TrackControlType flags, Coord const & origin)
 {
-	assert(LinkedTo->IsActive);
-
 	Dir256 workdir = dir;
-	int x,y;
-	int temp;
-	TrackControlType flags = TrackControl[TrackNumber].Flag;
-
-	x = adj.X;
-	y = adj.Y;
+	int x = adj.X;
+	int y = adj.Y;
 
 	if (flags & F_T) {
-		temp	= x;
-		x		= y;
-		y 		= temp;
+		int const temp = x;
+		x = y;
+		y = temp;
 		workdir = (Dir256)((DIR_W - workdir) & DIR_MAX);
 	}
 
 	if (flags & F_X) {
-		x 		 = -x;
+		x = -x;
 		workdir = (Dir256)(-workdir & DIR_MAX);
 	}
 
@@ -2270,7 +2503,15 @@ Point2D DriveLocomotionClass::Smooth_Turn(Point2D const & adj, Dir256 & dir)
 
 	dir = workdir;
 
-	return(Point2D(HeadToCoord.X + x, HeadToCoord.Y + y));
+	return(Point2D(origin.X + x, origin.Y + y));
+}
+
+
+Point2D DriveLocomotionClass::Smooth_Turn(Point2D const & adj, Dir256 & dir)
+{
+	assert(LinkedTo->IsActive);
+
+	return(Transform_Track_Point(adj, dir, TrackControl[Effective_Track_Control_Index()].Flag, HeadToCoord));
 }
 
 
@@ -2348,7 +2589,7 @@ bool DriveLocomotionClass::Abandon_Navigation(void)
 
 	LinkedTo->ReverseCell = NULL;
 	LinkedTo->NavCom = NULL;
-	return(LinkedTo->Enter_Idle_Mode());
+	return(LinkedTo->Advance_Or_Clear_Destination());
 }
 
 
@@ -2385,7 +2626,8 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Is_Moving_Here(Coord to)
 			**	If we have not passed the per cell process point we need
 			**	to deal with it.
 			*/
-			int tracknum = TrackControl[TrackNumber].Track;
+			int const ctrl = Effective_Track_Control_Index();
+			int tracknum = TrackControl[ctrl].Track;
 			if (tracknum) {
 				TrackType const * ptr = RawTracks[tracknum - 1].Track;
 				int cellidx = RawTracks[tracknum - 1].Cell;
@@ -2430,11 +2672,16 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Will_Jump_Tracks(void)
 	FacingType		nextface;		// Next facing queued in path.
 	bool				adj;		// Is a turn coming up?
 
+	if (TrackNumber == -1) {
+		return(false);
+	}
+
 	nextface = LinkedTo->Path[0];
 
 	if (nextface >= FACING_NONE && nextface <= FACING_COUNT) {
 
-		track = &TrackControl[TrackNumber];
+		int ctrl = Effective_Track_Control_Index();
+		track = &TrackControl[ctrl];
 		if (IsOnShortTrack) {
 			tracknum = track->StartTrack;
 		} else {
@@ -2461,6 +2708,9 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Will_Jump_Tracks(void)
 			tnum = (int)(Dir_Facing(track->Facing) * FACING_COUNT) + (int)nextface;
 			newtrack = &TrackControl[tnum];
 			if (newtrack->Track && RawTracks[newtrack->Track-1].Entry) {
+				if (Use_Car_Turning() && !Can_Jump_To_Track(tracknum, ctrl, newtrack->Track, tnum, nextface)) {
+					return(false);
+				}
 				return(true);
 			}
 		}
@@ -2857,7 +3107,7 @@ DriveLocomotionClass::TrackType const DriveLocomotionClass::Track7[] = {
 	{{-10,31},(Dir256)16},
 	{{-13,36},(Dir256)19},
 	{{-16,43},(Dir256)22},
-	{{-3,48},(Dir256)23},
+	{{-19,48},(Dir256)23},
 	{{-21,53},(Dir256)24},
 	{{-24,56},(Dir256)25},
 	{{-26,60},(Dir256)26},

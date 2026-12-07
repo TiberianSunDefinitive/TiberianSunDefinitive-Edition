@@ -217,4 +217,9 @@ namespace RuleGate
 	// storms only from triggers; Classic and CnCNet also raise them on maps with [SpecialFlags]
 	// IonStorms=yes, and never on snow maps. Defined in ion.cpp.
 	bool Weather_Ion_Storms(void);
+
+	// Elevated north ground inside the flat LocalSize box reveals, accepts mouse clicks, move orders,
+	// and buildings right up to the editor box instead of being excluded by height projection;
+	// Classic keeps the stock height-shifted check (MapClass::In_Local_Radar(..., true)).
+	inline bool Flat_North_Play_Bounds(void) { return(Rulesets::Is_Definitive()); }
 }

@@ -92,6 +92,14 @@ DebriefThemeType const _Themes[2] = {
 };
 
 
+unsigned Pack_Shell_Color(RGBClass const & color)
+{
+	return((static_cast<unsigned>(color.Get_Red()) << 16)
+		| (static_cast<unsigned>(color.Get_Green()) << 8)
+		| static_cast<unsigned>(color.Get_Blue()));
+}
+
+
 std::string Number(long value)
 {
 	char digits[32];
@@ -175,11 +183,12 @@ class DebriefScreenClass : public ShellScreenClass
 		void Render_Moments(ShellCanvasClass & canvas, float x, float y, float w, float h);
 		void Render_Fame(ShellCanvasClass & canvas, float x, float y, float w, float h);
 
-		DebriefThemeType const & Theme_Of(void) const {return(_Themes[GDI ? 0 : 1]);}
+		DebriefThemeType const & Theme_Of(void) const {return(Theme);}
 
 		bool Won;
 		bool CanLoad;
 		bool GDI;
+		DebriefThemeType Theme;
 		int Seconds;
 		int Mission;
 		std::string Name;
@@ -213,6 +222,7 @@ DebriefScreenClass::DebriefScreenClass(bool won) :
 	Won(won),
 	CanLoad(!won && Session.Type == GAME_NORMAL && LoadOptionsClass().Files_Present()),
 	GDI(Scen == nullptr || Scen->IsGDI),
+	Theme(_Themes[GDI ? 0 : 1]),
 	Seconds(Scen != nullptr ? (int)(Scen->ElapsedTimer.Value() / TIMER_SECOND) : 0),
 	Mission(Scen != nullptr ? std::max(Scen->Scenario, 1) : 1),
 	Name(),
@@ -236,6 +246,13 @@ DebriefScreenClass::DebriefScreenClass(bool won) :
 	Opened(GetTickCount())
 {
 	memset(Fame, 0, sizeof(Fame));
+
+	if (Scen != nullptr && Scen->ScorePlayerColor.has_value()) {
+		Theme.Accent = Pack_Shell_Color(*Scen->ScorePlayerColor);
+	}
+	if (Scen != nullptr && Scen->ScoreEnemyColor.has_value()) {
+		Theme.Hostile = Pack_Shell_Color(*Scen->ScoreEnemyColor);
+	}
 
 	if (Scen != nullptr && Scen->Description[0] != '\0') {
 		Name = Shell_Upper(Shell_From_Ansi(Scen->Description).c_str());

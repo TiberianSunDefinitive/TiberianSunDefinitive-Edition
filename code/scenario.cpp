@@ -104,6 +104,8 @@
 #include "paveplan.h"
 #include "wallrise.h"
 #include "collapsefx.h"
+#include "shaderfx.h"
+#include "spritefx.h"
 #include "ordermode.h"
 #include "moveprev.h"
 #include "scoutorder.h"
@@ -132,6 +134,7 @@
 #include "getcpu.h"
 #include "globals.h"
 #include "goptions.h"
+#include "harvwarn.h"
 #include "houstype.h"
 #include "incdec.h"
 #include "infantry.h"
@@ -204,6 +207,7 @@
 #include "tiberium.h"
 #include "tracker.h"
 #include "trigger.h"
+#include "trigsound.h"
 #include "trigtype.h"
 #include "trim.h"
 #include "tube.h"
@@ -379,6 +383,8 @@ void ScenarioClass::Reset(void)
 
 	RequiredAddOn = ADDON_BASE_GAME;
 	SpeechSide = SIDE_NONE;
+	ScorePlayerColor.reset();
+	ScoreEnemyColor.reset();
 }
 
 
@@ -682,6 +688,7 @@ void Resume_Scenario(void)
 /// </summary>
 void Lock_Scenario_Input(void)
 {
+	bool const was_locked = Scen->IsInputLocked;
 	Map.Abort_Drag_Select();
 
 	if (!Scen->IsInputLocked) {
@@ -690,6 +697,15 @@ void Lock_Scenario_Input(void)
 
 	Scen->IsInputLocked = true;
 	IgnoreInput = true;
+
+	if (!was_locked && Session.Type == GAME_NORMAL && GameActive && ScenarioActive && MainWindow != NULL
+		&& PlayerPtr != NULL && !PlayerPtr->IsToWin && !PlayerPtr->IsToLose && !PlayerWins && !PlayerLoses) {
+		Session.Messages.Add_Message(NULL, 0,
+			"Cutscene playing - controls locked (press Esc for menu)",
+			PlayerPtr->Scheme,
+			TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW),
+			int(Rule->MessageDelay * TICKS_PER_MINUTE));
+	}
 }
 
 
@@ -700,6 +716,7 @@ void Lock_Scenario_Input(void)
 /// </summary>
 void Unlock_Scenario_Input(void)
 {
+	bool const was_locked = Scen->IsInputLocked;
 	if (Scen->IsInputLocked == true) {
 		Show_Mouse();
 	}
@@ -707,6 +724,15 @@ void Unlock_Scenario_Input(void)
 	Scen->IsInputLocked = false;
 	IgnoreInput = false;
 	Keyboard->Clear();
+
+	if (was_locked && Session.Type == GAME_NORMAL && GameActive && ScenarioActive && MainWindow != NULL
+		&& PlayerPtr != NULL && !PlayerPtr->IsToWin && !PlayerPtr->IsToLose && !PlayerWins && !PlayerLoses) {
+		Session.Messages.Add_Message(NULL, 0,
+			"Controls restored",
+			PlayerPtr->Scheme,
+			TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW),
+			int(Rule->MessageDelay * TICKS_PER_MINUTE));
+	}
 }
 
 
@@ -1219,6 +1245,18 @@ void Post_Load_Game(void)
 	}
 	LightSourceClass::Relight_Map();
 
+	Scen->ScorePlayerColor.reset();
+	Scen->ScoreEnemyColor.reset();
+	if (Scen->ScenarioName[0] != '\0') {
+		CCFileClass scen_file(Scen->ScenarioName);
+		if (scen_file.Is_Available()) {
+			CCINIClass scen_ini;
+			if (scen_ini.Load(scen_file, false)) {
+				Scen->Read_Score_Colors(scen_ini);
+			}
+		}
+	}
+
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 	InvalidateRect(MainWindow, NULL, FALSE);
 }
@@ -1247,12 +1285,17 @@ void Clear_Scenario(void)
 	Sync_Recorder_Disarm();
 	RenderInterp::Clear();
 	Objective::Clear();
+	TutorialText.Clear_Overrides();
+	TrigSound::Clear();
+	HarvesterWarning::Reset();
 	Beacon_Clear();		// Team beacons belong to the match being cleared (beacon.h).
 	Drop_LZ_Clear();	// So does Orbital Drop landing zone mode (dropmode.h).
 	BuildPlan::Clear();	// And the queued wall plans and waiting placements (buildplan.h).
 	PavePlan::Clear();	// And a pavement drag in progress (paveplan.h).
 	WallRise::Clear();	// And the walls drawn rising (wallrise.h).
 	CollapseFX::Clear();	// And the structures drawn collapsing (collapsefx.h).
+	ShaderFX::Crate_Clear();	// And map crate appear/disappear/capture visual events.
+	SpriteFx_Crate_Clear();
 	CommandStats::Clear();	// And every house's command counts (cmdstats.h).
 	Order_Mode_Clear();	// And a latched command bar order mode (ordermode.h).
 	MovePreview::Release();	// And a held group move preview, whose orders point at the units deleted below (moveprev.h).
@@ -1321,6 +1364,7 @@ void Clear_Scenario(void)
 	LightSourceClass::Reset();
 	IonStormClass::Init();
 	Ambience::End_Match(false);
+	Theme.Clear_Low_Power_Hold();
 	StealthEngineClass::Init();
 	EMPulseClass::Reset();
 	VeinholeMonsterClass::Reset();
@@ -1362,6 +1406,16 @@ void Clear_Scenario(void)
 }
 
 
+static void Capture_Skirmish_End_Snapshot(bool watching)
+{
+	// The still is taken before the battlefield stops rendering, for the front end to show.
+	if (Session.Type == GAME_SKIRMISH && !Session.Play && !watching) {
+		Last_Game_Request_Snapshot();
+		Map.Render();
+	}
+}
+
+
 /***********************************************************************************************
  * Do_Win -- Display winning congratulations.                                                  *
  *                                                                                             *
@@ -1387,11 +1441,7 @@ void Do_Win(void)
 	// A spectator is neither the winner nor the loser: its game leaves no record or verdict.
 	bool const watching = Session.Type != GAME_NORMAL && PlayerPtr->IsObserver;
 
-	// The still is taken before the battlefield stops rendering, for the front end to show.
-	if (Session.Type == GAME_SKIRMISH && !Session.Play && !watching) {
-		Last_Game_Request_Snapshot();
-		Map.Render();
-	}
+	Capture_Skirmish_End_Snapshot(watching);
 
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 		if (!Session.Play) {
@@ -1401,6 +1451,7 @@ void Do_Win(void)
 
 	ScenarioActive = false;
 	TacticalActive = false;
+	TrigSound::Clear();
 	Ambience::End_Match();
 
 	Scen->ElapsedTimer.Stop();
@@ -1709,11 +1760,7 @@ void Do_Lose(void)
 
 	bool const watching = Session.Type != GAME_NORMAL && PlayerPtr->IsObserver;
 
-	// The still is taken before the battlefield stops rendering, for the front end to show.
-	if (Session.Type == GAME_SKIRMISH && !Session.Play && !watching) {
-		Last_Game_Request_Snapshot();
-		Map.Render();
-	}
+	Capture_Skirmish_End_Snapshot(watching);
 
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 		if (!Session.Play) {
@@ -1723,6 +1770,7 @@ void Do_Lose(void)
 
 	ScenarioActive = false;
 	TacticalActive = false;
+	TrigSound::Clear();
 	Ambience::End_Match(false);
 
 	Scen->ElapsedTimer.Stop();
@@ -1912,6 +1960,7 @@ void Do_Abort(void)
 
 	ScenarioActive = false;
 	TacticalActive = false;
+	TrigSound::Clear();
 	Ambience::End_Match(false);
 
 	Scen->ElapsedTimer.Stop();
@@ -2345,6 +2394,7 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 
 	DebugString("Calling Rule->Addition() with scenario overrides\n");
 	Rule->Addition(ini);
+	Rule->Mirror_Split_Bans(ini);
 	FrameProf::Load_Mark("rules_and_overrides");
 	DebugString("Finished Rule->Addition() with scenario overrides\n");
 	Session.Update_Progress(45);
@@ -2378,14 +2428,19 @@ ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen)
 		ScenarioInit--;
 		return(ScenarioState::NotRead);
 	}
+	TutorialText.Read_Overrides(ini);
 
 	Session.Update_Progress(58);
 
 	/*
 	**
 	*/
-	if (Session.Type != GAME_NORMAL && !Session.Options.BridgeDestruction) {
-		Special.IsDestroyBridges = Session.Options.BridgeDestruction;
+	if (Session.Type == GAME_NORMAL) {
+		Special.IsMCVDeploy = Scen->Special.IsMCVDeploy;
+	} else {
+		if (!Session.Options.BridgeDestruction) {
+			Special.IsDestroyBridges = Session.Options.BridgeDestruction;
+		}
 	}
 
 	// A skirmish never goes through the network setup that copies the truce across, so the
@@ -4966,6 +5021,7 @@ bool ScenarioClass::Read_INI(CCINIClass const & ini)
 	Home = ini.Get_Int(BASIC, "HomeCell", Home);
 	AltHome = ini.Get_Int(BASIC, "AltHomeCell", AltHome);
 	RequiredAddOn = (AddonType)ini.Get_Int(BASIC, "RequiredAddOn", RequiredAddOn);
+	Read_Score_Colors(ini);
 
 	ini.Get_Bool(BASIC, "CivEvac", false);
 
@@ -5031,6 +5087,29 @@ bool ScenarioClass::Read_INI(CCINIClass const & ini)
 	Call_Back();
 
 	return(true);
+}
+
+
+static std::optional<RGBClass> Read_Optional_Score_RGB(CCINIClass const & ini, char const * section, char const * entry)
+{
+	if (!ini.Is_Present(section, entry)) {
+		return(std::nullopt);
+	}
+	RGBClass const sentinel_a(0, 0, 0);
+	RGBClass const sentinel_b(1, 1, 1);
+	RGBClass const parsed_a = ini.Get_RGBClass(section, entry, sentinel_a);
+	RGBClass const parsed_b = ini.Get_RGBClass(section, entry, sentinel_b);
+	if (parsed_a == parsed_b) {
+		return(parsed_a);
+	}
+	return(std::nullopt);
+}
+
+
+void ScenarioClass::Read_Score_Colors(CCINIClass const & ini)
+{
+	ScorePlayerColor = Read_Optional_Score_RGB(ini, "Basic", "ScorePlayerColor");
+	ScoreEnemyColor = Read_Optional_Score_RGB(ini, "Basic", "ScoreEnemyColor");
 }
 
 

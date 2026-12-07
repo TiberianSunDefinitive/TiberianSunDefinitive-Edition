@@ -36,6 +36,7 @@
 #include "coord.h"
 #include "ftimer.h"
 #include "random.h"
+#include "rgb.h"
 #include "special.h"
 #include "stimer.h"
 #include "timer.h"
@@ -52,6 +53,7 @@
 #include "waypoint.hh"
 
 #include <cstdlib>
+#include <optional>
 
 #define SCEN_LOCAL_COUNT 50
 #define SCEN_GLOBAL_COUNT 50
@@ -98,6 +100,7 @@ class ScenarioClass {
 		bool Write_Local_INI(CCINIClass & ini) const;
 
 		bool Read_INI(CCINIClass const & ini);
+		void Read_Score_Colors(CCINIClass const & ini);
 		bool Write_INI(CCINIClass & ini, bool mplayer=false) const;
 
 		void Save(IStream * stream) const;
@@ -583,6 +586,11 @@ class ScenarioClass {
 		 * sequence or a modal screen -- then this flag will be true.
 		 */
 		bool IsInputLocked;
+
+		// Optional RGB bar/graph colors read from [Basic] ScorePlayerColor= and ScoreEnemyColor=.
+		// Presentation only: never written to saves or submitted to multiplayer CRC.
+		std::optional<RGBClass> ScorePlayerColor;
+		std::optional<RGBClass> ScoreEnemyColor;
 };
 
 

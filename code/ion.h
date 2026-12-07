@@ -113,7 +113,7 @@ class IonStormClass
 		static void Weather_Init(void);
 		static void Weather_AI(void);
 		static void Weather_Render(Surface & surface, Rect const & tactical_rect);
-		static void Weather_Set_Spore_Sources(Coord const * sources, uint8_t const * species, int count, int tiberium_cells, unsigned int time_ms);
+		static void Weather_Set_Spore_Sources(Coord const * sources, uint8_t const * species, int count, int tiberium_cells, unsigned int time_ms, int total_view_cells = -1);
 		static void Set_Weather(WeatherType type, int intensity = 50);
 		static WeatherType Get_Weather(void);
 		static void Trigger_Lightning_Flash(void);
@@ -149,6 +149,7 @@ class IonStormClass
 		static void Bench_Set_Atmosphere(char const * env, char const * kind, int level, int hour, int mode);	// Bench only (viewdiag.cpp): force environment, pinned event, level 0..100, hour and Weather option.
 		static void Bench_Set_Moon(int phase);							// Bench only (viewdiag.cpp): force tonight's moon phase (lunar.h).
 		static void Bench_Force_Flash(int frame);						// Bench only (viewdiag.cpp): start the pinned event's sky flash at this game frame.
+		static void Bench_Harmless_Bolt(Cell cell, unsigned seed);		// Bench only (viewdiag.cpp): fire a render-only harmless lightning strike at cell.
 		static void Render_Atmosphere_Sea(float & wind, float & rain, float & dust);	// Render-only: the environment atmosphere's wind, drizzle and dust as sea state inputs 0..1 (atmosphere.h).
 		static float Render_Wind_Storm_Peak(void);				// Render-only: the same without the gusts (the spell's swell); particle counts follow it.
 		static int Night_Object_Brightness(int brightness);		// Render-only object brightness floor.

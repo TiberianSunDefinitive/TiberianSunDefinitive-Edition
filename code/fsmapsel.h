@@ -35,10 +35,11 @@ inline int Firestorm_Mission_Number(char const * map)
 	return((map[5] - '0') * 10 + (map[6] - '0'));
 }
 
-// Firestorm stages show the Earth selection map without the bottom briefing panel or voice-over.
+// Both base-game and Firestorm stages show the Earth selection map's bottom briefing panel.
 inline bool Firestorm_Map_Brief_Shown(char const * map)
 {
-	return(Firestorm_Mission_Number(map) == 0);
+	(void)map;
+	return(true);
 }
 
 // CABAL goes rogue in Nod mission 5, so from the briefing of that mission on, the Brotherhood's

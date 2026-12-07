@@ -249,6 +249,8 @@ void Test_Events(void)
 	Check(e.Kind == EventType::None, "non text secret ignored");
 	e = Parse_Event("{\"cmd\":\"DISPATCH\",\"data\":{},\"evt\":\"READY\"}");
 	Check(e.Kind == EventType::Ready, "ready event");
+	e = Parse_Event("{\"cmd\":\"DISPATCH\",\"data\":{\"code\":4000,\"message\":\"Invalid Client ID\"},\"evt\":\"ERROR\"}");
+	Check(e.Kind == EventType::Error && e.ErrorCode == 4000 && e.ErrorMessage == "Invalid Client ID", "error event captures code and message");
 	e = Parse_Event("not json");
 	Check(e.Kind == EventType::None, "garbage ignored");
 	e = Parse_Event("{\"evt\":null,\"cmd\":\"SET_ACTIVITY\"}");

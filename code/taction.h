@@ -66,6 +66,8 @@ class TriggerTypeClass;
 class TriggerClass;
 
 
+#include <string>
+
 TActionType Action_From_Name(char const * name);
 char const * Name_From_Action(TActionType action);
 NeedType Action_Needs(TActionType action);
@@ -137,6 +139,8 @@ class TActionClass : public AbstractClass
 			float						Float;
 		} Data;
 
+		std::string TextKey;
+
 		TActionClass(void);
 		virtual ~TActionClass(void) override;
 
@@ -156,7 +160,24 @@ class TActionClass : public AbstractClass
 
 		bool operator() (HouseClass * house, ObjectClass * object, TriggerClass * trigger, Cell const & cell);
 
-		bool operator == (TActionClass const & rvalue) const {return(memcmp(this, &rvalue, sizeof(*this)) == 0);}
+		bool operator == (TActionClass const & rvalue) const
+		{
+			return(
+				ID == rvalue.ID &&
+				RefCount == rvalue.RefCount &&
+				Dirty == rvalue.Dirty &&
+				HeapID == rvalue.HeapID &&
+				Next == rvalue.Next &&
+				Action == rvalue.Action &&
+				Team == rvalue.Team &&
+				TriggerRect == rvalue.TriggerRect &&
+				EffectLocation == rvalue.EffectLocation &&
+				Tag == rvalue.Tag &&
+				Trigger == rvalue.Trigger &&
+				Data.Value == rvalue.Data.Value &&
+				TextKey == rvalue.TextKey
+			);
+		}
 		bool operator != (TActionClass const & rvalue) const {return(!(*this == rvalue));}
 
 	private:

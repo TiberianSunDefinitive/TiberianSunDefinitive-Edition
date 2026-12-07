@@ -29,7 +29,7 @@
 
 namespace CliffLeap
 {
-	constexpr int SPAN_MAX = 3;		// cells from the low cell to the high cell
+	constexpr int SPAN_MAX = 4;		// cells from the low cell to the high cell
 	constexpr int LEVELS_MIN = 2;	// a smaller step is a ramp the zones already join
 	constexpr int LEVELS_MAX = 8;	// the most a type may ask for (CliffLeapLevels=)
 	constexpr int TICKS_MIN = 12;
@@ -48,6 +48,52 @@ namespace CliffLeap
 		int Dir;
 		int Span;
 	};
+
+	struct OutEdge
+	{
+		int ToX;
+		int ToY;
+		int Levels;
+		int Span;
+		int Dir;
+		bool Rising;
+	};
+
+	// Builds a deterministic CSR table of outgoing directed leap edges indexed by (y * stride + x).
+	inline void Build_Cell_Index(int stride, std::vector<Link> const & links, std::vector<int> & offsets, std::vector<OutEdge> & edges)
+	{
+		edges.clear();
+		offsets.assign(stride > 0 ? (size_t(stride) * size_t(stride) + 1) : 1, 0);
+		if (stride <= 0 || links.empty()) {
+			return;
+		}
+		auto valid_cell = [&](int x, int y) {
+			return(x >= 0 && y >= 0 && x < stride && y < stride);
+		};
+		for (Link const & link : links) {
+			if (valid_cell(link.HighX, link.HighY)) {
+				offsets[size_t(link.HighY * stride + link.HighX + 1)]++;
+			}
+			if (valid_cell(link.LowX, link.LowY)) {
+				offsets[size_t(link.LowY * stride + link.LowX + 1)]++;
+			}
+		}
+		for (size_t i = 1; i < offsets.size(); i++) {
+			offsets[i] += offsets[i - 1];
+		}
+		edges.resize(size_t(offsets.back()));
+		std::vector<int> cursor(offsets.begin(), offsets.end() - 1);
+		for (Link const & link : links) {
+			if (valid_cell(link.HighX, link.HighY)) {
+				int const slot = cursor[size_t(link.HighY * stride + link.HighX)]++;
+				edges[size_t(slot)] = OutEdge{link.LowX, link.LowY, link.Levels, link.Span, (link.Dir + 4) & 7, false};
+			}
+			if (valid_cell(link.LowX, link.LowY)) {
+				int const slot = cursor[size_t(link.LowY * stride + link.LowX)]++;
+				edges[size_t(slot)] = OutEdge{link.HighX, link.HighY, link.Levels, link.Span, link.Dir, true};
+			}
+		}
+	}
 
 	// What the scan needs to know about one cell.
 	struct Probe
@@ -331,12 +377,12 @@ namespace CliffLeap
 		return((rise_leptons < 0 ? -rise_leptons : rise_leptons) < level_leptons);
 	}
 
-	// The first of the 8 directions, in order 0..7, whose neighbour cell free(dir) accepts; -1 when none does.
+	// The first of the 8 directions, in order 0..7, whose neighbour cell is_free(dir) accepts; -1 when none does.
 	template<typename Free>
-	inline int First_Free_Direction(Free const & free)
+	inline int First_Free_Direction(Free const & is_free)
 	{
 		for (int dir = 0; dir < 8; dir++) {
-			if (free(dir)) {
+			if (is_free(dir)) {
 				return(dir);
 			}
 		}

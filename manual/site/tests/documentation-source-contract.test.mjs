@@ -257,7 +257,7 @@ test('A chosen start position keeps its number and is claimed before the game pi
 		'housep->SpawnWaypoint = -1;',
 		'if (official && !choices) {',
 		'open[spot] = spot < look_for && Scen->Is_Valid_Waypoint(spot);',
-		'if (spot < MAX_PLAYERS && open[spot]) {',
+		'if (spot < MAX_START_POSITIONS && open[spot]) {',
 		'held[spot] = true;',
 		'housep->SpawnWaypoint >= 0 ||',
 		'best = candidates[Random_Pick(0, count - 1)];',

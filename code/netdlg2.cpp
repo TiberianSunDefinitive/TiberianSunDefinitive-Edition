@@ -37,6 +37,7 @@
 #include "netdlg.h"
 #include "netshare.h"
 #include "newmenu.h"
+#include "overlayhost.h"
 #include "ownrdraw.h"
 #include "rules.h"
 #include "scenario.h"
@@ -45,6 +46,7 @@
 #include "srfcache.h"
 #include "stimer.h"
 #include "timer.h"
+#include "video.h"
 #include "windlg.h"
 #include "winstub.h"
 #include "wsproto.h"
@@ -760,6 +762,10 @@ bool Net2Remote_Connect(void)
 			while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
 				TranslateMessage(&msg);
 				DispatchMessage(&msg);
+			}
+			Overlay_Poll();
+			if (Overlay_Needs_Present()) {
+				Video_Present_Keepalive();
 			}
 
 			Call_Back();

@@ -588,6 +588,7 @@ class CellClass : public AbstractClass
 		bool Should_Draw_As_Cloaked(HousesType house) const;
 
 		int Get_Vein_Frame(void) const;
+		int Get_Veinhole_Dummy_Vein_Data(void) const;
 		bool Can_Place_Veins(void);
 		void Redraw_Veins(void);
 		void Place_Veins(void);
@@ -642,6 +643,10 @@ class CellClass : public AbstractClass
 		void Shimmer(void);
 		void Init_Drawer(LightConvertClass * drawer = NULL, int intensity = 0x10000, int ambient = 0, int brightness = 1000, int tile_brightness = 1000, int alt_brightness = 1000);
 		void Pick_Drawer(LightConvertClass * & drawer, int & intensity, int & ambient, int & brightness, int & tile_brightness, int & alt_brightness) const;
+		void Pick_Gpu_Base_Drawer(LightConvertClass * & drawer, int & brightness, int & tile_brightness, int & alt_brightness, int & red_tint, int & green_tint, int & blue_tint) const;
+		int Display_Tile_Brightness(void) const;
+		int Display_Brightness(void) const;
+		void Display_Tint(int & red_tint, int & green_tint, int & blue_tint) const;
 		void Inc_Drawer_Ref_Count(LightConvertClass * convert) const;
 		void Dec_Drawer_Ref_Count(LightConvertClass * convert) const;
 		Rect Overlay_Render_Rect(void) const;
@@ -703,7 +708,7 @@ class CellClass : public AbstractClass
 			return(bridge_deck);
 		}
 
-		bool Is_Overlay_Low_Bridge(void) const { return(Overlay >= OVERLAY_LOWBRIDGE_01 && Overlay <= OVERLAY_LOWBRIDGE_26); }
+		bool Is_Overlay_Low_Bridge(void) const { return(Overlay_Is_Standing_Low_Bridge(Overlay)); }
 		bool Is_Overlay_Bridge(void) const { return(Overlay == OVERLAY_BRIDGE1 || Overlay == OVERLAY_BRIDGE2); }
 		bool Is_Overlay_Rail_Bridge(void) const { return(Overlay == OVERLAY_RAIL_BRIDGE1 || Overlay == OVERLAY_RAIL_BRIDGE2); }
 

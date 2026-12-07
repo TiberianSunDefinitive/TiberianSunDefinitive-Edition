@@ -13,6 +13,7 @@ keys:
   - Crewed
   - Engineer
   - EngineerCaptureLevel
+  - EngineerDamage
   - Infiltrate
   - Insignificant
   - IsMobileWar
@@ -75,8 +76,8 @@ The full-strength test compares against a figure fixed at `1` in the engine and 
 
 Anything these rules do not settle falls through to the general rewrite every `Infiltrate=yes` soldier shares — both a structure the two groups above rejected and a non-allied structure that clears them but is not `Capturable=yes`, which matches no row. That rewrite offers the enter cursor over a non-allied `Capturable=yes` structure with no strength test at all. That is the route a `Repairable=no` structure takes — a barrel, a mine, a wall — and the route a spy takes for everything. It withholds the cursor when no cell adjacent to the structure's footprint sits in the same [movement zone](/glossary/#movement-zone) as the soldier, which is what keeps it off a naval yard that no land route reaches.
 
-:::caution[The capture threshold moves the cursor and nothing else]
-`EngineerCaptureLevel` picks between the enter cursor and a damage action, and the click folds the repair cursor, the damage action and the enter cursor into a single capture order before it is issued. What happens at the structure is decided again from the flags found there. The damage action has no cursor art of its own and falls back to the ordinary pointer, and at the engine default of `1` it cannot be produced at all, because a structure's strength as a fraction of its maximum can never rise above `1`.
+:::note[Multi-Engineer capture threshold]
+[`EngineerCaptureLevel`](/keys/engineercapturelevel/) (default `0.25`) picks between the enter cursor and `ACTION_DAMAGE` when Multi-Engineer is enabled outside campaigns on non-indestructible targets, and [`EngineerDamage`](/keys/engineerdamage/) (default `1/3`) determines the damage dealt on arrival until the structure is at or below `EngineerCaptureLevel`.
 :::
 
 With fog of war switched on, an engineer's cursor over a cell that holds a fogged structure record ignores ownership, strength and `Capturable` alike: a bridge repair hut takes the repair or refusal cursor and any `Repairable=yes` type takes the enter cursor. That click issues the capture order against the cell rather than against an object.
@@ -137,7 +138,7 @@ An engineer that reaches an allied structure restores it to full strength at no 
 
 ### Repairing a bridge
 
-A `BridgeRepairHut=yes` structure replaces both the restore and the capture branches, so a hut is never restored and never changes hands whoever owns it. EVA announces the repair for a player-controlled house. The repair to run is chosen from the five-by-five block of cells centered on the soldier: a rail bridge tile anywhere inside it selects the rail repair, and the road repair runs otherwise. Every infantry then drops the hut as a target, and infantry heading into the cell scatter.
+A `BridgeRepairHut=yes` structure replaces both the restore and the capture branches, so a hut is never restored and never changes hands whoever owns it. EVA announces the repair for a player-controlled house. The repair to run is chosen from the five-by-five block of cells centered on the soldier: a rail bridge tile anywhere inside it selects the rail repair, and the road repair runs otherwise (restoring 3-lane `LOBRDG` and 2-lane `NLOBRDG` low bridges alike, and resetting accumulated GPU bridge damage/scorch and spall trickle across the repaired span). Every infantry then drops the hut as a target, and infantry heading into the cell scatter.
 
 ### Capturing a non-allied structure
 
@@ -147,28 +148,21 @@ That mark is the one the [Thieved by...](/mapping/events/tevent-thieved/) trigge
 
 ### Damaging it instead
 
-The engineer damages the structure instead of taking it under **all of**:
+The engineer damages the structure instead of taking it under **all of** (`EngineerMulti::Should_Damage`):
 
 - the game is not a campaign game;
-- the lobby's multiplayer engineer option is on;
-- the structure's strength fraction is above [`ConditionRed`](/keys/conditionred/).
+- the lobby's multiplayer engineer option (`CrapEngineers`) is on;
+- the structure is not marked indestructible;
+- the structure's strength fraction is strictly above [`EngineerCaptureLevel`](/keys/engineercapturelevel/) (default `0.25`).
 
 `Capturable` is not consulted on this branch.
 
 ```text title="damage one engineer deals"
-damage = min(Strength − MaxStrength × ConditionRed / 2,
-             MaxStrength × (1 − ConditionRed / 2) / 2)
+damage = min(Strength - floor(MaxStrength * EngineerCaptureLevel / 2),
+             floor(MaxStrength * EngineerDamage))
 ```
 
-The figure is applied as forced damage with [`C4Warhead`](/keys/c4warhead/) and the engineer as the source. Forced damage skips the warhead's own effectiveness table, the house and object armor biases, the veteran armor bonus and [`Immune=yes`](/keys/immune/) alike, so the structure takes the whole figure. At the default `ConditionRed` of `0.5` that is a bite of at most 37.5% of maximum strength, and the branch stops as soon as the structure is at or below half strength:
-
-| Engineer | Strength before | Strength after |
-| --- | --- | --- |
-| First | 100% | 62.5% |
-| Second | 62.5% | 25% |
-| Third | 25% | Captured |
-
-`ConditionRed` therefore sets both the band in which the branch runs and the size of the step, and at `1` or above the branch is unreachable, since the strength fraction can never exceed it.
+The figure is applied as forced damage with [`C4Warhead`](/keys/c4warhead/) and the engineer as the source. Forced damage skips the warhead's own effectiveness table, the house and object armor biases, the veteran armor bonus and [`Immune=yes`](/keys/immune/) alike, so the structure takes the whole figure. The floor leaves at least half of `EngineerCaptureLevel` health so engineers wear a structure into capture range without destroying it; with defaults (`EngineerCaptureLevel=0.25`, `EngineerDamage=1/3`), two hits reduce a full-health structure to `~33%` then `12.5%` (hitting the floor), and the third engineer captures it. AI derrick capture (`GameModes`) skips damaged-only enemy derricks until they fall to or below `EngineerCaptureLevel`.
 
 :::danger[This branch reads `C4Warhead` without checking it]
 A structure that crosses the half-strength or the red-strength mark runs the fire-and-smoke handling, which reads the warhead it was damaged with and never tests it first. `C4Warhead` holds nothing until `[CombatDamage]` names one, so with the setting absent the second engineer's hit — the one that crosses both marks — reads through a warhead that was never supplied. Name a `C4Warhead` before switching the multiplayer engineer option on.

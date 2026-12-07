@@ -1,29 +1,11 @@
 fixed_controls:
-  - id: fixed:options-menu
-    title: Options menu
-    description: Opens the in-game options menu when no rebindable command claims the key.
-    audience: player
-    bindings: [Space]
-    context: In-game
-    availability: &all { builds: [release, debug] }
-    sites:
-      - { file: code/mainloop.cpp, function: Keyboard_Process, expression: KN_SPACE }
-  - id: fixed:map-zoom
-    title: Map zoom
-    description: Toggles the tactical map zoom mode.
-    audience: player
-    bindings: [Tab]
-    context: In-game
-    availability: *all
-    sites:
-      - { file: code/mainloop.cpp, function: Keyboard_Process, expression: KN_TAB }
   - id: fixed:multiplayer-message
     title: Multiplayer message recipient
     description: Starts a private message to one connection, or a message to everyone.
     audience: player
     bindings: [F1 through the session player limit]
     context: Multiplayer match
-    availability: *all
+    availability: &all { builds: [release, debug] }
     sites:
       - { file: code/mainloop.cpp, function: Message_Input, expression: KN_F1 }
   - id: fixed:cancel-multiplayer-message
@@ -309,36 +291,6 @@ fixed_controls:
     sites:
       - { file: code/wdtsel.cpp, function: Selection::Check_For_Breakout, expression: VK_ESCAPE }
 
-  - id: fixed:sidebar-tabs
-    title: Sidebar tabs
-    description: Switches the sidebar to the structures, defenses, infantry or vehicles tab.
-    audience: player
-    bindings: [Q, W, E, R]
-    context: In-game
-    availability: *all
-    sites:
-      - { file: code/mainloop.cpp, function: Handle_Keyboard, expression: KN_Q }
-      - { file: code/mainloop.cpp, function: Handle_Keyboard, expression: KN_W }
-      - { file: code/mainloop.cpp, function: Handle_Keyboard, expression: KN_E }
-      - { file: code/mainloop.cpp, function: Handle_Keyboard, expression: KN_R }
-  - id: fixed:waypoint-mode
-    title: Waypoint mode
-    description: Switches waypoint mode on or off.
-    audience: player
-    bindings: [Z]
-    context: In-game
-    availability: *all
-    sites:
-      - { file: code/mainloop.cpp, function: Handle_Keyboard, expression: KN_Z }
-  - id: fixed:visual-mode
-    title: Visual mode
-    description: Switches between the classic and modern visual modes.
-    audience: player
-    bindings: [F11]
-    context: In-game
-    availability: *all
-    sites:
-      - { file: code/mainloop.cpp, function: Handle_Keyboard, expression: KN_F11 }
   - id: fixed:shroud-debug-overlay
     title: Shroud debug overlay
     description: Switches the shroud diagnostic overlay on or off and redraws the tactical view.
@@ -420,8 +372,8 @@ fixed_exclusions:
   - site: { file: code/init.cpp, function: Main_Menu, expression: KN_RLSE_BIT }
     reason: Filters release events before the classic main-menu cheat handler.
   - sites:
-      - { file: code/init.cpp, function: Init_Commands, expression: KN_DELETE }
-      - { file: code/init.cpp, function: Init_Commands, expression: KN_ESC }
+      - { file: code/init.cpp, function: Apply_Default_Hotkeys, expression: KN_DELETE }
+      - { file: code/init.cpp, function: Apply_Default_Hotkeys, expression: KN_ESC }
     reason: Initialization removes conflicting mappings before assigning the two forced bindings.
   - sites:
       - { file: code/keyboard.cpp, function: WWKeyboardClass::Is_Mouse_Key, expression: VK_LBUTTON }
@@ -582,7 +534,7 @@ fixed_exclusions:
       - { file: code/hud.cpp, function: Hud_Transmission_Run, expression: KN_R }
       - { file: code/hud.cpp, function: Hud_Transmission_Run, expression: KN_LMOUSE }
     reason: Keys read while a transmission window is open; they belong to that window.
-  - site: { file: code/init.cpp, function: Init_Commands, expression: KN_NONE }
+  - site: { file: code/init.cpp, function: Apply_Default_Hotkeys, expression: KN_NONE }
     reason: Input sentinel meaning no key was pressed, not a control.
   - site: { file: code/mainloop.cpp, function: Main_Loop, expression: KN_ESC }
     reason: Escape ends an unattended benchmark run; it is not a player control.
@@ -694,6 +646,9 @@ fixed_exclusions:
       - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_RCONTROL }
       - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_RMENU }
       - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_RWIN }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_RSHIFT+VK_SHIFT }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_RCONTROL+VK_CONTROL }
+      - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_RMENU+VK_MENU }
       - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_ESCAPE }
       - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_RETURN }
       - { file: code/shellkeys.cpp, function: HotkeyScreenClass::Key, expression: VK_DELETE }
@@ -793,6 +748,8 @@ fixed_exclusions:
     reason: Input sentinel meaning no key was pressed, not a control.
   - site: { file: code/shellscreen.cpp, function: ShellScreenClass::Step, expression: KN_RLSE_BIT }
     reason: Flag bits that filter key-release events, modifier state, or encoded gadget IDs; not a physical binding.
+  - site: { file: code/shellscreen.cpp, function: ShellScreenClass::Step, expression: VK_ESCAPE }
+    reason: Closes an open shell dropdown overlay before forwarding keys to the underlying screen; not a standalone binding.
   - sites:
       - { file: code/shellscreen.cpp, function: ShellScreenClass::Repeats, expression: VK_DOWN }
       - { file: code/shellscreen.cpp, function: ShellScreenClass::Repeats, expression: VK_LEFT }
@@ -821,6 +778,8 @@ fixed_exclusions:
       - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_BACK }
       - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_UP }
       - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_DOWN }
+      - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_HOME }
+      - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_END }
       - { file: code/shellsetup.cpp, function: OptionsScreenClass::Key, expression: VK_TAB }
     reason: Navigation and confirmation keys of one shell screen or dialog; they act only while that screen is open and are not gameplay controls.
   - sites:
@@ -1069,6 +1028,39 @@ launch_options:
     availability: *all
     sites:
       - { file: code/init.cpp, function: Parse_Command_Line, expression: 'compact:-XQ' }
+  - id: launch:dev-bench
+    title: Developer suite and net benchmark
+    syntax: -DEVBENCH
+    description: >-
+      Runs the in-process developer subsystem contract suite and deterministic closed-loop
+      network/ping simulation benchmark headlessly without opening the game window or loading
+      game assets, writes DEVBENCH_REPORT.TXT to the Debug directory, and exits zero on pass or
+      one on failure.
+    audience: developer
+    availability: *all
+    sites:
+      - { file: code/init.cpp, function: Parse_Command_Line, expression: 'literal:-DEVBENCH' }
+  - id: launch:dev-bench-ctest
+    title: Developer benchmark with CTest
+    syntax: -DEVBENCHCTEST
+    description: >-
+      Runs the full -DEVBENCH suite and additionally executes external CTest when launched from
+      or beside a CMake build tree containing CTestTestfile.cmake.
+    audience: developer
+    availability: *all
+    sites:
+      - { file: code/init.cpp, function: Parse_Command_Line, expression: 'literal:-DEVBENCHCTEST' }
+  - id: launch:dev-bench-profile
+    title: Developer benchmark profile filter
+    syntax: -DEVBENCH=<profile>
+    description: >-
+      Runs the headless -DEVBENCH suite filtered to a single named or numbered network/ping
+      simulation profile (CLEAN_LAN, METRO_JITTER, LOSSY_WAN, PING_SPIKE, BLACKOUT_AND_CUT,
+      CMD_WRAP_BURST, ALL, or CTEST).
+    audience: developer
+    availability: *all
+    sites:
+      - { file: code/init.cpp, function: Parse_Command_Line, expression: 'literal:-DEVBENCH=' }
 
 launch_exclusions:
   - site: { file: code/init.cpp, function: Parse_Command_Line, expression: 'literal:-O' }

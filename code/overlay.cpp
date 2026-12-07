@@ -78,6 +78,7 @@
 #include "xstraw.h"
 
 #include "overlay.hh"
+#include "ramp.hh"
 
 #include <algorithm>
 
@@ -165,7 +166,10 @@ bool OverlayClass::Mark(MarkType mark)
 
 			OverlayType type = Class->HeapID;
 
-			if (cellptr->Ramp > 4 && type != OVERLAY_VEINHOLE_DUMMY) {
+			if (cellptr->Ramp > RAMP_STEEP_SW && type != OVERLAY_VEINHOLE_DUMMY && !Class->IsWall) {
+				IsDown = false;
+				IsInLimbo = true;
+				Delete_Me();
 				return(false);
 			}
 
@@ -232,31 +236,30 @@ bool OverlayClass::Mark(MarkType mark)
 					return(false);
 				}
 			}
-			else if (Class->HeapID >= OVERLAY_LOWBRIDGE_FAKE_END1 && Class->HeapID <= OVERLAY_LOWBRIDGE_FAKE_END4)
+			else if ((Class->HeapID >= OVERLAY_LOWBRIDGE_FAKE_END1 && Class->HeapID <= OVERLAY_LOWBRIDGE_FAKE_END4) ||
+				(Class->HeapID >= OVERLAY_NARROW_LOWBRIDGE_E_FIRST && Class->HeapID <= OVERLAY_NARROW_LOWBRIDGE_E_LAST))
 			{
-				int index = Class->HeapID - OVERLAY_LOWBRIDGE_FAKE_END1;
+				bool const is_narrow = (Class->HeapID >= OVERLAY_NARROW_LOWBRIDGE_E_FIRST);
+				int const index = Class->HeapID - (is_narrow ? OVERLAY_NARROW_LOWBRIDGE_E_FIRST : OVERLAY_LOWBRIDGE_FAKE_END1);
+				int const width = is_narrow ? 2 : 3;
 
-				static Cell _type_to_offset[4] = {Cell(0, -1), Cell(0, -1), Cell(-1, 0), Cell(-1, 0)};
-				static FacingType _type_to_direction[4] = {FACING_S, FACING_S, FACING_E, FACING_E};
-				static OverlayType _type_to_overlay[4] = {
-					OVERLAY_LOWBRIDGE_19, OVERLAY_LOWBRIDGE_21, OVERLAY_LOWBRIDGE_23, OVERLAY_LOWBRIDGE_25
+				static Cell const _wide_offset[4] = {Cell(0, -1), Cell(0, -1), Cell(-1, 0), Cell(-1, 0)};
+				static FacingType const _type_to_direction[4] = {FACING_S, FACING_S, FACING_E, FACING_E};
+				static int const _end_piece_idx[4] = {19, 21, 23, 25};
+				static FacingType const _type_to_join_direction[4] = {FACING_W, FACING_E, FACING_S, FACING_N};
+				static Cell const _offset_fixup[2][3] = {
+					{Cell(-1, 0), Cell(0, 0), Cell(1, 0)},
+					{Cell(0, -1), Cell(0, 0), Cell(0, 1)}
 				};
-				static FacingType _type_to_join_direction[4] = {FACING_W, FACING_E, FACING_S, FACING_N};
-				static Cell _offset_fixup[2][3] = {
-					Cell(-1, 0), Cell(0, 0), Cell(1, 0),
-					Cell(0, -1), Cell(0, 0), Cell(0, 1)
-				};
-				static OverlayType _overlay_fixup[2] = {OVERLAY_LOWBRIDGE_10, OVERLAY_LOWBRIDGE_01};
-				static OverlayType _direction_to_end[4] = {
-					OVERLAY_LOWBRIDGE_23, OVERLAY_LOWBRIDGE_19, OVERLAY_LOWBRIDGE_25, OVERLAY_LOWBRIDGE_21
-				};
+				static int const _fixup_base_idx[2] = {10, 1};
+				static int const _direction_to_end_idx[4] = {23, 19, 25, 21};
 
-				Cell start_cell = cell + _type_to_offset[index];
+				Cell start_cell = is_narrow ? cell : (cell + _wide_offset[index]);
 				Cell work_cell = start_cell;
 				FacingType direction = _type_to_direction[index];
 				bool clear = true;
 
-				for (i = 0; i < 3; i++) {
+				for (i = 0; i < width; i++) {
 					if (Map[work_cell].Overlay != OVERLAY_NONE) {
 						clear = false;
 					}
@@ -265,9 +268,10 @@ bool OverlayClass::Mark(MarkType mark)
 
 				work_cell = start_cell;
 				if (clear) {
-					for (i = 0; i < 3; i++) {
+					OverlayType const end_type = Low_Bridge_Piece_Overlay(is_narrow, _end_piece_idx[index]);
+					for (i = 0; i < width; i++) {
 						CellClass *cptr = &Map[work_cell];
-						cptr->Overlay = _type_to_overlay[index];
+						cptr->Overlay = end_type;
 						cptr->OverlayData = i;
 						cptr->Recalc_Attributes();
 						work_cell = Adjacent_Cell(work_cell, direction);
@@ -275,11 +279,12 @@ bool OverlayClass::Mark(MarkType mark)
 					FacingType join_direction = _type_to_join_direction[index];
 					work_cell = Adjacent_Cell(cell, join_direction);
 					bool found_end = false;
-					OverlayType end_overlay = _direction_to_end[join_direction/2];
+					OverlayType end_overlay = Low_Bridge_Piece_Overlay(is_narrow, _direction_to_end_idx[join_direction/2]);
+					int const match_data = is_narrow ? 0 : 1;
 
 					while (Map.In_Radar(work_cell) && !found_end) {
 						CellClass &check_cell_class = Map[work_cell];
-						if (check_cell_class.Overlay == end_overlay && check_cell_class.OverlayData == 1) {
+						if (check_cell_class.Overlay == end_overlay && check_cell_class.OverlayData == match_data) {
 							found_end = true;
 						} else {
 							work_cell = Adjacent_Cell(work_cell, join_direction);
@@ -289,10 +294,13 @@ bool OverlayClass::Mark(MarkType mark)
 						FacingType fixup_direction = Facing_Add(FACING_180, join_direction);
 						work_cell = Adjacent_Cell(work_cell, fixup_direction);
 						int length = std::max(abs(work_cell.X - start_cell.X), abs(work_cell.Y - start_cell.Y));
+						int const axis = (fixup_direction % 4) / 2;
+						OverlayType const fixup_base = Low_Bridge_Piece_Overlay(is_narrow, _fixup_base_idx[axis]);
+						int const fix_start = is_narrow ? 1 : 0;
 						for (i = 0; i < length; i++) {
-							for (int j = 0; j < 3; j++) {
-								CellClass *cptr = &Map[work_cell + _offset_fixup[(fixup_direction%4)/2][j]];
-								cptr->Overlay = OverlayType(_overlay_fixup[(fixup_direction%4)/2] + (Scen->RandomNumber()&0x03));
+							for (int j = 0; j < width; j++) {
+								CellClass *cptr = &Map[work_cell + _offset_fixup[axis][fix_start + j]];
+								cptr->Overlay = OverlayType(fixup_base + (Scen->RandomNumber() & 0x03));
 								cptr->OverlayData = j;
 								cptr->Recalc_Attributes();
 							}
@@ -303,6 +311,7 @@ bool OverlayClass::Mark(MarkType mark)
 			}
 			else
 			{
+				bool placed = false;
 				bool clear;
 				if (!ScenarioInit) {
 					if (Class == Rule->CrateImg || Class == Rule->WoodCrateImg) {
@@ -312,9 +321,9 @@ bool OverlayClass::Mark(MarkType mark)
 								Class->HeapID == OVERLAY_RAIL_BRIDGE1 || Class->HeapID == OVERLAY_RAIL_BRIDGE2) {
 							clear = true;
 						} else {
-							if (Class->HeapID == OVERLAY_TIBERIUM01) {
+							if (Class->IsTiberium) {
 								clear = cellptr->Is_Clear_To_Move(SPEED_TRACK, true, true);
-								if (cellptr->Ramp > 4) clear = false;
+								if (cellptr->Ramp > RAMP_STEEP_SW) clear = false;
 							} else {
 								clear = cellptr->Is_Clear_To_Move(SPEED_TRACK, true, true);
 							}
@@ -325,7 +334,7 @@ bool OverlayClass::Mark(MarkType mark)
 				}
 
 				if ((ScenarioInit || cellptr->Overlay == OVERLAY_NONE || !OverlayTypes[cellptr->Overlay]->IsOverrides) && clear) {
-
+					placed = true;
 					cellptr->Overlay = Class->HeapID;
 					if (type != OVERLAY_BRIDGE1 && type != OVERLAY_BRIDGE2 && type != OVERLAY_RAIL_BRIDGE1 && type != OVERLAY_RAIL_BRIDGE2) {
 						cellptr->OverlayData = 0;
@@ -337,7 +346,7 @@ bool OverlayClass::Mark(MarkType mark)
 					}
 				}
 
-				if (Class->CellAnim != NULL) {
+				if (placed && Class->CellAnim != NULL) {
 					Coord coord = Get_Coord();
 					coord.Z = Map.Get_Height_GL(Get_Coord());
 					AnimClass * aptr = new AnimClass(Class->CellAnim, coord + Coord(3 * CELL_LEPTON_W / 2, 3 * CELL_LEPTON_H / 2, 0));
@@ -350,6 +359,13 @@ bool OverlayClass::Mark(MarkType mark)
 							aptr->AlternativeBrightness = cellptr->TileBrightness;
 						}
 					}
+				}
+
+				if (!placed) {
+					IsDown = false;
+					IsInLimbo = true;
+					Delete_Me();
+					return(false);
 				}
 			}
 
@@ -590,13 +606,13 @@ Point2D Overlay_Draw_Offset(OverlayType overlay)
 	OverlayTypeClass const & otype = *OverlayTypes[overlay];
 	Point2D offset(0, 0);
 
-	if (otype.IsTiberium || otype.IsWall || otype.HeapID == OVERLAY_VEINS || otype.IsCrate) {
+	if (otype.IsTiberium || otype.IsWall || otype.HeapID == OVERLAY_VEINS || otype.HeapID == OVERLAY_VEINHOLE_DUMMY || otype.IsCrate) {
 		offset.Y -= 12;
 	}
 	if (otype.Land == LAND_RAILROAD) {
 		offset.Y -= 1;
 	}
-	if (overlay == OVERLAY_VEINS) {
+	if (overlay == OVERLAY_VEINS || overlay == OVERLAY_VEINHOLE_DUMMY) {
 		offset.Y -= 1;
 	}
 

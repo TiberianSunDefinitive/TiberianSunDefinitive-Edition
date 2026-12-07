@@ -60,6 +60,22 @@ int Larger(int a, int b) {return(a > b ? a : b);}
 }
 
 
+bool Shell_Video_Configure_Reader_Attributes(IMFAttributes * attributes)
+{
+	if (attributes == nullptr) {
+		return(false);
+	}
+	if (FAILED(attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE))) {
+		return(false);
+	}
+	// Decode RGB32 frames on CPU without uncoordinated DXVA/GPU decoder contexts alongside D3D12.
+	if (FAILED(attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, FALSE))) {
+		return(false);
+	}
+	return(true);
+}
+
+
 ShellVideoClass::ShellVideoClass(void) :
 	Worker(),
 	Lock(),
@@ -80,13 +96,29 @@ ShellVideoClass::ShellVideoClass(void) :
 
 ShellVideoClass::~ShellVideoClass(void)
 {
+	Stop();
+}
+
+
+void ShellVideoClass::Stop(void)
+{
 	{
 		std::lock_guard<std::mutex> guard(Lock);
 		Quit = true;
+		HasRequest = false;
+		LatestNew = false;
+		WantedId = ++NextId;
 	}
 	Wake.notify_all();
 	if (Worker.joinable()) {
 		Worker.join();
+	}
+	{
+		std::lock_guard<std::mutex> guard(Lock);
+		Quit = false;
+		Latest.clear();
+		FailedFlag = false;
+		StartedFlag = false;
 	}
 }
 
@@ -95,6 +127,7 @@ void ShellVideoClass::Play(std::wstring const & path, double startmin, double st
 {
 	{
 		std::lock_guard<std::mutex> guard(Lock);
+		Quit = false;
 		Request.Path = path;
 		Request.StartMin = startmin;
 		Request.StartMax = startmax;
@@ -175,8 +208,7 @@ void ShellVideoClass::Run(void)
 		clocked = false;
 		ComPtr<IMFAttributes> attributes;
 		if (FAILED(MFCreateAttributes(&attributes, 2))) return(false);
-		attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
-		attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+		if (!Shell_Video_Configure_Reader_Attributes(attributes.Get())) return(false);
 		if (FAILED(MFCreateSourceReaderFromURL(request.Path.c_str(), attributes.Get(), &reader))) return(false);
 
 		reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
@@ -342,18 +374,26 @@ void ShellVideoClass::Run(void)
 			}
 		}
 
+		auto fail_current = [&](void) {
+			reader.Reset();
+			std::lock_guard<std::mutex> guard(Lock);
+			if (current.Id == WantedId) {
+				FailedFlag = true;
+			}
+		};
+
 		ComPtr<IMFSample> pendingsample;
 		LONGLONG pendingstamp = 0;
 
 		if (fresh) {
 			if (!started || !open(current)) {
-				reader.Reset();
-				FailedFlag = true;
+				fail_current();
 				continue;
 			}
 
 			// Look at the picture where the stretch would begin and take another place if it is
 			// black or flat, up to eight times; the last place tried is kept after that.
+			bool interrupted = false;
 			for (int attempt = 0; attempt < 8; attempt++) {
 				pick(current);
 				bool good = false;
@@ -379,7 +419,13 @@ void ShellVideoClass::Run(void)
 				}
 				if (good || !seen) break;
 				std::lock_guard<std::mutex> guard(Lock);
-				if (Quit || HasRequest) break;
+				if (Quit || HasRequest) {
+					interrupted = true;
+					break;
+				}
+			}
+			if (interrupted) {
+				continue;
 			}
 			if (!pendingsample) {
 				PROPVARIANT position;
@@ -400,8 +446,7 @@ void ShellVideoClass::Run(void)
 			DWORD flags = 0;
 			HRESULT result = reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr, &flags, &stamp, &sample);
 			if (FAILED(result)) {
-				reader.Reset();
-				FailedFlag = true;
+				fail_current();
 				continue;
 			}
 			if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
@@ -412,8 +457,7 @@ void ShellVideoClass::Run(void)
 				PROPVARIANT position;
 				InitPropVariantFromInt64(startposition, &position);
 				if (FAILED(reader->SetCurrentPosition(NoTimeFormat, position))) {
-					reader.Reset();
-					FailedFlag = true;
+					fail_current();
 				}
 				PropVariantClear(&position);
 				clocked = false;

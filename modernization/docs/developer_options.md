@@ -25,6 +25,7 @@ Scales are held to 0 .. 2.
 ```ini
 [Developer]
 FrameStats=no
+HtolDemo=no
 SunShading=1.0
 Lights=1.0
 VehicleLights=1.0
@@ -69,6 +70,9 @@ its uniforms. Over a running game the settings screen dims the world; the change
 - **Frame stats overlay** (`FrameStats`, default off): bgfx's own statistics overlay, drawn over the whole screen
   including the interface: CPU and GPU frame time, draw calls, view timings. The engine has no frame time overlay of
   its own; this is the renderer's. Off whenever the mode is off.
+- **HTOL demo** (`HtolDemo`, default off): loads `HTOL.INI` (Airstrip and HTOL demo aircraft) in Definitive-ruleset
+  Skirmish matches only. Off whenever Developer mode is off (unless `[Benchmark] HtolTest=yes` is active) and excluded
+  from multiplayer hashes.
 - **RESET ALL**: every slider back to 100%. It does not change the frame stats toggle.
 
 ### EFFECTS

@@ -127,6 +127,7 @@ struct VideoUiScope
 // GPU cloud shadows over a rectangle of the composite (playfield) surface; see bgfxbackend.h.
 void Video_Set_Cloud_Overlay(int x, int y, int width, int height, float const * cloud_uv, float cloud_strength, float const * dust_uv, float dust_strength);
 void Video_Hold_Cloud_Overlay(bool hold);
+void Video_Set_Zoom_Popup(bool popup);
 void Video_Set_Light_Overlay(struct BackendLight const * lights, int count, int x, int y);
 
 // GPU soft shroud mask and overlay (shroudfx.cpp); see bgfxbackend.h.

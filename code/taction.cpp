@@ -79,6 +79,7 @@
 #include "rulegate.h"
 #include "rules.h"
 #include "savestream.h"
+#include "savestamps.h"
 #include "scenario.h"
 #include "session.h"
 #include "sun.h"
@@ -93,6 +94,7 @@
 #include "theme.h"
 #include "tracker.h"
 #include "trigger.h"
+#include "trigsound.h"
 #include "trigtype.h"
 #include "vanim.h"
 #include "vector.h"
@@ -408,6 +410,19 @@ void TActionClass::Build_INI_Entry(char * ptr) const
 			Waypoint_To_Name(EffectLocation)
 			);
 	}
+	else if (Action == TACTION_TEXT_TRIGGER) {
+		std::string const key = !TextKey.empty() ? TextKey : std::to_string(val);
+		sprintf(ptr, "%d,%d,%s,%d,%d,%d,%d,%s",
+			Action,
+			code,
+			key.c_str(),
+			TriggerRect.X,
+			TriggerRect.Y,
+			TriggerRect.Width,
+			TriggerRect.Height,
+			Waypoint_To_Name(EffectLocation)
+			);
+	}
 	else {
 		sprintf(ptr, "%d,%d,%d,%d,%d,%d,%d,%s",
 			Action,
@@ -442,6 +457,7 @@ void TActionClass::Build_INI_Entry(char * ptr) const
 void TActionClass::Read_INI(void)
 {
 	Data.Value = 0;
+	TextKey.clear();
 	Action = TActionType(atoi(strtok(NULL, ",")));
 	ParamCodeType code = (ParamCodeType)atoi(strtok(NULL, ","));
 	char * text = strtok(NULL, ",");
@@ -450,6 +466,9 @@ void TActionClass::Read_INI(void)
 	{
 		case PARAM_CODE_OTHER:
 			Data.Value = val;
+			if (Action == TACTION_TEXT_TRIGGER && text != NULL) {
+				TextKey = text;
+			}
 			break;
 
 		case PARAM_CODE_TEAM:
@@ -1181,8 +1200,9 @@ bool TActionClass::TAction_TEXT_TRIGGER(HouseClass * , ObjectClass * , TriggerCl
 	/*
 	**	Display a text message overlayed onto the tactical map.
 	*/
-	if (TutorialText.Is_Present(Data.Value)) {
-		Session.Messages.Add_Message(NULL, 0, TutorialText[Data.Value], 0, TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), Rule->MessageDelay * TICKS_PER_MINUTE);
+	std::string const key = !TextKey.empty() ? TextKey : std::to_string(Data.Value);
+	if (TutorialText.Is_Present(key)) {
+		Session.Messages.Add_Message(NULL, 0, TutorialText[key], 0, TextPrintType(TPF_6PT_GRAD|TPF_USE_GRAD_PAL|TPF_FULLSHADOW), Rule->MessageDelay * TICKS_PER_MINUTE);
 	}
 	return(true);
 }
@@ -1514,7 +1534,7 @@ bool TActionClass::TAction_PLAY_SOUND_RANDOM(HouseClass * , ObjectClass * , Trig
 /// </summary>
 bool TActionClass::TAction_PLAY_SOUND_AT(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
-	Sound_Effect(Data.Sound, Scen->Get_Waypoint_Coord(EffectLocation));
+	TrigSound::Play_At(Data.Sound, Scen->Get_Waypoint_Cell(EffectLocation), Scen->Get_Waypoint_Coord(EffectLocation));
 	return(true);
 }
 
@@ -1603,6 +1623,14 @@ bool TActionClass::TAction_DZ(HouseClass * , ObjectClass * , TriggerClass * , Ce
 /// </summary>
 bool TActionClass::TAction_WIN(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (Session.Type != GAME_NORMAL) {
+		for (int i = 0; i < Houses.Count(); i++) {
+			HouseClass * hptr = Houses[i];
+			if (hptr != NULL && !House_Matches(hptr, Data.House)) {
+				hptr->IsDefeated = true;
+			}
+		}
+	}
 	if (House_Matches(PlayerPtr, Data.House)) {
 		PlayerPtr->Flag_To_Win();
 	} else {
@@ -1619,6 +1647,14 @@ bool TActionClass::TAction_WIN(HouseClass * , ObjectClass * , TriggerClass * , C
 /// </summary>
 bool TActionClass::TAction_LOSE(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (Session.Type != GAME_NORMAL) {
+		for (int i = 0; i < Houses.Count(); i++) {
+			HouseClass * hptr = Houses[i];
+			if (hptr != NULL && House_Matches(hptr, Data.House)) {
+				hptr->IsDefeated = true;
+			}
+		}
+	}
 	if (!House_Matches(PlayerPtr, Data.House)) {
 		PlayerPtr->Flag_To_Win();
 	} else {
@@ -1889,6 +1925,10 @@ bool TActionClass::TAction_RESIZE_PLAYER_VIEW(HouseClass * , ObjectClass * , Tri
 	}
 
 	Cheats::Map_Resized();
+	Map.Flag_To_Redraw(GS_REDRAW_ALL);
+	if (TacticalMap != NULL) {
+		TacticalMap->Set_Tactical_Position(TacticalMap->Get_Tactical_Position());
+	}
 
 	Speak(VOX_NEW_TERRAIN);
 	return(true);
@@ -3016,6 +3056,15 @@ void TActionClass::Serialize(SaveStreamClass & stream)
 	 * is a plain scalar and none holds a pointer, so the union travels as its raw image.
 	 */
 	stream.Serialize_Bytes(&Data, sizeof(Data));
+	if (stream.Version() >= SaveStamps::Wave_2000) {
+		stream.Serialize(TextKey);
+	} else if (stream.Is_Loading()) {
+		if (Action == TACTION_TEXT_TRIGGER) {
+			TextKey = std::to_string(Data.Value);
+		} else {
+			TextKey.clear();
+		}
+	}
 }
 
 
@@ -3035,6 +3084,10 @@ void TActionClass::Compute_CRC(CRCEngine & crc) const
 	if (Tag != NULL) crc(Tag->Fetch_ID());
 	if (Trigger != NULL) crc(Trigger->Fetch_ID());
 	crc((int)Data.Value);
+	crc(static_cast<int>(TextKey.size()));
+	for (char ch : TextKey) {
+		crc(ch);
+	}
 }
 
 

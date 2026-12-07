@@ -24,6 +24,7 @@
 #include "map.h"
 #include "rules.h"
 #include "savestream.h"
+#include "shaderfx.h"
 #include "sun.h"
 #include "weapon.h"
 
@@ -126,6 +127,7 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 			linked->Delete_Me();
 		} else {
 			new AnimClass(Rule->DropPod[Direction % Rule->DropPod.Count()], coord);
+			ShaderFX::Drop_Pod_Land(coord);
 			linked->Mark(MARK_DOWN);
 			linked->HeightAGL = 0;
 			linked->Enter_Idle_Mode();
@@ -139,7 +141,9 @@ boolean STDMETHODCALLTYPE DropPodLocomotionClass::Process(void)
 
 		if (weapon != NULL) {
 			if (Frame % 6 == 0) {
-				new AnimClass(AnimTypes[AnimTypeClass::From_Name("SMOKEY")], smoke_coord);
+				if (AnimClass * smoke = new AnimClass(AnimTypes[AnimTypeClass::From_Name("SMOKEY")], smoke_coord)) {
+					smoke->Mark_Gpu_Trailer();
+				}
 			}
 			if (Frame % 3 == 0) {
 				if (!LinkedTo->House->Is_Ally(Map[DestinationCoord].Cell_Techno())) {

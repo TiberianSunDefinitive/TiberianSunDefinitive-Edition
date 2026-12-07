@@ -367,13 +367,16 @@ void Draw_Fogged_Objects(Rect const & rect)
 				 * Tiberium-mutated vegetation is unit-palette art drawn through the Riparius
 				 * scheme (see TerrainClass::Draw_It); the fogged snapshot must match.
 				 */
-				ConvertClass * drawer = cellptr->Drawer;
+				LightConvertClass * base_drawer = NULL;
+				int base_b, base_tb, base_ab, base_r, base_g, base_bl;
+				cellptr->Pick_Gpu_Base_Drawer(base_drawer, base_b, base_tb, base_ab, base_r, base_g, base_bl);
+				ConvertClass * drawer = (base_drawer != NULL) ? base_drawer : cellptr->Drawer;
 				if (type != NULL && type->Fetch_RTTI() == RTTI_TERRAINTYPE && TiberiumFlora::Stage((TerrainTypeClass const *)type) > 0) {
 					ConvertClass * flora = TiberiumFlora::Drawer(*cellptr);
 					if (flora != NULL) drawer = flora;
 				}
 
-				Draw_Shape(*LogicalSurface, *drawer, shape, shapenum, xy, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 4, ZGRAD_90DEG, cellptr->TileBrightness);
+				Draw_Shape(*LogicalSurface, *drawer, shape, shapenum, xy, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 4, ZGRAD_90DEG, base_tb);
 
 				if (DrawShapeShadows) {
 					Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, shapenum + shape->Get_Count() / 2, xy, cliprect, ShapeFlags_Type(SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZWRITE), NULL, zadjust - 2, ZGRAD_GROUND, NORMAL_LIGHT);
@@ -425,13 +428,18 @@ void Draw_Fogged_Objects(Rect const & rect)
 
 						ShapeSet const * zshapefile = (ShapeSet const *)BuildingTypeClass::BuildingZShape;
 
-						int zlepton = -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z);
-						int brightness = Map[(Coord)*position].TileBrightness + type->ExtraLight;
-
 						if (cellptr->Drawer == NULL) {
 							cellptr->Init_Drawer(NULL, 0x10000, 0, NORMAL_LIGHT, NORMAL_LIGHT, NORMAL_LIGHT);
 						}
-						ConvertClass * drawconvert = type->IsTerrainPalette ? cellptr->Drawer : converter;
+						LightConvertClass * base_drawer = cellptr->Drawer;
+						int base_b, base_tb, base_ab, base_r, base_g, base_bl;
+						cellptr->Pick_Gpu_Base_Drawer(base_drawer, base_b, base_tb, base_ab, base_r, base_g, base_bl);
+						if (base_drawer == NULL) {
+							base_drawer = cellptr->Drawer;
+						}
+						int zlepton = -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z);
+						int brightness = base_tb + type->ExtraLight;
+						ConvertClass * drawconvert = type->IsTerrainPalette ? base_drawer : converter;
 
 						if (shapeclip.Height > 0) {
 							GpuSprite_Cast_Shadow_Begin();		// The remembered structure's shadow is cast like a seen one's.
@@ -470,7 +478,7 @@ void Draw_Fogged_Objects(Rect const & rect)
 
 						int brightness = NORMAL_LIGHT;
 						if (!anim->IsUseNormalLight) {
-							brightness = Map[(Coord)*position].TileBrightness;
+							brightness = Map[(Coord)*position].Display_Tile_Brightness();
 						}
 
 						ConvertClass * animconvert;
@@ -504,7 +512,13 @@ void Draw_Fogged_Objects(Rect const & rect)
 				if (shape != NULL) {
 					Coord * position = &data->Position;
 					CellClass * cellptr = &Map[(Coord)*position];
-					Draw_Shape(*LogicalSurface, *cellptr->Drawer, shape, data->SmudgeData, point, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL, -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z), ZGRAD_90DEG, cellptr->TileBrightness);
+					LightConvertClass * base_drawer = cellptr->Drawer;
+					int base_b, base_tb, base_ab, base_r, base_g, base_bl;
+					cellptr->Pick_Gpu_Base_Drawer(base_drawer, base_b, base_tb, base_ab, base_r, base_g, base_bl);
+					if (base_drawer == NULL) {
+						base_drawer = cellptr->Drawer;
+					}
+					Draw_Shape(*LogicalSurface, *base_drawer, shape, data->SmudgeData, point, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL, -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z), ZGRAD_90DEG, base_tb);
 				}
 				break;
 			}

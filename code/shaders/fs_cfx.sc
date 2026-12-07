@@ -42,6 +42,11 @@ $input v_color0, v_texcoord0, v_texcoord1, v_texcoord2
  * 22 deck decay    a bridge head tile's damage: xy in radii inside a diamond, p0 damage 0 .. 1.4, p1 scorch 0 .. 1, p2 ember glow 0 .. 1
  * 21 gas cloud    Modern HD look: as 8, but p2 / p4 = the field point at the quad middle (world pixels, carried with the cloud), p1 / p3 the unit sun's view
  *                 x / y, seed = screen wind angle (0..1 = -pi..pi), age = erosion 0..1
+ * 24 crystal shard xy = (across px, along px from tip backwards), p0 length px, p1 half width px
+ * 25 star glint    xy in radii, p0 sharpness, p1 rotation rad, age = flare pulse 0..1
+ * 26 water splash  p2 < 0.5: upright impact plume (x -1..1, y 0 base..1 top, age 0..1); p2 >= 0.5: surface ripple & foam ring (xy in radii, age 0..1)
+ * 27 lightning     xy = (across px, along px), p0 length, p1 core half width, p2 halo width, p3 jag amplitude, p4 ion share 0..1
+ * 28 crate fx      upright x -1..1 across, y 0 (base) .. 1 (top), p0 mode (0 appear, 1 disappear, 2 capture), p1 width factor
  */
 SAMPLER2D(s_cfxDepth, 0);
 uniform vec4 u_cfxDepth;	// xy = world target top left (frame pixels), zw = 1 / its size.
@@ -72,6 +77,16 @@ float Fbm(vec2 p)
 	s += 0.25 * Noise(p * 2.03 + vec2(1.7, 9.2));
 	s += 0.125 * Noise(p * 4.01 + vec2(8.3, 2.8));
 	return s / 0.875;
+}
+
+// Piecewise-linear jagged wave between 1D lattice hashes: sharp angular kinks for lightning arcs.
+float Bolt_Kink(float x, float s)
+{
+	float i = floor(x);
+	float f = x - i;
+	float a = Hash12(vec2(i, s)) * 2.0 - 1.0;
+	float b = Hash12(vec2(i + 1.0, s)) * 2.0 - 1.0;
+	return mix(a, b, f);
 }
 
 // Bit i of a small integer carried in a float (the callers add 0.5 so interpolation cannot cross an integer).
@@ -421,6 +436,180 @@ void main()
 		}
 		gl_FragColor = vec4(rgb, alpha);
 		return;
+	} else if (kind > 27.5) {
+		// Crate VFX beam/column (shaderfx.cpp Draw_Crate_Effects, GPU_CFX_CRATE_FX = 28):
+		// p.x in -1..1 across, p.y in 0 (base) .. 1 (top), p0 = mode (0 appear, 1 disappear, 2 capture), p1 = width factor.
+		float u = clamp(age, 0.0, 1.0);
+		float footing = smoothstep(0.0, 0.14, p.y);
+		float clip_x = 1.0 - smoothstep(0.85, 1.0, abs(p.x));
+		if (p0 < 0.5) {
+			float bw = max(p1 * (1.0 - 0.35 * u), 0.12);
+			float roof = 1.0 - smoothstep(0.55, 1.0, p.y);
+			float scan_y = clamp(u * 0.92, 0.0, 0.90);
+			float col_mask = exp(-(p.x * p.x) / (bw * bw * 0.45)) * footing * roof;
+			float scan = exp(-pow((p.y - scan_y) / 0.10, 2.0)) * exp(-(p.x * p.x) / (bw * bw * 1.1)) * footing;
+			float shim = 0.72 + 0.28 * Noise(vec2(p.x * 6.0 + seed * 17.0, p.y * 8.0 - t * 6.0));
+			col = mix(col, vec3(1.0, 0.94, 0.72), clamp(scan * 0.8 + col_mask * 0.25, 0.0, 1.0));
+			a = clamp((col_mask * 0.65 * shim + scan * 1.05) * clip_x, 0.0, 1.0);
+		} else if (p0 < 1.5) {
+			float bw = max(p1 * (0.75 + 0.35 * u), 0.15);
+			float sway = (Noise(vec2(p.y * 4.0 - t * 2.4, seed * 19.0)) - 0.5) * 0.22 * (0.3 + p.y);
+			float ribbon = exp(-pow((p.x - sway) / bw, 2.0));
+			float mist = Fbm(vec2((p.x - sway) * 3.8 + seed * 13.0, p.y * 4.5 - t * 3.2 - u * 2.5));
+			float env = footing * (1.0 - smoothstep(0.40 + 0.35 * u, 1.0, p.y));
+			col = mix(col, vec3(1.0, 0.90, 0.56), clamp(mist * 0.45, 0.0, 1.0));
+			a = clamp(ribbon * (0.35 + 0.75 * smoothstep(0.28, 0.82, mist)) * env * clip_x, 0.0, 1.0);
+		} else {
+			float bw = max(p1 * (0.95 - 0.45 * u), 0.12);
+			float core = exp(-(p.x * p.x) / (bw * bw * 0.22));
+			float halo = exp(-(p.x * p.x) / (bw * bw * 1.15));
+			float streak = 0.62 + 0.38 * Noise(vec2(p.x * 10.0 + seed * 31.0, p.y * 5.0 - t * 11.0));
+			float env = smoothstep(0.0, 0.08, p.y) * (1.0 - smoothstep(0.32, 1.0, p.y + 0.18 * u));
+			col = mix(col, vec3(1.0, 0.98, 0.85), clamp(core * 0.72, 0.0, 1.0));
+			a = clamp((core * 1.05 + halo * 0.55) * streak * env * clip_x, 0.0, 1.0);
+		}
+	} else if (kind > 26.5) {
+		// Lightning bolt segment (shaderfx.cpp Draw_Bolt_Segment): capsule distance eliminates
+		// quad end-seams completely; length-normalized halo gives an even translucent aura, and
+		// ion strikes render fully electric emerald green at highest intensity.
+		float len = max(p0, 1.0);
+		float u = clamp(p.y / len, 0.0, 1.0);
+		float env = sin(u * 3.14159265);
+		float len_k = clamp(len / 34.0, 0.22, 1.0);
+		float micro_k = smoothstep(14.0, 30.0, len);
+		float jt = floor(t * 24.0) * 0.17;
+		float j1 = Bolt_Kink(u * 2.2 + seed * 19.0, seed * 7.0 + 1.1);
+		float j2 = Bolt_Kink(u * 5.8 + seed * 43.0, seed * 23.0 + jt * 0.5 + 3.7);
+		float j3 = Bolt_Kink(u * 13.0 + seed * 89.0, seed * 51.0 + jt + 9.3);
+		float jag = (0.64 * j1 + (0.26 * j2 + 0.10 * j3) * micro_k) * p3 * len_k * env;
+		vec2 cp = vec2(p.x - jag, p.y - clamp(p.y, 0.0, len));
+		float d = length(cp);
+
+		float ion = clamp(v_texcoord2.w, 0.0, 1.0);
+		float after = smoothstep(0.36, 0.96, age);
+		float outer_r = p2 * 2.85 + p1 * 1.5;
+		float quad_fade = 1.0 - smoothstep(outer_r * 0.52, outer_r * 0.96, d);
+		if (quad_fade <= 0.002) {
+			discard;
+		}
+
+		float core_hw = max(p1 * (0.72 + 0.28 * (1.0 - after)), 0.18);
+		float core = exp(-(d * d) / max(core_hw * core_hw * 0.30, 0.04)) * (1.0 - 0.78 * after);
+		float sheath = exp(-d / max(p1 * 1.12, 0.35)) * (1.0 - 0.30 * after);
+		float halo = exp(-d / max(p2, 1.0));
+		float wide_halo = exp(-(d * d) / max(p2 * p2 * 1.85, 6.0));
+		float halo_norm = clamp(len / (len + p2 * 1.25), 0.16, 1.0) * 1.45;
+		float axial = 0.88 + 0.12 * Noise(vec2(p.y * 0.14 - t * 18.0, seed * 31.0));
+
+		vec3 ion_green = vec3(0.08, 0.96, 0.24);
+		vec3 ion_sheath = vec3(0.18, 1.0, 0.34);
+		vec3 ion_core = vec3(0.46, 1.0, 0.52);
+		vec3 amb_halo = vec3(0.36, 0.62, 1.0);
+		vec3 amb_core = vec3(0.88, 0.96, 1.0);
+		vec3 halo_col = mix(amb_halo, ion_green, ion);
+		vec3 sheath_col = mix(col, ion_sheath, ion);
+		vec3 core_col = mix(amb_core, ion_core, ion);
+
+		float core_i = core * (0.98 + 0.42 * ion) * axial;
+		float sheath_i = sheath * (0.38 + 0.34 * ion) * axial;
+		float halo_i = (halo * (0.08 + 0.13 * ion) + wide_halo * (0.02 + 0.07 * ion)) * halo_norm * (0.90 + 0.10 * axial);
+
+		vec3 rgb = (core_col * core_i + sheath_col * sheath_i + halo_col * halo_i) * v_color0.a * quad_fade;
+		float peak = max(max(rgb.r, rgb.g), rgb.b);
+		if (peak > 1.0) {
+			rgb = mix(rgb / peak, vec3(1.0, 1.0, 1.0), 0.16 * clamp(peak - 1.0, 0.0, 1.0) * (1.0 - 0.72 * ion));
+		}
+		float lum = clamp(max(max(rgb.r, rgb.g), rgb.b), 0.0, 1.0);
+		if (lum <= 0.003) {
+			discard;
+		}
+		gl_FragColor = vec4(rgb, lum);
+		return;
+	} else if (kind > 25.5) {
+		// Procedural water splash plume (p2 < 0.5, upright quad x -1..1, y 0..1) or surface ripple/wake ring (p2 >= 0.5).
+		if (p2 < 0.5) {
+			float u = clamp(age, 0.0, 1.0);
+			float k = max(p0, 0.5);
+			// Vertical splash profile rises quickly and drops back down under gravity.
+			float crest_h = (1.0 - pow(max(1.0 - min(u / 0.34, 1.0), 0.0), 2.0)) * (1.0 - smoothstep(0.42, 1.0, u) * 0.65);
+			float y_norm = p.y / max(crest_h, 0.08);
+			float base_w = mix(0.28, 0.42, min(u * 2.2, 1.0));
+			float col_w = base_w * (1.0 - 0.48 * clamp(y_norm, 0.0, 1.0));
+			float plume_mask = exp(-(p.x * p.x) / max(col_w * col_w, 0.01)) * step(0.0, p.y) * (1.0 - smoothstep(0.72, 1.05, y_norm));
+			float streak = Noise(vec2(abs(p.x) * 9.0 + seed * 19.0, y_norm * 4.5 - u * 7.0));
+			float spire = plume_mask * (0.45 + 0.75 * streak);
+
+			// Ballistic outward crown jets.
+			float spread = 0.22 + 0.52 * u;
+			float jet_y = 0.72 * crest_h * (1.0 - pow(max((abs(p.x) - spread * 0.35) / max(spread, 0.1), 0.0), 1.6));
+			float jet_dist = abs(p.y - max(jet_y, 0.0));
+			float fan = exp(-(jet_dist * jet_dist) / 0.018) * (1.0 - smoothstep(spread * 0.45, spread + 0.25, abs(p.x)));
+			float jet_noise = Noise(vec2(p.x * 11.0 + seed * 23.0, p.y * 8.0 - u * 8.5));
+			fan *= (0.35 + 0.85 * jet_noise);
+
+			// Droplets breaking off the crown and falling outward.
+			vec2 dcell = floor(p * vec2(7.0 * k, 6.0 * k) + vec2(seed * 13.0, -u * 5.0));
+			vec2 dfrac = fract(p * vec2(7.0 * k, 6.0 * k) + vec2(seed * 13.0, -u * 5.0)) - 0.5;
+			float dh = Hash12(dcell);
+			vec2 doff = vec2(Hash12(dcell + 2.3), Hash12(dcell + 6.7)) - 0.5;
+			float drop = (1.0 - smoothstep(0.10, 0.28, length(dfrac - doff * 0.45))) * step(0.55 + 0.28 * u, dh);
+			float drop_env = (1.0 - smoothstep(0.75, 1.0, abs(p.x))) * smoothstep(0.05, 0.35, p.y) * (1.0 - smoothstep(0.85, 1.05, y_norm + 0.12));
+
+			float fade = smoothstep(0.0, 0.06, u) * (1.0 - smoothstep(0.62, 1.0, u));
+			float white_k = clamp(spire * 0.65 + fan * 0.9 + drop * 0.8, 0.0, 1.0);
+			col = mix(col, vec3(0.95, 0.99, 1.0), white_k);
+			a = clamp((spire + fan * 0.85 + drop * drop_env * 0.95) * fade, 0.0, 0.95);
+		} else {
+			float u = clamp(age, 0.0, 1.0);
+			float d = length(p);
+			float front = 0.14 + 0.74 * sqrt(max(u, 0.001));
+			float bw = max(p3, 0.035);
+			float wob = (Fbm(p * 3.5 + vec2(seed * 29.0, -t * 0.6)) - 0.5) * 0.07;
+			float r1 = exp(-pow((d + wob - front) / bw, 2.0));
+			float r2 = exp(-pow((d + wob * 0.6 - max(front - 0.16, 0.02)) / (bw * 0.85), 2.0)) * 0.65;
+			float r3 = exp(-pow((d - max(front - 0.30, 0.01)) / (bw * 0.75), 2.0)) * 0.35;
+			float foam_n = Fbm(p * 6.5 + vec2(seed * 43.0, t * 0.9));
+			float foam = smoothstep(0.32, 0.80, foam_n) * (r1 + r2 * 0.5);
+			float wave = (r1 * 0.75 + r2 * 0.55 + r3 * 0.40) * (0.45 + 0.55 * foam_n);
+			float rim_clip = (1.0 - smoothstep(0.82, 1.0, d)) * smoothstep(0.0, 0.05, d);
+			float env = smoothstep(0.0, 0.06, u) * (1.0 - smoothstep(0.55, 1.0, u));
+			col = mix(col, vec3(0.95, 0.99, 1.0), clamp(foam * 0.9, 0.0, 1.0));
+			a = clamp((wave + foam * 0.55) * rim_clip * env, 0.0, 0.9);
+		}
+	} else if (kind > 24.5) {
+		// HDR anisotropic 4-point star crystal glint (kind 25, TWINKLE1..3 / Tiberium crystal sparks).
+		float cs = cos(p1);
+		float sn = sin(p1);
+		vec2 q = vec2(p.x * cs - p.y * sn, p.x * sn + p.y * cs);
+		float d = length(q);
+		float sharp = max(p0, 3.0);
+		float arm_x = exp(-abs(q.y) * sharp) * exp(-abs(q.x) * 2.2);
+		float arm_y = exp(-abs(q.x) * sharp) * exp(-abs(q.y) * 2.2);
+		vec2 d45 = vec2(q.x + q.y, q.x - q.y) * 0.7071;
+		float sec_a = exp(-abs(d45.y) * sharp * 1.4) * exp(-abs(d45.x) * 3.8) * 0.45;
+		float sec_b = exp(-abs(d45.x) * sharp * 1.4) * exp(-abs(d45.y) * 3.8) * 0.45;
+		float core = exp(-(d * d) * 18.0);
+		float halo = exp(-(d * d) * 4.5) * 0.45;
+		float pulse = 0.75 + 0.25 * sin(t * 7.5 + seed * 40.0);
+		float lum = (arm_x + arm_y + sec_a + sec_b + core * 1.3 + halo) * pulse * (1.0 - smoothstep(0.75, 1.0, d));
+		col = mix(col, vec3(0.96, 1.0, 0.98), clamp(core * 0.85 + (arm_x + arm_y) * 0.35, 0.0, 1.0));
+		a = clamp(lum * clamp(0.45 + 0.55 * age, 0.0, 1.0), 0.0, 1.0);
+	} else if (kind > 23.5) {
+		// Refractive faceted glowing Tiberium crystal shard (kind 24, DogShard / CRYSTAL4).
+		float len = max(p0, 2.0);
+		float hw = max(p1, 0.8);
+		float tip = hw * 1.4;
+		float u = clamp(p.y / len, 0.0, 1.0);
+		float w = (p.y < 0.0) ? hw * clamp(1.0 + p.y / max(tip, 0.5), 0.0, 1.0) : hw * (1.0 - 0.78 * u);
+		float rx = abs(p.x) / max(w, 0.25);
+		float facet = 1.0 - smoothstep(0.70, 1.08, rx);
+		float edge_rim = exp(-pow((rx - 0.65) / 0.24, 2.0)) * step(rx, 1.05);
+		float spine = exp(-rx * rx * 5.0);
+		float caustic = 0.65 + 0.35 * sin(p.y * 0.85 - t * 24.0 + rx * 4.0 + seed * 12.0);
+		float ends = smoothstep(-tip - 0.5, -tip * 0.25, p.y) * (1.0 - smoothstep(len * 0.72, len, p.y));
+		float tail_streak = (p.y > 0.0) ? exp(-abs(p.x) / max(hw * 0.65, 0.4)) * (1.0 - u) * 0.55 : 0.0;
+		col = mix(col, vec3(0.88, 1.0, 0.84), clamp(spine * 0.85 + edge_rim * 0.45, 0.0, 1.0));
+		a = clamp((facet * (0.65 + 0.35 * caustic) + edge_rim * 0.55 + spine * 0.7) * ends + tail_streak, 0.0, 1.0);
 	} else if (kind > 22.5) {
 		// Pressurized chemical liquid stream (shaderfx.cpp Chem_Stream_Particle, GPU_CFX_CHEM_SPRAY):
 		// a focused bright toxic-lime liquid jet breaking into droplets and acidic spray mist.
@@ -475,26 +664,49 @@ void main()
 		gl_FragColor = vec4(rgb, alpha);
 		return;
 	} else if (kind > 21.5) {
-		// Damage decal on a bridge head tile (damagefx.cpp Draw_Heads): dark cracks, lighter chips, scorch and embers inside the
-		// tile's diamond. Map-fixed: the pattern is hashed from the seed and the quad's own coordinates.
+		// Damage decal on a bridge head / pier tile (damagefx.cpp Draw_Heads): p3 >= 0.5 routes train bridges to steel/rust truss decay.
 		float dm = 1.0 - smoothstep(0.80, 1.0, abs(p.x) + abs(p.y));
 		vec2 g = p * vec2(24.0, 12.0) + vec2(seed * 173.0, seed * 91.0);
+		vec2 g_iso = vec2(0.5 * g.x + g.y, g.y - 0.5 * g.x);
 		float cv = p0;
+		float is_train = step(0.5, p3);
+		float region = smoothstep(1.0 - 0.62 * max(cv, p1 * 0.5), 1.1 - 0.62 * max(cv, p1 * 0.5), Noise(g / 12.0 + vec2(13.0, 5.0)));
 		float ridge = 1.0 - abs(2.0 * Noise(g / 6.0 + vec2(51.0, 17.0)) - 1.0);
 		float ridge2 = 1.0 - abs(2.0 * Noise(g / 3.0 + vec2(5.0, 29.0)) - 1.0);
-		float region = smoothstep(1.0 - 0.60 * cv, 1.1 - 0.60 * cv, Noise(g / 12.0 + vec2(13.0, 5.0)));
-		float crack = (smoothstep(0.92, 0.98, ridge) + smoothstep(0.95, 0.99, ridge2) * step(0.55, cv)) * region;
-		float chip = smoothstep(0.80 - 0.18 * cv, 0.86 - 0.18 * cv, Noise(g / 2.5 + vec2(31.0, 2.0))) * step(0.25, cv);
-		float sc = smoothstep(0.45, 0.85, Fbm(g / 5.0 + vec2(7.0, 3.0))) * p1;
+		float crack = (smoothstep(0.91, 0.98, ridge) + smoothstep(0.94, 0.99, ridge2) * step(0.45, cv)) * region;
+		float sc = smoothstep(0.42, 0.84, Fbm(g / 5.0 + vec2(7.0, 3.0))) * p1;
 		vec3 rgb = vec3(0.0, 0.0, 0.0);
 		float al = 0.0;
-		float la = sc * 0.55;
+		float la = sc * 0.58;
 		rgb = rgb * (1.0 - la) + vec3(0.05, 0.045, 0.04) * la;
 		al = al + la * (1.0 - al);
-		la = chip * 0.35;
-		rgb = rgb * (1.0 - la) + vec3(0.62, 0.58, 0.52) * la;
-		al = al + la * (1.0 - al);
-		la = min(crack, 1.0) * 0.55 * min(cv, 1.0);
+		float chip = 0.0;
+		if (is_train < 0.5) {
+			chip = smoothstep(0.80 - 0.18 * cv, 0.86 - 0.18 * cv, Noise(g / 2.5 + vec2(31.0, 2.0))) * step(0.25, cv);
+			la = chip * 0.35;
+			rgb = rgb * (1.0 - la) + vec3(0.62, 0.58, 0.52) * la;
+			al = al + la * (1.0 - al);
+			vec2 rb_f = abs(fract(g_iso / 4.5) - 0.5);
+			float rebar = 1.0 - smoothstep(0.06, 0.15, min(rb_f.x, rb_f.y));
+			la = chip * rebar * smoothstep(0.35, 0.80, cv) * 0.45;
+			rgb = rgb * (1.0 - la) + vec3(0.22, 0.14, 0.10) * la;
+			al = al + la * (1.0 - al);
+		} else {
+			vec2 gw = g_iso + vec2(Noise(g_iso / 10.0) - 0.5, Noise(g_iso / 9.0 + vec2(5.0, 2.0)) - 0.5) * 3.0;
+			vec2 gw_f = abs(fract(gw / 6.5) - 0.5);
+			float truss = 1.0 - smoothstep(0.07, 0.22, min(gw_f.x, gw_f.y));
+			vec2 rv_f = fract(g_iso / 6.0) - 0.5;
+			float rivet = 1.0 - smoothstep(0.12, 0.28, length(rv_f));
+			chip = smoothstep(0.82 - 0.36 * max(cv, p1 * 0.6), 0.94 - 0.36 * max(cv, p1 * 0.6), Noise(g / 2.2 + vec2(31.0, 2.0))) * max(step(0.15, cv), smoothstep(0.20, 0.70, p1));
+			vec3 rust_c = mix(vec3(0.45, 0.21, 0.10), vec3(0.14, 0.12, 0.11), smoothstep(0.35, 0.85, p1));
+			la = max(chip * 0.52, truss * smoothstep(0.15, 0.65, cv) * 0.42);
+			rgb = rgb * (1.0 - la) + rust_c * la;
+			al = al + la * (1.0 - al);
+			la = (chip * 0.28 + rivet * 0.22) * smoothstep(0.25, 0.80, cv);
+			rgb = rgb * (1.0 - la) + vec3(0.40, 0.42, 0.46) * la;
+			al = al + la * (1.0 - al);
+		}
+		la = min(crack, 1.0) * 0.55 * min(max(cv, 0.25 * p1), 1.0);
 		rgb = rgb * (1.0 - la) + vec3(0.03, 0.03, 0.03) * la;
 		al = al + la * (1.0 - al);
 		vec2 ec = floor(g / 2.0);

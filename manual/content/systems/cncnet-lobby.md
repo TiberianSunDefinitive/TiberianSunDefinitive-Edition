@@ -32,4 +32,13 @@ The Online page of the options and the lobby's settings window carry the setting
 
 ## Discord
 
-With the Discord app running on the same machine, the player's profile shows what they are doing, and a room you host shows with its size and a Join button. A friend who clicks Join gets a Join a friend entry in the main menu, which opens the right lobby and asks before joining the room. The ticket holds a random room token, the build id and a rules digest, and never an address or a name. The Show detailed status in Discord switch turns the status off, and the Discord invites switch under it turns the invitations off. [Discord invites](/using/discord-invites/) and [the Discord overlay](/using/discord-overlay/) cover the setup.
+With the Discord app running on the same machine, local Discord IPC shows what you are playing on your profile, and a room you host displays its size and a Join button (`TSJ1` ticket). A friend who clicks Join gets a Join a friend entry in the main menu, which opens the right lobby and prompts before joining the room. The ticket holds a random room token, the build id and a rules digest, and never an address or a name. **Show detailed status in Discord** turns status off, and **Discord invites** underneath turns invitations off.
+
+When the optional `Discord/discord-bridge.exe` companion is installed, the CnCNet lobby also integrates with Discord Social SDK `v1.10.19337`:
+
+- **CONNECT DISCORD** (on Options -> Interface -> DISCORD, or when prompted in CnCNet) connects your Discord account via OAuth2 PKCE (`Profiles/discord_auth.ini`).
+- **INVITE DISCORD** inside a room opens a Discord friend browser with one-click invite sending, while incoming invites display an in-game **DISCORD INVITE** Join/Decline dialog.
+- Active online rooms bind to a synchronized Discord lobby (`TSRL1`) and relay Discord lobby chat messages into room chat as `[Discord] <author>: <text>`.
+- **DISCORD MATCH** in the online CnCNet lobby searches or creates a deterministic matchmaking lobby (`TSMM1-<build>-<rules>`), elects a host to create a 2-player CnCNet room, and moves both matched players together into the room automatically.
+
+[Discord invites](/using/discord-invites/) and [the Discord overlay](/using/discord-overlay/) cover setup, settings, and troubleshooting.

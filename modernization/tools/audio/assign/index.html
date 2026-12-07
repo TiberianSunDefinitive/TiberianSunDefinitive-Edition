@@ -91,6 +91,14 @@ a.link { color: var(--accent); cursor: pointer; text-decoration: underline; }
 .lib-row:hover { background: var(--panel2); }
 .lib-row.playing { background: #1d3524; }
 .lib-row.cand { box-shadow: 0 0 0 2px var(--accent) inset; }
+.lib-row.excluded { opacity: 0.6; background: #17181c; }
+.lib-row.excluded .clip-name { text-decoration: line-through; color: var(--dim); }
+.lib-acts { display: inline-flex; gap: 0.25rem; align-items: center; }
+.lib-acts .x { color: var(--dim); }
+.lib-acts .x:hover { color: var(--bad); border-color: var(--bad); }
+.lib-acts .restore { color: #ffd27a; border-color: #7a6526; }
+.lib-acts .restore:hover { border-color: var(--ok); color: #9fe3b4; }
+.badge.excl { background: #3a1c1a; color: #ffb3aa; margin-left: 0.35rem; }
 .applyline { font-size: 0.85rem; }
 .applyline.ok { color: var(--ok); }
 .applyline.bad { color: var(--bad); }
@@ -221,6 +229,28 @@ function refName(ref) {
 	return base.replace(/\.(wav|mp3|ogg|flac)$/i, '');
 }
 function refInfo(ref) { return libIndex.get(ref); }
+function clipStem(name) {
+	const base = String(name || '').trim().split(/[\\/]/).pop();
+	return base.replace(/\.[^.]+$/, '').toLowerCase();
+}
+function excludedClipsFor(vs) {
+	const map = doc.excluded_clips || {};
+	const up = String(vs || '').trim().toUpperCase();
+	for (const k of Object.keys(map)) {
+		if (k.toUpperCase() === up && Array.isArray(map[k])) return map[k];
+	}
+	return [];
+}
+function isClipExcluded(vs, clip) {
+	const st = clipStem(clip);
+	return !!st && excludedClipsFor(vs).some(c => clipStem(c) === st);
+}
+function isChatterRefExcluded(ref) {
+	const [root, rel] = refSplit(ref);
+	if (root !== 'chatter') return false;
+	const i = rel.indexOf('/');
+	return i > 0 && isClipExcluded(rel.slice(0, i), rel.slice(i + 1));
+}
 // side labels come from the Side= of each voice set in CHATTER.INI (the faction table build_chatter.py writes); other sounds have none
 function refSide(ref) {
 	const [root, rel] = refSplit(ref);
@@ -286,7 +316,7 @@ function change(fn) {
 	fn(); setDirty(true); renderAll();
 }
 // every edit saves itself a moment later; several quick edits make one save
-let autoTimer = null, saving = null;
+let autoTimer = null, saving = null, clipSaving = null;
 function autosave() { clearTimeout(autoTimer); autoTimer = setTimeout(() => { if (dirty) save(true); }, 700); }
 // unsaved = differs from what was last loaded or saved (so undoing back to the saved state is not "unsaved")
 let savedSnap = '{}';
@@ -583,9 +613,13 @@ function slotCardSingle(it, s) {
 	const parts = [`<div class="card${targetSlots.has(s) ? ' target' : ''}" data-slot="${s}" data-keys="${esc(key)}">`, slotHead(s, (info.new ? '[new in Definitive] ' : '') + info.source + hint, btns, [key]), `<div class="chips">${chips}</div>`, crossWarn([key], s)];
 	if (edited) parts.push(`<div class="chips was"><span class="lbl">was:</span>${cur.map(r => chipHtml(r)).join('') || '<span class="empty">none</span>'}</div>`);
 	if (info.extra && info.extra.length) {
-		const open = showExtra.has(key + '|' + s);
-		parts.push(`<div class="chips"><a class="link" data-extra="${esc(key)}|${s}">${open ? 'hide' : 'show'} ${info.extra.length} ${esc(info.extraLabel || 'more')}</a>${open ? `<button class="small" data-playextra="${esc(key)}|${s}">Play these</button>` : ''}</div>`);
-		if (open) parts.push(`<div class="chips">${info.extra.map(r => chipHtml(r, {extra: true})).join('')}</div>`);
+		const isVoiceExtra = ['select', 'move', 'attack'].includes(s);
+		const extra = isVoiceExtra ? info.extra.filter(r => !isChatterRefExcluded(r)) : info.extra;
+		if (extra.length) {
+			const open = showExtra.has(key + '|' + s);
+			parts.push(`<div class="chips"><a class="link" data-extra="${esc(key)}|${s}">${open ? 'hide' : 'show'} ${extra.length} ${esc(info.extraLabel || 'more')}</a>${open ? `<button class="small" data-playextra="${esc(key)}|${s}">Play these</button>` : ''}</div>`);
+			if (open) parts.push(`<div class="chips">${extra.map(r => chipHtml(r, {extra: true})).join('')}</div>`);
+		}
 	}
 	parts.push('</div>');
 	return parts.join('');
@@ -656,7 +690,7 @@ $('editor').addEventListener('click', ev => {
 	if (d.open) { selection = [d.open]; anchor = d.open; if (ev.ctrlKey || ev.metaKey) selection = [...new Set(keys.concat(d.open))]; renderAll(); return; }
 	if (d.playall) { const [k, s] = d.playall.split('|'); playList(effective(k, s)); return; }
 	if (d.playone) { const [k, s] = d.playone.split('|'); const l = effective(k, s); if (l.length) play(l[Math.floor(Math.random() * l.length)]); return; }
-	if (d.playextra) { const [k, s] = d.playextra.split('|'); playList(byKey[k].slots[s].extra || []); return; }
+	if (d.playextra) { const [k, s] = d.playextra.split('|'); const ex = byKey[k].slots[s].extra || []; playList(['select', 'move', 'attack'].includes(s) ? ex.filter(r => !isChatterRefExcluded(r)) : ex); return; }
 	if (d.extra) { showExtra.has(d.extra) ? showExtra.delete(d.extra) : showExtra.add(d.extra); renderEditor(); return; }
 	if (d.reset) { const [k, s] = d.reset.split('|'); change(() => { const e = doc.items[k]; if (e) { delete e.slots[s]; tidy(k); } }); return; }
 	if (d.clear) { const [k, s] = d.clear.split('|'); change(() => setSlot(k, s, [])); return; }
@@ -777,16 +811,27 @@ function renderLib() {
 	let lastDir = null, rowNo = 0;
 	for (const [root, f] of rows.slice(0, libLimit)) {
 		const dir = root + '/' + f.f;
+		const isSet = root === 'chatter' && f.f && voicesets[f.f];
 		if (dir !== lastDir) {
 			lastDir = dir;
-			const isSet = root === 'chatter' && f.f && voicesets[f.f];
 			const lbl = (roots.find(x => x.id === root) || {label: root}).label + (f.f ? ' / ' + f.f : '');
-			html.push(`<div class="lib-dir" ${isSet ? `draggable="true" data-setdrag="${esc(f.f)}"` : ''}><span title="${esc(lbl)}">${isSet ? sideBadge(voicesets[f.f].label) : ''}${esc(lbl)}</span>${isSet ? `<span><button class="small" data-setplay="${esc(f.f)}" title="Play a few of its select lines">hear</button> <button class="small" data-setadd="${esc(f.f)}" title="Add this whole voice set to the Voice sets slot of the picked items">set</button></span>` : ''}</div>`);
+			const exclCount = isSet ? excludedClipsFor(f.f).length : 0;
+			const exclNote = exclCount ? ` <span class="hint">(${exclCount} excluded)</span>` : '';
+			html.push(`<div class="lib-dir" ${isSet ? `draggable="true" data-setdrag="${esc(f.f)}"` : ''}><span title="${esc(lbl)}">${isSet ? sideBadge(voicesets[f.f].label) : ''}${esc(lbl)}${exclNote}</span>${isSet ? `<span><button class="small" data-setplay="${esc(f.f)}" title="Play a few of its select lines">hear</button> <button class="small" data-setadd="${esc(f.f)}" title="Add this whole voice set to the Voice sets slot of the picked items">set</button></span>` : ''}</div>`);
 		}
 		const ref = root + ':' + f.p;
 		const name = f.p.split('/').pop();
+		const excluded = !!(isSet && isClipExcluded(f.f, name));
 		const ri = rowNo++;
-		html.push(`<div class="lib-row${ri === libCursor ? ' cand' : ''}" draggable="true" data-ref="${esc(ref)}" data-libref="${esc(ref)}" data-row="${ri}"><button class="play" tabindex="-1">&#9654;</button><span class="nm" title="${esc(ref)}">${sideBadge(root === 'chatter' ? refSide(ref) : '')}${esc(name)}${f.w ? `<span class="w">${esc(f.w)}</span>` : ''}</span><span class="len">${fmtLen(f.s)}</span><button class="small" data-add="${esc(ref)}" title="Add to the highlighted slot">+</button></div>`);
+		const acts = isSet
+			? (excluded
+				? `<span class="lib-acts"><button class="small restore" data-cliprestore="${esc(f.f)}|${esc(name)}" title="Restore this clip to voice set ${esc(f.f)}">Restore</button></span>`
+				: `<span class="lib-acts"><button class="small" data-add="${esc(ref)}" title="Add to the highlighted slot">+</button><button class="small x" data-clipexclude="${esc(f.f)}|${esc(name)}" title="Remove this clip from voice set ${esc(f.f)}">&times;</button></span>`)
+			: `<button class="small" data-add="${esc(ref)}" title="Add to the highlighted slot">+</button>`;
+		const nameHtml = excluded
+			? `${sideBadge(root === 'chatter' ? refSide(ref) : '')}<span class="clip-name">${esc(name)}</span><span class="badge excl">excluded</span>${f.w ? `<span class="w">${esc(f.w)}</span>` : ''}`
+			: `${sideBadge(root === 'chatter' ? refSide(ref) : '')}${esc(name)}${f.w ? `<span class="w">${esc(f.w)}</span>` : ''}`;
+		html.push(`<div class="lib-row${excluded ? ' excluded' : ''}${ri === libCursor ? ' cand' : ''}" draggable="${excluded ? 'false' : 'true'}" data-ref="${esc(ref)}" data-libref="${esc(ref)}" data-row="${ri}"><button class="play" tabindex="-1">&#9654;</button><span class="nm" title="${esc(ref)}">${nameHtml}</span><span class="len">${fmtLen(f.s)}</span>${acts}</div>`);
 	}
 	if (rows.length > libLimit) html.push(`<div style="padding:0.5rem"><button id="libMore">Show ${Math.min(600, rows.length - libLimit)} more</button></div>`);
 	$('lib').innerHTML = html.join('') || '<div class="empty" style="padding:0.6rem">Nothing matches.</div>';
@@ -800,6 +845,20 @@ $('lib').addEventListener('click', ev => {
 	if (t.dataset.add) {
 		ev.stopPropagation();
 		addToTargets([t.dataset.add]);
+		return;
+	}
+	const ex = t.closest('[data-clipexclude]');
+	if (ex) {
+		ev.stopPropagation();
+		const v = ex.dataset.clipexclude, i = v.indexOf('|');
+		toggleVoiceSetClip(v.slice(0, i), v.slice(i + 1), true);
+		return;
+	}
+	const rs = t.closest('[data-cliprestore]');
+	if (rs) {
+		ev.stopPropagation();
+		const v = rs.dataset.cliprestore, i = v.indexOf('|');
+		toggleVoiceSetClip(v.slice(0, i), v.slice(i + 1), false);
 		return;
 	}
 	if (t.dataset.setadd) {
@@ -836,10 +895,51 @@ $('lib').addEventListener('dragstart', ev => {
 	ev.dataTransfer.effectAllowed = 'copy';
 });
 
+async function toggleVoiceSetClip(vs, clip, excluded) {
+	while (saving || clipSaving) await (saving || clipSaving).catch(() => {});
+	const req = (async () => {
+		const res = await api('/api/voice_set_clip', {
+			method: 'POST',
+			headers: {'Content-Type': 'application/json', 'X-Assign-Token': TOKEN},
+			body: JSON.stringify({voiceset: vs, clip, excluded})
+		});
+		rev = res.rev;
+		if (res.excluded_clips && Object.keys(res.excluded_clips).length) doc.excluded_clips = res.excluded_clips;
+		else delete doc.excluded_clips;
+		if (res.voiceset && res.voiceset_summary) voicesets[res.voiceset] = res.voiceset_summary;
+		if (libs.chatter) {
+			const targetStem = clipStem(clip);
+			for (const f of libs.chatter) {
+				if (f.f.toLowerCase() === vs.toLowerCase() && clipStem(f.p.split('/').pop()) === targetStem) {
+					if (excluded) f.excluded = true;
+					else delete f.excluded;
+				}
+			}
+		}
+		const scroll = $('lib').scrollTop;
+		renderLib();
+		$('lib').scrollTop = scroll;
+		renderEditor();
+		if (!excluded) {
+			try {
+				const it = await api('/api/items');
+				items = it.items; byKey = {}; for (const x of items) byKey[x.key] = x;
+				renderEditor();
+			} catch (e) { /* keep current items if refresh fails */ }
+		}
+		$('saveInfo').textContent = 'Saved ' + new Date().toLocaleTimeString() + ' · ' + Object.keys(doc.items || {}).length + ' items in assignments.json';
+		toast((excluded ? 'Removed ' : 'Restored ') + clip + (excluded ? ' from ' : ' to ') + vs);
+	})();
+	clipSaving = req;
+	try { await req; }
+	catch (e) { toast('Could not update voice set clip: ' + e.message, true); }
+	finally { if (clipSaving === req) clipSaving = null; }
+}
+
 // ------------------------------------------------------------------ saving
 async function save(quiet) {
 	clearTimeout(autoTimer);
-	if (saving) await saving.catch(() => {});
+	while (saving || clipSaving) await (saving || clipSaving).catch(() => {});
 	if (!dirty && quiet) return;
 	const sent = snapshot();
 	saving = (async () => {
@@ -874,9 +974,10 @@ $('bApply').onclick = async () => {
 		if (data.log) $('applyLog').onclick = () => showModal('Apply to the game', '<pre>' + esc(data.log) + '</pre>');
 		if (data.ok && data.log) {
 			// the game data changed: read again what the game plays now
-			const [it, as] = await Promise.all([api('/api/items'), api('/api/assignments')]);
+			const [it, as, vs] = await Promise.all([api('/api/items'), api('/api/assignments'), api('/api/voicesets')]);
 			items = it.items; byKey = {}; for (const x of items) byKey[x.key] = x;
-			doc = as.doc; rev = as.rev; savedSnap = canon(); setDirty(false); renderAll();
+			voicesets = vs.voicesets;
+			doc = as.doc; rev = as.rev; savedSnap = canon(); setDirty(false); renderAll(); renderLib();
 		}
 	} catch (e) { line.className = 'applyline bad'; line.textContent = 'Not applied: ' + e.message; }
 	finally { b.disabled = false; }
@@ -902,7 +1003,7 @@ $('bHelp').onclick = () => showModal('How it works', `
 <p><b>Left</b>: every infantry, vehicle, aircraft and structure in the type lists of rules.ini, firestrm.ini and YRPARITY.INI, and every weapon, grouped by side (from <code>Owner=</code>; weapons by the side of the units that carry them).</p>
 <p><b>Middle</b>: each slot shows what plays today (its source line is under the title). Click a chip to hear it, &times; to remove it. Click a slot to highlight it: <b>+</b> in the library adds to that slot. Or drag a library row onto any slot. <i>Play all</i> plays the slot's sounds in turn; <i>Play one</i> plays a random one, as the game does.</p>
 <p><b>Several picked</b>: anything added goes to every picked item; &times; on an "in all" chip removes it from all; <i>Use for all</i> copies one item's list to the rest; <i>Play group</i> plays one random line of each picked item in turn. (In the game a box-selected group answers with one voice only: the first unit's.)</p>
-<p><b>Voice sets</b>: Chatter folders have <i>set</i> (add the whole set to the picked items' Voice sets slot; adding a set twice doubles its weight) and <i>hear</i>.</p>
+<p><b>Voice sets</b>: Chatter folders have <i>set</i> (add the whole set to the picked items' Voice sets slot; adding a set twice doubles its weight) and <i>hear</i>. Click <b>&times;</b> on a voice-set clip to remove it from that set (or <b>Restore</b> to undo).</p>
 <p><b>Features</b> (button above the list): announcer lines (the loose lines in the Speech folder), superweapons, command and UI sounds, world and weather sounds, crates, garrison sounds, animation sounds from art.ini and the ambient layers of SPATIAL.INI. <b>Unassigned</b> keeps items with at least one slot that has no sound; <b>New in Definitive</b> keeps items and keys that come from YRPARITY.INI or other Definitive data. <b>Export</b> writes the proposed INI lines of the saved file to a dated <code>proposed_sound_changes_*.ini</code> beside assignments.json.</p>
 <p><b>Saving</b> happens by itself a moment after each edit and writes only <code>assignments.json</code> beside the tool. <b>Apply to the game</b> writes the saved choices into the game data, rebuilds the archives they live in, installs them in the game folder (the old archives are kept) and says in one line what it did; close the game first. <i>Preview INI changes</i> shows what it would change.</p>
 <p><b>Several slots at once</b>: Ctrl+click slots to highlight them all; <b>+</b> or <kbd>Enter</kbd> then adds the sound to each of them, on every picked item.</p>

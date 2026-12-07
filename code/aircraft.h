@@ -32,10 +32,12 @@
 
 #pragma once
 
+#include "carryallrules.h"
 #include "foot.h"
 #include "iflyctrl.h"
 
 class AircraftTypeClass;
+class UnitClass;
 
 
 /*
@@ -105,7 +107,12 @@ class AircraftClass : public FootClass, public IFlyControl
 		virtual RTTIType Fetch_RTTI(void) const override;
 		virtual void Compute_CRC(CRCEngine &) const override;
 		virtual LayerType In_Which_Layer(void) const override;
+		virtual bool On_Ground(void) const override;
+		virtual bool In_Air(void) const override;
 		virtual bool Considered_Vehicle(void) const override;
+		UnitClass * Toted_Vehicle(void) const;
+		bool Has_Toted_Vehicle(void) const;
+		bool Is_Low_Loaded_Carryall(void) const;
 		virtual DirType Turret_Facing(void) const override;
 		virtual MoveType Can_Enter_Cell(CellClass const * cell, FacingType facing = FACING_NONE, int cell_height = -1, CellClass const * = 0, bool = true) const override;
 		virtual ObjectTypeClass const * Class_Of(void) const override;
@@ -131,6 +138,8 @@ class AircraftClass : public FootClass, public IFlyControl
 		**	Landing zone support functionality.
 		*/
 		AbstractClass * New_LZ(AbstractClass * oldlz) const;
+		BuildingClass * Find_Free_Airstrip(void) const;
+		bool HTOL_Return_To_Base(Coord const & fallback_anchor = COORD_NONE);
 
 		/*
 		**	Object entry and exit from the game system.
@@ -255,6 +264,9 @@ class AircraftClass : public FootClass, public IFlyControl
 
 		// Diagnostic only: the game frame of the last "cannot fire" log line. Not saved or checksummed.
 		int CantFireLogFrame;
+
+		// True when an HTOL aircraft is actively seeking an airstrip dock (RTB / lost strip), false when ordered to loiter.
+		bool HTOLWantsDock;
 
 		bool Is_Target_Unfirable(void) const;
 		bool Weapon_Can_Hit(AbstractClass * target, int which) const;

@@ -381,6 +381,16 @@ CreditLineType const DEFINITIVE_LINES[] = {
 	{LINE_PAIR, "Voice en_US-norman-medium", "Bryce Beattie; LibriVox volunteer readers"},
 	{LINE_NOTE, "Voice repository under MIT. The LibriVox recordings are in the public domain.", ""},
 
+	{LINE_HEADING, "Discord Social Bridge", ""},
+	{LINE_CENTER, "A separate program in the Discord folder, started for Discord sign-in, invites and lobbies.", ""},
+	{LINE_GAP, "", ""},
+	{LINE_PAIR, "discord-bridge.exe", "Companion bridge program"},
+	{LINE_NOTE, "LICENCE MIT.", ""},
+	{LINE_PAIR, "Discord Social SDK v1.10.19337", "Discord Inc."},
+	{LINE_NOTE, "Proprietary SDK library (discord_partner_sdk.dll). Not covered by the GPL.", ""},
+	{LINE_PAIR, "SDK open-source disclosures", "function2, jsoncpp, libuv, llhttp, minimp3, uWebSockets, WebRTC, Websocketpp"},
+	{LINE_NOTE, "Boost-1.0, MIT, CC0-1.0, Apache-2.0 and BSD-3-Clause notices. Texts: Discord/License-Notices.txt.", ""},
+
 	{LINE_HEADING, "Electronic Arts Assets", ""},
 	{LINE_CENTER, "These are the property of Electronic Arts and are not covered by the GPL.", ""},
 	{LINE_CENTER, "They remain subject to the licence terms of the games they come from.", ""},

@@ -10,7 +10,7 @@ then the literals below. Values use forward slashes and have no trailing slash.
 import json
 import os
 
-_DEFAULTS = {"game": "C:/Westwood/SUN", "dev": "C:/Westwood/SUN", "work": "C:/Westwood/SUN", "dist": "C:/Westwood/SUN-dist", "media": ""}
+_DEFAULTS = {"game": "C:/Westwood/SUN", "dev": "C:/Westwood/SUN-dev", "work": "C:/Westwood/SUN-dev/work", "dist": "C:/Westwood/SUN-dev/dist", "media": ""}
 _JSON = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "paths.json")
 try:
     with open(_JSON, encoding="utf-8") as _f:

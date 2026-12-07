@@ -6,4 +6,4 @@ when_omitted:
   value: "none"
 ---
 
-A sound registered in the sound list, played at the transport. Unset, nothing is played. The key applies to vehicle, infantry, aircraft and structure types.
+A sound registered in the sound list, played at the transport when an infantry soldier, vehicle or Carryall load enters it. When unset, `[AudioVisual]` `TransportEnterSound=` is used instead. The key applies to vehicle, infantry, aircraft and structure types.

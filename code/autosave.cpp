@@ -15,6 +15,14 @@
 #include <cstring>
 
 
+void AutosaveClass::Set_Slot_Count(int count)
+{
+	SlotCount = std::clamp(count, 0, MAX_SLOT_COUNT);
+	CampaignSlot = Held_Slot(CampaignSlot);
+	SkirmishSlot = Held_Slot(SkirmishSlot);
+}
+
+
 void AutosaveClass::Set_Interval(int frames)
 {
 	IntervalFrames = frames > 0 ? frames : 0;
@@ -49,7 +57,7 @@ void AutosaveClass::Tick_Real(unsigned long long now_ms)
 
 bool AutosaveClass::Is_Real_Due(void) const
 {
-	return(!IsArmed && IntervalFrames > 0 && (long long)RealElapsedMs >= Interval_Ms());
+	return(!IsArmed && SlotCount > 0 && IntervalFrames > 0 && (long long)RealElapsedMs >= Interval_Ms());
 }
 
 
@@ -76,9 +84,13 @@ bool AutosaveClass::Take_Armed(void)
 int AutosaveClass::Advance(KindType kind)
 {
 	int & slot = kind == KindType::Campaign ? CampaignSlot : SkirmishSlot;
-	int written = slot;
+	if (SlotCount <= 0) {
+		slot = 0;
+		return(0);
+	}
+	int written = slot % SlotCount;
 
-	slot = (slot + 1) % SLOT_COUNT;
+	slot = (written + 1) % SlotCount;
 
 	return(written);
 }
@@ -95,9 +107,12 @@ std::string AutosaveClass::File_Name(KindType kind, int slot)
 }
 
 
-int AutosaveClass::Held_Slot(int slot)
+int AutosaveClass::Held_Slot(int slot) const
 {
-	return(slot >= 0 && slot < SLOT_COUNT ? slot : 0);
+	if (SlotCount <= 0 || slot < 0) {
+		return(0);
+	}
+	return(slot % SlotCount);
 }
 
 

@@ -91,6 +91,7 @@ AircraftTypeClass::AircraftTypeClass(char const * ininame) :
 	IsCarryall(false),
 	IsFireWhileMoving(true),
 	IsHoverInPlace(false),
+	IsHTOL(false),
 	CurleyShuffleOverride(-1),
 	ReloadRateOverride(-1.0),
 	HeapID(AIRCRAFT_NONE)
@@ -279,6 +280,7 @@ bool AircraftTypeClass::Read_INI(CCINIClass const & ini)
 		IsCarryall = ini.Get_Bool(Name(), "Carryall", IsCarryall);
 		IsFireWhileMoving = ini.Get_Bool(Name(), "FireWhileMoving", IsFireWhileMoving);
 		IsHoverInPlace = ini.Get_Bool(Name(), "HoverInPlace", IsHoverInPlace);
+		IsHTOL = ini.Get_Bool(Name(), "HTOL", IsHTOL);
 		if (ini.Is_Present(Name(), "CurleyShuffle")) {
 			CurleyShuffleOverride = ini.Get_Bool(Name(), "CurleyShuffle", false) ? 1 : 0;
 		}
@@ -314,6 +316,9 @@ void AircraftTypeClass::Compute_CRC(CRCEngine & crc) const
 	}
 	if (IsHoverInPlace) {
 		crc(IsHoverInPlace);
+	}
+	if (IsHTOL) {
+		crc(IsHTOL);
 	}
 }
 
@@ -374,6 +379,11 @@ void AircraftTypeClass::Serialize(SaveStreamClass & stream)
 		stream.Serialize(IsHoverInPlace);
 	} else if (stream.Is_Loading()) {
 		IsHoverInPlace = false;
+	}
+	if (stream.Version() >= SaveStamps::HTOL_Airstrip) {
+		stream.Serialize(IsHTOL);
+	} else if (stream.Is_Loading()) {
+		IsHTOL = false;
 	}
 }
 

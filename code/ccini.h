@@ -106,6 +106,8 @@ class CCINIClass : public INIClass
 		int Load(Straw & file, bool withdigest, bool loadcomments = false);
 		int Save(FileClass & file, bool withdigest) const;
 		int Save(Pipe & pipe, bool withdigest) const;
+		void Copy_From(CCINIClass const & source) {BASECLASS::Copy_From(source); Invalidate_Message_Digest();}
+		void Merge_From(CCINIClass const & source, char const * source_name = NULL) {BASECLASS::Merge_From(source, source_name); Invalidate_Message_Digest();}
 
 		using BASECLASS::Get_String;
 

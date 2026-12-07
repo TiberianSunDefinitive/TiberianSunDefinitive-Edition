@@ -37,6 +37,7 @@
 #include "always.h"
 
 #include "msgloop.h"
+#include "discordrpc.h"
 #include "overlayhost.h"
 
 #include "_tooltip.h"
@@ -166,6 +167,7 @@ void Windows_Message_Handler(void)
 	 * reach the screen.
 	 */
 	Video_Present_If_Dirty();
+	Discord_Poll_Join();
 	Overlay_Poll();
 	if (Overlay_Needs_Present()) {
 		Video_Present_Keepalive();

@@ -249,6 +249,7 @@ void WWMouseClass::Capture_Mouse(void)
 {
 	if (this != NULL && !Is_Captured()) {
 		if (Overlay_Is_Active()) {
+			Overlay_Note_Deferred_Capture();
 			return;
 		}
 		DebugString("Capture_Mouse()\n");

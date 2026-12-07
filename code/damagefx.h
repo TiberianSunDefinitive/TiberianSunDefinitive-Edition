@@ -121,6 +121,8 @@ namespace DamageFX {
 	void Object_Hit(ShaderFX::HitInfo const & hit, ObjectClass const * object, int damage, WarheadTypeClass const * warhead, bool destroyed);
 	// combat.cpp Explosion_Damage: a detonation on a bridge deck.
 	void Bridge_Hit(Coord const & at, int strength, WarheadTypeClass const * warhead);
+	// combat.cpp Explosion_Damage: read-only notification for bridge & adjacent-span stress/scorch accumulation.
+	void Explosion_Hit(Coord const & at, int strength, WarheadTypeClass const * warhead);
 	// AnimClass::Draw_It: a small-arms hit on the ground is drawn here on GPU frames (true: skip the sprite).
 	bool Replaces_Hit_Anim(AnimClass const & anim);
 	// combatfx.cpp, once per rendered frame after ShaderFX::Render.

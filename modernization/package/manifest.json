@@ -307,6 +307,20 @@
    "note": "Upscaled cutscene clips for the skirmish feed and tour screens."
   },
   {
+   "path": "cutscenes/Rerender",
+   "type": "dir",
+   "class": "optional feature",
+   "licence": "original game data",
+   "packages": [
+    "full"
+   ],
+   "include": [
+    "*.mp4"
+   ],
+   "recurse": false,
+   "note": "Rerendered MP4 cutscene replacements played in place of stock VQA briefings."
+  },
+  {
    "path": "Maps/Standards",
    "type": "dir",
    "class": "required",
@@ -541,6 +555,22 @@
    ],
    "recurse": true,
    "note": "Piper text-to-speech for the optional chat read-aloud (MIT, with eSpeak NG GPL parts); the licences folder ships with it. Full package only."
+  },
+  {
+   "path": "Discord",
+   "type": "dir",
+   "class": "optional feature",
+   "licence": "third-party with notice",
+   "packages": [
+    "full"
+   ],
+   "include": [
+    "discord-bridge.exe",
+    "discord_partner_sdk.dll",
+    "License-Notices.txt"
+   ],
+   "recurse": false,
+   "note": "Optional out-of-process Discord Social SDK bridge (MIT discord-bridge.exe with proprietary discord_partner_sdk.dll and third-party License-Notices.txt); keeps proprietary SDK isolated from GPL Game.exe. Full package only."
   }
  ],
  "project_archives": [

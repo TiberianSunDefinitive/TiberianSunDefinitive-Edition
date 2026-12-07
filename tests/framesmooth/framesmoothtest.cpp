@@ -201,37 +201,6 @@ int main()
 	Check(Is_Soft_Anim("smokey2") && Is_Soft_Anim("STEAMPUF"), "smoke and steam are soft");
 	Check(!Is_Soft_Anim("EXPLOSML") && !Is_Soft_Anim("GARADR_A") && !Is_Soft_Anim("SMOKE") && !Is_Soft_Anim(nullptr), "explosions, dishes and unknown names are not");
 
-	// Walk phase.
-	Check(Walk_Frame(0.0f, 6) == 0 && Walk_Frame(0.5f, 6) == 3 && Walk_Frame(0.9999f, 6) == 5 && Walk_Frame(2.0f, 6) == 5, "frame from cycle fraction");
-	Check(Walk_Frame(0.7f, 1) == 0, "single frame cycle");
-
-	WalkTrack t;
-	Walk_Advance(t, 0.0, 2);
-	Check(Near(Walk_Fraction(t, 0.4f), 0.4f), "before a stride is known the time fraction is used");
-	for (int stage = 3; stage < 6; stage++) {
-		Walk_Advance(t, 40.0, stage);
-	}
-	Walk_Advance(t, 40.0, 0);
-	Check(t.Stride == 0.0, "the partial cycle seen first is not taken for a stride");
-	for (int stage = 1; stage < 4; stage++) {
-		Walk_Advance(t, 40.0, stage);
-	}
-	Walk_Advance(t, 40.0, 0);
-	Check(std::fabs(t.Stride - 160.0) < 1e-6, "stride measured at the second wrap");
-	Check(Near(Walk_Fraction(t, 0.9f), 0.0f), "the cycle restarts at the wrap");
-	Walk_Advance(t, 40.0, 0);
-	Check(Near(Walk_Fraction(t, 0.0f), 0.25f), "a quarter of the stride is a quarter of the cycle");
-	Check(Walk_Frame(Walk_Fraction(t, 0.0f), 6) == 1, "which draws the second frame of six");
-	Walk_Advance(t, 400.0, 0);
-	Check(Walk_Fraction(t, 0.0f) < 1.0f, "overrun holds on the last frame");
-	WalkTrack s = t;
-	Walk_Advance(s, 0.0, 1);
-	float const held = Walk_Fraction(s, 0.0f);
-	Walk_Advance(s, 0.0, 2);
-	Check(Walk_Fraction(s, 0.0f) == held, "a standing soldier does not advance with the simulation's stage");
-	Walk_Advance(t, -50.0, 0);
-	Check(Walk_Fraction(t, 0.0f) >= 0.0f, "negative distance is ignored");
-
 	// Sprite walker stride: a Titan-like walker, 15 frames, counter step every 2 ticks, 10 leptons a tick.
 	{
 		int const cycle = 15;

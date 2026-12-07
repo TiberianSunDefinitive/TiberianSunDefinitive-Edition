@@ -54,6 +54,8 @@ struct DevOptionsType
 	bool FrameStats = false;
 	bool InfantryAnimLog = false;
 	int InfantryAnimLogFrames = 300;
+	bool HtolDemo = false;
+	int NetBenchProfile = 0;
 	float Look[DEVLOOK_COUNT] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
 
 	void Load(INIClass const & ini);
@@ -80,3 +82,15 @@ inline float Dev_Look(int group)
 
 // The frame stats overlay follows Developer mode and FrameStats; call after either changes.
 void Dev_Apply_Frame_Stats(void);
+
+// Whether HTOL demo rules (Airstrip) are active from Developer options.
+inline bool Dev_Htol_Demo_Enabled(void)
+{
+	return(DevOptions.Enabled && DevOptions.HtolDemo);
+}
+
+// Pure predicate governing HTOL.INI application in rules loading and match hashing.
+inline bool Dev_Htol_Rule_Active(bool is_definitive, bool is_skirmish, bool dev_enabled, bool dev_htol_demo, bool bench_htol_test)
+{
+	return(is_definitive && is_skirmish && ((dev_enabled && dev_htol_demo) || bench_htol_test));
+}

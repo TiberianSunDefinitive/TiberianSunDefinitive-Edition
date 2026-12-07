@@ -144,7 +144,8 @@ void GpuPost_Set_Weather_Depth(uint16_t depth_tex_idx, int origin_x, int origin_
 bool GpuPost_Overlay_Available(void);
 void GpuPost_Begin_Overlay_Frame(void);
 // layer is GPU_WEATHER_ALPHA (rgb straight, a opacity) or GPU_WEATHER_ADD (rgb added times a).
-void GpuPost_Add_Overlay_Line(float x0, float y0, float x1, float y1, float half_width, float r, float g, float b, float a, int layer);
+// z0, z1 > 0 test each pixel of the line against _RtWorldDepth (world-pass depth units).
+void GpuPost_Add_Overlay_Line(float x0, float y0, float x1, float y1, float half_width, float r, float g, float b, float a, int layer, float z0 = 0.0f, float z1 = 0.0f);
 void GpuPost_Add_Overlay_Rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a);
 void GpuPost_Set_Ground_Glows(GpuGlow const * glows, int count);
 
@@ -239,7 +240,7 @@ void GpuPost_Fx_Map_Displace(int map, float x, float y, float w, float h, float 
 // Only called by bgfx renderer translation units. World: after the sprites, into the view the
 // sprite pass drew this present (nothing when it drew none). Light: like the overlay, every present.
 void GpuPost_Submit_World_Fx(void);
-void GpuPost_Submit_Light_Fx(uint16_t view_id, int origin_x, int origin_y, GpuPostRect const * pieces, int piece_count);
+void GpuPost_Submit_Light_Fx(uint16_t view_id, int origin_x, int origin_y, GpuPostRect const * pieces, int piece_count, float brightness = 1.0f);
 
 /*
  * Effects that read the picture after the sprites (scene list; GPU world view only, recorded on
@@ -265,7 +266,7 @@ void GpuPost_Fx_Scene_Sonic_Span(float x0, float x1, float y, float ax, float ay
  * wavers by at most strength_px (capped at 3), rising at rise radians per second on the given
  * clock (seconds of game time). z as the other scene effects (GPU_FX_NO_DEPTH: no test).
  */
-void GpuPost_Fx_Scene_Heat(float cx, float cy, float rx, float ry, float strength_px, float rise, float clock, float seed, float z);
+void GpuPost_Fx_Scene_Heat(float cx, float cy, float rx, float ry, float strength_px, float rise, float clock, float seed, float z, bool ground_slope = false);
 /*
  * Shock ring (kind 6): a ring on the ground, centre (cx, cy), horizontal radius rx (vertical rx / 2: the
  * 2:1 ground), bends the picture behind it by at most strength_px (capped at 6) across a band of
@@ -377,6 +378,7 @@ void GpuPost_Fx_Scene_Map_Clip(bool on, int x0, int y0, int x1, int y1);
 // Only called by bgfx renderer translation units: the quarter-res mutant field prepass view,
 // the scene target view, the world target's top left in frame pixels, the world depth texture,
 // the world pieces.
+void GpuPost_Set_Scene_Source(uint16_t tex_idx, int width = 0, int height = 0);
 void GpuPost_Submit_Scene_Fx(uint16_t mutant_view_id, uint16_t view_id, int origin_x, int origin_y, uint16_t depth_tex_idx, GpuPostRect const * pieces, int piece_count);
 
 /*

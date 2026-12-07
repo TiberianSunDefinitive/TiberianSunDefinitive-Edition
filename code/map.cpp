@@ -59,8 +59,11 @@
 
 #include "always.h"
 #include "ambience.h"
+#include "lowbridge.h"
 
 #include "map.h"
+#include "rulegate.h"
+#include "shiploco_rules.h"
 #include "zoneids.h"
 
 #include "_alpha.h"
@@ -79,6 +82,7 @@
 #include "cell.h"
 #include "damagefx.h"
 #include "cheats.h"
+#include "collapsefx.h"
 #include "conquer.h"
 #include "dbgprint.h"
 #include "foot.h"
@@ -101,13 +105,16 @@
 #include "rules.h"
 #include "savestream.h"
 #include "session.h"
+#include "shaderfx.h"
 #include "shroudfx.h"
 #include "shroudproxy.h"
 #include "smartdeform.h"
+#include "spritefx.h"
 #include "tactical.h"
 #include "tag.h"
 #include "tiberium.h"
 #include "tube.h"
+#include "unit.h"
 #include "wallsight.h"
 #include "vein.h"
 #include "zbuffer.h"
@@ -189,6 +196,7 @@ int MZonePassability[MZONE_COUNT][PASSABLE_COUNT] = {
 	{ TRAVERSAL_PASSABLE,   TRAVERSAL_IMPASSABLE, TRAVERSAL_IMPASSABLE, TRAVERSAL_IMPASSABLE, TRAVERSAL_PASSABLE,   TRAVERSAL_IMPASSABLE, TRAVERSAL_ILLEGAL },	/// INFANTRY
 	{ TRAVERSAL_PASSABLE,   TRAVERSAL_PASSABLE,   TRAVERSAL_PASSABLE,   TRAVERSAL_IMPASSABLE, TRAVERSAL_PASSABLE,   TRAVERSAL_IMPASSABLE, TRAVERSAL_ILLEGAL },	/// INFANTRY_DESTROYER
 	{ TRAVERSAL_PASSABLE,   TRAVERSAL_PASSABLE,   TRAVERSAL_PASSABLE,   TRAVERSAL_PASSABLE,   TRAVERSAL_PASSABLE,   TRAVERSAL_PASSABLE,   TRAVERSAL_ILLEGAL },	/// FLYER
+	{ TRAVERSAL_IMPASSABLE, TRAVERSAL_IMPASSABLE, TRAVERSAL_IMPASSABLE, TRAVERSAL_PASSABLE,   TRAVERSAL_IMPASSABLE, TRAVERSAL_IMPASSABLE, TRAVERSAL_ILLEGAL },	/// WATER
 };
 
 
@@ -343,7 +351,7 @@ Point2D MapClass::PlayRect_To_Cell_Point(Point2D const & point) const
 /// <returns>Returns with the equivalent point in cell coordinates.</returns>
 Point2D MapClass::LocalRect_To_Cell_Point(Point2D const & point) const
 {
-	return(PlayRect_To_Cell_Point(point + LocalRect.Top_Left()));
+	return(PlayRect_To_Cell_Point(point + Point2D(LocalRect.X, 2 * LocalRect.Y)));
 }
 
 
@@ -378,7 +386,7 @@ Point2D MapClass::Cell_To_PlayRect_Point(Point2D const & point) const
 /// <returns>Returns with the equivalent point in local view space.</returns>
 Point2D MapClass::Cell_To_LocalRect_Point(Point2D const & point) const
 {
-	return(Cell_To_PlayRect_Point(point) - LocalRect.Top_Left());
+	return(Cell_To_PlayRect_Point(point) - Point2D(LocalRect.X, 2 * LocalRect.Y));
 }
 
 
@@ -1107,7 +1115,7 @@ void MapClass::Sight_From(Coord const & xcoord, int sightrange, HouseClass * hou
 		**	Determine if the map edge has been wrapped. If so,
 		**	then don't process the cell.
 		*/
-		if (!In_Local_Radar(newcell, true)) continue;
+		if (!In_Playable_Radar(newcell)) continue;
 		xdiff = newcell.X - xx;
 		xdiff = abs(xdiff);
 		if (xdiff > sightrange) continue;
@@ -2432,6 +2440,14 @@ void MapClass::Logic(void)
 		*/
 		for (int index = 0; index < ARRAY_SIZE(Crates); index++) {
 			if (Crates[index].Is_Expired()) {
+				Cell const expired_cell = Crates[index].Where();
+				if (In_Radar(expired_cell)) {
+					CellClass const & cellref = (*this)[expired_cell];
+					if (cellref.Overlay != OVERLAY_NONE && OverlayTypes[cellref.Overlay]->IsCrate) {
+						SpriteFx_Crate_Disappear(cellref);
+						ShaderFX::Crate_Disappear(cellref.Cell_Coord(), expired_cell);
+					}
+				}
 				Crates[index].Remove_It();
 				Place_Random_Crate();
 			}
@@ -2530,6 +2546,11 @@ bool MapClass::Place_Random_Crate(void)
 				Crates[crateindex].Remove_It();
 				continue;
 			}
+			if (ScenarioInit == 0 && Frame > 0) {
+				Cell const placed_cell = Crates[crateindex].Where();
+				SpriteFx_Crate_Appear(placed_cell);
+				ShaderFX::Crate_Appear((*this)[placed_cell].Cell_Coord(), placed_cell);
+			}
 			return(true);
 		}
 	}
@@ -2582,6 +2603,17 @@ bool MapClass::Remove_Crate(Cell const & cell)
 //	}
 
 	return(false);
+}
+
+
+int MapClass::Random_Crate_Remaining_Ticks(Cell const & cell) const
+{
+	for (int index = 0; index < ARRAY_SIZE(Crates); index++) {
+		if (Crates[index].Is_Here(cell)) {
+			return(Crates[index].Remaining_Ticks());
+		}
+	}
+	return(0);
 }
 
 
@@ -2814,6 +2846,57 @@ ObjectClass * MapClass::Close_Object(Coord const & coord) const
  * HISTORY:                                                                                    *
  *   09/22/1995 JLB : Created.                                                                 *
  *=============================================================================================*/
+namespace {
+
+struct ZoneNeighborGraph {
+	int Count = 0;
+	int * Degree = NULL;
+	int ** Neighbors = NULL;
+	int * Stack = NULL;
+
+	ZoneNeighborGraph(int zone_count, ZonePairSet const & adjacency) :
+		Count(zone_count)
+	{
+		Degree = new int[Count]();
+		for (ZonePair const & pair : adjacency) {
+			if (pair.first >= 0 && pair.first < Count && pair.second >= 0 && pair.second < Count) {
+				Degree[pair.second]++;
+				Degree[pair.first]++;
+			}
+		}
+
+		Neighbors = new int *[Count];
+		for (int i = 0; i < Count; i++) {
+			Neighbors[i] = new int[Degree[i]];
+			Degree[i] = 0;
+		}
+
+		for (ZonePair const & pair : adjacency) {
+			if (pair.first >= 0 && pair.first < Count && pair.second >= 0 && pair.second < Count) {
+				Neighbors[pair.second][Degree[pair.second]] = pair.first;
+				Neighbors[pair.first][Degree[pair.first]] = pair.second;
+				Degree[pair.second]++;
+				Degree[pair.first]++;
+			}
+		}
+
+		Stack = new int[Count];
+	}
+
+	~ZoneNeighborGraph(void)
+	{
+		for (int i = 0; i < Count; i++) {
+			delete [] Neighbors[i];
+		}
+		delete [] Neighbors;
+		delete [] Degree;
+		delete [] Stack;
+	}
+};
+
+} // namespace
+
+
 int MapClass::Zone_Reset(void)
 {
 	int i;
@@ -2881,88 +2964,111 @@ int MapClass::Zone_Reset(void)
 		}
 	}
 
-	int * zone_degree = new int[ZoneCount];
-	for (i = 0; i < ZoneCount; i++) {
-		zone_degree[i] = 0;
-	}
-
-	for (ZonePair const & pair : ZoneAdjacency) {
-		zone_degree[pair.second]++;
-		zone_degree[pair.first]++;
-	}
-
-	int ** zone_neighbors = new int *[ZoneCount];
-	for (i = 0; i < ZoneCount; i++) {
-		zone_neighbors[i] = new int[zone_degree[i]];
-	}
-
-	for (i = 0; i < ZoneCount; i++) {
-		zone_degree[i] = 0;
-	}
-
-	for (ZonePair const & pair : ZoneAdjacency) {
-		zone_neighbors[pair.second][zone_degree[pair.second]] = pair.first;
-		zone_neighbors[pair.first][zone_degree[pair.first]] = pair.second;
-		zone_degree[pair.second]++;
-		zone_degree[pair.first]++;
-	}
+	ZoneNeighborGraph graph(ZoneCount, ZoneAdjacency);
 
 	unsigned char * zone_passability = new unsigned char[ZoneCount];
 	for (i = 0; i < ZoneCount; i++) {
 		zone_passability[i] = vec[i];
 	}
 
-	int * stack = new int[ZoneCount];
-
 	for (MZoneType mzone = MZONE_FIRST; mzone < MZONE_COUNT; mzone++) {
-		int next_movement_zone = 2;
-		int * table = MZonePassability[mzone];
-
-		int * nzone = new int[ZoneCount];
-		Zones[mzone] = nzone;
-
-		for (j = 0; j < ZoneCount; j++) {
-			nzone[j] = table[zone_passability[j]] != TRAVERSAL_PASSABLE;
-		}
-
-		for (int zone_index = 0; zone_index < ZoneCount; zone_index++) {
-			if (nzone[zone_index] == 0) {
-				int stackcount = 1;
-				stack[0] = zone_index;
-				nzone[zone_index] = next_movement_zone;
-				int passable = table[zone_passability[zone_index]];
-				while (stackcount) {
-					int current = stack[--stackcount];
-					int * neighbors = zone_neighbors[current];
-					int degree = zone_degree[current];
-					for (k = degree - 1; k >= 0; k--) {
-						int neighbor = neighbors[k];
-						if (table[zone_passability[neighbor]] == passable && nzone[neighbor] == 0) {
-							stack[stackcount++] = neighbor;
-							nzone[neighbor] = next_movement_zone;
-						}
-					}
-				}
-				next_movement_zone++;
-			}
-		}
-
-		nzone[0] = ZoneIds::Void;
-	}
-
-	for (i = 0 ; i < ZoneCount; i++) {
-		delete [] zone_neighbors[i];
+		Build_Movement_Zone_Layer(mzone, zone_passability, graph.Neighbors, graph.Degree, graph.Stack);
 	}
 
 	delete [] zone_passability;
-	delete [] zone_neighbors;
-	delete [] zone_degree;
-	delete [] stack;
 
 	if (bestzone < 0) {
 		return(0);
 	}
 	return(Zones[0][bestzone]);
+}
+
+
+/// <summary>
+/// Labels one movement zone layer by flooding connected base terrain zones.
+/// </summary>
+void MapClass::Build_Movement_Zone_Layer(MZoneType mzone, unsigned char const * zone_passability, int const * const * zone_neighbors, int const * zone_degree, int * stack)
+{
+	int * nzone = new int[ZoneCount];
+	Zones[mzone] = nzone;
+	ShipLocoRules::Build_Movement_Zone_Layer(nzone, ZoneCount, MZonePassability[mzone], zone_passability, zone_neighbors, zone_degree, stack);
+}
+
+
+/// <summary>
+/// Reconstructs a single movement zone layer from saved CellZones and ZoneConnections.
+/// Used to populate MZONE_WATER when loading saves older than SaveStamps::HTOL_Airstrip.
+/// </summary>
+void MapClass::Rebuild_Movement_Zone_Layer(MZoneType mzone)
+{
+	if ((unsigned)mzone >= (unsigned)MZONE_COUNT || ZoneCount <= 0 || CellZones == NULL || CellZoneCount <= 0) {
+		return;
+	}
+
+	if (Zones[mzone] != NULL) {
+		delete [] Zones[mzone];
+		Zones[mzone] = NULL;
+	}
+
+	unsigned char * zone_passability = new unsigned char[ZoneCount];
+	for (int i = 0; i < ZoneCount; i++) {
+		zone_passability[i] = PASSABLE_OUTSIDE;
+	}
+	for (int i = 0; i < CellZoneCount; i++) {
+		int zid = CellZones[i].ZoneID;
+		if (zid > 0 && zid < ZoneCount) {
+			zone_passability[zid] = (unsigned char)CellZones[i].Passability;
+		}
+	}
+
+	if (ZoneAdjacency.empty()) {
+		int stride = PlayRect.Height + PlayRect.Width + 1;
+		if (stride > 1 && stride * stride <= CellZoneCount) {
+			static const int _offsets[4][2] = {{1, 0}, {0, 1}, {1, 1}, {-1, 1}};
+			for (int y = 0; y < stride; y++) {
+				for (int x = 0; x < stride; x++) {
+					CellZoneStruct const & cur = CellZones[y * stride + x];
+					int id = cur.ZoneID;
+					if (id <= 0 || id >= ZoneCount) {
+						continue;
+					}
+					bool cur_nopass = cur.Passability == PASSABLE_NO;
+					for (int d = 0; d < 4; d++) {
+						int nx = x + _offsets[d][0];
+						int ny = y + _offsets[d][1];
+						if (nx < 0 || nx >= stride || ny < 0 || ny >= stride) {
+							continue;
+						}
+						CellZoneStruct const & adj = CellZones[ny * stride + nx];
+						int nid = adj.ZoneID;
+						if (nid > 0 && nid < ZoneCount && nid != id &&
+							(abs(cur.Height - adj.Height) < 2 || cur_nopass || adj.Passability == PASSABLE_NO)) {
+							ZoneAdjacency.emplace(id < nid ? id : nid, id < nid ? nid : id);
+						}
+					}
+				}
+			}
+		}
+
+		for (int i = ZoneConnections.Count() - 1; i >= 0; i--) {
+			ZoneConnectionClass * connection = &ZoneConnections[i];
+			if (connection->IsPassable) {
+				int from_zone = Get_Cell_Zone_ID(connection->From);
+				int to_zone = Get_Cell_Zone_ID(connection->To);
+				if (from_zone > 0 && from_zone < ZoneCount && to_zone > 0 && to_zone < ZoneCount && to_zone != from_zone) {
+					if (to_zone < from_zone) {
+						std::swap(to_zone, from_zone);
+					}
+					ZoneAdjacency.emplace(from_zone, to_zone);
+				}
+			}
+		}
+	}
+
+	ZoneNeighborGraph graph(ZoneCount, ZoneAdjacency);
+	Build_Movement_Zone_Layer(mzone, zone_passability, graph.Neighbors, graph.Degree, graph.Stack);
+
+	delete [] zone_passability;
 }
 
 
@@ -3190,7 +3296,7 @@ int MapClass::Get_Cell_Zone(Cell const & cell, MZoneType mzone, bool bridge)
 	}
 
 	Cell const * p;
-	if (bridge && Map[cell].IsUnderBridge) {
+	if (bridge && mzone != MZONE_FLYER && Map[cell].IsUnderBridge) {
 		int index = Zone_Connection_Index(cell, 1, 0);
 		if (index != -1) {
 			ZoneConnectionClass & connection = ZoneConnections[index];
@@ -3214,7 +3320,12 @@ int MapClass::Get_Cell_Zone(Cell const & cell, MZoneType mzone, bool bridge)
 	} else {
 		p = &cell;
 	}
-	return(ZoneIds::Answer(Zones[mzone][Get_Cell_Zone_ID(*p)]));
+	int const zone_id = Get_Cell_Zone_ID(*p);
+	int const answer = ZoneIds::Answer(Zones[mzone][zone_id]);
+	if (mzone == MZONE_FLYER && zone_id > 0 && answer >= 2) {
+		return(2);
+	}
+	return(answer);
 }
 
 
@@ -3670,17 +3781,35 @@ Cell MapClass::Nearby_Location(Cell const & cell, SpeedType speed, int zone, MZo
 		zone = -1;
 	}
 
+	bool const water_only = (speed == SPEED_FLOAT || check == MZONE_WATER);
+	bool const effective_checkbridge = checkbridge && !water_only;
+
 	/*
 	 * Determine the starting cell's ground height. If bridge scanning is enabled
 	 * and the start cell is under a bridge, raise the reference height to the
 	 * bridge deck.
 	 */
 	int height = Map[cell].Height;
-	if (checkbridge) {
+	if (effective_checkbridge) {
 		if (Map[cell].IsUnderBridge) {
 			height += BRIDGE_CELL_HEIGHT;
 		}
 	}
+
+	auto try_candidate = [&](Cell const & newcell) {
+		CellClass * cellptr = &Map[newcell];
+		if (((MapClass *)this)->In_Local_Radar(cellptr, true) && ((MapClass *)this)->Is_Clear_To_Move(newcell, dimensions.X, dimensions.Y, speed, zone, check, -1, effective_checkbridge, checkoverlay)) {
+			int const target_bridge_offset = water_only ? 0 : (BRIDGE_CELL_HEIGHT * cellptr->IsUnderBridge);
+			if (!checkheight || abs(int(height - target_bridge_offset - cellptr->Height)) < 2) {
+				if ((!checkburrow || cellptr->Can_Burrow_Here()) && (allowunderbridge || !cellptr->IsUnderBridge)) {
+					topten[count++] = newcell;
+					if (effective_checkbridge || newcell == TacticalMap->Coord_To_Cell(Coord(newcell, 0))) {
+						found = true;
+					}
+				}
+			}
+		}
+	};
 
 	/*
 	 * Limit the radius of the scan to the size of the visible play area, but never
@@ -3702,36 +3831,10 @@ Cell MapClass::Nearby_Location(Cell const & cell, SpeedType speed, int zone, MZo
 		**	Scan the top and bottom rows of the "box".
 		*/
 		for (int x = negradius; x <= radius; x++) {
-
-			Cell newcell = Cell(xx + x, yy - radius);
-			CellClass * cellptr = &Map[newcell];
-			if (((MapClass *)this)->In_Local_Radar(cellptr, true) && ((MapClass *)this)->Is_Clear_To_Move(newcell, dimensions.X, dimensions.Y, speed, zone, check, -1, checkbridge, checkoverlay)) {
-				if (!checkheight || abs(int(height - BRIDGE_CELL_HEIGHT * cellptr->IsUnderBridge - cellptr->Height)) < 2) {
-					if ((!checkburrow || cellptr->Can_Burrow_Here()) && (allowunderbridge || !cellptr->IsUnderBridge)) {
-						topten[count++] = newcell;
-						if (checkbridge || newcell == TacticalMap->Coord_To_Cell(Coord(newcell, 0))) {
-							found = true;
-						}
-					}
-				}
-			}
+			try_candidate(Cell(xx + x, yy - radius));
 			if (count == ARRAY_SIZE(topten)) break;
 
-			newcell = Cell(xx + x, yy + radius);
-			cellptr = &Map[newcell];
-			if (((MapClass *)this)->In_Local_Radar(cellptr, true)) {
-				cellptr = &Map[newcell];
-				if (((MapClass *)this)->Is_Clear_To_Move(newcell, dimensions.X, dimensions.Y, speed, zone, check, -1, checkbridge, checkoverlay)) {
-					if (!checkheight || abs(int(height - BRIDGE_CELL_HEIGHT * cellptr->IsUnderBridge - cellptr->Height)) < 2) {
-						if ((!checkburrow || cellptr->Can_Burrow_Here()) && (allowunderbridge || !cellptr->IsUnderBridge)) {
-							topten[count++] = newcell;
-							if (checkbridge || newcell == TacticalMap->Coord_To_Cell(Coord(newcell, 0))) {
-								found = true;
-							}
-						}
-					}
-				}
-			}
+			try_candidate(Cell(xx + x, yy + radius));
 			if (count == ARRAY_SIZE(topten)) break;
 		}
 
@@ -3741,33 +3844,10 @@ Cell MapClass::Nearby_Location(Cell const & cell, SpeedType speed, int zone, MZo
 		**	Scan the left and right columns of the "box".
 		*/
 		for (int y = negradius + 1; y <= radius - 1; y++) {
-
-			Cell newcell = Cell(xx - radius, yy + y);
-			CellClass * cellptr = &Map[newcell];
-			if (((MapClass *)this)->In_Local_Radar(cellptr, true) && ((MapClass *)this)->Is_Clear_To_Move(newcell, dimensions.X, dimensions.Y, speed, zone, check, -1, checkbridge, checkoverlay)) {
-				if (!checkheight || abs(int(height - BRIDGE_CELL_HEIGHT * cellptr->IsUnderBridge - cellptr->Height)) < 2) {
-					if ((!checkburrow || cellptr->Can_Burrow_Here()) && (allowunderbridge || !cellptr->IsUnderBridge)) {
-						topten[count++] = newcell;
-						if (checkbridge || newcell == TacticalMap->Coord_To_Cell(Coord(newcell, 0))) {
-							found = true;
-						}
-					}
-				}
-			}
+			try_candidate(Cell(xx - radius, yy + y));
 			if (count == ARRAY_SIZE(topten)) break;
 
-			newcell = Cell(xx + radius, yy + y);
-			cellptr = &Map[newcell];
-			if (((MapClass *)this)->In_Local_Radar(cellptr, true) && ((MapClass *)this)->Is_Clear_To_Move(newcell, dimensions.X, dimensions.Y, speed, zone, check, -1, checkbridge, checkoverlay)) {
-				if (!checkheight || abs(int(height - BRIDGE_CELL_HEIGHT * cellptr->IsUnderBridge - cellptr->Height)) < 2) {
-					if ((!checkburrow || cellptr->Can_Burrow_Here()) && (allowunderbridge || !cellptr->IsUnderBridge)) {
-						topten[count++] = newcell;
-						if (checkbridge || newcell == TacticalMap->Coord_To_Cell(Coord(newcell, 0))) {
-							found = true;
-						}
-					}
-				}
-			}
+			try_candidate(Cell(xx + radius, yy + y));
 			if (count == ARRAY_SIZE(topten)) break;
 		}
 
@@ -5523,7 +5603,7 @@ bool MapClass::Destroy_Bridge_Near(Cell const & cell)
 					continue;
 				}
 				OverlayType overlay = Map[probe].Overlay;
-				bool low_standing = overlay >= OVERLAY_LOWBRIDGE_01 && overlay <= OVERLAY_LOWBRIDGE_26;
+				bool low_standing = Overlay_Is_Standing_Low_Bridge(overlay);
 				if (!Map[probe].IsUnderBridge && !low_standing) {
 					continue;
 				}
@@ -6581,7 +6661,7 @@ void MapClass::Reveal_The_Map(bool unfog)
 		Map.Reset_Iterator();
 		CellClass *cellptr = Map.Iterate();
 		while (cellptr != NULL) {
-			if (!In_Local_Radar(cellptr->CellID, true)) {
+			if (!In_Playable_Radar(cellptr->CellID)) {
 				if (cellptr->IsMapped != false) {
 					ShroudSync::Touch_Cell(cellptr->CellID.X, cellptr->CellID.Y);
 				}
@@ -6655,17 +6735,32 @@ void MapClass::Reveal_The_Map(bool unfog)
  *=============================================================================================*/
 CellVisibility MapClass::Cell_Visibility(Cell const & cell) const
 {
-	if (!In_Local_Radar(cell, true)) {
-		return CellVisibility::Unexplored;
+	auto const in_local = [this](int cx, int cy, bool h) {
+		if (cx < 0 || cy < 0 || cx >= MAP_CELL_W || cy >= MAP_CELL_H || Array[cx + cy * MAP_CELL_H] == NULL) {
+			return(false);
+		}
+		return(In_Local_Radar(Cell(cx, cy), h));
+	};
+	bool const reveal_all = Debug_Map || Session.ObiWan;
+	bool const fog_of_war = Scen != NULL && Scen->Special.IsFogOfWar && !Session.ObiWan;
+	ShroudProxy::RadarVisibility const vis = ShroudProxy::Radar_Cell_Visibility(
+		cell.X, cell.Y, reveal_all, fog_of_war, in_local,
+		[this](int cx, int cy) {
+			CellClass const & cellref = (*this)[Cell(cx, cy)];
+			return(ShroudProxy::RadarCellFlags{
+				cellref.IsMapped != 0,
+				cellref.IsVisible != 0,
+				cellref.IsFogMapped != 0,
+				cellref.IsFogVisible != 0});
+		});
+	switch (vis) {
+		case ShroudProxy::RadarVisibility::Visible:
+			return CellVisibility::Visible;
+		case ShroudProxy::RadarVisibility::Explored:
+			return CellVisibility::Explored;
+		default:
+			return CellVisibility::Unexplored;
 	}
-	CellClass const & cellref = (*this)[cell];
-	if (!cellref.IsMapped && !cellref.IsVisible) {
-		return CellVisibility::Unexplored;
-	}
-	if (Scen != NULL && Scen->Special.IsFogOfWar && !Session.ObiWan && !cellref.IsFogMapped && !cellref.IsFogVisible) {
-		return CellVisibility::Explored;
-	}
-	return CellVisibility::Visible;
 }
 
 
@@ -6840,6 +6935,21 @@ bool MapClass::In_Local_Radar(CellClass const * cell, bool useheight) const
 bool MapClass::In_Local_Radar(Coord const & coord) const
 {
 	return(In_Local_Radar(coord.As_Cell()));
+}
+
+
+bool MapClass::In_Playable_Radar(Cell const & cell) const
+{
+	return(In_Local_Radar(cell, true) || (RuleGate::Flat_North_Play_Bounds() && In_Local_Radar(cell, false)));
+}
+
+
+bool MapClass::In_Playable_Radar(CellClass const * cell) const
+{
+	if (cell == NULL) {
+		return(false);
+	}
+	return(In_Playable_Radar(cell->Fetch_CellID()));
 }
 
 
@@ -7560,7 +7670,11 @@ bool MapClass::Crack_Ice(CellClass * cellptr, FootClass * object)
 					TacticalMap->Register_Dirty_Area(dirty);
 
 					if (Rule->IceCrackSounds.Count() > 0) {
-						Sound_Effect((VocType)Rule->IceCrackSounds.Pick(Scen->RandomNumber()));
+						Sound_Effect((VocType)Rule->IceCrackSounds.Pick(Scen->RandomNumber()), cellptr->Cell_Coord());
+					} else {
+						static VocType const fallback_crack[3] = { VOC_ICECRAK1, VOC_ICECRAK2, VOC_ICECRAK3 };
+						unsigned const cidx = (static_cast<unsigned>(Frame) * 31u + static_cast<unsigned>(cellptr->CellID.X) * 17u + static_cast<unsigned>(cellptr->CellID.Y)) % 3u;
+						Sound_Effect(fallback_crack[cidx], cellptr->Cell_Coord());
 					}
 				}
 				return(false);
@@ -7627,6 +7741,18 @@ bool MapClass::Break_Ice(CellClass * cellptr, FootClass * object)
 		Cell cell = cellptr->Fetch_CellID();
 
 		int x, y;
+		{
+			Coord const ice_at = cellptr->Cell_Coord();
+			if (Rule->IceCrackSounds.Count() > 0) {
+				unsigned const cidx = (static_cast<unsigned>(Frame) * 31u + static_cast<unsigned>(cell.X) * 17u + static_cast<unsigned>(cell.Y)) % static_cast<unsigned>(Rule->IceCrackSounds.Count());
+				Sound_Effect((VocType)Rule->IceCrackSounds[cidx], ice_at);
+			} else {
+				static VocType const fallback_crack[3] = { VOC_ICECRAK1, VOC_ICECRAK2, VOC_ICECRAK3 };
+				unsigned const cidx = (static_cast<unsigned>(Frame) * 31u + static_cast<unsigned>(cell.X) * 17u + static_cast<unsigned>(cell.Y)) % 3u;
+				Sound_Effect(fallback_crack[cidx], ice_at);
+			}
+		}
+
 		for (x = 0; x < 2; x++) {
 			for (y = 0; y < 2; y++) {
 				Cell newcell = Cell(x * _directions[facing].X, y * _directions[facing].Y) + cell;
@@ -7634,6 +7760,18 @@ bool MapClass::Break_Ice(CellClass * cellptr, FootClass * object)
 				if (!Is_Tile_Water_Ice(newcellptr->ITType)) {
 					return(false);
 				}
+			}
+		}
+
+		{
+			Coord const ice_at = cellptr->Cell_Coord();
+			if (Rule->IceCrackSounds.Count() > 0) {
+				unsigned const cidx = (static_cast<unsigned>(Frame) * 31u + static_cast<unsigned>(cell.X) * 17u + static_cast<unsigned>(cell.Y)) % static_cast<unsigned>(Rule->IceCrackSounds.Count());
+				Sound_Effect((VocType)Rule->IceCrackSounds[cidx], ice_at);
+			} else {
+				static VocType const fallback_crack[3] = { VOC_ICECRAK1, VOC_ICECRAK2, VOC_ICECRAK3 };
+				unsigned const cidx = (static_cast<unsigned>(Frame) * 31u + static_cast<unsigned>(cell.X) * 17u + static_cast<unsigned>(cell.Y)) % 3u;
+				Sound_Effect(fallback_crack[cidx], ice_at);
 			}
 		}
 
@@ -7651,6 +7789,18 @@ bool MapClass::Break_Ice(CellClass * cellptr, FootClass * object)
 			}
 		}
 
+		{
+			Coord const ice_at = cellptr->Cell_Coord();
+			if (Rule->IceCrackSounds.Count() > 0) {
+				unsigned const cidx = (static_cast<unsigned>(Frame) * 31u + static_cast<unsigned>(cell.X) * 17u + static_cast<unsigned>(cell.Y)) % static_cast<unsigned>(Rule->IceCrackSounds.Count());
+				Sound_Effect((VocType)Rule->IceCrackSounds[cidx], ice_at);
+			} else {
+				static VocType const fallback_crack[3] = { VOC_ICECRAK1, VOC_ICECRAK2, VOC_ICECRAK3 };
+				unsigned const cidx = (static_cast<unsigned>(Frame) * 31u + static_cast<unsigned>(cell.X) * 17u + static_cast<unsigned>(cell.Y)) % 3u;
+				Sound_Effect(fallback_crack[cidx], ice_at);
+			}
+		}
+
 		for (x = 0; x < 2; x++) {
 			for (y = 0; y < 2; y++) {
 				Cell newcell = Cell(x * _directions[facing].X, y * _directions[facing].Y) + cell;
@@ -7663,11 +7813,24 @@ bool MapClass::Break_Ice(CellClass * cellptr, FootClass * object)
 
 					if (foot != NULL) {
 						MZoneType mzone = foot->TClass->MZone;
+						static VocType const splash_vocs[3] = { VOC_SSPLASH1, VOC_SSPLASH2, VOC_SSPLASH3 };
 						if (foot->RTTI != RTTI_AIRCRAFT && foot->RTTI != RTTI_INFANTRY) {
-							if (mzone != MZONE_AMPHIBIOUS_DESTROYER && mzone != MZONE_AMPHIBIOUS_CRUSHER && mzone != MZONE_AMPHIBIOUS) {
+							if (mzone != MZONE_AMPHIBIOUS_DESTROYER && mzone != MZONE_AMPHIBIOUS_CRUSHER && mzone != MZONE_AMPHIBIOUS &&
+								mzone != MZONE_WATER && foot->TClass->Speed != SPEED_FLOAT && foot->TClass->Locomotor != CLSID_ShipLocomotion) {
+								bool const already_sinking = foot->IsSinking;
 								foot->IsSinking = true;
+								if (foot->RTTI == RTTI_UNIT) {
+									CollapseFX::Note_Live_Sinking(*static_cast<UnitClass const *>(foot));
+								}
 								foot->Stun();
 								new AnimClass(Rule->Wake, foot->PositionCoord);
+								if (!already_sinking) {
+									unsigned const sidx = (static_cast<unsigned>(Frame) * 19u + static_cast<unsigned>(foot->ID) * 13u + static_cast<unsigned>(newcell.X) * 7u + static_cast<unsigned>(newcell.Y)) % 3u;
+									Sound_Effect(splash_vocs[sidx], foot->PositionCoord);
+									if (Rule->SplashList.Count() > 0) {
+										new AnimClass(Rule->SplashList[0], foot->PositionCoord + Coord(0, 0, 3));
+									}
+								}
 							}
 						} else {
 							if (foot->IsActive && foot->Tag != NULL) {
@@ -7675,6 +7838,11 @@ bool MapClass::Break_Ice(CellClass * cellptr, FootClass * object)
 							}
 							if (foot->IsActive && foot->Tag != NULL) {
 								foot->Tag->Spring(TEVENT_DESTROYED_ANY_X, foot);
+							}
+							unsigned const sidx = (static_cast<unsigned>(Frame) * 19u + static_cast<unsigned>(foot->ID) * 13u + static_cast<unsigned>(newcell.X) * 7u + static_cast<unsigned>(newcell.Y)) % 3u;
+							Sound_Effect(splash_vocs[sidx], foot->PositionCoord);
+							if (Rule->SplashList.Count() > 0) {
+								new AnimClass(Rule->SplashList[0], foot->PositionCoord + Coord(0, 0, 3));
 							}
 							foot->Delete_Me();
 							new AnimClass(Rule->Wake, foot->PositionCoord);
@@ -9044,43 +9212,308 @@ void MapClass::Area_Reduce_Tiberium(Cell const & cell)
 /// <param name="cell">The low bridge cell whose neighbors are examined.</param>
 /// <returns>Returns with a four bit code describing the bridge pieces to the east and
 /// west.</returns>
+static bool Is_Low_Bridge_In_Span(Cell const & probe, bool narrow, bool ew)
+{
+	if (!Map.Is_Valid(probe)) {
+		return(false);
+	}
+	return(LowBridge::Same_Span_Overlay(Map[probe].Overlay, narrow, ew));
+}
+
+static Cell Low_Bridge_Anchor_Cell(Cell const & cell, bool narrow, bool ew)
+{
+	LowBridge::Coord const anchor = LowBridge::Anchor_Cell(cell.X, cell.Y, narrow, ew,
+		[](int px, int py, unsigned char & data) -> OverlayType {
+			Cell const probe(px, py);
+			if (!Map.Is_Valid(probe)) {
+				data = 0;
+				return(OVERLAY_NONE);
+			}
+			data = Map[probe].OverlayData;
+			return(Map[probe].Overlay);
+		});
+	return(Cell(anchor.X, anchor.Y));
+}
+
+static void Collect_Low_Bridge_Lanes(Cell const & anchor, bool narrow, bool ew, CellClass * out_cells[3], int & out_count)
+{
+	int dx[3], dy[3];
+	LowBridge::Lane_Offsets(narrow, ew, out_count, dx, dy);
+	for (int i = 0; i < out_count; i++) {
+		out_cells[i] = &Map[Cell(anchor.X + dx[i], anchor.Y + dy[i])];
+	}
+}
+
+static Rect Union_Low_Bridge_Render_Rect(CellClass * const lanes[3], int count)
+{
+	Rect out(0, 0, 0, 0);
+	for (int i = 0; i < count; ++i) {
+		Rect const ov = lanes[i]->Overlay_Render_Rect();
+		if (ov.Width > 0 && ov.Height > 0) {
+			out = (out.Width > 0 && out.Height > 0) ? Union(out, ov) : ov;
+		}
+		Rect const sh = lanes[i]->Overlay_Shadow_Render_Rect();
+		if (sh.Width > 0 && sh.Height > 0) {
+			out = (out.Width > 0 && out.Height > 0) ? Union(out, sh) : sh;
+		}
+	}
+	return(out);
+}
+
+static void Find_Low_Bridge_Span_Bounds(Cell const & cell, bool ew, Cell & out_start, Cell & out_end)
+{
+	OverlayType const ref = Map[cell].Overlay;
+	bool const narrow = Overlay_Is_Narrow_Low_Bridge(ref);
+	FacingType const neg_dir = ew ? FACING_W : FACING_N;
+	FacingType const pos_dir = ew ? FACING_E : FACING_S;
+
+	Cell tmp = cell;
+	do {
+		tmp = Adjacent_Cell(tmp, neg_dir);
+	} while (Is_Low_Bridge_In_Span(tmp, narrow, ew));
+	out_start = Adjacent_Cell(tmp, pos_dir);
+
+	tmp = cell;
+	do {
+		tmp = Adjacent_Cell(tmp, pos_dir);
+	} while (Is_Low_Bridge_In_Span(tmp, narrow, ew));
+	out_end = Adjacent_Cell(tmp, neg_dir);
+}
+
+static void Damage_Low_Bridge_Piece_Span(Cell const & anchor, bool ew);
+static void Repair_Low_Bridge_Line(Cell const & anchor, bool ew);
+
+static int Low_Bridge_Neighbor_Mask(Cell const & cell, bool ew)
+{
+	OverlayType const ref = Map[cell].Overlay;
+	bool const narrow = Overlay_Is_Narrow_Low_Bridge(ref);
+	Cell const neg_cell = cell + (ew ? Cell(-1, 0) : Cell(0, -1));
+	Cell const pos_cell = cell + (ew ? Cell(1, 0) : Cell(0, 1));
+	int const pid_neg = Is_Low_Bridge_In_Span(neg_cell, narrow, ew) ? Low_Bridge_Piece_Index(Map[neg_cell].Overlay) : 0;
+	int const pid_pos = Is_Low_Bridge_In_Span(pos_cell, narrow, ew) ? Low_Bridge_Piece_Index(Map[pos_cell].Overlay) : 0;
+	return(LowBridge::Neighbor_Mask(pid_neg, pid_pos, ew));
+}
+
+bool MapClass::Damage_Low_Bridge_Span(Cell const & anchor, bool ew)
+{
+	OverlayType const otype = Map[anchor].Overlay;
+	bool const narrow = Overlay_Is_Narrow_Low_Bridge(otype);
+	int const pid = Low_Bridge_Piece_Index(otype);
+	int new_pid = 0;
+	int neighbor_mode = 0;
+	bool didwork = false;
+	if (!LowBridge::Span_Damage_Next(pid, ew, new_pid, neighbor_mode, didwork)) {
+		return(false);
+	}
+
+	CellClass * lanes[3] = {NULL, NULL, NULL};
+	int count = 0;
+	Collect_Low_Bridge_Lanes(anchor, narrow, ew, lanes, count);
+
+	Rect draw_rect = Union_Low_Bridge_Render_Rect(lanes, count);
+	int const gap_idx = ew ? 27 : 28;
+	Cell const step = ew ? Cell(1, 0) : Cell(0, 1);
+	Rect recalc_rect = didwork
+		? (narrow
+			? (ew ? Rect(anchor.X - 1, anchor.Y, 3, 2) : Rect(anchor.X, anchor.Y - 1, 2, 3))
+			: Rect(anchor.X - 1, anchor.Y - 1, 3, 3))
+		: Rect(0, 0, 0, 0);
+
+	OverlayType const new_overlay = Low_Bridge_Piece_Overlay(narrow, new_pid);
+	for (int i = 0; i < count; ++i) {
+		lanes[i]->Overlay = new_overlay;
+		if (new_pid == gap_idx) {
+			Map.Radar_Background(lanes[i]->CellID);
+		}
+	}
+
+	if (neighbor_mode & 1) {
+		Damage_Low_Bridge_Piece_Span(anchor - step, ew);
+	}
+	if (neighbor_mode & 2) {
+		Damage_Low_Bridge_Piece_Span(anchor + step, ew);
+	}
+	if (didwork) {
+		if (ew) {
+			Spring_Low_Bridge_Destroyed_EW(anchor);
+		} else {
+			Spring_Low_Bridge_Destroyed_NS(anchor);
+		}
+	}
+
+	Rect const after_rect = Union_Low_Bridge_Render_Rect(lanes, count);
+	if (after_rect.Width > 0 && after_rect.Height > 0) {
+		draw_rect = (draw_rect.Width > 0 && draw_rect.Height > 0) ? Union(draw_rect, after_rect) : after_rect;
+	}
+	if (TacticalMap != NULL && draw_rect.Width > 0 && draw_rect.Height > 0) {
+		TacticalMap->Register_Dirty_Area(draw_rect - TacticalRect.TopLeft);
+	}
+
+	for (int i = 0; i < count; ++i) {
+		lanes[i]->Recalc_Attributes(-1);
+		lanes[i]->Kill_Illegal_Occupiers();
+	}
+
+	if (didwork) {
+		Map.Zone_Reset();
+	}
+	if (recalc_rect.Is_Valid()) {
+		Map.Recalc_Cells_In_Rect(recalc_rect);
+	}
+	return(didwork);
+}
+
+void MapClass::Spring_Low_Bridge_Destroyed_NS(Cell cell)
+{
+	Cell start, end;
+	Find_Low_Bridge_Span_Bounds(cell, false, start, end);
+	Spring_Bridge_Destruction_Triggers(start, end);
+}
+
+
+/// <summary>
+/// Springs the destruction triggers for an east-west low bridge.
+/// </summary>
+void MapClass::Spring_Low_Bridge_Destroyed_EW(Cell cell)
+{
+	Cell start, end;
+	Find_Low_Bridge_Span_Bounds(cell, true, start, end);
+	Spring_Bridge_Destruction_Triggers(start, end);
+}
+
+static void Damage_Low_Bridge_Piece_Span(Cell const & anchor, bool ew)
+{
+	if (!Map.Is_Valid(anchor) || !Overlay_Is_Any_Low_Bridge(Map[anchor].Overlay)) {
+		return;
+	}
+	OverlayType const current = Map[anchor].Overlay;
+	bool const narrow = Overlay_Is_Narrow_Low_Bridge(current);
+	if ((ew ? Low_Bridge_Is_EW(current) : Low_Bridge_Is_NS(current)) == false) {
+		return;
+	}
+
+	int const cur_pid = Low_Bridge_Piece_Index(current);
+	int const mask = Low_Bridge_Neighbor_Mask(anchor, ew);
+	int const new_pid = LowBridge::Damage_Piece_Next(cur_pid, mask, ew);
+	if (new_pid == 0) {
+		return;
+	}
+
+	CellClass * lanes[3] = {NULL, NULL, NULL};
+	int count = 0;
+	Collect_Low_Bridge_Lanes(anchor, narrow, ew, lanes, count);
+	Rect draw_rect = Union_Low_Bridge_Render_Rect(lanes, count);
+
+	OverlayType const new_overlay = Low_Bridge_Piece_Overlay(narrow, new_pid);
+	int const gap_idx = ew ? 27 : 28;
+	for (int i = 0; i < count; ++i) {
+		lanes[i]->Overlay = new_overlay;
+		if (new_pid == gap_idx) {
+			Map.Radar_Background(lanes[i]->CellID);
+		}
+	}
+
+	Rect const after_rect = Union_Low_Bridge_Render_Rect(lanes, count);
+	if (after_rect.Width > 0 && after_rect.Height > 0) {
+		draw_rect = (draw_rect.Width > 0 && draw_rect.Height > 0) ? Union(draw_rect, after_rect) : after_rect;
+	}
+	if (TacticalMap != NULL && draw_rect.Width > 0 && draw_rect.Height > 0) {
+		TacticalMap->Register_Dirty_Area(draw_rect - TacticalRect.TopLeft, false);
+	}
+
+	for (int i = 0; i < count; ++i) {
+		lanes[i]->Recalc_Attributes(-1);
+		lanes[i]->Kill_Illegal_Occupiers();
+	}
+}
+
+static void Repair_Low_Bridge_Line(Cell const & anchor, bool ew)
+{
+	if (!Overlay_Is_Any_Low_Bridge(Map[anchor].Overlay)) {
+		return;
+	}
+	bool const narrow = Overlay_Is_Narrow_Low_Bridge(Map[anchor].Overlay);
+	Cell cellnum = anchor;
+	bool changed = false;
+
+	do {
+		if (ew) {
+			cellnum.X--;
+		} else {
+			cellnum.Y--;
+		}
+	} while (Is_Low_Bridge_In_Span(cellnum, narrow, ew));
+	if (ew) {
+		cellnum.X++;
+	} else {
+		cellnum.Y++;
+	}
+
+	Rect recalc_rect(0, 0, 0, 0);
+	int const gap_idx = ew ? 27 : 28;
+
+	do {
+		CellClass * lanes[3] = {NULL, NULL, NULL};
+		int count = 0;
+		Collect_Low_Bridge_Lanes(cellnum, narrow, ew, lanes, count);
+
+		Rect draw_rect = Union_Low_Bridge_Render_Rect(lanes, count);
+		OverlayType const otype = lanes[0]->Overlay;
+		int const pid = Low_Bridge_Piece_Index(otype);
+		bool const is_damaged_span = ew
+			? ((pid >= 5 && pid <= 9) || pid == 27)
+			: ((pid >= 14 && pid <= 18) || pid == 28);
+		int const variant = is_damaged_span ? (int)Pick_Random_UInt(0, 3) : 0;
+		int const new_pid = LowBridge::Repair_Piece_Next(pid, ew, variant);
+		if (is_damaged_span) {
+			recalc_rect = Union(recalc_rect, ew
+				? (narrow ? Rect(cellnum.X, cellnum.Y, 1, 2) : Rect(cellnum.X, cellnum.Y - 1, 1, 3))
+				: (narrow ? Rect(cellnum.X, cellnum.Y, 2, 1) : Rect(cellnum.X - 1, cellnum.Y, 3, 1)));
+			changed = true;
+		}
+
+		OverlayType const newtype = Low_Bridge_Piece_Overlay(narrow, new_pid);
+		if (newtype != OVERLAY_NONE && newtype != otype) {
+			for (int i = 0; i < count; ++i) {
+				lanes[i]->Overlay = newtype;
+				DamageFX::Bridge_Built(lanes[i]->CellID, otype);
+				if (pid == gap_idx) {
+					Map.Radar_Background(lanes[i]->CellID);
+				}
+			}
+
+			Rect const after_rect = Union_Low_Bridge_Render_Rect(lanes, count);
+			if (after_rect.Width > 0 && after_rect.Height > 0) {
+				draw_rect = (draw_rect.Width > 0 && draw_rect.Height > 0) ? Union(draw_rect, after_rect) : after_rect;
+			}
+			if (TacticalMap != NULL && draw_rect.Width > 0 && draw_rect.Height > 0) {
+				TacticalMap->Register_Dirty_Area(draw_rect - TacticalRect.TopLeft, false);
+			}
+
+			for (int i = 0; i < count; ++i) {
+				lanes[i]->Recalc_Attributes(-1);
+			}
+		}
+
+		if (ew) {
+			cellnum.X++;
+		} else {
+			cellnum.Y++;
+		}
+	} while (Is_Low_Bridge_In_Span(cellnum, narrow, ew));
+
+	if (changed) {
+		Map.Zone_Reset();
+	}
+	if (recalc_rect.Is_Valid()) {
+		Map.Recalc_Cells_In_Rect(recalc_rect);
+	}
+}
+
+
 int MapClass::Get_Low_Bridge_EW_Neighbor_Mask(Cell const & cell)
 {
-	OverlayType o1 = Map[cell + Cell(-1, 0)].Overlay;
-	OverlayType o2 = Map[cell + Cell(1, 0)].Overlay;
-
-	int index = 0;
-	switch (o2) {
-		case OVERLAY_LOWBRIDGE_05:
-		case OVERLAY_LOWBRIDGE_07:
-		case OVERLAY_LOWBRIDGE_09:
-		case OVERLAY_LOWBRIDGE_20:
-			index |= 1;
-			break;
-		case OVERLAY_LOWBRIDGE_08:
-		case OVERLAY_LOWBRIDGE_27:
-			index |= 2;
-			break;
-		default:
-			break;
-	}
-
-	switch (o1) {
-		case OVERLAY_LOWBRIDGE_06:
-		case OVERLAY_LOWBRIDGE_07:
-		case OVERLAY_LOWBRIDGE_08:
-		case OVERLAY_LOWBRIDGE_22:
-			index |= 4;
-			break;
-		case OVERLAY_LOWBRIDGE_09:
-		case OVERLAY_LOWBRIDGE_27:
-			index |= 8;
-			break;
-		default:
-			break;
-	}
-
-	return(index);
+	return(Low_Bridge_Neighbor_Mask(cell, true));
 }
 
 
@@ -9094,663 +9527,113 @@ int MapClass::Get_Low_Bridge_EW_Neighbor_Mask(Cell const & cell)
 /// south.</returns>
 int MapClass::Get_Low_Bridge_NS_Neighbor_Mask(Cell const & cell)
 {
-	OverlayType o1 = Map[cell + Cell(0, -1)].Overlay;
-	OverlayType o2 = Map[cell + Cell(0, 1)].Overlay;
-
-	int index = 0;
-	switch (o1) {
-		case OVERLAY_LOWBRIDGE_14:
-		case OVERLAY_LOWBRIDGE_16:
-		case OVERLAY_LOWBRIDGE_18:
-		case OVERLAY_LOWBRIDGE_24:
-			index |= 1;
-			break;
-		case OVERLAY_LOWBRIDGE_17:
-		case OVERLAY_LOWBRIDGE_28:
-			index |= 2;
-			break;
-		default:
-			break;
-	}
-
-	switch (o2) {
-		case OVERLAY_LOWBRIDGE_15:
-		case OVERLAY_LOWBRIDGE_16:
-		case OVERLAY_LOWBRIDGE_17:
-		case OVERLAY_LOWBRIDGE_26:
-			index |= 4;
-			break;
-		case OVERLAY_LOWBRIDGE_18:
-		case OVERLAY_LOWBRIDGE_28:
-			index |= 8;
-			break;
-		default:
-			break;
-	}
-
-	return(index);
+	return(Low_Bridge_Neighbor_Mask(cell, false));
 }
 
 
 /// <summary>
 /// Damages the low bridge that this cell belongs to.
-/// This is the entry point the combat code calls when a weapon lands on a low bridge. The
-/// cell's overlay says which way the bridge runs and where its center line lies; the east-west
-/// or north-south worker does the damage.
+/// Handles both 3-lane concrete (LOBRDG) and 2-lane narrow wood (NLOBRDG) low bridges.
 /// </summary>
 /// <param name="cell">The cell that was hit.</param>
 /// <returns>bool; Was the bridge destroyed by this hit?</returns>
 bool MapClass::Damage_Low_Bridge(Cell const & cell)
 {
-	OverlayType otype = Map[cell].Overlay;
-	if (otype >= OVERLAY_LOWBRIDGE_01 && otype <= OVERLAY_LOWBRIDGE_09 || otype >= OVERLAY_LOWBRIDGE_19 && otype <= OVERLAY_LOWBRIDGE_22 || otype == OVERLAY_LOWBRIDGE_27) {
-		if (!Is_Low_Bridge(cell + Cell(0, -1))) {
-			return(Damage_Low_Bridge_EW(cell + Cell(0, 1)));
-		} else {
-			if (!Is_Low_Bridge(cell + Cell(0, -2))) {
-				return(Damage_Low_Bridge_EW(cell));
-			} else {
-				return(Damage_Low_Bridge_EW(cell - Cell(0, 1)));
-			}
-		}
-	} else if (otype >= OVERLAY_LOWBRIDGE_10 && otype <= OVERLAY_LOWBRIDGE_18 || otype >= OVERLAY_LOWBRIDGE_23 && otype <= OVERLAY_LOWBRIDGE_26 || otype == OVERLAY_LOWBRIDGE_28) {
-		if (!Is_Low_Bridge(cell + Cell(-1, 0))) {
-			return(Damage_Low_Bridge_NS(cell + Cell(1, 0)));
-		} else {
-			if (!Is_Low_Bridge(cell + Cell(-2, 0))) {
-				return(Damage_Low_Bridge_NS(cell));
-			} else {
-				return(Damage_Low_Bridge_NS(cell - Cell(1, 0)));
-			}
-		}
+	OverlayType const otype = Map[cell].Overlay;
+	if (!Overlay_Is_Any_Low_Bridge(otype)) {
+		return(false);
+	}
+	bool const narrow = Overlay_Is_Narrow_Low_Bridge(otype);
+	if (Low_Bridge_Is_EW(otype)) {
+		return(Damage_Low_Bridge_EW(Low_Bridge_Anchor_Cell(cell, narrow, true)));
+	}
+	if (Low_Bridge_Is_NS(otype)) {
+		return(Damage_Low_Bridge_NS(Low_Bridge_Anchor_Cell(cell, narrow, false)));
 	}
 	return(false);
 }
 
 
 /// <summary>
-/// Damages the center span of an east-west low bridge.
-/// The span degrades a stage at a time and drags its flanking pieces down with it. Past the
-/// last stage the bridge is destroyed, which means rebuilding the zones, repainting the radar
-/// and springing the destruction triggers.
+/// Damages the span of an east-west low bridge (center cell for 3-lane, lane 0 anchor for 2-lane).
 /// </summary>
-/// <param name="cell">The center cell of the span that was hit.</param>
-/// <returns>bool; Was the bridge destroyed outright?</returns>
 bool MapClass::Damage_Low_Bridge_EW(Cell const & cell)
 {
-	CellClass * cellptr1 = &Map[cell];
-	CellClass * cellptr2 = &Map[cell - Cell(0, 1)];
-	CellClass * cellptr3 = &Map[cell + Cell(0, 1)];
-
-	OverlayType otype = cellptr1->Overlay;
-	bool didwork = false;
-
-	Rect draw_rect = Union(cellptr1->Overlay_Render_Rect(), cellptr1->Overlay_Shadow_Render_Rect());
-	Rect recalc_rect(0, 0, 0, 0);
-
-	do {
-		if (otype == OVERLAY_LOWBRIDGE_19) {
-			cellptr2->Overlay = OVERLAY_LOWBRIDGE_20;
-			cellptr3->Overlay = OVERLAY_LOWBRIDGE_20;
-			cellptr1->Overlay = OVERLAY_LOWBRIDGE_20;
-			Damage_Low_Bridge_Piece_EW(cell - Cell(1, 0));
-		} else if (otype == OVERLAY_LOWBRIDGE_21) {
-			cellptr2->Overlay = OVERLAY_LOWBRIDGE_22;
-			cellptr3->Overlay = OVERLAY_LOWBRIDGE_22;
-			cellptr1->Overlay = OVERLAY_LOWBRIDGE_22;
-			Damage_Low_Bridge_Piece_EW(cell + Cell(1, 0));
-		} else if (otype < OVERLAY_LOWBRIDGE_07) {
-			cellptr2->Overlay = OVERLAY_LOWBRIDGE_07;
-			cellptr3->Overlay = OVERLAY_LOWBRIDGE_07;
-			cellptr1->Overlay = OVERLAY_LOWBRIDGE_07;
-			Damage_Low_Bridge_Piece_EW(cell - Cell(1, 0));
-			Damage_Low_Bridge_Piece_EW(cell + Cell(1, 0));
-		} else if (otype < OVERLAY_LOWBRIDGE_10) {
-			cellptr2->Overlay = OVERLAY_LOWBRIDGE_27;
-			cellptr3->Overlay = OVERLAY_LOWBRIDGE_27;
-			cellptr1->Overlay = OVERLAY_LOWBRIDGE_27;
-			Map.Radar_Background(cellptr2->CellID);
-			Map.Radar_Background(cellptr3->CellID);
-			Map.Radar_Background(cellptr1->CellID);
-			Damage_Low_Bridge_Piece_EW(cell - Cell(1, 0));
-			Damage_Low_Bridge_Piece_EW(cell + Cell(1, 0));
-			Spring_Low_Bridge_Destroyed_EW(cell);
-			didwork = true;
-			recalc_rect = Rect(cell.X - 1, cell.Y - 1, 3, 3);
-		} else {
-			break;
-		}
-
-		draw_rect = Union(draw_rect, Union(cellptr1->Overlay_Render_Rect(), cellptr1->Overlay_Shadow_Render_Rect())) - TacticalRect.TopLeft;
-		TacticalMap->Register_Dirty_Area(draw_rect);
-
-		cellptr1->Recalc_Attributes(-1);
-		cellptr2->Recalc_Attributes(-1);
-		cellptr3->Recalc_Attributes(-1);
-		cellptr1->Kill_Illegal_Occupiers();
-		cellptr2->Kill_Illegal_Occupiers();
-		cellptr3->Kill_Illegal_Occupiers();
-
-		if (didwork) {
-			Zone_Reset();
-		}
-
-		if (recalc_rect.Is_Valid()) {
-			Recalc_Cells_In_Rect(recalc_rect);
-		}
-	} while (false);
-
-	return(didwork);
+	return(Damage_Low_Bridge_Span(cell, true));
 }
 
 
 /// <summary>
-/// Damages the center span of a north-south low bridge.
-/// North-south counterpart of Damage_Low_Bridge_EW. The span degrades a stage at a time and
-/// drags its flanking pieces down with it; past the last stage the bridge is destroyed and the
-/// zones, the radar and the destruction triggers all have to be dealt with.
+/// Damages the span of a north-south low bridge (center cell for 3-lane, lane 0 anchor for 2-lane).
 /// </summary>
-/// <param name="cell">The center cell of the span that was hit.</param>
-/// <returns>bool; Was the bridge destroyed outright?</returns>
 bool MapClass::Damage_Low_Bridge_NS(Cell const & cell)
 {
-	CellClass * cellptr1 = &Map[cell];
-	CellClass * cellptr2 = &Map[cell - Cell(1, 0)];
-	CellClass * cellptr3 = &Map[cell + Cell(1, 0)];
-
-	OverlayType otype = cellptr1->Overlay;
-	bool didwork = false;
-
-	Rect draw_rect = Union(cellptr1->Overlay_Render_Rect(), cellptr1->Overlay_Shadow_Render_Rect());
-	Rect recalc_rect(0, 0, 0, 0);
-
-	do {
-		if (otype == OVERLAY_LOWBRIDGE_23) {
-			cellptr2->Overlay = OVERLAY_LOWBRIDGE_24;
-			cellptr3->Overlay = OVERLAY_LOWBRIDGE_24;
-			cellptr1->Overlay = OVERLAY_LOWBRIDGE_24;
-			Damage_Low_Bridge_Piece_NS(cell + Cell(0, 1));
-		} else if (otype == OVERLAY_LOWBRIDGE_25) {
-			cellptr2->Overlay = OVERLAY_LOWBRIDGE_26;
-			cellptr3->Overlay = OVERLAY_LOWBRIDGE_26;
-			cellptr1->Overlay = OVERLAY_LOWBRIDGE_26;
-			Damage_Low_Bridge_Piece_NS(cell - Cell(0, 1));
-		} else if (otype < OVERLAY_LOWBRIDGE_16) {
-			cellptr2->Overlay = OVERLAY_LOWBRIDGE_16;
-			cellptr3->Overlay = OVERLAY_LOWBRIDGE_16;
-			cellptr1->Overlay = OVERLAY_LOWBRIDGE_16;
-			Damage_Low_Bridge_Piece_NS(cell - Cell(0, 1));
-			Damage_Low_Bridge_Piece_NS(cell + Cell(0, 1));
-		} else if (otype < OVERLAY_LOWBRIDGE_19) {
-			cellptr2->Overlay = OVERLAY_LOWBRIDGE_28;
-			cellptr3->Overlay = OVERLAY_LOWBRIDGE_28;
-			cellptr1->Overlay = OVERLAY_LOWBRIDGE_28;
-			Map.Radar_Background(cellptr2->CellID);
-			Map.Radar_Background(cellptr3->CellID);
-			Map.Radar_Background(cellptr1->CellID);
-			Damage_Low_Bridge_Piece_NS(cell - Cell(0, 1));
-			Damage_Low_Bridge_Piece_NS(cell + Cell(0, 1));
-			Spring_Low_Bridge_Destroyed_NS(cell);
-			didwork = true;
-			recalc_rect = Rect(cell.X - 1, cell.Y - 1, 3, 3);
-		} else {
-			break;
-		}
-
-		draw_rect = Union(draw_rect, Union(cellptr1->Overlay_Render_Rect(), cellptr1->Overlay_Shadow_Render_Rect())) - TacticalRect.TopLeft;
-		TacticalMap->Register_Dirty_Area(draw_rect);
-
-		cellptr1->Recalc_Attributes(-1);
-		cellptr2->Recalc_Attributes(-1);
-		cellptr3->Recalc_Attributes(-1);
-		cellptr1->Kill_Illegal_Occupiers();
-		cellptr2->Kill_Illegal_Occupiers();
-		cellptr3->Kill_Illegal_Occupiers();
-
-		if (didwork) {
-			Zone_Reset();
-		}
-
-		if (recalc_rect.Is_Valid()) {
-			Recalc_Cells_In_Rect(recalc_rect);
-		}
-	} while (false);
-
-	return(didwork);
-}
-
-
-/// <summary>
-/// Springs the destruction triggers for a north-south low bridge.
-/// The full extent of the run is measured first, since a trigger may be watching any cell of
-/// the bridge rather than the one that happened to be hit.
-/// </summary>
-/// <param name="cell">A cell of the destroyed run.</param>
-void MapClass::Spring_Low_Bridge_Destroyed_NS(Cell cell)
-{
-	Cell tmp = cell;
-	do {
-		tmp = Adjacent_Cell(tmp, FACING_N);
-	} while (Is_Low_Bridge(tmp));
-
-	Cell start = Adjacent_Cell(tmp, FACING_S);
-
-	tmp = cell;
-	do {
-		tmp = Adjacent_Cell(tmp, FACING_S);
-	} while (Is_Low_Bridge(tmp));
-
-	Cell end = Adjacent_Cell(tmp, FACING_N);
-
-	Spring_Bridge_Destruction_Triggers(start, end);
-}
-
-
-/// <summary>
-/// Springs the destruction triggers for an east-west low bridge.
-/// The full extent of the run is measured first, since a trigger may be watching any cell of
-/// the bridge rather than the one that happened to be hit.
-/// </summary>
-/// <param name="cell">A cell of the destroyed run.</param>
-void MapClass::Spring_Low_Bridge_Destroyed_EW(Cell cell)
-{
-	Cell tmp = cell;
-	do {
-		tmp = Adjacent_Cell(tmp, FACING_W);
-	} while (Is_Low_Bridge(tmp));
-
-	Cell start = Adjacent_Cell(tmp, FACING_E);
-
-	tmp = cell;
-	do {
-		tmp = Adjacent_Cell(tmp, FACING_E);
-	} while (Is_Low_Bridge(tmp));
-
-	Cell end = Adjacent_Cell(tmp, FACING_W);
-
-	Spring_Bridge_Destruction_Triggers(start, end);
+	return(Damage_Low_Bridge_Span(cell, false));
 }
 
 
 /// <summary>
 /// Damages one piece of an east-west low bridge.
-/// The piece takes whichever overlay suits the neighbors it has left, which is what gives a
-/// blown span its ragged ends. The span damage routine calls this for the pieces flanking the
-/// cell that was hit.
 /// </summary>
-/// <param name="cell">The center cell of the piece to damage.</param>
 void MapClass::Damage_Low_Bridge_Piece_EW(Cell const & cell)
 {
-	if (!Is_Low_Bridge(cell)) {
-		return;
-	}
-
-	CellClass * cellptr1 = &Map[cell];
-	CellClass * cellptr2 = &Map[cell - Cell(0, 1)];
-	CellClass * cellptr3 = &Map[cell + Cell(0, 1)];
-
-	Rect draw_rect = Union(cellptr1->Overlay_Render_Rect(), cellptr1->Overlay_Shadow_Render_Rect());
-
-	OverlayType lookup[16] = {
-		OVERLAY_NONE,
-		OVERLAY_LOWBRIDGE_06,
-		OVERLAY_LOWBRIDGE_09,
-		OVERLAY_NONE,
-		OVERLAY_LOWBRIDGE_05,
-		OVERLAY_LOWBRIDGE_07,
-		OVERLAY_LOWBRIDGE_09,
-		OVERLAY_NONE,
-		OVERLAY_LOWBRIDGE_08,
-		OVERLAY_LOWBRIDGE_08,
-		OVERLAY_LOWBRIDGE_27,
-		OVERLAY_NONE,
-		OVERLAY_NONE,
-		OVERLAY_NONE,
-		OVERLAY_NONE,
-		OVERLAY_NONE
-	};
-
-	int mask = Get_Low_Bridge_EW_Neighbor_Mask(cell);
-	OverlayType current = Map[cell].Overlay;
-
-	if (mask > 0) {
-		OverlayType newoverlay;
-
-		if (current >= OVERLAY_LOWBRIDGE_19) {
-			if (current == OVERLAY_LOWBRIDGE_19) {
-				newoverlay = OVERLAY_LOWBRIDGE_20;
-			} else if (current == OVERLAY_LOWBRIDGE_21) {
-				newoverlay = OVERLAY_LOWBRIDGE_22;
-			} else {
-				return;
-			}
-		} else {
-			newoverlay = lookup[mask];
-			if (current == newoverlay) {
-				return;
-			}
-		}
-
-		cellptr3->Overlay = cellptr2->Overlay = cellptr1->Overlay = newoverlay;
-
-		draw_rect = Union(draw_rect, Union(cellptr1->Overlay_Render_Rect(), cellptr1->Overlay_Shadow_Render_Rect())) - TacticalRect.TopLeft;
-		TacticalMap->Register_Dirty_Area(draw_rect, false);
-
-		if (newoverlay == OVERLAY_LOWBRIDGE_27) {
-			Map.Radar_Background(cell);
-			Map.Radar_Background(cell + Cell(0, 1));
-			Map.Radar_Background(cell - Cell(0, 1));
-		}
-
-		cellptr1->Recalc_Attributes(-1);
-		cellptr2->Recalc_Attributes(-1);
-		cellptr3->Recalc_Attributes(-1);
-		cellptr1->Kill_Illegal_Occupiers();
-		cellptr2->Kill_Illegal_Occupiers();
-		cellptr3->Kill_Illegal_Occupiers();
-	}
+	Damage_Low_Bridge_Piece_Span(cell, true);
 }
 
 
 /// <summary>
 /// Damages one piece of a north-south low bridge.
-/// North-south counterpart of Damage_Low_Bridge_Piece_EW. The piece takes whichever overlay
-/// suits the neighbors it has left, which is what gives a blown span its ragged ends.
 /// </summary>
-/// <param name="cell">The center cell of the piece to damage.</param>
 void MapClass::Damage_Low_Bridge_Piece_NS(Cell const & cell)
 {
-	if (!Is_Low_Bridge(cell)) {
-		return;
-	}
-
-	CellClass * cellptr1 = &Map[cell];
-	CellClass * cellptr2 = &Map[cell - Cell(1, 0)];
-	CellClass * cellptr3 = &Map[cell + Cell(1, 0)];
-
-	Rect draw_rect = Union(cellptr1->Overlay_Render_Rect(), cellptr1->Overlay_Shadow_Render_Rect());
-
-	OverlayType lookup[16] = {
-		OVERLAY_NONE,
-		OVERLAY_LOWBRIDGE_15,
-		OVERLAY_LOWBRIDGE_18,
-		OVERLAY_NONE,
-		OVERLAY_LOWBRIDGE_14,
-		OVERLAY_LOWBRIDGE_16,
-		OVERLAY_LOWBRIDGE_18,
-		OVERLAY_NONE,
-		OVERLAY_LOWBRIDGE_17,
-		OVERLAY_LOWBRIDGE_17,
-		OVERLAY_LOWBRIDGE_28,
-		OVERLAY_NONE,
-		OVERLAY_NONE,
-		OVERLAY_NONE,
-		OVERLAY_NONE,
-		OVERLAY_NONE
-	};
-
-	int mask = Get_Low_Bridge_NS_Neighbor_Mask(cell);
-	OverlayType current = cellptr1->Overlay;
-
-	if (mask > 0) {
-		OverlayType newoverlay;
-
-		if (current >= OVERLAY_LOWBRIDGE_23) {
-			if (current == OVERLAY_LOWBRIDGE_23) {
-				newoverlay = OVERLAY_LOWBRIDGE_24;
-			} else if (current == OVERLAY_LOWBRIDGE_25) {
-				newoverlay = OVERLAY_LOWBRIDGE_26;
-			} else {
-				return;
-			}
-		} else {
-			newoverlay = lookup[mask];
-			if (newoverlay == current) {
-				return;
-			}
-		}
-
-		cellptr3->Overlay = cellptr2->Overlay = cellptr1->Overlay = newoverlay;
-
-		draw_rect = Union(draw_rect, Union(cellptr1->Overlay_Render_Rect(), cellptr1->Overlay_Shadow_Render_Rect())) - TacticalRect.TopLeft;
-		TacticalMap->Register_Dirty_Area(draw_rect, false);
-
-		if (newoverlay == OVERLAY_LOWBRIDGE_28) {
-			Map.Radar_Background(cell);
-			Map.Radar_Background(cell + Cell(1, 0));
-			Map.Radar_Background(cell - Cell(1, 0));
-		}
-
-		cellptr1->Recalc_Attributes(-1);
-		cellptr2->Recalc_Attributes(-1);
-		cellptr3->Recalc_Attributes(-1);
-		cellptr1->Kill_Illegal_Occupiers();
-		cellptr2->Kill_Illegal_Occupiers();
-		cellptr3->Kill_Illegal_Occupiers();
-	}
+	Damage_Low_Bridge_Piece_Span(cell, false);
 }
 
 
 /// <summary>
 /// Repairs the low bridge that this cell belongs to.
-/// This is the entry point the repair code calls. The cell's overlay says which way the bridge
-/// runs and where its center line lies; the east-west or north-south worker does the rest.
 /// </summary>
-/// <param name="cell">Any cell of the low bridge to repair.</param>
 void MapClass::Repair_Low_Bridge_Span(Cell const & cell)
 {
-	OverlayType overlay = Map[cell].Overlay;
-
-	if (overlay >= OVERLAY_LOWBRIDGE_01 && overlay <= OVERLAY_LOWBRIDGE_09 || overlay >= OVERLAY_LOWBRIDGE_19 && overlay <= OVERLAY_LOWBRIDGE_22 || overlay == OVERLAY_LOWBRIDGE_27) {
-		if (!Is_Low_Bridge(cell - Cell(0, 1))) {
-			Repair_Low_Bridge_EW(cell + Cell(0, 1));
-		} else {
-			if (!Is_Low_Bridge(cell - Cell(0, 2))) {
-				Repair_Low_Bridge_EW(cell);
-			} else {
-				Repair_Low_Bridge_EW(cell - Cell(0, 1));
-			}
-		}
-	} else if (overlay >= OVERLAY_LOWBRIDGE_10 && overlay <= OVERLAY_LOWBRIDGE_18 || overlay >= OVERLAY_LOWBRIDGE_23 && overlay <= OVERLAY_LOWBRIDGE_26 || overlay == OVERLAY_LOWBRIDGE_28) {
-		if (!Is_Low_Bridge(cell - Cell(1, 0))) {
-			Repair_Low_Bridge_NS(cell + Cell(1, 0));
-		} else {
-			if (!Is_Low_Bridge(cell - Cell(2, 0))) {
-				Repair_Low_Bridge_NS(cell);
-			} else {
-				Repair_Low_Bridge_NS(cell - Cell(1, 0));
-			}
-		}
+	OverlayType const overlay = Map[cell].Overlay;
+	if (!Overlay_Is_Any_Low_Bridge(overlay)) {
+		return;
+	}
+	bool const narrow = Overlay_Is_Narrow_Low_Bridge(overlay);
+	if (Low_Bridge_Is_EW(overlay)) {
+		Repair_Low_Bridge_EW(Low_Bridge_Anchor_Cell(cell, narrow, true));
+	} else if (Low_Bridge_Is_NS(overlay)) {
+		Repair_Low_Bridge_NS(Low_Bridge_Anchor_Cell(cell, narrow, false));
 	}
 }
 
 
 /// <summary>
 /// Repairs an east-west low bridge run.
-/// The run is walked from its western end and every piece along it is put back to its intact
-/// overlay, so a repaired bridge comes back whole rather than a cell at a time.
 /// </summary>
-/// <param name="cell">A cell on the center line of the run to repair.</param>
 void MapClass::Repair_Low_Bridge_EW(Cell const & cell)
 {
-	Cell cellnum = cell;
-	bool changed = false;
-
-	do {
-		cellnum.X--;
-	} while (Is_Low_Bridge(cellnum));
-	cellnum.X++;
-
-	Rect recalc_rect(0, 0, 0, 0);
-
-	do {
-		CellClass * cellptr1 = &Map[cellnum];
-		CellClass * cellptr2 = &Map[cellnum + Cell(0, -1)];
-		CellClass * cellptr3 = &Map[cellnum + Cell(0, 1)];
-
-		Rect draw_rect = Union(cellptr1->Overlay_Render_Rect(), cellptr1->Overlay_Shadow_Render_Rect());
-
-		OverlayType otype = cellptr1->Overlay;
-		OverlayType newtype = otype;
-
-		switch (otype) {
-			case OVERLAY_LOWBRIDGE_19:
-			case OVERLAY_LOWBRIDGE_20:
-				newtype = OVERLAY_LOWBRIDGE_19;
-				break;
-
-			case OVERLAY_LOWBRIDGE_21:
-			case OVERLAY_LOWBRIDGE_22:
-				newtype = OVERLAY_LOWBRIDGE_21;
-				break;
-
-			case OVERLAY_LOWBRIDGE_05:
-			case OVERLAY_LOWBRIDGE_06:
-			case OVERLAY_LOWBRIDGE_07:
-			case OVERLAY_LOWBRIDGE_08:
-			case OVERLAY_LOWBRIDGE_09:
-			case OVERLAY_LOWBRIDGE_27:
-				newtype = (OverlayType)(Pick_Random_UInt(0, 3) + OVERLAY_LOWBRIDGE_01);
-				recalc_rect = Union(recalc_rect, Rect(cellnum.X, cellnum.Y - 1, 1, 3));
-				changed = true;
-				break;
-
-			default:
-				break;
-		}
-
-		if (newtype != otype) {
-			cellptr1->Overlay = newtype;
-			cellptr2->Overlay = newtype;
-			cellptr3->Overlay = newtype;
-			DamageFX::Bridge_Built(cellptr1->CellID, otype);
-			DamageFX::Bridge_Built(cellptr2->CellID, otype);
-			DamageFX::Bridge_Built(cellptr3->CellID, otype);
-
-			draw_rect = Union(draw_rect, Union(cellptr1->Overlay_Render_Rect(), cellptr1->Overlay_Shadow_Render_Rect())) - TacticalRect.TopLeft;
-			TacticalMap->Register_Dirty_Area(draw_rect, false);
-
-			if (otype == OVERLAY_LOWBRIDGE_27) {
-				Map.Radar_Background(cellnum);
-				Map.Radar_Background(cellnum + Cell(0, 1));
-				Map.Radar_Background(cellnum - Cell(0, 1));
-			}
-
-			cellptr1->Recalc_Attributes(-1);
-			cellptr2->Recalc_Attributes(-1);
-			cellptr3->Recalc_Attributes(-1);
-		}
-
-		cellnum.X++;
-	} while (Is_Low_Bridge(cellnum));
-
-	if (changed) {
-		Zone_Reset();
-	}
-
-	if (recalc_rect.Is_Valid()) {
-		Recalc_Cells_In_Rect(recalc_rect);
-	}
+	Repair_Low_Bridge_Line(cell, true);
 }
 
 
 /// <summary>
 /// Repairs a north-south low bridge run.
-/// North-south counterpart of Repair_Low_Bridge_EW. The run is walked from its northern end
-/// and every piece along it is put back to its intact overlay.
 /// </summary>
-/// <param name="cell">A cell on the center line of the run to repair.</param>
 void MapClass::Repair_Low_Bridge_NS(Cell const & cell)
 {
-	Cell cellnum = cell;
-	Rect recalc_rect(0, 0, 0, 0);
-	bool changed = false;
-
-	do {
-		cellnum.Y--;
-	} while (Is_Low_Bridge(cellnum));
-	cellnum.Y++;
-
-	do {
-		CellClass * cellptr1 = &Map[cellnum];
-		CellClass * cellptr2 = &Map[cellnum + Cell(-1, 0)];
-		CellClass * cellptr3 = &Map[cellnum + Cell(1, 0)];
-
-		Rect draw_rect = Union(cellptr1->Overlay_Render_Rect(), cellptr1->Overlay_Shadow_Render_Rect());
-
-		OverlayType otype = cellptr1->Overlay;
-		OverlayType newtype = otype;
-
-		switch (otype) {
-			case OVERLAY_LOWBRIDGE_23:
-			case OVERLAY_LOWBRIDGE_24:
-				newtype = OVERLAY_LOWBRIDGE_23;
-				break;
-
-			case OVERLAY_LOWBRIDGE_25:
-			case OVERLAY_LOWBRIDGE_26:
-				newtype = OVERLAY_LOWBRIDGE_25;
-				break;
-
-			case OVERLAY_LOWBRIDGE_14:
-			case OVERLAY_LOWBRIDGE_15:
-			case OVERLAY_LOWBRIDGE_16:
-			case OVERLAY_LOWBRIDGE_17:
-			case OVERLAY_LOWBRIDGE_18:
-			case OVERLAY_LOWBRIDGE_28:
-				newtype = (OverlayType)(Pick_Random_UInt(0, 3) + OVERLAY_LOWBRIDGE_10);
-				recalc_rect = Union(recalc_rect, Rect(cellnum.X - 1, cellnum.Y, 3, 1));
-				changed = true;
-				break;
-
-			default:
-				break;
-		}
-
-		if (newtype != otype) {
-			cellptr1->Overlay = newtype;
-			cellptr2->Overlay = newtype;
-			cellptr3->Overlay = newtype;
-			DamageFX::Bridge_Built(cellptr1->CellID, otype);
-			DamageFX::Bridge_Built(cellptr2->CellID, otype);
-			DamageFX::Bridge_Built(cellptr3->CellID, otype);
-
-			draw_rect = Union(draw_rect, Union(cellptr1->Overlay_Render_Rect(), cellptr1->Overlay_Shadow_Render_Rect())) - TacticalRect.TopLeft;
-			TacticalMap->Register_Dirty_Area(draw_rect, false);
-
-			if (otype == OVERLAY_LOWBRIDGE_28) {
-				Map.Radar_Background(cellnum);
-				Map.Radar_Background(cellnum + Cell(1, 0));
-				Map.Radar_Background(cellnum - Cell(1, 0));
-			}
-
-			cellptr1->Recalc_Attributes(-1);
-			cellptr2->Recalc_Attributes(-1);
-			cellptr3->Recalc_Attributes(-1);
-		}
-
-		cellnum.Y++;
-	} while (Is_Low_Bridge(cellnum));
-
-	if (changed) {
-		Zone_Reset();
-	}
-
-	if (recalc_rect.Is_Valid()) {
-		Recalc_Cells_In_Rect(recalc_rect);
-	}
+	Repair_Low_Bridge_Line(cell, false);
 }
 
 
 /// <summary>
-/// Tests whether the cell's overlay is any low bridge variant (OVERLAY_LOWBRIDGE_01..28).
+/// Tests whether the cell's overlay is any low bridge variant (wide LOBRDG01..28 or narrow NLOBRDG01..28).
 /// </summary>
 /// <param name="cell">The cell to test.</param>
 /// <returns>True if the cell holds a low bridge overlay; false otherwise.</returns>
 bool MapClass::Is_Low_Bridge(Cell const & cell)
 {
-	OverlayType overlay = Map[cell].Overlay;
-	return(overlay >= OVERLAY_LOWBRIDGE_01 && overlay <= OVERLAY_LOWBRIDGE_28);
+	return(Overlay_Is_Any_Low_Bridge(Map[cell].Overlay));
 }
 
 
@@ -10029,6 +9912,7 @@ void MapClass::Collapse_Cliff(CellClass * cptr)
 	} else if (cptr->ITType == IsometricTileTypeClass::DestroyableCliffs + DESTROYABLE_CLIFFS_COUNT-1) {
 
 		Cell point = Cell(-(cptr->SubTile % 4), -(cptr->SubTile >> 2)) + cptr->CellID;
+		Ambience::Event(Ambience::EVENT_COLLAPSE, cptr->Cell_Coord());	// Sound only; queues, touches no game state.
 
 		/*
 		 * Stamp the destroyed cliff replacement tile onto the map, then throw it away.
@@ -12201,7 +12085,7 @@ bool MapClass::Damage_Bridge(Cell const & cell)
 	PendingBridgeCells.Clear();
 	CellClass *cptr = &Map[cell];
 
-	if (cptr->Overlay >= OVERLAY_LOWBRIDGE_01 && cptr->Overlay <= OVERLAY_LOWBRIDGE_26) {
+	if (Overlay_Is_Standing_Low_Bridge(cptr->Overlay)) {
 		result = Damage_Low_Bridge(cell);
 	} else {
 		IsometricTileType ittype = IsometricTileType(cptr->ITType - IsometricTileTypeClass::BridgeSet + 1);
@@ -12333,48 +12217,47 @@ bool MapClass::Can_Repair_Bridge(Cell const & cell)
 		}
 	} else if (cellptr != NULL) {
 
-		if (cellptr->Overlay >= OVERLAY_LOWBRIDGE_01 && cellptr->Overlay <= OVERLAY_LOWBRIDGE_09 ||
-			cellptr->Overlay >= OVERLAY_LOWBRIDGE_19 && cellptr->Overlay <= OVERLAY_LOWBRIDGE_22 ||
-			cellptr->Overlay == OVERLAY_LOWBRIDGE_27) {
+		bool const narrow = Overlay_Is_Narrow_Low_Bridge(cellptr->Overlay);
+		if (Low_Bridge_Is_EW(cellptr->Overlay)) {
 
 			for (Cell walk = cellptr->CellID; ; walk.X--) {
-				if (!Is_Low_Bridge(walk)) {
+				if (!Is_Low_Bridge_In_Span(walk, narrow, true)) {
 					break;
 				}
-				OverlayType overlay = Map[walk].Overlay;
-				if (overlay == OVERLAY_LOWBRIDGE_27 || overlay == OVERLAY_LOWBRIDGE_28) {
+				int const pid = Low_Bridge_Piece_Index(Map[walk].Overlay);
+				if (pid == 27 || pid == 28) {
 					return(true);
 				}
 			}
 
 			for (Cell scan = cellptr->CellID; ; scan.X++) {
-				if (!Is_Low_Bridge(scan)) {
+				if (!Is_Low_Bridge_In_Span(scan, narrow, true)) {
 					break;
 				}
-				OverlayType overlay = Map[scan].Overlay;
-				if (overlay == OVERLAY_LOWBRIDGE_27 || overlay == OVERLAY_LOWBRIDGE_28) {
+				int const pid = Low_Bridge_Piece_Index(Map[scan].Overlay);
+				if (pid == 27 || pid == 28) {
 					return(true);
 				}
 			}
 
-		} else {
+		} else if (Low_Bridge_Is_NS(cellptr->Overlay)) {
 
 			for (Cell scan = cellptr->CellID; ; scan.Y++) {
-				if (!Is_Low_Bridge(scan)) {
+				if (!Is_Low_Bridge_In_Span(scan, narrow, false)) {
 					break;
 				}
-				OverlayType overlay = Map[scan].Overlay;
-				if (overlay == OVERLAY_LOWBRIDGE_27 || overlay == OVERLAY_LOWBRIDGE_28) {
+				int const pid = Low_Bridge_Piece_Index(Map[scan].Overlay);
+				if (pid == 27 || pid == 28) {
 					return(true);
 				}
 			}
 
 			for (Cell walk = cellptr->CellID; ; walk.Y--) {
-				if (!Is_Low_Bridge(walk)) {
+				if (!Is_Low_Bridge_In_Span(walk, narrow, false)) {
 					break;
 				}
-				OverlayType overlay = Map[walk].Overlay;
-				if (overlay == OVERLAY_LOWBRIDGE_27 || overlay == OVERLAY_LOWBRIDGE_28) {
+				int const pid = Low_Bridge_Piece_Index(Map[walk].Overlay);
+				if (pid == 27 || pid == 28) {
 					return(true);
 				}
 			}
@@ -12417,7 +12300,7 @@ bool MapClass::Check_Map_Integrity(void)
 
 					from_ground = MZonePassability[mzone][from->Passability] == TRAVERSAL_PASSABLE;
 
-					from_bridge = from->IsUnderBridge
+					from_bridge = mzone != MZONE_WATER && from->IsUnderBridge
 						&& ((from->IsBridgeEastWest && ((bcptr = from->BridgeDeckCell) == NULL || bcptr->CellID.Y - from->CellID.Y != 2))
 							|| (!from->IsBridgeEastWest && ((bcptr = from->BridgeDeckCell) == NULL || bcptr->CellID.X - from->CellID.X != 2)));
 
@@ -12428,7 +12311,7 @@ bool MapClass::Check_Map_Integrity(void)
 
 							if ((to->CellID.X + to->CellID.Y > from->CellID.X + from->CellID.Y) || (to->CellID.X + to->CellID.Y == from->CellID.X + from->CellID.Y && to->CellID.X - to->CellID.Y > from->CellID.X - from->CellID.Y)) {
 								to_ground = MZonePassability[mzone][to->Passability] == TRAVERSAL_PASSABLE;
-								to_bridge = to->IsUnderBridge
+								to_bridge = mzone != MZONE_WATER && to->IsUnderBridge
 									&& ((to->IsBridgeEastWest && ((bcptr = to->BridgeDeckCell) == NULL || bcptr->CellID.Y - to->CellID.Y != 2))
 										|| (!to->IsBridgeEastWest && ((bcptr = to->BridgeDeckCell) == NULL || bcptr->CellID.X - to->CellID.X != 2)));
 

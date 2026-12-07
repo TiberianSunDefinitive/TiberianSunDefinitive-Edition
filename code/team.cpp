@@ -1867,6 +1867,8 @@ bool TeamClass::Coordinate_Regroup(void)
 					Cell dest = unit->Adjust_Dest(Zone->Center_Coord().As_Cell());
 					unit->Assign_Destination(&Map[dest]);
 				}
+			} else if (unit->HeightAGL < 0) {
+				retval = false;
 			} else {
 
 				/*
@@ -2089,6 +2091,8 @@ bool TeamClass::Lagging_Units(void)
 				}
 				lag = true;
 
+			} else if (unit->HeightAGL < 0) {
+				lag = true;
 			} else {
 				/*
 				**	We need to order all of the other units to hold their
@@ -3777,7 +3781,7 @@ BuildingClass *Pick_Building_With_Property(BuildingTypeClass *type, HouseClass *
 
 		bool same_house = hptr == house;
 
-		if (Rulesets::Is_Definitive() && (!ptr->IsActive || ptr->IsInLimbo || !ptr->IsDown)) {
+		if (!ptr->IsActive || ptr->IsInLimbo || !ptr->IsDown) {
 			continue;
 		}
 

@@ -128,22 +128,6 @@ void MapPreviewClass::Blit_Preview(HWND window)
 				{ 0x07, 0x05, 0x07, 0x05, 0x07 }  // 8
 			};
 
-			// Scale ticks along the top and left edges, every tenth of the image with longer ones at the ends and middle.
-			uint16_t const color_tick = (uint16_t)DSurface::Build_Hicolor_Pixel(200, 206, 212);
-			for (int step = 0; step <= 10; step++) {
-				int const len = (step % 5 == 0) ? 8 : 4;
-				int const tx = std::min(destrect.X + destrect.Width * step / 10, destrect.X + destrect.Width - 1);
-				int const ty = std::min(destrect.Y + destrect.Height * step / 10, destrect.Y + destrect.Height - 1);
-				for (int i = 0; i < len; i++) {
-					if (destrect.Y + i < destrect.Y + destrect.Height) {
-						((uint16_t *)(base + (destrect.Y + i) * stride))[tx] = color_tick;
-					}
-					if (destrect.X + i < destrect.X + destrect.Width) {
-						((uint16_t *)(base + ty * stride))[destrect.X + i] = color_tick;
-					}
-				}
-			}
-
 			for (int w = 0; w < MAX_PREVIEW_WAYPOINTS; w++) {
 				if (!Waypoints[w].Valid) {
 					continue;
@@ -278,7 +262,12 @@ bool MapPreviewClass::Create_Rendered_Preview(int scale)
 		return(false);
 	}
 
-	Rect const world = TacticalMap->Play_Area_World_Rect();
+	Rect const play_rect = TacticalMap->Play_Area_World_Rect();
+	MapBounds::Box const bounds = PreviewScale::Preview_Bounds(
+		MapBounds::Box{ play_rect.X, play_rect.Y, play_rect.Width, play_rect.Height },
+		Map.LocalRect.Width,
+		Map.LocalRect.Height);
+	Rect const world(bounds.X, bounds.Y, bounds.Width, bounds.Height);
 	if (world.Width <= 0 || world.Height <= 0) {
 		return(false);
 	}
@@ -383,7 +372,7 @@ void MapPreviewClass::Create_Preview(int scale, bool rendered)
 {
 	CellClass *cptr;
 
-	if (scale < 1) scale = 1;
+	scale = std::clamp(scale, 1, PreviewScale::MAP_PIXELS_PER_PREVIEW_PIXEL);
 	if (rendered && Create_Rendered_Preview(scale)) {
 		return;
 	}
@@ -432,11 +421,20 @@ void MapPreviewClass::Create_Preview(int scale, bool rendered)
 	}
 	if (maxx < minx || maxy < miny) {
 		minx = miny = 0;
-		maxx = maxy = 24;
+		maxx = maxy = PreviewScale::MAP_PIXELS_PER_PREVIEW_PIXEL;
+	} else {
+		MapBounds::Box const bounds = PreviewScale::Preview_Bounds(
+			MapBounds::Box{ minx, miny, maxx - minx, maxy - miny },
+			Map.LocalRect.Width,
+			Map.LocalRect.Height);
+		minx = bounds.X;
+		miny = bounds.Y;
+		maxx = bounds.X + bounds.Width;
+		maxy = bounds.Y + bounds.Height;
 	}
 
-	int const width = std::max(1, ((maxx - minx) * scale) / 24 + 1);
-	int const height = std::max(1, ((maxy - miny) * scale) / 24 + 1);
+	int const width = PreviewScale::Output_Size(maxx - minx, scale);
+	int const height = PreviewScale::Output_Size(maxy - miny, scale);
 
 	if (SurfacePtr != NULL) {
 		delete SurfacePtr;
@@ -488,7 +486,7 @@ void MapPreviewClass::Create_Preview(int scale, bool rendered)
 					} else if (cptr->OverlayData < 5) {
 						level = 50;
 					}
-				} else if (optr->Land == LAND_RAILROAD || optr->HeapID == OVERLAY_BRIDGE1 || optr->HeapID == OVERLAY_BRIDGE2 || optr->HeapID == OVERLAY_RAIL_BRIDGE1 || optr->HeapID == OVERLAY_RAIL_BRIDGE2 || (optr->HeapID >= OVERLAY_LOWBRIDGE_01 && optr->HeapID <= OVERLAY_LOWBRIDGE_28)) {
+				} else if (optr->Land == LAND_RAILROAD || optr->HeapID == OVERLAY_BRIDGE1 || optr->HeapID == OVERLAY_BRIDGE2 || optr->HeapID == OVERLAY_RAIL_BRIDGE1 || optr->HeapID == OVERLAY_RAIL_BRIDGE2 || Overlay_Is_Any_Low_Bridge(optr->HeapID)) {
 					// Bridges and railways get a neutral span color, distinct from veins and house colors.
 					hasradarcolor = true;
 					radarcolor = DSurface::Build_Hicolor_Pixel(112, 106, 98);
@@ -562,14 +560,18 @@ void MapPreviewClass::Create_Preview(int scale, bool rendered)
 						b = Shade_Preview_Channel(b, relief);
 					}
 
-					int const ux = ((pos.X - art_w / 2 + px - minx) * scale) / 24;
-					int const uy = ((pos.Y - art_h / 2 + py - miny) * scale) / 24;
-					if (ux >= 0 && ux < width && uy >= 0 && uy < height) {
-						PreviewSum & sum = sums[(size_t)uy * width + ux];
-						sum.R += r;
-						sum.G += g;
-						sum.B += b;
-						sum.N++;
+					int const map_x = pos.X - art_w / 2 + px;
+					int const map_y = pos.Y - art_h / 2 + py;
+					if (map_x >= minx && map_x < maxx && map_y >= miny && map_y < maxy) {
+						int const ux = ((map_x - minx) * scale) / PreviewScale::MAP_PIXELS_PER_PREVIEW_PIXEL;
+						int const uy = ((map_y - miny) * scale) / PreviewScale::MAP_PIXELS_PER_PREVIEW_PIXEL;
+						if (ux >= 0 && ux < width && uy >= 0 && uy < height) {
+							PreviewSum & sum = sums[(size_t)uy * width + ux];
+							sum.R += r;
+							sum.G += g;
+							sum.B += b;
+							sum.N++;
+						}
 					}
 				}
 			}
@@ -591,12 +593,14 @@ void MapPreviewClass::Create_Preview(int scale, bool rendered)
 	for (int i = 0; i < MAX_PREVIEW_WAYPOINTS; i++) {
 		Waypoints[i].Valid = false;
 	}
+	int const span_x = std::max(maxx - minx, 1);
+	int const span_y = std::max(maxy - miny, 1);
 	for (int i = 0; i < MAX_START_POSITIONS && i < MAX_PREVIEW_WAYPOINTS; i++) {
 		if (Scen->Is_Valid_Waypoint(i)) {
 			Cell cell = Scen->Get_Waypoint_Cell(i);
 			Point2D pos = Cell_To_Map_Pixel(cell);
-			Waypoints[i].NormX = (((float)((pos.X - minx) * scale) / 24.0f) + 0.5f) / (float)width;
-			Waypoints[i].NormY = (((float)((pos.Y - miny) * scale) / 24.0f) + 0.5f) / (float)height;
+			Waypoints[i].NormX = (float)(pos.X - minx) / (float)span_x;
+			Waypoints[i].NormY = (float)(pos.Y - miny) / (float)span_y;
 			Waypoints[i].Valid = true;
 		}
 	}
@@ -1055,7 +1059,7 @@ bool MapPreviewClass::Read_INI_Preview(char const * filename)
 
 
 // Bump this whenever the preview renderer changes so that old cached pictures are rebuilt.
-static int const PREVIEW_CACHE_VERSION = 5;
+static int const PREVIEW_CACHE_VERSION = 6;
 
 int MapPreviewClass::Cache_Version(void)
 {
@@ -1268,33 +1272,32 @@ void MapPreviewClass::Cache_Loaded_Map(char const * filename)
 }
 
 
+static bool Preview_Fail_Path(char const * filename, char * path, int size)
+{
+	char cache[MAX_PATH];
+	if (!Preview_Cache_Path(filename, cache, sizeof(cache))) {
+		return(false);
+	}
+	int const wrote = _snprintf(path, size, "%s.fail", cache);
+	path[size - 1] = '\0';
+	return(wrote > 0 && wrote < size);
+}
+
+
 /// <summary>
 /// Renders a full-fidelity preview for every multiplayer map that does not have one yet.
-/// This runs once per renderer version, when the skirmish setup is first opened after an update,
-/// so the pickers show the new previews for existing maps without any of them being played. A
-/// head to head game is set up for the loads, since every map seats at least two, and the
-/// setup is cleared again afterwards. Each load clears the game state before it starts.
+/// Maps that fail to load get a per-map failure marker so broken maps are not retried every
+/// launch while newly added, converted, or expansion maps still get previews rendered.
 /// </summary>
 void MapPreviewClass::Render_Missing_Previews(void)
 {
-	char marker[MAX_PATH];
-	_snprintf(marker, sizeof(marker), "Cache\\Previews\\all_v%d.done", PREVIEW_CACHE_VERSION);
-	marker[sizeof(marker) - 1] = '\0';
-	if (GetFileAttributesA(marker) != INVALID_FILE_ATTRIBUTES || Session.Type != GAME_SKIRMISH) {
+	if (Session.Type != GAME_SKIRMISH) {
 		return;
 	}
-
-	// The marker is written first, so that a map that cannot be loaded never makes this run again.
-	CreateDirectoryA("Cache", NULL);
-	CreateDirectoryA("Cache\\Previews", NULL);
-	FILE * done = fopen(marker, "wb");
-	if (done == NULL) {
-		return;
-	}
-	fclose(done);
 
 	/*
-	**	Work out which maps have no preview yet, so that nothing is touched if there are none.
+	**	Work out which maps have neither a cached preview nor a per-map failure marker yet,
+	**	so that nothing is touched if there are none.
 	*/
 	std::vector<int> missing;
 	for (int index = 0; index < Session.Scenarios.Count(); index++) {
@@ -1304,7 +1307,10 @@ void MapPreviewClass::Render_Missing_Previews(void)
 		}
 
 		char path[MAX_PATH];
-		if (Preview_Cache_Path(filename, path, sizeof(path)) && GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
+		char failpath[MAX_PATH];
+		if (Preview_Cache_Path(filename, path, sizeof(path)) &&
+			GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES &&
+			(!Preview_Fail_Path(filename, failpath, sizeof(failpath)) || GetFileAttributesA(failpath) == INVALID_FILE_ATTRIBUTES)) {
 			missing.push_back(index);
 		}
 	}
@@ -1312,10 +1318,17 @@ void MapPreviewClass::Render_Missing_Previews(void)
 		return;
 	}
 
-	Enter_Play_Display_Mode();
+	CreateDirectoryA("Cache", NULL);
+	CreateDirectoryA("Cache\\Previews", NULL);
 
-	Clear_Vector(&Session.Players);
-	Clear_Vector(&Session.Computers);
+	std::vector<NodeNameType *> saved_players;
+	std::vector<NodeNameType *> saved_computers;
+	for (int index = 0; index < Session.Players.Count(); index++) saved_players.push_back(Session.Players[index]);
+	for (int index = 0; index < Session.Computers.Count(); index++) saved_computers.push_back(Session.Computers[index]);
+	Session.Players.Clear();
+	Session.Computers.Clear();
+
+	Enter_Play_Display_Mode();
 
 	NodeNameType * human = new NodeNameType;
 	strcpy(human->Name, "Player");
@@ -1344,14 +1357,28 @@ void MapPreviewClass::Render_Missing_Previews(void)
 	for (int entry : missing) {
 		char const * filename = Session.Scenarios[entry]->Get_Filename();
 		DebugString("Rendering preview for %s\n", filename);
+		bool cached = false;
 		if (Read_Scenario(filename)) {
 			Cache_Loaded_Map(filename);
+			char cachepath[MAX_PATH];
+			cached = Preview_Cache_Path(filename, cachepath, sizeof(cachepath)) && GetFileAttributesA(cachepath) != INVALID_FILE_ATTRIBUTES;
+		}
+		if (!cached) {
+			char failpath[MAX_PATH];
+			if (Preview_Fail_Path(filename, failpath, sizeof(failpath))) {
+				FILE * fail = fopen(failpath, "wb");
+				if (fail != NULL) {
+					fclose(fail);
+				}
+			}
 		}
 	}
 
 	Session.Options.AIPlayers = old_ai_players;
 	Clear_Vector(&Session.Players);
 	Clear_Vector(&Session.Computers);
+	for (NodeNameType * node : saved_players) Session.Players.Add(node);
+	for (NodeNameType * node : saved_computers) Session.Computers.Add(node);
 
 	Enter_Menu_Display_Mode();
 }

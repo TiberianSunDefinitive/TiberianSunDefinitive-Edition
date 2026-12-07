@@ -53,6 +53,26 @@ namespace InfantryAnim
 		DoType const wanted = speed > 0.8 ? DO_FLY : DO_HOVER;
 		return(wanted == doing ? DO_NOTHING : wanted);
 	}
+
+
+	/// The firing animation sequence matching whether a jumpjet soldier is actually airborne.
+	inline DoType Fire_Pose(bool airborne, bool prone)
+	{
+		if (airborne) {
+			return(DO_FIREFLY);
+		}
+		return(prone ? DO_FIRE_PRONE : DO_FIRE_WEAPON);
+	}
+
+
+	/// The idle/ready pose matching whether a jumpjet soldier is airborne or prone on the ground.
+	inline DoType Ready_Pose(bool airborne, bool prone)
+	{
+		if (airborne) {
+			return(DO_HOVER);
+		}
+		return(prone ? DO_PRONE : DO_STAND_READY);
+	}
 }
 
 

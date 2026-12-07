@@ -523,6 +523,9 @@ void LogicClass::Detach(AbstractClass const * target, bool all)
 		for (int index = 0; index < LogicTags.Count(); index++) {
 			if (target == (AbstractClass *)LogicTags[index]) {
 				LogicTags.Delete_Index(index);
+				if (index <= LogicTriggerID) {
+					LogicTriggerID--;
+				}
 				index--;
 			}
 		}

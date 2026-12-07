@@ -16,6 +16,7 @@
 #include "globals.h"
 #include "init.h"
 #include "msgloop.h"
+#include "overlayhost.h"
 #include "ownrdraw.h"
 #include "spawner.h"
 #include "video.h"
@@ -326,6 +327,10 @@ int WS_Wait_Dialog(HWND window, bool (*callback)(void), bool, bool place_on_top)
 		 * so anything the dialog drew reaches the screen from here.
 		 */
 		Video_Present_If_Dirty();
+		Overlay_Poll();
+		if (Overlay_Needs_Present()) {
+			Video_Present_Keepalive();
+		}
 
 		Sleep(0);
 	}

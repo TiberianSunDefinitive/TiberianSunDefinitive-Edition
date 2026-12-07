@@ -24,6 +24,9 @@ bool Shell_Set_Expansion(bool firestorm);
 // Returns false if the shell cannot run and the dialog should be used instead.
 bool Shell_Options_Setup(void);
 
+// Test only (-SHELLSHOT=): writes v2 Options Developer & Test/Bench modal snapshots.
+void Shell_Options_Shoot(char const * folder);
+
 // Starts listing the display's modes in the background, so the options screen opens at once.
 void Shell_Prefetch_Display_Modes(void);
 

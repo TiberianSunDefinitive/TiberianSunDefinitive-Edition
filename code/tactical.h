@@ -18,6 +18,7 @@
 #include "rect.h"
 #include "stimer.h"
 #include "timer.h"
+#include "weathermath.h"
 
 #include <vector>
 
@@ -378,6 +379,12 @@ class Tactical : public AbstractClass
 		*/
 		bool IsToRedraw;
 
+		/*
+		 * Render-only: true while Render_Snapshot is drawing a map preview so objects and overlays
+		 * outside LocalRect are excluded while terrain ground tiles stay seamless.
+		 */
+		bool IsSnapshotPlayAreaOnly;
+
 		/// Unused
 		bool UnusedBool;
 
@@ -442,7 +449,11 @@ class Tactical : public AbstractClass
  * Defined in tactical.cpp; building animations (anim.cpp) take their owner's.
  */
 class BuildingClass;
+class ObjectClass;
 float Gpu_Building_Glow_Level(BuildingClass const * b);
+float Gpu_Building_Heat(BuildingClass const * b);
+WeatheringState Gpu_Weathering_For(ObjectClass * obj);
+WeatheringState Gpu_Weathering_For_Overlay(bool flat_pad, int top = 0, int height = 0);
 
 #ifdef _DEBUG
 extern bool DrawOccupierLinks;

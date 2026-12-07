@@ -183,7 +183,7 @@ namespace
 	bool Is_Ground_Locomotor(TechnoTypeClass const * type)
 	{
 		CLSID const & loco = type->Locomotor;
-		return(loco == CLSID_DriveLocomotion || loco == CLSID_HoverLocomotion || loco == CLSID_WalkLocomotion || loco == CLSID_MechLocomotion);
+		return(loco == CLSID_DriveLocomotion || loco == CLSID_WheeledLocomotion || loco == CLSID_HoverLocomotion || loco == CLSID_WalkLocomotion || loco == CLSID_MechLocomotion);
 	}
 
 	// A ground unit on the map that may carry: not an aircraft, jumpjet or subterranean unit, not a

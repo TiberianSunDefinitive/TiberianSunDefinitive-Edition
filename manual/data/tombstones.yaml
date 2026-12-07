@@ -1,6 +1,48 @@
 # Removed settings live here only after source history establishes their removal.
 # They remain searchable and directly addressable, but active indexes omit them.
 - type: command
+  id: fixed:options-menu
+  route: /commands/fixed-options-menu/
+  search_aliases:
+    - Options menu
+  summary: Hardcoded Space shortcut that opened the options menu. Replaced by the rebindable Options command (forced Escape binding), freeing Space for custom bindings.
+  replacement:
+    type: command
+    id: Options
+- type: command
+  id: fixed:map-zoom
+  route: /commands/fixed-map-zoom/
+  search_aliases:
+    - Map zoom
+  summary: Hardcoded Tab shortcut that toggled tactical map zoom. Replaced by the rebindable ToggleScoreboard command (default Tab), which toggles the scoreboard in skirmish/multiplayer or cycles radar zoom in classic view.
+  replacement:
+    type: command
+    id: ToggleScoreboard
+- type: command
+  id: fixed:sidebar-tabs
+  route: /commands/fixed-sidebar-tabs/
+  search_aliases:
+    - Sidebar tabs
+  summary: Hardcoded Q, W, E, and R shortcuts that switched the sidebar build tabs. Replaced by individual rebindable commands SidebarTab1 through SidebarTab4 with the same default keys.
+- type: command
+  id: fixed:waypoint-mode
+  route: /commands/fixed-waypoint-mode/
+  search_aliases:
+    - Waypoint mode
+  summary: Hardcoded Z shortcut that toggled waypoint mode. Replaced by the rebindable WaypointMode command (default Z).
+  replacement:
+    type: command
+    id: WaypointMode
+- type: command
+  id: fixed:visual-mode
+  route: /commands/fixed-visual-mode/
+  search_aliases:
+    - Visual mode
+  summary: Hardcoded F11 shortcut that switched between Modern HD and Classic visual modes. Replaced by the rebindable VisualMode command (default F11).
+  replacement:
+    type: command
+    id: VisualMode
+- type: command
   id: fixed:cancel-modem-operation
   route: /commands/fixed-cancel-modem-operation/
   search_aliases:
@@ -311,3 +353,13 @@
   search_aliases:
     - ServerListPort
   summary: A setting of the XWIS lobby, which was retired.
+- type: key
+  id: WheeledCarTurn
+  route: /keys/wheeledcarturn/
+  search_aliases:
+    - WheeledCarTurn
+    - Buggy smooth car turning
+  summary: Toggled smooth car-like multi-cell turning in Developer mode. Removed because smooth car turning is enabled by default under Definitive rules for Attack Cycles, Attack Buggies, and civilian wheeled vehicles.
+  replacement:
+    type: key
+    id: Locomotor

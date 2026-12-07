@@ -104,6 +104,7 @@ class ThemeClass
 		 */
 		bool Suspended;
 		bool SuspendHold;
+		bool LowPowerHold;
 		float SuspendFraction;			// How far through the score it was (0 - 1).
 		bool Crossfade_Due(void) const;
 
@@ -157,6 +158,9 @@ class ThemeClass
 		void Stop(bool fade = false);
 		void Suspend(bool hold = false);
 		void Resume(bool force = false);
+		void Set_Low_Power_Hold(bool on);
+		void Clear_Low_Power_Hold(void);
+		bool Is_Low_Power_Hold(void) const {return(LowPowerHold);}
 		bool Is_Suspended(void) const {return(Suspended);}
 		void Set_Shuffle(bool on);
 		void Set_Repeat_Mode(ThemeRepeatType mode) {RepeatMode = mode; ListEnded = false;}

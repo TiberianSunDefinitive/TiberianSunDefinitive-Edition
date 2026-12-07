@@ -20,6 +20,7 @@ class WarheadTypeClass;
 class ObjectClass;
 class BulletClass;
 class AircraftClass;
+class InfantryClass;
 class TerrainClass;
 
 /*
@@ -97,24 +98,33 @@ namespace ShaderFxLook {
 		static constexpr float LIGHT_STRENGTH = 0.30f;
 		static constexpr int MAX_BEAMS = 640;				// Beams a frame (lasers, rails, waves, bolts); more are dropped.
 		static constexpr int MAX_CURTAINS = 1024;			// Firestorm / fence cells a frame.
-		// Ion storm bolts: about 133 segments each, counted apart from MAX_BEAMS.
-		static constexpr int MAX_BOLT_SEGMENTS = 2400;
-		static constexpr float BOLT_CORE_PX = 1.6f;
-		static constexpr float BOLT_GLOW_PX = 7.0f;
-		static constexpr float BOLT_FLICKER = 0.6f;
-		static constexpr float BOLT_HOLD = 0.3f;
-		static constexpr float BOLT_STRENGTH = 0.7f;			// Shaded down from the weapon lasers; the flash is not made stronger.
-		static constexpr float BOLT_BLINK_DIM = 0.55f;			// Strength share on the legacy blink-off frames.
-		static constexpr float BOLT_STRIKE_LIGHT = 0.55f;		// Ground light at the strike.
-		static constexpr float BOLT_STRIKE_REACH_LEPTONS = 1024.0f;	// About 4 cells.
+		// Lightning bolts: ambient thunderstorm vs Tiberium-charged ion storm (counted apart from MAX_BEAMS).
+		static constexpr int MAX_BOLT_SEGMENTS = 3600;
+		static constexpr float BOLT_CORE_PX = 1.04f;
+		static constexpr float BOLT_ION_CORE_PX = 1.38f;
+		static constexpr float BOLT_GLOW_PX = 5.5f;
+		static constexpr float BOLT_ION_GLOW_PX = 16.0f;
+		static constexpr float BOLT_JAG_PX = 4.2f;
+		static constexpr float BOLT_ION_JAG_PX = 5.2f;
+		static constexpr float BOLT_HOLD = 0.25f;
+		static constexpr float BOLT_STRENGTH = 0.72f;				// Non-damaging weather lightning.
+		static constexpr float BOLT_ION_STRENGTH = 1.24f;			// Ion storm lightning: maximum intensity.
+		static constexpr float BOLT_STRIKE_LIGHT = 0.42f;			// Ground light at non-damaging strike ...
+		static constexpr float BOLT_ION_STRIKE_LIGHT = 0.94f;		// ... and intense green ion strike.
+		static constexpr float BOLT_STRIKE_REACH_LEPTONS = 860.0f;
+		static constexpr float BOLT_ION_REACH_LEPTONS = 1320.0f;
 		static constexpr float BOLT_SKY_LIGHT = 0.25f;			// Share of the strike light on every 12th segment.
 		static constexpr unsigned BOLT_SKY_LIGHT_EVERY = 12;
-		static constexpr unsigned BOLT_FORK_EVERY = 5;			// About one segment in this many above the strike throws a fork ...
-		static constexpr float BOLT_FORK_LENGTH = 0.9f;			// ... this many segment lengths long (plus up to 0.6 more) ...
-		static constexpr float BOLT_FORK_STRENGTH = 0.55f;		// ... at this share of the trunk's strength.
+		static constexpr unsigned BOLT_FORK_EVERY = 7;			// About one segment in this many above strike throws a fork ...
+		static constexpr unsigned BOLT_ION_FORK_EVERY = 5;		// ... more frequently on ion bolts ...
+		static constexpr float BOLT_FORK_LEN_PX = 27.0f;		// ... major branch step length, px ...
+		static constexpr float BOLT_ION_FORK_LEN_PX = 36.0f;	// ... extended for ion strikes ...
+		static constexpr float BOLT_FORK_STRENGTH = 0.84f;		// ... starting at this share of the trunk's strength.
+		static constexpr float BOLT_CORONA_PX = 8.0f;			// Strike impact corona radius, px ...
+		static constexpr float BOLT_ION_CORONA_PX = 13.0f;		// ... expanded for ion strike green halo.
 		static constexpr int BOLT_TIBERIUM_RADIUS = 3;			// Tiberium-charged strike: Tiberium cells within this many cells answer ...
-		static constexpr int BOLT_TIBERIUM_LIGHTS = 10;			// ... at most this many ...
-		static constexpr float BOLT_TIBERIUM_REACH_LEPTONS = 320.0f;	// ... each a small glow about a cell and a quarter across.
+		static constexpr int BOLT_TIBERIUM_LIGHTS = 12;			// ... at most this many ...
+		static constexpr float BOLT_TIBERIUM_REACH_LEPTONS = 360.0f;	// ... each a luminous glow about 1.4 cells across.
 	}
 
 	// Ion cannon strike (IonBlastClass, 80 game frames): all times in game frames from the landing.
@@ -207,15 +217,15 @@ namespace ShaderFxLook {
 		// fire flicker), same positions and lives, drawn by the shader kinds.
 		static constexpr float PUFF_TURBULENCE = 0.55f;		// Noise break-up of smoke puffs (0 smooth .. 1 ragged).
 		static constexpr float FIRE_SMOKE_WARM = 0.45f;		// Warm under-glow of fresh fire smoke.
-		static constexpr float SPARK_GAIN = 1.15f;			// Spark streak strength over the old line's.
-		static constexpr float SPARK_HALF_PX = 0.6f;
+		static constexpr float SPARK_GAIN = 0.45f;			// Spark streak strength over the old line's.
+		static constexpr float SPARK_HALF_PX = 0.35f;
 		// Hit feedback on vehicles, aircraft and structures (the object itself never moves).
 		static constexpr int EVENTS = 1536;
 		static constexpr int MAX_DRAWN = 800;				// Hit and kill events drawn a frame.
 		static constexpr float FLASH_LIFE = 2.0f;			// Game frames.
-		static constexpr float FLASH_PX = 4.0f;				// Radius, + FLASH_PX_PER_TIER per damage tier (0..3).
-		static constexpr float FLASH_PX_PER_TIER = 2.5f;
-		static constexpr float FLASH_A = 0.75f;
+		static constexpr float FLASH_PX = 2.8f;				// Radius, + FLASH_PX_PER_TIER per damage tier (0..3).
+		static constexpr float FLASH_PX_PER_TIER = 1.6f;
+		static constexpr float FLASH_A = 0.48f;
 		static constexpr float HOT_LIFE = 12.0f;			// Game frames the struck metal glows (scorch).
 		static constexpr float HOT_PX = 2.5f;				// Radius, + HOT_PX_PER_TIER per tier.
 		static constexpr float HOT_PX_PER_TIER = 1.5f;
@@ -229,7 +239,7 @@ namespace ShaderFxLook {
 		static constexpr float STAIN_LIFE_S = 9.0f;			// Seconds the ground stain lasts (fading over the last half).
 		static constexpr float STAIN_PX = 6.0f;				// Stain radius (flattened 2:1 on the ground).
 		static constexpr float STAIN_A = 0.45f;
-		static constexpr float CYBORG_SPARKS = 6.0f;		// Spark streaks from a cyborg kill.
+		static constexpr float CYBORG_SPARKS = 3.0f;		// Spark streaks from a cyborg kill.
 	}
 
 	// Group D: aircraft heat trails (GDI Orca family, transport, carryall; Nod Banshee).
@@ -267,6 +277,68 @@ namespace ShaderFxLook {
 	}
 
 	// Group E: Tiberium motes, gas clouds; and the smoke particle systems (group C).
+	// Hover MLRS rockets and their smoke trailers (shaderfx.cpp): smooth missile dart, supersonic exhaust cone,
+	// volumetric billowing smoke ribbon that lingers after impact, and dynamic amber point glow.
+	namespace HoverRocket {
+		static constexpr int MAX_TRAILS = 384;
+		static constexpr int MAX_KNOTS = 32;
+		static constexpr int MAX_PUFFS_PER_TRAIL = 24;
+		static constexpr float KNOT_STEP_LEPTONS = 36.0f;
+		static constexpr float PUFF_STEP_LEPTONS = 38.0f;
+		static constexpr float TRAIL_LIFE_S = 1.45f;
+		static constexpr float SMOKE_RISE_LEPTONS = 85.0f;
+		static constexpr float SMOKE_WIND_LEPTONS = 55.0f;
+		static constexpr float SMOKE_RAD_MIN_PX = 2.6f;
+		static constexpr float SMOKE_RAD_GROW_PX = 9.2f;
+		static constexpr float SMOKE_A = 0.46f;
+		static constexpr float BODY_LEN_PX = 5.5f;
+		static constexpr float BODY_TAIL_PX = 2.2f;
+		static constexpr float BODY_HALF_W_PX = 1.2f;
+		static constexpr float PLUME_LEN_PX = 12.0f;
+		static constexpr float PLUME_HALF_W_PX = 1.65f;
+		static constexpr float NOZZLE_GLOW_PX = 6.5f;
+		static constexpr float LIGHT_REACH_LEPTONS = 260.0f;
+		static constexpr float LIGHT_STRENGTH = 0.44f;
+	}
+	// Artillery 155mm (kind 1) and Juggernaut Jugg90mm (kind 2) ballistic shells (shaderfx.cpp):
+	// oriented ordnance casing + nose glint, hot base-bleed tracer, parabolic smoke ribbon, and ground shadow.
+	namespace BallisticShell {
+		static constexpr int MAX_TRAILS = 384;
+		static constexpr int MAX_KNOTS = 48;
+		static constexpr int MAX_PUFFS_PER_TRAIL = 32;
+		static constexpr float KNOT_STEP_LEPTONS = 44.0f;
+		static constexpr float PUFF_STEP_LEPTONS = 32.0f;
+		static constexpr float ARTY_TRAIL_LIFE_S = 1.35f;
+		static constexpr float JUGG_TRAIL_LIFE_S = 1.10f;
+		static constexpr float SMOKE_RISE_LEPTONS = 55.0f;
+		static constexpr float SMOKE_WIND_LEPTONS = 48.0f;
+		static constexpr float ARTY_SMOKE_RAD_MIN_PX = 2.0f;
+		static constexpr float ARTY_SMOKE_RAD_GROW_PX = 6.2f;
+		static constexpr float ARTY_SMOKE_A = 0.34f;
+		static constexpr float JUGG_SMOKE_RAD_MIN_PX = 1.6f;
+		static constexpr float JUGG_SMOKE_RAD_GROW_PX = 4.8f;
+		static constexpr float JUGG_SMOKE_A = 0.28f;
+		static constexpr float ARTY_BODY_LEN_PX = 7.0f;
+		static constexpr float ARTY_BODY_TAIL_PX = 2.0f;
+		static constexpr float ARTY_BODY_HALF_W_PX = 1.6f;
+		static constexpr float JUGG_BODY_LEN_PX = 5.4f;
+		static constexpr float JUGG_BODY_TAIL_PX = 1.6f;
+		static constexpr float JUGG_BODY_HALF_W_PX = 1.25f;
+		static constexpr float ARTY_TRACER_LEN_PX = 18.0f;
+		static constexpr float ARTY_TRACER_HALF_W_PX = 1.35f;
+		static constexpr float ARTY_BASE_GLOW_PX = 5.0f;
+		static constexpr float JUGG_TRACER_LEN_PX = 14.0f;
+		static constexpr float JUGG_TRACER_HALF_W_PX = 1.05f;
+		static constexpr float JUGG_BASE_GLOW_PX = 3.8f;
+		static constexpr float ARTY_SHADOW_PX = 5.5f;
+		static constexpr float JUGG_SHADOW_PX = 4.2f;
+		static constexpr float SHADOW_A = 0.34f;
+		static constexpr float SHADOW_ALT_SCALE_LEPTONS = 900.0f;
+		static constexpr float ARTY_LIGHT_REACH_LEPTONS = 180.0f;
+		static constexpr float ARTY_LIGHT_STRENGTH = 0.24f;
+		static constexpr float JUGG_LIGHT_REACH_LEPTONS = 140.0f;
+		static constexpr float JUGG_LIGHT_STRENGTH = 0.18f;
+	}
 	namespace Tib {
 		static constexpr int MAX_MOTES = 9600;				// Motes a frame (4x cap; was 800 with a third of the motes per cell).
 		static constexpr float MOTE_PER_CELL = 2.6f;		// Motes per cell at full growth, x richness (was 0.55 + 0.5 above richness 0.85: about 1.05). Fine drifting shimmer, not a few blobs.
@@ -582,17 +654,6 @@ namespace ShaderFxLook {
 		static constexpr float BURST_FLIGHT_MIN_S = 0.8f, BURST_FLIGHT_MAX_S = 1.25f;
 		static constexpr int BURST_DUST = 9;				// A ring of dust puffs blown out at the break-out.
 		static constexpr float BURST_DUST_S = 1.3f, BURST_DUST_A = 0.36f, BURST_DUST_REACH_K = 2.1f;
-		// Heave behind a unit travelling underground (faint: a low swell and a crack, the odd puff and pebbles).
-		static constexpr int HEAVE_POOL = 768;
-		static constexpr int HEAVE_EVERY = 3;				// Game frames between marks per unit.
-		static constexpr float HEAVE_MIN_SPEED = 1.0f;		// Leptons per game frame.
-		static constexpr float HEAVE_S = 2.2f;
-		static constexpr float HEAVE_HALF_K = 0.55f;		// Swell half width, in W.
-		static constexpr float HEAVE_H_K = 0.26f;			// Swell height, in W.
-		static constexpr float HEAVE_A = 0.34f;
-		static constexpr float HEAVE_CRACK_K = 0.8f, HEAVE_CRACK_A = 0.22f;
-		static constexpr int HEAVE_PUFF_EVERY = 4;			// One mark in this many puffs a little dust.
-		static constexpr float HEAVE_PUFF_A = 0.22f;
 	}
 	// Visceroid slime trail: ground marks left by moving small and large visceroids.
 	namespace Slime {
@@ -888,14 +949,14 @@ namespace ShaderFxLook {
 		static constexpr float NOZZLE_SHARE = 0.70f;		// Each of the two flames' strength over one flame's, so the stream is not twice as bright.
 		static constexpr int MAX_SMOKE = 192;				// Flames that send up a wisp of smoke a frame.
 		static constexpr float SMOKE_CYCLE_S = 2.2f, SMOKE_A = 0.16f, SMOKE_RISE_PX = 26.0f;
-		// A burning tree (treeburn.h): the burn is drawn on its sprite as char, no flames; above the crown, drifting embers and smoke.
+		// A burning tree (treeburn.h): char, preheat, fissures and embers on its sprite; silhouette-advected flames in an expanded non-depth pass; embers, heat shimmer and smoke above.
 		static constexpr int TREE_EMBERS = 8;				// Embers drifting off one tree at full fire (motion: treeburn.h Ember_At).
 		static constexpr float TREE_EMBER_LIFE_S = 3.4f;		// An ember's life, seconds ...
 		static constexpr float TREE_EMBER_PX = 3.2f;			// ... its glow's radius, view pixels ...
 		static constexpr float TREE_EMBER_A = 0.80f;			// ... and strength ...
 		static constexpr float TREE_EMBER_HALO = 2.6f, TREE_EMBER_HALO_A = 0.30f;	// ... and its glow's halo: radius over its own, strength.
 		static constexpr float TREE_EMBER_BREATH = 0.45f, TREE_EMBER_BREATH_RATE = 0.45f;	// Slow, deep breathing of its glow (fs_cfx.sc mote p0 / p1).
-		static constexpr float TREE_SMOKE_SHARE = 0.30f;		// Smoke puff half size over the crown's width.
+		static constexpr float TREE_SMOKE_SHARE = 0.36f;		// Smoke puff half size over the crown's width.
 		static constexpr float TREE_DEPTH_MARGIN = 3.0f;		// A tree's ember or smoke sorts this far in front of its own tree at its own row (the tree's depth is rounded to 3).
 		static constexpr int MAX_TREE_FLAMES = 16384;			// Tree ember quads a frame (counted apart from MAX_FLAMES; a forest fire of 1000 trees).
 		static constexpr float RAIN_SHRINK = 0.30f;			// Share of a flame's size and strength falling rain takes away (the look; raindouse.h is the rule).
@@ -969,6 +1030,9 @@ namespace ShaderFX {
 	// ParticleClass::Draw_It, GPU world view: a railgun coil particle drawn as a soft glow (true)
 	// instead of one pixel. rgb 0..255 as the CPU computed it (fade included).
 	bool Rail_Particle(ParticleClass const & particle, int red, int green, int blue);
+	// ParticleClass::Draw_It, GPU world view: a spark particle drawn as a velocity-stretched hot
+	// tracer streak and glow (true) instead of a 1-px pixel plot. Optional rgb 0..255 (-1 to derive).
+	bool Spark_Particle(ParticleClass const & particle, int red = -1, int green = -1, int blue = -1);
 
 	// TechnoClass::Fire_At, after the shot: remembers it for the muzzle flash, tracers and barrel
 	// smoke (render-only; nothing when the GPU world view is off or the firer is not seen).
@@ -978,10 +1042,91 @@ namespace ShaderFX {
 	bool Weapon_Fired(TechnoClass const & firer, WeaponTypeClass const & weapon, Coord const & muzzle, Coord const & target, bool * flash_drawn = nullptr);
 	// AnimClass::Draw_It: a firing flash marked by Fire_At (AnimClass::Is_Gpu_Muzzle) is left out (true) on GPU frames.
 	bool Replaces_Muzzle_Anim(AnimClass const & anim);
+	// AnimClass::Draw_It: a Hover MLRS rocket trailer marked by BulletClass::AI (AnimClass::Is_Gpu_Trailer) is left out (true) on GPU frames.
+	bool Replaces_Trailer_Anim(AnimClass const & anim);
 	// Forgets every remembered event (new scenario, load).
 	void Clear(void);
-	// The bullet's glow is drawn here (plasma bolts): combatfx.cpp leaves its own tracer glow out.
+	// The bullet's glow is drawn here (plasma bolts, EMP balls, Hover MLRS rockets, 155mm/Jugg90mm shells): combatfx.cpp leaves its own tracer glow out.
 	bool Draws_Bullet(BulletClass const * bullet);
+	// BulletClass::AI: true when GPU trails replace this projectile's discrete smoke trailers.
+	bool Tracks_Bullet_Trailer(BulletClass const & bullet);
+	// BulletClass::Draw_It: true when the GPU shader replaces the projectile's 2D sprite and shadow.
+	bool Replaces_Bullet_Sprite(BulletClass const & bullet);
+
+	// Pure projectile shader classification (0 = none, 1 = Artillery 155mm / Ballistic, 2 = Juggernaut Jugg90mm / Ballistic2).
+	// Evaluates projectile name, weapon name, and firer identity (covering both RTTI_UNIT and deployed RTTI_BUILDING).
+	inline bool Shell_Name_Equals(char const * a, char const * b)
+	{
+		if (a == nullptr || b == nullptr) {
+			return false;
+		}
+		while (*a != '\0' && *b != '\0') {
+			char ca = *a++;
+			char cb = *b++;
+			if (ca >= 'A' && ca <= 'Z') ca = static_cast<char>(ca - 'A' + 'a');
+			if (cb >= 'A' && cb <= 'Z') cb = static_cast<char>(cb - 'A' + 'a');
+			if (ca != cb) {
+				return false;
+			}
+		}
+		return *a == *b;
+	}
+
+	inline int Classify_Shell(
+		char const * bullet_name,
+		bool invisible,
+		bool arcing,
+		bool is_unit,
+		bool is_building,
+		char const * firer_ini,
+		bool is_artillery_building,
+		bool is_juggernaut_building,
+		bool deploys_artillery,
+		bool deploys_juggernaut,
+		char const * weapon_ini)
+	{
+		if (invisible) {
+			return 0;
+		}
+		if (Shell_Name_Equals(bullet_name, "Ballistic")) {
+			return 1;
+		}
+		if (Shell_Name_Equals(bullet_name, "Ballistic2")) {
+			return 2;
+		}
+		if (!arcing) {
+			return 0;
+		}
+		if (Shell_Name_Equals(weapon_ini, "155mm")) {
+			return 1;
+		}
+		if (Shell_Name_Equals(weapon_ini, "Jugg90mm")) {
+			return 2;
+		}
+		if (is_building) {
+			if (is_artillery_building || Shell_Name_Equals(firer_ini, "GAARTY")) {
+				return 1;
+			}
+			if (is_juggernaut_building || Shell_Name_Equals(firer_ini, "DJUGG")) {
+				return 2;
+			}
+		}
+		if (is_unit) {
+			if (deploys_artillery || Shell_Name_Equals(firer_ini, "ART2")) {
+				return 1;
+			}
+			if (deploys_juggernaut || Shell_Name_Equals(firer_ini, "JUGG")) {
+				return 2;
+			}
+		}
+		return 0;
+	}
+
+	// Surface particle/track/wake emitters must stay quiet while a unit is underground or buried below terrain.
+	inline bool Is_Underground_Or_Buried(bool underground_layer, int height_agl)
+	{
+		return underground_layer || height_agl < 0;
+	}
 
 	/*
 	 * Group C. Explosion_Damage (combat.cpp) around each Take_Damage: Hit_Prepare captures what
@@ -1050,10 +1195,29 @@ namespace ShaderFX {
 	void Dig_Event(Coord const & at, int kind, TechnoClass const * unit);
 	// AnimClass::Draw_It: the DIG sprite is left out (true) on GPU frames because the dirt effect draws it.
 	bool Replaces_Dig_Anim(void);
-	// AnimClass::Draw_It: a Wake sprite spawned beside a unit that has a shader wake (hull, hover or levitating craft over water) is left out (true) on GPU frames.
+	// AnimClass::Draw_It: a Wake sprite spawned beside a unit that has a shader wake (hull, hover or levitating craft over water)
+	// or remaining WAKE1/WAKE2 ripple is left out (true) on GPU frames and drawn procedurally.
 	bool Replaces_Wake_Anim(AnimClass const & anim);
+	// True when ShaderFX ion blasts replace IONBEAM / RING1 sprites.
+	bool Replaces_Ion_Blast(void);
+	// True when Firestorm wall GPU curtain suppresses Firestorm wall sprites.
+	bool Replaces_Firestorm_Anim(AnimClass const & anim);
+	// AnimClass::Draw_It: replaces remaining smoke/steam, water splash, Firestorm, Ion, EMP, shock ring,
+	// drop-pod landing, Tiberium twinkle, blossom spore, and vein attack sprites cleanly with GPU shaders.
+	bool Replaced_Anim(AnimClass const & anim, int zadjust = 0);
+	// UnitClass::Draw_It: replaces HARVESTR.SHP crystal scoop overlay with GPU crystal dust/sparks/glints.
+	bool Harvester_Scoop(UnitClass const & harvester, Coord const & scoop_coord, int zadjust);
+	// InfantryClass::Draw_It / DropPodLocomotionClass: records active descending pods and touchdown flashes.
+	void Drop_Pod_Track(InfantryClass const & pod);
+	void Drop_Pod_Land(Coord const & coord);
 	// hoverfx.cpp Draw_Ground_Effect, GPU world view: the air cushion drawn here (true) at view
 	// pixel (vx, vy) with the caller's own water / moving / facing / strength.
 	// radius_scale shrinks the patch (the amphibious wake draws it from Render, not from hover code).
 	bool Hover_Cushion(float vx, float vy, bool water, bool moving, int dir8, unsigned seed, float strength, float radius_scale = 1.0f);
+
+	// Map crates: GPU-side appear beam, disappear mist, capture burst, and scenario reset cleanup.
+	void Crate_Appear(Coord const & coord, Cell const & cell);
+	void Crate_Disappear(Coord const & coord, Cell const & cell);
+	void Crate_Capture(Coord const & coord, int crate_type, bool is_silver);
+	void Crate_Clear(void);
 }

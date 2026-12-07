@@ -107,7 +107,7 @@ for _p in (AUDIO_TOOLS, MIXREAD_DIR):
 	if _p not in sys.path:
 		sys.path.insert(0, _p)
 
-RULES_FILES = ['rules.ini', 'firestrm.ini', 'YRPARITY.INI']
+RULES_FILES = ['rules.ini', 'firestrm.ini', 'YRPARITY.INI', 'HTOL.INI']
 TYPE_LISTS = [('InfantryTypes', 'infantry'), ('VehicleTypes', 'vehicle'), ('AircraftTypes', 'aircraft'), ('BuildingTypes', 'building')]
 WEAPON_KEYS = ['Primary', 'Secondary', 'Elite', 'EliteSecondary', 'OccupyWeapon', 'EliteOccupyWeapon', 'DeathWeapon']
 
@@ -128,6 +128,13 @@ SLOT_LABELS = OrderedDict([
 ])
 KEY_SLOT_RE = re.compile(r'^k:[A-Za-z0-9_]{1,40}$')   # one rules key that takes sound names; the item says which
 CHATTER_EVENT = {'select': 'Select', 'move': 'Move', 'attack': 'Attack'}
+CHATTER_EVENT_NAMES = frozenset({
+	'SELECT', 'SELECTALERT', 'SELECTCOMBAT', 'PRODUCED', 'MOVE', 'GROUPMOVE', 'ATTACK', 'GROUPATTACK',
+	'ESCORT', 'GARRISON', 'CAPTURE', 'ENEMYSPOTTED', 'FIGHTING', 'UNDERFIRE', 'NEEDBACKUP', 'FRIENDLYFIRE',
+	'ALLYDOWN', 'KILL', 'KILLVEHICLE', 'KILLSTRUCTURE', 'KILLSTREAK', 'KILLSTEALTH', 'KILLBURN', 'KILLCHEM',
+	'CRUSH', 'PROMOTED', 'IDLE', 'IDLEALERT', 'ALERTOVER', 'COMBATOVER', 'IDLEDAMAGED', 'PANIC',
+	'BOMBINGRUN', 'DEPLOY',
+})
 AUDIO_EXT = {'.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.flac': 'audio/flac'}
 
 
@@ -528,16 +535,36 @@ class Library:
 			self._chatter_words = words
 		return self._chatter_words
 
-	def listing(self, root):
+	def listing(self, root, excluded_clips=None, include_excluded=True):
 		with self.lock:
 			if root in self.listings:
-				return self.listings[root]
-			root_lock = self.root_locks.setdefault(root, threading.Lock())
-		with root_lock:
-			with self.lock:
-				if root in self.listings:
-					return self.listings[root]
-			return self._listing(root)
+				rows = self.listings[root]
+			else:
+				rows = None
+				root_lock = self.root_locks.setdefault(root, threading.Lock())
+		if rows is None:
+			with root_lock:
+				with self.lock:
+					rows = self.listings.get(root)
+				if rows is None:
+					rows = self._listing(root)
+		if root != 'chatter' or excluded_clips is None:
+			return rows
+		excl = excluded_clip_set(excluded_clips)
+		if not excl:
+			return rows
+		out = []
+		for r in rows:
+			is_ex = bool(r.get('f') and is_clip_excluded(excl, r['f'], r['p']))
+			if is_ex and not include_excluded:
+				continue
+			if is_ex:
+				row = dict(r)
+				row['excluded'] = True
+				out.append(row)
+			else:
+				out.append(r)
+		return out
 
 	def _listing(self, root):
 		if root == 'stock':
@@ -682,12 +709,16 @@ class GameData:
 		self.sources = []
 		self.vox_rows = []
 		self.vox_audio = {}
+		self.excluded_clips = {}
+		self.raw_voicesets = OrderedDict()
+		self.voicesets = OrderedDict()
 
 	def path(self, name):
 		return game_path(self.sun, name)
 
-	def load(self, library):
+	def load(self, library, excluded_clips=None):
 		self.library = library
+		self.excluded_clips = excluded_clip_set(excluded_clips)
 		layers = []
 		for f in RULES_FILES:
 			p = self.path(f)
@@ -735,20 +766,63 @@ class GameData:
 
 	# -- chatter
 	def _voicesets(self):
-		self.voicesets = OrderedDict()
+		self.raw_voicesets = OrderedDict()
 		for name in self.chatter.section('VoiceSets').values():
 			kv = self.chatter.section(name)
 			events = OrderedDict()
 			for k, v in kv.items():
 				key = self.chatter.keynames.get((name.upper(), k), k)
-				if key.split('.')[0] in ('Speaker', 'Side', 'Level'):
+				base = key.split('.')[0]
+				if base.upper() not in CHATTER_EVENT_NAMES:
+					continue
+				if base.upper() == 'IDLE' and v.strip().lower() in ('yes', 'no', 'true', 'false'):
 					continue
 				refs = []
 				for tok in split_list(v):
 					sample = tok.split(':')[0].strip()
 					refs.append('chatter:%s/%s.wav' % (name, sample))
-				events.setdefault(key.split('.')[0], []).extend(refs)
-			self.voicesets[name] = {'side': kv.get('SIDE', ''), 'speaker': kv.get('SPEAKER', ''), 'events': events}
+				if refs:
+					events.setdefault(base, []).extend(refs)
+			self.raw_voicesets[name] = {'side': kv.get('SIDE', ''), 'speaker': kv.get('SPEAKER', ''), 'events': events}
+		self._filter_voicesets()
+
+	def _filter_voicesets(self):
+		self.voicesets = OrderedDict()
+		for name, data in self.raw_voicesets.items():
+			events = OrderedDict()
+			for ev, refs in data['events'].items():
+				kept = [r for r in refs if not is_clip_excluded(self.excluded_clips, name, r)]
+				if kept:
+					events[ev] = kept
+			self.voicesets[name] = {'side': data['side'], 'speaker': data['speaker'], 'events': events}
+
+	def _chatter_extra(self, type_id, slot):
+		extra = []
+		for side, prof in self.chatter_profiles(type_id):
+			for sname, w in self.profiles[prof]['sets']:
+				for r in self.voicesets.get(sname, {}).get('events', {}).get(CHATTER_EVENT[slot], []):
+					if r not in extra:
+						extra.append(r)
+		return extra
+
+	def apply_excluded_clips(self, excluded_clips):
+		"""Updates filtered voice sets and unit chatter extra lists in place from an excluded_clips map or doc."""
+		self.excluded_clips = excluded_clip_set(excluded_clips)
+		self._filter_voicesets()
+		for it in getattr(self, 'items', {}).values():
+			if it.get('feature') or it.get('kind') in ('building', 'weapon'):
+				continue
+			for slot in CHATTER_EVENT:
+				s = it['slots'].get(slot)
+				if s is None:
+					continue
+				extra = self._chatter_extra(it['id'], slot)
+				if extra:
+					s['extra'] = extra
+					s['extraLabel'] = 'CHATTER.INI %s lines of its voice sets' % CHATTER_EVENT[slot]
+				else:
+					s.pop('extra', None)
+					s.pop('extraLabel', None)
 
 	def _profiles(self):
 		self.profiles = OrderedDict()
@@ -870,12 +944,7 @@ class GameData:
 						continue
 					s = {'current': cur, 'source': '%s %s=' % (self._layer_of(up, rkey), rkey)}
 					if slot in CHATTER_EVENT:
-						extra = []
-						for side, prof in self.chatter_profiles(up):
-							for sname, w in self.profiles[prof]['sets']:
-								for r in self.voicesets.get(sname, {}).get('events', {}).get(CHATTER_EVENT[slot], []):
-									if r not in extra:
-										extra.append(r)
+						extra = self._chatter_extra(up, slot)
 						if extra:
 							s['extra'] = extra
 							s['extraLabel'] = 'CHATTER.INI %s lines of its voice sets' % CHATTER_EVENT[slot]
@@ -996,10 +1065,20 @@ class GameData:
 			item['slots']['loop'] = s
 			self.items['weapon:' + w] = item
 
-	def voiceset_summary(self):
-		return OrderedDict((n, {'side': v['side'], 'label': voiceset_side_label(n, v['side']), 'speaker': v['speaker'],
-			'events': OrderedDict((e, refs) for e, refs in v['events'].items() if e in ('Select', 'Move', 'Attack', 'SelectAlert', 'GroupMove', 'GroupAttack'))})
-			for n, v in self.voicesets.items())
+	def voiceset_summary(self, excluded_clips=None):
+		excl = excluded_clip_set(excluded_clips) if excluded_clips is not None else self.excluded_clips
+		source = self.raw_voicesets if (excluded_clips is not None and hasattr(self, 'raw_voicesets')) else self.voicesets
+		out = OrderedDict()
+		for n, v in source.items():
+			events = OrderedDict()
+			for e, refs in v['events'].items():
+				if e not in ('Select', 'Move', 'Attack', 'SelectAlert', 'GroupMove', 'GroupAttack'):
+					continue
+				kept = [r for r in refs if not is_clip_excluded(excl, n, r)] if excluded_clips is not None else list(refs)
+				if kept:
+					events[e] = kept
+			out[n] = {'side': v['side'], 'label': voiceset_side_label(n, v['side']), 'speaker': v['speaker'], 'events': events}
+		return out
 
 
 def voiceset_side_label(name, side):
@@ -1022,6 +1101,91 @@ REF_RE = re.compile(r'^(stock|chatter|ambient|newsounds|buildingsounds|library|r
 
 def empty_doc():
 	return {'format': FORMAT, 'saved': None, 'items': {}}
+
+
+def clip_stem(name):
+	"""Lowercased basename without extension, for matching CHATTER.INI sample names against clip filenames."""
+	base = os.path.basename(str(name or '').strip().replace('\\', '/'))
+	return os.path.splitext(base)[0].lower()
+
+
+def canonical_clip_name(name):
+	"""Normalized clip filename (adds .wav when no audio extension is present)."""
+	base = str(name or '').strip()
+	if not base:
+		return ''
+	_, ext = os.path.splitext(base)
+	return base if ext.lower() in AUDIO_EXT else base + '.wav'
+
+
+def check_voice_set_name(vs):
+	if not isinstance(vs, str):
+		return 'voice set name must be text'
+	s = vs.strip()
+	if not s or len(s) > 128 or any(ch in s for ch in '\0\r\n/\\[]'):
+		return 'bad voice set name %r' % (vs,)
+	return None
+
+
+def check_clip_name(clip):
+	if not isinstance(clip, str):
+		return 'clip name must be text'
+	s = clip.strip()
+	if not s or len(s) > 260 or s in ('.', '..') or any(ch in s for ch in '\0\r\n/\\:'):
+		return 'bad clip name %r' % (clip,)
+	return None
+
+
+def clean_excluded_clips(raw):
+	"""Sorted, deduplicated {voiceset: [clip_filename, ...]} map from a raw dict (dropping empty lists)."""
+	if not isinstance(raw, dict):
+		return {}
+	out = {}
+	by_upper = {}
+	for vs, clips in raw.items():
+		if check_voice_set_name(vs) or not isinstance(clips, list):
+			continue
+		vs_name = vs.strip()
+		vs_key = by_upper.setdefault(vs_name.upper(), vs_name)
+		bucket = out.setdefault(vs_key, OrderedDict())
+		for c in clips:
+			if check_clip_name(c):
+				continue
+			cn = canonical_clip_name(c)
+			st = clip_stem(cn)
+			if cn and st and st not in bucket:
+				bucket[st] = cn
+	return {vs: sorted(out[vs].values(), key=str.lower) for vs in sorted(out, key=str.lower) if out[vs]}
+
+
+def excluded_clip_set(doc_or_map):
+	"""Case-insensitive lookup {VOICESET_UPPER: set(clip_stem_lower)} from a doc or excluded_clips dict."""
+	if not isinstance(doc_or_map, dict):
+		return {}
+	raw = doc_or_map.get('excluded_clips') if ('items' in doc_or_map or 'excluded_clips' in doc_or_map) else doc_or_map
+	if not isinstance(raw, dict):
+		return {}
+	out = {}
+	for vs, clips in raw.items():
+		if not isinstance(vs, str) or not isinstance(clips, list):
+			continue
+		stems = {clip_stem(c) for c in clips if isinstance(c, str) and c.strip()}
+		if stems:
+			out.setdefault(vs.strip().upper(), set()).update(stems)
+	return out
+
+
+def is_clip_excluded(excluded, voiceset, clip):
+	"""True when clip (filename, library ref, or stem) is excluded from voiceset."""
+	if not excluded or not voiceset or not clip:
+		return False
+	stems = excluded.get(voiceset.strip().upper())
+	if not stems:
+		return False
+	c = str(clip)
+	if ':' in c:
+		_, c = ref_split(c)
+	return clip_stem(c) in stems
 
 
 def check_doc(doc):
@@ -1051,4 +1215,24 @@ def check_doc(doc):
 				errors.append('%s: unknown slot %r' % (key, slot))
 			elif not isinstance(files, list) or len(files) > 200 or not all(isinstance(r, str) and REF_RE.match(r) for r in files):
 				errors.append('%s %s: files must be a list of library references' % (key, slot))
+	if 'excluded_clips' in doc and doc['excluded_clips'] is not None:
+		excl = doc['excluded_clips']
+		if not isinstance(excl, dict):
+			errors.append('excluded_clips must be an object')
+		elif len(excl) > 1000:
+			errors.append('too many excluded_clips voice sets')
+		else:
+			for vs, clips in excl.items():
+				err = check_voice_set_name(vs)
+				if err:
+					errors.append(err)
+					continue
+				if not isinstance(clips, list) or len(clips) > 2000:
+					errors.append('%s: excluded_clips entries must be a list' % vs)
+					continue
+				for c in clips:
+					cerr = check_clip_name(c)
+					if cerr:
+						errors.append('%s: %s' % (vs, cerr))
+						break
 	return errors

@@ -87,6 +87,7 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 		VoxType VoxCharging;
 		VoxType VoxImpatient;
 		VoxType VoxSuspend;
+		VoxType MissileLaunchedVoice;
 
 		/*
 		 * This is how long the super weapon takes to charge, expressed in game frames (the

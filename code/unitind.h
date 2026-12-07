@@ -62,4 +62,5 @@ void UnitInd_Status_Sheet(Point2D const & origin);
 bool UnitInd_Text(Point2D const & at, char const * text, unsigned rgb, float size, int align);
 
 /// Draws the ends of one edge of a selection box (both ends of it if double). The points are tactical window pixels.
-void UnitInd_Bracket(Point2D const & a, Point2D const & b, bool dbl, unsigned rgb, float alpha);
+/// When z0, z1 > 0 (world-pass depth units), ticks test against _RtWorldDepth so rear edges hide behind structures.
+void UnitInd_Bracket(Point2D const & a, Point2D const & b, bool dbl, unsigned rgb, float alpha, float z0 = 0.0f, float z1 = 0.0f);

@@ -11,6 +11,7 @@
 // Render-only: nothing here reads or writes simulation state, and nothing is read back.
 
 #include "gpulight.h"
+#include "gpurectclamp.h"
 #include "lightgrow.h"
 #include "frameprof.h"
 #include "transientbuf.h"
@@ -353,7 +354,7 @@ void Write_Light(float * dst, GpuWorldLight const & l)
 	} else if (l.Kind == GPU_LIGHT_POINT && (l.Flags & GPU_LIGHT_PANEL)) {
 		t[3][0] = l.DirX;
 		t[3][1] = l.DirY;
-		t[3][2] = 0.0f;
+		t[3][2] = l.ScreenR;
 	} else if (l.Kind == GPU_LIGHT_DISC) {
 		// Light tower pool (2026-11-15, shadows): the lamp on the tower is the shadow source.
 		t[2][1] = l.LampZ;
@@ -1510,23 +1511,19 @@ namespace {
 /// simulated HDR's energy output. The data texture and the occluder map are uploaded first if
 /// they changed. Pieces and origin are in the view's target pixels.
 /// </summary>
-void Submit_Tiles(int list, uint16_t view_id, int origin_x, int origin_y, uint16_t depth_tex_idx, uint16_t color_tex_idx,
+void Submit_Tiles(int list, std::vector<TileRun> const & tiles, uint16_t view_id, int origin_x, int origin_y, uint16_t depth_tex_idx, uint16_t color_tex_idx,
 	GpuPostRect const * pieces, int piece_count, bool energy, uint64_t state, uint32_t blend_rgba)
 {
 	if (!_Ready || !_Staged || list < 0 || list >= GPU_LIGHT_LISTS || pieces == nullptr || piece_count <= 0) {
 		return;
 	}
-	std::vector<TileRun> const & tiles = _Tiles[list];
 	int const n = int(tiles.size());
-	if (n <= 0 || n > 16000) {
+	if (n <= 0) {
 		return;
 	}
 	bgfx::TextureHandle const depth = { depth_tex_idx };
 	bgfx::TextureHandle const color = { color_tex_idx };
 	if (!bgfx::isValid(depth) || !bgfx::isValid(color)) {
-		return;
-	}
-	if (TransientBuf::Avail_Vertices(uint32_t(n) * 4u, _Layout) < uint32_t(n) * 4u || TransientBuf::Avail_Indices(uint32_t(n) * 6u) < uint32_t(n) * 6u) {
 		return;
 	}
 	if (!bgfx::isValid(_DataTex) || _DataRows < _StagedRows) {
@@ -1557,54 +1554,6 @@ void Submit_Tiles(int list, uint16_t view_id, int origin_x, int origin_y, uint16
 	bool const casters = _CastOn && list == GPU_LIGHT_WORLD && !energy
 		&& GpuSprite_Get_Atlas(&atlas_idx, &atlas_size) && atlas_size > 0;
 	int const grid_w = (_View.Width + GPU_LIGHT_TILE - 1) / GPU_LIGHT_TILE;
-
-	bgfx::TransientVertexBuffer tvb;
-	bgfx::TransientIndexBuffer tib;
-	bgfx::allocTransientVertexBuffer(&tvb, uint32_t(n) * 4u, _Layout);
-	bgfx::allocTransientIndexBuffer(&tib, uint32_t(n) * 6u);
-	LightVertex * v = reinterpret_cast<LightVertex *>(tvb.data);
-	uint16_t * idx = reinterpret_cast<uint16_t *>(tib.data);
-	for (int i = 0; i < n; ++i) {
-		TileRun const & t = tiles[size_t(i)];
-		float const x0 = float(origin_x + t.TX * GPU_LIGHT_TILE);
-		float const y0 = float(origin_y + t.TY * GPU_LIGHT_TILE);
-		float const x1 = float(origin_x + std::min((t.TX + 1) * GPU_LIGHT_TILE, _View.Width));
-		float const y1 = float(origin_y + std::min((t.TY + 1) * GPU_LIGHT_TILE, _View.Height));
-		float const first = float(t.First);
-		float const count = float(t.Count);
-		// Unit shadows of this tile (WORLD list): their first tile entry and how many.
-		float cfirst = 0.0f;
-		float ccount = 0.0f;
-		if (casters) {
-			size_t const ti = size_t(t.TY * _CastTW + t.TX);
-			if (ti < _CastCount.size()) {
-				cfirst = float(_CastFirst[ti]);
-				ccount = float(_CastCount[ti]);
-			}
-		}
-		// Buildings this tile may hold (side and height shading): first entry and count.
-		float bfirst = 0.0f;
-		float bcount = 0.0f;
-		if (_BldOn) {
-			size_t const ti = size_t(t.TY * grid_w + t.TX);
-			if (ti < _BldCount.size()) {
-				bfirst = float(_BldFirst[ti]);
-				bcount = float(_BldCount[ti]);
-			}
-		}
-		float const face = (t.Tier >= 2) ? 1.0f : 0.0f;
-		v[i * 4 + 0] = { x0, y0, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, face, 0.0f };
-		v[i * 4 + 1] = { x1, y0, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, face, 0.0f };
-		v[i * 4 + 2] = { x1, y1, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, face, 0.0f };
-		v[i * 4 + 3] = { x0, y1, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, face, 0.0f };
-		uint16_t const base = uint16_t(i * 4);
-		idx[i * 6 + 0] = uint16_t(base + 0);
-		idx[i * 6 + 1] = uint16_t(base + 1);
-		idx[i * 6 + 2] = uint16_t(base + 2);
-		idx[i * 6 + 3] = uint16_t(base + 0);
-		idx[i * 6 + 4] = uint16_t(base + 2);
-		idx[i * 6 + 5] = uint16_t(base + 3);
-	}
 
 	float const view_params[4] = { float(origin_x), float(origin_y), float(_View.Width), float(_View.Height) };
 	float const proj_params[4] = { float(_View.TacPixelX), float(_View.TacPixelY), _View.DepthBias, _View.ZPixPerLepton };
@@ -1708,7 +1657,7 @@ void Submit_Tiles(int list, uint16_t view_id, int origin_x, int origin_y, uint16
 	VoxelTc::View_Up(vox_up_y, vox_up_z);
 	float const vox_params[12] = {
 		geom ? 1.0f : 0.0f, GpuLightLook::VOX_GAIN, GpuLightLook::VOX_OBJ_GAIN, float(GPU_VOXEL_DEPTH_NEAR),
-		GpuLightLook::DIR_WRAP, GpuLightLook::DIR_FLOOR, GpuLightLook::DIR_PEAK, 1.0f,
+		GpuLightLook::DIR_WRAP, GpuLightLook::DIR_FLOOR, GpuLightLook::DIR_PEAK, 0.0f,
 		vox_up_y, vox_up_z, float(GpuLightLook::VOX_MARK), 0.0f
 	};
 	float const pool_params[4] = {
@@ -1740,20 +1689,12 @@ void Submit_Tiles(int list, uint16_t view_id, int origin_x, int origin_y, uint16
 	uint32_t const linear = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 	bool const can_soft = (list == GPU_LIGHT_WORLD && !energy && _DebugMode == 0 && bgfx::isValid(_SoftProgram));
 	bool const can_noface = bgfx::isValid(_NoFaceProgram);
-	int soft_end = 0;
-	if (can_soft) {
-		while (soft_end < n && tiles[size_t(soft_end)].Tier == 0) {
-			++soft_end;
+	auto submit_range = [&](GpuPostRect const & p, bgfx::TransientVertexBuffer const & tvb, bgfx::TransientIndexBuffer const & tib, uint32_t idx_start, uint32_t idx_count, bgfx::ProgramHandle prog) {
+		int sx = 0, sy = 0, sw = 0, sh = 0;
+		if (!Clamp_NonNegative_Scissor(p.X0, p.Y0, p.X1, p.Y1, sx, sy, sw, sh)) {
+			return;
 		}
-	}
-	int noface_end = soft_end;
-	if (can_noface) {
-		while (noface_end < n && tiles[size_t(noface_end)].Tier <= 1) {
-			++noface_end;
-		}
-	}
-	auto submit_range = [&](GpuPostRect const & p, uint32_t idx_start, uint32_t idx_count, bgfx::ProgramHandle prog) {
-		bgfx::setScissor(uint16_t(p.X0), uint16_t(p.Y0), uint16_t(p.X1 - p.X0), uint16_t(p.Y1 - p.Y0));
+		bgfx::setScissor(uint16_t(sx), uint16_t(sy), uint16_t(sw), uint16_t(sh));
 		bgfx::setTexture(0, _DataSampler, _DataTex, point);
 		bgfx::setTexture(1, _DepthSampler, depth, point);
 		bgfx::setTexture(2, _ColorSampler, color, point);
@@ -1798,19 +1739,91 @@ void Submit_Tiles(int list, uint16_t view_id, int origin_x, int origin_y, uint16
 		bgfx::setState(state, blend_rgba);
 		bgfx::submit(view_id, prog);
 	};
-	for (int pi = 0; pi < piece_count; ++pi) {
-		GpuPostRect const & p = pieces[pi];
-		if (p.X0 >= p.X1 || p.Y0 >= p.Y1) {
+	int const batch_count = GpuLight_Tile_Batch_Count(n);
+	for (int bi = 0; bi < batch_count; ++bi) {
+		int batch_start = 0;
+		int batch_n = 0;
+		GpuLight_Tile_Batch_Bounds(n, bi, GPU_LIGHT_TILE_BATCH_MAX, batch_start, batch_n);
+		if (batch_n <= 0) {
 			continue;
 		}
-		if (soft_end > 0) {
-			submit_range(p, 0u, uint32_t(soft_end) * 6u, _SoftProgram);
+		if (TransientBuf::Avail_Vertices(uint32_t(batch_n) * 4u, _Layout) < uint32_t(batch_n) * 4u
+			|| TransientBuf::Avail_Indices(uint32_t(batch_n) * 6u) < uint32_t(batch_n) * 6u) {
+			break;
 		}
-		if (noface_end > soft_end) {
-			submit_range(p, uint32_t(soft_end) * 6u, uint32_t(noface_end - soft_end) * 6u, _NoFaceProgram);
+		bgfx::TransientVertexBuffer tvb;
+		bgfx::TransientIndexBuffer tib;
+		bgfx::allocTransientVertexBuffer(&tvb, uint32_t(batch_n) * 4u, _Layout);
+		bgfx::allocTransientIndexBuffer(&tib, uint32_t(batch_n) * 6u);
+		LightVertex * v = reinterpret_cast<LightVertex *>(tvb.data);
+		uint16_t * idx = reinterpret_cast<uint16_t *>(tib.data);
+		for (int i = 0; i < batch_n; ++i) {
+			TileRun const & t = tiles[size_t(batch_start + i)];
+			float const x0 = float(origin_x + t.TX * GPU_LIGHT_TILE);
+			float const y0 = float(origin_y + t.TY * GPU_LIGHT_TILE);
+			float const x1 = float(origin_x + std::min((t.TX + 1) * GPU_LIGHT_TILE, _View.Width));
+			float const y1 = float(origin_y + std::min((t.TY + 1) * GPU_LIGHT_TILE, _View.Height));
+			float const first = float(t.First);
+			float const count = float(t.Count);
+			// Unit shadows of this tile (WORLD list): their first tile entry and how many.
+			float cfirst = 0.0f;
+			float ccount = 0.0f;
+			if (casters) {
+				size_t const ti = size_t(t.TY * _CastTW + t.TX);
+				if (ti < _CastCount.size()) {
+					cfirst = float(_CastFirst[ti]);
+					ccount = float(_CastCount[ti]);
+				}
+			}
+			// Buildings this tile may hold (side and height shading): first entry and count.
+			float bfirst = 0.0f;
+			float bcount = 0.0f;
+			if (_BldOn) {
+				size_t const ti = size_t(t.TY * grid_w + t.TX);
+				if (ti < _BldCount.size()) {
+					bfirst = float(_BldFirst[ti]);
+					bcount = float(_BldCount[ti]);
+				}
+			}
+			float const face = (t.Tier >= 2) ? 1.0f : 0.0f;
+			v[i * 4 + 0] = { x0, y0, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, face, 0.0f };
+			v[i * 4 + 1] = { x1, y0, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, face, 0.0f };
+			v[i * 4 + 2] = { x1, y1, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, face, 0.0f };
+			v[i * 4 + 3] = { x0, y1, 0.0f, 0.0f, first, count, cfirst, ccount, bfirst, bcount, face, 0.0f };
+			uint16_t const base = uint16_t(i * 4);
+			idx[i * 6 + 0] = uint16_t(base + 0);
+			idx[i * 6 + 1] = uint16_t(base + 1);
+			idx[i * 6 + 2] = uint16_t(base + 2);
+			idx[i * 6 + 3] = uint16_t(base + 0);
+			idx[i * 6 + 4] = uint16_t(base + 2);
+			idx[i * 6 + 5] = uint16_t(base + 3);
 		}
-		if (noface_end < n) {
-			submit_range(p, uint32_t(noface_end) * 6u, uint32_t(n - noface_end) * 6u, _Program);
+		int soft_end = 0;
+		if (can_soft) {
+			while (soft_end < batch_n && tiles[size_t(batch_start + soft_end)].Tier == 0) {
+				++soft_end;
+			}
+		}
+		int noface_end = soft_end;
+		if (can_noface) {
+			while (noface_end < batch_n && tiles[size_t(batch_start + noface_end)].Tier <= 1) {
+				++noface_end;
+			}
+		}
+		for (int pi = 0; pi < piece_count; ++pi) {
+			GpuPostRect const & p = pieces[pi];
+			if (p.X0 >= p.X1 || p.Y0 >= p.Y1) {
+				continue;
+			}
+			if (soft_end > 0) {
+				submit_range(p, tvb, tib, 0u, uint32_t(soft_end) * 6u, _SoftProgram);
+			}
+			if (noface_end > soft_end) {
+				submit_range(p, tvb, tib, uint32_t(soft_end) * 6u, uint32_t(noface_end - soft_end) * 6u, _NoFaceProgram);
+			}
+			if (noface_end < batch_n) {
+				submit_range(p, tvb, tib, uint32_t(noface_end) * 6u, uint32_t(batch_n - noface_end) * 6u, _Program);
+			}
 		}
 	}
 }
@@ -1832,7 +1845,7 @@ void GpuLight_Submit(int list, uint16_t view_id, int origin_x, int origin_y, uin
 		rgba = (level << 24) | (level << 16) | (level << 8) | 0xFFu;
 		state = BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_FACTOR, BGFX_STATE_BLEND_INV_SRC_COLOR);
 	}
-	Submit_Tiles(list, view_id, origin_x, origin_y, depth_tex_idx, color_tex_idx, pieces, piece_count, false, state, rgba);
+	Submit_Tiles(list, _Tiles[list], view_id, origin_x, origin_y, depth_tex_idx, color_tex_idx, pieces, piece_count, false, state, rgba);
 }
 
 
@@ -1894,7 +1907,7 @@ bool GpuLight_Submit_Hdr(uint16_t energy_view, uint16_t const * bloom_views, int
 	Set_View_Ortho(energy_view, world_w, world_h);
 	bgfx::setViewMode(energy_view, bgfx::ViewMode::Sequential);
 	bgfx::touch(energy_view);
-	Submit_Tiles(GPU_LIGHT_FLASH, energy_view, 0, 0, depth_tex_idx, color_tex_idx, local, local_count, true, BGFX_STATE_WRITE_RGB, 0);
+	Submit_Tiles(GPU_LIGHT_FLASH, _Tiles[GPU_LIGHT_FLASH], energy_view, 0, 0, depth_tex_idx, color_tex_idx, local, local_count, true, BGFX_STATE_WRITE_RGB, 0);
 
 	/*
 	 * Bloom: down from the energy (over-range part only) to half, quarter, eighth and sixteenth
@@ -1937,7 +1950,7 @@ bool GpuLight_Submit_Hdr(uint16_t energy_view, uint16_t const * bloom_views, int
 /// the weather and the haze), then S + max(b - S, 0)(1 - exp(-E')) there, no blending; pixels
 /// no flash or bloom reaches are discarded and keep their colour bit for bit.
 /// </summary>
-bool GpuLight_Submit_Hdr_Resolve(uint16_t view_id, uint16_t scene_tex_idx, int origin_x, int origin_y, GpuPostRect const * pieces, int piece_count, float brightness)
+bool GpuLight_Submit_Hdr_Resolve(uint16_t view_id, uint16_t scene_tex_idx, int scene_w, int scene_h, int origin_x, int origin_y, GpuPostRect const * pieces, int piece_count, float brightness)
 {
 	if (!_HdrDrawn || pieces == nullptr || piece_count <= 0 || !bgfx::isValid(_BaseCopy)) {
 		return false;
@@ -1947,22 +1960,26 @@ bool GpuLight_Submit_Hdr_Resolve(uint16_t view_id, uint16_t scene_tex_idx, int o
 		return false;
 	}
 	_HdrDrawn = false;
-	int const rx0 = _HdrRect[0];
-	int const ry0 = _HdrRect[1];
-	int const rx1 = _HdrRect[2];
-	int const ry1 = _HdrRect[3];
-	bgfx::blit(view_id, _BaseCopy, uint16_t(rx0), uint16_t(ry0), scene, uint16_t(origin_x + rx0), uint16_t(origin_y + ry0),
-		uint16_t(rx1 - rx0), uint16_t(ry1 - ry0));
+	ClampedBlitRect blit_rect{};
+	if (!Compute_Shake_Blit_Rect(_HdrRect[0], _HdrRect[1], _HdrRect[2], _HdrRect[3], _HdrW, _HdrH, origin_x, origin_y, scene_w, scene_h, blit_rect)) {
+		return false;
+	}
+	int const crx0 = blit_rect.DstX0;
+	int const cry0 = blit_rect.DstY0;
+	int const crx1 = blit_rect.DstX0 + blit_rect.Width;
+	int const cry1 = blit_rect.DstY0 + blit_rect.Height;
+	bgfx::blit(view_id, _BaseCopy, uint16_t(crx0), uint16_t(cry0), scene, uint16_t(blit_rect.SrcX0), uint16_t(blit_rect.SrcY0),
+		uint16_t(blit_rect.Width), uint16_t(blit_rect.Height));
 
 	bgfx::TransientVertexBuffer tvb;
 	bgfx::TransientIndexBuffer tib;
 	bgfx::allocTransientVertexBuffer(&tvb, 4, _Layout);
 	bgfx::allocTransientIndexBuffer(&tib, 6);
 	LightVertex * v = reinterpret_cast<LightVertex *>(tvb.data);
-	float const x0 = float(origin_x + rx0);
-	float const y0 = float(origin_y + ry0);
-	float const x1 = float(origin_x + rx1);
-	float const y1 = float(origin_y + ry1);
+	float const x0 = float(origin_x + crx0);
+	float const y0 = float(origin_y + cry0);
+	float const x1 = float(origin_x + crx1);
+	float const y1 = float(origin_y + cry1);
 	v[0] = { x0, y0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 	v[1] = { x1, y0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 	v[2] = { x1, y1, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
@@ -1983,11 +2000,8 @@ bool GpuLight_Submit_Hdr_Resolve(uint16_t view_id, uint16_t scene_tex_idx, int o
 	uint32_t const lin = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 	for (int pi = 0; pi < piece_count; ++pi) {
 		GpuPostRect const & p = pieces[pi];
-		int const sx0 = std::max(p.X0, origin_x + rx0);
-		int const sy0 = std::max(p.Y0, origin_y + ry0);
-		int const sx1 = std::min(p.X1, origin_x + rx1);
-		int const sy1 = std::min(p.Y1, origin_y + ry1);
-		if (sx0 >= sx1 || sy0 >= sy1) {
+		int sx0 = 0, sy0 = 0, sx1 = 0, sy1 = 0;
+		if (!Clamp_Scissor_Rect(p.X0, p.Y0, p.X1, p.Y1, origin_x + crx0, origin_y + cry0, std::min(origin_x + crx1, scene_w), std::min(origin_y + cry1, scene_h), sx0, sy0, sx1, sy1)) {
 			continue;
 		}
 		bgfx::setScissor(uint16_t(sx0), uint16_t(sy0), uint16_t(sx1 - sx0), uint16_t(sy1 - sy0));

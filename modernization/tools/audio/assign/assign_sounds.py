@@ -82,7 +82,8 @@ class State:
 		self.reload()
 
 	def reload(self):
-		self.game = A.GameData(self.sun, self.archives).load(self.library)
+		doc = self.load_doc()
+		self.game = A.GameData(self.sun, self.archives).load(self.library, doc.get('excluded_clips'))
 
 	def load_doc(self):
 		try:
@@ -101,6 +102,29 @@ class State:
 		except OSError:
 			return 'none'
 
+	def _write_doc(self, clean):
+		"""Writes clean to out_path atomically, keeping a history copy at most once per HISTORY_EVERY. Caller holds self.lock."""
+		os.makedirs(os.path.dirname(self.out_path), exist_ok=True)
+		now = time.time()
+		if os.path.isfile(self.out_path) and now - self.last_history >= HISTORY_EVERY:
+			os.makedirs(self.history_dir, exist_ok=True)
+			stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+			shutil.copy2(self.out_path, os.path.join(self.history_dir, 'assignments.%s.json' % stamp))
+			self.last_history = now
+		tmp = self.out_path + '.tmp'
+		try:
+			with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+				json.dump(clean, f, indent=1, ensure_ascii=False)
+				f.write('\n')
+			os.replace(tmp, self.out_path)
+		except BaseException:
+			try:
+				if os.path.exists(tmp):
+					os.remove(tmp)
+			except OSError:
+				pass
+			raise
+
 	def save_doc(self, doc, rev):
 		errors = A.check_doc(doc)
 		if errors:
@@ -108,6 +132,11 @@ class State:
 		with self.lock:
 			if rev != self.rev():
 				return 409, {'ok': False, 'errors': ['assignments.json changed on disk since this page loaded it; reload the page']}
+			disk_doc = self.load_doc()
+			if 'excluded_clips' in doc:
+				excl = A.clean_excluded_clips(doc.get('excluded_clips'))
+			else:
+				excl = A.clean_excluded_clips(disk_doc.get('excluded_clips'))
 			clean = {'format': A.FORMAT, 'saved': datetime.datetime.now().isoformat(timespec='seconds'), 'items': {}}
 			for key in sorted(doc['items']):
 				it = doc['items'][key]
@@ -119,25 +148,66 @@ class State:
 				known = self.game.items.get(key)
 				clean['items'][key] = {'kind': known['kind'] if known else '?', 'name': known['name'] if known else '',
 					'note': note, 'done': done, 'slots': slots}
-			os.makedirs(os.path.dirname(self.out_path), exist_ok=True)
-			now = time.time()
-			if os.path.isfile(self.out_path) and now - self.last_history >= HISTORY_EVERY:
-				os.makedirs(self.history_dir, exist_ok=True)
-				stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
-				shutil.copy2(self.out_path, os.path.join(self.history_dir, 'assignments.%s.json' % stamp))
-				self.last_history = now
-			tmp = self.out_path + '.tmp'
-			with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
-				json.dump(clean, f, indent=1, ensure_ascii=False)
-				f.write('\n')
-			os.replace(tmp, self.out_path)
+			if excl:
+				clean['excluded_clips'] = excl
+			self._write_doc(clean)
+			self.game.apply_excluded_clips(excl)
 			return 200, {'ok': True, 'rev': self.rev(), 'doc': clean}
+
+	def set_voice_set_clip(self, voiceset, clip, excluded):
+		"""Thread-safe read-modify-atomic-write toggle for one voice-set clip in excluded_clips."""
+		err = A.check_voice_set_name(voiceset) or A.check_clip_name(clip)
+		if err:
+			return 422, {'ok': False, 'error': err}
+		if not isinstance(excluded, bool):
+			return 422, {'ok': False, 'error': 'excluded must be true or false'}
+		vs_in = voiceset.strip()
+		clip_name = A.canonical_clip_name(clip)
+		stem = A.clip_stem(clip_name)
+		if not stem:
+			return 422, {'ok': False, 'error': 'bad clip name %r' % (clip,)}
+		with self.lock:
+			doc = self.load_doc()
+			excl = A.clean_excluded_clips(doc.get('excluded_clips'))
+			known_vs = {k.upper(): k for k in getattr(self.game, 'raw_voicesets', self.game.voicesets)}
+			existing_vs = {k.upper(): k for k in excl}
+			vs_key = known_vs.get(vs_in.upper()) or existing_vs.get(vs_in.upper()) or vs_in
+			cur = []
+			for k in list(excl):
+				if k.upper() == vs_key.upper():
+					cur.extend(excl.pop(k))
+			kept = [c for c in cur if A.clip_stem(c) != stem]
+			if excluded:
+				kept.append(clip_name)
+			if kept:
+				excl[vs_key] = sorted(kept, key=str.lower)
+			clean = dict(doc)
+			clean['format'] = doc.get('format') or A.FORMAT
+			clean['saved'] = datetime.datetime.now().isoformat(timespec='seconds')
+			clean['items'] = doc.get('items', {})
+			if excl:
+				clean['excluded_clips'] = {k: excl[k] for k in sorted(excl, key=str.lower)}
+			else:
+				clean.pop('excluded_clips', None)
+			self._write_doc(clean)
+			self.game.apply_excluded_clips(excl)
+			return 200, {
+				'ok': True,
+				'rev': self.rev(),
+				'voiceset': vs_key,
+				'clip': clip_name,
+				'excluded': excluded,
+				'excluded_clips': clean.get('excluded_clips', {}),
+				'voiceset_summary': self.game.voiceset_summary().get(vs_key),
+				'doc': clean,
+			}
 
 	def export(self):
 		"""Writes the proposed INI fragment of the saved assignments file to a dated file beside it; returns (path, text)."""
 		import apply_assignments
 		with self.lock:
 			doc = self.load_doc()
+			self.game.apply_excluded_clips(doc.get('excluded_clips'))
 			text = apply_assignments.export_text(doc, self.sun, self.game)
 			folder = os.path.dirname(self.out_path)
 			os.makedirs(folder, exist_ok=True)
@@ -285,21 +355,27 @@ class Handler(BaseHTTPRequestHandler):
 					page = f.read().replace('__ASSIGN_TOKEN__', st.token).encode('utf-8')
 				return self.send_bytes(page, 'text/html; charset=utf-8', head=head)
 			if parts == ['api', 'items']:
-				g = st.game
-				return self.send_json({'items': list(g.items.values()), 'slotLabels': A.SLOT_LABELS,
-					'kinds': F.FEATURE_KINDS, 'sources': g.sources, 'archiveError': st.archives.error, 'sun': st.sun})
+				with st.lock:
+					st.game.apply_excluded_clips(st.load_doc().get('excluded_clips'))
+					g = st.game
+					payload = {'items': list(g.items.values()), 'slotLabels': A.SLOT_LABELS,
+						'kinds': F.FEATURE_KINDS, 'sources': g.sources, 'archiveError': st.archives.error, 'sun': st.sun}
+				return self.send_json(payload)
 			if parts == ['api', 'links']:
 				url, running = other_tool_url('caption-review', CAPTION_DEFAULT)
 				return self.send_json({'url': url, 'running': running, 'label': 'Caption review'})
 			if parts == ['api', 'voicesets']:
-				return self.send_json({'voicesets': st.game.voiceset_summary()})
+				with st.lock:
+					excl = st.load_doc().get('excluded_clips')
+					return self.send_json({'voicesets': st.game.voiceset_summary(excl)})
 			if parts == ['api', 'roots']:
 				return self.send_json({'roots': [{'id': k, 'label': v[0], 'path': v[1] or ('OpenTS-src/code/vox.hh (names only)' if k == 'vox' else 'TIBSUN.MIX, expand01.mix'),
 					'exists': k in ('stock', 'vox') or bool(v[1] and os.path.isdir(v[1]))} for k, v in st.library.roots.items()]})
 			if len(parts) == 3 and parts[:2] == ['api', 'library']:
 				if parts[2] not in st.library.roots:
 					return self.fail(404, 'unknown library')
-				return self.send_json({'root': parts[2], 'files': st.library.listing(parts[2])})
+				excl = st.load_doc().get('excluded_clips') if parts[2] == 'chatter' else None
+				return self.send_json({'root': parts[2], 'files': st.library.listing(parts[2], excluded_clips=excl)})
 			if len(parts) >= 4 and parts[:2] == ['api', 'audio']:
 				root, rel = parts[2], '/'.join(parts[3:])
 				got = st.audio(root, rel)
@@ -312,8 +388,10 @@ class Handler(BaseHTTPRequestHandler):
 				return self.send_json({'doc': st.load_doc(), 'rev': st.rev(), 'path': st.out_path})
 			if parts == ['api', 'preview']:
 				import apply_assignments
-				doc = st.load_doc()
-				text = apply_assignments.plan_text(doc, st.sun, st.game)
+				with st.lock:
+					doc = st.load_doc()
+					st.game.apply_excluded_clips(doc.get('excluded_clips'))
+					text = apply_assignments.plan_text(doc, st.sun, st.game)
 				return self.send_json({'text': text})
 			return self.fail(404, 'not found')
 		except (ConnectionError, BrokenPipeError):
@@ -367,6 +445,33 @@ class Handler(BaseHTTPRequestHandler):
 			if not isinstance(body, dict):
 				return self.fail(400, 'expected {"id": ..., "status": ...}')
 			code, result = self.state.set_proposal(str(body.get('id', '')), str(body.get('status', '')), str(body.get('note', ''))[:500])
+			return self.send_json(result, code)
+		if parts == ['api', 'voice_set_clip']:
+			try:
+				length = int(self.headers.get('Content-Length') or 0)
+				body = json.loads(self.rfile.read(length).decode('utf-8')) if 0 < length < 100000 else None
+			except (ValueError, UnicodeDecodeError):
+				body = None
+			if not isinstance(body, dict):
+				return self.fail(400, 'expected {"voiceset": ..., "clip": ..., "excluded": true|false}')
+			vs = body.get('voiceset') if 'voiceset' in body else (body.get('voice_set') if 'voice_set' in body else body.get('set'))
+			clip = body.get('clip')
+			if (vs is None or clip is None) and isinstance(body.get('ref'), str):
+				ref = body['ref']
+				if ref.startswith('chatter:') and '/' in ref[8:]:
+					vs, clip = ref[8:].split('/', 1)
+			if 'excluded' in body:
+				excluded = body.get('excluded')
+			elif body.get('action') in ('exclude', 'remove'):
+				excluded = True
+			elif body.get('action') in ('restore', 'include'):
+				excluded = False
+			else:
+				excluded = None
+			try:
+				code, result = self.state.set_voice_set_clip(vs, clip, excluded)
+			except Exception as exc:
+				return self.fail(500, '%s: %s' % (type(exc).__name__, exc))
 			return self.send_json(result, code)
 		if parts == ['api', 'export']:
 			try:

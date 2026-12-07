@@ -381,7 +381,12 @@ bool UnitTypeClass::Read_INI(CCINIClass const & ini)
 		/*
 		**	If this unit can drive over walls, then mark it as recognizing the crusher zone.
 		*/
-		if (Speed == SPEED_NONE) {
+		if (ini.Is_Present(Name(), "SpeedType")) {
+			IsSpeedTypeExplicit = true;
+		}
+		if (!IsSpeedTypeExplicit && Locomotor == CLSID_ShipLocomotion) {
+			Speed = SPEED_FLOAT;
+		} else if (Speed == SPEED_NONE) {
 			Speed = IsCrusher ? SPEED_TRACK : SPEED_WHEEL;
 		}
 

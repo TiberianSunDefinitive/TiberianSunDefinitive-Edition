@@ -51,6 +51,15 @@ enum MapSizeType {
 	MAPSIZE_FIRST = 0,
 };
 
+enum SymmetryType {
+	SYMMETRY_NONE,
+	SYMMETRY_ROT180,
+	SYMMETRY_4WAY,
+	SYMMETRY_COUNT,
+
+	SYMMETRY_FIRST = 0,
+};
+
 
 class MapRegionClass
 {
@@ -358,6 +367,7 @@ class MapSeedClass : public LoadOptionsClass
 		void Fixup_Settings(void);
 		void Fixup_WDT_Settings(void);
 		void Clamp_Setting(int & setting, int min, int max, bool use_midpoint) const;
+		static int Default_Symmetry_For_Players(int num_players);
 
 	public:
 		/*
@@ -467,6 +477,12 @@ class MapSeedClass : public LoadOptionsClass
 		 * set. A crowded map, or one with few contestable sectors, simply ends up with fewer.
 		 */
 		int TechStructures;
+
+		/*
+		 * Layout symmetry mode (SymmetryType): Off, 180-degree rotation, or 4-way.
+		 * Placed before UseTransitions so the multiplayer digest covers it.
+		 */
+		int Symmetry;
 
 		/*
 		 * If the map is to be dotted with neutral capturable tech structures, then this flag
@@ -600,6 +616,7 @@ class MapGeneratorClass
 		static bool Can_Place_Paved_Road_Junction(Rect & rect);
 		static bool Can_Place_Misc_Pavement(Rect const & rect);
 		static bool Find_Dirt_Road_Tile(FacingType facing, Cell const & target_cell, int max_connections, IsometricTileType & out_ittype, Cell & out_origin, int & out_link_index);
+		static bool Try_Place_Narrow_Dirt_Road_Bridge(Cell const & start_l0, FacingType dir, Rect * out_bridge = NULL);
 		static void Place_Tile(IsometricTileType ittype, const Cell & cell, int region = -1, int height = -1);
 		static bool Can_Place_Tile(IsometricTileType ittype, Cell const & cell, bool collision, bool in_map);
 		static void Remove_Tile(IsometricTileType ittype, Cell const & cell);
@@ -694,7 +711,7 @@ inline bool My_In_Radar(Cell const &cell)
 void Do_Random_Map(HWND, bool (*callback)());
 
 // Raise whenever the generator's output for a given seed changes, so cached previews of generated maps are rebuilt.
-int const RMG_OUTPUT_REVISION = 3;
+int const RMG_OUTPUT_REVISION = 4;
 
 // Generates the map RandomMapGen.SeedData describes and writes its full-colour preview with start
 // markers to path (MapPreviewClass::Write_Raw). Nothing else is written; RandMap.img and the rmcache stay as they were.

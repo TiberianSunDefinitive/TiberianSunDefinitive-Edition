@@ -783,6 +783,9 @@ void EventClass::Execute(void)
 		case ARCHIVE:
 			techno = Data.NavCom.Whom.As_Techno();
 			if (techno && techno->IsActive) {
+				if (techno->Mission == MISSION_DECONSTRUCTION || techno->MissionQueue == MISSION_DECONSTRUCTION) {
+					break;
+				}
 				techno->ArchiveTarget = Data.NavCom.Where.As_Abstract();
 			}
 			break;
@@ -1195,6 +1198,10 @@ void EventClass::Execute(void)
 					}
 				}
 
+				if (techno->RTTI == RTTI_UNIT && !techno->Can_Deploy_Now()) {
+					break;
+				}
+
 				if (!techno->IsOnBridge) {
 					if (!Map[(Coord const &)techno->PositionCoord].Ramp != 0 && techno->Is_On_Elevation()) {
 						break;
@@ -1579,14 +1586,24 @@ void EventClass::Execute(void)
 				Cell(Data.PavePlan.From.X, Data.PavePlan.From.Y), Cell(Data.PavePlan.To.X, Data.PavePlan.To.Y));
 			break;
 
-		// A Light Tower's mode (spotlight.h), for the sender's own tower.
+		// A Light Tower's mode (spotlight.h) or a Light Post's color (lamppost.h), for the sender's own building.
 		case LIGHT_MODE: {
 			BuildingClass * building = dynamic_cast<BuildingClass *>(Data.Stance.Whom.As_Techno());
 			if (building == NULL || !building->IsActive || building->IsInLimbo || building->Strength <= 0 || building->House != house
-				|| !building->House->Is_Human_Player() || building->BuildingLight == NULL) {
+				|| !building->House->Is_Human_Player()) {
 				break;
 			}
-			building->BuildingLight->Player_Set_Mode(Data.Stance.IsOn);
+			if (building->Class != NULL && LampPost::Is_Colorable_Post(building->Class->IniName, building->Class->LightIntensity, building->Class->IsInvisibleInGame)) {
+				if (Data.Stance.IsOn < LampPost::CYCLIC_PRESET_COUNT) {
+					building->LampColor = Data.Stance.IsOn;
+					building->Update_Light_Source_Tint();
+					DebugString("[LIGHT_MODE] frame=%d post=%d color=%d\n", (int)Frame, building->Fetch_ID(), (int)building->LampColor);
+				}
+				break;
+			}
+			if (building->BuildingLight != NULL) {
+				building->BuildingLight->Player_Set_Mode(Data.Stance.IsOn);
+			}
 			break;
 		}
 

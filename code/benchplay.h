@@ -24,3 +24,6 @@ void Benchplay_Configure(INIClass const & ini);
 
 // Called once per game frame after the simulation.
 void Benchplay_Tick(void);
+
+// Whether automated HTOL benchmark mode ([Benchmark] HtolTest=yes) is enabled.
+bool Benchplay_Is_Htol_Test(void);
