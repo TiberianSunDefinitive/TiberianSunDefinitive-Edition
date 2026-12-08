@@ -58,6 +58,7 @@
 #include "vein.h"
 #include "vox.h"
 #include "voc.h"
+#include "watersplash.h"
 
 #include <algorithm>
 #include <cmath>
@@ -233,6 +234,11 @@ int _LowPower = -1;					// Whether the player was short of power when last looke
 int _LowPowerHumHandle = -1;
 int _LowPowerHumVol = -1;
 std::vector<uint8_t> _LowPowerHumAud;
+
+unsigned long Wall_Ms(void)
+{
+	return(GetTickCount());
+}
 
 struct Happening {
 	int Kind;
@@ -1859,7 +1865,8 @@ void Update_Water_Entries(long frame, unsigned long now_ms)
 
 	for (int i = 0; i < Units.Count(); i++) {
 		UnitClass const * u = Units[i];
-		if (u != NULL && !u->IsInTransport) {
+		if (u != NULL && !u->IsInTransport
+				&& (u->Class == NULL || !WaterSplash::Should_Skip_Unit_Water_Entry(u->Class->Speed, (u->Class->Locomotor == CLSID_HoverLocomotion) != 0))) {
 			check_object(u, true);
 		}
 	}
@@ -1954,24 +1961,28 @@ bool Ambience::Is_Lifeform(TechnoClass const * techno)
 }
 
 
-void Ambience::Lifeform_Sound(VocClass & voc, Coord const & at)
+void Ambience::Lifeform_Sound(VocClass & voc, Coord const & at, char const * context)
 {
-	if (!Options.IsAmbient || !Spatial.Available() || !ScenarioActive || TacticalMap == NULL || Debug_Map
+	if (!ScenarioActive || TacticalMap == NULL || Debug_Map
 			|| TacticalRect.Width <= 0 || TacticalRect.Height <= 0) {
 		return;
 	}
+	float const trim = LifeSound::Lifeform_Trim(Options.EffectsOther);
+	if (trim <= 0.0f || Options.SoundVolume <= 0.0f) return;
 	if (Map.Is_Shrouded_Apparent(at) || Map.Is_Fogged_Apparent(at)) return;
 	float dx, dy;
 	Outside_View(at, dx, dy);
 	if (!LifeSound::Within_Earshot(dx, dy)) return;
-	if (!LifeSound::Allow(_LifeLimiter, (int)voc.Voc_Type(), (int)at.X, (int)at.Y, (uint32_t)_LastScan)) return;
-	voc.Play_World(at, std::clamp(Options.AmbientEnvironment, 0.0f, 1.0f), NULL, true);
+	if (!LifeSound::Allow(_LifeLimiter, (int)voc.Voc_Type(), (int)at.X, (int)at.Y, static_cast<uint32_t>(Wall_Ms()))) return;
+	if (!voc.Play_World(at, trim, context, LifeSound::LIFEFORM_BUS_AMBIENT)) {
+		voc.Play_World_Fallback(at, trim);
+	}
 }
 
 
 void Ambience::Update(void)
 {
-	unsigned long now_ms = GetTickCount();
+	unsigned long now_ms = Wall_Ms();
 	if (now_ms - _LastScan < 100) return;
 	_LastScan = now_ms;
 

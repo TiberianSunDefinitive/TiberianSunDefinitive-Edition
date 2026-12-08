@@ -250,10 +250,10 @@ void Test_Source_Contracts(void)
 		"gpusprite.cpp packs dark-lamps marker into texel 6.z");
 	Check(fs.find("239.5") != std::string::npos && fs.find("254.5") != std::string::npos && fs.find("tc_aux.g") != std::string::npos,
 		"fs_gpusprite.sc dampens 240..254 palette and TC32 emissive lamps");
-	Check(fs.find("fxk < 0.5 || (fxk > 10.5 && fxk < 11.5)") != std::string::npos && fs.find("dark_lamps < 0.5") != std::string::npos,
-		"fs_gpusprite.sc applies dark_lamps to GPU_FX_FRAME_BLEND and night rim");
-	Check(g_cpp.find("GPU_FX_FRAME_BLEND") != std::string::npos,
-		"gpusprite.cpp propagates DarkLamps onto frame-blended building anims");
+	Check(fs.find("fxk < 0.5 || (fxk > 10.5 && fxk < 12.5)") != std::string::npos && fs.find("dark_lamps < 0.5") != std::string::npos,
+		"fs_gpusprite.sc applies dark_lamps to GPU_FX_FRAME_BLEND/FADE and night rim");
+	Check(g_cpp.find("GPU_FX_FRAME_BLEND") != std::string::npos && g_cpp.find("GPU_FX_FRAME_FADE") != std::string::npos,
+		"gpusprite.cpp propagates DarkLamps onto frame-blended/faded building anims");
 	Check(a_cpp.find("Building_Owner") != std::string::npos && b_cpp.find("BuildingOwner = this") != std::string::npos,
 		"anim.cpp and building.cpp maintain transient BuildingOwner across anim lifecycle");
 }

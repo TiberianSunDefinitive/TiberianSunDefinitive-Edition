@@ -69,6 +69,14 @@ void Test_Clock_Wrap(void)
 	Check(Allow(l, 1, 0, 0, late + HERD_GAP_MS + 10u), "and ends after it");
 }
 
+void Test_Bus_And_Trim(void)
+{
+	Check(!LIFEFORM_BUS_AMBIENT, "lifeform sounds route to spatial effects bus (Bus 1), not ambient Bus 0");
+	Check(Lifeform_Trim(0.75f) == 0.75f, "lifeform trim passes EffectsOther through directly");
+	Check(Lifeform_Trim(-0.5f) == 0.0f, "negative trim clamps to zero");
+	Check(Lifeform_Trim(2.0f) == 1.0f, "trim above 1 clamps to unity");
+}
+
 }
 
 int main(void)
@@ -78,6 +86,7 @@ int main(void)
 	Test_Herd();
 	Test_Window();
 	Test_Clock_Wrap();
+	Test_Bus_And_Trim();
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

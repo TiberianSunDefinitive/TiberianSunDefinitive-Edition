@@ -37,7 +37,7 @@ enum WorldSoundKind {
 	WORLD_OTHER,
 	WORLD_WEAPON,
 	WORLD_EXPLOSION,
-	WORLD_LIFEFORM		// A Tiberium lifeform: heard only near the view, under the ambience level (ambience.h).
+	WORLD_LIFEFORM		// A Tiberium lifeform: heard only near the view, under effects volume (ambience.h).
 };
 int Sound_Effect(VocType voc, Coord const & coord, int kind = WORLD_OTHER, char const * context = NULL);
 VocClass * VocClass_From_Name(char const * name);
@@ -64,6 +64,7 @@ class VocClass
 		int Play(float vol, int var, int pan = 0, int freq_scale_permille = 1000);
 		int Play(float vol);
 		bool Play_World(Coord const & coord, float trim = 1.0f, char const * context = NULL, bool ambient = false);	// Through the spatial audio; false if it must go the old way.
+		int Play_World_Fallback(Coord const & coord, float trim = 1.0f);	// DirectSound positional path when spatial playback is not used.
 
 		VocType Voc_Type(void);
 

@@ -453,7 +453,8 @@ class ObjectClass;
 float Gpu_Building_Glow_Level(BuildingClass const * b);
 float Gpu_Building_Heat(BuildingClass const * b);
 WeatheringState Gpu_Weathering_For(ObjectClass * obj);
-WeatheringState Gpu_Weathering_For_Overlay(bool flat_pad, int top = 0, int height = 0);
+WeatheringState Gpu_Weathering_For_Overlay(bool flat_pad, int top = 0, int height = 0, bool no_snow = false);
+bool Gpu_Sun_Shade_Begin(Coord const & at, float lift = 0.0f);
 
 #ifdef _DEBUG
 extern bool DrawOccupierLinks;

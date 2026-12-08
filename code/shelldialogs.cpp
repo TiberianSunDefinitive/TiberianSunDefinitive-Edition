@@ -489,8 +489,9 @@ int Shell_Abort_Dialog(void)
 	}
 
 	bool campaign = Session.Type == GAME_NORMAL;
+	bool spectating = !campaign && PlayerPtr != NULL && (PlayerPtr->IsDefeated || PlayerPtr->IsObserver);
 	bool can_restart = true;
-	if (!campaign && PlayerPtr != NULL && (PlayerPtr->IsDefeated || PlayerPtr->IsToWin || PlayerPtr->IsToLose || PlayerPtr->IsToDie)) {
+	if (!campaign && PlayerPtr != NULL && (PlayerPtr->IsDefeated || PlayerPtr->IsObserver || PlayerPtr->IsToWin || PlayerPtr->IsToLose || PlayerPtr->IsToDie)) {
 		can_restart = false;
 	}
 
@@ -501,7 +502,9 @@ int Shell_Abort_Dialog(void)
 	};
 	char const * message = campaign
 		? "Leave this mission? Quitting returns you to the main menu; restarting begins it again from the start."
-		: "Leave this battle? Quitting takes you out of the game; surrendering hands the win to your opponents.";
+		: (spectating
+			? "You are spectating this battle. Quitting returns you to the main menu; carry on to keep watching."
+			: "Leave this battle? Quitting takes you out of the game; surrendering hands the win to your opponents.");
 	PromptClass prompt("ABT", "ABORT MISSION", message, choices, IDCANCEL, IDCANCEL);
 	return(prompt.Run());
 }
@@ -693,6 +696,10 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 				float bw = 440.0f;
 				float by = h - 48.0f - 104.0f;
 				bool can_act = count > 0 && Selected >= 0 && Selected < count && (Owner->Style == LoadOptionsClass::SAVE || Owner->Files[Selected]->Valid);
+				if (Owner->Style != LoadOptionsClass::WWDELETE) {
+					bool can_delete = count > 0 && Selected >= 0 && Selected < count && Owner->Files[Selected]->Valid;
+					Button(canvas, 60.0f, by, bw, 104.0f, "DELETE", 1, 2, false, can_delete);
+				}
 				Button(canvas, w - 60.0f - bw, by, bw, 104.0f, action, 1, 0, true, can_act);
 				Button(canvas, w - 60.0f - bw * 2.0f - 24.0f, by, bw, 104.0f, "CANCEL", 1, 1, false);
 			}
@@ -722,7 +729,9 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 					return(-1);
 				}
 				if (id == 1) {
-					return(arg == 0 ? Act() : 0);
+					if (arg == 0) return(Act());
+					if (arg == 2) return(Delete_Selected());
+					return(0);
 				}
 				return(-1);
 			}
@@ -747,6 +756,7 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 						return(-1);
 					case VK_DELETE:
 						if (Owner->Style == LoadOptionsClass::WWDELETE) return(Act());
+						if (Owner->Style != LoadOptionsClass::SAVE) return(Delete_Selected());
 						return(-1);
 				}
 				if (Owner->Style == LoadOptionsClass::SAVE) {
@@ -783,6 +793,75 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 						Text = Owner->Description;
 					}
 				}
+			}
+
+			static std::string Format_Save_When(FileEntryClass const * entry)
+			{
+				if (entry == nullptr || !entry->Valid || entry->DateTime.dwHighDateTime == (DWORD)-1) {
+					return(std::string());
+				}
+				FILETIME ft;
+				SYSTEMTIME time;
+				char date[48];
+				char clock[48];
+				FileTimeToLocalFileTime(&entry->DateTime, &ft);
+				FileTimeToSystemTime(&ft, &time);
+				GetDateFormat(LANG_USER_DEFAULT, DATE_SHORTDATE, &time, NULL, date, sizeof(date));
+				GetTimeFormat(LANG_USER_DEFAULT, TIME_NOSECONDS, &time, NULL, clock, sizeof(clock));
+				char when[96];
+				snprintf(when, sizeof(when), "%s  %s", date, clock);
+				return(std::string(when));
+			}
+
+			int Delete_Selected(void)
+			{
+				int count = Owner->Files.Count();
+				if (count == 0 || Selected < 0 || Selected >= count) {
+					return(-1);
+				}
+				FileEntryClass * entry = Owner->Files[Selected];
+				if (entry == nullptr || !entry->Valid) {
+					return(-1);
+				}
+				std::string msg = "Permanently delete this saved game?\n\n";
+				msg += entry->Descr;
+				std::string const when = Format_Save_When(entry);
+				if (!when.empty()) {
+					msg += "\n";
+					msg += when;
+				}
+				std::vector<ChoiceType> choices = {
+					{"DELETE", 1, true},
+					{"CANCEL", 0, true}
+				};
+				PromptClass confirm("DEL", "DELETE SAVED GAME", msg.c_str(), choices, 0, 0);
+				int const answer = confirm.Run();
+				Dirty = true;
+				if (answer != 1) {
+					return(-1);
+				}
+				if (!Owner->Delete_File(entry->Filename)) {
+					return(-1);
+				}
+				delete entry;
+				Owner->Files.Delete_Index(Selected);
+				ThumbFile.clear();
+				ThumbPixels.clear();
+				ThumbW = 0;
+				ThumbH = 0;
+				int const remaining = Owner->Files.Count();
+				if (remaining == 0) {
+					Selected = 0;
+					Scroll = 0;
+				} else {
+					Selected = std::clamp(Selected, 0, remaining - 1);
+					Scroll = std::clamp(Scroll, 0, std::max(0, remaining - Rows));
+					Keep_Visible();
+					if (Owner->Style == LoadOptionsClass::SAVE) {
+						Pick(Selected);
+					}
+				}
+				return(-1);
 			}
 
 			/*

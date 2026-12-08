@@ -20,6 +20,7 @@ class CCINIClass;
 class SaveStreamClass;
 class Surface;
 class HouseClass;
+class MultiMission;
 class ObjectTypeClass;
 class SpecialClass;
 class TechnoClass;
@@ -416,6 +417,14 @@ namespace GameModes
 	/// distance for every house, and contested ones between them. Call once every house has its
 	/// bay. Reads only the map, the houses in order and the rules; logs what it placed.
 	void Place_Drop_Spikes(int per_player);
+
+	/// Is this map filename tagged for Sole Survivor by its SS_ prefix?
+	bool Is_Sole_Survivor_Map_Name(char const * filename);
+
+	/// Generalized mode map filter: checks Horde map lists as well as dedicated / waypoint-free
+	/// Sole Survivor maps (shown in Sole Survivor, filtered out of standard MCV modes).
+	bool Offers_Map(int mode, MultiMission const * scenario);
+	bool Offers_Map(int mode, char const * filename);
 
 	/// Orbital Drop: places the neutral drop zones, caps every house's starting credits and starts
 	/// every house's wave clock. Call once a match's houses are placed, after Reset.

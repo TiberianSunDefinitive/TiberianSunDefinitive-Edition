@@ -2015,6 +2015,9 @@ bool TActionClass::TAction_METEOR_IMPACT(HouseClass * , ObjectClass * , TriggerC
 /// <returns>bool; Was the storm started? A storm already raging blocks a new one.</returns>
 bool TActionClass::TAction_ION_STORM_START(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
+	if (Session.Type != GAME_NORMAL && Session.Options.IonStorms == 0) {
+		return(false);
+	}
 	if (IonStormClass::Is_Ion_Storm_Active()) {
 		return(false);
 	}

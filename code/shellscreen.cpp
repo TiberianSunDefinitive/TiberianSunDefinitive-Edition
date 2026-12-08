@@ -757,6 +757,12 @@ float Shell_Get_Backdrop_Brightness(void)
 }
 
 
+bool Shell_Screen_Is_Open(void)
+{
+	return(!_OpenScreens.empty());
+}
+
+
 void ShellScreenClass::Begin(void)
 {
 	_OpenScreens.push_back(this);

@@ -7,6 +7,7 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
+#include "carpath.h"
 #include "devoptions.h"
 #include "ilocos.h"
 #include "wheelspin.h"
@@ -292,6 +293,81 @@ int main()
 		Check(!WheeledTurn::Is_Continuous_Track_Jump(20, 3, 0, 5), "Rejects snapping Track1 -> Track4 jump");
 		Check(!WheeledTurn::Is_Continuous_Track_Jump(2, 20, 64, 69), "Rejects snapping Track6 -> Track4 jump");
 		Check(!WheeledTurn::Is_Continuous_Track_Jump(-9, -20, 60, 64), "Rejects snapping Track4 -> Track3 jump");
+	}
+
+	// 12. Car-mode movement speed matches classic DriveLocomotionClass cadence on straight, diagonal, and turning paths.
+	{
+		// Classic DriveLocomotionClass Track1 (24 steps, cost 7, end refund +5 -> 163/cell)
+		// and Track2 (32 steps, cost 7, end adjust -3 -> 227/cell).
+		auto sim_drive_exact_ticks = [](int cells, int cost_per_cell, int speed) -> int {
+			int const total_cost = cells * cost_per_cell;
+			return((total_cost + speed - 1) / speed);
+		};
+		auto sim_car_straight_ticks = [](int cells, int seg_len, int speed) -> int {
+			int accum = 0;
+			int rem = 0;
+			int ticks = 0;
+			for (int c = 0; c < cells; c++) {
+				int dist = accum;
+				accum = 0;
+				while (dist < seg_len) {
+					ticks++;
+					int const step = WheeledTurn::Car_Step_Advance(speed, rem);
+					dist += step;
+				}
+				accum = (std::min)(dist - seg_len, WheeledTurn::Car_Max_Step_Leptons(speed));
+			}
+			return(ticks);
+		};
+
+		for (int const speed : { 10, 15, 20, 25, 30 }) {
+			int const drive_ortho = sim_drive_exact_ticks(10, 163, speed);
+			int const car_ortho = sim_car_straight_ticks(10, CarPath::CELL, speed);
+			int const drive_diag = sim_drive_exact_ticks(10, 227, speed);
+			int const car_diag = sim_car_straight_ticks(10, CarPath::Length(CarPath::CELL, CarPath::CELL), speed);
+			int const ortho_tol = (std::max)(2, drive_ortho / 40);
+			int const diag_tol = (std::max)(2, drive_diag / 40);
+			Check(std::abs(car_ortho - drive_ortho) <= ortho_tol,
+				"Car-mode orthogonal straight speed matches DriveLocomotionClass within 2.5%");
+			Check(std::abs(car_diag - drive_diag) <= diag_tol,
+				"Car-mode diagonal straight speed matches DriveLocomotionClass within 2.5%");
+		}
+
+		// Cornering floor stays brisk (>= 80% speed) and 3-point turns complete crisply.
+		Check(WheeledTurn::CAR_CORNER_FLOOR_Q8 >= 208 && WheeledTurn::CAR_CORNER_FLOOR_Q8 <= 232,
+			"Car-mode corner speed floor stays brisk (~81-91% full speed)");
+		CarPath::Vec2 const cell_centre{ 5 * CarPath::CELL + CarPath::HALF_CELL, 5 * CarPath::CELL + CarPath::HALF_CELL };
+		CarPath::ThreePointTurn const turn = CarPath::Plan_Fitted_Three_Point_Turn(cell_centre, 0, 0x8000);
+		int turn_ticks = 0;
+		for (int leg_i = 0; leg_i < turn.Count; leg_i++) {
+			int d = 0;
+			while (d < turn.Leg[leg_i].Length && turn_ticks < 200) {
+				d += WheeledTurn::Car_Three_Point_Turn_Step(25, d, turn.Leg[leg_i].Length);
+				turn_ticks++;
+			}
+		}
+		Check(turn.Count == 3 && turn_ticks > 0 && turn_ticks <= 22,
+			"180-degree car three-point turn completes crisply (<= 22 ticks at Speed=10)");
+
+		// 90-degree corner segment traverses briskly at near-full DriveLocomotionClass speed.
+		CarPath::Vec2 const prev_c{ 5 * CarPath::CELL + CarPath::HALF_CELL, 6 * CarPath::CELL + CarPath::HALF_CELL };
+		CarPath::Vec2 const next_c{ 6 * CarPath::CELL + CarPath::HALF_CELL, 5 * CarPath::CELL + CarPath::HALF_CELL };
+		int const arrive16 = CarPath::Arrival_Heading(prev_c, cell_centre, true, next_c);
+		CarPath::Segment const bend = CarPath::Plan_Segment(prev_c, 0, cell_centre, arrive16, false);
+		int bend_rem = 0;
+		int bend_dist = 0;
+		int bend_ticks = 0;
+		while (bend_dist < bend.Length && bend_ticks < 100) {
+			int const rad = CarPath::Radius_At(bend, bend_dist);
+			int const frac_q8 = std::clamp<int>(
+				static_cast<int>(CarPath::Isqrt(std::int64_t((std::max)(0, rad)) * 65536 / WheeledTurn::CAR_FULL_SPEED_RADIUS)),
+				WheeledTurn::CAR_CORNER_FLOOR_Q8, 256);
+			int const eff_speed = (std::max)(1, (25 * frac_q8) >> 8);
+			bend_dist += WheeledTurn::Car_Step_Advance(eff_speed, bend_rem);
+			bend_ticks++;
+		}
+		Check(bend_ticks > 0 && bend_ticks <= 10,
+			"90-degree car turn segment completes briskly (<= 10 ticks at Speed=10)");
 	}
 
 	std::printf("\n%d failure(s)\n", Failures);

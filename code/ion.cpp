@@ -266,6 +266,7 @@ static int _LunarLogged = -1;								// Debug log only: the moon phase last logg
 static unsigned _AtmoEpoch = 0;								// Bumped whenever the above change, to drop the cached state.
 static bool _AtmoBench = false;								// Set by the bench keys only: the particle layer then logs what it does.
 static void Atmo_Reset(void);
+static Atmosphere::Env Atmo_Env(void);
 
 /*
  * Director bookkeeping. All derived; nothing here needs saving.
@@ -364,38 +365,48 @@ static bool Weather_Active(void)
 }
 
 
-/// Does an ion system of the cycle raise a gameplay ion storm in this match? Under the Definitive
-/// rules outside the campaign and the tour the lobby's "Ion storms" decides, on any theatre; it is
-/// the match's [SpecialFlags] IonStorms (Weather_Lobby_Ion_Storms), which every save carries.
-/// Otherwise only on a map with IonStorms=yes that is not a snow map (the rule Classic and CnCNet keep).
+/// True when the lobby/skirmish host explicitly turned Ion Storms OFF. Campaign missions
+/// (GAME_NORMAL) are never suppressed by the lobby toggle.
+static bool Weather_Ion_Suppressed(void)
+{
+	return(Session.Type != GAME_NORMAL && Session.Options.IonStorms == 0);
+}
+
+
+/// Does an ion system of the cycle raise a gameplay ion storm in this match?
+/// Under the Definitive rules outside the campaign and the tour:
+///   - IonStorms == 0 (Off): never.
+///   - IonStorms > 0  (On):  always.
+///   - IonStorms < 0  (Auto): only on mutated maps (ENV_MUTATED) or maps with [SpecialFlags] IonStorms=yes.
+/// Otherwise only on a map with IonStorms=yes that is not a snow map (and never when toggled off in skirmish/MP).
 static bool Weather_Cycle_Ion_Is_Real(bool snow)
 {
+	if (Weather_Ion_Suppressed()) {
+		return(false);
+	}
 	if (RuleGate::Weather_Ion_Storms()) {
-		return(Scen != NULL && Scen->Special.IsIonStorms);
+		if (Session.Options.IonStorms > 0) {
+			return(true);
+		}
+		return(Scen != NULL && (Scen->Special.IsIonStorms || Atmo_Env() == Atmosphere::ENV_MUTATED));
 	}
 	return(!snow && Scen != NULL && (Special.IsIonStorms || Scen->Special.IsIonStorms));
 }
 
 
-/// With the lobby's "Ion storms" off (Definitive, outside the campaign and the tour) the weather
-/// cycle has regular storms where it had ion systems: the violet storm look and harmless lightning,
-/// with no gameplay storm, no Tiberium charge and no ion interference.
+/// Regular-storm violet ion look is disabled: when ion storms are not allowed on a map or toggled off,
+/// storm systems downgrade to normal heavy rain/snow (ion = 0) instead of simulating ion storms.
 static bool Weather_Regular_Storms(void)
 {
-	return(RuleGate::Weather_Ion_Storms() && !Weather_Cycle_Ion_Is_Real(false));
+	return(false);
 }
 
 
-/// The type a weather system is drawn and lit as. On the Definitive ruleset an ion system that raises
-/// no gameplay storm is a regular storm in a skirmish or network match, and a heavy thunderstorm in a
-/// campaign mission or tour battle without IonStorms=yes, so no ion storm is seen that does not ground
-/// aircraft. Classic and CnCNet draw it as an ion storm, as before.
+/// The type a weather system is drawn and lit as. Whenever ion storms are suppressed or not active
+/// for this map, any WSYS_ION system downgrades cleanly to WSYS_HEAVY (normal rain/snow, ion = 0).
 static int Weather_Drawn_Type(int type, bool snow)
 {
-	if (type == WSYS_ION && Weather_Regular_Storms()) {
-		return(WSYS_STORM);
-	}
-	if (type == WSYS_ION && Rulesets::Is_Definitive() && !Weather_Cycle_Ion_Is_Real(snow)) {
+	if (type == WSYS_ION && (!Weather_Cycle_Ion_Is_Real(snow) || Weather_Ion_Suppressed())) {
 		return(WSYS_HEAVY);
 	}
 	return(type);
@@ -403,7 +414,7 @@ static int Weather_Drawn_Type(int type, bool snow)
 
 
 /// Picks the next weather system type from the previous one (a small Markov chain).
-static int Weather_Next_Type(int prev, unsigned roll, bool snow, bool snow_ion)
+static int Weather_Next_Type(int prev, unsigned roll, bool snow, bool allow_ion)
 {
 	int r = static_cast<int>(roll % 100);
 	switch (prev) {
@@ -425,12 +436,12 @@ static int Weather_Next_Type(int prev, unsigned roll, bool snow, bool snow_ion)
 				if (r < 45) return WSYS_LIGHT;
 				if (r < 65) return WSYS_HEAVY;
 				if (r < 75) return WSYS_DUST;		// Blizzard (the storm channel on snow maps).
-				if (snow_ion && r < 87) return WSYS_ION;	// Definitive: ion storms form over snow too.
+				if (allow_ion && r < 87) return WSYS_ION;	// Definitive: ion storms form over snow when enabled.
 				return WSYS_CLEAR;
 			}
 			if (r < 34) return WSYS_LIGHT;
 			if (r < 56) return WSYS_HEAVY;
-			if (r < 70) return WSYS_ION;
+			if (r < 70) return allow_ion ? WSYS_ION : WSYS_HEAVY;
 			return WSYS_CLEAR;
 		case WSYS_LIGHT:
 			if (r < 25) return WSYS_HEAVY;
@@ -439,7 +450,7 @@ static int Weather_Next_Type(int prev, unsigned roll, bool snow, bool snow_ion)
 		case WSYS_HEAVY:
 			if (snow) {
 				if (r < 35) return WSYS_DUST;		// Heavy snow whips up into a blizzard.
-				if (snow_ion) {
+				if (allow_ion) {
 					if (r < 50) return WSYS_ION;
 					return (r < 78) ? WSYS_LIGHT : WSYS_OVERCAST;
 				}
@@ -447,7 +458,7 @@ static int Weather_Next_Type(int prev, unsigned roll, bool snow, bool snow_ion)
 			}
 			if (r < 40) return WSYS_LIGHT;
 			if (r < 85) return WSYS_OVERCAST;
-			return WSYS_ION;
+			return allow_ion ? WSYS_ION : WSYS_OVERCAST;
 		case WSYS_DUST:
 			if (snow) return (r < 60) ? WSYS_HEAVY : WSYS_OVERCAST;	// A blizzard blows out into snow.
 			return (r < 60) ? WSYS_CLEAR : WSYS_OVERCAST;
@@ -478,8 +489,8 @@ static int Weather_Length(int type, unsigned roll)
 static int Weather_System_Index(int frame, unsigned seed)
 {
 	bool const snow = Weather_Is_Snow_Theater();
-	bool const snow_ion = snow && RuleGate::Weather_Ion_Storms() && Weather_Cycle_Ion_Is_Real(snow);
-	int const theater_key = snow ? (snow_ion ? 2 : 1) : 0;
+	bool const allow_ion = Weather_Cycle_Ion_Is_Real(snow);
+	int const theater_key = (snow ? 1 : 0) | (allow_ion ? 2 : 0);
 	if (_Systems.empty() || _SystemsSeed != seed || _SystemsTheater != theater_key) {
 		_Systems.clear();
 		_SystemsSeed = seed;
@@ -498,7 +509,7 @@ static int Weather_System_Index(int frame, unsigned seed)
 		unsigned const k = static_cast<unsigned>(_Systems.size());
 		WeatherSystemRec next;
 		next.Start = prev.Start + prev.Length;
-		next.Type = Weather_Next_Type(prev.Type, Weather_Hash(seed, k, 0xA11u), snow, snow_ion);
+		next.Type = Weather_Next_Type(prev.Type, Weather_Hash(seed, k, 0xA11u), snow, allow_ion);
 		next.Length = Weather_Length(next.Type, Weather_Hash(seed, k, 0xB22u));
 		next.Intensity = 640 + static_cast<int>(Weather_Hash(seed, k, 0xC33u) % 385u);	// 62% .. 100%.
 		_Systems.push_back(next);
@@ -524,7 +535,7 @@ static void Weather_Type_Targets(int type, int intensity, int & cloud, int & pre
 		case WSYS_LIGHT:    cloud = 850;  precip = 420;  ion = 0;    break;
 		case WSYS_HEAVY:    cloud = 1024; precip = 1024; ion = 0;    break;
 		case WSYS_ION:      cloud = 1024; precip = WEATHER_ION_RAIN; ion = 1024; break;
-		case WSYS_STORM:    cloud = 1024; precip = 1024; ion = 1024; break;	// A heavy thunderstorm in the violet storm look.
+		case WSYS_STORM:    cloud = 1024; precip = 1024; ion = 0;    break;	// Heavy storm without ion effects.
 		case WSYS_DUST:
 			if (Weather_Is_Snow_Theater()) {
 				// Blizzard: full cover, heavy snowfall and the storm wind.
@@ -570,7 +581,11 @@ static void Weather_Evaluate(int frame, unsigned seed, int & cloud, int & precip
 			cloud = 850; precip = (_WeatherOverrideIntensity * 1024) / 100; ion = 0;
 			return;
 		case WOVR_ION:
-			Weather_Type_Targets(WSYS_ION, 1024, cloud, precip, ion, dust);
+			if (Weather_Ion_Suppressed() || (Session.Type != GAME_NORMAL && !Weather_Cycle_Ion_Is_Real(Weather_Is_Snow_Theater()))) {
+				Weather_Type_Targets(WSYS_HEAVY, 1024, cloud, precip, ion, dust);
+			} else {
+				Weather_Type_Targets(WSYS_ION, 1024, cloud, precip, ion, dust);
+			}
 			return;
 		case WOVR_DUST:
 		case WOVR_BLIZZARD:
@@ -1876,6 +1891,9 @@ void IonStormClass::Set_Ion_Storm_Active(bool active)
 /// zero to start it right now.</param>
 void IonStormClass::Ion_Storm_Begin(int duration, int warning)
 {
+	if (Weather_Ion_Suppressed()) {
+		return;
+	}
 	int i;
 	static int static_frame = 0;
 
@@ -2516,9 +2534,20 @@ void IonStormClass::Bench_Set_Moon(int phase)
 /// </summary>
 void IonStormClass::Weather_Lobby_Ion_Storms(SpecialClass & special, CCINIClass const & ini)
 {
+	if (Weather_Ion_Suppressed()) {
+		special.IsIonStorms = false;
+		return;
+	}
 	if (RuleGate::Weather_Ion_Storms()) {
 		int const choice = Session.Options.IonStorms;
-		special.IsIonStorms = (choice < 0) ? ini.Get_Bool("SpecialFlags", "IonStorms", false) : (choice > 0);
+		if (choice > 0) {
+			special.IsIonStorms = true;
+		} else {
+			bool const authored_ion = ini.Get_Bool("SpecialFlags", "IonStorms", false);
+			bool const mutated_biome = (_AtmoBiome == static_cast<int>(Atmosphere::ENV_MUTATED))
+				|| (_AtmoEnvRequest == static_cast<int>(Atmosphere::ENV_MUTATED));
+			special.IsIonStorms = authored_ion || mutated_biome;
+		}
 	}
 }
 
@@ -5738,7 +5767,7 @@ static void Weather_Harmless_Bolt(Coord const & strike, unsigned seed)
 		unsigned const h = Weather_Hash(seed, k, 0xB017u);
 		to.X += static_cast<int>(h % 257u) - 128;
 		to.Y += static_cast<int>((h >> 9) % 257u) - 128;
-		to.Z += static_cast<int>((h >> 18) % static_cast<unsigned>(3 * LEVEL_LEPTON_H + 1));
+		to.Z += LEVEL_LEPTON_H + static_cast<int>((h >> 18) % static_cast<unsigned>(2 * LEVEL_LEPTON_H + 1));
 		LaserDrawClass * segment = new LaserDrawClass(from, to, 0, true, inner, outer, RGBClass(0, 0, 0), 10, true, false, 1, 0, false);
 		if (gpu_bolt) {
 			segment->FxStyle = LaserDrawClass::FX_LIGHTNING;

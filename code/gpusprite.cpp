@@ -161,6 +161,7 @@ void GpuSprite_Set_Weathering_State(WeatheringState const & state)
 	_WxCurrent.charge = (state.active && state.charge > 1.0f) ? state.charge : 1.0f;
 	_WxCurrent.heat = state.active ? std::clamp(state.heat, 0.0f, 1.0f) : 0.0f;
 	_WxCurrent.flat_pad = state.active && state.flat_pad;
+	_WxCurrent.no_snow = state.active && state.no_snow;
 }
 
 WeatheringState GpuSprite_Get_Weathering(void)
@@ -223,12 +224,14 @@ struct DamageTag
 	float P[8];
 	float Build;
 	float BuildGlow;
+	bool HasSpan;
+	float Span[4];
 };
 static std::vector<DamageTag> _DmgTags;
 static int _DmgCurrent = -1;
 static int const DMG_TAG_MAX = 65536;
 
-void GpuSprite_Set_Damage(float const * params, float build, float build_glow)
+void GpuSprite_Set_Damage(float const * params, float build, float build_glow, float const * span)
 {
 	_DmgCurrent = -1;
 	if (params == nullptr || int(_DmgTags.size()) >= DMG_TAG_MAX) {
@@ -238,6 +241,12 @@ void GpuSprite_Set_Damage(float const * params, float build, float build_glow)
 	std::memcpy(t.P, params, sizeof(t.P));
 	t.Build = build;
 	t.BuildGlow = build_glow;
+	t.HasSpan = (span != nullptr);
+	if (span != nullptr) {
+		std::memcpy(t.Span, span, sizeof(t.Span));
+	} else {
+		std::memset(t.Span, 0, sizeof(t.Span));
+	}
 	_DmgTags.push_back(t);
 	_DmgCurrent = int(_DmgTags.size()) - 1;
 }
@@ -692,6 +701,7 @@ struct SpriteRecord
 	float WxCharge = 1.0f;
 	float WxHeat = 0.0f;
 	bool WxFlatPad = false;
+	bool WxNoSnow = false;
 
 	// Show hidden objects (GpuSprite_Set_Hidden_Outline): the outline code (0 none), see _HiddenCode.
 	float HiddenCode = 0.0f;
@@ -2529,7 +2539,7 @@ void Emit_Weathering(float * data, SpriteRecord const & rec, int image_y, int im
 		data[8 * 4 + 3] = float(image_w + 4096 * image_h);
 	}
 	data[12 * 4 + 2] = WeatherMath::Pack_Rows(dy, height);
-	data[12 * 4 + 3] = WeatherMath::Pack_Tag(true, rec.WxFlatPad, rec.WxHeat);
+	data[12 * 4 + 3] = WeatherMath::Pack_Tag(true, rec.WxFlatPad, rec.WxHeat, rec.WxNoSnow);
 	_WxBakedAny = true;
 }
 
@@ -2545,6 +2555,9 @@ void Emit_Damage(float * data, SpriteRecord const & rec)
 	}
 	DamageTag const & tag = _DmgTags[size_t(rec.DmgIndex)];
 	std::memcpy(data + 9 * 4, tag.P, 8 * sizeof(float));
+	if (tag.HasSpan && !rec.Apron) {
+		std::memcpy(data + 11 * 4, tag.Span, 4 * sizeof(float));
+	}
 	if (tag.Build >= 0.0f) {
 		data[12 * 4 + 1] = 1.0f + std::min(tag.Build, 1.0f);
 		data[12 * 4 + 3] = tag.BuildGlow;
@@ -2736,6 +2749,11 @@ int Emit_Fx(float * data, SpriteRecord const & rec, int image_w, int image_h, bo
 	data[8 * 4 + 1] = t.P[1];
 	data[8 * 4 + 2] = t.P[2];
 	data[8 * 4 + 3] = float(image_w + 4096 * image_h);
+	if (t.Kind == GPU_FX_VEIN && !tc32 && rec.ZShape == nullptr && rec.FrontOf < 0 && rec.Shape != nullptr) {
+		Rect const fr = rec.Shape->Get_Rect(rec.Frame);
+		data[6 * 4 + 0] = float(fr.X) - 0.5f * float(rec.Shape->Get_Width());
+		data[6 * 4 + 1] = float(fr.Y) - 0.5f * float(rec.Shape->Get_Height());
+	}
 	_FxBakedAny = true;
 	if (t.Kind == GPU_FX_FOLIAGE || t.Kind == GPU_FX_FLORA) {
 		// The plant's foot, trunk and crown, read from its art, ride in the free slots of the seventh parameter texel.
@@ -3097,7 +3115,8 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 		data[6 * 4 + 2] = rec.Emis;
 	} else if (_Mode == 1 && rec.DarkLamps && rec.Emis <= 0.0f && rec.Mode.Blend == BLEND_OPAQUE
 		&& !rec.Ui && !rec.ObjLit && !rec.Cloak && rec.CloakGroup < 0 && rec.GpuVoxJob < 0 && rec.VoxTcQuad < 0
-		&& (rec.FxIndex < 0 || (size_t(rec.FxIndex) < _FxTags.size() && _FxTags[size_t(rec.FxIndex)].Kind == GPU_FX_FRAME_BLEND))) {
+		&& (rec.FxIndex < 0 || (size_t(rec.FxIndex) < _FxTags.size()
+			&& (_FxTags[size_t(rec.FxIndex)].Kind == GPU_FX_FRAME_BLEND || _FxTags[size_t(rec.FxIndex)].Kind == GPU_FX_FRAME_FADE)))) {
 		data[6 * 4 + 2] = -1.0f;
 	}
 	bool const mark = rec.ObjLit && _Mode == 1 && rec.Mode.Blend == BLEND_OPAQUE;
@@ -3413,6 +3432,7 @@ SpriteRecord * New_Record(Surface const & surface, Rect const & drawn_abs, int k
 		rec.WxCharge = _WxCurrent.charge;
 		rec.WxHeat = _WxCurrent.heat;
 		rec.WxFlatPad = _WxCurrent.flat_pad;
+		rec.WxNoSnow = _WxCurrent.no_snow;
 	}
 	if (_HiddenCode > 0.0f && !rec.Ui && &surface == CompositeSurface) {
 		rec.HiddenCode = _HiddenCode;	// Show hidden objects: outline where the world hides it.

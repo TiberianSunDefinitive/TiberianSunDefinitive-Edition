@@ -11,6 +11,7 @@
 // and where the players past a map's start positions begin.
 
 #include "extrastarts.h"
+#include "mpscorelayout.h"
 #include "playercolors.h"
 #include "seatlimit.h"
 
@@ -288,6 +289,57 @@ void Starts(void)
 	Check(picked.size() == 4, "four open cells give four starts when six are wanted");
 	Check(ExtraStarts::Pick(Open_Grid(0, 0, 1), {}, 3, -1).empty() && ExtraStarts::Main_Zone(Open_Grid(5, 5, -1), {}) == -1,
 		"no open ground: no starts and no zone");
+
+	// Zero-waypoint seeded spread: never anchors deterministically at top-left (0,0), varies with seed,
+	// stays deterministic for identical seeds, and spaces 16 players cleanly across a 64x64 map.
+	grid = Open_Grid(64, 64, 1);
+	std::vector<ExtraStarts::PointType> const s0 = ExtraStarts::Pick(grid, {}, 16, 1, 0);
+	std::vector<ExtraStarts::PointType> const s0_again = ExtraStarts::Pick(grid, {}, 16, 1, 0);
+	std::vector<ExtraStarts::PointType> const s1 = ExtraStarts::Pick(grid, {}, 16, 1, 73);
+	std::vector<ExtraStarts::PointType> const s2 = ExtraStarts::Pick(grid, {}, 16, 1, 511);
+	Check(s0.size() == 16 && s1.size() == 16 && s2.size() == 16, "zero-waypoint spread places all 16 starts");
+	Check(s0 == s0_again, "zero-waypoint spread is bit-identical for the same seed");
+	Check(!(s0[0] == ExtraStarts::PointType{0, 0}) && !(s1[0] == ExtraStarts::PointType{0, 0}),
+		"zero-waypoint first pick does not default to the top-left corner (0,0)");
+	Check(!(s0[0] == s1[0]) || !(s1[0] == s2[0]), "different seeds anchor at different interior ring positions");
+	long long min_d2 = 1LL << 40;
+	for (size_t i = 0; i < s1.size(); i++) {
+		min_d2 = std::min(min_d2, Nearest(s1, i));
+	}
+	Check(min_d2 >= 12 * 12, "16 zero-waypoint seeded starts on 64x64 keep at least 12 cells apart");
+}
+
+
+void Score_Safety(void)
+{
+	static_assert(MultiScoreLayout::MAX_NAMES == 16, "score table supports all 16 Sole Survivor seats");
+
+	// Compact row layout for 1..16 players stays strictly inside [0..355] on the 640x400 Classic surface.
+	bool fits = true;
+	for (int n = 1; n <= MultiScoreLayout::MAX_NAMES; n++) {
+		MultiScoreLayout::RowMetricsType const m = MultiScoreLayout::Compute_Rows(n);
+		int const last_y = m.StartY + (n - 1) * m.StepY;
+		int const band_top = m.StartY + m.BandOffY;
+		int const band_bottom = last_y + m.BandOffY + m.BandH;
+		int const bar_bottom = last_y + m.BarH;
+		fits = fits && m.StepY >= m.BandH && m.BarH > 0 && band_top >= 40
+			&& band_bottom <= MultiScoreLayout::PANEL_BOTTOM && bar_bottom <= MultiScoreLayout::PANEL_BOTTOM;
+	}
+	Check(fits, "Classic score rows 1..16 fit strictly inside 640x400 panel without overflow");
+
+	// 16 active players tallied from 18 total houses (e.g. Neutral + Special skipped):
+	// Best_Score_Index matches by tallied slot and never reads past MAX_NAMES.
+	int scores[MultiScoreLayout::MAX_NAMES];
+	int house_ids[MultiScoreLayout::MAX_NAMES];
+	for (int i = 0; i < MultiScoreLayout::MAX_NAMES; i++) {
+		scores[i] = 100 + i * 25;
+		house_ids[i] = i + 2;	// Houses[0]=Neutral, Houses[1]=Special skipped in Tally_Score
+	}
+	scores[15] = 9999;			// 16th player (Houses[17]) is the Sole Survivor victor
+	int const best = MultiScoreLayout::Best_Score_Index<int>(scores, house_ids, 20, MultiScoreLayout::MAX_NAMES, -1);
+	Check(best == 15 && house_ids[best] == 17, "16-player leader selection handles offset Houses indices without OOB");
+	Check(MultiScoreLayout::Best_Score_Index<int>(scores, house_ids, 0, MultiScoreLayout::MAX_NAMES, -1) == -1,
+		"empty score list returns no leader");
 }
 
 }
@@ -298,6 +350,7 @@ int main(void)
 	Seats();
 	Colors();
 	Starts();
+	Score_Safety();
 	if (Failures != 0) {
 		std::printf("%d check(s) failed\n", Failures);
 		return(1);

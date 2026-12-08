@@ -555,7 +555,8 @@ void DisplayGameopts(HWND window, BOOL initialize)
 			if (Session.Players[i]->Player.House != LOBBY_OBSERVER_HOUSE) playing++;
 		}
 		int const seats = SeatLimit::Join_Limit(Session.MaxPlayers, GameModes::At(Session.Options.GameMode).MaxPlayers);
-		int const most = std::clamp(seats - std::max(playing, 1), 0, MAX_PLAYERS - 1);
+		int const max_house_ais = std::max(0, (MAX_PLAYERS + 1) - Session.Players.Count());
+		int const most = std::min(std::clamp(seats - std::max(playing, 1), 0, MAX_PLAYERS - 1), max_house_ais);
 		if ((int)SendDlgItemMessage(window, IDC_AIPLAYERS, TBM_GETRANGEMAX, 0, 0) != most) {
 			SendDlgItemMessage(window, IDC_AIPLAYERS, TBM_SETRANGE, TRUE, MAKELONG(0, most));
 		}
@@ -1310,6 +1311,17 @@ int RandomMapWaypointCount(int index)
 
 		if (count == 0) {
 			count = ini.Get_Int("RandomMap", "NumPlayers", 0);
+		}
+
+		MultiMission * scen = Session.Scenarios[index];
+		if (count == 0) {
+			scen->Set_Waypoint_Free(true);
+		}
+		char modebuf[64];
+		if (ini.Get_Bool("Basic", "SoleSurvivor", false) || ini.Get_Bool("Multiplay", "SoleSurvivor", false)
+			|| (ini.Get_String("Basic", "GameMode", "", modebuf, sizeof(modebuf)) > 0 && _strnicmp(modebuf, "SoleSurvivor", 12) == 0)
+			|| (ini.Get_String("Multiplay", "GameMode", "", modebuf, sizeof(modebuf)) > 0 && _strnicmp(modebuf, "SoleSurvivor", 12) == 0)) {
+			scen->Set_Sole_Survivor_Only(true);
 		}
 
 		return(count);

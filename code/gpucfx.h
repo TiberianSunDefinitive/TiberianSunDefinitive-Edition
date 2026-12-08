@@ -73,7 +73,9 @@ enum {
 	GPU_CFX_GLINT = 25,
 	GPU_CFX_SPLASH = 26,
 	GPU_CFX_LIGHTNING = 27,
-	GPU_CFX_CRATE_FX = 28
+	GPU_CFX_CRATE_FX = 28,
+	GPU_CFX_BLAST = 29,
+	GPU_CFX_GODRAY_SHEET = 30
 };
 
 // A depth offset below this draws without a depth test.

@@ -182,8 +182,9 @@ void GpuSprite_Set_Body_Front(bool on);
  * anchor (x, y, view pixels) and its radius in whole pixels + fade 0 .. 0.99. nullptr clears.
  * Cleared by GpuSprite_Begin_Frame.
  */
-void GpuSprite_Set_Damage(float const * params, float build = -1.0f, float build_glow = 0.0f);
+void GpuSprite_Set_Damage(float const * params, float build = -1.0f, float build_glow = 0.0f, float const * span = nullptr);
 // build 0 .. 1 (below 0 for none) is the bridge build-in reveal of the tagged records, build_glow the strength of its glowing edge.
+// span (4 floats, optional): along-span bridge neighbor continuity payload packed into texel 11 (p11.y < 0).
 
 /*
  * Glow of building windows, lamps and signs (docs/gpu_material_maps.md section 13). Render-only,

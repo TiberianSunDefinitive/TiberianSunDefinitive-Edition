@@ -159,7 +159,7 @@ void Backend_Set_Tactical_Zoom(bool on, float sx, float sy, float sw, float sh, 
 // does not magnify the frame, which holds the pop-up: the battlefield is the last zoomed frame
 // presented without a pop-up, dimmed by the overlay brightness, and only the overlay exclusion
 // rectangles go over it, unscaled. With no exclusion the frame is presented unzoomed.
-void Backend_Set_Tactical_Zoom_Popup(bool popup);
+void Backend_Set_Tactical_Zoom_Popup(bool popup, bool allow_empty_exclusions = false);
 
 // Forgets the held zoomed frame (a new match or a loaded game).
 void Backend_Forget_Tactical_Zoom(void);

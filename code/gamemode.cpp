@@ -1351,33 +1351,92 @@ namespace
 	}
 
 	/*
-	 * Where a destroyed house comes back: the start position furthest from every enemy unit, so
-	 * nobody returns into a fight.
+	 * Where a destroyed house comes back: the safest passable cell inside the active safe zone
+	 * furthest from every living enemy unit, so nobody returns into a fight or onto Hill_Cell().
 	 */
 	Cell Respawn_Cell(HouseClass const * house)
 	{
-		Cell best = GameModes::Hill_Cell();
-		int bestvalue = -1;
+		std::vector<Cell> enemies;
+		auto collect_enemy = [&](FootClass const * foot) {
+			if (foot == NULL || foot->IsInLimbo || foot->Strength <= 0 || Same_Team(house, foot->House) || !Takes_Part(foot->House)) return;
+			enemies.push_back(foot->Center_Coord().As_Cell());
+		};
+		for (int u = 0; u < Units.Count(); u++) collect_enemy(Units[u]);
+		for (int i = 0; i < Infantry.Count(); i++) collect_enemy(Infantry[i]);
+		for (int a = 0; a < Aircraft.Count(); a++) collect_enemy(Aircraft[a]);
+
+		auto nearest_enemy_dist2 = [&](Cell const & candidate) -> long long {
+			if (enemies.empty()) {
+				return(0x3FFFFFFFLL);
+			}
+			long long nearest = 0x7FFFFFFFFFFFLL;
+			for (Cell const & enemy : enemies) {
+				long long const dx = (long long)candidate.X - enemy.X;
+				long long const dy = (long long)candidate.Y - enemy.Y;
+				long long const d2 = dx * dx + dy * dy;
+				if (d2 < nearest) {
+					nearest = d2;
+				}
+			}
+			return(nearest);
+		};
+
+		Cell best = CELL_NONE;
+		long long bestvalue = -1;
+
+		// First consider any safe numbered spawn waypoints when present.
 		for (int index = 0; index < Houses.Count(); index++) {
 			HouseClass const * owner = Houses[index];
 			if (owner == NULL || owner->IsObserver || owner->Class->IsMultiplayPassive || owner->SpawnWaypoint < 0) continue;
-			Cell start = Scen->Get_Waypoint_Cell((WAYPOINT)owner->SpawnWaypoint);
+			Cell const start = Scen->Get_Waypoint_Cell((WAYPOINT)owner->SpawnWaypoint);
+			if (!Map.In_Local_Radar(start, true) || !ZoneMode::Cell_Is_Safe(start)) continue;
+			if (!Map.Is_Clear_To_Move(start, 1, 1, SPEED_FOOT, -1, MZONE_NORMAL, -1, false, false)) continue;
 
-			int nearest = 0x7FFF;
-			auto measure = [&](FootClass const * foot) {
-				if (foot->IsInLimbo || foot->Strength <= 0 || Same_Team(house, foot->House) || !Takes_Part(foot->House)) return;
-				nearest = std::min(nearest, (int)Distance(start, foot->Center_Coord().As_Cell()));
-			};
-			for (int u = 0; u < Units.Count(); u++) measure(Units[u]);
-			for (int i = 0; i < Infantry.Count(); i++) measure(Infantry[i]);
-			for (int a = 0; a < Aircraft.Count(); a++) measure(Aircraft[a]);
-
-			if (nearest > bestvalue) {
-				bestvalue = nearest;
+			long long const d2 = nearest_enemy_dist2(start);
+			if (d2 > bestvalue) {
+				bestvalue = d2;
 				best = start;
 			}
 		}
-		return(best);
+		if (best != CELL_NONE) {
+			return(best);
+		}
+
+		// Waypoint-free / free-spread Sole Survivor: scan safe passable playable cells on a deterministic
+		// grid (preferring open 3x3 patches, falling back to 1x1 passable cells) furthest from enemies.
+		int const size = std::min(Map.PlayRect.Width + Map.PlayRect.Height + 1, (int)MAP_CELL_W);
+		Cell best_open = CELL_NONE;
+		long long best_open_d2 = -1;
+		Cell best_any = CELL_NONE;
+		long long best_any_d2 = -1;
+
+		for (int y = 0; y < size; y += 2) {
+			for (int x = 0; x < size; x += 2) {
+				Cell const cell((short)x, (short)y);
+				if (!Map.In_Local_Radar(cell, true) || !ZoneMode::Cell_Is_Safe(cell)) continue;
+				if (!Map.Is_Clear_To_Move(cell, 1, 1, SPEED_FOOT, -1, MZONE_NORMAL, -1, false, false)) continue;
+				if (Map[cell].Cell_Techno() != NULL) continue;
+
+				long long const d2 = nearest_enemy_dist2(cell);
+				if (d2 > best_any_d2) {
+					best_any_d2 = d2;
+					best_any = cell;
+				}
+				if (x > 0 && y > 0 && d2 > best_open_d2
+					&& Map.Is_Clear_To_Move(Cell((short)(x - 1), (short)(y - 1)), 3, 3, SPEED_FOOT, -1, MZONE_NORMAL, -1, false, false)) {
+					best_open_d2 = d2;
+					best_open = cell;
+				}
+			}
+		}
+
+		if (best_open != CELL_NONE) {
+			return(best_open);
+		}
+		if (best_any != CELL_NONE) {
+			return(best_any);
+		}
+		return(GameModes::Hill_Cell());
 	}
 
 	void Survivor_AI(GameModeType const & mode)
@@ -1429,6 +1488,7 @@ namespace
 			}
 			LastKills[house->HeapID] = kills;
 			if (kills >= mode.KillLimit) {
+				HillHolder = house->HeapID;
 				HillDecided = true;
 				std::snprintf(text, sizeof(text), "%s is the sole survivor.", (char const *)house->IniName);
 				Announce(text);
@@ -1988,6 +2048,7 @@ namespace
 			delete ship;
 			return(false);
 		}
+		ship->ArchiveTarget = &Map[landing];
 		ship->Assign_Mission(MISSION_MOVE);
 		ship->Assign_Destination(&Map[landing]);
 		ship->Commence();
@@ -2344,9 +2405,12 @@ namespace
 						if (ship->Ready_To_Commence()) ship->Commence();
 					}
 				} else if (!landed && !ship->Locomotion->Is_Moving() && ship->Get_Mission() != MISSION_MOVE) {
-					// Hovering with cargo after a failed landing: set down again nearby.
+					// Hovering with cargo after a failed landing: steer back toward the intended drop zone.
+					Cell const anchor = (ship->ArchiveTarget != NULL)
+						? ship->ArchiveTarget->Center_Coord().As_Cell()
+						: ship->PositionCoord.As_Cell();
 					DynamicVectorClass<Cell> none;
-					Cell const landing = Landing_Cell(ship->PositionCoord.As_Cell(), none);
+					Cell const landing = Landing_Cell(anchor, none);
 					ship->Assign_Mission(MISSION_MOVE);
 					ship->Assign_Destination(&Map[landing]);
 					if (ship->Ready_To_Commence()) ship->Commence();
@@ -2355,6 +2419,7 @@ namespace
 			}
 			if (ship->Get_Mission() != MISSION_RETREAT) {
 				if (!landed) continue;
+				ship->ArchiveTarget = NULL;
 				ship->Assign_Destination(NULL);
 				ship->Assign_Mission(MISSION_RETREAT);
 				if (ship->Ready_To_Commence()) ship->Commence();
@@ -2989,7 +3054,11 @@ bool GameModes::Keeps_Alive(HouseClass const * house)
 	if (Horde::Keeps_Alive(house)) {
 		return(true);
 	}
-	if (Keeps_Alive()) {
+	GameModeType const & mode = Active();
+	if (Session.Type != GAME_NORMAL && mode.SoleSurvivor && mode.RespawnSeconds > 0) {
+		if (HillDecided) {
+			return(HillHolder >= 0 && HillHolder < Houses.Count() && Houses[HillHolder] != NULL && Same_Team(house, Houses[HillHolder]));
+		}
 		// After a win on time nobody respawns, so only the winning team waits on with nothing left.
 		return(!TimedDecided || (TimedWinner >= 0 && TimedWinner < Houses.Count() && Houses[TimedWinner] != NULL && Same_Team(house, Houses[TimedWinner])));
 	}
@@ -3581,6 +3650,46 @@ void GameModes::Place_Drop_Spikes(int per_player)
 	if ((int)contested.size() < contested_count) {
 		DebugString("Orbital Drop: room for %d of %d contested spikes\n", (int)contested.size(), contested_count);
 	}
+}
+
+
+bool GameModes::Is_Sole_Survivor_Map_Name(char const * filename)
+{
+	if (filename == NULL || filename[0] == '\0') {
+		return(false);
+	}
+	char const * base = filename;
+	for (char const * at = filename; *at != '\0'; at++) {
+		if (*at == '\\' || *at == '/' || *at == ':') base = at + 1;
+	}
+	return(_strnicmp(base, "SS_", 3) == 0);
+}
+
+
+bool GameModes::Offers_Map(int mode, char const * filename)
+{
+	if (At(mode).Horde) {
+		return(Horde::Offers_Map(mode, filename));
+	}
+	if (Is_Sole_Survivor_Map_Name(filename)) {
+		return(At(mode).SoleSurvivor);
+	}
+	return(true);
+}
+
+
+bool GameModes::Offers_Map(int mode, MultiMission const * scenario)
+{
+	char const * filename = scenario != NULL ? scenario->Get_Filename() : "";
+	if (At(mode).Horde) {
+		return(Horde::Offers_Map(mode, filename));
+	}
+	bool const sole_only = (scenario != NULL && (scenario->Is_Sole_Survivor_Only() || scenario->Is_Waypoint_Free()))
+		|| Is_Sole_Survivor_Map_Name(filename);
+	if (sole_only) {
+		return(At(mode).SoleSurvivor);
+	}
+	return(true);
 }
 
 

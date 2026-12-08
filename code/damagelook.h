@@ -498,10 +498,12 @@ struct BridgeImpactWeights
 
 inline BridgeImpactWeights Warhead_Bridge_Weights(WarheadProfile const & wp, int strength, BridgeStyle style = BRIDGE_STYLE_HIGH)
 {
-	if (strength <= 0 || wp.IsEMEffect) {
+	// Only warheads with IsWallDestroyer can damage bridges in TS combat; small-arms / non-wall-destroyers deal 0 visual stress/scorch.
+	if (strength <= 0 || wp.IsEMEffect || !wp.IsWallDestroyer) {
 		return { 0.0f, 0.0f };
 	}
-	float const base = 0.04f + 0.34f * Clamp01(static_cast<float>(strength) / 140.0f);
+	// Scale visual impact proportionally with real weapon strength (0 at 0 damage, ramping smoothly with heavy ordnance).
+	float const base = 0.36f * Clamp01(static_cast<float>(strength) / 160.0f);
 	float style_armor = wp.ConcreteMod;
 	if (style == BRIDGE_STYLE_RAIL) {
 		style_armor = wp.SteelMod;
@@ -509,14 +511,9 @@ inline BridgeImpactWeights Warhead_Bridge_Weights(WarheadProfile const & wp, int
 		style_armor = wp.WoodMod;
 	}
 	float const armor_factor = std::clamp(0.45f + 0.70f * std::max(0.0f, style_armor), 0.30f, 1.45f);
-	bool const small_arms = !wp.IsWallDestroyer && !wp.IsFire && !wp.IsSparky && !wp.IsBright && !wp.IsPlasmaOrEnergy && wp.ConcreteMod <= 0.40f;
 
-	float stress_mult = 0.78f;
-	float scorch_mult = 0.65f;
-	if (wp.IsWallDestroyer) {
-		stress_mult += 0.55f;
-		scorch_mult += 0.42f;
-	}
+	float stress_mult = 1.25f;
+	float scorch_mult = 0.95f;
 	if (wp.IsFire || wp.IsPlasmaOrEnergy) {
 		stress_mult += 0.28f;
 		scorch_mult += 0.75f;
@@ -530,12 +527,9 @@ inline BridgeImpactWeights Warhead_Bridge_Weights(WarheadProfile const & wp, int
 			scorch_mult *= 1.25f;
 		}
 	}
-	if (small_arms) {
-		stress_mult *= 0.28f;
-		scorch_mult *= 0.22f;
-	} else if (wp.IsOrganic && !wp.IsFire) {
-		stress_mult *= 0.22f;
-		scorch_mult *= 0.20f;
+	if (wp.IsOrganic && !wp.IsFire) {
+		stress_mult *= 0.25f;
+		scorch_mult *= 0.25f;
 	}
 	return {
 		Clamp01(base * armor_factor * stress_mult / Look::BRIDGE_STRESS_MAX) * Look::BRIDGE_STRESS_MAX,

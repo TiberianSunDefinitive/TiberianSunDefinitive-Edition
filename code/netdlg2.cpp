@@ -1036,7 +1036,7 @@ bool Net2Remote_Connect(void)
 			PMessagePrintf(-1, Fetch_String(TXT_SCENARIO_TOO_SMALL));
 			EnableWindow(GetDlgItem(WS_Top_Window(), IDC_GO), TRUE);
 			_netresponse = 0;
-		} else if (_netresponse == IDC_GO && (playing < 2 || playing > MAX_PLAYERS)) {
+		} else if (_netresponse == IDC_GO && (playing < 2 || playing > MAX_PLAYERS || Session.Players.Count() + ai_players > MAX_PLAYERS + 1)) {
 			PMessagePrintf(-1, playing < 2 ? "An observed match needs two players or computer players." : "Too many players: close a computer seat.");
 			EnableWindow(GetDlgItem(WS_Top_Window(), IDC_GO), TRUE);
 			_netresponse = 0;
@@ -3811,7 +3811,8 @@ bool Net2_Shell_Get_Slider(int id, int & low, int & high, int & pos)
 			if (Session.Players[i]->Player.House != LOBBY_OBSERVER_HOUSE) playing++;
 		}
 		int const seats = SeatLimit::Join_Limit(Session.MaxPlayers, GameModes::At(Session.Options.GameMode).MaxPlayers);
-		int const most = std::clamp(seats - std::max(playing, 1), 0, MAX_PLAYERS - 1);
+		int const max_house_ais = std::max(0, (MAX_PLAYERS + 1) - Session.Players.Count());
+		int const most = std::min(std::clamp(seats - std::max(playing, 1), 0, MAX_PLAYERS - 1), max_house_ais);
 		if ((int)SendMessage(control, TBM_GETRANGEMAX, 0, 0) != most) {
 			SendMessage(control, TBM_SETRANGE, TRUE, MAKELONG(0, most));
 		}

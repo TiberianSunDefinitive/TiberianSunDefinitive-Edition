@@ -934,10 +934,10 @@ namespace SunShadow
 	 * The maps the shadow reads, kept equal to what Build_Fine, Build_High and Build_Reach make of the ground heights,
 	 * at a cost that follows the cells whose height changed and not the rectangle they lie in: the fine texels of the
 	 * cells round each changed cell, the highest ground of the cells whose five by five holds it, and the reach of the
-	 * cells whose samples meet a cell of that map whose value changed. Where the shroud lifts over a few cells, a few
-	 * hundred cells are touched; a strip revealed across the whole map costs what the strip holds, and Work's budget
-	 * spreads a larger change over frames. Only a new map, a map that outgrew the maps or a change of more than an
-	 * eighth of all cells in one box builds everything again.
+	 * cells whose samples meet a cell of that map whose value changed. Static terrain and cliff heights are populated
+	 * for every valid map cell regardless of shroud so cliff shadows never pop in on reveal; incremental updates still
+	 * handle dynamic changes (bridge spans, map edits) within Work's per-frame budget. Only a new map, a map that
+	 * outgrew the maps or a change of more than an eighth of all cells in one box builds everything again.
 	 */
 	struct Ground
 	{

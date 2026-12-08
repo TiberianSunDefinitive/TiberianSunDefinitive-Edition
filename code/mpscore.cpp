@@ -41,8 +41,11 @@
 
 #include "color.hh"
 #include "horde.h"
+#include "mpscorelayout.h"
 
 #include <algorithm>
+
+static_assert(MAX_MULTI_NAMES == MultiScoreLayout::MAX_NAMES, "MAX_MULTI_NAMES must stay aligned with MultiScoreLayout::MAX_NAMES");
 
 
 class MultiScore : public MSEngine
@@ -81,7 +84,11 @@ class MultiScore : public MSEngine
 		MSFont * Font;
 		/// Unused
 		MSFont * UnusedFont;
-		MPlayerScoreType * Scores[MAX_PLAYERS];
+		MPlayerScoreType * Scores[MAX_MULTI_NAMES];
+		HouseClass * ScoreHouses[MAX_MULTI_NAMES];
+
+		using RowMetricsType = MultiScoreLayout::RowMetricsType;
+		static RowMetricsType Row_Metrics(int count);
 
 };
 
@@ -127,7 +134,14 @@ MultiScore::MultiScore(void) :
 	Font(NULL),
 	UnusedFont(NULL)
 {
+	memset(Scores, 0, sizeof(Scores));
+	memset(ScoreHouses, 0, sizeof(ScoreHouses));
+}
 
+
+MultiScore::RowMetricsType MultiScore::Row_Metrics(int count)
+{
+	return(MultiScoreLayout::Compute_Rows(count));
 }
 
 
@@ -152,19 +166,14 @@ bool MultiScore::Single_Presentation(HouseClass * house)
 {
 	Tally_Score();
 
-	int bestScore = 0;
-	int bestIndex = -1;
-
-	for (int i = 0; i < Houses.Count(); i++) {
-		if (Houses[i] != NULL && !Houses[i]->Class->IsMultiplayPassive && !Houses[i]->IsObserver && !Horde::Is_Horde(Houses[i])) {
-			if (bestIndex == -1 || bestScore < Session.Score[i].Score[0]) {
-				bestScore = Session.Score[i].Score[0];
-				bestIndex = i;
-			}
-		}
+	int scores[MAX_MULTI_NAMES] = {};
+	int const count = std::min(Session.NumScores, MAX_MULTI_NAMES);
+	for (int i = 0; i < count; i++) {
+		scores[i] = Session.Score[i].Score[0];
 	}
+	int const bestIndex = MultiScoreLayout::Best_Score_Index<HouseClass *>(scores, ScoreHouses, count, MAX_MULTI_NAMES, NULL);
 
-	if (bestIndex != -1 && Houses[bestIndex] == house) {
+	if (bestIndex != -1 && house != NULL && ScoreHouses[bestIndex] == house) {
 		return(true);
 	}
 	return(false);
@@ -358,6 +367,7 @@ void MultiScore::Tally_Score(void)
 	int i;
 
 	Session.NumScores = 0;
+	memset(ScoreHouses, 0, sizeof(ScoreHouses));
 
 	/*
 	 * The economy column measures each house against whoever spent most, so that figure is
@@ -396,6 +406,7 @@ void MultiScore::Tally_Score(void)
 		}
 
 		score_index = Session.NumScores++;
+		ScoreHouses[score_index] = hptr;
 
 		/*
 		**	Initialize this new score entry
@@ -750,12 +761,14 @@ void MultiScore::Print_Headings(void)
 /// </summary>
 void MultiScore::Print_Player_Names(void)
 {
-	int yPos = 80;
+	int const count = std::min(Session.NumScores, MAX_MULTI_NAMES);
+	RowMetricsType const m = Row_Metrics(count);
+	int yPos = m.StartY;
 
-	for (int i = 0; i < Session.NumScores; i++) {
+	for (int i = 0; i < count; i++) {
 
 		RGBClass color = ColorSchemes[Scores[i]->Scheme]->HSV;
-		Rect rect(XPos + 15, YPos + yPos - 5, -605, 30);
+		Rect rect(XPos + 15, YPos + yPos + m.BandOffY, -605, m.BandH);
 		AlternateSurface->Fill_Rect_Trans(rect, color, 25);
 		HiddenSurface->Blit_From(rect, *AlternateSurface, rect);
 		Blit_Rect(HiddenSurface, rect);
@@ -765,7 +778,7 @@ void MultiScore::Print_Player_Names(void)
 		Add_Animation(anim);
 		Wait_For_Anim(anim);
 
-		Wait_Delay(7);
+		Wait_Delay(count > 8 ? 2 : 7);
 
 		Rect r = rect;
 		r.X -= XPos;
@@ -775,7 +788,7 @@ void MultiScore::Print_Player_Names(void)
 		HiddenSurface->Blit_From(rect, *AlternateSurface, rect);
 		Blit_Rect(HiddenSurface, rect);
 
-		yPos += 35;
+		yPos += m.StepY;
 	}
 
 	Wait_Delay(30);
@@ -789,13 +802,15 @@ void MultiScore::Print_Player_Names(void)
 /// </summary>
 void MultiScore::Draw_Losses(void)
 {
-	int scores[MAX_PLAYERS];
+	int scores[MAX_MULTI_NAMES];
+	int const count = std::min(Session.NumScores, MAX_MULTI_NAMES);
+	RowMetricsType const m = Row_Metrics(count);
 
-	for (int i = 0; i < Session.NumScores; i++) {
+	for (int i = 0; i < count; i++) {
 		scores[i] = Scores[i]->Lost[0];
 	}
 
-	Draw_Bars(scores, Session.NumScores, XPos + 152, YPos + 80, 100);
+	Draw_Bars(scores, count, XPos + 152, YPos + m.StartY, 100);
 	Wait_Delay(45);
 }
 
@@ -807,13 +822,15 @@ void MultiScore::Draw_Losses(void)
 /// </summary>
 void MultiScore::Draw_Kills(void)
 {
-	int scores[MAX_PLAYERS];
+	int scores[MAX_MULTI_NAMES];
+	int const count = std::min(Session.NumScores, MAX_MULTI_NAMES);
+	RowMetricsType const m = Row_Metrics(count);
 
-	for (int i = 0; i < Session.NumScores; i++) {
+	for (int i = 0; i < count; i++) {
 		scores[i] = Scores[i]->Kills[0];
 	}
 
-	Draw_Bars(scores, Session.NumScores, XPos + 274, YPos + 80, 100);
+	Draw_Bars(scores, count, XPos + 274, YPos + m.StartY, 100);
 	Wait_Delay(45);
 }
 
@@ -825,13 +842,15 @@ void MultiScore::Draw_Kills(void)
 /// </summary>
 void MultiScore::Draw_Economy(void)
 {
-	int scores[MAX_PLAYERS];
+	int scores[MAX_MULTI_NAMES];
+	int const count = std::min(Session.NumScores, MAX_MULTI_NAMES);
+	RowMetricsType const m = Row_Metrics(count);
 
-	for (int i = 0; i < Session.NumScores; i++) {
+	for (int i = 0; i < count; i++) {
 		scores[i] = Scores[i]->Built[0];
 	}
 
-	Draw_Bars(scores, Session.NumScores, XPos + 396, YPos + 80, 100);
+	Draw_Bars(scores, count, XPos + 396, YPos + m.StartY, 100);
 	Wait_Delay(45);
 }
 
@@ -846,23 +865,25 @@ void MultiScore::Print_Scores(void)
 {
 	int i;
 	int maxScore = 1;
+	int const count = std::min(Session.NumScores, MAX_MULTI_NAMES);
+	RowMetricsType const m = Row_Metrics(count);
 
 	/// Find the maximum score among all players
-	for (i = 0; i < Session.NumScores; i++) {
+	for (i = 0; i < count; i++) {
 		if (maxScore <= Scores[i]->Score[0]) {
 			maxScore = Scores[i]->Score[0];
 		}
 	}
 
 	/// Temporary buffer to store rectangles for updating
-	Rect updateRects[MAX_PLAYERS];
+	Rect updateRects[MAX_MULTI_NAMES];
 
 	/// Animate the scores incrementally
 	if (maxScore > 0) {
 		for (int percentage = 1; percentage <= 100; percentage++) {
-			int yPos = YPos + 80;
+			int yPos = YPos + m.StartY;
 
-			for (i = 0; i < Session.NumScores; i++) {
+			for (i = 0; i < count; i++) {
 
 				int score = Scores[i]->Score[0];
 
@@ -880,7 +901,7 @@ void MultiScore::Print_Scores(void)
 				Add_Update_Rect(updateRects[i]);
 
 				/// Move to the next player's score position
-				yPos += 35;
+				yPos += m.StepY;
 			}
 
 			/// Play the "Graph" sound effect and wait briefly
@@ -890,15 +911,15 @@ void MultiScore::Print_Scores(void)
 	}
 
 	/// Draw the final scores
-	int yPos = YPos + 80;
-	for (i = 0; i < Session.NumScores; i++) {
+	int yPos = YPos + m.StartY;
+	for (i = 0; i < count; i++) {
 		/// The score and maximum arguments really are the other way round here. Print_Score
 		/// only uses 'maximum' to clamp, so the smaller of 100 and the player's score is
 		/// printed either way.
 		int score = Scores[i]->Score[0];
 		Print_Score(AlternateSurface, 100, score, XPos + 575, yPos);
 		Print_Score(ScoreSurface, 100, score, 575, yPos - YPos);
-		yPos += 35;
+		yPos += m.StepY;
 	}
 }
 
@@ -928,6 +949,8 @@ static inline unsigned RGB_To_Pixel(RGBClass &rgb)
 void MultiScore::Draw_Bars(int * scores, int numScores, int x, int y, int width)
 {
 	int i;
+	numScores = std::min(numScores, MAX_MULTI_NAMES);
+	RowMetricsType const m = Row_Metrics(numScores);
 
 	int maxScore = 1;
 
@@ -939,7 +962,7 @@ void MultiScore::Draw_Bars(int * scores, int numScores, int x, int y, int width)
 	}
 
 	/// Calculate bar widths based on scores
-	int adjustedScores[MAX_PLAYERS];
+	int adjustedScores[MAX_MULTI_NAMES];
 
 	for (i = 0; i < numScores; i++) {
 		adjustedScores[i] = width * scores[i] / maxScore;
@@ -967,17 +990,17 @@ void MultiScore::Draw_Bars(int * scores, int numScores, int x, int y, int width)
 		RGBClass color = ColorSchemes[Scores[i]->Scheme]->HSV;
 
 		/// Draw the bar background
-		Rect barRect(x - XPos, yPos, adjustedScores[i], 20);
+		Rect barRect(x - XPos, yPos, adjustedScores[i], m.BarH);
 		ScoreSurface->Fill_Rect_Trans(barRect, color, 50);
 
 		int colorInt = RGB_To_Pixel(color);
 
 		/// Draw the bar outline
-		barRect.Set(x - XPos, yPos, width, 20);
+		barRect.Set(x - XPos, yPos, width, m.BarH);
 		ScoreSurface->Draw_Rect(barRect, colorInt);
 
 		/// Draw the bar on the alternate and hidden surfaces
-		barRect.Set(x, yPos + YPos, width, 20);
+		barRect.Set(x, yPos + YPos, width, m.BarH);
 		AlternateSurface->Draw_Rect(barRect, colorInt);
 		HiddenSurface->Draw_Rect(barRect, colorInt);
 
@@ -985,11 +1008,11 @@ void MultiScore::Draw_Bars(int * scores, int numScores, int x, int y, int width)
 		Add_Update_Rect(barRect);
 
 		/// Move to the next bar position
-		yPos += 35;
+		yPos += m.StepY;
 	}
 
 	/// Temporary buffer to store rectangles for updating
-	Rect updateRects[MAX_PLAYERS];
+	Rect updateRects[MAX_MULTI_NAMES];
 
 	Rect dr;
 	Rect sr;
@@ -1006,8 +1029,8 @@ void MultiScore::Draw_Bars(int * scores, int numScores, int x, int y, int width)
 			}
 
 			if (percentage <= adjustedScores[i]) {
-				dr.Set(x, yPos, percentage, 20);
-				sr.Set(x - XPos, yPos - YPos, percentage, 20);
+				dr.Set(x, yPos, percentage, m.BarH);
+				sr.Set(x - XPos, yPos - YPos, percentage, m.BarH);
 				HiddenSurface->Blit_From(dr, *ScoreSurface, sr);
 				AlternateSurface->Blit_From(dr, *ScoreSurface, sr);
 				Add_Update_Rect(dr);
@@ -1020,7 +1043,7 @@ void MultiScore::Draw_Bars(int * scores, int numScores, int x, int y, int width)
 			}
 
 			/// Move to the next bar position
-			yPos += 35;
+			yPos += m.StepY;
 		}
 
 		/// Play the "Graph" sound effect and wait briefly
@@ -1041,8 +1064,8 @@ void MultiScore::Draw_Bars(int * scores, int numScores, int x, int y, int width)
 	int srcYPos = y - YPos;
 	for (i = 0; i < numScores; i++) {
 		/// Draw the final bar
-		dr.Set(x, y, adjustedScores[i], 20);
-		sr.Set(x - XPos, srcYPos, adjustedScores[i], 20);
+		dr.Set(x, y, adjustedScores[i], m.BarH);
+		sr.Set(x - XPos, srcYPos, adjustedScores[i], m.BarH);
 		AlternateSurface->Blit_From(dr, *ScoreSurface, sr);
 
 		/// Draw the final score text
@@ -1051,8 +1074,8 @@ void MultiScore::Draw_Bars(int * scores, int numScores, int x, int y, int width)
 		Add_Update_Rect(Print_Score(HiddenSurface, scores[i], scores[i], x + width / 2, y));
 
 		/// Move to the next bar position
-		y += 35;
-		srcYPos += 35;
+		y += m.StepY;
+		srcYPos += m.StepY;
 	}
 }
 

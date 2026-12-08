@@ -13,6 +13,7 @@
 
 #include "_map.h"
 #include "_rules.h"
+#include "ambience.h"
 #include "anim.h"
 #include "cell.h"
 #include "foot.h"
@@ -452,7 +453,12 @@ bool LevitateLocomotionClass::Validate_NavCom(void)
 void LevitateLocomotionClass::Accelerate(double & angle)
 {
 	if (PropulsionSoundEffects.Count() > 0 && (PropulsionSoundEffectIndex++ & 3) == 0) {
-		Sound_Effect((VocType)PropulsionSoundEffects.Pick(NonCriticalRandomNumber));
+		VocType const voc = (VocType)PropulsionSoundEffects.Pick(NonCriticalRandomNumber);
+		if (LinkedTo != NULL) {
+			Sound_Effect(voc, LinkedTo->Center_Coord(), Ambience::Is_Lifeform(LinkedTo) ? WORLD_LIFEFORM : WORLD_OTHER);
+		} else {
+			Sound_Effect(voc);
+		}
 	}
 
 	AccelerationsRemaining = GlobalControls.AccelerationDuration;

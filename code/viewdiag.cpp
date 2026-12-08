@@ -343,6 +343,8 @@ bool _SlotReserve = true;
 int _EffectsOff = 0;
 int _IonStrength = 100;
 int _MutatedLook = MutatedLook::VARIANT_DEFAULT;
+int _GodRays = -1;
+float _GodRaysGain = 1.0f;
 bool _RevealAll = false;
 bool _LampDebug = false;
 bool _LampMarks = false;
@@ -587,6 +589,11 @@ void Viewdiag_Configure(INIClass const & ini)
 	_EffectsOff = ini.Get_Int("Benchmark", "EffectsOff", 0);
 	_IonStrength = std::clamp(ini.Get_Int("Benchmark", "IonStrength", 100), 25, 250);
 	_MutatedLook = std::clamp(ini.Get_Int("Benchmark", "MutatedLook", MutatedLook::VARIANT_DEFAULT), 0, MutatedLook::VARIANT_COUNT - 1);
+	{
+		int const raw_rays = ini.Get_Int("Benchmark", "GodRays", -1);
+		_GodRays = (raw_rays >= 0) ? std::clamp(raw_rays, 0, 3) : -1;
+	}
+	_GodRaysGain = std::clamp(static_cast<float>(ini.Get_Float("Benchmark", "GodRaysGain", 1.0)), 0.1f, 4.0f);
 	_ForceSelect = ini.Get_Bool("Benchmark", "ForceSelect", false);
 	_ForceDamage = ini.Get_Bool("Benchmark", "ForceDamage", false);
 	_ForceRepair = ini.Get_Bool("Benchmark", "ForceRepair", false);
@@ -2938,6 +2945,18 @@ float Viewdiag_Ion_Strength(void)
 int Viewdiag_Mutated_Look(void)
 {
 	return(_MutatedLook);
+}
+
+
+int Viewdiag_God_Rays(void)
+{
+	return(_GodRays);
+}
+
+
+float Viewdiag_God_Rays_Gain(void)
+{
+	return(_GodRaysGain);
 }
 
 

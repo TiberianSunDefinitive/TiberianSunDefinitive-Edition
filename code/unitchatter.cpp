@@ -19,6 +19,7 @@
 #include "ccfile.h"
 #include "ccini.h"
 #include "dbgprint.h"
+#include "deployedvehicle.h"
 #include "foot.h"
 #include "globals.h"
 #include "goptions.h"
@@ -737,6 +738,24 @@ bool Ensure_Loaded(void)
 }
 
 
+bool Is_Deployed_Vehicle(TechnoClass const * techno)
+{
+	if (techno == NULL || techno->RTTI != RTTI_BUILDING) return(false);
+	BuildingTypeClass const * btype = static_cast<BuildingClass const *>(techno)->Class;
+	return(btype != NULL && DeployedVehicle::Is_Deployed_Vehicle_Flags(true, btype->UndeploysInto != NULL, btype->IsConstructionYard));
+}
+
+
+TechnoTypeClass const * Voice_Type_Of(TechnoClass const * techno)
+{
+	if (techno == NULL) return(NULL);
+	if (Is_Deployed_Vehicle(techno)) {
+		return(static_cast<BuildingClass const *>(techno)->Class->UndeploysInto);
+	}
+	return(techno->TClass);
+}
+
+
 /// <summary>
 /// The profile a unit speaks with, or -1. An entry with a side (E1@GDI) matches only objects
 /// owned by a house of that side.
@@ -744,7 +763,7 @@ bool Ensure_Loaded(void)
 int Profile_For(TechnoClass const * techno)
 {
 	if (techno == NULL || techno->House == NULL) return(-1);
-	TechnoTypeClass const * type = techno->TClass;
+	TechnoTypeClass const * type = Voice_Type_Of(techno);
 	if (type == NULL) return(-1);
 	SideType const side = Side_Of(techno->House);
 	unsigned long long const key = ((unsigned long long)(uintptr_t)type << 8) | (unsigned long long)(side + 1);
@@ -809,14 +828,16 @@ int Voice_Set_For(TechnoClass const * techno, int profile)
 {
 	if (profile < 0) return(-1);
 	ProfileType const & prof = _Profiles[profile];
-	TechnoTypeClass const * type = techno->TClass;
+	TechnoTypeClass const * type = Voice_Type_Of(techno);
+	if (type == NULL) return(-1);
 	std::vector<std::pair<int, int>> const & sets = Eligible_Sets(type, profile);
 	int total = 0;
 	for (auto const & set : sets) total += set.second;
 
 	bool const has_original = type->VoiceSelect.Count() > 0 || type->VoiceMove.Count() > 0 || type->VoiceAttack.Count() > 0;
 	int const share = prof.OriginalShare >= 0 ? prof.OriginalShare : _Set.OriginalShare;
-	unsigned const h = Mix((unsigned)techno->ID ^ Hash_Name(type->Name()));
+	unsigned const seed = DeployedVehicle::Effective_Voice_Seed(techno->VoiceSeed, techno->ID);
+	unsigned const h = Mix(seed ^ Hash_Name(type->Name()));
 	if (total <= 0 || (has_original && (int)(h % 100) < share)) return(has_original ? ORIGINAL_VOICE : -1);
 	int pick = (int)(Mix(h) % (unsigned)total);
 	for (auto const & set : sets) {
@@ -913,10 +934,11 @@ float Chatter_Volume(void)
 }
 
 
-// Buildings and civilians do not speak over the radio, so an ion storm leaves their lines clean.
+// Buildings (other than deployed vehicles) and civilians do not speak over the radio, so an ion storm leaves their lines clean.
 bool Radio_User(TechnoClass const * techno)
 {
-	if (techno == NULL || techno->RTTI == RTTI_BUILDING) return(false);
+	if (techno == NULL) return(false);
+	if (techno->RTTI == RTTI_BUILDING && !Is_Deployed_Vehicle(techno)) return(false);
 	return(!(techno->RTTI == RTTI_INFANTRY && ((InfantryClass const *)techno)->Class->IsCivilian));
 }
 
@@ -1356,6 +1378,10 @@ void Scan(bool voices, bool idle)
 	for (int i = 0; i < Infantry.Count(); i++) look(Infantry[i]);
 	for (int i = 0; i < Units.Count(); i++) look(Units[i]);
 	for (int i = 0; i < Aircraft.Count(); i++) look(Aircraft[i]);
+	for (int i = 0; i < Buildings.Count(); i++) {
+		BuildingClass * b = Buildings[i];
+		if (b != NULL && b->Considered_Vehicle()) look(b);
+	}
 
 	/*
 	**	A soldier near where one of the player's own fell calls it out.
@@ -1408,8 +1434,9 @@ void Scan(bool voices, bool idle)
 			if (s.Rank >= 0 && rank > s.Rank) Queue(techno, EV_PROMOTED, SIDE_NONE, 0);
 			s.Rank = rank;
 
-			if (techno->RTTI == RTTI_UNIT) {
-				bool const still = techno->TarCom == NULL && ((FootClass const *)techno)->NavCom == NULL && s.LastPos == seen.At;
+			if (techno->RTTI == RTTI_UNIT || Is_Deployed_Vehicle(techno)) {
+				bool const has_nav = (techno->RTTI == RTTI_UNIT) && (((FootClass const *)techno)->NavCom != NULL);
+				bool const still = techno->TarCom == NULL && !has_nav && s.LastPos == seen.At;
 				if (!still || techno->Get_Health_Ratio() > Rule->ConditionYellow) {
 					s.StillSince = NEVER;
 				} else if (s.StillSince == NEVER) {
@@ -1694,6 +1721,8 @@ bool UnitChatter::Response(TechnoClass * techno, ResponseType kind)
 							} else {
 								backup = group ? EV_GROUP_MOVE : EV_MOVE;
 							}
+						} else if (Is_Deployed_Vehicle(techno)) {
+							ev = group ? EV_GROUP_MOVE : EV_MOVE;
 						} else {
 							ev = EV_NONE;
 						}
@@ -1980,8 +2009,9 @@ void UnitChatter::Building_Select(TechnoClass * techno)
 	if (!_BuildLoaded) Load_Building_Select();
 	if (_BuildPlayed && wall - _BuildAt < _BuildRepeat) return;
 
-	BuildingTypeClass const * type = static_cast<BuildingClass *>(techno)->Class;
-	if (type == NULL) return;
+	BuildingClass * b = static_cast<BuildingClass *>(techno);
+	BuildingTypeClass const * type = b->Class;
+	if (type == NULL || b->Considered_Vehicle()) return;
 	BuildingSound const * pick = NULL;
 	auto found = _BuildTypes.find(Upper_Name(type->Name()));
 	if (found != _BuildTypes.end()) {

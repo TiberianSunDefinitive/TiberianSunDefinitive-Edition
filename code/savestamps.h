@@ -91,8 +91,12 @@ inline constexpr unsigned int HTOL_Airstrip = 0x000243;
 /// and TechnoTypeClass destruction screen shake settings.
 inline constexpr unsigned int Wave_2000 = 0x000244;
 
+/// Match option "Ion Storms" tri-state (GameOptionsType::IonStorms: -1 Auto, 0 Off, 1 On).
+/// An older save loads with -1 (Auto), leaving scenario Special.IsIonStorms in charge.
+inline constexpr unsigned int Ion_Storms_Option = 0x000245;
+
 /// The newest stamp this build writes.
-inline constexpr unsigned int Newest = Wave_2000;
+inline constexpr unsigned int Newest = Ion_Storms_Option;
 
 /// Reports whether a save carrying this stamp is one this build lists and tries to load.
 inline constexpr bool Is_Known(unsigned int stamp)

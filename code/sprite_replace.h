@@ -189,7 +189,11 @@ enum AnimReplaceKind : uint8_t {
 	ANIM_REP_PULSBALL_CHARGE,
 	ANIM_REP_TWINKLE,
 	ANIM_REP_TREESPORE,
-	ANIM_REP_VEIN_ATTACK
+	ANIM_REP_VEIN_ATTACK,
+	ANIM_REP_EXPLOSION_FIREBALL,
+	ANIM_REP_EXPLOSION_SMOKE_PUFF,
+	ANIM_REP_EXPLOSION_SPARK,
+	ANIM_REP_CHEM_SPLASH
 };
 
 enum SmokeStyle : uint8_t {
@@ -316,6 +320,100 @@ inline AnimClassification Classify_Anim(
 	}
 	if (is_vein_attack_rule || Match_Any(ini_name, graphic_name, "VEINATAC")) {
 		return AnimClassification{ ANIM_REP_VEIN_ATTACK, 0 };
+	}
+	if (Match_Any(ini_name, graphic_name, "CHEMSPLT")) {
+		return AnimClassification{ ANIM_REP_CHEM_SPLASH, 0 };
+	}
+	// Tiered weapon/warhead fireball explosions (SubKind = blast diameter tier px).
+	if (Match_Any(ini_name, graphic_name, "TWLT100") || Match_Any(ini_name, graphic_name, "TWLT100I")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_FIREBALL, 100 };
+	}
+	if (Match_Any(ini_name, graphic_name, "DEFD_EXP")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_FIREBALL, 74 };
+	}
+	if (Match_Any(ini_name, graphic_name, "EXPLOLRG")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_FIREBALL, 72 };
+	}
+	if (Match_Any(ini_name, graphic_name, "TWLT070") || Match_Any(ini_name, graphic_name, "TWLT070T")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_FIREBALL, 70 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_BRNL58")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_FIREBALL, 58 };
+	}
+	if (Match_Any(ini_name, graphic_name, "TWLT050")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_FIREBALL, 50 };
+	}
+	if (Match_Any(ini_name, graphic_name, "EXPLOMED")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_FIREBALL, 46 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_BRNL40")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_FIREBALL, 40 };
+	}
+	if (Match_Any(ini_name, graphic_name, "TWLT036")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_FIREBALL, 36 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_BRNL30")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_FIREBALL, 30 };
+	}
+	if (Match_Any(ini_name, graphic_name, "EXPLOSML")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_FIREBALL, 28 };
+	}
+	if (Match_Any(ini_name, graphic_name, "TWLT026")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_FIREBALL, 26 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_BRNL20")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_FIREBALL, 20 };
+	}
+	// Concussive billowing smoke/dirt bursts (SubKind bit 7 = dirt-kick style, low 7 bits = size tier px).
+	if (Match_Any(ini_name, graphic_name, "DIRTEXPL")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SMOKE_PUFF, uint8_t(0x80u | 38u) };
+	}
+	if (Match_Any(ini_name, graphic_name, "ARTYHE")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SMOKE_PUFF, 46 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_TUMU60")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SMOKE_PUFF, 60 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_BANG48")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SMOKE_PUFF, 48 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_TUMU42")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SMOKE_PUFF, 42 };
+	}
+	if (Match_Any(ini_name, graphic_name, "XGRYMED1") || Match_Any(ini_name, graphic_name, "XGRYMED2")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SMOKE_PUFF, 40 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_BANG34")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SMOKE_PUFF, 34 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_TUMU30")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SMOKE_PUFF, 30 };
+	}
+	if (Match_Any(ini_name, graphic_name, "XGRYSML1") || Match_Any(ini_name, graphic_name, "XGRYSML2")
+		|| Match_Any(ini_name, graphic_name, "S_BANG24")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SMOKE_PUFF, 24 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_TUMU22")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SMOKE_PUFF, 22 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_BANG16")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SMOKE_PUFF, 16 };
+	}
+	// Crisp AP/kinetic impact sparks (SubKind = size tier px).
+	if (Match_Any(ini_name, graphic_name, "S_CLSN58")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SPARK, 58 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_CLSN42")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SPARK, 42 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_CLSN30")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SPARK, 30 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_CLSN22")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SPARK, 22 };
+	}
+	if (Match_Any(ini_name, graphic_name, "S_CLSN16")) {
+		return AnimClassification{ ANIM_REP_EXPLOSION_SPARK, 16 };
 	}
 	return AnimClassification{};
 }

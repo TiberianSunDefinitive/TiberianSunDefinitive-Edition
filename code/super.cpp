@@ -123,9 +123,13 @@ static void Speak_To_Rivals(SuperWeaponTypeClass const * type, HouseClass const 
 	if (type != NULL && !type->Shows_In_Alert_List()) {
 		return;
 	}
-	if (PlayerPtr != NULL && house != PlayerPtr && (PlayerPtr->IsObserver || !PlayerPtr->Is_Ally(house))) {
-		Speak(voice);
+	if (PlayerPtr == NULL || house == NULL || house == PlayerPtr) {
+		return;
 	}
+	if (!PlayerPtr->IsObserver && PlayerPtr->Is_Ally(house) && house->Is_Ally(PlayerPtr)) {
+		return;
+	}
+	Speak(voice);
 }
 
 
@@ -300,6 +304,7 @@ bool SuperClass::Suspend(bool on)
 				House->Deactivate_Firestorm();
 			} else {
 				ChargeDrainState = CHARGING;
+				IsReady = false;
 				Control = Class->RechargeTime;
 			}
 		}
@@ -594,6 +599,7 @@ bool SuperClass::AI(bool player)
 				if (Class->UseChargeDrain) {
 					if (ChargeDrainState == FIRESTORM_ON) {
 						ChargeDrainState = CHARGING;
+						IsReady = false;
 						Deactivate_Firestorm(0, player);
 						Control = Class->RechargeTime;
 					} else {
@@ -1106,8 +1112,64 @@ bool SuperClass::Is_Shielded_Dropship(ObjectClass const * object)
 /// (Support_Leaves). Call once per frame from the unit's AI.
 /// </summary>
 /// <returns>bool; Was the unit removed? If so, the caller must stop processing it.</returns>
-// Drops the seeding warhead straight down onto the target cell so strafe flight physics
-// cannot release it several cells short of the player's aim point.
+// Clamps a candidate seed-bomb drop coordinate back toward `center` so it stays inside playable bounds.
+static Coord Clamp_Seed_Drop_Coord(Coord const & center, Coord const & candidate)
+{
+	if (Map.In_Local_Radar(candidate.As_Cell())) {
+		Coord clamped = candidate;
+		clamped.Z = Map.Get_Height_GL(clamped);
+		return(clamped);
+	}
+	for (int step = 7; step >= 1; step--) {
+		Coord probe(
+			center.X + ((candidate.X - center.X) * step) / 8,
+			center.Y + ((candidate.Y - center.Y) * step) / 8,
+			0);
+		if (Map.In_Local_Radar(probe.As_Cell())) {
+			probe.Z = Map.Get_Height_GL(probe);
+			return(probe);
+		}
+	}
+	Coord fallback = center;
+	fallback.Z = Map.Get_Height_GL(fallback);
+	return(fallback);
+}
+
+
+// Computes the deterministic approach direction of a seeding pass from its map entry cell to
+// `center`, so the 3 drops (-2.5, 0, +2.5 cells) remain strictly collinear and save/load invariant.
+static DirType Seed_Drop_Approach(AircraftClass const * craft, Coord const & center)
+{
+	Cell const entry = SuperClass::Support_Arrival_Cell(craft->House, center.As_Cell());
+	Coord const entry_coord(entry);
+	if (Point2D(entry_coord).Distance_To(Point2D(center)) > CELL_LEPTON / 2) {
+		return(Direction(entry_coord, center));
+	}
+	return(craft->PrimaryFacing.Current());
+}
+
+
+// Computes the active drop point of a 3-drop Tiberium seeding pass (-2.5 cells, 0, +2.5 cells
+// along the aircraft's deterministic entry-to-target approach line centered on ArchiveTarget).
+static Coord Seed_Drop_Target(AircraftClass const * craft)
+{
+	static int constexpr SEED_DROP_SPACING = (CELL_LEPTON * 5) / 2;
+	Coord const center = craft->ArchiveTarget->Center_Coord();
+	DirType const approach = Seed_Drop_Approach(craft, center);
+	if (craft->Ammo >= 3) {
+		DirType const back_dir((approach.As_Int() + 0x8000) & 0xFFFF);
+		return(Clamp_Seed_Drop_Coord(center, Move_Coord(center, back_dir, SEED_DROP_SPACING)));
+	}
+	if (craft->Ammo == 1) {
+		return(Clamp_Seed_Drop_Coord(center, Move_Coord(center, approach, SEED_DROP_SPACING)));
+	}
+	return(Clamp_Seed_Drop_Coord(center, center));
+}
+
+
+// Drops one seeding warhead straight down onto `drop_coord` so strafe flight physics
+// cannot release it several cells short of the player's aim point, then advances to the
+// next drop point (or retreats once all 3 drops have been delivered).
 static void Deliver_Seed_Bomb(AircraftClass * craft, Coord const & drop_coord)
 {
 	if (craft == NULL) {
@@ -1123,9 +1185,13 @@ static void Deliver_Seed_Bomb(AircraftClass * craft, Coord const & drop_coord)
 		Sound_Effect((VocType)weapon->Sound.Pick(craft->SoundRandomSeed), craft->PositionCoord);
 	}
 
+	AbstractClass * drop_target = Map.In_Radar(drop_coord.As_Cell())
+		? (AbstractClass *)&Map[drop_coord.As_Cell()]
+		: craft->ArchiveTarget;
+
 	bool detonated = false;
 	if (weapon != NULL && weapon->Bullet != NULL) {
-		BulletClass * bullet = Create_Bullet(weapon->Bullet, craft->ArchiveTarget, craft, firepower,
+		BulletClass * bullet = Create_Bullet(weapon->Bullet, drop_target, craft, firepower,
 			weapon->WarheadPtr, weapon->MaxSpeed, weapon->Range, weapon->IsBright);
 		if (bullet != NULL) {
 			Coord start = drop_coord;
@@ -1143,14 +1209,26 @@ static void Deliver_Seed_Bomb(AircraftClass * craft, Coord const & drop_coord)
 		Explosion_Damage(drop_coord, firepower, craft, weapon->WarheadPtr, true);
 	}
 
-	craft->Ammo = 0;
-	craft->IsToSpendAmmo = false;
-	craft->ArchiveTarget = NULL;
-	craft->Assign_Target(NULL);
-	craft->Assign_Destination(NULL);
-	craft->Assign_Mission(MISSION_RETREAT);
-	craft->Commence();
+	craft->Ammo = std::max(0, craft->Ammo - 1);
 	craft->IdleTimer = SUPPORT_IDLE_LIMIT;
+
+	if (craft->Ammo <= 0) {
+		craft->IsToSpendAmmo = false;
+		craft->ArchiveTarget = NULL;
+		craft->Assign_Target(NULL);
+		craft->Assign_Destination(NULL);
+		craft->Assign_Mission(MISSION_RETREAT);
+		craft->Commence();
+	} else if (craft->ArchiveTarget != NULL) {
+		Coord const next_drop = Seed_Drop_Target(craft);
+		Coord air_dest = next_drop;
+		if (craft->Ammo == 1) {
+			DirType const fwd = Seed_Drop_Approach(craft, craft->ArchiveTarget->Center_Coord());
+			air_dest = Clamp_Seed_Drop_Coord(next_drop, Move_Coord(next_drop, fwd, CELL_LEPTON * 2));
+		}
+		air_dest.Z = Map.Get_Height_GL(air_dest) + craft->Class->Flight_Level();
+		craft->Locomotion->Move_To(air_dest);
+	}
 }
 
 
@@ -1160,12 +1238,12 @@ static bool Update_Seed_Sortie(AircraftClass * craft)
 		return(false);
 	}
 	if (craft->Ammo > 0 && craft->ArchiveTarget != NULL) {
-		Coord const drop_coord = craft->ArchiveTarget->Center_Coord();
+		Coord const drop_coord = Seed_Drop_Target(craft);
 		int const drop_range = std::max(CELL_LEPTON / 2, craft->Locomotion->Apparent_Speed() + 16);
 		int const dist2d = Point2D(craft->PositionCoord).Distance_To(Point2D(drop_coord));
 		if (dist2d <= drop_range) {
 			Deliver_Seed_Bomb(craft, drop_coord);
-			return(false);
+			return(craft->Ammo > 0);
 		}
 		if (craft->CurrentMission != MISSION_HARMLESS) {
 			craft->Assign_Mission(MISSION_HARMLESS);
@@ -1254,7 +1332,10 @@ void SuperClass::Support_Leaves(FootClass const * foot)
 	}
 	if (power->Aircraft == foot->TClass && foot->RTTI == RTTI_AIRCRAFT) {
 		AircraftClass const * craft = (AircraftClass const *)foot;
-		if (!SupportCheck::Craft_Delivered(craft->Ammo, foot->TClass->MaxAmmo, craft->IsToSpendAmmo)) {
+		int const launch_ammo = (power->Type == SUPER_SEED_TIBERIUM)
+			? std::max(foot->TClass->MaxAmmo, 3)
+			: foot->TClass->MaxAmmo;
+		if (!SupportCheck::Craft_Delivered(craft->Ammo, launch_ammo, craft->IsToSpendAmmo)) {
 			Support_Refund(power, foot->House, SupportCheck::Craft_Refund(power->Cost, power->AircraftCount), 1, std::max(power->AircraftCount, 1),
 				"a craft left without firing");
 		}
@@ -1351,14 +1432,20 @@ int SuperClass::Launch_Support_Aircraft(Cell const & cell, AbstractClass * targe
 		if (!Map.In_Radar(spawn)) {
 			spawn = entry;
 		}
+		Dir256 const spawn_dir = (Class->Type == SUPER_SEED_TIBERIUM)
+			? Direction(Coord(spawn), target->Center_Coord()).As_Dir256()
+			: DIR_N;
 		ScenarioInit++;
-		bool const placed = craft->Unlimbo(Coord(spawn), DIR_N);
+		bool const placed = craft->Unlimbo(Coord(spawn), spawn_dir);
 		ScenarioInit--;
 		if (!placed) {
 			delete craft;
 			continue;
 		}
 		if (Class->Type == SUPER_SEED_TIBERIUM) {
+			if (craft->Ammo < 3) {
+				craft->Ammo = 3;
+			}
 			Coord dest = target->Center_Coord();
 			dest.Z = Map.Get_Height_GL(dest) + craft->Class->Flight_Level();
 			craft->Assign_Mission(MISSION_HARMLESS);
@@ -1813,6 +1900,12 @@ bool SuperClass::Is_Charging(void) const
 		return(true);
 	}
 	return(IsReady == false);
+}
+
+
+bool SuperClass::Is_Charge_Draining(void) const
+{
+	return(Class != NULL && Class->UseChargeDrain && ChargeDrainState == FIRESTORM_ON);
 }
 
 

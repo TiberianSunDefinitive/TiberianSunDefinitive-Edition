@@ -10,6 +10,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -508,5 +509,54 @@ namespace ShrinkZone
 			}
 		}
 		return(best);
+	}
+
+	// ---- Display projection helpers (pure math, tested alongside simulation logic) -----------------------
+
+	/// Samples a point on the circle boundary without clamping negative leptons to zero, so circles
+	/// extending past x=0 or y=0 project accurately off-map rather than collapsing across the playfield.
+	inline void Ring_Sample(Circle const & circle, float cos_a, float sin_a, int & x, int & y)
+	{
+		x = circle.X + (int)std::lround(cos_a * (float)circle.R);
+		y = circle.Y + (int)std::lround(sin_a * (float)circle.R);
+	}
+
+	/// Tests a cell's center against the circle using the exact same lepton containment rule as
+	/// ZoneMode::Exposure_Pass, guaranteeing 1:1 agreement between damage and danger overlay.
+	inline bool Cell_Outside(Circle const & circle, int cell_x, int cell_y)
+	{
+		int const lx = cell_x * LEPTONS_PER_CELL + LEPTONS_PER_CELL / 2;
+		int const ly = cell_y * LEPTONS_PER_CELL + LEPTONS_PER_CELL / 2;
+		return(!Contains(circle, lx, ly));
+	}
+
+	/// Integer Bresenham line between two radar pixels, clipped strictly to [min_x, max_x) x [min_y, max_y).
+	template<typename Fn>
+	inline void Radar_Segment(int x0, int y0, int x1, int y1, int min_x, int min_y, int max_x, int max_y, Fn && plot)
+	{
+		int dx = std::abs(x1 - x0);
+		int dy = -std::abs(y1 - y0);
+		int const sx = x0 < x1 ? 1 : -1;
+		int const sy = y0 < y1 ? 1 : -1;
+		int err = dx + dy;
+		int x = x0;
+		int y = y0;
+		for (;;) {
+			if (x >= min_x && x < max_x && y >= min_y && y < max_y) {
+				plot(x, y);
+			}
+			if (x == x1 && y == y1) {
+				break;
+			}
+			int const e2 = err * 2;
+			if (e2 >= dy) {
+				err += dy;
+				x += sx;
+			}
+			if (e2 <= dx) {
+				err += dx;
+				y += sy;
+			}
+		}
 	}
 }

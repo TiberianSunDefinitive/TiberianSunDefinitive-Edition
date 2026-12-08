@@ -147,16 +147,27 @@ float Ends(float along, float len, float soft)
 
 void main()
 {
+	float kind = v_texcoord1.x;
+	float soft_depth = 1.0;
 	if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
 		vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
 		if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
-			if (!(v_texcoord2.x < texture2DLod(s_cfxDepth, uv, 0.0).r)) {
+			float buf_z = texture2DLod(s_cfxDepth, uv, 0.0).r;
+			if (kind > 29.5) {
+				if (buf_z >= 0.9999995) {
+					discard;
+				}
+				float depth_diff = (buf_z - v_texcoord2.x) * 65535.0;
+				soft_depth = smoothstep(-24.0, 32.0, depth_diff);
+				if (soft_depth <= 0.002) {
+					discard;
+				}
+			} else if (!(v_texcoord2.x < buf_z)) {
 				discard;
 			}
 		}
 	}
 
-	float kind = v_texcoord1.x;
 	float seed = v_texcoord1.y;
 	float age = v_texcoord1.z;
 	float t = v_texcoord1.w;
@@ -414,28 +425,180 @@ void main()
 		dust *= p1 * ((mode > 1.5) ? 0.18 : 1.0);
 		vec3 dcol = col * (0.82 + 0.3 * clump);
 
-		// Water: pressed surface under the skirt, wavelets and foam pushed out from the rim, spray at
-		// the skirt; the wake behind is the trail (kind 17).
-		float wob = Fbm(vec2(ah * 2.6 + ph, rim * 5.0 - t * 0.9)) * 3.5;
-		float wl = 0.5 + 0.5 * sin((rim - t * 0.75) * 26.0 + wob);
-		float foam = smoothstep(0.72, 0.98, wl * 0.7 + Noise(vec2(ah * 6.0 + ph, rim * 10.0 - t * 2.2)) * 0.45)
-			* smoothstep(0.0, 0.05, rim) * (1.0 - smoothstep(0.18 + 0.2 * p0 * behind, 0.5, rim));
-		float spray = smoothstep(0.62, 0.95, Noise(vec2(ah * 9.0 + ph, t * 3.1))) * exp(-abs(rim - 0.07) * 14.0) * 0.8;
-		float wfoam = clamp((foam + spray) * dirw, 0.0, 1.0) * edge;
-		float pressed = (1.0 - smoothstep(0.0, 0.3, rim)) * 0.28 * edge;
-		vec3 wcol = vec3(0.88, 0.95, 1.0);
+		// Water: soft pressed-water trough depression under the skirt, broken turbulent outward spray foam,
+		// and fine aerated mist; the wake plume behind is kind 17.
+		float swell_n = Fbm(vec2(ah * 3.2 + ph, rim * 6.5 - t * 1.4));
+		float spray_n = Noise(vec2(ah * 10.5 + ph * 1.3, rim * 18.0 - t * 3.8));
+		float reach_w = 0.24 + 0.18 * swell_n + 0.22 * p0 * behind;
+		float radial_w = smoothstep(0.0, 0.05, rim) * (1.0 - smoothstep(0.28 * reach_w, reach_w, rim));
+		float foam_patch = smoothstep(0.42, 0.86, swell_n * 0.68 + spray_n * 0.45) * radial_w;
+		float skirt_mist = smoothstep(0.48, 0.90, spray_n * 0.65 + swell_n * 0.45) * exp(-pow((rim - 0.06) / 0.08, 2.0)) * 0.78;
+		float wfoam = clamp((foam_patch + skirt_mist) * dirw, 0.0, 1.0) * edge;
+		float trough = (1.0 - smoothstep(0.0, 0.34, rim)) * (0.26 + 0.14 * (1.0 - swell_n)) * edge;
+		vec3 trough_col = vec3(0.06, 0.20, 0.30);
+		vec3 wcol = vec3(0.86, 0.94, 0.99);
 
 		float s = v_color0.a * level;
 		float la = dust * (1.0 - water) * s;
 		float wa = wfoam * water * s;
-		float da = pressed * water * s;
-		vec3 rgb = dcol * la + wcol * wa;
-		float alpha = clamp(la + wa + da, 0.0, 0.85);
+		float da = trough * water * s;
+		float sum_a = la + wa + da;
+		float alpha = clamp(sum_a, 0.0, 0.85);
 		if (alpha <= 0.003) {
 			discard;
 		}
+		float scale_a = (sum_a > 0.001) ? (alpha / sum_a) : 1.0;
+		vec3 rgb = (dcol * la + wcol * wa + trough_col * da) * scale_a;
 		gl_FragColor = vec4(rgb, alpha);
 		return;
+	} else if (kind > 29.5) {
+		// Volumetric god-ray beam sheet (Method B, GPU_CFX_GODRAY_SHEET = 30):
+		// p.x = across px, p.y = along px (0 top/sunward .. p0 ground landing),
+		// p0 = length px, p1 = half width at top px, p2 = half width at bottom px,
+		// p3 = dust streak contrast 0..1, p4 = dust mote glint 0..1.
+		float len = max(p0, 1.0);
+		float u = p.y / len;
+		if (u <= 0.0 || u >= 1.0) {
+			discard;
+		}
+		float hw = max(mix(p1, p2, u), 4.0);
+		float lat = p.x / hw;
+		float alat = abs(lat);
+		if (alat >= 1.0) {
+			discard;
+		}
+		float edge = 0.5 + 0.5 * cos(3.14159265 * alat);
+		edge = edge * edge;
+		// Long feathered shaft: enters cleanly near crest/sky, fades softly as it lands on ground.
+		float along_env = smoothstep(0.0, 0.22, u) * (1.0 - smoothstep(0.52, 1.0, u));
+		float sd = seed * 37.0;
+		// Distinct parallel light filaments across the sheet so it reads as bundled sunbeams, never a flat card.
+		float fil1 = 0.5 + 0.5 * sin(lat * 8.5 + sd * 1.9 + 1.2 * Noise(vec2(lat * 2.4 + sd, u * 0.25)));
+		float coarse = Fbm(vec2(lat * 4.2 + sd, u * 0.30 - t * 0.040));
+		float fine = Noise(vec2(lat * 11.5 + sd * 1.7, u * 0.55 - t * 0.085));
+		float mote_n = Noise(vec2(lat * 18.0 + sd * 2.3, u * 14.0 - t * 0.16));
+		float motes = smoothstep(0.76, 0.96, mote_n) * v_texcoord2.w;
+		float rays = 0.14 + 0.95 * pow(max(coarse, 0.0), 1.35) * (0.45 + 0.75 * fil1) + 0.55 * pow(max(fine, 0.0), 1.7);
+		float streaks = mix(1.0, rays, clamp(p3, 0.0, 1.0)) + 0.25 * motes;
+		col = mix(col, min(col * 1.18 + vec3(0.06, 0.04, 0.01), vec3(1.0, 1.0, 1.0)), clamp(coarse * fil1 * edge * 0.50, 0.0, 1.0));
+		a = clamp(edge * along_env * streaks * soft_depth, 0.0, 1.0);
+	} else if (kind > 28.5) {
+		// Procedural blast & chem splash (shaderfx.cpp, GPU_CFX_BLAST = 29):
+		// p2 < 0.5: volumetric multi-billow blackbody fireball transitioning to rolling dark smoke
+		// p2 < 1.5: concussive billowing smoke / dirt burst (ARTYHE, XGRY*, S_TUMU*, S_BANG*, DIRTEXPL)
+		// p2 >= 1.5: toxic-lime chemical splash spray crown (CHEMSPLT)
+		float u = clamp(age, 0.0, 1.0);
+		float sd = seed * 37.0;
+		if (p2 < 0.5) {
+			// Multi-billow volumetric blackbody fireball -> cooling rolling dark soot smoke.
+			float expand = 0.34 + 0.66 * (1.0 - pow(1.0 - u, 2.0));
+			float rise = 0.24 * u;
+			vec2 bp = (p + vec2(0.0, rise)) / max(expand, 0.18);
+			float d = length(bp);
+			float edge_clip = 1.0 - smoothstep(0.76, 1.0, length(p));
+			float dens = 0.0;
+			float hot_sum = 0.0;
+			float wsum = 0.0;
+			for (int i = 0; i < 6; ++i) {
+				float fi = float(i);
+				float ang = fi * 1.0472 + sd * 0.7 + Hash12(vec2(fi, seed * 19.0)) * 0.9;
+				float off_r = (i == 0) ? 0.0 : (0.20 + 0.22 * Hash12(vec2(fi + 3.1, seed * 29.0))) * (0.65 + 0.45 * u);
+				float lift_i = (0.04 + 0.16 * Hash12(vec2(fi + 7.3, seed * 41.0))) * u;
+				vec2 lc = vec2(cos(ang) * off_r, sin(ang) * off_r * 0.75 - lift_i);
+				float lr = (i == 0) ? 0.56 : (0.34 + 0.16 * Hash12(vec2(fi + 11.7, seed * 53.0)));
+				vec2 ld = (bp - lc) / lr;
+				float r2 = dot(ld, ld);
+				if (r2 < 1.45) {
+					vec2 nq = ld * 1.6 + vec2(fi * 4.3 + sd, -t * 1.6 + u * 2.1);
+					vec2 warp = vec2(Fbm(nq * 1.2), Fbm(nq * 1.2 + vec2(3.7, 1.9))) - 0.5;
+					float turb = Fbm(nq + warp * 0.9);
+					float th = clamp(1.0 - r2 * (0.72 + 0.52 * turb), 0.0, 1.0);
+					float lobe_a = smoothstep(0.0, 0.36, th);
+					float shade = 0.78 + 0.28 * clamp(-ld.y, -0.5, 1.0) + 0.22 * (turb - 0.5);
+					float heat_l = clamp(th * (1.35 - 1.55 * u) + 0.35 * (turb - 0.35) * (1.0 - u), 0.0, 1.0);
+					dens += lobe_a;
+					hot_sum += lobe_a * heat_l;
+					wsum += lobe_a * shade;
+				}
+			}
+			float billow = (1.0 - exp(-1.55 * dens)) * edge_clip;
+			float heat = (dens > 0.001) ? clamp(hot_sum / dens, 0.0, 1.0) : 0.0;
+			float lit = (dens > 0.001) ? clamp(wsum / dens, 0.45, 1.25) : 0.8;
+			float smoke_fade = 1.0 - smoothstep(0.58, 1.0, u);
+			float fine = Noise(bp * 4.5 + vec2(sd, -t * 2.4)) - 0.5;
+			float temp = clamp(heat * (1.15 + 0.25 * fine) * (1.0 - 0.45 * smoothstep(0.35, 0.85, u)), 0.0, 1.0);
+
+			vec3 soot = vec3(0.11, 0.10, 0.10) * lit;
+			vec3 fire = mix(vec3(0.45, 0.05, 0.01), vec3(0.98, 0.28, 0.03), smoothstep(0.08, 0.38, temp));
+			fire = mix(fire, vec3(1.0, 0.72, 0.18), smoothstep(0.38, 0.68, temp));
+			fire = mix(fire, vec3(1.0, 0.96, 0.76), smoothstep(0.68, 0.95, temp));
+			float fire_share = smoothstep(0.08, 0.42, temp) * (1.0 - smoothstep(0.48, 0.88, u));
+			col = mix(soot, fire * (0.95 + 0.45 * p3 * fire_share), fire_share);
+			a = clamp(billow * mix(smoke_fade, 1.0, fire_share) * (1.0 - smoothstep(0.86, 1.0, d * 0.75)), 0.0, 0.96);
+		} else if (p2 < 1.5) {
+			// Concussive billowing smoke / dirt burst (ARTYHE, XGRY*, S_TUMU*, S_BANG*, DIRTEXPL).
+			float expand = 0.28 + 0.72 * (1.0 - pow(1.0 - u, 2.2));
+			float rise = 0.22 * u;
+			vec2 bp = (p + vec2(0.0, rise)) / max(expand, 0.16);
+			float edge_clip = 1.0 - smoothstep(0.76, 1.0, length(p));
+			float dens = 0.0;
+			float lsum = 0.0;
+			float warm_sum = 0.0;
+			for (int i = 0; i < 6; ++i) {
+				float fi = float(i);
+				float ang = fi * 1.0472 + sd * 0.5 + Hash12(vec2(fi + 1.3, seed * 23.0)) * 0.85;
+				float off_r = (i == 0) ? 0.0 : (0.24 + 0.24 * Hash12(vec2(fi + 5.7, seed * 31.0))) * (0.60 + 0.45 * u);
+				float lift_i = (0.05 + 0.15 * Hash12(vec2(fi + 9.1, seed * 47.0))) * u;
+				vec2 lc = vec2(cos(ang) * off_r, sin(ang) * off_r * 0.72 - lift_i);
+				float lr = (i == 0) ? 0.52 : (0.34 + 0.14 * Hash12(vec2(fi + 13.3, seed * 61.0)));
+				vec2 ld = (bp - lc) / lr;
+				float r2 = dot(ld, ld);
+				if (r2 < 1.45) {
+					vec2 nq = ld * 1.8 + vec2(fi * 3.7 + sd, -t * 1.2 + u * 1.6);
+					float turb = Fbm(nq + (Fbm(nq * 1.3) - 0.5) * 0.75);
+					float th = clamp(1.0 - r2 * (0.74 + 0.54 * turb), 0.0, 1.0);
+					float lobe_a = smoothstep(0.0, 0.40, th);
+					float shade = 0.74 + 0.30 * clamp(-ld.y + 0.2, -0.5, 1.0) + 0.20 * (turb - 0.5);
+					float under = clamp(1.0 - r2, 0.0, 1.0) * clamp(ld.y + 0.5, 0.0, 1.0);
+					dens += lobe_a;
+					lsum += lobe_a * shade;
+					warm_sum += lobe_a * under;
+				}
+			}
+			float billow = (1.0 - exp(-1.45 * dens)) * edge_clip;
+			float lit = (dens > 0.001) ? clamp(lsum / dens, 0.45, 1.25) : 0.85;
+			float warm_k = (dens > 0.001) ? (warm_sum / dens) : 0.0;
+			float flash = (1.0 - smoothstep(0.04, 0.30, u)) * p3 * warm_k;
+			float env = smoothstep(0.0, 0.06, u) * (1.0 - smoothstep(0.48, 1.0, u));
+			col = col * lit + vec3(1.0, 0.56, 0.16) * flash;
+			a = clamp(billow * env, 0.0, 0.90);
+		} else {
+			// Toxic-lime chemical splash spray & droplet crown (CHEMSPLT): upright x -1..1, y 0..1.
+			float k = max(p0, 0.6);
+			float crest_h = (1.0 - pow(max(1.0 - min(u / 0.32, 1.0), 0.0), 2.0)) * (1.0 - smoothstep(0.40, 1.0, u) * 0.65);
+			float y_norm = p.y / max(crest_h, 0.08);
+			float col_w = mix(0.24, 0.44, min(u * 2.2, 1.0)) * (1.0 - 0.45 * clamp(y_norm, 0.0, 1.0));
+			float plume = exp(-(p.x * p.x) / max(col_w * col_w, 0.01)) * step(0.0, p.y) * (1.0 - smoothstep(0.70, 1.05, y_norm));
+			float streak = Noise(vec2(abs(p.x) * 9.5 + sd, y_norm * 4.5 - u * 7.5));
+			float spire = plume * (0.45 + 0.75 * streak);
+
+			float spread = 0.24 + 0.56 * u;
+			float jet_y = 0.74 * crest_h * (1.0 - pow(max((abs(p.x) - spread * 0.32) / max(spread, 0.1), 0.0), 1.6));
+			float fan = exp(-pow(p.y - max(jet_y, 0.0), 2.0) / 0.020) * (1.0 - smoothstep(spread * 0.45, spread + 0.25, abs(p.x)));
+			fan *= (0.40 + 0.80 * Noise(vec2(p.x * 11.0 + sd, p.y * 8.0 - u * 8.0)));
+
+			vec2 dcell = floor(p * vec2(7.0 * k, 6.0 * k) + vec2(seed * 17.0, -u * 5.0));
+			vec2 dfrac = fract(p * vec2(7.0 * k, 6.0 * k) + vec2(seed * 17.0, -u * 5.0)) - 0.5;
+			float dh = Hash12(dcell);
+			vec2 doff = vec2(Hash12(dcell + 2.3), Hash12(dcell + 6.7)) - 0.5;
+			float drop = (1.0 - smoothstep(0.10, 0.28, length(dfrac - doff * 0.45))) * step(0.50 + 0.28 * u, dh);
+			float drop_env = (1.0 - smoothstep(0.75, 1.0, abs(p.x))) * smoothstep(0.05, 0.35, p.y) * (1.0 - smoothstep(0.85, 1.05, y_norm + 0.12));
+
+			float fade = smoothstep(0.0, 0.06, u) * (1.0 - smoothstep(0.58, 1.0, u));
+			float toxic_k = clamp(spire * 0.6 + fan * 0.85 + drop * 0.9, 0.0, 1.0);
+			col = mix(col, vec3(0.68, 1.0, 0.34), toxic_k);
+			a = clamp((spire + fan * 0.85 + drop * drop_env * 0.95) * fade, 0.0, 0.94);
+		}
 	} else if (kind > 27.5) {
 		// Crate VFX beam/column (shaderfx.cpp Draw_Crate_Effects, GPU_CFX_CRATE_FX = 28):
 		// p.x in -1..1 across, p.y in 0 (base) .. 1 (top), p0 = mode (0 appear, 1 disappear, 2 capture), p1 = width factor.
@@ -475,13 +638,13 @@ void main()
 		float len = max(p0, 1.0);
 		float u = clamp(p.y / len, 0.0, 1.0);
 		float env = sin(u * 3.14159265);
-		float len_k = clamp(len / 34.0, 0.22, 1.0);
-		float micro_k = smoothstep(14.0, 30.0, len);
+		float len_k = clamp(len / 20.0, 0.46, 1.0);
+		float micro_k = smoothstep(3.5, 12.0, len);
 		float jt = floor(t * 24.0) * 0.17;
-		float j1 = Bolt_Kink(u * 2.2 + seed * 19.0, seed * 7.0 + 1.1);
-		float j2 = Bolt_Kink(u * 5.8 + seed * 43.0, seed * 23.0 + jt * 0.5 + 3.7);
-		float j3 = Bolt_Kink(u * 13.0 + seed * 89.0, seed * 51.0 + jt + 9.3);
-		float jag = (0.64 * j1 + (0.26 * j2 + 0.10 * j3) * micro_k) * p3 * len_k * env;
+		float j1 = Bolt_Kink(u * 2.4 + seed * 19.0, seed * 7.0 + 1.1);
+		float j2 = Bolt_Kink(u * 6.2 + seed * 43.0, seed * 23.0 + jt * 0.5 + 3.7);
+		float j3 = Bolt_Kink(u * 13.5 + seed * 89.0, seed * 51.0 + jt + 9.3);
+		float jag = (0.62 * j1 + (0.27 * j2 + 0.11 * j3) * micro_k) * p3 * len_k * env;
 		vec2 cp = vec2(p.x - jag, p.y - clamp(p.y, 0.0, len));
 		float d = length(cp);
 
@@ -560,21 +723,26 @@ void main()
 			col = mix(col, vec3(0.95, 0.99, 1.0), white_k);
 			a = clamp((spire + fan * 0.85 + drop * drop_env * 0.95) * fade, 0.0, 0.95);
 		} else {
+			// Soft pressed-water trough depression + broken turbulent outward spray foam (no crisp concentric white rings).
 			float u = clamp(age, 0.0, 1.0);
 			float d = length(p);
-			float front = 0.14 + 0.74 * sqrt(max(u, 0.001));
-			float bw = max(p3, 0.035);
-			float wob = (Fbm(p * 3.5 + vec2(seed * 29.0, -t * 0.6)) - 0.5) * 0.07;
-			float r1 = exp(-pow((d + wob - front) / bw, 2.0));
-			float r2 = exp(-pow((d + wob * 0.6 - max(front - 0.16, 0.02)) / (bw * 0.85), 2.0)) * 0.65;
-			float r3 = exp(-pow((d - max(front - 0.30, 0.01)) / (bw * 0.75), 2.0)) * 0.35;
-			float foam_n = Fbm(p * 6.5 + vec2(seed * 43.0, t * 0.9));
-			float foam = smoothstep(0.32, 0.80, foam_n) * (r1 + r2 * 0.5);
-			float wave = (r1 * 0.75 + r2 * 0.55 + r3 * 0.40) * (0.45 + 0.55 * foam_n);
-			float rim_clip = (1.0 - smoothstep(0.82, 1.0, d)) * smoothstep(0.0, 0.05, d);
-			float env = smoothstep(0.0, 0.06, u) * (1.0 - smoothstep(0.55, 1.0, u));
-			col = mix(col, vec3(0.95, 0.99, 1.0), clamp(foam * 0.9, 0.0, 1.0));
-			a = clamp((wave + foam * 0.55) * rim_clip * env, 0.0, 0.9);
+			float front = 0.12 + 0.72 * sqrt(max(u, 0.001));
+			float bw = max(p3 * 1.45, 0.08);
+			float wob = (Fbm(p * 3.8 + vec2(seed * 29.0, -t * 0.75)) - 0.5) * 0.12;
+			float swell = exp(-pow((d + wob - front) / bw, 2.0));
+			float foam_n = Fbm(p * 6.5 + vec2(seed * 43.0, t * 1.1));
+			float spray_n = Noise(p * 12.0 + vec2(seed * 17.0, -t * 2.4));
+			float foam = smoothstep(0.38, 0.82, foam_n * 0.72 + spray_n * 0.38) * swell;
+			float trough = smoothstep(0.0, 0.14, d) * (1.0 - smoothstep(max(front - 0.18, 0.05), front + 0.04, d)) * 0.28 * (1.0 - u);
+			float rim_clip = (1.0 - smoothstep(0.80, 1.0, d)) * smoothstep(0.0, 0.06, d);
+			float env = smoothstep(0.0, 0.07, u) * (1.0 - smoothstep(0.45, 1.0, u));
+			vec3 trough_col = vec3(0.08, 0.24, 0.34);
+			vec3 foam_col = mix(col, vec3(0.92, 0.97, 1.0), clamp(foam * 0.85, 0.0, 1.0));
+			float fa = (foam * 0.72 + swell * foam_n * 0.32) * rim_clip * env;
+			float ta = trough * rim_clip * env;
+			float sum_a = fa + ta;
+			a = clamp(sum_a, 0.0, 0.78);
+			col = (sum_a > 0.001) ? (foam_col * fa + trough_col * ta) / sum_a : foam_col;
 		}
 	} else if (kind > 24.5) {
 		// HDR anisotropic 4-point star crystal glint (kind 25, TWINKLE1..3 / Tiberium crystal sparks).
@@ -1012,13 +1180,14 @@ void main()
 		float landa = across * dens * puff;
 		vec3 lcol = col * (0.80 + 0.35 * n);
 
-		// Water: a churned strip on the line, two arms spreading from the stern, spray in the mist.
-		float strip = exp(-(x * x) / (w0 * w0 * 0.35)) * (1.0 - u) * (0.55 + 0.45 * Noise(vec2(p.y * 0.22 - t * 3.5 + ph, 1.7)));
-		float armd = abs(x) - (w0 + 0.34 * max(p.y, 0.0));
-		float arm = exp(-(armd * armd) / (9.0 * ws * ws)) * pow(1.0 - u, 1.3) * start
-			* (0.55 + 0.45 * Noise(vec2(p.y * 0.18 - t * 2.8 + ph, step(0.0, x) * 7.0)));
-		float fleck = smoothstep(0.70, 0.95, Noise(vec2(p.y * 0.6 - t * 7.0 + ph, x * 0.6))) * across * (1.0 - u) * 0.7;
-		float watera = clamp(strip * 0.9 * start + arm * 0.8 + fleck * start + landa * 0.45, 0.0, 1.0);
+		// Water: soft turbulent trailing wake plume with frothy spray and trough churn (no hard geometric lines).
+		float churn = Fbm(vec2(p.y * 0.14 - t * 3.2 + ph, x / max(w, 1.0) * 2.2 + ph * 0.4));
+		float strip = exp(-(x * x) / (w0 * w0 * 0.65)) * (1.0 - u) * (0.45 + 0.55 * churn);
+		float armd = abs(x) - (w0 * 0.9 + 0.30 * max(p.y, 0.0));
+		float arm = exp(-(armd * armd) / (24.0 * ws * ws)) * pow(1.0 - u, 1.35) * start
+			* smoothstep(0.28, 0.82, churn);
+		float fleck = smoothstep(0.62, 0.94, Noise(vec2(p.y * 0.55 - t * 6.5 + ph, x * 0.55))) * across * (1.0 - u) * 0.65;
+		float watera = clamp(strip * 0.75 * start + arm * 0.65 + fleck * start + landa * 0.50, 0.0, 0.88);
 
 		a = min(mix(landa * v_texcoord2.w, watera, water) * level, 0.9);
 		col = mix(lcol, vec3(0.88, 0.95, 1.0), water);

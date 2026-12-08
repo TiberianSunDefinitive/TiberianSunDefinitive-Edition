@@ -33,7 +33,9 @@ namespace TiberiumFlora
 		int VeinExposure;			// Tiberium amount a vein cell counts as (1-12 scale).
 		int InfestMin, InfestMax;	// Randomized threshold range, normal -> infested.
 		int CrystalMin, CrystalMax;	// Randomized threshold range, infested -> crystallized.
+		int BlossomMin, BlossomMax;	// Randomized threshold range, crystallized -> Riparius blossom tree.
 		int InfestedSelfExposure;	// Exposure an infested object adds to itself per visit.
+		int CrystalSelfExposure;	// Exposure a crystallized object adds to itself per visit.
 		int InfestedSeedChance;		// Per-mille per visit to seed Tiberium next to an infested object.
 		int CrystalSeedChance;		// Per-mille per visit for a crystallized object.
 	};

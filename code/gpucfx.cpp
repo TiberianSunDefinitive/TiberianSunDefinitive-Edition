@@ -89,7 +89,7 @@ bool Accept(GpuCfxShape const & s)
 	return true;
 }
 
-// The Developer page's scale for a shape kind: weapon and impact shapes, and Tiberium motes.
+// The Developer page's scale for a shape kind: weapon and impact shapes, water wakes/splashes, and Tiberium motes.
 float Dev_Kind_Scale(int kind)
 {
 	switch (kind) {
@@ -104,11 +104,14 @@ float Dev_Kind_Scale(int kind)
 		case GPU_CFX_CHEM_SPRAY:
 		case GPU_CFX_RING:
 		case GPU_CFX_SHARD:
+		case GPU_CFX_BLAST:
 			return Dev_Look(DEVLOOK_COMBAT);
 		case GPU_CFX_MOTE:
 		case GPU_CFX_GLINT:
 			return Dev_Look(DEVLOOK_TIBERIUM);
 		case GPU_CFX_SPLASH:
+		case GPU_CFX_CUSHION:
+		case GPU_CFX_HOVER_TRAIL:
 			return Dev_Look(DEVLOOK_WATER);
 		case GPU_CFX_FLAME:
 			return Dev_Look(DEVLOOK_FLAMES);
@@ -117,10 +120,19 @@ float Dev_Kind_Scale(int kind)
 	}
 }
 
+float Dev_Shape_Scale(GpuCfxShape const & s)
+{
+	if (s.Kind == GPU_CFX_CUSHION || s.Kind == GPU_CFX_HOVER_TRAIL) {
+		int const water_bits = static_cast<int>(std::floor(s.P[2]));
+		return (water_bits != 0) ? Dev_Kind_Scale(s.Kind) : 1.0f;
+	}
+	return Dev_Kind_Scale(s.Kind);
+}
+
 void Push(GpuCfxShape const & s, float const (&x)[4], float const (&y)[4], float const (&lx)[4], float const (&ly)[4], float const (&z)[4])
 {
 	std::vector<CfxVertex> & out = _Verts[s.List];
-	float const scale = Dev_Kind_Scale(s.Kind);
+	float const scale = Dev_Shape_Scale(s);
 	float const a = scale == 1.0f ? s.A : std::min(s.A * scale, std::max(s.A, 1.0f));
 	for (int k = 0; k < 4; ++k) {
 		out.push_back(CfxVertex{ x[k], y[k], lx[k], ly[k], s.P[0], s.P[1],

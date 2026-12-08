@@ -671,7 +671,8 @@ enum {
 	HSUP_READY,
 	HSUP_OFFLINE,		// Suspended for lack of power.
 	HSUP_HOLD,			// Suspended otherwise: the engine's on-hold state.
-	HSUP_FUNDS			// Charged, but the owner cannot pay the cost: greyed out, not charging.
+	HSUP_FUNDS,			// Charged, but the owner cannot pay the cost: greyed out, not charging.
+	HSUP_ACTIVE			// Charge-drain superweapon currently active (e.g. Firestorm Defense draining).
 };
 
 enum {
@@ -771,6 +772,17 @@ Rect _TxButton[2];					// REPLAY and RESUME, inside the window.
 bool _TxHasWindow = false;
 bool _TxIsReplay = false;
 std::vector<std::string> _TxNames;	// The movies of this transmission, for a replay.
+struct TxEndLogoCache
+{
+	int Side = -1;
+	int Width = 0;
+	int Height = 0;
+	std::vector<std::vector<uint32_t>> Frames;
+};
+TxEndLogoCache _TxLogo;
+unsigned _TxEndedAt = 0;
+bool _TxEndHolding = false;
+unsigned _TxEndLastDraw = 0;
 int _TimerTotal = 0;
 
 int const HUD_INCOME_RING = 61;			// A minute of one-second samples, and the one before it.
@@ -1941,6 +1953,7 @@ std::string Cameo_Stem_For_House(TechnoTypeClass const * obj, HouseClass const *
 	if (obj == NULL) {
 		return(std::string());
 	}
+	obj = obj->Effective_Cameo_Type();
 	bool const is_nod = (house != NULL) && (house->ActLike == HOUSE_BAD || (house->Class != NULL && (house->Class->Side == SIDE_NOD || house->Class->House == HOUSE_BAD)));
 	if (is_nod) {
 		char buffer[64];
@@ -2535,14 +2548,16 @@ void Paint_Brand_Spectator(HudPieceStruct & piece, char const * name, unsigned c
 		Draw_Glyph(*_Canvas, GLYPH_EYE, piece.X + 4.0f, piece.Y + 8.0f, 40.0f, 3.0f, HUD_OBSERVER_GREY);
 	}
 	if (name == nullptr || *name == '\0') {
-		_Canvas->Text(piece.X + 62.0f, piece.Y + 12.0f, "OBS", SHELL_FONT_DISPLAY, 28.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.12f);
+		char const * label = "OBS";
+		float const sz = Fit_Size(*_Canvas, label, SHELL_FONT_DISPLAY, 26.0f, 16.0f, piece.W - 58.0f, 0.10f);
+		_Canvas->Text(piece.X + 56.0f, piece.Y + 28.0f - sz * 0.74f, label, SHELL_FONT_DISPLAY, sz, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.10f);
 	} else {
-		_Canvas->Text(piece.X + 62.0f, piece.Y + 4.0f, "OBS", SHELL_FONT_MONO, 16.0f, HUD_OBSERVER_GREY_TEXT, SHELL_ALIGN_LEFT, 0.14f);
-		_Canvas->Fill(piece.X + 62.0f, piece.Y + 33.0f, 12.0f, 12.0f, colour);
-		float const room = piece.W - 82.0f;
+		_Canvas->Text(piece.X + 56.0f, piece.Y + 4.0f, "OBS", SHELL_FONT_MONO, 16.0f, HUD_OBSERVER_GREY_TEXT, SHELL_ALIGN_LEFT, 0.14f);
+		_Canvas->Fill(piece.X + 56.0f, piece.Y + 33.0f, 12.0f, 12.0f, colour);
+		float const room = piece.W - 76.0f;
 		float size = Fit_Size(*_Canvas, name, SHELL_FONT_DISPLAY, 22.0f, 14.0f, room);
 		std::string shown = Ellipsis(*_Canvas, name, SHELL_FONT_DISPLAY, size, room);
-		_Canvas->Text(piece.X + 80.0f, piece.Y + 28.0f + (22.0f - size) * 0.5f, shown.c_str(), SHELL_FONT_DISPLAY, size, colour);
+		_Canvas->Text(piece.X + 74.0f, piece.Y + 28.0f + (22.0f - size) * 0.5f, shown.c_str(), SHELL_FONT_DISPLAY, size, colour);
 	}
 	End_Piece(piece);
 }
@@ -2568,7 +2583,9 @@ void Paint_Brand(HudPieceStruct & piece)
 	if (!_Canvas->Draw_Image(nod ? "NOD.PNG" : "GDI.PNG", piece.X, piece.Y + 4.0f, 48.0f, 48.0f, 255, Logo_Tint(PlayerPtr))) {
 		Draw_Glyph(*_Canvas, nod ? GLYPH_NOD : GLYPH_GDI, piece.X + 4.0f, piece.Y + 8.0f, 40.0f, 3.0f, Accent());
 	}
-	_Canvas->Text(piece.X + 62.0f, piece.Y + 12.0f, nod ? "NOD" : "GDI", SHELL_FONT_DISPLAY, 28.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.12f);
+	char const * label = nod ? "NOD" : "GDI";
+	float const sz = Fit_Size(*_Canvas, label, SHELL_FONT_DISPLAY, 26.0f, 16.0f, piece.W - 58.0f, 0.10f);
+	_Canvas->Text(piece.X + 56.0f, piece.Y + 28.0f - sz * 0.74f, label, SHELL_FONT_DISPLAY, sz, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.10f);
 	End_Piece(piece);
 }
 
@@ -2663,8 +2680,15 @@ void Paint_Clock(HudPieceStruct & piece, char const * game, char const * label, 
 	}
 	Draw_Clock_Glyph(piece.X + 14.0f, piece.Y + 12.0f, glyph, SHELL_PANEL, SHELL_SOFT, moon);
 	float const label_room = std::max(split - piece.X - 28.0f - 8.0f, 0.0f);
-	if (label != nullptr && label[0] != '\0' && _Canvas->Measure(label, SHELL_FONT_MONO, 16.0f, 0.08f) <= label_room) {
-		_Canvas->Text(piece.X + 28.0f, piece.Y + 4.0f, label, SHELL_FONT_MONO, 16.0f, hover || flash ? SHELL_WHITE : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.08f);
+	if (label != nullptr && label[0] != '\0' && label_room > 16.0f) {
+		float track = 0.08f;
+		float lsz = Fit_Size(*_Canvas, label, SHELL_FONT_MONO, 16.0f, 11.0f, label_room, track);
+		if (_Canvas->Measure(label, SHELL_FONT_MONO, lsz, track) > label_room) {
+			track = 0.02f;
+			lsz = Fit_Size(*_Canvas, label, SHELL_FONT_MONO, 16.0f, 11.0f, label_room, track);
+		}
+		std::string shown = Ellipsis(*_Canvas, label, SHELL_FONT_MONO, lsz, label_room);
+		_Canvas->Text(piece.X + 28.0f, piece.Y + 4.0f + (16.0f - lsz) * 0.45f, shown.c_str(), SHELL_FONT_MONO, lsz, hover || flash ? SHELL_WHITE : SHELL_MUTED, SHELL_ALIGN_LEFT, track);
 	}
 	float const room = split - piece.X - 12.0f;
 	float const size = Fit_Number(*_Canvas, game, SHELL_FONT_MONO, 24.0f, 20.0f, room);
@@ -5320,7 +5344,9 @@ void Update_Watch(void)
 			row.ID = id;
 			row.Seconds = std::max(0, (int)(super->Control.Value() / TICKS_PER_SECOND));
 			char const * mood = super->State_String();
-			if (super->Can_Place()) {
+			if (super->Is_Charge_Draining()) {
+				row.State = 4;
+			} else if (super->Can_Place()) {
 				row.State = 1;
 			} else if (mood != NULL && strcmp(mood, Fetch_String(TXT_HOLD)) == 0) {
 				row.State = lowpower ? 3 : 2;
@@ -5336,10 +5362,11 @@ void Update_Watch(void)
 	for (HudWatchStruct const & row : rows) {
 		int slot = row.House * 64 + row.ID;
 		int was = _WatchState.count(slot) ? _WatchState[slot] : 0;
-		int is = (row.State == 1) ? 2 : 1;
+		int is = (row.State == 1) ? 2 : (row.State == 4 ? 3 : 1);
 		_WatchState[slot] = is;
 		HouseClass * house = Houses[row.House];
-		if (_WatchSeeded && was == 1 && is == 2 && house != PlayerPtr && seeall) {
+		bool const is_ally = !PlayerPtr->IsObserver && PlayerPtr->Is_Ally(house) && house->Is_Ally(PlayerPtr);
+		if (_WatchSeeded && was == 1 && is == 2 && house != PlayerPtr && seeall && !is_ally) {
 			char text[128];
 			sprintf(text, "%s %s READY", (char const *)house->IniName, SuperWeaponTypes[row.ID]->Full_Name());
 			Session.Messages.Add_Message(NULL, 0, text, house->Scheme, TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
@@ -5363,8 +5390,10 @@ void Update_Watch(void)
 		return;
 	}
 	std::stable_sort(rows.begin(), rows.end(), [](HudWatchStruct const & a, HudWatchStruct const & b) {
-		if ((a.State == 1) != (b.State == 1)) return(a.State == 1);
-		if (a.State == 1) return(false);
+		int const pa = (a.State == 1) ? 0 : (a.State == 4 ? 1 : 2);
+		int const pb = (b.State == 1) ? 0 : (b.State == 4 ? 1 : 2);
+		if (pa != pb) return(pa < pb);
+		if (pa == 0) return(false);
 		return(a.Seconds < b.Seconds);
 	});
 
@@ -5429,6 +5458,11 @@ void Update_Watch(void)
 				if (ready) {
 					strcpy(value, "READY");
 					ink = SHELL_GREEN;
+				} else if (row.State == 4) {
+					char clock[16];
+					Format_Clock(clock, row.Seconds, "");
+					snprintf(value, sizeof(value), "ACTIVE %s", clock);
+					ink = SHELL_AMBER;
 				} else if (row.State == 3) {
 					strcpy(value, "OFFLINE");
 					ink = SHELL_RED;
@@ -5441,7 +5475,8 @@ void Update_Watch(void)
 				} else {
 					Format_Clock(value, row.Seconds, "");
 				}
-				_Over->Text(boxw - 14.0f, y + 8.0f, value, SHELL_FONT_MONO, 22.0f, ink, SHELL_ALIGN_RIGHT);
+				float const vsize = Fit_Size(*_Over, value, SHELL_FONT_MONO, 22.0f, 16.0f, 136.0f);
+				_Over->Text(boxw - 14.0f, y + 8.0f + (22.0f - vsize) * 0.5f, value, SHELL_FONT_MONO, vsize, ink, SHELL_ALIGN_RIGHT);
 				y += rowh;
 			}
 			if (more > 0) {
@@ -7906,6 +7941,10 @@ bool Tip_Content(int piece, int part, std::string & title, std::string & key, st
 		key = (index < 4) ? Command_Key(Find_Command(cmdname)) : std::string();
 		if (entry.State == HSUP_HOLD) {
 			stats = "ON HOLD";
+		} else if (entry.State == HSUP_ACTIVE) {
+			char clock[16];
+			Format_Clock(clock, entry.Seconds, "");
+			stats = std::string("ACTIVE  ") + clock;
 		} else if (entry.State == HSUP_FUNDS) {
 			stats = "INSUFFICIENT FUNDS";
 		} else if (entry.State == HSUP_READY) {
@@ -8410,32 +8449,36 @@ void Update_Super(void)
 		Super_Level_Notice(id, entry.Level);
 		char const * mood = super->State_String();
 		bool suspended = (mood != NULL && strcmp(mood, Fetch_String(TXT_HOLD)) == 0);		// The engine's own on-hold report.
-		SuperMoodInput mood_input = {};
-		mood_input.Can_Place = super->Can_Place();
-		mood_input.Ready = super->Is_Ready();
-		mood_input.Storm_Bound = super->Is_Storm_Bound();
-		mood_input.Cost = entry.Cost;
-		mood_input.Money = super->House != NULL ? super->House->Available_Money() : 0;
-		SuperMoodType const owed = Super_Mood(mood_input);
-		if (Super_Flash_Starts(_SuperWasReady[id], owed)) {
-			_SuperReadyAt[id] = now;
-		}
 		entry.Reason = HSUP_REASON_NONE;
-		if (owed == SUPER_MOOD_READY) {
-			entry.State = HSUP_READY;
-		} else if (owed == SUPER_MOOD_FUNDS) {
-			entry.State = HSUP_FUNDS;
-		} else if (owed == SUPER_MOOD_STORM) {
-			entry.State = HSUP_OFFLINE;		// Held by an ion storm (super.cpp) until it passes.
-			entry.Reason = HSUP_REASON_ION_STORM;
-		} else if (suspended) {
-			bool lowpower = (PlayerPtr->Drain != 0 && PlayerPtr->Power < PlayerPtr->Drain);
-			entry.State = lowpower ? HSUP_OFFLINE : HSUP_HOLD;
-			if (lowpower) {
-				entry.Reason = HSUP_REASON_LOW_POWER;
-			}
+		if (super->Is_Charge_Draining()) {
+			entry.State = HSUP_ACTIVE;
 		} else {
-			entry.State = HSUP_CHARGING;
+			SuperMoodInput mood_input = {};
+			mood_input.Can_Place = super->Can_Place();
+			mood_input.Ready = super->Is_Ready();
+			mood_input.Storm_Bound = super->Is_Storm_Bound();
+			mood_input.Cost = entry.Cost;
+			mood_input.Money = super->House != NULL ? super->House->Available_Money() : 0;
+			SuperMoodType const owed = Super_Mood(mood_input);
+			if (Super_Flash_Starts(_SuperWasReady[id], owed)) {
+				_SuperReadyAt[id] = now;
+			}
+			if (owed == SUPER_MOOD_READY) {
+				entry.State = HSUP_READY;
+			} else if (owed == SUPER_MOOD_FUNDS) {
+				entry.State = HSUP_FUNDS;
+			} else if (owed == SUPER_MOOD_STORM) {
+				entry.State = HSUP_OFFLINE;		// Held by an ion storm (super.cpp) until it passes.
+				entry.Reason = HSUP_REASON_ION_STORM;
+			} else if (suspended) {
+				bool lowpower = (PlayerPtr->Drain != 0 && PlayerPtr->Power < PlayerPtr->Drain);
+				entry.State = lowpower ? HSUP_OFFLINE : HSUP_HOLD;
+				if (lowpower) {
+					entry.Reason = HSUP_REASON_LOW_POWER;
+				}
+			} else {
+				entry.State = HSUP_CHARGING;
+			}
 		}
 		count++;
 	}
@@ -8445,9 +8488,10 @@ void Update_Super(void)
 		return;
 	}
 
-	// Option B (D1 + D2): 128 x 120 u capped compact footprint (20 u header H at y 0..20, 128 x 96 cameo C at y 20..116, 4 u linear charge foot F at y 116..120, 4 u READY frame).
+	// Option B (D1 + D2): 128 x 124 u compact footprint (24 u header H at y 0..24, 128 x 96 cameo C at y 24..120, 4 u linear charge foot F at y 120..124, 4 u READY/ACTIVE frame).
 	float const cw = 128.0f;
-	float const ch = 120.0f;
+	float const ch = 124.0f;
+	float const hh = 24.0f;
 	float const gap = 8.0f;
 	int room = (int)((Tactical_Screen_Rect().Width - 32.0f * _Scale) / ((cw + gap) * _Scale));
 	count = std::min(count, std::max(room, 0));
@@ -8491,7 +8535,7 @@ void Update_Super(void)
 		key = Hash_Add(key, (unsigned)entry.State);
 		key = Hash_Add(key, (unsigned)entry.Reason);
 		key = Hash_Add(key, (unsigned)entry.Stage);
-		if (entry.State == HSUP_CHARGING || entry.State == HSUP_HOLD) {
+		if (entry.State == HSUP_CHARGING || entry.State == HSUP_HOLD || entry.State == HSUP_ACTIVE) {
 			key = Hash_Add(key, (unsigned)std::min(entry.Seconds, 5999));
 		}
 		key = Hash_Add(key, (unsigned)entry.Kind);
@@ -8516,18 +8560,19 @@ void Update_Super(void)
 			bool const flash = flashes[index];
 			float const x = index * (cw + gap);
 			bool const ready = entry.State == HSUP_READY;
+			bool const active = entry.State == HSUP_ACTIVE;
 			bool const offline = entry.State == HSUP_OFFLINE;
 			bool const hold = entry.State == HSUP_HOLD;
 			bool const funds = entry.State == HSUP_FUNDS;
 			bool const dimmed = hold || offline || funds;
 			_Over->Fill(x, 0.0f, cw, ch, SHELL_PANEL);
 
-			// H (0, 0, 128 x 20): dedicated state / countdown header above the cameo (no art covered).
-			unsigned const head_fill = flash ? SHELL_WHITE : (ready ? accent : SHELL_PANEL2);
-			_Over->Fill(x, 0.0f, cw, 20.0f, head_fill);
+			// H (0, 0, 128 x 24): dedicated state / countdown header above the cameo (no art covered).
+			unsigned const head_fill = flash ? SHELL_WHITE : (ready ? accent : (active ? SHELL_AMBER : SHELL_PANEL2));
+			_Over->Fill(x, 0.0f, cw, hh, head_fill);
 
-			// C (0, 20, 128 x 96): full unobstructed integer 128 x 96 cameo, zero radial pie wipe, key chip moved to header.
-			float const cy = 20.0f;
+			// C (0, 24, 128 x 96): full unobstructed integer 128 x 96 cameo, zero radial pie wipe, key chip moved to header.
+			float const cy = hh;
 			float const cameo_h = 96.0f;
 			HudCameoStruct const * cameo = Fetch_Cameo(entry.Stem, entry.Cameo);
 			if (cameo != nullptr) {
@@ -8540,10 +8585,10 @@ void Update_Super(void)
 				Draw_Cameo(*_Over, *cameo, dimmed, x + (cw - draww) * 0.5f, cy + (cameo_h - drawh) * 0.5f, draww, drawh);
 			} else {
 				float const glyph = 64.0f;
-				Draw_Super_Glyph(*_Over, entry.Kind, x + (cw - glyph) * 0.5f, cy + (cameo_h - glyph) * 0.5f, glyph, offline ? SHELL_RED : (ready ? text : SHELL_WHITE));
+				Draw_Super_Glyph(*_Over, entry.Kind, x + (cw - glyph) * 0.5f, cy + (cameo_h - glyph) * 0.5f, glyph, offline ? SHELL_RED : (active ? SHELL_AMBER : (ready ? text : SHELL_WHITE)));
 			}
 
-			// On-hold 45-degree hatch strictly clipped to C (y 20..116).
+			// On-hold 45-degree hatch strictly clipped to C (y 24..120).
 			if (hold) {
 				_Over->Set_Clip(x, cy, cw, cameo_h);
 				for (float offset = -cameo_h; offset < cw; offset += 22.0f) {
@@ -8552,42 +8597,52 @@ void Update_Super(void)
 				_Over->Set_Clip(0.0f, 0.0f, boxw, ch);
 			}
 
-			// Cost chip on C lower-left (x 2, y 90, h 26, Plex Mono 18) and support level pips on C lower-right (right x 126, bottom y 114).
+			// Cost chip on C lower-left (x 2, y 94, h 26, Plex Mono 18) and support level pips on C lower-right (right x 126, bottom y 118).
 			if (entry.Cost > 0) {
 				char cost[16];
 				sprintf(cost, "%d", entry.Cost);
 				float const size = 18.0f;
 				float const chipw = _Over->Measure(cost, SHELL_FONT_MONO, size) + 10.0f;
 				float const chiph = 26.0f;
-				_Over->Fill(x + 2.0f, 90.0f, chipw, chiph, SHELL_BLACK, 215);
-				_Over->Text(x + 7.0f, 92.0f, cost, SHELL_FONT_MONO, size, (entry.Short || funds) ? SHELL_RED : text);
+				_Over->Fill(x + 2.0f, 94.0f, chipw, chiph, SHELL_BLACK, 215);
+				_Over->Text(x + 7.0f, 96.0f, cost, SHELL_FONT_MONO, size, (entry.Short || funds) ? SHELL_RED : text);
 			}
 			if (entry.Levels > 0) {
 				float const platew = entry.Levels * 10.0f + (entry.Levels - 1) * 4.0f + 8.0f;
 				float const plateh = 18.0f;
-				Draw_Super_Pips(*_Over, x + 126.0f - platew, 114.0f - plateh, entry.Level, entry.Levels, ready ? text : SHELL_WHITE);
+				Draw_Super_Pips(*_Over, x + 126.0f - platew, 118.0f - plateh, entry.Level, entry.Levels, ready ? text : SHELL_WHITE);
 			}
 
-			// F (0, 116, 128 x 4): linear charge foot.
+			// F (0, 120, 128 x 4): linear charge / active drain foot.
+			float const foot_y = cy + cameo_h;
 			float const fraction = (ready || funds) ? 1.0f : std::clamp((float)entry.Stage / (float)FactoryClass::STEP_COUNT, 0.0f, 1.0f);
-			_Over->Fill(x, 116.0f, cw, 4.0f, SHELL_BLACK);
+			_Over->Fill(x, foot_y, cw, 4.0f, SHELL_BLACK);
 			float const barw = cw * fraction;
 			if (hold) {
 				for (float dx = 0.0f; dx < barw; dx += 14.0f) {
-					_Over->Fill(x + dx, 116.0f, std::min(8.0f, barw - dx), 4.0f, SHELL_MUTED);
+					_Over->Fill(x + dx, foot_y, std::min(8.0f, barw - dx), 4.0f, SHELL_MUTED);
 				}
 			} else if (barw > 0.0f) {
-				unsigned const foot_ink = flash ? SHELL_WHITE : (ready ? accent : (offline ? SHELL_RED : (funds ? SHELL_MUTED : accent)));
-				_Over->Fill(x, 116.0f, barw, 4.0f, foot_ink);
+				unsigned const foot_ink = flash ? SHELL_WHITE : (ready ? accent : (active ? SHELL_AMBER : (offline ? SHELL_RED : (funds ? SHELL_MUTED : accent))));
+				_Over->Fill(x, foot_y, barw, 4.0f, foot_ink);
 			}
 
-			// Outer frame: 4 u on READY / flash (D2), 2 u otherwise — drawn before header text so 4 u top stroke never clips READY glyphs.
-			float const edge_w = ready ? 4.0f : 2.0f;
-			unsigned const edge = flash ? SHELL_WHITE : (ready ? accent : (hover ? SHELL_WHITE : (offline ? SHELL_RED : (hold ? SHELL_AMBER : (funds ? SHELL_MUTED : SHELL_RULE)))));
+			// Outer frame: 4 u on READY / flash / ACTIVE (D2), 2 u otherwise — drawn before header text so 4 u top stroke never clips header glyphs.
+			float const edge_w = (ready || active) ? 4.0f : 2.0f;
+			unsigned const edge = flash ? SHELL_WHITE : (ready ? accent : (active ? SHELL_AMBER : (hover ? SHELL_WHITE : (offline ? SHELL_RED : (hold ? SHELL_AMBER : (funds ? SHELL_MUTED : SHELL_RULE))))));
 			_Over->Frame(x, 0.0f, cw, ch, edge_w, edge);
 
 			if (ready) {
-				_Over->Text(x + cw * 0.5f, 2.0f, "READY", SHELL_FONT_DISPLAY, 17.0f, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.08f);
+				float const sz = Fit_Size(*_Over, "READY", SHELL_FONT_DISPLAY, 15.0f, 11.0f, cw - 12.0f, 0.08f);
+				_Over->Text(x + cw * 0.5f, hh * 0.5f - sz * 0.72f, "READY", SHELL_FONT_DISPLAY, sz, SHELL_BLACK, SHELL_ALIGN_CENTER, 0.08f);
+			} else if (active) {
+				int const clamped_s = std::clamp(entry.Seconds, 0, 99 * 60 + 59);
+				char timer[16];
+				sprintf(timer, "%02d:%02d", clamped_s / 60, clamped_s % 60);
+				Number(*_Over, x + 6.0f, 2.0f, timer, SHELL_FONT_MONO, 18.0f, SHELL_BLACK, SHELL_ALIGN_LEFT);
+				float const badge_max = cw - 72.0f;
+				float const badge_sz = Fit_Size(*_Over, "ACTIVE", SHELL_FONT_MONO, 15.0f, 11.0f, badge_max, 0.04f);
+				_Over->Text(x + 122.0f, 2.0f + (18.0f - badge_sz) * 0.5f, "ACTIVE", SHELL_FONT_MONO, badge_sz, SHELL_BLACK, SHELL_ALIGN_RIGHT, 0.04f);
 			} else if (offline) {
 				bool const storm = (entry.Reason == HSUP_REASON_ION_STORM);
 				char const * word = storm ? "ION STORM" : "LOW POWER";
@@ -8595,27 +8650,30 @@ void Update_Super(void)
 				float track = 0.04f;
 				float wsize = Fit_Size(*_Over, word, SHELL_FONT_MONO, 18.0f, 16.0f, cw - 8.0f, track);
 				if (_Over->Measure(word, SHELL_FONT_MONO, wsize, track) > cw - 8.0f) track = 0.0f;
-				_Over->Text(x + cw * 0.5f, 0.5f, word, SHELL_FONT_MONO, wsize, word_ink, SHELL_ALIGN_CENTER, track);
+				_Over->Text(x + cw * 0.5f, 2.0f, word, SHELL_FONT_MONO, wsize, word_ink, SHELL_ALIGN_CENTER, track);
 			} else if (hold) {
-				_Over->Fill(x + 6.0f, 4.0f, 4.0f, 12.0f, SHELL_AMBER);
-				_Over->Fill(x + 13.0f, 4.0f, 4.0f, 12.0f, SHELL_AMBER);
+				_Over->Fill(x + 6.0f, 7.0f, 4.0f, 12.0f, SHELL_AMBER);
+				_Over->Fill(x + 13.0f, 7.0f, 4.0f, 12.0f, SHELL_AMBER);
 				float track = 0.04f;
 				float wsize = Fit_Size(*_Over, "ON HOLD", SHELL_FONT_MONO, 18.0f, 16.0f, cw - 26.0f, track);
 				if (_Over->Measure("ON HOLD", SHELL_FONT_MONO, wsize, track) > cw - 26.0f) track = 0.0f;
-				_Over->Text(x + 22.0f, 0.5f, "ON HOLD", SHELL_FONT_MONO, wsize, SHELL_AMBER, SHELL_ALIGN_LEFT, track);
+				_Over->Text(x + 22.0f, 2.0f, "ON HOLD", SHELL_FONT_MONO, wsize, SHELL_AMBER, SHELL_ALIGN_LEFT, track);
 			} else if (funds) {
 				float track = 0.04f;
 				float wsize = Fit_Size(*_Over, "NO FUNDS", SHELL_FONT_MONO, 18.0f, 16.0f, cw - 8.0f, track);
 				if (_Over->Measure("NO FUNDS", SHELL_FONT_MONO, wsize, track) > cw - 8.0f) track = 0.0f;
-				_Over->Text(x + cw * 0.5f, 0.5f, "NO FUNDS", SHELL_FONT_MONO, wsize, SHELL_SOFT, SHELL_ALIGN_CENTER, track);
+				_Over->Text(x + cw * 0.5f, 2.0f, "NO FUNDS", SHELL_FONT_MONO, wsize, SHELL_SOFT, SHELL_ALIGN_CENTER, track);
 			} else {
 				int const clamped_s = std::clamp(entry.Seconds, 0, 99 * 60 + 59);
 				char timer[16];
 				sprintf(timer, "%02d:%02d", clamped_s / 60, clamped_s % 60);
-				Number(*_Over, x + 6.0f, 0.5f, timer, SHELL_FONT_MONO, 18.0f, SHELL_WHITE, SHELL_ALIGN_LEFT);
+				Number(*_Over, x + 6.0f, 2.0f, timer, SHELL_FONT_MONO, 18.0f, SHELL_WHITE, SHELL_ALIGN_LEFT);
 				char slot_txt[16];
 				char const * right_slot = !chips[index].empty() ? chips[index].c_str() : (snprintf(slot_txt, sizeof(slot_txt), "%d", index + 1), slot_txt);
-				_Over->Text(x + 122.0f, 1.5f, right_slot, SHELL_FONT_MONO, 16.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT);
+				float const slot_max = cw - 72.0f;
+				float const slot_sz = Fit_Size(*_Over, right_slot, SHELL_FONT_MONO, 16.0f, 11.0f, slot_max);
+				std::string const slot_shown = Ellipsis(*_Over, right_slot, SHELL_FONT_MONO, slot_sz, slot_max);
+				_Over->Text(x + 122.0f, 2.0f + (18.0f - slot_sz) * 0.5f, slot_shown.c_str(), SHELL_FONT_MONO, slot_sz, SHELL_MUTED, SHELL_ALIGN_RIGHT);
 			}
 		}
 		_Over->Clear_Clip();
@@ -9753,6 +9811,7 @@ void Tx_Close(void)
 		_TxVolume = -1;
 	}
 	_TxIsSpoken = false;
+	_TxEndHolding = false;
 	_TxMovie = nullptr;
 	_TxGadget.Width = 0;
 	_TxGadget.Height = 0;
@@ -9802,21 +9861,17 @@ bool Tx_Dress(VQHandle * handle)
 	int disph = movieh;
 	int zoom = 1;
 	if (moview <= 320 && movieh <= 240) {
+		int const max_zoom = std::clamp((int)std::lround(2.0f * _Scale), 1, 4);
 		zoom = std::min((Tactical_Screen_Rect().Width * 6 / 10) / moview, (Tactical_Screen_Rect().Height * 6 / 10) / movieh);
-		zoom = std::clamp(zoom, 1, 8);
+		zoom = std::clamp(zoom, 1, max_zoom);
 		dispw = moview * zoom;
 		disph = movieh * zoom;
 	} else {
 		Rect const & view = Tactical_Screen_Rect();
 		int const outer = Tx_Pauses() ? std::max(4, (int)(20.0f * _Scale)) : 0;
-		int availw = Tx_Pauses()
-			? std::min(CompositeSurface->Get_Width() - pad * 2 - outer * 2, std::max(64, view.Width - pad * 2 - outer * 2))
-			: std::min(CompositeSurface->Get_Width() - pad * 2, std::max(64, view.Width * 6 / 10));
-		int availh = Tx_Pauses()
-			? std::min(CompositeSurface->Get_Height() - head - cap - foot - row - outer * 2, std::max(64, view.Height - head - cap - foot - row - outer * 2))
-			: std::min(CompositeSurface->Get_Height() - head - cap - foot - row - 8, std::max(64, view.Height * 6 / 10));
-		double max_fit = Tx_Pauses() ? 8.0 : 1.0;
-		double fit = std::min(max_fit, std::min((double)availw / (double)moview, (double)availh / (double)movieh));
+		int availw = std::min(CompositeSurface->Get_Width() - pad * 2 - outer * 2, std::max(64, view.Width * 6 / 10));
+		int availh = std::min(CompositeSurface->Get_Height() - head - cap - foot - row - outer * 2, std::max(64, view.Height * 6 / 10));
+		double fit = std::min(1.0, std::min((double)availw / (double)moview, (double)availh / (double)movieh));
 		dispw = std::max(32, (int)(moview * fit + 0.5));
 		disph = std::max(32, (int)(movieh * fit + 0.5));
 		zoom = 0;
@@ -10009,6 +10064,322 @@ void Tx_Caption(VQHandle * handle)
 
 
 /// <summary>
+/// Loads and caches the player's spinning 3D house emblem frames (LOGO01.SHP + SCORE.PAL/SCORE.PCX
+/// or SMLOGO.SHP + MAPSEL.PAL) into ARGB32 buffers without modifying the global game palette.
+/// </summary>
+void Tx_Load_End_Logo(void)
+{
+	int const side = Player_Is_Nod() ? 1 : 0;
+	if (_TxLogo.Side == side) {
+		return;
+	}
+	_TxLogo.Side = side;
+	_TxLogo.Width = 0;
+	_TxLogo.Height = 0;
+	_TxLogo.Frames.clear();
+
+	if (VisibleSurface == NULL) {
+		return;
+	}
+
+	auto load_pal = [](char const * palname, char const * pcxfallback, PaletteClass & pal) -> bool {
+		std::vector<uint8_t> bytes;
+		if (palname != nullptr && Load_CCFile_Bytes(palname, bytes) && bytes.size() >= 768) {
+			for (int i = 0; i < 256; i++) {
+				unsigned const r = bytes[(size_t)i * 3] & 0x3Fu;
+				unsigned const g = bytes[(size_t)i * 3 + 1] & 0x3Fu;
+				unsigned const b = bytes[(size_t)i * 3 + 2] & 0x3Fu;
+				pal[i] = RGBClass((unsigned char)((r << 2) | (r >> 4)), (unsigned char)((g << 2) | (g >> 4)), (unsigned char)((b << 2) | (b >> 4)));
+			}
+			return(true);
+		}
+		bytes.clear();
+		if (pcxfallback != nullptr && Load_CCFile_Bytes(pcxfallback, bytes) && bytes.size() >= 769 && bytes[bytes.size() - 769] == 0x0Cu) {
+			size_t const base = bytes.size() - 768;
+			for (int i = 0; i < 256; i++) {
+				pal[i] = RGBClass(bytes[base + (size_t)i * 3], bytes[base + (size_t)i * 3 + 1], bytes[base + (size_t)i * 3 + 2]);
+			}
+			return(true);
+		}
+		return(false);
+	};
+
+	auto load_shp = [&](char const * shpname, char const * palname, char const * pcxfallback) -> bool {
+		PaletteClass pal;
+		if (!load_pal(palname, pcxfallback, pal)) {
+			return(false);
+		}
+		std::vector<uint8_t> owned;
+		ShapeSet const * shape = (ShapeSet const *)MixFileClass::Retrieve(shpname);
+		if (shape == nullptr) {
+			if (!Load_CCFile_Bytes(shpname, owned) || owned.size() < sizeof(ShapeSet)) {
+				return(false);
+			}
+			shape = (ShapeSet const *)owned.data();
+		}
+		int const w = shape->Get_Width();
+		int const h = shape->Get_Height();
+		int const n = shape->Get_Count();
+		if (w <= 0 || h <= 0 || w > 512 || h > 512 || n <= 0 || n > 120) {
+			return(false);
+		}
+		ConvertClass drawer(pal, pal, *VisibleSurface);
+		DSurface work(w, h);
+		if (work.Bytes_Per_Pixel() != 2) {
+			return(false);
+		}
+		bool const is565 = Shell_Surface_Is_565();
+		_TxLogo.Width = w;
+		_TxLogo.Height = h;
+		_TxLogo.Frames.resize((size_t)n);
+		for (int f = 0; f < n; f++) {
+			work.Fill(0);
+			Draw_Shape(work, drawer, shape, f, Point2D(0, 0), Rect(0, 0, w, h), ShapeFlags_Type(SHAPE_WIN_REL));
+			uint8_t const * src = (uint8_t const *)work.Lock();
+			if (src == nullptr) {
+				_TxLogo.Frames.clear();
+				return(false);
+			}
+			int const stride = work.Stride();
+			std::vector<uint32_t> & out = _TxLogo.Frames[(size_t)f];
+			out.resize((size_t)w * h);
+			for (int y = 0; y < h; y++) {
+				uint16_t const * row = (uint16_t const *)(src + (size_t)y * stride);
+				for (int x = 0; x < w; x++) {
+					unsigned const p = row[x];
+					if (p == 0u) {
+						out[(size_t)y * w + x] = 0u;
+						continue;
+					}
+					unsigned r, g, b;
+					if (is565) {
+						r = (p >> 11) & 0x1Fu; g = (p >> 5) & 0x3Fu; b = p & 0x1Fu;
+						r = (r << 3) | (r >> 2); g = (g << 2) | (g >> 4); b = (b << 3) | (b >> 2);
+					} else {
+						r = (p >> 10) & 0x1Fu; g = (p >> 5) & 0x1Fu; b = p & 0x1Fu;
+						r = (r << 3) | (r >> 2); g = (g << 3) | (g >> 2); b = (b << 3) | (b >> 2);
+					}
+					unsigned const peak = std::max(r, std::max(g, b));
+					unsigned a = 255u;
+					if (peak < 14u) {
+						a = 0u;
+					} else if (peak < 28u) {
+						a = (peak - 14u) * 255u / 14u;
+					}
+					out[(size_t)y * w + x] = (a << 24) | (r << 16) | (g << 8) | b;
+				}
+			}
+			work.Unlock();
+		}
+		return(!_TxLogo.Frames.empty());
+	};
+
+	if (!load_shp("LOGO01.SHP", "SCORE.PAL", "SCORE.PCX")) {
+		load_shp("SMLOGO.SHP", "MAPSEL.PAL", nullptr);
+	}
+}
+
+
+/// <summary>
+/// Draws the end-of-transmission screen into _TxMovieRect on _TxGadget.Image: dark CRT background,
+/// faction-colored perspective wireframe grid, the player's spinning 3D house emblem at ~20 fps,
+/// and CRT scanlines when Options.MenuScanlines is enabled.
+/// </summary>
+void Tx_Draw_End_Logo(unsigned now)
+{
+	DSurface * image = _TxGadget.Image;
+	int const outw = _TxMovieRect.Width;
+	int const outh = _TxMovieRect.Height;
+	if (image == nullptr || _Over == nullptr || outw <= 0 || outh <= 0 || image->Bytes_Per_Pixel() != 2) {
+		return;
+	}
+	if (outw > _Over->Get_Width() || outh > _Over->Get_Height()) {
+		return;
+	}
+
+	Tx_Load_End_Logo();
+	unsigned const grid_col = Accent();
+	float const fw = (float)outw;
+	float const fh = (float)outh;
+	float const cx = fw * 0.5f;
+	float const cy = fh * 0.5f;
+	float const line_w = std::max(1.0f, _Scale * 0.8f);
+
+	_Over->Set_Transform(1.0f, 0.0f, 0.0f);
+	_Over->Set_Clip(0.0f, 0.0f, fw, fh);
+	_Over->Fill(0.0f, 0.0f, fw, fh, 0x050709);
+
+	// Subtle background technical grid.
+	float const bg_step = std::max(24.0f, fh / 10.0f);
+	for (float gx = fmodf(cx, bg_step); gx < fw; gx += bg_step) {
+		_Over->Line(gx, 0.0f, gx, fh, line_w, grid_col, 24);
+	}
+	for (float gy = fmodf(cy, bg_step); gy < fh; gy += bg_step) {
+		_Over->Line(0.0f, gy, fw, gy, line_w, grid_col, 24);
+	}
+
+	// Perspective wireframe floor & ceiling planes converging toward center horizon.
+	int const rays = 12;
+	for (int i = -rays; i <= rays; i++) {
+		float const t = (float)i / (float)rays;
+		float const far_x = cx + t * fw * 0.22f;
+		float const near_x = cx + t * fw * 1.15f;
+		_Over->Line(far_x, cy, near_x, fh, line_w, grid_col, 68);
+		_Over->Line(far_x, cy, near_x, 0.0f, line_w, grid_col, 48);
+	}
+	int const depths = 7;
+	for (int d = 1; d <= depths; d++) {
+		float const f = (float)d / (float)depths;
+		float const q = f * f;
+		int const a_floor = 40 + (int)(60.0f * f);
+		int const a_ceil = 28 + (int)(44.0f * f);
+		_Over->Line(0.0f, cy + q * (fh - cy), fw, cy + q * (fh - cy), line_w, grid_col, a_floor);
+		_Over->Line(0.0f, cy - q * cy, fw, cy - q * cy, line_w, grid_col, a_ceil);
+	}
+	// Horizon accent line and corner reticle ticks.
+	_Over->Line(0.0f, cy, fw, cy, std::max(1.0f, line_w * 1.4f), grid_col, 115);
+	float const m = std::max(10.0f, std::min(fw, fh) * 0.04f);
+	float const tick = std::max(16.0f, std::min(fw, fh) * 0.07f);
+	float const tw = std::max(1.5f, line_w * 1.6f);
+	_Over->Line(m, m, m + tick, m, tw, grid_col, 150);
+	_Over->Line(m, m, m, m + tick, tw, grid_col, 150);
+	_Over->Line(fw - m - tick, m, fw - m, m, tw, grid_col, 150);
+	_Over->Line(fw - m, m, fw - m, m + tick, tw, grid_col, 150);
+	_Over->Line(m, fh - m, m + tick, fh - m, tw, grid_col, 150);
+	_Over->Line(m, fh - m - tick, m, fh - m, tw, grid_col, 150);
+	_Over->Line(fw - m - tick, fh - m, fw - m, fh - m, tw, grid_col, 150);
+	_Over->Line(fw - m, fh - m - tick, fw - m, fh - m, tw, grid_col, 150);
+
+	// Fallback static PNG/glyph emblem when neither SHP is available.
+	if (_TxLogo.Frames.empty()) {
+		float const sz = std::min(fw, fh) * 0.45f;
+		bool const nod = Player_Is_Nod();
+		if (!_Over->Draw_Image(nod ? "NOD.PNG" : "GDI.PNG", cx - sz * 0.5f, cy - sz * 0.5f, sz, sz, 255, Logo_Tint(PlayerPtr))) {
+			Draw_Glyph(*_Over, nod ? GLYPH_NOD : GLYPH_GDI, cx - sz * 0.4f, cy - sz * 0.4f, sz * 0.8f, std::max(2.0f, 3.0f * _Scale), grid_col);
+		}
+	}
+
+	_Over->Clear_Clip();
+	_Over->Sync();
+	Copy_Canvas(*_Over, 0, 0, outw, outh, *image, _TxMovieRect.X, _TxMovieRect.Y);
+
+	uint8_t * dest = (uint8_t *)image->Lock();
+	if (dest != nullptr) {
+		int const deststride = image->Stride();
+		bool const is565 = Shell_Surface_Is_565();
+
+		// Composite the current spinning 3D SHP emblem frame centered at ~45% of movie height.
+		if (!_TxLogo.Frames.empty() && _TxLogo.Width > 0 && _TxLogo.Height > 0) {
+			size_t const frame_idx = ((now - _TxEndedAt) / 50u) % _TxLogo.Frames.size();
+			uint32_t const * src_px = _TxLogo.Frames[frame_idx].data();
+			int const sw = _TxLogo.Width;
+			int const sh = _TxLogo.Height;
+			int dh = std::max(16, (int)std::lround((double)outh * 0.45));
+			int dw = std::max(16, (int)std::lround((double)dh * sw / sh));
+			if (dw > outw * 8 / 10) {
+				dw = std::max(16, outw * 8 / 10);
+				dh = std::max(16, (int)std::lround((double)dw * sh / sw));
+			}
+			int const ox = (outw - dw) / 2;
+			int const oy = (outh - dh) / 2;
+			for (int dy = 0; dy < dh; dy++) {
+				int const py = oy + dy;
+				if (py < 0 || py >= outh) continue;
+				float const fy = ((float)dy + 0.5f) * (float)sh / (float)dh - 0.5f;
+				int const sy0 = std::clamp((int)floorf(fy), 0, sh - 1);
+				int const sy1 = std::clamp(sy0 + 1, 0, sh - 1);
+				float const wy = std::clamp(fy - (float)sy0, 0.0f, 1.0f);
+				uint16_t * row = (uint16_t *)(dest + (size_t)(_TxMovieRect.Y + py) * deststride) + _TxMovieRect.X;
+				for (int dx = 0; dx < dw; dx++) {
+					int const px = ox + dx;
+					if (px < 0 || px >= outw) continue;
+					float const fx = ((float)dx + 0.5f) * (float)sw / (float)dw - 0.5f;
+					int const sx0 = std::clamp((int)floorf(fx), 0, sw - 1);
+					int const sx1 = std::clamp(sx0 + 1, 0, sw - 1);
+					float const wx = std::clamp(fx - (float)sx0, 0.0f, 1.0f);
+					uint32_t const c00 = src_px[(size_t)sy0 * sw + sx0];
+					uint32_t const c10 = src_px[(size_t)sy0 * sw + sx1];
+					uint32_t const c01 = src_px[(size_t)sy1 * sw + sx0];
+					uint32_t const c11 = src_px[(size_t)sy1 * sw + sx1];
+					float const w00 = (1.0f - wx) * (1.0f - wy);
+					float const w10 = wx * (1.0f - wy);
+					float const w01 = (1.0f - wx) * wy;
+					float const w11 = wx * wy;
+					float const a00 = ((c00 >> 24) & 0xFFu) * w00;
+					float const a10 = ((c10 >> 24) & 0xFFu) * w10;
+					float const a01 = ((c01 >> 24) & 0xFFu) * w01;
+					float const a11 = ((c11 >> 24) & 0xFFu) * w11;
+					float const sa = a00 + a10 + a01 + a11;
+					if (sa < 2.0f) continue;
+					float const inv_a = 1.0f / sa;
+					float const sr = (((c00 >> 16) & 0xFFu) * a00 + ((c10 >> 16) & 0xFFu) * a10 + ((c01 >> 16) & 0xFFu) * a01 + ((c11 >> 16) & 0xFFu) * a11) * inv_a;
+					float const sg = (((c00 >> 8) & 0xFFu) * a00 + ((c10 >> 8) & 0xFFu) * a10 + ((c01 >> 8) & 0xFFu) * a01 + ((c11 >> 8) & 0xFFu) * a11) * inv_a;
+					float const sb = ((c00 & 0xFFu) * a00 + (c10 & 0xFFu) * a10 + (c01 & 0xFFu) * a01 + (c11 & 0xFFu) * a11) * inv_a;
+					unsigned const a = std::clamp((int)(sa + 0.5f), 0, 255);
+					unsigned const dp = row[px];
+					unsigned dr, dg, db;
+					if (is565) {
+						dr = (dp >> 11) & 0x1Fu; dg = (dp >> 5) & 0x3Fu; db = dp & 0x1Fu;
+						dr = (dr << 3) | (dr >> 2); dg = (dg << 2) | (dg >> 4); db = (db << 3) | (db >> 2);
+					} else {
+						dr = (dp >> 10) & 0x1Fu; dg = (dp >> 5) & 0x1Fu; db = dp & 0x1Fu;
+						dr = (dr << 3) | (dr >> 2); dg = (dg << 3) | (dg >> 2); db = (db << 3) | (db >> 2);
+					}
+					unsigned const or_ = ((unsigned)std::clamp((int)(sr + 0.5f), 0, 255) * a + dr * (255u - a)) / 255u;
+					unsigned const og_ = ((unsigned)std::clamp((int)(sg + 0.5f), 0, 255) * a + dg * (255u - a)) / 255u;
+					unsigned const ob_ = ((unsigned)std::clamp((int)(sb + 0.5f), 0, 255) * a + db * (255u - a)) / 255u;
+					uint16_t const packed = is565
+						? (uint16_t)(((or_ >> 3) << 11) | ((og_ >> 2) << 5) | (ob_ >> 3))
+						: (uint16_t)(((or_ >> 3) << 10) | ((og_ >> 3) << 5) | (ob_ >> 3));
+					row[px] = packed != 0 ? packed : (uint16_t)0x0020;
+				}
+			}
+		}
+
+		// CRT scanlines when enabled, plus pure-black guard matching Tx_Frame.
+		int const screen = (CompositeSurface != NULL) ? CompositeSurface->Get_Height() : 0;
+		if (Options.MenuScanlines && (_TxScanRows.size() != (size_t)outh || _TxScanScreen != screen)) {
+			_TxScanScreen = screen;
+			Shell_Scanline_Rows(_TxScanRows, outh, screen);
+		}
+		for (int y = 0; y < outh; y++) {
+			unsigned const scale = Options.MenuScanlines ? _TxScanRows[(size_t)y] : 256u;
+			uint16_t * row = (uint16_t *)(dest + (size_t)(_TxMovieRect.Y + y) * deststride) + _TxMovieRect.X;
+			if (scale < 256u) {
+				for (int x = 0; x < outw; x++) {
+					unsigned const pixel = row[x];
+					if (is565) {
+						unsigned const r = ((pixel >> 11) & 0x1Fu) * scale >> 8;
+						unsigned const g = ((pixel >> 5) & 0x3Fu) * scale >> 8;
+						unsigned const b = (pixel & 0x1Fu) * scale >> 8;
+						row[x] = (uint16_t)((r << 11) | (g << 5) | b);
+					} else {
+						unsigned const r = ((pixel >> 10) & 0x1Fu) * scale >> 8;
+						unsigned const g = ((pixel >> 5) & 0x1Fu) * scale >> 8;
+						unsigned const b = (pixel & 0x1Fu) * scale >> 8;
+						row[x] = (uint16_t)((r << 10) | (g << 5) | b);
+					}
+					if (row[x] == 0) row[x] = 0x0020;
+				}
+			} else {
+				for (int x = 0; x < outw; x++) {
+					if (row[x] == 0) row[x] = 0x0020;
+				}
+			}
+		}
+		image->Unlock();
+	}
+
+	if (_TxBarRect.Width > 0 && _TxBarRect.Height > 0) {
+		image->Fill_Rect(_TxBarRect, DSurface::Build_Hicolor_Pixel((grid_col >> 16) & 0xFF, (grid_col >> 8) & 0xFF, grid_col & 0xFF));
+	}
+	if (_TxCapRect.Width > 0 && _TxCapRect.Height > 0) {
+		image->Fill_Rect(_TxCapRect, DSurface::Build_Hicolor_Pixel(0x0A, 0x0C, 0x0E));
+	}
+}
+
+
+/// <summary>
 /// Takes the frame the movie has just decoded into the window, enlarged by a whole number
 /// with no filtering, and moves the playback bar on.
 /// </summary>
@@ -10189,6 +10560,7 @@ bool Tx_Step(bool & fresh, bool & dressed)
 void Tx_Skip(void)
 {
 	Stop_Ingame_Movie();
+	_TxHasWindow = false;
 	Tx_Close();
 }
 
@@ -10520,8 +10892,8 @@ void Hud_Layout(void)
 
 	float const left = 16.0f;
 	float const inner = HUD_DESIGN_WIDTH - 32.0f;
-	Set_Piece(PIECE_BRAND, left, 12.0f, 148.0f, 56.0f);
-	Set_Piece(PIECE_CLOCK, 172.0f, 12.0f, 252.0f, 56.0f);
+	Set_Piece(PIECE_BRAND, left, 12.0f, 164.0f, 56.0f);
+	Set_Piece(PIECE_CLOCK, 184.0f, 12.0f, 240.0f, 56.0f);
 	Set_Piece(PIECE_CREDITS, left, 76.0f, 232.0f, 112.0f);
 	Set_Piece(PIECE_POWER, 256.0f, 76.0f, 168.0f, 112.0f);
 	Set_Piece(PIECE_RADARHEAD, left, 200.0f, inner, 36.0f);
@@ -10779,6 +11151,9 @@ void Hud_Invalidate(void)
 	_BannerIsOn = false;
 	_BannerIsResult = false;
 	_BannerIsDrawn = false;
+	_TxEndHolding = false;
+	_TxLogo.Side = -1;
+	_TxLogo.Frames.clear();
 	_ScoreIsOn = false;
 	_Log.clear();
 	_SuperKey = 0;
@@ -11580,12 +11955,44 @@ void Hud_Draw(bool complete, bool listchanged)
 	/*
 	**	In a network game the transmission plays over the running game: the window is a
 	**	cached picture copied onto the composite, and only the movie inside it changes.
+	**	When the transmission finishes, hold the spinning house emblem on grid ~1500 ms before closing.
 	*/
-	if (!_TxIsModal && !Tx_Pauses() && (IngameVQ.Count() > 0 || _TxMovie != nullptr)) {
-		bool fresh = false;
-		bool dressed = false;
-		if (Tx_Step(fresh, dressed) && _TxGadget.Width > 0) {
-			_TxGadget.IsArmed = true;
+	if (!_TxIsModal && !Tx_Pauses()) {
+		if (IngameVQ.Count() > 0 || _TxMovie != nullptr) {
+			_TxEndHolding = false;
+			bool fresh = false;
+			bool dressed = false;
+			if (Tx_Step(fresh, dressed)) {
+				if (_TxGadget.Width > 0) {
+					_TxGadget.IsArmed = true;
+				}
+			} else if (_TxHasWindow) {
+				_TxEndHolding = true;
+				_TxEndedAt = now;
+				_TxEndLastDraw = now;
+				Tx_Draw_End_Logo(now);
+				_TxGadget.X = _TxWindow.X;
+				_TxGadget.Y = _TxWindow.Y;
+				_TxGadget.Width = _TxWindow.Width;
+				_TxGadget.Height = _TxWindow.Height;
+				_TxGadget.IsArmed = true;
+			}
+		} else if (_TxEndHolding) {
+			if (now - _TxEndedAt >= 1500u) {
+				_TxEndHolding = false;
+				_TxHasWindow = false;
+				Tx_Close();
+			} else {
+				if (now - _TxEndLastDraw >= 50u) {
+					_TxEndLastDraw = now;
+					Tx_Draw_End_Logo(now);
+				}
+				_TxGadget.X = _TxWindow.X;
+				_TxGadget.Y = _TxWindow.Y;
+				_TxGadget.Width = _TxWindow.Width;
+				_TxGadget.Height = _TxWindow.Height;
+				_TxGadget.IsArmed = true;
+			}
 		}
 	}
 }
@@ -11742,10 +12149,12 @@ void Hud_Transmission_Run(void)
 					break;
 				}
 				ended = true;
+				_TxEndedAt = timeGetTime();
 				hover = Tx_Button_At(Get_Mouse_X(), Get_Mouse_Y());
 				Tx_Buttons(true, hover);
+				Tx_Draw_End_Logo(_TxEndedAt);
 				Tx_Show();
-				shown = timeGetTime();
+				shown = _TxEndedAt;
 				Keyboard->Clear();
 			} else if (!fresh) {
 				Sleep(1);
@@ -11777,15 +12186,18 @@ void Hud_Transmission_Run(void)
 			}
 		}
 
+		unsigned const now = timeGetTime();
 		int over = Tx_Button_At(Get_Mouse_X(), Get_Mouse_Y());
-		if (over != hover) {
-			hover = over;
-			Tx_Buttons(true, hover);
+		bool const hover_changed = (over != hover);
+		bool const anim_due = (now - shown >= 50u);
+		if (hover_changed || anim_due) {
+			if (hover_changed) {
+				hover = over;
+				Tx_Buttons(true, hover);
+			}
+			Tx_Draw_End_Logo(now);
 			Tx_Show();
-			shown = timeGetTime();
-		} else if (timeGetTime() - shown >= 250) {
-			Tx_Show();				// Keeps the picture and the pointer fresh while waiting.
-			shown = timeGetTime();
+			shown = now;
 		}
 		Sleep(8);
 	}

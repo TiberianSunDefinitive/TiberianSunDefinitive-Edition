@@ -466,7 +466,7 @@ std::vector<int> Offered_Maps(int mode)
 {
 	std::vector<int> offered;
 	for (int index = 0; index < Session.Scenarios.Count(); index++) {
-		if (Horde::Offers_Map(mode, Session.Scenarios[index]->Get_Filename())) offered.push_back(index);
+		if (GameModes::Offers_Map(mode, Session.Scenarios[index])) offered.push_back(index);
 	}
 	return(offered);
 }
@@ -2802,9 +2802,9 @@ void CnCNetClientClass::Set_Mode(int mode)
 	HordeSetup = -1;
 
 	// A mode with a short list of maps (Horde Defence) moves off a map it does not offer.
-	if (MapIndex < 0 || MapIndex >= Session.Scenarios.Count() || !Horde::Offers_Map(Mode, Session.Scenarios[MapIndex]->Get_Filename())) {
+	if (MapIndex < 0 || MapIndex >= Session.Scenarios.Count() || !GameModes::Offers_Map(Mode, Session.Scenarios[MapIndex])) {
 		for (int index = 0; index < Session.Scenarios.Count(); index++) {
-			if (Horde::Offers_Map(Mode, Session.Scenarios[index]->Get_Filename())) {
+			if (GameModes::Offers_Map(Mode, Session.Scenarios[index])) {
 				MapIndex = index;
 				MapHash = Map_Sha1(index);
 				MapName = Session.Scenarios[index]->Description();

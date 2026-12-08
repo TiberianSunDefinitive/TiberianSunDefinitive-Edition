@@ -80,7 +80,7 @@ int main(void)
 {
 	// SaveStamps Wave_2000 bump checks.
 	Check(SaveStamps::Wave_2000 == 0x000244, "SaveStamps::Wave_2000 matches expected stamp 0x000244");
-	Check(SaveStamps::Newest == SaveStamps::Wave_2000, "SaveStamps::Newest advances to Wave_2000");
+	Check(SaveStamps::Newest >= SaveStamps::Wave_2000, "SaveStamps::Newest is at least Wave_2000");
 	Check(SaveStamps::Wave_2000 > SaveStamps::HTOL_Airstrip, "Wave_2000 orders strictly after HTOL_Airstrip");
 	Check(SaveStamps::Is_Known(SaveStamps::Wave_2000), "Wave_2000 save stamp is recognized as known");
 

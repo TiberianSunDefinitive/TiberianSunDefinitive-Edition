@@ -309,8 +309,11 @@ void Test_Sides_Edge_And_Shroud(void)
 	Map const m = North_Wall(416.0f);
 	SunShadow::State const s = SunShadow::Make_State(true, 0.5f, 1.3f);
 	Check(Cover(m, 20.5f, N - 0.5f, 416.0f, s) == 0.0f, "the map edge adds no occluder");
-	Map const shroud([](int, int) { return 0.0f; });
-	Check(Cover(shroud, 20.5f, CLIFF_ROW - 0.5f, 0.0f, s) == 0.0f, "shroud (zero heights) casts nothing");
+	// Unpopulated (zero-height) regions cast nothing, while a full terrain height field casts cliff shadows
+	// across revealed low ground regardless of whether the cliff itself is under shroud.
+	Map const empty([](int, int) { return 0.0f; });
+	Check(Cover(empty, 20.5f, CLIFF_ROW - 0.5f, 0.0f, s) == 0.0f, "empty (zero height) ground casts nothing");
+	Check(Cover(m, 20.5f, CLIFF_ROW - 0.5f, 0.0f, s) == 1.0f, "shroud-invariant cliff height casts full shadow onto low ground");
 	Map const low = North_Wall(90.0f);
 	Check(Cover(low, 20.5f, CLIFF_ROW - 0.02f, 0.0f, s) == 0.0f, "a step lower than the bias throws no shadow");
 	Map const level = North_Wall(104.0f);

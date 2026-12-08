@@ -97,7 +97,7 @@ class SaveStreamClass;
 //...........................................................................
 // Values to control the multiplayer score screen
 //...........................................................................
-#define	MAX_MULTI_NAMES	8		// max # names (rows) on the score screen
+#define	MAX_MULTI_NAMES	MAX_PLAYERS	// max # names (rows) on the score screen
 #define	MAX_MULTI_GAMES	4		// max # games (columns) on the score screen
 
 //...........................................................................
@@ -430,12 +430,18 @@ class MultiMission
 		char const * Get_Filename(void) const {return(Filename);}
 		char const * Get_Digest(void) const {return(Digest);}
 		bool Get_Official(void) { return(IsOfficial); }
+		bool Is_Sole_Survivor_Only(void) const { return(SoleSurvivorOnly); }
+		void Set_Sole_Survivor_Only(bool value) { SoleSurvivorOnly = value; }
+		bool Is_Waypoint_Free(void) const { return(WaypointFree); }
+		void Set_Waypoint_Free(bool value) { WaypointFree = value; }
 
 	private:
 		char ScenarioDescription[DESCRIP_MAX];
 		char Filename[_MAX_PATH];
 		char Digest[32];
 		bool IsOfficial;
+		bool SoleSurvivorOnly;
+		bool WaypointFree;
 
 		/*
 		 * These are the player limits the mission declares in its own "Multiplay" section.

@@ -94,6 +94,7 @@ class SuperClass : public AbstractClass
 		bool Is_Charging(void) const;
 		bool Is_Powered(void) const;
 		bool Is_Ready(void) const {return(IsReady);}
+		bool Is_Charge_Draining(void) const;
 		bool Is_Present(void) const {return(IsPresent);}
 		bool Is_One_Time(void) const {return(IsOneTime && IsPresent);}
 

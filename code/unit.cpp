@@ -131,6 +131,7 @@
 #include "combat.h"
 #include "commandeerpick.h"
 #include "conquer.h"
+#include "deployedvehicle.h"
 #include "draw.h"
 #include "fog.h"
 #include "gpusprite.h"
@@ -1149,6 +1150,7 @@ void UnitClass::Jellyfish_AI(void)
 
 	bool time_to_attack = (stage % 8 == 0) || stage == 32;
 	bool attacked = false;
+	bool sound_played = false;
 
 	if (warhead != NULL && time_to_attack) {
 		Cell cell = (Cell)Center_Coord();
@@ -1188,7 +1190,11 @@ void UnitClass::Jellyfish_AI(void)
 						}
 					}
 					if (attacked) {
-						Sound_Effect((VocType)weapon->Sound.Pick(Scen->RandomNumber), Center_Coord(), WORLD_LIFEFORM);
+						VocType const voc = (VocType)weapon->Sound.Pick(Scen->RandomNumber);
+						if (!sound_played) {
+							Sound_Effect(voc, Center_Coord(), WORLD_LIFEFORM);
+							sound_played = true;
+						}
 					}
 				}
 			}
@@ -2208,6 +2214,7 @@ bool UnitClass::Try_To_Deploy(void)
 					building->Veterancy = Veterancy;
 					building->LimpetType = LimpetType;
 					building->LimpetSpeedFactor = LimpetSpeedFactor;
+					building->VoiceSeed = DeployedVehicle::Carry_Voice_Seed(VoiceSeed, ID);
 
 					/*
 					**	Play the buildup sound for the player if this is the players

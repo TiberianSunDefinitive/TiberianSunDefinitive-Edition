@@ -469,7 +469,19 @@ bool FlyLocomotionClass::Landing_Takeoff_AI(void)
 				bool ok = true;
 				if (LinkedTo->In_Which_Layer() == LAYER_GROUND && !IsTakingOff &&
 					!(Is_HTOL_Craft() && LinkedTo->Contact_With_Whom() != NULL)) {
-					if (!LinkedTo->Is_LZ_Clear(&Map[(Coord const &)LinkedTo->PositionCoord])) {
+					CellClass & lz_cell = Map[(Coord const &)LinkedTo->PositionCoord];
+					if (!LinkedTo->Is_LZ_Clear(&lz_cell)) {
+						if (LinkedTo->TClass->IsDropship) {
+							for (ObjectClass * occ = lz_cell.Cell_Occupier(); occ != NULL; ) {
+								ObjectClass * next_occ = occ->Next;
+								if (occ != LinkedTo && occ->Is_Foot() && LinkedTo->House->Is_Ally(occ)) {
+									occ->Scatter(LinkedTo->PositionCoord, true, true);
+								}
+								occ = next_occ;
+							}
+						}
+						IsLanding = false;
+						Take_Off();
 						IsTakingOff = true;
 						LinkedTo->IsOnBridge = false;
 						LinkedTo->Mark(MARK_UP);
@@ -1382,10 +1394,10 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, Coord coord)
 				if (dist >= LinkedTo->TClass->SlowdownDistance) {
 					FlightLevel = LinkedTo->TClass->Flight_Level();
 				} else {
-					float frac = (float)(dist / LinkedTo->TClass->SlowdownDistance);
-					TechnoTypeClass const * ttype = LinkedTo->TClass;
-					FlightLevel = (int)std::lerp((double)(LinkedTo->TClass->Flight_Level() / 3),
-						(double)ttype->Flight_Level(), (double)frac);
+					int const high = LinkedTo->TClass->Flight_Level();
+					int const low = high / 3;
+					int const slow = std::max(1, LinkedTo->TClass->SlowdownDistance);
+					FlightLevel = low + (int)(((long long)(high - low) * std::max(0, dist)) / slow);
 				}
 			} else {
 				FlightLevel = LinkedTo->TClass->Flight_Level();

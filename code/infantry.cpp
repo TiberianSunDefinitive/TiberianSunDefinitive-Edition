@@ -94,6 +94,7 @@
 #include "_tactica.h"
 #include "achievements.h"
 #include "aircraft.h"
+#include "ambience.h"
 #include "anim.h"
 #include "astar.h"
 #include "bench.h"
@@ -1170,7 +1171,7 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 			**	Special voice play.
 			*/
 			if (Class->VoiceComment.Count() > 1) {
-				Sound_Effect((VocType)Class->VoiceComment[1], PositionCoord);
+				Sound_Effect((VocType)Class->VoiceComment[1], PositionCoord, Ambience::Is_Lifeform(this) ? WORLD_LIFEFORM : WORLD_OTHER);
 			}
 
 			/*
@@ -2413,7 +2414,7 @@ bool InfantryClass::Random_Animate(void)
 				Do_Action(DO_IDLE2);
 				PrimaryFacing.Set(Facing_Dir(Random_Pick(FACING_N, FACING_NW)));
 				if (!IsSelected && IsOwnedByPlayer && Class->VoiceComment.Count() > 0 && Sim_Random_Pick(0, 2) == 0) {
-					Sound_Effect((VocType)Class->VoiceComment[0], PositionCoord);
+					Sound_Effect((VocType)Class->VoiceComment[0], PositionCoord, Ambience::Is_Lifeform(this) ? WORLD_LIFEFORM : WORLD_OTHER);
 				}
 				break;
 

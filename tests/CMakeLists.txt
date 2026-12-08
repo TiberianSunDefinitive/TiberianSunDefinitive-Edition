@@ -244,6 +244,8 @@ add_subdirectory(psocache)
 add_subdirectory(simopt2)
 add_subdirectory(gpuspritebatch)
 add_subdirectory(drawcull)
+add_subdirectory(deployedvehicle)
+add_subdirectory(watersplash)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)

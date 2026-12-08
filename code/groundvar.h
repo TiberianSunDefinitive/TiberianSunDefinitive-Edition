@@ -157,11 +157,15 @@ namespace GroundVar
 	}
 
 	/*
-	 * The variant of the plain tile set drawn at a cell (count variants, 0 .. count - 1). Cells split by the parity of
-	 * x + y: a cell of the first parity draws any variant (from the lower count - 1 when count is under 6, which keeps
-	 * the last one free); a cell of the other parity draws, from a hash, one that none of its four orthogonal
-	 * neighbours draws. Two orthogonal neighbours therefore never draw the same variant (for count 2 that is the
-	 * checkerboard, the only way), and nothing repeats with a period because every choice is hashed from the cell.
+	 * The variant of the plain tile set drawn at a cell (count variants, 0 .. count - 1). Cells split into four
+	 * independent classes by (x & 1, y & 1) and are resolved in order (0,0) -> (1,1) -> (1,0) -> (0,1):
+	 *   - Class (0,0): hashed freely (from count - 1 when count < 6 so odd-parity cells always have a free variant).
+	 *   - Class (1,1): excludes its four Class (0,0) diagonal neighbours (screen-horizontal and screen-vertical).
+	 *   - Class (1,0): excludes its four orthogonal neighbours (two (0,0) and two (1,1)).
+	 *   - Class (0,1): excludes all eight neighbours (four orthogonal + four (1,0) diagonals), falling back to
+	 *     orthogonal + screen-horizontal (x+-1, y-+1) when count <= 8, then orthogonal-only when count <= 6.
+	 * Orthogonal neighbours never repeat for count >= 2, screen-horizontal neighbours (x+-1, y-+1) never repeat
+	 * for count >= 7 (eliminating side-by-side Clear01f.SNO comb repeats), and no 8-neighbours repeat for count >= 9.
 	 */
 	inline int Free_Variant(uint32_t seed, int x, int y, int count)
 	{
@@ -169,31 +173,93 @@ namespace GroundVar
 		return int(Hash(seed, uint32_t(x), uint32_t(y)) % uint32_t(span));
 	}
 
-	inline int Plain_Variant(uint32_t seed, int x, int y, int count)
+	inline int Pick_Allowed(uint32_t seed, uint32_t salt, int x, int y, int span, bool const * used)
 	{
-		if (count <= 1) {
-			return 0;
-		}
-		if (((x + y) & 1) == 0) {
-			return Free_Variant(seed, x, y, count);
-		}
-		bool used[64] = {};
-		int const n = (count < 64) ? count : 64;
-		used[Free_Variant(seed, x - 1, y, count) % n] = true;
-		used[Free_Variant(seed, x + 1, y, count) % n] = true;
-		used[Free_Variant(seed, x, y - 1, count) % n] = true;
-		used[Free_Variant(seed, x, y + 1, count) % n] = true;
 		int allowed[64];
 		int m = 0;
-		for (int i = 0; i < n; ++i) {
+		for (int i = 0; i < span; ++i) {
 			if (!used[i]) {
 				allowed[m++] = i;
 			}
 		}
 		if (m == 0) {
+			return -1;
+		}
+		return allowed[Hash(seed ^ salt, uint32_t(x), uint32_t(y)) % uint32_t(m)];
+	}
+
+	inline int Class3_Variant(uint32_t seed, int x, int y, int count)
+	{
+		int const span = (count < 6) ? count - 1 : count;
+		int const n = (span < 64) ? span : 64;
+		bool used[64] = {};
+		used[Free_Variant(seed, x - 1, y - 1, count) % n] = true;
+		used[Free_Variant(seed, x + 1, y - 1, count) % n] = true;
+		used[Free_Variant(seed, x - 1, y + 1, count) % n] = true;
+		used[Free_Variant(seed, x + 1, y + 1, count) % n] = true;
+		int const pick = Pick_Allowed(seed, 0x3C3C3C3Cu, x, y, n, used);
+		return (pick >= 0) ? pick : Free_Variant(seed, x, y, count);
+	}
+
+	inline int Class1_Variant(uint32_t seed, int x, int y, int count)
+	{
+		int const n = (count < 64) ? count : 64;
+		bool used[64] = {};
+		used[Free_Variant(seed, x - 1, y, count) % n] = true;
+		used[Free_Variant(seed, x + 1, y, count) % n] = true;
+		used[Class3_Variant(seed, x, y - 1, count) % n] = true;
+		used[Class3_Variant(seed, x, y + 1, count) % n] = true;
+		int const pick = Pick_Allowed(seed, 0x5A5A5A5Au, x, y, n, used);
+		return (pick >= 0) ? pick : Free_Variant(seed, x, y, count);
+	}
+
+	inline int Plain_Variant(uint32_t seed, int x, int y, int count)
+	{
+		if (count <= 1) {
+			return 0;
+		}
+		int const cls = (x & 1) | ((y & 1) << 1);
+		if (cls == 0) {
 			return Free_Variant(seed, x, y, count);
 		}
-		return allowed[Hash(seed ^ 0xA5A5A5A5u, uint32_t(x), uint32_t(y)) % uint32_t(m)];
+		if (cls == 3) {
+			return Class3_Variant(seed, x, y, count);
+		}
+		if (cls == 1) {
+			return Class1_Variant(seed, x, y, count);
+		}
+		// cls == 2: (even, odd) — exclude all 8 neighbours, with clean fallback for count <= 8.
+		int const n = (count < 64) ? count : 64;
+		bool used_ortho[64] = {};
+		used_ortho[Class3_Variant(seed, x - 1, y, count) % n] = true;
+		used_ortho[Class3_Variant(seed, x + 1, y, count) % n] = true;
+		used_ortho[Free_Variant(seed, x, y - 1, count) % n] = true;
+		used_ortho[Free_Variant(seed, x, y + 1, count) % n] = true;
+
+		bool used_horiz[64];
+		for (int i = 0; i < n; ++i) {
+			used_horiz[i] = used_ortho[i];
+		}
+		used_horiz[Class1_Variant(seed, x + 1, y - 1, count) % n] = true;
+		used_horiz[Class1_Variant(seed, x - 1, y + 1, count) % n] = true;
+
+		bool used_all[64];
+		for (int i = 0; i < n; ++i) {
+			used_all[i] = used_horiz[i];
+		}
+		used_all[Class1_Variant(seed, x - 1, y - 1, count) % n] = true;
+		used_all[Class1_Variant(seed, x + 1, y + 1, count) % n] = true;
+
+		int pick = Pick_Allowed(seed, 0xA5A5A5A5u, x, y, n, used_all);
+		if (pick >= 0) {
+			return pick;
+		}
+		pick = Pick_Allowed(seed, 0xA5A5A5A5u, x, y, n, used_horiz);
+		if (pick >= 0) {
+			return pick;
+		}
+		pick = Pick_Allowed(seed, 0xA5A5A5A5u, x, y, n, used_ortho);
+		return (pick >= 0) ? pick : Free_Variant(seed, x, y, count);
 	}
 
 	/*

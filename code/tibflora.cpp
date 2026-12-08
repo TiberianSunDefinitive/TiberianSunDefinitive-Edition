@@ -55,6 +55,7 @@
 #include "terrain.h"
 #include "terrtype.h"
 #include "tiberium.h"
+#include "wallsight.h"
 
 #include <algorithm>
 #include <vector>
@@ -69,6 +70,7 @@ namespace
 		bool HasFlora = false;
 		std::vector<signed char> Stage;
 		std::vector<short> Next;
+		std::vector<short> BlossomTypes;
 		TiberiumFlora::SettingsStruct Settings{};
 	};
 
@@ -81,13 +83,16 @@ namespace
 		s.Enabled = ini.Get_Bool(SECTION, "Enabled", true);
 		s.VisitInterval = std::clamp(ini.Get_Int(SECTION, "VisitInterval", 45), 1, 900);
 		s.Radius = std::clamp(ini.Get_Int(SECTION, "Radius", 2), 0, 4);
-		s.MinSample = std::max(1, ini.Get_Int(SECTION, "MinSample", 12));
+		s.MinSample = std::max(1, ini.Get_Int(SECTION, "MinSample", 3));
 		s.VeinExposure = std::clamp(ini.Get_Int(SECTION, "VeinExposure", 6), 0, 12);
-		s.InfestMin = std::max(1, ini.Get_Int(SECTION, "InfestThresholdMin", 18000));
-		s.InfestMax = std::max(s.InfestMin, ini.Get_Int(SECTION, "InfestThresholdMax", 54000));
-		s.CrystalMin = std::max(1, ini.Get_Int(SECTION, "CrystalThresholdMin", 30000));
-		s.CrystalMax = std::max(s.CrystalMin, ini.Get_Int(SECTION, "CrystalThresholdMax", 90000));
+		s.InfestMin = std::max(1, ini.Get_Int(SECTION, "InfestThresholdMin", 1800));
+		s.InfestMax = std::max(s.InfestMin, ini.Get_Int(SECTION, "InfestThresholdMax", 4800));
+		s.CrystalMin = std::max(1, ini.Get_Int(SECTION, "CrystalThresholdMin", 3600));
+		s.CrystalMax = std::max(s.CrystalMin, ini.Get_Int(SECTION, "CrystalThresholdMax", 9600));
+		s.BlossomMin = std::max(1, ini.Get_Int(SECTION, "BlossomThresholdMin", 4800));
+		s.BlossomMax = std::max(s.BlossomMin, ini.Get_Int(SECTION, "BlossomThresholdMax", 12000));
 		s.InfestedSelfExposure = std::max(0, ini.Get_Int(SECTION, "InfestedSelfExposure", 24));
+		s.CrystalSelfExposure = std::max(0, ini.Get_Int(SECTION, "CrystalSelfExposure", 36));
 		s.InfestedSeedChance = std::clamp(ini.Get_Int(SECTION, "InfestedSeedChance", 4), 0, 1000);
 		s.CrystalSeedChance = std::clamp(ini.Get_Int(SECTION, "CrystalSeedChance", 15), 0, 1000);
 	}
@@ -110,6 +115,7 @@ namespace
 		_Table.HasFlora = false;
 		_Table.Stage.assign(std::max(count, 0), 0);
 		_Table.Next.assign(std::max(count, 0), -1);
+		_Table.BlossomTypes.clear();
 		TiberiumFlora::SettingsStruct defaults{};
 		_Table.Settings = defaults;
 
@@ -117,6 +123,26 @@ namespace
 			return(_Table);
 		}
 		Read_Settings(*ini, _Table.Settings);
+
+		// Collect classic Riparius blossom trees (TIBTRE01..03) as final Stage 2 -> Riparius targets.
+		static char const * const RIPARIUS_TREES[] = { "TIBTRE01", "TIBTRE02", "TIBTRE03" };
+		for (char const * name : RIPARIUS_TREES) {
+			TerrainType const id = TerrainTypeClass::From_Name(name);
+			if (id != TERRAIN_NONE && id >= 0 && id < count) {
+				TerrainTypeClass const * btype = TerrainTypes[id];
+				if (btype != NULL && btype->IsTiberiumSpawn && !btype->IsVeinhole && !btype->IsWaterBased && btype->Foundation == BSIZE_11) {
+					_Table.BlossomTypes.push_back((short)id);
+				}
+			}
+		}
+		if (_Table.BlossomTypes.empty()) {
+			for (int i = 0; i < count; i++) {
+				TerrainTypeClass const * btype = TerrainTypes[i];
+				if (btype != NULL && btype->IsTiberiumSpawn && !btype->IsVeinhole && !btype->IsWaterBased && btype->Foundation == BSIZE_11) {
+					_Table.BlossomTypes.push_back((short)i);
+				}
+			}
+		}
 
 		for (int i = 0; i < count; i++) {
 			TerrainTypeClass const * type = TerrainTypes[i];
@@ -132,25 +158,29 @@ namespace
 				if (next != TERRAIN_NONE && next != i && next < count) {
 					TerrainTypeClass const * ntype = TerrainTypes[next];
 					/*
-					**	The swap happens in place, so the successor must occupy exactly the
-					**	same footprint and infantry sub-positions, and must not be a blossom
-					**	tree or veinhole (those have their own placement side effects).
+					**	The swap happens in place: foundation and water-boundness must match, and
+					**	neither side may be a veinhole. Riparius blossom trees (IsTiberiumSpawn)
+					**	and differing infantry sub-position bits are handled safely by Mutate_To.
 					*/
 					if (ntype != NULL &&
 						ntype->Foundation == type->Foundation &&
-						ntype->TemperateOccupationBits == type->TemperateOccupationBits &&
-						ntype->SnowOccupationBits == type->SnowOccupationBits &&
 						ntype->IsWaterBased == type->IsWaterBased &&
-						!ntype->IsTiberiumSpawn && !ntype->IsVeinhole &&
+						!ntype->IsVeinhole &&
 						!type->IsTiberiumSpawn && !type->IsVeinhole) {
 						_Table.Next[i] = (short)next;
 					} else {
-						DebugString("TiberiumFlora: %s -> %s refused (footprint/occupation differ).\n", type->Name(), buffer);
+						DebugString("TiberiumFlora: %s -> %s refused (foundation/type incompatible).\n", type->Name(), buffer);
 					}
 				}
 			}
 		}
 		return(_Table);
+	}
+
+	bool Can_Blossom_Into_Riparius(TerrainTypeClass const * type, TableStruct const & t)
+	{
+		return(type != NULL && !t.BlossomTypes.empty() && !type->IsTiberiumSpawn && !type->IsVeinhole
+			&& !type->IsWaterBased && type->Foundation == BSIZE_11);
 	}
 }
 
@@ -226,11 +256,13 @@ void TerrainClass::Tiberium_Flora_Logic(void)
 {
 	if (Class == NULL || IsInLimbo || !IsActive || Strength <= 0 || IsCrumbling || IsOnFire) return;
 
+	TableStruct const & t = Table();
 	int const stage = TiberiumFlora::Stage(Class);
 	TerrainTypeClass * next = TiberiumFlora::Next(Class);
-	if (stage == 0 && next == NULL) return;
+	bool const can_blossom = (next == NULL && stage == 2 && Can_Blossom_Into_Riparius(Class, t));
+	if (stage == 0 && next == NULL && !can_blossom) return;
 
-	TiberiumFlora::SettingsStruct const & s = TiberiumFlora::Settings();
+	TiberiumFlora::SettingsStruct const & s = t.Settings;
 
 	/*
 	**	Sample the Tiberium around the object.
@@ -260,16 +292,18 @@ void TerrainClass::Tiberium_Flora_Logic(void)
 	}
 	if (stage == 1) {
 		sample += s.InfestedSelfExposure;
+	} else if (stage == 2 && (next != NULL || can_blossom)) {
+		sample += s.CrystalSelfExposure;
 	}
 
 	/*
-	**	Accumulate towards the next stage.
+	**	Accumulate towards the next stage (normal -> infested -> crystallized -> Riparius blossom tree).
 	*/
-	if (next != NULL) {
+	if (next != NULL || can_blossom) {
 		if (sample >= s.MinSample) {
 			if (TiberiumThreshold <= 0) {
-				int lo = (stage == 0) ? s.InfestMin : s.CrystalMin;
-				int hi = (stage == 0) ? s.InfestMax : s.CrystalMax;
+				int const lo = (stage == 0) ? s.InfestMin : ((stage == 1) ? s.CrystalMin : s.BlossomMin);
+				int const hi = (stage == 0) ? s.InfestMax : ((stage == 1) ? s.CrystalMax : s.BlossomMax);
 				TiberiumThreshold = lo + ((hi > lo) ? Scen->RandomNumber(0, hi - lo) : 0);
 			}
 			TiberiumExposure = std::min(TiberiumExposure + sample, 0x3FFFFFFF);
@@ -278,8 +312,16 @@ void TerrainClass::Tiberium_Flora_Logic(void)
 		}
 
 		if (TiberiumThreshold > 0 && TiberiumExposure >= TiberiumThreshold) {
-			Mutate_To(next);
-			return;
+			TerrainTypeClass * target = next;
+			if (target == NULL && can_blossom) {
+				int const pick = (t.BlossomTypes.size() > 1)
+					? Scen->RandomNumber(0, (int)t.BlossomTypes.size() - 1)
+					: 0;
+				target = TerrainTypes[t.BlossomTypes[pick]];
+			}
+			if (target != NULL && Mutate_To(target)) {
+				return;
+			}
 		}
 	}
 
@@ -322,7 +364,34 @@ bool TerrainClass::Mutate_To(TerrainTypeClass * type)
 {
 	if (type == NULL || type == Class || Class == NULL) return(false);
 
+	int const old_bits = (Scen->Theater == THEATER_TEMPERATE) ? Class->TemperateOccupationBits : Class->SnowOccupationBits;
+	int const new_bits = (Scen->Theater == THEATER_TEMPERATE) ? type->TemperateOccupationBits : type->SnowOccupationBits;
+	bool const bits_changed = (old_bits != new_bits);
+	bool const was_down = IsDown;
+	Cell const cell = Get_Cell();
+
+	/*
+	**	If the successor changes infantry sub-position occupation bits (e.g. a regular tree
+	**	mutating into a Riparius blossom tree), wait while any other occupier stands on this
+	**	cell so we never clobber its occupation bits.
+	*/
+	if (bits_changed && was_down && Map.In_Radar(cell)) {
+		unsigned char const new_mask = (unsigned char)(((new_bits & ~old_bits) & 7) << 2);
+		if ((Map[cell].Flag.Composite & new_mask) != 0) {
+			return(false);
+		}
+		for (ObjectClass const * occ = Map[cell].Cell_Occupier(); occ != NULL; occ = occ->Next) {
+			if (occ != this) {
+				return(false);
+			}
+		}
+	}
+
 	Rect old_rect = Get_Render_Rect();
+
+	if (bits_changed && was_down) {
+		Mark(MARK_UP);
+	}
 
 	int const old_max = std::max(1, (int)Class->MaxStrength);
 	int const new_max = std::max(1, (int)type->MaxStrength);
@@ -333,8 +402,24 @@ bool TerrainClass::Mutate_To(TerrainTypeClass * type)
 	Strength = strength;
 	TiberiumExposure = 0;
 	TiberiumThreshold = 0;
+	Set_Stage(0);
+	Set_Rate(0);
+
+	if (Class->IsTiberiumSpawn && Map.In_Radar(cell) && Map[cell].Tiberium_Type_Here() != TIBERIUM_NONE) {
+		Map[cell].Overlay = OVERLAY_NONE;
+		Map[cell].OverlayData = 0;
+		WallSight::Sync_Cell(cell);
+	}
+
+	if (bits_changed && was_down) {
+		Mark(MARK_DOWN);
+	}
 
 	if (TacticalMap != NULL) {
+		TacticalMap->Coord_To_Pixel(Render_Coord(), RenderPixelPos);
+		RenderPixelPos += Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
+		RenderPixelPos.Y += Class->YDrawFudge;
+
 		Rect new_rect = Get_Render_Rect();
 		Rect area = old_rect;
 		if (new_rect.Is_Valid()) {

@@ -379,8 +379,8 @@ float Cell_Height(vec2 p)
 #define FACE_DEPTH 36.0
 
 // 1 lit .. 0 shaded: the ray from the pixel (wp) to the source (src) against the occluders (tower: the tower
-// beams' map, s_wlOcc G, when there is one).
-float Shadow_Map(vec3 wp, vec3 src, float clear, bool tower)
+// beams' map, s_wlOcc G, when there is one; soft_mul widens penumbra for diffused hood lamps).
+float Shadow_Map_Soft(vec3 wp, vec3 src, float clear, bool tower, float soft_mul)
 {
 	vec2 d = src.xy - wp.xy;
 	float len = max(length(d), 1.0);
@@ -411,10 +411,15 @@ float Shadow_Map(vec3 wp, vec3 src, float clear, bool tower)
 		float bare_gnd = 1.0 - smoothstep(16.0, 48.0, bld_h);
 		float slope_bias = bare_gnd * (40.0 * (1.0 - smoothstep(start, start + 192.0, s)) + 24.0 * smoothstep(max(stop - 128.0, start), stop, s));
 		float bias = u_wlShad.z + slope_bias;
-		float soft = u_wlShad.w + u_wlShad2.x * s;
+		float soft = (u_wlShad.w + u_wlShad2.x * s) * soft_mul;
 		lit = min(lit, 1.0 - step_w * smoothstep(bias, bias + soft, h));
 	}
 	return 1.0 - u_wlShad2.z * (1.0 - lit);
+}
+
+float Shadow_Map(vec3 wp, vec3 src, float clear, bool tower)
+{
+	return Shadow_Map_Soft(wp, src, clear, tower, 1.0);
 }
 
 float Shadow(vec3 wp, vec3 src, float clear)
@@ -697,17 +702,30 @@ vec3 Vox_Keep(vec3 p, float code, float first, float count, float shadows, float
 				}
 			}
 		} else {
-			// POOL: the pool's disc, nothing behind the lamp or past the cut, nothing well above the beam.
+			// POOL: unified tapered headlight beam evaluated at p.
 			ls = t2.xyz;
-			vec2 g = p.xy - t0.xy;
-			float q = dot(g, g) / (reach * reach);
-			if (q < 1.0) {
-				w = (1.0 - q) * (1.0 - q);
-				float along = dot(p.xy - t2.xy, t3.xy);
-				w *= smoothstep(t3.w - 48.0, t3.w + 48.0, along);
+			vec2 rel = p.xy - t2.xy;
+			float along = dot(rel, t3.xy);
+			float perp = abs(rel.x * t3.y - rel.y * t3.x);
+			float w0 = max(t0.x, 8.0);
+			float spread = max(t0.y, 0.05);
+			float half_w = w0 + spread * max(along, 0.0);
+			if (along > t3.w - 64.0 && along < reach && perp < half_w) {
+				float onset = smoothstep(t3.w - 48.0, t3.w + 72.0, along);
+				float start0 = max(t3.w, 0.0);
+				float u = clamp((along - start0) / max(reach - start0, 1.0), 0.0, 1.0);
+				float len_fall = (1.0 - u) * (1.0 - u) * (1.0 + 0.55 * u);
+				float lat = clamp(perp / max(half_w, 1.0), 0.0, 1.0);
+				float lat_w = 1.0 - lat * lat;
+				lat_w = lat_w * lat_w;
+				if (fract(floor(flags / 128.0) * 0.5) > 0.25) {
+					float lr = 1.0 - lat;
+					lat_w = lr * lr * (3.0 - 2.0 * lr);
+				}
+				w = onset * len_fall * lat_w;
 				w *= 1.0 - smoothstep(t2.w, t2.w + 64.0, along);
-				float beam = t2.z - t3.z * max(along, 0.0);
-				w *= 1.0 - clamp((p.z - beam - 100.0) / 150.0, 0.0, 1.0);
+				float beam_z = t2.z - t3.z * max(along, 0.0);
+				w *= 1.0 - clamp((p.z - beam_z - 90.0) / 140.0, 0.0, 1.0);
 				if (traced && w > u_wlShad2.y) {
 					w *= Shadow(p, t2.xyz, 0.0);
 				}
@@ -991,6 +1009,7 @@ void main()
 	vec4 b2_l = b2;
 	vec4 b3_l = b3;
 	float bflat_l = 0.0;
+	float bbox_l = 0.0;
 	float bcount = floor(v_color0.y + 0.5);
 	if (u_wlBld.z > 0.0 && bcount > 0.5) {
 		float plat = (wp.x - wp.y) * 0.70710678;
@@ -1048,6 +1067,8 @@ void main()
 			if (mat_id > 1.5 && mat_id < 2.5) {
 				bflat_l = 1.0 - smoothstep(u_wlLook.x, u_wlLook.y, wp.z - b2_l.x);
 			}
+			float edge_l = min(min(at.x - b2_l.y, b2_l.z - at.x), min(at.y - b2_l.w, b3_l.z - at.y));
+			bbox_l = smoothstep(0.0, u_wlBld.z, edge_l) * (1.0 - mark);
 			bvals_l = Bld_Values(b0_l, b2_l, b3_l, wp, at, plat, mark, mat_id, bflat_l, false);
 		}
 		vec4 bvals = bvals_l;
@@ -1222,8 +1243,9 @@ void main()
 				w *= smoothstep(30.0, 90.0, wp.z - t0.z);	// Objects only (not the ground).
 			}
 			if (shadows > 0.5 && w > u_wlShad2.y && fract(floor(flags * 0.25) * 0.5) > 0.25 && t3.w < 0.999) {
-				float shad = Shadow(smooth_p, vec3(t0.xy, t2.y), t2.z);
-				float self_skip = (panel && mat_id > 1.5 && mat_id < 2.5) ? max(bvals_l.w, bbody) : 0.0;
+				float shad = panel ? mix(0.18, 1.0, Shadow_Map_Soft(smooth_p, vec3(t0.xy, t2.y), t2.z, false, 1.85))
+					: Shadow(smooth_p, vec3(t0.xy, t2.y), t2.z);
+				float self_skip = (panel && mat_id > 1.5 && mat_id < 2.5) ? max(max(bvals_l.w, bbody), bflat_l * bbox_l) : 0.0;
 				w *= mix(shad, 1.0, max(t3.w, self_skip));	// t3.w: share left out (none by day).
 			}
 			if (t2.w > 0.5) {
@@ -1587,20 +1609,34 @@ void main()
 				}
 			}
 		} else if (kind < 2.5) {
-			// POOL: the ground disc of one headlight pool, cut to its lamp's beam.
-			vec2 g = wp.xy - t0.xy;
-			float q = dot(g, g) / (reach * reach);
-			if (q < 1.0) {
-				// A soft wash (GPU_LIGHT_SOFT, the beam vehicles' headlights): a smooth bell in every blending, no disc.
-				w = soft ? Soft_Profile(sqrt(q)) : (spot_style ? Spot_Profile(sqrt(q)) : (1.0 - q) * (1.0 - q));
-				float along = dot(wp.xy - t2.xy, t3.xy);
-				w *= smoothstep(t3.w - 48.0, t3.w + 48.0, along);		// Nothing before the beam meets the ground.
+			// POOL: unified terrain-projected tapered headlight beam evaluated at smooth_p.
+			// t0 = (w0, spread, ref_z, kind/flags), t1 = (r, g, b, reach),
+			// t2 = (lamp.x, lamp.y, lamp.z, cut), t3 = (dir.x, dir.y, slope, start).
+			vec2 rel = smooth_p.xy - t2.xy;
+			float along = dot(rel, t3.xy);
+			float perp = abs(rel.x * t3.y - rel.y * t3.x);
+			float w0 = max(t0.x, 8.0);
+			float spread = max(t0.y, 0.05);
+			float half_w = w0 + spread * max(along, 0.0);
+			if (along > t3.w - 64.0 && along < reach && perp < half_w) {
+				float onset = smoothstep(t3.w - 48.0, t3.w + 72.0, along);
+				float start0 = max(t3.w, 0.0);
+				float u = clamp((along - start0) / max(reach - start0, 1.0), 0.0, 1.0);
+				float len_fall = (1.0 - u) * (1.0 - u) * (1.0 + 0.55 * u);
+				float lat = clamp(perp / max(half_w, 1.0), 0.0, 1.0);
+				float lat_w = 1.0 - lat * lat;
+				lat_w = lat_w * lat_w;
+				if (soft) {
+					float lr = 1.0 - lat;
+					lat_w = lr * lr * (3.0 - 2.0 * lr);
+				}
+				w = onset * len_fall * lat_w;
 				w *= 1.0 - smoothstep(t2.w, t2.w + 64.0, along);		// Stopped where the beam struck.
-				float beam = t2.z - t3.z * max(along, 0.0);
-				w *= 1.0 - clamp((wp.z - beam - 100.0) / 150.0, 0.0, 1.0);	// Above the beam.
-				w *= 1.0 - clamp((t0.z - wp.z - 40.0) / max(reach * 0.6, 1.0), 0.0, 1.0);	// Over a drop.
+				float beam_z = t2.z - t3.z * max(along, 0.0);
+				w *= 1.0 - clamp((smooth_p.z - beam_z - 90.0) / 140.0, 0.0, 1.0);	// Above the downward beam.
+				w *= 1.0 - clamp((t0.z - smooth_p.z - 48.0) / max(reach * 0.45, 1.0), 0.0, 1.0);	// Over a steep drop.
 				if (shadows > 0.5 && w > u_wlShad2.y && fract(floor(flags * 0.25) * 0.5) > 0.25) {
-					w *= Shadow(face_p, t2.xyz, 0.0);	// From the lamp.
+					w *= Shadow(face_p, t2.xyz, 0.0);	// Cliff, wall, and structure occlusion from the lamp.
 				}
 			}
 		} else {
@@ -1656,8 +1692,8 @@ void main()
 			} else if (kind > 0.5) {
 				ls = (t2.y > 0.0) ? vec3(t3.xy, t2.y) : vec3(t0.xy, t0.z + 430.0);
 			}
-			// A soft light's direction comes from its smooth ground point, not from wp, which steps once per cell on Tiberium.
-			vec3 dl = soft ? vec3(-soft_g, 0.5 * reach) : ls - ((kind < 0.5) ? smooth_p : face_p);
+			// A soft point light's direction comes from its smooth ground point; tapered headlight beams use lamp - smooth_p.
+			vec3 dl = (kind < 0.5 && soft) ? vec3(-soft_g, 0.5 * reach) : ls - ((kind < 0.5 || kind > 1.5) ? smooth_p : face_p);
 			vec3 lg = vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z);
 			float ll = length(lg);
 			lg = (ll > 1.0) ? lg / ll : vec3(0.0, 0.0, 1.0);
@@ -1689,7 +1725,7 @@ void main()
 					break;
 				}
 				if (clight > li - 0.5 && w > u_wlShad2.y) {
-					uocc = max(uocc, Caster_Occ((kind < 0.5 && !soft) ? smooth_p : wp, ccast));
+					uocc = max(uocc, Caster_Occ(((kind < 0.5 && !soft) || kind > 1.5) ? smooth_p : wp, ccast));
 				}
 				cpos += 1.0;
 				clight = 1.0e9;
@@ -1735,7 +1771,7 @@ void main()
 		if (wave_on && kind < 2.5 && w > 0.0) {
 			// Its reflection on the waves: specular on the wave normal toward this light (raised
 			// LIGHT_LIFT above its pool), seen from the isometric camera.
-			vec3 dl = t0.xyz + vec3(0.0, 0.0, u_wlWave[4].w) - wp;
+			vec3 dl = ((kind > 1.5) ? t2.xyz : t0.xyz) + vec3(0.0, 0.0, u_wlWave[4].w) - ((kind > 1.5) ? smooth_p : wp);
 			vec3 lg = normalize(vec3((dl.x - dl.y) * 0.70710678, (dl.x + dl.y) * 0.70710678, dl.z));
 			vec3 hv = normalize(lg + Wc_View());
 			wglint += u_wlWater.y * pow(clamp(dot(wnrm, hv), 0.0, 1.0), u_wlWave[3].w);

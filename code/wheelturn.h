@@ -312,4 +312,45 @@ namespace WheeledTurn
 		}
 		return(plan);
 	}
+
+
+	/*-------------------------------------------------------------------------
+	**	Car-mode travel speed parity with DriveLocomotionClass RawTracks.
+	**	Track1 consumes 24*7 - 5 = 163 speed units per 256-lepton orthogonal cell
+	**	(1.571 leptons/speed unit), and Track2 consumes 32*7 + 3 = 227 speed units
+	**	per 362-lepton diagonal cell (1.595 leptons/speed unit). Scaling car-mode
+	**	step advancement by 19/12 (1.583 leptons/speed unit) with exact remainder
+	**	carry matches DriveLocomotionClass within < 1% on both straight and diagonal runs.
+	*/
+	inline constexpr int CAR_STEP_NUM = 19;
+	inline constexpr int CAR_STEP_DEN = 12;
+	inline constexpr int CAR_FULL_SPEED_RADIUS = 144;	// Turns at least this wide hold full speed.
+	inline constexpr int CAR_CORNER_FLOOR_Q8 = 216;		// ~84% speed floor on tight bends.
+	inline constexpr int CAR_STOP_DISTANCE = 48;		// Short final braking horizon into cell centre.
+	inline constexpr int CAR_TURN_SPEED_Q8 = 208;		// Crisp three-point turn leg speed.
+	inline constexpr int CAR_TURN_EASE_FLOOR_Q8 = 160;	// Gear-change ease floor on three-point turns.
+
+	inline int Car_Step_Advance(int speed_units, int & remainder)
+	{
+		int const s = (std::max)(1, speed_units);
+		int const num = s * CAR_STEP_NUM + remainder;
+		remainder = num % CAR_STEP_DEN;
+		return(num / CAR_STEP_DEN);
+	}
+
+	inline int Car_Max_Step_Leptons(int speed_units)
+	{
+		int const s = (std::max)(1, speed_units);
+		return((std::max)(1, (s * CAR_STEP_NUM + CAR_STEP_DEN - 1) / CAR_STEP_DEN));
+	}
+
+	inline int Car_Three_Point_Turn_Step(int max_speed, int turn_distance, int leg_length)
+	{
+		int const scaled_max = (std::max)(1, ((std::max)(1, max_speed) * CAR_STEP_NUM + CAR_STEP_DEN / 2) / CAR_STEP_DEN);
+		int const edge = (std::min)(turn_distance, leg_length - turn_distance);
+		int const half_leg = (std::max)(1, leg_length / 2);
+		int const ease_q8 = std::clamp(CAR_TURN_EASE_FLOOR_Q8 + (edge * (256 - CAR_TURN_EASE_FLOOR_Q8)) / half_leg,
+			CAR_TURN_EASE_FLOOR_Q8, 256);
+		return((std::max)(1, (scaled_max * CAR_TURN_SPEED_Q8 * ease_q8) >> 16));
+	}
 }

@@ -1105,6 +1105,7 @@ bool WDT_Commit_Territory(int index)
 	Session.Options.Shroud = true;
 	// Weather stays on so a territory's ion storms can form; the territory picks whether they strike.
 	Session.Options.Weather = true;
+	Session.Options.IonStorms = -1;
 	Session.Options.SupportPowers = true;
 	Session.Options.MultipleQueues = Options.CampaignBuildQueues;
 	Session.Options.FriendlyFire = true;

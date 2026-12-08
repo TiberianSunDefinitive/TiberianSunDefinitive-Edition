@@ -780,6 +780,7 @@ class TechnoTypeClass : public ObjectTypeClass
 		virtual int Repair_Cost(void) const;
 		virtual int Repair_Step(void) const;
 		virtual int Flight_Level(void) const;
+		TechnoTypeClass const * Effective_Cameo_Type(void) const;
 		virtual void const * Get_Cameo_Data(void) const override;
 		virtual int Cost_Of(HouseClass * house = NULL) const override;
 		virtual int Time_To_Build(void) const override;

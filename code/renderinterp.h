@@ -85,6 +85,13 @@ namespace RenderInterp
 	bool Host_Shift(ObjectClass const * host, int & dx, int & dy, int & dz);
 
 	/*
+	 * Freezes and resumes the presentation clock across modal pauses (Escape menu, pausing
+	 * cutscenes) so units, aircraft and shadows stay put on pause and resume without jumping.
+	 */
+	void Pause(void);
+	void Resume(void);
+
+	/*
 	 * Forgets every recorded object. Called when a scenario is cleared and after a load.
 	 */
 	void Clear(void);

@@ -26,6 +26,7 @@
 #include "cell.h"
 #include "combat.h"
 #include "conquer.h"
+#include "deployedvehicle.h"
 #include "findmake.h"
 #include "globals.h"
 #include "ilocos.h"
@@ -392,8 +393,24 @@ int TechnoTypeClass::Cost_Of(HouseClass * house) const
  * HISTORY:                                                                                    *
  *   07/29/1995 JLB : Created.                                                                 *
  *=============================================================================================*/
+TechnoTypeClass const * TechnoTypeClass::Effective_Cameo_Type(void) const
+{
+	if (What_Am_I() == RTTI_BUILDINGTYPE) {
+		BuildingTypeClass const * btype = static_cast<BuildingTypeClass const *>(this);
+		if (DeployedVehicle::Should_Use_Originator_Cameo(true, btype->UndeploysInto != NULL, btype->IsConstructionYard, (char const *)CameoFilename)) {
+			return(btype->UndeploysInto);
+		}
+	}
+	return(this);
+}
+
+
 void const * TechnoTypeClass::Get_Cameo_Data(void) const
 {
+	TechnoTypeClass const * src = Effective_Cameo_Type();
+	if (src != this) {
+		return(src->Get_Cameo_Data());
+	}
 	return(CameoData);
 }
 

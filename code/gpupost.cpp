@@ -1565,6 +1565,18 @@ void GpuPost_Add_Overlay_Rect(float x0, float y0, float x1, float y1, float r, f
 	out.push_back(PostVertex{ x0, y1, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, r, g, b, a });
 }
 
+void GpuPost_Add_Overlay_Quad(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, float r, float g, float b, float a)
+{
+	if (a <= 0.0f) {
+		return;
+	}
+	std::vector<PostVertex> & out = _OvVerts[GPU_WEATHER_ALPHA];
+	out.push_back(PostVertex{ x0, y0, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, r, g, b, a });
+	out.push_back(PostVertex{ x1, y1, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, r, g, b, a });
+	out.push_back(PostVertex{ x2, y2, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, r, g, b, a });
+	out.push_back(PostVertex{ x3, y3, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, r, g, b, a });
+}
+
 void GpuPost_Set_Ground_Glows(GpuGlow const * glows, int count)
 {
 	if (glows != nullptr && count > 0) {

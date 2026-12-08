@@ -147,26 +147,26 @@ MissionPlaceType const _Places[] = {
 	{"NOD12B",  67.16,   32.41, "Kandalaksha, Russia", true},
 
 	// Firestorm, GDI.
-	{"FSGDI01", 31.20,   29.92, "Alexandria, Egypt", false},
-	{"FSGDI02", 30.79,   31.00, "Nile Delta, Egypt", true},		// "Colony 3", location withheld.
-	{"FSGDI03", 28.56,   33.95, "Sinai Mountains, Egypt", true},	// "Colony 3" again, but a snow map: Egypt's only snow.
-	{"FSGDI04", 54.35,   18.65, "Gdansk, Poland", false},
-	{"FSGDI05", -16.50, -68.15, "La Paz, Bolivia", false},
-	{"FSGDI06", -17.97, -67.11, "Altiplano, Bolivia", true},
-	{"FSGDI07", 63.43,   10.40, "Trondheim, Norway", false},
-	{"FSGDI08", 63.18,   14.64, "Ostersund, Sweden", true},
-	{"FSGDI09", 53.12,   18.00, "Bydgoszcz, Poland", true},		// CABAL's core; FSGDI04 puts it in this area.
+	{"FSGDI01",  31.15,   29.85, "Northern Egypt", true},
+	{"FSGDI02",  48.45,   11.75, "Colony 3", true},				// Exact match with FSNOD02.
+	{"FSGDI03",  47.26,   11.40, "Colony 3", true},				// Alpine winterland for SNOW theatre.
+	{"FSGDI04",  52.25,   17.50, "Poland", true},
+	{"FSGDI05", -16.50,  -68.15, "La Paz, Bolivia", false},
+	{"FSGDI06",  52.05,   19.45, "Poland", true},
+	{"FSGDI07",  63.43,   10.40, "Trondheim, Norway", false},
+	{"FSGDI08",   2.50,   25.20, "Central Africa", true},
+	{"FSGDI09",   0.50,   21.50, "Central Africa", true},		// Exact match with FSNOD09.
 
 	// Firestorm, Nod.
-	{"FSNOD01", 30.10,   31.35, "Cairo, Egypt", false},
-	{"FSNOD02", 27.18,   31.18, "Asyut, Egypt", true},
-	{"FSNOD03", 30.70,   31.30, "Nile Delta, Egypt", true},
-	{"FSNOD04", 30.83,   28.95, "El Alamein, Egypt", true},
-	{"FSNOD05", 24.20,   23.30, "Kufra, Libya", true},
-	{"FSNOD06", 35.34,   25.13, "Crete, Greece", true},
-	{"FSNOD07", 39.93,   32.86, "Ankara, Turkey", true},
-	{"FSNOD08", 11.60,   41.00, "Afar, Ethiopia", true},		// "Eastern Africa".
-	{"FSNOD09", 53.12,   18.00, "Bydgoszcz, Poland", true},
+	{"FSNOD01",  30.04,   31.24, "Cairo, Egypt", false},
+	{"FSNOD02",  48.45,   11.75, "Colony 3", true},				// Exact match with FSGDI02.
+	{"FSNOD03",   4.40,   18.55, "Central Africa", true},
+	{"FSNOD04",   1.50,   27.50, "Central Africa", true},
+	{"FSNOD05",  43.85,   18.35, "Southeastern Europe", true},
+	{"FSNOD06",  46.80,    8.23, "Central Europe", true},		// Alpine winterland for SNOW theatre.
+	{"FSNOD07",  46.80,    4.40, "France", true},
+	{"FSNOD08",   8.50,   39.50, "Eastern Africa", true},
+	{"FSNOD09",   0.50,   21.50, "Central Africa", true},		// Exact match with FSGDI09.
 };
 
 
@@ -2438,18 +2438,27 @@ void MapSelectScreenClass::Draw_Markers(ShellCanvasClass & canvas, CameraType co
 		std::string tag = std::string(number) + "  " + choice.Code;
 		if (chosen && Landed) {
 			std::string name = Shell_Upper(choice.Where.Name.c_str());
+			float const min_bx = SHELL_MARGIN + 16.0f;
+			float const max_right = LIST_X - 30.0f;
+			float const max_w = std::max(160.0f, max_right - min_bx);
 			float w = std::max(canvas.Measure(name.c_str(), SHELL_FONT_DISPLAY, 30.0f, 0.06f), canvas.Measure(tag.c_str(), SHELL_FONT_MONO, 20.0f, 0.14f)) + 56.0f;
+			w = std::min(w, max_w);
 			float bx = x + 70.0f;
-			if (bx + w > LIST_X - 30.0f) bx = x - 70.0f - w;
-			float by = y - 56.0f;
+			if (bx + w > max_right) bx = x - 70.0f - w;
+			bx = std::clamp(bx, min_bx, max_right - w);
+			float by = std::clamp(y - 56.0f, MAP_TOP + 12.0f, MAP_BOTTOM - 124.0f);
 			canvas.Fill(bx, by, w, 112.0f, SHELL_BLACK, 225);
 			canvas.Fill(bx, by, 8.0f, 112.0f, accent);
 			canvas.Text(bx + 28.0f, by + 14.0f, tag.c_str(), SHELL_FONT_MONO, 20.0f, accent, SHELL_ALIGN_LEFT, 0.14f);
 			canvas.Text(bx + 28.0f, by + 50.0f, name.c_str(), SHELL_FONT_DISPLAY, 30.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
 		} else {
 			float w = canvas.Measure(tag.c_str(), SHELL_FONT_MONO, 20.0f, 0.14f) + 28.0f;
-			canvas.Fill(x + 46.0f, y - 22.0f, w, 44.0f, SHELL_BLACK, (int)(190 * appear));
-			canvas.Text(x + 60.0f, y - 10.0f, tag.c_str(), SHELL_FONT_MONO, 20.0f, ink, SHELL_ALIGN_LEFT, 0.14f, alpha);
+			float bx = x + 46.0f;
+			if (bx + w > LIST_X - 30.0f) bx = x - 46.0f - w;
+			bx = std::clamp(bx, SHELL_MARGIN + 16.0f, LIST_X - 30.0f - w);
+			float by = std::clamp(y - 22.0f, MAP_TOP + 12.0f, MAP_BOTTOM - 56.0f);
+			canvas.Fill(bx, by, w, 44.0f, SHELL_BLACK, (int)(190 * appear));
+			canvas.Text(bx + 14.0f, by + 12.0f, tag.c_str(), SHELL_FONT_MONO, 20.0f, ink, SHELL_ALIGN_LEFT, 0.14f, alpha);
 		}
 	}
 }
