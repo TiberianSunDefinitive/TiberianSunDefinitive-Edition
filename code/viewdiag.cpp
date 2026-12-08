@@ -591,7 +591,7 @@ void Viewdiag_Configure(INIClass const & ini)
 	_MutatedLook = std::clamp(ini.Get_Int("Benchmark", "MutatedLook", MutatedLook::VARIANT_DEFAULT), 0, MutatedLook::VARIANT_COUNT - 1);
 	{
 		int const raw_rays = ini.Get_Int("Benchmark", "GodRays", -1);
-		_GodRays = (raw_rays >= 0) ? std::clamp(raw_rays, 0, 3) : -1;
+		_GodRays = (raw_rays >= 0) ? (raw_rays > 0 ? 1 : 0) : -1;
 	}
 	_GodRaysGain = std::clamp(static_cast<float>(ini.Get_Float("Benchmark", "GodRaysGain", 1.0)), 0.1f, 4.0f);
 	_ForceSelect = ini.Get_Bool("Benchmark", "ForceSelect", false);

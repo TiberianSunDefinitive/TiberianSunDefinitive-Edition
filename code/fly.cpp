@@ -55,6 +55,7 @@
 #include "combat.h"
 #include "coord.h"
 #include "dbgprint.h"
+#include "droplz.h"
 #include "face.h"
 #include "foot.h"
 #include "gamemode.h"
@@ -350,7 +351,10 @@ void STDMETHODCALLTYPE FlyLocomotionClass::Move_To(Coord to)
 
 				IsMoving = true;
 
-				if (LinkedTo->Strength > 0 && !IsTakingOff && (IsLanding || LinkedTo->HeightAGL <= landing_altitude)) {
+				if (DropLZ::Should_Slide_Instead_Of_Takeoff(LinkedTo->TClass->IsDropship, IsLanding, LinkedTo->HeightAGL, landing_altitude)) {
+					IsLanding = false;
+					CommencedLanding = false;
+				} else if (LinkedTo->Strength > 0 && !IsTakingOff && (IsLanding || LinkedTo->HeightAGL <= landing_altitude)) {
 					Take_Off();
 				}
 
@@ -478,6 +482,21 @@ bool FlyLocomotionClass::Landing_Takeoff_AI(void)
 									occ->Scatter(LinkedTo->PositionCoord, true, true);
 								}
 								occ = next_occ;
+							}
+						}
+						// Relocate off the blocked touchdown cell so the aircraft does not climb
+						// straight back up and drop onto the exact same occupied spot in a loop.
+						if (LinkedTo->RTTI == RTTI_AIRCRAFT) {
+							AircraftClass * craft = static_cast<AircraftClass *>(LinkedTo);
+							AbstractClass * anchor = (craft->Class->IsDropship && craft->IsALoaner && craft->Team == NULL && craft->ArchiveTarget != NULL)
+								? craft->ArchiveTarget
+								: (AbstractClass *)&lz_cell;
+							AbstractClass * alt = craft->New_LZ(anchor);
+							if (alt != NULL && alt != &lz_cell && craft->Is_LZ_Clear(alt)) {
+								craft->Assign_Destination(alt);
+								DestinationCoord = alt->Destination_Coord();
+								IsMoving = true;
+								CommencedLanding = false;
 							}
 						}
 						IsLanding = false;
@@ -808,7 +827,14 @@ void FlyLocomotionClass::Movement_AI(void)
 
 				Coord center = Coord(Cell(DestinationCoord), 0);
 				Coord current = LinkedTo->Get_Coord();
-				LinkedTo->Set_Coord(Move_Coord(current, Direction(current, center), 5));
+				int const nudge_dist = Point2D(current).Distance_To(Point2D(center));
+				if (nudge_dist > 0) {
+					int const step = std::min(5, nudge_dist);
+					Coord snapped = (step >= nudge_dist)
+						? Coord(center.X, center.Y, current.Z)
+						: Move_Coord(current, Direction(current, center), step);
+					LinkedTo->Set_Coord(snapped);
+				}
 			}
 		}
 	}
@@ -1134,17 +1160,68 @@ bool FlyLocomotionClass::Process_Landing(void)
 	if (LinkedTo->Can_Enter_Cell(&Map[DestinationCoord]) == MOVE_OK) {
 		ok = true;
 	} else {
-		Take_Off();
-		Cell pos = LinkedTo->PositionCoord.As_Cell();
-		Cell nearby = Map.Nearby_Location(pos, SPEED_TRACK, -1, MZONE_FLYER);
-		if (nearby != CELL_NONE) {
-			Coord nearby_coord = nearby.As_Coord();
-			nearby_coord.Z = Map.Get_Height_GL(nearby_coord);
-			if (Map[nearby].IsUnderBridge) {
-				nearby_coord.Z += BRIDGE_LEPTON_HEIGHT;
+		Cell const dest_cell = DestinationCoord.As_Cell();
+		bool waited_for_scatter = false;
+		if (LinkedTo->TClass->IsDropship && Map.In_Playable_Radar(dest_cell)) {
+			CellClass & cell = Map[dest_cell];
+			bool friendly_foot_only = (cell.Cell_Building() == NULL && cell.Is_Clear_To_Move(SPEED_TRACK, true, true));
+			bool has_ally = false;
+			for (ObjectClass * occ = cell.Cell_Occupier(); occ != NULL && friendly_foot_only; occ = occ->Next) {
+				if (occ == LinkedTo) continue;
+				if (occ->Is_Foot() && occ->RTTI != RTTI_AIRCRAFT && LinkedTo->House != NULL && LinkedTo->House->Is_Ally(occ)) {
+					has_ally = true;
+				} else {
+					friendly_foot_only = false;
+				}
 			}
-			Move_To(nearby_coord);
-			ok = true;
+			if (friendly_foot_only && has_ally) {
+				for (ObjectClass * occ = cell.Cell_Occupier(); occ != NULL; ) {
+					ObjectClass * next_occ = occ->Next;
+					if (occ != LinkedTo && occ->Is_Foot() && occ->RTTI != RTTI_AIRCRAFT && LinkedTo->House != NULL && LinkedTo->House->Is_Ally(occ)) {
+						occ->Scatter(DestinationCoord, true, true);
+					}
+					occ = next_occ;
+				}
+				if (DropLZ::Should_Wait_For_Friendly_Scatter(true, true, true, height, true)) {
+					waited_for_scatter = true;
+					ok = true;
+				}
+			}
+		}
+
+		if (!waited_for_scatter) {
+			AbstractClass * alt = NULL;
+			if (LinkedTo->TClass->IsDropship && LinkedTo->RTTI == RTTI_AIRCRAFT) {
+				AircraftClass * craft = static_cast<AircraftClass *>(LinkedTo);
+				AbstractClass * anchor = (craft->IsALoaner && craft->Team == NULL && craft->ArchiveTarget != NULL)
+					? craft->ArchiveTarget
+					: (AbstractClass *)&Map[dest_cell];
+				AbstractClass * cand = craft->New_LZ(anchor);
+				if (cand != NULL && cand->Center_Coord().As_Cell() != dest_cell && craft->Is_LZ_Clear(cand)) {
+					alt = cand;
+				}
+			}
+			if (alt != NULL) {
+				LinkedTo->Assign_Destination(alt);
+				Move_To(alt->Destination_Coord());
+				ok = true;
+			} else {
+				if (!DropLZ::Should_Slide_Instead_Of_Takeoff(LinkedTo->TClass->IsDropship, IsLanding, height, landing_altitude)) {
+					Take_Off();
+				}
+				Cell pos = LinkedTo->PositionCoord.As_Cell();
+				Cell nearby = Map.Nearby_Location(pos, SPEED_TRACK, -1, MZONE_FLYER);
+				if (nearby != CELL_NONE) {
+					Coord nearby_coord = nearby.As_Coord();
+					nearby_coord.Z = Map.Get_Height_GL(nearby_coord);
+					if (Map[nearby].IsUnderBridge) {
+						nearby_coord.Z += BRIDGE_LEPTON_HEIGHT;
+					}
+					LinkedTo->Assign_Destination(&Map[nearby]);
+					Move_To(nearby_coord);
+					ok = true;
+				}
+			}
 		}
 	}
 

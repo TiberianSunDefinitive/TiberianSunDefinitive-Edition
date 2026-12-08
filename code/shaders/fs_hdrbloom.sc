@@ -120,13 +120,13 @@ void main()
 			return;
 		}
 
-		float jit = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
-		float step_dz = span * 0.1;
-		float acc = 0.0;
-		float clk = u_hbMode.y;
 		// World-anchored screen coordinates projected onto the exact 3D sun ray (u_grColor.xy):
 		// constant along the view ray so parallel dust streaks stay crisp instead of blurring out.
 		vec2 ws = at + u_grProj.xy;
+		float jit = fract(52.9829189 * fract(dot(floor(ws * 0.5), vec2(0.06711056, 0.00583715))));
+		float step_dz = span * 0.1;
+		float acc = 0.0;
+		float clk = u_hbMode.y;
 		vec2 rdir = u_grColor.xy;
 		float r_across = (-ws.x * rdir.y + ws.y * rdir.x) * (1.0 / 34.0);
 		float r_along = (ws.x * rdir.x + ws.y * rdir.y) * (1.0 / 34.0);

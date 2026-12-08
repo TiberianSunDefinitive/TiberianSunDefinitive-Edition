@@ -134,6 +134,89 @@ inline bool Hostile_Layer(char const * layers, char * out, int size)
 	return(false);
 }
 
+// Removes obsolete legacy 8/16-bit colour mode and 640x480 Windows compatibility tokens
+// (left over from original 1999 installers or PCA) while keeping any other user flags.
+// Returns true if any obsolete token was stripped and writes the cleaned string into out
+// (empty string when no meaningful tokens remain, meaning the registry value can be removed).
+inline bool Strip_Legacy_Color_Layers(char const * layers, char * out, int size)
+{
+	static char const * const obsolete[] = {
+		"16BITCOLOR", "256COLOR", "640X480", "8And16BitTimedPriSync", "DWM8And16BitMitigation",
+	};
+	if (out != nullptr && size > 0) {
+		out[0] = '\0';
+	}
+	if (layers == nullptr || out == nullptr || size <= 0) {
+		return(false);
+	}
+	bool stripped = false;
+	bool saw_marker = false;
+	char marker = '\0';
+	int out_len = 0;
+	int kept_tokens = 0;
+	char word[64];
+	char const * p = layers;
+	while (*p != '\0') {
+		while (*p == ' ' || *p == '\t') {
+			p++;
+		}
+		if (*p == '\0') {
+			break;
+		}
+		int length = 0;
+		while (*p != '\0' && *p != ' ' && *p != '\t') {
+			if (length + 1 < (int)sizeof(word)) {
+				word[length++] = *p;
+			}
+			p++;
+		}
+		word[length] = '\0';
+		if (length == 1 && (word[0] == '~' || word[0] == '$')) {
+			if (!saw_marker && kept_tokens == 0) {
+				saw_marker = true;
+				marker = word[0];
+			}
+			continue;
+		}
+		char const * bare = (word[0] == '~' || word[0] == '$') ? word + 1 : word;
+		bool const has_inline_marker = (bare != word);
+		if (has_inline_marker && !saw_marker && kept_tokens == 0) {
+			saw_marker = true;
+			marker = word[0];
+		}
+		bool is_obsolete = false;
+		for (char const * drop : obsolete) {
+			if (Name_Equals(bare, drop)) {
+				is_obsolete = true;
+				break;
+			}
+		}
+		if (is_obsolete) {
+			stripped = true;
+			continue;
+		}
+		if (kept_tokens == 0 && saw_marker) {
+			if (out_len + 2 < size) {
+				out[out_len++] = marker;
+				out[out_len++] = ' ';
+			}
+		} else if (kept_tokens > 0) {
+			if (out_len + 1 < size) {
+				out[out_len++] = ' ';
+			}
+		}
+		for (int i = 0; bare[i] != '\0' && out_len + 1 < size; i++) {
+			out[out_len++] = bare[i];
+		}
+		out[out_len] = '\0';
+		kept_tokens++;
+	}
+	if (kept_tokens == 0) {
+		out[0] = '\0';
+	}
+	return(stripped);
+}
+
 // What one poll can see. Every field is something the game can read without either overlay's SDK.
 struct Signals
 {

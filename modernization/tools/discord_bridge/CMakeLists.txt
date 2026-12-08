@@ -41,6 +41,9 @@ target_compile_options(discord-bridge PRIVATE
 target_link_libraries(discord-bridge PRIVATE
     $<$<CONFIG:Debug>:${DISCORD_SDK_LIB_DEBUG}>
     $<$<NOT:$<CONFIG:Debug>>:${DISCORD_SDK_LIB_RELEASE}>
+    ws2_32
+    shell32
+    bcrypt
 )
 
 add_custom_command(TARGET discord-bridge POST_BUILD

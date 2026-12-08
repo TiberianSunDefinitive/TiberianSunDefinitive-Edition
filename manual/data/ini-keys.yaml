@@ -13142,7 +13142,7 @@ GodRays:
     value_type: string
     status: generated
     _provenance:
-      default_candidate: Beams
+      default_candidate: 'On'
       declared_in: OptionsClass
       member: null
       source: code/options.cpp

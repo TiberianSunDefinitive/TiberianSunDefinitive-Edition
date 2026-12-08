@@ -2439,22 +2439,22 @@ static float Gpu_Cast_Clear_Length(float gx, float gy, float dx, float dy, float
 static SunShadow::State _SunShadow;		// This frame's sun shadow (docs/gpu_lighting.md section 27), shared by terrain and objects.
 
 /// <summary>
-/// Active volumetric god rays mode: [Benchmark] GodRays override if set (>= 0), else Options.GodRays
-/// (0 Off, 1 Air-Light / Method A, 2 Beam Sheets / Method B [default], 3 Both A+B). Render-only.
+/// Whether world-locked volumetric god rays (occluder-anchored air-light) are enabled:
+/// [Benchmark] GodRays override if set (>= 0), else Options.GodRays. Render-only.
 /// </summary>
-static int Gpu_GodRays_Mode(void)
+static bool Gpu_GodRays_Enabled(void)
 {
 	int const bench = Viewdiag_God_Rays();
 	if (bench >= 0) {
-		return(bench);
+		return(bench > 0);
 	}
-	return(std::clamp(Options.GodRays, 0, 3));
+	return(Options.GodRays);
 }
 
 
 /// <summary>
-/// Shared look parameters (beam colour, visibility, atmospheric scatter density) for volumetric god rays
-/// Method A & Method B across all weather scenarios (clear, twilight, night/moonlight, overcast, rain,
+/// Look parameters (beam colour, visibility, atmospheric scatter density) for world-locked volumetric
+/// god rays across all weather scenarios (clear, twilight, night/moonlight, overcast, rain,
 /// snow/blizzard, dust/crystal dust, ion storm, lightning flashes). Render-only.
 /// </summary>
 static void Gpu_GodRays_Look(DaylightLookType const & look, float shadow_stretch, float beam_rgb[3], float & vis, float & dust_density, float & angle_k)
@@ -2527,377 +2527,6 @@ static void Gpu_GodRays_Look(DaylightLookType const & look, float shadow_stretch
 		for (int i = 0; i < 3; ++i) {
 			beam_rgb[i] = beam_rgb[i] * (1.0f - flash_w) + flash_c[i] * flash_w;
 		}
-	}
-}
-
-/// <summary>
-/// Method B — Local slanted volumetric beam sheets (Options.GodRays=2|3 or [Benchmark] GodRays=2|3).
-/// Emits up to 24 additive/screen slanted volumetric sheets strictly aligned with the 3D projected sun direction
-/// (PAINTED_DIR + Tan elevation), anchored on ridge notches/tall structures/vents, dense Tiberium fields
-/// (TibGlow::Level > 0.6), and atmospheric weather gusts across all weather scenarios. Render-only.
-/// </summary>
-static void Gpu_Emit_GodRay_Sheets(
-	int tac_x, int tac_y, int view_w, int view_h,
-	std::vector<GpuHazeSource> const & haze_sources)
-{
-	if ((Gpu_GodRays_Mode() & 2) == 0 || !_GpuLights || !GpuCfx_Recording() || view_w <= 0 || view_h <= 0) {
-		return;
-	}
-	uint16_t const * occ = GpuLight_Occluders();
-	uint16_t const * gnd = GpuLight_Ground_Occluders();
-	if (occ == NULL || gnd == NULL) {
-		return;
-	}
-	DaylightLookType look;
-	IonStormClass::Render_Daylight_Look(look);
-	float const day_k = Dev_Look(DEVLOOK_DAYLIGHT);
-	float const shadow_stretch = 1.0f + (look.ShadowStretch - 1.0f) * day_k;
-	SunShadow::State const ray_sun = _SunShadow.On
-		? _SunShadow
-		: SunShadow::Make_State(true, 1.0f, std::max(shadow_stretch, 0.85f));
-	float beam_rgb[3];
-	float vis = 0.0f, dust_density = 0.0f, angle_k = 1.0f;
-	Gpu_GodRays_Look(look, shadow_stretch, beam_rgb, vis, dust_density, angle_k);
-	float const gain = Viewdiag_God_Rays_Gain();
-	float const base_alpha = std::clamp(0.76f * dust_density * vis * angle_k * gain, 0.0f, 0.92f);
-	if (base_alpha <= 0.004f) {
-		return;
-	}
-
-	float const zpix = Gpu_Light_ZPix();
-	float const depth_bias = Gpu_Light_Depth_Bias(view_w, view_h);
-	// Exact 3D sun ray projected onto the screen (from sun down toward cast shadow tip).
-	float const rx = -ray_sun.SunX;
-	float const ry = -ray_sun.SunY;
-	float const rz = -1.0f / std::max(ray_sun.Tan, 0.1f);
-	float const sx_raw = (rx - ry) * (24.0f / 256.0f);
-	float const sy_raw = (rx + ry) * (12.0f / 256.0f) - rz * zpix;
-	float const slen = std::sqrt(sx_raw * sx_raw + sy_raw * sy_raw);
-	float const ray_ux = (slen > 1.0e-5f) ? (sx_raw / slen) : SunShadow::PAINTED_DIR_X;
-	float const ray_uy = (slen > 1.0e-5f) ? (sy_raw / slen) : SunShadow::PAINTED_DIR_Y;
-	float const game_s = static_cast<float>(std::fmod(RenderInterp::Game_Seconds(), 100000.0));
-	float const inv_occ = 1.0f / GPU_LIGHT_OCC_SCALE;
-
-	auto occ_lp = [&](int cx, int cy) -> float {
-		cx = std::clamp(cx, 0, GPU_LIGHT_OCC_W - 1);
-		cy = std::clamp(cy, 0, GPU_LIGHT_OCC_H - 1);
-		return static_cast<float>(occ[size_t(cy) * size_t(GPU_LIGHT_OCC_W) + size_t(cx)]) * inv_occ;
-	};
-	auto gnd_lp = [&](int cx, int cy) -> float {
-		cx = std::clamp(cx, 0, GPU_LIGHT_OCC_W - 1);
-		cy = std::clamp(cy, 0, GPU_LIGHT_OCC_H - 1);
-		return static_cast<float>(gnd[size_t(cy) * size_t(GPU_LIGHT_OCC_W) + size_t(cx)]) * inv_occ;
-	};
-
-	struct SheetAnchor {
-		float X, Y;			// Top/crest start in view pixels.
-		float Len;			// Length along 3D sun ray (px).
-		float HwTop, HwBot;	// Half-width at top and bottom (px).
-		float Z0, Z1;		// Depth offsets at top and bottom (vs_cfx).
-		float R, G, B, A;
-		float Seed;
-		float Score;
-		float CX, CY;		// Midpoint in view pixels for spacing.
-	};
-	static constexpr int MAX_SHEETS = 24;
-	std::vector<SheetAnchor> placed;
-	placed.reserve(MAX_SHEETS);
-
-	auto too_close = [&](float mx, float my, float min_d) -> bool {
-		float const d2 = min_d * min_d;
-		for (SheetAnchor const & s : placed) {
-			float const dx = s.CX - mx;
-			float const dy = s.CY - my;
-			if (dx * dx + dy * dy < d2) {
-				return true;
-			}
-		}
-		return false;
-	};
-
-	// Visible cell bounds from the 4 corners of TacticalRect.
-	auto px_to_cell = [&](int px, int py, int & out_cx, int & out_cy) {
-		float const a = static_cast<float>(py) * (256.0f / 12.0f);
-		float const b = static_cast<float>(px) * (256.0f / 24.0f);
-		out_cx = static_cast<int>(std::floor((a + b) * 0.5f / 256.0f));
-		out_cy = static_cast<int>(std::floor((a - b) * 0.5f / 256.0f));
-	};
-	int min_cx = GPU_LIGHT_OCC_W, min_cy = GPU_LIGHT_OCC_H, max_cx = 0, max_cy = 0;
-	int const corners_x[4] = { tac_x - 160, tac_x + view_w + 160, tac_x - 160, tac_x + view_w + 160 };
-	int const corners_y[4] = { tac_y - 160, tac_y - 160, tac_y + view_h + 240, tac_y + view_h + 240 };
-	for (int ci = 0; ci < 4; ++ci) {
-		int ccx = 0, ccy = 0;
-		px_to_cell(corners_x[ci], corners_y[ci], ccx, ccy);
-		min_cx = std::min(min_cx, ccx);
-		min_cy = std::min(min_cy, ccy);
-		max_cx = std::max(max_cx, ccx);
-		max_cy = std::max(max_cy, ccy);
-	}
-	min_cx = std::clamp(min_cx, 2, GPU_LIGHT_OCC_W - 3);
-	min_cy = std::clamp(min_cy, 2, GPU_LIGHT_OCC_H - 3);
-	max_cx = std::clamp(max_cx, 2, GPU_LIGHT_OCC_W - 3);
-	max_cy = std::clamp(max_cy, 2, GPU_LIGHT_OCC_H - 3);
-
-	// 1. Ridge edges/notches and tall structures/vents (up to 12 sheets).
-	std::vector<SheetAnchor> ridge_cands;
-	int const lee_dx = static_cast<int>(std::lround(-ray_sun.SunX * 2.5f));
-	int const lee_dy = static_cast<int>(std::lround(-ray_sun.SunY * 2.5f));
-	int const perp_dx = static_cast<int>(std::lround(ray_sun.SunY * 2.0f));
-	int const perp_dy = static_cast<int>(std::lround(-ray_sun.SunX * 2.0f));
-	for (int cy = min_cy; cy <= max_cy; cy += 2) {
-		for (int cx = min_cx; cx <= max_cx; cx += 2) {
-			float const h = occ_lp(cx, cy);
-			if (h < 180.0f) {
-				continue;
-			}
-			float const h_lee = occ_lp(cx + lee_dx, cy + lee_dy);
-			float const drop = h - h_lee;
-			if (drop < 190.0f) {
-				continue;
-			}
-			float const g = gnd_lp(cx, cy);
-			bool const is_struct = (h - g) > 150.0f;
-			float const hp = occ_lp(cx + perp_dx, cy + perp_dy);
-			float const hm = occ_lp(cx - perp_dx, cy - perp_dy);
-			float const hp2 = occ_lp(cx + perp_dx * 2, cy + perp_dy * 2);
-			float const hm2 = occ_lp(cx - perp_dx * 2, cy - perp_dy * 2);
-			float const notch = std::max(std::max(h - hp, h - hm), std::max(h - hp2, h - hm2));
-			if (!is_struct && notch < 120.0f) {
-				continue;
-			}
-			float const wx = (static_cast<float>(cx) + 0.5f) * 256.0f;
-			float const wy = (static_cast<float>(cy) + 0.5f) * 256.0f;
-			float const vx_top = (wx - wy) * (24.0f / 256.0f) - static_cast<float>(tac_x);
-			float const vy_top = (wx + wy) * (12.0f / 256.0f) - static_cast<float>(tac_y) - h * zpix;
-			if (vx_top < -180.0f || vx_top > float(view_w) + 60.0f || vy_top < -120.0f || vy_top > float(view_h) + 120.0f) {
-				continue;
-			}
-			float const seed = TibGlow::Hash01(static_cast<uint32_t>(cx + 17), static_cast<uint32_t>(cy + 53));
-			float const beam_len = std::clamp(drop * ray_sun.Tan * slen * (1.45f + 0.35f * seed), 190.0f, 340.0f);
-			// Start right at the sun-lee rim (never buried behind the upper plateau) and stream out over the canyon.
-			float const ox = vx_top + ray_ux * 6.0f;
-			float const oy = vy_top + ray_uy * 6.0f;
-			SheetAnchor a;
-			a.X = ox;
-			a.Y = oy;
-			a.Len = beam_len;
-			a.HwTop = 18.0f + 10.0f * seed;
-			a.HwBot = a.HwTop * 1.85f;
-			a.Z0 = depth_bias - (h + 112.0f) * zpix;
-			a.Z1 = depth_bias - (h_lee + 48.0f) * zpix;
-			a.R = beam_rgb[0];
-			a.G = beam_rgb[1];
-			a.B = beam_rgb[2];
-			a.A = base_alpha * std::clamp(drop / 380.0f, 0.65f, 1.20f);
-			a.Seed = seed;
-			a.Score = drop + 0.55f * std::max(notch, 0.0f) + (is_struct ? 200.0f : 0.0f) + 25.0f * seed;
-			a.CX = ox + ray_ux * (a.Len * 0.5f);
-			a.CY = oy + ray_uy * (a.Len * 0.5f);
-			ridge_cands.push_back(a);
-		}
-	}
-	std::sort(ridge_cands.begin(), ridge_cands.end(), [](SheetAnchor const & a, SheetAnchor const & b) {
-		return a.Score > b.Score;
-	});
-	int ridge_count = 0;
-	for (SheetAnchor const & c : ridge_cands) {
-		if (ridge_count >= 12 || static_cast<int>(placed.size()) >= MAX_SHEETS) {
-			break;
-		}
-		if (too_close(c.CX, c.CY, 108.0f)) {
-			continue;
-		}
-		placed.push_back(c);
-		++ridge_count;
-	}
-
-	// 2. Dense Tiberium fields (TibGlow::Level > 0.6, up to 7 sheets).
-	if (!haze_sources.empty() && static_cast<int>(placed.size()) < MAX_SHEETS) {
-		struct TibBin {
-			int BX, BY;
-			float SumX = 0.0f, SumY = 0.0f, SumW = 0.0f;
-			int Species = 0;
-		};
-		std::vector<TibBin> bins;
-		for (GpuHazeSource const & hs : haze_sources) {
-			if (hs.Weight <= 0) {
-				continue;
-			}
-			int const bx = (hs.AbsX >= 0) ? (hs.AbsX / 128) : -((-hs.AbsX + 127) / 128);
-			int const by = (hs.AbsY >= 0) ? (hs.AbsY / 64) : -((-hs.AbsY + 63) / 64);
-			TibBin * found = nullptr;
-			for (TibBin & b : bins) {
-				if (b.BX == bx && b.BY == by) {
-					found = &b;
-					break;
-				}
-			}
-			if (found == nullptr) {
-				bins.push_back(TibBin{ bx, by, 0.0f, 0.0f, 0.0f, hs.Species });
-				found = &bins.back();
-			}
-			float const w = static_cast<float>(hs.Weight);
-			found->SumX += static_cast<float>(hs.AbsX) * w;
-			found->SumY += static_cast<float>(hs.AbsY) * w;
-			found->SumW += w;
-		}
-		std::vector<SheetAnchor> tib_cands;
-		float const inv_scale = 1.0f / static_cast<float>(TibGlowLook::SCALE);
-		for (TibBin const & b : bins) {
-			if (b.SumW < 320.0f) {
-				continue;
-			}
-			float const ax = b.SumX / b.SumW;
-			float const ay = b.SumY / b.SumW;
-			// Exact TibGlow bell density at this cluster centre.
-			float bell_sum = 0.0f;
-			for (GpuHazeSource const & hs : haze_sources) {
-				float const dx = (ax - static_cast<float>(hs.AbsX)) * inv_scale;
-				float const dy = (ay - static_cast<float>(hs.AbsY)) * inv_scale;
-				float const bell = TibGlow::Bell(dx, dy);
-				if (bell > 0.0f) {
-					bell_sum += static_cast<float>(hs.Weight) * bell;
-				}
-			}
-			float const level = TibGlow::Level(bell_sum);
-			if (level <= 0.60f) {
-				continue;
-			}
-			float const vx = ax - static_cast<float>(tac_x);
-			float const vy = ay - static_cast<float>(tac_y);
-			if (vx < -60.0f || vx > float(view_w) + 60.0f || vy < -40.0f || vy > float(view_h) + 60.0f) {
-				continue;
-			}
-			int ccx = 0, ccy = 0;
-			px_to_cell(static_cast<int>(ax), static_cast<int>(ay), ccx, ccy);
-			float const h_gnd = gnd_lp(ccx, ccy);
-			float const seed = TibGlow::Hash01(static_cast<uint32_t>(b.BX + 91), static_cast<uint32_t>(b.BY + 211));
-			float const beam_len = 220.0f + 85.0f * seed;
-			// Sheet lands on the dense Tiberium patch, starting sunward/up along the 3D ray.
-			float const ox = vx - ray_ux * (beam_len * 0.78f);
-			float const oy = vy - ray_uy * (beam_len * 0.78f);
-			float const top_h = h_gnd + 420.0f;
-			// Slight warm-emerald/cyan scatter tint over Tiberium crystal fields.
-			float const tib_r = (b.Species == 1) ? 0.65f : 0.78f;
-			float const tib_g = (b.Species == 1) ? 0.92f : 1.05f;
-			float const tib_b = (b.Species == 1) ? 1.15f : 0.68f;
-			SheetAnchor a;
-			a.X = ox;
-			a.Y = oy;
-			a.Len = beam_len;
-			a.HwTop = 20.0f + 10.0f * seed;
-			a.HwBot = a.HwTop * 1.85f;
-			a.Z0 = depth_bias - top_h * zpix;
-			a.Z1 = depth_bias - (h_gnd + 56.0f) * zpix;
-			a.R = beam_rgb[0] * 0.78f + tib_r * 0.22f;
-			a.G = beam_rgb[1] * 0.78f + tib_g * 0.22f;
-			a.B = beam_rgb[2] * 0.78f + tib_b * 0.22f;
-			a.A = base_alpha * std::clamp(0.75f + 0.55f * (level - 0.60f), 0.70f, 1.15f);
-			a.Seed = seed;
-			a.Score = level * 1000.0f + 20.0f * seed;
-			a.CX = ox + ray_ux * (a.Len * 0.5f);
-			a.CY = oy + ray_uy * (a.Len * 0.5f);
-			tib_cands.push_back(a);
-		}
-		std::sort(tib_cands.begin(), tib_cands.end(), [](SheetAnchor const & a, SheetAnchor const & b) {
-			return a.Score > b.Score;
-		});
-		int tib_count = 0;
-		for (SheetAnchor const & c : tib_cands) {
-			if (tib_count >= 7 || static_cast<int>(placed.size()) >= MAX_SHEETS) {
-				break;
-			}
-			if (too_close(c.CX, c.CY, 118.0f)) {
-				continue;
-			}
-			placed.push_back(c);
-			++tib_count;
-		}
-	}
-
-	// 3. Atmospheric dust gusts (world-anchored coarse grid, up to 5 sheets).
-	if (static_cast<int>(placed.size()) < MAX_SHEETS) {
-		int const step = 14;
-		int const gx0 = std::max(0, min_cx / step);
-		int const gy0 = std::max(0, min_cy / step);
-		int const gx1 = std::min((GPU_LIGHT_OCC_W - 1) / step, max_cx / step);
-		int const gy1 = std::min((GPU_LIGHT_OCC_H - 1) / step, max_cy / step);
-		int gust_count = 0;
-		for (int gy = gy0; gy <= gy1 && gust_count < 5 && static_cast<int>(placed.size()) < MAX_SHEETS; ++gy) {
-			for (int gx = gx0; gx <= gx1 && gust_count < 5 && static_cast<int>(placed.size()) < MAX_SHEETS; ++gx) {
-				float const h0 = TibGlow::Hash01(static_cast<uint32_t>(gx * 37 + 5), static_cast<uint32_t>(gy * 59 + 13));
-				if (h0 < 0.42f) {
-					continue;
-				}
-				float const h1 = TibGlow::Hash01(static_cast<uint32_t>(gx * 19 + 3), static_cast<uint32_t>(gy * 71 + 29));
-				float const h2 = TibGlow::Hash01(static_cast<uint32_t>(gx * 83 + 11), static_cast<uint32_t>(gy * 41 + 7));
-				float const gust_env = 0.55f + 0.45f * std::sin(game_s * 0.22f + h2 * 6.2831853f);
-				int const cx = std::clamp(gx * step + static_cast<int>(h1 * float(step)), 1, GPU_LIGHT_OCC_W - 2);
-				int const cy = std::clamp(gy * step + static_cast<int>(h2 * float(step)), 1, GPU_LIGHT_OCC_H - 2);
-				float const h_gnd = gnd_lp(cx, cy);
-				float const wx = (static_cast<float>(cx) + 0.5f) * 256.0f;
-				float const wy = (static_cast<float>(cy) + 0.5f) * 256.0f;
-				float const vx = (wx - wy) * (24.0f / 256.0f) - static_cast<float>(tac_x);
-				float const vy = (wx + wy) * (12.0f / 256.0f) - static_cast<float>(tac_y) - h_gnd * zpix;
-				if (vx < 40.0f || vx > float(view_w) - 40.0f || vy < 40.0f || vy > float(view_h) - 40.0f) {
-					continue;
-				}
-				float const beam_len = 220.0f + 90.0f * h1;
-				float const ox = vx - ray_ux * (beam_len * 0.65f);
-				float const oy = vy - ray_uy * (beam_len * 0.65f);
-				float const mcx = ox + ray_ux * (beam_len * 0.5f);
-				float const mcy = oy + ray_uy * (beam_len * 0.5f);
-				if (too_close(mcx, mcy, 130.0f)) {
-					continue;
-				}
-				SheetAnchor a;
-				a.X = ox;
-				a.Y = oy;
-				a.Len = beam_len;
-				a.HwTop = 22.0f + 10.0f * h2;
-				a.HwBot = a.HwTop * 1.90f;
-				a.Z0 = depth_bias - (h_gnd + 420.0f) * zpix;
-				a.Z1 = depth_bias - (h_gnd + 56.0f) * zpix;
-				a.R = beam_rgb[0];
-				a.G = beam_rgb[1];
-				a.B = beam_rgb[2];
-				a.A = base_alpha * 0.72f * gust_env;
-				a.Seed = h0;
-				a.Score = gust_env;
-				a.CX = mcx;
-				a.CY = mcy;
-				placed.push_back(a);
-				++gust_count;
-			}
-		}
-	}
-
-	// Submit all selected sheets as oriented volumetric quads on GPU_CFX_LIGHT with screen blend.
-	if (Viewdiag_Logging()) {
-		DebugString("[GODRAYS_B] sheets=%d ridges=%d base_alpha=%.3f vis=%.3f dust=%.3f dir=(%.3f,%.3f)\n",
-			static_cast<int>(placed.size()), ridge_count, base_alpha, vis, dust_density, ray_ux, ray_uy);
-	}
-	for (SheetAnchor const & s : placed) {
-		if (!GpuCfx_Can_Record(1)) {
-			break;
-		}
-		GpuCfxShape sh;
-		sh.List = GPU_CFX_LIGHT;
-		sh.Blend = GPU_CFX_SCREEN;
-		sh.Kind = GPU_CFX_GODRAY_SHEET;
-		sh.Seed = s.Seed;
-		sh.Age = 0.0f;
-		sh.Time = game_s;
-		sh.R = s.R;
-		sh.G = s.G;
-		sh.B = s.B;
-		sh.A = s.A;
-		sh.P[0] = s.Len;
-		sh.P[1] = s.HwTop;
-		sh.P[2] = s.HwBot;
-		sh.P[3] = 0.88f;	// Strong dust-streak contrast so sheets read as fine shafts, never flat cards.
-		sh.P[4] = 0.45f;	// Subtle airborne dust motes.
-		GpuCfx_Oriented(sh, s.X, s.Y, ray_ux, ray_uy, 0.0f, s.Len, s.HwBot, s.Z0, s.Z1);
 	}
 }
 
@@ -5198,10 +4827,9 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 			GpuTerrain_Set_Sun_Shadow(_SunShadow);
 			GpuSprite_Set_Cast_Shadows(_SunShadow.On);		// Structure shadows are drawn as cast shadows with it.
 
-			// Method A volumetric god rays (occluder-anchored air light, Options.GodRays=1|3 or [Benchmark] GodRays=1|3).
+			// World-locked volumetric god rays (occluder-anchored air-light across all weather scenarios).
 			GpuGodRaysParams gr;
-			int const gr_mode = Gpu_GodRays_Mode();
-			if ((gr_mode & 1) != 0 && _GpuLights && GpuLight_Get_Occluder_Texture(NULL)) {
+			if (Gpu_GodRays_Enabled() && _GpuLights && GpuLight_Get_Occluder_Texture(NULL)) {
 				SunShadow::State const ray_sun = _SunShadow.On
 					? _SunShadow
 					: SunShadow::Make_State(true, 1.0f, std::max(shadow_stretch, 0.85f));
@@ -7979,7 +7607,6 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 				CliffFX::Add_Lights();		// Cliff collapse flash (cliffcollapse.h).
 				CollapseFX::Add_Lights();	// Vehicle destruction flashes (collapsefx.h).
 				prof_fx_lights.Stop(FrameProf::S_Ll_Fx);
-				Gpu_Emit_GodRay_Sheets(TacPixelX, TacPixelY, TacticalRect.Width, TacticalRect.Height, _GpuHazeSources);
 				_GpuSpillPeak = std::max(_GpuSpillPeak, _GpuSpillCount);
 				_GpuGlowPeak = std::max(_GpuGlowPeak, _GlowCount);
 				{

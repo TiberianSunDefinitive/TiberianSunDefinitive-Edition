@@ -148,21 +148,11 @@ float Ends(float along, float len, float soft)
 void main()
 {
 	float kind = v_texcoord1.x;
-	float soft_depth = 1.0;
 	if (u_cfxMode.x > 0.5 && v_texcoord2.x > 0.0) {
 		vec2 uv = (floor(gl_FragCoord.xy) - u_cfxDepth.xy + 0.5) * u_cfxDepth.zw;
 		if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
 			float buf_z = texture2DLod(s_cfxDepth, uv, 0.0).r;
-			if (kind > 29.5) {
-				if (buf_z >= 0.9999995) {
-					discard;
-				}
-				float depth_diff = (buf_z - v_texcoord2.x) * 65535.0;
-				soft_depth = smoothstep(-24.0, 32.0, depth_diff);
-				if (soft_depth <= 0.002) {
-					discard;
-				}
-			} else if (!(v_texcoord2.x < buf_z)) {
+			if (!(v_texcoord2.x < buf_z)) {
 				discard;
 			}
 		}
@@ -451,37 +441,6 @@ void main()
 		vec3 rgb = (dcol * la + wcol * wa + trough_col * da) * scale_a;
 		gl_FragColor = vec4(rgb, alpha);
 		return;
-	} else if (kind > 29.5) {
-		// Volumetric god-ray beam sheet (Method B, GPU_CFX_GODRAY_SHEET = 30):
-		// p.x = across px, p.y = along px (0 top/sunward .. p0 ground landing),
-		// p0 = length px, p1 = half width at top px, p2 = half width at bottom px,
-		// p3 = dust streak contrast 0..1, p4 = dust mote glint 0..1.
-		float len = max(p0, 1.0);
-		float u = p.y / len;
-		if (u <= 0.0 || u >= 1.0) {
-			discard;
-		}
-		float hw = max(mix(p1, p2, u), 4.0);
-		float lat = p.x / hw;
-		float alat = abs(lat);
-		if (alat >= 1.0) {
-			discard;
-		}
-		float edge = 0.5 + 0.5 * cos(3.14159265 * alat);
-		edge = edge * edge;
-		// Long feathered shaft: enters cleanly near crest/sky, fades softly as it lands on ground.
-		float along_env = smoothstep(0.0, 0.22, u) * (1.0 - smoothstep(0.52, 1.0, u));
-		float sd = seed * 37.0;
-		// Distinct parallel light filaments across the sheet so it reads as bundled sunbeams, never a flat card.
-		float fil1 = 0.5 + 0.5 * sin(lat * 8.5 + sd * 1.9 + 1.2 * Noise(vec2(lat * 2.4 + sd, u * 0.25)));
-		float coarse = Fbm(vec2(lat * 4.2 + sd, u * 0.30 - t * 0.040));
-		float fine = Noise(vec2(lat * 11.5 + sd * 1.7, u * 0.55 - t * 0.085));
-		float mote_n = Noise(vec2(lat * 18.0 + sd * 2.3, u * 14.0 - t * 0.16));
-		float motes = smoothstep(0.76, 0.96, mote_n) * v_texcoord2.w;
-		float rays = 0.14 + 0.95 * pow(max(coarse, 0.0), 1.35) * (0.45 + 0.75 * fil1) + 0.55 * pow(max(fine, 0.0), 1.7);
-		float streaks = mix(1.0, rays, clamp(p3, 0.0, 1.0)) + 0.25 * motes;
-		col = mix(col, min(col * 1.18 + vec3(0.06, 0.04, 0.01), vec3(1.0, 1.0, 1.0)), clamp(coarse * fil1 * edge * 0.50, 0.0, 1.0));
-		a = clamp(edge * along_env * streaks * soft_depth, 0.0, 1.0);
 	} else if (kind > 28.5) {
 		// Procedural blast & chem splash (shaderfx.cpp, GPU_CFX_BLAST = 29):
 		// p2 < 0.5: volumetric multi-billow blackbody fireball transitioning to rolling dark smoke

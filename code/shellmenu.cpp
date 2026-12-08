@@ -155,7 +155,6 @@ enum ShellPageType {
 
 enum ShellActionType {
 	ACT_SKIRMISH,
-	ACT_SOLE_SURVIVOR,
 	ACT_CAMPAIGN_PAGE,
 	ACT_LAN,
 	ACT_LOAD,
@@ -804,12 +803,11 @@ void ShellMenuClass::Build_Items(void)
 		Items.push_back({"01", "CAMPAIGN", FirestormInstalled ? "Tiberian Sun and Firestorm" : "Tiberian Sun story missions", 'C', ACT_CAMPAIGN_PAGE, PREVIEW_CAMPAIGN_TS, true});
 		Items.push_back({"02", "WORLD DOMINATION TOUR", FirestormInstalled ? "Fight for the world, territory by territory" : "Needs Firestorm", 'W', ACT_WDT, PREVIEW_WDT, FirestormInstalled});
 		Items.push_back({"03", "SKIRMISH", "Versus AI on any map", 'S', ACT_SKIRMISH, PREVIEW_SKIRMISH, true});
-		Items.push_back({"04", "SOLE SURVIVOR", "Up to 16 players, crates and shrinking zone", 'U', ACT_SOLE_SURVIVOR, PREVIEW_SKIRMISH, true});
-		Items.push_back({"05", "MULTIPLAYER", "Local network and online", 'M', ACT_MP_PAGE, PREVIEW_NETWORK, true});
-		Items.push_back({"06", "ARCHIVE", SavesPresent ? "Saved games and autosaves" : "No saved games yet", 'A', ACT_LOAD, PREVIEW_ARCHIVE, SavesPresent});
-		Items.push_back({"07", "STATISTICS", "Service record across every mode", 'T', ACT_STATS, PREVIEW_STATS, true});
-		Items.push_back({"08", "ACHIEVEMENTS", "Medals earned by this profile", 'V', ACT_ACHIEVEMENTS, PREVIEW_ACHIEVEMENTS, true});
-		Items.push_back({"09", "OPTIONS", "Video, audio, controls, interface", 'O', ACT_OPTIONS, PREVIEW_OPTIONS, true});
+		Items.push_back({"04", "MULTIPLAYER", "Local network and online", 'M', ACT_MP_PAGE, PREVIEW_NETWORK, true});
+		Items.push_back({"05", "ARCHIVE", SavesPresent ? "Saved games and autosaves" : "No saved games yet", 'A', ACT_LOAD, PREVIEW_ARCHIVE, SavesPresent});
+		Items.push_back({"06", "STATISTICS", "Service record across every mode", 'T', ACT_STATS, PREVIEW_STATS, true});
+		Items.push_back({"07", "ACHIEVEMENTS", "Medals earned by this profile", 'V', ACT_ACHIEVEMENTS, PREVIEW_ACHIEVEMENTS, true});
+		Items.push_back({"08", "OPTIONS", "Video, audio, controls, interface", 'O', ACT_OPTIONS, PREVIEW_OPTIONS, true});
 		DiscordJoin::JoinStage const invitation = Discord_Joiner().Stage();
 		if (invitation == DiscordJoin::JoinStage::Offer || invitation == DiscordJoin::JoinStage::Refused) {
 			bool const usable = invitation == DiscordJoin::JoinStage::Offer;
@@ -817,7 +815,7 @@ void ShellMenuClass::Build_Items(void)
 				: "Different game version or rules than your friend's. Update, then try again.";
 			Items.push_back({"DC", "JOIN A FRIEND", DiscordSub.c_str(), 'J', ACT_DISCORD_JOIN, PREVIEW_NETWORK, usable});
 		}
-		Items.push_back({"10", "QUIT", "Exit to desktop", 'Q', ACT_QUIT, PREVIEW_QUIT, true});
+		Items.push_back({"09", "QUIT", "Exit to desktop", 'Q', ACT_QUIT, PREVIEW_QUIT, true});
 		Refresh_Achievement_Item();
 	} else if (Page == PAGE_CAMPAIGN) {
 		if (Campaigns.Count() == 0) {
@@ -930,10 +928,6 @@ int ShellMenuClass::Activate(ShellActionType action)
 		case ACT_SKIRMISH:
 			Shell_Play_Sound(SHELL_SFX_SELECT);
 			return(NSEL_SKIRMISH);
-
-		case ACT_SOLE_SURVIVOR:
-			Shell_Play_Sound(SHELL_SFX_SELECT);
-			return(NSEL_SOLE_SURVIVOR);
 
 		case ACT_DISCORD_JOIN:
 		{

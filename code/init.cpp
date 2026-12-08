@@ -7887,7 +7887,6 @@ int New_Main_Menu(void)
 
 	Session.Type = GAME_NORMAL;
 	Session.IsWDT = false;
-	Shell_Set_Sole_Survivor_Entry(false);
 	// Only a World Domination territory forbids MCVs or superweapons; any other game starts with both.
 	Session.Options.AllowMCV = true;
 	Session.Options.AllowSuperweapons = true;
@@ -7910,12 +7909,6 @@ int New_Main_Menu(void)
 			break;
 
 		case NSEL_SKIRMISH:
-			Shell_Set_Sole_Survivor_Entry(false);
-			Session.Type = GAME_SKIRMISH;
-			break;
-
-		case NSEL_SOLE_SURVIVOR:
-			Shell_Set_Sole_Survivor_Entry(true);
 			Session.Type = GAME_SKIRMISH;
 			break;
 

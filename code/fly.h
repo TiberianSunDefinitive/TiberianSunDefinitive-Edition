@@ -103,6 +103,7 @@ class FlyLocomotionClass : public LocomotionClass
 		void Take_Off(void);
 		void Land(void);
 		bool Is_In_Flight(void);
+		bool Is_Landing_Now(void) const { return(IsLanding); }
 		void Tumble(void);
 		bool Needs_To_Land(void);
 		bool Hold_Hover(void);
