@@ -145,8 +145,15 @@ int main(void)
 						solo_mean_us, solo_p999_us, double(solo.back()) / 1000.0);
 		Say(line);
 
+		// Unoptimised Debug builds run the checked CRT and uninlined formatting on shared CI VMs,
+		// so they need a wider per-call budget than Release while still catching stalls.
+#ifdef _DEBUG
+		Check(solo_mean_us <= 50.0, "uncontended mean call latency within 50 us (Debug)");
+		Check(solo_p999_us <= 5000.0, "uncontended p99.9 call latency within 5 ms (Debug)");
+#else
 		Check(solo_mean_us <= 10.0, "uncontended mean call latency within 10 us");
 		Check(solo_p999_us <= 1000.0, "uncontended p99.9 call latency within 1 ms");
+#endif
 	}
 
 	std::vector<long long> latencies(THREAD_COUNT * MESSAGES_PER_THREAD);

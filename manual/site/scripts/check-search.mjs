@@ -50,7 +50,12 @@ globalThis.fetch = async (resource, init) => {
 	}
 };
 
-const pagefind = await import(pathToFileURL(pagefindModule).href + `?check=${Date.now()}`);
+const rawPagefind = await import(pathToFileURL(pagefindModule).href + `?check=${Date.now()}`);
+const pagefind = typeof rawPagefind.options === 'function' ? rawPagefind : rawPagefind.default;
+if (typeof pagefind?.options !== 'function') {
+	const bytes = (await readFile(pagefindModule)).byteLength;
+	throw new Error(`Loaded ${pagefindModule} (${bytes} bytes) without options(); exports=${Object.keys(rawPagefind).join(',')}`);
+}
 await pagefind.options({
 	basePath: pathToFileURL(pagefindDirectory + sep).href,
 	baseUrl: `https://local.invalid${base}`,

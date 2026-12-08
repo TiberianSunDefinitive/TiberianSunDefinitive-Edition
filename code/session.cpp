@@ -1215,7 +1215,7 @@ MultiMission::MultiMission(INIClass const & ini, char const * name)
 		if (ini.Get_String(name, "GameMode", "", buffer, sizeof(buffer)) > 0 && _strnicmp(buffer, "SoleSurvivor", 12) == 0) {
 			SoleSurvivorOnly = true;
 		}
-		if (ini.Get_Bool(name, "WaypointFree", false) || ini.Get_Int(name, "MaxPlayers", -1) == 0) {
+		if (ini.Get_Bool(name, "WaypointFree", false) || MaxPlayers == 0) {
 			WaypointFree = true;
 		}
 

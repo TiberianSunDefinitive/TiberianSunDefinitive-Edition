@@ -64,6 +64,7 @@ jobs:
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64
           -DTS_RUN_DIR=${{ github.workspace }}/artifact
           -DOPENTS_OFFICIAL_BUILD=${{ inputs.official && 'ON' || 'OFF' }}
+          -DOPENTS_TEST_ON_BUILD=OFF
 
       - name: Build
         run: cmake --build build --config ${{ matrix.configuration }}
@@ -71,7 +72,7 @@ jobs:
       - name: Test
         # The xwis loopback test races the client's socket close against the fake server's last read, so a runner
         # occasionally misses the QUIT line; a test that failed is repeated up to three times before it counts.
-        run: ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure --repeat until-pass:3
+        run: ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure -j4 --repeat until-pass:3
 
       - name: Stage license notices
         shell: bash
