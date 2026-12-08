@@ -127,6 +127,24 @@ namespace ShrinkZone
 		return(c);
 	}
 
+	/// Expands a circle's radius just enough to contain (x, y) in leptons; leaves it untouched if already inside.
+	inline void Include_Point(Circle & circle, int x, int y)
+	{
+		if (Contains(circle, x, y)) {
+			return;
+		}
+		std::int64_t const dx = std::int64_t(x) - circle.X;
+		std::int64_t const dy = std::int64_t(y) - circle.Y;
+		std::int64_t const d2 = dx * dx + dy * dy;
+		std::int64_t r = Isqrt(d2);
+		if (r * r < d2) {
+			r++;
+		}
+		if (r > circle.R) {
+			circle.R = int(r);
+		}
+	}
+
 	// ---- Settings ----------------------------------------------------------------------------------------
 
 	struct Config
@@ -558,5 +576,195 @@ namespace ShrinkZone
 				y += sy;
 			}
 		}
+	}
+
+	/// Emits non-overlapping screen-space rectangles covering the exterior of a closed polygon
+	/// (poly_x[0..count), poly_y[0..count)) clipped to [bx0, bx1] x [by0, by1], using the non-zero
+	/// winding rule on horizontal bands of height `step` pixels (>= 1). Consecutive full-width bands
+	/// are merged into a single rectangle; count < 3 emits one rectangle for the whole box.
+	template<typename Emit>
+	inline void Exterior_Spans(
+		float const * poly_x,
+		float const * poly_y,
+		int count,
+		float bx0,
+		float by0,
+		float bx1,
+		float by1,
+		int step,
+		Emit && emit)
+	{
+		if (bx1 <= bx0 || by1 <= by0) {
+			return;
+		}
+		if (poly_x == nullptr || poly_y == nullptr || count < 3) {
+			emit(bx0, by0, bx1, by1);
+			return;
+		}
+		step = std::max(step, 1);
+		int const first = (int)std::floor(by0 / (float)step);
+		int const last = (int)std::ceil(by1 / (float)step);
+		int const num_rows = last - first;
+		if (num_rows <= 0) {
+			return;
+		}
+
+		struct Crossing
+		{
+			float X;
+			int Dir;
+		};
+
+		// Two-pass bucketed active-edge rasterisation: O(count + total_crossings) with one flat buffer.
+		std::vector<int> row_counts((size_t)num_rows, 0);
+		int total = 0;
+		for (int k = 0; k < count; k++) {
+			int const j = (k + 1 == count) ? 0 : (k + 1);
+			float const ay = poly_y[k];
+			float const by = poly_y[j];
+			if (ay == by) {
+				continue;
+			}
+			float const y_lo = std::min(ay, by);
+			float const y_hi = std::max(ay, by);
+			// Band r has sample = (first + r + 0.5) * step; half-open test y_lo <= sample < y_hi.
+			int const r0 = std::max(0, (int)std::floor(y_lo / (float)step - 0.5f) - first);
+			int const r1 = std::min(num_rows - 1, (int)std::ceil(y_hi / (float)step - 0.5f) - first);
+			for (int r = r0; r <= r1; r++) {
+				float const sample = ((float)(first + r) + 0.5f) * (float)step;
+				if (sample >= y_lo && sample < y_hi) {
+					row_counts[(size_t)r]++;
+					total++;
+				}
+			}
+		}
+
+		if (total == 0) {
+			emit(bx0, by0, bx1, by1);
+			return;
+		}
+
+		std::vector<int> row_offsets((size_t)num_rows + 1u, 0);
+		for (int r = 0; r < num_rows; r++) {
+			row_offsets[(size_t)r + 1u] = row_offsets[(size_t)r] + row_counts[(size_t)r];
+		}
+		std::vector<int> write_pos = row_offsets;
+		std::vector<Crossing> crossings((size_t)total);
+
+		for (int k = 0; k < count; k++) {
+			int const j = (k + 1 == count) ? 0 : (k + 1);
+			float const ax = poly_x[k];
+			float const ay = poly_y[k];
+			float const bx = poly_x[j];
+			float const by = poly_y[j];
+			if (ay == by) {
+				continue;
+			}
+			int const dir = (by > ay) ? 1 : -1;
+			float const y_lo = (dir > 0) ? ay : by;
+			float const y_hi = (dir > 0) ? by : ay;
+			float const inv_dy = (bx - ax) / (by - ay);
+			int const r0 = std::max(0, (int)std::floor(y_lo / (float)step - 0.5f) - first);
+			int const r1 = std::min(num_rows - 1, (int)std::ceil(y_hi / (float)step - 0.5f) - first);
+			for (int r = r0; r <= r1; r++) {
+				float const sample = ((float)(first + r) + 0.5f) * (float)step;
+				if (sample >= y_lo && sample < y_hi) {
+					float const x = ax + (sample - ay) * inv_dy;
+					crossings[(size_t)write_pos[(size_t)r]++] = Crossing{ x, dir };
+				}
+			}
+		}
+
+		bool full_open = false;
+		float full_y0 = 0.0f;
+		float full_y1 = 0.0f;
+		auto flush_full = [&]() {
+			if (full_open) {
+				emit(bx0, full_y0, bx1, full_y1);
+				full_open = false;
+			}
+		};
+
+		for (int r = 0; r < num_rows; r++) {
+			float const y0 = std::max((float)((first + r) * step), by0);
+			float const y1 = std::min((float)((first + r + 1) * step), by1);
+			if (y1 <= y0) {
+				continue;
+			}
+			int const begin = row_offsets[(size_t)r];
+			int const end = row_offsets[(size_t)r + 1u];
+			if (begin == end) {
+				if (!full_open) {
+					full_open = true;
+					full_y0 = y0;
+				}
+				full_y1 = y1;
+				continue;
+			}
+
+			// Insertion sort the few crossings on this scanline by X.
+			for (int i = begin + 1; i < end; i++) {
+				Crossing const key = crossings[(size_t)i];
+				int p = i - 1;
+				while (p >= begin && crossings[(size_t)p].X > key.X) {
+					crossings[(size_t)p + 1u] = crossings[(size_t)p];
+					p--;
+				}
+				crossings[(size_t)p + 1u] = key;
+			}
+
+			// Collect exterior spans inside [bx0, bx1] via non-zero winding.
+			int winding = 0;
+			float cursor = bx0;
+			bool single_full = false;
+			int span_count = 0;
+			float span_x0[16];
+			float span_x1[16];
+			auto add_span = [&](float sx0, float sx1) {
+				if (sx1 <= sx0) {
+					return;
+				}
+				if (span_count < 16) {
+					span_x0[span_count] = sx0;
+					span_x1[span_count] = sx1;
+					span_count++;
+				} else {
+					flush_full();
+					emit(sx0, y0, sx1, y1);
+				}
+			};
+			for (int i = begin; i < end; i++) {
+				float const cx = crossings[(size_t)i].X;
+				if (winding == 0 && cx > cursor) {
+					add_span(cursor, std::min(cx, bx1));
+				}
+				winding += crossings[(size_t)i].Dir;
+				if (cx > cursor) {
+					cursor = cx;
+				}
+				if (cursor >= bx1) {
+					break;
+				}
+			}
+			if (winding == 0 && cursor < bx1) {
+				add_span(cursor, bx1);
+			}
+			if (span_count == 1 && span_x0[0] <= bx0 && span_x1[0] >= bx1) {
+				single_full = true;
+			}
+			if (single_full) {
+				if (!full_open) {
+					full_open = true;
+					full_y0 = y0;
+				}
+				full_y1 = y1;
+			} else {
+				flush_full();
+				for (int s = 0; s < span_count; s++) {
+					emit(span_x0[s], y0, span_x1[s], y1);
+				}
+			}
+		}
+		flush_full();
 	}
 }

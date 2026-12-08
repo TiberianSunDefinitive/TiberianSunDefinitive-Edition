@@ -2261,6 +2261,7 @@ static void Submit_World_Interface(bgfx::ViewId view, OverlayPiece const * piece
 		}
 		if (light_count > 0) {
 			GpuPost_Submit_Light_Fx(view, world_x, world_y, light_pieces, light_count, brightness);
+			GpuPost_Submit_Zone_Tint(view, world_x, world_y, light_pieces, light_count, brightness);
 		}
 	}
 

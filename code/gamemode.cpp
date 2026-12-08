@@ -1390,7 +1390,7 @@ namespace
 			HouseClass const * owner = Houses[index];
 			if (owner == NULL || owner->IsObserver || owner->Class->IsMultiplayPassive || owner->SpawnWaypoint < 0) continue;
 			Cell const start = Scen->Get_Waypoint_Cell((WAYPOINT)owner->SpawnWaypoint);
-			if (!Map.In_Local_Radar(start, true) || !ZoneMode::Cell_Is_Safe(start)) continue;
+			if (!Map.In_Playable_Radar(start) || !ZoneMode::Cell_Is_Safe(start)) continue;
 			if (!Map.Is_Clear_To_Move(start, 1, 1, SPEED_FOOT, -1, MZONE_NORMAL, -1, false, false)) continue;
 
 			long long const d2 = nearest_enemy_dist2(start);
@@ -1414,7 +1414,7 @@ namespace
 		for (int y = 0; y < size; y += 2) {
 			for (int x = 0; x < size; x += 2) {
 				Cell const cell((short)x, (short)y);
-				if (!Map.In_Local_Radar(cell, true) || !ZoneMode::Cell_Is_Safe(cell)) continue;
+				if (!Map.In_Playable_Radar(cell) || !ZoneMode::Cell_Is_Safe(cell)) continue;
 				if (!Map.Is_Clear_To_Move(cell, 1, 1, SPEED_FOOT, -1, MZONE_NORMAL, -1, false, false)) continue;
 				if (Map[cell].Cell_Techno() != NULL) continue;
 
@@ -1513,7 +1513,7 @@ namespace
 		for (int dy = -reach; dy <= reach; dy++) {
 			for (int dx = -reach; dx <= reach; dx++) {
 				Cell cell(from.X + dx, from.Y + dy);
-				if (!Map.In_Local_Radar(cell)) continue;
+				if (!Map.In_Playable_Radar(cell)) continue;
 				if (!ZoneMode::Cell_Is_Safe(cell)) continue;
 				OverlayType overlay = Map[cell].Overlay;
 				if (overlay == OVERLAY_NONE || !OverlayTypes[overlay]->IsCrate) continue;

@@ -39,7 +39,6 @@ namespace
 	constexpr int N = 192;
 	constexpr float TWO_PI = 6.28318530718f;
 	constexpr int WALL_LIFT = 150;						// Leptons: the top of the wall above the ground.
-	constexpr int VIEW_HEIGHT_PAD = 8;					// Extra cells around the flat view box for cliffs.
 
 	struct View
 	{
@@ -87,49 +86,44 @@ namespace
 			return(false);
 		}
 		CellClass * cellptr = &Map[cell];
-		if (!Map.In_Local_Radar(cellptr)) {
+		if (!Map.In_Playable_Radar(cellptr)) {
 			return(false);
 		}
 		z = (int)cellptr->Get_Height(Point2D(x % CELL_LEPTON_W, y % CELL_LEPTON_H));
 		return(true);
 	}
 
-	// Computes the bounding box of map cells visible in the current tactical view.
-	bool View_Cell_Box(int & x0, int & y0, int & x1, int & y1)
+	bool Radar_Ground_Height(int x, int y, int & z)
 	{
-		Point2D const origin = TacticalMap->Coord_To_Pixel_Absolute(Coord(0, 0, 0));
-		Point2D const alongx = TacticalMap->Coord_To_Pixel_Absolute(Coord(CELL_LEPTON_W * 64, 0, 0));
-		Point2D const alongy = TacticalMap->Coord_To_Pixel_Absolute(Coord(0, CELL_LEPTON_H * 64, 0));
-		float const xx = (float)(alongx.X - origin.X) / 64.0f;
-		float const xy = (float)(alongx.Y - origin.Y) / 64.0f;
-		float const yx = (float)(alongy.X - origin.X) / 64.0f;
-		float const yy = (float)(alongy.Y - origin.Y) / 64.0f;
-		float const det = xx * yy - yx * xy;
-		if (std::fabs(det) < 0.001f) {
+		if (x < 0 || y < 0) {
 			return(false);
 		}
-		float minx = 1.0e9f, miny = 1.0e9f, maxx = -1.0e9f, maxy = -1.0e9f;
-		for (int corner = 0; corner < 4; corner++) {
-			float const px = (float)(TacticalMap->TacPixelX + ((corner & 1) ? TacticalRect.Width : 0) - origin.X);
-			float const py = (float)(TacticalMap->TacPixelY + ((corner & 2) ? TacticalRect.Height : 0) - origin.Y);
-			float const cx = (px * yy - py * yx) / det;
-			float const cy = (py * xx - px * xy) / det;
-			minx = std::min(minx, cx);
-			miny = std::min(miny, cy);
-			maxx = std::max(maxx, cx);
-			maxy = std::max(maxy, cy);
+		Cell const cell((short)(x / CELL_LEPTON_W), (short)(y / CELL_LEPTON_H));
+		if (!Map.In_Radar(cell)) {
+			return(false);
 		}
-		x0 = std::max((int)std::floor(minx) - VIEW_HEIGHT_PAD, 0);
-		y0 = std::max((int)std::floor(miny) - VIEW_HEIGHT_PAD, 0);
-		x1 = std::min((int)std::ceil(maxx) + VIEW_HEIGHT_PAD, (int)MAP_CELL_W - 1);
-		y1 = std::min((int)std::ceil(maxy) + VIEW_HEIGHT_PAD, (int)MAP_CELL_H - 1);
-		return(x0 <= x1 && y0 <= y1);
+		z = (int)Map[cell].Get_Height(Point2D(x % CELL_LEPTON_W, y % CELL_LEPTON_H));
+		return(true);
 	}
 
-	// The circle on the ground, in view pixels. Negative leptons are NEVER clamped to 0, so arcs
-	// extending past x=0 or y=0 stay accurately off-map instead of collapsing across the playfield.
+	void Project_Point(View const & view, int wx, int wy, int z, float & sx, float & sy)
+	{
+		double const x = (double)wx;
+		double const y = (double)wy;
+		double const px = (x - y) * ((double)(ISO_TILE_PIXEL_W / 2) / (double)CELL_LEPTON_W);
+		double const py = (x + y) * ((double)(ISO_TILE_PIXEL_H / 2) / (double)CELL_LEPTON_H) - (double)TacticalMap->Z_Lepton_To_Pixel(z);
+		sx = (float)px - view.ScrollX;
+		sy = (float)py - view.ScrollY;
+	}
+
+	// The circle on the ground, in view pixels. Every vertex is projected from its true unclamped
+	// leptons so the ring always forms a smooth, closed screen-space polygon (even when arcs extend
+	// off-map); off-array arcs interpolate height smoothly between their map-edge crossings.
 	void Build_Ring(View const & view, Circle const & circle, int lift, Ring & ring)
 	{
+		int zs[N] = {};
+		bool has_z[N] = {};
+		int first_known = -1;
 		for (int k = 0; k < N; k++) {
 			int x = 0;
 			int y = 0;
@@ -138,14 +132,41 @@ namespace
 			ring.WY[k] = y;
 			int z = 0;
 			ring.Vis[k] = Ground_Height(x, y, z);
-			if (ring.Vis[k]) {
-				Point2D const pixel = TacticalMap->Coord_To_Pixel_Absolute(Coord(x, y, z + lift));
-				ring.X[k] = (float)pixel.X - view.ScrollX;
-				ring.Y[k] = (float)pixel.Y - view.ScrollY;
-			} else {
-				ring.X[k] = 0.0f;
-				ring.Y[k] = 0.0f;
+			if (ring.Vis[k] || Radar_Ground_Height(x, y, z)) {
+				zs[k] = z;
+				has_z[k] = true;
+				if (first_known < 0) {
+					first_known = k;
+				}
 			}
+		}
+
+		if (first_known >= 0) {
+			int step = 0;
+			while (step < N) {
+				int const cur = (first_known + step) % N;
+				if (has_z[cur]) {
+					step++;
+					continue;
+				}
+				int const prev = (cur + N - 1) % N;
+				int run = 0;
+				while (step + run < N && !has_z[(first_known + step + run) % N]) {
+					run++;
+				}
+				int const next = (first_known + step + run) % N;
+				int const za = zs[prev];
+				int const zb = zs[next];
+				for (int i = 0; i < run; i++) {
+					int const idx = (cur + i) % N;
+					zs[idx] = za + (zb - za) * (i + 1) / (run + 1);
+				}
+				step += run;
+			}
+		}
+
+		for (int k = 0; k < N; k++) {
+			Project_Point(view, ring.WX[k], ring.WY[k], zs[k] + lift, ring.X[k], ring.Y[k]);
 		}
 	}
 
@@ -192,9 +213,7 @@ namespace
 				ry = my;
 			}
 		}
-		Point2D const pixel = TacticalMap->Coord_To_Pixel_Absolute(Coord(lx, ly, lz + lift));
-		ox = (float)pixel.X - view.ScrollX;
-		oy = (float)pixel.Y - view.ScrollY;
+		Project_Point(view, lx, ly, lz + lift, ox, oy);
 		return(true);
 	}
 
@@ -226,16 +245,14 @@ namespace
 	}
 
 	// The wall: a dark edge for contrast on any ground, a soft body, a bright core on the ground, a faint top and posts between.
-	void Wall(View const & view, Circle const & circle, float pulse)
+	void Wall(View const & view, Circle const & circle, Ring const & ground, float pulse)
 	{
-		static Ring ground;
-		static Ring top;
-		Build_Ring(view, circle, 0, ground);
 		if (!view.Gpu) {
 			// Lightweight Classic 1999 polyline: crisp ground boundary without GPU glow layers.
 			Stroke(view, ground, 0, 1.0f, 0.43f, 0.90f, 1.0f, 1.0f, GPU_WEATHER_ALPHA, 1);
 			return;
 		}
+		static Ring top;
 		Build_Ring(view, circle, WALL_LIFT, top);
 		Stroke(view, ground, 0, 4.2f, 0.0f, 0.02f, 0.06f, 0.34f, GPU_WEATHER_ALPHA, 1);
 		Stroke(view, ground, 0, 3.6f, 0.10f, 0.45f, 0.95f, 0.16f + 0.05f * pulse, GPU_WEATHER_ADD, 1);
@@ -248,67 +265,46 @@ namespace
 		Stroke(view, ground, 0, 1.7f, 0.62f, 0.93f, 1.0f, 0.92f, GPU_WEATHER_ALPHA, 1);
 	}
 
-	// Exact cell/world-aligned danger tint over playable ground outside the safe zone:
-	// evaluates every visible playable cell against ShrinkZone::Cell_Outside (1:1 with Exposure_Pass)
-	// at its true terrain corner heights, clipped strictly to In_Local_Radar (zero border-apron spillover).
-	void Tint_Outside(View const & view, Circle const & circle, float alpha)
+	// Smooth screen-space exterior fill over the playable map edge (Edge_Box_Screen_Rect): shares the
+	// exact ground-projected polygon with Wall() and submits before Submit_Shroud_Overlay on GPU so
+	// elevated north plateaus, cliffs, fog, unexplored shroud and soft map borders stay artifact-free.
+	void Tint_Outside(View const & view, Circle const & circle, Ring const * ground, float alpha)
 	{
-		int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;
-		if (!View_Cell_Box(cx0, cy0, cx1, cy1)) {
+		Rect const clip = TacticalMap->Edge_Box_Screen_Rect();
+		if (!clip.Is_Valid()) {
+			return;
+		}
+		float const bx0 = (float)std::max(clip.X - TacticalRect.X, 0);
+		float const by0 = (float)std::max(clip.Y - TacticalRect.Y, 0);
+		float const bx1 = (float)std::min(clip.X + clip.Width - TacticalRect.X, TacticalRect.Width);
+		float const by1 = (float)std::min(clip.Y + clip.Height - TacticalRect.Y, TacticalRect.Height);
+		if (bx1 <= bx0 || by1 <= by0) {
 			return;
 		}
 
-		static int const corner_q[4][2] = { {0, 0}, {255, 0}, {255, 255}, {0, 255} };
-		static int const corner_p[4][2] = { {0, 0}, {CELL_LEPTON_W, 0}, {CELL_LEPTON_W, CELL_LEPTON_H}, {0, CELL_LEPTON_H} };
-		RGBClass const cpu_red(200, 18, 26);
-		unsigned int const cpu_opacity = (unsigned int)std::clamp((int)std::lround(alpha * 100.0f), 10, 35);
+		bool const has_ring = circle.R > 0 && ground != nullptr;
+		float const * px = has_ring ? ground->X : nullptr;
+		float const * py = has_ring ? ground->Y : nullptr;
+		int const count = has_ring ? N : 0;
 
-		for (int cy = cy0; cy <= cy1; cy++) {
-			for (int cx = cx0; cx <= cx1; cx++) {
-				Cell const cell((short)cx, (short)cy);
-				if (!Map.In_Radar(cell)) {
-					continue;
-				}
-				CellClass * cellptr = &Map[cell];
-				if (!Map.In_Local_Radar(cellptr)) {
-					continue;
-				}
-				if (!ShrinkZone::Cell_Outside(circle, cx, cy)) {
-					continue;
-				}
-
-				float px[4];
-				float py[4];
-				float minx = 1.0e9f, miny = 1.0e9f, maxx = -1.0e9f, maxy = -1.0e9f;
-				int const base_x = cx * CELL_LEPTON_W;
-				int const base_y = cy * CELL_LEPTON_H;
-				for (int k = 0; k < 4; k++) {
-					LEPTON const z = cellptr->Get_Height(Point2D(corner_q[k][0], corner_q[k][1]));
-					Point2D const pt = TacticalMap->Coord_To_Pixel_Absolute(Coord(base_x + corner_p[k][0], base_y + corner_p[k][1], z));
-					px[k] = (float)pt.X - view.ScrollX;
-					py[k] = (float)pt.Y - view.ScrollY;
-					minx = std::min(minx, px[k]);
-					miny = std::min(miny, py[k]);
-					maxx = std::max(maxx, px[k]);
-					maxy = std::max(maxy, py[k]);
-				}
-				if (maxx < 0.0f || maxy < 0.0f || minx > view.W || miny > view.H) {
-					continue;
-				}
-
-				if (view.Gpu) {
-					GpuPost_Add_Overlay_Quad(px[0], py[0], px[1], py[1], px[2], py[2], px[3], py[3], 0.78f, 0.06f, 0.10f, alpha);
-				} else if (view.Cpu != nullptr) {
-					// Classic 1999 CPU fallback: translucent tint clipped to the cell's core inside TacticalRect.
-					int const rx0 = std::max(TacticalRect.X, TacticalRect.X + (int)std::lround((px[3] + px[0]) * 0.5f));
-					int const rx1 = std::min(TacticalRect.X + TacticalRect.Width, TacticalRect.X + (int)std::lround((px[1] + px[2]) * 0.5f));
-					int const ry0 = std::max(TacticalRect.Y, TacticalRect.Y + (int)std::lround((py[0] + py[3]) * 0.5f));
-					int const ry1 = std::min(TacticalRect.Y + TacticalRect.Height, TacticalRect.Y + (int)std::lround((py[1] + py[2]) * 0.5f));
+		if (view.Gpu) {
+			ShrinkZone::Exterior_Spans(px, py, count, bx0, by0, bx1, by1, 1,
+				[&](float x0, float y0, float x1, float y1) {
+					GpuPost_Add_Zone_Rect(x0, y0, x1, y1, 0.78f, 0.06f, 0.10f, alpha);
+				});
+		} else if (view.Cpu != nullptr) {
+			RGBClass const cpu_red(200, 18, 26);
+			unsigned int const cpu_opacity = (unsigned int)std::clamp((int)std::lround(alpha * 100.0f), 10, 35);
+			ShrinkZone::Exterior_Spans(px, py, count, bx0, by0, bx1, by1, 2,
+				[&](float x0, float y0, float x1, float y1) {
+					int const rx0 = std::max(TacticalRect.X, TacticalRect.X + (int)std::lround(x0));
+					int const ry0 = std::max(TacticalRect.Y, TacticalRect.Y + (int)std::lround(y0));
+					int const rx1 = std::min(TacticalRect.X + TacticalRect.Width, TacticalRect.X + (int)std::lround(x1));
+					int const ry1 = std::min(TacticalRect.Y + TacticalRect.Height, TacticalRect.Y + (int)std::lround(y1));
 					if (rx1 > rx0 && ry1 > ry0) {
 						view.Cpu->Fill_Rect_Trans(Rect(rx0, ry0, rx1 - rx0, ry1 - ry0), cpu_red, cpu_opacity);
 					}
-				}
-			}
+				});
 		}
 	}
 
@@ -374,9 +370,13 @@ void ZoneDraw_World(Surface * surface)
 	float const seconds = (float)(Spawner_Render_Clock_Ms() % 100000u) / 1000.0f;
 	float const pulse = 0.5f + 0.5f * std::sin(seconds * 3.0f);
 
-	Tint_Outside(view, status.Cur, 0.17f + 0.03f * pulse);
+	static Ring cur_ground;
 	if (status.Cur.R > 0) {
-		Wall(view, status.Cur, pulse);
+		Build_Ring(view, status.Cur, 0, cur_ground);
+		Tint_Outside(view, status.Cur, &cur_ground, 0.17f + 0.03f * pulse);
+		Wall(view, status.Cur, cur_ground, pulse);
+	} else {
+		Tint_Outside(view, status.Cur, nullptr, 0.17f + 0.03f * pulse);
 	}
 	if (status.HasNext && status.Stage != ShrinkZone::STAGE_DONE && status.Next.R > 0 && status.Next != status.Cur) {
 		static Ring next;
@@ -446,7 +446,7 @@ void ZoneDraw_Radar_Draw(Rect const & radar_rect)
 				continue;
 			}
 			Cell const cell = Map.Radar_Pixel_To_Cell(Point2D(rx, ry));
-			if (!Map.In_Radar(cell) || !Map.In_Local_Radar(cell, false)) {
+			if (!Map.In_Radar(cell) || !Map.In_Playable_Radar(cell)) {
 				continue;
 			}
 			if (ShrinkZone::Cell_Outside(status.Cur, cell.X, cell.Y)) {
@@ -467,7 +467,7 @@ void ZoneDraw_Radar_Draw(Rect const & radar_rect)
 			ShrinkZone::Ring_Sample(circle, _Cos[k], _Sin[k], x, y);
 			if (x < 0 || y < 0) continue;
 			Cell const cell((short)(x / CELL_LEPTON_W), (short)(y / CELL_LEPTON_H));
-			if (!Map.In_Radar(cell) || !Map.In_Local_Radar(cell, false)) continue;
+			if (!Map.In_Radar(cell) || !Map.In_Playable_Radar(cell)) continue;
 			Point2D const point = Map.Coord_To_Radar_Pixel(Coord(x, y, 0), false);
 			if (!bounds.Is_Point_Within(point)) continue;
 			pts[k] = point;

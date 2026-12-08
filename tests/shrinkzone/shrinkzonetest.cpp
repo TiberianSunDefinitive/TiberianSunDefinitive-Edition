@@ -263,6 +263,99 @@ int main()
 		Check(clipped_ok, "Radar_Segment traces continuous clipped Bresenham pixels");
 	}
 
+	{
+		// Include_Point expands Whole_Map to contain elevated south-corner playable cells without changing already-contained points.
+		Circle expanded = Whole_Map(50, 2, 4, 46, 120);
+		int const orig_r = expanded.R;
+		int const far_x = 174 * LEPTONS_PER_CELL + LEPTONS_PER_CELL / 2;
+		int const far_y = 129 * LEPTONS_PER_CELL + LEPTONS_PER_CELL / 2;
+		Check(!Contains(expanded, far_x, far_y), "elevated south corner cell can lie outside flat Whole_Map before expansion");
+		Include_Point(expanded, far_x, far_y);
+		Check(Contains(expanded, far_x, far_y) && expanded.R > orig_r, "Include_Point expands Whole_Map to include elevated playable cells");
+		int const after_r = expanded.R;
+		Include_Point(expanded, expanded.X, expanded.Y);
+		Check(expanded.R == after_r, "Include_Point leaves circle untouched for interior points");
+
+		// Pick_Next with an on-map center predicate keeps centers inside narrow rectangular maps.
+		int const pw = 50, lx = 2, ly = 4, lw = 46, lh = 120;
+		auto in_play = [&](int cx, int cy) {
+			return((cx + cy > pw + 2 * ly) && (cx + cy <= pw + 2 * (ly + lh + 1)) &&
+				(cx - cy < 2 * (lx + lw) - pw) && (cy - cx < pw - 2 * lx));
+		};
+		Circle narrow_cur = Whole_Map(pw, lx, ly, lw, lh);
+		Lcg nrng(42);
+		bool narrow_ok = true;
+		for (int phase = 0; phase < c.Phases; phase++) {
+			int const nr = Target_Radius(c, narrow_cur, phase);
+			Circle next_z;
+			bool const picked = Pick_Next(narrow_cur, nr, nrng, [&](Circle const & cand) {
+				return(in_play(cand.X / LEPTONS_PER_CELL, cand.Y / LEPTONS_PER_CELL));
+			}, next_z, 32);
+			narrow_ok = narrow_ok && picked && Nested(next_z, narrow_cur) && in_play(next_z.X / LEPTONS_PER_CELL, next_z.Y / LEPTONS_PER_CELL);
+			narrow_cur = next_z;
+		}
+		Check(narrow_ok, "Pick_Next keeps every phase center inside a skinny rectangular playable area");
+	}
+
+	{
+		// Exterior_Spans: empty polygon emits one full-box rectangle; all-enclosing polygon emits zero;
+		// non-convex V-notch cliff polygon covers exterior pixels exactly once with zero overlap.
+		struct Span { float x0, y0, x1, y1; };
+		auto collect = [](float const * px, float const * py, int n, float bx0, float by0, float bx1, float by1, int step) {
+			std::vector<Span> out;
+			Exterior_Spans(px, py, n, bx0, by0, bx1, by1, step, [&](float x0, float y0, float x1, float y1) {
+				out.push_back(Span{ x0, y0, x1, y1 });
+			});
+			return(out);
+		};
+
+		std::vector<Span> empty_spans = collect(nullptr, nullptr, 0, 10.0f, 20.0f, 110.0f, 80.0f, 1);
+		Check(empty_spans.size() == 1 && empty_spans[0].x0 == 10.0f && empty_spans[0].y0 == 20.0f && empty_spans[0].x1 == 110.0f && empty_spans[0].y1 == 80.0f,
+			"Exterior_Spans emits one full rect for a collapsed zone");
+
+		float const big_x[4] = { -100.0f, 300.0f, 300.0f, -100.0f };
+		float const big_y[4] = { -100.0f, -100.0f, 300.0f, 300.0f };
+		Check(collect(big_x, big_y, 4, 0.0f, 0.0f, 100.0f, 100.0f, 1).empty(),
+			"Exterior_Spans emits zero rects when viewport is completely inside safe polygon");
+
+		float const far_x[4] = { 200.0f, 250.0f, 250.0f, 200.0f };
+		float const far_y[4] = { 200.0f, 200.0f, 250.0f, 250.0f };
+		std::vector<Span> far_spans = collect(far_x, far_y, 4, 0.0f, 0.0f, 100.0f, 100.0f, 1);
+		Check(far_spans.size() == 1 && far_spans[0].x0 == 0.0f && far_spans[0].x1 == 100.0f && far_spans[0].y0 == 0.0f && far_spans[0].y1 == 100.0f,
+			"Exterior_Spans merges off-screen polygon into one full-box rect");
+
+		// Non-convex polygon: box [20,80]x[20,80] with a V-notch dipping from top edge (38,20)-(50,50)-(62,20).
+		// Slope 12/30 = 0.4 keeps every half-integer pixel center strictly away from the diagonal edges.
+		float const poly_x[7] = { 20.0f, 38.0f, 50.0f, 62.0f, 80.0f, 80.0f, 20.0f };
+		float const poly_y[7] = { 20.0f, 20.0f, 50.0f, 20.0f, 20.0f, 80.0f, 80.0f };
+		std::vector<Span> spans = collect(poly_x, poly_y, 7, 0.0f, 0.0f, 100.0f, 100.0f, 1);
+		bool exact_cover = true;
+		int notch_covered = 0;
+		for (int py = 0; py < 100; py++) {
+			float const sy = (float)py + 0.5f;
+			for (int px = 0; px < 100; px++) {
+				float const sx = (float)px + 0.5f;
+				int hits = 0;
+				for (Span const & sp : spans) {
+					if (sx >= sp.x0 && sx < sp.x1 && sy >= sp.y0 && sy < sp.y1) {
+						hits++;
+					}
+				}
+				// Ground truth inside test for the notched square:
+				bool inside_sq = (sx >= 20.0f && sx < 80.0f && sy >= 20.0f && sy < 80.0f);
+				bool in_v_notch = (sy >= 20.0f && sy < 50.0f && std::fabs(sx - 50.0f) < (50.0f - sy) * 0.4f);
+				bool const expected_outside = !(inside_sq && !in_v_notch);
+				if (hits != (expected_outside ? 1 : 0)) {
+					exact_cover = false;
+				}
+				if (in_v_notch && hits == 1) {
+					notch_covered++;
+				}
+			}
+		}
+		Check(exact_cover && notch_covered > 300, "Exterior_Spans covers non-convex cliff V-notch exterior exactly once with zero overlap");
+	}
+
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
 	return(Failures == 0 ? 0 : 1);
 }
