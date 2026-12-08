@@ -511,6 +511,62 @@ float Shadow_Soft_Cover(vec2 q, vec2 isz, vec2 place, float lift)
 	return sum * 0.1;
 }
 
+// 1 where the 8-bit body atlas frame at place (size bsz) has a non-zero texel at integer coords ip,
+// strictly bounds-checked to [0, bsz) so adjacent atlas sprites never bleed into the shadow.
+float Shadow_Body_Texel(vec2 ip, vec2 bsz, vec2 place)
+{
+	vec2 sc = clamp(ip, vec2(0.0, 0.0), bsz - 1.0);
+	float inside = (ip.x >= -0.5 && ip.y >= -0.5 && ip.x <= bsz.x - 0.5 && ip.y <= bsz.y - 0.5) ? 1.0 : 0.0;
+	return inside * step(0.5 / 255.0, texture2DLod(s_spriteAtlas, (place + sc + 0.5) * u_spriteLut.w, 0.0).r);
+}
+
+// Bilinear silhouette coverage over the 8-bit indexed body atlas at continuous body coordinates b.
+float Shadow_Body_Bilinear(vec2 b, vec2 bsz, vec2 place)
+{
+	vec2 p = b - 0.5;
+	vec2 i0 = floor(p);
+	vec2 f = p - i0;
+	float c00 = Shadow_Body_Texel(i0, bsz, place);
+	float c10 = Shadow_Body_Texel(i0 + vec2(1.0, 0.0), bsz, place);
+	float c01 = Shadow_Body_Texel(i0 + vec2(0.0, 1.0), bsz, place);
+	float c11 = Shadow_Body_Texel(i0 + vec2(1.0, 1.0), bsz, place);
+	return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
+// Inverse-maps shadow-space point q back to body-space (bx, by) and samples bilinear coverage.
+float Shadow_Proj_Sample(vec2 q, vec2 bsz, vec2 place, float foot_y, vec2 sxy)
+{
+	float h = (q.y - foot_y) / sxy.y;
+	vec2 b = vec2(q.x - h * sxy.x, foot_y - h);
+	return step(-0.5, h) * Shadow_Body_Bilinear(b, bsz, place);
+}
+
+// Projected ground infantry shadow coverage (0..1) at pixel center q = local + 0.5:
+// crisp and anchored at the boots (h = 0), with progressive penumbra toward the head/tip.
+float Shadow_Proj_Cover(vec2 q, vec2 bsz, vec2 place, float foot_y, vec2 sxy)
+{
+	if (sxy.y >= -1.0e-5) {
+		return 0.0;
+	}
+	float h = max(0.0, (q.y - foot_y) / sxy.y);
+	float stretch = abs(sxy.y) / 0.2809;
+	float run = h * stretch;
+	float r_pen = clamp(min(run * 0.25, 1.25) + 0.067 * run, 0.0, 2.8);
+	float ry_lim = max(0.0, foot_y - q.y);
+	float r = min(r_pen, 0.75 * ry_lim);
+	float rx = max(0.35, r);
+	float ry = min(max(0.35, r), ry_lim);
+
+	float sum = 2.0 * Shadow_Proj_Sample(q, bsz, place, foot_y, sxy);
+	for (int i = 0; i < 8; ++i) {
+		float a = 0.7853982 * float(i);
+		float scale = (mod(float(i), 2.0) < 0.5) ? 1.0 : 0.55;
+		vec2 off = vec2(cos(a) * rx, sin(a) * ry) * scale;
+		sum += Shadow_Proj_Sample(q + off, bsz, place, foot_y, sxy);
+	}
+	return sum * 0.1;
+}
+
 float Fall_Streak(vec2 p, float t, float seed)
 {
 	float col = floor(p.x * 0.5);
@@ -1725,13 +1781,27 @@ void main()
 	vec4 fx8 = vec4(0.0, 0.0, 0.0, 0.0);
 	vec2 fx_isz = vec2(0.0, 0.0);
 	float fx_alpha = 1.0;
+	// Material view only accepts opaque sprites (p1.y <= 0.5); discard shadows/blended quads before any shadow sampling.
+	if (u_spriteMat.x > 0.5 && p1.y > 0.5) {
+		discard;
+	}
 	// A painted shadow drawn longer (gpusprite.h GpuSprite_Set_Painted_Shadow) reads its image size the same way.
-	float sh_long = (fxk < 0.5 && p1.y > 3.5 && true_colour > 0.5 && p2img < 0.5 && u_spriteWx[5].w > 0.0) ? 1.0 : 0.0;
+	float sh_long = (fxk < 0.5 && p1.y > 3.5 && true_colour > 0.5 && p2img < 0.5 && u_spriteMat.x < 0.5 && u_spriteWx[5].w > 0.0) ? 1.0 : 0.0;
 	// A soft painted shadow (the thirteenth texel's z: 1 + the caster's height above the ground): its cover with the soft edge, the lengthening included.
 	float sh_cover = 1.0;
 	float sh_flag = Sprite_Data(first, 12.0).z;
 	bool sh_soft = fxk < 0.5 && p1.y > 3.5 && true_colour > 0.5 && p2img < 0.5 && u_spriteMat.x < 0.5 && u_spriteVoxHi.w < 0.5 && sh_flag > 0.5;
-	if (sh_soft) {
+	bool sh_proj = fxk < 0.5 && p1.y > 3.5 && true_colour > 0.5 && p2img < 0.5 && u_spriteMat.x < 0.5 && u_spriteVoxHi.w < 0.5 && sh_flag < -0.5;
+	if (sh_proj) {
+		vec4 p8sh = Sprite_Data(first, 8.0);
+		float ssz = floor(p8sh.w + 0.5);
+		float sih = floor(ssz / 4096.0);
+		sh_cover = Shadow_Proj_Cover(local + 0.5, vec2(ssz - sih * 4096.0, sih), p0.xy, p8sh.x, p8sh.yz);
+		if (sh_cover < 1.0 / 255.0) {
+			discard;
+		}
+		sh_long = 0.0;
+	} else if (sh_soft) {
 		float ssz = floor(Sprite_Data(first, 8.0).w + 0.5);
 		float sih = floor(ssz / 4096.0);
 		sh_cover = Shadow_Soft_Cover(local, vec2(ssz - sih * 4096.0, sih), p0.xy, sh_flag - 1.0);
@@ -1789,7 +1859,7 @@ void main()
 		}
 		vshade = (floor(vt.g * 255.0 + 0.5) * 256.0 + floor(vt.b * 255.0 + 0.5)) / 8192.0;
 		vnormal = floor(vt.a * 255.0 + 0.5);
-	} else if (sh_soft) {
+	} else if (sh_soft || sh_proj) {
 		pal_idx = 1.0;		// The cover above stands for the image test: the soft edge reaches pixels the image leaves clear.
 	} else {
 		pal_idx = floor(texture2DLod(s_spriteAtlas, (p0.xy + sloc + 0.5) * u_spriteLut.w, 0.0).r * 255.0 + 0.5);
@@ -1863,7 +1933,7 @@ void main()
 	 * from. Decal sub-pass (u_spriteMat.y): only smudge texels, untested, normal and id with the AO in A.
 	 */
 	if (u_spriteMat.x > 0.5) {
-		if (u_spriteMat.z > 0.5) {
+		if (u_spriteMat.y < 0.5 && (u_spriteMat.z > 0.5 || Sprite_Data(first, 7.0).a > 1.5)) {
 			if (is_vtc < 0.5 || p2.z < 1.5) {
 				discard;
 			}
@@ -2283,9 +2353,12 @@ void main()
 
 	// The per-object light of the light pass (gpusprite.h GpuSprite_Set_Object_Light): the lights at
 	// this unit, as a gain on its colour (true colour only; zero gain everywhere else). Off for
-	// vehicles lit per pixel: the light pass lights them.
-	if (true_colour > 0.5 && u_spriteMat.z < 0.5) {
+	// vehicles lit per pixel (p7.a > 1.5 when material view runs): the light pass lights them.
+	bool vox_lit_spr = u_spriteMat.z > 0.5;
+	if (true_colour > 0.5) {
 		vec4 p7 = Sprite_Data(first, 7.0);
+		vox_lit_spr = vox_lit_spr || (p7.a > 1.5 && u_spriteMat.w > 0.0);
+		if (!vox_lit_spr) {
 		vec3 gain = p7.rgb;
 		/*
 		 * Direction-aware (voxel images with a normal, lit per object with a main direction):
@@ -2334,6 +2407,7 @@ void main()
 			}
 		}
 		color = min(color * (vec3(1.0, 1.0, 1.0) + gain), vec3(1.0, 1.0, 1.0));
+		}
 	}
 
 	// Cliff shadow on the object (gpusprite.h GpuSprite_Set_Sun_Shade): the thirteenth texel's x, opaque draws only.
@@ -2427,7 +2501,7 @@ void main()
 	if (fxk > 0.5) {
 		result *= fx_alpha;		// Sprite effects: a vein that is still fading in or out (1 for every other kind).
 	}
-	if (u_spriteMat.z > 0.5) {
+	if (vox_lit_spr) {
 		result.a = u_spriteMat.w;	// Drawn unblended: the light pass's mark of a vehicle pixel lit per pixel.
 	}
 	gl_FragColor = result;

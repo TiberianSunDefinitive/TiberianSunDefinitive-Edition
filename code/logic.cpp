@@ -52,6 +52,7 @@ bool Phase2_Optimisations = true;
 #include "alphashp.h"
 #include "announcewatch.h"
 #include "anim.h"
+#include "astar.h"
 #include "bench.h"
 #include "blight.h"
 #include "buildplan.h"

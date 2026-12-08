@@ -28,12 +28,16 @@
 #include "rules.h"
 #include "scenario.h"
 #include "session.h"
+#include "simopt2.h"
+#include "sun.h"
 #include "techno.h"
 #include "techtype.h"
 #include "wallsight.h"
 
 #include <algorithm>
 #include <vector>
+
+extern bool Phase2_Optimisations;
 
 namespace
 {
@@ -59,6 +63,7 @@ namespace
 	};
 
 	std::vector<Looker> Lookers;
+	SimOpt2::VisionStampGrid<MAP_CELL_W, MAP_CELL_H, 4, 32> VisionGrid;
 
 	// Frame + 1 of the last time real sight covered the sector, 0 for never.
 	std::vector<int> SeenSector[AIVision::HOUSE_SLOTS];
@@ -163,6 +168,8 @@ void AIVision::Reset(void)
 		SeenSector[slot].clear();
 		ClaimedSector[slot].clear();
 	}
+	VisionGrid.Reset();
+	WallSight::Reset();
 	LastFrame = 0;
 }
 
@@ -185,11 +192,15 @@ void AIVision::Update(HouseClass * house)
 	Ensure_Grid(slot);
 
 	const unsigned short now = Stamp();
+	const bool use_stamp_grid = Phase2_Optimisations;
 
 	/*
 	**	Gather everything that can see for this house: its own objects and its allies'.
 	*/
 	Lookers.clear();
+	if (use_stamp_grid) {
+		VisionGrid.Begin_Pass();
+	}
 	for (int index = 0; index < Technos.Count(); index++) {
 		TechnoClass * techno = Technos[index];
 		if (techno == NULL || !techno->IsActive || techno->IsInLimbo || techno->House == NULL) {
@@ -217,7 +228,11 @@ void AIVision::Update(HouseClass * house)
 		looker.Y = cell.Y;
 		looker.Range = range;
 		looker.IsWallBlocked = WallSight::Applies(techno) && WallSight::Any_Wall_Near(cell, range);
-		Lookers.push_back(looker);
+		if (use_stamp_grid) {
+			VisionGrid.Add_Looker(looker.X, looker.Y, looker.Range, looker.IsWallBlocked);
+		} else {
+			Lookers.push_back(looker);
+		}
 
 		/*
 		**	Ground covered by real sight counts as seen for scouting.
@@ -257,19 +272,35 @@ void AIVision::Update(HouseClass * house)
 
 		Cell cell = techno->Center_Coord().As_Cell();
 		bool visible = false;
-		for (size_t i = 0; i < Lookers.size(); i++) {
-			const Looker & looker = Lookers[i];
-			const int dx = cell.X - looker.X;
-			const int dy = cell.Y - looker.Y;
-			if (dx > looker.Range || dx < -looker.Range || dy > looker.Range || dy < -looker.Range) {
-				continue;
-			}
-			if (::Distance(cell, Cell(looker.X, looker.Y)) <= looker.Range) {
-				if (looker.IsWallBlocked && WallSight::Blocked(Cell(looker.X, looker.Y), cell, house)) {
+		if (use_stamp_grid) {
+			int sensor_covered = -1;
+			visible = VisionGrid.Is_Cell_Visible(cell.X, cell.Y, [&](int lx, int ly, int tx, int ty) {
+				if (sensor_covered == 1) {
+					return(false);
+				}
+				if (!WallSight::Line_Crosses_Enemy_Wall(Cell(lx, ly), Cell(tx, ty), house)) {
+					return(false);
+				}
+				if (sensor_covered < 0) {
+					sensor_covered = WallSight::Sensor_Covers(Cell(tx, ty), house) ? 1 : 0;
+				}
+				return(sensor_covered == 0);
+			});
+		} else {
+			for (size_t i = 0; i < Lookers.size(); i++) {
+				const Looker & looker = Lookers[i];
+				const int dx = cell.X - looker.X;
+				const int dy = cell.Y - looker.Y;
+				if (dx > looker.Range || dx < -looker.Range || dy > looker.Range || dy < -looker.Range) {
 					continue;
 				}
-				visible = true;
-				break;
+				if (::Distance(cell, Cell(looker.X, looker.Y)) <= looker.Range) {
+					if (looker.IsWallBlocked && WallSight::Blocked(Cell(looker.X, looker.Y), cell, house)) {
+						continue;
+					}
+					visible = true;
+					break;
+				}
 			}
 		}
 		if (!visible) {

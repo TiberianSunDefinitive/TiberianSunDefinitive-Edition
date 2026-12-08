@@ -7125,6 +7125,19 @@ void GpuTerrain_Invalidate_Theater(void)
 	GpuSprite_Invalidate();
 }
 
+void GpuTerrain_On_Tile_Loaded(int tile_index)
+{
+	// Demand-loading a previously unloaded tile (ImageData was NULL) cannot stale existing
+	// _TileCache entries or alter map cells, water, or Tiberium. Only clear caches that could
+	// have skipped an unloaded tile or recorded an empty row before its image became resident.
+	// Clear the subtile row in place instead of freeing the backing array so callers holding a
+	// TileKind * across re-entrant Get_Image_Data()/Land_Type() demand-loads never dangle.
+	_GreenGooPrepared = false;
+	if (tile_index >= 0 && size_t(tile_index) < _TileKinds.size() && _TileKinds[size_t(tile_index)] != nullptr) {
+		std::fill_n(_TileKinds[size_t(tile_index)].get(), size_t(TILE_KIND_SUBTILES), TileKind{});
+	}
+}
+
 /// <summary>
 /// The GPU terrain and light targets are a shadow copy of what the CPU draws: nothing presents
 /// them, only the compare readback looks at them. So the pass runs only while a compare is
@@ -9603,6 +9616,10 @@ void GpuTerrain_Invalidate_Drawers(void)
 }
 
 void GpuTerrain_Invalidate_Theater(void)
+{
+}
+
+void GpuTerrain_On_Tile_Loaded(int)
 {
 }
 

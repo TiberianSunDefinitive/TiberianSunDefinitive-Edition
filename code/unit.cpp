@@ -164,6 +164,7 @@
 #include "savestream.h"
 #include "scheme.h"
 #include "session.h"
+#include "simcache.h"
 #include "shaderfx.h"
 #include "shapeset.h"
 #include "suprtype.h"
@@ -274,6 +275,7 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 {
 	Create_ID();
 	Units.Add(this);
+	SimCache::On_Unit_Added(this);
 	SecondaryFacing.Set(PrimaryFacing.Current());
 
 	if (Class != NULL) {
@@ -351,6 +353,7 @@ UnitClass::~UnitClass(void)
 
 	Detach_This_From_All(this);
 	Units.Delete(this);
+	SimCache::On_Unit_Removed(this);
 	TargetTracker.Remove_Index(Fetch_ID());
 	IsActive = false;
 }
@@ -2334,6 +2337,7 @@ void UnitClass::Per_Cell_Process(PCPType why)
 				if (unit->Class->IsSmallVisceroid) {
 					if (Center_Coord().As_Cell() == NavCom->Center_Coord().As_Cell()) {
 						unit->Class = const_cast<UnitTypeClass *>(Rule->LargeVisceroid);
+						SimCache::On_Unit_Class_Changed();
 						unit->Strength = unit->Class->MaxStrength;
 						Achievements_Note_Visceroid(unit->Center_Coord());
 						Map[unit->LastAdjacencyCell].Adjust_Threat(unit->Owner(), unit->Risk());

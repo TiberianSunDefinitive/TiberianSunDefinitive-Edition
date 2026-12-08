@@ -74,6 +74,7 @@
 #include "tube.h"
 #include "vector.h"
 #include "vein.h"
+#include "wallsight.h"
 #include "xpipe.h"
 #include "xstraw.h"
 
@@ -198,6 +199,7 @@ bool OverlayClass::Mark(MarkType mark)
 					}
 					cellptr->Overlay = OVERLAY_VEINHOLE;
 					cellptr->OverlayData = 0;
+					WallSight::Sync_Cell(cellptr->CellID);
 					new VeinholeMonsterClass(cellptr->CellID);
 				}
 			} else if (type == OVERLAY_VEINS && ScenarioInit == 0) {
@@ -205,6 +207,7 @@ bool OverlayClass::Mark(MarkType mark)
 			} else if (Class->Land == LAND_RAILROAD) {
 				cellptr->Overlay = Class->HeapID;
 				cellptr->OverlayData = 0;
+				WallSight::Sync_Cell(cellptr->CellID);
 			}
 
 			/*
@@ -336,6 +339,7 @@ bool OverlayClass::Mark(MarkType mark)
 				if ((ScenarioInit || cellptr->Overlay == OVERLAY_NONE || !OverlayTypes[cellptr->Overlay]->IsOverrides) && clear) {
 					placed = true;
 					cellptr->Overlay = Class->HeapID;
+					WallSight::Sync_Cell(cellptr->CellID);
 					if (type != OVERLAY_BRIDGE1 && type != OVERLAY_BRIDGE2 && type != OVERLAY_RAIL_BRIDGE1 && type != OVERLAY_RAIL_BRIDGE2) {
 						cellptr->OverlayData = 0;
 					}

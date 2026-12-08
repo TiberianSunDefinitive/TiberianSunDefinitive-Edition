@@ -1,0 +1,388 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// Unit tests for Phase 3A GPU sprite batch consolidation and submit state tracking.
+
+#include "gpuspritebatch.h"
+#include "projshadowmath.h"
+
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+namespace {
+
+int _Failures = 0;
+
+void Check(bool condition, char const * what)
+{
+	std::printf("%-78s %s\n", what, condition ? "ok" : "FAILED");
+	if (!condition) {
+		++_Failures;
+	}
+}
+
+bool Overlaps(GpuSpriteWorldItem const & a, GpuSpriteWorldItem const & b)
+{
+	return a.X0 < b.X1 && b.X0 < a.X1 && a.Y0 < b.Y1 && b.Y0 < a.Y1;
+}
+
+bool Verify_Batch_Invariants(
+	std::vector<GpuSpriteWorldItem> const & items,
+	std::vector<uint32_t> const & indices,
+	std::vector<GpuSpriteBatchDesc> const & batches)
+{
+	size_t const n = items.size();
+	std::vector<int> exec_pos(n, -1);
+	int step = 0;
+	for (size_t bi = 0; bi < batches.size(); ++bi) {
+		GpuSpriteBatchDesc const & b = batches[bi];
+		if (b.IndexCount == 0 || (b.IndexCount % 6u) != 0u) {
+			return false;
+		}
+		if (b.StartIndex + b.IndexCount > indices.size()) {
+			return false;
+		}
+		if (b.DepthPass) {
+			// DepthPass must immediately precede its matching VoxDepth colour batch.
+			if (!b.VoxDepth || bi + 1 >= batches.size()) {
+				return false;
+			}
+			GpuSpriteBatchDesc const & next = batches[bi + 1];
+			if (!next.VoxDepth || next.DepthPass || next.StartIndex != b.StartIndex || next.IndexCount != b.IndexCount) {
+				return false;
+			}
+			continue;
+		}
+		for (uint32_t k = 0; k < b.IndexCount; k += 6u) {
+			uint32_t const base = indices[size_t(b.StartIndex + k)];
+			uint32_t const item_idx = base / 4u;
+			if (item_idx >= n || items[item_idx].BaseVertex != base) {
+				return false;
+			}
+			if (exec_pos[item_idx] != -1) {
+				return false;
+			}
+			exec_pos[item_idx] = step++;
+		}
+	}
+	if (step != int(n)) {
+		return false;
+	}
+	for (size_t i = 0; i < n; ++i) {
+		for (size_t j = i + 1; j < n; ++j) {
+			if (Overlaps(items[i], items[j]) && exec_pos[i] >= exec_pos[j]) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+void Test_Bridge_Deck_Shadows(void)
+{
+	// Two bridge decks (DepthMode 2) with shadows (DepthMode 1) overlapping each deck,
+	// plus an under-bridge unit (DepthMode 1) before the second bridge deck.
+	std::vector<GpuSpriteWorldItem> items;
+	items.push_back({ 0u, 100, 100, 200, 200, 2, false, false, false, false, false }); // 0: Bridge 1
+	items.push_back({ 4u, 120, 120, 180, 180, 1, false, false, false, false, false }); // 1: Shadow on Bridge 1
+	items.push_back({ 8u, 300, 100, 400, 200, 1, true,  false, false, false, false }); // 2: Unit under Bridge 2
+	items.push_back({ 12u, 280, 100, 420, 200, 2, false, false, false, false, false }); // 3: Bridge 2
+	items.push_back({ 16u, 320, 120, 380, 180, 1, false, false, false, false, false }); // 4: Shadow on Bridge 2
+
+	std::vector<uint32_t> indices;
+	std::vector<GpuSpriteBatchDesc> batches;
+	GpuSpriteConsolidateScratch scratch;
+	GpuSprite_Consolidate_World_Batches(items, 1920, 1080, indices, batches, scratch);
+
+	Check(Verify_Batch_Invariants(items, indices, batches),
+		"Bridge decks, shadows, and under-bridge unit preserve overlap order");
+	// Wave 0: Bridge 1 + Unit under Bridge 2 (disjoint!) -> Wave 1: Shadow 1 + Bridge 2 -> Wave 2: Shadow 2
+	Check(batches.size() <= 5u,
+		"Disjoint bridge/unit/shadow waves consolidate cleanly");
+}
+
+void Test_Translucent_And_Equal_Depth_Ties(void)
+{
+	// Overlapping equal-depth opaque sprites (Mark=0 then Mark=1 then Mark=0),
+	// separated by a DepthMode=0 translucent/smudge barrier, plus disjoint opaque sprites.
+	std::vector<GpuSpriteWorldItem> items;
+	items.push_back({ 0u,  50, 50, 120, 120, 2, false, false, false, false, false }); // 0: Building body
+	items.push_back({ 4u,  60, 60, 110, 110, 2, true,  false, false, false, false }); // 1: Turret (same cell)
+	items.push_back({ 8u,  70, 70, 100, 100, 0, false, false, false, false, true });  // 2: Smudge/decal barrier
+	items.push_back({ 12u, 65, 65, 105, 105, 2, false, false, false, false, false }); // 3: Overlay over smudge
+	// Disjoint cluster at x=400..500:
+	items.push_back({ 16u, 400, 50, 460, 110, 2, false, false, false, false, false }); // 4
+	items.push_back({ 20u, 500, 50, 560, 110, 2, false, false, false, false, false }); // 5
+	items.push_back({ 24u, 600, 50, 660, 110, 2, true,  false, false, false, false }); // 6
+	items.push_back({ 28u, 700, 50, 760, 110, 0, false, false, false, false, true });  // 7
+
+	std::vector<uint32_t> indices;
+	std::vector<GpuSpriteBatchDesc> batches;
+	GpuSpriteConsolidateScratch scratch;
+	GpuSprite_Consolidate_World_Batches(items, 1920, 1080, indices, batches, scratch);
+
+	Check(Verify_Batch_Invariants(items, indices, batches),
+		"Equal-depth ties and DepthMode=0 barriers preserve exact relative order");
+	bool any_decal = false;
+	for (GpuSpriteBatchDesc const & b : batches) {
+		if (b.HasDecal && b.DepthMode == 0 && !b.Mark) {
+			any_decal = true;
+		}
+	}
+	Check(any_decal,
+		"Consolidated DepthMode=0 batch retains HasDecal for material decal sub-pass");
+}
+
+void Test_Density_Mixed_Consolidation(void)
+{
+	// Simulate 3,000 mixed units across a 3840x2160 4K screen:
+	// alternating shadows, VoxDepth+VoxLit tanks, infantry, and trees/structures.
+	std::vector<GpuSpriteWorldItem> items;
+	items.reserve(3000);
+	uint32_t next_vert = 0;
+	int const cols = 60;
+	int const rows = 25;
+	for (int r = 0; r < rows; ++r) {
+		for (int c = 0; c < cols; ++c) {
+			int const x = 20 + c * 62;
+			int const y = 20 + r * 82;
+			if (((r + c) % 3) == 0) {
+				// Tree / structure (DepthMode 2, unmarked)
+				items.push_back({ next_vert, x, y, x + 50, y + 70, 2, false, false, false, false, false });
+				next_vert += 4;
+			} else if (((r + c) % 3) == 1) {
+				// Infantry (DepthMode 1, marked)
+				items.push_back({ next_vert, x, y, x + 36, y + 48, 1, true, false, false, false, false });
+				next_vert += 4;
+			} else {
+				// Voxel tank: shadow (DepthMode 1, unmarked) + VoxDepth+VoxLit body (DepthMode 2, NoBlend)
+				items.push_back({ next_vert, x + 4, y + 20, x + 52, y + 66, 1, false, false, false, false, false });
+				next_vert += 4;
+				items.push_back({ next_vert, x, y, x + 48, y + 52, 2, true, true, true, true, false });
+				next_vert += 4;
+			}
+		}
+	}
+	// Add an overlapping second layer of 500 tanks/infantry right over the first layer.
+	for (int i = 0; i < 500; ++i) {
+		int const x = 40 + (i % 50) * 74;
+		int const y = 35 + (i / 50) * 180;
+		items.push_back({ next_vert, x + 4, y + 18, x + 50, y + 62, 1, false, false, false, false, false });
+		next_vert += 4;
+		items.push_back({ next_vert, x, y, x + 48, y + 50, 2, true, true, true, true, false });
+		next_vert += 4;
+	}
+
+	std::vector<uint32_t> indices;
+	std::vector<GpuSpriteBatchDesc> batches;
+	GpuSpriteConsolidateScratch scratch;
+	GpuSprite_Consolidate_World_Batches(items, 3840, 2160, indices, batches, scratch);
+
+	Check(Verify_Batch_Invariants(items, indices, batches),
+		"4K density mixed scene preserves all overlapping dependencies and VoxDepth pairs");
+	Check(items.size() == 3000u && batches.size() <= 20u,
+		"3,000 mixed sprites collapse to <= 20 draw batches (vs 2,000+ unbatched)");
+}
+
+void Test_Submit_State_Tracker(void)
+{
+	GpuSpriteSubmitTracker tracker;
+	// Draw 0: first world batch (full bind).
+	GpuSpriteSubmitDelta d0 = GpuSprite_Step_Submit_State(tracker, false, false, false, true, GPU_SPRITE_MAT_COLOUR);
+	Check(d0.BindAll && d0.BindWx && d0.BindSun && d0.BindWorldDepth && d0.BindMatTex && d0.BindMatUniform && d0.BindVoxHi,
+		"First draw binds full uniform and texture state");
+
+	// Draw 1..10: identical world state -> zero uniform/texture updates.
+	for (int i = 0; i < 10; ++i) {
+		GpuSpriteSubmitDelta d = GpuSprite_Step_Submit_State(tracker, false, false, false, true, GPU_SPRITE_MAT_COLOUR);
+		Check(!d.BindAll && !d.BindWx && !d.BindSun && !d.BindWorldDepth && !d.BindMatTex && !d.BindMatUniform && !d.BindVoxHi,
+			"Subsequent world draw with same state emits zero uniform/texture calls");
+	}
+
+	// Draw 11: VoxDepth DepthPass -> ONLY BindVoxHi changes.
+	GpuSpriteSubmitDelta d_dp = GpuSprite_Step_Submit_State(tracker, false, false, true, true, GPU_SPRITE_MAT_COLOUR);
+	Check(!d_dp.BindAll && !d_dp.BindWx && !d_dp.BindSun && !d_dp.BindWorldDepth && !d_dp.BindMatTex && !d_dp.BindMatUniform && d_dp.BindVoxHi,
+		"DepthPass toggle updates only u_spriteVoxHi");
+
+	// Draw 12: VoxDepth colour -> ONLY BindVoxHi changes back.
+	GpuSpriteSubmitDelta d_vc = GpuSprite_Step_Submit_State(tracker, false, false, false, true, GPU_SPRITE_MAT_COLOUR);
+	Check(!d_vc.BindAll && !d_vc.BindMatUniform && d_vc.BindVoxHi,
+		"VoxDepth colour pass restores u_spriteVoxHi without re-emitting u_spriteMat");
+
+	// Draw 13: Material view decal -> ONLY BindMatUniform changes (BindMatTex stays true!).
+	GpuSpriteSubmitDelta d_md = GpuSprite_Step_Submit_State(tracker, false, false, false, true, GPU_SPRITE_MAT_DECAL);
+	Check(!d_md.BindAll && !d_md.BindWx && !d_md.BindSun && !d_md.BindMatTex && d_md.BindMatUniform && !d_md.BindVoxHi,
+		"Material decal pass updates only u_spriteMat");
+
+	// Draw 14: Material view main -> ONLY BindMatUniform changes.
+	GpuSpriteSubmitDelta d_mo = GpuSprite_Step_Submit_State(tracker, false, false, false, true, GPU_SPRITE_MAT_ON);
+	Check(!d_mo.BindAll && !d_mo.BindWx && !d_mo.BindMatTex && d_mo.BindMatUniform,
+		"Material main pass updates only u_spriteMat");
+
+	// Draw 15: Mirror view -> updates BindMatUniform (GPU_SPRITE_MAT_OFF).
+	GpuSpriteSubmitDelta d_mr = GpuSprite_Step_Submit_State(tracker, false, false, false, true, GPU_SPRITE_MAT_OFF);
+	Check(!d_mr.BindAll && !d_mr.BindWx && !d_mr.BindMatTex && d_mr.BindMatUniform,
+		"Mirror pass updates only u_spriteMat to off");
+
+	// Draw 16: UI overlay -> updates Wx, Sun, WorldDepth, MatTex (MatUniform stays off!).
+	GpuSpriteSubmitDelta d_uo = GpuSprite_Step_Submit_State(tracker, true, true, false, false, GPU_SPRITE_MAT_OFF);
+	Check(!d_uo.BindAll && d_uo.BindWx && d_uo.BindSun && d_uo.BindWorldDepth && d_uo.BindMatTex && !d_uo.BindMatUniform && !d_uo.BindVoxHi,
+		"UI overlay updates Wx, Sun, WorldDepth, and MatTex only");
+
+	// Draw 17: Regular UI -> updates ONLY WorldDepth back to atlas.
+	GpuSpriteSubmitDelta d_ur = GpuSprite_Step_Submit_State(tracker, true, false, false, false, GPU_SPRITE_MAT_OFF);
+	Check(!d_ur.BindAll && !d_ur.BindWx && !d_ur.BindSun && d_ur.BindWorldDepth && !d_ur.BindMatTex && !d_ur.BindMatUniform,
+		"Regular UI updates only s_worldDepth back to atlas");
+}
+
+void Test_Edge_Bounds_And_Degenerate_Quads(void)
+{
+	std::vector<GpuSpriteWorldItem> items;
+	// Negative / off-left overhanging sprite overlapping a later sprite across x = 0.
+	items.push_back({ 0, -20, -10, 30, 40, 2, false, false, false, false, false });
+	items.push_back({ 4, -5, 0, 20, 20, 1, false, false, false, false, false });
+	// Exact 64px tile boundary: [0, 64) and [64, 128) do NOT overlap; [63, 65) overlaps both!
+	items.push_back({ 8, 0, 100, 64, 160, 2, false, false, false, false, false });
+	items.push_back({ 12, 64, 100, 128, 160, 1, false, false, false, false, false });
+	items.push_back({ 16, 63, 100, 65, 160, 0, false, false, false, false, false });
+	// Overhanging beyond right/bottom viewport edge (view_w = 256, view_h = 256).
+	items.push_back({ 20, 240, 240, 310, 290, 2, true, true, true, true, false });
+	items.push_back({ 24, 260, 250, 320, 300, 1, false, false, false, false, false });
+	// Degenerate zero-width and inverted quads must be skipped cleanly without emitting indices.
+	items.push_back({ 28, 10, 10, 10, 30, 2, false, false, false, false, false });
+	items.push_back({ 32, 40, 20, 30, 50, 1, false, false, false, false, false });
+
+	std::vector<uint32_t> indices;
+	std::vector<GpuSpriteBatchDesc> batches;
+	GpuSpriteConsolidateScratch scratch;
+	GpuSprite_Consolidate_World_Batches(items, 256, 256, indices, batches, scratch);
+
+	Check(indices.size() == 7u * 6u,
+		"Degenerate/inverted quads are omitted (7 valid quads = 42 indices)");
+	// Filter valid items (indices 0..6 matching BaseVertex / 4) for overlap verification.
+	std::vector<GpuSpriteWorldItem> valid_items(items.begin(), items.begin() + 7);
+	Check(Verify_Batch_Invariants(valid_items, indices, batches),
+		"Negative, overhanging, and exact 64px tile-boundary items preserve every overlap dependency");
+}
+
+void Test_Projected_Infantry_Shadow_Math(void)
+{
+	auto approx = [](float a, float b, float eps = 1.0e-5f) {
+		return std::fabs(a - b) <= eps;
+	};
+
+	// Standing E1-like sprite (10x22, lowest opaque row = 21 => FootY = 21.5).
+	ProjShadowMath::Params const p_noon = ProjShadowMath::Make_Params(21, 1.0f);
+	ProjShadowMath::Params const p_dusk = ProjShadowMath::Make_Params(21, 1.3f);
+
+	// 1. Feet pixel (h = 0, by = FootY) stays anchored at (bx, FootY) with dx = 0, dy = 0.
+	float qx = 0.0f, qy = 0.0f;
+	ProjShadowMath::Forward(p_noon, 4.5f, p_noon.FootY, qx, qy);
+	Check(approx(qx, 4.5f) && approx(qy, p_noon.FootY),
+		"Projected shadow feet pixel (h = 0) stays anchored at (bx, FootY)");
+
+	ProjShadowMath::Forward(p_dusk, 4.5f, p_dusk.FootY, qx, qy);
+	Check(approx(qx, 4.5f) && approx(qy, p_dusk.FootY),
+		"Stretched dusk shadow feet pixel (h = 0) stays anchored at (bx, FootY)");
+
+	// 2. Head pixel (h > 0) projects strictly along (+0.9597, -0.2809) with exact ratio dy/dx.
+	float const expected_ratio = ProjShadowMath::DIR_Y / ProjShadowMath::DIR_X;
+	ProjShadowMath::Forward(p_noon, 4.5f, 0.5f, qx, qy);
+	float const dx_noon = qx - 4.5f;
+	float const dy_noon = qy - p_noon.FootY;
+	Check(dx_noon > 0.0f && dy_noon < 0.0f && approx(dy_noon / dx_noon, expected_ratio),
+		"Head pixel projects right-and-up with exact PAINTED_SHADOW_DIR ratio");
+
+	ProjShadowMath::Forward(p_dusk, 4.5f, 0.5f, qx, qy);
+	float const dx_dusk = qx - 4.5f;
+	float const dy_dusk = qy - p_dusk.FootY;
+	Check(dx_dusk > dx_noon * 1.29f && dy_dusk < dy_noon * 1.29f && approx(dy_dusk / dx_dusk, expected_ratio),
+		"Dusk stretch scales projection length by 1.3x while keeping exact angle");
+
+	// 3. Round-trip inverse map recovers (bx, by) accurately across standing & stretched poses.
+	bool roundtrip_ok = true;
+	for (float stretch : { 1.0f, 1.15f, 1.3f }) {
+		ProjShadowMath::Params const p = ProjShadowMath::Make_Params(21, stretch);
+		for (int iy = 0; iy < 22; ++iy) {
+			for (int ix = 0; ix < 10; ++ix) {
+				float const bx = float(ix) + 0.5f;
+				float const by = float(iy) + 0.5f;
+				float sx = 0.0f, sy = 0.0f, rbx = 0.0f, rby = 0.0f;
+				ProjShadowMath::Forward(p, bx, by, sx, sy);
+				if (!ProjShadowMath::Inverse(p, sx, sy, rbx, rby) || !approx(rbx, bx, 1.0e-4f) || !approx(rby, by, 1.0e-4f)) {
+					roundtrip_ok = false;
+				}
+			}
+		}
+	}
+	Check(roundtrip_ok,
+		"Round-trip Forward -> Inverse recovers original (bx, by) coordinates");
+
+	// 4. Prone/short sprite (e.g. 19x12, lowest_row = 11) produces proportionally shorter shadow.
+	ProjShadowMath::Params const p_prone = ProjShadowMath::Make_Params(11, 1.0f);
+	float qx_prone = 0.0f, qy_prone = 0.0f;
+	ProjShadowMath::Forward(p_prone, 5.5f, 0.5f, qx_prone, qy_prone);
+	float const len_stand = std::hypot(dx_noon, dy_noon);
+	float const len_prone = std::hypot(qx_prone - 5.5f, qy_prone - p_prone.FootY);
+	Check(len_prone > 0.0f && approx(len_prone / len_stand, 11.0f / 21.0f),
+		"Prone sprite produces proportionally short shadow matching actual height");
+
+	// 5. Projected quad bounding box strictly encloses all projected corners + penumbra margin.
+	float const margin = ProjShadowMath::QUAD_MARGIN_PX;
+	ProjShadowMath::Bounds const bounds = ProjShadowMath::Projected_Bounds(p_dusk, 15, 26, margin);
+	bool encloses_all = true;
+	float const corner_x[4] = { 0.0f, 15.0f, 0.0f, 15.0f };
+	float const corner_y[4] = { 0.0f, 0.0f, p_dusk.FootY, p_dusk.FootY };
+	for (int i = 0; i < 4; ++i) {
+		float cx = 0.0f, cy = 0.0f;
+		ProjShadowMath::Forward(p_dusk, corner_x[i], corner_y[i], cx, cy);
+		if (cx - margin < float(bounds.X0) || cx + margin > float(bounds.X1)
+			|| cy - margin < float(bounds.Y0) || cy + margin > float(bounds.Y1)) {
+			encloses_all = false;
+		}
+	}
+	Check(encloses_all && bounds.X1 > bounds.X0 && bounds.Y1 > bounds.Y0,
+		"Projected quad bounding box strictly encloses all corners plus penumbra margin");
+
+	// 6. Degenerate, 1px sprite, stretch clamp, and Inverse(Sy >= 0) edge cases.
+	ProjShadowMath::Params const p_1px = ProjShadowMath::Make_Params(0, 1.0f);
+	float q1x = 0.0f, q1y = 0.0f;
+	ProjShadowMath::Forward(p_1px, 0.5f, 0.5f, q1x, q1y);
+	Check(approx(q1x, 0.5f) && approx(q1y, 0.5f),
+		"1px tall sprite (LowestRow = 0) stays anchored cleanly with no NaN");
+	ProjShadowMath::Bounds const b_empty = ProjShadowMath::Projected_Bounds(p_dusk, 0, 10, margin);
+	ProjShadowMath::Bounds const b_empty2 = ProjShadowMath::Projected_Bounds(p_dusk, 10, 0, margin);
+	Check(b_empty.X1 <= b_empty.X0 && b_empty2.Y1 <= b_empty2.Y0,
+		"Empty body dimensions return empty projected bounds");
+	ProjShadowMath::Params const p_lo = ProjShadowMath::Make_Params(10, 0.1f);
+	ProjShadowMath::Params const p_hi = ProjShadowMath::Make_Params(10, 5.0f);
+	Check(approx(p_lo.Sx, ProjShadowMath::MIN_STRETCH * ProjShadowMath::DIR_X)
+		&& approx(p_hi.Sx, ProjShadowMath::MAX_STRETCH * ProjShadowMath::DIR_X),
+		"Stretch is clamped to [MIN_STRETCH, MAX_STRETCH]");
+	ProjShadowMath::Params bad_p = p_noon;
+	bad_p.Sy = 0.0f;
+	float rbx_bad = 0.0f, rby_bad = 0.0f;
+	Check(!ProjShadowMath::Inverse(bad_p, 5.0f, 5.0f, rbx_bad, rby_bad),
+		"Inverse rejects degenerate Sy >= 0 safely");
+}
+
+} // namespace
+
+int main(void)
+{
+	Test_Bridge_Deck_Shadows();
+	Test_Translucent_And_Equal_Depth_Ties();
+	Test_Density_Mixed_Consolidation();
+	Test_Edge_Bounds_And_Degenerate_Quads();
+	Test_Submit_State_Tracker();
+	Test_Projected_Infantry_Shadow_Math();
+	std::printf("\nGpuSpriteBatchTest: %s (%d failures)\n", _Failures == 0 ? "PASS" : "FAIL", _Failures);
+	return _Failures == 0 ? 0 : 1;
+}

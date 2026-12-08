@@ -57,6 +57,8 @@ class AStarClass
 		void Clear(void);
 		void Reset(void);
 		void Update_Map_Dimensions(Rect const & dimensions);
+		void Invalidate_Walk_Memo(void);
+		void Invalidate_Threat_Walk_Memo(void);
 
 		/* -----------------------------------------------------------------------------------
 		 * Query / estimation (non-path-building)

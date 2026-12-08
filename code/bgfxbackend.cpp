@@ -22,7 +22,10 @@
 #include "bgfxdevicelost.h"
 #include "frameprof.h"
 #include "frameticket.h"
+#include "gamedirs.h"
 #include "mainthread.h"
+#include "opents_build.h"
+#include "psocache.h"
 #include "renderthread.h"
 
 #include "cloudnoise.h"
@@ -51,6 +54,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -58,6 +62,7 @@
 #include <malloc.h>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 static const bgfx::EmbeddedShader _EmbeddedShaders[] = {
@@ -446,6 +451,69 @@ struct BackendVertex
 };
 
 
+static PsoDiskCache _PsoCache;
+
+static void Init_Pso_Cache(void)
+{
+	std::string root = User_Directory_Name();
+	if (!root.empty()) {
+		root += "Cache\\pso";
+	} else {
+		char local_app_data[MAX_PATH] = {};
+		DWORD const len = GetEnvironmentVariableA("LOCALAPPDATA", local_app_data, sizeof(local_app_data));
+		if (len == 0 || len >= sizeof(local_app_data)) {
+			return;
+		}
+		root = std::string(local_app_data) + "\\OpenTS\\Cache\\pso";
+	}
+
+	bgfx::RendererType::Enum const rtype = bgfx::getRendererType();
+	if (rtype != bgfx::RendererType::Direct3D12 && rtype != bgfx::RendererType::Vulkan) {
+		return;
+	}
+	bgfx::Caps const * caps = bgfx::getCaps();
+	uint16_t const vendor_id = caps != nullptr ? caps->vendorId : 0;
+	uint16_t const device_id = caps != nullptr ? caps->deviceId : 0;
+	char const * renderer_name = bgfx::getRendererName(rtype);
+	char const * arch_name = (sizeof(void *) == 8) ? "x64" : "x86";
+#ifdef OPENTS_TREE_DIGEST
+	char const * tree_digest = OPENTS_TREE_DIGEST;
+#else
+	char const * tree_digest = "00000000";
+#endif
+	char scope[192];
+	std::snprintf(
+		scope,
+		sizeof(scope),
+		"%s_%s_%04x_%04x_%s_%s_%s",
+		renderer_name != nullptr ? renderer_name : "unknown",
+		arch_name,
+		static_cast<unsigned>(vendor_id),
+		static_cast<unsigned>(device_id),
+		OPENTS_VERSION,
+		OPENTS_COMMIT,
+		tree_digest);
+
+	if (_PsoCache.Initialize(root, scope)) {
+		DebugString("Renderer: PSO disk cache %s (%u cached)\n",
+			_PsoCache.Cache_Directory().c_str(),
+			_PsoCache.Entry_Count());
+	}
+}
+
+static void Shutdown_Pso_Cache(void)
+{
+	if (_PsoCache.Is_Initialized()) {
+		DebugString("Renderer: PSO cache stats (entries=%u, hits=%llu, misses=%llu, writes=%llu)\n",
+			_PsoCache.Entry_Count(),
+			static_cast<unsigned long long>(_PsoCache.Hit_Count()),
+			static_cast<unsigned long long>(_PsoCache.Miss_Count()),
+			static_cast<unsigned long long>(_PsoCache.Write_Count()));
+	}
+	_PsoCache.Shutdown();
+}
+
+
 // bgfx reports lost devices and shader failures through this rather than a return code,
 // so the engine would otherwise present to a black window with no explanation.
 class BackendCallback : public bgfx::CallbackI
@@ -509,9 +577,9 @@ class BackendCallback : public bgfx::CallbackI
 		virtual void profilerBegin(const char *, uint32_t, const char *, uint16_t) override {}
 		virtual void profilerBeginLiteral(const char *, uint32_t, const char *, uint16_t) override {}
 		virtual void profilerEnd(void) override {}
-		virtual uint32_t cacheReadSize(uint64_t) override { return(0); }
-		virtual bool cacheRead(uint64_t, void *, uint32_t) override { return(false); }
-		virtual void cacheWrite(uint64_t, const void *, uint32_t) override {}
+		virtual uint32_t cacheReadSize(uint64_t id) override { return(_PsoCache.Read_Size(id)); }
+		virtual bool cacheRead(uint64_t id, void * data, uint32_t size) override { return(_PsoCache.Read(id, data, size)); }
+		virtual void cacheWrite(uint64_t id, const void * data, uint32_t size) override { _PsoCache.Write(id, data, size); }
 		virtual void screenShot(const char * filepath, uint32_t width, uint32_t height, uint32_t pitch, bgfx::TextureFormat::Enum format, const void * data, uint32_t size, bool yflip) override;
 		virtual void captureBegin(uint32_t, uint32_t, uint32_t, bgfx::TextureFormat::Enum, bool) override {}
 		virtual void captureEnd(void) override {}
@@ -540,115 +608,104 @@ struct CompletedScreenshotResult
 	std::string DisplayName;
 };
 
-// Bench only: screenshots are written at the backbuffer's full size instead of halved.
-static bool _ShotFull = false;
-
-void Backend_Set_Screenshot_Full(bool full)
-{
-	_ShotFull = full;
-}
-
 // Requests wait here in order for the callback, which runs on the render thread when there is one.
 static FrameTicket::RequestQueue<ScreenshotCropType> _Screenshots;
 static std::mutex _ScreenshotStatusLock;
 static std::vector<std::string> _PendingScreenshotPaths;
 static std::deque<CompletedScreenshotResult> _CompletedScreenshots;
+// Guarded by _ScreenshotStatusLock: written on the API thread, read in BackendCallback::screenShot.
+static bool _ShotFull = false;
+// API-thread only: bgfx::requestScreenShot silently drops a second request on the same framebuffer
+// within one submit frame, so mirror that constraint here to keep _Screenshots in lockstep.
+static bool _ScreenshotQueuedInSubmit = false;
 
-
-void BackendCallback::screenShot(const char * filepath, uint32_t width, uint32_t height, uint32_t pitch, bgfx::TextureFormat::Enum format, const void * data, uint32_t, bool yflip)
+void Backend_Set_Screenshot_Full(bool full)
 {
-	// Every request is answered, however the callback ends, so Backend_Wait_Screenshots is released.
-	ScreenshotCropType crop = {};
-	_Screenshots.Take(crop);
-	bool write_ok = false;
-	struct Done {
-		ScreenshotCropType const & Crop;
-		bool const & Ok;
-		~Done(void)
-		{
-			{
-				std::lock_guard<std::mutex> lock(_ScreenshotStatusLock);
-				if (!Crop.FullPath.empty()) {
-					auto it = std::find(_PendingScreenshotPaths.begin(), _PendingScreenshotPaths.end(), Crop.FullPath);
-					if (it != _PendingScreenshotPaths.end()) {
-						_PendingScreenshotPaths.erase(it);
-					}
-				}
-				if (Crop.ReportHud) {
-					_CompletedScreenshots.push_back({Ok, Crop.DisplayName});
-				}
+	std::lock_guard<std::mutex> lock(_ScreenshotStatusLock);
+	_ShotFull = full;
+}
+
+struct ScreenshotWriteJob
+{
+	ScreenshotCropType Crop;
+	std::string FilePath;
+	int Width = 0;
+	int Height = 0;
+	bool Bgra = true;
+	bool Png = false;
+	bool Jpeg = false;
+	int Step = 1;
+	std::vector<uint8_t> Pixels;
+};
+
+static std::mutex _ScreenshotWriterLock;
+static std::condition_variable _ScreenshotWriterCv;
+static std::deque<ScreenshotWriteJob> _ScreenshotWriteQueue;
+static bool _ScreenshotWriterRunning = false;
+static bool _ScreenshotWriterStop = false;
+static bool _ScreenshotWriterBusy = false;
+static std::thread _ScreenshotWriterThread;
+
+static void Complete_Screenshot_Status(ScreenshotCropType const & crop, bool ok)
+{
+	{
+		std::lock_guard<std::mutex> lock(_ScreenshotStatusLock);
+		if (!crop.FullPath.empty()) {
+			auto it = std::find(_PendingScreenshotPaths.begin(), _PendingScreenshotPaths.end(), crop.FullPath);
+			if (it != _PendingScreenshotPaths.end()) {
+				_PendingScreenshotPaths.erase(it);
 			}
-			_Screenshots.Finish();
 		}
-	} done{crop, write_ok};
-
-	if (filepath == NULL || data == NULL || width == 0 || height == 0) {
-		return;
+		if (crop.ReportHud) {
+			_CompletedScreenshots.push_back({ok, crop.DisplayName});
+		}
 	}
+	_Screenshots.Finish();
+}
 
-	bool bgra = (format == bgfx::TextureFormat::BGRA8);
-	if (!bgra && format != bgfx::TextureFormat::RGBA8) {
-		DebugString("Screenshot skipped: unsupported backbuffer format %d\n", (int)format);
-		return;
+static bool Write_Screenshot_Job(ScreenshotWriteJob const & job)
+{
+	int const outwidth = job.Width / job.Step;
+	int const outheight = job.Height / job.Step;
+	if (outwidth <= 0 || outheight <= 0 || job.FilePath.empty() || job.Pixels.empty()) {
+		return(false);
 	}
-
-	if (crop.FrameWidth <= 0 || crop.FrameHeight <= 0 || crop.Width <= 0 || crop.Height <= 0) {
-		crop.X = 0;
-		crop.Y = 0;
-		crop.Width = (int)width;
-		crop.Height = (int)height;
-		crop.FrameWidth = (int)width;
-		crop.FrameHeight = (int)height;
-	}
-
-	float scalex = (float)width / crop.FrameWidth;
-	float scaley = (float)height / crop.FrameHeight;
-	int left = std::clamp((int)(crop.X * scalex), 0, (int)width - 2);
-	int top = std::clamp((int)(crop.Y * scaley), 0, (int)height - 2);
-	int cropwidth = std::clamp((int)(crop.Width * scalex), 2, (int)width - left);
-	int cropheight = std::clamp((int)(crop.Height * scaley), 2, (int)height - top);
-
-	// .PNG requests always capture at full native backbuffer resolution; .JPG/.BMP follow _ShotFull.
-	size_t const length = strlen(filepath);
-	bool const png = length > 4 && _stricmp(filepath + length - 4, ".PNG") == 0;
-	bool const jpeg = !png && length > 4 && _stricmp(filepath + length - 4, ".JPG") == 0;
-	int const step = (_ShotFull || png) ? 1 : 2;
-	int outwidth = cropwidth / step;
-	int outheight = cropheight / step;
-	int outpitch = (outwidth * 3 + 3) & ~3;
+	int const outpitch = (outwidth * 3 + 3) & ~3;
 
 	// Rows are 24-bit BGR, top-down, with each row padded to four bytes.
 	std::vector<uint8_t> image((size_t)outpitch * outheight, 0);
 
-	uint8_t const * pixels = (uint8_t const *)data;
-	int red = bgra ? 2 : 0;
-	int blue = bgra ? 0 : 2;
+	uint8_t const * pixels = job.Pixels.data();
+	size_t const src_pitch = (size_t)job.Width * 4u;
+	int const red = job.Bgra ? 2 : 0;
+	int const blue = job.Bgra ? 0 : 2;
+	int const area = job.Step * job.Step;
 
 	for (int y = 0; y < outheight; y++) {
 		uint8_t * row = image.data() + (size_t)y * outpitch;
 		for (int x = 0; x < outwidth; x++) {
 			int sum[3] = {0, 0, 0};
-			for (int sy = 0; sy < step; sy++) {
-				int sourcey = top + y * step + sy;
-				if (yflip) sourcey = (int)height - 1 - sourcey;
-				uint8_t const * source = pixels + (size_t)sourcey * pitch + (size_t)(left + x * step) * 4;
-				for (int sx = 0; sx < step; sx++) {
+			for (int sy = 0; sy < job.Step; sy++) {
+				uint8_t const * source = pixels + (size_t)(y * job.Step + sy) * src_pitch + (size_t)(x * job.Step) * 4u;
+				for (int sx = 0; sx < job.Step; sx++) {
 					sum[0] += source[sx * 4 + blue];
 					sum[1] += source[sx * 4 + 1];
 					sum[2] += source[sx * 4 + red];
 				}
 			}
-			row[x * 3 + 0] = (uint8_t)(sum[0] / (step * step));
-			row[x * 3 + 1] = (uint8_t)(sum[1] / (step * step));
-			row[x * 3 + 2] = (uint8_t)(sum[2] / (step * step));
+			row[x * 3 + 0] = (uint8_t)(sum[0] / area);
+			row[x * 3 + 1] = (uint8_t)(sum[1] / area);
+			row[x * 3 + 2] = (uint8_t)(sum[2] / area);
 		}
 	}
 
-	if (png) {
-		write_ok = Image_Write_Png(filepath, outwidth, outheight, image.data(), outpitch);
-	} else if (jpeg) {
-		write_ok = Image_Write_Jpeg(filepath, outwidth, outheight, image.data(), outpitch, 88);
-	} else if (FILE * file = fopen(filepath, "wb")) {
+	if (job.Png) {
+		return(Image_Write_Png(job.FilePath.c_str(), outwidth, outheight, image.data(), outpitch));
+	}
+	if (job.Jpeg) {
+		return(Image_Write_Jpeg(job.FilePath.c_str(), outwidth, outheight, image.data(), outpitch, 88));
+	}
+	if (FILE * file = fopen(job.FilePath.c_str(), "wb")) {
 		// A 14-byte file header and a 40-byte BITMAPINFOHEADER, little-endian, top-down rows.
 		uint8_t header[54] = {};
 		auto put = [&header](int offset, uint32_t value, int bytes) {
@@ -669,10 +726,161 @@ void BackendCallback::screenShot(const char * filepath, uint32_t width, uint32_t
 			wrote = false;
 		}
 		if (!wrote) {
-			DeleteFileA(filepath);
+			DeleteFileA(job.FilePath.c_str());
 		}
-		write_ok = wrote;
+		return(wrote);
 	}
+	return(false);
+}
+
+static void Screenshot_Writer_Main(void)
+{
+	for (;;) {
+		ScreenshotWriteJob job;
+		{
+			std::unique_lock<std::mutex> lock(_ScreenshotWriterLock);
+			_ScreenshotWriterCv.wait(lock, [] {
+				return(!_ScreenshotWriteQueue.empty() || _ScreenshotWriterStop);
+			});
+			if (_ScreenshotWriteQueue.empty() && _ScreenshotWriterStop) {
+				break;
+			}
+			job = std::move(_ScreenshotWriteQueue.front());
+			_ScreenshotWriteQueue.pop_front();
+			_ScreenshotWriterBusy = true;
+		}
+		bool const write_ok = Write_Screenshot_Job(job);
+		Complete_Screenshot_Status(job.Crop, write_ok);
+		{
+			std::lock_guard<std::mutex> lock(_ScreenshotWriterLock);
+			_ScreenshotWriterBusy = false;
+		}
+		_ScreenshotWriterCv.notify_all();
+	}
+}
+
+static void Enqueue_Screenshot_Job(ScreenshotWriteJob && job)
+{
+	std::lock_guard<std::mutex> lock(_ScreenshotWriterLock);
+	if (!_ScreenshotWriterRunning) {
+		_ScreenshotWriterStop = false;
+		_ScreenshotWriterThread = std::thread(Screenshot_Writer_Main);
+		_ScreenshotWriterRunning = true;
+	}
+	_ScreenshotWriteQueue.push_back(std::move(job));
+	_ScreenshotWriterCv.notify_one();
+}
+
+static void Drain_Screenshot_Writer(void)
+{
+	std::unique_lock<std::mutex> lock(_ScreenshotWriterLock);
+	if (!_ScreenshotWriterRunning) {
+		return;
+	}
+	_ScreenshotWriterCv.wait(lock, [] {
+		return(_ScreenshotWriteQueue.empty() && !_ScreenshotWriterBusy);
+	});
+}
+
+static void Stop_Screenshot_Writer(void)
+{
+	std::thread thread_to_join;
+	{
+		std::lock_guard<std::mutex> lock(_ScreenshotWriterLock);
+		if (!_ScreenshotWriterRunning) {
+			return;
+		}
+		_ScreenshotWriterStop = true;
+		thread_to_join = std::move(_ScreenshotWriterThread);
+		_ScreenshotWriterRunning = false;
+	}
+	_ScreenshotWriterCv.notify_all();
+	if (thread_to_join.joinable()) {
+		thread_to_join.join();
+	}
+	{
+		std::lock_guard<std::mutex> lock(_ScreenshotWriterLock);
+		_ScreenshotWriterStop = false;
+		_ScreenshotWriterBusy = false;
+	}
+}
+
+
+void BackendCallback::screenShot(const char * filepath, uint32_t width, uint32_t height, uint32_t pitch, bgfx::TextureFormat::Enum format, const void * data, uint32_t, bool yflip)
+{
+	// Every request is answered, however the callback ends, so Backend_Wait_Screenshots is released.
+	ScreenshotCropType crop = {};
+	_Screenshots.Take(crop);
+
+	if (filepath == NULL || filepath[0] == '\0' || data == NULL || width < 2 || height < 2 || pitch < width * 4) {
+		Complete_Screenshot_Status(crop, false);
+		return;
+	}
+
+	bool const bgra = (format == bgfx::TextureFormat::BGRA8);
+	if (!bgra && format != bgfx::TextureFormat::RGBA8) {
+		DebugString("Screenshot skipped: unsupported backbuffer format %d\n", (int)format);
+		Complete_Screenshot_Status(crop, false);
+		return;
+	}
+
+	if (crop.FrameWidth <= 0 || crop.FrameHeight <= 0 || crop.Width <= 0 || crop.Height <= 0) {
+		crop.X = 0;
+		crop.Y = 0;
+		crop.Width = (int)width;
+		crop.Height = (int)height;
+		crop.FrameWidth = (int)width;
+		crop.FrameHeight = (int)height;
+	}
+
+	float const scalex = (float)width / crop.FrameWidth;
+	float const scaley = (float)height / crop.FrameHeight;
+	int const left = std::clamp((int)(crop.X * scalex), 0, (int)width - 2);
+	int const top = std::clamp((int)(crop.Y * scaley), 0, (int)height - 2);
+	int const cropwidth = std::clamp((int)(crop.Width * scalex), 2, (int)width - left);
+	int const cropheight = std::clamp((int)(crop.Height * scaley), 2, (int)height - top);
+
+	// .PNG requests always capture at full native backbuffer resolution; .JPG/.BMP follow _ShotFull.
+	size_t const length = strlen(filepath);
+	bool const png = length > 4 && _stricmp(filepath + length - 4, ".PNG") == 0;
+	bool const jpeg = !png && length > 4 && _stricmp(filepath + length - 4, ".JPG") == 0;
+	int step = 2;
+	{
+		std::lock_guard<std::mutex> lock(_ScreenshotStatusLock);
+		step = (_ShotFull || png) ? 1 : 2;
+	}
+	if ((cropwidth / step) <= 0 || (cropheight / step) <= 0) {
+		Complete_Screenshot_Status(crop, false);
+		return;
+	}
+
+	// Copy only the raw cropped pixels off the mapped GPU readback buffer so the render thread
+	// unmaps and returns from bgfx::frame() immediately while encoding/disk I/O run asynchronously.
+	ScreenshotWriteJob job;
+	job.Crop = std::move(crop);
+	job.FilePath = filepath;
+	job.Width = cropwidth;
+	job.Height = cropheight;
+	job.Bgra = bgra;
+	job.Png = png;
+	job.Jpeg = jpeg;
+	job.Step = step;
+
+	size_t const row_bytes = (size_t)cropwidth * 4u;
+	job.Pixels.resize(row_bytes * (size_t)cropheight);
+	uint8_t const * src_pixels = static_cast<uint8_t const *>(data);
+	for (int y = 0; y < cropheight; ++y) {
+		int sourcey = top + y;
+		if (yflip) {
+			sourcey = (int)height - 1 - sourcey;
+		}
+		std::memcpy(
+			job.Pixels.data() + (size_t)y * row_bytes,
+			src_pixels + (size_t)sourcey * pitch + (size_t)left * 4u,
+			row_bytes);
+	}
+
+	Enqueue_Screenshot_Job(std::move(job));
 }
 
 
@@ -713,6 +921,10 @@ void Backend_Request_Screenshot(char const * path, int x, int y, int width, int 
 	}
 
 	API_THREAD_ASSERT("Backend_Request_Screenshot");
+	if (_DrawableWidth <= 0 || _DrawableHeight <= 0 || _ScreenshotQueuedInSubmit) {
+		return;
+	}
+	_ScreenshotQueuedInSubmit = true;
 	_Screenshots.Push({x, y, width, height, framewidth, frameheight, false, std::string(), path});
 	bgfx::requestScreenShot(BGFX_INVALID_HANDLE, path);
 }
@@ -725,6 +937,10 @@ bool Backend_Request_Screenshot_Report(char const * path, char const * display_n
 	}
 
 	API_THREAD_ASSERT("Backend_Request_Screenshot_Report");
+	if (_DrawableWidth <= 0 || _DrawableHeight <= 0 || _ScreenshotQueuedInSubmit) {
+		return(false);
+	}
+	_ScreenshotQueuedInSubmit = true;
 	{
 		std::lock_guard<std::mutex> lock(_ScreenshotStatusLock);
 		_PendingScreenshotPaths.push_back(path);
@@ -2870,6 +3086,7 @@ static bool Backend_Init_Internal(NativeWindow const & window, int drawablewidth
 	_InitWindow = window;
 	_InitRenderer = renderer;
 	_InitVSync = vsync;
+	_ScreenshotQueuedInSubmit = false;
 
 	// Either way bgfx is told before init that the application drives renderFrame, which stops it
 	// making a thread of its own. With the render thread the first call is made on that thread; without
@@ -2926,6 +3143,8 @@ static bool Backend_Init_Internal(NativeWindow const & window, int drawablewidth
 		return(false);
 	}
 
+	Init_Pso_Cache();
+
 	_VertexLayout.begin()
 		.add(bgfx::Attrib::Position, 2, bgfx::AttribType::Float)
 		.add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
@@ -2939,6 +3158,7 @@ static bool Backend_Init_Internal(NativeWindow const & window, int drawablewidth
 	if (!bgfx::isValid(vertexshader) || !bgfx::isValid(fragmentshader)) {
 		bgfx::shutdown();
 		Stop_Render_Thread();
+		Shutdown_Pso_Cache();
 		return(false);
 	}
 
@@ -2948,6 +3168,7 @@ static bool Backend_Init_Internal(NativeWindow const & window, int drawablewidth
 	if (!bgfx::isValid(_Program) || !bgfx::isValid(_TextureSampler)) {
 		bgfx::shutdown();
 		Stop_Render_Thread();
+		Shutdown_Pso_Cache();
 		return(false);
 	}
 
@@ -3131,7 +3352,10 @@ void Backend_Shutdown(void)
 	// Runs the frames still in flight; a request still unanswered after it will never be answered.
 	bgfx::shutdown();
 	Stop_Render_Thread();
+	Stop_Screenshot_Writer();
 	Abandon_Pending_Screenshots(false);
+	_ScreenshotQueuedInSubmit = false;
+	Shutdown_Pso_Cache();
 
 	_FrameWidth = 0;
 	_FrameHeight = 0;
@@ -4012,6 +4236,7 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 	// Logging only (gpu_frametime_investigation.md question 1): time spent in bgfx::frame().
 	auto const frame_call_start = std::chrono::steady_clock::now();
 	uint32_t const completed_frame = bgfx::frame();
+	_ScreenshotQueuedInSubmit = false;
 	_FrameCallMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frame_call_start).count();
 	FrameProf::Add_Since(FrameProf::S_Bgfx_Frame, frame_call_start);
 	if (_RenderThreadOn) {
@@ -4038,6 +4263,7 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 			lost_message = "Renderer device lost; bgfx switched to Noop";
 		}
 		DebugString("%s\n", lost_message.c_str());
+		Drain_Screenshot_Writer();
 		Abandon_Pending_Screenshots(true);
 		uint64_t const now_ms = static_cast<uint64_t>(
 			std::chrono::duration_cast<std::chrono::milliseconds>(frame_call_start.time_since_epoch()).count());

@@ -1,6 +1,6 @@
 {
  "format": "sun-sound-assignments/1",
- "saved": "2026-12-06T14:10:06",
+ "saved": "2026-12-07T21:41:02",
  "items": {
   "type:4TNK": {
    "kind": "vehicle",
@@ -239,7 +239,6 @@
      "voiceset:GDI_Officer",
      "voiceset:GDI_Elite",
      "voiceset:GDI_Elite",
-     "voiceset:TW_GDI_Rifleman",
      "voiceset:Nod_Soldier",
      "voiceset:Nod_Soldier",
      "voiceset:Nod_Elite"
@@ -341,8 +340,8 @@
    }
   },
   "type:FIREHAWK": {
-   "kind": "?",
-   "name": "",
+   "kind": "aircraft",
+   "name": "Firehawk",
    "note": "HTOL GDI strike fighter (GAAIRS)",
    "done": false,
    "slots": {
@@ -1170,6 +1169,10 @@
   }
  },
  "excluded_clips": {
+  "GDI_A10Pilot": [
+   "mx0_a10_113.wav",
+   "mx0_a10_114.wav"
+  ],
   "Nod_Elite": [
    "m00bgcc_kill0022i1nemg.wav",
    "m00geen_kiam0008i1nemg.wav",

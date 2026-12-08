@@ -11,7 +11,11 @@
 
 #include "unitindlogic.h"
 
+#include <cmath>
 #include <cstdio>
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
 
 using namespace UnitIndLogic;
 
@@ -148,6 +152,101 @@ int main()
 	char const * dos = "A\r\nB";
 	Check(Line_Of(dos, 1, start, length) && start == 3 && length == 1, "a CR LF pair is one break");
 	Check(Tidy_Readout("Power = 191") == "Power: 191" && Tidy_Readout("Drain") == "Drain", "the equals sign becomes a colon");
+
+	// Bar_Acquire: 3,500+ simultaneous active units retain damage-ghost state without thrashing.
+	{
+		std::unordered_map<std::uintptr_t, BarState> bars;
+		for (std::uintptr_t id = 1; id <= 3500; id++) {
+			BarState & st = Bar_Acquire(bars, id, 1000u);
+			Bar_Update(st, 1.0f, 1000u);
+		}
+		Check(bars.size() == 3500, "3500 simultaneous bars are all retained without clearing");
+
+		// Damage unit #1 and #3500 on frame 2, verify ghost state survives across subsequent frames.
+		Bar_Update(Bar_Acquire(bars, (std::uintptr_t)1, 1016u), 0.4f, 1016u);
+		Bar_Update(Bar_Acquire(bars, (std::uintptr_t)3500, 1016u), 0.3f, 1016u);
+		for (std::uintptr_t id = 2; id < 3500; id++) {
+			Bar_Update(Bar_Acquire(bars, id, 1016u), 1.0f, 1016u);
+		}
+		Check(bars.size() == 3500 && bars[1].Ghost == 1.0f && bars[1].Shown == 0.4f
+			&& bars[3500].Ghost == 1.0f && bars[3500].Shown == 0.3f,
+			"damage-ghost state is preserved across >2048 active units");
+	}
+
+	// Bar_Acquire: stale sweep and bounded eviction when exceeding cap.
+	{
+		std::unordered_map<std::uintptr_t, BarState> bars;
+		size_t const test_cap = 16;
+		for (std::uintptr_t id = 1; id <= 8; id++) {
+			BarState & st = Bar_Acquire(bars, id, 100u, test_cap);
+			Bar_Update(st, 1.0f, 100u);
+		}
+		for (std::uintptr_t id = 9; id <= 16; id++) {
+			BarState & st = Bar_Acquire(bars, id, 4000u, test_cap);
+			Bar_Update(st, 0.5f, 4000u);
+		}
+		// At t = 4000, ids 1..8 have age 3900 > BAR_STALE_MS (3000) and should be swept before inserting id 17.
+		BarState & fresh = Bar_Acquire(bars, (std::uintptr_t)17, 4000u, test_cap);
+		Bar_Update(fresh, 0.8f, 4000u);
+		Check(bars.size() == 9 && bars.find(1) == bars.end() && bars.find(9) != bars.end() && bars.find(17) != bars.end(),
+			"stale bars are swept on cap while recent active bars stay");
+
+		// Fill to test_cap with active entries and verify bounded eviction keeps newest entries.
+		for (std::uintptr_t id = 18; id <= 24; id++) {
+			BarState & st = Bar_Acquire(bars, id, 4100u + (unsigned)id, test_cap);
+			Bar_Update(st, 0.9f, 4100u + (unsigned)id);
+		}
+		Check(bars.size() == test_cap, "active bars reach test cap cleanly");
+		BarState & extra = Bar_Acquire(bars, (std::uintptr_t)100, 4200u, test_cap);
+		Bar_Update(extra, 1.0f, 4200u);
+		Check(bars.size() < test_cap && bars.find(100) != bars.end() && bars.find(24) != bars.end(),
+			"exceeding active cap evicts oldest fraction without wiping recent entries");
+
+		// Unsigned 32-bit wraparound: pre-wrap entries (near UINT32_MAX) are older than post-wrap entries (near 100).
+		std::unordered_map<std::uintptr_t, BarState> wrap_bars;
+		for (std::uintptr_t id = 1; id <= 4; id++) {
+			unsigned const ts = 0xFFFFF800u + static_cast<unsigned>(id * 10u);
+			BarState & st = Bar_Acquire(wrap_bars, id, ts, 8);
+			Bar_Update(st, 0.5f, ts);
+		}
+		for (std::uintptr_t id = 5; id <= 8; id++) {
+			unsigned const ts = 100u + static_cast<unsigned>(id * 10u);
+			BarState & st = Bar_Acquire(wrap_bars, id, ts, 8);
+			Bar_Update(st, 0.5f, ts);
+		}
+		BarState & newest = Bar_Acquire(wrap_bars, (std::uintptr_t)99, 250u, 8);
+		Bar_Update(newest, 1.0f, 250u);
+		Check(wrap_bars.find(99) != wrap_bars.end() && wrap_bars.find(8) != wrap_bars.end() && wrap_bars.find(1) == wrap_bars.end(),
+			"active cap eviction across 32-bit timestamp wraparound evicts oldest pre-wrap bars");
+	}
+
+	// Coalesce_Text_Runs: pixel-exact equivalence between coalesced runs and per-pixel alpha/color output.
+	{
+		int const w = 8, h = 2;
+		std::vector<uint32_t> fill(w * h, 0);
+		std::vector<uint32_t> edge(w * h, 0);
+		// Row 0: 4 solid fill pixels (x=1..4), 1 edge pixel (x=5).
+		for (int x = 1; x <= 4; x++) fill[x] = 0xFFu;
+		edge[5] = 0x80u;
+		// Row 1: 2 fill pixels (x=0..1), gap (x=2), 3 fill pixels (x=3..5).
+		fill[w + 0] = 0xFFu;
+		fill[w + 1] = 0xFFu;
+		fill[w + 3] = 0xFFu;
+		fill[w + 4] = 0xFFu;
+		fill[w + 5] = 0xFFu;
+
+		std::vector<TextRun> runs;
+		Coalesce_Text_Runs(fill.data(), edge.data(), w, h, 1.0f, 0.5f, 0.25f, 0.0f, 0.0f, 0.0f, runs);
+		// Expect 4 runs total: row 0 [1..5) + [5..6), row 1 [0..2) + [3..6).
+		bool exact = runs.size() == 4
+			&& runs[0].X == 1 && runs[0].Y == 0 && runs[0].Width == 4
+			&& runs[1].X == 5 && runs[1].Y == 0 && runs[1].Width == 1
+			&& runs[2].X == 0 && runs[2].Y == 1 && runs[2].Width == 2
+			&& runs[3].X == 3 && runs[3].Y == 1 && runs[3].Width == 3
+			&& std::fabs(runs[0].R - 1.0f) < 0.001f && std::fabs(runs[0].G - 0.5f) < 0.001f
+			&& std::fabs(runs[0].B - 0.25f) < 0.001f && std::fabs(runs[0].A - 1.0f) < 0.001f;
+		Check(exact, "text run coalescing merges identical horizontal pixels cleanly");
+	}
 
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);

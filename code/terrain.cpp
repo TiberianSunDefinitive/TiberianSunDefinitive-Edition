@@ -88,6 +88,7 @@
 #include "tactical.h"
 #include "terrtype.h"
 #include "tiberium.h"
+#include "wallsight.h"
 #include "tibflora.h"
 #include "tracker.h"
 #include "warhead.h"
@@ -1065,6 +1066,7 @@ bool TerrainClass::Unlimbo(Coord const & coord, Dir256 dir)
 		if (Class->IsTiberiumSpawn) {
 			Map[coord].Overlay = OVERLAY_NONE;
 			Map[coord].OverlayData = 0;
+			WallSight::Sync_Cell(cell);
 		}
 		return(true);
 	}

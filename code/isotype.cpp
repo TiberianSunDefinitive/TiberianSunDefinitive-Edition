@@ -1760,7 +1760,11 @@ int IsometricTileTypeClass::Load_Tile_Data(bool invalidate, void * mix_streams_p
 	Build_Preview_Tiles();
 
 	if (invalidate) {
-		GpuTerrain_Invalidate_Theater();
+		if (had_image) {
+			GpuTerrain_Invalidate_Theater();
+		} else {
+			GpuTerrain_On_Tile_Loaded(int(HeapID));
+		}
 	}
 
 	return(size);

@@ -757,6 +757,7 @@ void GpuTerrain_Set_Debug_View(int mode);
 void GpuTerrain_Set_Blend_Tuning(float const * values, int count);
 void GpuTerrain_Invalidate_Drawers(void);
 void GpuTerrain_Invalidate_Theater(void);
+void GpuTerrain_On_Tile_Loaded(int tile_index);
 void GpuTerrain_Prepare_Tactical(GpuTerrainView const & view);
 // The frame's sun shadow on the ground (docs/gpu_lighting.md section 27); off clears it. Taken by the next ground draw.
 void GpuTerrain_Set_Sun_Shadow(SunShadow::State const & state);
