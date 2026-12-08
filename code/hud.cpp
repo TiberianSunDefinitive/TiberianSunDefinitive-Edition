@@ -778,8 +778,7 @@ struct TxEndLogoCache
 	uint32_t Tint = 0u;
 	int Width = 0;
 	int Height = 0;
-	std::vector<uint32_t> Pixels;
-	std::vector<uint32_t> EdgeRow;	// Per-row average opaque RGB + max alpha for edge-on 3D rim.
+	std::vector<float> Prefix;		// Row-wise premultiplied RGBA prefix sums: (Width + 1) * 4 floats per row.
 };
 TxEndLogoCache _TxLogo;
 unsigned _TxEndedAt = 0;
@@ -10067,48 +10066,46 @@ void Tx_Caption(VQHandle * handle)
 
 /// <summary>
 /// Loads and caches the player's high-res faction emblem PNG (Shell\GDI.PNG or Shell\NOD.PNG)
-/// as straight-alpha ARGB32 pixels (with optional house-colour tint) for 3D spinning playback
-/// in the end-of-transmission PiP window.
+/// as row-wise premultiplied-alpha RGBA prefix sums (with optional house-colour tint) for
+/// artifact-free 2D area-filtered horizontal spin in the end-of-transmission PiP window.
 /// </summary>
 void Tx_Load_End_Logo(void)
 {
 	int const side = Player_Is_Nod() ? 1 : 0;
 	uint32_t const tint = Logo_Tint(PlayerPtr);
-	if (_TxLogo.Side == side && _TxLogo.Tint == tint && !_TxLogo.Pixels.empty()) {
+	if (_TxLogo.Side == side && _TxLogo.Tint == tint && !_TxLogo.Prefix.empty()) {
 		return;
 	}
 	_TxLogo.Side = side;
 	_TxLogo.Tint = tint;
 	_TxLogo.Width = 0;
 	_TxLogo.Height = 0;
-	_TxLogo.Pixels.clear();
-	_TxLogo.EdgeRow.clear();
+	_TxLogo.Prefix.clear();
 
-	if (!Shell_Load_Image_ARGB(side ? "NOD.PNG" : "GDI.PNG", 256, _TxLogo.Width, _TxLogo.Height, _TxLogo.Pixels, tint)) {
+	std::vector<uint32_t> pixels;
+	if (!Shell_Load_Image_ARGB(side ? "NOD.PNG" : "GDI.PNG", 256, _TxLogo.Width, _TxLogo.Height, pixels, tint)) {
 		return;
 	}
 	int const w = _TxLogo.Width;
 	int const h = _TxLogo.Height;
-	_TxLogo.EdgeRow.assign((size_t)h, 0u);
+	size_t const stride = (size_t)(w + 1) * 4u;
+	_TxLogo.Prefix.assign((size_t)h * stride, 0.0f);
 	for (int y = 0; y < h; y++) {
-		unsigned max_a = 0u;
-		uint64_t sum_r = 0u, sum_g = 0u, sum_b = 0u, sum_w = 0u;
-		uint32_t const * row = _TxLogo.Pixels.data() + (size_t)y * (size_t)w;
+		uint32_t const * src = pixels.data() + (size_t)y * (size_t)w;
+		float * dst = _TxLogo.Prefix.data() + (size_t)y * stride;
+		float sr = 0.0f, sg = 0.0f, sb = 0.0f, sa = 0.0f;
 		for (int x = 0; x < w; x++) {
-			unsigned const a = (row[x] >> 24) & 0xFFu;
-			if (a > max_a) max_a = a;
-			if (a >= 32u) {
-				sum_r += (uint64_t)((row[x] >> 16) & 0xFFu) * a;
-				sum_g += (uint64_t)((row[x] >> 8) & 0xFFu) * a;
-				sum_b += (uint64_t)(row[x] & 0xFFu) * a;
-				sum_w += a;
-			}
-		}
-		if (sum_w > 0u) {
-			unsigned const r = (unsigned)std::min<uint64_t>(255u, sum_r / sum_w);
-			unsigned const g = (unsigned)std::min<uint64_t>(255u, sum_g / sum_w);
-			unsigned const b = (unsigned)std::min<uint64_t>(255u, sum_b / sum_w);
-			_TxLogo.EdgeRow[(size_t)y] = (max_a << 24) | (r << 16) | (g << 8) | b;
+			uint32_t const px = src[x];
+			float const a = (float)((px >> 24) & 0xFFu) * (1.0f / 255.0f);
+			sr += (float)((px >> 16) & 0xFFu) * a;
+			sg += (float)((px >> 8) & 0xFFu) * a;
+			sb += (float)(px & 0xFFu) * a;
+			sa += a;
+			size_t const o = (size_t)(x + 1) * 4u;
+			dst[o + 0] = sr;
+			dst[o + 1] = sg;
+			dst[o + 2] = sb;
+			dst[o + 3] = sa;
 		}
 	}
 }
@@ -10116,9 +10113,9 @@ void Tx_Load_End_Logo(void)
 
 /// <summary>
 /// Draws the end-of-transmission screen into _TxMovieRect on _TxGadget.Image: dark CRT background,
-/// faction-colored perspective wireframe grid, the player's faction PNG emblem spinning in 3D
-/// around the vertical Y-axis with metallic rim extrusion and sweeping specular sheen,
-/// and CRT scanlines when Options.MenuScanlines is enabled.
+/// faction-colored perspective wireframe grid, the player's faction PNG emblem spinning smoothly
+/// in 2D around the vertical axis with exact area-box filtering, and CRT scanlines when
+/// Options.MenuScanlines is enabled.
 /// </summary>
 void Tx_Draw_End_Logo(unsigned now)
 {
@@ -10186,7 +10183,7 @@ void Tx_Draw_End_Logo(unsigned now)
 	_Over->Line(fw - m, fh - m - tick, fw - m, fh - m, tw, grid_col, 150);
 
 	// Fallback static vector glyph when the Shell PNG is unavailable.
-	if (_TxLogo.Pixels.empty()) {
+	if (_TxLogo.Prefix.empty()) {
 		float const sz = std::min(fw, fh) * 0.45f;
 		bool const nod = Player_Is_Nod();
 		if (!_Over->Draw_Image(nod ? "NOD.PNG" : "GDI.PNG", cx - sz * 0.5f, cy - sz * 0.5f, sz, sz, 255, Logo_Tint(PlayerPtr))) {
@@ -10203,21 +10200,22 @@ void Tx_Draw_End_Logo(unsigned now)
 		int const deststride = image->Stride();
 		bool const is565 = Shell_Surface_Is_565();
 
-		// Composite the faction PNG spinning in 3D around the vertical Y-axis with solid metallic rim
-		// extrusion and sweeping specular sheen (transparent over the perspective wireframe grid).
-		if (!_TxLogo.Pixels.empty() && _TxLogo.Width > 0 && _TxLogo.Height > 0) {
-			uint32_t const * src_px = _TxLogo.Pixels.data();
+		// Pure 2D orthographic Y-axis spin with exact premultiplied area-box resampling:
+		// smooth across every angle (0..360 deg), zero perspective singularities, zero slice ghosting,
+		// and continuous wraparound.
+		if (!_TxLogo.Prefix.empty() && _TxLogo.Width > 0 && _TxLogo.Height > 0) {
 			int const sw = _TxLogo.Width;
 			int const sh = _TxLogo.Height;
+			size_t const pstride = (size_t)(sw + 1) * 4u;
+			float const * pref = _TxLogo.Prefix.data();
 
-			float const elapsed_s = (float)(now - _TxEndedAt) * 0.001f;
-			float const theta = elapsed_s * 2.5132741f;	// Full 360-degree turn every 2.5 seconds.
+			static unsigned const SPIN_PERIOD_MS = 2600u;
+			unsigned const elapsed_ms = (now >= _TxEndedAt) ? (now - _TxEndedAt) : 0u;
+			float const theta = (float)(elapsed_ms % SPIN_PERIOD_MS) * (6.28318530718f / (float)SPIN_PERIOD_MS);
 			float const cos_t = cosf(theta);
-			float const sin_t = sinf(theta);
-			float const abs_cos = fabsf(cos_t);
-			float const face_sign = (cos_t >= 0.0f) ? 1.0f : -1.0f;
+			float const scale_x = fabsf(cos_t);
 
-			float draw_h = fh * 0.54f;
+			float draw_h = fh * 0.58f;
 			float draw_w = draw_h * (float)sw / (float)sh;
 			if (draw_w > fw * 0.72f) {
 				draw_w = fw * 0.72f;
@@ -10225,184 +10223,102 @@ void Tx_Draw_End_Logo(unsigned now)
 			}
 			float const half_w = std::max(8.0f, draw_w * 0.5f);
 			float const half_h = std::max(8.0f, draw_h * 0.5f);
-			float const inv_hw = 1.0f / half_w;
-			float const inv_hh = 1.0f / half_h;
-			float const cam_d = 3.2f;
-			float const inv_d = 1.0f / cam_d;
-			float const half_thick = 0.070f;
+			float const cur_hw = half_w * scale_x;
 
-			// Directional metallic lighting + sweeping specular sheen matching the turning angle.
-			float const n_x = face_sign * sin_t;
-			float const n_z = face_sign * cos_t;
-			float const ndotl = std::max(0.0f, n_x * 0.44f + n_z * 0.86f);
-			float const ndoth = std::max(0.0f, n_x * 0.233f + n_z * 0.963f);
-			float const face_diff = 0.64f + 0.48f * ndotl;
-			float const base_spec = powf(ndoth, 5.0f) * 0.34f;
-			float const sweep_u = -face_sign * sin_t * 1.05f;
+			if (cur_hw > 1.0e-4f) {
+				float const x_left = cx - cur_hw;
+				float const x_right = cx + cur_hw;
+				float const y_top = cy - half_h;
+				float const y_bot = cy + half_h;
+				int const px0 = std::clamp((int)floorf(x_left), 0, outw - 1);
+				int const px1 = std::clamp((int)ceilf(x_right) - 1, 0, outw - 1);
+				int const py0 = std::clamp((int)floorf(y_top), 0, outh - 1);
+				int const py1 = std::clamp((int)ceilf(y_bot) - 1, 0, outh - 1);
+				float const inv_2hw = 1.0f / (2.0f * cur_hw);
+				float const inv_2hh = 1.0f / (2.0f * half_h);
+				float const shade = 0.78f + 0.22f * cos_t * cos_t;
 
-			// Warm tinted sheen highlight (derived from faction/house accent blended toward white).
-			float const sheen_r = 145.0f + 0.43f * (float)((grid_col >> 16) & 0xFFu);
-			float const sheen_g = 142.0f + 0.43f * (float)((grid_col >> 8) & 0xFFu);
-			float const sheen_b = 132.0f + 0.43f * (float)(grid_col & 0xFFu);
-
-			auto sample_png = [&](float u, float v, float & r_out, float & g_out, float & b_out, float & a_out) -> bool {
-				if (u < -1.0f || u > 1.0f || v < -1.0f || v > 1.0f) {
-					return(false);
-				}
-				float const fx = (u * 0.5f + 0.5f) * (float)(sw - 1);
-				float const fy = (v * 0.5f + 0.5f) * (float)(sh - 1);
-				int const sx0 = std::clamp((int)floorf(fx), 0, sw - 1);
-				int const sy0 = std::clamp((int)floorf(fy), 0, sh - 1);
-				int const sx1 = std::min(sx0 + 1, sw - 1);
-				int const sy1 = std::min(sy0 + 1, sh - 1);
-				float const wx = fx - (float)sx0;
-				float const wy = fy - (float)sy0;
-				uint32_t const c00 = src_px[(size_t)sy0 * sw + sx0];
-				uint32_t const c10 = src_px[(size_t)sy0 * sw + sx1];
-				uint32_t const c01 = src_px[(size_t)sy1 * sw + sx0];
-				uint32_t const c11 = src_px[(size_t)sy1 * sw + sx1];
-				float const w00 = (1.0f - wx) * (1.0f - wy);
-				float const w10 = wx * (1.0f - wy);
-				float const w01 = (1.0f - wx) * wy;
-				float const w11 = wx * wy;
-				float const a00 = ((c00 >> 24) & 0xFFu) * w00;
-				float const a10 = ((c10 >> 24) & 0xFFu) * w10;
-				float const a01 = ((c01 >> 24) & 0xFFu) * w01;
-				float const a11 = ((c11 >> 24) & 0xFFu) * w11;
-				float const sa = a00 + a10 + a01 + a11;
-				if (sa < 2.0f) {
-					return(false);
-				}
-				float const inv_a = 1.0f / sa;
-				r_out = (((c00 >> 16) & 0xFFu) * a00 + ((c10 >> 16) & 0xFFu) * a10 + ((c01 >> 16) & 0xFFu) * a01 + ((c11 >> 16) & 0xFFu) * a11) * inv_a;
-				g_out = (((c00 >> 8) & 0xFFu) * a00 + ((c10 >> 8) & 0xFFu) * a10 + ((c01 >> 8) & 0xFFu) * a01 + ((c11 >> 8) & 0xFFu) * a11) * inv_a;
-				b_out = ((c00 & 0xFFu) * a00 + (c10 & 0xFFu) * a10 + (c01 & 0xFFu) * a01 + (c11 & 0xFFu) * a11) * inv_a;
-				a_out = sa * (1.0f / 255.0f);
-				return(true);
-			};
-
-			auto blend_pixel = [&](uint16_t & dst_px, float sr, float sg, float sb, float sa_norm) {
-				unsigned const a = (unsigned)std::clamp((int)(sa_norm * 255.0f + 0.5f), 0, 255);
-				if (a == 0u) return;
-				unsigned const dp = dst_px;
-				unsigned dr, dg, db;
-				if (is565) {
-					dr = (dp >> 11) & 0x1Fu; dg = (dp >> 5) & 0x3Fu; db = dp & 0x1Fu;
-					dr = (dr << 3) | (dr >> 2); dg = (dg << 2) | (dg >> 4); db = (db << 3) | (db >> 2);
-				} else {
-					dr = (dp >> 10) & 0x1Fu; dg = (dp >> 5) & 0x1Fu; db = dp & 0x1Fu;
-					dr = (dr << 3) | (dr >> 2); dg = (dg << 3) | (dg >> 2); db = (db << 3) | (db >> 2);
-				}
-				unsigned const or_ = ((unsigned)std::clamp((int)(sr + 0.5f), 0, 255) * a + dr * (255u - a)) / 255u;
-				unsigned const og_ = ((unsigned)std::clamp((int)(sg + 0.5f), 0, 255) * a + dg * (255u - a)) / 255u;
-				unsigned const ob_ = ((unsigned)std::clamp((int)(sb + 0.5f), 0, 255) * a + db * (255u - a)) / 255u;
-				uint16_t const packed = is565
-					? (uint16_t)(((or_ >> 3) << 11) | ((og_ >> 2) << 5) | (ob_ >> 3))
-					: (uint16_t)(((or_ >> 3) << 10) | ((og_ >> 3) << 5) | (ob_ >> 3));
-				dst_px = packed != 0 ? packed : (uint16_t)0x0020;
-			};
-
-			// Compute tight screen-space bounding box of the rotating 3D emblem.
-			float const max_persp = 1.0f / (1.0f - (1.0f + half_thick) * inv_d);
-			float const reach_x = (abs_cos + half_thick * fabsf(sin_t)) * max_persp;
-			int const px0 = std::clamp((int)floorf(cx - half_w * reach_x) - 2, 0, outw - 1);
-			int const px1 = std::clamp((int)ceilf(cx + half_w * reach_x) + 2, 0, outw - 1);
-			int const py0 = std::clamp((int)floorf(cy - half_h * max_persp) - 2, 0, outh - 1);
-			int const py1 = std::clamp((int)ceilf(cy + half_h * max_persp) + 2, 0, outh - 1);
-
-			if (abs_cos < 0.045f && _TxLogo.EdgeRow.size() == (size_t)sh) {
-				// Edge-on metallic machined rim pass: solid and flicker-free right through 90 / 270 degrees.
-				float const rim_hw = half_thick * 1.12f;
-				for (int py = py0; py <= py1; py++) {
-					float const ny = ((float)py + 0.5f - cy) * inv_hh;
-					if (ny < -1.0f || ny > 1.0f) continue;
-					float const fy = (ny * 0.5f + 0.5f) * (float)(sh - 1);
-					int const sy0 = std::clamp((int)floorf(fy), 0, sh - 1);
-					int const sy1 = std::min(sy0 + 1, sh - 1);
-					float const wy = fy - (float)sy0;
-					uint32_t const e0 = _TxLogo.EdgeRow[(size_t)sy0];
-					uint32_t const e1 = _TxLogo.EdgeRow[(size_t)sy1];
-					float const a0 = ((e0 >> 24) & 0xFFu) * (1.0f - wy);
-					float const a1 = ((e1 >> 24) & 0xFFu) * wy;
-					float const ea = a0 + a1;
-					if (ea < 4.0f) continue;
-					float const inv_ea = 1.0f / ea;
-					float const er = (((e0 >> 16) & 0xFFu) * a0 + ((e1 >> 16) & 0xFFu) * a1) * inv_ea;
-					float const eg = (((e0 >> 8) & 0xFFu) * a0 + ((e1 >> 8) & 0xFFu) * a1) * inv_ea;
-					float const eb = ((e0 & 0xFFu) * a0 + (e1 & 0xFFu) * a1) * inv_ea;
-					uint16_t * row = (uint16_t *)(dest + (size_t)(_TxMovieRect.Y + py) * deststride) + _TxMovieRect.X;
-					for (int px = px0; px <= px1; px++) {
-						float const nx = ((float)px + 0.5f - cx) * inv_hw;
-						float const ax = fabsf(nx);
-						if (ax > rim_hw) continue;
-						float const edge_aa = std::clamp((rim_hw - ax) * half_w * 1.4f, 0.0f, 1.0f);
-						float const cyl = 0.58f + 0.42f * cosf((nx / rim_hw) * 1.35f);
-						float const glint = expf(-powf((nx / rim_hw) - 0.15f, 2.0f) * 5.0f) * 0.42f;
-						float const sr = er * cyl + sheen_r * glint;
-						float const sg = eg * cyl + sheen_g * glint;
-						float const sb = eb * cyl + sheen_b * glint;
-						blend_pixel(row[px], sr, sg, sb, (ea * (1.0f / 255.0f)) * edge_aa);
+				auto sample_prefix = [&](int sy, float u, float & r, float & g, float & b, float & a) {
+					float const clamped = std::clamp(u, 0.0f, (float)sw);
+					int const i = (int)floorf(clamped);
+					float const * rowp = pref + (size_t)sy * pstride;
+					if (i >= sw) {
+						size_t const o = (size_t)sw * 4u;
+						r = rowp[o + 0]; g = rowp[o + 1]; b = rowp[o + 2]; a = rowp[o + 3];
+						return;
 					}
-				}
-			} else {
-				// Front-to-back 3D perspective slice marching: slice 0 is the front lit face,
-				// slices 1..8 form the machined metallic extruded rim bevel.
-				static int const NUM_SLICES = 9;
-				float slice_dz[NUM_SLICES];
-				float slice_shade[NUM_SLICES];
-				float const side_boost = 0.24f * (1.0f - abs_cos) * (1.0f - abs_cos);
-				for (int s = 0; s < NUM_SLICES; s++) {
-					float const frac = (float)s / (float)(NUM_SLICES - 1);
-					slice_dz[s] = face_sign * half_thick * (1.0f - 2.0f * frac);
-					slice_shade[s] = 0.60f - 0.18f * frac + side_boost;
-				}
+					float const f = clamped - (float)i;
+					float const omf = 1.0f - f;
+					size_t const o0 = (size_t)i * 4u;
+					size_t const o1 = o0 + 4u;
+					r = rowp[o0 + 0] * omf + rowp[o1 + 0] * f;
+					g = rowp[o0 + 1] * omf + rowp[o1 + 1] * f;
+					b = rowp[o0 + 2] * omf + rowp[o1 + 2] * f;
+					a = rowp[o0 + 3] * omf + rowp[o1 + 3] * f;
+				};
+
 				for (int py = py0; py <= py1; py++) {
-					float const ny = ((float)py + 0.5f - cy) * inv_hh;
+					float const oy0 = std::max((float)py, y_top);
+					float const oy1 = std::min((float)(py + 1), y_bot);
+					float const cov_y = oy1 - oy0;
+					if (cov_y <= 0.0f) continue;
+
+					float const v0 = (oy0 - y_top) * inv_2hh * (float)sh;
+					float const v1 = (oy1 - y_top) * inv_2hh * (float)sh;
+					float const inv_dv = 1.0f / std::max(v1 - v0, 1.0e-6f);
+					int const sy0 = std::clamp((int)floorf(v0), 0, sh - 1);
+					int const sy1 = std::clamp((int)ceilf(v1) - 1, 0, sh - 1);
+
 					uint16_t * row = (uint16_t *)(dest + (size_t)(_TxMovieRect.Y + py) * deststride) + _TxMovieRect.X;
 					for (int px = px0; px <= px1; px++) {
-						float const nx = ((float)px + 0.5f - cx) * inv_hw;
-						float const denom = cos_t - nx * sin_t * inv_d;
-						if (fabsf(denom) < 1.0e-4f) continue;
-						float const inv_denom = 1.0f / denom;
+						float const ox0 = std::max((float)px, x_left);
+						float const ox1 = std::min((float)(px + 1), x_right);
+						float const cov_x = ox1 - ox0;
+						if (cov_x <= 0.0f) continue;
 
-						float acc_r = 0.0f, acc_g = 0.0f, acc_b = 0.0f;
-						float rem_a = 1.0f;
-						for (int s = 0; s < NUM_SLICES && rem_a > 0.015f; s++) {
-							float const dz = slice_dz[s];
-							float const u = (nx * (1.0f - dz * cos_t * inv_d) - dz * sin_t) * inv_denom;
-							if (u < -1.0f || u > 1.0f) continue;
-							float const persp = 1.0f - (-u * sin_t + dz * cos_t) * inv_d;
-							if (persp <= 0.1f) continue;
-							float const v = ny * persp;
-							float tr = 0.0f, tg = 0.0f, tb = 0.0f, ta = 0.0f;
-							if (!sample_png(u, v, tr, tg, tb, ta)) continue;
+						float const t0 = (ox0 - x_left) * inv_2hw;
+						float const t1 = (ox1 - x_left) * inv_2hw;
+						float const u0 = (cos_t >= 0.0f) ? (t0 * (float)sw) : ((1.0f - t1) * (float)sw);
+						float const u1 = (cos_t >= 0.0f) ? (t1 * (float)sw) : ((1.0f - t0) * (float)sw);
+						float const inv_du = 1.0f / std::max(u1 - u0, 1.0e-6f);
 
-							float sr, sg, sb;
-							if (s == 0) {
-								float const du = u - sweep_u;
-								float const dv = v + 0.15f;
-								float const glint = expf(-(du * du * 4.8f + dv * dv * 0.65f));
-								float const spec = base_spec + glint * abs_cos * 0.42f;
-								sr = tr * face_diff + sheen_r * spec;
-								sg = tg * face_diff + sheen_g * spec;
-								sb = tb * face_diff + sheen_b * spec;
-							} else {
-								float const k = slice_shade[s];
-								sr = tr * k + sheen_r * (side_boost * 0.45f);
-								sg = tg * k + sheen_g * (side_boost * 0.45f);
-								sb = tb * k + sheen_b * (side_boost * 0.45f);
-							}
-							float const w = rem_a * ta;
-							acc_r += sr * w;
-							acc_g += sg * w;
-							acc_b += sb * w;
-							rem_a *= (1.0f - ta);
+						float ar = 0.0f, ag = 0.0f, ab = 0.0f, aa = 0.0f;
+						for (int sy = sy0; sy <= sy1; sy++) {
+							float const wv = (std::min(v1, (float)(sy + 1)) - std::max(v0, (float)sy)) * inv_dv;
+							if (wv <= 0.0f) continue;
+							float r0, g0, b0, a0, r1, g1, b1, a1;
+							sample_prefix(sy, u0, r0, g0, b0, a0);
+							sample_prefix(sy, u1, r1, g1, b1, a1);
+							float const k = inv_du * wv;
+							ar += (r1 - r0) * k;
+							ag += (g1 - g0) * k;
+							ab += (b1 - b0) * k;
+							aa += (a1 - a0) * k;
 						}
-						float const total_a = 1.0f - rem_a;
-						if (total_a > 0.01f) {
-							float const inv_ta = 1.0f / total_a;
-							blend_pixel(row[px], acc_r * inv_ta, acc_g * inv_ta, acc_b * inv_ta, total_a);
+
+						float const cov = cov_x * cov_y;
+						float const pa = std::clamp(aa * cov, 0.0f, 1.0f);
+						unsigned const a = (unsigned)(pa * 255.0f + 0.5f);
+						if (a == 0u) continue;
+
+						unsigned const dp = row[px];
+						unsigned dr, dg, db;
+						if (is565) {
+							dr = (dp >> 11) & 0x1Fu; dg = (dp >> 5) & 0x3Fu; db = dp & 0x1Fu;
+							dr = (dr << 3) | (dr >> 2); dg = (dg << 2) | (dg >> 4); db = (db << 3) | (db >> 2);
+						} else {
+							dr = (dp >> 10) & 0x1Fu; dg = (dp >> 5) & 0x1Fu; db = dp & 0x1Fu;
+							dr = (dr << 3) | (dr >> 2); dg = (dg << 3) | (dg >> 2); db = (db << 3) | (db >> 2);
 						}
+						unsigned const inv_a = 255u - a;
+						float const cs = cov * shade;
+						unsigned const or_ = std::min(255u, (unsigned)std::clamp((int)(ar * cs + 0.5f), 0, 255) + (dr * inv_a) / 255u);
+						unsigned const og_ = std::min(255u, (unsigned)std::clamp((int)(ag * cs + 0.5f), 0, 255) + (dg * inv_a) / 255u);
+						unsigned const ob_ = std::min(255u, (unsigned)std::clamp((int)(ab * cs + 0.5f), 0, 255) + (db * inv_a) / 255u);
+						uint16_t const packed = is565
+							? (uint16_t)(((or_ >> 3) << 11) | ((og_ >> 2) << 5) | (ob_ >> 3))
+							: (uint16_t)(((or_ >> 3) << 10) | ((og_ >> 3) << 5) | (ob_ >> 3));
+						row[px] = packed != 0 ? packed : (uint16_t)0x0020;
 					}
 				}
 			}
@@ -11226,8 +11142,9 @@ void Hud_Invalidate(void)
 	_TxEndHolding = false;
 	_TxLogo.Side = -1;
 	_TxLogo.Tint = 0u;
-	_TxLogo.Pixels.clear();
-	_TxLogo.EdgeRow.clear();
+	_TxLogo.Width = 0;
+	_TxLogo.Height = 0;
+	_TxLogo.Prefix.clear();
 	_ScoreIsOn = false;
 	_Log.clear();
 	_SuperKey = 0;
