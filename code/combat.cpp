@@ -53,6 +53,7 @@
 #include "dbgprint.h"
 #include "damagefx.h"
 #include "shaderfx.h"
+#include "simcache.h"
 #include "globals.h"
 #include "incdec.h"
 #include "infantry.h"
@@ -316,46 +317,102 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 	CellClass * cellptr = &Map[cell];
 
 	if (Map.Get_Height_GL(cell) < coord.Z) {
+		extern bool Phase2_Optimisations;
 		int index;
 
-		for (index = 0; index < Aircraft.Count(); index++) {
-			AircraftClass * aircraft = Aircraft[index];
+		if (Phase2_Optimisations) {
+			for (index = 0; index < Aircraft.Count(); index++) {
+				AircraftClass * aircraft = Aircraft[index];
 
-			if (aircraft->IsActive) {
-				if (aircraft->IsDown && aircraft->Strength > 0) {
-					distance = coord.Distance_To(aircraft->PositionCoord);
-					if (distance < CELL_LEPTON_W) {
-						objects.Delete(aircraft);
-						objects.Add(aircraft);
+				if (aircraft->IsActive && aircraft->IsDown && aircraft->Strength > 0) {
+					Coord const pos = aircraft->PositionCoord;
+					if (std::abs(coord.X - pos.X) < CELL_LEPTON_W
+						&& std::abs(coord.Y - pos.Y) < CELL_LEPTON_W
+						&& std::abs(coord.Z - pos.Z) < CELL_LEPTON_W) {
+						distance = coord.Distance_To(pos);
+						if (distance < CELL_LEPTON_W) {
+							objects.Delete(aircraft);
+							objects.Add(aircraft);
+						}
 					}
 				}
 			}
-		}
 
-		for (index = 0; index < Infantry.Count(); index++) {
-			InfantryClass * infantry = Infantry[index];
+			std::vector<InfantryClass *> const & jumpjets = SimCache::JumpJet_Infantry();
+			for (size_t jj_idx = 0; jj_idx < jumpjets.size(); jj_idx++) {
+				InfantryClass * infantry = jumpjets[jj_idx];
 
-			if (infantry->IsActive && infantry->Class->IsJumpJet) {
-				if (infantry->IsDown && infantry->Strength > 0) {
-					distance = coord.Distance_To(infantry->PositionCoord);
-					if (distance < CELL_LEPTON_W) {
-						objects.Delete(infantry);
-						objects.Add(infantry);
+				if (infantry->IsActive && infantry->Class->IsJumpJet && infantry->IsDown && infantry->Strength > 0) {
+					Coord const pos = infantry->PositionCoord;
+					if (std::abs(coord.X - pos.X) < CELL_LEPTON_W
+						&& std::abs(coord.Y - pos.Y) < CELL_LEPTON_W
+						&& std::abs(coord.Z - pos.Z) < CELL_LEPTON_W) {
+						distance = coord.Distance_To(pos);
+						if (distance < CELL_LEPTON_W) {
+							objects.Delete(infantry);
+							objects.Add(infantry);
+						}
 					}
 				}
 			}
-		}
 
-		for (index = 0; index < Units.Count(); index++) {
-			UnitClass * unit = Units[index];
+			std::vector<UnitClass *> const & flyers = SimCache::Flying_Units();
+			for (size_t fl_idx = 0; fl_idx < flyers.size(); fl_idx++) {
+				UnitClass * unit = flyers[fl_idx];
 
-			bool const flies = unit->Class->IsJellyfish || unit->Class->Locomotor == CLSID_JumpjetLocomotion || unit->Class->Locomotor == CLSID_FlyerLocomotion || unit->Class->Locomotor == CLSID_LevitateLocomotion;
-			if (unit->IsActive && flies) {
-				if (unit->IsDown && unit->Strength > 0) {
-					distance = coord.Distance_To(unit->PositionCoord);
-					if (distance < CELL_LEPTON_W) {
-						objects.Delete(unit);
-						objects.Add(unit);
+				if (unit->IsActive && SimCache::Is_Flying_Capable_Unit(unit) && unit->IsDown && unit->Strength > 0) {
+					Coord const pos = unit->PositionCoord;
+					if (std::abs(coord.X - pos.X) < CELL_LEPTON_W
+						&& std::abs(coord.Y - pos.Y) < CELL_LEPTON_W
+						&& std::abs(coord.Z - pos.Z) < CELL_LEPTON_W) {
+						distance = coord.Distance_To(pos);
+						if (distance < CELL_LEPTON_W) {
+							objects.Delete(unit);
+							objects.Add(unit);
+						}
+					}
+				}
+			}
+		} else {
+			for (index = 0; index < Aircraft.Count(); index++) {
+				AircraftClass * aircraft = Aircraft[index];
+
+				if (aircraft->IsActive) {
+					if (aircraft->IsDown && aircraft->Strength > 0) {
+						distance = coord.Distance_To(aircraft->PositionCoord);
+						if (distance < CELL_LEPTON_W) {
+							objects.Delete(aircraft);
+							objects.Add(aircraft);
+						}
+					}
+				}
+			}
+
+			for (index = 0; index < Infantry.Count(); index++) {
+				InfantryClass * infantry = Infantry[index];
+
+				if (infantry->IsActive && infantry->Class->IsJumpJet) {
+					if (infantry->IsDown && infantry->Strength > 0) {
+						distance = coord.Distance_To(infantry->PositionCoord);
+						if (distance < CELL_LEPTON_W) {
+							objects.Delete(infantry);
+							objects.Add(infantry);
+						}
+					}
+				}
+			}
+
+			for (index = 0; index < Units.Count(); index++) {
+				UnitClass * unit = Units[index];
+
+				bool const flies = unit->Class->IsJellyfish || unit->Class->Locomotor == CLSID_JumpjetLocomotion || unit->Class->Locomotor == CLSID_FlyerLocomotion || unit->Class->Locomotor == CLSID_LevitateLocomotion;
+				if (unit->IsActive && flies) {
+					if (unit->IsDown && unit->Strength > 0) {
+						distance = coord.Distance_To(unit->PositionCoord);
+						if (distance < CELL_LEPTON_W) {
+							objects.Delete(unit);
+							objects.Add(unit);
+						}
 					}
 				}
 			}

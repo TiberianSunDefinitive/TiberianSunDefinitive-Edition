@@ -122,6 +122,7 @@
 #include "overlay.hh"
 #include "ramp.hh"
 #include "shroudsync.h"
+#include "simcache.h"
 
 #include "cliffcollapse.h"
 
@@ -616,6 +617,9 @@ void MapClass::Alloc_Cells(void)
 	for (int i = 0; i < Size; i++) {
 		Array[i] = NULL;
 	}
+	WallSight::Reset();
+	SimCache::Reset_All();
+	Search.Invalidate_Walk_Memo();
 }
 
 
@@ -665,6 +669,9 @@ void MapClass::Free_Cells(void)
 			Array[i] = NULL;
 		}
 	}
+	WallSight::Reset();
+	SimCache::Reset_All();
+	Search.Invalidate_Walk_Memo();
 }
 
 
@@ -698,6 +705,9 @@ void MapClass::Init_Cells(void)
 			}
 		}
 	}
+	WallSight::Reset();
+	SimCache::Reset_All();
+	Search.Invalidate_Walk_Memo();
 }
 
 
@@ -722,6 +732,9 @@ void MapClass::Init_Cells(void)
  *=============================================================================================*/
 void MapClass::Set_Map_Dimensions(Rect const & rect, bool reset_cells, int cell_height, bool refresh_map)
 {
+	WallSight::Reset();
+	SimCache::Reset_All();
+	Search.Invalidate_Walk_Memo();
 	int i = 0;
 
 	int w = PlayRect.Width;
@@ -3001,6 +3014,7 @@ void MapClass::Build_Movement_Zone_Layer(MZoneType mzone, unsigned char const * 
 /// </summary>
 void MapClass::Rebuild_Movement_Zone_Layer(MZoneType mzone)
 {
+	Search.Invalidate_Walk_Memo();
 	if ((unsigned)mzone >= (unsigned)MZONE_COUNT || ZoneCount <= 0 || CellZones == NULL || CellZoneCount <= 0) {
 		return;
 	}
@@ -3377,6 +3391,7 @@ int MapClass::Get_Cell_Subzone_Index(Cell const & cell)
 /// <param name="cell">The cell whose zone assignment is being updated.</param>
 void MapClass::Update_Cell_Zone(Cell const & cell)
 {
+	Search.Invalidate_Walk_Memo();
 	CellZoneStruct * cell_data = &CellZones[Get_Cell_Zone_Index(cell)];
 
 	/*
@@ -3456,6 +3471,7 @@ void MapClass::Update_Cell_Zone(Cell const & cell)
 /// <param name="cell">The cell whose zone needs revisiting.</param>
 void MapClass::Update_Cell_Zone_Constructively(Cell const & cell)
 {
+	Search.Invalidate_Walk_Memo();
 	CellZoneStruct * cell_data = &CellZones[Get_Cell_Zone_Index(cell)];
 	int passability = cell_data->Passability;
 
@@ -3547,6 +3563,7 @@ void MapClass::Compute_Zone_Connections(void)
 	};
 
 	ZoneConnections.Clear();
+	Search.Invalidate_Walk_Memo();
 	Reset_Iterator();
 	CellClass * cptr = Iterate();
 
@@ -11069,6 +11086,7 @@ void MapClass::Update_Cell_Subzones(Cell const & cell)
 /// <param name="connection">The zone connection to unregister.</param>
 void MapClass::Unregister_Subzone_Connection(ZoneConnectionClass * connection)
 {
+	Search.Invalidate_Walk_Memo();
 	Cell from = connection->From;
 	Cell to = connection->To;
 
@@ -11146,6 +11164,7 @@ void MapClass::Unregister_Subzone_Connection(ZoneConnectionClass * connection)
 /// <param name="connection">The zone connection to register.</param>
 void MapClass::Register_Subzone_Connection(ZoneConnectionClass * connection)
 {
+	Search.Invalidate_Walk_Memo();
 	Cell from = connection->From;
 	Cell to = connection->To;
 

@@ -184,6 +184,7 @@
 #include "goptions.h"
 #include "harvscatter.h"
 #include "savestamps.h"
+#include "simcache.h"
 #include "objective.h"
 #include "stance.h"
 #include "tertiary.h"
@@ -370,6 +371,7 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	}
 
 	Technos.Add(this);
+	SimCache::On_Techno_Added(this);
 	HousePtrTracker.Add(this);
 
 	for (int i = 0; i < ARRAY_SIZE(ParticleSystems); i++) {
@@ -948,6 +950,7 @@ TechnoClass::~TechnoClass(void)
 {
 	House=0;
 	Technos.Delete(this);
+	SimCache::On_Techno_Destroyed(this);
 	HousePtrTracker.Delete(this);
 }
 
@@ -2033,7 +2036,11 @@ bool TechnoClass::Limbo(void)
 			}
 		}
 	}
-	return(BASECLASS::Limbo());
+	bool const limboed = BASECLASS::Limbo();
+	if (limboed) {
+		SimCache::On_Techno_Limbo(this);
+	}
+	return(limboed);
 }
 
 
@@ -2059,6 +2066,7 @@ bool TechnoClass::Unlimbo(Coord const & coord, Dir256 dir)
 	IsLocked = Map.In_Local_Radar(coord.As_Cell());
 
 	if (BASECLASS::Unlimbo(coord, dir)) {
+		SimCache::On_Techno_Unlimbo(this);
 
 		if (!IsActive) {
 			return(true);
@@ -2951,8 +2959,13 @@ int TechnoClass::Evaluate_Just_Cell(Cell const & cell) const
  *   09/22/1995 JLB : Takes into account the zone (if necessary).                              *
  *   05/30/1996 JLB : Tighter elimination mask checking.                                       *
  *=============================================================================================*/
+extern bool Phase2_Optimisations;
+
 static bool Has_Low_Loaded_Carryall(void)
 {
+	if (Phase2_Optimisations) {
+		return(SimCache::Has_Low_Loaded_Carryall());
+	}
 	for (int index = 0; index < Aircraft.Count(); index++) {
 		if (Aircraft[index] != NULL && Aircraft[index]->Is_Low_Loaded_Carryall()) {
 			return(true);
@@ -3015,6 +3028,24 @@ static void Scan_Low_Loaded_Carryalls_At_Ring(
 	bool onlyenemy,
 	OnMatchFn on_match)
 {
+	if (Phase2_Optimisations) {
+		std::vector<AircraftClass *> const & carryalls = SimCache::Carryall_Aircraft();
+		for (size_t i = 0; i < carryalls.size(); i++) {
+			AircraftClass const * air = carryalls[i];
+			if (air == NULL || !air->Is_Low_Loaded_Carryall()) {
+				continue;
+			}
+			Cell const air_cell = air->Center_Coord().As_Cell();
+			if (std::max(std::abs(air_cell.X - origin.X), std::abs(air_cell.Y - origin.Y)) != radius) {
+				continue;
+			}
+			int value = 0;
+			if (Evaluate_Low_Loaded_Carryall(self, method, mask, range, air, value, zone, COORD_NONE, onlyenemy)) {
+				on_match(air, value);
+			}
+		}
+		return;
+	}
 	for (int index = 0; index < Aircraft.Count(); index++) {
 		AircraftClass const * air = Aircraft[index];
 		if (air == NULL || !air->Is_Low_Loaded_Carryall()) {
@@ -3135,39 +3166,81 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 			int _mask = mask|(1 << RTTI_INFANTRY);
 			int value;
 			int index;
-			for (index = 0; index < Map.Layer[LAYER_TOP].Count(); index++) {
-				TechnoClass * object = (TechnoClass *)Map.Layer[LAYER_TOP][index];
+			if (Phase2_Optimisations) {
+				std::vector<TechnoClass *> const & top_technos = SimCache::Layer_Top_Technos();
+				for (size_t ti = 0; ti < top_technos.size(); ti++) {
+					TechnoClass * object = top_technos[ti];
 
-				if (object->RTTI == RTTI_AIRCRAFT || (object->RTTI == RTTI_INFANTRY && ((InfantryClass *)object)->Class->IsJumpJet)) {
-					if (object->RTTI == RTTI_AIRCRAFT && !CarryallRules::Air_Scan_Accepts(true, ((AircraftClass const *)object)->Is_Low_Loaded_Carryall())) {
-						continue;
-					}
-					value = 0;
-					if ((!(method & THREAT_ALLIES) || House->Is_Ally(object->House)) && object->IsDown &&
-						object->In_Which_Layer() != LAYER_GROUND && (!onlyenemy || object->House->HeapID == House->Enemy) &&
-						Evaluate_Object(method, _mask, range, object, value)) {
+					if (object->RTTI == RTTI_AIRCRAFT || (object->RTTI == RTTI_INFANTRY && ((InfantryClass *)object)->Class->IsJumpJet)) {
+						if (object->RTTI == RTTI_AIRCRAFT && !CarryallRules::Air_Scan_Accepts(true, ((AircraftClass const *)object)->Is_Low_Loaded_Carryall())) {
+							continue;
+						}
+						value = 0;
+						if ((!(method & THREAT_ALLIES) || House->Is_Ally(object->House)) && object->IsDown &&
+							object->In_Which_Layer() != LAYER_GROUND && (!onlyenemy || object->House->HeapID == House->Enemy) &&
+							Evaluate_Object(method, _mask, range, object, value)) {
 
-						if (value > bestval) {
-							bestobject = object;
-							bestval = value;
+							if (value > bestval) {
+								bestobject = object;
+								bestval = value;
+							}
 						}
 					}
 				}
-			}
 
-			for (index = 0; index < Map.Layer[LAYER_AIR].Count(); index++) {
-				TechnoClass * object = (TechnoClass *)Map.Layer[LAYER_AIR][index];
+				std::vector<TechnoClass *> const & air_technos = SimCache::Layer_Air_Technos();
+				for (size_t ai = 0; ai < air_technos.size(); ai++) {
+					TechnoClass * object = air_technos[ai];
 
-				if (object->RTTI == RTTI_INFANTRY) {
-					value = 0;
-					if ((!onlyenemy || object->House->HeapID == House->Enemy) &&
-						(!(method & THREAT_ALLIES) || House->Is_Ally(object->House)) && object->IsDown &&
-						object->In_Which_Layer() != LAYER_GROUND &&
-						Evaluate_Object(method, _mask, range, object, value)) {
+					if (object->RTTI == RTTI_INFANTRY) {
+						value = 0;
+						if ((!onlyenemy || object->House->HeapID == House->Enemy) &&
+							(!(method & THREAT_ALLIES) || House->Is_Ally(object->House)) && object->IsDown &&
+							object->In_Which_Layer() != LAYER_GROUND &&
+							Evaluate_Object(method, _mask, range, object, value)) {
 
-						if (value > bestval) {
-							bestobject = object;
-							bestval = value;
+							if (value > bestval) {
+								bestobject = object;
+								bestval = value;
+							}
+						}
+					}
+				}
+			} else {
+				for (index = 0; index < Map.Layer[LAYER_TOP].Count(); index++) {
+					TechnoClass * object = (TechnoClass *)Map.Layer[LAYER_TOP][index];
+
+					if (object->RTTI == RTTI_AIRCRAFT || (object->RTTI == RTTI_INFANTRY && ((InfantryClass *)object)->Class->IsJumpJet)) {
+						if (object->RTTI == RTTI_AIRCRAFT && !CarryallRules::Air_Scan_Accepts(true, ((AircraftClass const *)object)->Is_Low_Loaded_Carryall())) {
+							continue;
+						}
+						value = 0;
+						if ((!(method & THREAT_ALLIES) || House->Is_Ally(object->House)) && object->IsDown &&
+							object->In_Which_Layer() != LAYER_GROUND && (!onlyenemy || object->House->HeapID == House->Enemy) &&
+							Evaluate_Object(method, _mask, range, object, value)) {
+
+							if (value > bestval) {
+								bestobject = object;
+								bestval = value;
+							}
+						}
+					}
+				}
+
+				for (index = 0; index < Map.Layer[LAYER_AIR].Count(); index++) {
+					TechnoClass * object = (TechnoClass *)Map.Layer[LAYER_AIR][index];
+
+					if (object->RTTI == RTTI_INFANTRY) {
+						value = 0;
+						if ((!onlyenemy || object->House->HeapID == House->Enemy) &&
+							(!(method & THREAT_ALLIES) || House->Is_Ally(object->House)) && object->IsDown &&
+							object->In_Which_Layer() != LAYER_GROUND &&
+							Evaluate_Object(method, _mask, range, object, value)) {
+
+							if (value > bestval) {
+								bestobject = object;
+								bestval = value;
+							}
 						}
 					}
 				}
@@ -3199,6 +3272,24 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 		bool const ranks_targets = Is_Foot() && (Stance::Hunts_In_Sight(((FootClass const *)this)->Stance)
 			|| (RTTI != RTTI_AIRCRAFT && Stance::Engages_Buildings(((FootClass const *)this)->Stance, Rulesets::Is_Definitive(), Session.Type == GAME_NORMAL)));
 		bool const keep_best = AIFix::Ring_Scan_Keeps_Best() || ranks_targets;
+
+		bool const can_prune_rings = Phase2_Optimisations && !(method & THREAT_CIVILIANS);
+		int ring_effective_mask = 0;
+		int ring_center_slack = 0;
+		int ring_occ_slack = 0;
+		SimOpt2::ThreatUpperBoundParams ring_bound_params;
+		if (can_prune_rings) {
+			ring_effective_mask = (mask & (1 << RTTI_UNIT)) ? (mask | (1 << RTTI_BUILDING) | (1 << RTTI_AIRCRAFT)) : mask;
+			Coord const self_center = Center_Coord();
+			Coord const ring_center = cell.As_Coord();
+			ring_center_slack = std::max(std::abs(ring_center.X - self_center.X), std::abs(ring_center.Y - self_center.Y));
+			ring_occ_slack = (ring_effective_mask & (1 << RTTI_BUILDING))
+				? std::max(2 * CELL_LEPTON, (SimCache::Ensure_Global_Type_Bounds().MaxBuildingDimCells + 1) * CELL_LEPTON)
+				: (2 * CELL_LEPTON);
+			if (keep_best) {
+				ring_bound_params = SimCache::Build_Threat_Bound_Params(this, method, ring_effective_mask, ranks_targets, false, true);
+			}
+		}
 
 		for (int radius = 0; radius < crange; radius++) {
 
@@ -3328,6 +3419,15 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 			if (bestcell != CELL_NONE) {
 				return(&Map[bestcell]);
 			}
+			if (can_prune_rings && bestobject != NULL && radius + 1 < crange) {
+				int const min_lepton_dist = std::max(0, (radius + 1) * CELL_LEPTON - ring_center_slack - ring_occ_slack);
+				if (range > 0 && min_lepton_dist > range) {
+					break;
+				}
+				if (keep_best && bestval >= SimOpt2::Compute_Threat_Upper_Bound(ring_bound_params, min_lepton_dist)) {
+					break;
+				}
+			}
 		}
 
 	} else {
@@ -3369,39 +3469,147 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 		bool const has_low_carryall = (method & THREAT_VEHICLES) && Has_Low_Loaded_Carryall();
 
 		/*
-		**	Now scan through the entire ground layer. This is painful, but what other
-		**	choice is there?
+		**	Now scan through the entire ground layer. With Phase 2 enabled, expand outward
+		**	through 16x16 sector buckets, pruning sectors whose proven mathematical upper
+		**	bound cannot beat or tie-break against the best candidate found so far.
 		*/
-		for (index = 0; index < Technos.Count(); index++) {
-				TechnoClass * object = Technos[index];
+		if (Phase2_Optimisations) {
+			SimCache::Ensure_Techno_Sectors();
 
-				int value = 0;
-				if (object->Layer == LAYER_GROUND &&
-					(!onlyenemy || object->House->HeapID == House->Enemy) &&
-					(!(method & THREAT_ALLIES) || House->Is_Ally(object->House)) &&
-					Evaluate_Object(method, mask, -1, object, value, zone, coord)) {
+			bool const in_cells = AIFix::Threat_Distance_In_Cells();
+			bool const has_firing_coord = (coord != COORD_NONE);
+			Coord const ref_coord = has_firing_coord ? coord : Center_Coord();
+			int const effective_mask = (mask & (1 << RTTI_UNIT)) ? (mask | (1 << RTTI_BUILDING) | (1 << RTTI_AIRCRAFT)) : mask;
+			bool const eval_ranks_targets = Is_Foot() && (Stance::Hunts_In_Sight(((FootClass const *)this)->Stance)
+				|| (RTTI != RTTI_AIRCRAFT && Stance::Engages_Buildings(((FootClass const *)this)->Stance, Rulesets::Is_Definitive(), Session.Type == GAME_NORMAL)));
 
-					if (value > bestval) {
-						bestobject = object;
-						bestval = value;
-					} else if (value == bestval && bestobject != NULL && AIFix::Threat_Distance_In_Cells()
-							&& coord.Distance_To(object->Center_Coord()) < coord.Distance_To(bestobject->Center_Coord())) {
-						bestobject = object;
+			SimOpt2::ThreatUpperBoundParams const global_params = SimCache::Build_Threat_Bound_Params(
+				this, method, effective_mask, eval_ranks_targets, has_firing_coord, in_cells, nullptr);
+
+			int best_dist = (bestobject != NULL && in_cells) ? coord.Distance_To(bestobject->Center_Coord()) : 0;
+			int best_idx = -1;
+
+			auto evaluate_bucket = [&](SimCache::TechnoSectorBucket const & bucket) {
+				for (size_t e = 0; e < bucket.Entries.size(); e++) {
+					TechnoClass * object = bucket.Entries[e].Object;
+					int const tech_idx = bucket.Entries[e].TechnosIndex;
+					int value = 0;
+					if (object->Layer == LAYER_GROUND &&
+						(!onlyenemy || object->House->HeapID == House->Enemy) &&
+						(!(method & THREAT_ALLIES) || House->Is_Ally(object->House)) &&
+						Evaluate_Object(method, mask, -1, object, value, zone, coord)) {
+
+						int const cand_dist = in_cells ? coord.Distance_To(object->Center_Coord()) : 0;
+						if (SimOpt2::Is_Better_Hunt_Candidate(value, cand_dist, tech_idx, bestobject != NULL, bestval, best_dist, best_idx, in_cells)) {
+							bestobject = object;
+							bestval = value;
+							best_dist = cand_dist;
+							best_idx = tech_idx;
+						}
 					}
 				}
+			};
+
+			SimCache::TechnoSectorBucket const & oob_bucket = SimCache::Out_Of_Bounds_Bucket();
+			if (!oob_bucket.Entries.empty()) {
+				evaluate_bucket(oob_bucket);
 			}
 
+			Cell const origin_cell = ref_coord.As_Cell();
+			int const sx0 = std::clamp(origin_cell.X >> SimCache::SECTOR_SHIFT, 0, SimCache::SECTORS_W - 1);
+			int const sy0 = std::clamp(origin_cell.Y >> SimCache::SECTOR_SHIFT, 0, SimCache::SECTORS_H - 1);
+			int const max_srad = std::max({ sx0, SimCache::SECTORS_W - 1 - sx0, sy0, SimCache::SECTORS_H - 1 - sy0 });
+
+			auto visit_sector = [&](int sx, int sy) {
+				if ((unsigned)sx >= (unsigned)SimCache::SECTORS_W || (unsigned)sy >= (unsigned)SimCache::SECTORS_H) {
+					return;
+				}
+				SimCache::TechnoSectorBucket const & bucket = SimCache::Sector_Bucket(sx, sy);
+				if (bucket.Entries.empty() || (bucket.RTTIMask & (uint32_t)effective_mask) == 0) {
+					return;
+				}
+				if (bestobject != NULL && !(method & THREAT_CIVILIANS)) {
+					int const score_min_dist = SimOpt2::Sector_Min_Lepton_Distance(ref_coord.X, ref_coord.Y, sx, sy, SimCache::SECTOR_SHIFT);
+					int const tie_min_dist = in_cells
+						? (has_firing_coord ? score_min_dist : SimOpt2::Sector_Min_Lepton_Distance(coord.X, coord.Y, sx, sy, SimCache::SECTOR_SHIFT))
+						: 0;
+					int const min_idx = bucket.Entries[0].TechnosIndex;
+
+					int const global_vmax = SimOpt2::Compute_Threat_Upper_Bound(global_params, score_min_dist);
+					if (SimOpt2::Can_Prune_Hunt_Sector(global_vmax, tie_min_dist, min_idx, true, bestval, best_dist, best_idx, in_cells)) {
+						return;
+					}
+
+					SimOpt2::ThreatUpperBoundParams const sec_params = SimCache::Build_Threat_Bound_Params(
+						this, method, effective_mask, eval_ranks_targets, has_firing_coord, in_cells, &bucket);
+					int const sec_vmax = SimOpt2::Compute_Threat_Upper_Bound(sec_params, score_min_dist);
+					if (SimOpt2::Can_Prune_Hunt_Sector(sec_vmax, tie_min_dist, min_idx, true, bestval, best_dist, best_idx, in_cells)) {
+						return;
+					}
+				}
+				evaluate_bucket(bucket);
+			};
+
+			visit_sector(sx0, sy0);
+			for (int srad = 1; srad <= max_srad; srad++) {
+				for (int sx = sx0 - srad; sx <= sx0 + srad; sx++) {
+					visit_sector(sx, sy0 - srad);
+					visit_sector(sx, sy0 + srad);
+				}
+				for (int sy = sy0 - srad + 1; sy <= sy0 + srad - 1; sy++) {
+					visit_sector(sx0 - srad, sy);
+					visit_sector(sx0 + srad, sy);
+				}
+			}
+		} else {
+			for (index = 0; index < Technos.Count(); index++) {
+					TechnoClass * object = Technos[index];
+
+					int value = 0;
+					if (object->Layer == LAYER_GROUND &&
+						(!onlyenemy || object->House->HeapID == House->Enemy) &&
+						(!(method & THREAT_ALLIES) || House->Is_Ally(object->House)) &&
+						Evaluate_Object(method, mask, -1, object, value, zone, coord)) {
+
+						if (value > bestval) {
+							bestobject = object;
+							bestval = value;
+						} else if (value == bestval && bestobject != NULL && AIFix::Threat_Distance_In_Cells()
+								&& coord.Distance_To(object->Center_Coord()) < coord.Distance_To(bestobject->Center_Coord())) {
+							bestobject = object;
+						}
+					}
+				}
+		}
+
 		if (has_low_carryall) {
-			for (index = 0; index < Aircraft.Count(); index++) {
-				AircraftClass const * air = Aircraft[index];
-				int value = 0;
-				if (Evaluate_Low_Loaded_Carryall(this, method, mask, -1, air, value, zone, coord, onlyenemy)) {
-					if (value > bestval) {
-						bestobject = air;
-						bestval = value;
-					} else if (value == bestval && bestobject != NULL && AIFix::Threat_Distance_In_Cells()
-							&& coord.Distance_To(air->Center_Coord()) < coord.Distance_To(bestobject->Center_Coord())) {
-						bestobject = air;
+			if (Phase2_Optimisations) {
+				std::vector<AircraftClass *> const & carryalls = SimCache::Carryall_Aircraft();
+				for (size_t ci = 0; ci < carryalls.size(); ci++) {
+					AircraftClass const * air = carryalls[ci];
+					int value = 0;
+					if (Evaluate_Low_Loaded_Carryall(this, method, mask, -1, air, value, zone, coord, onlyenemy)) {
+						if (value > bestval) {
+							bestobject = air;
+							bestval = value;
+						} else if (value == bestval && bestobject != NULL && AIFix::Threat_Distance_In_Cells()
+								&& coord.Distance_To(air->Center_Coord()) < coord.Distance_To(bestobject->Center_Coord())) {
+							bestobject = air;
+						}
+					}
+				}
+			} else {
+				for (index = 0; index < Aircraft.Count(); index++) {
+					AircraftClass const * air = Aircraft[index];
+					int value = 0;
+					if (Evaluate_Low_Loaded_Carryall(this, method, mask, -1, air, value, zone, coord, onlyenemy)) {
+						if (value > bestval) {
+							bestobject = air;
+							bestval = value;
+						} else if (value == bestval && bestobject != NULL && AIFix::Threat_Distance_In_Cells()
+								&& coord.Distance_To(air->Center_Coord()) < coord.Distance_To(bestobject->Center_Coord())) {
+							bestobject = air;
+						}
 					}
 				}
 			}
@@ -7234,30 +7442,58 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 
 		brightness = Apparent_Brightness(brightness);
 
+		bool const proj_infantry_shadow = (RTTI == RTTI_INFANTRY && HeightAGL == 0 && GpuSprite_Skip_Cpu
+			&& GpuSprite_Ui_Depth == 0 && Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD);
+		auto draw_shadow = [&](Point2D shadow_point, ShapeFlags_Type shadow_flags) {
+			int shadow_zadjust = -2 - TacticalMap->Z_Lepton_To_Pixel(Height);
+			if (proj_infantry_shadow && !IsOnBridge) {
+				Cell const c = Get_Cell();
+				if (Map.In_Radar(c)) {
+					bool has_ramp = (Map[c].Ramp != 0);
+					if (!has_ramp) {
+						FacingType const dirs[3] = { FACING_E, FACING_NE, FACING_N };
+						for (FacingType d : dirs) {
+							Cell const nc = ::Adjacent_Cell(c, d);
+							if (Map.In_Radar(nc) && Map[nc].Ramp != 0) {
+								has_ramp = true;
+								break;
+							}
+						}
+					}
+					if (has_ramp) {
+						shadow_zadjust -= 12;	// 1 elevation level of ramp headroom so shadows drape uphill along (+0.96, -0.28).
+					}
+				}
+			}
+			// Only under a carrier: a unit dropped off by a scripted transport can keep the flag on the map.
+			if (IsInTransport && IsInLimbo) {
+				shadow_point.Y -= 14;
+			}
+			ProjectedShadowScope proj_scope(shapefile, shapenum, proj_infantry_shadow);
+			Draw_Shape(*LogicalSurface, *converter, shapefile, shapenum + shapefile->Get_Count() / 2, shadow_point, rect, ShapeFlags_Type(shadow_flags|SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL), NULL, shadow_zadjust - 2);
+		};
+
 		switch (visual) {
 			case VISUAL_NORMAL:
+				// Modern HD projected infantry shadows are anchored at the boots and drawn before the body so the body sits cleanly on top.
+				if (shadow && proj_infantry_shadow) {
+					draw_shadow(drawpoint, flags);
+				}
 				// The idle weight shift raises the body and leaves the shadow, drawn below, in place.
 				Draw_Shape(*LogicalSurface, *converter, shapefile, shapenum, Point2D(drawpoint.X, drawpoint.Y - idle_lift), rect, ShapeFlags_Type(flags|SHAPE_CENTER|SHAPE_WIN_REL), NULL, zadjust - 2, zgrad, brightness, zshapefile, zshapenum, zoff);
-				if (shadow) {
-					zadjust = -2 - TacticalMap->Z_Lepton_To_Pixel(Height);
-					// Only under a carrier: a unit dropped off by a scripted transport can keep the flag on the map.
-					if (IsInTransport && IsInLimbo) {
-						drawpoint.Y -= 14;
-					}
-					Draw_Shape(*LogicalSurface, *converter, shapefile, shapenum + shapefile->Get_Count() / 2, drawpoint, rect, ShapeFlags_Type(flags|SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL), NULL, zadjust - 2);
+				if (shadow && !proj_infantry_shadow) {
+					draw_shadow(drawpoint, flags);
 				}
 				break;
 
 			case VISUAL_INDISTINCT:
+				if (DrawShapeShadows && proj_infantry_shadow) {
+					draw_shadow(drawpoint, ShapeFlags_Type(flags & ~SHAPE_TRANSLUCENT75));
+				}
 				Draw_Shape(*LogicalSurface, *converter, shapefile, shapenum, drawpoint, rect, ShapeFlags_Type(flags|SHAPE_CENTER|SHAPE_WIN_REL), NULL, zadjust - 2, zgrad, brightness, zshapefile, zshapenum, zoff);
 				Gpu_Cloak_Tag_Shape(this, rect, drawpoint, shapefile);
-				if (DrawShapeShadows) {
-					zadjust = -2 - TacticalMap->Z_Lepton_To_Pixel(Height);
-					flags = ShapeFlags_Type(flags & ~SHAPE_TRANSLUCENT75);
-					if (IsInTransport && IsInLimbo) {
-						drawpoint.Y -= 14;
-					}
-					Draw_Shape(*LogicalSurface, *converter, shapefile, shapenum + shapefile->Get_Count() / 2, drawpoint, rect, ShapeFlags_Type(flags|SHAPE_DARKEN|SHAPE_CENTER|SHAPE_WIN_REL), NULL, zadjust - 2);
+				if (DrawShapeShadows && !proj_infantry_shadow) {
+					draw_shadow(drawpoint, ShapeFlags_Type(flags & ~SHAPE_TRANSLUCENT75));
 				}
 				break;
 
@@ -9080,23 +9316,46 @@ AbstractClass * TechnoClass::Tertiary_Threat(void) const
 
 	if (method & THREAT_AIR) {
 		int const air_mask = (1 << RTTI_AIRCRAFT) | (1 << RTTI_INFANTRY);
-		for (int layer = 0; layer < 2; layer++) {
-			DynamicVectorClass<ObjectClass *> const & objects = Map.Layer[layer == 0 ? LAYER_TOP : LAYER_AIR];
-			for (int index = 0; index < objects.Count(); index++) {
-				TechnoClass const * object = Dynamic_Cast<TechnoClass *>(objects[index]);
-				if (object == NULL || object == this) {
-					continue;
+		if (Phase2_Optimisations) {
+			for (int layer = 0; layer < 2; layer++) {
+				std::vector<TechnoClass *> const & technos = (layer == 0) ? SimCache::Layer_Top_Technos() : SimCache::Layer_Air_Technos();
+				for (size_t ti = 0; ti < technos.size(); ti++) {
+					TechnoClass const * object = technos[ti];
+					if (object == NULL || object == this) {
+						continue;
+					}
+					bool const jumper = object->RTTI == RTTI_INFANTRY && ((InfantryClass const *)object)->Class->IsJumpJet;
+					if (object->RTTI != RTTI_AIRCRAFT && !jumper) {
+						continue;
+					}
+					if (object->RTTI == RTTI_AIRCRAFT && !CarryallRules::Air_Scan_Accepts(true, ((AircraftClass const *)object)->Is_Low_Loaded_Carryall())) {
+						continue;
+					}
+					int value = 0;
+					if (object->IsDown && object->In_Which_Layer() != LAYER_GROUND && Evaluate_Object(method, air_mask, range, object, value)) {
+						consider(object, value);
+					}
 				}
-				bool const jumper = object->RTTI == RTTI_INFANTRY && ((InfantryClass const *)object)->Class->IsJumpJet;
-				if (object->RTTI != RTTI_AIRCRAFT && !jumper) {
-					continue;
-				}
-				if (object->RTTI == RTTI_AIRCRAFT && !CarryallRules::Air_Scan_Accepts(true, ((AircraftClass const *)object)->Is_Low_Loaded_Carryall())) {
-					continue;
-				}
-				int value = 0;
-				if (object->IsDown && object->In_Which_Layer() != LAYER_GROUND && Evaluate_Object(method, air_mask, range, object, value)) {
-					consider(object, value);
+			}
+		} else {
+			for (int layer = 0; layer < 2; layer++) {
+				DynamicVectorClass<ObjectClass *> const & objects = Map.Layer[layer == 0 ? LAYER_TOP : LAYER_AIR];
+				for (int index = 0; index < objects.Count(); index++) {
+					TechnoClass const * object = Dynamic_Cast<TechnoClass *>(objects[index]);
+					if (object == NULL || object == this) {
+						continue;
+					}
+					bool const jumper = object->RTTI == RTTI_INFANTRY && ((InfantryClass const *)object)->Class->IsJumpJet;
+					if (object->RTTI != RTTI_AIRCRAFT && !jumper) {
+						continue;
+					}
+					if (object->RTTI == RTTI_AIRCRAFT && !CarryallRules::Air_Scan_Accepts(true, ((AircraftClass const *)object)->Is_Low_Loaded_Carryall())) {
+						continue;
+					}
+					int value = 0;
+					if (object->IsDown && object->In_Which_Layer() != LAYER_GROUND && Evaluate_Object(method, air_mask, range, object, value)) {
+						consider(object, value);
+					}
 				}
 			}
 		}
@@ -9908,6 +10167,48 @@ void TechnoClass::Discover_Seen_Objects(int sight_range)
 	sight_range = std::min(sight_range, 10);
 
 	Cell here = Center_Coord().As_Cell();
+	if (Phase2_Optimisations) {
+		SimCache::Ensure_Techno_Sectors();
+		bool any_new_seen = false;
+		auto bucket_has_unseen = [&](SimCache::TechnoSectorBucket const & bucket) {
+			for (size_t e = 0; e < bucket.Entries.size(); e++) {
+				TechnoClass * techno = bucket.Entries[e].Object;
+				if (techno == NULL || techno == this || !techno->IsActive || techno->IsInLimbo || techno->IsOwnedByPlayer || techno->IsDiscoveredByPlayer) {
+					continue;
+				}
+				if (::Distance(here, techno->Center_Coord().As_Cell()) <= sight_range) {
+					return(true);
+				}
+			}
+			return(false);
+		};
+
+		int const x0 = here.X - sight_range;
+		int const x1 = here.X + sight_range;
+		int const y0 = here.Y - sight_range;
+		int const y1 = here.Y + sight_range;
+
+		if (x0 < 0 || x1 >= MAP_CELL_W || y0 < 0 || y1 >= MAP_CELL_H) {
+			any_new_seen = bucket_has_unseen(SimCache::Out_Of_Bounds_Bucket());
+		}
+		if (!any_new_seen) {
+			int const sx0 = std::max(0, x0 >> SimCache::SECTOR_SHIFT);
+			int const sx1 = std::min(SimCache::SECTORS_W - 1, x1 >> SimCache::SECTOR_SHIFT);
+			int const sy0 = std::max(0, y0 >> SimCache::SECTOR_SHIFT);
+			int const sy1 = std::min(SimCache::SECTORS_H - 1, y1 >> SimCache::SECTOR_SHIFT);
+			for (int sy = sy0; sy <= sy1 && !any_new_seen; sy++) {
+				for (int sx = sx0; sx <= sx1; sx++) {
+					if (bucket_has_unseen(SimCache::Sector_Bucket(sx, sy))) {
+						any_new_seen = true;
+						break;
+					}
+				}
+			}
+		}
+		if (!any_new_seen) {
+			return;
+		}
+	}
 	for (int index = 0; index < Technos.Count(); index++) {
 		TechnoClass * techno = Technos[index];
 		if (techno == NULL || techno == this || !techno->IsActive || techno->IsInLimbo || techno->IsOwnedByPlayer || techno->IsDiscoveredByPlayer) {

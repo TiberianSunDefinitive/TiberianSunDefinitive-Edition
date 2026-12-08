@@ -14,7 +14,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace UnitIndLogic
 {
@@ -338,5 +341,105 @@ namespace UnitIndLogic
 		std::string::size_type at = line.find(" = ");
 		if (at != std::string::npos) line.replace(at, 3, ": ");
 		return line;
+	}
+
+
+	inline constexpr size_t BARS_CAP = 8192;
+	inline constexpr unsigned BAR_STALE_MS = 3000u;
+
+	/// <summary>
+	/// Looks up or inserts a bar state in bars, sweeping stale entries (> BAR_STALE_MS old) and
+	/// evicting the oldest quarter by Ms only if still at or above cap. Prevents per-frame
+	/// full-table clears from thrashing damage-ghost state in 3,000+ unit battles.
+	/// </summary>
+	template <typename MapType, typename KeyType>
+	inline BarState & Bar_Acquire(MapType & bars, KeyType const & owner, unsigned now, size_t cap = BARS_CAP)
+	{
+		auto found = bars.find(owner);
+		if (found != bars.end()) {
+			return found->second;
+		}
+		if (bars.size() >= cap && cap > 0) {
+			for (auto it = bars.begin(); it != bars.end(); ) {
+				if (now - it->second.Ms > BAR_STALE_MS) {
+					it = bars.erase(it);
+				} else {
+					++it;
+				}
+			}
+			if (bars.size() >= cap) {
+				size_t const evict_count = std::max<size_t>(1, bars.size() / 4);
+				std::vector<std::pair<unsigned, KeyType>> ages;
+				ages.reserve(bars.size());
+				for (auto const & kv : bars) {
+					ages.emplace_back(now - kv.second.Ms, kv.first);
+				}
+				std::nth_element(ages.begin(), ages.begin() + evict_count, ages.end(),
+					[](std::pair<unsigned, KeyType> const & a, std::pair<unsigned, KeyType> const & b) { return a.first > b.first; });
+				for (size_t i = 0; i < evict_count; i++) {
+					bars.erase(ages[i].second);
+				}
+			}
+		}
+		return bars[owner];
+	}
+
+
+	struct TextRun
+	{
+		int X, Y, Width;
+		float R, G, B, A;
+	};
+
+
+	/// <summary>
+	/// Coalesces contiguous horizontal pixel runs of matching RGBA into single quads for GPU overlay text.
+	/// </summary>
+	inline void Coalesce_Text_Runs(
+		uint32_t const * fill_px, uint32_t const * edge_px, int w, int h,
+		float ink_r, float ink_g, float ink_b,
+		float dark_r, float dark_g, float dark_b,
+		std::vector<TextRun> & runs)
+	{
+		runs.clear();
+		for (int y = 0; y < h; y++) {
+			TextRun run = { 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f };
+			size_t const row_off = static_cast<size_t>(y) * static_cast<size_t>(w);
+			for (int x = 0; x <= w; x++) {
+				float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+				if (x < w) {
+					float const cover = (float)(fill_px[row_off + x] & 255u) / 255.0f;
+					float const outer = std::max((float)(edge_px[row_off + x] & 255u) / 255.0f, cover);
+					a = cover + (1.0f - cover) * outer;
+					if (a >= 0.03f) {
+						float const keep = (1.0f - cover) * outer;
+						r = (cover * ink_r + keep * dark_r) / a;
+						g = (cover * ink_g + keep * dark_g) / a;
+						b = (cover * ink_b + keep * dark_b) / a;
+					} else {
+						a = 0.0f;
+					}
+				}
+				bool const same = a > 0.0f && run.Width > 0 && std::fabs(run.R - r) < 0.02f && std::fabs(run.G - g) < 0.02f
+					&& std::fabs(run.B - b) < 0.02f && std::fabs(run.A - a) < 0.04f;
+				if (same) {
+					run.Width++;
+					continue;
+				}
+				if (run.Width > 0) {
+					runs.push_back(run);
+					run.Width = 0;
+				}
+				if (a > 0.0f) {
+					run.X = x;
+					run.Y = y;
+					run.Width = 1;
+					run.R = r;
+					run.G = g;
+					run.B = b;
+					run.A = a;
+				}
+			}
+		}
 	}
 }

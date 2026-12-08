@@ -139,6 +139,7 @@
 #include "savestream.h"
 #include "scheme.h"
 #include "session.h"
+#include "simcache.h"
 #include "shaderfx.h"
 #include "shapeset.h"
 #include "spritefx.h"
@@ -270,6 +271,7 @@ InfantryClass::InfantryClass(InfantryTypeClass const * type, HouseClass * house)
 {
 	Create_ID();
 	Infantry.Add(this);
+	SimCache::On_Infantry_Added(this);
 
 	Init();
 
@@ -357,6 +359,7 @@ InfantryClass::~InfantryClass(void)
 	}
 	Detach_This_From_All(this);
 	Infantry.Delete(this);
+	SimCache::On_Infantry_Removed(this);
 	TargetTracker.Remove_Index(Fetch_ID());
 	IsActive = false;
 }
@@ -4350,6 +4353,7 @@ void InfantryClass::Take_Soldier_Variant(void)
 		House->Tracking_Remove(this);
 	}
 	Class = variant;
+	SimCache::On_Infantry_Class_Changed();
 	Strength = std::min((int)Strength, (int)Class->MaxStrength);
 	if (House != NULL) {
 		House->Tracking_Add(this);

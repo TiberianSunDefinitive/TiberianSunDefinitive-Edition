@@ -98,6 +98,7 @@
 #include "always.h"
 
 #include "object.h"
+#include "simcache.h"
 
 #include "_logic.h"
 #include "_map.h"
@@ -2585,6 +2586,7 @@ void ObjectClass::Set_Coord(Coord const & coord)
 {
 	assert(this != NULL);
 
+	SimCache::On_Object_Coord_Changing(this, Position, coord);
 	Position = coord;
 }
 

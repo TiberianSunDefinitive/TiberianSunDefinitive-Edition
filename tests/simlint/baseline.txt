@@ -25,6 +25,7 @@ pointerkey 1 structlights.cpp
 pointerkey 9 tactical.cpp
 pointerkey 1 unitind.cpp
 pointerkey 1 wallrise.cpp
+threads 3 bgfxbackend.cpp
 threads 7 chatspeech.cpp
 threads 1 compositedirty.cpp
 threads 1 dbgprint.cpp

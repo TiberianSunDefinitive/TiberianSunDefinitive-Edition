@@ -103,6 +103,8 @@
 #include "buildplan.h"
 #include "paveplan.h"
 #include "wallrise.h"
+#include "wallsight.h"
+#include "simcache.h"
 #include "collapsefx.h"
 #include "shaderfx.h"
 #include "spritefx.h"
@@ -1224,6 +1226,9 @@ void Post_Load_Game(void)
 	TechnoClass::ActionLineTimer.Start();
 
 	Search.Update_Map_Dimensions(Map.PlayRect);
+	WallSight::Reset();
+	SimCache::Reset_All();
+	Search.Invalidate_Walk_Memo();
 
 	/*
 	 * The weather director saves only its [Weather] options: restore them (from the scenario
@@ -1304,6 +1309,9 @@ void Clear_Scenario(void)
 	UnitChatter::Reset();	// And unit voice lines and what they remember, keyed by object ID (unitchatter.h).
 	Audio_Log_All();	// A test run that asked for it records the sound files the game would ask for (audiolog.h).
 	AIVision::Reset();	// And the ground the computers have scouted, which is not saved: a load must not inherit another match's (aivision.h).
+	WallSight::Reset();
+	SimCache::Reset_All();
+	Search.Invalidate_Walk_Memo();
 	Observer_Zoom_Reset();	// And the camera zoom, which starts each match and each load afresh (observerzoom.h).
 
 	int index;

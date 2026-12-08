@@ -141,6 +141,8 @@
 #include "urbanplan.h"
 #include "aivision.h"
 #include "aiopportunity.h"
+#include "astar.h"
+#include "wallsight.h"
 
 #include "house.h"
 
@@ -2641,6 +2643,7 @@ void HouseClass::Adjust_Threat(int region, int threat)
 		val++;
 		thr++;
 	}
+	Search.Invalidate_Threat_Walk_Memo();
 }
 
 
@@ -3549,6 +3552,7 @@ bool HouseClass::Flag_Remove(AbstractClass * target, bool set_home)
 		if (set_home) {
 			if (FlagHome != CELL_NONE) {
 				Map[FlagHome].Overlay = OVERLAY_NONE;
+				WallSight::Sync_Cell(FlagHome);
 				FlagHome = CELL_NONE;
 			}
 		}
@@ -9883,6 +9887,7 @@ void HouseClass::Recalc_Threat_Regions(void)
 	for (i = 0; i < MAP_TOTAL_REGIONS; i++) {
 		Regions[i].Reset_Threat();
 	}
+	Search.Invalidate_Threat_Walk_Memo();
 
 	for (i = Technos.Count() - 1; i >= 0; i--) {
 		TechnoClass * techno = Technos[i];

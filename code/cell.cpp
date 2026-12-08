@@ -101,6 +101,7 @@
 #include "paveplan.h"
 #include "rulegate.h"
 #include "wallrise.h"
+#include "wallsight.h"
 #include "building.h"
 #include "builtype.h"
 #include "combat.h"
@@ -1323,6 +1324,8 @@ void CellClass::Recalc_Attributes(int cell_height)
 	if (this == &BlubCell) {
 		return;
 	}
+
+	WallSight::Sync_Cell(CellID);
 
 	CellZoneStruct * zone = &Map.CellZones[Map.Get_Cell_Zone_Index(CellID)];
 	CellSubzoneStruct * subzone = &Map.CellSubzones[Map.Get_Cell_Zone_Index(CellID)];
@@ -3201,6 +3204,7 @@ void CellClass::Wall_Update(bool)
 	for (unsigned index = 0; index < ARRAY_SIZE(_offsets); index++) {
 		CellClass & newcell = Adjacent_Cell(_offsets[index]);
 		newcell.Register_For_Redraw();
+		WallSight::Sync_Cell(newcell.CellID);
 
 		if (newcell.Overlay != OVERLAY_NONE && OverlayTypes[newcell.Overlay]->IsWall) {
 			int	icon = 0;

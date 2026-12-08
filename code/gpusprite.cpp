@@ -40,7 +40,11 @@
 // slots and band tables are held per mode, so neither cache can serve the other mode's table.
 
 #include "gpusprite.h"
+#include "gpuspritebatch.h"
+#include "projshadowmath.h"
 #include "frameprof.h"
+
+#include <cassert>
 
 #include "gpulight.h"
 #include "gpumaterial.h"
@@ -291,15 +295,31 @@ bool GpuSprite_Get_Sun(GpuSunState & sun)
  */
 static float const PAINTED_SHADOW_LENGTH_SHARE = 0.34f;
 static float const PAINTED_SHADOW_MAX_PX = 24.0f;
-static float const PAINTED_SHADOW_DIR_X = 0.9597f;		// (41, -12) normalised: right and a little up the screen.
-static float const PAINTED_SHADOW_DIR_Y = -0.2809f;
+static float const PAINTED_SHADOW_DIR_X = ProjShadowMath::DIR_X;	// (41, -12) normalised: right and a little up the screen.
+static float const PAINTED_SHADOW_DIR_Y = ProjShadowMath::DIR_Y;
 static float _ShadowDark = 0.5f;
 static float _ShadowReach = 0.0f;		// Added length per image width (0: as painted).
+static float _ShadowStretch = 1.0f;		// Active hour-of-day shadow stretch (1.0 .. 1.3).
+static ShapeSet const * _ProjShadowShape = nullptr;
+static int _ProjShadowFrame = 0;
 
 void GpuSprite_Set_Painted_Shadow(float darkness, float stretch)
 {
 	_ShadowDark = std::clamp(darkness, 0.05f, 0.8f);
 	_ShadowReach = std::clamp((stretch - 1.0f) * PAINTED_SHADOW_LENGTH_SHARE, 0.0f, 0.25f);
+	_ShadowStretch = std::clamp(stretch, ProjShadowMath::MIN_STRETCH, ProjShadowMath::MAX_STRETCH);
+}
+
+void GpuSprite_Set_Projected_Shadow(ShapeSet const * body_shape, int body_frame)
+{
+	_ProjShadowShape = body_shape;
+	_ProjShadowFrame = (body_shape != nullptr) ? body_frame : 0;
+}
+
+void GpuSprite_Get_Projected_Shadow(ShapeSet const * & body_shape, int & body_frame)
+{
+	body_shape = _ProjShadowShape;
+	body_frame = _ProjShadowFrame;
 }
 
 /*
@@ -621,6 +641,11 @@ struct SpriteRecord
 	bool CastSoft = false;						// Made inside GpuSprite_Cast_Shadow_Begin: a darkening record is a structure's cast shadow.
 	bool SoftShadow = false;					// A darkening record of the world takes the soft edge (GpuSprite_Set_Cast_Shadows on).
 	float ShadowLift = 0.0f;					// GpuSprite_Set_Shadow_Lift: leptons its caster is above the ground.
+	bool ProjShadow = false;					// Projected ground infantry shadow from body frame (Modern HD only).
+	ShapeSet const * ProjBodyShape = nullptr;
+	int ProjBodyFrame = 0;
+	int ProjBodyX = 0;
+	int ProjBodyY = 0;
 	float ObjDir[4] = { 0.0f, 0.0f, 0.0f, 0.0f };	// GpuSprite_Set_Object_Light_Dir.
 	int VoxTcX = 0, VoxTcY = 0;					// True-colour voxel twin on the voxel page (true-colour frames only),
 	int VoxTcQuad = -1;							// in this quadrant (-1: none),
@@ -707,23 +732,13 @@ struct SpriteVertex
 	float LocalX, LocalY, Sprite, Pad;
 };
 
-struct SpriteBatch
-{
-	int DepthMode = 0;
-	bool Mark = false;							// Writes alpha: records lit per object (light pass).
-	bool VoxLit = false;						// GPU voxel vehicles lit per pixel by the light pass (Emit_Record).
-	bool VoxDepth = false;						// GPU voxel per-pixel depth: its colour draw tests the stepped key (GpuSprite_Submit).
-	bool DepthPass = false;						// The depth draw of the VoxDepth batch right after it: the same quads.
-	bool Overlay = false;						// Show hidden objects: reads the world depth (interface layer).
-	bool HasDecal = false;						// Holds a smudge with baked maps: the material view draws it again (decal sub-pass).
-	uint32_t StartIndex = 0;
-	uint32_t IndexCount = 0;
-};
+using SpriteBatch = GpuSpriteBatchDesc;
 
 struct AtlasEntry
 {
 	int X = 0, Y = 0, W = 0, H = 0;
 	int Mat = 0;								// Material id of the baked maps placed with these pixels (GpuMaterialLook::MAT_*), 0 none.
+	int LowestRow = -1;							// Bottommost row [0, H-1] containing any non-zero pixel (-1 if empty).
 };
 
 /*
@@ -1017,6 +1032,9 @@ std::vector<uint8_t> _Pixels;
 std::vector<SpriteVertex> _Vertices;
 std::vector<uint32_t> _Indices;
 std::vector<SpriteBatch> _Batches;
+std::vector<GpuSpriteWorldItem> _WorldItems;
+GpuSpriteConsolidateScratch _ConsolidateScratch;
+bool _CollectWorldItems = false;
 std::vector<float> _DataStaging;
 int _LastShapeRecord = -1;
 FrameStats _Stats;
@@ -1574,6 +1592,20 @@ bool Place_Pixels(uint8_t const * pixels, int w, int h, AtlasEntry & out)
 	out.Y = ay;
 	out.W = w;
 	out.H = h;
+	int lowest_row = -1;
+	for (int y = h - 1; y >= 0; --y) {
+		uint8_t const * row = pixels + size_t(y) * size_t(w);
+		for (int x = 0; x < w; ++x) {
+			if (row[x] != 0) {
+				lowest_row = y;
+				break;
+			}
+		}
+		if (lowest_row >= 0) {
+			break;
+		}
+	}
+	out.LowestRow = lowest_row;
 	return true;
 }
 
@@ -2888,28 +2920,37 @@ bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 	_Vertices.push_back({ x1, y1, lx1, ly1, id, 0.0f });
 	_Vertices.push_back({ x0, y1, lx0, ly1, id, 0.0f });
 
-	uint32_t const start_index = uint32_t(_Indices.size());
-	_Indices.push_back(base + 0);
-	_Indices.push_back(base + 1);
-	_Indices.push_back(base + 2);
-	_Indices.push_back(base + 0);
-	_Indices.push_back(base + 2);
-	_Indices.push_back(base + 3);
 	Emit_Hidden_Outline(rec, data, entry.W, entry.H, rec.TcBlend);
-	if (rec.GhostOnly) {
-		_Indices.resize(start_index);
-		return true;
-	}
-
-	if (!_Batches.empty() && _Batches.back().DepthMode == rec.TcDepthMode && _Batches.back().Mark == mark && !_Batches.back().VoxLit && !_Batches.back().VoxDepth) {
-		_Batches.back().IndexCount += 6;
-	} else {
-		SpriteBatch batch;
-		batch.DepthMode = rec.TcDepthMode;
-		batch.Mark = mark;
-		batch.StartIndex = start_index;
-		batch.IndexCount = 6;
-		_Batches.push_back(batch);
+	if (!rec.GhostOnly) {
+		if (_CollectWorldItems) {
+			GpuSpriteWorldItem item;
+			item.BaseVertex = base;
+			item.X0 = int32_t(std::floor(x0));
+			item.Y0 = int32_t(std::floor(y0));
+			item.X1 = int32_t(std::ceil(x1));
+			item.Y1 = int32_t(std::ceil(y1));
+			item.DepthMode = uint8_t(rec.TcDepthMode);
+			item.Mark = mark;
+			_WorldItems.push_back(item);
+		} else {
+			uint32_t const start_index = uint32_t(_Indices.size());
+			_Indices.push_back(base + 0);
+			_Indices.push_back(base + 1);
+			_Indices.push_back(base + 2);
+			_Indices.push_back(base + 0);
+			_Indices.push_back(base + 2);
+			_Indices.push_back(base + 3);
+			if (!_Batches.empty() && _Batches.back().DepthMode >= 0 && !_Batches.back().Overlay && !_Batches.back().VoxDepth) {
+				_Batches.back().IndexCount += 6;
+			} else {
+				SpriteBatch batch;
+				batch.DepthMode = rec.TcDepthMode;
+				batch.Mark = mark;
+				batch.StartIndex = start_index;
+				batch.IndexCount = 6;
+				_Batches.push_back(batch);
+			}
+		}
 	}
 	Emit_Burn_Flame(rec, data, entry.W, entry.H, rec.TcClipX0, rec.TcClipY0, rec.TcClipX1, rec.TcClipY1, rec.TcX, rec.TcY, fx_margin, rec.TcBlend, id);
 
@@ -2938,12 +2979,19 @@ bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 /// </summary>
 bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 {
+	bool const proj_shadow = _Mode == 1 && rec.ProjShadow && rec.ProjBodyShape != nullptr
+		&& rec.Mode.Blend == BLEND_DARKEN && !rec.Ui && !rec.Cloak && rec.CloakGroup < 0;
+	if (rec.ProjShadow && !proj_shadow) {
+		// Never fall through to stock rec.Shape emission with proj_abs in rec.Clip (would bleed adjacent atlas sprites).
+		return false;
+	}
+
 	/*
 	 * In true colour a TC32 frame is drawn from its own art, where the CPU sidecar path drew it.
 	 * If it cannot be placed this frame, the 8-bit frame stands in (as in parity).
 	 */
 	// A tagged (cloaked) image keeps its 8-bit frame: the scene pass reads its silhouette from the atlas.
-	if (_Mode == 1 && rec.Tc32 && rec.TcFrame != nullptr && !rec.Cloak) {
+	if (!proj_shadow && _Mode == 1 && rec.Tc32 && rec.TcFrame != nullptr && !rec.Cloak) {
 		if (rec.TcClipX1 <= rec.TcClipX0 || rec.TcClipY1 <= rec.TcClipY0) {
 			return false;	// An empty or fully clipped TC32 frame: the CPU drew nothing either.
 		}
@@ -2959,7 +3007,12 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 
 	AtlasEntry entry;
 	bool placed = false;
-	if (rec.GpuVoxJob >= 0) {
+	if (proj_shadow) {
+		placed = Ensure_Frame(rec.ProjBodyShape, rec.ProjBodyFrame, false, entry);
+		if (placed && (entry.LowestRow < 0 || entry.W <= 0 || entry.H <= 0 || entry.W >= 4096 || entry.H >= 4096)) {
+			return false;
+		}
+	} else if (rec.GpuVoxJob >= 0) {
 		/*
 		 * GPU voxels (gpuvoxel.h): the image is made on the voxel page by this frame's compute
 		 * passes; it has no 8-bit copy. Drawn only on true-colour frames, where it was made.
@@ -3015,22 +3068,29 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 		}
 	}
 
+	int const origin_x = proj_shadow ? rec.ProjBodyX : rec.X;
+	int const origin_y = proj_shadow ? rec.ProjBodyY : rec.Y;
+
 	float * data = _DataStaging.data() + size_t(sprite_index) * size_t(DATA_TEXELS) * 4u;
 	float const texels[DATA_TEXELS][4] = {
-		{ float(entry.X), float(entry.Y), Lut_Slot_Code(slot), rec.Mode.NoTrans ? 1.0f : 0.0f },
-		{ lit ? 1.0f : 0.0f, float(rec.Mode.Blend), float(rec.Mode.AlphaTest), float(rec.LightX) },
-		{ float(GpuTerrain_Compute_Shade(rec.Intensity)), float(band), (rec.ZShape != nullptr) ? 1.0f : 0.0f, 0.0f },
+		{ float(entry.X), float(entry.Y), Lut_Slot_Code(slot), (!proj_shadow && rec.Mode.NoTrans) ? 1.0f : 0.0f },
+		{ (!proj_shadow && lit) ? 1.0f : 0.0f, float(rec.Mode.Blend), float(rec.Mode.AlphaTest), float(rec.LightX) },
+		{ float(GpuTerrain_Compute_Shade(rec.Intensity)), float(band), (!proj_shadow && rec.ZShape != nullptr) ? 1.0f : 0.0f, 0.0f },
 		{ float(rec.Z0), float(rec.F0), float(rec.Den), float(rec.Num) },
-		{ float(rec.Wrap), float(rec.RowTop - rec.Y), 0.0f, 0.0f },
+		{ float(rec.Wrap), float(rec.RowTop - origin_y), 0.0f, 0.0f },
 		{ float(zentry.X), float(zentry.Y), float(zentry.W), float(zentry.H) },
 		{ float(rec.ZPointX), float(rec.ZPointY), 0.0f, 0.0f },
-		{ rec.ObjGain[0], rec.ObjGain[1], rec.ObjGain[2], rec.ObjLit ? 1.0f : 0.0f }
+		{ proj_shadow ? 0.0f : rec.ObjGain[0], proj_shadow ? 0.0f : rec.ObjGain[1], proj_shadow ? 0.0f : rec.ObjGain[2], (!proj_shadow && rec.ObjLit) ? 1.0f : 0.0f }
 	};
 	std::memcpy(data, texels, sizeof(texels));
-	Emit_Weathering(data, rec, rec.Y, entry.W, entry.H, rec.Mode.Blend);
-	Emit_Damage(data, rec);
+	if (!proj_shadow) {
+		Emit_Weathering(data, rec, rec.Y, entry.W, entry.H, rec.Mode.Blend);
+		Emit_Damage(data, rec);
+	}
 	Emit_Sun_Shade(data, rec);
-	Emit_Apron(data, rec);
+	if (!proj_shadow) {
+		Emit_Apron(data, rec);
+	}
 	// Building glow: the share in the seventh texel's free z (read only where the image carries structure maps).
 	if (_Mode == 1 && rec.Emis > 0.0f && !rec.ObjLit && !rec.Cloak && rec.CloakGroup < 0 && rec.GpuVoxJob < 0 && rec.VoxTcQuad < 0
 		&& entry.Mat == GpuMaterialLook::MAT_STRUCTURE) {
@@ -3080,7 +3140,7 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 			data[6 * 4 + 2] = rec.ObjDir[0];
 			data[6 * 4 + 3] = rec.ObjDir[1];
 		}
-	} else if (_Mode == 1 && rec.ObjLit && rec.ObjDir[3] > 0.0f
+	} else if (!proj_shadow && _Mode == 1 && rec.ObjLit && rec.ObjDir[3] > 0.0f
 		&& (entry.Mat == GpuMaterialLook::MAT_INFANTRY || entry.Mat == GpuMaterialLook::MAT_UNIT)) {
 		// Infantry and SHP units with baked maps take the same direction, so the sprite pass can shade their light by the baked normals.
 		float const share = std::max(rec.ObjDir[3], 1.0e-3f);
@@ -3112,7 +3172,7 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 	Emit_Body_Front(data, rec);
 
 	// Sprite effects (after the voxel twin set p2.w): the kind, parameters and the quad's margin.
-	float const fx_margin = float(Emit_Fx(data, rec, entry.W, entry.H));
+	float const fx_margin = proj_shadow ? 0.0f : float(Emit_Fx(data, rec, entry.W, entry.H));
 
 	/*
 	 * A painted shadow drawn longer (GpuSprite_Set_Painted_Shadow): the image size in the ninth
@@ -3120,7 +3180,7 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 	 */
 	float grow_right = 0.0f;
 	float grow_up = 0.0f;
-	bool const shadow_image = _Mode == 1 && rec.Mode.Blend == BLEND_DARKEN && !rec.Ui && rec.FxIndex < 0
+	bool const shadow_image = !proj_shadow && _Mode == 1 && rec.Mode.Blend == BLEND_DARKEN && !rec.Ui && rec.FxIndex < 0
 		&& entry.W > 0 && entry.H > 0 && entry.W < 4096 && entry.H < 4096;
 	if (shadow_image && _ShadowReach > 0.0f) {
 		data[8 * 4 + 3] = float(entry.W + 4096 * entry.H);
@@ -3142,14 +3202,39 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 		_Stats.CastSoft++;
 	}
 
-	float const x0 = float(rec.ClipX0) - fx_margin - soft_margin;
-	float const x1 = float(rec.ClipX1) + fx_margin + grow_right + soft_margin;
-	float const y0 = float(rec.ClipY0) - fx_margin - grow_up - soft_margin;
-	float const y1 = float(rec.ClipY1) + fx_margin + soft_margin;
-	float const lx0 = float(rec.ClipX0 - rec.X) - fx_margin - soft_margin;
-	float const lx1 = float(rec.ClipX1 - rec.X) + fx_margin + grow_right + soft_margin;
-	float const ly0 = float(rec.ClipY0 - rec.Y) - fx_margin - grow_up - soft_margin;
-	float const ly1 = float(rec.ClipY1 - rec.Y) + fx_margin + soft_margin;
+	float x0 = float(rec.ClipX0) - fx_margin - soft_margin;
+	float x1 = float(rec.ClipX1) + fx_margin + grow_right + soft_margin;
+	float y0 = float(rec.ClipY0) - fx_margin - grow_up - soft_margin;
+	float y1 = float(rec.ClipY1) + fx_margin + soft_margin;
+	float lx0 = float(rec.ClipX0 - rec.X) - fx_margin - soft_margin;
+	float lx1 = float(rec.ClipX1 - rec.X) + fx_margin + grow_right + soft_margin;
+	float ly0 = float(rec.ClipY0 - rec.Y) - fx_margin - grow_up - soft_margin;
+	float ly1 = float(rec.ClipY1 - rec.Y) + fx_margin + soft_margin;
+	if (proj_shadow) {
+		ProjShadowMath::Params const sp = ProjShadowMath::Make_Params(entry.LowestRow, _ShadowStretch);
+		ProjShadowMath::Bounds const pb = ProjShadowMath::Projected_Bounds(sp, entry.W, entry.H);
+		int const clip_x0 = std::max(rec.ClipX0, origin_x + pb.X0);
+		int const clip_y0 = std::max(rec.ClipY0, origin_y + pb.Y0);
+		int const clip_x1 = std::min(rec.ClipX1, origin_x + pb.X1);
+		int const clip_y1 = std::min(rec.ClipY1, origin_y + pb.Y1);
+		if (clip_x1 <= clip_x0 || clip_y1 <= clip_y0) {
+			return false;
+		}
+		data[8 * 4 + 0] = sp.FootY;
+		data[8 * 4 + 1] = sp.Sx;
+		data[8 * 4 + 2] = sp.Sy;
+		data[8 * 4 + 3] = float(entry.W + 4096 * entry.H);
+		data[12 * 4 + 2] = -1.0f;
+		x0 = float(clip_x0);
+		x1 = float(clip_x1);
+		y0 = float(clip_y0);
+		y1 = float(clip_y1);
+		lx0 = float(clip_x0 - origin_x);
+		lx1 = float(clip_x1 - origin_x);
+		ly0 = float(clip_y0 - origin_y);
+		ly1 = float(clip_y1 - origin_y);
+		_Stats.CastSoft++;
+	}
 	float const id = float(sprite_index);
 
 	uint32_t const base = uint32_t(_Vertices.size());
@@ -3158,51 +3243,54 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 	_Vertices.push_back({ x1, y1, lx1, ly1, id, 0.0f });
 	_Vertices.push_back({ x0, y1, lx0, ly1, id, 0.0f });
 
-	uint32_t const start_index = uint32_t(_Indices.size());
-	_Indices.push_back(base + 0);
-	_Indices.push_back(base + 1);
-	_Indices.push_back(base + 2);
-	_Indices.push_back(base + 0);
-	_Indices.push_back(base + 2);
-	_Indices.push_back(base + 3);
 	Emit_Hidden_Outline(rec, data, rec.ImageW, rec.ImageH, rec.Mode.Blend);
 	if (rec.GhostOnly) {
-		_Indices.resize(start_index);
 		return true;
 	}
 
 	/*
 	 * Vehicles lit per pixel (docs/gpu_lighting.md section 18): an opaque, untagged, uncloaked GPU
-	 * voxel image with per-pixel depth, lit per object, goes to a batch of its own, which leaves
-	 * the per-object gain off and hands its normal and position to the light pass when the
-	 * material view runs this frame (GpuSprite_Submit).
+	 * voxel image with per-pixel depth, lit per object, carries p7.a = 2.0 so it shares batches
+	 * with other VoxDepth records without splitting on u_spriteMat.
 	 */
 	bool const vox_lit = _VoxLitBake && mark && depth_mode == 2 && data[2 * 4 + 2] > 1.5f && data[2 * 4 + 3] < 3.5f && !rec.Cloak;
 	bool const vox_depth = depth_mode == 2 && data[2 * 4 + 2] > 1.5f;
-
-	if (!_Batches.empty() && _Batches.back().DepthMode == depth_mode && _Batches.back().Mark == mark && _Batches.back().VoxLit == vox_lit
-		&& _Batches.back().VoxDepth == vox_depth) {
-		_Batches.back().IndexCount += 6;
-		if (vox_depth) {
-			_Batches[_Batches.size() - 2].IndexCount += 6;	// Its depth draw, made with it just before it.
-		}
-	} else {
-		SpriteBatch batch;
-		batch.DepthMode = depth_mode;
-		batch.Mark = mark;
-		batch.VoxLit = vox_lit;
-		batch.VoxDepth = vox_depth;
-		batch.StartIndex = start_index;
-		batch.IndexCount = 6;
-		if (vox_depth) {
-			SpriteBatch depth = batch;
-			depth.DepthPass = true;
-			_Batches.push_back(depth);
-		}
-		_Batches.push_back(batch);
+	if (vox_lit) {
+		data[7 * 4 + 3] = 2.0f;
 	}
-	if (entry.Mat == GpuMaterialLook::MAT_SMUDGE && depth_mode < 2 && !mark) {
-		_Batches.back().HasDecal = true;
+
+	if (_CollectWorldItems) {
+		GpuSpriteWorldItem item;
+		item.BaseVertex = base;
+		item.X0 = int32_t(std::floor(x0));
+		item.Y0 = int32_t(std::floor(y0));
+		item.X1 = int32_t(std::ceil(x1));
+		item.Y1 = int32_t(std::ceil(y1));
+		item.DepthMode = uint8_t(depth_mode);
+		item.Mark = mark;
+		item.VoxDepth = vox_depth;
+		item.VoxLit = vox_lit;
+		item.NoBlend = vox_depth && mark && data[2 * 4 + 3] < 3.5f && !rec.Cloak && rec.Mode.Blend == BLEND_OPAQUE;
+		item.HasDecal = (entry.Mat == GpuMaterialLook::MAT_SMUDGE && depth_mode < 2 && !mark);
+		_WorldItems.push_back(item);
+	} else {
+		uint32_t const start_index = uint32_t(_Indices.size());
+		_Indices.push_back(base + 0);
+		_Indices.push_back(base + 1);
+		_Indices.push_back(base + 2);
+		_Indices.push_back(base + 0);
+		_Indices.push_back(base + 2);
+		_Indices.push_back(base + 3);
+		if (!_Batches.empty() && _Batches.back().DepthMode >= 0 && !_Batches.back().Overlay && !_Batches.back().VoxDepth) {
+			_Batches.back().IndexCount += 6;
+		} else {
+			SpriteBatch batch;
+			batch.DepthMode = depth_mode;
+			batch.Mark = mark;
+			batch.StartIndex = start_index;
+			batch.IndexCount = 6;
+			_Batches.push_back(batch);
+		}
 	}
 	Emit_Mirror(rec, rec.Mode.Blend, depth_mode == 2, x0, y0, x1, y1, lx0, ly0, lx1, ly1, id);
 	Emit_Burn_Flame(rec, data, entry.W, entry.H, rec.ClipX0, rec.ClipY0, rec.ClipX1, rec.ClipY1, rec.X, rec.Y, fx_margin, rec.Mode.Blend, id);
@@ -3678,6 +3766,8 @@ void GpuSprite_Shutdown(void)
 	std::vector<SpriteVertex>().swap(_Vertices);
 	std::vector<uint32_t>().swap(_Indices);
 	std::vector<SpriteBatch>().swap(_Batches);
+	std::vector<GpuSpriteWorldItem>().swap(_WorldItems);
+	_ConsolidateScratch.Release();
 	std::vector<float>().swap(_DataStaging);
 	std::vector<uint16_t>().swap(_CpuRef);
 	std::vector<uint8_t>().swap(_Coverage);
@@ -3729,6 +3819,8 @@ static void Release_Scratch(void)
 	std::vector<SpriteVertex>().swap(_Vertices);
 	std::vector<uint32_t>().swap(_Indices);
 	std::vector<SpriteBatch>().swap(_Batches);
+	std::vector<GpuSpriteWorldItem>().swap(_WorldItems);
+	_ConsolidateScratch.Release();
 	std::vector<float>().swap(_DataStaging);
 }
 
@@ -3787,6 +3879,7 @@ void GpuSprite_Begin_Frame(void)
 	GpuSprite_Set_Sun(false, GpuSunState());
 	GpuSprite_Set_Painted_Shadow(0.5f, 1.0f);
 	GpuSprite_Set_Cast_Shadows(false);
+	GpuSprite_Set_Projected_Shadow(nullptr, 0);
 	_HiddenCode = 0.0f;
 	_GhostCode = 0.0f;
 	_GroundMarks.clear();
@@ -3880,7 +3973,7 @@ bool GpuSprite_Tag_Cloak(int x0, int y0, int x1, int y1, float phase, float stre
 	if (rec.CloakGroup >= 0) {
 		return true;	// A building's image: its whole silhouette is drawn by its group.
 	}
-	if (rec.Cloak || rec.Ui || rec.Mode.NotDrawn != ND_NONE) {
+	if (rec.Cloak || rec.Ui || rec.Mode.NotDrawn != ND_NONE || rec.Mode.Blend == BLEND_DARKEN || rec.ProjShadow) {
 		return false;
 	}
 	// The record just made must be this object's image: it overlaps the rectangle given.
@@ -3994,6 +4087,7 @@ bool GpuSprite_Get_Atlas(uint16_t * tex_idx, int * size)
 bool GpuSprite_Record_Shape(Surface const & surface, ConvertClass const & convert, ShapeSet const * shapefile, int shapenum, int x, int y, Rect const & window, unsigned int flags, unsigned char const * remap, int height_offset, int zgrad, int intensity, ShapeSet const * z_shapefile, int z_shapenum, int zpoint_x, int zpoint_y)
 {
 	_LastShapeRecord = -1;
+	_LastAnyRecord = -1;
 	bool const tile_layer = GpuSprite_Skip_Cpu && (&surface == TileSurface || Ghost_Skips_Cpu(surface));
 	if (!GpuSprite_Active || shapefile == nullptr || !window.Is_Valid()) {
 		return tile_layer;
@@ -4005,12 +4099,50 @@ bool GpuSprite_Record_Shape(Surface const & surface, ConvertClass const & conver
 	 * intersected with the window.
 	 */
 	Rect const frame = shapefile->Get_Rect(shapenum);
+	bool const rle = shapefile->Is_RLE_Compressed(shapenum);
+	bool const want_proj = GpuSprite_Skip_Cpu && _ProjShadowShape != nullptr
+		&& GpuSprite_Ui_Depth == 0 && _OpenCloakGroup < 0 && _TrueColourSupported
+		&& (flags & SHAPE_DARKEN) != 0 && &surface == CompositeSurface
+		&& Decode_Blitter(flags, rle).Blend == BLEND_DARKEN;
+	if (want_proj) {
+		Rect const body_frame = _ProjShadowShape->Get_Rect(_ProjShadowFrame);
+		if (body_frame.Width <= 0 || body_frame.Height <= 0 || _ProjShadowShape->Get_Data(_ProjShadowFrame) == nullptr) {
+			return true;
+		}
+		int const base_x = x - frame.X;
+		int const base_y = y - frame.Y;
+		int const body_abs_x = window.X + base_x + body_frame.X;
+		int const body_abs_y = window.Y + base_y + body_frame.Y;
+		ProjShadowMath::Params const max_p = ProjShadowMath::Make_Params(body_frame.Height - 1, ProjShadowMath::MAX_STRETCH);
+		ProjShadowMath::Bounds const pb = ProjShadowMath::Projected_Bounds(max_p, body_frame.Width, body_frame.Height);
+		Rect const proj_abs(body_abs_x + pb.X0, body_abs_y + pb.Y0, pb.X1 - pb.X0, pb.Y1 - pb.Y0);
+		Rect const drawn_abs = Intersect(proj_abs, window);
+		if (!drawn_abs.Is_Valid()) {
+			return true;
+		}
+		SpriteRecord * rec = New_Record(surface, drawn_abs, rle ? KIND_SHAPE_RLE : KIND_SHAPE);
+		if (rec == nullptr) {
+			return tile_layer;
+		}
+		rec->Shape = shapefile;
+		rec->Frame = shapenum;
+		rec->ImageW = frame.Width;
+		rec->ImageH = frame.Height;
+		Finish_Record(*rec, convert, remap, flags, rle, drawn_abs, proj_abs, height_offset, zgrad, intensity, false);
+		rec->ProjShadow = true;
+		rec->ProjBodyShape = _ProjShadowShape;
+		rec->ProjBodyFrame = _ProjShadowFrame;
+		rec->ProjBodyX = body_abs_x - TacticalRect.X;
+		rec->ProjBodyY = body_abs_y - TacticalRect.Y;
+		rec->FxIndex = -1;
+		// Keep _LastShapeRecord = -1 so GpuSprite_Record_Tc32 does not tag projected shadows as TC32.
+		return Cpu_May_Skip(surface, rec, drawn_abs);
+	}
 	Rect const image_abs(window.X + x, window.Y + y, frame.Width, frame.Height);
 	Rect const drawn_abs = Intersect(image_abs, window);
 	if (!drawn_abs.Is_Valid()) {
 		return tile_layer;
 	}
-	bool const rle = shapefile->Is_RLE_Compressed(shapenum);
 	SpriteRecord * rec = New_Record(surface, drawn_abs, rle ? KIND_SHAPE_RLE : KIND_SHAPE);
 	if (rec == nullptr) {
 		return tile_layer;
@@ -4661,6 +4793,7 @@ static void Bake_Records(int tactw, int tacth)
 		_MirrorIndices.clear();
 		_BurnFlameIndices.clear();
 		_Batches.clear();
+		_WorldItems.clear();
 		_CloakPrims.clear();
 		for (CloakGroup & g : _CloakGroups) {
 			g.Members.clear();
@@ -4683,6 +4816,7 @@ static void Bake_Records(int tactw, int tacth)
 		int sprite_index = 0;
 		ui_batch_start = -1;
 		for (int part = 0; part < (capture ? 1 : 2); ++part) {
+			_CollectWorldItems = (part == 0);
 			if (part == 1) {
 				ui_batch_start = int(_Batches.size());
 				SpriteBatch separator;
@@ -4716,7 +4850,12 @@ static void Bake_Records(int tactw, int tacth)
 					}
 				}
 			}
+			if (part == 0 && (pass == 1 || (!_AtlasOverflow && !_TcOverflow))) {
+				GpuSprite_Consolidate_World_Batches(_WorldItems, tactw, tacth, _Indices, _Batches, _ConsolidateScratch);
+				_WorldItems.clear();
+			}
 		}
+		_CollectWorldItems = false;
 		if (!_AtlasOverflow && !_TcOverflow) {
 			break;
 		}
@@ -5039,7 +5178,7 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 			uint16_t mat_fb_idx = bgfx::kInvalidHandle;
 			bool const mat_view = _MatViewSet && (bgfx::isValid(_MatPage) || vox_lit_any) && bgfx::isValid(_SpriteMat) && _Mode == 1 && _LightFrame && !capture
 				&& GpuTerrain_Get_Material_Fb(&mat_fb_idx);
-			float const mat_vox[4] = { 0.0f, 0.0f, 1.0f, float(GpuLightLook::VOX_MARK) / 255.0f };	// u_spriteMat: a batch lit per pixel.
+			float const mat_colour[4] = { 0.0f, 0.0f, 0.0f, mat_view ? float(GpuLightLook::VOX_MARK) / 255.0f : 0.0f };	// u_spriteMat: colour pass (w = VOX_MARK when material pass runs).
 			// Why the material view did not run, logged when it changes (a menu or a compare frame is not a reason worth a line).
 			int gate = 0;
 			if (!mat_view) {
@@ -5079,116 +5218,175 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 			float sun_off[36] = {};
 			sun_off[2] = 1.0f;
 			sun_off[7] = 1.0f;
-			auto bind_colour_draw = [&](uint32_t start_idx, uint32_t idx_count, bool in_ui, bool overlay, bool vox_lit, bool depth_pass) {
-				bgfx::setUniform(_SpriteParams, sprite_params);
-				bgfx::setUniform(_SpriteLut, lut_params);
-				bgfx::setUniform(_SpriteData, data_params);
-				bgfx::setUniform(_SpriteTc, tc_params);
-				bgfx::setUniform(_SpriteDir, dir_params);
-				bgfx::setUniform(_SpriteWx, in_ui ? wx_ui : wx_params, 12);
-				// Indices are absolute, so the whole vertex buffer is bound and only the index range moves.
-				bgfx::setVertexBuffer(0, &tvb);
-				bgfx::setIndexBuffer(&tib, start_idx, idx_count);
-				bgfx::setTexture(0, _AtlasSampler, _Atlas, point);
-				bgfx::setTexture(1, _LightSampler, light, point);
-				bgfx::setTexture(2, _BandSampler, _Band[_Mode], point);
-				bgfx::setTexture(3, _LutSampler, _Lut[_Mode], point);
-				bgfx::setTexture(4, _DataSampler, _Data, point);
-				bgfx::setTexture(5, _TcAtlasSampler, tc_atlas, point);
-				bgfx::setTexture(6, _TcAuxSampler, tc_aux, point);
-				bgfx::setTexture(7, _TcLightSampler, tc_light, point);
-				bgfx::setTexture(8, _VoxTcSampler, vox_tc, point);
-				if (bgfx::isValid(_WorldDepthSampler)) {
+			static constexpr uint8_t kKeepStreamBind = BGFX_DISCARD_STATE | BGFX_DISCARD_INDEX_BUFFER;
+			float const mat_on[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+			float const mat_decal[4] = { 1.0f, 1.0f, 0.0f, 0.0f };		// Decal sub-pass: only smudge texels.
+			GpuSpriteSubmitTracker submit_tracker;
+			auto bind_draw = [&](bool in_ui, bool overlay, bool depth_pass, bool mat_tex_page, int mat_mode, uint32_t start_idx, uint32_t idx_count) {
+				GpuSpriteSubmitDelta const d = GpuSprite_Step_Submit_State(submit_tracker, in_ui, overlay, depth_pass, mat_tex_page, mat_mode);
+				if (d.BindAll) {
+					bgfx::setUniform(_SpriteParams, sprite_params);
+					bgfx::setUniform(_SpriteLut, lut_params);
+					bgfx::setUniform(_SpriteData, data_params);
+					bgfx::setUniform(_SpriteTc, tc_params);
+					bgfx::setUniform(_SpriteDir, dir_params);
+					if (bgfx::isValid(_SpriteHidden)) {
+						bgfx::setUniform(_SpriteHidden, hidden_params, 3);
+					}
+					if (bgfx::isValid(_SpriteFx)) {
+						bgfx::setUniform(_SpriteFx, _FxBaked, 12);	// Sprite effects: read only by tagged records.
+					}
+					if (bgfx::isValid(_SpriteUnit)) {
+						bgfx::setUniform(_SpriteUnit, unit_params, 4);
+					}
+					// Indices are absolute, so the whole vertex buffer is bound once and only the index range moves.
+					bgfx::setVertexBuffer(0, &tvb);
+					bgfx::setTexture(0, _AtlasSampler, _Atlas, point);
+					bgfx::setTexture(1, _LightSampler, light, point);
+					bgfx::setTexture(2, _BandSampler, _Band[_Mode], point);
+					bgfx::setTexture(3, _LutSampler, _Lut[_Mode], point);
+					bgfx::setTexture(4, _DataSampler, _Data, point);
+					bgfx::setTexture(5, _TcAtlasSampler, tc_atlas, point);
+					bgfx::setTexture(6, _TcAuxSampler, tc_aux, point);
+					bgfx::setTexture(7, _TcLightSampler, tc_light, point);
+					bgfx::setTexture(8, _VoxTcSampler, vox_tc, point);
+					if (bgfx::isValid(_VoxDepthSampler)) {
+						bgfx::setTexture(11, _VoxDepthSampler, vox_depth, point);
+					}
+					if (bgfx::isValid(_VoxHiSampler)) {
+						bgfx::setTexture(12, _VoxHiSampler, vox_hi, point);
+					}
+				}
+				if (d.BindWx) {
+					bgfx::setUniform(_SpriteWx, in_ui ? wx_ui : wx_params, 12);
+				}
+				if (d.BindSun && bgfx::isValid(_SpriteSun)) {
+					bgfx::setUniform(_SpriteSun, in_ui ? sun_off : sun_params, 9);
+				}
+				if (d.BindWorldDepth && bgfx::isValid(_WorldDepthSampler)) {
 					bgfx::TextureHandle const world_depth = { world_depth_idx };
 					bgfx::setTexture(9, _WorldDepthSampler, overlay ? world_depth : _Atlas, point);
 				}
-				if (bgfx::isValid(_SpriteHidden)) {
-					bgfx::setUniform(_SpriteHidden, hidden_params, 3);
+				if (d.BindMatTex && bgfx::isValid(_SpriteMat)) {
+					// Read only by infantry and SHP units (u_spriteUnit), and in the material pass.
+					bgfx::setTexture(10, _MatSampler, mat_tex_page ? _MatPage : _Atlas, point);
 				}
-				if (bgfx::isValid(_SpriteFx)) {
-					bgfx::setUniform(_SpriteFx, _FxBaked, 12);	// Sprite effects: read only by tagged records.
+				if (d.BindMatUniform && bgfx::isValid(_SpriteMat)) {
+					float const * m = mat_off;
+					if (mat_mode == GPU_SPRITE_MAT_COLOUR) {
+						m = mat_colour;
+					} else if (mat_mode == GPU_SPRITE_MAT_DECAL) {
+						m = mat_decal;
+					} else if (mat_mode == GPU_SPRITE_MAT_ON) {
+						m = mat_on;
+					}
+					bgfx::setUniform(_SpriteMat, m);
 				}
-				if (bgfx::isValid(_SpriteMat)) {
-					bgfx::setUniform(_SpriteMat, vox_lit ? mat_vox : mat_off);		// Colour, not the material pass.
-					// Read only by infantry and SHP units (u_spriteUnit), and only when it is on.
-					bgfx::setTexture(10, _MatSampler, (unit_on && !in_ui) ? _MatPage : _Atlas, point);
-				}
-				if (bgfx::isValid(_SpriteUnit)) {
-					bgfx::setUniform(_SpriteUnit, unit_params, 4);
-				}
-				if (bgfx::isValid(_SpriteSun)) {
-					bgfx::setUniform(_SpriteSun, in_ui ? sun_off : sun_params, 9);
-				}
-				if (bgfx::isValid(_VoxDepthSampler)) {
-					bgfx::setTexture(11, _VoxDepthSampler, vox_depth, point);
-				}
-				if (bgfx::isValid(_VoxHiSampler) && bgfx::isValid(_SpriteVoxHi)) {
-					bgfx::setTexture(12, _VoxHiSampler, vox_hi, point);
+				if (d.BindVoxHi && bgfx::isValid(_VoxHiSampler) && bgfx::isValid(_SpriteVoxHi)) {
 					bgfx::setUniform(_SpriteVoxHi, depth_pass ? vox_own : vox_hi_params);
 				}
+				bgfx::setIndexBuffer(&tib, start_idx, idx_count);
 			};
 			if (mat_view) {
 				_Uploads.MatViewFrames++;
 			}
-			for (size_t bi = 0; bi < _Batches.size(); ++bi) {
+			// Submit views in ViewId execution order (view_objects -> _MatView -> _MirrorView -> _UiView)
+			// so render-thread uniform/texture state transitions stay monotonic across views.
+			assert(uint16_t(view_objects) < _MatView && _MatView < _MirrorView && _MirrorView < _UiView);
+			size_t const world_end = (ui_batch_start >= 0) ? size_t(ui_batch_start) : _Batches.size();
+			for (size_t bi = 0; bi < world_end; ++bi) {
 				SpriteBatch const & batch = _Batches[bi];
-				if (batch.IndexCount == 0) {
+				if (batch.IndexCount == 0 || batch.Overlay) {
 					continue;
 				}
-				bool const in_ui = ui_batch_start >= 0 && int(bi) > ui_batch_start;
-				if (in_ui && !ui_layer) {
-					continue;
-				}
-				if (batch.Overlay && (!in_ui || !overlay_depth)) {
-					continue;	// Show hidden objects needs the interface layer and a readable world depth.
-				}
-				if (batch.DepthPass && in_ui) {
-					continue;	// The interface layer has no depth.
-				}
-				bool const vox_lit = batch.VoxLit && mat_view && !in_ui;
 				uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
-				if (vox_lit) {
-					// Opaque records: the same colour unblended, and the shader's VOX_MARK alpha written as it is.
+				if (batch.NoBlend) {
+					// Opaque GPU voxels: colour unblended, and p7.a writes VOX_MARK (or 1.0) alpha directly.
 					state = BGFX_STATE_WRITE_RGB;
 				}
-				if (in_ui) {
-					/*
-					 * The interface layer starts transparent and keeps premultiplied coverage in
-					 * its alpha (the same blend applied to alpha is "over"); it has no depth.
-					 */
+				if (batch.DepthMode != 0) {
+					state |= BGFX_STATE_DEPTH_TEST_LESS;
+				}
+				if (batch.DepthMode == 2) {
+					state |= BGFX_STATE_WRITE_Z;
+				}
+				if (batch.Mark) {
+					// Lit per object: its coverage goes to the alpha the light pass reads.
 					state |= BGFX_STATE_WRITE_A;
-				} else {
-					if (batch.DepthMode != 0) {
-						state |= BGFX_STATE_DEPTH_TEST_LESS;
-					}
-					if (batch.DepthMode == 2) {
-						state |= BGFX_STATE_WRITE_Z;
-					}
-					if (batch.Mark) {
-						// Lit per object: its coverage goes to the alpha the light pass reads.
-						state |= BGFX_STATE_WRITE_A;
-					}
-					/*
-					 * GPU voxel per-pixel depth (docs/gpu_voxels.md section 10): the depth draw writes the voxels' own
-					 * keys and no colour; the colour draw after it tests the stepped key where that is nearer, LEQUAL,
-					 * and writes no depth. The world depth ends as the voxels' own keys leave it, and the vehicle shows
-					 * wherever its stepped key passes, as every other record's does.
-					 */
-					if (batch.DepthPass) {
-						state = BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_WRITE_Z;
-					} else if (batch.VoxDepth) {
-						state = (state & ~(BGFX_STATE_DEPTH_TEST_MASK | BGFX_STATE_WRITE_Z)) | BGFX_STATE_DEPTH_TEST_LEQUAL;
-					}
+				}
+				/*
+				 * GPU voxel per-pixel depth (docs/gpu_voxels.md section 10): the depth draw writes the voxels' own
+				 * keys and no colour; the colour draw after it tests the stepped key where that is nearer, LEQUAL,
+				 * and writes no depth. The world depth ends as the voxels' own keys leave it, and the vehicle shows
+				 * wherever its stepped key passes, as every other record's does.
+				 */
+				if (batch.DepthPass) {
+					state = BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_WRITE_Z;
+				} else if (batch.VoxDepth) {
+					state = (state & ~(BGFX_STATE_DEPTH_TEST_MASK | BGFX_STATE_WRITE_Z)) | BGFX_STATE_DEPTH_TEST_LEQUAL;
 				}
 				bgfx::setState(state);
-				bind_colour_draw(batch.StartIndex, batch.IndexCount, in_ui, batch.Overlay, vox_lit, batch.DepthPass);
-				bgfx::submit(in_ui ? _UiView : bgfx::ViewId(view_objects), _Program);
+				bind_draw(false, false, batch.DepthPass, unit_on, GPU_SPRITE_MAT_COLOUR, batch.StartIndex, batch.IndexCount);
+				bgfx::submit(bgfx::ViewId(view_objects), _Program, 0, kKeepStreamBind);
 			}
 			// Translucent silhouette-advected flames on burning trees: tested against all opaque depth, never writing depth.
 			if (num_burn_flame > 0) {
 				bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA) | BGFX_STATE_DEPTH_TEST_LESS);
-				bind_colour_draw(num_main + num_mirror, num_burn_flame, false, false, false, false);
-				bgfx::submit(bgfx::ViewId(view_objects), _Program);
+				bind_draw(false, false, false, unit_on, GPU_SPRITE_MAT_COLOUR, num_main + num_mirror, num_burn_flame);
+				bgfx::submit(bgfx::ViewId(view_objects), _Program, 0, kKeepStreamBind);
+			}
+
+			/*
+			 * Material pass (docs/gpu_material_maps.md section 4): the world batches again, in their
+			 * own view after the object view, into {G-buffer, world depth} with the depth test EQUAL
+			 * and no depth write. The shader writes the baked texel of opaque untagged 8-bit images
+			 * of structures and objects and discards everything else; batches lit per pixel write
+			 * their vehicles' normal and lift (p7.a > 1.5). Light pass frames in true colour
+			 * only; nothing else in this view.
+			 */
+			if (mat_view) {
+				bgfx::FrameBufferHandle const mat_fb = { mat_fb_idx };
+				bgfx::setViewFrameBuffer(_MatView, mat_fb);
+				bgfx::setViewRect(_MatView, 0, 0, uint16_t(tactw), uint16_t(tacth));
+				bgfx::setViewClear(_MatView, BGFX_CLEAR_NONE);
+				bgfx::setViewTransform(_MatView, nullptr, proj);
+				bgfx::setViewMode(_MatView, bgfx::ViewMode::Sequential);
+				bool const mat_page_valid = bgfx::isValid(_MatPage);
+				/*
+				 * Smudges have no depth (drawn untested, before what stands on them), so they go first, untested, and
+				 * write normal and id but keep the terrain's depth key in B: the light pass then takes a decal texel only
+				 * where the world depth is still the terrain's, and the passes below overwrite what stands over it.
+				 */
+				bool decal_any = false;
+				for (size_t bi = 0; bi < world_end; ++bi) {
+					SpriteBatch const & batch = _Batches[bi];
+					if (batch.IndexCount != 0 && !batch.Overlay && batch.HasDecal) {
+						decal_any = true;
+						bgfx::setState(BGFX_STATE_WRITE_R | BGFX_STATE_WRITE_G | BGFX_STATE_WRITE_A);
+						bind_draw(false, false, false, mat_page_valid, GPU_SPRITE_MAT_DECAL, batch.StartIndex, batch.IndexCount);
+						bgfx::submit(_MatView, _Program, 0, kKeepStreamBind);
+					}
+				}
+				if (decal_any) {
+					_Uploads.MatDecalFrames++;
+				}
+				for (size_t bi = 0; bi < world_end; ++bi) {
+					SpriteBatch const & batch = _Batches[bi];
+					if (batch.IndexCount == 0 || batch.Overlay || batch.DepthPass || (!batch.VoxLit && !mat_page_valid)) {
+						continue;
+					}
+					if ((batch.Mark || batch.VoxDepth) && !batch.VoxLit) {
+						continue;	// Infantry, units, and unlit GPU voxels write nothing here.
+					}
+					if (batch.DepthMode == 0) {
+						continue;	// No depth parameters (smudges and other untested draws): the equal test has nothing to match.
+					}
+					// Vehicles lit per pixel test their stepped keys LEQUAL, as their colour draw did; the depth may hold their own deeper key.
+					uint64_t const mat_test = batch.VoxDepth ? BGFX_STATE_DEPTH_TEST_LEQUAL : BGFX_STATE_DEPTH_TEST_EQUAL;
+					bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | mat_test);
+					bind_draw(false, false, false, mat_page_valid, GPU_SPRITE_MAT_ON, batch.StartIndex, batch.IndexCount);
+					bgfx::submit(_MatView, _Program, 0, kKeepStreamBind);
+				}
 			}
 
 			/*
@@ -5204,102 +5402,30 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 				bgfx::setViewTransform(_MirrorView, nullptr, proj);
 				bgfx::setViewMode(_MirrorView, bgfx::ViewMode::Sequential);
 				bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
-				bind_colour_draw(num_main, num_mirror, false, false, false, false);
-				bgfx::submit(_MirrorView, _Program);
+				bind_draw(false, false, false, unit_on, GPU_SPRITE_MAT_OFF, num_main, num_mirror);
+				bgfx::submit(_MirrorView, _Program, 0, kKeepStreamBind);
 				_MirrorTargetValid = true;
 			}
 
-			/*
-			 * Material pass (docs/gpu_material_maps.md section 4): the world batches again, in their
-			 * own view after the object view, into {G-buffer, world depth} with the depth test EQUAL
-			 * and no depth write. The shader writes the baked texel of opaque untagged 8-bit images
-			 * of structures and objects and discards everything else; batches lit per pixel write
-			 * their vehicles' normal and lift (u_spriteMat.z). Light pass frames in true colour
-			 * only; nothing else in this view.
-			 */
-			if (mat_view) {
-				bgfx::FrameBufferHandle const mat_fb = { mat_fb_idx };
-				bgfx::setViewFrameBuffer(_MatView, mat_fb);
-				bgfx::setViewRect(_MatView, 0, 0, uint16_t(tactw), uint16_t(tacth));
-				bgfx::setViewClear(_MatView, BGFX_CLEAR_NONE);
-				bgfx::setViewTransform(_MatView, nullptr, proj);
-				bgfx::setViewMode(_MatView, bgfx::ViewMode::Sequential);
-				float const mat_on[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
-				float const mat_on_vox[4] = { 1.0f, 0.0f, 1.0f, 0.0f };
-				float const mat_decal[4] = { 1.0f, 1.0f, 0.0f, 0.0f };		// Decal sub-pass: only smudge texels.
-				auto submit_material = [&](SpriteBatch const & batch, uint64_t state, float const * mat_uniform) {
-					bgfx::setState(state);
-					bgfx::setUniform(_SpriteParams, sprite_params);
-					bgfx::setUniform(_SpriteLut, lut_params);
-					bgfx::setUniform(_SpriteData, data_params);
-					bgfx::setUniform(_SpriteTc, tc_params);
-					bgfx::setUniform(_SpriteDir, dir_params);
-					bgfx::setUniform(_SpriteWx, wx_params, 12);
-					bgfx::setUniform(_SpriteMat, mat_uniform);
-					if (bgfx::isValid(_SpriteHidden)) {
-						bgfx::setUniform(_SpriteHidden, hidden_params, 3);
-					}
-					if (bgfx::isValid(_SpriteFx)) {
-						bgfx::setUniform(_SpriteFx, _FxBaked, 12);
-					}
-					bgfx::setVertexBuffer(0, &tvb);
-					bgfx::setIndexBuffer(&tib, batch.StartIndex, batch.IndexCount);
-					bgfx::setTexture(0, _AtlasSampler, _Atlas, point);
-					bgfx::setTexture(1, _LightSampler, light, point);
-					bgfx::setTexture(2, _BandSampler, _Band[_Mode], point);
-					bgfx::setTexture(3, _LutSampler, _Lut[_Mode], point);
-					bgfx::setTexture(4, _DataSampler, _Data, point);
-					bgfx::setTexture(5, _TcAtlasSampler, tc_atlas, point);
-					bgfx::setTexture(6, _TcAuxSampler, tc_aux, point);
-					bgfx::setTexture(7, _TcLightSampler, tc_light, point);
-					bgfx::setTexture(8, _VoxTcSampler, vox_tc, point);
-					if (bgfx::isValid(_WorldDepthSampler)) {
-						bgfx::setTexture(9, _WorldDepthSampler, _Atlas, point);	// Never read here (bound depth target).
-					}
-					bgfx::setTexture(10, _MatSampler, bgfx::isValid(_MatPage) ? _MatPage : _Atlas, point);	// Read only with packs.
-					if (bgfx::isValid(_VoxDepthSampler)) {
-						bgfx::setTexture(11, _VoxDepthSampler, vox_depth, point);	// Read by the batches lit per pixel.
-					}
-					if (bgfx::isValid(_VoxHiSampler) && bgfx::isValid(_SpriteVoxHi)) {
-						bgfx::setTexture(12, _VoxHiSampler, vox_hi, point);	// Never read here (colour only).
-						bgfx::setUniform(_SpriteVoxHi, vox_hi_params);
-					}
-					bgfx::submit(_MatView, _Program);
-				};
-				/*
-				 * Smudges have no depth (drawn untested, before what stands on them), so they go first, untested, and
-				 * write normal and id but keep the terrain's depth key in B: the light pass then takes a decal texel only
-				 * where the world depth is still the terrain's, and the passes below overwrite what stands over it.
-				 */
-				bool decal_any = false;
-				for (size_t bi = 0; bi < _Batches.size(); ++bi) {
+			if (ui_layer && ui_batch_start >= 0) {
+				for (size_t bi = size_t(ui_batch_start) + 1; bi < _Batches.size(); ++bi) {
 					SpriteBatch const & batch = _Batches[bi];
-					bool const in_ui = ui_batch_start >= 0 && int(bi) > ui_batch_start;
-					if (batch.IndexCount != 0 && !in_ui && !batch.Overlay && batch.HasDecal) {
-						decal_any = true;
-						submit_material(batch, BGFX_STATE_WRITE_R | BGFX_STATE_WRITE_G | BGFX_STATE_WRITE_A, mat_decal);
-					}
-				}
-				if (decal_any) {
-					_Uploads.MatDecalFrames++;
-				}
-				for (size_t bi = 0; bi < _Batches.size(); ++bi) {
-					SpriteBatch const & batch = _Batches[bi];
-					bool const in_ui = ui_batch_start >= 0 && int(bi) > ui_batch_start;
-					if (batch.IndexCount == 0 || in_ui || batch.Overlay || batch.DepthPass || (!batch.VoxLit && !bgfx::isValid(_MatPage))) {
+					if (batch.IndexCount == 0 || batch.DepthPass) {
 						continue;
 					}
-					if (batch.Mark && !batch.VoxLit) {
-						continue;	// Infantry and units write nothing here: the sprite pass shades their light by the baked normals.
+					if (batch.Overlay && !overlay_depth) {
+						continue;	// Show hidden objects needs the interface layer and a readable world depth.
 					}
-					if (batch.DepthMode == 0) {
-						continue;	// No depth parameters (smudges and other untested draws): the equal test has nothing to match.
-					}
-					// Vehicles lit per pixel test their stepped keys LEQUAL, as their colour draw did; the depth may hold their own deeper key.
-					uint64_t const mat_test = (batch.VoxLit && batch.VoxDepth) ? BGFX_STATE_DEPTH_TEST_LEQUAL : BGFX_STATE_DEPTH_TEST_EQUAL;
-					submit_material(batch, BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | mat_test, batch.VoxLit ? mat_on_vox : mat_on);
+					/*
+					 * The interface layer starts transparent and keeps premultiplied coverage in
+					 * its alpha (the same blend applied to alpha is "over"); it has no depth.
+					 */
+					bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
+					bind_draw(true, batch.Overlay, false, false, GPU_SPRITE_MAT_OFF, batch.StartIndex, batch.IndexCount);
+					bgfx::submit(_UiView, _Program, 0, kKeepStreamBind);
 				}
 			}
+			bgfx::discard(BGFX_DISCARD_ALL);
 		} else {
 			_Stats.Overflow += _Stats.Drawn;
 			_Stats.Drawn = 0;

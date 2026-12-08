@@ -246,6 +246,37 @@ void GpuSprite_Cast_Shadow_End(void);
 void GpuSprite_Set_Sun_Shade(float deficit);
 // The painted shadows of the records made until it is set to 0 belong to a caster this many leptons above the ground: their soft edge widens with it (sunshadow.h Penumbra_Px).
 void GpuSprite_Set_Shadow_Lift(float leptons);
+/*
+ * Projected ground infantry shadows (projshadowmath.h): while active on Modern HD world-view
+ * frames, a darkening draw of a grounded infantry unit records the unit's body frame as its
+ * shadow silhouette so the GPU re-projects it along PAINTED_SHADOW_DIR anchored at the feet.
+ * Classic 1999, compare frames, and CPU fallback leave this off and draw the stock shadow.
+ */
+void GpuSprite_Set_Projected_Shadow(ShapeSet const * body_shape, int body_frame);
+void GpuSprite_Get_Projected_Shadow(ShapeSet const * & body_shape, int & body_frame);
+
+struct ProjectedShadowScope
+{
+	bool Active;
+	ShapeSet const * PrevShape = nullptr;
+	int PrevFrame = 0;
+	explicit ProjectedShadowScope(ShapeSet const * body_shape, int body_frame, bool apply = true)
+		: Active(apply && body_shape != nullptr)
+	{
+		if (Active) {
+			GpuSprite_Get_Projected_Shadow(PrevShape, PrevFrame);
+			GpuSprite_Set_Projected_Shadow(body_shape, body_frame);
+		}
+	}
+	~ProjectedShadowScope()
+	{
+		if (Active) {
+			GpuSprite_Set_Projected_Shadow(PrevShape, PrevFrame);
+		}
+	}
+	ProjectedShadowScope(ProjectedShadowScope const &) = delete;
+	ProjectedShadowScope & operator=(ProjectedShadowScope const &) = delete;
+};
 
 /*
  * Sprite effects (spritefx.h, docs/gpu_foliage_veins.md): foliage in the wind, waterfall streaks,

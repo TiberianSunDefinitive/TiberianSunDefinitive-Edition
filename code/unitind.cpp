@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -210,20 +211,61 @@ void Fill_Poly(float const * xy, int count, unsigned rgb, float alpha)
 }
 
 
-struct TextRun
-{
-	int X, Y, Width;
-	float R, G, B, A;
-};
-
 struct TextEntry
 {
 	int Width = 0;
 	int Height = 0;
-	std::vector<TextRun> Runs;
+	std::vector<UnitIndLogic::TextRun> Runs;
 };
 
-std::unordered_map<std::string, TextEntry> _Texts;
+struct TextKey
+{
+	unsigned Rgb;
+	int Scale4;
+	std::string Text;
+};
+
+struct TextKeyView
+{
+	unsigned Rgb;
+	int Scale4;
+	std::string_view Text;
+};
+
+struct TextKeyHash
+{
+	using is_transparent = void;
+	size_t operator()(TextKeyView const & k) const noexcept
+	{
+		size_t h = std::hash<unsigned>{}(k.Rgb);
+		h ^= std::hash<int>{}(k.Scale4) + 0x9e3779b9u + (h << 6) + (h >> 2);
+		h ^= std::hash<std::string_view>{}(k.Text) + 0x9e3779b9u + (h << 6) + (h >> 2);
+		return h;
+	}
+	size_t operator()(TextKey const & k) const noexcept
+	{
+		return (*this)(TextKeyView{ k.Rgb, k.Scale4, k.Text });
+	}
+};
+
+struct TextKeyEq
+{
+	using is_transparent = void;
+	bool operator()(TextKey const & a, TextKey const & b) const noexcept
+	{
+		return a.Rgb == b.Rgb && a.Scale4 == b.Scale4 && a.Text == b.Text;
+	}
+	bool operator()(TextKey const & a, TextKeyView const & b) const noexcept
+	{
+		return a.Rgb == b.Rgb && a.Scale4 == b.Scale4 && a.Text == b.Text;
+	}
+	bool operator()(TextKeyView const & a, TextKey const & b) const noexcept
+	{
+		return a.Rgb == b.Rgb && a.Scale4 == b.Scale4 && a.Text == b.Text;
+	}
+};
+
+std::unordered_map<TextKey, TextEntry, TextKeyHash, TextKeyEq> _Texts;
 
 
 ShellCanvasClass & Canvas(int index)
@@ -267,45 +309,7 @@ bool Build_Text(TextEntry & entry, char const * text, unsigned rgb, float pixels
 	uint32_t const * const e = edge.Get_Pixels();
 	entry.Width = w;
 	entry.Height = h;
-	entry.Runs.clear();
-	for (int y = 0; y < h; y++) {
-		TextRun run = { 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f };
-		for (int x = 0; x <= w; x++) {
-			float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
-			if (x < w) {
-				float const cover = (float)(f[(size_t)y * w + x] & 255) / 255.0f;
-				float const outer = std::max((float)(e[(size_t)y * w + x] & 255) / 255.0f, cover);
-				a = cover + (1.0f - cover) * outer;
-				if (a >= 0.03f) {
-					float const keep = (1.0f - cover) * outer;
-					r = (cover * ink.R + keep * dark.R) / a;
-					g = (cover * ink.G + keep * dark.G) / a;
-					b = (cover * ink.B + keep * dark.B) / a;
-				} else {
-					a = 0.0f;
-				}
-			}
-			bool const same = a > 0.0f && run.Width > 0 && std::fabs(run.R - r) < 0.02f && std::fabs(run.G - g) < 0.02f
-				&& std::fabs(run.B - b) < 0.02f && std::fabs(run.A - a) < 0.04f;
-			if (same) {
-				run.Width++;
-				continue;
-			}
-			if (run.Width > 0) {
-				entry.Runs.push_back(run);
-				run.Width = 0;
-			}
-			if (a > 0.0f) {
-				run.X = x;
-				run.Y = y;
-				run.Width = 1;
-				run.R = r;
-				run.G = g;
-				run.B = b;
-				run.A = a;
-			}
-		}
-	}
+	UnitIndLogic::Coalesce_Text_Runs(f, e, w, h, ink.R, ink.G, ink.B, dark.R, dark.G, dark.B, entry.Runs);
 	return true;
 }
 
@@ -329,8 +333,7 @@ void UnitInd_Health_Bar(void const * owner, Point2D const & center, bool infantr
 	using namespace UnitIndLogic;
 	float const s = UnitInd_Scale();
 	unsigned const now = Spawner_Render_Clock_Ms();
-	if (_Bars.size() > 2048) _Bars.clear();
-	BarState & state = _Bars[owner];
+	BarState & state = Bar_Acquire(_Bars, owner, now);
 	Bar_Update(state, ratio, now);
 	float const level = Object_Level(owner, &state);
 
@@ -390,8 +393,7 @@ void UnitInd_Block_Bar(void const * owner, Point2D const & first, int count, flo
 	if (count < 1) return;
 	float const s = UnitInd_Scale();
 	unsigned const now = Spawner_Render_Clock_Ms();
-	if (_Bars.size() > 2048) _Bars.clear();
-	BarState & state = _Bars[owner];
+	BarState & state = Bar_Acquire(_Bars, owner, now);
 	Bar_Update(state, ratio, now);
 	float const level = Object_Level(owner, &state);
 
@@ -606,26 +608,26 @@ bool UnitInd_Text(Point2D const & at, char const * text, unsigned rgb, float siz
 	if (text == nullptr || *text == '\0') return false;
 	float const pixels = std::max(8.0f, size * UnitInd_Scale());
 	int const pitch = (int)std::ceil(pixels * 1.12f);
+	int const scale4 = (int)(pixels * 4.0f);
 	bool drew = false;
 	int start = 0, length = 0;
 	for (int line = 0; UnitIndLogic::Line_Of(text, line, start, length); line++) {
 		if (length <= 0) continue;
-		std::string const part(text + start, (size_t)length);
-		char key[640];
-		snprintf(key, sizeof(key), "%u|%d|%s", rgb, (int)(pixels * 4.0f), part.c_str());
-		auto found = _Texts.find(key);
+		std::string_view const part(text + start, (size_t)length);
+		auto found = _Texts.find(TextKeyView{ rgb, scale4, part });
 		if (found == _Texts.end()) {
-			if (_Texts.size() > 400) _Texts.clear();
+			if (_Texts.size() >= 1024) _Texts.clear();
+			std::string part_str(part);
 			TextEntry entry;
-			if (!Build_Text(entry, part.c_str(), rgb, pixels)) {
+			if (!Build_Text(entry, part_str.c_str(), rgb, pixels)) {
 				continue;
 			}
-			found = _Texts.emplace(key, std::move(entry)).first;
+			found = _Texts.emplace(TextKey{ rgb, scale4, std::move(part_str) }, std::move(entry)).first;
 		}
 		TextEntry const & entry = found->second;
 		int const left = (align == 1) ? at.X - entry.Width / 2 : at.X;
 		int const top = at.Y + line * pitch - entry.Height / 2;
-		for (TextRun const & run : entry.Runs) {
+		for (UnitIndLogic::TextRun const & run : entry.Runs) {
 			GpuPost_Add_Overlay_Rect((float)(left + run.X), (float)(top + run.Y), (float)(left + run.X + run.Width), (float)(top + run.Y + 1), run.R, run.G, run.B, run.A);
 		}
 		drew = true;

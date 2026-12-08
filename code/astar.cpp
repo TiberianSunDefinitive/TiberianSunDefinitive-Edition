@@ -33,6 +33,8 @@
 #include "overtype.h"
 #include "rulegate.h"
 #include "rules.h"
+#include "simopt2.h"
+#include "house.h"
 #include "tibavoid.h"
 #include "tube.h"
 #include "unit.h"
@@ -74,6 +76,19 @@ static unsigned int CellHeights[PATH_LENGTH_MAX + 1];
 unsigned int MapCellStride;
 
 int AStarFacingToOffset[FACING_COUNT];
+
+extern bool Phase2_Optimisations;
+
+namespace
+{
+	SimOpt2::HypotTable2D<MAP_CELL_W> const & Get_Hypot_Table(void)
+	{
+		static SimOpt2::HypotTable2D<MAP_CELL_W> const table;
+		return(table);
+	}
+
+	SimOpt2::WalkMemoCache<2048> WalkMemo;
+}
 
 
 /// <summary>
@@ -718,7 +733,8 @@ AStarClass::RegularOpenNode * AStarClass::Create_Node(RegularOpenNode * parent, 
 	int dx = abs(cell_id.X - to.X);
 	int dy = abs(cell_id.Y - to.Y);
 
-	open_node->Score = open_node->MovementCost + std::sqrt(dx * dx + dy * dy);
+	double const heur = Phase2_Optimisations ? Get_Hypot_Table().Lookup(dx, dy) : std::sqrt(dx * dx + dy * dy);
+	open_node->Score = open_node->MovementCost + heur;
 	return(open_node);
 }
 
@@ -1018,6 +1034,8 @@ void AStarClass::Update_Map_Dimensions(Rect const & dimensions)
 	AStarFacingToOffset[FACING_SW]	= MapCellStride - 1;
 	AStarFacingToOffset[FACING_W]	= -1;
 	AStarFacingToOffset[FACING_NW]	= -1 - MapCellStride;
+
+	Invalidate_Walk_Memo();
 }
 
 
@@ -1829,6 +1847,20 @@ void AStarClass::Reset(void)
 			costs[j] = 0;
 		}
 	}
+
+	Invalidate_Walk_Memo();
+}
+
+
+void AStarClass::Invalidate_Walk_Memo(void)
+{
+	WalkMemo.Invalidate();
+}
+
+
+void AStarClass::Invalidate_Threat_Walk_Memo(void)
+{
+	WalkMemo.Invalidate_Threat();
 }
 
 
@@ -2361,9 +2393,8 @@ int AStarClass::Test_Cell_Walk(Cell const & from, Cell const & to, FootClass con
 		}
 	}
 
-	if (Find_Path_Hierarchical(hs_from, hs_to, mzone, foot)) {
+	auto compute_walk_distance = [&](int node_count, int p0, int p1, int p_penult, int p_last) -> int {
 		int radius = std::max(abs(from.X - to.X), abs(from.Y - to.Y));	// The Chebyshev distance between the cells
-		int node_count = HierSubzonePathCount[SUBZONE_FINE];		/// Number of nodes in the finest level path graph
 		int distance = 2 * node_count - 2;							/// Number of edges between these nodes
 
 		bool add_bridge_dist = true;
@@ -2379,10 +2410,10 @@ int AStarClass::Test_Cell_Walk(Cell const & from, Cell const & to, FootClass con
 			if (to_bridge) {
 				Cell bridge_end = CELL_NONE;
 				if (node_count >= 4) {
-					bridge_end = Map.Find_Bridge_End_Cell_For_Subzone(to, SUBZONE_FINE, HierSubzonePath[SUBZONE_FINE][node_count - 2]);
+					bridge_end = Map.Find_Bridge_End_Cell_For_Subzone(to, SUBZONE_FINE, p_penult);
 				}
 				if (node_count < 4 || bridge_end == CELL_NONE) {
-					bridge_end = Map.Find_Bridge_End_Cell_For_Subzone(to, SUBZONE_FINE, HierSubzonePath[SUBZONE_FINE][node_count - 1]);
+					bridge_end = Map.Find_Bridge_End_Cell_For_Subzone(to, SUBZONE_FINE, p_last);
 				}
 				if (bridge_end == CELL_NONE) {
 					bridge_end = hs_to;
@@ -2395,10 +2426,10 @@ int AStarClass::Test_Cell_Walk(Cell const & from, Cell const & to, FootClass con
 			if (from_bridge) {
 				Cell bridge_end = CELL_NONE;
 				if (node_count >= 4) {
-					bridge_end = Map.Find_Bridge_End_Cell_For_Subzone(from, 0, HierSubzonePath[SUBZONE_FINE][1]);
+					bridge_end = Map.Find_Bridge_End_Cell_For_Subzone(from, 0, p1);
 				}
 				if (node_count < 4 || bridge_end == CELL_NONE) {
-					bridge_end = Map.Find_Bridge_End_Cell_For_Subzone(from, 0, HierSubzonePath[SUBZONE_FINE][0]);
+					bridge_end = Map.Find_Bridge_End_Cell_For_Subzone(from, 0, p0);
 				}
 				if (bridge_end == CELL_NONE) {
 					bridge_end = hs_from;
@@ -2414,6 +2445,131 @@ int AStarClass::Test_Cell_Walk(Cell const & from, Cell const & to, FootClass con
 		}
 
 		return(radius);
+	};
+
+	if (Phase2_Optimisations && Map.CellSubzones != NULL && (unsigned)mzone < (unsigned)MZONE_COUNT) {
+		int const idx_from = Map.Get_Cell_Zone_Index(hs_from);
+		int const idx_to = Map.Get_Cell_Zone_Index(hs_to);
+		if ((unsigned)idx_from < (unsigned)Map.CellZoneCount && (unsigned)idx_to < (unsigned)Map.CellZoneCount) {
+			WalkMemo.Sync_Frame(Frame);
+
+			bool can_memo = true;
+			SimOpt2::WalkMemoKey key;
+			CellSubzoneStruct const & sub_from = Map.CellSubzones[idx_from];
+			CellSubzoneStruct const & sub_to = Map.CellSubzones[idx_to];
+			for (int lvl = 0; lvl < SUBZONE_COUNT; lvl++) {
+				key.StartSubzone[lvl] = sub_from.SubzoneID[lvl];
+				key.EndSubzone[lvl] = sub_to.SubzoneID[lvl];
+			}
+			key.MZone = static_cast<uint8_t>(mzone);
+			uint8_t pass_mask = 0;
+			for (int p = 0; p < PASSABLE_COUNT; p++) {
+				if (MZonePassability[mzone][p] == TRAVERSAL_PASSABLE) {
+					pass_mask |= static_cast<uint8_t>(1u << p);
+				}
+			}
+			key.PassabilityMask = pass_mask;
+
+			double const threat_avoidance = (foot != NULL) ? foot->Threat_Avoidance_Value() : 0.0;
+			bool const avoid_threats = (threat_avoidance > 0.00001);
+			key.AvoidThreats = avoid_threats ? 1 : 0;
+			if (avoid_threats) {
+				HouseClass const * house = (foot != NULL) ? foot->House : NULL;
+				key.HouseID = (house != NULL) ? static_cast<int16_t>(house->HeapID) : -1;
+				key.ThreatAvoidanceBits = std::bit_cast<uint64_t>(threat_avoidance);
+				key.ThreatEpoch = WalkMemo.Current_Threat_Epoch();
+			}
+
+			if (Tubes.Count() > 0) {
+				bool const avoid_hard = (Avoidance == AVOIDANCE_HARD);
+				bool has_penalized = false;
+				uint8_t vmask = 0;
+				uint32_t pen_bits[SimOpt2::WalkMemoKey::MaxInlineTubes] = {};
+				int const tube_count = Tubes.Count();
+				for (int t = 0; t < tube_count; t++) {
+					TubeClass const * tube = Tubes[t];
+					if (tube == NULL || Cell(tube->Enter) == Cell(tube->Exit)) {
+						continue;
+					}
+					if (!Map.In_Local_Radar(tube->Enter) || !Map.In_Local_Radar(tube->Exit)) {
+						continue;
+					}
+					if (t < SimOpt2::WalkMemoKey::MaxInlineTubes) {
+						vmask |= static_cast<uint8_t>(1u << t);
+					}
+					CellClass const * from_cptr = &Map[tube->Enter];
+					CellClass const * exit_cptr = &Map[tube->Exit];
+					MoveType const exit_move = (foot != NULL)
+						? foot->Can_Enter_Cell(exit_cptr, FACING_NONE, exit_cptr->Height)
+						: MOVE_OK;
+					float const pen = TubeClass::AStar_Tunnel_Penalty(t, foot, exit_move, from_cptr, exit_cptr, avoid_hard);
+					if (pen > 0.0f) {
+						has_penalized = true;
+						if (t < SimOpt2::WalkMemoKey::MaxInlineTubes) {
+							pen_bits[t] = std::bit_cast<uint32_t>(pen);
+						}
+					}
+				}
+				if (has_penalized) {
+					if (tube_count <= SimOpt2::WalkMemoKey::MaxInlineTubes) {
+						key.TubeCount = static_cast<uint16_t>(tube_count);
+						key.TubeValidMask = vmask;
+						for (int t = 0; t < tube_count; t++) {
+							key.TubePenaltyBits[t] = pen_bits[t];
+						}
+					} else {
+						can_memo = false;
+					}
+				}
+			}
+
+			if (can_memo) {
+				SimOpt2::WalkMemoValue cached;
+				if (WalkMemo.Lookup(key, cached)) {
+					if (!cached.Reachable) {
+						return(INT_MAX);
+					}
+					return(compute_walk_distance(
+						cached.FineNodeCount,
+						cached.FinePath0,
+						cached.FinePath1,
+						cached.FinePathPenult,
+						cached.FinePathLast));
+				}
+
+				bool const ok = Find_Path_Hierarchical(hs_from, hs_to, mzone, foot);
+				SimOpt2::WalkMemoValue val;
+				val.Reachable = ok;
+				if (ok) {
+					int const nc = HierSubzonePathCount[SUBZONE_FINE];
+					val.FineNodeCount = nc;
+					val.FinePath0 = (nc >= 1) ? HierSubzonePath[SUBZONE_FINE][0] : 0;
+					val.FinePath1 = (nc >= 2) ? HierSubzonePath[SUBZONE_FINE][1] : 0;
+					val.FinePathPenult = (nc >= 2) ? HierSubzonePath[SUBZONE_FINE][nc - 2] : 0;
+					val.FinePathLast = (nc >= 1) ? HierSubzonePath[SUBZONE_FINE][nc - 1] : 0;
+				}
+				WalkMemo.Insert(key, val);
+				if (!ok) {
+					return(INT_MAX);
+				}
+				return(compute_walk_distance(
+					val.FineNodeCount,
+					val.FinePath0,
+					val.FinePath1,
+					val.FinePathPenult,
+					val.FinePathLast));
+			}
+		}
+	}
+
+	if (Find_Path_Hierarchical(hs_from, hs_to, mzone, foot)) {
+		int const nc = HierSubzonePathCount[SUBZONE_FINE];
+		return(compute_walk_distance(
+			nc,
+			(nc >= 1) ? HierSubzonePath[SUBZONE_FINE][0] : 0,
+			(nc >= 2) ? HierSubzonePath[SUBZONE_FINE][1] : 0,
+			(nc >= 2) ? HierSubzonePath[SUBZONE_FINE][nc - 2] : 0,
+			(nc >= 1) ? HierSubzonePath[SUBZONE_FINE][nc - 1] : 0));
 	}
 	return(INT_MAX);
 }

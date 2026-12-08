@@ -146,6 +146,7 @@
 #include "savestream.h"
 #include "scenario.h"
 #include "session.h"
+#include "simcache.h"
 #include "shaderfx.h"
 #include "stimer.h"
 #include "suprtype.h"
@@ -267,6 +268,7 @@ AircraftClass::AircraftClass(AircraftTypeClass const * type, HouseClass * house)
 	Init();
 
 	Aircraft.Add(this);
+	SimCache::On_Aircraft_Added(this);
 
 	TargetTracker.Add_Index(Fetch_ID(), this);
 }
@@ -4485,6 +4487,7 @@ AircraftClass::~AircraftClass(void)
 
 	Detach_This_From_All(this);
 	Aircraft.Delete(this);
+	SimCache::On_Aircraft_Removed(this);
 	TargetTracker.Remove_Index(Fetch_ID());
 	IsActive = false;
 }

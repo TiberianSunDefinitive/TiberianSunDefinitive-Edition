@@ -46,4 +46,13 @@ namespace WallSight
 	/// Reveals the ground within a powered sensor array's range to the local player when that
 	/// player owns it (or shares its sight through an alliance), under SensorArrayReveal.
 	void Reveal_Sensor_Range(BuildingClass const * array);
+
+	/// Does the Bresenham line between the two cells cross a non-allied wall section?
+	bool Line_Crosses_Enemy_Wall(Cell const & from, Cell const & to, HouseClass const * house);
+
+	/// Synchronizes a single cell's wall presence in the 16x16 wall-chunk counter.
+	void Sync_Cell(Cell const & cell);
+
+	/// Marks the 16x16 wall-chunk counter dirty for clean rebuild on next sight query.
+	void Reset(void);
 }

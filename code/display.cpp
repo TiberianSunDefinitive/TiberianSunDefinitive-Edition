@@ -87,6 +87,8 @@
 
 #include "display.h"
 #include "shroudsync.h"
+#include "simcache.h"
+#include "wallsight.h"
 
 #include "_alpha.h"
 #include "_astar.h"
@@ -326,6 +328,7 @@ void DisplayClass::Init_Clear(void)
 	for (LayerType layer = LAYER_FIRST; layer < LAYER_COUNT; layer++) {
 		Layer[layer].Init();
 	}
+	SimCache::On_Layers_Cleared();
 }
 
 
@@ -928,6 +931,7 @@ void DisplayClass::Submit(ObjectClass const * object)
 		if (layer != LAYER_NONE) {
 			if (Layer[layer].Submit(object, (layer == LAYER_GROUND))) {
 				((ObjectClass *)object)->Layer = layer;
+				SimCache::On_Layer_Submitted(layer, object);
 			}
 		}
 	}
@@ -959,8 +963,10 @@ void DisplayClass::Remove(ObjectClass const * object)
 
 	if (object) {
 		if (object->Layer != LAYER_NONE) {
-			if (Layer[object->Layer].Delete((ObjectClass *)object)) {
+			LayerType const old_layer = object->Layer;
+			if (Layer[old_layer].Delete((ObjectClass *)object)) {
 				((ObjectClass *)object)->Layer = LAYER_NONE;
+				SimCache::On_Layer_Removed(old_layer, object);
 			}
 
 			if (object->Layer != LAYER_NONE) {
@@ -968,6 +974,7 @@ void DisplayClass::Remove(ObjectClass const * object)
 					while (Layer[l].Delete((ObjectClass *)object)) { } // delete all instances
 				}
 				((ObjectClass *)object)->Layer = LAYER_NONE;
+				SimCache::On_Layer_Removed_All(object);
 			}
 		}
 	}
@@ -3924,6 +3931,7 @@ void DisplayClass::Restore_Map_State(void * stash)
 
 		cptr = Iterate();
 	}
+	WallSight::Reset();
 }
 
 
@@ -4240,6 +4248,7 @@ HRESULT DisplayClass::Load(IStream * stream)
 		result = Layer[layer].Load(stream);
 		if (FAILED(result)) break;
 	}
+	SimCache::On_Layers_Invalidated();
 	return(result);
 }
 

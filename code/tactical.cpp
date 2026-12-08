@@ -156,6 +156,9 @@
 #include "moveprev.h"
 
 #include "turretsink.h"
+#include "drawcull.h"
+#include "stance.h"
+#include "zonemode.h"
 
 #include <cmath>
 #include <algorithm>
@@ -9804,7 +9807,7 @@ static bool Hidden_Ground_Pixel(Coord const & drawn, Point2D & pixel)
 /// reflecting surface has its records drawn a second time upside down about the ground row under it (where the draw
 /// loop places it this frame). A cloaked or hidden object gets none. Render-only.
 /// </summary>
-static bool Gpu_Mirror_Begin(ObjectClass const * obj, Coord const & at)
+static bool Gpu_Mirror_Begin(ObjectClass const * obj, Coord const & at, Point2D const & own, int height_agl)
 {
 	if (!GpuSprite_Skip_Cpu || TacticalMap == NULL || Hidden_In_Tube(obj)) {
 		return false;
@@ -9819,23 +9822,23 @@ static bool Gpu_Mirror_Begin(ObjectClass const * obj, Coord const & at)
 	}
 	if (obj->Is_Techno()) {
 		TechnoClass const * techno = static_cast<TechnoClass const *>(obj);
-		if (techno->Cloak != UNCLOAKED || techno->Visual_Character() != VISUAL_NORMAL) {
+		if (techno->Cloak != UNCLOAKED) {
 			return false;
 		}
 	}
-	Coord ground = at;
-	ground.Z = Map.Get_Height_GL(ground);
-	Point2D own;
-	Point2D foot;
-	TacticalMap->Coord_To_Pixel(at, own);
-	TacticalMap->Coord_To_Pixel(ground, foot);
+	int const foot_y = (height_agl == 0)
+		? own.Y
+		: (own.Y + Tactical::Z_Lepton_To_Pixel(at.Z) - Tactical::Z_Lepton_To_Pixel(at.Z - height_agl));
 	// The image lies below the ground row, as far below it as the object stands above (a flier's height plus its sprite).
-	int const lift = std::max(foot.Y - own.Y, 0);
-	if (!GpuTerrain_Mirrors_Near(own.X - GpuWaterLook::REFLECT_COPY_HALF_W, foot.Y, own.X + GpuWaterLook::REFLECT_COPY_HALF_W,
-		foot.Y + lift + GpuWaterLook::REFLECT_COPY_TALL)) {
+	int const lift = std::max(foot_y - own.Y, 0);
+	if (!GpuTerrain_Mirrors_Near(own.X - GpuWaterLook::REFLECT_COPY_HALF_W, foot_y, own.X + GpuWaterLook::REFLECT_COPY_HALF_W,
+		foot_y + lift + GpuWaterLook::REFLECT_COPY_TALL)) {
 		return false;
 	}
-	GpuSprite_Set_Mirror(true, foot.Y);
+	if (obj->Is_Techno() && static_cast<TechnoClass const *>(obj)->Visual_Character() != VISUAL_NORMAL) {
+		return false;
+	}
+	GpuSprite_Set_Mirror(true, foot_y);
 	return true;
 }
 
@@ -9922,6 +9925,83 @@ static void Ui_Scope_Object(ObjectClass * object, Point2D const & pixel)
 
 
 /// <summary>
+/// Fast render-only predicate matching every condition under which TechnoClass::Draw_Post_Render
+/// (and Draw_Pre_Render for buildings) can emit UI decorations, avoiding empty Video_Ui_Scope
+/// open/close pairs and per-object mask work on undecorated units.
+/// </summary>
+static bool Techno_Needs_Post_Render(TechnoClass const * techno, int height_agl)
+{
+	if (techno == NULL || Is_Firestorm_Wall_Section(techno)) {
+		return false;
+	}
+	if (techno->IsSelected || (TechnoClass::TalkBubbleOwner == techno && TechnoClass::TalkBubbleType > 0 && (int)TechnoClass::TalkBubbleTimer > 0)) {
+		return true;
+	}
+	if (height_agl < -20 && PlayerPtr != NULL) {
+		CellClass const * cell = techno->Get_Cell_Ptr();
+		if (cell != NULL && cell->Is_Sensed(PlayerPtr->HeapID)) {
+			return true;
+		}
+	}
+	if (Map.HoverObject == techno && techno->Class_Of()->IsSelectable && !techno->IsALoaner) {
+		return true;
+	}
+	if (AccessOptions.HealthBars == ACCESS_BARS_ALL && techno->Strength > 0
+		&& techno->Class_Of()->IsSelectable && !techno->IsALoaner && height_agl >= -4) {
+		return true;
+	}
+	bool const allied = (PlayerPtr != NULL && techno->House != NULL && techno->House->Shares_View_With(PlayerPtr))
+		|| (techno->RTTI == RTTI_BUILDING && static_cast<BuildingClass const *>(techno)->Is_Spied_By_Player());
+	if (!allied) {
+		return false;
+	}
+	RTTIType const rtti = techno->RTTI;
+	if (rtti == RTTI_INFANTRY && techno->Combat_Damage() < 0) {
+		return true;
+	}
+	if (techno->Strength > 0 && techno->TClass != NULL) {
+		if (rtti == RTTI_INFANTRY) {
+			if (techno->Strength < (int)techno->TClass->MaxStrength) {
+				return true;
+			}
+		} else if (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT) {
+			if ((Options.DamagedHealthBars || AccessOptions.HealthBars >= ACCESS_BARS_DAMAGED)
+				&& techno->Strength * 100 < (int)techno->TClass->MaxStrength * 95 && height_agl >= -4) {
+				return true;
+			}
+			if (rtti == RTTI_UNIT && techno->Strength < (int)techno->TClass->MaxStrength && Tech_Heal_Indicator(techno) != 0) {
+				return true;
+			}
+		} else if (rtti == RTTI_BUILDING) {
+			if (AccessOptions.HealthBars >= ACCESS_BARS_DAMAGED
+				&& techno->Strength * 100 < (int)techno->TClass->MaxStrength * 95) {
+				return true;
+			}
+		}
+		int zone_seconds = 0;
+		if (ZoneMode::Exposed_Seconds(techno, zone_seconds)) {
+			return true;
+		}
+		if (techno->House == PlayerPtr && rtti != RTTI_BUILDING && height_agl >= -4) {
+			char const stance_mark = techno->Is_Foot() ? Stance::Mark(static_cast<FootClass const *>(techno)->Stance) : 0;
+			if (stance_mark != 0 || techno->CurrentMission == MISSION_STICKY
+				|| (techno->Is_Foot() && static_cast<FootClass const *>(techno)->On_Sticky_Post())) {
+				return true;
+			}
+		}
+	}
+	if (techno->Veterancy.Is_Veteran() || techno->Veterancy.Is_Elite() || techno->Veterancy.Is_Dumbass()) {
+		return true;
+	}
+	if (rtti == RTTI_UNIT && techno->TClass != NULL && techno->TClass->PipScale == PIPSCALE_TIBERIUM
+		&& techno->Storage.Get_Total_Amount() > 0 && height_agl >= -4) {
+		return true;
+	}
+	return false;
+}
+
+
+/// <summary>
 /// Computes an object's on-screen pixel position, clip-tests it against the tactical window
 /// (with a 6-tile edge zone), and if visible draws its pre- and post-render decorations.
 /// </summary>
@@ -9929,6 +10009,13 @@ static void Ui_Scope_Object(ObjectClass * object, Point2D const & pixel)
 /// <param name="cliprect">The clipping rectangle passed to the draw routines.</param>
 void Tactical::Draw_Render_Hooks(ObjectClass * object, Rect const & cliprect)
 {
+	if (object == NULL || !object->Is_Techno()) {
+		return;
+	}
+	TechnoClass const * tech = static_cast<TechnoClass const *>(object);
+	if (!(tech->RTTI == RTTI_BUILDING && tech->IsSelected) && !Techno_Needs_Post_Render(tech, tech->HeightAGL)) {
+		return;
+	}
 	Point2D pixel;
 	if (TacticalMap->Coord_To_Pixel(object->Center_Coord(), pixel)) {
 		VideoUiScope scope;	// Selection brackets, health bar, pips: interface (weather_audit.md section 9).
@@ -10041,59 +10128,214 @@ void Tactical::Draw_Objects(bool forced)
 	if (GpuSprite_Skip_Cpu) {
 		Hidden_Fade_Frame();	// Show hidden objects: ages the overlay fades (GPU world view only).
 	}
-	static std::vector<std::pair<int, ObjectClass *> > ground_order;
+	struct GroundSortItem
+	{
+		ObjectClass * Obj;
+		Coord SimCoord;
+		Coord DrawCoord;
+		int HeightAgl;
+		bool HasSimCoord;
+		bool Smoothed;
+		bool HasHeightAgl;
+	};
+	struct GroundSortSlot
+	{
+		int Key;
+		int ItemIdx;
+	};
+	static std::vector<GroundSortItem> ground_items;
+	static std::vector<GroundSortSlot> ground_order;
+
+	int const view_w = TacticalDimensions.Width;
+	int const view_h = TacticalDimensions.Height;
+	bool const cull_active = view_w > 0 && view_h > 0 && !Viewdiag_Logging();
+	bool const lights_active = _GpuLights;
+	int const lerp_pad_px = DrawCull::Lerp_Pad_For_Lag(RenderInterp::Behind());
+	Point2D const tac_origin(TacPixelX, TacPixelY);
+
+	// Returns false if the object is provably off-screen (preserving IsToDisplay).
+	// Populates sim_coord / height_agl when computed so the draw path avoids redundant lookups.
+	auto coarse_visible = [&](ObjectClass * obj, Coord & sim_coord, int & height_agl, bool & has_sim_coord, bool & has_height_agl) -> bool {
+		RTTIType const rtti = obj->RTTI;
+		has_sim_coord = false;
+		has_height_agl = false;
+
+		if (rtti == RTTI_TERRAIN && !static_cast<TerrainClass *>(obj)->Is_Animating()) {
+			return false;
+		}
+		if (!cull_active) {
+			return true;
+		}
+		if (rtti == RTTI_BUILDING) {
+			BuildingClass * b = static_cast<BuildingClass *>(obj);
+			Rect const r = b->Get_Render_Rect();
+			if (r.Is_Valid() && !DrawCull::Overlaps_View(DrawCull::Building_Box(r.X, r.Y, r.Width, r.Height), view_w, view_h)) {
+				if (b->IsToDisplay && (Debug_Map || !MainWindow || (b->IsDown && !b->IsInLimbo && b->Visual_Character() != VISUAL_HIDDEN))) {
+					b->IsToDisplay = false;
+				}
+				return false;
+			}
+			return true;
+		}
+		if (rtti == RTTI_TERRAIN) {
+			Coord const pos = obj->PositionCoord;
+			Point2D const p = Coord_To_Pixel_Absolute(pos) - tac_origin;
+			if (!DrawCull::Overlaps_View(DrawCull::Edge_Zone_Box(p.X, p.Y, 0), view_w, view_h)) {
+				if (obj->IsToDisplay && (Debug_Map || !MainWindow || (obj->IsDown && !obj->IsInLimbo && !Map.Is_Fogged_Apparent(pos)))) {
+					obj->IsToDisplay = false;
+				}
+				return false;
+			}
+			return true;
+		}
+		if (rtti == RTTI_ANIM) {
+			AnimClass * anim = static_cast<AnimClass *>(obj);
+			sim_coord = anim->Center_Coord();
+			has_sim_coord = true;
+			Point2D const p = Coord_To_Pixel_Absolute(sim_coord) - tac_origin;
+			if (!DrawCull::Overlaps_View(DrawCull::Edge_Zone_Box(p.X, p.Y, lerp_pad_px), view_w, view_h)) {
+				if (anim->IsToDisplay && !anim->Delay
+					&& (Debug_Map || !MainWindow || (!anim->IsInLimbo && (anim->IsBuildingAnim || !anim->Class->IsShouldFogRemove || !Map.Is_Fogged_Apparent(sim_coord))))) {
+					anim->IsToDisplay = false;
+				}
+				return false;
+			}
+			return true;
+		}
+		if (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY) {
+			sim_coord = obj->Center_Coord();
+			has_sim_coord = true;
+			int const pad = (rtti == RTTI_INFANTRY) ? 0 : lerp_pad_px;
+			Point2D const p = Coord_To_Pixel_Absolute(sim_coord) - tac_origin;
+			if (!DrawCull::Overlaps_View(DrawCull::Edge_Zone_Box(p.X, p.Y, pad), view_w, view_h)) {
+				return false;
+			}
+			bool const has_target_laser = (rtti == RTTI_UNIT && Options.TargetLasers && static_cast<UnitClass const *>(obj)->TargetingLaserTimer != 0);
+			if (!has_target_laser) {
+				DrawCull::MobileKind const kind = (rtti == RTTI_INFANTRY)
+					? DrawCull::MOBILE_INFANTRY
+					: ((rtti == RTTI_AIRCRAFT) ? DrawCull::MOBILE_AIRCRAFT : DrawCull::MOBILE_UNIT);
+				bool const mirror_possible = GpuSprite_Skip_Cpu && !obj->IsOnBridge;
+				DrawCull::ScreenBox const flat_box = DrawCull::Mobile_Box(p.X, p.Y, kind, 0, mirror_possible, lights_active, pad);
+				bool visible = DrawCull::Overlaps_View(flat_box, view_w, view_h);
+				if (!visible && (p.Y < 0 || p.Y > view_h) && flat_box.Right >= 0 && flat_box.Left <= view_w) {
+					height_agl = obj->Get_Height_AGL();
+					has_height_agl = true;
+					int const agl_px = height_agl >= 0 ? Z_Lepton_To_Pixel(height_agl) : -Z_Lepton_To_Pixel(-height_agl);
+					visible = DrawCull::Overlaps_View(DrawCull::Mobile_Box(p.X, p.Y, kind, agl_px, mirror_possible, lights_active, pad), view_w, view_h);
+				}
+				if (!visible && !obj->IsToDisplay) {
+					return false;
+				}
+			}
+			return true;
+		}
+		if (rtti == RTTI_BULLET || rtti == RTTI_VOXELANIM || rtti == RTTI_PARTICLE) {
+			sim_coord = obj->Center_Coord();
+			has_sim_coord = true;
+			int const pad = (rtti == RTTI_BULLET) ? lerp_pad_px : 0;
+			Point2D const p = Coord_To_Pixel_Absolute(sim_coord) - tac_origin;
+			if (!DrawCull::Overlaps_View(DrawCull::Edge_Zone_Box(p.X, p.Y, pad), view_w, view_h)) {
+				return false;
+			}
+		}
+		return true;
+	};
+
 	_IsoSortActive = false;
 	for (int layer = LAYER_FIRST; layer < LAYER_COUNT; layer++) {
 		FrameProf::Scope prof_layer(static_cast<FrameProf::Stage>(FrameProf::S_Layer_Underground + layer));
 		bool const sorted = layer == LAYER_GROUND && GpuSprite_Skip_Cpu && Options.IsoSort;
 		if (sorted) {
 			FrameProf::Scope prof_sort(FrameProf::S_Obj_Sort);
+			ground_items.clear();
 			ground_order.clear();
-			for (int index = 0; index < DisplayClass::Layer[layer].Count(); index++) {
+			int const raw_count = DisplayClass::Layer[layer].Count();
+			for (int index = 0; index < raw_count; index++) {
 				ObjectClass * obj = DisplayClass::Layer[layer][index];
-				ground_order.push_back(std::make_pair(Render_Depth_Key(obj), obj));
+				Coord sim_coord;
+				int height_agl = 0;
+				bool has_sim_coord = false;
+				bool has_height_agl = false;
+				if (!coarse_visible(obj, sim_coord, height_agl, has_sim_coord, has_height_agl)) {
+					continue;
+				}
+				RTTIType const rtti = obj->RTTI;
+				Coord draw_coord;
+				bool smoothed = false;
+				int depth_key;
+				if (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT) {
+					if (!has_sim_coord) {
+						sim_coord = obj->Center_Coord();
+						has_sim_coord = true;
+					}
+					smoothed = RenderInterp::Lerp(obj, draw_coord);
+					Coord const & key_coord = smoothed ? draw_coord : sim_coord;
+					depth_key = (int)key_coord.X + obj->Sort_Y() - (int)sim_coord.Y + (int)key_coord.Y;
+				} else {
+					depth_key = Render_Depth_Key(obj);
+				}
+				int const item_idx = static_cast<int>(ground_items.size());
+				ground_items.push_back(GroundSortItem{ obj, sim_coord, draw_coord, height_agl, has_sim_coord, smoothed, has_height_agl });
+				ground_order.push_back(GroundSortSlot{ depth_key, item_idx });
 			}
 			std::stable_sort(ground_order.begin(), ground_order.end(),
-				[](std::pair<int, ObjectClass *> const & a, std::pair<int, ObjectClass *> const & b) { return a.first < b.first; });
+				[](GroundSortSlot const & a, GroundSortSlot const & b) { return a.Key < b.Key; });
 			_IsoSortActive = true;
 		}
 		int const layer_count = sorted ? (int)ground_order.size() : DisplayClass::Layer[layer].Count();
 		for (int index = 0; index < layer_count; index++) {
-			ObjectClass * obj = sorted ? ground_order[index].second : DisplayClass::Layer[layer][index];
-			RTTIType rtti = obj->RTTI;
+			GroundSortItem const * pre = sorted ? &ground_items[ground_order[index].ItemIdx] : nullptr;
+			ObjectClass * obj = sorted ? pre->Obj : DisplayClass::Layer[layer][index];
+			Coord sim_coord;
+			Coord draw_coord;
+			int height_agl = 0;
+			bool has_sim_coord = false;
+			bool has_height_agl = false;
+			bool pre_smoothed = false;
+			if (sorted) {
+				sim_coord = pre->SimCoord;
+				draw_coord = pre->DrawCoord;
+				height_agl = pre->HeightAgl;
+				has_sim_coord = pre->HasSimCoord;
+				has_height_agl = pre->HasHeightAgl;
+				pre_smoothed = pre->Smoothed;
+			} else {
+				if (!coarse_visible(obj, sim_coord, height_agl, has_sim_coord, has_height_agl)) {
+					continue;
+				}
+			}
 
-			if (rtti == RTTI_BUILDING || (rtti == RTTI_TERRAIN && !((TerrainClass *)obj)->Is_Animating())) {
+			RTTIType const rtti = obj->RTTI;
+
+			if (rtti == RTTI_BUILDING) {
 
 				/*
-				 * Buildings and terrain that is standing still get their decorations drawn
-				 * here, but only the building renders its body. Terrain that never moves was
-				 * already laid into the cached tile surface by the background pass, so
-				 * drawing it a second time would merely cost time.
+				 * Buildings render their decorations and attached extras here; static terrain was
+				 * already laid into the cached tile surface and skipped in coarse_visible.
 				 */
-				if (rtti == RTTI_BUILDING && MainWindow && !Debug_Map && ((TechnoClass *)obj)->Visual_Character() == VISUAL_HIDDEN) {
+				if (MainWindow && !Debug_Map && ((TechnoClass *)obj)->Visual_Character() == VISUAL_HIDDEN) {
 					Viewdiag_Event(obj, "DO:visual_hidden");
 					continue;
 				}
-				Draw_Render_Hooks(obj,TacticalRect);
-				if (rtti == RTTI_BUILDING) {
-					bool const weathering = Gpu_Weathering_Begin(obj);	// Temporary weathering (render only).
-					bool const glow = Gpu_Glow_Begin(obj);				// Window and lamp glow (render only).
-					bool const damage = DamageFX::Begin(obj);			// Damage marks (render only).
-					bool const sun_shade = Gpu_Sun_Shade_Begin(obj->Center_Coord());
-					int const vd_before = Viewdiag_Records();
-					GpuSprite_Cast_Shadow_Begin();
-					bool const vd_ret = obj->Render(TacticalRect, forced, true);
-					GpuSprite_Cast_Shadow_End();
-					Viewdiag_Event(obj, "DO:extras_ret", vd_ret ? 1 : 0);
-					Viewdiag_Describe(obj, "DOx", vd_before);
-					Viewdiag_Event(obj, "DO:extras_recs", Viewdiag_Records() - vd_before);
-					if (sun_shade) {
-						GpuSprite_Set_Sun_Shade(0.0f);
-					}
-					DamageFX::End(damage);
-					Gpu_Glow_End(glow);
-					Gpu_Weathering_End(weathering);
+				Draw_Render_Hooks(obj, TacticalRect);
+				bool const weathering = Gpu_Weathering_Begin(obj);	// Temporary weathering (render only).
+				bool const glow = Gpu_Glow_Begin(obj);				// Window and lamp glow (render only).
+				bool const damage = DamageFX::Begin(obj);			// Damage marks (render only).
+				bool const sun_shade = Gpu_Sun_Shade_Begin(obj->Center_Coord());
+				int const vd_before = Viewdiag_Records();
+				GpuSprite_Cast_Shadow_Begin();
+				bool const vd_ret = obj->Render(TacticalRect, forced, true);
+				GpuSprite_Cast_Shadow_End();
+				Viewdiag_Event(obj, "DO:extras_ret", vd_ret ? 1 : 0);
+				Viewdiag_Describe(obj, "DOx", vd_before);
+				Viewdiag_Event(obj, "DO:extras_recs", Viewdiag_Records() - vd_before);
+				if (sun_shade) {
+					GpuSprite_Set_Sun_Shade(0.0f);
 				}
+				DamageFX::End(damage);
+				Gpu_Glow_End(glow);
+				Gpu_Weathering_End(weathering);
 			}
 			else if (rtti == RTTI_TERRAIN) {
 
@@ -10129,7 +10371,7 @@ void Tactical::Draw_Objects(bool forced)
 				// An effect attached to a moving host keeps pace with the host's smoothed position (presentation only).
 				int host_dx, host_dy, host_dz;
 				if (!anim->IsBuildingAnim && !anim->IsAttachedToCell && RenderInterp::Host_Shift(anim->xObject, host_dx, host_dy, host_dz)) {
-					Coord const sim_at = anim->Center_Coord();
+					Coord const sim_at = has_sim_coord ? sim_coord : anim->Center_Coord();
 					RenderInterp::DrawOffset = Coord_To_Pixel_Absolute(Coord(sim_at.X + host_dx, sim_at.Y + host_dy, sim_at.Z + host_dz)) - Coord_To_Pixel_Absolute(sim_at);
 				}
 				bool sun_shade = false;
@@ -10156,11 +10398,8 @@ void Tactical::Draw_Objects(bool forced)
 				 * their two decoration hooks so that the shadow and the selection box end
 				 * up on the correct side of the body.
 				 */
-				if (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY) {
-
-					/// The results of both calls are discarded.
-					obj->Destination_Coord();
-					obj->PositionCoord;
+				bool const is_mobile_techno = (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY);
+				if (is_mobile_techno) {
 
 					/*
 					 * A unit that has slipped back under the fog of war is not drawn at
@@ -10192,19 +10431,25 @@ void Tactical::Draw_Objects(bool forced)
 				 * A smoothed object is shifted as a whole, so its body, turret, shadow and
 				 * decorations stay together. Only drawing sees the shift.
 				 */
-				Coord sim_coord = obj->Center_Coord();
-				Coord draw_coord;
-				bool const smoothed = RenderInterp::Lerp(obj, draw_coord);
+				if (!has_sim_coord) {
+					sim_coord = obj->Center_Coord();
+				}
+				bool const smoothed = (sorted && (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT))
+					? pre_smoothed
+					: RenderInterp::Lerp(obj, draw_coord);
 				if (smoothed) {
 					RenderInterp::DrawOffset = Coord_To_Pixel_Absolute(draw_coord) - Coord_To_Pixel_Absolute(sim_coord);
 				}
 
 				Point2D pixel;
+				bool const in_edge_zone = TacticalMap->Coord_To_Pixel(sim_coord, pixel);
 				if (Viewdiag_Logging()) {
-					Point2D vd_pixel;
-					Viewdiag_Event(obj, "DO:coord_to_pixel", TacticalMap->Coord_To_Pixel(sim_coord, vd_pixel) ? 1 : 0);
+					Viewdiag_Event(obj, "DO:coord_to_pixel", in_edge_zone ? 1 : 0);
 				}
-				if (TacticalMap->Coord_To_Pixel(sim_coord, pixel)) {
+				if (in_edge_zone) {
+					if (is_mobile_techno && !has_height_agl) {
+						height_agl = obj->Get_Height_AGL();
+					}
 					/*
 					 * The decorations are interface (weather_audit.md section 9); the body is world.
 					 * The pre-render hook draws only for buildings, which take Draw_Render_Hooks.
@@ -10221,21 +10466,18 @@ void Tactical::Draw_Objects(bool forced)
 					 * or stealth tag can give it away); the decorations (Draw_Post_Render: a selected
 					 * unit's box, a sensed one's health bar) are drawn as before. Render-only.
 					 */
-					bool const gpu_underground = GpuSprite_Skip_Cpu && (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY)
-						&& obj->In_Which_Layer() == LAYER_UNDERGROUND;
-					bool const object_light = _GpuLights && !gpu_underground && !Hidden_In_Tube(obj) && (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY);
+					bool const gpu_underground = GpuSprite_Skip_Cpu && is_mobile_techno && obj->In_Which_Layer() == LAYER_UNDERGROUND;
+					bool const object_light = _GpuLights && !gpu_underground && !Hidden_In_Tube(obj) && is_mobile_techno;
 					if (object_light) {
 						Gpu_Light_Object(obj, smoothed ? draw_coord : sim_coord);
 					}
 					bool const sun_shade = !gpu_underground && (rtti == RTTI_UNIT || rtti == RTTI_INFANTRY)
 						&& Gpu_Sun_Shade_Begin(smoothed ? draw_coord : sim_coord, obj->IsOnBridge ? static_cast<float>(BRIDGE_LEPTON_HEIGHT) : 0.0f);
 					// An airborne caster's painted shadow is soft all round, the more the higher it flies (render only).
-					bool const shadow_lift = rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY;
-					if (shadow_lift) {
-						GpuSprite_Set_Shadow_Lift(static_cast<float>(std::max(obj->Get_Height_AGL(), 0)));
+					if (is_mobile_techno) {
+						GpuSprite_Set_Shadow_Lift(static_cast<float>(std::max(height_agl, 0)));
 					}
-					bool const mirror = !gpu_underground && (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY) && Gpu_Mirror_Begin(obj, sim_coord);
-					obj->Draw_Pre_Render(pixel, TacticalRect);
+					bool const mirror = !gpu_underground && is_mobile_techno && Gpu_Mirror_Begin(obj, sim_coord, pixel, height_agl);
 
 					/*
 					 * Stealth: a cloaked unit the player may see (own or allied) is drawn as a shimmering
@@ -10246,7 +10488,7 @@ void Tactical::Draw_Objects(bool forced)
 					bool stealth_fx = false;
 					float stealth_strength = 1.0f;
 					float stealth_keep = 0.30f;
-					if (!GpuSprite_Skip_Cpu && (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY) &&
+					if (!GpuSprite_Skip_Cpu && is_mobile_techno &&
 						Backend_Get_Visual_Mode() == VISUAL_MODE_MODERN_HD && LogicalSurface != NULL) {
 						TechnoClass const * stech = static_cast<TechnoClass const *>(obj);
 						VisualType const sv = stech->Visual_Character();
@@ -10290,18 +10532,22 @@ void Tactical::Draw_Objects(bool forced)
 					if (sun_shade) {
 						GpuSprite_Set_Sun_Shade(0.0f);
 					}
-					if (shadow_lift) {
+					if (is_mobile_techno) {
 						GpuSprite_Set_Shadow_Lift(0.0f);
 					}
 					if (mirror) {
 						GpuSprite_Set_Mirror(false, 0);
 					}
-					Video_Ui_Scope_Open();
-					Ui_Scope_Object(obj, pixel);
-					if (!(GpuSprite_Skip_Cpu && Hidden_In_Tube(obj) && !Hidden_Tube_Visible(static_cast<TechnoClass const *>(obj)))) {
-						obj->Draw_Post_Render(pixel, TacticalRect);	// An enemy in a tunnel gets no box or bar.
+					if (is_mobile_techno) {
+						TechnoClass const * tech = static_cast<TechnoClass const *>(obj);
+						if (!(GpuSprite_Skip_Cpu && Hidden_In_Tube(obj) && !Hidden_Tube_Visible(tech))
+							&& Techno_Needs_Post_Render(tech, height_agl)) {
+							Video_Ui_Scope_Open();
+							Ui_Scope_Object(obj, pixel);
+							obj->Draw_Post_Render(pixel, TacticalRect);	// An enemy in a tunnel gets no box or bar.
+							Video_Ui_Scope_Close();
+						}
 					}
-					Video_Ui_Scope_Close();
 				}
 				RenderInterp::DrawOffset = Point2D(0, 0);
 			}
@@ -10318,6 +10564,12 @@ void Tactical::Draw_Objects(bool forced)
 			for (int bindex = 0; bindex < Buildings.Count(); bindex++) {
 				BuildingClass * bptr = Buildings[bindex];
 				if (bptr->IsDown) {
+					if (cull_active) {
+						Rect const r = bptr->Get_Render_Rect();
+						if (r.Is_Valid() && !DrawCull::Overlaps_View(DrawCull::Building_Box(r.X, r.Y, r.Width, r.Height), view_w, view_h)) {
+							continue;
+						}
+					}
 					if (MainWindow && !Debug_Map && bptr->Visual_Character() == VISUAL_HIDDEN) {
 						continue;
 					}
