@@ -173,6 +173,7 @@ static bgfx::ProgramHandle _KeyProg = BGFX_INVALID_HANDLE;
 static bgfx::UniformHandle _KeySampler = BGFX_INVALID_HANDLE;
 static bgfx::UniformHandle _KeyParams = BGFX_INVALID_HANDLE;
 static std::vector<PostVertex> _OvVerts[GPU_WEATHER_LAYERS];
+static std::vector<PostVertex> _ZoneVerts;
 static std::vector<GpuGlow> _GroundGlows;
 
 /*
@@ -888,6 +889,7 @@ void GpuPost_Shutdown(void)
 	}
 	_FxWorldPending = false;
 	_GroundGlows.clear();
+	_ZoneVerts.clear();
 	for (int layer = 0; layer < GPU_WEATHER_LAYERS; ++layer) {
 		_WxVerts[layer].clear();
 		_OvVerts[layer].clear();
@@ -1493,6 +1495,7 @@ void GpuPost_Begin_Overlay_Frame(void)
 	for (int layer = 0; layer < GPU_WEATHER_LAYERS; ++layer) {
 		_OvVerts[layer].clear();
 	}
+	_ZoneVerts.clear();
 	_GroundGlows.clear();
 	for (int list = 0; list < GPU_FX_LISTS; ++list) {
 		_FxVerts[list].clear();
@@ -1575,6 +1578,36 @@ void GpuPost_Add_Overlay_Quad(float x0, float y0, float x1, float y1, float x2, 
 	out.push_back(PostVertex{ x1, y1, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, r, g, b, a });
 	out.push_back(PostVertex{ x2, y2, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, r, g, b, a });
 	out.push_back(PostVertex{ x3, y3, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, r, g, b, a });
+}
+
+void GpuPost_Add_Zone_Rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a)
+{
+	if (x1 <= x0 || y1 <= y0 || a <= 0.0f) {
+		return;
+	}
+	_ZoneVerts.push_back(PostVertex{ x0, y0, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, r, g, b, a });
+	_ZoneVerts.push_back(PostVertex{ x1, y0, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, r, g, b, a });
+	_ZoneVerts.push_back(PostVertex{ x1, y1, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, r, g, b, a });
+	_ZoneVerts.push_back(PostVertex{ x0, y1, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, r, g, b, a });
+}
+
+void GpuPost_Submit_Zone_Tint(uint16_t view_id, int origin_x, int origin_y, GpuPostRect const * pieces, int piece_count, float brightness)
+{
+	if (!_Initialized || !_WeatherReady || _ZoneVerts.empty() || pieces == nullptr || piece_count <= 0) {
+		return;
+	}
+	float const dim = std::clamp(brightness, 0.0f, 1.0f);
+	static std::vector<PostVertex> s_moved;
+	s_moved = _ZoneVerts;
+	for (PostVertex & v : s_moved) {
+		v.X += float(origin_x);
+		v.Y += float(origin_y);
+		v.R *= dim;
+		v.G *= dim;
+		v.B *= dim;
+	}
+	uint64_t const alpha_state = BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
+	Submit_Weather_Quads(view_id, alpha_state, s_moved.data(), int(s_moved.size() / 4u), pieces, piece_count);
 }
 
 void GpuPost_Set_Ground_Glows(GpuGlow const * glows, int count)

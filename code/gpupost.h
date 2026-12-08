@@ -148,14 +148,20 @@ void GpuPost_Begin_Overlay_Frame(void);
 void GpuPost_Add_Overlay_Line(float x0, float y0, float x1, float y1, float half_width, float r, float g, float b, float a, int layer, float z0 = 0.0f, float z1 = 0.0f);
 void GpuPost_Add_Overlay_Rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a);
 void GpuPost_Add_Overlay_Quad(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, float r, float g, float b, float a);
+// Pre-shroud tactical-view tint (e.g. Sole Survivor outside-zone fill): drawn in Submit_World_Interface
+// before Submit_Shroud_Overlay and clipped to the playable map edge, so soft shroud feathers its border
+// and hides unexplored ground without spilling past the map.
+void GpuPost_Add_Zone_Rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a);
 void GpuPost_Set_Ground_Glows(GpuGlow const * glows, int count);
 
 // Only called by bgfx renderer translation units. Ground glows: into the bound view (the
-// sprite view of the world target, tactical pixels). Overlay: the primitives moved by origin,
+// sprite view of the world target, tactical pixels). Zone tint: pre-shroud rectangles shifted by
+// origin and cut by pieces (frame pixels). Overlay: the primitives moved by origin,
 // then the frame texture over rect without its key pixels, cut by the pieces (frame pixels).
 // dimmed: a shell backdrop dims the battlefield. The backdrop keeps the key exact
 // (ShellScreenClass::Capture_Backdrop), so the match stays exact and black interface fills stay solid.
 void GpuPost_Submit_Ground_Glows(uint16_t view_id, int width, int height);
+void GpuPost_Submit_Zone_Tint(uint16_t view_id, int origin_x, int origin_y, GpuPostRect const * pieces, int piece_count, float brightness = 1.0f);
 void GpuPost_Submit_Overlay(uint16_t view_id, int origin_x, int origin_y, uint16_t frame_tex_idx, int frame_w, int frame_h, int rect_x, int rect_y, int rect_w, int rect_h, unsigned int key565, bool dimmed, GpuPostRect const * pieces, int piece_count);
 
 /*

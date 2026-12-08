@@ -193,7 +193,7 @@ bool Heal_Legacy_User_Compat_Layers(char const * exe, char const * user, char co
 	if (rc != ERROR_SUCCESS) {
 		return(false);
 	}
-	DebugString("Overlay: cleared obsolete reduced-color Windows compatibility layer from HKCU (was \"%s\", now \"%s\"); restart Game.exe for full 32-bit mode\n",
+	DebugString("Overlay: cleared obsolete reduced-color Windows compatibility layer from HKCU (was \"%s\", now \"%s\"); restart Game.exe for full 32-bit color\n",
 		user, cleaned);
 	char remaining[64] = {};
 	bool const still_hostile = OverlayState::Hostile_Layer(cleaned, remaining, (int)sizeof(remaining))

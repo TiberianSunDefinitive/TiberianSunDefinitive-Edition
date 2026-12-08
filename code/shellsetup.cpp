@@ -4937,7 +4937,7 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				std::string warn_fit = Fit(canvas, warn_title.c_str(), SHELL_FONT_BODY_BOLD, 24.0f, cw - 88.0f);
 				canvas.Text(cx + 52.0f, y + 18.0f, warn_fit.c_str(), SHELL_FONT_BODY_BOLD, 24.0f, SHELL_AMBER);
 				char const * fix_msg = auto_cleared
-					? "Legacy 16-bit mode was automatically cleared -- restart Game.exe to run in 32-bit mode"
+					? "Legacy 16-bit color mode was automatically cleared -- restart Game.exe for 32-bit color"
 					: "Clear Properties -> Compatibility on Game.exe to enable Discord overlay";
 				std::string fix_fit = Fit(canvas, fix_msg, SHELL_FONT_BODY, 22.0f, cw - 88.0f);
 				canvas.Text(cx + 52.0f, y + 52.0f, fix_fit.c_str(), SHELL_FONT_BODY, 22.0f, SHELL_SOFT);

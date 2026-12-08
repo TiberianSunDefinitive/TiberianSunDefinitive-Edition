@@ -3260,14 +3260,21 @@ static void Append_Spread_Start_Positions(DynamicVectorClass<Cell> & waypts, int
 	constexpr int EDGE = 4;
 	int const size = std::min(Map.PlayRect.Width + Map.PlayRect.Height + 1, (int)MAP_CELL_W);
 
-	// In_Local_Radar reads the cell, so a cell off the cell array is answered first.
+	// In_Playable_Radar reads the cell, so a cell off the cell array is answered first.
 	auto playable = [](int x, int y) {
-		return(x >= 0 && y >= 0 && x < MAP_CELL_W && y < MAP_CELL_H && Map.In_Local_Radar(Cell(x, y), true));
+		return(x >= 0 && y >= 0 && x < MAP_CELL_W && y < MAP_CELL_H && Map.In_Radar(Cell(x, y)) && Map.In_Playable_Radar(Cell(x, y)));
 	};
 
 	// The movement zones are not built yet, so the pieces of walkable ground are found here.
 	// Keep every candidate site inside the initial shrinking zone as well as inset from the map edge.
-	ShrinkZone::Circle const initial_zone = ShrinkZone::Whole_Map(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
+	ShrinkZone::Circle initial_zone = ShrinkZone::Whole_Map(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
+	for (int y = 0; y < size; y++) {
+		for (int x = 0; x < size; x++) {
+			if (playable(x, y)) {
+				ShrinkZone::Include_Point(initial_zone, x * CELL_LEPTON_W + CELL_LEPTON_W / 2, y * CELL_LEPTON_H + CELL_LEPTON_H / 2);
+			}
+		}
+	}
 	ExtraStarts::GridType grid;
 	grid.Resize(size, size);
 	std::vector<int> heights((size_t)size * size, 0);

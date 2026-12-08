@@ -177,10 +177,20 @@ namespace
 		return(Map.Get_Cell_Zone(cell, MZONE_NORMAL));
 	}
 
-	// Does the circle hold enough of the ground the match started on?
+	// Does the circle keep its centre on playable ground and hold enough of the starting ground?
 	bool Holds_Land(Circle const & circle, Config const & c)
 	{
-		if (AnchorZone < 0 || circle.R <= 0 || c.MinLand <= 0) {
+		if (circle.R <= 0) {
+			return(true);
+		}
+		if (circle.X < 0 || circle.Y < 0) {
+			return(false);
+		}
+		Cell const center((short)(circle.X / LEPTONS_PER_CELL), (short)(circle.Y / LEPTONS_PER_CELL));
+		if (!Map.In_Radar(center) || !Map.In_Playable_Radar(center)) {
+			return(false);
+		}
+		if (AnchorZone < 0 || c.MinLand <= 0) {
 			return(true);
 		}
 		int const x0 = std::max(0, (circle.X - circle.R) / LEPTONS_PER_CELL);
@@ -192,7 +202,7 @@ namespace
 			for (int x = x0; x <= x1; x++) {
 				if (!Contains(circle, x * LEPTONS_PER_CELL + LEPTONS_PER_CELL / 2, y * LEPTONS_PER_CELL + LEPTONS_PER_CELL / 2)) continue;
 				Cell const cell(x, y);
-				if (!Map.In_Radar(cell) || !Map.In_Local_Radar(cell, false)) continue;
+				if (!Map.In_Radar(cell) || !Map.In_Playable_Radar(cell)) continue;
 				if (Cell_Zone_Of(cell) != AnchorZone) continue;
 				if (++found >= c.MinLand) {
 					return(true);
@@ -214,7 +224,7 @@ namespace
 					if (std::max(std::abs(dx), std::abs(dy)) != ring) continue;
 					Cell const cell(cx + dx, cy + dy);
 					if (cell.X < 0 || cell.Y < 0 || cell.X >= MAP_CELL_W || cell.Y >= MAP_CELL_H) continue;
-					if (!Map.In_Radar(cell) || !Map.In_Local_Radar(cell, false) || Cell_Zone_Of(cell) != AnchorZone) continue;
+					if (!Map.In_Radar(cell) || !Map.In_Playable_Radar(cell) || Cell_Zone_Of(cell) != AnchorZone) continue;
 					out_x = cell.X * LEPTONS_PER_CELL + LEPTONS_PER_CELL / 2;
 					out_y = cell.Y * LEPTONS_PER_CELL + LEPTONS_PER_CELL / 2;
 					return(true);
@@ -238,7 +248,7 @@ namespace
 		}
 		bool const ok = Pick_Next(cur, radius,
 			[](int lo, int hi) { return(Random_Pick(lo, hi)); },
-			[&](Circle const & candidate) { return(Holds_Land(candidate, c)); }, out);
+			[&](Circle const & candidate) { return(Holds_Land(candidate, c)); }, out, 32);
 		if (!ok) {
 			int x = cur.X;
 			int y = cur.Y;
@@ -277,7 +287,16 @@ namespace
 			if (Takes_Part(Houses[index])) players++;
 		}
 
-		Circle const whole = Whole_Map(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
+		Circle whole = Whole_Map(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
+		int const size = std::min(Map.PlayRect.Width + Map.PlayRect.Height + 1, (int)MAP_CELL_W);
+		for (int y = 0; y < size; y++) {
+			for (int x = 0; x < size; x++) {
+				Cell const cell((short)x, (short)y);
+				if (Map.In_Radar(cell) && Map.In_Playable_Radar(cell)) {
+					Include_Point(whole, x * LEPTONS_PER_CELL + LEPTONS_PER_CELL / 2, y * LEPTONS_PER_CELL + LEPTONS_PER_CELL / 2);
+				}
+			}
+		}
 		int const scale = c.Preset ? Time_Scale_Percent(whole.R / LEPTONS_PER_CELL, players) : 100;
 
 		// The ground the match started on: the movement zone most starting units stand on, lowest number on a tie.
