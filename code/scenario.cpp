@@ -64,6 +64,7 @@
 #include "ailog.h"
 #include "aipersonality.h"
 #include "extrastarts.h"
+#include "shrinkzone.h"
 #include "aivision.h"
 #include "viewdiag.h"
 #include "gamemode.h"
@@ -655,6 +656,9 @@ void Pause_Scenario(void)
 
 	Map.Override_Mouse_Shape(MOUSE_NORMAL, false);
 
+	if ((Session.Type == GAME_NORMAL) || (Session.Type == GAME_SKIRMISH)) {
+		RenderInterp::Pause();
+	}
 	Hide_Mouse();
 	Map.Flag_To_Redraw(GS_REDRAW_ALL);
 	Map.Render();
@@ -679,6 +683,9 @@ void Resume_Scenario(void)
 	}
 
 	Pause_Ingame_Movie(false);
+	if ((Session.Type == GAME_NORMAL) || (Session.Type == GAME_SKIRMISH)) {
+		RenderInterp::Resume();
+	}
 }
 
 
@@ -3259,6 +3266,8 @@ static void Append_Spread_Start_Positions(DynamicVectorClass<Cell> & waypts, int
 	};
 
 	// The movement zones are not built yet, so the pieces of walkable ground are found here.
+	// Keep every candidate site inside the initial shrinking zone as well as inset from the map edge.
+	ShrinkZone::Circle const initial_zone = ShrinkZone::Whole_Map(Map.PlayRect.Width, Map.LocalRect.X, Map.LocalRect.Y, Map.LocalRect.Width, Map.LocalRect.Height);
 	ExtraStarts::GridType grid;
 	grid.Resize(size, size);
 	std::vector<int> heights((size_t)size * size, 0);
@@ -3272,7 +3281,8 @@ static void Append_Spread_Start_Positions(DynamicVectorClass<Cell> & waypts, int
 			grid.Zone[at] = 0;
 			heights[at] = Map[cell].Height;
 			bool const inside = playable(x - EDGE, y) && playable(x + EDGE, y) && playable(x, y - EDGE) && playable(x, y + EDGE);
-			grid.Site[at] = inside && Map.Is_Clear_To_Move(Cell(x - 1, y - 1), 3, 3, SPEED_FOOT, -1, MZONE_NORMAL, -1, false, false) ? 1 : 0;
+			bool const in_zone = ShrinkZone::Contains(initial_zone, x * CELL_LEPTON_W + CELL_LEPTON_W / 2, y * CELL_LEPTON_H + CELL_LEPTON_H / 2);
+			grid.Site[at] = inside && in_zone && Map.Is_Clear_To_Move(Cell(x - 1, y - 1), 3, 3, SPEED_FOOT, -1, MZONE_NORMAL, -1, false, false) ? 1 : 0;
 		}
 	}
 	ExtraStarts::Join_Ground(grid, heights);
@@ -3286,11 +3296,28 @@ static void Append_Spread_Start_Positions(DynamicVectorClass<Cell> & waypts, int
 	}
 
 	int const zone = ExtraStarts::Main_Zone(grid, held);
-	std::vector<ExtraStarts::PointType> const picked = ExtraStarts::Pick(grid, held, wanted - usable, zone);
+	unsigned const seed = static_cast<unsigned>(Scen->RandomNumber(0, 0x7FFFFFFF));
+	std::vector<ExtraStarts::PointType> picked = ExtraStarts::Pick(grid, held, wanted - usable, zone, seed);
+	if ((int)picked.size() < wanted - usable && zone >= 0) {
+		for (ExtraStarts::PointType const & point : picked) {
+			held.push_back(point);
+		}
+		std::vector<ExtraStarts::PointType> const extra = ExtraStarts::Pick(grid, held, (wanted - usable) - (int)picked.size(), -1, seed);
+		picked.insert(picked.end(), extra.begin(), extra.end());
+	}
+	int const first_added = waypts.Count();
 	for (ExtraStarts::PointType const & point : picked) {
 		waypts.Add(Cell(point.X, point.Y));
 		usable++;
 		DebugString("Spread start position added at cell %d,%d (zone %d)\n", point.X, point.Y, zone);
+	}
+	// Shuffle the newly picked spread positions using the synced RNG so seat 0 isn't always the anchor.
+	int const added_count = waypts.Count() - first_added;
+	for (int i = added_count - 1; i > 0; i--) {
+		int const j = Scen->RandomNumber(0, i);
+		if (j != i) {
+			std::swap(waypts[first_added + i], waypts[first_added + j]);
+		}
 	}
 	if (usable < wanted) {
 		DebugString("Spread start positions ran out of open ground with %d of %d positions\n", usable, wanted);
@@ -3371,6 +3398,17 @@ static void Read_Spawn_Houses(CCINIClass const & ini)
 static void Assign_Start_Positions(bool official)
 {
 	static_assert(SPAWN_HOUSE_COUNT == MAX_START_POSITIONS, "a spawn house names a multiplayer start position");
+
+	/*
+	 * Sole Survivor ignores fixed start waypoints on all maps so all 2..16 combatants are placed
+	 * via seeded free-spread across playable ground (including on waypoint-free arenas).
+	 */
+	if (Session.Type != GAME_NORMAL && GameModes::Active().SoleSurvivor) {
+		for (int index = 0; index < Houses.Count(); index++) {
+			Houses[index]->SpawnWaypoint = -1;
+		}
+		return;
+	}
 
 	/*
 	 * Only a playing house holds a position, whatever a launch file wrote for a spectator's seat.

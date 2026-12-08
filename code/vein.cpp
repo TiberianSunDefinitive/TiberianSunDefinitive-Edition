@@ -933,6 +933,37 @@ void VeinholeMonsterClass::Destroy_Monster(void)
 		}
 	}
 
+	// Mark converted pit cells and any unowned -2..2 vein cells as owned before building the shrinking queue
+	// so they wither dark and shrink cleanly alongside the rest of the dead patch without stealing a living neighbor's cells.
+	for (int y = -2; y <= 2; y++) {
+		for (int x = -2; x <= 2; x++) {
+			Cell const c = Cell(x, y) + CellID;
+			if (!Map.Is_Valid(c)) continue;
+			int const index = Map_Cell_Index(c);
+			if (index >= 0 && index < Map_Cell_Count() && Map[c].Overlay == OVERLAY_VEINS) {
+				bool const in_pit = (std::abs(x) <= 1 && std::abs(y) <= 1);
+				bool owned_by_other_live = false;
+				if (!in_pit) {
+					for (int i = VeinholeMonsters.Count() - 1; i >= 0; i--) {
+						VeinholeMonsterClass const * other = VeinholeMonsters[i];
+						if (other != NULL && other != this && !other->IsDead && other->GrowthState != NULL && other->GrowthState[index]) {
+							owned_by_other_live = true;
+							break;
+						}
+					}
+				}
+				if (!owned_by_other_live) {
+					if (GrowthState != NULL) {
+						GrowthState[index] = true;
+					}
+					if (GlobalGrowthState != NULL) {
+						GlobalGrowthState[index] = true;
+					}
+				}
+			}
+		}
+	}
+
 	Build_Shrinking_Queue();
 	Map.Update_Cell_Zone(CellID);
 	Map.Update_Cell_Subzones(CellID);

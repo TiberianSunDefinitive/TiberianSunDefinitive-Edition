@@ -3457,6 +3457,10 @@ void TeamClass::TMission_DESTROY_MEMBERS(TeamMissionClass * mission, bool)
 /// </summary>
 void TeamClass::TMission_ION_STORM_START(TeamMissionClass * mission, bool)
 {
+	if (Session.Type != GAME_NORMAL && Session.Options.IonStorms == 0) {
+		IsNextMission = true;
+		return;
+	}
 	if (!IonStormClass::Is_Ion_Storm_Active()) {
 		IonStormClass::Ion_Storm_Begin(mission->Data.Value, TICKS_PER_SECOND * Rule->LightningDeferment);
 	}

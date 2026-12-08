@@ -421,13 +421,18 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 	}
 
 	CellClass *cptr = cellptr;
-	DamageFX::Explosion_Hit(coord, strength, warhead);
+	bool const can_damage_bridge = (warhead != NULL && warhead->IsWallDestroyer && Scen->Special.IsDestroyBridges);
+	if (can_damage_bridge) {
+		DamageFX::Explosion_Hit(coord, strength, warhead);
+	}
 	ObjectClass *impacto;
 	bool isbridge = false;
 	if (cptr->IsUnderBridge && coord.Z > Map.Get_Height_GL(coord) + BRIDGE_LEPTON_HEIGHT / 2) {
 		impacto = cptr->Cell_Bridge_Occupier();
 		isbridge = true;
-		DamageFX::Bridge_Hit(coord, strength, warhead);	// Render-only scorch on the deck.
+		if (can_damage_bridge) {
+			DamageFX::Bridge_Hit(coord, strength, warhead);	// Render-only scorch on the deck.
+		}
 	} else {
 		impacto = cptr->Cell_Occupier(false);
 	}
@@ -554,7 +559,7 @@ void Explosion_Damage(Coord const & coord, int strength, TechnoClass * source, W
 			cellptr->Reduce_Tiberium(strength / 10);
 		}
 
-		if (optr->IsWall || Overlay_Is_Any_Low_Bridge(cellptr->Overlay)) {
+		if (optr->IsWall || (Overlay_Is_Any_Low_Bridge(cellptr->Overlay) && can_damage_bridge)) {
 			DamageFX::Cell_Hit(coord, strength, warhead);	// Render-only scorch on the piece.
 		}
 

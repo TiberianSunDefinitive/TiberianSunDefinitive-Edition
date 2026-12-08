@@ -30,23 +30,35 @@ void Check(bool condition, char const * what)
 
 void Test_Variants(void)
 {
-	for (int count = 2; count <= 8; ++count) {
+	for (int count = 2; count <= 16; ++count) {
 		uint32_t const seed = GroundVar::Map_Seed("SCM01EA.MAP", 120, 90);
-		bool ok = true;
+		bool ok_ortho = true;
+		bool ok_horiz = true;
+		bool ok_diag = true;
 		bool range = true;
-		int seen[8] = {};
+		int seen[16] = {};
 		for (int y = 0; y < 96; ++y) {
 			for (int x = 0; x < 96; ++x) {
 				int const v = GroundVar::Plain_Variant(seed, x, y, count);
 				range = range && v >= 0 && v < count;
 				seen[v]++;
-				ok = ok && v != GroundVar::Plain_Variant(seed, x + 1, y, count)
+				ok_ortho = ok_ortho && v != GroundVar::Plain_Variant(seed, x + 1, y, count)
 					&& v != GroundVar::Plain_Variant(seed, x, y + 1, count);
+				ok_horiz = ok_horiz && v != GroundVar::Plain_Variant(seed, x + 1, y - 1, count);
+				ok_diag = ok_diag && v != GroundVar::Plain_Variant(seed, x + 1, y + 1, count);
 			}
 		}
 		char what[96];
 		std::snprintf(what, sizeof(what), "no equal orthogonal neighbours, %d variants", count);
-		Check(ok && range, what);
+		Check(ok_ortho && range, what);
+		if (count >= 7) {
+			std::snprintf(what, sizeof(what), "no side-by-side screen-horizontal repeats, %d variants", count);
+			Check(ok_horiz, what);
+		}
+		if (count >= 9) {
+			std::snprintf(what, sizeof(what), "no equal 8-neighbours (orthogonal + diagonal), %d variants", count);
+			Check(ok_ortho && ok_horiz && ok_diag, what);
+		}
 		if (count >= 3) {
 			bool all = true;
 			for (int i = 0; i < count; ++i) {

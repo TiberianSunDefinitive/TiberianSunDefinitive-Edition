@@ -453,21 +453,29 @@ namespace
 	};
 	std::vector<DeadMark> _Dead;
 
-	// The monster whose patch holds this cell (the simulation's GrowthState, read safely), or null.
+	// The monster whose patch holds this cell (the simulation's GrowthState, or its 3x3 pit footprint), or null.
 	VeinholeMonsterClass const * Vein_Owner(Cell const & cell)
 	{
 		int const index = Map_Cell_Index(cell);
 		if (index < 0 || index >= Map_Cell_Count()) {
 			return nullptr;
 		}
+		OverlayType const ov = Map[cell].Overlay;
+		bool const is_vein_or_dummy = (ov == OVERLAY_VEINS || ov == OVERLAY_VEINHOLE_DUMMY);
+		VeinholeMonsterClass const * dead_match = nullptr;
 		for (int i = VeinholeMonsterClass::VeinholeMonsters.Count() - 1; i >= 0; --i) {
 			VeinholeMonsterClass const * m = VeinholeMonsterClass::VeinholeMonsters[i];
 			if (m != nullptr && ((m->GrowthState != nullptr && m->GrowthState[index])
-				|| (Map[cell].Overlay == OVERLAY_VEINHOLE_DUMMY && std::abs(cell.X - m->CellID.X) <= 1 && std::abs(cell.Y - m->CellID.Y) <= 1))) {
-				return m;
+				|| (is_vein_or_dummy && std::abs(cell.X - m->CellID.X) <= 1 && std::abs(cell.Y - m->CellID.Y) <= 1))) {
+				if (!m->IsDead) {
+					return m;
+				}
+				if (dead_match == nullptr) {
+					dead_match = m;
+				}
 			}
 		}
-		return nullptr;
+		return dead_match;
 	}
 
 	// How far into its death the monster is, game frames since this render side first saw it dead.
@@ -509,15 +517,17 @@ namespace
 	}
 
 	// p0 carries the pulse phase (0 .. 2pi) plus 8 per step of the 16-way screen direction away from the hole (16: none).
-	void Pack_Vein(float phase, int dir16, float scale, float fade, float wither, float agit, float & p0, float & p1, float & p2)
+	// p2 carries wither (0..255) * 8 + agitation (0..7) + ramp (0..20) * 2048 for GPU slope-conforming depth.
+	void Pack_Vein(float phase, int dir16, float scale, float fade, float wither, float agit, int ramp, float & p0, float & p1, float & p2)
 	{
 		int const sq = int(std::clamp(scale, 0.0f, 1.0f) * 255.0f + 0.5f);
 		int const fq = int(std::clamp(fade, 0.0f, 1.0f) * 255.0f + 0.5f);
 		int const wq = int(std::clamp(wither, 0.0f, 1.0f) * 255.0f + 0.5f);
 		int const aq = int(std::clamp(agit, 0.0f, 1.0f) * GpuVeinLook::AGIT_STEPS + 0.5f);
+		int const rq = std::clamp(ramp, 0, 20);
 		p0 = phase + 8.0f * float(dir16);
 		p1 = float(sq * 256 + fq);
-		p2 = float(wq * 8 + std::min(aq, 7));
+		p2 = float(wq * 8 + std::min(aq, 7) + rq * 2048);
 	}
 }
 
@@ -541,10 +551,13 @@ bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zad
 	int const cy = cell.CellID.Y;
 	int const data = (vein_data >= 0) ? vein_data : int(cell.OverlayData);
 	VeinholeMonsterClass const * owner = Vein_Owner(cell.CellID);
-	bool const dead = owner != nullptr && owner->IsDead;
-	// Wither: every cell of a destroyed veinhole's patch darkens as the patch dies.
+	bool const orphan = (owner == nullptr);
+	bool const dead = (owner != nullptr && owner->IsDead);
+	// Wither: every cell of a destroyed veinhole's patch darkens as the patch dies; orphaned veins wither dead immediately.
 	float patch_wither = 0.0f;
-	if (dead) {
+	if (orphan) {
+		patch_wither = 1.0f;
+	} else if (dead) {
 		float const ramp_frames = GpuVeinLook::WITHER_RAMP * GpuFoliageLook::GAME_FPS;
 		patch_wither = GpuVeinLook::WITHER_LEVEL * Smooth(0.0f, 1.0f, Dead_Age(owner) / ramp_frames);
 	}
@@ -611,14 +624,14 @@ bool SpriteFx_Tag_Vein(CellClass const & cell, int point_x, int point_y, int zad
 	}
 	float const wither = patch_wither;
 
-	// Agitation: the vein-attack animation is alive on this cell (a unit is being hurt there).
+	// Agitation: the vein-attack animation is alive on this cell (a unit is being hurt there). Orphaned veins stay still.
 	float const dc = (_Clock >= e.AgitClock && _Clock - e.AgitClock < 120.0f) ? (_Clock - e.AgitClock) : 0.0f;
 	e.AgitClock = _Clock;
-	float const target = cell.IsAnimAttached ? 1.0f : 0.0f;
-	e.Agit += (target - e.Agit) * (1.0f - std::exp(-dc / 3.0f));
+	float const target = (!orphan && cell.IsAnimAttached) ? 1.0f : 0.0f;
+	e.Agit = orphan ? 0.0f : (e.Agit + (target - e.Agit) * (1.0f - std::exp(-dc / 3.0f)));
 
 	float p0, p1, p2;
-	Pack_Vein(phase, dir16, scale, fade, wither, e.Agit, p0, p1, p2);
+	Pack_Vein(phase, dir16, scale, fade, wither, e.Agit, ramp, p0, p1, p2);
 	GpuSprite_Set_Fx(GPU_FX_VEIN, p0, p1, p2);
 	return true;
 }
@@ -726,7 +739,7 @@ bool SpriteFx_Tag_Vein_Ghost(SpriteFxVeinGhost const & g)
 	// A removed cell withers as it goes; the old picture of a changed cell keeps the look the cell has.
 	float const wither = (g.Wither < 0.0f) ? 0.35f + 0.65f * u : g.Wither;
 	float p0, p1, p2;
-	Pack_Vein(0.0f, 16, scale, fade, wither, 0.0f, p0, p1, p2);
+	Pack_Vein(0.0f, 16, scale, fade, wither, 0.0f, g.Ramp, p0, p1, p2);
 	GpuSprite_Set_Fx(GPU_FX_VEIN, p0, p1, p2);
 	return true;
 }

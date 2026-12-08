@@ -164,7 +164,26 @@ bool Seen_Normally(TechnoClass * tech)
 }
 
 
-// The structure look's material for a building: its own armor where it is a civilian or tech structure, a gate or wood; military structures keep the metal look.
+// Genuinely wooden civilian structures (rules.ini assigns Armor=wood to 70+ steel/concrete faction buildings for balance).
+bool Is_Wooden_Civilian_Building(BuildingTypeClass const * t)
+{
+	if (t == nullptr) {
+		return false;
+	}
+	char const * n = t->IniName;
+	return stricmp(n, "ABAN01") == 0
+		|| stricmp(n, "ABAN05") == 0
+		|| stricmp(n, "ABAN06") == 0
+		|| stricmp(n, "ABAN10") == 0
+		|| stricmp(n, "ABAN11") == 0
+		|| stricmp(n, "ABAN12") == 0
+		|| stricmp(n, "ABAN13") == 0
+		|| stricmp(n, "CABHUT") == 0;
+}
+
+
+// The structure look's material for a building: only genuinely wooden civilian buildings take MATERIAL_WOOD;
+// military/industrial/tech structures with Armor=wood route cleanly to concrete (pads/urban blocks) or steel.
 int Building_Material(BuildingClass const * b, float & scale)
 {
 	scale = 1.0f;
@@ -175,7 +194,18 @@ int Building_Material(BuildingClass const * b, float & scale)
 	int const armor = static_cast<int>(t->Armor);
 	bool const gate = t->IsGate || t->IsWall || t->IsLaserFencePost;
 	int const kind = gate ? DL::KIND_WALL : DL::KIND_STRUCTURE;
-	if (armor == DL::ARMOR_WOOD || ((t->IsTechBuilding || gate) && armor == DL::ARMOR_CONCRETE)) {
+	if (armor == DL::ARMOR_WOOD) {
+		scale = DL::Kind_Scale(kind);
+		if (Is_Wooden_Civilian_Building(t)) {
+			return DL::MATERIAL_WOOD;
+		}
+		if (t->IsFlat || strnicmp(t->IniName, "CITY", 4) == 0 || strnicmp(t->IniName, "ABAN", 4) == 0
+			|| strnicmp(t->IniName, "CA", 2) == 0 || strnicmp(t->IniName, "CT", 2) == 0) {
+			return DL::MATERIAL_CONCRETE;
+		}
+		return DL::MATERIAL_STEEL;
+	}
+	if ((t->IsTechBuilding || gate) && armor == DL::ARMOR_CONCRETE) {
 		scale = DL::Kind_Scale(kind);
 		return DL::Material_Of(armor, kind, false);
 	}
@@ -1452,10 +1482,10 @@ DL::WarheadProfile Build_Warhead_Profile(WarheadTypeClass const * warhead)
 
 void Accumulate_Bridge_Impact(Coord const & at, int strength, WarheadTypeClass const * warhead)
 {
-	if (TacticalMap == nullptr || strength <= 0) {
+	if (TacticalMap == nullptr || strength <= 0 || warhead == nullptr || !warhead->IsWallDestroyer || warhead->IsEMEffect) {
 		return;
 	}
-	if (warhead != nullptr && warhead->IsEMEffect) {
+	if (Scen != nullptr && !Scen->Special.IsDestroyBridges) {
 		return;
 	}
 	DL::WarheadProfile const wp = Build_Warhead_Profile(warhead);
@@ -1467,7 +1497,9 @@ void Accumulate_Bridge_Impact(Coord const & at, int strength, WarheadTypeClass c
 	DL::BridgeSegmentKey const direct_key = Resolve_Bridge_Segment(hit_cell, &style);
 	if (direct_key.Valid() && style != DL::BRIDGE_STYLE_NONE) {
 		DL::BridgeImpactWeights const w = DL::Warhead_Bridge_Weights(wp, strength, style);
-		_BridgeAccum.Apply_Hit(direct_key, w.StressDelta, w.ScorchDelta, 1.0f);
+		if (w.StressDelta > 0.0f || w.ScorchDelta > 0.0f) {
+			_BridgeAccum.Apply_Hit(direct_key, w.StressDelta, w.ScorchDelta, 1.0f);
+		}
 		return;
 	}
 	// Explosion adjacent to a bridge or shore head: bleed attenuated stress & scorch into nearby canonical segments.
@@ -1496,6 +1528,9 @@ void Accumulate_Bridge_Impact(Coord const & at, int strength, WarheadTypeClass c
 			}
 			seen[seen_count++] = nkey;
 			DL::BridgeImpactWeights const w = DL::Warhead_Bridge_Weights(wp, strength, nstyle);
+			if (w.StressDelta <= 0.0f && w.ScorchDelta <= 0.0f) {
+				continue;
+			}
 			float const dist_scale = (dx != 0 && dy != 0) ? 0.42f : 0.58f;
 			_BridgeAccum.Apply_Hit(nkey, w.StressDelta, w.ScorchDelta, dist_scale);
 		}
@@ -1896,8 +1931,9 @@ bool DamageFX::Begin_Cell(CellClass const & cell)
 	int const material = is_bridge ? DL::Bridge_Material(bstyle, armor) : DL::Material_Of(armor, kind, false);
 	float stress = 0.0f;
 	float scorch = 0.0f;
+	DL::BridgeSegmentKey seg_key;
 	if (is_bridge) {
-		DL::BridgeSegmentKey const seg_key = Resolve_Bridge_Segment(cell.CellID);
+		seg_key = Resolve_Bridge_Segment(cell.CellID);
 		bool const borders_gap = Neighbor_Gap_Destroyed(seg_key);
 		DL::BridgeSegmentState const * existing = _BridgeAccum.Find(seg_key);
 		if (existing != nullptr && !destroyed_gap
@@ -1944,7 +1980,75 @@ bool DamageFX::Begin_Cell(CellClass const & cell)
 		}
 	}
 	float const combined_strength = is_bridge ? std::max(strength, stress) : strength;
-	if (combined_strength <= 0.0f && scorch <= 0.0f && hit_fade <= 0.0f && !building) {
+	float self_cv_raw = combined_strength * DL::Kind_Scale(kind);
+	if (is_bridge && scorch > 0.01f) {
+		self_cv_raw = std::max(self_cv_raw, 0.05f);
+	}
+	float const self_cv = std::min(1.4f, self_cv_raw) * dev;
+
+	// Along-span neighbor damage/scorch for smooth C0-continuous interpolation across bridge cell seams.
+	bool has_span = false;
+	float span_prev_cv = self_cv;
+	float span_next_cv = self_cv;
+	float span_prev_scorch = scorch;
+	float span_next_scorch = scorch;
+	if (is_bridge && seg_key.Valid()) {
+		auto sample_neighbor = [&](int delta, float & out_cv, float & out_scorch) {
+			DL::BridgeSegmentKey const nk = DL::Offset_Bridge_Key(seg_key, delta);
+			int nx = 0, ny = 0;
+			if (!DL::Cell_From_Bridge_Key(nk, nx, ny) || !Map.In_Radar(Cell(nx, ny))) {
+				out_cv = 0.0f;
+				out_scorch = 0.0f;
+				return;
+			}
+			CellClass const & nc = Map[Cell(nx, ny)];
+			int nlow_idx = 0, nlow_end = 0;
+			DL::BridgeStyle const nstyle = Classify_Cell_Bridge(nc, &nlow_idx, &nlow_end);
+			if (nstyle == DL::BRIDGE_STYLE_NONE) {
+				// Off the bridge onto a shore head/ramp: feather damage cleanly to 0.
+				out_cv = 0.0f;
+				out_scorch = 0.0f;
+				return;
+			}
+			bool n_gap = false;
+			DL::BridgeLook nlook = { 0, false, false };
+			float nstr = 0.0f;
+			if (nc.IsBridgeDeck && (nstyle == DL::BRIDGE_STYLE_HIGH || nstyle == DL::BRIDGE_STYLE_RAIL)) {
+				nlook = DL::High_Bridge_Look(nc.OverlayData);
+				nstr = DL::Bridge_Strength(nlook, DL::HIGH_LAST_STAGE);
+			} else if (nstyle == DL::BRIDGE_STYLE_LOW || Overlay_Is_Any_Low_Bridge(nc.Overlay)) {
+				int const pidx = Overlay_Is_Any_Low_Bridge(nc.Overlay) ? Low_Bridge_Piece_Index(nc.Overlay) : nlow_idx;
+				nlook = DL::Low_Bridge_Look(pidx);
+				n_gap = DL::Is_Low_Bridge_Gap_Index(pidx);
+				nstr = DL::Bridge_Strength(nlook, DL::LOW_LAST_STAGE);
+			} else if (nstyle == DL::BRIDGE_STYLE_HIGH || nstyle == DL::BRIDGE_STYLE_RAIL) {
+				// Destroyed high-bridge gap cell (no deck): hold self edge strength up to the break.
+				n_gap = true;
+			}
+			if (n_gap) {
+				out_cv = self_cv;
+				out_scorch = scorch;
+				return;
+			}
+			DL::BridgeSegmentState const * ns = _BridgeAccum.Find(nk);
+			float n_stress = (ns != nullptr) ? ns->Stress : 0.0f;
+			float n_scorch = (ns != nullptr) ? ns->Scorch : 0.0f;
+			bool const n_borders = Neighbor_Gap_Destroyed(nk);
+			DL::Gap_Edge_Boost(n_stress, n_scorch, n_borders || nlook.Broken);
+			float const n_comb = std::max(nstr, n_stress);
+			float n_cv_raw = n_comb * DL::Kind_Scale(kind);
+			if (n_scorch > 0.01f) {
+				n_cv_raw = std::max(n_cv_raw, 0.05f);
+			}
+			out_cv = std::min(1.4f, n_cv_raw) * dev;
+			out_scorch = std::clamp(n_scorch, 0.0f, 1.0f);
+		};
+		sample_neighbor(-1, span_prev_cv, span_prev_scorch);
+		sample_neighbor(+1, span_next_cv, span_next_scorch);
+		has_span = true;
+	}
+	bool const any_span_dmg = has_span && (span_prev_cv > 0.0f || span_next_cv > 0.0f || span_prev_scorch > 0.0f || span_next_scorch > 0.0f);
+	if (combined_strength <= 0.0f && scorch <= 0.0f && hit_fade <= 0.0f && !building && !any_span_dmg) {
 		return false;
 	}
 
@@ -1979,8 +2083,35 @@ bool DamageFX::Begin_Cell(CellClass const & cell)
 		params[6] = hy - ay;
 		params[7] = std::floor(rad) + hit_fade * std::min(1.0f, dev);
 	}
+	float span[4] = {};
+	if (has_span) {
+		int scx = cell.CellID.X, scy = cell.CellID.Y;
+		DL::Cell_From_Bridge_Key(seg_key, scx, scy);
+		Coord seg_centre(scx * CELL_LEPTON + CELL_LEPTON / 2, scy * CELL_LEPTON + CELL_LEPTON / 2, centre.Z);
+		float cx_px = 0.0f, cy_px = 0.0f;
+		Project(seg_centre, cx_px, cy_px);
+		float const qx = cx_px - ax;
+		float const qy = cy_px - ay;
+		float akx = 0.0f, aky = 0.0f;
+		switch (static_cast<DL::BridgeAxis>(seg_key.Axis)) {
+			case DL::BRIDGE_AXIS_EW: akx = 1.0f / 48.0f; aky = 1.0f / 24.0f; break;
+			case DL::BRIDGE_AXIS_NS: akx = -1.0f / 48.0f; aky = 1.0f / 24.0f; break;
+			case DL::BRIDGE_AXIS_DIAG_NE: akx = 1.0f / 48.0f; aky = 0.0f; break;
+			case DL::BRIDGE_AXIS_DIAG_NW: akx = 0.0f; aky = 1.0f / 24.0f; break;
+			default: break;
+		}
+		auto pack_pair = [](float a, float b, float max_v) {
+			int const qa = std::clamp(static_cast<int>(std::lround(std::clamp(a / max_v, 0.0f, 1.0f) * 1023.0f)), 0, 1023);
+			int const qb = std::clamp(static_cast<int>(std::lround(std::clamp(b / max_v, 0.0f, 1.0f) * 1023.0f)), 0, 1023);
+			return static_cast<float>(qa + 1024 * qb);
+		};
+		span[0] = qx * akx + qy * aky;
+		span[1] = -static_cast<float>(seg_key.Axis);	// Negative so p11.y > 0.5 (ground apron test) never triggers.
+		span[2] = pack_pair(span_prev_cv, span_next_cv, 1.4f);
+		span[3] = pack_pair(span_prev_scorch, span_next_scorch, 1.0f);
+	}
 	SpriteFx_Ensure_Frame();
-	GpuSprite_Set_Damage(params, building ? 0.0f : -1.0f);
+	GpuSprite_Set_Damage(params, building ? 0.0f : -1.0f, 0.0f, has_span ? span : nullptr);
 	return true;
 }
 

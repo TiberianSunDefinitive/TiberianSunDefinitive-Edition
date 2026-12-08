@@ -2556,6 +2556,7 @@ ShapeSet const * Sidebar_Cameo_For_House(TechnoTypeClass const * obj, HouseClass
 	if (obj == NULL) {
 		return(NULL);
 	}
+	obj = obj->Effective_Cameo_Type();
 	ShapeSet const * cameo = (ShapeSet const *)obj->Get_Cameo_Data();
 
 	bool is_nod = (house != NULL) && (house->ActLike == HOUSE_BAD || (house->Class != NULL && (house->Class->Side == SIDE_NOD || house->Class->House == HOUSE_BAD)));

@@ -369,8 +369,15 @@ class Handler(BaseHTTPRequestHandler):
 					excl = st.load_doc().get('excluded_clips')
 					return self.send_json({'voicesets': st.game.voiceset_summary(excl)})
 			if parts == ['api', 'roots']:
-				return self.send_json({'roots': [{'id': k, 'label': v[0], 'path': v[1] or ('OpenTS-src/code/vox.hh (names only)' if k == 'vox' else 'TIBSUN.MIX, expand01.mix'),
-					'exists': k in ('stock', 'vox') or bool(v[1] and os.path.isdir(v[1]))} for k, v in st.library.roots.items()]})
+				def _root_info(k, v):
+					if k == 'renegade_acoustic':
+						path = 'work/Reference/Voices/Renegade (grouped by acoustic_profiles/clip_acoustic_profiles.csv)'
+						exists = bool(v[1] and os.path.isdir(v[1]) and os.path.isfile(A.ACOUSTIC_CSV))
+					else:
+						path = v[1] or ('OpenTS-src/code/vox.hh (names only)' if k == 'vox' else 'TIBSUN.MIX, expand01.mix')
+						exists = k in ('stock', 'vox') or bool(v[1] and os.path.isdir(v[1]))
+					return {'id': k, 'label': v[0], 'path': path, 'exists': exists}
+				return self.send_json({'roots': [_root_info(k, v) for k, v in st.library.roots.items()]})
 			if len(parts) == 3 and parts[:2] == ['api', 'library']:
 				if parts[2] not in st.library.roots:
 					return self.fail(404, 'unknown library')

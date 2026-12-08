@@ -50,6 +50,7 @@
 #include "stimer.h"
 
 #include <algorithm>
+#include <cstdio>
 
 bool Receive_Remote_File ( char *file_name, unsigned int file_length, bool show_progress);
 bool Send_Remote_File ( char const *file_name );
@@ -120,7 +121,15 @@ bool Get_File_From_Host(char *return_name, bool show_progress)
 
 			//DebugString ("RA95 - Got packet from host\n");
 			if (net_receive_packet.Command == NET_FILE_INFO && sender_address == Session.HostAddress) {
-				strcpy (return_name, net_receive_packet.ScenarioInfo.ShortFileName);
+				size_t const short_cap = sizeof(net_receive_packet.ScenarioInfo.ShortFileName) - 1;
+				net_receive_packet.ScenarioInfo.ShortFileName[short_cap] = '\0';
+				if (Session.ScenarioFileName[0] != '\0'
+					&& strlen(net_receive_packet.ScenarioInfo.ShortFileName) == short_cap
+					&& strnicmp(Session.ScenarioFileName, net_receive_packet.ScenarioInfo.ShortFileName, short_cap) == 0) {
+					std::snprintf(return_name, sizeof(Session.ScenarioFileName), "%s", Session.ScenarioFileName);
+				} else {
+					std::snprintf(return_name, sizeof(net_receive_packet.ScenarioInfo.ShortFileName), "%s", net_receive_packet.ScenarioInfo.ShortFileName);
+				}
 				file_length = net_receive_packet.ScenarioInfo.FileLength;
 				DebugString("Host responded with file info\n");
 				DebugString("File name is %s\n", return_name);
@@ -358,7 +367,7 @@ bool Send_Remote_File ( char const *file_name, bool send_to_all, bool show_progr
 	**	Send the file info to the remote machine(s)
 	*/
 	net_file_info.Command = NET_FILE_INFO;
-	strcpy (net_file_info.ScenarioInfo.ShortFileName, file_name);
+	std::snprintf(net_file_info.ScenarioInfo.ShortFileName, sizeof(net_file_info.ScenarioInfo.ShortFileName), "%s", file_name);
 //		DebugString( "Uploading '%s'\n", file_name );
 //		DebugString( "ShortFileName is '%s'\n", net_file_info.ScenarioInfo.ShortFileName );
 	net_file_info.ScenarioInfo.FileLength = file_length;
@@ -540,7 +549,7 @@ bool Find_Local_Scenario (char *filename, unsigned int length, char *digest, boo
 		for (int index = 0; index < Session.Scenarios.Count(); index++) {
 
 	//DebugString( "Checking against scenario: %s\n", Session.Scenarios[index]->Description());
-			if (!strcmp (Session.Scenarios[index]->Get_Filename(), filename)) {
+			if (!stricmp (Session.Scenarios[index]->Get_Filename(), filename)) {
 	//DebugString("found matching description.\n");
 				CCFileClass file (Session.Scenarios[index]->Get_Filename());
 
@@ -572,7 +581,9 @@ bool Find_Local_Scenario (char *filename, unsigned int length, char *digest, boo
 						**	This must be the same scenario. Copy the name and return true.
 						*/
 						//if (official || !strcmp (digest, digest_buffer)) {
-						if (digest == NULL || *digest == '\0' || !strcmp (digest, digest_buffer)) {
+						if (digest == NULL || *digest == '\0'
+							|| (!strcmp(digest, "No Digest") && !strcmp(digest_buffer, "No digest here mate. Nope."))
+							|| !strcmp (digest, digest_buffer)) {
 			//DebugString("a match!\n");
 							strcpy (filename, Session.Scenarios[index]->Get_Filename());
 							return(true);

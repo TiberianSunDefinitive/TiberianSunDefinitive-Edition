@@ -414,6 +414,12 @@ class TechnoClass :	public RadioClass,
 		unsigned int AIEverSeen = 0;
 
 		/*
+		**	Presentation-only voice seed carried across deploy/undeploy so a vehicle
+		**	keeps the same voice set after transforming; not serialized or synced.
+		*/
+		int VoiceSeed = -1;
+
+		/*
 		**	Some game objects can be of the "lemon" variety. This means that they take damage
 		**	even when everything is ok. This adds a little variety to the game.
 		*/

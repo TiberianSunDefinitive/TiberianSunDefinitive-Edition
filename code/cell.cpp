@@ -1459,8 +1459,18 @@ void CellClass::Recalc_Attributes(int cell_height)
 		Elevation = (height - CELL_PIXEL_H / 2) / (CELL_PIXEL_H / 4);
 		if (!IsAnimAttached && itype->Anim != ANIM_NONE && itype->AttachesTo == SubTile) {
 			Coord anim_coord = Coord(CellID, LEVEL_LEPTON_H * Height) + TacticalMap->Pixel_To_Coord_Absolute(itype->Offset);
-			AnimClass * anim = new AnimClass(AnimTypes[itype->Anim], anim_coord, 0, -1, ShapeFlags_Type(SHAPE_ZREAD | SHAPE_WIN_REL | SHAPE_CENTER), 0);
-			anim->Attach_To_Cell(itype->ZAdjust);
+			AnimTypeClass const * animtype = AnimTypes[itype->Anim];
+			bool const is_tuntop_back = animtype != NULL && (_stricmp(animtype->Name(), "TUNTOP01") == 0 || _stricmp(animtype->Name(), "TUNTOP02") == 0);
+			bool const is_tuntop_front = animtype != NULL && (_stricmp(animtype->Name(), "TUNTOP03") == 0 || _stricmp(animtype->Name(), "TUNTOP04") == 0);
+			ShapeFlags_Type anim_flags = ShapeFlags_Type(SHAPE_ZREAD | SHAPE_WIN_REL | SHAPE_CENTER);
+			int anim_zadjust = itype->ZAdjust;
+			if (is_tuntop_back || is_tuntop_front) {
+				// Keep SHAPE_ZREAD only (no SHAPE_ZWRITE) so TUNTOP covers tunnel-mouth units without
+				// depth-occluding L6 plateau units or LAYER_TOP aircraft flying over the tunnel.
+				anim_zadjust = -45;
+			}
+			AnimClass * anim = new AnimClass(animtype, anim_coord, 0, -1, anim_flags, 0);
+			anim->Attach_To_Cell(anim_zadjust);
 			IsAnimAttached = true;
 		}
 
@@ -2617,7 +2627,8 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 				shapenum += _bridge_variation[(CellID.X & 3) | (4 * (CellID.Y & 3))];
 			}
 
-			WeatheringState const bridge_wx = Gpu_Weathering_For_Overlay(true);
+			// Exempt elevated bridge decks from synthetic sprite snow frosting (keeping wetness/rain sheen intact) so spans match BRIDGE.SNO heads cleanly.
+			WeatheringState const bridge_wx = Gpu_Weathering_For_Overlay(true, 0, 0, true);
 			WeatheringScope const bridge_weather(bridge_wx, bridge_wx.active);
 			Draw_Shape(*LogicalSurface, *base_drawer, shape, shapenum, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, base_alt_brightness);
 			LastBridgeDrawFrame = Frame;
@@ -2696,7 +2707,13 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 			if (!is_dummy && Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH) {
 				Draw_Shape(*LogicalSurface, *drawer, vein_shape, vein_data, vein_point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | vein_depth), 0, z_adj, ZGRAD_GROUND, tile_brightness, SlopeZShapes[Ramp - 1]);
 			} else {
-				Draw_Shape(*LogicalSurface, *drawer, vein_shape, vein_data, vein_point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | vein_depth), 0, z_adj, ZGRAD_GROUND, tile_brightness);
+				int slope_z_adj = z_adj;
+				if (!vein_fx && !is_dummy && Ramp > RAMP_SOUTH && Ramp < RAMP_COUNT) {
+					int const max_lvl = (Ramp >= RAMP_STEEP_NW && Ramp <= RAMP_STEEP_SW) ? 2 : 1;
+					slope_z_adj -= max_lvl * LEVEL_PIXEL_H_1;
+				}
+				int const draw_depth = (slope_z_adj != z_adj) ? SHAPE_ZGRAD : vein_depth;
+				Draw_Shape(*LogicalSurface, *drawer, vein_shape, vein_data, vein_point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | draw_depth), 0, slope_z_adj, ZGRAD_GROUND, tile_brightness);
 			}
 			SpriteFx_Clear(vein_fx);
 		}
@@ -2707,7 +2724,8 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		SpriteFx_Clear(crate_fx);
 	} else {
 		bool const is_low_bridge = Overlay_Is_Any_Low_Bridge(Overlay);
-		WeatheringState const low_bridge_wx = is_low_bridge ? Gpu_Weathering_For_Overlay(true) : WeatheringState{};
+		// Exempt low bridge decks from synthetic sprite snow frosting (keeping wetness/rain sheen intact) so spans match shore heads cleanly.
+		WeatheringState const low_bridge_wx = is_low_bridge ? Gpu_Weathering_For_Overlay(true, 0, 0, true) : WeatheringState{};
 		WeatheringScope const low_bridge_weather(low_bridge_wx, low_bridge_wx.active);
 		int offsetY = (otype->IsDrawFlat) ? 0 : CELL_PIXEL_W / -2;
 		if (otype->IsARock) {

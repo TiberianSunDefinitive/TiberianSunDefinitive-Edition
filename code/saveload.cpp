@@ -578,7 +578,15 @@ static unsigned int const SaveFormat_HTOLAirstrip = 0x000243;
  */
 static unsigned int const SaveFormat_Wave2000 = 0x000244;
 
-static_assert(SaveFormat_Wave2000 == SaveStamps::Newest && SaveFormat_Wave2000 == SaveStamps::Wave_2000, "the newest stamp constant and savestamps.h must agree");
+/*
+ * Match option "Ion Storms" tri-state (GameOptionsType::IonStorms: -1 Auto, 0 Off, 1 On).
+ * Older saves load with -1 (Auto).
+ */
+static unsigned int const SaveFormat_IonStormsOption = 0x000245;
+
+static_assert(SaveFormat_IonStormsOption == SaveStamps::Newest && SaveFormat_IonStormsOption == SaveStamps::Ion_Storms_Option, "the newest stamp constant and savestamps.h must agree");
+static_assert(SaveFormat_Wave2000 == SaveStamps::Wave_2000, "the stamp constants and savestamps.h must agree");
+static_assert(SaveFormat_Wave2000 + 1 == SaveFormat_IonStormsOption, "stamps are consecutive");
 static_assert(SaveFormat_HTOLAirstrip == SaveStamps::HTOL_Airstrip, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_LaserFenceRise == SaveStamps::Laser_Fence_Rise, "the stamp constants and savestamps.h must agree");
 static_assert(SaveFormat_LeapDamageWaterHover == SaveStamps::Leap_Damage_Water_Hover, "the stamp constants and savestamps.h must agree");

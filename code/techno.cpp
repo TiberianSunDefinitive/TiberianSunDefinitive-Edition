@@ -175,6 +175,7 @@
 #include "combat.h"
 #include "data.h"
 #include "dbgprint.h"
+#include "deployedvehicle.h"
 #include "dialog.h"
 #include "draw.h"
 #include "dsurface.h"
@@ -363,7 +364,8 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	IsOnWaypointPatrol(false),
 	NearbyObject(NULL),
 	StunDuration(0),
-	LimpetType(0)
+	LimpetType(0),
+	VoiceSeed(-1)
 {
 	if (house != NULL) {
 		ActLike = house->ActLike;
@@ -5856,15 +5858,23 @@ bool TechnoClass::Captured(HouseClass * newowner)
 		House->Tracking_Remove(this);
 		newowner->Tracking_Add(this);
 		switch (swap ? RTTI_NONE : (RTTIType)RTTI) {
-			case RTTI_BUILDING:
-				newowner->BuildingsKilled[Owner()]++;
+			case RTTI_BUILDING: {
+				int const victim = (int)Owner();
+				if (victim >= 0 && victim < (int)ARRAY_SIZE(newowner->BuildingsKilled)) {
+					newowner->BuildingsKilled[victim]++;
+				}
 				break;
+			}
 
 			case RTTI_AIRCRAFT:
 			case RTTI_INFANTRY:
-			case RTTI_UNIT:
-				newowner->UnitsKilled[Owner()]++;
+			case RTTI_UNIT: {
+				int const victim = (int)Owner();
+				if (victim >= 0 && victim < (int)ARRAY_SIZE(newowner->UnitsKilled)) {
+					newowner->UnitsKilled[victim]++;
+				}
 				break;
+			}
 
 			default:
 				break;
@@ -6263,7 +6273,7 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 			TechnoTypeClass const * ttype = TClass;
 			if (ttype->VoiceFeedback.Count() > 0 && Scen->RandomNumber(0, 99) < 30) {
 				VocType voc = (VocType)ttype->VoiceFeedback.Pick(Scen->RandomNumber());
-				Sound_Effect(voc, Center_Coord());
+				Sound_Effect(voc, Center_Coord(), Ambience::Is_Lifeform(this) ? WORLD_LIFEFORM : WORLD_OTHER);
 			}
 			break;
 		}
@@ -6498,9 +6508,15 @@ void TechnoClass::Record_The_Kill(TechnoClass * source)
 						if (Session.Type == GAME_INTERNET) {
 							source->House->DestroyedBuildings->Increment_Unit_Total(((BuildingClass*)this)->Class->HeapID);
 						}
-						source->House->BuildingsKilled[Owner()]++;
+						int const victim = (int)Owner();
+						if (victim >= 0 && victim < (int)ARRAY_SIZE(source->House->BuildingsKilled)) {
+							source->House->BuildingsKilled[victim]++;
+						}
 					} else if (credited != NULL) {
-						credited->BuildingsKilled[Owner()]++;
+						int const victim = (int)Owner();
+						if (victim >= 0 && victim < (int)ARRAY_SIZE(credited->BuildingsKilled)) {
+							credited->BuildingsKilled[victim]++;
+						}
 					}
 
 					/*
@@ -6534,8 +6550,18 @@ void TechnoClass::Record_The_Kill(TechnoClass * source)
 
 
 			House->UnitsLost++;
-			if (source != NULL) source->House->UnitsKilled[Owner()]++;
-			else if (credited != NULL) credited->UnitsKilled[Owner()]++;
+			{
+				int const victim = (int)Owner();
+				if (source != NULL) {
+					if (victim >= 0 && victim < (int)ARRAY_SIZE(source->House->UnitsKilled)) {
+						source->House->UnitsKilled[victim]++;
+					}
+				} else if (credited != NULL) {
+					if (victim >= 0 && victim < (int)ARRAY_SIZE(credited->UnitsKilled)) {
+						credited->UnitsKilled[victim]++;
+					}
+				}
+			}
 
 			/*
 			**	If the map is displaying the multiplayer player names & their
@@ -7060,32 +7086,65 @@ int TechnoClass::Get_Z_Fudge_Tunnel(void) const
 	int fudge = 0;
 	Cell cell = PositionCell;
 
-	if (!IsOnBridge) {
-		CellClass * north = &Map[Adjacent_Cell(cell, DIR_N)];
-		CellClass * west = &Map[Adjacent_Cell(cell, DIR_W)];
-		Cell tuncell = CELL_NONE;
-		CellClass * own = &Map[cell];
-
-		if (north != NULL && west != NULL) {
-			if (own->Has_Tunnel()) {
-				tuncell = own->Fetch_CellID();
-			} else if (north->Has_Tunnel()) {
-				tuncell = north->Fetch_CellID();
-			} else if (west->Has_Tunnel()) {
-				tuncell = west->Fetch_CellID();
+	if (!IsOnBridge && Map.Is_Valid(cell)) {
+		CellClass const * own = &Map[cell];
+		auto is_tunnel_attr = [own_h = own->Height](Cell const & c, bool & is_tuntop) -> bool {
+			is_tuntop = false;
+			if (!Map.Is_Valid(c)) {
+				return false;
 			}
+			CellClass const & cc = Map[c];
+			// Never push a plateau unit standing above the tunnel behind the tunnel roof.
+			if (own_h >= cc.Height + 2) {
+				return false;
+			}
+			if (cc.Has_Tunnel() || cc.Land_Type() == LAND_TUNNEL) {
+				return true;
+			}
+			if (cc.IsAnimAttached && cc.ITType != ISOTILE_NONE && int(cc.ITType) >= 0 && int(cc.ITType) < IsometricTileTypes.Count()) {
+				IsometricTileTypeClass const * it = IsometricTileTypes[cc.ITType];
+				if (it != NULL && it->Anim != ANIM_NONE && int(it->Anim) < AnimTypes.Count()) {
+					AnimTypeClass const * at = AnimTypes[it->Anim];
+					if (at != NULL && (_stricmp(at->Name(), "TUNTOP01") == 0 || _stricmp(at->Name(), "TUNTOP02") == 0
+						|| _stricmp(at->Name(), "TUNTOP03") == 0 || _stricmp(at->Name(), "TUNTOP04") == 0)) {
+						is_tuntop = true;
+						return true;
+					}
+				}
+			}
+			return false;
+		};
 
-			if (tuncell != CELL_NONE) {
-				north = &Map[Adjacent_Cell(tuncell, DIR_N)];
-				west = &Map[Adjacent_Cell(tuncell, DIR_W)];
+		// Isometric tunnel axes: screen-NE (0,-1) [FACING_N / DIR_N] and screen-NW (-1,0) [FACING_W / DIR_W].
+		static Cell const _axes[2] = { Cell(0, -1), Cell(-1, 0) };
+		Cell tuncell = CELL_NONE;
+		bool tuntop = false;
+		if (is_tunnel_attr(cell, tuntop)) {
+			tuncell = cell;
+		} else if (is_tunnel_attr(cell + _axes[0], tuntop)) {
+			tuncell = cell + _axes[0];
+		} else if (is_tunnel_attr(cell + _axes[1], tuntop)) {
+			tuncell = cell + _axes[1];
+		}
 
-				if (north != NULL && west != NULL) {
-					north = &Map[Adjacent_Cell(north->Fetch_CellID(), DIR_N)];
-					west = &Map[Adjacent_Cell(west->Fetch_CellID(), DIR_W)];
-
-					if (north != NULL && west != NULL) {
-						if (west->Has_Tunnel() || north->Has_Tunnel()) {
+		if (tuncell != CELL_NONE) {
+			if (tuntop) {
+				fudge = 1;
+			} else {
+				static Cell const _mouth_siblings[4] = { Cell(0, -1), Cell(0, 1), Cell(-1, 0), Cell(1, 0) };
+				for (Cell const & step : _mouth_siblings) {
+					bool dummy = false;
+					if (is_tunnel_attr(tuncell + step, dummy)) {
+						fudge = 1;
+						break;
+					}
+				}
+				if (fudge == 0) {
+					for (Cell const & step : _axes) {
+						bool dummy = false;
+						if (is_tunnel_attr(tuncell + step + step, dummy)) {
 							fudge = 1;
+							break;
 						}
 					}
 				}
@@ -7108,17 +7167,20 @@ int TechnoClass::Get_Z_Fudge_Cliff(void) const
 {
 	int fudge = 0;
 	Cell cell = Get_Cell();
-	CellClass * cptr = &Map[cell];
-
-	if (!IsOnBridge) {
-		CellClass * south_east = &Map[Adjacent_Cell(Get_Cell(), FACING_SE)];
-		if (south_east != NULL) {
-			if (south_east->Height - cptr->Height >= 4) {
+	if (!IsOnBridge && Map.Is_Valid(cell)) {
+		CellClass const * cptr = &Map[cell];
+		if (cptr->Ramp != 0) {
+			return(0);
+		}
+		// Only check straight screen-south (+1,+1, FACING_SE) where CliffBackImpassability overhangs low ground,
+		// skipping ramp cells so units climbing beside a cliff never sink into their own ramp tile.
+		Cell const c1 = cell + Cell(1, 1);
+		if (Map.Is_Valid(c1) && Map[c1].Ramp == 0) {
+			if (Map[c1].Height - cptr->Height >= 4) {
 				fudge = 2;
-			}
-			south_east = &Map[Adjacent_Cell(south_east->Fetch_CellID(), FACING_SE)];
-			if (south_east != NULL) {
-				if (south_east->Height - cptr->Height >= 4) {
+			} else {
+				Cell const c2 = c1 + Cell(1, 1);
+				if (Map.Is_Valid(c2) && Map[c2].Ramp == 0 && Map[c2].Height - cptr->Height >= 4) {
 					fudge = 1;
 				}
 			}
@@ -9062,10 +9124,10 @@ DirType TechnoClass::Fire_Direction(void) const
  * HISTORY:                                                                                    *
  *   07/29/1995 JLB : Created.                                                                 *
  *=============================================================================================*/
-// Buildings and civilians do not answer over the radio, so an ion storm leaves them clean.
+// Buildings (other than deployed vehicles) and civilians do not answer over the radio, so an ion storm leaves them clean.
 static void Response_Voice(TechnoClass const * techno, VocType voc)
 {
-	bool radio = techno->What_Am_I() != RTTI_BUILDING;
+	bool radio = techno->What_Am_I() != RTTI_BUILDING || techno->Considered_Vehicle();
 	if (radio && techno->What_Am_I() == RTTI_INFANTRY && static_cast<InfantryClass const *>(techno)->Class->IsCivilian) {
 		radio = false;
 	}
@@ -9077,14 +9139,27 @@ static void Response_Voice(TechnoClass const * techno, VocType voc)
 }
 
 
+static TypeList<int> const & Response_Voice_List(TechnoClass const * techno, TypeList<int> const TechnoTypeClass::* member)
+{
+	if (techno->What_Am_I() == RTTI_BUILDING) {
+		BuildingTypeClass const * btype = static_cast<BuildingClass const *>(techno)->Class;
+		if (btype != NULL && DeployedVehicle::Is_Deployed_Vehicle_Flags(true, btype->UndeploysInto != NULL, btype->IsConstructionYard)) {
+			return(btype->UndeploysInto->*member);
+		}
+	}
+	return(techno->TClass->*member);
+}
+
+
 void TechnoClass::Response_Select(void)
 {
 	if (AllowVoice) UnitChatter::Building_Select(this);
 	if (AllowVoice && UnitChatter::Response(this, UnitChatter::RESPONSE_SELECT)) {
 		return;
 	}
-	if (AllowVoice && TClass->VoiceSelect.Count()) {
-		Response_Voice(this, (VocType)TClass->VoiceSelect.Pick(NonCriticalRandomNumber));
+	TypeList<int> const & voices = Response_Voice_List(this, &TechnoTypeClass::VoiceSelect);
+	if (AllowVoice && voices.Count()) {
+		Response_Voice(this, (VocType)voices.Pick(NonCriticalRandomNumber));
 	}
 }
 
@@ -9109,8 +9184,9 @@ void TechnoClass::Response_Move(void)
 	if (AllowVoice && UnitChatter::Response(this, UnitChatter::RESPONSE_MOVE)) {
 		return;
 	}
-	if (AllowVoice && TClass->VoiceMove.Count()) {
-		Response_Voice(this, (VocType)TClass->VoiceMove.Pick(NonCriticalRandomNumber));
+	TypeList<int> const & voices = Response_Voice_List(this, &TechnoTypeClass::VoiceMove);
+	if (AllowVoice && voices.Count()) {
+		Response_Voice(this, (VocType)voices.Pick(NonCriticalRandomNumber));
 	}
 }
 
@@ -9135,8 +9211,9 @@ void TechnoClass::Response_Attack(void)
 	if (AllowVoice && UnitChatter::Response(this, UnitChatter::RESPONSE_ATTACK)) {
 		return;
 	}
-	if (AllowVoice && TClass->VoiceAttack.Count()) {
-		Response_Voice(this, (VocType)TClass->VoiceAttack.Pick(NonCriticalRandomNumber));
+	TypeList<int> const & voices = Response_Voice_List(this, &TechnoTypeClass::VoiceAttack);
+	if (AllowVoice && voices.Count()) {
+		Response_Voice(this, (VocType)voices.Pick(NonCriticalRandomNumber));
 	}
 }
 
@@ -9656,8 +9733,7 @@ void TechnoClass::Draw_Insignia(Point2D const & bottomleft, Point2D const & cent
  *=============================================================================================*/
 void TechnoClass::Draw_Pips(Point2D const & bottomleft, Point2D const & center, Rect const & rect) const
 {
-	int const hd_pw = UnitInd_Active() ? std::max(2, (int)std::lround(2.0f * UnitInd_Scale())) : 2;
-	Point2D offset(2 * hd_pw, hd_pw);
+	Point2D offset(4, 2);
 	Point2D xy = bottomleft + Point2D(6, -1);
 
 	ShapeSet const * pip_shapes = (ShapeSet const *)Class_Of()->PipShapes;
@@ -9665,7 +9741,7 @@ void TechnoClass::Draw_Pips(Point2D const & bottomleft, Point2D const & center, 
 
 	if (RTTI != RTTI_BUILDING) {
 		xy = bottomleft + Point2D(-5, 0);
-		offset = Point2D(2 * hd_pw, 0);
+		offset = Point2D(4, 0);
 		pip_shapes = pips2;
 	}
 
@@ -9809,8 +9885,7 @@ void TechnoClass::Draw_Load_Pips(Point2D const & bottomleft, Rect const & rect) 
 	}
 	ShapeSet const * pip_shapes = (ShapeSet const *)Class_Of()->Pip2Shapes;
 	Point2D const xy = bottomleft + Point2D(-5, 0);
-	int const hd_pw = UnitInd_Active() ? std::max(2, (int)std::lround(2.0f * UnitInd_Scale())) : 2;
-	Point2D const offset(2 * hd_pw, 0);
+	Point2D const offset(4, 0);
 	int iron = Storage.Get_Amount(0);
 	int nickel = Storage.Get_Total_Amount() - iron;
 	int greenpips = TClass->Max_Pips() * (double(iron) / TClass->Capacity) + 0.5;

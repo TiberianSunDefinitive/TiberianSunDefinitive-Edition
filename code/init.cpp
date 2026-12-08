@@ -181,6 +181,7 @@
 #include "shelldialogs.h"
 #include "shellload.h"
 #include "shellmenu.h"
+#include "shellsetup.h"
 #include "shellscreen.h"
 #include "gamemode.h"
 #include "spawner.h"
@@ -1265,7 +1266,7 @@ restart:
 	**	Init multiplayer game scores.  Let Wins accumulate; just init the current
 	**	Kills for this game.  Kills of -1 means this player didn't play this round.
 	*/
-	for (int i = 0; i < MAX_MULTI_GAMES; i++) {
+	for (int i = 0; i < MAX_MULTI_NAMES; i++) {
 		Session.Score[i].Kills[Session.CurGame] = -1;
 	}
 
@@ -3956,7 +3957,9 @@ class DeployCommandClass : public CommandClass
 							OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::DEPLOY, TargetClass(obj)));
 							if (tech != NULL) {
 								UnitChatter::Note_Order(tech, MISSION_UNLOAD, NULL, NULL);
-								UnitChatter::Response(tech, UnitChatter::RESPONSE_MOVE);
+								if (AllowVoice) {
+									tech->Response_Move();
+								}
 							}
 							done = true;
 							AllowVoice = false;
@@ -7884,6 +7887,7 @@ int New_Main_Menu(void)
 
 	Session.Type = GAME_NORMAL;
 	Session.IsWDT = false;
+	Shell_Set_Sole_Survivor_Entry(false);
 	// Only a World Domination territory forbids MCVs or superweapons; any other game starts with both.
 	Session.Options.AllowMCV = true;
 	Session.Options.AllowSuperweapons = true;
@@ -7906,6 +7910,12 @@ int New_Main_Menu(void)
 			break;
 
 		case NSEL_SKIRMISH:
+			Shell_Set_Sole_Survivor_Entry(false);
+			Session.Type = GAME_SKIRMISH;
+			break;
+
+		case NSEL_SOLE_SURVIVOR:
+			Shell_Set_Sole_Survivor_Entry(true);
 			Session.Type = GAME_SKIRMISH;
 			break;
 

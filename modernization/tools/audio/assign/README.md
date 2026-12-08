@@ -81,19 +81,20 @@ Libraries (right column; the first six and Speech are on by default, the Referen
 | Library | Folder |
 | --- | --- |
 | Stock | `<NAME>.AUD` in `TIBSUN.MIX` > `SOUNDS.MIX` and `expand01.mix` > `SOUNDS01.MIX`, decoded on demand by `extract_ts_voices.py` |
-| Chatter voice sets | `Chatter\<voice set>\` (words from `audio_library\renegade\chatter\mapping.csv`) |
+| Chatter voice sets | `Chatter\<voice set>\` (`1..128` in `CHATTER.INI`, including purified and acoustic `Ren_*` sets; words from `mapping.csv`, `retired_rows.csv`, `acoustic_profiles/clip_acoustic_profiles.csv` and `CNC3/transcripts.csv`) |
 | Ambient | `Ambient\` |
 | New Sounds (Renegade) | `New Sounds (Renegade)\` |
 | BuildingSounds | `BuildingSounds\` |
-| audio_library/renegade | `modernization\audio_library\renegade\` without `chatter\` and `_preview\` |
+| audio_library/renegade | `modernization\audio_library\renegade\` without `chatter\`, `_preview\` and `acoustic_profiles\` |
 | Speech (EVA and CABAL lines) | `Speech\EVA\`, `Speech\CABAL\` (the loose Definitive announcer lines; the backup and work folders are skipped). On by default. |
 | Announcer line names | The engine's announcer table (`vox.hh`): a name such as `00-I156` and its words, for the superweapon Voice keys. Every line with a recording plays: a Definitive line from its loose file in `Speech\EVA\` (else `Speech\CABAL\`), an original line from the speech archives the engine mounts per side (`TIBSUN.MIX` > `SPEECH01.MIX` and `expand01.mix` > `E01VOX01.MIX` for GDI, `SPEECH02.MIX` and `E01VOX02.MIX` for Nod), the GDI side's copy first. The folder column says which side hears the line ("GDI and Nod", "GDI side only", "Nod side only"): a line recorded for one side only is silent for the other. Seven names have no recording anywhere (`00-N090`, `00-N092`, `00-N094`, `00-N224`, `00-N226`, `00-N228` and the retired `00-I701`) and show a name and words only. Always loaded. |
-| Reference Renegade sfx, voice; Tiberium Wars voice | `Reference\Voices\Renegade\sfx`, `...\Renegade\voice`, `Reference\Voices\CNC3\voice` (read only) |
+| Renegade acoustic voices (AVS) | `Reference\Voices\Renegade\` grouped by `acoustic_profiles/clip_acoustic_profiles.csv` and `voice_clusters.json` (`AVS_001`..`AVS_290` + `UNASSIGNED`, with Westwood code, pitch, register, primary channel and speech-first sorting; ticked to load) |
+| Reference Renegade sfx, voice; Tiberium Wars voice | `Reference\Voices\Renegade\sfx`, `...\Renegade\voice`, `Reference\Voices\CNC3\voice` (read only; transcripts loaded from `clip_acoustic_profiles.csv` and `CNC3\transcripts.csv`) |
 | Tiberium Wars mech sounds | `modernization\audio_library\cnc3_mech` (100 walker footsteps, servo and gear sounds, move starts and idle loops of the Juggernaut, Avatar, Mammoth and Scrin tripod, made by `tools\audio\cnc3_mech_extract.py`; ticked to load). For a walker's Engine / movement loop slot. |
 
-IMA ADPCM WAVs (most Renegade files), which browsers cannot play, are decoded to PCM by the server. Lengths come from
+IMA ADPCM WAVs (most Renegade files), which browsers and the engine's loose/packed WAV reader do not play directly, are decoded to 16-bit PCM both by the server on playback and by `apply_assignments.py` when copying or replacing WAVs. Lengths come from
 the WAV headers and are cached in `_cache\library.json` by file size and time; the first listing of
-`Reference Renegade voice` takes about 20 seconds.
+`Reference Renegade voice` takes about 20 seconds (`Renegade acoustic voices (AVS)` reads the precomputed CSV/JSON profile directly).
 
 ## Features
 
@@ -142,14 +143,17 @@ Left: search, kind filter, "Edited only", "Hide done", grouped by side then kind
 or removes, Shift+click picks a range, "pick" picks a whole group.
 
 Middle, one item: a done tick and a free note, then one card per slot. Click a chip to hear it, &times; to remove it.
-Click a card to make it the target of the **+** buttons in the library, or drag a library row onto any card. "Play all"
-plays the slot's sounds in turn, "Play one" a random one. An edited slot shows what it was. A unit lists its weapons
-with what they fire today; a name opens the weapon.
+In **Voice sets (CHATTER.INI)**, each assigned set is a collapsible card showing its side badge, summary description,
+clip/event counts, inline event rows with playable clip chips, **&minus; / &times;N / +** weight controls, **hear**, and
+**in library** (jumps to and expands that set in the right column). Click a slot card to make it the target of the **+**
+buttons in the library, or drag a library row or voice set header onto any card. "Play all" plays the slot's sounds in
+turn, "Play one" a random one. An edited slot shows what it was (with weighted `×N` chips for voice sets). A unit lists
+its weapons with what they fire today; a name opens the weapon.
 
 Middle, several items: each card shows the sounds all of them share ("in all", &times; removes from all) and a row per
-item. Anything added goes to every picked item that has the slot. "Use for all" copies one item's list to the rest.
-"Play group" plays one random sound of each picked item in turn. In the game a box-selected group answers with one
-voice: the first unit's.
+item (weighted voice sets show once with `×N`, and &times; removes the whole set from that item). Anything added goes to
+every picked item that has the slot. "Use for all" copies one item's list to the rest. "Play group" plays one random
+sound of each picked item in turn. In the game a box-selected group answers with one voice: the first unit's.
 
 Side labels: every unit and every Chatter sound or voice set carries a small label (GDI, Nod, Mutant, Civilian,
 shared). A voice set's label is the `Side=` line of its section in `CHATTER.INI`, the faction table `build_chatter.py`
@@ -160,8 +164,12 @@ sides build where the INI route makes one profile for both owners, so the voice 
 A voice set in the Voice sets slot of a type with a profile per side (`E1@GDI`, `E1@Nod`) is not marked: the apply
 script writes it to its own side's profile. Saving is unchanged; the warning only marks the pick.
 
-Right: search by name, words or folder; Chatter folders have "hear" (a few Select lines) and "set" (adds the whole voice
-set to the Voice sets slot; adding it twice doubles its weight; a voice set can also be dragged by its folder row).
+Right: search by name, words, folder or voice-set description; sets and folders are collapsible headers (default collapsed
+when more than one group is listed, auto-expanded while searching, with **Expand all** / **Collapse all** in the toolbar
+and all headers always visible regardless of the 600-clip row limit). Chatter voice sets are grouped by faction (GDI,
+Nod, Mutant, Civilian, shared), show command coverage and `CHATTER.INI` descriptions, tag expanded clips with their
+event badges (`Select`, `Move`, `Attack`, etc.), and offer **hear**, **set** (adds the whole voice set to the Voice
+sets slot; a voice set can also be dragged by its header), and **&times;** / **Restore** per clip.
 
 For a key that takes one name (a superweapon Voice key, `CrushSound` and so on), **+** replaces the name there instead of adding a second.
 

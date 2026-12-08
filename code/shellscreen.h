@@ -443,6 +443,7 @@ void Shell_Transition_Shown(char const * screen);
 // them, and how bright the overlays should be over the dimmed battlefield behind the screen.
 int Shell_Get_Overlay_Exclusions(int * rects, int max);
 float Shell_Get_Backdrop_Brightness(void);
+bool Shell_Screen_Is_Open(void);
 
 
 namespace SkirmishStartRules {

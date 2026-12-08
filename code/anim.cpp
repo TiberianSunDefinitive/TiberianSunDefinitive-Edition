@@ -647,7 +647,7 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 	}
 
 	// GPU world view: smoke/steam, water splash, orphan wake, Firestorm wall/air, Ion, EMP, shock ring,
-	// drop-pod landing, Tiberium twinkle, blossom spore and vein attack sprites are replaced by shaders.
+	// drop-pod landing, Tiberium twinkle, blossom spore, vein attack, and explosion/impact sprites are replaced by shaders.
 	if (ShaderFX::Replaced_Anim(*this, ZAdjust)) {
 		return;
 	}
@@ -722,27 +722,45 @@ void AnimClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 	}() };
 	(void)glow_scope;
 
-	// GPU world view: building animations (excluding fire/smoke/damage) inherit parent building weathering and heat.
-	WeatheringState anim_wx;
-	bool apply_anim_wx = false;
-	if (GpuSprite_Skip_Cpu && IsBuildingAnim && Class != NULL && !IsAttachedToCell
+	// GPU world view: building animations (excluding fire/smoke/damage) inherit parent building weathering, heat, damage and cliff sun-shade.
+	bool const building_part_anim = GpuSprite_Skip_Cpu && IsBuildingAnim && Class != NULL && !IsAttachedToCell
 		&& !Class->IsTranslucent && Class->Translucency == 0 && TranslucencyLevel == 0
 		&& !Class->IsFlameThrower && !Class->IsScorcher && !Class->IsCraterForming && !Class->IsFlamingGuy && Class->Damage <= 0.0
 		&& (Rule == NULL || (Class != Rule->SmallFire && Class != Rule->LargeFire
 			&& Class != Rule->OnFire[0] && Class != Rule->OnFire[1] && Class != Rule->OnFire[2]))
-		&& (ShapeFlags & (SHAPE_DARKEN | SHAPE_TRANSLUCENT25 | SHAPE_TRANSLUCENT50 | SHAPE_TRANSLUCENT75)) == 0) {
+		&& (ShapeFlags & (SHAPE_DARKEN | SHAPE_TRANSLUCENT25 | SHAPE_TRANSLUCENT50 | SHAPE_TRANSLUCENT75)) == 0;
+	WeatheringState anim_wx;
+	bool apply_anim_wx = false;
+	if (building_part_anim) {
 		if (building_owner != NULL) {
 			anim_wx = Gpu_Weathering_For(building_owner);
+			if (anim_wx.active) {
+				// Upright gantry/turret/dish anims (e.g. GADEPT_C1..C3 on a Flat=yes pad) use upright snow unless the anim itself is Flat=yes.
+				anim_wx.flat_pad = Class->IsFlat;
+			}
 		} else {
 			anim_wx = Gpu_Weathering_For_Overlay(Class->IsFlat);
-		}
-		if (anim_wx.active && Class->IsFlat) {
-			anim_wx.flat_pad = true;
 		}
 		apply_anim_wx = anim_wx.active;
 	}
 	WeatheringScope const anim_weather_scope(anim_wx, apply_anim_wx);
 	(void)anim_weather_scope;
+
+	struct AnimDamageScope {
+		bool Applied;
+		~AnimDamageScope() { DamageFX::End(Applied); }
+	} const anim_damage_scope{ building_part_anim && building_owner != NULL && DamageFX::Begin(building_owner) };
+	(void)anim_damage_scope;
+
+	struct AnimSunShadeScope {
+		bool Applied;
+		~AnimSunShadeScope() {
+			if (Applied) {
+				GpuSprite_Set_Sun_Shade(0.0f);
+			}
+		}
+	} const anim_sun_scope{ building_part_anim && building_owner != NULL && Gpu_Sun_Shade_Begin(building_owner->Center_Coord()) };
+	(void)anim_sun_scope;
 
 	/*
 	**	Stock TS culls an animation whose art DetailLevel exceeds the player's visual detail

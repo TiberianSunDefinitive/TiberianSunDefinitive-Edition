@@ -25,27 +25,29 @@ def ascii_name(text):
 EGY = 'EGY'
 POL = 'POL'
 # Mission regions: (title, [(country, [province name prefixes] or None for the whole country)]).
+# Matches _Places[] in OpenTS-src/code/shellmapsel.cpp (FSGDI02 == FSNOD02, FSGDI09 == FSNOD09,
+# and Alpine winterland provinces for the SNOW maps FSGDI03 and FSNOD06).
 GDI = [
-    ('Alexandria, Egypt', [(EGY, ['al iskandariyah'])]),
-    ('Central Nile Delta, Egypt', [(EGY, ['kafr ash', 'al gharbiyah', 'al minufiyah'])]),
-    ('The Sinai mountains, Egypt', [(EGY, ['janub sina'])]),
-    ('Pomerania around Gdansk, Poland', [(POL, ['pomeranian'])]),
+    ('Northern Egypt', [(EGY, ['al iskandariyah', 'matruh', 'al buhayrah'])]),
+    ('Colony 3 (Central Europe)', [('DEU', ['bayern'])]),
+    ('Colony 3 (Alpine winterland)', [('AUT', ['tirol', 'salzburg', 'vorarlberg'])]),
+    ('Western Poland', [(POL, ['greater poland', 'kuyavian'])]),
     ('La Paz, Bolivia', [('BOL', ['la paz'])]),
-    ('The Altiplano, Bolivia', [('BOL', ['oruro', 'potos'])]),
+    ('Central Poland', [(POL, ['odz', 'masovian'])]),
     ('Trondelag, Norway', [('NOR', ['nord-tr', 'sor-tr', 'sr-tr'])]),
-    ('Jamtland, Sweden', [('SWE', ['jamtland', 'jmtland'])]),
-    ('Kuyavia around Bydgoszcz, Poland', [(POL, ['kuyavian'])]),
+    ('Central Africa (NE DRC)', [('COD', ['orientale'])]),
+    ('Central Africa (CABAL Core)', [('COD', ['equateur'])]),
 ]
 NOD = [
-    ('Cairo, Egypt', [(EGY, ['al qahirah', 'al qalyubiyah'])]),
-    ('Asyut, Egypt', [(EGY, ['asyut'])]),
-    ('The Nile Delta, Egypt', [(EGY, ['kafr ash', 'al gharbiyah', 'al minufiyah', 'ad daqahliyah', 'ash sharqiyah', 'dumyat'])]),
-    ('The Mediterranean coast around El Alamein, Egypt', [(EGY, ['matruh'])]),
-    ('Kufra, Libya', [('LBY', ['al kufrah'])]),
-    ('Crete, Greece', [('GRC', ['kriti'])]),
-    ('Turkey', [('TUR', None)]),
-    ('The Afar region, Ethiopia', [('ETH', ['afar'])]),
-    ('Kuyavia around Bydgoszcz, Poland', [(POL, ['kuyavian'])]),
+    ('Cairo, Egypt', [(EGY, ['al qahirah', 'al qalyubiyah', 'al jizah'])]),
+    ('Colony 3 (Central Europe)', [('DEU', ['bayern'])]),
+    ('Central Africa (CAR)', [('CAF', None)]),
+    ('Central Africa (NE DRC)', [('COD', ['orientale', 'nord-kivu'])]),
+    ('Southeastern Europe', [('BIH', None)]),
+    ('Central Europe (Alpine winterland)', [('CHE', None)]),
+    ('East-Central France', [('FRA', ['saone-et-loire', 'cote-d', 'nievre', 'allier', 'ain', 'jura', 'rhone', 'loire'])]),
+    ('Eastern Africa', [('ETH', None)]),
+    ('Central Africa (CABAL Core)', [('COD', ['equateur'])]),
 ]
 MOVIES = {'FSGDI': 'FSGMAP', 'FSNOD': 'FSNMAP'}
 

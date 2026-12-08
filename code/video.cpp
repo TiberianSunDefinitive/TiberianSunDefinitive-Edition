@@ -813,7 +813,7 @@ static void Ui_Send_Mask(int mapx, bool playfield)
 static void Zoom_Send(int mapx)
 {
 	// A dialog or shell screen is up: the presenter keeps the last zoomed battlefield behind it.
-	Backend_Set_Tactical_Zoom_Popup(_ZoomPopup || _dialog_count > 0);
+	Backend_Set_Tactical_Zoom_Popup(_ZoomPopup || _dialog_count > 0, _ZoomPopup && _dialog_count <= 0);
 	Backend_Set_Tactical_Zoom(_ZoomOn,
 		(float)mapx + _ZoomView[0], _ZoomView[1], _ZoomView[2], _ZoomView[3],
 		mapx + _ZoomFull[0], _ZoomFull[1], _ZoomFull[2], _ZoomFull[3]);
@@ -946,7 +946,7 @@ void Video_Set_Zoom_Popup(bool popup)
 	if (!_Initialized) {
 		return;
 	}
-	Backend_Set_Tactical_Zoom_Popup(_ZoomPopup || _dialog_count > 0);
+	Backend_Set_Tactical_Zoom_Popup(_ZoomPopup || _dialog_count > 0, _ZoomPopup && _dialog_count <= 0);
 }
 
 

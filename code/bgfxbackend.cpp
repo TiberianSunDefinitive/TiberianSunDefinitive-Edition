@@ -92,26 +92,27 @@ static const bgfx::ViewId VIEW_MIRROR        = 5;
 static const bgfx::ViewId VIEW_UI_SPRITES    = 6;	// GPU world view: the interface sprite layer (gpusprite.cpp).
 static const bgfx::ViewId VIEW_WORLD_BASE    = 7;	// GPU world view: the world target and water reflections into RT_SCENE, before VIEW_MUTANT_FX/VIEW_WORLD_SHOW.
 static const bgfx::ViewId VIEW_MUTANT_FX     = 8;	// Quarter-res Mutated light field prepass, before VIEW_WORLD_SHOW.
-static const bgfx::ViewId VIEW_WORLD_SHOW    = 9;	// GPU world view: scene FX, world lights, and the weather into RT_SCENE.
-static const bgfx::ViewId VIEW_POST_HAZE     = 10;
-static const bgfx::ViewId VIEW_POST          = 11;
+static const bgfx::ViewId VIEW_GODRAYS       = 9;	// Half-res volumetric god-ray march (Method A), before VIEW_WORLD_SHOW.
+static const bgfx::ViewId VIEW_WORLD_SHOW    = 10;	// GPU world view: scene FX, world lights, and the weather into RT_SCENE.
+static const bgfx::ViewId VIEW_POST_HAZE     = 11;
+static const bgfx::ViewId VIEW_POST          = 12;
 // GPU world view, simulated HDR (gpulight.h GpuLight_Submit_Hdr): the FLASH lights' energy into
 // a float target, then the bloom chain (four levels down, three up). Read by the resolve in
 // VIEW_POST_OVERLAYS. Nothing is submitted to them without a flash in view.
-static const bgfx::ViewId VIEW_HDR_ENERGY    = 12;
-static const bgfx::ViewId VIEW_HDR_BLOOM0    = 13;	// ... to 19 (GPU_LIGHT_BLOOM_VIEWS).
+static const bgfx::ViewId VIEW_HDR_ENERGY    = 13;
+static const bgfx::ViewId VIEW_HDR_BLOOM0    = 14;	// ... to 20 (GPU_LIGHT_BLOOM_VIEWS).
 // Dim the finished scene before VIEW_POST_OVERLAYS so blits in VIEW_POST_OVERLAYS (such as
 // GpuLight_Submit_Hdr_Resolve's _BaseCopy) read the already-dimmed scene instead of the full-bright copy.
-static const bgfx::ViewId VIEW_WORLD_DIM     = 20;
-static const bgfx::ViewId VIEW_POST_OVERLAYS = 21;
-static const bgfx::ViewId VIEW_ZOOM          = 22;	// Observer camera zoom: the finished scene magnified (Submit_Tactical_Zoom).
-static const bgfx::ViewId VIEW_PRESCALE      = 23;
-static const bgfx::ViewId VIEW_PRESENT       = 24;
+static const bgfx::ViewId VIEW_WORLD_DIM     = 21;
+static const bgfx::ViewId VIEW_POST_OVERLAYS = 22;
+static const bgfx::ViewId VIEW_ZOOM          = 23;	// Observer camera zoom: the finished scene magnified (Submit_Tactical_Zoom).
+static const bgfx::ViewId VIEW_PRESCALE      = 24;
+static const bgfx::ViewId VIEW_PRESENT       = 25;
 // Movie frame reconstruction (gpumovie.cpp) and its read-back copy. The views keep their natural
 // order: bgfx::setViewOrder shifts every blit relative to the draws, so a blit would run after
 // its own view's draws (or, in a movie frame, before every draw). The read-back takes the last
 // view id so it runs after the movie draw.
-static const bgfx::ViewId VIEW_MOVIE         = 25;
+static const bgfx::ViewId VIEW_MOVIE         = 26;
 static const bgfx::ViewId VIEW_MOVIE_READ    = 255;
 
 
@@ -277,6 +278,7 @@ static int _ZoomTargetH = 0;
 // or shell screen is the last zoomed frame presented without one, kept in _ZoomTarget, and the
 // pop-up present is drawn into its own target so that picture survives.
 static bool _ZoomPopup = false;
+static bool _ZoomPopupAllowEmpty = false;
 static bool _ZoomHeldValid = false;		// _ZoomTarget holds a finished zoomed frame with no pop-up in it.
 static bool _ZoomPopupLogged = false;
 static bool _ZoomPopupFailed = false;
@@ -2440,9 +2442,10 @@ void Backend_Set_Tactical_Zoom(bool on, float sx, float sy, float sw, float sh, 
 }
 
 
-void Backend_Set_Tactical_Zoom_Popup(bool popup)
+void Backend_Set_Tactical_Zoom_Popup(bool popup, bool allow_empty_exclusions)
 {
 	_ZoomPopup = popup;
+	_ZoomPopupAllowEmpty = popup && allow_empty_exclusions;
 }
 
 
@@ -2733,8 +2736,8 @@ static void Submit_Zoom_Exclusions(float fw, float fh)
 static bgfx::TextureHandle Submit_Tactical_Zoom_Popup(bgfx::TextureHandle scene)
 {
 	bgfx::TextureHandle const none = BGFX_INVALID_HANDLE;
-	// A pop-up with no rectangle known is shown as drawn, unzoomed, so it can never be hidden.
-	if (_ExclusionCount <= 0 || !Ensure_Zoom_Popup_Target()) {
+	// A pop-up with no rectangle known is shown unzoomed unless explicitly held for a v2 shell transition.
+	if ((_ExclusionCount <= 0 && !(_ZoomHeldValid && _ZoomPopupAllowEmpty)) || !Ensure_Zoom_Popup_Target()) {
 		return(none);
 	}
 	if (!_ZoomPopupLogged) {
@@ -3249,6 +3252,7 @@ void Backend_Shutdown(void)
 	_ScreenUiSent.clear();
 	_ZoomOn = false;
 	_ZoomPopup = false;
+	_ZoomPopupAllowEmpty = false;
 	_ZoomHeldValid = false;
 	_ZoomPopupLogged = false;
 	_ZoomPopupFailed = false;
@@ -3947,9 +3951,12 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 			GpuPost_Fx_Scene_Map_Clip(_MapClipOn, _MapClip[0], _MapClip[1], _MapClip[2], _MapClip[3]);
 			GpuPost_Submit_Scene_Fx(VIEW_MUTANT_FX, VIEW_WORLD_SHOW, world_x, world_y, depth_idx, scene_pieces, scene_piece_count);
 
-			// World lights and water mist/plumes at full brightness; one dim quad scales the world before Submit_World_Interface.
+			// World lights, volumetric god rays (Method A), and water mist/plumes at full brightness; one dim quad scales the world before Submit_World_Interface.
 			if (lit_count > 0) {
 				GpuLight_Submit(GPU_LIGHT_WORLD, VIEW_WORLD_SHOW, world_x, world_y, depth_idx, world_idx, light_pieces, lit_count, 1.0f);
+				if (GpuLight_God_Rays_Wanted() && GpuLight_Submit_God_Rays_March(VIEW_GODRAYS, _WorldW, _WorldH, depth_idx)) {
+					GpuLight_Submit_God_Rays_Composite(VIEW_WORLD_SHOW, world_x, world_y, depth_idx, light_pieces, lit_count, 1.0f);
+				}
 				GpuTerrain_Submit_Water_Fx(1, VIEW_WORLD_SHOW, world_x, world_y, light_pieces, lit_count);
 			}
 		}
@@ -4311,6 +4318,7 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 				case VIEW_UI_SPRITES: s = FrameProf::S_Gv_Ui; break;
 				case VIEW_WORLD_BASE: s = FrameProf::S_Gv_Show; break;
 				case VIEW_MUTANT_FX: s = FrameProf::S_Gv_Show; break;
+				case VIEW_GODRAYS: s = FrameProf::S_Gv_Show; break;
 				case VIEW_WORLD_SHOW: s = FrameProf::S_Gv_Show; break;
 				case VIEW_POST_HAZE: s = FrameProf::S_Gv_Haze; break;
 				case VIEW_POST: s = FrameProf::S_Gv_Post; break;

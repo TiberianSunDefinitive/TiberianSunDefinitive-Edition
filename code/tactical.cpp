@@ -45,6 +45,7 @@
 #include "zonedraw.h"
 #include "rulegate.h"
 #include "gamemode.h"
+#include "observerview.h"
 #include "builtype.h"
 #include "bsurface.h"
 #include "cell.h"
@@ -690,6 +691,7 @@ struct GpuGroundLightCtx {
 	bool Pool = false;				// A headlight pool: the beam fields below apply.
 	bool Wash = false;				// A soft headlight wash (HEADWASH_*): a smooth bell, never the spotlight disc.
 	float LampX = 0.0f, LampY = 0.0f, LampZ = 0.0f, Cut = 1.0e9f, DirX = 0.0f, DirY = 0.0f, Slope = 0.0f, Start = 0.0f;
+	float BeamW0 = 0.0f, BeamSpread = 0.0f;		// Unified projected tapered ground beam (GPU_LIGHT_POOL).
 	// Shadows (gpulight.h GPU_LIGHT_SHADOW): the source's height above the light's point and the
 	// radius round it where occluders do not count. Owner structures set both; else unit lamps.
 	float ShadowLift = GpuLightLook::SHADOW_UNIT_LIFT;
@@ -852,11 +854,20 @@ float Gpu_Building_Heat(BuildingClass const * b)
 	in.consumer_powered = b->Is_Powered_On();
 	in.power_fraction = (b->House != NULL) ? b->House->Power_Fraction() : 1.0;
 	in.is_refinery = b->Class->IsRefinery || b->Class->IsWeeder;
-	in.is_factory = b->Class->Is_Factory() || b->Class->IsWeaponsFactory || b->Class->IsConstructionYard || b->Class->IsCanUnitRepair || b->Class->IsCanUnitReload;
+	// Open service/reload pads (e.g. GADEPT) are unheated unless burning; keep non-burning Flat=yes pads at heat 0.
+	in.is_factory = b->Class->Is_Factory() || b->Class->IsWeaponsFactory || b->Class->IsConstructionYard;
 	in.is_radar = b->Class->IsRadar || b->Class->IsSensorArray;
 	in.is_tech = (stricmp(b->Class->IniName, "GATECH") == 0 || stricmp(b->Class->IniName, "NATECH") == 0
 		|| b->Class->IsTemple || b->Class->IsNukeSilo || b->Class->IsCloakGenerator || b->Class->IsEMPulseCannon);
 	in.high_drain = (b->Class->Drain >= 50);
+	if (b->Class->IsFlat) {
+		in.power_plant = false;
+		in.is_refinery = false;
+		in.is_factory = false;
+		in.is_radar = false;
+		in.is_tech = false;
+		in.high_drain = false;
+	}
 	return WeatherMath::Compute_Building_Heat(in);
 }
 
@@ -886,20 +897,23 @@ WeatheringState Gpu_Weathering_For(ObjectClass * obj)
 	int top = 0;
 	int height = 0;
 	float heat = 0.0f;
+	bool flat_pad = false;
 	if (rtti == RTTI_BUILDING) {
+		BuildingClass const * b = static_cast<BuildingClass const *>(obj);
 		Rect const rows = obj->Get_Render_Rect();
 		if (rows.Is_Valid()) {
 			top = rows.Y;
 			height = rows.Height;
 		}
-		heat = Gpu_Building_Heat(static_cast<BuildingClass const *>(obj));
+		heat = Gpu_Building_Heat(b);
+		flat_pad = (b->Class != NULL && b->Class->IsFlat);
 	}
 	state.active = true;
 	state.top = top;
 	state.height = height;
 	state.charge = Gpu_Ion_Charge(obj, height, s.Ion);
 	state.heat = heat;
-	state.flat_pad = false;
+	state.flat_pad = flat_pad;
 	return state;
 }
 
@@ -908,7 +922,7 @@ WeatheringState Gpu_Weathering_For(ObjectClass * obj)
 /// Render-only: weathering state for static map overlays (walls, horizontal bridge decks) and
 /// detached building animations; ensures surface weather uniforms are set for overlay passes.
 /// </summary>
-WeatheringState Gpu_Weathering_For_Overlay(bool flat_pad, int top, int height)
+WeatheringState Gpu_Weathering_For_Overlay(bool flat_pad, int top, int height, bool no_snow)
 {
 	WeatheringState state;
 	if (!GpuSprite_Skip_Cpu) {
@@ -924,6 +938,7 @@ WeatheringState Gpu_Weathering_For_Overlay(bool flat_pad, int top, int height)
 	state.charge = 1.0f;
 	state.heat = 0.0f;
 	state.flat_pad = flat_pad;
+	state.no_snow = no_snow;
 	return state;
 }
 
@@ -1310,7 +1325,9 @@ static void Gpu_Light_Add_World(GpuWorldLight const & l, void const * owner)
 static void Gpu_Light_Ground(Coord const & at, float reach, float red, float green, float blue, float strength, GpuGroundLightCtx const & ctx)
 {
 	if (TacticalMap == NULL) return;
-	float const capped = std::min(reach, static_cast<float>(MAX_GLOW_RADIUS) * GPU_LIGHT_LEPTONS_PER_PX);
+	float const capped = (ctx.Pool && ctx.BeamW0 > 0.0f)
+		? std::min(reach, 1600.0f)
+		: std::min(reach, static_cast<float>(MAX_GLOW_RADIUS) * GPU_LIGHT_LEPTONS_PER_PX);
 	int const radius = static_cast<int>(capped * (33.94f / static_cast<float>(CELL_LEPTON)) + 0.5f);
 	if (radius < 3) return;
 	float const s = std::clamp(strength, 0.0f, 1.0f);
@@ -1343,6 +1360,8 @@ static void Gpu_Light_Ground(Coord const & at, float reach, float red, float gre
 		l.DirY = ctx.DirY;
 		l.Slope = ctx.Slope;
 		l.Start = ctx.Start;
+		l.BeamW0 = ctx.BeamW0;
+		l.BeamSpread = ctx.BeamSpread;
 		if (ctx.Wash) {
 			l.Flags |= GPU_LIGHT_SOFT;
 		}
@@ -1387,10 +1406,6 @@ static char const * const HEADBEAM_TYPES[] = {
 	"PICK", "CAR", "WINI", "BUS", "TRUCKA", "TRUCKB",
 	"TDJEEP", "TDM113", "MCV", "NMCV", "REPAIR"
 };
-static constexpr float HEADBEAM_PEAK = 0.30f;				// Was 0.55 for the first (cone) prototype; light tower beam: 0.26.
-static constexpr float HEADBEAM_HALF_WIDTH = 0.85f;			// Of the near pool's reach, at the glow's end (the near pool).
-static constexpr float HEADBEAM_BACK = 0.35f;				// The apex lies this share of the length behind the lamps, so the glow is already wide there.
-static constexpr int HEADBEAM_DEPTH_LIFT = 120;				// Leptons the beam's depth is taken above its points, so the ground it lies over does not hide it.
 // The same vehicles throw a soft wash instead of two round pools (the Hover MLRS's looked like a pair of spotlight discs ahead
 // of it): the pools are drawn in nearer, wider and dimmer, as smooth bells that run together from the nose, and the lamps'
 // own glows on the ground are one dim soft glow at the middle of the nose.
@@ -1583,6 +1598,31 @@ static float Gpu_Light_Weight(GpuWorldLight const & l, float x, float y, float z
 		return r * r * (3.0f - 2.0f * r) * (1.0f - Gpu_Light_Smooth(16.0f, 56.0f, z - foot));
 	}
 	if (l.Kind == GPU_LIGHT_POOL) {
+		float const rel_x = x - l.LampX;
+		float const rel_y = y - l.LampY;
+		float const along = rel_x * l.DirX + rel_y * l.DirY;
+		if (l.BeamW0 > 0.0f) {
+			if (along <= l.Start - 64.0f || along >= reach) return 0.0f;
+			float const perp = std::fabs(rel_x * l.DirY - rel_y * l.DirX);
+			float const half_w = std::max(l.BeamW0, 8.0f) + std::max(l.BeamSpread, 0.05f) * std::max(along, 0.0f);
+			if (perp >= half_w) return 0.0f;
+			float const onset = Gpu_Light_Smooth(l.Start - 48.0f, l.Start + 72.0f, along);
+			float const start0 = std::max(l.Start, 0.0f);
+			float const u = std::clamp((along - start0) / std::max(reach - start0, 1.0f), 0.0f, 1.0f);
+			float const len_fall = (1.0f - u) * (1.0f - u) * (1.0f + 0.55f * u);
+			float const lat = std::clamp(perp / std::max(half_w, 1.0f), 0.0f, 1.0f);
+			float lat_w = 1.0f - lat * lat;
+			lat_w *= lat_w;
+			if (l.Flags & GPU_LIGHT_SOFT) {
+				float const lr = 1.0f - lat;
+				lat_w = lr * lr * (3.0f - 2.0f * lr);
+			}
+			float w = onset * len_fall * lat_w;
+			w *= 1.0f - Gpu_Light_Smooth(l.Cut, l.Cut + 64.0f, along);
+			float const beam = l.LampZ - l.Slope * std::max(along, 0.0f);
+			w *= 1.0f - std::clamp((z - beam - 90.0f) / 140.0f, 0.0f, 1.0f);
+			return w;
+		}
 		float const q = (dx * dx + dy * dy) / (reach * reach);
 		if (q >= 1.0f) return 0.0f;
 		float w = (1.0f - q) * (1.0f - q);
@@ -1590,7 +1630,6 @@ static float Gpu_Light_Weight(GpuWorldLight const & l, float x, float y, float z
 			float const r = 1.0f - std::sqrt(q);		// As fs_worldlight.sc POOL with GPU_LIGHT_SOFT.
 			w = r * r * (3.0f - 2.0f * r);
 		}
-		float const along = (x - l.LampX) * l.DirX + (y - l.LampY) * l.DirY;
 		w *= Gpu_Light_Smooth(l.Start - 48.0f, l.Start + 48.0f, along);
 		w *= 1.0f - Gpu_Light_Smooth(l.Cut, l.Cut + 64.0f, along);
 		float const beam = l.LampZ - l.Slope * std::max(along, 0.0f);
@@ -1617,6 +1656,7 @@ struct GpuLightBodyBox
 	int X0 = 0, Y0 = 0, X1 = 0, Y1 = 0;		// Body cells from the foundation's corner, x1 / y1 exclusive.
 	int Tall = 0;							// Leptons; 0 when the art could not be read.
 	std::vector<uint8_t> Pad;				// Width x Height, row-major: 1 on a flat pad cell.
+	std::vector<float> CellOcc;				// Width x Height, row-major: [0, 1] silhouette coverage scale for s_wlOcc.
 	std::vector<float> Roof;				// Leptons above the base, one per column of frame 0 from RoofX.
 	int RoofX = 0;							// Canvas pixels from the canvas centre to the first column's left edge.
 };
@@ -1640,6 +1680,7 @@ static GpuLightBodyBox const & Gpu_Light_Body_Box(BuildingTypeClass const * type
 	box.X1 = w;
 	box.Y1 = h;
 	box.Pad.assign(size_t(w) * size_t(h), 0);
+	box.CellOcc.assign(size_t(w) * size_t(h), type->IsFlat ? 0.0f : 1.0f);
 	StructureMask const * mb = (body != NULL) ? Structure_Frame_Mask(body, 0) : NULL;
 	if (mb == NULL) {
 		return box;
@@ -1684,6 +1725,33 @@ static GpuLightBodyBox const & Gpu_Light_Body_Box(BuildingTypeClass const * type
 		}
 	} else {
 		std::fill(box.Pad.begin(), box.Pad.end(), uint8_t(0));
+	}
+	// Per-cell ground-diamond silhouette coverage for s_wlOcc so open flat pads (GADEPT, bib cells) and empty corners
+	// outside circular/non-box structures (e.g. NASTLH) do not stamp solid 200-lepton walls.
+	for (int cy = 0; cy < h; cy++) {
+		for (int cx = 0; cx < w; cx++) {
+			size_t const ci = size_t(cy) * size_t(w) + size_t(cx);
+			if (type->IsFlat || box.Pad[ci] != 0) {
+				box.CellOcc[ci] = 0.0f;
+				continue;
+			}
+			int hits = 0;
+			for (int sy_i = 0; sy_i < 5; sy_i++) {
+				float const v = (static_cast<float>(sy_i) + 0.5f) / 5.0f;
+				for (int sx_i = 0; sx_i < 5; sx_i++) {
+					float const u = (static_cast<float>(sx_i) + 0.5f) / 5.0f;
+					float const gx = (static_cast<float>(cx) + u) * static_cast<float>(CELL_LEPTON);
+					float const gy = (static_cast<float>(cy) + v) * static_cast<float>(CELL_LEPTON);
+					float const px = (gx - gy) * (24.0f / 256.0f);
+					float const py = (gx + gy) * (12.0f / 256.0f);
+					if (opaque(mb, px, py)) {
+						hits++;
+					}
+				}
+			}
+			float const cover = static_cast<float>(hits) / 25.0f;
+			box.CellOcc[ci] = std::clamp((cover - 0.25f) / 0.45f, 0.0f, 1.0f);
+		}
 	}
 	// Along a pixel's view ray X - Y is fixed by its column and X + Y grows 256/12 per row of height.
 	float const zpx = Gpu_Light_ZPix();
@@ -1850,6 +1918,8 @@ static void Gpu_Light_Update_Occluders(void)
 	static std::vector<uint8_t> _bridge_known;
 	static int _row = 0;
 	static long _last_frame = -1;
+	static ScenarioClass const * _last_scen = NULL;
+	static Rect _last_map_rect;
 	int const W = GPU_LIGHT_OCC_W;
 	int const H = GPU_LIGHT_OCC_H;
 	uint16_t * occ = GpuLight_Occluders();
@@ -1858,8 +1928,10 @@ static void Gpu_Light_Update_Occluders(void)
 	uint16_t * occ_low = GpuLight_Low_Occluders();
 	if (occ == NULL || occ_tower == NULL || occ_ground == NULL || occ_low == NULL) return;
 
-	bool const full = _ground.empty() || static_cast<long>(Frame) < _last_frame;
+	bool const full = _ground.empty() || static_cast<long>(Frame) < _last_frame || Scen != _last_scen || Map.MapRect != _last_map_rect;
 	_last_frame = static_cast<long>(Frame);
+	_last_scen = Scen;
+	_last_map_rect = Map.MapRect;
 	if (_ground.empty()) {
 		_ground.assign(size_t(W) * size_t(H), 0);
 		_want.assign(occ, occ + size_t(W) * size_t(H));
@@ -1921,14 +1993,17 @@ static void Gpu_Light_Update_Occluders(void)
 					_bridge_cells.push_back(idx);
 					_bridge_top.push_back(0);
 				}
-				bool const outside = soft && Map.In_Radar(c) && !Map.In_Local_Radar(c, false) && !Map.In_Local_Radar(c, true);
-				if (outside || !Map.Is_Shrouded_Apparent(cell.Cell_Coord())) {
+				// Static terrain/cliff heights are always populated for valid radar cells regardless of shroud so
+				// cliff AO and cliff sun shadows never pop in on reveal. Player wall overlays stay shroud-gated.
+				if (Map.In_Radar(c)) {
 					g = encode(static_cast<int>(cell.Height) * LEVEL_LEPTON_H);
-					if (cell.Overlay != OVERLAY_NONE && OverlayTypes[cell.Overlay]->IsWall) {
-						ShapeSet const * const wall_art = static_cast<ShapeSet const *>(OverlayTypes[cell.Overlay]->Get_Image_Data());
-						int const centre_row = (wall_art != NULL ? wall_art->Get_Height() / 2 : 24) - Overlay_Draw_Offset(cell.Overlay).Y;
-						low = encode(Gpu_Light_Wall_Art_Height(static_cast<int>(cell.Overlay), wall_art, centre_row));
-					}
+				}
+				bool const outside = soft && Map.In_Radar(c) && !Map.In_Local_Radar(c, false) && !Map.In_Local_Radar(c, true);
+				if ((outside || !Map.Is_Shrouded_Apparent(cell.Cell_Coord()))
+					&& cell.Overlay != OVERLAY_NONE && OverlayTypes[cell.Overlay]->IsWall) {
+					ShapeSet const * const wall_art = static_cast<ShapeSet const *>(OverlayTypes[cell.Overlay]->Get_Image_Data());
+					int const centre_row = (wall_art != NULL ? wall_art->Get_Height() / 2 : 24) - Overlay_Draw_Offset(cell.Overlay).Y;
+					low = encode(Gpu_Light_Wall_Art_Height(static_cast<int>(cell.Overlay), wall_art, centre_row));
 				}
 			}
 			_ground[size_t(idx)] = g;
@@ -1971,11 +2046,9 @@ static void Gpu_Light_Update_Occluders(void)
 		Cell const cc = center.As_Cell();
 		int const base = Map.Is_Valid(cc) ? static_cast<int>(Map[cc].Height) * LEVEL_LEPTON_H : 0;
 		int const tall = b->Class->IsWall ? 120 : 200 * std::clamp(b->Class->ZHeight, 1, 8);
-		uint16_t const top = encode(base + tall);
 		// The tower beams' copy: the body cells only, as high as the art (pads are ground).
 		GpuLightBodyBox const * body = b->Class->IsWall ? NULL : &Gpu_Light_Body_Box(b->Class);
 		int const body_tall = (body != NULL && body->Tall > 0) ? body->Tall : tall;
-		uint16_t const top_tower = encode(base + body_tall);
 		// A wall-like structure (a Firestorm plate, a laser fence section) is a low wall on its cell; its frames are drawn from the cell's top corner.
 		ShapeSet const * const wall_art = b->Class->IsWall ? static_cast<ShapeSet const *>(b->Class->Get_Image_Data()) : NULL;
 		uint16_t const low_wall = b->Class->IsWall ? encode(Gpu_Light_Wall_Art_Height(WALL_SLOT_STRUCTURES + b->Class->HeapID, wall_art, (wall_art != NULL ? wall_art->Get_Height() / 2 : 24) + ISO_TILE_PIXEL_H / 2)) : 0;
@@ -1992,21 +2065,45 @@ static void Gpu_Light_Update_Occluders(void)
 			// A light post is not identified by its key, so its own key and lamp light stay as d22 left them.
 			bool const post = stricmp(b->Class->IniName, "GALITE") == 0;
 			float const roof_b0 = static_cast<float>(corner.X - corner.Y) + (static_cast<float>(body->RoofX) + 0.5f) * (256.0f / 24.0f);
+			float render_top = 1.0e9f;
+			Rect const brect = b->Get_Render_Rect();
+			if (brect.Is_Valid()) {
+				render_top = std::min(render_top, static_cast<float>(brect.Y));
+			}
+			for (int ai = 0; ai < BANIM_COUNT; ai++) {
+				AnimClass * anim = b->Anims[ai];
+				if (anim != NULL && anim->IsActive && !anim->IsInLimbo) {
+					Rect const arect = anim->Get_Render_Rect();
+					if (arect.Is_Valid()) {
+						render_top = std::min(render_top, static_cast<float>(arect.Y));
+					}
+				}
+			}
 			GpuLight_Add_Building(static_cast<float>(corner.X), static_cast<float>(corner.Y), cw, ch,
 				static_cast<float>(base), static_cast<float>(tall), post ? NULL : b, body_box, static_cast<float>(body_tall),
-				body->Roof.empty() ? NULL : body->Roof.data(), static_cast<int>(body->Roof.size()), roof_b0);
+				body->Roof.empty() ? NULL : body->Roof.data(), static_cast<int>(body->Roof.size()), roof_b0, render_top);
 		}
 		for (int y = cy0; y < cy0 + ch; y++) {
 			if (y < 0 || y >= H) continue;
 			for (int x = cx0; x < cx0 + cw; x++) {
 				if (x < 0 || x >= W) continue;
 				int const idx = y * W + x;
-				if (top > _want[size_t(idx)]) {
-					_want[size_t(idx)] = top;
+				size_t const ci = (body != NULL) ? (size_t(y - cy0) * size_t(body->Width) + size_t(x - cx0)) : 0;
+				float const occ_scale = (body != NULL && ci < body->CellOcc.size())
+					? body->CellOcc[ci]
+					: (b->Class->IsFlat ? 0.0f : 1.0f);
+				uint16_t const cell_top = (occ_scale > 0.0f)
+					? encode(base + static_cast<int>(static_cast<float>(tall) * occ_scale + 0.5f))
+					: encode(base);
+				if (cell_top > _want[size_t(idx)]) {
+					_want[size_t(idx)] = cell_top;
 				}
-				bool const pad = body != NULL && body->Pad[size_t(y - cy0) * size_t(body->Width) + size_t(x - cx0)] != 0;
-				if (!pad && top_tower > _want_tower[size_t(idx)]) {
-					_want_tower[size_t(idx)] = top_tower;
+				bool const pad = b->Class->IsFlat || (body != NULL && ci < body->Pad.size() && body->Pad[ci] != 0);
+				if (!pad && occ_scale > 0.0f) {
+					uint16_t const cell_tower = encode(base + static_cast<int>(static_cast<float>(body_tall) * occ_scale + 0.5f));
+					if (cell_tower > _want_tower[size_t(idx)]) {
+						_want_tower[size_t(idx)] = cell_tower;
+					}
 				}
 				if (low_wall > _want_low[size_t(idx)]) {
 					_want_low[size_t(idx)] = low_wall;
@@ -2033,13 +2130,17 @@ static void Gpu_Light_Update_Occluders(void)
 		GpuTerrain_Sun_Ground_Changed(gx0, gy0, gx1, gy1);
 	}
 
-	// Decks of elevated spans, every frame: a span that falls or is repaired casts or stops casting at once, and a deck under shroud casts nothing.
+	// Decks of elevated spans: map-start bridges are populated on full scan regardless of shroud (zero reveal pop-in),
+	// while live destruction/repair updates stay shroud-gated so off-vision bridge state never leaks.
 	for (size_t i = 0; i < _bridge_cells.size(); i++) {
 		int const idx = _bridge_cells[i];
 		Cell const c(idx % W, idx / W);
 		CellClass const & cell = Map[c];
+		if (!full && Map.Is_Shrouded_Apparent(cell.Cell_Coord())) {
+			continue;
+		}
 		int top = 0;
-		if (cell.IsUnderBridge && !Map.Is_Shrouded_Apparent(cell.Cell_Coord())) {
+		if (cell.IsUnderBridge) {
 			top = static_cast<int>(cell.Height) * LEVEL_LEPTON_H + BRIDGE_LEPTON_HEIGHT;
 		}
 		if (top != _bridge_top[i]) {
@@ -2338,11 +2439,474 @@ static float Gpu_Cast_Clear_Length(float gx, float gy, float dx, float dy, float
 static SunShadow::State _SunShadow;		// This frame's sun shadow (docs/gpu_lighting.md section 27), shared by terrain and objects.
 
 /// <summary>
+/// Active volumetric god rays mode: [Benchmark] GodRays override if set (>= 0), else Options.GodRays
+/// (0 Off, 1 Air-Light / Method A, 2 Beam Sheets / Method B [default], 3 Both A+B). Render-only.
+/// </summary>
+static int Gpu_GodRays_Mode(void)
+{
+	int const bench = Viewdiag_God_Rays();
+	if (bench >= 0) {
+		return(bench);
+	}
+	return(std::clamp(Options.GodRays, 0, 3));
+}
+
+
+/// <summary>
+/// Shared look parameters (beam colour, visibility, atmospheric scatter density) for volumetric god rays
+/// Method A & Method B across all weather scenarios (clear, twilight, night/moonlight, overcast, rain,
+/// snow/blizzard, dust/crystal dust, ion storm, lightning flashes). Render-only.
+/// </summary>
+static void Gpu_GodRays_Look(DaylightLookType const & look, float shadow_stretch, float beam_rgb[3], float & vis, float & dust_density, float & angle_k)
+{
+	float sea_wind = 0.0f, sea_rain = 0.0f, sea_dust = 0.0f;
+	IonStormClass::Render_Atmosphere_Sea(sea_wind, sea_rain, sea_dust);
+	float wet = 0.0f, surf_rain = 0.0f, surf_snow = 0.0f, surf_dust = 0.0f;
+	IonStormClass::Render_Surface_State(wet, surf_rain, surf_snow, surf_dust);
+	float const dust = std::clamp(std::max({ IonStormClass::Render_Dust_Level(), sea_dust, surf_dust }), 0.0f, 1.0f);
+	float const rain = std::clamp(std::max(sea_rain, surf_rain), 0.0f, 1.0f);
+	float const snow = std::clamp(std::max(surf_snow, IonStormClass::Render_Is_Blizzard() ? 0.75f : 0.0f), 0.0f, 1.0f);
+	float const cloud = std::clamp(IonStormClass::Render_Cloud_Shadow() / 0.22f, 0.0f, 1.0f);
+	float const ion = std::clamp(IonStormClass::Render_Ion_Storm(), 0.0f, 1.0f);
+	float const flash = std::clamp(IonStormClass::Render_Lightning_Flash(), 0.0f, 1.0f);
+	float const particulates = std::clamp(std::max({ dust, rain * 0.85f, snow * 0.85f, cloud * 0.65f, ion * 0.90f }), 0.0f, 1.0f);
+
+	dust_density = 0.62f + 0.58f * particulates;
+	angle_k = 0.78f + 0.52f * std::clamp((shadow_stretch - 0.90f) / 0.40f, 0.0f, 1.0f);
+
+	float const moon = std::clamp(look.Moon, 0.0f, 1.0f);
+	// Dawn (06:00-07:30) and dusk (17:00-18:30) have moon ~0.35..0.55; keep warm sunbeams through twilight
+	// and transition cleanly into cool moonbeams/storm shafts at night.
+	float const t_night = std::clamp((moon - 0.65f) / 0.30f, 0.0f, 1.0f);
+	float const night_k = t_night * t_night * (3.0f - 2.0f * t_night);
+	float const day_sun = std::clamp(look.SunStrength * 1.25f + 0.30f * particulates, 0.42f, 1.0f);
+	float const day_vis = (1.0f - night_k) * day_sun;
+	float const night_vis = night_k * std::clamp(0.28f + 0.40f * std::clamp(look.MoonLight, 0.0f, 1.0f) + 0.35f * ion + 0.25f * snow, 0.28f, 0.78f);
+	vis = std::clamp(std::max(day_vis, night_vis) + 0.30f * flash, 0.0f, 1.25f);
+
+	// Base sun/moon colour, tinted naturally by active weather (rain, overcast, snow, dust, ion, lightning).
+	float const day_c[3] = {
+		std::clamp(look.SunRel[0] * 1.00f, 0.25f, 1.8f),
+		std::clamp(look.SunRel[1] * 0.95f, 0.25f, 1.8f),
+		std::clamp(look.SunRel[2] * 0.85f, 0.25f, 1.8f)
+	};
+	float const night_c[3] = { 0.66f, 0.80f, 1.02f };
+	for (int i = 0; i < 3; ++i) {
+		beam_rgb[i] = day_c[i] * (1.0f - night_k) + night_c[i] * night_k;
+	}
+	float const cool_wx = std::clamp(std::max(rain, cloud * 0.60f), 0.0f, 1.0f) * 0.45f;
+	float const rain_c[3] = { 0.76f, 0.86f, 0.98f };
+	for (int i = 0; i < 3; ++i) {
+		beam_rgb[i] = beam_rgb[i] * (1.0f - cool_wx) + rain_c[i] * cool_wx;
+	}
+	float const snow_w = snow * 0.50f;
+	float const snow_c[3] = { 0.80f, 0.92f, 1.06f };
+	for (int i = 0; i < 3; ++i) {
+		beam_rgb[i] = beam_rgb[i] * (1.0f - snow_w) + snow_c[i] * snow_w;
+	}
+	float const dust_w = dust * 0.35f;
+	float const dust_c[3] = { 1.12f, 0.92f, 0.68f };
+	for (int i = 0; i < 3; ++i) {
+		beam_rgb[i] = beam_rgb[i] * (1.0f - dust_w) + dust_c[i] * dust_w;
+	}
+	if (ion > 0.01f) {
+		float const tib_charge = std::clamp(IonStormClass::Render_Tiberium_Charge(), 0.0f, 1.0f);
+		float const ion_c[3] = {
+			0.78f * (1.0f - tib_charge) + 0.58f * tib_charge,
+			0.66f * (1.0f - tib_charge) + 1.04f * tib_charge,
+			1.12f * (1.0f - tib_charge) + 0.82f * tib_charge
+		};
+		float const ion_w = ion * 0.60f;
+		for (int i = 0; i < 3; ++i) {
+			beam_rgb[i] = beam_rgb[i] * (1.0f - ion_w) + ion_c[i] * ion_w;
+		}
+	}
+	if (flash > 0.01f) {
+		float const flash_c[3] = { 1.15f, 1.22f, 1.35f };
+		float const flash_w = flash * 0.40f;
+		for (int i = 0; i < 3; ++i) {
+			beam_rgb[i] = beam_rgb[i] * (1.0f - flash_w) + flash_c[i] * flash_w;
+		}
+	}
+}
+
+/// <summary>
+/// Method B — Local slanted volumetric beam sheets (Options.GodRays=2|3 or [Benchmark] GodRays=2|3).
+/// Emits up to 24 additive/screen slanted volumetric sheets strictly aligned with the 3D projected sun direction
+/// (PAINTED_DIR + Tan elevation), anchored on ridge notches/tall structures/vents, dense Tiberium fields
+/// (TibGlow::Level > 0.6), and atmospheric weather gusts across all weather scenarios. Render-only.
+/// </summary>
+static void Gpu_Emit_GodRay_Sheets(
+	int tac_x, int tac_y, int view_w, int view_h,
+	std::vector<GpuHazeSource> const & haze_sources)
+{
+	if ((Gpu_GodRays_Mode() & 2) == 0 || !_GpuLights || !GpuCfx_Recording() || view_w <= 0 || view_h <= 0) {
+		return;
+	}
+	uint16_t const * occ = GpuLight_Occluders();
+	uint16_t const * gnd = GpuLight_Ground_Occluders();
+	if (occ == NULL || gnd == NULL) {
+		return;
+	}
+	DaylightLookType look;
+	IonStormClass::Render_Daylight_Look(look);
+	float const day_k = Dev_Look(DEVLOOK_DAYLIGHT);
+	float const shadow_stretch = 1.0f + (look.ShadowStretch - 1.0f) * day_k;
+	SunShadow::State const ray_sun = _SunShadow.On
+		? _SunShadow
+		: SunShadow::Make_State(true, 1.0f, std::max(shadow_stretch, 0.85f));
+	float beam_rgb[3];
+	float vis = 0.0f, dust_density = 0.0f, angle_k = 1.0f;
+	Gpu_GodRays_Look(look, shadow_stretch, beam_rgb, vis, dust_density, angle_k);
+	float const gain = Viewdiag_God_Rays_Gain();
+	float const base_alpha = std::clamp(0.76f * dust_density * vis * angle_k * gain, 0.0f, 0.92f);
+	if (base_alpha <= 0.004f) {
+		return;
+	}
+
+	float const zpix = Gpu_Light_ZPix();
+	float const depth_bias = Gpu_Light_Depth_Bias(view_w, view_h);
+	// Exact 3D sun ray projected onto the screen (from sun down toward cast shadow tip).
+	float const rx = -ray_sun.SunX;
+	float const ry = -ray_sun.SunY;
+	float const rz = -1.0f / std::max(ray_sun.Tan, 0.1f);
+	float const sx_raw = (rx - ry) * (24.0f / 256.0f);
+	float const sy_raw = (rx + ry) * (12.0f / 256.0f) - rz * zpix;
+	float const slen = std::sqrt(sx_raw * sx_raw + sy_raw * sy_raw);
+	float const ray_ux = (slen > 1.0e-5f) ? (sx_raw / slen) : SunShadow::PAINTED_DIR_X;
+	float const ray_uy = (slen > 1.0e-5f) ? (sy_raw / slen) : SunShadow::PAINTED_DIR_Y;
+	float const game_s = static_cast<float>(std::fmod(RenderInterp::Game_Seconds(), 100000.0));
+	float const inv_occ = 1.0f / GPU_LIGHT_OCC_SCALE;
+
+	auto occ_lp = [&](int cx, int cy) -> float {
+		cx = std::clamp(cx, 0, GPU_LIGHT_OCC_W - 1);
+		cy = std::clamp(cy, 0, GPU_LIGHT_OCC_H - 1);
+		return static_cast<float>(occ[size_t(cy) * size_t(GPU_LIGHT_OCC_W) + size_t(cx)]) * inv_occ;
+	};
+	auto gnd_lp = [&](int cx, int cy) -> float {
+		cx = std::clamp(cx, 0, GPU_LIGHT_OCC_W - 1);
+		cy = std::clamp(cy, 0, GPU_LIGHT_OCC_H - 1);
+		return static_cast<float>(gnd[size_t(cy) * size_t(GPU_LIGHT_OCC_W) + size_t(cx)]) * inv_occ;
+	};
+
+	struct SheetAnchor {
+		float X, Y;			// Top/crest start in view pixels.
+		float Len;			// Length along 3D sun ray (px).
+		float HwTop, HwBot;	// Half-width at top and bottom (px).
+		float Z0, Z1;		// Depth offsets at top and bottom (vs_cfx).
+		float R, G, B, A;
+		float Seed;
+		float Score;
+		float CX, CY;		// Midpoint in view pixels for spacing.
+	};
+	static constexpr int MAX_SHEETS = 24;
+	std::vector<SheetAnchor> placed;
+	placed.reserve(MAX_SHEETS);
+
+	auto too_close = [&](float mx, float my, float min_d) -> bool {
+		float const d2 = min_d * min_d;
+		for (SheetAnchor const & s : placed) {
+			float const dx = s.CX - mx;
+			float const dy = s.CY - my;
+			if (dx * dx + dy * dy < d2) {
+				return true;
+			}
+		}
+		return false;
+	};
+
+	// Visible cell bounds from the 4 corners of TacticalRect.
+	auto px_to_cell = [&](int px, int py, int & out_cx, int & out_cy) {
+		float const a = static_cast<float>(py) * (256.0f / 12.0f);
+		float const b = static_cast<float>(px) * (256.0f / 24.0f);
+		out_cx = static_cast<int>(std::floor((a + b) * 0.5f / 256.0f));
+		out_cy = static_cast<int>(std::floor((a - b) * 0.5f / 256.0f));
+	};
+	int min_cx = GPU_LIGHT_OCC_W, min_cy = GPU_LIGHT_OCC_H, max_cx = 0, max_cy = 0;
+	int const corners_x[4] = { tac_x - 160, tac_x + view_w + 160, tac_x - 160, tac_x + view_w + 160 };
+	int const corners_y[4] = { tac_y - 160, tac_y - 160, tac_y + view_h + 240, tac_y + view_h + 240 };
+	for (int ci = 0; ci < 4; ++ci) {
+		int ccx = 0, ccy = 0;
+		px_to_cell(corners_x[ci], corners_y[ci], ccx, ccy);
+		min_cx = std::min(min_cx, ccx);
+		min_cy = std::min(min_cy, ccy);
+		max_cx = std::max(max_cx, ccx);
+		max_cy = std::max(max_cy, ccy);
+	}
+	min_cx = std::clamp(min_cx, 2, GPU_LIGHT_OCC_W - 3);
+	min_cy = std::clamp(min_cy, 2, GPU_LIGHT_OCC_H - 3);
+	max_cx = std::clamp(max_cx, 2, GPU_LIGHT_OCC_W - 3);
+	max_cy = std::clamp(max_cy, 2, GPU_LIGHT_OCC_H - 3);
+
+	// 1. Ridge edges/notches and tall structures/vents (up to 12 sheets).
+	std::vector<SheetAnchor> ridge_cands;
+	int const lee_dx = static_cast<int>(std::lround(-ray_sun.SunX * 2.5f));
+	int const lee_dy = static_cast<int>(std::lround(-ray_sun.SunY * 2.5f));
+	int const perp_dx = static_cast<int>(std::lround(ray_sun.SunY * 2.0f));
+	int const perp_dy = static_cast<int>(std::lround(-ray_sun.SunX * 2.0f));
+	for (int cy = min_cy; cy <= max_cy; cy += 2) {
+		for (int cx = min_cx; cx <= max_cx; cx += 2) {
+			float const h = occ_lp(cx, cy);
+			if (h < 180.0f) {
+				continue;
+			}
+			float const h_lee = occ_lp(cx + lee_dx, cy + lee_dy);
+			float const drop = h - h_lee;
+			if (drop < 190.0f) {
+				continue;
+			}
+			float const g = gnd_lp(cx, cy);
+			bool const is_struct = (h - g) > 150.0f;
+			float const hp = occ_lp(cx + perp_dx, cy + perp_dy);
+			float const hm = occ_lp(cx - perp_dx, cy - perp_dy);
+			float const hp2 = occ_lp(cx + perp_dx * 2, cy + perp_dy * 2);
+			float const hm2 = occ_lp(cx - perp_dx * 2, cy - perp_dy * 2);
+			float const notch = std::max(std::max(h - hp, h - hm), std::max(h - hp2, h - hm2));
+			if (!is_struct && notch < 120.0f) {
+				continue;
+			}
+			float const wx = (static_cast<float>(cx) + 0.5f) * 256.0f;
+			float const wy = (static_cast<float>(cy) + 0.5f) * 256.0f;
+			float const vx_top = (wx - wy) * (24.0f / 256.0f) - static_cast<float>(tac_x);
+			float const vy_top = (wx + wy) * (12.0f / 256.0f) - static_cast<float>(tac_y) - h * zpix;
+			if (vx_top < -180.0f || vx_top > float(view_w) + 60.0f || vy_top < -120.0f || vy_top > float(view_h) + 120.0f) {
+				continue;
+			}
+			float const seed = TibGlow::Hash01(static_cast<uint32_t>(cx + 17), static_cast<uint32_t>(cy + 53));
+			float const beam_len = std::clamp(drop * ray_sun.Tan * slen * (1.45f + 0.35f * seed), 190.0f, 340.0f);
+			// Start right at the sun-lee rim (never buried behind the upper plateau) and stream out over the canyon.
+			float const ox = vx_top + ray_ux * 6.0f;
+			float const oy = vy_top + ray_uy * 6.0f;
+			SheetAnchor a;
+			a.X = ox;
+			a.Y = oy;
+			a.Len = beam_len;
+			a.HwTop = 18.0f + 10.0f * seed;
+			a.HwBot = a.HwTop * 1.85f;
+			a.Z0 = depth_bias - (h + 112.0f) * zpix;
+			a.Z1 = depth_bias - (h_lee + 48.0f) * zpix;
+			a.R = beam_rgb[0];
+			a.G = beam_rgb[1];
+			a.B = beam_rgb[2];
+			a.A = base_alpha * std::clamp(drop / 380.0f, 0.65f, 1.20f);
+			a.Seed = seed;
+			a.Score = drop + 0.55f * std::max(notch, 0.0f) + (is_struct ? 200.0f : 0.0f) + 25.0f * seed;
+			a.CX = ox + ray_ux * (a.Len * 0.5f);
+			a.CY = oy + ray_uy * (a.Len * 0.5f);
+			ridge_cands.push_back(a);
+		}
+	}
+	std::sort(ridge_cands.begin(), ridge_cands.end(), [](SheetAnchor const & a, SheetAnchor const & b) {
+		return a.Score > b.Score;
+	});
+	int ridge_count = 0;
+	for (SheetAnchor const & c : ridge_cands) {
+		if (ridge_count >= 12 || static_cast<int>(placed.size()) >= MAX_SHEETS) {
+			break;
+		}
+		if (too_close(c.CX, c.CY, 108.0f)) {
+			continue;
+		}
+		placed.push_back(c);
+		++ridge_count;
+	}
+
+	// 2. Dense Tiberium fields (TibGlow::Level > 0.6, up to 7 sheets).
+	if (!haze_sources.empty() && static_cast<int>(placed.size()) < MAX_SHEETS) {
+		struct TibBin {
+			int BX, BY;
+			float SumX = 0.0f, SumY = 0.0f, SumW = 0.0f;
+			int Species = 0;
+		};
+		std::vector<TibBin> bins;
+		for (GpuHazeSource const & hs : haze_sources) {
+			if (hs.Weight <= 0) {
+				continue;
+			}
+			int const bx = (hs.AbsX >= 0) ? (hs.AbsX / 128) : -((-hs.AbsX + 127) / 128);
+			int const by = (hs.AbsY >= 0) ? (hs.AbsY / 64) : -((-hs.AbsY + 63) / 64);
+			TibBin * found = nullptr;
+			for (TibBin & b : bins) {
+				if (b.BX == bx && b.BY == by) {
+					found = &b;
+					break;
+				}
+			}
+			if (found == nullptr) {
+				bins.push_back(TibBin{ bx, by, 0.0f, 0.0f, 0.0f, hs.Species });
+				found = &bins.back();
+			}
+			float const w = static_cast<float>(hs.Weight);
+			found->SumX += static_cast<float>(hs.AbsX) * w;
+			found->SumY += static_cast<float>(hs.AbsY) * w;
+			found->SumW += w;
+		}
+		std::vector<SheetAnchor> tib_cands;
+		float const inv_scale = 1.0f / static_cast<float>(TibGlowLook::SCALE);
+		for (TibBin const & b : bins) {
+			if (b.SumW < 320.0f) {
+				continue;
+			}
+			float const ax = b.SumX / b.SumW;
+			float const ay = b.SumY / b.SumW;
+			// Exact TibGlow bell density at this cluster centre.
+			float bell_sum = 0.0f;
+			for (GpuHazeSource const & hs : haze_sources) {
+				float const dx = (ax - static_cast<float>(hs.AbsX)) * inv_scale;
+				float const dy = (ay - static_cast<float>(hs.AbsY)) * inv_scale;
+				float const bell = TibGlow::Bell(dx, dy);
+				if (bell > 0.0f) {
+					bell_sum += static_cast<float>(hs.Weight) * bell;
+				}
+			}
+			float const level = TibGlow::Level(bell_sum);
+			if (level <= 0.60f) {
+				continue;
+			}
+			float const vx = ax - static_cast<float>(tac_x);
+			float const vy = ay - static_cast<float>(tac_y);
+			if (vx < -60.0f || vx > float(view_w) + 60.0f || vy < -40.0f || vy > float(view_h) + 60.0f) {
+				continue;
+			}
+			int ccx = 0, ccy = 0;
+			px_to_cell(static_cast<int>(ax), static_cast<int>(ay), ccx, ccy);
+			float const h_gnd = gnd_lp(ccx, ccy);
+			float const seed = TibGlow::Hash01(static_cast<uint32_t>(b.BX + 91), static_cast<uint32_t>(b.BY + 211));
+			float const beam_len = 220.0f + 85.0f * seed;
+			// Sheet lands on the dense Tiberium patch, starting sunward/up along the 3D ray.
+			float const ox = vx - ray_ux * (beam_len * 0.78f);
+			float const oy = vy - ray_uy * (beam_len * 0.78f);
+			float const top_h = h_gnd + 420.0f;
+			// Slight warm-emerald/cyan scatter tint over Tiberium crystal fields.
+			float const tib_r = (b.Species == 1) ? 0.65f : 0.78f;
+			float const tib_g = (b.Species == 1) ? 0.92f : 1.05f;
+			float const tib_b = (b.Species == 1) ? 1.15f : 0.68f;
+			SheetAnchor a;
+			a.X = ox;
+			a.Y = oy;
+			a.Len = beam_len;
+			a.HwTop = 20.0f + 10.0f * seed;
+			a.HwBot = a.HwTop * 1.85f;
+			a.Z0 = depth_bias - top_h * zpix;
+			a.Z1 = depth_bias - (h_gnd + 56.0f) * zpix;
+			a.R = beam_rgb[0] * 0.78f + tib_r * 0.22f;
+			a.G = beam_rgb[1] * 0.78f + tib_g * 0.22f;
+			a.B = beam_rgb[2] * 0.78f + tib_b * 0.22f;
+			a.A = base_alpha * std::clamp(0.75f + 0.55f * (level - 0.60f), 0.70f, 1.15f);
+			a.Seed = seed;
+			a.Score = level * 1000.0f + 20.0f * seed;
+			a.CX = ox + ray_ux * (a.Len * 0.5f);
+			a.CY = oy + ray_uy * (a.Len * 0.5f);
+			tib_cands.push_back(a);
+		}
+		std::sort(tib_cands.begin(), tib_cands.end(), [](SheetAnchor const & a, SheetAnchor const & b) {
+			return a.Score > b.Score;
+		});
+		int tib_count = 0;
+		for (SheetAnchor const & c : tib_cands) {
+			if (tib_count >= 7 || static_cast<int>(placed.size()) >= MAX_SHEETS) {
+				break;
+			}
+			if (too_close(c.CX, c.CY, 118.0f)) {
+				continue;
+			}
+			placed.push_back(c);
+			++tib_count;
+		}
+	}
+
+	// 3. Atmospheric dust gusts (world-anchored coarse grid, up to 5 sheets).
+	if (static_cast<int>(placed.size()) < MAX_SHEETS) {
+		int const step = 14;
+		int const gx0 = std::max(0, min_cx / step);
+		int const gy0 = std::max(0, min_cy / step);
+		int const gx1 = std::min((GPU_LIGHT_OCC_W - 1) / step, max_cx / step);
+		int const gy1 = std::min((GPU_LIGHT_OCC_H - 1) / step, max_cy / step);
+		int gust_count = 0;
+		for (int gy = gy0; gy <= gy1 && gust_count < 5 && static_cast<int>(placed.size()) < MAX_SHEETS; ++gy) {
+			for (int gx = gx0; gx <= gx1 && gust_count < 5 && static_cast<int>(placed.size()) < MAX_SHEETS; ++gx) {
+				float const h0 = TibGlow::Hash01(static_cast<uint32_t>(gx * 37 + 5), static_cast<uint32_t>(gy * 59 + 13));
+				if (h0 < 0.42f) {
+					continue;
+				}
+				float const h1 = TibGlow::Hash01(static_cast<uint32_t>(gx * 19 + 3), static_cast<uint32_t>(gy * 71 + 29));
+				float const h2 = TibGlow::Hash01(static_cast<uint32_t>(gx * 83 + 11), static_cast<uint32_t>(gy * 41 + 7));
+				float const gust_env = 0.55f + 0.45f * std::sin(game_s * 0.22f + h2 * 6.2831853f);
+				int const cx = std::clamp(gx * step + static_cast<int>(h1 * float(step)), 1, GPU_LIGHT_OCC_W - 2);
+				int const cy = std::clamp(gy * step + static_cast<int>(h2 * float(step)), 1, GPU_LIGHT_OCC_H - 2);
+				float const h_gnd = gnd_lp(cx, cy);
+				float const wx = (static_cast<float>(cx) + 0.5f) * 256.0f;
+				float const wy = (static_cast<float>(cy) + 0.5f) * 256.0f;
+				float const vx = (wx - wy) * (24.0f / 256.0f) - static_cast<float>(tac_x);
+				float const vy = (wx + wy) * (12.0f / 256.0f) - static_cast<float>(tac_y) - h_gnd * zpix;
+				if (vx < 40.0f || vx > float(view_w) - 40.0f || vy < 40.0f || vy > float(view_h) - 40.0f) {
+					continue;
+				}
+				float const beam_len = 220.0f + 90.0f * h1;
+				float const ox = vx - ray_ux * (beam_len * 0.65f);
+				float const oy = vy - ray_uy * (beam_len * 0.65f);
+				float const mcx = ox + ray_ux * (beam_len * 0.5f);
+				float const mcy = oy + ray_uy * (beam_len * 0.5f);
+				if (too_close(mcx, mcy, 130.0f)) {
+					continue;
+				}
+				SheetAnchor a;
+				a.X = ox;
+				a.Y = oy;
+				a.Len = beam_len;
+				a.HwTop = 22.0f + 10.0f * h2;
+				a.HwBot = a.HwTop * 1.90f;
+				a.Z0 = depth_bias - (h_gnd + 420.0f) * zpix;
+				a.Z1 = depth_bias - (h_gnd + 56.0f) * zpix;
+				a.R = beam_rgb[0];
+				a.G = beam_rgb[1];
+				a.B = beam_rgb[2];
+				a.A = base_alpha * 0.72f * gust_env;
+				a.Seed = h0;
+				a.Score = gust_env;
+				a.CX = mcx;
+				a.CY = mcy;
+				placed.push_back(a);
+				++gust_count;
+			}
+		}
+	}
+
+	// Submit all selected sheets as oriented volumetric quads on GPU_CFX_LIGHT with screen blend.
+	if (Viewdiag_Logging()) {
+		DebugString("[GODRAYS_B] sheets=%d ridges=%d base_alpha=%.3f vis=%.3f dust=%.3f dir=(%.3f,%.3f)\n",
+			static_cast<int>(placed.size()), ridge_count, base_alpha, vis, dust_density, ray_ux, ray_uy);
+	}
+	for (SheetAnchor const & s : placed) {
+		if (!GpuCfx_Can_Record(1)) {
+			break;
+		}
+		GpuCfxShape sh;
+		sh.List = GPU_CFX_LIGHT;
+		sh.Blend = GPU_CFX_SCREEN;
+		sh.Kind = GPU_CFX_GODRAY_SHEET;
+		sh.Seed = s.Seed;
+		sh.Age = 0.0f;
+		sh.Time = game_s;
+		sh.R = s.R;
+		sh.G = s.G;
+		sh.B = s.B;
+		sh.A = s.A;
+		sh.P[0] = s.Len;
+		sh.P[1] = s.HwTop;
+		sh.P[2] = s.HwBot;
+		sh.P[3] = 0.88f;	// Strong dust-streak contrast so sheets read as fine shafts, never flat cards.
+		sh.P[4] = 0.45f;	// Subtle airborne dust motes.
+		GpuCfx_Oriented(sh, s.X, s.Y, ray_ux, ray_uy, 0.0f, s.Len, s.HwBot, s.Z0, s.Z1);
+	}
+}
+
+/// <summary>
 /// Shades the records made until GpuSprite_Set_Sun_Shade(0) by the cliff, ridge or bridge shadow at the object's ground
 /// point (lift: leptons above its cell's ground it stands, a bridge deck's height on a deck); false when the sun shadows
 /// are off or the object stands in the sun.
 /// </summary>
-static bool Gpu_Sun_Shade_Begin(Coord const & at, float lift = 0.0f)
+bool Gpu_Sun_Shade_Begin(Coord const & at, float lift)
 {
 	if (!_SunShadow.On) {
 		return false;
@@ -4633,6 +5197,30 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 			_SunShadow = SunShadow::Make_State(Options.SunShading && _GpuLights && GpuLight_Get_Occluder_Texture(NULL), shadow_dark, shadow_stretch);
 			GpuTerrain_Set_Sun_Shadow(_SunShadow);
 			GpuSprite_Set_Cast_Shadows(_SunShadow.On);		// Structure shadows are drawn as cast shadows with it.
+
+			// Method A volumetric god rays (occluder-anchored air light, Options.GodRays=1|3 or [Benchmark] GodRays=1|3).
+			GpuGodRaysParams gr;
+			int const gr_mode = Gpu_GodRays_Mode();
+			if ((gr_mode & 1) != 0 && _GpuLights && GpuLight_Get_Occluder_Texture(NULL)) {
+				SunShadow::State const ray_sun = _SunShadow.On
+					? _SunShadow
+					: SunShadow::Make_State(true, 1.0f, std::max(shadow_stretch, 0.85f));
+				float vis = 0.0f, dust_density = 0.0f, angle_k = 1.0f;
+				Gpu_GodRays_Look(look, shadow_stretch, gr.BeamRgb, vis, dust_density, angle_k);
+				float const strength = 0.88f * dust_density * vis * angle_k * Viewdiag_God_Rays_Gain();
+				gr.Active = (strength > 0.002f);
+				gr.SunX = ray_sun.SunX;
+				gr.SunY = ray_sun.SunY;
+				gr.Tan = ray_sun.Tan;
+				gr.Stretch = shadow_stretch;
+				gr.Strength = strength;
+				gr.Clock = static_cast<float>(std::fmod(RenderInterp::Game_Seconds(), 100000.0));
+				if (Viewdiag_Logging()) {
+					DebugString("[GODRAYS_A] active=%d strength=%.3f vis=%.3f dust=%.3f stretch=%.2f sun=(%.3f,%.3f)\n",
+						gr.Active ? 1 : 0, strength, vis, dust_density, shadow_stretch, gr.SunX, gr.SunY);
+				}
+			}
+			GpuLight_Set_God_Rays(gr);
 		}
 	}
 
@@ -4876,7 +5464,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 		BuildPlan::Draw_Ground(*composite);	// Wall plans and waiting placements (buildplan.h).
 		PavePlan::Draw_Ground(*composite);	// The carried pavement's levelling and paint plan (paveplan.h).
 		RangeRing_Draw();	// Minimum / maximum range rings of selected artillery (rangering.h): GPU overlay lists only.
-		ZoneDraw_World();	// Sole Survivor's shrinking zone (zonedraw.h): GPU overlay lists only.
+		ZoneDraw_World(composite);	// Sole Survivor's shrinking zone (zonedraw.h): GPU overlay lists + Classic CPU fallback.
 		Video_Ui_Scope_Open();
 		Draw_Waypoints(false);
 		Draw_Rally_Points(false);
@@ -6316,64 +6904,58 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 							if (snap && want > 0.0f && track.Str[slot] < 0.005f) {
 								track.Str[slot] = want * std::max(pool_ease, 0.18f);
 							}
-
-							if (track.Str[slot] > 0.005f) {
-								Coord p(static_cast<int>(track.X[slot] + 0.5f), static_cast<int>(track.Y[slot] + 0.5f), static_cast<int>(track.Z[slot] + 0.5f));
-								if (_GpuLights) {
-									/*
-									 * Light pass: this pool as a ground disc cut to the lamp's beam (nothing
-									 * behind the lamp, nothing above the beam, nothing past where it stopped).
-									 */
-									Coord const ahead = Move_Coord(nose, aim, CELL_LEPTON);
-									float const dir_x = static_cast<float>(ahead.X - nose.X);
-									float const dir_y = static_cast<float>(ahead.Y - nose.Y);
-									float const len = std::max(1.0f, std::sqrt(dir_x * dir_x + dir_y * dir_y));
-									gl_ctx.Pool = true;
-									gl_ctx.Wash = wash;
-									gl_ctx.LampX = static_cast<float>(nose.X);
-									gl_ctx.LampY = static_cast<float>(nose.Y);
-									gl_ctx.LampZ = beam_lamp_z;
-									gl_ctx.Cut = track.Cut;
-									gl_ctx.DirX = dir_x / len;
-									gl_ctx.DirY = dir_y / len;
-									gl_ctx.Slope = beam_slope;
-									gl_ctx.Start = beam_start;
-								}
-								add_unit_glow(p, on_bridge, track.Reach[slot], 1.0f, slot == 0 ? 0.90f : 0.88f, slot == 0 ? 0.62f : 0.58f, track.Str[slot] * s);
-								gl_ctx = GpuGroundLightCtx();
-							}
 						}
 
-						/*
-						 * Headlight beams (prototype): a soft glow on the ground from under the lamps out to the near pool, so the
-						 * pool has its origin at the vehicle; it turns with the lamps. Nothing where the pool lies in shroud or fog.
-						 */
-						Coord const pool_at(static_cast<int>(track.X[0] + 0.5f), static_cast<int>(track.Y[0] + 0.5f), static_cast<int>(track.Z[0] + 0.5f));
-						if (beam_type && _GpuLights && Options.HeadlightBeams && GpuPost_Fx_Recording() && track.Str[0] > 0.005f
-							&& !Map.Is_Shrouded_Apparent(pool_at) && !Map.Is_Fogged_Apparent(pool_at)) {
-							float const level = HEADBEAM_PEAK * head_level * on * def->Strength * Dev_Look(DEVLOOK_VEHICLE_LIGHTS);
-							Coord lamp_at = nose;
-							lamp_at.Z = light_ground_z(origin, on_bridge);
-							// One soft glow for both lamps of a pair, as wide again as they stand apart.
-							float const half = track.Reach[0] * HEADBEAM_HALF_WIDTH + (lamp.Pair ? lamp.Side : 0.0f);
-							int const length = ::Distance(lamp_at, pool_at);
-							Coord apex = Move_Coord(lamp_at, aim.Right_180(), static_cast<int>(HEADBEAM_BACK * static_cast<float>(length)));
-							apex.Z = lamp_at.Z;
-							Coord const l = Move_Coord(pool_at, aim.Left_90(), static_cast<int>(half));
-							Coord const r = Move_Coord(pool_at, aim.Right_90(), static_cast<int>(half));
-							// A point off the view still projects; the glow is clipped by the view itself.
-							Point2D ap, lp, rp;
-							Coord_To_Pixel(apex, ap);
-							Coord_To_Pixel(l, lp);
-							Coord_To_Pixel(r, rp);
-							auto depth = [](int z, Point2D const & at) {
-								return static_cast<float>(-Tactical::Z_Lepton_To_Pixel(z + HEADBEAM_DEPTH_LIFT)) + 32768.0f - static_cast<float>(at.Y);
-							};
-							GpuPost_Fx_Soft_Cone(GPU_FX_LIGHT, GPU_FX_ADD,
-								static_cast<float>(ap.X) + 0.5f, static_cast<float>(ap.Y) + 0.5f,
-								static_cast<float>(lp.X) + 0.5f, static_cast<float>(lp.Y) + 0.5f,
-								static_cast<float>(rp.X) + 0.5f, static_cast<float>(rp.Y) + 0.5f,
-								1.0f, 0.93f, 0.72f, level, HEADBEAM_BACK / (1.0f + HEADBEAM_BACK), depth(apex.Z, ap), depth(l.Z, lp), depth(r.Z, rp));
+						if (_GpuLights) {
+							/*
+							 * Unified terrain-projected tapered headlight beam (fs_worldlight.sc GPU_LIGHT_POOL):
+							 * evaluated at smooth_p with full Shadow(face_p, lamp) cliff/wall/structure occlusion,
+							 * terrain normal relief, and water/wet glints. Replaces both the discrete 2-disc pools
+							 * and the depth-lifted screen-space GpuPost_Fx_Soft_Cone triangle overlay.
+							 */
+							float const str0 = track.Str[0];
+							float const str1 = track.Str[1];
+							float const peak_str = std::max(str0, str1);
+							if (peak_str > 0.005f) {
+								Coord const ahead = Move_Coord(nose, aim, CELL_LEPTON);
+								float const dir_x = static_cast<float>(ahead.X - nose.X);
+								float const dir_y = static_cast<float>(ahead.Y - nose.Y);
+								float const dlen = std::max(1.0f, std::sqrt(dir_x * dir_x + dir_y * dir_y));
+								float const ux = dir_x / dlen;
+								float const uy = dir_y / dlen;
+								float const near_end = std::max(0.0f, (track.X[0] - static_cast<float>(nose.X)) * ux + (track.Y[0] - static_cast<float>(nose.Y)) * uy) + track.Reach[0] * 0.85f;
+								float const far_end = (str1 > 0.005f)
+									? (std::max(0.0f, (track.X[1] - static_cast<float>(nose.X)) * ux + (track.Y[1] - static_cast<float>(nose.Y)) * uy) + track.Reach[1] * 0.90f)
+									: near_end;
+								float const beam_reach = std::clamp(std::max(near_end, far_end), 160.0f, 1500.0f);
+								float const w0 = std::max(36.0f, (lamp.Pair ? lamp.Side * 1.35f : static_cast<float>(def->HeadHalf) * 1.1f) + 28.0f);
+								float const ref_dist = std::max(static_cast<float>(pool1_dist - head_fwd), 160.0f);
+								float const spread = std::clamp((track.Reach[0] * 0.68f) / ref_dist, 0.22f, 0.56f);
+								float const beam_gain = (beam_type && Options.HeadlightBeams) ? 1.28f : 1.05f;
+								Coord mid = Move_Coord(nose, aim, static_cast<int>(beam_reach * 0.5f + 0.5f));
+								mid.Z = static_cast<int>(track.Z[0] + 0.5f);
+								gl_ctx.Pool = true;
+								gl_ctx.Wash = wash;
+								gl_ctx.LampX = static_cast<float>(nose.X);
+								gl_ctx.LampY = static_cast<float>(nose.Y);
+								gl_ctx.LampZ = beam_lamp_z;
+								gl_ctx.Cut = track.Cut;
+								gl_ctx.DirX = ux;
+								gl_ctx.DirY = uy;
+								gl_ctx.Slope = beam_slope;
+								gl_ctx.Start = (beam_type && Options.HeadlightBeams) ? std::min(beam_start, 36.0f) : beam_start;
+								gl_ctx.BeamW0 = w0;
+								gl_ctx.BeamSpread = spread;
+								add_unit_glow(mid, on_bridge, beam_reach, 1.0f, 0.92f, 0.68f, std::min(1.0f, peak_str * beam_gain * s));
+								gl_ctx = GpuGroundLightCtx();
+							}
+						} else {
+							for (int slot = 0; slot < 2; slot++) {
+								if (track.Str[slot] > 0.005f) {
+									Coord p(static_cast<int>(track.X[slot] + 0.5f), static_cast<int>(track.Y[slot] + 0.5f), static_cast<int>(track.Z[slot] + 0.5f));
+									add_unit_glow(p, on_bridge, track.Reach[slot], 1.0f, slot == 0 ? 0.90f : 0.88f, slot == 0 ? 0.62f : 0.58f, track.Str[slot] * s);
+								}
+							}
 						}
 						track.Init = true;
 					}
@@ -6612,7 +7194,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 		 * An observer commands nothing, but sees every side's attacks: each attacker on the
 		 * field draws its line to its target in its owner's colour.
 		 */
-		if (Session.Type != GAME_NORMAL && PlayerPtr != NULL && PlayerPtr->IsObserver) {
+		if (Session.Type != GAME_NORMAL && PlayerPtr != NULL && Observer_View_Spectating()) {
 			for (i = 0; i < Technos.Count(); i++) {
 				Technos[i]->Draw_Observer_Attack_Line();
 			}
@@ -7397,6 +7979,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 				CliffFX::Add_Lights();		// Cliff collapse flash (cliffcollapse.h).
 				CollapseFX::Add_Lights();	// Vehicle destruction flashes (collapsefx.h).
 				prof_fx_lights.Stop(FrameProf::S_Ll_Fx);
+				Gpu_Emit_GodRay_Sheets(TacPixelX, TacPixelY, TacticalRect.Width, TacticalRect.Height, _GpuHazeSources);
 				_GpuSpillPeak = std::max(_GpuSpillPeak, _GpuSpillCount);
 				_GpuGlowPeak = std::max(_GpuGlowPeak, _GlowCount);
 				{
@@ -10379,7 +10962,11 @@ void Tactical::Draw_Objects(bool forced)
 					Coord const ac_coord = anim->Render_Coord();
 					Cell const ac = ac_coord.As_Cell();
 					if (Map.Is_Valid(ac)) {
-						sun_shade = Gpu_Sun_Shade_Begin_Level(ac_coord, static_cast<int>(Map[ac].Height) - 2);
+						char const * const aname = anim->Class->Name();
+						bool const is_tuntop = (aname != NULL) && (_stricmp(aname, "TUNTOP01") == 0 || _stricmp(aname, "TUNTOP02") == 0
+							|| _stricmp(aname, "TUNTOP03") == 0 || _stricmp(aname, "TUNTOP04") == 0);
+						int const shade_lvl = is_tuntop ? static_cast<int>(Map[ac].Height) : (static_cast<int>(Map[ac].Height) - 2);
+						sun_shade = Gpu_Sun_Shade_Begin_Level(ac_coord, shade_lvl);
 					}
 				}
 				int const vd_before = Viewdiag_Records();
@@ -10663,6 +11250,7 @@ void Tactical::Draw_Buildings(bool forced, Rect const & area, Rect const & clipr
 				bool const weathering = Gpu_Weathering_Begin(obj);	// Temporary weathering (render only).
 				bool const glow = Gpu_Glow_Begin(obj);
 				bool const damage = DamageFX::Begin(obj);
+				bool const sun_shade = Gpu_Sun_Shade_Begin(obj->Center_Coord());
 				int const vd_before = Viewdiag_Records();
 				GpuSprite_Cast_Shadow_Begin();		// The body's shadow frame is drawn as a cast shadow.
 				bool const vd_ret = obj->Render(clip, forced, false);
@@ -10670,6 +11258,9 @@ void Tactical::Draw_Buildings(bool forced, Rect const & area, Rect const & clipr
 				Viewdiag_Event(obj, "DB:ret", vd_ret ? 1 : 0);
 				Viewdiag_Describe(obj, "DB", vd_before);
 				Viewdiag_Event(obj, "DB:recs", Viewdiag_Records() - vd_before);
+				if (sun_shade) {
+					GpuSprite_Set_Sun_Shade(0.0f);
+				}
 				DamageFX::End(damage);
 				Gpu_Glow_End(glow);
 				Gpu_Weathering_End(weathering);

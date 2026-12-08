@@ -104,7 +104,7 @@ namespace ShaderFxLook {
 		static constexpr float BOLT_ION_CORE_PX = 1.38f;
 		static constexpr float BOLT_GLOW_PX = 5.5f;
 		static constexpr float BOLT_ION_GLOW_PX = 16.0f;
-		static constexpr float BOLT_JAG_PX = 4.2f;
+		static constexpr float BOLT_JAG_PX = 5.4f;
 		static constexpr float BOLT_ION_JAG_PX = 5.2f;
 		static constexpr float BOLT_HOLD = 0.25f;
 		static constexpr float BOLT_STRENGTH = 0.72f;				// Non-damaging weather lightning.
@@ -115,7 +115,7 @@ namespace ShaderFxLook {
 		static constexpr float BOLT_ION_REACH_LEPTONS = 1320.0f;
 		static constexpr float BOLT_SKY_LIGHT = 0.25f;			// Share of the strike light on every 12th segment.
 		static constexpr unsigned BOLT_SKY_LIGHT_EVERY = 12;
-		static constexpr unsigned BOLT_FORK_EVERY = 7;			// About one segment in this many above strike throws a fork ...
+		static constexpr unsigned BOLT_FORK_EVERY = 5;			// About one segment in this many above strike throws a fork ...
 		static constexpr unsigned BOLT_ION_FORK_EVERY = 5;		// ... more frequently on ion bolts ...
 		static constexpr float BOLT_FORK_LEN_PX = 27.0f;		// ... major branch step length, px ...
 		static constexpr float BOLT_ION_FORK_LEN_PX = 36.0f;	// ... extended for ion strikes ...
@@ -764,8 +764,8 @@ namespace ShaderFxLook {
 		static constexpr float TRAIL_A = 0.45f;
 		static constexpr int BALL_ARCS = 3;					// Arcs crawling from the ball.
 		static constexpr float BALL_ARC_PX = 13.0f;
-		static constexpr float ARC_STEP_HZ = 20.0f;			// The arcs are redrawn this often.
-		static constexpr float ARC_CORE_PX = 0.7f, ARC_GLOW_PX = 2.0f, ARC_FLICKER = 0.8f;
+		static constexpr float ARC_STEP_HZ = 30.0f;			// The arcs are redrawn this often.
+		static constexpr float ARC_CORE_PX = 0.44f, ARC_GLOW_PX = 0.95f, ARC_FLICKER = 0.8f;
 		static constexpr float ARC_A = 0.9f;
 		static constexpr float R = 0.62f, G = 0.82f, B = 1.0f;
 		static constexpr float GROUND_GLOW_PX = 46.0f;		// Moving glow on the ground under the ball (flattened 2:1).
@@ -780,9 +780,9 @@ namespace ShaderFxLook {
 		static constexpr float FLASH_STRENGTH = 0.9f;
 		static constexpr int MAX_STUNNED = 192;				// Stunned objects given arcs a frame.
 		static constexpr int STUN_ARCS = 2;					// Arc bursts per stunned object.
-		static constexpr float STUN_ARC_PX = 15.0f;			// Arc reach for a unit; buildings scale with their size.
+		static constexpr float STUN_ARC_PX = 8.0f;			// Arc reach for a unit; buildings scale with their size.
 		static constexpr float STUN_KEEP = 0.65f;			// Share of arc steps that show an arc (they flicker in and out).
-		static constexpr float JAG_PX = 4.0f;
+		static constexpr float JAG_PX = 2.4f;
 	}
 	// Meteor storms (anims with IsMeteor: METLARGE / METSMALL from the shower action, METEOR01 / METEOR02 voxels from the impact action). Times in game frames, sizes in view pixels at native 4K.
 	namespace Meteor {

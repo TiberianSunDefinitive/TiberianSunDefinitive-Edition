@@ -154,6 +154,44 @@ void Test_Anim_Classification(void)
 		"TREESPRD classifies as blossom tree glowing spore burst");
 	Check(Classify_Anim("VEINATAC", nullptr).Kind == ANIM_REP_VEIN_ATTACK,
 		"VEINATAC classifies as toxic vein spore/tendril cloud");
+
+	// Weapon/warhead fireball explosions (tiered by blast radius).
+	char const * const fireballs[] = {
+		"EXPLOSML", "EXPLOMED", "EXPLOLRG",
+		"TWLT026", "TWLT036", "TWLT050", "TWLT070", "TWLT070T", "TWLT100", "TWLT100I",
+		"S_BRNL20", "S_BRNL30", "S_BRNL40", "S_BRNL58", "DEFD_EXP"
+	};
+	for (char const * name : fireballs) {
+		AnimClassification const c = Classify_Anim(name, nullptr);
+		Check(c.Kind == ANIM_REP_EXPLOSION_FIREBALL && c.SubKind >= 20 && c.SubKind <= 100, name);
+	}
+	Check(Classify_Anim("TWLT026", nullptr).SubKind < Classify_Anim("TWLT050", nullptr).SubKind
+		&& Classify_Anim("TWLT050", nullptr).SubKind < Classify_Anim("TWLT100", nullptr).SubKind,
+		"Fireball blast tiers scale monotonically from TWLT026 to TWLT100");
+
+	// Concussive billowing smoke/dirt bursts (including Juggernaut ARTYHE).
+	char const * const smoke_bursts[] = {
+		"XGRYSML1", "XGRYSML2", "XGRYMED1", "XGRYMED2", "ARTYHE",
+		"S_TUMU22", "S_TUMU30", "S_TUMU42", "S_TUMU60",
+		"S_BANG16", "S_BANG24", "S_BANG34", "S_BANG48", "DIRTEXPL"
+	};
+	for (char const * name : smoke_bursts) {
+		AnimClassification const c = Classify_Anim(name, nullptr);
+		Check(c.Kind == ANIM_REP_EXPLOSION_SMOKE_PUFF && (c.SubKind & 0x7Fu) >= 16, name);
+	}
+	Check(Classify_Anim("ARTYHE", "XGRYMED1").Kind == ANIM_REP_EXPLOSION_SMOKE_PUFF,
+		"Juggernaut ARTYHE (with Image=XGRYMED1) classifies as concussive smoke burst");
+
+	// AP/kinetic impact sparks.
+	char const * const sparks[] = { "S_CLSN16", "S_CLSN22", "S_CLSN30", "S_CLSN42", "S_CLSN58" };
+	for (char const * name : sparks) {
+		AnimClassification const c = Classify_Anim(name, nullptr);
+		Check(c.Kind == ANIM_REP_EXPLOSION_SPARK && c.SubKind >= 16, name);
+	}
+
+	// Toxic-lime chemical splash.
+	Check(Classify_Anim("CHEMSPLT", nullptr).Kind == ANIM_REP_CHEM_SPLASH,
+		"CHEMSPLT classifies as procedural toxic-lime splash spray");
 }
 
 void Test_Fallback_And_DevLook_Gating(void)
@@ -178,6 +216,11 @@ void Test_Fallback_And_DevLook_Gating(void)
 		"TWINKLE, TREESPRD, VEINATAC gate on DEVLOOK_TIBERIUM");
 	Check(Dev_Slider_For_Anim(ANIM_REP_FIRESTORM_CURTAIN) == SLIDER_FIRE,
 		"Firestorm barrier sprite suppression gates on DEVLOOK_FIRE");
+	Check(Dev_Slider_For_Anim(ANIM_REP_EXPLOSION_FIREBALL) == SLIDER_COMBAT
+		&& Dev_Slider_For_Anim(ANIM_REP_EXPLOSION_SMOKE_PUFF) == SLIDER_COMBAT
+		&& Dev_Slider_For_Anim(ANIM_REP_EXPLOSION_SPARK) == SLIDER_COMBAT
+		&& Dev_Slider_For_Anim(ANIM_REP_CHEM_SPLASH) == SLIDER_COMBAT,
+		"Procedural explosion, spark and chem splash replacements gate on DEVLOOK_COMBAT");
 }
 
 void Test_Strict_Game_Time_And_Spark_Math(void)

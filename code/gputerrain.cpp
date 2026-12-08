@@ -1847,10 +1847,10 @@ static int Lat_Families(LatFamily * out, int max, bool snow)
 }
 
 
-/// The families (a bit each, 1 << group) whose pieces are painted as wide soft fades: none, so snow rock and grey ground blend cleanly too.
-static unsigned Lat_Painted(bool /*snow*/)
+/// The families (a bit each, 1 << group) whose pieces are painted as wide soft fades: snow rock and grey ground keep Westwood's snow-dusted flat transitions while slopes still blend from s_latWide.
+static unsigned Lat_Painted(bool snow)
 {
-	return 0u;
+	return snow ? ((1u << LatBlend::SAND) | (1u << LatBlend::GREEN)) : 0u;
 }
 
 
@@ -1940,7 +1940,7 @@ static int Lat_Tile_Group(IsometricTileTypeClass const * tile, int subtile, bool
 	}
 	int const sb = tile->TileSetBaseID;
 	auto in_set = [sb](IsometricTileType t) { return t != ISOTILE_INVALID && sb == int(t); };
-	if (open && (in_set(IsometricTileTypeClass::ClearTile) || in_set(IsometricTileTypeClass::RoughGround))) {
+	if (open && in_set(IsometricTileTypeClass::ClearTile)) {
 		return LatBlend::CLEAR;
 	}
 	if (snow && land == LAND_ICE && (in_set(IsometricTileTypeClass::Ice1Set) || in_set(IsometricTileTypeClass::Ice2Set) || in_set(IsometricTileTypeClass::Ice3Set))) {
@@ -4934,6 +4934,49 @@ static bool Ensure_Tile_In_Atlas(bool is_extra, IsoTileRecord const * record, Ti
 	if (!is_extra) {
 		uint8_t const * zsrc = record->IsHasZData ? (base + record->ZDataOffset) : nullptr;
 		GpuTerrain_Unpack_Diamond_Index_Z(reinterpret_cast<uint8_t const *>(record + 1), zsrc, _UploadScratch.data());
+		// Heal stray index-0 holes inside opaque stock diamonds (e.g. Cliff36.SNO#1, Rough10.SNO#4, Rough09.SNO#13).
+		if (w == TILE_W && h == TILE_H) {
+			uint8_t * const rg = _UploadScratch.data();
+			int zero_count = 0;
+			for (int ry = 0; ry < TILE_H; ++ry) {
+				int const hs = LatBlend::Half_Span(ry);
+				for (int rx = TILE_W / 2 - hs; rx < TILE_W / 2 + hs; ++rx) {
+					if (rg[(size_t(ry) * size_t(TILE_W) + size_t(rx)) * 2u] == 0) {
+						++zero_count;
+					}
+				}
+			}
+			if (zero_count > 0 && zero_count <= 32) {
+				static int const dx8[8] = { -1, 1, 0, 0, -1, 1, -1, 1 };
+				static int const dy8[8] = { 0, 0, -1, 1, -1, -1, 1, 1 };
+				uint8_t orig[TILE_W * TILE_H * 2];
+				std::copy(rg, rg + sizeof(orig), orig);
+				for (int ry = 0; ry < TILE_H; ++ry) {
+					int const hs = LatBlend::Half_Span(ry);
+					for (int rx = TILE_W / 2 - hs; rx < TILE_W / 2 + hs; ++rx) {
+						size_t const off = (size_t(ry) * size_t(TILE_W) + size_t(rx)) * 2u;
+						if (orig[off] != 0) {
+							continue;
+						}
+						for (int d = 0; d < 8; ++d) {
+							int const nx = rx + dx8[d];
+							int const ny = ry + dy8[d];
+							if (!LatBlend::In_Diamond(nx, ny)) {
+								continue;
+							}
+							size_t const noff = (size_t(ny) * size_t(TILE_W) + size_t(nx)) * 2u;
+							if (orig[noff] != 0) {
+								rg[off] = orig[noff];
+								if (rg[off + 1u] == 0) {
+									rg[off + 1u] = orig[noff + 1u];
+								}
+								break;
+							}
+						}
+					}
+				}
+			}
+		}
 	} else {
 		uint8_t const * zsrc = nullptr;
 		if (record->IsHasZData) {
@@ -5845,7 +5888,7 @@ static int Lat_Stand_In(CellClass const & cc, bool snow, unsigned & looks)
 		for (int tile : tiles) {
 			if (tile >= 0 && tile < IsometricTileTypes.Count()) {
 				int const g = Lat_Tile_Group(IsometricTileTypes[tile], 0, snow);
-				if (g > LatBlend::CLEAR && (Lat_Painted(snow) >> g & 1u) == 0) {
+				if (g > LatBlend::CLEAR) {
 					looks |= 1u << g;
 				}
 			}
@@ -5871,13 +5914,9 @@ static int Lat_Stand_In(CellClass const & cc, bool snow, unsigned & looks)
 	}
 	uint8_t idx[LatBlend::TILE_W * LatBlend::TILE_H];
 	Lat_Record_Indices(record, idx);
-	unsigned const painted = Lat_Painted(snow);
 	LatFamily fam[LatBlend::GROUP_COUNT];
 	int const n = Lat_Families(fam, LatBlend::GROUP_COUNT, snow);
 	for (int i = 0; i < n; ++i) {
-		if ((painted >> fam[i].Group & 1u) != 0) {
-			continue;
-		}
 		float const * const scores = Lat_Scores(fam[i].Group, snow);
 		if (scores != nullptr && LatBlend::Tile_Share(idx, scores) >= LatBlend::STAND_IN_SHARE) {
 			looks |= 1u << fam[i].Group;
@@ -6163,8 +6202,46 @@ static IsoTileRecord const * Flat_Tile_Record(CellClass * cellptr)
 	return record;
 }
 
+static bool Cell_Has_Extra_ReadOnly(CellClass const & cc)
+{
+	if (cc.Elevation > 2) {
+		return true;
+	}
+	if (cc.ITType == ISOTILE_NONE || int(cc.ITType) < 0 || int(cc.ITType) >= IsometricTileTypes.Count()) {
+		return false;
+	}
+	IsometricTileTypeClass const * const it = IsometricTileTypes[int(cc.ITType)];
+	if (it == nullptr || it->ImageData == nullptr) {
+		return false;
+	}
+	IsoTileSet const * const set = static_cast<IsoTileSet const *>(it->ImageData);
+	IsoTileRecord const * const rec = set->Fetch_Record_Pointer(cc.SubTile);
+	return rec != nullptr && rec->IsHasExtraData != 0;
+}
+
+static bool Cell_Is_Tunnel_ReadOnly(CellClass const & cc)
+{
+	if (cc.Has_Tunnel() || cc.Land_Type() == LAND_TUNNEL) {
+		return true;
+	}
+	if (cc.ITType != ISOTILE_NONE && int(cc.ITType) >= 0 && int(cc.ITType) < IsometricTileTypes.Count()) {
+		IsometricTileTypeClass const * const it = IsometricTileTypes[int(cc.ITType)];
+		if (it != nullptr) {
+			int const sb = it->TileSetBaseID;
+			auto in_set = [sb](IsometricTileType t) { return t != ISOTILE_INVALID && sb == int(t); };
+			if (in_set(IsometricTileTypeClass::Tunnels) || in_set(IsometricTileTypeClass::TrackTunnels)
+				|| in_set(IsometricTileTypeClass::DirtTunnels) || in_set(IsometricTileTypeClass::DirtTrackTunnels)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 /*
- * Does Note_Cliff_Backfill act on the cell: SUNK, both upper neighbours stand far enough above it; RAISED, every
+ * Does Note_Cliff_Backfill act on the cell: SUNK, both upper neighbours stand far enough above it, OR this cell is
+ * flat/unramped/non-extra/non-tunnel with an uncovered drop from either flat upper neighbour (healing 1-level bare
+ * map drops like Stormy Valley (99, 142) and single-sided cliff gaps like (96, 119) / (64, 64..67)); RAISED, every
  * side neighbour on the map stands far enough below it (the two in front must be on the map); NONE otherwise.
  * A neighbour counts as on the map only when it is in the radar rectangle and allocated (Map.Is_Valid): Map[]
  * of a cell that is not allocated writes the shared scratch cell, and this runs on worker bands through
@@ -6174,16 +6251,30 @@ static int Cliff_Backfill_Kind(Cell const & cell)
 {
 	CellClass const & own = Map[cell];
 	Cell const up[2] = { Cell(cell.X - 1, cell.Y), Cell(cell.X, cell.Y - 1) };
-	bool sunk = true;
-	for (Cell const & c : up) {
-		if (!Map.In_Radar(c) || !Map.Is_Valid(c) || (!_SoftEdge && !Map.In_Local_Radar(c, false))
-			|| Map[c].Height < own.Height + BACKFILL_MIN_STEP) {
-			sunk = false;
-			break;
+	bool up_ok[2] = { false, false };
+	int up_diff[2] = { 0, 0 };
+	for (int i = 0; i < 2; ++i) {
+		if (Map.In_Radar(up[i]) && Map.Is_Valid(up[i]) && (_SoftEdge || Map.In_Local_Radar(up[i], false))) {
+			up_ok[i] = true;
+			up_diff[i] = int(Map[up[i]].Height) - int(own.Height);
 		}
 	}
-	if (sunk) {
+	if (up_ok[0] && up_ok[1] && up_diff[0] >= BACKFILL_MIN_STEP && up_diff[1] >= BACKFILL_MIN_STEP) {
 		return BACKFILL_SUNK;
+	}
+	if (own.Ramp == RAMP_NONE && !Cell_Has_Extra_ReadOnly(own) && !Cell_Is_Tunnel_ReadOnly(own)) {
+		for (int i = 0; i < 2; ++i) {
+			if (!up_ok[i] || up_diff[i] < 1) {
+				continue;
+			}
+			CellClass const & n = Map[up[i]];
+			if (n.Ramp != RAMP_NONE || Cell_Is_Tunnel_ReadOnly(n)) {
+				continue;
+			}
+			if (up_diff[i] >= BACKFILL_MIN_STEP || !Cell_Has_Extra_ReadOnly(n)) {
+				return BACKFILL_SUNK;
+			}
+		}
 	}
 	// The two in front first: most cells end the test at the first read.
 	Cell const side[4] = { Cell(cell.X + 1, cell.Y), Cell(cell.X, cell.Y + 1), Cell(cell.X - 1, cell.Y), Cell(cell.X, cell.Y - 1) };
@@ -6212,14 +6303,35 @@ static void Note_Cliff_Backfill(Cell const & cell, Point2D const & pixel, bool s
 	if (kind == BACKFILL_NONE) {
 		return;
 	}
+	CellClass const & own = Map[cell];
 	// The cells whose flat tile may fill the hole, in the order tried: the higher upper neighbour first, or the side neighbours, those in front first.
 	Cell from[4];
 	int count = 0;
+	int target_h = -1;
 	if (kind == BACKFILL_SUNK) {
 		Cell const up[2] = { Cell(cell.X - 1, cell.Y), Cell(cell.X, cell.Y - 1) };
-		int const pick = (Map[up[1]].Height > Map[up[0]].Height) ? 1 : 0;
-		from[count++] = up[pick];
-		from[count++] = up[pick ^ 1];
+		bool ok[2] = { false, false };
+		int h[2] = { -1, -1 };
+		for (int i = 0; i < 2; ++i) {
+			if (Map.In_Radar(up[i]) && Map.Is_Valid(up[i]) && (_SoftEdge || Map.In_Local_Radar(up[i], false))
+				&& Map[up[i]].Height > own.Height) {
+				ok[i] = true;
+				h[i] = int(Map[up[i]].Height);
+			}
+		}
+		int const pick = (ok[1] && (!ok[0] || h[1] > h[0])) ? 1 : 0;
+		if (ok[pick]) {
+			from[count++] = up[pick];
+			target_h = h[pick];
+		}
+		if (ok[pick ^ 1]) {
+			from[count++] = up[pick ^ 1];
+		}
+		Cell const diag(cell.X - 1, cell.Y - 1);
+		if (target_h > int(own.Height) && Map.In_Radar(diag) && Map.Is_Valid(diag)
+			&& (_SoftEdge || Map.In_Local_Radar(diag, false)) && int(Map[diag].Height) == target_h) {
+			from[count++] = diag;
+		}
 	} else {
 		Cell const side[4] = { Cell(cell.X + 1, cell.Y), Cell(cell.X, cell.Y + 1), Cell(cell.X - 1, cell.Y), Cell(cell.X, cell.Y - 1) };
 		for (Cell const & c : side) {
@@ -6240,7 +6352,7 @@ static void Note_Cliff_Backfill(Cell const & cell, Point2D const & pixel, bool s
 		int const slot = _CellLightOn ? _CellLightSlot : Get_Drawer_Slot(src->Drawer);
 		TileCacheEntry entry;
 		if (slot < 0 || !Ensure_Tile_In_Atlas(false, record, entry)) {
-			return;
+			continue;
 		}
 		if (_CellLightOn) {
 			Cell_Light_Note(*src);
@@ -6257,20 +6369,24 @@ static void Note_Cliff_Backfill(Cell const & cell, Point2D const & pixel, bool s
 				surface += GpuGroundLook::KIND_FIRST + float(gclass);
 			}
 		}
-		float const y = float(pixel.Y - LEVEL_PIXEL_H_1 * src->Height);
-		TerrainInstance inst = {
-			float(pixel.X), y, float(TILE_W), float(TILE_H),
-			float(entry.X), float(entry.Y),
-			float((slot % LUT_SLOTS_PER_ROW) * LUT_SLOT_W), float((slot / LUT_SLOTS_PER_ROW) * LUT_ROWS_PER_SLOT),
-			0.0f, float(GpuTerrain_Compute_Shade(_CellLightGpu ? Cell_Gpu_Lighting(*src) : src->TileBrightness)),
-			TERRAIN_FLAG_LIFT * float(std::clamp(int(src->Height), 0, 30)) + TERRAIN_FLAG_OWNER_INSIDE,
-			surface
-		};
-		if (_BackfillInstances.empty() && _Stats.FirstBackfillX < 0) {
-			_Stats.FirstBackfillX = cell.X;
-			_Stats.FirstBackfillY = cell.Y;
+		int const top_h = (kind == BACKFILL_SUNK && target_h > int(own.Height)) ? target_h : int(src->Height);
+		int const end_h = (kind == BACKFILL_SUNK) ? (int(own.Height) + 1) : top_h;
+		for (int h = top_h; h >= end_h; h -= 2) {
+			float const y = float(pixel.Y - LEVEL_PIXEL_H_1 * h);
+			TerrainInstance inst = {
+				float(pixel.X), y, float(TILE_W), float(TILE_H),
+				float(entry.X), float(entry.Y),
+				float((slot % LUT_SLOTS_PER_ROW) * LUT_SLOT_W), float((slot / LUT_SLOTS_PER_ROW) * LUT_ROWS_PER_SLOT),
+				0.0f, float(GpuTerrain_Compute_Shade(_CellLightGpu ? Cell_Gpu_Lighting(*src) : src->TileBrightness)),
+				TERRAIN_FLAG_LIFT * float(std::clamp(h, 0, 30)) + TERRAIN_FLAG_OWNER_INSIDE,
+				surface
+			};
+			if (_BackfillInstances.empty() && _Stats.FirstBackfillX < 0) {
+				_Stats.FirstBackfillX = cell.X;
+				_Stats.FirstBackfillY = cell.Y;
+			}
+			_BackfillInstances.push_back(inst);
 		}
-		_BackfillInstances.push_back(inst);
 		return;
 	}
 }
@@ -9307,9 +9423,14 @@ void GpuTerrain_Submit_Shadow(uint16_t view_light, uint16_t view_world, uint16_t
 		for (int i = 0; i < _LatTuneCount; ++i) {
 			lat_params[1 + i] = _LatTune[i];
 		}
-		// Painted families (the snow theatre): the cells of groups 2 and 4 keep their art, and no family keeps a share of its painted outline.
-		if (Lat_Painted(_TibSnow) != 0u) {
-			std::fill(lat_params + 16, lat_params + 21, 0.0f);
+		// Painted families (the snow theatre): only painted groups zero their outline detail share; non-painted families keep DETAIL.
+		unsigned const painted = Lat_Painted(_TibSnow);
+		if (painted != 0u) {
+			for (int f = 0; f < 5; ++f) {
+				if ((painted >> (f + LatBlend::SAND) & 1u) != 0u) {
+					lat_params[16 + f] = 0.0f;
+				}
+			}
 			lat_params[23] = 1.0f;
 		}
 		// u_latTone [7]: the drift of clear, sand and rough ground (times the bench's drift factor).

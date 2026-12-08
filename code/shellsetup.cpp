@@ -353,6 +353,9 @@ class SkirmishScreenClass : public ShellScreenClass
 
 		void Build_Visible(void);
 		bool Matches_Filter(int index) const;
+		bool Is_Sole_Survivor_Active(void) const;
+		int Next_Sole_Survivor_Mode(int current, int step) const;
+		int Gen_Slider_Max(int slider) const;
 		int Map_Count(int index);
 		int Map_Max(void);
 		int Table_Seats(void) const;
@@ -378,6 +381,7 @@ class SkirmishScreenClass : public ShellScreenClass
 
 		std::vector<int> Houses;
 		SlotType Slots[SLOT_COUNT];
+		bool SoleSurvivorMode;	// Entered from the dedicated Sole Survivor top-level menu item.
 		bool Observing;		// The local seat watches the computers play; it takes no seat on the map.
 		std::vector<int> MapCounts;
 		int CountCursor;
@@ -443,10 +447,13 @@ class SkirmishScreenClass : public ShellScreenClass
 
 // The map picked last time, so returning to the screen lands on it again.
 std::string LastSkirmishMap;
+std::string LastSoleSurvivorMap;
+bool SoleSurvivorEntry = false;
 
 
 SkirmishScreenClass::SkirmishScreenClass(void) :
 	Houses(),
+	SoleSurvivorMode(SoleSurvivorEntry),
 	Observing(false),
 	MapCounts(),
 	CountCursor(0),
@@ -503,14 +510,15 @@ SkirmishScreenClass::SkirmishScreenClass(void) :
 	int human_color = PlayerColors::Is_Valid(Session.PrefColor) ? Session.PrefColor : 0;
 	Slots[0] = {SLOT_HUMAN, human_side, human_color, -1, 0};
 
-	// Three medium computers on the other sides, as the dialog sets up. The first seats take the
-	// game's eight colours after the player's, the rest the added ones.
+	// Three medium computers on the other sides, as the dialog sets up (seven in Sole Survivor for an 8-player start).
+	// The first seats take the game's eight colours after the player's, the rest the added ones.
+	int const default_bots = SoleSurvivorMode ? 7 : 3;
 	bool given[PlayerColors::COUNT] = {};
 	given[human_color] = true;
 	for (int slot = 1; slot < SLOT_COUNT; slot++) {
 		int i = slot - 1;
 		SlotType & entry = Slots[slot];
-		entry.Status = i < 3 ? DIFF_NORMAL : SLOT_CLOSED;
+		entry.Status = i < default_bots ? DIFF_NORMAL : SLOT_CLOSED;
 		entry.Side = Houses.empty() ? -1 : Houses[i % Houses.size()];
 		int color = human_color < PlayerColors::DRAWN ? (human_color + 1 + i) % PlayerColors::DRAWN : -1;
 		if (color < 0 || given[color]) {
@@ -550,9 +558,25 @@ SkirmishScreenClass::SkirmishScreenClass(void) :
 	Session.Options.TimeLimit = -1;
 	Session.Options.HordeSetup = -1;
 	Session.Options.IonStorms = -1;
+	if (SoleSurvivorMode) {
+		int ss = GameModes::Find("SoleSurvivor");
+		if (ss < 0) {
+			for (int m = 0; m < GameModes::Count(); m++) {
+				if (GameModes::At(m).SoleSurvivor) { ss = m; break; }
+			}
+		}
+		if (ss >= 0) {
+			Session.Options.GameMode = ss;
+		}
+		Session.Options.ShrinkingZone = true;
+	}
 
 	// What this player left behind last time, if anything.
 	Load_Setup();
+	if (SoleSurvivorMode && !GameModes::At(Session.Options.GameMode).SoleSurvivor) {
+		int ss = GameModes::Find("SoleSurvivor");
+		if (ss >= 0) Session.Options.GameMode = ss;
+	}
 
 	// The game picked here last time is put in force before the maps are listed, since each
 	// game lists its own. Refresh missing mode maps and previews when switching expansions.
@@ -571,17 +595,50 @@ SkirmishScreenClass::SkirmishScreenClass(void) :
 	Clear_Vector(&Session.Players);
 	Clear_Vector(&Session.Computers);
 
-	int first = 0;
+	std::string const & remembered = SoleSurvivorMode ? LastSoleSurvivorMap : LastSkirmishMap;
+	int first = -1;
 	for (int index = 0; index < Session.Scenarios.Count(); index++) {
-		if (!LastSkirmishMap.empty() && stricmp(Session.Scenarios[index]->Get_Filename(), LastSkirmishMap.c_str()) == 0) {
+		if (!GameModes::Offers_Map(Session.Options.GameMode, Session.Scenarios[index])) continue;
+		if (first < 0) first = index;
+		if (!remembered.empty() && stricmp(Session.Scenarios[index]->Get_Filename(), remembered.c_str()) == 0) {
 			first = index;
 		}
 	}
 	Build_Visible();
-	if (Session.Scenarios.Count() > 0) {
+	if (first >= 0 && Session.Scenarios.Count() > 0) {
 		Select_Map(first);
 		Scroll_To_Selection();
 	}
+}
+
+
+bool SkirmishScreenClass::Is_Sole_Survivor_Active(void) const
+{
+	return(SoleSurvivorMode || GameModes::At(Session.Options.GameMode).SoleSurvivor);
+}
+
+
+int SkirmishScreenClass::Next_Sole_Survivor_Mode(int current, int step) const
+{
+	int const count = GameModes::Count();
+	if (count <= 0) return(0);
+	int idx = std::clamp(current, 0, count - 1);
+	for (int tries = 0; tries < count; tries++) {
+		idx = (idx + step + count) % count;
+		if (GameModes::At(idx).SoleSurvivor) {
+			return(idx);
+		}
+	}
+	return(current);
+}
+
+
+int SkirmishScreenClass::Gen_Slider_Max(int slider) const
+{
+	if (slider == 0 && Is_Sole_Survivor_Active()) {
+		return(MAX_PLAYERS);
+	}
+	return(GenSliders[slider].Max);
 }
 
 
@@ -661,9 +718,16 @@ void SkirmishScreenClass::Mode_Changed(void)
 			slot.Team = 0;
 		}
 	}
+	if (Is_Sole_Survivor_Active()) {
+		if (Filter > 2) Filter = 0;
+	} else {
+		if (RandomMapGen.SeedData.NumPlayers > MAX_START_POSITIONS) {
+			RandomMapGen.SeedData.NumPlayers = MAX_START_POSITIONS;
+		}
+	}
 
 	Build_Visible();
-	bool const offered = MapIndex >= 0 && MapIndex < Session.Scenarios.Count() && Horde::Offers_Map(Session.Options.GameMode, Session.Scenarios[MapIndex]->Get_Filename());
+	bool const offered = MapIndex >= 0 && MapIndex < Session.Scenarios.Count() && GameModes::Offers_Map(Session.Options.GameMode, Session.Scenarios[MapIndex]);
 	if ((mode.MapMaxPlayers > 0 && MapIndex >= 0 && Map_Count(MapIndex) > mode.MapMaxPlayers) || (MapIndex >= 0 && !offered)) {
 		for (int index : Visible) {
 			if (index >= 0) {
@@ -716,9 +780,20 @@ bool SkirmishScreenClass::Matches_Filter(int index) const
 	if (largest > 0 && count > largest) {
 		return(false);
 	}
-	// A mode with a short list of maps (Horde Defence's Maps=) leaves out the rest, generated maps included.
-	if (!Horde::Offers_Map(Session.Options.GameMode, index >= 0 ? Session.Scenarios[index]->Get_Filename() : "")) {
+	// Mode map filter: handles Horde map lists and dedicated / waypoint-free Sole Survivor maps.
+	if (!GameModes::Offers_Map(Session.Options.GameMode, index >= 0 ? Session.Scenarios[index] : nullptr)) {
 		return(false);
+	}
+	if (Is_Sole_Survivor_Active()) {
+		if (Filter == 0) {
+			return(true);
+		}
+		bool const dedicated_ss = index >= 0
+			&& (Session.Scenarios[index]->Is_Sole_Survivor_Only() || Session.Scenarios[index]->Is_Waypoint_Free() || count == 0);
+		if (Filter == 1) {
+			return(dedicated_ss);
+		}
+		return(!dedicated_ss);
 	}
 	if (Filter == 0) {
 		return(true);
@@ -788,7 +863,11 @@ void SkirmishScreenClass::Select_Map(int index)
 
 	MapIndex = index;
 	Session.Options.ScenarioIndex = index;
-	LastSkirmishMap = filename;
+	if (SoleSurvivorMode) {
+		LastSoleSurvivorMap = filename;
+	} else {
+		LastSkirmishMap = filename;
+	}
 	Status.clear();
 	StatusError = false;
 
@@ -995,6 +1074,7 @@ void SkirmishScreenClass::Cycle(int id, int slot, int direction)
 			entry.Style = (std::clamp(entry.Style, 0, (int)AIP_RANDOM) + (direction < 0 ? -1 : 1) + AIP_RANDOM + 1) % (AIP_RANDOM + 1);
 			break;
 		case SK_SLOT_START: {
+			if (Is_Sole_Survivor_Active()) return;
 			if (entry.Status == SLOT_HUMAN && Observing) return;
 			int count = Map_Count(MapIndex);
 			if (count <= 0) count = MAX_START_POSITIONS;
@@ -1069,8 +1149,8 @@ void SkirmishScreenClass::Render(ShellCanvasClass & canvas)
 		{"PLAYERS", buffer, SHELL_WHITE, SHELL_BLACK},
 		{"STATUS", StatusError ? "CHECK SETUP" : "READY", StatusError ? SHELL_RED : SHELL_GREEN, SHELL_BLACK},
 	};
-	std::string code = "SKR 01 " DOT " SETUP " DOT " COMMANDER " + Shell_Upper(Name.c_str());
-	Header(canvas, "SKIRMISH", code.c_str(), tiles);
+	std::string code = std::string(SoleSurvivorMode ? "SS 01 " : "SKR 01 ") + DOT + " SETUP " + DOT + " COMMANDER " + Shell_Upper(Name.c_str());
+	Header(canvas, SoleSurvivorMode ? "SOLE SURVIVOR" : "SKIRMISH", code.c_str(), tiles);
 
 	float top = SHELL_BODY_Y;
 
@@ -1129,9 +1209,13 @@ void SkirmishScreenClass::Render_Maps(ShellCanvasClass & canvas, float x, float 
 		kx += kw + 6.0f;
 	}
 
-	char const * const filters[] = {"ALL", "2", "4", "6", "8"};
+	bool const ss_active = Is_Sole_Survivor_Active();
+	char const * const std_filters[] = {"ALL", "2", "4", "6", "8"};
+	char const * const ss_filters[] = {"ALL", "SOLE", "STD"};
+	char const * const * filters = ss_active ? ss_filters : std_filters;
+	int const filter_count = ss_active ? 3 : 5;
 	float fx = x + w - 24.0f;
-	for (int index = 4; index >= 0; index--) {
+	for (int index = filter_count - 1; index >= 0; index--) {
 		float fw = std::max(52.0f, canvas.Measure(filters[index], SHELL_FONT_MONO, 22.0f) + 24.0f);
 		fx -= fw;
 		bool on = Filter == index;
@@ -1209,15 +1293,19 @@ void SkirmishScreenClass::Render_Maps(ShellCanvasClass & canvas, float x, float 
 		unsigned ink = selected ? SHELL_BLACK : SHELL_WHITE;
 		unsigned sub = selected ? SHELL_RULE : SHELL_MUTED;
 		int count = MapCounts[index];
-		char players[16];
-		if (count > 0) {
+		char players[20];
+		if (ss_active) {
+			bool const free_map = (count == 0) || Session.Scenarios[index]->Is_Waypoint_Free() || Session.Scenarios[index]->Is_Sole_Survivor_Only();
+			strcpy(players, free_map ? "16P FREE" : "16P");
+		} else if (count > 0) {
 			snprintf(players, sizeof(players), "%dP", count);
 		} else {
 			strcpy(players, count == 0 ? EN_DASH : "..");
 		}
+		float const badge_w = canvas.Measure(players, SHELL_FONT_MONO, 24.0f);
 		canvas.Text(rowx + roww - 20.0f, ry + 16.0f, players, SHELL_FONT_MONO, 24.0f, sub, SHELL_ALIGN_RIGHT);
-		Render_Kind_Tag(canvas, rowx + roww - 80.0f, ry + 14.0f, Map_Kind(index), selected);
-		std::string name = Fit(canvas, Session.Scenarios[index]->Description(), SHELL_FONT_BODY, 28.0f, roww - 260.0f);
+		Render_Kind_Tag(canvas, rowx + roww - 36.0f - badge_w, ry + 14.0f, Map_Kind(index), selected);
+		std::string name = Fit(canvas, Session.Scenarios[index]->Description(), SHELL_FONT_BODY, 28.0f, roww - 220.0f - badge_w);
 		canvas.Text(rowx + 20.0f, ry + 13.0f, name.c_str(), SHELL_FONT_BODY, 28.0f, ink);
 		Hit(rowx, ry, roww, MAP_ROW_H - 4.0f, SK_MAP, index, SHELL_HIT_BUTTON);
 	}
@@ -1293,7 +1381,8 @@ void SkirmishScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, flo
 		canvas.Frame(dx, dy, dw, dh, 2.0f, SHELL_RULE2);
 
 		// Start positions, with the seat that claimed each one in its color.
-		for (int index = 0; index < MapPreviewClass::MAX_PREVIEW_WAYPOINTS; index++) {
+		// Sole Survivor uses seeded free-spread placement rather than fixed numbered waypoints.
+		for (int index = 0; !Is_Sole_Survivor_Active() && index < MapPreviewClass::MAX_PREVIEW_WAYPOINTS; index++) {
 			if (!Waypoints[index].Valid) continue;
 			float px = dx + Waypoints[index].X * dw;
 			float py = dy + Waypoints[index].Y * dh;
@@ -1335,7 +1424,11 @@ void SkirmishScreenClass::Render_Preview(ShellCanvasClass & canvas, float x, flo
 		Marquee(canvas, x + 32.0f, infoy + 38.0f, w - 400.0f, Session.Scenarios[MapIndex]->Description(), SHELL_FONT_DISPLAY, 30.0f, SHELL_WHITE, 0.06f);
 		char detail[96];
 		int count = MapCounts[MapIndex];
-		snprintf(detail, sizeof(detail), "%dP  " DOT "  %s", count > 0 ? count : 8, Session.ScenarioFileName);
+		if (Is_Sole_Survivor_Active()) {
+			snprintf(detail, sizeof(detail), "16P FREE  " DOT "  %s", Session.ScenarioFileName);
+		} else {
+			snprintf(detail, sizeof(detail), "%dP  " DOT "  %s", count > 0 ? count : 8, Session.ScenarioFileName);
+		}
 		std::string fitted = Fit(canvas, detail, SHELL_FONT_MONO, 22.0f, 340.0f);
 		canvas.Text(x + w - 32.0f, infoy + 44.0f, fitted.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.1f);
 	}
@@ -1353,7 +1446,8 @@ void SkirmishScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float
 	int const rulerows = (SKR_COUNT + 1 + 2) / 3;	// The rules and Ion storms.
 	float const fixed = 14.0f + 26.0f + 16.0f;
 	int const hordepicks = GameModes::At(Session.Options.GameMode).Horde ? 3 : 0;
-	int const zonepicks = ZoneMode::Offered(Session.Options.GameMode) ? 1 : 0;
+	bool const zone_offered = ZoneMode::Offered(Session.Options.GameMode);
+	int const zonepicks = (zone_offered || SoleSurvivorMode) ? 1 : 0;
 	float const wanted = (3 + hordepicks + zonepicks) * 64.0f + SKS_COUNT * 58.0f + rulerows * 58.0f;
 	float const fit = std::clamp((h - 70.0f - fixed) / wanted, 0.7f, 1.0f);
 	float const pickpitch = 64.0f * fit;
@@ -1364,8 +1458,14 @@ void SkirmishScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float
 	// What kind of match this is, and the game it is played as, lead the rules they shape.
 	GameModeType const & mode = GameModes::At(Session.Options.GameMode);
 	float const pickw = 240.0f;
-	canvas.Text(x + 32.0f, row + 14.0f, "Mode", SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
-	Cycler(canvas, x + 32.0f + pickw, row, w - 64.0f - pickw, 56.0f, mode.Name, SK_MODE, 0, GameModes::Count() > 1);
+	if (SoleSurvivorMode) {
+		char const * variant = mode.RespawnSeconds > 0 ? "Deathmatch" : "Last Standing";
+		canvas.Text(x + 32.0f, row + 14.0f, "Variant", SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
+		Cycler(canvas, x + 32.0f + pickw, row, w - 64.0f - pickw, 56.0f, variant, SK_MODE, 0, Next_Sole_Survivor_Mode(Session.Options.GameMode, 1) != Session.Options.GameMode);
+	} else {
+		canvas.Text(x + 32.0f, row + 14.0f, "Mode", SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
+		Cycler(canvas, x + 32.0f + pickw, row, w - 64.0f - pickw, 56.0f, mode.Name, SK_MODE, 0, GameModes::Count() > 1);
+	}
 	Tip(x + 32.0f, row, w - 64.0f, 56.0f, mode.Summary);
 	row += pickpitch;
 	canvas.Text(x + 32.0f, row + 14.0f, "Game", SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
@@ -1386,8 +1486,8 @@ void SkirmishScreenClass::Render_Rules(ShellCanvasClass & canvas, float x, float
 	}
 
 	if (zonepicks > 0) {
-		canvas.Text(x + 32.0f, row + 14.0f, "Shrinking zone", SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
-		Cycler(canvas, x + 32.0f + pickw, row, w - 64.0f - pickw, 56.0f, Session.Options.ShrinkingZone ? "On" : "Off", SK_ZONE, 0);
+		canvas.Text(x + 32.0f, row + 14.0f, "Shrinking zone", SHELL_FONT_BODY, 30.0f, zone_offered ? SHELL_WHITE : SHELL_MUTED);
+		Cycler(canvas, x + 32.0f + pickw, row, w - 64.0f - pickw, 56.0f, zone_offered ? (Session.Options.ShrinkingZone ? "On" : "Off") : "Last Standing only", SK_ZONE, 0, zone_offered);
 		row += pickpitch;
 	}
 
@@ -1560,13 +1660,18 @@ void SkirmishScreenClass::Render_Players(ShellCanvasClass & canvas, float x, flo
 		Cycler(canvas, x + columns[3].X + 16.0f, cy, columns[3].W - 32.0f, ch, coop ? "Co-op" : TeamName[entry.Team], SK_SLOT_TEAM, slot,
 			!coop && (GameModes::At(Session.Options.GameMode).Teams != MODETEAMS_NONE || Horde::Setup_Versus(Session.Options.GameMode, Session.Options.HordeSetup)));
 
-		char start[16];
-		if (entry.Start >= 0) {
-			snprintf(start, sizeof(start), "%d", entry.Start + 1);
+		if (Is_Sole_Survivor_Active()) {
+			Cycler(canvas, x + columns[4].X + 16.0f, cy, columns[4].W - 32.0f, ch, "AUTO / FREE", SK_SLOT_START, slot, false);
+			Tip(x + columns[4].X + 16.0f, cy, columns[4].W - 32.0f, ch, "Seeded free-spread placement across playable ground");
 		} else {
-			strcpy(start, "Any");
+			char start[16];
+			if (entry.Start >= 0) {
+				snprintf(start, sizeof(start), "%d", entry.Start + 1);
+			} else {
+				strcpy(start, "Any");
+			}
+			Cycler(canvas, x + columns[4].X + 16.0f, cy, columns[4].W - 32.0f, ch, start, SK_SLOT_START, slot);
 		}
-		Cycler(canvas, x + columns[4].X + 16.0f, cy, columns[4].W - 32.0f, ch, start, SK_SLOT_START, slot);
 
 		char const * colorname = Player_Color_Name(entry.Color);
 		Dropdown(canvas, x + columns[5].X + 16.0f, cy, columns[5].W - 48.0f, ch, colorname, SK_SLOT_COLOR, slot,
@@ -1676,14 +1781,19 @@ void SkirmishScreenClass::Render_Seat_Columns(ShellCanvasClass & canvas, float x
 		Compact_Cycler(canvas, hx + columns[4].X + 8.0f, cy, columns[4].W - 16.0f, ch, coop ? "Co-op" : TeamName[entry.Team], SK_SLOT_TEAM, slot, teams);
 		Tip(hx + columns[4].X + 8.0f, cy, columns[4].W - 16.0f, ch, teams ? "Team: seats on one team are allies" : "This mode plays without teams");
 
-		char start[16];
-		if (entry.Start >= 0) {
-			snprintf(start, sizeof(start), "%d", entry.Start + 1);
+		if (Is_Sole_Survivor_Active()) {
+			Compact_Cycler(canvas, hx + columns[5].X + 8.0f, cy, columns[5].W - 16.0f, ch, "FREE", SK_SLOT_START, slot, false);
+			Tip(hx + columns[5].X + 8.0f, cy, columns[5].W - 16.0f, ch, "AUTO / FREE: seeded free-spread placement");
 		} else {
-			strcpy(start, "Any");
+			char start[16];
+			if (entry.Start >= 0) {
+				snprintf(start, sizeof(start), "%d", entry.Start + 1);
+			} else {
+				strcpy(start, "Any");
+			}
+			Compact_Cycler(canvas, hx + columns[5].X + 8.0f, cy, columns[5].W - 16.0f, ch, start, SK_SLOT_START, slot);
+			Tip(hx + columns[5].X + 8.0f, cy, columns[5].W - 16.0f, ch, "Start position; Any lets the game choose");
 		}
-		Compact_Cycler(canvas, hx + columns[5].X + 8.0f, cy, columns[5].W - 16.0f, ch, start, SK_SLOT_START, slot);
-		Tip(hx + columns[5].X + 8.0f, cy, columns[5].W - 16.0f, ch, "Start position; Any lets the game choose");
 
 		float const colx = hx + columns[6].X + 8.0f;
 		float const colw = columns[6].W - 24.0f;
@@ -1738,7 +1848,8 @@ void SkirmishScreenClass::Drag(int id, int arg, float fraction)
 {
 	if (id == SK_GEN_SLIDER) {
 		GenSliderType const & slider = GenSliders[arg];
-		RandomMapGen.SeedData.*slider.Field = slider.Min + (int)std::lround(fraction * (slider.Max - slider.Min));
+		int const smax = Gen_Slider_Max(arg);
+		RandomMapGen.SeedData.*slider.Field = slider.Min + (int)std::lround(fraction * (smax - slider.Min));
 		if (slider.Field == &MapSeedClass::NumPlayers && !GenSymmetryCustom) {
 			RandomMapGen.SeedData.Symmetry = MapSeedClass::Default_Symmetry_For_Players(RandomMapGen.SeedData.NumPlayers);
 		}
@@ -1795,7 +1906,11 @@ void SkirmishScreenClass::Wheel(int id, int arg, int steps)
 		case SK_MODE: {
 			int count = GameModes::Count();
 			int step = steps > 0 ? -1 : 1;
-			Session.Options.GameMode = (std::clamp(Session.Options.GameMode, 0, count - 1) + step + count) % count;
+			if (SoleSurvivorMode) {
+				Session.Options.GameMode = Next_Sole_Survivor_Mode(Session.Options.GameMode, step);
+			} else {
+				Session.Options.GameMode = (std::clamp(Session.Options.GameMode, 0, count - 1) + step + count) % count;
+			}
 			Mode_Changed();
 			break;
 		}
@@ -2182,36 +2297,42 @@ static std::string RuleKey(int rule)
 */
 void SkirmishScreenClass::Load_Setup(void)
 {
+	char const * const setup_sec = SoleSurvivorMode ? "SoleSurvivorSetup" : "Setup";
+	char const * const rules_sec = SoleSurvivorMode ? "SoleSurvivorRules" : "Rules";
+	char const * const seat_pfx = SoleSurvivorMode ? "SoleSurvivorSeat" : "Seat";
+
 	INIClass ini;
-	if (!Profiles.Load_Skirmish(ini) || !ini.Is_Present("Setup")) {
+	if (!Profiles.Load_Skirmish(ini) || !ini.Is_Present(setup_sec)) {
 		return;
 	}
 
-	Speed = std::clamp(ini.Get_Int("Setup", "Speed", Speed), 0, 6);
+	Speed = std::clamp(ini.Get_Int(setup_sec, "Speed", Speed), 0, 6);
 	int maxmoney = std::max(Rule->MPMaxMoney, MIN_MONEY + MONEY_STEP);
-	Credits = std::clamp(ini.Get_Int("Setup", "Credits", Credits), MIN_MONEY, maxmoney);
-	Units = std::clamp(ini.Get_Int("Setup", "Units", Units), SessionClass::CountMin[1], SessionClass::CountMax[1]);
-	Tech = std::clamp(ini.Get_Int("Setup", "Tech", Tech), 1, MPLAYER_BUILD_LEVEL_MAX);
+	Credits = std::clamp(ini.Get_Int(setup_sec, "Credits", Credits), MIN_MONEY, maxmoney);
+	Units = std::clamp(ini.Get_Int(setup_sec, "Units", Units), SessionClass::CountMin[1], SessionClass::CountMax[1]);
+	Tech = std::clamp(ini.Get_Int(setup_sec, "Tech", Tech), 1, MPLAYER_BUILD_LEVEL_MAX);
 
 	for (int rule = 0; rule < SKR_COUNT; rule++) {
-		Rules[rule] = ini.Get_Int("Rules", RuleKey(rule).c_str(), Rules[rule] ? 1 : 0) != 0;
+		Rules[rule] = ini.Get_Int(rules_sec, RuleKey(rule).c_str(), Rules[rule] ? 1 : 0) != 0;
 	}
 
 	char named[32];
-	ini.Get_String("Setup", "Mode", GameModes::At(Session.Options.GameMode).ID, named, sizeof(named));
+	ini.Get_String(setup_sec, "Mode", GameModes::At(Session.Options.GameMode).ID, named, sizeof(named));
 	Session.Options.GameMode = std::max(0, GameModes::Find(named));
-	Session.Options.TimeLimit = std::clamp(ini.Get_Int("Setup", "TimeLimit", -1), -1, TimeLimit::MAX_MINUTES);
-	Session.Options.HordeSetup = std::max(-1, ini.Get_Int("Setup", "HordeSetup", -1));
-	Session.Options.ShrinkingZone = ini.Get_Bool("Setup", "ShrinkingZone", true);
-	GameFirestorm = ini.Get_Bool("Setup", "Firestorm", GameFirestorm);
+	Session.Options.TimeLimit = std::clamp(ini.Get_Int(setup_sec, "TimeLimit", -1), -1, TimeLimit::MAX_MINUTES);
+	Session.Options.HordeSetup = std::max(-1, ini.Get_Int(setup_sec, "HordeSetup", -1));
+	Session.Options.ShrinkingZone = ini.Get_Bool(setup_sec, "ShrinkingZone", true);
+	GameFirestorm = ini.Get_Bool(setup_sec, "Firestorm", GameFirestorm);
 
 	SlotType loaded[SLOT_COUNT];
 	bool valid = true;
 	unsigned colors = 0;
-	bool const observe = ini.Get_Bool("Seat0", "Observe", false);
+	char seat0[32];
+	snprintf(seat0, sizeof(seat0), "%s0", seat_pfx);
+	bool const observe = ini.Get_Bool(seat0, "Observe", false);
 	for (int slot = 0; slot < SLOT_COUNT && valid; slot++) {
-		char section[16];
-		snprintf(section, sizeof(section), "Seat%d", slot);
+		char section[32];
+		snprintf(section, sizeof(section), "%s%d", seat_pfx, slot);
 		if (!ini.Is_Present(section)) {
 			// Setups saved before the observer's ninth seat, or before sixteen seats, leave the rest closed.
 			if (slot >= DEFAULT_MAX_PLAYERS) {
@@ -2255,9 +2376,13 @@ void SkirmishScreenClass::Load_Setup(void)
 	}
 
 	char map[MAX_PATH];
-	ini.Get_String("Setup", "Map", "", map, sizeof(map));
+	ini.Get_String(setup_sec, "Map", "", map, sizeof(map));
 	if (map[0] != '\0') {
-		LastSkirmishMap = map;
+		if (SoleSurvivorMode) {
+			LastSoleSurvivorMap = map;
+		} else {
+			LastSkirmishMap = map;
+		}
 	}
 }
 
@@ -2267,28 +2392,34 @@ void SkirmishScreenClass::Load_Setup(void)
 */
 void SkirmishScreenClass::Save_Setup(void) const
 {
+	char const * const setup_sec = SoleSurvivorMode ? "SoleSurvivorSetup" : "Setup";
+	char const * const rules_sec = SoleSurvivorMode ? "SoleSurvivorRules" : "Rules";
+	char const * const seat_pfx = SoleSurvivorMode ? "SoleSurvivorSeat" : "Seat";
+
 	INIClass ini;
-	ini.Put_Int("Setup", "Speed", Speed);
-	ini.Put_Int("Setup", "Credits", Credits);
-	ini.Put_Int("Setup", "Units", Units);
-	ini.Put_Int("Setup", "Tech", Tech);
-	ini.Put_String("Setup", "Mode", GameModes::At(Session.Options.GameMode).ID);
-	ini.Put_String("Setup", "Ruleset", Rulesets::ID(RULESET_DEFINITIVE));
-	ini.Put_Int("Setup", "TimeLimit", Session.Options.TimeLimit);
-	ini.Put_Int("Setup", "HordeSetup", Session.Options.HordeSetup);
-	ini.Put_Bool("Setup", "ShrinkingZone", Session.Options.ShrinkingZone);
-	ini.Put_Bool("Setup", "Firestorm", GameFirestorm);
-	if (!LastSkirmishMap.empty()) {
-		ini.Put_String("Setup", "Map", LastSkirmishMap.c_str());
+	Profiles.Load_Skirmish(ini);
+	ini.Put_Int(setup_sec, "Speed", Speed);
+	ini.Put_Int(setup_sec, "Credits", Credits);
+	ini.Put_Int(setup_sec, "Units", Units);
+	ini.Put_Int(setup_sec, "Tech", Tech);
+	ini.Put_String(setup_sec, "Mode", GameModes::At(Session.Options.GameMode).ID);
+	ini.Put_String(setup_sec, "Ruleset", Rulesets::ID(RULESET_DEFINITIVE));
+	ini.Put_Int(setup_sec, "TimeLimit", Session.Options.TimeLimit);
+	ini.Put_Int(setup_sec, "HordeSetup", Session.Options.HordeSetup);
+	ini.Put_Bool(setup_sec, "ShrinkingZone", Session.Options.ShrinkingZone);
+	ini.Put_Bool(setup_sec, "Firestorm", GameFirestorm);
+	std::string const & remembered = SoleSurvivorMode ? LastSoleSurvivorMap : LastSkirmishMap;
+	if (!remembered.empty()) {
+		ini.Put_String(setup_sec, "Map", remembered.c_str());
 	}
 
 	for (int rule = 0; rule < SKR_COUNT; rule++) {
-		ini.Put_Int("Rules", RuleKey(rule).c_str(), Rules[rule] ? 1 : 0);
+		ini.Put_Int(rules_sec, RuleKey(rule).c_str(), Rules[rule] ? 1 : 0);
 	}
 
 	for (int slot = 0; slot < SLOT_COUNT; slot++) {
-		char section[16];
-		snprintf(section, sizeof(section), "Seat%d", slot);
+		char section[32];
+		snprintf(section, sizeof(section), "%s%d", seat_pfx, slot);
 		ini.Put_Int(section, "Status", Slots[slot].Status);
 		ini.Put_Int(section, "Side", Slots[slot].Side);
 		ini.Put_Int(section, "Color", Slots[slot].Color);
@@ -2296,7 +2427,9 @@ void SkirmishScreenClass::Save_Setup(void) const
 		ini.Put_Int(section, "Team", Slots[slot].Team);
 		ini.Put_Int(section, "Style", Slots[slot].Style);
 	}
-	ini.Put_Bool("Seat0", "Observe", Observing);
+	char seat0[32];
+	snprintf(seat0, sizeof(seat0), "%s0", seat_pfx);
+	ini.Put_Bool(seat0, "Observe", Observing);
 
 	Profiles.Save_Skirmish(ini);
 }
@@ -2349,7 +2482,7 @@ bool SkirmishScreenClass::Start_Game(void)
 	check.MaxPlayers = mode.MaxPlayers;
 	check.MapMaxPlayers = mode.MapMaxPlayers;
 	check.MapPlayerCount = Map_Count(MapIndex);
-	check.MapOfferedByMode = !(MapIndex >= 0 && MapIndex < Session.Scenarios.Count() && !Horde::Offers_Map(Session.Options.GameMode, Session.Scenarios[MapIndex]->Get_Filename()));
+	check.MapOfferedByMode = !(MapIndex >= 0 && MapIndex < Session.Scenarios.Count() && !GameModes::Offers_Map(Session.Options.GameMode, Session.Scenarios[MapIndex]));
 	check.FixedTeams = mode.Teams == MODETEAMS_FIXED;
 	check.AnyUnassignedTeam = unassigned;
 	check.TeamMaskExcludingNone = teams;
@@ -2378,7 +2511,8 @@ bool SkirmishScreenClass::Start_Game(void)
 	who->Player.House = forced >= 0 ? forced : Session.House;
 	who->Player.Color = Session.ColorIdx;
 	// An observer's house starts defeated, holds no start and is nobody's ally (scenario.cpp).
-	who->Player.SpawnChoice = Observing ? -1 : Slots[0].Start;
+	// Sole Survivor ignores fixed start waypoints so all combatants use seeded free-spread.
+	who->Player.SpawnChoice = (Observing || mode.SoleSurvivor) ? -1 : Slots[0].Start;
 	who->Player.ProcessTime = -1;
 	who->Player.IsObserver = Observing;
 	Session.Players.Add(who);
@@ -2421,7 +2555,7 @@ bool SkirmishScreenClass::Start_Game(void)
 			}
 		}
 		bot->Player.Color = color;
-		bot->Player.SpawnChoice = entry.Start;
+		bot->Player.SpawnChoice = mode.SoleSurvivor ? -1 : entry.Start;
 		seat_teams[seated] = entry.Team;
 
 		char const * dname = (entry.Status == DIFF_EASY) ? "Easy Enemy" : ((entry.Status == DIFF_HARD) ? "Brutal Enemy" : "Medium Enemy");
@@ -2720,9 +2854,10 @@ void SkirmishScreenClass::Gen_Step(int slider, int steps)
 	if (entry.TechOnly && !RandomMapGen.SeedData.UseTechStructures) {
 		return;
 	}
-	int step = (entry.Max - entry.Min) > 20 ? 5 : 1;
+	int const smax = Gen_Slider_Max(slider);
+	int step = (smax - entry.Min) > 20 ? 5 : 1;
 	int & value = RandomMapGen.SeedData.*entry.Field;
-	value = std::clamp(value + steps * step, entry.Min, entry.Max);
+	value = std::clamp(value + steps * step, entry.Min, smax);
 	if (entry.Field == &MapSeedClass::NumPlayers && !GenSymmetryCustom) {
 		RandomMapGen.SeedData.Symmetry = MapSeedClass::Default_Symmetry_For_Players(RandomMapGen.SeedData.NumPlayers);
 	}
@@ -3112,11 +3247,13 @@ void SkirmishScreenClass::Render_Generator(ShellCanvasClass & canvas, float x, f
 		GenSliderType const & entry = GenSliders[index];
 		if (entry.Firestorm && !firestorm) continue;
 		int value = seed.*entry.Field;
+		int const smax = Gen_Slider_Max(index);
+		if (value > smax) value = smax;
 		float sx = x + 32.0f + (shown % 2) * (colw + 24.0f);
 		float rowy = ry + (shown / 2) * 56.0f;
 		bool enabled = !entry.TechOnly || seed.UseTechStructures;
 		canvas.Text(sx, rowy + 8.0f, entry.Label, SHELL_FONT_BODY, 26.0f, enabled ? SHELL_WHITE : SHELL_RULE2);
-		float fraction = (value - entry.Min) / (float)std::max(1, entry.Max - entry.Min);
+		float fraction = (value - entry.Min) / (float)std::max(1, smax - entry.Min);
 		Slider(canvas, sx + 220.0f, rowy + 26.0f, colw - 220.0f - 84.0f, fraction, SK_GEN_SLIDER, index, enabled);
 		char text[16];
 		snprintf(text, sizeof(text), enabled ? "%d" : "OFF", value);
@@ -3256,6 +3393,7 @@ enum OptionSettingType {
 	OS_SMOOTH_TURNING,
 	OS_IDLE_ANIM,
 	OS_ATMOSPHERE,
+	OS_GOD_RAYS,
 	OS_STRETCH,
 	OS_DETAIL,
 	OS_SHROUD_FEATHER,
@@ -4664,7 +4802,7 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				snprintf(buffer, sizeof(buffer), "%.0f%%", haze * 100.0f);
 				Row_Slider(canvas, cx, y, cw, "Shroud haze", haze / 2.0f, OS_SHROUD_HAZE, buffer);
 
-				y = Group(canvas, c2, SHELL_BODY_Y, cw, "QLT", "WORLD AND EFFECTS", SHELL_BLUE, 11);
+				y = Group(canvas, c2, SHELL_BODY_Y, cw, "QLT", "WORLD AND EFFECTS", SHELL_BLUE, 12);
 				char const * const detail[] = {"Low", "Medium", "High"};
 				int level = std::clamp(Options.DetailLevel, 0, OptionsClass::MAX_DETAIL_SETTING - 1);
 				Row_Slider(canvas, c2, y, cw, "Detail", level / (float)(OptionsClass::MAX_DETAIL_SETTING - 1), OS_DETAIL, detail[level]);
@@ -4678,6 +4816,9 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Dust, spores, mist and flurries of the map's weather, and spray mist where waterfalls land");
 				char const * const atmosphere[] = {"Off", "Light", "Varied", "Heavy"};
 				Row_Cycler(canvas, c2, y, cw, "Weather", atmosphere[std::clamp(Options.AtmosphereMode, 0, 3)], OS_ATMOSPHERE);
+				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Volumetric light shafts across cliffs, structures, Tiberium and all weather scenarios (Beams = Method B, Air-Light = Method A)");
+				char const * const godrays[] = {"Off", "Air-Light (A)", "Beams (B)", "Both (A+B)"};
+				Row_Cycler(canvas, c2, y, cw, "God rays", godrays[std::clamp(Options.GodRays, 0, 3)], OS_GOD_RAYS);
 				Row_Toggle(canvas, c2, y, cw, "Building lights at night", Options.BuildingNightLights, OS_NIGHT_LIGHTS);
 				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "A soft glow on the ground from vehicle headlights at night");
 				Row_Toggle(canvas, c2, y, cw, "Headlight beams", Options.HeadlightBeams, OS_HEADLIGHT_BEAMS);
@@ -5558,6 +5699,7 @@ void OptionsScreenClass::Wheel(int id, int arg, int steps)
 		case OS_SCALEMODE:
 		case OS_IDLE_ANIM:
 		case OS_ATMOSPHERE:
+		case OS_GOD_RAYS:
 		case OS_CLICKSCHEME:
 		case OS_HUDCLOCK:
 		case OS_CAMERA_ZOOM_START:
@@ -5833,6 +5975,20 @@ void OptionsScreenClass::Change(int setting, int direction)
 		case OS_ATMOSPHERE:
 			Options.AtmosphereMode = ((std::clamp(Options.AtmosphereMode, 0, 3) + direction) % 4 + 4) % 4;	// Render-only (atmosphere.h).
 			break;
+
+		case OS_GOD_RAYS: {
+			static int const order[4] = {0, 2, 1, 3};	// Off -> Beams (B) -> Air-Light (A) -> Both (A+B).
+			int const cur = std::clamp(Options.GodRays, 0, 3);
+			int idx = 1;
+			for (int i = 0; i < 4; ++i) {
+				if (order[i] == cur) {
+					idx = i;
+					break;
+				}
+			}
+			Options.GodRays = order[((idx + direction) % 4 + 4) % 4];	// Render-only.
+			break;
+		}
 
 		case OS_IDLE_ANIM:
 			Options.VehicleIdleAnimations = ((std::clamp(Options.VehicleIdleAnimations, 0, 2) + direction) % 3 + 3) % 3;	// Render-only (idleanim.h).
@@ -6480,6 +6636,12 @@ bool Shell_Set_Expansion(bool firestorm)
 /// </summary>
 /// <returns>Returns 1 if the player started a game, 0 if they backed out, and -1 if the shell
 /// is unavailable at this resolution and the dialog should be used.</returns>
+void Shell_Set_Sole_Survivor_Entry(bool sole_survivor)
+{
+	SoleSurvivorEntry = sole_survivor;
+}
+
+
 int Shell_Skirmish_Setup(void)
 {
 	Enter_Play_Display_Mode();

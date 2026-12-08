@@ -148,7 +148,7 @@ std::vector<int> Offered_Maps(void)
 {
 	std::vector<int> offered;
 	for (int index = 0; index < Session.Scenarios.Count(); index++) {
-		if (Horde::Offers_Map(Session.Options.GameMode, Session.Scenarios[index]->Get_Filename())) offered.push_back(index);
+		if (GameModes::Offers_Map(Session.Options.GameMode, Session.Scenarios[index])) offered.push_back(index);
 	}
 	return(offered);
 }
@@ -1038,7 +1038,7 @@ int LobbyScreenClass::Click(int id, int arg, int direction)
 
 			// A mode with a short list of maps (Horde Defence) moves off a map it does not offer.
 			int const current = Session.Options.ScenarioIndex;
-			if (current < 0 || current >= Session.Scenarios.Count() || !Horde::Offers_Map(Session.Options.GameMode, Session.Scenarios[current]->Get_Filename())) {
+			if (current < 0 || current >= Session.Scenarios.Count() || !GameModes::Offers_Map(Session.Options.GameMode, Session.Scenarios[current])) {
 				std::vector<int> const offered = Offered_Maps();
 				if (!offered.empty()) Net2_Shell_Set_Scenario(offered[0]);
 			} else {

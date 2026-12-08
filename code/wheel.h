@@ -75,6 +75,7 @@ class WheeledLocomotionClass : public DriveLocomotionClass
 		CarPath::Segment Seg;
 		CarPath::Vec2 SegOrigin;
 		int SegDistance = 0;
+		int SegSpeedRem = 0;			// Exact fractional remainder for CAR_STEP_NUM/CAR_STEP_DEN scaling.
 		bool HasSeg = false;
 		Coord SegHeadTo;
 		FacingType SegNext = FACING_NONE;

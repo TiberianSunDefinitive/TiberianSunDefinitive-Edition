@@ -572,7 +572,7 @@ void Add_Bolt_Strike_Corona(Coord const & strike, GpuCfxShape const & base, floa
 	}
 
 	// 4. Radiating 2-segment jagged ground discharge arcs on the isometric ground plane.
-	int const arcs = (ion_k > 0.35f) ? 8 : 4;
+	int const arcs = (ion_k > 0.35f) ? 8 : 6 + static_cast<int>(key % 3u);
 	float const t_fade = std::max(0.0f, 1.0f - base.Age / 0.78f);
 	if (t_fade > 0.05f) {
 		float const two_pi = 6.2831853f;
@@ -617,7 +617,8 @@ void Add_Bolt_Strike_Corona(Coord const & strike, GpuCfxShape const & base, floa
 
 void Add_Bolt_Fork(GpuCfxShape const & base, float x1, float y1, float ux, float uy, float height_u, unsigned h, float ion_k, bool is_ion)
 {
-	int const steps = is_ion ? (((h >> 22) & 3u) != 0 ? 4 : 3) : (((h >> 22) & 3u) == 0 ? 3 : 2);
+	(void)is_ion;
+	int const steps = (((h >> 22) & 3u) != 0) ? 4 : 3;
 	if (_Bolts + steps + 3 > LB::MAX_BOLT_SEGMENTS) {
 		return;
 	}
@@ -626,7 +627,7 @@ void Add_Bolt_Fork(GpuCfxShape const & base, float x1, float y1, float ux, float
 	float cur_y = y1;
 	float dir_x = ux;
 	// Ensure forked branches propagate downward across the sky rather than horizontal/upward.
-	float dir_y = std::max(0.32f, std::fabs(uy));
+	float dir_y = std::max(0.28f, std::fabs(uy));
 	float const dn = std::sqrt(dir_x * dir_x + dir_y * dir_y);
 	dir_x /= dn;
 	dir_y /= dn;
@@ -634,17 +635,17 @@ void Add_Bolt_Fork(GpuCfxShape const & base, float x1, float y1, float ux, float
 	static float const step_scale[4] = { 1.00f, 0.80f, 0.62f, 0.46f };
 	static float const width_scale[4] = { 0.72f, 0.56f, 0.42f, 0.32f };
 	static float const alpha_scale[4] = { 0.92f, 0.72f, 0.52f, 0.34f };
-	float const base_len = (is_ion ? LB::BOLT_ION_FORK_LEN_PX : LB::BOLT_FORK_LEN_PX) * (0.68f + 0.62f * height_u);
+	float const base_len = ((ion_k > 0.35f) ? LB::BOLT_ION_FORK_LEN_PX : LB::BOLT_FORK_LEN_PX) * (0.68f + 0.62f * height_u);
 	for (int s_i = 0; s_i < steps; ++s_i) {
 		unsigned const sh = h ^ (static_cast<unsigned>(s_i + 1) * 0x9E3779B9u);
 		float const rand_u = static_cast<float>((sh >> 5) & 63u) / 63.0f;
 		float const turn = (s_i == 0)
-			? (side * (0.56f + 0.42f * rand_u))
-			: (side * ((sh & 1u) ? 1.0f : -0.70f) * (0.28f + 0.46f * rand_u));
+			? (side * (0.52f + 0.48f * rand_u))
+			: (side * ((sh & 2u) ? 1.0f : -0.82f) * (0.30f + 0.54f * rand_u));
 		float const cs = std::cos(turn);
 		float const sn = std::sin(turn);
 		float ndx = dir_x * cs - dir_y * sn;
-		float ndy = std::max(0.24f, dir_x * sn + dir_y * cs);
+		float ndy = std::max(0.22f, dir_x * sn + dir_y * cs);
 		float const nn = std::sqrt(ndx * ndx + ndy * ndy);
 		dir_x = ndx / nn;
 		dir_y = ndy / nn;
@@ -665,14 +666,14 @@ void Add_Bolt_Fork(GpuCfxShape const & base, float x1, float y1, float ux, float
 		GpuCfx_Line(f, cur_x, cur_y, nx, ny, across, pad, GPU_CFX_NO_DEPTH, GPU_CFX_NO_DEPTH);
 		_Bolts++;
 
-		bool const want_twig = (s_i == 0 && ((sh >> 19) & (is_ion ? 1u : 3u)) == 0)
-			|| (is_ion && s_i == 1 && ((sh >> 19) & 3u) == 0);
+		bool const want_twig = (s_i == 0 && ((sh >> 19) & 1u) == 0)
+			|| (s_i == 1 && ((sh >> 19) & 3u) == 0);
 		if (want_twig && _Bolts + 2 <= LB::MAX_BOLT_SEGMENTS) {
-			float const sub_turn = -side * (0.52f + 0.32f * static_cast<float>((sh >> 21) & 15u) / 15.0f);
+			float const sub_turn = -side * (0.50f + 0.38f * static_cast<float>((sh >> 21) & 15u) / 15.0f);
 			float const sc = std::cos(sub_turn);
 			float const ss = std::sin(sub_turn);
 			float sx_dir = dir_x * sc - dir_y * ss;
-			float sy_dir = std::max(0.22f, dir_x * ss + dir_y * sc);
+			float sy_dir = std::max(0.20f, dir_x * ss + dir_y * sc);
 			float const snn = std::sqrt(sx_dir * sx_dir + sy_dir * sy_dir);
 			sx_dir /= snn;
 			sy_dir /= snn;
@@ -690,12 +691,12 @@ void Add_Bolt_Fork(GpuCfxShape const & base, float x1, float y1, float ux, float
 			GpuCfx_Line(sub, nx, ny, tx1, ty1, sub.P[3] + sub_pad, sub_pad, GPU_CFX_NO_DEPTH, GPU_CFX_NO_DEPTH);
 			_Bolts++;
 
-			if (is_ion) {
-				float const t2_turn = side * 0.42f;
+			if (_Bolts < LB::MAX_BOLT_SEGMENTS) {
+				float const t2_turn = side * (0.38f + 0.24f * static_cast<float>((sh >> 25) & 7u) / 7.0f);
 				float const c2 = std::cos(t2_turn);
 				float const s2 = std::sin(t2_turn);
 				float t2x = sx_dir * c2 - sy_dir * s2;
-				float t2y = std::max(0.22f, sx_dir * s2 + sy_dir * c2);
+				float t2y = std::max(0.20f, sx_dir * s2 + sy_dir * c2);
 				float const n2 = std::sqrt(t2x * t2x + t2y * t2y);
 				float const sub2 = sub1 * 0.65f;
 				sub.Seed = ShaderFX::Hash(sh, 0x9C43u);
@@ -5405,7 +5406,7 @@ bool Is_Emp_Ball(BulletClass const * b)
 }
 
 
-// A two-segment crackling arc between two view points; it is redrawn differently at ARC_STEP_HZ.
+// A crisp jagged crackling EMP arc between two view points; it is redrawn differently at ARC_STEP_HZ.
 void Emp_Arc(float x0, float y0, float x1, float y1, float z, unsigned seed, float now, float a)
 {
 	if (_Bolts >= LB::MAX_BOLT_SEGMENTS - 2) {
@@ -5415,18 +5416,19 @@ void Emp_Arc(float x0, float y0, float x1, float y1, float z, unsigned seed, flo
 	float const dx = x1 - x0;
 	float const dy = y1 - y0;
 	float const len = std::max(std::sqrt(dx * dx + dy * dy), 1.0f);
-	float const j = (ShaderFX::Hash(seed ^ step, 91u) * 2.0f - 1.0f) * LE::JAG_PX;
+	int const segs = (len > 14.0f) ? 2 : 1;
+	float const j = (ShaderFX::Hash(seed ^ step, 91u) * 2.0f - 1.0f) * LE::JAG_PX * 0.65f;
 	float const mx = x0 + dx * 0.5f - dy / len * j;
 	float const my = y0 + dy * 0.5f + dx / len * j;
-	float const px[3] = { x0, mx, x1 };
-	float const py[3] = { y0, my, y1 };
-	for (int n = 0; n < 2; n++) {
+	float const px[3] = { x0, (segs == 2) ? mx : x1, x1 };
+	float const py[3] = { y0, (segs == 2) ? my : y1, y1 };
+	for (int n = 0; n < segs; n++) {
 		GpuCfxShape s;
 		s.List = GPU_CFX_LIGHT;
 		s.Blend = GPU_CFX_SCREEN;
-		s.Kind = GPU_CFX_BEAM;
-		s.Seed = ShaderFX::Hash(seed, 80u + static_cast<unsigned>(n));
-		s.Age = static_cast<float>(step);
+		s.Kind = GPU_CFX_LIGHTNING;
+		s.Seed = ShaderFX::Hash(seed ^ step, 80u + static_cast<unsigned>(n));
+		s.Age = 0.0f;
 		s.Time = now;
 		s.R = LE::R;
 		s.G = LE::G;
@@ -5434,8 +5436,11 @@ void Emp_Arc(float x0, float y0, float x1, float y1, float z, unsigned seed, flo
 		s.A = a;
 		s.P[1] = LE::ARC_CORE_PX;
 		s.P[2] = LE::ARC_GLOW_PX;
-		s.P[3] = LE::ARC_FLICKER;
-		GpuCfx_Line(s, px[n], py[n], px[n + 1], py[n + 1], s.P[2] * 4.0f + s.P[1] * 3.0f, 2.0f, z, z);
+		s.P[3] = (segs == 2) ? (LE::JAG_PX * 0.85f) : LE::JAG_PX;
+		s.P[4] = 0.0f;
+		float const pad = s.P[2] * 3.1f + s.P[1] * 2.0f;
+		float const across = s.P[3] + pad;
+		GpuCfx_Line(s, px[n], py[n], px[n + 1], py[n + 1], across, pad, z, z);
 		_Bolts++;
 	}
 }
@@ -8152,6 +8157,114 @@ void Track_Drop_Pods(void)
 	}
 }
 
+// Organic multi-layer billowing dust-kick plume for drop pod touchdown (no geometric ring).
+void Emit_Drop_Dust_Plume(Coord const & g, unsigned seed, float u, float now, bool with_flash, bool with_clods)
+{
+	float gx = 0.0f, gy = 0.0f;
+	Project(g, gx, gy);
+	float const z_ground = Ground_Depth(g, 2.0f);
+
+	if (with_flash && u < 0.55f) {
+		float const fu = u / 0.55f;
+		float const fenv = (1.0f - fu) * (1.0f - fu);
+		Ion_Ground_Shape(g, GPU_CFX_LIGHT, GPU_CFX_GLOW, 1.0f, 0.72f, 0.30f, 0.78f * fenv * Flash_Scale(),
+			20.0f * (0.55f + 0.45f * fu), 0.0f, 0.0f, ShaderFX::Hash(seed, 3u), now, 2.0f);
+	}
+
+	float sr = 0.0f, sg = 0.0f, sb = 0.0f;
+	Soil_Colour(Snow_Ground(g), 1.0f, sr, sg, sb);
+	float const ease = 1.0f - (1.0f - u) * (1.0f - u);
+	float const rise_env = std::sin(std::clamp(u, 0.0f, 1.0f) * 2.3561945f);
+	float const fade_in = std::min(1.0f, u / 0.12f);
+	float const fade_out = (1.0f - u) * (1.0f - 0.35f * u);
+	float const under_glow = (u < 0.25f) ? ((1.0f - u / 0.25f) * 0.75f * Flash_Scale()) : 0.0f;
+
+	int const billow_count = 12;
+	for (int k = 0; k < billow_count && _Puffs < ShaderFxLook::Gun::MAX_PUFFS; k++) {
+		float const h0 = ShaderFX::Hash(seed, 100u + static_cast<unsigned>(k));
+		float const h1 = ShaderFX::Hash(seed, 130u + static_cast<unsigned>(k));
+		float const h2 = ShaderFX::Hash(seed, 160u + static_cast<unsigned>(k));
+		float const h3 = ShaderFX::Hash(seed, 190u + static_cast<unsigned>(k));
+		float const ang = (static_cast<float>(k) + 0.15f + 0.70f * h0) * (6.2831853f / static_cast<float>(billow_count));
+		float const max_reach = 24.0f + 22.0f * h1;
+		float const dist = 4.0f + max_reach * ease;
+		float const loft = (6.0f + 8.0f * h2) * rise_env;
+		float const px = gx + std::cos(ang) * dist;
+		float const py = gy + std::sin(ang) * dist * 0.5f - loft;
+		float const shade = 0.86f + 0.22f * h3;
+
+		GpuCfxShape p;
+		p.List = GPU_CFX_WORLD;
+		p.Blend = GPU_CFX_ALPHA;
+		p.Kind = GPU_CFX_PUFF;
+		p.Seed = h1;
+		p.Age = u;
+		p.Time = now;
+		p.R = std::min(1.0f, sr * shade);
+		p.G = std::min(1.0f, sg * shade);
+		p.B = std::min(1.0f, sb * shade);
+		p.A = (0.44f + 0.14f * h3) * fade_in * fade_out;
+		p.P[0] = (7.5f + 5.5f * h2) * (0.55f + 0.65f * ease);
+		p.P[2] = 0.68f;
+		p.P[3] = under_glow * (0.65f + 0.35f * (1.0f - h1));
+		p.Upright = false;
+		GpuCfx_Box(p, px + 0.5f, py + 0.5f, p.P[0], p.P[0] * 0.78f, z_ground - 0.5f - 0.25f * static_cast<float>(k & 3));
+		_Puffs++;
+	}
+
+	if (with_clods && u < 0.68f) {
+		float const cu = u / 0.68f;
+		float const arc_y = 4.0f * cu * (1.0f - cu);
+		int const clods = 5;
+		for (int c = 0; c < clods; c++) {
+			float const ch0 = ShaderFX::Hash(seed, 220u + static_cast<unsigned>(c));
+			float const ch1 = ShaderFX::Hash(seed, 240u + static_cast<unsigned>(c));
+			float const ch2 = ShaderFX::Hash(seed, 260u + static_cast<unsigned>(c));
+			float const ang = (static_cast<float>(c) + 0.2f + 0.6f * ch0) * (6.2831853f / static_cast<float>(clods));
+			float const reach = (18.0f + 22.0f * ch1) * cu;
+			float const peak = 10.0f + 11.0f * ch2;
+			float const cx = gx + std::cos(ang) * reach;
+			float const cy = gy + std::sin(ang) * reach * 0.5f - peak * arc_y;
+
+			GpuCfxShape clod;
+			clod.List = GPU_CFX_WORLD;
+			clod.Blend = GPU_CFX_ALPHA;
+			clod.Kind = GPU_CFX_SOIL;
+			clod.Seed = ch0;
+			clod.Time = now;
+			clod.R = std::min(1.0f, sr * 0.85f);
+			clod.G = std::min(1.0f, sg * 0.85f);
+			clod.B = std::min(1.0f, sb * 0.85f);
+			clod.A = 0.82f * std::min(1.0f, cu / 0.1f) * (1.0f - cu * cu);
+			clod.P[2] = 0.0f;
+			Soil_Light(clod);
+			float const r_clod = 2.0f + 1.4f * ch2;
+			GpuCfx_Box(clod, cx + 0.5f, cy + 0.5f, r_clod, r_clod * 0.85f, z_ground - 2.0f);
+
+			if (cu < 0.60f && _Tracers < ShaderFxLook::Gun::MAX_TRACERS) {
+				float const su = cu / 0.60f;
+				float const sreach = (14.0f + 16.0f * ch2) * su;
+				float const sx0 = gx + std::cos(ang) * sreach;
+				float const sy0 = gy + std::sin(ang) * sreach * 0.5f - (7.0f + 6.0f * ch1) * (4.0f * su * (1.0f - su));
+				float const vx = std::cos(ang) * 4.5f;
+				float const vy = std::sin(ang) * 2.25f - 2.0f * (1.0f - 2.0f * su);
+				GpuCfxShape tr;
+				tr.List = GPU_CFX_LIGHT;
+				tr.Blend = GPU_CFX_SCREEN;
+				tr.Kind = GPU_CFX_TRACER;
+				tr.Time = now;
+				tr.R = 1.0f;
+				tr.G = 0.72f;
+				tr.B = 0.30f;
+				tr.A = 0.80f * (1.0f - su) * Flash_Scale();
+				tr.P[1] = 0.75f;
+				GpuCfx_Line(tr, sx0, sy0, sx0 + vx, sy0 + vy, 2.2f, 0.8f, z_ground - 2.0f, z_ground - 2.0f);
+				_Tracers++;
+			}
+		}
+	}
+}
+
 void Draw_Drop_Pods(float now, float alpha)
 {
 	Track_Drop_Pods();
@@ -8306,26 +8419,27 @@ void Draw_Drop_Pods(float now, float alpha)
 		GpuCfx_Box(glow, hx + vx * 5.0f + 0.5f, hy + vy * 5.0f + 0.5f, 13.5f, 11.5f, z_glow);
 	}
 
-	// 2. Retro-blast touchdown flashes (ground-hugging so the landed pod hull is never buried).
+	// 2. Retro-blast touchdown flash & billowing soil/snow dust-kick plume (ground-hugging so the landed pod hull stays clear).
 	for (int i = 0; i < POD_LANDINGS_MAX; i++) {
 		PodLanding & e = _PodLandings[i];
 		if (!e.Used) {
 			continue;
 		}
 		float const age_s = SpriteReplace::Game_Elapsed_Seconds(Frame, e.Frame, alpha, TICKS_PER_SECOND);
-		if (age_s >= 0.85f) {
+		if (age_s >= 12.0f) {
 			e.Used = false;
+			continue;
+		}
+		if (age_s >= 0.85f) {
 			continue;
 		}
 		if (!Visible(e.At)) {
 			continue;
 		}
 		float const u = age_s / 0.85f;
-		float const env = (1.0f - u) * (1.0f - u);
 		Coord g = e.At;
 		g.Z = Map.Get_Height_GL(e.At);
-		Ion_Ground_Shape(g, GPU_CFX_LIGHT, GPU_CFX_GLOW, 1.0f, 0.70f, 0.28f, 0.85f * env * Flash_Scale(), 32.0f * (0.6f + 0.5f * u), 0.0f, 0.0f, ShaderFX::Hash(e.Seed, 3u), now, 2.0f);
-		Ion_Ground_Shape(g, GPU_CFX_LIGHT, GPU_CFX_RING, 1.0f, 0.76f, 0.40f, 0.65f * env * Flash_Scale(), 42.0f * std::sqrt(std::max(u, 0.02f)), 0.75f, 0.16f, ShaderFX::Hash(e.Seed, 5u), now, 2.0f);
+		Emit_Drop_Dust_Plume(g, e.Seed, u, now, true, true);
 	}
 }
 
@@ -8689,7 +8803,7 @@ bool Render_Emp_Pulse_Anim(AnimClass const & anim, Coord const & at, float u, fl
 
 bool Render_Emp_Sparkle_Anim(AnimClass const & anim, Coord const & at, float now)
 {
-	if (!GpuCfx_Can_Record(4)) {
+	if (!GpuCfx_Can_Record(9)) {
 		return false;
 	}
 	float px = 0.0f, py = 0.0f;
@@ -8697,24 +8811,39 @@ bool Render_Emp_Sparkle_Anim(AnimClass const & anim, Coord const & at, float now
 	float const z = Ground_Depth(at, 2.15f);
 	unsigned const id = static_cast<unsigned>(anim.ID);
 	unsigned const step = static_cast<unsigned>(now * LE::ARC_STEP_HZ);
-	for (int n = 0; n < 2; n++) {
+	int const arc_count = 3 + static_cast<int>((id ^ step) & 1u);
+	int const node_count = 1 + static_cast<int>((id ^ (step >> 1)) & 1u);
+	for (int n = 0; n < arc_count; n++) {
 		float const ang = ShaderFX::Hash(id ^ step, 10u + static_cast<unsigned>(n)) * 6.2831853f;
-		float const rad = 9.0f + 13.0f * ShaderFX::Hash(id ^ step, 24u + static_cast<unsigned>(n));
-		float const ox = (ShaderFX::Hash(id ^ step, 31u + static_cast<unsigned>(n)) - 0.5f) * 14.0f;
-		float const oy = (ShaderFX::Hash(id ^ step, 41u + static_cast<unsigned>(n)) - 0.5f) * 10.0f;
-		Emp_Arc(px + ox, py + oy, px + ox + std::cos(ang) * rad, py + oy + std::sin(ang) * rad * 0.7f, z, id + static_cast<unsigned>(n) * 71u, now, LE::ARC_A * 0.85f);
+		float const rad = 4.5f + 6.0f * ShaderFX::Hash(id ^ step, 24u + static_cast<unsigned>(n));
+		float const ox = (ShaderFX::Hash(id ^ step, 31u + static_cast<unsigned>(n)) - 0.5f) * 9.0f;
+		float const oy = (ShaderFX::Hash(id ^ step, 41u + static_cast<unsigned>(n)) - 0.5f) * 6.4f;
+		Emp_Arc(px + ox, py + oy, px + ox + std::cos(ang) * rad, py + oy + std::sin(ang) * rad * 0.7f, z, id + static_cast<unsigned>(n) * 71u, now, LE::ARC_A * 0.90f);
+		if (n < node_count) {
+			GpuCfxShape node;
+			node.List = GPU_CFX_LIGHT;
+			node.Blend = GPU_CFX_SCREEN;
+			node.Kind = GPU_CFX_GLOW;
+			node.Time = now;
+			node.R = 0.86f;
+			node.G = 0.96f;
+			node.B = 1.0f;
+			node.A = 0.72f * (0.65f + 0.35f * ShaderFX::Hash(id ^ step, 53u + static_cast<unsigned>(n)));
+			node.P[1] = 4.0f;
+			GpuCfx_Box(node, px + ox + 0.5f, py + oy + 0.5f, 2.4f, 2.0f, z);
+		}
 	}
 	GpuCfxShape glow;
 	glow.List = GPU_CFX_LIGHT;
 	glow.Blend = GPU_CFX_SCREEN;
 	glow.Kind = GPU_CFX_GLOW;
 	glow.Time = now;
-	glow.R = 0.65f;
-	glow.G = 0.90f;
+	glow.R = 0.70f;
+	glow.G = 0.92f;
 	glow.B = 1.0f;
-	glow.A = 0.42f * (0.6f + 0.4f * std::sin(now * 24.0f + ShaderFX::Hash(id, 5u) * 6.28f));
-	glow.P[1] = 2.0f;
-	GpuCfx_Box(glow, px + 0.5f, py + 0.5f, 8.0f, 6.5f, z);
+	glow.A = 0.22f * (0.6f + 0.4f * std::sin(now * 24.0f + ShaderFX::Hash(id, 5u) * 6.28f));
+	glow.P[1] = 3.2f;
+	GpuCfx_Box(glow, px + 0.5f, py + 0.5f, 3.0f, 2.4f, z);
 	return true;
 }
 
@@ -8758,49 +8887,43 @@ bool Render_Shock_Ring_Anim(AnimClass const & anim, Coord const & at, bool is_po
 		GpuCfx_Box(glow, px + 0.5f, py + 0.5f, 24.0f, 15.0f, z);
 		return true;
 	}
-	// Ground dust/rotor shock rings (DROPLAND, CARYLAND, CLDRNGSM/MD/L1/L2).
-	float const max_rad = is_pod_ring ? (sub == 2 ? 52.0f : 44.0f) : (sub == 0 ? 28.0f : (sub == 1 ? 40.0f : 56.0f));
+	// Ground dust/rotor shock billows (DROPLAND, CARYLAND, CLDRNGSM/MD/L1/L2).
+	float const max_rad = is_pod_ring ? (sub == 2 ? 46.0f : 38.0f) : (sub == 0 ? 24.0f : (sub == 1 ? 34.0f : 48.0f));
 	Coord g = at;
 	g.Z = Map.Get_Height_GL(at);
 	float gx = 0.0f, gy = 0.0f;
 	Project(g, gx, gy);
 
-	GpuCfxShape ring;
-	ring.List = GPU_CFX_WORLD;
-	ring.Blend = GPU_CFX_ALPHA;
-	ring.Kind = GPU_CFX_RING;
-	ring.Seed = ShaderFX::Hash(id, 23u);
-	ring.Time = now;
-	ring.R = 0.68f;
-	ring.G = 0.62f;
-	ring.B = 0.52f;
-	ring.A = 0.55f * fade;
-	ring.P[2] = 0.75f;
-	ring.P[3] = 0.16f;
-	float const rad = max_rad * (0.22f + 0.78f * spread);
-	GpuCfx_Box(ring, gx + 0.5f, gy + 0.5f, rad, rad * 0.5f, Ground_Depth(g, 2.0f));
-
-	int const count = is_pod_ring ? 4 : (sub == 2 ? 4 : 3);
+	float sr = 0.0f, sg = 0.0f, sb = 0.0f;
+	Soil_Colour(Snow_Ground(g), 1.0f, sr, sg, sb);
+	float const ease = 1.0f - (1.0f - u) * (1.0f - u);
+	float const rad = max_rad * (0.18f + 0.82f * ease);
+	float const env = std::sin(std::clamp(u, 0.0f, 1.0f) * 3.14159265f);
+	int const count = is_pod_ring ? 8 : (sub == 2 ? 8 : 6);
 	for (int k = 0; k < count && _Puffs < LG::MAX_PUFFS; k++) {
-		float const ang = (static_cast<float>(k) / static_cast<float>(count)) * 6.2831853f + ShaderFX::Hash(id, 40u + static_cast<unsigned>(k)) * 0.9f;
-		float const dist_px = rad * (0.68f + 0.16f * ShaderFX::Hash(id, 60u + static_cast<unsigned>(k)));
+		float const h0 = ShaderFX::Hash(id, 40u + static_cast<unsigned>(k));
+		float const h1 = ShaderFX::Hash(id, 60u + static_cast<unsigned>(k));
+		float const h2 = ShaderFX::Hash(id, 80u + static_cast<unsigned>(k));
+		float const ang = (static_cast<float>(k) + 0.15f + 0.70f * h0) * (6.2831853f / static_cast<float>(count));
+		float const dist_px = rad * (0.55f + 0.45f * h1);
 		float const px = gx + std::cos(ang) * dist_px;
-		float const py = gy + std::sin(ang) * dist_px * 0.5f - 4.0f * u;
+		float const py = gy + std::sin(ang) * dist_px * 0.5f - (4.5f + 5.0f * h2) * ease;
+		float const shade = 0.85f + 0.24f * h2;
 		GpuCfxShape p;
 		p.List = GPU_CFX_WORLD;
 		p.Blend = GPU_CFX_ALPHA;
 		p.Kind = GPU_CFX_PUFF;
-		p.Seed = ShaderFX::Hash(id, 70u + static_cast<unsigned>(k));
+		p.Seed = ShaderFX::Hash(id, 100u + static_cast<unsigned>(k));
 		p.Age = u;
 		p.Time = now;
-		p.R = 0.62f;
-		p.G = 0.56f;
-		p.B = 0.46f;
-		p.A = 0.42f * std::sin(std::clamp(u, 0.0f, 1.0f) * 3.14159265f);
-		p.P[0] = (is_pod_ring ? 11.0f : 8.5f + 2.5f * static_cast<float>(sub)) * (0.6f + 0.6f * u);
-		p.P[2] = 0.65f;
+		p.R = std::min(1.0f, sr * shade);
+		p.G = std::min(1.0f, sg * shade);
+		p.B = std::min(1.0f, sb * shade);
+		p.A = (0.38f + 0.14f * h1) * env;
+		p.P[0] = (is_pod_ring ? 9.5f : 7.5f + 2.2f * static_cast<float>(sub)) * (0.55f + 0.60f * ease) * (0.85f + 0.30f * h0);
+		p.P[2] = 0.68f;
 		p.Upright = false;
-		GpuCfx_Box(p, px + 0.5f, py + 0.5f, p.P[0], p.P[0] * 0.75f, Ground_Depth(g, 2.0f));
+		GpuCfx_Box(p, px + 0.5f, py + 0.5f, p.P[0], p.P[0] * 0.76f, Ground_Depth(g, 2.0f));
 		_Puffs++;
 	}
 	return true;
@@ -8808,7 +8931,399 @@ bool Render_Shock_Ring_Anim(AnimClass const & anim, Coord const & at, bool is_po
 
 bool Render_Drop_Landing_Anim(AnimClass const & anim, Coord const & at, uint8_t is_exp, float u, float now)
 {
-	if (!GpuCfx_Can_Record(5)) {
+	if (!GpuCfx_Can_Record(1)) {
+		return false;
+	}
+	unsigned const id = static_cast<unsigned>(anim.ID);
+	Coord g = at;
+	g.Z = Map.Get_Height_GL(at);
+
+	// Ground crater scorch & residual blast mark.
+	float const scorch_fade = is_exp ? (1.0f - u) : std::clamp(1.2f - u, 0.0f, 1.0f);
+	Ion_Ground_Shape(g, GPU_CFX_GROUND, GPU_CFX_STAIN, 0.03f, 0.025f, 0.02f, 0.52f * scorch_fade, 24.0f, 0.75f, 0.0f, ShaderFX::Hash(id, 11u), now);
+
+	// Avoid duplicating dust billows when Draw_Drop_Pods is already driving an active touchdown entry here.
+	bool has_active_landing = false;
+	for (int i = 0; i < POD_LANDINGS_MAX; i++) {
+		PodLanding const & e = _PodLandings[i];
+		if (!e.Used) continue;
+		long long const dx = static_cast<long long>(e.At.X - g.X);
+		long long const dy = static_cast<long long>(e.At.Y - g.Y);
+		if (dx * dx + dy * dy <= 192LL * 192LL) {
+			has_active_landing = true;
+			break;
+		}
+	}
+	if (!has_active_landing && GpuCfx_Can_Record(16)) {
+		float const flare_u = std::clamp(u * (is_exp ? 1.0f : 2.5f), 0.0f, 1.0f);
+		if (flare_u < 0.99f) {
+			Emit_Drop_Dust_Plume(g, id, flare_u, now, true, true);
+		}
+	}
+	return true;
+}
+
+bool Render_Explosion_Fireball_Anim(AnimClass const & anim, Coord const & at, int zadjust, uint8_t tier_px, float u, float now)
+{
+	if (!GpuCfx_Can_Record(12)) {
+		return false;
+	}
+	unsigned const id = static_cast<unsigned>(anim.ID);
+	float const diam = std::max(20.0f, static_cast<float>(tier_px));
+	float const rad = diam * 0.56f;
+	float const k = std::clamp(diam / 50.0f, 0.55f, 1.85f);
+	float const flash = Flash_Scale();
+	float px = 0.0f, py = 0.0f;
+	Project(at, px, py);
+	py += (anim.Class != nullptr) ? static_cast<float>(anim.Class->YDrawOffset) : 0.0f;
+	float const z_fire = Depth(at, 10.0f) + static_cast<float>(zadjust);
+
+	Coord g = at;
+	g.Z = Map.Get_Height_GL(at);
+	bool const near_ground = (at.Z - g.Z) < 2 * LEVEL_LEPTON_H;
+	bool const water = near_ground && Map.In_Radar(g.As_Cell()) && (Map[g.As_Cell()].Land_Type() == LAND_WATER || Map[g.As_Cell()].Is_Tile_With_Water());
+	if (near_ground && !water) {
+		Ion_Ground_Shape(g, GPU_CFX_GROUND, GPU_CFX_STAIN, 0.03f, 0.025f, 0.02f, 0.44f * (1.0f - u * 0.85f), rad * 0.95f, 0.78f, 0.0f, ShaderFX::Hash(id, 7u), now);
+		if (u < 0.75f) {
+			float const du = u / 0.75f;
+			float const ease = 1.0f - (1.0f - du) * (1.0f - du);
+			float sr = 0.0f, sg = 0.0f, sb = 0.0f;
+			Soil_Colour(Snow_Ground(g), 1.0f, sr, sg, sb);
+			int const dust_n = (diam >= 58.0f) ? 4 : 3;
+			for (int d = 0; d < dust_n && _Puffs < LG::MAX_PUFFS; d++) {
+				float const h0 = ShaderFX::Hash(id, 30u + static_cast<unsigned>(d));
+				float const h1 = ShaderFX::Hash(id, 45u + static_cast<unsigned>(d));
+				float const ang = (static_cast<float>(d) + 0.2f + 0.6f * h0) * (6.2831853f / static_cast<float>(dust_n));
+				float const dist = rad * (0.45f + 0.65f * ease) * (0.8f + 0.4f * h1);
+				float gx = 0.0f, gy = 0.0f;
+				Project(g, gx, gy);
+				GpuCfxShape dp;
+				dp.List = GPU_CFX_WORLD;
+				dp.Blend = GPU_CFX_ALPHA;
+				dp.Kind = GPU_CFX_PUFF;
+				dp.Seed = h1;
+				dp.Age = du;
+				dp.Time = now;
+				dp.R = sr;
+				dp.G = sg;
+				dp.B = sb;
+				dp.A = 0.38f * (1.0f - du) * std::min(1.0f, du * 5.0f + 0.2f);
+				dp.P[0] = (7.5f + 5.0f * k) * (0.6f + 0.5f * ease);
+				dp.P[2] = 0.66f;
+				dp.P[3] = (1.0f - du) * 0.55f * flash;
+				dp.Upright = false;
+				GpuCfx_Box(dp, gx + std::cos(ang) * dist + 0.5f, gy + std::sin(ang) * dist * 0.5f - 4.0f * ease + 0.5f, dp.P[0], dp.P[0] * 0.78f, Ground_Depth(g, 2.0f));
+				_Puffs++;
+			}
+		}
+	}
+
+	// Main multi-billow volumetric blackbody fireball transitioning to dark smoke.
+	GpuCfxShape blast;
+	blast.List = GPU_CFX_WORLD;
+	blast.Blend = GPU_CFX_ALPHA;
+	blast.Kind = GPU_CFX_BLAST;
+	blast.Seed = ShaderFX::Hash(id, 13u);
+	blast.Age = u;
+	blast.Time = now;
+	blast.R = 1.0f;
+	blast.G = 1.0f;
+	blast.B = 1.0f;
+	blast.A = 0.96f;
+	blast.P[0] = rad;
+	blast.P[2] = 0.0f;
+	blast.P[3] = flash;
+	blast.Upright = true;
+	GpuCfx_Box(blast, px + 0.5f, py - rad * 0.14f + 0.5f, rad * 1.18f, rad * 1.08f, z_fire);
+
+	// Hot early additive flash core.
+	if (u < 0.45f) {
+		float const fu = u / 0.45f;
+		GpuCfxShape glow;
+		glow.List = GPU_CFX_LIGHT;
+		glow.Blend = GPU_CFX_SCREEN;
+		glow.Kind = GPU_CFX_GLOW;
+		glow.Time = now;
+		glow.R = 1.0f;
+		glow.G = 0.80f - 0.30f * fu;
+		glow.B = 0.45f - 0.30f * fu;
+		glow.A = 0.85f * (1.0f - fu) * (1.0f - fu) * flash;
+		glow.P[1] = 2.2f;
+		GpuCfx_Box(glow, px + 0.5f, py + 0.5f, rad * (0.75f + 0.45f * fu), rad * 0.70f, z_fire - 1.0f);
+	}
+
+	// Trailing smoke billows for large fireballs.
+	if (diam >= 50.0f) {
+		int const plumes = (diam >= 74.0f) ? 3 : 2;
+		for (int p_i = 0; p_i < plumes && _Puffs < LG::MAX_PUFFS; p_i++) {
+			float const h0 = ShaderFX::Hash(id, 70u + static_cast<unsigned>(p_i));
+			float const h1 = ShaderFX::Hash(id, 85u + static_cast<unsigned>(p_i));
+			float const ang = h0 * 6.2831853f;
+			float const off_x = std::cos(ang) * rad * (0.28f + 0.35f * u);
+			float const rise_y = rad * (0.25f + 0.55f * u) * (0.8f + 0.4f * h1);
+			GpuCfxShape sp;
+			sp.List = GPU_CFX_WORLD;
+			sp.Blend = GPU_CFX_ALPHA;
+			sp.Kind = GPU_CFX_PUFF;
+			sp.Seed = h0;
+			sp.Age = u;
+			sp.Time = now;
+			sp.R = 0.24f;
+			sp.G = 0.23f;
+			sp.B = 0.24f;
+			sp.A = 0.52f * std::sin(std::clamp(u, 0.0f, 1.0f) * 3.14159265f);
+			sp.P[0] = rad * (0.40f + 0.38f * u);
+			sp.P[2] = 0.72f;
+			sp.P[3] = std::max(0.0f, 1.0f - u * 1.8f) * 0.85f * flash;
+			sp.Upright = false;
+			GpuCfx_Box(sp, px + off_x + 0.5f, py - rise_y + 0.5f, sp.P[0], sp.P[0] * 0.88f, z_fire - 0.5f);
+			_Puffs++;
+		}
+	}
+
+	// Flying glowing embers arcing outward.
+	if (u < 0.85f) {
+		float const eu = u / 0.85f;
+		int const embers = (diam >= 65.0f) ? 6 : 4;
+		for (int e_i = 0; e_i < embers && _Tracers < LG::MAX_TRACERS; e_i++) {
+			float const h0 = ShaderFX::Hash(id, 110u + static_cast<unsigned>(e_i));
+			float const h1 = ShaderFX::Hash(id, 130u + static_cast<unsigned>(e_i));
+			float const ang = (static_cast<float>(e_i) + 0.15f + 0.70f * h0) * (6.2831853f / static_cast<float>(embers));
+			float const spd = rad * (0.95f + 0.90f * h1);
+			float const ex = px + std::cos(ang) * spd * eu;
+			float const ey = py + std::sin(ang) * spd * 0.55f * eu - rad * 0.45f * (4.0f * eu * (1.0f - eu));
+			GpuCfxShape m;
+			m.List = GPU_CFX_LIGHT;
+			m.Blend = GPU_CFX_SCREEN;
+			m.Kind = GPU_CFX_MOTE;
+			m.Seed = h1;
+			m.Time = now;
+			m.R = 1.0f;
+			m.G = 0.68f - 0.32f * eu;
+			m.B = 0.22f - 0.16f * eu;
+			m.A = 0.90f * (1.0f - eu * eu) * flash;
+			m.P[0] = 0.35f;
+			m.P[1] = 1.0f;
+			m.P[2] = 1.0f;
+			float const mr = 1.6f + 0.8f * k * (1.0f - 0.5f * eu);
+			GpuCfx_Box(m, ex + 0.5f, ey + 0.5f, mr, mr, z_fire - 1.0f);
+			_Tracers++;
+		}
+	}
+	return true;
+}
+
+bool Render_Explosion_Smoke_Puff_Anim(AnimClass const & anim, Coord const & at, int zadjust, uint8_t sub, float u, float now)
+{
+	if (!GpuCfx_Can_Record(9)) {
+		return false;
+	}
+	bool const dirt_style = (sub & 0x80u) != 0;
+	float const diam = std::max(16.0f, static_cast<float>(sub & 0x7Fu));
+	float const rad = diam * 0.56f;
+	float const k = std::clamp(diam / 42.0f, 0.55f, 1.55f);
+	float const flash = Flash_Scale();
+	unsigned const id = static_cast<unsigned>(anim.ID);
+	float px = 0.0f, py = 0.0f;
+	Project(at, px, py);
+	py += (anim.Class != nullptr) ? static_cast<float>(anim.Class->YDrawOffset) : 0.0f;
+	float const z_burst = Depth(at, 8.0f) + static_cast<float>(zadjust);
+
+	Coord g = at;
+	g.Z = Map.Get_Height_GL(at);
+	bool const near_ground = (at.Z - g.Z) < 2 * LEVEL_LEPTON_H;
+	float sr = 0.42f, sg = 0.41f, sb = 0.40f;
+	if (near_ground || dirt_style) {
+		Soil_Colour(Snow_Ground(g), 1.0f, sr, sg, sb);
+	}
+
+	// Brief ground scorch for concussive artillery / HE bursts.
+	if (near_ground && Map.In_Radar(g.As_Cell()) && Map[g.As_Cell()].Land_Type() != LAND_WATER) {
+		Ion_Ground_Shape(g, GPU_CFX_GROUND, GPU_CFX_STAIN, 0.03f, 0.025f, 0.02f, 0.36f * (1.0f - u * 0.85f), rad * 0.85f, 0.78f, 0.0f, ShaderFX::Hash(id, 5u), now);
+	}
+
+	// Main concussive billowing smoke/dirt burst (covers Juggernaut ARTYHE, XGRY*, S_TUMU*, S_BANG*, DIRTEXPL).
+	GpuCfxShape burst;
+	burst.List = GPU_CFX_WORLD;
+	burst.Blend = GPU_CFX_ALPHA;
+	burst.Kind = GPU_CFX_BLAST;
+	burst.Seed = ShaderFX::Hash(id, 17u);
+	burst.Age = u;
+	burst.Time = now;
+	if (dirt_style) {
+		burst.R = sr;
+		burst.G = sg;
+		burst.B = sb;
+	} else {
+		float const soil_mix = near_ground ? 0.32f : 0.0f;
+		burst.R = 0.34f + (sr - 0.34f) * soil_mix;
+		burst.G = 0.34f + (sg - 0.34f) * soil_mix;
+		burst.B = 0.36f + (sb - 0.36f) * soil_mix;
+	}
+	burst.A = 0.90f;
+	burst.P[0] = rad;
+	burst.P[2] = 1.0f;
+	burst.P[3] = dirt_style ? (0.35f * flash) : (0.75f * flash);
+	burst.Upright = true;
+	GpuCfx_Box(burst, px + 0.5f, py - rad * 0.14f + 0.5f, rad * 1.15f, rad * 1.05f, z_burst);
+
+	// Brief concussive flash at the center early in the burst.
+	if (!dirt_style && u < 0.28f) {
+		float const fu = u / 0.28f;
+		GpuCfxShape glow;
+		glow.List = GPU_CFX_LIGHT;
+		glow.Blend = GPU_CFX_SCREEN;
+		glow.Kind = GPU_CFX_GLOW;
+		glow.Time = now;
+		glow.R = 1.0f;
+		glow.G = 0.74f;
+		glow.B = 0.34f;
+		glow.A = 0.72f * (1.0f - fu) * (1.0f - fu) * flash;
+		glow.P[1] = 2.4f;
+		GpuCfx_Box(glow, px + 0.5f, py + 0.5f, rad * 0.65f, rad * 0.52f, z_burst - 1.0f);
+	}
+
+	// Surrounding outward-surging smoke & dust billows.
+	float const ease = 1.0f - (1.0f - u) * (1.0f - u);
+	float const puff_env = std::sin(std::clamp(u, 0.0f, 1.0f) * 3.14159265f);
+	for (int p_i = 0; p_i < 4 && _Puffs < LG::MAX_PUFFS; p_i++) {
+		float const h0 = ShaderFX::Hash(id, 40u + static_cast<unsigned>(p_i));
+		float const h1 = ShaderFX::Hash(id, 55u + static_cast<unsigned>(p_i));
+		float const ang = (static_cast<float>(p_i) + 0.2f + 0.6f * h0) * (6.2831853f / 4.0f);
+		float const dist = rad * (0.28f + 0.65f * ease) * (0.8f + 0.4f * h1);
+		float const rise = rad * 0.32f * ease * (0.7f + 0.5f * h0);
+		GpuCfxShape p;
+		p.List = GPU_CFX_WORLD;
+		p.Blend = GPU_CFX_ALPHA;
+		p.Kind = GPU_CFX_PUFF;
+		p.Seed = h1;
+		p.Age = u;
+		p.Time = now;
+		p.R = dirt_style ? sr : (0.38f + (sr - 0.38f) * 0.25f);
+		p.G = dirt_style ? sg : (0.38f + (sg - 0.38f) * 0.25f);
+		p.B = dirt_style ? sb : (0.40f + (sb - 0.40f) * 0.25f);
+		p.A = 0.46f * puff_env;
+		p.P[0] = (6.5f + 4.5f * k) * (0.55f + 0.60f * ease);
+		p.P[2] = 0.68f;
+		p.P[3] = (!dirt_style && u < 0.25f) ? ((1.0f - u / 0.25f) * 0.60f * flash) : 0.0f;
+		p.Upright = false;
+		GpuCfx_Box(p, px + std::cos(ang) * dist + 0.5f, py + std::sin(ang) * dist * 0.52f - rise + 0.5f, p.P[0], p.P[0] * 0.80f, z_burst - 0.5f);
+		_Puffs++;
+	}
+
+	// Flung debris / hot sparks early in the detonation.
+	if (u < 0.50f) {
+		float const tu = u / 0.50f;
+		for (int t_i = 0; t_i < 3 && _Tracers < LG::MAX_TRACERS; t_i++) {
+			float const h0 = ShaderFX::Hash(id, 90u + static_cast<unsigned>(t_i));
+			float const h1 = ShaderFX::Hash(id, 105u + static_cast<unsigned>(t_i));
+			float const ang = (static_cast<float>(t_i) + 0.2f + 0.6f * h0) * (6.2831853f / 3.0f);
+			float const spd = rad * (0.75f + 0.80f * h1);
+			float const sx0 = px + std::cos(ang) * spd * tu;
+			float const sy0 = py + std::sin(ang) * spd * 0.5f * tu - rad * 0.35f * (4.0f * tu * (1.0f - tu));
+			GpuCfxShape tr;
+			tr.List = GPU_CFX_LIGHT;
+			tr.Blend = GPU_CFX_SCREEN;
+			tr.Kind = GPU_CFX_TRACER;
+			tr.Time = now;
+			tr.R = 1.0f;
+			tr.G = 0.72f;
+			tr.B = 0.32f;
+			tr.A = 0.75f * (1.0f - tu) * flash;
+			tr.P[1] = 0.85f;
+			GpuCfx_Line(tr, sx0, sy0, sx0 + std::cos(ang) * 4.5f, sy0 + std::sin(ang) * 2.25f - 2.0f * (1.0f - 2.0f * tu), 2.4f, 0.8f, z_burst - 1.0f, z_burst - 1.0f);
+			_Tracers++;
+		}
+	}
+	return true;
+}
+
+bool Render_Explosion_Spark_Anim(AnimClass const & anim, Coord const & at, int zadjust, uint8_t tier_px, float u, float now)
+{
+	if (!GpuCfx_Can_Record(8)) {
+		return false;
+	}
+	float const diam = std::max(16.0f, static_cast<float>(tier_px));
+	float const scale = std::clamp(diam / 26.0f, 0.65f, 1.85f);
+	float const flash = Flash_Scale();
+	unsigned const id = static_cast<unsigned>(anim.ID);
+	float px = 0.0f, py = 0.0f;
+	Project(at, px, py);
+	py += (anim.Class != nullptr) ? static_cast<float>(anim.Class->YDrawOffset) : 0.0f;
+	float const z = Depth(at, 10.0f) + static_cast<float>(zadjust);
+
+	// Crisp kinetic impact flash.
+	if (u < 0.42f) {
+		float const fu = u / 0.42f;
+		GpuCfxShape glow;
+		glow.List = GPU_CFX_LIGHT;
+		glow.Blend = GPU_CFX_SCREEN;
+		glow.Kind = GPU_CFX_GLOW;
+		glow.Time = now;
+		glow.R = 1.0f;
+		glow.G = 0.86f - 0.25f * fu;
+		glow.B = 0.55f - 0.35f * fu;
+		glow.A = 0.92f * (1.0f - fu) * (1.0f - fu) * flash;
+		glow.P[1] = 3.4f;
+		GpuCfx_Box(glow, px + 0.5f, py + 0.5f, 9.5f * scale, 8.0f * scale, z - 1.0f);
+	}
+
+	// Velocity-stretched AP sparks spraying outward.
+	if (u < 0.72f) {
+		float const su = u / 0.72f;
+		int const sparks = (diam >= 36.0f) ? 6 : 4;
+		for (int s_i = 0; s_i < sparks && _Tracers < LG::MAX_TRACERS; s_i++) {
+			float const h0 = ShaderFX::Hash(id, 20u + static_cast<unsigned>(s_i));
+			float const h1 = ShaderFX::Hash(id, 35u + static_cast<unsigned>(s_i));
+			float const ang = (static_cast<float>(s_i) + 0.15f + 0.70f * h0) * (6.2831853f / static_cast<float>(sparks));
+			float const spd = (12.0f + 16.0f * h1) * scale;
+			float const d0 = spd * su * 0.72f;
+			float const d1 = d0 + (4.5f + 3.5f * h1) * scale * (1.0f - 0.5f * su);
+			GpuCfxShape tr;
+			tr.List = GPU_CFX_LIGHT;
+			tr.Blend = GPU_CFX_SCREEN;
+			tr.Kind = GPU_CFX_TRACER;
+			tr.Time = now;
+			tr.R = 1.0f;
+			tr.G = 0.84f - 0.22f * su;
+			tr.B = 0.46f - 0.30f * su;
+			tr.A = 0.94f * (1.0f - su) * flash;
+			tr.P[1] = 0.85f * std::min(scale, 1.35f);
+			GpuCfx_Line(tr,
+				px + std::cos(ang) * d0, py + std::sin(ang) * d0 * 0.68f - 4.0f * su * (1.0f - su),
+				px + std::cos(ang) * d1, py + std::sin(ang) * d1 * 0.68f - 4.0f * su * (1.0f - su),
+				2.6f, 0.9f, z - 1.0f, z - 1.0f);
+			_Tracers++;
+		}
+	}
+
+	// Dark kinetic soot wisp rising off the hit.
+	int const wisps = (diam >= 36.0f) ? 2 : 1;
+	for (int w_i = 0; w_i < wisps && _Puffs < LG::MAX_PUFFS; w_i++) {
+		float const h0 = ShaderFX::Hash(id, 60u + static_cast<unsigned>(w_i));
+		GpuCfxShape p;
+		p.List = GPU_CFX_WORLD;
+		p.Blend = GPU_CFX_ALPHA;
+		p.Kind = GPU_CFX_PUFF;
+		p.Seed = h0;
+		p.Age = u;
+		p.Time = now;
+		p.R = 0.26f;
+		p.G = 0.26f;
+		p.B = 0.28f;
+		p.A = 0.40f * std::sin(std::clamp(u, 0.0f, 1.0f) * 3.14159265f);
+		p.P[0] = (5.5f + 2.5f * static_cast<float>(w_i)) * scale * (0.65f + 0.55f * u);
+		p.P[2] = 0.70f;
+		p.Upright = false;
+		GpuCfx_Box(p, px + (h0 - 0.5f) * 7.0f * scale + 0.5f, py - (5.0f + 6.0f * h0) * scale * u + 0.5f, p.P[0], p.P[0] * 0.82f, z);
+		_Puffs++;
+	}
+	return true;
+}
+
+bool Render_Chem_Splash_Anim(AnimClass const & anim, Coord const & at, int zadjust, float u, float now)
+{
+	if (!GpuCfx_Can_Record(6)) {
 		return false;
 	}
 	unsigned const id = static_cast<unsigned>(anim.ID);
@@ -8817,37 +9332,49 @@ bool Render_Drop_Landing_Anim(AnimClass const & anim, Coord const & at, uint8_t 
 	float gx = 0.0f, gy = 0.0f;
 	Project(g, gx, gy);
 
-	// Ground crater scorch & residual blast mark.
-	float const scorch_fade = is_exp ? (1.0f - u) : std::clamp(1.2f - u, 0.0f, 1.0f);
-	Ion_Ground_Shape(g, GPU_CFX_GROUND, GPU_CFX_STAIN, 0.03f, 0.025f, 0.02f, 0.52f * scorch_fade, 24.0f, 0.75f, 0.0f, ShaderFX::Hash(id, 11u), now);
+	// Toxic-lime ground splatter stain.
+	Ion_Ground_Shape(g, GPU_CFX_GROUND, GPU_CFX_STAIN, 0.16f, 0.78f, 0.12f, 0.48f * (1.0f - u * 0.75f), 20.0f * (0.65f + 0.40f * std::sqrt(std::max(u, 0.02f))), 0.80f, 0.0f, ShaderFX::Hash(id, 13u), now);
 
-	// Retro-blast flare & radial dust plume early in landing (sorted on the ground so the landed pod hull stays clear).
-	float const flare_u = std::clamp(u * (is_exp ? 1.0f : 2.5f), 0.0f, 1.0f);
-	if (flare_u < 0.99f) {
-		float const f = 1.0f - flare_u;
-		Ion_Ground_Shape(g, GPU_CFX_LIGHT, GPU_CFX_GLOW, 1.0f, 0.68f, 0.24f, 0.85f * f * Flash_Scale(), 28.0f * (0.5f + 0.6f * flare_u), 0.0f, 0.0f, ShaderFX::Hash(id, 17u), now, 2.0f);
-		Ion_Ground_Shape(g, GPU_CFX_LIGHT, GPU_CFX_RING, 1.0f, 0.72f, 0.34f, 0.62f * f * Flash_Scale(), 36.0f * std::sqrt(std::max(flare_u, 0.02f)), 0.75f, 0.16f, ShaderFX::Hash(id, 21u), now, 2.0f);
-		for (int k = 0; k < 3 && _Puffs < LG::MAX_PUFFS; k++) {
-			float const ang = static_cast<float>(k) * 2.0944f + ShaderFX::Hash(id, 30u + static_cast<unsigned>(k));
-			float const dist = 10.0f + 22.0f * flare_u;
-			GpuCfxShape p;
-			p.List = GPU_CFX_WORLD;
-			p.Blend = GPU_CFX_ALPHA;
-			p.Kind = GPU_CFX_PUFF;
-			p.Seed = ShaderFX::Hash(id, 50u + static_cast<unsigned>(k));
-			p.Age = flare_u;
-			p.Time = now;
-			p.R = 0.60f;
-			p.G = 0.54f;
-			p.B = 0.44f;
-			p.A = 0.48f * f;
-			p.P[0] = 10.0f + 9.0f * flare_u;
-			p.P[2] = 0.65f;
-			p.P[3] = 0.65f * f;
-			p.Upright = false;
-			GpuCfx_Box(p, gx + std::cos(ang) * dist, gy + std::sin(ang) * dist * 0.5f - 6.0f * flare_u, p.P[0], p.P[0] * 0.82f, Ground_Depth(g, 2.0f));
-			_Puffs++;
-		}
+	// Upright procedural toxic-lime droplet crown & acid splash jets.
+	GpuCfxShape splash;
+	splash.List = GPU_CFX_WORLD;
+	splash.Blend = GPU_CFX_ALPHA;
+	splash.Kind = GPU_CFX_BLAST;
+	splash.Seed = ShaderFX::Hash(id, 29u);
+	splash.Age = u;
+	splash.Time = now;
+	splash.R = 0.24f;
+	splash.G = 0.92f;
+	splash.B = 0.20f;
+	splash.A = 0.92f;
+	splash.P[0] = 1.0f;
+	splash.P[2] = 2.0f;
+	splash.Upright = true;
+	GpuCfx_Upright(splash, gx + 0.5f, gy + 2.0f, 20.0f, 30.0f, Depth(at, 8.0f) + static_cast<float>(zadjust));
+
+	// Billowing toxic-lime mist puffs.
+	float const mist_env = std::sin(std::clamp(u, 0.0f, 1.0f) * 3.14159265f);
+	for (int k = 0; k < 3 && _Puffs < LG::MAX_PUFFS; k++) {
+		float const h0 = ShaderFX::Hash(id, 47u + static_cast<unsigned>(k));
+		float const h1 = ShaderFX::Hash(id, 63u + static_cast<unsigned>(k));
+		float const ang = (static_cast<float>(k) + 0.2f + 0.6f * h0) * (6.2831853f / 3.0f);
+		float const dist = (6.0f + 12.0f * u) * (0.7f + 0.5f * h1);
+		GpuCfxShape mist;
+		mist.List = GPU_CFX_WORLD;
+		mist.Blend = GPU_CFX_ALPHA;
+		mist.Kind = GPU_CFX_PUFF;
+		mist.Seed = h1;
+		mist.Age = u;
+		mist.Time = now;
+		mist.R = 0.34f;
+		mist.G = 0.92f;
+		mist.B = 0.22f;
+		mist.A = 0.38f * mist_env;
+		mist.P[0] = (9.0f + 4.0f * h0) * (0.55f + 0.65f * u);
+		mist.P[2] = 0.60f;
+		mist.Upright = true;
+		GpuCfx_Box(mist, gx + std::cos(ang) * dist + 0.5f, gy + std::sin(ang) * dist * 0.5f - 7.0f * u + 0.5f, mist.P[0], mist.P[0] * 0.82f, Depth(at, 9.0f) + static_cast<float>(zadjust));
+		_Puffs++;
 	}
 	return true;
 }
@@ -9617,13 +10144,13 @@ bool Wake_Verdict(AnimClass const & anim)
 		return found->second.Hide;
 	}
 	bool hide = false;
-	long long const reach = ShaderFxLook::Wake::ANIM_REACH;
+	long long const reach = ShaderFxLook::Wake::ANIM_REACH + 88;
 	for (int i = 0; i < Units.Count() && !hide; i++) {
 		UnitClass const * u = Units[i];
 		if (Wake_Kind(u) == 0) {
 			continue;
 		}
-		Coord const p = u->Get_Coord();
+		Coord const p = Draw_Position(u);
 		long long const dx = p.X - at.X;
 		long long const dy = p.Y - at.Y;
 		hide = dx * dx + dy * dy <= reach * reach;
@@ -9678,12 +10205,13 @@ bool ShaderFX::Replaces_Wake_Anim(AnimClass const & anim)
 	}
 	Coord const at = Anim_Draw_Coord(anim);
 	if (!Visible(at)) {
-		return false;
+		return true;
 	}
 	Frame_Counters();
 	float const alpha = std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f);
 	float const u = Anim_Progress_Now(anim, alpha);
-	return Render_Water_Wake_Ring(anim, at, u, Clock());
+	Render_Water_Wake_Ring(anim, at, u, Clock());
+	return true;
 }
 
 
@@ -9803,6 +10331,14 @@ bool ShaderFX::Replaced_Anim(AnimClass const & anim, int zadjust)
 			return Render_TreeSpore_Anim(anim, at, u, now);
 		case SpriteReplace::ANIM_REP_VEIN_ATTACK:
 			return Render_VeinAttack_Anim(anim, at, u, now);
+		case SpriteReplace::ANIM_REP_EXPLOSION_FIREBALL:
+			return Render_Explosion_Fireball_Anim(anim, at, zadjust, cls.SubKind, u, now);
+		case SpriteReplace::ANIM_REP_EXPLOSION_SMOKE_PUFF:
+			return Render_Explosion_Smoke_Puff_Anim(anim, at, zadjust, cls.SubKind, u, now);
+		case SpriteReplace::ANIM_REP_EXPLOSION_SPARK:
+			return Render_Explosion_Spark_Anim(anim, at, zadjust, cls.SubKind, u, now);
+		case SpriteReplace::ANIM_REP_CHEM_SPLASH:
+			return Render_Chem_Splash_Anim(anim, at, zadjust, u, now);
 		default:
 			return false;
 	}

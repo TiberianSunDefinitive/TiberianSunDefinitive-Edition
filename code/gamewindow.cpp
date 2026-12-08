@@ -35,11 +35,15 @@ void Game_Window_On_Paint(bool update_surface)
 	if (update_surface) {
 		if (MouseCursor != NULL && VisibleSurface != NULL && HiddenSurface != NULL && CompositeSurface != NULL) {
 			if (ScenarioActive == true) {
-				Map.Blit_Sidebar(true);
-				if (Video_Get_Playfield_Present() && _dialog_count <= 0) {
-					Video_Mark_Dirty();
+				if (Shell_Screen_Is_Open()) {
+					Update_Visible_Surface(HiddenSurface);
 				} else {
-					Update_Visible_Surface(CompositeSurface);
+					Map.Blit_Sidebar(true);
+					if (Video_Get_Playfield_Present() && _dialog_count <= 0) {
+						Video_Mark_Dirty();
+					} else {
+						Update_Visible_Surface(CompositeSurface);
+					}
 				}
 			} else if (Movie_Is_Playing() == true) {
 				Movie_Update_Visible_Surface();

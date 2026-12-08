@@ -25,6 +25,7 @@ struct WeatheringState
 	float charge = 1.0f;
 	float heat = 0.0f;
 	bool flat_pad = false;
+	bool no_snow = false;
 };
 
 namespace WeatherMath {
@@ -51,25 +52,28 @@ struct BuildingHeatInput
 	bool high_drain = false;
 };
 
-/// Encodes `(active, flat_pad, heat)` into `p12.w`: 0 when inactive, `1 + 2*flat + 4*q` (<= 1023) when active.
-inline float Pack_Tag(bool active, bool flat_pad, float heat)
+/// Encodes `(active, flat_pad, heat, no_snow)` into `p12.w`: 0 when inactive, `1 + 2*flat + 4*q + 1024*no_snow` when active.
+inline float Pack_Tag(bool active, bool flat_pad, float heat, bool no_snow = false)
 {
 	if (!active) {
 		return 0.0f;
 	}
 	float const clamped = std::clamp(heat, 0.0f, 1.0f);
 	int const heat_q = std::clamp(static_cast<int>(std::lround(clamped * 255.0f)), 0, 255);
-	return static_cast<float>(1 + (flat_pad ? 2 : 0) + 4 * heat_q);
+	return static_cast<float>(1 + (flat_pad ? 2 : 0) + 4 * heat_q + (no_snow ? 1024 : 0));
 }
 
 inline void Decode_Tag(float code, bool & active, bool & flat_pad, float & heat)
 {
-	int const v = static_cast<int>(std::lround(code));
+	int v = static_cast<int>(std::lround(code));
 	if (v <= 0) {
 		active = false;
 		flat_pad = false;
 		heat = 0.0f;
 		return;
+	}
+	if (v >= 1024) {
+		v -= 1024;
 	}
 	active = true;
 	int const hq = std::clamp(v / 4, 0, 255);

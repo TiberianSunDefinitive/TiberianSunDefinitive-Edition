@@ -884,6 +884,24 @@ void SessionClass::Read_Scenario_Descriptions(void)
 		Scenarios.Add(new MultiMission(file_name.c_str(), name_buffer, digest_buffer,ini.Get_Bool("Basic", "Official", false)));
 	}
 
+	// Also discover loose SS_*.MAP dedicated Sole Survivor arenas not already listed by a .PKT file.
+	for (std::string const & file_name : Search_Files("SS_*.MAP")) {
+		bool dup = false;
+		for (int i = 0; i < Scenarios.Count(); i++) {
+			if (stricmp(Scenarios[i]->Get_Filename(), file_name.c_str()) == 0) {
+				dup = true;
+				break;
+			}
+		}
+		if (dup) continue;
+		file.Set_Name(file_name.c_str());
+		ini.Clear();
+		ini.Load(file);
+		ini.Get_String("Basic", "Name", file_name.c_str(), name_buffer, sizeof(name_buffer));
+		ini.Get_String("Digest", "1", "", digest_buffer, sizeof(digest_buffer));
+		Scenarios.Add(new MultiMission(file_name.c_str(), name_buffer, digest_buffer, ini.Get_Bool("Basic", "Official", false)));
+	}
+
 	Options.ScenarioIndex = 0;
 }
 
@@ -1178,6 +1196,8 @@ MultiMission::MultiMission(INIClass const & ini, char const * name)
 	Digest[0] = '\0';
 	Set_Digest(NULL);
 	IsOfficial = true;
+	SoleSurvivorOnly = false;
+	WaypointFree = false;
 	MinPlayers = 2;
 	MaxPlayers = 4;
 
@@ -1189,6 +1209,15 @@ MultiMission::MultiMission(INIClass const & ini, char const * name)
 		ini.Get_String(name, "Description", "", ScenarioDescription, sizeof(ScenarioDescription));
 		MinPlayers = ini.Get_Int(name, "MinPlayers", MinPlayers);
 		MaxPlayers = ini.Get_Int(name, "MaxPlayers", MaxPlayers);
+		if (GameModes::Is_Sole_Survivor_Map_Name(Filename) || ini.Get_Bool(name, "SoleSurvivor", false)) {
+			SoleSurvivorOnly = true;
+		}
+		if (ini.Get_String(name, "GameMode", "", buffer, sizeof(buffer)) > 0 && _strnicmp(buffer, "SoleSurvivor", 12) == 0) {
+			SoleSurvivorOnly = true;
+		}
+		if (ini.Get_Bool(name, "WaypointFree", false) || ini.Get_Int(name, "MaxPlayers", -1) == 0) {
+			WaypointFree = true;
+		}
 
 		CCFileClass file(Filename);
 
@@ -1233,6 +1262,8 @@ MultiMission::MultiMission(char const * filename, char const * description, char
 	Set_Description(description);
 	Set_Digest(digest);
 	Set_Official(official);
+	SoleSurvivorOnly = GameModes::Is_Sole_Survivor_Map_Name(filename);
+	WaypointFree = false;
 	MinPlayers = 2;
 	MaxPlayers = 4;
 
@@ -1251,6 +1282,25 @@ MultiMission::MultiMission(char const * filename, char const * description, char
 
 		MinPlayers = ccini.Get_Int("Multiplay", "MinPlayers", MinPlayers);
 		MaxPlayers = ccini.Get_Int("Multiplay", "MaxPlayers", MaxPlayers);
+
+		if (ccini.Get_Bool("Basic", "SoleSurvivor", false) || ccini.Get_Bool("Multiplay", "SoleSurvivor", false)) {
+			SoleSurvivorOnly = true;
+		}
+		if ((ccini.Get_String("Basic", "GameMode", "", buffer, sizeof(buffer)) > 0 && _strnicmp(buffer, "SoleSurvivor", 12) == 0)
+			|| (ccini.Get_String("Multiplay", "GameMode", "", buffer, sizeof(buffer)) > 0 && _strnicmp(buffer, "SoleSurvivor", 12) == 0)) {
+			SoleSurvivorOnly = true;
+		}
+		int wp_count = 0;
+		for (int i = 0; i < MAX_START_POSITIONS; i++) {
+			char wp[16];
+			snprintf(wp, sizeof(wp), "%d", i);
+			if (ccini.Get_Int("Waypoints", wp, -1) != -1) {
+				wp_count++;
+			}
+		}
+		if (wp_count == 0 && ccini.Get_Int("RandomMap", "NumPlayers", 0) == 0) {
+			WaypointFree = true;
+		}
 	}
 }
 
@@ -1575,6 +1625,12 @@ void GameOptionsType::Serialize(SaveStreamClass & stream)
 		stream.Serialize(FriendlyFire);
 	} else if (stream.Is_Loading()) {
 		FriendlyFire = true;
+	}
+	// A save from before the option loads with Auto (-1), keeping scenario rules in charge.
+	if (stream.Version() >= SaveStamps::Ion_Storms_Option) {
+		stream.Serialize(IonStorms);
+	} else if (stream.Is_Loading()) {
+		IonStorms = -1;
 	}
 }
 

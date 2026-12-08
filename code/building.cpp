@@ -144,6 +144,7 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include "data.h"
 #include "dbgprint.h"
 #include "defenceresponse.h"
+#include "deployedvehicle.h"
 #include "dialog.h"
 #include "draw.h"
 #include "drive.h"
@@ -208,6 +209,7 @@ extern bool Phase2_Optimisations;	// defined in logic.cpp (benchmark-only switch
 #include "tracker.h"
 #include "tube.hh"
 #include "unit.h"
+#include "unitchatter.h"
 #include "unittype.h"
 #include "video.h"
 #include "vox.h"
@@ -1868,7 +1870,7 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 				}
 			}
 
-			int const pip_step = UnitInd_Active() ? (2 * std::max(2, (int)std::lround(2.0f * UnitInd_Scale()))) : GARRISON_PIP_STEP;
+			int const pip_step = GARRISON_PIP_STEP;
 			Point2D const first = point + Point2D(-((places - 1) * pip_step) / 2, top_offset);
 			ObjectClass const * object = Cargo.Attached_Object();
 			for (int index = 0; index < places; index++) {
@@ -5887,6 +5889,12 @@ bool BuildingClass::Active_Click_With(ActionType action, Cell const & cell, bool
 		if (Class->UndeploysInto != NULL) {
 			Assign_Rally_Point(cell);
 			OutList.push_back(EventClass(Owner(), EventClass::SELL, TargetClass(this)));
+			if (Considered_Vehicle()) {
+				UnitChatter::Note_Order(this, MISSION_MOVE, NULL, &Map[cell]);
+				if (AllowVoice) {
+					Response_Move();
+				}
+			}
 		}
 		return(true);
 	}
@@ -8600,6 +8608,7 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 							unit->Veterancy.Experience = Veterancy.Experience;
 							unit->LimpetType = LimpetType;
 							unit->LimpetSpeedFactor = LimpetSpeedFactor;
+							unit->VoiceSeed = DeployedVehicle::Carry_Voice_Seed(VoiceSeed, ID);
 
 							if (Class->IsArtillary || Class->IsJuggernaut) {
 								unit->BarrelPitch.Set(Class->StartPitch);
@@ -11360,34 +11369,22 @@ void const * BuildingClass::Get_Image_Data(void) const
 
 /// <summary>
 /// Adds an upgrade to this building.
-/// This routine plugs another upgrade into the building. The building is brought back
-/// to full strength as part of the process and its animations are restarted so that
-/// the new hardware appears. A wall tower cycles its turret instead.
+/// This routine plugs another upgrade into the building, preserving its current health
+/// and keeping damage animations consistent with its actual condition. A wall tower cycles
+/// its turret instead.
 /// </summary>
 /// <returns>bool; Was the upgrade accepted?</returns>
 bool BuildingClass::Add_Upgrade(void)
 {
-	if (Strength != Class->MaxStrength) {
-		Strength = Class->MaxStrength;
-		Set_Anim_Damage_State(false);
-		if (HealthRatio > Rule->ConditionYellow) {
-			if (ParticleSystems[ATTACHED_PARTICLE_DAMAGE]) {
-				ParticleSystems[ATTACHED_PARTICLE_DAMAGE]->Delete_Me();
-			}
-		}
-		for (BAnimType i = BANIM_ACTIVE_ONE; i <= BANIM_ACTIVE_FOUR; i++) {
-			if (Anims[i] == NULL) {
-				Begin_Anim(i, false);
-			}
-		}
-		IsToDisplay = true;
-	}
+	bool const damaged = HealthRatio <= Rule->ConditionYellow;
 
 	if (Class == Rule->WallTower) {
 		int index = TurretIndex + 1;
 		if (index > 2) index = 0;
 		Set_Turret_Index(index);
 		UpgradeLevel++;
+		Set_Anim_Damage_State(damaged);
+		IsToDisplay = true;
 		return(true);
 	}
 
@@ -11396,7 +11393,9 @@ bool BuildingClass::Add_Upgrade(void)
 	}
 
 	UpgradeLevel++;
-	Begin_Anim((BAnimType)(UpgradeLevel - 1), HealthRatio <= Rule->ConditionYellow);
+	Begin_Anim((BAnimType)(UpgradeLevel - 1), damaged);
+	Set_Anim_Damage_State(damaged);
+	IsToDisplay = true;
 
 	return(true);
 }

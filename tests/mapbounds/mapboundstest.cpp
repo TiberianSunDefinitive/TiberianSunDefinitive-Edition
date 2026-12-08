@@ -137,10 +137,11 @@ int main()
 
 		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, map, 72, 36);
 		MapBounds::Box const whole = MapBounds::Edge_Box(play);
-		Check(soft.Outer.X == whole.X && soft.Outer.Y == whole.Y && soft.Outer.Width == whole.Width && soft.Outer.Height == whole.Height,
-			"shroud is complete on the centres of the outermost playable cells");
-		Check(soft.Outer.X == play.X + 24 && soft.Outer.Y == play.Y + 12 && soft.Outer.X + soft.Outer.Width == play.X + play.Width - 24
-			&& soft.Outer.Y + soft.Outer.Height == play.Y + play.Height - 12, "half a cell inside the playable tips on every side");
+		Check(soft.Outer.X == whole.X - MapBounds::PLAY_EDGE_RECESS_X && soft.Outer.Y == whole.Y - MapBounds::PLAY_EDGE_RECESS_Y
+			&& soft.Outer.Width == whole.Width + 2 * MapBounds::PLAY_EDGE_RECESS_X && soft.Outer.Height == whole.Height + 2 * MapBounds::PLAY_EDGE_RECESS_Y,
+			"shroud outer edge is recessed 0.75 cell outward from Edge_Box(play)");
+		Check(soft.Outer.X == play.X - 12 && soft.Outer.Y == play.Y - 6 && soft.Outer.X + soft.Outer.Width == play.X + play.Width + 12
+			&& soft.Outer.Y + soft.Outer.Height == play.Y + play.Height + 6, "0.25 cell outside the playable tips on every side");
 		Check(soft.Inner.X == soft.Outer.X + 72 && soft.Inner.X + soft.Inner.Width == soft.Outer.X + soft.Outer.Width - 72
 			&& soft.Inner.Y == soft.Outer.Y + 36 && soft.Inner.Y + soft.Inner.Height == soft.Outer.Y + soft.Outer.Height - 36, "the feather lies inside the outer line");
 		Check(soft.FeatherX == 72 && soft.FeatherY == 36, "the feather is kept with the edge");
@@ -148,8 +149,8 @@ int main()
 		// The cover: none deep in the playable area, complete on the outer line and past it, rising between.
 		float const mid_y = float(play.Y + play.Height / 2);
 		Check(MapBounds::Soft_Edge_Cover(soft, float(soft.Inner.X), mid_y) == 0.0f && MapBounds::Soft_Edge_Cover(soft, float(play.X + 500), mid_y) == 0.0f, "no shroud inside the feather");
-		Check(MapBounds::Soft_Edge_Cover(soft, float(soft.Outer.X), mid_y) == 1.0f && MapBounds::Soft_Edge_Cover(soft, float(play.X), mid_y) == 1.0f
-			&& MapBounds::Soft_Edge_Cover(soft, float(play.X - 900), mid_y) == 1.0f, "shroud complete on the outer line, on the tips and past them");
+		Check(MapBounds::Soft_Edge_Cover(soft, float(soft.Outer.X), mid_y) == 1.0f && MapBounds::Soft_Edge_Cover(soft, float(play.X - 12), mid_y) == 1.0f
+			&& MapBounds::Soft_Edge_Cover(soft, float(play.X - 900), mid_y) == 1.0f, "shroud complete on the recessed outer line and past it");
 		float last = 0.0f;
 		bool rising = true;
 		for (int x = soft.Inner.X; x >= soft.Outer.X; x -= 4) {
@@ -159,18 +160,19 @@ int main()
 		}
 		Check(rising, "shroud rises steadily across the fade");
 		Check(MapBounds::Soft_Edge_Cover(soft, float(soft.Outer.X + 36), mid_y) == 0.5f, "half way out the shroud is half closed");
-		Check(MapBounds::Soft_Edge_Cover(soft, float(play.X + 500), float(soft.Inner.Y)) == 0.0f && MapBounds::Soft_Edge_Cover(soft, float(play.X + 500), float(play.Y + 12)) == 1.0f,
-			"top fade closes on the centres of the first playable row");
+		Check(MapBounds::Soft_Edge_Cover(soft, float(play.X + 500), float(soft.Inner.Y)) == 0.0f && MapBounds::Soft_Edge_Cover(soft, float(play.X + 500), float(play.Y - 6)) == 1.0f,
+			"top fade closes 0.25 cell above the first playable row tips");
 	}
 
-	// CASEYCAN (Size 128x102, LocalSize 6,7,118,89): the rail runs on past the right playable tips. Nothing between
-	// the valleys of the cell sawtooth and the tips, where ground outside the playable area shows, is left uncovered.
+	// CASEYCAN (Size 128x102, LocalSize 6,7,118,89): the rail runs on past the right playable tips. The soft edge
+	// is recessed 0.25 cell past the playable tips (still well inside Edge_Box(map)), and everything past Outer is
+	// under complete shroud.
 	{
 		MapBounds::Box const play = MapBounds::Play_Area(128, 6, 7, 118, 89);
 		MapBounds::Box const map = MapBounds::Map_Area(128, 102);
 		Check(play.X == -2784 && play.X + play.Width == 2880, "play area sides on CASEYCAN");
 		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, map, 72, 36);
-		Check(soft.Outer.X == -2760 && soft.Outer.X + soft.Outer.Width == 2856, "the shroud is complete half a cell inside the tips");
+		Check(soft.Outer.X == -2796 && soft.Outer.X + soft.Outer.Width == 2892, "the shroud is complete 0.25 cell outside the tips");
 		bool covered = true;
 		for (int y = soft.Outer.Y - 40; y <= soft.Outer.Y + soft.Outer.Height + 40; y += 3) {
 			for (int x = soft.Outer.X + soft.Outer.Width; x <= play.X + play.Width + 200; x += 5) {
@@ -180,9 +182,9 @@ int main()
 				covered = covered && MapBounds::Soft_Edge_Cover(soft, float(x), float(y)) == 1.0f;
 			}
 		}
-		Check(covered, "the margin past both sides lies under complete shroud at every height");
+		Check(covered, "the margin past both outer sides lies under complete shroud at every height");
 		MapBounds::Limits const l = MapBounds::Camera_Limits(soft.Outer, 3840, 2160);
-		Check(l.MaxX + 3840 / 2 == 2856 && l.MinX - 3840 / 2 == -2760, "the view stops on the outer line, not on the margin");
+		Check(l.MaxX + 3840 / 2 == 2892 && l.MinX - 3840 / 2 == -2796, "the view stops on the recessed outer line");
 	}
 
 	// The Options shroud border width drives the feather; the outer line (and so the view's stop) does not move.
@@ -211,7 +213,7 @@ int main()
 		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, map, 72, 36);
 		MapBounds::Box const filled = MapBounds::Edge_Box(map);
 		Check(soft.Outer.X == filled.X && soft.Inner.X == filled.X + 72, "no margin: the outer line is where whole map cells end");
-		Check(soft.Outer.X + soft.Outer.Width == play.X + play.Width - 24, "one cell of margin: the outer line stays half a cell inside the tips");
+		Check(soft.Outer.X + soft.Outer.Width == play.X + play.Width + 12, "one cell of margin: the outer line stays 0.25 cell outside the tips (inside Edge_Box(map))");
 		Check(soft.Outer.Y == filled.Y && soft.Inner.Y == filled.Y + 36, "no rows above: the top fade keeps its width");
 	}
 
@@ -221,26 +223,26 @@ int main()
 		MapBounds::Box const play = MapBounds::Play_Area(120, 2, 4, 116, 109);
 		MapBounds::Box const map = MapBounds::Map_Area(120, 120);
 		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, map, 72, 36);
-		Check(play.Y + play.Height == 4200 && soft.Outer.Y + soft.Outer.Height == 4188 && soft.Inner.Y + soft.Inner.Height == 4152,
-			"the bottom fade runs from 4152 to the last row's centres at 4188 on flat ground");
+		Check(play.Y + play.Height == 4200 && soft.Outer.Y + soft.Outer.Height == 4206 && soft.Inner.Y + soft.Inner.Height == 4170,
+			"the bottom fade runs from 4170 to 4206 (0.25 cell past bottom tips) on flat ground");
 		Check(MapBounds::Bottom_Ground_End(120, 120, 0) == 4320 && MapBounds::Bottom_Ground_End(120, 120, 6) == 4248
 			&& MapBounds::Bottom_Ground_End(120, 120, 10) == 4200 && MapBounds::Bottom_Ground_End(120, 120, 12) == 4176, "a level takes 12 pixels off where a column's ground ends");
-		Check(MapBounds::Bottom_Ramp(soft, 4152.0f, 4248.0f) == 0.0f && MapBounds::Bottom_Ramp(soft, 4170.0f, 4248.0f) == 0.5f
-			&& MapBounds::Bottom_Ramp(soft, 4188.0f, 4248.0f) == 1.0f, "ground that reaches past the fade leaves it as it is");
+		Check(MapBounds::Bottom_Ramp(soft, 4170.0f, 4248.0f) == 0.0f && MapBounds::Bottom_Ramp(soft, 4188.0f, 4248.0f) == 0.5f
+			&& MapBounds::Bottom_Ramp(soft, 4206.0f, 4248.0f) == 1.0f, "ground that reaches past the fade leaves it as it is");
 		Check(MapBounds::Bottom_Ramp(soft, 4140.0f, 4176.0f) == 0.0f && MapBounds::Bottom_Ramp(soft, 4158.0f, 4176.0f) == 0.5f
 			&& MapBounds::Bottom_Ramp(soft, 4176.0f, 4176.0f) == 1.0f, "ground ending inside the fade: the shroud is complete where it ends, the feather keeps its width");
 		Check(MapBounds::Bottom_Ramp(soft, 4064.0f, 4100.0f) == 0.0f && MapBounds::Bottom_Ramp(soft, 4100.0f, 4100.0f) == 1.0f
 			&& MapBounds::Bottom_Ramp(soft, 4300.0f, 4100.0f) == 1.0f, "ground ending further up: the fade moves in with it");
 		float const mid_x = float(play.X + play.Width / 2);
-		Check(MapBounds::Soft_Edge_Cover(soft, mid_x, 4152.0f) == 0.0f
-			&& MapBounds::Soft_Edge_Cover(soft, mid_x, 4152.0f, MapBounds::Bottom_Ramp(soft, 4176.0f, 4176.0f)) == 1.0f, "the cover takes the column's ramp");
+		Check(MapBounds::Soft_Edge_Cover(soft, mid_x, 4170.0f) == 0.0f
+			&& MapBounds::Soft_Edge_Cover(soft, mid_x, 4170.0f, MapBounds::Bottom_Ramp(soft, 4176.0f, 4176.0f)) == 1.0f, "the cover takes the column's ramp");
 		Check(MapBounds::Soft_Edge_Cover(soft, mid_x, 4000.0f, MapBounds::Bottom_Ramp(soft, 4000.0f, 4176.0f)) == 0.0f, "and is untouched above it");
 
 		// No column reaches the outer line: the bottom line (camera stop, clips) comes up to the furthest any does.
 		MapBounds::SoftEdge const reach = MapBounds::Soft_Edge(play, map, 72, 36, 4170);
 		Check(reach.Outer.Y + reach.Outer.Height == 4170 && reach.Inner.Y + reach.Inner.Height == 4134, "bottom line follows the furthest ground, the feather with it");
 		MapBounds::SoftEdge const far = MapBounds::Soft_Edge(play, map, 72, 36, 9000);
-		Check(far.Outer.Y + far.Outer.Height == 4188 && far.Outer.X == soft.Outer.X && far.Outer.Y == soft.Outer.Y, "ground that reaches further changes nothing");
+		Check(far.Outer.Y + far.Outer.Height == 4206 && far.Outer.X == soft.Outer.X && far.Outer.Y == soft.Outer.Y, "ground that reaches further changes nothing");
 	}
 
 	// Raised ground and cliff art on the first playable rows (GDI10B's frame: Size 144x92, LocalSize 2,14,140,69): it is
@@ -359,8 +361,8 @@ int main()
 		MapBounds::Box const play = MapBounds::Play_Area(88, 2, 4, 84, 59);
 		MapBounds::SoftEdge const soft = MapBounds::Soft_Edge(play, MapBounds::Map_Area(88, 69), 72, 36);
 		MapBounds::Limits const l = MapBounds::Camera_Limits(soft.Outer, 1280, 720);
-		Check(l.MinX - 1280 / 2 == play.X + 24 && l.MaxX + 1280 / 2 == play.X + play.Width - 24, "view stops half a cell inside the playable tips at the sides");
-		Check(l.MinY - 720 / 2 == play.Y + 12 && l.MaxY + 720 / 2 == play.Y + play.Height - 12, "and half a row inside them at the top and bottom");
+		Check(l.MinX - 1280 / 2 == play.X - 12 && l.MaxX + 1280 / 2 == play.X + play.Width + 12, "view stops 0.25 cell outside the playable tips at the sides");
+		Check(l.MinY - 720 / 2 == play.Y - 6 && l.MaxY + 720 / 2 == play.Y + play.Height + 6, "and 0.25 row outside them at the top and bottom");
 
 		bool smooth = true;
 		double before = 0.0;
@@ -422,6 +424,35 @@ int main()
 		Check(MapBounds::Cell_Of(0, 256) == 0 && MapBounds::Cell_Of(255, 256) == 0 && MapBounds::Cell_Of(256, 256) == 1, "positions on the map");
 		Check(MapBounds::Cell_Of(-1, 256) == -1 && MapBounds::Cell_Of(-256, 256) == -1 && MapBounds::Cell_Of(-257, 256) == -2, "positions before cell 0 belong to the cell they lie in");
 		Check(-3800 / 256 == -14 && MapBounds::Cell_Of(-3800, 256) == -15, "where plain division names the cell one further in");
+	}
+
+	// Mid-map shroud/fog edge recess: shifted outward into the shrouded side while keeping a lone 1x1 unexplored
+	// cell 100% opaque black at its center (both continuous and after 4x4 sub-texel quantization + B-spline).
+	{
+		float kr = 0.0f, lo = 0.0f, hi = 0.0f;
+		MapBounds::Shroud_Ramp_Params(0.5f, 4.0f, kr, lo, hi);
+		Check(std::fabs(kr - 0.65f) < 1.0e-5f && hi > 0.80f && lo > 0.15f && lo < hi,
+			"default 0.5-cell feather tightens kernel radius to 0.65 and shifts ramp outward");
+		float const lone_1d = MapBounds::Shroud_Kernel_Cdf(0.5f / kr) - MapBounds::Shroud_Kernel_Cdf(-0.5f / kr);
+		float const lone_cont = lone_1d * lone_1d;
+		Check(lone_cont >= hi, "lone 1x1 unexplored cell continuous center stays 100% opaque");
+		// Verify 4x4 sub-texel quantization + cubic B-spline reconstruction at cell center (0.5, 0.5).
+		float w4[4];
+		for (int s = 0; s < 4; ++s) {
+			float const p = (float(s) + 0.5f) / 4.0f;
+			w4[s] = MapBounds::Shroud_Kernel_Cdf((1.0f - p) / kr) - MapBounds::Shroud_Kernel_Cdf(-p / kr);
+		}
+		float const bspline_1d = (w4[0] + 23.0f * w4[1] + 23.0f * w4[2] + w4[3]) / 48.0f;
+		float const lone_bspline = std::floor(bspline_1d * bspline_1d * 255.0f) / 255.0f;
+		Check(lone_bspline >= hi, "lone 1x1 unexplored cell quantized B-spline center stays 100% opaque (zero leak)");
+		for (int sub : { 2, 3, 4 }) {
+			for (float f : { 0.1f, 0.25f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f, 4.0f }) {
+				MapBounds::Shroud_Ramp_Params(f, 4.0f, kr, lo, hi, sub);
+				float const bs2d = MapBounds::Shroud_Lone_Cell_Bspline(kr, sub);
+				Check(kr >= 0.65f && kr <= 1.0f && lo >= 0.0f && lo < hi && hi <= 1.0f && bs2d >= hi,
+					"shroud ramp stays well-ordered and keeps lone 1x1 cell 100% opaque across all feather widths and sub-texel sizes");
+			}
+		}
 	}
 
 	std::printf("%d failure(s)\n", Failures);

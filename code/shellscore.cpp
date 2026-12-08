@@ -76,6 +76,7 @@ struct TrackType
 	std::unordered_set<int> Structures;	// Every building it has had.
 	std::vector<int> Army;				// Army value at each graph point.
 	bool Defeated = false;
+	long DefeatedFrame = -1;
 	bool LostAny = false;
 	bool LostStructure = false;
 };
@@ -328,6 +329,7 @@ void Shell_Score_Sample(void)
 		}
 		if (!track.Defeated && house->IsDefeated) {
 			track.Defeated = true;
+			track.DefeatedFrame = Frame;
 			Note(seconds, index, House_Name(house) + " is defeated");
 		}
 	}
@@ -415,6 +417,11 @@ struct ScoreSideType
 	unsigned Color;
 	unsigned FactionColor;
 	bool Winner;
+	bool IsLocal;
+	long Kills;
+	long Losses;
+	long Score;
+	long DefeatedFrame;
 };
 
 
@@ -472,12 +479,14 @@ class ScoreScreenClass : public ShellScreenClass
 		void Render_Header(ShellCanvasClass & canvas);
 		void Render_Duel(ShellCanvasClass & canvas, float x, float y, float w, float h, float grow);
 		void Render_Table(ShellCanvasClass & canvas, float x, float y, float w, float h, float grow);
+		void Render_Leaderboard(ShellCanvasClass & canvas, float x, float y, float w, float h, float grow);
 		void Render_Graph(ShellCanvasClass & canvas, float x, float y, float w, float h);
 		void Render_Moments(ShellCanvasClass & canvas, float x, float y, float w, float h);
 		void Render_Apm(ShellCanvasClass & canvas, float x, float y, float w, float h);
 
 		bool Won;
 		bool Watching;					// A spectator's screen: it names the winners and gives no verdict.
+		bool SoleSurvivor;				// Sole Survivor match: show survivor leaderboard and victor cleanly.
 		MatchResultType Result;
 		int Seconds;
 		std::string Mode;
@@ -496,9 +505,10 @@ class ScoreScreenClass : public ShellScreenClass
 ScoreScreenClass::ScoreScreenClass(bool won) :
 	Won(won),
 	Watching(false),
+	SoleSurvivor(Session.Type != GAME_NORMAL && GameModes::Active().SoleSurvivor),
 	Result(),
 	Seconds(Match_Seconds()),
-	Mode(Session.Type == GAME_SKIRMISH ? "SKIRMISH" : (Session.Type == GAME_IPX ? "LAN" : "MULTIPLAYER")),
+	Mode(SoleSurvivor ? "SOLE SURVIVOR" : (Session.Type == GAME_SKIRMISH ? "SKIRMISH" : (Session.Type == GAME_IPX ? "LAN" : "MULTIPLAYER"))),
 	Map(),
 	Rules(),
 	Sides(),
@@ -543,6 +553,11 @@ ScoreScreenClass::ScoreScreenClass(bool won) :
 		side.House = index;
 		side.Name = Shell_Upper(House_Name(house).c_str());
 		side.Winner = house == PlayerPtr ? Won : !house->IsDefeated;
+		side.IsLocal = (house == PlayerPtr);
+		side.Kills = 0;
+		side.Losses = 0;
+		side.Score = 0;
+		side.DefeatedFrame = (index < (int)Match.Houses.size()) ? Match.Houses[index].DefeatedFrame : -1;
 		side.Tag = Computer_Tag(house);
 		side.Detail = (side.Tag.empty() ? std::string(house->IsHuman ? "HUMAN" : "COMPUTER") : side.Tag) + " " SHELL_DOT " " + (side.Winner ? "WINNER" : "DEFEATED");
 		bool nod = house->Class->Side == SIDE_NOD;
@@ -587,15 +602,21 @@ ScoreScreenClass::ScoreScreenClass(bool won) :
 	RowType slost = {"STRUCT LOST", {}, false};
 	RowType harvested = {"CR HARVESTED", {}, false};
 	RowType spent = {"CR SPENT", {}, false};
-	for (ScoreSideType const & side : Sides) {
+	for (ScoreSideType & side : Sides) {
 		HouseClass const * house = Houses[side.House];
 		bool tracked = side.House < (int)Match.Houses.size();
-		score.Values.push_back(score_of(side));
+		long const side_score = score_of(side);
+		long const unit_kills = kills(house->UnitsKilled);
+		long const struct_kills = kills(house->BuildingsKilled);
+		side.Score = side_score;
+		side.Kills = unit_kills + struct_kills;
+		side.Losses = (long)house->UnitsLost + (long)house->BuildingsLost;
+		score.Values.push_back(side_score);
 		ubuilt.Values.push_back(tracked ? (long)Match.Houses[side.House].Units.size() : 0);
-		ukilled.Values.push_back(kills(house->UnitsKilled));
+		ukilled.Values.push_back(unit_kills);
 		ulost.Values.push_back(house->UnitsLost);
 		sbuilt.Values.push_back(tracked ? (long)Match.Houses[side.House].Structures.size() : 0);
-		skilled.Values.push_back(kills(house->BuildingsKilled));
+		skilled.Values.push_back(struct_kills);
 		slost.Values.push_back(house->BuildingsLost);
 		harvested.Values.push_back((long)house->HarvestedCredits);
 		spent.Values.push_back((long)house->CreditsSpent);
@@ -785,6 +806,22 @@ void ScoreScreenClass::Render_Header(ShellCanvasClass & canvas)
 			}
 			cx += 52.0f;
 		}
+	} else if (SoleSurvivor && !Won && !Result.Winners.empty()) {
+		// Eliminated in Sole Survivor: show both the local outcome and the actual champion prominently.
+		canvas.Text(x + 32.0f, y + h - 20.0f - 84.0f, "ELIMINATED", SHELL_FONT_DISPLAY, 66.0f, ink, SHELL_ALIGN_LEFT, 0.10f);
+		float const left_used = canvas.Measure("ELIMINATED", SHELL_FONT_DISPLAY, 66.0f, 0.10f) + 64.0f;
+		float const vroom = std::max(120.0f, bw - left_used - 72.0f);
+		std::string const victor = Fit(canvas, verdict.c_str(), SHELL_FONT_DISPLAY, 38.0f, vroom, 0.08f);
+		canvas.Text(x + bw - 32.0f, y + h - 24.0f - 44.0f, victor.c_str(), SHELL_FONT_DISPLAY, 38.0f, SHELL_AMBER, SHELL_ALIGN_RIGHT, 0.08f);
+		float const vw = canvas.Measure(victor.c_str(), SHELL_FONT_DISPLAY, 38.0f, 0.08f);
+		for (ScoreSideType const & side : Sides) {
+			if (side.House == Result.Winners[0]) {
+				float const cx = x + bw - 32.0f - vw - 44.0f;
+				canvas.Fill(cx, y + h - 24.0f - 38.0f, 28.0f, 28.0f, side.Color);
+				canvas.Frame(cx, y + h - 24.0f - 38.0f, 28.0f, 28.0f, 2.0f, SHELL_WHITE);
+				break;
+			}
+		}
 	} else {
 		canvas.Text(x + 32.0f, y + h - 20.0f - 84.0f, Won ? "VICTORY" : "DEFEAT", SHELL_FONT_DISPLAY, 84.0f, ink, SHELL_ALIGN_LEFT, 0.12f);
 	}
@@ -870,8 +907,13 @@ void ScoreScreenClass::Render_Duel(ShellCanvasClass & canvas, float x, float y, 
 
 
 // Three or more sides: a column each, in house colour, with the labels down the left.
+// Above eight players, or in Sole Survivor, switch to a row-oriented leaderboard so 16 players stay crisp.
 void ScoreScreenClass::Render_Table(ShellCanvasClass & canvas, float x, float y, float w, float h, float grow)
 {
+	if (Sides.size() > 8 || SoleSurvivor) {
+		Render_Leaderboard(canvas, x, y, w, h, grow);
+		return;
+	}
 	Panel(canvas, x, y, w, h);
 	float label = 360.0f;
 	int count = std::max((int)Sides.size(), 1);
@@ -919,26 +961,196 @@ void ScoreScreenClass::Render_Table(ShellCanvasClass & canvas, float x, float y,
 }
 
 
+// Row-oriented leaderboard for up to 16 players (Sole Survivor and large matches).
+void ScoreScreenClass::Render_Leaderboard(ShellCanvasClass & canvas, float x, float y, float w, float h, float grow)
+{
+	Panel(canvas, x, y, w, h);
+
+	std::vector<int> ranked(Sides.size());
+	for (size_t i = 0; i < Sides.size(); i++) ranked[i] = (int)i;
+	std::stable_sort(ranked.begin(), ranked.end(), [&](int a, int b) {
+		ScoreSideType const & sa = Sides[a];
+		ScoreSideType const & sb = Sides[b];
+		if (sa.Winner != sb.Winner) return(sa.Winner > sb.Winner);
+		if (sa.DefeatedFrame != sb.DefeatedFrame) {
+			// Higher frame means eliminated later (survived longer); -1 (undefeated) beats any finite frame.
+			if (sa.DefeatedFrame < 0) return(true);
+			if (sb.DefeatedFrame < 0) return(false);
+			return(sa.DefeatedFrame > sb.DefeatedFrame);
+		}
+		if (sa.Kills != sb.Kills) return(sa.Kills > sb.Kills);
+		return(sa.Score > sb.Score);
+	});
+
+	float const headh = 72.0f;
+	if (!Statistics) {
+		// Summary leaderboard: Rank, Player/House, Status, Kills, Losses, Score
+		float const col_rank = x + 32.0f;
+		float const col_player = x + 150.0f;
+		float const col_status = x + 980.0f;
+		float const col_kills = x + 1320.0f;
+		float const col_losses = x + 1520.0f;
+		float const col_score = x + 1700.0f;
+		float const bar_right = x + w - 32.0f;
+
+		canvas.Text(col_rank, y + 24.0f, "RANK", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		canvas.Text(col_player, y + 24.0f, "PLAYER", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		canvas.Text(col_status, y + 24.0f, "STATUS", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		canvas.Text(col_kills, y + 24.0f, "KILLS", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+		canvas.Text(col_losses, y + 24.0f, "LOSSES", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+		canvas.Text(bar_right, y + 24.0f, "SCORE", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+		canvas.Fill(x, y + headh, w, 2.0f, SHELL_RULE);
+
+		int const rows = std::max((int)ranked.size(), 1);
+		float const rowh = std::min(112.0f, (h - headh - 8.0f) / (float)rows);
+		float const text_sz = rowh >= 90.0f ? 28.0f : 24.0f;
+		float const mono_sz = rowh >= 90.0f ? 24.0f : 20.0f;
+
+		long most_score = 1;
+		for (ScoreSideType const & s : Sides) most_score = std::max(most_score, s.Score);
+
+		for (int pos = 0; pos < (int)ranked.size(); pos++) {
+			ScoreSideType const & side = Sides[ranked[pos]];
+			float const ry = y + headh + 4.0f + pos * rowh;
+			float const cy = ry + rowh * 0.5f;
+
+			if (side.Winner) {
+				canvas.Fill(x + 8.0f, ry + 2.0f, w - 16.0f, rowh - 4.0f, SHELL_PANEL2);
+			} else if (side.IsLocal) {
+				canvas.Fill(x + 8.0f, ry + 2.0f, w - 16.0f, rowh - 4.0f, 0x161B22);
+			}
+
+			char rankbuf[12];
+			snprintf(rankbuf, sizeof(rankbuf), "#%02d", pos + 1);
+			canvas.Text(col_rank, cy - mono_sz * 0.55f, rankbuf, SHELL_FONT_MONO, mono_sz, side.Winner ? SHELL_AMBER : SHELL_SOFT, SHELL_ALIGN_LEFT);
+
+			// House colour swatch + faction pill + player name
+			canvas.Fill(col_player, ry + 12.0f, 10.0f, rowh - 24.0f, side.Color);
+			canvas.Fill(col_player + 22.0f, cy - 15.0f, 70.0f, 30.0f, side.FactionColor);
+			canvas.Text(col_player + 57.0f, cy - 11.0f, side.Faction.c_str(), SHELL_FONT_MONO, 19.0f, SHELL_BLACK, SHELL_ALIGN_CENTER);
+
+			std::string display_name = side.Name;
+			if (side.IsLocal) display_name += " [YOU]";
+			canvas.Text(col_player + 110.0f, cy - text_sz * 0.58f, Fit(canvas, display_name.c_str(), SHELL_FONT_DISPLAY, text_sz, col_status - (col_player + 130.0f), 0.04f).c_str(),
+				SHELL_FONT_DISPLAY, text_sz, side.Winner || side.IsLocal ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_LEFT, 0.04f);
+
+			char const * status_txt = side.Winner ? "VICTOR" : "ELIMINATED";
+			unsigned const status_col = side.Winner ? side.FactionColor : SHELL_MUTED;
+			canvas.Text(col_status, cy - mono_sz * 0.55f, status_txt, SHELL_FONT_MONO, mono_sz, status_col, SHELL_ALIGN_LEFT, 0.12f);
+
+			canvas.Text(col_kills, cy - mono_sz * 0.55f, Number((long)(side.Kills * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+			canvas.Text(col_losses, cy - mono_sz * 0.55f, Number((long)(side.Losses * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+
+			float const bar_x = col_score - 120.0f;
+			float const bar_w = std::max(80.0f, bar_right - bar_x - 130.0f);
+			float const bar = bar_w * std::max(side.Score, 0L) / (float)most_score * grow;
+			canvas.Fill(bar_x, cy - 5.0f, bar_w, 10.0f, SHELL_BLACK);
+			canvas.Fill(bar_x, cy - 5.0f, bar, 10.0f, side.Color);
+			canvas.Text(bar_right, cy - mono_sz * 0.55f, Number((long)(side.Score * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+
+			if (pos + 1 < (int)ranked.size()) {
+				canvas.Fill(x + 24.0f, ry + rowh - 2.0f, w - 48.0f, 2.0f, 0x15181C);
+			}
+		}
+	} else {
+		// Statistics leaderboard: Rank, Player, APM, Peak APM, Commands, Kills, Losses, Score
+		float const col_rank = x + 32.0f;
+		float const col_player = x + 140.0f;
+		float const col_apm = x + 980.0f;
+		float const col_peak = x + 1160.0f;
+		float const col_cmd = x + 1380.0f;
+		float const col_kills = x + 1580.0f;
+		float const col_losses = x + 1760.0f;
+		float const col_score = x + w - 32.0f;
+
+		canvas.Text(col_rank, y + 24.0f, "RANK", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		canvas.Text(col_player, y + 24.0f, "PLAYER", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		canvas.Text(col_apm, y + 24.0f, "APM", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+		canvas.Text(col_peak, y + 24.0f, "PEAK", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+		canvas.Text(col_cmd, y + 24.0f, "CMDS", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+		canvas.Text(col_kills, y + 24.0f, "KILLS", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+		canvas.Text(col_losses, y + 24.0f, "LOSSES", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+		canvas.Text(col_score, y + 24.0f, "SCORE", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+		canvas.Fill(x, y + headh, w, 2.0f, SHELL_RULE);
+
+		int const rows = std::max((int)ranked.size(), 1);
+		float const rowh = std::min(112.0f, (h - headh - 8.0f) / (float)rows);
+		float const text_sz = rowh >= 90.0f ? 26.0f : 22.0f;
+		float const mono_sz = rowh >= 90.0f ? 22.0f : 19.0f;
+
+		for (int pos = 0; pos < (int)ranked.size(); pos++) {
+			int const si = ranked[pos];
+			ScoreSideType const & side = Sides[si];
+			float const ry = y + headh + 4.0f + pos * rowh;
+			float const cy = ry + rowh * 0.5f;
+
+			if (side.Winner) {
+				canvas.Fill(x + 8.0f, ry + 2.0f, w - 16.0f, rowh - 4.0f, SHELL_PANEL2);
+			}
+			char rankbuf[12];
+			snprintf(rankbuf, sizeof(rankbuf), "#%02d", pos + 1);
+			canvas.Text(col_rank, cy - mono_sz * 0.55f, rankbuf, SHELL_FONT_MONO, mono_sz, side.Winner ? SHELL_AMBER : SHELL_SOFT, SHELL_ALIGN_LEFT);
+
+			canvas.Fill(col_player, ry + 12.0f, 10.0f, rowh - 24.0f, side.Color);
+			canvas.Text(col_player + 24.0f, cy - text_sz * 0.58f, Fit(canvas, side.Name.c_str(), SHELL_FONT_DISPLAY, text_sz, col_apm - col_player - 130.0f, 0.04f).c_str(),
+				SHELL_FONT_DISPLAY, text_sz, side.Winner || side.IsLocal ? SHELL_WHITE : SHELL_SOFT, SHELL_ALIGN_LEFT, 0.04f);
+
+			long const apm_v = (StatRows.size() > 0 && si < (int)StatRows[0].Values.size()) ? StatRows[0].Values[si] : 0;
+			long const peak_v = (StatRows.size() > 1 && si < (int)StatRows[1].Values.size()) ? StatRows[1].Values[si] : 0;
+			long const cmd_v = (StatRows.size() > 2 && si < (int)StatRows[2].Values.size()) ? StatRows[2].Values[si] : 0;
+
+			canvas.Text(col_apm, cy - mono_sz * 0.55f, Number((long)(apm_v * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+			canvas.Text(col_peak, cy - mono_sz * 0.55f, Number((long)(peak_v * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+			canvas.Text(col_cmd, cy - mono_sz * 0.55f, Number((long)(cmd_v * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+			canvas.Text(col_kills, cy - mono_sz * 0.55f, Number((long)(side.Kills * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+			canvas.Text(col_losses, cy - mono_sz * 0.55f, Number((long)(side.Losses * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+			canvas.Text(col_score, cy - mono_sz * 0.55f, Number((long)(side.Score * grow)).c_str(), SHELL_FONT_MONO, mono_sz, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+
+			if (pos + 1 < (int)ranked.size()) {
+				canvas.Fill(x + 24.0f, ry + rowh - 2.0f, w - 48.0f, 2.0f, 0x15181C);
+			}
+		}
+	}
+}
+
+
 void ScoreScreenClass::Render_Graph(ShellCanvasClass & canvas, float x, float y, float w, float h)
 {
 	Panel(canvas, x, y, w, h);
 	Panel_Head(canvas, x, y, w, "ARMY VALUE", "", SHELL_BLUE);
 
-	// The key, right-aligned in the head.
-	float kx = x + w - 28.0f;
-	for (int index = (int)Sides.size() - 1; index >= 0; index--) {
-		std::string name = Fit(canvas, Sides[index].Name.c_str(), SHELL_FONT_MONO, 22.0f, 220.0f);
-		float tw = canvas.Text(kx, y + 22.0f, name.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT);
-		kx -= tw + 12.0f + 28.0f;
-		canvas.Fill(kx, y + 32.0f, 28.0f, 6.0f, Sides[index].Color);
-		kx -= 28.0f;
-		if (kx < x + 360.0f) break;
+	bool const wrapped_key = Sides.size() > 8;
+	if (wrapped_key) {
+		// Two-row legend below the panel head so all 16 players remain legible without clipping.
+		int const per_row = ((int)Sides.size() + 1) / 2;
+		float const pad_x = 28.0f;
+		float const cell_w = (w - pad_x * 2.0f) / (float)std::max(per_row, 1);
+		for (int index = 0; index < (int)Sides.size(); index++) {
+			int const row = index / per_row;
+			int const col = index % per_row;
+			float const lx = x + pad_x + col * cell_w;
+			float const ly = y + 78.0f + row * 28.0f;
+			canvas.Fill(lx, ly + 8.0f, 18.0f, 6.0f, Sides[index].Color);
+			std::string const name = Fit(canvas, Sides[index].Name.c_str(), SHELL_FONT_MONO, 17.0f, std::max(40.0f, cell_w - 30.0f));
+			canvas.Text(lx + 24.0f, ly, name.c_str(), SHELL_FONT_MONO, 17.0f, SHELL_SOFT, SHELL_ALIGN_LEFT);
+		}
+	} else {
+		// The key, right-aligned in the head.
+		float kx = x + w - 28.0f;
+		for (int index = (int)Sides.size() - 1; index >= 0; index--) {
+			std::string name = Fit(canvas, Sides[index].Name.c_str(), SHELL_FONT_MONO, 22.0f, 220.0f);
+			float tw = canvas.Text(kx, y + 22.0f, name.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+			kx -= tw + 12.0f + 28.0f;
+			canvas.Fill(kx, y + 32.0f, 28.0f, 6.0f, Sides[index].Color);
+			kx -= 28.0f;
+			if (kx < x + 360.0f) break;
+		}
 	}
 
 	float gx = x + 130.0f;
 	float gw = w - 130.0f - 70.0f;
-	float gy = y + 72.0f + 60.0f;
-	float gh = h - 72.0f - 60.0f - 100.0f;
+	float gy = y + 72.0f + (wrapped_key ? 78.0f : 60.0f);
+	float gh = h - (gy - y) - 100.0f;
 
 	int most = 1;
 	for (ScoreSideType const & side : Sides) {
@@ -1004,21 +1216,38 @@ void ScoreScreenClass::Render_Apm(ShellCanvasClass & canvas, float x, float y, f
 	Panel(canvas, x, y, w, h);
 	Panel_Head(canvas, x, y, w, "APM", "ACTIONS PER MINUTE", SHELL_GREEN);
 
-	float kx = x + w - 28.0f;
-	for (int index = (int)Sides.size() - 1; index >= 0; index--) {
-		char key[48];
-		snprintf(key, sizeof(key), "%ld", index < (int)StatRows[0].Values.size() ? StatRows[0].Values[index] : 0L);
-		float tw = canvas.Text(kx, y + 22.0f, key, SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT);
-		kx -= tw + 12.0f + 28.0f;
-		canvas.Fill(kx, y + 32.0f, 28.0f, 6.0f, Sides[index].Color);
-		kx -= 28.0f;
-		if (kx < x + 560.0f) break;
+	bool const wrapped_key = Sides.size() > 8;
+	if (wrapped_key) {
+		int const per_row = ((int)Sides.size() + 1) / 2;
+		float const pad_x = 28.0f;
+		float const cell_w = (w - pad_x * 2.0f) / (float)std::max(per_row, 1);
+		for (int index = 0; index < (int)Sides.size(); index++) {
+			int const row = index / per_row;
+			int const col = index % per_row;
+			float const lx = x + pad_x + col * cell_w;
+			float const ly = y + 78.0f + row * 28.0f;
+			canvas.Fill(lx, ly + 8.0f, 18.0f, 6.0f, Sides[index].Color);
+			char key[48];
+			snprintf(key, sizeof(key), "%ld", index < (int)StatRows[0].Values.size() ? StatRows[0].Values[index] : 0L);
+			canvas.Text(lx + 24.0f, ly, key, SHELL_FONT_MONO, 17.0f, SHELL_SOFT, SHELL_ALIGN_LEFT);
+		}
+	} else {
+		float kx = x + w - 28.0f;
+		for (int index = (int)Sides.size() - 1; index >= 0; index--) {
+			char key[48];
+			snprintf(key, sizeof(key), "%ld", index < (int)StatRows[0].Values.size() ? StatRows[0].Values[index] : 0L);
+			float tw = canvas.Text(kx, y + 22.0f, key, SHELL_FONT_MONO, 22.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT);
+			kx -= tw + 12.0f + 28.0f;
+			canvas.Fill(kx, y + 32.0f, 28.0f, 6.0f, Sides[index].Color);
+			kx -= 28.0f;
+			if (kx < x + 560.0f) break;
+		}
 	}
 
 	float gx = x + 130.0f;
 	float gw = w - 130.0f - 70.0f;
-	float gy = y + 72.0f + 60.0f;
-	float gh = h - 72.0f - 60.0f - 100.0f;
+	float gy = y + 72.0f + (wrapped_key ? 78.0f : 60.0f);
+	float gh = h - (gy - y) - 100.0f;
 
 	int most = 1;
 	size_t points = 0;

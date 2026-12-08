@@ -492,14 +492,15 @@ void UnitInd_Block_Bar(void const * owner, Point2D const & first, int count, flo
 
 void UnitInd_Pip(Point2D const & center, int kind)
 {
-	float const s = UnitInd_Scale();
 	float const level = Object_Level(_Cur.Owner, nullptr);
 	float const x = (float)center.X, y = (float)center.Y;
 
-	// A pip scales with UnitInd_Scale() (w = max(2, round(2s)), h = max(3, round(3s)), step = 2w in callers) and uses v2 flat fills.
-	float const w = (float)std::max(2, (int)std::lround(2.0f * s));
-	float const h = (float)std::max(3, (int)std::lround(3.0f * s));
-	float const sh = (float)std::max(1, (int)std::lround(0.5f * s));
+	// Pips draw in 1x tactical world space (_SceneTarget) and are magnified afterward by Submit_Tactical_Zoom,
+	// so keep stock world-pixel dimensions: 2x3 for standard/Tiberium/passenger pips and compact 2x2 dots for ammo pips.
+	bool const ammo = (kind >= UNITIND_PIP_AMMO);
+	float const w = 2.0f;
+	float const h = ammo ? 2.0f : 3.0f;
+	float const sh = 1.0f;
 	float const x0 = std::floor(x - w * 0.5f), x1 = x0 + w, y0 = std::floor(y - h * 0.5f), y1 = y0 + h;
 	Rgb const dark(INK_OUTLINE);
 	GpuPost_Add_Overlay_Rect(x0, y0, x1 + sh, y1 + sh, dark.R, dark.G, dark.B, 0.85f * level);

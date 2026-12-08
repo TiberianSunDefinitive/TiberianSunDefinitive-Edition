@@ -1626,6 +1626,16 @@ int AircraftClass::Do_MISSION_UNLOAD(void)
 				Status = UNLOAD_PASSENGERS;
 			} else {
 				if (NavCom == NULL && Class->IsDropship && HeightAGL > 0) {
+					// Keep Orbital Drop / loaned dropships steered toward their intended drop zone
+					// rather than hijacking them to a docking bay or random map-edge LZ.
+					if (IsALoaner && Team == NULL && ArchiveTarget != NULL) {
+						Assign_Mission(MISSION_MOVE);
+						Assign_Destination(New_LZ(ArchiveTarget));
+						if (Ready_To_Commence()) {
+							Commence();
+						}
+						return(1);
+					}
 					BuildingClass * building = NULL;
 					for (int index = 0; index < Class->Dock.Count(); index++) {
 						building = Find_Docking_Bay(Class->Dock[index], false);
@@ -1711,6 +1721,10 @@ int AircraftClass::Do_MISSION_UNLOAD(void)
 		**	transition to the unloading phase.
 		*/
 		case LAND_ON_LZ:
+			if (NavCom == NULL || !Is_LZ_Clear(NavCom)) {
+				Status = SEARCH_FOR_LZ;
+				return(1);
+			}
 			if (!Locomotion->Is_Moving()) {
 				if (Is_Movement_Paused(*this)) {
 					return(1);
@@ -2281,7 +2295,11 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 					break;
 				}
 				WaterHoverTicks = 0;
-				Assign_Destination(New_LZ(NavCom));
+				AbstractClass * next_lz = New_LZ(NavCom);
+				if (next_lz == NULL || (next_lz == NavCom && (Team == NULL || !Team->Is_Leaving_Map()) && !Is_LZ_Clear(next_lz))) {
+					next_lz = Good_LZ();
+				}
+				Assign_Destination(next_lz);
 				if (Team != NULL) {
 					Team->Assign_Mission_Target(NavCom);
 				}
@@ -2355,7 +2373,31 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 			}
 
 			if (Locomotion->Is_Moving()) {
-				if (NavCom != NULL && !Cell_Seems_Ok(NavCom->Destination_Coord().As_Cell(), false)) {
+				bool need_recheck = false;
+				if (NavCom != NULL) {
+					Coord const nav_coord = NavCom->Destination_Coord();
+					int const dist2d = Point2D(PositionCoord).Distance_To(Point2D(nav_coord));
+					int const approach_dist = std::max(Class->SlowdownDistance, CELL_LEPTON * 4);
+					bool const lz_blocked = (dist2d <= approach_dist && !Cell_Seems_Ok(nav_coord.As_Cell(), false))
+						|| (WaterHoverTicks == 0 && (Team == NULL || !Team->Is_Leaving_Map()) && dist2d <= CELL_LEPTON * 2 && !Is_LZ_Clear(NavCom));
+					if (lz_blocked) {
+						bool scattered_ally = false;
+						if (Class->IsDropship && Map.In_Radar(nav_coord.As_Cell())) {
+							for (ObjectClass * occ = Map[nav_coord.As_Cell()].Cell_Occupier(); occ != NULL; ) {
+								ObjectClass * next_occ = occ->Next;
+								if (occ != this && occ->Is_Foot() && House->Is_Ally(occ)) {
+									occ->Scatter(nav_coord, true, true);
+									scattered_ally = true;
+								}
+								occ = next_occ;
+							}
+						}
+						if (!scattered_ally || dist2d <= CELL_LEPTON * 2 || Map[nav_coord.As_Cell()].Cell_Building() != NULL) {
+							need_recheck = true;
+						}
+					}
+				}
+				if (need_recheck) {
 					Status = VALIDATE_LZ;
 				} else {
 					Status = LAND;
@@ -2374,8 +2416,28 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 		*/
 		case LAND:
 			if (Locomotion->Is_Moving()) {
-				if (NavCom != NULL && !Cell_Seems_Ok(NavCom->Destination_Coord().As_Cell(), false)) {
-					Status = VALIDATE_LZ;
+				if (NavCom != NULL) {
+					Coord const nav_coord = NavCom->Destination_Coord();
+					int const dist2d = Point2D(PositionCoord).Distance_To(Point2D(nav_coord));
+					int const approach_dist = std::max(Class->SlowdownDistance, CELL_LEPTON * 4);
+					bool const lz_blocked = (dist2d <= approach_dist && !Cell_Seems_Ok(nav_coord.As_Cell(), false))
+						|| (WaterHoverTicks == 0 && (Team == NULL || !Team->Is_Leaving_Map()) && dist2d <= CELL_LEPTON * 2 && !Is_LZ_Clear(NavCom));
+					if (lz_blocked) {
+						bool scattered_ally = false;
+						if (Class->IsDropship && Map.In_Radar(nav_coord.As_Cell())) {
+							for (ObjectClass * occ = Map[nav_coord.As_Cell()].Cell_Occupier(); occ != NULL; ) {
+								ObjectClass * next_occ = occ->Next;
+								if (occ != this && occ->Is_Foot() && House->Is_Ally(occ)) {
+									occ->Scatter(nav_coord, true, true);
+									scattered_ally = true;
+								}
+								occ = next_occ;
+							}
+						}
+						if (!scattered_ally || dist2d <= CELL_LEPTON * 2 || Map[nav_coord.As_Cell()].Cell_Building() != NULL) {
+							Status = VALIDATE_LZ;
+						}
+					}
 				}
 			} else if (!Is_Movement_Paused(*this)) {
 				Status = IDLE;

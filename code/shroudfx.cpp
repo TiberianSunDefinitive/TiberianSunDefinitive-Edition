@@ -62,14 +62,13 @@
 namespace {
 
 const int MAX_SUB = 4;							// Texels per cell along an axis, at most.
-const int MAX_TEXTURE = 1024;					// The mask never exceeds this many texels per side.
+const int MAX_TEXTURE = 2048;					// The mask never exceeds this many texels per side (keeps sub=4 on all map sizes).
 const int MAX_RADIUS = 4;							// Cells whose shroud/fog can reach a texel.
 const int MAX_SPAN = MAX_RADIUS * 2 + 1;
 const float REVEAL_TICKS = 2.0f;				// Simulation ticks for a cell's shroud or fog to clear (0.13 s at 15 ticks/s), under the 5 ticks a Speed=20 Orca takes per cell.
 const float HIDE_TICKS = 6.0f;					// Simulation ticks for fog to return over ground no longer seen (0.40 s). Was 5.
 const float DRIFT_RADIANS_PER_TICK = 0.04f;		// Phase speed of the edge drift: one cycle in about 10 s at 15 ticks/s.
 const float DRIFT_AMPLITUDE = 0.0f;		// Off: the user found any edge movement extremely distracting (2026-11-15). Was 0.04.			// Coverage added to the edge by the drift, at most (about 0.04 cell of edge movement).
-const float RAMP_HIGH = 0.5f;					// Coverage at which the mask is fully dark: a straight cell edge.
 const float FOG_DIM = 0.50f;					// Brightness reduction applied to explored fogged terrain.
 const float HAZE_R = 0.26f;						// Haze tint at full intensity (the noise spans 20-100% of it).
 const float HAZE_G = 0.28f;
@@ -106,8 +105,9 @@ std::vector<unsigned char> _TileUsed;
 std::vector<int> _TilesTouched;
 
 float _Kernel[MAX_SUB * MAX_SUB][MAX_SPAN * MAX_SPAN];	// Share of a texel's smoothing kernel that falls on a neighbour cell (sums to 1).
-float _KernelRadius = 1.0f;						// Support radius of the kernel in cells.
-float _RampLow = 0.1f;							// Coverage at which the ramp starts (straight edge, one feather width into the lit side).
+float _KernelRadius = 0.65f;					// Support radius of the kernel in cells.
+float _RampLow = 0.17f;							// Coverage at which the ramp starts (recessed outward into the shrouded side).
+float _RampHigh = 0.83f;						// Coverage at which the mask is fully dark (clamped so a lone 1x1 cell stays 100% opaque).
 int _TableS = 0;
 float _DriftPhase = 0.0f;
 float _FadeCarryUp = 0.0f;
@@ -145,9 +145,7 @@ bool _HasBorder = false;
 /// </summary>
 float Kernel_Cdf(float x)
 {
-	x = x < -1.0f ? -1.0f : (x > 1.0f ? 1.0f : x);
-	float const x2 = x * x;
-	return(0.5f + (15.0f / 16.0f) * x * (1.0f - (2.0f / 3.0f) * x2 + 0.2f * x2 * x2));
+	return(MapBounds::Shroud_Kernel_Cdf(x));
 }
 
 
@@ -155,13 +153,9 @@ float Kernel_Cdf(float x)
 /// Smoothing tables. The mask holds, per texel, the unexplored (and fogged) cells' levels blurred
 /// with a separable biweight kernel of radius Rk cells, so the weight of a neighbour cell is the
 /// product of two kernel integrals over its square. The shader turns that blurred "coverage" into
-/// a darkness with a smoothstep from RampLow to RampHigh. A straight cell edge has coverage 0.5
-/// exactly on the edge (fully dark there, as before: no gradient reaches into a hidden cell) and
-/// the ramp ends one feather width into the lit side, where the old gradient ended too.
-///
-/// The radius is 2 x feather, at least one cell, so the default half-cell feather uses the same
-/// 3x3 cell neighbourhood the old tables did and a changed cell dirties, rebuilds and uploads the
-/// same texels as before. Wider feathers (the Options sliders) grow it up to MAX_RADIUS.
+/// a darkness with a smoothstep from _RampLow to _RampHigh. The ramp is shifted outward into the
+/// shrouded side by SHROUD_EDGE_RECESS_CELLS while tightening the kernel radius so a lone 1x1
+/// unexplored cell center still evaluates to 100% opaque black (zero leak).
 /// </summary>
 void Build_Tables(int sub)
 {
@@ -169,10 +163,9 @@ void Build_Tables(int sub)
 		return;
 	}
 	_TableS = sub;
-	_KernelRadius = std::min(std::max(2.0f * _FeatherCells, 1.0f), (float)MAX_RADIUS);
+	MapBounds::Shroud_Ramp_Params(_FeatherCells, (float)MAX_RADIUS, _KernelRadius, _RampLow, _RampHigh, sub);
 	_Radius = std::min(std::max((int)std::ceil(_KernelRadius), 1), MAX_RADIUS);
 	_Span = _Radius * 2 + 1;
-	_RampLow = Kernel_Cdf(-_FeatherCells / _KernelRadius);
 	float const inv = 1.0f / _KernelRadius;
 	for (int sy = 0; sy < sub; sy++) {
 		for (int sx = 0; sx < sub; sx++) {
@@ -1106,7 +1099,7 @@ void ShroudFX_Update(Rect const & tacticalrect, int tacpixelx, int tacpixely)
 		(float)_TW, (float)_N, _DriftPhase, std::min(DRIFT_AMPLITUDE, 0.4f * _RampLow),
 		_EdgeLeft, _EdgeRight, _EdgeTop, _EdgeBottom,
 		_BorderPxX, _BorderPxY, _HasBorder ? 1.0f : 0.0f, FOG_DIM,
-		_RampLow, RAMP_HIGH, 1.0f, 0.0f,
+		_RampLow, _RampHigh, 1.0f, 0.0f,
 		_WorldClip ? 1.0f : 0.0f, (float)_TW, (float)_N, 0.0f,
 		_SoftInner[0], _SoftInner[1], _SoftInner[2], _SoftInner[3],
 		_SoftOuter[0], _SoftOuter[1], _SoftOuter[2], _SoftOuter[3]

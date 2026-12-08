@@ -273,10 +273,98 @@ int Radio_Sound_Effect(VocType voc)
 /// <param name="kind">What kind of sound it is (WorldSoundKind); each has its own level.</param>
 /// <param name="context">What made the sound (a weapon's name), so that one sound shared by
 /// several weapons can be told apart; may be NULL.</param>
+int VocClass::Play_World_Fallback(Coord const & coord, float trim)
+{
+	if (Options.SoundVolume <= 0.0f || trim <= 0.0f || !Can_Play() || !Audio_Available()) {
+		return(-1);
+	}
+	if (TacticalMap == NULL) {
+		return(Play(trim, 0, 0, 1000));
+	}
+
+	if (Spatial.Available()) {
+		float place_gain = 1.0f;
+		float place_pan = 0.0f;
+		if (!Spatial.Place(coord, place_gain, place_pan) || place_gain <= 0.015f) {
+			return(-1);
+		}
+		return(Play(place_gain * trim, 0, (int)(place_pan * 2100.0f), NonCriticalRandomNumber(975, 1025)));
+	}
+
+	Point2D point;
+	TacticalMap->Coord_To_Pixel(coord, point);
+
+	// Placed against the part of the view on screen under the camera zoom (observerzoom.h).
+	Rect const shown = Camera_Zoom_Shown_Rect();
+	point -= Point2D(shown.X - TacticalRect.X, shown.Y - TacticalRect.Y);
+	float view_w = (shown.Width > 0) ? (float)shown.Width : 640.0f;
+	float view_h = (shown.Height > 0) ? (float)shown.Height : 400.0f;
+
+	/*
+	**	Compute Euclidean radial distance outside the tactical viewport and apply
+	**	a smooth perceptual inverse-distance acoustic rolloff out to 1850 pixels.
+	*/
+	float dx = 0.0f;
+	if ((float)point.X < 0.0f) {
+		dx = -(float)point.X;
+	} else if ((float)point.X > view_w) {
+		dx = (float)point.X - view_w;
+	}
+
+	float dy = 0.0f;
+	if ((float)point.Y < 0.0f) {
+		dy = -(float)point.Y;
+	} else if ((float)point.Y > view_h) {
+		dy = (float)point.Y - view_h;
+	}
+
+	const float MAX_AUDIO_RANGE = 1850.0f;
+	float dist_outside = std::sqrt(dx * dx + dy * dy);
+	if (dist_outside >= MAX_AUDIO_RANGE) {
+		return(-1);
+	}
+
+	float half_w = view_w * 0.5f;
+	float half_h = view_h * 0.5f;
+	float norm_x = (half_w > 1.0f) ? (((float)point.X - half_w) / half_w) : 0.0f;
+	float norm_y = (half_h > 1.0f) ? (((float)point.Y - half_h) / half_h) : 0.0f;
+
+	float vol = 1.0f;
+	if (dist_outside <= 0.0f) {
+		float edge_r2 = std::min(1.0f, 0.5f * (norm_x * norm_x + norm_y * norm_y));
+		vol = 1.0f - 0.03f * edge_r2;
+	} else {
+		float t = dist_outside / MAX_AUDIO_RANGE;
+		float inv_atten = 1.0f / (1.0f + dist_outside / 520.0f);
+		float window = 1.0f - (t * t);
+		vol = 0.97f * inv_atten * window;
+	}
+
+	if (vol <= 0.015f) {
+		return(-1);
+	}
+
+	/*
+	**	Smooth 2.5D stereo panning across the tactical viewport:
+	**	~+-990 hundredths of a dB (~10 dB) at viewport edges, smoothly saturating
+	**	up to ~+-2100 hundredths of a dB off-screen without harsh single-ear muting.
+	*/
+	int pan = (int)(std::tanh(norm_x * 0.55f) * 2100.0f);
+
+	/*
+	**	Subtle +-2.5% organic pitch variation using the non-synchronized RNG so
+	**	multiplayer determinism is completely unaffected.
+	*/
+	int freq_permille = NonCriticalRandomNumber(975, 1025);
+
+	return(Play(vol * trim, 0, pan, freq_permille));
+}
+
+
 int Sound_Effect(VocType voc, Coord const & coord, int kind, char const * context)
 {
 	if (kind == WORLD_LIFEFORM) {
-		if (voc != VOC_NONE && (unsigned)voc < (unsigned)Vocs.Count()) Ambience::Lifeform_Sound(*Vocs[voc], coord);
+		if (voc != VOC_NONE && (unsigned)voc < (unsigned)Vocs.Count()) Ambience::Lifeform_Sound(*Vocs[voc], coord, context);
 		return(-1);
 	}
 	float const trim = (kind == WORLD_WEAPON) ? Options.EffectsWeapons : ((kind == WORLD_EXPLOSION) ? Options.EffectsExplosions : Options.EffectsOther);
@@ -293,82 +381,7 @@ int Sound_Effect(VocType voc, Coord const & coord, int kind, char const * contex
 		if (Vocs[voc]->Play_World(coord, trim, context)) {
 			return(-1);
 		}
-		if (Spatial.Available()) {
-			float place_gain = 1.0f;
-			float place_pan = 0.0f;
-			if (!Spatial.Place(coord, place_gain, place_pan) || place_gain <= 0.015f) {
-				return(-1);
-			}
-			return(Vocs[voc]->Play(place_gain * trim, 0, (int)(place_pan * 2100.0f), NonCriticalRandomNumber(975, 1025)));
-		}
-
-		Point2D point;
-		TacticalMap->Coord_To_Pixel(coord, point);
-
-		// Placed against the part of the view on screen under the camera zoom (observerzoom.h).
-		Rect const shown = Camera_Zoom_Shown_Rect();
-		point -= Point2D(shown.X - TacticalRect.X, shown.Y - TacticalRect.Y);
-		float view_w = (shown.Width > 0) ? (float)shown.Width : 640.0f;
-		float view_h = (shown.Height > 0) ? (float)shown.Height : 400.0f;
-
-		/*
-		**	Compute Euclidean radial distance outside the tactical viewport and apply
-		**	a smooth perceptual inverse-distance acoustic rolloff out to 1850 pixels.
-		*/
-		float dx = 0.0f;
-		if ((float)point.X < 0.0f) {
-			dx = -(float)point.X;
-		} else if ((float)point.X > view_w) {
-			dx = (float)point.X - view_w;
-		}
-
-		float dy = 0.0f;
-		if ((float)point.Y < 0.0f) {
-			dy = -(float)point.Y;
-		} else if ((float)point.Y > view_h) {
-			dy = (float)point.Y - view_h;
-		}
-
-		const float MAX_AUDIO_RANGE = 1850.0f;
-		float dist_outside = std::sqrt(dx * dx + dy * dy);
-		if (dist_outside >= MAX_AUDIO_RANGE) {
-			return(-1);
-		}
-
-		float half_w = view_w * 0.5f;
-		float half_h = view_h * 0.5f;
-		float norm_x = (half_w > 1.0f) ? (((float)point.X - half_w) / half_w) : 0.0f;
-		float norm_y = (half_h > 1.0f) ? (((float)point.Y - half_h) / half_h) : 0.0f;
-
-		float vol = 1.0f;
-		if (dist_outside <= 0.0f) {
-			float edge_r2 = std::min(1.0f, 0.5f * (norm_x * norm_x + norm_y * norm_y));
-			vol = 1.0f - 0.03f * edge_r2;
-		} else {
-			float t = dist_outside / MAX_AUDIO_RANGE;
-			float inv_atten = 1.0f / (1.0f + dist_outside / 520.0f);
-			float window = 1.0f - (t * t);
-			vol = 0.97f * inv_atten * window;
-		}
-
-		if (vol <= 0.015f) {
-			return(-1);
-		}
-
-		/*
-		**	Smooth 2.5D stereo panning across the tactical viewport:
-		**	~+-990 hundredths of a dB (~10 dB) at viewport edges, smoothly saturating
-		**	up to ~+-2100 hundredths of a dB off-screen without harsh single-ear muting.
-		*/
-		int pan = (int)(std::tanh(norm_x * 0.55f) * 2100.0f);
-
-		/*
-		**	Subtle +-2.5% organic pitch variation using the non-synchronized RNG so
-		**	multiplayer determinism is completely unaffected.
-		*/
-		int freq_permille = NonCriticalRandomNumber(975, 1025);
-
-		return(Vocs[voc]->Play(vol, 0, pan, freq_permille));
+		return(Vocs[voc]->Play_World_Fallback(coord, trim));
 	}
 	return(-1);
 }

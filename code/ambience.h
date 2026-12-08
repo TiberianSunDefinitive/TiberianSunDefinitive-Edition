@@ -48,9 +48,8 @@ namespace Ambience {
 	/// Is this one of the Tiberium lifeforms (floater, fiend, visceroid)?
 	bool Is_Lifeform(TechnoClass const * techno);
 
-	/// Plays a lifeform's sound as a world sound under the ambience level: silent unless the
-	/// ambient layer is on, the place is in view and not under shroud or fog, and not near
-	/// enough to other recent lifeform sounds to pile onto them (lifesound.h). It reads and
-	/// changes nothing in the simulation.
-	void Lifeform_Sound(VocClass & voc, Coord const & at);
+	/// Plays a lifeform's sound as a world effect on Bus 1: active regardless of the ambient
+	/// layer toggle, silent unless the place is near the view and not under shroud or fog, and
+	/// rate-limited against nearby herd sounds (lifesound.h). Reads and changes nothing in the simulation.
+	void Lifeform_Sound(VocClass & voc, Coord const & at, char const * context = NULL);
 }

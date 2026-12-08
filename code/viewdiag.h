@@ -54,6 +54,11 @@ float Viewdiag_Ion_Strength(void);
 // [Benchmark] MutatedLook=n (0 to 2): the Mutated light's variant (mutatedlook.h Variant). 2 (light shafts, the owner's choice) in play; 0 and 1 for comparison.
 int Viewdiag_Mutated_Look(void);
 
+// [Benchmark] GodRays=0|1|2|3: optional override (-1 follows Options.GodRays); 0 off, 1 Method A (air light), 2 Method B (beam sheets), 3 A+B.
+int Viewdiag_God_Rays(void);
+// [Benchmark] GodRaysGain=f (default 1.0): optional multiplier for A/B visual tuning.
+float Viewdiag_God_Rays_Gain(void);
+
 // [Benchmark] SlotReserve=no runs the sprite pass without its colour table reservation, to compare before and after.
 bool Viewdiag_Slot_Reserve(void);
 

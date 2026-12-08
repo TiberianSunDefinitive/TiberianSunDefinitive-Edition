@@ -1,6 +1,6 @@
 {
  "format": "sun-sound-assignments/1",
- "saved": "2026-12-07T21:41:02",
+ "saved": "2026-12-08T01:26:50",
  "items": {
   "type:4TNK": {
    "kind": "vehicle",
@@ -8,9 +8,6 @@
    "note": "",
    "done": false,
    "slots": {
-    "voicesets": [
-     "voiceset:GDI_RocketSoldier"
-    ],
     "attack": [],
     "move": [],
     "select": []
@@ -129,6 +126,17 @@
    "slots": {
     "bselect": [
      "stock:FACBLD1"
+    ]
+   }
+  },
+  "type:CARGOCAR": {
+   "kind": "vehicle",
+   "name": "Cargo Car",
+   "note": "",
+   "done": false,
+   "slots": {
+    "voicesets": [
+     "voiceset:GDI_Soldier"
     ]
    }
   },
@@ -290,18 +298,11 @@
    "note": "",
    "done": false,
    "slots": {
-    "fear": [
-     "chatter:Nod_RocketOfficer_Veh/m00tfea_004in_nors.wav",
-     "chatter:Nod_RocketOfficer/m00tfea_004in_nors.wav",
-     "chatter:Nod_RocketElite/m00tfea_004in_ners.wav",
-     "chatter:Nod_RocketSoldier/m00tfea_004in_nsrs.wav"
-    ],
+    "fear": [],
     "attack": [],
     "move": [],
     "select": [],
     "voicesets": [
-     "voiceset:Nod_RocketSoldier",
-     "voiceset:Nod_RocketOfficer",
      "voiceset:Nod_RocketElite"
     ]
    }
@@ -415,7 +416,12 @@
    "note": "",
    "done": false,
    "slots": {
-    "voicesets": []
+    "move": [],
+    "attack": [],
+    "select": [],
+    "voicesets": [
+     "voiceset:Ren_GDI_CommandoHavoc"
+    ]
    }
   },
   "type:GHUNTER": {
@@ -794,7 +800,7 @@
     "move": [],
     "select": [],
     "voicesets": [
-     "voiceset:Nod_Engineer"
+     "voiceset:Ren_Nod_BlackHandCommand"
     ]
    }
   },
@@ -833,9 +839,6 @@
    "note": "",
    "done": false,
    "slots": {
-    "voicesets": [
-     "voiceset:Nod_Stealth"
-    ],
     "attack": [],
     "move": [],
     "select": []
@@ -863,14 +866,10 @@
    "done": false,
    "slots": {
     "voicesets": [
-     "voiceset:TW_GDI_TankCrew",
-     "voiceset:TW_GDI_TankCrew",
-     "voiceset:TW_GDI_Pitbull"
+     "voiceset:GDI_Grenadier"
     ],
     "select": [],
-    "attack": [
-     "chatter:TW_GDI_Transport/GUOxTra_VoiMoveb.wav"
-    ]
+    "attack": []
    }
   },
   "type:STNK": {
@@ -898,9 +897,7 @@
     "move": [],
     "attack": [],
     "select": [],
-    "voicesets": [
-     "voiceset:Nod_BlackHandFlamer"
-    ]
+    "voicesets": []
    }
   },
   "type:TD1TNK": {
@@ -1060,7 +1057,8 @@
     "attack": [],
     "voicesets": [
      "voiceset:Nod_ChemWarrior",
-     "voiceset:Nod_ChemWarrior"
+     "voiceset:Nod_ChemWarrior",
+     "voiceset:Ren_Nod_MilitantSquad"
     ]
    }
   },
@@ -1169,9 +1167,16 @@
   }
  },
  "excluded_clips": {
+  "Civ_Conscript": [
+   "m01gcc4_dsgn0260i1gcc4.wav",
+   "m01nomg_dsgn0155r1gcc4.wav"
+  ],
   "GDI_A10Pilot": [
    "mx0_a10_113.wav",
    "mx0_a10_114.wav"
+  ],
+  "GDI_OrcaPilot": [
+   "mx0_orca6_95.wav"
   ],
   "Nod_Elite": [
    "m00bgcc_kill0022i1nemg.wav",
@@ -1179,6 +1184,14 @@
    "m00geen_kick0008i1nemg.wav",
    "m00geen_kill0021i1nemg.wav",
    "m00geen_kill0022i1nemg.wav"
+  ],
+  "Ren_GDI_TransportPilot": [
+   "mx0_trooper1_102.wav",
+   "mx0_trooper2_65.wav"
+  ],
+  "Ren_Nod_MilitantSquad": [
+   "mx0_nod2_28.wav",
+   "mx0_nod2_56.wav"
   ]
  }
 }

@@ -82,6 +82,15 @@ namespace LifeSound {
 		return(true);
 	}
 
+	/// Lifeform one-shots play on the spatial effects bus (Bus 1), never the ambient bus (Bus 0).
+	bool const LIFEFORM_BUS_AMBIENT = false;
+
+	/// Single volume trim applied to lifeform one-shots (EffectsOther).
+	inline float Lifeform_Trim(float effects_other)
+	{
+		return(std::clamp(effects_other, 0.0f, 1.0f));
+	}
+
 	inline void Reset(Limiter & limiter)
 	{
 		limiter = Limiter();

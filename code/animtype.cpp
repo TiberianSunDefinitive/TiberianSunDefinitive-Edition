@@ -431,6 +431,11 @@ bool AnimTypeClass::Read_INI(CCINIClass const & ini)
 		Translucency = ini.Get_Int(Name(), "Translucency", Translucency);
 		IsTiberium = ini.Get_Bool(Name(), "IsTiberium", IsTiberium);
 		YSortAdjust = ini.Get_Int(Name(), "YSortAdjust", YSortAdjust);
+		if (_stricmp(Name(), "TUNTOP01") == 0 || _stricmp(Name(), "TUNTOP02") == 0
+			|| _stricmp(Name(), "TUNTOP03") == 0 || _stricmp(Name(), "TUNTOP04") == 0) {
+			IsGroundLayer = true;
+			YSortAdjust = 1000;
+		}
 
 		IsDemandLoad = ini.Get_Bool(Name(), "DemandLoad", IsDemandLoad);
 		IsFreeAfterPlaying = ini.Get_Bool(Name(), "FreeAfterPlaying", IsFreeAfterPlaying);

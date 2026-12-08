@@ -5212,7 +5212,8 @@ void MapSeedClass::Randomize(void)
 		TiberiumWildlife = Sim_Random_Pick(0U, 100U) > 0.5 ? Sim_Random_Pick(0U, 100U) : 0U;
 	}
 
-	UseIonStorms = (Sim_Random_Pick(0U, 1000U) < 500 && Addon_Enabled(ADDON_FIRESTORM)) ? true : false;
+	UseIonStorms = Addon_Enabled(ADDON_FIRESTORM)
+		&& (Session.Options.IonStorms > 0 || (Biome == BIOME_MUTATED && Session.Options.IonStorms != 0));
 
 	if (wdt == NULL || wdt->UserModBlueTiberium) {
 		UseBlueTiberium = Sim_Random_Pick(0U, 1000U) >= 500;
@@ -5403,8 +5404,8 @@ void MapSeedClass::Fixup_Settings(void)
 		WaterAmount = 0;
 	}
 
-	if (NumPlayers > MAX_START_POSITIONS) {
-		NumPlayers = MAX_START_POSITIONS;
+	if (NumPlayers > MAX_PLAYERS) {
+		NumPlayers = MAX_PLAYERS;
 	} else if (NumPlayers < 2) {
 		NumPlayers = 2;
 	}
@@ -6281,7 +6282,7 @@ void MapGeneratorClass::Init_Map(bool full_init)
 	static const int _height_min[] = {50, 65, 75, 85, 100, 120, 135};
 	static const int _height_max[] = {100, 115, 128, 140, 160, 170, 175};
 
-	int size_index = SeedData.NumPlayers - 2;
+	int size_index = std::clamp(SeedData.NumPlayers - 2, 0, (int)ARRAY_SIZE(_width_min) - 1);
 	float width_frac = SeedData.Width * (1.0f / 3.0f);
 	float height_frac = SeedData.Height * (1.0f / 3.0f);
 	LocalWidth = (int)std::lerp((double)_width_min[size_index], (double)_width_max[size_index], (double)width_frac);
@@ -6591,7 +6592,9 @@ void MapGeneratorClass::Init_Map(bool full_init)
 		TagTypeClass::Read_All(ini);
 	}
 
-	if (SeedData.UseIonStorms) {
+	bool const allow_rmg_ion = (Session.Options.IonStorms > 0)
+		|| (Session.Options.IonStorms != 0 && SeedData.UseIonStorms && (SeedData.Biome == BIOME_MUTATED || Session.IsWDT));
+	if (allow_rmg_ion) {
 		CCFileClass file("ION.INI");
 		CCINIClass ini;
 		ini.Load(file, false);
@@ -9121,12 +9124,12 @@ void MapGeneratorClass::Create_Tiberium(void)
 			mean_distances = mean_distances_start;
 		}
 	} else {
-		bool start_done[MAX_START_POSITIONS] = {};
-		for (int p = 0; p < SeedData.NumPlayers; p++) {
+		bool start_done[MAX_PLAYERS] = {};
+		for (int p = 0; p < SeedData.NumPlayers && p < MAX_PLAYERS; p++) {
 			if (start_done[p]) continue;
 			Cell const wp_p = Scen->Get_Waypoint_Cell((WAYPOINT)p);
 			bool copy_mask[4] = {false, false, false, false};
-			for (int q = p; q < SeedData.NumPlayers; q++) {
+			for (int q = p; q < SeedData.NumPlayers && q < MAX_PLAYERS; q++) {
 				Cell const wp_q = Scen->Get_Waypoint_Cell((WAYPOINT)q);
 				for (int copy = 0; copy < copy_count; copy++) {
 					if (wp_q == Symmetry_Transform(wp_p, sym, copy)) {
@@ -13455,7 +13458,7 @@ void MapGeneratorClass::Generate_Tech_Structures(void)
 	}
 
 	std::vector<Cell> starts;
-	for (int p = 0; p < SeedData.NumPlayers && p < MAX_START_POSITIONS; p++) {
+	for (int p = 0; p < SeedData.NumPlayers && p < MAX_PLAYERS; p++) {
 		Cell wp = Scen->Get_Waypoint_Cell((WAYPOINT)p);
 		if (wp != Cell(0, 0) && Map.In_Local_Radar(wp)) {
 			starts.push_back(wp);
@@ -14008,9 +14011,9 @@ void MapGeneratorClass::Generate_Lights(void)
 			Debug_Map = true;
 			RMGSymmetry::Mode const sym = Symmetry_Mode();
 			int const total_copies = RMGSymmetry::Copy_Count(sym);
-			bool lit[MAX_START_POSITIONS] = {};
+			bool lit[MAX_PLAYERS] = {};
 			int i;
-			for (i = 0; i < SeedData.NumPlayers; i++) {
+			for (i = 0; i < SeedData.NumPlayers && i < MAX_PLAYERS; i++) {
 				if (sym != RMGSymmetry::Mode::None && lit[i]) {
 					continue;
 				}
@@ -14018,7 +14021,7 @@ void MapGeneratorClass::Generate_Lights(void)
 				bool copy_mask[4] = {true, false, false, false};
 				if (sym != RMGSymmetry::Mode::None) {
 					lit[i] = true;
-					for (int p = i + 1; p < SeedData.NumPlayers; p++) {
+					for (int p = i + 1; p < SeedData.NumPlayers && p < MAX_PLAYERS; p++) {
 						Cell const wp_p = Scen->Get_Waypoint_Cell(p);
 						for (int copy = 1; copy < total_copies; copy++) {
 							if (wp_p == Symmetry_Transform(waypoint, sym, copy)) {

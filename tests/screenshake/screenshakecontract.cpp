@@ -40,8 +40,8 @@ std::string Read_Text(char const * rel_path)
 
 int main(void)
 {
-	Check(SaveStamps::Wave_2000 == 0x000244u && SaveStamps::Newest == SaveStamps::Wave_2000,
-		"SaveStamps::Wave_2000 is 0x000244 and Newest");
+	Check(SaveStamps::Wave_2000 == 0x000244u && SaveStamps::Newest >= SaveStamps::Wave_2000,
+		"SaveStamps::Wave_2000 is 0x000244 and at or below Newest");
 
 	int min_x = 12, max_x = -4;
 	DestructionShake::Normalize_Bounds(min_x, max_x);

@@ -634,9 +634,11 @@ double HouseClass::Tiberium_Fraction(void) const
  * HISTORY:                                                                                    *
  *   12/09/1994 JLB : Created.                                                                 *
  *=============================================================================================*/
+static int _MatchDecidedFrame = -1;
+
 void HouseClass::One_Time(void)
 {
-	// empty
+	_MatchDecidedFrame = -1;
 }
 
 
@@ -1742,8 +1744,23 @@ void HouseClass::AI(void)
 	**	may not properly set IScan etc for each house; you have to go
 	**	through each object's AI before it will be properly set.
 	*/
+	bool match_already_decided = false;
+	if (Session.Type != GAME_NORMAL) {
+		for (int hi = 0; hi < Houses.Count(); hi++) {
+			if (Houses[hi] != NULL && (Houses[hi]->IsToWin || Houses[hi]->IsToLose)) {
+				match_already_decided = true;
+				break;
+			}
+		}
+		if (!match_already_decided) {
+			_MatchDecidedFrame = -1;
+		}
+	}
+
 	// A Sole Survivor house that respawns is not out while it waits for its next unit.
-	if (Session.Type != GAME_NORMAL && !IsDefeated && Frame > 0 && !Class->IsMultiplayPassive && !GameModes::Keeps_Alive(this)) {
+	// Once a match verdict was latched on an earlier frame, do not strip the champion during BorrowedTime.
+	if (Session.Type != GAME_NORMAL && !IsDefeated && Frame > 0 && !Class->IsMultiplayPassive && !GameModes::Keeps_Alive(this)
+		&& (!match_already_decided || (int)Frame == _MatchDecidedFrame)) {
 		bool defeated = false;
 		if (Session.Options.ShortGame) {
 			if (!CurBuildings) {
@@ -3740,7 +3757,7 @@ void HouseClass::MPlayer_Defeated(void)
 	**	- Add my defeat message
 	*/
 	if (PlayerPtr == this) {
-		if (!Session.Options.CoachMode) {
+		if (!Session.Options.CoachMode || GameModes::Active().SoleSurvivor) {
 			Become_ObiWan();
 		}
 
@@ -3828,6 +3845,7 @@ void HouseClass::MPlayer_Defeated(void)
 	/*
 	**	If all houses left are allies, set 'num_alive' to 1; game over.
 	*/
+	int const raw_alive = num_alive;
 	if (all_allies) {
 		Session.SawGameCompletion = true;
 		DebugString("Saw game completion due to player defeat\n");
@@ -3844,8 +3862,18 @@ void HouseClass::MPlayer_Defeated(void)
 	**	- Find all players' indices in the Session.Score array
 	**	- Tally up scores for this game
 	*/
-	bool game_over = Session.AIOnly ? (num_alive == 1 && foe_fell) : (num_alive == 1 || num_humans == 0);
+	bool const sole_survivor = (Session.Type != GAME_NORMAL && GameModes::Active().SoleSurvivor);
+	bool game_over = Session.AIOnly
+		? (raw_alive == 0 || (num_alive == 1 && foe_fell))
+		: (sole_survivor ? (raw_alive <= 1 || num_alive <= 1) : (num_alive == 1 || num_humans == 0));
+	if (!game_over && PlayerPtr == this && sole_survivor) {
+		Session.Messages.Add_Message(NULL, 0, "Eliminated - spectating remaining combatants (press ESC to leave).", Scheme,
+			TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
+	}
 	if (game_over) {
+		if (_MatchDecidedFrame < 0) {
+			_MatchDecidedFrame = (int)Frame;
+		}
 		IsToDie = false;
 
 		if (PlayerPtr->IsDefeated) {
@@ -4076,6 +4104,11 @@ bool HouseClass::Flag_To_Win(bool silent)
  *=============================================================================================*/
 bool HouseClass::Flag_To_Lose(bool silent)
 {
+	for (int i = 0; i < Houses.Count(); i++) {
+		if (Houses[i] != NULL) {
+			Houses[i]->IsToWin = false;
+		}
+	}
 	IsToWin = false;
 	if (!IsToDie && !IsToLose) {
 		IsToLose = true;
@@ -4092,7 +4125,7 @@ bool HouseClass::Flag_To_Lose(bool silent)
 			if (!Hud_Banner(false, TXT_SCENARIO_LOST)) {TacticalMap->Set_Caption_Text(TXT_SCENARIO_LOST);}
 			Speak(VOX_FAIL);
 			Map.Flag_To_Redraw();
-		} else if (Is_Player_Control() && !IsObserver) {
+		} else if (Is_Player_Control() && !IsObserver && !(GameModes::Active().SoleSurvivor && IsDefeated)) {
 			if (!Hud_Banner(false, TXT_LOST)) {TacticalMap->Set_Caption_Text(TXT_LOST);}
 			Speak(Match_End_Voice(false));
 			Map.Flag_To_Redraw();

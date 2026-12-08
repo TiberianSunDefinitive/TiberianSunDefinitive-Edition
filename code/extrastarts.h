@@ -164,8 +164,13 @@ namespace ExtraStarts
 	 * Picks up to `wanted` sites in `zone` (any site when zone is -1), one after the other, each
 	 * the site whose nearest taken or already picked start is farthest away. Fewer come back when
 	 * the sites run out.
+	 *
+	 * When `taken` is empty (0 fixed waypoints), the first site is picked deterministically from
+	 * `seed` along an inset interior ring around the zone's centroid (ordered by integer polar
+	 * angle) instead of always grabbing the top-left corner cell, then farthest-point spread runs
+	 * for the remaining sites. Pure integer arithmetic, deterministic across all machines.
 	 */
-	inline std::vector<PointType> Pick(GridType const & grid, std::vector<PointType> const & taken, int wanted, int zone)
+	inline std::vector<PointType> Pick(GridType const & grid, std::vector<PointType> const & taken, int wanted, int zone, unsigned seed = 0)
 	{
 		std::vector<PointType> picked;
 		if (wanted <= 0 || grid.Width <= 0 || grid.Height <= 0) {
@@ -192,6 +197,85 @@ namespace ExtraStarts
 		}
 
 		std::vector<bool> used(grid.Zone.size(), false);
+
+		// Zero-waypoint / free-spread first pick: select from an inset interior ring using `seed`
+		// so players don't always anchor at the top-left corner cell.
+		if (taken.empty()) {
+			std::vector<size_t> candidates;
+			long long sum_x = 0;
+			long long sum_y = 0;
+			for (size_t at = 0; at < grid.Zone.size(); at++) {
+				int const cell_zone = grid.Zone[at];
+				if (cell_zone < 0 || grid.Site[at] == 0 || (zone >= 0 && cell_zone != zone)) {
+					continue;
+				}
+				candidates.push_back(at);
+				sum_x += (long long)(at % grid.Width);
+				sum_y += (long long)(at / grid.Width);
+			}
+			if (candidates.empty()) {
+				return(picked);
+			}
+
+			long long const n = (long long)candidates.size();
+			// Work in coordinates scaled by n around the exact centroid (sum_x, sum_y) to keep integer exactness.
+			long long max_d2 = 0;
+			for (size_t at : candidates) {
+				long long const dx = (long long)(at % grid.Width) * n - sum_x;
+				long long const dy = (long long)(at / grid.Width) * n - sum_y;
+				long long const d2 = dx * dx + dy * dy;
+				if (d2 > max_d2) {
+					max_d2 = d2;
+				}
+			}
+
+			// Inset interior ring: radius roughly 50%..87% of max radius (d2 in [25%..75%] of max_d2).
+			std::vector<size_t> ring;
+			if (max_d2 > 0) {
+				long long const lo_d2 = max_d2 / 4;
+				long long const hi_d2 = (max_d2 * 3) / 4;
+				for (size_t at : candidates) {
+					long long const dx = (long long)(at % grid.Width) * n - sum_x;
+					long long const dy = (long long)(at / grid.Width) * n - sum_y;
+					long long const d2 = dx * dx + dy * dy;
+					if (d2 >= lo_d2 && d2 <= hi_d2) {
+						ring.push_back(at);
+					}
+				}
+			}
+			if (ring.empty()) {
+				ring = candidates;
+			}
+
+			// Order ring candidates deterministically by polar angle around centroid (pure integer math).
+			int const cx = (int)(sum_x / n);
+			int const cy = (int)(sum_y / n);
+			auto half = [](long long dx, long long dy) -> int {
+				return((dy > 0 || (dy == 0 && dx >= 0)) ? 0 : 1);
+			};
+			std::sort(ring.begin(), ring.end(), [&](size_t a, size_t b) {
+				long long const ax = (long long)(a % grid.Width) - cx;
+				long long const ay = (long long)(a / grid.Width) - cy;
+				long long const bx = (long long)(b % grid.Width) - cx;
+				long long const by = (long long)(b / grid.Width) - cy;
+				int const ha = half(ax, ay);
+				int const hb = half(bx, by);
+				if (ha != hb) return(ha < hb);
+				long long const cross = ax * by - ay * bx;
+				if (cross != 0) return(cross > 0);
+				long long const da = ax * ax + ay * ay;
+				long long const db = bx * bx + by * by;
+				if (da != db) return(da < db);
+				return(a < b);
+			});
+
+			size_t const first = ring[(size_t)(seed % (unsigned)ring.size())];
+			PointType const point{(int)(first % grid.Width), (int)(first / grid.Width)};
+			used[first] = true;
+			picked.push_back(point);
+			cover(point);
+		}
+
 		while ((int)picked.size() < wanted) {
 			long long best_distance = -1;
 			size_t best = 0;

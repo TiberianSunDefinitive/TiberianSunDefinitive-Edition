@@ -1326,12 +1326,14 @@ void main()
 #ifdef TERRAIN_SNOW
 				if (painted_on && !lat_slope) {
 					// The painted ground goes to rough ground beside it, by rough ground's coverage there, and the rest of it to clear ground (LatBlend::Shares_At, PAINTED_ZONE_*).
+					// Hand off smoothly to s_latWide near snow slopes via sfree so flat painted pieces never leave a 2:1 diamond seam against slopes.
 					float pzone = smoothstep(0.04, 0.30, wlo.z + whi.y + whi.z);
-					wlo.z += (wlo.y + whi.x) * pzone * wlo.z / max(wlo.z + whi.y + whi.z, 0.0001);
-					wlo.x = max(1.0 - wlo.z - whi.y - whi.z, 0.0);
-					wlo.y = 0.0;
-					whi.x = 0.0;
-					solid = solid || painted_cell;
+					vec3 p_lo = vec3(0.0, 0.0, wlo.z + (wlo.y + whi.x) * pzone * wlo.z / max(wlo.z + whi.y + whi.z, 0.0001));
+					vec3 p_hi = vec3(0.0, whi.y, whi.z);
+					p_lo.x = max(1.0 - p_lo.z - p_hi.y - p_hi.z, 0.0);
+					wlo = mix(wlo, p_lo, sfree);
+					whi = mix(whi, p_hi, sfree);
+					solid = solid || (painted_cell && sfree > 0.999);
 				}
 #endif
 				// The pixel position of the map place: noise read there is round on the screen (LatBlend::Screen_Octave).
@@ -1368,21 +1370,20 @@ void main()
 				whi = mix(whi, one - step(vec3(0.5, 0.5, 0.5), abs(vec3(4.0, 5.0, 6.0) - vec3(hgroup, hgroup, hgroup))), lat_keep);
 #ifdef TERRAIN_SNOW
 				if (painted_on && painted_cell) {
-					// A painted family's cell keeps its own art for its family share while allowing non-painted grounds cleanly.
+					// A painted family's cell keeps its own art for its family share while handing off smoothly via sfree near slopes.
 					float pfree = 1.0 - smoothstep(0.20, 0.65, oshare);
-					wlo.z *= pfree;
-					whi.yz *= pfree;
-					float prest = 1.0 - wlo.z - whi.y - whi.z;
-					wlo.x = 0.0;
-					wlo.y = 0.0;
-					whi.x = 0.0;
+					vec3 pwlo = vec3(0.0, 0.0, wlo.z * pfree);
+					vec3 pwhi = vec3(0.0, whi.y * pfree, whi.z * pfree);
+					float prest = 1.0 - pwlo.z - pwhi.y - pwhi.z;
 					if (abs(hgroup - 2.0) < 0.5) {
-						wlo.y = prest;
+						pwlo.y = prest;
 					} else if (abs(hgroup - 4.0) < 0.5) {
-						whi.x = prest;
+						pwhi.x = prest;
 					} else {
-						wlo.x = prest;
+						pwlo.x = prest;
 					}
+					wlo = mix(wlo, pwlo, sfree);
+					whi = mix(whi, pwhi, sfree);
 				}
 #endif
 				// The ground with the largest share; the pixel's own where two are level.
@@ -1428,7 +1429,11 @@ void main()
 			float wown = Lat_Get(wlo, whi, hgroup);
 			bool classic = solid && wown > 0.999;
 			// A piece's fringe pixel that the bent border has left behind shows its ground's plain tile, not the fringe.
+#ifdef TERRAIN_SNOW
+			bool own_art = solid || ((abs(hgroup - 3.0) >= 0.5 || !is_piece) && wown <= 0.93) || lat_keep > 0.5;
+#else
 			bool own_art = solid || wown <= 0.93 || lat_keep > 0.5;
+#endif
 			float sgroup = classic ? hgroup : gtop;
 			lat_gtop = gtop;
 			// Non-piece tiles (clear, rough ground, ice, swamp) keep their own ground class rather than Clear's.
@@ -2320,7 +2325,13 @@ void main()
 				rgb = mix(rgb, vec3(wl, wl, wl), u_gvar[4].y * wear) * (1.0 - u_gvar[4].x * wear);
 			}
 			bool foot_on = u_gvar[4].z > 0.0 && u_gvar[3].y < 0.5;
+#ifdef TERRAIN_SNOW
+			// On Snow, the cliff overhang (is_extra > 0.5) is bright white snow meeting the plateau across a 2:1 diamond
+			// seam; darkening only the plateau edge (is_extra < 0.5) creates bright /\ /\ sawtooth crest triangles.
+			bool lip_on = false;
+#else
 			bool lip_on = is_extra < 0.5 && ramp < 0.5 && !lat_slope && !water;
+#endif
 			if (u_cellLight.x > 0.5 && (foot_on || lip_on)) {
 				vec2 fq = lpos - 0.5;
 				vec2 fi = floor(fq);

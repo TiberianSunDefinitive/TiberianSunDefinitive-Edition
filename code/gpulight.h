@@ -347,6 +347,8 @@ struct GpuWorldLight {
 	float DirX = 0.0f, DirY = 0.0f;		// POOL: the beam's ground direction (unit vector). POINT with GPU_LIGHT_PANEL: the way the panel faces.
 	float Slope = 0.0f;					// POOL: beam height lost per lepton along the beam.
 	float Start = 0.0f;					// POOL: no light nearer the lamp than this along the beam (its lower edge meets the ground).
+	float BeamW0 = 0.0f;				// POOL: unified tapered ground beam half-width at the lamp (leptons; > 0 enables tapered beam).
+	float BeamSpread = 0.0f;			// POOL: unified tapered ground beam half-width growth per lepton along the beam.
 	float ScreenX = 0.0f, ScreenY = 0.0f, ScreenR = 0.0f;	// FLASH list: the old glow (view pixels) for marked pixels.
 	// GPU_LIGHT_SHADOW: POINT: the shadow source stands at (X, Y, ShadowZ); POOL: at the lamp.
 	// No occluder within Clear leptons (ground distance) of the source counts (its own structure).
@@ -437,7 +439,7 @@ void GpuLight_Finish_Casters(void);
  * must stay valid until GpuLight_End_Frame.
  */
 void GpuLight_Add_Building(float corner_x, float corner_y, int cells_w, int cells_h, float base_z, float art_h,
-	void const * owner, float const body_box[4], float body_h, float const * roof = nullptr, int roof_n = 0, float roof_b0 = 0.0f);
+	void const * owner, float const body_box[4], float body_h, float const * roof = nullptr, int roof_n = 0, float roof_b0 = 0.0f, float render_top = 1.0e9f);
 /*
  * The depth key the owner's body wrote (gpusprite.h GpuSprite_End_Body_Key) and the z-shape it was drawn with
  * (frame bytes, width x height, as the sprite pass reads them; the bytes must stay valid while the game runs). The
@@ -539,3 +541,25 @@ int const GPU_LIGHT_BLOOM_VIEWS = 7;
 bool GpuLight_Hdr_Wanted(void);
 bool GpuLight_Submit_Hdr(uint16_t energy_view, uint16_t const * bloom_views, int world_w, int world_h, uint16_t depth_tex_idx, uint16_t color_tex_idx, GpuPostRect const * pieces, int piece_count, int origin_x, int origin_y);
 bool GpuLight_Submit_Hdr_Resolve(uint16_t view_id, uint16_t scene_tex_idx, int scene_w, int scene_h, int origin_x, int origin_y, GpuPostRect const * pieces, int piece_count, float brightness);
+
+/*
+ * Volumetric god rays — Method A (occluder-anchored air light, design_critique_round2.md §2).
+ * Driven by [Benchmark] GodRays (bit 0 = Method A; 0 in play). Builds the shadow-top map S(c)
+ * and transverse edge-contrast map E(c) from GpuLight_Occluders() whenever ShadowStretch changes
+ * > 1% or occluders change, marches 10 jittered samples at half resolution, and composites with
+ * depth-aware bilateral upsampling and HDR energy compression. Render-only.
+ */
+struct GpuGodRaysParams {
+	bool Active = false;
+	float SunX = -0.2530f;				// Map unit vector toward the sun (SunShadow::State).
+	float SunY = 0.9675f;
+	float Tan = 1.8f;					// Shadow length per unit of height (CLIFF_TAN * Stretch).
+	float Stretch = 1.0f;				// Current shadow stretch (triggers S/E rebuild on >1% change).
+	float BeamRgb[3] = { 1.0f, 0.95f, 0.85f };	// SunRel * (1.00, 0.95, 0.85).
+	float Strength = 0.0f;				// Peak energy budget scaled by day/night & dust/event level.
+	float Clock = 0.0f;					// Game seconds for gentle dust drift.
+};
+void GpuLight_Set_God_Rays(GpuGodRaysParams const & params);
+bool GpuLight_God_Rays_Wanted(void);
+bool GpuLight_Submit_God_Rays_March(uint16_t view_id, int world_w, int world_h, uint16_t depth_tex_idx);
+void GpuLight_Submit_God_Rays_Composite(uint16_t view_id, int origin_x, int origin_y, uint16_t depth_tex_idx, GpuPostRect const * pieces, int piece_count, float brightness = 1.0f);

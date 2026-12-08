@@ -89,6 +89,9 @@ namespace
 	// Presentation clock: once per drawn frame, how many ticks behind the latest one the picture is drawn.
 	FrameSmooth::PresentClock _Clock;
 	double _Behind = 0.0;
+	bool _Paused = false;
+	int _PauseDepth = 0;
+	LONGLONG _PauseAt = 0;
 
 
 	LONGLONG Now(void)
@@ -214,8 +217,48 @@ void RenderInterp::Capture(int frame, double tick_ms)
 }
 
 
+void RenderInterp::Pause(void)
+{
+	if (_PauseDepth++ == 0) {
+		_Paused = true;
+		_PauseAt = Now();
+	}
+}
+
+
+void RenderInterp::Resume(void)
+{
+	if (_PauseDepth <= 0) {
+		_Paused = false;
+		_PauseAt = 0;
+		return;
+	}
+	if (--_PauseDepth == 0 && _Paused) {
+		LONGLONG const now = Now();
+		LONGLONG const delta_qpc = (now > _PauseAt) ? (now - _PauseAt) : 0;
+		double const now_ms = static_cast<double>(now) / Counts_Per_Ms();
+		double const delta_ms = static_cast<double>(delta_qpc) / Counts_Per_Ms();
+		if (_Clock.Valid) {
+			_Clock.LatestStart = std::min(_Clock.LatestStart + delta_ms, now_ms);
+			if (_Clock.Framed) {
+				_Clock.LastFrame = std::min(_Clock.LastFrame + delta_ms, now_ms);
+			}
+		}
+		if (_TickStart != 0) _TickStart = std::min(_TickStart + delta_qpc, now);
+		if (_CaptureTime != 0) _CaptureTime = std::min(_CaptureTime + delta_qpc, now);
+		if (_LastCaptureAt != 0) _LastCaptureAt = std::min(_LastCaptureAt + delta_qpc, now);
+		if (_WallLast != 0) _WallLast = std::min(_WallLast + delta_qpc, now);
+		_Paused = false;
+		_PauseAt = 0;
+	}
+}
+
+
 void RenderInterp::Begin_Frame(void)
 {
+	if (_Paused) {
+		return;
+	}
 	_Behind = FrameSmooth::Present_Frame(_Clock, static_cast<double>(Now()) / Counts_Per_Ms());
 	GameClock::Advance(_GameTicks, _Clock.Valid, _Clock.Pos, static_cast<long long>(_CaptureCount));
 }
@@ -227,9 +270,6 @@ double RenderInterp::Behind(void)
 		return(0.0);
 	}
 	if (Backend_Get_Visual_Mode() == VISUAL_MODE_CLASSIC_1999 || Spawner_Frame_Checksum()) {
-		return(0.0);
-	}
-	if (SpecialDialog != SDLG_NONE) {
 		return(0.0);
 	}
 	return(std::clamp(_Behind, 0.0, FrameSmooth::PRESENT_MAX_BEHIND));
@@ -247,6 +287,9 @@ double RenderInterp::Wall_Seconds(void)
 	// Checksum runs draw the GPU world on game time, so a repeated match gives the same frame images.
 	if (Spawner_Frame_Checksum()) {
 		return(static_cast<double>(Spawner_Render_Clock_Ms()) * 0.001);
+	}
+	if (_Paused) {
+		return(_WallSeconds);
 	}
 	LONGLONG now = Now();
 	if (_WallLast != 0 && now > _WallLast) {
@@ -378,6 +421,9 @@ void RenderInterp::Clear(void)
 	_TickStart = 0;
 	_Clock = FrameSmooth::PresentClock();
 	_Behind = 0.0;
+	_Paused = false;
+	_PauseDepth = 0;
+	_PauseAt = 0;
 	DrawOffset = Point2D(0, 0);
 	IdleAnim::Clear();	// Vehicle idle state is the same kind of per-object presentation memory.
 	TurretSink::Clear();

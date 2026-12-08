@@ -204,17 +204,29 @@ namespace MapBounds
 	int const NO_BOTTOM_REACH = 0x7FFFFFFF;
 	int const NO_TOP_REACH = 0x7FFFFFFF;
 
-	// The soft edge of a playable area inside its map. The shroud is complete on the line through the centres of
-	// the outermost playable cells (Edge_Box), so no ground outside the playable area shows in the valleys of the
-	// cell sawtooth, and it starts `feather_x` / `feather_y` pixels further in. Where the map has no whole cells
-	// that far out the line moves in with them. `bottom_reach` is the furthest down any column's ground goes
-	// (Bottom_Ground_End); the bottom never lies below it. `top_reach` is the highest any column's top line goes
-	// (Top_Art_Line); the top rises to it, never past the map's own whole cells, so raised playable ground and
-	// art on the first rows stay in view (Top_Ramp closes the other columns on their own line). The feather never
-	// takes more than half the box.
+	// Outward recess of the playable map-edge Soft_Edge past Edge_Box(play), in cells: 0.75 cell (36 px X, 18 px Y
+	// per side) puts Outer 0.25 cell past Play_Area's outer diamond tips (clamped to Edge_Box(map)), so bottom-edge
+	// units and their selection boxes are not sliced in half by black shroud.
+	float const PLAY_EDGE_RECESS_CELLS = 0.75f;
+	int const PLAY_EDGE_RECESS_X = 36;
+	int const PLAY_EDGE_RECESS_Y = 18;
+
+	// The soft edge of a playable area inside its map. Edge_Box(play) is expanded outward by PLAY_EDGE_RECESS_CELLS
+	// (36 px X, 18 px Y each side) so Outer lies 0.25 cell past the playable diamond tips wherever the map has whole
+	// cells that far out, and Inner lies `feather_x` / `feather_y` pixels inside Outer. Where the map has no whole
+	// cells that far out the line moves in with Edge_Box(map). `bottom_reach` is the furthest down any column's
+	// ground goes (Bottom_Ground_End); the bottom never lies below it. `top_reach` is the highest any column's top
+	// line goes (Top_Art_Line); the top rises to it, never past the map's own whole cells, so raised playable ground
+	// and art on the first rows stay in view. The feather never takes more than half the box.
 	inline SoftEdge Soft_Edge(Box const & play, Box const & map, int feather_x, int feather_y, int bottom_reach = NO_BOTTOM_REACH, int top_reach = NO_TOP_REACH)
 	{
-		Box const whole = Edge_Box(play);
+		Box const base = Edge_Box(play);
+		Box const whole = {
+			base.X - PLAY_EDGE_RECESS_X,
+			base.Y - PLAY_EDGE_RECESS_Y,
+			base.Width + 2 * PLAY_EDGE_RECESS_X,
+			base.Height + 2 * PLAY_EDGE_RECESS_Y
+		};
 		Box const filled = Edge_Box(map);
 		int const outer_left = std::max(whole.X, filled.X);
 		int const outer_right = std::min(whole.X + whole.Width, filled.X + filled.Width);
@@ -228,6 +240,68 @@ namespace MapBounds
 		edge.FeatherX = fx;
 		edge.FeatherY = fy;
 		return(edge);
+	}
+
+
+	// Integral of the 1D biweight kernel (1 - x^2)^2 on [-1, 1], normalised, up to x (clamped).
+	// Zero at -1, 0.5 at 0, one at +1; smooth to the second derivative at both ends.
+	inline float Shroud_Kernel_Cdf(float x)
+	{
+		x = x < -1.0f ? -1.0f : (x > 1.0f ? 1.0f : x);
+		float const x2 = x * x;
+		return(0.5f + (15.0f / 16.0f) * x * (1.0f - (2.0f / 3.0f) * x2 + 0.2f * x2 * x2));
+	}
+
+
+	// Evaluates the exact 2D 8-bit-quantized cubic B-spline lone-1x1-cell center coverage for sub texels/cell.
+	inline float Shroud_Lone_Cell_Bspline(float kernel_radius, int sub)
+	{
+		int const s = sub < 1 ? 1 : (sub > 4 ? 4 : sub);
+		auto b3 = [](float d) -> float {
+			d = d < 0.0f ? -d : d;
+			if (d < 1.0f) return((4.0f - 6.0f * d * d + 3.0f * d * d * d) / 6.0f);
+			if (d < 2.0f) {
+				float const t = 2.0f - d;
+				return((t * t * t) / 6.0f);
+			}
+			return(0.0f);
+		};
+		float const u = 0.5f * float(s) - 0.5f;
+		int const base = static_cast<int>(std::floor(u)) - 1;
+		float w1[4];
+		float k1[4];
+		for (int i = 0; i < 4; ++i) {
+			int const idx = base + i;
+			float const p = (float(idx) + 0.5f) / float(s);
+			w1[i] = Shroud_Kernel_Cdf((1.0f - p) / kernel_radius) - Shroud_Kernel_Cdf(-p / kernel_radius);
+			k1[i] = b3(float(idx) - u);
+		}
+		float sum = 0.0f;
+		for (int iy = 0; iy < 4; ++iy) {
+			for (int ix = 0; ix < 4; ++ix) {
+				float const q = std::floor(w1[ix] * w1[iy] * 255.0f) / 255.0f;
+				sum += k1[ix] * k1[iy] * q;
+			}
+		}
+		return(sum);
+	}
+
+
+	// Mid-map shroud/fog edge recess: shifts the feather outward into the shrouded side by ~0.25 cell while
+	// capping kernel radius <= 1.0 and clamping ramp_high below the quantized 2D B-spline lone-1x1 center so a
+	// lone unexplored cell never leaks transparency at any ShroudFeatherWidth or sub-texel resolution.
+	float const SHROUD_EDGE_RECESS_CELLS = 0.25f;
+
+	inline void Shroud_Ramp_Params(float feather_cells, float max_radius, float & kernel_radius, float & ramp_low, float & ramp_high, int sub = 4)
+	{
+		float const max_kr = max_radius < 1.0f ? max_radius : 1.0f;
+		kernel_radius = std::min(std::max(1.3f * feather_cells, 0.65f), max_kr);
+		float const lone_bs2d = Shroud_Lone_Cell_Bspline(kernel_radius, sub);
+		float const max_high = std::max(0.10f, lone_bs2d - 2.0f / 255.0f);
+		float const desired_high = Shroud_Kernel_Cdf(SHROUD_EDGE_RECESS_CELLS / kernel_radius);
+		ramp_high = std::min(desired_high, max_high);
+		float const desired_low = Shroud_Kernel_Cdf((SHROUD_EDGE_RECESS_CELLS - feather_cells) / kernel_radius);
+		ramp_low = std::max(0.0f, std::min(desired_low, ramp_high - 0.05f));
 	}
 
 

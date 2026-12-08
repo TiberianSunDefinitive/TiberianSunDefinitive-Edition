@@ -118,6 +118,7 @@
 #include "netdlg2.h"
 #include "netglobal.h"
 #include "netshare.h"
+#include "observerzoom.h"
 #include "progress.h"
 #include "queue.h"
 #include "rules.h"
@@ -226,14 +227,19 @@ void Ingame_Menu_Dialog(void)
 		/*
 		 * The battlefield stays visible (paused) behind the menus, so it keeps its GPU cloud
 		 * shadows while they are up, frozen where the last tactical frame left them.
+		 * Construct ZoomPopupGuard after Pause_Scenario() so Pause_Scenario() renders _ZoomTarget
+		 * at full zoom before pop-up mode holds it.
 		 */
+		Video_Hold_Cloud_Overlay(true);
+		Pause_Scenario();
+		if (Camera_Zoom() > 1.0f) {
+			Video_Present_Playfield();
+		}
 		struct ZoomPopupGuard {
 			ZoomPopupGuard(void) { Video_Set_Zoom_Popup(true); }
 			~ZoomPopupGuard(void) { Video_Set_Zoom_Popup(false); }
 		} const zoom_popup_guard;
 		(void)zoom_popup_guard;
-		Video_Hold_Cloud_Overlay(true);
-		Pause_Scenario();
 
 
 		while (SpecialDialog != SDLG_NONE) {
@@ -315,6 +321,8 @@ void Ingame_Menu_Dialog(void)
 						case 3:
 							if (Session.Type == GAME_NORMAL) {
 								PlayerRestarts = true;
+							} else if (PlayerPtr != NULL && (PlayerPtr->IsDefeated || PlayerPtr->IsObserver)) {
+								Queue_Exit();
 							} else {
 								OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::DESTRUCT));
 								_special_dialog_flag = false;

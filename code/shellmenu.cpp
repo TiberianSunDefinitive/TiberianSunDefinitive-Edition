@@ -155,6 +155,7 @@ enum ShellPageType {
 
 enum ShellActionType {
 	ACT_SKIRMISH,
+	ACT_SOLE_SURVIVOR,
 	ACT_CAMPAIGN_PAGE,
 	ACT_LAN,
 	ACT_LOAD,
@@ -803,11 +804,12 @@ void ShellMenuClass::Build_Items(void)
 		Items.push_back({"01", "CAMPAIGN", FirestormInstalled ? "Tiberian Sun and Firestorm" : "Tiberian Sun story missions", 'C', ACT_CAMPAIGN_PAGE, PREVIEW_CAMPAIGN_TS, true});
 		Items.push_back({"02", "WORLD DOMINATION TOUR", FirestormInstalled ? "Fight for the world, territory by territory" : "Needs Firestorm", 'W', ACT_WDT, PREVIEW_WDT, FirestormInstalled});
 		Items.push_back({"03", "SKIRMISH", "Versus AI on any map", 'S', ACT_SKIRMISH, PREVIEW_SKIRMISH, true});
-		Items.push_back({"04", "MULTIPLAYER", "Local network and online", 'M', ACT_MP_PAGE, PREVIEW_NETWORK, true});
-		Items.push_back({"05", "ARCHIVE", SavesPresent ? "Saved games and autosaves" : "No saved games yet", 'A', ACT_LOAD, PREVIEW_ARCHIVE, SavesPresent});
-		Items.push_back({"06", "STATISTICS", "Service record across every mode", 'T', ACT_STATS, PREVIEW_STATS, true});
-		Items.push_back({"07", "ACHIEVEMENTS", "Medals earned by this profile", 'V', ACT_ACHIEVEMENTS, PREVIEW_ACHIEVEMENTS, true});
-		Items.push_back({"08", "OPTIONS", "Video, audio, controls, interface", 'O', ACT_OPTIONS, PREVIEW_OPTIONS, true});
+		Items.push_back({"04", "SOLE SURVIVOR", "Up to 16 players, crates and shrinking zone", 'U', ACT_SOLE_SURVIVOR, PREVIEW_SKIRMISH, true});
+		Items.push_back({"05", "MULTIPLAYER", "Local network and online", 'M', ACT_MP_PAGE, PREVIEW_NETWORK, true});
+		Items.push_back({"06", "ARCHIVE", SavesPresent ? "Saved games and autosaves" : "No saved games yet", 'A', ACT_LOAD, PREVIEW_ARCHIVE, SavesPresent});
+		Items.push_back({"07", "STATISTICS", "Service record across every mode", 'T', ACT_STATS, PREVIEW_STATS, true});
+		Items.push_back({"08", "ACHIEVEMENTS", "Medals earned by this profile", 'V', ACT_ACHIEVEMENTS, PREVIEW_ACHIEVEMENTS, true});
+		Items.push_back({"09", "OPTIONS", "Video, audio, controls, interface", 'O', ACT_OPTIONS, PREVIEW_OPTIONS, true});
 		DiscordJoin::JoinStage const invitation = Discord_Joiner().Stage();
 		if (invitation == DiscordJoin::JoinStage::Offer || invitation == DiscordJoin::JoinStage::Refused) {
 			bool const usable = invitation == DiscordJoin::JoinStage::Offer;
@@ -815,7 +817,7 @@ void ShellMenuClass::Build_Items(void)
 				: "Different game version or rules than your friend's. Update, then try again.";
 			Items.push_back({"DC", "JOIN A FRIEND", DiscordSub.c_str(), 'J', ACT_DISCORD_JOIN, PREVIEW_NETWORK, usable});
 		}
-		Items.push_back({"09", "QUIT", "Exit to desktop", 'Q', ACT_QUIT, PREVIEW_QUIT, true});
+		Items.push_back({"10", "QUIT", "Exit to desktop", 'Q', ACT_QUIT, PREVIEW_QUIT, true});
 		Refresh_Achievement_Item();
 	} else if (Page == PAGE_CAMPAIGN) {
 		if (Campaigns.Count() == 0) {
@@ -928,6 +930,10 @@ int ShellMenuClass::Activate(ShellActionType action)
 		case ACT_SKIRMISH:
 			Shell_Play_Sound(SHELL_SFX_SELECT);
 			return(NSEL_SKIRMISH);
+
+		case ACT_SOLE_SURVIVOR:
+			Shell_Play_Sound(SHELL_SFX_SELECT);
+			return(NSEL_SOLE_SURVIVOR);
 
 		case ACT_DISCORD_JOIN:
 		{
@@ -1504,11 +1510,14 @@ void ShellMenuClass::Render_Nav(ShellCanvasClass & canvas)
 	int count = (int)Items.size();
 	float y = NAV_Y;
 	RowTops.assign(count, NAV_Y);
+	float const main_row_h = (Page == PAGE_MAIN && count > 9)
+		? std::floor((1448.0f - (count - 1) * NAV_GAP - 112.0f - 54.0f) / (float)(count - 1))
+		: NAV_ROW_H;
 
 	for (int index = 0; index < count; index++) {
 		ShellItemType const & item = Items[index];
 		bool last = (index == count - 1);
-		float height = last ? 112.0f : NAV_ROW_H;
+		float height = last ? 112.0f : main_row_h;
 
 		// The last entry (Quit or Back) sits apart, below a rule.
 		if (last) {
@@ -1566,12 +1575,13 @@ void ShellMenuClass::Render_Nav(ShellCanvasClass & canvas)
 			while (size > 20.0f && canvas.Measure(item.Label, SHELL_FONT_DISPLAY, size, 0.08f) > room) {
 				size -= 2.0f;
 			}
-			canvas.Text(NAV_X + 136.0f, y + 34.0f + (44.0f - size) * 0.5f, item.Label, SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_LEFT, 0.08f);
+			float const scale_y = height / NAV_ROW_H;
+			canvas.Text(NAV_X + 136.0f, y + 34.0f * scale_y + (44.0f - size) * 0.5f, item.Label, SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_LEFT, 0.08f);
 			size = 26.0f;
 			while (size > 16.0f && canvas.Measure(item.Sub, SHELL_FONT_BODY, size) > room) {
 				size -= 1.0f;
 			}
-			canvas.Text(NAV_X + 136.0f, y + 94.0f + (26.0f - size) * 0.5f, item.Sub, SHELL_FONT_BODY, size, subink);
+			canvas.Text(NAV_X + 136.0f, y + 94.0f * scale_y + (26.0f - size) * 0.5f, item.Sub, SHELL_FONT_BODY, size, subink);
 		}
 
 		if (item.Faction >= 0) {
@@ -1699,10 +1709,14 @@ void ShellMenuClass::Render_Tooltip(ShellCanvasClass & canvas)
 	}
 
 	bool const last = Focus == (int)Items.size() - 1;
+	int const count = (int)Items.size();
+	float const row_h = (Page == PAGE_MAIN && count > 9)
+		? std::floor((1448.0f - (count - 1) * NAV_GAP - 112.0f - 54.0f) / (float)(count - 1))
+		: NAV_ROW_H;
 	char key[2] = {Items[Focus].Key, '\0'};
 	float label = canvas.Measure("HOTKEY", SHELL_FONT_MONO, 22.0f, 0.12f);
 	float width = Tooltip_Width(canvas);
-	float top = RowTops[Focus] + ((last ? 112.0f : NAV_ROW_H) - 64.0f) / 2.0f;
+	float top = RowTops[Focus] + ((last ? 112.0f : row_h) - 64.0f) / 2.0f;
 
 	// On a side's entry the tip sits in the room kept for it left of the logo, so it covers
 	// neither the logo nor the title; elsewhere it hangs off the entry's right end.

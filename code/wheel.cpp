@@ -36,11 +36,10 @@
 namespace
 {
 	// Car-mode tuning, in leptons and leptons per tick.
-	constexpr int FULL_SPEED_RADIUS = 256;		// Turns at least this wide are taken at full speed.
-	constexpr int CORNER_FLOOR_Q8 = 64;			// Never slower than a quarter speed for a corner.
-	constexpr int STOP_DISTANCE = 96;			// Distance a car needs to stop from full speed.
+	constexpr int FULL_SPEED_RADIUS = WheeledTurn::CAR_FULL_SPEED_RADIUS;	// Turns at least this wide are taken at full speed.
+	constexpr int CORNER_FLOOR_Q8 = WheeledTurn::CAR_CORNER_FLOOR_Q8;		// Keep crisp cornering speed on tight bends.
+	constexpr int STOP_DISTANCE = WheeledTurn::CAR_STOP_DISTANCE;			// Distance a car needs to stop from full speed.
 	constexpr int LOOKAHEAD_STEP = 8;
-	constexpr int TURN_SPEED_Q8 = 112;			// Three-point turn legs run at under half speed.
 	constexpr int SHARP_TURN = 0x4000;			// Turns wider than 90 degrees are not driven as a curve.
 	constexpr int STANDING_TURN = 0x2000;		// A standing turn wider than 45 degrees uses a three-point turn.
 	constexpr int REBUILD_RADIUS = 160;			// A curve rebuilt part way along a step turns no tighter than this at its end.
@@ -62,6 +61,7 @@ void WheeledLocomotionClass::Clear_Transient_Turn_State(void)
 {
 	HasSeg = false;
 	SegDistance = 0;
+	SegSpeedRem = 0;
 	SegHeadTo = COORD_NONE;
 	SegNext = FACING_NONE;
 	SegReverse = false;
@@ -231,6 +231,7 @@ void WheeledLocomotionClass::On_Track_Cleared(void)
 {
 	HasSeg = false;
 	SegDistance = 0;
+	SegSpeedRem = 0;
 	SegStarted = false;
 	InTurn = false;
 }
@@ -550,6 +551,7 @@ bool WheeledLocomotionClass::Finish_Segment(int leftover)
 	}
 	if (arrived || (DestinationCoord == COORD_NONE && LinkedTo->Path[0] == FACING_NONE)) {
 		SpeedAccum = 0;
+		SegSpeedRem = 0;
 		TargetSpeed = 0.0;
 		LinkedTo->Set_Speed(0.0);
 	}
@@ -588,9 +590,7 @@ bool WheeledLocomotionClass::Drive_Three_Point_Turn(bool just_started)
 	CarPath::Curve const & leg = Turn.Leg[TurnLeg];
 
 	// Each leg eases in and out, because the car stops to change gear between legs.
-	int const edge = std::min(TurnDistance, leg.Length - TurnDistance);
-	int const ease_q8 = std::clamp(96 + (edge * 256) / std::max(1, leg.Length / 2), 96, 256);
-	int const step = std::max(1, (max_speed * TURN_SPEED_Q8 * ease_q8) >> 16);
+	int const step = WheeledTurn::Car_Three_Point_Turn_Step(max_speed, TurnDistance, leg.Length);
 	TurnDistance += just_started ? 0 : step;
 
 	if (TurnDistance < leg.Length) {
@@ -698,7 +698,7 @@ bool WheeledLocomotionClass::While_Moving(bool just_started)
 	}
 
 	int const speed = LinkedTo->Current_Speed();
-	int step = SpeedAccum + (just_started ? 0 : std::max(1, speed));
+	int step = SpeedAccum + (just_started ? 0 : WheeledTurn::Car_Step_Advance(speed, SegSpeedRem));
 	SpeedAccum = 0;
 	int const travelled = SegDistance + step;
 
@@ -711,7 +711,7 @@ bool WheeledLocomotionClass::While_Moving(bool just_started)
 			return(false);
 		}
 		// Whatever is left over carries into the next step, so a run of cells is one continuous drive.
-		return(Finish_Segment(std::min(travelled - Seg.Length, std::max(1, speed))));
+		return(Finish_Segment(std::min(travelled - Seg.Length, std::max(step, WheeledTurn::Car_Max_Step_Leptons(speed)))));
 	}
 
 	SegDistance = travelled;

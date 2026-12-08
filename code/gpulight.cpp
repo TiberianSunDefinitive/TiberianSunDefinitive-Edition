@@ -19,6 +19,7 @@
 #include "gpumaterial.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
+#include "sunshadow.h"
 #include "voxtc.h"
 
 #include <bgfx/bgfx.h>
@@ -146,8 +147,27 @@ bool _OccReady = false;
 bgfx::ProgramHandle _BloomProg = BGFX_INVALID_HANDLE;
 bgfx::ProgramHandle _ResolveProg = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _BloomSampler = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _BloomAuxSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _BloomMode = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _BloomSize = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _GodRayProj = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _GodRaySun = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle _GodRayColor = BGFX_INVALID_HANDLE;
+// Volumetric god rays — Method A (occluder-anchored air light).
+GpuGodRaysParams _GodRays;
+bgfx::TextureHandle _GodRayMapTex = BGFX_INVALID_HANDLE;
+bool _GodRayMapRg16 = true;
+bool _GodRayMapValid = false;
+bool _GodRayMapDirty = true;
+float _GodRayMapStretch = -1.0f;
+std::vector<float> _GodRayS;
+std::vector<float> _GodRayE;
+std::vector<uint16_t> _GodRayUpload;
+bgfx::FrameBufferHandle _GodRayFb = BGFX_INVALID_HANDLE;
+int _GodRayW = 0;
+int _GodRayH = 0;
+bool _GodRayFailed = false;
+bool _GodRayDrawn = false;
 bgfx::UniformHandle _BaseSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _EnergySampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _BloomTexSampler = BGFX_INVALID_HANDLE;
@@ -281,6 +301,39 @@ void Light_Rect(GpuWorldLight const & l, int & x0, int & y0, int & x1, int & y1)
 		y1 = int(std::ceil(l.Y + l.Reach)) + 2;
 		return;
 	}
+	if (l.Kind == GPU_LIGHT_POOL && l.BeamW0 > 0.0f) {
+		// Unified projected tapered ground beam: bound its four ground trapezoid corners plus vertical extent.
+		float const len = std::max(l.Reach, 1.0f);
+		float const px = -l.DirY;
+		float const py = l.DirX;
+		float const w0 = l.BeamW0;
+		float const w1 = l.BeamW0 + l.BeamSpread * len;
+		float const v = std::max(len * 0.5f, std::fabs(l.LampZ - l.Z) + 280.0f);
+		float const vy = v * _View.ZPixPerLepton;
+		float const back = std::min(0.0f, l.Start - 48.0f);
+		float const cx[4] = {
+			l.LampX + l.DirX * back - px * w0, l.LampX + l.DirX * back + px * w0,
+			l.LampX + l.DirX * len - px * w1, l.LampX + l.DirX * len + px * w1
+		};
+		float const cy[4] = {
+			l.LampY + l.DirY * back - py * w0, l.LampY + l.DirY * back + py * w0,
+			l.LampY + l.DirY * len - py * w1, l.LampY + l.DirY * len + py * w1
+		};
+		float fx0 = 1.0e9f, fy0 = 1.0e9f, fx1 = -1.0e9f, fy1 = -1.0e9f;
+		for (int k = 0; k < 4; ++k) {
+			float const csx = (cx[k] - cy[k]) * ISO_X - float(_View.TacPixelX);
+			float const csy = (cx[k] + cy[k]) * ISO_Y - float(_View.TacPixelY) - l.Z * _View.ZPixPerLepton;
+			fx0 = std::min(fx0, csx - 4.0f);
+			fx1 = std::max(fx1, csx + 4.0f);
+			fy0 = std::min(fy0, csy - vy - 4.0f);
+			fy1 = std::max(fy1, csy + vy + 4.0f);
+		}
+		x0 = int(std::floor(fx0));
+		x1 = int(std::ceil(fx1)) + 1;
+		y0 = int(std::floor(fy0));
+		y1 = int(std::ceil(fy1)) + 1;
+		return;
+	}
 	float const sx = (l.X - l.Y) * ISO_X - float(_View.TacPixelX);
 	float const sy = (l.X + l.Y) * ISO_Y - float(_View.TacPixelY) - l.Z * _View.ZPixPerLepton;
 	float const rx = l.Reach * RX_PER_LEPTON + 2.0f;
@@ -343,6 +396,8 @@ void Write_Light(float * dst, GpuWorldLight const & l)
 		{ l.ScreenX, l.ScreenY, l.ScreenR, (l.Kind == GPU_LIGHT_POINT) ? l.ShadowOff : 0.0f }
 	};
 	if (l.Kind == GPU_LIGHT_POOL) {
+		t[0][0] = (l.BeamW0 > 0.0f) ? l.BeamW0 : 36.0f;
+		t[0][1] = (l.BeamSpread > 0.0f) ? l.BeamSpread : 0.25f;
 		t[2][0] = l.LampX;
 		t[2][1] = l.LampY;
 		t[2][2] = l.LampZ;
@@ -692,8 +747,12 @@ bool GpuLight_Init(void)
 			if (bgfx::isValid(rfs)) bgfx::destroy(rfs);
 		}
 		_BloomSampler = bgfx::createUniform("s_hbSrc", bgfx::UniformType::Sampler);
+		_BloomAuxSampler = bgfx::createUniform("s_hbAux", bgfx::UniformType::Sampler);
 		_BloomMode = bgfx::createUniform("u_hbMode", bgfx::UniformType::Vec4);
 		_BloomSize = bgfx::createUniform("u_hbSize", bgfx::UniformType::Vec4);
+		_GodRayProj = bgfx::createUniform("u_grProj", bgfx::UniformType::Vec4);
+		_GodRaySun = bgfx::createUniform("u_grSun", bgfx::UniformType::Vec4);
+		_GodRayColor = bgfx::createUniform("u_grColor", bgfx::UniformType::Vec4);
 		_BaseSampler = bgfx::createUniform("s_hrBase", bgfx::UniformType::Sampler);
 		_EnergySampler = bgfx::createUniform("s_hrEnergy", bgfx::UniformType::Sampler);
 		_BloomTexSampler = bgfx::createUniform("s_hrBloom", bgfx::UniformType::Sampler);
@@ -726,7 +785,8 @@ void GpuLight_Shutdown(void)
 	if (bgfx::isValid(_ModeParams)) { bgfx::destroy(_ModeParams); _ModeParams = BGFX_INVALID_HANDLE; }
 	if (bgfx::isValid(_DataTex)) { bgfx::destroy(_DataTex); _DataTex = BGFX_INVALID_HANDLE; }
 	_DataRows = 0;
-	bgfx::UniformHandle * uniforms[] = { &_OccSampler, &_OccParams, &_ShadParams, &_Shad2Params, &_BloomSampler, &_BloomMode, &_BloomSize,
+	bgfx::UniformHandle * uniforms[] = { &_OccSampler, &_OccParams, &_ShadParams, &_Shad2Params, &_BloomSampler, &_BloomAuxSampler, &_BloomMode, &_BloomSize,
+		&_GodRayProj, &_GodRaySun, &_GodRayColor,
 		&_BaseSampler, &_EnergySampler, &_BloomTexSampler, &_ResolveView, &_ResolveTone, &_ResolveMode, &_WaterParams, &_PaveParams,
 		&_WaveParams, &_SeaParams, &_BodySampler, &_PuddleParams, &_FieldSampler, &_CastParams, &_Cast2Params, &_AtlasSampler, &_BldParams, &_Bld2Params,
 		&_GeomSampler, &_MatParams, &_VoxParams, &_PoolParams, &_TowerParams, &_LampParams, &_LookParams,
@@ -735,6 +795,14 @@ void GpuLight_Shutdown(void)
 		if (bgfx::isValid(*u)) { bgfx::destroy(*u); *u = BGFX_INVALID_HANDLE; }
 	}
 	if (bgfx::isValid(_OccTex)) { bgfx::destroy(_OccTex); _OccTex = BGFX_INVALID_HANDLE; }
+	if (bgfx::isValid(_GodRayMapTex)) { bgfx::destroy(_GodRayMapTex); _GodRayMapTex = BGFX_INVALID_HANDLE; }
+	if (bgfx::isValid(_GodRayFb)) { bgfx::destroy(_GodRayFb); _GodRayFb = BGFX_INVALID_HANDLE; }
+	_GodRayW = _GodRayH = 0;
+	_GodRayMapValid = false;
+	_GodRayMapDirty = true;
+	_GodRayMapStretch = -1.0f;
+	_GodRayFailed = false;
+	_GodRayDrawn = false;
 	if (bgfx::isValid(_ZShapeTex)) { bgfx::destroy(_ZShapeTex); _ZShapeTex = BGFX_INVALID_HANDLE; }
 	_ZShapeMade = nullptr;
 	if (bgfx::isValid(_BloomProg)) { bgfx::destroy(_BloomProg); _BloomProg = BGFX_INVALID_HANDLE; }
@@ -800,6 +868,7 @@ void GpuLight_Occluders_Changed(int x0, int y0, int x1, int y1)
 	if (x0 >= x1 || y0 >= y1) {
 		return;
 	}
+	_GodRayMapDirty = true;
 	if (_OccDirty[0] >= _OccDirty[2] || _OccDirty[1] >= _OccDirty[3]) {
 		_OccDirty[0] = x0;
 		_OccDirty[1] = y0;
@@ -856,7 +925,7 @@ void GpuLight_Begin_Frame(GpuLightView const & view)
 
 
 void GpuLight_Add_Building(float corner_x, float corner_y, int cells_w, int cells_h, float base_z, float art_h,
-	void const * owner, float const body_box[4], float body_h, float const * roof, int roof_n, float roof_b0)
+	void const * owner, float const body_box[4], float body_h, float const * roof, int roof_n, float roof_b0, float render_top)
 {
 	if (_Ready && int(_Buildings.size()) >= GpuLightLook::BLD_MAX) {
 		_Loss.BuildingsRefused++;
@@ -885,7 +954,7 @@ void GpuLight_Add_Building(float corner_x, float corner_y, int cells_w, int cell
 	float const m = GpuLightLook::BLD_MARGIN;
 	float const sx0 = (lat_min - m) / r2 * ISO_X - float(_View.TacPixelX);
 	float const sx1 = (lat_max + m) / r2 * ISO_X - float(_View.TacPixelX);
-	float const sy0 = top_row - span * 0.5f;		// Art may stand higher than its Height=.
+	float const sy0 = std::min(top_row - span * 0.5f, render_top - GpuLightLook::BLD_EDGE_PX);		// Art and upper building anims (e.g. GARADR_A) may stand higher than Height=.
 	float const sy1 = front_row + GpuLightLook::BLD_EDGE_PX * 2.0f;
 	if (sx1 < 0.0f || sy1 < 0.0f || sx0 > float(_View.Width) || sy0 > float(_View.Height)) {
 		return;
@@ -1165,6 +1234,8 @@ void GpuLight_Clear(void)
 	_Buildings.clear();
 	_BldOn = false;
 	_PendingBodies.clear();
+	_GodRays.Active = false;
+	_GodRayDrawn = false;
 }
 
 
@@ -1925,6 +1996,7 @@ bool GpuLight_Submit_Hdr(uint16_t energy_view, uint16_t const * bloom_views, int
 		float const mode_params[4] = { mode, GpuLightLook::HDR_HOT, 0.0f, 0.0f };
 		float const size_params[4] = { 1.0f / float(sw), 1.0f / float(sh), 1.0f / float(dw), 1.0f / float(dh) };
 		bgfx::setTexture(0, _BloomSampler, src, lin);
+		bgfx::setTexture(1, _BloomAuxSampler, src, lin);
 		bgfx::setUniform(_BloomMode, mode_params);
 		bgfx::setUniform(_BloomSize, size_params);
 		uint64_t const state = add
@@ -2017,4 +2089,332 @@ bool GpuLight_Submit_Hdr_Resolve(uint16_t view_id, uint16_t scene_tex_idx, int s
 		bgfx::submit(view_id, _ResolveProg);
 	}
 	return true;
+}
+
+
+namespace {
+
+bool Ensure_God_Ray_Fb(int world_w, int world_h)
+{
+	if (_GodRayFailed || world_w <= 0 || world_h <= 0) {
+		return false;
+	}
+	int const hw = std::max(1, (world_w + 1) / 2);
+	int const hh = std::max(1, (world_h + 1) / 2);
+	if (_GodRayW == hw && _GodRayH == hh && bgfx::isValid(_GodRayFb)) {
+		return true;
+	}
+	if (bgfx::isValid(_GodRayFb)) {
+		bgfx::destroy(_GodRayFb);
+		_GodRayFb = BGFX_INVALID_HANDLE;
+	}
+	_GodRayW = _GodRayH = 0;
+	bgfx::TextureFormat::Enum fmt = bgfx::TextureFormat::RG16F;
+	if (!bgfx::isTextureValid(0, false, 1, fmt, BGFX_TEXTURE_RT)) {
+		fmt = bgfx::TextureFormat::RGBA16F;
+	}
+	if (!bgfx::isTextureValid(0, false, 1, fmt, BGFX_TEXTURE_RT)) {
+		_GodRayFailed = true;
+		return false;
+	}
+	uint64_t const rt = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+	_GodRayFb = bgfx::createFrameBuffer(uint16_t(hw), uint16_t(hh), fmt, rt);
+	if (!bgfx::isValid(_GodRayFb)) {
+		_GodRayFailed = true;
+		return false;
+	}
+	_GodRayW = hw;
+	_GodRayH = hh;
+	return true;
+}
+
+bool Ensure_God_Ray_Map(void)
+{
+	if (_OccCpu.size() < size_t(GPU_LIGHT_OCC_W) * size_t(GPU_LIGHT_OCC_H) || !_OccReady) {
+		return false;
+	}
+	int const W = GPU_LIGHT_OCC_W;
+	int const H = GPU_LIGHT_OCC_H;
+	if (!bgfx::isValid(_GodRayMapTex)) {
+		_GodRayMapRg16 = bgfx::isTextureValid(0, false, 1, bgfx::TextureFormat::RG16, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+		bgfx::TextureFormat::Enum const fmt = _GodRayMapRg16 ? bgfx::TextureFormat::RG16 : bgfx::TextureFormat::RGBA16;
+		_GodRayMapTex = bgfx::createTexture2D(uint16_t(W), uint16_t(H), false, 1, fmt,
+			BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+		if (!bgfx::isValid(_GodRayMapTex)) {
+			return false;
+		}
+		_GodRayMapValid = false;
+		_GodRayMapDirty = true;
+	}
+	bool const stretch_changed = !_GodRayMapValid
+		|| std::abs(_GodRays.Stretch - _GodRayMapStretch) > 0.01f * std::max(_GodRayMapStretch, 0.1f);
+	if (!stretch_changed && !_GodRayMapDirty) {
+		return true;
+	}
+
+	// Find active non-zero bounding box of the occluder map and pad by REACH_CELLS + 4.
+	int ax0 = W, ay0 = H, ax1 = 0, ay1 = 0;
+	for (int y = 0; y < H; ++y) {
+		uint16_t const * row = _OccCpu.data() + size_t(y) * size_t(W);
+		for (int x = 0; x < W; ++x) {
+			if (row[x] != 0) {
+				ax0 = std::min(ax0, x);
+				ay0 = std::min(ay0, y);
+				ax1 = std::max(ax1, x + 1);
+				ay1 = std::max(ay1, y + 1);
+			}
+		}
+	}
+	if (_GodRayS.size() != size_t(W) * size_t(H)) {
+		_GodRayS.assign(size_t(W) * size_t(H), 0.0f);
+		_GodRayE.assign(size_t(W) * size_t(H), 0.0f);
+	} else {
+		std::fill(_GodRayS.begin(), _GodRayS.end(), 0.0f);
+		std::fill(_GodRayE.begin(), _GodRayE.end(), 0.0f);
+	}
+	int const pad = SunShadow::REACH_CELLS + 4;
+	int const bx0 = (ax0 < ax1) ? std::max(0, ax0 - pad) : 0;
+	int const by0 = (ay0 < ay1) ? std::max(0, ay0 - pad) : 0;
+	int const bx1 = (ax0 < ax1) ? std::min(W, ax1 + pad) : 0;
+	int const by1 = (ay0 < ay1) ? std::min(H, ay1 + pad) : 0;
+
+	if (bx0 < bx1 && by0 < by1) {
+		float const inv_occ = 1.0f / GPU_LIGHT_OCC_SCALE;
+		auto sample_occ = [&](float fx, float fy) -> float {
+			float const px = std::clamp(fx - 0.5f, 0.0f, float(W - 1));
+			float const py = std::clamp(fy - 0.5f, 0.0f, float(H - 1));
+			int const x0 = int(px);
+			int const y0 = int(py);
+			int const x1 = std::min(x0 + 1, W - 1);
+			int const y1 = std::min(y0 + 1, H - 1);
+			float const tx = px - float(x0);
+			float const ty = py - float(y0);
+			float const a = float(_OccCpu[size_t(y0) * size_t(W) + size_t(x0)]) * inv_occ;
+			float const b = float(_OccCpu[size_t(y0) * size_t(W) + size_t(x1)]) * inv_occ;
+			float const c = float(_OccCpu[size_t(y1) * size_t(W) + size_t(x0)]) * inv_occ;
+			float const d = float(_OccCpu[size_t(y1) * size_t(W) + size_t(x1)]) * inv_occ;
+			return (a + (b - a) * tx) * (1.0f - ty) + (c + (d - c) * tx) * ty;
+		};
+		auto sample_s = [&](float fx, float fy) -> float {
+			float const px = std::clamp(fx - 0.5f, 0.0f, float(W - 1));
+			float const py = std::clamp(fy - 0.5f, 0.0f, float(H - 1));
+			int const x0 = int(px);
+			int const y0 = int(py);
+			int const x1 = std::min(x0 + 1, W - 1);
+			int const y1 = std::min(y0 + 1, H - 1);
+			float const tx = px - float(x0);
+			float const ty = py - float(y0);
+			float const a = _GodRayS[size_t(y0) * size_t(W) + size_t(x0)];
+			float const b = _GodRayS[size_t(y0) * size_t(W) + size_t(x1)];
+			float const c = _GodRayS[size_t(y1) * size_t(W) + size_t(x0)];
+			float const d = _GodRayS[size_t(y1) * size_t(W) + size_t(x1)];
+			return (a + (b - a) * tx) * (1.0f - ty) + (c + (d - c) * tx) * ty;
+		};
+
+		// Pass 1: shadow-top map S(c) = max_k [occ(c + k * d) - k * L * tanE], k = 0.5, 1..27.
+		float const sx = _GodRays.SunX;
+		float const sy = _GodRays.SunY;
+		float const fall = SunShadow::CELL_LEPTONS / std::max(_GodRays.Tan, 0.1f);
+		for (int y = by0; y < by1; ++y) {
+			float const cy = float(y) + 0.5f;
+			for (int x = bx0; x < bx1; ++x) {
+				float const cx = float(x) + 0.5f;
+				float best = 0.0f;
+				float const v0 = sample_occ(cx + sx * 0.5f, cy + sy * 0.5f) - 0.5f * fall;
+				if (v0 > best) {
+					best = v0;
+				}
+				for (int k = 1; k <= SunShadow::REACH_CELLS; ++k) {
+					float const fk = float(k);
+					float const v = sample_occ(cx + sx * fk, cy + sy * fk) - fk * fall;
+					if (v > best) {
+						best = v;
+					}
+				}
+				_GodRayS[size_t(y) * size_t(W) + size_t(x)] = best;
+			}
+		}
+
+		// Pass 2: separable transverse edge-contrast map E(c) across +-2.0 cells perpendicular to sun,
+		// tapering ~0.9 level (94 lp) per cell so ONLY lit air with dark air beside it contributes.
+		float const perp_x = sy;
+		float const perp_y = -sx;
+		float const taper_per_cell = SunShadow::LEVEL_LEPTONS * 0.90f;
+		for (int y = by0; y < by1; ++y) {
+			float const cy = float(y) + 0.5f;
+			for (int x = bx0; x < bx1; ++x) {
+				float const cx = float(x) + 0.5f;
+				float best = _GodRayS[size_t(y) * size_t(W) + size_t(x)];
+				for (int s = -8; s <= 8; ++s) {
+					if (s == 0) {
+						continue;
+					}
+					float const o = float(s) * 0.25f;
+					float const v = sample_s(cx + perp_x * o, cy + perp_y * o) - std::abs(o) * taper_per_cell;
+					if (v > best) {
+						best = v;
+					}
+				}
+				_GodRayE[size_t(y) * size_t(W) + size_t(x)] = best;
+			}
+		}
+	}
+
+	auto encode_u16 = [](float leptons) -> uint16_t {
+		return uint16_t(std::clamp(int(leptons * GPU_LIGHT_OCC_SCALE + 0.5f), 0, 65535));
+	};
+	int const channels = _GodRayMapRg16 ? 2 : 4;
+	int const ux0 = _GodRayMapValid ? bx0 : 0;
+	int const uy0 = _GodRayMapValid ? by0 : 0;
+	int const uw = _GodRayMapValid ? (bx1 - bx0) : W;
+	int const uh = _GodRayMapValid ? (by1 - by0) : H;
+	if (uw > 0 && uh > 0) {
+		_GodRayUpload.resize(size_t(uw) * size_t(uh) * size_t(channels));
+		for (int y = 0; y < uh; ++y) {
+			size_t const src_row = size_t(uy0 + y) * size_t(W) + size_t(ux0);
+			uint16_t * dst_row = _GodRayUpload.data() + size_t(y) * size_t(uw) * size_t(channels);
+			for (int x = 0; x < uw; ++x) {
+				uint16_t const s16 = encode_u16(_GodRayS[src_row + size_t(x)]);
+				uint16_t const e16 = encode_u16(_GodRayE[src_row + size_t(x)]);
+				dst_row[size_t(x) * size_t(channels) + 0] = s16;
+				dst_row[size_t(x) * size_t(channels) + 1] = e16;
+				if (channels == 4) {
+					dst_row[size_t(x) * 4 + 2] = 0;
+					dst_row[size_t(x) * 4 + 3] = 0;
+				}
+			}
+		}
+		bgfx::updateTexture2D(_GodRayMapTex, 0, 0, uint16_t(ux0), uint16_t(uy0), uint16_t(uw), uint16_t(uh),
+			bgfx::copy(_GodRayUpload.data(), uint32_t(_GodRayUpload.size() * sizeof(uint16_t))));
+	}
+	_GodRayMapValid = true;
+	_GodRayMapDirty = false;
+	_GodRayMapStretch = _GodRays.Stretch;
+	return true;
+}
+
+}	// namespace
+
+
+void GpuLight_Set_God_Rays(GpuGodRaysParams const & params)
+{
+	_GodRays = params;
+}
+
+
+bool GpuLight_God_Rays_Wanted(void)
+{
+	return _Ready && _GodRays.Active && _GodRays.Strength > 0.001f && _OccReady && !_GodRayFailed
+		&& bgfx::isValid(_BloomProg) && bgfx::isValid(_GodRayProj);
+}
+
+
+bool GpuLight_Submit_God_Rays_March(uint16_t view_id, int world_w, int world_h, uint16_t depth_tex_idx)
+{
+	_GodRayDrawn = false;
+	if (!GpuLight_God_Rays_Wanted() || world_w <= 0 || world_h <= 0 || world_w != _View.Width || world_h != _View.Height) {
+		return false;
+	}
+	bgfx::TextureHandle const depth = { depth_tex_idx };
+	if (!bgfx::isValid(depth) || !Ensure_God_Ray_Map() || !Ensure_God_Ray_Fb(world_w, world_h)) {
+		return false;
+	}
+	bgfx::ViewId const view = bgfx::ViewId(view_id);
+	bgfx::setViewFrameBuffer(view, _GodRayFb);
+	bgfx::setViewRect(view, 0, 0, uint16_t(_GodRayW), uint16_t(_GodRayH));
+	bgfx::setViewClear(view, BGFX_CLEAR_NONE);
+	Set_View_Ortho(view, _GodRayW, _GodRayH);
+	bgfx::setViewMode(view, bgfx::ViewMode::Sequential);
+
+	float const ray_xy = 0.5f * _View.ZPixPerLepton * (256.0f / 12.0f);
+	// Exact 3D sun ray projected onto screen pixels (for crisp world-locked parallel streaks in mode 3).
+	float const rx = -_GodRays.SunX;
+	float const ry = -_GodRays.SunY;
+	float const rz = -1.0f / std::max(_GodRays.Tan, 0.1f);
+	float const sx_raw = (rx - ry) * (24.0f / 256.0f);
+	float const sy_raw = (rx + ry) * (12.0f / 256.0f) - rz * _View.ZPixPerLepton;
+	float const slen = std::sqrt(sx_raw * sx_raw + sy_raw * sy_raw);
+	float const ray_ux = (slen > 1.0e-5f) ? (sx_raw / slen) : SunShadow::PAINTED_DIR_X;
+	float const ray_uy = (slen > 1.0e-5f) ? (sy_raw / slen) : SunShadow::PAINTED_DIR_Y;
+	float const mode_params[4] = { 3.0f, _GodRays.Clock, ray_xy, 65535.0f / GPU_LIGHT_OCC_SCALE };
+	float const size_params[4] = { float(world_w), float(world_h), 1.0f / float(world_w), 1.0f / float(world_h) };
+	float const proj_params[4] = { float(_View.TacPixelX), float(_View.TacPixelY), _View.DepthBias, _View.ZPixPerLepton };
+	float const sun_params[4] = { _GodRays.SunX, _GodRays.SunY, 1.0f / float(256 * GPU_LIGHT_OCC_W), 1.0f / float(256 * GPU_LIGHT_OCC_H) };
+	float const color_params[4] = { ray_ux, ray_uy, 0.0f, 0.0f };
+	uint32_t const point = BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+	uint32_t const lin = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+
+	bgfx::setTexture(0, _BloomSampler, depth, point);
+	bgfx::setTexture(1, _BloomAuxSampler, _GodRayMapTex, lin);
+	bgfx::setUniform(_BloomMode, mode_params);
+	bgfx::setUniform(_BloomSize, size_params);
+	bgfx::setUniform(_GodRayProj, proj_params);
+	bgfx::setUniform(_GodRaySun, sun_params);
+	bgfx::setUniform(_GodRayColor, color_params);
+	if (!Submit_Full_Quad(view, _BloomProg, BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A, _GodRayW, _GodRayH)) {
+		return false;
+	}
+	_GodRayDrawn = true;
+	return true;
+}
+
+
+void GpuLight_Submit_God_Rays_Composite(uint16_t view_id, int origin_x, int origin_y, uint16_t depth_tex_idx, GpuPostRect const * pieces, int piece_count, float brightness)
+{
+	if (!_GodRayDrawn || pieces == nullptr || piece_count <= 0 || !bgfx::isValid(_GodRayFb) || _GodRayW <= 0 || _GodRayH <= 0) {
+		return;
+	}
+	bgfx::TextureHandle const depth = { depth_tex_idx };
+	if (!bgfx::isValid(depth) || TransientBuf::Avail_Vertices(4, _Layout) < 4 || TransientBuf::Avail_Indices(6) < 6) {
+		return;
+	}
+	bgfx::TransientVertexBuffer tvb;
+	bgfx::TransientIndexBuffer tib;
+	bgfx::allocTransientVertexBuffer(&tvb, 4, _Layout);
+	bgfx::allocTransientIndexBuffer(&tib, 6);
+	LightVertex * v = reinterpret_cast<LightVertex *>(tvb.data);
+	float const x0 = float(origin_x);
+	float const y0 = float(origin_y);
+	float const x1 = float(origin_x + _View.Width);
+	float const y1 = float(origin_y + _View.Height);
+	v[0] = { x0, y0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+	v[1] = { x1, y0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+	v[2] = { x1, y1, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+	v[3] = { x0, y1, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+	uint16_t * idx = reinterpret_cast<uint16_t *>(tib.data);
+	idx[0] = 0; idx[1] = 1; idx[2] = 2; idx[3] = 0; idx[4] = 2; idx[5] = 3;
+
+	float const mode_params[4] = { 4.0f, 0.0f, 1.0f / float(_GodRayW), 1.0f / float(_GodRayH) };
+	float const size_params[4] = { float(origin_x), float(origin_y), float(_View.Width), float(_View.Height) };
+	float const proj_params[4] = { float(_View.TacPixelX), float(_View.TacPixelY), _View.DepthBias, _View.ZPixPerLepton };
+	float const sun_params[4] = { _GodRays.SunX, _GodRays.SunY, 1.0f / float(256 * GPU_LIGHT_OCC_W), 1.0f / float(256 * GPU_LIGHT_OCC_H) };
+	float const color_params[4] = { _GodRays.BeamRgb[0], _GodRays.BeamRgb[1], _GodRays.BeamRgb[2], _GodRays.Strength };
+	uint32_t const point = BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+	uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_COLOR);
+	uint32_t rgba = 0;
+	if (brightness < 0.999f) {
+		uint32_t const level = uint32_t(std::clamp(brightness, 0.0f, 1.0f) * 255.0f + 0.5f);
+		rgba = (level << 24) | (level << 16) | (level << 8) | 0xFFu;
+		state = BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_FACTOR, BGFX_STATE_BLEND_INV_SRC_COLOR);
+	}
+
+	for (int pi = 0; pi < piece_count; ++pi) {
+		GpuPostRect const & p = pieces[pi];
+		int sx = 0, sy = 0, sw = 0, sh = 0;
+		if (!Clamp_NonNegative_Scissor(p.X0, p.Y0, p.X1, p.Y1, sx, sy, sw, sh)) {
+			continue;
+		}
+		bgfx::setScissor(uint16_t(sx), uint16_t(sy), uint16_t(sw), uint16_t(sh));
+		bgfx::setTexture(0, _BloomSampler, bgfx::getTexture(_GodRayFb), point);
+		bgfx::setTexture(1, _BloomAuxSampler, depth, point);
+		bgfx::setUniform(_BloomMode, mode_params);
+		bgfx::setUniform(_BloomSize, size_params);
+		bgfx::setUniform(_GodRayProj, proj_params);
+		bgfx::setUniform(_GodRaySun, sun_params);
+		bgfx::setUniform(_GodRayColor, color_params);
+		bgfx::setVertexBuffer(0, &tvb);
+		bgfx::setIndexBuffer(&tib);
+		bgfx::setState(state, rgba);
+		bgfx::submit(bgfx::ViewId(view_id), _BloomProg);
+	}
 }

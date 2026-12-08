@@ -227,6 +227,42 @@ int main()
 		Check(Digest(c) != Digest(other) && Digest(c) == Digest(c), "the digest follows every value");
 	}
 
+	{
+		// Negative-lepton projection: Ring_Sample must NOT clamp x<0 or y<0 to 0.
+		Circle const edge{ 10 * LEPTONS_PER_CELL, 8 * LEPTONS_PER_CELL, 25 * LEPTONS_PER_CELL };
+		int wx = 0, wy = 0, nx = 0, ny = 0;
+		Ring_Sample(edge, -1.0f, 0.0f, wx, wy);
+		Ring_Sample(edge, 0.0f, -1.0f, nx, ny);
+		Check(wx == -15 * LEPTONS_PER_CELL && wy == 8 * LEPTONS_PER_CELL, "west ring sample preserves negative X leptons");
+		Check(nx == 10 * LEPTONS_PER_CELL && ny == -17 * LEPTONS_PER_CELL, "north ring sample preserves negative Y leptons");
+
+		// Cell_Outside agrees 1:1 with Contains at cell centers.
+		Circle const mid{ 32 * LEPTONS_PER_CELL, 32 * LEPTONS_PER_CELL, 10 * LEPTONS_PER_CELL };
+		bool exact = true;
+		for (int cy = 15; cy <= 50; cy++) {
+			for (int cx = 15; cx <= 50; cx++) {
+				int const lx = cx * LEPTONS_PER_CELL + LEPTONS_PER_CELL / 2;
+				int const ly = cy * LEPTONS_PER_CELL + LEPTONS_PER_CELL / 2;
+				exact = exact && (Cell_Outside(mid, cx, cy) == !Contains(mid, lx, ly));
+			}
+		}
+		Check(exact, "Cell_Outside agrees 1:1 with Exposure_Pass lepton containment");
+
+		// Radar_Segment draws continuous gap-free Bresenham lines strictly clipped to bounds.
+		std::vector<std::pair<int, int>> pts;
+		Radar_Segment(-5, 2, 10, 12, 0, 0, 8, 8, [&](int x, int y) { pts.push_back({x, y}); });
+		bool clipped_ok = !pts.empty();
+		for (size_t i = 0; i < pts.size(); i++) {
+			clipped_ok = clipped_ok && pts[i].first >= 0 && pts[i].first < 8 && pts[i].second >= 0 && pts[i].second < 8;
+			if (i > 0) {
+				int const step_x = std::abs(pts[i].first - pts[i - 1].first);
+				int const step_y = std::abs(pts[i].second - pts[i - 1].second);
+				clipped_ok = clipped_ok && step_x <= 1 && step_y <= 1 && (step_x + step_y) > 0;
+			}
+		}
+		Check(clipped_ok, "Radar_Segment traces continuous clipped Bresenham pixels");
+	}
+
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
 	return(Failures == 0 ? 0 : 1);
 }

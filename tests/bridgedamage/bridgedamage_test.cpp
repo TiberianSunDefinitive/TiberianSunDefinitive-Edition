@@ -65,11 +65,12 @@ int main()
 	Check(Low_Bridge_Axis(3) == BRIDGE_AXIS_EW && Low_Bridge_Axis(14) == BRIDGE_AXIS_NS,
 		"low bridge axis maps EW and NS segments accurately");
 
-	// 2. Warhead-weighted stress & scorch.
+	// 2. Warhead-weighted stress & scorch (only IsWallDestroyer warheads damage bridges; small-arms deal 0).
 	WarheadProfile sa;
 	sa.ConcreteMod = 0.25f;
 	sa.WoodMod = 0.60f;
 	sa.SteelMod = 0.35f;
+	sa.IsWallDestroyer = false;
 
 	WarheadProfile he;
 	he.ConcreteMod = 1.00f;
@@ -83,19 +84,31 @@ int main()
 	fire.SteelMod = 0.65f;
 	fire.IsFire = true;
 	fire.IsWoodDestroyer = true;
+	fire.IsWallDestroyer = true;
+
+	WarheadProfile fire_non_wall = fire;
+	fire_non_wall.IsWallDestroyer = false;
 
 	WarheadProfile emp;
 	emp.IsEMEffect = true;
 
 	BridgeImpactWeights const w_sa = Warhead_Bridge_Weights(sa, 100, BRIDGE_STYLE_HIGH);
+	BridgeImpactWeights const w_sa_low = Warhead_Bridge_Weights(sa, 100, BRIDGE_STYLE_LOW);
+	BridgeImpactWeights const w_fire_nw = Warhead_Bridge_Weights(fire_non_wall, 100, BRIDGE_STYLE_LOW);
+	BridgeImpactWeights const w_he_light = Warhead_Bridge_Weights(he, 40, BRIDGE_STYLE_HIGH);
 	BridgeImpactWeights const w_he = Warhead_Bridge_Weights(he, 100, BRIDGE_STYLE_HIGH);
 	BridgeImpactWeights const w_fire = Warhead_Bridge_Weights(fire, 100, BRIDGE_STYLE_LOW);
 	BridgeImpactWeights const w_emp = Warhead_Bridge_Weights(emp, 100, BRIDGE_STYLE_HIGH);
 
-	Check(w_he.StressDelta > w_sa.StressDelta && w_he.ScorchDelta > w_sa.ScorchDelta,
-		"HE warhead produces stronger stress and scorch than small-arms kinetic");
-	Check(w_fire.ScorchDelta > w_sa.ScorchDelta && w_fire.StressDelta > w_sa.StressDelta,
-		"Fire/plasma warhead produces high scorch and wood stress");
+	Check(w_sa.StressDelta == 0.0f && w_sa.ScorchDelta == 0.0f
+		&& w_sa_low.StressDelta == 0.0f && w_sa_low.ScorchDelta == 0.0f
+		&& w_fire_nw.StressDelta == 0.0f && w_fire_nw.ScorchDelta == 0.0f,
+		"small-arms and non-IsWallDestroyer warheads deal zero visual bridge stress/scorch");
+	Check(w_he.StressDelta > w_he_light.StressDelta && w_he_light.StressDelta > 0.0f
+		&& w_he.ScorchDelta > w_he_light.ScorchDelta && w_he_light.ScorchDelta > 0.0f,
+		"HE warhead scales visual bridge stress and scorch proportionally with damage");
+	Check(w_fire.ScorchDelta > w_he.ScorchDelta * 0.8f && w_fire.StressDelta > 0.0f,
+		"Wall-destroying fire/plasma warhead produces strong scorch and wood stress");
 	Check(w_emp.StressDelta == 0.0f && w_emp.ScorchDelta == 0.0f,
 		"EMP warhead leaves bridge stress and scorch unchanged");
 

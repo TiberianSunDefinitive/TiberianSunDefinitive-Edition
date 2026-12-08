@@ -21,6 +21,7 @@ except ImportError:
     _SUN_DIST = _sun_os.environ.get("SUN_DIST_DIR", "C:/Westwood/SUN-dist")
 
 import array
+import csv
 import io
 import json
 import os
@@ -46,6 +47,9 @@ AUDIO_TOOLS = os.path.normpath(os.path.join(HERE, '..'))
 MIXREAD_DIR = os.path.join(MOD, 'snapshots', 'pre-buildanim2', 'tools')
 EXTRACTED_INI = os.path.join(MOD, 'tools', 'mix', 'ini')
 TRIMS = os.path.join(MOD, 'audio_library', 'renegade', 'trims.tsv')
+ACOUSTIC_DIR = os.path.join(MOD, 'audio_library', 'renegade', 'acoustic_profiles')
+ACOUSTIC_CSV = os.path.join(ACOUSTIC_DIR, 'clip_acoustic_profiles.csv')
+ACOUSTIC_CLUSTERS = os.path.join(ACOUSTIC_DIR, 'voice_clusters.json')
 
 
 def set_data_src(path):
@@ -135,6 +139,11 @@ CHATTER_EVENT_NAMES = frozenset({
 	'CRUSH', 'PROMOTED', 'IDLE', 'IDLEALERT', 'ALERTOVER', 'COMBATOVER', 'IDLEDAMAGED', 'PANIC',
 	'BOMBINGRUN', 'DEPLOY',
 })
+CORE_VOICE_EVENTS = (
+	'Select', 'SelectAlert', 'SelectCombat', 'Produced',
+	'Move', 'GroupMove', 'Escort', 'Garrison', 'Capture',
+	'Attack', 'GroupAttack', 'BombingRun', 'Deploy',
+)
 AUDIO_EXT = {'.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.flac': 'audio/flac'}
 
 
@@ -148,6 +157,7 @@ class Ini:
 		self.sections = OrderedDict()   # UPPER -> OrderedDict(UPPER key -> value)
 		self.names = {}                 # UPPER section -> spelling
 		self.keynames = {}              # (UPPER section, UPPER key) -> spelling
+		self.comments = {}              # UPPER section -> str
 
 	@classmethod
 	def from_text(cls, text):
@@ -155,6 +165,10 @@ class Ini:
 		cur = None
 		for raw in text.splitlines():
 			line = raw.strip()
+			if cur is not None and line.startswith(';') and not ini.sections[cur] and cur not in ini.comments:
+				comment_text = line.lstrip(';').strip()
+				if comment_text and not (set(comment_text) <= {'=', '-'}):
+					ini.comments[cur] = comment_text
 			if not line or line.startswith(';'):
 				continue
 			m = re.match(r'^\[([^\]]+)\]', line)
@@ -195,6 +209,8 @@ def merge(*layers):
 			out.sections.setdefault(s, OrderedDict()).update(kv)
 			out.names.setdefault(s, layer.names[s])
 		out.keynames.update(layer.keynames)
+		for s, c in layer.comments.items():
+			out.comments.setdefault(s, c)
 	return out
 
 
@@ -461,8 +477,9 @@ def library_roots(sun=SUN):
 		('ambient', ('Ambient (world samples)', game_path(sun, 'Ambient'), ())),
 		('newsounds', ('New Sounds (Renegade)', os.path.join(_SUN_MEDIA, 'source', 'New Sounds (Renegade)'), ())),
 		('buildingsounds', ('BuildingSounds', game_path(sun, 'BuildingSounds'), ())),
-		('library', ('audio_library/renegade', lib, ('chatter', '_preview'))),
+		('library', ('audio_library/renegade', lib, ('chatter', '_preview', 'acoustic_profiles'))),
 		('staged1219', ('Renegade 1219 proposals (staged, tier B)', os.path.join(MOD, 'audio', '_staged', 'renegade_1219'), ())),
+		('renegade_acoustic', ('Renegade acoustic voices (AVS)', os.path.join(ref, 'Renegade'), ())),
 		('renegade_sfx', ('Reference Renegade sfx', os.path.join(ref, 'Renegade', 'sfx'), ())),
 		('renegade_voice', ('Reference Renegade voice', os.path.join(ref, 'Renegade', 'voice'), ())),
 		('cnc3', ('Reference Tiberium Wars voice', os.path.join(ref, 'CNC3', 'voice'), ())),
@@ -518,20 +535,117 @@ class Library:
 			self.sound_names = names
 		return self.sound_names
 
-	def chatter_words(self):
-		"""Chatter/<set>/<file>.wav -> words, from the chatter mapping.csv."""
-		if getattr(self, '_chatter_words', None) is None:
-			words = {}
-			path = os.path.join(MOD, 'audio_library', 'renegade', 'chatter', 'mapping.csv')
+	def acoustic_data(self):
+		"""Lazy Renegade acoustic voice cluster rows (`renegade_acoustic`) plus rel/stem transcript lookups."""
+		if getattr(self, '_acoustic_data', None) is None:
+			cluster_labels = {}
+			cluster_order = {}
 			try:
-				import csv
-				with open(path, encoding='utf-8', newline='') as f:
+				with open(ACOUSTIC_CLUSTERS, encoding='utf-8') as f:
+					raw_clusters = json.load(f).get('clusters') or []
+				for idx, c in enumerate(raw_clusters):
+					cid = c.get('avs_id') or ''
+					if not cid:
+						continue
+					cluster_order[cid] = idx
+					wcb = c.get('westwood_code_breakdown') or {}
+					top_codes = '/'.join(k for k, _ in sorted(wcb.items(), key=lambda kv: -kv[1])[:3]) or 'unknown'
+					f0 = c.get('f0_guard_med_hz')
+					f0_str = '%d Hz' % round(float(f0)) if f0 else '? Hz'
+					reg = (c.get('register_tone') or '').split(',')[0].strip() or 'mixed'
+					ch_bd = c.get('channel_breakdown') or {}
+					primary_ch = max(ch_bd.items(), key=lambda kv: kv[1])[0] if ch_bd else 'mixed'
+					cluster_labels[cid] = '%s \u2014 %s (%s, %s, %s)' % (cid, top_codes, f0_str, reg, primary_ch)
+			except (OSError, ValueError):
+				pass
+
+			unassigned_label = 'UNASSIGNED \u2014 Speech outliers & nonverbal barks'
+			utt_rank = {'speech': 0, 'short_bark': 1, 'nonverbal_effort': 2}
+			items = []
+			by_rel = {}
+			by_stem = {}
+			try:
+				with open(ACOUSTIC_CSV, encoding='utf-8', newline='') as f:
 					for row in csv.DictReader(f):
-						out = (row.get('output_file') or '').replace('\\', '/')
-						if out.lower().startswith('chatter/') and row.get('words'):
-							words.setdefault(out[8:].lower(), row['words'])
+						rel = (row.get('rel_path') or '').replace('\\', '/').strip()
+						if not rel:
+							continue
+						cid = (row.get('avs_cluster') or 'UNASSIGNED').strip()
+						folder = cluster_labels.get(cid, unassigned_label if cid == 'UNASSIGNED' else cid)
+						text = (row.get('text') or '').replace('\x92', "'").strip()
+						utt = (row.get('utterance_type') or '').strip()
+						try:
+							dur = round(float(row['duration_s']), 3)
+						except (KeyError, ValueError, TypeError):
+							dur = None
+						entry = {'p': rel, 'f': folder, 's': dur, 'x': 1}
+						if text:
+							entry['w'] = text
+							by_rel.setdefault(rel.lower(), text)
+							stem = os.path.splitext(os.path.basename(rel))[0].lower()
+							by_stem.setdefault(stem, text)
+							if stem.endswith('_snd'):
+								by_stem.setdefault(stem[:-4], text)
+						items.append((cluster_order.get(cid, 9999), utt_rank.get(utt, 3), rel.lower(), entry))
 			except OSError:
 				pass
+			items.sort(key=lambda x: x[:3])
+			self._acoustic_data = {
+				'rows': [x[3] for x in items],
+				'by_rel': by_rel,
+				'by_stem': by_stem,
+			}
+		return self._acoustic_data
+
+	def cnc3_words(self):
+		"""CNC3 Reference/Voices/CNC3/transcripts.csv -> {'by_rel': ..., 'by_stem': ...}."""
+		if getattr(self, '_cnc3_words', None) is None:
+			by_rel = {}
+			by_stem = {}
+			path = os.path.join(REFERENCE, 'Voices', 'CNC3', 'transcripts.csv')
+			try:
+				with open(path, encoding='utf-8', newline='') as f:
+					for row in csv.DictReader(f):
+						w = (row.get('words') or '').strip()
+						if not w:
+							continue
+						rel = (row.get('rel_path') or '').replace('\\', '/').strip()
+						if rel:
+							by_rel.setdefault(rel.lower(), w)
+							by_stem.setdefault(os.path.splitext(os.path.basename(rel))[0].lower(), w)
+						asset = (row.get('asset_name') or '').strip().lower()
+						if asset:
+							by_stem.setdefault(asset, w)
+			except OSError:
+				pass
+			self._cnc3_words = {'by_rel': by_rel, 'by_stem': by_stem}
+		return self._cnc3_words
+
+	def chatter_words(self):
+		"""Chatter/<set>/<file>.wav -> words, combining mapping.csv, retired_rows.csv, acoustic profiles and CNC3 transcripts."""
+		if getattr(self, '_chatter_words', None) is None:
+			words = {}
+			stems = {}
+			ch_dir = os.path.join(MOD, 'audio_library', 'renegade', 'chatter')
+			for fn in ('mapping.csv', 'retired_rows.csv'):
+				path = os.path.join(ch_dir, fn)
+				try:
+					with open(path, encoding='utf-8', newline='') as f:
+						for row in csv.DictReader(f):
+							out = (row.get('output_file') or '').replace('\\', '/')
+							w = (row.get('words') or '').replace('\x92', "'").strip()
+							if out.lower().startswith('chatter/') and w:
+								rel = out[8:].lower()
+								words.setdefault(rel, w)
+								stems.setdefault(os.path.splitext(os.path.basename(rel))[0], w)
+				except OSError:
+					pass
+			for k, v in stems.items():
+				words.setdefault(k, v)
+			for k, v in self.acoustic_data()['by_stem'].items():
+				words.setdefault(k, v)
+			for k, v in self.cnc3_words()['by_stem'].items():
+				words.setdefault(k, v)
 			self._chatter_words = words
 		return self._chatter_words
 
@@ -579,13 +693,33 @@ class Library:
 				rows.append(row)
 		elif root == 'vox':
 			rows = list(self.vox_rows)
+		elif root == 'renegade_acoustic':
+			rows = [dict(r) for r in self.acoustic_data()['rows']]
 		else:
 			with self.scan_lock:
 				rows = self._scan(root)
 			if root == 'chatter':
 				words = self.chatter_words()
 				for row in rows:
-					w = words.get(row['p'].lower())
+					stem = os.path.splitext(os.path.basename(row['p']))[0].lower()
+					w = words.get(row['p'].lower()) or words.get(stem)
+					if w:
+						row['w'] = w
+			elif root in ('renegade_voice', 'renegade_sfx'):
+				ac = self.acoustic_data()
+				sub = 'voice/' if root == 'renegade_voice' else 'sfx/'
+				by_rel, by_stem = ac['by_rel'], ac['by_stem']
+				for row in rows:
+					stem = os.path.splitext(os.path.basename(row['p']))[0].lower()
+					w = by_rel.get(sub + row['p'].lower()) or by_stem.get(stem)
+					if w:
+						row['w'] = w
+			elif root == 'cnc3':
+				cw = self.cnc3_words()
+				by_rel, by_stem = cw['by_rel'], cw['by_stem']
+				for row in rows:
+					stem = os.path.splitext(os.path.basename(row['p']))[0].lower()
+					w = by_rel.get('voice/' + row['p'].lower()) or by_rel.get(row['p'].lower()) or by_stem.get(stem)
 					if w:
 						row['w'] = w
 		with self.lock:
@@ -783,7 +917,12 @@ class GameData:
 					refs.append('chatter:%s/%s.wav' % (name, sample))
 				if refs:
 					events.setdefault(base, []).extend(refs)
-			self.raw_voicesets[name] = {'side': kv.get('SIDE', ''), 'speaker': kv.get('SPEAKER', ''), 'events': events}
+			self.raw_voicesets[name] = {
+				'side': kv.get('SIDE', ''),
+				'speaker': kv.get('SPEAKER', ''),
+				'desc': self.chatter.comments.get(name.upper(), ''),
+				'events': events,
+			}
 		self._filter_voicesets()
 
 	def _filter_voicesets(self):
@@ -794,7 +933,12 @@ class GameData:
 				kept = [r for r in refs if not is_clip_excluded(self.excluded_clips, name, r)]
 				if kept:
 					events[ev] = kept
-			self.voicesets[name] = {'side': data['side'], 'speaker': data['speaker'], 'events': events}
+			self.voicesets[name] = {
+				'side': data['side'],
+				'speaker': data['speaker'],
+				'desc': data.get('desc', ''),
+				'events': events,
+			}
 
 	def _chatter_extra(self, type_id, slot):
 		extra = []
@@ -1070,33 +1214,54 @@ class GameData:
 		source = self.raw_voicesets if (excluded_clips is not None and hasattr(self, 'raw_voicesets')) else self.voicesets
 		out = OrderedDict()
 		for n, v in source.items():
-			events = OrderedDict()
+			filtered = OrderedDict()
 			for e, refs in v['events'].items():
-				if e not in ('Select', 'Move', 'Attack', 'SelectAlert', 'GroupMove', 'GroupAttack'):
-					continue
 				kept = [r for r in refs if not is_clip_excluded(excl, n, r)] if excluded_clips is not None else list(refs)
 				if kept:
-					events[e] = kept
-			out[n] = {'side': v['side'], 'label': voiceset_side_label(n, v['side']), 'speaker': v['speaker'], 'events': events}
+					filtered[e] = kept
+			events = OrderedDict()
+			by_upper = {e.upper(): e for e in filtered}
+			for core in CORE_VOICE_EVENTS:
+				orig = by_upper.get(core.upper())
+				if orig is not None:
+					events[orig] = filtered[orig]
+			for e, refs in filtered.items():
+				if e not in events:
+					events[e] = refs
+			raw_v = self.raw_voicesets.get(n, v) if hasattr(self, 'raw_voicesets') else v
+			total_clips = len({r.lower() for refs in raw_v['events'].values() for r in refs})
+			active_clips = len({r.lower() for refs in events.values() for r in refs})
+			out[n] = {
+				'side': v['side'],
+				'label': voiceset_side_label(n, v['side']),
+				'speaker': v['speaker'],
+				'desc': v.get('desc', ''),
+				'total_clips': total_clips,
+				'active_clips': active_clips,
+				'events': events,
+			}
 		return out
 
 
 def voiceset_side_label(name, side):
-	"""Side shown on a voice set: the Side= of its CHATTER.INI section (build_chatter.py), with the Forgotten sets (filed as Civ there) shown as Mutant."""
+	"""Side shown on a voice set: the Side= of its CHATTER.INI section (build_chatter.py), with the Forgotten and Mutant sets shown as Mutant."""
 	s = (side or '').strip().upper()
 	if s == 'GDI':
 		return 'GDI'
 	if s == 'NOD':
 		return 'Nod'
+	if s == 'MUTANT':
+		return 'Mutant'
 	if s == 'CIV':
-		return 'Mutant' if name.upper().startswith('FORGOTTEN') else 'Civilian'
+		u = name.upper()
+		return 'Mutant' if u.startswith('FORGOTTEN') or 'MUTANT' in u else 'Civilian'
 	return 'shared'
 
 
 # ---------------------------------------------------------------------------- assignments file
 
 FORMAT = 'sun-sound-assignments/1'
-REF_RE = re.compile(r'^(stock|chatter|ambient|newsounds|buildingsounds|library|renegade_sfx|renegade_voice|cnc3|speech|vox|voiceset):[^\0\r\n]{1,400}$')
+REF_RE = re.compile(r'^(stock|chatter|ambient|newsounds|buildingsounds|library|staged1219|renegade_acoustic|renegade_sfx|renegade_voice|cnc3|cnc3_mech|speech|vox|voiceset):[^\0\r\n]{1,400}$')
 
 
 def empty_doc():

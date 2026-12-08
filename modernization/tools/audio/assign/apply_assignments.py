@@ -782,6 +782,18 @@ def plan_text(doc, sun, game, only=None):
 	return '\n'.join(out)
 
 
+def _copy_wav_or_file(src, dst):
+	if src.lower().endswith('.wav'):
+		info = A.wav_info(src)
+		if info and info[0] == 0x11:
+			pcm = A.decode_ima_wav(src)
+			if pcm:
+				with open(dst, 'wb') as f:
+					f.write(pcm)
+				return
+	shutil.copy2(src, dst)
+
+
 def write_plan(p, history_dir):
 	stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
 	os.makedirs(history_dir, exist_ok=True)
@@ -799,12 +811,12 @@ def write_plan(p, history_dir):
 			with open(dst, 'wb') as f:
 				f.write(wav)
 		elif not os.path.isfile(dst):
-			shutil.copy2(src, dst)
+			_copy_wav_or_file(src, dst)
 	for src, dst in p.replaces:
 		keep = os.path.join(history_dir, 'speech', stamp, A.data_rel(dst, p.sun))
 		os.makedirs(os.path.dirname(keep), exist_ok=True)
 		shutil.copy2(dst, keep)
-		shutil.copy2(src, dst)
+		_copy_wav_or_file(src, dst)
 		print('replaced ' + dst)
 	for name, ini in p.files.items():
 		if any(o[0] == name for o in p.ops):
