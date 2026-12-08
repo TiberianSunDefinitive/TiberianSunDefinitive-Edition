@@ -92,6 +92,7 @@
 #define INCLUDE_COM
 #include "always.h"
 #include "aivision.h"
+#include "droplz.h"
 
 #include "aircraft.h"
 #include "rulegate.h"
@@ -1657,23 +1658,30 @@ int AircraftClass::Do_MISSION_UNLOAD(void)
 
 					if (Class->IsDropship) {
 
-						Cell cell = CELL_NONE;
-						if (NavCom->RTTI != RTTI_CELL) {
-							cell = Dynamic_Cast<TechnoClass *>(NavCom)->PositionCoord.As_Cell();
-						}
-
-						if (cell != CELL_NONE) {
+						Cell const cell = NavCom->Center_Coord().As_Cell();
+						bool blocked_by_building = false;
+						if (cell != CELL_NONE && Map.In_Radar(cell)) {
 							ObjectClass * occupier = Map[cell].Cell_Occupier();
 							while (occupier != NULL) {
+								ObjectClass * next_occ = occupier->Next;
 								if (occupier->RTTI != RTTI_BUILDING) {
-									occupier->Scatter(PositionCoord, true, true);
-									occupier = occupier->Next;
+									if (occupier != this) {
+										occupier->Scatter(PositionCoord, true, true);
+									}
 								} else {
-									// A building cannot be scattered; without this the loop never ends.
-									Assign_Destination(Good_LZ());
+									// A building cannot be scattered; pick another LZ near the intended drop zone.
+									AbstractClass * anchor = (IsALoaner && Team == NULL && ArchiveTarget != NULL) ? ArchiveTarget : NavCom;
+									AbstractClass * alt = New_LZ(anchor);
+									Assign_Destination((alt != NULL && alt != NavCom) ? alt : Good_LZ());
+									blocked_by_building = true;
 									break;
 								}
+								occupier = next_occ;
 							}
+						}
+						if (!blocked_by_building && NavCom != NULL) {
+							Locomotion->Move_To(NavCom->Destination_Coord());
+							Status = FLY_TO_LZ;
 						}
 
 					} else {
@@ -1776,6 +1784,21 @@ int AircraftClass::Do_MISSION_UNLOAD(void)
 							unit->IsInTransport = false;
 						} else {
 							Cargo.Attach(unit);
+							if (Class->IsDropship) {
+								// All adjacent cells are crowded; ask allied ground units around the
+								// dropship to step aside so remaining cargo can disembark smoothly.
+								for (FacingType face = FACING_FIRST; face < FACING_COUNT; face++) {
+									Cell const adj = Adjacent_Cell(PositionCell, face);
+									if (!Map.In_Playable_Radar(adj)) continue;
+									for (ObjectClass * occ = Map[adj].Cell_Occupier(); occ != NULL; ) {
+										ObjectClass * next_occ = occ->Next;
+										if (occ != this && occ->Is_Foot() && occ->RTTI != RTTI_AIRCRAFT && House != NULL && House->Is_Ally(occ)) {
+											occ->Scatter(PositionCoord, true, true);
+										}
+										occ = next_occ;
+									}
+								}
+							}
 						}
 
 						/*
@@ -2297,7 +2320,11 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 				WaterHoverTicks = 0;
 				AbstractClass * next_lz = New_LZ(NavCom);
 				if (next_lz == NULL || (next_lz == NavCom && (Team == NULL || !Team->Is_Leaving_Map()) && !Is_LZ_Clear(next_lz))) {
-					next_lz = Good_LZ();
+					if (Class->IsDropship && IsALoaner && Team == NULL && ArchiveTarget != NULL) {
+						next_lz = New_LZ(ArchiveTarget);
+					} else {
+						next_lz = Good_LZ();
+					}
 				}
 				Assign_Destination(next_lz);
 				if (Team != NULL) {
@@ -2382,17 +2409,29 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 						|| (WaterHoverTicks == 0 && (Team == NULL || !Team->Is_Leaving_Map()) && dist2d <= CELL_LEPTON * 2 && !Is_LZ_Clear(NavCom));
 					if (lz_blocked) {
 						bool scattered_ally = false;
-						if (Class->IsDropship && Map.In_Radar(nav_coord.As_Cell())) {
-							for (ObjectClass * occ = Map[nav_coord.As_Cell()].Cell_Occupier(); occ != NULL; ) {
+						bool friendly_only = false;
+						Cell const nav_cell = nav_coord.As_Cell();
+						if (Class->IsDropship && Map.In_Playable_Radar(nav_cell)) {
+							CellClass & cptr = Map[nav_cell];
+							friendly_only = (cptr.Cell_Building() == NULL && cptr.Is_Clear_To_Move(SPEED_TRACK, true, true));
+							for (ObjectClass * occ = cptr.Cell_Occupier(); occ != NULL; ) {
 								ObjectClass * next_occ = occ->Next;
-								if (occ != this && occ->Is_Foot() && House->Is_Ally(occ)) {
+								if (occ == this) {
+									occ = next_occ;
+									continue;
+								}
+								if (occ->Is_Foot() && occ->RTTI != RTTI_AIRCRAFT && House->Is_Ally(occ)) {
 									occ->Scatter(nav_coord, true, true);
 									scattered_ally = true;
+								} else {
+									friendly_only = false;
 								}
 								occ = next_occ;
 							}
 						}
-						if (!scattered_ally || dist2d <= CELL_LEPTON * 2 || Map[nav_coord.As_Cell()].Cell_Building() != NULL) {
+						FlyLocomotionClass * fly = dynamic_cast<FlyLocomotionClass *>(Locomotion.GetInterfacePtr());
+						bool const is_landing = (fly != NULL && fly->Is_Landing_Now());
+						if (!DropLZ::Should_Wait_For_Friendly_Scatter(Class->IsDropship, friendly_only, scattered_ally, HeightAGL, is_landing)) {
 							need_recheck = true;
 						}
 					}
@@ -2424,17 +2463,29 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 						|| (WaterHoverTicks == 0 && (Team == NULL || !Team->Is_Leaving_Map()) && dist2d <= CELL_LEPTON * 2 && !Is_LZ_Clear(NavCom));
 					if (lz_blocked) {
 						bool scattered_ally = false;
-						if (Class->IsDropship && Map.In_Radar(nav_coord.As_Cell())) {
-							for (ObjectClass * occ = Map[nav_coord.As_Cell()].Cell_Occupier(); occ != NULL; ) {
+						bool friendly_only = false;
+						Cell const nav_cell = nav_coord.As_Cell();
+						if (Class->IsDropship && Map.In_Playable_Radar(nav_cell)) {
+							CellClass & cptr = Map[nav_cell];
+							friendly_only = (cptr.Cell_Building() == NULL && cptr.Is_Clear_To_Move(SPEED_TRACK, true, true));
+							for (ObjectClass * occ = cptr.Cell_Occupier(); occ != NULL; ) {
 								ObjectClass * next_occ = occ->Next;
-								if (occ != this && occ->Is_Foot() && House->Is_Ally(occ)) {
+								if (occ == this) {
+									occ = next_occ;
+									continue;
+								}
+								if (occ->Is_Foot() && occ->RTTI != RTTI_AIRCRAFT && House->Is_Ally(occ)) {
 									occ->Scatter(nav_coord, true, true);
 									scattered_ally = true;
+								} else {
+									friendly_only = false;
 								}
 								occ = next_occ;
 							}
 						}
-						if (!scattered_ally || dist2d <= CELL_LEPTON * 2 || Map[nav_coord.As_Cell()].Cell_Building() != NULL) {
+						FlyLocomotionClass * fly = dynamic_cast<FlyLocomotionClass *>(Locomotion.GetInterfacePtr());
+						bool const is_landing = (fly != NULL && fly->Is_Landing_Now());
+						if (!DropLZ::Should_Wait_For_Friendly_Scatter(Class->IsDropship, friendly_only, scattered_ally, HeightAGL, is_landing)) {
 							Status = VALIDATE_LZ;
 						}
 					}
@@ -2928,6 +2979,11 @@ bool AircraftClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 			if (IsALoaner) {
 				if (Team != NULL) {
 					mission = MISSION_GUARD;
+				} else if (Class->IsDropship && ArchiveTarget != NULL) {
+					// Keep Orbital Drop / loaned dropships steered toward their intended drop zone
+					// instead of diverting them to a random Good_LZ() building across the map.
+					mission = MISSION_MOVE;
+					Assign_Destination(New_LZ(ArchiveTarget));
 				} else {
 					mission = MISSION_UNLOAD;
 					Assign_Destination(Good_LZ());
@@ -3805,6 +3861,48 @@ AbstractClass * AircraftClass::New_LZ(AbstractClass * oldlz) const
 	if (oldlz != NULL && (Team == NULL || !Team->Is_Leaving_Map()) && (!Is_LZ_Clear(oldlz) || !Cell_Seems_Ok(oldlz->Destination_Coord().As_Cell()))) {
 		Coord coord = oldlz->Center_Coord();
 
+		if (Class->IsDropship) {
+			Cell const anchor = coord.As_Cell();
+			std::vector<DropLZ::CellCoord> reserved;
+			reserved.reserve((size_t)Aircraft.Count());
+			for (int i = 0; i < Aircraft.Count(); i++) {
+				AircraftClass const * other = Aircraft[i];
+				if (other == NULL || other == this || !other->IsActive || other->IsInLimbo || other->Strength <= 0) {
+					continue;
+				}
+				if (other->NavCom != NULL && other->NavCom->RTTI == RTTI_CELL) {
+					Cell const nav = other->NavCom->Center_Coord().As_Cell();
+					reserved.push_back(DropLZ::CellCoord{ nav.X, nav.Y });
+				} else if (other->Class->IsDropship && (other->HeightAGL == 0 || !other->Locomotion->Is_Moving())) {
+					Cell const pos = other->PositionCoord.As_Cell();
+					reserved.push_back(DropLZ::CellCoord{ pos.X, pos.Y });
+				}
+			}
+			auto probe = [&](int x, int y) -> DropLZ::CellStatus {
+				Cell const c(x, y);
+				if (!Map.In_Playable_Radar(c)) {
+					return(DropLZ::CELL_IMPASSABLE);
+				}
+				AbstractClass * cand = &Map[c];
+				if (!Is_LZ_Clear(cand) || !Cell_Seems_Ok(c, false) || !Map[c].Is_Clear_To_Move(SPEED_WINGED, false, false)) {
+					return(DropLZ::CELL_IMPASSABLE);
+				}
+				for (FacingType face = FACING_FIRST; face < FACING_COUNT; face++) {
+					Cell const adj = Adjacent_Cell(c, face);
+					if (Map.In_Playable_Radar(adj) &&
+						(Map[adj].Is_Clear_To_Move(SPEED_TRACK, false, false) || Map[adj].Is_Clear_To_Move(SPEED_FOOT, false, false))) {
+						return(DropLZ::CELL_OPEN_WITH_EXIT);
+					}
+				}
+				return(DropLZ::CELL_OPEN_NO_EXIT);
+			};
+			DropLZ::CellCoord picked{};
+			if (DropLZ::Find_Best_LZ(DropLZ::CellCoord{ anchor.X, anchor.Y }, reserved, DropLZ::MAX_SEARCH_RADIUS, false, probe, picked)) {
+				return(&Map[Cell(picked.X, picked.Y)]);
+			}
+			return(oldlz);
+		}
+
 		/*
 		**	Scan outward in a series of concentric rings up to certain distance
 		**	in cells.
@@ -4197,7 +4295,11 @@ bool AircraftClass::Cell_Seems_Ok(Cell const & cell, bool strict) const
 		FootClass * foot = Feet[index];
 		if (foot && (!is_toting || NavCom != foot) && (strict || foot != this) && !foot->IsInLimbo && foot->IsDown) {
 			if (foot->PositionCell == cell) {
-				return(false);
+				bool const airborne_flyover = !strict && foot->RTTI == RTTI_AIRCRAFT && foot->HeightAGL > 0 &&
+					foot->Locomotion != NULL && foot->Locomotion->Is_Moving();
+				if (!airborne_flyover) {
+					return(false);
+				}
 			}
 
 			if (foot->IsActive && foot->RTTI == RTTI_AIRCRAFT && foot->NavCom == astarget &&

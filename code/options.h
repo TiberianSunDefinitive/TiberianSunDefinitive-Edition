@@ -413,11 +413,11 @@ class OptionsClass {
 		int AtmosphereMode;
 
 		/*
-		 * Volumetric god rays (0 Off, 1 Air-Light / Method A, 2 Beams / Method B [default], 3 Both A+B).
-		 * Applies across all weather scenarios. Render-only local display setting, kept in [Video] GodRays
-		 * (Off, AirLight, Beams, Both); never in saves or multiplayer sync.
+		 * Volumetric god rays (world-locked occluder air-light across all weather scenarios).
+		 * Render-only local display setting, kept in [Video] GodRays (On / Off; legacy values
+		 * such as Beams / AirLight / Both migrate to On); never in saves or multiplayer sync.
 		 */
-		int GodRays;
+		bool GodRays;
 
 		/*
 		 * Subtle CRT/screen scan interference and static hum while the player's base is short

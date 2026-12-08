@@ -9,7 +9,11 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
+#include <shellapi.h>
+#include <bcrypt.h>
 
 #include <fcntl.h>
 #include <io.h>
@@ -592,6 +596,106 @@ std::string BuildLaunchCommand(std::string const& gameExe, std::string const& la
     return cmd;
 }
 
+std::string UrlEncode(std::string_view input)
+{
+    static char const kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(input.size() * 3);
+    for (unsigned char c : input) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[(c >> 4) & 0x0F]);
+            out.push_back(kHex[c & 0x0F]);
+        }
+    }
+    return out;
+}
+
+std::string UrlDecode(std::string_view input)
+{
+    auto hexVal = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    std::string out;
+    out.reserve(input.size());
+    for (size_t i = 0; i < input.size(); ++i) {
+        if (input[i] == '+') {
+            out.push_back(' ');
+        } else if (input[i] == '%' && i + 2 < input.size()) {
+            int hi = hexVal(input[i + 1]);
+            int lo = hexVal(input[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+            out.push_back(input[i]);
+        } else {
+            out.push_back(input[i]);
+        }
+    }
+    return out;
+}
+
+std::string GenerateRandomHex(size_t numBytes)
+{
+    static char const kHex[] = "0123456789abcdef";
+    std::vector<unsigned char> buf(numBytes, 0);
+    if (BCryptGenRandom(nullptr, buf.data(), static_cast<ULONG>(buf.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+        uint64_t seed = static_cast<uint64_t>(GetTickCount64()) ^ (static_cast<uint64_t>(GetCurrentProcessId()) << 32);
+        for (size_t i = 0; i < buf.size(); ++i) {
+            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+            buf[i] = static_cast<unsigned char>((seed >> 56) & 0xFF);
+        }
+    }
+    std::string out;
+    out.reserve(numBytes * 2);
+    for (unsigned char b : buf) {
+        out.push_back(kHex[(b >> 4) & 0x0F]);
+        out.push_back(kHex[b & 0x0F]);
+    }
+    return out;
+}
+
+bool ContainsAsciiInsensitive(std::string_view haystack, std::string_view needle)
+{
+    if (needle.empty() || haystack.size() < needle.size()) return false;
+    for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+        bool match = true;
+        for (size_t j = 0; j < needle.size(); ++j) {
+            if (std::tolower(static_cast<unsigned char>(haystack[i + j])) !=
+                std::tolower(static_cast<unsigned char>(needle[j]))) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return true;
+    }
+    return false;
+}
+
+bool ShouldFallbackToBrowserOAuth(discordpp::ClientResult const& res, std::string const& errText)
+{
+    if (res.ErrorCode() == 5000) return true;
+    return ContainsAsciiInsensitive(errText, "redirect_uri") ||
+           ContainsAsciiInsensitive(errText, "invalid_request");
+}
+
+struct BrowserAuthOutcome {
+    bool completed = false;
+    bool canceled = false;
+    std::string code;
+    std::string redirectUri;
+    std::string verifier;
+    std::string error;
+};
+
 // -----------------------------------------------------------------------------
 // Bridge Runtime
 // -----------------------------------------------------------------------------
@@ -627,6 +731,7 @@ public:
 
     ~DiscordBridge()
     {
+        StopBrowserAuth();
         if (parentHandle_) {
             CloseHandle(parentHandle_);
             parentHandle_ = nullptr;
@@ -723,6 +828,7 @@ public:
             }
 
             DrainCommands();
+            DrainBrowserAuth();
             discordpp::RunCallbacks();
 
             if (mmActive_) {
@@ -733,6 +839,7 @@ public:
         }
 
         // Graceful shutdown cleanup.
+        StopBrowserAuth();
         if (mmActive_ && mmLobbyId_ != 0) {
             client_->LeaveLobby(mmLobbyId_, [](discordpp::ClientResult const&) {});
             mmLobbyId_ = 0;
@@ -780,6 +887,13 @@ private:
     std::string currentDisplayName_;
     std::string cachedRefreshToken_;
     discordpp::AuthorizationTokenType cachedTokenType_ = discordpp::AuthorizationTokenType::Bearer;
+
+    // Browser loopback OAuth2 PKCE fallback (used when Discord IPC RPC rejects omitted redirect_uri)
+    std::atomic<bool> browserAuthCancel_{false};
+    std::atomic<bool> browserAuthReady_{false};
+    std::mutex browserAuthMutex_;
+    BrowserAuthOutcome browserAuthOutcome_;
+    std::thread browserAuthThread_;
 
     // Presence state (re-submitted when Status transitions to Ready)
     CachedPresence cachedPresence_;
@@ -1114,6 +1228,281 @@ private:
             });
     }
 
+    void StopBrowserAuth()
+    {
+        browserAuthCancel_.store(true);
+        if (browserAuthThread_.joinable()) {
+            browserAuthThread_.join();
+        }
+        browserAuthCancel_.store(false);
+        browserAuthReady_.store(false);
+        std::lock_guard<std::mutex> lock(browserAuthMutex_);
+        browserAuthOutcome_ = BrowserAuthOutcome{};
+    }
+
+    void ExchangeAuthCode(std::string const& code, std::string const& redirectUri, std::string const& verifierStr)
+    {
+        EmitAuthState("authorizing", false, false, 0, "", "", "Exchanging authorization code...");
+        client_->GetToken(
+            cfg_.appId,
+            code,
+            verifierStr,
+            redirectUri,
+            [this](
+                discordpp::ClientResult const& tokenRes,
+                std::string accessToken,
+                std::string refreshToken,
+                discordpp::AuthorizationTokenType tokenType,
+                int32_t,
+                std::string) {
+                if (!tokenRes.Successful()) {
+                    authInFlight_ = false;
+                    std::string err = FormatResultError(tokenRes);
+                    EmitAuthError("get_token", err, tokenRes.ErrorCode(), static_cast<int32_t>(tokenRes.Status()));
+                    EmitAuthState("error", false, false, 0, "", "", err);
+                    return;
+                }
+                ApplyTokenAndConnect(accessToken, refreshToken, tokenType, false, true);
+            });
+    }
+
+    bool StartBrowserLoopbackAuth(
+        std::string const& verifierStr,
+        std::string const& challengeStr,
+        std::string const& scopes)
+    {
+        StopBrowserAuth();
+
+        WSADATA wsaData{};
+        if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
+            return false;
+        }
+
+        SOCKET listenSock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (listenSock == INVALID_SOCKET) {
+            WSACleanup();
+            return false;
+        }
+
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0; // Ephemeral RFC 8252 loopback port matching http://127.0.0.1/callback.
+
+        if (::bind(listenSock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR ||
+            ::listen(listenSock, 4) == SOCKET_ERROR) {
+            ::closesocket(listenSock);
+            WSACleanup();
+            return false;
+        }
+
+        int addrLen = sizeof(addr);
+        if (::getsockname(listenSock, reinterpret_cast<sockaddr*>(&addr), &addrLen) == SOCKET_ERROR) {
+            ::closesocket(listenSock);
+            WSACleanup();
+            return false;
+        }
+
+        uint16_t const port = ntohs(addr.sin_port);
+        std::string const redirectUri = "http://127.0.0.1:" + std::to_string(port) + "/callback";
+        std::string const state = GenerateRandomHex(16);
+
+        std::string const authUrl =
+            "https://discord.com/oauth2/authorize?client_id=" + std::to_string(cfg_.appId) +
+            "&response_type=code" +
+            "&redirect_uri=" + UrlEncode(redirectUri) +
+            "&scope=" + UrlEncode(scopes) +
+            "&code_challenge=" + UrlEncode(challengeStr) +
+            "&code_challenge_method=S256" +
+            "&state=" + UrlEncode(state);
+
+        EmitLog("info", "Discord IPC Authorize rejected omitted redirect_uri; falling back to browser loopback OAuth2 on " + redirectUri);
+        EmitAuthState("authorizing", false, false, 0, "", "", "Complete Discord sign-in in your browser...");
+
+        HINSTANCE const launched = ShellExecuteA(nullptr, "open", authUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if (reinterpret_cast<intptr_t>(launched) <= 32) {
+            ::closesocket(listenSock);
+            WSACleanup();
+            return false;
+        }
+
+        browserAuthCancel_.store(false);
+        browserAuthReady_.store(false);
+        browserAuthThread_ = std::thread([this, listenSock, redirectUri, verifierStr, state]() {
+            BrowserAuthOutcome outcome;
+            outcome.redirectUri = redirectUri;
+            outcome.verifier = verifierStr;
+
+            auto sendHtml = [](SOCKET clientSock, char const* statusLine, char const* title, char const* bodyText) {
+                std::string html =
+                    "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + std::string(title) +
+                    "</title><style>body{background:#0b0e12;color:#eceef0;font-family:Segoe UI,Arial,sans-serif;"
+                    "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;}"
+                    ".card{background:#14181f;border:1px solid #2b313a;padding:28px 34px;max-width:460px;}"
+                    "h1{font-size:18px;margin:0 0 10px;color:#e8a33d;letter-spacing:.04em;}"
+                    "p{font-size:14px;line-height:1.5;color:#c4cad1;margin:0;}</style></head><body>"
+                    "<div class=\"card\"><h1>" + std::string(title) + "</h1><p>" + std::string(bodyText) +
+                    "</p></div></body></html>";
+                std::string resp =
+                    "HTTP/1.1 " + std::string(statusLine) + "\r\n"
+                    "Content-Type: text/html; charset=utf-8\r\n"
+                    "Content-Length: " + std::to_string(html.size()) + "\r\n"
+                    "Connection: close\r\n\r\n" + html;
+                ::send(clientSock, resp.data(), static_cast<int>(resp.size()), 0);
+            };
+
+            auto const deadline = SteadyClock::now() + std::chrono::seconds(180);
+            while (!browserAuthCancel_.load() && !stopRequested_.load() && SteadyClock::now() < deadline) {
+                fd_set readSet;
+                FD_ZERO(&readSet);
+                FD_SET(listenSock, &readSet);
+                timeval tv{};
+                tv.tv_sec = 0;
+                tv.tv_usec = 100000; // 100 ms poll for prompt cancel/shutdown.
+                int const sel = ::select(0, &readSet, nullptr, nullptr, &tv);
+                if (sel <= 0) {
+                    if (sel == SOCKET_ERROR) {
+                        outcome.error = "Local OAuth2 callback listener failed.";
+                        break;
+                    }
+                    continue;
+                }
+
+                SOCKET clientSock = ::accept(listenSock, nullptr, nullptr);
+                if (clientSock == INVALID_SOCKET) {
+                    continue;
+                }
+
+                DWORD recvTimeoutMs = 5000;
+                ::setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char const*>(&recvTimeoutMs), sizeof(recvTimeoutMs));
+
+                std::string request;
+                char buf[2048];
+                while (request.size() < 8192) {
+                    int const n = ::recv(clientSock, buf, sizeof(buf), 0);
+                    if (n <= 0) break;
+                    request.append(buf, static_cast<size_t>(n));
+                    if (request.find("\r\n\r\n") != std::string::npos) break;
+                }
+
+                size_t const lineEnd = request.find("\r\n");
+                std::string const reqLine = (lineEnd != std::string::npos) ? request.substr(0, lineEnd) : request;
+                std::string target;
+                size_t const sp1 = reqLine.find(' ');
+                if (sp1 != std::string::npos) {
+                    size_t const sp2 = reqLine.find(' ', sp1 + 1);
+                    if (sp2 != std::string::npos) {
+                        target = reqLine.substr(sp1 + 1, sp2 - sp1 - 1);
+                    }
+                }
+
+                size_t const qPos = target.find('?');
+                std::string const path = (qPos == std::string::npos) ? target : target.substr(0, qPos);
+                if (path != "/callback") {
+                    char const* notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    ::send(clientSock, notFound, static_cast<int>(std::strlen(notFound)), 0);
+                    ::closesocket(clientSock);
+                    continue;
+                }
+
+                std::string const query = (qPos == std::string::npos) ? std::string{} : target.substr(qPos + 1);
+                std::unordered_map<std::string, std::string> params;
+                size_t pos = 0;
+                while (pos < query.size()) {
+                    size_t amp = query.find('&', pos);
+                    if (amp == std::string::npos) amp = query.size();
+                    std::string_view part(query.data() + pos, amp - pos);
+                    size_t eq = part.find('=');
+                    if (eq != std::string_view::npos) {
+                        params[UrlDecode(part.substr(0, eq))] = UrlDecode(part.substr(eq + 1));
+                    }
+                    pos = amp + 1;
+                }
+
+                auto itErr = params.find("error");
+                if (itErr != params.end() && !itErr->second.empty()) {
+                    std::string desc = params.count("error_description") ? params["error_description"] : "";
+                    outcome.error = desc.empty() ? ("OAuth2 error: " + itErr->second) : (itErr->second + ": " + desc);
+                    sendHtml(
+                        clientSock,
+                        "400 Bad Request",
+                        "DISCORD SIGN-IN CANCELED",
+                        "Authorization was not completed. You can close this tab and return to Tiberian Sun.");
+                    ::closesocket(clientSock);
+                    outcome.completed = true;
+                    break;
+                }
+
+                std::string const gotState = params.count("state") ? params["state"] : "";
+                std::string const gotCode = params.count("code") ? params["code"] : "";
+                if (gotState != state || gotCode.empty()) {
+                    outcome.error = "Invalid or mismatched OAuth2 callback state.";
+                    sendHtml(
+                        clientSock,
+                        "400 Bad Request",
+                        "DISCORD SIGN-IN FAILED",
+                        "Invalid OAuth2 callback response. Close this tab and try connecting again in Options.");
+                    ::closesocket(clientSock);
+                    outcome.completed = true;
+                    break;
+                }
+
+                outcome.code = gotCode;
+                outcome.completed = true;
+                sendHtml(
+                    clientSock,
+                    "200 OK",
+                    "DISCORD CONNECTED",
+                    "Authorization complete. You can close this browser tab and return to Tiberian Sun Definitive Edition.");
+                ::closesocket(clientSock);
+                break;
+            }
+
+            ::closesocket(listenSock);
+            WSACleanup();
+
+            if (!outcome.completed) {
+                if (browserAuthCancel_.load() || stopRequested_.load()) {
+                    outcome.canceled = true;
+                } else if (outcome.error.empty()) {
+                    outcome.error = "Browser sign-in timed out. Click Connect Discord to try again.";
+                }
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(browserAuthMutex_);
+                browserAuthOutcome_ = std::move(outcome);
+            }
+            browserAuthReady_.store(true);
+        });
+        return true;
+    }
+
+    void DrainBrowserAuth()
+    {
+        if (!browserAuthReady_.exchange(false)) return;
+        if (browserAuthThread_.joinable()) {
+            browserAuthThread_.join();
+        }
+        BrowserAuthOutcome outcome;
+        {
+            std::lock_guard<std::mutex> lock(browserAuthMutex_);
+            outcome = std::move(browserAuthOutcome_);
+            browserAuthOutcome_ = BrowserAuthOutcome{};
+        }
+        if (outcome.canceled || !authInFlight_) {
+            return;
+        }
+        if (!outcome.code.empty()) {
+            ExchangeAuthCode(outcome.code, outcome.redirectUri, outcome.verifier);
+            return;
+        }
+        authInFlight_ = false;
+        std::string err = outcome.error.empty() ? "Browser authorization canceled." : outcome.error;
+        EmitAuthError("authorize", err, 0, 0);
+        EmitAuthState("disconnected", false, false, 0, "", "", err);
+    }
+
     void HandleAuthConnect()
     {
         if (cfg_.appId == 0) {
@@ -1126,47 +1515,34 @@ private:
 
         auto verifier = client_->CreateAuthorizationCodeVerifier();
         std::string verifierStr = verifier.Verifier();
+        auto challengeObj = verifier.Challenge();
+        std::string challengeStr = challengeObj.Challenge();
+        std::string scopes = discordpp::Client::GetDefaultCommunicationScopes();
 
         discordpp::AuthorizationArgs args;
         args.SetClientId(cfg_.appId);
-        args.SetScopes(discordpp::Client::GetDefaultCommunicationScopes());
-        args.SetCodeChallenge(verifier.Challenge());
+        args.SetScopes(scopes);
+        args.SetCodeChallenge(challengeObj);
 
         client_->Authorize(
             args,
-            [this, verifierStr](
+            [this, verifierStr, challengeStr, scopes](
                 discordpp::ClientResult const& res,
                 std::string code,
                 std::string redirectUri) {
                 if (!res.Successful() || code.empty()) {
-                    authInFlight_ = false;
                     std::string err = res.Successful() ? "Authorization canceled or empty code." : FormatResultError(res);
+                    if (!res.Successful() && ShouldFallbackToBrowserOAuth(res, err)) {
+                        if (StartBrowserLoopbackAuth(verifierStr, challengeStr, scopes)) {
+                            return;
+                        }
+                    }
+                    authInFlight_ = false;
                     EmitAuthError("authorize", err, res.ErrorCode(), static_cast<int32_t>(res.Status()));
                     EmitAuthState("disconnected", false, false, 0, "", "", err);
                     return;
                 }
-                EmitAuthState("authorizing", false, false, 0, "", "", "Exchanging authorization code...");
-                client_->GetToken(
-                    cfg_.appId,
-                    code,
-                    verifierStr,
-                    redirectUri,
-                    [this](
-                        discordpp::ClientResult const& tokenRes,
-                        std::string accessToken,
-                        std::string refreshToken,
-                        discordpp::AuthorizationTokenType tokenType,
-                        int32_t,
-                        std::string) {
-                        if (!tokenRes.Successful()) {
-                            authInFlight_ = false;
-                            std::string err = FormatResultError(tokenRes);
-                            EmitAuthError("get_token", err, tokenRes.ErrorCode(), static_cast<int32_t>(tokenRes.Status()));
-                            EmitAuthState("error", false, false, 0, "", "", err);
-                            return;
-                        }
-                        ApplyTokenAndConnect(accessToken, refreshToken, tokenType, false, true);
-                    });
+                ExchangeAuthCode(code, redirectUri, verifierStr);
             });
     }
 
@@ -1212,6 +1588,7 @@ private:
 
     void HandleAuthDisconnect()
     {
+        StopBrowserAuth();
         authInFlight_ = false;
         sdkReady_ = false;
         isProvisional_ = false;

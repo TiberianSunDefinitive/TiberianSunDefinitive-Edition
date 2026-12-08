@@ -159,6 +159,7 @@ void Shell_Flush_Text_Cache(void);
 
 bool Shell_Graphics_Startup(void);
 bool Shell_Image_Size(char const * name, int & width, int & height);
+bool Shell_Load_Image_ARGB(char const * name, int max_dim, int & width, int & height, std::vector<uint32_t> & pixels, uint32_t tint = 0xFFFFFFFFu);
 bool Shell_Surface_Is_565(void);
 void Shell_Copy_16(Surface & surface, uint16_t const * source, int sourcewidth, int sourceheight);
 

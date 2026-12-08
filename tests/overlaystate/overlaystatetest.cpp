@@ -176,6 +176,22 @@ int main()
 	}
 
 	{
+		char cleaned[128];
+		Check(Strip_Legacy_Color_Layers("HIGHDPIAWARE 16BITCOLOR 8And16BitTimedPriSync", cleaned, sizeof(cleaned))
+			&& std::strcmp(cleaned, "HIGHDPIAWARE") == 0, "legacy 16-bit colour and sync shims are stripped");
+		Check(Strip_Legacy_Color_Layers("~ 16BITCOLOR 8And16BitTimedPriSync", cleaned, sizeof(cleaned))
+			&& cleaned[0] == '\0', "marker-only remainder clears the value completely");
+		Check(Strip_Legacy_Color_Layers("~ RUNASADMIN 16BITCOLOR", cleaned, sizeof(cleaned))
+			&& std::strcmp(cleaned, "~ RUNASADMIN") == 0, "unrelated user layers and marker survive stripping");
+		Check(Strip_Legacy_Color_Layers("$ DWM8And16BitMitigation 256COLOR", cleaned, sizeof(cleaned))
+			&& cleaned[0] == '\0', "DWM 8/16-bit mitigation and 256-colour shims are stripped");
+		Check(!Strip_Legacy_Color_Layers("HIGHDPIAWARE DISABLEDXMAXIMIZEDWINDOWEDMODE", cleaned, sizeof(cleaned)),
+			"harmless layers are left untouched");
+		Check(!Strip_Legacy_Color_Layers("", cleaned, sizeof(cleaned)) && !Strip_Legacy_Color_Layers(nullptr, cleaned, sizeof(cleaned)),
+			"empty or null layers report nothing stripped");
+	}
+
+	{
 		Check(!Keepalive_Present_Due(true, true, true, true, true), "background run never keeps presenting");
 		Check(Keepalive_Present_Due(false, true, false, false, false), "loaded legacy hook keeps presenting even off-tick");
 		Check(Keepalive_Present_Due(false, false, true, true, true), "menu keepalive runs on poll tick before DiscordLoaded flips true");

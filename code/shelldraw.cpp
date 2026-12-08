@@ -454,6 +454,72 @@ bool Shell_Image_Size(char const * name, int & width, int & height)
 }
 
 
+/// <summary>
+/// Loads a picture from the Shell folder into straight-alpha ARGB32 pixels (0xAARRGGBB),
+/// scaled to fit within max_dim while preserving aspect ratio, with optional house-colour tint.
+/// </summary>
+bool Shell_Load_Image_ARGB(char const * name, int max_dim, int & width, int & height, std::vector<uint32_t> & pixels, uint32_t tint)
+{
+	width = 0;
+	height = 0;
+	pixels.clear();
+	if (!Shell_Graphics_Startup() || max_dim <= 0) {
+		return(false);
+	}
+	Gdiplus::Bitmap * image = Get_Image(name);
+	if (image == nullptr) {
+		return(false);
+	}
+	int const src_w = (int)image->GetWidth();
+	int const src_h = (int)image->GetHeight();
+	if (src_w <= 0 || src_h <= 0) {
+		return(false);
+	}
+	int dst_w = src_w;
+	int dst_h = src_h;
+	if (src_w > max_dim || src_h > max_dim) {
+		if (src_w >= src_h) {
+			dst_w = max_dim;
+			dst_h = std::max(1, (int)std::lround((double)src_h * max_dim / src_w));
+		} else {
+			dst_h = max_dim;
+			dst_w = std::max(1, (int)std::lround((double)src_w * max_dim / src_h));
+		}
+	}
+	std::vector<uint32_t> premul((size_t)dst_w * (size_t)dst_h, 0u);
+	{
+		Gdiplus::Bitmap target(dst_w, dst_h, dst_w * 4, PixelFormat32bppPARGB, (BYTE *)premul.data());
+		Gdiplus::Graphics graphics(&target);
+		graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+		graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+		graphics.DrawImage(image, Gdiplus::Rect(0, 0, dst_w, dst_h), 0, 0, src_w, src_h, Gdiplus::UnitPixel);
+		graphics.Flush(Gdiplus::FlushIntentionSync);
+	}
+	pixels.resize((size_t)dst_w * (size_t)dst_h, 0u);
+	for (size_t i = 0; i < premul.size(); i++) {
+		uint32_t const p = premul[i];
+		unsigned const a = (p >> 24) & 0xFFu;
+		if (a == 0u) {
+			pixels[i] = 0u;
+			continue;
+		}
+		unsigned r = std::min(255u, (((p >> 16) & 0xFFu) * 255u + a / 2u) / a);
+		unsigned g = std::min(255u, (((p >> 8) & 0xFFu) * 255u + a / 2u) / a);
+		unsigned b = std::min(255u, ((p & 0xFFu) * 255u + a / 2u) / a);
+		if (tint != LogoColor::NO_TINT) {
+			uint32_t const mapped = LogoColor::Map_Pixel((r << 16) | (g << 8) | b, tint);
+			r = (mapped >> 16) & 0xFFu;
+			g = (mapped >> 8) & 0xFFu;
+			b = mapped & 0xFFu;
+		}
+		pixels[i] = (a << 24) | (r << 16) | (g << 8) | b;
+	}
+	width = dst_w;
+	height = dst_h;
+	return(true);
+}
+
+
 bool Shell_Surface_Is_565(void)
 {
 	return(DSurface::Build_Hicolor_Pixel(0, 255, 0) == 0x07E0);

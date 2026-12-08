@@ -51,3 +51,7 @@ bool Overlay_Foreground_Is_Discord(void);
 // Returns the hostile Windows compatibility token detected on this executable (e.g. "16BITCOLOR",
 // "RUNASADMIN"), or nullptr if none is present. Read-only registry inspection.
 char const * Overlay_Hostile_Compat_Layer(void);
+
+// True when obsolete per-user 16-bit/8-bit compatibility layers were automatically cleared from HKCU
+// at startup and only require restarting Game.exe to take full effect.
+bool Overlay_Hostile_Compat_Cleared(void);

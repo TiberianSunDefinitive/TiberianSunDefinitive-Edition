@@ -157,20 +157,54 @@ bool Process_Elevated(void)
 
 char HostileLayerToken[64] = "";
 bool HostileLayerScanned = false;
+bool HostileLayerAutoCleared = false;
+
+char const * const APPCOMPAT_LAYERS_SUBKEY = "Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers";
 
 void Compat_Layers(HKEY root, char const * exe, char * out, DWORD size)
 {
 	out[0] = '\0';
-	if (RegGetValueA(root, "Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", exe, RRF_RT_REG_SZ,
+	if (RegGetValueA(root, APPCOMPAT_LAYERS_SUBKEY, exe, RRF_RT_REG_SZ,
 		nullptr, out, &size) != ERROR_SUCCESS) {
 		out[0] = '\0';
 	}
 }
 
-bool Query_Hostile_Layers(char * user, size_t user_size, char * machine, size_t machine_size, char * word, size_t word_size)
+bool Heal_Legacy_User_Compat_Layers(char const * exe, char const * user, char const * machine)
 {
-	char exe[MAX_PATH] = {};
-	GetModuleFileNameA(nullptr, exe, MAX_PATH);
+	if (Spawner_Background() || exe == nullptr || exe[0] == '\0' || user == nullptr || user[0] == '\0') {
+		return(false);
+	}
+	char cleaned[512] = {};
+	if (!OverlayState::Strip_Legacy_Color_Layers(user, cleaned, (int)sizeof(cleaned))) {
+		return(false);
+	}
+	HKEY key = nullptr;
+	if (RegOpenKeyExA(HKEY_CURRENT_USER, APPCOMPAT_LAYERS_SUBKEY, 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) {
+		return(false);
+	}
+	LONG rc = ERROR_SUCCESS;
+	if (cleaned[0] == '\0') {
+		rc = RegDeleteValueA(key, exe);
+	} else {
+		rc = RegSetValueExA(key, exe, 0, REG_SZ, reinterpret_cast<BYTE const *>(cleaned), (DWORD)(std::strlen(cleaned) + 1));
+	}
+	RegCloseKey(key);
+	if (rc != ERROR_SUCCESS) {
+		return(false);
+	}
+	DebugString("Overlay: cleared obsolete reduced-color Windows compatibility layer from HKCU (was \"%s\", now \"%s\"); restart Game.exe for full 32-bit mode\n",
+		user, cleaned);
+	char remaining[64] = {};
+	bool const still_hostile = OverlayState::Hostile_Layer(cleaned, remaining, (int)sizeof(remaining))
+		|| OverlayState::Hostile_Layer(machine, remaining, (int)sizeof(remaining));
+	return(!still_hostile);
+}
+
+bool Query_Hostile_Layers(char * exe, size_t exe_size, char * user, size_t user_size, char * machine, size_t machine_size, char * word, size_t word_size)
+{
+	exe[0] = '\0';
+	GetModuleFileNameA(nullptr, exe, (DWORD)exe_size);
 	Compat_Layers(HKEY_CURRENT_USER, exe, user, (DWORD)user_size);
 	Compat_Layers(HKEY_LOCAL_MACHINE, exe, machine, (DWORD)machine_size);
 	word[0] = '\0';
@@ -186,20 +220,26 @@ void Overlay_Log_Startup(char const * renderer, bool vsync, bool render_thread)
 	DebugString("Overlay: Discord module %s\n", DiscordLoaded ? "present" : "absent");
 
 	// What Windows applies to this executable decides whether Discord's overlay can reach it at all.
+	char exe[MAX_PATH];
 	char user[512];
 	char machine[512];
 	char word[64];
-	bool const hostile = Query_Hostile_Layers(user, sizeof(user), machine, sizeof(machine), word, sizeof(word));
+	bool const hostile = Query_Hostile_Layers(exe, sizeof(exe), user, sizeof(user), machine, sizeof(machine), word, sizeof(word));
 	HostileLayerScanned = true;
 	if (hostile) {
 		std::snprintf(HostileLayerToken, sizeof(HostileLayerToken), "%s", word);
 	} else {
 		HostileLayerToken[0] = '\0';
 	}
+	HostileLayerAutoCleared = Heal_Legacy_User_Compat_Layers(exe, user, machine);
 	bool const elevated = Process_Elevated();
 	DebugString("Overlay: process elevated %s, compatibility layers user \"%s\", machine \"%s\"\n", elevated ? "yes" : "no", user, machine);
 	if (hostile) {
-		DebugString("Overlay: compatibility layer %s is set on this executable and works against Discord's overlay; clear it under Properties, Compatibility\n", word);
+		if (HostileLayerAutoCleared) {
+			DebugString("Overlay: obsolete compatibility layer %s was cleared from HKCU and will be gone after restarting Game.exe\n", word);
+		} else {
+			DebugString("Overlay: compatibility layer %s is set on this executable and works against Discord's overlay; clear it under Properties, Compatibility\n", word);
+		}
 	}
 	if (elevated) {
 		DebugString("Overlay: the game runs as administrator; Discord's overlay reaches it only when Discord runs as administrator too\n");
@@ -362,18 +402,26 @@ char const * Overlay_Hostile_Compat_Layer(void)
 		return(nullptr);
 	}
 	if (!HostileLayerScanned) {
+		char exe[MAX_PATH];
 		char user[512];
 		char machine[512];
 		char word[64];
-		bool const hostile = Query_Hostile_Layers(user, sizeof(user), machine, sizeof(machine), word, sizeof(word));
+		bool const hostile = Query_Hostile_Layers(exe, sizeof(exe), user, sizeof(user), machine, sizeof(machine), word, sizeof(word));
 		HostileLayerScanned = true;
 		if (hostile) {
 			std::snprintf(HostileLayerToken, sizeof(HostileLayerToken), "%s", word);
 		} else {
 			HostileLayerToken[0] = '\0';
 		}
+		HostileLayerAutoCleared = Heal_Legacy_User_Compat_Layers(exe, user, machine);
 	}
 	return(HostileLayerToken[0] != '\0' ? HostileLayerToken : nullptr);
+}
+
+
+bool Overlay_Hostile_Compat_Cleared(void)
+{
+	return(HostileLayerAutoCleared);
 }
 
 

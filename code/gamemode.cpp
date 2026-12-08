@@ -22,6 +22,7 @@
 #include "cell.h"
 #include "dbgprint.h"
 #include "devoptions.h"
+#include "droplz.h"
 #include "dropspikes.h"
 #include "discarena.h"
 #include "engineermulti.h"
@@ -1941,7 +1942,7 @@ namespace
 
 	bool Ground_Is_Open(Cell const & cell)
 	{
-		return(Map.In_Local_Radar(cell) && Map[cell].Is_Clear_To_Move(SPEED_TRACK, true, true) && Map[cell].Cell_Building() == NULL);
+		return(Map.In_Playable_Radar(cell) && Map[cell].Is_Clear_To_Move(SPEED_TRACK, true, true) && Map[cell].Cell_Building() == NULL);
 	}
 
 	// The nearest cell to the wanted one with open ground on it and around it, or CELL_NONE.
@@ -1966,27 +1967,76 @@ namespace
 	}
 
 	/*
-	 * Where one dropship of a wave sets down: the nearest empty, passable cell to the landing
-	 * zone that no other dropship is bound for, kept apart from the wave's other ships.
+	 * Where one dropship of a wave sets down: the nearest playable, passable cell to the
+	 * landing zone with an exit neighbour that no other dropship is bound for or occupying,
+	 * kept well apart from sibling ships so disembarking cargo does not block the next ship.
 	 */
-	Cell Landing_Cell(Cell const & want, DynamicVectorClass<Cell> const & taken)
+	Cell Landing_Cell(Cell const & want, DynamicVectorClass<Cell> const & taken, HouseClass const * house = NULL, AircraftClass const * ignore = NULL)
 	{
-		for (int radius = 0; radius <= 8; radius++) {
-			for (int dy = -radius; dy <= radius; dy++) {
-				for (int dx = -radius; dx <= radius; dx++) {
-					if (std::max(abs(dx), abs(dy)) != radius) continue;
-					Cell cell(want.X + dx, want.Y + dy);
-					if (!Map.In_Local_Radar(cell) || Map[cell].Cell_Occupier() != NULL || !Map[cell].Is_Clear_To_Move(SPEED_TRACK, false, false)) continue;
-					bool clear = true;
-					for (int index = 0; index < taken.Count() && clear; index++) {
-						clear = Distance(cell, taken[index]) >= 3;
+		std::vector<DropLZ::CellCoord> reserved;
+		reserved.reserve((size_t)taken.Count() + (size_t)Aircraft.Count());
+		for (int index = 0; index < taken.Count(); index++) {
+			reserved.push_back(DropLZ::CellCoord{ taken[index].X, taken[index].Y });
+		}
+		for (int index = 0; index < Aircraft.Count(); index++) {
+			AircraftClass const * other = Aircraft[index];
+			if (other == NULL || other == ignore || !other->IsActive || other->IsInLimbo || other->Strength <= 0) {
+				continue;
+			}
+			if (other->NavCom != NULL && other->NavCom->RTTI == RTTI_CELL) {
+				Cell const nav = other->NavCom->Center_Coord().As_Cell();
+				reserved.push_back(DropLZ::CellCoord{ nav.X, nav.Y });
+			} else if (other->Class->IsDropship && (other->HeightAGL == 0 || !other->Locomotion->Is_Moving())) {
+				Cell const pos = other->PositionCoord.As_Cell();
+				reserved.push_back(DropLZ::CellCoord{ pos.X, pos.Y });
+			}
+		}
+
+		auto probe = [&](int x, int y) -> DropLZ::CellStatus {
+			Cell const cell(x, y);
+			if (!Map.In_Playable_Radar(cell)) {
+				return(DropLZ::CELL_IMPASSABLE);
+			}
+			CellClass const & cptr = Map[cell];
+			if (cptr.Cell_Building() != NULL ||
+				!cptr.Is_Clear_To_Move(SPEED_TRACK, true, true) ||
+				!cptr.Is_Clear_To_Move(SPEED_WINGED, true, true)) {
+				return(DropLZ::CELL_IMPASSABLE);
+			}
+			if (cptr.Cell_Object() != NULL) {
+				if (house == NULL) {
+					return(DropLZ::CELL_IMPASSABLE);
+				}
+				bool has_ally = false;
+				for (ObjectClass const * occ = cptr.Cell_Occupier(); occ != NULL; occ = occ->Next) {
+					if (occ == ignore) continue;
+					if (occ->Is_Foot() && occ->RTTI != RTTI_AIRCRAFT && house->Is_Ally(occ)) {
+						has_ally = true;
+					} else {
+						return(DropLZ::CELL_IMPASSABLE);
 					}
-					for (int index = 0; index < Aircraft.Count() && clear; index++) {
-						clear = Aircraft[index]->NavCom != &Map[cell];
+				}
+				return(has_ally ? DropLZ::CELL_FRIENDLY_FOOT_ONLY : DropLZ::CELL_IMPASSABLE);
+			}
+			if (!cptr.Is_Clear_To_Move(SPEED_TRACK, false, false) || !cptr.Is_Clear_To_Move(SPEED_WINGED, false, false)) {
+				return(DropLZ::CELL_IMPASSABLE);
+			}
+			for (int ny = -1; ny <= 1; ny++) {
+				for (int nx = -1; nx <= 1; nx++) {
+					if (nx == 0 && ny == 0) continue;
+					Cell const adj(cell.X + nx, cell.Y + ny);
+					if (Map.In_Playable_Radar(adj) &&
+						(Map[adj].Is_Clear_To_Move(SPEED_TRACK, false, false) || Map[adj].Is_Clear_To_Move(SPEED_FOOT, false, false))) {
+						return(DropLZ::CELL_OPEN_WITH_EXIT);
 					}
-					if (clear) return(cell);
 				}
 			}
+			return(DropLZ::CELL_OPEN_NO_EXIT);
+		};
+
+		DropLZ::CellCoord picked{};
+		if (DropLZ::Find_Best_LZ(DropLZ::CellCoord{ want.X, want.Y }, reserved, DropLZ::MAX_SEARCH_RADIUS, house != NULL, probe, picked)) {
+			return(Cell(picked.X, picked.Y));
 		}
 		return(want);
 	}
@@ -2262,7 +2312,7 @@ namespace
 				paid = Manifest_Cost(cargo[ship], house);
 			}
 			if (cargo[ship].empty()) continue;
-			Cell landing = Landing_Cell(plan.LZ, taken);
+			Cell landing = Landing_Cell(plan.LZ, taken, house);
 			taken.Add(landing);
 			if (!Launch_Dropship(house, ship_type, cargo[ship], landing)) {
 				house->Refund_Money(paid);
@@ -2405,12 +2455,13 @@ namespace
 						if (ship->Ready_To_Commence()) ship->Commence();
 					}
 				} else if (!landed && !ship->Locomotion->Is_Moving() && ship->Get_Mission() != MISSION_MOVE) {
-					// Hovering with cargo after a failed landing: steer back toward the intended drop zone.
+					// Hovering with cargo after a failed landing: steer back toward the intended drop zone
+					// while respecting sibling dropships' active landing cells.
 					Cell const anchor = (ship->ArchiveTarget != NULL)
 						? ship->ArchiveTarget->Center_Coord().As_Cell()
 						: ship->PositionCoord.As_Cell();
 					DynamicVectorClass<Cell> none;
-					Cell const landing = Landing_Cell(anchor, none);
+					Cell const landing = Landing_Cell(anchor, none, ship->House, ship);
 					ship->Assign_Mission(MISSION_MOVE);
 					ship->Assign_Destination(&Map[landing]);
 					if (ship->Ready_To_Commence()) ship->Commence();
@@ -2748,7 +2799,7 @@ namespace
 			count -= seats;
 			if (ship != NULL) {
 				DropManifestType cargo(seats, type);
-				Cell const landing = Landing_Cell(start, taken);
+				Cell const landing = Landing_Cell(start, taken, house);
 				if (Launch_Dropship(house, ship, cargo, landing)) {
 					taken.Add(landing);
 					continue;

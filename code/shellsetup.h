@@ -16,9 +16,6 @@
 // the dialog should be used instead.
 int Shell_Skirmish_Setup(void);
 
-// Routes the next Shell_Skirmish_Setup invocation into dedicated Sole Survivor setup mode.
-void Shell_Set_Sole_Survivor_Entry(bool sole_survivor);
-
 // Puts the game a match is to be played as in force: Firestorm, or Tiberian Sun alone. The
 // lobbies call this when their own choice of game changes. The list of multiplayer maps is
 // read again, since each game has its own. Returns true if anything changed.
