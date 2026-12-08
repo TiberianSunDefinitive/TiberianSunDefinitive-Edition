@@ -96,6 +96,12 @@ site_exclusions:
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
+    keys: [GodRays, GodRaysGain]
+    classification: excluded
+    reason: Benchmark harness switches that override the volumetric god-ray method and gain for comparison captures; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
     keys: [Cheats, GodProbe]
     classification: excluded
     reason: Benchmark harness switches that enable cheats and run a campaign God-mode probe in unattended runs; they are not authored settings.
@@ -1098,3 +1104,15 @@ site_exclusions:
     keys: [AllowBurrowing, AllowTiberium, Morphable, RampBase, TilesInSet]
     classification: excluded
     reason: A generated tile set takes these flags from the theatre tile set of its ground (a slope set from the theatre's ramp set, named by RampBase), whose section the catalog already holds; the section is chosen by number at run time.
+
+  - path: code/session.cpp
+    function: MultiMission::MultiMission
+    keys: [NumPlayers]
+    classification: excluded
+    reason: Peeks the map's [RandomMap] NumPlayers entry only to distinguish random-map seeds from waypoint-free maps; NumPlayers is catalogued with the map seed file.
+
+  - path: code/netshare.cpp
+    function: RandomMapWaypointCount
+    keys: [GameMode, SoleSurvivor]
+    classification: excluded
+    reason: Re-reads the map's [Basic] and [Multiplay] Sole Survivor flags during waypoint counting; both keys are catalogued under MultiMission for map packets and multiplayer maps.

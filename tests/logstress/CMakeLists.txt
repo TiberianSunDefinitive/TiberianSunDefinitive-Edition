@@ -29,3 +29,4 @@ set_target_properties(LogStress PROPERTIES
 )
 
 add_test(NAME logstress COMMAND LogStress)
+set_tests_properties(logstress PROPERTIES RUN_SERIAL TRUE)

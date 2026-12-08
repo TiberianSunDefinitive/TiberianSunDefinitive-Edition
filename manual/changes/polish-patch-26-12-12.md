@@ -39,6 +39,27 @@ targets:
   - type: system
     id: veins
     effect: changed
+  - type: key
+    id: GodRays
+    effect: added
+  - type: key
+    id: BlossomThresholdMin
+    effect: added
+  - type: key
+    id: BlossomThresholdMax
+    effect: added
+  - type: key
+    id: CrystalSelfExposure
+    effect: added
+  - type: key
+    id: SoleSurvivor
+    effect: added
+  - type: key
+    id: GameMode
+    effect: added
+  - type: key
+    id: WaypointFree
+    effect: added
 ---
 
 Comprehensive final polish update covering 34 visual, simulation, HUD, audio, Sole Survivor, terrain, and lighting fixes plus configurable volumetric God Rays across all weather scenarios:

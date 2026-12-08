@@ -3680,7 +3680,7 @@ BehavesLike:
       source: code/ptype.cpp
       guard: null
     level: ParticleTypeClass
-  - applies_to: &id024
+  - applies_to: &id026
     - ParticleSystemType
     file: rules.ini
     section:
@@ -3886,6 +3886,42 @@ BlockagePathDelay:
       applies_to: *id013
     precedence: accepted under more than one entry heading; the last one the engine reads wins
     level: RulesClass
+BlossomThresholdMax:
+  key: BlossomThresholdMax
+  scopes:
+  - applies_to:
+    - Tiberium flora
+    file: rules.ini
+    section:
+      kind: literal
+      name: TiberiumFlora
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '12000'
+      declared_in: TiberiumFlora
+      member: null
+      source: code/tibflora.cpp
+      guard: null
+    level: TiberiumFlora
+BlossomThresholdMin:
+  key: BlossomThresholdMin
+  scopes:
+  - applies_to:
+    - Tiberium flora
+    file: rules.ini
+    section:
+      kind: literal
+      name: TiberiumFlora
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '4800'
+      declared_in: TiberiumFlora
+      member: null
+      source: code/tibflora.cpp
+      guard: null
+    level: TiberiumFlora
 BlowupSound:
   key: BlowupSound
   scopes:
@@ -7792,6 +7828,24 @@ CrystalSeedChance:
       source: code/tibflora.cpp
       guard: null
     level: TiberiumFlora
+CrystalSelfExposure:
+  key: CrystalSelfExposure
+  scopes:
+  - applies_to:
+    - Tiberium flora
+    file: rules.ini
+    section:
+      kind: literal
+      name: TiberiumFlora
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '36'
+      declared_in: TiberiumFlora
+      member: null
+      source: code/tibflora.cpp
+      guard: null
+    level: TiberiumFlora
 CrystalThresholdMax:
   key: CrystalThresholdMax
   scopes:
@@ -7804,7 +7858,7 @@ CrystalThresholdMax:
     value_type: integer
     status: generated
     _provenance:
-      default_candidate: '90000'
+      default_candidate: '9600'
       declared_in: TiberiumFlora
       member: null
       source: code/tibflora.cpp
@@ -7822,7 +7876,7 @@ CrystalThresholdMin:
     value_type: integer
     status: generated
     _provenance:
-      default_candidate: '30000'
+      default_candidate: '3600'
       declared_in: TiberiumFlora
       member: null
       source: code/tibflora.cpp
@@ -12712,6 +12766,51 @@ GameForming:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+GameMode:
+  key: GameMode
+  scopes:
+  - applies_to:
+    - map packets
+    file: scenario packet (.pkt)
+    section:
+      kind: identifier
+      source: multiplayer-map
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: ''
+      declared_in: MultiMission
+      member: null
+      source: code/session.cpp
+      guard: null
+    level: MultiMission
+  - applies_to: &id024
+    - multiplayer maps
+    file: map file (.mpr)
+    section: &id025
+      kind: literal
+      name: Multiplay
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: ''
+      declared_in: MultiMission
+      member: null
+      source: code/session.cpp
+      guard: null
+    read_from:
+    - file: map file (.mpr)
+      section:
+        kind: literal
+        name: Basic
+      value_type: string
+      applies_to: *id024
+    - file: map file (.mpr)
+      section: *id025
+      value_type: string
+      applies_to: *id024
+    precedence: accepted under more than one entry heading; the last one the engine reads wins
+    level: MultiMission
 GameSort:
   key: GameSort
   scopes:
@@ -13031,6 +13130,24 @@ GenericClick:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+GodRays:
+  key: GodRays
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: Beams
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 GrantedVeterancyCap:
   key: GrantedVeterancyCap
   scopes:
@@ -14283,7 +14400,7 @@ High:
 HoldsWhat:
   key: HoldsWhat
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -15688,7 +15805,7 @@ InfestThresholdMax:
     value_type: integer
     status: generated
     _provenance:
-      default_candidate: '54000'
+      default_candidate: '4800'
       declared_in: TiberiumFlora
       member: null
       source: code/tibflora.cpp
@@ -15706,7 +15823,7 @@ InfestThresholdMin:
     value_type: integer
     status: generated
     _provenance:
-      default_candidate: '18000'
+      default_candidate: '1800'
       declared_in: TiberiumFlora
       member: null
       source: code/tibflora.cpp
@@ -17410,7 +17527,7 @@ LargeVisceroid:
 Laser:
   key: Laser
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -17427,7 +17544,7 @@ Laser:
 LaserColor:
   key: LaserColor
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -17749,7 +17866,7 @@ LevelChoices:
 Lifetime:
   key: Lifetime
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -17834,7 +17951,7 @@ LightRedTint:
 LightSize:
   key: LightSize
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -19118,7 +19235,7 @@ MinSample:
     value_type: integer
     status: generated
     _provenance:
-      default_candidate: '12'
+      default_candidate: '3'
       declared_in: TiberiumFlora
       member: null
       source: code/tibflora.cpp
@@ -19514,7 +19631,7 @@ MovementLineThick:
 MovementPerturbationCoefficient:
   key: MovementPerturbationCoefficient
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -20096,7 +20213,7 @@ NewTheater:
     level: ObjectTypeClass
   - applies_to: *id005
     file: art.ini
-    section: &id025
+    section: &id027
       kind: identifier
       source: object-type
     value_type: boolean
@@ -20115,7 +20232,7 @@ NewTheater:
       value_type: boolean
       applies_to: *id005
     - file: art.ini
-      section: *id025
+      section: *id027
       value_type: boolean
       applies_to: *id005
     precedence: accepted under more than one entry heading; the last one the engine reads wins
@@ -20896,7 +21013,7 @@ OnTransOnly:
 OneFrameLight:
   key: OneFrameLight
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -21211,7 +21328,7 @@ Particle:
 ParticleCap:
   key: ParticleCap
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -21228,7 +21345,7 @@ ParticleCap:
 ParticlesPerCoord:
   key: ParticlesPerCoord
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -22049,7 +22166,7 @@ PoseDir:
 PositionPerturbationCoefficient:
   key: PositionPerturbationCoefficient
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -22517,10 +22634,10 @@ PrerequisiteTech:
 PreserveGlideOnFire:
   key: PreserveGlideOnFire
   scopes:
-  - applies_to: &id026
+  - applies_to: &id028
     - global rules
     file: rules.ini
-    section: &id027
+    section: &id029
       kind: literal
       name: JumpjetControls
     value_type: boolean
@@ -22537,17 +22654,17 @@ PreserveGlideOnFire:
         kind: literal
         name: Hover
       value_type: boolean
-      applies_to: *id026
+      applies_to: *id028
     - file: rules.ini
       section:
         kind: literal
         name: General
       value_type: boolean
-      applies_to: *id026
+      applies_to: *id028
     - file: rules.ini
-      section: *id027
+      section: *id029
       value_type: boolean
-      applies_to: *id026
+      applies_to: *id028
     precedence: accepted under more than one entry heading; the last one the engine reads wins
     level: RulesClass
 Preset:
@@ -26761,7 +26878,7 @@ SlopeSetPieces2:
 Slowdown:
   key: Slowdown
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -26931,6 +27048,51 @@ SnowOccupationBits:
       source: code/terrtype.cpp
       guard: null
     level: TerrainTypeClass
+SoleSurvivor:
+  key: SoleSurvivor
+  scopes:
+  - applies_to:
+    - map packets
+    file: scenario packet (.pkt)
+    section:
+      kind: identifier
+      source: multiplayer-map
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: MultiMission
+      member: null
+      source: code/session.cpp
+      guard: null
+    level: MultiMission
+  - applies_to: &id030
+    - multiplayer maps
+    file: map file (.mpr)
+    section: &id031
+      kind: literal
+      name: Multiplay
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: MultiMission
+      member: null
+      source: code/session.cpp
+      guard: null
+    read_from:
+    - file: map file (.mpr)
+      section:
+        kind: literal
+        name: Basic
+      value_type: boolean
+      applies_to: *id030
+    - file: map file (.mpr)
+      section: *id031
+      value_type: boolean
+      applies_to: *id030
+    precedence: accepted under more than one entry heading; the last one the engine reads wins
+    level: MultiMission
 SoloCrateMoney:
   key: SoloCrateMoney
   scopes:
@@ -27005,7 +27167,7 @@ Soylent:
 SparkSpawnFrames:
   key: SparkSpawnFrames
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -27070,7 +27232,7 @@ SpawnCount:
 SpawnCutoff:
   key: SpawnCutoff
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -27087,7 +27249,7 @@ SpawnCutoff:
 SpawnDirection:
   key: SpawnDirection
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -27104,7 +27266,7 @@ SpawnDirection:
 SpawnFrames:
   key: SpawnFrames
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -27121,7 +27283,7 @@ SpawnFrames:
 SpawnRadius:
   key: SpawnRadius
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -27138,7 +27300,7 @@ SpawnRadius:
 SpawnSparkPercentage:
   key: SpawnSparkPercentage
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -27155,7 +27317,7 @@ SpawnSparkPercentage:
 SpawnTranslucencyCutoff:
   key: SpawnTranslucencyCutoff
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -27203,7 +27365,7 @@ Spawns:
       source: code/animtype.cpp
       guard: null
     level: AnimTypeClass
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -27882,7 +28044,7 @@ SpikeSpacing:
 SpiralDeltaPerCoord:
   key: SpiralDeltaPerCoord
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -27899,7 +28061,7 @@ SpiralDeltaPerCoord:
 SpiralRadius:
   key: SpiralRadius
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -28312,10 +28474,10 @@ StartCreditsCap:
       source: code/gamemode.cpp
       guard: null
     level: OrbitalDrop
-  - applies_to: &id028
+  - applies_to: &id032
     - game modes
     file: rules.ini
-    section: &id029
+    section: &id033
       kind: literal
       name: HordeDefence
     value_type: integer
@@ -28332,11 +28494,11 @@ StartCreditsCap:
         kind: literal
         name: OrbitalDrop
       value_type: integer
-      applies_to: *id028
+      applies_to: *id032
     - file: rules.ini
-      section: *id029
+      section: *id033
       value_type: integer
-      applies_to: *id028
+      applies_to: *id032
     precedence: accepted under more than one entry heading; the last one the engine reads wins
     level: GameModes
 StartDeathFrame:
@@ -30350,7 +30512,7 @@ Theater:
     level: ObjectTypeClass
   - applies_to: *id005
     file: art.ini
-    section: &id030
+    section: &id034
       kind: identifier
       source: object-type
     value_type: boolean
@@ -30369,7 +30531,7 @@ Theater:
       value_type: boolean
       applies_to: *id005
     - file: art.ini
-      section: *id030
+      section: *id034
       value_type: boolean
       applies_to: *id005
     precedence: accepted under more than one entry heading; the last one the engine reads wins
@@ -33263,7 +33425,7 @@ Velocity:
 VelocityPerturbationCoefficient:
   key: VelocityPerturbationCoefficient
   scopes:
-  - applies_to: *id024
+  - applies_to: *id026
     file: rules.ini
     section:
       kind: identifier
@@ -34532,6 +34694,24 @@ WaypointAnimationSpeed:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+WaypointFree:
+  key: WaypointFree
+  scopes:
+  - applies_to:
+    - map packets
+    file: scenario packet (.pkt)
+    section:
+      kind: identifier
+      source: multiplayer-map
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: MultiMission
+      member: null
+      source: code/session.cpp
+      guard: null
+    level: MultiMission
 WeaponType:
   key: WeaponType
   scopes:

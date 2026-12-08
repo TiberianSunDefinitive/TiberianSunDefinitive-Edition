@@ -115,7 +115,10 @@ jobs:
         working-directory: manual/site
 
       - name: Build publish artifact from production dependencies
-        run: npm run build
+        shell: bash
+        run: |
+          rm -rf dist .astro
+          npm run build
         working-directory: manual/site
 
       - name: Verify publish artifact
