@@ -1,5 +1,5 @@
 ---
-title: Release 26.12.12 visual, gameplay, HUD, audio, Sole Survivor, and volumetric god rays polish
+title: Release 26.12.12 visual, gameplay, HUD, audio, and Sole Survivor polish
 category: feature
 release: 26.12.12
 targets:
@@ -40,9 +40,6 @@ targets:
     id: veins
     effect: changed
   - type: key
-    id: GodRays
-    effect: added
-  - type: key
     id: BlossomThresholdMin
     effect: added
   - type: key
@@ -62,9 +59,8 @@ targets:
     effect: added
 ---
 
-Comprehensive final polish update covering 34 visual, simulation, HUD, audio, Sole Survivor, terrain, and lighting fixes plus configurable volumetric God Rays across all weather scenarios:
+Comprehensive final polish update covering visual, simulation, HUD, audio, Sole Survivor, terrain, and lighting fixes:
 
-- **Volumetric God Rays (`options.h`, `options.cpp`, `shellsetup.cpp`, `tactical.cpp`, `gpulight.cpp`, `fs_hdrbloom.sc`)**: Adds **Options → Video → World and Effects → God rays** (`On` / `Off`, persisted in `[Video] GodRays`). Renders world-locked, occluder-anchored volumetric light shafts across cliffs and tall structures in all weather scenarios (clear, twilight, moonlight, overcast, rain, snow/blizzard, dust, ion storms, and lightning flashes).
 - **Simulation, Gameplay & Pathing (`wheel.cpp`, `wheelturn.h`, `tibflora.cpp`, `super.cpp`, `building.cpp`, `ion.cpp`, `aircraft.cpp`, `fly.cpp`, `droplz.h`, `gamemode.cpp`, `savestamps.h`, `session.cpp`)**: Restores stock wheeled cruising speed with `19/12` sub-lepton accumulation; suppresses enemy superweapon audio/watch alerts for mutual allies; accelerates Tiberium flora mutation (matching `EXPAND99.MIX` `YRPARITY.INI`) with a Riparius blossom stage; makes Seed Tiberium deliver three strictly collinear bombs (`-2.5, 0, +2.5` cells); preserves damage flames and damaged upgrade animations when attaching structure upgrades; enforces the Skirmish/MP `Ion Storms` Off setting across cycles, mutated maps, triggers, and save/load (`SaveStamps::Ion_Storms_Option = 0x000245`); and resolves Orbital Drop dropship LZ contention, airborne climb-and-drop bobbing, overhead false-blocking, and scatter/unload stalls.
 - **Audio, Voices & Deployed Vehicles (`deployedvehicle.h`, `voc.cpp`, `ambience.cpp`, `unitchatter.cpp`, `watersplash.h`, `hud.cpp`)**: Deployed vehicles (`Tick Tank`, `Artillery`, `Mobile Sensor Array`) keep vehicle selection/order voices and vehicle cameos; water/shore impacts play distinct splash sounds; and ambient lifeform sounds (`Visceroid`, `Tiberium Fiend`, `Floater`) play reliably independent of `Options.IsAmbient` on the Effects bus with DirectSound fallback while keeping shroud/earshot/herd throttling.
 - **v2 HUD, Menus, Cutscenes, Compatibility & Firestorm Map (`hud.cpp`, `shelldraw.cpp`, `unitind.cpp`, `shelldialogs.cpp`, `shellmapsel.cpp`, `renderinterp.cpp`, `conquer.cpp`, `sun.manifest`, `overlayhost.cpp`, `overlaystate.h`)**: Restores 1× world-space pip sizing and compact ammo dots; prevents `NOD`/`OBS` brand header and support-power `READY`/hotkey text cropping while keeping long clock weather captions legible; removes Escape-menu zoom snap, `RenderInterp` pause jump, and `WM_PAINT` flicker; adds active Firestorm drain countdown and amber icon state; adds `DELETE` with confirmation to Archives/Load/Save; plays in-mission cutscenes at capped native resolution with smoothly spinning 2D `GDI.PNG`/`NOD.PNG` faction emblems over a perspective wireframe grid at transmission end; declares modern Windows `<supportedOS>` manifest support and automatically clears obsolete per-user `16BITCOLOR`/`8And16BitTimedPriSync` compatibility shims; and corrects all 18 Firestorm campaign map locations, callout clamps, and `CAMPAIGNMAP.TXT` territories.

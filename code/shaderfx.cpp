@@ -211,6 +211,14 @@ float Depth(Coord const & c, float bias = 2.0f)
 }
 
 
+// Projectiles match BulletClass::Draw_It's -30 ZAdjust so shots, tracers, and missiles clear
+// flat building pads/ramps while still occluding behind taller foreground structures.
+float Projectile_Depth(Coord const & c, float extra_bias = 0.0f)
+{
+	return -static_cast<float>(Tactical::Z_Lepton_To_Pixel(c.Z)) - 30.0f - extra_bias;
+}
+
+
 /*
  * Depth offset for a shape lying on the ground or water surface at a point: calibrated against
  * the terrain pass's own depth at that cell (GpuTerrain_Ground_Depth, read-only), so the shape
@@ -1681,7 +1689,7 @@ void Draw_Bullet_Trails(float now, float alpha)
 			p.P[2] = ballistic ? 0.52f : 0.65f;
 			p.P[3] = chem ? 0.0f : (ballistic ? 0.58f : 0.72f) * hot_k;
 			p.Upright = true;
-			GpuCfx_Box(p, px + 0.5f, py + 0.5f, p.P[0], p.P[0] * 0.85f, Depth(sc, 8.0f));
+			GpuCfx_Box(p, px + 0.5f, py + 0.5f, p.P[0], p.P[0] * 0.85f, Projectile_Depth(sc, -6.0f));
 			_Puffs++;
 		}
 
@@ -1727,7 +1735,7 @@ void Draw_Bullet_Trails(float now, float alpha)
 		Project(live_head, hx, hy);
 		float ax = 0.0f, ay = 1.0f;
 		Compute_Trail_Aft_Vector(rt, live_head, hx, hy, ax, ay);
-		float const z = Depth(live_head, 12.0f);
+		float const z = Projectile_Depth(live_head, 0.0f);
 
 		// 1. Sleek steel casing aligned along velocity.
 		GpuCfxShape body;
@@ -1760,7 +1768,7 @@ void Draw_Bullet_Trails(float now, float alpha)
 			GpuCfx_Line(glint,
 				hx + ax * 0.5f, hy + ay * 0.5f,
 				hx - ax * (spec.BodyLenPx * 0.85f), hy - ay * (spec.BodyLenPx * 0.85f),
-				2.0f, 0.5f, z + 1.0f, z + 1.0f);
+				2.0f, 0.5f, z - 1.0f, z - 1.0f);
 			_Tracers++;
 		}
 
@@ -1892,7 +1900,7 @@ void Draw_Plasma(float now, float alpha)
 		s.P[0] = LB::PLASMA_TAIL_PX;
 		s.P[1] = LB::PLASMA_HEAD_PX * (blast ? 1.45f : 1.08f);
 		// Local y runs backwards from the head along the flight path.
-		GpuCfx_Oriented(s, hx, hy, dx, dy, -s.P[1] * 2.5f, LB::PLASMA_TAIL_PX + s.P[1], s.P[1] * 2.5f, Depth(at, 8.0f), Depth(at, 8.0f));
+		GpuCfx_Oriented(s, hx, hy, dx, dy, -s.P[1] * 2.5f, LB::PLASMA_TAIL_PX + s.P[1], s.P[1] * 2.5f, Projectile_Depth(at, 0.0f), Projectile_Depth(at, 0.0f));
 		_Beams++;
 	}
 }
@@ -1934,7 +1942,7 @@ void Draw_Bullet_Shards(float now, float alpha)
 			dx = 0.0f;
 			dy = 1.0f;
 		}
-		float const z = Depth(at, 10.0f);
+		float const z = Projectile_Depth(at, 0.0f);
 		unsigned const id = static_cast<unsigned>(b->ID);
 
 		GpuCfxShape shard;
@@ -2133,7 +2141,7 @@ void Draw_Shot(Shot & s, float now, float alpha, float wind_x, float wind_y)
 			fl.P[0] = len * grow * (0.75f + 0.25f * f);
 			fl.P[1] = w * grow;
 			fl.P[2] = 0.0f;
-			float const z = Depth(s.Muzzle, 6.0f);
+			float const z = Projectile_Depth(s.Muzzle, 0.0f);
 			GpuCfx_Oriented(fl, mx, my, dx, dy, -fl.P[1] * 1.1f, fl.P[0] + 2.0f, fl.P[1] * 2.6f, z, z);
 			_Flashes++;
 			bool const gun = s.Class == SHOT_CANNON || s.Class == SHOT_LOB;
@@ -2200,8 +2208,12 @@ void Draw_Shot(Shot & s, float now, float alpha, float wind_x, float wind_y)
 			tr.B = 0.55f;
 			tr.A = s.Tracer * fade;
 			tr.P[1] = tracer_w;
-			float const z = Depth(head, 8.0f);
-			GpuCfx_Line(tr, hx - ux * back, hy - uy * back, hx, hy, tracer_w + 2.5f, 1.0f, z, z);
+			float const t_head = std::min(travel / dist, 1.0f);
+			float const frac_back = std::clamp(back / std::max(ul, 1.0f), 0.0f, t_head);
+			Coord const tail = Lerp(s.Muzzle, target, t_head - frac_back);
+			float const z_tail = Projectile_Depth(tail, 0.0f);
+			float const z_head = Projectile_Depth(head, 0.0f);
+			GpuCfx_Line(tr, hx - ux * back, hy - uy * back, hx, hy, tracer_w + 2.5f, 1.0f, z_tail, z_head);
 			_Tracers++;
 		}
 	}

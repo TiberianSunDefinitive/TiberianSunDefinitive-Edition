@@ -10113,8 +10113,8 @@ void Tx_Load_End_Logo(void)
 
 /// <summary>
 /// Draws the end-of-transmission screen into _TxMovieRect on _TxGadget.Image: dark CRT background,
-/// faction-colored perspective wireframe grid, the player's faction PNG emblem spinning smoothly
-/// in 2D around the vertical axis with exact area-box filtering, and CRT scanlines when
+/// animated faction-colored perspective wireframe grid scrolling toward the viewer, the player's
+/// faction PNG emblem held steady and crisp with exact area-box filtering, and CRT scanlines when
 /// Options.MenuScanlines is enabled.
 /// </summary>
 void Tx_Draw_End_Logo(unsigned now)
@@ -10136,51 +10136,65 @@ void Tx_Draw_End_Logo(unsigned now)
 	float const cx = fw * 0.5f;
 	float const cy = fh * 0.5f;
 	float const line_w = std::max(1.0f, _Scale * 0.8f);
+	unsigned const elapsed_ms = (now >= _TxEndedAt) ? (now - _TxEndedAt) : 0u;
+	float const elapsed_s = (float)elapsed_ms * 0.001f;
 
 	_Over->Set_Transform(1.0f, 0.0f, 0.0f);
 	_Over->Set_Clip(0.0f, 0.0f, fw, fh);
 	_Over->Fill(0.0f, 0.0f, fw, fh, 0x050709);
 
-	// Subtle background technical grid.
+	// Subtle drifting background technical grid.
 	float const bg_step = std::max(24.0f, fh / 10.0f);
-	for (float gx = fmodf(cx, bg_step); gx < fw; gx += bg_step) {
-		_Over->Line(gx, 0.0f, gx, fh, line_w, grid_col, 24);
+	float const drift_x = fmodf(elapsed_s * 10.0f, bg_step);
+	for (float gx = fmodf(cx + drift_x, bg_step); gx < fw; gx += bg_step) {
+		_Over->Line(gx, 0.0f, gx, fh, line_w, grid_col, 22);
 	}
 	for (float gy = fmodf(cy, bg_step); gy < fh; gy += bg_step) {
-		_Over->Line(0.0f, gy, fw, gy, line_w, grid_col, 24);
+		_Over->Line(0.0f, gy, fw, gy, line_w, grid_col, 22);
 	}
 
-	// Perspective wireframe floor & ceiling planes converging toward center horizon.
+	// Perspective wireframe floor & ceiling planes converging toward center horizon,
+	// with horizontal depth lines scrolling smoothly forward.
 	int const rays = 12;
+	float const ray_shift = sinf(elapsed_s * 0.55f) * 0.025f;
 	for (int i = -rays; i <= rays; i++) {
-		float const t = (float)i / (float)rays;
+		float const t = (float)i / (float)rays + ray_shift;
 		float const far_x = cx + t * fw * 0.22f;
 		float const near_x = cx + t * fw * 1.15f;
 		_Over->Line(far_x, cy, near_x, fh, line_w, grid_col, 68);
 		_Over->Line(far_x, cy, near_x, 0.0f, line_w, grid_col, 48);
 	}
 	int const depths = 7;
-	for (int d = 1; d <= depths; d++) {
-		float const f = (float)d / (float)depths;
+	float const scroll_phase = fmodf(elapsed_s * 0.65f, 1.0f);
+	for (int d = 0; d < depths; d++) {
+		float const f = ((float)d + scroll_phase) / (float)depths;
 		float const q = f * f;
-		int const a_floor = 40 + (int)(60.0f * f);
-		int const a_ceil = 28 + (int)(44.0f * f);
+		float const fade_in = std::min(1.0f, f * 4.0f);
+		int const a_floor = (int)((32.0f + 72.0f * f) * fade_in);
+		int const a_ceil = (int)((22.0f + 50.0f * f) * fade_in);
 		_Over->Line(0.0f, cy + q * (fh - cy), fw, cy + q * (fh - cy), line_w, grid_col, a_floor);
 		_Over->Line(0.0f, cy - q * cy, fw, cy - q * cy, line_w, grid_col, a_ceil);
 	}
-	// Horizon accent line and corner reticle ticks.
-	_Over->Line(0.0f, cy, fw, cy, std::max(1.0f, line_w * 1.4f), grid_col, 115);
+	// Subtle vertical telemetry sweep across the grid behind the steady emblem.
+	float const sweep_y = fmodf(elapsed_s * fh * 0.22f, fh);
+	_Over->Fill(0.0f, sweep_y - 3.0f, fw, 6.0f, grid_col, 16);
+	_Over->Line(0.0f, sweep_y, fw, sweep_y, std::max(1.0f, line_w), grid_col, 42);
+
+	// Horizon accent line and pulsing corner reticle ticks.
+	float const pulse = 0.85f + 0.15f * sinf(elapsed_s * 2.4f);
+	_Over->Line(0.0f, cy, fw, cy, std::max(1.0f, line_w * 1.4f), grid_col, (int)(118.0f * pulse));
 	float const m = std::max(10.0f, std::min(fw, fh) * 0.04f);
 	float const tick = std::max(16.0f, std::min(fw, fh) * 0.07f);
 	float const tw = std::max(1.5f, line_w * 1.6f);
-	_Over->Line(m, m, m + tick, m, tw, grid_col, 150);
-	_Over->Line(m, m, m, m + tick, tw, grid_col, 150);
-	_Over->Line(fw - m - tick, m, fw - m, m, tw, grid_col, 150);
-	_Over->Line(fw - m, m, fw - m, m + tick, tw, grid_col, 150);
-	_Over->Line(m, fh - m, m + tick, fh - m, tw, grid_col, 150);
-	_Over->Line(m, fh - m - tick, m, fh - m, tw, grid_col, 150);
-	_Over->Line(fw - m - tick, fh - m, fw - m, fh - m, tw, grid_col, 150);
-	_Over->Line(fw - m, fh - m - tick, fw - m, fh - m, tw, grid_col, 150);
+	int const ta = (int)(155.0f * pulse);
+	_Over->Line(m, m, m + tick, m, tw, grid_col, ta);
+	_Over->Line(m, m, m, m + tick, tw, grid_col, ta);
+	_Over->Line(fw - m - tick, m, fw - m, m, tw, grid_col, ta);
+	_Over->Line(fw - m, m, fw - m, m + tick, tw, grid_col, ta);
+	_Over->Line(m, fh - m, m + tick, fh - m, tw, grid_col, ta);
+	_Over->Line(m, fh - m - tick, m, fh - m, tw, grid_col, ta);
+	_Over->Line(fw - m - tick, fh - m, fw - m, fh - m, tw, grid_col, ta);
+	_Over->Line(fw - m, fh - m - tick, fw - m, fh - m, tw, grid_col, ta);
 
 	// Fallback static vector glyph when the Shell PNG is unavailable.
 	if (_TxLogo.Prefix.empty()) {
@@ -10200,20 +10214,12 @@ void Tx_Draw_End_Logo(unsigned now)
 		int const deststride = image->Stride();
 		bool const is565 = Shell_Surface_Is_565();
 
-		// Pure 2D orthographic Y-axis spin with exact premultiplied area-box resampling:
-		// smooth across every angle (0..360 deg), zero perspective singularities, zero slice ghosting,
-		// and continuous wraparound.
+		// Steady, centered faction PNG with exact premultiplied area-box resampling.
 		if (!_TxLogo.Prefix.empty() && _TxLogo.Width > 0 && _TxLogo.Height > 0) {
 			int const sw = _TxLogo.Width;
 			int const sh = _TxLogo.Height;
 			size_t const pstride = (size_t)(sw + 1) * 4u;
 			float const * pref = _TxLogo.Prefix.data();
-
-			static unsigned const SPIN_PERIOD_MS = 2600u;
-			unsigned const elapsed_ms = (now >= _TxEndedAt) ? (now - _TxEndedAt) : 0u;
-			float const theta = (float)(elapsed_ms % SPIN_PERIOD_MS) * (6.28318530718f / (float)SPIN_PERIOD_MS);
-			float const cos_t = cosf(theta);
-			float const scale_x = fabsf(cos_t);
 
 			float draw_h = fh * 0.58f;
 			float draw_w = draw_h * (float)sw / (float)sh;
@@ -10223,103 +10229,96 @@ void Tx_Draw_End_Logo(unsigned now)
 			}
 			float const half_w = std::max(8.0f, draw_w * 0.5f);
 			float const half_h = std::max(8.0f, draw_h * 0.5f);
-			float const cur_hw = half_w * scale_x;
 
-			if (cur_hw > 1.0e-4f) {
-				float const x_left = cx - cur_hw;
-				float const x_right = cx + cur_hw;
-				float const y_top = cy - half_h;
-				float const y_bot = cy + half_h;
-				int const px0 = std::clamp((int)floorf(x_left), 0, outw - 1);
-				int const px1 = std::clamp((int)ceilf(x_right) - 1, 0, outw - 1);
-				int const py0 = std::clamp((int)floorf(y_top), 0, outh - 1);
-				int const py1 = std::clamp((int)ceilf(y_bot) - 1, 0, outh - 1);
-				float const inv_2hw = 1.0f / (2.0f * cur_hw);
-				float const inv_2hh = 1.0f / (2.0f * half_h);
-				float const shade = 0.78f + 0.22f * cos_t * cos_t;
+			float const x_left = cx - half_w;
+			float const x_right = cx + half_w;
+			float const y_top = cy - half_h;
+			float const y_bot = cy + half_h;
+			int const px0 = std::clamp((int)floorf(x_left), 0, outw - 1);
+			int const px1 = std::clamp((int)ceilf(x_right) - 1, 0, outw - 1);
+			int const py0 = std::clamp((int)floorf(y_top), 0, outh - 1);
+			int const py1 = std::clamp((int)ceilf(y_bot) - 1, 0, outh - 1);
+			float const inv_2hw = 1.0f / (2.0f * half_w);
+			float const inv_2hh = 1.0f / (2.0f * half_h);
 
-				auto sample_prefix = [&](int sy, float u, float & r, float & g, float & b, float & a) {
-					float const clamped = std::clamp(u, 0.0f, (float)sw);
-					int const i = (int)floorf(clamped);
-					float const * rowp = pref + (size_t)sy * pstride;
-					if (i >= sw) {
-						size_t const o = (size_t)sw * 4u;
-						r = rowp[o + 0]; g = rowp[o + 1]; b = rowp[o + 2]; a = rowp[o + 3];
-						return;
+			auto sample_prefix = [&](int sy, float u, float & r, float & g, float & b, float & a) {
+				float const clamped = std::clamp(u, 0.0f, (float)sw);
+				int const i = (int)floorf(clamped);
+				float const * rowp = pref + (size_t)sy * pstride;
+				if (i >= sw) {
+					size_t const o = (size_t)sw * 4u;
+					r = rowp[o + 0]; g = rowp[o + 1]; b = rowp[o + 2]; a = rowp[o + 3];
+					return;
+				}
+				float const f = clamped - (float)i;
+				float const omf = 1.0f - f;
+				size_t const o0 = (size_t)i * 4u;
+				size_t const o1 = o0 + 4u;
+				r = rowp[o0 + 0] * omf + rowp[o1 + 0] * f;
+				g = rowp[o0 + 1] * omf + rowp[o1 + 1] * f;
+				b = rowp[o0 + 2] * omf + rowp[o1 + 2] * f;
+				a = rowp[o0 + 3] * omf + rowp[o1 + 3] * f;
+			};
+
+			for (int py = py0; py <= py1; py++) {
+				float const oy0 = std::max((float)py, y_top);
+				float const oy1 = std::min((float)(py + 1), y_bot);
+				float const cov_y = oy1 - oy0;
+				if (cov_y <= 0.0f) continue;
+
+				float const v0 = (oy0 - y_top) * inv_2hh * (float)sh;
+				float const v1 = (oy1 - y_top) * inv_2hh * (float)sh;
+				float const inv_dv = 1.0f / std::max(v1 - v0, 1.0e-6f);
+				int const sy0 = std::clamp((int)floorf(v0), 0, sh - 1);
+				int const sy1 = std::clamp((int)ceilf(v1) - 1, 0, sh - 1);
+
+				uint16_t * row = (uint16_t *)(dest + (size_t)(_TxMovieRect.Y + py) * deststride) + _TxMovieRect.X;
+				for (int px = px0; px <= px1; px++) {
+					float const ox0 = std::max((float)px, x_left);
+					float const ox1 = std::min((float)(px + 1), x_right);
+					float const cov_x = ox1 - ox0;
+					if (cov_x <= 0.0f) continue;
+
+					float const u0 = (ox0 - x_left) * inv_2hw * (float)sw;
+					float const u1 = (ox1 - x_left) * inv_2hw * (float)sw;
+					float const inv_du = 1.0f / std::max(u1 - u0, 1.0e-6f);
+
+					float ar = 0.0f, ag = 0.0f, ab = 0.0f, aa = 0.0f;
+					for (int sy = sy0; sy <= sy1; sy++) {
+						float const wv = (std::min(v1, (float)(sy + 1)) - std::max(v0, (float)sy)) * inv_dv;
+						if (wv <= 0.0f) continue;
+						float r0, g0, b0, a0, r1, g1, b1, a1;
+						sample_prefix(sy, u0, r0, g0, b0, a0);
+						sample_prefix(sy, u1, r1, g1, b1, a1);
+						float const k = inv_du * wv;
+						ar += (r1 - r0) * k;
+						ag += (g1 - g0) * k;
+						ab += (b1 - b0) * k;
+						aa += (a1 - a0) * k;
 					}
-					float const f = clamped - (float)i;
-					float const omf = 1.0f - f;
-					size_t const o0 = (size_t)i * 4u;
-					size_t const o1 = o0 + 4u;
-					r = rowp[o0 + 0] * omf + rowp[o1 + 0] * f;
-					g = rowp[o0 + 1] * omf + rowp[o1 + 1] * f;
-					b = rowp[o0 + 2] * omf + rowp[o1 + 2] * f;
-					a = rowp[o0 + 3] * omf + rowp[o1 + 3] * f;
-				};
 
-				for (int py = py0; py <= py1; py++) {
-					float const oy0 = std::max((float)py, y_top);
-					float const oy1 = std::min((float)(py + 1), y_bot);
-					float const cov_y = oy1 - oy0;
-					if (cov_y <= 0.0f) continue;
+					float const cov = cov_x * cov_y;
+					float const pa = std::clamp(aa * cov, 0.0f, 1.0f);
+					unsigned const a = (unsigned)(pa * 255.0f + 0.5f);
+					if (a == 0u) continue;
 
-					float const v0 = (oy0 - y_top) * inv_2hh * (float)sh;
-					float const v1 = (oy1 - y_top) * inv_2hh * (float)sh;
-					float const inv_dv = 1.0f / std::max(v1 - v0, 1.0e-6f);
-					int const sy0 = std::clamp((int)floorf(v0), 0, sh - 1);
-					int const sy1 = std::clamp((int)ceilf(v1) - 1, 0, sh - 1);
-
-					uint16_t * row = (uint16_t *)(dest + (size_t)(_TxMovieRect.Y + py) * deststride) + _TxMovieRect.X;
-					for (int px = px0; px <= px1; px++) {
-						float const ox0 = std::max((float)px, x_left);
-						float const ox1 = std::min((float)(px + 1), x_right);
-						float const cov_x = ox1 - ox0;
-						if (cov_x <= 0.0f) continue;
-
-						float const t0 = (ox0 - x_left) * inv_2hw;
-						float const t1 = (ox1 - x_left) * inv_2hw;
-						float const u0 = (cos_t >= 0.0f) ? (t0 * (float)sw) : ((1.0f - t1) * (float)sw);
-						float const u1 = (cos_t >= 0.0f) ? (t1 * (float)sw) : ((1.0f - t0) * (float)sw);
-						float const inv_du = 1.0f / std::max(u1 - u0, 1.0e-6f);
-
-						float ar = 0.0f, ag = 0.0f, ab = 0.0f, aa = 0.0f;
-						for (int sy = sy0; sy <= sy1; sy++) {
-							float const wv = (std::min(v1, (float)(sy + 1)) - std::max(v0, (float)sy)) * inv_dv;
-							if (wv <= 0.0f) continue;
-							float r0, g0, b0, a0, r1, g1, b1, a1;
-							sample_prefix(sy, u0, r0, g0, b0, a0);
-							sample_prefix(sy, u1, r1, g1, b1, a1);
-							float const k = inv_du * wv;
-							ar += (r1 - r0) * k;
-							ag += (g1 - g0) * k;
-							ab += (b1 - b0) * k;
-							aa += (a1 - a0) * k;
-						}
-
-						float const cov = cov_x * cov_y;
-						float const pa = std::clamp(aa * cov, 0.0f, 1.0f);
-						unsigned const a = (unsigned)(pa * 255.0f + 0.5f);
-						if (a == 0u) continue;
-
-						unsigned const dp = row[px];
-						unsigned dr, dg, db;
-						if (is565) {
-							dr = (dp >> 11) & 0x1Fu; dg = (dp >> 5) & 0x3Fu; db = dp & 0x1Fu;
-							dr = (dr << 3) | (dr >> 2); dg = (dg << 2) | (dg >> 4); db = (db << 3) | (db >> 2);
-						} else {
-							dr = (dp >> 10) & 0x1Fu; dg = (dp >> 5) & 0x1Fu; db = dp & 0x1Fu;
-							dr = (dr << 3) | (dr >> 2); dg = (dg << 3) | (dg >> 2); db = (db << 3) | (db >> 2);
-						}
-						unsigned const inv_a = 255u - a;
-						float const cs = cov * shade;
-						unsigned const or_ = std::min(255u, (unsigned)std::clamp((int)(ar * cs + 0.5f), 0, 255) + (dr * inv_a) / 255u);
-						unsigned const og_ = std::min(255u, (unsigned)std::clamp((int)(ag * cs + 0.5f), 0, 255) + (dg * inv_a) / 255u);
-						unsigned const ob_ = std::min(255u, (unsigned)std::clamp((int)(ab * cs + 0.5f), 0, 255) + (db * inv_a) / 255u);
-						uint16_t const packed = is565
-							? (uint16_t)(((or_ >> 3) << 11) | ((og_ >> 2) << 5) | (ob_ >> 3))
-							: (uint16_t)(((or_ >> 3) << 10) | ((og_ >> 3) << 5) | (ob_ >> 3));
-						row[px] = packed != 0 ? packed : (uint16_t)0x0020;
+					unsigned const dp = row[px];
+					unsigned dr, dg, db;
+					if (is565) {
+						dr = (dp >> 11) & 0x1Fu; dg = (dp >> 5) & 0x3Fu; db = dp & 0x1Fu;
+						dr = (dr << 3) | (dr >> 2); dg = (dg << 2) | (dg >> 4); db = (db << 3) | (db >> 2);
+					} else {
+						dr = (dp >> 10) & 0x1Fu; dg = (dp >> 5) & 0x1Fu; db = dp & 0x1Fu;
+						dr = (dr << 3) | (dr >> 2); dg = (dg << 3) | (dg >> 2); db = (db << 3) | (db >> 2);
 					}
+					unsigned const inv_a = 255u - a;
+					unsigned const or_ = std::min(255u, (unsigned)std::clamp((int)(ar * cov + 0.5f), 0, 255) + (dr * inv_a) / 255u);
+					unsigned const og_ = std::min(255u, (unsigned)std::clamp((int)(ag * cov + 0.5f), 0, 255) + (dg * inv_a) / 255u);
+					unsigned const ob_ = std::min(255u, (unsigned)std::clamp((int)(ab * cov + 0.5f), 0, 255) + (db * inv_a) / 255u);
+					uint16_t const packed = is565
+						? (uint16_t)(((or_ >> 3) << 11) | ((og_ >> 2) << 5) | (ob_ >> 3))
+						: (uint16_t)(((or_ >> 3) << 10) | ((og_ >> 3) << 5) | (ob_ >> 3));
+					row[px] = packed != 0 ? packed : (uint16_t)0x0020;
 				}
 			}
 		}

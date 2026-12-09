@@ -1103,6 +1103,7 @@ VoxType Restored_Voice_Or(VoxType voice, VoxType fallback)
  * over the defeat lines and is never saved, so a reloaded match speaks the defeat lines.
  */
 static std::vector<bool> ResignedHouses;
+static std::vector<std::string> CustomSpeechQueue;
 
 
 void Speech_Note_Resign(HouseClass const * house)
@@ -1133,6 +1134,63 @@ bool Speech_Has_Resigned(HouseClass const * house)
 void Speech_Clear_Match(void)
 {
 	ResignedHouses.clear();
+	CustomSpeechQueue.clear();
+}
+
+
+/// <summary>
+/// Announces that a numbered human player (1..8) was defeated or resigned using the matching
+/// original stock line (00-I268..00-I282 for players 1..8 defeated; 00-I252..00-I266 resigned).
+/// Never falls back to "Player 1" for other slots or AI opponents.
+/// </summary>
+void Speak_Player_Out(int player_number, bool resigned)
+{
+	if (player_number < 1 || player_number > 8) {
+		return;
+	}
+	if (player_number == 1) {
+		VoxType const fell = resigned ? Restored_Voice_Or(VOX_PLAYER_HAS_RESIGNED, VOX_PLAYER_WAS_DEFEATED) : VOX_PLAYER_WAS_DEFEATED;
+		Speak(fell);
+		return;
+	}
+	if (Debug_Quiet || !SpeechEnabled) {
+		return;
+	}
+	bool const use_resign = resigned && Options.IsExtendedAnnouncer && Rulesets::Is_Definitive();
+	int const code = (use_resign ? 252 : 268) + (player_number - 1) * 2;
+	char stem[16];
+	snprintf(stem, sizeof(stem), "00-I%03d", code);
+	char wav[MAX_PATH];
+	char aud[MAX_PATH];
+	_makepath(wav, NULL, NULL, stem, ".WAV");
+	_makepath(aud, NULL, NULL, stem, ".AUD");
+	if (!CCFileClass(wav).Is_Available() && !CCFileClass(aud).Is_Available()) {
+		if (use_resign) {
+			snprintf(stem, sizeof(stem), "00-I%03d", 268 + (player_number - 1) * 2);
+			_makepath(wav, NULL, NULL, stem, ".WAV");
+			_makepath(aud, NULL, NULL, stem, ".AUD");
+			if (!CCFileClass(wav).Is_Available() && !CCFileClass(aud).Is_Available()) {
+				return;
+			}
+		} else {
+			return;
+		}
+	}
+	if (SpeechVolume <= 0 || !Audio_Available()) {
+		if (AccessOptions.AnnouncerCaptions) {
+			Speech_Caption_Post(stem, LooseVoiceCabal);
+		}
+		return;
+	}
+	if (CustomSpeechQueue.size() < 8) {
+		for (std::string const & queued : CustomSpeechQueue) {
+			if (queued == stem) {
+				return;
+			}
+		}
+		CustomSpeechQueue.push_back(stem);
+		Speak_AI();
+	}
 }
 
 #ifdef _DEBUG
@@ -1315,7 +1373,7 @@ void Speak_AI(void)
 {
 	if (Debug_Quiet || !Audio_Available()) return;
 
-	if ((CurrentVoice != VOX_NONE || !SpeakQueueState.Empty()) && !Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]) && SpeakTimer == 0) {
+	if ((CurrentVoice != VOX_NONE || !SpeakQueueState.Empty() || !CustomSpeechQueue.empty()) && !Audio.Is_Sample_Playing(SpeechBuffer[SpeechBufferIndex]) && SpeakTimer == 0) {
 		CurrentVoice = VOX_NONE;
 		if (!SpeakQueueState.Empty()) {
 			VoxType const next = SpeakQueueState.Pop();
@@ -1369,6 +1427,27 @@ void Speak_AI(void)
 				Audio.Play_Sample(speech, 255, SpeechVolume);
 				CurrentVoice = next;
 				Caption_Voice(next);
+			}
+		} else if (!CustomSpeechQueue.empty()) {
+			std::string const stem = CustomSpeechQueue.front();
+			CustomSpeechQueue.erase(CustomSpeechQueue.begin());
+			SpeechBufferIndex = (SpeechBufferIndex + 1) % ARRAY_SIZE(SpeechRecord);
+			SpeechRecord[SpeechBufferIndex] = VOX_NONE;
+			char name[MAX_PATH];
+			void const * speech = NULL;
+			_makepath(name, NULL, NULL, stem.c_str(), ".WAV");
+			if (Read_WAV_Into_Slot(name, SpeechBufferIndex)) {
+				speech = SpeechBuffer[SpeechBufferIndex];
+			} else {
+				_makepath(name, NULL, NULL, stem.c_str(), ".AUD");
+				if (Read_AUD_Into_Slot(name, SpeechBufferIndex)) {
+					speech = SpeechBuffer[SpeechBufferIndex];
+				}
+			}
+			if (speech != NULL) {
+				MissionTrace::Log("speech %s starts", stem.c_str());
+				Audio.Play_Sample(speech, 255, SpeechVolume);
+				Speech_Caption_Post(stem.c_str(), LooseVoiceCabal);
 			}
 		}
 	}

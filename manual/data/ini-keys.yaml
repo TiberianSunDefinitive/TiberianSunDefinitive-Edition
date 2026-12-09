@@ -13130,24 +13130,6 @@ GenericClick:
       source: code/rules.cpp
       guard: null
     level: RulesClass
-GodRays:
-  key: GodRays
-  scopes:
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Video
-    value_type: string
-    status: generated
-    _provenance:
-      default_candidate: 'On'
-      declared_in: OptionsClass
-      member: null
-      source: code/options.cpp
-      guard: null
-    level: OptionsClass
 GrantedVeterancyCap:
   key: GrantedVeterancyCap
   scopes:

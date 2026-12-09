@@ -3704,10 +3704,6 @@ void HouseClass::MPlayer_Defeated(void)
 	**	Set the defeat flag for this house
 	*/
 	IsDefeated = true;
-	VoxType const fell = Speech_Has_Resigned(this) ? Restored_Voice_Or(VOX_PLAYER_HAS_RESIGNED, VOX_PLAYER_WAS_DEFEATED) : VOX_PLAYER_WAS_DEFEATED;
-	if (this != PlayerPtr && !IsObserver && (Class == NULL || !Class->IsMultiplayPassive)) {
-		Speak(fell);
-	}
 
 	// The next house update takes a one-shot crate weapon away from a defeated house.
 	if (SurvivorCrates::Active()) {
@@ -3782,7 +3778,24 @@ void HouseClass::MPlayer_Defeated(void)
 
 			Session.Messages.Add_Message(NULL, 0, txt, Scheme,
 				TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
-			Speak(fell);
+			// Only announce numbered "Player N defeated/resigned" for human players (slots 1..8);
+			// AI opponents are announced via the on-screen message rather than falsely as "Player 1".
+			if (Is_Human_Player() && !IsObserver) {
+				int slot = 0;
+				for (int hi = 0; hi < Houses.Count(); hi++) {
+					HouseClass const * h = Houses[hi];
+					if (h == NULL || h->IsObserver || (h->Class != NULL && h->Class->IsMultiplayPassive)) {
+						continue;
+					}
+					if (h->Is_Human_Player()) {
+						slot++;
+						if (h == this) {
+							break;
+						}
+					}
+				}
+				Speak_Player_Out(slot, Speech_Has_Resigned(this));
+			}
 			Map.Flag_To_Redraw();
 		}
 		DebugString("MPlayer_Defeated() - Opponent %s has been defeated\n", (char const *)IniName);

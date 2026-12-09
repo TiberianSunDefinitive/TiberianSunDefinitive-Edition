@@ -4715,23 +4715,42 @@ static void Atmo_Spawn(AtmoMote & m, int layer, Atmosphere::Kind kind, float lev
 }
 
 
-/// A forked, jittering bolt of light from (x, y) down to y_end, with a wide glow under a bright core.
-static void Atmo_Bolt(unsigned seed, float x, float y, float y_end, float spread, float a, float const * halo, float const * core, float width, int depth)
+static void Weather_Harmless_Bolt(Coord const & strike, unsigned seed);
+
+
+/// Spawns render-only world-anchored harmless lightning bolts in view, using the same GPU bolt
+/// pipeline as ion storms (sans damage), so scrolling never drags bolts across the screen.
+static void Atmo_World_Bolt(Rect const & tactical_rect, unsigned seed, int bolts)
 {
-	int const segs = 9;
-	float const step = (y_end - y) / static_cast<float>(segs);
-	for (int seg = 0; seg < segs; seg++) {
-		float const jx = (Atmosphere::Unit(Atmosphere::Hash3(seed, seg, 0x43u)) - 0.5f) * spread;
-		float const nx = x + jx;
-		float const ny = y + step * (0.6f + 0.8f * Atmosphere::Unit(Atmosphere::Hash3(seed, seg, 0x44u)));
-		Wx_Streak(_WxAdd, x, y, nx, ny, width * 3.2f, 1.0f, halo[0], halo[1], halo[2], a * 0.32f);
-		Wx_Streak(_WxAdd, x, y, nx, ny, width, 1.0f, core[0], core[1], core[2], a);
-		if (depth > 0 && Atmosphere::Unit(Atmosphere::Hash3(seed, seg, 0x45u)) < 0.28f) {
-			Atmo_Bolt(seed * 31u + static_cast<unsigned>(seg) + 7u, nx, ny, ny + (y_end - ny) * 0.55f, spread * 0.9f, a * 0.7f, halo, core, width * 0.7f, depth - 1);
+	if (TacticalMap == NULL || tactical_rect.Width <= 0 || tactical_rect.Height <= 0 || bolts <= 0) {
+		return;
+	}
+	int spawned = 0;
+	for (int arc = 0; arc < bolts && spawned < bolts; arc++) {
+		for (unsigned attempt = 0; attempt < 6; attempt++) {
+			unsigned const h = Atmosphere::Hash3(seed, static_cast<unsigned>(arc * 17 + static_cast<int>(attempt)), 0x41B7u);
+			float const sx = (0.15f + 0.70f * Atmosphere::Unit(h)) * static_cast<float>(tactical_rect.Width);
+			float const row = (0.20f + 0.60f * Atmosphere::Unit(h ^ 0x9E3779B9u)) * static_cast<float>(tactical_rect.Height);
+			float wx = 0.0f;
+			float wy = 0.0f;
+			Weather_Unproject_Ground(sx, row, wx, wy);
+			if (wx < 0.0f || wy < 0.0f || static_cast<int>(wx) / CELL_LEPTON >= MAP_CELL_W || static_cast<int>(wy) / CELL_LEPTON >= MAP_CELL_H) {
+				continue;
+			}
+			Cell const cell(static_cast<int>(wx) / CELL_LEPTON, static_cast<int>(wy) / CELL_LEPTON);
+			if (!Map.Is_Valid(cell) || !Map.In_Radar(cell)) {
+				continue;
+			}
+			CellClass const & cellptr = Map[cell];
+			Coord strike(cell, cellptr.IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
+			strike.Z += LEVEL_LEPTON_H * cellptr.Height;
+			if (Map.Is_Shrouded_Apparent(strike)) {
+				continue;
+			}
+			Weather_Harmless_Bolt(strike, h);
+			spawned++;
+			break;
 		}
-		x = nx;
-		y = ny;
-		if (y >= y_end) break;
 	}
 }
 
@@ -5189,6 +5208,9 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 				for (int c = 0; c < 3; c++) {
 					_AtmoFlashRgb[c] = has_own ? own[c] : fk.Rgb[c] + (1.0f - fk.Rgb[c]) * 0.6f;
 				}
+				if (_AtmoFlashArcs || _AtmoFlashBolt) {
+					Atmo_World_Bolt(tactical_rect, roll, _AtmoFlashBolt ? 1 : 2);
+				}
 			}
 		}
 	}
@@ -5212,19 +5234,6 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 			Wx_Push(_WxAdd, x1, y0, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, _AtmoFlashRgb[0], _AtmoFlashRgb[1], _AtmoFlashRgb[2], a);
 			Wx_Push(_WxAdd, x1, y1, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, _AtmoFlashRgb[0], _AtmoFlashRgb[1], _AtmoFlashRgb[2], a * 0.2f);
 			Wx_Push(_WxAdd, x0, y1, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, _AtmoFlashRgb[0], _AtmoFlashRgb[1], _AtmoFlashRgb[2], a * 0.2f);
-		}
-		if ((_AtmoFlashArcs || _AtmoFlashBolt) && env > 0.05f) {
-			// Bolts of the flash's kind: a fixed place for the flash, a shape that jitters every few frames; they start in the cloud and end on the ground.
-			KindInfo const & bk = Info(_AtmoFlashKind);
-			float const core[3] = {bk.Rgb[0] + (1.0f - bk.Rgb[0]) * 0.55f, bk.Rgb[1] + (1.0f - bk.Rgb[1]) * 0.55f, bk.Rgb[2] + (1.0f - bk.Rgb[2]) * 0.55f};
-			unsigned const jit = _AtmoFlashSeed ^ (static_cast<unsigned>(std::max(age, 0)) / 45u) * 2654435761u;
-			float const ba = std::min(env, 1.0f);
-			int const bolts = _AtmoFlashBolt ? 1 : 3;
-			for (int arc = 0; arc < bolts; arc++) {
-				float const bx = fw * (0.15f + 0.7f * Atmosphere::Unit(Atmosphere::Hash3(_AtmoFlashSeed, arc, 0x41u)));
-				float const reach = _AtmoFlashBolt ? 0.36f : 0.45f + 0.35f * Atmosphere::Unit(Atmosphere::Hash3(_AtmoFlashSeed, arc, 0x42u));
-				Atmo_Bolt(jit + static_cast<unsigned>(arc) * 977u, ox + bx, oy - 4.0f, oy + fh * reach, _AtmoFlashBolt ? 46.0f : 60.0f, ba * 0.9f, bk.Rgb, core, _AtmoFlashBolt ? 1.8f : 1.3f, _AtmoFlashBolt ? 2 : 1);
-			}
 		}
 	}
 }
@@ -5802,7 +5811,7 @@ void IonStormClass::Bench_Harmless_Bolt(Cell cell, unsigned seed)
  */
 static void Weather_Harmless_Strike(Rect const & tactical_rect)
 {
-	if (TacticalMap == NULL || !RuleGate::Weather_Ion_Storms() || IonStormClass::Weather_Ion_Level() > 0 || _FlashHasStrike) {
+	if (TacticalMap == NULL || IonStormClass::Weather_Ion_Level() > 0 || _FlashHasStrike) {
 		return;
 	}
 	unsigned const seed = Weather_Hash(static_cast<unsigned>(IonStormClass::Weather_Flash_Serial()), static_cast<unsigned>(Frame), 0x5717Bu);

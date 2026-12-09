@@ -225,7 +225,7 @@ OptionsClass::OptionsClass(void) :
 	SmoothTurning(true),
 	VehicleIdleAnimations(2),
 	AtmosphereMode(1),
-	GodRays(true),
+	GodRays(false),
 	LowPowerInterference(true),
 	Renderer(0),
 	CursorScale(0),
@@ -641,11 +641,7 @@ void OptionsClass::Load_Settings(void)
 		ConfigINI.Get_String("Video", "Weather", "Light", weather, sizeof(weather));
 		AtmosphereMode = _stricmp(weather, "Off") == 0 ? 0 : (_stricmp(weather, "Varied") == 0 ? 2 : (_stricmp(weather, "Heavy") == 0 ? 3 : 1));
 	}
-	{
-		char rays[16];
-		ConfigINI.Get_String("Video", "GodRays", "On", rays, sizeof(rays));
-		GodRays = !(_stricmp(rays, "Off") == 0 || _stricmp(rays, "0") == 0 || _stricmp(rays, "No") == 0 || _stricmp(rays, "False") == 0);
-	}
+	GodRays = false;
 	LowPowerInterference = ConfigINI.Get_Bool("Video", "LowPowerInterference", LowPowerInterference);
 
 	Reset_Modifier_Keys();
@@ -813,7 +809,6 @@ void OptionsClass::Save_Settings (void)
 		static char const * const names[4] = {"Off", "Light", "Varied", "Heavy"};
 		ConfigINI.Put_String("Video", "Weather", names[std::clamp(AtmosphereMode, 0, 3)]);
 	}
-	ConfigINI.Put_String("Video", "GodRays", GodRays ? "On" : "Off");
 	ConfigINI.Put_Bool("Video", "LowPowerInterference", LowPowerInterference);
 	ConfigINI.Put_Int("Modifiers", "ForceMove", (int)KeyForceMove1);
 	ConfigINI.Put_Int("Modifiers", "ForceAttack", (int)KeyForceAttack1);

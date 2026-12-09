@@ -3657,27 +3657,31 @@ void Draw_Version_Text(Surface * surface)
 }
 
 
-static char _cmd_buffer[128];
-
 class CreateTeamCommandClass : public CommandClass
 {
 	public:
 		CreateTeamCommandClass(int team) : Team(team) {}
 
 		virtual char const * Get_Unique_Name(void) const {
-			sprintf(_cmd_buffer, "TeamCreate_%d", Team);
-			return(_cmd_buffer);
+			char buf[64];
+			snprintf(buf, sizeof(buf), "TeamCreate_%d", Team);
+			UniqueBuf = buf;
+			return(UniqueBuf.c_str());
 		}
 		virtual char const * Get_Display_Name(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_CREATE_TEAM), Team);
-			return(_cmd_buffer);
+			char buf[128];
+			snprintf(buf, sizeof(buf), Fetch_String(TXT_CREATE_TEAM), Team);
+			DisplayBuf = buf;
+			return(DisplayBuf.c_str());
 		}
 		virtual char const * Get_Category(void) const {
 			return(Fetch_String((TXT_TEAM)));
 		}
 		virtual char const * Get_Description(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_CREATE_TEAM_DESC), Team);
-			return(_cmd_buffer);
+			char buf[256];
+			snprintf(buf, sizeof(buf), Fetch_String(TXT_CREATE_TEAM_DESC), Team);
+			DescBuf = buf;
+			return(DescBuf.c_str());
 		}
 
 		virtual void Execute(void) const {
@@ -3696,6 +3700,9 @@ class CreateTeamCommandClass : public CommandClass
 
 	private:
 		int Team;
+		mutable std::string UniqueBuf;
+		mutable std::string DisplayBuf;
+		mutable std::string DescBuf;
 };
 
 
@@ -3705,19 +3712,25 @@ class SelectTeamCommandClass : public CommandClass
 		SelectTeamCommandClass(int team) : Team(team) {}
 
 		virtual char const * Get_Unique_Name(void) const {
-			sprintf(_cmd_buffer, "TeamSelect_%d", Team);
-			return(_cmd_buffer);
+			char buf[64];
+			snprintf(buf, sizeof(buf), "TeamSelect_%d", Team);
+			UniqueBuf = buf;
+			return(UniqueBuf.c_str());
 		}
 		virtual char const * Get_Display_Name(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_SELECT_TEAM), Team);
-			return(_cmd_buffer);
+			char buf[128];
+			snprintf(buf, sizeof(buf), Fetch_String(TXT_SELECT_TEAM), Team);
+			DisplayBuf = buf;
+			return(DisplayBuf.c_str());
 		}
 		virtual char const * Get_Category(void) const {
 			return(Fetch_String((TXT_TEAM)));
 		}
 		virtual char const * Get_Description(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_SELECT_TEAM_DESC), Team);
-			return(_cmd_buffer);
+			char buf[256];
+			snprintf(buf, sizeof(buf), Fetch_String(TXT_SELECT_TEAM_DESC), Team);
+			DescBuf = buf;
+			return(DescBuf.c_str());
 		}
 
 		virtual void Execute(void) const {
@@ -3758,6 +3771,9 @@ class SelectTeamCommandClass : public CommandClass
 
 	private:
 		int Team;
+		mutable std::string UniqueBuf;
+		mutable std::string DisplayBuf;
+		mutable std::string DescBuf;
 
 		inline static int LastTeam = -1;
 		inline static int LastTick = -1;
@@ -3770,19 +3786,25 @@ class AddTeamCommandClass : public CommandClass
 		AddTeamCommandClass(int team) : Team(team) {}
 
 		virtual char const * Get_Unique_Name(void) const {
-			sprintf(_cmd_buffer, "TeamAddSelect_%d", Team);
-			return(_cmd_buffer);
+			char buf[64];
+			snprintf(buf, sizeof(buf), "TeamAddSelect_%d", Team);
+			UniqueBuf = buf;
+			return(UniqueBuf.c_str());
 		}
 		virtual char const * Get_Display_Name(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_ADD_SELECT_TEAM), Team);
-			return(_cmd_buffer);
+			char buf[128];
+			snprintf(buf, sizeof(buf), Fetch_String(TXT_ADD_SELECT_TEAM), Team);
+			DisplayBuf = buf;
+			return(DisplayBuf.c_str());
 		}
 		virtual char const * Get_Category(void) const {
 			return(Fetch_String((TXT_TEAM)));
 		}
 		virtual char const * Get_Description(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_ADD_SELECT_TEAM_DESC), Team);
-			return(_cmd_buffer);
+			char buf[256];
+			snprintf(buf, sizeof(buf), Fetch_String(TXT_ADD_SELECT_TEAM_DESC), Team);
+			DescBuf = buf;
+			return(DescBuf.c_str());
 		}
 
 		virtual void Execute(void) const {
@@ -3806,6 +3828,9 @@ class AddTeamCommandClass : public CommandClass
 
 	private:
 		int Team;
+		mutable std::string UniqueBuf;
+		mutable std::string DisplayBuf;
+		mutable std::string DescBuf;
 };
 
 
@@ -3815,19 +3840,25 @@ class CenterTeamCommandClass : public CommandClass
 		CenterTeamCommandClass(int team) : Team(team) {}
 
 		virtual char const * Get_Unique_Name(void) const {
-			sprintf(_cmd_buffer, "TeamCenter_%d", Team);
-			return(_cmd_buffer);
+			char buf[64];
+			snprintf(buf, sizeof(buf), "TeamCenter_%d", Team);
+			UniqueBuf = buf;
+			return(UniqueBuf.c_str());
 		}
 		virtual char const * Get_Display_Name(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_CENTER_TEAM), Team);
-			return(_cmd_buffer);
+			char buf[128];
+			snprintf(buf, sizeof(buf), Fetch_String(TXT_CENTER_TEAM), Team);
+			DisplayBuf = buf;
+			return(DisplayBuf.c_str());
 		}
 		virtual char const * Get_Category(void) const {
 			return(Fetch_String((TXT_TEAM)));
 		}
 		virtual char const * Get_Description(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_CENTER_TEAM_DESC), Team);
-			return(_cmd_buffer);
+			char buf[256];
+			snprintf(buf, sizeof(buf), Fetch_String(TXT_CENTER_TEAM_DESC), Team);
+			DescBuf = buf;
+			return(DescBuf.c_str());
 		}
 
 		virtual void Execute(void) const {
@@ -3857,6 +3888,9 @@ class CenterTeamCommandClass : public CommandClass
 
 	private:
 		int Team;
+		mutable std::string UniqueBuf;
+		mutable std::string DisplayBuf;
+		mutable std::string DescBuf;
 };
 
 
@@ -5302,19 +5336,25 @@ class SuperweaponCommandClass : public CommandClass
 		SuperweaponCommandClass(int number) : Number(number) {}
 
 		virtual char const * Get_Unique_Name(void) const {
-			sprintf(_cmd_buffer, "Superweapon%d", Number);
-			return(_cmd_buffer);
+			char buf[64];
+			snprintf(buf, sizeof(buf), "Superweapon%d", Number);
+			UniqueBuf = buf;
+			return(UniqueBuf.c_str());
 		}
 		virtual char const * Get_Display_Name(void) const {
-			sprintf(_cmd_buffer, "Superweapon %d", Number);
-			return(_cmd_buffer);
+			char buf[64];
+			snprintf(buf, sizeof(buf), "Superweapon %d", Number);
+			DisplayBuf = buf;
+			return(DisplayBuf.c_str());
 		}
 		virtual char const * Get_Category(void) const {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
 		virtual char const * Get_Description(void) const {
-			sprintf(_cmd_buffer, "Aims superweapon %d, counted as the cards over the command bar are: the same as clicking its card. Pressing it again cancels.", Number);
-			return(_cmd_buffer);
+			char buf[256];
+			snprintf(buf, sizeof(buf), "Aims superweapon %d, counted as the cards over the command bar are: the same as clicking its card. Pressing it again cancels.", Number);
+			DescBuf = buf;
+			return(DescBuf.c_str());
 		}
 
 		virtual void Execute(void) const {
@@ -5323,6 +5363,9 @@ class SuperweaponCommandClass : public CommandClass
 
 	private:
 		int Number;
+		mutable std::string UniqueBuf;
+		mutable std::string DisplayBuf;
+		mutable std::string DescBuf;
 };
 
 

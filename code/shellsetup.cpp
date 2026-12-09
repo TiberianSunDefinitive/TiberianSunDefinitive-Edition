@@ -3338,7 +3338,6 @@ enum OptionSettingType {
 	OS_SMOOTH_TURNING,
 	OS_IDLE_ANIM,
 	OS_ATMOSPHERE,
-	OS_GOD_RAYS,
 	OS_STRETCH,
 	OS_DETAIL,
 	OS_SHROUD_FEATHER,
@@ -4747,7 +4746,7 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				snprintf(buffer, sizeof(buffer), "%.0f%%", haze * 100.0f);
 				Row_Slider(canvas, cx, y, cw, "Shroud haze", haze / 2.0f, OS_SHROUD_HAZE, buffer);
 
-				y = Group(canvas, c2, SHELL_BODY_Y, cw, "QLT", "WORLD AND EFFECTS", SHELL_BLUE, 12);
+				y = Group(canvas, c2, SHELL_BODY_Y, cw, "QLT", "WORLD AND EFFECTS", SHELL_BLUE, 11);
 				char const * const detail[] = {"Low", "Medium", "High"};
 				int level = std::clamp(Options.DetailLevel, 0, OptionsClass::MAX_DETAIL_SETTING - 1);
 				Row_Slider(canvas, c2, y, cw, "Detail", level / (float)(OptionsClass::MAX_DETAIL_SETTING - 1), OS_DETAIL, detail[level]);
@@ -4761,8 +4760,6 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Dust, spores, mist and flurries of the map's weather, and spray mist where waterfalls land");
 				char const * const atmosphere[] = {"Off", "Light", "Varied", "Heavy"};
 				Row_Cycler(canvas, c2, y, cw, "Weather", atmosphere[std::clamp(Options.AtmosphereMode, 0, 3)], OS_ATMOSPHERE);
-				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "Volumetric sunlight and atmospheric light shafts across cliffs, structures and all weather scenarios");
-				Row_Toggle(canvas, c2, y, cw, "God rays", Options.GodRays, OS_GOD_RAYS);
 				Row_Toggle(canvas, c2, y, cw, "Building lights at night", Options.BuildingNightLights, OS_NIGHT_LIGHTS);
 				Tip(c2 + 32.0f, y, cw - 64.0f, 100.0f, "A soft glow on the ground from vehicle headlights at night");
 				Row_Toggle(canvas, c2, y, cw, "Headlight beams", Options.HeadlightBeams, OS_HEADLIGHT_BEAMS);
@@ -5921,10 +5918,6 @@ void OptionsScreenClass::Change(int setting, int direction)
 
 		case OS_ATMOSPHERE:
 			Options.AtmosphereMode = ((std::clamp(Options.AtmosphereMode, 0, 3) + direction) % 4 + 4) % 4;	// Render-only (atmosphere.h).
-			break;
-
-		case OS_GOD_RAYS:
-			Options.GodRays = !Options.GodRays;	// Render-only.
 			break;
 
 		case OS_IDLE_ANIM:

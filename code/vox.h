@@ -42,6 +42,7 @@ class HouseClass;
 void Speech_Note_Resign(HouseClass const * house);
 bool Speech_Has_Resigned(HouseClass const * house);
 void Speech_Clear_Match(void);
+void Speak_Player_Out(int player_number, bool resigned);
 
 extern char const * Speech[VOX_COUNT];
 

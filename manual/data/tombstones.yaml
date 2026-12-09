@@ -363,3 +363,11 @@
   replacement:
     type: key
     id: Locomotor
+- type: key
+  id: GodRays
+  route: /keys/godrays/
+  search_aliases:
+    - GodRays
+    - God rays
+    - Volumetric god rays
+  summary: Toggled volumetric god rays in [Video] of sun.ini and Options -> Video -> World and Effects. Deprecated and removed; legacy sun.ini entries are ignored.

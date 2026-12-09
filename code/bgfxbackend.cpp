@@ -2366,24 +2366,35 @@ void Backend_Set_Ui_Mask(int const * rects, unsigned char const * masks, int cou
 		int x1 = -1;
 		int band_bottom = band_y;
 		while (j < count) {
-			int const * r = &rects[order[(size_t)j] * 4];
 			/*
-			 * Later tile rows join this update while it stays under UI_MASK_MERGE_PIXELS: every
-			 * texture update costs a new upload buffer and two transitions in bgfx's D3D12 backend
-			 * (about 0.2 ms of submit each, dx12_gpu_plan.md section 12), far more than the zeros
-			 * sent between the rows. Restores are drawn per tile (_UiMaskRects), so the zeros are
-			 * never read.
+			 * Group complete tile rows atomically so consecutive band uploads never share a row
+			 * and overwrite tiles from the previous band with zeros.
 			 */
-			if (r[1] != band_y) {
-				int64_t const grown = int64_t(std::max(x1, r[0] + r[2]) - std::min(x0, r[0])) * int64_t(std::max(band_bottom, r[1] + r[3]) - band_y);
+			int const row_y = rects[order[(size_t)j] * 4 + 1];
+			int row_end = j;
+			int row_x0 = 0x7FFFFFFF;
+			int row_x1 = -1;
+			int row_bottom = row_y;
+			while (row_end < count && rects[order[(size_t)row_end] * 4 + 1] == row_y) {
+				int const * r = &rects[order[(size_t)row_end] * 4];
+				row_x0 = std::min(row_x0, r[0]);
+				row_x1 = std::max(row_x1, r[0] + r[2]);
+				row_bottom = std::max(row_bottom, r[1] + r[3]);
+				row_end++;
+			}
+			if (j > i) {
+				int const nx0 = std::min(x0, row_x0);
+				int const nx1 = std::max(x1, row_x1);
+				int const nbot = std::max(band_bottom, row_bottom);
+				int64_t const grown = int64_t(nx1 - nx0) * int64_t(nbot - band_y);
 				if (grown > UI_MASK_MERGE_PIXELS) {
 					break;
 				}
 			}
-			x0 = std::min(x0, r[0]);
-			x1 = std::max(x1, r[0] + r[2]);
-			band_bottom = std::max(band_bottom, r[1] + r[3]);
-			j++;
+			x0 = std::min(x0, row_x0);
+			x1 = std::max(x1, row_x1);
+			band_bottom = std::max(band_bottom, row_bottom);
+			j = row_end;
 		}
 		x0 = std::max(x0, 0);
 		x1 = std::min(x1, _FrameWidth);
@@ -2509,17 +2520,36 @@ void Backend_Set_Screen_Ui(int const * rects, unsigned short const * pixels, uns
 		int x1 = -1;
 		int band_bottom = band_y;
 		while (j < count) {
-			int const * r = &rects[order[(size_t)j] * 4];
-			if (r[1] != band_y) {
-				int64_t const grown = int64_t(std::max(x1, r[0] + r[2]) - std::min(x0, r[0])) * int64_t(std::max(band_bottom, r[1] + r[3]) - band_y);
+			/*
+			 * Group complete tile rows atomically so bands are vertically disjoint; splitting
+			 * mid-row caused the next band's staging zero-fill to wipe earlier tiles on that row
+			 * (e.g. cropping the top bar of zoomed transmission pop-ups).
+			 */
+			int const row_y = rects[order[(size_t)j] * 4 + 1];
+			int row_end = j;
+			int row_x0 = 0x7FFFFFFF;
+			int row_x1 = -1;
+			int row_bottom = row_y;
+			while (row_end < count && rects[order[(size_t)row_end] * 4 + 1] == row_y) {
+				int const * r = &rects[order[(size_t)row_end] * 4];
+				row_x0 = std::min(row_x0, r[0]);
+				row_x1 = std::max(row_x1, r[0] + r[2]);
+				row_bottom = std::max(row_bottom, r[1] + r[3]);
+				row_end++;
+			}
+			if (j > i) {
+				int const nx0 = std::min(x0, row_x0);
+				int const nx1 = std::max(x1, row_x1);
+				int const nbot = std::max(band_bottom, row_bottom);
+				int64_t const grown = int64_t(nx1 - nx0) * int64_t(nbot - band_y);
 				if (grown > SCREEN_UI_MERGE_PIXELS) {
 					break;
 				}
 			}
-			x0 = std::min(x0, r[0]);
-			x1 = std::max(x1, r[0] + r[2]);
-			band_bottom = std::max(band_bottom, r[1] + r[3]);
-			j++;
+			x0 = std::min(x0, row_x0);
+			x1 = std::max(x1, row_x1);
+			band_bottom = std::max(band_bottom, row_bottom);
+			j = row_end;
 		}
 		x0 = std::max(x0, 0);
 		x1 = std::min(x1, _FrameWidth);
@@ -3955,9 +3985,7 @@ void Backend_Submit_Present(int destx, int desty, int destwidth, int destheight,
 			// World lights, volumetric god rays (Method A), and water mist/plumes at full brightness; one dim quad scales the world before Submit_World_Interface.
 			if (lit_count > 0) {
 				GpuLight_Submit(GPU_LIGHT_WORLD, VIEW_WORLD_SHOW, world_x, world_y, depth_idx, world_idx, light_pieces, lit_count, 1.0f);
-				if (GpuLight_God_Rays_Wanted() && GpuLight_Submit_God_Rays_March(VIEW_GODRAYS, _WorldW, _WorldH, depth_idx)) {
-					GpuLight_Submit_God_Rays_Composite(VIEW_WORLD_SHOW, world_x, world_y, depth_idx, light_pieces, lit_count, 1.0f);
-				}
+				// Volumetric god rays deprecated and disabled.
 				GpuTerrain_Submit_Water_Fx(1, VIEW_WORLD_SHOW, world_x, world_y, light_pieces, lit_count);
 			}
 		}

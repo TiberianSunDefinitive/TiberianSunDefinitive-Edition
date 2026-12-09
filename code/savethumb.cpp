@@ -18,10 +18,10 @@
 #include <string>
 
 /*
- * Twice the original two-by-one pixels per cell: sharp enough for the picker's list and
- * small enough to write on every autosave without being noticed.
+ * Four times the original preview density: crisp in the main-menu archive monitor and load
+ * picker while remaining fast enough to write unobtrusively on every autosave.
  */
-static int const THUMBNAIL_SCALE = 2;
+static int const THUMBNAIL_SCALE = 4;
 
 
 std::string Save_Thumbnail_Name(char const * save_file)

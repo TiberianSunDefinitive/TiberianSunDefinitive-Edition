@@ -1503,6 +1503,38 @@ private:
         EmitAuthState("disconnected", false, false, 0, "", "", err);
     }
 
+    void StartDeviceFlowAuth(std::string const& scopes)
+    {
+        discordpp::DeviceAuthorizationArgs devArgs;
+        devArgs.SetClientId(cfg_.appId);
+        devArgs.SetScopes(scopes);
+
+        EmitLog("info", "Discord IPC Authorize rejected omitted redirect_uri; falling back to Discord device authorization flow.");
+        EmitAuthState("authorizing", false, false, 0, "", "", "Complete Discord sign-in in Discord or your browser...");
+
+        client_->GetTokenFromDevice(
+            devArgs,
+            [this](
+                discordpp::ClientResult const& res,
+                std::string accessToken,
+                std::string refreshToken,
+                discordpp::AuthorizationTokenType tokenType,
+                int32_t expiresIn,
+                std::string /*grantedScopes*/) {
+                if (!res.Successful() || accessToken.empty()) {
+                    authInFlight_ = false;
+                    std::string err = res.Successful()
+                        ? "Discord sign-in canceled or returned an empty token."
+                        : FormatResultError(res);
+                    EmitAuthError("authorize_device", err, res.ErrorCode(), static_cast<int32_t>(res.Status()));
+                    EmitAuthState("disconnected", false, false, 0, "", "", err);
+                    return;
+                }
+                (void)expiresIn;
+                ApplyTokenAndConnect(accessToken, refreshToken, tokenType, false, true);
+            });
+    }
+
     void HandleAuthConnect()
     {
         if (cfg_.appId == 0) {
@@ -1516,7 +1548,6 @@ private:
         auto verifier = client_->CreateAuthorizationCodeVerifier();
         std::string verifierStr = verifier.Verifier();
         auto challengeObj = verifier.Challenge();
-        std::string challengeStr = challengeObj.Challenge();
         std::string scopes = discordpp::Client::GetDefaultCommunicationScopes();
 
         discordpp::AuthorizationArgs args;
@@ -1526,16 +1557,15 @@ private:
 
         client_->Authorize(
             args,
-            [this, verifierStr, challengeStr, scopes](
+            [this, verifierStr, scopes](
                 discordpp::ClientResult const& res,
                 std::string code,
                 std::string redirectUri) {
                 if (!res.Successful() || code.empty()) {
                     std::string err = res.Successful() ? "Authorization canceled or empty code." : FormatResultError(res);
                     if (!res.Successful() && ShouldFallbackToBrowserOAuth(res, err)) {
-                        if (StartBrowserLoopbackAuth(verifierStr, challengeStr, scopes)) {
-                            return;
-                        }
+                        StartDeviceFlowAuth(scopes);
+                        return;
                     }
                     authInFlight_ = false;
                     EmitAuthError("authorize", err, res.ErrorCode(), static_cast<int32_t>(res.Status()));
@@ -1589,6 +1619,10 @@ private:
     void HandleAuthDisconnect()
     {
         StopBrowserAuth();
+        if (client_) {
+            client_->AbortAuthorize();
+            client_->AbortGetTokenFromDevice();
+        }
         authInFlight_ = false;
         sdkReady_ = false;
         isProvisional_ = false;

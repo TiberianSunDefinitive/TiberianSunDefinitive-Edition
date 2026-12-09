@@ -518,6 +518,46 @@ void MapPreviewClass::Create_Preview(int scale, bool rendered)
 			IsoTileRecord const * record = (!flat && have_palette) ? cptr->Terrain_Art() : NULL;
 			unsigned char const * art = (record != NULL) ? (unsigned char const *)(record + 1) : NULL;
 
+			// Fallback color for transparent (index 0) diamond pixels on multi-part tiles such as tunnels:
+			// average opaque ExtraData pixels first, then non-black preview colors, then clear ground.
+			int fb_r = lowrgb.Get_Red();
+			int fb_g = lowrgb.Get_Green();
+			int fb_b = lowrgb.Get_Blue();
+			if (record != NULL && have_palette) {
+				if (record->IsHasExtraData != 0 && record->ExtraWidth > 0 && record->ExtraHeight > 0 && record->ExtraOffset > 0) {
+					unsigned char const * extra = reinterpret_cast<unsigned char const *>(record) + record->ExtraOffset;
+					unsigned er = 0, eg = 0, eb = 0, en = 0;
+					int const ecount = record->ExtraWidth * record->ExtraHeight;
+					for (int ei = 0; ei < ecount; ei++) {
+						int const idx = extra[ei];
+						if (idx != 0) {
+							er += palette_r[idx];
+							eg += palette_g[idx];
+							eb += palette_b[idx];
+							en++;
+						}
+					}
+					if (en > 0) {
+						fb_r = (int)(er / en);
+						fb_g = (int)(eg / en);
+						fb_b = (int)(eb / en);
+					}
+				}
+				if (fb_r + fb_g + fb_b <= 12) {
+					if (highrgb.Get_Red() + highrgb.Get_Green() + highrgb.Get_Blue() > 12) {
+						fb_r = highrgb.Get_Red();
+						fb_g = highrgb.Get_Green();
+						fb_b = highrgb.Get_Blue();
+					} else if (IsometricTileTypes.Count() > TILE_CLEAR && IsometricTileTypes[TILE_CLEAR] != NULL) {
+						unsigned short const * clear_tile = IsometricTileTypes[TILE_CLEAR]->Preview_Tile(0, cptr->Height);
+						RGBClass const clear_rgb = DSurface::Deconstruct_Hicolor_Pixel(clear_tile[0]);
+						fb_r = clear_rgb.Get_Red();
+						fb_g = clear_rgb.Get_Green();
+						fb_b = clear_rgb.Get_Blue();
+					}
+				}
+			}
+
 			for (int py = 0; py < art_h; py++) {
 				int const rowwidth = Iso_Art_Row_Width(py);
 				int const start = (art_w - rowwidth) / 2;
@@ -532,14 +572,26 @@ void MapPreviewClass::Create_Preview(int scale, bool rendered)
 						b = lowrgb.Get_Blue();
 					} else if (art != NULL) {
 						int const index = art[rowbase[py] + i];
-						r = palette_r[index];
-						g = palette_g[index];
-						b = palette_b[index];
+						if (index != 0) {
+							r = palette_r[index];
+							g = palette_g[index];
+							b = palette_b[index];
+						} else {
+							r = fb_r;
+							g = fb_g;
+							b = fb_b;
+						}
 					} else {
 						RGBClass const & pick = (px < art_w / 2) ? lowrgb : highrgb;
-						r = pick.Get_Red();
-						g = pick.Get_Green();
-						b = pick.Get_Blue();
+						if (pick.Get_Red() + pick.Get_Green() + pick.Get_Blue() > 12) {
+							r = pick.Get_Red();
+							g = pick.Get_Green();
+							b = pick.Get_Blue();
+						} else {
+							r = fb_r;
+							g = fb_g;
+							b = fb_b;
+						}
 					}
 
 					if (hasradarcolor) {
@@ -1059,7 +1111,7 @@ bool MapPreviewClass::Read_INI_Preview(char const * filename)
 
 
 // Bump this whenever the preview renderer changes so that old cached pictures are rebuilt.
-static int const PREVIEW_CACHE_VERSION = 6;
+static int const PREVIEW_CACHE_VERSION = 7;
 
 int MapPreviewClass::Cache_Version(void)
 {

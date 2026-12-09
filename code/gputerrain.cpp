@@ -6161,7 +6161,7 @@ static void Emit_Terrain(TerrainInstance const & inst, bool use_z, bool water = 
 static std::vector<TerrainInstance> _BackfillInstances;
 static constexpr int BACKFILL_MIN_STEP = 2;		// Levels both upper neighbours must stand above the cell (or every side neighbour below it).
 
-enum BackfillKind { BACKFILL_NONE = 0, BACKFILL_SUNK, BACKFILL_RAISED };
+enum BackfillKind { BACKFILL_NONE = 0, BACKFILL_SUNK, BACKFILL_RAISED, BACKFILL_TUNNEL_RIM };
 
 static IsoTileRecord const * Flat_Tile_Record(CellClass * cellptr)
 {
@@ -6260,7 +6260,18 @@ static int Cliff_Backfill_Kind(Cell const & cell)
 		}
 	}
 	if (up_ok[0] && up_ok[1] && up_diff[0] >= BACKFILL_MIN_STEP && up_diff[1] >= BACKFILL_MIN_STEP) {
-		return BACKFILL_SUNK;
+		return Cell_Is_Tunnel_ReadOnly(own) ? BACKFILL_TUNNEL_RIM : BACKFILL_SUNK;
+	}
+	if (Cell_Is_Tunnel_ReadOnly(own)) {
+		// Front-facing tunnel tiles meet the upper plateau along one elevated upper edge;
+		// emit a single plateau-height rim diamond behind the tunnel crown to seal the 1-2px seam
+		// without extending down into the tunnel opening.
+		for (int i = 0; i < 2; ++i) {
+			if (up_ok[i] && up_diff[i] >= BACKFILL_MIN_STEP && Map[up[i]].Ramp == RAMP_NONE && !Cell_Is_Tunnel_ReadOnly(Map[up[i]])) {
+				return BACKFILL_TUNNEL_RIM;
+			}
+		}
+		return BACKFILL_NONE;
 	}
 	if (own.Ramp == RAMP_NONE && !Cell_Has_Extra_ReadOnly(own) && !Cell_Is_Tunnel_ReadOnly(own)) {
 		for (int i = 0; i < 2; ++i) {
@@ -6305,10 +6316,10 @@ static void Note_Cliff_Backfill(Cell const & cell, Point2D const & pixel, bool s
 	}
 	CellClass const & own = Map[cell];
 	// The cells whose flat tile may fill the hole, in the order tried: the higher upper neighbour first, or the side neighbours, those in front first.
-	Cell from[4];
+	Cell from[5];
 	int count = 0;
 	int target_h = -1;
-	if (kind == BACKFILL_SUNK) {
+	if (kind == BACKFILL_SUNK || kind == BACKFILL_TUNNEL_RIM) {
 		Cell const up[2] = { Cell(cell.X - 1, cell.Y), Cell(cell.X, cell.Y - 1) };
 		bool ok[2] = { false, false };
 		int h[2] = { -1, -1 };
@@ -6331,6 +6342,15 @@ static void Note_Cliff_Backfill(Cell const & cell, Point2D const & pixel, bool s
 		if (target_h > int(own.Height) && Map.In_Radar(diag) && Map.Is_Valid(diag)
 			&& (_SoftEdge || Map.In_Local_Radar(diag, false)) && int(Map[diag].Height) == target_h) {
 			from[count++] = diag;
+		}
+		if (kind == BACKFILL_TUNNEL_RIM && target_h > int(own.Height)) {
+			Cell const back2[2] = { Cell(cell.X - 2, cell.Y), Cell(cell.X, cell.Y - 2) };
+			for (int i = 0; i < 2 && count < 5; ++i) {
+				if (Map.In_Radar(back2[i]) && Map.Is_Valid(back2[i]) && (_SoftEdge || Map.In_Local_Radar(back2[i], false))
+					&& int(Map[back2[i]].Height) == target_h) {
+					from[count++] = back2[i];
+				}
+			}
 		}
 	} else {
 		Cell const side[4] = { Cell(cell.X + 1, cell.Y), Cell(cell.X, cell.Y + 1), Cell(cell.X - 1, cell.Y), Cell(cell.X, cell.Y - 1) };
@@ -6369,7 +6389,7 @@ static void Note_Cliff_Backfill(Cell const & cell, Point2D const & pixel, bool s
 				surface += GpuGroundLook::KIND_FIRST + float(gclass);
 			}
 		}
-		int const top_h = (kind == BACKFILL_SUNK && target_h > int(own.Height)) ? target_h : int(src->Height);
+		int const top_h = ((kind == BACKFILL_SUNK || kind == BACKFILL_TUNNEL_RIM) && target_h > int(own.Height)) ? target_h : int(src->Height);
 		int const end_h = (kind == BACKFILL_SUNK) ? (int(own.Height) + 1) : top_h;
 		for (int h = top_h; h >= end_h; h -= 2) {
 			float const y = float(pixel.Y - LEVEL_PIXEL_H_1 * h);
