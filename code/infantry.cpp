@@ -785,7 +785,9 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			int height = HeightAGL;
 			CellClass *cellptr = &Map[(Coord const &)PositionCoord];
 
-			if (cellptr->IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT) {
+			if (IsOnBridge && height >= BRIDGE_LEPTON_HEIGHT) {
+				height -= BRIDGE_LEPTON_HEIGHT;
+			} else if (cellptr->IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT) {
 				if ((cellptr->IsBridgeEastWest && cellptr->Adjacent_Cell(FACING_N).IsUnderBridge) ||
 					(!cellptr->IsBridgeEastWest && cellptr->Adjacent_Cell(FACING_W).IsUnderBridge)) {
 					height -= BRIDGE_LEPTON_HEIGHT;

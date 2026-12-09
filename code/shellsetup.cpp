@@ -4887,62 +4887,6 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			Row_Cycler(canvas, cx, y, cw, "Clock readout", ClockFace::Name(AccessOptions.HudClock), OS_HUDCLOCK);
 			Row_Toggle(canvas, cx, y, cw, "House-colour logos", AccessOptions.HouseLogos, OS_ACCESS_HOUSELOGOS);
 
-			// The whole game's Discord switches ([Discord], mirrored to [CnCNet]; discordrpc.h).
-			DiscordSettingsType const & discord = Discord_Settings();
-			bool const bridge = DiscordSocial::Bridge_Installed();
-			char const * const hostile = Overlay_Hostile_Compat_Layer();
-			int const dsc_rows = 2 + (bridge ? 2 : 0) + (hostile != nullptr ? 1 : 0);
-			y = Group(canvas, cx, y + OPTIONS_NEXT_GROUP, cw, "DSC", "DISCORD", SHELL_BLUE, dsc_rows);
-			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Shows what you are playing on your Discord profile, in every mode. Discord's overlay is switched on in Discord's own settings");
-			Row_Toggle(canvas, cx, y, cw, "Discord status", discord.Status && Discord_Available, OS_DISCORD_STATUS, nullptr, Discord_Available);
-			Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Lets Discord friends join your online or local network room from your profile. Needs Discord status");
-			Row_Toggle(canvas, cx, y, cw, "Discord invites", discord.Status && discord.Invites && Discord_Available, OS_DISCORD_INVITES, nullptr, discord.Status && Discord_Available);
-			if (bridge) {
-				DiscordSocialLogic::AuthStateType const & auth = DiscordSocial::Auth_State();
-				bool const busy = auth.Status == DiscordSocialLogic::AuthStateType::Refreshing ||
-					auth.Status == DiscordSocialLogic::AuthStateType::Authorizing ||
-					auth.Status == DiscordSocialLogic::AuthStateType::Connecting;
-				std::string acct_label = "Discord account";
-				if (auth.Connected && !auth.Display_Or_User().empty()) {
-					acct_label = "Connected: " + auth.Display_Or_User();
-				}
-				std::string acct_fit = Fit(canvas, acct_label.c_str(), SHELL_FONT_BODY, 30.0f, cw - 540.0f);
-				Row(canvas, cx, y, cw, acct_fit.c_str());
-				Tip(cx + 32.0f, y, cw - 520.0f, 100.0f, "Connect your Discord account to invite Discord friends in rooms, sync room chat, and use Discord matchmaking");
-				char const * btn_text = busy ? "CONNECTING" ELLIPSIS : (auth.Connected ? "DISCONNECT" : "CONNECT DISCORD");
-				bool const btn_enabled = !busy && (auth.Connected || (discord.Status && Discord_Available));
-				Button(canvas, cx + cw - 32.0f - 440.0f, y + 18.0f, 440.0f, 64.0f, btn_text, OP_DISCORD_AUTH, auth.Connected ? 0 : 1, !auth.Connected && !busy, btn_enabled);
-				canvas.Fill(cx + 32.0f, y + 98.0f, cw - 64.0f, 2.0f, 0x15181C);
-				y += 100.0f;
-
-				std::string const status_line = auth.Status_Line(true);
-				unsigned const status_color = (!auth.LastError.empty() || auth.Status == DiscordSocialLogic::AuthStateType::Error)
-					? SHELL_RED : (auth.Connected ? SHELL_GREEN : SHELL_MUTED);
-				canvas.Text(cx + 32.0f, y + 20.0f, "SOCIAL SDK", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-				std::string status_fit = Fit(canvas, status_line.c_str(), SHELL_FONT_BODY, 24.0f, cw - 64.0f);
-				canvas.Text(cx + 32.0f, y + 50.0f, status_fit.c_str(), SHELL_FONT_BODY, 24.0f, status_color);
-				if (!auth.LastError.empty()) {
-					Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, auth.LastError.c_str());
-				}
-				canvas.Fill(cx + 32.0f, y + 98.0f, cw - 64.0f, 2.0f, 0x15181C);
-				y += 100.0f;
-			}
-			if (hostile != nullptr) {
-				canvas.Fill(cx + 32.0f, y + 14.0f, 8.0f, 72.0f, SHELL_AMBER);
-				bool const auto_cleared = Overlay_Hostile_Compat_Cleared();
-				std::string warn_title = std::string("OVERLAY BLOCKED: Windows compatibility mode (") + hostile + ")";
-				std::string warn_fit = Fit(canvas, warn_title.c_str(), SHELL_FONT_BODY_BOLD, 24.0f, cw - 88.0f);
-				canvas.Text(cx + 52.0f, y + 18.0f, warn_fit.c_str(), SHELL_FONT_BODY_BOLD, 24.0f, SHELL_AMBER);
-				char const * fix_msg = auto_cleared
-					? "Legacy 16-bit color mode was automatically cleared -- restart Game.exe for 32-bit color"
-					: "Clear Properties -> Compatibility on Game.exe to enable Discord overlay";
-				std::string fix_fit = Fit(canvas, fix_msg, SHELL_FONT_BODY, 22.0f, cw - 88.0f);
-				canvas.Text(cx + 52.0f, y + 52.0f, fix_fit.c_str(), SHELL_FONT_BODY, 22.0f, SHELL_SOFT);
-				Tip(cx + 32.0f, y, cw - 64.0f, 100.0f, "Windows compatibility shims such as 16-bit color or Run as Administrator prevent Discord's overlay from attaching to Game.exe");
-				canvas.Fill(cx + 32.0f, y + 98.0f, cw - 64.0f, 2.0f, 0x15181C);
-				y += 100.0f;
-			}
-
 			y = Group(canvas, c2, SHELL_BODY_Y, cw, "UNT", "UNITS", SHELL_GREEN, 6);
 			char const * const bars[] = {"Default", "Damaged", "All visible"};
 			Row_Cycler(canvas, c2, y, cw, "Health bars", bars[std::clamp(AccessOptions.HealthBars, 0, 2)], OS_ACCESS_HEALTHBARS);
@@ -5012,7 +4956,7 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 			std::vector<CnCNetToggleType> const & toggles = CnCNet_Toggles();
 			int online = 0;
 			int lobby = 0;
-			// Discord's switches are on the Interface page, for the whole game.
+			// Discord has its own dedicated panel below on this page.
 			auto discord_row = [](CnCNetToggleType const & toggle) {
 				return(toggle.Value == &CnCNetSettingsType::DiscordStatus || toggle.Value == &CnCNetSettingsType::DiscordInvites);
 			};
@@ -5049,20 +4993,78 @@ void OptionsScreenClass::Render(ShellCanvasClass & canvas)
 				Checkbox(canvas, cx + 32.0f + (slot % 2) * colw, y + (slot / 2) * 76.0f, colw - 20.0f, games[index].Name, net.Shows_Game(games[index].Code), OP_NET_GAME, index);
 			}
 
-			y = Group(canvas, c2, SHELL_BODY_Y, cw, "LBY", "LOBBIES", SHELL_BLUE, lobby + 1);
+			float const lby_row = 80.0f;
+			y = Group(canvas, c2, SHELL_BODY_Y, cw, "LBY", "LOBBIES", SHELL_BLUE, lobby + 1, lby_row);
 			for (int index = 0; index < (int)toggles.size(); index++) {
 				if (!toggles[index].Lobby) continue;
-				Row(canvas, c2, y, cw, toggles[index].Label);
-				Toggle(canvas, c2 + cw - 32.0f - 96.0f, y + 26.0f, net.*(toggles[index].Value), OP_NET_TOGGLE, index, toggles[index].Available);
-				canvas.Fill(c2 + 32.0f, y + 98.0f, cw - 64.0f, 2.0f, 0x15181C);
-				y += 100.0f;
+				canvas.Text(c2 + 32.0f, y + (lby_row - 30.0f) * 0.5f, toggles[index].Label, SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
+				Toggle(canvas, c2 + cw - 32.0f - 96.0f, y + (lby_row - 48.0f) * 0.5f, net.*(toggles[index].Value), OP_NET_TOGGLE, index, toggles[index].Available);
+				canvas.Fill(c2 + 32.0f, y + lby_row - 2.0f, cw - 64.0f, 2.0f, 0x15181C);
+				y += lby_row;
 			}
-			Row_Cycler(canvas, c2, y, cw, "Private messages from", CnCNet_Message_Rule(net.AllowMessages), OS_NET_MESSAGES);
+			Row_Cycler(canvas, c2, y, cw, "Private messages from", CnCNet_Message_Rule(net.AllowMessages), OS_NET_MESSAGES, true, lby_row);
 
 			y = Group(canvas, c2, y + OPTIONS_NEXT_GROUP, cw, "LAN", "LOCAL NETWORK", SHELL_AMBER, 3);
 			Row_Edit(canvas, c2, y, cw, "Your name", 1, Session.Handle);
 			Row_Edit(canvas, c2, y, cw, "Lobby port (UDP)", 2, std::to_string(net.LanLobbyPort));
 			Row_Edit(canvas, c2, y, cw, "Match port (UDP)", 3, std::to_string(net.LanGamePort));
+
+			// The whole game's Discord switches and Social SDK account link ([Discord], mirrored to [CnCNet]; discordrpc.h).
+			DiscordSettingsType const & discord = Discord_Settings();
+			bool const bridge = DiscordSocial::Bridge_Installed();
+			char const * const hostile = Overlay_Hostile_Compat_Layer();
+			int const dsc_rows = 2 + (bridge ? 2 : 0) + (hostile != nullptr ? 1 : 0);
+			float const dsc_row = (hostile != nullptr) ? 92.0f : 100.0f;
+			y = Group(canvas, c2, y + OPTIONS_NEXT_GROUP, cw, "DSC", "DISCORD", SHELL_BLUE, dsc_rows, dsc_row);
+			Tip(c2 + 32.0f, y, cw - 64.0f, dsc_row, "Shows what you are playing on your Discord profile, in every mode. Discord's overlay is switched on in Discord's own settings");
+			Row_Toggle(canvas, c2, y, cw, "Discord status", discord.Status && Discord_Available, OS_DISCORD_STATUS, nullptr, Discord_Available, dsc_row);
+			Tip(c2 + 32.0f, y, cw - 64.0f, dsc_row, "Lets Discord friends join your online or local network room from your profile. Needs Discord status");
+			Row_Toggle(canvas, c2, y, cw, "Discord invites", discord.Status && discord.Invites && Discord_Available, OS_DISCORD_INVITES, nullptr, discord.Status && Discord_Available, dsc_row);
+			if (bridge) {
+				DiscordSocialLogic::AuthStateType const & auth = DiscordSocial::Auth_State();
+				bool const busy = auth.Status == DiscordSocialLogic::AuthStateType::Refreshing ||
+					auth.Status == DiscordSocialLogic::AuthStateType::Authorizing ||
+					auth.Status == DiscordSocialLogic::AuthStateType::Connecting;
+				std::string acct_label = "Discord account";
+				if (auth.Connected && !auth.Display_Or_User().empty()) {
+					acct_label = "Connected: " + auth.Display_Or_User();
+				}
+				std::string acct_fit = Fit(canvas, acct_label.c_str(), SHELL_FONT_BODY, 30.0f, cw - 540.0f);
+				canvas.Text(c2 + 32.0f, y + (dsc_row - 30.0f) * 0.5f, acct_fit.c_str(), SHELL_FONT_BODY, 30.0f, SHELL_WHITE);
+				Tip(c2 + 32.0f, y, cw - 520.0f, dsc_row, "Connect your Discord account to invite Discord friends in rooms, sync room chat, and use Discord matchmaking");
+				char const * btn_text = busy ? "CONNECTING" ELLIPSIS : (auth.Connected ? "DISCONNECT" : "CONNECT DISCORD");
+				bool const btn_enabled = !busy && (auth.Connected || (discord.Status && Discord_Available));
+				Button(canvas, c2 + cw - 32.0f - 440.0f, y + (dsc_row - 64.0f) * 0.5f, 440.0f, 64.0f, btn_text, OP_DISCORD_AUTH, auth.Connected ? 0 : 1, !auth.Connected && !busy, btn_enabled);
+				canvas.Fill(c2 + 32.0f, y + dsc_row - 2.0f, cw - 64.0f, 2.0f, 0x15181C);
+				y += dsc_row;
+
+				std::string const status_line = auth.Status_Line(true);
+				unsigned const status_color = (!auth.LastError.empty() || auth.Status == DiscordSocialLogic::AuthStateType::Error)
+					? SHELL_RED : (auth.Connected ? SHELL_GREEN : SHELL_MUTED);
+				canvas.Text(c2 + 32.0f, y + 16.0f, "SOCIAL SDK", SHELL_FONT_MONO, 18.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+				std::string status_fit = Fit(canvas, status_line.c_str(), SHELL_FONT_BODY, 24.0f, cw - 64.0f);
+				canvas.Text(c2 + 32.0f, y + 46.0f, status_fit.c_str(), SHELL_FONT_BODY, 24.0f, status_color);
+				if (!auth.LastError.empty()) {
+					Tip(c2 + 32.0f, y, cw - 64.0f, dsc_row, auth.LastError.c_str());
+				}
+				canvas.Fill(c2 + 32.0f, y + dsc_row - 2.0f, cw - 64.0f, 2.0f, 0x15181C);
+				y += dsc_row;
+			}
+			if (hostile != nullptr) {
+				canvas.Fill(c2 + 32.0f, y + 12.0f, 8.0f, dsc_row - 24.0f, SHELL_AMBER);
+				bool const auto_cleared = Overlay_Hostile_Compat_Cleared();
+				std::string warn_title = std::string("OVERLAY BLOCKED: Windows compatibility mode (") + hostile + ")";
+				std::string warn_fit = Fit(canvas, warn_title.c_str(), SHELL_FONT_BODY_BOLD, 24.0f, cw - 88.0f);
+				canvas.Text(c2 + 52.0f, y + 14.0f, warn_fit.c_str(), SHELL_FONT_BODY_BOLD, 24.0f, SHELL_AMBER);
+				char const * fix_msg = auto_cleared
+					? "Legacy 16-bit color mode was automatically cleared -- restart Game.exe for 32-bit color"
+					: "Clear Properties -> Compatibility on Game.exe to enable Discord overlay";
+				std::string fix_fit = Fit(canvas, fix_msg, SHELL_FONT_BODY, 22.0f, cw - 88.0f);
+				canvas.Text(c2 + 52.0f, y + 48.0f, fix_fit.c_str(), SHELL_FONT_BODY, 22.0f, SHELL_SOFT);
+				Tip(c2 + 32.0f, y, cw - 64.0f, dsc_row, "Windows compatibility shims such as 16-bit color or Run as Administrator prevent Discord's overlay from attaching to Game.exe");
+				canvas.Fill(c2 + 32.0f, y + dsc_row - 2.0f, cw - 64.0f, 2.0f, 0x15181C);
+				y += dsc_row;
+			}
 			break;
 		}
 
@@ -6222,7 +6224,7 @@ bool OptionsScreenClass::Tick(DWORD now)
 		_voices_listed = true;
 		return(true);
 	}
-	if (Section == OPS_INTERFACE && DiscordSocial::Bridge_Installed() && DiscordSocial::Consume_Auth_Dirty()) {
+	if (Section == OPS_ONLINE && DiscordSocial::Bridge_Installed() && DiscordSocial::Consume_Auth_Dirty()) {
 		return(true);
 	}
 	if (Section == OPS_AUDIO) {
