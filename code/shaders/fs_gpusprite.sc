@@ -1416,13 +1416,14 @@ vec3 Damage_Structure(vec3 color, float keep, vec2 g, vec2 q, float cv, float mo
 		}
 	}
 	vec2 g_iso = vec2(0.5 * g.x + g.y, g.y - 0.5 * g.x);
-	float n1 = 0.65 * Dmg_Noise(g / 14.0) + 0.35 * Dmg_Noise(g / 6.0 + vec2(4.1, 7.7));
-	float grime = smoothstep(1.0 - 0.55 * cv, 1.15 - 0.55 * cv, n1);
-	float dark = (deck > 0.5) ? 0.28 : (0.30 + 0.08 * wood);
-	color *= 1.0 - dark * (0.30 * min(cv, 1.0) + 0.70 * grime) * keep;
-	vec2 gs = g + vec2(Dmg_Noise(g / 13.0 + vec2(3.1, 8.7)) - 0.5, Dmg_Noise(g / 11.5 + vec2(14.2, 2.9)) - 0.5) * 6.0;
-	float soot_pat = 0.55 * Dmg_Noise(gs / 22.0 + vec2(12.3, 6.7)) + 0.30 * Dmg_Noise(gs / 7.5 + vec2(31.7, 9.1)) + 0.15 * Dmg_Noise(g / 3.2 + vec2(5.4, 19.3));
-	float soot = smoothstep(0.66 - 0.44 * scorch, 1.06 - 0.44 * scorch, soot_pat) * smoothstep(0.02, 0.24, scorch);
+	float is_bridge_span = step(0.5, deck) + step(0.5, step(span.y, -0.5));
+	float n1 = 0.68 * Dmg_Noise(g / 20.0) + 0.32 * Dmg_Noise(g / 9.0 + vec2(4.1, 7.7));
+	float grime = smoothstep(1.0 - 0.48 * cv, 1.18 - 0.48 * cv, n1);
+	float dark = (deck > 0.5) ? 0.28 : ((is_bridge_span > 0.5) ? (0.28 + 0.06 * wood) : (0.18 + 0.04 * wood));
+	color *= 1.0 - dark * (0.25 * min(cv, 1.0) + 0.75 * grime) * keep;
+	vec2 gs = g + vec2(Dmg_Noise(g / 15.0 + vec2(3.1, 8.7)) - 0.5, Dmg_Noise(g / 13.5 + vec2(14.2, 2.9)) - 0.5) * 5.0;
+	float soot_pat = 0.62 * Dmg_Noise(gs / 24.0 + vec2(12.3, 6.7)) + 0.28 * Dmg_Noise(gs / 9.5 + vec2(31.7, 9.1)) + 0.10 * Dmg_Noise(g / 4.8 + vec2(5.4, 19.3));
+	float soot = smoothstep(0.68 - 0.42 * scorch, 1.08 - 0.42 * scorch, soot_pat) * smoothstep(0.02, 0.24, scorch);
 	float crack = 0.0;
 	float chip = 0.0;
 	if (deck > 0.5) {
@@ -1445,55 +1446,54 @@ vec3 Damage_Structure(vec3 color, float keep, vec2 g, vec2 q, float cv, float mo
 		color = mix(color, rebar_c, chip * max(bar_x, bar_y) * smoothstep(0.32, 0.72, cv) * 0.88 * keep);
 		color = mix(color, vec3(0.14, 0.13, 0.125) * (0.48 + 0.62 * lum), soot * 0.46 * keep);
 	} else if (steel > 0.5) {
-		vec2 g_warp = g_iso + vec2(Dmg_Noise(g_iso / 13.0) - 0.5, Dmg_Noise(g_iso / 11.0 + vec2(8.0, 3.0)) - 0.5) * 4.0;
-		vec2 gw_f = abs(fract(g_warp / 8.0) - 0.5);
-		float girder = 1.0 - smoothstep(0.07, 0.22, min(gw_f.x, gw_f.y));
-		float buckle = smoothstep(0.84 - 0.45 * cv, 0.98 - 0.45 * cv, Dmg_Noise(g_warp * vec2(0.35, 1.0) / 5.0 + vec2(21.0, 9.0))) * girder;
-		vec2 rv_f = fract(g_iso / 7.0) - 0.5;
-		float seam = 1.0 - smoothstep(0.04, 0.11, min(abs(rv_f.x), abs(rv_f.y)));
-		float rivet = 1.0 - smoothstep(0.12, 0.26, length(rv_f));
-		float blister_n = 0.60 * Dmg_Noise(g / 2.2 + vec2(17.0, 43.0)) + 0.40 * Dmg_Noise(g / 6.0 + vec2(3.0, 8.0));
-		float blister = smoothstep(0.86 - 0.48 * max(cv, scorch * 0.75), 0.98 - 0.48 * max(cv, scorch * 0.75), blister_n);
-		crack = smoothstep(0.89, 0.97, 1.0 - abs(2.0 * Dmg_Noise(g_warp / 6.5 + vec2(51.0, 17.0)) - 1.0)) * smoothstep(0.15, 0.60, cv) + rivet * smoothstep(0.25, 0.85, cv) * 0.65;
-		color *= 1.0 - (0.62 * min(crack, 1.0) + 0.48 * buckle) * keep;
-		vec3 heat_rust = mix(vec3(0.46, 0.21, 0.10), vec3(0.13, 0.11, 0.10), smoothstep(0.35, 0.85, scorch)) * (0.55 + 0.85 * lum);
-		vec3 bare_steel = vec3(0.54, 0.57, 0.62) * (0.45 + 0.85 * lum) + 0.03;
-		float bare_k = blister * smoothstep(0.42, 0.78, Dmg_Noise(g / 3.5 + vec2(29.0, 11.0)));
-		color = mix(color, heat_rust, max(blister, seam * smoothstep(0.25, 0.85, cv) * 0.7) * 0.78 * keep);
-		color = mix(color, bare_steel, bare_k * (0.50 + 0.35 * metal) * keep);
-		color = mix(color, vec3(0.05, 0.045, 0.045) * (0.35 + 0.6 * lum), soot * 0.70 * keep);
-		chip = blister;
+		// Clean architectural steel wear: localized charcoal blast scorch, restrained hairline fractures,
+		// subtle cool scraped-metal edge sheen, and faint internal embers at critical health without
+		// obscuring the building's silhouette or house color.
+		float region = smoothstep(1.0 - 0.44 * max(cv, scorch * 0.65), 1.15 - 0.44 * max(cv, scorch * 0.65), Dmg_Noise(g / 24.0 + vec2(13.0, 5.0)));
+		float scorch_n = 0.65 * Dmg_Noise(gs / 15.0 + vec2(7.3, 1.9)) + 0.35 * Dmg_Noise(gs / 7.5 + vec2(21.1, 9.4));
+		float char_patch = smoothstep(0.92 - 0.34 * max(cv, scorch * 0.85), 1.08 - 0.34 * max(cv, scorch * 0.85), scorch_n) * region;
+		float ridge = 1.0 - abs(2.0 * Dmg_Noise(g / 11.0 + vec2(51.0, 17.0)) - 1.0);
+		crack = smoothstep(0.94, 0.99, ridge) * region * smoothstep(0.28, 0.78, cv);
+		color *= 1.0 - (0.38 * crack + 0.30 * char_patch) * keep;
+		vec3 char_tint = vec3(0.16, 0.155, 0.165) * (0.55 + 0.75 * lum);
+		color = mix(color, char_tint, max(char_patch * 0.34, soot * 0.42) * keep);
+		float scuff_n = Dmg_Noise(g / 7.0 + vec2(29.0, 11.0)) * (0.60 + 0.40 * Dmg_Noise(g / 16.0 + vec2(3.0, 19.0)));
+		float scuff = smoothstep(0.90 - 0.16 * max(cv - 0.35, 0.0), 1.02 - 0.16 * max(cv - 0.35, 0.0), scuff_n) * step(0.35, cv);
+		vec3 bare_steel = vec3(lum, lum, lum) * vec3(0.76, 0.80, 0.86) + 0.03;
+		color = mix(color, bare_steel, scuff * (0.24 + 0.18 * metal) * keep);
+		float hot_seam = crack * smoothstep(0.68, 1.05, cv) * (0.65 + 0.35 * sin(t * 2.6 + g.x * 0.08 + g.y * 0.06));
+		color += vec3(0.92, 0.34, 0.08) * (hot_seam * 0.32 * keep);
+		chip = scuff;
 	} else if (wood > 0.5) {
-		// Organic domain-warped timber grain without hard tiled checkerboard stripes.
+		// Restrained timber weathering & localized scorch so wooden structures stay crisp and legible.
 		vec2 w_warp = vec2(
-			Dmg_Noise(g / 11.0 + vec2(4.0, 9.0)) - 0.5,
-			Dmg_Noise(g / 9.5 + vec2(17.0, 3.0)) - 0.5
-		) * 5.5;
+			Dmg_Noise(g / 14.0 + vec2(4.0, 9.0)) - 0.5,
+			Dmg_Noise(g / 12.0 + vec2(17.0, 3.0)) - 0.5
+		) * 4.0;
 		vec2 g_w = g_iso + w_warp;
 		float wdir = smoothstep(0.35, 0.65, Dmg_Noise(g_w / 26.0 + vec2(4.0, 9.0)));
 		vec2 g_plank = mix(g_w * vec2(0.45, 1.0), vec2(g_w.y, g_w.x) * vec2(0.45, 1.0), wdir);
-		float region = smoothstep(1.0 - 0.60 * max(cv, scorch * 0.5), 1.1 - 0.60 * max(cv, scorch * 0.5), Dmg_Noise(g / 16.0 + vec2(13.0, 5.0)));
-		float split_r = 1.0 - abs(2.0 * Dmg_Noise(g_plank / 3.6 + vec2(51.0, 17.0)) - 1.0);
-		float split_f = 1.0 - abs(2.0 * Dmg_Noise(g_plank / 2.1 + vec2(5.0, 29.0)) - 1.0);
-		crack = (smoothstep(0.87, 0.96, split_r) + smoothstep(0.92, 0.98, split_f) * step(0.35, cv)) * region;
-		color *= 1.0 - 0.72 * min(crack, 1.0) * keep;
-		float spl_n = Dmg_Noise(g_plank / 2.4 + vec2(31.0, 2.0)) * (0.65 + 0.35 * Dmg_Noise(g / 7.5 + vec2(11.0, 19.0)));
-		chip = smoothstep(0.86 - 0.25 * max(cv - 0.20, 0.0), 0.96 - 0.25 * max(cv - 0.20, 0.0), spl_n) * step(0.20, cv);
-		vec3 raw_splinter = vec3(lum, lum, lum) * vec3(1.18, 0.92, 0.64);
-		color = mix(color, raw_splinter, chip * 0.52 * (1.0 - 0.7 * scorch) * keep);
-		float char_edge = smoothstep(0.75 - 0.50 * max(cv * 0.6, scorch), 1.02 - 0.50 * max(cv * 0.6, scorch), Dmg_Noise(g_plank / 3.4 + vec2(9.0, 3.0)) + 0.35 * soot_pat);
-		vec3 char_col = mix(vec3(0.26, 0.14, 0.07), vec3(0.07, 0.055, 0.045), smoothstep(0.25, 0.80, max(scorch, char_edge))) * (0.4 + 0.7 * lum);
-		color = mix(color, char_col, max(char_edge * 0.72, soot * 0.78) * keep);
+		float region = smoothstep(1.0 - 0.46 * max(cv, scorch * 0.5), 1.14 - 0.46 * max(cv, scorch * 0.5), Dmg_Noise(g / 20.0 + vec2(13.0, 5.0)));
+		float split_r = 1.0 - abs(2.0 * Dmg_Noise(g_plank / 5.2 + vec2(51.0, 17.0)) - 1.0);
+		crack = smoothstep(0.93, 0.985, split_r) * region * smoothstep(0.20, 0.65, cv);
+		color *= 1.0 - 0.42 * min(crack, 1.0) * keep;
+		float spl_n = Dmg_Noise(g_plank / 5.0 + vec2(31.0, 2.0)) * (0.65 + 0.35 * Dmg_Noise(g / 12.0 + vec2(11.0, 19.0)));
+		chip = smoothstep(0.90 - 0.18 * max(cv - 0.25, 0.0), 1.00 - 0.18 * max(cv - 0.25, 0.0), spl_n) * step(0.25, cv);
+		vec3 raw_splinter = vec3(lum, lum, lum) * vec3(1.10, 0.90, 0.68);
+		color = mix(color, raw_splinter, chip * 0.26 * (1.0 - 0.7 * scorch) * keep);
+		float char_edge = smoothstep(0.84 - 0.36 * max(cv * 0.55, scorch), 1.06 - 0.36 * max(cv * 0.55, scorch), Dmg_Noise(g_plank / 7.0 + vec2(9.0, 3.0)) + 0.30 * soot_pat);
+		vec3 char_col = mix(vec3(0.22, 0.14, 0.09), vec3(0.09, 0.075, 0.065), smoothstep(0.25, 0.80, max(scorch, char_edge))) * (0.50 + 0.70 * lum);
+		color = mix(color, char_col, max(char_edge * 0.34, soot * 0.48) * keep);
 	} else {
-		float region = smoothstep(1.0 - 0.60 * cv, 1.1 - 0.60 * cv, Dmg_Noise(g / 18.0 + vec2(13.0, 5.0)));
-		float ridge = 1.0 - abs(2.0 * Dmg_Noise(g / 7.0 + vec2(51.0, 17.0)) - 1.0);
-		float ridge2 = 1.0 - abs(2.0 * Dmg_Noise(g / 3.2 + vec2(5.0, 29.0)) - 1.0);
-		crack = smoothstep(0.92, 0.98, ridge) * region + smoothstep(0.95, 0.99, ridge2) * region * step(0.55, cv);
-		color *= 1.0 - (0.70 - 0.15 * rock) * min(crack, 1.0) * keep;
-		float chip_n = Dmg_Noise(g / 3.0 + vec2(31.0, 2.0)) * (0.6 + 0.4 * Dmg_Noise(g / 9.0 + vec2(2.0, 71.0)));
-		chip = smoothstep(1.0 - 0.20 * (cv - 0.25), 1.05 - 0.20 * (cv - 0.25), chip_n) * step(0.25, cv);
-		vec3 bare = vec3(lum, lum, lum) * mix(vec3(0.80, 0.76, 0.70), vec3(0.66, 0.70, 0.76), metal) + 0.04;
-		color = mix(color, bare, chip * (0.55 + 0.30 * metal) * keep);
+		float region = smoothstep(1.0 - 0.48 * cv, 1.14 - 0.48 * cv, Dmg_Noise(g / 22.0 + vec2(13.0, 5.0)));
+		float ridge = 1.0 - abs(2.0 * Dmg_Noise(g / 9.5 + vec2(51.0, 17.0)) - 1.0);
+		float ridge2 = 1.0 - abs(2.0 * Dmg_Noise(g / 4.8 + vec2(5.0, 29.0)) - 1.0);
+		crack = smoothstep(0.94, 0.985, ridge) * region + smoothstep(0.96, 0.992, ridge2) * region * step(0.55, cv);
+		color *= 1.0 - (0.44 - 0.10 * rock) * min(crack, 1.0) * keep;
+		float chip_n = Dmg_Noise(g / 5.5 + vec2(31.0, 2.0)) * (0.6 + 0.4 * Dmg_Noise(g / 13.0 + vec2(2.0, 71.0)));
+		chip = smoothstep(1.0 - 0.16 * (cv - 0.30), 1.06 - 0.16 * (cv - 0.30), chip_n) * step(0.30, cv);
+		vec3 bare = vec3(lum, lum, lum) * mix(vec3(0.82, 0.79, 0.74), vec3(0.72, 0.76, 0.82), metal) + 0.03;
+		color = mix(color, bare, chip * (0.28 + 0.18 * metal) * keep);
 	}
 	if (is_sag > 0.5) {
 		float dip = 0.5 + 0.5 * sin(t * 2.4 + g.x * 0.02 + g.y * 0.01);

@@ -149,7 +149,7 @@ def _method_text(class_name, body, method, resources, team=None, fallback=None,
             return fallback
         raise ValueError(f"{class_name}: no supported {method}() definition")
     formatted = re.search(
-        r"sprintf\s*\(\s*_cmd_buffer\s*,\s*(?:"
+        r"(?:sprintf\s*\(\s*\w+|snprintf\s*\(\s*\w+\s*,\s*[^,]+)\s*,\s*(?:"
         r'"(?P<literal>(?:[^"\\]|\\.)*)"|'
         r"Fetch_String\s*\(\s*(?P<token>TXT_[A-Z0-9_]+)\s*\))\s*,\s*(?:Team|Number)\s*\)",
         source,

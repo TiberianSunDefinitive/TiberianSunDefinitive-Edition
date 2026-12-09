@@ -71,8 +71,8 @@ char const * const MODIFIER_CATEGORY = "Modifiers";
 struct KeyEntryType {
 	CommandClass const * Command;
 	int ModifierIndex;
-	char const * Name;
-	char const * Description;
+	std::string Name;
+	std::string Description;
 };
 
 
@@ -160,7 +160,11 @@ void HotkeyScreenClass::Fill_Commands(void)
 			CommandClass const * command = AllCommands[index];
 			char const * name = command->Get_Category();
 			if (name != nullptr && stricmp(name, Categories[Category].c_str()) == 0) {
-				Entries.push_back({command, -1, command->Get_Display_Name(), command->Get_Description()});
+				char const * raw_name = command->Get_Display_Name();
+				std::string display_name = (raw_name != nullptr) ? raw_name : "";
+				char const * raw_desc = command->Get_Description();
+				std::string desc = (raw_desc != nullptr) ? raw_desc : "";
+				Entries.push_back({command, -1, std::move(display_name), std::move(desc)});
 			}
 		}
 	}
@@ -311,7 +315,7 @@ void HotkeyScreenClass::Render(ShellCanvasClass & canvas)
 		if (selected || hover) {
 			canvas.Fill(listx + 8.0f, ry, listw - 48.0f, rowh - 6.0f, selected ? SHELL_WHITE : SHELL_PANEL2);
 		}
-		std::string name = Fit(canvas, entry.Name != nullptr ? entry.Name : "", SHELL_FONT_BODY, 30.0f, listw - 620.0f);
+		std::string name = Fit(canvas, entry.Name.c_str(), SHELL_FONT_BODY, 30.0f, listw - 620.0f);
 		canvas.Text(listx + 32.0f, ry + 16.0f, name.c_str(), SHELL_FONT_BODY, 30.0f, selected ? SHELL_BLACK : SHELL_WHITE);
 		std::string key = Key_Name(Key_Of(entry));
 		if (!key.empty()) {
@@ -340,14 +344,13 @@ void HotkeyScreenClass::Render(ShellCanvasClass & canvas)
 	float y = Panel_Head(canvas, px, listy, pw, "CMD", "ASSIGNMENT", SHELL_BLUE) + 40.0f;
 	KeyEntryType const * entry = Current();
 	if (entry != nullptr) {
-		std::vector<std::string> title = Shell_Wrap(canvas, entry->Name != nullptr ? entry->Name : "", SHELL_FONT_DISPLAY, 36.0f, pw - 80.0f);
+		std::vector<std::string> title = Shell_Wrap(canvas, entry->Name.c_str(), SHELL_FONT_DISPLAY, 36.0f, pw - 80.0f);
 		for (std::string const & line : title) {
 			canvas.Text(px + 40.0f, y, line.c_str(), SHELL_FONT_DISPLAY, 36.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
 			y += 52.0f;
 		}
 		y += 16.0f;
-		char const * text = entry->Description;
-		std::vector<std::string> lines = Shell_Wrap(canvas, text != nullptr ? text : "", SHELL_FONT_BODY, 28.0f, pw - 80.0f);
+		std::vector<std::string> lines = Shell_Wrap(canvas, entry->Description.c_str(), SHELL_FONT_BODY, 28.0f, pw - 80.0f);
 		for (std::string const & line : lines) {
 			canvas.Text(px + 40.0f, y, line.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_SOFT);
 			y += 42.0f;

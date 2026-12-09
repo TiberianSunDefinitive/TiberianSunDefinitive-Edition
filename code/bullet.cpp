@@ -1103,7 +1103,7 @@ void BulletClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		Matrix3D matrix(true);
 		matrix.Rotate_Z(Velocity.Get_Yaw().As_Radian32());
 		matrix.Rotate_Y(-Velocity.Get_Pitch().As_Radian32());
-		Draw_Voxel(Class->Voxel, Get_Isometric_View_Matrix() * matrix, point, cliprect, 0, SHAPE_ALPHA, NORMAL_LIGHT);
+		Draw_Voxel(Class->Voxel, Get_Isometric_View_Matrix() * matrix, point, cliprect, 0, ShapeFlags_Type(SHAPE_ALPHA | SHAPE_ZGRAD), NORMAL_LIGHT);
 
 	} else {
 
@@ -1772,7 +1772,7 @@ void BulletClass::Draw_Voxel(VoxelDataStruct const & voxeldata, Matrix3D const &
 
 	SurfaceRegion region = VoxelDrawSystem::Render();
 	flags = ShapeFlags_Type(flags & ~SHAPE_REMAP);
-	Blit_Block(*LogicalSurface, *ColorSchemes[Class->Color]->Converter, *VoxelDrawSystem::Get_Surface(), region.Bounds, region.Point + drawpoint, cliprect, NULL, ColorSchemes[Class->Color]->Converter->Blitter_From_Flags(ShapeFlags_Type(flags)), 0, ZGRAD_90DEG, brightness);
+	Blit_Block(*LogicalSurface, *ColorSchemes[Class->Color]->Converter, *VoxelDrawSystem::Get_Surface(), region.Bounds, region.Point + drawpoint, cliprect, NULL, ColorSchemes[Class->Color]->Converter->Blitter_From_Flags(ShapeFlags_Type(flags)), -30 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_90DEG, brightness);
 }
 
 

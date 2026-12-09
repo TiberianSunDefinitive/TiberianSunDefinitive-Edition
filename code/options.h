@@ -413,9 +413,7 @@ class OptionsClass {
 		int AtmosphereMode;
 
 		/*
-		 * Volumetric god rays (world-locked occluder air-light across all weather scenarios).
-		 * Render-only local display setting, kept in [Video] GodRays (On / Off; legacy values
-		 * such as Beams / AirLight / Both migrate to On); never in saves or multiplayer sync.
+		 * Deprecated: volumetric god rays have been removed; kept as false for legacy compatibility.
 		 */
 		bool GodRays;
 

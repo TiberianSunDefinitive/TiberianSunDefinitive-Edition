@@ -466,6 +466,7 @@ class ShellMenuClass
 		void Draw_Movie_Feed(ShellCanvasClass & canvas, float t, char const * const * names, char const * const * logos, int count, char const * title, bool middle = false);
 		bool Draw_Upscaled_Feed(ShellCanvasClass & canvas, float t, char const * title, bool tour = false);
 		void Feed_Finish(ShellCanvasClass & canvas, float t, char const * title, char const * logo, int seconds, char const * name, bool unavailable);
+		void Feed_Transmission_Overlay(ShellCanvasClass & canvas, float t, char const * channel_label);
 		void Video_Stop(void);
 		void Draw_World(ShellCanvasClass & canvas);
 		void Draw_Quit_Frame(ShellCanvasClass & canvas, float t);
@@ -2082,11 +2083,23 @@ void ShellMenuClass::Render_View(void)
 
 	switch (preview) {
 		case PREVIEW_SKIRMISH: Draw_Skirmish_Frame(ViewCanvas, t); break;
-		case PREVIEW_NETWORK: Draw_Network_Frame(ViewCanvas, t); break;
+		case PREVIEW_NETWORK:
+			Draw_Network_Frame(ViewCanvas, t);
+			Feed_Transmission_Overlay(ViewCanvas, t, "CH 04  " DOT "  UPLINK MONITOR");
+			break;
 		case PREVIEW_WDT: Draw_Tour_Frame(ViewCanvas, t); break;
-		case PREVIEW_ARCHIVE: Draw_Archive_Frame(ViewCanvas, t); break;
-		case PREVIEW_STATS: Draw_Stats_Frame(ViewCanvas, t); break;
-		case PREVIEW_ACHIEVEMENTS: Draw_Achievements_Frame(ViewCanvas, t); break;
+		case PREVIEW_ARCHIVE:
+			Draw_Archive_Frame(ViewCanvas, t);
+			Feed_Transmission_Overlay(ViewCanvas, t, "CH 05  " DOT "  ARCHIVE FEED");
+			break;
+		case PREVIEW_STATS:
+			Draw_Stats_Frame(ViewCanvas, t);
+			Feed_Transmission_Overlay(ViewCanvas, t, "CH 06  " DOT "  TELEMETRY FEED");
+			break;
+		case PREVIEW_ACHIEVEMENTS:
+			Draw_Achievements_Frame(ViewCanvas, t);
+			Feed_Transmission_Overlay(ViewCanvas, t, "CH 07  " DOT "  SERVICE FEED");
+			break;
 		case PREVIEW_OPTIONS: Draw_Options_Frame(ViewCanvas, t); break;
 		default: Draw_Quit_Frame(ViewCanvas, t); break;
 	}
@@ -3268,11 +3281,11 @@ void ShellMenuClass::Draw_Archive_Base(ShellCanvasClass & canvas)
 	canvas.Frame(ARC_MON_X, ARC_MON_Y, ARC_MON_W, ARC_MON_H, 2.0f, SHELL_RULE);
 	Draw_EVA_Corner_Brackets(canvas, ARC_MON_X - 6.0f, ARC_MON_Y - 6.0f, ARC_MON_W + 12.0f, ARC_MON_H + 12.0f, 20.0f, 2.5f, SHELL_SOFT, 180);
 
-	// Right dossier stack header and slot backing.
+	// Right dossier queue header and non-interactive slot backing.
 	int const shown = std::min((int)Saves.size(), 6);
 	char index_info[32];
 	snprintf(index_info, sizeof(index_info), "%d / %d", shown, (int)Saves.size());
-	canvas.Text(ARC_LIST_X, ARC_LIST_Y, "INDEXED RECORDS", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+	canvas.Text(ARC_LIST_X, ARC_LIST_Y, "BROADCAST QUEUE  " DOT "  PREVIEW ONLY", SHELL_FONT_MONO, 19.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
 	canvas.Text(ARC_LIST_X + ARC_LIST_W, ARC_LIST_Y, index_info, SHELL_FONT_MONO, 20.0f, SHELL_SOFT, SHELL_ALIGN_RIGHT, 0.12f);
 
 	float const slot_y0 = ARC_LIST_Y + 38.0f;
@@ -3280,8 +3293,8 @@ void ShellMenuClass::Draw_Archive_Base(ShellCanvasClass & canvas)
 	float const slot_gap = 12.0f;
 	for (int slot = 0; slot < 6; slot++) {
 		float const y = slot_y0 + slot * (slot_h + slot_gap);
-		canvas.Fill(ARC_LIST_X, y, ARC_LIST_W, slot_h, SHELL_BLACK, 150);
-		canvas.Frame(ARC_LIST_X, y, ARC_LIST_W, slot_h, 2.0f, SHELL_RULE);
+		canvas.Fill(ARC_LIST_X, y, ARC_LIST_W, slot_h, SHELL_BLACK, 120);
+		canvas.Fill(ARC_LIST_X, y + slot_h - 1.5f, ARC_LIST_W, 1.5f, SHELL_RULE, 150);
 	}
 
 	canvas.Fill(ARC_BAR_X, ARC_BAR_Y, ARC_BAR_W, ARC_BAR_H, SHELL_BLACK);
@@ -3453,12 +3466,11 @@ void ShellMenuClass::Draw_Archive_Frame(ShellCanvasClass & canvas, float t)
 		unsigned const item_accent = Save_Accent_Color(item);
 
 		if (is_active) {
-			canvas.Fill(ARC_LIST_X, y, ARC_LIST_W, slot_h, SHELL_PANEL2);
-			canvas.Frame(ARC_LIST_X, y, ARC_LIST_W, slot_h, 2.0f, accent);
-			canvas.Fill(ARC_LIST_X, y, 10.0f, slot_h, accent);
-			canvas.Fill(ARC_MON_X + ARC_MON_W, y + slot_h * 0.5f - 2.0f, ARC_LIST_X - (ARC_MON_X + ARC_MON_W), 4.0f, accent);
+			canvas.Fill(ARC_LIST_X, y, ARC_LIST_W, slot_h, SHELL_PANEL2, 185);
+			canvas.Fill(ARC_LIST_X, y, 8.0f, slot_h, accent);
+			canvas.Fill(ARC_MON_X + ARC_MON_W, y + slot_h * 0.5f - 2.0f, ARC_LIST_X - (ARC_MON_X + ARC_MON_W), 4.0f, accent, 200);
 		} else {
-			canvas.Fill(ARC_LIST_X, y, 6.0f, slot_h, item_accent, 110);
+			canvas.Fill(ARC_LIST_X, y, 4.0f, slot_h, item_accent, 90);
 		}
 
 		char num[8];
@@ -3513,7 +3525,7 @@ void ShellMenuClass::Draw_Archive_Frame(ShellCanvasClass & canvas, float t)
 		snprintf(status, sizeof(status), "EVA ARCHIVE  //  RECORD 01 OF 01");
 	}
 	canvas.Text(VIEW_X + 72.0f, VIEW_Y + VIEW_H - 112.0f, status, SHELL_FONT_MONO, 24.0f, accent, SHELL_ALIGN_LEFT, 0.14f);
-	canvas.Text(VIEW_X + VIEW_W - 72.0f, VIEW_Y + VIEW_H - 112.0f, "SELECT ARCHIVE TO LOAD", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.14f);
+	canvas.Text(VIEW_X + VIEW_W - 72.0f, VIEW_Y + VIEW_H - 112.0f, "LIVE MONITOR  //  OPEN ARCHIVE TO LOAD", SHELL_FONT_MONO, 21.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
 }
 
 
@@ -4257,6 +4269,61 @@ void ShellMenuClass::Feed_Finish(ShellCanvasClass & canvas, float t, char const 
 	char timecode[32];
 	snprintf(timecode, sizeof(timecode), "T+%02d:%02d", seconds / 60, seconds % 60);
 	View_Chrome(canvas, title, timecode, "AUDIO MUTED");
+}
+
+
+/*
+**	Applies the same CRT transmission monitor feel (scanlines, rolling phosphor sweep, subtle
+**	channel-lock static on switch, edge vignette, and broadcast telemetry stamp) to the
+**	non-video preview panes (options 04..07) so they read cohesively as live passive feeds
+**	alongside the rotating video transmissions on options 01..03 and 08.
+*/
+void ShellMenuClass::Feed_Transmission_Overlay(ShellCanvasClass & canvas, float t, char const * channel_label)
+{
+	canvas.Set_Clip(VIEW_X, VIEW_Y, VIEW_W, VIEW_H);
+
+	// Subtle CRT phosphor edge shading & corner bezel framing.
+	canvas.Fill(VIEW_X, VIEW_Y, VIEW_W, 40.0f, SHELL_BLACK, 48);
+	canvas.Fill(VIEW_X, VIEW_Y + VIEW_H - 44.0f, VIEW_W, 44.0f, SHELL_BLACK, 56);
+	canvas.Fill(VIEW_X, VIEW_Y, 28.0f, VIEW_H, SHELL_BLACK, 38);
+	canvas.Fill(VIEW_X + VIEW_W - 28.0f, VIEW_Y, 28.0f, VIEW_H, SHELL_BLACK, 38);
+
+	// Slow rolling monitor refresh bar + faint secondary trace.
+	float const sweep_y = VIEW_Y + std::fmod(t * 165.0f, VIEW_H);
+	canvas.Fill(VIEW_X, sweep_y - 14.0f, VIEW_W, 28.0f, 0x8CE0FF, 8);
+	canvas.Fill(VIEW_X, sweep_y, VIEW_W, 2.5f, SHELL_WHITE, 26);
+
+	// Brief channel-lock horizontal static bars right after switching to this menu item.
+	if (!AccessOptions.MenuStaticReduced && t >= 0.0f && t < 0.22f) {
+		float const fade = 1.0f - (t / 0.22f);
+		unsigned seed = (unsigned)(t * 120.0f) * 2654435761u + 0x51A7u;
+		for (int b = 0; b < 7; b++) {
+			seed = seed * 1664525u + 1013904223u;
+			float const by = VIEW_Y + (float)(seed % (unsigned)VIEW_H);
+			float const bh = 3.0f + (float)((seed >> 16) % 10u);
+			canvas.Fill(VIEW_X, by, VIEW_W, bh, SHELL_WHITE, (int)(52.0f * fade));
+		}
+		canvas.Fill(VIEW_X, VIEW_Y, VIEW_W, VIEW_H, 0x0A1016, (int)(65.0f * fade));
+	}
+
+	// Passive broadcast badge at bottom-center so monitor feeds clearly read as non-interactive.
+	int const secs = std::max(0, (int)t);
+	char stamp[96];
+	snprintf(stamp, sizeof(stamp), "%s  " DOT "  LIVE FEED  T+%02d:%02d", channel_label, secs / 60, secs % 60);
+	float const sw = canvas.Measure(stamp, SHELL_FONT_MONO, 18.0f, 0.14f) + 40.0f;
+	float const sx = VIEW_X + (VIEW_W - sw) * 0.5f;
+	float const sy = VIEW_Y + VIEW_H - 46.0f;
+	canvas.Fill(sx, sy, sw, 30.0f, SHELL_BLACK, 185);
+	canvas.Frame(sx, sy, sw, 30.0f, 1.5f, SHELL_RULE2, 160);
+	bool const blink = std::fmod(t, 1.4f) < 0.9f;
+	canvas.Ellipse(sx + 16.0f, sy + 15.0f, 4.5f, 4.5f, blink ? SHELL_RED : SHELL_RULE2);
+	canvas.Text(sx + 30.0f, sy + 6.0f, stamp, SHELL_FONT_MONO, 18.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.12f);
+
+	canvas.Clear_Clip();
+	canvas.Sync();
+
+	// Apply the exact same CRT scanlines used by the rotating video feeds.
+	Feed_Scanlines(canvas);
 }
 
 

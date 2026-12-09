@@ -2444,11 +2444,8 @@ static SunShadow::State _SunShadow;		// This frame's sun shadow (docs/gpu_lighti
 /// </summary>
 static bool Gpu_GodRays_Enabled(void)
 {
-	int const bench = Viewdiag_God_Rays();
-	if (bench >= 0) {
-		return(bench > 0);
-	}
-	return(Options.GodRays);
+	// Deprecated: volumetric god rays are disabled.
+	return(false);
 }
 
 
@@ -4439,7 +4436,15 @@ bool Tactical::Render_Snapshot(Rect const & area, Surface & surface)
 
 	for (int i = 0; i < DisplayClass::Layer[LAYER_GROUND].Count(); i++) {
 		ObjectClass * obj = DisplayClass::Layer[LAYER_GROUND][i];
-		if (obj->RTTI == RTTI_BUILDING && !obj->Is_Inactive()) {
+		bool want_obj = (obj->RTTI == RTTI_BUILDING && !obj->Is_Inactive());
+		if (!want_obj && obj->RTTI == RTTI_ANIM && !obj->Is_Inactive()) {
+			// Include tunnel-roof tile attachments (TUNTOP01..04) so tunnel entrances are not black voids on map previews.
+			AnimClass const * anim = static_cast<AnimClass const *>(obj);
+			if (anim->Class != NULL && _strnicmp(anim->Class->Name(), "TUNTOP", 6) == 0) {
+				want_obj = true;
+			}
+		}
+		if (want_obj) {
 			if (IsSnapshotPlayAreaOnly && !Map.In_Local_Radar(obj->Get_Cell(), false)) {
 				continue;
 			}

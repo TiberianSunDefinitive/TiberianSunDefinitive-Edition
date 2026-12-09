@@ -1,6 +1,6 @@
 {
  "format": "sun-sound-assignments/1",
- "saved": "2026-12-08T01:26:50",
+ "saved": "2026-12-08T23:51:59",
  "items": {
   "type:4TNK": {
    "kind": "vehicle",
@@ -216,6 +216,48 @@
     "voicesets": []
    }
   },
+  "type:DJUGG": {
+   "kind": "building",
+   "name": "Deployed Juggernaut",
+   "note": "",
+   "done": false,
+   "slots": {
+    "move": [
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiMovea.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiMoveb.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiMovec.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiMovee.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiMovef.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiMoveg.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiSpeci1a.wav"
+    ],
+    "select": [
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiCreatea.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiCreateb.wav"
+    ],
+    "attack": [
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiAttacka.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiAttackb.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiAttacke.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiAttackf.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiAttackg.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiAttackh.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiAttacki.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiMovAttb.wav"
+    ],
+    "k:DeploySound": [
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiSelectf.wav"
+    ],
+    "bselect": [
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiSelectb.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiSelecta.wav",
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiSelBatd.wav"
+    ],
+    "k:UndeploySound": [
+     "chatter:TW_GDI_Juggernaut/GUJugge_VoiMovef.wav"
+    ]
+   }
+  },
   "type:DOGGIE": {
    "kind": "infantry",
    "name": "Tiberian Fiend",
@@ -371,6 +413,31 @@
      "voiceset:TW_Nod_FlameTank",
      "voiceset:TW_Nod_FlameTank",
      "voiceset:TW_Nod_FlameTank"
+    ]
+   }
+  },
+  "type:GADPSA": {
+   "kind": "building",
+   "name": "Deployed Sensor Array",
+   "note": "",
+   "done": false,
+   "slots": {
+    "select": [],
+    "move": [
+     "chatter:TW_GDI_Spotter/GUSpott_VoiGarrisb.wav",
+     "chatter:TW_GDI_Spotter/GUSpott_VoiMovea.wav",
+     "chatter:TW_GDI_Spotter/GUSpott_VoiMovec.wav"
+    ],
+    "bselect": [
+     "chatter:TW_GDI_Spotter/GUSpott_VoiSelectd.wav",
+     "chatter:TW_GDI_Spotter/GUSpott_VoiSelecte.wav",
+     "chatter:TW_GDI_Spotter/GUSpott_VoiSelectf.wav"
+    ],
+    "k:UndeploySound": [
+     "chatter:TW_GDI_Spotter/GUSpott_VoiMoved.wav"
+    ],
+    "k:DeploySound": [
+     "chatter:TW_GDI_Spotter/GUSpott_VoiAttackb.wav"
     ]
    }
   },
@@ -555,7 +622,8 @@
     "select": [],
     "voicesets": [
      "voiceset:TW_GDI_Surveyor"
-    ]
+    ],
+    "attack": []
    }
   },
   "type:MCV": {
@@ -701,11 +769,14 @@
    "done": false,
    "slots": {
     "voicesets": [
-     "voiceset:Nod_Crew"
+     "voiceset:TW_Nod_Shadow"
     ],
     "attack": [],
     "move": [],
-    "select": []
+    "select": [],
+    "k:LeaveTransportSound": [
+     "chatter:Nod_Elite/m00itos_002in_nemg.wav"
+    ]
    }
   },
   "type:NMCV": {
@@ -1062,6 +1133,17 @@
     ]
    }
   },
+  "weapon:120MM": {
+   "kind": "weapon",
+   "name": "120mm",
+   "note": "",
+   "done": false,
+   "slots": {
+    "fire": [
+     "ambient:r1219_tank_light_fire.wav"
+    ]
+   }
+  },
   "weapon:155MM": {
    "kind": "weapon",
    "name": "155mm",
@@ -1070,6 +1152,28 @@
    "slots": {
     "fire": [
      "ambient:r1219_tank_light_fire.wav"
+    ]
+   }
+  },
+  "weapon:90MM": {
+   "kind": "weapon",
+   "name": "90mm",
+   "note": "",
+   "done": false,
+   "slots": {
+    "fire": [
+     "ambient:tank_medium_fire.wav"
+    ]
+   }
+  },
+  "weapon:BAZOOKA": {
+   "kind": "weapon",
+   "name": "BAZOOKA",
+   "note": "",
+   "done": false,
+   "slots": {
+    "fire": [
+     "ambient:rocket_launcher_fire.wav"
     ]
    }
   },
@@ -1164,6 +1268,28 @@
      "stock:CLICKY1"
     ]
    }
+  },
+  "weapon:UCROCKETLAUNCHER": {
+   "kind": "weapon",
+   "name": "UCRocketLauncher",
+   "note": "",
+   "done": false,
+   "slots": {
+    "fire": [
+     "ambient:rocket_launcher_fire.wav"
+    ]
+   }
+  },
+  "weapon:UCROCKETLAUNCHERE": {
+   "kind": "weapon",
+   "name": "UCRocketLauncherE",
+   "note": "",
+   "done": false,
+   "slots": {
+    "fire": [
+     "ambient:rocket_launcher_fire.wav"
+    ]
+   }
   }
  },
  "excluded_clips": {
@@ -1178,12 +1304,86 @@
   "GDI_OrcaPilot": [
    "mx0_orca6_95.wav"
   ],
+  "Nod_BlackHandRocket": [
+   "l06b_12_men01.wav"
+  ],
+  "Nod_Crew": [
+   "m00avis_kick0047i1nctk.wav",
+   "m00avis_kifi0020i1nctk.wav",
+   "m00bgwf_kill0048i1nctk.wav",
+   "m00geen_kiam0019i1nctk.wav",
+   "m00gsrs_kill0047i1nctk.wav",
+   "m00vct2_kill0046i1nctk.wav",
+   "m00vnst_aqob0043i1nctk.wav",
+   "m01nctk_dsgn0126i1nctk.wav"
+  ],
   "Nod_Elite": [
    "m00bgcc_kill0022i1nemg.wav",
+   "m00decx_001in_nemg.wav",
+   "m00decx_004in_nemg.wav",
+   "m00decx_005in_nemg.wav",
+   "m00decx_006in_nemg.wav",
+   "m00decx_007in_nemg.wav",
+   "m00decx_008in_nemg.wav",
+   "m00decx_009in_nemg.wav",
+   "m00dfax_002in_nemg.wav",
+   "m00dfax_003in_nemg.wav",
+   "m00dfax_005in_nemg.wav",
+   "m00dfax_007in_nemg.wav",
    "m00geen_kiam0008i1nemg.wav",
    "m00geen_kick0008i1nemg.wav",
    "m00geen_kill0021i1nemg.wav",
-   "m00geen_kill0022i1nemg.wav"
+   "m00geen_kill0022i1nemg.wav",
+   "m00itoc_001in_nemg.wav",
+   "m00itoc_002in_nemg.wav",
+   "m00itoc_003in_nemg.wav",
+   "m00itoc_005in_nemg.wav",
+   "m00itoc_006in_nemg.wav",
+   "m00itoc_007in_nemg.wav",
+   "m00itoc_008in_nemg.wav",
+   "m00itoc_009in_nemg.wav",
+   "m00itoc_010in_nemg.wav",
+   "m00itoc_011in_nemg.wav",
+   "m00itos_001in_nemg.wav",
+   "m00vct2_kill0020i1nemg.wav",
+   "m00vnst_aqob0020i1nemg.wav",
+   "m01dsgn_dsgn0289i1nemg.wav",
+   "m05dsgn_dsgn0019i1nemg.wav",
+   "m05dsgn_dsgn0022i1nemg.wav",
+   "m05dsgn_dsgn0024i1nemg.wav",
+   "m05dsgn_dsgn0030r1nemg.wav",
+   "mxxdsgn_dsgn0002i1nemg.wav",
+   "mxxdsgn_dsgn0003i1nemg.wav",
+   "mxxdsgn_dsgn0004i1nemg.wav",
+   "mxxdsgn_dsgn0006i1nemg.wav",
+   "mxxdsgn_dsgn0007i1nemg.wav",
+   "mxxdsgn_dsgn0009i1nemg.wav",
+   "mxxdsgn_dsgn0017i1nemg.wav",
+   "mxxdsgn_dsgn0018i1nemg.wav",
+   "mxxdsgn_dsgn0025i1nemg.wav",
+   "mxxdsgn_dsgn0026i1nemg.wav",
+   "mxxdsgn_dsgn0028i1nemg.wav",
+   "mxxdsgn_dsgn0033i1nemg.wav",
+   "mxxdsgn_dsgn0036i1nemg.wav",
+   "mxxdsgn_dsgn0037i1nemg.wav",
+   "mxxdsgn_dsgn0043i1nemg.wav",
+   "mxxdsgn_dsgn0052i1nemg.wav",
+   "mxxdsgn_dsgn0060i1nemg.wav",
+   "mxxdsgn_dsgn0065i1nemg.wav",
+   "mxxdsgn_dsgn0073i1nemg.wav",
+   "mxxdsgn_dsgn0075i1nemg.wav",
+   "mxxdsgn_dsgn0079i1nemg.wav",
+   "mxxdsgn_dsgn0084i1nemg.wav",
+   "mxxdsgn_dsgn0102i1nemg.wav",
+   "mxxdsgn_dsgn0105i1nemg.wav",
+   "mxxdsgn_dsgn0113i1nemg.wav",
+   "mxxdsgn_dsgn0114i1nemg.wav",
+   "mxxdsgn_dsgn0116i1nemg.wav",
+   "mxxdsgn_dsgn0117i1nemg.wav",
+   "mxxdsgn_dsgn0119i1nemg.wav",
+   "mxxdsgn_dsgn0124i1nemg.wav",
+   "mxxdsgn_dsgn0125i1nemg.wav",
+   "mxxdsgn_dsgn0126i1nemg.wav"
   ],
   "Ren_GDI_TransportPilot": [
    "mx0_trooper1_102.wav",
@@ -1192,6 +1392,16 @@
   "Ren_Nod_MilitantSquad": [
    "mx0_nod2_28.wav",
    "mx0_nod2_56.wav"
+  ],
+  "Ren_Nod_ReconSniper": [
+   "mx0_sniper_24.wav",
+   "mx0_sniper_25.wav"
+  ],
+  "TW_Nod_Shadow": [
+   "NUShado_VoiMovec.wav",
+   "NUShado_VoiMovee.wav",
+   "NUShado_VoiSelecta.wav",
+   "NUShado_VoiSelectg.wav"
   ]
  }
 }
