@@ -1550,6 +1550,7 @@ void main()
 	bool water = false;
 	bool snow_open = false;
 	bool paved = false;
+	bool bridge_paved = false;
 	vec2 wpx = vec2(0.0, 0.0);
 	vec2 wg = vec2(0.0, 0.0);
 	vec2 wgrad = vec2(0.0, 0.0);
@@ -1598,6 +1599,10 @@ void main()
 	bool snow_open = false;
 #endif
 	bool paved = u_pave[0].x > 0.0 && abs(kind - u_pave[2].w) < 0.5;
+	// Bridge head ramp/deck extra pieces (BRIDGE_PIECE_CODE 35, and non-water pixels of SHORE_EXTRA_BRIDGE_CODE 20)
+	// share wet pavement darkening and puddle sheen with paved roads while preserving water reflection marks.
+	bool bridge_paved = u_pave[0].x > 0.0
+		&& ((kind > 34.5 && kind < 35.5) || (kind > 19.5 && kind < 20.5 && !water && !shore_hole));
 	vec2 wpx = vec2(0.0, 0.0);
 	vec2 wg = vec2(0.0, 0.0);
 	vec2 wgrad = vec2(0.0, 0.0);
@@ -2800,7 +2805,7 @@ void main()
 		out_a = (wsb_px > 0.5) ? wmark : ((snow_open && is_extra < 0.5) ? 4.0 / 255.0 : 0.0);
 
 	}
-	if (paved) {
+	if (paved || bridge_paved) {
 		/*
 		 * Wet pavement: a little darker and more saturated, a cool sky sheen in slow puddle
 		 * patches fixed to the map, a little stronger while rain is falling. Everything is
@@ -2822,7 +2827,9 @@ void main()
 		// No moving fine pattern: light pools multiply this pixel, and one would show as dots sliding in the light.
 		rgb += vec3(0.80, 0.88, 1.0) * (plum * film * (u_pave[1].z + u_pave[2].y * u_pave[0].y));
 		rgb = min(rgb, vec3(1.0, 1.0, 1.0));
-		out_a = u_pave[0].w;
+		if (paved) {
+			out_a = u_pave[0].w;
+		}
 	}
 #endif
 

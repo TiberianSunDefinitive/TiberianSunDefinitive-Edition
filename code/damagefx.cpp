@@ -529,6 +529,20 @@ struct Pock
 
 Pock _Pocks[LD::POCKS] = {};
 int _PockHead = 0;
+
+struct Ricochet
+{
+	Coord At;
+	int Ground;
+	int Frame;
+	unsigned Seed;
+	bool Used;
+};
+
+static constexpr int RICOCHETS = 64;
+Ricochet _Ricochets[RICOCHETS] = {};
+int _RicochetHead = 0;
+
 std::unordered_map<int, int> _SeenAnims;		// Anim id -> game frame last seen.
 
 
@@ -593,6 +607,45 @@ uint8_t Surface_At(Coord const & at)
 }
 
 
+// Open water hit with no vehicle, structure, aircraft, or bridge deck at the impact point.
+bool Water_Hit(Coord const & at)
+{
+	Cell const cell = at.As_Cell();
+	if (!Map.In_Radar(cell)) {
+		return false;
+	}
+	CellClass const & c = Map[cell];
+	if (c.Land_Type() != LAND_WATER) {
+		return false;
+	}
+	int const ground_z = Map.Get_Height_GL(at);
+	if (c.IsUnderBridge && at.Z > ground_z + BRIDGE_LEPTON_HEIGHT / 2) {
+		return false;
+	}
+	for (ObjectClass const * o = c.Cell_Occupier(false); o != nullptr; o = o->Next) {
+		if (o->RTTI == RTTI_UNIT || o->RTTI == RTTI_BUILDING || o->RTTI == RTTI_AIRCRAFT) {
+			Coord const oc = o->Center_Coord();
+			if (o->RTTI == RTTI_BUILDING || (std::abs(oc.X - at.X) <= LD::METAL_REACH && std::abs(oc.Y - at.Y) <= LD::METAL_REACH)) {
+				return false;
+			}
+		}
+	}
+	return at.Z - ground_z <= LD::GROUND_LIFT;
+}
+
+
+void Add_Ricochet(Coord at, int frame, unsigned seed)
+{
+	Ricochet & r = _Ricochets[_RicochetHead];
+	_RicochetHead = (_RicochetHead + 1) % RICOCHETS;
+	r.At = at;
+	r.Ground = Map.Get_Height_GL(at);
+	r.Frame = frame;
+	r.Seed = seed;
+	r.Used = true;
+}
+
+
 void Add_Pock(Coord at, int frame, unsigned seed)
 {
 	at.Z = Map.Get_Height_GL(at);
@@ -620,12 +673,17 @@ void Track_Bullet_Hits(void)
 		}
 		_SeenAnims[a->ID] = Frame;
 		Coord const at = a->Get_Coord();
-		if (!Visible(at) || !Ground_Hit(at)) {
+		if (!Visible(at) || Water_Hit(at)) {
 			continue;
 		}
 		unsigned const seed = Mix(static_cast<unsigned>(a->ID), static_cast<unsigned>(at.X) * 73856093u ^ static_cast<unsigned>(at.Y) * 19349663u);
+		bool const ground = Ground_Hit(at);
 		if (!Is_Multi_Hit_Anim(*a)) {
-			Add_Pock(at, Frame, seed);
+			if (ground) {
+				Add_Pock(at, Frame, seed);
+			} else {
+				Add_Ricochet(at, Frame, seed);
+			}
 			continue;
 		}
 		for (int s = 0; s < LD::MULTI_SHOTS; s++) {
@@ -633,14 +691,21 @@ void Track_Bullet_Hits(void)
 			Coord c = at;
 			if (s > 0) {
 				float const ang = TWO_PI * Hash(ss, 1u);
-				float const rad = static_cast<float>(LD::MULTI_SPREAD) * (0.3f + 0.7f * Hash(ss, 2u));
+				float const rad = static_cast<float>(ground ? LD::MULTI_SPREAD : (LD::MULTI_SPREAD / 2)) * (0.3f + 0.7f * Hash(ss, 2u));
 				c.X += static_cast<int>(std::cos(ang) * rad);
 				c.Y += static_cast<int>(std::sin(ang) * rad);
-				if (!Map.In_Radar(c.As_Cell()) || !Ground_Hit(c)) {
+				if (!Map.In_Radar(c.As_Cell())) {
+					continue;
+				}
+				if (ground && !Ground_Hit(c)) {
 					continue;
 				}
 			}
-			Add_Pock(c, Frame + s * LD::MULTI_STAGGER, ss);
+			if (ground) {
+				Add_Pock(c, Frame + s * LD::MULTI_STAGGER, ss);
+			} else {
+				Add_Ricochet(c, Frame + s * LD::MULTI_STAGGER, ss);
+			}
 		}
 	}
 	for (auto it = _SeenAnims.begin(); it != _SeenAnims.end();) {
@@ -734,6 +799,49 @@ void Draw_Pocks(float now, float alpha, float dev)
 			if (hard) {
 				Sparks(c, p.At.Z, p.Seed, 2, 6.0f, 8.0f, 5.0f, age, 1.0f, 0.80f, 0.45f, 0.8f * dev, now);
 			}
+		}
+	}
+
+	// Metallic ricochet sparks and pinpoint flash for small-arms impacts on vehicles, structures, and bridges.
+	for (int i = 0; i < RICOCHETS; i++) {
+		Ricochet & r = _Ricochets[i];
+		if (!r.Used) {
+			continue;
+		}
+		float const age = static_cast<float>(Frame - r.Frame) + alpha;
+		if (age > 9.0f) {
+			r.Used = false;
+			continue;
+		}
+		if (age < 0.0f || !Visible(r.At)) {
+			continue;
+		}
+		Coord c = r.At;
+		c.Z += 8;
+		if (age < 2.2f) {
+			float const f = 1.0f - age / 2.2f;
+			Glow(c, 3.8f + 1.4f * (1.0f - f), 1.0f, 0.90f, 0.60f, 0.85f * f * dev, 26.0f, now);
+		}
+		Sparks(c, r.Ground, r.Seed, 4, 10.5f, 9.5f, 7.0f, age, 1.0f, 0.82f, 0.42f, 0.95f * dev, now);
+		if (age < 6.0f) {
+			float const u = age / 6.0f;
+			float cx, cy;
+			Project(c, cx, cy);
+			GpuCfxShape s;
+			s.List = GPU_CFX_WORLD;
+			s.Blend = GPU_CFX_ALPHA;
+			s.Kind = GPU_CFX_PUFF;
+			s.Seed = Hash(r.Seed, 91u);
+			s.Age = u;
+			s.Time = now;
+			s.R = 0.72f;
+			s.G = 0.70f;
+			s.B = 0.68f;
+			float const rad = 2.4f + 3.2f * u;
+			s.A = std::min(1.0f, 0.24f * (1.0f - u) * std::min(1.0f, u / 0.12f) * dev);
+			s.P[0] = rad;
+			s.P[2] = 0.6f;
+			GpuCfx_Box(s, cx + 0.5f, cy + 0.5f - 2.0f * u, rad, rad * 0.85f, Ground_Depth(c, 22.0f));
 		}
 	}
 }
@@ -1851,6 +1959,9 @@ void Clear_All(void)
 	for (Pock & p : _Pocks) {
 		p.Used = false;
 	}
+	for (Ricochet & r : _Ricochets) {
+		r.Used = false;
+	}
 	for (BridgeHit & h : _BridgeHits) {
 		h.Used = false;
 	}
@@ -2430,11 +2541,15 @@ void DamageFX::Explosion_Hit(Coord const & at, int strength, WarheadTypeClass co
 
 bool DamageFX::Replaces_Hit_Anim(AnimClass const & anim)
 {
-	// With "Tracers and impacts" at 0 no puff is drawn, so the sprite stays.
+	// With "Tracers and impacts" at 0 no shader hit is drawn, so the sprite stays.
 	if (TacticalMap == nullptr || !GpuCfx_Recording() || Dev_Look(DEVLOOK_COMBAT) <= 0.0f || !Is_Bullet_Hit_Anim(anim)) {
 		return false;
 	}
-	return Ground_Hit(anim.Get_Coord());
+	Coord const at = anim.Get_Coord();
+	if (!Map.In_Radar(at.As_Cell())) {
+		return false;
+	}
+	return !Water_Hit(at);
 }
 
 

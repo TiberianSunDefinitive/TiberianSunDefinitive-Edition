@@ -1557,19 +1557,19 @@ private:
 
         client_->Authorize(
             args,
-            [this, verifierStr, scopes](
+            [this, verifierStr](
                 discordpp::ClientResult const& res,
                 std::string code,
                 std::string redirectUri) {
                 if (!res.Successful() || code.empty()) {
+                    authInFlight_ = false;
                     std::string err = res.Successful() ? "Authorization canceled or empty code." : FormatResultError(res);
                     if (!res.Successful() && ShouldFallbackToBrowserOAuth(res, err)) {
-                        StartDeviceFlowAuth(scopes);
-                        return;
+                        EmitLog("error", "Discord IPC Authorize failed (" + err + "). Set ONLY http://127.0.0.1/callback under Developer Portal -> OAuth2 -> Redirects (Public Client ON).");
+                        err = "OAuth2 portal setup: keep ONLY http://127.0.0.1/callback in Developer Portal -> OAuth2 -> Redirects";
                     }
-                    authInFlight_ = false;
                     EmitAuthError("authorize", err, res.ErrorCode(), static_cast<int32_t>(res.Status()));
-                    EmitAuthState("disconnected", false, false, 0, "", "", err);
+                    EmitAuthState("error", false, false, 0, "", "", err);
                     return;
                 }
                 ExchangeAuthCode(code, redirectUri, verifierStr);
@@ -1621,7 +1621,6 @@ private:
         StopBrowserAuth();
         if (client_) {
             client_->AbortAuthorize();
-            client_->AbortGetTokenFromDevice();
         }
         authInFlight_ = false;
         sdkReady_ = false;

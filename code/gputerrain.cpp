@@ -1857,9 +1857,9 @@ static unsigned Lat_Painted(bool snow)
 static uint32_t const * Lat_Group_Counts(int group, bool snow);
 
 
-static bool Is_Snow_Tunnel_Set(IsometricTileTypeClass const * tile, bool snow)
+static bool Is_Tunnel_Set(IsometricTileTypeClass const * tile)
 {
-	if (!snow || tile == nullptr) {
+	if (tile == nullptr) {
 		return false;
 	}
 	int const sb = tile->TileSetBaseID;
@@ -1875,9 +1875,9 @@ static bool Is_Snow_Tunnel_Set(IsometricTileTypeClass const * tile, bool snow)
 }
 
 
-static bool Is_Snow_Tunnel_Skirt(IsometricTileTypeClass const * tile, int subtile, bool snow)
+static bool Is_Tunnel_Skirt(IsometricTileTypeClass const * tile, int subtile, bool snow)
 {
-	if (!Is_Snow_Tunnel_Set(tile, snow)) {
+	if (!Is_Tunnel_Set(tile)) {
 		return false;
 	}
 	LandType const land = tile->Land_Type(subtile);
@@ -1949,7 +1949,7 @@ static int Lat_Tile_Group(IsometricTileTypeClass const * tile, int subtile, bool
 	if (!snow && land != LAND_WATER && land != LAND_ROCK && (in_set(IsometricTileTypeClass::SwampTile) || in_set(IsometricTileTypeClass::WaterToSwampLat))) {
 		return LatBlend::CLEAR;
 	}
-	if (Is_Snow_Tunnel_Skirt(tile, subtile, snow)) {
+	if (Is_Tunnel_Skirt(tile, subtile, snow)) {
 		return LatBlend::CLEAR;
 	}
 	LatFamily fam[LatBlend::GROUP_COUNT];
@@ -2013,7 +2013,7 @@ static bool Ground_Natural(IsometricTileTypeClass const * tile, int subtile, boo
 			return true;
 		}
 	}
-	return land == LAND_ROCK || land == LAND_BEACH || (snow && land == LAND_ICE);
+	return land == LAND_ROCK || land == LAND_BEACH || land == LAND_TUNNEL || Is_Tunnel_Set(tile) || (snow && land == LAND_ICE);
 }
 
 
@@ -2835,7 +2835,7 @@ static int Ground_Class_Keyed(IsometricTileTypeClass const * tile, int subtile, 
 			return GpuTerrain_Classify_Green_Goo_Ground(is_crys, is_swamp, land, snow);
 		}
 	}
-	if (Is_Snow_Tunnel_Skirt(tile, subtile, snow)) {
+	if (Is_Tunnel_Skirt(tile, subtile, snow)) {
 		return GROUND_CLEAR;
 	}
 	bool const open = (land == LAND_CLEAR || land == LAND_ROUGH);
@@ -2956,7 +2956,7 @@ static bool Gvar_Varies(IsometricTileTypeClass const * tile, int subtile, bool s
 	if (subtile != 0 || tile->NumTileTypesInSet <= 1 || tile->Get_Image_Data() == nullptr || tile->Is_Randomized(0)) {
 		return false;
 	}
-	if (Is_Snow_Tunnel_Set(tile, snow)) {
+	if (Is_Tunnel_Set(tile)) {
 		return false;
 	}
 	int const cls = Ground_Class_Keyed(tile, 0, snow, tile_index);
@@ -4715,7 +4715,7 @@ static void Cell_Light_Note(CellClass const & cell, TerrainBand * band = nullptr
 	size_t const i = size_t(x) + size_t(y) * size_t(FIELD_N);
 	int record_height = 0;
 	bool is_tunnex01_st0 = false;
-	if (_CurrentView.SnowTheatre && cell.SubTile == 0 && cell.ITType != ISOTILE_NONE && cell.ITType != ISOTILE_INVALID) {
+	if (cell.SubTile == 0 && cell.ITType != ISOTILE_NONE && cell.ITType != ISOTILE_INVALID) {
 		int const ti = int(cell.ITType);
 		if (ti >= 0 && ti < IsometricTileTypes.Count()) {
 			IsometricTileTypeClass const * const it = IsometricTileTypes[ti];
@@ -6226,13 +6226,8 @@ static bool Cell_Is_Tunnel_ReadOnly(CellClass const & cc)
 	}
 	if (cc.ITType != ISOTILE_NONE && int(cc.ITType) >= 0 && int(cc.ITType) < IsometricTileTypes.Count()) {
 		IsometricTileTypeClass const * const it = IsometricTileTypes[int(cc.ITType)];
-		if (it != nullptr) {
-			int const sb = it->TileSetBaseID;
-			auto in_set = [sb](IsometricTileType t) { return t != ISOTILE_INVALID && sb == int(t); };
-			if (in_set(IsometricTileTypeClass::Tunnels) || in_set(IsometricTileTypeClass::TrackTunnels)
-				|| in_set(IsometricTileTypeClass::DirtTunnels) || in_set(IsometricTileTypeClass::DirtTrackTunnels)) {
-				return true;
-			}
+		if (Is_Tunnel_Set(it)) {
+			return true;
 		}
 	}
 	return false;
@@ -6263,11 +6258,13 @@ static int Cliff_Backfill_Kind(Cell const & cell)
 		return Cell_Is_Tunnel_ReadOnly(own) ? BACKFILL_TUNNEL_RIM : BACKFILL_SUNK;
 	}
 	if (Cell_Is_Tunnel_ReadOnly(own)) {
-		// Front-facing tunnel tiles meet the upper plateau along one elevated upper edge;
-		// emit a single plateau-height rim diamond behind the tunnel crown to seal the 1-2px seam
-		// without extending down into the tunnel opening.
+		// Front-facing tunnel tiles meet the upper plateau along one elevated upper edge (or sit at
+		// plateau height on elevated crown subtiles like TUNNEX01 ST=0); emit a single plateau-height
+		// rim diamond behind the tunnel crown to seal any 1-2px transparent seam without poking into
+		// the tunnel opening.
 		for (int i = 0; i < 2; ++i) {
-			if (up_ok[i] && up_diff[i] >= BACKFILL_MIN_STEP && Map[up[i]].Ramp == RAMP_NONE && !Cell_Is_Tunnel_ReadOnly(Map[up[i]])) {
+			if (up_ok[i] && Map[up[i]].Ramp == RAMP_NONE && !Cell_Is_Tunnel_ReadOnly(Map[up[i]])
+				&& (up_diff[i] >= BACKFILL_MIN_STEP || (own.Height > 0 && up_diff[i] == 0))) {
 				return BACKFILL_TUNNEL_RIM;
 			}
 		}
@@ -6316,7 +6313,7 @@ static void Note_Cliff_Backfill(Cell const & cell, Point2D const & pixel, bool s
 	}
 	CellClass const & own = Map[cell];
 	// The cells whose flat tile may fill the hole, in the order tried: the higher upper neighbour first, or the side neighbours, those in front first.
-	Cell from[5];
+	Cell from[7];
 	int count = 0;
 	int target_h = -1;
 	if (kind == BACKFILL_SUNK || kind == BACKFILL_TUNNEL_RIM) {
@@ -6324,10 +6321,15 @@ static void Note_Cliff_Backfill(Cell const & cell, Point2D const & pixel, bool s
 		bool ok[2] = { false, false };
 		int h[2] = { -1, -1 };
 		for (int i = 0; i < 2; ++i) {
-			if (Map.In_Radar(up[i]) && Map.Is_Valid(up[i]) && (_SoftEdge || Map.In_Local_Radar(up[i], false))
-				&& Map[up[i]].Height > own.Height) {
-				ok[i] = true;
-				h[i] = int(Map[up[i]].Height);
+			if (Map.In_Radar(up[i]) && Map.Is_Valid(up[i]) && (_SoftEdge || Map.In_Local_Radar(up[i], false))) {
+				int const nh = int(Map[up[i]].Height);
+				bool const height_ok = (kind == BACKFILL_TUNNEL_RIM)
+					? (nh > int(own.Height) || (own.Height > 0 && nh == int(own.Height) && !Cell_Is_Tunnel_ReadOnly(Map[up[i]])))
+					: (nh > int(own.Height));
+				if (height_ok) {
+					ok[i] = true;
+					h[i] = nh;
+				}
 			}
 		}
 		int const pick = (ok[1] && (!ok[0] || h[1] > h[0])) ? 1 : 0;
@@ -6339,16 +6341,19 @@ static void Note_Cliff_Backfill(Cell const & cell, Point2D const & pixel, bool s
 			from[count++] = up[pick ^ 1];
 		}
 		Cell const diag(cell.X - 1, cell.Y - 1);
-		if (target_h > int(own.Height) && Map.In_Radar(diag) && Map.Is_Valid(diag)
+		if (target_h >= int(own.Height) && target_h > 0 && Map.In_Radar(diag) && Map.Is_Valid(diag)
 			&& (_SoftEdge || Map.In_Local_Radar(diag, false)) && int(Map[diag].Height) == target_h) {
 			from[count++] = diag;
 		}
-		if (kind == BACKFILL_TUNNEL_RIM && target_h > int(own.Height)) {
-			Cell const back2[2] = { Cell(cell.X - 2, cell.Y), Cell(cell.X, cell.Y - 2) };
-			for (int i = 0; i < 2 && count < 5; ++i) {
-				if (Map.In_Radar(back2[i]) && Map.Is_Valid(back2[i]) && (_SoftEdge || Map.In_Local_Radar(back2[i], false))
-					&& int(Map[back2[i]].Height) == target_h) {
-					from[count++] = back2[i];
+		if (kind == BACKFILL_TUNNEL_RIM && target_h >= int(own.Height) && target_h > 0) {
+			Cell const extra_rim[4] = {
+				Cell(cell.X - 2, cell.Y), Cell(cell.X, cell.Y - 2),
+				Cell(cell.X - 1, cell.Y + 1), Cell(cell.X + 1, cell.Y - 1)
+			};
+			for (int i = 0; i < 4 && count < 7; ++i) {
+				if (Map.In_Radar(extra_rim[i]) && Map.Is_Valid(extra_rim[i]) && (_SoftEdge || Map.In_Local_Radar(extra_rim[i], false))
+					&& int(Map[extra_rim[i]].Height) == target_h && !Cell_Is_Tunnel_ReadOnly(Map[extra_rim[i]])) {
+					from[count++] = extra_rim[i];
 				}
 			}
 		}
@@ -6389,7 +6394,7 @@ static void Note_Cliff_Backfill(Cell const & cell, Point2D const & pixel, bool s
 				surface += GpuGroundLook::KIND_FIRST + float(gclass);
 			}
 		}
-		int const top_h = ((kind == BACKFILL_SUNK || kind == BACKFILL_TUNNEL_RIM) && target_h > int(own.Height)) ? target_h : int(src->Height);
+		int const top_h = ((kind == BACKFILL_SUNK || kind == BACKFILL_TUNNEL_RIM) && target_h >= int(own.Height) && target_h >= 0) ? target_h : int(src->Height);
 		int const end_h = (kind == BACKFILL_SUNK) ? (int(own.Height) + 1) : top_h;
 		for (int h = top_h; h >= end_h; h -= 2) {
 			float const y = float(pixel.Y - LEVEL_PIXEL_H_1 * h);

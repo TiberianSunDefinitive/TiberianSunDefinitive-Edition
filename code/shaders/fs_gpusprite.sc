@@ -2274,11 +2274,26 @@ void main()
 			float dome_glass = (fxk > 6.5 && fxk < 7.5) ? Fx_Dome_Glass(pal_idx, local, p8) : 0.0;
 			float no_snow = clamp(max(max(pal_emis, m_emis), max(max(tc_emis, dome_glass), wx_no_snow)), 0.0, 1.0);
 
-			// Wet: a little darker and richer, a cool sheen on what faces up, flickering in rain.
-			float wet = u_spriteWx[0].x * film * films * wet_dry;
-			color = max(mix(vec3(lum, lum, lum), color, 1.0 + u_spriteWx[2].y * wet), vec3(0.0, 0.0, 0.0)) * (1.0 - u_spriteWx[2].x * wet);
-			float flick = 1.0 + u_spriteWx[2].w * u_spriteWx[0].w * sin(local.x * 1.7 + local.y * 2.3 + u_spriteWx[1].x * 0.9);
-			color += vec3(0.80, 0.88, 1.0) * (u_spriteWx[2].z * wet * up * sheen_mod * lit_level * flick);
+			// Wet: bridge decks (wx_flat && wx_no_snow) match terrain paved roads' world-locked wet puddle sheen;
+			// other weathered surfaces get a subtle darkening, richer chroma, and upward cool sky sheen.
+			if (wx_flat > 0.5 && wx_no_snow > 0.5) {
+				float pw = u_spriteWx[0].x * wet_dry;
+				vec2 pfrag = floor(gl_FragCoord.xy);
+				if (u_spriteParams.z > 0.5) {
+					pfrag.y = floor(1.0 / u_spriteParams.y + 0.5) - 1.0 - pfrag.y;
+				}
+				vec2 ppx = pfrag + u_spriteFx[6].yz;
+				color = max(mix(vec3(lum, lum, lum), color, 1.0 + 0.18 * pw), vec3(0.0, 0.0, 0.0)) * (1.0 - 0.10 * pw);
+				vec2 pq = ppx * 0.045;
+				float puddle = 0.5 + 0.25 * (sin(pq.x + 1.7 * sin(pq.y * 0.7)) + sin(pq.y * 1.3 - 1.3 * sin(pq.x * 0.9)));
+				float pfilm = pw * mix(0.35, 1.0, smoothstep(0.45, 0.75, puddle));
+				color = min(color + vec3(0.80, 0.88, 1.0) * (lum * pfilm * (0.16 + 0.03 * u_spriteWx[0].w)), vec3(1.0, 1.0, 1.0));
+			} else {
+				float wet = u_spriteWx[0].x * film * films * wet_dry;
+				color = max(mix(vec3(lum, lum, lum), color, 1.0 + u_spriteWx[2].y * wet), vec3(0.0, 0.0, 0.0)) * (1.0 - u_spriteWx[2].x * wet);
+				float flick = 1.0 + u_spriteWx[2].w * u_spriteWx[0].w * sin(local.x * 1.7 + local.y * 2.3 + u_spriteWx[1].x * 0.9);
+				color += vec3(0.80, 0.88, 1.0) * (u_spriteWx[2].z * wet * up * sheen_mod * lit_level * flick);
+			}
 
 			// Dust: a tan film, thicker on what faces up.
 			float dust = u_spriteWx[0].z * u_spriteWx[4].x * film * films * mix(u_spriteWx[4].y, 1.0, up) * (1.0 - 0.65 * no_snow);
