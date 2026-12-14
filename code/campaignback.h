@@ -53,6 +53,20 @@ inline CampaignHopStepType Campaign_Hop_Step(bool started, bool went_back, int c
 	return(choice >= 0 ? HOP_STEP_REOPEN_MAP : HOP_STEP_MAIN_MENU);
 }
 
+// The map selection stage a mission started from the campaign page's mission record carries on
+// from when it is won: the campaign map's first stage for the campaign's opening mission, else the
+// stage that names the mission (found_stage, -1 where none does). Whether the mission was won
+// before, passed by or is the one the campaign has reached does not matter: played again and won,
+// it leads on to the map selection and the next mission as it does the first time. Only a mission
+// the campaign map does not know (-1) has no place to lead on from and is played as a one-off.
+inline int Campaign_Pick_Stage(bool opening, int found_stage)
+{
+	if (opening) {
+		return(0);
+	}
+	return(found_stage >= 0 ? found_stage : -1);
+}
+
 // Finds a house in the current list by name, comparing without regard to case. The result is -1
 // when the list has no such house.
 template <typename NameAt>

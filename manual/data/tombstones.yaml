@@ -371,3 +371,23 @@
     - God rays
     - Volumetric god rays
   summary: Toggled volumetric god rays in [Video] of sun.ini and Options -> Video -> World and Effects. Deprecated and removed; legacy sun.ini entries are ignored.
+- type: key
+  id: SpeechDuck
+  route: /keys/speechduck/
+  search_aliases:
+    - SpeechDuck
+    - Ambient speech duck
+  summary: Set the level the ambient sound layer dropped to in [Ambience] of spatial.ini while EVA or a unit spoke with Duck for announcer off. Removed; the announcer duck and its Duck amount setting govern every dip.
+  replacement:
+    type: key
+    id: AnnouncerDuckAmount
+- type: key
+  id: HudColour
+  route: /keys/hudcolour/
+  search_aliases:
+    - HudColour
+    - HUD colour
+  summary: Chose the HUD accent in [Accessibility] (and earlier [Options]) of sun.ini as House or the side colour. Removed because older builds wrote it as House whether or not it was chosen; HudColours replaces it.
+  replacement:
+    type: key
+    id: HudColours

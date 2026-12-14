@@ -105,7 +105,8 @@ uniform vec4 u_spriteHidden[3];
  * 4096 h). Effect kinds and their parameters:
  *   1 foliage    (position along the wind in cells, phase rad, strength)
  *   2 waterfall  (seed, -, -)
- *   3 vein       (writhe phase rad, scale x 256 + opacity (each 0..255), wither x 8 + agitation step); the throb phase is read per pixel from map noise
+ *   3 vein       (crest phase rad + 8 x (screen direction 0..15 away from the hole, 16 none, + 17 x crest strength 0..15, 0 none),
+ *                scale x 256 + opacity (each 0..255), wither x 8 + agitation step + 2048 x ramp); the noise throb phase is read per pixel from map noise
  *   4 veinhole   (breath phase rad, excitement 0..1, -)
  *   5 floater    (phase rad, discharge 1..0, -)
  *   6 fiend      (phase rad, attack flare 1..0, -); colour only, the image never moves
@@ -118,7 +119,7 @@ uniform vec4 u_spriteHidden[3];
  *     the dish's current frame under the blend, alpha only
  *  13 flora       (position along the wind in cells, phase rad + 8 x crystal mask 1..3, sway x 200 + 256 x glow x 255); Tiberium
  *     plants: the foliage shear at their own strength, crystal pixels at full light with a slow pulse (Fx_Flora_Colour)
- * u_spriteFx[12]:
+ * u_spriteFx[13]:
  *   [0] clock (game frames), wind x, wind y (screen axes, unit), storm 0..1
  *   [1] wetness, rain, night, floater: tendril sway px
  *   [2] foliage: shift px at the reference height, reference height, bend exponent, max shift
@@ -131,8 +132,9 @@ uniform vec4 u_spriteHidden[3];
  *   [9] vein: night gain, wither darken, floater: bob px, agitation speed multiplier
  *  [10] vein: agitation depth multiplier, agitation steps, floater: glow depth, floater: bladder opacity lost
  *  [11] veinhole: breath amount, floater: discharge flash, excitement speed, excitement amount (the breath phase arrives integrated)
+ *  [12] vein flow: crest speed (rad/s), crest gain, share of the noise throb kept under a full crest, crest glow
  */
-uniform vec4 u_spriteFx[12];
+uniform vec4 u_spriteFx[13];
 
 float Fx_Hash(vec2 p)
 {
@@ -407,6 +409,15 @@ vec2 Fx_Source(float kind, vec2 local, vec2 isz, vec4 p8, vec2 st, vec2 mp, out 
 		float sq = floor(p8.y / 256.0);
 		float s = max(sq / 255.0, 0.05);
 		alpha_mul = (p8.y - sq * 256.0) / 255.0;
+		// A new cell of the branch tree opens from the side its parent is on: the fade becomes a wipe along the branch.
+		float pk = floor(p8.x / 8.0);
+		float fk = floor(pk / 17.0);
+		float wdir = pk - fk * 17.0;
+		if (wdir < 15.5 && alpha_mul < 0.999) {
+			float wa = wdir * 0.3926991;
+			float along = clamp(0.5 + dot(local + 0.5 - isz * 0.5, vec2(cos(wa), sin(wa))) / 56.0, 0.0, 1.0);
+			alpha_mul = clamp((alpha_mul * 1.5 - along) / 0.5, 0.0, 1.0);
+		}
 		vec2 c = isz * 0.5;
 		// Slow writhing: tendrils drift smoothly using continuous map-space coordinates so flat and sloped tile edges stay seamless.
 		float p2_rem = p8.z - floor(p8.z / 2048.0) * 2048.0;
@@ -841,24 +852,40 @@ vec3 Fx_Colour(float kind, vec3 color, vec2 local, vec2 isz, vec4 p8, vec2 mp)
 		float agit = (p2_rem - wq * 8.0) / u_spriteFx[10].y;
 		float spd = u_spriteFx[8].x * (1.0 + agit * (u_spriteFx[9].w - 1.0));
 		float night_k = 1.0 + night * u_spriteFx[9].x;
-		float dirk = floor(p8.x / 8.0);
+		// p8.x: crest phase + 8 x (direction 0..16 + 17 x crest strength 0..15), see spritefx.cpp Pack_Vein.
+		float pk = floor(p8.x / 8.0);
+		float cph0 = p8.x - pk * 8.0;
+		float fk = floor(pk / 17.0);
+		float dirk = pk - fk * 17.0;
+		float flow = fk / 15.0;
 		// Throb phase from noise over the map at this pixel (THROB_CELLS 4 cells per lattice step, spritefx.h), so it runs
 		// on across cell borders; a phase per sprite made each cell's diamond throb as a block.
 		vec2 mcell = vec2(mp.x / 48.0 + mp.y / 24.0, mp.y / 24.0 - mp.x / 48.0);
 		float base = Fx_Value_Noise(mcell * 0.25) * 6.2831853;
 		float ph = base;
-		if (dirk < 15.5) {
-			// The crest also travels across the sprite: about 30 screen px per cell, 7 cells per wavelength.
-			float a = dirk * 0.3926991;
-			ph += dot(local - isz * 0.5, vec2(cos(a), sin(a))) * 0.0299;
-		}
 		// A slow throb of the strand's own brightness (phase from map noise), a faint warm glow in its darkest pixels,
 		// and a short flare where a unit is being hurt; the art's colours stay in charge.
 		float wave = 0.5 + 0.5 * sin(ph - t * spd);
+		// The swing of the throb: the noise throb alone, or, in a cell of the branch tree, a crest running out along the branch
+		// (phase from the path length from the hole, across the sprite 0.0299 rad per px = 7 cells of 30 px per wavelength)
+		// with the noise kept under it at a lower depth.
+		float swing = wave - 0.5;
+		float crest = 0.0;
+		if (fk > 0.5) {
+			float cph = cph0;
+			if (dirk < 15.5) {
+				float a = dirk * 0.3926991;
+				cph += dot(local - isz * 0.5, vec2(cos(a), sin(a))) * 0.0299;
+			}
+			float wc = 0.5 + 0.5 * sin(cph - t * u_spriteFx[12].x * (1.0 + agit * (u_spriteFx[9].w - 1.0)));
+			swing = (1.0 - flow * (1.0 - u_spriteFx[12].z)) * swing + flow * u_spriteFx[12].y * (wc - 0.5);
+			crest = wc * wc * wc * flow;
+		}
 		float depth = u_spriteFx[8].y * (1.0 + agit * (u_spriteFx[10].x - 1.0)) * night_k * (1.0 - wither);
 		float lum = dot(color, vec3(0.299, 0.587, 0.114));
 		float dark = 1.0 - smoothstep(0.06, 0.34, lum);
-		color *= 1.0 + depth * (wave - 0.5);
+		color *= 1.0 + depth * swing;
+		color += vec3(1.0, 0.62, 0.22) * (crest * u_spriteFx[12].w * (0.3 + lum) * night_k * (1.0 - wither));
 		color += vec3(0.30, 0.12, 0.04) * (dark * (0.012 + 0.016 * wave) * night_k * (1.0 - wither));
 		color += vec3(1.0, 0.62, 0.22) * (agit * 0.05 * (0.3 + lum) * (0.6 + 0.4 * sin(t * 7.0 + ph)));
 		float sh = 0.5 + 0.5 * sin(dot(mp, vec2(0.21, 0.37)) + t * u_spriteFx[8].w + base * 0.5);
@@ -1196,11 +1223,17 @@ vec4 Vein_Ramp_Corners(float ramp)
 	return vec4(1.0, 0.0, 1.0, 0.0);
 }
 
-// Per-pixel terrain-conforming slope depth bias for sloped ground veins (ramps 5..20 without SlopeZShapes).
-float Vein_Slope_Lift(float first, vec2 local)
+// The ramp field of a vein record: the ramp (0 none) plus 32 when its image is laid onto the slope (spritefx.cpp Pack_Vein, veinramp.h).
+float Vein_Ramp_Field(float first)
 {
-	vec4 fx8 = Sprite_Data(first, 8.0);
-	float ramp = floor((fx8.z + 0.5) / 2048.0);
+	return floor((Sprite_Data(first, 8.0).z + 0.5) / 2048.0);
+}
+
+// How many levels the slope raises the ground seen at this image pixel of a vein on a sloped cell (ramps without SlopeZShapes).
+// rf is the record's ramp field (Vein_Ramp_Field), read once by the caller.
+float Vein_Ramp_H(float rf, float first, vec2 local)
+{
+	float ramp = rf - 32.0 * step(31.5, rf);
 	if (ramp < 0.5) {
 		return 0.0;
 	}
@@ -1219,7 +1252,17 @@ float Vein_Slope_Lift(float first, vec2 local)
 		float hn = mix(mix(lc.x, lc.y, u), mix(lc.w, lc.z, u), v);
 		h = 0.5 * (h + hn);
 	}
-	return 12.0 * h + 1.0;
+	return h;
+}
+
+// Per-pixel terrain-conforming slope depth bias for sloped ground veins (ramps without SlopeZShapes).
+float Vein_Slope_Lift(float first, vec2 local)
+{
+	float rf = Vein_Ramp_Field(first);
+	if (rf < 0.5) {
+		return 0.0;
+	}
+	return 12.0 * Vein_Ramp_H(rf, first, local) + 1.0;
 }
 
 // A record's depth at one image pixel (z-buffer units): the CPU's per-row stepping, a constant
@@ -1714,6 +1757,8 @@ vec3 Damage_Colour(vec3 color, float house, vec2 view_px, vec4 p9, vec4 p10, vec
 	return clamp(color, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
 }
 
+#include "tunnelroof.sh"
+
 void main()
 {
 	// Burning tree exterior and crown flames (v_texcoord0.w < -0.5; gpusprite.cpp Emit_Burn_Flame).
@@ -1881,6 +1926,11 @@ void main()
 	 * (the depth footprint of a swaying tree keeps standing for the hidden-object overlay).
 	 */
 	vec2 sloc = local;
+	/*
+	 * A vein laid onto a slope (veinramp.h): this pixel shows the ground the slope raised into it, so the image is read where
+	 * that ground lies on the flat cell, LEVEL_PIXEL_H_1 rows lower per level. The depth stays the pixel's own (local).
+	 */
+	vec2 vloc = local;
 	vec4 fx8 = vec4(0.0, 0.0, 0.0, 0.0);
 	vec2 fx_isz = vec2(0.0, 0.0);
 	float fx_alpha = 1.0;
@@ -1924,7 +1974,14 @@ void main()
 			sloc = local;
 			fx_alpha = clamp(fx8.y, 0.0, 1.0);
 		} else if (fxk > 0.5) {
-			sloc = Fx_Source(fxk, local, fx_isz, fx8, (fxk < 1.5 || (fxk > 12.5 && fxk < 13.5)) ? Sprite_Data(first, 6.0).zw : vec2(0.0, 0.0), fx_mp, fx_alpha);
+			// The vein's ramp field is the fx8.z already read here (Vein_Ramp_Field); flat veins skip the slope solve.
+			if (fxk > 2.5 && fxk < 3.5 && p2.z < 0.5) {
+				float vrf = floor((fx8.z + 0.5) / 2048.0);
+				if (vrf > 32.5) {
+					vloc.y = local.y + floor(12.0 * Vein_Ramp_H(vrf, first, local) + 0.5);
+				}
+			}
+			sloc = Fx_Source(fxk, vloc, fx_isz, fx8, (fxk < 1.5 || (fxk > 12.5 && fxk < 13.5)) ? Sprite_Data(first, 6.0).zw : vec2(0.0, 0.0), fx_mp, fx_alpha);
 			// A faded-out pixel of the dish's old frame or a dissolved/unrevealed crate pixel leaves no depth behind it.
 			if (((fxk > 11.5 && fxk < 12.5) || fxk > 13.5) && fx_alpha <= 0.004) {
 				discard;
@@ -1973,10 +2030,10 @@ void main()
 		}
 	}
 	if (fxk > 2.5 && fxk < 3.5 && is_tc < 0.5 && is_vtc < 0.5 && (fx_clear || pal_idx < 0.5)
-		&& local.x >= 0.0 && local.y >= 0.0 && local.x < fx_isz.x && local.y < fx_isz.y) {
-		float orig_pal = floor(texture2DLod(s_spriteAtlas, (p0.xy + local + 0.5) * u_spriteLut.w, 0.0).r * 255.0 + 0.5);
+		&& vloc.x >= 0.0 && vloc.y >= 0.0 && vloc.x < fx_isz.x && vloc.y < fx_isz.y) {
+		float orig_pal = floor(texture2DLod(s_spriteAtlas, (p0.xy + vloc + 0.5) * u_spriteLut.w, 0.0).r * 255.0 + 0.5);
 		if (orig_pal >= 0.5) {
-			sloc = local;
+			sloc = vloc;
 			pal_idx = orig_pal;
 			fx_clear = false;
 		}
@@ -2047,6 +2104,17 @@ void main()
 	 * from. Decal sub-pass (u_spriteMat.y): only smudge texels, untested, normal and id with the AO in A.
 	 */
 	if (u_spriteMat.x > 0.5) {
+		if (u_spriteMat.y > 2.5) {
+			/*
+			 * Bridge decks (u_spriteMat.y 3): raised ground with a flat normal. A's low bits 3 (the terrain never writes them) and
+			 * B its key's low byte + 128 tell the light pass (fs_worldlight.sc) it is the deck; the reflections (fs_waterfx.sc)
+			 * see a key that is not the terrain's and keep taking it for a level sprite.
+			 */
+			float deck_z = Sprite_Depth(first, local, p2, p3, p4, apron_key);
+			gl_FragDepth = clamp((deck_z + 0.25) / 65535.0, 0.0, 1.0);
+			gl_FragColor = vec4(128.0 / 255.0, 128.0 / 255.0, mod(floor(deck_z + 0.5) + 128.0, 256.0) / 255.0, 35.0 / 255.0);
+			return;
+		}
 		if (u_spriteMat.y < 0.5 && (u_spriteMat.z > 0.5 || Sprite_Data(first, 7.0).a > 1.5)) {
 			if (is_vtc < 0.5 || p2.z < 1.5) {
 				discard;
@@ -2063,6 +2131,16 @@ void main()
 		}
 		vec4 mt = texture2DLod(s_spriteMat, (p0.xy + sloc + 0.5) * u_spriteLut.w, 0.0);
 		float mid = floor(floor(mt.a * 255.0 + 0.5) / 32.0);
+		if (u_spriteMat.y > 1.5) {
+			// Building animation sub-pass (tested LESS, where the animation is seen): its structure texel under the code
+			// GpuMaterialLook::MAT_BLD_ANIM (6), emissive bits kept, so the light pass places it on its building.
+			if (mid < 1.5 || mid > 2.5) {
+				discard;
+			}
+			gl_FragDepth = clamp((Sprite_Depth(first, local, p2, p3, p4, apron_key) + 0.25) / 65535.0, 0.0, 1.0);
+			gl_FragColor = vec4(mt.rgb, (floor(mt.a * 255.0 + 0.5) + 128.0) / 255.0);
+			return;
+		}
 		if (u_spriteMat.y > 0.5) {
 			if (frame_blend || mid < 6.5) {
 				discard;
@@ -2140,6 +2218,14 @@ void main()
 		}
 		if (dark_lamps > 0.5 && pal_idx > 239.5 && pal_idx < 254.5) {
 			color *= clamp(lit_row / max(u_spriteLut.y, 1.0), 0.15, 1.0) * 0.45;
+		}
+		// A tunnel roof is lit, shaded and grounded per pixel as the plateau it lies on (tunnelroof.sh).
+		if (p4.w > 1.5 && true_colour > 0.5 && u_spriteRoof[0].x > 0.5 && p1.x > 0.5 && is_vtc < 0.5) {
+			vec2 rfrag = floor(gl_FragCoord.xy);
+			if (u_spriteParams.z > 0.5) {
+				rfrag.y = floor(1.0 / u_spriteParams.y + 0.5) - 1.0 - rfrag.y;
+			}
+			color = Roof_Colour(p4.w, pal_idx, p0.z, p2.y, texture2DLod(s_lightRt, light_uv, 0.0).r, rfrag + 0.5, local + 0.5);
 		}
 		// The voxel's light, which the VPL row would have folded into the index: the drawer's
 		// colour (house remap, tint, level) scaled smoothly, capped at full as the VPL caps it.
@@ -2588,6 +2674,29 @@ void main()
 		}
 		if (fxk > 4.5 && fxk < 5.5) {
 			fx_alpha *= Fx_Floater_Alpha(local, fx_isz, color);
+		}
+	}
+
+	/*
+	 * Waterline (gpusprite.h GpuSprite_Set_Waterline, docs/gpu_water_stealth.md section 3.19): an opaque GPU voxel vehicle in
+	 * the water takes the water's colour below the line (texel 13: x the line over its base in tactical pixels, y and z the
+	 * cover just under the line and at the base, w the foam line's depth). A voxel's height over the base is 3/4 of its lift.
+	 * Only the colour changes: coverage, depth and the light pass's mark stay the vehicle's own.
+	 */
+	if (p2.z > 1.5 && p1.y < 0.5) {
+		vec4 p13 = Sprite_Data(first, 13.0);
+		if (p13.x > 0.0) {
+			vec4 p5w = Sprite_Data(first, 5.0);
+			vec4 dw = texture2DLod(s_voxDepth, (p5w.xy + local + 0.5) * p5w.w, 0.0);
+			float hw = 0.75 * (floor(dw.r * 255.0 + 0.5) * 256.0 + floor(dw.g * 255.0 + 0.5) - 32768.0) / 64.0;
+			float sub = p13.x - hw;
+			if (sub > 0.0) {
+				float lw = dot(color, vec3(0.299, 0.587, 0.114));
+				float cov = mix(p13.y, p13.z, clamp(sub / max(p13.x, 1.0), 0.0, 1.0));
+				color = mix(color, lw * vec3(0.30, 0.45, 0.58), cov);
+				float foam = 1.0 - clamp(sub / max(p13.w, 0.01), 0.0, 1.0);
+				color = mix(color, vec3(lw, lw, lw) * 1.5 + 0.03, 0.5 * foam);
+			}
 		}
 	}
 

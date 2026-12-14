@@ -53,4 +53,14 @@ namespace MutatedMap
 		}
 		return(static_cast<long long>(Mutated_Cells(c)) * 1000 >= static_cast<long long>(MUTATED_PERMILLE) * c.Cells);
 	}
+
+	// The same rule over the mutated ground only, for decisions the simulation reads (Auto ion storms).
+	// Flora can be destroyed during a match and the map is counted again after a load, so counting it
+	// could give a loaded game a different verdict from the one that was saved.
+	constexpr bool Is_Mutated_Ground(Counts const & c, bool snow_theatre)
+	{
+		Counts ground = c;
+		ground.Flora = 0;
+		return(Is_Mutated(ground, snow_theatre));
+	}
 }

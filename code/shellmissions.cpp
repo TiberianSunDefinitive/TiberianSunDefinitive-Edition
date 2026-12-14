@@ -11,22 +11,31 @@
 
 #include "shellmissions.h"
 
+#include "_surface.h"
 #include "campaign.h"
+#include "campaignback.h"
 #include "ccfile.h"
 #include "ccini.h"
+#include "data.h"
+#include "dbgprint.h"
 #include "globals.h"
 #include "goptions.h"
 #include "ini.h"
 #include "init.h"
 #include "intro.h"
 #include "movie.h"
+#include "movies.h"
 #include "moviestill.h"
+#include "mp4movie.h"
 #include "options.h"
 #include "profile.h"
 #include "shellmapsel.h"
 #include "shellmenu.h"
 #include "shellscreen.h"
 #include "vector.h"
+#include "vqa.h"
+#include "vqoption.h"
+#include "xsurface.h"
 
 #include <algorithm>
 #include <cctype>
@@ -76,6 +85,7 @@ struct MissionRowType
 	bool MoviesKnown = false;
 	std::string LeadIn[2];
 	std::string Opening[2];
+	std::string ActionOpening;
 };
 
 
@@ -92,6 +102,7 @@ void Read_Movies(std::string const & scenario, char const * first, char const * 
 
 	char const * const entries[2] = {first, second};
 	for (int index = 0; index < 2; index++) {
+		if (entries[index] == nullptr) continue;
 		VQType const movie = ini.Get_VQType("Basic", entries[index], VQ_NONE);
 		if (movie != VQ_NONE && (int)movie < Movies.Count()) {
 			names[index] = std::string(Movies[movie]) + ".VQA";
@@ -114,10 +125,18 @@ void Find_Movies(MissionRowType & row, int campaign, bool nod)
 	row.MoviesKnown = true;
 
 	std::string const scenario = row.Info.Map + ".MAP";
-	Read_Movies(Shell_Campaign_Predecessor(nod, scenario.c_str()), "PostScore", "PreMapSelect", row.LeadIn);
+	std::string const pred = Shell_Campaign_Predecessor(nod, scenario.c_str());
+	Read_Movies(pred, "PostScore", "PreMapSelect", row.LeadIn);
+	if (row.LeadIn[0].empty() && row.LeadIn[1].empty() && !pred.empty()) {
+		std::string const pred2 = Shell_Campaign_Predecessor(nod, pred.c_str());
+		if (!pred2.empty()) {
+			Read_Movies(pred2, "PostScore", "PreMapSelect", row.LeadIn);
+		}
+	}
 	Read_Movies(scenario, "Intro", "Brief", row.Opening);
+	Read_Movies(scenario, "Action", nullptr, &row.ActionOpening);
 
-	if (row.Opening[0].empty() && row.Opening[1].empty() && row.LeadIn[0].empty() && row.LeadIn[1].empty() && row.Info.Number == 1
+	if (row.Opening[0].empty() && row.Opening[1].empty() && row.ActionOpening.empty() && row.LeadIn[0].empty() && row.LeadIn[1].empty() && row.Info.Number == 1
 		&& campaign >= 0 && campaign < Campaigns.Count() && Campaigns[campaign] != nullptr && Campaigns[campaign]->CDNumber < 2) {
 		row.Opening[0] = Side_Intro(Campaigns[campaign]->CDNumber);
 	}
@@ -336,7 +355,12 @@ class MissionsScreenClass : public ShellScreenClass
 			for (int index = 0; index < (int)Rows.size() && Selected < 0; index++) {
 				Select(index);
 			}
+			// Opened from the holotable menu, it is drawn on the holotable (queue/w2/holopages-2520.md, part 2).
+			Use_Holotable();
 		}
+		virtual ~MissionsScreenClass(void) override {Feed_Stop();}
+
+		void Stop_Feed(void) {Feed_Stop();}
 
 		// Is the mission chosen the campaign's own next one, to be carried on from, rather
 		// than one to be played as a one-off?
@@ -352,7 +376,10 @@ class MissionsScreenClass : public ShellScreenClass
 		virtual int Key(int code, int key) override;
 		virtual void Wheel(int id, int arg, int steps) override;
 		virtual int Abandoned(void) override {return(0);}
+		virtual bool Tick(DWORD now) override {return(Feed_Advance(now));}
 		virtual bool Header_Nod(void) const override {return(Nod);}
+		// A page about a side wears that side's scheme on the holotable.
+		virtual bool Holo_Page_Nod(void) const override {return(Nod);}
 
 	private:
 		void Select(int index);
@@ -372,15 +399,111 @@ class MissionsScreenClass : public ShellScreenClass
 		int Visible;
 		int Difficulty;
 
-		// A still from the movie that leads into the mission in view, kept while it stays in
-		// view. A movie leaves a still behind once it has been watched; until then there is none.
+		// A still or live silent loop of the movie that leads into the mission in view.
 		void Find_Still(void);
+		void Feed_Start(void);
+		void Feed_Stop(void);
+		bool Feed_Advance(DWORD now);
 		int StillFor;
 		std::vector<uint32_t> StillPixels;
 		int StillWidth;
 		int StillHeight;
 		std::string StillName;
+		VQHandle * Feed = nullptr;
+		DWORD FeedLast = 0;
+		std::string FeedName;
 };
+
+
+void MissionsScreenClass::Feed_Stop(void)
+{
+	if (Feed != nullptr) {
+		Movie_Destroy(Feed);
+		delete Feed;
+		Feed = nullptr;
+	}
+	FeedName.clear();
+	FeedLast = 0;
+}
+
+
+void MissionsScreenClass::Feed_Start(void)
+{
+	FeedLast = 0;
+	if (Feed != nullptr || AlternateSurface == nullptr || StillName.empty()) return;
+	FeedName = StillName;
+	if (!CCFileClass(FeedName.c_str()).Is_Available() && !Mp4Movie_Available(FeedName.c_str())) {
+		FeedName.clear();
+		return;
+	}
+
+	bool const muted = Get_Option(OPTION_NO_AUDIO);
+	Set_Option(OPTION_NO_AUDIO);
+	Feed = Movie_Create(FeedName.c_str(), AlternateSurface, Rect(0, 0, 0, 0), Rect(0, 0, 0, 0), 0, false);
+	if (!muted) Clear_Option(OPTION_NO_AUDIO);
+	if (Feed != nullptr) {
+		int const width = std::clamp(Feed->VQA != nullptr ? Feed->VQA->Get_VQA_Width() : 640, 8, AlternateSurface->Get_Width());
+		int const height = std::clamp(Feed->VQA != nullptr ? Feed->VQA->Get_VQA_Height() : 400, 8, AlternateSurface->Get_Height());
+		Feed->InitialRect = Rect((AlternateSurface->Get_Width() - width) / 2, (AlternateSurface->Get_Height() - height) / 2, width, height);
+		Feed->StretchRect = Feed->InitialRect;
+		uint8_t * clear = (uint8_t *)AlternateSurface->Lock();
+		if (clear != nullptr) {
+			for (int y = 0; y < AlternateSurface->Get_Height(); y++) {
+				memset(clear + (size_t)y * AlternateSurface->Stride(), 0, (size_t)AlternateSurface->Get_Width() * AlternateSurface->Bytes_Per_Pixel());
+			}
+			AlternateSurface->Unlock();
+		}
+		if (StillPixels.empty()) {
+			Feed_Advance(0);
+		}
+	}
+}
+
+
+bool MissionsScreenClass::Feed_Advance(DWORD now)
+{
+	if (Feed == nullptr) return(false);
+	bool finished = false;
+	if (now != 0 && FeedLast == 0) FeedLast = now;
+	if (!Movie_Advance_Frame(Feed, finished)) {
+		if (!finished && GameInFocus && now != 0 && FeedLast != 0 && now - FeedLast > 1500) finished = true;
+		if (finished) {
+			std::string const same = FeedName;
+			Feed_Stop();
+			FeedName = same;
+			Feed_Start();
+		}
+		return(false);
+	}
+
+	if (now != 0) FeedLast = now;
+	Rect const source = Feed->InitialRect;
+	uint8_t const * base = (uint8_t const *)AlternateSurface->Lock();
+	if (base == nullptr) return(false);
+	int const stride = AlternateSurface->Stride();
+	bool const is565 = Shell_Surface_Is_565();
+	StillWidth = source.Width;
+	StillHeight = source.Height;
+	StillPixels.resize((size_t)StillWidth * StillHeight);
+	for (int y = 0; y < StillHeight; y++) {
+		uint16_t const * row = (uint16_t const *)(base + (size_t)(source.Y + y) * stride) + source.X;
+		uint32_t * out = &StillPixels[(size_t)y * StillWidth];
+		for (int x = 0; x < StillWidth; x++) {
+			unsigned const p = row[x];
+			unsigned r, g, b;
+			if (is565) {
+				r = (p >> 11) & 0x1F; g = (p >> 5) & 0x3F; b = p & 0x1F;
+				r = (r << 3) | (r >> 2); g = (g << 2) | (g >> 4); b = (b << 3) | (b >> 2);
+			} else {
+				r = (p >> 10) & 0x1F; g = (p >> 5) & 0x1F; b = p & 0x1F;
+				r = (r << 3) | (r >> 2); g = (g << 3) | (g >> 2); b = (b << 3) | (b >> 2);
+			}
+			out[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+		}
+	}
+	AlternateSurface->Unlock();
+	return(true);
+}
 
 
 void MissionsScreenClass::Find_Still(void)
@@ -388,6 +511,7 @@ void MissionsScreenClass::Find_Still(void)
 	if (StillFor == Selected) {
 		return;
 	}
+	Feed_Stop();
 	StillFor = Selected;
 	StillPixels.clear();
 	StillWidth = StillHeight = 0;
@@ -397,18 +521,25 @@ void MissionsScreenClass::Find_Still(void)
 	}
 
 	// The last movie before the briefing is the one the briefing shows, so it is looked for
-	// first; the others stand in for it.
+	// first; the others stand in for it, playing silently in the monitor box.
 	MissionRowType & row = Rows[Selected];
 	Find_Movies(row, Campaign, Nod);
-	std::string const * const order[] = {&row.Opening[1], &row.Opening[0], &row.LeadIn[1], &row.LeadIn[0]};
+	std::string const * const order[] = {&row.Opening[1], &row.Opening[0], &row.LeadIn[1], &row.LeadIn[0], &row.ActionOpening};
 	for (std::string const * name : order) {
 		if (name->empty()) continue;
-		if (StillName.empty()) StillName = *name;
+		bool const has_movie = CCFileClass(name->c_str()).Is_Available() || Mp4Movie_Available(name->c_str());
 		if (Movie_Still_Get(name->c_str(), StillPixels, StillWidth, StillHeight) && !StillPixels.empty() && StillWidth > 0 && StillHeight > 0) {
 			StillName = *name;
+			if (has_movie) Feed_Start();
 			return;
 		}
 		StillPixels.clear();
+		if (has_movie && StillName.empty()) {
+			StillName = *name;
+		}
+	}
+	if (!StillName.empty()) {
+		Feed_Start();
 	}
 }
 
@@ -567,12 +698,15 @@ void MissionsScreenClass::Render_List(ShellCanvasClass & canvas, float x, float 
 		bool const open = row.State != MISSION_LOCKED;
 		bool const hover = open && Is_Hover(HIT_ROW, index);
 
-		if (selected || hover) {
-			canvas.Fill(x + 6.0f, ry + 2.0f, w - 12.0f, rowh - 4.0f, selected ? SHELL_WHITE : SHELL_PANEL2);
+		ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
+		if (selected) {
+			mark = Shell_Focus(canvas, x + 6.0f, ry + 2.0f, w - 12.0f, rowh - 4.0f);
+		} else if (hover) {
+			canvas.Fill(x + 6.0f, ry + 2.0f, w - 12.0f, rowh - 4.0f, SHELL_PANEL2);
 		}
 
-		unsigned ink = selected ? SHELL_BLACK : (done ? SHELL_WHITE : SHELL_SOFT);
-		unsigned soft = selected ? SHELL_RULE : (done ? SHELL_SOFT : SHELL_MUTED);
+		unsigned ink = selected ? mark.Ink : (done ? SHELL_WHITE : SHELL_SOFT);
+		unsigned soft = selected ? mark.InkSoft : (done ? SHELL_SOFT : SHELL_MUTED);
 		float const ty = ry + (rowh - 32.0f) / 2.0f;
 
 		canvas.Text(cnumber, ty + 2.0f, row.Info.Code.c_str(), SHELL_FONT_MONO, 26.0f, row.State == MISSION_LOCKED ? SHELL_RULE2 : ink);
@@ -584,11 +718,11 @@ void MissionsScreenClass::Render_List(ShellCanvasClass & canvas, float x, float 
 			continue;
 		}
 
-		canvas.Text(cname, ty, Fit(canvas, Shell_Upper(row.Info.Name.c_str()).c_str(), SHELL_FONT_BODY_BOLD, 28.0f, cplace - cname - 32.0f).c_str(), SHELL_FONT_BODY_BOLD, 28.0f, ink);
+		Fit_Line(canvas, cname, ty, cplace - cname - 32.0f, Shell_Upper(row.Info.Name.c_str()).c_str(), SHELL_FONT_BODY_BOLD, 28.0f, ink);
 
 		if (!row.Info.Place.empty()) {
 			std::string place = (row.Info.Approx ? "~ " : "") + row.Info.Place;
-			canvas.Text(cplace, ty + 2.0f, Fit(canvas, place.c_str(), SHELL_FONT_BODY, 26.0f, cmedal - cplace - 32.0f).c_str(), SHELL_FONT_BODY, 26.0f, soft);
+			Fit_Line(canvas, cplace, ty + 2.0f, cmedal - cplace - 32.0f, place.c_str(), SHELL_FONT_BODY, 26.0f, soft);
 		} else {
 			canvas.Text(cplace, ty + 2.0f, SHELL_EN_DASH, SHELL_FONT_BODY, 26.0f, soft);
 		}
@@ -605,7 +739,7 @@ void MissionsScreenClass::Render_List(ShellCanvasClass & canvas, float x, float 
 		} else {
 			// Reached but not won: no medal yet, and it can be played all the same.
 			bool const next = row.State == MISSION_NEXT;
-			canvas.Text(cmedal + 58.0f, ty + 4.0f, next ? "NEXT " SHELL_DOT " NOT COMPLETED" : "NOT COMPLETED", SHELL_FONT_MONO, 22.0f, selected ? SHELL_BLACK : (next ? SHELL_AMBER : SHELL_MUTED), SHELL_ALIGN_LEFT, 0.1f);
+			canvas.Text(cmedal + 58.0f, ty + 4.0f, next ? "NEXT " SHELL_DOT " NOT COMPLETED" : "NOT COMPLETED", SHELL_FONT_MONO, 22.0f, selected ? mark.Ink : (next ? SHELL_AMBER : SHELL_MUTED), SHELL_ALIGN_LEFT, 0.1f);
 			canvas.Text(ctime, ty + 2.0f, SHELL_EN_DASH, SHELL_FONT_MONO, 26.0f, soft, SHELL_ALIGN_RIGHT);
 		}
 		Hit(x, ry, w, rowh, HIT_ROW, index);
@@ -679,8 +813,8 @@ void MissionsScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, floa
 		// No medal yet: an empty place for one, and what playing the mission from here does.
 		canvas.Ellipse_Outline(sx + 64.0f, my + 64.0f, 61.0f, 61.0f, 6.0f, SHELL_RULE2);
 		canvas.Text(tx, my + 8.0f, "NOT COMPLETED", SHELL_FONT_DISPLAY, 52.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.14f);
-		char const * const what = Chosen_Continues() ? "NEXT MISSION " SHELL_DOT " THE CAMPAIGN CARRIES ON FROM HERE" : "PASSED BY " SHELL_DOT " PLAYED AS A ONE-OFF";
-		canvas.Text(tx, my + 86.0f, Fit(canvas, what, SHELL_FONT_MONO, 22.0f, x + w - 60.0f - tx, 0.14f).c_str(), SHELL_FONT_MONO, 22.0f, Chosen_Continues() ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
+		char const * const what = Chosen_Continues() ? "NEXT MISSION " SHELL_DOT " THE CAMPAIGN CARRIES ON FROM HERE" : "PASSED BY " SHELL_DOT " A WIN LEADS ON FROM HERE";
+		Fit_Line(canvas, tx, my + 86.0f, x + w - 60.0f - tx, what, SHELL_FONT_MONO, 22.0f, Chosen_Continues() ? SHELL_AMBER : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
 	}
 
 	float ly = my + 128.0f + 30.0f;
@@ -689,11 +823,11 @@ void MissionsScreenClass::Render_Detail(ShellCanvasClass & canvas, float x, floa
 	std::string number = "MISSION " + row.Info.Code;
 	canvas.Text(x + 60.0f, ly, number.c_str(), SHELL_FONT_MONO, 22.0f, Nod ? FACTION_NOD : FACTION_GDI, SHELL_ALIGN_LEFT, 0.14f);
 	ly += 40.0f;
-	canvas.Text(x + 60.0f, ly, Fit(canvas, Shell_Upper(row.Info.Name.c_str()).c_str(), SHELL_FONT_DISPLAY, 38.0f, w - 120.0f, 0.06f).c_str(), SHELL_FONT_DISPLAY, 38.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
+	Fit_Line(canvas, x + 60.0f, ly, w - 120.0f, Shell_Upper(row.Info.Name.c_str()).c_str(), SHELL_FONT_DISPLAY, 38.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.06f);
 	ly += 62.0f;
 	if (!row.Info.Place.empty()) {
 		std::string place = (row.Info.Approx ? "~ " : "") + row.Info.Place;
-		canvas.Text(x + 60.0f, ly, Fit(canvas, place.c_str(), SHELL_FONT_BODY, 28.0f, w - 120.0f).c_str(), SHELL_FONT_BODY, 28.0f, SHELL_SOFT);
+		Fit_Line(canvas, x + 60.0f, ly, w - 120.0f, place.c_str(), SHELL_FONT_BODY, 28.0f, SHELL_SOFT);
 	}
 	ly += 66.0f;
 
@@ -772,11 +906,9 @@ void MissionsScreenClass::Render(ShellCanvasClass & canvas)
 	Render_Detail(canvas, SHELL_MARGIN + listw + gap, top, detailw, bottom - top);
 	Render_Summary(canvas, SHELL_MARGIN, bottom + 44.0f);
 
-	// The way out, and the keys that work here.
+	// The way out.
 	float const by = SHELL_DESIGN_HEIGHT - 80.0f - 96.0f;
 	Button(canvas, SHELL_MARGIN + SHELL_CONTENT_W - 560.0f, by, 560.0f, 96.0f, "BACK", HIT_BACK, 0, false);
-	canvas.Text(SHELL_MARGIN, by + 34.0f, "\xE2\x86\x91 \xE2\x86\x93  MISSION     " SHELL_LCHEVRON " " SHELL_RCHEVRON "  DIFFICULTY     ENTER  PLAY     ESC  BACK",
-		SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
 }
 
 }
@@ -868,6 +1000,44 @@ ShellCampaignTallyType Shell_Campaign_Tally(int campaign)
 }
 
 
+std::vector<ShellMissionStandingType> Shell_Campaign_Standing(int campaign)
+{
+	std::vector<ShellMissionStandingType> standing;
+	for (MissionRowType const & row : Rows_Of(campaign)) {
+		ShellMissionStandingType mission;
+		mission.Map = row.Info.Map;
+		mission.Code = row.Info.Code;
+		mission.Name = row.Info.Name;
+		mission.Number = row.Info.Number;
+		mission.Completed = row.Record.Completed;
+		mission.Locked = row.State == MISSION_LOCKED;
+		standing.push_back(mission);
+	}
+	return(standing);
+}
+
+
+static int Start_Row(MissionRowType & row, int campaign, bool nod, int difficulty);
+
+
+void Shell_Missions_Holo_Shoot(char const * folder, char const * scheme, int campaign, bool nod, char const * title)
+{
+	bool const fs = (title != nullptr && _strnicmp(title, "FIRESTORM", 9) == 0);
+	if (fs && nod && Tally_Of(Rows_Of(campaign)).Done == 0) {
+		Profiles.Record_Mission_Won(campaign, "FSNOD01.MAP", 120, DIFF_EASY, DIFF_EASY);
+		Profiles.Record_Mission_Won(campaign, "FSNOD02.MAP", 263, DIFF_EASY, DIFF_EASY);
+	}
+	MissionsScreenClass screen(campaign, nod, title);
+	char const * const page = fs ? "missions_fs" : "missions";
+	screen.Holo_Shot_Page(folder, page, scheme, [](ShellScreenClass & shown, void *) {
+		shown.Shot_Key(VK_DOWN);
+		shown.Shot_Key(VK_RIGHT);
+		shown.Shot_Hover(HIT_BACK, 0);
+	}, nullptr, "difficulty");
+	screen.Stop_Feed();
+}
+
+
 int Shell_Missions_Screen(int campaign, bool nod, char const * title)
 {
 	if (!Shell_Dialogs_Available() || !Shell_Menu_Available()) {
@@ -875,38 +1045,135 @@ int Shell_Missions_Screen(int campaign, bool nod, char const * title)
 	}
 
 	MissionsScreenClass screen(campaign, nod, title);
-	if (screen.Run() != 1) {
+	int const run = screen.Run();
+	screen.Stop_Feed();
+	if (run != 1) {
 		return(0);
 	}
 
+	return(Start_Row(screen.Chosen(), campaign, nod, screen.Chosen_Difficulty()));
+}
+
+
+/// <summary>
+/// The map selection stage a mission started from the record carries on from when won, or -1
+/// where the campaign map has no place for it (campaignback.h Campaign_Pick_Stage).
+/// </summary>
+static int Row_Stage(MissionRowType const & row, int campaign, bool nod)
+{
+	std::string const scenario = row.Info.Map + ".MAP";
+	bool const opening = campaign >= 0 && campaign < Campaigns.Count() && Campaigns[campaign] != nullptr && _stricmp(Campaigns[campaign]->ScenarioName, scenario.c_str()) == 0;
+	return(Campaign_Pick_Stage(opening, opening ? -1 : Shell_Campaign_Stage(nod, scenario.c_str())));
+}
+
+
+/// <summary>
+/// Starts a mission picked on the record, or the campaign's next one from the main menu.
+/// </summary>
+static int Start_Row(MissionRowType & row, int campaign, bool nod, int difficulty)
+{
 	// The mission is started the way a campaign is, in place of the campaign's opening mission.
-	MissionRowType & row = screen.Chosen();
 	std::string const scenario = row.Info.Map + ".MAP";
 
 	// The movies that lead into the mission are played ahead of it, however it is started.
 	Find_Movies(row, campaign, nod);
 
 	/*
-	 * The mission the campaign has reached but not won is the campaign itself, picked up
-	 * where it stands: winning it leads on, so it needs its place on the campaign map. The
-	 * opening mission's place is the map's first stage. Any other mission is a one-off, as
-	 * is the next one should the campaign map not know it.
+	 * Any mission picked here, won before, passed by or the one the campaign has reached, is
+	 * the campaign picked up there: winning it leads on to the map selection and the next
+	 * mission as it does the first time, so it needs its place on the campaign map. The
+	 * opening mission's place is the map's first stage. Only a mission the campaign map does
+	 * not know is a one-off, since there is nowhere to lead on from (campaignback.h).
 	 */
-	if (screen.Chosen_Continues()) {
-		int stage = -1;
-		if (campaign >= 0 && campaign < Campaigns.Count() && Campaigns[campaign] != nullptr && _stricmp(Campaigns[campaign]->ScenarioName, scenario.c_str()) == 0) {
-			stage = 0;
-		} else {
-			stage = Shell_Campaign_Stage(nod, scenario.c_str());
-		}
-		if (stage >= 0) {
-			Preselect_Mission_Continue(campaign, scenario.c_str(), row.Info.Number, screen.Chosen_Difficulty(), stage);
-			Preselect_Mission_Lead_In(row.LeadIn[0].c_str(), row.LeadIn[1].c_str());
-			return(1);
-		}
+	int const stage = Row_Stage(row, campaign, nod);
+	if (stage >= 0) {
+		Preselect_Mission_Continue(campaign, scenario.c_str(), row.Info.Number, difficulty, stage);
+		Preselect_Mission_Lead_In(row.LeadIn[0].c_str(), row.LeadIn[1].c_str());
+		return(1);
 	}
 
-	Preselect_Mission_Replay(campaign, scenario.c_str(), row.Info.Number, screen.Chosen_Difficulty());
+	DebugString("Mission record: %s has no place on the campaign map; played as a one-off\n", scenario.c_str());
+	Preselect_Mission_Replay(campaign, scenario.c_str(), row.Info.Number, difficulty);
 	Preselect_Mission_Lead_In(row.LeadIn[0].c_str(), row.LeadIn[1].c_str());
 	return(1);
+}
+
+
+/// <summary>
+/// The difficulty the mission record offers for a row (MissionsScreenClass::Select).
+/// </summary>
+static int Offered_Difficulty(ProfileMissionType const & record)
+{
+	if (record.LastDifficulty >= 0) return(record.LastDifficulty);
+	if (record.BestDifficulty >= 0) return(record.BestDifficulty);
+	return(std::clamp(Options.Difficulty, 0, SHELL_RANK_COUNT - 1));
+}
+
+
+ShellCampaignNextType Shell_Campaign_Next(int campaign)
+{
+	ShellCampaignNextType next;
+	for (MissionRowType const & row : Rows_Of(campaign)) {
+		next.Total++;
+		if (row.Record.Completed) next.Done++;
+		if (row.Record.LastCompleted > next.Last) {
+			next.Last = row.Record.LastCompleted;
+			next.LastName = row.Info.Name;
+		}
+		if (!next.Valid && row.State == MISSION_NEXT) {
+			next.Valid = true;
+			next.Code = row.Info.Code;
+			next.Name = row.Info.Name;
+			next.Difficulty = Offered_Difficulty(row.Record);
+		}
+	}
+	return(next);
+}
+
+
+int Shell_Campaign_Continue(int campaign, bool nod)
+{
+	std::vector<MissionRowType> rows = Rows_Of(campaign);
+	for (MissionRowType & row : rows) {
+		if (row.State == MISSION_NEXT) {
+			return(Start_Row(row, campaign, nod, Offered_Difficulty(row.Record)));
+		}
+	}
+	return(0);
+}
+
+
+void Shell_Missions_Start_Probe(int campaign, bool nod)
+{
+	static char const * const _states[] = {"completed", "passed", "next", "locked"};
+	int missions = 0;
+	int one_off = 0;
+	for (MissionRowType const & row : Rows_Of(campaign)) {
+		int const stage = Row_Stage(row, campaign, nod);
+		missions++;
+		if (stage < 0) one_off++;
+		DebugString("[MISSIONSTART] campaign=%d nod=%d number=%d map=%s state=%s stage=%d start=%s\n", campaign, (int)nod, row.Info.Number,
+			row.Info.Map.c_str(), _states[(int)row.State], stage, stage >= 0 ? "leads_on" : "one_off");
+	}
+	DebugString("[MISSIONSTART] campaign=%d nod=%d missions=%d leads_on=%d one_off=%d\n", campaign, (int)nod, missions, missions - one_off, one_off);
+}
+
+
+bool Shell_Missions_Replay_Bench(int campaign, bool nod, char const * scenario_name)
+{
+	if (scenario_name == nullptr || scenario_name[0] == '\0') {
+		return(false);
+	}
+	Profiles.Record_Mission_Won(campaign, scenario_name, 60, DIFF_NORMAL, DIFF_NORMAL);
+	std::string const wanted = Bare_Map(scenario_name);
+	for (MissionRowType & row : Rows_Of(campaign)) {
+		if (row.Info.Map == wanted) {
+			bool const completed = row.State == MISSION_COMPLETED;
+			int const started = Start_Row(row, campaign, nod, DIFF_NORMAL);
+			DebugString("[REPLAYADV] pick campaign=%d nod=%d map=%s completed=%d started=%d\n",
+				campaign, (int)nod, row.Info.Map.c_str(), (int)completed, started);
+			return(completed && started == 1);
+		}
+	}
+	return(false);
 }

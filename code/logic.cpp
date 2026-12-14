@@ -61,6 +61,7 @@ bool Phase2_Optimisations = true;
 #include "cloak.h"
 #include "empulse.h"
 #include "factory.h"
+#include "frameprof.h"
 #include "globals.h"
 #include "incdec.h"
 #include "infantry.h"
@@ -358,6 +359,7 @@ void LogicClass::AI(void)
 	TiberiumClass::Tiberium_Spread();
 	Map.Ice_Solidification_AI();
 
+	FrameProf::Clock::time_point const prof_teams = FrameProf::Now();
 	if (Phase2_Optimisations) {
 		/*
 		**	Snapshot of the team list (so teams created or destroyed during the pass do not
@@ -389,6 +391,7 @@ void LogicClass::AI(void)
 			teams[index]->AI();
 		}
 	}
+	FrameProf::Add_Since(FrameProf::S_Ai_Teams, prof_teams);
 
 	SpotLightClass::Update_All();
 	LaserDrawClass::Update_All();
@@ -453,7 +456,11 @@ void LogicClass::AI(void)
 	for (HousesType house = HOUSE_FIRST; house < Houses.Count(); house++) {
 		HouseClass * hptr = Houses[house];
 		if (hptr) {
+			FrameProf::Clock::time_point const prof_house = FrameProf::Now();
 			hptr->AI();
+			if (!hptr->IsHuman) {
+				FrameProf::Add_Since(FrameProf::S_Ai_Houses, prof_house);
+			}
 		}
 	}
 

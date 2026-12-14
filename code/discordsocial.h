@@ -795,6 +795,33 @@ inline bool Can_Matchmake(bool bridge_installed, bool background, DiscordPolicy:
 	return(Should_Start_Bridge(bridge_installed, background, plan) && auth.Status == AuthStateType::Ready && auth.Connected);
 }
 
+/// <summary>
+/// Whether a CONNECT request should start a new sign-in: not while signed in, and not while the
+/// bridge is still restoring the saved session, which a new sign-in would throw away.
+/// </summary>
+inline bool Auth_Connect_Needed(AuthStateType const & auth)
+{
+	if (auth.Connected && auth.Status == AuthStateType::Ready) return(false);
+	if (auth.BridgeReady && (auth.Status == AuthStateType::Refreshing || auth.Status == AuthStateType::Connecting ||
+		auth.Status == AuthStateType::Authorizing)) {
+		return(false);
+	}
+	return(true);
+}
+
+inline char const * Auth_Status_Name(AuthStateType::StatusType status)
+{
+	switch (status) {
+		case AuthStateType::Disconnected: return("disconnected");
+		case AuthStateType::Refreshing: return("refreshing");
+		case AuthStateType::Authorizing: return("authorizing");
+		case AuthStateType::Connecting: return("connecting");
+		case AuthStateType::Ready: return("ready");
+		case AuthStateType::Error: return("error");
+	}
+	return("unknown");
+}
+
 // -----------------------------------------------------------------------------
 // Command Builders (UTF-8 JSON lines for discord-bridge.exe stdin)
 // -----------------------------------------------------------------------------

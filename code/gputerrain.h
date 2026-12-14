@@ -43,6 +43,10 @@ struct GpuTerrainView
 	// does not draw the world in Modern HD, and in dry weather: then no tile is touched.
 	float PaveWet = 0.0f;
 	float PaveRain = 0.0f;
+	// Dew and dust of the atmosphere options on open ground, 0..1 (IonStormClass::Render_Ground_Film).
+	// Zero unless the options draw now; taken on Modern HD frames only, like the pavement's.
+	float FilmDew = 0.0f;
+	float FilmDust = 0.0f;
 	// Layered water, waterfalls, puddles and mist (docs/gpu_water_stealth.md section 3), all
 	// taken when the frame is recorded. SnowTheatre: the snow theatre's water tint. Night 0 day
 	// .. 1 night (IonStormClass::Render_Night_Level). WindX/WindY: the director's wind as a unit
@@ -337,6 +341,14 @@ struct GpuWaterLook
 	static constexpr int REFLECT_ROCK_REACH = 40;		// A rock painted in a water tile is mirrored at most this far below its diamond (pixels): rocks stand lower.
 	static constexpr int REFLECT_COPY_HALF_W = 96;		// A unit gets a mirror copy when the screen within this many pixels either side ...
 	static constexpr int REFLECT_COPY_TALL = 160;		// ... and from its ground row to this far below it (plus a flier's height) holds a reflecting surface.
+
+	// The bed under shallow water ([Video] WaterDepth, fs_gputerrain.sc u_wdepth, waterdepthfield.h): it fades out within
+	// BED_REACH cells of the bank, through the water's own lit brightness; rain takes BED_RAIN of it at full rain.
+	static constexpr float BED_REACH = 1.25f;
+	static constexpr float BED_RAIN = 0.6f;
+	static constexpr float BED_SAND[3] = { 0.40f, 0.36f, 0.25f };		// Temperate (and mutated): wet sand.
+	static constexpr float BED_DESERT[3] = { 0.50f, 0.44f, 0.31f };	// Desert: paler sand.
+	static constexpr float BED_GRAVEL[3] = { 0.26f, 0.26f, 0.25f };	// Snow: dark gravel.
 };
 
 /*
@@ -519,6 +531,20 @@ struct GpuGroundLook
 	static constexpr float BLADE_WET_SWAY = 0.5f;		// ... and this share of the sway lost (heavy blades).
 	static constexpr float BLADE_STORM_SWAY = 0.6f;		// More sway in a full storm.
 
+	// 2c. Grass clumps (grass_common.sh, fs_gputerrain.sc u_grass[4..6]; the blade layer, gpugrass.h, reads the same clumps).
+	static constexpr float CLUMP_SIZE = 13.0f;			// Ground px between clump centres (a tuft about 13 px wide and 6 px tall on screen); 0 turns clumps off.
+	static constexpr float CLUMP_OUTWARD = 0.9f;		// Lean outward from the clump's centre, per clump unit of offset.
+	static constexpr float CLUMP_OWN = 0.6f;			// Each clump's own slant (+/- half of this).
+	static constexpr float CLUMP_WIND = 0.45f;			// The wind's push on the lean in calm air, rising to about twice that in a band's crest.
+	static constexpr float CLUMP_LIGHT = 0.12f;			// Largest lit / shaded swing of a tuft (+/- share of the lit colour).
+	static constexpr float CLUMP_GAP = 0.10f;			// Darkening in the gaps between tufts.
+	static constexpr float CLUMP_PHASE = 1.4f;			// Spread of the wind band's phase between clumps (radians): neighbours move a little out of step.
+	static constexpr float CLUMP_STORM = 0.8f;			// More push in a full storm.
+	static constexpr float CLUMP_DRY_SHARE = 0.18f;		// Share of clumps that are drier ...
+	static constexpr float CLUMP_DRY = 0.16f;			// ... and how far they turn yellow-olive (red up 0.55 x, blue down 1 x this).
+	static constexpr float CLUMP_WILT = 0.8f;			// Extra dryness next to Tiberium (the ground field's Tiberium proximity).
+	static constexpr float CLUMP_BACKLIT = 0.10f;		// Warm rim on tufts leaning away from a low sun (dawn and dusk, none at night).
+
 	// 3. Firestorm Tiberium ground: a slow wet sheen and an internal glow that pulses unevenly.
 	static constexpr float LIVE_SHEEN = 0.10f;			// Sky sheen added, times the pixel's own luminance.
 	static constexpr float LIVE_SHEEN_SCALE = 0.012f;	// Sheen patch wave number per ground px.
@@ -544,6 +570,11 @@ struct GpuGroundLook
 	static constexpr float DAMP_SATURATE = 0.08f;		// ... and this much more saturated.
 	static constexpr float DAMP_NEAR = 0.7f;			// Full dampness out to this many cells from water ...
 	static constexpr float DAMP_FAR = 2.4f;				// ... none from here.
+	// Dew and dust of the atmosphere options on open ground (plain ground only; atmosfeatures.h Dew_Wet, Dust_Film).
+	static constexpr float FILM_DEW_DARKEN = 0.16f;		// Dew at 1: the ground this much darker ...
+	static constexpr float FILM_DEW_SATURATE = 0.14f;	// ... and this much more saturated.
+	static constexpr float FILM_DUST_SHARE = 0.35f;		// Dust at 1: this share toward the dust's colour ...
+	static constexpr float FILM_DUST_LIFT = 1.08f;		// ... taken at the ground's own brightness times this.
 	static constexpr float TIB_REACH = 3.0f;			// Tiberium and veins: the sickly look reaches this many cells.
 	static constexpr float TIB_DESATURATE = 0.22f;		// Share of colour lost beside Tiberium (full at the Tiberium).
 	static constexpr float TIB_DARKEN = 0.04f;			// And this much darker.
@@ -748,6 +779,25 @@ inline void GpuTerrain_Unpack_Extra_Index_Z(uint8_t const * src, uint8_t const *
 	}
 }
 
+/// Lays an unpacked extra image (RG8 as GpuTerrain_Unpack_Extra_Index_Z leaves it) flat on its cell's ground: each
+/// row's Z byte becomes that of flat ground at the row, set_height - 1 - row, the row counted on the cell (top_row is
+/// ExtraY - Y), as a flat diamond's bytes are. A paved road end's extra image is the rounded end of the road lying
+/// beside its diamond, but its bytes put it up to eight rows nearer than the ground, and a structure's bib (drawn one
+/// row above the ground) lost to it where it lies on the bib.
+inline void GpuTerrain_Flatten_Extra_Z(uint8_t * rg8, int width, int height, int top_row, int set_height)
+{
+	if (rg8 == nullptr || width <= 0 || height <= 0) {
+		return;
+	}
+	for (int ry = 0; ry < height; ++ry) {
+		int const z = set_height - 1 - (top_row + ry);
+		uint8_t const zb = uint8_t((z < 0) ? 0 : ((z > 255) ? 255 : z));
+		for (int rx = 0; rx < width; ++rx) {
+			rg8[(size_t(ry) * size_t(width) + size_t(rx)) * 2u + 1u] = zb;
+		}
+	}
+}
+
 bool GpuTerrain_Init(void);
 void GpuTerrain_Shutdown(void);
 bool GpuTerrain_Is_Available(void);
@@ -759,6 +809,8 @@ void GpuTerrain_Invalidate_Drawers(void);
 void GpuTerrain_Invalidate_Theater(void);
 void GpuTerrain_On_Tile_Loaded(int tile_index);
 void GpuTerrain_Prepare_Tactical(GpuTerrainView const & view);
+// The frame's wet pavement wetness (0: dry, nothing carries the wet pavement mark), as GpuTerrain_Prepare_Tactical took it.
+float GpuTerrain_Pave_Wet(void);
 // The frame's sun shadow on the ground (docs/gpu_lighting.md section 27); off clears it. Taken by the next ground draw.
 void GpuTerrain_Set_Sun_Shadow(SunShadow::State const & state);
 // True while the ground draw casts the cliffs' shadows itself, so the stock cliff shadow shapes must not be drawn as well.
@@ -806,6 +858,9 @@ void GpuTerrain_Sea_Params(float * out16);
 bool GpuTerrain_Get_Water_Field(uint16_t * idx);
 // The water body texture (512 x 512 RGBA8: current, class, shape; gputerrain.cpp Water_Build_Flow), false when the water is off.
 bool GpuTerrain_Get_Water_Body(uint16_t * idx);
+// The fine water depth (cells from the bank) at a map position in leptons: 0 on a bank or dry ground, -1 when the field is
+// off or not built (docs/gpu_water_stealth.md section 3.19). Render-only; game thread.
+float GpuTerrain_Water_Depth_At(int lepton_x, int lepton_y);
 
 
 /*
@@ -891,6 +946,10 @@ bool GpuTerrain_Get_Material_Fb(uint16_t * idx);
 bool GpuTerrain_Ground_Depth(int cell_x, int cell_y, int vx, int vy, int * z);
 // The ground class (GroundClassId) of the cell's tile as the terrain pass sees it; GROUND_NONE for water and anything unclassed. Render-only.
 int GpuTerrain_Ground_Class_At(int cell_x, int cell_y);
+// Tunnel roofs lit per pixel (tunnelroofgpu.h): this frame draws its tiles through the cell light field in true colour,
+// and the one colour table every tile then uses (nullptr when it does not). Render-only.
+bool GpuTerrain_Roof_Fields_On(void);
+class LightConvertClass * GpuTerrain_Roof_Base_Drawer(void);
 // Is the cell sand or a clear / sand blend tile (never in the snow theatre)? Render-only.
 bool GpuTerrain_Cell_Is_Sand(int cell_x, int cell_y);
 // Is the cell's tile a Firestorm crystal cliff piece (its green goo glows at night)? Render-only.
@@ -932,6 +991,8 @@ inline int GpuTerrain_Green_Goo_Weight_For_Class(GpuGroundClassId ground_class, 
 
 // Non-water green goop weight for the cell's tile+subtile (0 if none, snow, water subtile, or unloaded). Render-only.
 int GpuTerrain_Cell_Green_Goo_Weight(CellClass const & cell);
+// The shade the GPU ground gives a cell (0 .. 254, 127 daylight), from last frame's cell light. Render-only.
+int GpuTerrain_Cell_Shade(CellClass const & cell);
 // Pre-populates non-water green goop tile weights so worker threads never touch tile loading globals.
 void GpuTerrain_Green_Goo_Prepare(void);
 // True when any resident tile type carries non-water Firestorm green goop.

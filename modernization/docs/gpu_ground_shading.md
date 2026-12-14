@@ -59,6 +59,8 @@ Cost (estimates, not measured): grass pixels only (the Green set and the green b
 
 Limits: built, not run; the values are first guesses chosen to be restrained. The sway moves art by one pixel, which may read as shimmer in the speckle rather than as blades. Masked blend tiles depend on the palette's greenness. Bushes, trees and other terrain objects are sprites (the foliage shear, `gpu_foliage_veins.md` section 2) and are not touched.
 
+Clumps over this block, the blade layer and trails: section 16.
+
 ## 4. Firestorm Tiberium ground (item 3)
 
 What Firestorm added, from the data (`EXPAND01.MIX` theatre INI, tile sets 74 to 81, plus `FIRESTRM.INI`, `RULES.INI`, `ARTFS.INI` searched for goo, slime, ooze, mold, swamp, crystal, flora, fona):
@@ -322,3 +324,88 @@ What it does now (`gputerrain.cpp` `Lat_Blend_Slope`, `Lat_Slope_Light`, `Lat_Se
 Limits: the slope's light is its art's, so a ramp's fold between two faces (a corner ramp's centre column) stays a
 crease in the ground drawn on it, as in the stock art. The snow theatre's painted families (rock and grey ground) keep
 their art, so their staircase outlines along the cell layout are unchanged. Frame time: `_triage/progress-latedge-1503.md`.
+
+## 16. Grass clumps, blades and trails (grass-2901, 2026-12-12; run in game, look not judged by the owner)
+
+Reference: Ghislain Girardot, "How I built a realistic grass shader in UE5" (YouTube `yYE1Hfg067I`); the owner chose
+both parts below, blades that hide feet, and trails. The video shapes 3D grass cards in the vertex shader. Here the
+ground is 2D tile art at one art pixel per screen pixel (a cell is 48 x 24 px at 4K), so its ideas are taken over as
+follows: clumps, a wind phase per clump, a faked normal and colour per clump go into the terrain shader; its bend, wind
+and landscape mask drive a new layer of short blades; card rotation, camera facing and opacity tricks are not needed
+with a fixed isometric camera. Same gating as section 3 (grass classes only, true colour, Modern HD, no compare frame,
+no snow theatre). Render-only.
+
+Shared code: `code/shaders/grass_common.sh` (`Grass_Clump`, `Grass_Band`, `Grass_Lean`, `Grass_Dry`). A clump is a
+jittered Voronoi cell on the ground point (absolute screen pixel with y doubled, as every ground effect here), about
+`CLUMP_SIZE` 13 ground px across. Terrain pass and blade layer read the same clump at the same point.
+
+**Clumps in the terrain shader** (`fs_gputerrain.sc` block "2. Grass", after the sheen; `GpuGroundLook::CLUMP_*`,
+`u_grass[4..6]`, `Grass_Fill_Params`). Per grass pixel: the clump's lean is outward from its centre (`CLUMP_OUTWARD`
+0.9), a slant of its own (`CLUMP_OWN` 0.6) and the wind's push (`CLUMP_WIND` 0.45 x (0.45 + 0.55 x band) x (1 + 0.8 x
+storm)); the band is section 3's, its phase spread per clump by `CLUMP_PHASE` 1.4 rad so neighbours move out of step.
+The pixel is lit by its offset in the clump (a dome) and by the clump's lean, both dotted with the relief light
+`u_ground[2].zw` (the sun's ground direction with Sun shading on), up to +/-`CLUMP_LIGHT` 12 %, halved at full night;
+the gaps between clumps (F2 - F1 below 0.22) are up to `CLUMP_GAP` 10 % darker. `CLUMP_DRY_SHARE` 18 % of the clumps
+are drier, plus `CLUMP_WILT` 0.8 x the ground field's Tiberium proximity: up to `CLUMP_DRY` 16 % toward yellow-olive
+(red +0.55 x, green +0.12 x, blue -1 x). A low sun (`u_waterSky[2].z`, none at night) gives the rim of clumps leaning
+away from it a warm lift of up to `CLUMP_BACKLIT` 10 %. Everything multiplies the lit colour and is weighted by
+`grass_w`, so it fades toward non-grass cells as the rest of section 3. Cost: one 3 x 3 Voronoi search (9 hashes) per
+grass pixel.
+
+**Blade layer** (`code/gpugrass.cpp/.h` `GpuGrassLook`, `code/shaders/vs_grassblade.sc`, `fs_grassblade.sc`,
+`varying_grassblade.def.sc`). `GpuTerrain_End_Recording` hands the frame's terrain instances to `GpuGrass_Prepare`,
+which keeps the grass diamonds (kinds `KIND_FIRST` + `GROUND_GREEN` / `GROUND_LAT_GREEN`, depth tested, no extra image,
+no ramp, cell on the playable map). `GpuTerrain_Submit_Shadow` then calls `GpuGrass_Submit`: one instanced draw into the
+object view before any sprite (the view is sequential), one instance per grass diamond (its terrain instance as it
+is), `BLADES_PER_CELL` 40 quads per instance.
+* Vertex shader: each slot hashes a place in the cell to a pixel of the diamond (the root), reads the tile atlas there
+  (palette index 0: no blade; on a blend tile the root's colour must pass the green test, `GREEN_LO`), and stands with
+  probability `DENSITY` 0.70 x the ground field's grass share x the blade mask. Height `HEIGHT_MIN` 3 to `HEIGHT_MAX`
+  6.5 px, times 0.75 to 1.25 by clump, times 0.6 to 1 by grass share. Lean: the clump's (same terms as the terrain,
+  with the band and gust evaluated at the root exactly as the terrain's sway does), plus +/-`OWN_SCATTER`/2 per blade,
+  plus a flutter of `FLUTTER` 0.22 at `FLUTTER_SPEED` 0.55 rad per frame in gusts (none with Reduce flashes). The tip
+  moves `LEAN_PX` 0.85 x height x lean along the lean on the ground (screen y halved) and drops as the blade bends.
+  The quad is the blade's box plus a pixel.
+* Fragment shader: one pixel a row from root to tip, x curving toward the tip as s^(1 + 0.8 x lean), widened where a
+  row is crossed steeply so the line has no gaps. Colour: the blade scales the picture already under it by a factor
+  (`ROOT_TONE` 0.68 at the root to `TIP_TONE` 1.45 at the tip, +/-`LIT_SIDE` 25 % by lean toward the light, dry
+  clumps' tips toward yellow-olive by `DRY_TIP`, `NIGHT_CALM` 55 % of the contrast gone at full night), blended as
+  dst x (rgb + a) so factors up to 2 fit the 8-bit world target. It never paints a colour of its own, so the light
+  level, cell light, sun shadow, fog and night under it stay; the shroud, weather grade and lights are later passes.
+* Depth: every pixel of a blade takes the ground's depth at its root (tile base depth + the root's Z byte) less half a
+  unit, so it is in front of the ground behind it, and sprites nearer than the root (lower on screen) are drawn over
+  it while units standing behind a root have their lower pixels covered. The G-buffer is not written: under a blade
+  the light pass sees a depth that does not match the ground's key, as for any sprite.
+* Blade mask (red channel of the field below): 0 on a grass cell with an overlay (Tiberium, veins, walls), a smudge,
+  a structure or a terrain object, refreshed for the grass cells in view each frame; read bilinearly with
+  smoothstep(0.5, 1), so blades fade out over half a cell toward those cells instead of stopping on the diamond.
+
+**Trails**: a render-side RG8 field of 1024 x 1024 texels (`FIELD_PER_CELL` 2 a cell; R the mask, G how flat). Each
+prepared frame every unit and soldier that is on the map, active, on the ground, not underground, not on a bridge,
+uncloaked and seen normally, and not under shroud or fog, stamps a disc (`TRAMPLE_RADIUS_VEHICLE` 0.45 cell,
+`TRAMPLE_RADIUS_INFANTRY` 0.22) with the game clock (`RenderInterp::Game_Seconds`, still while paused). A texel stays
+flat for `TRAMPLE_HOLD` 4 s and recovers by `TRAMPLE_RECOVER` 30 s; only the box of texels that changed is uploaded.
+A clock going back (new game, load) clears the field. Flat blades are a third of their height, lie along their lean
+and are paler (the undersides). The terrain shader has no sampler left (all 16 are bound), so the clump shading does not
+see trails; the blades carry them.
+
+Checks (bench, `mutants.map` view 157:92 and 177:127, 3840 x 2160, `work/_scratch/grass-2901`): simulation checksums
+equal to the unchanged build at frame 600 in the calm and drive runs; a debug colour run showed the blades rooted on
+grass only, passing the depth test with their real depth, and the trail of a squad across the grass patch at 177:127.
+At 1x the blades read as a finer vertical grain and lighter tips in the grass rather than as separate blades; the
+constants are first guesses for the owner to tune on screen.
+
+Switch (wave 3000): `[Video] GrassBlades=` (`OptionsClass::GrassBlades`, default yes), the "Grass blades" row in Video,
+World and effects. Off: `Grass_Fill_Params` sends clump size 0 (the shader's own "clumps off" value) and
+`GpuGrass_Prepare` gets on = false, so no clumps, blades or trails; the rest of section 3 stays.
+
+Checks of 2026-12-13 (wave 3000, after the merge of 26.12.14, `work/_scratch/grass-2901/results3000`): `mutants.map` at
+3840 x 2160, noon and 01:00, and `springs.map` (snow): blades on 3731 to 4060 grass diamonds by day and night, none on
+snow and none with the row off; FCRC lines of the on and off runs equal on all 620 frames. Frame cost, two warm on/off
+pairs alternated: 93.1 against 98.2 average fps, about +0.5 ms a frame (GPU median 5.98 against 5.42 ms; three bench samples a run, so noisy).
+
+Limits: blades only on flat diamonds (none on grass slopes or laid slope ground); a blade's tip can cross onto the
+neighbouring tile and over a dirt pixel; where two blades overlap the nearer one scales an already scaled pixel; a
+blade over a unit's lower body shows the ground colour behind it (the unit is rejected by depth there), which is the
+intended feet-in-grass look but also covers the bottom pixels of a unit's selection marker or shadow there. The light
+pass treats blade pixels as non-ground (no relief normal).

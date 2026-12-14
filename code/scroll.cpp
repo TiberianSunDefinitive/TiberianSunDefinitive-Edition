@@ -49,16 +49,19 @@
 #include "building.h"
 #include "buildplan.h"
 #include "cell.h"
+#include "commandeerpick.h"
 #include "dbgprint.h"
 #include "gametime.h"
 #include "goptions.h"
 #include "house.h"
+#include "hud.h"
 #include "incdec.h"
 #include "init.h"
 #include "inline.h"
 #include "misc.h"
 #include "moveprev.h"
 #include "observerzoom.h"
+#include "ordermode.h"
 #include "zoomview.h"
 #include "overtype.h"
 #include "rules.h"
@@ -72,6 +75,7 @@
 
 #include "special.hh"
 #include "gamemode.h"
+#include "upgradesellorder.h"
 
 #include <algorithm>
 
@@ -241,7 +245,7 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 	 * play: its ground cannot be selected, targeted or ordered to. An object on the map whose art
 	 * reaches over it can still be picked there.
 	 */
-	bool apron = cell != CELL_NONE && !Map.In_Playable_Radar(cell) && (ShroudFX_Is_Apron(cell) || !Map.In_Local_Radar(cell, false));
+	bool apron = cell != CELL_NONE && !Map.In_Playable_Radar(cell) && ShroudFX_Is_Apron(cell);
 
 	if (apron) {
 		object = (TacticalMap != NULL && Map.In_Radar(coord)) ? TacticalMap->Get_Selectable_Object(point) : NULL;
@@ -315,9 +319,20 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 	*/
 	if (CurrentObject.Count()) {
 		if (object != NULL) {
-			action = Best_Selected_Object()->What_Action(object);
+			ObjectClass * lead = Best_Selected_Object();
+			action = lead->What_Action(object);
+			bool const force_move = (Keyboard->Down(Options.KeyForceMove1) || Keyboard->Down(Options.KeyForceMove2) || Hud_Force_Move()) && Order_Mode() == ORDER_MODE_NONE;
+			if (CommandeerPick::Can_Promote_Squad_Action(action, object->Owner() == lead->Owner(), lead->RTTI == RTTI_AIRCRAFT, force_move)) {
+				for (int index = 0; index < CurrentObject.Count(); index++) {
+					ActionType other = CurrentObject[index]->What_Action(object);
+					if (CommandeerPick::Is_Promoted_Squad_Action(other)) {
+						action = other;
+						break;
+					}
+				}
+			}
 			// No attacking, capturing or entering another player's things during a truce (gamemode.h).
-			if (GameModes::Truce_Between(Best_Selected_Object()->Owner_HouseClass(), object)) {
+			if (GameModes::Truce_Between(lead->Owner_HouseClass(), object)) {
 				action = ACTION_NONE;
 			}
 		} else {
@@ -357,8 +372,7 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 			action = ACTION_NO_TOGGLE_POWER;
 			if (object != NULL && object->Owner_HouseClass() != NULL && object->Owner_HouseClass()->Is_Player_Control() && object->RTTI == RTTI_BUILDING && object->Class_Of()->IsSelectable && !object->Considered_Vehicle()) {
 				BuildingClass * bld = (BuildingClass *)object;
-				BuildingTypeClass * bclass = bld->Class;
-				if (bclass->IsCanTogglePower && (bclass->Drain > 0 || bclass->IsPowered || bld->Has_Powered_Or_Draining_Upgrade())) {
+				if (bld->Owner_May_Toggle_Power()) {
 					action = ACTION_TOGGLE_POWER;
 				}
 			}
@@ -416,7 +430,11 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 				*/
 				Coord coord = cell;
 				coord.Z = Map.Get_Height_GL(coord);
-				if (!Map.Is_Shrouded_Apparent(coord) && !Map.Is_Fogged_Apparent(coord) &&
+				int upgrade_slot = -1;
+				if (UpgradeSell::Under_Mouse(upgrade_slot) != NULL) {
+					// A tower weapon drawn above its own cell: the click sells that one upgrade (upgradesell.h).
+					action = ACTION_SELL;
+				} else if (!Map.Is_Shrouded_Apparent(coord) && !Map.Is_Fogged_Apparent(coord) &&
 					Map[cell].Overlay != OVERLAY_NONE &&
 					OverlayTypes[Map[cell].Overlay]->IsWall &&
 					Map[cell].Owner != HOUSE_NONE && Houses[Map[cell].Owner]->Is_Player_Control()) {

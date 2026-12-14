@@ -4,7 +4,7 @@ summary: The volume of EVA and taunt speech, as a fraction from 0 to 1.
 see_also: [SoundVolume, ScoreVolume]
 when_omitted:
   kind: value
-  value: "1"
+  value: ".6"
 ---
 
 The fraction is multiplied by 255 and handed to the speech channel as it is read, and again whenever the slider moves. Speech is refused outright while the resulting volume is zero or below, so nothing is queued and nothing is spoken. The fraction covers the EVA announcements and the multiplayer taunts; unit responses are sound effects and follow [`SoundVolume`](/keys/soundvolume/) instead.

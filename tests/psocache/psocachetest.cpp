@@ -271,9 +271,78 @@ static void Test_Scope_Sanitization(void)
 	fs::remove_all(root, ec);
 }
 
+// Each build has its own scope folder; opening the cache deletes older builds' folders, keeping the
+// most recently written other one, and never deletes a file the cache did not write.
+static void Test_Old_Scopes_Pruned(void)
+{
+	std::string const root = Make_Temp_Root("prune");
+	std::error_code ec;
+	char const * const scopes[3] = {"D3D12_x64_10de_2684_26.12.10_aaaa", "D3D12_x64_10de_2684_26.12.11_bbbb", "Vulkan_x64_10de_2684_26.12.12_cccc"};
+	auto const scope_dir = [&](int i) { return(root + "\\" + PsoDiskCache::Sanitize_Scope_Key(scopes[i])); };
+	{
+		// The newest build's folder through the cache itself (nothing else exists yet, so nothing is pruned).
+		PsoDiskCache cache;
+		CHECK(cache.Initialize(root, scopes[2]));
+		std::vector<uint8_t> const blob = Make_Blob(96, 2);
+		cache.Write(0x12ull, blob.data(), static_cast<uint32_t>(blob.size()));
+		cache.Shutdown();
+	}
+	for (int i = 0; i < 2; ++i) {
+		fs::create_directories(scope_dir(i), ec);
+		std::ofstream f(scope_dir(i) + "\\000000000000001" + std::to_string(i) + ".bin", std::ios::binary);
+		f << "blob";
+	}
+	auto const age = [&](int i, int hours) {
+		// std::filesystem cannot set a folder's time on Windows; the cache ranks folders by it.
+		HANDLE dir = CreateFileA(scope_dir(i).c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+		CHECK(dir != INVALID_HANDLE_VALUE);
+		FILETIME now = {};
+		GetSystemTimeAsFileTime(&now);
+		ULARGE_INTEGER t;
+		t.LowPart = now.dwLowDateTime;
+		t.HighPart = now.dwHighDateTime;
+		t.QuadPart -= static_cast<unsigned long long>(hours) * 36000000000ull;
+		FILETIME when = {t.LowPart, t.HighPart};
+		CHECK(SetFileTime(dir, nullptr, nullptr, &when) != FALSE);
+		CloseHandle(dir);
+	};
+	age(1, 20);
+	age(2, 10);
+	std::string const foreign = scope_dir(0) + "\\notes.txt";
+	{
+		std::ofstream f(foreign, std::ios::binary);
+		f << "not a cache file";
+	}
+	age(0, 30);
+
+	std::string const stray = root + "\\stray.bin";
+	{
+		std::ofstream f(stray, std::ios::binary);
+		f << "keep";
+	}
+
+	PsoDiskCache cache;
+	CHECK(cache.Initialize(root, "D3D12_x64_10de_2684_26.12.13_dddd"));
+	CHECK(fs::exists(scope_dir(2)));
+	CHECK(fs::exists(scope_dir(2) + "\\0000000000000012.bin"));
+	CHECK(!fs::exists(scope_dir(1)));
+	CHECK(fs::exists(foreign));
+	CHECK(!fs::exists(scope_dir(0) + "\\0000000000000010.bin"));
+	CHECK(fs::exists(scope_dir(0)));
+	CHECK(fs::exists(stray));
+
+	PsoDiskCache again;
+	CHECK(again.Initialize(root, scopes[2]));
+	CHECK(again.Read_Size(0x12ull) == 96);
+	again.Shutdown();
+	cache.Shutdown();
+	fs::remove_all(root, ec);
+}
+
 int main(void)
 {
 	Test_Lazy_Dir_And_Round_Trip();
+	Test_Old_Scopes_Pruned();
 	Test_Scope_Isolation();
 	Test_Scope_Sanitization();
 	Test_Corruption_Resilience();

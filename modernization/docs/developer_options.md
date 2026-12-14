@@ -40,6 +40,8 @@ DamageEffects=1.0
 Weather=1.0
 ShroudSoftness=1.0
 IdleAnimationRate=1.0
+WorldScaler=None
+WorldSharpen=0
 ```
 
 The values apply only while `[Debug] Developer=yes`: with the mode off, a `[Developer]` section left in the file
@@ -89,6 +91,29 @@ its uniforms. Over a running game the settings screen dims the world; the change
 
 A shape kind or light can sit in only one group. The GLOW kind also carries a few non-combat glows (the EM pulse
 ball's ground glow, for example); they follow Tracers and impacts.
+
+### Page 2: EXPERIMENTAL ZOOM FILTERS
+
+The footer's **PAGE 1 / 2** button switches the Developer section to its second page (added in wave 2700, lane
+scale-2204, from the owner's answer "Ship all with demos shown in the menu. Default pixel art. (Dev menu)").
+
+| Row | Key | What it does | Where |
+|---|---|---|---|
+| > Experimental | `WorldScaler` (by name, default `None`) | The zoomed battlefield's experimental filter: Pixel AA, Catmull-Rom, Lanczos2, both kernels on vehicles only, xBR-lv2, xBR-lv2 no-blend, xBR + anti-dither, xBRZ, HQ2x, HQ4x. | `worldfilter.h`, `bgfxbackend.cpp` Submit_World_Filter |
+| Zoom sharpening | `WorldSharpen` (0 .. 100 %, steps of 10, default 0) | Contrast-adaptive sharpening of the zoomed battlefield's texels (with Off, Pixel AA and the two kernels). | `shaders/fs_wscale.sc` |
+
+Both act only while the camera zoom magnifies the battlefield and only while Developer mode is on
+(`Dev_World_Scaler` / `Dev_World_Sharpen` in `devoptions.h`, read in `video.cpp` Zoom_Send); with the mode off a
+`[Developer]` value has no effect, like every other value here. The Video page's **Scale filter** row is unchanged
+(default Pixel art). They were `[Video] WorldScaler` / `WorldSharpen` on the Video page in the never-released lane
+build; those keys are no longer read.
+
+**FILTER DEMO**: the right column always shows the chosen filter's demo picture beside Off's (with None
+chosen, Off's picture alone; the chooser is a cycler, so the value it shows is the chosen one): the same 640x400 piece of a game capture at 2x zoom (G_CANYON, a vehicle and its ground),
+made by the real shader with that filter on. The pictures are loose files `Shell\ZOOMDEMO_<WorldScaler name>.PNG`
+(`zoomdemo.cpp`, `WorldFilter::Demo_File`); a missing file shows its name in the pane. They are drawn at their true
+size at 3840x2160 and area-averaged below that. The shell is a CPU canvas, so the demo is baked, not drawn live by
+the shader.
 
 ## Limits
 

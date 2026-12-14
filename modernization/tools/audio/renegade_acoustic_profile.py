@@ -1,25 +1,25 @@
 r"""Filename-independent acoustic voice profiling, blind clustering, and audit for C&C Renegade.
 
 Reads (strictly read-only):
-  - C:\Westwood\SUN-dev\work\Reference\Voices\Renegade\transcripts.json (9,145 voice clips)
-  - C:\Westwood\SUN-dev\work\Reference\Voices\Renegade\sfx\voice_barks\*.wav (24 bark clips)
-  - C:\Westwood\SUN-dev\modernization\tools\audio\process_renegade_always.py (SPEAKER_MAP)
-  - C:\Westwood\SUN-dev\modernization\audio_library\renegade\chatter\mapping.csv
-  - C:\Westwood\SUN-dev\modernization\audio_library\renegade\renegade_1219\manifest.json
-  - C:\Westwood\SUN-dev\game-src\EXPAND99\CHATTER.INI
+  - F:\SUN-DEV\work\Reference\Voices\Renegade\transcripts.json (9,145 voice clips)
+  - F:\SUN-DEV\work\Reference\Voices\Renegade\sfx\voice_barks\*.wav (24 bark clips)
+  - F:\SUN-DEV\modernization\tools\audio\process_renegade_always.py (SPEAKER_MAP)
+  - F:\SUN-DEV\modernization\audio_library\renegade\chatter\mapping.csv
+  - F:\SUN-DEV\modernization\audio_library\renegade\renegade_1219\manifest.json
+  - F:\SUN-DEV\game-src\EXPAND99\CHATTER.INI
 
 Writes ONLY under:
-  - C:\Westwood\SUN-dev\modernization\audio_library\renegade\acoustic_profiles\
+  - F:\SUN-DEV\modernization\audio_library\renegade\acoustic_profiles\
 
 Run with the OmniVoice venv:
-  C:\Westwood\SUN-dev\work\Reference\OmniVoice\.venv\Scripts\python.exe -I renegade_acoustic_profile.py
-  C:\Westwood\SUN-dev\work\Reference\OmniVoice\.venv\Scripts\python.exe -I renegade_acoustic_profile.py --from-cache
+  F:\SUN-DEV\work\Reference\OmniVoice\.venv\Scripts\python.exe -I renegade_acoustic_profile.py
+  F:\SUN-DEV\work\Reference\OmniVoice\.venv\Scripts\python.exe -I renegade_acoustic_profile.py --from-cache
 """
 from __future__ import annotations
 
 import os
 
-os.environ["HF_HOME"] = r"C:\Westwood\SUN-dev\work\_scratch\hf_speaker_cache"
+os.environ["HF_HOME"] = r"F:\SUN-DEV\work\_scratch\hf_speaker_cache"
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
 
 import argparse
@@ -47,18 +47,18 @@ from sklearn.metrics import roc_auc_score, roc_curve
 warnings.filterwarnings("ignore")
 
 # --------------------------------------------------------------------------- paths
-RENEGADE_ROOT = r"C:\Westwood\SUN-dev\work\Reference\Voices\Renegade"
+RENEGADE_ROOT = r"F:\SUN-DEV\work\Reference\Voices\Renegade"
 TRANSCRIPTS_JSON = os.path.join(RENEGADE_ROOT, "transcripts.json")
 VOICE_BARKS_DIR = os.path.join(RENEGADE_ROOT, "sfx", "voice_barks")
 OLD_PROFILES_JSON = os.path.join(RENEGADE_ROOT, "voice_profiles.json")
 
-MOD_AUDIO = r"C:\Westwood\SUN-dev\modernization\tools\audio"
+MOD_AUDIO = r"F:\SUN-DEV\modernization\tools\audio"
 PROCESS_ALWAYS_PY = os.path.join(MOD_AUDIO, "process_renegade_always.py")
-MAPPING_CSV = r"C:\Westwood\SUN-dev\modernization\audio_library\renegade\chatter\mapping.csv"
-MANIFEST_1219_JSON = r"C:\Westwood\SUN-dev\modernization\audio_library\renegade\renegade_1219\manifest.json"
-CHATTER_INI = r"C:\Westwood\SUN-dev\game-src\EXPAND99\CHATTER.INI"
+MAPPING_CSV = r"F:\SUN-DEV\modernization\audio_library\renegade\chatter\mapping.csv"
+MANIFEST_1219_JSON = r"F:\SUN-DEV\modernization\audio_library\renegade\renegade_1219\manifest.json"
+CHATTER_INI = r"F:\SUN-DEV\game-src\EXPAND99\CHATTER.INI"
 
-OUT_DIR = r"C:\Westwood\SUN-dev\modernization\audio_library\renegade\acoustic_profiles"
+OUT_DIR = r"F:\SUN-DEV\modernization\audio_library\renegade\acoustic_profiles"
 EMBEDDINGS_NPZ = os.path.join(OUT_DIR, "embeddings.npz")
 CLUSTERS_JSON = os.path.join(OUT_DIR, "voice_clusters.json")
 PURITY_JSON = os.path.join(OUT_DIR, "code_purity_and_shared_actors.json")
@@ -2027,7 +2027,7 @@ def write_audition_html(html_rows: list[list], clusters_info: dict, audit_info: 
 <div class="sub">
   Blind clusters: <b>{clusters_info['n_clusters']}</b> AVS_* &middot;
   Whitened thresholds: high &ge; <code>{rec_thr['high_confidence']:.3f}</code>, med &ge; <code>{rec_thr['medium_confidence']:.3f}</code> &middot;
-  For in-browser IMA-ADPCM decoding from <code>file://</code>, select <code>C:\\Westwood\\SUN-dev\\work\\Reference\\Voices\\Renegade</code> once (or serve via HTTP, or click <i>Open WAV</i>).
+  For in-browser IMA-ADPCM decoding from <code>file://</code>, select <code>F:\\SUN-DEV\\work\\Reference\\Voices\\Renegade</code> once (or serve via HTTP, or click <i>Open WAV</i>).
 </div>
 
 <div class="bar">

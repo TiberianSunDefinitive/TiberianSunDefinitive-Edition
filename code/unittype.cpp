@@ -395,7 +395,14 @@ bool UnitTypeClass::Read_INI(CCINIClass const & ini)
 		IsTilter = ini.Get_Bool(Name(), "IsTilter", IsTilter);
 		IsRestsOnGround = ini.Get_Bool(Name(), "RestsOnGround", IsRestsOnGround);
 		IsCarriesCrate = ini.Get_Bool(Name(), "CarriesCrate", IsCarriesCrate);
-		IsLockTurret = !IsTurretEquipped;
+		// LockTurret=yes fixes a drawn turret over the hull: the whole vehicle turns to aim, as one without a turret does.
+		// A section that sets Turret= again without LockTurret= starts from a free turret.
+		if (ini.Is_Present(Name(), "LockTurret")) {
+			IsLockTurret = ini.Get_Bool(Name(), "LockTurret", IsLockTurret);
+		} else if (ini.Is_Present(Name(), "Turret")) {
+			IsLockTurret = false;
+		}
+		IsLockTurret = IsLockTurret || !IsTurretEquipped;
 		IsTooBigToFitUnderBridge = ini.Get_Bool(Name(), "TooBigToFitUnderBridge", IsTooBigToFitUnderBridge);
 
 		HalfDamageSmokeLocation = ini.Get_Point(Name(), "HalfDamageSmokeLocation", HalfDamageSmokeLocation);

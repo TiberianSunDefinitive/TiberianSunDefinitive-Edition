@@ -26,7 +26,7 @@
        the Watcher class in isolation.ps1); 124 = timeout; 98 = refused.
 
   Examples
-    run_isolated.ps1 -Kind bench -Exe C:\Westwood\SUN-dev\work\_scratch\iso\Game.exe -Label a -Frames 300 -Shots -ShotFrames 120,290
+    run_isolated.ps1 -Kind bench -Exe F:\SUN-DEV\work\_scratch\iso\Game.exe -Label a -Frames 300 -Shots -ShotFrames 120,290
     run_isolated.ps1 -Kind soak  -Exe <RunOut\Game.exe> -Label s -Instances 2 -Frames 600 -Loss 5
     run_isolated.ps1 -Kind script -Script C:\path\run_movie_check.ps1 -Exe <Game.exe> -Label m <that script's parameters>
 

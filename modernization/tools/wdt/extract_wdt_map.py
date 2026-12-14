@@ -45,6 +45,17 @@ CONTINENT_FIT_CONFIG = {
     },
 }
 
+# Georeference of a click map from the last frame of its original tour movie (GDIAMERICA.VQA, frame 49), which draws
+# the same territories pixel for pixel over a rendering of the real Earth: fit_movie_frame() parameters, as
+# fit_projection() returns them. The click blob's outline fits the stylised coast well in the south-east and badly in
+# the north-west, which slid the partition south-east (no Alberta or Saskatchewan, a wedge of Washington, Idaho and
+# Montana in no territory). Europe keeps the outline fit: no independent measure shows its frame fit to be closer.
+# Refit with --refit-movie NorthAmerica=<frame 49 as PNG>.
+MOVIE_FIT = {
+    'NorthAmerica': [40.97863044027515, -92.79002892830843, 627.5244329313315, 8.790061936389357, 254.91376741167903,
+                     188.8332932790838, 0.06864859954927574, 0.06641992986603142, 0.07272464573063331],
+}
+
 
 def parse_ini(path):
     sections = collections.OrderedDict()
@@ -404,6 +415,44 @@ def fit_projection(click_clean, earth_land, e_edge, clat, clon, cfg):
     p80_km = float(np.percentile(coast, 80)) * km_px
     return p, med_km, p80_km
 
+
+def fit_movie_frame(frame_png, start, earth_land, log=print):
+    """Fits the orthographic + affine parameters to a tour movie frame: its sea (blue above red) against the land of
+    EARTHMAP.PNG, leaving out the green territory outlines, the thin graticule lines and the panel (x >= 496).
+    Nelder-Mead on the share of mismatched pixels, started from 'start' (the click-blob fit)."""
+    He, We = earth_land.shape
+    f = np.asarray(Image.open(frame_png).convert('RGB')).astype(int)
+    r, g, b = f[..., 0], f[..., 1], f[..., 2]
+    sea = b > r + 3
+    valid = np.ones(sea.shape, bool)
+    valid[:, 496:] = False
+    valid &= ~((g > 200) & (r < 80) & (b < 80))
+    lp = np.pad(~sea, 2, constant_values=False)
+    valid &= ~(sea & ((lp[2:-2, :-4] & lp[2:-2, 4:]) | (lp[:-4, 2:-2] & lp[4:, 2:-2])))
+    ys, xs = np.nonzero(valid)
+    xs_f, ys_f = xs + 0.5, ys + 0.5
+    target_land = ~sea[ys, xs]
+
+    def obj(p):
+        lat, lon, ok = inverse_ortho(p, xs_f, ys_f)
+        x = ((lon + 180.0) / 360.0 * We).astype(int) % We
+        y = np.clip(((90.0 - lat) / 180.0 * He).astype(int), 0, He - 1)
+        return float(np.mean(np.where(ok, earth_land[y, x], False) != target_land))
+
+    start = np.asarray(start, dtype=float)
+    best = (obj(start), start.copy())
+    log(f'  frame fit: mismatch {best[0]:.4f} with the start parameters')
+    scales6 = np.array([2.0, 3.0, 30.0, 3.0, 12.0, 12.0])
+    for _ in range(3):
+        p6, v6 = nelder_mead(lambda q: obj(np.concatenate([q, [0.0, 0.0, 0.0]])), best[1][:6].copy(), scales6, maxiter=600)
+        if v6 < best[0]:
+            best = (v6, np.concatenate([p6, [0.0, 0.0, 0.0]]))
+        scales6 = scales6 * 0.5
+    p9, v9 = nelder_mead(obj, best[1], np.array([1.0, 1.5, 15.0, 1.5, 6.0, 6.0, 0.02, 0.02, 0.02]), maxiter=1200)
+    if v9 < best[0]:
+        best = (v9, p9)
+    log(f'  frame fit: mismatch {best[0]:.4f}, params={best[1].tolist()}')
+    return best[1]
 
 def douglas_peucker(pts, tol):
     if len(pts) <= 2:
@@ -1063,7 +1112,11 @@ def main():
     parser.add_argument('--preview', default=None, help='Preview PNG path (default: <script dir>/wdtmap_v2_preview.png)')
     parser.add_argument('--tol', type=float, default=2.0, help='Douglas-Peucker tolerance for coasts, in EARTHMAP.PNG cells (default: 2.0)')
     parser.add_argument('--tol-inland', type=float, default=4.0, help='Douglas-Peucker tolerance for borders between territories, in EARTHMAP.PNG cells (default: 4.0)')
+    parser.add_argument('--refit-movie', action='append', default=[], metavar='CONTINENT=PNG',
+                        help='Fit CONTINENT to its tour movie frame (frame 49 as PNG) instead of using MOVIE_FIT; prints the parameters')
+    parser.add_argument('--outline-fit', action='store_true', help='Use the click-blob outline fit for every continent (ignore MOVIE_FIT)')
     args = parser.parse_args()
+    refit = dict(item.split('=', 1) for item in args.refit_movie)
 
     game = args.game
     work_dir = args.work or os.path.join(game, 'modernization', 'work_wdt')
@@ -1116,6 +1169,11 @@ def main():
         cfg = CONTINENT_FIT_CONFIG[cont]
         params, med_km, p80_km = fit_projection(clean_click, earth_land, e_edge, clat, clon, cfg)
         print(f'  [{cont} fit] median={med_km:.1f} km, p80={p80_km:.1f} km, params={np.round(params, 4).tolist()}')
+        if cont in refit:
+            params = fit_movie_frame(refit[cont], params, earth_land, log=lambda m: print(f'  [{cont} fit]{m}'))
+        elif cont in MOVIE_FIT and not args.outline_fit:
+            params = np.array(MOVIE_FIT[cont], dtype=float)
+            print(f'  [{cont} fit] georeferenced from the tour movie frame: {np.round(params, 4).tolist()}')
 
         grid, g_r0, g_c0, grid_land = build_clipped_partition(cont, clean_click, params, earth_land)
         rings_px = extract_partition_rings(grid, tol=args.tol, tol_inland=args.tol_inland, bg_land=grid_land)

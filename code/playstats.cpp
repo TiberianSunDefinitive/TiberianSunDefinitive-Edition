@@ -12,6 +12,7 @@
 #include "playstats.h"
 
 #include "addon.h"
+#include "aiprofilectl.h"
 #include "campaign.h"
 #include "cheats.h"
 #include "computerlevel.h"
@@ -608,6 +609,9 @@ void Play_Stats_Record(PlayStatsResultType result)
 	int const seconds = std::max((int)(Scen->ElapsedTimer.Value() / TIMER_SECOND), 0);
 	bool const nod = PlayerPtr->Class->Side == SIDE_NOD;
 	std::string const when = Now_Text();
+	if (result == STATS_WIN || result == STATS_LOSS) {
+		AIProfileControl::Match_End(result == STATS_WIN, when.c_str());
+	}
 	std::string const map = Clean_Name(Scen->Description[0] != '\0' ? Scen->Description : Scen->ScenarioName);
 
 	int ukilled = 0;

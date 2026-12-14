@@ -849,9 +849,10 @@ def extract_globals(path, cls, methods, opts=None):
 
         # A key that reaches the accessor through a helper or a variable cannot
         # be read from the call. The adapter row names it, and it counts only
-        # while the method body still spells the key.
+        # while the method body still spells the key. A key whose name is built
+        # at run time names instead the text that builds it ("spelled").
         for declared in opts.get("declared", ()):
-            at = body.find('"%s"' % declared["key"])
+            at = body.find(declared.get("spelled", '"%s"' % declared["key"]))
             if at >= 0:
                 emit(declared.get("receiver", "ini"),
                      declared.get("suffix", "String"),

@@ -16,7 +16,7 @@ $input v_color0, v_texcoord0, v_texcoord1
  *            z = column step + 1 + 3 * (row step + 1). WaveClass::Set_Sonic_Pixel: the pixel
  *            is lifted from count strides along the direction (if inside the view) and its
  *            green and blue raised by (110 + 8 * amplitude) / 256.
- *  5  heat shimmer, 6 shock ring, 7 atmosphere: see their branches below.
+ *  5  heat shimmer, 6 shock ring, 7 atmosphere, 8 standing bend: see their branches below.
  *  2  camouflage: texcoord0 = unit bounds top left (composite pixels), y z = its size;
  *            v_color0 = (phase, distortion strength, chromatic aberration, sweep progress).
  *            StealthEngineClass::Render_Optical_Camouflage per pixel.
@@ -30,6 +30,7 @@ SAMPLER2D(s_fxScene, 0);
 SAMPLER2D(s_fxDepth, 1);
 SAMPLER2D(s_fxTable, 2);
 SAMPLER2D(s_fxAtlas, 3);
+SAMPLER2D(s_fxWorld, 5);
 uniform vec4 u_fxView;
 uniform vec4 u_fxCopy;
 uniform vec4 u_fxTable;		// z: 1 / sprite atlas size (kind 3).
@@ -70,6 +71,14 @@ uniform vec4 u_fxGroup[33];
  *   [13] the storm's colour where it is most amber, how far toward it the colour is at the least
  */
 uniform vec4 u_fxAtmos[14];
+#ifndef FX_MUTANT
+/*
+ * Ground light of the Temperate and Desert environments (atmosdemo.h Ground_Params); zero draws nothing:
+ *   [0] relief share (0 off), split, gap gain, patch share (0 off)
+ *   [1] gap colour, unused   [2] patch colour, patch cut   [3] patch field offset x, y (noise units), 1 / patch size (px), patch gain
+ */
+uniform vec4 u_fxGround[4];
+#endif
 
 float Atmos_Hash(vec2 p)
 {
@@ -262,12 +271,47 @@ vec3 Atmos(vec3 c, vec2 at)
 		c += c0 * (0.09 * tib_prot * mut_k * day_k);
 	}
 #else
-	float lum = dot(c, vec3(0.299, 0.587, 0.114));
-	c = mix(c, vec3(lum, lum, lum), u_fxAtmos[2].x);
-	float lo = 1.0 - smoothstep(0.0, 0.30, lum);
-	float hi = smoothstep(0.55, 1.0, lum);
-	c *= mix(vec3(1.0, 1.0, 1.0), u_fxAtmos[0].rgb, lo * u_fxAtmos[0].w);
-	c *= mix(vec3(1.0, 1.0, 1.0), u_fxAtmos[1].rgb, hi * u_fxAtmos[1].w);
+	float rel_k = u_fxGround[0].x;
+	if (rel_k > 0.0) {
+		// Relief: the Mutated program's split grade and gap light in the environment's colours (FX_MUTANT above).
+		vec3 c0 = c;
+		float lum0 = dot(c0, vec3(0.299, 0.587, 0.114));
+		float g_exc = c0.g - max(c0.r, c0.b);
+		float b_exc = c0.b - max(c0.r, c0.g);
+		float tib_prot = clamp(smoothstep(0.08, 0.21, g_exc) * smoothstep(0.22, 0.44, lum0) + smoothstep(0.06, 0.18, b_exc) * smoothstep(0.18, 0.40, lum0), 0.0, 1.0);
+		float vein_prot = smoothstep(0.14, 0.28, c0.r - c0.g) * smoothstep(0.24, 0.42, c0.r - c0.b);
+		float day_k = clamp(1.0 - u_fxAtmos[9].w, 0.0, 1.0);
+		float sun_m = smoothstep(0.15, 0.41, lum0);
+		vec3 gs = u_fxAtmos[1].rgb / max(dot(u_fxAtmos[1].rgb, vec3(0.299, 0.587, 0.114)), 0.1);
+		vec3 gk = u_fxAtmos[0].rgb / max(dot(u_fxAtmos[0].rgb, vec3(0.299, 0.587, 0.114)), 0.1);
+		vec3 graded = c0 * mix(1.0, mix(0.86, 1.10, sun_m), day_k) * (sun_m * gs + (1.0 - sun_m) * gk);
+		graded = mix(graded, c0, 0.74 * tib_prot);
+		c = mix(c0, graded, clamp(max(u_fxAtmos[0].w, rel_k), 0.0, 1.0));
+		float lum = dot(c, vec3(0.299, 0.587, 0.114));
+		c = mix(c, vec3(lum, lum, lum), u_fxAtmos[2].x * (1.0 - 0.84 * tib_prot) * (1.0 - 0.65 * vein_prot));
+		float hi0 = smoothstep(0.45, 0.90, lum0);
+		vec3 m = mix(vec3(1.0, 1.0, 1.0), u_fxGround[1].rgb, clamp(hi0 * u_fxGround[0].y * u_fxGround[0].z, 0.0, 1.5));
+		c *= mix(vec3(1.0, 1.0, 1.0), m, rel_k);
+		float ml = max(dot(c, vec3(0.299, 0.587, 0.114)), 1.0e-3);
+		float mlc = min(ml, 1.0);
+		c *= mix(1.0, mlc * mlc * (3.0 - 2.0 * mlc) / ml, 0.35 * rel_k * (0.45 + 0.55 * day_k) * (1.0 - 0.50 * tib_prot));
+		c += c0 * (0.09 * tib_prot * rel_k * day_k);
+	} else {
+		float lum = dot(c, vec3(0.299, 0.587, 0.114));
+		c = mix(c, vec3(lum, lum, lum), u_fxAtmos[2].x);
+		float lo = 1.0 - smoothstep(0.0, 0.30, lum);
+		float hi = smoothstep(0.55, 1.0, lum);
+		c *= mix(vec3(1.0, 1.0, 1.0), u_fxAtmos[0].rgb, lo * u_fxAtmos[0].w);
+		c *= mix(vec3(1.0, 1.0, 1.0), u_fxAtmos[1].rgb, hi * u_fxAtmos[1].w);
+	}
+	if (u_fxGround[0].w > 0.0) {
+		// Patches: still patches of ground colour where the map's seed puts them, with their own share.
+		vec2 pg = (at + u_fxAtmos[6].zw) * vec2(1.0, 2.0) * u_fxGround[3].z + u_fxGround[3].xy;
+		float pn = Aurora_Noise(vec2(pg.x * 0.951 - pg.y * 0.309, pg.x * 0.309 + pg.y * 0.951));
+		float pl = dot(c, vec3(0.299, 0.587, 0.114));
+		float tox = smoothstep(u_fxGround[2].w, u_fxGround[2].w + 0.18, pn) * u_fxGround[3].w * (1.0 - 0.5 * smoothstep(0.45, 0.90, pl));
+		c *= mix(vec3(1.0, 1.0, 1.0), mix(vec3(1.0, 1.0, 1.0), u_fxGround[2].rgb, clamp(tox, 0.0, 1.5)), u_fxGround[0].w);
+	}
 #endif
 	if (u_fxAtmos[2].y > 0.0) {
 		// Banks drifting slowly over the map: fixed to the ground, without a period.
@@ -479,6 +523,21 @@ void main()
 		return;
 	}
 
+	if (kind > 7.5) {
+		// Standing bend (gpupost.h GpuPost_Fx_Scene_Bend_Quad): a piece of an explosion's upright pressure front bends the
+		// picture behind it along colour.rg, most a third of the way up, nothing at the base or the top.
+		// texcoord0.y = height 0..1, texcoord1.y = strength (pixels), z = seed. Whole-pixel fetches, clamped to the view.
+		float hgt = clamp(v_texcoord0.y, 0.0, 1.0);
+		float prof = sin(3.14159265 * pow(hgt, 0.63));
+		vec2 dir = v_color0.rg;
+		dir = dir / max(length(dir), 0.001);
+		float wob = 0.80 + 0.20 * sin(at.x * 0.21 + at.y * 0.13 + v_texcoord1.z * 40.0);
+		vec2 dsp = dir * (prof * wob * v_texcoord1.y);
+		vec2 src = clamp(at - floor(dsp + 0.5), vec2(0.0, 0.0), u_fxCopy.zw - 1.0);
+		gl_FragColor = vec4(Scene_At(src), 1.0);
+		return;
+	}
+
 	if (kind > 6.5) {
 		// Atmosphere over the whole view, with an ion storm's interference: some bands of rows
 		// shift sideways, the colours split and static crackles while a burst lasts.
@@ -563,8 +622,9 @@ void main()
 		if (g0 + gw + ge + gu + gd <= 0.0) {
 			discard;
 		}
-		// A unit drawn in front (lit per object: marked in the world alpha) is left as it is.
-		if (texture2DLod(s_fxScene, (at + 0.5) * u_fxCopy.xy, 0.0).a > 0.5) {
+		// A unit drawn in front (lit per object: marked in the world target's alpha) is left as it is.
+		vec2 wuv = (at + 0.5) * u_fxCopy.xy;
+		if (texture2DLod(s_fxWorld, vec2(wuv.x, mix(wuv.y, 1.0 - wuv.y, u_fxTable.w)), 0.0).a > 0.5) {
 			discard;
 		}
 		gl_FragColor = Refract(at, g0, gw, ge, gu, gd, v_color0.r, v_color0.g, v_color0.b, v_color0.a,

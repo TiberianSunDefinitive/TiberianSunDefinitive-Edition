@@ -1,13 +1,13 @@
 ---
 key: NukeSilo
 summary: Whether the structure can serve as the launch site of a MultiMissile or ChemMissile superweapon.
-see_also: [SuperWeapon, WeaponType, "system:superweapons"]
+see_also: [SuperWeapon, WeaponType, SpecialAnim, "system:superweapons"]
 when_omitted:
   kind: value
   value: "no"
 ---
 
-A missile weapon looking for somewhere to fire from scans the declared BuildingTypes for the first one carrying this flag that also names the weapon in [`SuperWeapon=`](/keys/superweapon/) or [`SuperWeapon2=`](/keys/superweapon2/), then looks for one of the firing house's structures of that type. The flag also selects the launch sequence the structure plays: the door opens, holds while the missile leaves, and closes again.
+A missile weapon looking for somewhere to fire from scans the declared BuildingTypes for the first one carrying this flag that also names the weapon in [`SuperWeapon=`](/keys/superweapon/) or [`SuperWeapon2=`](/keys/superweapon2/), then looks for one of the firing house's structures of that type. The flag also selects the launch sequence the structure plays: its own artwork steps through the active and auxiliary frame states while the missile leaves, and a silo naming [`SpecialAnim=`](/keys/specialanim/) runs that attached animation across the launch in place of its first active slot.
 
 ```ini title="rules.ini"
 [NAMISL]        ; Missile Silo

@@ -15,6 +15,8 @@
 // Returns 2 when a match has been written out for the spawner (SPAWN.INI and spawnmap.ini),
 // 0 if the player went back, or -1 if the shell cannot draw.
 int Shell_Xwis_Lobby(void);
+// Test only (HoloShot, HoloShotSet=p2a): the XWIS sign-in page on the holotable, then its account page.
+void Shell_Xwis_Holo_Shoot(char const * folder, char const * scheme);
 
 // SUN.INI [XWIS]. Server addresses are empty until set: the project names none. The nickname
 // and password are never kept here.

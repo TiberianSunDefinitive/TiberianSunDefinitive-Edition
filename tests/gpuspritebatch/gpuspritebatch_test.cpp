@@ -373,16 +373,118 @@ void Test_Projected_Infantry_Shadow_Math(void)
 		"Inverse rejects degenerate Sy >= 0 safely");
 }
 
+void Test_Deck_Alpha_Batches(void)
+{
+	// Bridge decks write the world alpha themselves (dry: no water mark on the deck; wet: the pavement mark), so they batch
+	// apart from other depth-writing sprites, and what stands on a deck still draws after it.
+	std::vector<GpuSpriteWorldItem> items;
+	items.push_back({ 0u, 100, 100, 200, 160, 2, false, false, false, false, false, false, true });	// 0: deck
+	items.push_back({ 4u, 300, 100, 400, 160, 2, false, false, false, false, false, false, false });	// 1: building, disjoint
+	items.push_back({ 8u, 140, 90, 170, 140, 1, true, false, false, false, false, false, false });	// 2: unit on the deck
+	items.push_back({ 12u, 200, 100, 300, 160, 2, false, false, false, false, false, false, true });	// 3: next deck piece
+	items.push_back({ 16u, 500, 100, 560, 160, 2, false, false, false, false, false, false, false });	// 4: wall, disjoint
+
+	std::vector<uint32_t> indices;
+	std::vector<GpuSpriteBatchDesc> batches;
+	GpuSpriteConsolidateScratch scratch;
+	GpuSprite_Consolidate_World_Batches(items, 1920, 1080, indices, batches, scratch);
+
+	Check(Verify_Batch_Invariants(items, indices, batches), "Deck batches keep the overlap order (unit after its deck)");
+	bool split = true;
+	int deck_batches = 0;
+	for (GpuSpriteBatchDesc const & b : batches) {
+		deck_batches += b.Deck ? 1 : 0;
+		for (uint32_t k = 0; k < b.IndexCount; k += 6u) {
+			GpuSpriteWorldItem const & it = items[indices[size_t(b.StartIndex + k)] / 4u];
+			if (it.Deck != b.Deck || (b.Deck && (b.DepthMode != 2 || b.Mark || b.VoxDepth))) {
+				split = false;
+			}
+		}
+	}
+	Check(split, "Deck items batch only with decks, as depth-writing unmarked batches");
+	Check(deck_batches == 1, "Disjoint deck pieces of one wave share one batch");
+	GpuSpriteWorldItem marked = items[0];
+	marked.Mark = true;
+	Check(GpuSprite_World_Bucket(marked) == 6 && GpuSprite_World_Bucket(items[0]) == 10 && GpuSprite_World_Bucket(items[1]) == 5,
+		"A deck is its own bucket; marked or plain sprites keep theirs");
+
+	// The material view: the deck batch writes the raised-ground texel (with or without the baked page), the rest as before.
+	int deck_mode = -1;
+	int plain_mode = -1;
+	int unit_mode = 0;
+	for (GpuSpriteBatchDesc const & b : batches) {
+		if (b.Deck) {
+			deck_mode = GpuSprite_Mat_Main_Mode(b, true);
+			Check(GpuSprite_Mat_Main_Mode(b, false) == GPU_SPRITE_MAT_DECK, "A deck writes its ground texel without the baked page");
+		} else if (b.Mark) {
+			unit_mode = GpuSprite_Mat_Main_Mode(b, true);
+		} else {
+			plain_mode = GpuSprite_Mat_Main_Mode(b, true);
+			Check(GpuSprite_Mat_Main_Mode(b, false) == -1, "Without the baked page a plain sprite batch writes nothing");
+		}
+	}
+	Check(deck_mode == GPU_SPRITE_MAT_DECK && plain_mode == GPU_SPRITE_MAT_ON && unit_mode == -1,
+		"Material view: decks write the deck texel, plain sprites their baked texel, units nothing");
+	GpuSpriteBatchDesc odd;
+	odd.Deck = true;
+	odd.DepthMode = 2;
+	odd.IndexCount = 6;
+	odd.Mark = true;
+	Check(GpuSprite_Mat_Main_Mode(odd, true) == -1, "A marked deck batch writes nothing");
+	odd.Mark = false;
+	odd.DepthPass = true;
+	Check(GpuSprite_Mat_Main_Mode(odd, true) == -1, "A depth draw writes nothing");
+	odd.DepthPass = false;
+	odd.IndexCount = 0;
+	Check(GpuSprite_Mat_Main_Mode(odd, true) == -1, "An empty batch writes nothing");
+
+	GpuSpriteSubmitTracker tracker;
+	GpuSprite_Step_Submit_State(tracker, false, false, false, true, GPU_SPRITE_MAT_ON);
+	GpuSpriteSubmitDelta const d_deck = GpuSprite_Step_Submit_State(tracker, false, false, false, true, GPU_SPRITE_MAT_DECK);
+	GpuSpriteSubmitDelta const d_back = GpuSprite_Step_Submit_State(tracker, false, false, false, true, GPU_SPRITE_MAT_ON);
+	Check(d_deck.BindMatUniform && !d_deck.BindAll && !d_deck.BindMatTex && d_back.BindMatUniform,
+		"Deck and main material draws switch u_spriteMat only");
+}
+
 } // namespace
+
+void Test_Building_Anim_Batches(void)
+{
+	// A radar body (depth write), its dish (a building animation, depth test only) and a plain depth-test sprite beside them.
+	std::vector<GpuSpriteWorldItem> items;
+	items.push_back({ 0u, 100, 100, 250, 250, 2, false, false, false, false, false, false }); // 0: radar body
+	items.push_back({ 4u, 120, 40, 230, 160, 1, false, false, false, false, false, true });   // 1: its dish
+	items.push_back({ 8u, 140, 60, 200, 120, 1, false, false, false, false, false, false });  // 2: a test-only sprite over the dish
+	items.push_back({ 12u, 600, 40, 700, 160, 1, false, false, false, false, false, true });  // 3: another dish, apart
+	std::vector<uint32_t> indices;
+	std::vector<GpuSpriteBatchDesc> batches;
+	GpuSpriteConsolidateScratch scratch;
+	GpuSprite_Consolidate_World_Batches(items, 1920, 1080, indices, batches, scratch);
+	Check(Verify_Batch_Invariants(items, indices, batches), "building animations keep the draw order of overlapping sprites");
+	uint32_t anim_quads = 0;
+	bool mixed = false;
+	for (GpuSpriteBatchDesc const & b : batches) {
+		if (b.BldAnim) {
+			anim_quads += b.IndexCount / 6u;
+			mixed = mixed || b.DepthMode != 1 || b.Mark;
+		}
+	}
+	Check(anim_quads == 2u && !mixed, "only the building animations, depth test only, are in BldAnim batches");
+	GpuSpriteWorldItem dish = items[1];
+	GpuSpriteWorldItem plain = items[2];
+	Check(GpuSprite_World_Bucket(dish) == 3 && GpuSprite_World_Bucket(plain) == 2, "a building animation has its own bucket after plain depth-test sprites");
+}
 
 int main(void)
 {
 	Test_Bridge_Deck_Shadows();
 	Test_Translucent_And_Equal_Depth_Ties();
+	Test_Building_Anim_Batches();
 	Test_Density_Mixed_Consolidation();
 	Test_Edge_Bounds_And_Degenerate_Quads();
 	Test_Submit_State_Tracker();
 	Test_Projected_Infantry_Shadow_Math();
+	Test_Deck_Alpha_Batches();
 	std::printf("\nGpuSpriteBatchTest: %s (%d failures)\n", _Failures == 0 ? "PASS" : "FAIL", _Failures);
 	return _Failures == 0 ? 0 : 1;
 }

@@ -1,8 +1,8 @@
 {
   "_note": "The project folders. Change them here (or with the environment variables SUN_GAME_DIR, SUN_DEV_DIR, SUN_WORK_DIR, SUN_DIST_DIR, which win). Read by paths.ps1, tools/sunpaths.py and the CMake fallback. game = the current-release deployment folder (played directly and packaged); dev = engine source (OpenTS-src), modernization, _worktrees, game-src, work, dist; work = Reference, asset-generation material, and _scratch test runs; dist = packages, backups, archives, _build; media = source media, cutscene production data, third-party material and legacy install files.",
   "game": "C:/Westwood/SUN",
-  "dev": "C:/Westwood/SUN-dev",
-  "work": "C:/Westwood/SUN-dev/work",
-  "dist": "C:/Westwood/SUN-dev/dist",
-  "media": "C:/Westwood/SUN-dev/work"
+  "dev": "F:/SUN-DEV",
+  "work": "F:/SUN-DEV/work",
+  "dist": "F:/SUN-DEV/dist",
+  "media": "F:/SUN-DEV/work"
 }

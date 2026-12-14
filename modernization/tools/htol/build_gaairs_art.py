@@ -3,7 +3,7 @@
 Foundation=4x3 (Width=4 NW->SE along +X, Height=3 NE->SW along +Y), RunwayFacing=E (+X).
 Canvas W=288, H=200 with isometric (0,0) north corner at center (OX=144, OY=100).
 
-Outputs (to C:/Westwood/SUN-dev/game-src/PCACHE/):
+Outputs (to F:/SUN-DEV/game-src/PCACHE/):
   - GTAIRSBB.SHP : 6f flat NW circular turnaround pad + hazard bar + segmented asphalt runway + SE '23' threshold
   - GTAIRS.SHP   : 6f 3D Control Tower (GTDROP+GTHPAD), Radar Unit, Twin Cylindrical Fuel Tanks & GTHPAD pad shoulder
   - GTAIRSMK.SHP : 34f buildup animation (17 build + 17 shadow)
@@ -28,7 +28,7 @@ import mixread  # noqa: E402
 from tslib import read_shp, write_shp  # noqa: E402
 
 STOCK_DIR = r"C:\Westwood\SUN"
-PCACHE_DIR = r"C:\Westwood\SUN-dev\game-src\PCACHE"
+PCACHE_DIR = r"F:\SUN-DEV\game-src\PCACHE"
 SCRATCH_DIR = r"C:\Westwood\SUN-dist\_build\scratch-htol-art"
 
 W, H = 288, 200

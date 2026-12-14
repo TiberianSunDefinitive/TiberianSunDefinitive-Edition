@@ -247,6 +247,8 @@ foreach(_opents_bgfx_tu
     "${CMAKE_CURRENT_SOURCE_DIR}/gpucfx.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpushell.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpugrass.cpp"
 )
     set_source_files_properties("${_opents_bgfx_tu}" PROPERTIES
         INCLUDE_DIRECTORIES
@@ -331,9 +333,12 @@ if(OPENTS_GPU_SHADERS)
         "vertex|vs_shroud|varying_shroud.def.sc"
         "fragment|fs_shroud|varying_shroud.def.sc"
         "fragment|fs_present_sharp|varying_shroud.def.sc"
+        "fragment|fs_present_hdr10|varying_shroud.def.sc"
         "vertex|vs_cfx|varying_cfx.def.sc"
         "fragment|fs_cfx|varying_cfx.def.sc"
         "fragment|fs_vqa_decode|varying_gpupost.def.sc"
+        "fragment|fs_holoshell|varying_gpupost.def.sc"
+        "fragment|fs_shell_layer|varying_gpupost.def.sc"
         "compute|cs_voxkey|varying_gpupost.def.sc"
         "compute|cs_voxtexel|varying_gpupost.def.sc"
         "compute|cs_voxfill|varying_gpupost.def.sc"
@@ -342,6 +347,8 @@ if(OPENTS_GPU_SHADERS)
         "compute|cs_voxhitexel|varying_gpupost.def.sc"
         "compute|cs_voxhifill|varying_gpupost.def.sc"
         "compute|cs_voxhiclear|varying_gpupost.def.sc"
+        "vertex|vs_grassblade|varying_grassblade.def.sc"
+        "fragment|fs_grassblade|varying_grassblade.def.sc"
     )
 
     set(OPENTS_SHADER_HEADERS "")
@@ -413,6 +420,14 @@ if(OPENTS_GPU_SHADERS)
         INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp" APPEND PROPERTY
         COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpushell.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpushell.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpugrass.cpp" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_SHADER_OUT}")
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/gpugrass.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS "OPENTS_GPU_SHADERS_AVAILABLE=1")
 endif()
 
 set(OPENTS_PRECOMPILED_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/shaders/generated")
@@ -425,6 +440,8 @@ if(NOT OPENTS_GPU_SHADERS AND EXISTS "${OPENTS_PRECOMPILED_SHADER_DIR}/dxil/vs_g
         "${CMAKE_CURRENT_SOURCE_DIR}/gpucfx.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpuvoxel.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpumovie.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpushell.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpugrass.cpp"
     )
         set_property(SOURCE "${_opents_shader_tu}" APPEND PROPERTY
             INCLUDE_DIRECTORIES "${OPENTS_PRECOMPILED_SHADER_DIR}")

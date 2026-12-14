@@ -411,6 +411,39 @@ bool ProfileClass::Save_Achievements(INIClass const & ini) const
 }
 
 
+bool ProfileClass::Load_Commanders(INIClass & ini) const
+{
+	if (ActiveName.empty()) {
+		return(false);
+	}
+	std::string const path = File_Name("COMMANDERS.INI");
+	if (Load_Ini(path, ini) && ini.Is_Present("Commanders", "Version")) {
+		return(true);
+	}
+	ini.Clear();
+	return(Load_Ini(path + ".bak", ini) && ini.Is_Present("Commanders", "Version"));
+}
+
+
+bool ProfileClass::Save_Commanders(INIClass const & ini) const
+{
+	return(!ActiveName.empty() && Save_Ini(File_Name("COMMANDERS.INI"), ini));
+}
+
+
+bool ProfileClass::Reset_Commanders(void) const
+{
+	if (ActiveName.empty()) {
+		return(false);
+	}
+	std::string const path = File_Name("COMMANDERS.INI");
+	DeleteFileA((path + ".tmp").c_str());
+	DeleteFileA((path + ".bak").c_str());
+	DeleteFileA(path.c_str());
+	return(true);
+}
+
+
 static std::string Mission_Section(int campaign, char const * scenario_name)
 {
 	return("Mission." + std::to_string(campaign) + '.' + (scenario_name != NULL ? scenario_name : ""));

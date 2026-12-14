@@ -24,6 +24,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -97,6 +98,7 @@ DiscordJoin::PartyType PartyWanted;
 bool PartyHosting = false;
 DiscordJoin::JoinMachine Joiner;
 DiscordJoin::RequestBook Requests;
+std::deque<std::string> BridgeRequesters;	// Join requests that came through the bridge are answered there.
 
 
 // Discord wants UTF-8; a map or mission name in the game's code page is converted as Latin-1.
@@ -378,15 +380,20 @@ void Post(WantType want, bool urgent = false)
 		want.Party = PartyWanted;
 	}
 
-	if (DiscordSocial::Bridge_Installed()) {
+	DiscordPolicy::RoutesType const routes = DiscordPolicy::Presence_Routes(plan, DiscordSocial::Bridge_Installed());
+	if (routes.Bridge) {
 		if (!want.Show) {
 			DiscordSocial::Clear_Presence();
 		} else {
 			DiscordSocial::Set_Presence(want.Details.c_str(), want.State.c_str(), want.Started, want.Party, want.Invites);
 		}
-		return;
 	}
 
+	// The pipe runs with or without the bridge (DiscordPolicy::Presence_Routes): Discord learns the game's
+	// process from it. A plan without the pipe still comes through here with nothing to show, which closes it.
+	if (!routes.Pipe) {
+		want = WantType();
+	}
 	std::lock_guard<std::mutex> guard(Lock);
 	if (!Started) {
 		if (!want.Show) return;
@@ -553,7 +560,7 @@ void Discord_Clear_Party(void)
 }
 
 
-static void Dispatch_Join_Event(DiscordJoin::EventType const & event, ULONGLONG now)
+static void Dispatch_Join_Event(DiscordJoin::EventType const & event, ULONGLONG now, bool from_bridge)
 {
 	if (event.Kind == DiscordJoin::EventType::Join) {
 		if (Joiner.On_Join_Event(event.Secret, now)) {
@@ -563,6 +570,10 @@ static void Dispatch_Join_Event(DiscordJoin::EventType const & event, ULONGLONG 
 		}
 	} else if (event.Kind == DiscordJoin::EventType::JoinRequest && PartyHosting) {
 		if (Requests.Add(event.UserId, event.UserName, now)) {
+			if (from_bridge) {
+				if (BridgeRequesters.size() >= INBOX_MAX) BridgeRequesters.pop_front();
+				BridgeRequesters.push_back(event.UserId);
+			}
 			DebugString("Discord: join request received\n");
 		} else {
 			DebugString("Discord: join request dropped\n");
@@ -581,11 +592,16 @@ void Discord_Poll_Join(void)
 	if (social) {
 		DiscordSocial::Pump();
 	}
+	// An invitation can arrive before the rules are loaded (the game started from Discord); it waits.
+	if (RuleINI == nullptr) {
+		return;
+	}
 	std::deque<InboxType> events;
 	std::vector<DiscordJoin::EventType> social_events;
 	if (social) {
 		DiscordSocial::Poll_Join_Events(social_events);
-	} else {
+	}
+	{
 		std::lock_guard<std::mutex> guard(Lock);
 		if (!Inbox.empty()) events.swap(Inbox);
 	}
@@ -594,17 +610,18 @@ void Discord_Poll_Join(void)
 		events.clear();
 		social_events.clear();
 		Requests.Clear();
+		BridgeRequesters.clear();
 	}
 	ULONGLONG now = GetTickCount64();
 	if (!events.empty() || !social_events.empty()) {
 		Joiner.Set_Local(Network_Build_Id(), Rulesets::Lobby_Hash());
 	}
 	for (DiscordJoin::EventType const & event : social_events) {
-		Dispatch_Join_Event(event, now);
+		Dispatch_Join_Event(event, now, true);
 	}
 	for (InboxType const & item : events) {
 		if (now - item.At > EVENT_LIFE_MS) continue;
-		Dispatch_Join_Event(item.Event, now);
+		Dispatch_Join_Event(item.Event, now, false);
 	}
 	Joiner.Tick(now);
 	Requests.Expire(now);
@@ -634,7 +651,9 @@ void Discord_Reply_Join(bool accept)
 	DiscordJoin::RequestBook::RequestType request;
 	if (!Requests.Front(request)) return;
 	Requests.Remove_Front();
-	if (DiscordSocial::Bridge_Installed()) {
+	auto const bridged = std::find(BridgeRequesters.begin(), BridgeRequesters.end(), request.UserId);
+	if (bridged != BridgeRequesters.end()) {
+		BridgeRequesters.erase(bridged);
 		DiscordSocial::Reply_Join(request.UserId, accept);
 		return;
 	}

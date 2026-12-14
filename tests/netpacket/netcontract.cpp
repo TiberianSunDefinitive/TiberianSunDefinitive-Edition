@@ -155,7 +155,12 @@ void Test_Event_Contract(void)
 	Check(EventClass::PAVE_PLAN == 49 && EventClass::DROP_CUTOFF == 50, "the added events keep their numbers");
 	Check(EventClass::STANCE_SET == 51 && EventClass::DROP_REPORT == 52 && EventClass::DROP_QUERY == 53 && EventClass::DROP_NEED == 54
 		&& EventClass::DROP_RELAY == 55, "the drop agreement events follow the highest event in use");
-	Check(EventClass::LIGHT_MODE == 56 && EventClass::LAST_EVENT == 57, "the Light Tower mode order follows them");
+	Check(EventClass::LIGHT_MODE == 56, "the Light Tower mode order follows them");
+	Check(EventClass::UPGRADE_SELL == 57 && EventClass::LAST_EVENT == 58, "the one-upgrade sale order follows the Light Tower mode order");
+	Check(EventClass::EventLength[EventClass::UPGRADE_SELL] == sizeof(std::declval<EventClass>().Data.UpgradeSell),
+		"the one-upgrade sale order carries the host and the upgrade type");
+	Check(std::strcmp(EventClass::EventNames[EventClass::UPGRADE_SELL], "UPGRADE_SELL") == 0, "the one-upgrade sale order is named in the event table");
+	Check(offsetof(EventClass, Data.UpgradeSell.Whom) == offsetof(EventClass, Data.Target.Whom), "the sale order's host shares its place with Target.Whom");
 	Check(EventClass::EventLength[EventClass::LIGHT_MODE] == sizeof(std::declval<EventClass>().Data.Stance),
 		"the Light Tower mode order carries the tower and the mode");
 	Check(std::strcmp(EventClass::EventNames[EventClass::LIGHT_MODE], "LIGHT_MODE") == 0, "the Light Tower mode order is named in the event table");

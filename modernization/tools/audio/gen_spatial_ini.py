@@ -13,7 +13,7 @@ try:
 except Exception:
     sunpaths = None
 
-DEFAULT_DEV = sunpaths.DEV if sunpaths else r"C:\Westwood\SUN-dev"
+DEFAULT_DEV = sunpaths.DEV if sunpaths else r"F:\SUN-DEV"
 DEFAULT_DIST = sunpaths.DIST if sunpaths else r"C:\Westwood\SUN-dist"
 GAME = sunpaths.GAME if sunpaths else r"C:\Westwood\SUN"
 LIB = os.path.join(DEFAULT_DEV, "modernization", "audio_library", "renegade")

@@ -15,6 +15,7 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_xmouse.h"
+#include "bgfxbackend.h"
 #include "conquer.h"
 #include "dbgprint.h"
 #include "spawner.h"
@@ -31,6 +32,8 @@
 #include "gscreen.h"
 #include "ownrdraw.h"
 #include "rules.h"
+#include "shellholo.h"
+#include "holotext.h"
 #include "shellmenu.h"
 #include "surface.h"
 #include "taunt.h"
@@ -160,6 +163,10 @@ ShellScreenClass::ShellScreenClass(void) :
 	DragVertical(false),
 	Backdrop(false),
 	BackdropDarkness(0),
+	HoloModal(false),
+	HoloOwn(false),
+	HoloSavedPass(nullptr),
+	HoloSavedContext(nullptr),
 	BackPixels(),
 	BackWidth(0),
 	BackHeight(0),
@@ -310,7 +317,7 @@ char const * Shell_Shot_Folder(void)
 }
 
 
-bool ShellScreenClass::Snapshot(char const * path, int width, int height)
+bool ShellScreenClass::Snapshot(char const * path, int width, int height, char const * tip)
 {
 	ShellCanvasClass canvas;
 	if (!canvas.Resize(width, height)) {
@@ -333,6 +340,17 @@ bool ShellScreenClass::Snapshot(char const * path, int width, int height)
 	Render(canvas);
 	canvas.Clear_Clip();
 	Draw_Dropdown(canvas);
+	if (tip != nullptr) {
+		for (ShellTipType const & at : Tips) {
+			if (at.Text == tip) {
+				MouseX = at.X + at.W / 2.0f;
+				MouseY = at.Y + at.H / 2.0f;
+				TipHover.Text = at.Text;
+				Draw_Tip(canvas);
+				break;
+			}
+		}
+	}
 	canvas.Sync();
 
 	FILE * file = fopen(path, "wb");
@@ -379,7 +397,9 @@ void ShellScreenClass::Layout(void)
 		OffX = (ScreenWidth - SHELL_DESIGN_WIDTH * Scale) / 2.0f;
 		OffY = (ScreenHeight - SHELL_DESIGN_HEIGHT * Scale) / 2.0f;
 	}
-	Canvas.Resize(ScreenWidth, ScreenHeight);
+	// A holotable screen draws into the holotable's page canvas; its own is not used.
+	bool const own = Holo_Screen();
+	Canvas.Resize(own ? 1 : ScreenWidth, own ? 1 : ScreenHeight, HoloModal);
 	Canvas.Set_Transform(Scale, OffX, OffY);
 	Frame16.assign((size_t)ScreenWidth * ScreenHeight, 0);
 	Clean16.clear();
@@ -484,9 +504,368 @@ void ShellScreenClass::Capture_Backdrop(void)
 }
 
 
+/// <summary>
+/// A dialog over the holotable: the canvas, transparent but for the darkened surround and the
+/// dialog, goes to the holotable's modal layer, and the holotable's own pass presents it, so the
+/// table keeps moving under it.
+/// </summary>
+void ShellScreenClass::Redraw_Holo(bool present)
+{
+	DWORD now = GetTickCount();
+	if (!GpuShell_Has_Layer(HOLO_MODAL)) {
+		Dirty = true;	// first frame, or the device was reset
+	}
+	// A line of the window that scrolls moves on the window itself (20 a second).
+	if (PageMarquees.Page_Due(HoloShellClass::Get().Now())) {
+		Dirty = true;
+	}
+	bool const drew = Dirty;
+	if (Dirty) {
+		Hits.clear();
+		Tips.clear();
+		Animating = false;
+		Canvas.Reset_Transform();
+		Canvas.Clear_Clip();
+		Canvas.Clear_Transparent();
+		Canvas.Fill(0.0f, 0.0f, (float)ScreenWidth, (float)ScreenHeight, 0x000000, std::clamp(BackdropDarkness, 0, 255));
+		Canvas.Set_Transform(Scale, OffX, OffY);
+		// A window over the holotable (a prompt, the profile list, the key editor) wears the scheme of the screen under
+		// it through the same skin as a page (queue/w2/holopages-2520.md, part 2), and stands on the lists' popup fill
+		// so the screen under it does not show through its panel. Its lines are never cut; one that scrolls moves on
+		// the window (no sprites: they would sit under the modal layer).
+		PageSkin = Holo_Skin(Holo_Page_Nod());
+		Canvas.Set_Skin(&PageSkin);
+		PageMarquees.Begin(HoloShellClass::Get().Now());
+		PageMarquees.Open = false;
+		if (Box_Width() > 0.0f && Box_Height() > 0.0f) {
+			Shell_Modal_Backing(Canvas, 0.0f, 0.0f, Box_Width(), Box_Height());
+		}
+		Audio_Service_Streams();
+		Render(Canvas);
+		Audio_Service_Streams();
+		Canvas.Clear_Clip();
+		Draw_Dropdown(Canvas);
+		if (TipHover.Shown) {
+			Draw_Tip(Canvas);
+		}
+		PageMarquees.End();
+		Canvas.Set_Skin(nullptr);
+		Canvas.Sync();
+		GpuShell_Upload(HOLO_MODAL, Canvas.Get_Pixels(), Canvas.Get_Width(), Canvas.Get_Height());
+		Dirty = false;
+	}
+	HoloShellClass::Get().Set_Modal(true);
+	if (present && (drew || now - LastPresent >= 15)) {
+		HoloShellClass & holo = HoloShellClass::Get();
+		holo.Set_Modal(true);
+		holo.Run_Under();
+		LastPresent = now;
+	}
+	if (drew) {
+		Shell_Transition_Shown("the next screen");
+	}
+}
+
+
+void ShellScreenClass::Redraw_Holo_Screen(bool force, DWORD now)
+{
+	HoloShellClass & holo = HoloShellClass::Get();
+	if (!force && !Dirty && now != 0 && now - LastPresent < 15) {
+		return;
+	}
+	double const dt = holo.Tick();
+	holo.Begin_Frame(Scale, OffX, OffY);
+	if (holo.Layers_Lost()) {
+		Dirty = true;
+	}
+	// A flat page's lines that scroll past its sprites move on the page itself.
+	if (HoloPage && PageMarquees.Page_Due(holo.Now())) {
+		Dirty = true;
+	}
+	bool const drew = Dirty;
+	if (Dirty) {
+		Hits.clear();
+		Tips.clear();
+		Animating = false;
+		Dirty = false;
+		ShellCanvasClass & page = holo.Begin_Page(ScreenWidth, ScreenHeight, Scale, OffX, OffY);
+		// A flat page draws itself in the scheme's colours through the skin; its scrolling lines go to sprites,
+		// except while a list or a tip is drawn over the page (they would sit over it).
+		if (HoloPage) {
+			PageSkin = Holo_Skin(Holo_Page_Nod());
+			page.Set_Skin(&PageSkin);
+			PageMarquees.Begin(holo.Now());
+			PageMarquees.Open = !TipHover.Shown && !DropdownState.Open;
+		}
+		Audio_Service_Streams();
+		Render(page);
+		Audio_Service_Streams();
+		page.Clear_Clip();
+		Draw_Dropdown(page);
+		if (TipHover.Shown) {
+			Draw_Tip(page);
+		}
+		if (HoloPage) {
+			PageMarquees.End();
+			page.Set_Skin(nullptr);
+		}
+		holo.Commit_Page(Holo_Page_Fade());
+	}
+	Holo_Frame(dt);
+	holo.Present();
+	if (now != 0) {
+		LastPresent = now;
+	}
+	if (drew) {
+		Shell_Transition_Shown("the next screen");
+	}
+}
+
+
+void ShellScreenClass::Use_Holotable(void)
+{
+	HoloPage = Shell_Holo_Available();
+}
+
+
+void ShellScreenClass::Leave_Holotable(void)
+{
+	if (!HoloPage) return;
+	Shell_Holo_Hand_Over();
+	Shell_Holo_Release();
+}
+
+
+bool ShellScreenClass::Holo_Page_Nod(void) const
+{
+	return(HoloShellClass::Get().Scheme_Nod());
+}
+
+
+/// <summary>
+/// The rest of a flat page's holotable pass: the scheme, the lattice backdrop, the page and its scrolling lines.
+/// </summary>
+void ShellScreenClass::Holo_Frame(double dt)
+{
+	if (!HoloPage) return;
+	HoloShellClass & holo = HoloShellClass::Get();
+	bool const nod = Holo_Page_Nod();
+	holo.Set_Scheme(Holo_Palette(nod), nod);
+	holo.Set_Pointer(MouseX, MouseY);
+	holo.Fill_Backdrop(dt);
+	holo.Add_Page();
+	PageMarquees.Pass();
+}
+
+
+double ShellScreenClass::Holo_Shot_Passes(int passes, bool page)
+{
+	LARGE_INTEGER frequency, t0, t1;
+	QueryPerformanceFrequency(&frequency);
+	QueryPerformanceCounter(&t0);
+	for (int pass = 0; pass < passes; pass++) {
+		if (page) Dirty = true;
+		Windows_Message_Handler();
+		Redraw_Holo_Screen(true);
+	}
+	QueryPerformanceCounter(&t1);
+	return((double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)frequency.QuadPart / std::max(1, passes));
+}
+
+
+void ShellScreenClass::Holo_Shot_Still(char const * folder, char const * name)
+{
+	std::string const path = std::string(folder) + "\\" + name + ".png";
+	bool const asked = Backend_Request_Screenshot_Report(path.c_str(), name);
+	Holo_Shot_Passes(3);
+	bool const written = Backend_Wait_Screenshots(5000);
+	DebugString("HoloShot: %s %s\n", name, asked && written ? "saved" : "FAILED");
+}
+
+
+void ShellScreenClass::Holo_Shot_Page(char const * folder, char const * page, char const * scheme, void (*second)(ShellScreenClass &, void *), void * context,
+	char const * state)
+{
+	char name[96];
+	bool const stills = HiddenSurface->Get_Height() <= 1080;
+	HoloShellClass & holo = HoloShellClass::Get();
+	holo.Freeze(Holo_Shot_Clock());
+	Begin();
+	Holo_Shot_Passes(72);
+	snprintf(name, sizeof(name), "p2_%s_%s_open", page, scheme);
+	if (stills) Holo_Shot_Still(folder, name);
+	double const steady = Holo_Shot_Passes(60);
+	double const drawn = Holo_Shot_Passes(30, true);
+	DebugString("HoloShot: p2_%s_%s %dx%d pass %.2f ms steady, %.2f ms with the page drawn again (holotable %s)\n", page, scheme,
+		HiddenSurface->Get_Width(), HiddenSurface->Get_Height(), steady, drawn, HoloPage ? "page" : "NOT USED");
+	if (stills && second != nullptr) {
+		second(*this, context);
+		Holo_Shot_Passes(20, true);
+		snprintf(name, sizeof(name), "p2_%s_%s_%s", page, scheme, state != nullptr ? state : "second");
+		Holo_Shot_Still(folder, name);
+	}
+	// The frame the menu crossfades from is the page as it is left.
+	Holo_Shot_Passes(3, true);
+	End();
+}
+
+
+int ShellScreenClass::Shot_Click(int id, int arg, int button)
+{
+	ShellHitType const * found = nullptr;
+	for (auto it = Hits.rbegin(); it != Hits.rend() && found == nullptr; ++it) {
+		if (it->Id == id && it->Arg == arg) found = &(*it);
+	}
+	if (found == nullptr) {
+		DebugString("HoloInput: no hit %d/%d to click\n", id, arg);
+		return(-2);
+	}
+	ShotPointer = true;
+	ShotX = found->X + found->W / 2.0f;
+	ShotY = found->Y + found->H / 2.0f;
+	// The pointer arrives first (hover), then the button goes down and up.
+	int result = Step();
+	if (result == -1) {
+		unsigned short const px = (unsigned short)(OffX + ShotX * Scale);
+		unsigned short const py = (unsigned short)(OffY + ShotY * Scale);
+		for (unsigned short const code : {(unsigned short)button, (unsigned short)(button | WWKEY_RLS_BIT)}) {
+			Keyboard->Put(code);
+			Keyboard->Put(px);
+			Keyboard->Put(py);
+		}
+		result = Step();
+	}
+	for (int pass = 0; pass < 3 && result == -1; pass++) result = Step();
+	return(result);
+}
+
+
+bool ShellScreenClass::Shot_Surface(char const * path)
+{
+	if (HiddenSurface == nullptr) return(false);
+	int const width = HiddenSurface->Get_Width();
+	int const height = HiddenSurface->Get_Height();
+	std::vector<uint32_t> pixels((size_t)width * height, 0xFF000000u);
+	Read_Surface(HiddenSurface, pixels.data(), width, height, 0, 0, Shell_Surface_Is_565());
+	FILE * file = fopen(path, "wb");
+	if (file == nullptr) return(false);
+	uint32_t const image = (uint32_t)width * (uint32_t)height * 4u;
+	uint8_t header[54] = {'B', 'M'};
+	auto put32 = [&header](int at, uint32_t value) {
+		for (int byte = 0; byte < 4; byte++) header[at + byte] = (uint8_t)(value >> (8 * byte));
+	};
+	put32(2, 54u + image);
+	put32(10, 54u);
+	put32(14, 40u);
+	put32(18, (uint32_t)width);
+	put32(22, (uint32_t)-height);
+	header[26] = 1;
+	header[28] = 32;
+	put32(34, image);
+	fwrite(header, 1, sizeof(header), file);
+	fwrite(pixels.data(), 4, pixels.size(), file);
+	fclose(file);
+	DebugString("[SHELLSHOT] %s %dx%d (the 16-bit surface)\n", path, width, height);
+	return(true);
+}
+
+
+int ShellScreenClass::Shot_Key(int vk)
+{
+	// Step takes no input while the window is not in focus (a run on the private desktop may not be).
+	bool const focus = GameInFocus;
+	GameInFocus = true;
+	Keyboard->Put((unsigned short)vk);
+	Keyboard->Put((unsigned short)(vk | WWKEY_RLS_BIT));
+	int result = Step();
+	for (int pass = 0; pass < 3 && result == -1; pass++) result = Step();
+	GameInFocus = focus;
+	return(result);
+}
+
+
+ShellHitType const * ShellScreenClass::Shot_Find_Flags(int flags) const
+{
+	for (ShellHitType const & hit : Hits) {
+		if ((hit.Flags & flags) != 0) return(&hit);
+	}
+	return(nullptr);
+}
+
+
+void ShellScreenClass::Darken_Page(ShellCanvasClass & canvas, int alpha)
+{
+	if (canvas.Get_Skin() != nullptr) {
+		PageMarquees.Flush(canvas);
+	}
+	canvas.Darken(alpha);
+}
+
+
+ShellFocusInkType Shell_Focus(ShellCanvasClass & canvas, float x, float y, float w, float h, ShellFocusPaletteType const & pal, bool action)
+{
+	ShellFocusInkType mark = {pal.Ink, pal.InkSoft, pal.White};
+	mark.Accent = pal.Ink;
+	if (!pal.Holo && canvas.Get_Skin() == nullptr) {
+		// The flat shell: a solid block of the screen's white, dark ink on it.
+		canvas.Fill(x, y, w, h, pal.White);
+		return(mark);
+	}
+	// The holotable, style A (decision 32). A skinned page draws in the flat palette and its skin turns each colour
+	// into the scheme's: the row ground, the accent (the Nod scheme's orange), white, soft grey and the border rule.
+	unsigned const ground = pal.Holo ? pal.Ground : SHELL_BLACK;
+	int const ground_alpha = pal.Holo ? pal.GroundAlpha : 255;
+	unsigned const accent = pal.Holo ? pal.Accent : SHELL_GREEN;
+	canvas.Fill(x, y, w, h, ground, ground_alpha);
+	canvas.Fill(x, y, w, h, accent, ShellSkin::FOCUS_TINT_ALPHA);
+	if (action) {
+		mark.BarH = std::min(ShellSkin::FOCUS_BAR, h);
+		mark.BarX = x;
+		mark.BarY = y + h - mark.BarH;
+		mark.BarW = w;
+	} else {
+		mark.BarW = std::min(ShellSkin::FOCUS_BAR, w);
+		mark.BarX = x;
+		mark.BarY = y;
+		mark.BarH = h;
+	}
+	canvas.Fill(mark.BarX, mark.BarY, mark.BarW, mark.BarH, accent);
+	mark.Ink = pal.Holo ? pal.White : SHELL_WHITE;
+	mark.InkSoft = pal.Holo ? pal.Soft : SHELL_SOFT;
+	mark.Border = pal.Holo ? pal.Border : SHELL_RULE2;
+	mark.Accent = accent;
+	return(mark);
+}
+
+
+void Shell_Focus_Frame(ShellCanvasClass & canvas, float x, float y, float w, float h, float thickness, ShellFocusInkType const & mark)
+{
+	canvas.Frame(x, y, w, h, thickness, mark.Border);
+	if (mark.BarW > 0.0f && mark.BarH > 0.0f) {
+		canvas.Fill(mark.BarX, mark.BarY, mark.BarW, mark.BarH, mark.Accent);
+	}
+}
+
+
+void Shell_Modal_Backing(ShellCanvasClass & canvas, float x, float y, float w, float h)
+{
+	if (ShellSkin::SkinType const * skin = canvas.Get_Skin()) {
+		canvas.Fill(x, y, w, h, skin->PopupFill, skin->PopupAlpha);
+	}
+}
+
+
 void ShellScreenClass::Redraw(void)
 {
 	DWORD now = GetTickCount();
+	if (HoloOwn) {
+		Redraw_Holo_Screen(false, now);
+		return;
+	}
+	if (HoloModal) {
+		Redraw_Holo();
+		return;
+	}
 	bool drew = Dirty;
 	LARGE_INTEGER frequency, t0, t1, t2, t3;
 	QueryPerformanceFrequency(&frequency);
@@ -631,8 +1010,14 @@ void ShellScreenClass::Draw_Tip(ShellCanvasClass & canvas)
 	float x = 0.0f;
 	float y = 0.0f;
 	ShellTip::Place(MouseX, MouseY, w, h, bw, bh, x, y);
-	canvas.Fill(x, y, w, h, SHELL_PANEL2);
-	canvas.Frame(x, y, w, h, 2.0f, SHELL_SOFT);
+	if (ShellSkin::SkinType const * skin = canvas.Get_Skin()) {
+		// On the holotable: the preview's #tip box.
+		canvas.Fill(x, y, w, h, skin->PopupFill, skin->PopupAlpha);
+		canvas.Frame(x, y, w, h, 2.0f, skin->PopupBorder, skin->PopupBorderAlpha);
+	} else {
+		canvas.Fill(x, y, w, h, SHELL_PANEL2);
+		canvas.Frame(x, y, w, h, 2.0f, SHELL_SOFT);
+	}
 	for (size_t index = 0; index < lines.size(); index++) {
 		canvas.Text(x + pad, y + pad + index * pitch, lines[index].c_str(), SHELL_FONT_BODY, size, SHELL_WHITE);
 	}
@@ -664,6 +1049,21 @@ bool ShellScreenClass::Pump(void)
 /// </summary>
 void ShellScreenClass::Show_Once(void)
 {
+	if (HoloPage) {
+		// On the holotable the screen before fades out over this frame (.4 s), which then stays up while the caller works.
+		HoloShellClass & holo = HoloShellClass::Get();
+		Layout();
+		holo.Start_Cover();
+		Dirty = true;
+		double const start = holo.Now();
+		for (int pass = 0; pass < 40 && holo.Now() - start < 0.4; pass++) {
+			Windows_Message_Handler();
+			Redraw_Holo_Screen(true);
+			Sleep(10);
+		}
+		return;
+	}
+	Shell_Holo_Hand_Over();
 	if (Backdrop) {
 		Capture_Backdrop();
 	}
@@ -763,14 +1163,43 @@ bool Shell_Screen_Is_Open(void)
 }
 
 
+bool Shell_Text_Active(void)
+{
+	return(!_OpenScreens.empty() && _OpenScreens.back()->Is_Taking_Text());
+}
+
+
 void ShellScreenClass::Begin(void)
 {
+	// A dialog straight over the running holotable is its modal layer; anything else takes the
+	// holotable's last frame as its backdrop, and that frame fades out over it.
+	// A holotable screen takes the holotable over from the screen before (no hand-over), and is
+	// the pass a dialog opened over it runs under.
+	HoloOwn = Holo_Screen();
+	// Over the menu, or over the holotable screen on top (a page opened from a page, such as the key editor over
+	// Options or the achievements over the service record, is on top and owns the holotable's pass).
+	bool const over_holo = _OpenScreens.empty() || _OpenScreens.back()->HoloOwn;
+	HoloModal = !HoloOwn && Backdrop && over_holo && HoloShellClass::Get().Can_Modal();
 	_OpenScreens.push_back(this);
 	if (_TransitionLabel == nullptr) {
 		Shell_Mark_Transition("opening a screen");
 	}
-	if (Backdrop) {
-		Capture_Backdrop();
+	if (HoloOwn) {
+		HoloShellClass & holo = HoloShellClass::Get();
+		holo.Get_Under(HoloSavedPass, HoloSavedContext);
+		holo.Set_Under([](void * self) {static_cast<ShellScreenClass *>(self)->Redraw_Holo_Screen(true);}, this);
+		holo.Screen_Change();
+		// A flat page does not share the dome: the screen before fades out over it whole (item 6 of
+		// queue/w2/holopages-2520.md); the menu took its copy before its feeds stopped.
+		if (HoloPage) {
+			holo.Take_Cover();
+			holo.Start_Cover();
+		}
+	} else if (!HoloModal) {
+		Shell_Holo_Hand_Over();
+		if (Backdrop) {
+			Capture_Backdrop();
+		}
 	}
 	Layout();
 	HoverPrimed = false;
@@ -795,6 +1224,27 @@ void ShellScreenClass::End(void)
 		_OpenScreens.erase(found);
 	}
 	Shell_Mark_Transition("closing a screen");
+	if (HoloModal) {
+		HoloShellClass::Get().Set_Modal(false);
+		GpuShell_Drop_Layer(HOLO_MODAL);
+		HoloModal = false;
+	}
+	if (HoloOwn) {
+		// The screen that comes back to the holotable (the menu) crossfades in.
+		HoloShellClass::Get().Set_Under(HoloSavedPass, HoloSavedContext);
+		HoloShellClass::Get().Screen_Change();
+		HoloOwn = false;
+		if (HoloPage) {
+			if (Shell_Holo_Available()) {
+				// The page fades out whole over the screen that comes next.
+				HoloShellClass::Get().Take_Cover();
+			} else {
+				// The holotable was turned off on this page: the flat menu takes this frame as its backdrop.
+				Shell_Holo_Hand_Over();
+				Shell_Holo_Release();
+			}
+		}
+	}
 	--_dialog_count;
 	OwnerDraw::Release_Mouse();
 	Keyboard->Clear();
@@ -830,8 +1280,13 @@ int ShellScreenClass::Step(void)
 			Dirty = true;
 		}
 	} else {
-		MouseX = (Get_Mouse_X() - OffX) / Scale;
-		MouseY = (Get_Mouse_Y() - OffY) / Scale;
+		if (ShotPointer) {
+			MouseX = ShotX;
+			MouseY = ShotY;
+		} else {
+			MouseX = (Get_Mouse_X() - OffX) / Scale;
+			MouseY = (Get_Mouse_Y() - OffY) / Scale;
+		}
 
 		ShellHitType const * hover = Find_Hit(MouseX, MouseY);
 		int hoverid = hover != nullptr ? hover->Id : -1;
@@ -1078,7 +1533,9 @@ void ShellScreenClass::Header(ShellCanvasClass & canvas, char const * title, cha
 
 	float width = 300.0f;
 	float x = SHELL_DESIGN_WIDTH - SHELL_MARGIN - (width * tiles.size() + 12.0f * (tiles.size() - 1));
-	bool const nodlogo = Header_Nod();
+	// On the holotable the mark follows the page's scheme, as the menu's does (queue/w2/holopages-2520.md, P3); a page
+	// about a side wears that side's scheme through Holo_Page_Nod.
+	bool const nodlogo = Holo_Drawing(canvas) ? Holo_Page_Nod() : Header_Nod();
 	Shell_Draw_EVA_Tile(canvas, x - 12.0f, nodlogo);
 	Hit(x - 12.0f - 300.0f, 96.0f, 300.0f, 104.0f, SHELL_LOGO_HIT, nodlogo ? 1 : 0);
 	if (Shell_Logo_Speaking()) Animating = true;
@@ -1129,20 +1586,48 @@ void ShellScreenClass::Button(ShellCanvasClass & canvas, float x, float y, float
 	bool hover = enabled && Is_Hover(id, arg);
 	unsigned background = primary ? (hover ? SHELL_GREEN : SHELL_WHITE) : (hover ? SHELL_WHITE : SHELL_BLACK);
 	unsigned ink = primary || hover ? SHELL_BLACK : SHELL_WHITE;
+	unsigned border = enabled ? (primary || hover ? background : SHELL_RULE2) : SHELL_RULE;
 	if (!enabled) {
 		background = SHELL_PANEL;
 		ink = SHELL_RULE2;
 	}
-	canvas.Fill(x, y, w, h, background);
-	canvas.Frame(x, y, w, h, 2.0f, enabled ? (primary || hover ? background : SHELL_RULE2) : SHELL_RULE);
-	// The label shrinks to fit a narrow button rather than running past its edges.
-	float size = 32.0f;
-	float room = w - 32.0f;
-	float wide = canvas.Measure(label, SHELL_FONT_DISPLAY, size, 0.12f);
-	if (wide > room && wide > 0.0f) {
-		size = std::max(16.0f, size * room / wide);
+	bool const holo = Holo_Drawing(canvas);
+	ShellFocusInkType focus = {ink, ink, border};
+	bool marked = false;
+	if (holo && enabled && (primary || hover)) {
+		// On the holotable (decision 32): a primary button is a call to action, its accent bar along the bottom; a
+		// hovered one is the focused button, its bar on the left. A hovered primary button's border turns the accent.
+		focus = Shell_Focus(canvas, x, y, w, h, ShellFocusPaletteType(), primary);
+		ink = focus.Ink;
+		border = primary && hover ? focus.Accent : focus.Border;
+		focus.Border = border;
+		marked = true;
+	} else if (enabled && background == SHELL_WHITE) {
+		// The white block of a primary or hovered button is the focus mark (item 9).
+		focus = Shell_Focus(canvas, x, y, w, h);
+		ink = focus.Ink;
+		border = focus.Border;
+	} else {
+		canvas.Fill(x, y, w, h, background);
 	}
-	canvas.Text(x + w / 2.0f, y + h / 2.0f - size * 0.5625f, label, SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_CENTER, 0.12f);
+	if (marked) {
+		Shell_Focus_Frame(canvas, x, y, w, h, 2.0f, focus);
+	} else {
+		canvas.Frame(x, y, w, h, 2.0f, border);
+	}
+	if (Holo_Drawing(canvas)) {
+		// On the holotable a label is never cut or squeezed past its floor: it shrinks, then scrolls (decision 31).
+		Fit_Line(canvas, x + w / 2.0f, y + h / 2.0f - 32.0f * 0.5625f, w - 32.0f, label, SHELL_FONT_DISPLAY, 32.0f, ink, SHELL_ALIGN_CENTER, 0.12f);
+	} else {
+		// The label shrinks to fit a narrow button rather than running past its edges.
+		float size = 32.0f;
+		float room = w - 32.0f;
+		float wide = canvas.Measure(label, SHELL_FONT_DISPLAY, size, 0.12f);
+		if (wide > room && wide > 0.0f) {
+			size = std::max(16.0f, size * room / wide);
+		}
+		canvas.Text(x + w / 2.0f, y + h / 2.0f - size * 0.5625f, label, SHELL_FONT_DISPLAY, size, ink, SHELL_ALIGN_CENTER, 0.12f);
+	}
 	if (enabled) {
 		int flags = SHELL_HIT_BUTTON;
 		if (Shell_Is_Back_Button_Label(label)) {
@@ -1426,9 +1911,15 @@ void ShellScreenClass::Draw_Dropdown(ShellCanvasClass & canvas)
 		(int)DropdownState.Options.size(), DropdownState.Scroll, view_w, view_h);
 	DropdownState.Scroll = lp.Scroll;
 
-	canvas.Fill(lp.X - 4.0f, lp.Y - 4.0f, lp.W + 8.0f, lp.H + 8.0f, SHELL_BLACK, 180);
-	canvas.Fill(lp.X, lp.Y, lp.W, lp.H, SHELL_BLACK, 250);
-	canvas.Frame(lp.X, lp.Y, lp.W, lp.H, 2.0f, SHELL_WHITE);
+	if (ShellSkin::SkinType const * skin = canvas.Get_Skin()) {
+		// On the holotable: the preview's #tip box, so the list reads over the translucent page.
+		canvas.Fill(lp.X, lp.Y, lp.W, lp.H, skin->PopupFill, skin->PopupAlpha);
+		canvas.Frame(lp.X, lp.Y, lp.W, lp.H, 2.0f, skin->PopupBorder, skin->PopupBorderAlpha);
+	} else {
+		canvas.Fill(lp.X - 4.0f, lp.Y - 4.0f, lp.W + 8.0f, lp.H + 8.0f, SHELL_BLACK, 180);
+		canvas.Fill(lp.X, lp.Y, lp.W, lp.H, SHELL_BLACK, 250);
+		canvas.Frame(lp.X, lp.Y, lp.W, lp.H, 2.0f, SHELL_WHITE);
+	}
 
 	Hit(-4000.0f, -4000.0f, 12000.0f, 10000.0f, SHELL_DROPDOWN_DISMISS_HIT, 0, SHELL_HIT_BACK);
 	Hit(lp.X, lp.Y, lp.W, lp.H, SHELL_DROPDOWN_PANEL_HIT, 0, SHELL_HIT_PLAIN);
@@ -1635,9 +2126,66 @@ std::string ShellScreenClass::Fit(ShellCanvasClass & canvas, char const * text, 
 }
 
 
+float ShellScreenClass::Fit_Line(ShellCanvasClass & canvas, float x, float y, float room, char const * text, ShellFontType font, float size, unsigned rgb,
+	ShellAlignType align, float tracking, bool digits)
+{
+	if (text == nullptr || *text == '\0') return(0.0f);
+	if (ShellSkin::SkinType const * skin = canvas.Get_Skin()) {
+		// On the holotable a line is never cut: it shrinks to its floor, then scrolls in its room (decision 31).
+		int alpha = 255;
+		skin->Map(ShellSkin::TEXT, rgb, alpha);
+		float const left = align == SHELL_ALIGN_RIGHT ? x - room : (align == SHELL_ALIGN_CENTER ? x - room / 2.0f : x);
+		return(PageMarquees.Line(canvas, left, y, room, text, font, size, std::min(size, HoloText::FLOOR_NAME), rgb, tracking, align, alpha, digits));
+	}
+	std::string const fitted = Fit(canvas, text, font, size, room, tracking);
+	return(canvas.Text(x, y, fitted.c_str(), font, size, rgb, align, tracking));
+}
+
+
+float ShellScreenClass::Digits(ShellCanvasClass & canvas, float x, float y, char const * text, ShellFontType font, float size, unsigned rgb,
+	ShellAlignType align, float tracking)
+{
+	if (text == nullptr || *text == '\0') return(0.0f);
+	if (Holo_Drawing(canvas)) {
+		// The canvas's skin maps the colour, as it does for Text.
+		return(Holo_Number(canvas, x, y, text, font, size, rgb, align, tracking));
+	}
+	return(canvas.Text(x, y, text, font, size, rgb, align, tracking));
+}
+
+
+float ShellScreenClass::Fit_Field(ShellCanvasClass & canvas, float x, float y, float room, char const * text, ShellFontType font, float size, unsigned rgb)
+{
+	if (text == nullptr || *text == '\0') return(0.0f);
+	if (!Holo_Drawing(canvas)) {
+		std::string const fitted = Fit(canvas, text, font, size, room);
+		return(canvas.Text(x, y, fitted.c_str(), font, size, rgb));
+	}
+	float shown = size;
+	float width = canvas.Measure(text, font, shown);
+	if (width > room && width > 0.0f) {
+		shown = std::max(std::min(size, HoloText::FLOOR_NAME), size * room / width);
+		width = canvas.Measure(text, font, shown);
+	}
+	// A smaller size keeps the line's middle where it was.
+	float const top = y + (size - shown) / 2.0f;
+	if (width <= room) {
+		return(canvas.Text(x, top, text, font, shown, rgb));
+	}
+	canvas.Set_Clip(x, y - size, room, size * 3.0f);
+	canvas.Text(x + room - width, top, text, font, shown, rgb);
+	canvas.Clear_Clip();
+	return(room);
+}
+
+
 float ShellScreenClass::Marquee(ShellCanvasClass & canvas, float x, float y, float w, char const * text, ShellFontType font, float size, unsigned rgb, float tracking)
 {
 	if (text == nullptr || *text == '\0') return(0.0f);
+	if (canvas.Get_Skin() != nullptr) {
+		// On the holotable: shrink to the floor, then scroll on the holotable's clock in a sprite (decision 31).
+		return(Fit_Line(canvas, x, y, w, text, font, size, rgb, SHELL_ALIGN_LEFT, tracking));
+	}
 	float full = canvas.Measure(text, font, size, tracking);
 	if (full <= w) {
 		return(canvas.Text(x, y, text, font, size, rgb, SHELL_ALIGN_LEFT, tracking));

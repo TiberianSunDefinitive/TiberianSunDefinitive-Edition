@@ -36,6 +36,7 @@
 #include "session.h"
 #include "theme.h"
 #include "shelldraw.h"
+#include "shellholo.h"
 #include "shellscreen.h"
 #include "xsurface.h"
 
@@ -146,7 +147,9 @@ std::string Shell_Load_Tip(void)
 class LoadScreenClass : public ShellScreenClass
 {
 	public:
-		LoadScreenClass(char const * filename, bool briefing);
+		// holo: a briefing drawn on the holotable when it is available (the one before a mission; the one restated
+		// during it stays flat).
+		LoadScreenClass(char const * filename, bool briefing, bool holo = false);
 
 		void Update(double const * progress, int count, char const * stage);
 		void Animate(void);
@@ -173,9 +176,19 @@ class LoadScreenClass : public ShellScreenClass
 		virtual int Abandoned(void) override {return(BRIEF_BEGIN);}
 		virtual int Poll(void) override;
 		virtual bool Header_Nod(void) const override {return(Briefing && !GDI);}
+		// The briefing is about a side and wears its scheme on the holotable, as the mission record does.
+		virtual bool Holo_Page_Nod(void) const override {return(Briefing && !GDI);}
 
 	private:
 		enum {BRIEF_BEGIN = 1, BRIEF_REPLAY = 2, BRIEF_BACK = 3};
+
+		// Puts the screen up with what is known now: the first time as Show_Once does, after that (on the
+		// holotable) one pass, so the loader is not held up by Show_Once's fade each time.
+		void Present(void);
+		bool Shown = false;
+		// Test only (HoloShotSet=s3001): the stills taken so far.
+		bool LoadingShot = false;
+		void Shot_Ready(void);
 
 		void Read_Preview(char const * filename);
 		void Preview_From_Surface(XSurface * surface);
@@ -213,7 +226,7 @@ class LoadScreenClass : public ShellScreenClass
 };
 
 
-LoadScreenClass::LoadScreenClass(char const * filename, bool briefing) :
+LoadScreenClass::LoadScreenClass(char const * filename, bool briefing, bool holo) :
 	Briefing(briefing),
 	Loaded(false),
 	GDI(_BriefGDI),
@@ -265,7 +278,24 @@ LoadScreenClass::LoadScreenClass(char const * filename, bool briefing) :
 		Watched_Still(StillPixels, StillWidth, StillHeight)
 			|| Movie_Still_Get(_BriefMovie.c_str(), StillPixels, StillWidth, StillHeight)
 			|| Movie_Still_Get(_IntroMovie.c_str(), StillPixels, StillWidth, StillHeight);
+		// The briefing takes the menu's new look (queue/w2/wave-3000.md, shellstyle-3001): the holotable is built
+		// again here, after the menu let it go, and let go once more when the briefing ends (Leave_Holotable).
+		if (holo) {
+			Use_Holotable();
+		}
 	}
+}
+
+
+void LoadScreenClass::Present(void)
+{
+	if (Shown && Holo_Page()) {
+		Dirty = true;
+		Redraw_Holo_Screen(true);
+		return;
+	}
+	Shown = true;
+	Show_Once();
 }
 
 
@@ -348,7 +378,13 @@ void LoadScreenClass::Update(double const * progress, int count, char const * st
 		return;
 	}
 	LastDraw = now;
-	Show_Once();
+	Present();
+	// Test only (HoloShotSet=s3001): the briefing part way through loading.
+	if (Briefing && !LoadingShot && overall >= 0.25 && Holo_Shot_Briefing()) {
+		LoadingShot = true;
+		std::string const name = std::string("s3001_brief_") + (_BriefGDI ? "gdi_" : "nod_") + FileName + "_loading";
+		Holo_Shot_Page_Still(*this, Holo_Page(), name.c_str());
+	}
 }
 
 
@@ -363,7 +399,7 @@ void LoadScreenClass::Animate(void)
 		return;
 	}
 	LastDraw = now;
-	Show_Once();
+	Present();
 }
 
 
@@ -692,11 +728,32 @@ int LoadScreenClass::Poll(void)
 			HoldSince = now;
 		}
 		if (now - HoldSince >= 1500) {
+			if (Holo_Shot_Briefing()) {
+				Shot_Ready();
+			}
 			DebugString("Background mode: briefing accepted\n");
 			return(BRIEF_BEGIN);
 		}
 	}
 	return(-1);
+}
+
+
+// Test only (HoloShotSet=s3001): the loaded briefing, its pass time, and the begin button under the mouse.
+void LoadScreenClass::Shot_Ready(void)
+{
+	std::string const name = std::string("s3001_brief_") + (GDI ? "gdi_" : "nod_") + FileName;
+	Holo_Shot_Page_Still(*this, Holo_Page(), name.c_str());
+	if (Holo_Page()) {
+		double const steady = Holo_Shot_Passes(30);
+		double const drawn = Holo_Shot_Passes(20, true);
+		DebugString("HoloShot: %s pass %.2f ms steady, %.2f ms with the page drawn again (holotable page)\n", name.c_str(), steady, drawn);
+	}
+	Shot_Hover(BRIEF_BEGIN, 0);
+	if (!Holo_Page()) {
+		Redraw();
+	}
+	Holo_Shot_Page_Still(*this, Holo_Page(), (name + "_hover").c_str());
 }
 
 
@@ -866,7 +923,7 @@ bool Shell_Load_Screen_Begin(char const * filename)
 	}
 	bool briefing = _BriefingNext && Session.Type == GAME_NORMAL;
 	_BriefingNext = false;
-	Screen.reset(new LoadScreenClass(filename, briefing));
+	Screen.reset(new LoadScreenClass(filename, briefing, briefing));
 	if (briefing) {
 		Screen->BackLabel = _BackLabel;
 		Screen->BackHint = _BackHint;
@@ -889,6 +946,10 @@ void Shell_Load_Screen_Draw(double const * progress, int count, char const * sta
 
 void Shell_Load_Screen_End(void)
 {
+	// A briefing on the holotable lets it go, so nothing of it is kept into the mission.
+	if (Screen) {
+		Screen->Leave_Holotable();
+	}
 	Screen.reset();
 }
 
@@ -995,6 +1056,8 @@ bool Shell_Load_Screen_Ready(void)
 	// Replay shows again what played on the way in: the intro, then the briefing.
 	while (Screen->Wait_Ready() == 2) {
 		Screen->Feed_Stop();
+		// The movies are 16-bit frames: the holotable hands its frame over first and is built again after them.
+		Screen->Leave_Holotable();
 		std::vector<std::string> const replay = !_Watched.empty() ? _Watched : std::vector<std::string>{_IntroMovie, _BriefMovie};
 		for (std::string const & movie : replay) {
 			if (!movie.empty()) Play_Movie(movie.c_str(), THEME_NONE, true, true, true);

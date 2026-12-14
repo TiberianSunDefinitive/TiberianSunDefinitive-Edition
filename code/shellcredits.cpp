@@ -15,6 +15,7 @@
 #include "shellmenu.h"
 #include "shellscreen.h"
 #include "theme.h"
+#include "video.h"
 
 #include <algorithm>
 #include <cmath>
@@ -362,6 +363,14 @@ CreditLineType const DEFINITIVE_LINES[] = {
 	{LINE_NOTE, "LICENCE Apache License 2.0. Copyright 2015-2026 The Khronos Group Inc. Text: OpenTS_THIRD_PARTY_LICENSES.", ""},
 	{LINE_PAIR, "RenderDoc API header", "Baldur Karlsson"},
 	{LINE_NOTE, "LICENCE MIT. Copyright (c) 2019-2022 Baldur Karlsson.", ""},
+	{LINE_PAIR, "FidelityFX CAS (zoom sharpening)", "Advanced Micro Devices, Inc."},
+	{LINE_NOTE, "LICENCE MIT. Copyright (c) 2019 Advanced Micro Devices, Inc. Text: OpenTS_THIRD_PARTY_LICENSES.", ""},
+	{LINE_PAIR, "xBR shaders (experimental zoom filters)", "Hyllian"},
+	{LINE_NOTE, "LICENCE MIT. Copyright (C) 2011-2022 Hyllian. Text: OpenTS_THIRD_PARTY_LICENSES.", ""},
+	{LINE_PAIR, "xBRZ (experimental zoom filter)", "Zenju"},
+	{LINE_NOTE, "LICENCE GNU GPL version 3, with a MAME linking exception. Copyright (C) Zenju. Text: OpenTS_THIRD_PARTY_LICENSES.", ""},
+	{LINE_PAIR, "hqx (experimental zoom filters)", "Maxim Stepin, Cameron Zemek, Jules Blok"},
+	{LINE_NOTE, "LICENCE GNU Lesser GPL version 2.1 or later. Copyright (C) 2003, 2010, 2014. Text: OpenTS_THIRD_PARTY_LICENSES.", ""},
 	{LINE_PAIR, "miniaudio and dr_wav", "David Reid"},
 	{LINE_NOTE, "LICENCE Public domain (Unlicense) or MIT No Attribution, at your choice. No notice required.", ""},
 
@@ -543,6 +552,12 @@ class CreditsScreenClass : public ShellScreenClass
 			Load_Definitive(definitive);
 			Rolls.push_back(definitive);
 			Restart();
+			// Opened from the holotable menu, which stays up for it, the credits are drawn on the holotable
+			// (queue/w2/holopages-2520.md, part 2). After a campaign's last mission (Show_Who_Was_Responsible from the
+			// game's flow) the holotable has been released and is not presenting: there they stay the flat page.
+			if (Video_Shell_Presenting()) {
+				Use_Holotable();
+			}
 		}
 
 	protected:
@@ -822,12 +837,9 @@ void CreditsScreenClass::Render(ShellCanvasClass & canvas)
 	Render_Roll(canvas, ROLL_X, CONTENT_TOP, ROLL_W, CONTENT_BOTTOM - CONTENT_TOP);
 	Render_Controls(canvas, SIDE_X, CONTENT_TOP, SIDE_W, CONTENT_BOTTOM - CONTENT_TOP);
 
-	// The way out, and the keys that work here.
+	// The way out.
 	float backx = SHELL_MARGIN + SHELL_CONTENT_W - 560.0f;
 	Button(canvas, backx, SHELL_FOOT_Y, 560.0f, SHELL_FOOT_H, "BACK", HIT_BACK, 0, true);
-	canvas.Text(SHELL_MARGIN, SHELL_FOOT_Y + 44.0f,
-		"SPACE  PAUSE     + " SHELL_EN_DASH "  SPEED     WHEEL  SCROLL     " SHELL_LCHEVRON " " SHELL_RCHEVRON "  ROLL     R  RESTART     ESC  BACK",
-		SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
 }
 
 
@@ -841,11 +853,18 @@ void CreditsScreenClass::Render_Tabs(ShellCanvasClass & canvas)
 		float x = SHELL_MARGIN + index * (w + gap);
 		bool selected = index == Roll;
 		bool hover = Is_Hover(HIT_TAB, index);
-		unsigned background = selected ? SHELL_WHITE : (hover ? SHELL_PANEL2 : SHELL_PANEL);
-		unsigned ink = selected ? SHELL_BLACK : SHELL_WHITE;
-		unsigned soft = selected ? SHELL_RULE : SHELL_MUTED;
-		canvas.Fill(x, TABS_Y, w, TABS_H, background);
-		canvas.Frame(x, TABS_Y, w, TABS_H, 2.0f, selected ? SHELL_WHITE : (hover ? SHELL_RULE2 : SHELL_RULE));
+		unsigned ink = SHELL_WHITE;
+		unsigned soft = SHELL_MUTED;
+		if (selected) {
+			// The open roll's block is the focus mark (item 9).
+			ShellFocusInkType const mark = Shell_Focus(canvas, x, TABS_Y, w, TABS_H);
+			ink = mark.Ink;
+			soft = mark.InkSoft;
+			Shell_Focus_Frame(canvas, x, TABS_Y, w, TABS_H, 2.0f, mark);
+		} else {
+			canvas.Fill(x, TABS_Y, w, TABS_H, hover ? SHELL_PANEL2 : SHELL_PANEL);
+			canvas.Frame(x, TABS_Y, w, TABS_H, 2.0f, hover ? SHELL_RULE2 : SHELL_RULE);
+		}
 		canvas.Fill(x, TABS_Y, 8.0f, TABS_H, roll.Accent);
 
 		char code[8];
@@ -872,15 +891,13 @@ void CreditsScreenClass::Render_Row(ShellCanvasClass & canvas, CreditRowType con
 	float cx = x + w / 2.0f;
 	switch (row.Kind) {
 		case LINE_TITLE: {
-			std::string title = Fit(canvas, Shell_Upper(row.Left.c_str()).c_str(), SHELL_FONT_DISPLAY, 104.0f, w - 160.0f, 0.14f);
-			canvas.Text(cx, y + 60.0f, title.c_str(), SHELL_FONT_DISPLAY, 104.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.14f);
+			Fit_Line(canvas, cx, y + 60.0f, w - 160.0f, Shell_Upper(row.Left.c_str()).c_str(), SHELL_FONT_DISPLAY, 104.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.14f);
 			canvas.Fill(cx - 120.0f, y + 200.0f, 240.0f, 8.0f, accent);
 			break;
 		}
 
 		case LINE_HEADING: {
-			std::string heading = Fit(canvas, Shell_Upper(row.Left.c_str()).c_str(), SHELL_FONT_DISPLAY, 42.0f, w - 400.0f, 0.12f);
-			float tw = canvas.Text(cx, y + 72.0f, heading.c_str(), SHELL_FONT_DISPLAY, 42.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.12f);
+			float tw = Fit_Line(canvas, cx, y + 72.0f, w - 400.0f, Shell_Upper(row.Left.c_str()).c_str(), SHELL_FONT_DISPLAY, 42.0f, SHELL_WHITE, SHELL_ALIGN_CENTER, 0.12f);
 			float rule = std::min(360.0f, (w - tw) / 2.0f - 80.0f);
 			if (rule > 0.0f) {
 				canvas.Fill(cx - tw / 2.0f - 48.0f - rule, y + 96.0f, rule, 2.0f, SHELL_RULE);
@@ -891,29 +908,25 @@ void CreditsScreenClass::Render_Row(ShellCanvasClass & canvas, CreditRowType con
 		}
 
 		case LINE_CENTER: {
-			std::string text = Fit(canvas, row.Left.c_str(), SHELL_FONT_BODY_BOLD, 32.0f, w - 160.0f);
-			canvas.Text(cx, y + 10.0f, text.c_str(), SHELL_FONT_BODY_BOLD, 32.0f, SHELL_WHITE, SHELL_ALIGN_CENTER);
+			Fit_Line(canvas, cx, y + 10.0f, w - 160.0f, row.Left.c_str(), SHELL_FONT_BODY_BOLD, 32.0f, SHELL_WHITE, SHELL_ALIGN_CENTER);
 			break;
 		}
 
 		case LINE_NOTE: {
-			std::string note = Fit(canvas, row.Left.c_str(), SHELL_FONT_MONO, 22.0f, w - 160.0f, 0.06f);
-			canvas.Text(cx, y + 8.0f, note.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.06f);
+			Fit_Line(canvas, cx, y + 8.0f, w - 160.0f, row.Left.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.06f);
 			break;
 		}
 
 		case LINE_PAIR: {
 			float half = w / 2.0f - 28.0f - 80.0f;
 			if (!row.Left.empty()) {
-				std::string role = Fit(canvas, Shell_Upper(row.Left.c_str()).c_str(), SHELL_FONT_MONO, 24.0f, half, 0.12f);
-				canvas.Text(cx - 28.0f, y + 16.0f, role.c_str(), SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
+				Fit_Line(canvas, cx - 28.0f, y + 16.0f, half, Shell_Upper(row.Left.c_str()).c_str(), SHELL_FONT_MONO, 24.0f, SHELL_MUTED, SHELL_ALIGN_RIGHT, 0.12f);
 			}
 			if (!row.Left.empty() && !row.Right.empty()) {
 				canvas.Fill(cx - 1.0f, y + 16.0f, 2.0f, 28.0f, SHELL_RULE2);
 			}
 			if (!row.Right.empty()) {
-				std::string name = Fit(canvas, row.Right.c_str(), SHELL_FONT_BODY_BOLD, 32.0f, half);
-				canvas.Text(cx + 28.0f, y + 10.0f, name.c_str(), SHELL_FONT_BODY_BOLD, 32.0f, SHELL_WHITE, SHELL_ALIGN_LEFT);
+				Fit_Line(canvas, cx + 28.0f, y + 10.0f, half, row.Right.c_str(), SHELL_FONT_BODY_BOLD, 32.0f, SHELL_WHITE, SHELL_ALIGN_LEFT);
 			}
 			break;
 		}
@@ -943,12 +956,18 @@ void CreditsScreenClass::Render_Roll(ShellCanvasClass & canvas, float x, float y
 	Hit(vx, vy, vw, vh, HIT_ROLL, 0);
 
 	canvas.Set_Clip(vx, vy, vw, vh);
+	// On the holotable a roll line too long for its room scrolls on the page itself, not in a sprite: the roll moves
+	// and a sprite is not clipped to the view. Such a line clips itself, so the view's clip is set again after it.
+	bool const open = PageMarquees.Open;
+	PageMarquees.Open = false;
 	for (CreditRowType const & row : roll.Rows) {
 		float ry = vy + row.Y - Scroll;
 		if (ry + row.H < vy) continue;
 		if (ry > vy + vh) break;
 		Render_Row(canvas, row, vx, ry, vw, roll.Accent);
+		canvas.Set_Clip(vx, vy, vw, vh);
 	}
+	PageMarquees.Open = open;
 
 	// The roll fades in at the foot and out at the head.
 	int const strips = 16;
@@ -989,7 +1008,7 @@ void CreditsScreenClass::Render_Controls(ShellCanvasClass & canvas, float x, flo
 	char percent[16];
 	snprintf(percent, sizeof(percent), "%d%%", (int)(Progress() * 100.0f + 0.5f));
 	canvas.Text(sx, py, "PROGRESS", SHELL_FONT_MONO, 20.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-	canvas.Text(sx + sw, py - 4.0f, percent, SHELL_FONT_MONO, 26.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+	Digits(canvas, sx + sw, py - 4.0f, percent, SHELL_FONT_MONO, 26.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 	float by = py + 52.0f;
 	bool seekhover = Is_Hover(HIT_SEEK, 0);
 	canvas.Fill(sx, by, sw, 14.0f, SHELL_BLACK);
@@ -1015,9 +1034,17 @@ void CreditsScreenClass::Render_Controls(ShellCanvasClass & canvas, float x, flo
 		float segx = sx + index * (segw + gap);
 		bool selected = index == SpeedIndex;
 		bool hover = Is_Hover(HIT_SPEED, index);
-		canvas.Fill(segx, segy, segw, 72.0f, selected ? SHELL_WHITE : (hover ? SHELL_PANEL2 : SHELL_BLACK));
-		canvas.Frame(segx, segy, segw, 72.0f, 2.0f, selected ? SHELL_WHITE : (hover ? SHELL_SOFT : SHELL_RULE2));
-		canvas.Text(segx + segw / 2.0f, segy + 20.0f, SPEED_LABELS[index], SHELL_FONT_MONO, 28.0f, selected ? SHELL_BLACK : SHELL_WHITE, SHELL_ALIGN_CENTER, 0.08f);
+		unsigned ink = SHELL_WHITE;
+		if (selected) {
+			// The chosen pace's block is the focus mark (item 9).
+			ShellFocusInkType const mark = Shell_Focus(canvas, segx, segy, segw, 72.0f);
+			ink = mark.Ink;
+			Shell_Focus_Frame(canvas, segx, segy, segw, 72.0f, 2.0f, mark);
+		} else {
+			canvas.Fill(segx, segy, segw, 72.0f, hover ? SHELL_PANEL2 : SHELL_BLACK);
+			canvas.Frame(segx, segy, segw, 72.0f, 2.0f, hover ? SHELL_SOFT : SHELL_RULE2);
+		}
+		canvas.Text(segx + segw / 2.0f, segy + 20.0f, SPEED_LABELS[index], SHELL_FONT_MONO, 28.0f, ink, SHELL_ALIGN_CENTER, 0.08f);
 		Hit(segx, segy, segw, 72.0f, HIT_SPEED, index);
 	}
 
@@ -1058,8 +1085,7 @@ void CreditsScreenClass::Render_Controls(ShellCanvasClass & canvas, float x, flo
 		char number[8];
 		snprintf(number, sizeof(number), "%02d", index + 1);
 		canvas.Text(sx, ry + 16.0f, number, SHELL_FONT_MONO, 20.0f, active ? roll.Accent : SHELL_MUTED, SHELL_ALIGN_LEFT, 0.1f);
-		std::string name = Fit(canvas, Shell_Upper(roll.Rows[roll.Sections[index]].Left.c_str()).c_str(), SHELL_FONT_BODY_BOLD, 26.0f, sw - 70.0f);
-		canvas.Text(sx + 60.0f, ry + 12.0f, name.c_str(), SHELL_FONT_BODY_BOLD, 26.0f, active || hover ? SHELL_WHITE : SHELL_SOFT);
+		Fit_Line(canvas, sx + 60.0f, ry + 12.0f, sw - 70.0f, Shell_Upper(roll.Rows[roll.Sections[index]].Left.c_str()).c_str(), SHELL_FONT_BODY_BOLD, 26.0f, active || hover ? SHELL_WHITE : SHELL_SOFT);
 		Hit(x, ry, w, rowh, HIT_SECTION, index);
 	}
 }
@@ -1098,4 +1124,19 @@ bool Shell_Credits_Screen(void)
 		}
 	}
 	return(true);
+}
+
+
+void Shell_Credits_Holo_Shoot(char const * folder, char const * scheme)
+{
+	CreditsScreenClass screen;
+	screen.Holo_Shot_Page(folder, "credits", scheme, [](ShellScreenClass & shown, void *) {
+		shown.Shot_Key(VK_RIGHT);
+	}, nullptr, "roll");
+	// The same page drawn flat (the holotable off), as it always was.
+	{
+		char path[MAX_PATH];
+		snprintf(path, sizeof(path), "%s/p2_credits_%s_flat_1920x1080.bmp", folder, scheme);
+		screen.Snapshot(path, 1920, 1080);
+	}
 }

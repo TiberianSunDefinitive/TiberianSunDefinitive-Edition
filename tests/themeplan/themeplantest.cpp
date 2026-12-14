@@ -79,6 +79,49 @@ void Test_Screens(void)
 	Check(Screen_Score(SCREEN_MAIN_MENU, false) == NULL, "the main menu is chosen elsewhere");
 }
 
+
+void Put_Aud_Header(unsigned char * h, unsigned rate, unsigned long packed, unsigned long unpacked, unsigned char flags)
+{
+	h[0] = (unsigned char)(rate & 0xFF);
+	h[1] = (unsigned char)(rate >> 8);
+	for (int i = 0; i < 4; i++) {
+		h[2 + i] = (unsigned char)(packed >> (8 * i));
+		h[6 + i] = (unsigned char)(unpacked >> (8 * i));
+	}
+	h[10] = flags;
+	h[11] = 99;
+}
+
+void Test_Aud_Length(void)
+{
+	unsigned char h[12];
+	// IONSTORM, SCORE, MAPS and the other AUD scores with no Length= resumed from the start after a
+	// loss of focus, since their progress read as zero.
+	Put_Aud_Header(h, 22050, 22050 * 2 * 30, 22050 * 2 * 120, 2);
+	float minutes = Aud_Header_Minutes(h, sizeof(h));
+	Check(minutes > 1.999f && minutes < 2.001f, "a 16-bit mono AUD of 120 s reads as 2 minutes");
+	Put_Aud_Header(h, 22050, 22050 * 4 * 15, 22050 * 4 * 60, 3);
+	minutes = Aud_Header_Minutes(h, sizeof(h));
+	Check(minutes > 0.999f && minutes < 1.001f, "a 16-bit stereo AUD of 60 s reads as 1 minute");
+	Put_Aud_Header(h, 0, 100, 100, 2);
+	Check(Aud_Header_Minutes(h, sizeof(h)) == 0.0f, "a header with no rate gives no length");
+	Check(Aud_Header_Minutes(h, 8) == 0.0f, "a short read gives no length");
+}
+
+void Test_Suspend_Fade(void)
+{
+	// A score fading out when the focus went came back at full level and played to its end.
+	SuspendedFade fade = Suspend_Fade(true, false, 0, 0, 200);
+	Check(fade.Drop, "a score fading out is not resumed");
+	// One fading in came back at full level at once.
+	fade = Suspend_Fade(false, true, 60, 150, 200);
+	Check(!fade.Drop && fade.Level == 60 && fade.FadeTicks == 150, "a score fading in resumes at the level it reached and finishes the fade");
+	fade = Suspend_Fade(false, false, 0, 0, 200);
+	Check(!fade.Drop && fade.Level == 200 && fade.FadeTicks == 0, "a score at its level resumes at that level");
+	fade = Suspend_Fade(false, true, 200, 10, 200);
+	Check(!fade.Drop && fade.Level == 200 && fade.FadeTicks == 0, "a fade that already reached the level resumes at the level");
+}
+
 }
 
 int main(void)
@@ -86,6 +129,8 @@ int main(void)
 	Test_Order();
 	Test_Choice();
 	Test_Screens();
+	Test_Aud_Length();
+	Test_Suspend_Fade();
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

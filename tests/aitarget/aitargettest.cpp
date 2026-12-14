@@ -9,8 +9,8 @@
 
 // Pins the computer player's target and enemy rules with no engine and no game data: with the
 // switch off each gives the original answer, with it on a full-map threat scan still tells near
-// from far, an ally or an empty house is never picked as the enemy, and an attack step scouts only
-// for a bounded time.
+// from far, an ally or an empty house is never picked as the enemy, an attack step scouts only
+// for a bounded time, and a scout visits unseen enemy start positions first.
 
 #include <cstdio>
 
@@ -85,6 +85,97 @@ void Test_Scouting()
 	Check(AITarget::TEAM_SCOUT_FRAMES > 0 && AITarget::TEAM_SCOUT_FRAMES <= 15 * 60 * 5, "the scouting time is set and at most five game minutes");
 }
 
+
+// Grand Canyon, seed 2110: a team at its base at waypoint 1 had unseen ground 6 cells away and the
+// enemy start at waypoint 0 about 150 cells away.
+void Test_Scout_Ground()
+{
+	int const near_unseen_off = AITarget::Scout_Score(6, false, false, 40, false);
+	int const far_start_off = AITarget::Scout_Score(150, false, true, 0, false);
+	Check(near_unseen_off < far_start_off, "switch off: unseen ground beside the base beats a start 150 cells away");
+
+	int const near_unseen = AITarget::Scout_Score(6, false, false, 40, true);
+	int const far_start = AITarget::Scout_Score(150, false, true, 0, true);
+	int const map_corner_start = AITarget::Scout_Score(512, false, true, 40, true);
+	Check(far_start < near_unseen, "switch on: an unseen enemy start 150 cells away comes first");
+	Check(map_corner_start < AITarget::Scout_Score(0, false, false, 0, true), "switch on: a start across the largest map still comes first");
+	Check(AITarget::Scout_Score(40, false, true, 0, true) < far_start, "switch on: of two unseen starts the nearer comes first");
+	Check(AITarget::Scout_Score(150, true, true, 0, true) > near_unseen, "switch on: a start already seen gets no priority");
+	Check(AITarget::Scout_Score(10, false, false, 0, true) == AITarget::Scout_Score(10, false, false, 0, false), "ground that is no start scores as before");
+}
+
+// Grand Canyon, seed 2110, fix-round review: a Hard Guerrilla team claimed the enemy start at frame 5301, its
+// leader stopped at 5464, and the house-wide 900-frame claim sent it to ground 15 to 40 cells from home.
+void Test_Scout_Claim()
+{
+	Check(AITarget::Scout_Claim_Blocks(true, false, true, false), "switch off: a claimed enemy start is skipped as before");
+	Check(!AITarget::Scout_Claim_Blocks(true, false, true, true), "switch on: a claimed enemy start that is still unseen stays on offer");
+	Check(AITarget::Scout_Claim_Blocks(true, true, true, true), "switch on: a claimed start that has been seen is skipped");
+	Check(AITarget::Scout_Claim_Blocks(true, false, false, true), "switch on: claimed ground that is no start is skipped");
+	Check(!AITarget::Scout_Claim_Blocks(false, false, false, true), "unclaimed ground is never blocked");
+	Check(!AITarget::Scout_Claim_Blocks(false, true, true, false), "unclaimed ground is never blocked, switch off");
+}
+
+int Bits(unsigned mask)
+{
+	int count = 0;
+	for (; mask != 0; mask &= mask - 1) {
+		count++;
+	}
+	return(count);
+}
+
+// The scout looks first at every start the map declares, not at the one each enemy took.
+void Test_Possible_Starts()
+{
+	unsigned const four = 0x0Fu;		// Grand Canyon: waypoints 0 to 3.
+	Check(AITarget::Possible_Start_Mask(four, 1, 0) == 0x0Du, "four starts: the house's own start is left out");
+	Check(AITarget::Possible_Start_Mask(four, 1, 1u << 3) == 0x05u, "four starts: an ally's start is left out too");
+	Check(AITarget::Possible_Start_Mask(four, 1, (1u << 3) | (1u << 1)) == 0x05u, "an ally on the house's own start changes nothing more");
+	Check(AITarget::Possible_Start_Mask(four, -1, 0) == four, "a house on open ground looks at every start");
+
+	unsigned const two = 0x03u;		// Hot Springs: waypoints 0 and 1.
+	Check(AITarget::Possible_Start_Mask(two, 0, 0) == 0x02u, "two starts: the house on 0 is left exactly start 1");
+	Check(AITarget::Possible_Start_Mask(two, 1, 0) == 0x01u, "two starts: the house on 1 is left exactly start 0");
+	Check(Bits(AITarget::Possible_Start_Mask(two, 1, 0)) == 1, "two starts leave exactly one");
+
+	unsigned const eight = 0xFFu;		// Forest Fires: waypoints 0 to 7.
+	Check(Bits(AITarget::Possible_Start_Mask(eight, 5, 0)) == 7, "eight starts, two players: seven are possible");
+	Check(Bits(AITarget::Possible_Start_Mask(eight, 5, (1u << 2) | (1u << 6))) == 5, "eight starts, two allies: five are possible");
+	Check(AITarget::Possible_Start_Mask(0x1FFu, 0, 0) == 0xFEu, "nothing past waypoint 7 counts as a start");
+	Check(AITarget::Possible_Start_Mask(0x05u, 1, 0) == 0x05u, "an undeclared waypoint is never a start");
+
+	// Every possible start comes before any other ground until it has been seen, whatever stands there.
+	unsigned const mask = AITarget::Possible_Start_Mask(four, 1, 0);
+	int const near_ground = AITarget::Scout_Score(0, false, false, 0, true);
+	bool all_first = true;
+	bool none_once_seen = true;
+	for (int spot = 0; spot < AITarget::START_POSITIONS; spot++) {
+		bool const start = ((mask >> spot) & 1u) != 0;
+		int const unseen = AITarget::Scout_Score(512, false, start, 40, true);
+		int const seen = AITarget::Scout_Score(10, true, start, 0, true);
+		if (start && !(unseen < near_ground)) {
+			all_first = false;
+		}
+		if (seen <= AITarget::Scout_Score(10, false, false, 40, true)) {
+			none_once_seen = false;
+		}
+		if (!start && unseen < near_ground) {
+			all_first = false;
+		}
+	}
+	Check(all_first, "every possible start, and nothing else, comes first while unseen");
+	Check(none_once_seen, "a possible start is dealt with once its ground has been seen");
+
+	Check(AITarget::Scout_All_Starts(true, false, false, false, false), "skirmish and network matches look at every possible start");
+	Check(!AITarget::Scout_All_Starts(false, false, false, false, false), "switch off: as before");
+	Check(!AITarget::Scout_All_Starts(true, true, false, false, false), "campaign: as before");
+	Check(!AITarget::Scout_All_Starts(true, false, true, false, false), "Sole Survivor: as before");
+	Check(!AITarget::Scout_All_Starts(true, false, false, true, false), "Horde Defence co-op: as before");
+	Check(AITarget::Scout_All_Starts(true, false, false, true, true), "Horde Defence Versus looks at every possible start");
+	Check(!AITarget::Scout_All_Starts(false, false, false, true, true), "Horde Defence Versus, switch off: as before");
+}
+
 }
 
 
@@ -93,6 +184,9 @@ int main()
 	Test_Distance();
 	Test_Enemy();
 	Test_Scouting();
+	Test_Scout_Ground();
+	Test_Scout_Claim();
+	Test_Possible_Starts();
 
 	if (Failures != 0) {
 		std::printf("%d check(s) failed\n", Failures);

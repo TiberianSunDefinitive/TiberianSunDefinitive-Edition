@@ -209,6 +209,9 @@ void Observer_Zoom_Publish(void)
 	float x, y, w, h;
 	Camera_Zoom_Shown(x, y, w, h);
 	Video_Set_Tactical_Zoom(x, y, w, h, full.X, full.Y, full.Width, full.Height);
+	if (TacticalMap != nullptr) {
+		Video_Set_Tactical_Zoom_Origin((double)TacticalMap->TacPixelX + _OffsetX, (double)TacticalMap->TacPixelY + _OffsetY);
+	}
 }
 
 

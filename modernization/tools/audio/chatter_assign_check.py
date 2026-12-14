@@ -30,7 +30,7 @@ try:
     from sunpaths import GAME as ROOT, DEV as DEV_ROOT
 except ImportError:
     ROOT = r"C:\Westwood\SUN"
-    DEV_ROOT = r"C:\Westwood\SUN-dev"
+    DEV_ROOT = r"F:\SUN-DEV"
 
 GAME_SRC_E99 = os.path.join(DEV_ROOT, "game-src", "EXPAND99")
 CH = os.path.join(DEV_ROOT, r"modernization\audio_library\renegade\chatter")

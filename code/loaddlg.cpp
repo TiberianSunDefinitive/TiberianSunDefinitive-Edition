@@ -59,6 +59,8 @@
 #include "savever.h"
 #include "scenario.h"
 #include "session.h"
+#include "shellholo.h"
+#include "video.h"
 #include "win.h"
 
 #include <algorithm>
@@ -131,6 +133,19 @@ bool LoadOptionsClass::Load(void)
 {
 	Style = LOAD;
 	Description = NULL;
+	if (RequestedLatest) {
+		RequestedLatest = false;
+		std::string file, description;
+		// The holotable menu stays up for the load list (queue/w2/holopages-2520.md, part 2); loading the newest
+		// save straight away leaves it here.
+		if (Video_Shell_Presenting()) {
+			Shell_Holo_Hand_Over();
+			Shell_Holo_Release();
+		}
+		if (Newest_File(SaveListKind::All, file, description) && Load_File(file.c_str())) {
+			return(true);
+		}
+	}
 	return(Dialog());
 }
 
@@ -405,6 +420,11 @@ bool LoadOptionsClass::Dialog(void)
 	bool native = false;
 	if (Native_Dialog(native)) {
 		return(native);
+	}
+	// The dialog that stands in is not drawn on the holotable: the holotable hands over to it and goes.
+	if (Video_Shell_Presenting()) {
+		Shell_Holo_Hand_Over();
+		Shell_Holo_Release();
 	}
 
 	switch (Style) {
@@ -701,6 +721,8 @@ void LoadOptionsClass::Fill_List(HWND window)
 		found.resize(Scan_Limit());
 	}
 
+	ListCounts[0] = 0;
+	ListCounts[1] = 0;
 	fdata = NULL;
 	for (WIN32_FIND_DATAA & record : found) {
 		if (fdata == NULL) {
@@ -708,11 +730,15 @@ void LoadOptionsClass::Fill_List(HWND window)
 		}
 
 		/*
-		**	get the game's info; if success, add it to the list
+		**	get the game's info; if success, count it, and add it if it belongs to this list
 		*/
 		if (Read_File(fdata, &record) == true) {
-			Files.Add(fdata);
-			fdata = NULL;
+			bool const campaign = fdata->Type == GAME_NORMAL;
+			ListCounts[campaign ? 0 : 1]++;
+			if (Save_List_Shows(ListKind, campaign)) {
+				Files.Add(fdata);
+				fdata = NULL;
+			}
 		}
 	}
 
@@ -818,6 +844,113 @@ bool LoadOptionsClass::Files_Present(void)
 	}
 
 	return(files_found);
+}
+
+
+/// <summary>
+/// Are there any save games of one kind to load? Stops at the first one found.
+/// </summary>
+bool LoadOptionsClass::Files_Present(SaveListKind kind)
+{
+	char pattern[64];
+	sprintf(pattern, "*.%3s", Extension);
+
+	WIN32_FIND_DATAA find_data;
+	HANDLE hFind = FindFirstFile(Saved_Game_Name(pattern).c_str(), &find_data);
+	if (hFind == INVALID_HANDLE_VALUE) {
+		return(false);
+	}
+
+	bool files_found = false;
+	do {
+		if ((find_data.dwFileAttributes & (FILE_ATTRIBUTE_TEMPORARY|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_HIDDEN)) != 0) {
+			continue;
+		}
+		FileEntryClass entry;
+		if (Read_File(&entry, &find_data) && Save_List_Shows(kind, entry.Type == GAME_NORMAL)) {
+			files_found = true;
+			break;
+		}
+	} while (FindNextFile(hFind, &find_data));
+
+	FindClose(hFind);
+	return(files_found);
+}
+
+
+int LoadOptionsClass::Count_Files(SaveListKind kind, FILETIME * newest)
+{
+	if (newest != NULL) {
+		*newest = FILETIME{};
+	}
+
+	char pattern[64];
+	sprintf(pattern, "*.%3s", Extension);
+
+	WIN32_FIND_DATAA find_data;
+	HANDLE hFind = FindFirstFile(Saved_Game_Name(pattern).c_str(), &find_data);
+	if (hFind == INVALID_HANDLE_VALUE) {
+		return(0);
+	}
+
+	int count = 0;
+	do {
+		if ((find_data.dwFileAttributes & (FILE_ATTRIBUTE_TEMPORARY|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_HIDDEN)) != 0) {
+			continue;
+		}
+		FileEntryClass entry;
+		if (Read_File(&entry, &find_data) && Save_List_Shows(kind, entry.Type == GAME_NORMAL)) {
+			count++;
+			if (newest != NULL && CompareFileTime(&find_data.ftLastWriteTime, newest) > 0) {
+				*newest = find_data.ftLastWriteTime;
+			}
+		}
+	} while (FindNextFile(hFind, &find_data));
+
+	FindClose(hFind);
+	return(count);
+}
+
+
+SaveListKind LoadOptionsClass::RequestedKind = SaveListKind::All;
+bool LoadOptionsClass::RequestedLocked = false;
+bool LoadOptionsClass::RequestedLatest = false;
+
+
+bool LoadOptionsClass::Newest_File(SaveListKind kind, std::string & file, std::string & description)
+{
+	file.clear();
+	description.clear();
+	char pattern[64];
+	sprintf(pattern, "*.%3s", Extension);
+
+	WIN32_FIND_DATAA find_data;
+	HANDLE hFind = FindFirstFile(Saved_Game_Name(pattern).c_str(), &find_data);
+	if (hFind == INVALID_HANDLE_VALUE) {
+		return(false);
+	}
+	FILETIME best = {};
+	do {
+		if ((find_data.dwFileAttributes & (FILE_ATTRIBUTE_TEMPORARY|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_HIDDEN)) != 0) {
+			continue;
+		}
+		FileEntryClass entry;
+		if (Read_File(&entry, &find_data) && Save_List_Shows(kind, entry.Type == GAME_NORMAL)
+			&& (file.empty() || CompareFileTime(&find_data.ftLastWriteTime, &best) > 0)) {
+			best = find_data.ftLastWriteTime;
+			file = entry.Filename;
+			description = entry.Descr;
+		}
+	} while (FindNextFile(hFind, &find_data));
+	FindClose(hFind);
+	return(!file.empty());
+}
+
+
+void LoadOptionsClass::Request_List(SaveListKind kind, bool locked)
+{
+	RequestedKind = kind;
+	RequestedLocked = locked && kind != SaveListKind::All;
 }
 
 

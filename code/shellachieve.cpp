@@ -11,15 +11,22 @@
 
 #include "shellachieve.h"
 
+#include "achicons.h"
 #include "achievements.h"
 #include "keyboard.h"
 #include "profile.h"
 #include "shellmenu.h"
 #include "shellmissions.h"
+#include "dbgprint.h"
+#include "gpushell.h"
+#include "shellholo.h"
+#include "video.h"
+#include "shelldialogs.h"
 #include "shellscreen.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -34,7 +41,6 @@ unsigned const FACTION_GDI = SHELL_AMBER;
 unsigned const FACTION_NOD = SHELL_RED;
 unsigned const MEDAL_MARK = 0x14171B;
 unsigned const LOCKED_FACE = 0x15181C;
-unsigned const LOCKED_RING = 0x2A3036;
 unsigned const LOCKED_INK = 0x4A5058;
 unsigned const HIDDEN_FACE = 0x0E1013;
 
@@ -120,153 +126,119 @@ unsigned Tier_Color(int tier)
 }
 
 
-// A tier's medal: plain disc and chevrons or star, as on the mission record. A single is a steel
-// disc with a white ring.
+// The medal every achievement badge stands on: the 2r square around (cx, cy) with each corner cut
+// at 45 degrees, clockwise from the top left.
+void Plate_Points(float cx, float cy, float r, float (&xy)[16])
+{
+	float const c = r * ACH_PLATE_CHAMFER;
+	float const points[16] = {
+		cx - r + c, cy - r,
+		cx + r - c, cy - r,
+		cx + r, cy - r + c,
+		cx + r, cy + r - c,
+		cx + r - c, cy + r,
+		cx - r + c, cy + r,
+		cx - r, cy + r - c,
+		cx - r, cy - r + c,
+	};
+	std::copy(points, points + 16, xy);
+}
+
+
+void Draw_Plate(ShellCanvasClass & canvas, float cx, float cy, float r, unsigned rgb)
+{
+	float xy[16];
+	Plate_Points(cx, cy, r, xy);
+	canvas.Polygon(xy, 8, rgb);
+}
+
+
+// A tier's medal in the legend: the plate in the tier's metal with the mission record's marks
+// (Shell_Draw_Medal's geometry: one chevron bronze, two silver, a star gold). A single is a steel
+// plate with an inset white outline and a dot.
 void Draw_Tier(ShellCanvasClass & canvas, float cx, float cy, float r, int tier)
 {
 	if (tier == ACH_TIER_SINGLE) {
-		canvas.Ellipse(cx, cy, r, r, SHELL_PANEL2);
-		canvas.Ellipse_Outline(cx, cy, r - r * 0.07f, r - r * 0.07f, std::max(2.0f, r * 0.14f), SHELL_WHITE);
+		float xy[16];
+		Draw_Plate(canvas, cx, cy, r, SHELL_PANEL2);
+		Plate_Points(cx, cy, r - r * 0.07f, xy);
+		canvas.Polyline(xy, 8, std::max(2.0f, r * 0.14f), SHELL_WHITE, 255, true);
 		canvas.Ellipse(cx, cy, r * 0.28f, r * 0.28f, SHELL_SOFT);
 		return;
 	}
-	Shell_Draw_Medal(canvas, cx, cy, r, Rank_Of(tier));
-}
+	Draw_Plate(canvas, cx, cy, r, Tier_Color(tier));
 
-
-void Chevron(ShellCanvasClass & canvas, float cx, float cy, float s, unsigned ink)
-{
-	float const points[] = {
-		cx, cy - 0.55f * s,
-		cx + 0.85f * s, cy + 0.05f * s,
-		cx + 0.85f * s, cy + 0.42f * s,
-		cx, cy - 0.18f * s,
-		cx - 0.85f * s, cy + 0.42f * s,
-		cx - 0.85f * s, cy + 0.05f * s,
-	};
-	canvas.Polygon_Any(points, 6, ink);
-}
-
-
-void Star(ShellCanvasClass & canvas, float cx, float cy, float s, unsigned ink)
-{
-	float points[20];
-	for (int point = 0; point < 10; point++) {
-		float reach = (point % 2 == 0) ? s * 0.98f : s * 0.40f;
-		float angle = -PI / 2.0f + point * PI / 5.0f;
-		points[point * 2] = cx + cosf(angle) * reach;
-		points[point * 2 + 1] = cy + s * 0.05f + sinf(angle) * reach;
+	if (tier == ACH_TIER_GOLD) {
+		float star[20];
+		for (int point = 0; point < 10; point++) {
+			float const reach = (point % 2 == 0) ? r * 0.68f : r * 0.29f;
+			float const angle = -PI / 2.0f + point * PI / 5.0f;
+			star[point * 2] = cx + cosf(angle) * reach;
+			star[point * 2 + 1] = cy + r * 0.04f + sinf(angle) * reach;
+		}
+		canvas.Polygon_Any(star, 10, MEDAL_MARK);
+		return;
 	}
-	canvas.Polygon_Any(points, 10, ink);
+
+	int const bars = tier == ACH_TIER_SILVER ? 2 : 1;
+	float const half = r * 0.50f;
+	float const rise = r * 0.36f;
+	float const band = r * 0.24f;
+	for (int bar = 0; bar < bars; bar++) {
+		float const apex = cy - rise / 2.0f - band / 2.0f + (bars == 2 ? (bar == 0 ? -r * 0.21f : r * 0.21f) : 0.0f);
+		float const chevron[] = {
+			cx, apex,
+			cx + half, apex + rise,
+			cx + half, apex + rise + band,
+			cx, apex + band,
+			cx - half, apex + rise + band,
+			cx - half, apex + rise,
+		};
+		canvas.Polygon_Any(chevron, 6, MEDAL_MARK);
+	}
 }
 
 
-// Draws a glyph by name in a box about 2 * s across, in vector shapes. hole is the colour the
-// glyph's cut-outs show, which is the disc behind it.
+AchIconEntry const * Find_Glyph(std::string const & glyph)
+{
+	for (AchIconEntry const & entry : AchIcons) {
+		if (glyph == entry.Name) return(&entry);
+	}
+	return(nullptr);
+}
+
+
+// Draws a glyph of the achievement set (achicons.h) by name, its 48-unit box 2.4 * s across and
+// centred on (cx, cy). hole is the colour the glyph's cut-outs show, which is the plate behind it.
+// A name the set does not hold gets a ring and a dot.
 void Draw_Glyph(ShellCanvasClass & canvas, std::string const & glyph, float cx, float cy, float s, unsigned ink, unsigned hole)
 {
-	float const t = std::max(2.0f, s * 0.16f);
-
-	if (glyph == "CHEVRON") {
-		Chevron(canvas, cx, cy - s * 0.30f, s, ink);
-		Chevron(canvas, cx, cy + s * 0.30f, s, ink);
-	} else if (glyph == "STAR") {
-		Star(canvas, cx, cy, s, ink);
-	} else if (glyph == "TARGET") {
-		canvas.Ellipse_Outline(cx, cy, s * 0.88f, s * 0.88f, t, ink);
-		canvas.Ellipse_Outline(cx, cy, s * 0.50f, s * 0.50f, t, ink);
-		canvas.Ellipse(cx, cy, s * 0.17f, s * 0.17f, ink);
-		canvas.Line(cx, cy - s, cx, cy - s * 0.55f, t, ink);
-		canvas.Line(cx, cy + s, cx, cy + s * 0.55f, t, ink);
-		canvas.Line(cx - s, cy, cx - s * 0.55f, cy, t, ink);
-		canvas.Line(cx + s, cy, cx + s * 0.55f, cy, t, ink);
-	} else if (glyph == "SHIELD") {
-		float const points[] = {cx - 0.78f * s, cy - 0.85f * s, cx + 0.78f * s, cy - 0.85f * s, cx + 0.78f * s, cy + 0.10f * s, cx, cy + 0.98f * s, cx - 0.78f * s, cy + 0.10f * s};
-		canvas.Polygon(points, 5, ink);
-		canvas.Line(cx, cy - 0.55f * s, cx, cy + 0.55f * s, t, hole);
-		canvas.Line(cx - 0.42f * s, cy - 0.12f * s, cx + 0.42f * s, cy - 0.12f * s, t, hole);
-	} else if (glyph == "HELMET") {
-		canvas.Pie(cx, cy + 0.12f * s, 0.86f * s, 0.86f * s, 180.0f, 180.0f, ink);
-		canvas.Fill(cx - 0.98f * s, cy + 0.06f * s, 1.96f * s, 0.30f * s, ink);
-		canvas.Fill(cx - 0.55f * s, cy - 0.28f * s, 1.10f * s, 0.17f * s, hole);
-	} else if (glyph == "TANK") {
-		canvas.Fill(cx - 0.92f * s, cy + 0.14f * s, 1.84f * s, 0.52f * s, ink);
-		canvas.Fill(cx - 0.46f * s, cy - 0.30f * s, 0.92f * s, 0.46f * s, ink);
-		canvas.Line(cx + 0.20f * s, cy - 0.08f * s, cx + 1.02f * s, cy - 0.08f * s, t, ink);
-		for (int wheel = -1; wheel <= 1; wheel++) {
-			canvas.Ellipse(cx + wheel * 0.55f * s, cy + 0.40f * s, 0.12f * s, 0.12f * s, hole);
-		}
-	} else if (glyph == "FACTORY") {
-		canvas.Fill(cx - 0.92f * s, cy - 0.05f * s, 1.84f * s, 0.84f * s, ink);
-		float const roof[] = {cx - 0.92f * s, cy - 0.05f * s, cx - 0.92f * s, cy - 0.62f * s, cx - 0.30f * s, cy - 0.05f * s, cx - 0.30f * s, cy - 0.62f * s,
-			cx + 0.30f * s, cy - 0.05f * s, cx + 0.30f * s, cy - 0.62f * s, cx + 0.92f * s, cy - 0.05f * s};
-		canvas.Polygon_Any(roof, 7, ink);
-		canvas.Fill(cx + 0.58f * s, cy - 0.92f * s, 0.26f * s, 0.50f * s, ink);
-		canvas.Fill(cx - 0.20f * s, cy + 0.30f * s, 0.40f * s, 0.49f * s, hole);
-	} else if (glyph == "BOLT") {
-		float const points[] = {cx + 0.15f * s, cy - s, cx + 0.68f * s, cy - s, cx + 0.22f * s, cy - 0.18f * s, cx + 0.66f * s, cy - 0.18f * s,
-			cx - 0.38f * s, cy + s, cx - 0.06f * s, cy + 0.10f * s, cx - 0.58f * s, cy + 0.10f * s};
-		canvas.Polygon_Any(points, 7, ink);
-	} else if (glyph == "SKULL") {
-		canvas.Ellipse(cx, cy - 0.18f * s, 0.82f * s, 0.72f * s, ink);
-		canvas.Fill(cx - 0.46f * s, cy + 0.32f * s, 0.92f * s, 0.60f * s, ink);
-		canvas.Ellipse(cx - 0.32f * s, cy - 0.12f * s, 0.23f * s, 0.26f * s, hole);
-		canvas.Ellipse(cx + 0.32f * s, cy - 0.12f * s, 0.23f * s, 0.26f * s, hole);
-		float const nose[] = {cx, cy + 0.08f * s, cx - 0.10f * s, cy + 0.30f * s, cx + 0.10f * s, cy + 0.30f * s};
-		canvas.Polygon(nose, 3, hole);
-		canvas.Line(cx - 0.16f * s, cy + 0.55f * s, cx - 0.16f * s, cy + 0.88f * s, std::max(2.0f, t * 0.6f), hole);
-		canvas.Line(cx + 0.16f * s, cy + 0.55f * s, cx + 0.16f * s, cy + 0.88f * s, std::max(2.0f, t * 0.6f), hole);
-	} else if (glyph == "GLOBE") {
-		canvas.Ellipse_Outline(cx, cy, s * 0.90f, s * 0.90f, t, ink);
-		canvas.Ellipse_Outline(cx, cy, s * 0.38f, s * 0.90f, t * 0.75f, ink);
-		canvas.Line(cx - 0.90f * s, cy, cx + 0.90f * s, cy, t * 0.75f, ink);
-		canvas.Line(cx - 0.78f * s, cy - 0.45f * s, cx + 0.78f * s, cy - 0.45f * s, t * 0.6f, ink);
-		canvas.Line(cx - 0.78f * s, cy + 0.45f * s, cx + 0.78f * s, cy + 0.45f * s, t * 0.6f, ink);
-	} else if (glyph == "CRATE") {
-		canvas.Frame(cx - 0.82f * s, cy - 0.82f * s, 1.64f * s, 1.64f * s, t, ink);
-		canvas.Line(cx - 0.82f * s, cy - 0.82f * s, cx + 0.82f * s, cy + 0.82f * s, t * 0.8f, ink);
-		canvas.Line(cx + 0.82f * s, cy - 0.82f * s, cx - 0.82f * s, cy + 0.82f * s, t * 0.8f, ink);
-	} else if (glyph == "BIOHAZARD") {
-		for (int lobe = 0; lobe < 3; lobe++) {
-			float angle = -PI / 2.0f + lobe * 2.0f * PI / 3.0f;
-			canvas.Ellipse_Outline(cx + cosf(angle) * 0.50f * s, cy + sinf(angle) * 0.50f * s, 0.46f * s, 0.46f * s, t, ink);
-		}
-		canvas.Ellipse(cx, cy, 0.22f * s, 0.22f * s, ink);
-	} else if (glyph == "RADAR") {
-		canvas.Pie(cx - 0.12f * s, cy - 0.10f * s, 0.80f * s, 0.80f * s, 20.0f, 140.0f, ink);
-		canvas.Line(cx - 0.12f * s, cy + 0.30f * s, cx - 0.12f * s, cy + 0.80f * s, t, ink);
-		canvas.Fill(cx - 0.50f * s, cy + 0.76f * s, 0.76f * s, 0.18f * s, ink);
-		canvas.Arc(cx - 0.12f * s, cy - 0.10f * s, 0.98f * s, 0.98f * s, 290.0f, 60.0f, t * 0.8f, ink);
-		canvas.Arc(cx - 0.12f * s, cy - 0.10f * s, 0.66f * s, 0.66f * s, 290.0f, 60.0f, t * 0.8f, ink);
-	} else if (glyph == "EMP") {
-		canvas.Ellipse(cx, cy, 0.20f * s, 0.20f * s, ink);
-		canvas.Ellipse_Outline(cx, cy, 0.54f * s, 0.54f * s, t * 0.8f, ink);
-		canvas.Ellipse_Outline(cx, cy, 0.90f * s, 0.90f * s, t * 0.8f, ink);
-		for (int spoke = 0; spoke < 4; spoke++) {
-			float angle = PI / 4.0f + spoke * PI / 2.0f;
-			canvas.Line(cx + cosf(angle) * 0.22f * s, cy + sinf(angle) * 0.22f * s, cx + cosf(angle) * 0.50f * s, cy + sinf(angle) * 0.50f * s, t * 0.8f, ink);
-		}
-	} else if (glyph == "FLAME") {
-		float const outer[] = {cx, cy - s, cx + 0.34f * s, cy - 0.42f * s, cx + 0.72f * s, cy + 0.10f * s, cx + 0.66f * s, cy + 0.56f * s,
-			cx + 0.30f * s, cy + 0.94f * s, cx - 0.30f * s, cy + 0.94f * s, cx - 0.66f * s, cy + 0.56f * s, cx - 0.62f * s, cy - 0.02f * s,
-			cx - 0.30f * s, cy - 0.30f * s, cx - 0.22f * s, cy - 0.62f * s};
-		canvas.Polygon_Any(outer, 10, ink);
-		float const inner[] = {cx, cy + 0.12f * s, cx + 0.26f * s, cy + 0.52f * s, cx + 0.16f * s, cy + 0.82f * s, cx - 0.16f * s, cy + 0.82f * s, cx - 0.26f * s, cy + 0.52f * s};
-		canvas.Polygon(inner, 5, hole);
-	} else if (glyph == "TACITUS") {
-		float octagon[16];
-		for (int corner = 0; corner < 8; corner++) {
-			float angle = PI / 8.0f + corner * PI / 4.0f;
-			octagon[corner * 2] = cx + cosf(angle) * 0.94f * s;
-			octagon[corner * 2 + 1] = cy + sinf(angle) * 0.94f * s;
-		}
-		canvas.Polyline(octagon, 8, t, ink, 255, true);
-		float const diamond[] = {cx, cy - 0.48f * s, cx + 0.48f * s, cy, cx, cy + 0.48f * s, cx - 0.48f * s, cy};
-		canvas.Polygon(diamond, 4, ink);
-		canvas.Ellipse(cx, cy, 0.14f * s, 0.14f * s, hole);
-	} else {
+	AchIconEntry const * icon = Find_Glyph(glyph);
+	if (icon == nullptr) {
+		float const t = std::max(2.0f, s * 0.16f);
 		canvas.Ellipse_Outline(cx, cy, 0.82f * s, 0.82f * s, t, ink);
 		canvas.Ellipse(cx, cy, 0.34f * s, 0.34f * s, ink);
+		return;
+	}
+
+	float const unit = s * 2.4f / 48.0f;
+	float const left = cx - 24.0f * unit;
+	float const top = cy - 24.0f * unit;
+	float xy[ACH_ICON_MOST_POINTS * 2];
+	for (int at = icon->First; at < icon->First + icon->Count; at++) {
+		AchIconElement const & element = AchIconElements[at];
+		float const * points = AchIconPoints + element.Start * 2;
+		unsigned const rgb = element.Cut ? hole : ink;
+		if (element.Kind == ACH_ICON_ELLIPSE) {
+			canvas.Ellipse(left + points[0] * unit, top + points[1] * unit, points[2] * unit, points[3] * unit, rgb);
+			continue;
+		}
+		int const count = std::min((int)element.Count, ACH_ICON_MOST_POINTS);
+		for (int point = 0; point < count; point++) {
+			xy[point * 2] = left + points[point * 2] * unit;
+			xy[point * 2 + 1] = top + points[point * 2 + 1] * unit;
+		}
+		canvas.Polygon_Any(xy, count, rgb);
 	}
 }
 
@@ -298,6 +270,7 @@ struct CardTextType
 	std::vector<std::string> Lines;
 	float LineSize = 0.0f;
 	bool Cut = false;
+	bool LastScrolls = false;	// on the holotable: the last line holds the rest of the text and scrolls
 };
 
 CardTextType Card_Text(ShellCanvasClass & canvas, AchievementDefType const & def, bool sealed, float width, float space)
@@ -309,16 +282,32 @@ CardTextType Card_Text(ShellCanvasClass & canvas, AchievementDefType const & def
 	text.Cut = text.Title != title;
 
 	char const * description = sealed ? "Conditions sealed until field observation." : def.Description.c_str();
-	static float const _sizes[] = {26.0f, 24.0f, 22.0f, 20.0f};
-	for (float size : _sizes) {
+	// On the holotable text is not cut while it can still shrink: the description goes down to the floor (16).
+	static float const _sizes[] = {26.0f, 24.0f, 22.0f, 20.0f, 18.0f, 16.0f};
+	int const sizes = canvas.Get_Skin() != nullptr ? 6 : 4;
+	for (int at = 0; at < sizes; at++) {
+		float const size = _sizes[at];
 		text.LineSize = size;
 		text.Lines = Shell_Wrap(canvas, description, SHELL_FONT_BODY, size, width);
 		if ((int)text.Lines.size() * size * LINE_SPACING <= space) return(text);
 	}
 	int const room = std::max(1, (int)(space / (text.LineSize * LINE_SPACING)));
+	text.Cut = true;
+	if (canvas.Get_Skin() != nullptr && room < (int)text.Lines.size()) {
+		// On the holotable a description is never cut (decision 31): the last line that has room holds the rest of
+		// the text, and scrolls.
+		std::string rest;
+		for (size_t at = (size_t)room - 1; at < text.Lines.size(); at++) {
+			if (!rest.empty()) rest += ' ';
+			rest += text.Lines[at];
+		}
+		text.Lines.resize(room);
+		text.Lines.back() = rest;
+		text.LastScrolls = true;
+		return(text);
+	}
 	text.Lines.resize(room);
 	text.Lines.back() += SHELL_ELLIPSIS;
-	text.Cut = true;
 	return(text);
 }
 
@@ -380,6 +369,9 @@ class AchievementsScreenClass : public ShellScreenClass
 		{
 			Achievements_Refresh(true);
 			Achievements_Take_Notice(Notice);
+			// Opened from the holotable menu or the service record, it is drawn on the holotable
+			// (queue/w2/holopages-2520.md, part 2).
+			Use_Holotable();
 		}
 
 	protected:
@@ -565,7 +557,7 @@ void AchievementsScreenClass::Render(ShellCanvasClass & canvas)
 	// The import notice sits in the header row beside the title, so the list below keeps its size.
 	if (!Notice.empty()) {
 		canvas.Fill(1160.0f, SHELL_TITLE_Y + 4.0f, 6.0f, 48.0f, SHELL_GREEN);
-		canvas.Text(1190.0f, SHELL_TITLE_Y + 16.0f, Fit(canvas, Notice.c_str(), SHELL_FONT_MONO, 24.0f, 1700.0f, 0.12f).c_str(), SHELL_FONT_MONO, 24.0f, SHELL_GREEN, SHELL_ALIGN_LEFT, 0.12f);
+		Fit_Line(canvas, 1190.0f, SHELL_TITLE_Y + 16.0f, 1700.0f, Notice.c_str(), SHELL_FONT_MONO, 24.0f, SHELL_GREEN, SHELL_ALIGN_LEFT, 0.12f);
 	}
 
 	float const top = strip + STRIP_H + 24.0f;
@@ -574,8 +566,6 @@ void AchievementsScreenClass::Render(ShellCanvasClass & canvas)
 	float by = SHELL_DESIGN_HEIGHT - 80.0f - 96.0f;
 	float backx = SHELL_MARGIN + SHELL_CONTENT_W - 560.0f;
 	Button(canvas, backx, by, 560.0f, 96.0f, "BACK", HIT_BACK, 0, true);
-	canvas.Text(SHELL_MARGIN, by + 34.0f, "WHEEL  SCROLL     " SHELL_LCHEVRON " " SHELL_RCHEVRON "  CATEGORY     F  STATUS     ESC  BACK",
-		SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
 
 	// Hotkeys beyond the ones the tabs show are given as tooltips, drawn last so nothing covers them.
 	if (Is_Hover(HIT_BACK, 0)) {
@@ -598,11 +588,18 @@ void AchievementsScreenClass::Render_Tabs(ShellCanvasClass & canvas, float y)
 		float ty = y + (tab / TAB_COLUMNS) * (TAB_H + TAB_GAP);
 		bool selected = tab == Tab;
 		bool hover = Is_Hover(HIT_TAB, tab);
-		unsigned background = selected ? SHELL_WHITE : (hover ? SHELL_PANEL2 : SHELL_PANEL);
-		unsigned ink = selected ? SHELL_BLACK : SHELL_WHITE;
-		unsigned soft = selected ? SHELL_RULE : SHELL_MUTED;
-		canvas.Fill(x, ty, w, TAB_H, background);
-		canvas.Frame(x, ty, w, TAB_H, 2.0f, selected ? SHELL_WHITE : (hover ? SHELL_RULE2 : SHELL_RULE));
+		unsigned ink = SHELL_WHITE;
+		unsigned soft = SHELL_MUTED;
+		if (selected) {
+			// The chosen tab's block is the focus mark (item 9).
+			ShellFocusInkType const mark = Shell_Focus(canvas, x, ty, w, TAB_H);
+			ink = mark.Ink;
+			soft = mark.InkSoft;
+			Shell_Focus_Frame(canvas, x, ty, w, TAB_H, 2.0f, mark);
+		} else {
+			canvas.Fill(x, ty, w, TAB_H, hover ? SHELL_PANEL2 : SHELL_PANEL);
+			canvas.Frame(x, ty, w, TAB_H, 2.0f, hover ? SHELL_RULE2 : SHELL_RULE);
+		}
 
 		int unlocked = 0;
 		int total = 0;
@@ -624,8 +621,7 @@ void AchievementsScreenClass::Render_Tabs(ShellCanvasClass & canvas, float y)
 		canvas.Text(x + w - 20.0f, ty + 22.0f, count, SHELL_FONT_MONO, 22.0f, soft, SHELL_ALIGN_RIGHT, 0.06f);
 		char const * label = tab == 0 ? "ALL" : Achievements_Category_Short(tab - 1);
 		float const lx = x + 16.0f + cap + 16.0f;
-		canvas.Text(lx, ty + 20.0f, Fit(canvas, label, SHELL_FONT_DISPLAY, 26.0f, x + w - 20.0f - cw - 16.0f - lx, 0.06f).c_str(),
-			SHELL_FONT_DISPLAY, 26.0f, ink, SHELL_ALIGN_LEFT, 0.06f);
+		Fit_Line(canvas, lx, ty + 20.0f, x + w - 20.0f - cw - 16.0f - lx, label, SHELL_FONT_DISPLAY, 26.0f, ink, SHELL_ALIGN_LEFT, 0.06f);
 		if (total > 0) {
 			canvas.Fill(x, ty + TAB_H - 6.0f, w, 6.0f, selected ? SHELL_SOFT : SHELL_RULE);
 			canvas.Fill(x, ty + TAB_H - 6.0f, w * unlocked / total, 6.0f, SHELL_GREEN);
@@ -729,7 +725,8 @@ void AchievementsScreenClass::Render_Card(ShellCanvasClass & canvas, float x, fl
 	bool const done = progress.Unlocked;
 	bool const sealed = def->Hidden && !done;
 
-	canvas.Fill(x, y, w, h, done ? SHELL_PANEL2 : (sealed ? HIDDEN_FACE : SHELL_PANEL));
+	// On the holotable a sealed card stands on the rows' translucent ground, not an opaque face.
+	canvas.Fill(x, y, w, h, done ? SHELL_PANEL2 : (sealed ? (Holo_Drawing(canvas) ? SHELL_BLACK : HIDDEN_FACE) : SHELL_PANEL));
 	if (sealed && !hover) {
 		canvas.Line(x + 1.0f, y + 1.0f, x + w - 1.0f, y + 1.0f, 2.0f, SHELL_RULE, 255, true);
 		canvas.Line(x + 1.0f, y + h - 1.0f, x + w - 1.0f, y + h - 1.0f, 2.0f, SHELL_RULE, 255, true);
@@ -743,20 +740,16 @@ void AchievementsScreenClass::Render_Card(ShellCanvasClass & canvas, float x, fl
 	}
 
 	// The emblem: the earned badge, as the unlock notice and the score screens draw it, or a dark
-	// outlined disc until then.
+	// plate until then, with the glyph or, sealed, the lock.
 	float const r = EMBLEM_R;
 	float const dx = x + CARD_PAD + r;
 	float const dy = y + (h - GAUGE_H) / 2.0f;
 	if (done) {
 		Shell_Draw_Achievement_Badge(canvas, index, dx, dy, r);
 	} else {
-		canvas.Ellipse(dx, dy, r, r, sealed ? HIDDEN_FACE : LOCKED_FACE);
-		canvas.Ellipse_Outline(dx, dy, r - 2.0f, r - 2.0f, 4.0f, LOCKED_RING);
-		if (sealed) {
-			Icon(canvas, SHELL_ICON_LOCK, dx, dy, 22.0f, LOCKED_INK);
-		} else {
-			Draw_Glyph(canvas, def->Glyph, dx, dy, r * 0.58f, LOCKED_INK, LOCKED_FACE);
-		}
+		unsigned const face = sealed ? (Holo_Drawing(canvas) ? SHELL_BLACK : HIDDEN_FACE) : LOCKED_FACE;
+		Draw_Plate(canvas, dx, dy, r, face);
+		Draw_Glyph(canvas, sealed ? std::string("LOCK") : def->Glyph, dx, dy, r * 0.58f, LOCKED_INK, face);
 	}
 
 	float const tx = x + CARD_PAD + r * 2.0f + CARD_PAD;
@@ -765,9 +758,18 @@ void AchievementsScreenClass::Render_Card(ShellCanvasClass & canvas, float x, fl
 	float const top = y + DESCRIPTION_FROM_TOP;
 	CardTextType text = Card_Text(canvas, *def, sealed, tw, status_y - 10.0f - top);
 
-	canvas.Text(tx, y + TITLE_FROM_TOP + (TITLE_SIZE - text.TitleSize) * 0.5f, text.Title.c_str(), SHELL_FONT_DISPLAY, text.TitleSize,
-		done ? SHELL_WHITE : (sealed ? SHELL_MUTED : SHELL_SOFT));
+	unsigned const title_ink = done ? SHELL_WHITE : (sealed ? SHELL_MUTED : SHELL_SOFT);
+	if (text.Cut && Holo_Drawing(canvas)) {
+		// On the holotable a title is never cut: it shrinks to its floor, then scrolls.
+		Fit_Line(canvas, tx, y + TITLE_FROM_TOP, tw, sealed ? "CLASSIFIED" : def->Name.c_str(), SHELL_FONT_DISPLAY, TITLE_SIZE, title_ink);
+	} else {
+		canvas.Text(tx, y + TITLE_FROM_TOP + (TITLE_SIZE - text.TitleSize) * 0.5f, text.Title.c_str(), SHELL_FONT_DISPLAY, text.TitleSize, title_ink);
+	}
 	for (int line = 0; line < (int)text.Lines.size(); line++) {
+		if (text.LastScrolls && line == (int)text.Lines.size() - 1) {
+			Fit_Line(canvas, tx, top + line * text.LineSize * LINE_SPACING, tw, text.Lines[line].c_str(), SHELL_FONT_BODY, text.LineSize, done ? SHELL_SOFT : SHELL_MUTED);
+			continue;
+		}
 		canvas.Text(tx, top + line * text.LineSize * LINE_SPACING, text.Lines[line].c_str(), SHELL_FONT_BODY, text.LineSize, done ? SHELL_SOFT : SHELL_MUTED);
 	}
 
@@ -814,7 +816,7 @@ void Shell_Draw_Achievement_Badge(ShellCanvasClass & canvas, int index, float cx
 	if (def == nullptr) {
 		return;
 	}
-	canvas.Ellipse(cx, cy, r, r, Tier_Color(def->Tier));
+	Draw_Plate(canvas, cx, cy, r, Tier_Color(def->Tier));
 	Draw_Glyph(canvas, def->Glyph, cx, cy, r * 0.58f, MEDAL_MARK, Tier_Color(def->Tier));
 }
 
@@ -887,5 +889,125 @@ void Shell_Draw_Earned_Panel(ShellCanvasClass & canvas, float x, float y, float 
 		char more[32];
 		snprintf(more, sizeof(more), "+%d MORE", (int)ids.size() - shown);
 		canvas.Text(x + 24.0f + shown * each + 12.0f, cy - 16.0f, more, SHELL_FONT_MONO, 26.0f, SHELL_SOFT, SHELL_ALIGN_LEFT, 0.08f);
+	}
+}
+
+
+void Shell_Achievements_Holo_Shoot(char const * folder, char const * scheme)
+{
+	AchievementsScreenClass screen;
+	screen.Holo_Shot_Page(folder, "achievements", scheme, [](ShellScreenClass & shown, void *) {
+		shown.Shot_Key(VK_RIGHT);
+	}, nullptr, "tab");
+	// The same page drawn flat (the holotable off), as it always was.
+	{
+		char path[MAX_PATH];
+		snprintf(path, sizeof(path), "%s/p2_achievements_%s_flat_1920x1080.bmp", folder, scheme);
+		screen.Snapshot(path, 1920, 1080);
+	}
+}
+
+
+void Shell_Achievements_Nested_Holo_Shoot(char const * folder, char const * scheme)
+{
+	AchievementsScreenClass screen;
+	screen.Begin();
+	screen.Holo_Shot_Passes(60);
+	struct ShotType {
+		ShellScreenClass * Screen;
+		char const * Folder;
+		std::string Name;
+	};
+	ShotType shot = {&screen, folder, std::string("p2r_nested_prompt_") + scheme};
+	DebugString("HoloShot: nested: before the prompt the holotable %s a window over it (presenting %s)\n",
+		HoloShellClass::Get().Can_Modal() ? "can take" : "CANNOT take", Video_Shell_Presenting() ? "yes" : "no");
+	Shell_Holo_Shot_Prompt("Review test: a window over a page opened from a page.", [](void * context) {
+		ShotType & s = *static_cast<ShotType *>(context);
+		// Over the holotable the prompt is its modal layer and the holotable keeps presenting; a prompt that is not
+		// hands the holotable over to the 16-bit surface first.
+		DebugString("HoloShot: %s: the prompt %s the holotable's modal layer\n", s.Name.c_str(), GpuShell_Has_Layer(HOLO_MODAL) && Video_Shell_Presenting() ? "is on" : "is NOT on");
+		s.Screen->Holo_Shot_Passes(30);
+		s.Screen->Holo_Shot_Still(s.Folder, s.Name.c_str());
+	}, &shot);
+	screen.Holo_Shot_Passes(20);
+	screen.End();
+}
+
+
+void Shell_Achievements_Badge_Shoot(char const * folder, char const * scheme)
+{
+	char name[MAX_PATH];
+	AchievementsScreenClass screen;
+	HoloShellClass::Get().Freeze(Holo_Shot_Clock());
+	screen.Begin();
+	screen.Holo_Shot_Passes(72);
+	// The last rows hold the oldest earned entries, then those not started, then the sealed ones.
+	screen.Shot_Key(VK_END);
+	screen.Holo_Shot_Passes(20, true);
+	snprintf(name, sizeof(name), "ach_%s_holo", scheme);
+	screen.Holo_Shot_Still(folder, name);
+	screen.Holo_Shot_Passes(3, true);
+	screen.End();
+	for (int lines : {1080, 2160}) {
+		snprintf(name, sizeof(name), "%s/ach_%s_flat_%dx%d.bmp", folder, scheme, lines * 16 / 9, lines);
+		screen.Snapshot(name, lines * 16 / 9, lines);
+	}
+
+	// The unlock notice, laid out as Update_Achievement_Toast (hud.cpp) lays it out, one entry of each tier.
+	int entries[ACH_TIER_COUNT] = {-1, -1, -1, -1};
+	for (int index = 0; index < Achievements_Count(); index++) {
+		int const tier = Achievements_Def(index)->Tier;
+		if (tier >= 0 && tier < ACH_TIER_COUNT && entries[tier] < 0) entries[tier] = index;
+	}
+	float const boxw = 760.0f;
+	float const boxh = 140.0f;
+	float const gap = 20.0f;
+	for (int lines : {1080, 2160}) {
+		float const scale = lines / 2160.0f;
+		int const width = (int)ceilf(boxw * scale);
+		int const height = (int)ceilf((ACH_TIER_COUNT * (boxh + gap) - gap) * scale);
+		ShellCanvasClass canvas;
+		if (!canvas.Resize(width, height)) continue;
+		canvas.Clear(SHELL_BLACK);
+		for (int tier = 0; tier < ACH_TIER_COUNT; tier++) {
+			AchievementDefType const * def = Achievements_Def(entries[tier]);
+			if (def == nullptr) continue;
+			unsigned const metal = Tier_Color(def->Tier);
+			canvas.Set_Transform(scale, 0.0f, floorf(tier * (boxh + gap) * scale));
+			canvas.Fill(0.0f, 0.0f, boxw, boxh, SHELL_PANEL);
+			canvas.Fill(0.0f, 0.0f, 8.0f, boxh, metal);
+			Shell_Draw_Achievement_Badge(canvas, entries[tier], 32.0f + 50.0f, boxh / 2.0f, 50.0f);
+			float const tx = 32.0f + 100.0f + 28.0f;
+			float const tw = boxw - tx - 24.0f;
+			canvas.Text(tx, 16.0f, "ACHIEVEMENT UNLOCKED", SHELL_FONT_MONO, 20.0f, metal, SHELL_ALIGN_LEFT, 0.14f);
+			float size = 34.0f;
+			std::string const title = Shell_Achievement_Fit(canvas, def->Name.c_str(), SHELL_FONT_DISPLAY, size, 22.0f, tw);
+			canvas.Text(tx, 44.0f + (34.0f - size) * 0.5f, title.c_str(), SHELL_FONT_DISPLAY, size, SHELL_WHITE);
+			size = 20.0f;
+			std::string const line = Shell_Achievement_Fit(canvas, def->Description.c_str(), SHELL_FONT_BODY, size, 15.0f, tw);
+			canvas.Text(tx, 96.0f + (20.0f - size) * 0.5f, line.c_str(), SHELL_FONT_BODY, size, SHELL_SOFT);
+			canvas.Frame(0.0f, 0.0f, boxw, boxh, 2.0f, SHELL_RULE2);
+		}
+		canvas.Sync();
+		snprintf(name, sizeof(name), "%s/ach_toast_%s_%d.bmp", folder, scheme, lines);
+		FILE * file = fopen(name, "wb");
+		if (file == nullptr) continue;
+		uint32_t const image = (uint32_t)width * (uint32_t)height * 4u;
+		uint8_t header[54] = {'B', 'M'};
+		auto put32 = [&header](int at, uint32_t value) {
+			for (int byte = 0; byte < 4; byte++) header[at + byte] = (uint8_t)(value >> (8 * byte));
+		};
+		put32(2, 54u + image);
+		put32(10, 54u);
+		put32(14, 40u);
+		put32(18, (uint32_t)width);
+		put32(22, (uint32_t)-height);
+		header[26] = 1;
+		header[28] = 32;
+		put32(34, image);
+		fwrite(header, 1, sizeof(header), file);
+		fwrite(canvas.Get_Pixels(), 4, (size_t)width * height, file);
+		fclose(file);
+		DebugString("HoloShot: %s saved\n", name);
 	}
 }

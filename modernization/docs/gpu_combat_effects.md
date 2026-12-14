@@ -628,6 +628,52 @@ CPU: one pass over `Anims` per game frame (a pointer test, a type cache lookup a
 - The bending ring assumes the 2:1 ground ellipse; it is skipped when any part of its reach is not seen, so next to a shroud edge a big blast has only its dust ring.
 - Art whose shape set is not loaded yet is ignored for that frame.
 
+### 20.6 The shock as a standing front (2026-12-12, shock-2704)
+
+The owner: the shockwave "is too 2D when it's used for explosions and just feels simulated". The ring of item 2 above
+was one flat ellipse on the plane through the blast's own ground height: over lower ground it hung in the air, over
+higher ground the depth test cut it in straight lines, and it had no height. `Draw_Fire_Ring` (shaderfx.cpp) now draws
+the front in `Blast::FRONT_PIECES` (36) pieces; the reach, timing and K thresholds are unchanged.
+
+- Each piece end is the world point at that angle round the blast (a world circle is the 2:1 screen ellipse; screen angle
+  = world angle + 45 degrees, `Front_Point`), at its own `Get_Height_GL`, projected on its own, with the ground depth of
+  its own point, so the front climbs slopes, drops down terraces and is hidden by cliffs and structures in front of it.
+- A low wall of dust stands on each piece (fs_cfx.sc kind 30 `GPU_CFX_SHOCK_FRONT`, WORLD list, alpha, drawn with
+  `GpuCfx_Quad`): near side `9 + 14 K` px tall, far side 55 % of that, shrinking with `(1 - v)^0.6`, strength 0.80 x the
+  old ring's fade; billows rise through it and tear its top. The depth keeps the base row's value up the wall (as
+  `GpuCfx_Upright`).
+- The air bends inside the same wall (scene kind 8, `GpuPost_Fx_Scene_Bend_Quad`): pushed outward along the screen radius
+  by the old `BEND_PX_*` amount, most a third of the way up; tested per pixel with the base row's depth key; drawn only
+  when the whole reach is seen (`Ring_Seen`). The cliff collapse keeps scene kind 6 and `GpuPost_Fx_Scene_Ring`.
+- Dust rises where the front has passed: 10 puffs, each kicked at its own moment and rising 14 px over 0.8 of the
+  front's life. `Ground_Dust_Share`: soil 1, roads, rock, ice, walls, rail and tunnels 0.35, water none (the wall is not
+  drawn over water; the bend is).
+- Units and infantry on the ground within 96 leptons of the front get a dust puff at their foot, pushed outward (at most
+  24 a frame).
+- Hidden `[Debug] ShockFront=<percent>` (0..300, default 100) scales height (to 2x), dust and bend, for captures only.
+- Ion storm strikes (`FIRE_STORM`, marked by `Blast_Note`) keep the 26.12.13 flat dust ring and scene kind 6 bending ring
+  (`Draw_Storm_Ring`, constants `Blast::STORM_*`): the ion storm's look was out of scope (fix round of the review).
+
+Left out: a light push on objects the front passes (the explosion's own light already reaches them), puffs at the feet of
+structures, a spray ring over water. Captures (cliffsin, 3840x2160 zoom 1, base 26.12.13 against this build, built value
+and 50/200 %): `docs/_triage/shots-fixes-2700/shock-2704/owner_sheet.png`. Cost: in a moment with about 36 fronts at once
+(twelve TWLT100/EXPLOLRG/TWLT070 blasts every 10 frames), two base/new pairs on a machine where other bench games were
+running gave median frame times 8.1/9.5 ms (base) against 10.7/10.8 ms (new) and GPU 5.9/8.2 ms against 8.8/9.3 ms:
+about 1 to 2.5 ms more per frame at that load, within a noisy measurement.
+
+Round 2 (2026-12-12, the owner's answer "200. I'd honestly apply this to the ion cannon too"):
+- The built strength is what `ShockFront=200` drew: wall `18 + 28 K` px, strength 1.60 (alpha capped at 1), the front's
+  own bend `Blast::FRONT_BEND_PX_*` 4 + 4.4 K to 8 px (the shared `BEND_PX_*` stay for the ion storm ring), kicked dust
+  0.68, foot dust 0.72. `ShockFront=100` is now that look; captures of the round 1 ramp scene are pixel-identical to the
+  round 1 200 % row.
+- The Ion Cannon's two shock rings (`Draw_Ion_Blasts`, item (3) of the ion cannon strike above) are fronts too:
+  `Draw_Ion_Front` draws `Ion::FRONT_PIECES` (72) pieces at 0.88 of the old ring box (the old band's centre), each on the
+  ground under its own point and at its own depth, an upright kind 30 wall in the ring's own blue-white, LIGHT list,
+  screen blend, near side `Ion::FRONT_PX` (56) px for ring 1 and 70 % of that for ring 2, far side 55 %, shrinking with
+  `(1 - u)^0.6`; same timing and strength as the rings. No bend, kicked dust or foot dust. Before, the flat ring at the
+  blast's own height vanished entirely when the strike's crater (soilfx) lowered the centre below the ground around it.
+  The ion storm bolt's ground ring (`Add_Bolt_Strike_Corona`) and `Draw_Storm_Ring` are unchanged.
+
 
 ## 21. Ground fires (b48-fire-shading)
 

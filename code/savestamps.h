@@ -95,8 +95,38 @@ inline constexpr unsigned int Wave_2000 = 0x000244;
 /// An older save loads with -1 (Auto), leaving scenario Special.IsIonStorms in charge.
 inline constexpr unsigned int Ion_Storms_Option = 0x000245;
 
+/// A vehicle or deployed structure carries its chatter voice seed (TechnoClass::VoiceSeed), so a deployed
+/// vehicle keeps its voice across a save. An older save loads with none: each object seeds from its own ID.
+inline constexpr unsigned int Voice_Seed = 0x000246;
+
+/// A radar scan's reveal wave in flight (SuperClass::ScanCoord, ScanRadius, ScanFrame, ScanFrames) and the super weapon
+/// type's RevealWaveFrames= (-1 when unset), RevealWaveSeconds= (as RevealWaveMs) and RevealWaveLook=. ScanFrames holds
+/// the frames worked out from the game speed when the scan landed. An older save loads with no wave in flight and the
+/// default wave.
+inline constexpr unsigned int Scan_Wave = 0x000247;
+
+/// A house carries its computer seat, "new" or "classic" (HouseClass::AISeat), and the save holds the computer houses'
+/// memory in a stream of its own (AIMEMORY, aimemory.h). An older save loads with no memory; Load_Game gives its
+/// computers the seat they would be made with now.
+inline constexpr unsigned int AI_Memory = 0x000248;
+
+/// An AI trigger type carries its weight at the match start and whether only a "new" computer seat may spring it
+/// (AITriggerTypeClass::StartWeight, IsNewSeatsOnly; stage 3, aiattack.h). An older save loads with no such trigger and
+/// the current weight as the start.
+inline constexpr unsigned int AI_Attack = 0x000249;
+
+/// A vehicle sent to a busy service depot carries the frame it was sent (UnitClass::DepotLineFrame), which orders the
+/// depot's waiting line. An older save loads with 0 for every waiting vehicle, so those go first, nearest first.
+inline constexpr unsigned int Depot_Line = 0x00024A;
+
+/// A projectile carries the ground height it was launched from (BulletClass::LaunchGround, shotline.h). An older save
+/// loads its projectiles in flight without it, and they burst on any ground they meet as before. bugs-3008 took
+/// 0x00024A on its branch; the 26.12.15 release merge renumbered it to 0x00024B because depot-3005 was merged first
+/// with 0x00024A.
+inline constexpr unsigned int Bullet_Launch_Ground = 0x00024B;
+
 /// The newest stamp this build writes.
-inline constexpr unsigned int Newest = Ion_Storms_Option;
+inline constexpr unsigned int Newest = Bullet_Launch_Ground;
 
 /// Reports whether a save carrying this stamp is one this build lists and tries to load.
 inline constexpr bool Is_Known(unsigned int stamp)

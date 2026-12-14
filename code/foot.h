@@ -574,6 +574,7 @@ class FootClass : public TechnoClass
 		**	Cliff leaps (CliffLeap=, cliffleap.h, leap.cpp).
 		*/
 		bool Can_Cliff_Leap(void) const;
+		bool Is_Cliff_Leaping(void) const;
 		bool Is_Chasing_Mover(void) const;
 		bool Cliff_Leap_Reaches(Cell const & from, Cell const & to, bool from_bridge, bool to_bridge) const;
 		bool Cliff_Leap_From_Here(Coord const & destination);

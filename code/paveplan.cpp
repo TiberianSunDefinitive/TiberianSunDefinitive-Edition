@@ -22,6 +22,7 @@
 #include "buildplan.h"
 #include "builtype.h"
 #include "cell.h"
+#include "cliffcollapse.h"
 #include "dialog.h"
 #include "event.h"
 #include "factory.h"
@@ -182,6 +183,7 @@ namespace
 	void Write_Ground(PavePlan::Result const & result)
 	{
 		PaveLevel::Grid const & grid = result.Grid;
+		CliffFX::SoilCause const cause(SoilMath::CAUSE_LEVEL);	// Render only.
 		Apply_Corner_Levels(Cell((short)grid.X0, (short)grid.Y0), grid.Width, grid.Height, result.Plan.NewLevel.data(), result.Plan.Write.data());
 	}
 
@@ -578,6 +580,21 @@ bool PavePlan::Level_Pad(HouseClass * house, BuildingTypeClass const * type, Cel
 		Spawn_Dust(result);
 	}
 	return(true);
+}
+
+
+/// <summary>
+/// Bench only (viewdiag.cpp SoilDemo): levels the rectangle as a drag of the type would, without paving or paying.
+/// </summary>
+int PavePlan::Bench_Level(HouseClass * house, BuildingTypeClass const * type, Cell const & from, Cell const & to)
+{
+	if (house == NULL || type == NULL || !Map.In_Radar(from)) {
+		return(0);
+	}
+	Result result;
+	Build(house, type, from, to, Map[from].Height, false, result);
+	Write_Ground(result);
+	return(result.Plan.Levelled);
 }
 
 

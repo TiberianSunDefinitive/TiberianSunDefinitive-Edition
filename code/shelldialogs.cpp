@@ -38,7 +38,9 @@
 #include "scenario.h"
 #include "session.h"
 #include "shellmenu.h"
+#include "shellholo.h"
 #include "shellscreen.h"
+#include "video.h"
 #include "_surface.h"
 
 #include <algorithm>
@@ -137,6 +139,8 @@ class PromptClass : public ShellScreenClass
 {
 	public:
 		PromptClass(char const * code, char const * title, char const * message, std::vector<ChoiceType> const & choices, int defresult, int cancelresult);
+		// Test only (HoloShot): draws the prompt into the modal layer once; the caller presents.
+		void Shot_Frame(void) {Redraw_Holo(false);}
 
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
@@ -350,6 +354,7 @@ int GameMenuClass::Click(int id, int arg, int direction)
 
 		case GM_LOAD:
 			if (Single) {
+				LoadOptionsClass::Request_List(Session.Type == GAME_NORMAL ? SaveListKind::Campaign : SaveListKind::Skirmish, false);
 				if (LoadOptionsClass().Load()) {
 					return(IDC_LOAD_GAME);
 				}
@@ -362,6 +367,7 @@ int GameMenuClass::Click(int id, int arg, int direction)
 			return(IDC_LOAD_GAME);
 
 		case GM_DELETE:
+			LoadOptionsClass::Request_List(Session.Type == GAME_NORMAL ? SaveListKind::Campaign : SaveListKind::Skirmish, false);
 			LoadOptionsClass().Delete();
 			Refresh();
 			return(-1);
@@ -462,6 +468,20 @@ int Shell_Message_Box(char const * message, char const * b1, char const * b2, ch
 }
 
 
+// Test only (HoloShot): a two-button message box over the holotable while shoot runs, then gone.
+void Shell_Holo_Shot_Prompt(char const * message, void (*shoot)(void *), void * context)
+{
+	std::vector<ChoiceType> choices;
+	choices.push_back({"OK", 0, true});
+	choices.push_back({"CANCEL", 1, true});
+	PromptClass prompt("EVA", "MESSAGE", message, choices, 0, 1);
+	prompt.Begin();
+	prompt.Shot_Frame();
+	shoot(context);
+	prompt.End();
+}
+
+
 /// <summary>
 /// Shows the options menu over a game in progress.
 /// </summary>
@@ -544,6 +564,11 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 				ThumbH(0)
 			{
 				Use_Backdrop(170);
+				// Loading from the holotable menu, which stays up for it, the list is drawn on the holotable
+				// (queue/w2/holopages-2520.md, part 2); in a game the holotable is not presenting.
+				if (Owner->Style == LoadOptionsClass::LOAD && Video_Shell_Presenting()) {
+					Use_Holotable();
+				}
 				for (int index = 0; index < Owner->Files.Count(); index++) {
 					if (Owner->Style != LoadOptionsClass::LOAD || Owner->Files[index]->Valid) {
 						Selected = index;
@@ -554,6 +579,8 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 					Text = Owner->Description != NULL ? Owner->Description : "";
 				}
 			}
+
+			bool On_Holotable(void) const {return(Holo_Page());}
 
 		protected:
 			virtual float Box_Width(void) const override {return(2200.0f);}
@@ -578,6 +605,36 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 
 				float listx = 60.0f;
 				float listy = 70.0f + 40.0f;
+
+				// Campaign saves and the rest are listed apart, one tab each.
+				if (Owner->ListKind != SaveListKind::All) {
+					float const tabw = 440.0f;
+					float const tabh = 76.0f;
+					char const * const names[2] = {"CAMPAIGN", "SKIRMISH"};
+					for (int tab = 0; tab < 2; tab++) {
+						bool const on = Owner->ListKind == Tab_Kind(tab);
+						bool const usable = on || !Owner->ListLocked;
+						bool const hover = usable && !on && Is_Hover(5, tab);
+						float const tx = listx + tab * (tabw + 16.0f);
+						ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
+						if (on) {
+							mark = Shell_Focus(canvas, tx, listy, tabw, tabh);
+						} else {
+							canvas.Fill(tx, listy, tabw, tabh, hover ? SHELL_PANEL2 : SHELL_BLACK, 160);
+						}
+						if (!on) mark.Border = hover ? (Holo_Drawing(canvas) ? SHELL_SOFT : SHELL_WHITE) : SHELL_RULE;
+						Shell_Focus_Frame(canvas, tx, listy, tabw, tabh, 2.0f, mark);
+						unsigned const ink = on ? mark.Ink : (usable ? SHELL_WHITE : SHELL_RULE2);
+						canvas.Text(tx + 28.0f, listy + 22.0f, names[tab], SHELL_FONT_MONO, 26.0f, ink, SHELL_ALIGN_LEFT, 0.14f);
+						char count[16];
+						snprintf(count, sizeof(count), "%d", Owner->ListCounts[tab]);
+						canvas.Text(tx + tabw - 28.0f, listy + 22.0f, count, SHELL_FONT_MONO, 26.0f, on ? mark.Ink : (usable ? SHELL_MUTED : SHELL_RULE2), SHELL_ALIGN_RIGHT);
+						if (usable && !on) {
+							Hit(tx, listy, tabw, tabh, 5, tab);
+						}
+					}
+					listy += tabh + 20.0f;
+				}
 				// The list leaves room on the right for a picture of the selected save.
 				float const thumbw = 696.0f;
 				float listw = w - 120.0f - thumbw - 24.0f;
@@ -597,11 +654,14 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 					float ry = listy + row * rowh;
 					bool selected = index == Selected;
 					bool hover = Is_Hover(2, index);
-					if (selected || hover) {
-						canvas.Fill(listx + 4.0f, ry + 4.0f, listw - 40.0f, rowh - 8.0f, selected ? SHELL_WHITE : SHELL_PANEL2);
+					ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
+					if (selected) {
+						mark = Shell_Focus(canvas, listx + 4.0f, ry + 4.0f, listw - 40.0f, rowh - 8.0f);
+					} else if (hover) {
+						canvas.Fill(listx + 4.0f, ry + 4.0f, listw - 40.0f, rowh - 8.0f, SHELL_PANEL2);
 					}
-					unsigned ink = selected ? SHELL_BLACK : (entry->Valid ? SHELL_WHITE : SHELL_MUTED);
-					unsigned sub = selected ? SHELL_RULE : SHELL_MUTED;
+					unsigned ink = selected ? mark.Ink : (entry->Valid ? SHELL_WHITE : SHELL_MUTED);
+					unsigned sub = selected ? mark.InkSoft : SHELL_MUTED;
 
 					char const * kind = "CAMPAIGN";
 					if (entry->Type == GAME_SKIRMISH) kind = "SKIRMISH";
@@ -623,19 +683,21 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 
 					float right = listx + listw - 60.0f;
 					canvas.Text(right, ry + 24.0f, when, SHELL_FONT_MONO, 24.0f, sub, SHELL_ALIGN_RIGHT);
-					canvas.Text(right - 420.0f, ry + 24.0f, kind, SHELL_FONT_MONO, 22.0f, selected ? SHELL_BLACK : (entry->Type == GAME_NORMAL ? SHELL_AMBER : SHELL_BLUE), SHELL_ALIGN_RIGHT, 0.14f);
+					canvas.Text(right - 420.0f, ry + 24.0f, kind, SHELL_FONT_MONO, 22.0f, selected ? mark.Ink : (entry->Type == GAME_NORMAL ? SHELL_AMBER : SHELL_BLUE), SHELL_ALIGN_RIGHT, 0.14f);
 					// A save from a match that used cheats loads as an unrated match (cheats.h).
 					if (entry->Valid && entry->Unrated) {
 						float const kindw = canvas.Measure(kind, SHELL_FONT_MONO, 22.0f, 0.14f);
-						canvas.Text(right - 420.0f - kindw - 28.0f, ry + 24.0f, "CHEATS " "\xC2\xB7" " UNRATED", SHELL_FONT_MONO, 22.0f, selected ? SHELL_BLACK : SHELL_RED, SHELL_ALIGN_RIGHT, 0.14f);
+						canvas.Text(right - 420.0f - kindw - 28.0f, ry + 24.0f, "CHEATS " "\xC2\xB7" " UNRATED", SHELL_FONT_MONO, 22.0f, selected ? mark.Ink : SHELL_RED, SHELL_ALIGN_RIGHT, 0.14f);
 					}
-					std::string name = Fit(canvas, From_Ansi(entry->Descr).c_str(), SHELL_FONT_BODY, 32.0f, listw - (entry->Unrated ? 1260.0f : 900.0f));
-					canvas.Text(listx + 32.0f, ry + 18.0f, name.c_str(), SHELL_FONT_BODY, 32.0f, ink);
+					Fit_Line(canvas, listx + 32.0f, ry + 18.0f, listw - (entry->Unrated ? 1260.0f : 900.0f), From_Ansi(entry->Descr).c_str(), SHELL_FONT_BODY, 32.0f, ink);
 					Hit(listx + 4.0f, ry + 4.0f, listw - 40.0f, rowh - 8.0f, 2, index);
 				}
 
 				if (count == 0) {
-					canvas.Text(listx + listw / 2.0f, listy + 80.0f, "NO SAVED GAMES", SHELL_FONT_MONO, 26.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
+					char const * empty = "NO SAVED GAMES";
+					if (Owner->ListKind == SaveListKind::Campaign) empty = "NO CAMPAIGN SAVES";
+					if (Owner->ListKind == SaveListKind::Skirmish) empty = "NO SKIRMISH SAVES";
+					canvas.Text(listx + listw / 2.0f, listy + 80.0f, empty, SHELL_FONT_MONO, 26.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.14f);
 				}
 
 				if (count > Rows) {
@@ -728,6 +790,10 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 					Pick(arg);
 					return(-1);
 				}
+				if (id == 5) {
+					Switch_List(Tab_Kind(arg));
+					return(-1);
+				}
 				if (id == 1) {
 					if (arg == 0) return(Act());
 					if (arg == 2) return(Delete_Selected());
@@ -746,6 +812,11 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 						return(0);
 					case VK_RETURN:
 						return(Act());
+					case VK_TAB:
+						if (Owner->ListKind != SaveListKind::All) {
+							Switch_List(Owner->ListKind == SaveListKind::Campaign ? SaveListKind::Skirmish : SaveListKind::Campaign);
+						}
+						return(-1);
 					case VK_UP:
 						Pick(std::max(0, Selected - 1));
 						Keep_Visible();
@@ -773,6 +844,44 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 			}
 
 		private:
+			static SaveListKind Tab_Kind(int tab)
+			{
+				return(tab == 0 ? SaveListKind::Campaign : SaveListKind::Skirmish);
+			}
+
+			// Shows the other kind of save, unless the menu was opened on one kind alone.
+			void Switch_List(SaveListKind kind)
+			{
+				if (Owner->ListLocked || Owner->ListKind == SaveListKind::All || kind == Owner->ListKind) {
+					return;
+				}
+				Owner->ListKind = kind;
+				Owner->Fill_List(NULL);
+				Selected = 0;
+				for (int index = 0; index < Owner->Files.Count(); index++) {
+					if (Owner->Style != LoadOptionsClass::LOAD || Owner->Files[index]->Valid) {
+						Selected = index;
+						break;
+					}
+				}
+				Scroll = 0;
+				ThumbFile.clear();
+				ThumbPixels.clear();
+				ThumbW = 0;
+				ThumbH = 0;
+				if (Owner->Style == LoadOptionsClass::SAVE) {
+					Pick(Selected);
+				}
+				Dirty = true;
+			}
+
+			// A save taken off the list comes off its tab's count too.
+			void Count_Removed(FileEntryClass const * entry)
+			{
+				int & count = Owner->ListCounts[entry->Type == GAME_NORMAL ? 0 : 1];
+				count = std::max(0, count - 1);
+			}
+
 			void Keep_Visible(void)
 			{
 				if (Selected < Scroll) Scroll = Selected;
@@ -843,6 +952,7 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 				if (!Owner->Delete_File(entry->Filename)) {
 					return(-1);
 				}
+				Count_Removed(entry);
 				delete entry;
 				Owner->Files.Delete_Index(Selected);
 				ThumbFile.clear();
@@ -881,6 +991,11 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 						if (!entry->Valid) return(-1);
 						if (entry->Num != -1) {
 							Init_Campaigns();
+						}
+						// On the holotable the list's frame goes to the 16-bit surface before the game loads; a load
+						// that fails says so there, and the list takes the holotable back.
+						if (Holo_Page()) {
+							Shell_Holo_Hand_Over();
 						}
 						if (!Owner->Load_File(entry->Filename)) {
 							WWMessageBox().Process(TXT_ERROR_LOADING_GAME, TXT_OK, TXT_NONE, TXT_NONE);
@@ -924,12 +1039,13 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 							return(-1);
 						}
 						Owner->Delete_File(entry->Filename);
+						Count_Removed(entry);
 						delete entry;
 						Owner->Files.Delete_Index(Selected);
-						if (Owner->Files.Count() == 0) {
+						if (Owner->Files.Count() == 0 && Owner->ListCounts[0] + Owner->ListCounts[1] == 0) {
 							return(1);
 						}
-						Selected = std::min(Selected, Owner->Files.Count() - 1);
+						Selected = std::clamp(Selected, 0, std::max(0, Owner->Files.Count() - 1));
 						return(-1);
 					}
 
@@ -951,7 +1067,67 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 			int ThumbH;
 	};
 
+	/*
+	 * Single-player saves are listed as two lists, the campaign's and the rest; a network match's
+	 * numbered saves are one list. The list opens on the one asked for, on the kind being played
+	 * when saving, or else on the kind of the newest save.
+	 */
+	SaveListKind const asked = RequestedKind;
+	bool const locked = RequestedLocked;
+	RequestedKind = SaveListKind::All;
+	RequestedLocked = false;
+	ListKind = SaveListKind::All;
+	ListLocked = false;
+	Fill_List(NULL);
+	if (_stricmp(Extension, "SAV") == 0) {
+		bool have_newest = false;
+		bool newest_campaign = false;
+		for (int index = 0; index < Files.Count(); index++) {
+			if (Files[index]->Valid) {
+				have_newest = true;
+				newest_campaign = Files[index]->Type == GAME_NORMAL;
+				break;
+			}
+		}
+		ListKind = Save_List_Opening(asked, Style == SAVE, Session.Type == GAME_NORMAL, have_newest, newest_campaign);
+		ListLocked = locked || Style == SAVE;
+		Fill_List(NULL);
+	}
+
+	if (ShotFolder != NULL) {
+		char const * style = Style == SAVE ? "save" : (Style == WWDELETE ? "delete" : "load");
+		char path[MAX_PATH];
+		{
+			FileScreenClass screen(this);
+			snprintf(path, sizeof(path), "%s/saves_%s%s.bmp", ShotFolder, style, ListLocked ? "_locked" : "");
+			screen.Snapshot(path, 1920, 1080);
+		}
+		for (int tab = 0; tab < 2 && ListKind != SaveListKind::All && !ListLocked; tab++) {
+			ListKind = tab == 0 ? SaveListKind::Campaign : SaveListKind::Skirmish;
+			Fill_List(NULL);
+			FileScreenClass screen(this);
+			snprintf(path, sizeof(path), "%s/saves_%s_%s.bmp", ShotFolder, style, tab == 0 ? "campaign" : "skirmish");
+			screen.Snapshot(path, 1920, 1080);
+		}
+		Clear_List();
+		ListKind = SaveListKind::All;
+		result = false;
+		return(true);
+	}
+
+	if (HoloShotFolder != NULL) {
+		FileScreenClass screen(this);
+		screen.Holo_Shot_Page(HoloShotFolder, "load", HoloShotScheme, [](ShellScreenClass & shown, void *) {
+			shown.Shot_Key(VK_TAB);
+		}, nullptr, "tab");
+		Clear_List();
+		ListKind = SaveListKind::All;
+		result = false;
+		return(true);
+	}
+
 	if (Style == SAVE && Disk_Space_Available() < MinSpaceRequired) {
+		Clear_List();
 		WWMessageBox().Process(TXT_DISKFULL, TXT_OK, TXT_NONE, TXT_NONE);
 		result = false;
 		return(true);
@@ -959,14 +1135,22 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 
 	FullDisplayGuard display;
 	if (!Shell_Menu_Available()) {
+		// The dialog that stands in lists every save.
+		Clear_List();
+		ListKind = SaveListKind::All;
 		return(false);
 	}
 
-	Fill_List(NULL);
 	int outcome = 0;
+	bool holo = false;
 	{
 		FileScreenClass screen(this);
+		holo = screen.On_Holotable();
 		outcome = screen.Run();
+	}
+	// A game loaded from the list on the holotable: the holotable's GPU layers go, as for any game started from the menu.
+	if (holo && outcome == 1) {
+		Shell_Holo_Release();
 	}
 	Clear_List();
 	display.Keep = outcome == 1 && Style == LOAD;
@@ -974,6 +1158,37 @@ bool LoadOptionsClass::Native_Dialog(bool & result)
 	State = outcome == 1 ? STATE_OK : STATE_CLOSE;
 	result = outcome == 1;
 	return(true);
+}
+
+
+void LoadOptionsClass::Shoot_Lists(char const * folder)
+{
+	if (folder == NULL || folder[0] == '\0') {
+		return;
+	}
+	LoadOptionsClass list;
+	list.Style = LOAD;
+	list.ShotFolder = folder;
+	bool result = false;
+	list.Native_Dialog(result);
+
+	// As the campaign page opens it.
+	LoadOptionsClass campaign;
+	campaign.Style = LOAD;
+	campaign.ShotFolder = folder;
+	Request_List(SaveListKind::Campaign, true);
+	campaign.Native_Dialog(result);
+}
+
+
+void LoadOptionsClass::Holo_Shoot(char const * folder, char const * scheme)
+{
+	LoadOptionsClass list;
+	list.Style = LOAD;
+	list.HoloShotFolder = folder;
+	list.HoloShotScheme = scheme;
+	bool result = false;
+	list.Native_Dialog(result);
 }
 
 
@@ -1055,7 +1270,12 @@ void VersionDialogClass::Render(ShellCanvasClass & canvas)
 	for (size_t i = 0; i < Entries.size(); i++) {
 		EntryType const & e = Entries[i];
 		canvas.Text(64.0f, y + 24.0f, e.Key.c_str(), SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.14f);
-		canvas.Text(340.0f, y + 20.0f, e.Value.c_str(), SHELL_FONT_BODY, 32.0f, i == 0 ? SHELL_AMBER : SHELL_WHITE);
+		if (Holo_Drawing(canvas)) {
+			// Over the holotable a value is never cut or run past the box: it shrinks, then scrolls.
+			Fit_Line(canvas, 340.0f, y + 20.0f, WIDTH - 64.0f - 340.0f, e.Value.c_str(), SHELL_FONT_BODY, 32.0f, i == 0 ? SHELL_AMBER : SHELL_WHITE);
+		} else {
+			canvas.Text(340.0f, y + 20.0f, e.Value.c_str(), SHELL_FONT_BODY, 32.0f, i == 0 ? SHELL_AMBER : SHELL_WHITE);
+		}
 		canvas.Fill(64.0f, y + 92.0f, WIDTH - 128.0f, 2.0f, 0x15181C);
 		y += 94.0f;
 	}
@@ -1120,4 +1340,22 @@ void Shell_Version_Dialog(void)
 	}
 	VersionDialogClass dialog;
 	dialog.Run();
+}
+
+
+void Shell_Version_Holo_Shoot(void (*shoot)(void *, char const *), void * context)
+{
+	if (!Shell_Menu_Available()) return;
+	VersionDialogClass dialog;
+	dialog.Begin();
+	dialog.Shot_Modal_Frame();
+	shoot(context, "open");
+	dialog.End();
+	// The same box drawn flat (the holotable off), as it always was.
+	char const * const folder = Holo_Shot_Folder();
+	if (folder != nullptr) {
+		char path[MAX_PATH];
+		snprintf(path, sizeof(path), "%s/p2_version_%s_flat_1920x1080.bmp", folder, HoloShellClass::Get().Scheme_Nod() ? "nod" : "gdi");
+		dialog.Snapshot(path, 1920, 1080);
+	}
 }

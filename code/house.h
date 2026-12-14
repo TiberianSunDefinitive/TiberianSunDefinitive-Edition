@@ -580,6 +580,7 @@ class HouseClass : public AbstractClass
 		*/
 		Coord Center;			// Center of the base.
 		int SpawnWaypoint;		// starting waypoint this house was placed at; -1 = never placed
+		int AISeat;				// AISeat::NEW or AISeat::CLASSIC (aiseat.h): which computer plays this house.
 		int Radius;				// Average building distance from center (leptons).
 		struct {
 			int AirDefense;
@@ -935,6 +936,10 @@ class HouseClass : public AbstractClass
 		void Production_Status_Changed(void) {IsRecalcNeeded = true;}
 
 		int Can_Build(ObjectTypeClass const * type, bool illegal, bool nofactory) const;
+		bool AI_Can_Produce(TechnoTypeClass const * type, bool include_in_progress = false) const;
+		bool Prerequisites_Met(TechnoTypeClass const * type) const;
+		bool Keeps_Prerequisites(TechnoTypeClass const * type) const;
+		void Revoke_Lost_Prerequisites(void);
 		FactoryClass * Factory_Producing_This(ObjectTypeClass const * object) const;
 
 		TechnoTypeClass const * Suggest_New_Object(RTTIType objectype, bool kennel=false) const;
@@ -1083,6 +1088,12 @@ class HouseClass : public AbstractClass
 		///void Tally_Score(void); // Moved to MPScore
 
 		friend class MapEditClass;
+
+		/*
+		**	The frames left before the next team pick, and a pick now (stage 3 attacks, aiattackctl.cpp).
+		*/
+		int Team_Time_Left(void) const { return((int)TeamTime); }
+		void Team_Time_Now(void) { TeamTime = 0; }
 
 	private:
 		void Silo_Redraw_Check(int oldtib, int oldcap);

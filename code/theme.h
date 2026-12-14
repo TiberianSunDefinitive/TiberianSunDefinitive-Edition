@@ -57,7 +57,7 @@ struct ThemeControl {
 	int Channels;			// 1 = mono, 2 = stereo, 0 = unknown.
 	int FailCount;			// Consecutive failures to start this score.
 	int Owner;				// What houses are allowed to play this theme (bit field)?
-	bool ExactLength;		// Was Duration read from the audio file itself (so it can be trusted)?
+	bool ExactLength;		// Was Duration read from a WAV header? AUD headers set Duration too but leave this false, so only WAV scores crossfade.
 };
 
 class ThemeClass
@@ -106,6 +106,9 @@ class ThemeClass
 		bool SuspendHold;
 		bool LowPowerHold;
 		float SuspendFraction;			// How far through the score it was (0 - 1).
+		int SuspendLevel;				// Volume it was fading in from, or -1 when it was at the score volume.
+		int SuspendFadeTicks;			// Ticks of that fade still to run.
+		bool Suspend_Current(char const * why);
 		bool Crossfade_Due(void) const;
 
 		// A front-end screen's score plays again whenever it ends, shuffle or not.

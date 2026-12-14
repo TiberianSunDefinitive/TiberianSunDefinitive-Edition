@@ -13,8 +13,13 @@
 
 #pragma once
 
+#include <cstddef>
+
 bool Receive_Remote_File ( char *file_name, unsigned int file_length, unsigned int crc);
 bool Send_Remote_File ( char const *file_name, bool send_to_all, bool show_progress );
 bool Get_Scenario_File_From_Host(char *return_name);
 bool Find_Local_Scenario (char *filename, unsigned int length, char *digest, bool official);
-bool Get_File_From_Host(char *return_name, bool show_progress);
+bool Get_File_From_Host(char *return_name, size_t return_size, bool show_progress);
+
+// Writes the digest of a map file's whole content (mapdigest.h) for a map that has no [Digest].
+bool Scenario_File_Digest(char const * filename, char * out, size_t size);

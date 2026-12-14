@@ -13,6 +13,7 @@
 
 #include "bgfxbackend.h"
 #include "ini.h"
+#include "worldfilter.h"
 
 #include <algorithm>
 
@@ -46,7 +47,7 @@ DevLookInfo const LookInfo[DEVLOOK_COUNT] = {
 	{"DamageEffects", "Damage, blood and repair"},
 	{"Flames", "Shader flames"},
 	{"BurrowDirt", "Burrowing earth"},
-	{"StructureEffects", "Radar dishes and Firestorm generator"},
+	{"StructureEffects", "Structure effects"},
 	{"Daylight", "Time of day look"},
 	{"Haze", "Fog and haze"},
 	{"IonStorm", "Ion storm interference"},
@@ -82,6 +83,10 @@ void DevOptionsType::Load(INIClass const & ini)
 	InfantryAnimLogFrames = std::clamp(ini.Get_Int(SECTION, "InfantryAnimLogFrames", 300), 30, 100000);
 	HtolDemo = ini.Get_Bool(SECTION, "HtolDemo", false);
 	NetBenchProfile = std::clamp(ini.Get_Int(SECTION, "NetBenchProfile", 0), 0, 6);
+	char scaler[32] = {};
+	ini.Get_String(SECTION, "WorldScaler", WorldFilter::Name(WorldFilter::SCALER_NONE), scaler, sizeof(scaler));
+	WorldScaler = WorldFilter::From_Name(scaler, WorldFilter::SCALER_NONE);
+	WorldSharpen = WorldFilter::Clamp_Sharpen(ini.Get_Int(SECTION, "WorldSharpen", 0));
 	for (int group = 0; group < DEVLOOK_COUNT; group++) {
 		Look[group] = std::clamp(static_cast<float>(ini.Get_Float(SECTION, LookInfo[group].Key, 1.0)), 0.0f, DEVLOOK_MAX);
 	}
@@ -103,6 +108,8 @@ void DevOptionsType::Save(INIClass & ini) const
 	ini.Put_Int(SECTION, "InfantryAnimLogFrames", InfantryAnimLogFrames);
 	ini.Put_Bool(SECTION, "HtolDemo", HtolDemo);
 	ini.Put_Int(SECTION, "NetBenchProfile", std::clamp(NetBenchProfile, 0, 6));
+	ini.Put_String(SECTION, "WorldScaler", WorldFilter::Name(WorldScaler));
+	ini.Put_Int(SECTION, "WorldSharpen", WorldFilter::Clamp_Sharpen(WorldSharpen));
 	for (int group = 0; group < DEVLOOK_COUNT; group++) {
 		ini.Put_Float(SECTION, LookInfo[group].Key, Look[group]);
 	}

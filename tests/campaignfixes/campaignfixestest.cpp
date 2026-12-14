@@ -130,12 +130,15 @@ int main(void)
 		Check(visited == ids, "deleting both current tag (2) and earlier tag (0) decrements index cleanly with zero skip");
 	}
 
-	// 3. Item 21a + Item 6: Campaign gate for Options.CheatFlags, ScenarioInit reveal guard, and Spares capture immunity.
-	auto should_apply_skirmish_cheats = [](int session_type, bool session_refused) {
-		return(!session_refused && session_type != 0 /* GAME_NORMAL */);
+	// 3. Item 21a + Item 6: Options.CheatFlags single-player gate (GAME_NORMAL / GAME_SKIRMISH), ScenarioInit reveal guard, and Spares capture immunity.
+	auto should_apply_options_cheats = [](int session_type, bool session_refused) {
+		bool const single_player = (session_type == 0 /* GAME_NORMAL */ || session_type == 5 /* GAME_SKIRMISH */);
+		return(!session_refused && single_player);
 	};
-	Check(!should_apply_skirmish_cheats(0, false) && should_apply_skirmish_cheats(5, false),
-		"skirmish Options.CheatFlags never auto-apply in campaign (GAME_NORMAL)");
+	Check(should_apply_options_cheats(0, false) && should_apply_options_cheats(5, false)
+		&& !should_apply_options_cheats(3, false) && !should_apply_options_cheats(4, false)
+		&& !should_apply_options_cheats(0, true) && !should_apply_options_cheats(5, true),
+		"Options.CheatFlags apply in single-player campaign/skirmish when allowed and stay blocked in MP or refused sessions");
 
 	auto can_capture_or_sabotage = [](bool is_spared) { return(!is_spared); };
 	Check(!can_capture_or_sabotage(true) && can_capture_or_sabotage(false),

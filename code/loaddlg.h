@@ -32,11 +32,13 @@
 
 #include "session.h"
 
+#include "autosave.h"
 #include "house.hh"
 #include "opents_version.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 template<class T> class DynamicVectorClass;
 
@@ -90,11 +92,32 @@ class LoadOptionsClass
 
 		void Pick_Filename(char * file_name);
 		bool Files_Present(void);
+		bool Files_Present(SaveListKind kind);
+		// How many saves of one kind there are, and when the newest of them was written.
+		int Count_Files(SaveListKind kind, FILETIME * newest);
+
+		/*
+		 * The list the next save, load or delete menu opens on, for a caller that knows which it
+		 * wants; a locked list cannot be switched to the other. Without a request the menu opens
+		 * on the kind of the newest save.
+		 */
+		static void Request_List(SaveListKind kind, bool locked);
+		// The next Load() loads the newest save at once and shows the list only if that fails (the
+		// holotable menu's "load latest").
+		static void Request_Latest(void) {RequestedLatest = true;}
+		// The newest save of a kind: its file name and description, false with none.
+		bool Newest_File(SaveListKind kind, std::string & file, std::string & description);
 
 		virtual bool Load_File(const char * file_name);
 		virtual bool Save_File(const char * file_name, const char * descr);
 		virtual bool Delete_File(const char * file_name);
 		virtual bool Read_File(FileEntryClass * entry, WIN32_FIND_DATAA * ff);
+
+		// Test only (-SHELLSHOT=): draws the load list as the main menu opens it into BMPs in the folder.
+		static void Shoot_Lists(char const * folder);
+		// Test only (HoloShot, HoloShotSet=p2b; queue/w2/holopages-2520.md, part 2): the load list as the menu opens it,
+		// on the holotable (stills p2_load_<scheme>_open and _tab).
+		static void Holo_Shoot(char const * folder, char const * scheme);
 
 	protected:
 		/*
@@ -147,6 +170,24 @@ class LoadOptionsClass
 		 * leave an unusable file behind, so the room is checked for up front.
 		 */
 		unsigned int MinSpaceRequired;
+
+		// Test only: the folder Native_Dialog draws into instead of running, or NULL.
+		char const * ShotFolder = NULL;
+		// Test only: the folder and scheme Native_Dialog shoots the list on the holotable for, or NULL.
+		char const * HoloShotFolder = NULL;
+		char const * HoloShotScheme = NULL;
+
+		/*
+		 * The kind of save the list holds, whether the player may switch it, and how many saves
+		 * of each kind (campaign first) the last Fill_List found.
+		 */
+		SaveListKind ListKind = SaveListKind::All;
+		bool ListLocked = false;
+		int ListCounts[2] = {0, 0};
+
+		static SaveListKind RequestedKind;
+		static bool RequestedLocked;
+		static bool RequestedLatest;
 
 	public:
 		/*

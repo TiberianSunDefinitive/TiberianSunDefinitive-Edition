@@ -8,7 +8,7 @@ touching `[VoiceSets]` 1..105, `[Conversations]`, `[Profiles]`, `[User_*]`, or
 any file referenced by `assignments.json`.
 
 Run with the OmniVoice venv python (numpy, scipy, soundfile):
-  C:/Westwood/SUN-dev/work/Reference/OmniVoice/.venv/Scripts/python.exe -I sync_acoustic_chatter_groups.py
+  F:/SUN-DEV/work/Reference/OmniVoice/.venv/Scripts/python.exe -I sync_acoustic_chatter_groups.py
 """
 import argparse
 from collections import OrderedDict

@@ -88,6 +88,14 @@ namespace DamageFxLook {
 	static constexpr int MULTI_STAGGER = 2;				// ... this many game frames apart.
 	static constexpr int METAL_REACH = 96;				// A vehicle or structure this near keeps the sprite (a hit on metal).
 	static constexpr int GROUND_LIFT = 48;				// Higher above the ground than this keeps the sprite.
+	// Ricochets off metal (vehicles, structures, bridges): spark streaks, their life in game frames and the flash.
+	static constexpr int RICOCHET_SPARKS = 4;
+	static constexpr float RICOCHET_LIFE = 7.0f;
+	static constexpr float RICOCHET_FLASH_PX = 3.8f;
+	// A structure struck throws a few more, longer-lived sparks and a larger flash.
+	static constexpr int RICOCHET_SPARKS_BUILDING = 7;
+	static constexpr float RICOCHET_LIFE_BUILDING = 8.5f;
+	static constexpr float RICOCHET_FLASH_PX_BUILDING = 4.8f;
 	// Bridges struck.
 	static constexpr int BRIDGE_HITS = 128;
 	static constexpr float BRIDGE_LIFE_S = 3.0f;

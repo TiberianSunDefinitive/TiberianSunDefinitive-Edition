@@ -23,7 +23,7 @@ The Audio page of the options screen holds the sound levels, the effects mix, th
 
 ## Ambient layer
 
-With Ambient sounds on, the terrain the player has uncovered makes quiet positional sound: water at shores, rivers, open water and water caves, waterfalls, Tiberium fields, veins, blossom trees and flora, swamp goop, crystal and blue mold ground, day/night tree groves, snow-theater ice sheets and desert sand expanses. When zoomed in past `1.1x`, Tiberium fields add Geiger scintillation, swamp and mold add toxic chemical radiation, and long daytime shores add coastal gulls. Nothing is heard from under the shroud. The **Environment** slider (`AmbientEnvironment`, 0.5 without the key) sets its level, and the `Env*` keys in `[Ambience]` of `SPATIAL.INI` tune the voice counts, levels and grid.
+**Ambient sounds** (`IsAmbient`) is on by default. With Ambient sounds on, the terrain the player has uncovered makes quiet positional sound: water at shores, rivers, open water and water caves, waterfalls, Tiberium fields, veins, blossom trees and flora, swamp goop, crystal and blue mold ground, day/night tree groves, snow-theater ice sheets and desert sand expanses. When zoomed in past `1.1x`, Tiberium fields add Geiger scintillation, swamp and mold add toxic chemical radiation, and long daytime shores add coastal gulls. Nothing is heard from under the shroud. The **Environment** slider (`AmbientEnvironment`, 0.75 without the key) sets its level, and the `Env*` keys in `[Ambience]` of `SPATIAL.INI` tune the voice counts, levels and grid.
 
 ## Ion storm interference
 
@@ -31,4 +31,4 @@ While an ion storm rages, unit voices, unit chatter, EVA and the music are heard
 
 ## Money counter and music
 
-The **Income tick** slider (`EffectsIncome`, 100 percent without the key) scales the sound the money counter makes when credits go up or down, in steps of 5 percent; 0 silences it. The music player has a shuffle button and a repeat button beside its transport controls. Repeat cycles through all tracks (the default), one track and off; with repeat off the music stops after the last track of the playlist. Both settings are kept as `IsScoreShuffle` and `ScoreRepeatMode` (0 off, 1 all tracks, 2 one track).
+The **Income tick** slider (`EffectsIncome`, 40 percent without the key) scales the sound the money counter makes when credits go up or down, in steps of 5 percent; 0 silences it. The music player has a shuffle button and a repeat button beside its transport controls. Repeat cycles through all tracks (the default), one track and off; with repeat off the music stops after the last track of the playlist. Both settings are kept as `IsScoreShuffle` and `ScoreRepeatMode` (0 off, 1 all tracks, 2 one track).

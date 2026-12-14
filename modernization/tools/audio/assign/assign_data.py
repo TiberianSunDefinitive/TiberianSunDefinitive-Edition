@@ -16,7 +16,7 @@ try:
 except ImportError:
     _SUN_MEDIA = _sun_os.environ.get("SUN_MEDIA_DIR", "C:/Westwood/SUN-work")
     _SUN_GAME = _sun_os.environ.get("SUN_GAME_DIR", "C:/Westwood/SUN")
-    _SUN_DEV = _sun_os.environ.get("SUN_DEV_DIR", "C:/Westwood/SUN-dev")
+    _SUN_DEV = _sun_os.environ.get("SUN_DEV_DIR", "F:/SUN-DEV")
     _SUN_WORK = _sun_os.environ.get("SUN_WORK_DIR", "C:/Westwood/SUN-work")
     _SUN_DIST = _sun_os.environ.get("SUN_DIST_DIR", "C:/Westwood/SUN-dist")
 

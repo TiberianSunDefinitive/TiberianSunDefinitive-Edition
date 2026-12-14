@@ -2,11 +2,14 @@
 graph for the World Domination Tour's 60 original territories.
 
 Sources: the territory names and map positions from the original WDTMAP.INI, and the
-adjacency measured from the original click maps (see wdt_adjacency.py). Everything
-else here (which profile a territory gets, its biome, its seed) is new design data;
-the Westwood Online server that held the real per-territory settings is gone.
+adjacency measured from the original click maps (see wdt_adjacency.py). East Asia, the
+Red Alert 2 tour's third theatre, has no click map in the game files: its names come from
+snap_wdt_map.py (the C&C wiki's list) and its positions and adjacency from its outlines
+in WDTMAP_V2.TXT. Everything else here (which profile a territory gets, its biome, its
+seed) is new design data; the Westwood Online server that held the real per-territory
+settings is gone.
 
-Usage: python gen_wdtrules.py <work_wdt dir> <out WDTRULES.INI> [more out paths]
+Usage: python gen_wdtrules.py <work_wdt dir> <WDTMAP_V2.TXT> <out WDTRULES.INI> [more out paths]
 """
 import sys, os, re, collections
 import numpy as np
@@ -68,11 +71,56 @@ CONTINENTS = collections.OrderedDict([
                  'RULE_MUTATED_HAZARD': (10, 11, 18), 'RULE_LOWTECH_RECON': (0, 2, 4, 5, 12, 27, 28)},
         biome={'Desert': (25, 26, 27, 28, 29), 'Tundra': (2, 3, 4, 9), 'Taiga': (8, 10, 15, 20)},
         coast=(0, 1, 5, 9, 12, 14, 16, 17, 19, 21, 22, 23, 24, 27))),
+    # East is GDI ground (Japan, Korea, the coast), the interior and the plateau Nod's.
+    ('Asia', dict(id=3, geo=True, axis=(-1.0, 0.0),
+        capital=(7, 10),
+        profile={'RULE_STRIKE_FORCE_NO_MCV': (6, 12, 25, 28), 'RULE_ION_BLACKOUT': (13, 17, 21, 26),
+                 'RULE_MUTATED_HAZARD': (1, 11, 23), 'RULE_LOWTECH_RECON': (0, 2, 3, 9, 15, 27, 29)},
+        biome={'Desert': (0, 1, 2), 'Tundra': (9, 10, 11), 'Taiga': (3, 4)},
+        coast=(5, 6, 7, 8, 16, 18, 19, 23, 24, 25, 26, 27, 28))),
 ])
+
+GEO_TOUCH_KM = 30.0     # outlines this close are neighbours
+GEO_SEA_KM = 400.0      # an island theatre's nearest outlines across the sea, up to this far
+ISLANDS = (6, 7, 8, 25, 27, 28)   # East Asia territories reached by sea (Korea counts: its land link is Liaoning only)
+
+
+def geo_neighbours(geo_path):
+    """Adjacency and reticle positions of the East Asia territories, from their outlines."""
+    import math
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'territories'))
+    import tcommon  # noqa: F401  (TERRITORY_PYLIB)
+    from shapely.geometry import Polygon
+    shapes = {}
+    centre = {}
+    for ln in open(geo_path):
+        w = ln.split()
+        if not w or w[0].startswith('#') or w[1] != 'Asia':
+            continue
+        t = int(w[2])
+        if w[0] == 'territory':
+            centre[t] = (float(w[3]), float(w[4]))
+        else:
+            v = [float(x) for x in w[3:]]
+            p = Polygon([(v[i + 1], v[i]) for i in range(0, len(v), 2)]).buffer(0)
+            shapes[t] = p if t not in shapes else shapes[t].symmetric_difference(p)
+    km = 111.32 * math.cos(math.radians(35.0))
+    dist = {(a, b): shapes[a].distance(shapes[b]) * km for a in range(30) for b in range(30) if a != b}
+    adj = {t: [u for u in range(30) if u != t and dist[(t, u)] <= GEO_TOUCH_KM] for t in range(30)}
+    for t in ISLANDS:
+        near = sorted((dist[(t, u)], u) for u in range(30) if u != t)
+        for d, u in near[:3]:
+            if d <= GEO_SEA_KM and u not in adj[t]:
+                adj[t].append(u)
+                adj[u].append(t)
+    for t in adj:
+        adj[t] = sorted(set(adj[t]))
+    return adj, centre
+
 
 TIMES = ('Afternoon', 'Morning', 'Dusk')
 
-def build(root):
+def build(root, geo_path):
     wmap = read_ini(os.path.join(root, 'WDT.MIX__WDTMAP.INI'))
     out = []
     w = out.append
@@ -119,9 +167,17 @@ def build(root):
 
     report = []
     for name, c in CONTINENTS.items():
-        px = load(os.path.join(root, c['click']))
-        adj, dist = neighbours(px, GAP)
-        targets = [tuple(int(v) for v in wmap['%s%02d' % (name, t)]['Target'].split(',')) for t in range(30)]
+        if c.get('geo'):
+            from snap_wdt_map import ASIA
+            adj, centre = geo_neighbours(geo_path)
+            # Longitude right and latitude up, as the click maps' x right and y down.
+            targets = [(centre[t][1], -centre[t][0]) for t in range(30)]
+            names = [n for n, _ in ASIA]
+        else:
+            px = load(os.path.join(root, c['click']))
+            adj, dist = neighbours(px, GAP)
+            targets = [tuple(int(v) for v in wmap['%s%02d' % (name, t)]['Target'].split(',')) for t in range(30)]
+            names = [wmap['%s%02d' % (name, t)]['Name'] for t in range(30)]
         proj = [c['axis'][0] * x + c['axis'][1] * y for x, y in targets]
         order = sorted(range(30), key=lambda t: proj[t])
         side = {}
@@ -145,7 +201,7 @@ def build(root):
         w('; ----------------------------------------------------------------------------')
         for t in range(30):
             sec = '%s%02d' % (name, t)
-            tname = wmap[sec]['Name']
+            tname = names[t]
             prof = 'RULE_BORDER_SKIRMISH'
             for pn, members in c['profile'].items():
                 if t in members: prof = pn
@@ -187,8 +243,8 @@ def build(root):
     return '\r\n'.join(out) + '\r\n', report
 
 if __name__ == '__main__':
-    text, report = build(sys.argv[1])
-    for path in sys.argv[2:]:
+    text, report = build(sys.argv[1], sys.argv[2])
+    for path in sys.argv[3:]:
         open(path, 'wb').write(text.encode('latin-1'))
         print('wrote', path, len(text))
     for name in CONTINENTS:

@@ -51,15 +51,18 @@ void AccessOptionsType::Load(INIClass const & ini)
 	text = ini.Get_String(SECTION, "HealthBars", "Default");
 	HealthBars = Same(text, "All") ? ACCESS_BARS_ALL : (Same(text, "Damaged") ? ACCESS_BARS_DAMAGED : ACCESS_BARS_DEFAULT);
 
-	std::string colour = ini.Get_String("Options", "HudColour", "House");
-	text = ini.Get_String(SECTION, "HudColour", colour.c_str());
-	HudFactionColour = Same(text, "Faction");
+	// HUD colours (queue/w2/hudrefresh-2530-r2.md H4): Side by default, House for the house-colour accent. Older builds
+	// wrote HudColour=House whether or not it was chosen, so that key cannot tell a choice and is not read.
+	text = ini.Get_String(SECTION, "HudColours", "Side");
+	HudHouseColour = Same(text, "House");
 
 	bool const legacy_keys = ini.Get_Bool("Options", "HudGridKeys", true);
 	HudGridKeys = ini.Get_Bool(SECTION, "HudGridKeys", legacy_keys);
 	text = ini.Get_String(SECTION, "HudClock", "Match");
 	HudClock = Same(text, "GameClock") ? ClockFace::MODE_TIME_OF_DAY : ClockFace::MODE_MATCH;
 	HouseLogos = ini.Get_Bool(SECTION, "HouseLogos", true);
+	int const popup_percent = ini.Get_Int(SECTION, "HudPopupBackground", 75);
+	HudPopupBackground = std::clamp(popup_percent, 0, 100);
 
 	CutsceneCaptions = ini.Get_Bool(SECTION, "CutsceneCaptions", true);
 	AnnouncerCaptions = ini.Get_Bool(SECTION, "AnnouncerCaptions", false);
@@ -119,10 +122,11 @@ void AccessOptionsType::Save(INIClass & ini) const
 		bars = "Damaged";
 	}
 	ini.Put_String(SECTION, "HealthBars", bars);
-	ini.Put_String(SECTION, "HudColour", HudFactionColour ? "Faction" : "House");
+	ini.Put_String(SECTION, "HudColours", HudHouseColour ? "House" : "Side");
 	ini.Put_Bool(SECTION, "HudGridKeys", HudGridKeys);
 	ini.Put_String(SECTION, "HudClock", ClockFace::Clamp(HudClock) == ClockFace::MODE_TIME_OF_DAY ? "GameClock" : "Match");
 	ini.Put_Bool(SECTION, "HouseLogos", HouseLogos);
+	ini.Put_Int(SECTION, "HudPopupBackground", HudPopupBackground);
 
 	static char const * const sizes[] = {"Small", "Medium", "Large", "XLarge"};
 	ini.Put_Bool(SECTION, "CutsceneCaptions", CutsceneCaptions);

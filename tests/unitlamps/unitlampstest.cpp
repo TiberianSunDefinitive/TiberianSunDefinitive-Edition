@@ -34,7 +34,7 @@ void Check(bool condition, char const * what)
 
 int main()
 {
-	// table_no_tail, infantry, legged_locomotor, sprite_art, non_vehicle
+	// table_no_tail, infantry, legged_locomotor, sprite_art, non_vehicle[, hover_locomotor]
 	Check(UnitLamps::Has_Taillights(false, false, false, false, false), "a tracked voxel hull has tail lamps");
 	Check(!UnitLamps::Has_Taillights(true, false, false, false, false), "a hull the table rules out has none");
 	Check(!UnitLamps::Has_Taillights(false, false, true, false, false), "a Mech locomotor walker has none (Titan, Mammoth Mk. II)");
@@ -44,6 +44,8 @@ int main()
 	Check(!UnitLamps::Has_Taillights(false, false, false, true, false), "a sprite creature has none (visceroid)");
 	Check(!UnitLamps::Has_Taillights(false, true, false, false, false), "infantry has none");
 	Check(!UnitLamps::Has_Taillights(false, true, true, false, false), "jumpjet infantry has none");
+	Check(!UnitLamps::Has_Taillights(false, false, false, false, false, true), "a Hover locomotor hull has none (Hover MLRS, limpet)");
+	Check(UnitLamps::Has_Taillights(false, false, false, false, false, false), "a wheeled or tracked hull keeps them");
 
 	// digger, underground layer, height above ground, surfacing
 	Check(UnitLamps::On_Surface(false, false, 0, false), "a vehicle on the ground shows its lamps");

@@ -2928,7 +2928,7 @@ bool SidebarClass::StripClass::Recalc(void)
 		TechnoTypeClass const * tech = Fetch_Techno_Type(Buildables[index].BuildableType, Buildables[index].BuildableID);
 		if (tech != NULL) {
 			BuildingClass const * who = tech->Who_Can_Build_Me(true, false, false, PlayerPtr);
-			ok = who != NULL && who->House->Can_Build(tech, true, true);
+			ok = who != NULL && who->House->Can_Build(tech, true, true) && PlayerPtr->Keeps_Prerequisites(tech);
 		} else {
 			if ((unsigned)Buildables[index].BuildableID < (unsigned)PlayerPtr->SuperWeapon.Count()) {
 				ok = PlayerPtr->SuperWeapon[Buildables[index].BuildableID]->Is_Present();

@@ -80,6 +80,7 @@ namespace
 			case EventClass::WALL_PLAN:
 			case EventClass::PAVE_PLAN:
 			case EventClass::LIGHT_MODE:
+			case EventClass::UPGRADE_SELL:
 				return(true);
 
 			default:

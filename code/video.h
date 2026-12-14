@@ -53,7 +53,26 @@ void Video_Present_If_Dirty(void);
 void Video_Present_Playfield(void);
 void Video_Present_Playfield_If_Dirty(void);
 void Video_Present_Keepalive(void);
+// The holotable shell (gpushell.h): whether it can draw, and a present of its frame alone, with no
+// surface upload. Returns true when the device was recreated and every shell layer must be sent again.
+bool Video_Shell_Available(void);
+bool Video_Present_Shell(void);
+// The last present was the holotable's (Video_Present_Shell), not a 16-bit frame.
+bool Video_Shell_Presenting(void);
+// The holotable has handed its frame over to the 16-bit surface (or is gone): a present that falls due now
+// shows the 16-bit surface, not the holotable frame again.
+void Video_Shell_Stop(void);
 void Video_Apply_Display_Options(void);
+// HDR10 output as the options screen shows it (bgfxbackend.cpp follows the display and the settings).
+struct VideoHdrStatus
+{
+	bool Active = false;		// The game is sending HDR10 now.
+	bool Available = false;		// The renderer can (Direct3D 11 or 12).
+	bool DisplayHdr = false;	// Windows runs the game's display in HDR.
+	float SystemWhite = 0.0f;	// Windows' SDR content brightness in nits, 0 when unknown.
+	float DisplayPeak = 0.0f;	// The display's reported peak in nits, 0 when unknown.
+};
+VideoHdrStatus Video_Hdr_Status(void);
 bool Video_Frame_Is_565(void);
 double Video_Gpu_Time_Ms(void);
 bool Video_Gpu_Post_Available(void);
@@ -110,6 +129,8 @@ void Video_Ui_Scope_Close(void);
 // Camera zoom (observerzoom.cpp). The shown rectangle is the part of the composite, in fractional
 // pixels inside the drawn view, that is magnified over the full one; equal sizes turn it off.
 void Video_Set_Tactical_Zoom(float shownx, float showny, float shownwidth, float shownheight, int fullx, int fully, int fullwidth, int fullheight);
+// The shown part's top left in absolute map pixels, for the world filter's still scroll (worldfilter.h).
+void Video_Set_Tactical_Zoom_Origin(double map_x, double map_y);
 // A new match or load: the zoom is off until published again, and the held zoomed frame is forgotten.
 void Video_Reset_Tactical_Zoom(void);
 // Marks the interface scope drawn over the finished battlefield (buttons, messages, tooltip):
@@ -127,6 +148,7 @@ struct VideoUiScope
 // GPU cloud shadows over a rectangle of the composite (playfield) surface; see bgfxbackend.h.
 void Video_Set_Cloud_Overlay(int x, int y, int width, int height, float const * cloud_uv, float cloud_strength, float const * dust_uv, float dust_strength);
 void Video_Hold_Cloud_Overlay(bool hold);
+void Video_Set_Sky_Clouds(int x, int y, int width, int height, float const * uv, float alpha, float const * rgb);
 void Video_Set_Zoom_Popup(bool popup);
 void Video_Set_Light_Overlay(struct BackendLight const * lights, int count, int x, int y);
 
@@ -134,6 +156,8 @@ void Video_Set_Light_Overlay(struct BackendLight const * lights, int count, int 
 bool Video_Shroud_Overlay_Available(void);
 int Video_Set_Shroud_Mask_Size(int width, int height);
 void Video_Update_Shroud_Mask(int x, int y, int width, int height, unsigned int const * texels, int pitch);
+int Video_Set_Shroud_Wide_Size(int width, int height);	// The soft shroud's wide tail (bgfxbackend.h).
+void Video_Update_Shroud_Wide(int x, int y, int width, int height, unsigned short const * texels, int pitch);
 void Video_Set_Shroud_Params(float const * params);	// 28 floats for fs_shroud.sc (bgfxbackend.h).
 void Video_Set_Shroud_Overlay(int x, int y, int width, int height, float const * uv, float hazer, float hazeg, float hazeb);
 

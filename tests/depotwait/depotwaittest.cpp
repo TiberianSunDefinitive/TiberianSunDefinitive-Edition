@@ -103,6 +103,40 @@ void Check_Line(Room const & room, int count, char const * label)
 	Check(grid.Border, text);
 }
 
+// Pad busy: vehicles are sent one after another, near ones later than far ones; one leaves on a new order. The
+// pad then serves the rest strictly in the order they were sent.
+void Check_Served_In_Order()
+{
+	struct Waiter { int Joined; int Distance; int ID; bool Gone; };
+	std::vector<Waiter> line = {{100, 2000, 7, false}, {130, 300, 3, false}, {130, 600, 2, false}, {180, 256, 9, false}, {240, 900, 4, false}};
+	line[3].Gone = true;
+	std::vector<int> served;
+	for (;;) {
+		int head = -1;
+		for (int i = 0; i < (int)line.size(); i++) {
+			if (line[i].Gone) {
+				continue;
+			}
+			bool first = true;
+			for (int j = 0; j < (int)line.size(); j++) {
+				if (j != i && !line[j].Gone && DepotWait::Ahead(line[j].Joined, line[j].Distance, line[j].ID, line[i].Joined, line[i].Distance, line[i].ID)) {
+					first = false;
+				}
+			}
+			if (first) {
+				Check(head == -1, "exactly one waiting vehicle has the turn");
+				head = i;
+			}
+		}
+		if (head == -1) {
+			break;
+		}
+		served.push_back(line[head].ID);
+		line[head].Gone = true;
+	}
+	Check(served == std::vector<int>({7, 3, 2, 4}), "the pad serves the line in the order sent; the reordered vehicle is skipped");
+}
+
 }
 
 int main()
@@ -121,10 +155,15 @@ int main()
 	Check_Line(tight, 8, "walled depot, 8");
 	Check_Line(tight, 16, "walled depot, 16");
 
-	Check(DepotWait::Ahead(100, 9, 200, 1), "the nearer vehicle is ahead");
-	Check(DepotWait::Ahead(100, 1, 100, 9), "the lower ID is ahead on a tie");
-	Check(!DepotWait::Ahead(100, 9, 100, 1), "the higher ID is behind on a tie");
-	Check(!DepotWait::Ahead(100, 1, 100, 1), "a vehicle is not ahead of itself");
+	Check(DepotWait::Ahead(50, 900, 9, 70, 100, 1), "the vehicle sent first is ahead, however far");
+	Check(!DepotWait::Ahead(70, 100, 1, 50, 900, 9), "a vehicle sent later is behind, however near");
+	Check(DepotWait::Ahead(50, 100, 9, 50, 200, 1), "of two sent on one frame the nearer is ahead");
+	Check(DepotWait::Ahead(50, 100, 1, 50, 100, 9), "the lower ID is ahead on a full tie");
+	Check(!DepotWait::Ahead(50, 100, 9, 50, 100, 1), "the higher ID is behind on a full tie");
+	Check(!DepotWait::Ahead(50, 100, 1, 50, 100, 1), "a vehicle is not ahead of itself");
+	Check(DepotWait::Ahead(0, 900, 9, 50, 100, 1), "a vehicle of an older save (frame 0) is ahead of one sent since");
+
+	Check_Served_In_Order();
 
 	return(Failures == 0 ? 0 : 1);
 }

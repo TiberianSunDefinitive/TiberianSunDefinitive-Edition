@@ -109,9 +109,16 @@ $Shaders = @(
 	@{ Name = 'vs_shroud';       Type = 'vertex';   Varying = 'varying_shroud.def.sc' },
 	@{ Name = 'fs_shroud';       Type = 'fragment'; Varying = 'varying_shroud.def.sc' },
 	@{ Name = 'fs_present_sharp'; Type = 'fragment'; Varying = 'varying_shroud.def.sc' },
+	@{ Name = 'fs_wscale';       Type = 'fragment'; Varying = 'varying_shroud.def.sc'; Optional = $true },
+	@{ Name = 'fs_ws_xbr';       Type = 'fragment'; Varying = 'varying_shroud.def.sc'; Optional = $true },
+	@{ Name = 'fs_ws_xbrz';      Type = 'fragment'; Varying = 'varying_shroud.def.sc'; Optional = $true },
+	@{ Name = 'fs_ws_hqx';       Type = 'fragment'; Varying = 'varying_shroud.def.sc'; Optional = $true },
+	@{ Name = 'fs_present_hdr10'; Type = 'fragment'; Varying = 'varying_shroud.def.sc'; Optional = $true },
 	@{ Name = 'vs_cfx';          Type = 'vertex';   Varying = 'varying_cfx.def.sc' },
 	@{ Name = 'fs_cfx';          Type = 'fragment'; Varying = 'varying_cfx.def.sc' },
 	@{ Name = 'fs_vqa_decode';   Type = 'fragment'; Varying = 'varying_gpupost.def.sc'; Optional = $true },
+	@{ Name = 'fs_holoshell';    Type = 'fragment'; Varying = 'varying_gpupost.def.sc'; Optional = $true },
+	@{ Name = 'fs_shell_layer';  Type = 'fragment'; Varying = 'varying_gpupost.def.sc'; Optional = $true },
 	@{ Name = 'cs_voxkey';       Type = 'compute';  Varying = 'varying_gpupost.def.sc' },
 	@{ Name = 'cs_voxtexel';     Type = 'compute';  Varying = 'varying_gpupost.def.sc' },
 	@{ Name = 'cs_voxfill';      Type = 'compute';  Varying = 'varying_gpupost.def.sc' },
@@ -119,7 +126,9 @@ $Shaders = @(
 	@{ Name = 'cs_voxhikey';     Type = 'compute';  Varying = 'varying_gpupost.def.sc' },
 	@{ Name = 'cs_voxhitexel';   Type = 'compute';  Varying = 'varying_gpupost.def.sc' },
 	@{ Name = 'cs_voxhifill';    Type = 'compute';  Varying = 'varying_gpupost.def.sc' },
-	@{ Name = 'cs_voxhiclear';   Type = 'compute';  Varying = 'varying_gpupost.def.sc' }
+	@{ Name = 'cs_voxhiclear';   Type = 'compute';  Varying = 'varying_gpupost.def.sc' },
+	@{ Name = 'vs_grassblade';   Type = 'vertex';   Varying = 'varying_grassblade.def.sc'; Optional = $true },
+	@{ Name = 'fs_grassblade';   Type = 'fragment'; Varying = 'varying_grassblade.def.sc'; Optional = $true }
 )
 
 foreach ($p in $Profiles) {

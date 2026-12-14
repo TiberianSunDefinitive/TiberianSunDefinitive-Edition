@@ -94,6 +94,31 @@ int main()
 	car.PassiveHouse = false;
 	Expect(Check(Driver(), car) == COMMANDEER_ARMED, "an armed vehicle reports the weapon first");
 
+	// civ-3011: a parked car a team type lists is held only in the campaign; a team holds it everywhere.
+	using CommandeerPick::Held_For_Team;
+	Expect(!Held_For_Team(false, true, false), "skirmish: a parked car a traffic team type lists is free to take");
+	Expect(Held_For_Team(false, true, true), "campaign: a car a team type lists stays held for the mission script");
+	Expect(Held_For_Team(true, false, false) && Held_For_Team(true, true, false) && Held_For_Team(true, false, true), "a car in a team is held in every game");
+	Expect(!Held_For_Team(false, false, true) && !Held_For_Team(false, false, false), "a car no team wants is free");
+	car = Car();
+	car.InTeam = Held_For_Team(false, true, false);
+	Expect(Check(Driver(), car) == COMMANDEER_OK, "skirmish: the listed parked car can be commandeered");
+	car.InTeam = Held_For_Team(false, true, true);
+	Expect(Check(Driver(), car) == COMMANDEER_TEAM, "campaign: the listed parked car is refused as before");
+
+	// civ-3011: mixed-squad cursor/order promotion when the lead unit returns a non-offensive fallback action.
+	Expect(Can_Promote_Squad_Action(ACTION_NOMOVE, false, false, false), "armed lead (E2/Titan) returning ACTION_NOMOVE promotes enter/capture");
+	Expect(Can_Promote_Squad_Action(ACTION_NONE, false, false, false), "immobile lead returning ACTION_NONE promotes enter/capture");
+	Expect(Can_Promote_Squad_Action(ACTION_SELECT, false, false, false), "unarmed vehicle lead (APC/MCV) over non-owned target promotes capture");
+	Expect(!Can_Promote_Squad_Action(ACTION_SELECT, true, false, false), "selecting the player's own unit keeps ACTION_SELECT");
+	Expect(Can_Promote_Squad_Action(ACTION_ATTACK_SUPPORT, false, false, false), "medic or repair vehicle lead promotes engineer/hijacker capture");
+	Expect(Can_Promote_Squad_Action(ACTION_MOVE, false, true, false), "aircraft lead returning cell ACTION_MOVE without force-move promotes");
+	Expect(!Can_Promote_Squad_Action(ACTION_MOVE, false, true, true), "aircraft lead with force-move held keeps ACTION_MOVE");
+	Expect(!Can_Promote_Squad_Action(ACTION_MOVE, false, false, false), "ground unit ACTION_MOVE is not replaced");
+	Expect(!Can_Promote_Squad_Action(ACTION_ATTACK, false, false, false) && !Can_Promote_Squad_Action(ACTION_TOGGLE_SELECT, false, false, false), "offensive or shift-select lead actions are preserved");
+	Expect(Is_Promoted_Squad_Action(ACTION_ENTER) && Is_Promoted_Squad_Action(ACTION_CAPTURE) && Is_Promoted_Squad_Action(ACTION_DAMAGE), "enter, capture and multi-engineer damage are promotable");
+	Expect(!Is_Promoted_Squad_Action(ACTION_ATTACK) && !Is_Promoted_Squad_Action(ACTION_NOMOVE) && !Is_Promoted_Squad_Action(ACTION_SELECT), "attack, nomove and select are never promoted");
+
 	static_assert(CommandeerPick::Check(DriverFacts{true, true, true}, VehicleFacts{true, false, false, true, false, false, false, 0, true}) == COMMANDEER_OK);
 
 	std::printf("%s\n", Failures == 0 ? "PASSED" : "FAILED");

@@ -29,9 +29,12 @@
 #include "infantry.h"
 #include "infatype.h"
 #include "ini.h"
+#include "inline.h"
 #include "observerview.h"
 #include "rules.h"
 #include "saveload.h"
+#include "scenario.h"
+#include "standplayer.h"
 #include "super.h"
 #include "suprtype.h"
 #include "tactical.h"
@@ -39,6 +42,7 @@
 #include "unittype.h"
 
 #include <algorithm>
+#include <climits>
 #include <cstdio>
 #include <vector>
 
@@ -61,6 +65,7 @@ int _WatchFrame = -1;		// WatchAt=frame:n: on that frame a spectator watches the
 int _WatchIndex = 0;
 int _RowReach = 0;		// RowReach=n: a colour row moves a thing up to n cells down or up the screen to level ground.
 int _LogEvery = 0;
+bool _AIWatch = false;		// AIWatch=yes: the decision log's measurement lines (ailog.h); log only.
 bool _HtolTest = false;
 int _HtolStage = 0;
 int _HtolTimer = 0;
@@ -78,13 +83,15 @@ bool _HtolSpawnedOrca = false;
 bool _HtolSpawnedFoe = false;
 Coord _HtolRollOrigin = COORD_NONE;
 
-// Go<n>=TYPE:fromX:fromY:toX:toY:frame (bench only): a unit, soldier or aircraft of the local house made at frame 10
-// near from and given a move order to the cell at frame, through the same Move_Order a click uses.
+// Go<n>=TYPE:fromX:fromY:toX:toY:frame[:stance] (bench only): a unit, soldier or aircraft of the local house made at
+// frame 10 near from and given a move order to the cell at frame, through the same Move_Order a click uses; the
+// optional stance (stance.h) is set when it is made.
 struct GoOrder
 {
 	char Type[32];
-	int FromX, FromY, ToX, ToY, Frame;
+	int FromX, FromY, ToX, ToY, Frame, Stance;
 	FootClass * Unit;
+	int UnitId;		// Fetch_ID of Unit when it was made: a pointer whose object was deleted may name another object
 	int LastCode;
 	bool Rival;
 };
@@ -105,6 +112,34 @@ struct AgainOrder
 	int Go, ToX, ToY, Frame;
 };
 std::vector<AgainOrder> _Agains;
+
+// Stand<n>, StandRing<n> and StandFar<n> (benchplay.h): one stand-in placement each, fired once on its frame.
+enum class StandKind { AT, RING, CORNER, PROBE };
+struct StandOrder
+{
+	char Type[32];
+	StandKind Kind;
+	int DX, DY, Frame, Stance;
+};
+std::vector<StandOrder> _Stands;
+int _StandDeploy = -1;
+int _StandReport = -1;	// StandReport=frame: one line on the local house's buildings, cloak and power on that frame.
+
+// StandWatch=radius:every (bench only, log only): every `every` frames, the enemy vehicles and soldiers within `radius`
+// cells of the local house's start are noted by ID. One that is no longer alive on a later look is logged KILLED, one
+// that is found alive more than two cells beyond the radius ESCAPED: whether the stand-in kills what reaches its edge.
+int _WatchRadius = 0;
+int _WatchEvery = 0;
+struct Intruder
+{
+	int Id;
+	int In;
+	char Type[16];
+};
+std::vector<Intruder> _Inside;
+int _WatchKilled = 0;
+int _WatchEscaped = 0;
+int _WatchEntered = 0;
 
 
 void Read_Orders(INIClass const & ini, char const * prefix, std::vector<PlayOrder> & orders)
@@ -221,6 +256,239 @@ TechnoClass * Make_Techno(char const * name, HouseClass * house, Cell const & wa
 }
 
 
+// The cell the local house started on: its start waypoint, else its first construction yard.
+bool Stand_Start(Cell & start)
+{
+	if (PlayerPtr == NULL) {
+		return(false);
+	}
+	if (PlayerPtr->SpawnWaypoint >= 0 && Scen->Is_Valid_Waypoint(PlayerPtr->SpawnWaypoint)) {
+		start = Scen->Get_Waypoint_Cell(PlayerPtr->SpawnWaypoint);
+		return(true);
+	}
+	if (PlayerPtr->ConYards.Count() > 0 && PlayerPtr->ConYards[0] != NULL) {
+		start = PlayerPtr->ConYards[0]->Center_Coord().As_Cell();
+		return(true);
+	}
+	return(false);
+}
+
+
+// A building of the type, finished and placed as a map's own, at the first site of a fixed ring search around want.
+// A wall takes any free cell; a larger building wants level ground (Level_Site).
+BuildingClass * Stand_Building(BuildingTypeClass * type, Cell const & want, int reach)
+{
+	int const width = type->Width();
+	int const height = type->Height();
+	for (int ring = 0; ring <= reach; ring++) {
+		for (int dy = -ring; dy <= ring; dy++) {
+			for (int dx = -ring; dx <= ring; dx++) {
+				if (std::max(std::abs(dx), std::abs(dy)) != ring) continue;
+				Cell const at(want.X + dx, want.Y + dy);
+				if (type->IsWall) {
+					if (!Map.In_Local_Radar(at) || !Map[at].Is_Clear_To_Build(SPEED_TRACK)) continue;
+				} else if (!Level_Site(at, width, height)) {
+					continue;
+				}
+				// Nothing may stand on the footprint: a building put over a unit (a construction vehicle still
+				// deploying) would leave the cell's occupier list wrong.
+				bool vacant = true;
+				for (int y = 0; y < height && vacant; y++) {
+					for (int x = 0; x < width && vacant; x++) {
+						CellClass const & cell = Map[Cell(at.X + x, at.Y + y)];
+						vacant = cell.Cell_Occupier() == NULL && cell.Cell_Occupier(true) == NULL;
+					}
+				}
+				if (!vacant) continue;
+				ScenarioInit++;
+				BuildingClass * building = (BuildingClass *)type->Create_One_Of(PlayerPtr);
+				if (building != NULL && !building->Unlimbo(Coord(at, 0), DIR_N)) {
+					delete building;
+					building = NULL;
+				}
+				ScenarioInit--;
+				if (building != NULL) {
+					return(building);
+				}
+			}
+		}
+	}
+	return(NULL);
+}
+
+
+// The playable cell nearest the screen corner of the map that lies farthest from the start, moved inset cells inwards.
+Cell Stand_Far_Cell(Cell const & start, int inset)
+{
+	// A cell's screen position: x runs with X - Y, y with X + Y.
+	int lo_sx = INT_MAX, hi_sx = INT_MIN, lo_sy = INT_MAX, hi_sy = INT_MIN;
+	for (int y = 0; y < MAP_CELL_H; y++) {
+		for (int x = 0; x < MAP_CELL_W; x++) {
+			if (!Map.In_Local_Radar(Cell(x, y))) continue;
+			lo_sx = std::min(lo_sx, x - y);
+			hi_sx = std::max(hi_sx, x - y);
+			lo_sy = std::min(lo_sy, x + y);
+			hi_sy = std::max(hi_sy, x + y);
+		}
+	}
+	if (lo_sx > hi_sx) {
+		return(start);
+	}
+	int const corner_sx[4] = { lo_sx, hi_sx, lo_sx, hi_sx };
+	int const corner_sy[4] = { lo_sy, lo_sy, hi_sy, hi_sy };
+	Cell best = start;
+	int best_distance = -1;
+	for (int c = 0; c < 4; c++) {
+		// Inset along the screen diagonal towards the middle, then the playable cell nearest that point.
+		int const sx = corner_sx[c] + (c % 2 == 0 ? inset : -inset);
+		int const sy = corner_sy[c] + (c < 2 ? inset : -inset);
+		Cell spot = start;
+		int spot_error = INT_MAX;
+		for (int y = 0; y < MAP_CELL_H; y++) {
+			for (int x = 0; x < MAP_CELL_W; x++) {
+				int const error = std::abs((x - y) - sx) + std::abs((x + y) - sy);
+				if (error < spot_error && Map.In_Local_Radar(Cell(x, y))) {
+					spot_error = error;
+					spot = Cell(x, y);
+				}
+			}
+		}
+		int const distance = Distance(spot, start);
+		if (distance > best_distance) {
+			best_distance = distance;
+			best = spot;
+		}
+	}
+	return(best);
+}
+
+
+void Stand_Run(StandOrder const & order)
+{
+	Cell start;
+	if (!Stand_Start(start)) {
+		DebugString("[BENCHPLAY] frame=%d stand %s: the local house has no start\n", (int)Frame, order.Type);
+		return;
+	}
+	if (order.Kind == StandKind::PROBE) {
+		// A scout of the rival house made at start + (dx,dy) and sent at once to the start. No pointer is kept: StandWatch
+		// follows it by ID.
+		Cell const want(start.X + order.DX, start.Y + order.DY);
+		TechnoClass * const techno = Make_Techno(order.Type, Rival_House(), want);
+		Cell to = CELL_NONE;
+		if (techno != NULL && techno->Is_Foot()) {
+			to = ((FootClass *)techno)->Move_Order(start, false);
+			if (to != CELL_NONE) {
+				techno->Assign_Mission(MISSION_MOVE);
+				techno->Assign_Destination(&Map[to]);
+			}
+		}
+		Cell const at = techno != NULL ? techno->Center_Coord().As_Cell() : want;
+		DebugString("[BENCHPLAY] frame=%d stand probe %s #%d at %d,%d (start %d,%d, want %d,%d) sent to %d,%d: %s\n", (int)Frame, order.Type,
+			techno != NULL ? techno->Fetch_ID() : -1, (int)at.X, (int)at.Y, (int)start.X, (int)start.Y, (int)want.X, (int)want.Y,
+			to != CELL_NONE ? (int)to.X : -1, to != CELL_NONE ? (int)to.Y : -1, techno != NULL ? "made" : "not made");
+		return;
+	}
+	StructType const structure = BuildingTypeClass::From_Name(order.Type);
+	BuildingTypeClass * const btype = structure != STRUCT_NONE ? BuildingTypes[(int)structure] : NULL;
+	if (order.Kind == StandKind::RING) {
+		int placed = 0;
+		int r = order.DX;
+		for (int dy = -r; dy <= r && btype != NULL; dy++) {
+			for (int dx = -r; dx <= r; dx++) {
+				if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+				Cell const at(start.X + dx, start.Y + dy);
+				if (Map.In_Local_Radar(at) && Map[at].Is_Clear_To_Build(SPEED_TRACK) && Stand_Building(btype, at, 0) != NULL) {
+					placed++;
+				}
+			}
+		}
+		DebugString("[BENCHPLAY] frame=%d stand ring %s r=%d around %d,%d: %d placed of %d\n", (int)Frame, order.Type, r, (int)start.X, (int)start.Y,
+			placed, 8 * r);
+		return;
+	}
+	Cell const want = order.Kind == StandKind::CORNER ? Stand_Far_Cell(start, order.DX) : Cell(start.X + order.DX, start.Y + order.DY);
+	if (btype != NULL) {
+		BuildingClass * const building = Stand_Building(btype, want, 8);
+		Cell const at = building != NULL ? building->Center_Coord().As_Cell() : want;
+		DebugString("[BENCHPLAY] frame=%d stand %s%s at %d,%d (start %d,%d, want %d,%d): %s\n", (int)Frame, order.Type,
+			order.Kind == StandKind::CORNER ? " far" : "", (int)at.X, (int)at.Y, (int)start.X, (int)start.Y, (int)want.X, (int)want.Y,
+			building != NULL ? "made" : "not made");
+		return;
+	}
+	TechnoClass * techno = Make_Techno(order.Type, PlayerPtr, want);
+	if (techno != NULL && techno->Is_Foot()) {
+		((FootClass *)techno)->Stance = (StanceType)std::clamp(order.Stance, 0, (int)STANCE_COUNT - 1);
+		techno->Assign_Mission(MISSION_GUARD);
+	}
+	Cell const at = techno != NULL ? techno->Center_Coord().As_Cell() : want;
+	DebugString("[BENCHPLAY] frame=%d stand %s #%d at %d,%d (start %d,%d) stance %d: %s\n", (int)Frame, order.Type, techno != NULL ? techno->Fetch_ID() : -1,
+		(int)at.X, (int)at.Y, (int)start.X, (int)start.Y, order.Stance, techno != NULL ? "made" : "not made");
+}
+
+
+// The StandWatch look (see _WatchRadius). Reads game state only and writes the log: it changes nothing in the game.
+void Stand_Watch(void)
+{
+	Cell start;
+	if (!Stand_Start(start)) {
+		return;
+	}
+	struct Alive
+	{
+		int Id;
+		int Distance;
+		TechnoClass const * Object;
+	};
+	std::vector<Alive> alive;
+	for (int index = 0; index < Technos.Count(); index++) {
+		TechnoClass const * techno = Technos[index];
+		if (techno == NULL || !techno->IsActive || techno->Strength <= 0 || !techno->Is_Foot() || techno->RTTI == RTTI_AIRCRAFT) continue;
+		if (techno->House == NULL || techno->House == PlayerPtr || PlayerPtr->Is_Ally(techno->House)) continue;
+		// A unit inside a transport or a building is in limbo: it is still alive, at its last cell.
+		alive.push_back(Alive{ techno->Fetch_ID(), Distance(techno->Center_Coord().As_Cell(), start), techno });
+	}
+	auto const find = [&alive](int id) -> Alive const * {
+		for (Alive const & a : alive) {
+			if (a.Id == id) return(&a);
+		}
+		return(NULL);
+	};
+	for (int index = (int)_Inside.size() - 1; index >= 0; index--) {
+		Intruder const & in = _Inside[index];
+		Alive const * const a = find(in.Id);
+		if (a == NULL) {
+			_WatchKilled++;
+			DebugString("[BENCHPLAY] frame=%d stand watch KILLED %s#%d in=%d killed=%d escaped=%d\n", (int)Frame, in.Type, in.Id, in.In, _WatchKilled, _WatchEscaped);
+		} else if (a->Distance > _WatchRadius + 2) {
+			_WatchEscaped++;
+			DebugString("[BENCHPLAY] frame=%d stand watch ESCAPED %s#%d in=%d dist=%d killed=%d escaped=%d\n", (int)Frame, in.Type, in.Id, in.In, a->Distance,
+				_WatchKilled, _WatchEscaped);
+		} else {
+			continue;
+		}
+		_Inside.erase(_Inside.begin() + index);
+	}
+	for (Alive const & a : alive) {
+		if (a.Distance > _WatchRadius || a.Object->IsInLimbo) continue;
+		bool known = false;
+		for (Intruder const & in : _Inside) {
+			known = known || in.Id == a.Id;
+		}
+		if (known) continue;
+		Intruder in{};
+		in.Id = a.Id;
+		in.In = (int)Frame;
+		std::snprintf(in.Type, sizeof(in.Type), "%s", a.Object->Class_Of()->Name());
+		_Inside.push_back(in);
+		_WatchEntered++;
+		Cell const at = a.Object->Center_Coord().As_Cell();
+		DebugString("[BENCHPLAY] frame=%d stand watch ENTERED %s#%d house=%d at=%d,%d dist=%d entered=%d\n", (int)Frame, in.Type, in.Id,
+			(int)a.Object->House->HeapID, (int)at.X, (int)at.Y, a.Distance, _WatchEntered);
+	}
+}
+
+
 void Log_State(void)
 {
 	for (int index = 0; index < Technos.Count(); index++) {
@@ -303,7 +571,8 @@ void Benchplay_Configure(INIClass const & ini)
 			std::snprintf(key, sizeof(key), rival ? "Run%d" : "Go%d", index);
 			ini.Get_String("Benchmark", key, "", text, sizeof(text));
 			GoOrder order = {};
-			if (text[0] != '\0' && std::sscanf(text, "%31[^:]:%d:%d:%d:%d:%d", order.Type, &order.FromX, &order.FromY, &order.ToX, &order.ToY, &order.Frame) == 6) {
+			order.Stance = -1;
+			if (text[0] != '\0' && std::sscanf(text, "%31[^:]:%d:%d:%d:%d:%d:%d", order.Type, &order.FromX, &order.FromY, &order.ToX, &order.ToY, &order.Frame, &order.Stance) >= 6) {
 				order.LastCode = -1;
 				order.Rival = rival != 0;
 				_Goes.push_back(order);
@@ -332,7 +601,43 @@ void Benchplay_Configure(INIClass const & ini)
 			_Agains.push_back(order);
 		}
 	}
+	_Stands.clear();
+	for (int kind = 0; kind < 4; kind++) {
+		static char const * const _prefix[4] = { "Stand", "StandRing", "StandFar", "StandProbe" };
+		for (int index = 0; index < 64; index++) {
+			char key[32];
+			char text[96];
+			std::snprintf(key, sizeof(key), "%s%d", _prefix[kind], index);
+			ini.Get_String("Benchmark", key, "", text, sizeof(text));
+			if (text[0] == '\0') continue;
+			StandOrder order = {};
+			order.Kind = (StandKind)kind;
+			bool const at = kind == 0 || kind == 3;
+			int const got = at
+				? std::sscanf(text, "%31[^:]:%d:%d:%d:%d", order.Type, &order.DX, &order.DY, &order.Frame, &order.Stance)
+				: std::sscanf(text, "%31[^:]:%d:%d", order.Type, &order.DX, &order.Frame);
+			if ((at && got >= 4) || (!at && got == 3)) {
+				_Stands.push_back(order);
+			} else {
+				DebugString("[BENCHPLAY] %s=%s not understood\n", key, text);
+			}
+		}
+	}
+	Standplayer_Configure(ini);
+	_StandDeploy = ini.Get_Int("Benchmark", "StandDeploy", -1);
+	_StandReport = ini.Get_Int("Benchmark", "StandReport", -1);
+	char watch_text[32] = {};
+	ini.Get_String("Benchmark", "StandWatch", "", watch_text, sizeof(watch_text));
+	if (watch_text[0] == 0 || std::sscanf(watch_text, "%d:%d", &_WatchRadius, &_WatchEvery) != 2 || _WatchRadius <= 0 || _WatchEvery <= 0) {
+		_WatchRadius = 0;
+		_WatchEvery = 0;
+	}
+	_Inside.clear();
+	_WatchKilled = 0;
+	_WatchEscaped = 0;
+	_WatchEntered = 0;
 	_LogEvery = std::max(0, ini.Get_Int("Benchmark", "PlayLog", 0));
+	_AIWatch = ini.Get_Bool("Benchmark", "AIWatch", false);
 	_HtolTest = ini.Get_Bool("Benchmark", "HtolTest", false);
 	_HtolStage = 0;
 	_HtolTimer = 0;
@@ -721,6 +1026,38 @@ static void Step_Htol_Bench(void)
 
 void Benchplay_Tick(void)
 {
+	if (PlayerPtr != NULL && (int)Frame == _StandDeploy) {
+		for (int index = 0; index < Units.Count(); index++) {
+			UnitClass * unit = Units[index];
+			// Construction vehicles only: with starting units (UnitCount=) the stand-in's guns and sensors stay as they came.
+			if (unit != NULL && unit->House == PlayerPtr && !unit->IsInLimbo && unit->Class->DeploysInto != NULL && unit->Class->DeploysInto->IsConstructionYard) {
+				Cell const at = unit->Center_Coord().As_Cell();
+				DebugString("[BENCHPLAY] frame=%d stand deploy %s #%d at %d,%d\n", (int)Frame, unit->Class->Name(), unit->Fetch_ID(), (int)at.X, (int)at.Y);
+				unit->Assign_Mission(MISSION_UNLOAD);
+			}
+		}
+	}
+	for (StandOrder const & order : _Stands) {
+		if (PlayerPtr != NULL && (int)Frame == order.Frame) {
+			Stand_Run(order);
+		}
+	}
+	if (PlayerPtr != NULL && _WatchEvery > 0 && (int)Frame > 0 && (int)Frame % _WatchEvery == 0) {
+		Stand_Watch();
+	}
+	if (PlayerPtr != NULL && (int)Frame == _StandReport) {
+		int count = 0;
+		int cloaked = 0;
+		for (int index = 0; index < Buildings.Count(); index++) {
+			BuildingClass const * building = Buildings[index];
+			if (building != NULL && building->House == PlayerPtr && !building->IsInLimbo) {
+				count++;
+				cloaked += building->Is_Using_Stealth() ? 1 : 0;
+			}
+		}
+		DebugString("[BENCHPLAY] frame=%d stand report buildings=%d cloaked=%d yards=%d power=%d drain=%d\n", (int)Frame, count, cloaked,
+			PlayerPtr->ConYards.Count(), PlayerPtr->Power, PlayerPtr->Drain);
+	}
 	for (PlayOrder const & order : _Supers) {
 		if (PlayerPtr == NULL || (int)Frame != order.Frame) continue;
 		SuperWeaponType const type = SuperWeaponTypeClass::From_Name(order.Type);
@@ -737,7 +1074,13 @@ void Benchplay_Tick(void)
 		}
 		DebugString("[BENCHPLAY] frame=%d super %s at %d,%d local=%d plantable=%d of 13\n", (int)Frame, order.Type, order.X, order.Y,
 			(int)Map.In_Local_Radar(Cell(order.X, order.Y)), open);
-		PlayerPtr->SuperWeapon[(int)type]->Place(Cell(order.X, order.Y), false);
+		SuperClass * const super = PlayerPtr->SuperWeapon[(int)type];
+		if (!super->Is_Ready() && (super->Class->Type == SUPER_ION_CANNON || super->Class->Type == SUPER_EM_PULSE)) {
+			// An Ion Cannon or EMP order fires on its frame, as if the weapon had finished charging (bench only).
+			super->Enable();
+			super->Forced_Charge(false);
+		}
+		super->Place(Cell(order.X, order.Y), false);
 	}
 	for (PlayOrder const & order : _Foes) {
 		if ((int)Frame != order.Frame) continue;
@@ -835,7 +1178,11 @@ void Benchplay_Tick(void)
 			TechnoClass * techno = Make_Techno(order.Type, order.Rival ? Rival_House() : PlayerPtr, Cell(order.FromX, order.FromY));
 			if (techno != NULL && techno->Is_Foot()) {
 				order.Unit = (FootClass *)techno;
+				order.UnitId = techno->Fetch_ID();
 				techno->Assign_Mission(MISSION_GUARD);
+				if (order.Stance >= 0) {
+					order.Unit->Stance = (StanceType)std::clamp(order.Stance, 0, (int)STANCE_COUNT - 1);
+				}
 				// A leaper builds the cliff links now, so the debug log lists them before any order.
 				order.Unit->Cliff_Leap_Reaches(techno->Center_Coord().As_Cell(), techno->Center_Coord().As_Cell(), false, false);
 				Cell const at = techno->Center_Coord().As_Cell();
@@ -844,6 +1191,15 @@ void Benchplay_Tick(void)
 			} else {
 				DebugString("[BENCHPLAY] could not make go %s\n", order.Type);
 			}
+		}
+		// A deleted unit's memory may hold another object by now: keep the pointer only while it is still listed as a
+		// unit, soldier or aircraft (so the object is live) and that object still has the ID the Go unit was made with.
+		if (order.Unit != NULL) {
+			bool listed = false;
+			for (int at = 0; at < Units.Count() && !listed; at++) listed = (FootClass *)Units[at] == order.Unit;
+			for (int at = 0; at < Infantry.Count() && !listed; at++) listed = (FootClass *)Infantry[at] == order.Unit;
+			for (int at = 0; at < Aircraft.Count() && !listed; at++) listed = (FootClass *)Aircraft[at] == order.Unit;
+			if (!listed || order.Unit->Fetch_ID() != order.UnitId) order.Unit = NULL;
 		}
 		if (order.Unit == NULL || !order.Unit->IsActive || order.Unit->IsInLimbo) continue;
 		if ((int)Frame == order.Frame) {
@@ -903,13 +1259,32 @@ void Benchplay_Tick(void)
 	if (_LogEvery > 0 && (int)Frame % _LogEvery == 0) {
 		Log_State();
 	}
+	Standplayer_Tick();
 	if (_HtolTest) {
 		Step_Htol_Bench();
 	}
 }
 
 
+bool Benchplay_AI_Watch(void)
+{
+	return(_AIWatch);
+}
+
+
 bool Benchplay_Is_Htol_Test(void)
 {
 	return(_HtolTest);
+}
+
+
+TechnoClass * Benchplay_Make_Techno(char const * name, HouseClass * house, Cell const & want)
+{
+	return(Make_Techno(name, house, want));
+}
+
+
+bool Benchplay_Start_Cell(Cell & start)
+{
+	return(Stand_Start(start));
 }

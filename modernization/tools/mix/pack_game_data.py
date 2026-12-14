@@ -68,9 +68,9 @@ def main(argv):
     def opt(flag, default=None):
         return a[a.index(flag) + 1] if flag in a else default
 
-    dev = sunpaths.dev() if sunpaths else 'C:/Westwood/SUN-dev'
+    dev = sunpaths.dev() if sunpaths else 'F:/SUN-DEV'
     game = sunpaths.game() if sunpaths else 'C:/Westwood/SUN'
-    dist = sunpaths.dist() if sunpaths else 'C:/Westwood/SUN-dev/dist'
+    dist = sunpaths.dist() if sunpaths else 'F:/SUN-DEV/dist'
     src = os.path.abspath(opt('--src', dev + '/game-src'))
     out = os.path.abspath(opt('--out', dist + '/_build/game-data'))
     stock_dir = opt('--stock-dir', game)

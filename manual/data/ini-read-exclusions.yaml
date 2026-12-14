@@ -45,6 +45,36 @@ site_exclusions:
     classification: excluded
     reason: A hidden tuning view that tints water by body class and draws the current's arrows; it is not a supported setting.
 
+  - path: code/shaderfx.cpp
+    function: Death_Flash_Scale
+    keys: [CollapseFlash]
+    classification: excluded
+    reason: A hidden comparison switch that scales the blast glows and lights of a structure's death for captures; it is not a supported setting.
+
+  - path: code/shaderfx.cpp
+    function: Shock_Front_Scale
+    keys: [ShockFront]
+    classification: excluded
+    reason: A hidden comparison switch that scales the height, dust and bend of an explosion's standing shock front for captures; it is not a supported setting.
+
+  - path: code/spritefx.cpp
+    function: Read_Settings
+    keys: [VeinTree]
+    classification: excluded
+    reason: A hidden checking view that draws each vein cell's parent arrow or depth over the GPU world view; it is not a supported setting.
+
+  - path: code/spritefx.cpp
+    function: Read_Settings
+    keys: [VeinFlow]
+    classification: excluded
+    reason: A render-only look switch read from the active rules file each time the vein effects run, so that it also holds in a loaded save; it is not a rules class member, which a load would reset. The change record and gpu_foliage_veins.md document it.
+
+  - path: code/shaderfx.cpp
+    function: Tendril_Settings
+    keys: [VeinTendrils]
+    classification: excluded
+    reason: A render-only look switch read from the active rules file each time the vein tendrils are drawn, so that it also holds in a loaded save; it is not a rules class member, which a load would reset. The change record and gpu_foliage_veins.md document it.
+
   - path: code/spawner.cpp
     function: Spawner_Read_Background
     keys: [AudioLog, Background, BackgroundWaitSec]
@@ -59,6 +89,12 @@ site_exclusions:
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
+    keys: [TunRoof]
+    classification: excluded
+    reason: Benchmark harness switch that shows the tunnel roofs' ground band weight or sun grid, or gives the slab the ground terms, for captures; it is not an authored setting.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
     keys: [FenceCensus, FenceFromYard, FenceHouse, FenceWatch]
     classification: excluded
     reason: Benchmark harness switches that log laser fence posts and sections as they are placed, rise and go live; they are not authored settings.
@@ -68,6 +104,18 @@ site_exclusions:
     keys: [PauseAt, PauseHold, ShotBurst]
     classification: excluded
     reason: Benchmark harness switches that open and close the in-game menu and take an image on every frame, to check the frames round a pause; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [CfxBudget, GroundShift, RicochetDemo, TxTest, WakeDemo]
+    classification: excluded
+    reason: Benchmark harness switches that play a transmission and press its keys, raise shrouded ground, make wakes and raised small-arms hits, and cap the shader effect quads, to capture regression fixes; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [ContactDebug]
+    classification: excluded
+    reason: A benchmark harness switch that paints the contact shadow field's debug views (ground height, footprint, contact field) over the ground; it is not an authored setting.
 
   - path: code/moveprev.cpp
     function: MovePreview::Bench_Configure
@@ -98,7 +146,7 @@ site_exclusions:
     function: Viewdiag_Configure
     keys: [GodRays, GodRaysGain]
     classification: excluded
-    reason: Benchmark harness switches that override the volumetric god-ray method and gain for comparison captures; they are not authored settings.
+    reason: Benchmark harness switches left from the volumetric god rays, which are switched off; they change nothing, a run that sets either logs that they are ignored, and they are not authored settings.
 
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
@@ -130,6 +178,93 @@ site_exclusions:
     classification: excluded
     reason: Benchmark harness switches that stage HUD, crate, lighting, structure, mass-combat, and campaign save/load test scenes in unattended runs; they are not authored settings.
 
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [AirClearOff, AirTrace, Banner, BoxSelect, DefeatProbe, Trace, TraceEvery]
+    classification: excluded
+    reason: Benchmark harness switches that log dropships and named unit types, box-select units at a cell, hold the visual-mode banner up and defeat computer houses at chosen frames, for captures; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [UpgradeDropLook, UpgradeDropTrace, VisualModeToggle]
+    classification: excluded
+    reason: Benchmark harness switches that pick the upgrade drop's look, log each drop pose and switch the visual mode at a chosen frame, for captures; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Shroud_Bench_Configure
+    keys: [ShroudChurn, ShroudChurnLength, ShroudCost, ShroudPattern]
+    classification: excluded
+    reason: Benchmark harness switches that map a test pattern of explored cells, run a fast reveal front and log the soft shroud's rebuild cost, for captures; they are not authored settings.
+
+  - path: code/options.cpp
+    function: OptionsClass::Load_Settings
+    keys: [WaterDepthStrength]
+    classification: excluded
+    reason: A hidden test key for the water depth strength captures until a strength is chosen; it has no options row and is not a player setting.
+
+  - path: code/gputerrain.cpp
+    function: Water_Depth_Bench_Flip
+    keys: [WaterDepthAB]
+    classification: excluded
+    reason: A hidden cost probe that turns the water depth on and off every given number of frames so a profiled run times both halves; it is not an authored setting.
+
+  - path: code/keyhold.cpp
+    function: KeyHold_Configure
+    keys: [KeyHoldProbe, KeyTable]
+    classification: excluded
+    reason: Benchmark harness switches that log every function key binding and run a held-keyboard probe at a chosen frame; they are not authored settings.
+
+  - path: code/menuprobe.cpp
+    function: Menuprobe_Configure
+    keys: [ScoreShot, ShotDir]
+    classification: excluded
+    reason: Benchmark harness switches that win the match at a chosen frame and write the score screen's pages to a chosen folder; they are not authored settings.
+
+  - path: code/shellcutscenes.cpp
+    function: Shell_Cutscenes_Shoot
+    keys: [CutscenePlay, CutsceneShotFrame]
+    classification: excluded
+    reason: Hidden test switches in the Debug section that play named cutscenes and capture a chosen frame; they are not authored settings.
+
+  - path: code/shellmenu.cpp
+    function: ShellMenuClass::Run
+    keys: [CutscenesOnly]
+    classification: excluded
+    reason: A hidden test switch in the Debug section that ends a shell capture run after the cutscene captures; it is not an authored setting.
+
+  - path: code/video.cpp
+    function: Video_Init
+    keys: [HdrFlashShowCopy, HdrProbeDump]
+    classification: excluded
+    reason: Hidden evidence switches in the Debug section that write the HDR10 back-buffer probe to files and show the lightning flash copy in the encode; they are not authored settings.
+
+  - path: code/video.cpp
+    function: Video_Init
+    keys: [WorldFilterDebug]
+    classification: excluded
+    reason: A hidden evidence switch in the Debug section that paints the pixels the zoom's world filter writes magenta; it is not an authored setting.
+
+  - path: code/shellcutscenes.cpp
+    function: Scan_Map
+    keys: [EndOfGame]
+    classification: duplicate
+    canonical_key: EndOfGame
+    reason: The cutscene list reads the map's own entry to sort its films; the catalog already holds its main read.
+
+  - path: code/shellcutscenes.cpp
+    function: Scan_Map
+    keys: [Intro]
+    classification: duplicate
+    canonical_key: Intro
+    reason: The cutscene list reads the map's own entry to list its films; the catalog already holds its main read.
+
+  - path: code/shellcutscenes.cpp
+    function: Scan_Map
+    keys: [Brief]
+    classification: duplicate
+    canonical_key: Brief
+    reason: The cutscene list reads the map's own entry to list its films; the catalog already holds its main read.
+
   - path: code/preview.cpp
     function: MapPreviewClass::Read_INI
     keys: [Size]
@@ -148,7 +283,7 @@ site_exclusions:
   # the numeral 1, which is why no rule could name it until the key-name contract
   # stopped requiring a leading letter.
   - path: code/session.cpp
-    function: SessionClass::Read_Scenario_Descriptions
+    function: Loose_Map_Digest
     keys: ["1"]
     classification: excluded
     reason: The map digest is an editor-written checksum used to match scenarios between players, not an authored setting.
@@ -202,6 +337,11 @@ site_exclusions:
   - path: code/mschoice.cpp
     function: MapChoice::Initialize
     keys: [Anims, Palette, Sounds, TextRect]
+    classification: excluded
+    reason: These fields configure the legacy campaign-selection UI resource, not scenario gameplay data.
+  - path: code/shellmapsel.cpp
+    function: WdtScreenClass::Play_Sound
+    keys: [Sounds]
     classification: excluded
     reason: These fields configure the legacy campaign-selection UI resource, not scenario gameplay data.
   - path: code/wdtcampaign.cpp
@@ -323,7 +463,7 @@ site_exclusions:
 
   - path: code/gamemode.cpp
     function: Read_Mode
-    keys: [AlliesAssist, DerricksPerPlayer, DiscArena, DropZones, DropshipMode, DualFaction, Economy, ForceSide, Forgotten, HillRadius, HoldMinutes, Horde, KillLimit, MapMaxPlayers, MaxPlayers, MinPlayers, Name, RespawnSeconds, Rules, SoleSurvivor, SpikeIncome, SpikesPerPlayer, Start, Summary, TacitusFragments, Teams, TimeLimit, TruceMinutes, VeteranStart, WaveSeconds]
+    keys: [AlliesAssist, DerricksPerPlayer, DiscArena, DropZones, DropshipMode, DualFaction, Economy, ForceSide, Forgotten, HillRadius, HoldMinutes, Horde, KillLimit, MapMaxPlayers, MaxPlayers, MinPlayers, Name, RankBonuses, RespawnSeconds, Rules, SoleSurvivor, SpikeIncome, SpikesPerPlayer, Start, Summary, TacitusFragments, Teams, TimeLimit, TruceMinutes, VeteranStart, WaveSeconds]
     classification: excluded
     reason: The section is named by the file's own list or id, which the catalog's closed section-selector vocabulary cannot express, so these entries are not catalogued.
 
@@ -417,9 +557,149 @@ site_exclusions:
     classification: excluded
     reason: A hidden benchmark or test-harness switch for unattended runs; it is not a supported setting.
 
+  - path: code/rules.cpp
+    function: RulesClass::AI
+    keys: [AIDefenceAnswer, AIDefenceCap, AIDefenceLeash, AIDefenceLostShare, AIDefenceWindow, AIHarvestClear, AIHarvestEscort, AIHarvestQuiet, AINewDefence, AINewSearch]
+    classification: excluded
+    reason: Measuring switches and first guesses of the computer-player overhaul, read for harness runs and later tuning; no INI file sets them and they are not supported settings yet.
+
+  # stage 1a search
+  - path: code/rules.cpp
+    function: RulesClass::AI
+    keys: [AIScoutBackoff1, AIScoutBackoff2, AIScoutBackoff3, AIScoutClaimFrames, AIScoutFastSpeed, AIScoutFirstWait, AIScoutGroupSize, AIScoutLegFrames, AIScoutLossesForMeans, AIScoutRestFrames, AIScoutSameLegs, AIScoutStuckFrames, AIScoutTryFrames, AISearchBaseReach, AISearchCloakFrame, AISearchCloakSpeed, AISearchEmptyNeedsSensor, AISearchFixedStartsKnown, AISearchGoneWait, AISearchLookMargin, AISearchRecheckMargin, AISearchRecheckMax, AISearchRecheckMin, AISearchSeer, AISearchStartReach, AITeamClaimFrames]
+    classification: excluded
+    reason: First guesses of the computer player's search and scout (stage 1a), read for harness runs and later tuning; no INI file sets them and they are not supported settings yet.
+
+  # stage 3 attacks, and the defence's armour check
+  - path: code/rules.cpp
+    function: RulesClass::AI
+    keys: [AIDefenceHurt, AIFirstWaveBalanced, AIFirstWaveEasy, AIFirstWaveGuerrilla, AIFirstWaveHard, AIFirstWaveMedium, AIFirstWaveRusher, AIFirstWaveSteamroller, AIFirstWaveTurtle, AIFirstWaveUrbanist, AINewAttack, AISpendCheapCost, AISpendCheapPercent, AISpendFast, AISpendHigh, AISpendHold, AISpendLow, AISpendRich, AIWeightDown, AIWeightUp]
+    classification: excluded
+    reason: Measuring switch and first guesses of the computer player's bigger and sooner attacks (stage 3), read for harness runs and later tuning; no INI file sets them and they are not supported settings yet.
+
+  # stage 4 waves
+  - path: code/rules.cpp
+    function: RulesClass::AI
+    keys: [AIArmyAnswerCells, AIArmyArriveCells, AIArmyArrivePercent, AIArmyBlockCells, AIArmyDefenceRadius, AIArmyFightMin, AIArmyFightTime, AIArmyFollowCells, AIArmyHitMemory, AIArmyHomeDistance, AIArmyHomeWait, AIArmyHopCells, AIArmyHopWait, AIArmyJitter, AIArmyJitterFrames, AIArmyJoinWait, AIArmyLeashCells, AIArmyMarchWait, AIArmyMaxTurns, AIArmyModeHold, AIArmyNewsAgeCap, AIArmyNewsFactory, AIArmyNewsWait, AIArmyOutmatch, AIArmyOutmatchRecheck, AIArmyOutmatchWait, AIArmyProbePercent, AIArmyProbeTime, AIArmyQuarterPercent, AIArmyRaidSize, AIArmyRaidTime, AIArmyRouteCap, AIArmyRouteSpread, AIArmyRusherJoinWait, AIArmyScoreDefence, AIArmyScoreEconomy, AIArmyScoreFactory, AIArmyScoreOther, AIArmyScoreYard, AIArmyScoreYardSteamroller, AIArmySensor, AIArmySensorSafe, AIArmySensorSpare, AIArmyStageDistance, AIArmyStageWait, AIArmyStrikeCells, AIArmyTargetBonus, AIArmyUrbanistWaitPercent, AINewArmy]
+    classification: excluded
+    reason: Measuring switch and first guesses of the computer player's waves that gather and fight (stage 4), read for harness runs and later tuning; no INI file sets them and they are not supported settings yet.
+
+  # know-2430
+  - path: code/rules.cpp
+    function: RulesClass::AI
+    keys: [AIKnowArriveCells, AIKnowDanger, AIKnowDangerCells, AIKnowDangerFrames, AIKnowDarkFrames, AIKnowLastSeen, AIKnowLimpet, AIKnowMoneyPerBail, AIKnowOwned, AIKnowPlaceFrames, AIKnowPlantFrames, AIKnowPowerMoney, AIKnowSeenDying, AIKnowSeenNow, AIKnowShot, AIKnowShotCells, AIKnowShotFrames, AINewKnow, AISightMax, AISightMergeCells, AISightMergeFrames]
+    classification: excluded
+    reason: Measuring switches and first guesses of the computer player's stage 5 (knowing only what it found) and its sightings list, read for harness runs and later tuning; no INI file sets them and they are not supported settings yet.
+
+  # learn-2431: stage 6 learning within a match
+  - path: code/rules.cpp
+    function: RulesClass::AI
+    keys: [AILearnCrossDetour, AILearnCrossFails, AILearnCrossNear, AILearnCrossTarget, AILearnCrossWait, AILearnEasy, AILearnFactorMax, AILearnFactorMin, AILearnFadeEvents, AILearnFull, AILearnGain, AILearnHard, AILearnMedium, AILearnSensor, AILearnSensorReach, AILearnSensorRetry, AILearnSideCells, AILearnSideMin, AILearnSidePeriod, AILearnSideShare, AILearnTowers, AILearnWeakRadius, AILearnWeakRange, AILearnWeakShare, AILearnWhenAttacks, AILearnWhenWindow, AINewLearn]
+    classification: excluded
+    reason: Measuring switch and first guesses of the computer player's learning within a match (stage 6), read for harness runs and later tuning; no INI file sets them and they are not supported settings yet.
+
+  # stage 7 style and level tables (styles-2432)
+  - path: code/rules.cpp
+    function: RulesClass::AI
+    keys: [AILevelCallDelay, AILevelFirstCall, AILevelRaidWithWave, AILevelRaids, AILevelRecheck, AILevelSignature, AILevelWaveCap, AINewStyles, AIStyleCostBias, AIStyleCostHigh, AIStyleCostLow, AIStyleDefenceBuild, AIStyleDefenceShare, AIStyleDefenceTeams, AIStyleGrid, AIStyleHateDelay, AIStyleHomeSensor, AIStylePaves, AIStyleRaidShare, AIStyleRaidsEconomy, AIStyleRecheck, AIStyleRefineries, AIStyleTeamCap, AIStyleTeamDelay, AIStyleTypicalCost, AIStyleWalls, AIStyleWaveWait]
+    classification: excluded
+    reason: Measuring switch and the computer player's style and level tables (stage 7), whole-number lists per style or level read for harness runs and the tuning step; no INI file sets them and they are not supported settings yet.
+
+  - path: code/aipersonality.cpp
+    function: AIPersonality::Level_Tip
+    keys: [MultiplayerAICM]
+    classification: duplicate
+    canonical_key: MultiplayerAICM
+    reason: The setup screen's computer-level hover text reads the base ruleset's starting gift directly so it works before the first match; RulesClass::General is the main read.
+
+  - path: code/aipersonality.cpp
+    function: AIPersonality::Level_Tip
+    keys: [FirePower]
+    classification: duplicate
+    canonical_key: FirePower
+    reason: The setup screen's computer-level hover text reads the base ruleset's difficulty bias directly so it works before the first match; Difficulty_Get is the main read.
+
+  - path: code/aipersonality.cpp
+    function: AIPersonality::Level_Tip
+    keys: [Armor]
+    classification: duplicate
+    canonical_key: Armor
+    reason: The setup screen's computer-level hover text reads the base ruleset's difficulty bias directly so it works before the first match; Difficulty_Get is the main read.
+
+  - path: code/aipersonality.cpp
+    function: AIPersonality::Level_Tip
+    keys: [ROF]
+    classification: duplicate
+    canonical_key: ROF
+    reason: The setup screen's computer-level hover text reads the base ruleset's difficulty bias directly so it works before the first match; Difficulty_Get is the main read.
+
+  - path: code/aipersonality.cpp
+    function: AIPersonality::Level_Tip
+    keys: [BuildTime]
+    classification: duplicate
+    canonical_key: BuildTime
+    reason: The setup screen's computer-level hover text reads the base ruleset's difficulty bias directly so it works before the first match; Difficulty_Get is the main read.
+
+  # the tuning step of wave 2430 (ai-567)
+  - path: code/rules.cpp
+    function: RulesClass::AI
+    keys: [AIArmyDeadlineGather]
+    classification: excluded
+    reason: A value of the computer player's tuning step (stage 7), the short gather at home on the first-wave deadline, read for harness runs; no INI file sets it and it is not a supported setting yet.
+
+  # --- profile-2440 ---
+  - path: code/rules.cpp
+    function: RulesClass::AI
+    keys: [AICommanderNames, AICommandersGDI, AICommandersNod, AINewProfile, AIProfileApproachPct, AIProfileAttackGapFrames, AIProfileBaseAttackCells, AIProfileBiasPct, AIProfileEarlyRaidFrames, AIProfileEarlyRushMin, AIProfileFadeSightings, AIProfileInfluence, AIProfileLargeAttackUnits, AIProfileLargeAttackWorth, AIProfileLevelScale, AIProfileMinFrames, AIProfileShowExpects, AIProfileSpecialPct, AIProfileWatchCells]
+    classification: excluded
+    reason: Measuring switches, commander callsign lists and thresholds of the computer player's commander profiles (stage 8), read for harness runs and later tuning; no INI file sets them and they are not supported settings yet.
+
+  - path: code/aiprofilectl.cpp
+    function: Read_Habit_Section
+    keys: [AircraftPct, ApproachAirPct, ApproachBehindPct, ApproachFrontPct, ApproachLeftPct, ApproachRightPct, ArtilleryPct, AttacksPer10MinX10, DefencesPer10MinX10, EarlyHarvRaidsX10, EngineerPct, ExtraYardsX10, FirstAttackMin, FirstLargeAttackMin, InfantryPct, Matches, SecondRefineryMin, StealthPct, SuperweaponMin, SuperweaponPct, VehiclePct]
+    classification: excluded
+    reason: The game writes COMMANDERS.INI itself to remember seen player habits across single-player skirmishes, so these entries are not authored settings.
+
+  - path: code/aiprofilectl.cpp
+    function: AIProfileControl::Load_Dossier
+    keys: [Count, LastPlayed, Losses, Name, Version, Wins]
+    classification: excluded
+    reason: The game writes COMMANDERS.INI itself to keep each named commander's skirmish record and counted match history, so these entries are not authored settings.
+  # --- end profile-2440 ---
+
+  # --- tactics-2441 ---
+  - path: code/rules.cpp
+    function: RulesClass::AI
+    keys: [AIAirGroupWait, AIAirMaxThreatPct, AIAirStrikeMin, AIAirThreatRadius, AIEMPMinWorth, AIFallbackHealthPct, AIFallbackRange, AIFirestormMinChargePct, AIFirestormMinOnFrames, AIFirestormQuietFrames, AIFirestormTriggerCells, AILevelSuperWave, AINewFactionTools, AINewPowers, AINewRetreat, AIRetreatCooldown, AIRetreatFastSpeed, AIRetreatHealthPct, AIScanStaleFrames, AISearchAgeFramesPerCell, AISearchFieldRadius, AISearchFields, AISubDropCooldown, AISubDropMaxGuard, AISuperWaveHold]
+    classification: excluded
+    reason: Measuring switches and first guesses of stage 9A of the computer-player overhaul (EMP, Firestorm and Radar Scan, superweapon-timed waves, retreat and fallback, subterranean drops, strike-aircraft grouping, and stage 1b field and crossing search), read for harness runs and tuning; no INI file sets them and they are not supported settings yet.
+  # --- tactics-2441 ---
+
+  # --- base-2442 ---
+  - path: code/rules.cpp
+    function: RulesClass::AI
+    keys: [AIBaseCreep, AIBaseExitLaneCells, AIBaseLayoutCare, AICreepFieldMinCells, AICreepLocalCells, AICreepMaxCells, AICreepMinCells, AICreepThinCells, AIEngineerSell, AIEngineerSellCells, AIEngineerSellDelay, AIEngineerSellLevels, AIHarvCloseCells, AIHarvMedCells, AIHarvestersByDistance, AIHarvestersEasyMax, AIHarvestersPerRefMax, AIHarvestersTotalMax, AILowPowerInterrupt, AILowPowerKeepPct, AINewBase, AIPaveAgainstSub, AIPaveBatch, AIPaveMinCredits, AIPavePeriod, AIPaveRadius, AISecondBase, AISecondBaseCredits, AISecondBaseEscortsMax, AISecondBaseEscortsMin, AISecondBaseFieldMinCells, AISecondBaseLevels, AISecondBaseMax, AISecondBaseMinFrame, AIYardRebuild, AIYardRebuildMax]
+    classification: excluded
+    reason: Measuring switches and first guesses of stage 9B of the computer-player overhaul (base resilience, economy, layout, paving, and expansion), read for harness runs and later tuning; no INI file sets them and they are not supported settings yet.
+  # --- base-2442 end ---
+
+  # --- chatter-15b ---
+  - path: code/rules.cpp
+    function: RulesClass::AI
+    keys: [AIChatterCooldownFrames, AIChatterEnabled, AIChatterGlobalGap, AIChatterMaxPerHouse]
+    classification: excluded
+    reason: Tuning switches for text-only skirmish AI chatter cooldowns and per-house caps; no INI file sets them and they are not supported settings yet.
+  # --- chatter-15b end ---
+
+  - path: code/spawner.cpp
+    function: Spawner_Prepare
+    keys: [AIMode]
+    classification: excluded
+    reason: Test-harness switch that forces a computer seat "new" or "classic" (also AIMode1 to AIMode16, one per seat) for measuring the computer player; it is not a supported setting.
+
   - path: code/viewdiag.cpp
     function: Viewdiag_Configure
-    keys: [AnimDemo, AttackMarks, BridgeHit, BridgeRepair, CampaignProbe, CursorDump, DrawEvery, DriveCount, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, FillSilos, FirestormOn, ForceDamage, ForceFirestorm, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, GarrisonShow, JumpjetTrailOff, LampDebug, LampMarks, LampsOff, LightDebug, LightMode, LightTune, NozzleTune, PadTest, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, TreeBurnOff, VeinholeKill, WallSlope, Zoom]
+    keys: [AnimDemo, AnimGroundShare, AttackMarks, BridgeHit, BridgeRepair, CampaignProbe, CursorDump, DepotTest, DrawEvery, DriveCount, DriveFrame, DriveFromX, DriveFromY, DriveType, DriveX, DriveY, EdgeDebug, EdgeOverscroll, FillSilos, FirestormOn, ForceDamage, ForceFirestorm, ForceLoad, ForcePowerOff, ForceRepair, ForceSelect, GarrisonShow, HdrToggle, JumpjetTrailOff, LampDebug, LampMarks, LampsOff, LightDebug, LightMode, LightTune, NozzleTune, PadTest, QueueBuilds, RevealAll, SelectEvery, ShotDir, ShotFrames, ShotFull, ShotLag, ShotType, ShotViews, SlotReserve, SpotDebug, StatusSheet, TreeBurnOff, VeinCensus, VeinDump, VeinholeKill, WallSlope, Zoom]
     classification: excluded
     reason: A hidden benchmark or test-harness switch for unattended runs; it is not a supported setting.
 
@@ -710,6 +990,13 @@ site_exclusions:
 
   - path: code/saveload.cpp
     function: Get_All
+    keys: [VeinsGrowOnSlopes]
+    classification: duplicate
+    canonical_key: VeinsGrowOnSlopes
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
     keys: [ApproachGiveUpFrames]
     classification: duplicate
     canonical_key: ApproachGiveUpFrames
@@ -741,6 +1028,13 @@ site_exclusions:
     keys: [ContinuousDestinationCheck]
     classification: duplicate
     canonical_key: ContinuousDestinationCheck
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [CrateLifeScale]
+    classification: duplicate
+    canonical_key: CrateLifeScale
     reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
 
   - path: code/saveload.cpp
@@ -899,6 +1193,20 @@ site_exclusions:
 
   - path: code/saveload.cpp
     function: Get_All
+    keys: [PowerPlantToggle]
+    classification: duplicate
+    canonical_key: PowerPlantToggle
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [PrerequisitesRevoke]
+    classification: duplicate
+    canonical_key: PrerequisitesRevoke
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
     keys: [PreserveGlideOnFire]
     classification: duplicate
     canonical_key: PreserveGlideOnFire
@@ -1025,6 +1333,20 @@ site_exclusions:
 
   - path: code/saveload.cpp
     function: Get_All
+    keys: [UpgradeSell]
+    classification: duplicate
+    canonical_key: UpgradeSell
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
+    keys: [UpgradeSellRefund]
+    classification: duplicate
+    canonical_key: UpgradeSellRefund
+    reason: Loading an older save re-reads this rule to restore the value the save did not store; the catalog already holds its main read.
+
+  - path: code/saveload.cpp
+    function: Get_All
     keys: [VehicleFireOnMove]
     classification: duplicate
     canonical_key: VehicleFireOnMove
@@ -1116,3 +1438,69 @@ site_exclusions:
     keys: [GameMode, SoleSurvivor]
     classification: excluded
     reason: Re-reads the map's [Basic] and [Multiplay] Sole Survivor flags during waypoint counting; both keys are catalogued under MultiMission for map packets and multiplayer maps.
+
+  - path: code/horde.cpp
+    function: Lobby_Config
+    keys: [Continuous]
+    classification: excluded
+    reason: Re-reads the mode's [HordeDefence] Continuous flag for the setup screen, which then shows the level count as Endless; the key is catalogued with the match read in Load_Config.
+
+  - path: code/benchplay.cpp
+    function: Benchplay_Configure
+    keys: [AIWatch, StandDeploy, StandReport, StandWatch]
+    classification: excluded
+    reason: Benchmark harness switches that deploy and report the stand-player's squads, watch a ring of cells and log the computer player's choices during unattended runs; they are not authored settings.
+
+  - path: code/standplayer.cpp
+    function: Standplayer_Configure
+    keys: [Player, PlayerCount, PlayerFlee, PlayerFps, PlayerFrom, PlayerReach, PlayerReact, PlayerRebuy, PlayerRest, PlayerType, PlayerWaves]
+    classification: excluded
+    reason: Benchmark harness switches that let a scripted stand-in play one seat (its preset, reaction time, unit type and count, flight, rest and rebuy) against the computer player in unattended runs; they are not authored settings.
+
+  - path: code/shellholo.cpp
+    function: Holo_Shot
+    keys: [HoloShot, HoloShotClock, HoloShotSet]
+    classification: excluded
+    reason: Benchmark harness switches that write the holotable menu's pages to a folder at a chosen clock for captures; they are not authored settings.
+
+  - path: code/shellsetup.cpp
+    function: SkirmishScreenClass::Load_Setup
+    keys: [Accessibility, Biome, Height, NumPlayers, RegionSize, Ruggedness, Seed, Symmetry, SymmetryChosen, TechStructures, Tiberium, TiberiumLayout, TiberiumWildlife, Time, UrbanPresence, UseBlueTiberium, UseIonStorms, UseTechStructures, UseTransitions, Vegetation, VeinholeMonsters, WaterAmount, Width]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices (the map generator's settings of the last skirmish setup), so it is not an authored setting.
+
+  - path: code/shellsetup.cpp
+    function: Shell_Skirmish_Saved_Setup
+    keys: [Credits, Map]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices, so it is not an authored setting.
+
+  - path: code/spawner.cpp
+    function: Spawner_RMG_Bench
+    keys: [RMGBench, RMGBenchWDT]
+    classification: excluded
+    reason: Benchmark harness switches that build random maps or every tour territory from fixed seeds and log whether every start fitted; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [HudTabCycle, HudWeatherCycle]
+    classification: excluded
+    reason: Benchmark harness switches that cycle the HUD's tabs and weather readings at a frame interval for captures; they are not authored settings.
+
+  - path: code/viewdiag.cpp
+    function: Viewdiag_Configure
+    keys: [MissionStartProbe, ReplayAdvanceProbe]
+    classification: excluded
+    reason: Benchmark harness switches that log every campaign mission's start stage from the mission record and verify winning a replayed mission advances to the next mission; they are not authored settings.
+
+  - path: code/worlddom.cpp
+    function: WDT_Save_Local_Progress
+    keys: [Log]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices (the tour's log), so it is not an authored setting.
+
+  - path: code/worlddom.cpp
+    function: WDT_Tour_Read_For
+    keys: [Log]
+    classification: excluded
+    reason: The game writes this record itself to keep a player's progress or last choices (the tour's log), so it is not an authored setting.

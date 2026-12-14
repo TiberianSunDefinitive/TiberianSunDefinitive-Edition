@@ -695,6 +695,12 @@ inline IsometricTileType operator += (IsometricTileType & t1, int t2)
 
 IsometricTileType Pick_Ice_Tile_Set(void);
 
+// While the random map generator lays its ice (MapGeneratorClass::Smooth_Ice) it points this at a
+// generator seeded from the map's seed, so the ice tile sets follow the seed; otherwise NULL, and
+// Pick_Ice_Tile_Set draws from the scenario's random numbers as ever.
+class Random2Class;
+extern Random2Class * IceTileSetRandom;
+
 inline Point2D IsoTile_Dimensions(const IsometricTileTypeClass * isotype)
 {
 	int w = ((IsoTileSet const *)isotype->Get_Image_Data())->Map_Width();

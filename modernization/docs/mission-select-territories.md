@@ -11,7 +11,7 @@ target key lat lon STAGE                 the reticle of a selection (Tiberian Su
 
 The screen rasterises a stage's rings onto a lat/lon grid and traces their edges. It does not clip them to the coast itself, so what is in the file is what is drawn. The file layout is unchanged by this work.
 
-The World Domination Tour does not use this file. Its 60 territories are in `Shell\WDTMAP_V2.TXT` (see `wdt-tour-screen.md`) and were not touched.
+The World Domination Tour does not use this file. Its territories are in `Shell\WDTMAP_V2.TXT` (see `wdt-tour-screen.md`); since 26.12.13 they are fitted to the coast by `tools/wdt/snap_wdt_map.py` and include a third theatre, East Asia.
 
 ## What was wrong
 

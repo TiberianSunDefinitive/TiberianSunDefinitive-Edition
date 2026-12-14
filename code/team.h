@@ -133,6 +133,12 @@ class TeamClass : public AbstractClass
 		int CreationFrame;
 
 		/*
+		 * The key of the team in its computer's stage-3 attack record (aiattackctl.h), which links it to the trigger that
+		 * made it; -1 for a team no trigger pick of a "new" computer made. Saved from SaveStamps::AI_Attack on.
+		 */
+		int AttackKey;
+
+		/*
 		**	Points to the first member in the list of members for this team.
 		*/
 		FootClass * Member;
@@ -303,7 +309,7 @@ class TeamClass : public AbstractClass
 		bool Is_Leaving_Map(void) const;
 		bool Has_Air_Transport(void) const;
 
-		static void Suspend_Teams(int priority, HouseClass const * house);
+		static void Suspend_Teams(int priority, HouseClass const * house, bool keep_launched = false);
 #ifdef _DEBUG
 		void Debug_Dump(MonoClass * mono) const;
 #endif

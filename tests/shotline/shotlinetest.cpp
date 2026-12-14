@@ -1,0 +1,95 @@
+/*******************************************************************************
+ *                                O P E N  T S
+ *******************************************************************************
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright 2026 OpenTS contributors
+ *
+ * See LICENSE.md for applicable additional terms and warranty disclaimers.
+ ******************************************************************************/
+
+// When the ground between a shooter and its target stops a straight shot (code/shotline.h): the Cyborg Commando's
+// plasma shot, other homing projectiles and railgun beams fired over a cliff edge or up to a ledge.
+
+#include "shotline.h"
+
+#include <cstdio>
+
+namespace {
+
+constexpr int LEVEL = 104;
+constexpr int CELL = 256;
+
+int Failures = 0;
+
+void Check(bool condition, char const * what)
+{
+	std::printf("%-84s %s\n", what, condition ? "ok" : "FAILED");
+	if (!condition) {
+		Failures++;
+	}
+}
+
+// Ground of a plateau `levels` high on the cells x < edge (in cells), flat ground beyond.
+struct Plateau {
+	int Edge;
+	int Levels;
+	int operator()(int x, int) const { return(x < Edge * CELL ? Levels * LEVEL : 0); }
+};
+
+// Flat ground with a ridge `levels` high on the cells from `from` to `to` (in cells).
+struct Ridge {
+	int From;
+	int To;
+	int Levels;
+	int operator()(int x, int) const { return(x >= From * CELL && x < To * CELL ? Levels * LEVEL : 0); }
+};
+
+}
+
+
+int main()
+{
+	using ShotLine::Block_Height;
+	using ShotLine::Line_Blocked;
+	using ShotLine::Passes_Ground;
+
+	Check(Block_Height(0, 4 * LEVEL, LEVEL) == 4 * LEVEL + LEVEL / 2, "the block height is half a level above the higher end");
+
+	// The owner's picture: the commando at the foot of a four-level cliff, its target two cells back on top.
+	Plateau const top_right{ 4, 4 };
+	struct Rising {
+		int operator()(int x, int) const { return(x >= 3 * CELL ? 4 * LEVEL : 0); }
+	} const up;
+	Check(!Line_Blocked(CELL / 2, 0, 0, 5 * CELL + CELL / 2, 0, 4 * LEVEL, LEVEL, CELL / 2, up), "a shot from the foot of a cliff up to a target set back on top is not stopped by the cliff face");
+	Check(!Line_Blocked(CELL / 2, 0, 4 * LEVEL + 60, 6 * CELL + CELL / 2, 0, 0, LEVEL, CELL / 2, top_right), "a shot from a cliff top down to a target below is not stopped by the plateau it dips under");
+
+	Ridge const ridge{ 3, 4, 3 };
+	Check(Line_Blocked(CELL / 2, 0, 0, 6 * CELL + CELL / 2, 0, 0, LEVEL, CELL / 2, ridge), "a ridge three levels above both ends stops the shot");
+	Ridge const bump{ 3, 4, 0 };
+	Check(!Line_Blocked(CELL / 2, 0, 0, 6 * CELL + CELL / 2, 0, 0, LEVEL, CELL / 2, bump), "flat ground does not");
+	struct Low {
+		int operator()(int x, int) const { return(x >= 3 * CELL && x < 4 * CELL ? LEVEL / 2 : 0); }
+	} const low;
+	Check(!Line_Blocked(CELL / 2, 0, 0, 6 * CELL + CELL / 2, 0, 0, LEVEL, CELL / 2, low), "a rise of half a level (slope rounding) does not");
+	struct Ledge {
+		int operator()(int x, int) const { return(x >= 3 * CELL && x < 4 * CELL ? 8 * LEVEL : (x >= 5 * CELL ? 4 * LEVEL : 0)); }
+	} const ledge;
+	Check(Line_Blocked(CELL / 2, 0, 0, 6 * CELL + CELL / 2, 0, 4 * LEVEL, LEVEL, CELL / 2, ledge), "a ridge above a target on a ledge still stops the shot up to it");
+	Check(!Line_Blocked(0, 0, 0, CELL / 2, 0, 0, LEVEL, CELL / 2, ridge), "a shot too short to sample is never stopped");
+	Check(!Line_Blocked(CELL / 2, 0, 9 * LEVEL, 6 * CELL + CELL / 2, 0, 9 * LEVEL, LEVEL, CELL / 2, ridge), "a line above the ridge passes it");
+
+	// In flight: the raised end's ground is passed, the lower end's ground and anything above both ends is not.
+	Check(Passes_Ground(4 * LEVEL, 0, 4 * LEVEL, LEVEL), "a shot fired up a cliff passes the cliff face at the target's level");
+	Check(Passes_Ground(4 * LEVEL, 4 * LEVEL, 0, LEVEL), "a shot fired down from a cliff passes the plateau at the launch level");
+	Check(!Passes_Ground(0, 0, 4 * LEVEL, LEVEL), "the ground at the lower end still takes the shot");
+	Check(!Passes_Ground(0, 0, 0, LEVEL), "on flat ground a shot that meets the ground bursts there");
+	Check(!Passes_Ground(5 * LEVEL, 0, 4 * LEVEL, LEVEL), "ground above both ends stops the shot");
+	Check(Passes_Ground(4 * LEVEL + LEVEL / 2, 0, 4 * LEVEL, LEVEL), "half a level above the raised end still passes");
+
+	if (Failures != 0) {
+		std::printf("%d check(s) FAILED\n", Failures);
+		return(1);
+	}
+	std::printf("all checks passed\n");
+	return(0);
+}

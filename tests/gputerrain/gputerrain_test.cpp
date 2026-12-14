@@ -119,6 +119,39 @@ static bool Test_Extra_Unpack() {
 	return true;
 }
 
+// A paved road end's extra image (p_end03.tem sub-tile 2: 12 x 6 at row -1 of its cell, Z bytes 18 .. 23 that rise
+// along x) laid flat: every row takes flat ground's byte, set_height - 1 - row, as a flat diamond's rows do (23 - y).
+static bool Test_Flatten_Extra_Z() {
+	std::cout << "Running Test_Flatten_Extra_Z...\n";
+	int const w = 12;
+	int const h = 6;
+	std::vector<uint8_t> rg(size_t(w * h) * 2u);
+	for (int y = 0; y < h; ++y) {
+		for (int x = 0; x < w; ++x) {
+			rg[size_t(y * w + x) * 2u + 0] = uint8_t((x + y) % 3 == 0 ? 0 : 120 + x);
+			rg[size_t(y * w + x) * 2u + 1] = uint8_t(18 + x / 2);
+		}
+	}
+	std::vector<uint8_t> const before = rg;
+	GpuTerrain_Flatten_Extra_Z(rg.data(), w, h, -1, 24);
+	for (int y = 0; y < h; ++y) {
+		for (int x = 0; x < w; ++x) {
+			size_t const i = size_t(y * w + x) * 2u;
+			CHECK(rg[i] == before[i]);			// The image is untouched.
+			CHECK(rg[i + 1] == uint8_t(24 - y));	// Row -1 of the cell: 24; row 4: 19.
+		}
+	}
+	// Rows far below or above the diamond clamp to the byte's range.
+	uint8_t one[2] = { 7, 0 };
+	GpuTerrain_Flatten_Extra_Z(one, 1, 1, 40, 24);
+	CHECK(one[0] == 7 && one[1] == 0);
+	GpuTerrain_Flatten_Extra_Z(one, 1, 1, -300, 24);
+	CHECK(one[1] == 255);
+	std::cout << "  PASS: Test_Flatten_Extra_Z\n";
+	s_testsPassed++;
+	return true;
+}
+
 static bool Test_Rgb565_Round_Trip() {
 	std::cout << "Running Test_Rgb565_Round_Trip...\n";
 
@@ -518,6 +551,7 @@ int main() {
 
 	Test_Diamond_Unpack();
 	Test_Extra_Unpack();
+	Test_Flatten_Extra_Z();
 	Test_Rgb565_Round_Trip();
 	Test_Light_And_Shade_Math();
 	Test_Depth_Calculation();

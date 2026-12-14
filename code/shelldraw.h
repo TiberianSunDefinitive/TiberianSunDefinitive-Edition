@@ -21,6 +21,10 @@
 
 class Surface;
 
+namespace ShellSkin {
+	struct SkinType;
+}
+
 namespace Gdiplus {
 	class Bitmap;
 	class Graphics;
@@ -83,11 +87,14 @@ class ShellCanvasClass
 		ShellCanvasClass(ShellCanvasClass const &) = delete;
 		ShellCanvasClass & operator = (ShellCanvasClass const &) = delete;
 
-		bool Resize(int width, int height);
+		// An alpha canvas holds premultiplied pixels that start clear; the default canvas is opaque.
+		bool Resize(int width, int height, bool alpha = false);
+		bool Is_Alpha(void) const {return(Alpha);}
 		void Set_Transform(float scale, float offsetx, float offsety);
 		void Reset_Transform(void);
 
 		void Clear(unsigned rgb);
+		void Clear_Transparent(void);
 		void Fill(float x, float y, float width, float height, unsigned rgb, int alpha = 255);
 		void Frame(float x, float y, float width, float height, float thickness, unsigned rgb, int alpha = 255);
 		void Line(float x1, float y1, float x2, float y2, float thickness, unsigned rgb, int alpha = 255, bool dashed = false);
@@ -116,11 +123,21 @@ class ShellCanvasClass
 
 		void Get_Transform(float & scale, float & offsetx, float & offsety) const {scale = Scale; offsetx = OffX; offsety = OffY;}
 
+		// The holotable's skin (shellskin.h): while one is set, every colour drawn is looked up in it by its use.
+		// Only the holotable's page canvas carries one, while a flat page draws itself there; nullptr: none.
+		void Set_Skin(ShellSkin::SkinType const * skin) {Skin = skin;}
+		ShellSkin::SkinType const * Get_Skin(void) const {return(Skin);}
+
 		// Finishes any drawing GDI+ still holds, before the pixels are read directly.
 		void Sync(void);
 
 		void Copy_To_16(uint16_t * dest, int deststride, int destwidth, int destheight, int x, int y) const;
 		void Copy_To_Surface(Surface & surface, int x, int y) const;
+		// Draws a picture of premultiplied device pixels over the canvas at device pixel (x, y), unscaled,
+		// inside the clip.
+		void Draw_Premultiplied(uint32_t const * pixels, int width, int height, int x, int y);
+		// Copies a device-pixel rectangle of premultiplied pixels out, clipped to the canvas; call Sync first.
+		void Copy_Premultiplied(uint32_t * dest, int deststride, int x, int y, int width, int height) const;
 
 		int Get_Width(void) const {return(Width);}
 		int Get_Height(void) const {return(Height);}
@@ -134,6 +151,7 @@ class ShellCanvasClass
 
 		int Width;
 		int Height;
+		bool Alpha;
 		std::vector<uint32_t> Pixels;
 		Gdiplus::Bitmap * Bitmap;
 		Gdiplus::Graphics * Graphics;
@@ -143,6 +161,8 @@ class ShellCanvasClass
 		float OffX;
 		float OffY;
 
+
+		ShellSkin::SkinType const * Skin = nullptr;
 
 		// The clip in device pixels; the whole canvas when nothing is clipped.
 		int ClipLeft;

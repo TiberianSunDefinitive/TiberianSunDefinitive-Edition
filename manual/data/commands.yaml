@@ -1678,7 +1678,7 @@ registered_commands:
   route_id: quickload
   kind: registered
   title: Quick Load
-  description: Loads the quick save file.
+  description: Loads the quick save made in this match.
   category: Interface
   audience: player
   availability:

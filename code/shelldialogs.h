@@ -15,5 +15,8 @@
 
 int Shell_Message_Box(char const * message, char const * b1, char const * b2, char const * b3, int defresponse);
 int Shell_Game_Options(void);
+void Shell_Holo_Shot_Prompt(char const * message, void (*shoot)(void *), void * context);
 int Shell_Abort_Dialog(void);
 void Shell_Version_Dialog(void);
+// Test only (HoloShot, HoloShotSet=p2c): the version box as a window over the holotable menu; shoot takes the menu's still.
+void Shell_Version_Holo_Shoot(void (*shoot)(void *, char const *), void * context);

@@ -81,6 +81,41 @@ class AutosaveClass
 // The file a quick save of one kind of game is written under and read back from.
 std::string Quick_Save_File_Name(AutosaveClass::KindType kind);
 
+/*
+ * Ties each kind's quick save to the match it was written in, so a quick load never brings back
+ * a quick save left by another match or an earlier launch. A match begins when a scenario starts
+ * (a new mission, a restart, a skirmish) or a save other than the quick save is loaded; loading
+ * the quick save keeps the match it belongs to.
+ */
+class QuickSaveTieClass
+{
+	public:
+		void Begin_Match(void);
+		void Saved(AutosaveClass::KindType kind);
+		bool Can_Load(AutosaveClass::KindType kind) const;
+
+	private:
+		unsigned Match = 0;
+		unsigned SavedIn[2] = {0, 0};
+};
+
+// The two lists the save and load menus split single-player saves into: the campaign's, and every
+// other kind (skirmish, World Domination). All lists both, for lists that are not split.
+enum class SaveListKind {
+	All,
+	Campaign,
+	Skirmish,
+};
+
+bool Save_List_Shows(SaveListKind list, bool campaign_save);
+
+/*
+ * The list a save or load menu opens on. A menu that asked for one gets it; in a game the list is
+ * the kind being played; at the main menu it is the kind of the newest save, or the campaign's
+ * when there is none.
+ */
+SaveListKind Save_List_Opening(SaveListKind asked, bool in_game, bool campaign_game, bool have_newest, bool newest_is_campaign);
+
 // Multiplayer saves are numbered from zero in the pattern the client lists, a thousand at most.
 constexpr int MULTIPLAYER_SAVE_SLOTS = 1000;
 std::string Multiplayer_Save_File_Name(int slot);

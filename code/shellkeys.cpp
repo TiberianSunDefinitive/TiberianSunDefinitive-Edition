@@ -27,6 +27,7 @@
 #include "msgbox.h"
 #include "ownrdraw.h"
 #include "shellscreen.h"
+#include "video.h"
 
 #include <algorithm>
 #include <cmath>
@@ -81,6 +82,9 @@ class HotkeyScreenClass : public ShellScreenClass
 	public:
 		HotkeyScreenClass(void);
 
+		// Test only: picks the named command in its category and draws the screen into a BMP.
+		void Shoot(char const * command, char const * path);
+
 	protected:
 		virtual void Render(ShellCanvasClass & canvas) override;
 		virtual int Click(int id, int arg, int direction) override;
@@ -125,7 +129,12 @@ HotkeyScreenClass::HotkeyScreenClass(void) :
 	Status(),
 	Changed(false)
 {
-	if (GameActive) {
+	if (Video_Shell_Presenting()) {
+		// Opened from the Options page on the holotable, it is a page on the holotable too (queue/w2/holopages-2520.md,
+		// part 2). GameActive is set from the first scenario's preparation on, so it cannot tell the front end from a
+		// game; the holotable presents only on the front end.
+		Use_Holotable();
+	} else if (GameActive) {
 		Use_Backdrop(215);
 	}
 	for (int i = 0; i < MODIFIER_ROW_COUNT; i++) {
@@ -171,6 +180,23 @@ void HotkeyScreenClass::Fill_Commands(void)
 	Selected = 0;
 	Scroll = 0;
 	Capturing = false;
+}
+
+
+void HotkeyScreenClass::Shoot(char const * command, char const * path)
+{
+	for (int category = 0; category < (int)Categories.size(); category++) {
+		Category = category;
+		Fill_Commands();
+		for (int index = 0; index < (int)Entries.size(); index++) {
+			if (Entries[index].Command != nullptr && strcmp(Entries[index].Command->Get_Unique_Name(), command) == 0) {
+				Selected = index;
+				Scroll = std::max(0, index - 3);
+				Snapshot(path, 1920, 1080);
+				return;
+			}
+		}
+	}
 }
 
 
@@ -284,10 +310,16 @@ void HotkeyScreenClass::Render(ShellCanvasClass & canvas)
 	for (int index = 0; index < (int)Categories.size() && ny + 92.0f < SHELL_FOOT_Y - 40.0f; index++) {
 		bool on = index == Category;
 		bool hover = Is_Hover(KH_CATEGORY, index);
-		canvas.Fill(navx, ny, navw, 92.0f, on ? SHELL_WHITE : SHELL_BLACK, on ? 255 : 0);
-		canvas.Frame(navx, ny, navw, 92.0f, 2.0f, on || hover ? SHELL_WHITE : SHELL_RULE);
-		std::string name = Fit(canvas, Shell_Upper(Categories[index].c_str()).c_str(), SHELL_FONT_DISPLAY, 28.0f, navw - 64.0f, 0.08f);
-		canvas.Text(navx + 32.0f, ny + 28.0f, name.c_str(), SHELL_FONT_DISPLAY, 28.0f, on ? SHELL_BLACK : SHELL_WHITE, SHELL_ALIGN_LEFT, 0.08f);
+		unsigned ink = SHELL_WHITE;
+		if (on) {
+			// The open category's block is the focus mark (item 9).
+			ShellFocusInkType const mark = Shell_Focus(canvas, navx, ny, navw, 92.0f);
+			ink = mark.Ink;
+			Shell_Focus_Frame(canvas, navx, ny, navw, 92.0f, 2.0f, mark);
+		} else {
+			canvas.Frame(navx, ny, navw, 92.0f, 2.0f, hover ? SHELL_WHITE : SHELL_RULE);
+		}
+		Fit_Line(canvas, navx + 32.0f, ny + 28.0f, navw - 64.0f, Shell_Upper(Categories[index].c_str()).c_str(), SHELL_FONT_DISPLAY, 28.0f, ink, SHELL_ALIGN_LEFT, 0.08f);
 		Hit(navx, ny, navw, 92.0f, KH_CATEGORY, index);
 		ny += 102.0f;
 	}
@@ -312,19 +344,22 @@ void HotkeyScreenClass::Render(ShellCanvasClass & canvas)
 		float ry = rowsy + row * rowh;
 		bool selected = index == Selected;
 		bool hover = Is_Hover(KH_COMMAND, index);
-		if (selected || hover) {
-			canvas.Fill(listx + 8.0f, ry, listw - 48.0f, rowh - 6.0f, selected ? SHELL_WHITE : SHELL_PANEL2);
+		ShellFocusInkType mark = {SHELL_BLACK, SHELL_RULE, SHELL_WHITE};
+		if (selected) {
+			// The chosen command's block is the focus mark (item 9).
+			mark = Shell_Focus(canvas, listx + 8.0f, ry, listw - 48.0f, rowh - 6.0f);
+		} else if (hover) {
+			canvas.Fill(listx + 8.0f, ry, listw - 48.0f, rowh - 6.0f, SHELL_PANEL2);
 		}
-		std::string name = Fit(canvas, entry.Name.c_str(), SHELL_FONT_BODY, 30.0f, listw - 620.0f);
-		canvas.Text(listx + 32.0f, ry + 16.0f, name.c_str(), SHELL_FONT_BODY, 30.0f, selected ? SHELL_BLACK : SHELL_WHITE);
+		Fit_Line(canvas, listx + 32.0f, ry + 16.0f, listw - 620.0f, entry.Name.c_str(), SHELL_FONT_BODY, 30.0f, selected ? mark.Ink : SHELL_WHITE);
 		std::string key = Key_Name(Key_Of(entry));
 		if (!key.empty()) {
 			float kw = canvas.Measure(key.c_str(), SHELL_FONT_MONO, 24.0f) + 32.0f;
 			float kx = listx + listw - 64.0f - kw;
-			canvas.Frame(kx, ry + 12.0f, kw, rowh - 30.0f, 2.0f, selected ? SHELL_BLACK : SHELL_RULE2);
-			canvas.Text(kx + 16.0f, ry + 20.0f, key.c_str(), SHELL_FONT_MONO, 24.0f, selected ? SHELL_BLACK : SHELL_SOFT);
+			canvas.Frame(kx, ry + 12.0f, kw, rowh - 30.0f, 2.0f, selected ? mark.Ink : SHELL_RULE2);
+			canvas.Text(kx + 16.0f, ry + 20.0f, key.c_str(), SHELL_FONT_MONO, 24.0f, selected ? mark.Ink : SHELL_SOFT);
 		} else {
-			canvas.Text(listx + listw - 64.0f, ry + 20.0f, SHELL_EN_DASH, SHELL_FONT_MONO, 24.0f, selected ? SHELL_RULE : SHELL_RULE2, SHELL_ALIGN_RIGHT);
+			canvas.Text(listx + listw - 64.0f, ry + 20.0f, SHELL_EN_DASH, SHELL_FONT_MONO, 24.0f, selected ? mark.InkSoft : SHELL_RULE2, SHELL_ALIGN_RIGHT);
 		}
 		Hit(listx + 8.0f, ry, listw - 48.0f, rowh - 6.0f, KH_COMMAND, index);
 	}
@@ -582,4 +617,40 @@ bool Shell_Hotkey_Editor(void)
 	HotkeyScreenClass screen;
 	screen.Run();
 	return(true);
+}
+
+
+void Shell_Hotkeys_Shoot(char const * folder)
+{
+	if (folder == nullptr || folder[0] == '\0') {
+		return;
+	}
+	HotkeyScreenClass screen;
+	char path[MAX_PATH];
+	std::snprintf(path, sizeof(path), "%s/hotkeys_quicksave.bmp", folder);
+	screen.Shoot("QuickSave", path);
+	std::snprintf(path, sizeof(path), "%s/hotkeys_quickload.bmp", folder);
+	screen.Shoot("QuickLoad", path);
+	// The other rows that hold function keys.
+	static char const * const fkeyrows[] = {"Taunt1", "View1", "SetView1", "Superweapon1", "VisualMode"};
+	for (char const * row : fkeyrows) {
+		std::snprintf(path, sizeof(path), "%s/hotkeys_%s.bmp", folder, row);
+		screen.Shoot(row, path);
+	}
+}
+
+
+void Shell_Hotkeys_Holo_Shoot(char const * folder, char const * scheme)
+{
+	HotkeyScreenClass screen;
+	screen.Holo_Shot_Page(folder, "hotkeys", scheme, [](ShellScreenClass & shown, void *) {
+		shown.Shot_Key(VK_DOWN);
+		shown.Shot_Hover(KH_COMMAND, 3);
+	}, nullptr, "row");
+	// The same page drawn flat (the holotable off), as it always was.
+	{
+		char path[MAX_PATH];
+		snprintf(path, sizeof(path), "%s/p2_hotkeys_%s_flat_1920x1080.bmp", folder, scheme);
+		screen.Snapshot(path, 1920, 1080);
+	}
 }

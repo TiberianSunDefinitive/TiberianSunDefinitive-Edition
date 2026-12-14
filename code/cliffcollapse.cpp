@@ -23,6 +23,7 @@
 #include "_tactica.h"
 #include "accessoptions.h"
 #include "cell.h"
+#include "dbgprint.h"
 #include "devoptions.h"
 #include "globals.h"
 #include "goptions.h"
@@ -30,6 +31,7 @@
 #include "gpulight.h"
 #include "gpupost.h"
 #include "gputerrain.h"
+#include "ion.h"
 #include "isotype.h"
 #include "isotype.hh"
 #include "renderinterp.h"
@@ -37,6 +39,7 @@
 #include "scenario.h"
 #include "session.h"
 #include "shaderfx.h"
+#include "soilmath.h"
 #include "tactical.h"
 
 #include <algorithm>
@@ -563,6 +566,292 @@ void Check_Frame(void)
 	_LastFrame = Frame;
 }
 
+
+//---- Soil collapse and raise ---------------------------------------------------------------------------------------
+
+namespace SM = SoilMath;
+namespace SL = SoilMath::Look;
+
+struct SoilTile
+{
+	int ITType = 0, SubTile = 0, Icon = 0, Height = 0;
+};
+
+struct SoilCell
+{
+	int CellX = 0, CellY = 0;
+	float Delay = 0.0f;				// Seconds after the event's first cell.
+	SoilTile Old;
+	float OldMean = 0.0f, NewMean = 0.0f;
+};
+
+struct SoilEvent
+{
+	bool Used = false;
+	int FirstFrame = 0;
+	int LastFrame = 0;
+	float Start = -1.0f;
+	unsigned Seed = 0;
+	int Cause = SM::CAUSE_EXPLOSION;
+	SM::LookKind Look = SM::LOOK_COLLAPSE;
+	int AnchorX = 0, AnchorY = 0;
+	float Scale = 1.0f;
+	Coord Centre;
+	CM::Material Mat = {};
+	std::vector<SoilCell> Cells;
+};
+
+struct SoilPending
+{
+	bool Valid = false;
+	int CellX = 0, CellY = 0;
+	SoilTile Old;
+	float Mean = 0.0f;
+};
+
+SoilEvent _Soil[SL::EVENT_POOL];
+int _SoilHead = 0;
+int _SoilCause = -1;					// The cause of the scope alive now, -1 outside every scope.
+int _LastCause = SM::CAUSE_EXPLOSION;	// A crater's deferred half (MapClass::Terrain_Deformation_AI) keeps its first half's cause.
+int _LastCauseFrame = -100000;
+int _LastCauseX = 0, _LastCauseY = 0;
+SoilPending _SoilPending;
+
+
+SoilTile Soil_Tile_Of(CellClass const & cc)
+{
+	SoilTile t;
+	IsometricTileTypeClass * ft = nullptr;
+	int subtile = 0;
+	int icon = 0;
+	cc.Fetch_Icon(ft, subtile, &icon, true);
+	t.ITType = (cc.ITType != ISOTILE_NONE) ? static_cast<int>(cc.ITType) : static_cast<int>(TILE_CLEAR);
+	t.SubTile = subtile;
+	t.Icon = icon;
+	t.Height = static_cast<int>(cc.Height);
+	return t;
+}
+
+
+float Soil_Age(SoilEvent & ev)
+{
+	if (ev.Start < 0.0f) {
+		ev.Start = Clock();
+	}
+	float since = Clock() - ev.Start;
+	if (since < 0.0f) {
+		since += 10000.0f;
+	}
+	return since;
+}
+
+
+bool Soil_Visible(SoilEvent const & ev)
+{
+	if (Visible(ev.Centre)) {
+		return true;
+	}
+	for (SoilCell const & c : ev.Cells) {
+		if (Visible(Map[Cell(c.CellX, c.CellY)].Cell_Coord())) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
+unsigned Soil_Cell_Seed(SoilEvent const & ev, SoilCell const & c)
+{
+	return CM::Mix(ev.Seed, static_cast<unsigned>(c.CellX) * 31u + static_cast<unsigned>(c.CellY) * 977u);
+}
+
+
+void Soil_Recentre(SoilEvent & ev)
+{
+	long long sx = 0;
+	long long sy = 0;
+	for (SoilCell const & c : ev.Cells) {
+		Coord const at = Map[Cell(c.CellX, c.CellY)].Cell_Coord();
+		sx += at.X;
+		sy += at.Y;
+	}
+	int const n = std::max(1, static_cast<int>(ev.Cells.size()));
+	ev.Centre = Coord(static_cast<int>(sx / n), static_cast<int>(sy / n), 0);
+	ev.Centre.Z = Map.Get_Height_GL(ev.Centre);
+	ev.Scale = SM::Event_Scale(static_cast<int>(ev.Cells.size()));
+}
+
+
+// Lowered ground: the dust ring round the hole and the low dust bank that gathers over it and drifts off on the wind.
+void Draw_Soil_Collapse(SoilEvent & ev, float age, float now, float dev)
+{
+	float const since = SM::Drop_Age(age);
+	if (since <= 0.0f || ev.Cells.empty()) {
+		return;
+	}
+	if (since < SL::RING_S && Visible(ev.Centre) && Room()) {
+		float const u = since / SL::RING_S;
+		float const ease = 1.0f - (1.0f - u) * (1.0f - u);
+		float const radius_px = SL::RING_LEPTONS * std::sqrt(ev.Scale) * std::max(0.05f, ease) * LEPTONS_TO_PX;
+		float const fade = (1.0f - u) * (1.0f - u);
+		float gx, gy;
+		Project(ev.Centre, gx, gy);
+		GpuCfxShape s = Shape(GPU_CFX_GROUND, GPU_CFX_ALPHA, GPU_CFX_RING, H(ev.Seed, 9u), now, ev.Mat.DustR, ev.Mat.DustG, ev.Mat.DustB, SL::RING_A * ev.Mat.DustA * fade * dev);
+		s.P[1] = 1.4f;
+		s.P[2] = 0.85f;
+		s.P[3] = 0.15f;
+		GpuCfx_Box(s, gx + 0.5f, gy + 0.5f, radius_px, radius_px * 0.5f, Ground_Depth(ev.Centre, 2.0f));
+		_Quads++;
+	}
+	float const bank = SM::Bank_Level(since, ev.Mat.Life);
+	if (bank <= 0.0f) {
+		return;
+	}
+	float east = 1.0f;
+	float north = 0.0f;
+	IonStormClass::Render_Wind(east, north);
+	float const drift = SM::Bank_Drift(since, IonStormClass::Render_Wind_Storm());
+	int const puffs = SM::Bank_Puffs(static_cast<int>(ev.Cells.size()));
+	for (int i = 0; i < puffs; ++i) {
+		unsigned const s = CM::Mix(ev.Seed, 6000u + static_cast<unsigned>(i));
+		SoilCell const & c = ev.Cells[s % ev.Cells.size()];
+		Coord at = Map[Cell(c.CellX, c.CellY)].Cell_Coord();
+		float const spread = 110.0f + SL::BANK_SPREAD_LEPTONS_S * since;
+		float const carry = drift * (0.6f + 0.8f * H(s, 3u));
+		at.X += static_cast<int>((H(s, 1u) - 0.5f) * 2.0f * spread + east * carry);
+		at.Y += static_cast<int>((H(s, 2u) - 0.5f) * 2.0f * spread - north * carry);
+		Cell const where = at.As_Cell();
+		if (!Map.In_Radar(where)) {
+			continue;
+		}
+		at.Z = Map.Get_Height_GL(at) + static_cast<int>(SL::BANK_LOW_LEPTONS + (SL::BANK_HIGH_LEPTONS - SL::BANK_LOW_LEPTONS) * H(s, 4u));
+		if (!Visible(at)) {
+			continue;
+		}
+		float const rad = SL::BANK_R_PX * (0.7f + 0.7f * H(s, 5u)) * std::sqrt(ev.Scale) * (1.0f + 0.05f * since);
+		Puff(at, rad, ev.Mat.DustR, ev.Mat.DustG, ev.Mat.DustB, SL::BANK_A * ev.Mat.DustA * bank * dev, 0.35f, H(s, 6u), now, 0.7f, 18.0f);
+	}
+}
+
+
+// Raised or levelled ground: low earth and dust puffs rolling out from each cell and clods tumbling off its edges.
+void Draw_Soil_Raise(SoilEvent & ev, float age, float now, float dev)
+{
+	if (age <= 0.0f || ev.Cells.empty()) {
+		return;
+	}
+	float const er = 0.55f * ev.Mat.DustR + 0.45f * ev.Mat.ChunkR;
+	float const eg = 0.55f * ev.Mat.DustG + 0.45f * ev.Mat.ChunkG;
+	float const eb = 0.55f * ev.Mat.DustB + 0.45f * ev.Mat.ChunkB;
+	float const life = SL::SKIRT_LIFE_S * ev.Mat.Life;
+	int const per_cell_puffs = std::max(1, std::min(SL::SKIRT_PER_CELL, SL::SKIRT_MAX / static_cast<int>(ev.Cells.size())));
+	int const per_cell_clods = std::min(SL::CLODS_PER_CELL, SL::CLODS_MAX / static_cast<int>(ev.Cells.size()));
+	for (size_t ci = 0; ci < ev.Cells.size(); ++ci) {
+		SoilCell const & c = ev.Cells[ci];
+		float const a = age - c.Delay;
+		if (a <= 0.0f) {
+			continue;
+		}
+		Coord const base = Cell_Centre(c.CellX, c.CellY);
+		for (int j = 0; j < per_cell_puffs; ++j) {
+			unsigned const s = CM::Mix(ev.Seed, 7000u + static_cast<unsigned>(ci) * 8u + static_cast<unsigned>(j));
+			float const t = a - 0.25f * H(s, 1u);
+			if (t <= 0.0f || t >= life) {
+				continue;
+			}
+			float const u = t / life;
+			float const ang = 6.2831853f * H(s, 2u);
+			float const out = SL::SKIRT_OUT_LEPTONS * (0.6f + 0.6f * H(s, 3u)) * (1.0f - std::exp(-3.0f * t));
+			Coord at = base;
+			at.X += static_cast<int>(std::cos(ang) * out);
+			at.Y += static_cast<int>(std::sin(ang) * out);
+			at.Z = Map.Get_Height_GL(at) + static_cast<int>(14.0f + 36.0f * u);
+			if (!Visible(at)) {
+				continue;
+			}
+			float const rad = (SL::SKIRT_R0_PX + (SL::SKIRT_R1_PX - SL::SKIRT_R0_PX) * std::pow(u, 0.6f)) * (0.7f + 0.6f * H(s, 4u)) * std::sqrt(ev.Scale);
+			Puff(at, rad, er, eg, eb, SL::SKIRT_A * ev.Mat.DustA * SM::Skirt_Envelope(u) * dev, u, H(s, 5u), now, 0.6f, 16.0f);
+		}
+		for (int j = 0; j < per_cell_clods; ++j) {
+			unsigned const s = CM::Mix(ev.Seed, 8000u + static_cast<unsigned>(ci) * 8u + static_cast<unsigned>(j));
+			float const t = a - 0.08f * H(s, 1u);
+			if (t <= 0.0f || t >= SL::CLOD_LIFE_S) {
+				continue;
+			}
+			float const ang = 6.2831853f * H(s, 2u);
+			float const out = 100.0f + CM::Chunk_Slide(t, SL::CLOD_SPEED * (0.5f + 0.8f * H(s, 3u)));
+			Coord at = base;
+			at.X += static_cast<int>(std::cos(ang) * out);
+			at.Y += static_cast<int>(std::sin(ang) * out);
+			at.Z = Map.Get_Height_GL(at) + static_cast<int>(CM::Bounce_Height(t, SL::CLOD_UP * (0.5f + 0.8f * H(s, 4u)), CL::CHUNK_GRAVITY, CL::CHUNK_REST, 3));
+			if (!Visible(at)) {
+				continue;
+			}
+			float const fade = (t > SL::CLOD_LIFE_S - 0.3f) ? (SL::CLOD_LIFE_S - t) / 0.3f : 1.0f;
+			float const shade = 0.75f + 0.5f * H(s, 5u);
+			Puff(at, CL::CHUNK_PX * (0.8f + 1.2f * H(s, 6u)), ev.Mat.ChunkR * shade, ev.Mat.ChunkG * shade, ev.Mat.ChunkB * shade, CL::CHUNK_A * fade * dev, 0.0f, H(s, 7u), now, 0.2f, 14.0f);
+		}
+	}
+}
+
+
+// The old surface of lowered ground, or the raised surface heaving, as ghost pieces for the terrain pass.
+int Soil_Ghosts(CliffFX::GhostPiece * out, int count, int max)
+{
+	for (SoilEvent & ev : _Soil) {
+		if (!ev.Used || !Soil_Visible(ev)) {
+			continue;
+		}
+		float const age = Soil_Age(ev);
+		for (SoilCell const & c : ev.Cells) {
+			float const a = age - c.Delay;
+			bool const raise = ev.Look == SM::LOOK_RAISE;
+			if (raise ? !SM::Heave_Shown(a) : !SM::Old_Surface_Shown(a)) {
+				continue;
+			}
+			Cell const cell(c.CellX, c.CellY);
+			if (!Visible(Map[cell].Cell_Coord())) {
+				continue;
+			}
+			unsigned const seed = Soil_Cell_Seed(ev, c);
+			SoilTile const tile = raise ? Soil_Tile_Of(Map[cell]) : c.Old;
+			CliffFX::GhostPiece g;
+			g.CellX = c.CellX;
+			g.CellY = c.CellY;
+			g.ITType = tile.ITType;
+			g.SubTile = tile.SubTile;
+			g.Icon = tile.Icon;
+			g.Height = tile.Height;
+			bool moving = !raise;
+			float const amp = SM::Heave_Amplitude(c.NewMean - c.OldMean);
+			float const drop_px = (c.OldMean - c.NewMean) * static_cast<float>(LEVEL_PIXEL_H_1);
+			for (int k = 0; k < CL::SLABS; ++k) {
+				int dx = 0;
+				int dy = 0;
+				int q = 0;
+				if (raise) {
+					SM::Heave_Offset(a, seed, k, amp, dx, dy, q);
+					moving = moving || dy != 0;
+				} else {
+					SM::Drop_Offset(a, seed, k, drop_px, dx, dy);
+					q = SM::Drop_Q(a, seed, k);
+				}
+				g.Dx[k] = dx;
+				g.Dy[k] = dy;
+				g.Q[k] = q;
+			}
+			if (!moving) {
+				continue;
+			}
+			if (count >= max) {
+				return count;
+			}
+			out[count++] = g;
+		}
+	}
+	return count;
+}
+
 }
 
 
@@ -576,6 +865,13 @@ void CliffFX::Clear(void)
 	_Head = 0;
 	_ChainCount = 0;
 	_ChainFrame = -100000;
+	for (SoilEvent & ev : _Soil) {
+		ev.Used = false;
+		ev.Cells.clear();
+	}
+	_SoilHead = 0;
+	_SoilPending.Valid = false;
+	_LastCauseFrame = -100000;
 }
 
 
@@ -728,7 +1024,7 @@ int CliffFX::Ghost_Pieces(GhostPiece * out, int max)
 			}
 		}
 	}
-	return count;
+	return Soil_Ghosts(out, count, max);
 }
 
 
@@ -765,6 +1061,25 @@ void CliffFX::Render(void)
 		Draw_Trickle(ev, age, now, dev);
 		Draw_Fall(ev, tl, now, dev);
 		Draw_Aftermath(ev, tl, now, dev);
+	}
+	for (SoilEvent & ev : _Soil) {
+		if (!ev.Used) {
+			continue;
+		}
+		float const age = Soil_Age(ev);
+		if (age >= SM::End_S(ev.Look)) {
+			ev.Used = false;
+			ev.Cells.clear();
+			continue;
+		}
+		if (!Soil_Visible(ev)) {
+			continue;
+		}
+		if (ev.Look == SM::LOOK_RAISE) {
+			Draw_Soil_Raise(ev, age, now, dev);
+		} else {
+			Draw_Soil_Collapse(ev, age, now, dev);
+		}
 	}
 }
 
@@ -846,5 +1161,113 @@ void CliffFX::Shake(int & dx, int & dy)
 	}
 	if (best > 0.0f) {
 		CM::Shake_Offset(since, seed, best * Strength(), dx, dy);
+	}
+}
+
+
+CliffFX::SoilCause::SoilCause(int cause) :
+	Previous(_SoilCause)
+{
+	_SoilCause = cause;
+}
+
+
+CliffFX::SoilCause::~SoilCause(void)
+{
+	_SoilCause = Previous;
+}
+
+
+void CliffFX::Soil_Begin(CellClass const & cell)
+{
+	_SoilPending.Valid = false;
+	if (!Wanted()) {
+		return;
+	}
+	Check_Frame();
+	Cell const id = cell.Fetch_CellID();
+	_SoilPending.Valid = true;
+	_SoilPending.CellX = id.X;
+	_SoilPending.CellY = id.Y;
+	_SoilPending.Old = Soil_Tile_Of(cell);
+	_SoilPending.Mean = SM::Mean_Level(static_cast<int>(cell.Height), static_cast<int>(cell.Ramp));
+}
+
+
+void CliffFX::Soil_End(CellClass const & cell)
+{
+	Cell const id = cell.Fetch_CellID();
+	if (!_SoilPending.Valid || _SoilPending.CellX != id.X || _SoilPending.CellY != id.Y || !Wanted()) {
+		_SoilPending.Valid = false;
+		return;
+	}
+	_SoilPending.Valid = false;
+	float const mean = SM::Mean_Level(static_cast<int>(cell.Height), static_cast<int>(cell.Ramp));
+	if (mean == _SoilPending.Mean) {
+		return;
+	}
+
+	int cause = SM::CAUSE_EXPLOSION;
+	if (_SoilCause >= 0) {
+		cause = _SoilCause;
+		_LastCause = cause;
+		_LastCauseFrame = Frame;
+		_LastCauseX = id.X;
+		_LastCauseY = id.Y;
+	} else if (SM::Joins(id.X - _LastCauseX, id.Y - _LastCauseY, Frame - _LastCauseFrame)) {
+		cause = _LastCause;
+	}
+	SM::LookKind const look = SM::Look_Of(cause, _SoilPending.Mean, mean);
+
+	SoilEvent * event = nullptr;
+	for (SoilEvent & ev : _Soil) {
+		if (ev.Used && ev.Look == look && SM::Joins(id.X - ev.AnchorX, id.Y - ev.AnchorY, Frame - ev.LastFrame)) {
+			event = &ev;
+			break;
+		}
+	}
+	bool const fresh = event == nullptr;
+	if (fresh) {
+		event = &_Soil[_SoilHead];
+		_SoilHead = (_SoilHead + 1) % SL::EVENT_POOL;
+		*event = SoilEvent();
+		event->Used = true;
+		event->FirstFrame = Frame;
+		event->Cause = cause;
+		event->Look = look;
+		event->AnchorX = id.X;
+		event->AnchorY = id.Y;
+		event->Seed = CM::Mix(static_cast<unsigned>(id.X) * 73856093u ^ static_cast<unsigned>(id.Y) * 19349663u, static_cast<unsigned>(Frame) + 77u);
+		float r, g, b;
+		Colour_Of(id, r, g, b);
+		bool const snow = Scen != nullptr && Scen->Theater == THEATER_SNOW;
+		event->Mat = CM::Material_For(snow, Ground_Kind_At(id.X, id.Y), r, g, b, r, g, b);
+	}
+	event->LastFrame = Frame;
+
+	SoilCell * entry = nullptr;
+	for (SoilCell & c : event->Cells) {
+		if (c.CellX == id.X && c.CellY == id.Y) {
+			entry = &c;
+			break;
+		}
+	}
+	if (entry == nullptr) {
+		if (static_cast<int>(event->Cells.size()) >= SL::MAX_CELLS) {
+			return;
+		}
+		SoilCell c;
+		c.CellX = id.X;
+		c.CellY = id.Y;
+		c.Delay = static_cast<float>(Frame - event->FirstFrame) / static_cast<float>(TICKS_PER_SECOND);
+		c.Old = _SoilPending.Old;
+		c.OldMean = _SoilPending.Mean;
+		event->Cells.push_back(c);
+		entry = &event->Cells.back();
+	}
+	entry->NewMean = mean;
+	Soil_Recentre(*event);
+	if (fresh) {
+		DebugString("[SOILFX] %s %s at %d,%d: mean level %.2f -> %.2f\n", SM::Cause_Name(cause), (look == SM::LOOK_RAISE) ? "raise" : "collapse", id.X, id.Y, _SoilPending.Mean, mean);
 	}
 }

@@ -21,6 +21,7 @@
 #include "airctype.h"
 #include "anim.h"
 #include "bgfxbackend.h"
+#include "shroudfx.h"
 #include "ion.h"
 #include "mutatedlook.h"
 #include "blight.h"
@@ -33,16 +34,28 @@
 #include "overtype.h"
 #include "shaderfx.h"
 #include "spritefx.h"
+#include "tunnelroofgpu.h"
 #include "gputerrain.h"
 #include "infantry.h"
+#include "infantryanim.h"
 #include "objtype.h"
+#include "options.h"
+#include "goptions.h"
 #include "techno.h"
 #include "terrain.h"
 #include "turretsink.h"
+#include "vanim.h"
+#include "vanimtype.h"
+#include "warhead.h"
 #include "unit.h"
 #include "team.h"
 #include "house.h"
+#include "structfx.h"
+#include "upgradesellorder.h"
+#include "mainloop.h"
+#include "structfxmath.h"
 #include "houstype.h"
+#include "vox.h"
 #include "hud.h"
 #include "buildqueue.h"
 #include "factory.h"
@@ -57,6 +70,8 @@
 #include "builtype.h"
 #include "cell.h"
 #include "cheats.h"
+#include "combat.h"
+#include "conquer.h"
 #include "debug.h"
 #include "globals.h"
 #include "ini.h"
@@ -64,6 +79,8 @@
 #include "paveplan.h"
 #include "ramp.hh"
 #include "vein.h"
+#include "astar.h"
+#include "isotype.h"
 #include "moveprev.h"
 #include "surface.h"
 #include "action.hh"
@@ -78,8 +95,18 @@
 #include "suprtype.h"
 #include "trigger.h"
 #include "veteran.h"
+#include "_keyboar.h"
+#include "keyboard.h"
+#include "gpucfx.h"
+#include "movies.h"
+#include "video.h"
+#include "campaign.h"
+#include "init.h"
+#include "addon.h"
+#include "shellmissions.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -87,7 +114,10 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <mmsystem.h>
 
+
+void Bandbox_Selection_Callback(ObjectClass * object);
 
 namespace {
 
@@ -120,11 +150,13 @@ std::vector<BridgeTest> _BridgeTests;
 
 // Bench only: [Benchmark] Attack<n>=TYPE:x:y:targetX:targetY:frame (n up to 63) makes a vehicle, soldier or structure of that type for the local house at cell x,y, a
 // vehicle facing the target cell, and at that frame orders it to fire on the target cell, again every 40 frames. Changes the simulation of that run.
+// HitBld<n> has the same fields but fires on the structure standing on the target cell, as a player's attack order does.
 struct AttackTest
 {
 	char Type[24];
 	int X, Y, TargetX, TargetY, StartFrame;
 	TechnoClass * Unit;
+	bool AtBuilding;
 };
 std::vector<AttackTest> _AttackTests;
 bool _AttackMarks = false;
@@ -143,7 +175,7 @@ struct RaidTest
 };
 std::vector<RaidTest> _RaidTests;
 // Bench only: [Benchmark] BldEvent<n>=KIND:x:y:frame[:value] (n up to 15) acts on the structure at cell x,y on frame: sell, hurt (to value
-// percent of full strength), off (switched off) or on. Changes the simulation of that run.
+// percent of full strength), off (switched off), on or kill (destroyed by a C4 charge). Changes the simulation of that run.
 struct BldEventTest
 {
 	char Kind[8];
@@ -151,7 +183,24 @@ struct BldEventTest
 };
 std::vector<BldEventTest> _BldEvents;
 
-// Bench only: [Benchmark] Place<n>=TYPE:x:y[:select[:lamp_color]] puts a finished structure of that type for the local house at cell x,y on frame 5; select=1 keeps it selected; lamp_color sets GALITE LampColor (0..7). Changes the simulation of that run.
+// Bench only: [Benchmark] Upgrade<n>=TYPE:x:y:frame (n up to 15) installs an upgrade of that type on the structure at cell x,y on frame, as a
+// placed upgrade does. Changes the simulation of that run.
+struct UpgradeTest
+{
+	char Type[24];
+	int X, Y, Frame;
+};
+std::vector<UpgradeTest> _UpgradeTests;
+
+// Bench only: [Benchmark] UpgradeSell<n>=TYPE:x:y:frame (n up to 7) is a sell-mode click on frame on the middle of the picture of
+// that upgrade on the structure at cell x,y, through the click's own pick (upgradesell.h): the one-upgrade order, or the stock sale
+// of the structure when the pick finds nothing or the rule is off. UpgradeSellHover<n>=TYPE:x:y:frame holds the mouse there in
+// sell mode from frame on, so the hover mark shows (render only).
+std::vector<UpgradeTest> _UpgradeSellTests;
+// Bench only: [Benchmark] VisualModeToggle=<frame> switches between Modern HD and Classic 1999 on that frame, as the key does.
+int _VisualModeToggleAt = 0;
+
+// Bench only: [Benchmark] Place<n>=TYPE:x:y[:select[:lamp_color]] puts a finished structure of that type for the local house ('!TYPE' for the first non-allied combat house) at cell x,y on frame 5; select=1 keeps it selected; lamp_color sets GALITE LampColor (0..7). Changes the simulation of that run.
 struct PlaceTest
 {
 	char Type[24];
@@ -209,6 +258,7 @@ struct LightStressTest
 LightStressTest _LightStress;
 
 // Bench only: [Benchmark] SaveLoadFrame=save_frame:load_frame performs an unattended mid-mission Save_Game -> Load_Game round-trip.
+// A save_frame of 0 saves nothing and loads the _BENCH_CAMP.SAV an earlier run left in the user folder (a load forward in time).
 struct SaveLoadTest
 {
 	int SaveFrame = 0;
@@ -253,6 +303,23 @@ std::vector<PaveTest> _PaveTests;
 // logs each answer with the house's helipads, pad aircraft and queued pad aircraft (one helipad, one aircraft; padlimit.h); then turns the
 // first helipad off (frame 44) and on (46), holds (48) and resumes (50) the order, rechecks the factories (52) and logs the card badge.
 char _PadTest[24] = "";
+// Bench only: [Benchmark] DepotTest=TYPE[:frame] places a service depot (Rule->RepairBay) of the local house near its
+// construction yard on that frame (default 60) and five damaged vehicles of the type at growing distances. Vehicle 0
+// is sent onto the free pad; once it is on, vehicles 1 to 4 are sent one by one, 40 frames apart and the nearest
+// last, through What_Action and Active_Click_With as a click does, and vehicle 2 is then sent elsewhere. Logs the
+// mouse action of each order, the line every 30 frames, each change of the pad's occupant and any vehicle of the line
+// standing on the depot while another has it. Changes the simulation of that run; works with SaveLoadFrame.
+struct DepotTest
+{
+	char Type[24];
+	int Frame;
+	int DepotID;
+	int VehicleID[5];
+	int Step;
+	int StepFrame;
+	int LastContact;
+};
+DepotTest _DepotTest = {};
 // Bench only: [Benchmark] Fence<n>=TYPE:x:y:frame (n up to 15) places a structure of that type for the local house (or
 // FenceHouse) at cell x,y on that frame as a player's placement does (it then builds up), or a vehicle of that type on guard;
 // FenceWatch=x0:y0:x1:y1 logs, on every frame where it changes, each laser fence post and section in that rectangle
@@ -320,6 +387,17 @@ struct JumpjetTest
 };
 std::vector<JumpjetTest> _JumpjetTests;
 
+// Bench only: [Benchmark] Trace=TYPE/TYPE logs every unit and soldier of those types every TraceEvery frames: where it is,
+// where it travelled since the last line, its body and turret facings, the facing its picture is drawn with, its mission,
+// target and destination. BoxSelect=frame:x:y centres the view on cell x,y ten frames before and at that frame selects
+// what a drag box over the whole view takes, then lists the selection. Neither changes the simulation.
+std::string _TraceTypes;
+int _TraceEvery = 5;
+std::unordered_map<int, Coord> _TraceLast;
+int _BoxSelectFrame = 0;
+int _BoxSelectX = 0;
+int _BoxSelectY = 0;
+
 // Bench only: [Benchmark] Cheats=flags:frame turns those cheats (cheats.h) on for the player at that frame of a campaign
 // scenario. GodProbe=frame:check, at the first frame, walks one soldier of every house the player controls through the
 // nearest Tiberium (a new Tiberium cell every 45 frames) and drives an enemy crusher at one more soldier; at both frames
@@ -349,8 +427,12 @@ bool _RevealAll = false;
 bool _LampDebug = false;
 bool _LampMarks = false;
 bool _LampsOff = false;
+float _AnimGroundShare = -1.0f;
 bool _GarrisonShow = false;
+bool _AirTrace = false;
+bool _AirClearOff = false;
 int _EdgeDebug = 0;
+int _ContactDebug = 0;
 int _ReflectDebug = 0;
 int _EdgeOverscroll = 0;
 int _ZoomTestUntil = -1;				// ShotViews entry 901:n: the last frame of the camera zoom test.
@@ -360,7 +442,7 @@ int _DriveY = 0;
 int _DriveCount = 1;
 int _DriveFromX = 0;
 int _DriveFromY = 0;
-char _DriveType[24] = {};
+char _DriveType[96] = {};
 std::vector<UnitClass *> _Driven;
 std::vector<int> _DrivenCell;
 bool _Revealed = false;
@@ -368,6 +450,9 @@ bool _ForceSelect = false;
 bool _ForceDamage = false;
 bool _ForceRepair = false;
 bool _ForcePowerOff = false;
+int _HudTabCycle = 0;		// [Benchmark] HudTabCycle=N: from frame N the sidebar's build tab steps on every 60 frames (HUD stills).
+int _HudWeatherCycle = 0;	// [Benchmark] HudWeatherCycle=N: from frame N the HUD head's weather readout steps through every
+							// weather word every 8 frames (HUD stills; hud.cpp reads it; the weather itself is not touched).
 bool _QueueBuilds = false;
 bool _YardTest = false;
 bool _YardExtra = false;
@@ -376,7 +461,21 @@ int _YardDoneDef = -1;
 bool _CursorDump = false;
 bool _ForceLoad = false;
 bool _StatusSheet = false;
+// Bench only: [Benchmark] Banner=<frame> keeps the visual-mode banner (screen interface, lifted over a zoomed view) up
+// from that frame for 300 frames, so a capture holds interface text over the battlefield (HDR10 zoom check).
+int _BannerFrame = -1;
+// Bench only: [Benchmark] HdrToggle=<frame>:<setting>[:<frame>:<setting>...] sets the HDR output row (0 Auto, 1 On, 2 Off)
+// at those frames as the options page does (hdrmenu-3002: the HDR10 to SDR switch in a match).
+int _HdrToggleAt[4] = {};
+int _HdrToggleTo[4] = {};
 bool _CampaignProbe = false;
+// Bench only: [Benchmark] MissionStartProbe=yes logs at frame 5 how every mission of the campaigns
+// of the rules in force (Tiberian Sun or Firestorm) starts from the mission record: the stage it
+// leads on from, or a one-off (shellmissions.h Shell_Missions_Start_Probe).
+bool _MissionStartProbe = false;
+bool _ReplayAdvanceProbe = false;
+int _ReplayAdvanceStep = 0;
+int _ReplayScreenPasses = 0;
 struct HudDemoConfig
 {
 	bool Enabled = false;
@@ -395,11 +494,28 @@ int _ArmedFrame = -1;
 int _ShotLag = 6;
 int _DrawEvery = 1;
 int _VeinholeKill = 0;
+// Bench only: VeinCensus=<N> logs every veinhole's growth records and vein cells every N frames; VeinDump=<N> logs
+// the cells round each veinhole every N frames.
+int _VeinCensus = 0;
+int _VeinDump = 0;
+// Bench only: DefeatProbe=<frame> defeats the first computer house then, and 60 frames later resigns and defeats the next one.
+int _DefeatProbe = 0;
 // Bench only: BridgeHit=<frame>:<x>:<y> damages the bridge at that cell until a span falls; BridgeRepair=<frame> repairs it from that cell.
 int _BridgeHitFrame = 0;
 int _BridgeHitX = 0;
 int _BridgeHitY = 0;
 int _BridgeRepair = 0;
+// Bench only: SoilDemo0..7=<kind>:<frame>:<x>:<y>[:<x1>:<y1>] changes the ground there through the game's own causes, for the
+// soil collapse and raise effect: blast (an HE explosion), storm (ion storm bolts until the ground moves), meteor (a
+// METEOR01 impact), veinhole (a veinhole overlay placed in play, which sinks its pit) or level (the pavement levelling of
+// the rectangle to x1,y1 at the height of x,y, as a GAPAVE drag by the owner of the nearest building).
+struct SoilDemo
+{
+	char Kind[16];
+	int Frame;
+	int X, Y, X1, Y1;
+};
+std::vector<SoilDemo> _SoilDemos;
 // Bench only: AnimDemo=<first frame>:<every>:<cell x>:<cell y>:<NAME/NAME/...> starts each named animation in a row
 // of cells two apart from the cell, again every <every> frames, so a burst of shots shows all their stages.
 int _AnimDemoFrom = 0;
@@ -433,6 +549,100 @@ int Triangle(int t, int period)
 {
 	int const m = t % (2 * period);
 	return(m < period ? m : 2 * period - m);
+}
+
+
+/*
+ * Soft shroud bench keys (Benchmark section): ShroudPattern=<frame> maps a test pattern of explored and unexplored
+ * cells at the view's centre; ShroudChurn=<frame> (ShroudChurnLength cells) maps a new line of cells every frame
+ * from then on, a fast reveal front; ShroudCost=yes logs the mask rebuild cost and the playable corners.
+ * Bench runs only.
+ */
+static int _ShroudPattern = -1;
+static int _ShroudChurn = -1;
+static int _ShroudChurnLength = 24;
+static Cell _ShroudChurnCentre;
+static bool _ShroudCostLog = false;
+
+
+static void Shroud_Bench_Configure(INIClass const & ini)
+{
+	_ShroudPattern = ini.Get_Int("Benchmark", "ShroudPattern", -1);
+	_ShroudChurn = ini.Get_Int("Benchmark", "ShroudChurn", -1);
+	_ShroudChurnLength = std::max(1, std::min(64, ini.Get_Int("Benchmark", "ShroudChurnLength", 24)));
+	_ShroudCostLog = ini.Get_Bool("Benchmark", "ShroudCost", false);
+	ShroudFX_Set_Bench(_ShroudCostLog);
+}
+
+
+static void Shroud_Bench_Tick(void)
+{
+	// Once: the playable area's four corner cells (for ShotViews), when any of these keys is set.
+	if ((int)Frame == 1 && (_ShroudPattern >= 0 || _ShroudChurn >= 0 || _ShroudCostLog)) {
+		Cell ext[4] = {};
+		int best[4] = { 1 << 30, -(1 << 30), 1 << 30, -(1 << 30) };
+		for (int y = 0; y < MAP_CELL_H; y++) {
+			for (int x = 0; x < MAP_CELL_W; x++) {
+				Cell const c(x, y);
+				if (!Map.In_Playable_Radar(c)) {
+					continue;
+				}
+				int const d = x - y;
+				int const s = x + y;
+				if (d < best[0]) { best[0] = d; ext[0] = c; }
+				if (d > best[1]) { best[1] = d; ext[1] = c; }
+				if (s < best[2]) { best[2] = s; ext[2] = c; }
+				if (s > best[3]) { best[3] = s; ext[3] = c; }
+			}
+		}
+		DebugString("[VIEWDIAG] shroud corners x-y min %d,%d max %d,%d; x+y min %d,%d max %d,%d\n", (int)ext[0].X, (int)ext[0].Y,
+			(int)ext[1].X, (int)ext[1].Y, (int)ext[2].X, (int)ext[2].Y, (int)ext[3].X, (int)ext[3].Y);
+	}
+	// An explored 19 x 19 cell square at the view's centre holding two lone unexplored cells,
+	// an unexplored strip one cell wide and one two cells wide; beside it a lone explored cell and an explored strip
+	// one cell wide in the unexplored ground.
+	if (_ShroudPattern >= 0 && (int)Frame == _ShroudPattern && PlayerPtr != NULL) {
+		Point2D const mid(TacticalRect.X + TacticalRect.Width / 2, TacticalRect.Y + TacticalRect.Height / 2);
+		Cell const c = TacticalMap->Pixel_To_Cell(mid);
+		int mapped = 0;
+		auto map = [&](int dx, int dy) {
+			mapped += Map.Map_Cell(Cell(c.X + dx, c.Y + dy), PlayerPtr) ? 1 : 0;
+		};
+		for (int dy = -9; dy <= 9; dy++) {
+			for (int dx = -9; dx <= 9; dx++) {
+				bool const lone = (dx == -6 && dy == -5) || (dx == -6 && dy == 5);
+				bool const strip1 = dx == -2 && dy >= -6 && dy <= 6;
+				bool const strip2 = (dx == 3 || dx == 4) && dy >= -6 && dy <= 6;
+				if (!lone && !strip1 && !strip2) {
+					map(dx, dy);
+				}
+			}
+		}
+		map(-14, 0);
+		for (int dx = -6; dx <= 6; dx++) {
+			map(dx, 14);
+		}
+		DebugString("[VIEWDIAG] shroud pattern at %d,%d frame=%d mapped=%d\n", (int)c.X, (int)c.Y, (int)Frame, mapped);
+	}
+	// A reveal front sweeping across the view's unexplored ground, one cell column per frame.
+	if (_ShroudChurn >= 0 && (int)Frame >= _ShroudChurn && PlayerPtr != NULL) {
+		if ((int)Frame == _ShroudChurn) {
+			Point2D const mid(TacticalRect.X + TacticalRect.Width / 2, TacticalRect.Y + TacticalRect.Height / 2);
+			_ShroudChurnCentre = TacticalMap->Pixel_To_Cell(mid);
+		}
+		int const k = ((int)Frame - _ShroudChurn) % 48;
+		int const pass = ((int)Frame - _ShroudChurn) / 48;
+		int mapped = 0;
+		for (int j = 0; j < _ShroudChurnLength; j++) {
+			// Each pass sweeps a new band further along y, so every frame maps cells not mapped before.
+			int const x = _ShroudChurnCentre.X - 24 + k;
+			int const y = _ShroudChurnCentre.Y - 40 + pass * (_ShroudChurnLength + 2) + j;
+			mapped += Map.Map_Cell(Cell(x, y), PlayerPtr) ? 1 : 0;
+		}
+		if (k == 0) {
+			DebugString("[VIEWDIAG] shroud churn pass=%d frame=%d mapped=%d\n", pass, (int)Frame, mapped);
+		}
+	}
 }
 
 
@@ -487,6 +697,306 @@ void Force_Indicators(void)
 }
 
 
+void Play_Ingame_Movie(const char * name);
+
+namespace {
+
+/*
+ * Bench scenes for the transmission window, the light occluders under shroud, the wake sprite past the effects
+ * budget and raised ricochets (viewdiag.h: TxTest, GroundShift, WakeDemo, CfxBudget, RicochetDemo).
+ */
+struct TxTestState
+{
+	int Frame = 0;
+	int PlayMs = 2500;
+	char Movie[32] = {};
+	bool Queued = false;
+	int Phase = 0;			// 0 playing, 1 image asked, 2 Escape pressed, 3 end screen up, 4 end image asked, 5 Enter pressed.
+	unsigned Start = 0;
+	unsigned PhaseAt = 0;
+};
+TxTestState _TxTest;
+
+struct GroundShiftState
+{
+	int Frame = 0;
+	int X = -1;
+	int Y = -1;
+	int Radius = 10;
+	int Levels = 4;
+	bool Done = false;
+};
+GroundShiftState _GroundShift;
+
+struct WakeDemoState
+{
+	int Frame = 0;
+	int Every = 20;
+	int X = -1;
+	int Y = -1;
+	bool Searched = false;
+	Cell Centre = CELL_NONE;
+	std::vector<Cell> Cells;
+};
+WakeDemoState _WakeDemo;
+
+int _RicochetFrom = 0;
+int _RicochetEvery = 12;
+char _RicochetAnim[24] = "PIFF";
+int _RicochetMark = 0;
+int _RicochetX = -1;					// RicochetDemo fields 5 and 6: hits on the nearest bridge deck to this cell as well.
+int _RicochetY = -1;
+Cell _RicochetDeck = CELL_NONE;
+
+
+// The local house's first structure, else its first vehicle or soldier: where its explored ground is.
+bool Player_Centre(Cell & centre)
+{
+	if (PlayerPtr == NULL) {
+		return(false);
+	}
+	for (int i = 0; i < Buildings.Count(); i++) {
+		if (Buildings[i] != NULL && Buildings[i]->House == PlayerPtr && !Buildings[i]->IsInLimbo) {
+			centre = Buildings[i]->Center_Coord().As_Cell();
+			return(true);
+		}
+	}
+	for (int i = 0; i < Units.Count(); i++) {
+		if (Units[i] != NULL && Units[i]->House == PlayerPtr && !Units[i]->IsInLimbo) {
+			centre = Units[i]->Center_Coord().As_Cell();
+			return(true);
+		}
+	}
+	for (int i = 0; i < Infantry.Count(); i++) {
+		if (Infantry[i] != NULL && Infantry[i]->House == PlayerPtr && !Infantry[i]->IsInLimbo) {
+			centre = Infantry[i]->Center_Coord().As_Cell();
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+bool Open_Water(Cell const & cell)
+{
+	for (int dy = -1; dy <= 1; dy++) {
+		for (int dx = -1; dx <= 1; dx++) {
+			Cell const c(cell.X + dx, cell.Y + dy);
+			if (!Map.In_Radar(c) || Map[c].Land_Type() != LAND_WATER || Map[c].IsUnderBridge) {
+				return(false);
+			}
+		}
+	}
+	return(true);
+}
+
+
+void Regress_Bench_Tick(void)
+{
+	if (_TxTest.Frame > 0 && !_TxTest.Queued && Frame >= _TxTest.Frame) {
+		_TxTest.Queued = true;
+		Play_Ingame_Movie(_TxTest.Movie);
+		DebugString("[TXTEST] queued %s at frame %d: %d in the queue\n", _TxTest.Movie, (int)Frame, IngameVQ.Count());
+	}
+	if (_GroundShift.Frame > 0 && !_GroundShift.Done && Frame >= _GroundShift.Frame && PlayerPtr != NULL) {
+		_GroundShift.Done = true;
+		Cell centre(_GroundShift.X, _GroundShift.Y);
+		if (_GroundShift.X < 0 && !Player_Centre(centre)) {
+			DebugString("[GROUNDSHIFT] no centre\n");
+			return;
+		}
+		int const r = std::clamp(_GroundShift.Radius, 1, 40);
+		std::vector<Cell> picks;
+		for (int dy = -r; dy <= r; dy++) {
+			for (int dx = -r; dx <= r; dx++) {
+				Cell const c(centre.X + dx, centre.Y + dy);
+				if (!Map.In_Radar(c) || !Map.Is_Shrouded_Apparent(Map[c].Cell_Coord())) {
+					continue;
+				}
+				bool seen_near = false;
+				for (int ny = -2; ny <= 2 && !seen_near; ny++) {
+					for (int nx = -2; nx <= 2 && !seen_near; nx++) {
+						Cell const n(c.X + nx, c.Y + ny);
+						seen_near = Map.In_Radar(n) && !Map.Is_Shrouded_Apparent(Map[n].Cell_Coord());
+					}
+				}
+				if (seen_near) {
+					picks.push_back(c);
+				}
+			}
+		}
+		int x0 = 9999, y0 = 9999, x1 = -1, y1 = -1;
+		for (Cell const & c : picks) {
+			CellClass & cell = Map[c];
+			cell.Height = static_cast<char>(std::clamp(static_cast<int>(cell.Height) + _GroundShift.Levels, 0, 14));
+			x0 = std::min(x0, (int)c.X);
+			y0 = std::min(y0, (int)c.Y);
+			x1 = std::max(x1, (int)c.X);
+			y1 = std::max(y1, (int)c.Y);
+		}
+		// The apparent shroud depends on the cell's level, so a raised cell may come out of it.
+		int still = 0;
+		for (Cell const & c : picks) {
+			still += Map.Is_Shrouded_Apparent(Map[c].Cell_Coord()) ? 1 : 0;
+		}
+		DebugString("[GROUNDSHIFT] frame=%d centre=%d,%d shrouded cells by explored ground=%d shifted by %d levels, cells %d,%d..%d,%d; still shrouded after the raise=%d\n",
+			(int)Frame, (int)centre.X, (int)centre.Y, (int)picks.size(), _GroundShift.Levels, x0, y0, x1, y1, still);
+	}
+	if (_WakeDemo.Frame > 0 && Frame >= _WakeDemo.Frame && Rule != NULL && Rule->Wake != NULL) {
+		if (!_WakeDemo.Searched) {
+			_WakeDemo.Searched = true;
+			Cell from(_WakeDemo.X, _WakeDemo.Y);
+			if (_WakeDemo.X < 0) {
+				Player_Centre(from);
+			}
+			for (int ring = 0; ring <= 80 && _WakeDemo.Centre == CELL_NONE; ring++) {
+				for (int dy = -ring; dy <= ring && _WakeDemo.Centre == CELL_NONE; dy++) {
+					for (int dx = -ring; dx <= ring && _WakeDemo.Centre == CELL_NONE; dx++) {
+						Cell const c(from.X + dx, from.Y + dy);
+						if (std::max(std::abs(dx), std::abs(dy)) == ring && Open_Water(c)) {
+							_WakeDemo.Centre = c;
+						}
+					}
+				}
+			}
+			for (int dy = -4; dy <= 4 && _WakeDemo.Centre != CELL_NONE; dy += 2) {
+				for (int dx = -4; dx <= 4 && _WakeDemo.Cells.size() < 8; dx += 2) {
+					Cell const c(_WakeDemo.Centre.X + dx, _WakeDemo.Centre.Y + dy);
+					if (Open_Water(c)) {
+						_WakeDemo.Cells.push_back(c);
+					}
+				}
+			}
+			DebugString("[WAKEDEMO] centre=%d,%d water cells=%d\n", (int)_WakeDemo.Centre.X, (int)_WakeDemo.Centre.Y, (int)_WakeDemo.Cells.size());
+		}
+		if (!_WakeDemo.Cells.empty() && (Frame - _WakeDemo.Frame) % _WakeDemo.Every == 0) {
+			for (Cell const & c : _WakeDemo.Cells) {
+				Coord const at = c.As_Coord();
+				new AnimClass(Rule->Wake, Coord(at.X, at.Y, Map.Get_Height_GL(at)));
+			}
+			DebugString("[WAKEDEMO] frame=%d %d wakes\n", (int)Frame, (int)_WakeDemo.Cells.size());
+		}
+	}
+	if (_RicochetFrom > 0 && Frame >= _RicochetFrom && (Frame - _RicochetFrom) % _RicochetEvery == 0) {
+		AnimType const type = AnimTypeClass::From_Name(_RicochetAnim);
+		for (JumpjetTest const & j : _JumpjetTests) {
+			if (type == ANIM_NONE || j.Soldier == NULL || !j.Soldier->IsActive || j.Soldier->IsInLimbo) {
+				continue;
+			}
+			Coord const at = j.Soldier->Center_Coord();
+			new AnimClass(AnimTypes[type], at);
+			DebugString("[RICOCHETDEMO] frame=%d %s at=%d,%d,%d height=%d\n", (int)Frame, _RicochetAnim, at.X, at.Y, at.Z, j.Soldier->HeightAGL);
+		}
+		if (type != ANIM_NONE && _RicochetX >= 0 && _RicochetDeck == CELL_NONE) {
+			for (int ring = 0; ring <= 80 && _RicochetDeck == CELL_NONE; ring++) {
+				for (int dy = -ring; dy <= ring && _RicochetDeck == CELL_NONE; dy++) {
+					for (int dx = -ring; dx <= ring && _RicochetDeck == CELL_NONE; dx++) {
+						Cell const c(_RicochetX + dx, _RicochetY + dy);
+						if (std::max(std::abs(dx), std::abs(dy)) == ring && Map.In_Radar(c) && Map[c].IsUnderBridge) {
+							_RicochetDeck = c;
+						}
+					}
+				}
+			}
+			DebugString("[RICOCHETDEMO] bridge deck cell=%d,%d\n", (int)_RicochetDeck.X, (int)_RicochetDeck.Y);
+			if (_RicochetDeck == CELL_NONE) {
+				_RicochetX = -1;
+			}
+		}
+		if (type != ANIM_NONE && _RicochetDeck != CELL_NONE) {
+			Coord at = _RicochetDeck.As_Coord();
+			at.Z = Map.Get_Height_GL(at) + BRIDGE_LEPTON_HEIGHT;
+			new AnimClass(AnimTypes[type], at);
+			DebugString("[RICOCHETDEMO] frame=%d %s on the deck at=%d,%d,%d\n", (int)Frame, _RicochetAnim, at.X, at.Y, at.Z);
+		}
+	}
+}
+
+}
+
+
+bool Viewdiag_Tx_Test(void)
+{
+	return(_TxTest.Queued);
+}
+
+
+void Viewdiag_Tx_Dressed(int width, int height, int picture_w, int picture_h, int zoom, bool title, bool hint)
+{
+	if (_TxTest.Queued) {
+		DebugString("[TXTEST] dressed window=%dx%d picture=%dx%d zoom=%d title=%d hint=%d\n", width, height, picture_w, picture_h, zoom, title ? 1 : 0, hint ? 1 : 0);
+	}
+}
+
+
+void Viewdiag_Tx_Pass(bool ended)
+{
+	if (!_TxTest.Queued) {
+		return;
+	}
+	unsigned const now = timeGetTime();
+	char path[300];
+	if (_TxTest.Start == 0) {
+		_TxTest.Start = now;
+		DebugString("[TXTEST] modal loop entered at frame %d\n", (int)Frame);
+	}
+	if (!ended) {
+		if (_TxTest.Phase == 0 && now - _TxTest.Start >= static_cast<unsigned>(_TxTest.PlayMs)) {
+			snprintf(path, sizeof(path), "%s%sTXTEST_PLAY.BMP", _ShotDir.c_str(), _ShotDir.empty() ? "" : "\\");
+			Backend_Request_Screenshot(path, 0, 0, 0, 0, 0, 0);
+			_TxTest.Phase = 1;
+			_TxTest.PhaseAt = now;
+			DebugString("[TXTEST] playing: image %s\n", path);
+		} else if (_TxTest.Phase == 1 && now - _TxTest.PhaseAt >= 500u) {
+			Keyboard->Put(KN_ESC);
+			_TxTest.Phase = 2;
+			_TxTest.PhaseAt = now;
+			DebugString("[TXTEST] Escape pressed %u ms into the transmission\n", now - _TxTest.Start);
+		}
+		return;
+	}
+	if (_TxTest.Phase < 3) {
+		DebugString("[TXTEST] end screen up (REPLAY / RESUME) after phase %d\n", _TxTest.Phase);
+		_TxTest.Phase = 3;
+		_TxTest.PhaseAt = now;
+	} else if (_TxTest.Phase == 3 && now - _TxTest.PhaseAt >= 700u) {
+		snprintf(path, sizeof(path), "%s%sTXTEST_END.BMP", _ShotDir.c_str(), _ShotDir.empty() ? "" : "\\");
+		Backend_Request_Screenshot(path, 0, 0, 0, 0, 0, 0);
+		_TxTest.Phase = 4;
+		_TxTest.PhaseAt = now;
+		DebugString("[TXTEST] end screen: image %s\n", path);
+	} else if (_TxTest.Phase == 4 && now - _TxTest.PhaseAt >= 700u) {
+		Keyboard->Put(KN_RETURN);
+		_TxTest.Phase = 5;
+		DebugString("[TXTEST] Enter pressed on the end screen\n");
+	}
+}
+
+
+void Viewdiag_Tx_Done(bool ended)
+{
+	if (!_TxTest.Queued) {
+		return;
+	}
+	char path[300];
+	snprintf(path, sizeof(path), "%s%sTXTEST_AFTER.BMP", _ShotDir.c_str(), _ShotDir.empty() ? "" : "\\");
+	Backend_Request_Screenshot(path, 0, 0, 0, 0, 0, 0);
+	DebugString("[TXTEST] modal loop over at frame %d: ended=%d phase=%d, next frame image %s\n", (int)Frame, ended ? 1 : 0, _TxTest.Phase, path);
+}
+
+
+bool Viewdiag_Ricochet_Mark(void)
+{
+	return(_RicochetFrom > 0 && _RicochetMark != 0);
+}
+
+
+bool Viewdiag_Occluder_Log(void)
+{
+	return(_GroundShift.Frame > 0);
+}
+
+
 void Viewdiag_Configure(INIClass const & ini)
 {
 	char frames[2048];
@@ -499,10 +1009,14 @@ void Viewdiag_Configure(INIClass const & ini)
 	_ScrollPath = ini.Get_Bool("Benchmark", "ScrollPath", false);
 	_ScrollSpeed = std::max(1, std::min(64, ini.Get_Int("Benchmark", "ScrollSpeed", 6)));
 	_RevealAll = ini.Get_Bool("Benchmark", "RevealAll", false);
+	Shroud_Bench_Configure(ini);
 	_LampDebug = ini.Get_Bool("Benchmark", "LampDebug", false);
 	_LampMarks = ini.Get_Bool("Benchmark", "LampMarks", false);
 	_LampsOff = ini.Get_Bool("Benchmark", "LampsOff", false);
+	_AnimGroundShare = std::min(static_cast<float>(ini.Get_Float("Benchmark", "AnimGroundShare", -1.0)), 1.0f);
 	_GarrisonShow = ini.Get_Bool("Benchmark", "GarrisonShow", false);
+	_AirTrace = ini.Get_Bool("Benchmark", "AirTrace", false);
+	_AirClearOff = ini.Get_Bool("Benchmark", "AirClearOff", false);
 	_DriveFrame = ini.Get_Int("Benchmark", "DriveFrame", 0);
 	_DriveX = ini.Get_Int("Benchmark", "DriveX", 0);
 	_DriveY = ini.Get_Int("Benchmark", "DriveY", 0);
@@ -511,12 +1025,16 @@ void Viewdiag_Configure(INIClass const & ini)
 	_DriveFromY = ini.Get_Int("Benchmark", "DriveFromY", 0);
 	ini.Get_String("Benchmark", "DriveType", "", _DriveType, sizeof(_DriveType));
 	_EdgeDebug = std::clamp(ini.Get_Int("Benchmark", "EdgeDebug", 0), 0, 9);
+	_ContactDebug = std::clamp(ini.Get_Int("Benchmark", "ContactDebug", 0), 0, 4);
 	_ReflectDebug = std::clamp(ini.Get_Int("Benchmark", "ReflectDebug", 0), 0, 3);
 	_ZoomTestUntil = -1;
 	_EdgeOverscroll = std::clamp(ini.Get_Int("Benchmark", "EdgeOverscroll", 0), 0, 512);
 	_ShotLag = std::clamp(ini.Get_Int("Benchmark", "ShotLag", 6), 1, 6);
 	_DrawEvery = std::clamp(ini.Get_Int("Benchmark", "DrawEvery", 1), 1, 4);
 	_VeinholeKill = ini.Get_Int("Benchmark", "VeinholeKill", 0);
+	_VeinCensus = std::max(0, ini.Get_Int("Benchmark", "VeinCensus", 0));
+	_VeinDump = ini.Get_Int("Benchmark", "VeinDump", 0);
+	_DefeatProbe = ini.Get_Int("Benchmark", "DefeatProbe", 0);
 	{
 		char hit[64] = "";
 		ini.Get_String("Benchmark", "BridgeHit", "", hit, sizeof(hit));
@@ -524,6 +1042,17 @@ void Viewdiag_Configure(INIClass const & ini)
 			_BridgeHitFrame = 0;
 		}
 		_BridgeRepair = ini.Get_Int("Benchmark", "BridgeRepair", 0);
+		_SoilDemos.clear();
+		for (int i = 0; i < 8; i++) {
+			char key[32];
+			char text[96] = "";
+			std::snprintf(key, sizeof(key), "SoilDemo%d", i);
+			ini.Get_String("Benchmark", key, "", text, sizeof(text));
+			SoilDemo d = {};
+			if (text[0] != '\0' && std::sscanf(text, "%15[^:]:%d:%d:%d:%d:%d", d.Kind, &d.Frame, &d.X, &d.Y, &d.X1, &d.Y1) >= 4) {
+				_SoilDemos.push_back(d);
+			}
+		}
 		char demo[600] = {};
 		ini.Get_String("Benchmark", "AnimDemo", "", demo, sizeof(demo));
 		_AnimDemoFrom = 0;
@@ -533,10 +1062,14 @@ void Viewdiag_Configure(INIClass const & ini)
 		char text[48];
 		_CheatFlags = 0;
 		_CheatFrame = 0;
+		bool bench_opt_cheats = false;
 		ini.Get_String("Benchmark", "Cheats", "", text, sizeof(text));
-		if (text[0] == 0 || sscanf(text, "%d:%d", &_CheatFlags, &_CheatFrame) != 2) {
+		if (strcmp(text, "options") == 0 || strcmp(text, "Options") == 0) {
+			bench_opt_cheats = true;
+		} else if (text[0] == 0 || sscanf(text, "%d:%d", &_CheatFlags, &_CheatFrame) != 2) {
 			_CheatFlags = 0;
 		}
+		Cheats::Bench_Allow_Options(bench_opt_cheats);
 		_GodProbeFrame = 0;
 		_GodProbeCheck = 0;
 		_GodProbes.clear();
@@ -551,6 +1084,13 @@ void Viewdiag_Configure(INIClass const & ini)
 		ini.Get_String("Benchmark", "LightMode", "", text, sizeof(text));
 		for (int & f : _LightModeAt) f = 0;
 		std::sscanf(text, "%d:%d:%d:%d", &_LightModeAt[0], &_LightModeAt[1], &_LightModeAt[2], &_LightModeAt[3]);
+	}
+	{
+		char text[64];
+		ini.Get_String("Benchmark", "HdrToggle", "", text, sizeof(text));
+		for (int i = 0; i < 4; i++) _HdrToggleAt[i] = _HdrToggleTo[i] = 0;
+		std::sscanf(text, "%d:%d:%d:%d:%d:%d:%d:%d", &_HdrToggleAt[0], &_HdrToggleTo[0], &_HdrToggleAt[1], &_HdrToggleTo[1],
+			&_HdrToggleAt[2], &_HdrToggleTo[2], &_HdrToggleAt[3], &_HdrToggleTo[3]);
 	}
 	_PauseAt = ini.Get_Int("Benchmark", "PauseAt", 0);
 	_PauseHold = std::clamp(ini.Get_Int("Benchmark", "PauseHold", 90), 4, 5000);
@@ -568,6 +1108,7 @@ void Viewdiag_Configure(INIClass const & ini)
 	}
 	MovePreview::Bench_Configure(ini);
 	GpuTerrain_Set_Debug_View(ini.Get_Int("Benchmark", "LatDebug", 0));
+	TunnelRoofGpu_Set_Debug(ini.Get_Int("Benchmark", "TunRoof", 0));
 	{
 		// Bench only: a comma list replacing the ground blend constants, for tuning without a rebuild.
 		char tune[384];
@@ -594,24 +1135,34 @@ void Viewdiag_Configure(INIClass const & ini)
 		_GodRays = (raw_rays >= 0) ? (raw_rays > 0 ? 1 : 0) : -1;
 	}
 	_GodRaysGain = std::clamp(static_cast<float>(ini.Get_Float("Benchmark", "GodRaysGain", 1.0)), 0.1f, 4.0f);
+	if (ini.Is_Present("Benchmark", "GodRays") || ini.Is_Present("Benchmark", "GodRaysGain")) {
+		DebugString("Viewdiag: [Benchmark] GodRays and GodRaysGain are ignored: god rays are switched off\n");
+	}
 	_ForceSelect = ini.Get_Bool("Benchmark", "ForceSelect", false);
 	_ForceDamage = ini.Get_Bool("Benchmark", "ForceDamage", false);
 	_ForceRepair = ini.Get_Bool("Benchmark", "ForceRepair", false);
 	_ForcePowerOff = ini.Get_Bool("Benchmark", "ForcePowerOff", false);
+	_HudTabCycle = ini.Get_Int("Benchmark", "HudTabCycle", 0);
+	_HudWeatherCycle = ini.Get_Int("Benchmark", "HudWeatherCycle", 0);
 	_QueueBuilds = ini.Get_Bool("Benchmark", "QueueBuilds", false);
 	_YardTest = ini.Get_Bool("Benchmark", "YardTest", false);
 	_YardExtra = ini.Get_Bool("Benchmark", "YardExtra", false);
 	_CursorDump = ini.Get_Bool("Benchmark", "CursorDump", false);
 	_ForceLoad = ini.Get_Bool("Benchmark", "ForceLoad", false);
 	_StatusSheet = ini.Get_Bool("Benchmark", "StatusSheet", false);
+	_BannerFrame = ini.Get_Int("Benchmark", "Banner", -1);
 	_CampaignProbe = ini.Get_Bool("Benchmark", "CampaignProbe", false);
+	_MissionStartProbe = ini.Get_Bool("Benchmark", "MissionStartProbe", false);
+	_ReplayAdvanceProbe = ini.Get_Bool("Benchmark", "ReplayAdvanceProbe", false);
+	_ReplayAdvanceStep = 0;
+	_ReplayScreenPasses = 0;
 	_SkipMovies = ini.Get_Bool("Benchmark", "SkipMovies", false);
 	_SaveLoad = {};
 	{
 		char sltxt[64];
 		ini.Get_String("Benchmark", "SaveLoadFrame", "", sltxt, sizeof(sltxt));
 		int sf = 0, lf = 0;
-		if (sltxt[0] != 0 && sscanf(sltxt, "%d:%d", &sf, &lf) == 2 && sf > 0 && lf > sf) {
+		if (sltxt[0] != 0 && sscanf(sltxt, "%d:%d", &sf, &lf) == 2 && sf >= 0 && lf > sf) {
 			_SaveLoad.SaveFrame = sf;
 			_SaveLoad.LoadFrame = lf;
 		}
@@ -656,6 +1207,37 @@ void Viewdiag_Configure(INIClass const & ini)
 			_BldEvents.push_back(t);
 		}
 	}
+	_UpgradeTests.clear();
+	for (int i = 0; i < 16; i++) {
+		char key[32];
+		char text[96];
+		snprintf(key, sizeof(key), "Upgrade%d", i);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		UpgradeTest t = {};
+		if (text[0] != 0 && sscanf(text, "%23[^:]:%d:%d:%d", t.Type, &t.X, &t.Y, &t.Frame) == 4) {
+			_UpgradeTests.push_back(t);
+		}
+	}
+	_VisualModeToggleAt = ini.Get_Int("Benchmark", "VisualModeToggle", 0);
+	_UpgradeSellTests.clear();
+	for (int i = 0; i < 8; i++) {
+		char key[32];
+		char text[96];
+		UpgradeTest t = {};
+		snprintf(key, sizeof(key), "UpgradeSell%d", i);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		if (text[0] != 0 && sscanf(text, "%23[^:]:%d:%d:%d", t.Type, &t.X, &t.Y, &t.Frame) == 4) {
+			_UpgradeSellTests.push_back(t);
+		}
+		snprintf(key, sizeof(key), "UpgradeSellHover%d", i);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		if (text[0] != 0 && sscanf(text, "%23[^:]:%d:%d:%d", t.Type, &t.X, &t.Y, &t.Frame) == 4) {
+			UpgradeSell::Bench_Hover(t.X, t.Y, t.Type, t.Frame);
+		}
+	}
+	// Bench only: [Benchmark] UpgradeDropLook=0..4 (structfxmath.h DROP_LOOKS, default 4) draws installs in that look;
+	// UpgradeDropTrace=yes writes each posed frame as an [UPGRADEDROP] line. Render only.
+	StructFX::Set_Drop_Look(ini.Get_Int("Benchmark", "UpgradeDropLook", StructFxMath::DROP_LOOK_DEFAULT), ini.Get_Bool("Benchmark", "UpgradeDropTrace", false));
 	_RaidTests.clear();
 	for (int i = 0; i < 16; i++) {
 		char key[32];
@@ -756,6 +1338,15 @@ void Viewdiag_Configure(INIClass const & ini)
 		}
 	}
 	ini.Get_String("Benchmark", "PadTest", "", _PadTest, sizeof(_PadTest));
+	_DepotTest = {};
+	{
+		char text[64];
+		ini.Get_String("Benchmark", "DepotTest", "", text, sizeof(text));
+		_DepotTest.Frame = 60;
+		if (text[0] == 0 || sscanf(text, "%23[^:]:%d", _DepotTest.Type, &_DepotTest.Frame) < 1) {
+			_DepotTest.Type[0] = 0;
+		}
+	}
 	_PaveTests.clear();
 	for (int i = 0; i < 8; i++) {
 		char key[32];
@@ -839,6 +1430,17 @@ void Viewdiag_Configure(INIClass const & ini)
 			_JumpjetTests.push_back(j);
 		}
 	}
+	{
+		char text[256];
+		ini.Get_String("Benchmark", "Trace", "", text, sizeof(text));
+		_TraceTypes = text[0] != 0 ? std::string("/") + text + "/" : std::string();
+		_TraceEvery = std::clamp(ini.Get_Int("Benchmark", "TraceEvery", 5), 1, 300);
+		_TraceLast.clear();
+		ini.Get_String("Benchmark", "BoxSelect", "", text, sizeof(text));
+		if (text[0] == 0 || sscanf(text, "%d:%d:%d", &_BoxSelectFrame, &_BoxSelectX, &_BoxSelectY) != 3) {
+			_BoxSelectFrame = 0;
+		}
+	}
 	_CrateDemo = {};
 	{
 		char text[96];
@@ -881,6 +1483,17 @@ void Viewdiag_Configure(INIClass const & ini)
 		snprintf(key, sizeof(key), "Attack%d", i);
 		ini.Get_String("Benchmark", key, "", text, sizeof(text));
 		AttackTest t = {};
+		if (text[0] != 0 && sscanf(text, "%23[^:]:%d:%d:%d:%d:%d", t.Type, &t.X, &t.Y, &t.TargetX, &t.TargetY, &t.StartFrame) == 6) {
+			_AttackTests.push_back(t);
+		}
+	}
+	for (int i = 0; i < 16; i++) {
+		char key[32];
+		char text[96];
+		snprintf(key, sizeof(key), "HitBld%d", i);
+		ini.Get_String("Benchmark", key, "", text, sizeof(text));
+		AttackTest t = {};
+		t.AtBuilding = true;
 		if (text[0] != 0 && sscanf(text, "%23[^:]:%d:%d:%d:%d:%d", t.Type, &t.X, &t.Y, &t.TargetX, &t.TargetY, &t.StartFrame) == 6) {
 			_AttackTests.push_back(t);
 		}
@@ -931,6 +1544,40 @@ void Viewdiag_Configure(INIClass const & ini)
 				shot.Flash = true;
 			}
 		}
+	}
+	{
+		// Bench scenes for the transmission window, occluders under shroud, the wake fallback and raised ricochets.
+		char text[96];
+		_TxTest = {};
+		ini.Get_String("Benchmark", "TxTest", "", text, sizeof(text));
+		if (text[0] != 0 && sscanf(text, "%d:%31[^:]:%d", &_TxTest.Frame, _TxTest.Movie, &_TxTest.PlayMs) < 2) {
+			_TxTest.Frame = 0;
+		}
+		_TxTest.PlayMs = std::clamp(_TxTest.PlayMs, 200, 20000);
+		_GroundShift = {};
+		ini.Get_String("Benchmark", "GroundShift", "", text, sizeof(text));
+		if (text[0] != 0 && sscanf(text, "%d:%d:%d:%d:%d", &_GroundShift.Frame, &_GroundShift.X, &_GroundShift.Y, &_GroundShift.Radius, &_GroundShift.Levels) != 5) {
+			_GroundShift.Frame = 0;
+		}
+		_WakeDemo = {};
+		ini.Get_String("Benchmark", "WakeDemo", "", text, sizeof(text));
+		if (text[0] != 0 && sscanf(text, "%d:%d:%d:%d", &_WakeDemo.Frame, &_WakeDemo.Every, &_WakeDemo.X, &_WakeDemo.Y) != 4) {
+			_WakeDemo.Frame = 0;
+		}
+		_WakeDemo.Every = std::max(1, _WakeDemo.Every);
+		_RicochetFrom = 0;
+		_RicochetEvery = 12;
+		_RicochetMark = 0;
+		_RicochetX = -1;
+		_RicochetY = -1;
+		_RicochetDeck = CELL_NONE;
+		snprintf(_RicochetAnim, sizeof(_RicochetAnim), "%s", "PIFF");
+		ini.Get_String("Benchmark", "RicochetDemo", "", text, sizeof(text));
+		if (text[0] != 0 && sscanf(text, "%d:%d:%23[^:]:%d:%d:%d", &_RicochetFrom, &_RicochetEvery, _RicochetAnim, &_RicochetMark, &_RicochetX, &_RicochetY) < 2) {
+			_RicochetFrom = 0;
+		}
+		_RicochetEvery = std::max(1, _RicochetEvery);
+		GpuCfx_Bench_Budget(ini.Get_Int("Benchmark", "CfxBudget", -1));
 	}
 }
 
@@ -1094,6 +1741,39 @@ static void God_Probe_Check(void)
 }
 
 
+static void Mission_Start_Probe_Tick(void)
+{
+	if (_ReplayAdvanceProbe && Scen != NULL && Frame == 5) {
+		if (_ReplayAdvanceStep == 0) {
+			_ReplayAdvanceStep = 1;
+			_ReplayScreenPasses = 0;
+			bool const nod = Scen->PlayerHouse != HOUSE_NONE && HouseTypes[Scen->PlayerHouse] != NULL
+				&& _stricmp((char const *)HouseTypes[Scen->PlayerHouse]->IniName, "Nod") == 0;
+			bool const picked = Shell_Missions_Replay_Bench((int)Scen->Campaign, nod, Scen->ScenarioName);
+			Mission_Replay_Bench_Apply();
+			DebugString("[REPLAYADV] before_win picked=%d scen=%s number=%d stage=%d one_time=%d\n",
+				(int)picked, Scen->ScenarioName, Scen->Scenario, (int)Scen->Stage, (int)Scen->IsOneTimeOnly);
+			Scen->IsSkipScore = false;
+			PlayerWins = true;
+		} else if (_ReplayAdvanceStep == 1) {
+			_ReplayAdvanceStep = 2;
+			DebugString("[REPLAYADV] after_win scen=%s number=%d stage=%d one_time=%d\n",
+				Scen->ScenarioName, Scen->Scenario, (int)Scen->Stage, (int)Scen->IsOneTimeOnly);
+		}
+	}
+	if (!_MissionStartProbe || Frame != 5) return;
+	if (Campaigns.Count() == 0) Init_Campaigns();
+	bool const firestorm = Get_Required_Addon() == ADDON_FIRESTORM;
+	DebugString("[MISSIONSTART] rules=%s\n", firestorm ? "firestorm" : "tiberian_sun");
+	struct {char const * Name; bool Nod; bool FS;} const all[] = {{"GDI1", false, false}, {"NOD1", true, false}, {"GDIFS", false, true}, {"NODFS", true, true}};
+	for (auto const & entry : all) {
+		int const id = (int)CampaignClass::From_Name(entry.Name);
+		if (id == (int)CAMPAIGN_NONE || entry.FS != firestorm) continue;
+		Shell_Missions_Start_Probe(id, entry.Nod);
+	}
+}
+
+
 static void Campaign_Probe_Tick(void)
 {
 	if (!_CampaignProbe || PlayerPtr == NULL) return;
@@ -1229,9 +1909,235 @@ static void Campaign_Probe_Tick(void)
 }
 
 
+static UnitClass * Depot_Test_Unit(int id)
+{
+	for (int i = 0; i < Units.Count(); i++) {
+		UnitClass * unit = Units[i];
+		if (unit != NULL && unit->IsActive && unit->Fetch_ID() == id) {
+			return(unit);
+		}
+	}
+	return(NULL);
+}
+
+
+static BuildingClass * Depot_Test_Depot(void)
+{
+	for (int i = 0; i < Buildings.Count(); i++) {
+		BuildingClass * b = Buildings[i];
+		if (b != NULL && b->IsActive && b->Fetch_ID() == _DepotTest.DepotID) {
+			return(b);
+		}
+	}
+	return(NULL);
+}
+
+
+static int Depot_Test_Index(TechnoClass const * techno)
+{
+	for (int k = 0; k < 5; k++) {
+		if (techno != NULL && techno->Fetch_ID() == _DepotTest.VehicleID[k]) {
+			return(k);
+		}
+	}
+	return(techno == NULL ? -1 : 9);
+}
+
+
+static void Depot_Test_Order(int k, BuildingClass * depot)
+{
+	UnitClass * unit = Depot_Test_Unit(_DepotTest.VehicleID[k]);
+	if (unit == NULL || depot == NULL) {
+		DebugString("[VIEWDIAG] depottest frame=%d order v%d: missing\n", (int)Frame, k);
+		return;
+	}
+	// The depot's own answer, which alone decided the action before the line took busy depots.
+	RadioMessageType const can_load = unit->Transmit_Message(RADIO_CAN_LOAD, depot);
+	ActionType const action = unit->What_Action(depot, false);
+	bool const taken = unit->Active_Click_With(action, depot, false);
+	DebugString("[VIEWDIAG] depottest frame=%d order v%d id=%d action=%d (enter=%d select=%d) can_load_roger=%d accepted=%d pad_busy=%d pad_holder=v%d dist=%d\n",
+		(int)Frame, k, unit->Fetch_ID(), (int)action, (int)ACTION_ENTER, (int)ACTION_SELECT, (int)(can_load == RADIO_ROGER), (int)taken, (int)depot->In_Radio_Contact(),
+		Depot_Test_Index(depot->Contact_With_Whom()), unit->Distance(depot->Center_Coord()) / CELL_LEPTON_W);
+}
+
+
+static void Depot_Test_Tick(void)
+{
+	DepotTest & t = _DepotTest;
+	if (t.Type[0] == 0 || PlayerPtr == NULL) {
+		return;
+	}
+	if (t.Step == 0) {
+		if (Frame != t.Frame) {
+			return;
+		}
+		t.Step = 1;
+		UnitType const id = UnitTypeClass::From_Name(t.Type);
+		BuildingTypeClass const * type = Rule->RepairBay;
+		Cell yard = CELL_NONE;
+		if (PlayerPtr->ConYards.Count() > 0) {
+			yard = PlayerPtr->ConYards[0]->Center_Coord().As_Cell();
+		}
+		for (int i = 0; i < Buildings.Count() && yard == CELL_NONE; i++) {
+			if (Buildings[i] != NULL && Buildings[i]->House == PlayerPtr && !Buildings[i]->IsInLimbo) {
+				yard = Buildings[i]->Center_Coord().As_Cell();
+			}
+		}
+		for (int i = 0; i < Units.Count() && yard == CELL_NONE; i++) {
+			if (Units[i] != NULL && Units[i]->House == PlayerPtr && !Units[i]->IsInLimbo) {
+				yard = Units[i]->Center_Coord().As_Cell();
+			}
+		}
+		if (id == UNIT_NONE || type == NULL || yard == CELL_NONE) {
+			DebugString("[VIEWDIAG] depottest: no type %s, depot type or base\n", t.Type);
+			t.Type[0] = 0;
+			return;
+		}
+		PlayerPtr->Refund_Money(20000);
+		BuildingClass * depot = NULL;
+		Cell at = CELL_NONE;
+		for (int ring = 5; ring < 14 && depot == NULL; ring++) {
+			for (int side = 0; side < 4 && depot == NULL; side++) {
+				Cell const cell(yard.X + (side == 0 ? ring : side == 1 ? -ring - 2 : 0), yard.Y + (side == 2 ? ring : side == 3 ? -ring - 2 : 0));
+				if (!Map.In_Radar(cell) || !type->Legal_Placement(cell, PlayerPtr)) {
+					continue;
+				}
+				BuildingClass * b = (BuildingClass *)type->Create_One_Of(PlayerPtr);
+				if (b != NULL && b->Unlimbo(Coord(cell), DIR_N)) {
+					depot = b;
+					at = cell;
+				} else if (b != NULL) {
+					delete b;
+				}
+			}
+		}
+		if (depot == NULL) {
+			DebugString("[VIEWDIAG] depottest: no place for the depot\n");
+			t.Type[0] = 0;
+			return;
+		}
+		t.DepotID = depot->Fetch_ID();
+		int const dx = (at.X > yard.X) ? 1 : (at.X < yard.X ? -1 : 0);
+		int const dy = (at.Y > yard.Y) ? 1 : (at.Y < yard.Y ? -1 : 0);
+		static int const reach[5] = {5, 16, 13, 10, 7};
+		for (int k = 0; k < 5; k++) {
+			for (int tries = 0; tries < 24 && t.VehicleID[k] == 0; tries++) {
+				int const side = (tries % 2 == 0) ? tries / 2 : -(tries / 2) - 1;
+				Cell const cell(at.X + 1 + dx * reach[k] + dy * side, at.Y + 1 + dy * reach[k] + dx * side);
+				UnitClass * unit = (UnitClass *)UnitTypes[(int)id]->Create_One_Of(PlayerPtr);
+				if (unit != NULL && Map.In_Radar(cell) && unit->Unlimbo(Coord(cell, 0), DIR_SE)) {
+					unit->Strength = std::max(1, (int)unit->Class->MaxStrength / 8);
+					unit->Assign_Mission(MISSION_GUARD);
+					t.VehicleID[k] = unit->Fetch_ID();
+					DebugString("[VIEWDIAG] depottest made v%d id=%d %s at %d,%d strength=%d\n", k, unit->Fetch_ID(), t.Type, (int)cell.X, (int)cell.Y, unit->Strength);
+				} else if (unit != NULL) {
+					delete unit;
+				}
+			}
+		}
+		DebugString("[VIEWDIAG] depottest depot id=%d %s at %d,%d yard %d,%d\n", t.DepotID, type->IniName.c_str(), (int)at.X, (int)at.Y, (int)yard.X, (int)yard.Y);
+		t.StepFrame = Frame;
+		t.LastContact = -1;
+		return;
+	}
+	BuildingClass * depot = Depot_Test_Depot();
+	if (depot == NULL) {
+		if (t.Step < 99) {
+			DebugString("[VIEWDIAG] depottest frame=%d depot gone\n", (int)Frame);
+			t.Step = 99;
+		}
+		return;
+	}
+	if (t.Step == 1 && Frame >= t.StepFrame + 90 && depot->Mission != MISSION_CONSTRUCTION) {
+		Depot_Test_Order(0, depot);
+		t.Step = 2;
+		t.StepFrame = Frame;
+	} else if (t.Step == 2) {
+		if (Depot_Test_Index(depot->Contact_With_Whom()) == 0) {
+			t.Step = 3;
+			t.StepFrame = Frame;
+		} else if (Frame > t.StepFrame + 900) {
+			DebugString("[VIEWDIAG] depottest frame=%d v0 never reached the pad\n", (int)Frame);
+			t.Step = 3;
+			t.StepFrame = Frame;
+		}
+	} else if (t.Step >= 3 && t.Step <= 6 && Frame >= t.StepFrame + 40) {
+		Depot_Test_Order(t.Step - 2, depot);
+		t.Step++;
+		t.StepFrame = Frame;
+	} else if (t.Step == 7 && Frame >= t.StepFrame + 40) {
+		UnitClass * unit = Depot_Test_Unit(t.VehicleID[2]);
+		if (unit != NULL) {
+			Cell const away = Cell(unit->Center_Coord().As_Cell().X - 6, unit->Center_Coord().As_Cell().Y + 6);
+			bool const taken = unit->Active_Click_With(ACTION_MOVE, away, false);
+			DebugString("[VIEWDIAG] depottest frame=%d reorder v2 to %d,%d accepted=%d\n", (int)Frame, (int)away.X, (int)away.Y, (int)taken);
+		}
+		t.Step = 8;
+		t.StepFrame = Frame;
+	}
+
+	int const holder = Depot_Test_Index(depot->Contact_With_Whom());
+	if (holder != t.LastContact) {
+		UnitClass const * h = (UnitClass const *)depot->Contact_With_Whom();
+		DebugString("[VIEWDIAG] depottest frame=%d pad holder v%d -> v%d strength=%d\n", (int)Frame, t.LastContact, holder,
+			(h != NULL && h->RTTI == RTTI_UNIT) ? h->Strength : -1);
+		t.LastContact = holder;
+	}
+	for (int k = 0; k < 5; k++) {
+		UnitClass const * unit = Depot_Test_Unit(t.VehicleID[k]);
+		if (unit == NULL || unit->IsInLimbo) {
+			continue;
+		}
+		Cell const at = unit->Center_Coord().As_Cell();
+		if (unit->NearbyObject == depot && depot->Contact_With_Whom() != unit && Map[at].Cell_Building() == depot) {
+			if (at == depot->Center_Coord().As_Cell()) {
+				DebugString("[VIEWDIAG] depottest frame=%d VIOLATION v%d on the pad while v%d has it\n", (int)Frame, k, holder);
+			} else {
+				DebugString("[VIEWDIAG] depottest frame=%d v%d crosses depot cell %d,%d off the pad while v%d has it\n", (int)Frame, k, (int)at.X, (int)at.Y, holder);
+			}
+		}
+	}
+	if (Frame % 30 == 0) {
+		std::string line;
+		for (int k = 0; k < 5; k++) {
+			UnitClass const * unit = Depot_Test_Unit(t.VehicleID[k]);
+			char part[160];
+			if (unit == NULL) {
+				std::snprintf(part, sizeof(part), " v%d:gone", k);
+			} else {
+				Cell const c = unit->Center_Coord().As_Cell();
+				std::snprintf(part, sizeof(part), " v%d:%d,%d hp=%d m=%d line=%d sent=%d turn=%d nav=%d", k, (int)c.X, (int)c.Y, unit->Strength, (int)unit->Mission,
+					(int)(unit->NearbyObject == depot), unit->DepotLineFrame, (int)(unit->NearbyObject == depot && unit->Depot_Has_Turn(depot)), (int)(unit->NavCom != NULL));
+			}
+			line += part;
+		}
+		DebugString("[VIEWDIAG] depottest frame=%d step=%d holder=v%d%s\n", (int)Frame, t.Step, holder, line.c_str());
+	}
+}
+
+
+// SaveLoadFrame probe: the chatter voice seeds of vehicles and structures, so a log shows whether a
+// save and load keep them (SaveStamps::Voice_Seed). Order independent; IDs are saved with the objects.
+static void Log_Voice_Seeds(char const * when)
+{
+	int seeded = 0;
+	unsigned sum = 0;
+	auto add = [&](TechnoClass const * t) {
+		if (t == NULL || t->VoiceSeed < 0) return;
+		seeded++;
+		sum += (static_cast<unsigned>(t->ID) * 2654435761u) ^ static_cast<unsigned>(t->VoiceSeed);
+	};
+	for (int i = 0; i < Units.Count(); i++) add(Units[i]);
+	for (int i = 0; i < Buildings.Count(); i++) add(Buildings[i]);
+	DebugString("[VIEWDIAG] saveload_voice when=%s seeded=%d sum=%08x\n", when, seeded, sum);
+}
+
+
 void Viewdiag_Tick(void)
 {
+	Regress_Bench_Tick();
 	Campaign_Probe_Tick();
+	Mission_Start_Probe_Tick();
 	if (_CheatFlags != 0 && Frame == _CheatFrame) {
 		Cheats::Bench_Turn_On(_CheatFlags);
 	}
@@ -1263,6 +2169,20 @@ void Viewdiag_Tick(void)
 		// Asked again while the target is short of it: the start of a match puts the zoom back to its starting value.
 		Camera_Zoom_Step(4.0f * std::log2(_Zoom / Camera_Zoom_Target()), false);
 		DebugString("[VIEWDIAG] zoom asked=%.2f takes_input=%d target=%.2f\n", _Zoom, (int)Camera_Zoom_Takes_Input(), Camera_Zoom_Target());
+	}
+	if (_BannerFrame >= 0 && TacticalMap != NULL && Frame >= _BannerFrame && Frame <= _BannerFrame + 300) {
+		TacticalMap->Flash_Visual_Mode_Banner("INTERFACE TEXT OVER THE BATTLEFIELD - HDR10 ZOOM CHECK");
+	}
+	for (int i = 0; i < 4; i++) {
+		if (_HdrToggleAt[i] > 0 && Frame == _HdrToggleAt[i]) {
+			Options.HdrOutput = std::clamp(_HdrToggleTo[i], 0, 2);
+			Video_Apply_Display_Options();
+			DebugString("[VIEWDIAG] HDR output setting %d at frame %d\n", Options.HdrOutput, (int)Frame);
+		}
+	}
+	if (_HudTabCycle > 0 && Frame >= _HudTabCycle && ((Frame - _HudTabCycle) % 60) == 0) {
+		// A test run's stills only: the tab shown is interface state, never the simulation's.
+		Map.Set_Active_Tab(((Frame - _HudTabCycle) / 60) % 4);
 	}
 	if ((_ForceSelect || _ForceDamage || _ForceRepair || _ForcePowerOff || _ForceLoad) && TacticalMap != NULL && Frame >= 2) {
 		Force_Indicators();
@@ -1306,6 +2226,58 @@ void Viewdiag_Tick(void)
 		}
 		DebugString("[VIEWDIAG] bridge hit at %d,%d: %d hits, span fell=%d\n", _BridgeHitX, _BridgeHitY, hits, fell ? 1 : 0);
 	}
+	for (SoilDemo const & d : _SoilDemos) {
+		if (Frame != d.Frame || !Map.In_Radar(Cell(d.X, d.Y))) {
+			continue;
+		}
+		Cell const at(d.X, d.Y);
+		int const before = Map[at].Height * 32 + Map[at].Ramp;
+		Coord ground = at.As_Coord();
+		ground.Z = Map.Get_Height_GL(ground);
+		int tries = 0;
+		if (std::strcmp(d.Kind, "blast") == 0) {
+			WarheadTypeClass const * warhead = WarheadTypeClass::From_Name("HE");
+			if (warhead != NULL) {
+				Explosion_Damage(ground, 1000, NULL, warhead);
+				tries = 1;
+			}
+		} else if (std::strcmp(d.Kind, "storm") == 0) {
+			while (tries < 12 && Map[at].Height * 32 + Map[at].Ramp == before) {
+				IonStormClass::Lightning_Bolt(at);
+				tries++;
+			}
+		} else if (std::strcmp(d.Kind, "meteor") == 0) {
+			VoxelAnimType const type = VoxelAnimTypeClass::From_Name("METEOR01");
+			if (type != VANIM_NONE) {
+				new VoxelAnimClass(VoxelAnimTypes[type], ground, NULL);
+				tries = 1;
+			}
+		} else if (std::strcmp(d.Kind, "veinhole") == 0) {
+			new OverlayClass(OverlayTypes[OVERLAY_VEINHOLE], at);
+			tries = 1;
+		} else if (std::strcmp(d.Kind, "level") == 0) {
+			StructType const type = BuildingTypeClass::From_Name("GAPAVE");
+			// The levelling reaches only near a base: the owner of the nearest building levels (the bench player only watches).
+			HouseClass * owner = NULL;
+			int best = INT_MAX;
+			for (int index = 0; index < Buildings.Count(); index++) {
+				BuildingClass const * building = Buildings[index];
+				if (building == NULL || building->IsInLimbo || building->House == NULL) {
+					continue;
+				}
+				int const dist = std::abs(building->PositionCell.X - d.X) + std::abs(building->PositionCell.Y - d.Y);
+				if (dist < best) {
+					best = dist;
+					owner = building->House;
+				}
+			}
+			if (type != STRUCT_NONE && owner != NULL) {
+				tries = PavePlan::Bench_Level(owner, BuildingTypes[type], at, Cell(d.X1, d.Y1));
+			}
+		}
+		DebugString("[VIEWDIAG] soil demo %s at %d,%d frame %d: %d (height %d -> %d, ramp %d)\n", d.Kind, d.X, d.Y, (int)Frame, tries,
+			before / 32, (int)Map[at].Height, (int)Map[at].Ramp);
+	}
 	if (_BridgeRepair > 0 && Frame == _BridgeRepair && _BridgeHitFrame > 0) {
 		Map.Repair_Bridge(Cell(_BridgeHitX, _BridgeHitY));
 		DebugString("[VIEWDIAG] bridge repaired from the hit cell\n");
@@ -1325,6 +2297,50 @@ void Viewdiag_Tick(void)
 		}
 		DebugString("[VIEWDIAG] anim demo at frame %d: %d names\n", (int)Frame, slot);
 	}
+	if ((_VeinCensus > 0 && Frame % _VeinCensus == 0) || (_VeinDump > 0 && Frame % _VeinDump == 0)) {
+		for (int i = 0; i < VeinholeMonsterClass::VeinholeMonsters.Count(); i++) {
+			VeinholeMonsterClass const * m = VeinholeMonsterClass::VeinholeMonsters[i];
+			if (m == NULL || m->GrowthState == NULL) continue;
+			int owned = 0, full = 0, ramps = 0, claimed = 0;
+			for (int dy = -48; dy <= 48; dy++) {
+				for (int dx = -48; dx <= 48; dx++) {
+					Cell const c(m->CellID.X + dx, m->CellID.Y + dy);
+					if (!Map.Is_Valid(c)) continue;
+					int const index = Map_Cell_Index(c);
+					if (index < 0 || index >= Map_Cell_Count() || !m->GrowthState[index]) continue;
+					CellClass const & cc = Map[c];
+					claimed++;
+					if (cc.Overlay != OVERLAY_VEINS) continue;
+					owned++;
+					if (cc.OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN) full++;
+					if (cc.Ramp != RAMP_NONE) ramps++;
+				}
+			}
+			DebugString("[VEINCENSUS] frame=%d hole=%d at=%d,%d dead=%d growthcount=%d veincount=%d queue=%d claimed=%d veins=%d full=%d ramps=%d\n",
+				(int)Frame, i, (int)m->CellID.X, (int)m->CellID.Y, m->IsDead ? 1 : 0, m->GrowthCount, m->VeinCount,
+				m->GrowthQueue != NULL ? m->GrowthQueue->Count() : -1, claimed, owned, full, ramps);
+			if (_VeinDump > 0 && Frame % _VeinDump == 0) {
+				// One token a cell: overlay:data:ramp:land:height:can_place:tile:tile name:owned by this hole.
+				DebugString("[VEINDUMP] hole %d %d,%d\n", i, (int)m->CellID.X, (int)m->CellID.Y);
+				for (int dy = -28; dy <= 28; dy++) {
+					char line[5200];
+					int n = 0;
+					for (int dx = -28; dx <= 28 && n < 4400; dx++) {
+						Cell const c(m->CellID.X + dx, m->CellID.Y + dy);
+						if (!Map.Is_Valid(c)) { n += std::snprintf(line + n, sizeof(line) - n, " x"); continue; }
+						CellClass & cc = Map[c];
+						int const t = (cc.ITType >= 0 && cc.ITType < IsometricTileTypes.Count()) ? int(cc.ITType) : -1;
+						int const index = Map_Cell_Index(c);
+						n += std::snprintf(line + n, sizeof(line) - n, " %d:%d:%d:%d:%d:%d:%d:%s:%d",
+							(int)cc.Overlay, (int)cc.OverlayData, (int)cc.Ramp, (int)cc.Land_Type(), (int)cc.Height, cc.Can_Place_Veins() ? 1 : 0, t,
+							t >= 0 ? (char const *)IsometricTileTypes[t]->IniName : "-",
+							(index >= 0 && index < Map_Cell_Count() && m->GrowthState[index]) ? 1 : 0);
+					}
+					DebugString("[VEINDUMP] %d %d%s\n", i, dy, line);
+				}
+			}
+		}
+	}
 	if (_VeinholeKill > 0 && Frame == _VeinholeKill) {
 		// Bench only: VeinholeKill=<frame> destroys every veinhole monster then, so its patch withers.
 		for (int i = VeinholeMonsterClass::VeinholeMonsters.Count() - 1; i >= 0; i--) {
@@ -1332,6 +2348,17 @@ void Viewdiag_Tick(void)
 			int damage = 1000000;
 			ResultType const r = (m != NULL && !m->IsDead) ? m->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true, false) : RESULT_NONE;
 			DebugString("[VIEWDIAG] veinhole %d at %d,%d result=%d\n", i, m != NULL ? (int)m->CellID.X : -1, m != NULL ? (int)m->CellID.Y : -1, (int)r);
+		}
+	}
+	if (_DefeatProbe > 0 && (Frame == _DefeatProbe || Frame == _DefeatProbe + 60)) {
+		bool const resign = Frame != _DefeatProbe;
+		for (int i = 0; i < Houses.Count(); i++) {
+			HouseClass * house = Houses[i];
+			if (house == NULL || house == PlayerPtr || house->IsDefeated || house->Is_Human_Player() || house->Class->IsMultiplayPassive || !house->Class->IsMultiplay) continue;
+			DebugString("[VIEWDIAG] defeat_probe frame=%d house=%s resign=%d\n", (int)Frame, (char const *)house->IniName, (int)resign);
+			if (resign) Speech_Note_Resign(house);
+			house->MPlayer_Defeated();
+			break;
 		}
 	}
 	if (_ForceLoad && PlayerPtr != NULL && Frame == 30) {
@@ -1467,6 +2494,39 @@ void Viewdiag_Tick(void)
 				}
 				sw_shown++;
 			}
+			int ai_sw_houses = 0;
+			int msg_idx = 0;
+			for (int hi = 0; hi < Houses.Count() && ai_sw_houses < 2; hi++) {
+				HouseClass * ai = Houses[hi];
+				if (ai == NULL || ai == PlayerPtr || ai->IsDefeated || ai->IsObserver || ai->Class == NULL || ai->Class->IsMultiplayPassive) continue;
+				int added = 0;
+				for (int si = 0; si < ai->SuperWeapon.Count() && added < 2; si++) {
+					SuperClass * sw = ai->SuperWeapon[si];
+					if (sw == NULL || sw->Class == NULL || sw->Class->IsSupportPower || !sw->Class->Shows_In_Alert_List()) continue;
+					sw->NeedsBuilding = false;
+					sw->Enable(false, false, false);
+					if (added == 0) {
+						sw->Restore_Charge(64, 100);
+					} else {
+						sw->Forced_Charge(false);
+					}
+					added++;
+				}
+				if (added > 0) ai_sw_houses++;
+				if (msg_idx == 0) {
+					Session.Messages.Add_Message(NULL, 0, "[Player]: Perimeter secure - watch the ridge.", PlayerPtr->Scheme,
+						TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), TICKS_PER_MINUTE * 2);
+				}
+				char const * const ai_msgs[2] = {
+					"[Col. Traynor]: Moving armor column to the eastern ford.",
+					"[Cdr. Mercer]: Stealth grid online. Hold fire until contact."
+				};
+				if (msg_idx < 2) {
+					Session.Messages.Add_Message(NULL, 0, ai_msgs[msg_idx], ai->Scheme,
+						TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), TICKS_PER_MINUTE * 2);
+				}
+				msg_idx++;
+			}
 		}
 		if (Frame > 25) {
 			for (int ui = 0; ui < Units.Count(); ui++) {
@@ -1568,27 +2628,42 @@ void Viewdiag_Tick(void)
 	for (PlaceTest & t : _PlaceTests) {
 		if (PlayerPtr == NULL) break;
 		if (Frame == 5 && t.Building == NULL) {
-			StructType const id = BuildingTypeClass::From_Name(t.Type);
+			bool const enemy = t.Type[0] == '!';
+			char const * const type_name = enemy ? (t.Type + 1) : t.Type;
+			HouseClass * owner = PlayerPtr;
+			if (enemy) {
+				owner = NULL;
+				for (int hi = 0; hi < Houses.Count(); hi++) {
+					HouseClass * h = Houses[hi];
+					if (h != NULL && h != PlayerPtr && !PlayerPtr->Is_Ally(h) && !h->IsDefeated && (h->Class == NULL || !h->Class->IsMultiplayPassive)) {
+						owner = h;
+						break;
+					}
+				}
+				if (owner == NULL) continue;
+			}
+			StructType const id = BuildingTypeClass::From_Name(type_name);
 			if (id != STRUCT_NONE) {
 				// The nearest cell to the one asked for that takes it (a ring search, as for the second yard above).
 				for (int ring = 0; ring < 6 && t.Building == NULL; ring++) {
 					for (int dy = -ring; dy <= ring && t.Building == NULL; dy++) {
 						for (int dx = -ring; dx <= ring && t.Building == NULL; dx++) {
 							if (std::max(std::abs(dx), std::abs(dy)) != ring) continue;
-							BuildingClass * building = (BuildingClass *)BuildingTypes[(int)id]->Create_One_Of(PlayerPtr);
+							BuildingClass * building = (BuildingClass *)BuildingTypes[(int)id]->Create_One_Of(owner);
 							if (building != NULL && building->Unlimbo(Coord(Cell(t.X + dx, t.Y + dy)), DIR_N)) {
 								if (t.LampColor >= 0) {
 									building->LampColor = static_cast<unsigned char>(t.LampColor);
 								}
+								owner->RecalcPower = true;
 								t.Building = building;
-								DebugString("[VIEWDIAG] placed %s at %d,%d lamp=%d\n", t.Type, t.X + dx, t.Y + dy, t.LampColor);
+								DebugString("[VIEWDIAG] placed %s (%s) at %d,%d lamp=%d\n", type_name, enemy ? "enemy" : "player", t.X + dx, t.Y + dy, t.LampColor);
 							} else if (building != NULL) {
 								delete building;
 							}
 						}
 					}
 				}
-				if (t.Building == NULL) DebugString("[VIEWDIAG] could not place %s near %d,%d\n", t.Type, t.X, t.Y);
+				if (t.Building == NULL) DebugString("[VIEWDIAG] could not place %s near %d,%d\n", type_name, t.X, t.Y);
 			}
 		}
 		if (t.Building != NULL && t.Select != 0 && Frame > 5 && t.Building->IsActive) {
@@ -2329,6 +3404,7 @@ void Viewdiag_Tick(void)
 				(int)Frame, Buildings.Count(), powered_lamps, powered_spots, Units.Count(), Bullets.Count(), Anims.Count());
 		}
 	}
+	Depot_Test_Tick();
 	if (_SaveLoad.SaveFrame > 0 && !_SaveLoad.SaveDone && Frame == _SaveLoad.SaveFrame && PlayerPtr != NULL) {
 		_SaveLoad.SaveDone = true;
 		int const pre_u = Units.Count();
@@ -2337,10 +3413,12 @@ void Viewdiag_Tick(void)
 		int const pre_tm = Teams.Count();
 		int const pre_tr = Triggers.Count();
 		bool const ok = Save_Game("_BENCH_CAMP.SAV", "Benchmark Campaign Stability Probe");
-		DebugString("[VIEWDIAG] saveload_save frame=%d scen=%s ok=%d units=%d inf=%d bld=%d teams=%d triggers=%d\n",
-			(int)Frame, Scen != NULL ? Scen->ScenarioName : "", (int)ok, pre_u, pre_i, pre_b, pre_tm, pre_tr);
+		Random2Class save_rng = Scen->RandomNumber;
+		DebugString("[VIEWDIAG] saveload_save frame=%d scen=%s ok=%d units=%d inf=%d bld=%d teams=%d triggers=%d bullets=%d rng=%08x\n",
+			(int)Frame, Scen != NULL ? Scen->ScenarioName : "", (int)ok, pre_u, pre_i, pre_b, pre_tm, pre_tr, Bullets.Count(), (unsigned)save_rng());
+		Log_Voice_Seeds("save");
 	}
-	if (_SaveLoad.LoadFrame > 0 && _SaveLoad.SaveDone && !_SaveLoad.LoadDone && Frame == _SaveLoad.LoadFrame) {
+	if (_SaveLoad.LoadFrame > 0 && (_SaveLoad.SaveDone || _SaveLoad.SaveFrame == 0) && !_SaveLoad.LoadDone && Frame == _SaveLoad.LoadFrame) {
 		_SaveLoad.LoadDone = true;
 		int const ask_frame = (int)Frame;
 		_ArmedIndex = -1;
@@ -2348,9 +3426,17 @@ void Viewdiag_Tick(void)
 		if (_RevealAll) {
 			_Revealed = false;
 		}
-		DebugString("[VIEWDIAG] saveload_load ask_frame=%d restored_frame=%d scen=%s ok=%d units=%d inf=%d bld=%d teams=%d triggers=%d\n",
+		// The loaded game has new objects: an attack test follows whatever now stands on its start cell.
+		for (AttackTest & t : _AttackTests) {
+			if (t.Unit != NULL) {
+				t.Unit = Map[Cell(t.X, t.Y)].Cell_Techno();
+			}
+		}
+		Random2Class load_rng = Scen->RandomNumber;
+		DebugString("[VIEWDIAG] saveload_load ask_frame=%d restored_frame=%d scen=%s ok=%d units=%d inf=%d bld=%d teams=%d triggers=%d bullets=%d rng=%08x\n",
 			ask_frame, (int)Frame, Scen != NULL ? Scen->ScenarioName : "", (int)ok,
-			Units.Count(), Infantry.Count(), Buildings.Count(), Teams.Count(), Triggers.Count());
+			Units.Count(), Infantry.Count(), Buildings.Count(), Teams.Count(), Triggers.Count(), Bullets.Count(), (unsigned)load_rng());
+		Log_Voice_Seeds("load");
 	}
 	if (_SaveLoad.LoadDone && !_SaveLoad.PostLogged && Frame >= _SaveLoad.LoadFrame + 20) {
 		_SaveLoad.PostLogged = true;
@@ -2586,6 +3672,97 @@ void Viewdiag_Tick(void)
 			DebugString("[VIEWDIAG] jumpjet frame=%d at=%d,%d,%d height=%d\n", (int)Frame, at.X, at.Y, at.Z, j.Soldier->HeightAGL);
 		}
 	}
+	if (!_TraceTypes.empty() && Frame % _TraceEvery == 0) {
+		auto trace = [](FootClass * foot, char const * type_name, int turret, int drawn, int stock) {
+			if (foot == NULL || !foot->IsActive || foot->IsInLimbo || _TraceTypes.find(std::string("/") + type_name + "/") == std::string::npos) {
+				return;
+			}
+			Coord const at = foot->Center_Coord();
+			auto found = _TraceLast.find(foot->ID);
+			int travel = -1;
+			int step = 0;
+			if (found != _TraceLast.end()) {
+				step = Point2D(found->second).Distance_To(Point2D(at));
+				if (step > 0) {
+					travel = (int)DirType().Direction(found->second, at).Round_To_256();
+				}
+			}
+			_TraceLast[foot->ID] = at;
+			Cell const nav = foot->NavCom != NULL ? foot->NavCom->Center_Coord().As_Cell() : Cell(-1, -1);
+			Cell const tar = foot->TarCom != NULL ? foot->TarCom->Center_Coord().As_Cell() : Cell(-1, -1);
+			int const tar_dir = foot->TarCom != NULL ? (int)foot->Direction(foot->TarCom).Round_To_256() : -1;
+			Coord const head = foot->Locomotion->Head_To_Coord();
+			DebugString("[TRACE] frame=%d id=%d type=%s house=%d at=%d,%d,%d height=%d travel=%d step=%d facing=%d turret=%d drawn=%d stock=%d firing=%d mission=%s nav=%d,%d tar=%d,%d tardir=%d head=%d,%d moving=%d now=%d\n",
+				(int)Frame, foot->ID, type_name, foot->House != NULL ? (int)foot->House->HeapID : -1, at.X, at.Y, at.Z, foot->HeightAGL, travel, step,
+				(int)foot->PrimaryFacing.Current().Round_To_256(), turret, drawn, stock, (int)foot->IsFiring, MissionClass::Mission_Name(foot->Get_Mission()), (int)nav.X, (int)nav.Y, (int)tar.X, (int)tar.Y, tar_dir,
+				head != COORD_NONE ? (int)head.As_Cell().X : -1, head != COORD_NONE ? (int)head.As_Cell().Y : -1,
+				(int)foot->Locomotion->Is_Moving(), (int)foot->Locomotion->Is_Moving_Now());
+		};
+		for (int index = 0; index < Units.Count(); index++) {
+			UnitClass * unit = Units[index];
+			if (unit != NULL) {
+				int const facing = (int)unit->PrimaryFacing.Current().Round_To_256();
+				trace(unit, unit->Class->IniName.c_str(), (int)unit->SecondaryFacing.Current().Round_To_256(), facing, facing);
+			}
+		}
+		for (int index = 0; index < Infantry.Count(); index++) {
+			InfantryClass * soldier = Infantry[index];
+			if (soldier != NULL) {
+				// The facing InfantryClass::Shape_Number draws the soldier with (drawn), and the one the stock rule drew it
+				// with (stock: toward any target a jumpjet holds).
+				int const own = (int)soldier->PrimaryFacing.Current().Round_To_256();
+				int const at_target = soldier->TarCom != NULL ? (int)soldier->Direction(soldier->TarCom).Round_To_256() : own;
+				bool const travelling = soldier->Locomotion->Is_Really_Moving_Now();
+				bool const by_target = soldier->Is_JumpJet() && InfantryAnim::Jumpjet_Faces_Target(soldier->TarCom != NULL, travelling, soldier->IsFiring);
+				int const stock = (soldier->Is_JumpJet() && soldier->TarCom != NULL) ? at_target : own;
+				trace(soldier, soldier->Class->IniName.c_str(), -1, by_target ? at_target : own, stock);
+			}
+		}
+	}
+	if (_BoxSelectFrame > 0 && TacticalMap != NULL) {
+		if (Frame == _BoxSelectFrame - 10) {
+			TacticalMap->Set_Tactical_Position(Coord(Cell(_BoxSelectX, _BoxSelectY), 0));
+		}
+		if (Frame == _BoxSelectFrame) {
+			// The sweep decision of 71314f3a for the same box: it stopped at the first other unit in draw order, so a
+			// harvester drawn after that unit never counted and no harvester was left out.
+			bool stock_harvesters = false;
+			bool stock_others = false;
+			int order = 0;
+			for (int index = 0; index < (int)Tactical::SelectableObjects.size() && !stock_others; index++) {
+				ObjectClass const * object = Tactical::SelectableObjects[index].Object;
+				Point2D const at = Tactical::SelectableObjects[index].Position - Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
+				if (object == NULL || !object->IsActive || object->IsInLimbo || !TacticalRect.Is_Point_Within(at) || object->Owner_HouseClass() == NULL
+					|| !object->Owner_HouseClass()->Is_Player_Control() || !object->Class_Of()->IsSelectable || object->RTTI == RTTI_BUILDING) {
+					continue;
+				}
+				bool const harvester = object->RTTI == RTTI_UNIT && (static_cast<UnitClass const *>(object)->Class->IsToHarvest || static_cast<UnitClass const *>(object)->Class->IsToVeinHarvest);
+				DebugString("[BOXSELECT] frame=%d draw_order=%d %s harvester=%d\n", (int)Frame, order++, object->Class_Of()->IniName.c_str(), (int)harvester);
+				(harvester ? stock_harvesters : stock_others) = true;
+			}
+			DebugString("[BOXSELECT] frame=%d stock_rule_skips_harvesters=%d\n", (int)Frame, (int)(Options.BoxSelectSkipsHarvesters && stock_harvesters && stock_others));
+			Unselect_All();
+			TacticalMap->Select_These(TacticalRect, Bandbox_Selection_Callback);
+			int harvesters = 0;
+			for (int index = 0; index < CurrentObject.Count(); index++) {
+				ObjectClass const * object = CurrentObject[index];
+				bool const harvester = object->RTTI == RTTI_UNIT && (static_cast<UnitClass const *>(object)->Class->IsToHarvest || static_cast<UnitClass const *>(object)->Class->IsToVeinHarvest);
+				harvesters += harvester ? 1 : 0;
+				Cell const at = object->Center_Coord().As_Cell();
+				DebugString("[BOXSELECT] frame=%d selected %s at %d,%d harvester=%d\n", (int)Frame, object->Class_Of()->IniName.c_str(), (int)at.X, (int)at.Y, (int)harvester);
+			}
+			int candidates = 0;
+			for (int index = 0; index < (int)Tactical::SelectableObjects.size(); index++) {
+				ObjectClass const * object = Tactical::SelectableObjects[index].Object;
+				if (object != NULL && object->IsActive && object->Owner_HouseClass() != NULL && object->Owner_HouseClass()->Is_Player_Control()) {
+					Cell const at = object->Center_Coord().As_Cell();
+					DebugString("[BOXSELECT] frame=%d in view %s at %d,%d\n", (int)Frame, object->Class_Of()->IniName.c_str(), (int)at.X, (int)at.Y);
+					candidates++;
+				}
+			}
+			DebugString("[BOXSELECT] frame=%d option=%d selected=%d harvesters=%d own_in_view=%d\n", (int)Frame, (int)Options.BoxSelectSkipsHarvesters, CurrentObject.Count(), harvesters, candidates);
+		}
+	}
 	for (BldEventTest const & t : _BldEvents) {
 		if (Frame != t.Frame) continue;
 		BuildingClass * building = Map.In_Radar(Cell(t.X, t.Y)) ? Map[Cell(t.X, t.Y)].Cell_Building() : NULL;
@@ -2598,8 +3775,37 @@ void Viewdiag_Tick(void)
 			building->IsOn = false;
 		} else if (_stricmp(t.Kind, "on") == 0) {
 			building->IsOn = true;
+		} else if (_stricmp(t.Kind, "kill") == 0) {
+			DebugString("[VIEWDIAG] structure event %s at %d,%d: %s\n", t.Kind, t.X, t.Y, building->Class->IniName.c_str());
+			int damage = building->Strength * 10;
+			building->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true);
+			continue;
 		}
 		DebugString("[VIEWDIAG] structure event %s at %d,%d: %s\n", t.Kind, t.X, t.Y, building->Class->IniName.c_str());
+	}
+	for (UpgradeTest const & t : _UpgradeTests) {
+		if (Frame != t.Frame) continue;
+		BuildingClass * building = Map.In_Radar(Cell(t.X, t.Y)) ? Map[Cell(t.X, t.Y)].Cell_Building() : NULL;
+		StructType const id = BuildingTypeClass::From_Name(t.Type);
+		bool done = false;
+		if (building != NULL && id != STRUCT_NONE) {
+			BuildingClass * upgrade = (BuildingClass *)BuildingTypes[(int)id]->Create_One_Of(building->House);
+			done = upgrade != NULL && upgrade->Unlimbo(Coord(Cell(t.X, t.Y)), DIR_N);
+			if (!done && upgrade != NULL) {
+				delete upgrade;
+			}
+		}
+		DebugString("[VIEWDIAG] upgrade %s at %d,%d frame=%d: %s\n", t.Type, t.X, t.Y, (int)Frame, done ? "installed" : "refused");
+	}
+	if (_VisualModeToggleAt > 0 && Frame == _VisualModeToggleAt) {
+		Toggle_Visual_Mode();
+		DebugString("[VIEWDIAG] visual mode toggled frame=%d\n", (int)Frame);
+	}
+	for (UpgradeTest const & t : _UpgradeSellTests) {
+		if (Frame != t.Frame) continue;
+		BuildingClass * building = Map.In_Radar(Cell(t.X, t.Y)) ? Map[Cell(t.X, t.Y)].Cell_Building() : NULL;
+		char const * const sent = (building != NULL && building->Strength > 0) ? UpgradeSell::Bench_Click(t.X, t.Y, t.Type) : "no host";
+		DebugString("[VIEWDIAG] upgrade sell %s at %d,%d frame=%d: %s\n", t.Type, t.X, t.Y, (int)Frame, sent);
 	}
 	for (RaidTest & t : _RaidTests) {
 		if (PlayerPtr == NULL) break;
@@ -2673,14 +3879,20 @@ void Viewdiag_Tick(void)
 			}
 		}
 		if (t.Unit != NULL && Frame >= t.StartFrame && (Frame - t.StartFrame) % 40 == 0 && t.Unit->IsActive && !t.Unit->IsInLimbo) {
-			t.Unit->Assign_Target(&Map[Cell(t.TargetX, t.TargetY)]);
+			BuildingClass * const aim = t.AtBuilding ? Map[Cell(t.TargetX, t.TargetY)].Cell_Building() : NULL;
+			if (aim != NULL) {
+				t.Unit->Assign_Target(aim);
+			} else {
+				t.Unit->Assign_Target(&Map[Cell(t.TargetX, t.TargetY)]);
+			}
 			t.Unit->Assign_Mission(MISSION_ATTACK);
 		}
 		if (t.Unit != NULL && Frame >= t.StartFrame && Frame % 10 == 0 && t.Unit->IsActive) {
 			Coord const at = t.Unit->Center_Coord();
 			Coord const fire = t.Unit->Fire_Coord(0);
 			Coord const mount = t.Unit->Turret_Coord(0);
-			DebugString("[VIEWDIAG] attack %s frame=%d at=%d,%d,%d fire=%d,%d,%d mount=%d,%d,%d facing=%d turret=%d mission=%d arm=%d\n", t.Type, (int)Frame, at.X, at.Y, at.Z, fire.X, fire.Y, fire.Z, mount.X, mount.Y, mount.Z, (int)t.Unit->PrimaryFacing.Current().Round_To_256(), (int)t.Unit->Turret_Facing().Round_To_256(), (int)t.Unit->Get_Mission(), (int)t.Unit->Arm.Value());
+			BuildingClass const * const struck = t.AtBuilding ? Map[Cell(t.TargetX, t.TargetY)].Cell_Building() : NULL;
+			DebugString("[VIEWDIAG] attack %s frame=%d at=%d,%d,%d fire=%d,%d,%d mount=%d,%d,%d facing=%d turret=%d mission=%d arm=%d target=%d\n", t.Type, (int)Frame, at.X, at.Y, at.Z, fire.X, fire.Y, fire.Z, mount.X, mount.Y, mount.Z, (int)t.Unit->PrimaryFacing.Current().Round_To_256(), (int)t.Unit->Turret_Facing().Round_To_256(), (int)t.Unit->Get_Mission(), (int)t.Unit->Arm.Value(), struck != NULL ? (int)struck->Strength : -1);
 		}
 	}
 	if (_CursorDump && Frame == 3) {
@@ -2700,6 +3912,42 @@ void Viewdiag_Tick(void)
 			if (_DriveType[0] != 0) {
 				// DriveType=<unit> makes DriveCount of them for the local house on free cells near DriveFromX,DriveFromY and drives those.
 				UnitType const id = UnitTypeClass::From_Name(_DriveType);
+				// An infantry name places that many soldiers and walks them there (they are not tracked like the vehicles).
+				InfantryType const inf_id = (id == UNIT_NONE) ? InfantryTypeClass::From_Name(_DriveType) : INFANTRY_NONE;
+				// Aircraft names joined by '+' (ORCA+APACHE) put DriveCount of each in the air near DriveFrom and fly them there.
+				if (id == UNIT_NONE && inf_id == INFANTRY_NONE) {
+					std::string names(_DriveType);
+					int row = 0;
+					for (size_t at = 0; at <= names.size(); row++) {
+						size_t const end = std::min(names.find('+', at), names.size());
+						std::string const name = names.substr(at, end - at);
+						at = end + 1;
+						AircraftType const air_id = AircraftTypeClass::From_Name(name.c_str());
+						for (int k = 0; air_id != AIRCRAFT_NONE && k < _DriveCount; k++) {
+							Cell const cell(_DriveFromX + k * 2, _DriveFromY + row * 2);
+							AircraftClass * air = (AircraftClass *)AircraftTypes[(int)air_id]->Create_One_Of(PlayerPtr);
+							if (air != NULL && air->Unlimbo(Coord(cell, 0), DIR_SE)) {
+								DebugString("[VIEWDIAG] drive made %s at %d,%d\n", name.c_str(), (int)cell.X, (int)cell.Y);
+								air->Assign_Mission(MISSION_MOVE);
+								air->Assign_Destination(&Map[Cell(_DriveX + k * 2, _DriveY + row * 2)]);
+							} else if (air != NULL) {
+								delete air;
+							}
+						}
+					}
+				}
+				for (int made = 0, k = 0; inf_id != INFANTRY_NONE && made < _DriveCount && k < 48; k++) {
+					Cell const cell(_DriveFromX + (k % 7) - 3, _DriveFromY + (k / 7) - 3);
+					InfantryClass * inf = (InfantryClass *)InfantryTypes[(int)inf_id]->Create_One_Of(PlayerPtr);
+					if (inf != NULL && inf->Unlimbo(Coord(cell, 0), DIR_SE)) {
+						DebugString("[VIEWDIAG] drive made %s at %d,%d\n", _DriveType, (int)cell.X, (int)cell.Y);
+						inf->Assign_Mission(MISSION_MOVE);
+						inf->Assign_Destination(&Map[Cell(_DriveX, _DriveY)]);
+						made++;
+					} else if (inf != NULL) {
+						delete inf;
+					}
+				}
 				for (int ring = 0; ring < 8 && id != UNIT_NONE && (int)_Driven.size() < _DriveCount; ring++) {
 					for (int step = 0; step < 8 && (int)_Driven.size() < _DriveCount; step++) {
 						Cell const cell(_DriveFromX + (step % 3 - 1) * (ring + 1), _DriveFromY + (step / 3 - 1) * (ring + 1));
@@ -2746,10 +3994,13 @@ void Viewdiag_Tick(void)
 				continue;
 			}
 			Cell const at = drv->Center_Coord().As_Cell();
-			int const code = (int)at.X * 1000 + (int)at.Y;
+			// The unit's strength is part of the record, so a hurt unit logs a line too.
+			int const code = ((int)at.X * 1000 + (int)at.Y) * 4096 + std::clamp(drv->Strength, 0, 4095);
 			if (code != _DrivenCell[n]) {
 				_DrivenCell[n] = code;
-				DebugString("[VIEWDIAG] driven %d frame=%d cell=%d,%d\n", (int)n, (int)Frame, (int)at.X, (int)at.Y);
+				CellClass const & here = Map[at];
+				DebugString("[VIEWDIAG] driven %d frame=%d cell=%d,%d strength=%d ramp=%d veins=%d\n", (int)n, (int)Frame, (int)at.X, (int)at.Y,
+					drv->Strength, (int)here.Ramp, here.Overlay == OVERLAY_VEINS ? (int)here.OverlayData : -1);
 			}
 		}
 	}
@@ -2760,6 +4011,7 @@ void Viewdiag_Tick(void)
 		Map.Reveal_The_Map(true);
 		_Revealed = true;
 	}
+	Shroud_Bench_Tick();
 	for (Shot & shot : _Shots) {
 		if (shot.HasWeather && !shot.WeatherDone && Frame >= shot.Frame - WEATHER_LEAD_FRAMES) {
 			IonStormClass::Bench_Set_Atmosphere(shot.Env, shot.Kind, shot.Level, shot.Hour, shot.Mode);
@@ -2804,6 +4056,16 @@ void Viewdiag_Tick(void)
 				Cell const target = (shot.CellY == 1 && _CrateDemo.CCapture != CELL_NONE) ? _CrateDemo.CCapture
 					: ((shot.CellY == 2 && _CrateDemo.CDisappear != CELL_NONE) ? _CrateDemo.CDisappear : _CrateDemo.CAppear);
 				TacticalMap->Set_Tactical_Position(Coord(target, 0));
+			} else if (shot.CellX == 904) {
+				// Bench only: view 904:n centres on the bridge deck RicochetDemo found.
+				if (_RicochetDeck != CELL_NONE) {
+					TacticalMap->Set_Tactical_Position(Coord(_RicochetDeck, 0));
+				}
+			} else if (shot.CellX == 903) {
+				// Bench only: view 903:n centres on the water the WakeDemo key found.
+				if (_WakeDemo.Centre != CELL_NONE) {
+					TacticalMap->Set_Tactical_Position(Coord(_WakeDemo.Centre, 0));
+				}
 			} else {
 				Cell const cell(shot.CellX, shot.CellY);
 				TacticalMap->Set_Tactical_Position(Coord(cell, 0));
@@ -2835,6 +4097,13 @@ void Viewdiag_Tick(void)
 
 bool Viewdiag_Menu_Done(void)
 {
+	if (_ReplayAdvanceProbe && _ReplayAdvanceStep == 1) {
+		if (++_ReplayScreenPasses >= 5) {
+			_ReplayScreenPasses = 0;
+			return(true);
+		}
+		return(false);
+	}
 	if (_PauseState != 1) {
 		return(false);
 	}
@@ -2862,6 +4131,18 @@ bool Viewdiag_Garrison_Show(void)
 }
 
 
+bool Viewdiag_Air_Trace(void)
+{
+	return(_AirTrace);
+}
+
+
+bool Viewdiag_Air_Clear_Off(void)
+{
+	return(_AirClearOff);
+}
+
+
 bool Viewdiag_Lamp_Debug(void)
 {
 	return(_LampDebug && _Logging);
@@ -2877,6 +4158,12 @@ bool Viewdiag_Lamp_Marks(void)
 int Viewdiag_Edge_Debug(void)
 {
 	return(_EdgeDebug);
+}
+
+
+int Viewdiag_Contact_Debug(void)
+{
+	return(_ContactDebug);
 }
 
 
@@ -2918,9 +4205,21 @@ bool Viewdiag_Lamps_Off(void)
 }
 
 
+float Viewdiag_Anim_Ground_Share(void)
+{
+	return(_AnimGroundShare);
+}
+
+
 bool Viewdiag_Slot_Reserve(void)
 {
 	return(_SlotReserve);
+}
+
+
+int Viewdiag_Hud_Weather_Cycle(void)
+{
+	return(_HudWeatherCycle);
 }
 
 
@@ -2968,7 +4267,7 @@ bool Viewdiag_Active(void)
 
 bool Viewdiag_Skip_Movies(void)
 {
-	return(_SkipMovies);
+	return(_SkipMovies || _ReplayAdvanceProbe);
 }
 
 

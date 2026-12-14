@@ -40,6 +40,10 @@ void Movie_Log_Clear(void);
 // Puts the log back as it was, from a copy taken earlier.
 void Movie_Log_Set(std::vector<std::string> const & movies);
 
+// While on, Play_Movie shows a movie smaller than 320x200 stretched over the screen instead of
+// skipping it: a transmission started from the cutscene archive.
+void Movie_Allow_Small(bool allow);
+
 // Hidden diagnostics for [Debug] MovieParity: wait for the GPU read-backs to be logged, then end
 // the process.
 bool Movie_Parity_Wanted(void);

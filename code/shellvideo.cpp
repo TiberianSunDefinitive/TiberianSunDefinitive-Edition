@@ -160,6 +160,39 @@ bool ShellVideoClass::Fetch(std::vector<uint32_t> & pixels)
 }
 
 
+bool ShellVideoClass::Fetch_Nv12(std::vector<uint8_t> & planes, int & width, int & height, bool & bt709, bool & fullrange)
+{
+	std::lock_guard<std::mutex> guard(Lock);
+	if (!LatestNew || LatestId != WantedId || LatestPlanes.empty()) {
+		return(false);
+	}
+	planes.swap(LatestPlanes);
+	width = LatestWidth;
+	height = LatestHeight;
+	bt709 = LatestBt709;
+	fullrange = LatestFull;
+	LatestNew = false;
+	return(true);
+}
+
+
+void ShellVideoClass::Pause(bool paused)
+{
+	{
+		std::lock_guard<std::mutex> guard(Lock);
+		if (paused == Paused) return;
+		Paused = paused;
+		auto const now = std::chrono::steady_clock::now();
+		if (paused) {
+			PausedAt = now;
+		} else {
+			PausedFor += now - PausedAt;
+		}
+	}
+	Wake.notify_all();
+}
+
+
 /*
 **	The decoding thread. It takes the newest request, opens the file, goes to a random place in
 **	it and decodes frame after frame, each held back until its time, so the stretch plays at the
@@ -181,8 +214,20 @@ void ShellVideoClass::Run(void)
 	int sourcewidth = 0;
 	int sourceheight = 0;
 	LONG stride = 0;
+	// NV12 (a stretch at the file's own size): the picture area inside the decoder's planes and its colour space.
+	bool nv12 = false;
+	int areax = 0;
+	int areay = 0;
+	int areawidth = 0;
+	int areaheight = 0;
+	bool bt709 = true;
+	bool fullrange = false;
+	std::vector<uint8_t> planes;
+	std::chrono::steady_clock::duration pausebase{};
 	LONGLONG fileduration = 0;
 	std::vector<uint32_t> frame;
+	int frame_width = 0;
+	int frame_height = 0;
 	std::vector<int> map_x;
 	std::vector<int> map_y;
 	int map_sw = 0;
@@ -200,6 +245,36 @@ void ShellVideoClass::Run(void)
 				sourceheight = (int)h;
 			}
 			stride = (LONG)MFGetAttributeUINT32(type.Get(), MF_MT_DEFAULT_STRIDE, 0);
+
+			// The decoder's planes are taller than the picture (1088 rows for 1080): the aperture says
+			// which part is picture. Without one the whole frame is.
+			areax = 0;
+			areay = 0;
+			areawidth = sourcewidth;
+			areaheight = sourceheight;
+			MFVideoArea area = {};
+			UINT32 size = 0;
+			if (SUCCEEDED(type->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, (UINT8 *)&area, sizeof(area), &size)) && size == sizeof(area)
+				&& area.Area.cx > 0 && area.Area.cy > 0 && area.OffsetX.value >= 0 && area.OffsetY.value >= 0
+				&& area.OffsetX.value + area.Area.cx <= sourcewidth && area.OffsetY.value + area.Area.cy <= sourceheight) {
+				areax = area.OffsetX.value;
+				areay = area.OffsetY.value;
+				areawidth = (int)area.Area.cx;
+				areaheight = (int)area.Area.cy;
+			}
+
+			// The colour space as the file gives it; without one, Media Foundation's own rule: BT.709 from
+			// 720 rows up, BT.601 below, limited range.
+			UINT32 matrix = MFGetAttributeUINT32(type.Get(), MF_MT_YUV_MATRIX, MFVideoTransferMatrix_Unknown);
+			UINT32 range = MFGetAttributeUINT32(type.Get(), MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_Unknown);
+			ComPtr<IMFMediaType> native;
+			if ((matrix == MFVideoTransferMatrix_Unknown || range == MFNominalRange_Unknown)
+				&& SUCCEEDED(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &native))) {
+				if (matrix == MFVideoTransferMatrix_Unknown) matrix = MFGetAttributeUINT32(native.Get(), MF_MT_YUV_MATRIX, MFVideoTransferMatrix_Unknown);
+				if (range == MFNominalRange_Unknown) range = MFGetAttributeUINT32(native.Get(), MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_Unknown);
+			}
+			bt709 = matrix == MFVideoTransferMatrix_BT709 || (matrix != MFVideoTransferMatrix_BT601 && areaheight >= 720);
+			fullrange = range == MFNominalRange_0_255;
 		}
 	};
 
@@ -216,7 +291,9 @@ void ShellVideoClass::Run(void)
 		ComPtr<IMFMediaType> type;
 		if (FAILED(MFCreateMediaType(&type))) return(false);
 		type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-		type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+		// At the file's own size the frame goes to the GPU as the decoder makes it, YUV: no conversion here.
+		nv12 = request.Width <= 0 || request.Height <= 0;
+		type->SetGUID(MF_MT_SUBTYPE, nv12 ? MFVideoFormat_NV12 : MFVideoFormat_RGB32);
 		if (FAILED(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, type.Get()))) return(false);
 		read_type();
 		if (sourcewidth <= 0 || sourceheight <= 0) return(false);
@@ -268,8 +345,18 @@ void ShellVideoClass::Run(void)
 			DWORD maximum = 0;
 			DWORD length = 0;
 			if (FAILED(buffer->Lock(&data, &maximum, &length))) return(true);
-			pitch = stride != 0 ? stride : sourcewidth * 4;
+			pitch = stride != 0 ? stride : sourcewidth * (nv12 ? 1 : 4);
 			scan0 = pitch < 0 ? data + (size_t)(sourceheight - 1) * (size_t)(-pitch) : data;
+		}
+
+		if (nv12) {
+			bool dull = true;
+			if (pitch > 0) {
+				dull = Shell_Frame_Is_Dull_Luma(scan0 + (size_t)areay * pitch + areax, pitch, areawidth, areaheight, fullrange);
+				ok = true;
+			}
+			if (twod) flat->Unlock2D(); else buffer->Unlock();
+			return(dull);
 		}
 
 		unsigned long long sum = 0;
@@ -295,10 +382,39 @@ void ShellVideoClass::Run(void)
 		return(mean < 14.0 || variance < 36.0);
 	};
 
-	// Takes a frame as the reader gives it and fits it to the size asked for.
+	// Takes a frame as the reader gives it and fits it to the size asked for; NV12 is only cut to its picture.
 	auto convert = [&](IMFSample * sample, RequestType const & request) {
 		ComPtr<IMFMediaBuffer> buffer;
 		if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) return(false);
+
+		if (nv12) {
+			// NV12: luma rows pitch bytes apart, the chroma plane after sourceheight of them. The decoder's own
+			// 2D buffer is read in place where it says how long it is; otherwise its contiguous form.
+			frame_width = areawidth & ~1;
+			frame_height = areaheight & ~1;
+			ComPtr<IMF2DBuffer2> flat2;
+			if (SUCCEEDED(buffer->QueryInterface(IID_PPV_ARGS(&flat2)))) {
+				BYTE * scan0 = nullptr;
+				LONG pitch = 0;
+				BYTE * start = nullptr;
+				DWORD length = 0;
+				if (SUCCEEDED(flat2->Lock2DSize(MF2DBuffer_LockFlags_Read, &scan0, &pitch, &start, &length))) {
+					size_t const before = (size_t)(scan0 - start);
+					bool const done = pitch > 0 && before <= length
+						&& Shell_Nv12_Extract(scan0, length - before, (int)pitch, sourceheight, areax, areay, areawidth, areaheight, planes);
+					flat2->Unlock2D();
+					return(done);
+				}
+			}
+			BYTE * data = nullptr;
+			DWORD maximum = 0;
+			DWORD length = 0;
+			if (FAILED(buffer->Lock(&data, &maximum, &length))) return(false);
+			int const pitch = stride > 0 ? (int)stride : sourcewidth;
+			bool const done = Shell_Nv12_Extract(data, length, pitch, sourceheight, areax, areay, areawidth, areaheight, planes);
+			buffer->Unlock();
+			return(done);
+		}
 
 		BYTE * scan0 = nullptr;
 		LONG pitch = 0;
@@ -319,6 +435,12 @@ void ShellVideoClass::Run(void)
 
 		int outwidth = request.Width;
 		int outheight = request.Height;
+		if (outwidth <= 0 || outheight <= 0) {
+			outwidth = sourcewidth;
+			outheight = sourceheight;
+		}
+		frame_width = outwidth;
+		frame_height = outheight;
 		if (map_sw != sourcewidth || map_sh != sourceheight || map_dw != outwidth || map_dh != outheight) {
 			map_sw = sourcewidth;
 			map_sh = sourceheight;
@@ -479,6 +601,8 @@ void ShellVideoClass::Run(void)
 			clocked = true;
 			basetime = stamp;
 			clockstart = std::chrono::steady_clock::now();
+			std::lock_guard<std::mutex> guard(Lock);
+			pausebase = PausedFor;
 		}
 		lastframestamp = stamp;
 		LONGLONG delta100ns = stamp - basetime;
@@ -487,20 +611,38 @@ void ShellVideoClass::Run(void)
 
 			// A frame far behind its time after a decoder stall moves the clock instead of being
 			// raced through, which would play the following frames fast.
-			auto now = std::chrono::steady_clock::now();
-			if (now - due > std::chrono::milliseconds(100)) {
-				clockstart += now - due;
-				due = now;
-			}
 			std::unique_lock<std::mutex> guard(Lock);
-			Wake.wait_until(guard, due, [this]() {return(Quit || HasRequest);});
+			auto now = std::chrono::steady_clock::now();
+			if (!Paused && now - (due + (PausedFor - pausebase)) > std::chrono::milliseconds(100)) {
+				clockstart += now - (due + (PausedFor - pausebase));
+				due = now - (PausedFor - pausebase);
+			}
+			// Paused (test only), the clock stands; it goes on later by the time paused.
+			for (;;) {
+				if (Quit || HasRequest) break;
+				if (Paused) {
+					Wake.wait(guard);
+					continue;
+				}
+				auto const shifted = due + (PausedFor - pausebase);
+				if (std::chrono::steady_clock::now() >= shifted) break;
+				Wake.wait_until(guard, shifted);
+			}
 			if (Quit || HasRequest) continue;
 		}
 
 		{
 			std::lock_guard<std::mutex> guard(Lock);
 			if (current.Id == WantedId) {
-				Latest.swap(frame);
+				if (nv12) {
+					LatestPlanes.swap(planes);
+					LatestBt709 = bt709;
+					LatestFull = fullrange;
+				} else {
+					Latest.swap(frame);
+				}
+				LatestWidth = frame_width;
+				LatestHeight = frame_height;
 				LatestNew = true;
 				LatestId = current.Id;
 				StartedFlag = true;

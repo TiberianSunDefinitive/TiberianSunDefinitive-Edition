@@ -38,7 +38,10 @@ and EVA `VOX_KOTH_KING_OF_THE_HILL`. The wording follows the second voice pass
 - Queue: one slot, as before. A queued new line gives way to an original line that arrives before
   it starts; a new line never replaces a queued original and never interrupts a playing one.
   `VOX_KOTH_VICTORY` and `VOX_KOTH_DEFEAT` stand in for the original victory and defeat lines, so
-  they queue as an original line does (`Yields_In_Queue` in `vox.cpp`).
+  they queue as an original line does (`Yields_In_Queue` in `speechqueue.h`). So do the rival
+  superweapon warnings (`VOX_ENEMY_*_CHARGING`, `_READY`, `_LAUNCHED`, drop pods, firestorm) and
+  `VOX_ACHIEVEMENT_UNLOCKED` (`Is_Priority_Extended`, 26.12.13): each is spoken once for an event that
+  does not repeat, and giving way to routine lines lost them.
 - Where the event had an original generic line, the call site uses `Extended_Voice_Or(new,
   original)`: the new line when its file exists, the option is on and its 10-second repeat delay
   has run out, the original otherwise (so a second event inside the delay still gets the original).

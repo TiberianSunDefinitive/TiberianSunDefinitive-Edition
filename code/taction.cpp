@@ -1904,7 +1904,7 @@ bool TActionClass::TAction_CHANGE_ZOOM(HouseClass * , ObjectClass * , TriggerCla
 /// </summary>
 bool TActionClass::TAction_RESIZE_PLAYER_VIEW(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
-	Map.LocalRect = TriggerRect;
+	Map.Set_Local_Dimensions(TriggerRect);
 	Map.Reset_Radar();
 
 	Map.Reset_Iterator();

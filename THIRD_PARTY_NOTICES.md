@@ -14,6 +14,10 @@ remains under its own license and copyright notices.
 | [OpenGL Registry](https://github.com/KhronosGroup/OpenGL-Registry) | OpenGL API headers used by bgfx           | MIT          |
 | [Vulkan Headers](https://github.com/KhronosGroup/Vulkan-Headers)   | Vulkan API headers used by bgfx           | Apache-2.0   |
 | [LZO](https://www.oberhumer.com/opensource/lzo/)                   | LZO1X compression for maps, saves, and network blocks | GPL-2.0-or-later |
+| [FidelityFX CAS](https://github.com/GPUOpen-Effects/FidelityFX-CAS) | Sharpening of the zoomed battlefield (shader written after the published filter) | MIT |
+| [xBR shaders (Hyllian)](https://github.com/libretro/slang-shaders/tree/master/edge-smoothing/xbr) | Experimental xBR-lv2 zoom filters | MIT |
+| [xBRZ freescale](https://github.com/libretro/slang-shaders/tree/master/edge-smoothing/xbrz) | Experimental xBRZ zoom filter | GPL-3.0 and MIT |
+| [hqx shaders](https://github.com/libretro/slang-shaders/tree/master/edge-smoothing/hqx) | Experimental HQ2x and HQ4x zoom filters and their look-up tables | LGPL-2.1-or-later |
 
 The source checkout keeps the license texts under `thirdparty/`. Binary
 packages reproduce the license texts for the components used by OpenTS under

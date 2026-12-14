@@ -108,8 +108,27 @@ bool GpuPost_Get_Clip_Rect(int * x, int * y, int * w, int * h);
 bool GpuPost_Weather_Available(void);
 // The soft shroud overlay's program (vs_shroud / fs_shroud, drawn by bgfxbackend.cpp).
 bool GpuPost_Get_Shroud_Program(uint16_t * program_idx);
+// The camera zoom's world filter program (vs_shroud / fs_wscale, drawn by bgfxbackend.cpp Submit_World_Filter);
+// family (worldfilter.h Family) above 0 picks an experimental scaler's program (fs_ws_xbr, fs_ws_xbrz, fs_ws_hqx).
+bool GpuPost_Get_World_Scale_Program(uint16_t * program_idx, int family = 0);
+// The HQ2x (factor 2) or HQ4x (factor 4) look-up table of fs_ws_hqx.
+bool GpuPost_Get_World_Scale_Hqx_Lut(int factor, uint16_t * texture_idx);
+// A world filter runs: GpuPost_Submit_Overlay's translucent layer and CPU overlay write their coverage into the scene's alpha.
+void GpuPost_Set_Overlay_Coverage(bool on);
 // The sharp bilinear present program (vs_shroud / fs_present_sharp, drawn by bgfxbackend.cpp).
 bool GpuPost_Get_Present_Sharp_Program(uint16_t * program_idx);
+// The HDR10 encode program (vs_shroud / fs_present_hdr10, drawn by bgfxbackend.cpp).
+bool GpuPost_Get_Present_Hdr10_Program(uint16_t * program_idx);
+// HDR10 output: the CPU overlay drawn by GpuPost_Submit_Overlay writes its coverage into the scene's alpha.
+void GpuPost_Set_Interface_Alpha(bool on);
+// HDR10 with highlights raised (bgfxbackend.cpp): GpuPost_Submit_Weather holds the lightning flashes back (the storm
+// flash and the sky flash quads, which ion.cpp marks with GPU_WEATHER_SKY_FLASH_MARK in the fourth shape parameter
+// of a flat quad) and GpuPost_Submit_Flash draws them after the backend has copied the scene, so the HDR10 encode
+// knows each pixel's level before the flash. brightness: the world's dimming the flash would have gone under.
+constexpr float GPU_WEATHER_SKY_FLASH_MARK = 1.0f;
+void GpuPost_Set_Flash_Deferred(bool on);
+bool GpuPost_Flash_Pending(void);
+void GpuPost_Submit_Flash(uint16_t view_id, float brightness);
 void GpuPost_Set_Weather(int offset_x, GpuWeatherFrame const & frame);
 bool GpuPost_Get_Weather_Rect(int * x, int * y, int * w, int * h);
 
@@ -148,6 +167,8 @@ void GpuPost_Begin_Overlay_Frame(void);
 void GpuPost_Add_Overlay_Line(float x0, float y0, float x1, float y1, float half_width, float r, float g, float b, float a, int layer, float z0 = 0.0f, float z1 = 0.0f);
 void GpuPost_Add_Overlay_Rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a);
 void GpuPost_Add_Overlay_Quad(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, float r, float g, float b, float a);
+// A five-pointed star, tip up (fs_weather kind 10), edges faded over one pixel; pad > 0 draws its border.
+void GpuPost_Add_Overlay_Star(float cx, float cy, float r_out, float r_in, float pad, float r, float g, float b, float a);
 // Pre-shroud tactical-view tint (e.g. Sole Survivor outside-zone fill): drawn in Submit_World_Interface
 // before Submit_Shroud_Overlay and clipped to the playable map edge, so soft shroud feathers its border
 // and hides unexplored ground without spilling past the map.
@@ -282,6 +303,13 @@ void GpuPost_Fx_Scene_Heat(float cx, float cy, float rx, float ry, float strengt
  */
 void GpuPost_Fx_Scene_Ring(float cx, float cy, float rx, float centre, float half_width, float strength_px, float seed, float z);
 /*
+ * Standing bend (kind 8): one piece of an upright front, corners (x, y) in view pixels in the order bottom start,
+ * bottom end, top end, top start. The picture inside is pushed along (dx, dy) (unit, view axes, per corner so
+ * neighbouring pieces join) by at most strength_px (capped at 6), most at a third of the height and nothing at
+ * the base or the top. key: the depth key at each corner (0x8000 - row + offset); GPU_FX_NO_DEPTH: no test.
+ */
+void GpuPost_Fx_Scene_Bend_Quad(float const (&x)[4], float const (&y)[4], float const (&dx)[4], float const (&dy)[4], float strength_px, float seed, float const (&key)[4]);
+/*
  * Stealth silhouette refraction (docs/gpu_water_stealth.md section 2). Every look value of it is
  * here; the shader (fs_worldfx_scene.sc kind 3) gets them as uniforms. Strength is cloak.cpp's
  * DistortionStrength (0.035 .. 0.10 in play), so 0.05 bends about 3 pixels.
@@ -305,9 +333,9 @@ struct GpuCloakLook
 	 * game frames). The share of the bent picture is capped lower than for units so a cloaked
 	 * structure stays readable.
 	 */
-	static constexpr float BUILDING_STRENGTH = 0.035f;	// 0.035: ripple about 2 px, edge bend about 2.5 px.
-	static constexpr float BUILDING_EDGE = 0.55f;		// Edge highlight level at a full cloak (0..1).
-	static constexpr float BUILDING_BLEND_MAX = 0.55f;	// Most of the bent picture shown on a building.
+	static constexpr float BUILDING_STRENGTH = 0.050f;	// Matches friendly cloaked vehicles (cloak.cpp: 0.050 -> ~3 px ripple, 3.5 px edge bend).
+	static constexpr float BUILDING_EDGE = 0.57f;		// Matches friendly cloaked vehicles (Alpha 0.45 + 2 * ChromaticAberration 0.06 = 0.57).
+	static constexpr float BUILDING_BLEND_MAX = 0.90f;	// Matches BLEND_MAX so cloaked structures refract identically to cloaked vehicles.
 };
 static constexpr int GPU_CLOAK_HALO = 3;				// Pixels round the image the bend may reach.
 // A building's silhouette is the union of at most this many of its images.
@@ -379,6 +407,11 @@ void GpuPost_Fx_Scene_Atmosphere(GpuAtmosphere const & atmosphere);
 // Call after GpuPost_Fx_Scene_Atmosphere; a first value of 0 draws nothing.
 constexpr int GPU_MUTANT_VEC4 = 12;
 void GpuPost_Fx_Scene_Mutated(float const (&params)[GPU_MUTANT_VEC4 * 4]);
+// The ground light of the Temperate and Desert environments (atmosdemo.h Ground_Params), in the layout of
+// fs_worldfx_scene.sc u_fxGround, drawn by the normal scene program. Call after GpuPost_Fx_Scene_Atmosphere; zero relief
+// and patch shares draw nothing.
+constexpr int GPU_GROUND_VEC4 = 4;
+void GpuPost_Fx_Scene_Ground(float const (&params)[GPU_GROUND_VEC4 * 4]);
 // The playable map's box in frame pixels: the ion storm's aurora light ends there. Off: everywhere.
 void GpuPost_Fx_Scene_Map_Clip(bool on, int x0, int y0, int x1, int y1);
 

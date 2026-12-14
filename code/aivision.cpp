@@ -13,8 +13,14 @@
 
 #include "_map.h"
 #include "_rules.h"
+#include "aiblock.h"
 #include "aifix.h"
+#include "aiknowctl.h"	// know-2430
 #include "ailog.h"
+#include "aiscoutctl.h"
+#include "aisearchctl.h"
+#include "aitacticsctl.h"	// tactics-2441
+#include "aitarget.h"
 #include "building.h"
 #include "builtype.h"
 #include "ccrand.h"
@@ -72,10 +78,55 @@ namespace
 
 	int LastFrame = 0;
 
+	// Running digests of each house's memory (aivision.h).
+	enum { KIND_SEEN = 1, KIND_SENT = 2, KIND_MARK = 3, KIND_EVER = 4 };
+	unsigned SumSeen[AIVision::HOUSE_SLOTS];
+	unsigned SumSent[AIVision::HOUSE_SLOTS];
+	unsigned SumMarks[AIVision::HOUSE_SLOTS];
+	unsigned SumEver[AIVision::HOUSE_SLOTS];
+
 	inline unsigned short Stamp(void)
 	{
 		unsigned short value = (unsigned short)(Frame & 0xFFFF);
 		return(value == 0 ? (unsigned short)1 : value);
+	}
+
+	inline void Set_Sector(std::vector<int> & grid, unsigned & sum, int kind, int sector, int value)
+	{
+		int & entry = grid[sector];
+		if (entry == value) {
+			return;
+		}
+		if (entry != 0) {
+			sum ^= AIBlock::Entry_Hash(kind, sector, entry);
+		}
+		entry = value;
+		if (value != 0) {
+			sum ^= AIBlock::Entry_Hash(kind, sector, value);
+		}
+	}
+
+	inline void Set_Mark(TechnoClass * techno, int slot, unsigned short value)
+	{
+		unsigned short & mark = techno->AISeenFrame[slot];
+		if (mark == value) {
+			return;
+		}
+		if (mark != 0) {
+			SumMarks[slot] ^= AIBlock::Entry_Hash(KIND_MARK, techno->ID, mark);
+		}
+		mark = value;
+		if (value != 0) {
+			SumMarks[slot] ^= AIBlock::Entry_Hash(KIND_MARK, techno->ID, value);
+		}
+	}
+
+	inline void Set_Ever_Seen(TechnoClass * techno, int slot)
+	{
+		if (((techno->AIEverSeen >> slot) & 1u) == 0) {
+			techno->AIEverSeen |= (1u << slot);
+			SumEver[slot] ^= AIBlock::Entry_Hash(KIND_EVER, techno->ID, 1);
+		}
 	}
 
 	void Ensure_Grid(int slot)
@@ -131,16 +182,16 @@ bool AIVision::Is_Known(TechnoClass const * object, HouseClass const * by)
 	}
 	const int slot = (int)by->HeapID;
 	if (slot < 0 || slot >= HOUSE_SLOTS) {
-		return(true);
+		return(AISearch::Slot_Knows_All(AIFix::New_Search(by)));
 	}
 	if (object->RTTI == RTTI_BUILDING && ((object->AIEverSeen >> slot) & 1u) != 0) {
 		return(true);
 	}
 	const unsigned short seen = object->AISeenFrame[slot];
-	if (seen == 0) {
-		return(false);
+	if (seen != 0 && (unsigned short)(Stamp() - seen) <= UNIT_MEMORY_FRAMES) {
+		return(true);
 	}
-	return((unsigned short)(Stamp() - seen) <= UNIT_MEMORY_FRAMES);
+	return(AIKnowControl::Fired_Known(object, by));	// know-2430: a "new" house knows a shooter only near where it fired.
 }
 
 void AIVision::Note_Attacker(TechnoClass const * attacker, HouseClass const * victim)
@@ -156,10 +207,18 @@ void AIVision::Note_Attacker(TechnoClass const * attacker, HouseClass const * vi
 		return;
 	}
 	TechnoClass * mutable_attacker = const_cast<TechnoClass *>(attacker);
-	mutable_attacker->AISeenFrame[slot] = Stamp();
-	if (attacker->RTTI == RTTI_BUILDING) {
-		mutable_attacker->AIEverSeen |= (1u << slot);
+	// know-2430: for a "new" house a unit's shot is a sighting where it fired, not a mark that follows it.
+	if (!AIKnowControl::Note_Attacker(attacker, victim)) {
+		Set_Mark(mutable_attacker, slot, Stamp());
 	}
+	if (attacker->RTTI == RTTI_BUILDING) {
+		bool const first = ((attacker->AIEverSeen >> slot) & 1u) == 0;
+		Set_Ever_Seen(mutable_attacker, slot);
+		if (first) {
+			AISearchControl::Note_Building(victim, attacker);
+		}
+	}
+	AISearchControl::Note_Attacker(attacker, victim);
 }
 
 void AIVision::Reset(void)
@@ -167,9 +226,22 @@ void AIVision::Reset(void)
 	for (int slot = 0; slot < HOUSE_SLOTS; slot++) {
 		SeenSector[slot].clear();
 		ClaimedSector[slot].clear();
+		SumSeen[slot] = 0;
+		SumSent[slot] = 0;
+		SumMarks[slot] = 0;
+		SumEver[slot] = 0;
+	}
+	// The marks are memory too; objects still standing (a scenario being cleared) must not carry them into the digests.
+	for (int index = 0; index < Technos.Count(); index++) {
+		TechnoClass * techno = Technos[index];
+		if (techno != NULL) {
+			std::fill(std::begin(techno->AISeenFrame), std::end(techno->AISeenFrame), (unsigned short)0);
+			techno->AIEverSeen = 0;
+		}
 	}
 	VisionGrid.Reset();
 	WallSight::Reset();
+	AISearchControl::Reset();
 	LastFrame = 0;
 }
 
@@ -190,6 +262,8 @@ void AIVision::Update(HouseClass * house)
 		return;
 	}
 	Ensure_Grid(slot);
+	bool const searching = AISearchControl::Begin_Pass(house);
+	AIKnowControl::Begin_Look(house);	// know-2430
 
 	const unsigned short now = Stamp();
 	const bool use_stamp_grid = Phase2_Optimisations;
@@ -233,6 +307,9 @@ void AIVision::Update(HouseClass * house)
 		} else {
 			Lookers.push_back(looker);
 		}
+		if (searching) {
+			AISearchControl::Note_Looker(house, techno, cell.X, cell.Y, range);
+		}
 
 		/*
 		**	Ground covered by real sight counts as seen for scouting.
@@ -246,7 +323,45 @@ void AIVision::Update(HouseClass * house)
 				const int cx = sx * SECTOR + SECTOR / 2;
 				const int cy = sy * SECTOR + SECTOR / 2;
 				if (::Distance(cell, Cell(cx, cy)) <= range + SECTOR / 2) {
-					SeenSector[slot][sy * SECTORS_ACROSS + sx] = Frame + 1;
+					Set_Sector(SeenSector[slot], SumSeen[slot], KIND_SEEN, sy * SECTORS_ACROSS + sx, Frame + 1);
+				}
+			}
+		}
+	}
+
+	// tactics-2441: an active Radar Scan reveal of the house (or an ally sharing sight) sees over walls honestly.
+	if (AITacticsControl::Runs_Powers(house)) {
+		for (int index = 0; index < Houses.Count(); index++) {
+			HouseClass const * src = Houses[index];
+			if (src == NULL || (src != house && (!Rule->IsAllyReveal || !house->Is_Ally(src)))) {
+				continue;
+			}
+			int scan_x = -1;
+			int scan_y = -1;
+			int scan_range = 0;
+			if (!AITacticsControl::Active_Scan_Looker(src, scan_x, scan_y, scan_range)) {
+				continue;
+			}
+			if (use_stamp_grid) {
+				VisionGrid.Add_Looker(scan_x, scan_y, scan_range, false);
+			} else {
+				Lookers.push_back(Looker{ scan_x, scan_y, scan_range, false });
+			}
+			if (searching) {
+				AISearchControl::Note_Looker(house, NULL, scan_x, scan_y, scan_range);
+			}
+			Cell const sc((short)scan_x, (short)scan_y);
+			int const minx = std::max(0, (scan_x - scan_range) / SECTOR);
+			int const maxx = std::min(SECTORS_ACROSS - 1, (scan_x + scan_range) / SECTOR);
+			int const miny = std::max(0, (scan_y - scan_range) / SECTOR);
+			int const maxy = std::min(SECTORS_ACROSS - 1, (scan_y + scan_range) / SECTOR);
+			for (int sy = miny; sy <= maxy; sy++) {
+				for (int sx = minx; sx <= maxx; sx++) {
+					int const cx = sx * SECTOR + SECTOR / 2;
+					int const cy = sy * SECTOR + SECTOR / 2;
+					if (::Distance(sc, Cell(cx, cy)) <= scan_range + SECTOR / 2) {
+						Set_Sector(SeenSector[slot], SumSeen[slot], KIND_SEEN, sy * SECTORS_ACROSS + sx, Frame + 1);
+					}
 				}
 			}
 		}
@@ -267,7 +382,7 @@ void AIVision::Update(HouseClass * house)
 
 		unsigned short seen = techno->AISeenFrame[slot];
 		if (seen != 0 && techno->RTTI != RTTI_BUILDING && (unsigned short)(now - seen) > UNIT_MEMORY_FRAMES) {
-			techno->AISeenFrame[slot] = 0;
+			Set_Mark(techno, slot, 0);
 		}
 
 		Cell cell = techno->Center_Coord().As_Cell();
@@ -309,15 +424,102 @@ void AIVision::Update(HouseClass * house)
 		if (techno->Is_Stealth_Hidden_From(house)) {
 			continue;
 		}
-		techno->AISeenFrame[slot] = now;
+		Set_Mark(techno, slot, now);
+		AIKnowControl::Note_Seen(house, techno);	// know-2430
 		if (techno->RTTI == RTTI_BUILDING) {
-			techno->AIEverSeen |= (1u << slot);
+			bool const first = ((techno->AIEverSeen >> slot) & 1u) == 0;
+			Set_Ever_Seen(techno, slot);
+			AI_Log_First_Building(house, techno);
+			if (first && searching) {
+				AISearchControl::Note_Building(house, techno);
+			}
 		}
 		AI_Log_First_Sight(house, techno);
 	}
+	AIKnowControl::End_Look(house);	// know-2430
+	if (searching) {
+		AISearchControl::End_Pass(house);
+		AIScoutControl::Update(house, UPDATE_PERIOD);
+	}
 }
 
-bool AIVision::Pick_Scout_Cell(FootClass const * scout, Cell & result)
+// The sectors holding the start positions of the house's enemies (none in campaign, where no house has a spawn).
+static void Enemy_Start_Sectors(HouseClass const * house, std::vector<int> & starts)
+{
+	for (int index = 0; index < Houses.Count(); index++) {
+		HouseClass * other = Houses[index];
+		if (other == NULL || other == house || house->Is_Ally(other) || other->SpawnWaypoint < 0) {
+			continue;
+		}
+		Cell startcell = Scen->Get_Waypoint_Cell((WAYPOINT)other->SpawnWaypoint);
+		int sector = Sector_Index(startcell.X, startcell.Y);
+		if (sector >= 0) {
+			starts.push_back(sector);
+		}
+	}
+}
+
+
+// The sectors a scout of the house looks at first. In a match whose players stand on numbered starts, that is
+// every start the map declares except the house's own and its allies', whoever took it; elsewhere it is each
+// enemy's own start as before (none in campaign, Sole Survivor or Horde Defence co-op).
+static void Scout_Start_Sectors(HouseClass const * house, std::vector<int> & starts)
+{
+	GameModeType const & mode = GameModes::Active();
+	bool const campaign = Session.Type == GAME_NORMAL;
+	bool const horde = !campaign && mode.Horde;
+	if (!AITarget::Scout_All_Starts(AIFix::Scout_Enemy_Starts_First(), campaign, !campaign && mode.SoleSurvivor, horde, horde && Horde::Is_Versus())) {
+		Enemy_Start_Sectors(house, starts);
+		return;
+	}
+	unsigned declared = 0;
+	for (int spot = 0; spot < AITarget::START_POSITIONS; spot++) {
+		if (Scen->Is_Valid_Waypoint((WAYPOINT)spot)) {
+			declared |= 1u << spot;
+		}
+	}
+	unsigned allied = 0;
+	for (int index = 0; index < Houses.Count(); index++) {
+		HouseClass const * other = Houses[index];
+		if (other != NULL && other != house && house->Is_Ally(other) && other->SpawnWaypoint >= 0 && other->SpawnWaypoint < AITarget::START_POSITIONS) {
+			allied |= 1u << other->SpawnWaypoint;
+		}
+	}
+	unsigned const mask = AITarget::Possible_Start_Mask(declared, house->SpawnWaypoint, allied);
+	for (int spot = 0; spot < AITarget::START_POSITIONS; spot++) {
+		if ((mask >> spot) & 1u) {
+			Cell startcell = Scen->Get_Waypoint_Cell((WAYPOINT)spot);
+			int sector = Sector_Index(startcell.X, startcell.Y);
+			if (sector >= 0) {
+				starts.push_back(sector);
+			}
+		}
+	}
+}
+
+
+int AIVision::Unseen_Enemy_Starts(HouseClass const * house)
+{
+	if (house == NULL) {
+		return(0);
+	}
+	const int slot = (int)house->HeapID;
+	if (slot < 0 || slot >= HOUSE_SLOTS || SeenSector[slot].empty()) {
+		return(0);
+	}
+	std::vector<int> starts;
+	Scout_Start_Sectors(house, starts);
+	int count = 0;
+	for (size_t i = 0; i < starts.size(); i++) {
+		if (SeenSector[slot][starts[i]] == 0) {
+			count++;
+		}
+	}
+	return(count);
+}
+
+
+bool AIVision::Pick_Scout_Cell(FootClass const * scout, Cell & result, bool (*avoid)(HouseClass const * house, Cell const & cell))
 {
 	if (scout == NULL || scout->House == NULL || !Governs(scout->House)) {
 		return(false);
@@ -328,6 +530,16 @@ bool AIVision::Pick_Scout_Cell(FootClass const * scout, Cell & result)
 	}
 	Ensure_Grid(slot);
 
+	// A new house's search sends the unit to a possible start or a re-check first (aisearchctl.h).
+	bool const searching = AISearchControl::Runs(scout->House);
+	if (searching && (AISearchControl::Pick_Look(scout, result) || AISearchControl::Pick_Secondary(scout, result, avoid))) {
+		const int sector = Sector_Index(result.X, result.Y);
+		if (sector >= 0) {
+			Set_Sector(ClaimedSector[slot], SumSent[slot], KIND_SENT, sector, Frame + 1);
+		}
+		return(true);
+	}
+
 	const Cell mine = scout->Center_Coord().As_Cell();
 	const bool flying = (scout->RTTI == RTTI_AIRCRAFT);
 	int zone = -1;
@@ -336,21 +548,17 @@ bool AIVision::Pick_Scout_Cell(FootClass const * scout, Cell & result)
 	}
 
 	/*
-	**	Where the other sides started is public knowledge in a match, so those sectors
-	**	are the first places worth looking until they have actually been seen.
+	**	The map's start positions other than the house's own and its allies' are the first
+	**	places worth looking until they have actually been seen. A new house's search keeps
+	**	its own record of the starts, so for it they are ground like any other.
 	*/
 	std::vector<int> starts;
-	for (int index = 0; index < Houses.Count(); index++) {
-		HouseClass * other = Houses[index];
-		if (other == NULL || other == scout->House || scout->House->Is_Ally(other) || other->SpawnWaypoint < 0) {
-			continue;
-		}
-		Cell startcell = Scen->Get_Waypoint_Cell((WAYPOINT)other->SpawnWaypoint);
-		int sector = Sector_Index(startcell.X, startcell.Y);
-		if (sector >= 0) {
-			starts.push_back(sector);
-		}
+	if (!searching) {
+		Scout_Start_Sectors(scout->House, starts);
 	}
+
+	// One synchronised draw per pick for a new house, spread over the sectors by a hash; one per sector otherwise.
+	uint32_t const seed = searching ? (uint32_t)Random_Pick(0, 0x7FFF) : 0;
 
 	int bestscore = 0x7FFFFFFF;
 	int bestindex = -1;
@@ -366,17 +574,22 @@ bool AIVision::Pick_Scout_Cell(FootClass const * scout, Cell & result)
 			if (seen != 0 && (Frame + 1 - seen) < REVISIT_FRAMES) {
 				continue;
 			}
+			bool const start = std::find(starts.begin(), starts.end(), sector) != starts.end();
 			const int claimed = ClaimedSector[slot][sector];
-			if (claimed != 0 && (Frame + 1 - claimed) < CLAIM_FRAMES) {
+			if (AITarget::Scout_Claim_Blocks(claimed != 0 && (Frame + 1 - claimed) < CLAIM_FRAMES, seen != 0, start,
+				AIFix::Scout_Enemy_Starts_First())) {
 				continue;
 			}
 			if (zone != -1 && Map.Get_Cell_Zone(center, scout->TClass->MZone, false) != zone) {
 				continue;
 			}
-			int score = ::Distance(mine, center) * 8 + (seen != 0 ? 400 : 0) + Random_Pick(0, 40);
-			if (seen == 0 && std::find(starts.begin(), starts.end(), sector) != starts.end()) {
-				score -= 600;
+			// The caller's own ground to keep off (a new house's scout keeps away from the bases it found).
+			if (avoid != NULL && avoid(scout->House, center)) {
+				continue;
 			}
+			int const jitter = searching ? (int)(AISearch::Jitter(seed, (uint32_t)sector) % 41u) : Random_Pick(0, 40);
+			int const score = AITarget::Scout_Score(::Distance(mine, center), seen != 0, start, jitter,
+				AIFix::Scout_Enemy_Starts_First());
 			if (score < bestscore) {
 				bestscore = score;
 				bestindex = sector;
@@ -388,7 +601,136 @@ bool AIVision::Pick_Scout_Cell(FootClass const * scout, Cell & result)
 	if (bestindex < 0) {
 		return(false);
 	}
-	ClaimedSector[slot][bestindex] = Frame + 1;
+	Set_Sector(ClaimedSector[slot], SumSent[slot], KIND_SENT, bestindex, Frame + 1);
 	result = bestcell;
 	return(true);
+}
+
+
+int AIVision::Sector_Count(void)
+{
+	return(SECTORS_ACROSS * SECTORS_ACROSS);
+}
+
+int AIVision::Sector_At(int cellx, int celly)
+{
+	return(Sector_Index(cellx, celly));
+}
+
+int AIVision::Sector_Size(void)
+{
+	return(SECTOR);
+}
+
+int AIVision::Sector_Seen(int slot, int sector)
+{
+	if (slot < 0 || slot >= HOUSE_SLOTS || sector < 0 || (size_t)sector >= SeenSector[slot].size()) {
+		return(-1);
+	}
+	return(SeenSector[slot][sector] - 1);
+}
+
+int AIVision::Sector_Sent(int slot, int sector)
+{
+	if (slot < 0 || slot >= HOUSE_SLOTS || sector < 0 || (size_t)sector >= ClaimedSector[slot].size()) {
+		return(-1);
+	}
+	return(ClaimedSector[slot][sector] - 1);
+}
+
+void AIVision::Restore_Sector(int slot, int sector, int seen_frame, int sent_frame)
+{
+	if (slot < 0 || slot >= HOUSE_SLOTS || sector < 0 || sector >= Sector_Count()) {
+		return;
+	}
+	Ensure_Grid(slot);
+	SeenSector[slot][sector] = seen_frame >= 0 ? seen_frame + 1 : 0;
+	ClaimedSector[slot][sector] = sent_frame >= 0 ? sent_frame + 1 : 0;
+}
+
+int AIVision::Mark_Frame(TechnoClass const * object, int slot)
+{
+	if (object == NULL || slot < 0 || slot >= HOUSE_SLOTS || object->AISeenFrame[slot] == 0) {
+		return(-1);
+	}
+	return(AIBlock::Mark_To_Frame(Frame, Stamp(), object->AISeenFrame[slot]));
+}
+
+bool AIVision::Mark_Ever_Seen(TechnoClass const * object, int slot)
+{
+	return(object != NULL && slot >= 0 && slot < HOUSE_SLOTS && ((object->AIEverSeen >> slot) & 1u) != 0);
+}
+
+// The mark put back is the very 16-bit stamp the object carried when the game was saved.
+void AIVision::Restore_Mark(TechnoClass * object, int slot, int frame)
+{
+	if (object == NULL || slot < 0 || slot >= HOUSE_SLOTS) {
+		return;
+	}
+	object->AISeenFrame[slot] = frame < 0 ? (unsigned short)0 : AIBlock::Frame_To_Mark(Frame, Stamp(), frame);
+}
+
+void AIVision::Restore_Ever_Seen(TechnoClass * object, int slot, bool seen)
+{
+	if (object != NULL && slot >= 0 && slot < HOUSE_SLOTS) {
+		if (seen) {
+			object->AIEverSeen |= (1u << slot);
+		} else {
+			object->AIEverSeen &= ~(1u << slot);
+		}
+	}
+}
+
+unsigned AIVision::Digest_Seen(int slot) { return(slot >= 0 && slot < HOUSE_SLOTS ? SumSeen[slot] : 0); }
+unsigned AIVision::Digest_Sent(int slot) { return(slot >= 0 && slot < HOUSE_SLOTS ? SumSent[slot] : 0); }
+unsigned AIVision::Digest_Marks(int slot) { return(slot >= 0 && slot < HOUSE_SLOTS ? SumMarks[slot] : 0); }
+unsigned AIVision::Digest_Ever_Seen(int slot) { return(slot >= 0 && slot < HOUSE_SLOTS ? SumEver[slot] : 0); }
+
+void AIVision::Rebuild_Digests(void)
+{
+	for (int slot = 0; slot < HOUSE_SLOTS; slot++) {
+		SumSeen[slot] = 0;
+		SumSent[slot] = 0;
+		SumMarks[slot] = 0;
+		SumEver[slot] = 0;
+		for (size_t sector = 0; sector < SeenSector[slot].size(); sector++) {
+			if (SeenSector[slot][sector] != 0) {
+				SumSeen[slot] ^= AIBlock::Entry_Hash(KIND_SEEN, (unsigned)sector, SeenSector[slot][sector]);
+			}
+			if (ClaimedSector[slot][sector] != 0) {
+				SumSent[slot] ^= AIBlock::Entry_Hash(KIND_SENT, (unsigned)sector, ClaimedSector[slot][sector]);
+			}
+		}
+	}
+	for (int index = 0; index < Technos.Count(); index++) {
+		TechnoClass const * techno = Technos[index];
+		if (techno == NULL) {
+			continue;
+		}
+		for (int slot = 0; slot < HOUSE_SLOTS; slot++) {
+			if (techno->AISeenFrame[slot] != 0) {
+				SumMarks[slot] ^= AIBlock::Entry_Hash(KIND_MARK, techno->ID, techno->AISeenFrame[slot]);
+			}
+			if (((techno->AIEverSeen >> slot) & 1u) != 0) {
+				SumEver[slot] ^= AIBlock::Entry_Hash(KIND_EVER, techno->ID, 1);
+			}
+		}
+	}
+}
+
+void AIVision::Forget_Object(TechnoClass const * object)
+{
+	if (object == NULL) {
+		return;
+	}
+	AISearchControl::Note_Gone(object);
+	AIKnowControl::Note_Gone(object);	// know-2430
+	TechnoClass * techno = const_cast<TechnoClass *>(object);
+	for (int slot = 0; slot < HOUSE_SLOTS; slot++) {
+		Set_Mark(techno, slot, 0);
+		if (((techno->AIEverSeen >> slot) & 1u) != 0) {
+			SumEver[slot] ^= AIBlock::Entry_Hash(KIND_EVER, techno->ID, 1);
+		}
+	}
+	techno->AIEverSeen = 0;
 }

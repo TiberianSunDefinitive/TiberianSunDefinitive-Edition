@@ -14,4 +14,6 @@ The flag is read for every scenario but consulted in one place: [the pass that p
 InitialVeteran=yes
 ```
 
+In a game mode with a veteran start (Meat Grinder) the same units are created veteran instead when the map does not say `yes`; a map that says `yes` still gets elite.
+
 Only the units and infantry drawn from the random starting selection are promoted. The construction vehicle placed when the match is set up with bases is created separately and stays a rookie.

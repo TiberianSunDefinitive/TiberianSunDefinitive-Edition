@@ -16,6 +16,7 @@
 #include "_rect.h"
 #include "_tactica.h"
 #include "cell.h"
+#include "cliffcollapse.h"
 #include "inline.h"
 #include "isotype.h"
 #include "mapgen.h"
@@ -423,6 +424,7 @@ static bool Write_Deformed_Cell(CellClass * cellptr, int (&desired_corners)[NUM_
 
 	Rect cell_bound(0, 0, 0, 0);
 
+	CliffFX::Soil_Begin(*cellptr);	// Render only: remembers the ground as it was for the soil collapse and raise effect.
 	cell_bound = cellptr->Cell_Render_Rect();
 	int oldheight = cellptr->Height;
 	cellptr->Height = (char)(min_height / RAMP_HALF_HEIGHT);
@@ -483,6 +485,8 @@ static bool Write_Deformed_Cell(CellClass * cellptr, int (&desired_corners)[NUM_
 		}
 	}
 	bound_rect = Union(bound_rect, cell_bound);
+
+	CliffFX::Soil_End(*cellptr);
 
 	for (objindex = 0; objindex < objects.Count(); objindex++) {
 		objects[objindex]->Mark(MARK_DOWN);

@@ -139,6 +139,7 @@ struct WarheadProfile {
 	bool IsConventional = false;
 	bool IsTiberiumDestroyer = false;
 	bool IsVeinhole = false;
+	bool FromEnergyWeapon = false;
 };
 
 struct EnvironmentQuery {
@@ -429,16 +430,8 @@ inline WarheadEffect Classify_Warhead(WarheadProfile const & w)
 	if (Ascii_Contains_ICase(w.IniName, "SONIC") || Ascii_Contains_ICase(w.IniName, "DISRUPT")) {
 		return WarheadEffect::Sonic;
 	}
-	if (w.IsTiberiumDestroyer || w.IsVeinhole ||
-		Ascii_Contains_ICase(w.IniName, "CHEM") ||
-		Ascii_Contains_ICase(w.IniName, "TOXIN") ||
-		Ascii_Contains_ICase(w.IniName, "ACID") ||
-		Ascii_Contains_ICase(w.IniName, "GAS") ||
-		Ascii_Contains_ICase(w.IniName, "TIB") ||
-		Ascii_Contains_ICase(w.IniName, "VEIN")) {
-		return WarheadEffect::ChemTib;
-	}
-	if (Ascii_Contains_ICase(w.IniName, "LASER") ||
+	if (w.FromEnergyWeapon ||
+		Ascii_Contains_ICase(w.IniName, "LASER") ||
 		Ascii_Contains_ICase(w.IniName, "OBELISK") ||
 		Ascii_Contains_ICase(w.IniName, "ION") ||
 		Ascii_Contains_ICase(w.IniName, "RAIL") ||
@@ -449,13 +442,24 @@ inline WarheadEffect Classify_Warhead(WarheadProfile const & w)
 		(w.IsSparky && !w.IsConventional && !w.IsFire)) {
 		return WarheadEffect::ThermalEnergy;
 	}
-	if (w.IsFire ||
+	if ((w.IsFire && !w.IsConventional) ||
 		Ascii_Contains_ICase(w.IniName, "FIRE") ||
 		Ascii_Contains_ICase(w.IniName, "NAPALM") ||
 		Ascii_Contains_ICase(w.IniName, "FLAME") ||
 		Ascii_Contains_ICase(w.IniName, "BURN") ||
-		Ascii_Contains_ICase(w.IniName, "HELL")) {
+		Ascii_Contains_ICase(w.IniName, "HELL") ||
+		Ascii_Contains_ICase(w.IniName, "TANKOGAS")) {
 		return WarheadEffect::FireNapalm;
+	}
+	if (w.IsVeinhole ||
+		Ascii_Contains_ICase(w.IniName, "CHEM") ||
+		Ascii_Contains_ICase(w.IniName, "TOXIN") ||
+		Ascii_Contains_ICase(w.IniName, "ACID") ||
+		Ascii_Contains_ICase(w.IniName, "GAS") ||
+		Ascii_Contains_ICase(w.IniName, "TIB") ||
+		Ascii_Contains_ICase(w.IniName, "VEIN") ||
+		Ascii_Contains_ICase(w.IniName, "SLIME")) {
+		return WarheadEffect::ChemTib;
 	}
 	return WarheadEffect::Standard;
 }
@@ -471,7 +475,7 @@ inline bool Should_Vaporize_Husk(UnitArchetype arch, WarheadEffect wh)
 /// Classifies the cell terrain under a dying unit or crashing aircraft for reactive sinking vs solid Option 3A husks.
 inline DeathEnvironment Classify_Environment(EnvironmentQuery const & q)
 {
-	if (q.OnBridge || q.HeightAGL > 24) {
+	if (q.OnBridge || q.HeightAGL > 104) {
 		return DeathEnvironment::SolidLand;
 	}
 	if (q.IsSwampTile) {

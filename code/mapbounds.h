@@ -204,12 +204,11 @@ namespace MapBounds
 	int const NO_BOTTOM_REACH = 0x7FFFFFFF;
 	int const NO_TOP_REACH = 0x7FFFFFFF;
 
-	// Outward recess of the playable map-edge Soft_Edge past Edge_Box(play), in cells: 0.75 cell (36 px X, 18 px Y
-	// per side) puts Outer 0.25 cell past Play_Area's outer diamond tips (clamped to Edge_Box(map)), so bottom-edge
-	// units and their selection boxes are not sliced in half by black shroud.
-	float const PLAY_EDGE_RECESS_CELLS = 0.75f;
-	int const PLAY_EDGE_RECESS_X = 36;
-	int const PLAY_EDGE_RECESS_Y = 18;
+	// Outward recess of the playable map-edge Soft_Edge past Edge_Box(play), in cells: 0 keeps Outer directly
+	// on FinalSun's Blue Line (Edge_Box(play), half a cell inside Play_Area's outer diamond tips).
+	float const PLAY_EDGE_RECESS_CELLS = 0.0f;
+	int const PLAY_EDGE_RECESS_X = 0;
+	int const PLAY_EDGE_RECESS_Y = 0;
 
 	// The soft edge of a playable area inside its map. Edge_Box(play) is expanded outward by PLAY_EDGE_RECESS_CELLS
 	// (36 px X, 18 px Y each side) so Outer lies 0.25 cell past the playable diamond tips wherever the map has whole
@@ -291,6 +290,52 @@ namespace MapBounds
 	// capping kernel radius <= 1.0 and clamping ramp_high below the quantized 2D B-spline lone-1x1 center so a
 	// lone unexplored cell never leaks transparency at any ShroudFeatherWidth or sub-texel resolution.
 	float const SHROUD_EDGE_RECESS_CELLS = 0.25f;
+
+	// The range of the Soft edge width option (Options.ShroudFeatherWidth), in cells. The one-cell edge of
+	// Shroud_Ramp_Params stops widening at SHROUD_FEATHER_NARROW_MAX: past it the lone-cell clamp leaves it nothing
+	// to change (the kernel radius is capped at one cell and the ramp's low end has reached 0). Wider settings add
+	// the wide tail (Shroud_Wide_Kernel_Radius, Shroud_Tail_Darkness), which widens the fade on the explored side.
+	float const SHROUD_FEATHER_MIN = 0.5f;
+	float const SHROUD_FEATHER_NARROW_MAX = 1.2f;
+	float const SHROUD_FEATHER_MAX = 4.0f;
+
+	// Support radius in cells of the wide tail's kernel, 0 when the width needs no tail. The tail is the 1.2
+	// edge stretched by feather / 1.2 about the cell boundary: the same ramp, read on a coverage blurred with a
+	// kernel that much wider.
+	inline float Shroud_Wide_Kernel_Radius(float feather_cells, float max_radius)
+	{
+		if (!(feather_cells > SHROUD_FEATHER_NARROW_MAX + 1.0e-4f)) {
+			return(0.0f);
+		}
+		float const kr_narrow = std::min(std::max(1.3f * SHROUD_FEATHER_NARROW_MAX, 0.65f), max_radius < 1.0f ? max_radius : 1.0f);
+		return(std::min(kr_narrow * feather_cells / SHROUD_FEATHER_NARROW_MAX, max_radius));
+	}
+
+	// The wide kernel's share, along one axis, of the cell `d` away for the texel `s` of `sub` per cell.
+	inline float Shroud_Wide_Kernel_Weight(float kernel_radius, int sub, int s, int d)
+	{
+		float const p = ((float)s + 0.5f) / (float)sub;
+		float const inv = 1.0f / kernel_radius;
+		return(Shroud_Kernel_Cdf(((float)(d + 1) - p) * inv) - Shroud_Kernel_Cdf(((float)d - p) * inv));
+	}
+
+	inline float Shroud_Smoothstep(float lo, float hi, float x)
+	{
+		float t = (x - lo) / std::max(hi - lo, 1.0e-6f);
+		t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+		return(t * t * (3.0f - 2.0f * t));
+	}
+
+	// The darkness of one pixel with the wide tail (fs_shroud.sc does the same per pixel; keep the two alike).
+	// `narrow` is the one-cell edge's darkness, smoothstep(lo, hi, its coverage); `wide_cov` is the tail's
+	// coverage, capped at SHROUD_TAIL_CAP, the value on a straight cell boundary: the tail is the 1.2 edge
+	// stretched, and on the explored side it reaches at most the darkness that edge has on the boundary itself.
+	// The result never goes under `narrow`: hidden ground stays as dark as the one-cell edge leaves it.
+	float const SHROUD_TAIL_CAP = 0.5f;
+	inline float Shroud_Tail_Darkness(float narrow, float wide_cov, float lo, float hi)
+	{
+		return(std::max(narrow, Shroud_Smoothstep(lo, hi, std::min(wide_cov, SHROUD_TAIL_CAP))));
+	}
 
 	inline void Shroud_Ramp_Params(float feather_cells, float max_radius, float & kernel_radius, float & ramp_low, float & ramp_high, int sub = 4)
 	{

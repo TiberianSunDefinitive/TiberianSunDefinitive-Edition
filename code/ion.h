@@ -141,10 +141,13 @@ class IonStormClass
 		static float Render_Fair_Cloud_Shadow(void);			// Render-only: fair-weather cloud patches 0 .. 0.11 (clear sky).
 		static float Render_Fair_Cloud_Tile_Scale(void);		// Render-only: their texture repeat, times the overcast layer's.
 		static void Render_Fair_Cloud_Cover(float & core, float & edge);	// Render-only: ground share under patch cores / edges.
+		static float Render_Cloud_Cover(void);					// Render-only: the director's cloud cover 0..1 (the sky cloud layer gives way to it).
+		static bool Render_Is_Mutated(void);					// Render-only: the map wears the Mutated look (atmosphere.h ENV_MUTATED).
 		static void Render_Surface_State(float & wet, float & rain, float & snow, float & dust);	// Render-only: surfaces' wetness, falling rain, snow dusting, dust film 0..1.
 		static float Render_Dust_Level(void);					// Render-only: GPU dust storm haze 0 .. 1.
 		static bool Render_Is_Blizzard(void);					// Render-only: the storm channel draws as a blizzard (snow theater).
 		static void Render_Wind(float & east, float & north);	// Render-only: unit wind (map axes) all cosmetic drift follows; west -> east by default.
+		static int Render_Env(void);							// Render-only: the environment (atmosphere.h Atmosphere::Env).
 		static float Render_Wind_Storm(void);					// Render-only: light wind storm 0..1 with its gusts (a pure function of Frame, weather seed and [Weather] WindStorms); 0 most of the time.
 		static void Bench_Set_Atmosphere(char const * env, char const * kind, int level, int hour, int mode);	// Bench only (viewdiag.cpp): force environment, pinned event, level 0..100, hour and Weather option.
 		static void Bench_Set_Moon(int phase);							// Bench only (viewdiag.cpp): force tonight's moon phase (lunar.h).
@@ -168,6 +171,7 @@ class IonStormClass
 		static StormPaletteType const & Storm_Palette(StormKindType kind);	// The fixed palette of one storm kind.
 		static float Render_Tiberium_Charge(void);				// Render-only: storm kind 0 ordinary .. 1 Tiberium-charged (any ion storm), eased over seconds of game time.
 		static float Render_Tiberium_Share(bool added);			// Render-only: Tiberium's brightness in an ion storm as a share of its storm-free brightness, 1 without a storm. added: for its haze and light, which are drawn after the storm's dim and so take that too.
+		static void Render_Ground_Film(float & dew, float & dust);	// Render-only: dew and dust of the atmosphere options on open ground now, 0..1 (Temperate dawn, Desert day).
 		static float Render_Storm_Cast(float green[3], float amber[3]);	// Render-only: the ion storm's colour on the scene: its share now (0 without a storm) and the two colours it drifts between, each a multiply per channel at full share and at luma 1.
 		static void Render_Storm_Palette(StormPaletteType & palette);	// Render-only: the two palettes blended by Render_Tiberium_Charge.
 

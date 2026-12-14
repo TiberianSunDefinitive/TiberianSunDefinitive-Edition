@@ -33,10 +33,14 @@ namespace DepotWait
 	}
 
 
-	// Does the waiting vehicle (distance to the depot in leptons, unit ID) stand ahead of the other in the line?
-	// The nearer goes first; equal distances go to the lower ID.
-	constexpr bool Ahead(int distance, int id, int other_distance, int other_id)
+	// Does the vehicle (game frame it was sent to the busy depot, distance to the depot in leptons, unit ID) go
+	// before the other in the line? The line is served in the order vehicles were sent; vehicles sent on the same
+	// frame go nearest first, then by the lower ID.
+	constexpr bool Ahead(int joined, int distance, int id, int other_joined, int other_distance, int other_id)
 	{
+		if (joined != other_joined) {
+			return(joined < other_joined);
+		}
 		return(distance < other_distance || (distance == other_distance && id < other_id));
 	}
 }

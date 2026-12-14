@@ -872,6 +872,26 @@ inline LightPulse Eval_Building_Light(Mode mode, EffectKind effect, bool is_c4_k
 	return out;
 }
 
+
+/*
+ * Who owns the body picture. A structure that dies while its build-up still plays is drawn with its type's build-up
+ * art (BuildingClass::Get_Image_Data). A type that loads that art on demand and frees it after use (DemandLoadBuildup
+ * and FreeBuildup in art.ini) frees it as the dead building is deleted, the frame after the collapse began, so the
+ * collapse must draw its own copy. Every other picture (the type's own image, the deploying picture, build-up art
+ * that is kept) lives as long as the type and is borrowed.
+ */
+inline bool Body_Needs_Own_Copy(void const * body, void const * type_buildup, bool demand_load_buildup, bool free_buildup)
+{
+	return body != nullptr && body == type_buildup && demand_load_buildup && free_buildup;
+}
+
+
+/// A copy read again from the same file stands in for the art only if it has the same frames and canvas.
+inline bool Body_Copy_Fits(int count, int width, int height, int copy_count, int copy_width, int copy_height)
+{
+	return count > 0 && copy_count == count && copy_width == width && copy_height == height;
+}
+
 }
 
 #include "vehicledeathmath.h"

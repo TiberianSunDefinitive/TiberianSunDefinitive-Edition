@@ -3481,15 +3481,19 @@ void IsometricTileTypeClass::Build_Preview_Tiles(void)
 }
 
 
+Random2Class * IceTileSetRandom = NULL;
+
+
 /// <summary>
 /// Picks one of the three ice tile sets at random.
 /// This routine is used when ice is laid down so that a frozen stretch of map does not
-/// end up paved with a single monotonous pattern.
+/// end up paved with a single monotonous pattern. While the random map generator lays ice
+/// the pick comes from its seeded IceTileSetRandom instead of the scenario's numbers.
 /// </summary>
 /// <returns>Returns with the tile set that was picked.</returns>
 IsometricTileType Pick_Ice_Tile_Set(void)
 {
-	int r = Scen->RandomNumber(0,2);
+	int r = (IceTileSetRandom != NULL) ? (*IceTileSetRandom)(0, 2) : Scen->RandomNumber(0,2);
 	if (r == 0) {
 		return(IsometricTileTypeClass::Ice1Set);
 	}

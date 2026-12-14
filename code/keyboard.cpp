@@ -55,6 +55,7 @@
 #include "keyboard.h"
 
 #include "_xmouse.h"
+#include "keyholdrule.h"
 #include "msgloop.h"
 #include "overlayhost.h"
 #include "vidscale.h"
@@ -617,6 +618,12 @@ int WWKeyboardClass::Message_Handler(HWND window, UINT message, UINT wParam, LON
 	 */
 	if (Spawner_Frame_Checksum() && (message == WM_SYSKEYDOWN || message == WM_KEYDOWN || message == WM_SYSKEYUP || message == WM_KEYUP
 		|| (message >= WM_LBUTTONDOWN && message <= WM_MBUTTONDBLCLK && message != WM_MOUSEMOVE))) {
+		DefWindowProc(window, message, wParam, lParam);
+		return(true);
+	}
+
+	// The hold's Windows-key mask (keyholdrule.h) reaches this window as a key; it is not the game's.
+	if (KeyHold_Is_Mask_Message(message, wParam)) {
 		DefWindowProc(window, message, wParam, lParam);
 		return(true);
 	}

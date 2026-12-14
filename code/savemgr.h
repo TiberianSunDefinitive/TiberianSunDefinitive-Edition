@@ -28,6 +28,14 @@ class SaveManagerClass
 
 		bool Request_Save_Game(char const * file_name, char const * descr, bool quiet = false);
 		void Request_Quick_Save(void);
+
+		// The quick save of this kind of game was written in the running match and can be loaded.
+		bool Quick_Load_Ready(void) const;
+		// Loads the running match's quick save in place of the game; false if it failed partway.
+		bool Perform_Quick_Load(void);
+		// A scenario started or a save other than the quick save was loaded: a new match begins.
+		void Quick_Save_Begin_Match(void);
+		bool Quick_Load_In_Progress(void) const {return(QuickLoadInProgress);}
 		bool Request_Multiplayer_Save(char const * descr, bool quiet);
 		void Post_Save_Notice(int text);
 
@@ -65,6 +73,8 @@ class SaveManagerClass
 		std::string PendingSaveFileName;
 		std::string PendingSaveDescription;
 		bool QuickSaveRequested = false;
+		bool QuickLoadInProgress = false;
+		QuickSaveTieClass QuickSaveTie;
 };
 
 extern SaveManagerClass SaveManager;

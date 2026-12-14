@@ -263,7 +263,9 @@ void Test_Source_Contracts(void)
 	std::string const unpow_def = Extract_Block(h_cpp, "static bool Has_Unpowered_Defense(", "void HouseClass::AI(");
 	Check(unpow_def.find("Is_Weapon_Powered_On(") != std::string::npos, "Has_Unpowered_Defense wires Is_Weapon_Powered_On");
 
-	Check(s_cpp.find("Has_Powered_Or_Draining_Upgrade()") != std::string::npos, "ScrollClass::What_Action wires Has_Powered_Or_Draining_Upgrade");
+	// The power-mode cursor reaches the upgrade test through BuildingClass::Owner_May_Toggle_Power (techpower.h).
+	std::string const may_toggle = Extract_Block(b_cpp, "bool BuildingClass::Owner_May_Toggle_Power(", "bool BuildingClass::Offers_Power_Button(");
+	Check(s_cpp.find("Owner_May_Toggle_Power()") != std::string::npos && may_toggle.find("Has_Powered_Or_Draining_Upgrade()") != std::string::npos, "ScrollClass::What_Action wires Has_Powered_Or_Draining_Upgrade");
 	Check(r_cpp.find("Is_Weapon_Powered_On(0)") != std::string::npos, "rangering Qualify_Em wires Is_Weapon_Powered_On(0)");
 	Check(t_cpp.find("Is_Upgrade_Powered_On()") != std::string::npos, "tactical spotlight check wires Is_Upgrade_Powered_On()");
 }

@@ -72,6 +72,8 @@
 #include "savestamps.h"
 #include "savestream.h"
 #include "scenario.h"
+#include "sendfile.h"
+#include "mapdigest.h"
 #include "scheme.h"
 #include "spawner.h"
 #include "spawnhouse.h"
@@ -777,6 +779,17 @@ void SessionClass::Write_MultiPlayer_Settings(void)
 	}
 }
 
+
+// The digest a loose map is listed with: its [Digest], or else the digest of its whole file, so a
+// guest's same-named copy matches only when its content is the same (mapdigest.h).
+static void Loose_Map_Digest(INIClass & ini, char const * file_name, char * digest, size_t size)
+{
+	ini.Get_String("Digest", "1", "", digest, static_cast<int>(size));
+	if (digest[0] == '\0' && !Scenario_File_Digest(file_name, digest, size)) {
+		std::snprintf(digest, size, "%s", MapDigest::PLACEHOLDER);
+	}
+}
+
 /***************************************************************************
  * SessionClass::Read_Scenario_Descriptions -- reads scen. descriptions    *
  *                                                                         *
@@ -877,10 +890,11 @@ void SessionClass::Read_Scenario_Descriptions(void)
 
 	for (std::string const & file_name : Search_Files("*.MPR")) {
 		file.Set_Name(file_name.c_str());
+		ini.Clear();
 		ini.Load(file);
 
 		ini.Get_String("Basic", "Name", "No Name", name_buffer, sizeof(name_buffer) );
-		ini.Get_String("Digest", "1", "No Digest", digest_buffer, sizeof(digest_buffer) );
+		Loose_Map_Digest(ini, file_name.c_str(), digest_buffer, sizeof(digest_buffer));
 		Scenarios.Add(new MultiMission(file_name.c_str(), name_buffer, digest_buffer,ini.Get_Bool("Basic", "Official", false)));
 	}
 
@@ -898,7 +912,7 @@ void SessionClass::Read_Scenario_Descriptions(void)
 		ini.Clear();
 		ini.Load(file);
 		ini.Get_String("Basic", "Name", file_name.c_str(), name_buffer, sizeof(name_buffer));
-		ini.Get_String("Digest", "1", "", digest_buffer, sizeof(digest_buffer));
+		Loose_Map_Digest(ini, file_name.c_str(), digest_buffer, sizeof(digest_buffer));
 		Scenarios.Add(new MultiMission(file_name.c_str(), name_buffer, digest_buffer, ini.Get_Bool("Basic", "Official", false)));
 	}
 

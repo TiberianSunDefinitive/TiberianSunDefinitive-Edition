@@ -178,6 +178,17 @@ class SuperWeaponTypeClass : public AbstractTypeClass
 		int RevealRadius;
 
 		/*
+		 * The radar scan's reveal wave (scanwave.h): the time its front takes to reach RevealRadius, in milliseconds
+		 * (RevealWaveSeconds=, 0 to 3 s, default 1 s, 0 opens the whole disc at once), turned into game frames at the
+		 * game speed when the scan lands; a fixed number of game frames that overrides it (RevealWaveFrames=, 0 to
+		 * 300, ScanWave::FRAMES_UNSET when not set); and how the front is drawn (RevealWaveLook=, Ring or Field;
+		 * display only).
+		 */
+		int RevealWaveFrames;
+		int RevealWaveMs;
+		int RevealWaveLook;
+
+		/*
 		 * Aiming limits: an enemy structure must stand within the power's area, and the target
 		 * cell may lie under shroud.
 		 */

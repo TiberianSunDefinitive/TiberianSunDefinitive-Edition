@@ -133,6 +133,7 @@ class ParitySink : public VqaRawSink
 ParitySink _ParitySink;
 bool _ParityActive = false;
 bool _ParityListRun = false;
+bool _AllowSmall = false;
 
 bool Movie_Parity_Exit_Wanted(void)
 {
@@ -176,6 +177,12 @@ bool Movie_Parity_Wanted(void)
 		setting = ConfigINI.Get_Bool("Debug", "MovieParity", false) ? 1 : 0;
 	}
 	return(setting == 1);
+}
+
+
+void Movie_Allow_Small(bool allow)
+{
+	_AllowSmall = allow;
 }
 
 
@@ -266,7 +273,7 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 
 	if (vqa != NULL) {
 
-		if (vqa->VQA->Get_VQA_Width() < 320 && vqa->VQA->Get_VQA_Height() < 200 && !Movie_Parity_Wanted()) {
+		if (vqa->VQA->Get_VQA_Width() < 320 && vqa->VQA->Get_VQA_Height() < 200 && !Movie_Parity_Wanted() && !_AllowSmall) {
 			Movie_Destroy(vqa);
 			delete vqa;
 			return;

@@ -14,6 +14,9 @@
 
 #include "_rules.h"
 #include "aidefence.h"
+#include "aidefend.h"
+#include "aifix.h"
+#include "aiknowctl.h"	// know-2430
 #include "airctype.h"
 #include "builtype.h"
 #include "crc.h"
@@ -23,6 +26,7 @@
 #include "houstype.h"
 #include "infatype.h"
 #include "rules.h"
+#include "savestamps.h"
 #include "savestream.h"
 #include "scenario.h"
 #include "session.h"
@@ -48,6 +52,7 @@ char const * ALL_STRING = "<all>";
 
 char const * const AITriggerTypeClass::INI_NAME = "AITriggerTypes";
 char const * const AITriggerTypeClass::INI_NAME_ENABLE = "AITriggerTypesEnable";
+char const * const AITriggerTypeClass::INI_NAME_NEW_SEATS = "AINewSeatTriggers";
 
 
 /// <summary>
@@ -76,7 +81,9 @@ AITriggerTypeClass::AITriggerTypeClass(const char *name) :
 	TeamTypeOne(NULL),
 	TeamTypeTwo(NULL),
 	TimesSucceded(0),
-	TimesExecuted(0)
+	TimesExecuted(0),
+	StartWeight(1),
+	IsNewSeatsOnly(false)
 {
 	memset(Params.Data, 0, sizeof(Params.Data));
 
@@ -143,6 +150,15 @@ void AITriggerTypeClass::Serialize(SaveStreamClass & stream)
 
 	stream.Serialize(TimesSucceded);
 	stream.Serialize(TimesExecuted);
+
+	// An older save loads with no trigger reserved for "new" seats and its current weight as the start.
+	if (stream.Version() >= SaveStamps::AI_Attack) {
+		stream.Serialize(StartWeight);
+		stream.Serialize(IsNewSeatsOnly);
+	} else if (stream.Is_Loading()) {
+		StartWeight = (int)CurWeight;
+		IsNewSeatsOnly = false;
+	}
 }
 
 
@@ -179,6 +195,12 @@ void AITriggerTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsEnabledInHard);
 	crc(MultiSide);
 	crc(IsForBaseDefense);
+	// Stage 3: a trigger only new seats spring ([AINewSeatTriggers]); nothing is added for any other, so the check of
+	// data without that section stays as it was.
+	if (IsNewSeatsOnly) {
+		crc(IsNewSeatsOnly);
+		crc(StartWeight);
+	}
 }
 
 /// Spring?
@@ -208,7 +230,13 @@ bool AITriggerTypeClass::Process(HouseClass *house, HouseClass *enemy, bool skip
 		return(false);
 	}
 
-	if (enemy == NULL || (Rule->UseMinDefenseRule && house->BaseDefenseTeamCount < Rule->MinimumAIDefensiveTeams[house->Difficulty])) {
+	// Stage 3's teams (AI.INI [AINewSeatTriggers]) are for "new" computer seats only (aiattack.h).
+	if (IsNewSeatsOnly && !AIFix::New_Attack(house)) {
+		return(false);
+	}
+
+	// A "new" computer's lock is gone once it has reached the minimum in the match (AIDefend::Attacks_Locked).
+	if (enemy == NULL || AIDefend::Attacks_Locked(house)) {
 		if (!basedefense) {
 			return(false);
 		}
@@ -310,6 +338,12 @@ bool AITriggerTypeClass::Process(HouseClass *house, HouseClass *enemy, bool skip
 }
 
 
+bool AITriggerTypeClass::Is_Base_Defense_Pick(void) const
+{
+	return(TeamTypeOne != NULL && TeamTypeOne->IsBaseDefense && (TeamTypeTwo == NULL || TeamTypeTwo->IsBaseDefense));
+}
+
+
 bool AITriggerTypeClass::Is_Enabled_For_Level(HouseClass const * house) const
 {
 	bool const campaign = Session.Type == GAME_NORMAL;
@@ -328,6 +362,11 @@ bool AITriggerTypeClass::Is_Enabled_For_Level(HouseClass const * house) const
 bool AITriggerTypeClass::Check_Enemy_Owns(HouseClass *house, HouseClass *enemy)
 {
 	bool res = false;
+
+	// know-2430: a "new" house counts what it has seen the enemy own (stage 5).
+	if (AIKnowControl::Enemy_Owns(house, enemy, ConditionObject, (int)Params.Condition, (int)Params.Number, res)) {
+		return(res);
+	}
 
 	if (enemy != NULL) {
 		int count;
@@ -473,6 +512,11 @@ bool AITriggerTypeClass::Check_Enemy_Yellow_Power(HouseClass *house, HouseClass 
 {
 	bool res = false;
 
+	// know-2430: a "new" house goes by a power plant seen destroyed or a structure seen dark (stage 5, decision 3).
+	if (AIKnowControl::Enemy_Power(house, enemy, false, res)) {
+		return(res);
+	}
+
 	if (enemy != NULL) {
 		res = enemy->Power_Output() - enemy->Power_Drain() < 100.0;
 	}
@@ -490,6 +534,11 @@ bool AITriggerTypeClass::Check_Enemy_Red_Power(HouseClass *house, HouseClass *en
 {
 	bool res = false;
 
+	// know-2430: a "new" house goes by a structure seen dark (stage 5, decision 3).
+	if (AIKnowControl::Enemy_Power(house, enemy, true, res)) {
+		return(res);
+	}
+
 	if (enemy != NULL) {
 		res = enemy->Power_Output() - enemy->Power_Drain() < 0.0;
 	}
@@ -506,6 +555,11 @@ bool AITriggerTypeClass::Check_Enemy_Red_Power(HouseClass *house, HouseClass *en
 bool AITriggerTypeClass::Check_Enemy_Money(HouseClass *house, HouseClass *enemy)
 {
 	bool res = false;
+
+	// know-2430: a "new" house goes by the storage it has seen (stage 5, decision 3).
+	if (AIKnowControl::Enemy_Money(house, enemy, (int)Params.Condition, (int)Params.Number, res)) {
+		return(res);
+	}
 
 	if (enemy != NULL) {
 		int money = enemy->Available_Money();
@@ -542,6 +596,16 @@ bool AITriggerTypeClass::Check_Enemy_Money(HouseClass *house, HouseClass *enemy)
 }
 
 
+int AITriggerTypeClass::Reset_Counts(void)
+{
+	for (int index = 0; index < AITriggerTypes.Count(); index++) {
+		AITriggerTypes[index]->TimesExecuted = 0;
+		AITriggerTypes[index]->TimesSucceded = 0;
+	}
+	return(AITriggerTypes.Count());
+}
+
+
 /// <summary>
 /// Fetches every AI trigger of the scope specified from the INI database.
 /// This routine is used to bring in the global trigger list from the rules and the
@@ -567,6 +631,20 @@ void AITriggerTypeClass::Read_All(CCINIClass const & ini, INIScopeType scope)
 
 		if (scope == SCOPE_GLOBAL) {
 			ptr->IsEnabled = true;
+		}
+	}
+
+	// Triggers only a "new" computer seat may spring (stage 3's teams); a scenario's own list cannot add any.
+	if (scope == SCOPE_GLOBAL) {
+		count = ini.Entry_Count(INI_NAME_NEW_SEATS);
+		for (i = 0; i < count; i++) {
+			const char *entry = ini.Get_Entry(INI_NAME_NEW_SEATS, i);
+			for (int k = 0; k < AITriggerTypes.Count(); k++) {
+				if (AITriggerTypes[k] != NULL && strcmpi((const char *)AITriggerTypes[k]->IniName, entry) == 0) {
+					AITriggerTypes[k]->IsNewSeatsOnly = ini.Get_Bool(INI_NAME_NEW_SEATS, entry, false);
+					break;
+				}
+			}
 		}
 	}
 
@@ -778,6 +856,8 @@ bool AITriggerTypeClass::Read_INI(CCINIClass const & ini)
 		if (tok != NULL) {
 			CurWeight = (unsigned int)atof(tok);
 		}
+		StartWeight = (int)CurWeight;
+		IsNewSeatsOnly = false;
 
 		tok = strtok(NULL, ",");
 		if (tok != NULL) {

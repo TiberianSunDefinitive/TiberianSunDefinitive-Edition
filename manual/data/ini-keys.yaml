@@ -177,6 +177,24 @@ AIBuildsWalls:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+AIChatter:
+  key: AIChatter
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Options
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: OptionsClass
+      member: AIChatter
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 AIDetectDisguise:
   key: AIDetectDisguise
   scopes:
@@ -1640,6 +1658,24 @@ AircraftCount:
       source: code/suprtype.cpp
       guard: null
     level: SuperWeaponTypeClass
+AircraftEliteBonuses:
+  key: AircraftEliteBonuses
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: abilities
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
 AircraftFireWhileMoving:
   key: AircraftFireWhileMoving
   scopes:
@@ -1730,6 +1766,24 @@ AircraftModifier:
       source: code/warhead.cpp
       guard: null
     level: WarheadTypeClass
+AircraftVeteranBonuses:
+  key: AircraftVeteranBonuses
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: abilities
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
 Airspeed:
   key: Airspeed
   scopes:
@@ -2610,9 +2664,27 @@ AnnouncerDuck:
     value_type: boolean
     status: generated
     _provenance:
-      default_candidate: 'yes'
+      default_candidate: 'no'
       declared_in: OptionsClass
       member: IsAnnouncerDuck
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+AnnouncerDuckAmount:
+  key: AnnouncerDuckAmount
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Audio
+    value_type: floating point
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
       source: code/options.cpp
       guard: null
     level: OptionsClass
@@ -2919,6 +2991,150 @@ Assaulter:
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
+AtmosDew:
+  key: AtmosDew
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+AtmosDust:
+  key: AtmosDust
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+AtmosHaze:
+  key: AtmosHaze
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+AtmosMist:
+  key: AtmosMist
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+AtmosPatches:
+  key: AtmosPatches
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+AtmosRelief:
+  key: AtmosRelief
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+AtmosSandDrift:
+  key: AtmosSandDrift
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+AtmosTiberiumGlow:
+  key: AtmosTiberiumGlow
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 Atmosphere:
   key: Atmosphere
   scopes:
@@ -4817,6 +5033,24 @@ BuildingDrop:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+BuildingEliteBonuses:
+  key: BuildingEliteBonuses
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: abilities
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
 BuildingModifier:
   key: BuildingModifier
   scopes:
@@ -4886,6 +5120,24 @@ BuildingSlam:
       default_candidate: none
       declared_in: RulesClass
       member: BuildingSlam
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
+BuildingVeteranBonuses:
+  key: BuildingVeteranBonuses
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: abilities
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
       source: code/rules.cpp
       guard: null
     level: RulesClass
@@ -6181,6 +6433,24 @@ ClearToSandLat:
       source: code/isotype.cpp
       guard: null
     level: IsometricTileTypeClass
+ClearedSeconds:
+  key: ClearedSeconds
+  scopes:
+  - applies_to:
+    - Horde Defence
+    file: rules.ini
+    section:
+      kind: literal
+      name: HordeDefence
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '10'
+      declared_in: HordeDefence
+      member: null
+      source: code/horde.cpp
+      guard: null
+    level: HordeDefence
 ClickScheme:
   key: ClickScheme
   scopes:
@@ -6598,6 +6868,24 @@ CollapseGap:
       source: code/ambience.cpp
       guard: null
     level: Ambience
+CollapseStyle:
+  key: CollapseStyle
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: Crush
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 CollateralDamageCoefficient:
   key: CollateralDamageCoefficient
   scopes:
@@ -7008,6 +7296,24 @@ ConstructionYard:
       source: code/builtype.cpp
       guard: null
     level: BuildingTypeClass
+ContactShadows:
+  key: ContactShadows
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: Low
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 ContentScan:
   key: ContentScan
   scopes:
@@ -7059,6 +7365,24 @@ ContestedSpikeSpacing:
       source: code/gamemode.cpp
       guard: null
     level: OrbitalDrop
+Continuous:
+  key: Continuous
+  scopes:
+  - applies_to:
+    - Horde Defence
+    file: rules.ini
+    section:
+      kind: literal
+      name: HordeDefence
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: HordeDefence
+      member: Config
+      source: code/horde.cpp
+      guard: null
+    level: HordeDefence
 ContinuousDestinationCheck:
   key: ContinuousDestinationCheck
   scopes:
@@ -7307,6 +7631,24 @@ CrateImg:
       default_candidate: none
       declared_in: RulesClass
       member: CrateImg
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
+CrateLifeScale:
+  key: CrateLifeScale
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: CrateRules
+    value_type: floating point
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
       source: code/rules.cpp
       guard: null
     level: RulesClass
@@ -10507,6 +10849,23 @@ EliteAbilities:
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
+EliteBonuses:
+  key: EliteBonuses
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: abilities
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: TechnoTypeClass
+      member: EliteBonuses
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
 EliteOccupyWeapon:
   key: EliteOccupyWeapon
   scopes:
@@ -13165,6 +13524,24 @@ GrantsVeterancy:
       source: code/builtype.cpp
       guard: null
     level: BuildingTypeClass
+GrassBlades:
+  key: GrassBlades
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: OptionsClass
+      member: GrassBlades
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 Gravity:
   key: Gravity
   scopes:
@@ -14033,6 +14410,105 @@ HdUnitIndicators:
       source: code/options.cpp
       guard: null
     level: OptionsClass
+HdrOutput:
+  key: HdrOutput
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: integer
+    status: needs_review
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: integer
+    status: needs_review
+    _provenance:
+      default_candidate: null
+      declared_in: Startup
+      member: null
+      source: code/startup.cpp
+      guard: null
+    level: Startup
+HdrPaperWhite:
+  key: HdrPaperWhite
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: integer
+    status: needs_review
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: integer
+    status: needs_review
+    _provenance:
+      default_candidate: null
+      declared_in: Startup
+      member: null
+      source: code/startup.cpp
+      guard: null
+    level: Startup
+HdrPeakBrightness:
+  key: HdrPeakBrightness
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: integer
+    status: needs_review
+    _provenance:
+      default_candidate: null
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: integer
+    status: needs_review
+    _provenance:
+      default_candidate: null
+      declared_in: Startup
+      member: null
+      source: code/startup.cpp
+      guard: null
+    level: Startup
 HeadlightBeams:
   key: HeadlightBeams
   scopes:
@@ -14379,6 +14855,24 @@ High:
       source: code/overtype.cpp
       guard: null
     level: OverlayTypeClass
+HoldKeyboard:
+  key: HoldKeyboard
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Options
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: OptionsClass
+      member: HoldKeyboard
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 HoldsWhat:
   key: HoldsWhat
   scopes:
@@ -14396,6 +14890,24 @@ HoldsWhat:
       source: code/psystype.cpp
       guard: null
     level: ParticleSystemTypeClass
+HoloShell:
+  key: HoloShell
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Options
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: OptionsClass
+      member: HoloShell
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 HomeCell:
   key: HomeCell
   scopes:
@@ -14713,8 +15225,8 @@ HudClock:
       source: code/accessoptions.cpp
       guard: null
     level: AccessOptionsType
-HudColour:
-  key: HudColour
+HudColours:
+  key: HudColours
   scopes:
   - applies_to:
     - client settings
@@ -14723,26 +15235,11 @@ HudColour:
       kind: literal
       name: Accessibility
     value_type: string
-    status: needs_review
+    status: generated
     _provenance:
-      default_candidate: null
+      default_candidate: Side
       declared_in: AccessOptionsType
       member: text
-      source: code/accessoptions.cpp
-      guard: null
-    level: AccessOptionsType
-  - applies_to:
-    - client settings
-    file: sun.ini
-    section:
-      kind: literal
-      name: Options
-    value_type: string
-    status: needs_review
-    _provenance:
-      default_candidate: null
-      declared_in: AccessOptionsType
-      member: colour
       source: code/accessoptions.cpp
       guard: null
     level: AccessOptionsType
@@ -14776,6 +15273,24 @@ HudGridKeys:
       default_candidate: null
       declared_in: AccessOptionsType
       member: legacy_keys
+      source: code/accessoptions.cpp
+      guard: null
+    level: AccessOptionsType
+HudPopupBackground:
+  key: HudPopupBackground
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Accessibility
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: AccessOptionsType
+      member: popup_percent
       source: code/accessoptions.cpp
       guard: null
     level: AccessOptionsType
@@ -15527,6 +16042,24 @@ ImmuneToVeins:
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
+ImpactSparks:
+  key: ImpactSparks
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: Normal
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 ImpatientVoice:
   key: ImpatientVoice
   scopes:
@@ -15703,6 +16236,24 @@ InfantryBaseMult:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+InfantryEliteBonuses:
+  key: InfantryEliteBonuses
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: abilities
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
 InfantryExplode:
   key: InfantryExplode
   scopes:
@@ -15772,6 +16323,24 @@ InfantryReserve:
       default_candidate: '2000'
       declared_in: RulesClass
       member: InfantryReserve
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
+InfantryVeteranBonuses:
+  key: InfantryVeteranBonuses
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: abilities
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
       source: code/rules.cpp
       guard: null
     level: RulesClass
@@ -16603,7 +17172,7 @@ IsAmbient:
     value_type: boolean
     status: generated
     _provenance:
-      default_candidate: 'no'
+      default_candidate: 'yes'
       declared_in: OptionsClass
       member: IsAmbient
       source: code/options.cpp
@@ -17845,6 +18414,24 @@ LevelChoices:
       source: code/horde.cpp
       guard: null
     level: HordeDefence
+LevelSeconds:
+  key: LevelSeconds
+  scopes:
+  - applies_to:
+    - Horde Defence
+    file: rules.ini
+    section:
+      kind: literal
+      name: HordeDefence
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '75'
+      declared_in: HordeDefence
+      member: null
+      source: code/horde.cpp
+      guard: null
+    level: HordeDefence
 Lifetime:
   key: Lifetime
   scopes:
@@ -18158,6 +18745,23 @@ LockSeconds:
       source: code/gamemode.cpp
       guard: null
     level: OrbitalDrop
+LockTurret:
+  key: LockTurret
+  scopes:
+  - applies_to: *id012
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: UnitTypeClass
+      member: IsLockTurret
+      source: code/unittype.cpp
+      guard: null
+    level: UnitTypeClass
 Locomotor:
   key: Locomotor
   scopes:
@@ -22229,6 +22833,24 @@ PowerEmergency:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+PowerPlantToggle:
+  key: PowerPlantToggle
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: RulesClass
+      member: PowerPlantToggle
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
 PowerSurplus:
   key: PowerSurplus
   scopes:
@@ -22610,6 +23232,24 @@ PrerequisiteTech:
       default_candidate: ''
       declared_in: RulesClass
       member: PrerequisiteTech
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
+PrerequisitesRevoke:
+  key: PrerequisitesRevoke
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: RulesClass
+      member: PrerequisitesRevoke
       source: code/rules.cpp
       guard: null
     level: RulesClass
@@ -23658,6 +24298,42 @@ Ranged:
       source: code/bullettype.cpp
       guard: null
     level: BulletTypeClass
+RankBonuses:
+  key: RankBonuses
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: RulesClass
+      member: RankBonuses
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
+RankBonusesGrantedVeterancyCap:
+  key: RankBonusesGrantedVeterancyCap
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '-1'
+      declared_in: RulesClass
+      member: RankBonusesGrantedVeterancyCap
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
 Rate:
   key: Rate
   scopes:
@@ -24132,6 +24808,24 @@ Remapable:
       source: code/techtype.cpp
       guard: null
     level: TechnoTypeClass
+RememberHabits:
+  key: RememberHabits
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Options
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'yes'
+      declared_in: OptionsClass
+      member: RememberHabits
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 RenderFPS:
   key: RenderFPS
   scopes:
@@ -24558,6 +25252,57 @@ RevealTriggerRadius:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+RevealWaveFrames:
+  key: RevealWaveFrames
+  scopes:
+  - applies_to: *id004
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: ScanWave::FRAMES_UNSET
+      declared_in: SuperWeaponTypeClass
+      member: RevealWaveFrames
+      source: code/suprtype.cpp
+      guard: null
+    level: SuperWeaponTypeClass
+RevealWaveLook:
+  key: RevealWaveLook
+  scopes:
+  - applies_to: *id004
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: SuperWeaponTypeClass
+      member: look
+      source: code/suprtype.cpp
+      guard: null
+    level: SuperWeaponTypeClass
+RevealWaveSeconds:
+  key: RevealWaveSeconds
+  scopes:
+  - applies_to: *id004
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: SuperWeaponTypeClass
+      member: seconds
+      source: code/suprtype.cpp
+      guard: null
+    level: SuperWeaponTypeClass
 Reverse:
   key: Reverse
   scopes:
@@ -26504,9 +27249,9 @@ ShroudFeatherWidth:
     value_type: floating point
     status: generated
     _provenance:
-      default_candidate: '0.5'
+      default_candidate: null
       declared_in: OptionsClass
-      member: ShroudFeatherWidth
+      member: null
       source: code/options.cpp
       guard: null
     level: OptionsClass
@@ -26821,6 +27566,41 @@ SkipScore:
       source: code/scenario.cpp
       guard: null
     level: ScenarioClass
+SkirmishGroup:
+  key: SkirmishGroup
+  scopes:
+  - applies_to: *id009
+    file: ai.ini or map file
+    section:
+      kind: identifier
+      source: object-type
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '-1'
+      declared_in: TeamTypeClass
+      member: Group
+      source: code/teamtype.cpp
+      guard: null
+    level: TeamTypeClass
+SkyClouds:
+  key: SkyClouds
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: Faint
+      declared_in: OptionsClass
+      member: null
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 SlopeSetPieces:
   key: SlopeSetPieces
   scopes:
@@ -27870,24 +28650,6 @@ SpecialZOverlayZAdjust:
       source: code/builtype.cpp
       guard: null
     level: BuildingTypeClass
-SpeechDuck:
-  key: SpeechDuck
-  scopes:
-  - applies_to:
-    - ambient sound
-    file: spatial.ini
-    section:
-      kind: literal
-      name: Ambience
-    value_type: floating point
-    status: generated
-    _provenance:
-      default_candidate: null
-      declared_in: Ambience
-      member: _SpeechDuck
-      source: code/ambience.cpp
-      guard: null
-    level: Ambience
 SpeechSide:
   key: SpeechSide
   scopes:
@@ -32586,6 +33348,60 @@ UpgradeScore:
       source: code/suprtype.cpp
       guard: null
     level: SuperWeaponTypeClass
+UpgradeSell:
+  key: UpgradeSell
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: RulesClass
+      member: UpgradeSell
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
+UpgradeSellRefund:
+  key: UpgradeSellRefund
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
+UpgradeSellable:
+  key: UpgradeSellable
+  scopes:
+  - applies_to:
+    - BuildingType
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: BuildingTypeClass
+      member: IsUpgradeSellable
+      source: code/builtype.cpp
+      guard: null
+    level: BuildingTypeClass
 UpgradeStrength:
   key: UpgradeStrength
   scopes:
@@ -32939,6 +33755,24 @@ VehicleDestruction:
       source: code/options.cpp
       guard: null
     level: OptionsClass
+VehicleEliteBonuses:
+  key: VehicleEliteBonuses
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: abilities
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
 VehicleFireOnMove:
   key: VehicleFireOnMove
   scopes:
@@ -33136,6 +33970,24 @@ VehicleThief:
       source: code/infatype.cpp
       guard: null
     level: InfantryTypeClass
+VehicleVeteranBonuses:
+  key: VehicleVeteranBonuses
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: abilities
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: RulesClass
+      member: null
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
 VehicleVoices:
   key: VehicleVoices
   scopes:
@@ -33387,6 +34239,24 @@ VeinholeWarhead:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+VeinsGrowOnSlopes:
+  key: VeinsGrowOnSlopes
+  scopes:
+  - applies_to:
+    - global rules
+    file: rules.ini
+    section:
+      kind: literal
+      name: General
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: RulesClass
+      member: VeinsGrowOnSlopes
+      source: code/rules.cpp
+      guard: null
+    level: RulesClass
 Velocity:
   key: Velocity
   scopes:
@@ -33490,6 +34360,23 @@ VeteranArmor:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+VeteranBonuses:
+  key: VeteranBonuses
+  scopes:
+  - applies_to: *id002
+    file: rules.ini
+    section:
+      kind: identifier
+      source: object-type
+    value_type: abilities
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: TechnoTypeClass
+      member: VeteranBonuses
+      source: code/techtype.cpp
+      guard: null
+    level: TechnoTypeClass
 VeteranCap:
   key: VeteranCap
   scopes:
@@ -34461,6 +35348,24 @@ WaterCliffs:
       source: code/isotype.cpp
       guard: null
     level: IsometricTileTypeClass
+WaterDepth:
+  key: WaterDepth
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Video
+    value_type: boolean
+    status: generated
+    _provenance:
+      default_candidate: 'no'
+      declared_in: OptionsClass
+      member: WaterDepth
+      source: code/options.cpp
+      guard: null
+    level: OptionsClass
 WaterSet:
   key: WaterSet
   scopes:
@@ -35197,6 +36102,42 @@ WoodCrateImg:
       source: code/rules.cpp
       guard: null
     level: RulesClass
+WorldScaler:
+  key: WorldScaler
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Developer
+    value_type: string
+    status: generated
+    _provenance:
+      default_candidate: null
+      declared_in: DevOptionsType
+      member: null
+      source: code/devoptions.cpp
+      guard: null
+    level: DevOptionsType
+WorldSharpen:
+  key: WorldSharpen
+  scopes:
+  - applies_to:
+    - client settings
+    file: sun.ini
+    section:
+      kind: literal
+      name: Developer
+    value_type: integer
+    status: generated
+    _provenance:
+      default_candidate: '0'
+      declared_in: DevOptionsType
+      member: null
+      source: code/devoptions.cpp
+      guard: null
+    level: DevOptionsType
 WorstLowPowerBuildRateCoefficient:
   key: WorstLowPowerBuildRateCoefficient
   scopes:

@@ -262,7 +262,6 @@ int _MergeRadius = 5 * 256;			// Same-sounding vehicles this close (leptons) sha
 int _ScreenMargin = 500;			// Pixels past the view edge beyond which nothing is started.
 float _GroupStep = 0.2f;			// Level gained per doubling of a group's size.
 float _GroupMax = 1.6f;				// ... up to this ceiling.
-float _SpeechDuck = 0.5f;			// Level while EVA or a unit is speaking.
 float _EnemyLevel = 0.8f;			// Level of visible units that are not the player's or an ally's.
 int _OneShotGap = 400;				// Milliseconds between start/stop one-shots.
 int _StepVoices = 4;				// Most infantry groups heard stepping at once.
@@ -347,7 +346,6 @@ float _EnvChemRadLevel = 0.75f;
 float _EnvGullsLevel = 0.50f;
 unsigned long _EnvLastMs = 0;
 
-float _Duck = 1.0f;
 unsigned long _LastScan = 0;
 unsigned long _LastOneShot = 0;
 long _LastFrame = -1;
@@ -404,7 +402,6 @@ void Load(void)
 	_ScreenMargin = std::clamp(ini.Get_Int(S, "ScreenMargin", _ScreenMargin), 0, 4000);
 	_GroupStep = (float)ini.Get_Float(S, "GroupStep", _GroupStep);
 	_GroupMax = (float)ini.Get_Float(S, "GroupMax", _GroupMax);
-	_SpeechDuck = (float)ini.Get_Float(S, "SpeechDuck", _SpeechDuck);
 	_EnemyLevel = (float)ini.Get_Float(S, "EnemyLevel", _EnemyLevel);
 	_OneShotGap = ini.Get_Int(S, "OneShotGap", _OneShotGap);
 	_StepVoices = std::clamp(ini.Get_Int(S, "StepVoices", _StepVoices), 0, 16);
@@ -1927,7 +1924,6 @@ void Ambience::Reset(void)
 	_TypeCache.clear();
 	_WalkCache.clear();
 	_EnvMap.Built = false;
-	_Duck = 1.0f;
 	_LastFrame = -1;
 	LifeSound::Reset(_LifeLimiter);
 }
@@ -2031,19 +2027,13 @@ void Ambience::Update(void)
 	}
 
 	/*
-	**	The layer drops back while anything is being said, and comes up again gradually.
-	*/
-	float const duck_to = (!Options.IsAnnouncerDuck && Is_Speaking()) ? _SpeechDuck : 1.0f;
-	_Duck += (duck_to - _Duck) * 0.35f;
-
-	/*
 	**	The overall level goes to the audio system as a master, applied after it has held the
 	**	whole stack to its budget, so it is a true ceiling on how loud the layer can get. The
 	**	slider is shaped (to the power 1.5) so that its lower half gives fine control of quiet
 	**	levels. Each kind of sound then has its own trim.
 	*/
 	float const level = std::clamp(Options.AmbientVolume, 0.0f, 1.0f);
-	Spatial.Set_Master(std::pow(level, 1.5f) * _Duck);
+	Spatial.Set_Master(std::pow(level, 1.5f));
 
 	Begin(_Columns);
 	Scan_Movers(Units, _Engines, _VehicleVoices, false, frame, now_ms, std::clamp(Options.AmbientVehicles, 0.0f, 1.0f));

@@ -59,6 +59,7 @@
 #include "always.h"
 
 #include "options.h"
+#include "atmosfeatures.h"
 #include "profile.h"
 
 #include "accessoptions.h"
@@ -74,6 +75,7 @@
 #include "dbgprint.h"
 #include "dsurface.h"
 #include "globals.h"
+#include "hdrencode.h"
 #include "init.h"
 #include "ipxmgr.h"
 #include "keyboard.h"
@@ -142,8 +144,8 @@ OptionsClass::OptionsClass(void) :
 	Difficulty(DIFF_NORMAL),
 	GameSpeed(3),
 	ScrollRate(3),
-	SoundVolume(.7f),
-	VoiceVolume(1.0f),
+	SoundVolume(.6f),
+	VoiceVolume(.6f),
 	ScoreVolume(.5f),
 	AutoScroll(true),
 	DisableEdgeScrolling(false),
@@ -156,41 +158,46 @@ OptionsClass::OptionsClass(void) :
 	FirestormMissionMap(true),
 	ShowKeyHints(false),
 	AutoAssignUpgrades(true),
+	RememberHabits(true),
+	AIChatter(true),
 	CheatFlags(0),
 	IsScoreRepeat(false),
 	ScoreRepeatMode(THEME_REPEAT_ALL),
-	IsScoreShuffle(false),
+	IsScoreShuffle(true),
 	IsScoreFade(true),
-	IsAmbient(false),
+	IsAmbient(true),
 	IsExtendedAnnouncer(true),
-	IsAnnouncerDuck(true),
+	IsAnnouncerDuck(false),
+	AnnouncerDuckAmount(1.0f),
 	IsExtendedUnitVoices(true),
 	IsIdleChatter(true),
 	ChatterVolume(1.0f),
 	IsBuildingSelectSounds(true),
 	IsIonStormRadio(true),
-	AmbientVolume(.3f),
-	AmbientVehicles(1.0f),
-	AmbientInfantry(1.0f),
-	AmbientAircraft(1.0f),
-	AmbientWeather(1.0f),
-	AmbientBase(1.0f),
-	AmbientEnvironment(0.5f),
-	EffectsWeapons(1.0f),
-	EffectsExplosions(1.0f),
-	EffectsOther(1.0f),
-	EffectsIncome(1.0f),
+	AmbientVolume(.7f),
+	AmbientVehicles(.65f),
+	AmbientInfantry(.7f),
+	AmbientAircraft(.7f),
+	AmbientWeather(.7f),
+	AmbientBase(.7f),
+	AmbientEnvironment(.75f),
+	EffectsWeapons(.65f),
+	EffectsExplosions(.6f),
+	EffectsOther(.6f),
+	EffectsIncome(.4f),
 	IsSidebarOnRight(true),
 	SidebarCameoText(true),
 	ActionLines(true),
 	TargetLasers(false),
 	BoxSelectSkipsHarvesters(true),
 	MovePreview(true),
+	HoldKeyboard(true),
 	ToolTips(true),
 	TextBackgroundColor(0),
 	AutoSaveInterval(5 * 900),
 	AutoSave(true),
 	MenuScanlines(true),
+	HoloShell(true),
 	MenuNoise(true),
 	AutoSaveMinutes(5),
 	AutoSaveCount(5),
@@ -207,6 +214,7 @@ OptionsClass::OptionsClass(void) :
 	IntegerScaling(false),
 	VSync(false),
 	IsoSort(true),
+	AtmosFeatures(AtmosFeatures::ALL_MASK),
 	ShowHiddenObjects(true),
 	BuildingNightLights(true),
 	HeadlightBeams(true),
@@ -217,20 +225,30 @@ OptionsClass::OptionsClass(void) :
 	SunShadingStrength(1.0f),
 	BlendGround(true),
 	Reflections(true),
+	WaterDepth(false),	// Off until its 4K cost is shown within 2 percent (docs/gpu_water_stealth.md section 3.19).
+	WaterDepthStrength(0.8f),
 	GroundVariation(true),
+	GrassBlades(true),
 	DamageDetail(true),
 	BuildingCollapse(true),
+	CollapseStyle(1),
 	VehicleDestruction(true),
+	ImpactSparks(1),
 	VoxelSupersample(true),
 	SmoothTurning(true),
 	VehicleIdleAnimations(2),
+	ContactShadows(1),
 	AtmosphereMode(1),
+	SkyClouds(1),
 	GodRays(false),
 	LowPowerInterference(true),
 	Renderer(0),
 	CursorScale(0),
 	VectorCursor(true),
 	RenderFPS(0),
+	HdrOutput(0),
+	HdrPaperWhite(0),
+	HdrPeakBrightness(HdrEncode::DEFAULT_PEAK_SETTING),
 	ShroudFeatherWidth(0.5f),
 	ShroudBorderWidth(0.25f),
 	ShroudHaze(1.0f),
@@ -545,6 +563,8 @@ void OptionsClass::Load_Settings(void)
 	FirestormMissionMap = ConfigINI.Get_Bool("Options", "FirestormMissionMap", FirestormMissionMap);
 	ShowKeyHints = ConfigINI.Get_Bool("Options", "ShowKeyHints", ShowKeyHints);
 	AutoAssignUpgrades = ConfigINI.Get_Bool("Options", "AutoAssignUpgrades", AutoAssignUpgrades);
+	RememberHabits = ConfigINI.Get_Bool("Options", "RememberHabits", RememberHabits);
+	AIChatter = ConfigINI.Get_Bool("Options", "AIChatter", AIChatter);
 	CheatFlags = 0;
 	for (int index = 0; index < CHEAT_KEY_COUNT; index++) {
 		if (ConfigINI.Get_Bool("Cheats", CheatKeys[index].Key, false)) {
@@ -569,6 +589,7 @@ void OptionsClass::Load_Settings(void)
 
 	BoxSelectSkipsHarvesters = ConfigINI.Get_Bool("Options", "BoxSelectSkipsHarvesters", BoxSelectSkipsHarvesters);
 	MovePreview = ConfigINI.Get_Bool("Options", "MovePreview", MovePreview);
+	HoldKeyboard = ConfigINI.Get_Bool("Options", "HoldKeyboard", HoldKeyboard);
 
 	ToolTips = ConfigINI.Get_Bool("Options", "ToolTips", ToolTips);
 	DebugString("ToolTips are %s\n", ToolTips == true ? "ON" : "OFF");
@@ -580,6 +601,7 @@ void OptionsClass::Load_Settings(void)
 	// minutes, and an interval of nothing means the player had switched saving off.
 	AutoSave = ConfigINI.Get_Bool("Options", "AutoSave", AutoSave);
 	MenuScanlines = ConfigINI.Get_Bool("Options", "MenuScanlines", MenuScanlines);
+	HoloShell = ConfigINI.Get_Bool("Options", "HoloShell", HoloShell);
 	MenuNoise = ConfigINI.Get_Bool("Options", "MenuNoise", MenuNoise);
 	AutoSaveMinutes = ConfigINI.Get_Int("Options", "AutoSaveMinutes", AutoSaveMinutes);
 	if (!ConfigINI.Is_Present("Options", "AutoSaveMinutes") && ConfigINI.Is_Present("Options", "AutoSaveInterval")) {
@@ -612,6 +634,7 @@ void OptionsClass::Load_Settings(void)
 	DebugString("ScaleMode is %d, IntegerScaling is %s\n", ScaleMode, IntegerScaling == true ? "ON" : "OFF");
 
 	IsoSort = ConfigINI.Get_Bool("Video", "IsoSort", IsoSort);
+	AtmosFeatures = AtmosFeatures::Load_Mask(AtmosFeatures, [](char const * key, bool on) { return ConfigINI.Get_Bool("Video", key, on); });
 	ShowHiddenObjects = ConfigINI.Get_Bool("Video", "ShowHiddenObjects", ShowHiddenObjects);
 	BuildingNightLights = ConfigINI.Get_Bool("Video", "BuildingNightLights", BuildingNightLights);
 	HeadlightBeams = ConfigINI.Get_Bool("Video", "HeadlightBeams", HeadlightBeams);
@@ -625,10 +648,23 @@ void OptionsClass::Load_Settings(void)
 	SunShadingStrength = std::clamp(static_cast<float>(ConfigINI.Get_Float("Video", "SunShadingStrength", SunShadingStrength)), 0.0f, 2.0f);
 	BlendGround = ConfigINI.Get_Bool("Video", "BlendGround", BlendGround);
 	GroundVariation = ConfigINI.Get_Bool("Video", "GroundVariation", GroundVariation);
+	GrassBlades = ConfigINI.Get_Bool("Video", "GrassBlades", GrassBlades);
 	Reflections = ConfigINI.Get_Bool("Video", "Reflections", Reflections);
+	WaterDepth = ConfigINI.Get_Bool("Video", "WaterDepth", WaterDepth);
+	WaterDepthStrength = std::clamp(static_cast<float>(ConfigINI.Get_Float("Video", "WaterDepthStrength", WaterDepthStrength)), 0.0f, 1.0f);
 	DamageDetail = ConfigINI.Get_Bool("Video", "DamageDetail", DamageDetail);
 	BuildingCollapse = ConfigINI.Get_Bool("Video", "BuildingCollapse", BuildingCollapse);
+	{
+		char style[16];
+		ConfigINI.Get_String("Video", "CollapseStyle", "Crush", style, sizeof(style));
+		CollapseStyle = _stricmp(style, "Classic") == 0 ? 0 : (_stricmp(style, "Fall") == 0 ? 2 : 1);
+	}
 	VehicleDestruction = ConfigINI.Get_Bool("Video", "VehicleDestruction", VehicleDestruction);
+	{
+		char sparks[16];
+		ConfigINI.Get_String("Video", "ImpactSparks", "Normal", sparks, sizeof(sparks));
+		ImpactSparks = _stricmp(sparks, "Off") == 0 ? 0 : (_stricmp(sparks, "Strong") == 0 ? 2 : 1);
+	}
 	VoxelSupersample = ConfigINI.Get_Bool("Video", "VoxelSupersample", VoxelSupersample);
 	SmoothTurning = ConfigINI.Get_Bool("Video", "SmoothTurning", SmoothTurning);
 	{
@@ -637,9 +673,19 @@ void OptionsClass::Load_Settings(void)
 		VehicleIdleAnimations = _stricmp(idle, "Off") == 0 ? 0 : (_stricmp(idle, "Subtle") == 0 ? 1 : 2);
 	}
 	{
+		char contact[16];
+		ConfigINI.Get_String("Video", "ContactShadows", "Low", contact, sizeof(contact));
+		ContactShadows = _stricmp(contact, "Off") == 0 ? 0 : (_stricmp(contact, "High") == 0 ? 2 : 1);
+	}
+	{
 		char weather[16];
 		ConfigINI.Get_String("Video", "Weather", "Light", weather, sizeof(weather));
 		AtmosphereMode = _stricmp(weather, "Off") == 0 ? 0 : (_stricmp(weather, "Varied") == 0 ? 2 : (_stricmp(weather, "Heavy") == 0 ? 3 : 1));
+	}
+	{
+		char sky[16];
+		ConfigINI.Get_String("Video", "SkyClouds", "Faint", sky, sizeof(sky));
+		SkyClouds = _stricmp(sky, "Off") == 0 ? 0 : (_stricmp(sky, "Light") == 0 ? 2 : 1);
 	}
 	GodRays = false;
 	LowPowerInterference = ConfigINI.Get_Bool("Video", "LowPowerInterference", LowPowerInterference);
@@ -664,7 +710,11 @@ void OptionsClass::Load_Settings(void)
 	RenderFPS = ConfigINI.Get_Int("Video", "RenderFPS", RenderFPS);
 	DebugString("RenderFPS = %d%s\n", RenderFPS, RenderFPS <= 0 ? " (display refresh rate)" : "");
 
-	ShroudFeatherWidth = ConfigINI.Get_Float("Video", "ShroudFeatherWidth", ShroudFeatherWidth);
+	HdrOutput = std::clamp(ConfigINI.Get_Int("Video", "HdrOutput", HdrOutput), 0, 2);
+	HdrPaperWhite = std::clamp(ConfigINI.Get_Int("Video", "HdrPaperWhite", HdrPaperWhite), 0, 1000);
+	HdrPeakBrightness = std::clamp(ConfigINI.Get_Int("Video", "HdrPeakBrightness", HdrPeakBrightness), -1, 10000);
+
+	ShroudFeatherWidth = std::clamp(static_cast<float>(ConfigINI.Get_Float("Video", "ShroudFeatherWidth", ShroudFeatherWidth)), MapBounds::SHROUD_FEATHER_MIN, MapBounds::SHROUD_FEATHER_MAX);
 	ShroudBorderWidth = ConfigINI.Get_Float("Video", "ShroudBorderWidth", ShroudBorderWidth);
 	ShroudHaze = ConfigINI.Get_Float("Video", "ShroudHaze", ShroudHaze);
 	ShroudDebugOverlay = ConfigINI.Get_Bool("Video", "ShroudDebugOverlay", ShroudDebugOverlay);
@@ -683,6 +733,7 @@ void OptionsClass::Load_Settings(void)
 	IsAmbient = ConfigINI.Get_Bool("Audio", "IsAmbient", IsAmbient);
 	IsExtendedAnnouncer = ConfigINI.Get_Bool("Audio", "ExtendedAnnouncer", IsExtendedAnnouncer);
 	IsAnnouncerDuck = ConfigINI.Get_Bool("Audio", "AnnouncerDuck", IsAnnouncerDuck);
+	AnnouncerDuckAmount = std::clamp((float)ConfigINI.Get_Float("Audio", "AnnouncerDuckAmount", AnnouncerDuckAmount), 0.0f, 1.0f);
 	IsExtendedUnitVoices = ConfigINI.Get_Bool("Audio", "ExtendedUnitVoices", IsExtendedUnitVoices);
 	IsIdleChatter = ConfigINI.Get_Bool("Audio", "IdleChatter", IsIdleChatter);
 	ChatterVolume = std::clamp((float)ConfigINI.Get_Float("Audio", "ChatterVolume", ChatterVolume), 0.0f, 1.0f);
@@ -761,6 +812,8 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Options", "FirestormMissionMap", FirestormMissionMap);
 	ConfigINI.Put_Bool("Options", "ShowKeyHints", ShowKeyHints);
 	ConfigINI.Put_Bool("Options", "AutoAssignUpgrades", AutoAssignUpgrades);
+	ConfigINI.Put_Bool("Options", "RememberHabits", RememberHabits);
+	ConfigINI.Put_Bool("Options", "AIChatter", AIChatter);
 	for (int index = 0; index < CHEAT_KEY_COUNT; index++) {
 		ConfigINI.Put_Bool("Cheats", CheatKeys[index].Key, (CheatFlags & CheatKeys[index].Flag) != 0);
 	}
@@ -770,10 +823,12 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Options", "TargetLasers", TargetLasers);
 	ConfigINI.Put_Bool("Options", "BoxSelectSkipsHarvesters", BoxSelectSkipsHarvesters);
 	ConfigINI.Put_Bool("Options", "MovePreview", MovePreview);
+	ConfigINI.Put_Bool("Options", "HoldKeyboard", HoldKeyboard);
 	ConfigINI.Put_Bool("Options", "ToolTips", ToolTips);
 	ConfigINI.Put_Int("Options", "TextBackgroundColor", TextBackgroundColor);
 	ConfigINI.Put_Bool("Options", "AutoSave", AutoSave);
 	ConfigINI.Put_Bool("Options", "MenuScanlines", MenuScanlines);
+	ConfigINI.Put_Bool("Options", "HoloShell", HoloShell);
 	ConfigINI.Put_Bool("Options", "MenuNoise", MenuNoise);
 	ConfigINI.Put_Int("Options", "AutoSaveMinutes", AutoSaveMinutes);
 	ConfigINI.Put_Int("Options", "AutoSaveCount", AutoSaveCount);
@@ -788,6 +843,7 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Video", "IntegerScaling", IntegerScaling);
 	ConfigINI.Put_Bool("Video", "VSync", VSync);
 	ConfigINI.Put_Bool("Video", "IsoSort", IsoSort);
+	AtmosFeatures::Save_Mask(AtmosFeatures, [](char const * key, bool on) { ConfigINI.Put_Bool("Video", key, on); });
 	ConfigINI.Put_Bool("Video", "ShowHiddenObjects", ShowHiddenObjects);
 	ConfigINI.Put_Bool("Video", "BuildingNightLights", BuildingNightLights);
 	ConfigINI.Put_Bool("Video", "HeadlightBeams", HeadlightBeams);
@@ -798,16 +854,25 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Float("Video", "SunShadingStrength", SunShadingStrength);
 	ConfigINI.Put_Bool("Video", "BlendGround", BlendGround);
 	ConfigINI.Put_Bool("Video", "GroundVariation", GroundVariation);
+	ConfigINI.Put_Bool("Video", "GrassBlades", GrassBlades);
 	ConfigINI.Put_Bool("Video", "Reflections", Reflections);
+	ConfigINI.Put_Bool("Video", "WaterDepth", WaterDepth);
 	ConfigINI.Put_Bool("Video", "DamageDetail", DamageDetail);
 	ConfigINI.Put_Bool("Video", "BuildingCollapse", BuildingCollapse);
+	ConfigINI.Put_String("Video", "CollapseStyle", CollapseStyle <= 0 ? "Classic" : (CollapseStyle == 2 ? "Fall" : "Crush"));
 	ConfigINI.Put_Bool("Video", "VehicleDestruction", VehicleDestruction);
+	ConfigINI.Put_String("Video", "ImpactSparks", ImpactSparks <= 0 ? "Off" : (ImpactSparks == 1 ? "Normal" : "Strong"));
 	ConfigINI.Put_Bool("Video", "VoxelSupersample", VoxelSupersample);
 	ConfigINI.Put_Bool("Video", "SmoothTurning", SmoothTurning);
 	ConfigINI.Put_String("Video", "VehicleIdleAnimations", VehicleIdleAnimations <= 0 ? "Off" : (VehicleIdleAnimations == 1 ? "Subtle" : "All"));
+	ConfigINI.Put_String("Video", "ContactShadows", ContactShadows <= 0 ? "Off" : (ContactShadows == 1 ? "Low" : "High"));
 	{
 		static char const * const names[4] = {"Off", "Light", "Varied", "Heavy"};
 		ConfigINI.Put_String("Video", "Weather", names[std::clamp(AtmosphereMode, 0, 3)]);
+	}
+	{
+		static char const * const names[3] = {"Off", "Faint", "Light"};
+		ConfigINI.Put_String("Video", "SkyClouds", names[std::clamp(SkyClouds, 0, 2)]);
 	}
 	ConfigINI.Put_Bool("Video", "LowPowerInterference", LowPowerInterference);
 	ConfigINI.Put_Int("Modifiers", "ForceMove", (int)KeyForceMove1);
@@ -818,6 +883,9 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Int("Video", "CursorScale", CursorScale);
 	ConfigINI.Put_Bool("Video", "VectorCursor", VectorCursor);
 	ConfigINI.Put_Int("Video", "RenderFPS", RenderFPS);
+	ConfigINI.Put_Int("Video", "HdrOutput", HdrOutput);
+	ConfigINI.Put_Int("Video", "HdrPaperWhite", HdrPaperWhite);
+	ConfigINI.Put_Int("Video", "HdrPeakBrightness", HdrPeakBrightness);
 	ShroudDebugOverlay = ShroudFX_Debug_Overlay_Enabled();
 	ConfigINI.Put_Float("Video", "ShroudFeatherWidth", ShroudFeatherWidth);
 	ConfigINI.Put_Float("Video", "ShroudBorderWidth", ShroudBorderWidth);
@@ -833,6 +901,7 @@ void OptionsClass::Save_Settings (void)
 	ConfigINI.Put_Bool("Audio", "IsAmbient", IsAmbient);
 	ConfigINI.Put_Bool("Audio", "ExtendedAnnouncer", IsExtendedAnnouncer);
 	ConfigINI.Put_Bool("Audio", "AnnouncerDuck", IsAnnouncerDuck);
+	ConfigINI.Put_Float("Audio", "AnnouncerDuckAmount", AnnouncerDuckAmount);
 	ConfigINI.Put_Bool("Audio", "ExtendedUnitVoices", IsExtendedUnitVoices);
 	ConfigINI.Put_Bool("Audio", "IdleChatter", IsIdleChatter);
 	ConfigINI.Put_Float("Audio", "ChatterVolume", ChatterVolume);

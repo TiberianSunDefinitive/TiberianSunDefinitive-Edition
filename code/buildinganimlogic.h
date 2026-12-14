@@ -88,4 +88,61 @@ namespace BuildingAnimLogic
 		bool const needs_power = power <= 0 && !map_post;
 		return(needs_power && has_house && power_fraction < 1.0);
 	}
+
+	inline bool Has_Silo_Launch_Anim(bool is_nuke_silo, char const * special_anim, char const * special_anim_damaged)
+	{
+		if (!is_nuke_silo) {
+			return(false);
+		}
+		return((special_anim != nullptr && special_anim[0] != '\0')
+			|| (special_anim_damaged != nullptr && special_anim_damaged[0] != '\0'));
+	}
+
+	inline bool Silo_Launch_Displaces_Active_One(bool is_nuke_silo, bool special_one_running)
+	{
+		return(is_nuke_silo && special_one_running);
+	}
+
+	inline bool Silo_Launch_Restores_Active_One(
+		int detached_slot,
+		bool is_nuke_silo,
+		bool constructing_or_selling,
+		int strength,
+		bool active_one_running)
+	{
+		return(detached_slot == BANIM_SPECIAL_ONE
+			&& is_nuke_silo
+			&& !constructing_or_selling
+			&& strength > 0
+			&& !active_one_running);
+	}
+
+	inline bool Has_Firestorm_Hood_Anim(bool is_firestorm_gen, char const * special_anim)
+	{
+		return(is_firestorm_gen && special_anim != nullptr && special_anim[0] != '\0');
+	}
+
+	inline bool Firestorm_Hood_Displaces_Active_Two(
+		bool has_firestorm_hood,
+		bool firestorm_active,
+		bool special_one_running)
+	{
+		return(has_firestorm_hood && (!firestorm_active || special_one_running));
+	}
+
+	inline bool Firestorm_Hood_Starts_Active_Two(
+		int detached_slot,
+		bool has_firestorm_hood,
+		bool firestorm_active,
+		bool constructing_or_selling,
+		int strength,
+		bool active_two_running)
+	{
+		return(detached_slot == BANIM_SPECIAL_ONE
+			&& has_firestorm_hood
+			&& firestorm_active
+			&& !constructing_or_selling
+			&& strength > 0
+			&& !active_two_running);
+	}
 }

@@ -93,6 +93,7 @@
 #include "_surface.h"
 #include "_tactica.h"
 #include "achievements.h"
+#include "aiarmyctl.h"
 #include "aircraft.h"
 #include "ambience.h"
 #include "anim.h"
@@ -128,6 +129,7 @@
 #include "isotype.h"
 #include "jumpjetqueue.h"
 #include "language/language.h"
+#include "lifeformthreat.h"
 #include "lightcon.h"
 #include "mixfile.h"
 #include "mono.h"
@@ -663,7 +665,7 @@ int InfantryClass::Shape_Number(void) const
 	*/
 	int shapenum = Fetch_Stage() % std::max(Class->DoControls[doit].Count, 1);
 
-	if (Is_JumpJet() && TarCom != NULL) {
+	if (Is_JumpJet() && InfantryAnim::Jumpjet_Faces_Target(TarCom != NULL, Locomotion != NULL && Locomotion->Is_Really_Moving_Now(), IsFiring)) {
 
 		/*
 		**	If facing makes a difference, then the shape number will be incremented
@@ -2040,11 +2042,12 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 					return(MOVE_OK);
 				}
 
-				/*
-				**	Allied objects block movement using different rules than for enemy
-				**	objects.
-				*/
-				if (House->Is_Ally(obj) || ScenarioInit) {
+				// Allied and passive civilian objects block movement without becoming destroyable targets.
+				HouseClass const * obj_house = obj->Owner_HouseClass();
+				bool const passive_neutral = obj_house != NULL && obj_house->Class != NULL
+					&& LifeformThreat::Passive_Owner_Skipped(obj_house->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL,
+						obj->Is_Techno() && ((TechnoClass const *)obj)->Is_Weapon_Equipped() && ((TechnoClass const *)obj)->Combat_Damage() > 0);
+				if (House->Is_Ally(obj) || passive_neutral || ScenarioInit) {
 					switch ((RTTIType)obj->RTTI) {
 
 						/*
@@ -2187,6 +2190,11 @@ MoveType InfantryClass::Can_Enter_Cell(CellClass const * cellptr, FacingType dir
 						retval = MOVE_MOVING_BLOCK;
 					}
 				}
+			}
+		} else if (Session.Type != GAME_NORMAL && Houses[inftype]->Class->IsMultiplayPassive) {
+			// Passive civilian pedestrians block the cell without sharing subcells across non-allied houses or becoming destroyable.
+			if (retval <= MOVE_MOVING_BLOCK) {
+				retval = (trynum > 0) ? MOVE_TEMP : MOVE_MOVING_BLOCK;
 			}
 		} else {
 			if (Combat_Damage() > 0) {
@@ -3821,7 +3829,8 @@ bool InfantryClass::Tiberium_Step_Off(void)
 	soldier.In_Radio_Contact = In_Radio_Contact();
 	soldier.Tethered = IsTethered;
 	soldier.Uninterruptible = Doing != DO_NOTHING && !MasterDoControls[Doing].Interrupt;
-	soldier.In_Team = Team != NULL;
+	// A soldier of a team a "new" computer's army holds steps off as one in no team (aiarmyctl.h).
+	soldier.In_Team = Team != NULL && !AIArmyControl::Soldier_Steps_Off(Team);
 	soldier.Holds_Ground = Stance::Stays_Put(Stance);
 	soldier.Held_Prone = IsHoldingProne;
 	Cell const here = Get_Coord().As_Cell();

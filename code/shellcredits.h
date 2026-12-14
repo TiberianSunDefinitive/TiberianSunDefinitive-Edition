@@ -16,3 +16,7 @@
 // Shows the credits until the player backs out. Returns false when the shell cannot draw at
 // the current resolution, so the caller can fall back to the original scrolling credits.
 bool Shell_Credits_Screen(void);
+
+// Test only (HoloShot, HoloShotSet=p2c; queue/w2/holopages-2520.md, part 2): the screen on the holotable as opened and
+// on its next roll, with its pass times.
+void Shell_Credits_Holo_Shoot(char const * folder, char const * scheme);

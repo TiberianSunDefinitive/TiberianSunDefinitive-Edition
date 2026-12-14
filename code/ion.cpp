@@ -13,6 +13,7 @@
 
 #include "accessoptions.h"
 #include "atmosphere.h"
+#include "atmosfeatures.h"
 #include "_convert.h"
 #include "_map.h"
 #include "_mixfile.h"
@@ -267,6 +268,7 @@ static unsigned _AtmoEpoch = 0;								// Bumped whenever the above change, to d
 static bool _AtmoBench = false;								// Set by the bench keys only: the particle layer then logs what it does.
 static void Atmo_Reset(void);
 static Atmosphere::Env Atmo_Env(void);
+static Atmosphere::Env Atmo_Sim_Env(void);
 
 /*
  * Director bookkeeping. All derived; nothing here needs saving.
@@ -388,7 +390,7 @@ static bool Weather_Cycle_Ion_Is_Real(bool snow)
 		if (Session.Options.IonStorms > 0) {
 			return(true);
 		}
-		return(Scen != NULL && (Scen->Special.IsIonStorms || Atmo_Env() == Atmosphere::ENV_MUTATED));
+		return(Scen != NULL && (Scen->Special.IsIonStorms || Atmo_Sim_Env() == Atmosphere::ENV_MUTATED));
 	}
 	return(!snow && Scen != NULL && (Special.IsIonStorms || Scen->Special.IsIonStorms));
 }
@@ -3317,6 +3319,44 @@ static Atmosphere::Env Atmo_Env(void)
 }
 
 
+// The environment as the simulation reads it (Auto ion storms): counted from the mutated ground only
+// (crystal, swamp, mold; flora left out), so destroyed flora cannot flip the verdict after a load.
+// Residual: a collapsed crystal cliff piece changes the ground count too, which matters only on a map
+// whose share sits at the threshold.
+static Atmosphere::Env Atmo_Sim_Env(void)
+{
+	bool const snow = Scen != NULL && Scen->Theater == THEATER_SNOW;
+	int biome = _AtmoBiome;
+	if (_AtmoEnvRequest < 0 && biome < 0 && MutatedMap::Is_Mutated_Ground(Weather_Mutated_Counts(), snow)) {
+		biome = Atmosphere::ENV_MUTATED;
+	}
+	return Atmosphere::Resolve_Env(_AtmoEnvRequest, biome, snow);
+}
+
+
+/// The atmosphere options of Temperate and Desert switched on in the options (atmosfeatures.h, SUN.INI [Video]
+/// Atmos*), read live so that a row takes effect at once. Weather Off is applied by AtmosFeatures::Active_Mask. Render-only.
+static unsigned Atmos_Feature_Mask(void)
+{
+	return Options.AtmosFeatures & AtmosFeatures::ALL_MASK;
+}
+
+
+/// The options in force now: none with Weather Off. Render-only.
+static unsigned Atmos_Feature_Active(void)
+{
+	return AtmosFeatures::Active_Mask(Atmos_Feature_Mask(), Options.AtmosphereMode);
+}
+
+
+/// The one hour every atmosphere option reads: the drawn world's (Render_Daylight_Look's look.Hour). Render-only.
+static float Atmos_Feature_Hour(void)
+{
+	bool const hourly = Scen != NULL && !ScenarioInit && Weather_Hourly();
+	return AtmosFeatures::Feature_Hour(hourly, hourly ? Weather_Day_U(Frame) : DAY_U(12, 0));
+}
+
+
 static Atmosphere::State const & Atmo_State(void)
 {
 	static Atmosphere::State state;
@@ -3325,6 +3365,7 @@ static Atmosphere::State const & Atmo_State(void)
 	static int key_env = -1;
 	static unsigned key_seed = 0;
 	static unsigned key_epoch = 0;
+	static unsigned key_features = ~0u;
 	static Atmosphere::State base;
 	if (Scen == NULL || ScenarioInit) {
 		state = Atmosphere::State();
@@ -3334,7 +3375,9 @@ static Atmosphere::State const & Atmo_State(void)
 	int const mode = std::clamp(Options.AtmosphereMode, 0, 3);
 	Atmosphere::Env const env = Atmo_Env();
 	unsigned const seed = Weather_Seed();
-	if (key_frame != Frame || key_mode != mode || key_env != static_cast<int>(env) || key_seed != seed || key_epoch != _AtmoEpoch) {
+	unsigned const features = Atmos_Feature_Active();	// A row changed while the game is paused shows at once.
+	if (key_frame != Frame || key_mode != mode || key_env != static_cast<int>(env) || key_seed != seed || key_epoch != _AtmoEpoch
+		|| key_features != features) {
 		Atmosphere::Clock clock;
 		if (Weather_Hourly()) {
 			clock.DayFrames = static_cast<float>(_DayLengthFrames);
@@ -3345,11 +3388,14 @@ static Atmosphere::State const & Atmo_State(void)
 		ovr.Level = _AtmoPinLevel;
 		ovr.Quiet = (_WeatherOverride != WOVR_AUTO) || !Weather_Active();
 		base = Atmosphere::Evaluate(env, static_cast<Atmosphere::Mode>(mode), Frame, seed, clock, ovr);
+		// The options read the drawn world's hour; Evaluate keeps its own clock, which the Mutated and snow schedules follow.
+		AtmosFeatures::Apply_Air(features, env, static_cast<Atmosphere::Mode>(mode), Atmos_Feature_Hour(), base);
 		key_frame = Frame;
 		key_mode = mode;
 		key_env = static_cast<int>(env);
 		key_seed = seed;
 		key_epoch = _AtmoEpoch;
+		key_features = features;
 	}
 	// The ion storm is the extreme end of the range: as the director's storm rises the atmosphere gives way to it.
 	float const ion = static_cast<float>(std::clamp(std::max(IonStormClass::Weather_Ion_Level(), IonStormClass::Weather_Storm_Level()), 0, 1024)) / 1024.0f;
@@ -3784,6 +3830,12 @@ void IonStormClass::Render_Surface_State(float & wet, float & rain, float & snow
 	rain = _SurfState[1];
 	snow = _SurfState[2];
 	dust = _SurfState[3];
+	unsigned const features = Atmos_Feature_Active();
+	if (features != 0) {
+		float const hour = Atmos_Feature_Hour();
+		wet = std::max(wet, AtmosFeatures::Dew_Wet(features, Atmo_Env(), hour));
+		dust = std::max(dust, AtmosFeatures::Dust_Film(features, Atmo_Env(), hour));
+	}
 }
 
 
@@ -3802,6 +3854,18 @@ void IonStormClass::Render_Fair_Cloud_Cover(float & core, float & edge)
 	}
 	core = WEATHER_FAIR_COVER_CORE;
 	edge = WEATHER_FAIR_COVER_EDGE;
+}
+
+
+float IonStormClass::Render_Cloud_Cover(void)
+{
+	return static_cast<float>(std::clamp(CloudLevel, 0, 1024)) / 1024.0f;
+}
+
+
+bool IonStormClass::Render_Is_Mutated(void)
+{
+	return Atmo_Env() == Atmosphere::ENV_MUTATED;
 }
 
 
@@ -4744,8 +4808,12 @@ static void Atmo_World_Bolt(Rect const & tactical_rect, unsigned seed, int bolts
 			CellClass const & cellptr = Map[cell];
 			Coord strike(cell, cellptr.IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
 			strike.Z += LEVEL_LEPTON_H * cellptr.Height;
-			if (Map.Is_Shrouded_Apparent(strike)) {
+			if (cellptr.Cell_Building() != NULL || cellptr.Cell_Techno() != NULL || Map.Is_Shrouded_Apparent(strike)) {
 				continue;
+			}
+			if (_AtmoBench) {
+				bool const occupied = cellptr.Cell_Building() != NULL || cellptr.Cell_Techno() != NULL;
+				DebugString("[ATMO] world bolt frame=%d cell=%d,%d attempt=%u occupied=%d\n", (int)Frame, (int)cell.X, (int)cell.Y, attempt, occupied ? 1 : 0);
 			}
 			Weather_Harmless_Bolt(strike, h);
 			spawned++;
@@ -5230,10 +5298,10 @@ static void Atmo_Update_Emit(float dt, float ox, float oy, int w, int h, unsigne
 			float const x1 = ox + fw;
 			float const y1 = oy + fh;
 			// Brightest at the top of the screen and falling off below, so the ground keeps its darks.
-			Wx_Push(_WxAdd, x0, y0, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, _AtmoFlashRgb[0], _AtmoFlashRgb[1], _AtmoFlashRgb[2], a);
-			Wx_Push(_WxAdd, x1, y0, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, _AtmoFlashRgb[0], _AtmoFlashRgb[1], _AtmoFlashRgb[2], a);
-			Wx_Push(_WxAdd, x1, y1, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, _AtmoFlashRgb[0], _AtmoFlashRgb[1], _AtmoFlashRgb[2], a * 0.2f);
-			Wx_Push(_WxAdd, x0, y1, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, _AtmoFlashRgb[0], _AtmoFlashRgb[1], _AtmoFlashRgb[2], a * 0.2f);
+			Wx_Push(_WxAdd, x0, y0, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, GPU_WEATHER_SKY_FLASH_MARK, _AtmoFlashRgb[0], _AtmoFlashRgb[1], _AtmoFlashRgb[2], a);
+			Wx_Push(_WxAdd, x1, y0, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, GPU_WEATHER_SKY_FLASH_MARK, _AtmoFlashRgb[0], _AtmoFlashRgb[1], _AtmoFlashRgb[2], a);
+			Wx_Push(_WxAdd, x1, y1, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, GPU_WEATHER_SKY_FLASH_MARK, _AtmoFlashRgb[0], _AtmoFlashRgb[1], _AtmoFlashRgb[2], a * 0.2f);
+			Wx_Push(_WxAdd, x0, y1, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, GPU_WEATHER_SKY_FLASH_MARK, _AtmoFlashRgb[0], _AtmoFlashRgb[1], _AtmoFlashRgb[2], a * 0.2f);
 		}
 	}
 }
@@ -5538,6 +5606,10 @@ float IonStormClass::Render_Tiberium_Share(bool added)
 			float const night = static_cast<float>(Render_Night_Level()) / 1024.0f;
 			return 1.0f + 0.60f * (1.0f - night) * Atmo_State().GradeMix;
 		}
+		unsigned const features = Atmos_Feature_Active();
+		if (added && features != 0) {
+			return AtmosFeatures::Glow_Share(features, Atmo_Env(), static_cast<float>(Render_Night_Level()) / 1024.0f);
+		}
 		return 1.0f;
 	}
 	int const storm_free = Weather_Storm_Free_Ambient();
@@ -5550,6 +5622,24 @@ float IonStormClass::Render_Tiberium_Share(bool added)
 	}
 	float const snow = Weather_Is_Snow_Theater() ? 1.0f + (WEATHER_ION_TIB_SNOW - 1.0f) * storm : 1.0f;
 	return share * snow * std::min(1.0f + (Weather_Ion_Dim(storm_free) - 1.0f) * storm, 1.0f);
+}
+
+
+/// The open-ground part of the Dew and Dust options: the levels Render_Surface_State gives roads and sprites from the
+/// options alone, without the weather's own wetness and dust (rain and dust storms do not reach open ground). Zero with
+/// Weather Off, on Mutated and snow, and outside the options' hours. Render-only.
+void IonStormClass::Render_Ground_Film(float & dew, float & dust)
+{
+	dew = dust = 0.0f;
+	if (Scen == NULL || ScenarioInit || Scen->IsReadingScenario) {
+		return;
+	}
+	unsigned const features = Atmos_Feature_Active();
+	if (features != 0) {
+		float const hour = Atmos_Feature_Hour();
+		dew = AtmosFeatures::Dew_Wet(features, Atmo_Env(), hour);
+		dust = AtmosFeatures::Dust_Film(features, Atmo_Env(), hour);
+	}
 }
 
 
@@ -5569,6 +5659,15 @@ static void Weather_Mutated_Light(DaylightLookType const & look)
 	static unsigned last_seed = 0;
 	static double offset[6] = {};	// Layer A, layer B, toxic field: x, y in noise units.
 	float params[GPU_MUTANT_VEC4 * 4] = {};
+	// Relief and Patches of Temperate and Desert: drawn by the normal scene program, fixed on the ground where the
+	// map's seed puts them, at the drawn hour, giving way to a director's storm.
+	float ground[GPU_GROUND_VEC4 * 4] = {};
+	if (Atmo_Env() != Atmosphere::ENV_MUTATED) {
+		float day_mix[4];
+		Atmosphere::Daypart_Mix(look.Hour, day_mix);
+		AtmosFeatures::Ground_Params(Atmos_Feature_Active(), Atmo_Env(), day_mix, Weather_Seed(), Atmo_State().StormKeep, ground);
+	}
+	GpuPost_Fx_Scene_Ground(ground);
 	if (Options.AtmosphereMode <= 0 || Atmo_Env() != Atmosphere::ENV_MUTATED) {
 		last_s = -1.0;
 		GpuPost_Fx_Scene_Mutated(params);
@@ -7035,4 +7134,10 @@ void IonStormClass::Set_Weather(WeatherType type, int intensity)
 WeatherType IonStormClass::Get_Weather(void)
 {
 	return(CurrentWeather);
+}
+
+
+int IonStormClass::Render_Env(void)
+{
+	return int(Atmo_Env());
 }

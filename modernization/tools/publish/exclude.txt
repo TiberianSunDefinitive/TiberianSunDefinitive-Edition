@@ -16,3 +16,8 @@ modernization/tools/shellshot/fixtures/rich.ini
 # stock-named map files (their names equal stock archive ids)
 game/root/NOD1A.MAP
 game/root/NOD5A.MAP
+# withheld HD patchwork tools/docs and scan-hit helper script
+modernization/docs/hd_art_pipeline.md
+modernization/tools/building_upscale/*
+modernization/tools/terrain_hd/*
+modernization/tools/graphics/cameo_render/icons2210_take.py

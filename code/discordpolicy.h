@@ -54,6 +54,23 @@ inline std::string Merge_App_Id(std::string const & discord_key, std::string con
 	return(fallback);
 }
 
+// Where the game's status goes. The pipe from Game.exe carries it whether or not the Discord bridge is
+// installed: Discord learns the game's process from the pipe (from 26.12.6 to 26.12.12 the bridge took the
+// status alone and Game.exe opened no pipe). The bridge, when installed, carries it too for the signed-in account.
+struct RoutesType
+{
+	bool Pipe = false;
+	bool Bridge = false;
+};
+
+inline RoutesType Presence_Routes(PlanType const & plan, bool bridge_installed)
+{
+	RoutesType routes;
+	routes.Pipe = plan.Status;
+	routes.Bridge = bridge_installed;
+	return(routes);
+}
+
 // The launch key is written only for a plan with invites, and only when the stored command differs.
 inline bool Launch_Key_Needs_Write(PlanType const & plan, std::string const & stored_command, std::string const & wanted_command)
 {

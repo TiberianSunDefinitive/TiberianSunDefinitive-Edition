@@ -11,7 +11,7 @@ Sentences are joined with 0.40 s of silence and written as mono 16-bit 22050 Hz 
 
 Run with the OmniVoice venv and -I:
   python fsmap_voice.py [--ids FSGDI02,FSNOD03] [--overwrite] [--dry]
-Writes takes, temp refs, and report.json under C:/Westwood/SUN-dev/work/_scratch/fsmap_voice.
+Writes takes, temp refs, and report.json under F:/SUN-DEV/work/_scratch/fsmap_voice.
 """
 import os as _sun_os, sys as _sun_sys  # single path setting: modernization/paths.json via tools/sunpaths.py
 _sun_d = _sun_os.path.dirname(_sun_os.path.abspath(__file__))
@@ -21,8 +21,8 @@ _sun_sys.path.append(_sun_os.path.join(_sun_d, "tools"))
 try:
     from sunpaths import DEV as _SUN_DEV, WORK as _SUN_WORK
 except ImportError:
-    _SUN_DEV = _sun_os.environ.get("SUN_DEV_DIR", "C:/Westwood/SUN-dev")
-    _SUN_WORK = _sun_os.environ.get("SUN_WORK_DIR", "C:/Westwood/SUN-dev/work")
+    _SUN_DEV = _sun_os.environ.get("SUN_DEV_DIR", "F:/SUN-DEV")
+    _SUN_WORK = _sun_os.environ.get("SUN_WORK_DIR", "F:/SUN-DEV/work")
 
 import argparse, difflib, importlib.util, json, os, re, sys
 DEV = _SUN_DEV.replace("/", "\\")

@@ -1,6 +1,6 @@
 """Generate crisp 2-cell-wide (2-lane) low wooden bridge SHPs (NLOBRDG01..28, NLOBRDGE1..4).
 
-Outputs 64 SHP files into C:\\Westwood\\SUN-dev\\game-src\\PCACHE\\ (TEM + SNO).
+Outputs 64 SHP files into F:\\SUN-DEV\\game-src\\PCACHE\\ (TEM + SNO).
 Frame layout per overlay matches Tiberian Sun low bridge conventions:
   NLOBRDG01..28: 6 frames (144x96 canvas)
     Frame 0: Lane 0 (OverlayData == 0)
@@ -34,7 +34,7 @@ if _BATCH11 not in sys.path:
 try:
     from sunpaths import DEV as _SUN_DEV
 except ImportError:
-    _SUN_DEV = r"C:\Westwood\SUN-dev"
+    _SUN_DEV = r"F:\SUN-DEV"
 
 from tslib import load_pal, png, read_shp, write_shp
 

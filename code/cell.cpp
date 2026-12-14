@@ -131,6 +131,7 @@
 #include "overlay.h"
 #include "overtype.h"
 #include "rules.h"
+#include "veinslope.h"
 #include "savestream.h"
 #include "scheme.h"
 #include "session.h"
@@ -155,6 +156,7 @@
 #include "unit.h"
 #include "unittype.h"
 #include "vein.h"
+#include "veinramp.h"
 #include "vox.h"
 #include "warhead.h"
 
@@ -1467,6 +1469,8 @@ void CellClass::Recalc_Attributes(int cell_height)
 			if (is_tuntop_back || is_tuntop_front) {
 				// Keep SHAPE_ZREAD only (no SHAPE_ZWRITE) so TUNTOP covers tunnel-mouth units without
 				// depth-occluding L6 plateau units or LAYER_TOP aircraft flying over the tunnel.
+				// The value is saved and in the anim's sync checksum, so it stays -45; a front roof is
+				// drawn at its theatre's ZAdjust instead (anim.cpp Tunnel_Roof_Draw_ZAdjust, item 23a).
 				anim_zadjust = -45;
 			}
 			AnimClass * anim = new AnimClass(animtype, anim_coord, 0, -1, anim_flags, 0);
@@ -2568,6 +2572,9 @@ void CellClass::Draw_Overlay_Shadow(Point2D const & xpoint, Rect const & cliprec
 }
 
 
+static int Vein_Joined_Sides(CellClass const & cell);
+
+
 /// <summary>
 /// Draws the overlay that sits on this cell.
 /// This routine handles every flavor of overlay -- bridge decks, tiberium, walls, veins and
@@ -2630,7 +2637,9 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 			// Exempt elevated bridge decks from synthetic sprite snow frosting (keeping wetness/rain sheen intact) so spans match BRIDGE.SNO heads cleanly.
 			WeatheringState const bridge_wx = Gpu_Weathering_For_Overlay(true, 0, 0, true);
 			WeatheringScope const bridge_weather(bridge_wx, bridge_wx.active);
+			GpuSprite_Set_Deck(true);
 			Draw_Shape(*LogicalSurface, *base_drawer, shape, shapenum, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, -2 - yoffset, ZGRAD_GROUND, base_alt_brightness);
+			GpuSprite_Set_Deck(false);
 			LastBridgeDrawFrame = Frame;
 			LastBridgeDrawRect = TacticalRect;
 			LastBridgeDrawRedraws = Map.Redraws;
@@ -2700,11 +2709,17 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		if (drawer == NULL && scheme != NULL) drawer = scheme->Converter;
 		if (drawer == NULL) drawer = base_drawer;
 		if (drawer != NULL) {
+			// GPU world view: a vein on a slope draws a solid frame laid onto the slope by the sprite shader (veinramp.h).
+			bool const warp_wanted = !is_dummy && SpriteFx_Active() && !IsFogged && VeinRampLook::Warps(Ramp);
+			// GPU world view: a solid cell at the field's edge draws the edge piece of its veined sides, so the field thins out on slopes (veinramp.h).
+			int const edge_data = (!is_dummy && SpriteFx_Active() && !IsFogged) ? VeinRampLook::Edge_Frame(vein_data, Vein_Joined_Sides(*this), CellID.X, CellID.Y) : vein_data;
+			int const fx_data = warp_wanted ? VeinRampLook::Draw_Frame(Ramp, edge_data, CellID.X, CellID.Y) : edge_data;
 			// GPU world view: pulse, sheen, growth, wither (spritefx.cpp). Nothing under fog.
-			bool const vein_fx = SpriteFx_Tag_Vein(*this, vein_point.X, vein_point.Y, z_adj, tile_brightness, rim_lift ? int(RAMP_NONE) : int(Ramp), vein_data);
+			bool const vein_fx = SpriteFx_Tag_Vein(*this, vein_point.X, vein_point.Y, z_adj, tile_brightness, rim_lift ? int(RAMP_NONE) : VeinRampLook::Effect_Ramp(Ramp, warp_wanted), fx_data);
+			bool const warped = warp_wanted && vein_fx;
 			// GPU world view: veins are ground, so they test the depth but never write it. The depth they wrote sat 12 rows nearer than the ground and hid the lower body of whatever stood on them.
 			int const vein_depth = (SpriteFx_Active() || is_dummy) ? SHAPE_ZGRAD : SHAPE_ZWRITE;
-			if (!is_dummy && Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH) {
+			if (!warped && !is_dummy && Ramp >= RAMP_WEST && Ramp <= RAMP_SOUTH) {
 				Draw_Shape(*LogicalSurface, *drawer, vein_shape, vein_data, vein_point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | vein_depth), 0, z_adj, ZGRAD_GROUND, tile_brightness, SlopeZShapes[Ramp - 1]);
 			} else {
 				int slope_z_adj = z_adj;
@@ -2713,7 +2728,7 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 					slope_z_adj -= max_lvl * LEVEL_PIXEL_H_1;
 				}
 				int const draw_depth = (slope_z_adj != z_adj) ? SHAPE_ZGRAD : vein_depth;
-				Draw_Shape(*LogicalSurface, *drawer, vein_shape, vein_data, vein_point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | draw_depth), 0, slope_z_adj, ZGRAD_GROUND, tile_brightness);
+				Draw_Shape(*LogicalSurface, *drawer, vein_shape, vein_fx ? fx_data : vein_data, vein_point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | draw_depth), 0, slope_z_adj, ZGRAD_GROUND, tile_brightness);
 			}
 			SpriteFx_Clear(vein_fx);
 		}
@@ -2731,7 +2746,9 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		if (otype->IsARock) {
 			offsetY = 0;
 		}
+		GpuSprite_Set_Deck(is_low_bridge);
 		Draw_Shape(*LogicalSurface, *base_drawer, shape, OverlayData, point, cliprect, (ShapeFlags_Type)(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), 0, offsetY - yoffset - 2, otype->IsDrawFlat ? ZGRAD_GROUND : ZGRAD_90DEG, base_tile_brightness);
+		GpuSprite_Set_Deck(false);
 	}
 }
 
@@ -6047,6 +6064,21 @@ static bool Veinhole_Dummy_Is_Active(CellClass const & cell)
 }
 
 
+// The sides (N=1 E=2 S=4 W=8) on which a vein cell meets veins that join it: a solid or ramp vein, an edge piece reaching
+// back, the veinhole or an active pit dummy. Render-only.
+static int Vein_Joined_Sides(CellClass const & cell)
+{
+	int sides = 0;
+	for (int i = 0; i < FACING_COUNT / 2; ++i) {
+		CellClass const & adjacent = cell.Adjacent_Cell(FacingType(i << FACING_45));
+		if (adjacent.Overlay == OVERLAY_VEINHOLE || Veinhole_Dummy_Is_Active(adjacent) || Vein_Edge_Connects_From(adjacent, 1 << ((i + 2) & 3))) {
+			sides |= 1 << i;
+		}
+	}
+	return sides;
+}
+
+
 /// <summary>
 /// Deterministically picks the connected vein overlay frame for an OVERLAY_VEINHOLE_DUMMY cell,
 /// treating the veinhole center and surrounding active veins as neighbors. Render-only (-1 if bare).
@@ -6123,11 +6155,13 @@ void CellClass::Redraw_Veins(void)
 
 	/*
 	 * Recompute the vein frame for this cell. If there is no connecting vein
-	 * frame, or the cell is a ramp, then the vein overlay is removed.
+	 * frame, or the cell is a ramp, then the vein overlay is removed. With
+	 * VeinsGrowOnSlopes a slope keeps its edge piece as flat ground does.
 	 */
+	bool const slopes = Rule->VeinsGrowOnSlopes;
 	OverlayData = 0;
 	int frame = Get_Vein_Frame();
-	if (frame == 0 || Ramp != RAMP_NONE) {
+	if (frame == 0 || !VeinSlope::Keeps_Edge(Ramp, slopes)) {
 		Overlay = OVERLAY_NONE;
 	} else {
 		OverlayData = 3 * frame + abs(Scen->RandomNumber() % 3);
@@ -6141,7 +6175,7 @@ void CellClass::Redraw_Veins(void)
 	for (FacingType dir = FACING_N; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
 		CellClass & adjacent = Adjacent_Cell(dir);
 
-		if (adjacent.Ramp == RAMP_NONE && adjacent.Overlay == OVERLAY_VEINS && adjacent.OverlayData < OVERLAYDATA_FIRST_SOLID_VEIN) {
+		if (VeinSlope::Keeps_Edge(adjacent.Ramp, slopes) && adjacent.Overlay == OVERLAY_VEINS && adjacent.OverlayData < OVERLAYDATA_FIRST_SOLID_VEIN) {
 
 			int adjframe = adjacent.Get_Vein_Frame();
 
@@ -6191,8 +6225,17 @@ void CellClass::Place_Veins(void)
 		Map.Radar_Background(CellID);
 		Overlay = OVERLAY_VEINS;
 
-		if (Ramp == RAMP_NONE || Ramp > RAMP_SOUTH) {
-			OverlayData = abs(Scen->RandomNumber()) % 3 + OVERLAYDATA_FIRST_SOLID_VEIN;
+		/*
+		 * A straight ramp takes a ramp frame. The original lets it hand nothing on to its
+		 * neighbours; with VeinsGrowOnSlopes it does so as flat ground does.
+		 */
+		bool const slopes = Rule->VeinsGrowOnSlopes;
+		if (VeinSlope::Passes_On(Ramp, slopes)) {
+			if (VeinSlope::Takes_Ramp_Frame(Ramp)) {
+				OverlayData = 2 * Ramp + (abs(Scen->RandomNumber()) & 1) + OVERLAYDATA_FIRST_RAMP_VEIN;
+			} else {
+				OverlayData = abs(Scen->RandomNumber()) % 3 + OVERLAYDATA_FIRST_SOLID_VEIN;
+			}
 
 			for (FacingType dir = FACING_N; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
 				CellClass & adjacent = Adjacent_Cell(dir);
@@ -6241,7 +6284,7 @@ void CellClass::Place_Veins(void)
 				Map.Radar_Background(adjacent.CellID);
 			}
 
-			if (Ramp == RAMP_NONE) {
+			if (VeinSlope::Attacks(Ramp, slopes)) {
 				Trigger_Veins();
 			}
 		} else {
@@ -6659,7 +6702,7 @@ bool CellClass::Is_Tile_Destroyable_Cliff(void) const
 /// </summary>
 void CellClass::Trigger_Veins(void)
 {
-	if (Overlay == OVERLAY_VEINS && OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN && Ramp == RAMP_NONE && !IsAnimAttached) {
+	if (Overlay == OVERLAY_VEINS && OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN && VeinSlope::Attacks(Ramp, Rule->VeinsGrowOnSlopes) && !IsAnimAttached) {
 		ObjectClass * occupier = Cell_Occupier();
 		while (occupier != NULL) {
 			if (occupier->HeightAGL <= 5 && occupier->Is_Techno() &&

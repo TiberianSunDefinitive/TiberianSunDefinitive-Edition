@@ -80,6 +80,7 @@
 #include "techno.h"
 #include "unit.h"
 #include "unittype.h"
+#include "upgradesellorder.h"
 #include "vox.h"
 
 #include "color.hh"
@@ -204,6 +205,9 @@ namespace {
 			case EventClass::STANCE_SET:
 			case EventClass::LIGHT_MODE:
 				return(event.Data.Stance.Whom.As_Techno());
+
+			case EventClass::UPGRADE_SELL:
+				return(event.Data.UpgradeSell.Whom.As_Techno());
 
 			case EventClass::MEGAMISSION:
 			case EventClass::MEGAMISSION_F:
@@ -766,14 +770,14 @@ void EventClass::Execute(void)
 		case POWERON:
 			building = Data.Target.Whom.As_Building();
 			if (building && building->IsActive && !building->IsInLimbo && !building->Class->IsFirestormWall) {
-				building->Turn_On();
+				building->Turn_On(true);
 			}
 			break;
 
 		case POWEROFF:
 			building = Data.Target.Whom.As_Building();
 			if (building && building->IsActive && !building->IsInLimbo && !building->Class->IsFirestormWall) {
-				building->Turn_Off();
+				building->Turn_Off(true);
 			}
 			break;
 
@@ -851,7 +855,7 @@ void EventClass::Execute(void)
 		case SELL:
 			techno = Data.Target.Whom.As_Techno();
 			if (techno && techno->IsActive && techno->House->HeapID == ID) {
-				if (techno->RTTI == RTTI_BUILDING || ((techno->RTTI == RTTI_UNIT || techno->RTTI == RTTI_AIRCRAFT) && Map[techno->Center_Coord()].Cell_Building() != NULL)) {
+				if (techno->RTTI == RTTI_BUILDING || techno->Can_Demolish()) {
 					techno->Sell_Back(-1);
 				}
 			} else {
@@ -1606,6 +1610,11 @@ void EventClass::Execute(void)
 			}
 			break;
 		}
+
+		// One upgrade sold off its host, which is kept (upgradesell.h); refused orders never sell the host.
+		case UPGRADE_SELL:
+			UpgradeSell::Execute(house, Data.UpgradeSell.Whom.As_Techno(), Data.UpgradeSell.Upgrade);
+			break;
 
 		/*
 		**	Default: do nothing.

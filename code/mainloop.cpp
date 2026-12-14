@@ -52,6 +52,7 @@
 #include "goptions.h"
 #include "hud.h"
 #include "ipxmgr.h"
+#include "keyhold.h"
 #include "language/language.h"
 #include "logic.h"
 #include "misc.h"
@@ -76,6 +77,8 @@
 #include "spawner.h"
 #include "viewdiag.h"
 #include "benchplay.h"
+#include "menuprobe.h"
+#include "shellholo.h"
 #include "connect.h"
 #include "stats.h"
 #include "stimer.h"
@@ -517,7 +520,7 @@ bool Main_Loop(void)
 				/*
 				 * A benchmark run takes no keys, so a stray press cannot steer it; Escape ends it.
 				 */
-				if (input && Spawner_Benchmark_Frames() > 0) {
+				if (input && Spawner_Benchmark_Frames() > 0 && !KeyHold_Probe_Lets_Through((unsigned)input)) {
 					KeyNumType plain = KeyNumType(input & ~(WWKEY_SHIFT_BIT|WWKEY_ALT_BIT|WWKEY_CTRL_BIT|WWKEY_VK_BIT));
 					if (plain == KN_ESC) {
 						DebugString("BENCH_ABORTED frame=%d (Escape)\n", static_cast<int>(Frame));
@@ -708,6 +711,10 @@ bool Main_Loop(void)
 		 */
 		Viewdiag_Tick();
 		Benchplay_Tick();
+		Menuprobe_Tick();
+		Holo_Shot_Match_Tick();	// test only: HoloShotSet=p2cmatch (queue/w2/holopages-2520.md)
+		Holo_Shot_Briefing_Tick();	// test only: HoloShotSet=s3001 (queue/w2/wave-3000.md)
+		KeyHold_Tick();
 		int bench_frames = Spawner_Benchmark_Frames();
 		if (bench_frames > 0) {
 			static unsigned int bench_start_time = 0;
@@ -720,6 +727,8 @@ bool Main_Loop(void)
 				unsigned int elapsed = timeGetTime() - bench_start_time;
 				double avgfps = elapsed > 0 ? (double)(Frame - bench_start_frame) * 1000.0 / (double)elapsed : 0.0;
 				DebugString("BENCH_DONE frames=%d avgfps=%.2f elapsed_ms=%u\n", Frame, avgfps, elapsed);
+				// A harness match that runs out of frames gets the match summary a decided match gets.
+				AI_Log_Match_End();
 				if (Spawner_Frame_Checksum()) {
 					Net_Bundle_Log("end");
 				}
@@ -902,6 +911,7 @@ void Keyboard_Process(KeyNumType & input)
 
 	if (cmd != NULL) {
 
+		KeyHold_Note_Command((unsigned)key, cmd);
 		cmd->Execute();
 
 	} else {

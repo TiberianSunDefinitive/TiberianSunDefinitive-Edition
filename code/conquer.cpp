@@ -264,8 +264,7 @@ void Ingame_Menu_Dialog(void)
 
 				case SDLG_QUICKLOAD:
 					{
-						AutosaveClass::KindType kind = Session.Type == GAME_NORMAL ? AutosaveClass::KindType::Campaign : AutosaveClass::KindType::Skirmish;
-						if (LoadOptionsClass().Load_File(Quick_Save_File_Name(kind).c_str())) {
+						if (SaveManager.Perform_Quick_Load()) {
 							Keyboard->Clear();
 							IgnoreInput = Scen->IsInputLocked;
 							if (!MouseCursor->Is_Hidden() && Scen->IsInputLocked) {

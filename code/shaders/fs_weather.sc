@@ -26,6 +26,9 @@ $input v_color0, v_texcoord0, v_texcoord1
  *              under the quad's centre; the ground is followed down the quad one unit per row, and the
  *              bank thins out softly where the world stands nearer than that ground (cliffs, raised
  *              ground, buildings, units) instead of being cut where the test fails.
+ * 10 star:    texcoord0 = offset from the centre in pixels, y = outer radius, z = inner radius (px),
+ *              w = border width (0 = the star itself). A five-pointed star, tip up, whose edge fades over
+ *              one pixel by its exact distance (the HD Elite mark, unitind.cpp UnitInd_Rank).
  *
  * Every shape of kinds 6 to 9 falls off smoothly to zero inside its quad, so no edge of a quad shows.
  *
@@ -58,6 +61,26 @@ vec2 wx_rot(vec2 v, float a)
 	float c = cos(a);
 	float s = sin(a);
 	return vec2(c * v.x - s * v.y, s * v.x + c * v.y);
+}
+
+// Signed distance in pixels (< 0 inside) from p to a five-pointed star with one tip straight up the frame, outer
+// radius ro and inner radius ri (the shape of unitindlogic.h Star_Vertices; p is the offset from its centre, y down).
+// The star repeats every 72 degrees and mirrors about each tip's axis, so the angle of p from the upward axis folds
+// into 0 .. 36 degrees. There the outline is the one edge from the tip (0, ro) to the inner corner ri * (sin 36,
+// cos 36), and the distance to that edge is the distance to the star. unitindlogic.h Star_Signed_Distance is the
+// same function in C++, tested against all ten edges.
+float wx_star_sd(vec2 p, float ro, float ri)
+{
+	float r = length(p);
+	float ang = (r > 0.0001) ? atan2(p.x, -p.y) : 0.0;
+	float f = abs(ang - 1.25663706144 * floor(ang / 1.25663706144 + 0.5));
+	vec2 q = vec2(sin(f), cos(f)) * r;
+	vec2 e = vec2(0.587785252292 * ri, 0.809016994375 * ri - ro);
+	vec2 w = q - vec2(0.0, ro);
+	float h = clamp(dot(w, e) / dot(e, e), 0.0, 1.0);
+	float d = length(w - e * h);
+	// The centre lies on the negative side of the edge's line; inside the folded wedge that side is the star.
+	return (e.x * w.y - e.y * w.x < 0.0) ? -d : d;
 }
 
 void main()
@@ -147,6 +170,15 @@ void main()
 		float tail = smoothstep(0.0, 1.0, clamp((len - y) / min(len * 0.5, 3.0 + 2.0 * hw), 0.0, 1.0));
 		float along = clamp(p.y, 0.0, 1.0);
 		a = across * head * tail * mix(1.0, v_texcoord1.w, along);
+	} else if (kind > 9.5) {
+		// Kind 10 star: y = outer radius, z = inner radius (px), w = border width (0 draws the star itself). The
+		// border is the star grown by 1.15 w joined with a band of half width w along the star's outline.
+		float sd = wx_star_sd(p, v_texcoord1.y, v_texcoord1.z);
+		float pad = v_texcoord1.w;
+		if (pad > 0.0) {
+			sd = min(wx_star_sd(p, v_texcoord1.y + 1.15 * pad, v_texcoord1.z + 1.15 * pad), sd - pad);
+		}
+		a = clamp(0.5 - sd, 0.0, 1.0);
 	} else {
 		float n;
 #ifdef WEATHER_BANK
@@ -179,7 +211,7 @@ void main()
 	vec3 out_rgb = rgb * (a * max(o, flash));
 	float out_a = o * a;
 #ifdef WEATHER_BANK
-	if (kind > 8.5) {
+	if (kind > 8.5 && kind < 9.5) {
 		// Dither 8-bit _SceneTarget output so soft low-alpha fog over dark water has no contour banding.
 		float dn = (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
 		out_rgb = max(out_rgb + vec3_splat(dn), vec3_splat(0.0));

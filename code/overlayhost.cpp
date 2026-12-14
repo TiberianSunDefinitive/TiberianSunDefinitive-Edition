@@ -245,7 +245,7 @@ void Overlay_Log_Startup(char const * renderer, bool vsync, bool render_thread)
 		DebugString("Overlay: the game runs as administrator; Discord's overlay reaches it only when Discord runs as administrator too\n");
 	}
 
-	DebugString("Overlay: renderer %s, %s, vsync %s, render thread %s, flip-model swap chain, 8-bit BGRA back buffer (no HDR output)\n",
+	DebugString("Overlay: renderer %s, %s, vsync %s, render thread %s, flip-model swap chain, back buffer 8-bit BGRA or HDR10 (see the HDR: lines)\n",
 		renderer != nullptr ? renderer : "unknown", WindowedMode ? "windowed" : "borderless fullscreen", vsync ? "on" : "off",
 		render_thread ? "on" : "off");
 }

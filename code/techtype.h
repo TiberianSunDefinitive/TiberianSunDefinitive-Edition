@@ -78,6 +78,16 @@ class TechnoTypeClass : public ObjectTypeClass
 		AbilityFlagsType EliteAbilities;
 
 		/*
+		 * This type's own rank bonus lists (VeteranBonuses=, EliteBonuses=), which replace its
+		 * class's lists from the rules when the rank bonuses are folded in at a scenario start
+		 * (RulesClass::RankBonuses). Not saved: a save carries the folded ability lists.
+		 */
+		AbilityFlagsType VeteranBonuses;
+		AbilityFlagsType EliteBonuses;
+		bool IsVeteranBonusesSet = false;
+		bool IsEliteBonusesSet = false;
+
+		/*
 		 * This is the extra threat an object of this type poses regardless of its weapons. It
 		 * makes a target worth shooting that its firepower alone would not justify.
 		 */

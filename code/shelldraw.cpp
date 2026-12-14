@@ -14,6 +14,8 @@
 #include "_surface.h"
 #include "dsurface.h"
 #include "logocolor.h"
+#include "shellblend.h"
+#include "shellskin.h"
 #include "surface.h"
 #include "win.h"
 
@@ -550,6 +552,7 @@ void Shell_Copy_16(Surface & surface, uint16_t const * source, int sourcewidth, 
 ShellCanvasClass::ShellCanvasClass(void) :
 	Width(0),
 	Height(0),
+	Alpha(false),
 	Pixels(),
 	Bitmap(nullptr),
 	Graphics(nullptr),
@@ -583,22 +586,23 @@ void ShellCanvasClass::Release(void)
 /// Sizes the canvas in device pixels, discarding its contents.
 /// </summary>
 /// <returns>bool; Is the canvas usable?</returns>
-bool ShellCanvasClass::Resize(int width, int height)
+bool ShellCanvasClass::Resize(int width, int height, bool alpha)
 {
 	if (!Shell_Graphics_Startup() || width <= 0 || height <= 0) {
 		return(false);
 	}
 
-	if (width == Width && height == Height && Graphics != nullptr) {
+	if (width == Width && height == Height && alpha == Alpha && Graphics != nullptr) {
 		return(true);
 	}
 
 	Release();
 	Width = width;
 	Height = height;
-	Pixels.assign((size_t)width * height, 0xFF000000u);
+	Alpha = alpha;
+	Pixels.assign((size_t)width * height, alpha ? 0u : 0xFF000000u);
 
-	Bitmap = new Gdiplus::Bitmap(width, height, width * 4, PixelFormat32bppRGB, (BYTE *)Pixels.data());
+	Bitmap = new Gdiplus::Bitmap(width, height, width * 4, alpha ? PixelFormat32bppPARGB : PixelFormat32bppRGB, (BYTE *)Pixels.data());
 	Graphics = new Gdiplus::Graphics(Bitmap);
 	Graphics->SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 	Graphics->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
@@ -665,6 +669,13 @@ void ShellCanvasClass::Clear(unsigned rgb)
 }
 
 
+void ShellCanvasClass::Clear_Transparent(void)
+{
+	Sync();
+	std::fill(Pixels.begin(), Pixels.end(), Alpha ? 0u : 0xFF000000u);
+}
+
+
 /// <summary>
 /// Fills a rectangle by writing the pixels directly. The shell's rectangles are all square to
 /// the screen, and GDI+ smooths every edge of them at a cost that adds up at 4K.
@@ -672,6 +683,7 @@ void ShellCanvasClass::Clear(unsigned rgb)
 void ShellCanvasClass::Fill(float x, float y, float width, float height, unsigned rgb, int alpha)
 {
 	if (Graphics == nullptr || width <= 0.0f || height <= 0.0f || alpha <= 0) return;
+	if (Skin != nullptr) Skin->Map(ShellSkin::FILL, rgb, alpha);
 
 	int left = std::max((int)floorf(OffX + x * Scale + 0.5f), ClipLeft);
 	int top = std::max((int)floorf(OffY + y * Scale + 0.5f), ClipTop);
@@ -693,6 +705,15 @@ void ShellCanvasClass::Fill(float x, float y, float width, float height, unsigne
 	}
 
 	unsigned a = (unsigned)alpha;
+	if (Alpha) {
+		for (int row = top; row < bottom; row++) {
+			uint32_t * target = Pixels.data() + (size_t)row * Width + left;
+			for (int column = left; column < right; column++, target++) {
+				*target = ShellBlend::Over(*target, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, a);
+			}
+		}
+		return;
+	}
 	unsigned keep = 255 - a;
 	unsigned red = ((rgb >> 16) & 0xFF) * a;
 	unsigned green = ((rgb >> 8) & 0xFF) * a;
@@ -713,6 +734,7 @@ void ShellCanvasClass::Fill(float x, float y, float width, float height, unsigne
 void ShellCanvasClass::Frame(float x, float y, float width, float height, float thickness, unsigned rgb, int alpha)
 {
 	if (Graphics == nullptr) return;
+	if (Skin != nullptr) Skin->Map(ShellSkin::STROKE, rgb, alpha);
 	thickness = std::min(thickness, std::min(width, height) / 2.0f);
 	Fill(x, y, width, thickness, rgb, alpha);
 	Fill(x, y + height - thickness, width, thickness, rgb, alpha);
@@ -724,6 +746,7 @@ void ShellCanvasClass::Frame(float x, float y, float width, float height, float 
 void ShellCanvasClass::Line(float x1, float y1, float x2, float y2, float thickness, unsigned rgb, int alpha, bool dashed)
 {
 	if (Graphics == nullptr) return;
+	if (Skin != nullptr) Skin->Map(ShellSkin::STROKE, rgb, alpha);
 
 	DrawTimerType timer(STAT_SHAPES);
 
@@ -750,6 +773,7 @@ void ShellCanvasClass::Line(float x1, float y1, float x2, float y2, float thickn
 void ShellCanvasClass::Polygon(float const * xy, int count, unsigned rgb, int alpha)
 {
 	if (Graphics == nullptr || count < 3) return;
+	if (Skin != nullptr) Skin->Map(ShellSkin::FILL, rgb, alpha);
 	DrawTimerType timer(STAT_SHAPES);
 	Gdiplus::PointF points[32];
 	count = std::min(count, 32);
@@ -764,6 +788,7 @@ void ShellCanvasClass::Polygon(float const * xy, int count, unsigned rgb, int al
 void ShellCanvasClass::Polygon_Any(float const * xy, int count, unsigned rgb, int alpha)
 {
 	if (Graphics == nullptr || count < 3) return;
+	if (Skin != nullptr) Skin->Map(ShellSkin::FILL, rgb, alpha);
 	DrawTimerType timer(STAT_SHAPES);
 	std::vector<Gdiplus::PointF> points(count);
 	for (int index = 0; index < count; index++) {
@@ -777,6 +802,7 @@ void ShellCanvasClass::Polygon_Any(float const * xy, int count, unsigned rgb, in
 void ShellCanvasClass::Polyline(float const * xy, int count, float thickness, unsigned rgb, int alpha, bool closed)
 {
 	if (Graphics == nullptr || count < 2) return;
+	if (Skin != nullptr) Skin->Map(ShellSkin::STROKE, rgb, alpha);
 	DrawTimerType timer(STAT_SHAPES);
 	std::vector<Gdiplus::PointF> points(count);
 	for (int index = 0; index < count; index++) {
@@ -795,6 +821,7 @@ void ShellCanvasClass::Polyline(float const * xy, int count, float thickness, un
 void ShellCanvasClass::Ellipse(float cx, float cy, float rx, float ry, unsigned rgb, int alpha)
 {
 	if (Graphics == nullptr) return;
+	if (Skin != nullptr) Skin->Map(ShellSkin::FILL, rgb, alpha);
 	DrawTimerType timer(STAT_SHAPES);
 	Gdiplus::SolidBrush brush(Make_Color(rgb, alpha));
 	Graphics->FillEllipse(&brush, cx - rx, cy - ry, rx * 2.0f, ry * 2.0f);
@@ -804,6 +831,7 @@ void ShellCanvasClass::Ellipse(float cx, float cy, float rx, float ry, unsigned 
 void ShellCanvasClass::Ellipse_Outline(float cx, float cy, float rx, float ry, float thickness, unsigned rgb, int alpha)
 {
 	if (Graphics == nullptr) return;
+	if (Skin != nullptr) Skin->Map(ShellSkin::STROKE, rgb, alpha);
 	DrawTimerType timer(STAT_SHAPES);
 	Gdiplus::Pen pen(Make_Color(rgb, alpha), thickness);
 	Graphics->DrawEllipse(&pen, cx - rx, cy - ry, rx * 2.0f, ry * 2.0f);
@@ -813,6 +841,7 @@ void ShellCanvasClass::Ellipse_Outline(float cx, float cy, float rx, float ry, f
 void ShellCanvasClass::Arc(float cx, float cy, float rx, float ry, float startdeg, float sweepdeg, float thickness, unsigned rgb, int alpha)
 {
 	if (Graphics == nullptr) return;
+	if (Skin != nullptr) Skin->Map(ShellSkin::STROKE, rgb, alpha);
 	DrawTimerType timer(STAT_SHAPES);
 	Gdiplus::Pen pen(Make_Color(rgb, alpha), thickness);
 	Graphics->DrawArc(&pen, cx - rx, cy - ry, rx * 2.0f, ry * 2.0f, startdeg, sweepdeg);
@@ -822,6 +851,7 @@ void ShellCanvasClass::Arc(float cx, float cy, float rx, float ry, float startde
 void ShellCanvasClass::Pie(float cx, float cy, float rx, float ry, float startdeg, float sweepdeg, unsigned rgb, int alpha)
 {
 	if (Graphics == nullptr) return;
+	if (Skin != nullptr) Skin->Map(ShellSkin::FILL, rgb, alpha);
 	DrawTimerType timer(STAT_SHAPES);
 	Gdiplus::SolidBrush brush(Make_Color(rgb, alpha));
 	Graphics->FillPie(&brush, cx - rx, cy - ry, rx * 2.0f, ry * 2.0f, startdeg, sweepdeg);
@@ -890,6 +920,10 @@ void ShellCanvasClass::Blit_Coverage(uint8_t const * coverage, int width, int he
 			unsigned a = *mask;
 			if (a == 0) continue;
 			if (strength != 255) a = Mul_255(a, strength);
+			if (Alpha) {
+				*target = ShellBlend::Over(*target, red, green, blue, a);
+				continue;
+			}
 			if (a == 255) {
 				*target = 0xFF000000u | (red << 16) | (green << 8) | blue;
 				continue;
@@ -913,6 +947,7 @@ float ShellCanvasClass::Text(float x, float y, char const * text, ShellFontType 
 	ShellAlignType align, float tracking, int alpha)
 {
 	if (Graphics == nullptr || text == nullptr || *text == '\0') return(0.0f);
+	if (Skin != nullptr) Skin->Map(ShellSkin::TEXT, rgb, alpha);
 
 	float width = Measure(text, font, size, tracking);
 	if (align == SHELL_ALIGN_CENTER) {
@@ -1053,7 +1088,12 @@ void ShellCanvasClass::Draw_Pixels(uint32_t const * pixels, int width, int heigh
 			int x1 = std::min(left + devw, ClipRight);
 			int y1 = std::min(top + devh, ClipBottom);
 			for (int row = y0; row < y1; row++) {
-				memcpy(Pixels.data() + (size_t)row * Width + x0, found->Pixels.data() + (size_t)(row - top) * devw + (x0 - left), (size_t)std::max(0, x1 - x0) * sizeof(uint32_t));
+				uint32_t * target = Pixels.data() + (size_t)row * Width + x0;
+				memcpy(target, found->Pixels.data() + (size_t)(row - top) * devw + (x0 - left), (size_t)std::max(0, x1 - x0) * sizeof(uint32_t));
+				if (Alpha) {
+					// The source's top byte is unused in an opaque picture.
+					for (int column = x0; column < x1; column++, target++) *target |= 0xFF000000u;
+				}
 			}
 			return;
 		}
@@ -1149,6 +1189,10 @@ bool ShellCanvasClass::Draw_Image(char const * name, float x, float y, float wid
 			uint32_t pixel = *source;
 			unsigned a = pixel >> 24;
 			if (a == 0) continue;
+			if (Alpha) {
+				*target = ShellBlend::Over_Premultiplied(*target, pixel, strength);
+				continue;
+			}
 			unsigned r = (pixel >> 16) & 0xFF;
 			unsigned g = (pixel >> 8) & 0xFF;
 			unsigned b = pixel & 0xFF;
@@ -1178,6 +1222,14 @@ void ShellCanvasClass::Darken(int alpha)
 {
 	DrawTimerType timer(STAT_DARKEN);
 	Sync();
+
+	if (Alpha) {
+		unsigned veil = (unsigned)std::clamp(alpha, 0, 255);
+		for (uint32_t & pixel : Pixels) {
+			pixel = ShellBlend::Darken(pixel, veil);
+		}
+		return;
+	}
 
 	// Two channels at a time: red and blue share one multiply, green takes another.
 	uint32_t keep = (uint32_t)(255 - std::clamp(alpha, 0, 255)) + 1;
@@ -1229,6 +1281,43 @@ void ShellCanvasClass::Copy_To_Surface(Surface & surface, int x, int y) const
 	}
 	Copy_To_16((uint16_t *)dest, surface.Stride() / 2, surface.Get_Width(), surface.Get_Height(), x, y);
 	surface.Unlock();
+}
+
+
+void ShellCanvasClass::Draw_Premultiplied(uint32_t const * pixels, int width, int height, int x, int y)
+{
+	if (Graphics == nullptr || pixels == nullptr) return;
+	Sync();
+	DrawTimerType timer(STAT_IMAGES);
+	int const x0 = std::max(x, ClipLeft);
+	int const y0 = std::max(y, ClipTop);
+	int const x1 = std::min(x + width, ClipRight);
+	int const y1 = std::min(y + height, ClipBottom);
+	for (int row = y0; row < y1; row++) {
+		uint32_t const * source = pixels + (size_t)(row - y) * width + (x0 - x);
+		uint32_t * target = Pixels.data() + (size_t)row * Width + x0;
+		for (int column = x0; column < x1; column++, source++, target++) {
+			if (*source == 0) continue;
+			if (Alpha) {
+				*target = ShellBlend::Over_Premultiplied(*target, *source);
+			} else {
+				*target = ShellBlend::Over_Premultiplied(*target | 0xFF000000u, *source) | 0xFF000000u;
+			}
+		}
+	}
+}
+
+
+void ShellCanvasClass::Copy_Premultiplied(uint32_t * dest, int deststride, int x, int y, int width, int height) const
+{
+	if (dest == nullptr) return;
+	int x0 = std::max(x, 0);
+	int y0 = std::max(y, 0);
+	int x1 = std::min(x + width, Width);
+	int y1 = std::min(y + height, Height);
+	for (int row = y0; row < y1; row++) {
+		memcpy(dest + (size_t)(row - y) * deststride + (x0 - x), Pixels.data() + (size_t)row * Width + x0, (size_t)std::max(0, x1 - x0) * sizeof(uint32_t));
+	}
 }
 
 

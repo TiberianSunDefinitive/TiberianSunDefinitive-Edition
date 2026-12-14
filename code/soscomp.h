@@ -61,3 +61,19 @@ extern "C" {
 	uint32_t __cdecl sosCODECDecompressData(SosCompressInfo *, uint32_t);
 	uint32_t __cdecl General_sosCODECDecompressData(SosCompressInfo *, uint32_t);
 }
+
+// The largest compressed frame the stream decoder takes; DSAudio::Sample_Copy stops at a larger one.
+inline constexpr uint32_t SOS_LARGEST_FRAME = 2048 + 50;
+
+/// <summary>
+/// Decodes one stream frame the way DSAudio::Sample_Copy does, picking the decoder from the
+/// stream's shape and carrying its state on. A frame whose packed and unpacked sizes are equal is
+/// stored raw and leaves the state alone.
+/// </summary>
+/// <param name="info">Stream state; BitSize and ChannelCount must be set. Source and Dest are overwritten.</param>
+/// <param name="frame">The frame's packed bytes, without its header.</param>
+/// <param name="fsize">Packed size.</param>
+/// <param name="dsize">Unpacked size.</param>
+/// <param name="dest">Where the samples go, dsize bytes; nullptr only advances the state.</param>
+/// <returns>bool; False, with the state untouched, for a frame the stream decoder would refuse.</returns>
+bool sosCODECDecodeFrame(SosCompressInfo * info, void const * frame, uint32_t fsize, uint32_t dsize, void * dest);

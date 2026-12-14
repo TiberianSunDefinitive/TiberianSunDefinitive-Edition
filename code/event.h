@@ -131,6 +131,7 @@ class EventClass
 			DROP_RELAY,			// Private packet followed by one command of the dropped player, sent by a machine that holds it (netpacket.h).
 
 			LIGHT_MODE,			// Set a Light Tower's mode (Data.Stance.Whom, IsOn = the mode; spotlight.h). Refused outside the Definitive rules.
+			UPGRADE_SELL,		// Sell one upgrade off its host and keep the host (Data.UpgradeSell; upgradesell.h). Refused unless [General] UpgradeSell= is on.
 
 			LAST_EVENT,			// one past the last event
 		};
@@ -246,6 +247,13 @@ class EventClass
 				xTargetClass	Whom;
 				unsigned char	IsOn;
 			} Stance;
+
+			// UPGRADE_SELL (upgradesell.h): the host and the heap index of the upgrade type to take off it. The type is sent, not
+			// the slot, so a second order sent before the first runs cannot hit the plug that moved down into the freed slot.
+			struct {
+				xTargetClass	Whom;
+				short			Upgrade;
+			} UpgradeSell;
 
 			/*
 			**	This structure is used for FRAMEINFO, FRAMESYNC, and RESPONSE_TIME

@@ -25,11 +25,13 @@
 #include "ccini.h"
 #include "compositedirty.h"
 #include "dbgprint.h"
+#include "devoptions.h"
 #include "dsurface.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gpucompare.h"
 #include "gpupost.h"
+#include "gpushell.h"
 #include "gpusprite.h"
 #include "gputerrain.h"
 #include "misc.h"
@@ -73,6 +75,8 @@ static VideoScaleInfo _ScaleInfo;
 // the newest content rather than a stale one.
 static bool _FrameIsDirty = false;
 static bool _PlayfieldPresent = false;
+// The last present was the holotable's (Video_Present_Shell): a present that falls due repeats it, not the 16-bit surface.
+static bool _ShellPresent = false;
 static unsigned int _LastPresentTime = 0;
 static unsigned int _PresentInterval = 16;
 
@@ -81,6 +85,7 @@ static unsigned int _PresentInterval = 16;
 static bool _Presenting = false;
 
 static bool _GpuProfilerSetting = false;
+static bool _WorldFilterDebug = false;	// [Debug] WorldFilterDebug: the zoom's world filter paints what it writes magenta.
 static bool _SpawnerProfilerChecked = false;
 static bool _CompareCapturePending = false;
 static int _CompareSimFrame = 0;
@@ -200,10 +205,13 @@ bool Video_Init(NativeWindow const & window, int drawablewidth, int drawableheig
 	_ScaleInfo.DrawableHeight = drawableheight;
 
 	_GpuProfilerSetting = ConfigINI.Get_Bool("Debug", "GpuProfiler", false);
+	_WorldFilterDebug = ConfigINI.Get_Bool("Debug", "WorldFilterDebug", false);
 	int const compare_interval = ConfigINI.Get_Int("Debug", "CompareInterval", 0);
 
 	Backend_Set_Gpu_Profiler(_GpuProfilerSetting);
 	GpuPost_Set_Enabled(true);
+	Backend_Set_Hdr(Options.HdrOutput, Options.HdrPaperWhite, Options.HdrPeakBrightness);
+	Backend_Set_Hdr_Probe_Dump(ConfigINI.Get_Bool("Debug", "HdrProbeDump", false), ConfigINI.Get_Bool("Debug", "HdrFlashShowCopy", false));
 
 	BackendRenderer renderer = (BackendRenderer)Options.Renderer;
 	Backend_Set_Render_Thread(ConfigINI.Get_Bool("Debug", "RenderThread", true));
@@ -337,7 +345,25 @@ void Video_Apply_Display_Options(void)
 	Update_Scale_Info();
 	Win_Cursor_Refresh();
 	Backend_Set_VSync(Options.VSync);
+	Backend_Set_Hdr(Options.HdrOutput, Options.HdrPaperWhite, Options.HdrPeakBrightness);
 	Video_Mark_Dirty();
+}
+
+
+VideoHdrStatus Video_Hdr_Status(void)
+{
+	VideoHdrStatus result;
+	if (!_Initialized) {
+		return(result);
+	}
+	BackendHdrStatus status;
+	Backend_Get_Hdr_Status(&status);
+	result.Active = status.Active;
+	result.Available = status.RendererOk;
+	result.DisplayHdr = status.DisplayHdr;
+	result.SystemWhite = status.SystemWhite;
+	result.DisplayPeak = status.DisplayPeak;
+	return(result);
 }
 
 
@@ -817,6 +843,7 @@ static void Zoom_Send(int mapx)
 	Backend_Set_Tactical_Zoom(_ZoomOn,
 		(float)mapx + _ZoomView[0], _ZoomView[1], _ZoomView[2], _ZoomView[3],
 		mapx + _ZoomFull[0], _ZoomFull[1], _ZoomFull[2], _ZoomFull[3]);
+	Backend_Set_World_Filter(Dev_World_Scaler(), Dev_World_Sharpen(), _WorldFilterDebug);	// Developer page only (devoptions.h).
 	if (!_ZoomOn) {
 		return;
 	}
@@ -859,6 +886,14 @@ void Video_Set_Tactical_Zoom(float shownx, float showny, float shownwidth, float
 }
 
 
+void Video_Set_Tactical_Zoom_Origin(double map_x, double map_y)
+{
+	if (_Initialized) {
+		Backend_Set_World_Filter_Origin(map_x, map_y);
+	}
+}
+
+
 /// <summary>
 /// A new match or a loaded game: no zoom until the camera zoom publishes again, and the
 /// presenter forgets the zoomed frame it keeps behind pop-ups.
@@ -893,6 +928,23 @@ void Video_Set_Cloud_Overlay(int x, int y, int width, int height, float const * 
 		mapx = SidebarSurface->Get_Width();
 	}
 	Backend_Set_Cloud_Overlay(mapx + x, y, width, height, cloud_uv, cloud_strength, dust_uv, dust_strength);
+}
+
+
+/// <summary>
+/// Hands the GPU world view's sky cloud layer a rectangle of the composite surface, placed as the cloud overlay's is.
+/// </summary>
+void Video_Set_Sky_Clouds(int x, int y, int width, int height, float const * uv, float alpha, float const * rgb)
+{
+	if (!_Initialized) {
+		return;
+	}
+
+	int mapx = 0;
+	if (!Options.IsSidebarOnRight && !Debug_Map && SidebarSurface != NULL) {
+		mapx = SidebarSurface->Get_Width();
+	}
+	Backend_Set_Sky_Clouds(mapx + x, y, width, height, uv, alpha, rgb);
 }
 
 
@@ -975,6 +1027,24 @@ void Video_Update_Shroud_Mask(int x, int y, int width, int height, unsigned int 
 		return;
 	}
 	Backend_Update_Shroud_Mask(x, y, width, height, texels, pitch);
+}
+
+
+int Video_Set_Shroud_Wide_Size(int width, int height)
+{
+	if (!_Initialized) {
+		return(0);
+	}
+	return(Backend_Set_Shroud_Wide_Size(width, height));
+}
+
+
+void Video_Update_Shroud_Wide(int x, int y, int width, int height, unsigned short const * texels, int pitch)
+{
+	if (!_Initialized) {
+		return;
+	}
+	Backend_Update_Shroud_Wide(x, y, width, height, texels, pitch);
 }
 
 
@@ -1168,6 +1238,7 @@ void Video_Present(void)
 	if (!_Initialized || _Presenting || VisibleSurface == NULL) {
 		return;
 	}
+	_ShellPresent = false;
 
 	DSurface * surface = (DSurface *)VisibleSurface;
 	void * pixels = surface->Get_Buffer();
@@ -1208,6 +1279,56 @@ void Video_Present(void)
 }
 
 
+bool Video_Shell_Presenting(void)
+{
+	return(_ShellPresent);
+}
+
+
+void Video_Shell_Stop(void)
+{
+	_ShellPresent = false;
+}
+
+
+bool Video_Shell_Available(void)
+{
+	// The holotable pass draws into the scene target: without one the menu stays flat.
+	return(_Initialized && GpuShell_Ready() && Backend_Scene_Target_Ready());
+}
+
+
+bool Video_Present_Shell(void)
+{
+	if (!_Initialized || _Presenting || !GpuShell_Ready() || !Backend_Scene_Target_Ready()) {
+		return(false);
+	}
+
+	Maybe_Enable_Benchmark_Profiler();
+	_Presenting = true;
+	Update_Overlay_Exclusions();
+	Ui_Send_Mask(0, false);
+	Backend_Set_Tactical_Zoom(false, 0, 0, 0, 0, 0, 0, 0, 0);
+	BStart(BENCH_PRESENT_SUBMIT);
+	_ShellPresent = true;
+	GpuShell_Arm(true);
+	Backend_Submit_Present(_ScaleInfo.DestX, _ScaleInfo.DestY, _ScaleInfo.DestWidth, _ScaleInfo.DestHeight, Backend_Scale_Mode());
+	GpuShell_Arm(false);
+	BEnd(BENCH_PRESENT_SUBMIT);
+	_Presenting = false;
+
+	_PlayfieldPresent = false;
+	_FrameIsDirty = false;
+	CompositeDirty_Reset();
+	bool const recovered = Backend_Take_Device_Recovered();
+	if (recovered) {
+		Video_Mark_Dirty();
+	}
+	_LastPresentTime = timeGetTime();
+	return(recovered);
+}
+
+
 /// <summary>
 /// Puts the composite playfield and the sidebar on the screen without copying them into the
 /// visible surface first. Used when the view is not shaken or zoomed.
@@ -1217,6 +1338,7 @@ void Video_Present_Playfield(void)
 	if (!_Initialized || _Presenting || CompositeSurface == NULL) {
 		return;
 	}
+	_ShellPresent = false;
 
 	/*
 	 * GPU world view: a present that comes while a frame is being recorded (from a message pump
@@ -1322,7 +1444,8 @@ static bool Every_Frame_Presented(void)
 static void Present_Current_If_Due(bool require_dirty, unsigned int interval_ms)
 {
 	bool const screenshot_pending = Backend_Has_Pending_Screenshots();
-	if (require_dirty && !_FrameIsDirty && !screenshot_pending) {
+	// The holotable's exit fade runs over the 16-bit screen after it: those frames are due as well.
+	if (require_dirty && !_FrameIsDirty && !screenshot_pending && !GpuShell_Fading()) {
 		return;
 	}
 
@@ -1331,7 +1454,9 @@ static void Present_Current_If_Due(bool require_dirty, unsigned int interval_ms)
 		return;
 	}
 
-	if (_PlayfieldPresent && !_ZoomPopup && _dialog_count <= 0) {
+	if (_ShellPresent) {
+		Video_Present_Shell();
+	} else if (_PlayfieldPresent && !_ZoomPopup && _dialog_count <= 0) {
 		Video_Present_Playfield();
 	} else {
 		Video_Present();

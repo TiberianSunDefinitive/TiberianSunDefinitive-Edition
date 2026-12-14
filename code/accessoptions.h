@@ -68,10 +68,11 @@ struct AccessOptionsType
 
 	// Vision and HUD.
 	int HealthBars = ACCESS_BARS_DEFAULT;
-	bool HudFactionColour = false;		// The HUD accent is the side's amber or red, not the house colour.
+	bool HudHouseColour = false;		// HUD colours: the accent is the house colour; off (the default), the HUD follows the side's scheme.
 	bool HudGridKeys = true;			// The build grid shows its keys.
-	int HudClock = 0;					// What the HUD clock shows: a ClockFace::Mode (clockface.h), 0 the match timer, 1 the in-world time of day.
+	int HudClock = 0;					// Kept for older builds: the HUD head now shows the match timer and the game clock together.
 	bool HouseLogos = true;				// The GDI and Nod emblems in matches take the player's house colour.
+	int HudPopupBackground = 75;		// Plate opacity behind HUD popups (chat, superweapon watch): 0, 25, 50, 75 or 100.
 
 	// Captions. The look is shared by the cutscene and the announcer captions (captions.cpp).
 	bool CutsceneCaptions = true;

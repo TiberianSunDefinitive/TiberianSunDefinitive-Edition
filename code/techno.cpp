@@ -129,6 +129,8 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "always.h"
+#include "aiattackctl.h"
+#include "aidefend.h"
 #include "aidefence.h"
 #include "aifix.h"
 #include "ailog.h"
@@ -190,6 +192,7 @@
 #include "stance.h"
 #include "tertiary.h"
 #include "horde.h"
+#include "lifeformthreat.h"
 #include "gpupost.h"
 #include "gpusprite.h"
 #include "gpuvoxel.h"
@@ -247,6 +250,7 @@
 #include "unit.h"
 #include "unitchatter.h"
 #include "unittype.h"
+#include "veteranlogic.h"
 #include "vanim.h"
 #include "vein.h"
 #include "video.h"
@@ -266,6 +270,7 @@
 #include "zonemode.h"
 #include "unitindlogic.h"
 #include "turretsink.h"
+#include "hitsparks.h"
 
 #include <algorithm>
 #include <intrin.h>
@@ -950,6 +955,8 @@ void TechnoClass::Init(void)
 /// </summary>
 TechnoClass::~TechnoClass(void)
 {
+	AIVision::Forget_Object(this);
+	AIDefend::Forget(this);
 	House=0;
 	Technos.Delete(this);
 	SimCache::On_Techno_Destroyed(this);
@@ -1257,11 +1264,12 @@ RadioMessageType TechnoClass::Receive_Message(RadioClass * from, RadioMessageTyp
 
 			/*
 			**	If it's a mine layer, re-arm him if he's empty. This always takes precedence
-			**	over repair, since this operation is free.
+			**	over repair, since this operation is free. If it is still damaged, stay in
+			**	repair so hull restoration follows rearming.
 			*/
-			if (TClass->IsManualReload && ((UnitClass *)this)->Ammo < ((UnitClass *)this)->Class->MaxAmmo) {
-				((UnitClass *)this)->Ammo = ((UnitClass *)this)->Class->MaxAmmo;
-				return(RADIO_NEGATIVE);
+			if (TClass->IsManualReload && TClass->MaxAmmo > 0 && Ammo < TClass->MaxAmmo) {
+				Ammo = TClass->MaxAmmo;
+				return(HealthRatio < Rule->ConditionGreen ? RADIO_ROGER : RADIO_ALL_DONE);
 			}
 
 			/*
@@ -2276,6 +2284,24 @@ static bool Prone_Hold_Hides(TechnoClass const * scanner, TechnoClass const * ob
 }
 
 
+// Is `object` an armed Tiberium lifeform that a human player's units fight even though the player lists its owner as an
+// ally or its owner is a passive house (lifeformthreat.h)?
+static bool Hostile_Lifeform_To(HouseClass const * house, TechnoClass const * object)
+{
+	if (house == NULL || object == NULL || object->House == NULL || !house->Is_Human_Player()) {
+		return(false);
+	}
+	bool lifeform = false;
+	if (object->RTTI == RTTI_UNIT) {
+		UnitTypeClass const * type = ((UnitClass const *)object)->Class;
+		lifeform = type->IsSmallVisceroid || type->IsLargeVisceroid || type->IsJellyfish;
+	} else if (object->RTTI == RTTI_INFANTRY) {
+		lifeform = ((InfantryClass const *)object)->Class->IsDoggie;
+	}
+	return(LifeformThreat::Is_Hostile(lifeform, object->Is_Weapon_Equipped() && object->Combat_Damage() > 0, object->House->Is_Ally(house)));
+}
+
+
 /***********************************************************************************************
  * TechnoClass::Evaluate_Object -- Determines score value of specified object.                 *
  *                                                                                             *
@@ -2426,12 +2452,14 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 	**	object is a friend.  Unless we're a medic, of course.  But then,
 	**	only consider it a target if it's injured.
 	*/
+	bool const hostile_lifeform = Hostile_Lifeform_To(House, object);
+	bool const ally = LifeformThreat::Counts_As_Ally(House->Is_Ally(object), hostile_lifeform);
 	bool const tiberium_heal = Is_Tiberium_Healer() && object->Is_Tiberium_Friendly();
-	if (tiberium_heal && !House->Is_Ally(object)) {
+	if (tiberium_heal && !ally) {
 		BEnd(BENCH_EVAL_OBJECT);
 		return(false);
 	}
-	if ((RTTI != RTTI_INFANTRY || !((InfantryClass *)this)->IsBerzerk) && House->Is_Ally(object)) {
+	if ((RTTI != RTTI_INFANTRY || !((InfantryClass *)this)->IsBerzerk) && ally) {
 		if (Combat_Damage() < 0 || engineer || tiberium_heal) {
 			if (object->HealthRatio == Rule->ConditionGreen) {
 				BEnd(BENCH_EVAL_OBJECT);
@@ -2516,7 +2544,7 @@ bool TechnoClass::Evaluate_Object(ThreatType method, int mask, int range, Techno
 		return(false);		// Mask failure.
 	}
 
-	if (Session.Type != GAME_NORMAL && object->House->Class->IsMultiplayPassive) {
+	if (LifeformThreat::Passive_Owner_Skipped(object->House->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL, hostile_lifeform)) {
 		BEnd(BENCH_EVAL_OBJECT);
 		return(false);
 	}
@@ -2805,12 +2833,13 @@ bool TechnoClass::Evaluate_Cell(ThreatType method, int mask, Cell const & cell, 
 
 			// A soldier the scan cannot notice must not stand in for the others in its cell.
 			if (tech && !Prone_Hold_Hides(this, tech, range)) {
+				bool const ally = LifeformThreat::Counts_As_Ally(House->Is_Ally(tech), Hostile_Lifeform_To(House, tech));
 				if (Combat_Damage() < 0) {
-					if (tech->HealthRatio < Rule->ConditionGreen && House->Is_Ally(tech)) break;
+					if (tech->HealthRatio < Rule->ConditionGreen && ally) break;
 				} else if (Is_Tiberium_Healer() && tech->Is_Tiberium_Friendly()) {
-					if (tech->HealthRatio < Rule->ConditionGreen && House->Is_Ally(tech)) break;
+					if (tech->HealthRatio < Rule->ConditionGreen && ally) break;
 				} else {
-					if (!House->Is_Ally(tech)
+					if (!ally
 						|| (RTTI == RTTI_INFANTRY
 							&& (((InfantryClass*)this)->IsBerzerk
 							|| (((InfantryClass*)this)->Class->IsEngineer
@@ -4579,7 +4608,7 @@ int TechnoClass::Rearm_Delay(int which) const
 		}
 
 		if (Has_Ability(ABILITY_ROF)) {
-			delay = (1.0 / (Rule->VeteranROF + 1.0)) * delay;
+			delay = VeteranLogic::Rof_Delay(delay, Rule->VeteranROF);
 		}
 		return(delay);
 	}
@@ -4786,7 +4815,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 	if (firepower > 0) {
 		firepower = (int)(House->FirepowerBias * FirepowerBias * weapon->Attack);
 		if (Has_Ability(ABILITY_FIREPOWER)) {
-			firepower = (int)((Rule->VeteranCombat + 1.0) * firepower);
+			firepower = VeteranLogic::Firepower(firepower, Rule->VeteranCombat);
 		}
 
 		/*
@@ -5303,7 +5332,10 @@ ActionType TechnoClass::What_Action(ObjectClass const * object, bool disallow_fo
 		*/
 		TechnoTypeClass const * ttype = TClass;
 		bool stealthed_from_house = object->Is_Techno() && ((TechnoClass const *)object)->Visual_Character(true, House) == VISUAL_HIDDEN;
-		if (object->Not_Underground() && !stealthed_from_house && House->Is_Player_Control() && (ctrldown || !House->Is_Ally(object)) && (ctrldown || object->Class_Of()->IsLegalTarget || SuperClass::Is_Borrowed_Dropship(object) || (Rule->IsTreeTarget && object->RTTI == RTTI_TERRAIN))) {
+		bool const hostile_lifeform = object->Is_Techno() && Hostile_Lifeform_To(House, (TechnoClass const *)object);
+		HouseClass const * object_house = object->Owner_HouseClass();
+		bool const passive_owner = object_house != NULL && object_house->Class != NULL && object_house->Class->IsMultiplayPassive;
+		if (object->Not_Underground() && !stealthed_from_house && House->Is_Player_Control() && (ctrldown || !LifeformThreat::Counts_As_Neutral(House->Is_Ally(object), passive_owner, Session.Type == GAME_NORMAL, hostile_lifeform)) && (ctrldown || object->Class_Of()->IsLegalTarget || SuperClass::Is_Borrowed_Dropship(object) || (Rule->IsTreeTarget && object->RTTI == RTTI_TERRAIN))) {
 
 			if (Is_Weapon_Equipped() ||
 					(RTTI == RTTI_INFANTRY &&
@@ -5391,7 +5423,7 @@ ActionType TechnoClass::What_Action(Cell const & cell, bool check_fog, bool disa
 				if (fogged->CanDraw) {
 					if (fogged->RTTI == RTTI_OVERLAY) {
 						overlay = fogged->Overlay;
-					} else if (fogged->RTTI == RTTI_BUILDING && (fogged->House == NULL || !PlayerPtr->Is_Ally(fogged->House)) && (fogged->Get_Head_Record_Object_Type() == NULL || fogged->Get_Head_Record_Object_Type()->IsLegalTarget)) {
+					} else if (fogged->RTTI == RTTI_BUILDING && (fogged->House == NULL || !LifeformThreat::Counts_As_Neutral(PlayerPtr->Is_Ally(fogged->House), fogged->House->Class != NULL && fogged->House->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL, false)) && (fogged->Get_Head_Record_Object_Type() == NULL || fogged->Get_Head_Record_Object_Type()->IsLegalTarget)) {
 						legal = true;
 					}
 				}
@@ -5439,7 +5471,7 @@ ActionType TechnoClass::What_Action(Cell const & cell, bool check_fog, bool disa
 
 		if (ctrldown || (optr != NULL && optr->IsLegalTarget) || destroyable || legal) {
 			WarheadTypeClass const * warhead = Get_Class_Weapon_Data(0)->Weapon->WarheadPtr;
-			bool isally = (cellptr->Owner != HOUSE_NONE) && !Houses[cellptr->Owner]->Is_Ally(House);
+			bool isally = (cellptr->Owner != HOUSE_NONE) && !LifeformThreat::Counts_As_Neutral(Houses[cellptr->Owner]->Is_Ally(House), Houses[cellptr->Owner]->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL, false);
 
 			VeinholeMonsterClass * monster = VeinholeMonsterClass::Get_Monster_At(cell);
 			bool isvein = (monster != NULL && !monster->IsDead && monster->Strength > 0);
@@ -5846,6 +5878,7 @@ bool TechnoClass::Captured(HouseClass * newowner)
 		**	Record this as a kill.
 		*/
 		if (!swap) {
+			AI_Log_Capture(this);	// Log only ([Benchmark] AIWatch): the LOST line says "captured" (ailog.h).
 			Record_The_Kill(NULL);
 		}
 
@@ -6031,7 +6064,7 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		damage = (int)(1.0 / (House->ArmorBias * ArmorBias) * (double)damage);
 
 		if (Has_Ability(ABILITY_STRONGER)) {
-			damage = (int)(1.0 / (Rule->VeteranArmor + 1.0) * (double)damage);
+			damage = VeteranLogic::Armor_Damage(damage, Rule->VeteranArmor);
 		}
 
 		if (damage < 1) {
@@ -6091,7 +6124,9 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		House->Add_Anger(anger, source->House);
 		GameModes::Share_Anger(House, anger, source->House);
 		if (damage > 0) {
+			AIDefend::Note_Shot(source, House);	// Was the shooter seen before this hit marks it? (aidefend.h)
 			AIVision::Note_Attacker(source, House);
+			AI_Log_Hit(this, source);	// Log only ([Benchmark] AIWatch): first hits and harassment spans (ailog.h).
 		}
 	}
 
@@ -6580,6 +6615,9 @@ void TechnoClass::Record_The_Kill(TechnoClass * source)
 	**	Since we lost an object, we lose the associated points as well.
 	*/
 	//House->PointTotal -= points;
+
+	AIAttackControl::Note_Kill(this, source);	// The value a "new" computer's team destroyed or lost (stage 3, aiattackctl.h).
+	AI_Log_Loss(this, source);	// Log only ([Benchmark] AIWatch): one LOST line per object a computer house loses (ailog.h).
 }
 
 
@@ -8550,6 +8588,20 @@ void TechnoClass::Base_Is_Attacked(TechnoClass const * enemy)
 		return;
 	}
 
+	// A "new" computer answers attacks on its base as one incident (aidefend.h); units outside the base and
+	// aircraft still get the answer below.
+	if (RTTI == RTTI_BUILDING && !air && AIFix::New_Defence(House) && AIDefend::Base_Attacked((BuildingClass *)this, enemy)) {
+		return;
+	}
+	// Its harvesters flee and draw a small escort instead (UnitClass::Take_Damage, AIDefend::Harvester_Hit).
+	if (!air && AIDefend::Harvester_Answers(this)) {
+		return;
+	}
+	// Hits on its other units within the base go into the incident too; while one is open, nothing below runs.
+	if (RTTI != RTTI_BUILDING && Is_Foot() && AIFix::New_Defence(House) && AIDefend::Unit_Attacked((FootClass *)this, enemy)) {
+		return;
+	}
+
 	/*
 	**	If the threat has already been dealt with then we don't need to do
 	**	any work. Check for that here.
@@ -8562,7 +8614,9 @@ void TechnoClass::Base_Is_Attacked(TechnoClass const * enemy)
 	**	We will need units to defend our base.  We need to suspend teams until
 	**	the situation has been dealt with.
 	*/
-	TeamClass::Suspend_Teams(Rule->SuspendPriority, House);
+	// A "new" computer keeps its teams on their way to an attack and never drafts its hunters (aidefend.h).
+	bool const exempt = AIFix::New_Defence(House);
+	TeamClass::Suspend_Teams(Rule->SuspendPriority, House, exempt);
 
 	/*
 	**	Loop through the infantry looking for those who are capable of going
@@ -8583,6 +8637,7 @@ void TechnoClass::Base_Is_Attacked(TechnoClass const * enemy)
 
 			if (!infantry->IsTeamRecruitable || !infantry->Is_Weapon_Equipped() || !infantry->IsAutocreateRecruitable ||
 					(!infantry->Current_Mission_Control().IsRecruitable && Session.Type == GAME_NORMAL)) continue;
+			if (exempt && infantry->Mission == MISSION_HUNT) continue;
 
 			/*
 			**	Don't allow a response if it doesn't have a weapon that will affect the
@@ -8675,6 +8730,7 @@ void TechnoClass::Base_Is_Attacked(TechnoClass const * enemy)
 
 			if (!unit->IsTeamRecruitable || !unit->Is_Weapon_Equipped() || !unit->IsAutocreateRecruitable ||
 					(!unit->Current_Mission_Control().IsRecruitable && Session.Type == GAME_NORMAL)) continue;
+			if (exempt && unit->Mission == MISSION_HUNT) continue;
 
 			/*
 			**	Don't allow a response if it doesn't have a weapon that will affect the
@@ -8802,6 +8858,14 @@ void TechnoClass::Base_Is_Attacked(TechnoClass const * enemy)
 			AI_Log(House, "base defence: %d of %d able sent at %s%s, %d cells away", sent, able,
 				enemy->TClass->Name(), air ? " (aircraft)" : "", Distance(enemy) / CELL_LEPTON);
 		}
+	} else if (sent > 0) {
+		// Output only: the calls that fell short of the wanted strength, which set no pause and so repeat.
+		AI_Log(House, "base defence: %d of %d able sent at %s%s, %d cells away, short of the wanted strength", sent, able,
+			enemy->TClass->Name(), air ? " (aircraft)" : "", Distance(enemy) / CELL_LEPTON);
+	} else if (exempt) {
+		// Output only: a "new" computer logs every call, also one that sends nobody.
+		AI_Log(House, "base defence: 0 of %d able sent at %s%s, %d cells away", able, enemy->TClass->Name(), air ? " (aircraft)" : "",
+			Distance(enemy) / CELL_LEPTON);
 	}
 }
 
@@ -8864,7 +8928,7 @@ bool TechnoClass::Is_Allowed_To_Retaliate(TechnoClass const * source, WarheadTyp
 	**	If the source of the damage is an ally, then retaliation shouldn't
 	**	occur either.
 	*/
-	if (House->Is_Ally(source)) return(false);
+	if (LifeformThreat::Counts_As_Ally(House->Is_Ally(source), Hostile_Lifeform_To(House, source))) return(false);
 
 	/*
 	**	Only objects that have a damaging weapon are allowed to retaliate.
@@ -9488,7 +9552,7 @@ void TechnoClass::Tertiary_AI(void)
 	if (TertiaryTarget != NULL) {
 		TechnoClass const * target = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)TertiaryTarget);
 		bool const alive = target != NULL && target->IsActive && !target->IsInLimbo && target->Strength > 0;
-		bool const ally = alive && House->Is_Ally(target);
+		bool const ally = alive && LifeformThreat::Counts_As_Ally(House->Is_Ally(target), Hostile_Lifeform_To(House, target));
 		bool const hidden = alive && target->Visual_Character(true, House) == VISUAL_HIDDEN
 			&& !Map[target->Center_Coord()].Is_Sensed(House->HeapID) && target->House != House;
 		bool const in_range = alive && In_Range(TertiaryTarget, TertiaryWeapon::Slot);
@@ -9983,10 +10047,9 @@ BuildingClass * TechnoClass::Find_Docking_Bay(BuildingTypeClass const * b, bool 
 
 	/*
 	**	First check to see if there are ANY buildings of the specified
-	**	type in this house's inventory. If not, then don't bother to scan
-	**	for one.
+	**	type in this house's inventory (or skip when allied bays are allowed).
 	*/
-	if (House->BQuantity.Value(b->HeapID) != 0) {
+	if (friendly || House->BQuantity.Value(b->HeapID) != 0) {
 		long long bestval = -1;
 
 		/*
@@ -10219,7 +10282,7 @@ int TechnoClass::Look_Range(void) const
 	int sight_increase = 10 * (Get_Coord().Z / Rule->LeptonsPerSightIncrease);
 	int sight_range = TClass->SightRange * (sight_increase * 0.01 + 1.0);
 	if (Has_Ability(ABILITY_SIGHT) && Rule->VeteranSight != 0.0) {
-		sight_range *= Rule->VeteranSight + 1;
+		sight_range = VeteranLogic::Sight_Range(sight_range, Rule->VeteranSight);
 	}
 	return(IonStormClass::Sim_Sight_Range(std::min(sight_range, 10)));
 }
@@ -10356,7 +10419,7 @@ void TechnoClass::Look(bool incremental, bool dontmap)
 
 		int sight_range = TClass->SightRange * (SightIncrease * 0.01 + 1.0);
 		if (Has_Ability(ABILITY_SIGHT) && Rule->VeteranSight != 0.0) {
-			sight_range *= Rule->VeteranSight + 1;
+			sight_range = VeteranLogic::Sight_Range(sight_range, Rule->VeteranSight);
 		}
 
 		/*
@@ -10689,6 +10752,11 @@ void TechnoClass::Serialize(SaveStreamClass & stream)
 		TertiaryTarget = NULL;
 		TertiaryScan = 0;
 	}
+	if (stream.Version() >= SaveStamps::Voice_Seed) {
+		stream.Serialize(VoiceSeed);
+	} else if (stream.Is_Loading()) {
+		VoiceSeed = -1;
+	}
 	// ActionLineTimer -- static, shared by every object rather than owned by one.
 	// ActionLines
 	// TalkBubbleType
@@ -10861,6 +10929,14 @@ Coord TechnoClass::Railgun_Beam_Damage(Coord & coord, AbstractClass *abstract, W
 	Vector3 delta = end - start;
 	DynamicVectorClass<ObjectClass *> targets;
 
+	/*
+	 * Only ground that rises above both ends of the shot can stop the beam. A straight line from a
+	 * shooter on a cliff to a target below dips under the plateau it is fired across, and a shot up
+	 * a slope grazes the rise in front of the target; neither is in the way of a beam fired over the
+	 * edge, so those shots used to stop short and hit nothing. Half a level absorbs slope rounding.
+	 */
+	int const block_height = std::max(Map.Get_Height_GL(coord), Map.Get_Height_GL(center)) + LEVEL_LEPTON_H / 2;
+
 	for (int i = 0; i < RAILGUN_STEPS; i++) {
 		final_impact = Lerp(coord, center, i * (1.0f / (RAILGUN_STEPS - 1)));
 
@@ -10905,7 +10981,8 @@ Coord TechnoClass::Railgun_Beam_Damage(Coord & coord, AbstractClass *abstract, W
 			}
 
 			/// We hit a cell higher than the impact point, halt gathering targets.
-			if (Map.Get_Height_GL(final_impact) > final_impact.Z) {
+			int const ground = Map.Get_Height_GL(final_impact);
+			if (ground > final_impact.Z && ground > block_height) {
 				/// If the impact was a cell and contains a collapseable cliff, try to collapse it.
 				if (Map[final_impact].Is_Tile_Destroyable_Cliff()) {
 					if (Percent_Chance(Rule->CollapseChance)) {
@@ -10934,9 +11011,10 @@ Coord TechnoClass::Railgun_Beam_Damage(Coord & coord, AbstractClass *abstract, W
 		if (damage > 0) {
 			damage = (int)(House->FirepowerBias * FirepowerBias * damage);
 			if (Has_Ability(ABILITY_FIREPOWER)) {
-				damage = (int)((Rule->VeteranCombat + 1.0) * damage);
+				damage = VeteranLogic::Firepower(damage, Rule->VeteranCombat);
 			}
 		}
+		HitSparks::Struck_Direct(*targets[j], coord, weapon, weapon->WarheadPtr);	// Render-only.
 		targets[j]->Take_Damage(damage, 0, weapon->WarheadPtr, this);
 	}
 
@@ -11080,16 +11158,8 @@ double TechnoClass::Target_Threat(TechnoClass * target, Coord const & firing_coo
 /// <returns>True if the unit's veterancy grants the ability, false otherwise.</returns>
 bool TechnoClass::Has_Ability(AbilityType ability) const
 {
-	if (Veterancy.Is_Veteran() || Veterancy.Is_Elite()) {
-		TechnoTypeClass const * ttype = TClass;
-		if (Veterancy.Is_Veteran() && ttype->VeteranAbilities[ability]) {
-			return(true);
-		}
-		if (Veterancy.Is_Elite() && (ttype->VeteranAbilities[ability] || ttype->EliteAbilities[ability])) {
-			return(true);
-		}
-	}
-	return(false);
+	TechnoTypeClass const * ttype = TClass;
+	return(VeteranLogic::Rank_Has(Veterancy.Is_Veteran(), Veterancy.Is_Elite(), ttype->VeteranAbilities[ability], ttype->EliteAbilities[ability]));
 }
 
 
@@ -11327,9 +11397,20 @@ bool TechnoClass::Enter_Object_Nearby(void)
 		if (NearbyObject->IsActive) {
 			TechnoClass * techno = NearbyObject->As_TechnoClass();
 			if (techno != NULL) {
+				if (techno->RTTI == RTTI_BUILDING && (!techno->IsActive || techno->IsInLimbo || techno->Get_Mission() == MISSION_DECONSTRUCTION)) {
+					NearbyObject = NULL;
+					return(false);
+				}
 				// Vehicles waiting at a service depot take the pad in line order (unit.h).
 				if (RTTI == RTTI_UNIT && techno->RTTI == RTTI_BUILDING && ((BuildingClass const *)techno)->Class->IsCanUnitRepair
 					&& !((UnitClass const *)this)->Depot_Has_Turn((BuildingClass const *)techno)) {
+					return(false);
+				}
+				// Hold the queue position without grabbing radio if the depot/pad is offline, stunned, or busy.
+				if (techno->RTTI == RTTI_BUILDING && Transmit_Message(RADIO_CAN_LOAD, techno) != RADIO_ROGER) {
+					if (RTTI == RTTI_AIRCRAFT && ((BuildingClass *)techno)->Class->IsCanUnitReload && !((BuildingClass *)techno)->Class->IsCanUnitRepair) {
+						Transmit_Message(RADIO_DOCKING, techno);
+					}
 					return(false);
 				}
 				if (Transmit_Message(RADIO_HELLO, techno) == RADIO_ROGER) {

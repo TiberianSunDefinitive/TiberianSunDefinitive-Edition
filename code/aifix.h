@@ -2,6 +2,8 @@
 
 #include "gamemode.h"
 
+class HouseClass;
+
 // Switches for the Definitive computer-player fixes; modernization/docs/ai_review.md section 5 owns the list.
 namespace AIFix
 {
@@ -25,6 +27,8 @@ namespace AIFix
 	inline bool Super_Weapons_Need_Vision(void) { return(Active()); }
 	inline bool Building_Picks_Need_Vision(void) { return(Active()); }
 	inline bool Attack_Teams_Scout_First(void) { return(Active()); }
+	// A scout goes to the enemy start positions it has not seen before any other ground.
+	inline bool Scout_Enemy_Starts_First(void) { return(Active()); }
 
 	// Defence, retaliation and learning fixes (lane D, b54-ai-defence).
 	inline bool Retaliation_Reach(void) { return(Active()); }
@@ -48,4 +52,28 @@ namespace AIFix
 
 	// Every ruleset: only a mode that bars structures (Megawealth) reaches it, and without it no house there can build a War Factory or Radar.
 	inline bool Barred_Prerequisites_Met(void) { return(true); }
+
+	// The computer-player overhaul runs only for houses whose seat is "new" (aiseat.h, HouseClass::AISeat); each
+	// query also honours its feature's rules key (RulesClass::AIOverhaul). Defined in aiseat.cpp.
+	// The search of stage 1a: off in the campaign, Sole Survivor, Disc Arena, Orbital Drop and for the horde.
+	bool New_Search(HouseClass const * house);
+	// The defence of stage 2: off in the campaign and for the horde; on for the computer allies in Horde Defence.
+	bool New_Defence(HouseClass const * house);
+	// The bigger and sooner attacks of stage 3 (aiattack.h): off in the campaign and in the modes the search is off in.
+	bool New_Attack(HouseClass const * house);
+	// The waves that gather and fight of stage 4 (aiarmy.h): where stage 3 runs, and its own rules key.
+	bool New_Army(HouseClass const * house);
+	// learn-2431: learning within a match of stage 6 (ailearn.h): where stage 3 runs, and its own rules key.
+	bool New_Learn(HouseClass const * house);
+	// styles-2432: the style and level tables of stage 7 as rules data (aistyles.h): every new computer, and the rules
+	// key AINewStyles=.
+	bool New_Styles(HouseClass const * house);
+	// --- tactics-2441 ---
+	bool New_Powers(HouseClass const * house);
+	bool New_Retreat(HouseClass const * house);
+	bool New_Faction_Tools(HouseClass const * house);
+	// --- tactics-2441 ---
+	// The seat value for a computer house made now, or for a house a computer takes over; forced is a harness force
+	// (AISeat::FORCE_NONE for none).
+	int Initial_Seat(int forced);
 }

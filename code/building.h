@@ -433,6 +433,9 @@ class BuildingClass : public TechnoClass
 		bool Is_Upgrade_Powered_On(void) const;
 		bool Is_Weapon_Powered_On(int which=0) const;
 		bool Has_Powered_Or_Draining_Upgrade(void) const;
+		bool Supplies_Power(void) const;
+		bool Owner_May_Toggle_Power(void) const;
+		bool Offers_Power_Button(void) const;
 		bool Powered_Anims_Held(void) const;
 		static bool Is_Ambient_Anim_Slot(int slot);
 		bool Ambient_Anims_Held(int slot) const;
@@ -559,8 +562,8 @@ class BuildingClass : public TechnoClass
 		virtual void Do_Destruction(TechnoClass * last_contact, TechnoClass * source, bool forced, Cell const * offset);
 		virtual bool Toggle_Primary(void);
 		virtual unsigned entry_380(void); /// Returns 0. A reserved vtable slot that nothing implements.
-		void Turn_On(void);
-		void Turn_Off(void);
+		void Turn_On(bool by_owner = false);
+		void Turn_Off(bool by_owner = false);
 		void Power_On(void);
 		void Power_Off(void);
 		bool Open_Gate(void);

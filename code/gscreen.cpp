@@ -45,6 +45,7 @@
 #include "always.h"
 
 #include "gscreen.h"
+#include "aimemory.h"
 #include "frameprof.h"
 
 #include "accessoptions.h"
@@ -381,10 +382,12 @@ static void Log_Frame_Checksum(Surface & surface)
 	sim = sim * 31u + static_cast<unsigned>(generator());
 
 	// The parts of the game value are for telling where two copies' render-time values differ; they are not compared.
-	char parts[160];
+	char parts[256];
 	Queue_Game_CRC_Parts(parts, sizeof(parts));
-	DebugString("FCRC frame=%u crc=%08x sim=%08x objs=%d game=%08x %s\n", static_cast<unsigned>(Frame),
-		static_cast<unsigned>(hash ^ (hash >> 32)), sim, Logic.Count(), Queue_Game_CRC_Snapshot(), parts);
+	unsigned const game = Queue_Game_CRC_Snapshot();
+	// ai= is the computer houses' memory digest, which game= includes (aimemory.h).
+	DebugString("FCRC frame=%u crc=%08x sim=%08x objs=%d game=%08x %s ai=%08x\n", static_cast<unsigned>(Frame),
+		static_cast<unsigned>(hash ^ (hash >> 32)), sim, Logic.Count(), game, parts, AIMemory::Last_Digest());
 
 	// Once a run: the tile, height and land type of every cell, so two builds or data sets can be shown to give each cell the same tile.
 	if (Frame == 50) {

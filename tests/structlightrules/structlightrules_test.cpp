@@ -63,6 +63,11 @@ int main(void)
 		&& Structure_Anim_Has_No_Ground_Light("NTWEAP_A") && Structure_Anim_Has_No_Ground_Light("NTWEAP_AD"),
 		"Nod war factory production blinks throw no ground light");
 	Check(!Structure_Anim_Has_No_Ground_Light("GAPOWR_A") && !Structure_Anim_Has_No_Ground_Light(nullptr), "other animations keep their ground light");
+	Check(Structure_Anim_Ground_Light_Share("NAHAND_B") == 0.5f && Structure_Anim_Ground_Light_Share("nahand_bd") == 0.5f,
+		"the Hand of Nod antenna lamps keep half their ground light, damaged too");
+	Check(Structure_Anim_Ground_Light_Share("NAHAND_A") == 1.0f && Structure_Anim_Ground_Light_Share("NAPOWR_A") == 1.0f
+		&& Structure_Anim_Ground_Light_Share("body") == 1.0f && Structure_Anim_Ground_Light_Share(nullptr) == 1.0f,
+		"the hand light, other animations and body lamps keep their whole ground light");
 	Check(Structure_Overlay_Glow_Index("ntpyra_a") == Structure_Overlay_Glow_Index("NTPYRA_A"), "glow lookup ignores case");
 	Check(Structure_Overlay_Glow_Index("GAHPAD_A") == 0, "a lamp block overlay needs no glow entry");
 	Check(Structure_Overlay_Glow_Index(nullptr) == 0, "no name, no glow");
@@ -134,6 +139,10 @@ int main(void)
 
 	StructureLampTint const * const tint = Structure_Lamp_Tint("gapowr_ad");
 	Check(tint != nullptr && tint->Blue < 1.0f && Structure_Lamp_Tint("GAPOWR_B") == nullptr && Structure_Lamp_Tint(nullptr) == nullptr, "a listed tower light and its damaged variant take the listed colour");
+
+	// Flags and banners are cloth, not light fixtures (owner picture 10: the Civilian Armory flag).
+	Check(Structure_Anim_Is_Flag("CAARMR_A") && Structure_Anim_Is_Flag("caarmr_a"), "the Armory flag is a flag");
+	Check(!Structure_Anim_Is_Flag("GAPILE_A") && !Structure_Anim_Is_Flag("GASPOT_A") && !Structure_Anim_Is_Flag(nullptr), "beacon and tower lamps are not flags");
 
 	std::printf("%s\n", Failures == 0 ? "all passed" : "FAILURES");
 	return Failures == 0 ? 0 : 1;

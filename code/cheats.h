@@ -87,6 +87,10 @@ namespace Cheats
 	// scenario the spawner launched, which Session_Allows otherwise refuses. Ends with the scenario.
 	void Bench_Turn_On(int flags);
 
+	// Benchmark only ([Benchmark] Cheats=options): lets Options.CheatFlags pass the spawner gate in a
+	// campaign scenario so Frame-0 Request_From_Options() can be verified in isolated runs.
+	void Bench_Allow_Options(bool on);
+
 	// Was any cheat on at any moment of this match?
 	bool Match_Unrated(void);
 

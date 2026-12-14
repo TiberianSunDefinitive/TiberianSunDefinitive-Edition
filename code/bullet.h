@@ -76,6 +76,8 @@ class BulletClass : public ObjectClass
 	public:
 		// Names the house credited with the projectile's kills when nothing fired it (a super weapon).
 		void Set_Payback_House(int house) { PaybackHouse = house; }
+		TechnoClass * Get_Payback(void) const { return Payback; }
+		int Get_Payback_House(void) const { return PaybackHouse; }
 
 		/*---------------------------------------------------------------------
 		**	Constructors, Destructors, and overloaded operators.
@@ -106,6 +108,7 @@ class BulletClass : public ObjectClass
 		virtual void AI(void) override;
 		virtual Cell const * Occupy_List(bool = false) const override;
 		bool Is_Homing(void) const;
+		bool Passes_Ground(Coord const & coord) const;
 		void Draw_Voxel(VoxelDataStruct const & voxeldata, Matrix3D const & transform, Point2D const & drawpoint, Rect const & cliprect, int frame, ShapeFlags_Type flags, int brightness) const;
 		void Detonate(Coord const & coord);
 
@@ -132,6 +135,9 @@ class BulletClass : public ObjectClass
 		**	firing while moving is a good example.
 		*/
 		bool IsInaccurate;
+
+		// Ground height under the point it was launched from (simulation; INT_MIN when unknown, as in an older save).
+		int LaunchGround;
 
 		// Render-only: true when fired by a Hover MLRS (`HVR`); drawn by shaderfx.cpp on GPU frames without
 		// touching simulation timing or object identity.

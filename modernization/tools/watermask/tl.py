@@ -1,14 +1,14 @@
 import sys, os, pickle, struct
-sys.path.insert(0, 'C:/Westwood/SUN-dev/modernization/tools/graphics')
-sys.path.insert(0, 'C:/Westwood/SUN-dev/modernization/tools/upscale/pilot')
-sys.path.insert(0, 'C:/Westwood/SUN-dev/modernization/snapshots/pre-buildanim2/tools')
+sys.path.insert(0, 'F:/SUN-DEV/modernization/tools/graphics')
+sys.path.insert(0, 'F:/SUN-DEV/modernization/tools/upscale/pilot')
+sys.path.insert(0, 'F:/SUN-DEV/modernization/snapshots/pre-buildanim2/tools')
 import gcommon, maplib
 from mixread import tsid
 _idx = None
 def store():
     global _idx
     if _idx is None:
-        _idx = pickle.load(open('C:/Westwood/SUN-dev/modernization/tools/mix/index.pkl', 'rb'))
+        _idx = pickle.load(open('F:/SUN-DEV/modernization/tools/mix/index.pkl', 'rb'))
     return _idx
 def get(name, prefer=('EXPAND01', 'PATCH', 'TIBSUN')):
     index, st = store()

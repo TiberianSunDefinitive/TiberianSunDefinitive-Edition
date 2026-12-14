@@ -12,15 +12,16 @@
 /*
  * Which units carry tail lamps (tactical.cpp, vehicle and infantry lights). Render only.
  *
- * Tail lamps belong to wheeled and tracked hulls. A unit that walks, hovers on jets or floats has none,
- * and neither has one drawn from sprites (walkers and creatures) or marked NonVehicle= in the rules: the
- * Cyborg Reaper walks on the Drive locomotor, so the locomotor alone does not tell.
+ * Tail lamps belong to wheeled and tracked hulls. A unit that walks, hovers on jets, rides the Hover locomotor
+ * (Hover MLRS, limpet drone) or floats has none, and neither has one drawn from sprites (walkers and creatures)
+ * or marked NonVehicle= in the rules: the Cyborg Reaper walks on the Drive locomotor, so the locomotor alone does
+ * not tell.
  */
 namespace UnitLamps
 {
-	inline bool Has_Taillights(bool table_no_tail, bool infantry, bool legged_locomotor, bool sprite_art, bool non_vehicle)
+	inline bool Has_Taillights(bool table_no_tail, bool infantry, bool legged_locomotor, bool sprite_art, bool non_vehicle, bool hover_locomotor = false)
 	{
-		return(!table_no_tail && !infantry && !legged_locomotor && !sprite_art && !non_vehicle);
+		return(!table_no_tail && !infantry && !legged_locomotor && !sprite_art && !non_vehicle && !hover_locomotor);
 	}
 
 	// Height above ground at which a rising digger breaks the surface: TunnelLocomotionClass::Process_Ascending throws its dig burst there.

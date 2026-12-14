@@ -22,6 +22,7 @@
 #include "ccfile.h"
 #include "cheats.h"
 #include "data.h"
+#include "dbgprint.h"
 #include "globals.h"
 #include "house.h"
 #include "houstype.h"
@@ -33,6 +34,7 @@
 #include "achievements.h"
 #include "shellachieve.h"
 #include "shelldraw.h"
+#include "shellholo.h"
 #include "shellscreen.h"
 #include "surface.h"
 #include "theme.h"
@@ -168,9 +170,13 @@ class DebriefScreenClass : public ShellScreenClass
 		virtual void Render(ShellCanvasClass & canvas) override;
 		virtual int Click(int id, int, int) override;
 		virtual int Key(int code, int) override;
-		virtual bool Tick(DWORD now) override {return(now - Opened < 1200);}
+		virtual bool Tick(DWORD now) override {Seen = now; return(now - Opened < 1200);}
 		virtual int Abandoned(void) override {return(Won ? DEBRIEF_CONTINUE : DEBRIEF_MENU);}
 		virtual bool Header_Nod(void) const override {return(!GDI);}
+		// The debrief is about a side and wears its scheme on the holotable, as the briefing does.
+		virtual bool Holo_Page_Nod(void) const override {return(!GDI);}
+		// Test only (HoloShotSet=s3001w/s3001l): stills once the figures have grown in, then the way on.
+		virtual int Poll(void) override;
 
 	private:
 		void Calculate(void);
@@ -215,6 +221,7 @@ class DebriefScreenClass : public ShellScreenClass
 		int FameEntry;
 
 		DWORD Opened;
+		DWORD Seen = 0;		// the clock of the last Tick (test-only Poll reads it, no clock read of its own)
 };
 
 
@@ -273,6 +280,10 @@ DebriefScreenClass::DebriefScreenClass(bool won) :
 
 	Calculate();
 	Hall_Of_Fame();
+
+	// The debrief takes the menu's new look (queue/w2/wave-3000.md, shellstyle-3001): the holotable is built again
+	// here, after the menu let it go, and let go when the debrief closes (Shell_Debrief_Screen).
+	Use_Holotable();
 }
 
 
@@ -460,6 +471,31 @@ int DebriefScreenClass::Key(int code, int)
 }
 
 
+// Test only (HoloShotSet=s3001w/s3001l): the debrief once its figures have grown in, its pass time, and the way on
+// under the mouse; then that way is taken.
+int DebriefScreenClass::Poll(void)
+{
+	if (Holo_Shot_Score() == 0 || Seen - Opened < 1600 || Seen - Opened > 0x80000000u) return(-1);
+	std::string const name = std::string("s3001_debrief_") + (GDI ? "gdi_" : "nod_") + (Won ? "won" : "lost");
+	Holo_Shot_Page_Still(*this, Holo_Page(), name.c_str());
+	if (Holo_Page()) {
+		double const steady = Holo_Shot_Passes(30);
+		double const drawn = Holo_Shot_Passes(20, true);
+		DebugString("HoloShot: %s pass %.2f ms steady, %.2f ms with the page drawn again (holotable page)\n", name.c_str(), steady, drawn);
+	}
+	int const way = Won ? DEBRIEF_CONTINUE : DEBRIEF_RETRY;
+	Shot_Hover(way, 0);
+	if (Holo_Page()) {
+		Holo_Shot_Passes(20, true);
+	} else {
+		Redraw();
+	}
+	Holo_Shot_Page_Still(*this, Holo_Page(), (name + "_hover").c_str());
+	DebugString("HoloShot: s3001: debrief %s\n", Won ? "continues" : "retries the mission");
+	return(way);
+}
+
+
 void DebriefScreenClass::Render(ShellCanvasClass & canvas)
 {
 	DebriefThemeType const & theme = Theme_Of();
@@ -578,7 +614,7 @@ void DebriefScreenClass::Render_Efficiency(ShellCanvasClass & canvas, float x, f
 
 	char percent[16];
 	snprintf(percent, sizeof(percent), "%d%%", (int)(Efficiency * grow + 0.5f));
-	canvas.Text(x + 40.0f, ty + 36.0f, percent, SHELL_FONT_DISPLAY, 120.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
+	Digits(canvas, x + 40.0f, ty + 36.0f, percent, SHELL_FONT_DISPLAY, 120.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
 	char const * rating = Efficiency >= 90 ? "OUTSTANDING" : (Efficiency >= 70 ? "COMMENDABLE" : (Efficiency >= 40 ? "ADEQUATE" : "COSTLY"));
 	canvas.Text(x + w - 40.0f, ty + 56.0f, rating, SHELL_FONT_MONO, 22.0f, theme.Accent, SHELL_ALIGN_RIGHT, 0.16f);
 
@@ -607,7 +643,7 @@ void DebriefScreenClass::Render_Economy(ShellCanvasClass & canvas, float x, floa
 	float ty = Panel_Head(canvas, x, y, w, "CR", "ECONOMY", SHELL_TIBERIUM);
 
 	canvas.Text(x + 40.0f, ty + 28.0f, "CREDITS REMAINING", SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
-	canvas.Text(x + 40.0f, ty + 64.0f, Number((long)(Credits * grow)).c_str(), SHELL_FONT_DISPLAY, 84.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
+	Digits(canvas, x + 40.0f, ty + 64.0f, Number((long)(Credits * grow)).c_str(), SHELL_FONT_DISPLAY, 84.0f, SHELL_WHITE, SHELL_ALIGN_LEFT, 0.04f);
 
 	struct { char const * Label; long Value; } lines[] = {
 		{"STARTING FUNDS", Initial},
@@ -619,7 +655,7 @@ void DebriefScreenClass::Render_Economy(ShellCanvasClass & canvas, float x, floa
 	for (auto const & line : lines) {
 		canvas.Fill(x + 40.0f, ly, w - 80.0f, 2.0f, 0x15181C);
 		canvas.Text(x + 40.0f, ly + rowh / 2.0f - 12.0f, line.Label, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_LEFT, 0.12f);
-		canvas.Text(x + w - 40.0f, ly + rowh / 2.0f - 18.0f, Number((long)(line.Value * grow)).c_str(), SHELL_FONT_MONO, 32.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+		Digits(canvas, x + w - 40.0f, ly + rowh / 2.0f - 18.0f, Number((long)(line.Value * grow)).c_str(), SHELL_FONT_MONO, 32.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 		ly += rowh;
 	}
 }
@@ -657,14 +693,14 @@ void DebriefScreenClass::Render_Forces(ShellCanvasClass & canvas, float x, float
 		float lbar = barw * std::max(row.Friendly, 0L) / (float)most * grow;
 		canvas.Fill(lx - 32.0f - barw, cy - 9.0f, barw, 18.0f, SHELL_BLACK);
 		canvas.Fill(lx - 32.0f - lbar, cy - 9.0f, lbar, 18.0f, theme.Accent);
-		canvas.Text(lx - 32.0f - barw - 24.0f, cy - 20.0f, Number((long)(row.Friendly * grow)).c_str(), SHELL_FONT_MONO, 32.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
+		Digits(canvas, lx - 32.0f - barw - 24.0f, cy - 20.0f, Number((long)(row.Friendly * grow)).c_str(), SHELL_FONT_MONO, 32.0f, SHELL_WHITE, SHELL_ALIGN_RIGHT);
 
 		canvas.Text(x + col + mid / 2.0f, cy - 14.0f, row.Label, SHELL_FONT_MONO, 22.0f, SHELL_MUTED, SHELL_ALIGN_CENTER, 0.1f);
 
 		float rbar = barw * std::max(row.Hostile, 0L) / (float)most * grow;
 		canvas.Fill(rx + 32.0f, cy - 9.0f, barw, 18.0f, SHELL_BLACK);
 		canvas.Fill(rx + 32.0f, cy - 9.0f, rbar, 18.0f, theme.Hostile);
-		canvas.Text(rx + 32.0f + barw + 24.0f, cy - 20.0f, Number((long)(row.Hostile * grow)).c_str(), SHELL_FONT_MONO, 32.0f, SHELL_WHITE, SHELL_ALIGN_LEFT);
+		Digits(canvas, rx + 32.0f + barw + 24.0f, cy - 20.0f, Number((long)(row.Hostile * grow)).c_str(), SHELL_FONT_MONO, 32.0f, SHELL_WHITE, SHELL_ALIGN_LEFT);
 
 		ry += rowh;
 		if (index + 1 < Rows.size()) {
@@ -840,6 +876,9 @@ int Shell_Debrief_Screen(bool won)
 	{
 		DebriefScreenClass screen(won);
 		result = screen.Run();
+		// Movies, the map, the briefing of a retry, the load list or the main menu come next: each takes the screen
+		// from a 16-bit frame.
+		screen.Leave_Holotable();
 	}
 
 	if (music) {

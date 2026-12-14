@@ -27,12 +27,27 @@
 #include "win.h"
 #include "video.h"
 #include "vidscale.h"
+#include "bgfxbackend.h"
+
+#include <string>
 
 
 DynamicVectorClass<char const *> Movies;
 
 VQHandle *CurrentVQ = NULL;
 int MovieInt1 = 0;
+
+static std::string _ShotPath;
+static int _ShotFrame = 0;
+static int _ShotCount = 0;
+
+
+void Movie_Shot_Request(char const * path, int frame)
+{
+	_ShotPath = path != nullptr ? path : "";
+	_ShotFrame = frame;
+	_ShotCount = 0;
+}
 
 
 /// <summary>
@@ -100,6 +115,11 @@ void Movie_Blit_To_Screen(void)
 			Caption_Movie_Draw(*VisibleSurface, area, *CurrentVQ->VQA);
 		}
 		Video_Present_If_Dirty();
+	}
+
+	if (!_ShotPath.empty() && ++_ShotCount == _ShotFrame) {
+		Backend_Set_Screenshot_Full(true);
+		Backend_Request_Screenshot(_ShotPath.c_str(), 0, 0, 0, 0, 0, 0);
 	}
 }
 

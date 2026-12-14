@@ -162,6 +162,19 @@ class OptionsClass {
 		bool AutoAssignUpgrades;
 
 		/*
+		 * Whether skirmish computers remember seen player habits across single-player skirmishes
+		 * ([Options] RememberHabits, default yes). Read once at skirmish start and once at match end;
+		 * never read during simulation or in network, campaign, replay, or observer matches.
+		 */
+		bool RememberHabits;
+
+		/*
+		 * Whether computer commanders send occasional text-only taunts and callouts during
+		 * skirmish matches ([Options] AIChatter, default yes). Presentation-only; zero VO audio.
+		 */
+		bool AIChatter;
+
+		/*
 		 * The cheats a skirmish or campaign match starts with, as CheatType bits ([Cheats] in
 		 * SUN.INI, all off by default). The simulation never reads this: a new match takes it up
 		 * once, at its start, through the CHEATS event (cheats.h); a loaded save keeps its own.
@@ -209,6 +222,9 @@ class OptionsClass {
 		 */
 		bool MovePreview;
 
+		// The game holds the keyboard while it is in front (keyhold.h).
+		bool HoldKeyboard;
+
 		/*
 		 * If tooltips are to pop up over the user interface, then this flag will be true.
 		 */
@@ -238,6 +254,12 @@ class OptionsClass {
 		 * unless said otherwise).
 		 */
 		bool MenuScanlines;
+
+		/*
+		 * Are the main menu and the World Domination Tour drawn on the GPU holotable ([Options]
+		 * HoloShell, on unless said otherwise)? Off, or without the GPU pass, they are the flat screens.
+		 */
+		bool HoloShell;
 
 		/*
 		 * Does a burst of noise cover the video feeds of the menu pages where they cut from one stretch
@@ -302,6 +324,14 @@ class OptionsClass {
 		bool IsoSort;
 
 		/*
+		 * The atmosphere options of the Temperate and Desert environments (code/atmosfeatures.h): one bit per
+		 * AtmosFeatures::Option, all on by default. Render-only local display setting, kept in [Video] AtmosHaze,
+		 * AtmosMist, AtmosSandDrift, AtmosRelief, AtmosPatches, AtmosTiberiumGlow, AtmosDew and AtmosDust; never in
+		 * saves, replays or multiplayer sync.
+		 */
+		unsigned AtmosFeatures;
+
+		/*
 		 * GPU world view only: units hidden behind buildings, trees, cliffs or bridges are shown
 		 * as a quiet outline, and underground units the player may know about as a ground mark
 		 * (docs/gpu_hidden_objects.md). Render-only local display setting, kept in [Video]
@@ -364,10 +394,19 @@ class OptionsClass {
 		// (structures, trees, walls, bridges, vehicles; infantry and sprite units as a mirror copy). A local display
 		// setting in [Video] Reflections.
 		bool Reflections;
+		// GPU world view, true-colour look: the ground under shallow water and the waterline on vehicles in it
+		// (docs/gpu_water_stealth.md section 3.19). A local display setting in [Video] WaterDepth. [Video]
+		// WaterDepthStrength (0 .. 1) is a test key for the strength captures until a strength is chosen, not a player setting.
+		bool WaterDepth;
+		float WaterDepthStrength;
 
 		// GPU world view, true-colour look: map-fixed ground variation (macro colour drift, stochastic detail, varied plain
 		// tiles, micro scatter, context tint). A local display setting in [Video] GroundVariation.
 		bool GroundVariation;
+
+		// GPU world view, true-colour look: grass clumps, blades and trails on temperate grass (gpugrass.h). A local
+		// display setting in [Video] GrassBlades.
+		bool GrassBlades;
 
 		// GPU world view, true-colour look: damage look of bridges, walls, fences, structures and terrain objects by their
 		// own damage stage (damagefx.h, docs/gpu_damage_look.md). A local display setting in [Video] DamageDetail.
@@ -377,9 +416,18 @@ class OptionsClass {
 		// vanishing (collapsefx.h, docs/_triage/plan-building-destruction.md). A local display setting in [Video] BuildingCollapse.
 		bool BuildingCollapse;
 
+		// GPU world view, with BuildingCollapse: how the destroyed structure's body breaks (collapsesurf.h): 0 classic
+		// upright slabs, 1 crush (walls fold floor by floor, the roof comes down on them), 2 walls fall (walls fall
+		// outward, the roof drops inside). A local display setting in [Video] CollapseStyle (Classic, Crush, Fall).
+		int CollapseStyle;
+
 		// GPU world view: destroyed vehicles and walkers play blast-reaction, turret blow-off, and buckling animations
 		// instead of disappearing instantly (collapsefx.h). A local display setting in [Video] VehicleDestruction.
 		bool VehicleDestruction;
+
+		// GPU world view: sharp sparks off vehicles and structures struck by lasers, railguns, energy weapons and
+		// cannon shells (hitsparks.h): 0 off, 1 normal, 2 strong. A local display setting in [Video] ImpactSparks.
+		int ImpactSparks;
 
 		/*
 		 * GPU world view, Modern HD look only: voxel vehicles and aircraft are also drawn at twice the size and
@@ -405,12 +453,26 @@ class OptionsClass {
 		int VehicleIdleAnimations;
 
 		/*
+		 * Contact darkening on the ground at cliff bases, walls and structure perimeters (gputerrain.cpp
+		 * Contact_Update_Field): 0 off, 1 low, 2 high. Render-only local display setting, kept in [Video] ContactShadows
+		 * (Off, Low, High); never in saves or multiplayer sync.
+		 */
+		int ContactShadows;
+
+		/*
 		 * The Weather row on the Video page (code/atmosphere.h): 0 Off, 1 Light, 2 Varied, 3 Heavy. How much of
 		 * the environment's own atmosphere (dust, spores, mist, flurries, ash, drizzle and the rest) is drawn
 		 * on top of the weather cycle. Render-only local display setting, kept in [Video] Weather (Off, Light,
 		 * Varied, Heavy); never in saves or multiplayer sync.
 		 */
 		int AtmosphereMode;
+
+		/*
+		 * The Sky clouds row on the Video page (code/skyclouds.h): 0 Off, 1 Faint, 2 Light. A thin see-through layer of
+		 * high cloud over the GPU world view. Render-only local display setting, kept in [Video] SkyClouds (Off, Faint,
+		 * Light); never in saves or multiplayer sync.
+		 */
+		int SkyClouds;
 
 		/*
 		 * Deprecated: volumetric god rays have been removed; kept as false for legacy compatibility.
@@ -449,6 +511,16 @@ class OptionsClass {
 		int RenderFPS;
 
 		/*
+		 * HDR10 output (hdrencode.h): HdrOutput 0 follows the display, 1 always, 2 never. HdrPaperWhite is
+		 * where SDR white is shown, in nits (0: Windows' SDR content brightness); HdrPeakBrightness is the
+		 * brightest a bright world pixel may become (0, the default: the display's peak; -1: none raised). Local display
+		 * settings in [Video] HdrOutput, HdrPaperWhite and HdrPeakBrightness; never in saves or sync.
+		 */
+		int HdrOutput;
+		int HdrPaperWhite;
+		int HdrPeakBrightness;
+
+		/*
 		 * Soft shroud presentation tunables read from [Video].
 		 */
 		float ShroudFeatherWidth;
@@ -463,9 +535,10 @@ class OptionsClass {
 		int ScoreRepeatMode;			// ThemeRepeatType: off, all (default) or one.
 		bool IsScoreShuffle;			// Score list should shuffle?
 		bool IsScoreFade;				// Scores should fade/crossfade into each other (on by default)?
-		bool IsAmbient;					// Experimental ambient sound layer (engines, movement); off by default.
+		bool IsAmbient;					// Ambient sound layer (engines, movement); off by default.
 		bool IsExtendedAnnouncer;		// Speak the Definitive Edition announcer lines (Speech\EVA, Speech\CABAL).
-		bool IsAnnouncerDuck;			// Music, effects and ambience dip while an EVA or CABAL line plays (announceduck.h).
+		bool IsAnnouncerDuck;			// Music, effects and ambience dip while an EVA or CABAL line is heard (announceduck.h).
+		float AnnouncerDuckAmount;		// How far they dip, 0 (none) to 1 (the full depth of announceduck.h).
 		bool IsExtendedUnitVoices;		// Units answer and react with the extra lines of CHATTER.INI (unitchatter.h).
 		bool IsIdleChatter;				// Idle infantry and civilians talk, alone and in exchanges (unitchatter.h).
 		float ChatterVolume;			// Level of unit reactions and idle chatter, 0..1, under the effects volume.

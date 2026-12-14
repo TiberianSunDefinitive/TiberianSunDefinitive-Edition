@@ -23,6 +23,9 @@ void Speak(VoxType voice, bool now=false);
 void Speak_AI(void);
 void Stop_Speaking(void);
 bool Is_Speaking(void);
+bool Is_Speech_Queued(void);
+void Speech_Focus_Lost(void);
+void Speech_Focus_Restored(void);
 
 void Set_Speech_Volume(int volume);
 void Set_Speech_State(bool state);
@@ -42,7 +45,6 @@ class HouseClass;
 void Speech_Note_Resign(HouseClass const * house);
 bool Speech_Has_Resigned(HouseClass const * house);
 void Speech_Clear_Match(void);
-void Speak_Player_Out(int player_number, bool resigned);
 
 extern char const * Speech[VOX_COUNT];
 

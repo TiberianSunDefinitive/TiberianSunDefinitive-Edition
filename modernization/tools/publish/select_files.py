@@ -9,7 +9,7 @@ import fnmatch
 import os
 import sys
 
-DEV = 'C:/Westwood/SUN-dev'
+DEV = 'F:/SUN-DEV'
 GAME = 'C:/Westwood/SUN'
 HERE = os.path.dirname(os.path.abspath(__file__)).replace(chr(92), '/')
 MAXSIZE = 50 * 1024 * 1024

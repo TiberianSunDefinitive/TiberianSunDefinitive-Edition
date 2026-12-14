@@ -246,13 +246,15 @@ void ThemeClass::Free_Themes(void)
  *   01/04/1996 JLB : Created.                                                                 *
  *=============================================================================================*/
 /// <summary>
-/// Reads the playing time of a PCM .WAV score from its header, in minutes.
+/// Reads the playing time of a PCM .WAV or an .AUD score from its header, in minutes.
 /// Only the headers are read; the (tens of megabytes of) sample data never is.
 /// </summary>
-/// <returns>float; The length in minutes, or zero if the file is not a readable WAV.</returns>
-static float Probe_Audio_Header(char const * fname, int & channels_out)
+/// <returns>float; The length in minutes, or zero if the file is not a readable WAV or AUD.
+/// wav_out says whether it came from a WAV header.</returns>
+static float Probe_Audio_Header(char const * fname, int & channels_out, bool & wav_out)
 {
 	channels_out = 0;
+	wav_out = false;
 	if (fname == NULL) return(0.0f);
 	char const * ext = strrchr(fname, '.');
 
@@ -278,6 +280,7 @@ static float Probe_Audio_Header(char const * fname, int & channels_out)
 					if (remaining < 0) remaining = 0;
 					if (size == 0 || size > (unsigned int)remaining) size = (unsigned int)remaining;
 					if (byte_rate != 0) minutes = ((float)size / (float)byte_rate) / 60.0f;
+					wav_out = minutes > 0.0f;
 					break;
 				} else {
 					file.Seek((int)((size + 1u) & ~1u), SEEK_CUR);
@@ -288,6 +291,7 @@ static float Probe_Audio_Header(char const * fname, int & channels_out)
 		unsigned char aud[12];
 		if (file.Read(aud, 12) == 12) {
 			channels_out = (aud[10] & 1) ? 2 : 1;
+			minutes = ThemePlan::Aud_Header_Minutes(aud, sizeof(aud));
 		}
 	}
 	file.Close();
@@ -310,12 +314,14 @@ void ThemeClass::Scan(void)
 				**	rely on the (hand written) Length= value in the INI.
 				*/
 				int channels = 0;
-				float minutes = Probe_Audio_Header(fname, channels);
+				bool wav = false;
+				float minutes = Probe_Audio_Header(fname, channels, wav);
 				Themes[theme]->Channels = channels;
 				Themes[theme]->ExactLength = false;
 				if (minutes > 0.0f) {
+					// An AUD's length places the resume after a loss of focus; the crossfade still waits for a WAV's.
 					Themes[theme]->Duration = minutes;
-					Themes[theme]->ExactLength = true;
+					Themes[theme]->ExactLength = wav;
 				}
 			} else {
 				DebugString("Theme::Scan(%d) - %s has no score file, hidden\n", theme, Themes[theme]->Name);
@@ -381,6 +387,8 @@ ThemeClass::ThemeClass(void) :
 	SuspendHold(false),
 	LowPowerHold(false),
 	SuspendFraction(0.0f),
+	SuspendLevel(-1),
+	SuspendFadeTicks(0),
 	LoopCurrent(false),
 	LoopNext(false),
 	ShuffleIndex(0)
@@ -1030,13 +1038,35 @@ void ThemeClass::Suspend(bool hold)
 		return;
 	}
 	if (ScoresPresent && Audio_Available() && !Debug_Quiet && Current != -1 && Still_Playing()) {
-		SuspendFraction = Play_Progress();
-		DebugString("Theme::Suspend(%d) at %d%%\n", Score, (int)(SuspendFraction * 100.0f));
-		Audio.Stop_Sample(Current);
-		Current = -1;
-		Suspended = true;
-		SuspendHold = hold;
+		if (Suspend_Current("")) SuspendHold = hold;
 	}
+}
+
+
+/// <summary>
+/// Stops the playing score and remembers where it was and how loud, for Resume. A score that was
+/// fading out is let go instead (the score or the silence that was replacing it follows when the
+/// music comes back) and false is returned.
+/// </summary>
+bool ThemeClass::Suspend_Current(char const * why)
+{
+	int level = 0;
+	int ticks = 0;
+	bool const fading_in = Audio.Fade_In_Remaining(Current, level, ticks);
+	ThemePlan::SuspendedFade const fade = ThemePlan::Suspend_Fade(Audio.Is_Handle_Fading_Out(Current), fading_in, level, ticks, Volume);
+	float const progress = Play_Progress();
+	Audio.Stop_Sample(Current);
+	Current = -1;
+	if (fade.Drop) {
+		DebugString("Theme::Suspend(%s%d) while fading out: not resumed\n", why, Score);
+		return(false);
+	}
+	SuspendFraction = progress;
+	SuspendLevel = (fade.FadeTicks > 0) ? fade.Level : -1;
+	SuspendFadeTicks = fade.FadeTicks;
+	DebugString("Theme::Suspend(%s%d) at %d%%%s\n", why, Score, (int)(SuspendFraction * 100.0f), fade.FadeTicks > 0 ? ", fading in" : "");
+	Suspended = true;
+	return(true);
 }
 
 
@@ -1063,13 +1093,19 @@ void ThemeClass::Resume(bool force)
 	Audio.Start_Primary_Sound_Buffer(false);
 
 	float fraction = SuspendFraction < 0.0f ? 0.0f : (SuspendFraction > 0.995f ? 0.995f : SuspendFraction);
+	int const level = (SuspendLevel >= 0 && SuspendFadeTicks > 0) ? std::min(SuspendLevel, Volume) : Volume;
 	Audio.StreamLowImpact = true;
-	Current = Audio.File_Stream_Sample_Vol(Theme_File_Name(Score), Volume, true, fraction);
+	Current = Audio.File_Stream_Sample_Vol(Theme_File_Name(Score), level, true, fraction);
 	if (Current == -1 && fraction > 0.0f) {
 		fraction = 0.0f;
-		Current = Audio.File_Stream_Sample_Vol(Theme_File_Name(Score), Volume, true);
+		Current = Audio.File_Stream_Sample_Vol(Theme_File_Name(Score), level, true);
 	}
 	Audio.StreamLowImpact = false;
+	if (Current != -1 && level < Volume) {
+		Audio.Fade_In_Sample(Current, Volume, SuspendFadeTicks);
+	}
+	SuspendLevel = -1;
+	SuspendFadeTicks = 0;
 
 	if (Current == -1) {
 		DebugString("Theme::Resume(%d) - Unavailable\n", Score);
@@ -1336,11 +1372,7 @@ void ThemeClass::Set_Low_Power_Hold(bool on)
 	if (on) {
 		LowPowerHold = true;
 		if (!Suspended && ScoresPresent && Audio_Available() && !Debug_Quiet && Current != -1 && Still_Playing()) {
-			SuspendFraction = Play_Progress();
-			DebugString("Theme::Suspend(low power, %d) at %d%%\n", Score, (int)(SuspendFraction * 100.0f));
-			Audio.Stop_Sample(Current);
-			Current = -1;
-			Suspended = true;
+			Suspend_Current("low power, ");
 		}
 	} else {
 		Clear_Low_Power_Hold();

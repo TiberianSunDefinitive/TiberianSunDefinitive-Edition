@@ -14,7 +14,7 @@ import re
 import sys
 
 BS = chr(92)
-DEV = 'C:/Westwood/SUN-dev'
+DEV = 'F:/SUN-DEV'
 GAME = 'C:/Westwood/SUN'
 SURVEY = DEV + '/modernization/docs/_triage/authorless-survey.md'
 DISCORD = DEV + '/modernization/docs/_triage/discord-status.md'

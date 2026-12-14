@@ -143,14 +143,16 @@ void Test_Turret_Detachment_Eligibility()
 
 void Test_Warhead_Classification()
 {
-	auto wh = [](char const * name, bool fire, bool em, bool sparky, bool tib, bool vein) {
+	auto wh = [](char const * name, bool fire, bool em, bool sparky, bool tib, bool vein, bool conv = false, bool energy_weapon = false) {
 		WarheadProfile w;
 		w.IniName = name;
 		w.IsFire = fire;
 		w.IsEMEffect = em;
 		w.IsSparky = sparky;
+		w.IsConventional = conv;
 		w.IsTiberiumDestroyer = tib;
 		w.IsVeinhole = vein;
+		w.FromEnergyWeapon = energy_weapon;
 		return Classify_Warhead(w);
 	};
 	Check(wh("RedEyeLaser", false, false, true, false, false) == WarheadEffect::ThermalEnergy, "Laser warhead -> ThermalEnergy");
@@ -158,8 +160,13 @@ void Test_Warhead_Classification()
 	Check(wh("RailgunWH", false, false, true, false, false) == WarheadEffect::ThermalEnergy, "Railgun warhead -> ThermalEnergy");
 	Check(wh("TeslaZap", false, false, true, false, false) == WarheadEffect::ThermalEnergy, "Tesla warhead -> ThermalEnergy");
 	Check(wh("FirestormWH", true, false, false, false, false) == WarheadEffect::FireNapalm, "Fire/Napalm warhead -> FireNapalm");
-	Check(wh("ChemSpray", false, false, false, true, false) == WarheadEffect::ChemTib, "Chem/Tib warhead -> ChemTib");
+	Check(wh("ChemSpray", false, false, false, false, false) == WarheadEffect::ChemTib, "ChemSpray name -> ChemTib");
 	Check(wh("VeinGas", false, false, false, false, true) == WarheadEffect::ChemTib, "Veinhole gas -> ChemTib");
+	Check(wh("HE", false, false, false, true, false, true, false) == WarheadEffect::Standard, "HE with Tiberium=yes -> Standard");
+	Check(wh("Super", false, false, false, true, false, false, false) == WarheadEffect::Standard, "Super without energy weapon -> Standard");
+	Check(wh("Super", false, false, false, true, false, false, true) == WarheadEffect::ThermalEnergy, "Obelisk LaserFire Super -> ThermalEnergy");
+	Check(wh("TankOGas", true, false, false, true, false, false, false) == WarheadEffect::FireNapalm, "TankOGas with Fire=yes & Tiberium=yes -> FireNapalm");
+	Check(wh("ORCAHE", true, false, false, true, false, true, false) == WarheadEffect::Standard, "ORCAHE with Conventional=yes, Fire=yes, Tiberium=yes -> Standard");
 	Check(wh("SonicWave", false, false, false, false, false) == WarheadEffect::Sonic, "Sonic warhead -> Sonic");
 	Check(wh("EMPulse", false, true, false, false, false) == WarheadEffect::EMP, "EMP warhead -> EMP");
 	Check(wh("HE", false, false, false, false, false) == WarheadEffect::Standard, "HE warhead -> Standard");
@@ -260,10 +267,10 @@ void Test_Aircraft_Crashes()
 
 void Test_Reactive_Ice_Water_Shore_Swamp()
 {
-	auto env = [](bool bridge, bool water, bool beach, bool ice, bool shore, bool swamp, bool snow, bool adj_ice) {
+	auto env = [](bool bridge, bool water, bool beach, bool ice, bool shore, bool swamp, bool snow, bool adj_ice, int height_agl = 0) {
 		EnvironmentQuery q;
 		q.OnBridge = bridge;
-		q.HeightAGL = 0;
+		q.HeightAGL = height_agl;
 		q.IsWaterLand = water;
 		q.IsBeachLand = beach;
 		q.IsIceTile = ice;
@@ -275,6 +282,9 @@ void Test_Reactive_Ice_Water_Shore_Swamp()
 	};
 
 	Check(env(true, true, false, false, false, false, false, false) == DeathEnvironment::SolidLand, "bridge deck counts as SolidLand");
+	Check(env(false, true, false, false, false, false, false, false, 55) == DeathEnvironment::DeepWater, "hovercraft hovering at HeightAGL 55 over water -> DeepWater");
+	Check(env(false, true, false, false, false, false, true, true, 55) == DeathEnvironment::BrokenIce, "hovercraft hovering at HeightAGL 55 over icy snow water -> BrokenIce");
+	Check(env(false, true, false, false, false, false, false, false, 180) == DeathEnvironment::SolidLand, "high airborne unit -> SolidLand");
 	Check(env(false, true, false, false, false, true, false, false) == DeathEnvironment::MutatedSwamp, "swamp tile classified MutatedSwamp");
 	Check(env(false, true, false, true, false, false, true, false) == DeathEnvironment::BrokenIce, "ice tile classified BrokenIce");
 	Check(env(false, true, false, false, false, false, true, true) == DeathEnvironment::BrokenIce, "snow water next to ice edge classified BrokenIce");

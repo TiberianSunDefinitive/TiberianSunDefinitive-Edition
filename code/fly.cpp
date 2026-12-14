@@ -74,6 +74,7 @@
 #include "savestream.h"
 #include "scenario.h"
 #include "session.h"
+#include "viewdiag.h"
 #include "sun.h"
 #include "super.h"
 #include "team.h"
@@ -93,6 +94,23 @@ static const int const3 = 6;
 static const int const4 = 0;
 //static const float const5 = 0.02;
 static const int const6 = 10;
+
+// Bench only ([Benchmark] AirTrace=yes): one line per dropship per frame, for tracing its flight.
+static void Air_Trace(FootClass * linked, char const * where, Coord const & dest, double speed, double target, int level, bool moving, bool landing, bool takeoff)
+{
+	if (!Viewdiag_Air_Trace() || linked == NULL || !linked->TClass->IsDropship) {
+		return;
+	}
+	Cell const here = linked->PositionCoord.As_Cell();
+	Cell const to = (dest == COORD_NONE) ? Cell(-1, -1) : dest.As_Cell();
+	Cell const nav = (linked->NavCom != NULL) ? linked->NavCom->Center_Coord().As_Cell() : Cell(-1, -1);
+	DebugString("[AIRTRACE] f=%d id=%d %s m=%s q=%s st=%d agl=%d z=%d cell=%d,%d gh=%d spd=%.2f tgt=%.2f fl=%d mv=%d ld=%d to=%d dest=%d,%d nav=%d,%d cargo=%d lr=%d pr=%d hu=%d house=%s\n",
+		(int)Frame, (int)linked->Fetch_ID(), where, MissionClass::Mission_Name(linked->Get_Mission()), MissionClass::Mission_Name(linked->MissionQueue),
+		(int)linked->Status, linked->HeightAGL, linked->PositionCoord.Z, (int)here.X, (int)here.Y, Map.Get_Height_GL(linked->PositionCoord),
+		speed, target, level, moving ? 1 : 0, landing ? 1 : 0, takeoff ? 1 : 0, (int)to.X, (int)to.Y, (int)nav.X, (int)nav.Y,
+		linked->Cargo.How_Many(), Map.In_Local_Radar(here) ? 1 : 0, Map.In_Playable_Radar(here) ? 1 : 0,
+		(linked->House != NULL && linked->House->Is_Human_Player()) ? 1 : 0, (linked->House != NULL) ? (char const *)linked->House->IniName : "-");
+}
 
 /// <summary>
 /// Constructs a flying locomotor.
@@ -182,6 +200,8 @@ Coord STDMETHODCALLTYPE FlyLocomotionClass::Destination(void)
 /// <returns>bool; Is the aircraft still under way?</returns>
 boolean STDMETHODCALLTYPE FlyLocomotionClass::Process(void)
 {
+	Air_Trace(LinkedTo, "tick", DestinationCoord, CurrentSpeed, TargetSpeed, FlightLevel, IsMoving, IsLanding, IsTakingOff);
+
 	if (!IsLanding && !IsTakingOff && TargetSpeed >= 1.0 && FlightLevel == 0) {
 		FlightLevel = LinkedTo->TClass->Flight_Level();
 	}
@@ -587,6 +607,7 @@ bool FlyLocomotionClass::Edge_Of_World_AI(void)
 			if (LinkedTo->Team != NULL) {
 				LinkedTo->Team->IsLeaveMap = true;
 			}
+			Air_Trace(LinkedTo, "edge-delete", DestinationCoord, CurrentSpeed, TargetSpeed, FlightLevel, IsMoving, IsLanding, IsTakingOff);
 			LinkedTo->Stun();
 			LinkedTo->Delete_Me();
 			return(true);
@@ -771,7 +792,15 @@ void FlyLocomotionClass::Movement_AI(void)
 		LinkedTo->IsOnBridge = false;
 	}
 
-	if (current_height > FlightLevel || LinkedTo->Strength == 0) {
+	/*
+	**	A dropship leaving the map only climbs: where the ground falls away below it, it keeps its
+	**	altitude rather than following the terrain down (on a canyon map that read as bobbing).
+	*/
+	bool const descends = (is_dropship && LinkedTo->Strength > 0)
+		? DropLZ::Dropship_Descends(LinkedTo->Get_Mission() == MISSION_RETREAT, IsLanding, current_height, FlightLevel)
+		: current_height > FlightLevel;
+
+	if (descends || LinkedTo->Strength == 0) {
 		int descent = current_height - FlightLevel;
 
 		if (is_dropship) {
@@ -1464,18 +1493,15 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, Coord coord)
 	 * ground level; dropships ease down as they near their slowdown distance.
 	 */
 	if (!flight_level_set) {
-		if (IsElevating && dist < 3 * CELL_LEPTON) {
+		bool const leaving_dropship = LinkedTo->TClass->IsDropship && LinkedTo->Get_Mission() == MISSION_RETREAT;
+		if (leaving_dropship) {
+			// Leaving the map: cruise level all the way out, no approach glide toward the exit point.
+			FlightLevel = DropLZ::Dropship_Flight_Level(true, dist, LinkedTo->TClass->Flight_Level(), LinkedTo->TClass->SlowdownDistance);
+		} else if (IsElevating && dist < 3 * CELL_LEPTON) {
 			FlightLevel = DestinationCoord.Z - Map.Get_Height_GL(DestinationCoord);
 		} else {
 			if (LinkedTo->TClass->IsDropship) {
-				if (dist >= LinkedTo->TClass->SlowdownDistance) {
-					FlightLevel = LinkedTo->TClass->Flight_Level();
-				} else {
-					int const high = LinkedTo->TClass->Flight_Level();
-					int const low = high / 3;
-					int const slow = std::max(1, LinkedTo->TClass->SlowdownDistance);
-					FlightLevel = low + (int)(((long long)(high - low) * std::max(0, dist)) / slow);
-				}
+				FlightLevel = DropLZ::Dropship_Flight_Level(false, dist, LinkedTo->TClass->Flight_Level(), LinkedTo->TClass->SlowdownDistance);
 			} else {
 				FlightLevel = LinkedTo->TClass->Flight_Level();
 			}

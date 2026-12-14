@@ -48,6 +48,10 @@ int main()
 	Check(!Is_Mutated(Map(1000, 4, 0, 0, 0), false), "under 5 per 1000 is not mutated");
 	Check(!Is_Mutated(Map(1000, 0, 0, 0, 10), false), "FONA flora alone without mutated ground stays Temperate");
 	Check(!Is_Mutated(Map(1000, 500, 0, 0, 0), true), "a snow map is never a mutated land");
+	Check(!Is_Mutated_Ground(Map(1000, 1, 0, 0, 4), false), "the ground verdict leaves out flora that can be destroyed");
+	Check(Is_Mutated_Ground(Map(1000, 1, 0, 0, 4), false) == Is_Mutated_Ground(Map(1000, 1, 0, 0, 0), false), "destroying flora does not change the ground verdict");
+	Check(Is_Mutated_Ground(Map(1000, 3, 1, 1, 9), false), "5 per 1000 of mutated ground is mutated whatever the flora");
+	Check(!Is_Mutated_Ground(Map(1000, 5, 0, 0, 0), true), "the ground verdict keeps snow maps out");
 	Check(Share_Permille(Map(2000, 10, 10, 5, 5)) == 15, "share sums Firestorm mutated cells per thousand");
 
 	// Counts from the stock maps: Firestorm Mutated terrain maps vs vanilla TS maps (0 Firestorm mutated terrain).

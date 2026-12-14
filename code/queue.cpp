@@ -92,6 +92,9 @@
 #include "_warhead.h"
 #include "_weapon.h"
 #include "_xmouse.h"
+#include "aifix.h"
+#include "aimemory.h"
+#include "aiseat.h"
 #include "aircraft.h"
 #include "airctype.h"
 #include "anim.h"
@@ -4821,6 +4824,7 @@ static int Execute_DoList(int max_houses, HousesType base_house,
 						if (Session.Play && DoList[j].Type==EventClass::EXIT) {
 							hptr->IsHuman = false;
 							hptr->IQ = Rule->MaxIQ;
+							hptr->AISeat = AIFix::Initial_Seat(AISeat::FORCE_NONE);
 							hptr->Computer_Paranoid();
 							DebugString("Removing a player %s:%d\n", __FILE__, __LINE__);
 							Session.NumPlayers--;
@@ -5195,6 +5199,10 @@ static void Compute_Game_CRC(void)
 	if (ZoneMode::Is_Active()) {
 		Add_CRC(&GameCRC, (int)ZoneMode::CRC());
 	}
+	// The computer houses' memory and seat values (aimemory.h); a match without either keeps its CRC as before.
+	if (unsigned const memory = AIMemory::Digest()) {
+		Add_CRC(&GameCRC, memory);
+	}
 
 	// Queued wall plans and placements waiting for units (buildplan.h); none queued leaves the CRC as before.
 	if (BuildPlan::Is_Active()) {
@@ -5307,9 +5315,9 @@ static void Log_Sim_Frame_Checksum(void)
 		sim = sim * 31u + static_cast<unsigned>(object->PositionCoord.As_Int()) + static_cast<unsigned>(object->RTTI);
 	}
 	Random2Class generator = Scen->RandomNumber;
-	DebugString("SIMCRC frame=%u game=%08x sim=%08x objs=%d rng=%08x units=%08x credits=%08x power=%08x ore=%08x\n", static_cast<unsigned>(Frame), GameCRC, sim,
+	DebugString("SIMCRC frame=%u game=%08x sim=%08x objs=%d rng=%08x units=%08x credits=%08x power=%08x ore=%08x ai=%08x\n", static_cast<unsigned>(Frame), GameCRC, sim,
 		Logic.Count(), static_cast<unsigned>(generator()), GameParts.Value[SyncParts::UNITS], GameParts.Value[SyncParts::CREDITS],
-		GameParts.Value[SyncParts::POWER], GameParts.Value[SyncParts::ORE]);
+		GameParts.Value[SyncParts::POWER], GameParts.Value[SyncParts::ORE], AIMemory::Last_Digest());
 
 	if (Frame % 100 == 0) {
 		Net_Bundle_Log("frame");
@@ -5340,7 +5348,9 @@ unsigned int Queue_Game_CRC_Snapshot(void)
 
 /// <summary>
 /// Describes what the game checksum is made of, for the frame-checksum log: one hash of the infantry, units and
-/// buildings (places and facings), one of the map layers, and how many objects each layer holds. Read only.
+/// buildings (places and facings), one of the map layers, how many objects each layer holds, the four parts the
+/// game checksum is combined from, the generator's next number and an order-free hash of the logic objects. The
+/// game is left as it was.
 /// </summary>
 void Queue_Game_CRC_Parts(char * out, unsigned size)
 {
@@ -5370,7 +5380,23 @@ void Queue_Game_CRC_Parts(char * out, unsigned size)
 		size_t const used = strlen(counts);
 		snprintf(counts + used, sizeof(counts) - used, "%s%d", i == 0 ? "" : "/", Map.Layer[i].Count());
 	}
-	snprintf(out, size, "movers=%08x layers=%08x lc=%s", movers, layers, counts);
+	unsigned int const held = GameCRC;
+	SyncParts::Digests const held_parts = GameParts;
+	Random2Class const generator = Scen->RandomNumber;
+	Compute_Game_CRC();
+	SyncParts::Digests const parts = GameParts;
+	Scen->RandomNumber = generator;
+	GameCRC = held;
+	GameParts = held_parts;
+	Random2Class copy = Scen->RandomNumber;
+	unsigned int const rng = static_cast<unsigned int>(copy());
+	unsigned int logic = 0;
+	for (int i = 0; i < Logic.Count(); i++) {
+		ObjectClass const * objp = Logic[i];
+		logic += SyncParts::Mix(SyncParts::SEED, static_cast<unsigned int>(objp->PositionCoord.As_Int()) * 31u + static_cast<unsigned int>(objp->RTTI));
+	}
+	snprintf(out, size, "movers=%08x layers=%08x lc=%s units=%08x credits=%08x power=%08x ore=%08x rng=%08x logicset=%08x", movers, layers, counts,
+		parts.Value[SyncParts::UNITS], parts.Value[SyncParts::CREDITS], parts.Value[SyncParts::POWER], parts.Value[SyncParts::ORE], rng, logic);
 }
 
 

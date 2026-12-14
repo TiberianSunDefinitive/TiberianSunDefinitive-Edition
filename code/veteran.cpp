@@ -37,6 +37,7 @@
 #include "_rules.h"
 #include "globals.h"
 #include "rules.h"
+#include "veteranlogic.h"
 
 #include <algorithm>
 
@@ -110,8 +111,7 @@ VeterancyClass::~VeterancyClass(void)
 /// <param name="value">The point value of the victim.</param>
 void VeterancyClass::Made_A_Kill(int cost, int value)
 {
-	Experience += value / (cost * Rule->VeteranRatio);
-	Experience = std::min(Experience, Rule->VeteranCap);
+	Experience = VeteranLogic::Add_Kill(Experience, cost, value, Rule->VeteranRatio, Rule->VeteranCap);
 }
 
 
@@ -124,7 +124,7 @@ void VeterancyClass::Made_A_Kill(int cost, int value)
 /// wants "veteran or better" must ask about elite as well.</remarks>
 bool VeterancyClass::Is_Veteran(void) const
 {
-	return(Experience >= 1 && Experience < 2);
+	return(VeteranLogic::Is_Veteran(Experience));
 }
 
 
@@ -136,7 +136,7 @@ bool VeterancyClass::Is_Veteran(void) const
 /// <returns>bool; Is the unit a rookie?</returns>
 bool VeterancyClass::Is_Rookie(void) const
 {
-	return(Experience >= 0 && Experience < 1);
+	return(VeteranLogic::Is_Rookie(Experience));
 }
 
 
@@ -148,7 +148,7 @@ bool VeterancyClass::Is_Rookie(void) const
 /// <returns>bool; Is the unit a dumbass?</returns>
 bool VeterancyClass::Is_Dumbass(void) const
 {
-	return(Experience < 0);
+	return(VeteranLogic::Is_Dumbass(Experience));
 }
 
 
@@ -160,7 +160,7 @@ bool VeterancyClass::Is_Dumbass(void) const
 /// <returns>bool; Is the unit elite?</returns>
 bool VeterancyClass::Is_Elite(void) const
 {
-	return(Experience >= 2);
+	return(VeteranLogic::Is_Elite(Experience));
 }
 
 

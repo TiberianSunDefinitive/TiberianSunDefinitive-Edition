@@ -26,6 +26,7 @@
 #include "convert.h"
 #include "draw.h"
 #include "dsurface.h"
+#include "flameclimb.h"
 #include "globals.h"
 #include "goptions.h"
 #include "gpupost.h"
@@ -851,10 +852,13 @@ void ParticleClass::Fire_Motion_AI(void)
 	}
 
 	if (Speed > 0.0) {
-		int height = Map.Get_Height_GL(previous_coord);
-		if (Map.Get_Height_GL(coord) > height) {
+		int const height = Map.Get_Height_GL(previous_coord);
+		int const ground = Map.Get_Height_GL(coord);
+		if (FlameClimb::Hits_Cliff(ground - height, coord.X - previous_coord.X, coord.Y - previous_coord.Y, LEVEL_LEPTON_H, CELL_LEPTON_W)) {
 			IsFireBelowGround = true;
 			IsToDie = true;
+		} else {
+			coord.Z = FlameClimb::Height_After(coord.Z, height, ground);
 		}
 	}
 

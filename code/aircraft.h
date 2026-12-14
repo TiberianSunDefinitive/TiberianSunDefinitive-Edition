@@ -111,6 +111,8 @@ class AircraftClass : public FootClass, public IFlyControl
 		virtual bool In_Air(void) const override;
 		virtual bool Considered_Vehicle(void) const override;
 		UnitClass * Toted_Vehicle(void) const;
+		int Drawn_Lift(void) const;
+		static void Clear_Drawn_Lift(void);
 		bool Has_Toted_Vehicle(void) const;
 		bool Is_Low_Loaded_Carryall(void) const;
 		virtual DirType Turret_Facing(void) const override;

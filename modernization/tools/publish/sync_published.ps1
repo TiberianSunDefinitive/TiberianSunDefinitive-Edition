@@ -18,9 +18,9 @@
 param(
     [Parameter(Mandatory = $true)][string]$Engine,
     [Parameter(Mandatory = $true)][string]$Subject,
-    [string]$EngineRepo = 'C:/Westwood/SUN-dev/OpenTS-src',
-    [string]$Staging = 'C:/Westwood/SUN-dev/dist/_github-staging',
-    [string]$Scratch = 'C:/Westwood/SUN-dev/dist/_publish-tree',
+    [string]$EngineRepo = 'F:/SUN-DEV/OpenTS-src',
+    [string]$Staging = 'F:/SUN-DEV/dist/_github-staging',
+    [string]$Scratch = 'F:/SUN-DEV/dist/_publish-tree',
     [switch]$Push,
     [switch]$Keep,
     [switch]$CarryMissing

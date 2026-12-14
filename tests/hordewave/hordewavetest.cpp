@@ -374,6 +374,29 @@ int main(void)
 	bool const stepped1_in = (pw + top_sum + 2 > pw + 2 * ry + h);
 	Check(!unstepped_in && stepped1_in, "elevated North border (Height=2) requires stepping inward for In_Local_Radar");
 
+	// Continuous play: earlier queues join the new level's.
+	{
+		int types[4] = {7, 3, 0, 0};
+		int queue[4] = {10, 5, 0, 0};
+		int count = 2;
+		int const old_types[3] = {3, 9, 11};
+		int const old_queue[3] = {2, 4, 6};
+		int remap[3] = {};
+		int const carried = Carry_Queue(types, queue, count, 3, old_types, old_queue, 3, remap);
+		Check(carried == 12 && count == 3 && queue[1] == 7 && types[2] == 9 && queue[2] == 4 && queue[0] == 16
+			&& remap[0] == 1 && remap[1] == 2 && remap[2] == 0, "Carry_Queue merges by type and overflows into kind 0");
+		int none_types[2] = {};
+		int none_queue[2] = {};
+		int none = 0;
+		int const one_type[1] = {5};
+		int const one_queue[1] = {3};
+		int one_remap[1] = {-1};
+		Check(Carry_Queue(none_types, none_queue, none, 2, one_type, one_queue, 1, one_remap) == 3 && none == 1 && none_queue[0] == 3 && one_remap[0] == 0,
+			"Carry_Queue fills an empty level");
+	}
+	Check(Next_Level_Ms(90000, 30000, 10000, false) == 90000 && Next_Level_Ms(90000, 30000, 10000, true) == 40000
+		&& Next_Level_Ms(35000, 30000, 10000, true) == 35000, "Next_Level_Ms brings the level forward only on a clear field");
+
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

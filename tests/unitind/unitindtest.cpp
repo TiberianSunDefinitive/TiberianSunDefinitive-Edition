@@ -248,6 +248,51 @@ int main()
 		Check(exact, "text run coalescing merges identical horizontal pixels cleanly");
 	}
 
+	float star[20] = {};
+	Star_Vertices(10.0f, 20.0f, 4.0f, 1.6f, star);
+	Check(std::abs(star[0] - 10.0f) < 1e-4f && std::abs(star[1] - 16.0f) < 1e-4f, "the elite star top tip points straight up at outer radius");
+	Check(std::abs((star[4] - 10.0f) + (star[16] - 10.0f)) < 1e-4f && std::abs(star[5] - star[17]) < 1e-4f, "the upper shoulders of the star are horizontally symmetric");
+	Check(std::hypot(star[2] - 10.0f, star[3] - 20.0f) < 1.61f && std::hypot(star[2] - 10.0f, star[3] - 20.0f) > 1.59f, "odd vertices sit on the inner star radius");
+
+	// The folded distance of the HD Elite star (fs_weather kind 10) equals the distance to the nearest of the ten
+	// edges of Star_Vertices, negative inside, at the display scales 1, 2 and 3 and the border radii of scale 2.
+	{
+		float const radii[4][2] = { { 3.6f, 1.55f }, { 7.2f, 3.1f }, { 10.8f, 4.65f }, { 7.2f + 1.38f, 3.1f + 1.38f } };
+		float worst = 0.0f;
+		bool sign_ok = true;
+		for (auto const & rr : radii) {
+			float v[20] = {};
+			Star_Vertices(0.0f, 0.0f, rr[0], rr[1], v);
+			for (int iy = -64; iy <= 64; iy++) {
+				for (int ix = -64; ix <= 64; ix++) {
+					float const px = ix * rr[0] * (1.6f / 64.0f) + 0.013f, py = iy * rr[0] * (1.6f / 64.0f) + 0.007f;
+					float best = 1e9f;
+					bool inside = false;
+					for (int e = 0; e < 10; e++) {
+						float const ax = v[e * 2], ay = v[e * 2 + 1];
+						float const bx = v[((e + 1) % 10) * 2], by = v[((e + 1) % 10) * 2 + 1];
+						float const abx = bx - ax, aby = by - ay;
+						float const t = std::clamp(((px - ax) * abx + (py - ay) * aby) / (abx * abx + aby * aby), 0.0f, 1.0f);
+						best = std::min(best, std::hypot(px - ax - abx * t, py - ay - aby * t));
+						if ((ay > py) != (by > py) && px < ax + (py - ay) * abx / aby) {
+							inside = !inside;
+						}
+					}
+					float const want = inside ? -best : best;
+					float const got = Star_Signed_Distance(px, py, rr[0], rr[1]);
+					worst = std::max(worst, std::fabs(got - want));
+					if (best > 0.01f && (got < 0.0f) != inside) {
+						sign_ok = false;
+					}
+				}
+			}
+		}
+		Check(worst < 0.002f, "the folded star distance matches the nearest of the ten edges");
+		Check(sign_ok, "the folded star distance is negative exactly inside the star");
+		Check(std::fabs(Star_Signed_Distance(0.0f, -7.2f, 7.2f, 3.1f)) < 1e-4f, "the top tip lies on the star's outline");
+		Check(std::fabs(Star_Signed_Distance(0.0f, 0.0f, 7.2f, 3.1f) + 3.1f) < 1e-3f, "the centre lies inside by the inner radius (the inner corners are nearest)");
+	}
+
 	std::printf("%d failure(s)\n", Failures);
 	return(Failures == 0 ? 0 : 1);
 }

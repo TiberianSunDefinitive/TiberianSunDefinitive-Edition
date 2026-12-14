@@ -14,6 +14,7 @@
 #include "always.h"
 
 #include <cstdint>
+#include <cstring>
 
 #include "soscomp.h"
 #include "vqalib/cmp.h"
@@ -280,6 +281,43 @@ uint32_t __cdecl General_sosCODECDecompressData(SosCompressInfo * info, uint32_t
 	}
 
 	return(bytes);
+}
+
+
+bool sosCODECDecodeFrame(SosCompressInfo * info, void const * frame, uint32_t fsize, uint32_t dsize, void * dest)
+{
+	if (fsize == dsize) {
+		if (dest != nullptr) {
+			std::memcpy(dest, frame, dsize);
+		}
+		return(true);
+	}
+
+	if (info->BitSize != 8 && info->BitSize != 16) {
+		return(false);
+	}
+
+	if (fsize > SOS_LARGEST_FRAME || dsize > SOS_LARGEST_FRAME * (uint32_t)(info->BitSize / 4)) {
+		return(false);
+	}
+
+	// A frame whose size is not a multiple of four decodes one sample past its data.
+	unsigned char staging[SOS_LARGEST_FRAME + 8];
+	std::memcpy(staging, frame, fsize);
+	std::memset(staging + fsize, 0, 8);
+
+	unsigned char scratch[SOS_LARGEST_FRAME * 4 + 16];
+
+	info->Source = (char *)staging;
+	info->Dest = (char *)((dest != nullptr) ? dest : scratch);
+
+	if (info->BitSize == 16 && info->ChannelCount == 1) {
+		sosCODECDecompressData(info, dsize);
+	} else {
+		General_sosCODECDecompressData(info, dsize);
+	}
+
+	return(true);
 }
 
 

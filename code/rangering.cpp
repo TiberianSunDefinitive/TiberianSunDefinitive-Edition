@@ -41,7 +41,10 @@
 #include "suprtype.h"
 #include "warhead.h"
 #include "rect.h"
+#include "renderinterp.h"
 #include "rules.h"
+#include "scanwave.h"
+#include "scheme.h"
 #include "super.h"
 #include "tactical.h"
 #include "techno.h"
@@ -972,12 +975,28 @@ void Fill_Entry(View const & view, Entry const & e, Rgb const & fill, float fill
 }
 
 
+Rgb Line_Colour_Of(HouseClass const * house)
+{
+	if (house == NULL) {
+		float r = (float)PlayerPtr->RemapColorRGB.Get_Red() / 255.0f;
+		float g = (float)PlayerPtr->RemapColorRGB.Get_Green() / 255.0f;
+		float b = (float)PlayerPtr->RemapColorRGB.Get_Blue() / 255.0f;
+		return(Rgb{ r + (1.0f - r) * RR_LIGHTEN, g + (1.0f - g) * RR_LIGHTEN, b + (1.0f - b) * RR_LIGHTEN });
+	}
+	RGBClass c = house->RemapColorRGB;
+	if (c == RGBClass(0, 0, 0) && house->Scheme >= 0 && house->Scheme < ColorSchemes.Count() && ColorSchemes[house->Scheme] != NULL) {
+		c = RGBClass(ColorSchemes[house->Scheme]->HSV);
+	}
+	float const r = (float)c.Get_Red() / 255.0f;
+	float const g = (float)c.Get_Green() / 255.0f;
+	float const b = (float)c.Get_Blue() / 255.0f;
+	return(Rgb{ r + (1.0f - r) * RR_LIGHTEN, g + (1.0f - g) * RR_LIGHTEN, b + (1.0f - b) * RR_LIGHTEN });
+}
+
+
 Rgb Line_Colour(void)
 {
-	float r = (float)PlayerPtr->RemapColorRGB.Get_Red() / 255.0f;
-	float g = (float)PlayerPtr->RemapColorRGB.Get_Green() / 255.0f;
-	float b = (float)PlayerPtr->RemapColorRGB.Get_Blue() / 255.0f;
-	return(Rgb{ r + (1.0f - r) * RR_LIGHTEN, g + (1.0f - g) * RR_LIGHTEN, b + (1.0f - b) * RR_LIGHTEN });
+	return(Line_Colour_Of(PlayerPtr));
 }
 
 
@@ -1272,6 +1291,7 @@ struct ScanMark {
 	int CX;
 	int CY;
 	int Radius;
+	Rgb Colour;
 	std::chrono::steady_clock::time_point Since;
 };
 std::vector<ScanMark> _Scans;
@@ -1461,6 +1481,101 @@ void Draw_Entry_Path(View const & view, Rgb const & rgb, float alpha)
 }
 
 
+/*
+ * The radar scan's reveal wave (scanwave.h): while a scan of the local player's, an ally's or (for an observer) anyone's
+ * is opening the shroud, its front is drawn at the distance the reveal has reached, over the shroud like the area ring.
+ * The front is never behind the cells already opened: it is drawn up to one game frame ahead of the latest tick.
+ */
+int const RR_WAVE_N = 128;
+float const RR_WAVE_ALPHA = 0.85f;
+float const RR_WAVE_HALF_WIDTH = 1.10f;
+int const RR_WAVE_FIELD_LINES = 7;					// The field front: the front and a band of fainter lines behind it.
+float const RR_WAVE_FIELD_STEP = 26.0f;				// Leptons between the band's lines.
+
+
+bool Scan_Wave_Shown(SuperClass const * super, Coord & coord, int & radius, int & elapsed, int & frames)
+{
+	if (super == NULL || super->House == NULL || !super->Scan_Wave(coord, radius, elapsed, frames)) {
+		return(false);
+	}
+	return(super->House == PlayerPtr || PlayerPtr->IsObserver || PlayerPtr->Is_Ally(super->House));
+}
+
+
+bool Any_Scan_Wave(void)
+{
+	for (int index = 0; index < SuperWeapons.Count(); index++) {
+		Coord coord;
+		int radius = 0;
+		int elapsed = 0;
+		int frames = 0;
+		if (Scan_Wave_Shown(SuperWeapons[index], coord, radius, elapsed, frames)) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+void Draw_Wave_Ring(View const & view, int cx, int cy, float radius, float half, Rgb const & rgb, float alpha)
+{
+	if (alpha <= 0.002f || radius < 8.0f) {
+		return;
+	}
+	float px[RR_WAVE_N];
+	float py[RR_WAVE_N];
+	bool vis[RR_WAVE_N];
+	for (int k = 0; k < RR_WAVE_N; k++) {
+		float const angle = RR_TWO_PI * (float)k / (float)RR_WAVE_N;
+		int const x = cx + (int)std::lround(std::cos(angle) * radius);
+		int const y = cy + (int)std::lround(std::sin(angle) * radius);
+		int gz = 0;
+		vis[k] = Ground_Height(x, y, gz);
+		Point2D const pixel = TacticalMap->Coord_To_Pixel_Absolute(Coord(x, y, gz));
+		px[k] = (float)pixel.X - view.ScrollX;
+		py[k] = (float)pixel.Y - view.ScrollY;
+	}
+	for (int k = 0; k < RR_WAVE_N; k++) {
+		int const j = (k + 1) % RR_WAVE_N;
+		if (vis[k] && vis[j]) {
+			Line_To_Gpu(view, px[k], py[k], px[j], py[j], half, rgb, alpha);
+		}
+	}
+}
+
+
+void Draw_Scan_Waves(View const & view)
+{
+	float const behind = (float)RenderInterp::Behind();
+	for (int index = 0; index < SuperWeapons.Count(); index++) {
+		SuperClass const * super = SuperWeapons[index];
+		Coord coord;
+		int radius = 0;
+		int elapsed = 0;
+		int frames = 0;
+		if (!Scan_Wave_Shown(super, coord, radius, elapsed, frames)) {
+			continue;
+		}
+		Rgb const rgb = Line_Colour_Of(super->House);
+		float const t = std::max((float)elapsed, (float)elapsed + 1.0f - behind);
+		float const front = ScanWave::Front_Leptons(t, radius, frames);
+		float const alpha = RR_WAVE_ALPHA * ScanWave::Front_Alpha(t, frames);
+		Cell const cell = coord.As_Cell();
+		int const cx = (int)cell.X * CELL_LEPTON_W + CELL_LEPTON_W / 2;
+		int const cy = (int)cell.Y * CELL_LEPTON_H + CELL_LEPTON_H / 2;
+		if (super->Class != NULL && super->Class->RevealWaveLook == ScanWave::LOOK_RING) {
+			Draw_Wave_Ring(view, cx, cy, front, RR_WAVE_HALF_WIDTH, rgb, alpha);
+			continue;
+		}
+		Draw_Wave_Ring(view, cx, cy, front, RR_WAVE_HALF_WIDTH * 1.6f, rgb, alpha);
+		for (int line = 1; line < RR_WAVE_FIELD_LINES; line++) {
+			float const fall = 1.0f - (float)line / (float)RR_WAVE_FIELD_LINES;
+			Draw_Wave_Ring(view, cx, cy, front - RR_WAVE_FIELD_STEP * (float)line, RR_WAVE_HALF_WIDTH, rgb, alpha * 0.55f * fall * fall);
+		}
+	}
+}
+
+
 void Draw_Support_Areas(void)
 {
 	using namespace std::chrono;
@@ -1515,7 +1630,8 @@ void Draw_Support_Areas(void)
 			i++;
 		}
 	}
-	if (_AreaAlpha <= 0.0f && _EntryAlpha <= 0.0f && _Scans.empty()) {
+	bool const waves = Any_Scan_Wave();
+	if (_AreaAlpha <= 0.0f && _EntryAlpha <= 0.0f && _Scans.empty() && !waves) {
 		return;
 	}
 
@@ -1530,7 +1646,10 @@ void Draw_Support_Areas(void)
 	for (ScanMark const & scan : _Scans) {
 		float const age = duration<float>(now - scan.Since).count();
 		float const fade = std::clamp((RR_SCAN_SHOW_SECONDS - age) / RR_SCAN_FADE_SECONDS, 0.0f, 1.0f) * std::clamp(age / RR_FADE_SECONDS, 0.0f, 1.0f);
-		Draw_Area(view, scan.CX, scan.CY, scan.Radius, false, line, RR_AREA_ALPHA * fade);
+		Draw_Area(view, scan.CX, scan.CY, scan.Radius, false, scan.Colour, RR_AREA_ALPHA * fade);
+	}
+	if (waves) {
+		Draw_Scan_Waves(view);
 	}
 }
 
@@ -1545,7 +1664,7 @@ void RangeRing_Note_Scan(Cell const & cell, int radius, HouseClass const * house
 	if ((int)_Scans.size() >= RR_SCAN_MAX) {
 		_Scans.erase(_Scans.begin());
 	}
-	_Scans.push_back(ScanMark{ (int)cell.X * CELL_LEPTON_W + CELL_LEPTON_W / 2, (int)cell.Y * CELL_LEPTON_H + CELL_LEPTON_H / 2, radius * CELL_LEPTON + CELL_LEPTON / 2, std::chrono::steady_clock::now() });
+	_Scans.push_back(ScanMark{ (int)cell.X * CELL_LEPTON_W + CELL_LEPTON_W / 2, (int)cell.Y * CELL_LEPTON_H + CELL_LEPTON_H / 2, radius * CELL_LEPTON + CELL_LEPTON / 2, Line_Colour_Of(house), std::chrono::steady_clock::now() });
 }
 
 

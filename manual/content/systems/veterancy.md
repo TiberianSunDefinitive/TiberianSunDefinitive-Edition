@@ -5,12 +5,25 @@ category: combat-targeting
 keys:
   - Armory
   - CrateRadius
+  - AircraftEliteBonuses
+  - AircraftVeteranBonuses
+  - BuildingEliteBonuses
+  - BuildingVeteranBonuses
   - Elite
   - EliteAbilities
+  - EliteBonuses
+  - GrantedVeterancyCap
+  - InfantryEliteBonuses
+  - InfantryVeteranBonuses
   - IRepairRate
   - InitialVeteran
+  - RankBonuses
+  - RankBonusesGrantedVeterancyCap
   - Trainable
+  - VehicleEliteBonuses
+  - VehicleVeteranBonuses
   - VeteranAbilities
+  - VeteranBonuses
   - VeteranArmor
   - VeteranCap
   - VeteranCombat
@@ -77,17 +90,19 @@ The clamp is applied to the total, not to the increment, so an elite object whos
 
 ## Promotion without kills
 
-Five settings-driven paths set a rank with no experience earned, and a map's placed-object records can write an experience figure directly besides. None of them consults `VeteranCap` or the kill formula. The veterancy crate alone consults `Trainable`.
+Six settings-driven paths set a rank with no experience earned, and a map's placed-object records can write an experience figure directly besides. None of them consults the kill formula, and only granted veterancy consults `VeteranCap`. The veterancy crate and granted veterancy alone consult `Trainable`.
 
 | Source | Result |
 | --- | --- |
 | [Veterancy crate](/reference/enums/crate/) | Every `Trainable=yes` object on the ground within [`CrateRadius`](/keys/crateradius/) of the crate rises one rank, repeated as many times as the crate's `[Powerups]` data field says. |
 | [`Armory=yes`](/keys/armory/) building | The infantry inside is promoted once the building's servicing counter runs out. |
+| Granted veterancy (`GrantsVeterancy=` buildings, the Definitive rules' Civilian Armory) | A newly produced `Trainable=yes` unit that is not a building starts Veteran while its house holds at least one level, and Elite once the levels reach [`GrantedVeterancyCap`](/keys/grantedveterancycap/), or [`RankBonusesGrantedVeterancyCap`](/keys/rankbonusesgrantedveterancycap/) while rank bonuses are on: under the Definitive rules one or two Armories make Veteran and three Elite with the bonuses on, and one Armory Veteran and two Elite with them off (Horde Defence, or `RankBonuses=no`), as before 26.12.13. A unit already at that rank or above keeps its own. |
 | [Drop Pods superweapon](/systems/drop-pods/#drop-pods-superweapon) | Each delivered passenger is created elite. |
 | TeamType [`VeteranLevel`](/keys/veteranlevel/) | Every member created for the team takes the rank the value names. |
 | [`InitialVeteran=yes`](/keys/initialveteran/) | The units and infantry drawn from the random starting selection of a skirmish or multiplayer match are created elite. |
+| A game mode with a veteran start (Meat Grinder) | On a map that does not ask for `InitialVeteran=yes`, the same starting units are created veteran, one rank. |
 
-The crate is the only path that steps a rank rather than assigning one: it lifts a below-rookie object to rookie, a rookie to veteran, and a veteran to elite, and leaves an elite where it is. The other four assign a rank outright — three write a fixed rank over whatever the object was carrying, and the armory picks between veteran and elite by the occupant that walked in.
+The crate is the only path that steps a rank rather than assigning one: it lifts a below-rookie object to rookie, a rookie to veteran, and a veteran to elite, and leaves an elite where it is. Granted veterancy raises a new unit to its rank and never lowers one. The other four assign a rank outright — three write a fixed rank over whatever the object was carrying, and the armory picks between veteran and elite by the occupant that walked in.
 
 :::caution[A veterancy crate promotes every trainable object nearby]
 The radius sweep tests position and `Trainable`, but not ownership. Enemy and neutral objects with `Trainable=yes` standing inside `CrateRadius` are promoted alongside the collector's own, and trainable buildings within the radius are promoted too.
@@ -101,7 +116,7 @@ The armory delay comes from [`IRepairRate`](/keys/irepairrate/), which the hospi
 
 ## What a rank changes
 
-Rank by itself changes almost nothing. Except for the elite weapon and the cell-wide scatter noted below, every benefit is gated on an ability, and the rank only decides which of the type's two ability lists is consulted. A veteran of a type that names no abilities gains a rank insignia and nothing else.
+Except for the elite weapon and the cell-wide scatter noted below, every benefit is gated on an ability, and the rank only decides which of the type's two ability lists is consulted. Under the original rules a veteran of a type that names no abilities gains a rank insignia and nothing else; under the Definitive rules the [rank bonuses](#rank-bonuses) add abilities to every type that can earn a rank.
 
 ### Abilities
 
@@ -169,6 +184,25 @@ Each figure is fetched at the moment the statistic is needed, and each states a 
 `VeteranArmor` and `VeteranROF` are divisors, so raising them lowers the number they act on: `1` halves damage taken and halves the reload delay, while `0` leaves both untouched. The other three are multipliers, where `1` doubles the statistic and `0` leaves it untouched. All five default to `1`.
 
 A sonic weapon and a weapon that fires through the fire particle system never receive the firepower bonus, because their damage figure is zeroed before the veteran step is reached. The reload bonus is skipped on a sonic weapon, and on a weapon whose spark, fire, or railgun particle system is attached; within a burst it is skipped as well, so only the delay that follows the last shot of a burst is shortened.
+
+### Rank bonuses
+
+[`RankBonuses=yes`](/keys/rankbonuses/) in `[General]` adds bonus lists to the ability lists of every [`Trainable=yes`](/keys/trainable/) type once, when a match starts and before any object is created. Each list joins the type's own: a stock ability such as the Cyborg's elite `STRONGER` stays, and so does the elite weapon. The class lists are [`InfantryVeteranBonuses`](/keys/infantryveteranbonuses/), [`InfantryEliteBonuses`](/keys/infantryelitebonuses/) and the same pair for `Vehicle`, `Aircraft` and `Building`; a type's own [`VeteranBonuses`](/keys/veteranbonuses/) or [`EliteBonuses`](/keys/elitebonuses/) replaces its class's list. Types that cannot earn a rank get nothing, even when a map or a team hands them one. The original rules name no lists. The Definitive rules give:
+
+| Class | Veteran | Elite adds |
+| --- | --- | --- |
+| Infantry | `FIREPOWER`, `STRONGER`, `FASTER` | `ROF`, `SELF_HEAL` |
+| Vehicles | `FIREPOWER`, `STRONGER`, `FASTER` | `ROF`, `SELF_HEAL` |
+| Aircraft | `FIREPOWER`, `STRONGER` | `ROF` |
+| Buildings that can earn a rank (the deployed Tick Tank, artillery and Juggernaut) | `FIREPOWER`, `STRONGER` | `ROF`, `SELF_HEAL` |
+| Jump jet infantry | `FIREPOWER`, `STRONGER` | `ROF`, `SELF_HEAL` |
+| Harvesters (`HARV`, `WEED`, `HORV`) | `STRONGER` | nothing |
+
+With the Definitive values (`VeteranCombat=0.1`, `VeteranArmor=0.5`, `VeteranSpeed=0.2`, `VeteranROF=0.667`, `VeteranSight=0.0`, the same as Yuri's Revenge), a Veteran deals 10 percent more damage per shot, takes damage divided by 1.5 and moves 20 percent faster; an Elite also reloads in 0.6 of the time and repairs itself while at or below half health. Each figure is truncated to a whole number. A weapon that deals less than 10 damage per shot gains nothing from the Veteran's +10 percent: the rifleman's Minigun stays at 8 (its Elite carbine goes from 15 to 16), the Titan's cannon goes from 70 to 77, and a hit of 8 is taken as 5. Against a rookie, a Veteran is worth about 1.65 times as much in a fight (damage times toughness) and an Elite about 2.75 times, before any elite weapon. Flying aircraft and jump jets move at speeds that `FASTER` does not touch, so their lists leave it out. `SIGHT` is in no list, as `VeteranSight=0.0` would make it do nothing.
+
+The bonuses reach everything that gives a rank: Meat Grinder's Veteran starting army, the Armory, crates, Drop Pod troopers, ranked reinforcements, the campaign's ranked units and the computer's units alike. Infantry garrisoned in a building fire and take damage by their own rank. A mode can play without them: Horde Defence does (`RankBonuses=no` in its `MODES.INI` section), so its ranked waves carry marks and elite weapons only. The Armory's count of three belongs to the bonuses: wherever they are off, by the key or by the mode, two Armories make Elite again, as in 26.12.12. The computer's attack planning values a unit by its type and does not count its rank.
+
+The lists are added at the start of a match and saved with the types, so a saved game keeps the lists it was played with: a game saved before the bonuses existed loads without them. A recording replays on the current rules, so a recording made before them in which ranked units fight plays out differently unless `RankBonuses=no` is set.
 
 ### The elite weapon
 

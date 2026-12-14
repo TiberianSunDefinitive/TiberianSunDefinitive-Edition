@@ -62,6 +62,6 @@ Every run writes a debug log (see [Debug logs and console](/using/debug-logging/
 - the renderer, window mode, vsync, whether the renderer runs on its own thread, and the swap chain mode;
 - each change in the signals, and each time the game decides an overlay has opened or closed.
 
-Lines starting with `Discord:` record the rich presence connection: the pipe opened, the handshake sent, no pipe found, status sent, status cleared, and write failures. They never contain the application ID or any user data.
+Lines starting with `Discord:` record the rich presence connection: the pipe opened, the handshake sent, no pipe found, status sent, status cleared, and write failures. They never contain the application ID or any user data. `Game.exe` opens this pipe itself even when the Discord bridge (`Discord/discord-bridge.exe`) is installed, because Discord learns the game's process from it; in a run with Discord open and the status switch on, a missing `Discord: pipe N opened` line means Discord was not told the game is running.
 
 `Discord module absent` is normal with Discord's newer overlay, which loads nothing into the game. When that overlay opens over the game and takes the focus, the log shows `Overlay: signals changed (... oop discord: yes)` and `Overlay: overlay appears open`. A run where the overlay key was pressed and neither line appears means Discord drew nothing over the game: a Discord setting, as in the steps above.

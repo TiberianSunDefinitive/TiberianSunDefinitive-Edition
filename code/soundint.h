@@ -249,6 +249,9 @@ struct SampleTrackerType {
 
 	SosCompressInfo sosinfo;
 
+	// Decoder state for a score started part way, taken by the next Play_Sample_Handle instead of a cleared state.
+	bool SosSeeded;
+	SosChannel SosSeed[2];
 
 };
 

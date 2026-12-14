@@ -415,7 +415,7 @@ class TechnoClass :	public RadioClass,
 
 		/*
 		**	Presentation-only voice seed carried across deploy/undeploy so a vehicle
-		**	keeps the same voice set after transforming; not serialized or synced.
+		**	keeps the same voice set after transforming; saved, but not synced.
 		*/
 		int VoiceSeed = -1;
 

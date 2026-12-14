@@ -163,6 +163,7 @@
 #include "blight.h"
 #include "unit.h"
 #include "unittype.h"
+#include "upgradesellorder.h"
 #include "vein.h"
 #include "vector3.h"
 #include "vox.h"
@@ -2696,7 +2697,8 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 					}
 
 				}
-				if (action == ACTION_SELL) {
+				// A click on one Upgrade Center plug or Component Tower weapon sells just that upgrade (upgradesell.h).
+				if (action == ACTION_SELL && !UpgradeSell::Click_Order()) {
 					if (object) {
 						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::SELL, TargetClass(object)));
 					} else {
@@ -4164,11 +4166,12 @@ char const * DisplayClass::Help_Text(int id)
 			bool const is_tech = b != NULL && b->Class != NULL && b->Class->IsTechBuilding;
 			bool const is_passive_or_neutral = h != NULL && h->Class != NULL && HudAudioLogic::Is_Passive_Or_Neutral_House(
 				h->Class->IsMultiplayPassive, h->Class->House == HOUSE_NEUTRAL, h->Class->Side == SIDE_CIVILIAN, h->Class->IniName);
-			bool const is_hostile = h != NULL && PlayerPtr != NULL && (h->Enemy == PlayerPtr->HeapID || PlayerPtr->Enemy == h->HeapID);
+			bool const multiplay_passive_in_mp = Session.Type != GAME_NORMAL && h != NULL && h->Class != NULL && h->Class->IsMultiplayPassive;
+			bool const is_hostile = !multiplay_passive_in_mp && h != NULL && PlayerPtr != NULL && (h->Enemy == PlayerPtr->HeapID || PlayerPtr->Enemy == h->HeapID);
 			bool const keep_shared_or_unowned = (h == NULL) || h->Shares_View_With(PlayerPtr);
 			bool const hide_name = (b != NULL)
 				? !HudAudioLogic::Keep_Building_Hover_Name(b->IsNominal, is_tech, is_passive_or_neutral, is_hostile, keep_shared_or_unowned)
-				: (!dynamic_cast<TechnoTypeClass const *>(object->Class_Of())->IsNominal && !keep_shared_or_unowned);
+				: !HudAudioLogic::Keep_Techno_Hover_Name(dynamic_cast<TechnoTypeClass const *>(object->Class_Of())->IsNominal, multiplay_passive_in_mp, keep_shared_or_unowned);
 			if (hide_name) {
 				switch ((RTTIType)object->RTTI) {
 					case RTTI_INFANTRY:

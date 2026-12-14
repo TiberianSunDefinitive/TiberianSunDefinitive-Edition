@@ -26,6 +26,7 @@
 #include "mplayer.h"
 #include "msgbox.h"
 #include "profile.h"
+#include "rmgstarts.h"
 #include "netshare.h"
 #include "savestream.h"
 #include "ownrdraw.h"
@@ -43,6 +44,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+
+#include "holotour.h"
 
 
 using namespace WorldDominationTour;
@@ -514,6 +517,16 @@ static char const * const WDTEuropeNames[30] = {
 	"Mesopotamia", "Gibraltar", "South Med", "Sahara", "Tunisia"
 };
 
+// The Red Alert 2 tour's East Asia theatre, in its own order.
+static char const * const WDTEastAsiaNames[30] = {
+	"Xinjiang", "Gansu", "Nei Mongol", "Heilongjiang", "Jilin",
+	"Liaoning", "Republic of Korea", "Japan", "Japan Islands", "Eastern Tibet",
+	"Xizang", "Qinghai", "Yunnan", "Sichuan", "Shaanxi",
+	"Shanxi", "Hebei", "Henan", "Shandong", "Jiangsu",
+	"Nanjing", "Hubei", "Hunan", "Guangxi", "Guangdong",
+	"Taiwan", "South China Sea", "Hainan", "Philippines", "Guizhou"
+};
+
 
 static void WDT_Set_Player_Name(void)
 {
@@ -531,14 +544,15 @@ static char const * WDT_Local_Territory_Name(int map_id, int index)
 	if (index < 0) {
 		return("Territory");
 	}
-	char const * const * names = (map_id == 1 || map_id == 2) ? WDTEuropeNames : WDTNorthAmericaNames;
-	return(names[index % 30]);
+	char const * const * const names[WDT_TOUR_CONTINENTS] = {WDTNorthAmericaNames, WDTEuropeNames, WDTEastAsiaNames};
+	return(names[WDT_Map_Part(map_id)][index % 30]);
 }
 
 
 static char const * WDT_Local_Map_Name(int map_id)
 {
-	return((map_id == 1 || map_id == 2) ? "Europe" : "North America");
+	char const * const names[WDT_TOUR_CONTINENTS] = {"North America", "Europe", "East Asia"};
+	return(names[WDT_Map_Part(map_id)]);
 }
 
 
@@ -771,8 +785,9 @@ static void WDT_Refresh_Campaign(void)
 }
 
 
-// The tour record keeps one owners list over both continents: North America's 30 territories
-// first, then Europe's 30. A continent not yet fought on holds WDT_TOUR_UNVISITED.
+// The tour record keeps one owners list over every theatre: North America's 30 territories
+// first, then Europe's 30, then East Asia's 30. A theatre not yet fought on holds
+// WDT_TOUR_UNVISITED; a record from before East Asia ends after Europe.
 #define WDT_TOUR_UNVISITED 255
 
 static char const * const WDT_Tour_Section = "Tour";
@@ -782,7 +797,7 @@ static int WDT_Parse_Owners(char const * text, unsigned char * owners, int max_c
 
 static int WDT_Continent_Index(int map_id)
 {
-	return((map_id == 1 || map_id == 2) ? 1 : 0);
+	return(WDT_Map_Part(map_id));
 }
 
 
@@ -903,6 +918,12 @@ bool WDT_Save_Tour_Record(INIClass const & ini)
 }
 
 
+// The battle the last result was for, written to the tour's log ([Tour] Log=) by the next save;
+// presentation data only (the holotable's lean and dispatch), never read by the game.
+static bool WDTPendingLogValid = false;
+static HoloTour::LogEntryType WDTPendingLog;
+
+
 static void WDT_Save_Local_Progress(void)
 {
 	WDTState * state = *g_WDTNewState;
@@ -920,8 +941,18 @@ static void WDT_Save_Local_Progress(void)
 	// A new cycle id starts the whole tour over, so the other continent's old progress goes.
 	unsigned char all[WDT_TOUR_SLOTS];
 	memset(all, WDT_TOUR_UNVISITED, sizeof(all));
-	if (ini.Get_Int(WDT_Tour_Section, "CycleID", 0) == campaign->CycleID) {
+	bool const same_cycle = ini.Get_Int(WDT_Tour_Section, "CycleID", 0) == campaign->CycleID;
+	if (same_cycle) {
 		WDT_Read_Tour_Owners(ini, all);
+	}
+	char logtext[WDT_TOUR_LOG_SIZE] = "";
+	if (same_cycle) {
+		ini.Get_String(WDT_Tour_Section, "Log", "", logtext, sizeof(logtext));
+	}
+	std::vector<HoloTour::LogEntryType> log = HoloTour::Decode_Log(logtext);
+	if (WDTPendingLogValid) {
+		log = HoloTour::Push_Log(log, WDTPendingLog);
+		WDTPendingLogValid = false;
 	}
 
 	unsigned char * owners = WDT_Current_Owners(state);
@@ -938,31 +969,18 @@ static void WDT_Save_Local_Progress(void)
 	ini.Put_Int(WDT_Tour_Section, "Previous", campaign->PreviousTick, 0);
 	ini.Put_Int(WDT_Tour_Section, "Continent", state->MapID, 0);
 	WDT_Write_Tour_Owners(ini, all);
+	if (log.empty()) {
+		ini.Clear(WDT_Tour_Section, "Log");
+	} else {
+		ini.Put_String(WDT_Tour_Section, "Log", HoloTour::Encode_Log(log).c_str());
+	}
 	WDT_Save_Tour_Record(ini);
 }
 
 
 static int WDT_Parse_Owners(char const * text, unsigned char * owners, int max_count)
 {
-	if (text == NULL || owners == NULL || max_count <= 0) {
-		return(0);
-	}
-
-	int count = 0;
-	char const * cursor = text;
-	while (*cursor != '\0' && count < max_count) {
-		while (*cursor == ' ' || *cursor == ',') {
-			cursor++;
-		}
-		if (*cursor == '\0') {
-			break;
-		}
-		owners[count++] = (unsigned char)atoi(cursor);
-		while (*cursor != '\0' && *cursor != ',') {
-			cursor++;
-		}
-	}
-	return(count);
+	return(WDT_Parse_Owner_List(text, owners, max_count));
 }
 
 
@@ -1042,7 +1060,7 @@ static bool WDT_Slice_Complete(unsigned char const * slice)
 }
 
 
-// The tour battle in play: its slot in the tour record (0 to 59, or -1 when the continent in
+// The tour battle in play: its slot in the tour record (0 to 89, or -1 when the continent in
 // memory has no slot), and the cycle and side it was deployed under.
 static int g_WDTBattleSlot = -1;
 static int g_WDTBattleCycle = 0;
@@ -1100,10 +1118,10 @@ static bool WDT_Ready_Battle_Front(void)
 		&& (int)state->CycleID == g_WDTBattleCycle && (int)state->NumTerritories == WDT_TOUR_SLICE;
 	if (!in_memory) {
 		unsigned char stored[WDT_TOUR_SLICE];
-		if (WDT_Tour_Slice(ini, part, stored) != WDT_TOUR_SLICE) {
+		if (WDT_Tour_Slice(ini, WDT_Part_Map(part), stored) != WDT_TOUR_SLICE) {
 			return(false);
 		}
-		if (!WDT_Start_Local_Cycle(part, g_WDTBattleCycle, WDT_TOUR_SLICE, NULL, stored)) {
+		if (!WDT_Start_Local_Cycle(WDT_Part_Map(part), g_WDTBattleCycle, WDT_TOUR_SLICE, NULL, stored)) {
 			return(false);
 		}
 		owners = WDT_Current_Owners(*g_WDTNewState);
@@ -1147,12 +1165,12 @@ static void WDT_Describe_Continent(int part, unsigned char const * stored, WDTTo
 	int saved_front = WDTFrontSize;
 	bool saved_lock = WDTLockMap;
 
-	WDTState * state = WDT_Make_State(part, 1, WDT_TOUR_SLICE, NULL, stored);
+	WDTState * state = WDT_Make_State(WDT_Part_Map(part), 1, WDT_TOUR_SLICE, NULL, stored);
 	unsigned char * owners = WDT_Current_Owners(state);
 	for (int i = 0; i < WDT_TOUR_SLICE; i++) {
 		WDTTourTerritoryType & info = out[i];
 		memset(&info, 0, sizeof(info));
-		strncpy(info.Name, WDT_Local_Territory_Name(part, i), sizeof(info.Name) - 1);
+		strncpy(info.Name, WDT_Local_Territory_Name(WDT_Part_Map(part), i), sizeof(info.Name) - 1);
 		info.Owner = (owners != NULL) ? owners[i] : WDTState::CONTESTED;
 		info.AllowMCV = true;
 		info.Superweapons = true;
@@ -1173,6 +1191,14 @@ static void WDT_Describe_Continent(int part, unsigned char const * stored, WDTTo
 			info.Superweapons = rule.Superweapons;
 			info.IonStorms = rule.IonStorms;
 			info.Capital = rule.Capital;
+			info.AdjacentCount = std::clamp(rule.AdjacentCount, 0, WDT_RULES_VIEW_MAX_ADJACENT);
+			memcpy(info.Adjacent, rule.Adjacent, sizeof(info.Adjacent));
+		}
+		if (territory != NULL) {
+			static char const * const biomes[] = {"Tundra", "Desert", "Taiga", "Temperate", "Mutated"};
+			static char const * const times[] = {"Afternoon", "Dusk", "Morning", "Night"};
+			strncpy(info.Biome, territory->Biome < 5 ? biomes[territory->Biome] : "", sizeof(info.Biome) - 1);
+			strncpy(info.Time, territory->Time < 4 ? times[territory->Time] : "", sizeof(info.Time) - 1);
 		}
 	}
 	delete state;
@@ -1201,6 +1227,7 @@ static bool WDT_Tour_Read_For(char const * handle, WDTTourType & tour)
 		if (cycle > 0) {
 			tour.CycleID = cycle;
 			WDT_Read_Tour_Owners(ini, all);
+			ini.Get_String(WDT_Tour_Section, "Log", "", tour.Log, sizeof(tour.Log));
 		}
 		int side = ini.Get_Int(WDT_Tour_Section, "Side", 0);
 		tour.Side = (side == 2 || side == 3) ? side : 0;
@@ -1208,7 +1235,7 @@ static bool WDT_Tour_Read_For(char const * handle, WDTTourType & tour)
 		tour.Difficulty = std::clamp(ini.Get_Int(WDT_Tour_Section, "Difficulty", DIFF_NORMAL), (int)DIFF_EASY, (int)DIFF_HARD);
 	}
 
-	for (int part = 0; part < 2; part++) {
+	for (int part = 0; part < WDT_TOUR_CONTINENTS; part++) {
 		unsigned char * slice = all + part * WDT_TOUR_SLICE;
 		WDT_Describe_Continent(part, WDT_Slice_Complete(slice) ? slice : NULL, tour.Territory + part * WDT_TOUR_SLICE);
 	}
@@ -1225,6 +1252,19 @@ bool WDT_Tour_Read(WDTTourType & tour)
 {
 	WDT_Set_Player_Name();
 	return(WDT_Tour_Read_For(g_NickName, tour));
+}
+
+
+/// <summary>
+/// The same for the main menu, which knows the multiplayer handle but has not set the tour's name;
+/// the handle is turned into the tour's record name as WDT_Read_Progress does.
+/// </summary>
+bool WDT_Tour_Read_Handle(char const * handle, WDTTourType & tour)
+{
+	if (handle == NULL || handle[0] == '\0' || strchr(handle, '[') != NULL || strchr(handle, ']') != NULL) {
+		handle = "Player";
+	}
+	return(WDT_Tour_Read_For(handle, tour));
 }
 
 
@@ -1286,12 +1326,39 @@ void WDT_Tour_Restart(void)
 }
 
 
+/*
+ * A territory's battlefield is built from its seed. Should the generator find no start for every
+ * side on it (MapGeneratorClass::Generate_Random_Map), the seeds RMGStarts::Fallback_Seed derives from it
+ * are tried in turn, so the territory stays playable and its preview, its battle and every machine
+ * get the same map. 'build' generates RandomMapGen.SeedData and says whether it built; the seed
+ * that built is left in the seed data (the original one when none did).
+ */
+template <class BUILD>
+static bool WDT_Build_Territory_Map(BUILD build)
+{
+	MapSeedClass & seed = RandomMapGen.SeedData;
+	int const first = seed.Seed;
+	for (int attempt = 0; attempt < RMGStarts::FALLBACK_TRIES; attempt++) {
+		seed.Seed = RMGStarts::Fallback_Seed(first, attempt);
+		if (build()) {
+			if (attempt > 0) {
+				DebugString("WDT: territory %d: seed %d places no start for every side; seed %d is used\n", Session.WDTTerritory, first, seed.Seed);
+			}
+			return(true);
+		}
+	}
+	DebugString("WDT: territory %d: no battlefield from seed %d or the %d seeds after it\n", Session.WDTTerritory, first, RMGStarts::FALLBACK_TRIES - 1);
+	seed.Seed = first;
+	return(false);
+}
+
+
 /// <summary>
 /// Sets up the battle for a contested territory of the tour and generates its battlefield.
-/// Territories 0 to 29 are North America and 30 to 59 Europe. The session ends up ready for
-/// WDT_Prepare_Skirmish to seat the players.
+/// Territories 0 to 29 are North America, 30 to 59 Europe and 60 to 89 East Asia. The session
+/// ends up ready for WDT_Prepare_Skirmish to seat the players.
 /// </summary>
-/// <param name="territory">The tour territory, 0 to 59.</param>
+/// <param name="territory">The tour territory, 0 to 89.</param>
 /// <param name="progress">Called while the map generates, or NULL.</param>
 /// <returns>bool; Is the battlefield ready?</returns>
 bool WDT_Tour_Deploy(int territory, bool (*progress)(void))
@@ -1319,7 +1386,7 @@ bool WDT_Tour_Deploy(int territory, bool (*progress)(void))
 	memset(all, WDT_TOUR_UNVISITED, sizeof(all));
 	WDT_Read_Tour_Owners(ini, all);
 	unsigned char * slice = all + part * WDT_TOUR_SLICE;
-	if (!WDT_Start_Local_Cycle(part, cycle, WDT_TOUR_SLICE, NULL, WDT_Slice_Complete(slice) ? slice : NULL)) {
+	if (!WDT_Start_Local_Cycle(WDT_Part_Map(part), cycle, WDT_TOUR_SLICE, NULL, WDT_Slice_Complete(slice) ? slice : NULL)) {
 		return(false);
 	}
 	unsigned char * owners = WDT_Current_Owners(*g_WDTNewState);
@@ -1341,10 +1408,11 @@ bool WDT_Tour_Deploy(int territory, bool (*progress)(void))
 
 	RMGQuietProgress = true;
 	RMGProgressPercent = 0;
-	Do_Random_Map(NULL, progress != NULL ? progress : MapGen_Call_Back);
+	bool const built = WDT_Build_Territory_Map([progress]() {return(Do_Random_Map(NULL, progress != NULL ? progress : MapGen_Call_Back));});
 	RMGQuietProgress = false;
-	g_WDTMapReady = true;
-	return(true);
+	// A battlefield without a start for every side is not offered: the tour screen says so.
+	g_WDTMapReady = built;
+	return(built);
 }
 
 
@@ -1388,7 +1456,7 @@ WDTTerritoryScope::WDTTerritoryScope(int part) :
 {
 	memcpy(Rules, WDTRules, sizeof(WDTRules));
 	memcpy(Seed, &RandomMapGen.SeedData.Biome, SEED_BYTES);
-	State = WDT_Make_State(part, 1, WDT_TOUR_SLICE, NULL, NULL);
+	State = WDT_Make_State(WDT_Part_Map(part), 1, WDT_TOUR_SLICE, NULL, NULL);
 	// Swapped in without the assignment operator, which would delete the tour's own state.
 	g_WDTNewState.Ptr = State;
 	Session.IsWDT = true;
@@ -1437,7 +1505,7 @@ static void WDT_Preview_Path(int territory, char * path, int size)
 
 void WDT_Tour_Preview_Paths(char (*paths)[WDT_PREVIEW_PATH_SIZE])
 {
-	for (int part = 0; part < 2; part++) {
+	for (int part = 0; part < WDT_TOUR_CONTINENTS; part++) {
 		WDTTerritoryScope scope(part);
 		for (int local = 0; local < WDT_TOUR_SLICE; local++) {
 			int territory = part * WDT_TOUR_SLICE + local;
@@ -1470,7 +1538,8 @@ bool WDT_Tour_Render_Preview(int territory, bool (*progress)(void))
 		// A tour battle is always fought on the Definitive rules, whose tech structures the generator places.
 		int const ruleset = Session.Options.Ruleset;
 		Session.Options.Ruleset = RULESET_DEFINITIVE;
-		written = Render_Random_Map_Preview(path, progress != NULL ? progress : MapGen_Call_Back);
+		// The preview takes the seed the battle will take (WDT_Build_Territory_Map); the file keeps the territory's name.
+		written = WDT_Build_Territory_Map([&path, progress]() {return(Render_Random_Map_Preview(path, progress != NULL ? progress : MapGen_Call_Back));});
 		Session.Options.Ruleset = ruleset;
 		Rulesets::Activate();
 	}
@@ -1497,6 +1566,36 @@ bool WDT_Tour_Render_Preview(int territory, bool (*progress)(void))
 		FindClose(handle);
 	}
 	return(true);
+}
+
+
+WDTBenchResult WDT_Bench_Territory(int territory, bool fallback)
+{
+	WDTBenchResult result;
+	if (territory < 0 || territory >= WDT_TOUR_SLOTS) {
+		return(result);
+	}
+
+	WDTTerritoryScope scope(territory / WDT_TOUR_SLICE);
+	if (!scope.Apply_Seed(territory % WDT_TOUR_SLICE)) {
+		return(result);
+	}
+	MapSeedClass const & seed = RandomMapGen.SeedData;
+	result.Seed = seed.Seed;
+
+	int const ruleset = Session.Options.Ruleset;
+	Session.Options.Ruleset = RULESET_DEFINITIVE;
+	auto build = []() {return(Do_Random_Map(NULL, MapGen_Call_Back));};
+	result.Built = fallback ? WDT_Build_Territory_Map(build) : build();
+	result.Used = seed.Seed;
+	result.Biome = seed.Biome;
+	result.Width = seed.Width;
+	result.Height = seed.Height;
+	result.Players = seed.NumPlayers;
+	result.Checksum = result.Built ? RMG_Map_Checksum() : 0;
+	Session.Options.Ruleset = ruleset;
+	Rulesets::Activate();
+	return(result);
 }
 
 
@@ -2099,15 +2198,17 @@ bool WDT_Prepare_Skirmish(void)
 	if (name == NULL) {
 		name = RandomMapGen.SeedData.MapDescription;
 	}
+	// The entry is named by the digest of the map just built, not of the first map it was made for.
+	char * digest = CalcRandomMapDigest();
 	if (index < 0) {
-		char * digest = CalcRandomMapDigest();
 		MultiMission * scenario = new MultiMission(RANDOM_MAP_FILE_NAME, name, digest);
 		Session.Scenarios.Add(scenario);
-		delete digest;
 		index = Session.Scenarios.Count() - 1;
 	} else {
 		Session.Scenarios[index]->Set_Description(name);
+		Session.Scenarios[index]->Set_Digest(digest);
 	}
+	delete [] digest;
 
 	Session.Options.ScenarioIndex = index;
 	if (!Set_Scenario_Info_From_Index(index)) {
@@ -2191,7 +2292,20 @@ void WDT_Note_Outcome(int outcome)
 		winner = is_nod ? WDTState::GDI : WDTState::NOD;
 	}
 
+	// The battle log (holotour.h): the territories this result put on the front are the ones
+	// contested after the advance and not before.
+	int const count = std::clamp((int)state->NumTerritories, 0, WDT_TOUR_SLICE);
+	unsigned char before[WDT_TOUR_SLICE];
+	memcpy(before, owners, (size_t)count);
+
 	WDT_Advance_Front(owners, state->NumTerritories, Session.WDTTerritory, winner);
+
+	int const base = WDT_Continent_Index(state->MapID) * WDT_TOUR_SLICE;
+	WDTPendingLog = HoloTour::LogEntryType();
+	WDTPendingLog.Slot = base + Session.WDTTerritory;
+	WDTPendingLog.Winner = winner;
+	WDTPendingLog.Opened = HoloTour::Opened(before, owners, count, base);
+	WDTPendingLogValid = Session.WDTTerritory >= 0 && Session.WDTTerritory < count && base + Session.WDTTerritory < WDT_TOUR_SLOTS;
 
 	g_WDTPendingLine = VOX_WDT_TERRITORY_LOST;
 	if (outcome == WDT_OUTCOME_LOSE) {

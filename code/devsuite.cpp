@@ -564,8 +564,8 @@ namespace DevSuite
 
 			int min_t = 0;
 			int max_t = 0;
-			CrateMath::Lifespan_Tick_Bounds(3.0, 900, min_t, max_t);
-			r.Assert(min_t == 3375 && max_t == 13500, "2.5x lifespan bounds");
+			CrateMath::Lifespan_Tick_Bounds(3.0, 900, 1.25, min_t, max_t);
+			r.Assert(min_t == 1688 && max_t == 6750, "1.25x lifespan bounds");
 			int const warn = CrateMath::Warn_Window_Ticks(15);
 			r.Assert(warn == 180 && CrateMath::Warn_Strength(warn, warn) == 0.0f && CrateMath::Warn_Strength(1, warn) > 0.99f, "warning telegraph");
 			r.Assert(CrateMath::Appear_Envelope(0.0f) == 0.0f && CrateMath::Disappear_Envelope(1.0f) == 0.0f && CrateMath::Capture_Envelope(0.0f) == 1.0f, "FX envelopes");

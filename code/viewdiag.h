@@ -54,13 +54,17 @@ float Viewdiag_Ion_Strength(void);
 // [Benchmark] MutatedLook=n (0 to 2): the Mutated light's variant (mutatedlook.h Variant). 2 (light shafts, the owner's choice) in play; 0 and 1 for comparison.
 int Viewdiag_Mutated_Look(void);
 
-// [Benchmark] GodRays=0|1|2|3: optional override (-1 follows Options.GodRays); 0 off, 1 Method A (air light), 2 Method B (beam sheets), 3 A+B.
+// [Benchmark] GodRays= and GodRaysGain= are still read but change nothing: god rays are switched off
+// (Gpu_GodRays_Enabled returns false, nothing is submitted), and a run that sets either logs so.
 int Viewdiag_God_Rays(void);
-// [Benchmark] GodRaysGain=f (default 1.0): optional multiplier for A/B visual tuning.
 float Viewdiag_God_Rays_Gain(void);
 
 // [Benchmark] SlotReserve=no runs the sprite pass without its colour table reservation, to compare before and after.
 bool Viewdiag_Slot_Reserve(void);
+
+// [Benchmark] HudWeatherCycle=N: from frame N the HUD head's weather readout steps through every weather word, 8 frames
+// each (HUD stills only, hud.cpp); 0 when not set.
+int Viewdiag_Hud_Weather_Cycle(void);
 
 // Does this launch take shots (or skip movies in an unattended benchmark)? It then skips the briefing and its movies.
 bool Viewdiag_Active(void);
@@ -98,14 +102,26 @@ bool Viewdiag_Lamp_Marks(void);
 //   roof colour) and every tech structure with its flag and roof colour, as held by the player, and frame 10 writes the
 //   "[GARRISONLOOK]" lines of Garrison_Look_Dump. A hidden bench aid: presentation only.
 bool Viewdiag_Garrison_Show(void);
+// [Benchmark] AirTrace=yes: every frame writes one "[AIRTRACE]" line per dropship (mission, height, speed, destination). A hidden bench aid.
+bool Viewdiag_Air_Trace(void);
+// [Benchmark] AirClearOff=yes: aircraft are drawn as before airclear.h (no lift, no depth clamp), for a before/after pair.
+bool Viewdiag_Air_Clear_Off(void);
 // [Benchmark] LampsOff=yes: the structure lamp pass throws nothing (the baseline of a lamp wash comparison; every other light stays).
 bool Viewdiag_Lamps_Off(void);
+// [Benchmark] AnimGroundShare=f: the share of their ground light the animations listed in StructureGroundLightShares keep,
+//   in place of the listed share (-1 when unset). A hidden bench aid for comparison pictures: presentation only.
+float Viewdiag_Anim_Ground_Share(void);
 // [Benchmark] EdgeDebug=n: the terrain pass shows how the map edge is built (fs_gputerrain.sc u_edgeFade.y): 1 tints the tiles of
 //   cells outside the playable map magenta, 3 paints playable tiles white and the rest black,
 //   4 leaves the sun shadow block out, 5 the ambient darkening, 6 reads a tile's own height as zero for the sun shadow as before the top
 //   band fix, 7 lets the camera zoom place the view as release 26.11.27 did (a scroll during a zoom is put back, the shown part is not kept
 //   in the camera box), 9 draws the sun shadow lift on tiles outside the map as release 26.11.21 did. A hidden bench aid: presentation only.
 int Viewdiag_Edge_Debug(void);
+// [Benchmark] ContactDebug=n: the terrain pass paints the contact darkening's inputs (gputerrain.cpp Contact_Update_Field, on
+//   even with the option off): 1 the ground reference's height (a band a level, cliff faces at their own height, tinted), 2 what
+//   casts (structure bodies red, walls yellow, cliff top edges cyan) over the field in blue, 3 the field alone, 4 the G-buffer
+//   normal. A hidden bench aid: presentation only.
+int Viewdiag_Contact_Debug(void);
 // [Benchmark] ReflectDebug=1: the world view shows the reflection source mask (fs_waterfx.sc kind 4): how a mirror reads each pixel;
 //   2: each pixel's lift over the ground plane, coded three bits a channel (fs_waterfx.sc kind 6); 3: the reflections show what each
 //   mirroring pixel took (fs_waterfx.sc kind 7: a hit, a deck's side face or underside, a bridge head's road). A hidden bench aid:
@@ -124,3 +140,24 @@ float Viewdiag_Light_Tune(int index, float fallback);
 void Viewdiag_Zoom_Placed(float zoom, double left, double top, bool gesture);
 // [Benchmark] DriveFrame=n with DriveType, DriveFromX/Y, DriveCount and DriveX/Y: at that frame DriveCount units of DriveType are made for the
 //   local house near DriveFrom and ordered to DriveX,DriveY (bench only, changes that run's simulation), so shroud is revealed by a unit moving.
+//   Aircraft names joined by '+' make DriveCount of each, a row two cells apart per name, each flown the same offset from DriveX,DriveY.
+// [Benchmark] TxTest=frame:movie[:ms]: at that frame the movie is queued as a transmission (as a map trigger queues one), the bench run is
+//   paused by it as solo play is, TXTEST_PLAY.BMP is taken ms (default 2500) into it, Escape is pressed, TXTEST_END.BMP is taken if the
+//   REPLAY / RESUME screen comes up and Enter is pressed there; TXTEST_AFTER.BMP is the first frame after. "[TXTEST]" lines log the window and
+//   how the loop ended. Keys go in through the keyboard queue. Bench only.
+bool Viewdiag_Tx_Test(void);
+void Viewdiag_Tx_Dressed(int width, int height, int picture_w, int picture_h, int zoom, bool title, bool hint);
+void Viewdiag_Tx_Pass(bool ended);
+void Viewdiag_Tx_Done(bool ended);
+// [Benchmark] GroundShift=frame:x:y:radius:levels: at that frame every shrouded cell within radius of x,y (x below 0: the local house's base)
+//   that lies within two cells of explored ground is raised by levels (bench only, changes that run's simulation); the light occluders then
+//   log "[OCCLUDER]" lines for ground rows whose heights reached the GPU.
+bool Viewdiag_Occluder_Log(void);
+// [Benchmark] WakeDemo=frame:every:x:y: from that frame, every that many frames, a wake animation (Rules Wake=) on up to 8 open water cells
+//   near the first open water found from x,y (x below 0: the local house's base), away from any unit. ShotViews entry 903:0 centres on them.
+//   CfxBudget=n: the shader effects take no more than n quads a frame (GpuCfx_Can_Record), to reach the past-the-budget fallbacks
+//   without a large battle. RicochetDemo=frame:every[:anim]: from that frame, every that many frames, a small-arms hit animation (PIFF by
+//   default) at the centre of each Jumpjet<n> soldier, a raised hit as a bullet on it makes; a fourth field of 1 draws every ricochet's smoke
+//   puff opaque red, so a capture shows where its depth lets it draw; fields 5 and 6 (x:y) also put each hit on the deck of the bridge cell
+//   nearest x,y (ShotViews entry 904:0 centres on it). Bench only; WakeDemo and RicochetDemo change that run's simulation.
+bool Viewdiag_Ricochet_Mark(void);

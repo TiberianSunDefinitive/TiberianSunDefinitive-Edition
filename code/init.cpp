@@ -56,6 +56,11 @@
 
 #include "always.h"
 
+#include "aiprofilectl.h"
+#include "msgbox.h"
+#include "replaymeta.h"
+#include "winstub.h"
+
 #include "init.h"
 
 #include "_bench.h"
@@ -932,9 +937,9 @@ void Preselect_Mission_Replay(int campaign, char const * scenario_name, int numb
 
 
 /// <summary>
-/// Makes the next campaign start pick the campaign up at the mission named, which the player
-/// has reached but not won. It starts like a replay does, but it is the campaign proper: it
-/// leads on to the next mission when won, from the map selection stage given.
+/// Makes the next campaign start pick the campaign up at the mission named, won before or not.
+/// It starts like a one-off replay does, but it is the campaign proper: it leads on to the next
+/// mission when won, from the map selection stage given.
 /// </summary>
 void Preselect_Mission_Continue(int campaign, char const * scenario_name, int number, int difficulty, int stage)
 {
@@ -959,8 +964,9 @@ void Preselect_Mission_Lead_In(char const * first, char const * second)
 
 
 /// <summary>
-/// Is the mission being played a replay from the campaign page? Such a mission ends back at
-/// the menu whether it is won or lost, and never moves the campaign on.
+/// Is the mission being played a one-off from the campaign page (one the campaign map has no
+/// place for)? Such a mission ends back at the menu whether it is won or lost, and never moves
+/// the campaign on.
 /// </summary>
 bool Mission_Replay_Active(void)
 {
@@ -996,6 +1002,31 @@ bool Mission_Replay_Returned(int & campaign)
 	campaign = _ReplayReturned;
 	_ReplayReturned = -1;
 	return(true);
+}
+
+
+/// <summary>
+/// Test only (viewdiag.cpp ReplayAdvanceProbe): applies the pending mission-record preselection to
+/// the active scenario the way Select_Game and Start_Scenario do, so a bench run can win the mission
+/// and exercise Do_Win's advance to the next mission.
+/// </summary>
+void Mission_Replay_Bench_Apply(void)
+{
+	if (Scen == NULL) {
+		return;
+	}
+	_ReplayActive = _ReplayPending && (int)Scen->Campaign == _ReplayCampaign;
+	_ReplayPending = false;
+	if (_ReplayActive) {
+		Scen->Scenario = _ReplayNumber;
+	}
+	Scen->IsOneTimeOnly = Session.Type == GAME_NORMAL && Scen->Campaign != CAMPAIGN_NONE && Mission_Replay_Active();
+	if (_ReplayActive && _ReplayStage >= 0) {
+		Scen->Stage = (unsigned short)_ReplayStage;
+		Environment.Stage = (unsigned short)_ReplayStage;
+		_ReplayActive = false;
+		_ReplayStage = -1;
+	}
 }
 
 
@@ -1315,9 +1346,14 @@ restart:
 		*/
 		if (Session.Play && Session.RecordFile.Is_Available()) {
 			if (Session.RecordFile.Open(FileClass::READ)) {
-				Load_Recording_Values(Session.RecordFile);
-				process = false;
-				Theme.Stop(true);
+				if (Load_Recording_Values(Session.RecordFile)) {
+					process = false;
+					Theme.Stop(true);
+				} else {
+					Session.RecordFile.Close();
+					Session.Play = false;
+					Session.Attract = false;
+				}
 			} else {
 				Session.Play = false;
 			}
@@ -1409,6 +1445,7 @@ restart:
 				*/
 				case SEL_LOAD_GAME:
 					if (LoadOptionsClass().Load()) {
+						Shell_Menu_Return_To_Campaign(false);
 						Theme.Stop();
 						process = false;
 						gameloaded = true;
@@ -1575,9 +1612,15 @@ restart:
 							Session.Play = true;
 
 							if (Session.RecordFile.Open(FileClass::READ)) {
-								Load_Recording_Values(Session.RecordFile);
-								process = false;
-								Theme.Stop(true);
+								if (Load_Recording_Values(Session.RecordFile)) {
+									process = false;
+									Theme.Stop(true);
+								} else {
+									Session.RecordFile.Close();
+									Session.Play = false;
+									Session.Attract = false;
+									selection = SEL_NONE;
+								}
 							} else {
 								Session.Play = false;
 								selection = SEL_NONE;
@@ -1643,7 +1686,7 @@ restart:
 
 		Show_Mouse();
 
-		if (Session.Type != GAME_NORMAL) {
+		if (Session.Type != GAME_NORMAL && Session.Players.Count() > 0) {
 			int const forced = GameModes::Forced_House_Type();
 			int const side = forced >= 0 ? forced : Session.Players[0]->Player.House;
 			Session.PlayerIsGDI = stricmp(HouseTypes[side]->Name(), "GDI") == 0;
@@ -3197,6 +3240,92 @@ static void Init_Keys(void)
  * HISTORY:                                                                *
  *   09/28/1995 BRR : Created.                                             *
  *=========================================================================*/
+static uint32_t Pack_Game_Options_Flags(GameOptionsType const & opt)
+{
+	uint32_t f = 0;
+	if (opt.Bases) f |= (1u << 0);
+	if (opt.BridgeDestruction) f |= (1u << 1);
+	if (opt.Goodies) f |= (1u << 2);
+	if (opt.ShortGame) f |= (1u << 3);
+	if (opt.CrapEngineers) f |= (1u << 4);
+	if (opt.Ghosts) f |= (1u << 5);
+	if (opt.AlliesAllowed) f |= (1u << 6);
+	if (opt.HarvTruce) f |= (1u << 7);
+	if (opt.CTF) f |= (1u << 8);
+	if (opt.FogOfWar) f |= (1u << 9);
+	if (opt.Shroud) f |= (1u << 10);
+	if (opt.Weather) f |= (1u << 11);
+	if (opt.SupportPowers) f |= (1u << 12);
+	if (opt.MultipleQueues) f |= (1u << 13);
+	if (opt.FriendlyFire) f |= (1u << 14);
+	if (opt.ShrinkingZone) f |= (1u << 15);
+	if (opt.MCVRedeploy) f |= (1u << 16);
+	if (opt.CoachMode) f |= (1u << 17);
+	if (opt.AITakeover) f |= (1u << 18);
+	if (opt.AllowMCV) f |= (1u << 19);
+	if (opt.AllowSuperweapons) f |= (1u << 20);
+	return(f);
+}
+
+static void Unpack_Game_Options_Flags(uint32_t f, GameOptionsType & opt)
+{
+	opt.Bases = (f & (1u << 0)) != 0;
+	opt.BridgeDestruction = (f & (1u << 1)) != 0;
+	opt.Goodies = (f & (1u << 2)) != 0;
+	opt.ShortGame = (f & (1u << 3)) != 0;
+	opt.CrapEngineers = (f & (1u << 4)) != 0;
+	opt.Ghosts = (f & (1u << 5)) != 0;
+	opt.AlliesAllowed = (f & (1u << 6)) != 0;
+	opt.HarvTruce = (f & (1u << 7)) != 0;
+	opt.CTF = (f & (1u << 8)) != 0;
+	opt.FogOfWar = (f & (1u << 9)) != 0;
+	opt.Shroud = (f & (1u << 10)) != 0;
+	opt.Weather = (f & (1u << 11)) != 0;
+	opt.SupportPowers = (f & (1u << 12)) != 0;
+	opt.MultipleQueues = (f & (1u << 13)) != 0;
+	opt.FriendlyFire = (f & (1u << 14)) != 0;
+	opt.ShrinkingZone = (f & (1u << 15)) != 0;
+	opt.MCVRedeploy = (f & (1u << 16)) != 0;
+	opt.CoachMode = (f & (1u << 17)) != 0;
+	opt.AITakeover = (f & (1u << 18)) != 0;
+	opt.AllowMCV = (f & (1u << 19)) != 0;
+	opt.AllowSuperweapons = (f & (1u << 20)) != 0;
+}
+
+static ReplayMeta::SeatData Seat_From_Node(NodeNameType const * node)
+{
+	ReplayMeta::SeatData s;
+	if (node != NULL) {
+		s.Name = node->Name;
+		s.House = node->Player.House;
+		s.Color = node->Player.Color;
+		s.ID = node->Player.ID;
+		s.SpawnChoice = node->Player.SpawnChoice;
+		s.Handicap = node->Player.Handicap;
+		s.Personality = node->Player.Personality;
+		s.SquadID = node->Player.SquadID;
+		s.AlliesMask = node->Player.AlliesMask;
+		s.IsObserver = node->Player.IsObserver ? 1 : 0;
+	}
+	return(s);
+}
+
+static NodeNameType * Node_From_Seat(ReplayMeta::SeatData const & s)
+{
+	NodeNameType * node = new NodeNameType();
+	std::snprintf(node->Name, sizeof(node->Name), "%s", s.Name.c_str());
+	node->Player.House = s.House;
+	node->Player.Color = s.Color;
+	node->Player.ID = s.ID;
+	node->Player.SpawnChoice = s.SpawnChoice;
+	node->Player.Handicap = s.Handicap;
+	node->Player.Personality = s.Personality;
+	node->Player.SquadID = s.SquadID;
+	node->Player.AlliesMask = s.AlliesMask;
+	node->Player.IsObserver = s.IsObserver != 0;
+	return(node);
+}
+
 bool Save_Recording_Values(CCFileClass & file)
 {
 	//Session.Save(file);
@@ -3211,6 +3340,42 @@ bool Save_Recording_Values(CCFileClass & file)
 	file.Write(&Whom, sizeof(Whom));
 	file.Write(&Special, sizeof(SpecialClass));
 	file.Write(&Options, sizeof(OptionsClass));
+
+	ReplayMeta::Block meta;
+	meta.BuildId = Network_Build_Id();
+	meta.SessionType = (int32_t)Session.Type;
+	meta.NumPlayers = (int32_t)Session.NumPlayers;
+	meta.IsWDT = Session.IsWDT ? 1 : 0;
+	meta.WDTTerritory = (int32_t)Session.WDTTerritory;
+	meta.AIOnly = Session.AIOnly ? 1 : 0;
+	meta.Observe = Session.Observe ? 1 : 0;
+	meta.PlayerIsGDI = Session.PlayerIsGDI ? 1 : 0;
+
+	meta.Options.ScenarioIndex = Session.Options.ScenarioIndex;
+	meta.Options.Credits = Session.Options.Credits;
+	meta.Options.GameSpeed = Session.Options.GameSpeed;
+	meta.Options.UnitCount = Session.Options.UnitCount;
+	meta.Options.AIPlayers = Session.Options.AIPlayers;
+	meta.Options.AIDifficulty = (int32_t)Session.Options.AIDifficulty;
+	meta.Options.AIStyle = Session.Options.AIStyle;
+	meta.Options.Ruleset = Session.Options.Ruleset;
+	meta.Options.GameMode = Session.Options.GameMode;
+	meta.Options.TimeLimit = Session.Options.TimeLimit;
+	meta.Options.HordeSetup = Session.Options.HordeSetup;
+	meta.Options.IonStorms = Session.Options.IonStorms;
+	meta.Options.Flags = Pack_Game_Options_Flags(Session.Options);
+	meta.Options.ScenarioDescription = Session.Options.ScenarioDescription;
+
+	for (int i = 0; i < Session.Players.Count(); i++) {
+		meta.Players.push_back(Seat_From_Node(Session.Players[i]));
+	}
+	for (int i = 0; i < Session.Computers.Count(); i++) {
+		meta.Computers.push_back(Seat_From_Node(Session.Computers[i]));
+	}
+	AIProfileControl::Export_Recording_Expectations(meta.ProfileSeats);
+
+	std::vector<uint8_t> const encoded = ReplayMeta::Encode(meta);
+	file.Write(encoded.data(), (int)encoded.size());
 	return(true);
 }
 
@@ -3243,7 +3408,106 @@ bool Load_Recording_Values(CCFileClass & file)
 	file.Read(&Whom, sizeof(Whom));
 	file.Read(&Special, sizeof(SpecialClass));
 	file.Read(&Options, sizeof(OptionsClass));
-	DebugString("Loaded recording values for scenario : %s\n", Scen->ScenarioName);
+
+	uint8_t hdr[ReplayMeta::HEADER_BYTES] = {};
+	int const got = file.Read(hdr, (int)sizeof(hdr));
+	if (got < 4 || !ReplayMeta::Has_Magic(hdr, (size_t)got)) {
+		if (got > 0) {
+			file.Seek(-got, SEEK_CUR);
+		}
+		AIProfileControl::Disarm_Playback_Expectations();
+		DebugString("Loaded legacy recording values for scenario : %s\n", Scen->ScenarioName);
+		return(true);
+	}
+
+	uint32_t version = 0;
+	uint32_t file_build_id = 0;
+	uint32_t payload_len = 0;
+	ReplayMeta::DecodeStatus const status = ReplayMeta::Decode_Header(
+		hdr, (size_t)got, Network_Build_Id(), version, file_build_id, payload_len);
+	if (status != ReplayMeta::DecodeStatus::OK) {
+		char errbuf[256];
+		if (status == ReplayMeta::DecodeStatus::BUILD_MISMATCH) {
+			std::snprintf(errbuf, sizeof(errbuf),
+				"Cannot play recording: build mismatch (recording 0x%08X, current 0x%08X).",
+				file_build_id, Network_Build_Id());
+		} else if (status == ReplayMeta::DecodeStatus::UNSUPPORTED_VERSION) {
+			std::snprintf(errbuf, sizeof(errbuf),
+				"Cannot play recording: unsupported metadata version (%u).", version);
+		} else {
+			std::snprintf(errbuf, sizeof(errbuf),
+				"Cannot play recording: recording metadata is corrupt.");
+		}
+		DebugString("%s\n", errbuf);
+		if (!Session.Attract) {
+			WWMessageBox().Process(errbuf, TXT_OK);
+		}
+		return(false);
+	}
+
+	std::vector<uint8_t> payload(payload_len);
+	if (payload_len > 0 && file.Read(payload.data(), (int)payload_len) != (int)payload_len) {
+		char const * msg = "Cannot play recording: unexpected end of file in recording metadata.";
+		DebugString("%s\n", msg);
+		if (!Session.Attract) {
+			WWMessageBox().Process(msg, TXT_OK);
+		}
+		return(false);
+	}
+
+	ReplayMeta::Block meta;
+	if (!ReplayMeta::Decode_Payload(payload.data(), payload.size(), file_build_id, meta)) {
+		char const * msg = "Cannot play recording: failed to decode recording metadata.";
+		DebugString("%s\n", msg);
+		if (!Session.Attract) {
+			WWMessageBox().Process(msg, TXT_OK);
+		}
+		return(false);
+	}
+
+	Session.Type = (GameType)meta.SessionType;
+	Session.NumPlayers = meta.NumPlayers;
+	Session.IsWDT = meta.IsWDT != 0;
+	Session.WDTTerritory = meta.WDTTerritory;
+	Session.AIOnly = meta.AIOnly != 0;
+	Session.Observe = meta.Observe != 0;
+	Session.PlayerIsGDI = meta.PlayerIsGDI != 0;
+
+	Session.Options.ScenarioIndex = meta.Options.ScenarioIndex;
+	Session.Options.Credits = meta.Options.Credits;
+	Session.Options.GameSpeed = meta.Options.GameSpeed;
+	Session.Options.UnitCount = meta.Options.UnitCount;
+	Session.Options.AIPlayers = meta.Options.AIPlayers;
+	Session.Options.AIDifficulty = (DiffType)meta.Options.AIDifficulty;
+	Session.Options.AIStyle = meta.Options.AIStyle;
+	Session.Options.Ruleset = meta.Options.Ruleset;
+	Session.Options.GameMode = meta.Options.GameMode;
+	Session.Options.TimeLimit = meta.Options.TimeLimit;
+	Session.Options.HordeSetup = meta.Options.HordeSetup;
+	Session.Options.IonStorms = meta.Options.IonStorms;
+	Unpack_Game_Options_Flags(meta.Options.Flags, Session.Options);
+	std::snprintf(Session.Options.ScenarioDescription, sizeof(Session.Options.ScenarioDescription),
+		"%s", meta.Options.ScenarioDescription.c_str());
+
+	for (int i = 0; i < Session.Players.Count(); i++) {
+		delete Session.Players[i];
+	}
+	Session.Players.Clear();
+	for (ReplayMeta::SeatData const & s : meta.Players) {
+		Session.Players.Add(Node_From_Seat(s));
+	}
+
+	for (int i = 0; i < Session.Computers.Count(); i++) {
+		delete Session.Computers[i];
+	}
+	Session.Computers.Clear();
+	for (ReplayMeta::SeatData const & s : meta.Computers) {
+		Session.Computers.Add(Node_From_Seat(s));
+	}
+
+	AIProfileControl::Arm_Playback_Expectations(meta.ProfileSeats);
+	DebugString("Loaded REC2 recording values for scenario : %s (players=%d computers=%d profiles=%d)\n",
+		Scen->ScenarioName, Session.Players.Count(), Session.Computers.Count(), (int)meta.ProfileSeats.size());
 	return(true);
 }
 
@@ -6067,9 +6331,9 @@ class QuickLoadCommandClass : public CommandClass
 				return;
 			}
 
-			AutosaveClass::KindType kind = Session.Type == GAME_NORMAL ? AutosaveClass::KindType::Campaign : AutosaveClass::KindType::Skirmish;
-			SaveVersionInfo info;
-			if (!Get_Savefile_Info(Quick_Save_File_Name(kind).c_str(), &info) || !Is_Compatible_Save_Version(info.Get_Internal_Version())) {
+			// Only the quick save written in this match loads, never one another match or launch left.
+			if (!SaveManager.Quick_Load_Ready()) {
+				DebugString("Quick load refused: no quick save written in this match\n");
 				SaveManager.Post_Save_Notice(TXT_NO_QUICKSAVE);
 				return;
 			}
@@ -6485,6 +6749,9 @@ static void Apply_Default_Hotkeys(std::unordered_set<std::string> const * unboun
 	claim((KeyNumType)(KN_N | KN_ALT_BIT), "HordeSendNow");
 	claim((KeyNumType)(KN_L | KN_CTRL_BIT), "ChatLog");
 	claim((KeyNumType)(KN_T | KN_CTRL_BIT), "TauntMenu");
+	// Plain F2 and F4: free in the stock keyboard file and in these defaults (F5 is Taunt 1, F9 the stock Bookmark 1).
+	claim(KN_F2, "QuickSave");
+	claim(KN_F4, "QuickLoad");
 
 	claim(KN_Q, "SidebarTab1");
 	claim(KN_W, "SidebarTab2");
@@ -7000,6 +7267,7 @@ void Delete_All_Objects(void)
 		delete Teams[0];
 	}
 	Process_Deferred_Deletion();
+	PlayerPtr = NULL;
 	while (Houses.Count()) {
 		delete Houses[0];
 	}

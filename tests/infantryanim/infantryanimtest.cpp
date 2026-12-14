@@ -64,6 +64,11 @@ int main()
 	Check(Ready_Pose(false, false) == DO_STAND_READY, "grounded soldier returns to stand ready");
 	Check(Ready_Pose(false, true) == DO_PRONE, "grounded prone soldier returns to prone");
 
+	Check(!Jumpjet_Faces_Target(true, true, false), "a travelling jumpjet with a target behind it is drawn along its flight");
+	Check(Jumpjet_Faces_Target(true, true, true), "a travelling jumpjet that fires faces its target");
+	Check(Jumpjet_Faces_Target(true, false, false), "a hovering jumpjet faces its target");
+	Check(!Jumpjet_Faces_Target(false, false, false), "a jumpjet without a target uses its own facing");
+
 	Watch w;
 	Check(!Step(w, DO_FIRE_WEAPON, false, false, 100, 300), "a new sequence starts the clock");
 	Check(!Step(w, DO_FIRE_WEAPON, false, false, 399, 300), "not reported before the limit");

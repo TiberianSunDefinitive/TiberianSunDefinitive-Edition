@@ -29,7 +29,7 @@ try:
 except Exception:
     sunpaths = None
 
-DEFAULT_DEV = sunpaths.DEV if sunpaths else r"C:\Westwood\SUN-dev"
+DEFAULT_DEV = sunpaths.DEV if sunpaths else r"F:\SUN-DEV"
 DEFAULT_WORK = sunpaths.WORK if sunpaths else r"C:\Westwood\SUN-work"
 LIB = os.path.join(DEFAULT_DEV, "modernization", "audio_library", "renegade")
 DEPLOY = os.path.join(DEFAULT_DEV, "game-src", "EXPAND98", "Ambient")

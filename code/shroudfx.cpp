@@ -109,6 +109,29 @@ float _KernelRadius = 0.65f;					// Support radius of the kernel in cells.
 float _RampLow = 0.17f;							// Coverage at which the ramp starts (recessed outward into the shrouded side).
 float _RampHigh = 0.83f;						// Coverage at which the mask is fully dark (clamped so a lone 1x1 cell stays 100% opaque).
 int _TableS = 0;
+// The wide tail (Soft edge width past SHROUD_FEATHER_NARROW_MAX): a second coverage of the same eased levels,
+// blurred with a kernel of _WideKernelRadius cells onto the mask's texel grid. fs_shroud.sc reads it through the
+// one-cell edge's ramp (MapBounds::Shroud_Tail_Darkness).
+float _OptionFeather = 0.5f;					// The option's own value, before the Developer softness scale.
+float _WideKernelRadius = 0.0f;					// 0: no tail (every option value up to 1.2).
+int _WideRadius = 0;							// Cells whose levels reach a wide texel: ceil(_WideKernelRadius).
+int _WideSpan = 1;
+float _WideKernel[MAX_SUB][MAX_SPAN];			// Separable: share of a texel's wide kernel on the cell d away along one axis.
+std::vector<unsigned short> _WideTexels;		// RG8 little endian: r wide shroud coverage, g wide fog coverage.
+std::vector<unsigned int> _WideDirtyStamp;
+std::vector<int> _WideDirty;
+bool _WideUploadAll = false;
+bool _WideTexture = false;
+bool _CostLog = false;							// [Benchmark] ShroudCost: log the rebuild cost per 128 frames.
+unsigned long long _CostNarrowClk = 0;
+unsigned long long _CostWideClk = 0;
+unsigned long long _CostResyncClk = 0;
+unsigned long long _CostResyncMaxClk = 0;
+long long _CostNarrowCells = 0;
+long long _CostWideCells = 0;
+long long _CostWideTexels = 0;
+int _CostFrames = 0;
+int _CostResyncs = 0;
 float _DriftPhase = 0.0f;
 float _FadeCarryUp = 0.0f;
 
@@ -163,7 +186,26 @@ void Build_Tables(int sub)
 		return;
 	}
 	_TableS = sub;
-	MapBounds::Shroud_Ramp_Params(_FeatherCells, (float)MAX_RADIUS, _KernelRadius, _RampLow, _RampHigh, sub);
+	/*
+	 * Option values up to 1.2 build exactly the edge they always did, whatever the Developer softness scale
+	 * makes of them. Past 1.2 the one-cell edge stays at its widest and the wide tail widens the fade.
+	 */
+	bool const tail = _OptionFeather > MapBounds::SHROUD_FEATHER_NARROW_MAX + 1.0e-4f;
+	float const narrow = tail ? std::min(_FeatherCells, MapBounds::SHROUD_FEATHER_NARROW_MAX) : _FeatherCells;
+	MapBounds::Shroud_Ramp_Params(narrow, (float)MAX_RADIUS, _KernelRadius, _RampLow, _RampHigh, sub);
+	_WideKernelRadius = tail ? MapBounds::Shroud_Wide_Kernel_Radius(_FeatherCells, (float)MAX_RADIUS) : 0.0f;
+	if (_WideKernelRadius > 0.0f) {
+		_WideRadius = std::min(std::max((int)std::ceil(_WideKernelRadius), 1), MAX_RADIUS);
+		_WideSpan = _WideRadius * 2 + 1;
+		for (int s = 0; s < sub; s++) {
+			for (int d = -_WideRadius; d <= _WideRadius; d++) {
+				_WideKernel[s][d + _WideRadius] = MapBounds::Shroud_Wide_Kernel_Weight(_WideKernelRadius, sub, s, d);
+			}
+		}
+	} else {
+		_WideRadius = 0;
+		_WideSpan = 1;
+	}
 	_Radius = std::min(std::max((int)std::ceil(_KernelRadius), 1), MAX_RADIUS);
 	_Span = _Radius * 2 + 1;
 	float const inv = 1.0f / _KernelRadius;
@@ -200,6 +242,9 @@ int Bottom_Cell_Height(int column)
 }
 
 
+int _GroundFrame = -1;
+int _TopFrame = -1;
+
 /// <summary>
 /// Reads where the map's ground ends at the bottom of every cell column. High ground at the foot of the map is
 /// drawn lifted up the screen and the map has no cells to fill the room below it, so the soft edge closes there
@@ -208,14 +253,13 @@ int Bottom_Cell_Height(int column)
 /// </summary>
 void Refresh_Ground_End(bool force)
 {
-	static int _frame = -1;
 	static Rect _play;
 	static Rect _local;
-	if (!force && _frame == Frame && !(_play != Map.PlayRect) && !(_local != Map.LocalRect)) {
+	if (!force && _GroundFrame == Frame && !(_play != Map.PlayRect) && !(_local != Map.LocalRect)) {
 		return;
 	}
-	bool const moved = _play != Map.PlayRect || _local != Map.LocalRect;
-	_frame = Frame;
+	bool const moved = force || _play != Map.PlayRect || _local != Map.LocalRect;
+	_GroundFrame = Frame;
 	_play = Map.PlayRect;
 	_local = Map.LocalRect;
 
@@ -251,17 +295,16 @@ void Refresh_Ground_End(bool force)
 	 * art change rarely, so the walk (32 rows) runs on a new map or view rectangle, when forced, and otherwise
 	 * every TOP_LINE_FRAMES game frames.
 	 */
-	static int _top_frame = -1;
-	if (!force && !moved && _TopLine.size() == (size_t)(2 * w - 1) && Frame >= _top_frame && Frame - _top_frame < TOP_LINE_FRAMES) {
+	if (!force && !moved && _TopLine.size() == (size_t)(2 * w - 1) && Frame >= _TopFrame && Frame - _TopFrame < TOP_LINE_FRAMES) {
 		return;
 	}
-	_top_frame = Frame;
+	_TopFrame = Frame;
 	static std::vector<int> top_raw;
 	static std::vector<int> top_line;
 	int const first_row = w + 2 * Map.LocalRect.Y + 1;
 	MapBounds::Top_Art_Line(w, first_row, [](int x, int y, int & pixels) {
 		Cell const cell(x, y);
-		if (x < 0 || y < 0 || x >= MAP_CELL_W || y >= MAP_CELL_H || !Map.In_Radar(cell) || !Map.In_Local_Radar(cell, false)) {
+		if (x < 0 || y < 0 || x >= MAP_CELL_W || y >= MAP_CELL_H || !Map.In_Radar(cell) || !Map.In_Local_Radar(cell, true)) {
 			return(false);
 		}
 		pixels = Map[cell].Render_Rise();
@@ -277,6 +320,10 @@ void Refresh_Ground_End(bool force)
 			_TopReach = std::min(_TopReach, _TopLine[(size_t)(c + w - 1)]);
 		}
 	}
+	int const min_top = std::max(
+		MapBounds::Edge_Box(MapBounds::Map_Area(w, Map.PlayRect.Height)).Y,
+		(ISO_TILE_PIXEL_H / 2) * (first_row + 1 - MapBounds::TOP_HALF_ROWS));
+	_TopReach = std::max(_TopReach, min_top);
 }
 
 
@@ -448,6 +495,22 @@ void Mark_Dirty_Around(int cx, int cy)
 			}
 		}
 	}
+	// The wide tail's texels reach further.
+	if (_WideRadius > 0 && !_WideTexels.empty()) {
+		int const wx0 = std::max(cx - _WideRadius, 0);
+		int const wx1 = std::min(cx + _WideRadius, _N - 1);
+		int const wy0 = std::max(cy - _WideRadius, 0);
+		int const wy1 = std::min(cy + _WideRadius, _N - 1);
+		for (int y = wy0; y <= wy1; y++) {
+			for (int x = wx0; x <= wx1; x++) {
+				int const i = y * _N + x;
+				if (_WideDirtyStamp[i] != _Stamp) {
+					_WideDirtyStamp[i] = _Stamp;
+					_WideDirty.push_back(i);
+				}
+			}
+		}
+	}
 }
 
 
@@ -530,6 +593,98 @@ void Rebuild_Cell(int cx, int cy)
 }
 
 
+// The time stamp counter, for the [Benchmark] ShroudCost log only.
+inline unsigned long long Cost_Clock(void)
+{
+	if (!_CostLog) {
+		return(0);
+	}
+	unsigned int high = 0;
+	unsigned int const low = Get_CPU_Clock(high);
+	return(((unsigned long long)high << 32) | low);
+}
+
+
+// One texel of the wide tail, RG8 little endian: r shroud coverage, g fog coverage (rounded as Pack rounds).
+inline unsigned short Pack_Wide(float fog, float shroud)
+{
+	auto const q = [](float v) { return((unsigned int)(std::min(std::max(v, 0.0f), 1.0f) * 255.0f + 0.5f)); };
+	return((unsigned short)((q(fog) << 8) | q(shroud)));
+}
+
+
+/// <summary>
+/// One cell's texels of the wide tail's coverage, the levels blurred with the wide kernel
+/// (separable: along x per row of cells, then along y). Cells off the mask count as unexplored, as in Rebuild_Cell.
+/// </summary>
+void Rebuild_Wide_Cell(int cx, int cy)
+{
+	int const r = _WideRadius;
+	int const span = _WideSpan;
+	float s_level[MAX_SPAN * MAX_SPAN];
+	float f_level[MAX_SPAN * MAX_SPAN];
+	bool uniform = true;
+	for (int dy = -r; dy <= r; dy++) {
+		for (int dx = -r; dx <= r; dx++) {
+			int const x = cx + dx;
+			int const y = cy + dy;
+			int const idx = (dy + r) * span + (dx + r);
+			int sl = 255;
+			int fl = 0;
+			if (x >= 0 && y >= 0 && x < _N && y < _N) {
+				int const ci = y * _N + x;
+				sl = _ShroudLevel[ci];
+				fl = _FogLevel[ci];
+			}
+			s_level[idx] = (float)sl;
+			f_level[idx] = (float)fl;
+			uniform = uniform && s_level[idx] == s_level[0] && f_level[idx] == f_level[0];
+		}
+	}
+	unsigned short * row = &_WideTexels[(size_t)(cy * _S) * _TW + cx * _S];
+	if (uniform) {
+		unsigned short const t = Pack_Wide(f_level[0] * (1.0f / 255.0f), s_level[0] * (1.0f / 255.0f));
+		for (int sy = 0; sy < _S; sy++) {
+			for (int sx = 0; sx < _S; sx++) {
+				row[sy * _TW + sx] = t;
+			}
+		}
+		return;
+	}
+	// Along x: per row of cells and texel column.
+	float hs[MAX_SPAN][MAX_SUB];
+	float hf[MAX_SPAN][MAX_SUB];
+	for (int dy = 0; dy < span; dy++) {
+		float const * sl = &s_level[dy * span];
+		float const * fl = &f_level[dy * span];
+		for (int sx = 0; sx < _S; sx++) {
+			float const * w = _WideKernel[sx];
+			float a = 0.0f;
+			float b = 0.0f;
+			for (int dx = 0; dx < span; dx++) {
+				a += sl[dx] * w[dx];
+				b += fl[dx] * w[dx];
+			}
+			hs[dy][sx] = a;
+			hf[dy][sx] = b;
+		}
+	}
+	// Along y.
+	for (int sy = 0; sy < _S; sy++) {
+		float const * w = _WideKernel[sy];
+		for (int sx = 0; sx < _S; sx++) {
+			float a = 0.0f;
+			float b = 0.0f;
+			for (int dy = 0; dy < span; dy++) {
+				a += hs[dy][sx] * w[dy];
+				b += hf[dy][sx] * w[dy];
+			}
+			row[sy * _TW + sx] = Pack_Wide(b * (1.0f / 255.0f), a * (1.0f / 255.0f));
+		}
+	}
+}
+
+
 /// <summary>
 /// Cells past the apron ring copy the nearest cell inside it (a breadth-first spread outward), so the
 /// coverage the blur carries past the map edge is the edge's own: a revealed edge is not dimmed by the
@@ -606,10 +761,19 @@ void Resync(void)
 	}
 	_Active.clear();
 	_Dirty.clear();
+	_WideDirty.clear();
 	for (int y = 0; y < _N; y++) {
 		for (int x = 0; x < _N; x++) {
 			Rebuild_Cell(x, y);
 		}
+	}
+	if (_WideRadius > 0 && !_WideTexels.empty()) {
+		for (int y = 0; y < _N; y++) {
+			for (int x = 0; x < _N; x++) {
+				Rebuild_Wide_Cell(x, y);
+			}
+		}
+		_WideUploadAll = true;
 	}
 	_UploadAll = true;
 	_NeedResync = false;
@@ -710,10 +874,8 @@ bool ShroudFX_Is_Apron(Cell const & cell)
 
 bool ShroudFX_Raised_Top_Cell(Cell const & cell)
 {
-	if (cell.X < 0 || cell.Y < 0 || cell.X >= MAP_CELL_W || cell.Y >= MAP_CELL_H) {
-		return(false);
-	}
-	return(!Map.In_Local_Radar(cell, true) && Map.In_Local_Radar(cell, false));
+	(void)cell;
+	return(false);
 }
 
 
@@ -771,6 +933,8 @@ void ShroudFX_Border_Pixels(int & x, int & y)
 void ShroudFX_Resync(void)
 {
 	_NeedResync = true;
+	_GroundFrame = -1;
+	_TopFrame = -1;
 }
 
 
@@ -782,8 +946,10 @@ void ShroudFX_Configure(float feather_cells, float border_cells, float haze_scal
 	float const b = std::min(std::max(border_cells, 0.0f), 8.0f);
 	float const h = std::min(std::max(haze_scale * soft, 0.0f), 2.0f);
 
-	if (f != _FeatherCells) {
+	float const option = std::min(std::max(feather_cells, 0.5f), (float)MAX_RADIUS);
+	if (f != _FeatherCells || option != _OptionFeather) {
 		_FeatherCells = f;
+		_OptionFeather = option;
 		_TableS = 0;
 		_NeedResync = true;
 	}
@@ -792,6 +958,12 @@ void ShroudFX_Configure(float feather_cells, float border_cells, float haze_scal
 		_NeedResync = true;
 	}
 	_HazeScale = h;
+}
+
+
+void ShroudFX_Set_Bench(bool cost_log)
+{
+	_CostLog = cost_log;
 }
 
 
@@ -934,22 +1106,37 @@ void ShroudFX_Update(Rect const & tacticalrect, int tacpixelx, int tacpixely)
 		_Active.clear();
 		_Dirty.clear();
 		_Texels.assign((size_t)_TW * (size_t)_TW, 0xFF000000u);
+		_WideDirtyStamp.assign(cells, 0);
+		_WideDirty.clear();
+		_WideTexels.clear();
 		_TableS = 0;
 		_NeedResync = true;
 	}
 	if (_TableS != _S) {
 		Build_Tables(_S);
 	}
+	// The wide tail's buffer exists only while the option is past 1.2.
+	if (_WideRadius > 0 && _WideTexels.size() != (size_t)_TW * (size_t)_TW) {
+		_WideTexels.assign((size_t)_TW * (size_t)_TW, (unsigned short)0x00FFu);
+		_WideDirty.clear();
+		_NeedResync = true;
+	} else if (_WideRadius == 0 && !_WideTexels.empty()) {
+		_WideTexels.clear();
+		_WideTexels.shrink_to_fit();
+		_WideDirty.clear();
+	}
 	if (_LastLocalRect != Map.LocalRect) {
 		_LastLocalRect = Map.LocalRect;
 		_NeedResync = true;
 	}
-	// Not only on a resync: the edge box and the far apron must never be a map or a view behind.
-	Update_Border_Metrics();
-
 	if (Frame < _LastFrame || Frame > _LastFrame + 60) {
 		_NeedResync = true;	// New scenario, a load or a long gap: snap to the current state.
 	}
+	if (_NeedResync) {
+		Refresh_Ground_End(true);
+	}
+	// Not only on a resync: the edge box and the far apron must never be a map or a view behind.
+	Update_Border_Metrics();
 
 	int const texture = Video_Set_Shroud_Mask_Size(_TW, _TW);
 	if (texture == 0) {
@@ -958,6 +1145,11 @@ void ShroudFX_Update(Rect const & tacticalrect, int tacpixelx, int tacpixely)
 	}
 	if (texture == 2) {
 		_UploadAll = true;
+	}
+	int const wide_texture = Video_Set_Shroud_Wide_Size(_WideRadius > 0 ? _TW : 0, _WideRadius > 0 ? _TW : 0);
+	_WideTexture = wide_texture != 0;
+	if (wide_texture == 2) {
+		_WideUploadAll = true;
 	}
 
 	double const sim_tick = (double)Frame + (double)std::clamp(RenderInterp::Alpha(), 0.0f, 1.0f);
@@ -969,7 +1161,12 @@ void ShroudFX_Update(Rect const & tacticalrect, int tacpixelx, int tacpixely)
 	_HaveSimTick = true;
 
 	if (_NeedResync) {
+		unsigned long long const t0 = Cost_Clock();
 		Resync();
+		unsigned long long const clk = Cost_Clock() - t0;
+		_CostResyncClk += clk;
+		_CostResyncMaxClk = std::max(_CostResyncMaxClk, clk);
+		_CostResyncs++;
 	} else if (!_Active.empty()) {
 		/*
 		 * Ease changed cells in simulation-tick time (Frame + sub-tick alpha) so reveal/fog
@@ -1017,6 +1214,8 @@ void ShroudFX_Update(Rect const & tacticalrect, int tacpixelx, int tacpixely)
 	// phase term in fs_shroud.sc, so it does not jump.
 	_DriftPhase = std::fmod(_DriftPhase + (float)delta_ticks * DRIFT_RADIANS_PER_TICK, 31.4159265f);
 
+	unsigned long long const cost_n0 = Cost_Clock();
+	_CostNarrowCells += (long long)_Dirty.size();
 	if (!_Dirty.empty()) {
 		/*
 		 * Upload per tile rather than one box around every change, so units changing the shroud at
@@ -1061,9 +1260,71 @@ void ShroudFX_Update(Rect const & tacticalrect, int tacpixelx, int tacpixely)
 		Video_Update_Shroud_Mask(0, 0, _TW, _TW, _Texels.data(), _TW);
 		_UploadAll = false;
 	}
+	unsigned long long const cost_w0 = Cost_Clock();
+	_CostNarrowClk += cost_w0 - cost_n0;
+	_CostWideCells += _WideTexels.empty() ? 0 : (long long)_WideDirty.size();
+	// The same for the wide tail, per tile.
+	if (!_WideDirty.empty() && !_WideTexels.empty()) {
+		int const tiles = (_N + MASK_TILE - 1) / MASK_TILE;
+		if ((int)_TileBox.size() != tiles * tiles * 4) {
+			_TileBox.assign((size_t)tiles * tiles * 4, 0);
+			_TileUsed.assign((size_t)tiles * tiles, 0);
+		}
+		_TilesTouched.clear();
+		for (int i : _WideDirty) {
+			int const x = i % _N;
+			int const y = i / _N;
+			Rebuild_Wide_Cell(x, y);
+			int const tile = (y / MASK_TILE) * tiles + (x / MASK_TILE);
+			int * box = &_TileBox[(size_t)tile * 4];
+			if (!_TileUsed[tile]) {
+				_TileUsed[tile] = 1;
+				_TilesTouched.push_back(tile);
+				box[0] = x;
+				box[1] = y;
+				box[2] = x;
+				box[3] = y;
+			} else {
+				box[0] = std::min(box[0], x);
+				box[1] = std::min(box[1], y);
+				box[2] = std::max(box[2], x);
+				box[3] = std::max(box[3], y);
+			}
+		}
+		for (int tile : _TilesTouched) {
+			int const * box = &_TileBox[(size_t)tile * 4];
+			if (!_WideUploadAll && _WideTexture) {
+				Video_Update_Shroud_Wide(box[0] * _S, box[1] * _S, (box[2] - box[0] + 1) * _S, (box[3] - box[1] + 1) * _S, _WideTexels.data(), _TW);
+				_CostWideTexels += (long long)(box[2] - box[0] + 1) * _S * (box[3] - box[1] + 1) * _S;
+			}
+			_TileUsed[tile] = 0;
+		}
+	}
+	_WideDirty.clear();
+	if (_WideUploadAll && _WideTexture && !_WideTexels.empty()) {
+		Video_Update_Shroud_Wide(0, 0, _TW, _TW, _WideTexels.data(), _TW);
+		_WideUploadAll = false;
+	}
+	_CostWideClk += Cost_Clock() - cost_w0;
+	if (_CostLog && ++_CostFrames >= 128) {
+		// Time stamp counter ticks (not wall time: the simulation never reads it); divide by the counter's rate.
+		DebugString("[SHROUD_COST] frame=%d frames=%d option=%.2f feather=%.2f wide_kr=%.3f N=%d S=%d narrow_cells=%lld narrow_tsc=%llu wide_cells=%lld wide_tsc=%llu wide_upload_texels=%lld resyncs=%d resync_tsc=%llu resync_max_tsc=%llu\n",
+			(int)Frame, _CostFrames, _OptionFeather, _FeatherCells, _WideKernelRadius, _N, _S, _CostNarrowCells, _CostNarrowClk, _CostWideCells, _CostWideClk, _CostWideTexels,
+			_CostResyncs, _CostResyncClk, _CostResyncMaxClk);
+		_CostFrames = 0;
+		_CostNarrowCells = 0;
+		_CostWideCells = 0;
+		_CostWideTexels = 0;
+		_CostNarrowClk = 0;
+		_CostWideClk = 0;
+		_CostResyncClk = 0;
+		_CostResyncMaxClk = 0;
+		_CostResyncs = 0;
+	}
 
 	if (++_Stamp == 0) {
 		std::fill(_DirtyStamp.begin(), _DirtyStamp.end(), 0u);
+		std::fill(_WideDirtyStamp.begin(), _WideDirtyStamp.end(), 0u);
 		_Stamp = 1;
 	}
 
@@ -1099,7 +1360,7 @@ void ShroudFX_Update(Rect const & tacticalrect, int tacpixelx, int tacpixely)
 		(float)_TW, (float)_N, _DriftPhase, std::min(DRIFT_AMPLITUDE, 0.4f * _RampLow),
 		_EdgeLeft, _EdgeRight, _EdgeTop, _EdgeBottom,
 		_BorderPxX, _BorderPxY, _HasBorder ? 1.0f : 0.0f, FOG_DIM,
-		_RampLow, _RampHigh, 1.0f, 0.0f,
+		_RampLow, _RampHigh, 1.0f, (_WideRadius > 0 && _WideTexture && !_WideTexels.empty()) ? 1.0f : 0.0f,	// u_shRamp.w: the wide tail.
 		_WorldClip ? 1.0f : 0.0f, (float)_TW, (float)_N, 0.0f,
 		_SoftInner[0], _SoftInner[1], _SoftInner[2], _SoftInner[3],
 		_SoftOuter[0], _SoftOuter[1], _SoftOuter[2], _SoftOuter[3]
@@ -1126,8 +1387,8 @@ void ShroudFX_Update(Rect const & tacticalrect, int tacpixelx, int tacpixely)
 		cov(0.5f * (_EdgeLeft + _EdgeRight), _EdgeTop, ts, tf);
 		cov(_EdgeLeft, 0.5f * (_EdgeTop + _EdgeBottom), ls, lf);
 		cov(_EdgeLeft, _EdgeTop, cs, cf);
-		DebugString("[SHROUD_EDGE] frame=%d soft_edge=%.2f feather=%.2f ramp_lo=%.3f no_shroud=%d fog_of_war=%d shroud/fog of 255 past the box: top=%d/%d left=%d/%d corner=%d/%d\n",
-			Frame, _WorldClip ? 1.0f : 0.0f, _FeatherCells, _RampLow, No_Shroud_Session() ? 1 : 0,
+		DebugString("[SHROUD_EDGE] frame=%d soft_edge=%.2f feather=%.2f ramp_lo=%.3f wide_kr=%.3f no_shroud=%d fog_of_war=%d shroud/fog of 255 past the box: top=%d/%d left=%d/%d corner=%d/%d\n",
+			Frame, _WorldClip ? 1.0f : 0.0f, _FeatherCells, _RampLow, _WideKernelRadius, No_Shroud_Session() ? 1 : 0,
 			(Scen != NULL && Scen->Special.IsFogOfWar) ? 1 : 0, ts, tf, ls, lf, cs, cf);
 	}
 	// The soft edge is shroud like any other, so its cloud shows in a session with nothing else hidden too.

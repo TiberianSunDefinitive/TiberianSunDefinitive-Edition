@@ -161,7 +161,7 @@ def default_game_src(here):
     for cand in (
         os.environ.get('OPENTS_GAME_SRC', ''),
         os.path.abspath(os.path.join(here, '..', '..', '..', 'game-src')),
-        r'C:\Westwood\SUN-dev\game-src',
+        r'F:\SUN-DEV\game-src',
     ):
         if cand and os.path.isdir(cand):
             return cand

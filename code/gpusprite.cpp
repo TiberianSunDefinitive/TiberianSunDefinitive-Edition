@@ -43,6 +43,7 @@
 #include "gpuspritebatch.h"
 #include "projshadowmath.h"
 #include "frameprof.h"
+#include "tunnelroof.h"
 
 #include <cassert>
 
@@ -62,7 +63,9 @@ int GpuSprite_Ui_Depth = 0;
 static bool _LightFrame = false;
 static bool _ObjLightOn = false;
 static float _SunShade = 0.0f;		// GpuSprite_Set_Sun_Shade.
+static float _Roof = 0.0f;			// GpuSprite_Set_Roof.
 static float _ShadowLift = 0.0f;	// GpuSprite_Set_Shadow_Lift.
+static float _WaterLine = 0.0f;		// GpuSprite_Set_Waterline.
 static bool _MirrorOn = false;		// GpuSprite_Set_Mirror.
 static int _MirrorRow = 0;
 static float _ObjLightGain[3] = { 0.0f, 0.0f, 0.0f };
@@ -96,15 +99,98 @@ void GpuSprite_Set_Mirror(bool on, int row)
 	_MirrorRow = row;
 }
 
+/*
+ * Records drawn as a given quad (GpuSprite_Set_Warp): kept beside the records, so that a record without one
+ * carries only its index (-1). Cleared each frame.
+ */
+struct WarpTag
+{
+	float S[8];		// Corners, tactical pixels from the image's top left.
+	float L[8];		// The image pixel each corner shows.
+};
+static std::vector<WarpTag> _WarpTags;
+static int _WarpCurrent = -1;
+static int const WARP_TAG_MAX = 65536;
+
+void GpuSprite_Set_Warp(float const * screen8, float const * local8)
+{
+	_WarpCurrent = -1;
+	if (screen8 == nullptr || local8 == nullptr || int(_WarpTags.size()) >= WARP_TAG_MAX) {
+		return;
+	}
+	WarpTag t;
+	std::memcpy(t.S, screen8, sizeof(t.S));
+	std::memcpy(t.L, local8, sizeof(t.L));
+	_WarpTags.push_back(t);
+	_WarpCurrent = int(_WarpTags.size()) - 1;
+}
+
+void GpuSprite_Clear_Warp(void)
+{
+	_WarpCurrent = -1;
+}
+
 
 void GpuSprite_Set_Sun_Shade(float deficit)
 {
 	_SunShade = std::clamp(deficit, 0.0f, 0.9f);
 }
 
+// Tunnel roofs (gpusprite.h GpuSprite_Add_Roof): this frame's sun grids and the terrain's fields.
+static int _RoofSlots = 0;
+static float _RoofSun[TunnelRoof::MAX_SLOTS * 5 * 4] = {};
+static float _RoofLine[TunnelRoof::MAX_SLOTS * TunnelRoof::BAND_LINE_FLOATS] = {};
+static bool _RoofFieldsOn = false;
+static uint16_t _RoofTex[4] = { UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX };
+static float _RoofParams[GPU_ROOF_PARAMS * 4] = {};
+static float _RoofClasses[GPU_ROOF_CLASSES * 4] = {};
+
+int GpuSprite_Add_Roof(float const * deficits, float const * band_lines, float x0, float y0, float inv_x, float inv_y)
+{
+	if (_RoofSlots >= TunnelRoof::MAX_SLOTS || deficits == nullptr || band_lines == nullptr) {
+		return -1;
+	}
+	float * const dst = _RoofSun + size_t(_RoofSlots) * 20u;
+	for (int i = 0; i < TunnelRoof::GRID * TunnelRoof::GRID; ++i) {
+		dst[i] = std::clamp(deficits[i], 0.0f, 0.9f);
+	}
+	dst[16] = x0;
+	dst[17] = y0;
+	dst[18] = inv_x;
+	dst[19] = inv_y;
+	std::memcpy(_RoofLine + size_t(_RoofSlots) * TunnelRoof::BAND_LINE_FLOATS, band_lines, sizeof(float) * TunnelRoof::BAND_LINE_FLOATS);
+	return _RoofSlots++;
+}
+
+void GpuSprite_Set_Roof(float code)
+{
+	_Roof = std::max(code, 0.0f);
+}
+
+void GpuSprite_Set_Roof_Fields(bool on, uint16_t light_tex, uint16_t height_tex, uint16_t ao_tex, uint16_t ground_tex,
+	float const * params, float const * classes)
+{
+	_RoofFieldsOn = on && params != nullptr && classes != nullptr;
+	_RoofTex[0] = light_tex;
+	_RoofTex[1] = height_tex;
+	_RoofTex[2] = ao_tex;
+	_RoofTex[3] = ground_tex;
+	if (_RoofFieldsOn) {
+		std::memcpy(_RoofParams, params, sizeof(_RoofParams));
+		std::memcpy(_RoofClasses, classes, sizeof(_RoofClasses));
+	} else {
+		std::memset(_RoofParams, 0, sizeof(_RoofParams));
+	}
+}
+
 void GpuSprite_Set_Shadow_Lift(float leptons)
 {
 	_ShadowLift = std::clamp(leptons, 0.0f, 4096.0f);
+}
+
+void GpuSprite_Set_Waterline(float line_px)
+{
+	_WaterLine = std::clamp(line_px, 0.0f, 64.0f);
 }
 
 void GpuSprite_Set_Object_Light_Dir(float x, float y, float z, float share)
@@ -162,6 +248,13 @@ void GpuSprite_Set_Weathering_State(WeatheringState const & state)
 	_WxCurrent.heat = state.active ? std::clamp(state.heat, 0.0f, 1.0f) : 0.0f;
 	_WxCurrent.flat_pad = state.active && state.flat_pad;
 	_WxCurrent.no_snow = state.active && state.no_snow;
+}
+
+static bool _DeckCurrent = false;
+
+void GpuSprite_Set_Deck(bool on)
+{
+	_DeckCurrent = on;
 }
 
 WeatheringState GpuSprite_Get_Weathering(void)
@@ -280,6 +373,13 @@ void GpuSprite_Set_Emissive(float level, bool lamp)
 void GpuSprite_Set_Dark_Lamps(bool dark)
 {
 	_DarkLamps = dark;
+}
+
+static bool _BldAnim = false;
+
+void GpuSprite_Set_Building_Anim(bool on)
+{
+	_BldAnim = on;
 }
 
 static bool _SunOn = false;
@@ -515,7 +615,9 @@ void GpuSprite_Add_Ground_Mark(float x, float y, float rx, float r, float g, flo
 #include "stbuffer.h"
 #include "surface.h"
 #include "voxtc.h"
+#include "waterline.h"
 #include "zbuffer.h"
+#include "veinramp.h"
 
 #include "tc32/tc_registry.hpp"
 
@@ -564,7 +666,7 @@ int const ATLAS_SIZE = 4096;						// One R8 page, kept across frames, emptied wh
  */
 int const BAND_TABLES = 8;						// Band tables (one per drawer level count) held at once.
 int const MAX_SPRITES = 98304;					// Four 32-bit indexed vertices each (6x cap).
-int const DATA_TEXELS = 13;						// RGBA32F texels of parameters per sprite (the ninth: weather on surfaces; tenth and eleventh: damage look; twelfth: ground apron; thirteenth: x sun shade).
+int const DATA_TEXELS = 14;						// RGBA32F texels of parameters per sprite (the ninth: weather on surfaces; tenth and eleventh: damage look; twelfth: ground apron; thirteenth: x sun shade; fourteenth: waterline).
 int const DATA_W = 2048;
 int const DATA_H = (MAX_SPRITES * DATA_TEXELS + DATA_W - 1) / DATA_W;
 int const GPU_SCROLL = 0x8000;					// The terrain pass's fixed z-buffer scroll.
@@ -647,6 +749,7 @@ struct SpriteRecord
 	bool ObjLit = false;						// Lit per object (GpuSprite_Set_Object_Light): marks the world alpha.
 	float ObjGain[3] = { 0.0f, 0.0f, 0.0f };
 	float SunShade = 0.0f;						// GpuSprite_Set_Sun_Shade: share of the colour a cliff's shadow removes.
+	float Roof = 0.0f;							// GpuSprite_Set_Roof: tunnel roof code (TunnelRoof::Pack_Code), 0 none.
 	bool CastSoft = false;						// Made inside GpuSprite_Cast_Shadow_Begin: a darkening record is a structure's cast shadow.
 	bool SoftShadow = false;					// A darkening record of the world takes the soft edge (GpuSprite_Set_Cast_Shadows on).
 	float ShadowLift = 0.0f;					// GpuSprite_Set_Shadow_Lift: leptons its caster is above the ground.
@@ -662,6 +765,7 @@ struct SpriteRecord
 	int GpuVoxJob = -1;							// GPU voxels (gpuvoxel.h): the image is this job's, made on the GPU;
 	int GpuVoxSrcX = 0, GpuVoxSrcY = 0;			// its top left in the job's source space.
 	bool GpuVoxDepth = false;					// Writes per-pixel depth (gpuvoxel.h GpuVoxel_Set_Depth).
+	float WaterLine = 0.0f;						// GpuSprite_Set_Waterline: tactical pixels over the vehicle's base, 0 none.
 
 	/*
 	 * TC32 frames as the CPU sidecar path draws them (tc_engine_glue.cpp): the frame reduced to
@@ -693,6 +797,7 @@ struct SpriteRecord
 	// Building glow (GpuSprite_Set_Emissive): the building's share of the glow, 0 none.
 	float Emis = 0.0f;
 	bool DarkLamps = false;
+	bool BldAnim = false;						// GpuSprite_Set_Building_Anim: drawn as a building's animation.
 
 	// Weather on surfaces (GpuSprite_Set_Weathering): the object's rows, tactical pixels (height <= 0: the image's own).
 	bool Weathered = false;
@@ -702,6 +807,7 @@ struct SpriteRecord
 	float WxHeat = 0.0f;
 	bool WxFlatPad = false;
 	bool WxNoSnow = false;
+	bool Deck = false;							// A bridge deck (GpuSprite_Set_Deck).
 
 	// Show hidden objects (GpuSprite_Set_Hidden_Outline): the outline code (0 none), see _HiddenCode.
 	float HiddenCode = 0.0f;
@@ -725,6 +831,9 @@ struct SpriteRecord
 
 	// Mirror copy (GpuSprite_Set_Mirror): the tactical row it is turned upside down about, INT_MIN none.
 	int MirrorRow = INT_MIN;
+
+	// Drawn as a quad (GpuSprite_Set_Warp): index in _WarpTags, -1 none.
+	int WarpIndex = -1;
 };
 
 /// A tagged image's silhouette, as the scene pass reads it from the atlas (gpupost.h).
@@ -919,7 +1028,7 @@ bgfx::UniformHandle _SpriteTc = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle _SpriteDir = BGFX_INVALID_HANDLE;		// u_spriteDir: direction-aware light look values.
 bgfx::UniformHandle _SpriteWx = BGFX_INVALID_HANDLE;		// u_spriteWx[12]: weather on surfaces (gputerrain.h GpuSurfaceLook).
 bgfx::UniformHandle _SpriteHidden = BGFX_INVALID_HANDLE;	// u_spriteHidden[3]: show hidden objects (GpuHiddenLook).
-bgfx::UniformHandle _SpriteFx = BGFX_INVALID_HANDLE;		// u_spriteFx[12]: sprite effects (spritefx.h).
+bgfx::UniformHandle _SpriteFx = BGFX_INVALID_HANDLE;		// u_spriteFx[13]: sprite effects (spritefx.h).
 float _FxBaked[GPU_FX_FRAME_FLOATS] = {};					// _FxFrame as it was when the frame was baked.
 bool _FxBakedAny = false;									// A record of the baked frame carries an effect.
 bgfx::UniformHandle _WorldDepthSampler = BGFX_INVALID_HANDLE;	// s_worldDepth: the world depth, read by the overlay only.
@@ -941,6 +1050,14 @@ bgfx::UniformHandle _SpriteUnit = BGFX_INVALID_HANDLE;		// u_spriteUnit
 bgfx::UniformHandle _SpriteSun = BGFX_INVALID_HANDLE;		// u_spriteSun
 bgfx::UniformHandle _VoxHiSampler = BGFX_INVALID_HANDLE;	// s_voxHi (gpuvoxel.h GpuVoxel_Hi_Page)
 bgfx::UniformHandle _SpriteVoxHi = BGFX_INVALID_HANDLE;		// u_spriteVoxHi
+// Tunnel roofs (fs_gpusprite.sc): the terrain's cell light, heights and ambient darkening; its ground field rides on s_worldDepth.
+bgfx::UniformHandle _RoofLightSampler = BGFX_INVALID_HANDLE;	// s_roofLight
+bgfx::UniformHandle _RoofHeightSampler = BGFX_INVALID_HANDLE;	// s_roofHeight
+bgfx::UniformHandle _RoofAoSampler = BGFX_INVALID_HANDLE;		// s_roofAo
+bgfx::UniformHandle _SpriteRoof = BGFX_INVALID_HANDLE;			// u_spriteRoof
+bgfx::UniformHandle _SpriteRoofSun = BGFX_INVALID_HANDLE;		// u_spriteRoofSun
+bgfx::UniformHandle _SpriteRoofClass = BGFX_INVALID_HANDLE;		// u_spriteRoofClass
+bgfx::UniformHandle _SpriteRoofLine = BGFX_INVALID_HANDLE;		// u_spriteRoofLine
 int _MatGateReason = -1;									// Why the material view last did not run (logged once per change).
 int _MatGateLogged = 0;
 bgfx::ViewId _MatView = 0;
@@ -2789,7 +2906,7 @@ int Emit_Fx(float * data, SpriteRecord const & rec, int image_w, int image_h, bo
 void Emit_Mirror(SpriteRecord const & rec, int blend, bool own_depth, float x0, float y0, float x1, float y1, float lx0, float ly0, float lx1, float ly1, float id)
 {
 	if (rec.MirrorRow == INT_MIN || _Mode != 1 || own_depth || blend != BLEND_OPAQUE || rec.Ui || rec.GhostOnly || rec.Cloak || rec.CloakGroup >= 0
-		|| rec.FxIndex >= 0 || rec.Mode.Warp) {
+		|| rec.FxIndex >= 0 || rec.Mode.Warp || rec.Roof > 0.0f) {
 		return;
 	}
 	float const m = 2.0f * float(rec.MirrorRow);
@@ -2848,10 +2965,31 @@ void Emit_Burn_Flame(SpriteRecord const & rec, float * data, int img_w, int img_
 }
 
 
+/// The warp tag of a record drawn as a quad (GpuSprite_Set_Warp), or nullptr.
+static WarpTag const * Warp_Of(SpriteRecord const & rec)
+{
+	return (rec.WarpIndex >= 0 && size_t(rec.WarpIndex) < _WarpTags.size()) ? &_WarpTags[size_t(rec.WarpIndex)] : nullptr;
+}
+
+/// A warped record's screen bounds, for the world items' draw order.
+static void Warp_Bounds(SpriteRecord const & rec, WarpTag const & w, float & x0, float & y0, float & x1, float & y1)
+{
+	x0 = y0 = 1.0e9f;
+	x1 = y1 = -1.0e9f;
+	for (int k = 0; k < 4; k++) {
+		x0 = std::min(x0, float(rec.X) + w.S[2 * k]);
+		x1 = std::max(x1, float(rec.X) + w.S[2 * k]);
+		y0 = std::min(y0, float(rec.Y) + w.S[2 * k + 1]);
+		y1 = std::max(y1, float(rec.Y) + w.S[2 * k + 1]);
+	}
+}
+
+
 /// <summary>
 /// Turns a TC32 record into a quad over the TC32 crop, drawn from the RGBA page (true colour
 /// only). Returns false when it could not be placed, in which case nothing was emitted.
 /// </summary>
+
 bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 {
 	AtlasEntry entry;
@@ -2922,10 +3060,10 @@ bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 	float const fx_margin = float(Emit_Fx(data, rec, entry.W, entry.H, true));
 	bool const mark = rec.ObjLit;
 
-	float const x0 = float(rec.TcClipX0) - fx_margin;
-	float const x1 = float(rec.TcClipX1) + fx_margin;
-	float const y0 = float(rec.TcClipY0) - fx_margin;
-	float const y1 = float(rec.TcClipY1) + fx_margin;
+	float x0 = float(rec.TcClipX0) - fx_margin;
+	float x1 = float(rec.TcClipX1) + fx_margin;
+	float y0 = float(rec.TcClipY0) - fx_margin;
+	float y1 = float(rec.TcClipY1) + fx_margin;
 	float const lx0 = float(rec.TcClipX0 - rec.TcX) - fx_margin;
 	float const lx1 = float(rec.TcClipX1 - rec.TcX) + fx_margin;
 	float const ly0 = float(rec.TcClipY0 - rec.TcY) - fx_margin;
@@ -2933,10 +3071,20 @@ bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 	float const id = float(sprite_index);
 
 	uint32_t const base = uint32_t(_Vertices.size());
+	WarpTag const * const warp = Warp_Of(rec);
+	if (warp != nullptr) {
+		// Drawn as its quad; the TC32 image's pixels sit (X - TcX, Y - TcY) from the 8-bit image's.
+		for (int k = 0; k < 4; k++) {
+			_Vertices.push_back({ float(rec.X) + warp->S[2 * k], float(rec.Y) + warp->S[2 * k + 1],
+				float(rec.X - rec.TcX) + warp->L[2 * k], float(rec.Y - rec.TcY) + warp->L[2 * k + 1], id, 0.0f });
+		}
+		Warp_Bounds(rec, *warp, x0, y0, x1, y1);
+	} else {
 	_Vertices.push_back({ x0, y0, lx0, ly0, id, 0.0f });
 	_Vertices.push_back({ x1, y0, lx1, ly0, id, 0.0f });
 	_Vertices.push_back({ x1, y1, lx1, ly1, id, 0.0f });
 	_Vertices.push_back({ x0, y1, lx0, ly1, id, 0.0f });
+	}
 
 	Emit_Hidden_Outline(rec, data, entry.W, entry.H, rec.TcBlend);
 	if (!rec.GhostOnly) {
@@ -2949,6 +3097,7 @@ bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 			item.Y1 = int32_t(std::ceil(y1));
 			item.DepthMode = uint8_t(rec.TcDepthMode);
 			item.Mark = mark;
+			item.Deck = rec.Deck;
 			_WorldItems.push_back(item);
 		} else {
 			uint32_t const start_index = uint32_t(_Indices.size());
@@ -2970,9 +3119,11 @@ bool Emit_Tc_Record(SpriteRecord const & rec, int sprite_index)
 			}
 		}
 	}
+	if (warp == nullptr) {
 	Emit_Burn_Flame(rec, data, entry.W, entry.H, rec.TcClipX0, rec.TcClipY0, rec.TcClipX1, rec.TcClipY1, rec.TcX, rec.TcY, fx_margin, rec.TcBlend, id);
 
 	Emit_Mirror(rec, rec.TcBlend, rec.TcDepthMode == 2, x0, y0, x1, y1, lx0, ly0, lx1, ly1, id);
+	}
 
 	_Stats.Drawn++;
 	if (!rec.Ui) {
@@ -3108,6 +3259,10 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 	Emit_Sun_Shade(data, rec);
 	if (!proj_shadow) {
 		Emit_Apron(data, rec);
+		// A tunnel roof (GpuSprite_Set_Roof): its code in the fifth texel's free w.
+		if (rec.Roof > 0.0f && _Mode == 1 && rec.Mode.Blend == BLEND_OPAQUE) {
+			data[4 * 4 + 3] = rec.Roof;
+		}
 	}
 	// Building glow: the share in the seventh texel's free z (read only where the image carries structure maps).
 	if (_Mode == 1 && rec.Emis > 0.0f && !rec.ObjLit && !rec.Cloak && rec.CloakGroup < 0 && rec.GpuVoxJob < 0 && rec.VoxTcQuad < 0
@@ -3120,6 +3275,10 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 		data[6 * 4 + 2] = -1.0f;
 	}
 	bool const mark = rec.ObjLit && _Mode == 1 && rec.Mode.Blend == BLEND_OPAQUE;
+	WarpTag const * const warp = Warp_Of(rec);
+	if (warp != nullptr) {
+		data[1 * 4 + 3] = -1.0f;	// A quad has no first column: the light is read under each pixel.
+	}
 
 	/*
 	 * True-colour frames: a voxel image with a true-colour twin is drawn from the voxel page
@@ -3187,6 +3346,12 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 		data[5 * 4 + 2] = float(GPU_SCROLL - rec.Y + rec.ZDepth - GPU_VOXEL_DEPTH_NEAR);
 		data[5 * 4 + 3] = 1.0f / float(vox_depth_size);
 		depth_mode = 2;
+		if (rec.WaterLine > 0.0f && rec.Mode.Blend == BLEND_OPAQUE) {
+			data[13 * 4 + 0] = rec.WaterLine;
+			data[13 * 4 + 1] = Waterline::COVER_MIN;
+			data[13 * 4 + 2] = Waterline::COVER_MAX;
+			data[13 * 4 + 3] = Waterline::FOAM_PX;
+		}
 	}
 	Emit_Body_Front(data, rec);
 
@@ -3206,6 +3371,14 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 		float const reach = std::min(_ShadowReach * float(entry.W), PAINTED_SHADOW_MAX_PX);
 		grow_right = std::ceil(reach * PAINTED_SHADOW_DIR_X) + 1.0f;
 		grow_up = std::ceil(reach * -PAINTED_SHADOW_DIR_Y) + 1.0f;
+	}
+	// A vein laid onto a slope (veinramp.h) shows its image up to the slope's highest corner, above the image's own top.
+	if (!proj_shadow && rec.FxIndex >= 0 && size_t(rec.FxIndex) < _FxTags.size() && _FxTags[size_t(rec.FxIndex)].Kind == GPU_FX_VEIN
+		&& rec.ZShape == nullptr) {
+		int const effect_ramp = int(_FxTags[size_t(rec.FxIndex)].P[2] / 2048.0f);
+		if ((effect_ramp & VeinRampLook::WARP_FLAG) != 0) {
+			grow_up = std::max(grow_up, float(VeinRampLook::Raise_Pixels(effect_ramp & ~VeinRampLook::WARP_FLAG) + 1));
+		}
 	}
 	/*
 	 * A painted shadow of the world with a soft edge (structures, vehicles and their voxel shadows, infantry, aircraft,
@@ -3257,10 +3430,17 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 	float const id = float(sprite_index);
 
 	uint32_t const base = uint32_t(_Vertices.size());
+	if (warp != nullptr) {
+		for (int k = 0; k < 4; k++) {
+			_Vertices.push_back({ float(rec.X) + warp->S[2 * k], float(rec.Y) + warp->S[2 * k + 1], warp->L[2 * k], warp->L[2 * k + 1], id, 0.0f });
+		}
+		Warp_Bounds(rec, *warp, x0, y0, x1, y1);
+	} else {
 	_Vertices.push_back({ x0, y0, lx0, ly0, id, 0.0f });
 	_Vertices.push_back({ x1, y0, lx1, ly0, id, 0.0f });
 	_Vertices.push_back({ x1, y1, lx1, ly1, id, 0.0f });
 	_Vertices.push_back({ x0, y1, lx0, ly1, id, 0.0f });
+	}
 
 	Emit_Hidden_Outline(rec, data, rec.ImageW, rec.ImageH, rec.Mode.Blend);
 	if (rec.GhostOnly) {
@@ -3291,6 +3471,8 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 		item.VoxLit = vox_lit;
 		item.NoBlend = vox_depth && mark && data[2 * 4 + 3] < 3.5f && !rec.Cloak && rec.Mode.Blend == BLEND_OPAQUE;
 		item.HasDecal = (entry.Mat == GpuMaterialLook::MAT_SMUDGE && depth_mode < 2 && !mark);
+		item.BldAnim = rec.BldAnim && depth_mode == 1 && !mark && entry.Mat == GpuMaterialLook::MAT_STRUCTURE;
+		item.Deck = rec.Deck;
 		_WorldItems.push_back(item);
 	} else {
 		uint32_t const start_index = uint32_t(_Indices.size());
@@ -3311,8 +3493,10 @@ bool Emit_Record(SpriteRecord const & rec, int sprite_index)
 			_Batches.push_back(batch);
 		}
 	}
+	if (warp == nullptr) {
 	Emit_Mirror(rec, rec.Mode.Blend, depth_mode == 2, x0, y0, x1, y1, lx0, ly0, lx1, ly1, id);
 	Emit_Burn_Flame(rec, data, entry.W, entry.H, rec.ClipX0, rec.ClipY0, rec.ClipX1, rec.ClipY1, rec.X, rec.Y, fx_margin, rec.Mode.Blend, id);
+	}
 
 	_Stats.Drawn++;
 	if (!rec.Ui) {
@@ -3403,10 +3587,12 @@ SpriteRecord * New_Record(Surface const & surface, Rect const & drawn_abs, int k
 	rec.Ui = GpuSprite_Ui_Depth > 0 && &surface == CompositeSurface;
 	rec.ObjLit = _ObjLightOn && !rec.Ui && &surface == CompositeSurface;
 	rec.SunShade = (_SunShade > 0.0f && !rec.Ui && &surface == CompositeSurface) ? _SunShade : 0.0f;
+	rec.Roof = (_Roof > 0.0f && !rec.Ui && &surface == CompositeSurface) ? _Roof : 0.0f;
 	rec.MirrorRow = (_MirrorOn && !rec.Ui && &surface == CompositeSurface) ? _MirrorRow : INT_MIN;
 	rec.CastSoft = _CastShadows && _CastShadowScope > 0 && !rec.Ui;
 	rec.SoftShadow = _CastShadows && !rec.Ui;
 	rec.ShadowLift = rec.SoftShadow ? _ShadowLift : 0.0f;
+	rec.WaterLine = (!rec.Ui && &surface == CompositeSurface) ? _WaterLine : 0.0f;
 	if (_OpenCloakGroup >= 0 && !rec.Ui) {
 		rec.CloakGroup = _OpenCloakGroup;
 	}
@@ -3419,6 +3605,9 @@ SpriteRecord * New_Record(Surface const & surface, Rect const & drawn_abs, int k
 	if (_CastSetCount > 0 && !rec.Ui && &surface == CompositeSurface) {
 		rec.CastFirst = _CastSetFirst;
 		rec.CastCount = _CastSetCount;
+	}
+	if (_BldAnim && !rec.Ui && &surface == CompositeSurface) {
+		rec.BldAnim = true;
 	}
 	if (_EmLevel > 0.0f && !rec.Ui && (&surface == CompositeSurface || &surface == TileSurface)) {
 		rec.Emis = _EmLevel + (_EmLamp ? 2.0f : 0.0f);	// fs_gpusprite.sc: 2 and over marks a lamp frame.
@@ -3434,6 +3623,7 @@ SpriteRecord * New_Record(Surface const & surface, Rect const & drawn_abs, int k
 		rec.WxFlatPad = _WxCurrent.flat_pad;
 		rec.WxNoSnow = _WxCurrent.no_snow;
 	}
+	rec.Deck = _DeckCurrent && !rec.Ui && (&surface == CompositeSurface || &surface == TileSurface);
 	if (_HiddenCode > 0.0f && !rec.Ui && &surface == CompositeSurface) {
 		rec.HiddenCode = _HiddenCode;	// Show hidden objects: outline where the world hides it.
 	}
@@ -3452,6 +3642,10 @@ SpriteRecord * New_Record(Surface const & surface, Rect const & drawn_abs, int k
 	rec.ClipY0 = clip.Y - TacticalRect.Y;
 	rec.ClipX1 = rec.ClipX0 + clip.Width;
 	rec.ClipY1 = rec.ClipY0 + clip.Height;
+	if (_WarpCurrent >= 0 && !rec.Ui && &surface == CompositeSurface) {
+		rec.WarpIndex = _WarpCurrent;	// World records only: an interface record is never warped.
+		rec.MirrorRow = INT_MIN;
+	}
 	return &rec;
 }
 
@@ -3670,7 +3864,7 @@ bool GpuSprite_Init(void)
 	_SpriteWx = bgfx::createUniform("u_spriteWx", bgfx::UniformType::Vec4, 12);
 	_VoxTcSampler = bgfx::createUniform("s_voxTc", bgfx::UniformType::Sampler);
 	_SpriteHidden = bgfx::createUniform("u_spriteHidden", bgfx::UniformType::Vec4, 3);
-	_SpriteFx = bgfx::createUniform("u_spriteFx", bgfx::UniformType::Vec4, 12);
+	_SpriteFx = bgfx::createUniform("u_spriteFx", bgfx::UniformType::Vec4, 13);
 	_WorldDepthSampler = bgfx::createUniform("s_worldDepth", bgfx::UniformType::Sampler);
 	_MatSampler = bgfx::createUniform("s_spriteMat", bgfx::UniformType::Sampler);
 	_SpriteMat = bgfx::createUniform("u_spriteMat", bgfx::UniformType::Vec4);
@@ -3679,6 +3873,13 @@ bool GpuSprite_Init(void)
 	_VoxDepthSampler = bgfx::createUniform("s_voxDepth", bgfx::UniformType::Sampler);
 	_VoxHiSampler = bgfx::createUniform("s_voxHi", bgfx::UniformType::Sampler);
 	_SpriteVoxHi = bgfx::createUniform("u_spriteVoxHi", bgfx::UniformType::Vec4);
+	_RoofLightSampler = bgfx::createUniform("s_roofLight", bgfx::UniformType::Sampler);
+	_RoofHeightSampler = bgfx::createUniform("s_roofHeight", bgfx::UniformType::Sampler);
+	_RoofAoSampler = bgfx::createUniform("s_roofAo", bgfx::UniformType::Sampler);
+	_SpriteRoof = bgfx::createUniform("u_spriteRoof", bgfx::UniformType::Vec4, GPU_ROOF_PARAMS);
+	_SpriteRoofSun = bgfx::createUniform("u_spriteRoofSun", bgfx::UniformType::Vec4, TunnelRoof::MAX_SLOTS * 5);
+	_SpriteRoofClass = bgfx::createUniform("u_spriteRoofClass", bgfx::UniformType::Vec4, GPU_ROOF_CLASSES);
+	_SpriteRoofLine = bgfx::createUniform("u_spriteRoofLine", bgfx::UniformType::Vec4, TunnelRoof::MAX_SLOTS * TunnelRoof::BAND_LINE_FLOATS / 4);
 	if (GpuMaterial_Available()) {
 		// Same size and places as the 8-bit atlas: 4096 x 4096 x 4 bytes (64 MB), only with packs.
 		_MatPage = bgfx::createTexture2D(uint16_t(ATLAS_SIZE), uint16_t(ATLAS_SIZE), false, 1, bgfx::TextureFormat::RGBA8,
@@ -3758,7 +3959,8 @@ void GpuSprite_Shutdown(void)
 	_UiTargetValid = false;
 
 	bgfx::UniformHandle * const uniforms[] = { &_AtlasSampler, &_LightSampler, &_BandSampler, &_LutSampler, &_DataSampler, &_SpriteParams, &_SpriteLut, &_SpriteData, &_TcAtlasSampler, &_TcAuxSampler, &_TcLightSampler, &_SpriteTc, &_SpriteDir, &_SpriteWx, &_SpriteHidden, &_SpriteFx, &_WorldDepthSampler,
-		&_MatSampler, &_SpriteMat, &_SpriteUnit, &_SpriteSun, &_VoxDepthSampler, &_VoxHiSampler, &_SpriteVoxHi };
+		&_MatSampler, &_SpriteMat, &_SpriteUnit, &_SpriteSun, &_VoxDepthSampler, &_VoxHiSampler, &_SpriteVoxHi,
+		&_RoofLightSampler, &_RoofHeightSampler, &_RoofAoSampler, &_SpriteRoof, &_SpriteRoofSun, &_SpriteRoofClass, &_SpriteRoofLine };
 	for (bgfx::UniformHandle * uniform : uniforms) {
 		if (bgfx::isValid(*uniform)) {
 			bgfx::destroy(*uniform);
@@ -3847,6 +4049,8 @@ static void Release_Scratch(void)
 
 void GpuSprite_Begin_Frame(void)
 {
+	_WarpTags.clear();
+	_WarpCurrent = -1;
 	// The frames the terrain pass draws are recorded: every frame while the GPU world view is
 	// on, otherwise only compare frames (Frame a multiple of the interval).
 	int const interval = GpuCompare_Get_Interval();
@@ -3860,6 +4064,9 @@ void GpuSprite_Begin_Frame(void)
 	 * the view is on and handed back when it goes off.
 	 */
 	++_VoxTcSerial;
+	_RoofSlots = 0;
+	_Roof = 0.0f;
+	_RoofFieldsOn = false;
 	_VoxTcPendingKey = 0;
 	_VoxTcPendingPixels = nullptr;
 	_VoxTcPendingNormals = nullptr;
@@ -3895,6 +4102,7 @@ void GpuSprite_Begin_Frame(void)
 	_DmgCurrent = -1;
 	GpuSprite_Set_Emissive_Scene(false, 0.0f);
 	GpuSprite_Set_Emissive(0.0f);
+	GpuSprite_Set_Building_Anim(false);
 	GpuSprite_Set_Dark_Lamps(false);
 	GpuSprite_Set_Sun(false, GpuSunState());
 	GpuSprite_Set_Painted_Shadow(0.5f, 1.0f);
@@ -5241,6 +5449,8 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 			static constexpr uint8_t kKeepStreamBind = BGFX_DISCARD_STATE | BGFX_DISCARD_INDEX_BUFFER;
 			float const mat_on[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
 			float const mat_decal[4] = { 1.0f, 1.0f, 0.0f, 0.0f };		// Decal sub-pass: only smudge texels.
+			float const mat_anim[4] = { 1.0f, 2.0f, 0.0f, 0.0f };		// Building animation sub-pass: structure texels as MAT_BLD_ANIM.
+			float const mat_deck[4] = { 1.0f, 3.0f, 0.0f, 0.0f };		// Bridge decks: the raised-ground texel.
 			GpuSpriteSubmitTracker submit_tracker;
 			auto bind_draw = [&](bool in_ui, bool overlay, bool depth_pass, bool mat_tex_page, int mat_mode, uint32_t start_idx, uint32_t idx_count) {
 				GpuSpriteSubmitDelta const d = GpuSprite_Step_Submit_State(submit_tracker, in_ui, overlay, depth_pass, mat_tex_page, mat_mode);
@@ -5254,7 +5464,7 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 						bgfx::setUniform(_SpriteHidden, hidden_params, 3);
 					}
 					if (bgfx::isValid(_SpriteFx)) {
-						bgfx::setUniform(_SpriteFx, _FxBaked, 12);	// Sprite effects: read only by tagged records.
+						bgfx::setUniform(_SpriteFx, _FxBaked, 13);	// Sprite effects: read only by tagged records.
 					}
 					if (bgfx::isValid(_SpriteUnit)) {
 						bgfx::setUniform(_SpriteUnit, unit_params, 4);
@@ -5276,6 +5486,17 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 					if (bgfx::isValid(_VoxHiSampler)) {
 						bgfx::setTexture(12, _VoxHiSampler, vox_hi, point);
 					}
+					if (bgfx::isValid(_RoofLightSampler) && bgfx::isValid(_RoofHeightSampler) && bgfx::isValid(_RoofAoSampler)) {
+						// Tunnel roofs: read only by roof records, and only while u_spriteRoof[0].x is on.
+						bgfx::TextureHandle const roof_light = { _RoofTex[0] };
+						bgfx::TextureHandle const roof_height = { _RoofTex[1] };
+						bgfx::TextureHandle const roof_ao = { _RoofTex[2] };
+						bool const roof_on = _RoofFieldsOn && bgfx::isValid(roof_light) && bgfx::isValid(roof_height);
+						bgfx::setTexture(13, _RoofLightSampler, roof_on ? roof_light : _Atlas, point);
+						bgfx::setTexture(14, _RoofHeightSampler, roof_on ? roof_height : _Atlas, point);
+						bgfx::setTexture(15, _RoofAoSampler, (roof_on && bgfx::isValid(roof_ao)) ? roof_ao : _Atlas,
+							(roof_on && bgfx::isValid(roof_ao)) ? uint32_t(BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP) : point);
+					}
 				}
 				if (d.BindWx) {
 					bgfx::setUniform(_SpriteWx, in_ui ? wx_ui : wx_params, 12);
@@ -5283,9 +5504,20 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 				if (d.BindSun && bgfx::isValid(_SpriteSun)) {
 					bgfx::setUniform(_SpriteSun, in_ui ? sun_off : sun_params, 9);
 				}
+				if (d.BindSun && bgfx::isValid(_SpriteRoof) && bgfx::isValid(_SpriteRoofSun) && bgfx::isValid(_SpriteRoofClass) && bgfx::isValid(_SpriteRoofLine)) {
+					static float const roof_off[GPU_ROOF_PARAMS * 4] = {};
+					bgfx::setUniform(_SpriteRoof, in_ui ? roof_off : _RoofParams, GPU_ROOF_PARAMS);
+					bgfx::setUniform(_SpriteRoofSun, _RoofSun, TunnelRoof::MAX_SLOTS * 5);
+					bgfx::setUniform(_SpriteRoofClass, _RoofClasses, GPU_ROOF_CLASSES);
+					bgfx::setUniform(_SpriteRoofLine, _RoofLine, TunnelRoof::MAX_SLOTS * TunnelRoof::BAND_LINE_FLOATS / 4);
+				}
 				if (d.BindWorldDepth && bgfx::isValid(_WorldDepthSampler)) {
 					bgfx::TextureHandle const world_depth = { world_depth_idx };
-					bgfx::setTexture(9, _WorldDepthSampler, overlay ? world_depth : _Atlas, point);
+					// Elsewhere it carries the terrain's ground field, which only tunnel roof records read (u_spriteRoof).
+					bgfx::TextureHandle const roof_ground = { _RoofTex[3] };
+					bool const ground_on = !overlay && _RoofFieldsOn && bgfx::isValid(roof_ground);
+					bgfx::setTexture(9, _WorldDepthSampler, overlay ? world_depth : (ground_on ? roof_ground : _Atlas),
+						ground_on ? uint32_t(BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP) : point);
 				}
 				if (d.BindMatTex && bgfx::isValid(_SpriteMat)) {
 					// Read only by infantry and SHP units (u_spriteUnit), and in the material pass.
@@ -5299,6 +5531,10 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 						m = mat_decal;
 					} else if (mat_mode == GPU_SPRITE_MAT_ON) {
 						m = mat_on;
+					} else if (mat_mode == GPU_SPRITE_MAT_ANIM) {
+						m = mat_anim;
+					} else if (mat_mode == GPU_SPRITE_MAT_DECK) {
+						m = mat_deck;
 					}
 					bgfx::setUniform(_SpriteMat, m);
 				}
@@ -5345,7 +5581,20 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 				} else if (batch.VoxDepth) {
 					state = (state & ~(BGFX_STATE_DEPTH_TEST_MASK | BGFX_STATE_WRITE_Z)) | BGFX_STATE_DEPTH_TEST_LEQUAL;
 				}
-				bgfx::setState(state);
+				uint32_t blend_rgba = 0;
+				if (batch.Deck && !batch.Mark && !batch.VoxDepth && !batch.NoBlend) {
+					/*
+					 * A bridge deck's alpha comes from the blend factor, since the fragment's is its colour's coverage: none when dry, so
+					 * a low deck drawn over open water no longer keeps the water's mark and mirrors as water; the wet pavement mark when
+					 * wet, so the reflections and the lamps take the deck as the wet road it carries (fs_waterfx.sc, fs_worldlight.sc).
+					 * bgfx passes the factor on only when a colour slot names it, so the colour's source factor is the factor's
+					 * white (the same as ONE) and its alpha the mark.
+					 */
+					state = (state & ~BGFX_STATE_BLEND_MASK) | BGFX_STATE_WRITE_A
+						| BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_FACTOR, BGFX_STATE_BLEND_INV_SRC_ALPHA, BGFX_STATE_BLEND_FACTOR, BGFX_STATE_BLEND_INV_SRC_ALPHA);
+					blend_rgba = 0xffffff00u | ((GpuTerrain_Pave_Wet() > 0.0f) ? uint32_t(GpuSurfaceLook::PAVE_MARK * 255.0f + 0.5f) : 0u);
+				}
+				bgfx::setState(state, blend_rgba);
 				bind_draw(false, false, batch.DepthPass, unit_on, GPU_SPRITE_MAT_COLOUR, batch.StartIndex, batch.IndexCount);
 				bgfx::submit(bgfx::ViewId(view_objects), _Program, 0, kKeepStreamBind);
 			}
@@ -5392,20 +5641,36 @@ void GpuSprite_Submit(uint16_t view_objects, uint16_t view_readback, uint16_t fb
 				}
 				for (size_t bi = 0; bi < world_end; ++bi) {
 					SpriteBatch const & batch = _Batches[bi];
-					if (batch.IndexCount == 0 || batch.Overlay || batch.DepthPass || (!batch.VoxLit && !mat_page_valid)) {
+					/*
+					 * Infantry, units and unlit GPU voxels write nothing here, nor do untested draws (smudges: the equal test has
+					 * nothing to match). Bridge decks write the raised-ground texel, so the light pass lights them as the road they carry.
+					 */
+					int const mat_mode = GpuSprite_Mat_Main_Mode(batch, mat_page_valid);
+					if (mat_mode < 0) {
 						continue;
-					}
-					if ((batch.Mark || batch.VoxDepth) && !batch.VoxLit) {
-						continue;	// Infantry, units, and unlit GPU voxels write nothing here.
-					}
-					if (batch.DepthMode == 0) {
-						continue;	// No depth parameters (smudges and other untested draws): the equal test has nothing to match.
 					}
 					// Vehicles lit per pixel test their stepped keys LEQUAL, as their colour draw did; the depth may hold their own deeper key.
 					uint64_t const mat_test = batch.VoxDepth ? BGFX_STATE_DEPTH_TEST_LEQUAL : BGFX_STATE_DEPTH_TEST_EQUAL;
 					bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | mat_test);
-					bind_draw(false, false, false, mat_page_valid, GPU_SPRITE_MAT_ON, batch.StartIndex, batch.IndexCount);
+					bind_draw(false, false, false, mat_page_valid, mat_mode, batch.StartIndex, batch.IndexCount);
 					bgfx::submit(_MatView, _Program, 0, kKeepStreamBind);
+				}
+				/*
+				 * A building's animations write no depth (SHAPE_ZREAD), so the equal test above never takes their texel: the
+				 * radar dish above the radar left the terrain's texel and was lit as the ground behind the building. They go
+				 * again, tested LESS as their colour draw was (so only where they are seen), and write their structure texel
+				 * with the animation's material code (GpuMaterialLook::MAT_BLD_ANIM), which the light pass places on its building.
+				 */
+				if (mat_page_valid) {
+					for (size_t bi = 0; bi < world_end; ++bi) {
+						SpriteBatch const & batch = _Batches[bi];
+						if (batch.IndexCount == 0 || batch.Overlay || !batch.BldAnim) {
+							continue;
+						}
+						bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_DEPTH_TEST_LESS);
+						bind_draw(false, false, false, true, GPU_SPRITE_MAT_ANIM, batch.StartIndex, batch.IndexCount);
+						bgfx::submit(_MatView, _Program, 0, kKeepStreamBind);
+					}
 				}
 			}
 

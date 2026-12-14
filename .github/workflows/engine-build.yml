@@ -87,6 +87,10 @@ jobs:
           cp thirdparty/bgfx.cmake/bimg/3rdparty/astc-encoder/LICENSE.txt artifact/OpenTS_THIRD_PARTY_LICENSES/astc-encoder.txt
           cp thirdparty/licenses/khronos-opengl.txt artifact/OpenTS_THIRD_PARTY_LICENSES/khronos-opengl.txt
           cp thirdparty/licenses/lzo.txt artifact/OpenTS_THIRD_PARTY_LICENSES/lzo.txt
+          cp thirdparty/licenses/fidelityfx-cas.txt artifact/OpenTS_THIRD_PARTY_LICENSES/fidelityfx-cas.txt
+          cp thirdparty/licenses/xbr.txt artifact/OpenTS_THIRD_PARTY_LICENSES/xbr.txt
+          cp thirdparty/licenses/xbrz.txt artifact/OpenTS_THIRD_PARTY_LICENSES/xbrz.txt
+          cp thirdparty/licenses/hqx.txt artifact/OpenTS_THIRD_PARTY_LICENSES/hqx.txt
           cat thirdparty/licenses/khronos-vulkan-notice.txt \
               thirdparty/bgfx.cmake/bimg/3rdparty/astc-encoder/LICENSE.txt \
               > artifact/OpenTS_THIRD_PARTY_LICENSES/khronos-vulkan.txt

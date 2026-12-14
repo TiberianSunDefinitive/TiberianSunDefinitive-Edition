@@ -105,6 +105,7 @@
 #include "_surface.h"
 #include "_tactica.h"
 #include "achievements.h"
+#include "airclear.h"
 #include "airctype.h"
 #include "anim.h"
 #include "animtype.h"
@@ -123,6 +124,7 @@
 #include "dsurface.h"
 #include "findmake.h"
 #include "fly.h"
+#include "fog.h"
 #include "gamemode.h"
 #include "gpupost.h"
 #include "gpuvoxel.h"
@@ -171,6 +173,7 @@
 #include <cstdint>
 #include <climits>
 #include "voxel.h"
+#include "viewdiag.h"
 
 #include <unordered_map>
 #include <vector>
@@ -862,6 +865,139 @@ static void Draw_Main_Rotor(Surface * surf, Rect const & cliprect, Point2D const
 }
 
 
+static AircraftClass const * DrawnLiftOwner = NULL;
+static int DrawnLift = 0;
+
+
+static bool Building_Shown_To_Player(BuildingClass const & b)
+{
+	bool const full_map = !MainWindow || Debug_Map;
+	bool const shrouded = !full_map && Map.Is_Shrouded_Apparent(b.Center_Coord());
+	bool const fogged = !full_map && Scen != NULL && Scen->Special.IsFogOfWar && b.IsFogged;
+	bool fog_snapshot_drawn = false;
+	if (fogged && !shrouded) {
+		FOGGED_OBJECT_LIST const * list = Map[b.PositionCell].FoggedObjects;
+		if (list != NULL) {
+			for (int i = 0; i < list->Count(); i++) {
+				FoggedObjectClass const * rec = (*list)[i];
+				if (rec != NULL && rec->RTTI == RTTI_BUILDING && rec->CanDraw && rec->Position.As_Cell() == b.PositionCell) {
+					fog_snapshot_drawn = true;
+					break;
+				}
+			}
+		}
+	}
+	bool const cloak_hidden = !full_map && !fogged && b.Visual_Character() == VISUAL_HIDDEN;
+	return AirClear::Structure_Visible(full_map, shrouded, fogged, fog_snapshot_drawn, cloak_hidden);
+}
+
+
+/// <summary>
+/// The lift and depth an airborne aircraft is drawn with over the structures around it (airclear.h). Render only:
+/// reads positions and art, writes nothing.
+/// </summary>
+static AirClear::Pass Air_Clear_Pass(AircraftClass const & air)
+{
+	AirClear::Pass pass;
+	int const agl = air.HeightAGL;
+	int const agl_px = TacticalMap->Z_Lepton_To_Pixel(std::max(agl, 0));
+	if (air.IsInLimbo || agl_px < AirClear::MIN_HEIGHT_PX || Buildings.Count() == 0 || Viewdiag_Air_Clear_Off()) {
+		return pass;
+	}
+	Coord const pos = air.PositionCoord;
+	int const fl_px = TacticalMap->Z_Lepton_To_Pixel(air.Class->Flight_Level());
+	int const air_px = TacticalMap->Z_Lepton_To_Pixel(std::max((int)pos.Z, 0));
+	int const reach = 20 * CELL_LEPTON_W;
+
+	struct Near { BuildingClass * B; Point2D At; Rect Art; int TopPx; };
+	static std::vector<Near> nears;
+	nears.clear();
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass * b = Buildings[index];
+		if (b == NULL || b->IsInLimbo || !b->IsDown || b->Class->IsInvisibleInGame) {
+			continue;
+		}
+		Coord const corner = b->Render_Coord();
+		if (std::abs((int)corner.X - (int)pos.X) > reach || std::abs((int)corner.Y - (int)pos.Y) > reach) {
+			continue;
+		}
+		if (!Building_Shown_To_Player(*b)) {
+			continue;
+		}
+		Rect const art = b->Class->Get_Draw_Rect();
+		if (!art.Is_Valid()) {
+			continue;
+		}
+		Near n;
+		n.B = b;
+		n.At = TacticalMap->Coord_To_Pixel_Absolute(corner);
+		n.Art = art;
+		n.TopPx = TacticalMap->Z_Lepton_To_Pixel(std::max((int)corner.Z, 0)) - art.Y;
+		nears.push_back(n);
+
+		int const x0 = corner.X;
+		int const y0 = corner.Y;
+		int const dist = AirClear::Footprint_Distance(pos.X, pos.Y, x0, y0, x0 + b->Class->Width() * CELL_LEPTON_W, y0 + b->Class->Height() * CELL_LEPTON_H);
+		pass.Lift = std::max(pass.Lift, AirClear::Lift_For(air_px, agl_px, fl_px, n.TopPx, dist));
+	}
+
+	Point2D const ref = TacticalMap->Coord_To_Pixel_Absolute(pos) - Point2D(0, pass.Lift);
+	int const box_l = ref.X - AirClear::BOX_HALF_W;
+	int const box_r = ref.X + AirClear::BOX_HALF_W;
+	int const box_t = ref.Y - AirClear::BOX_UP;
+	int const box_b = ref.Y + AirClear::BOX_DOWN;
+	int guard = INT_MIN;
+	bool const fog_snapshot_bias = MainWindow && !Debug_Map && Scen != NULL && Scen->Special.IsFogOfWar;
+	for (Near const & n : nears) {
+		int const art_l = n.At.X + n.Art.X;
+		int const art_t = n.At.Y + n.Art.Y;
+		int const art_b = art_t + n.Art.Height;
+		if (!AirClear::Boxes_Overlap(box_l, box_t, box_r, box_b, art_l, art_t, art_l + n.Art.Width, art_b)) {
+			continue;
+		}
+		Coord const corner = n.B->Render_Coord();
+		int const air_xy = (int)pos.X + (int)pos.Y;
+		int const front_xy = (int)corner.X + (int)corner.Y + n.B->Class->Width() * CELL_LEPTON_W + n.B->Class->Height() * CELL_LEPTON_H;
+		int const zadjust = n.B->Class->NormalZAdjust - TacticalMap->Z_Lepton_To_Pixel(n.B->Height) - ((fog_snapshot_bias && n.B->IsFogged) ? 2 : 0);
+		Coord const front(corner.X + n.B->Class->Width() * CELL_LEPTON_W, corner.Y + n.B->Class->Height() * CELL_LEPTON_H, corner.Z);
+		int const front_row = TacticalMap->Coord_To_Pixel_Absolute(front).Y;
+		if (!AirClear::Must_Win(air_px + pass.Lift, n.TopPx, air_xy, front_xy)) {
+			if (air_xy < (int)corner.X + (int)corner.Y) {
+				guard = std::max(guard, AirClear::Guard_For(ref.Y, art_b, zadjust));
+			}
+			continue;
+		}
+		int const nearness = AirClear::Structure_Nearness(art_b, front_row, zadjust, std::max(box_t, art_t));
+		pass.Clamp = std::min(pass.Clamp, AirClear::Clamp_For(ref.Y, nearness));
+	}
+	if (pass.Clamp != INT_MAX) {
+		pass.Clamp = std::max(pass.Clamp, guard);
+	}
+
+	if (Viewdiag_Air_Trace() && (pass.Lift > 0 || pass.Clamp != INT_MAX)) {
+		DebugString("[AIRCLEAR] f=%d id=%d %s agl=%d lift=%d clamp=%d cell=%d,%d\n", (int)Frame, (int)air.ID, air.Class->IniName.c_str(),
+			agl, pass.Lift, pass.Clamp == INT_MAX ? 0 : pass.Clamp, (int)pos.As_Cell().X, (int)pos.As_Cell().Y);
+	}
+	return pass;
+}
+
+
+/// <summary>
+/// The lift the aircraft was last drawn with (airclear.h), so that its selection box and bars follow the body.
+/// </summary>
+int AircraftClass::Drawn_Lift(void) const
+{
+	return(DrawnLiftOwner == this ? DrawnLift : 0);
+}
+
+
+void AircraftClass::Clear_Drawn_Lift(void)
+{
+	DrawnLiftOwner = NULL;
+	DrawnLift = 0;
+}
+
+
 /***********************************************************************************************
  * AircraftClass::Draw_It -- Renders an aircraft object at the location specified.             *
  *                                                                                             *
@@ -881,6 +1017,7 @@ static void Draw_Main_Rotor(Surface * surf, Rect const & cliprect, Point2D const
  *=============================================================================================*/
 void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 {
+	DrawnLiftOwner = NULL;
 	if (!Debug_Map && MainWindow && Scen->Special.IsFogOfWar) {
 		Coord headto = (Coord)Locomotion->Head_To_Coord();
 		headto.Z = PositionCoord.Z;
@@ -896,7 +1033,14 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 	Point2D point = xpoint;
 	point += Locomotion->Draw_Point();
 
+	// Over structures: drawn higher over a tall one and in front of every one it clears (airclear.h).
+	AirClear::Pass const clear = Air_Clear_Pass(*this);
+	point.Y -= clear.Lift;
+	DrawnLiftOwner = this;
+	DrawnLift = clear.Lift;
+
 	if (UnitClass * toted = Toted_Vehicle()) {
+		AirClear::Scope scope(clear);
 		toted->Draw_It(point, cliprect);
 	}
 
@@ -999,6 +1143,7 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		 */
 		// GPU world view: a Horde Defence raider's contaminated look (spritefx.cpp).
 		bool const horde_fx = Horde::Is_Horde(House) && SpriteFx_Tag_Horde(*this);
+		AirClear::Scope scope(clear);
 		bool body_on_gpu = false;
 		if (Gpu_Voxel_Eligible()) {
 			int const gpu_job = GpuVoxel_Open_Job(nullptr);
@@ -1507,6 +1652,7 @@ void AircraftClass::AI(void)
 
 	if (!Map.In_Local_Radar(PositionCell) && Should_Delete_Off_Map()) {
 		SuperClass::Support_Leaves(this);
+		if (Viewdiag_Air_Trace() && Class->IsDropship) DebugString("[AIRTRACE] f=%d id=%d ai-delete agl=%d\n", (int)Frame, (int)Fetch_ID(), HeightAGL);
 		Delete_Me();
 		return;
 	}
@@ -1729,7 +1875,7 @@ int AircraftClass::Do_MISSION_UNLOAD(void)
 		**	transition to the unloading phase.
 		*/
 		case LAND_ON_LZ:
-			if (NavCom == NULL || !Is_LZ_Clear(NavCom)) {
+			if (DropLZ::Land_Must_Search_Again(NavCom != NULL, NavCom != NULL && Is_LZ_Clear(NavCom))) {
 				Status = SEARCH_FOR_LZ;
 				return(1);
 			}
@@ -2230,10 +2376,10 @@ ResultType AircraftClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 #endif
 
 			if (!Crash(source)){
-				CollapseFX::Aircraft_Impacted(*this, warhead);
+				CollapseFX::Aircraft_Impacted(*this, warhead, source);
 				Delete_Me();
 			} else {
-				CollapseFX::Aircraft_Crashing(*this, warhead);
+				CollapseFX::Aircraft_Crashing(*this, warhead, source);
 			}
 
 			break;
@@ -5492,25 +5638,23 @@ void AircraftClass::Assign_Destination(AbstractClass * dest, bool immediate)
 			 * aircraft is being sent somewhere other than that building.
 			 */
 			CellClass * cellptr = Get_Cell_Ptr();
-			if (!cellptr->IsUnderBridge) {
-				BuildingClass * occupier = (BuildingClass *)cellptr->Cell_Occupier();
+			BuildingClass * occupier = (BuildingClass *)cellptr->Cell_Occupier();
 
-				while (occupier != NULL) {
-					if (occupier != (BuildingClass *)this && occupier->RTTI == RTTI_BUILDING) {
-						break;
-					}
-					occupier = (BuildingClass *)occupier->Next;
+			while (occupier != NULL) {
+				if (occupier != (BuildingClass *)this && occupier->RTTI == RTTI_BUILDING) {
+					break;
+				}
+				occupier = (BuildingClass *)occupier->Next;
+			}
+
+			if (occupier != NULL && (occupier->Class->IsCanUnitRepair || occupier->Class->IsCanUnitReload)) {
+				if (!Locomotion->Is_Powered() && !IonStormClass::Is_Ion_Storm_Active()) {
+					Locomotion->Power_On();
 				}
 
-				if (occupier != NULL && (occupier->Class->IsCanUnitRepair || occupier->Class->IsCanUnitReload)) {
-					if (!Locomotion->Is_Powered() && !IonStormClass::Is_Ion_Storm_Active()) {
-						Locomotion->Power_On();
-					}
-
-					BuildingClass * contact = (BuildingClass *)Contact_With_Whom();
-					if ((FootClass *)contact == (FootClass *)occupier && (FootClass *)dest != (FootClass *)contact) {
-						Transmit_Message(RADIO_OVER_OUT, LParam, NULL);
-					}
+				BuildingClass * contact = (BuildingClass *)Contact_With_Whom();
+				if ((FootClass *)contact == (FootClass *)occupier && (FootClass *)dest != (FootClass *)contact) {
+					Transmit_Message(RADIO_OVER_OUT, LParam, NULL);
 				}
 			}
 		}

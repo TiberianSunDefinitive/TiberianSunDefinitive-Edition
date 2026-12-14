@@ -130,13 +130,33 @@
 
 #define INCLUDE_COM
 #include "always.h"
+
+#include "aichatterctl.h"
+#include "aiarmyctl.h"
+#include "aiattackctl.h"
+#include "aidefend.h"
 #include "aieconomy.h"
 #include "aifix.h"
+#include "aiknowctl.h"	// know-2430
+#include "ailearnctl.h"	// learn-2431
+// --- profile-2440 ---
+#include "aiprofilectl.h"
+// --- end profile-2440 ---
+// --- tactics-2441 ---
+#include "aitacticsctl.h"
+// --- tactics-2441 ---
+// --- base-2442 ---
+#include "aibasectl.h"
+// --- base-2442 end ---
 #include "buildplan.h"
 #include "paveplan.h"
+#include "techpower.h"
 #include "savestamps.h"
 #include "ailog.h"
 #include "aipersonality.h"
+#include "aiscoutctl.h"
+#include "aisearchctl.h"
+#include "aiseat.h"
 #include "aitarget.h"
 #include "urbanplan.h"
 #include "aivision.h"
@@ -153,6 +173,7 @@
 #include "_surface.h"
 #include "_tactica.h"
 #include "achievements.h"
+#include "aiarmy.h"
 #include "aircraft.h"
 #include "airctype.h"
 #include "building.h"
@@ -165,6 +186,7 @@
 #include "data.h"
 #include "dbgprint.h"
 #include "ddist.h"
+#include "droplz.h"
 #include "dsurface.h"
 #include "factory.h"
 #include "globals.h"
@@ -215,8 +237,10 @@
 #include "unit.h"
 #include "unitchatter.h"
 #include "unittype.h"
+#include "veteranlogic.h"
 #include "vector.h"
 #include "vein.h"
+#include "viewdiag.h"
 #include "voc.h"
 #include "vox.h"
 #include "waypoint.h"
@@ -344,6 +368,7 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	WhoLastHurtMe(HOUSE_NONE),
 	Center(0,0,0),
 	SpawnWaypoint(-1),
+	AISeat(0),
 	Radius(0),
 	LATime(0),
 	LAEnemy(HOUSE_NONE),
@@ -1047,180 +1072,62 @@ int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool includ
 		if (((TechnoTypeClass const *)type)->Level > level) return(0);
 
 		/*
-		**	The computer can always build everything -- except what needs a captured tech
-		**	structure (the Mutant Hovel): that prerequisite holds for computer houses too.
+		**	The computer waives general prerequisites except captured tech structures
+		**	and tech factories that stay idle under Definitive rules, and still honors BuildLimit.
 		*/
 		if (!Is_Human_Player()) {
 			for (int i = 0; i < pre.Count(); i++) {
 				if (pre[i] >= 0 && pre[i] < BuildingTypes.Count()) {
 					BuildingTypeClass const * btype = BuildingTypes[pre[i]];
+					if (btype->IsTechBuilding && btype->ToBuild != RTTI_NONE && AIFix::Tech_Factories_Idle()) {
+						return(0);
+					}
 					if ((btype->Tech_Name_Flags() & BuildingTypeClass::TECHNAME_MUTANT_HOVEL) != 0 && !Tech_Prerequisite_Met(this, btype)) {
 						return(0);
 					}
 				}
 			}
-			return(1);
-		}
+		} else {
 
-		/*
-		**	See if the prerequisite requirements have been met.
-		*/
-		for (int i = 0; i < pre.Count(); i++) {
-			switch (pre[i]) {
-				case STRUCT_G_POWER: {
-					bool found = false;
-					for (int j = 0; j < Rule->PrerequisitePower.Count(); j++) {
-						if (ABQuantity.Value(Rule->PrerequisitePower[j]) > 0) {
-							found = true;
-							break;
-						}
-					}
-					if (!found) return(0);
+			if (!Prerequisites_Met((TechnoTypeClass const *)type)) return(0);
+
+			if (type->RTTI == RTTI_BUILDINGTYPE) {
+
+				/*
+				**	Special hack to get certain objects to exist for both sides in the game.
+				*/
+				int own = type->Get_Ownable();
+
+				/*
+				**	Check to see if this owner can build the object type specified.
+				*/
+				if (own == 0) {
+					return(0);
 				}
-				break;
 
-				case STRUCT_G_FACTORY: {
+				/*
+				**	A structure is buildable only when one of this house's construction yards acts like
+				**	one of its owners -- the same gate ObjectTypeClass::Who_Can_Build_Me applies, as in
+				**	upstream OpenTS (b557c3f, MultiMCV=no). With the stock Owner= lists this offers
+				**	exactly the structures the original single-owner test offered.
+				*/
+				{
+					// Under Social Engineering every yard acts like both sides, as the two yards of an Unholy Alliance do.
+					bool const any_yard = open_tech && (own & ((1 << HOUSE_GOOD) | (1 << HOUSE_BAD))) != 0;
 					bool found = false;
-					for (int j = 0; j < Rule->PrerequisiteFactory.Count(); j++) {
-						if (ABQuantity.Value(Rule->PrerequisiteFactory[j]) > 0) {
-							found = true;
-							break;
-						}
-					}
-					if (!found) return(0);
-				}
-				break;
-
-				case STRUCT_G_BARRACKS: {
-					bool found = false;
-					for (int j = 0; j < Rule->PrerequisiteBarracks.Count(); j++) {
-						if (ABQuantity.Value(Rule->PrerequisiteBarracks[j]) > 0) {
-							found = true;
-							break;
-						}
-					}
-					if (!found) return(0);
-				}
-				break;
-
-				case STRUCT_G_RADAR: {
-					bool found = false;
-					for (int j = 0; j < Rule->PrerequisiteRadar.Count(); j++) {
-						if (ABQuantity.Value(Rule->PrerequisiteRadar[j]) > 0) {
-							found = true;
-							break;
-						}
-					}
-					if (!found) return(0);
-				}
-				break;
-
-				case STRUCT_G_TECH: {
-					bool found = false;
-					for (int j = 0; j < Rule->PrerequisiteTech.Count(); j++) {
-						if (ABQuantity.Value(Rule->PrerequisiteTech[j]) > 0) {
-							found = true;
-							break;
-						}
-					}
-					if (!found) return(0);
-				}
-				break;
-
-				case STRUCT_G_GDIFACTORY: {
-					bool found = false;
-					for (int j = 0; j < Rule->PrerequisiteGDIFactory.Count(); j++) {
-						if (ABQuantity.Value(Rule->PrerequisiteGDIFactory[j]) > 0) {
-							found = true;
-							break;
-						}
-					}
-					if (!found) return(0);
-				}
-				break;
-
-				case STRUCT_G_NODFACTORY: {
-					bool found = false;
-					for (int j = 0; j < Rule->PrerequisiteNodFactory.Count(); j++) {
-						if (ABQuantity.Value(Rule->PrerequisiteNodFactory[j]) > 0) {
-							found = true;
-							break;
-						}
-					}
-					if (!found) return(0);
-				}
-				break;
-
-				default: {
-					BuildingTypeClass * btype = BuildingTypes[pre[i]];
-					if (AIFix::Barred_Prerequisites_Met() && GameModes::Is_Barred(btype) && !Horde::Is_Barred(btype)) {
-						break;
-					}
-					if (!btype->PowersUpBuilding.empty()) {
-						BuildingClass * bptr;
-						bool found = false;
-						for (int j = Buildings.Count() - 1; j >= 0; j--) {
-							bptr = Buildings[j];
-							if (!bptr->IsInLimbo && bptr->House == this && bptr->IsOn) {
-								if (bptr->Mission != MISSION_DECONSTRUCTION && bptr->MissionQueue != MISSION_DECONSTRUCTION) {
+					for (int i = 0; i < ConYards.Count(); i++) {
+						BuildingClass * conyard = ConYards[i];
+						if (!conyard->IsInLimbo && conyard->IsOn) {
+							if (conyard->Mission != MISSION_DECONSTRUCTION && conyard->MissionQueue != MISSION_DECONSTRUCTION) {
+								if (conyard->ActLike != HOUSE_NONE && (any_yard || ((1 << conyard->ActLike) & own) != 0)) {
 									found = true;
 									break;
 								}
 							}
 						}
-						if (found) {
-							for (int k = 0; k < ARRAY_SIZE(bptr->Upgrades); k++) {
-								if (bptr->Upgrades[k] == btype) {
-									goto breakout;
-								}
-							}
-						}
-						return(0);
 					}
-					// Tech_Prerequisite_Met: owning the type, or any Mutant Hovel for a hovel prerequisite.
-					if (ABQuantity.Value(pre[i]) == 0 && !Tech_Prerequisite_Met(this, btype)) return(0);
-					breakout:;
+					if (!found) return(0);
 				}
-				break;
-			}
-		}
-
-		if (type->RTTI == RTTI_BUILDINGTYPE) {
-
-			/*
-			**	Special hack to get certain objects to exist for both sides in the game.
-			*/
-			int own = type->Get_Ownable();
-
-			/*
-			**	Check to see if this owner can build the object type specified.
-			*/
-			if (own == 0) {
-				return(0);
-			}
-
-			/*
-			**	A structure is buildable only when one of this house's construction yards acts like
-			**	one of its owners -- the same gate ObjectTypeClass::Who_Can_Build_Me applies, as in
-			**	upstream OpenTS (b557c3f, MultiMCV=no). With the stock Owner= lists this offers
-			**	exactly the structures the original single-owner test offered.
-			*/
-			{
-				// Under Social Engineering every yard acts like both sides, as the two yards of an Unholy Alliance do.
-				bool const any_yard = open_tech && (own & ((1 << HOUSE_GOOD) | (1 << HOUSE_BAD))) != 0;
-				bool found = false;
-				for (int i = 0; i < ConYards.Count(); i++) {
-					BuildingClass * conyard = ConYards[i];
-					if (!conyard->IsInLimbo && conyard->IsOn) {
-						if (conyard->Mission != MISSION_DECONSTRUCTION && conyard->MissionQueue != MISSION_DECONSTRUCTION) {
-							if (conyard->ActLike != HOUSE_NONE && (any_yard || ((1 << conyard->ActLike) & own) != 0)) {
-								found = true;
-								break;
-							}
-						}
-					}
-				}
-				if (!found) return(0);
 			}
 		}
 	}
@@ -1343,6 +1250,182 @@ int HouseClass::Can_Build(ObjectTypeClass const * type, bool forced, bool includ
 }
 
 
+bool HouseClass::AI_Can_Produce(TechnoTypeClass const * type, bool include_in_progress) const
+{
+	if (type == NULL || Can_Build(type, false, include_in_progress) != 1) {
+		return(false);
+	}
+	int const ownable = type->Get_Ownable();
+	if (ownable == 0) {
+		return(false);
+	}
+	bool const any_yard = Cheats::Is_On(this, CHEAT_SOCIAL_ENGINEERING) && (ownable & ((1 << HOUSE_GOOD) | (1 << HOUSE_BAD))) != 0;
+	for (int i = 0; i < Buildings.Count(); i++) {
+		BuildingClass const * b = Buildings[i];
+		if (b == NULL || !b->IsActive || b->IsInLimbo || b->House != this || !b->IsOn) {
+			continue;
+		}
+		if (b->Mission == MISSION_DECONSTRUCTION || b->MissionQueue == MISSION_DECONSTRUCTION) {
+			continue;
+		}
+		if (b->Class->ToBuild != type->What_Am_I()) {
+			continue;
+		}
+		if (b->Class->IsTechBuilding && AIFix::Tech_Factories_Idle()) {
+			continue;
+		}
+		if ((b->Class->Get_Ownable() & ownable) == 0) {
+			continue;
+		}
+		if (b->Class == Rule->BuildConst[0] && !any_yard && ((1L << b->ActLike) & ownable) == 0) {
+			continue;
+		}
+		if (type->What_Am_I() == RTTI_AIRCRAFTTYPE && b->Class->IsAirstrip != ((AircraftTypeClass const *)type)->IsHTOL) {
+			continue;
+		}
+		return(true);
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Whether this house holds every structure the type's Prerequisite= names, by the rule a human
+/// house builds by. Tech level, build limits and factories are not tested. The debug and Social
+/// Engineering cheats waive every prerequisite.
+/// </summary>
+bool HouseClass::Prerequisites_Met(TechnoTypeClass const * type) const
+{
+	TypeList<int> pre = type->Prerequisite;
+#ifdef _DEBUG
+	if (Debug_Cheat) {
+		pre.Clear();
+	}
+#endif
+	if (Cheats::Is_On(this, CHEAT_SOCIAL_ENGINEERING)) {
+		pre.Clear();
+	}
+
+	auto const count = [this](int building) { return(ABQuantity.Value(building)); };
+	for (int i = 0; i < pre.Count(); i++) {
+		switch (pre[i]) {
+			case STRUCT_G_POWER:
+				if (!TechPower::Group_Held(Rule->PrerequisitePower, count)) return(false);
+				break;
+
+			case STRUCT_G_FACTORY:
+				if (!TechPower::Group_Held(Rule->PrerequisiteFactory, count)) return(false);
+				break;
+
+			case STRUCT_G_BARRACKS:
+				if (!TechPower::Group_Held(Rule->PrerequisiteBarracks, count)) return(false);
+				break;
+
+			case STRUCT_G_RADAR:
+				if (!TechPower::Group_Held(Rule->PrerequisiteRadar, count)) return(false);
+				break;
+
+			case STRUCT_G_TECH:
+				if (!TechPower::Group_Held(Rule->PrerequisiteTech, count)) return(false);
+				break;
+
+			case STRUCT_G_GDIFACTORY:
+				if (!TechPower::Group_Held(Rule->PrerequisiteGDIFactory, count)) return(false);
+				break;
+
+			case STRUCT_G_NODFACTORY:
+				if (!TechPower::Group_Held(Rule->PrerequisiteNodFactory, count)) return(false);
+				break;
+
+			default: {
+				BuildingTypeClass * btype = BuildingTypes[pre[i]];
+				if (AIFix::Barred_Prerequisites_Met() && GameModes::Is_Barred(btype) && !Horde::Is_Barred(btype)) {
+					break;
+				}
+				if (!btype->PowersUpBuilding.empty()) {
+					BuildingClass * bptr;
+					bool found = false;
+					for (int j = Buildings.Count() - 1; j >= 0; j--) {
+						bptr = Buildings[j];
+						if (!bptr->IsInLimbo && bptr->House == this && bptr->IsOn) {
+							if (bptr->Mission != MISSION_DECONSTRUCTION && bptr->MissionQueue != MISSION_DECONSTRUCTION) {
+								found = true;
+								break;
+							}
+						}
+					}
+					if (found) {
+						for (int k = 0; k < ARRAY_SIZE(bptr->Upgrades); k++) {
+							if (bptr->Upgrades[k] == btype) {
+								goto breakout;
+							}
+						}
+					}
+					return(false);
+				}
+				// Tech_Prerequisite_Met: owning the type, or any Mutant Hovel for a hovel prerequisite.
+				if (ABQuantity.Value(pre[i]) == 0 && !Tech_Prerequisite_Met(this, btype)) return(false);
+				breakout:;
+			}
+			break;
+		}
+	}
+	return(true);
+}
+
+
+/// <summary>
+/// False when the PrerequisitesRevoke rule takes the type away from this house: a human house
+/// that no longer holds what the type needs. Computer houses keep every type.
+/// </summary>
+bool HouseClass::Keeps_Prerequisites(TechnoTypeClass const * type) const
+{
+	bool const rule_on = RuleGate::Prerequisites_Revoke() && Rule->PrerequisitesRevoke;
+	if (!rule_on || !Is_Human_Player()) {
+		return(true);
+	}
+	return(!TechPower::Revokes(rule_on, true, Prerequisites_Met(type)));
+}
+
+
+/// <summary>
+/// Drops from this house's factories, parked build queues included, every item the house no longer
+/// keeps (Keeps_Prerequisites): its queued orders leave the queue and the item in production is
+/// abandoned with a refund, as for a lost factory. Changes nothing while every item is kept.
+/// </summary>
+void HouseClass::Revoke_Lost_Prerequisites(void)
+{
+	if (!(RuleGate::Prerequisites_Revoke() && Rule->PrerequisitesRevoke) || !Is_Human_Player()) {
+		return;
+	}
+
+	RTTIType const kinds[] = {RTTI_BUILDINGTYPE, RTTI_UNITTYPE, RTTI_INFANTRYTYPE, RTTI_AIRCRAFTTYPE};
+	bool lost[ARRAY_SIZE(kinds)] = {};
+	auto const note = [&](TechnoTypeClass const * type) {
+		if (type == NULL || Keeps_Prerequisites(type)) return;
+		for (int kind = 0; kind < ARRAY_SIZE(kinds); kind++) {
+			if (kinds[kind] == type->RTTI) lost[kind] = true;
+		}
+	};
+	for (int index = 0; index < Factories.Count(); index++) {
+		FactoryClass * factory = Factories[index];
+		if (factory == NULL || factory->Get_House() != this) continue;
+		if (factory->Get_Object() != NULL) {
+			note(factory->Get_Object()->TClass);
+		}
+		for (int queued = 0; queued < factory->QueuedObjects.Count(); queued++) {
+			note(factory->QueuedObjects[queued]);
+		}
+	}
+	for (int kind = 0; kind < ARRAY_SIZE(kinds); kind++) {
+		if (lost[kind]) {
+			DebugString("House %d lost the prerequisites of items in production (RTTI %d).\n", HeapID, kinds[kind]);
+			Update_Factories(kinds[kind]);
+		}
+	}
+}
+
+
 /// <summary>
 /// Finds the factory that is producing the object type specified.
 /// This routine is used by the sidebar so that it can show the progress of an item that is
@@ -1429,6 +1512,7 @@ void HouseClass::AI(void)
 	*/
 	AIVision::Update(this);
 	AI_Log_Status(this);
+	AIDefend::House_AI(this);	// The base defence of a "new" computer: leash, return to posts, end of an incident.
 
 	/*
 	**	Cliffs worth bringing down, structures worth garrisoning, tech worth capturing.
@@ -1438,6 +1522,7 @@ void HouseClass::AI(void)
 	Trim_Upgrade_Queues();
 	Trim_Pad_Aircraft_Queue();
 	Build_Queue_AI();
+	Revoke_Lost_Prerequisites();
 
 	if ((Frame % 100) == 0) {
 		for (int a = 0; a < AngerNodes.Count(); a++) {
@@ -1601,6 +1686,19 @@ void HouseClass::AI(void)
 	*/
 	// The horde raises no teams and builds nothing; Horde Defence sends its soldiers (horde.h).
 	bool const horde = Horde::Is_Horde(this);
+	AIAttackControl::House_AI(this);	// Stage 3 of a "new" computer: idle money brings the pick forward; the first-wave deadline.
+	AIArmyControl::House_AI(this);	// Stage 4 of a "new" computer: its army gathers, marches, weighs the defences and hops in.
+	AILearnControl::House_AI(this);	// learn-2431: stage 6 of a "new" computer: what it learned moves its defenders, towers and sensor.
+	// --- profile-2440 ---
+	AIProfileControl::House_AI(this);
+	AIChatterControl::House_AI(this);
+	// --- end profile-2440 ---
+	// --- tactics-2441 ---
+	AITacticsControl::House_AI(this);
+	// --- tactics-2441 ---
+	// --- base-2442 ---
+	AIBaseControl::House_AI(this);
+	// --- base-2442 end ---
 	if (/*!IsAlerted &&*/ !TeamTime && !horde) {
 
 		if (!Is_Human_Player()) {
@@ -1609,9 +1707,10 @@ void HouseClass::AI(void)
 				for (int i = 0; i < team.Count(); i++) {
 					// During an opening truce only defensive teams are raised; an attack would walk in unharmed.
 					if (GameModes::Truce_Active() && !team[i]->IsBaseDefense) continue;
-					team[i]->Create_One_Of(this);
+					AIAttackControl::Team_Made(this, team[i]->Create_One_Of(this));
 				}
 			}
+			AIAttackControl::Pick_Ran(this);
 		}
 
 		TeamTime = AIPersonality::Team_Delay(this, Rule->TeamDelays[Difficulty]);
@@ -1903,13 +2002,16 @@ void HouseClass::AI(void)
 
 			bool build_buildings = BuildUnit == UNIT_NONE && BuildInfantry == INFANTRY_NONE && BuildAircraft == AIRCRAFT_NONE;
 
-			if (BuildUnit != UNIT_NONE && !UnitTypes[BuildUnit]->Who_Can_Build_Me(true, true, true, this)) {
+			if (BuildUnit != UNIT_NONE && !AI_Can_Produce(UnitTypes[BuildUnit], true)) {
+				BuildUnit = UNIT_NONE;
 				build_buildings = true;
 			}
-			if (BuildInfantry != INFANTRY_NONE && !InfantryTypes[BuildInfantry]->Who_Can_Build_Me(true, true, true, this)) {
+			if (BuildInfantry != INFANTRY_NONE && !AI_Can_Produce(InfantryTypes[BuildInfantry], true)) {
+				BuildInfantry = INFANTRY_NONE;
 				build_buildings = true;
 			}
-			if (BuildAircraft != AIRCRAFT_NONE && !AircraftTypes[BuildAircraft]->Who_Can_Build_Me(true, true, true, this)) {
+			if (BuildAircraft != AIRCRAFT_NONE && !AI_Can_Produce(AircraftTypes[BuildAircraft], true)) {
+				BuildAircraft = AIRCRAFT_NONE;
 				build_buildings = true;
 			}
 
@@ -1998,6 +2100,7 @@ void HouseClass::Super_Weapon_Handler(void)
 	*/
 	for (SuperWeaponType special = SUPER_FIRST; special < SuperWeapon.Count(); special++) {
 		SuperClass * super = SuperWeapon[special];
+		super->Scan_Wave_AI();
 
 		if (super->Is_Present()) {
 
@@ -2709,6 +2812,11 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool resume)
 		}
 	}
 
+	if (!Keeps_Prerequisites(tech)) {
+		DebugString("Request to Begin_Production of '%s' was rejected. Prerequisites lost.\n", (const char *)tech->GivenName);
+		return(PROD_CANT);
+	}
+
 	BuildingClass *who = tech->Who_Can_Build_Me(false, true, true, this);
 	bool onhold = false;
 
@@ -2991,7 +3099,8 @@ void HouseClass::Special_Weapon_AI(SuperWeaponType id)
 		**	If the building is valid, not in limbo, not in the process of
 		**	being destroyed and not our ally, then we can consider it.
 		*/
-		if (b != NULL && !b->IsInLimbo && b->Strength && !Is_Ally(b)) {
+		if (b != NULL && !b->IsInLimbo && b->Strength && b->House != NULL
+			&& AIArmy::Enemy_Owner(Is_Ally(b), b->House->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL)) {
 			if (Percent_Chance(90) && (b->Value() > best || best == -1)) {
 				best = b->Value();
 				bestptr = b;
@@ -3263,6 +3372,12 @@ void HouseClass::Just_Built(TechnoClass * product)
 			break;
 	}
 	IsRecalcNeeded = true;
+
+	// A scout a new house ordered is kept from the teams until its vision pass takes it (aiscoutctl.h).
+	AIScoutControl::Just_Built(this, product);
+	// --- base-2442 ---
+	AIBaseControl::Just_Built(this, product);
+	// --- base-2442 end ---
 }
 
 
@@ -3704,6 +3819,7 @@ void HouseClass::MPlayer_Defeated(void)
 	**	Set the defeat flag for this house
 	*/
 	IsDefeated = true;
+	AIChatterControl::Notify_Defeated(this);
 
 	// The next house update takes a one-shot crate weapon away from a defeated house.
 	if (SurvivorCrates::Active()) {
@@ -3778,23 +3894,8 @@ void HouseClass::MPlayer_Defeated(void)
 
 			Session.Messages.Add_Message(NULL, 0, txt, Scheme,
 				TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW), int(Rule->MessageDelay * TICKS_PER_MINUTE));
-			// Only announce numbered "Player N defeated/resigned" for human players (slots 1..8);
-			// AI opponents are announced via the on-screen message rather than falsely as "Player 1".
-			if (Is_Human_Player() && !IsObserver) {
-				int slot = 0;
-				for (int hi = 0; hi < Houses.Count(); hi++) {
-					HouseClass const * h = Houses[hi];
-					if (h == NULL || h->IsObserver || (h->Class != NULL && h->Class->IsMultiplayPassive)) {
-						continue;
-					}
-					if (h->Is_Human_Player()) {
-						slot++;
-						if (h == this) {
-							break;
-						}
-					}
-				}
-				Speak_Player_Out(slot, Speech_Has_Resigned(this));
+			if (!IsObserver) {
+				Speak(Speech_Has_Resigned(this) ? Restored_Voice_Or(VOX_PLAYER_HAS_RESIGNED, VOX_PLAYER_WAS_DEFEATED) : VOX_PLAYER_WAS_DEFEATED);
 			}
 			Map.Flag_To_Redraw();
 		}
@@ -4513,7 +4614,8 @@ int HouseClass::Expert_AI(void)
 	**	base has not been established yet.
 	*/
 	if (PickEnemyTimer == 0) {
-		if (Enemy == HOUSE_NONE && Session.Type != GAME_NORMAL && !Class->IsMultiplayPassive) {
+		// A new house picks from what its search found, never from where the other bases really are.
+		if (!AISearchControl::Pick_Enemy(this) && Enemy == HOUSE_NONE && Session.Type != GAME_NORMAL && !Class->IsMultiplayPassive) {
 			bool const never_none = AIFix::Enemy_Never_None();
 			int skipped = 0;
 			Coord center = Center;
@@ -4739,8 +4841,7 @@ UrgencyType HouseClass::Check_Raise_Money(void)
 		return(URGENCY_NONE);
 	}
 
-	// Without refineries (Megawealth) selling the base could never pay for one.
-	if (GameModes::Is_Barred(Rule->BuildRefinery[0])) {
+	if (!AIEconomy::Raise_Money_Applies(GameModes::Is_Barred(Rule->BuildRefinery[0]), GameModes::Is_Drop_Active())) {
 		return(URGENCY_NONE);
 	}
 
@@ -5000,7 +5101,11 @@ int HouseClass::AI_Building(void)
 
 		int nodeid = Base.Nodes.ID(node);
 		DynamicVectorClass<Cell> * cells = NULL;
-		if ((!AIFix::Defences_On_Wall_Nodes() || (node->Type != DEFENSE && BuildingTypes[node->Type] == Rule->WallTower)) && Base.OuterCells.Count() > 0) {
+		if ((!AIFix::Defences_On_Wall_Nodes() || (node->Type != DEFENSE && BuildingTypes[node->Type] == Rule->WallTower)) && Base.OuterCells.Count() > 0
+			// --- base-2442 ---
+			&& !AIBaseControl::Wants_Custom_Placement(this, node->Type >= STRUCT_FIRST ? BuildingTypes[node->Type] : NULL)
+			// --- base-2442 end ---
+		) {
 			cells = &Base.OuterCells;
 		}
 
@@ -5134,6 +5239,21 @@ int HouseClass::AI_Unit(void)
 {
 	if (BuildUnit != UNIT_NONE) return(TICKS_PER_SECOND);
 
+	// --- base-2442 ---
+	int base_mcv = -1;
+	if (AIBaseControl::Unit_Request(this, base_mcv)) {
+		BuildUnit = (UnitType)base_mcv;
+		return(TICKS_PER_SECOND);
+	}
+	// --- base-2442 end ---
+
+	// A new house's scout, ordered as soon as a factory can build it (aiscoutctl.h).
+	int scout = -1;
+	if (AIScoutControl::Build_Request(this, false, scout)) {
+		BuildUnit = (UnitType)scout;
+		return(TICKS_PER_SECOND);
+	}
+
 	int harv = AUQuantity.Value(Rule->HarvesterUnit[0]->HeapID);
 	int ref = ABQuantity.Value(Rule->BuildRefinery[0]->HeapID);
 	int mult;
@@ -5147,11 +5267,22 @@ int HouseClass::AI_Unit(void)
 	**	A computer controlled house will try to build a replacement
 	**	harvester if possible.
 	*/
-	if (IQ >= Rule->IQHarvester && !IsTiberiumShort && !Is_Human_Player() && ref * mult > harv) {
+	// --- base-2442 ---
+	int wanted_harv = ref * mult;
+	AIBaseControl::Harvester_Quota(this, ref, harv, wanted_harv);
+	// --- base-2442 end ---
+	if (IQ >= Rule->IQHarvester && !IsTiberiumShort && !Is_Human_Player() && wanted_harv > harv) {
 		if ((unsigned int)Rule->HarvesterUnit[0]->Level <= (unsigned int)Control.TechLevel) {
 			BuildUnit = Rule->HarvesterUnit[0]->HeapID;
 			return(TICKS_PER_SECOND);
 		}
+	}
+
+	// A "new" computer holding at its defences builds what hurts the attacker (aidefend.h).
+	int const answer = AIDefend::Counter_Unit(this);
+	if (answer >= 0) {
+		BuildUnit = (UnitType)answer;
+		return(TICKS_PER_SECOND);
 	}
 
 	std::vector<int> counter(UnitTypes.Count(), 0);
@@ -5210,7 +5341,7 @@ int HouseClass::AI_Unit(void)
 	std::vector<UnitType> bestlist;
 	bestlist.reserve(UnitTypes.Count());
 	for (UnitType type = UnitType(0); type < UnitTypes.Count(); type++) {
-		if (counter[type] > 0 && Can_Build(UnitTypes[type], false, false) && UnitTypes[type]->Cost_Of(this) <= Available_Money()) {
+		if (counter[type] > 0 && AI_Can_Produce(UnitTypes[type]) && UnitTypes[type]->Cost_Of(this) <= Available_Money()) {
 			if (bestval == -1 || bestval < counter[type]) {
 				bestval = counter[type];
 				bestlist.clear();
@@ -5314,7 +5445,7 @@ int HouseClass::AI_Infantry(void)
 	std::vector<InfantryType> bestlist;
 	bestlist.reserve(InfantryTypes.Count());
 	for (InfantryType type = InfantryType(0); type < InfantryTypes.Count(); type++) {
-		if (counter[type] > 0 && Can_Build(InfantryTypes[type], false, false) && InfantryTypes[type]->Cost_Of(this) <= Available_Money()) {
+		if (counter[type] > 0 && AI_Can_Produce(InfantryTypes[type]) && InfantryTypes[type]->Cost_Of(this) <= Available_Money()) {
 			if (bestval == -1 || bestval < counter[type]) {
 				bestval = counter[type];
 				bestlist.clear();
@@ -5360,6 +5491,13 @@ int HouseClass::AI_Infantry(void)
 int HouseClass::AI_Aircraft(void)
 {
 	if (BuildAircraft != AIRCRAFT_NONE) return(TICKS_PER_SECOND);
+
+	// A new house's scout by air, after losses on one approach (aiscoutctl.h).
+	int scout = -1;
+	if (AIScoutControl::Build_Request(this, true, scout)) {
+		BuildAircraft = (AircraftType)scout;
+		return(TICKS_PER_SECOND);
+	}
 
 	std::vector<int> counter(AircraftTypes.Count(), 0);
 	std::vector<int> value(AircraftTypes.Count(), 0x7FFFFFFF);
@@ -5417,7 +5555,7 @@ int HouseClass::AI_Aircraft(void)
 	std::vector<AircraftType> bestlist;
 	bestlist.reserve(AircraftTypes.Count());
 	for (AircraftType type = AircraftType(0); type < AircraftTypes.Count(); type++) {
-		if (counter[type] > 0 && Can_Build(AircraftTypes[type], false, false) && !Is_Pad_Aircraft_Full(AircraftTypes[type]) && AircraftTypes[type]->Cost_Of(this) <= Available_Money()) {
+		if (counter[type] > 0 && AI_Can_Produce(AircraftTypes[type]) && !Is_Pad_Aircraft_Full(AircraftTypes[type]) && AircraftTypes[type]->Cost_Of(this) <= Available_Money()) {
 			if (bestval == -1 || bestval < counter[type]) {
 				bestval = counter[type];
 				bestlist.clear();
@@ -5825,6 +5963,13 @@ Cell HouseClass::Where_To_Go(FootClass const * object) const
 {
 	assert(object != NULL);
 
+	// --- base-2442 ---
+	Cell base_dest = CELL_NONE;
+	if (AIBaseControl::Where_To_Go(this, object, base_dest)) {
+		return(base_dest);
+	}
+	// --- base-2442 end ---
+
 	ZoneType zone;			// The zone that the object should go to.
 	if (object->Anti_Air() + object->Anti_Armor() + object->Anti_Infantry() == 0) {
 		zone = ZONE_CORE;
@@ -5863,7 +6008,9 @@ AbstractClass * HouseClass::Find_Juicy_Target(Coord const & coord) const
 	for (int index = 0; index < Units.Count(); index++) {
 		UnitClass * unit = Units[index];
 
-		if (unit && !unit->IsInLimbo && !Is_Ally(unit) && unit->House->Which_Zone(unit) == ZONE_NONE && unit->HeightAGL >= -20 && unit->Cloak != CLOAKED && AIVision::Is_Known(unit, this)) {
+		if (unit && !unit->IsInLimbo && unit->House != NULL
+			&& AIArmy::Enemy_Owner(Is_Ally(unit), unit->House->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL)
+			&& unit->House->Which_Zone(unit) == ZONE_NONE && unit->HeightAGL >= -20 && unit->Cloak != CLOAKED && AIVision::Is_Known(unit, this)) {
 			int val = coord.Distance_To(unit->Center_Coord());
 
 			if (unit->Anti_Air()) val *= 2;
@@ -6766,6 +6913,11 @@ void HouseClass::All_To_Hunt(void)
 		TechnoClass * techno = Technos[index];
 
 		if (techno->Is_Foot() && this == techno->House && techno->IsDown && !techno->IsInLimbo) {
+			FootClass const * foot = (FootClass const *)techno;
+			if (!DropLZ::Takes_House_Hunt_Order(DropLZ::Is_Delivery_Ship(foot->TClass->IsDropship, foot->IsALoaner, foot->Team != NULL, foot->Is_Weapon_Equipped()))) {
+				if (Viewdiag_Air_Trace()) DebugString("[AIRTRACE] f=%d id=%d all-to-hunt skipped (delivery ship) house=%s\n", (int)Frame, (int)foot->Fetch_ID(), (char const *)IniName);
+				continue;
+			}
 			if (((FootClass *)techno)->Team) ((FootClass *)techno)->Team->Remove(((FootClass *)techno));
 			techno->Assign_Mission(MISSION_HUNT);
 		}
@@ -7496,6 +7648,7 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
 	crc(WhoLastHurtMe);
 	crc(Enemy);
 	crc(Personality);
+	crc(AISeat);
 	crc((int)Allies);
 	Base.Compute_CRC(crc);
 }
@@ -7729,6 +7882,12 @@ void HouseClass::Serialize(SaveStreamClass & stream)
 			std::fill(std::begin(slot), std::end(slot), (FactoryClass *)NULL);
 		}
 	}
+	// An older save loads classic here; Load_Game then gives its computers their seat (aiseat.h Old_Save_Seat).
+	if (stream.Version() >= SaveStamps::AI_Memory) {
+		stream.Serialize(AISeat);
+	} else if (stream.Is_Loading()) {
+		AISeat = AISeat::CLASSIC;
+	}
 }
 
 
@@ -7863,11 +8022,12 @@ int HouseClass::Granted_Veterancy(void) const
 
 /// <summary>
 /// Fetches the rank (0 rookie, 1 veteran, 2 elite) the granted veterancy levels buy a newly
-/// produced unit. It stops at elite, the engine's highest rank, and at the rules' VeteranCap.
+/// produced unit: elite once the levels reach GrantedVeterancyCap (two or more), veteran below
+/// that, and never above the rules' VeteranCap (VeteranLogic::Granted_Rank).
 /// </summary>
 int HouseClass::Granted_Veterancy_Rank(void) const
 {
-	return(std::max(0, std::min({Granted_Veterancy(), 2, (int)Rule->VeteranCap})));
+	return(VeteranLogic::Granted_Rank(Granted_Veterancy(), Rule->GrantedVeterancyCap, (int)Rule->VeteranCap));
 }
 
 
@@ -7915,7 +8075,7 @@ void HouseClass::Add_Anger(int level, HouseClass const * house)
 	for (i = 0; i < AngerNodes.Count(); i++) {
 		HouseClass * enemy = AngerNodes[i].House;
 		if (AngerNodes[i].Level > maxanger && !enemy->IsDefeated) {
-			if (!Is_Ally(enemy)) {
+			if (AIArmy::Enemy_Owner(Is_Ally(enemy), !Class->IsMultiplayPassive && enemy->Class != NULL && enemy->Class->IsMultiplayPassive, Session.Type == GAME_NORMAL)) {
 				maxanger = AngerNodes[i].Level;
 				mostangry = AngerNodes[i].House;
 			}
@@ -7977,6 +8137,12 @@ void HouseClass::Begin_Construction(Cell const & center)
 {
 	bool generated = Base.Nodes.Count() == 0;
 	Begin_Construction();
+
+	// --- base-2442 ---
+	if (!generated && AIBaseControl::Keep_Primary_Base_Center(this, center)) {
+		return;
+	}
+	// --- base-2442 end ---
 
 	if (generated) {
 		if (Base.Nodes.Count() > 0) {
@@ -8363,16 +8529,30 @@ Cell HouseClass::Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*
 		return(Center.As_Cell());
 	}
 
+	// --- base-2442 ---
+	Cell layout_fallback(0, 0);
+	bool layout_skipped = false;
+	// --- base-2442 end ---
+
 	/*
 	**	A house with a planned base puts the structure in the district for its kind. Base
 	**	defenses keep to the coverage logic, and anything the plan has no room for falls
 	**	through to the ordinary search below.
 	*/
 	if (func == Base_Cell_Weight_By_Distance && !buildingtype->IsBaseDefense && AIPersonality::Of(this).GridBase) {
-		Cell planned = UrbanPlan::Place(this, buildingtype);
-		if (planned != Cell(0, 0)) {
-			return(planned);
+		// --- base-2442 ---
+		if (!AIBaseControl::Wants_Custom_Placement(this, buildingtype)) {
+			Cell planned = UrbanPlan::Place(this, buildingtype);
+			if (planned != Cell(0, 0)) {
+				if (AIBaseControl::Layout_Rejects_Placement(this, buildingtype, planned)) {
+					layout_fallback = planned;
+					layout_skipped = true;
+				} else {
+					return(planned);
+				}
+			}
 		}
+		// --- base-2442 end ---
 	}
 
 	/*
@@ -8386,6 +8566,9 @@ Cell HouseClass::Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*
 		int score;
 		if (!buildingtype->IsCloakGenerator) {
 			score = func(*this, cell, i, context);
+			// --- base-2442 ---
+			AIBaseControl::Adjust_Cell_Score(this, buildingtype, cell, i, score);
+			// --- base-2442 end ---
 		} else {
 			score = i + 1000 * (Center - Coord(cell)).Length();
 		}
@@ -8397,8 +8580,9 @@ Cell HouseClass::Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*
 		sorted_cells.Add(ranking.Fetch_By_Position(i));
 	}
 
-	/// Height at base placement center.
-	int base_height = Map[Base.PlacementCenter].Height;
+	/// Height at base placement center (anchored on ExpandCenter when placing an expansion structure).
+	Cell const anchor = AIBaseControl::Placement_Anchor(this, buildingtype, Base.PlacementCenter);
+	int base_height = Map[anchor].Height;
 	int house_mask  = 1 << HeapID;
 
 	/// Declared out here deliberately -- scoped to the loop, MSVC6 pools its frame slot with
@@ -8487,11 +8671,23 @@ Cell HouseClass::Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*
 					rect.Height = total_height;
 
 					/// The second pass relaxes the area-availability requirement.
-					if (pass == 1 || (Map.Is_Area_Available(rect, HeapID) && (!AIPersonality::Of(this).GridBase || (((pos.X - Base.PlacementCenter.X) | (pos.Y - Base.PlacementCenter.Y)) & 1) == 0))) {
+					if (pass == 1 || (Map.Is_Area_Available(rect, HeapID) && (!AIPersonality::Of(this).GridBase || (((pos.X - anchor.X) | (pos.Y - anchor.Y)) & 1) == 0))) {
 						if (buildingtype->Legal_Placement(pos, this)) {
-							if (abs(base_height - Map[pos].Height) < 3 && Can_Build_Here(buildingtype, pos)) {
-								return(pos);
+							// --- base-2442 ---
+							if (AIBaseControl::Placement_Height_Allowed(this, buildingtype, base_cell, pos, base_height) && Can_Build_Here(buildingtype, pos)) {
+								if (AIBaseControl::Layout_Rejects_Placement(this, buildingtype, pos)) {
+									if (layout_fallback == Cell(0, 0)) {
+										layout_fallback = pos;
+									}
+									layout_skipped = true;
+								} else {
+									if (layout_skipped) {
+										AIBaseControl::Note_Layout_Skip(this, buildingtype, pos);
+									}
+									return(pos);
+								}
 							}
+							// --- base-2442 end ---
 						}
 					}
 
@@ -8503,6 +8699,11 @@ Cell HouseClass::Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*
 		}
 	}
 
+	// --- base-2442 ---
+	if (layout_fallback != Cell(0, 0)) {
+		return(layout_fallback);
+	}
+	// --- base-2442 end ---
 	return(Cell(0, 0));
 }
 
@@ -9088,6 +9289,16 @@ bool HouseClass::AI_Build_Defense(int nodeindex, DynamicVectorClass<Cell> * cell
 		}
 	}
 
+	// learn-2431: a tower a "new" computer learned to want toward the side its base was attacked from.
+	if (bestidx >= 0) {
+		int learn_allowed = 0;
+		for (i = 0; i < 4; i++) {
+			learn_allowed |= (cells == NULL || cells2[i].Count() > 0) ? 1 << i : 0;
+		}
+		bestidx = AILearnControl::Tower_Quadrant(this, bestidx, learn_allowed);
+		bestval = types[bestidx];
+	}
+
 	int air_value = aair_arr[bestidx];
 	int armor_value = aarr_arr[bestidx];
 	int ground_value = agrnd_arr[bestidx];
@@ -9215,6 +9426,16 @@ bool HouseClass::AI_Build_Defense(int nodeindex, DynamicVectorClass<Cell> * cell
 			pending = choice;
 			build_type = BuildingTypes[type_id];
 		}
+
+		// --- base-2442 ---
+		if (bestidx >= 0) {
+			int aa_allowed = 0;
+			for (i = 0; i < 4; i++) {
+				aa_allowed |= (cells == NULL || cells2[i].Count() > 0) ? (1 << i) : 0;
+			}
+			bestidx = AIBaseControl::Pick_AA_Quadrant(this, choice, aair_arr, aa_allowed, bestidx);
+		}
+		// --- base-2442 end ---
 
 		Cell cell(0, 0);
 		if (cells != NULL) {
@@ -9776,12 +9997,12 @@ void HouseClass::Update_Factories(RTTIType rtti)
 			if (DefenseFactory != NULL) {
 				for (int i = DefenseFactory->QueuedObjects.Count() - 1; i >= 0; i--) {
 					TechnoTypeClass const * ttype = DefenseFactory->QueuedObjects[i];
-					if (ttype->Who_Can_Build_Me(true, false, true, this) == NULL) {
+					if (ttype->Who_Can_Build_Me(true, false, true, this) == NULL || !Keeps_Prerequisites(ttype)) {
 						DefenseFactory->QueuedObjects.Delete_Index(i);
 					}
 				}
 				if (DefenseFactory->Object != NULL) {
-					if (DefenseFactory->Object->TClass->Who_Can_Build_Me(true, false, true, this) == NULL) {
+					if (DefenseFactory->Object->TClass->Who_Can_Build_Me(true, false, true, this) == NULL || !Keeps_Prerequisites(DefenseFactory->Object->TClass)) {
 						DefenseFactory->Abandon();
 						DefenseFactory->Resume_Queue();
 					} else if (DefenseFactory->Object->TClass->Who_Can_Build_Me(true, true, true, this) == NULL) {
@@ -9814,12 +10035,12 @@ void HouseClass::Update_Factories(RTTIType rtti)
 	if (factory != NULL) {
 		for (int i = factory->QueuedObjects.Count() - 1; i >= 0; i--) {
 			TechnoTypeClass const * ttype = factory->QueuedObjects[i];
-			if (ttype->Who_Can_Build_Me(true, false, true, this) == NULL) {
+			if (ttype->Who_Can_Build_Me(true, false, true, this) == NULL || !Keeps_Prerequisites(ttype)) {
 				factory->QueuedObjects.Delete_Index(i);
 			}
 		}
 		if (factory->Object != NULL) {
-			if (factory->Object->TClass->Who_Can_Build_Me(true, false, true, this) == NULL) {
+			if (factory->Object->TClass->Who_Can_Build_Me(true, false, true, this) == NULL || !Keeps_Prerequisites(factory->Object->TClass)) {
 				factory->Abandon();
 				factory->Resume_Queue();
 			} else {
@@ -9989,18 +10210,23 @@ bool HouseClass::Can_Create_Team(TeamTypeClass const * teamtype)
 		for (int i = 0; i < teamtype->TaskForce->ClassCount; i++) {
 			// A task force "MCV" means this house's own base unit (NMCV for Nod).
 			TechnoTypeClass const * ttype = Rule->Base_Unit_Substitute(teamtype->TaskForce->Members[i].Class, ActLike);
-			if (ttype == NULL || ttype->Who_Can_Build_Me(true, true, true, this) == NULL) {
+			BuildingClass const * fac = ttype != NULL ? ttype->Who_Can_Build_Me(true, true, true, this) : NULL;
+			bool const can_build = fac != NULL && !(fac->Class->IsTechBuilding && AIFix::Tech_Factories_Idle());
+			if (ttype == NULL || !can_build) {
 				// Without its factory a computer may still field the units it owns, as campaign houses do.
 				if (Session.Type != GAME_NORMAL && !AIFix::Team_From_Owned_Units()) return(false);
-				bool found = false;
+				int const need = Session.Type == GAME_NORMAL ? 1 : std::max(1, teamtype->TaskForce->Members[i].Quantity);
+				int have = 0;
 				for (int j = Feet.Count() - 1; j >= 0; j--) {
 					FootClass * foot = Feet[j];
 					if (foot->House == this && ttype == foot->TClass && teamtype->Can_Recruit(foot, this)) {
-						found = true;
-						break;
+						have++;
+						if (have >= need) {
+							break;
+						}
 					}
 				}
-				if (!found) return(false);
+				if (have < need) return(false);
 			}
 		}
 		return(true);
@@ -10092,6 +10318,9 @@ void HouseClass::AI_Super_Weapons(void)
 			if (super != NULL && super->Is_Ready()) {
 				if (House_Forbids_Super(this, super->Class)) continue;
 				if (super->Class->Cost > Available_Money()) continue;
+				// --- tactics-2441 ---
+				if (AITacticsControl::Super_Reserved(this, super)) continue;
+				// --- tactics-2441 ---
 
 				switch (super->Class->Type) {
 
@@ -10249,6 +10478,7 @@ void HouseClass::AI_Ion_Cannon(SuperClass * super)
 		AbstractClass * target = targets[Random_Pick(0, targets.Count() - 1)];
 		if (target != NULL) {
 			Cell cell = target->Center_Coord().As_Cell();
+			AIKnowControl::Aim_Cell(this, static_cast<TechnoClass *>(target), cell);	// know-2430: where a "new" house last saw it.
 			if (cell != CELL_NONE) {
 				Place_Special_Blast((SuperWeaponType)SuperWeapon.ID(super), cell);
 			}
@@ -10297,7 +10527,10 @@ void HouseClass::AI_Multi_Missile(SuperClass * super)
 			**	being destroyed and not our ally, then we can consider it.
 			*/
 			if (b->House == enemy && !b->Class->IsIndestructible && (!AIFix::Super_Weapons_Need_Vision() || AIVision::Is_Known(b, this))) {
-				int value = Map.Cell_Threat(b->Center_Coord().As_Cell(), *this);
+				int value = 0;
+				if (!AIKnowControl::Danger(this, b->Center_Coord().As_Cell(), value)) {	// know-2430: a "new" house rates by the danger it saw.
+					value = Map.Cell_Threat(b->Center_Coord().As_Cell(), *this);
+				}
 				if (b->TranslucencyLevel == 15) {
 					value = Random_Pick(0, 100);
 				}
@@ -10343,7 +10576,10 @@ void HouseClass::AI_Chem_Missile(SuperClass * super)
 			**	being destroyed and not our ally, then we can consider it.
 			*/
 			if (b->House == enemy && !b->Class->IsIndestructible && (!AIFix::Super_Weapons_Need_Vision() || AIVision::Is_Known(b, this))) {
-				int value = Map.Cell_Threat(b->Center_Coord().As_Cell(), *this);
+				int value = 0;
+				if (!AIKnowControl::Danger(this, b->Center_Coord().As_Cell(), value)) {	// know-2430: a "new" house rates by the danger it saw.
+					value = Map.Cell_Threat(b->Center_Coord().As_Cell(), *this);
+				}
 				if (b->TranslucencyLevel == 15) {
 					value = Random_Pick(0, 100);
 				}
@@ -10408,6 +10644,7 @@ void HouseClass::AI_Takeover(void)
 	IsHuman = false;
 	IsPlayerControl = false;
 	IQ = Rule->MaxIQ;
+	AISeat = AIFix::Initial_Seat(AISeat::FORCE_NONE);
 
 	/*
 	 * Disown and disband any factories this house controls.
@@ -10964,7 +11201,8 @@ void HouseClass::AI_Seed_Tiberium(SuperClass * super)
 
 
 // The enemy harvester this house has seen nearest its base, else the nearest seen enemy refinery; NULL if neither.
-static TechnoClass const * Drop_Pod_Mark(HouseClass const * house)
+// at: where the pods go for the mark (a harvester's last-seen cell for a "new" house, know-2430; else its cell).
+static TechnoClass const * Drop_Pod_Mark(HouseClass const * house, Cell & at)
 {
 	HouseClass const * enemy = Houses[house->Enemy];
 	TechnoClass const * best = NULL;
@@ -10973,10 +11211,15 @@ static TechnoClass const * Drop_Pod_Mark(HouseClass const * house)
 		UnitClass const * unit = Units[index];
 		if (unit->House != enemy || unit->IsInLimbo || !unit->IsActive || unit->Strength <= 0 || !unit->Class->IsToHarvest) continue;
 		if (!AIVision::Is_Known(unit, house)) continue;
-		int const dist = unit->Distance(house->Center);
+		// know-2430: a "new" house ranks and aims by where it last saw the harvester; one without a place is skipped.
+		Cell seen = CELL_NONE;
+		bool const last_seen = AIKnowControl::Last_Seen_Cell(house, unit, seen);
+		if (last_seen && seen == CELL_NONE) continue;
+		int const dist = last_seen ? Map[seen].Center_Coord().Distance_To(house->Center) : unit->Distance(house->Center);
 		if (best == NULL || dist < bestdist) {
 			best = unit;
 			bestdist = dist;
+			at = last_seen ? seen : unit->Center_Coord().As_Cell();
 		}
 	}
 	if (best != NULL) return(best);
@@ -10988,6 +11231,7 @@ static TechnoClass const * Drop_Pod_Mark(HouseClass const * house)
 		if (best == NULL || dist < bestdist) {
 			best = building;
 			bestdist = dist;
+			at = building->Center_Coord().As_Cell();
 		}
 	}
 	return(best);
@@ -10998,10 +11242,15 @@ void HouseClass::AI_Drop_Pods(SuperClass * super)
 {
 	if (Enemy != HOUSE_NONE) {
 		Cell cell = CELL_NONE;
-		TechnoClass const * mark = AIFix::Drop_Pods_At_Enemy() ? Drop_Pod_Mark(this) : NULL;
+		Cell at = CELL_NONE;
+		TechnoClass const * mark = AIFix::Drop_Pods_At_Enemy() ? Drop_Pod_Mark(this, at) : NULL;
 		if (mark != NULL) {
-			cell = Map.Nearby_Location(mark->Center_Coord().As_Cell(), SPEED_FOOT);
+			cell = Map.Nearby_Location(at, SPEED_FOOT);
 			AI_Log(this, "drop pods aimed at %s %s", Houses[Enemy]->IniName.c_str(), mark->TClass->Name());
+			if (mark->RTTI != RTTI_BUILDING && AIKnowControl::Runs(this)) {	// know-2430
+				Cell const now = mark->Center_Coord().As_Cell();
+				AI_Log(this, "KNOW drop_pods id=%d last_seen=%d,%d now_at=%d,%d", mark->ID, at.X, at.Y, now.X, now.Y);
+			}
 		} else {
 			Cell random_cell = Random_Cell_In_Zone(Random_Pick(ZONE_NORTH, ZONE_WEST));
 			cell = Map.Nearby_Location(random_cell, SPEED_FOOT);

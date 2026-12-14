@@ -371,8 +371,8 @@ namespace SunIso {
     public IntPtr Job, Desk; public string DeskName = "";
     public StringBuilder Log = new StringBuilder(); public List<string> Violations = new List<string>();
     public int Samples; public int FgChanges; public int CursorMoves; public int OursFgSamples;
-    public int OwnerHideEpisodes, OwnerHideSamples, ClipEpisodes, ClipSamples;
-    public string BaselineFg, BaselineCursor, BaselineClip, BaselineEndpoint; public bool BaselineHidden;
+    public int OwnerHideEpisodes, OwnerHideSamples, ClipEpisodes, ClipSamples, DisplayChanges;
+    public string BaselineFg, BaselineCursor, BaselineClip, BaselineScreen, BaselineEndpoint; public bool BaselineHidden;
     Thread th; volatile bool stop; string lastFg = ""; string lastEndpoint = ""; string reportedEndpoint = ""; POINT lastCursor;
     object gate = new object();
     System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
@@ -390,13 +390,15 @@ namespace SunIso {
       return "process=" + fgName + " pid=" + pid;
     }
     static string ClipText() { RECT r; GetClipCursor(out r); return r.l + "," + r.t + "," + r.r + "," + r.b; }
+    // The whole virtual screen, in the same form as ClipText. With no clip set, GetClipCursor returns exactly this.
+    static string ScreenText() { int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79); return vx + "," + vy + "," + (vx + vw) + "," + (vy + vh); }
     static bool CursorShowing() { CURSORINFO ci = new CURSORINFO(); ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO)); GetCursorInfo(ref ci); return (ci.flags & 1) != 0; }
     static string EndpointText() { try { return Endpoint.Read(); } catch (Exception e) { return "error " + e.GetType().Name; } }
 
     public void Baseline() {
       int pid; BaselineFg = FgNow(out pid); lastFg = BaselineFg;
       POINT p; GetCursorPos(out p); lastCursor = p; BaselineCursor = p.x + "," + p.y;
-      BaselineClip = ClipText(); BaselineHidden = !CursorShowing(); BaselineEndpoint = EndpointText(); lastEndpoint = BaselineEndpoint; reportedEndpoint = BaselineEndpoint;
+      BaselineClip = ClipText(); BaselineScreen = ScreenText(); BaselineHidden = !CursorShowing(); BaselineEndpoint = EndpointText(); lastEndpoint = BaselineEndpoint; reportedEndpoint = BaselineEndpoint;
     }
     public void Start(IntPtr job) { Start(job, IntPtr.Zero, ""); }
     // desk / deskName: the private desktop of this run. Every process of ours must stay attached to deskName.
@@ -511,9 +513,14 @@ namespace SunIso {
         clipSamples++;
         if (!clipActive || clip != clipLast) {
           clipActive = true; clipLast = clip; clipStart = now; ClipEpisodes++;
+          // A changed screen size shows up here too: tell it apart for the reader (2026-12-10, after a monitor switch stopped six lanes).
+          bool displayChange = BaselineClip == BaselineScreen && clip == ScreenText() && clip != BaselineScreen;
+          if (displayChange) DisplayChanges++;
           Violation("cursor clip rectangle is " + clip + ", was " + BaselineClip + "; foreground " + fg + "; "
             + (attributed ? ("a process of ours is " + why) : (jp.Length + " process(es) of ours alive, all on the private desktop")) + "; rectangle " + ClipEvidence(clip)
-            + ". A process on a private desktop CAN change this rectangle, so it stays a violation; the owner's own applications also set it (a drag or a maximised window)");
+            + (displayChange
+              ? ". DISPLAY CHANGE, NOT A CURSOR CLIP: the rectangle was the whole screen when the run started (" + BaselineScreen + ") and is the whole screen now, so the screen itself changed size: a monitor was switched, connected or removed, or the resolution was changed. Nothing in the engine or the harness changes the display mode, and a clip set by a process would be smaller than the screen. This run is void and stops, but it is the owner's own hardware or settings (rule 6 of _rules.md): write the record's name and this reading into your progress file, wait a few minutes and run again"
+              : ". A process on a private desktop CAN change this rectangle, so it stays a violation; the owner's own applications also set it (a drag or a maximised window)"));
         }
       } else if (clipActive) { clipActive = false; Note("cursor clip back to " + BaselineClip + " after " + (now - clipStart) + " ms"); }
 
@@ -534,7 +541,8 @@ namespace SunIso {
       }
       sb.AppendLine("samples=" + Samples + " (every 200 ms)  foreground changes=" + FgChanges + "  cursor moves (owner)=" + CursorMoves + "  our-foreground samples=" + OursFgSamples);
       sb.AppendLine("owner activity (not violations): cursor-hidden episodes=" + OwnerHideEpisodes + " (" + OwnerHideSamples + " samples)");
-      sb.AppendLine("clip-rectangle changes (violations): episodes=" + ClipEpisodes + " (" + clipSamples + " samples)");
+      sb.AppendLine("clip-rectangle changes (violations): episodes=" + ClipEpisodes + " (" + clipSamples + " samples)" + (DisplayChanges > 0 ? "  of which display changes (the screen changed size; owner hardware or settings, run again later): " + DisplayChanges : ""));
+      sb.AppendLine("baseline screen     : " + BaselineScreen);
       sb.AppendLine("last foreground     : " + lastFg);
       sb.AppendLine("last endpoint       : " + lastEndpoint);
       sb.AppendLine("violations          : " + Violations.Count);

@@ -225,7 +225,7 @@ public:
 		unsigned Build_Neighbor_Region_Mask(Cell const & cell, bool & valid, int unknown);
 		bool Connect_Regions_With_Bridge(MapRegionClass * region1, MapRegionClass * region2);
 		bool Is_Bridge_Allowed(Rect const & rect) const;
-		bool Place_Bridge_Hut(Rect const & rect) const;
+		bool Place_Bridge_Hut(Rect const & rect, Rect const * bridge = NULL) const;
 		bool Connect_Regions_With_Ramp(Cell const & cell, int region_id, bool allow_fallback);
 		bool Build_South_Ramp(Cell const & cell1, Cell const & cell2, int region_id);
 		bool Build_East_Ramp(Cell const & cell1, Cell const & cell2, int region_id);
@@ -369,6 +369,15 @@ class MapSeedClass : public LoadOptionsClass
 		void Clamp_Setting(int & setting, int min, int max, bool use_midpoint) const;
 		static int Default_Symmetry_For_Players(int num_players);
 
+		// Most players the generator may be set for in the active mode: 8, or up to 16 in Sole Survivor.
+		static int Player_Limit(void);
+
+		// Start positions the map is built with: NumPlayers, at most MAX_START_POSITIONS.
+		int Start_Count(void) const;
+
+		// Copies the generator settings (Biome through UseTransitions) and leaves the file list alone.
+		void Copy_Settings(MapSeedClass const & source);
+
 	public:
 		/*
 		 * This is the kind of country the map is to be laid out in (a BiomeType), which
@@ -396,9 +405,10 @@ class MapSeedClass : public LoadOptionsClass
 		int WaterAmount;
 
 		/*
-		 * This is the number of players the map is built for (2 - MAX_START_POSITIONS). It fixes how
-		 * many starting points must be found and, with the size settings, how large the
-		 * playfield is.
+		 * This is the number of players the map is built for (2 - Player_Limit()). It fixes how
+		 * many starting points must be found (Start_Count(): at most MAX_START_POSITIONS; Sole
+		 * Survivor starts the players past them on open ground) and, with the size settings, how
+		 * large the playfield is.
 		 */
 		int NumPlayers;
 
@@ -480,7 +490,7 @@ class MapSeedClass : public LoadOptionsClass
 
 		/*
 		 * Layout symmetry mode (SymmetryType): Off, 180-degree rotation, or 4-way.
-		 * Placed before UseTransitions so the multiplayer digest covers it.
+		 * Copy_Settings copies the fields from Biome to UseTransitions; this one is among them.
 		 */
 		int Symmetry;
 
@@ -504,8 +514,8 @@ class MapSeedClass : public LoadOptionsClass
 
 		/*
 		 * If the map's lighting is to shift as the battle wears on, then this flag will be
-		 * true. It is the one setting left out of the multiplayer map digest, which reaches
-		 * from Biome to the end of the class and stops short of it.
+		 * true. The map digest (CalcRandomMapDigest, rmgdigest.h) covers it like every other
+		 * setting.
 		 */
 		bool UseTransitions;
 
@@ -520,10 +530,14 @@ class MapGeneratorClass
 		/*
 		 * Top-level generation and housekeeping.
 		 */
-		void Generate_Random_Map(bool full_init, HWND dialog);
+		// Returns false when no start layout could be found for every player.
+		bool Generate_Random_Map(bool full_init, HWND dialog);
 		void Init_Map(bool full_init);
 		void Cleanup(void);
 		void Update_Progress(int percent_progress);
+
+		// The next full build starts from scratch: rules, houses, theater and type tables are set up again.
+		void Forget_Kept_Map(void);
 
 		/*
 		 * Cell-data grid access.
@@ -639,7 +653,7 @@ class MapGeneratorClass
 		/*
 		 * Player start locations.
 		 */
-		bool Init_Start_Points(void);
+		bool Init_Start_Points(int & placed);
 
 	public:
 		/*
@@ -683,6 +697,12 @@ class MapGeneratorClass
 		int WorkingRegionID;
 
 		/*
+		 * This is the most player starts any attempt of the last generation placed and checked.
+		 * It equals the player count when the map is good.
+		 */
+		int StartsPlaced;
+
+		/*
 		 * This is the level the whole map is laid out flat at before any hills are raised, and
 		 * the level a wiped region is flattened back to.
 		 */
@@ -708,10 +728,11 @@ inline bool My_In_Radar(Cell const &cell)
 			y + x <= MapRegionClass::MapEndDiagonal) ? true : false;
 }
 
-void Do_Random_Map(HWND, bool (*callback)());
+// Returns false when the map could not be built; nothing is then cached or written.
+bool Do_Random_Map(HWND, bool (*callback)());
 
 // Raise whenever the generator's output for a given seed changes, so cached previews of generated maps are rebuilt.
-int const RMG_OUTPUT_REVISION = 4;
+int const RMG_OUTPUT_REVISION = 7;
 
 // Generates the map RandomMapGen.SeedData describes and writes its full-colour preview with start
 // markers to path (MapPreviewClass::Write_Raw). Nothing else is written; RandMap.img and the rmcache stay as they were.
@@ -720,6 +741,31 @@ bool Render_Random_Map_Preview(char const * path, bool (*callback)());
 // Set while the shell draws generation progress itself; the percentage generation has reached.
 extern bool RMGQuietProgress;
 extern int RMGProgressPercent;
+
+// Set by Do_Random_Map: was the preview served from the rmcache rather than generated?
+extern bool RMGCacheHit;
+
+// Bench only ([Benchmark] RMGBench, spawner.cpp): Do_Random_Map generates even when the rmcache has the map.
+extern bool RMGBenchNoCache;
+
+// A digest of the map in Map and the object lists: every cell's terrain (ice tile sets included),
+// height, overlay and smudge, the terrain objects, buildings, waypoints and lighting. Bench only, to show
+// that two builds give the same map.
+unsigned long long RMG_Map_Checksum(void);
+
+struct RMGHutAudit
+{
+	int Huts = 0;
+	int Linked = 0;
+	int Unlinked = 0;
+	int RoundTripOk = 0;
+};
+
+// Bench only ([Benchmark] RMGBench, spawner.cpp): checks every placed bridge repair hut on Map.
+RMGHutAudit RMG_Audit_Bridge_Huts(bool test_repair_round_trip);
+
+// Does the generator fold ION.INI into this map? The lobby's ion storm rule and the settings decide it together.
+bool RMG_Ion_Storms_Applied(MapSeedClass const & seed);
 int Do_Random_Map_Dialog(bool (*callback)());
 
 extern MapRegionClass::CellData *RMGCellData;
